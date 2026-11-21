@@ -384,6 +384,23 @@ plot_typology_periods_panel <- function(
     )
 }
 
+# Wraps facet strip labels onto their own lines. The two "Specialized ..."
+# labels get "systems" pushed onto a third line (rather than sharing a
+# line with "cropping"/"livestock") so the strip text no longer overflows
+# its narrow facet column; every other label keeps the generic wrap.
+.panel_facet_labeller <- function(labels) {
+  values <- as.character(labels[[1]])
+  wrapped <- dplyr::case_when(
+    values == "Semi-natural agroecosystems" ~ "Semi-natural\nagro-\necosystems",
+    values == "Specialized cropping systems" ~ "Specialized\ncropping\nsystems",
+    values == "Specialized livestock systems" ~ "Specialized\nlivestock\nsystems",
+    values == "Spain (national)" ~ "Spain\n(national)",
+    TRUE ~ stringr::str_wrap(values, width = 18)
+  )
+  labels[[1]] <- wrapped
+  labels
+}
+
 .panel_periods_geom <- function(
   province_means,
   spain_means,
@@ -398,13 +415,13 @@ plot_typology_periods_panel <- function(
     ggplot2::geom_boxplot(
       fill = NA,
       outlier.shape = NA,
-      linewidth = 0.5
+      linewidth = 1
     ) +
-    ggplot2::geom_jitter(width = 0.15, size = 1.2, alpha = 0.55) +
+    ggplot2::geom_jitter(width = 0.15, size = 2.2, alpha = 0.55) +
     ggplot2::facet_wrap(
       ~Typology_base,
       nrow = 1,
-      labeller = ggplot2::label_wrap_gen(width = 18)
+      labeller = .panel_facet_labeller
     ) +
     ggplot2::scale_color_manual(values = colors) +
     ggplot2::labs(x = NULL, y = ylab) +
@@ -412,10 +429,13 @@ plot_typology_periods_panel <- function(
     ggplot2::theme(
       legend.position = "none",
       strip.text = ggplot2::element_text(
-        size = 9,
+        size = 21,
+        lineheight = 1.15,
         margin = ggplot2::margin(t = 4, b = 4)
       ),
-      axis.text.x = ggplot2::element_text(angle = 45, hjust = 1),
+      axis.text.x = ggplot2::element_text(size = 23, angle = 65, hjust = 1),
+      axis.text.y = ggplot2::element_text(size = 20),
+      axis.title.y = ggplot2::element_text(size = 27),
       plot.margin = ggplot2::margin(t = 8, r = 4, b = 4, l = 4)
     )
 
@@ -427,7 +447,7 @@ plot_typology_periods_panel <- function(
         inherit.aes = FALSE,
         color = "black",
         shape = 18,
-        size = 3
+        size = 5
       )
   }
 
@@ -508,7 +528,12 @@ plot_typology_periods_panel <- function(
     widths = c(1, 1, 1, 0.015, 1, 1, 1),
     heights = c(1, 1, 1, 0.015, 1, 1, 1)
   ) +
-    patchwork::plot_annotation(caption = .typology_facet_caption())
+    patchwork::plot_annotation(
+      caption = .typology_facet_caption(),
+      theme = ggplot2::theme(
+        plot.caption = ggplot2::element_text(size = 30)
+      )
+    )
 }
 
 # Each facet is the province-year's dominant typology, from the

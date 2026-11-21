@@ -2560,7 +2560,7 @@ plot_compart_factor_periods <- function(
 .period_caption <- function() {
   paste0(
     "Period labels show the mean year of each reference window: ",
-    "1865 = mean of 1860-1870, 1930 = mean of 1925-1935, ",
+    "1865 = mean of 1860-1870, 1930 = mean of 1925-1935,\n",
     "1965 = mean of 1960-1970, 2018 = mean of 2013-2023."
   )
 }
@@ -2737,7 +2737,16 @@ plot_compart_factor_periods <- function(
       caption = caption
     ) +
     ggplot2::theme_minimal() +
-    ggplot2::theme(legend.position = "bottom")
+    ggplot2::theme(
+      legend.position = "bottom",
+      plot.title = ggplot2::element_text(size = 22),
+      axis.title.y = ggplot2::element_text(size = 20),
+      axis.text = ggplot2::element_text(size = 19),
+      legend.text = ggplot2::element_text(size = 21),
+      legend.spacing.x = ggplot2::unit(0.4, "cm"),
+      legend.key.spacing.x = ggplot2::unit(0.4, "cm"),
+      plot.caption = ggplot2::element_text(size = 13)
+    )
 }
 
 # One compartment's own factors (not its total contribution to the AFS-wide
@@ -2923,7 +2932,17 @@ plot_compart_factor_periods <- function(
   caption = NULL
 ) {
   patchwork::wrap_plots(p_compartment, p_mechanism, nrow = 1) +
-    patchwork::plot_annotation(title = title, caption = caption)
+    patchwork::plot_annotation(
+      title = title,
+      caption = caption,
+      theme = ggplot2::theme(
+        plot.title = ggplot2::element_text(
+          size = 22,
+          margin = ggplot2::margin(l = 45, b = 12)
+        ),
+        plot.caption = ggplot2::element_text(size = 21)
+      )
+    )
 }
 
 # One fixed, unique color per factor_label across all four compartments

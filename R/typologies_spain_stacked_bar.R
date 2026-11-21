@@ -107,12 +107,21 @@ typology_stacked_bars <- function(
     ggplot2::scale_fill_manual(values = typology_colors) +
     ggplot2::labs(
       title = "Total N inputs by typology",
-      x = "Year",
-      y = "Total N input (Gg N)",
+      x = NULL,
+      y = "Gg N",
       fill = "Typology"
     ) +
     ggplot2::theme_minimal() +
-    .stacked_bar_theme()
+    .stacked_bar_theme() +
+    ggplot2::theme(
+      axis.text = ggplot2::element_text(size = 13),
+      axis.title.y = ggplot2::element_text(size = 15),
+      plot.title = ggplot2::element_text(
+        size = 17,
+        hjust = 0.03,
+        margin = ggplot2::margin(t = 10, b = 10)
+      )
+    )
 
   df_pct <- n_inputs |>
     dplyr::left_join(typologies_df, by = c("year", "province_name")) |>

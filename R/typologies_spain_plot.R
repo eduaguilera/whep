@@ -271,122 +271,27 @@ create_typo_ts_plot <- function(
         values = c("Urban systems" = typology_colors["Urban systems"]),
         na.value = NA
       ) +
-      ggplot2::labs(title = paste("Year", yr)) +
+      ggplot2::labs(title = as.character(yr)) +
       ggplot2::theme_minimal() +
       ggplot2::theme(
         legend.position = "none",
-        plot.title = ggplot2::element_text(size = 30, face = "bold")
+        plot.title = ggplot2::element_text(size = 30, face = "bold"),
+        axis.text = ggplot2::element_blank(),
+        axis.ticks = ggplot2::element_blank(),
+        axis.title = ggplot2::element_blank(),
+        panel.grid = ggplot2::element_blank()
       )
 
     map_list[[as.character(yr)]] <- p
   }
 
-  legend_ncols <- 5
-  row_height <- 2.0
-  col_width <- 3.8
-  n_items <- length(typology_levels)
-  n_legend_rows <- ceiling(n_items / legend_ncols)
-
-  pw <- ncols * 4.5
-  ph <- n_rows * 3.5 + 4
-  leg_h <- ph * 1.8 / (n_rows * 3 + 1.8)
-  x_range <- legend_ncols * col_width
-  y_range <- (n_legend_rows - 1) * row_height + 2.0
-  sq_height_y <- 1.2
-  sq_size <- sq_height_y * (leg_h / y_range) / (pw / x_range)
-
-  legend_df <- data.frame(
-    Typology = typology_levels,
-    Color = unname(typology_colors[typology_levels]),
-    is_urban = typology_levels == "Urban systems",
-    item_idx = seq_len(n_items) - 1
-  )
-  legend_df$Label <- stringr::str_replace(
-    legend_df$Typology,
-    " systems \\(",
-    "\nsystems ("
-  )
-  legend_df$col <- legend_df$item_idx %% legend_ncols
-  legend_df$row <- legend_df$item_idx %/% legend_ncols
-  legend_df$sq_xmin <- legend_df$col * col_width
-  legend_df$sq_xmax <- legend_df$col * col_width + sq_size
-  legend_df$sq_ymin <- -legend_df$row * row_height - sq_height_y / 2
-  legend_df$sq_ymax <- -legend_df$row * row_height + sq_height_y / 2
-  legend_df$label_x <- legend_df$col * col_width + sq_size + 0.12
-  legend_df$label_y <- -legend_df$row * row_height
-
-  urban_row <- legend_df[legend_df$is_urban, ]
-  xs <- seq(urban_row$sq_xmin, urban_row$sq_xmax, length.out = 8)
-  stripe_lines <- data.frame(
-    x = xs,
-    xend = xs,
-    y = rep(urban_row$sq_ymin, 8),
-    yend = rep(urban_row$sq_ymax, 8)
-  )
-
-  legend_plot <- ggplot2::ggplot(legend_df) +
-    ggplot2::geom_rect(
-      ggplot2::aes(
-        xmin = sq_xmin,
-        xmax = sq_xmax,
-        ymin = sq_ymin,
-        ymax = sq_ymax,
-        fill = ifelse(is_urban, "white", Color)
-      ),
-      color = "black",
-      linewidth = 0.3
-    ) +
-    ggplot2::geom_segment(
-      data = stripe_lines,
-      ggplot2::aes(x = x, xend = xend, y = y, yend = yend),
-      color = "#6A5ACD",
-      linewidth = 0.28
-    ) +
-    ggplot2::geom_text(
-      ggplot2::aes(x = label_x, y = label_y, label = Label),
-      hjust = 0,
-      vjust = 0.5,
-      size = 9,
-      lineheight = 0.9
-    ) +
-    ggplot2::scale_fill_identity() +
-    ggplot2::scale_x_continuous(
-      limits = c(0, legend_ncols * col_width),
-      expand = c(0.01, 0)
-    ) +
-    ggplot2::scale_y_continuous(
-      limits = c(-(n_legend_rows - 1) * row_height - 1.0, 1.0),
-      expand = c(0, 0)
-    ) +
-    ggplot2::theme_void() +
-    ggplot2::theme(plot.margin = ggplot2::margin(5, 5, 5, 5))
-
-  combined <- patchwork::wrap_plots(map_list, ncol = ncols)
-
-  final_plot <- (combined / legend_plot) +
-    patchwork::plot_layout(heights = c(n_rows * 3, 1.8)) +
-    patchwork::plot_annotation(
-      title = paste0(
-        "Typologies in Spain (",
-        min(benchmark_years),
-        "-",
-        max(benchmark_years),
-        ")"
-      ),
-      theme = ggplot2::theme(
-        plot.title = ggplot2::element_text(
-          size = 32,
-          face = "bold",
-          margin = ggplot2::margin(t = 0, b = 20)
-        )
-      )
-    )
+  final_plot <- patchwork::wrap_plots(map_list, ncol = ncols)
 
   grid::grid.newpage()
   print(final_plot)
 
   plot_width <- ncols * 4.5
-  plot_height <- n_rows * 3.5 + 4
+  plot_height <- n_rows * 3.5
 
   if (!is.null(out_dir)) {
     if (!dir.exists(out_dir)) {
@@ -408,35 +313,51 @@ create_typology_decision_tree <- function() {
   DiagrammeR::grViz(
     '
   digraph decision_tree {
-    graph [rankdir=TB, fontname="Arial", nodesep=0.05, ranksep=0.5]
+    graph [rankdir=TB, fontname="Arial", nodesep=0.05, ranksep=0.4]
     node [shape=rectangle, style=filled, fillcolor=white,
-          fontname="Arial", fontsize=10, margin="0.1,0.08"]
-    edge [fontname="Arial", fontsize=9]
+          fontname="Arial", fontsize=40, margin="0.15,0.12"]
+    edge [fontname="Arial", fontsize=36, penwidth=2.2, arrowsize=1.3]
 
-    q_urban    [label="Human consumption > Total agricultural production"]
-    q_semi     [label="Semi-natural production > Crop production"]
-    q_crop     [label="Crop production > Animal ingestion"]
-    q_crop_int [label="Synthetic share > 40% & Crop productivity >= 10 kg N/ha"]
-    q_ls_cond  [label="Livestock density > 0.25 LU/ha & Imported feed share > 60%\n& Feed from semi-natural share < 40%"]
-    q_ls_dens  [label="Livestock density > 0.3 LU/ha"]
-    q_conn     [label="Local feed share > 30% & Manure share > 25%"]
-    q_conn_pr  [label="Crop productivity >= 30 kg N/ha"]
-    q_disc     [label="Local feed share < 60% & Manure share < 60%"]
+    q_urban    [label="Human consumption >\nTotal agricultural production"]
+    q_semi     [label="Semi-natural production >\nCrop production"]
+    q_crop     [label="Crop production >\nAnimal ingestion"]
+    q_crop_int [label="Synthetic share > 40% &\nCrop productivity >= 10 kg N/ha"]
+    q_ls_cond  [label="Livestock density > 0.25 LU/ha &\nImported feed share > 60% &\nFeed from semi-natural share < 40%"]
+    q_ls_dens  [label="Livestock density > 0.3 LU/ha", height=1.6]
+    q_conn     [label="Local feed share > 30% &\nManure share > 25%"]
+    q_conn_pr  [label="Crop productivity >= 30 kg N/ha", height=1.6]
+    q_disc     [label="Local feed share < 60% &\nManure share < 60%"]
 
-    r_urban  [label="Urban system", fillcolor=white, fontcolor="#6A5ACD", color="#6A5ACD", style="dashed,filled", penwidth=2]
-    r_semi   [label="Semi-natural\nagroecosystem",             fillcolor="#66a61e",  fontcolor=white]
-    r_cr_int [label="Specialized cropping\n(intensive)",       fillcolor="#F7DD5A",  fontcolor=black]
-    r_cr_ext [label="Specialized cropping\n(extensive)",       fillcolor="#FFF7C2",  fontcolor=black]
-    r_ls_int [label="Specialized livestock\n(intensive)",      fillcolor="#b3001b",  fontcolor=white]
-    r_ls_ext [label="Specialized livestock\n(extensive)",      fillcolor="#C94F6B",  fontcolor=white]
-    r_co_int [label="Connected crop-livestock\n(intensive)",   fillcolor="#7A4F20",  fontcolor=white]
-    r_co_ext [label="Connected crop-livestock\n(extensive)",   fillcolor="#AF814B",  fontcolor=white]
-    r_di_int [label="Disconnected crop-livestock\n(intensive)",fillcolor="#E67E00",  fontcolor=white]
-    r_di_ext [label="Disconnected crop-livestock\n(extensive)",fillcolor="#F6A640",  fontcolor=black]
+    r_urban  [label="Urban\nsystem", height=2.25, fillcolor=white, fontcolor="#6A5ACD", color="#6A5ACD", style="dashed,filled", penwidth=2.2]
+    r_semi   [label="Semi-natural\nagroecosystem",                height=2.25, fillcolor="#66a61e",  fontcolor=white]
+    r_cr_int [label="Specialized\ncropping\n(intensive)",         height=2.25, fillcolor="#F7DD5A",  fontcolor=black]
+    r_cr_ext [label="Specialized\ncropping\n(extensive)",         height=2.25, fillcolor="#FFF7C2",  fontcolor=black]
+    r_ls_int [label="Specialized\nlivestock\n(intensive)",        height=2.25, fillcolor="#b3001b",  fontcolor=white]
+    r_ls_ext [label="Specialized\nlivestock\n(extensive)",        height=2.25, fillcolor="#C94F6B",  fontcolor=white]
+    r_co_int [label="Connected\ncrop-livestock\n(intensive)",    height=2.25, fillcolor="#7A4F20",  fontcolor=white]
+    r_co_ext [label="Connected\ncrop-livestock\n(extensive)",    height=2.25, fillcolor="#AF814B",  fontcolor=white]
+    r_di_int [label="Disconnected\ncrop-livestock\n(intensive)", height=2.25, fillcolor="#E67E00",  fontcolor=white]
+    r_di_ext [label="Disconnected\ncrop-livestock\n(extensive)", height=2.25, fillcolor="#F6A640",  fontcolor=black]
 
-    {rank=same; r_semi; r_cr_int; r_cr_ext; r_ls_int; r_ls_ext; r_co_int; r_co_ext; r_di_int; r_di_ext; r_urban}
-    r_semi -> r_cr_int -> r_cr_ext -> r_ls_int -> r_ls_ext -> r_co_int -> r_co_ext -> r_di_int -> r_di_ext -> r_urban [style=invis]
+    center_anchor [style=invis, shape=point, width=0.01]
+    leaf_sp1 [style=invis, shape=point, width=0.01]
+    leaf_sp2 [style=invis, shape=point, width=0.01]
+    leaf_sp3 [style=invis, shape=point, width=0.01]
+    leaf_sp4 [style=invis, shape=point, width=0.01]
+    leaf_sp6 [style=invis, shape=point, width=0.01]
+    leaf_sp7 [style=invis, shape=point, width=0.01]
+    leaf_sp8 [style=invis, shape=point, width=0.01]
+    leaf_sp9 [style=invis, shape=point, width=0.01]
 
+    {rank=same; r_semi; leaf_sp1; r_cr_int; leaf_sp2; r_cr_ext; leaf_sp3;
+     r_ls_int; leaf_sp4; r_ls_ext; center_anchor; r_co_int; leaf_sp6;
+     r_co_ext; leaf_sp7; r_di_int; leaf_sp8; r_di_ext; leaf_sp9; r_urban}
+    r_semi -> leaf_sp1 -> r_cr_int -> leaf_sp2 -> r_cr_ext -> leaf_sp3 ->
+    r_ls_int -> leaf_sp4 -> r_ls_ext -> center_anchor -> r_co_int ->
+    leaf_sp6 -> r_co_ext -> leaf_sp7 -> r_di_int -> leaf_sp8 -> r_di_ext ->
+    leaf_sp9 -> r_urban [style=invis]
+
+    q_urban    -> center_anchor [style=invis, weight=60]
     q_urban    -> r_urban    [label="Yes"]
     q_urban    -> q_semi     [label="No"]
     q_semi     -> r_semi     [label="Yes"]
@@ -455,6 +376,11 @@ create_typology_decision_tree <- function() {
     q_conn     -> q_disc     [label="No"]
     q_disc     -> r_di_int   [label="Yes"]
     q_disc     -> r_di_ext   [label="No"]
+
+    spacer_a [style=invis, shape=point, width=0.01]
+    spacer_b [style=invis, shape=point, width=0.01]
+    {rank=same; q_crop_int; spacer_a; q_ls_dens; q_conn_pr; spacer_b; q_disc}
+    q_crop_int -> spacer_a -> q_ls_dens -> q_conn_pr -> spacer_b -> q_disc [style=invis]
   }
   '
   )
