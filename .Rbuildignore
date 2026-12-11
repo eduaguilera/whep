@@ -16,10 +16,7 @@
 ^doc$
 ^Meta$
 ^.vscode$
-^Rplot\.png$
-^typology_kgha_agricultural\.jpg$
 ^\.claude$
-^CLAUDE\.md$
 ^AGENTS\.md$
 ^agent-reference$
 ^autoresearch$
@@ -32,8 +29,6 @@
 ^\.playwright-mcp$
 ^inst/analysis$
 ^inst/scripts$
-^inst/LIVESTOCK_AUDIT\.md$
-^inst/performance_profile\.md$
 ^inst/extdata/Crops_manure_N\.csv$
 ^inst/extdata/mueller_synthetic_n\.csv$
 ^inst/extdata/Synthetic_N_Grassland_share\.csv$
@@ -45,4 +40,3 @@
 ^codemeta\.json$
 ^\.pkgcheck$
 ^CITATION\.cff$
-^Rplots\.pdf$

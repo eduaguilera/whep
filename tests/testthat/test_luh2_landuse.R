@@ -787,6 +787,7 @@ test_that("read_luh2_landuse carries the vintage through to its output", {
 test_that("real Zenodo cache smoke test (skipped when not populated)", {
   # 6.7 GB: never download during a test run. Only assert against a cache that
   # some earlier real run already filled.
+  testthat::skip_on_cran()
   testthat::skip_on_ci()
   cached <- file.path(whep:::.luh2_cache_dir(), "states.nc")
   testthat::skip_if(
@@ -953,6 +954,7 @@ test_that("the real reference states.nc matches its published MD5", {
   # Issue #457: the retired pin was byte-identical to the Zenodo asset. That is
   # what makes the published MD5 usable as the vintage check rather than a
   # recorded claim -- assert it against the real file when one is present.
+  testthat::skip_on_cran()
   testthat::skip_on_ci()
   real_nc <- .luh2_test_states_path()
   testthat::skip_if(!file.exists(real_nc), "no real LUH2 states.nc present")

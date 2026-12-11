@@ -503,6 +503,7 @@ testthat::test_that("real LPJmL run gives plausible C-input magnitudes", {
 # Default stand-fraction reader against the real cftfrac.nc. Skipped on CI and
 # whenever the LPJmL run is absent (never fetches a remote pin/raster).
 testthat::test_that(".gn_read_stand_frac reads cftfrac.nc grassland stands", {
+  testthat::skip_on_cran()
   testthat::skip_on_ci()
   run_dir <- Sys.getenv("WHEP_LPJML_RUN_DIR")
   testthat::skip_if(

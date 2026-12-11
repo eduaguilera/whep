@@ -1,6 +1,6 @@
 # AGENTS.md — WHEP Package
 
-WHEP is an R package (~140 scripts in `R/`, ~70k lines, 290 documented topics)
+WHEP is an R package (~250 scripts in `R/`, ~190k lines, ~460 documented topics)
 that builds agro-environmental data: FAOSTAT/LUH2 primary production,
 commodity balances, trade, livestock nutrient and emission flows, gridded
 soil carbon/nitrogen/water balances, and FABIO-style footprints.
@@ -484,8 +484,8 @@ Conventions of the codebase (follow them; they are how the code reads):
   `tests/testthat/test_scriptname.R`.
 - **The suite must never reach the network or read a `WHEP_*` path.** A test
   that does turns an unrelated outage into a hard `R CMD check` ERROR (#490).
-  Stub the reader with `testthat::local_mocked_bindings()` (43 call sites do
-  this already) or use a fixture under `tests/testthat/fixtures/`.
+  Stub the reader with `testthat::local_mocked_bindings()` (widely used across
+  the suite) or use a fixture under `tests/testthat/fixtures/`.
   - `skip_on_ci()` does **not** enforce this: r-universe runs its check without
     `CI` set, so a `skip_on_ci()` test runs there for real. Use
     `skip_on_cran()`, which fires wherever `NOT_CRAN` is unset (r-universe,
@@ -519,9 +519,10 @@ The PR must pass these GitHub Actions checks:
 
 1. **R-CMD-check** (4 platforms, 60-min job cap over a 40-min cap on the check
    step itself — setup is download and varies, the check step is what can
-   hang): `rcmdcheck::rcmdcheck()`
-   with no errors, warnings, or notes. Tests run here, which is why a
-   network-dependent test breaks the build. **R-devel is not one of the four**:
+   hang): `rcmdcheck::rcmdcheck()` with no errors, warnings, or notes. On pull
+   requests this job passes `--no-tests`; the full offline test suite runs in
+   the sharded `offline-tests` workflow instead. **R-devel is not one of the
+   four**:
    RSPM ships no R-devel binaries, so that leg source-builds the geo stack every
    time the R-devel snapshot rolls its cache key, and it told you nothing about
    your change while you waited. It runs as a separate weekly job
@@ -530,14 +531,14 @@ The PR must pass these GitHub Actions checks:
    merge. Check it when R releases; do not expect it green on a PR.
 2. **lint** (`lintr`): with `object_usage_linter`, `line_length_linter`,
    `indentation_linter` and `commas_linter` disabled (they conflict with
-   `air`). `inst/scripts` and `inst/analysis` are excluded.
+   `air`). `inst/scripts`, `inst/analysis`, and `validation` are excluded.
 3. **pkgdown**: the site must build. **Every** documented topic (functions and
    documented datasets) must appear in `_pkgdown.yml` under `reference:` —
    every `man/*.Rd` except `whep-package.Rd`. Verify with the `comm` command
    below; it is currently clean, so any output is your change.
-4. **test-coverage** (`covr` → Codecov): the suite runs again here and
-   coverage is reported. New exported functions should arrive with tests, not
-   after them.
+4. **test-coverage** (`covr` → Codecov): runs on pushes to `main` and via
+   `workflow_dispatch` (not on pull requests). New exported functions should
+   still arrive with tests, not after them.
 
 Formatting is **not** among them: there is no pre-merge `air` gate. The
 `format-main` workflow reformats `main` with `air format .` after every merge
