@@ -279,7 +279,10 @@ test_that("an absent old vintage is reported, not passed off as rebased", {
 
 test_that("build_commodity_balances validates fbs_trade_basis", {
   expect_error(
-    whep::build_commodity_balances(fbs_trade_basis = "bogus", example = TRUE),
+    whep::build_commodity_balances(
+      options = whep::cbs_options(fbs_trade_basis = "bogus"),
+      example = TRUE
+    ),
     class = "rlang_error"
   )
 })

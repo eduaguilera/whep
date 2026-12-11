@@ -472,13 +472,6 @@ summarize_bnf <- function(x, group_by = "item_prod_code") {
   dplyr::if_else(total > 0, 100 * part / total, NA_real_)
 }
 
-.mean_or_na <- function(x) {
-  if (all(is.na(x))) {
-    return(NA_real_)
-  }
-  mean(x, na.rm = TRUE)
-}
-
 .bnf_nonsymbiotic_params <- function(p) {
   utils::modifyList(
     list(

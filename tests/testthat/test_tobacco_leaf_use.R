@@ -127,7 +127,10 @@ test_that("as_published is the default", {
 
 test_that("build_commodity_balances validates tobacco_leaf_use", {
   expect_error(
-    build_commodity_balances(example = TRUE, tobacco_leaf_use = "half"),
+    build_commodity_balances(
+      example = TRUE,
+      options = cbs_options(tobacco_leaf_use = "half")
+    ),
     class = "rlang_error"
   )
   expect_warning(
@@ -142,7 +145,7 @@ test_that("build_commodity_balances validates tobacco_leaf_use", {
         value = c(1, 2),
         source = "FAOSTAT_trade"
       ),
-      tobacco_leaf_use = "one_to_one"
+      options = cbs_options(tobacco_leaf_use = "one_to_one")
     ),
     "tobacco_leaf_use"
   )

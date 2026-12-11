@@ -42,7 +42,6 @@ create_typologies_of_josette <- function(
 
   # Load datasets
   data <- .load_inputs_josette(shapefile_path)
-  str(data$n_input_df)
 
   consumption <- .calculate_consumption_prod(data$grafs_prod_destiny_git)
   food_consumption_df <- consumption$food_consumption
@@ -503,21 +502,7 @@ create_typologies_of_josette <- function(
   map_year
 ) {
   sf_provinces <- .read_spain_provinces(shapefile_path) |>
-    dplyr::mutate(
-      name = stringi::stri_trans_general(name, "Latin-ASCII"),
-      name = gsub(" ", "_", name),
-      name = dplyr::case_when(
-        name == "La_Rioja" ~ "Rioja",
-        name == "Alava" ~ "Araba",
-        name == "Lerida" ~ "Lleida",
-        name == "Castellon" ~ "Castello",
-        name == "La_Coruna" ~ "A_Coruna",
-        name == "Orense" ~ "Ourense",
-        name == "Gerona" ~ "Girona",
-        TRUE ~ name
-      )
-    ) |>
-    dplyr::filter(!name %in% c("Las_Palmas", "Tenerife", "Illes_Balears"))
+    .clean_spain_provinces(out_col = "name", drop_balears = TRUE)
 
   typologies_year <- typologies_df |>
     dplyr::filter(Year == map_year) |>

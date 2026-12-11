@@ -1074,87 +1074,6 @@
 #' head(liv_lu_coefs)
 "liv_lu_coefs"
 
-#' Polity categories and regional classifications
-#'
-#' Reference table for countries and political entities (polities) with
-#' identifiers from multiple data sources and assignments to various regional
-#' groupings used in the literature and international databases.
-#'
-#' @format
-#' A tibble where each row corresponds to one polity (country or territory).
-#' It contains the following columns:
-#' - `legacy_polity_prefix`: Legacy current polity prefix, usually ISO 3166-1
-#'   alpha-3 (e.g., `"AFG"`, `"ALB"`). **Not a [polities] code** and not a join
-#'   key to any polity table: it was called `polity_code` until whep#687, where
-#'   the name promised an identity none of its values holds. Read
-#'   `reporting_polity_code` for the polity.
-#' - `polity_name`: Current polity, country, or territory name.
-#' - `V1`: Internal row index from the source table.
-#' - `code`: Numeric FAOSTAT country code.
-#' - `polity_area_code`: Numeric WHEP reporting area code used in matrix
-#'   workflows.
-#' - `reporting_polity_code`: Current periodized WHEP polity code for `code`.
-#' - `reporting_polity_name`: Current WHEP polity name for `code`.
-#' - `reporting_polity_has_geometry`: Logical flag indicating whether the
-#'   current reporting polity has a polygon.
-#' - `iso3c`: ISO 3166-1 alpha-3 code (character; may duplicate
-#'   `legacy_polity_prefix` or differ for aggregates).
-#' - `FAOSTAT_name`: Country name as used in FAOSTAT.
-#' - `EU27`: Logical flag; `TRUE` if the polity is a member of the EU27.
-#' - `name`: Country name used in other external databases.
-#' - `eia`: Country name or code used by the US Energy Information
-#'   Administration (EIA).
-#' - `iea`: Country identifier used by the International Energy Agency (IEA).
-#' - `water_code`: Numeric code used in water statistics datasets.
-#' - `water_area`: Country/area name used in water statistics.
-#' - `baci`: Numeric BACI trade database country code.
-#' - `fish`: Numeric code used in fisheries datasets.
-#' - `region_code`: Numeric regional grouping code.
-#' - `cbs`: Logical flag; `TRUE` if the polity is included in the CBS
-#'   dataset.
-#' - `fabio_code`: Numeric country code used in the FABIO database.
-#' - `ADB_Region`: Asian Development Bank regional classification.
-#' - `region`: General world region (e.g., `"South Asia"`,
-#'   `"Eastern Europe"`).
-#' - `uISO3c`: Numeric Unicode / UN M49 country code.
-#' - `Lassaletta`: Country grouping used in Lassaletta et al. nitrogen flow
-#'   studies.
-#' - `region_krausmann`: Regional grouping from Krausmann et al. biomass
-#'   flow accounting.
-#' - `region_HANPP`: Regional grouping used in human appropriation of net
-#'   primary production (HANPP) studies.
-#' - `region_krausmann2`: Alternative Krausmann regional grouping.
-#' - `region_UN_sub`: UN sub-regional classification (M49 sub-region).
-#' - `region_UN`: UN macro-regional classification (M49 region).
-#' - `region_ILO1`: ILO primary regional grouping.
-#' - `region_ILO2`: ILO secondary regional grouping.
-#' - `region_ILO3`: ILO tertiary regional grouping.
-#' - `region_IEA`: IEA regional grouping.
-#' - `region_IPCC`: IPCC regional grouping used in climate assessments.
-#' - `region_labour`: Labour-focused regional grouping.
-#' - `region_labour_agg`: Aggregated labour-focused regional grouping.
-#' - `region_labour_mech`: Labour mechanisation regional grouping, `"mech"`
-#'   or `"no_mech"`, inherited from [regions_full] (see there for the Angola
-#'   cell repaired in whep#855).
-#' @inheritSection regions_full Which regional groupings WHEP reads
-#' @source Compiled from [FAOSTAT](https://www.fao.org/faostat/), UN M49,
-#'   ILO, IEA, and other international statistical sources.
-#' @note Derived from [regions_full] rather than vendored separately: the
-#'   198-code membership is read from `harmonization/polities_cats.csv` and every
-#'   column value comes from `regions_full`, so the two tables cannot disagree.
-#'   The vendored table used to file Bhutan under `RASI` and Comoros under
-#'   `RAFR` with `cbs` `FALSE` and `fabio_code` `999`, on the grounds that
-#'   neither had a commodity balance sheet when it was compiled; that override
-#'   was dropped in whep#395, because the `faostat-cbs-new` pin now carries 175
-#'   rows for Bhutan and 237 for Comoros, and because it left both areas'
-#'   `polity_area_code` and `reporting_polity_code` naming the country
-#'   individually while three label columns said rest-of-region. Areas WHEP does
-#'   fold, such as Andorra (`REUR`), carry `polity_area_code` 999 too.
-#'
-#' @examples
-#' head(polities_cats)
-"polities_cats"
-
 #' Items with double-counting in production statistics
 #'
 #' Identifies production items that appear both as primary crop products and
@@ -1190,8 +1109,7 @@
 #'
 #' @format
 #' A tibble where each row corresponds to one polity or aggregate region. It
-#' contains the following columns (same definitions as `polities_cats`,
-#' minus the five trailing `0...36`–`0...40` artefact columns):
+#' contains the following columns:
 #' - `legacy_polity_prefix`: Legacy current polity prefix, kept for
 #'   compatibility with older code that expected ISO3-like values. **Not a
 #'   [polities] code**: it was called `polity_code` until whep#687, where the
@@ -1294,7 +1212,6 @@
 #'
 #' A `region_test` column with two values (`"Europe"`, `"Other"`) and no
 #' consumer was dropped in whep#386.
-#' @seealso [polities_cats] for the subset restricted to sovereign countries.
 #' @source Compiled from [FAOSTAT](https://www.fao.org/faostat/), UN M49,
 #'   ILO, IEA, and other international statistical sources.
 #'

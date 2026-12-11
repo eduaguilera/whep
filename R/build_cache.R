@@ -207,7 +207,10 @@ whep_clear_cache <- function() {
   full <- .cache_get(key, {
     primary_prod <- .cached_cbs_primary_prod()
     cli::cli_h1("Building commodity balance sheets")
-    build_commodity_balances(primary_prod, trade_recovery = trade_recovery)
+    build_commodity_balances(
+      primary_prod,
+      options = cbs_options(trade_recovery = trade_recovery)
+    )
   })
   if (is.null(years)) {
     return(full)

@@ -50,31 +50,14 @@ create_typologies_grafs_spain <- function(
 
   # Load datasets
   data <- .load_inputs_typologies_julia(shapefile_path)
-  data$sf_provinces <- data$sf_provinces_spain
-
-  data$sf_provinces$name <- stringi::stri_trans_general(
-    data$sf_provinces$name,
-    "Latin-ASCII"
+  data$sf_provinces <- .clean_spain_provinces(
+    data$sf_provinces_spain,
+    out_col = "name"
   )
   data$Livestock_Prod_ygps$Province_name <- stringi::stri_trans_general(
     data$Livestock_Prod_ygps$Province_name,
     "Latin-ASCII"
   )
-  data$sf_provinces$name <- gsub(" ", "_", data$sf_provinces$name)
-  data$sf_provinces$name[data$sf_provinces$name == "La_Rioja"] <- "Rioja"
-  data$sf_provinces$name[data$sf_provinces$name == "Alava"] <- "Araba"
-  data$sf_provinces$name[data$sf_provinces$name == "Lerida"] <- "Lleida"
-  data$sf_provinces$name[data$sf_provinces$name == "Castellon"] <- "Castello"
-  data$sf_provinces$name[data$sf_provinces$name == "La_Coruna"] <- "A_Coruna"
-  data$sf_provinces$name[data$sf_provinces$name == "Orense"] <- "Ourense"
-  data$sf_provinces$name[data$sf_provinces$name == "Gerona"] <- "Girona"
-  data$sf_provinces <- data$sf_provinces[
-    !data$sf_provinces$name %in%
-      c(
-        "Las_Palmas",
-        "Tenerife"
-      ),
-  ]
 
   # Prepare LU coefficients with Livestock_cat mapping
   lu_coefs_mapped <- .prepare_lu_coefs(data$livestock_units)
@@ -131,7 +114,7 @@ create_typologies_grafs_spain <- function(
     cropland_productivity,
     feed_share,
     feed_imported_share,
-    sf_provinces = data$sf_provinces_spain,
+    sf_provinces = data$sf_provinces,
     year = map_year
   )
 
@@ -174,8 +157,41 @@ create_typologies_grafs_spain <- function(
 
   sf::st_read(
     shapefile_path,
-    query = paste0("SELECT * FROM ", layer_name, " WHERE iso_a2 = 'ES'")
+    query = paste0("SELECT * FROM ", layer_name, " WHERE iso_a2 = 'ES'"),
+    quiet = TRUE
   )
+}
+
+.clean_spain_provinces <- function(
+  sf_provinces,
+  out_col = "name_clean",
+  drop_balears = FALSE
+) {
+  province_col <- intersect(
+    c("NAME_1", "name", "NAME", "province"),
+    colnames(sf_provinces)
+  )[1L]
+
+  cleaned <- stringi::stri_trans_general(
+    sf_provinces[[province_col]],
+    "Latin-ASCII"
+  )
+  cleaned <- gsub(" ", "_", cleaned)
+  rename_map <- c(
+    La_Rioja = "Rioja",
+    Alava = "Araba",
+    Lerida = "Lleida",
+    Castellon = "Castello",
+    La_Coruna = "A_Coruna",
+    Orense = "Ourense",
+    Gerona = "Girona"
+  )
+  matched <- match(cleaned, names(rename_map))
+  cleaned[!is.na(matched)] <- unname(rename_map[matched[!is.na(matched)]])
+  sf_provinces[[out_col]] <- cleaned
+
+  drop_names <- c("Las_Palmas", "Tenerife", if (drop_balears) "Illes_Balears")
+  sf_provinces[!sf_provinces[[out_col]] %in% drop_names, ]
 }
 
 #' @title Legacy view of the GRAFS N flows -------------------------------------

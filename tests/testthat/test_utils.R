@@ -210,3 +210,43 @@ testthat::test_that("the declaration list ends in the NULL append sentinel", {
 
   testthat::expect_null(entries[[length(entries)]])
 })
+
+testthat::test_that("no top-level function name is defined twice across R/", {
+  r_dir <- dirname(.skip_without_utils_source())
+  r_files <- sort(list.files(r_dir, pattern = "\\.R$", full.names = TRUE))
+  defs <- purrr::map(r_files, function(path) {
+    exprs <- parse(path, keep.source = FALSE)
+    names_in_file <- purrr::map_chr(as.list(exprs), function(e) {
+      if (
+        is.call(e) &&
+          is.symbol(e[[1L]]) &&
+          as.character(e[[1L]]) %in% c("<-", "=") &&
+          is.symbol(e[[2L]]) &&
+          is.call(e[[3L]]) &&
+          is.symbol(e[[3L]][[1L]]) &&
+          identical(as.character(e[[3L]][[1L]]), "function")
+      ) {
+        as.character(e[[2L]])
+      } else {
+        NA_character_
+      }
+    })
+    names_in_file <- stats::na.omit(names_in_file)
+    tibble::tibble(file = basename(path), name = as.character(names_in_file))
+  }) |>
+    dplyr::bind_rows()
+
+  dups <- defs |>
+    dplyr::summarise(
+      files = paste(file, collapse = ", "),
+      n = dplyr::n(),
+      .by = "name"
+    ) |>
+    dplyr::filter(.data$n > 1L)
+
+  testthat::expect_identical(
+    nrow(dups),
+    0L,
+    info = paste(sprintf("%s (%s)", dups$name, dups$files), collapse = "; ")
+  )
+})

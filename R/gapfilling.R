@@ -724,8 +724,6 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
 #'
 #' @export
 #'
-#' @importFrom stats ave
-#'
 #' @examples
 #' sample_tibble <- tibble::tibble(
 #'   category = c("a", "a", "a", "a", "a", "a", "b", "b", "b", "b", "b", "b"),
@@ -785,7 +783,7 @@ fill_sum <- function(
         groups <- cumsum(!is.na(v))
         prefilled <- data.table::fifelse(is.na(v), ch, v)
         src <- data.table::fifelse(is.na(v), "Filled with sum", "Original")
-        filled <- ave(prefilled, groups, FUN = cumsum)
+        filled <- stats::ave(prefilled, groups, FUN = cumsum)
         if (!start_with_zero) {
           filled <- data.table::fifelse(groups == 0L, NA_real_, filled)
         }
@@ -799,7 +797,7 @@ fill_sum <- function(
     groups <- cumsum(!is.na(val))
     prefilled <- data.table::fifelse(is.na(val), chg, val)
     src <- data.table::fifelse(is.na(val), "Filled with sum", "Original")
-    filled <- ave(prefilled, groups, FUN = cumsum)
+    filled <- stats::ave(prefilled, groups, FUN = cumsum)
     if (!start_with_zero) {
       filled <- data.table::fifelse(groups == 0L, NA_real_, filled)
     }
@@ -1952,7 +1950,8 @@ fill_proxy_growth <- function(
     if (any(geo_target)) {
       adj_factor <- (1 + combined) * data$.lambda
       adj_factor[!geo_target] <- 1
-      filled <- ave(adj_factor, data$.run_id, FUN = cumprod) * data$.v_start
+      filled <- stats::ave(adj_factor, data$.run_id, FUN = cumprod) *
+        data$.v_start
 
       valid <- geo_target & !is.na(filled) & is.finite(filled) & filled > 0
       vals[valid] <- filled[valid]
