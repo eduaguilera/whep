@@ -159,14 +159,14 @@ test_that("public account policies do not mutate supplied data or its ledger", {
     start_year = 2015,
     end_year = 2020,
     .fixed_data = model,
-    method_cbs_account = "balance_residual"
+    options = whep::cbs_options(method_cbs_account = "balance_residual")
   )
   expect_identical(serialize(model, NULL), frozen)
   repeated <- whep::build_commodity_balances(
     start_year = 2015,
     end_year = 2020,
     .fixed_data = model,
-    method_cbs_account = "balance_residual"
+    options = whep::cbs_options(method_cbs_account = "balance_residual")
   )
   expect_identical(serialize(first, NULL), serialize(repeated, NULL))
   expect_identical(serialize(model, NULL), frozen)
@@ -267,7 +267,7 @@ test_that("the published balance keeps the supplied stock and the residual", {
       start_year = 2015,
       end_year = 2020,
       .fixed_data = model,
-      method_cbs_account = method
+      options = whep::cbs_options(method_cbs_account = method)
     ) |>
       dplyr::filter(item_cbs_code == 2563, year == 2015) |>
       dplyr::select(element, value, source)

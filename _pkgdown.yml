@@ -30,6 +30,7 @@ reference:
   - build_primary_production
   - build_historical_land_areas
   - build_commodity_balances
+  - cbs_options
   - build_processing_coefs
   - build_detailed_trade
   - build_trade_prices

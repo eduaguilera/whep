@@ -10,14 +10,9 @@ build_n_boundary_exceedance(
   land_use = c("ara", "all", "igl"),
   resolution = c("grid", "cell", "polity", "country", "image_region"),
   metric = c("surplus", "input", "new_fixation"),
-  cell_polity = NULL,
   allocation_scenario = c("yield_gap", "no_increase", "new_fixation"),
   actual_year = NULL,
   critical_reference_year = NULL,
-  actual = NULL,
-  boundary = NULL,
-  indicator = NULL,
-  land_class = NULL,
   impact_scope = NULL,
   grassland_split = c("image_density", "none"),
   grassland = list(classes = NULL, extensive_budget = NULL, critical_ara = NULL,
@@ -42,12 +37,9 @@ identity, it must carry deposited \code{source_area_ha} and \code{image_region}.
 \item{resolution}{Output grain: source \code{"cell"}, crop-cell \code{"grid"}, crop
 \code{"polity"}/\code{"country"}, or crop \code{"image_region"}.}
 
-\item{metric}{Selected actual pressure: signed \code{"surplus"} or total
-agricultural \code{"input"}.}
-
-\item{cell_polity}{Retained for API compatibility. IMAGE membership now
-comes from the deposited cell-key crosswalk in \code{critical}; country
-attribution comes from the crop rows themselves.}
+\item{metric}{Selected actual pressure: signed \code{"surplus"}, total
+agricultural \code{"input"}, or the unsupported \code{"new_fixation"} mode (which
+hard-errors).}
 
 \item{allocation_scenario}{Only source-exact \code{"yield_gap"} is supported.
 \code{"no_increase"} and \code{"new_fixation"} hard-error.}
@@ -57,16 +49,6 @@ one year from \code{surplus} and is always retained in results.}
 
 \item{critical_reference_year}{Must be \code{2010}, matching the deposited fixed
 reference surface, and is always retained in results.}
-
-\item{actual}{Alias of \code{surplus} for the selector-oriented interface.}
-
-\item{boundary}{Alias of \code{critical} for the selector-oriented interface.}
-
-\item{indicator}{Selector-oriented pressure name: \code{"surplus"},
-\code{"total_input"}, or the unsupported \code{"new_fixation"} mode (which
-hard-errors). When supplied, it overrides \code{metric}.}
-
-\item{land_class}{Alias of \code{land_use}.}
 
 \item{impact_scope}{Deposited impact surface: \code{"mi"}, \code{"sw"}, \code{"gw"}, or
 \code{"de"}. When supplied, it is validated against the critical layer.}

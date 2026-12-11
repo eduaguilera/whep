@@ -420,10 +420,7 @@ testthat::test_that("every CBS entry point defaults to trade recovery", {
   )
   testthat::expect_equal(seen, rep("byproduct_residual", 3))
   testthat::expect_equal(
-    eval(
-      formals(whep::build_commodity_balances)$trade_recovery,
-      envir = asNamespace("whep")
-    )[[1]],
+    whep::cbs_options()$trade_recovery,
     "byproduct_residual"
   )
 })
