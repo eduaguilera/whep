@@ -124,10 +124,10 @@ test_that(".cached_cbs_built keeps the two trade_recovery builds apart", {
     .cached_primary_prod = function(years) tibble::tibble(year = 2010),
     build_commodity_balances = function(
       primary_all,
-      trade_recovery = "none"
+      options = cbs_options()
     ) {
-      seen <<- c(seen, trade_recovery)
-      tibble::tibble(year = 2010L, trade_recovery = trade_recovery)
+      seen <<- c(seen, options$trade_recovery)
+      tibble::tibble(year = 2010L, trade_recovery = options$trade_recovery)
     },
     .package = "whep"
   )
@@ -169,7 +169,7 @@ local_fake_cbs_chain <- function(envir = parent.frame()) {
       primary_all,
       start_year = 1850,
       end_year = 2023,
-      trade_recovery = "none"
+      options = cbs_options()
     ) {
       seen$windows <- c(seen$windows, list(c(start_year, end_year)))
       .fake_anchored_cbs(start_year, end_year)

@@ -1,36 +1,10 @@
-#' Build commodity balance sheets
+#' Configure commodity balance sheet policy options
 #'
 #' @description
-#' Construct commodity balance sheets (CBS) from raw FAOSTAT data.
-#' This is a convenience wrapper that chains the three pipeline steps:
+#' Groups the policy and methodology switches for [build_commodity_balances()]
+#' into a validated options object so callers pass one structured argument
+#' instead of 17 individual flags.
 #'
-#' 1. `.read_cbs()` — read & reformat FAOSTAT CBS data.
-#' 2. `.fix_cbs()` — processing calibration, trade imputation,
-#'    destiny filling, and final balancing.
-#' 3. `.qc_cbs()` — flag data-quality anomalies.
-#'
-#' @param primary_all A tibble of primary production, as returned by
-#'   [build_primary_production()].
-#' @param start_year Integer. First year to include. Default `1850`.
-#' @param end_year Integer. Last year to include. Default `2023`.
-#' @param smooth_carry_forward Logical. If `TRUE`, carry-forward tails
-#'   are replaced with a linear trend. Default `FALSE`.
-#' @param example Logical. If `TRUE`, return a small hardcoded example
-#'   tibble instead of reading remote data. Default `FALSE`.
-#' @param historical_data Optional harmonized historical CBS or production rows
-#'   to add before the CBS historical extension. May be a data frame or a path
-#'   to a parquet/csv file. CBS-shaped rows should provide `year`, `value`,
-#'   one of `area_code` or `polity_area_code`, one of `item_cbs_code` or
-#'   `item_prod_code`, and preferably `element`. Production-shaped rows without
-#'   `element` are accepted as `production` when their unit is tonnes.
-#'   **Rice supplied here is assumed to be on a paddy (rough-rice)
-#'   basis** and is multiplied by the paddy-to-milled extraction rate,
-#'   matching [build_primary_production()]; pre-divide by that rate if the
-#'   series is already milled. Default `NULL`.
-#' @param format One of `"long"` (default) or `"wide"`. `"long"` returns one row
-#'   per element. `"wide"` pivots the elements into columns, adds the live-animal
-#'   rows that the FAO sheet omits, and checks the supply-use identity. Both are
-#'   the same dataset; `"wide"` is what the IO model and the extensions consume.
 #' @param trade_recovery One of `"byproduct_residual"` (default),
 #'   `"pass_through"`, `"net_import"` or `"none"`, selecting what happens to a
 #'   traded item the CBS has no row for. The trade record is joined onto the
@@ -626,6 +600,98 @@
 #'   -35 Mt of 132,479 Mt). For example, Indonesia's 2015 wheat goes from
 #'   1,984 kt to none, and Malaysia's 2020 palm kernel oil from 760 kt to
 #'   2,178 kt.
+#'
+#' @returns A validated list of class `"whep_cbs_options"`.
+#' @export
+#' @examples
+#' cbs_options()
+cbs_options <- function(
+  trade_recovery = .cbs_trade_recovery_choices(),
+  trade_zero = .cbs_trade_zero_choices(),
+  share_overflow = .cbs_share_overflow_choices(),
+  negative_supply = .cbs_negative_supply_choices(),
+  hist_trade_scale = .hist_trade_scale_choices(),
+  export_share_overflow = .cbs_export_overflow_choices(),
+  export_share_basis = .cbs_export_basis_choices(),
+  seed_backcast = .cbs_seed_backcast_choices(),
+  aggregate_proxy = .cbs_aggregate_proxy_choices(),
+  unmatched_processing = .cbs_unmatched_proc_choices(),
+  silk_basis = .silk_basis_choices(),
+  silk_duplicate_use = .silk_duplicate_use_choices(),
+  tobacco_leaf_use = .tobacco_leaf_use_choices(),
+  fbs_trade_basis = .fbs_trade_basis_choices(),
+  residue_backcast = .cbs_residue_backcast_choices(),
+  bucket_coverage = .cbs_coverage_choices(),
+  method_cbs_account = c("source", "balance_residual")
+) {
+  structure(
+    list(
+      trade_recovery = rlang::arg_match(trade_recovery),
+      trade_zero = rlang::arg_match(trade_zero),
+      share_overflow = rlang::arg_match(share_overflow),
+      negative_supply = rlang::arg_match(negative_supply),
+      hist_trade_scale = rlang::arg_match(hist_trade_scale),
+      export_share_overflow = rlang::arg_match(export_share_overflow),
+      export_share_basis = rlang::arg_match(export_share_basis),
+      seed_backcast = rlang::arg_match(seed_backcast),
+      aggregate_proxy = rlang::arg_match(aggregate_proxy),
+      unmatched_processing = rlang::arg_match(unmatched_processing),
+      silk_basis = rlang::arg_match(silk_basis),
+      silk_duplicate_use = rlang::arg_match(silk_duplicate_use),
+      tobacco_leaf_use = rlang::arg_match(tobacco_leaf_use),
+      fbs_trade_basis = rlang::arg_match(fbs_trade_basis),
+      residue_backcast = rlang::arg_match(residue_backcast),
+      bucket_coverage = rlang::arg_match(bucket_coverage),
+      method_cbs_account = rlang::arg_match(method_cbs_account)
+    ),
+    class = "whep_cbs_options"
+  )
+}
+
+.validate_cbs_options <- function(options) {
+  if (!inherits(options, "whep_cbs_options")) {
+    cli::cli_abort(
+      "{.arg options} must be created with {.fn cbs_options}.",
+      class = "whep_cbs_invalid_options"
+    )
+  }
+  do.call(cbs_options, unclass(options))
+}
+
+#' Build commodity balance sheets
+#'
+#' @description
+#' Construct commodity balance sheets (CBS) from raw FAOSTAT data.
+#' This is a convenience wrapper that chains the three pipeline steps:
+#'
+#' 1. `.read_cbs()` — read & reformat FAOSTAT CBS data.
+#' 2. `.fix_cbs()` — processing calibration, trade imputation,
+#'    destiny filling, and final balancing.
+#' 3. `.qc_cbs()` — flag data-quality anomalies.
+#'
+#' @param primary_all A tibble of primary production, as returned by
+#'   [build_primary_production()].
+#' @param start_year Integer. First year to include. Default `1850`.
+#' @param end_year Integer. Last year to include. Default `2023`.
+#' @param smooth_carry_forward Logical. If `TRUE`, carry-forward tails
+#'   are replaced with a linear trend. Default `FALSE`.
+#' @param example Logical. If `TRUE`, return a small hardcoded example
+#'   tibble instead of reading remote data. Default `FALSE`.
+#' @param historical_data Optional harmonized historical CBS or production rows
+#'   to add before the CBS historical extension. May be a data frame or a path
+#'   to a parquet/csv file. CBS-shaped rows should provide `year`, `value`,
+#'   one of `area_code` or `polity_area_code`, one of `item_cbs_code` or
+#'   `item_prod_code`, and preferably `element`. Production-shaped rows without
+#'   `element` are accepted as `production` when their unit is tonnes.
+#'   **Rice supplied here is assumed to be on a paddy (rough-rice)
+#'   basis** and is multiplied by the paddy-to-milled extraction rate,
+#'   matching [build_primary_production()]; pre-divide by that rate if the
+#'   series is already milled. Default `NULL`.
+#' @param format One of `"long"` (default) or `"wide"`. `"long"` returns one row
+#'   per element. `"wide"` pivots the elements into columns, adds the live-animal
+#'   rows that the FAO sheet omits, and checks the supply-use identity. Both are
+#'   the same dataset; `"wide"` is what the IO model and the extensions consume.
+#' @param options Policy and methodology options created by [cbs_options()].
 #' @param .fixed_data Optional tibble with the same structure as the
 #'   output of the internal `.read_cbs() |> .fix_cbs()` steps. When
 #'   supplied, `primary_all` is ignored and the pipeline skips directly
@@ -691,43 +757,11 @@ build_commodity_balances <- function(
   example = FALSE,
   historical_data = NULL,
   format = c("long", "wide"),
-  trade_recovery = .cbs_trade_recovery_choices(),
-  trade_zero = .cbs_trade_zero_choices(),
-  share_overflow = .cbs_share_overflow_choices(),
-  negative_supply = .cbs_negative_supply_choices(),
-  hist_trade_scale = .hist_trade_scale_choices(),
-  export_share_overflow = .cbs_export_overflow_choices(),
-  export_share_basis = .cbs_export_basis_choices(),
-  seed_backcast = .cbs_seed_backcast_choices(),
-  aggregate_proxy = .cbs_aggregate_proxy_choices(),
-  unmatched_processing = .cbs_unmatched_proc_choices(),
-  silk_basis = .silk_basis_choices(),
-  silk_duplicate_use = .silk_duplicate_use_choices(),
-  tobacco_leaf_use = .tobacco_leaf_use_choices(),
-  fbs_trade_basis = .fbs_trade_basis_choices(),
-  residue_backcast = .cbs_residue_backcast_choices(),
-  bucket_coverage = .cbs_coverage_choices(),
-  method_cbs_account = c("source", "balance_residual"),
+  options = cbs_options(),
   .fixed_data = NULL
 ) {
   format <- rlang::arg_match(format)
-  method_cbs_account <- rlang::arg_match(method_cbs_account)
-  bucket_coverage <- rlang::arg_match(bucket_coverage)
-  trade_recovery <- rlang::arg_match(trade_recovery)
-  trade_zero <- rlang::arg_match(trade_zero)
-  share_overflow <- rlang::arg_match(share_overflow)
-  negative_supply <- rlang::arg_match(negative_supply)
-  hist_trade_scale <- rlang::arg_match(hist_trade_scale)
-  export_share_overflow <- rlang::arg_match(export_share_overflow)
-  export_share_basis <- rlang::arg_match(export_share_basis)
-  seed_backcast <- rlang::arg_match(seed_backcast)
-  aggregate_proxy <- rlang::arg_match(aggregate_proxy)
-  unmatched_processing <- rlang::arg_match(unmatched_processing)
-  silk_basis <- rlang::arg_match(silk_basis)
-  silk_duplicate_use <- rlang::arg_match(silk_duplicate_use)
-  tobacco_leaf_use <- rlang::arg_match(tobacco_leaf_use)
-  fbs_trade_basis <- rlang::arg_match(fbs_trade_basis)
-  residue_backcast <- rlang::arg_match(residue_backcast)
+  options <- .validate_cbs_options(options)
   if (example) {
     return(
       if (format == "wide") {
@@ -758,17 +792,17 @@ build_commodity_balances <- function(
       start_year,
       end_year,
       historical_data,
-      share_overflow = share_overflow,
-      negative_supply = negative_supply,
-      hist_trade_scale = hist_trade_scale,
-      seed_backcast = seed_backcast,
-      aggregate_proxy = aggregate_proxy,
-      silk_basis = silk_basis,
-      silk_duplicate_use = silk_duplicate_use,
-      tobacco_leaf_use = tobacco_leaf_use,
-      fbs_trade_basis = fbs_trade_basis,
-      residue_backcast = residue_backcast,
-      bucket_coverage = bucket_coverage
+      share_overflow = options$share_overflow,
+      negative_supply = options$negative_supply,
+      hist_trade_scale = options$hist_trade_scale,
+      seed_backcast = options$seed_backcast,
+      aggregate_proxy = options$aggregate_proxy,
+      silk_basis = options$silk_basis,
+      silk_duplicate_use = options$silk_duplicate_use,
+      tobacco_leaf_use = options$tobacco_leaf_use,
+      fbs_trade_basis = options$fbs_trade_basis,
+      residue_backcast = options$residue_backcast,
+      bucket_coverage = options$bucket_coverage
     )
     coverage_log <- attr(raw, ".cbs_coverage_log")
     scale_log <- attr(raw, ".hist_trade_scale_log")
@@ -778,11 +812,11 @@ build_commodity_balances <- function(
     palm_support <- attr(raw, "palm_kernel_support")
     fixed <- raw |>
       .fix_cbs(
-        trade_recovery = trade_recovery,
-        trade_zero = trade_zero,
-        export_share_overflow = export_share_overflow,
-        unmatched_processing = unmatched_processing,
-        export_share_basis = export_share_basis
+        trade_recovery = options$trade_recovery,
+        trade_zero = options$trade_zero,
+        export_share_overflow = options$export_share_overflow,
+        unmatched_processing = options$unmatched_processing,
+        export_share_basis = options$export_share_basis
       ) |>
       .attach_polity_identity(attr(raw, ".polity_identity"))
   } else {
@@ -791,96 +825,14 @@ build_commodity_balances <- function(
         "{.arg historical_data} is ignored when {.arg .fixed_data} is supplied."
       )
     }
-    if (bucket_coverage != "complete_sources") {
-      cli::cli_warn(
-        "{.arg bucket_coverage} is ignored when {.arg .fixed_data} is supplied."
-      )
-    }
-    if (trade_recovery != .cbs_trade_recovery_choices()[[1]]) {
-      cli::cli_warn(
-        "{.arg trade_recovery} is ignored when {.arg .fixed_data} is supplied."
-      )
-    }
-    if (trade_zero != "prefer_record") {
-      cli::cli_warn(
-        "{.arg trade_zero} is ignored when {.arg .fixed_data} is supplied."
-      )
-    }
-    if (share_overflow != "report") {
-      cli::cli_warn(
-        "{.arg share_overflow} is ignored when {.arg .fixed_data} is
-         supplied."
-      )
-    }
-    if (negative_supply != "floor") {
-      cli::cli_warn(
-        "{.arg negative_supply} is ignored when {.arg .fixed_data} is
-         supplied."
-      )
-    }
-    if (hist_trade_scale != "correct") {
-      cli::cli_warn(
-        "{.arg hist_trade_scale} is ignored when {.arg .fixed_data} is \
-         supplied."
-      )
-    }
-    if (export_share_overflow != "report") {
-      cli::cli_warn(
-        "{.arg export_share_overflow} is ignored when {.arg .fixed_data} is \
-         supplied."
-      )
-    }
-    if (export_share_basis != "current") {
-      cli::cli_warn(
-        "{.arg export_share_basis} is ignored when {.arg .fixed_data} is \
-         supplied."
-      )
-    }
-    if (seed_backcast != "area_rate") {
-      cli::cli_warn(
-        "{.arg seed_backcast} is ignored when {.arg .fixed_data} is supplied."
-      )
-    }
-    if (aggregate_proxy != "member_sum") {
-      cli::cli_warn(
-        "{.arg aggregate_proxy} is ignored when {.arg .fixed_data} is \
-         supplied."
-      )
-    }
-    if (unmatched_processing != "other_uses") {
-      cli::cli_warn(
-        "{.arg unmatched_processing} is ignored when {.arg .fixed_data} is \
-         supplied."
-      )
-    }
-    if (silk_basis != "cocoon") {
-      cli::cli_warn(
-        "{.arg silk_basis} is ignored when {.arg .fixed_data} is supplied."
-      )
-    }
-    if (silk_duplicate_use != "residual") {
-      cli::cli_warn(
-        "{.arg silk_duplicate_use} is ignored when {.arg .fixed_data} is \
-         supplied."
-      )
-    }
-    if (tobacco_leaf_use != "as_published") {
-      cli::cli_warn(
-        "{.arg tobacco_leaf_use} is ignored when {.arg .fixed_data} is \
-         supplied."
-      )
-    }
-    if (fbs_trade_basis != "rebased") {
-      cli::cli_warn(
-        "{.arg fbs_trade_basis} is ignored when {.arg .fixed_data} is \
-         supplied."
-      )
-    }
-    if (residue_backcast != "own_method") {
-      cli::cli_warn(
-        "{.arg residue_backcast} is ignored when {.arg .fixed_data} is \
-         supplied."
-      )
+    defaults <- cbs_options()
+    ignored_opts <- setdiff(names(defaults), "method_cbs_account")
+    for (opt_name in ignored_opts) {
+      if (!identical(options[[opt_name]], defaults[[opt_name]])) {
+        cli::cli_warn(
+          "{.arg {opt_name}} is ignored when {.arg .fixed_data} is supplied."
+        )
+      }
     }
     fixed <- data.table::copy(.fixed_data)
   }
@@ -889,10 +841,14 @@ build_commodity_balances <- function(
     .qc_cbs(smooth = smooth_carry_forward) |>
     .format_cbs_output() |>
     .report_negative_cbs_values(
-      negative_supply = if (is.null(.fixed_data)) negative_supply
+      negative_supply = if (is.null(.fixed_data)) options$negative_supply
     )
   source_accounts <- .cbs_account_ledger(source_accounts)
-  long <- .cbs_restore_accounts(long, source_accounts, method_cbs_account)
+  long <- .cbs_restore_accounts(
+    long,
+    source_accounts,
+    options$method_cbs_account
+  )
   long <- .cbs_stamp_coverage(long, coverage_log)
   attr(long, "hist_trade_scale_log") <- scale_log
   # Keep the exact crop mix behind the feed rows, including the backcast
@@ -4475,7 +4431,7 @@ build_processing_coefs <- function(
   cbs_hist <- cbs_hist |>
     dplyr::select(-dplyr::any_of(c("source", "area", "fao_flag")))
 
-  cbs_hist <- .cbs_complete_year_nesting_dt(
+  cbs_hist <- .complete_year_nesting_dt(
     cbs_hist,
     id_cols = c("area_code", "item_cbs", "item_cbs_code", "element"),
     years = years[years < 1962]
@@ -4509,35 +4465,6 @@ build_processing_coefs <- function(
   dplyr::bind_rows(
     cbs_hist_pre,
     cbs_raw0 |> dplyr::filter(year > 1960)
-  )
-}
-
-.cbs_complete_year_nesting_dt <- function(df, id_cols, years = NULL) {
-  dt <- data.table::as.data.table(df)
-  complete_years <- if (is.null(years)) {
-    sort(unique(dt$year))
-  } else {
-    sort(unique(years))
-  }
-  years_dt <- data.table::data.table(year = complete_years)
-  keys_dt <- unique(dt[, id_cols, with = FALSE])
-  years_dt[, .cross_key := 1L]
-  keys_dt[, .cross_key := 1L]
-  skeleton <- merge(
-    years_dt,
-    keys_dt,
-    by = ".cross_key",
-    allow.cartesian = TRUE,
-    sort = FALSE
-  )
-  skeleton[, .cross_key := NULL]
-
-  merge(
-    skeleton,
-    dt,
-    by = c("year", id_cols),
-    all.x = TRUE,
-    sort = FALSE
   )
 }
 
@@ -5216,7 +5143,6 @@ build_processing_coefs <- function(
 }
 
 .fill_share_columns <- function(df) {
-  # Batch-fill all share columns using fully vectorized nafill approach.
   cols <- c(
     "food_share",
     "feed_share",
@@ -5228,84 +5154,19 @@ build_processing_coefs <- function(
   # Grouped and ordered on the CODE alone: the label adds nothing to a key the
   # code already determines, and a second label would split the run-length
   # groups below without moving a value (whep#709).
-  by_cols <- c(
-    "area_code",
-    "item_cbs",
-    "item_cbs_code"
-  )
-
+  by_cols <- c("area_code", "item_cbs", "item_cbs_code")
   if (!data.table::is.data.table(df)) {
     data.table::setDT(df)
   }
   data.table::setorderv(df, c(by_cols, "year"))
-
-  grp <- data.table::rleidv(df, cols = by_cols)
-  tm <- df[["year"]]
-  nn <- length(tm)
-
   for (col in cols) {
-    val <- df[[col]]
-    is_na <- is.na(val)
-    if (!any(is_na)) {
-      data.table::set(
-        df,
-        j = paste0("source_", col),
-        value = rep("Original", nn)
-      )
-      next
-    }
-
-    locf_raw <- data.table::nafill(val, "locf")
-    nocb_raw <- data.table::nafill(val, "nocb")
-
-    valid_idx <- ifelse(!is_na, seq_len(nn), NA_integer_)
-    locf_idx <- data.table::nafill(valid_idx, "locf")
-    nocb_idx <- data.table::nafill(valid_idx, "nocb")
-
-    locf_ok <- !is.na(locf_idx) & grp[locf_idx] == grp
-    nocb_ok <- !is.na(nocb_idx) & grp[nocb_idx] == grp
-
-    locf <- data.table::fifelse(locf_ok, locf_raw, NA_real_)
-    nocb <- data.table::fifelse(nocb_ok, nocb_raw, NA_real_)
-
-    filled <- val
-    source <- data.table::fifelse(is_na, "Gap not filled", "Original")
-
-    # Interpolation
-    time_valid <- data.table::fifelse(!is_na, tm, NA_real_)
-    tl <- data.table::fifelse(
-      locf_ok,
-      data.table::nafill(time_valid, "locf"),
-      NA_real_
+    df <- fill_linear(
+      df,
+      !!rlang::sym(col),
+      year,
+      .by = by_cols,
+      .copy = FALSE
     )
-    tn <- data.table::fifelse(
-      nocb_ok,
-      data.table::nafill(time_valid, "nocb"),
-      NA_real_
-    )
-    denom <- tn - tl
-    frac <- data.table::fifelse(
-      !is.na(denom) & denom != 0,
-      (tm - tl) / denom,
-      NA_real_
-    )
-    interp <- locf + (nocb - locf) * frac
-    mask <- is_na & !is.na(interp) & locf_ok & nocb_ok
-    filled[mask] <- interp[mask]
-    source[mask] <- "Linear interpolation"
-
-    # Carry backward
-    mask <- is_na & !locf_ok & nocb_ok
-    filled[mask] <- nocb[mask]
-    source[mask] <- "First value carried backwards"
-
-    # Carry forward
-    mask <- is_na & locf_ok & !nocb_ok
-    filled[mask] <- locf[mask]
-    source[mask] <- "Last value carried forward"
-
-    data.table::set(df, j = col, value = filled)
-    data.table::set(df, j = paste0("source_", col), value = source)
   }
   df
 }

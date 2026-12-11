@@ -613,9 +613,6 @@ if (!nzchar(Sys.getenv("VAL_ND_FORCE")) && !file.exists(nd_cache)) {
   }
 }
 
-cat("\n=== WHEP validation scorecard ===\n")
-dplyr::bind_rows(scores$rows) |> print(n = Inf, width = Inf)
-
 # S1. admin-unit drift (external, vs the compiled subnational panel) ------------
 # T18a (#1000): how much within-country geography a spatialization pattern
 # frozen at one reference year cannot represent. The panel is an internal

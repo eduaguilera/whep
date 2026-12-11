@@ -911,16 +911,15 @@ intens_traj_plot <- function(out_dir = NULL) {
 
   # ---- Combine ----
   df <- cropland_area |>
-    dplyr::rename(year_dup = year) |
     dplyr::left_join(crop_production, by = "year") |>
-      dplyr::left_join(fertilizer_input, by = "year") |>
-      dplyr::mutate(
-        # Crop productivity (kg N / ha)
-        land_productivity = (crop_N * 1000) / cropland_area,
+    dplyr::left_join(fertilizer_input, by = "year") |>
+    dplyr::mutate(
+      # Crop productivity (kg N / ha)
+      land_productivity = (crop_N * 1000) / cropland_area,
 
-        # Nitrogen intensity (kg N / ha)
-        nitrogen_intensity = (fertilizer_N * 1000) / cropland_area
-      )
+      # Nitrogen intensity (kg N / ha)
+      nitrogen_intensity = (fertilizer_N * 1000) / cropland_area
+    )
 
   # ---- Plot ----
   p <- ggplot2::ggplot(
@@ -1963,7 +1962,7 @@ system_shares_plot <- function() {
 }
 
 
-ext_dep_plot_national <- function() {
+ext_dep_plot_national <- function(out_dir = NULL) {
   # ---- Load national data ----
   flows <- create_n_nat_destiny()
 
@@ -2086,13 +2085,15 @@ ext_dep_plot_national <- function() {
 
   print(p1)
 
-  ggplot2::ggsave(
-    "C:/PhD/plots/intensification_specialisation_indicators/ext_dependency.jpeg",
-    plot = p1,
-    width = 10,
-    height = 5,
-    dpi = 300
-  )
+  if (!is.null(out_dir)) {
+    ggplot2::ggsave(
+      file.path(out_dir, "ext_dependency.jpeg"),
+      plot = p1,
+      width = 10,
+      height = 5,
+      dpi = 300
+    )
+  }
 
   # ---- Plot 2: Composition ----
   df_long <- df |>
@@ -2148,13 +2149,15 @@ ext_dep_plot_national <- function() {
 
   print(p2)
 
-  ggplot2::ggsave(
-    "C:/PhD/plots/intensification_specialisation_indicators/ext_composition.jpeg",
-    plot = p2,
-    width = 10,
-    height = 5,
-    dpi = 300
-  )
+  if (!is.null(out_dir)) {
+    ggplot2::ggsave(
+      file.path(out_dir, "ext_composition.jpeg"),
+      plot = p2,
+      width = 10,
+      height = 5,
+      dpi = 300
+    )
+  }
 
   list(
     dependency_plot = p1,
@@ -2164,9 +2167,8 @@ ext_dep_plot_national <- function() {
 }
 
 
-external_dependency_maps <- function(
-  shapefile_path = "C:/PhD/GRAFS/Production Boxes/Final Files/Inputs/ne_10m_admin_1_states_provinces.shp"
-) {
+external_dependency_maps <- function(shapefile_path = NULL, out_dir = NULL) {
+  shapefile_path <- .provinces_shapefile(shapefile_path)
   flows <- create_n_prov_destiny()
   df_period <- .calc_end_provincial(flows)
   sf_spain <- .load_spain_sf(shapefile_path)
@@ -2203,21 +2205,22 @@ external_dependency_maps <- function(
 
   print(p)
 
-  ggplot2::ggsave(
-    "C:/PhD/plots/intensification_specialisation_indicators/external_dependency_map.jpeg",
-    plot = p,
-    width = 14,
-    height = 4.5,
-    dpi = 300
-  )
+  if (!is.null(out_dir)) {
+    ggplot2::ggsave(
+      file.path(out_dir, "external_dependency_map.jpeg"),
+      plot = p,
+      width = 14,
+      height = 4.5,
+      dpi = 300
+    )
+  }
 
   list(plot = p, data = df_period)
 }
 
 
-n_productivity_maps <- function(
-  shapefile_path = "C:/PhD/GRAFS/Production Boxes/Final Files/Inputs/ne_10m_admin_1_states_provinces.shp"
-) {
+n_productivity_maps <- function(shapefile_path = NULL, out_dir = NULL) {
+  shapefile_path <- .provinces_shapefile(shapefile_path)
   flows <- create_n_prov_destiny()
   npp_ygpit <- whep_read_file("npp_ygpit") |> dplyr::rename_with(tolower)
   df_period <- .calc_n_productivity_prov(flows, npp_ygpit)
@@ -2254,13 +2257,15 @@ n_productivity_maps <- function(
 
   print(p)
 
-  ggplot2::ggsave(
-    "C:/PhD/plots/intensification_specialisation_indicators/n_productivity_map.jpeg",
-    plot = p,
-    width = 14,
-    height = 4.5,
-    dpi = 300
-  )
+  if (!is.null(out_dir)) {
+    ggplot2::ggsave(
+      file.path(out_dir, "n_productivity_map.jpeg"),
+      plot = p,
+      width = 14,
+      height = 4.5,
+      dpi = 300
+    )
+  }
 
   list(plot = p, data = df_period)
 }

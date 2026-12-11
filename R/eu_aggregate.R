@@ -78,13 +78,19 @@
 }
 
 # `whep::polities` is an sf object, so its geometry column has to be dropped
-# before dplyr will group it.
-.iso3_last_polity_year <- function() {
+# before dplyr will group it. Filter out dead (retired/superseded) polities so
+# a retired row carrying an open end_year cannot mark a dissolved ISO3 extant.
+.iso3_last_polity_year <- function(polities_tbl = whep::polities) {
   tibble::tibble(
-    iso3_code = whep::polities$iso3_code,
-    end_year = whep::polities$end_year
+    iso3_code = polities_tbl$iso3_code,
+    end_year = polities_tbl$end_year,
+    wiki_status = polities_tbl$wiki_status
   ) |>
-    dplyr::filter(!is.na(.data$iso3_code), !is.na(.data$end_year)) |>
+    dplyr::filter(
+      .polity_is_live(.data$wiki_status),
+      !is.na(.data$iso3_code),
+      !is.na(.data$end_year)
+    ) |>
     dplyr::summarise(
       last_year = max(.data$end_year),
       .by = "iso3_code"

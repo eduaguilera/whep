@@ -174,51 +174,10 @@ create_typo_ts_plot <- function(
       )
     )
 
-  layer_name <- tools::file_path_sans_ext(basename(shapefile_path))
-  sf_provinces <- sf::st_read(
-    shapefile_path,
-    query = paste0("SELECT * FROM ", layer_name, " WHERE iso_a2='ES'"),
-    quiet = TRUE
-  )
+  sf_provinces <- .read_spain_provinces(shapefile_path) |>
+    .clean_spain_provinces()
 
-  province_col <- intersect(
-    c("NAME_1", "name", "NAME", "province"),
-    colnames(sf_provinces)
-  )[1]
-
-  sf_provinces <- sf_provinces |>
-    dplyr::mutate(
-      name_clean = stringi::stri_trans_general(
-        .data[[province_col]],
-        "Latin-ASCII"
-      ),
-      name_clean = gsub(" ", "_", name_clean)
-    )
-
-  sf_provinces$name_clean[sf_provinces$name_clean == "La_Rioja"] <- "Rioja"
-  sf_provinces$name_clean[sf_provinces$name_clean == "Alava"] <- "Araba"
-  sf_provinces$name_clean[sf_provinces$name_clean == "Lerida"] <- "Lleida"
-  sf_provinces$name_clean[sf_provinces$name_clean == "Castellon"] <- "Castello"
-  sf_provinces$name_clean[sf_provinces$name_clean == "La_Coruna"] <- "A_Coruna"
-  sf_provinces$name_clean[sf_provinces$name_clean == "Orense"] <- "Ourense"
-  sf_provinces$name_clean[sf_provinces$name_clean == "Gerona"] <- "Girona"
-
-  sf_provinces <- sf_provinces[
-    !sf_provinces$name_clean %in% c("Las_Palmas", "Tenerife"),
-  ]
-
-  typology_colors <- c(
-    "Specialized cropping systems (intensive)" = "#F7DD5A",
-    "Specialized cropping systems (extensive)" = "#FFF7C2",
-    "Specialized livestock systems (intensive)" = "#b3001b",
-    "Specialized livestock systems (extensive)" = "#C94F6B",
-    "Disconnected crop-livestock systems (intensive)" = "#E67E00",
-    "Disconnected crop-livestock systems (extensive)" = "#F6A640",
-    "Connected crop-livestock systems (intensive)" = "#7A4F20",
-    "Connected crop-livestock systems (extensive)" = "#AF814B",
-    "Semi-natural agroecosystems" = "#66a61e",
-    "Urban systems" = "#6A5ACD"
-  )
+  typology_colors <- .spain_typology_colors()
 
   typology_levels <- c(
     "Specialized cropping systems (intensive)",
@@ -402,60 +361,4 @@ create_typo_ts_plot <- function(
   }
 
   indicators
-}
-
-create_typology_decision_tree <- function() {
-  DiagrammeR::grViz(
-    '
-  digraph decision_tree {
-    graph [rankdir=TB, fontname="Arial", nodesep=0.05, ranksep=0.5]
-    node [shape=rectangle, style=filled, fillcolor=white,
-          fontname="Arial", fontsize=10, margin="0.1,0.08"]
-    edge [fontname="Arial", fontsize=9]
-
-    q_urban    [label="Human consumption > Total agricultural production"]
-    q_semi     [label="Semi-natural production > Crop production"]
-    q_crop     [label="Crop production > Animal ingestion"]
-    q_crop_int [label="Synthetic share > 40% & Crop productivity >= 10 kg N/ha"]
-    q_ls_cond  [label="Livestock density > 0.25 LU/ha & Imported feed share > 60%\n& Feed from semi-natural share < 40%"]
-    q_ls_dens  [label="Livestock density > 0.3 LU/ha"]
-    q_conn     [label="Local feed share > 30% & Manure share > 25%"]
-    q_conn_pr  [label="Crop productivity >= 30 kg N/ha"]
-    q_disc     [label="Local feed share < 60% & Manure share < 60%"]
-
-    r_urban  [label="Urban system", fillcolor=white, fontcolor="#6A5ACD", color="#6A5ACD", style="dashed,filled", penwidth=2]
-    r_semi   [label="Semi-natural\nagroecosystem",             fillcolor="#66a61e",  fontcolor=white]
-    r_cr_int [label="Specialized cropping\n(intensive)",       fillcolor="#F7DD5A",  fontcolor=black]
-    r_cr_ext [label="Specialized cropping\n(extensive)",       fillcolor="#FFF7C2",  fontcolor=black]
-    r_ls_int [label="Specialized livestock\n(intensive)",      fillcolor="#b3001b",  fontcolor=white]
-    r_ls_ext [label="Specialized livestock\n(extensive)",      fillcolor="#C94F6B",  fontcolor=white]
-    r_co_int [label="Connected crop-livestock\n(intensive)",   fillcolor="#7A4F20",  fontcolor=white]
-    r_co_ext [label="Connected crop-livestock\n(extensive)",   fillcolor="#AF814B",  fontcolor=white]
-    r_di_int [label="Disconnected crop-livestock\n(intensive)",fillcolor="#E67E00",  fontcolor=white]
-    r_di_ext [label="Disconnected crop-livestock\n(extensive)",fillcolor="#F6A640",  fontcolor=black]
-
-    {rank=same; r_semi; r_cr_int; r_cr_ext; r_ls_int; r_ls_ext; r_co_int; r_co_ext; r_di_int; r_di_ext; r_urban}
-    r_semi -> r_cr_int -> r_cr_ext -> r_ls_int -> r_ls_ext -> r_co_int -> r_co_ext -> r_di_int -> r_di_ext -> r_urban [style=invis]
-
-    q_urban    -> r_urban    [label="Yes"]
-    q_urban    -> q_semi     [label="No"]
-    q_semi     -> r_semi     [label="Yes"]
-    q_semi     -> q_crop     [label="No"]
-    q_crop     -> q_crop_int [label="Yes"]
-    q_crop     -> q_ls_cond  [label="No"]
-    q_crop_int -> r_cr_int   [label="Yes"]
-    q_crop_int -> r_cr_ext   [label="No"]
-    q_ls_cond  -> q_ls_dens  [label="Yes"]
-    q_ls_dens  -> r_ls_int   [label="Yes"]
-    q_ls_dens  -> r_ls_ext   [label="No"]
-    q_ls_cond  -> q_conn     [label="No"]
-    q_conn     -> q_conn_pr  [label="Yes"]
-    q_conn_pr  -> r_co_int   [label="Yes"]
-    q_conn_pr  -> r_co_ext   [label="No"]
-    q_conn     -> q_disc     [label="No"]
-    q_disc     -> r_di_int   [label="Yes"]
-    q_disc     -> r_di_ext   [label="No"]
-  }
-  '
-  )
 }

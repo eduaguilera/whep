@@ -66,7 +66,6 @@ test_that("every year-less territory-keyed dataset is registered", {
     found,
     c(
       "regions_full",
-      "polities_cats",
       "gleam_geographic_hierarchy",
       "mueller_synthetic_n",
       "crops_manure_n",
@@ -147,7 +146,7 @@ test_that("the legacy polity prefix is not a polity code, and says so", {
   # because a column named for an identity it does not hold is what made a
   # join from these tables to `polities` come back empty with nothing warning;
   # a future rebuild reinstating that name would restore the trap silently.
-  purrr::walk(c("regions_full", "polities_cats"), function(object) {
+  purrr::walk(c("regions_full"), function(object) {
     value <- .registry_object(object)
     expect_false("polity_code" %in% names(value))
     expect_true("legacy_polity_prefix" %in% names(value))

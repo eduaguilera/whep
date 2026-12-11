@@ -259,7 +259,6 @@ test_that("regions_full sets fabio_code from cbs, with seven exceptions", {
 test_that("published area tables carry no mojibake in any label", {
   tables <- c(
     "regions_full",
-    "polities_cats",
     "polity_area_crosswalk",
     "polities"
   )

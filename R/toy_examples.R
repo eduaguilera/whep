@@ -139,14 +139,13 @@
     ~lon, ~lat, ~area_code, ~item_prod_code, ~year, ~crop_area_ha,
     ~residue_c_mgc_ha_yr, ~root_c_mgc_ha_yr, ~weed_c_mgc_ha_yr,
     ~manure_c_mgc_ha_yr, ~total_c_input_mgc_ha_yr, ~humified_fraction,
-    0.25, 0.25, 1L, "15", 2020L, 30, 1.5, 1.0, 0.25, 0.5, 3.25, 0.156083313609467,
-    0.75, 0.25, 1L, "15", 2020L, 10, 1.5, 1.0, 0.25, 0.5, 3.25, 0.156083313609467,
-    0.25, 0.25, 1L, "27", 2020L, 5, 1.5, 0.5, 0.25, 0.5, 2.75, 0.152053748675567,
-    0.75, 0.25, 1L, "27", 2020L, 15, 1.5, 0.5, 0.25, 0.5, 2.75, 0.152053748675567
+    0.25, 0.25, 1L, "15", 2020L, 100, 1.5, 1.0, 0.25, 0.5, 3.25, 0.156083313609467,
+    0.75, 0.25, 1L, "15", 2020L, 50, 1.5, 1.0, 0.25, 0.5, 3.25, 0.156083313609467,
+    0.25, 0.25, 1L, "27", 2020L, 60, 1.5, 0.5, 0.25, 0.5, 2.75, 0.152053748675567,
+    0.75, 0.25, 1L, "27", 2020L, 40, 1.5, 0.5, 0.25, 0.5, 2.75, 0.152053748675567
   ) |>
     dplyr::mutate(
       method_c_input = "humified_weighted",
-      crop_area_ha = c(100, 50, 60, 40),
       method_unspatialized = "fodder_pattern",
       method_crop_weights = "spatialized",
       method_manure_placement = "livestock"

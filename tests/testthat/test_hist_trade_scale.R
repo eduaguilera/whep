@@ -258,7 +258,7 @@ test_that(".read_historical_trade reads wider and trims back for correct", {
 test_that("\"correct\" is the default hist_trade_scale", {
   expect_identical(whep:::.hist_trade_scale_choices()[[1]], "correct")
   expect_identical(
-    eval(formals(whep::build_commodity_balances)$hist_trade_scale)[[1]],
+    whep::cbs_options()$hist_trade_scale,
     "correct"
   )
 })

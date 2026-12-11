@@ -54,11 +54,12 @@
     boundary <- .nbx_boundary(critical_kgn_ha)
   }
   boundary$indicator <- indicator
+  metric <- if (identical(indicator, "total_input")) "input" else indicator
   whep::build_n_boundary_exceedance(
-    actual = .nbx_actual(values, indicator),
-    boundary = boundary,
-    indicator = indicator,
-    land_class = "ara",
+    surplus = .nbx_actual(values, indicator),
+    critical = boundary,
+    metric = metric,
+    land_use = "ara",
     impact_scope = "mi",
     allocation_scenario = "yield_gap",
     resolution = resolution,
@@ -282,17 +283,17 @@ testthat::test_that("comparison years must be supplied explicitly", {
 testthat::test_that("unsupported grid modes hard-error before calculation", {
   testthat::expect_error(
     whep::build_n_boundary_exceedance(
-      actual = tibble::tibble(),
-      boundary = tibble::tibble(),
+      surplus = tibble::tibble(),
+      critical = tibble::tibble(),
       allocation_scenario = "no_increase"
     ),
     "no-increase|no_increase|upstream"
   )
   testthat::expect_error(
     whep::build_n_boundary_exceedance(
-      actual = tibble::tibble(),
-      boundary = tibble::tibble(),
-      indicator = "new_fixation"
+      surplus = tibble::tibble(),
+      critical = tibble::tibble(),
+      metric = "new_fixation"
     ),
     "new.fixation|new_fixation|surface"
   )
@@ -347,10 +348,10 @@ testthat::test_that("build_n_boundary_exceedance example uses the real path", {
   boundary$indicator <- "total_input"
   boundary$land_class <- land_class
   whep::build_n_boundary_exceedance(
-    actual = actual,
-    boundary = boundary,
-    indicator = "total_input",
-    land_class = land_class,
+    surplus = actual,
+    critical = boundary,
+    metric = "input",
+    land_use = land_class,
     impact_scope = "mi",
     allocation_scenario = "yield_gap",
     resolution = "grid",
@@ -384,11 +385,12 @@ testthat::test_that("the land class selects which crop rows are compared", {
   actual$item_cbs_code <- c(2501L, NA_integer_)
   boundary <- .nbx_boundary()
   boundary$indicator <- indicator
+  metric <- if (identical(indicator, "total_input")) "input" else indicator
   whep::build_n_boundary_exceedance(
-    actual = actual,
-    boundary = boundary,
-    indicator = indicator,
-    land_class = "ara",
+    surplus = actual,
+    critical = boundary,
+    metric = metric,
+    land_use = "ara",
     impact_scope = "mi",
     allocation_scenario = "yield_gap",
     resolution = "grid",
@@ -1577,4 +1579,11 @@ testthat::test_that("grassland-split layers must share the critical method", {
     whep:::.nbx_critical_method(tibble::tibble(x = 1), list(), FALSE),
     "archive"
   )
+})
+
+testthat::test_that("build_n_boundary_exceedance drops legacy alias arguments", {
+  fmls <- names(formals(whep::build_n_boundary_exceedance))
+  testthat::expect_false(any(
+    c("actual", "boundary", "indicator", "land_class", "cell_polity") %in% fmls
+  ))
 })

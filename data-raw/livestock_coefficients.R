@@ -308,20 +308,6 @@ parse_feed_digestibility <- function(raw) {
       !stringr::str_detect(number, "(?i)(roughage|cereal|by-product|\\*)")
     ) |>
     dplyr::mutate(
-      # Assign feed category based on position
-      feed_category = dplyr::case_when(
-        as.numeric(number) <= 15 ~
-          dplyr::case_when(
-            as.numeric(number) <= 6 ~ "Roughages",
-            as.numeric(number) <= 15 ~ "Roughages",
-            .default = NA_character_
-          ),
-        .default = NA_character_
-      )
-    ) |>
-    # Reassign categories properly using original row position
-    dplyr::select(-feed_category) |>
-    dplyr::mutate(
       number = as.integer(number),
       # Remove asterisks from values before converting
       gross_energy_mj_kg = as.numeric(

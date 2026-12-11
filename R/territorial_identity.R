@@ -56,14 +56,14 @@
 #'
 #' # The trap this register exists to make visible
 #'
-#' [regions_full] and [polities_cats] carry a column of ISO3-like stems
+#' [regions_full] carries a column of ISO3-like stems
 #' (`"AFG"`, `"ROW"`, `"RAFR"`) kept for older callers, of which **not one value
 #' is a [polities] code**. Until whep#687 that column was literally named
-#' `polity_code`, so a join from either dataset to [polities] or
+#' `polity_code`, so a join from `regions_full` to [polities] or
 #' [polity_area_crosswalk] on the one column whose name promised identity came
 #' back empty and nothing warned. It is now `legacy_polity_prefix`, which claims
-#' nothing. Their real carrier is `reporting_polity_code`, a [polities] code on
-#' all 259 of `regions_full`'s non-`NA` rows and all 198 of `polities_cats`'s.
+#' nothing. Its real carrier is `reporting_polity_code`, a [polities] code on
+#' all 259 of `regions_full`'s non-`NA` rows.
 #'
 #' [polity_area_crosswalk] vendors the same stems, and shipped them under
 #' `reporting_polity_code` — the name that means the opposite — until whep#711
@@ -158,16 +158,6 @@ polity_identity_conventions <- function(kind = NULL) {
     "add_polity_code(year_column = NULL)",
     "A registry of the areas that report today, so the present-day polity is
      what it means; legacy_polity_prefix is an ISO3-like stem and is not one.",
-    "polities_cats",
-    "package_data",
-    "legacy_polity_prefix, polity_name, iso3c, uISO3c, polity_area_code,
-     reporting_polity_code",
-    "present_day_polity",
-    "carried",
-    "reporting_polity_code",
-    "add_polity_code(year_column = NULL)",
-    "The sovereign-country subset of regions_full, derived from it, so it
-     carries the same present-day identity.",
     "gleam_geographic_hierarchy",
     "package_data",
     "iso3, country, reporting_polity_code",

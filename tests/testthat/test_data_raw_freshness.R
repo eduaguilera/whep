@@ -59,6 +59,7 @@
     "europe_fao_spain_trade.R",
     "feed_coefficients.R",
     "harmonization_tables.R",
+    "items_tables.R",
     "nitrogen_refs.R",
     "regime_yield_crop_mapping.R",
     "sjos_n_coefficients.R",
@@ -73,12 +74,10 @@
 .externally_built_datasets <- function() {
   tibble::tribble(
     ~dataset,                        ~builder,                   ~blocked_by,
-    "items_cbs",                     "table_mappings.R",         "WHEP_POLITIES_GPKG",
-    "items_prod",                    "table_mappings.R",         "WHEP_POLITIES_GPKG",
     "polities",                      "table_mappings.R",         "WHEP_POLITIES_GPKG",
     "polity_area_crosswalk",         "table_mappings.R",         "WHEP_POLITIES_GPKG",
     "polity_label_aliases",          "table_mappings.R",         "WHEP_POLITIES_GPKG",
-      "polity_containment",            "table_mappings.R",         "WHEP_POLITIES_GPKG",
+    "polity_containment",            "table_mappings.R",         "WHEP_POLITIES_GPKG",
     "polity_label_item_corrections", "table_mappings.R",         "WHEP_POLITIES_GPKG",
     "coello_synthetic_n",            "coello_synthetic_n.R",     "WHEP_COELLO_DIR",
     "livestock_coefs",               "livestock_coefficients.R", "openxlsx"

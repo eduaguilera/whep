@@ -1,9 +1,3 @@
-items_cbs <- here::here("inst", "extdata", "items_cbs.csv") |>
-  readr::read_csv()
-
-items_prod <- here::here("inst", "extdata", "items_prod.csv") |>
-  readr::read_csv()
-
 whep_polities_gpkg <- Sys.getenv(
   "WHEP_POLITIES_GPKG",
   unset = path.expand("~/whep-polities/data/final/polities_database.gpkg")
@@ -1380,8 +1374,6 @@ cli::cli_inform(c(
   "i" = "Rows by status/source: {paste0(status_source$cell, collapse = ', ')}."
 ))
 
-usethis::use_data(items_cbs, overwrite = TRUE)
-usethis::use_data(items_prod, overwrite = TRUE)
 usethis::use_data(polities, overwrite = TRUE, compress = "xz")
 usethis::use_data(polity_area_crosswalk, overwrite = TRUE)
 usethis::use_data(polity_label_aliases, overwrite = TRUE)

@@ -131,7 +131,7 @@ read_luh2_landuse <- function(
 
   grid <- states |>
     .luh2_map_classes() |>
-    dplyr::mutate(area_ha = .data$fraction * .luh2_cell_area_ha(.data$lat))
+    dplyr::mutate(area_ha = .data$fraction * .cell_area_ha_lat(.data$lat))
 
   # attach_provenance() goes last: .add_reporting_polity_columns() reshapes the
   # table, and an attribute set before it would not survive.
@@ -174,18 +174,6 @@ read_luh2_landuse <- function(
     "secdn", "natural",
     "urban", "urban"
   )
-}
-
-# Spherical area (ha) of a 0.5-degree grid cell centred at latitude `lat`:
-# R^2 * dlon * (sin(lat + dlat/2) - sin(lat - dlat/2)). A cell at the equator is
-# ~3091 km2 = 309100 ha, shrinking with cos(lat).
-.luh2_cell_area_ha <- function(lat) {
-  earth_radius_m <- 6371000
-  half_step_rad <- 0.25 * pi / 180
-  lon_step_rad <- 0.5 * pi / 180
-  band <- sin(lat * pi / 180 + half_step_rad) -
-    sin(lat * pi / 180 - half_step_rad)
-  earth_radius_m^2 * lon_step_rad * band / 1e4
 }
 
 # Assign each cell to its overlapping polities via the support table and, for
@@ -493,7 +481,7 @@ read_luh2_landuse <- function(
     .(state_area = sum(fraction * native_area)),
     by = .(lon = lon5, lat = lat5, land_use)
   ]
-  agg[, fraction := state_area / .luh2_cell_area_ha(lat)]
+  agg[, fraction := state_area / .cell_area_ha_lat(lat)]
   agg[, year := as.integer(year)]
   tibble::as_tibble(agg[, .(lon, lat, year, land_use, fraction)])
 }

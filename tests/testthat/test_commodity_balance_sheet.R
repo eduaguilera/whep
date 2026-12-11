@@ -420,10 +420,7 @@ testthat::test_that("every CBS entry point defaults to trade recovery", {
   )
   testthat::expect_equal(seen, rep("byproduct_residual", 3))
   testthat::expect_equal(
-    eval(
-      formals(whep::build_commodity_balances)$trade_recovery,
-      envir = asNamespace("whep")
-    )[[1]],
+    whep::cbs_options()$trade_recovery,
     "byproduct_residual"
   )
 })
@@ -529,6 +526,17 @@ testthat::test_that("'abort' is not swallowed by the read's tryCatch", {
   testthat::expect_error(
     .get_livestock_trade_totals(c(961L, 1053L), "abort"),
     class = "whep_unhandled_trade_unit"
+  )
+})
+
+testthat::test_that(".get_livestock_trade_totals aborts on read error instead of returning zero", {
+  local_mocked_bindings(
+    whep_read_file = function(...) cli::cli_abort("simulated pin read failure")
+  )
+
+  testthat::expect_error(
+    .get_livestock_trade_totals(c(961L, 1053L)),
+    class = "whep_livestock_trade_read_error"
   )
 })
 

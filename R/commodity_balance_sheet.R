@@ -379,19 +379,20 @@ get_livestock_cbs <- function(
       ) |>
       .map_livestock_trade_polities(),
     error = function(e) {
-      # A refused unit is a deliberate stop, not a failed read: let it out
-      # instead of degrading `method_head_units = "abort"` into a warning.
+      # A refused unit is a deliberate stop, not a failed read: re-signal it
+      # directly so callers matching `whep_unhandled_trade_unit` still catch it.
       if (inherits(e, "whep_unhandled_trade_unit")) {
         rlang::cnd_signal(e)
       }
-      cli::cli_warn(
-        "Could not read bilateral trade for livestock: {e$message}"
+      cli::cli_abort(
+        "Could not read bilateral trade for livestock.",
+        parent = e,
+        class = "whep_livestock_trade_read_error"
       )
-      NULL
     }
   )
 
-  if (is.null(btd) || nrow(btd) == 0) {
+  if (nrow(btd) == 0) {
     return(tibble::tibble(
       year = integer(),
       area_code = integer(),

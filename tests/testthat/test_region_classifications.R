@@ -26,11 +26,8 @@
 
 test_that("regions_full ships no experimental region_test column", {
   # Zero in-tree consumers and only two values ("Europe", "Other"), so it was
-  # a working column left in a published table, not a classification. Asserted
-  # on both tables because polities_cats is derived from regions_full and would
-  # have inherited it.
+  # a working column left in a published table, not a classification.
   testthat::expect_false("region_test" %in% names(whep::regions_full))
-  testthat::expect_false("region_test" %in% names(whep::polities_cats))
 })
 
 test_that("the grouping columns are all still present", {
@@ -57,7 +54,6 @@ test_that("the grouping columns are all still present", {
     "region_labour_mech"
   )
   testthat::expect_true(all(groupings %in% names(whep::regions_full)))
-  testthat::expect_true(all(groupings %in% names(whep::polities_cats)))
 
   # None of them is degenerate: a column carrying one value or none is not a
   # grouping, and would be dead weight of a different kind than #386 measured.
@@ -197,7 +193,7 @@ test_that("the region_labour columns hold only their own vocabulary", {
     "NAME",
     "RoW"
   )
-  labels <- dplyr::bind_rows(whep::regions_full, whep::polities_cats)
+  labels <- whep::regions_full
   mech <- labels$region_labour_mech
   agg <- labels$region_labour_agg
 
@@ -228,8 +224,53 @@ test_that("the repaired region_labour cells follow their region", {
     dplyr::pull(.data$region_labour_mech)
   testthat::expect_equal(unique(micronesia), "mech")
 
-  angola <- whep::polities_cats |>
+  angola <- whep::regions_full |>
     dplyr::filter(.data$code == 7) |>
     dplyr::pull(.data$region_labour_mech)
   testthat::expect_equal(angola, "no_mech")
+})
+
+test_that("Bhutan and Comoros are modelled individually in regions_full", {
+  rows <- whep::regions_full[whep::regions_full$code %in% c(18L, 45L), ]
+  rows <- rows[order(rows$code), ]
+
+  testthat::expect_equal(rows$code, c(18L, 45L))
+  testthat::expect_equal(rows$legacy_polity_prefix, c("BTN", "COM"))
+  testthat::expect_equal(rows$polity_name, c("Bhutan", "Comoros"))
+  testthat::expect_equal(rows$fabio_code, c(18, 45))
+  testthat::expect_true(all(rows$cbs))
+  testthat::expect_equal(rows$polity_area_code, c(18L, 45L))
+  testthat::expect_equal(
+    rows$reporting_polity_code,
+    c("BTN-1800-2025", "COM-1975-2025")
+  )
+})
+
+test_that("genuinely folded areas keep their rest-of-region bucket in regions_full", {
+  folded <- c(5L, 6L, 190L, 258L)
+  rows <- whep::regions_full[whep::regions_full$code %in% folded, ]
+  rows <- rows[order(rows$code), ]
+
+  testthat::expect_equal(rows$code, folded)
+  testthat::expect_equal(
+    rows$legacy_polity_prefix,
+    c("ROCE", "REUR", "RNAM", "RLAM")
+  )
+  testthat::expect_equal(rows$fabio_code, rep(999, 4))
+  testthat::expect_equal(rows$polity_area_code, rep(999L, 4))
+  testthat::expect_false(any(rows$cbs))
+})
+
+test_that("no area label in regions_full is the literal zero", {
+  table <- whep::regions_full
+  char_cols <- names(table)[vapply(table, is.character, logical(1))]
+  offenders <- character(0)
+  for (col in char_cols) {
+    zeros <- sum(!is.na(table[[col]]) & table[[col]] == "0")
+    if (zeros > 0L) {
+      offenders <- c(offenders, paste0("regions_full$", col, " (", zeros, ")"))
+    }
+  }
+  testthat::expect_gt(length(char_cols), 20L)
+  testthat::expect_equal(offenders, character(0))
 })
