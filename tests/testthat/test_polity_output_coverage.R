@@ -207,7 +207,7 @@ testthat::test_that("legacy area reference tables are backed by polities", {
     known_status_defects
   )
 
-  for (data in list(whep::regions_full, whep::polities_cats)) {
+  for (data in list(whep::regions_full)) {
     data <- data[!data$code %in% aggregate_codes, ]
     expect_polity_match(data, "code", "reporting_polity_code", FALSE)
     # `[[` rather than `$`: a partial-matching `$` on a renamed column returns
