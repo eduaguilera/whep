@@ -550,12 +550,6 @@ build_critical_n_binding <- function(
 
 .critn_archive_md5 <- function() "d6b4bf88e9b140bd25a147396e371733"
 
-.critn_archive_sha256 <- function() {
-  "74dc623f86b97c11be3269f762f6577e637559c0969000ae5b89ed6d53cacf91"
-}
-
-.critn_archive_bytes <- function() 18376996
-
 .critn_source_doi <- function() "10.5281/zenodo.6395016"
 
 .critn_source_version <- function() "1.0"

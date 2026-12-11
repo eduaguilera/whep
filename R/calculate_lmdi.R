@@ -1426,10 +1426,10 @@ calculate_lmdi <- function(
   )
 
   if (length(analysis_cols) > 0) {
-    purrr::walk(analysis_cols, function(nm) {
-      factor_rows[[nm]] <<- analysis_values[[nm]]
-      target_row[[nm]] <<- analysis_values[[nm]]
-    })
+    for (nm in analysis_cols) {
+      factor_rows[[nm]] <- analysis_values[[nm]]
+      target_row[[nm]] <- analysis_values[[nm]]
+    }
   }
 
   dplyr::bind_rows(factor_rows, target_row)

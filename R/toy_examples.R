@@ -2628,3 +2628,51 @@
     ) |>
     dplyr::relocate("year", "band_name", .after = "lat")
 }
+
+# Moved from R/n_balance_losses.R and R/lpjml_wind.R ---------------------------
+
+.example_nh3 <- function() {
+  tibble::tribble(
+    ~n_input_t, ~fert_type, ~nh3_n_t, ~method_nh3,
+    10, "Synthetic", 1.1, "ipcc"
+  )
+}
+
+# Wet synthetic N at EF1 0.016, dry other N at 0.005, flooded rice at EF1FR
+# 0.004, and grazing excreta at the EF3PRP blend 0.5 * 0.006 + 0.5 * 0.003.
+.example_soil_n2o <- function() {
+  tibble::tribble(
+    ~n_input_t, ~fert_type, ~item_cbs_code, ~moisture_regime,
+    ~excreta_cpp_share, ~n2o_direct_n_t, ~method_soil_n2o,
+    10, "Synthetic", 2511L, "wet", NA, 0.16, "ipcc2019_wet_dry",
+    10, "Solid", 2511L, "dry", NA, 0.05, "ipcc2019_wet_dry",
+    10, "Synthetic", 2807L, "wet", NA, 0.04, "ipcc2019_ef1fr",
+    10, "Excreta", 3000L, "wet", 0.5, 0.045, "ipcc2019_ef3prp_blend"
+  )
+}
+
+.example_n_leaching <- function() {
+  tibble::tribble(
+    ~n_surplus_t, ~moisture_regime, ~n_input_for_n2o_t, ~no3_n_t,
+    ~denitrification_n_t, ~retained_profile_n_t, ~n2o_indirect_no3_n_t,
+    ~method_leaching,
+    60, "wet", 100, 24, 36, 0, 0.264, "ipcc_fracleach_wet"
+  )
+}
+
+.example_indirect_n2o_nh3 <- function() {
+  tibble::tribble(
+    ~nh3_n_t, ~moisture_regime, ~n2o_indirect_nh3_n_t,
+    ~method_n2o_indirect_nh3,
+    1.1, "wet", 0.0154, "ipcc2019_wet_dry",
+    1.1, "dry", 0.0055, "ipcc2019_wet_dry"
+  )
+}
+
+# Toy fixture for a runnable example (one cell, one month).
+.example_lpjml_wind <- function() {
+  tibble::tribble(
+    ~lon, ~lat, ~year, ~month, ~windspeed_ms,
+    -179.75, 89.75, 1901L, 1L, 3.2
+  )
+}

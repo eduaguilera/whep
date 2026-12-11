@@ -1,39 +1,6 @@
 # Allocation at a containment depth (whep#1000 T12 and T13), and the two
 # level-0 support vintages (whep#1000 T39).
 #
-# FOR THE INTEGRATION PASS, T39's part of this file adds NO new export, NO new
-# NSE symbol (every added helper uses the `.data` pronoun) and NO new
-# `R/toy_examples.R` fixture -- its `@examples` addition runs the real reader
-# on the inline `tibble` already in the block, offline and in milliseconds.
-# `devtools::document()` must still be re-run: the roxygen of
-# `read_level_country_grid()` here and of `run_spatialize()` in
-# R/run_spatialize.R both changed, so `man/read_level_country_grid.Rd` and
-# `man/run_spatialize.Rd` are stale. `_pkgdown.yml` needs no entry.
-#
-# FOR THE INTEGRATION PASS -- NSE symbols this file needs in the
-# `utils::globalVariables()` block at the end of `R/utils.R`, none of which is
-# declared yet (verified with `lintr::object_usage_linter()`):
-#
-#   admin_sum, allocated_ha, basis, candidate, candidate_share, cell_ha,
-#   cropland_irrigated_ha, cropland_rainfed_ha, denominator, difference_frac,
-#   difference_ha, discrepancy_frac, discrepancy_ha, irrigated_raw_ha,
-#   irrigated_target_ha, irrigation_basis, irrigation_clipped_ha, is_reporter,
-#   land_area, method_crop_alloc, n_areas_here, n_cells, n_units_here,
-#   n_units_reporting, national_total_ha, reports, reports_value,
-#   residual_share, share_reported, shares_foreign, shares_sibling, target_ha,
-#   weight_area, weight_basis, weight_irrigated, weight_rainfed
-#
-# FOR THE INTEGRATION PASS -- the pre-PR review fixes add NO further NSE
-# symbol beyond the list above: every helper they introduce reads its columns
-# through the `.data` pronoun (`dropped_ha`, `claimed_share`) or through
-# string-valued `.by` / `dplyr::select()` keys (`epoch`).
-#
-# `allocate_level_crops()` and `build_level_crop_targets()` are new exports and
-# need NAMESPACE, `man/` and a `_pkgdown.yml` reference entry. Both examples
-# run the real functions on inline `tibble::tribble()` fixtures in a fraction
-# of a second, with no pin, no network and no `WHEP_*` path, so neither needs
-# an `example = FALSE` fixture in `R/toy_examples.R`.
-#
 # THE KEY THIS FILE IS BUILT ON is the composite `(area_code,
 # level_polity_code)`: the container's reporting code plus the unit's polity
 # code, `NA` at level 0. `allocate_level_crops()`'s roxygen states in full

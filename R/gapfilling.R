@@ -379,25 +379,6 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
   }
 }
 
-# Grouped rolling mean without split/interaction overhead
-.grouped_rollmean <- function(vals, grp_sorted, k) {
-  n <- length(vals)
-  result <- rep(NA_real_, n)
-  breaks <- which(diff(grp_sorted) != 0L)
-  starts <- c(1L, breaks + 1L)
-  ends <- c(breaks, n)
-  for (g in seq_along(starts)) {
-    rng <- starts[g]:ends[g]
-    result[rng] <- zoo::rollmean(
-      vals[rng],
-      k = k,
-      fill = NA,
-      align = "center"
-    )
-  }
-  result
-}
-
 # Ungrouped `fill_linear()`: one single series. Carrying forward, carrying
 # backward and the centered moving average are all positional, so the rows are
 # put in time order first -- otherwise unsorted input (2020 first, say) carries
@@ -1998,40 +1979,6 @@ fill_proxy_growth <- function(
     }
   }
   data
-}
-
-# --- Shared Helpers (Original) ---
-
-.compute_ma_base <- function(dt, value_var, window, group_vars = NULL) {
-  if (window <= 1) {
-    return(dt)
-  }
-
-  compute_ma <- function(vals, w) {
-    ma <- rep(NA_real_, length(vals))
-    for (i in seq_along(vals)) {
-      if (i > 1) {
-        start_idx <- max(1, i - w)
-        window_vals <- vals[start_idx:(i - 1)]
-        window_vals <- window_vals[!is.na(window_vals)]
-        if (length(window_vals) > 0) {
-          ma[i] <- mean(
-            window_vals[
-              max(1, length(window_vals) - w + 1):length(window_vals)
-            ]
-          )
-        }
-      }
-    }
-    ma
-  }
-
-  if (length(group_vars) > 0) {
-    dt[, ma_base := compute_ma(get(value_var), window), by = group_vars]
-  } else {
-    dt[, ma_base := compute_ma(get(value_var), window)]
-  }
-  dt
 }
 
 .compute_ma_base_dt <- function(data, value_var, window, group_vars = NULL) {

@@ -579,12 +579,13 @@ whep_registry <- function(path) {
 # year. Reading it whole and filtering afterwards is what made a one-year
 # gridded carbon balance unrunnable: two hours of CPU without ever leaving the
 # input stage. With the pushdown the same read is 1.3 seconds and 34 MB.
+.read_parquet_whole <- function(path) {
+  tibble::as_tibble(nanoparquet::read_parquet(path))
+}
+
 .read_parquet_years <- function(path, years = NULL, year_col = "year") {
-  whole <- function() {
-    tibble::as_tibble(nanoparquet::read_parquet(path))
-  }
   if (is.null(years)) {
-    return(whole())
+    return(.read_parquet_whole(path))
   }
   wanted <- as.integer(years)
   dataset <- arrow::open_dataset(path, format = "parquet")
@@ -619,7 +620,11 @@ whep_registry <- function(path) {
     dplyr::collect(utils::head(dataset, 1L))[[year_col]]
   )
   if (!numeric_year) {
-    return(.filter_years_if_present(whole(), years, year_col))
+    return(.filter_years_if_present(
+      .read_parquet_whole(path),
+      years,
+      year_col
+    ))
   }
   # Both bounds are computed HERE, not inside the filter: arrow translates the
   # expression rather than evaluating it, so an inline `min()` becomes an

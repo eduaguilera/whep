@@ -18,11 +18,6 @@
 # its crops by harvested area and each polity-crop is fanned out to cells by
 # crop area, like residue and roots. Livestock location never enters it.
 
-# The placements build_soil_carbon_inputs() offers, default first.
-.sci_manure_placements <- function() {
-  c("livestock", "crop_area")
-}
-
 # The cell-grain inputs of the livestock placement, resolved once per build.
 # A supplied `data$manure` must already be keyed on cells: a national stream
 # carries no location to follow, and gridding it by crop area under this name

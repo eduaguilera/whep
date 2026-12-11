@@ -2456,31 +2456,3 @@ n_productivity_maps <- function(
       )
     )
 }
-
-
-.calc_delta_provincial <- function(end_df, prod_df) {
-  end_delta <- end_df |>
-    dplyr::filter(period %in% c("1865-1870", "2015-2020")) |>
-    tidyr::pivot_wider(
-      names_from = period,
-      values_from = external_dependency
-    ) |>
-    dplyr::mutate(
-      delta_external = (`2015-2020` - `1865-1870`) * 100
-    ) |>
-    dplyr::select(province_name, delta_external)
-
-  prod_delta <- prod_df |>
-    dplyr::filter(period %in% c("1865-1870", "2015-2020")) |>
-    tidyr::pivot_wider(
-      names_from = period,
-      values_from = n_productivity
-    ) |>
-    dplyr::mutate(
-      delta_productivity = `2015-2020` - `1865-1870`
-    ) |>
-    dplyr::select(province_name, delta_productivity)
-
-  end_delta |>
-    dplyr::inner_join(prod_delta, by = "province_name")
-}

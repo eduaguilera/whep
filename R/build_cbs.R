@@ -5438,7 +5438,7 @@ build_processing_coefs <- function(
 # The area codes of FABIO's Rest-of-World members, read with the "all"
 # predicate whatever fold mode is running (see `.rest_of_world_proxy()`).
 .rest_of_world_member_codes <- function() {
-  crosswalk <- data.table::as.data.table(polity_area_crosswalk)
+  crosswalk <- data.table::as.data.table(whep::polity_area_crosswalk)
   unique(crosswalk$area_code[.rest_of_world_members(crosswalk, "all")])
 }
 
