@@ -165,6 +165,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/calculate_uncertainty_bounds.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/calculate_weed_bnf.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/cb_processing.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/cbs_options.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/cbs_trade_codes.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/cft_mapping.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/check_arable_composition.html</loc></url>
@@ -365,10 +366,10 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/plot_typology_indicators_panel.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/plot_typology_periods_panel.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/polities.html</loc></url>
-<url><loc>https://eduaguilera.github.io/whep/reference/polities_cats.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/polity_anchor_drift.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/polity_area_crosswalk.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/polity_bucket_coverage.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/polity_code_renames.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/polity_containment.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/polity_coverage_gaps.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/polity_identity_conventions.html</loc></url>

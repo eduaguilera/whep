@@ -107,14 +107,9 @@ produces), and a warning when it is not.</p>
 <span>  land_use <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"ara"</span>, <span class="st">"all"</span>, <span class="st">"igl"</span><span class="op">)</span>,</span>
 <span>  resolution <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"grid"</span>, <span class="st">"cell"</span>, <span class="st">"polity"</span>, <span class="st">"country"</span>, <span class="st">"image_region"</span><span class="op">)</span>,</span>
 <span>  metric <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"surplus"</span>, <span class="st">"input"</span>, <span class="st">"new_fixation"</span><span class="op">)</span>,</span>
-<span>  cell_polity <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  allocation_scenario <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"yield_gap"</span>, <span class="st">"no_increase"</span>, <span class="st">"new_fixation"</span><span class="op">)</span>,</span>
 <span>  actual_year <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  critical_reference_year <span class="op">=</span> <span class="cn">NULL</span>,</span>
-<span>  actual <span class="op">=</span> <span class="cn">NULL</span>,</span>
-<span>  boundary <span class="op">=</span> <span class="cn">NULL</span>,</span>
-<span>  indicator <span class="op">=</span> <span class="cn">NULL</span>,</span>
-<span>  land_class <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  impact_scope <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  grassland_split <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"image_density"</span>, <span class="st">"none"</span><span class="op">)</span>,</span>
 <span>  grassland <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>classes <span class="op">=</span> <span class="cn">NULL</span>, extensive_budget <span class="op">=</span> <span class="cn">NULL</span>, critical_ara <span class="op">=</span> <span class="cn">NULL</span>,</span>
@@ -152,14 +147,9 @@ identity, it must carry deposited <code>source_area_ha</code> and <code>image_re
 
 
 <dt id="arg-metric">metric<a class="anchor" aria-label="anchor" href="#arg-metric"></a></dt>
-<dd><p>Selected actual pressure: signed <code>"surplus"</code> or total
-agricultural <code>"input"</code>.</p></dd>
-
-
-<dt id="arg-cell-polity">cell_polity<a class="anchor" aria-label="anchor" href="#arg-cell-polity"></a></dt>
-<dd><p>Retained for API compatibility. IMAGE membership now
-comes from the deposited cell-key crosswalk in <code>critical</code>; country
-attribution comes from the crop rows themselves.</p></dd>
+<dd><p>Selected actual pressure: signed <code>"surplus"</code>, total
+agricultural <code>"input"</code>, or the unsupported <code>"new_fixation"</code> mode (which
+hard-errors).</p></dd>
 
 
 <dt id="arg-allocation-scenario">allocation_scenario<a class="anchor" aria-label="anchor" href="#arg-allocation-scenario"></a></dt>
@@ -175,24 +165,6 @@ one year from <code>surplus</code> and is always retained in results.</p></dd>
 <dt id="arg-critical-reference-year">critical_reference_year<a class="anchor" aria-label="anchor" href="#arg-critical-reference-year"></a></dt>
 <dd><p>Must be <code>2010</code>, matching the deposited fixed
 reference surface, and is always retained in results.</p></dd>
-
-
-<dt id="arg-actual">actual<a class="anchor" aria-label="anchor" href="#arg-actual"></a></dt>
-<dd><p>Alias of <code>surplus</code> for the selector-oriented interface.</p></dd>
-
-
-<dt id="arg-boundary">boundary<a class="anchor" aria-label="anchor" href="#arg-boundary"></a></dt>
-<dd><p>Alias of <code>critical</code> for the selector-oriented interface.</p></dd>
-
-
-<dt id="arg-indicator">indicator<a class="anchor" aria-label="anchor" href="#arg-indicator"></a></dt>
-<dd><p>Selector-oriented pressure name: <code>"surplus"</code>,
-<code>"total_input"</code>, or the unsupported <code>"new_fixation"</code> mode (which
-hard-errors). When supplied, it overrides <code>metric</code>.</p></dd>
-
-
-<dt id="arg-land-class">land_class<a class="anchor" aria-label="anchor" href="#arg-land-class"></a></dt>
-<dd><p>Alias of <code>land_use</code>.</p></dd>
 
 
 <dt id="arg-impact-scope">impact_scope<a class="anchor" aria-label="anchor" href="#arg-impact-scope"></a></dt>

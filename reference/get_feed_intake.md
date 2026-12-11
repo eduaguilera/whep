@@ -142,7 +142,7 @@ get_feed_intake(example = TRUE)
 #> # A tibble: 11 × 14
 #>     year area_code polity_area_code reporting_polity_code reporting_polity_name 
 #>    <int>     <int>            <int> <chr>                 <chr>                 
-#>  1  1967        96               96 HKG-1842-2025         Hong Kong             
+#>  1  1967        96               96 HKG-1898-2025         Hong Kong (1898-2025) 
 #>  2  1978        33               33 CAN-1949-2025         Canada                
 #>  3  1978       226              226 UGA-1962-2025         Uganda                
 #>  4  1978       234              234 URY-1828-2025         Uruguay               

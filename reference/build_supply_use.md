@@ -116,7 +116,7 @@ build_supply_use(example = TRUE)
 #> 6  2003       156              156 NZL-1840-2025         New Zealand            
 #> 7  2011        72               72 FRS-1977-2025         Djibouti (formerly Fre…
 #> 8  2011       174              174 PRT-1800-2025         Portugal               
-#> 9  2021        96               96 HKG-1842-2025         Hong Kong              
+#> 9  2021        96               96 HKG-1898-2025         Hong Kong (1898-2025)  
 #> # ℹ 6 more variables: reporting_polity_has_geometry <lgl>, proc_group <chr>,
 #> #   proc_cbs_code <int>, item_cbs_code <int>, type <chr>, value <dbl>
 ```

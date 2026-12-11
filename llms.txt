@@ -311,6 +311,8 @@ reading, gap-filling, historical extension, and balance validation.
   : Build a pre-1962 land series measured on each year's own borders
 - [`build_commodity_balances()`](https://eduaguilera.github.io/whep/reference/build_commodity_balances.md)
   : Build commodity balance sheets
+- [`cbs_options()`](https://eduaguilera.github.io/whep/reference/cbs_options.md)
+  : Configure commodity balance sheet policy options
 - [`build_processing_coefs()`](https://eduaguilera.github.io/whep/reference/build_processing_coefs.md)
   : Build processing coefficients
 - [`build_detailed_trade()`](https://eduaguilera.github.io/whep/reference/build_detailed_trade.md)
@@ -463,12 +465,6 @@ dynamics.
 
 - [`read_lpjml_hydrology()`](https://eduaguilera.github.io/whep/reference/read_lpjml_hydrology.md)
   : Read an LPJmL hydrology variable into a tidy tibble.
-- [`read_lpjml_litterfall()`](https://eduaguilera.github.io/whep/reference/read_lpjml_litterfall.md)
-  : Read litterfall by land-use class from an LPJmL run.
-- [`read_lpjml_natural_cover()`](https://eduaguilera.github.io/whep/reference/read_lpjml_natural_cover.md)
-  : Read natural-land soil cover from an LPJmL run.
-- [`read_lpjml_npp()`](https://eduaguilera.github.io/whep/reference/read_lpjml_npp.md)
-  : Read a per-PFT annual LPJmL carbon variable into a tidy tibble.
 - [`read_lpjml_regime_yield()`](https://eduaguilera.github.io/whep/reference/read_lpjml_regime_yield.md)
   : Read LPJmL irrigated and rainfed crop yields per cell.
 - [`read_spam_yields()`](https://eduaguilera.github.io/whep/reference/read_spam_yields.md)
@@ -1005,8 +1001,8 @@ Add name columns in dataframes from their codes or viceversa.
   : Polity containment edges
 - [`polity_label_item_corrections`](https://eduaguilera.github.io/whep/reference/polity_label_item_corrections.md)
   : Source label corrections scoped to one item
-- [`polities_cats`](https://eduaguilera.github.io/whep/reference/polities_cats.md)
-  : Polity categories and regional classifications
+- [`polity_code_renames`](https://eduaguilera.github.io/whep/reference/polity_code_renames.md)
+  : Polity code renames
 - [`regions_full`](https://eduaguilera.github.io/whep/reference/regions_full.md)
   : Full polity and region reference table
 - [`add_polity_code()`](https://eduaguilera.github.io/whep/reference/add_polity_code.md)
@@ -1140,22 +1136,6 @@ typologies, etc.
   : Alfredo's typology classification
 - [`create_typologies_whep()`](https://eduaguilera.github.io/whep/reference/create_typologies_whep.md)
   : Create WHEP typologies for Spain
-- [`create_grafs_plot_df()`](https://eduaguilera.github.io/whep/reference/create_grafs_plot_df.md)
-  : Create GRAFS plot dataset.
-- [`create_n_prov_destiny()`](https://eduaguilera.github.io/whep/reference/create_n_prov_destiny.md)
-  : GRAFS Nitrogen (N) flows
-- [`create_n_soil_inputs()`](https://eduaguilera.github.io/whep/reference/create_n_soil_inputs.md)
-  : Nitrogen (N) soil inputs for Spain
-- [`create_n_production()`](https://eduaguilera.github.io/whep/reference/create_n_production.md)
-  : N production for Spain
-- [`calculate_nue_crops()`](https://eduaguilera.github.io/whep/reference/calculate_nue_crops.md)
-  : N soil inputs and Nitrogen Use Efficiency (NUE) for crop
-- [`calculate_nue_livestock()`](https://eduaguilera.github.io/whep/reference/calculate_nue_livestock.md)
-  : NUE for Livestock
-- [`calculate_system_nue()`](https://eduaguilera.github.io/whep/reference/calculate_system_nue.md)
-  : System NUE
-- [`create_n_nat_destiny()`](https://eduaguilera.github.io/whep/reference/create_n_nat_destiny.md)
-  : GRAFS Nitrogen (N) flows – National Spain
 - [`run_typology_sensitivity()`](https://eduaguilera.github.io/whep/reference/run_typology_sensitivity.md)
   : Run one-at-a-time sensitivity analysis on typology thresholds.
 - [`run_typology_area_sensitivity()`](https://eduaguilera.github.io/whep/reference/run_typology_area_sensitivity.md)

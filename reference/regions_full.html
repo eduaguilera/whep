@@ -56,8 +56,7 @@ in international databases but may lack standard ISO codes.</p>
     <div class="section level2">
     <h2 id="format">Format<a class="anchor" aria-label="anchor" href="#format"></a></h2>
     <p>A tibble where each row corresponds to one polity or aggregate region. It
-contains the following columns (same definitions as <code>polities_cats</code>,
-minus the five trailing <code>0...36</code>–<code>0...40</code> artefact columns):</p><ul><li><p><code>legacy_polity_prefix</code>: Legacy current polity prefix, kept for
+contains the following columns:</p><ul><li><p><code>legacy_polity_prefix</code>: Legacy current polity prefix, kept for
 compatibility with older code that expected ISO3-like values. <strong>Not a
 <a href="polities.html">polities</a> code</strong>: it was called <code>polity_code</code> until whep#687, where the
 name promised an identity none of its 271 non-<code>NA</code> values holds, so a join
@@ -165,10 +164,6 @@ shares the gap and does have a consumer, is pinned against it in
 <code>test_region_classifications.R</code>.</p>
 <p>A <code>region_test</code> column with two values (<code>"Europe"</code>, <code>"Other"</code>) and no
 consumer was dropped in whep#386.</p>
-    </div>
-    <div class="section level2">
-    <h2 id="see-also">See also<a class="anchor" aria-label="anchor" href="#see-also"></a></h2>
-    <div class="dont-index"><p><a href="polities_cats.html">polities_cats</a> for the subset restricted to sovereign countries.</p></div>
     </div>
 
     <div class="section level2">

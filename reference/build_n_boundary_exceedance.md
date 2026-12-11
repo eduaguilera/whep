@@ -34,14 +34,9 @@ build_n_boundary_exceedance(
   land_use = c("ara", "all", "igl"),
   resolution = c("grid", "cell", "polity", "country", "image_region"),
   metric = c("surplus", "input", "new_fixation"),
-  cell_polity = NULL,
   allocation_scenario = c("yield_gap", "no_increase", "new_fixation"),
   actual_year = NULL,
   critical_reference_year = NULL,
-  actual = NULL,
-  boundary = NULL,
-  indicator = NULL,
-  land_class = NULL,
   impact_scope = NULL,
   grassland_split = c("image_density", "none"),
   grassland = list(classes = NULL, extensive_budget = NULL, critical_ara = NULL,
@@ -81,14 +76,9 @@ build_n_boundary_exceedance(
 
 - metric:
 
-  Selected actual pressure: signed `"surplus"` or total agricultural
-  `"input"`.
-
-- cell_polity:
-
-  Retained for API compatibility. IMAGE membership now comes from the
-  deposited cell-key crosswalk in `critical`; country attribution comes
-  from the crop rows themselves.
+  Selected actual pressure: signed `"surplus"`, total agricultural
+  `"input"`, or the unsupported `"new_fixation"` mode (which
+  hard-errors).
 
 - allocation_scenario:
 
@@ -104,24 +94,6 @@ build_n_boundary_exceedance(
 
   Must be `2010`, matching the deposited fixed reference surface, and is
   always retained in results.
-
-- actual:
-
-  Alias of `surplus` for the selector-oriented interface.
-
-- boundary:
-
-  Alias of `critical` for the selector-oriented interface.
-
-- indicator:
-
-  Selector-oriented pressure name: `"surplus"`, `"total_input"`, or the
-  unsupported `"new_fixation"` mode (which hard-errors). When supplied,
-  it overrides `metric`.
-
-- land_class:
-
-  Alias of `land_use`.
 
 - impact_scope:
 

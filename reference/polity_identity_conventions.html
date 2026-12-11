@@ -151,14 +151,14 @@ why a bare <code>code</code> is not one of them: <code>biomass_coefs$Code</code>
     </div>
     <div class="section level2">
     <h2 id="the-trap-this-register-exists-to-make-visible">The trap this register exists to make visible<a class="anchor" aria-label="anchor" href="#the-trap-this-register-exists-to-make-visible"></a></h2>
-    <p><a href="regions_full.html">regions_full</a> and <a href="polities_cats.html">polities_cats</a> carry a column of ISO3-like stems
+    <p><a href="regions_full.html">regions_full</a> carries a column of ISO3-like stems
 (<code>"AFG"</code>, <code>"ROW"</code>, <code>"RAFR"</code>) kept for older callers, of which <strong>not one value
 is a <a href="polities.html">polities</a> code</strong>. Until whep#687 that column was literally named
-<code>polity_code</code>, so a join from either dataset to <a href="polities.html">polities</a> or
+<code>polity_code</code>, so a join from <code>regions_full</code> to <a href="polities.html">polities</a> or
 <a href="polity_area_crosswalk.html">polity_area_crosswalk</a> on the one column whose name promised identity came
 back empty and nothing warned. It is now <code>legacy_polity_prefix</code>, which claims
-nothing. Their real carrier is <code>reporting_polity_code</code>, a <a href="polities.html">polities</a> code on
-all 259 of <code>regions_full</code>'s non-<code>NA</code> rows and all 198 of <code>polities_cats</code>'s.</p>
+nothing. Its real carrier is <code>reporting_polity_code</code>, a <a href="polities.html">polities</a> code on
+all 259 of <code>regions_full</code>'s non-<code>NA</code> rows.</p>
 <p><a href="polity_area_crosswalk.html">polity_area_crosswalk</a> vendors the same stems, and shipped them under
 <code>reporting_polity_code</code> — the name that means the opposite — until whep#711
 renamed them <code>legacy_polity_prefix</code>/<code>legacy_polity_name</code> to match. The
@@ -177,34 +177,32 @@ for what a year-<em>aware</em> WHEP output carries.</p></div>
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">polity_identity_conventions</span><span class="op">(</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
 <span class="r-in"><span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select</a></span><span class="op">(</span><span class="va">object</span>, <span class="va">kind</span>, <span class="va">identity</span>, <span class="va">status</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 11 × 4</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 10 × 4</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>    object                     kind            identity           status         </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                      <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>           <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>              <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>          </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 1</span> regions_full               package_data    present_day_polity carried        </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 2</span> polities_cats              package_data    present_day_polity carried        </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 3</span> gleam_geographic_hierarchy package_data    present_day_polity carried        </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 4</span> mueller_synthetic_n        package_data    identity_free      resolved_by_co…</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 5</span> crops_manure_n             package_data    identity_free      resolved_by_co…</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 6</span> gleam_dressing_percentages package_data    identity_free      resolved_by_co…</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 7</span> gleam_fracremove           package_data    identity_free      resolved_by_co…</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 8</span> gleam_mechanization_levels package_data    identity_free      resolved_by_co…</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 9</span> spatialize-crop-patterns   input_pin       identity_free      carried        </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">10</span> spatialize-country-grid    input_pin       polity_period      recommended    </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">11</span> build_cell_polity          function_output polity_period      recommended    </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 2</span> gleam_geographic_hierarchy package_data    present_day_polity carried        </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 3</span> mueller_synthetic_n        package_data    identity_free      resolved_by_co…</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 4</span> crops_manure_n             package_data    identity_free      resolved_by_co…</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 5</span> gleam_dressing_percentages package_data    identity_free      resolved_by_co…</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 6</span> gleam_fracremove           package_data    identity_free      resolved_by_co…</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 7</span> gleam_mechanization_levels package_data    identity_free      resolved_by_co…</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 8</span> spatialize-crop-patterns   input_pin       identity_free      carried        </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 9</span> spatialize-country-grid    input_pin       polity_period      recommended    </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">10</span> build_cell_polity          function_output polity_period      recommended    </span>
 <span class="r-in"><span></span></span>
 <span class="r-in"><span><span class="fu">polity_identity_conventions</span><span class="op">(</span>kind <span class="op">=</span> <span class="st">"package_data"</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
 <span class="r-in"><span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select</a></span><span class="op">(</span><span class="va">object</span>, <span class="va">carrier</span>, <span class="va">resolver</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 8 × 3</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 7 × 3</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   object                     carrier               resolver                     </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                      <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                        </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> regions_full               reporting_polity_code add_polity_code(year_column …</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span> polities_cats              reporting_polity_code add_polity_code(year_column …</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span> gleam_geographic_hierarchy reporting_polity_code resolve_polity_label(iso3, y…</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">4</span> mueller_synthetic_n        <span style="color: #BB0000;">NA</span>                    resolve_polity_label(iso3c, …</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">5</span> crops_manure_n             <span style="color: #BB0000;">NA</span>                    resolve_polity_label(ISO, so…</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">6</span> gleam_dressing_percentages <span style="color: #BB0000;">NA</span>                    resolve_polity_label(country…</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">7</span> gleam_fracremove           <span style="color: #BB0000;">NA</span>                    resolve_polity_label(country…</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">8</span> gleam_mechanization_levels <span style="color: #BB0000;">NA</span>                    resolve_polity_label(country…</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span> gleam_geographic_hierarchy reporting_polity_code resolve_polity_label(iso3, y…</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span> mueller_synthetic_n        <span style="color: #BB0000;">NA</span>                    resolve_polity_label(iso3c, …</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">4</span> crops_manure_n             <span style="color: #BB0000;">NA</span>                    resolve_polity_label(ISO, so…</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">5</span> gleam_dressing_percentages <span style="color: #BB0000;">NA</span>                    resolve_polity_label(country…</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">6</span> gleam_fracremove           <span style="color: #BB0000;">NA</span>                    resolve_polity_label(country…</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">7</span> gleam_mechanization_levels <span style="color: #BB0000;">NA</span>                    resolve_polity_label(country…</span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

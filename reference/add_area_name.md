@@ -5,9 +5,9 @@ each code. The codes are assumed to be from those defined by the `FABIO`
 model, which them themselves come from `FAOSTAT` internal codes.
 Equivalences with ISO 3166-1 numeric can be found in the *Area Codes*
 CSV from the zip file that can be downloaded from
-[FAOSTAT](https://www.fao.org/faostat/en/#data/FBS). TODO: Think about
-this, would be nice to use ISO3 codes but won't be enough for our
-periods.
+[FAOSTAT](https://www.fao.org/faostat/en/#data/FBS). For year-scoped
+territorial identities, see
+[`add_polity_code()`](https://eduaguilera.github.io/whep/reference/add_polity_code.md).
 
 ## Usage
 

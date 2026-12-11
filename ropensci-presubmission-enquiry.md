@@ -157,7 +157,7 @@ words absent from `inst/WORDLIST`:
     <   unexercised   polity_area_crosswalk.Rd:165
 
 This is a two-word fix to `inst/WORDLIST` (or a
-[`spelling::update_wordlist()`](https://docs.ropensci.org/spelling//reference/wordlist.html)),
+[`spelling::update_wordlist()`](https://docs.ropensci.org/spelling/reference/wordlist.html)),
 and it is deliberately **not** bundled into the pull request that added
 this file — it belongs with \#31, not with a docs change. But it means
 neither \#46’s “0/0/0” claim nor \#190’s “0 errors / 0 warnings / **0
@@ -802,10 +802,12 @@ Stated so nobody quotes these as settled:
   exported-name collisions with `transx`/`FSK2R`/`cape`, the
   cyclomatic-complexity list — are still \#46’s August figures and may
   have moved.
-- **A local `covr::package_coverage()` figure.** A run was started and
-  did not finish within the session. The 83% cited is Codecov’s number
-  for `main`, produced by the same `covr` run in the `test-coverage`
-  workflow, which is the right number to quote anyway.
+- **A local
+  [`covr::package_coverage()`](https://covr.r-lib.org/reference/package_coverage.html)
+  figure.** A run was started and did not finish within the session. The
+  83% cited is Codecov’s number for `main`, produced by the same `covr`
+  run in the `test-coverage` workflow, which is the right number to
+  quote anyway.
 - **Whether rOpenSci has ever scoped a review to part of a package.**
   The policy text does not say, either way. Question 2 in the enquiry
   asks it directly rather than assuming an answer.

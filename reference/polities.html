@@ -76,10 +76,11 @@ because three are succeeded there (<code>BLZ-1800-2025</code>, <code>CAN-1948-20
 would count the terminal year twice.</p></li>
 <li><p><code>iso3_code</code>, <code>iso3c</code>: ISO3 code where one exists. <code>iso3c</code> is retained as
 a compatibility alias.</p></li>
-<li><p><code>wiki_status</code>: Upstream review state. <code>"retired"</code> and <code>"superseded"</code> mark a
-DEAD row, kept so a code already held in older output stays resolvable, but
-never a resolution target: <a href="polity_area_crosswalk.html">polity_area_crosswalk</a> excludes them, so resolve
-through it rather than through this table.</p></li>
+<li><p><code>wiki_status</code>: Upstream review state. Rows marked <code>"retired"</code> or
+<code>"superseded"</code> upstream are excluded from this shipped table at build time
+so live consumers never accidentally match dead codes; see
+<a href="polity_code_renames.html">polity_code_renames</a> for mapping renamed historical codes to current
+codes.</p></li>
 <li><p><code>polygon_status</code>: Polygon status in <code>whep-polities</code> (<code>"assigned"</code>,
 <code>"proxy"</code>, <code>"missing"</code>, or <code>"excluded"</code>).</p></li>
 <li><p><code>polygon_feature_year</code>, <code>polygon_feature_date</code>: The vintage of the source

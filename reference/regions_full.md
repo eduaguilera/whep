@@ -13,8 +13,7 @@ regions_full
 ## Format
 
 A tibble where each row corresponds to one polity or aggregate region.
-It contains the following columns (same definitions as `polities_cats`,
-minus the five trailing `0...36`–`0...40` artefact columns):
+It contains the following columns:
 
 - `legacy_polity_prefix`: Legacy current polity prefix, kept for
   compatibility with older code that expected ISO3-like values. **Not a
@@ -174,11 +173,6 @@ does have a consumer, is pinned against it in
 
 A `region_test` column with two values (`"Europe"`, `"Other"`) and no
 consumer was dropped in whep#386.
-
-## See also
-
-[polities_cats](https://eduaguilera.github.io/whep/reference/polities_cats.md)
-for the subset restricted to sovereign countries.
 
 ## Examples
 
