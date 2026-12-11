@@ -31,7 +31,7 @@ testthat::test_that("the reader rejects candidate metadata before legacy routing
       ~COMMODITY.FAO_CODE, ~MEASURE, ~STATUS,
       690L, "I", 2010L, 1, "034.1.5.2.19", "Q_tpw", "X",
       690L, "I", 2010L, 2, "081.42.1.5.9.99", "Q_tpw", "E",
-      583L, "E", 1990L, 3, "034.1.5.2.19", "Q_tpw", "X",
+      583L, "E", 1977L, 3, "034.1.5.2.19", "Q_tpw", "X",
       999L, "I", 2010L, NA_real_, "999.99", "Q_tpw", NA_character_
     ),
     commodities = tibble::tribble(
