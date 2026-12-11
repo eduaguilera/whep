@@ -211,6 +211,32 @@ testthat::test_that("the declaration list ends in the NULL append sentinel", {
   testthat::expect_null(entries[[length(entries)]])
 })
 
+testthat::test_that("globalVariables() has no duplicates or whitespace prose", {
+  globals_call <- .parsed_globals_call(.skip_without_utils_source())
+  entries <- as.list(rlang::call_args(globals_call)[[1]])[-1L]
+  syms <- unlist(purrr::keep(entries, is.character), use.names = FALSE)
+
+  dups <- unique(syms[duplicated(syms)])
+  testthat::expect_identical(
+    dups,
+    character(0),
+    info = paste(
+      "Duplicate globalVariables entries:",
+      paste(dups, collapse = ", ")
+    )
+  )
+
+  bad_ws <- syms[grepl("\\s", syms, perl = TRUE)]
+  testthat::expect_identical(
+    bad_ws,
+    character(0),
+    info = paste(
+      "Whitespace in globalVariables entries:",
+      paste(bad_ws, collapse = ", ")
+    )
+  )
+})
+
 testthat::test_that("no top-level function name is defined twice across R/", {
   r_dir <- dirname(.skip_without_utils_source())
   r_files <- sort(list.files(r_dir, pattern = "\\.R$", full.names = TRUE))

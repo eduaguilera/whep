@@ -4467,11 +4467,6 @@ build_primary_production <- function(
   source[order(.prod_source_rank(source), source)][[1L]]
 }
 
-.first_non_missing <- function(x) {
-  idx <- which.min(is.na(x))
-  if (is.na(x[idx])) NA_character_ else x[idx]
-}
-
 # Vectorised first-non-NA for character columns.
 # Uses unique() (C-level) instead of per-group R evaluation.
 .first_non_na_chars <- function(df, by_cols, char_cols) {

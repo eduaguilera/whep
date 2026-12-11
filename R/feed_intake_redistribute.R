@@ -781,16 +781,6 @@ build_feed_demand <- function(
   )
 }
 
-.empty_feed_demand_total <- function() {
-  tibble::tibble(
-    year = integer(),
-    area_code = integer(),
-    livestock_category = character(),
-    demand_dm_t = numeric(),
-    method_demand = character()
-  )
-}
-
 .empty_demand_codes <- function() {
   tibble::tibble(
     year = integer(),

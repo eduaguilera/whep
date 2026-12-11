@@ -188,11 +188,3 @@ read_lpjml_wind <- function(years = NULL, wind_dir = NULL, example = FALSE) {
   ) |>
     (\(dt) dt[!is.na(windspeed_ms)])()
 }
-
-# Toy fixture for a runnable example (one cell, one month).
-.example_lpjml_wind <- function() {
-  tibble::tribble(
-    ~lon, ~lat, ~year, ~month, ~windspeed_ms,
-    -179.75, 89.75, 1901L, 1L, 3.2
-  )
-}

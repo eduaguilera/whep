@@ -1045,26 +1045,6 @@ build_carbon_inputs <- function(
 # build_soil_carbon_inputs() had just been taught to avoid, because a crop
 # reallocated onto a polity's cropland cells is by definition absent from the
 # pattern (whep#599). The layer now carries the area its own densities were
-# computed on, so those rows keep theirs. Matched rows still take the static
-# area, so nothing that was already gridded moves; whether the static or the
-# FAOSTAT-renormalised area should weight the class is a separate question, open
-# in whep#1058 as `density_basis`.
-.ci_attach_crop_area <- function(cropland, crop_area, join_keys) {
-  if (!rlang::has_name(cropland, "crop_area_ha")) {
-    return(dplyr::inner_join(cropland, crop_area, by = join_keys))
-  }
-  cropland |>
-    dplyr::rename(layer_crop_area_ha = "crop_area_ha") |>
-    dplyr::left_join(crop_area, by = join_keys) |>
-    dplyr::mutate(
-      crop_area_ha = dplyr::coalesce(
-        .data$crop_area_ha,
-        .data$layer_crop_area_ha
-      )
-    ) |>
-    dplyr::select(-"layer_crop_area_ha")
-}
-
 # -- Finalisation -------------------------------------------------------------
 
 # Grid output keeps per-cell per-class rows; polity output aggregates to
