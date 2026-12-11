@@ -661,7 +661,7 @@ build_detailed_trade <- function(
 # than real single countries. Distinct areas collapsing to such a bucket are
 # different countries, so self-loops on them must not be treated as self-trade.
 .aggregate_polity_codes <- function() {
-  crosswalk <- data.table::as.data.table(polity_area_crosswalk)
+  crosswalk <- data.table::as.data.table(whep::polity_area_crosswalk)
   unique(crosswalk[polity_type == "aggregate", polity_area_code])
 }
 

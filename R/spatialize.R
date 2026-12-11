@@ -1,15 +1,3 @@
-# FOR THE INTEGRATION PASS (whep#1000 T13) -- NSE symbols this file gained and
-# that the `utils::globalVariables()` block at the end of `R/utils.R` does not
-# yet declare (verified with `lintr::object_usage_linter()`):
-#
-#   i.unit_mc_ir, i.unit_mc_rf, ir_share, rf_share, unit_ir, unit_ir_land,
-#   unit_mc_ir, unit_mc_rf, unit_rf, unit_rf_land
-#
-# `i.unit_mc_rf` and `i.unit_mc_ir` are data.table join-side names and follow
-# the file's existing `i.cropland_ha` / `i.rf_capacity` usages, which are not
-# declared either. No export and no example changes here: the new behaviour is
-# reached through `config` keys and through `allocate_level_crops()`.
-
 #' Build gridded landuse dataset
 #'
 #' @description

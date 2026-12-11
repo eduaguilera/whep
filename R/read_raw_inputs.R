@@ -153,24 +153,11 @@
 })
 
 
-.read_faostat_csv <- function(path) {
-  readr::read_csv(path, show_col_types = FALSE, name_repair = "universal")
-}
-
-# Get local file paths for a pin alias (download if needed, don't read).
-.download_pin_paths <- function(file_alias) {
-  .download_input(file_alias)
-}
-
-# Read a parquet file, optionally filtering by year range.
-# When years and year_col are provided, uses arrow to leverage row-group
-# statistics for predicate pushdown — only row groups overlapping the
-# requested year range are read from disk, cutting both I/O time and
-# peak memory (e.g. 990 MB → 56 MB for faostat-fbs-old).
-# Falls back to nanoparquet for unfiltered reads (lighter dependency).
+# Read a pin as a data.table, delegating parquet year pushdown to
+# `.read_parquet_years()` so the arrow/nanoparquet guards live in one place.
 .read_input <- function(pin_alias, years = NULL, year_col = NULL) {
   cli::cli_alert_info("Fetching files for {pin_alias}...")
-  paths <- .download_pin_paths(pin_alias)
+  paths <- .download_input(pin_alias)
   parquet_path <- grep("\\.parquet$", paths, value = TRUE)
 
   if (length(parquet_path) == 0L) {
@@ -179,21 +166,14 @@
     return(dt)
   }
 
-  if (!is.null(years) && !is.null(year_col)) {
-    y_min <- min(years, na.rm = TRUE)
-    y_max <- max(years, na.rm = TRUE)
-    dt <- arrow::open_dataset(parquet_path, format = "parquet") |>
-      dplyr::filter(
-        .data[[year_col]] >= y_min,
-        .data[[year_col]] <= y_max
-      ) |>
-      dplyr::collect() |>
-      data.table::as.data.table()
-  } else {
-    dt <- nanoparquet::read_parquet(parquet_path)
-    data.table::setDT(dt)
-  }
-
+  effective_years <- if (!is.null(years) && !is.null(year_col)) years else NULL
+  effective_col <- year_col %||% "year"
+  dt <- .read_parquet_years(
+    parquet_path,
+    years = effective_years,
+    year_col = effective_col
+  )
+  data.table::setDT(dt)
   .mark_access(dt, attr(paths, "data_access"))
 }
 

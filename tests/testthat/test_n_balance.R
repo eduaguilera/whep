@@ -1635,7 +1635,7 @@ testthat::test_that("the regime split aborts when no shares can be built", {
     whep_read_file = function(file_alias, ...) {
       cli::cli_abort("Pin {.val {file_alias}} read.", class = "t_pin_read")
     },
-    .download_pin_paths = function(file_alias, ...) {
+    .download_input = function(file_alias, ...) {
       cli::cli_abort("Pin {.val {file_alias}} read.", class = "t_pin_read")
     },
     .package = "whep"
