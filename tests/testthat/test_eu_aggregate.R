@@ -141,3 +141,18 @@ test_that("GBR is stated once, and only the EU28 bases pick it up", {
   expect_identical(whep:::.eu_withdrawn_member_iso3(), "GBR")
   expect_false("GBR" %in% whep:::.eu_aggregate_iso3("eu27_states"))
 })
+
+test_that(".iso3_last_polity_year ignores retired and superseded polities", {
+  fake_polities <- tibble::tribble(
+    ~iso3_code, ~end_year, ~wiki_status,
+    "ESP",      2025L,     "published",
+    "BLX",      1999L,     "published",
+    "BLX",      2025L,     "retired",
+    "CSK",      1992L,     "published",
+    "CSK",      2025L,     "superseded"
+  )
+  out <- whep:::.iso3_last_polity_year(fake_polities)
+  expect_identical(out$last_year[out$iso3_code == "ESP"], 2025L)
+  expect_identical(out$last_year[out$iso3_code == "BLX"], 1999L)
+  expect_identical(out$last_year[out$iso3_code == "CSK"], 1992L)
+})

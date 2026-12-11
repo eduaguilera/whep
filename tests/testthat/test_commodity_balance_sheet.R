@@ -532,6 +532,17 @@ testthat::test_that("'abort' is not swallowed by the read's tryCatch", {
   )
 })
 
+testthat::test_that(".get_livestock_trade_totals aborts on read error instead of returning zero", {
+  local_mocked_bindings(
+    whep_read_file = function(...) cli::cli_abort("simulated pin read failure")
+  )
+
+  testthat::expect_error(
+    .get_livestock_trade_totals(c(961L, 1053L)),
+    class = "whep_livestock_trade_read_error"
+  )
+})
+
 testthat::test_that("get_livestock_cbs rejects an unknown head method", {
   testthat::expect_error(
     get_livestock_cbs(

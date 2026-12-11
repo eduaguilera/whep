@@ -6,8 +6,7 @@
 \title{Full polity and region reference table}
 \format{
 A tibble where each row corresponds to one polity or aggregate region. It
-contains the following columns (same definitions as \code{polities_cats},
-minus the five trailing \verb{0...36}–\verb{0...40} artefact columns):
+contains the following columns:
 \itemize{
 \item \code{legacy_polity_prefix}: Legacy current polity prefix, kept for
 compatibility with older code that expected ISO3-like values. \strong{Not a
@@ -130,8 +129,5 @@ consumer was dropped in whep#386.
 
 \examples{
 head(regions_full)
-}
-\seealso{
-\link{polities_cats} for the subset restricted to sovereign countries.
 }
 \keyword{datasets}
