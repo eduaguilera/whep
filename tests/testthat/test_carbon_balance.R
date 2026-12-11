@@ -977,6 +977,7 @@ test_that(".cb_clay_from_climate returns NULL without clay_pct", {
 # the clay column the reader needs, not merely for hwsd_data.csv: a partial
 # extract is a missing input, not a code fault (whep#596).
 test_that(".cb_hwsd_clay reads per-cell clay from HWSD", {
+  testthat::skip_on_cran()
   testthat::skip_on_ci()
   testthat::skip_if_not_installed("terra")
   .skip_unless_hwsd_columns(whep:::.hwsd_clay_columns())

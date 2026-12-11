@@ -50,7 +50,6 @@ Suggests:
     archive,
     callr,
     codetools,
-    DBI,
     DiagrammeR,
     ggpattern,
     ggplot2,
@@ -62,10 +61,8 @@ Suggests:
     pointblank,
     readxl,
     rmarkdown,
-    RSQLite,
     s2,
     sf,
-    spelling,
     terra,
     testthat (>= 3.0.0),
     zip

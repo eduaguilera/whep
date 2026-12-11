@@ -120,7 +120,7 @@ testthat::test_that(".level1_country_areas is a tibble with the documented colum
 
 testthat::test_that("the admin-shares fixture passes ensure_admin_shares()", {
   shares <- .level1_admin_shares()
-  completed <- whep:::ensure_admin_shares(shares)
+  completed <- whep::ensure_admin_shares(shares)
   testthat::expect_equal(nrow(completed), nrow(shares))
   testthat::expect_true(tibble::is_tibble(completed))
 })
