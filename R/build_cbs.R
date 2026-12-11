@@ -4475,7 +4475,7 @@ build_processing_coefs <- function(
   cbs_hist <- cbs_hist |>
     dplyr::select(-dplyr::any_of(c("source", "area", "fao_flag")))
 
-  cbs_hist <- .cbs_complete_year_nesting_dt(
+  cbs_hist <- .complete_year_nesting_dt(
     cbs_hist,
     id_cols = c("area_code", "item_cbs", "item_cbs_code", "element"),
     years = years[years < 1962]
@@ -4509,35 +4509,6 @@ build_processing_coefs <- function(
   dplyr::bind_rows(
     cbs_hist_pre,
     cbs_raw0 |> dplyr::filter(year > 1960)
-  )
-}
-
-.cbs_complete_year_nesting_dt <- function(df, id_cols, years = NULL) {
-  dt <- data.table::as.data.table(df)
-  complete_years <- if (is.null(years)) {
-    sort(unique(dt$year))
-  } else {
-    sort(unique(years))
-  }
-  years_dt <- data.table::data.table(year = complete_years)
-  keys_dt <- unique(dt[, id_cols, with = FALSE])
-  years_dt[, .cross_key := 1L]
-  keys_dt[, .cross_key := 1L]
-  skeleton <- merge(
-    years_dt,
-    keys_dt,
-    by = ".cross_key",
-    allow.cartesian = TRUE,
-    sort = FALSE
-  )
-  skeleton[, .cross_key := NULL]
-
-  merge(
-    skeleton,
-    dt,
-    by = c("year", id_cols),
-    all.x = TRUE,
-    sort = FALSE
   )
 }
 

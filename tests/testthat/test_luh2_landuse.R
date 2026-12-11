@@ -68,8 +68,8 @@
 .luh2_country_grid_fixture <- function() {
   tibble::tribble(
     ~lon, ~lat, ~area_code, ~cell_area_frac, ~cell_area_ha, ~land_area_ha,
-    -3.25, 40.25, 203L, 1, whep:::.luh2_cell_area_ha(40.25), 200000,
-    35.25, -1.25, 79L, 1, whep:::.luh2_cell_area_ha(-1.25), 250000
+    -3.25, 40.25, 203L, 1, whep:::.cell_area_ha_lat(40.25), 200000,
+    35.25, -1.25, 79L, 1, whep:::.cell_area_ha_lat(-1.25), 250000
   )
 }
 
@@ -133,11 +133,11 @@ test_that("class mapping sums member states and fractions tile to ~1", {
   testthat::expect_true(all(abs(totals - 1) < 1e-8))
 })
 
-test_that(".luh2_cell_area_ha equator ~309100 ha and shrinks with latitude", {
-  eq <- whep:::.luh2_cell_area_ha(0)
+test_that(".cell_area_ha_lat equator ~309100 ha and shrinks with latitude", {
+  eq <- whep:::.cell_area_ha_lat(0)
   testthat::expect_equal(eq, 309100, tolerance = 0.01)
-  mid <- whep:::.luh2_cell_area_ha(45)
-  high <- whep:::.luh2_cell_area_ha(60)
+  mid <- whep:::.cell_area_ha_lat(45)
+  high <- whep:::.cell_area_ha_lat(60)
   testthat::expect_true(eq > mid && mid > high)
   # cos-law: 45-deg cell ~ cos(45) of equatorial
   testthat::expect_equal(mid / eq, cos(45 * pi / 180), tolerance = 0.01)
@@ -160,7 +160,7 @@ test_that("area_ha is the class share of LUH2 land times the polycell's land", {
   )
   chk <- out |>
     dplyr::mutate(
-      luh2_area = fraction * whep:::.luh2_cell_area_ha(lat),
+      luh2_area = fraction * whep:::.cell_area_ha_lat(lat),
       class_share = luh2_area / sum(luh2_area),
       .by = c(lon, lat, year)
     ) |>
@@ -223,7 +223,7 @@ test_that("area_basis = 'luh2_fraction' reproduces the pre-DA-26 areas", {
   )
   testthat::expect_equal(
     out$area_ha,
-    out$fraction * whep:::.luh2_cell_area_ha(out$lat),
+    out$fraction * whep:::.cell_area_ha_lat(out$lat),
     tolerance = 1e-6
   )
   testthat::expect_true(all(out$method_land_area == "luh2_fraction"))
@@ -355,7 +355,7 @@ test_that("build_cell_polity-shaped fractions split LUH2 border cells", {
     data = list(states = states, country_grid = cell_polity)
   ) |>
     dplyr::arrange(.data$area_code)
-  physical_area <- whep:::.luh2_cell_area_ha(40.25)
+  physical_area <- whep:::.cell_area_ha_lat(40.25)
 
   testthat::expect_equal(
     out$area_ha,
@@ -761,7 +761,7 @@ test_that("read_luh2_landuse carries the vintage through to its output", {
         lat = 89.75,
         area_code = 1L,
         cell_area_frac = 1,
-        cell_area_ha = whep:::.luh2_cell_area_ha(89.75),
+        cell_area_ha = whep:::.cell_area_ha_lat(89.75),
         land_area_ha = 1000
       )
     },
@@ -912,7 +912,7 @@ test_that("the real states.nc reads at 0.5 deg with plausible year-2000 land use
   # literature value on the pre-join gridded classes.
   phys <- local_states |>
     whep:::.luh2_map_classes()
-  phys$area_ha <- phys$fraction * whep:::.luh2_cell_area_ha(phys$lat)
+  phys$area_ha <- phys$fraction * whep:::.cell_area_ha_lat(phys$lat)
   gcrop <- phys |>
     dplyr::filter(land_use == "cropland") |>
     dplyr::summarise(gha = sum(area_ha) / 1e9) |>

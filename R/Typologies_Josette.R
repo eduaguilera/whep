@@ -42,7 +42,6 @@ create_typologies_of_josette <- function(
 
   # Load datasets
   data <- .load_inputs_josette(shapefile_path)
-  str(data$n_input_df)
 
   consumption <- .calculate_consumption_prod(data$grafs_prod_destiny_git)
   food_consumption_df <- consumption$food_consumption

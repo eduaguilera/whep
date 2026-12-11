@@ -131,7 +131,7 @@ create_typologies_grafs_spain <- function(
     cropland_productivity,
     feed_share,
     feed_imported_share,
-    sf_provinces = data$sf_provinces_spain,
+    sf_provinces = data$sf_provinces,
     year = map_year
   )
 

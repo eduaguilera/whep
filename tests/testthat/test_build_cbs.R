@@ -3757,7 +3757,7 @@ test_that("two labels for one code collapse to one observation", {
 
 test_that("a second area label does not double the historical skeleton", {
   # The whep#563 shape, and the one that multiplies rows rather than only
-  # mislabelling them: `.cbs_complete_year_nesting_dt()` crosses its id_cols
+  # mislabelling them: `.complete_year_nesting_dt()` crosses its id_cols
   # with the year axis, so a code with two labels used to get two full year
   # skeletons -- 154 rows over 77 keys, every value counted twice.
   result <- whep:::.cbs_extend_historical(

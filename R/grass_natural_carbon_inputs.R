@@ -1492,23 +1492,11 @@ build_grass_natural_carbon_inputs <- function(
   nc <- ncdf4::nc_open(path)
   on.exit(ncdf4::nc_close(nc))
   first_year <- .lpjml_resolve_first_year(nc, first_year, "cftfrac.nc")
-  keep <- .gn_stand_frac_keep_years(nc, first_year, years)
+  keep <- .lpjml_npp_keep_years(nc, first_year, years)
   parts <- purrr::map(keep, function(ti) {
     .gn_stand_frac_slice(nc, first_year, ti)
   })
   tibble::as_tibble(data.table::rbindlist(parts))
-}
-
-# Annual time-step indices to read from cftfrac.nc: all, or only the requested
-# calendar years (index 1 = first_year).
-.gn_stand_frac_keep_years <- function(nc, first_year, years) {
-  n_time <- nc$dim[["time"]]$len
-  stamp_years <- first_year + seq_len(n_time) - 1L
-  if (is.null(years)) {
-    seq_len(n_time)
-  } else {
-    which(stamp_years %in% as.integer(years))
-  }
 }
 
 # One year's rainfed and irrigated grassland stand fractions, long by name_pft.
