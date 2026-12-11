@@ -344,7 +344,10 @@ testthat::test_that("residue without a back-cast keeps the destiny fill", {
 
 testthat::test_that("build_commodity_balances() validates residue_backcast", {
   testthat::expect_error(
-    whep::build_commodity_balances(residue_backcast = "nope", example = TRUE),
+    whep::build_commodity_balances(
+      options = whep::cbs_options(residue_backcast = "nope"),
+      example = TRUE
+    ),
     class = "rlang_error"
   )
 })

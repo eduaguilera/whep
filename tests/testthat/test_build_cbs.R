@@ -1394,7 +1394,10 @@ test_that("a recovered row takes the item's world-average destiny split", {
 
 test_that("build_commodity_balances validates trade_recovery", {
   expect_error(
-    build_commodity_balances(example = TRUE, trade_recovery = "everything"),
+    build_commodity_balances(
+      example = TRUE,
+      options = cbs_options(trade_recovery = "everything")
+    ),
     class = "rlang_error"
   )
   expect_warning(
@@ -1409,7 +1412,7 @@ test_that("build_commodity_balances validates trade_recovery", {
         value = c(1, 2),
         source = "FAOSTAT_trade"
       ),
-      trade_recovery = "none"
+      options = cbs_options(trade_recovery = "none")
     ),
     "ignored"
   )
@@ -1563,7 +1566,10 @@ test_that("the tier-1 fill counts both elements and validates its choice", {
     class = "rlang_error"
   )
   expect_error(
-    build_commodity_balances(example = TRUE, trade_zero = "always"),
+    build_commodity_balances(
+      example = TRUE,
+      options = cbs_options(trade_zero = "always")
+    ),
     class = "rlang_error"
   )
 })
@@ -2243,7 +2249,10 @@ test_that("'redistribute' does not duplicate mass on an NA destiny (#179)", {
 
 test_that("build_commodity_balances validates unmatched_processing", {
   expect_error(
-    build_commodity_balances(example = TRUE, unmatched_processing = "food"),
+    build_commodity_balances(
+      example = TRUE,
+      options = cbs_options(unmatched_processing = "food")
+    ),
     class = "rlang_error"
   )
   expect_warning(
@@ -2258,7 +2267,7 @@ test_that("build_commodity_balances validates unmatched_processing", {
         value = c(1, 2),
         source = "FAOSTAT_trade"
       ),
-      unmatched_processing = "redistribute"
+      options = cbs_options(unmatched_processing = "redistribute")
     ),
     "ignored"
   )
@@ -4643,7 +4652,10 @@ test_that("share_overflow rejects an unknown method", {
 
 test_that("build_commodity_balances validates share_overflow", {
   expect_error(
-    build_commodity_balances(example = TRUE, share_overflow = "renormalise"),
+    build_commodity_balances(
+      example = TRUE,
+      options = cbs_options(share_overflow = "renormalise")
+    ),
     class = "rlang_error"
   )
   expect_warning(
@@ -4658,7 +4670,7 @@ test_that("build_commodity_balances validates share_overflow", {
         value = c(1, 2),
         source = "FAOSTAT_trade"
       ),
-      share_overflow = "clamp"
+      options = cbs_options(share_overflow = "clamp")
     ),
     "ignored"
   )
@@ -5884,7 +5896,10 @@ test_that("a share of exactly one is not an overflow", {
 
 test_that("build_commodity_balances validates export_share_overflow", {
   expect_error(
-    build_commodity_balances(example = TRUE, export_share_overflow = "clamp"),
+    build_commodity_balances(
+      example = TRUE,
+      options = cbs_options(export_share_overflow = "clamp")
+    ),
     class = "rlang_error"
   )
 })
@@ -6111,7 +6126,10 @@ test_that("export_share_basis rejects an unknown basis", {
 
 test_that("build_commodity_balances validates export_share_basis", {
   expect_error(
-    build_commodity_balances(example = TRUE, export_share_basis = "world"),
+    build_commodity_balances(
+      example = TRUE,
+      options = cbs_options(export_share_basis = "world")
+    ),
     class = "rlang_error"
   )
 })
@@ -6324,7 +6342,10 @@ test_that("the harvested-area table is keyed on the code, not the label", {
 
 test_that("build_commodity_balances validates seed_backcast", {
   expect_error(
-    build_commodity_balances(example = TRUE, seed_backcast = "production"),
+    build_commodity_balances(
+      example = TRUE,
+      options = cbs_options(seed_backcast = "production")
+    ),
     class = "rlang_error"
   )
 })
@@ -6355,6 +6376,19 @@ test_that("the seed back-cast names its method and its blocked rows", {
 
   expect_message(no_area_1951(), "booked as zero")
   expect_equal(.seed_at(suppressMessages(no_area_1951()), 1951L), 0)
+})
+
+test_that("cbs_options returns a validated options object and rejects raw lists", {
+  opts <- whep::cbs_options()
+  expect_s3_class(opts, "whep_cbs_options")
+  expect_length(opts, 17L)
+  expect_equal(opts$trade_recovery, "byproduct_residual")
+  expect_equal(opts$method_cbs_account, "source")
+
+  expect_error(
+    whep::build_commodity_balances(example = TRUE, options = list()),
+    class = "whep_cbs_invalid_options"
+  )
 })
 
 test_that("the shared CBS runs were never mutated", {
