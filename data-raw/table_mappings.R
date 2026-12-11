@@ -7,6 +7,22 @@ polities <- sf::st_read(whep_polities_gpkg, quiet = TRUE)
 polities$iso3c <- polities$iso3_code
 polities$has_geometry <- !sf::st_is_empty(polities)
 
+# Exclude retired/superseded polities from the shipped `polities` table itself
+# (maintainer decision on epic #1670 / issue #1671). A dead row has no valid
+# geometry or resolution role once superseded; callers resolving historical
+# codes after a rename read `polity_code_renames` instead of keeping dead rows
+# live in the default table.
+dead_polity_mask <- !is.na(polities$wiki_status) &
+  polities$wiki_status %in% c("retired", "superseded")
+dropped_dead <- sum(dead_polity_mask)
+if (dropped_dead > 0L) {
+  polities <- polities[!dead_polity_mask, , drop = FALSE]
+  cli::cli_inform(
+    "Excluded {dropped_dead} retired/superseded polities from shipped polities;
+     {nrow(polities)} live rows remain."
+  )
+}
+
 polity_attrs <- polities |>
   sf::st_drop_geometry() |>
   dplyr::mutate(polity_prefix = sub("-.*", "", .data$polity_code)) |>
@@ -25,52 +41,7 @@ polity_attrs <- polities |>
     has_geometry
   )
 known_polity_prefixes <- unique(polity_attrs$polity_prefix)
-
-# A DEAD POLITY MUST NOT BE A RESOLUTION CANDIDATE.
-#
-# Upstream retires a polity when a finer split supersedes it -- `F248-1920-1991`
-# was retired once `F248-1920-1947` and `F248-1947-1991` replaced it -- and marks
-# that in `wiki_status`. We carried the column through and never filtered on it, so
-# a retired polity stayed a candidate and `(area, year)` resolution had two answers
-# for the same year. Which one `add_polity_code()` returned depended on row order.
-#
-# Upstream already draws this line and publishes it both ways: the manifest carries
-# `counts = {total, live, dead}`, and whep-polities' own matcher reports "excluded
-# from matching: 26 dead polities (retired/superseded)". We were the only consumer
-# ignoring it.
-#
-# The filter belongs HERE and not on `polities`. The published `polities` table keeps
-# every row, because looking up a retired code is legitimate -- a consumer holding
-# historical output needs to resolve the code it already has. What must not happen is
-# resolving TO one.
-#
-# It is LOAD-BEARING as of the #530 re-sync, having been latent before it. The old
-# snapshot held 27 dead polities; this one holds 41, and 14 codes that were live in the
-# old one are dead in this one -- `BLX-1921-1999`, `CAN-1886-1948`, `CAN-1948-2025`,
-# `MOR-1956-1958`, `SER-2006-2008`, `RLAM-1850-2013`, the five `R*-1850-2021` buckets,
-# `ROW-1850-2023`, `MNE-1913-1915` and `PER-1825-1909`. Every one of those has a live
-# replacement it would otherwise compete with. Measured rather than assumed: this run
-# reports excluding 41 dead polities and retaining 716.
-#
-# It does not fix ambiguity between two LIVE overlapping periods, which is a different
-# class and no downstream filter can resolve it. That used to be a real gap here --
-# Montenegro's `MNE-1913-1915`/`MNE-1913-1918` and Peru's `PER-1825-1909` against
-# `PER-1825-1884`/`PER-1884-1909`, filed upstream as whep-polities issue 62 -- and
-# upstream has since retired/superseded the duplicate in each pair, so this filter now
-# removes them. The conflict detector added alongside this still guards the class, and
-# test_polity_resolution_uniqueness.R now asserts it is empty rather than pinning it.
-live_polity_attrs <- polity_attrs |>
-  dplyr::filter(
-    is.na(.data$wiki_status) |
-      !.data$wiki_status %in% c("retired", "superseded")
-  )
-dropped_dead <- nrow(polity_attrs) - nrow(live_polity_attrs)
-if (dropped_dead > 0L) {
-  cli::cli_inform(
-    "Excluded {dropped_dead} retired/superseded polities from resolution
-     candidates; {nrow(live_polity_attrs)} remain."
-  )
-}
+live_polity_attrs <- polity_attrs
 
 excel_na <- c("", "NA", "#N/A", "#DIV/0!", "#REF!")
 
@@ -1374,8 +1345,44 @@ cli::cli_inform(c(
   "i" = "Rows by status/source: {paste0(status_source$cell, collapse = ', ')}."
 ))
 
+whep_polity_renames_csv <- Sys.getenv(
+  "WHEP_POLITIES_RENAMES_CSV",
+  unset = path.expand("~/whep-polities/data/final/polity_code_renames.csv")
+)
+if (!file.exists(whep_polity_renames_csv)) {
+  cli::cli_abort(c(
+    "The published polity code renames table is missing.",
+    x = "Looked for {.path {whep_polity_renames_csv}}.",
+    i = "Point {.envvar WHEP_POLITIES_RENAMES_CSV} at {.path polity_code_renames.csv}."
+  ))
+}
+polity_code_renames <- readr::read_csv(
+  whep_polity_renames_csv,
+  show_col_types = FALSE,
+  na = excel_na,
+  col_types = readr::cols(
+    old_code = readr::col_character(),
+    new_code = readr::col_character(),
+    renamed_on = readr::col_character(),
+    change_ref = readr::col_character(),
+    rule_applied = readr::col_character(),
+    iso3166_2 = readr::col_character(),
+    reason = readr::col_character()
+  )
+)
+cli::cli_inform(
+  "Loaded {nrow(polity_code_renames)} published polity code rename{?s}."
+)
+
+if (file.exists(whep_polities_manifest)) {
+  full_manifest <- jsonlite::read_json(whep_polities_manifest)
+  if (!is.null(full_manifest$identity_sha256)) {
+    attr(polities, "upstream_identity_sha256") <- full_manifest$identity_sha256
+  }
+}
 usethis::use_data(polities, overwrite = TRUE, compress = "xz")
 usethis::use_data(polity_area_crosswalk, overwrite = TRUE)
 usethis::use_data(polity_label_aliases, overwrite = TRUE)
 usethis::use_data(polity_containment, overwrite = TRUE)
 usethis::use_data(polity_label_item_corrections, overwrite = TRUE)
+usethis::use_data(polity_code_renames, overwrite = TRUE)

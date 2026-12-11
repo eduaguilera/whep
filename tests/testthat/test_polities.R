@@ -442,7 +442,7 @@ test_that("China aggregate area 351 is unmapped so it cannot double-count", {
 
   expect_true(is.na(mapped$polity_code[mapped$area_code == 351L]))
   expect_equal(mapped$polity_code[mapped$area_code == 41L], "CHN-1950-2025")
-  expect_equal(mapped$polity_code[mapped$area_code == 96L], "HKG-1842-2025")
+  expect_equal(mapped$polity_code[mapped$area_code == 96L], "HKG-1898-2025")
   expect_equal(mapped$polity_code[mapped$area_code == 128L], "MAC-1800-2025")
   expect_equal(mapped$polity_code[mapped$area_code == 214L], "TWN-1945-2025")
 
@@ -1012,11 +1012,12 @@ testthat::test_that("polity_coverage_gaps sees what the floor used to hide", {
     paste(gaps$area_code, gaps$year),
     paste(outside$area_code, outside$year)
   )
-  # All three classes are present, and the back-cast one is still the larger
-  # half -- the part that was invisible.
+  # With whep-polities@428ce0d4 Christmas Island gained CXR-1958-2025, so no
+  # back-cast-grid area ends before 1961; polity_ended is still exercised
+  # explicitly by the next test on Czechoslovakia (51).
   testthat::expect_setequal(
     unique(gaps$gap_kind),
-    c("backcast_anchor", "polity_not_started", "polity_ended")
+    c("backcast_anchor", "polity_not_started")
   )
   testthat::expect_gt(
     sum(gaps$gap_kind == "backcast_anchor"),
@@ -1551,14 +1552,14 @@ testthat::test_that(".successor_code_reuse censuses the lossy partitions", {
     census$polity_code,
     c(
       "BCM-1916-1961",
-      # Five arrived and `DEU-1920-1938` left with the whep-polities d45990a3
-      # re-sync (#1306): upstream re-cut the Chinese, Colombian, German and
-      # Rhodesian successions.
+      # Updated for whep-polities@428ce0d4 (issue #1671): dead F248-1920-1991
+      # is excluded from shipped polities; CHN-1800-1860, PAP-1800-1860, and
+      # SAU-1924-2000 arrived with the split historical periods.
+      "CHN-1800-1860",
       "CHN-1914-1921",
       "COL-1800-1830",
       "COL-1830-1903",
       "DEU-1871-1919",
-      "F248-1920-1991",
       "F248-1947-1991",
       "KOR-1945-1948",
       # `MAN-1945-1950` "Manchuria (region, 1945-1950)": a subnational polity
@@ -1567,6 +1568,8 @@ testthat::test_that(".successor_code_reuse censuses the lossy partitions", {
       "MAN-1945-1950",
       "NLD-1800-1830",
       "PAK-1949-1971",
+      "PAP-1800-1860",
+      "SAU-1924-2000",
       "SGP-1946-1963",
       "SRB-2006-2008",
       "SUD-1956-2011",
@@ -1625,4 +1628,21 @@ testthat::test_that(".successor_stop_map names the polities walked to", {
     sort(unique(unname(iso3[stops[["SCG-1992-2006"]]]))),
     whep:::.successor_iso3_map("SCG-1992-2006", c("SRB", "MNE", "BEL"))[[1]]
   )
+})
+
+testthat::test_that("shipped polities excludes dead rows and ships renames", {
+  p <- sf::st_drop_geometry(whep::polities)
+  testthat::expect_false(any(p$wiki_status %in% c("retired", "superseded")))
+  testthat::expect_equal(nrow(p), 1301L)
+  testthat::expect_identical(
+    attr(whep::polities, "upstream_identity_sha256"),
+    "a18b7adf6d35b04ecd458c335000e41ed42f93040d1c1a229d89d68f34740580"
+  )
+
+  ren <- whep::polity_code_renames
+  testthat::expect_s3_class(ren, "tbl_df")
+  testthat::expect_equal(nrow(ren), 307L)
+  testthat::expect_true(all(c("old_code", "new_code") %in% names(ren)))
+  testthat::expect_false(anyNA(ren$old_code))
+  testthat::expect_false(anyNA(ren$new_code))
 })

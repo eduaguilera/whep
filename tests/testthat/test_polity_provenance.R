@@ -147,7 +147,7 @@ test_that("only the recorded areas resolve through a WHEP prefix guess", {
   expect_equal(nrow(outside_map), 4L)
   expect_equal(
     sum(whep::polity_area_crosswalk$mapping_source == "prefix_outside_map"),
-    266L
+    275L
   )
 })
 

@@ -90,17 +90,17 @@ testthat::test_that("every source reporter reaches the pin, held or adopted", {
   )
 })
 
-testthat::test_that("Micronesia before 1991 is held, not given the 1991 polity", {
+testthat::test_that("Micronesia before 1978 is held, not given the 1978 polity", {
   rows <- tibble::tribble(
     ~COUNTRY_REPORTER.UN_CODE, ~TRADE_FLOW.ALPHA_CODE, ~PERIOD, ~VALUE,
-    583L,                      "I",                    1990L,   5,
-    583L,                      "I",                    1991L,   6
+    583L,                      "I",                    1977L,   5,
+    583L,                      "I",                    1978L,   6
   )
   pin <- .prepare_fixture(rows)
 
-  testthat::expect_equal(.status_of(pin, "583", 1990L), "polity_not_live")
-  testthat::expect_equal(.status_of(pin, "583", 1991L), "adopted")
-  held <- dplyr::filter(pin, .data$Year == 1990L)
+  testthat::expect_equal(.status_of(pin, "583", 1977L), "polity_not_live")
+  testthat::expect_equal(.status_of(pin, "583", 1978L), "adopted")
+  held <- dplyr::filter(pin, .data$Year == 1977L)
   testthat::expect_true(is.na(held$`Polity Code`))
   testthat::expect_equal(held$`Area Code`, 145L)
   testthat::expect_equal(held$Value, 5)
@@ -278,14 +278,14 @@ testthat::test_that("a pin without the coverage column reads as before", {
 testthat::test_that("the coverage summary names held reporters", {
   rows <- tibble::tribble(
     ~COUNTRY_REPORTER.UN_CODE, ~TRADE_FLOW.ALPHA_CODE, ~PERIOD, ~VALUE,
-    583L,                      "I",                    1989L,   2,
-    583L,                      "E",                    1990L,   3,
+    583L,                      "I",                    1976L,   2,
+    583L,                      "E",                    1977L,   3,
     690L,                      "I",                    2010L,   1
   )
   coverage <- whep:::.fishstat_trade_coverage(.prepare_fixture(rows))
   held <- dplyr::filter(coverage, .data$`Coverage Status` != "adopted")
   testthat::expect_equal(held$`Reporter Code`, "583")
-  testthat::expect_equal(c(held$first_year, held$last_year), c(1989L, 1990L))
+  testthat::expect_equal(c(held$first_year, held$last_year), c(1976L, 1977L))
   testthat::expect_equal(held$tonnes, 5)
 })
 

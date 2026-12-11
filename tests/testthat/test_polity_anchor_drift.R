@@ -140,12 +140,9 @@ test_that("the crosswalk's own back-cast grid drifts for 51 areas", {
   )
   out <- whep::polity_anchor_drift(grid)
 
-  # 49 -> 51 with the whep-polities d45990a3 re-sync (#1306): upstream routes
-  # Cyprus (50), Israel (105), Pakistan (165), Serbia and Montenegro (186),
-  # Tanzania (215) and Serbia (272) to a part of their country for some years,
-  # so all six now drift by entity; 105, 165, 215 and 272 drifted by interval
-  # before.
-  expect_equal(dplyr::n_distinct(out$area_code), 51L)
+  # 51 -> 52 (36 -> 37 interval) with whep-polities@428ce0d4 (issue #1671):
+  # Saudi Arabia and Yemen split at the 2000 boundary treaty.
+  expect_equal(dplyr::n_distinct(out$area_code), 52L)
   expect_setequal(
     unique(out$drift_kind),
     c("entity", "interval", "unmapped_reference")
@@ -157,7 +154,7 @@ test_that("the crosswalk's own back-cast grid drifts for 51 areas", {
       .by = "drift_kind"
     )
   expect_equal(by_kind$areas[by_kind$drift_kind == "entity"], 13L)
-  expect_equal(by_kind$areas[by_kind$drift_kind == "interval"], 36L)
+  expect_equal(by_kind$areas[by_kind$drift_kind == "interval"], 37L)
   expect_equal(by_kind$areas[by_kind$drift_kind == "unmapped_reference"], 2L)
 })
 

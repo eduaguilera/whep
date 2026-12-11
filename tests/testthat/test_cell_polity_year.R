@@ -25,9 +25,9 @@
     .cpy_row(30.25, 55.25, "F228-1945-1991", 1945, 1991, 100),
     # B: the USSR and the Estonian SSR label the same land twice.
     .cpy_row(24.25, 57.25, "F228-1945-1991", 1945, 1991, 60),
-    .cpy_row(24.25, 57.25, "EST-1940-1991", 1940, 1991, 60),
+    .cpy_row(24.25, 57.25, "EST-1945-1991", 1945, 1991, 60),
     # C: the Estonian SSR alone, then Estonia.
-    .cpy_row(24.75, 57.25, "EST-1940-1991", 1940, 1991, 50),
+    .cpy_row(24.75, 57.25, "EST-1945-1991", 1945, 1991, 50),
     .cpy_row(24.75, 57.25, "EST-1991-2025", 1991, 2025, 50),
     # D: Belgium and Luxembourg share a cell without overlapping.
     .cpy_row(4.25, 50.75, "BEL-1831-2025", 1831, 2025, 70),
@@ -51,16 +51,16 @@
     .cpy_row(106.75, 10.75, "RVN-1954-1975", 1954, 1975, 100),
     .cpy_row(105.75, 21.25, "VNM-1975-2025", 1975, 2025, 100),
     .cpy_row(106.75, 10.75, "VNM-1975-2025", 1975, 2025, 100),
-    # Yemen: the Kingdom and Aden, then modern Yemen on both cells.
+    # Yemen: the Kingdom and Aden, then unified Yemen (1990-2000) on both cells.
     .cpy_row(44.25, 15.25, "MKY-1918-1962", 1918, 1962, 100),
     .cpy_row(45.25, 13.25, "ADE-1839-1967", 1839, 1967, 100),
-    .cpy_row(44.25, 15.25, "YEM-1990-2025", 1990, 2025, 100),
-    .cpy_row(45.25, 13.25, "YEM-1990-2025", 1990, 2025, 100),
-    # A border cell of modern Yemen whose polycell the support splits at 1993,
+    .cpy_row(44.25, 15.25, "YEM-1990-2000", 1990, 2000, 100),
+    .cpy_row(45.25, 13.25, "YEM-1990-2000", 1990, 2000, 100),
+    # A border cell of unified Yemen whose polycell the support splits at 1993,
     # shared with Saudi Arabia.
-    .cpy_row(46.25, 16.25, "YEM-1990-2025", 1990, 1993, 60),
-    .cpy_row(46.25, 16.25, "YEM-1990-2025", 1993, 2025, 60),
-    .cpy_row(46.25, 16.25, "SAU-1924-2025", 1924, 2025, 40)
+    .cpy_row(46.25, 16.25, "YEM-1990-2000", 1990, 1993, 60),
+    .cpy_row(46.25, 16.25, "YEM-1990-2000", 1993, 2000, 60),
+    .cpy_row(46.25, 16.25, "SAU-1924-2000", 1924, 2000, 40)
   )
 }
 
@@ -106,7 +106,7 @@ testthat::test_that("Viet Nam and Yemen are placed without a gap", {
   }
   for (case in list(
     list(area = 237L, from = "F237-1954-1975", to = "VNM-1975-2025"),
-    list(area = 249L, from = "F249-1918-1990", to = "YEM-1990-2025")
+    list(area = 249L, from = "F249-1918-1990", to = "YEM-1990-2000")
   )) {
     w <- windows(case$area)
     testthat::expect_identical(w$start_year[[1]], span(case$from))
@@ -129,7 +129,7 @@ testthat::test_that("a union's cells carry the union in its years", {
   testthat::expect_equal(cell_b$polity_frac, 1)
   removed <- attr(out, "deduplicated")
   testthat::expect_equal(
-    removed$removed_reason[removed$polity_code == "EST-1940-1991"],
+    removed$removed_reason[removed$polity_code == "EST-1945-1991"],
     "duplicates_container"
   )
 })

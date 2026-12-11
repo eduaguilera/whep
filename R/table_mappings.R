@@ -63,10 +63,11 @@
 #'   would count the terminal year twice.
 #' - `iso3_code`, `iso3c`: ISO3 code where one exists. `iso3c` is retained as
 #'   a compatibility alias.
-#' - `wiki_status`: Upstream review state. `"retired"` and `"superseded"` mark a
-#'   DEAD row, kept so a code already held in older output stays resolvable, but
-#'   never a resolution target: [polity_area_crosswalk] excludes them, so resolve
-#'   through it rather than through this table.
+#' - `wiki_status`: Upstream review state. Rows marked `"retired"` or
+#'   `"superseded"` upstream are excluded from this shipped table at build time
+#'   so live consumers never accidentally match dead codes; see
+#'   [polity_code_renames] for mapping renamed historical codes to current
+#'   codes.
 #' - `polygon_status`: Polygon status in `whep-polities` (`"assigned"`,
 #'   `"proxy"`, `"missing"`, or `"excluded"`).
 #' - `polygon_feature_year`, `polygon_feature_date`: The vintage of the source
@@ -398,3 +399,22 @@
 #' - `evidence`: Why the rows belong to the other territory.
 #' @source `~/whep-polities/data/final/source_label_item_corrections.csv`.
 "polity_label_item_corrections"
+
+#' Polity code renames
+#'
+#' Published map of `whep-polities` codes renamed without any territorial
+#' change (`old_code` -> `new_code`). Apply this table to translate datasets or
+#' fixtures keyed on codes from an earlier `whep-polities` snapshot to the
+#' current code vocabulary.
+#'
+#' @format
+#' A tibble with one row per rename. Columns:
+#' - `old_code`: Previous WHEP `polity_code`.
+#' - `new_code`: Replacement WHEP `polity_code`.
+#' - `renamed_on`: ISO date (`YYYY-MM-DD`) when the rename was applied.
+#' - `change_ref`: Upstream branch or issue reference for the rename.
+#' - `rule_applied`: Standardisation rule applied upstream (e.g. `"ISO"`).
+#' - `iso3166_2`: Matching ISO 3166-2 subdivision code where applicable.
+#' - `reason`: Short explanation of why the code was renamed.
+#' @source `~/whep-polities/data/final/polity_code_renames.csv`.
+"polity_code_renames"

@@ -462,6 +462,7 @@ reference:
   - polity_label_aliases
   - polity_containment
   - polity_label_item_corrections
+  - polity_code_renames
   - regions_full
   - add_polity_code
   - polity_anchor_drift

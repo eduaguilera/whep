@@ -322,7 +322,7 @@ testthat::test_that("the shipped snapshot's hand-overs include Angola", {
   testthat::expect_false("ANG-1905-1975" %in% open)
   testthat::expect_true(all(
     c(
-      "ITA-1919-2025",
+      "ITA-1947-2025",
       "MUS-1800-2025",
       "NOR-1800-2025",
       "AUT-1919-2025",
