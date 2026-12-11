@@ -660,9 +660,9 @@ testthat::test_that("Viet Nam keeps its cells from partition (whep#1317)", {
     ~lon,  ~lat,  ~polity_code,    ~area_code, ~start_year, ~end_year,
     44.25, 15.25, "MKY-1918-1962", NA_integer_,      1918L,     1962L,
     45.25, 13.25, "ADE-1839-1967", NA_integer_,      1839L,     1967L,
-    44.25, 15.25, "YEM-1990-2025",        249L,      1990L,     1993L,
-    44.25, 15.25, "YEM-1990-2025",        249L,      1993L,     2025L,
-    45.25, 13.25, "YEM-1990-2025",        249L,      1990L,     2025L
+    44.25, 15.25, "YEM-1990-2000",        249L,      1990L,     1993L,
+    44.25, 15.25, "YEM-1990-2000",        249L,      1993L,     2000L,
+    45.25, 13.25, "YEM-1990-2000",        249L,      1990L,     2000L
   ) |>
     dplyr::mutate(
       land_area_ha = 1000,

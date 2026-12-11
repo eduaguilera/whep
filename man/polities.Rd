@@ -31,10 +31,11 @@ because three are succeeded there (\code{BLZ-1800-2025}, \code{CAN-1948-2025} an
 would count the terminal year twice.
 \item \code{iso3_code}, \code{iso3c}: ISO3 code where one exists. \code{iso3c} is retained as
 a compatibility alias.
-\item \code{wiki_status}: Upstream review state. \code{"retired"} and \code{"superseded"} mark a
-DEAD row, kept so a code already held in older output stays resolvable, but
-never a resolution target: \link{polity_area_crosswalk} excludes them, so resolve
-through it rather than through this table.
+\item \code{wiki_status}: Upstream review state. Rows marked \code{"retired"} or
+\code{"superseded"} upstream are excluded from this shipped table at build time
+so live consumers never accidentally match dead codes; see
+\link{polity_code_renames} for mapping renamed historical codes to current
+codes.
 \item \code{polygon_status}: Polygon status in \code{whep-polities} (\code{"assigned"},
 \code{"proxy"}, \code{"missing"}, or \code{"excluded"}).
 \item \code{polygon_feature_year}, \code{polygon_feature_date}: The vintage of the source

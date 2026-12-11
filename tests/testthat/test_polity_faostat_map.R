@@ -67,10 +67,10 @@ testthat::test_that("mapping_source accounts for every crosswalk row", {
       "manual-territory"
     )
   )
-  # 245 -> 246 and 52 -> 53 with the same re-sync: Cyprus gains the
-  # government-controlled area, and Guam (88) the live `GUM-1950-2025`.
-  testthat::expect_equal(sum(cw$mapping_source == "upstream_map"), 246L)
-  testthat::expect_equal(sum(cw$mapping_source == "fabio_row_promoted"), 53L)
+  # 246 -> 248 and 53 -> 55 with whep-polities@428ce0d4 (issue #1671):
+  # SAU/YEM 2000 treaty splits and CXR-1958-2025 + SHN-RA-1938-2025.
+  testthat::expect_equal(sum(cw$mapping_source == "upstream_map"), 248L)
+  testthat::expect_equal(sum(cw$mapping_source == "fabio_row_promoted"), 55L)
 })
 
 testthat::test_that("every upstream map row reaches the crosswalk once", {
@@ -142,10 +142,9 @@ testthat::test_that("prefix inference cannot reach a non-canonical code", {
   codes <- unique(cw$polity_code[!is.na(cw$polity_code)])
   non_canonical <- codes[!grepl("^[^-]+-[0-9]{4}-[0-9]{4}$", codes)]
 
-  # Six arrived with the whep-polities d45990a3 re-sync (#1306), and every one
-  # is named by the upstream map, not reached by inference: the parts of a
-  # country upstream routes an area to (`CYP-RA-1975-2025`,
-  # `PAK-WP-1949-1971`, ...).
+  # Seven with whep-polities@428ce0d4 (SHN-RA-1938-2025 added via
+  # fabio_row_promoted), all named by the upstream map and never by prefix
+  # inference.
   testthat::expect_setequal(
     non_canonical,
     c(
@@ -154,11 +153,13 @@ testthat::test_that("prefix inference cannot reach a non-canonical code", {
       "ISR-RA-1967-2025",
       "PAK-WP-1949-1971",
       "SCG-XK-1999-2006",
+      "SHN-RA-1938-2025",
       "SRB-XK-2006-2008"
     )
   )
   testthat::expect_true(all(
-    cw$mapping_source[cw$polity_code %in% non_canonical] == "upstream_map"
+    cw$mapping_source[cw$polity_code %in% non_canonical] %in%
+      c("upstream_map", "fabio_row_promoted")
   ))
 
   # Three of the five were typed `subnational`. The three that remain are named
@@ -277,17 +278,11 @@ testthat::test_that("mapping_status and mapping_source are read as a pair", {
   )
 
   pair <- table(cw$mapping_status, cw$mapping_source)
-  # 233 -> 228 and 50 -> 51 with the whep-polities d45990a3 re-sync (#1306):
-  # six map rows became `manual-territory` routes, which read `manual`, while
-  # Cyprus gained one and Guam (88) a live `GUM-1950-2025`.
-  testthat::expect_equal(pair["matched", "upstream_map"], 228L)
-  testthat::expect_equal(pair["matched", "fabio_row_promoted"], 51L)
-  # 248 since the #835 upstream re-sync, up from 246: upstream added
-  # `CPV-1800-1886` and `SUR-1800-1886`, and the prefix rule picks both up
-  # because neither area is named by an upstream map row for those years.
-  # 251 since the d45990a3 re-sync: France splits at 1860 (one row more) and
-  # Bosnia and Singapore gain a pre-FAOSTAT period each.
-  testthat::expect_equal(pair["matched", "prefix_outside_map"], 251L)
+  # Updated for whep-polities@428ce0d4 (issue #1671): SAU/YEM splits,
+  # CXR-1958-2025, SHN-RA-1938-2025, and FIN/ITA/HKG historical splits.
+  testthat::expect_equal(pair["matched", "upstream_map"], 230L)
+  testthat::expect_equal(pair["matched", "fabio_row_promoted"], 53L)
+  testthat::expect_equal(pair["matched", "prefix_outside_map"], 260L)
   testthat::expect_equal(pair["matched", "prefix_fallback"], 6L)
   # Unchanged at 62: the fold row of every Rest-of-World member survives in the
   # shipped table, which is what lets `whep.unfold_rest_of_world = "none"`
@@ -326,10 +321,9 @@ testthat::test_that("a row with no reporting area is labelled as one", {
   no_area <- cw[cw$mapping_status == "not_a_reporting_area", ]
 
   #
-  # 19 -> 17 with the whep-polities d45990a3 re-sync (#1306): Guernsey, Jersey
-  # and the Isle of Man each answer to a polity of their own instead of two
-  # British periods, while France's 1860 split gives Saint Barthelemy a fourth.
-  testthat::expect_equal(nrow(no_area), 17L)
+  # 17 -> 19 with whep-polities@428ce0d4 (issue #1671): Finland split into
+  # five historical periods, giving Aland (ALA) two additional rows.
+  testthat::expect_equal(nrow(no_area), 19L)
   # The label means exactly one thing, in both directions.
   testthat::expect_equal(
     which(cw$mapping_status == "not_a_reporting_area"),

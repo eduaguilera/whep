@@ -127,7 +127,7 @@ test_that("a missing year bound is unbounded on that side, not unscoped", {
   )
   expect_equal(
     resolve_polity_label("italy", source = "iia", year = 2000L),
-    "ITA-1919-2025"
+    "ITA-1947-2025"
   )
 })
 
