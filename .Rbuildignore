@@ -30,6 +30,7 @@
 ^\.fabio_compare$
 ^\.whep_cache$
 ^\.playwright-mcp$
+^inst/analysis$
 ^inst/scripts$
 ^inst/LIVESTOCK_AUDIT\.md$
 ^inst/performance_profile\.md$

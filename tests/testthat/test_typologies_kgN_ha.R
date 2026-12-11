@@ -1,8 +1,21 @@
-# test_typologies_kgN_ha.R — tests for R/typologies_kgN_ha.R
+# test_typologies_kgN_ha.R — tests for inst/analysis/typologies_kgN_ha.R
 #
-# The two entry points read `npp_ygpit` / `n_balance_ygpit_all` and the
-# typology time series. Both readers are stubbed here, so the tests are
-# offline; the plots the functions print go to a null device.
+# The exploratory Spain plotting scripts live under inst/analysis/ (excluded
+# from the built tarball). Source them into a child env of the whep namespace
+# when running from a source checkout, and skip cleanly otherwise.
+
+kgn_load_analysis_env <- function() {
+  analysis_dir <- testthat::test_path("..", "..", "inst", "analysis")
+  stacked_path <- file.path(analysis_dir, "typologies_spain_stacked_bar.R")
+  kgn_path <- file.path(analysis_dir, "typologies_kgN_ha.R")
+  if (!file.exists(stacked_path) || !file.exists(kgn_path)) {
+    testthat::skip("inst/analysis scripts are excluded from installed builds")
+  }
+  env <- new.env(parent = asNamespace("whep"))
+  sys.source(stacked_path, envir = env)
+  sys.source(kgn_path, envir = env)
+  env
+}
 
 # Four provinces, two per typology family, so the standard deviation the
 # kgN/ha lines draw is defined.
@@ -42,14 +55,16 @@ kgn_typology_colors <- function() {
 # .sum_area_by_prov -----------------------------------------------------------
 
 test_that(".sum_area_by_prov totals every land use by default", {
-  out <- whep:::.sum_area_by_prov(kgn_npp_fixture())
+  env <- kgn_load_analysis_env()
+  out <- env$.sum_area_by_prov(kgn_npp_fixture())
 
   expect_equal(out$Province_name, c("Lugo", "Ourense", "Segovia", "Soria"))
   expect_equal(out$Area_ha, c(500, 200, 200, 500))
 })
 
 test_that(".sum_area_by_prov restricts to the land uses it is given", {
-  out <- whep:::.sum_area_by_prov(
+  env <- kgn_load_analysis_env()
+  out <- env$.sum_area_by_prov(
     kgn_npp_fixture(),
     land_uses = c("Cropland", "Pasture_Shrubland")
   )
@@ -61,10 +76,11 @@ test_that(".sum_area_by_prov restricts to the land uses it is given", {
 # .build_area_totals ----------------------------------------------------------
 
 test_that(".build_area_totals converts to Mha and shares of the year", {
+  env <- kgn_load_analysis_env()
   colors <- kgn_typology_colors()
 
-  out <- whep:::.build_area_totals(
-    whep:::.sum_area_by_prov(kgn_npp_fixture()),
+  out <- env$.build_area_totals(
+    env$.sum_area_by_prov(kgn_npp_fixture()),
     kgn_typologies_fixture() |> dplyr::rename(Typology = Typology_base),
     colors
   )
@@ -82,8 +98,9 @@ test_that(".build_area_totals converts to Mha and shares of the year", {
 })
 
 test_that(".build_area_totals keeps unmatched provinces as an NA typology", {
-  out <- whep:::.build_area_totals(
-    whep:::.sum_area_by_prov(kgn_npp_fixture()),
+  env <- kgn_load_analysis_env()
+  out <- env$.build_area_totals(
+    env$.sum_area_by_prov(kgn_npp_fixture()),
     kgn_typologies_fixture() |>
       dplyr::filter(province_name == "Lugo") |>
       dplyr::rename(Typology = Typology_base),
@@ -102,6 +119,7 @@ test_that(".build_area_totals keeps unmatched provinces as an NA typology", {
 
 test_that(".plot_area_stacked plots the column it was asked for", {
   skip_if_not_installed("ggplot2")
+  env <- kgn_load_analysis_env()
 
   colors <- c("Semi-natural agroecosystems" = "#66a61e")
   df <- tibble::tibble(
@@ -111,7 +129,7 @@ test_that(".plot_area_stacked plots the column it was asked for", {
     Percent_ha = c(40, 60)
   )
 
-  plot <- whep:::.plot_area_stacked(
+  plot <- env$.plot_area_stacked(
     df,
     year_breaks = 2020,
     y_var = "Percent_ha",
@@ -131,6 +149,7 @@ test_that(".plot_area_stacked plots the column it was asked for", {
 
 test_that("typology_area_stacked_bars returns both totals and shares", {
   skip_if_not_installed("ggplot2")
+  env <- kgn_load_analysis_env()
   withr::local_pdf(nullfile())
 
   local_mocked_bindings(
@@ -138,7 +157,7 @@ test_that("typology_area_stacked_bars returns both totals and shares", {
     whep_read_file = function(name, ...) kgn_npp_fixture()
   )
 
-  out <- typology_area_stacked_bars(
+  out <- env$typology_area_stacked_bars(
     n_prov_destiny = whep::create_n_prov_destiny(example = TRUE)
   )
 
@@ -154,6 +173,7 @@ test_that("typology_area_stacked_bars returns both totals and shares", {
 
 test_that("typology_kgha_lines reports N inputs per hectare by typology", {
   skip_if_not_installed("ggplot2")
+  env <- kgn_load_analysis_env()
   withr::local_pdf(nullfile())
 
   n_balance <- tibble::tribble(
@@ -173,7 +193,7 @@ test_that("typology_kgha_lines reports N inputs per hectare by typology", {
     }
   )
 
-  out <- typology_kgha_lines()
+  out <- env$typology_kgha_lines()
 
   expect_named(out, c("p1", "p2", "agricultural_land", "total_land"))
   # The intensive/extensive qualifier is stripped before grouping, so the two
