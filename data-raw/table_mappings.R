@@ -188,7 +188,7 @@ if (any(bad_scope)) {
 }
 resolver_filters_indicator <- any(grepl(
   "whep_error_unscoped_indicator_alias",
-  readLines(here::here("R", "polities.R")),
+  readLines(here::here("R", "polity_label_match.R")),
   fixed = TRUE
 ))
 if (any(alias_scoped) && !resolver_filters_indicator) {
@@ -196,7 +196,7 @@ if (any(alias_scoped) && !resolver_filters_indicator) {
     "The label alias map is split per indicator, but
      {.fn resolve_polity_label} does not filter aliases on it.",
     x = "Its {sum(alias_scoped)} scoped rule{?s} would be ranked as ties.",
-    i = "Restore the indicator filter in {.path R/polities.R} before shipping."
+    i = "Restore the indicator filter in {.path R/polity_label_match.R} before shipping."
   ))
 }
 whep_polities_manifest <- Sys.getenv(
@@ -242,14 +242,14 @@ alias_label_key <- if (
 }
 resolver_keeps_qualifiers <- any(grepl(
   ".alias_keeps_qualifiers",
-  readLines(here::here("R", "polities.R")),
+  readLines(here::here("R", "polity_label_match.R")),
   fixed = TRUE
 ))
 if (alias_label_key == "qualifiers_kept" && !resolver_keeps_qualifiers) {
   cli::cli_abort(c(
     "The label alias map keeps bracketed qualifiers in its labels, but
      {.fn resolve_polity_label} cannot read that key.",
-    i = "Restore the label key in {.path R/polities.R} before shipping."
+    i = "Restore the label key in {.path R/polity_label_match.R} before shipping."
   ))
 }
 attr(polity_label_aliases, "label_key") <- alias_label_key
@@ -1378,6 +1378,18 @@ if (file.exists(whep_polities_manifest)) {
   full_manifest <- jsonlite::read_json(whep_polities_manifest)
   if (!is.null(full_manifest$identity_sha256)) {
     attr(polities, "upstream_identity_sha256") <- full_manifest$identity_sha256
+  }
+  if (!is.null(full_manifest$faostat_unmapped_areas)) {
+    unmapped <- full_manifest$faostat_unmapped_areas
+    attr(polities, "faostat_unmapped_areas") <- list(
+      group_code_min = as.integer(unmapped$group_code_min),
+      deliberate_area_codes = as.integer(
+        unlist(unmapped$deliberate_area_codes)
+      ),
+      subthreshold_group_codes = as.integer(
+        unlist(unmapped$subthreshold_group_codes)
+      )
+    )
   }
 }
 usethis::use_data(polities, overwrite = TRUE, compress = "xz")

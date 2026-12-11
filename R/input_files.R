@@ -247,6 +247,9 @@ whep_read_file <- function(
   cli::cli_alert_info("Fetching files for {file_alias}...")
 
   paths <- .download_input(file_alias, version, registry, warn_legacy = TRUE)
+  if (is.null(registry)) {
+    .check_pin_polities_sha256(file_alias, paths)
+  }
 
   paths |>
     .read_file(type, years, year_col) |>
@@ -494,6 +497,84 @@ whep_registry <- function(path) {
 # benchmark-only aliases are a separate call (#1030).
 .predecessor_batch_build_path <- function() {
   "crop_residues"
+}
+
+# Pins whose payloads carry polity codes and must stay aligned with the shipped
+# `polities` vintage (#1671).
+.polity_keyed_pin_aliases <- function() {
+  c(
+    "admin-shares",
+    "polycell_support",
+    "polycell_support_subnational",
+    "historical-land-areas",
+    "spatialize-cell-polity-fraction",
+    "spatialize-country-grid"
+  )
+}
+
+.current_polities_sha256 <- function() {
+  attr(whep::polities, "upstream_identity_sha256")
+}
+
+.read_pin_polities_sha256 <- function(paths) {
+  if (length(paths) == 0L || !rlang::is_character(paths)) {
+    return(NULL)
+  }
+  meta_path <- fs::path(fs::path_dir(paths[[1L]]), "data.txt")
+  if (!fs::file_exists(meta_path)) {
+    return(NULL)
+  }
+  meta <- tryCatch(
+    yaml::read_yaml(meta_path, eval.expr = FALSE),
+    error = function(e) NULL
+  )
+  sha <- meta$user$polities_sha256
+  if (rlang::is_string(sha) && nzchar(sha)) sha else NULL
+}
+
+# Warn-only vintage guard for polity-keyed pins (#1671): warns when a pin's
+# `data.txt` lacks `user$polities_sha256` or disagrees with the shipped
+# `polities` identity SHA256, without crashing legacy pins before rebuild.
+.check_pin_polities_sha256 <- function(
+  file_alias,
+  paths,
+  expected_sha = .current_polities_sha256()
+) {
+  if (!file_alias %in% .polity_keyed_pin_aliases()) {
+    return(invisible(TRUE))
+  }
+  if (!rlang::is_string(expected_sha) || !nzchar(expected_sha)) {
+    return(invisible(TRUE))
+  }
+  pin_sha <- .read_pin_polities_sha256(paths)
+  if (is.null(pin_sha)) {
+    cli::cli_warn(
+      c(
+        "Polity-keyed pin {.val {file_alias}} has no {.field polities_sha256}
+         metadata.",
+        i = "Shipped {.code polities} identity SHA256 is {.val {expected_sha}}.",
+        i = "Rebuild and re-upload {.val {file_alias}} with
+             {.file inst/scripts/prepare_upload.R} to stamp its vintage."
+      ),
+      class = "whep_warn_pin_polities_sha256_missing"
+    )
+    return(invisible(FALSE))
+  }
+  if (!identical(pin_sha, expected_sha)) {
+    cli::cli_warn(
+      c(
+        "Polity-keyed pin {.val {file_alias}} was built against a different
+         {.code polities} vintage.",
+        x = "Pin {.field polities_sha256}: {.val {pin_sha}}.",
+        i = "Shipped {.code polities} SHA256: {.val {expected_sha}}.",
+        i = "Use {.code polity_code_renames} to inspect renamed codes, or
+             rebuild {.val {file_alias}} against the current vintage."
+      ),
+      class = "whep_warn_pin_polities_sha256_mismatch"
+    )
+    return(invisible(FALSE))
+  }
+  invisible(TRUE)
 }
 
 .read_file <- function(paths, extension, years = NULL, year_col = "year") {

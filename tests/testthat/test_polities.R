@@ -1638,6 +1638,13 @@ testthat::test_that("shipped polities excludes dead rows and ships renames", {
     attr(whep::polities, "upstream_identity_sha256"),
     "a18b7adf6d35b04ecd458c335000e41ed42f93040d1c1a229d89d68f34740580"
   )
+  unmapped <- attr(whep::polities, "faostat_unmapped_areas")
+  testthat::expect_identical(unmapped$group_code_min, 5000L)
+  testthat::expect_identical(unmapped$deliberate_area_codes, 351L)
+  testthat::expect_identical(
+    unmapped$subthreshold_group_codes,
+    c(261L, 265L, 266L, 268L, 269L, 420L)
+  )
 
   ren <- whep::polity_code_renames
   testthat::expect_s3_class(ren, "tbl_df")

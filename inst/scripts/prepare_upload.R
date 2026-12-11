@@ -2,9 +2,30 @@
 # Remember doing the manual steps. See prepare_for_upload call at the end
 # of the script, fill with your data, run and follow printed instructions.
 
-create_version <- function(data, board, name, ...) {
+# Pins whose rows carry polity codes must record the upstream `polities`
+# identity SHA256 they were built against (#1671) so readers can detect
+# cross-rename pin vintage drift.
+polity_keyed_pin_names <- function() {
+  c(
+    "admin-shares",
+    "polycell_support",
+    "polycell_support_subnational",
+    "historical-land-areas",
+    "spatialize-cell-polity-fraction",
+    "spatialize-country-grid"
+  )
+}
+
+create_version <- function(data, board, name, ..., metadata = list()) {
   # Restricted inputs must never be republished as a public pin (#1386).
   whep::whep_assert_publishable(data)
+
+  if (name %in% polity_keyed_pin_names() && is.null(metadata$polities_sha256)) {
+    sha <- attr(whep::polities, "upstream_identity_sha256")
+    if (rlang::is_string(sha) && nzchar(sha)) {
+      metadata$polities_sha256 <- sha
+    }
+  }
 
   paths <- file.path(
     tempdir(),
@@ -18,12 +39,12 @@ create_version <- function(data, board, name, ...) {
   nanoparquet::write_parquet(data, paths[[2]])
 
   board |>
-    pins::pin_upload(paths, name, ...)
+    pins::pin_upload(paths, name, metadata = metadata, ...)
 
   board |>
     pins::pin_versions(name) |>
-    tail(1) |>
-    dplyr::pull(version)
+    utils::tail(1) |>
+    dplyr::pull("version")
 }
 
 # Change this accordingly if your data is not CSV.

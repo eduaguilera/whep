@@ -1091,3 +1091,88 @@ testthat::test_that("blank, latest and pins versions are accepted", {
     NA_character_
   )
 })
+
+# .check_pin_polities_sha256 (#1671) ----------------------------------------
+
+testthat::test_that(".check_pin_polities_sha256 passes silently on match and non-polity pins", {
+  board <- pins::board_temp(versioned = TRUE)
+  sha <- whep:::.current_polities_sha256()
+  testthat::expect_true(rlang::is_string(sha) && nzchar(sha))
+
+  csv_path <- withr::local_tempfile(fileext = ".csv")
+  readr::write_csv(tibble::tibble(x = 1L), csv_path)
+  pins::pin_upload(
+    board,
+    csv_path,
+    "admin-shares",
+    metadata = list(polities_sha256 = sha)
+  )
+  paths <- pins::pin_download(board, "admin-shares")
+
+  testthat::expect_no_warning(
+    ok <- whep:::.check_pin_polities_sha256("admin-shares", paths)
+  )
+  testthat::expect_true(ok)
+
+  # Non-polity pins are never warned on, even without metadata.
+  testthat::expect_no_warning(
+    non_polity <- whep:::.check_pin_polities_sha256("read_example", character())
+  )
+  testthat::expect_true(non_polity)
+})
+
+testthat::test_that(".check_pin_polities_sha256 warns on missing or mismatched SHA", {
+  board <- pins::board_temp(versioned = TRUE)
+  csv_path <- withr::local_tempfile(fileext = ".csv")
+  readr::write_csv(tibble::tibble(x = 1L), csv_path)
+
+  # Missing polities_sha256 metadata (legacy pin)
+  pins::pin_upload(board, csv_path, "polycell_support")
+  legacy_paths <- pins::pin_download(board, "polycell_support")
+  testthat::expect_warning(
+    ok_missing <- whep:::.check_pin_polities_sha256(
+      "polycell_support",
+      legacy_paths
+    ),
+    class = "whep_warn_pin_polities_sha256_missing"
+  )
+  testthat::expect_false(ok_missing)
+
+  # Mismatched polities_sha256 metadata
+  pins::pin_upload(
+    board,
+    csv_path,
+    "admin-shares",
+    metadata = list(polities_sha256 = "0000deadbeef")
+  )
+  stale_paths <- pins::pin_download(board, "admin-shares")
+  testthat::expect_warning(
+    ok_mismatch <- whep:::.check_pin_polities_sha256(
+      "admin-shares",
+      stale_paths
+    ),
+    class = "whep_warn_pin_polities_sha256_mismatch"
+  )
+  testthat::expect_false(ok_mismatch)
+})
+
+testthat::test_that("prepare_upload.R stamps polities_sha256 on polity-keyed pins only", {
+  script <- system.file("scripts", "prepare_upload.R", package = "whep")
+  testthat::expect_true(nzchar(script) && file.exists(script))
+  env <- new.env(parent = globalenv())
+  source(script, local = env)
+
+  board <- pins::board_temp(versioned = TRUE)
+  sample_df <- tibble::tibble(polity_code = "ESP-1975-2025", value = 1)
+
+  env$create_version(sample_df, board, "admin-shares")
+  meta_polity <- pins::pin_meta(board, "admin-shares")
+  testthat::expect_identical(
+    meta_polity$user$polities_sha256,
+    attr(whep::polities, "upstream_identity_sha256")
+  )
+
+  env$create_version(sample_df, board, "unrelated-pin")
+  meta_other <- pins::pin_meta(board, "unrelated-pin")
+  testthat::expect_null(meta_other$user$polities_sha256)
+})
