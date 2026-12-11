@@ -321,7 +321,7 @@ create_typologies_spain <- function(
       )
     )
 
-    ggplot2::ggplot(typologies_map) +
+    p <- ggplot2::ggplot(typologies_map) +
       ggpattern::geom_sf_pattern(
         ggplot2::aes(
           fill = Typology_base,
@@ -356,6 +356,7 @@ create_typologies_spain <- function(
       ) +
       ggplot2::labs(title = paste("Typologies in Spain for", map_year)) +
       ggplot2::theme_minimal()
+    print(p)
   }
   indicators
 }

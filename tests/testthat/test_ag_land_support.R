@@ -226,7 +226,7 @@ testthat::test_that("the luh2 grassland source stays selectable", {
   # gridded_pasture hectares the default source reads.
   testthat::expect_equal(
     sum(grass$area_ha),
-    0.03 * whep:::.luh2_cell_area_ha(50.25),
+    0.03 * whep:::.cell_area_ha_lat(50.25),
     tolerance = 1e-8
   )
 })

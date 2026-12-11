@@ -373,7 +373,7 @@ build_historical_land_areas <- function(
   out <- data.table::as.data.table(.luh2_map_classes(states))
   out[
     land_use %in% c("cropland", "grassland"),
-    .(lon, lat, land_use, area_ha = fraction * .luh2_cell_area_ha(lat))
+    .(lon, lat, land_use, area_ha = fraction * .cell_area_ha_lat(lat))
   ]
 }
 
