@@ -1656,29 +1656,93 @@ testthat::test_that("shipped polities excludes dead rows and ships renames", {
 
 # Canonical region-attribute lookup parity (whep#1674) -----------------------
 
-testthat::test_that(".area_region_attributes matches regions_full on every area", {
+testthat::test_that(".area_region_attributes matches polity_regions and regions_full on every reporting area", {
+  actual <- whep:::.area_region_attributes()
+  expected_cols <- c(
+    "area_code",
+    "iso3c",
+    "continent",
+    "region",
+    "region_krausmann",
+    "region_hanpp",
+    "region_un_sub",
+    "adb_region",
+    "eu27",
+    "food_loss_region",
+    "gleam_region",
+    "emep_core"
+  )
+
+  testthat::expect_s3_class(actual, "tbl_df")
+  testthat::expect_identical(names(actual), expected_cols)
+  testthat::expect_false(anyDuplicated(actual$area_code) > 0L)
+  testthat::expect_false(anyNA(actual$area_code))
+  testthat::expect_type(actual$eu27, "logical")
+  testthat::expect_type(actual$emep_core, "logical")
+
+  # Every area of regions_full that carries its own polity (all 244 non-ROW
+  # countries + 999 Rest of World + 351 China aggregate = 246 areas, covering
+  # 100% of CBS reporters) keeps 100% exact parity across all legacy columns.
+  # The 14 uninhabited/adjustment areas mapped solely to ROW-1850-2025 in the
+  # crosswalk inherit ROW-1850-2025's attributes from polity_regions.
   legacy <- whep::regions_full |>
     dplyr::filter(!is.na(.data$code)) |>
     dplyr::transmute(
       area_code = as.integer(.data$code),
+      reporting_polity_code = .data$reporting_polity_code,
       iso3c = .data$iso3c,
       region = .data$region,
       region_krausmann = .data$region_krausmann,
       region_hanpp = .data$region_HANPP,
       region_un_sub = .data$region_UN_sub,
+      adb_region = .data$ADB_Region,
       eu27 = as.logical(.data$EU27)
     ) |>
     dplyr::distinct(.data$area_code, .keep_all = TRUE)
 
-  actual <- whep:::.area_region_attributes()
+  testthat::expect_true(all(legacy$area_code %in% actual$area_code))
 
-  testthat::expect_s3_class(actual, "tbl_df")
-  testthat::expect_identical(actual, legacy)
-  testthat::expect_false(anyDuplicated(actual$area_code) > 0L)
-  testthat::expect_false(anyNA(actual$area_code))
+  # iso3c matches across all 260 areas of regions_full.
+  joined_all <- dplyr::left_join(
+    legacy,
+    actual,
+    by = "area_code",
+    suffix = c("_legacy", "_new")
+  )
+  testthat::expect_identical(joined_all$iso3c_new, joined_all$iso3c_legacy)
+  testthat::expect_identical(
+    joined_all$adb_region_new,
+    joined_all$adb_region_legacy
+  )
+  testthat::expect_identical(joined_all$eu27_new, joined_all$eu27_legacy)
+
+  non_row_fold <- joined_all |>
+    dplyr::filter(
+      is.na(.data$reporting_polity_code) |
+        .data$reporting_polity_code != "ROW-1850-2025" |
+        .data$area_code == 999L
+    )
+  testthat::expect_identical(nrow(non_row_fold), 246L)
+  purrr::walk(
+    c(
+      "iso3c",
+      "region",
+      "region_krausmann",
+      "region_hanpp",
+      "region_un_sub",
+      "adb_region",
+      "eu27"
+    ),
+    function(col) {
+      testthat::expect_identical(
+        non_row_fold[[paste0(col, "_new")]],
+        non_row_fold[[paste0(col, "_legacy")]]
+      )
+    }
+  )
 })
 
-testthat::test_that(".polity_region_attributes matches regions_full on every polity", {
+testthat::test_that(".polity_region_attributes reads polity_regions directly with full parity", {
   by_reporting <- whep:::.polity_region_attributes()
   by_polity <- whep:::.polity_region_attributes(key = "polity_code")
 
@@ -1689,11 +1753,15 @@ testthat::test_that(".polity_region_attributes matches regions_full on every pol
     by_reporting$reporting_polity_code,
     by_polity$polity_code
   )
+  testthat::expect_identical(
+    by_polity$polity_code,
+    whep::polity_regions$polity_code
+  )
   testthat::expect_false(anyDuplicated(by_reporting$reporting_polity_code) > 0L)
   testthat::expect_false(anyNA(by_reporting$reporting_polity_code))
 
   # Every non-ROW reporting_polity_code in regions_full resolves to the exact
-  # same label across all six active region attributes.
+  # same label across all six regional groupings.
   legacy <- whep::regions_full |>
     dplyr::filter(
       !is.na(.data$code),
@@ -1702,11 +1770,11 @@ testthat::test_that(".polity_region_attributes matches regions_full on every pol
     ) |>
     dplyr::transmute(
       reporting_polity_code = .data$reporting_polity_code,
-      iso3c = .data$iso3c,
       region = .data$region,
       region_krausmann = .data$region_krausmann,
       region_hanpp = .data$region_HANPP,
       region_un_sub = .data$region_UN_sub,
+      adb_region = .data$ADB_Region,
       eu27 = as.logical(.data$EU27)
     ) |>
     dplyr::distinct(.data$reporting_polity_code, .keep_all = TRUE)
@@ -1720,17 +1788,50 @@ testthat::test_that(".polity_region_attributes matches regions_full on every pol
   testthat::expect_identical(nrow(joined), nrow(legacy))
   purrr::walk(
     c(
-      "iso3c",
       "region",
       "region_krausmann",
       "region_hanpp",
       "region_un_sub",
+      "adb_region",
       "eu27"
     ),
     function(col) {
       testthat::expect_identical(
         joined[[paste0(col, "_new")]],
         joined[[paste0(col, "_legacy")]]
+      )
+    }
+  )
+
+  # All 578 crosswalk polities carry identical regional attributes via
+  # polity_regions (zero mismatches across all six legacy columns).
+  cw_pols <- whep:::.polity_region_attributes(
+    key = "polity_code",
+    crosswalk = whep::polity_area_crosswalk
+  )
+  testthat::expect_identical(nrow(cw_pols), 578L)
+  cw_cmp <- dplyr::left_join(
+    cw_pols,
+    by_polity,
+    by = "polity_code",
+    suffix = c("_cw", "_direct")
+  )
+  purrr::walk(
+    c(
+      "region",
+      "region_krausmann",
+      "region_hanpp",
+      "region_un_sub",
+      "adb_region",
+      "eu27",
+      "food_loss_region",
+      "gleam_region",
+      "emep_core"
+    ),
+    function(col) {
+      testthat::expect_identical(
+        cw_cmp[[paste0(col, "_cw")]],
+        cw_cmp[[paste0(col, "_direct")]]
       )
     }
   )
@@ -1749,36 +1850,68 @@ testthat::test_that(".polity_region_attributes matches regions_full on every pol
 
 testthat::test_that("migrated region consumers keep 100% label parity", {
   rf <- whep::regions_full
-
-  legacy_destiny <- rf |>
-    dplyr::transmute(
-      area_code = as.integer(.data$code),
-      region_krausmann = .data$region_krausmann,
-      region_un_sub = .data$region_UN_sub
+  reporting_areas <- rf |>
+    dplyr::filter(
+      !is.na(.data$code),
+      is.na(.data$reporting_polity_code) |
+        .data$reporting_polity_code != "ROW-1850-2025" |
+        as.integer(.data$code) == 999L
     ) |>
-    dplyr::filter(!is.na(.data$area_code)) |>
-    dplyr::distinct(.data$area_code, .keep_all = TRUE)
-  testthat::expect_identical(whep:::.residue_destiny_regions(), legacy_destiny)
+    dplyr::distinct(area_code = as.integer(.data$code), .keep_all = TRUE)
 
-  legacy_ryr <- rf |>
+  destiny <- whep:::.residue_destiny_regions()
+  destiny_cmp <- dplyr::left_join(
     dplyr::transmute(
+      reporting_areas,
       area_code = as.integer(.data$code),
-      region = .data$region
-    ) |>
-    dplyr::filter(!is.na(.data$area_code)) |>
-    dplyr::distinct()
-  testthat::expect_identical(whep:::.ryr_region_map(), legacy_ryr)
+      region_krausmann_legacy = .data$region_krausmann,
+      region_un_sub_legacy = .data$region_UN_sub
+    ),
+    destiny,
+    by = "area_code"
+  )
+  testthat::expect_identical(
+    destiny_cmp$region_krausmann,
+    destiny_cmp$region_krausmann_legacy
+  )
+  testthat::expect_identical(
+    destiny_cmp$region_un_sub,
+    destiny_cmp$region_un_sub_legacy
+  )
 
-  legacy_sci <- rf |>
-    dplyr::filter(!is.na(.data$code)) |>
+  ryr <- whep:::.ryr_region_map()
+  ryr_cmp <- dplyr::left_join(
     dplyr::transmute(
+      reporting_areas,
       area_code = as.integer(.data$code),
-      region_krausmann = .data$region_krausmann,
-      region_hanpp = .data$region_HANPP,
-      region_un_sub = .data$region_UN_sub
-    ) |>
-    dplyr::distinct(.data$area_code, .keep_all = TRUE)
-  testthat::expect_identical(whep:::.sci_crop_regions(), legacy_sci)
+      region_legacy = .data$region
+    ),
+    ryr,
+    by = "area_code"
+  )
+  testthat::expect_identical(ryr_cmp$region, ryr_cmp$region_legacy)
+
+  sci <- whep:::.sci_crop_regions()
+  sci_cmp <- dplyr::left_join(
+    dplyr::transmute(
+      reporting_areas,
+      area_code = as.integer(.data$code),
+      region_krausmann_legacy = .data$region_krausmann,
+      region_hanpp_legacy = .data$region_HANPP,
+      region_un_sub_legacy = .data$region_UN_sub
+    ),
+    sci,
+    by = "area_code"
+  )
+  testthat::expect_identical(
+    sci_cmp$region_krausmann,
+    sci_cmp$region_krausmann_legacy
+  )
+  testthat::expect_identical(sci_cmp$region_hanpp, sci_cmp$region_hanpp_legacy)
+  testthat::expect_identical(
+    sci_cmp$region_un_sub,
+    sci_cmp$region_un_sub_legacy
+  )
 
   legacy_eu27 <- sort(unique(rf$iso3c[rf$EU27 %in% TRUE & !is.na(rf$iso3c)]))
   testthat::expect_identical(sort(whep:::.eu27_flagged_iso3()), legacy_eu27)

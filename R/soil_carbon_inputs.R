@@ -1566,7 +1566,7 @@ build_soil_carbon_inputs <- function(
 }
 
 # The regional groupings the crop-NPP chain keys coefficients by, per polity,
-# from whep::regions_full and keyed by the legacy numeric area_code:
+# from whep::polity_regions and keyed by the legacy numeric area_code:
 # region_krausmann for the residue recovery rate, region_hanpp for the
 # modern-variety adoption share (whose table really is HANPP-valued), and
 # region_un_sub for the residue feed-use fraction (whose table is M49

@@ -542,3 +542,29 @@ testthat::test_that("the productivity footnote splits on IPCC region", {
     c("High", "High", "High", "High", "Low", NA, NA)
   )
 })
+
+testthat::test_that(".gleam_region_of resolves polity_code natively and matches gleam_geographic_hierarchy", {
+  # Direct polity_code and reporting_polity_code lookup via polity_regions.
+  by_pol <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "IND-1949-2025", "BRA-1909-2025")
+  )
+  testthat::expect_true(whep:::.has_gleam_region_key(by_pol))
+  testthat::expect_identical(
+    whep:::.gleam_region_of(by_pol),
+    c("Western Europe", "South Asia", "Central & South America")
+  )
+
+  by_rep <- dplyr::rename(by_pol, reporting_polity_code = "polity_code")
+  testthat::expect_true(whep:::.has_gleam_region_key(by_rep))
+  testthat::expect_identical(
+    whep:::.gleam_region_of(by_rep),
+    c("Western Europe", "South Asia", "Central & South America")
+  )
+
+  # 100% parity with gleam_geographic_hierarchy across all 204 ISO3 codes.
+  ggh <- whep::gleam_geographic_hierarchy
+  testthat::expect_identical(
+    whep:::.gleam_region_of(tibble::tibble(iso3 = ggh$iso3)),
+    ggh$gleam_region
+  )
+})

@@ -643,19 +643,17 @@ polity_coverage_gaps <- function(
 # than inherited. `.iso3c_keep_live_area()` is that rule; it is a no-op on the
 # shipped fold and never silently drops a code.
 .iso3c_area_code_lookup <- function() {
-  # `regions_full` states the fold a SECOND time, and the promotion this guards
-  # against once survived a withdrawal by only one of the two tables being
-  # rebuilt (#419). So the unfold switch has to reach both or the two lookups
-  # disagree about where a Rest-of-World member's rows belong.
-  whep::regions_full |>
-    .unfold_regions_full() |>
-    .unfold_predecessor_regions() |>
-    dplyr::filter(!is.na(.data$iso3c), !is.na(.data$polity_area_code)) |>
-    dplyr::distinct(
-      iso3c = as.character(.data$iso3c),
-      area_code = as.integer(.data$polity_area_code)
-    ) |>
-    .iso3c_keep_live_area()
+  # Derived from the resolved polity crosswalk so both unfold switches
+  # (`whep.unfold_rest_of_world`, `whep.unfold_predecessor_bucket`) apply from
+  # one source rather than duplicating them over `regions_full`. Restrict to
+  # 3-letter ISO3 codes so the 4-letter continental residual buckets
+  # (`RAFR`..`ROCE`) stay out of the country ISO3 space.
+  cw <- tibble::as_tibble(.polity_crosswalk(include_unmapped = TRUE))
+  iso <- as.character(cw$area_iso3c)
+  area <- as.integer(cw$polity_area_code)
+  keep <- !is.na(iso) & nchar(iso) == 3L & !is.na(area)
+  lookup <- unique(tibble::tibble(iso3c = iso[keep], area_code = area[keep]))
+  .iso3c_keep_live_area(lookup)
 }
 
 # An ISO3 that resolves to more than one area code keeps the area that is still
@@ -972,19 +970,34 @@ polity_coverage_gaps <- function(
 
 # Canonical region-attribute lookup (whep#1674) -------------------------------
 
-# Single mapping from canonical snake_case attribute names to the columns in
-# `whep::regions_full` that consumers actually read. Centralizing this keeps
-# ad-hoc `regions_full |> select(...) |> distinct(...)` pipelines out of
-# individual modules and prepares the Phase 5 retirement of `regions_full`.
+# Canonical snake_case regional attributes shipped in `whep::polity_regions`,
+# mapped to their legacy column names in custom `regions_full`-shaped test
+# fixtures.
 .region_attribute_map <- function() {
   c(
     iso3c = "iso3c",
+    continent = "continent",
     region = "region",
     region_krausmann = "region_krausmann",
     region_hanpp = "region_HANPP",
     region_un_sub = "region_UN_sub",
-    eu27 = "EU27"
+    adb_region = "ADB_Region",
+    eu27 = "EU27",
+    food_loss_region = "food_loss_region",
+    gleam_region = "gleam_region",
+    emep_core = "emep_core"
   )
+}
+
+.validate_region_cols <- function(cols) {
+  valid <- names(.region_attribute_map())
+  if (is.null(cols)) {
+    return(valid)
+  }
+  if (length(cols) == 0L) {
+    cli::cli_abort("{.arg cols} must name at least one region attribute.")
+  }
+  unique(rlang::arg_match(cols, valid, multiple = TRUE))
 }
 
 .clean_region_label <- function(x) {
@@ -993,6 +1006,14 @@ polity_coverage_gaps <- function(
     stringr::str_trim(out) %in% c("", "#N/A", "N/A", "NA")
   out[sentinel] <- NA_character_
   out
+}
+
+.coerce_region_col <- function(col, raw_val) {
+  if (col %in% c("eu27", "emep_core")) {
+    as.logical(raw_val)
+  } else {
+    .clean_region_label(raw_val)
+  }
 }
 
 # Abort loudly if two rows for the same territory key disagree on any non-NA
@@ -1042,31 +1063,60 @@ polity_coverage_gaps <- function(
       vals[non_na][idx]
     }
   )
-  out <- tibble::as_tibble(c(
+  tibble::as_tibble(c(
     rlang::set_names(list(unique_keys), key_col),
     cols_list
   ))
-  out
 }
 
-# Validated, deduplicated region-attribute lookup keyed on integer `area_code`.
-# Wraps the same canonical schema as `.polity_region_attributes()` for callers
-# that still join on `area_code` prior to Phase 2.
-.area_region_attributes <- function(cols = NULL, regions = NULL) {
-  col_map <- .region_attribute_map()
-  valid <- names(col_map)
-  if (is.null(cols)) {
-    cols <- valid
-  } else {
-    if (length(cols) == 0L) {
-      cli::cli_abort("{.arg cols} must name at least one region attribute.")
-    }
-    cols <- unique(rlang::arg_match(cols, valid, multiple = TRUE))
-  }
+# Canonical latest polity per FAOSTAT `area_code`, mirroring the rule in
+# `data-raw/table_mappings.R` (preferring promoted polities over folded ROW
+# rows, then open 2025 polities, then latest `polity_end_year` /
+# `polity_start_year`).
+.latest_polity_by_area <- function(crosswalk = whep::polity_area_crosswalk) {
+  cw <- tibble::as_tibble(crosswalk)
+  row_promoted <- unique(cw$area_code[
+    !is.na(cw$mapping_source) & cw$mapping_source == "fabio_row_promoted"
+  ])
+  drop_row_fold <- !is.na(cw$mapping_source) &
+    cw$mapping_source == "fabio_row_fold" &
+    cw$area_code %in% row_promoted
+  keep <- !drop_row_fold & !is.na(cw$area_code) & !is.na(cw$polity_code)
+  cw <- cw[keep, , drop = FALSE]
 
-  src <- regions %||% whep::regions_full
-  raw_cols <- unname(col_map[cols])
-  missing <- setdiff(c("code", raw_cols), names(src))
+  end_yr <- as.integer(cw$polity_end_year)
+  start_yr <- as.integer(cw$polity_start_year)
+  is_current <- !is.na(end_yr) & end_yr >= 2025L
+  ord <- order(
+    as.integer(cw$area_code),
+    !is_current,
+    -ifelse(is.na(end_yr), -Inf, end_yr),
+    -ifelse(is.na(start_yr), -Inf, start_yr)
+  )
+  cw <- cw[ord, , drop = FALSE]
+  first <- !duplicated(as.integer(cw$area_code))
+  cw <- cw[first, , drop = FALSE]
+
+  tibble::tibble(
+    area_code = as.integer(cw$area_code),
+    polity_code = as.character(cw$polity_code),
+    area_iso3c = as.character(cw$area_iso3c)
+  )
+}
+
+# Extract and validate regional attributes from a caller-supplied custom table
+# (supporting both `polity_regions`-style snake_case and legacy
+# `regions_full`-style column names).
+.extract_custom_region_attrs <- function(src, cols, key_col, out_key) {
+  col_map <- .region_attribute_map()
+  resolved_names <- vapply(
+    cols,
+    function(col) {
+      if (col %in% names(src)) col else col_map[[col]]
+    },
+    character(1)
+  )
+  missing <- setdiff(c(key_col, unname(resolved_names)), names(src))
   if (length(missing) > 0L) {
     cli::cli_abort(c(
       "Region attribute source is missing required
@@ -1077,27 +1127,65 @@ polity_coverage_gaps <- function(
 
   attr_list <- purrr::map(
     rlang::set_names(cols),
+    function(col) .coerce_region_col(col, src[[resolved_names[[col]]]])
+  )
+  key_vals <- if (identical(out_key, "area_code")) {
+    as.integer(src[[key_col]])
+  } else {
+    as.character(src[[key_col]])
+  }
+  out <- tibble::as_tibble(c(
+    rlang::set_names(list(key_vals), out_key),
+    attr_list
+  ))
+  out <- out[!is.na(out[[out_key]]), , drop = FALSE]
+  .dedup_region_rows(out, out_key, cols)
+}
+
+# Validated, deduplicated region-attribute lookup keyed on integer `area_code`,
+# backed by `whep::polity_regions` via `whep::polity_area_crosswalk`.
+#
+# FAOSTAT area 351 (China aggregate: Mainland + Hong Kong + Macao + Taiwan) has
+# no single polygon in `polities` (`mapping_status == "unmapped"` in the
+# crosswalk), so it inherits its regional groupings from China
+# (`CHN-1950-2025`) while keeping `iso3c = NA` and `region_un_sub = NA` as a
+# multi-territory aggregate.
+.area_region_attributes <- function(cols = NULL, regions = NULL) {
+  cols <- .validate_region_cols(cols)
+  if (!is.null(regions)) {
+    return(.extract_custom_region_attrs(
+      regions,
+      cols = cols,
+      key_col = "code",
+      out_key = "area_code"
+    ))
+  }
+
+  pr <- whep::polity_regions
+  latest <- .latest_polity_by_area()
+  idx <- match(latest$polity_code, pr$polity_code)
+  chn_idx <- match("CHN-1950-2025", pr$polity_code)
+
+  area_codes <- c(latest$area_code, 351L)
+  attr_list <- purrr::map(
+    rlang::set_names(cols),
     function(col) {
-      raw_val <- src[[col_map[[col]]]]
-      if (identical(col, "eu27")) {
-        as.logical(raw_val)
+      if (identical(col, "iso3c")) {
+        c(dplyr::coalesce(latest$area_iso3c, pr$iso3c[idx]), NA_character_)
+      } else if (identical(col, "region_un_sub")) {
+        c(pr[[col]][idx], NA_character_)
       } else {
-        .clean_region_label(raw_val)
+        c(pr[[col]][idx], pr[[col]][chn_idx])
       }
     }
   )
-  out <- tibble::as_tibble(c(
-    list(area_code = as.integer(src$code)),
-    attr_list
-  ))
-  out <- out[!is.na(out$area_code), , drop = FALSE]
-  .dedup_region_rows(out, "area_code", cols)
+  tibble::as_tibble(c(list(area_code = area_codes), attr_list))
 }
 
 # Validated, deduplicated region-attribute lookup keyed on `polity_code` (or
-# `reporting_polity_code`). Joins `.area_region_attributes()` onto the polity
-# crosswalk while keeping `ROW-1850-2025` on its canonical `area_code == 999L`
-# row so folded members cannot conflict with the Rest-of-World bucket itself.
+# `reporting_polity_code`). Reads directly from `whep::polity_regions` by
+# default, and preserves custom `regions` / `crosswalk` override paths for
+# tests.
 .polity_region_attributes <- function(
   cols = NULL,
   key = c("reporting_polity_code", "polity_code"),
@@ -1105,18 +1193,30 @@ polity_coverage_gaps <- function(
   crosswalk = NULL
 ) {
   key <- rlang::arg_match(key)
-  col_map <- .region_attribute_map()
-  valid <- names(col_map)
-  if (is.null(cols)) {
-    cols <- valid
-  } else {
-    if (length(cols) == 0L) {
-      cli::cli_abort("{.arg cols} must name at least one region attribute.")
-    }
-    cols <- unique(rlang::arg_match(cols, valid, multiple = TRUE))
+  cols <- .validate_region_cols(cols)
+
+  if (is.null(regions) && is.null(crosswalk)) {
+    pr <- whep::polity_regions
+    out <- pr[, c("polity_code", cols), drop = FALSE]
+    names(out)[[1L]] <- key
+    return(out)
   }
 
-  attrs <- .area_region_attributes(cols = cols, regions = regions)
+  if (
+    !is.null(regions) &&
+      is.null(crosswalk) &&
+      "polity_code" %in% names(regions)
+  ) {
+    out <- .extract_custom_region_attrs(
+      regions,
+      cols = cols,
+      key_col = "polity_code",
+      out_key = "polity_code"
+    )
+    names(out)[[1L]] <- key
+    return(out)
+  }
+
   cw <- crosswalk %||% whep::polity_area_crosswalk
   missing <- setdiff(c("polity_code", "area_code"), names(cw))
   if (length(missing) > 0L) {
@@ -1137,6 +1237,22 @@ polity_coverage_gaps <- function(
   )
   pairs <- pairs[!duplicated(pairs), , drop = FALSE]
 
+  if (is.null(regions)) {
+    pr <- whep::polity_regions
+    unique_pol <- unique(pairs$polity_code)
+    idx <- match(unique_pol, pr$polity_code)
+    attr_list <- purrr::map(
+      rlang::set_names(cols),
+      function(col) pr[[col]][idx]
+    )
+    out <- tibble::as_tibble(c(
+      rlang::set_names(list(unique_pol), key),
+      attr_list
+    ))
+    return(out)
+  }
+
+  attrs <- .area_region_attributes(cols = cols, regions = regions)
   idx <- match(pairs$area_code, attrs$area_code)
   attr_list <- purrr::map(
     rlang::set_names(cols),
@@ -1147,6 +1263,6 @@ polity_coverage_gaps <- function(
     attr_list
   ))
   out <- .dedup_region_rows(out, "polity_code", cols)
-  names(out)[names(out) == "polity_code"] <- key
+  names(out)[[1L]] <- key
   out
 }

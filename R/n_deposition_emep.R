@@ -194,59 +194,23 @@ correct_n_deposition <- function(
 
 # ---- Private helpers --------------------------------------------------
 
-# The countries EMEP is built to represent, by ISO3. The model domain reaches
-# Xinjiang and the Arabian peninsula, where HaNi and EMEP disagree by factors
-# of 3-5 in BOTH directions; correcting there would read the domain edge as a
-# bias. Same list as `validation/n_deposition_emep.R`.
+# The countries EMEP is built to represent, read from `whep::polity_regions`
+# (`emep_core == TRUE`). The model domain reaches Xinjiang and the Arabian
+# peninsula, where HaNi and EMEP disagree by factors of 3-5 in BOTH directions;
+# correcting there would read the domain edge as a bias.
+.emep_core_polities <- function() {
+  pr <- whep::polity_regions
+  sort(unique(pr$polity_code[pr$emep_core %in% TRUE & !is.na(pr$polity_code)]))
+}
+
 .emep_core_iso3 <- function() {
-  c(
-    "ALB",
-    "AUT",
-    "BEL",
-    "BGR",
-    "BIH",
-    "BLR",
-    "CHE",
-    "CYP",
-    "CZE",
-    "DEU",
-    "DNK",
-    "ESP",
-    "EST",
-    "FIN",
-    "FRA",
-    "GBR",
-    "GRC",
-    "HRV",
-    "HUN",
-    "IRL",
-    "ISL",
-    "ITA",
-    "LTU",
-    "LUX",
-    "LVA",
-    "MDA",
-    "MKD",
-    "MLT",
-    "MNE",
-    "NLD",
-    "NOR",
-    "POL",
-    "PRT",
-    "ROU",
-    "SRB",
-    "SVK",
-    "SVN",
-    "SWE",
-    "UKR"
-  )
+  pr <- whep::polity_regions
+  sort(unique(pr$iso3c[pr$emep_core %in% TRUE & !is.na(pr$iso3c)]))
 }
 
 .emep_core_area_codes <- function() {
-  whep::regions_full |>
-    dplyr::filter(.data$iso3c %in% .emep_core_iso3()) |>
-    dplyr::pull("code") |>
-    unique()
+  attrs <- .area_region_attributes("emep_core")
+  unique(attrs$area_code[attrs$emep_core %in% TRUE & !is.na(attrs$area_code)])
 }
 
 .resolve_emep_dir <- function(emep_dir) {

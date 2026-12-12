@@ -156,3 +156,75 @@ test_that(".iso3_last_polity_year ignores retired and superseded polities", {
   expect_identical(out$last_year[out$iso3_code == "BLX"], 1999L)
   expect_identical(out$last_year[out$iso3_code == "CSK"], 1992L)
 })
+
+test_that(".eu_aggregate_polities derives polity membership from polity_regions", {
+  eu27_terr <- whep:::.eu_aggregate_polities("eu27_territory")
+  eu27_states <- whep:::.eu_aggregate_polities("eu27_states")
+  eu28_terr <- whep:::.eu_aggregate_polities("eu28_territory")
+  eu28_states <- whep:::.eu_aggregate_polities("eu28_states")
+
+  expected_eu27 <- sort(
+    whep::polity_regions$polity_code[whep::polity_regions$eu27 %in% TRUE]
+  )
+  expect_identical(eu27_terr, expected_eu27)
+  expect_true(all(
+    c("ESP-1800-2025", "BLX-1850-1999", "F51-1947-1993") %in% eu27_terr
+  ))
+  expect_false("GBR-1921-2025" %in% eu27_terr)
+
+  # Dissolved predecessors drop out of the states basis while GBR enters eu28.
+  expect_false(any(c("BLX-1850-1999", "F51-1947-1993") %in% eu27_states))
+  expect_true("ESP-1800-2025" %in% eu27_states)
+  expect_true("GBR-1921-2025" %in% eu28_terr)
+  expect_true("GBR-1921-2025" %in% eu28_states)
+  expect_false("BRA-1909-2025" %in% eu28_terr)
+})
+
+test_that(".eu_aggregate_filter accepts polity_code, reporting_polity_code, and iso3c", {
+  by_pol <- tibble::tribble(
+    ~polity_code,    ~val,
+    "ESP-1800-2025", 10,
+    "BLX-1850-1999", 20,
+    "GBR-1921-2025", 30,
+    "BRA-1909-2025", 40
+  )
+  expect_identical(
+    whep:::.eu_aggregate_filter(by_pol, "eu27_territory")$polity_code,
+    c("ESP-1800-2025", "BLX-1850-1999")
+  )
+  expect_identical(
+    whep:::.eu_aggregate_filter(by_pol, "eu27_states")$polity_code,
+    "ESP-1800-2025"
+  )
+  expect_identical(
+    whep:::.eu_aggregate_filter(by_pol, "eu28_territory")$polity_code,
+    c("ESP-1800-2025", "BLX-1850-1999", "GBR-1921-2025")
+  )
+
+  by_rep <- dplyr::rename(by_pol, reporting_polity_code = "polity_code")
+  expect_identical(
+    whep:::.eu_aggregate_filter(by_rep, "eu27_states")$reporting_polity_code,
+    "ESP-1800-2025"
+  )
+
+  by_iso <- tibble::tribble(
+    ~iso3c, ~val,
+    "ESP",  10,
+    "BLX",  20,
+    "GBR",  30,
+    "BRA",  40
+  )
+  expect_identical(
+    whep:::.eu_aggregate_filter(by_iso, "eu27_territory")$iso3c,
+    c("ESP", "BLX")
+  )
+  expect_identical(
+    whep:::.eu_aggregate_filter(by_iso, "eu28_states")$iso3c,
+    c("ESP", "GBR")
+  )
+
+  expect_error(
+    whep:::.eu_aggregate_filter(tibble::tibble(other = 1L)),
+    class = "whep_missing_column"
+  )
+})

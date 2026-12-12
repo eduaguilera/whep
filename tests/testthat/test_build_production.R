@@ -867,6 +867,27 @@ test_that("a fully mapped ADB table passes through without a warning", {
   expect_equal(result, euadb)
 })
 
+test_that(".adb_region_area_lookup derives all 28 EU AgriDB regions from polity_regions", {
+  lut <- whep:::.adb_region_area_lookup()
+  legacy <- whep::regions_full |>
+    dplyr::filter(!is.na(.data$ADB_Region)) |>
+    dplyr::distinct(
+      adb_region = .data$ADB_Region,
+      area_code = as.integer(.data$polity_area_code)
+    )
+
+  expect_identical(nrow(lut), 28L)
+  expect_false(anyDuplicated(lut$adb_region) > 0L)
+  cmp <- dplyr::inner_join(
+    legacy,
+    lut,
+    by = "adb_region",
+    suffix = c("_legacy", "_new")
+  )
+  expect_identical(nrow(cmp), nrow(legacy))
+  expect_identical(cmp$area_code_new, cmp$area_code_legacy)
+})
+
 
 # -- combine_primary -----------------------------------------------------------
 

@@ -293,26 +293,33 @@
 #' entirely and took the Global default.
 #' @noRd
 .has_gleam_region_key <- function(data) {
-  any(rlang::has_name(data, c("iso3", "polity_area_code", "area_code")))
+  any(rlang::has_name(
+    data,
+    c(
+      "polity_code",
+      "reporting_polity_code",
+      "iso3",
+      "polity_area_code",
+      "area_code"
+    )
+  ))
 }
 
-#' GLEAM region per row, resolved from the row's territory.
+#' GLEAM region per row, resolved from the row's territory via
+#' `whep::polity_regions$gleam_region`.
 #'
-#' The ISO3 leg is tried first so present-day polities resolve to exactly the
-#' region they resolved to before whep#465; the polity-keyed overrides only fill
-#' rows the ISO3 leg left empty, which is every territory whose ISO3 is missing
-#' from `gleam_geographic_hierarchy`'s 204 modern sovereign states.
-#'
-#' `.has_gleam_region_key()` accepts `area_code`, so the ISO3 leg reads an
-#' `iso3` column when there is one and otherwise derives the ISO3 from
-#' `area_code` (whep#678). Without that middle leg an `area_code`-only frame
-#' matched nothing but the dissolved-federation overrides -- MEASURED: 8 of the
-#' 266 reporting areas -- and every other row silently took the Global
-#' emission factor, which is the failure mode whep#465 was opened to remove.
+#' Checks a direct polity key (`polity_code` / `reporting_polity_code`) first,
+#' then the ISO3 leg (explicit `iso3` or derived from `area_code`, whep#678)
+#' against `whep::polity_regions`, and finally `.gleam_region_overrides()` for
+#' dissolved federations and small territories absent from GLEAM's 204-country
+#' table (whep#465).
 #' @noRd
 .gleam_region_of <- function(data) {
-  hierarchy <- gleam_geographic_hierarchy
-  region <- hierarchy$gleam_region[match(.gleam_iso3_of(data), hierarchy$iso3)]
+  pr <- whep::polity_regions
+  by_pol <- .gleam_polity_region_of(data, pr)
+  pr_iso <- pr[!is.na(pr$iso3c) & !is.na(pr$gleam_region), , drop = FALSE]
+  by_iso <- pr_iso$gleam_region[match(.gleam_iso3_of(data), pr_iso$iso3c)]
+  region <- dplyr::coalesce(by_pol, by_iso)
 
   key <- .polity_area_key_of(data)
   if (is.null(key)) {
@@ -323,6 +330,20 @@
     region,
     overrides$gleam_region[match(key, overrides$polity_area_code)]
   )
+}
+
+#' Direct `polity_code` / `reporting_polity_code` lookup into
+#' `whep::polity_regions$gleam_region`.
+#' @noRd
+.gleam_polity_region_of <- function(data, pr = whep::polity_regions) {
+  pol_col <- if (rlang::has_name(data, "polity_code")) {
+    "polity_code"
+  } else if (rlang::has_name(data, "reporting_polity_code")) {
+    "reporting_polity_code"
+  } else {
+    return(rep(NA_character_, nrow(data)))
+  }
+  pr$gleam_region[match(as.character(data[[pol_col]]), pr$polity_code)]
 }
 
 #' The ISO3 of each row: an explicit `iso3` column, else derived from

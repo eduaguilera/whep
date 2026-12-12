@@ -409,3 +409,40 @@ testthat::test_that("two unregioned areas are named, not a cli crash", {
     "Area codes: 10 and 20"
   )
 })
+
+testthat::test_that("default polity_regions lookup matches food_loss_regions.csv on all 155 areas", {
+  legacy <- whep:::.lw_area_regions(whep::whep_coef_table("food_loss_regions"))
+  actual <- whep:::.area_region_attributes("food_loss_region") |>
+    dplyr::filter(!is.na(.data$food_loss_region)) |>
+    dplyr::transmute(
+      area_code = .data$area_code,
+      region = .data$food_loss_region
+    )
+
+  testthat::expect_identical(nrow(actual), nrow(legacy))
+  testthat::expect_setequal(actual$area_code, legacy$area_code)
+  cmp <- dplyr::inner_join(
+    legacy,
+    actual,
+    by = "area_code",
+    suffix = c("_legacy", "_new")
+  )
+  testthat::expect_identical(cmp$region_new, cmp$region_legacy)
+})
+
+testthat::test_that("build_loss_wedge resolves food_loss_region natively on polity_code", {
+  supply_pol <- tibble::tribble(
+    ~year, ~area_code, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, 203L,       "ESP-1800-2025", 2511L,          100,
+    2010L, 159L,       "NGA-1960-2025", 2511L,          100
+  )
+  out_pol <- whep::build_loss_wedge(
+    data = list(protein_supply = supply_pol),
+    method = "gustavsson_regional_actual"
+  )
+  out_area <- whep::build_loss_wedge(
+    data = list(protein_supply = dplyr::select(supply_pol, -"polity_code")),
+    method = "gustavsson_regional_actual"
+  )
+  testthat::expect_identical(out_pol, out_area)
+})
