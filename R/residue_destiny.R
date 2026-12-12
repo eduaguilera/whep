@@ -592,10 +592,12 @@ calculate_residue_destinies <- function(
 
 .residue_recovery_region <- function(region) {
   region <- as.character(region)
-  lookup <- whep::regions_full |>
+  lookup <- .polity_region_attributes(
+    c("region_krausmann", "region_hanpp")
+  ) |>
     dplyr::transmute(
       input_region = .data$region_krausmann,
-      recovery_region = .data$region_HANPP
+      recovery_region = .data$region_hanpp
     ) |>
     dplyr::filter(
       !is.na(.data$input_region),

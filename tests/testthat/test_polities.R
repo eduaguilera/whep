@@ -1653,3 +1653,210 @@ testthat::test_that("shipped polities excludes dead rows and ships renames", {
   testthat::expect_false(anyNA(ren$old_code))
   testthat::expect_false(anyNA(ren$new_code))
 })
+
+# Canonical region-attribute lookup parity (whep#1674) -----------------------
+
+testthat::test_that(".area_region_attributes matches regions_full on every area", {
+  legacy <- whep::regions_full |>
+    dplyr::filter(!is.na(.data$code)) |>
+    dplyr::transmute(
+      area_code = as.integer(.data$code),
+      iso3c = .data$iso3c,
+      region = .data$region,
+      region_krausmann = .data$region_krausmann,
+      region_hanpp = .data$region_HANPP,
+      region_un_sub = .data$region_UN_sub,
+      eu27 = as.logical(.data$EU27)
+    ) |>
+    dplyr::distinct(.data$area_code, .keep_all = TRUE)
+
+  actual <- whep:::.area_region_attributes()
+
+  testthat::expect_s3_class(actual, "tbl_df")
+  testthat::expect_identical(actual, legacy)
+  testthat::expect_false(anyDuplicated(actual$area_code) > 0L)
+  testthat::expect_false(anyNA(actual$area_code))
+})
+
+testthat::test_that(".polity_region_attributes matches regions_full on every polity", {
+  by_reporting <- whep:::.polity_region_attributes()
+  by_polity <- whep:::.polity_region_attributes(key = "polity_code")
+
+  testthat::expect_s3_class(by_reporting, "tbl_df")
+  testthat::expect_true("reporting_polity_code" %in% names(by_reporting))
+  testthat::expect_true("polity_code" %in% names(by_polity))
+  testthat::expect_identical(
+    by_reporting$reporting_polity_code,
+    by_polity$polity_code
+  )
+  testthat::expect_false(anyDuplicated(by_reporting$reporting_polity_code) > 0L)
+  testthat::expect_false(anyNA(by_reporting$reporting_polity_code))
+
+  # Every non-ROW reporting_polity_code in regions_full resolves to the exact
+  # same label across all six active region attributes.
+  legacy <- whep::regions_full |>
+    dplyr::filter(
+      !is.na(.data$code),
+      !is.na(.data$reporting_polity_code),
+      .data$reporting_polity_code != "ROW-1850-2025"
+    ) |>
+    dplyr::transmute(
+      reporting_polity_code = .data$reporting_polity_code,
+      iso3c = .data$iso3c,
+      region = .data$region,
+      region_krausmann = .data$region_krausmann,
+      region_hanpp = .data$region_HANPP,
+      region_un_sub = .data$region_UN_sub,
+      eu27 = as.logical(.data$EU27)
+    ) |>
+    dplyr::distinct(.data$reporting_polity_code, .keep_all = TRUE)
+
+  joined <- dplyr::left_join(
+    legacy,
+    by_reporting,
+    by = "reporting_polity_code",
+    suffix = c("_legacy", "_new")
+  )
+  testthat::expect_identical(nrow(joined), nrow(legacy))
+  purrr::walk(
+    c(
+      "iso3c",
+      "region",
+      "region_krausmann",
+      "region_hanpp",
+      "region_un_sub",
+      "eu27"
+    ),
+    function(col) {
+      testthat::expect_identical(
+        joined[[paste0(col, "_new")]],
+        joined[[paste0(col, "_legacy")]]
+      )
+    }
+  )
+
+  # ROW-1850-2025 retains the canonical area_code == 999L attributes rather
+  # than picking up a folded member's region.
+  row_pol <- by_reporting[
+    by_reporting$reporting_polity_code == "ROW-1850-2025",
+  ]
+  row_area <- whep:::.area_region_attributes()
+  row_area <- row_area[row_area$area_code == 999L, ]
+  testthat::expect_identical(nrow(row_pol), 1L)
+  testthat::expect_identical(row_pol$region_hanpp, row_area$region_hanpp)
+  testthat::expect_identical(row_pol$region_un_sub, row_area$region_un_sub)
+})
+
+testthat::test_that("migrated region consumers keep 100% label parity", {
+  rf <- whep::regions_full
+
+  legacy_destiny <- rf |>
+    dplyr::transmute(
+      area_code = as.integer(.data$code),
+      region_krausmann = .data$region_krausmann,
+      region_un_sub = .data$region_UN_sub
+    ) |>
+    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::distinct(.data$area_code, .keep_all = TRUE)
+  testthat::expect_identical(whep:::.residue_destiny_regions(), legacy_destiny)
+
+  legacy_ryr <- rf |>
+    dplyr::transmute(
+      area_code = as.integer(.data$code),
+      region = .data$region
+    ) |>
+    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::distinct()
+  testthat::expect_identical(whep:::.ryr_region_map(), legacy_ryr)
+
+  legacy_sci <- rf |>
+    dplyr::filter(!is.na(.data$code)) |>
+    dplyr::transmute(
+      area_code = as.integer(.data$code),
+      region_krausmann = .data$region_krausmann,
+      region_hanpp = .data$region_HANPP,
+      region_un_sub = .data$region_UN_sub
+    ) |>
+    dplyr::distinct(.data$area_code, .keep_all = TRUE)
+  testthat::expect_identical(whep:::.sci_crop_regions(), legacy_sci)
+
+  legacy_eu27 <- sort(unique(rf$iso3c[rf$EU27 %in% TRUE & !is.na(rf$iso3c)]))
+  testthat::expect_identical(sort(whep:::.eu27_flagged_iso3()), legacy_eu27)
+
+  rk_vals <- sort(unique(stats::na.omit(rf$region_krausmann)))
+  expected_hanpp <- rf$region_HANPP[match(rk_vals, rf$region_krausmann)]
+  testthat::expect_identical(
+    whep:::.residue_recovery_region(rk_vals),
+    expected_hanpp
+  )
+})
+
+testthat::test_that("region attribute helpers sanitize sentinels and abort on conflicts", {
+  dirty <- tibble::tribble(
+    ~code, ~region,         ~region_HANPP,
+    1L,    "#N/A",          "West Europe",
+    2L,    "  ",            "N/A",
+    3L,    "OECD Europe",   "West Europe",
+    3L,    NA_character_,   "West Europe"
+  )
+  cleaned <- whep:::.area_region_attributes(
+    cols = c("region", "region_hanpp"),
+    regions = dirty
+  )
+  testthat::expect_identical(cleaned$area_code, c(1L, 2L, 3L))
+  testthat::expect_identical(
+    cleaned$region,
+    c(NA_character_, NA_character_, "OECD Europe")
+  )
+  testthat::expect_identical(
+    cleaned$region_hanpp,
+    c("West Europe", NA_character_, "West Europe")
+  )
+
+  clashing <- tibble::tribble(
+    ~code, ~region,
+    1L,    "OECD Europe",
+    1L,    "East Asia"
+  )
+  testthat::expect_error(
+    whep:::.area_region_attributes(cols = "region", regions = clashing),
+    "conflicting values"
+  )
+
+  testthat::expect_error(
+    whep:::.area_region_attributes(cols = "not_a_region"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.area_region_attributes(cols = character(0)),
+    "at least one"
+  )
+  testthat::expect_error(
+    whep:::.area_region_attributes(
+      cols = "region",
+      regions = tibble::tibble(code = 1L)
+    ),
+    "missing required"
+  )
+  testthat::expect_error(
+    whep:::.polity_region_attributes(
+      cols = "region",
+      crosswalk = tibble::tibble(area_code = 1L)
+    ),
+    "missing required"
+  )
+})
+
+testthat::test_that("polity conflict helpers return tibbles", {
+  testthat::expect_s3_class(whep:::.empty_conflict_frame(), "tbl_df")
+  overlapping <- tibble::tibble(
+    area_code = c(15L, 15L),
+    polity_code = c("XXX-1900-1950", "XXX-1925-1950"),
+    polity_start_year = c(1900L, 1925L),
+    polity_end_year = c(1950L, 1950L)
+  )
+  testthat::expect_s3_class(
+    whep:::.area_year_polity_conflicts(overlapping),
+    "tbl_df"
+  )
+})

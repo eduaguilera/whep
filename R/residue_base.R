@@ -288,14 +288,7 @@
 
 # Each area's HANPP region, UN M49 sub-region and Wirsenius region.
 .residue_area_regions <- function() {
-  whep::regions_full |>
-    dplyr::filter(!is.na(.data$code)) |>
-    dplyr::transmute(
-      area_code = as.integer(.data$code),
-      region_hanpp = .data$region_HANPP,
-      region_un_sub = .data$region_UN_sub
-    ) |>
-    dplyr::distinct(.data$area_code, .keep_all = TRUE) |>
+  .area_region_attributes(c("region_hanpp", "region_un_sub")) |>
     dplyr::mutate(
       region_wirsenius = .residue_wirsenius_region(
         .data$region_hanpp,
