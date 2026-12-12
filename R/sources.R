@@ -88,7 +88,7 @@ expand_trade_sources <- function(trade_sources) {
   # polity indices first, and one call per year spent ~14 s on the shipped
   # trade_sources.csv's 206 years doing exactly that (whep#1349). A row with no
   # year joins no key, as before.
-  key <- unique(data.frame(.yr = x$.yr, .lbl = x$.lbl))
+  key <- dplyr::distinct(tibble::tibble(.yr = x$.yr, .lbl = x$.lbl))
   key <- key[!is.na(key$.yr), , drop = FALSE]
   key$reporting_polity_code <- resolve_polity_label(
     key$.lbl,

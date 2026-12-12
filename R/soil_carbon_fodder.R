@@ -74,11 +74,11 @@
 # overrides the pin by rebuilding the same layer from those rasters; a set but
 # wrong path aborts rather than falling back to the pin, and nothing here falls
 # back to uniform reallocation.
-.sci_read_fodder_patterns <- function(
-  monfreda_dir = Sys.getenv("WHEP_MONFREDA_DIR")
-) {
+.sci_read_fodder_patterns <- function(monfreda_dir = NULL) {
   .sci_combine_crop_patterns(
-    .sci_fodder_fractions(monfreda_dir),
+    .sci_fodder_fractions(
+      .resolve_whep_path(monfreda_dir, "WHEP_MONFREDA_DIR", required = FALSE)
+    ),
     whep_read_file("spatialize-gridded-cropland")
   )
 }

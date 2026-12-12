@@ -379,8 +379,12 @@ read_polycell_support <- function(
   role = c("partition", "overlap", "all")
 ) {
   role <- rlang::arg_match(role)
-  path <- path %||% Sys.getenv("WHEP_POLYCELL_SUPPORT_PATH", "")
-  if (nzchar(path)) {
+  path <- .resolve_whep_path(
+    path,
+    "WHEP_POLYCELL_SUPPORT_PATH",
+    required = FALSE
+  )
+  if (!is.null(path)) {
     if (!file.exists(path)) {
       cli::cli_abort("Polycell support table not found at {.file {path}}.")
     }
@@ -415,10 +419,13 @@ read_polycell_support <- function(
 # neighbouring countries present so a border cell's water is shared the same
 # way the world pin shares it, and it is held to the same supplied-layers
 # gate. `WHEP_POLYCELL_SUBNATIONAL_PATH` points at a local build instead.
-.read_subnational_support <- function(
-  path = Sys.getenv("WHEP_POLYCELL_SUBNATIONAL_PATH", "")
-) {
-  if (nzchar(path)) {
+.read_subnational_support <- function(path = NULL) {
+  path <- .resolve_whep_path(
+    path,
+    "WHEP_POLYCELL_SUBNATIONAL_PATH",
+    required = FALSE
+  )
+  if (!is.null(path)) {
     if (!file.exists(path)) {
       cli::cli_abort("Subnational support table not found at {.file {path}}.")
     }
@@ -627,8 +634,8 @@ read_polycell_support <- function(
 # -- Path resolution ----------------------------------------------------------
 
 .whep_layer_dir <- function(dir, env_var, what) {
-  dir <- dir %||% Sys.getenv(env_var, "")
-  if (!nzchar(dir)) {
+  dir <- .resolve_whep_path(dir, env_var, required = FALSE)
+  if (is.null(dir)) {
     cli::cli_abort(c(
       "Set {.envvar {env_var}} to the directory holding {what}.",
       i = "Pass {.arg dir} to override it for one call."

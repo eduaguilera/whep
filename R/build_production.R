@@ -1624,16 +1624,16 @@ build_primary_production <- function(
     sort = FALSE
   )
 
-  # Three fill_linear calls sharing one sort — first call sets key,
+  # Three .fill_linear_dt calls sharing one sort — first call sets key,
   # subsequent calls see key already set and skip setkeyv.
-  dt <- fill_linear(
+  dt <- .fill_linear_dt(
     dt,
     ha_share,
     time_col = year,
     .by = grp_cols,
     .copy = FALSE
   )
-  dt <- fill_linear(
+  dt <- .fill_linear_dt(
     dt,
     kgnha_euadb,
     time_col = year,
@@ -1642,7 +1642,7 @@ build_primary_production <- function(
   )
   dt <- .split_euadb_area(dt, fodder_split)
   dt[, ha := data.table::fifelse(is.na(ha_euadb), ha, ha_euadb * ha_share)]
-  dt <- fill_linear(dt, ha, time_col = year, .by = grp_cols, .copy = FALSE)
+  dt <- .fill_linear_dt(dt, ha, time_col = year, .by = grp_cols, .copy = FALSE)
 
   dt <- dt[,
     .(
@@ -2783,7 +2783,7 @@ build_primary_production <- function(
     yield_glo := NA_real_
   ]
 
-  global <- fill_linear(
+  global <- .fill_linear_dt(
     global,
     yield_glo,
     time_col = year,

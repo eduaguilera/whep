@@ -996,7 +996,7 @@
   # calibrated at 2010 off a single 1961 observation carried forward 49 years.
   # No finite margin reaches that, so a scoped CBS is cut from the full-range
   # build instead; see the whep#833 comment in R/build_cache.R.
-  dt <- fill_linear(
+  dt <- .fill_linear_dt(
     dt,
     scaling_raw,
     time_col = year,

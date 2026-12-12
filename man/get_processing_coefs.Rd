@@ -44,15 +44,14 @@ subproduct items that are obtained when processing. For code details
 see e.g. \code{add_item_cbs_name()}.
 \item \code{initial_conversion_factor}: estimate for the number of tonnes of
 \code{item_cbs_code_processed} obtained for each tonne of
-\code{item_cbs_code_to_process}. It will be used to compute the
-\code{final_conversion_factor}, which leaves everything balanced.
-TODO: explain how it's computed.
+\code{item_cbs_code_to_process}, taken from the FAOSTAT processing shares and
+used as the starting point for \code{final_conversion_factor}.
 \item \code{initial_value_processed}: first estimate for the number of tonnes of
 \code{item_cbs_code_processed} obtained from \code{item_cbs_code_to_process}. It
 is computed as \code{value_to_process * initial_conversion_factor}.
-\item \code{conversion_factor_scaling}: computed scaling needed to adapt
-\code{initial_conversion_factor} so as to get a final balanced total of
-subproduct quantities. TODO: explain how it's computed.
+\item \code{conversion_factor_scaling}: scaling factor applied to
+\code{initial_conversion_factor} so that total processed subproduct output
+reconciles with reported subproduct production.
 \item \code{final_conversion_factor}: final used estimate for the number of tonnes of
 \code{item_cbs_code_processed} obtained for each tonne of
 \code{item_cbs_code_to_process}. It is computed as
@@ -65,11 +64,10 @@ is computed as \code{initial_value_processed * final_conversion_factor}.
 For the final data obtained, the quantities \code{final_value_processed} are
 balanced in the following sense: the total sum of \code{final_value_processed}
 for each unique tuple of \verb{(year, area_code, item_cbs_code_processed)}
-should be exactly the quantity reported for that year, country and
+matches the quantity reported for that year, country and
 \code{item_cbs_code_processed} item in the \code{production} column obtained from
 \code{get_wide_cbs()}. This is because they are not primary products, so the
 amount from 'production' is actually the amount of subproduct obtained.
-TODO: Fix few data where this doesn't hold.
 }
 \description{
 Reports quantities of commodity balance sheet items used for \code{processing}

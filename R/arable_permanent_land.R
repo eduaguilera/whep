@@ -1594,7 +1594,7 @@ check_arable_composition <- function(
     by = c("year", "area_code", "item_cbs_code"),
     all.x = TRUE
   )
-  filled <- fill_linear(
+  filled <- .fill_linear_dt(
     grid,
     physical_ha,
     time_col = year,

@@ -231,8 +231,8 @@ read_spam_yields <- function(
 # 2020 never resolves to the cache: it aborts with the guestbook
 # explanation, naming the exact blocker so a human can go and clear it.
 .resolve_spam_dir <- function(vintage, dir = NULL) {
-  base <- dir %||% Sys.getenv("WHEP_SPAM_DIR", "")
-  if (.has_path(base)) {
+  base <- .resolve_whep_path(dir, "WHEP_SPAM_DIR", required = FALSE)
+  if (!is.null(base)) {
     return(list(dir = file.path(base, vintage), origin = "user_supplied"))
   }
   if (identical(vintage, "2020")) {

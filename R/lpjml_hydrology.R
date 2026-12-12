@@ -384,7 +384,7 @@ read_lpjml_hydrology <- function(
 .hydro_reads_seepage_pin <- function(var, run_dir) {
   var == "drainage" &&
     is.null(run_dir) &&
-    !.has_path(Sys.getenv("WHEP_LPJML_RUN_DIR"))
+    is.null(.resolve_whep_path(NULL, "WHEP_LPJML_RUN_DIR", required = FALSE))
 }
 
 # The pinned annual seepage, in the reader's annual output shape.
@@ -483,16 +483,14 @@ read_lpjml_hydrology <- function(
 
 # Resolve the run directory from the argument, else the environment variable.
 .resolve_run_dir <- function(run_dir) {
-  resolved <- run_dir %||% Sys.getenv("WHEP_LPJML_RUN_DIR")
-  if (!.has_path(resolved)) {
-    # Only "drainage" has a pin (`lpjml-seepage`, read before this is
-    # reached); every other variable needs the run itself.
-    cli::cli_abort(c(
-      "No LPJmL run directory available.",
-      i = "Pass {.arg run_dir} or set {.envvar WHEP_LPJML_RUN_DIR}."
-    ))
-  }
-  resolved
+  # Only "drainage" has a pin (`lpjml-seepage`, read before this is
+  # reached); every other variable needs the run itself.
+  .resolve_whep_path(
+    run_dir,
+    "WHEP_LPJML_RUN_DIR",
+    label = "LPJmL run directory",
+    arg = "run_dir"
+  )
 }
 
 # The calendar year of a file's first time step, taken from the file itself.
