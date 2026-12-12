@@ -65,6 +65,7 @@ test_that("every year-less territory-keyed dataset is registered", {
   expect_setequal(
     found,
     c(
+      "polity_regions",
       "regions_full",
       "gleam_geographic_hierarchy",
       "mueller_synthetic_n",

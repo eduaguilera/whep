@@ -284,19 +284,15 @@ add_polity_name <- function(
     )
   }
 
-  lookup <- tibble::tibble(
-    polity_code = .subset2(whep::polities, "polity_code"),
-    polity_name = .subset2(whep::polities, "polity_name")
-  ) |>
-    dplyr::filter(!is.na(.data$polity_code)) |>
-    dplyr::distinct(.data$polity_code, .keep_all = TRUE)
-  names(lookup)[2L] <- name_col
-
-  dplyr::left_join(
-    df,
-    lookup,
-    by = stats::setNames("polity_code", polity_col_name)
+  codes <- .subset2(whep::polities, "polity_code")
+  names_vec <- .subset2(whep::polities, "polity_name")
+  idx <- match(
+    as.character(df[[polity_col_name]]),
+    codes,
+    incomparables = NA_character_
   )
+  df[[name_col]] <- names_vec[idx]
+  df
 }
 
 #' Get regional and supranational groupings from polity codes
@@ -346,15 +342,16 @@ add_polity_region <- function(
   )
   polity_col_name <- .resolve_polity_col_name(df, {{ polity_col }})
 
-  lookup <- whep::polity_regions |>
-    dplyr::select(dplyr::all_of(c("polity_code", cols))) |>
-    dplyr::distinct(.data$polity_code, .keep_all = TRUE)
-
-  dplyr::left_join(
-    df,
-    lookup,
-    by = stats::setNames("polity_code", polity_col_name)
+  pr <- whep::polity_regions
+  idx <- match(
+    as.character(df[[polity_col_name]]),
+    .subset2(pr, "polity_code"),
+    incomparables = NA_character_
   )
+  for (col in cols) {
+    df[[col]] <- .subset2(pr, col)[idx]
+  }
+  df
 }
 
 .get_polities <- function(name_column, code_column, join_column, table = NULL) {
