@@ -892,3 +892,117 @@ add_polity_code <- function(
       .after = dplyr::all_of(code_column)
     )
 }
+
+# Boundary-1 territorial key normaliser (whep#1674).
+#
+# Ensures a table entering an internal pipeline carries a populated character
+# `polity_col`: trusts an existing populated key untouched, promotes
+# `reporting_polity_code` when present, or resolves `(area_col, year_col)` once
+# via `add_polity_code()`. Aborts cleanly when no territorial key is available.
+.ensure_polity_key <- function(
+  df,
+  year_col = "year",
+  polity_col = "polity_code",
+  area_col = "area_code"
+) {
+  if (!is.data.frame(df)) {
+    cli::cli_abort("{.arg df} must be a data frame.")
+  }
+  if (!rlang::is_string(polity_col)) {
+    cli::cli_abort("{.arg polity_col} must be a single column name.")
+  }
+  if (.has_populated_polity_key(df, polity_col)) {
+    .validate_polity_key_vec(df[[polity_col]], polity_col)
+    return(df)
+  }
+  if (.has_populated_polity_key(df, "reporting_polity_code")) {
+    .validate_polity_key_vec(
+      df[["reporting_polity_code"]],
+      "reporting_polity_code"
+    )
+    out <- tibble::as_tibble(df)
+    out[[polity_col]] <- out[["reporting_polity_code"]]
+    return(out)
+  }
+  has_area_year <- !is.null(area_col) &&
+    !is.null(year_col) &&
+    rlang::has_name(df, area_col) &&
+    rlang::has_name(df, year_col)
+  if (has_area_year) {
+    out <- tibble::as_tibble(df)
+    if (nrow(out) == 0L) {
+      out[[polity_col]] <- character(0L)
+      return(out)
+    }
+    key_tbl <- tibble::tibble(
+      ..whep_area = out[[area_col]],
+      ..whep_year = out[[year_col]]
+    )
+    resolved <- add_polity_code(
+      key_tbl,
+      code_column = "..whep_area",
+      year_column = "..whep_year",
+      polity_code_column = polity_col
+    )
+    out[[polity_col]] <- resolved[[polity_col]]
+    return(out)
+  }
+  .abort_missing_polity_key(df, year_col, polity_col, area_col)
+}
+
+.has_populated_polity_key <- function(df, col) {
+  if (is.null(col) || !rlang::has_name(df, col)) {
+    return(FALSE)
+  }
+  if (nrow(df) == 0L) {
+    return(TRUE)
+  }
+  !all(is.na(df[[col]]))
+}
+
+.validate_polity_key_vec <- function(x, col) {
+  if (!is.character(x)) {
+    cli::cli_abort(
+      c(
+        "Polity key column {.field {col}} must be a character vector.",
+        "x" = "Got {.cls {class(x)}}."
+      ),
+      class = "whep_invalid_polity_key"
+    )
+  }
+  non_na <- x[!is.na(x)]
+  if (any(!nzchar(trimws(non_na)))) {
+    cli::cli_abort(
+      "Polity key column {.field {col}} must not contain empty strings.",
+      class = "whep_invalid_polity_key"
+    )
+  }
+  invisible(x)
+}
+
+.abort_missing_polity_key <- function(df, year_col, polity_col, area_col) {
+  fallback_cols <- c(area_col, year_col)
+  missing_fallback <- fallback_cols[!rlang::has_name(df, fallback_cols)]
+  area_label <- area_col %||% "area_code"
+  year_label <- year_col %||% "year"
+  polity_note <- if (rlang::has_name(df, polity_col)) {
+    "Column {.field {polity_col}} is present but all {.val NA}."
+  } else {
+    "Column {.field {polity_col}} (and {.field reporting_polity_code}) is absent."
+  }
+  fallback_note <- if (length(missing_fallback) > 0L) {
+    "Fallback key column{?s} {.field {missing_fallback}} {?is/are} missing."
+  } else {
+    "Provide a non-NULL {.arg area_col} and {.arg year_col} to resolve."
+  }
+  cli::cli_abort(
+    c(
+      "Cannot determine polity key {.field {polity_col}} for {.arg df}.",
+      "x" = polity_note,
+      "x" = fallback_note,
+      "i" = "Supply {.field {polity_col}}, {.field reporting_polity_code}, or
+             both {.field {area_label}} and {.field {year_label}}."
+    ),
+    class = "whep_missing_polity_key"
+  )
+}

@@ -1614,8 +1614,160 @@ test_that("the off-window CBS guard retains its policy without inferring territo
   belgium <- tibble::tribble(~area_code, ~year, ~value, 255L, 1990L, 1)
   expect_equal(whep:::.off_window_area_years(belgium)$area_code, 255L)
   expect_warning(whep:::.warn_off_window_area_years(belgium), "255")
-  expect_error(
+  testthat::expect_error(
     whep:::.abort_if_off_window_areas(belgium),
     class = "whep_error_off_window_area_year"
+  )
+})
+
+# -- Boundary-2 FABIO region projection (whep#1674) ----------------------------
+
+testthat::test_that(".project_to_fabio_regions maps RoW, Sudan, and own polities", {
+  testthat::skip_if_not_installed("withr")
+  # Must project to FABIO buckets regardless of session unfold options and
+  # without emitting sensitivity-mode warnings.
+  withr::local_options(
+    whep.unfold_rest_of_world = "all",
+    whep.unfold_predecessor_bucket = "all"
+  )
+
+  input <- tibble::tribble(
+    ~polity_code    , ~year , ~polity_area_code , ~value ,
+    "SYR-1967-2025" , 2015L ,              212L ,     10 ,
+    "MKD-1991-2025" , 2015L ,              154L ,      5 ,
+    "SWZ-1894-2025" , 2015L ,              209L ,      3 ,
+    "NCL-1800-2025" , 2015L ,              153L ,      2 ,
+    "ROW-1850-2025" , 2015L ,              999L ,      1 ,
+    "SDN-2011-2025" , 2015L ,              276L ,     40 ,
+    "SSD-2011-2025" , 2015L ,              277L ,     15 ,
+    "SUD-1956-2011" , 2005L ,              206L ,     50 ,
+    "F206-2011-2025", 2015L ,              206L ,      4 ,
+    "ESP-1800-2025" , 2015L ,              203L ,    100 ,
+    "USA-1959-2025" , 2015L ,              231L ,    200 ,
+    "UNKNOWN-1900"  , 2015L ,               NA  ,      7
+  )
+
+  # Without value_cols: annotates polity_area_code in place, keeping all rows.
+  annotated <- testthat::expect_no_warning(
+    whep:::.project_to_fabio_regions(input)
+  )
+  testthat::expect_equal(nrow(annotated), nrow(input))
+  testthat::expect_equal(
+    annotated$polity_area_code,
+    c(
+      999L,
+      999L,
+      999L,
+      999L,
+      999L,
+      206L,
+      206L,
+      206L,
+      206L,
+      203L,
+      231L,
+      NA_integer_
+    )
+  )
+  testthat::expect_equal(sum(annotated$value), sum(input$value))
+
+  # Every FABIO RoW member polity in the shipped crosswalk maps to 999L.
+  cw <- tibble::as_tibble(whep::polity_area_crosswalk)
+  row_polities <- unique(stats::na.omit(cw$polity_code[
+    cw$fabio_code %in% 999L
+  ]))
+  row_tbl <- tibble::tibble(polity_code = row_polities, year = 2015L)
+  projected_row <- whep:::.project_to_fabio_regions(row_tbl)
+  testthat::expect_true(all(projected_row$polity_area_code == 999L))
+})
+
+testthat::test_that(".project_to_fabio_regions sums value_cols with exact conservation", {
+  df <- tibble::tribble(
+    ~polity_code    , ~year , ~item_cbs_code , ~production , ~area_harvested ,
+    "SYR-1967-2025" , 2015L ,          2511L ,       100.5 ,            50.0 ,
+    "MKD-1991-2025" , 2015L ,          2511L ,        25.5 ,            10.0 ,
+    "ROW-1850-2025" , 2015L ,          2511L ,         4.0 ,             2.0 ,
+    "SDN-2011-2025" , 2015L ,          2511L ,        80.0 ,            40.0 ,
+    "SSD-2011-2025" , 2015L ,          2511L ,        20.0 ,            15.0 ,
+    "ESP-1800-2025" , 2015L ,          2511L ,       500.0 ,           200.0 ,
+    "ESP-1800-2025" , 2016L ,          2511L ,       520.0 ,           205.0 ,
+    "ESP-1800-2025" , 2016L ,          2513L ,       300.0 ,           120.0 ,
+    "UNKNOWN-1900"  , 2015L ,          2511L ,        12.0 ,            NA   ,
+    "GRL-1800-2025" , 2016L ,          2511L ,        NA   ,            NA
+  )
+
+  out <- whep:::.project_to_fabio_regions(
+    df,
+    value_cols = c("production", "area_harvested")
+  )
+
+  # Conservation invariant across all rows and every value column.
+  testthat::expect_equal(
+    sum(out$production, na.rm = TRUE),
+    sum(df$production, na.rm = TRUE)
+  )
+  testthat::expect_equal(
+    sum(out$area_harvested, na.rm = TRUE),
+    sum(df$area_harvested, na.rm = TRUE)
+  )
+
+  # Folded buckets summed accurately.
+  row_2015 <- out[out$polity_area_code %in% 999L & out$year == 2015L, ]
+  testthat::expect_equal(row_2015$production, 130.0)
+  testthat::expect_equal(row_2015$area_harvested, 62.0)
+
+  sudan_2015 <- out[out$polity_area_code %in% 206L & out$year == 2015L, ]
+  testthat::expect_equal(sudan_2015$production, 100.0)
+  testthat::expect_equal(sudan_2015$area_harvested, 55.0)
+
+  # All-NA group stays NA rather than fabricating 0.
+  row_2016 <- out[out$polity_area_code %in% 999L & out$year == 2016L, ]
+  testthat::expect_true(is.na(row_2016$production))
+  testthat::expect_true(is.na(row_2016$area_harvested))
+
+  # Zero-row input preserves schema.
+  empty <- df[0L, ]
+  out_empty <- whep:::.project_to_fabio_regions(
+    empty,
+    value_cols = c("production", "area_harvested")
+  )
+  testthat::expect_equal(nrow(out_empty), 0L)
+  testthat::expect_true(all(
+    c(
+      "polity_area_code",
+      "year",
+      "item_cbs_code",
+      "production",
+      "area_harvested"
+    ) %in%
+      names(out_empty)
+  ))
+})
+
+testthat::test_that(".project_to_fabio_regions validates arguments cleanly", {
+  testthat::expect_error(
+    whep:::.project_to_fabio_regions(tibble::tibble(year = 2015L, value = 1)),
+    class = "whep_missing_polity_key"
+  )
+  testthat::expect_error(
+    whep:::.project_to_fabio_regions(
+      tibble::tibble(polity_code = "ESP-1800-2025", year = 2015L, value = 1),
+      value_cols = "missing_col"
+    ),
+    "missing"
+  )
+  testthat::expect_error(
+    whep:::.project_to_fabio_regions(
+      tibble::tibble(polity_code = "ESP-1800-2025", year = 2015L, label = "a"),
+      value_cols = "label"
+    ),
+    "numeric"
+  )
+  testthat::expect_error(
+    whep:::.project_to_fabio_regions(
+      tibble::tibble(polity_code = "ESP-1800-2025", value = 1),
+      year_col = "yr"
+    ),
+    "not present"
   )
 })
