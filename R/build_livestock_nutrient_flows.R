@@ -161,11 +161,13 @@ build_livestock_nutrient_flows <- function(
     "c_lost",
     "vs_destroyed"
   )
-  losses |>
-    dplyr::summarise(
-      dplyr::across(dplyr::all_of(cols), sum),
-      .by = c("year", "territory", "sub_territory")
-    )
+  dt <- data.table::setDT(as.list(losses))
+  out <- dt[,
+    lapply(.SD, sum),
+    by = c("year", "territory", "sub_territory"),
+    .SDcols = cols
+  ]
+  .ma_dt_to_tibble(out)
 }
 
 # Stamp every row with the caller's actual stage choices. The allocation
@@ -227,18 +229,21 @@ build_livestock_nutrient_flows <- function(
     m$allocation,
     list(disposal_method = "retain_unallocated")
   )
-  # Retained surplus here is not disposed but routed to transport, so the local
-  # over-cap warning would mislead; the real disposal happens after the spill.
   local <- suppressWarnings(
     allocate_manure_to_land(losses, gridded, local_opt)
   )
   surplus <- .cell_surplus(local)
   room <- .cell_room(local, gridded, m$allocation)
-  flows <- allocate_manure_transport(surplus, room, m$transport)
-  by_type <- .transport_manure_type_split(local, surplus, room, m$transport)
+  tr_opt <- .transport_options(m$transport)
+  sources <- .transport_sources(surplus)
+  sinks <- .transport_sinks(room)
+  pair_flows <- .transport_flows(sources, sinks, tr_opt)
+  flows <- .assemble_transport(sources, pair_flows)
+  by_type <- .transport_type_from_flows(local, sources, pair_flows)
   landing <- list(
     room = room,
-    land_split = .transport_land_split(m$transport)
+    land_split = .transport_land_split(m$transport),
+    cell_area = .cell_cropland_weight(gridded[["crops"]], m$allocation)
   )
   .fold_transport(local, flows, by_type, m$allocation, landing)
 }
@@ -280,6 +285,10 @@ build_livestock_nutrient_flows <- function(
   sources <- .transport_sources(surplus)
   sinks <- .transport_sinks(room)
   pair_flows <- .transport_flows(sources, sinks, opt)
+  .transport_type_from_flows(local, sources, pair_flows)
+}
+
+.transport_type_from_flows <- function(local, sources, pair_flows) {
   type_mix <- .surplus_type_mix(local)
   list(
     transported = .split_transported(pair_flows, type_mix),
@@ -287,115 +296,148 @@ build_livestock_nutrient_flows <- function(
   )
 }
 
-# Each source cell's manure_type share of its own retained surplus (the
-# "Unallocated" rows of the local, pre-transport allocation).
 .surplus_type_mix <- function(local) {
-  local |>
-    dplyr::filter(.data$land_use == "Unallocated") |>
-    dplyr::mutate(
-      cell_total = sum(.data$applied_n),
-      .by = c("year", "territory", "sub_territory")
-    ) |>
-    dplyr::transmute(
-      year = .data$year,
-      territory = .data$territory,
-      source_cell = .data$sub_territory,
-      manure_type = .data$manure_type,
-      share = dplyr::if_else(
-        .data$cell_total > 0,
-        .data$applied_n / .data$cell_total,
-        0
-      )
+  dt <- data.table::setDT(as.list(local))[land_use == "Unallocated"]
+  if (nrow(dt) == 0L) {
+    return(tibble::tibble(
+      year = local$year[0L],
+      territory = character(),
+      source_cell = character(),
+      manure_type = character(),
+      share = numeric()
+    ))
+  }
+  dt[,
+    cell_total := sum(applied_n),
+    by = c("year", "territory", "sub_territory")
+  ]
+  tibble::tibble(
+    year = dt$year,
+    territory = dt$territory,
+    source_cell = dt$sub_territory,
+    manure_type = dt$manure_type,
+    share = data.table::fifelse(
+      dt$cell_total > 0,
+      dt$applied_n / dt$cell_total,
+      0
     )
-}
-
-# Split each sink's transported N by the manure_type mix of the N it actually
-# received, summed over every contributing source cell's own mix.
-.split_transported <- function(pair_flows, type_mix) {
-  pair_flows |>
-    dplyr::select("year", "territory", "source_cell", "sink_cell", "flow_n") |>
-    dplyr::left_join(
-      type_mix,
-      by = c("year", "territory", "source_cell"),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::summarise(
-      applied_n = sum(.data$flow_n * .data$share),
-      .by = c("year", "territory", "sink_cell", "manure_type")
-    ) |>
-    dplyr::rename(sub_territory = "sink_cell")
-}
-
-# Split each source's residual N (surplus not sent anywhere) by its own local
-# manure_type mix.
-.split_residual <- function(sources, pair_flows, type_mix) {
-  sent <- dplyr::summarise(
-    pair_flows,
-    sent_n = sum(.data$flow_n),
-    .by = c("year", "territory", "source_cell")
   )
-  sources |>
-    dplyr::left_join(sent, by = c("year", "territory", "source_cell")) |>
-    dplyr::mutate(
-      sent_n = dplyr::coalesce(.data$sent_n, 0),
-      residual_n = .data$surplus_n - .data$sent_n
-    ) |>
-    dplyr::filter(.data$residual_n > 1e-12) |>
-    dplyr::left_join(
-      type_mix,
-      by = c("year", "territory", "source_cell"),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::transmute(
-      year = .data$year,
-      territory = .data$territory,
-      sub_territory = .data$source_cell,
-      manure_type = .data$manure_type,
-      applied_n = .data$residual_n * .data$share
-    )
 }
 
-# Split a landed (transported or residual) tibble's pooled applied_n/c/vs
-# across manure_type, in proportion to the matching by_type$applied_n share
-# for that cell -- the bundle C:N/VS:N ratio is unchanged by the split, so
-# applied_c/applied_vs scale with the same share as applied_n.
+.split_transported <- function(pair_flows, type_mix) {
+  if (nrow(pair_flows) == 0L) {
+    return(tibble::tibble(
+      year = pair_flows$year[0L],
+      territory = character(),
+      sub_territory = character(),
+      manure_type = character(),
+      applied_n = numeric()
+    ))
+  }
+  pf <- data.table::setDT(as.list(
+    pair_flows[c("year", "territory", "source_cell", "sink_cell", "flow_n")]
+  ))
+  tm <- data.table::setDT(as.list(type_mix))
+  j <- tm[
+    pf,
+    on = c("year", "territory", "source_cell"),
+    allow.cartesian = TRUE
+  ]
+  j[, .part_n := flow_n * share]
+  out <- j[,
+    .(applied_n = sum(.part_n)),
+    by = c("year", "territory", "sink_cell", "manure_type")
+  ]
+  data.table::setnames(out, "sink_cell", "sub_territory")
+  .ma_dt_to_tibble(out)
+}
+
+.split_residual <- function(sources, pair_flows, type_mix) {
+  if (nrow(sources) == 0L) {
+    return(tibble::tibble(
+      year = sources$year[0L],
+      territory = character(),
+      sub_territory = character(),
+      manure_type = character(),
+      applied_n = numeric()
+    ))
+  }
+  s_dt <- data.table::setDT(as.list(sources))
+  if (nrow(pair_flows) > 0L) {
+    pf <- data.table::setDT(as.list(pair_flows))
+    sent <- pf[,
+      .(sent_n = sum(flow_n)),
+      by = c("year", "territory", "source_cell")
+    ]
+    s_dt[sent, sent_n := i.sent_n, on = c("year", "territory", "source_cell")]
+    s_dt[, sent_n := data.table::fcoalesce(sent_n, 0)]
+  } else {
+    s_dt[, sent_n := 0]
+  }
+  s_dt[, residual_n := surplus_n - sent_n]
+  rem <- s_dt[residual_n > 1e-12]
+  if (nrow(rem) == 0L) {
+    return(tibble::tibble(
+      year = sources$year[0L],
+      territory = character(),
+      sub_territory = character(),
+      manure_type = character(),
+      applied_n = numeric()
+    ))
+  }
+  tm <- data.table::setDT(as.list(type_mix))
+  j <- tm[
+    rem,
+    on = c("year", "territory", "source_cell"),
+    allow.cartesian = TRUE
+  ]
+  tibble::tibble(
+    year = j$year,
+    territory = j$territory,
+    sub_territory = j$source_cell,
+    manure_type = j$manure_type,
+    applied_n = j$residual_n * j$share
+  )
+}
+
 .apply_type_split <- function(pooled, by_type) {
-  shares <- by_type |>
-    dplyr::mutate(
-      cell_total = sum(.data$applied_n),
-      .by = c("year", "territory", "sub_territory")
-    ) |>
-    dplyr::transmute(
-      year = .data$year,
-      territory = .data$territory,
-      sub_territory = .data$sub_territory,
-      manure_type = .data$manure_type,
-      share = dplyr::if_else(
-        .data$cell_total > 0,
-        .data$applied_n / .data$cell_total,
-        0
-      )
+  if (nrow(pooled) == 0L) {
+    pooled$manure_type <- character()
+    return(pooled)
+  }
+  bt <- data.table::setDT(as.list(by_type))
+  by_cols <- c("year", "territory", "sub_territory")
+  if (nrow(bt) > 0L) {
+    bt[, cell_total := sum(applied_n), by = by_cols]
+    bt[,
+      share := data.table::fifelse(cell_total > 0, applied_n / cell_total, 0)
+    ]
+    sh <- bt[, c(by_cols, "manure_type", "share"), with = FALSE]
+  } else {
+    sh <- data.table::data.table(
+      year = pooled$year[0L],
+      territory = character(),
+      sub_territory = character(),
+      manure_type = character(),
+      share = numeric()
     )
-  joined <- pooled |>
-    dplyr::mutate(row_id = dplyr::row_number()) |>
-    dplyr::left_join(
-      shares,
-      by = c("year", "territory", "sub_territory"),
-      relationship = "many-to-many"
-    )
-  unmatched <- joined |>
-    dplyr::filter(is.na(.data$manure_type)) |>
-    dplyr::mutate(manure_type = "Excreta", share = 1)
-  joined |>
-    dplyr::filter(!is.na(.data$manure_type)) |>
-    dplyr::bind_rows(unmatched) |>
-    dplyr::mutate(
-      applied_n = .data$applied_n * .data$share,
-      applied_c = .data$applied_c * .data$share,
-      applied_vs = .data$applied_vs * .data$share
-    ) |>
-    dplyr::arrange(.data$row_id) |>
-    dplyr::select(-"row_id", -"share")
+  }
+  p_dt <- data.table::setDT(as.list(pooled))
+  p_dt[, .ts_row_id := .I]
+  j <- sh[p_dt, on = by_cols, allow.cartesian = TRUE]
+  miss <- is.na(j$manure_type)
+  if (any(miss)) {
+    j[miss, `:=`(manure_type = "Excreta", share = 1)]
+  }
+  j[, `:=`(
+    applied_n = applied_n * share,
+    applied_c = applied_c * share,
+    applied_vs = applied_vs * share
+  )]
+  data.table::setorderv(j, ".ts_row_id")
+  j[, c(".ts_row_id", "share") := NULL]
+  data.table::setcolorder(j, c(names(pooled), "manure_type"))
+  .ma_dt_to_tibble(j)
 }
 
 .cell_surplus <- function(local) {
@@ -418,38 +460,58 @@ build_livestock_nutrient_flows <- function(
 # transport step fills; the two parts decide where it lands (whep#341).
 .cell_room <- function(local, gridded, alloc_methods) {
   opt <- .allocate_options(alloc_methods)
-  crop_cap <- .prepare_crop_layer(gridded[["crops"]], opt) |>
-    dplyr::summarise(
-      cap = sum(.data$cap_n),
-      .by = c("year", "territory", "sub_territory")
-    )
+  by_cols <- c("year", "territory", "sub_territory")
+  cc_dt <- data.table::setDT(as.list(.prepare_crop_layer(
+    gridded[["crops"]],
+    opt
+  )))
+  crop_cap <- .ma_dt_to_tibble(cc_dt[, .(cap = sum(cap_n)), by = by_cols])
   grass_cap <- .prepare_grass_cap(gridded[["grass"]], opt)
-  placed <- local |>
-    dplyr::filter(.data$source_stream == "collected") |>
-    dplyr::summarise(
-      placed_crop = sum(.data$applied_n[.data$land_use == "Cropland"]),
-      placed_grass = sum(.data$applied_n[.data$land_use == "Grassland"]),
-      .by = c("year", "territory", "sub_territory")
-    )
-  crop_cap |>
-    .join_cell_grass_cap(grass_cap) |>
-    dplyr::left_join(placed, by = c("year", "territory", "sub_territory")) |>
-    dplyr::mutate(
-      crop_room_n = pmax(0, .data$cap - dplyr::coalesce(.data$placed_crop, 0)),
-      grass_room_n = pmax(
-        0,
-        .data$grass_cap_n - dplyr::coalesce(.data$placed_grass, 0)
-      ),
-      room_n = .data$crop_room_n + .data$grass_room_n
-    ) |>
-    dplyr::select(
-      "year",
-      "territory",
-      "sub_territory",
-      "room_n",
-      "crop_room_n",
-      "grass_room_n"
-    )
+  l_dt <- data.table::setDT(as.list(local))[source_stream == "collected"]
+  l_dt[, `:=`(
+    .pc = data.table::fifelse(land_use == "Cropland", applied_n, 0),
+    .pg = data.table::fifelse(land_use == "Grassland", applied_n, 0)
+  )]
+  placed <- l_dt[,
+    .(placed_crop = sum(.pc), placed_grass = sum(.pg)),
+    by = by_cols
+  ]
+  base <- .join_cell_grass_cap(crop_cap, grass_cap)
+  b_dt <- data.table::setDT(as.list(base))
+  b_dt[
+    placed,
+    `:=`(placed_crop = i.placed_crop, placed_grass = i.placed_grass),
+    on = by_cols
+  ]
+  b_dt[, `:=`(
+    crop_room_n = pmax(0, cap - data.table::fcoalesce(placed_crop, 0)),
+    grass_room_n = pmax(0, grass_cap_n - data.table::fcoalesce(placed_grass, 0))
+  )]
+  b_dt[, room_n := crop_room_n + grass_room_n]
+  .ma_dt_to_tibble(
+    b_dt[, c(by_cols, "room_n", "crop_room_n", "grass_room_n"), with = FALSE]
+  )
+}
+
+.cell_cropland_weight <- function(crops, alloc_methods) {
+  if (is.null(crops) || nrow(crops) == 0L) {
+    return(tibble::tibble(
+      year = integer(),
+      territory = character(),
+      sub_territory = character(),
+      crop_wt = numeric()
+    ))
+  }
+  opt <- .allocate_options(alloc_methods)
+  by_cols <- c("year", "territory", "sub_territory")
+  if (rlang::has_name(crops, "crop_area_ha")) {
+    dt <- data.table::setDT(as.list(crops))
+    return(.ma_dt_to_tibble(
+      dt[, .(crop_wt = sum(crop_area_ha)), by = by_cols]
+    ))
+  }
+  dt <- data.table::setDT(as.list(.prepare_crop_layer(crops, opt)))
+  .ma_dt_to_tibble(dt[, .(crop_wt = sum(cap_n)), by = by_cols])
 }
 
 .join_cell_grass_cap <- function(crop_cap, grass_cap) {
@@ -482,14 +544,204 @@ build_livestock_nutrient_flows <- function(
     .scale_landing(shares, 1 - .data$crop_share) |>
       .transport_landing("Grassland", FALSE, by_type$transported)
   )
-  residual <- flows |>
-    dplyr::filter(.data$kind == "residual") |>
+  res_flows <- dplyr::filter(flows, .data$kind == "residual")
+  residual <- if (identical(opt$disposal_method, "polity_room")) {
+    .polity_room_landing(res_flows, transported, landing, by_type$residual)
+  } else {
     .transport_landing(
+      res_flows,
       .disposal_land_use(opt$disposal_method),
       .disposal_over_cap(opt$disposal_method),
       by_type$residual
     )
+  }
   dplyr::bind_rows(kept, transported, residual)
+}
+
+# Route post-transport residual across the polity's remaining cropland room
+# under the cap first, then spread any polity-wide overflow proportionally by
+# cell cropland area. Prevents trace-cropland cells from receiving unphysical
+# densities while conserving 100% of N, C, VS, and manure_type mass per polity.
+.polity_room_landing <- function(res_flows, transported, landing, by_type) {
+  if (nrow(res_flows) == 0L) {
+    return(.transport_landing(res_flows, "Cropland", FALSE, by_type))
+  }
+  pol_keys <- c("year", "territory")
+  cell_keys <- c("year", "territory", "sub_territory")
+  r_dt <- data.table::setDT(as.list(res_flows))
+  pol_res <- r_dt[,
+    .(
+      pol_n = sum(applied_n),
+      pol_c = sum(applied_c),
+      pol_vs = sum(applied_vs)
+    ),
+    by = pol_keys
+  ][pol_n > 1e-12]
+  if (nrow(pol_res) == 0L) {
+    return(.transport_landing(res_flows[0L, ], "Cropland", FALSE, by_type))
+  }
+
+  pol_type <- .polity_type_shares(by_type)
+  cells <- .polity_remaining_cells(landing$room, transported, landing$cell_area)
+  cells <- cells[pol_res, on = pol_keys, nomatch = NULL, allow.cartesian = TRUE]
+
+  parts <- list()
+  if (nrow(cells) > 0L) {
+    cells[,
+      `:=`(
+        tot_room = sum(rem_room),
+        tot_wt = sum(crop_wt)
+      ),
+      by = pol_keys
+    ]
+    cells[,
+      add1_n := data.table::fifelse(
+        tot_room > 0,
+        rem_room * pmin(1, pol_n / tot_room),
+        0
+      )
+    ]
+    cells[, `:=`(
+      add1_c = pol_c * (add1_n / pol_n),
+      add1_vs = pol_vs * (add1_n / pol_n)
+    )]
+    s1 <- cells[add1_n > 1e-12]
+    if (nrow(s1) > 0L) {
+      parts[[length(parts) + 1L]] <- .polity_split_landing(
+        s1[, .(
+          year,
+          territory,
+          sub_territory,
+          applied_n = add1_n,
+          applied_c = add1_c,
+          applied_vs = add1_vs
+        )],
+        over_cap = FALSE,
+        pol_type = pol_type
+      )
+    }
+
+    cells[,
+      `:=`(
+        ov_n = pol_n - sum(add1_n),
+        ov_c = pol_c - sum(add1_c),
+        ov_vs = pol_vs - sum(add1_vs)
+      ),
+      by = pol_keys
+    ]
+    s2 <- cells[ov_n > 1e-12 & tot_wt > 0 & crop_wt > 0]
+    if (nrow(s2) > 0L) {
+      s2[, wt_sh := crop_wt / tot_wt]
+      parts[[length(parts) + 1L]] <- .polity_split_landing(
+        s2[, .(
+          year,
+          territory,
+          sub_territory,
+          applied_n = ov_n * wt_sh,
+          applied_c = ov_c * wt_sh,
+          applied_vs = ov_vs * wt_sh
+        )],
+        over_cap = TRUE,
+        pol_type = pol_type
+      )
+    }
+    placed_pols <- unique(cells[
+      tot_room > 0 | tot_wt > 0,
+      pol_keys,
+      with = FALSE
+    ])
+  } else {
+    placed_pols <- pol_res[0L, pol_keys, with = FALSE]
+  }
+
+  unplaced <- r_dt[!placed_pols, on = pol_keys]
+  if (nrow(unplaced) > 0L) {
+    parts[[length(parts) + 1L]] <- .transport_landing(
+      .ma_dt_to_tibble(unplaced),
+      "Cropland",
+      TRUE,
+      by_type
+    )
+  }
+  if (length(parts) == 0L) {
+    return(.transport_landing(res_flows[0L, ], "Cropland", FALSE, by_type))
+  }
+  dplyr::bind_rows(parts)
+}
+
+.polity_remaining_cells <- function(room, transported, cell_area) {
+  cell_keys <- c("year", "territory", "sub_territory")
+  rm_dt <- data.table::setDT(as.list(room[c(cell_keys, "crop_room_n")]))
+  if (nrow(transported) > 0L) {
+    tr_dt <- data.table::setDT(as.list(transported))[land_use == "Cropland"]
+    if (nrow(tr_dt) > 0L) {
+      tr_sum <- tr_dt[, .(tr_n = sum(applied_n)), by = cell_keys]
+      rm_dt[tr_sum, tr_n := i.tr_n, on = cell_keys]
+      rm_dt[, rem_room := pmax(0, crop_room_n - data.table::fcoalesce(tr_n, 0))]
+    } else {
+      rm_dt[, rem_room := crop_room_n]
+    }
+  } else {
+    rm_dt[, rem_room := crop_room_n]
+  }
+  rm_dt <- rm_dt[, c(cell_keys, "rem_room"), with = FALSE]
+  wt_dt <- data.table::setDT(as.list(cell_area))
+  out <- merge(rm_dt, wt_dt, by = cell_keys, all = TRUE, sort = FALSE)
+  out[, `:=`(
+    rem_room = data.table::fcoalesce(rem_room, 0),
+    crop_wt = data.table::fcoalesce(crop_wt, 0)
+  )]
+  out[rem_room > 0 | crop_wt > 0]
+}
+
+.polity_type_shares <- function(by_type) {
+  pol_keys <- c("year", "territory")
+  bt <- data.table::setDT(as.list(by_type))
+  if (nrow(bt) == 0L) {
+    return(data.table::data.table(
+      year = by_type$year[0L],
+      territory = character(),
+      manure_type = character(),
+      share = numeric()
+    ))
+  }
+  agg <- bt[, .(type_n = sum(applied_n)), by = c(pol_keys, "manure_type")]
+  agg[, pol_t := sum(type_n), by = pol_keys]
+  agg[, share := data.table::fifelse(pol_t > 0, type_n / pol_t, 0)]
+  agg[, c(pol_keys, "manure_type", "share"), with = FALSE]
+}
+
+.polity_split_landing <- function(dt, over_cap, pol_type) {
+  pol_keys <- c("year", "territory")
+  dt[, .pl_row_id := .I]
+  j <- pol_type[dt, on = pol_keys, allow.cartesian = TRUE]
+  miss <- is.na(j$manure_type)
+  if (any(miss)) {
+    j[miss, `:=`(manure_type = "Excreta", share = 1)]
+  }
+  j[, `:=`(
+    land_use = "Cropland",
+    crop = NA_character_,
+    source_stream = "transported",
+    applied_n = applied_n * share,
+    applied_c = applied_c * share,
+    applied_vs = applied_vs * share,
+    over_cap = over_cap
+  )]
+  data.table::setorderv(j, ".pl_row_id")
+  .ma_dt_to_tibble(j[, .(
+    year,
+    territory,
+    sub_territory,
+    land_use,
+    crop,
+    source_stream,
+    applied_n,
+    applied_c,
+    applied_vs,
+    over_cap,
+    manure_type
+  )])
 }
 
 # Share of each sink's delivered N that lands on cropland under `land_split`
@@ -556,11 +808,12 @@ build_livestock_nutrient_flows <- function(
   switch(
     disposal_method,
     over_apply_local = "Cropland",
+    polity_room = "Cropland",
     unmanaged_disposal = "Disposal",
     retain_unallocated = "Unallocated"
   )
 }
 
 .disposal_over_cap <- function(disposal_method) {
-  identical(disposal_method, "over_apply_local")
+  disposal_method %in% c("over_apply_local", "polity_room")
 }

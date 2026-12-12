@@ -1792,6 +1792,16 @@ build_feed_demand <- function(
 
 # Parse "lon_lat" cell ids back to numeric coordinates.
 .parse_cell_id <- function(sub_territory) {
+  n <- length(sub_territory)
+  if (n > 1000L) {
+    u <- unique(sub_territory)
+    parts <- stringr::str_split_fixed(u, "_", 2)
+    idx <- match(sub_territory, u)
+    return(list(
+      lon = as.numeric(parts[, 1])[idx],
+      lat = as.numeric(parts[, 2])[idx]
+    ))
+  }
   parts <- stringr::str_split_fixed(sub_territory, "_", 2)
   list(lon = as.numeric(parts[, 1]), lat = as.numeric(parts[, 2]))
 }

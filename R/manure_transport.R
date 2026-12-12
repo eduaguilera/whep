@@ -97,132 +97,176 @@ allocate_manure_transport <- function(
 # Sum each cell's mass by key first, so repeated rows for a cell are the cell's
 # total surplus (never a partial double-count that would leak mass downstream).
 .transport_sources <- function(source_cells) {
-  src <- source_cells |>
-    tibble::as_tibble() |>
-    dplyr::summarise(
-      surplus_n = sum(.data$surplus_n),
-      surplus_c = sum(.data$surplus_c),
-      surplus_vs = sum(.data$surplus_vs),
-      .by = c("year", "territory", "sub_territory")
-    ) |>
-    dplyr::filter(.data$surplus_n > 1e-12)
+  dt <- data.table::setDT(as.list(source_cells))
+  src <- dt[,
+    .(
+      surplus_n = sum(surplus_n),
+      surplus_c = sum(surplus_c),
+      surplus_vs = sum(surplus_vs)
+    ),
+    by = c("year", "territory", "sub_territory")
+  ][surplus_n > 1e-12]
   coords <- .parse_cell_id(src$sub_territory)
-  src |>
-    dplyr::mutate(
-      slon = round(coords$lon, 2),
-      slat = round(coords$lat, 2),
-      c_per_n = .data$surplus_c / .data$surplus_n,
-      vs_per_n = .data$surplus_vs / .data$surplus_n
-    ) |>
-    dplyr::select(
-      "year",
-      "territory",
-      source_cell = "sub_territory",
-      "slon",
-      "slat",
-      "surplus_n",
-      "c_per_n",
-      "vs_per_n"
-    )
+  tibble::tibble(
+    year = src$year,
+    territory = src$territory,
+    source_cell = src$sub_territory,
+    slon = round(coords$lon, 2),
+    slat = round(coords$lat, 2),
+    surplus_n = src$surplus_n,
+    c_per_n = src$surplus_c / src$surplus_n,
+    vs_per_n = src$surplus_vs / src$surplus_n
+  )
 }
 
 .transport_sinks <- function(sink_cells) {
-  snk <- sink_cells |>
-    tibble::as_tibble() |>
-    dplyr::summarise(
-      room_n = sum(.data$room_n),
-      .by = c("year", "territory", "sub_territory")
-    ) |>
-    dplyr::filter(.data$room_n > 1e-12)
+  dt <- data.table::setDT(as.list(sink_cells))
+  snk <- dt[,
+    .(room_n = sum(room_n)),
+    by = c("year", "territory", "sub_territory")
+  ][room_n > 1e-12]
   coords <- .parse_cell_id(snk$sub_territory)
-  snk |>
-    dplyr::mutate(lon = round(coords$lon, 2), lat = round(coords$lat, 2)) |>
-    dplyr::select(
-      "year",
-      "territory",
-      sink_cell = "sub_territory",
-      "lon",
-      "lat",
-      "room_n"
-    )
+  tibble::tibble(
+    year = snk$year,
+    territory = snk$territory,
+    sink_cell = snk$sub_territory,
+    lon = round(coords$lon, 2),
+    lat = round(coords$lat, 2),
+    room_n = snk$room_n
+  )
 }
 
-# Propose room-weighted flows from each source to its same-polity ring sinks,
-# then scale flows into any over-subscribed sink down to its room. One pass,
-# mass-conserving: a sink never receives more than its room; the unmet surplus
-# stays with the source.
 .transport_flows <- function(sources, sinks, opt) {
-  sources |>
-    tidyr::crossing(.ring_offsets(opt$n_rings)) |>
-    dplyr::mutate(
-      lon = round(.data$slon + .data$dlon, 2),
-      lat = round(.data$slat + .data$dlat, 2)
-    ) |>
-    dplyr::inner_join(sinks, by = c("year", "territory", "lon", "lat")) |>
-    dplyr::mutate(
-      nbr_room = sum(.data$room_n),
-      .by = c("year", "territory", "source_cell")
-    ) |>
-    dplyr::mutate(flow0 = .data$surplus_n * .data$room_n / .data$nbr_room) |>
-    dplyr::mutate(
-      sink_demand = sum(.data$flow0),
-      .by = c("year", "territory", "sink_cell")
-    ) |>
-    dplyr::mutate(
-      flow_n = .data$flow0 * pmin(1, .data$room_n / .data$sink_demand)
-    )
+  if (nrow(sources) == 0L || nrow(sinks) == 0L) {
+    return(tibble::tibble(
+      year = sources$year[0L],
+      territory = character(),
+      source_cell = character(),
+      slon = numeric(),
+      slat = numeric(),
+      surplus_n = numeric(),
+      c_per_n = numeric(),
+      vs_per_n = numeric(),
+      dlon = numeric(),
+      dlat = numeric(),
+      lon = numeric(),
+      lat = numeric(),
+      sink_cell = character(),
+      room_n = numeric(),
+      nbr_room = numeric(),
+      flow0 = numeric(),
+      sink_demand = numeric(),
+      flow_n = numeric()
+    ))
+  }
+  offs <- .ring_offsets(opt$n_rings)
+  n_src <- nrow(sources)
+  n_off <- nrow(offs)
+  idx <- rep(seq_len(n_src), each = n_off)
+  o_idx <- rep.int(seq_len(n_off), n_src)
+  cand <- data.table::data.table(
+    year = sources$year[idx],
+    territory = sources$territory[idx],
+    source_cell = sources$source_cell[idx],
+    slon = sources$slon[idx],
+    slat = sources$slat[idx],
+    surplus_n = sources$surplus_n[idx],
+    c_per_n = sources$c_per_n[idx],
+    vs_per_n = sources$vs_per_n[idx],
+    dlon = offs$dlon[o_idx],
+    dlat = offs$dlat[o_idx]
+  )
+  cand[, `:=`(lon = round(slon + dlon, 2), lat = round(slat + dlat, 2))]
+  snk_dt <- data.table::setDT(as.list(sinks))
+  fl <- snk_dt[
+    cand,
+    on = c("year", "territory", "lon", "lat"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  if (nrow(fl) == 0L) {
+    fl[, `:=`(
+      nbr_room = numeric(),
+      flow0 = numeric(),
+      sink_demand = numeric(),
+      flow_n = numeric()
+    )]
+    return(.ma_dt_to_tibble(fl))
+  }
+  fl[, nbr_room := sum(room_n), by = c("year", "territory", "source_cell")]
+  fl[, flow0 := surplus_n * room_n / nbr_room]
+  fl[, sink_demand := sum(flow0), by = c("year", "territory", "sink_cell")]
+  fl[, flow_n := flow0 * pmin(1, room_n / sink_demand)]
+  .ma_dt_to_tibble(fl)
 }
 
 .assemble_transport <- function(sources, flows) {
-  transported <- flows |>
-    dplyr::mutate(
-      flow_c = .data$flow_n * .data$c_per_n,
-      flow_vs = .data$flow_n * .data$vs_per_n
-    ) |>
-    dplyr::summarise(
-      applied_n = sum(.data$flow_n),
-      applied_c = sum(.data$flow_c),
-      applied_vs = sum(.data$flow_vs),
-      .by = c("year", "territory", "sink_cell")
-    ) |>
-    dplyr::transmute(
-      year = .data$year,
-      territory = .data$territory,
-      sub_territory = .data$sink_cell,
-      applied_n = .data$applied_n,
-      applied_c = .data$applied_c,
-      applied_vs = .data$applied_vs,
-      kind = "transported"
+  if (nrow(flows) == 0L) {
+    transported <- tibble::tibble(
+      year = sources$year[0L],
+      territory = character(),
+      sub_territory = character(),
+      applied_n = numeric(),
+      applied_c = numeric(),
+      applied_vs = numeric(),
+      kind = character()
     )
+  } else {
+    f_dt <- data.table::setDT(as.list(flows))
+    f_dt[, `:=`(flow_c = flow_n * c_per_n, flow_vs = flow_n * vs_per_n)]
+    tr <- f_dt[,
+      .(
+        applied_n = sum(flow_n),
+        applied_c = sum(flow_c),
+        applied_vs = sum(flow_vs)
+      ),
+      by = c("year", "territory", "sink_cell")
+    ]
+    data.table::setnames(tr, "sink_cell", "sub_territory")
+    tr[, kind := "transported"]
+    transported <- .ma_dt_to_tibble(tr)
+  }
   residual <- .transport_residual(sources, flows)
-  dplyr::bind_rows(transported, residual) |>
-    dplyr::mutate(method_transport = "room_weighted")
+  out <- dplyr::bind_rows(transported, residual)
+  out$method_transport <- rep("room_weighted", nrow(out))
+  out
 }
 
-# Surplus each source could not deliver = surplus - sent; carried back at the
-# source bundle ratio for the driver to dispose locally.
 .transport_residual <- function(sources, flows) {
-  sent <- dplyr::summarise(
-    flows,
-    sent_n = sum(.data$flow_n),
-    .by = c("year", "territory", "source_cell")
+  if (nrow(sources) == 0L) {
+    return(tibble::tibble(
+      year = sources$year[0L],
+      territory = character(),
+      sub_territory = character(),
+      applied_n = numeric(),
+      applied_c = numeric(),
+      applied_vs = numeric(),
+      kind = character()
+    ))
+  }
+  s_dt <- data.table::setDT(as.list(sources))
+  if (nrow(flows) > 0L) {
+    f_dt <- data.table::setDT(as.list(flows))
+    sent <- f_dt[,
+      .(sent_n = sum(flow_n)),
+      by = c("year", "territory", "source_cell")
+    ]
+    s_dt[sent, sent_n := i.sent_n, on = c("year", "territory", "source_cell")]
+    s_dt[, sent_n := data.table::fcoalesce(sent_n, 0)]
+  } else {
+    s_dt[, sent_n := 0]
+  }
+  s_dt[, residual_n := surplus_n - sent_n]
+  rem <- s_dt[residual_n > 1e-12]
+  tibble::tibble(
+    year = rem$year,
+    territory = rem$territory,
+    sub_territory = rem$source_cell,
+    applied_n = rem$residual_n,
+    applied_c = rem$residual_n * rem$c_per_n,
+    applied_vs = rem$residual_n * rem$vs_per_n,
+    kind = rep("residual", nrow(rem))
   )
-  sources |>
-    dplyr::left_join(sent, by = c("year", "territory", "source_cell")) |>
-    dplyr::mutate(
-      sent_n = dplyr::coalesce(.data$sent_n, 0),
-      residual_n = .data$surplus_n - .data$sent_n
-    ) |>
-    dplyr::filter(.data$residual_n > 1e-12) |>
-    dplyr::transmute(
-      year = .data$year,
-      territory = .data$territory,
-      sub_territory = .data$source_cell,
-      applied_n = .data$residual_n,
-      applied_c = .data$residual_n * .data$c_per_n,
-      applied_vs = .data$residual_n * .data$vs_per_n,
-      kind = "residual"
-    )
 }
 
 # Filled Chebyshev disk of radius `n_rings` on the 0.5-degree grid, excluding the
