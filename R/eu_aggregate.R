@@ -50,14 +50,14 @@
 
 # The ISO3 codes the published EU27 flag marks, predecessors included.
 .eu27_flagged_iso3 <- function() {
-  flagged <- whep::regions_full |>
-    dplyr::filter(.data$EU27 %in% TRUE, !is.na(.data$iso3c)) |>
+  flagged <- .polity_region_attributes(c("iso3c", "eu27")) |>
+    dplyr::filter(.data$eu27 %in% TRUE, !is.na(.data$iso3c)) |>
     dplyr::pull(.data$iso3c) |>
     unique()
   if (length(flagged) == 0L) {
     cli::cli_abort(
-      "{.field regions_full$EU27} marks no ISO3 code; the EU aggregate
-       cannot be derived."
+      "{.field eu27} in {.fun .polity_region_attributes} marks no ISO3 code;
+       the EU aggregate cannot be derived."
     )
   }
   flagged

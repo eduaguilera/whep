@@ -515,7 +515,6 @@ get_primary_residues <- function(
       value_dm,
       method_residue
     ) |>
-    .use_crop_process_cbs_item() |>
     .add_reporting_polity_columns()
 }
 
@@ -747,12 +746,8 @@ get_primary_residues <- function(
       item_prod_code = as.character(.data$item_prod_code),
       cat_krausmann = .data$Cat_Krausmann
     )
-  regions <- whep::regions_full |>
-    dplyr::filter(!is.na(.data$code)) |>
-    dplyr::distinct(
-      area_code = as.integer(.data$code),
-      region_krausmann = .data$region_HANPP
-    )
+  regions <- .area_region_attributes("region_hanpp") |>
+    dplyr::rename(region_krausmann = "region_hanpp")
   dt |>
     dplyr::filter(!is.na(.data$area_code)) |>
     dplyr::distinct(.data$item_prod, .data$area_code) |>
@@ -862,10 +857,4 @@ get_primary_residues <- function(
     return(NA_real_)
   }
   sum(fresh_t[has_mass] * kgdm_kgfm[has_mass])
-}
-
-# TODO: This is dirty, revisit when we build the data here directly.
-# Keep crop residue rows keyed to the crop production process item.
-.use_crop_process_cbs_item <- function(crop_residues) {
-  crop_residues
 }
