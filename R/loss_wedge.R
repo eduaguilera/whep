@@ -139,8 +139,7 @@ build_loss_wedge <- function(
   groups <- data$food_loss_item_groups %||%
     whep::whep_coef_table("food_loss_item_groups")
   wedge <- data$food_loss_wedge %||% whep::whep_coef_table("food_loss_wedge")
-  regions <- data$food_loss_regions %||%
-    whep::whep_coef_table("food_loss_regions")
+  regions <- data$food_loss_regions
 
   supply <- .lw_protein_supply(data, protein_basis)
   supply |>
@@ -171,7 +170,8 @@ build_loss_wedge <- function(
     )
     return(dplyr::select(
       data$protein_supply,
-      dplyr::all_of(c(cols, "protein_t"))
+      dplyr::all_of(c(cols, "protein_t")),
+      dplyr::any_of(c("polity_code", "reporting_polity_code"))
     ))
   }
   if (is.null(data$cbs_food)) {
@@ -238,9 +238,15 @@ build_loss_wedge <- function(
       method_region = "region_invariant"
     ))
   }
+  region_vals <- if (is.null(regions)) {
+    .lw_polity_regions_for_areas(supply, areas$area_code)
+  } else {
+    lookup <- .lw_area_regions(regions)
+    lookup$region[match(as.integer(areas$area_code), lookup$area_code)]
+  }
   out <- areas |>
-    dplyr::left_join(.lw_area_regions(regions), by = "area_code") |>
     dplyr::mutate(
+      region = region_vals,
       method_region = dplyr::if_else(
         is.na(.data$region),
         NA_character_,
@@ -258,28 +264,46 @@ build_loss_wedge <- function(
   out
 }
 
-# Annex 1 is transcribed on `iso3c`, which is the readable key, but a few areas
-# WHEP reports food on carry no `iso3c` at all -- the China aggregate, area
-# 351, is the one that matters, at a fifth of world food protein. Those rows
-# name their area code directly.
+# Resolve food-loss regions from `whep::polity_regions` (`food_loss_region`):
+# directly on `polity_code` / `reporting_polity_code` when supplied, with
+# `.area_region_attributes("food_loss_region")` bridging `area_code`-keyed
+# tables (including unmapped aggregate area 351 China).
+.lw_polity_regions_for_areas <- function(supply, area_codes) {
+  area_lookup <- .area_region_attributes("food_loss_region")
+  by_area <- area_lookup$food_loss_region[
+    match(as.integer(area_codes), area_lookup$area_code)
+  ]
+  pol_col <- if (rlang::has_name(supply, "polity_code")) {
+    "polity_code"
+  } else if (rlang::has_name(supply, "reporting_polity_code")) {
+    "reporting_polity_code"
+  } else {
+    return(by_area)
+  }
+  pol_for_area <- as.character(supply[[pol_col]])[
+    match(area_codes, supply$area_code)
+  ]
+  pr <- whep::polity_regions
+  by_pol <- pr$food_loss_region[match(pol_for_area, pr$polity_code)]
+  dplyr::coalesce(by_pol, by_area)
+}
+
+# Resolve an injected `data$food_loss_regions` table onto `area_code`: rows
+# keyed on `iso3c` bridge through `.area_region_attributes("iso3c")` (backed
+# by `whep::polity_regions` and `whep::polity_area_crosswalk`), while aggregate
+# rows (such as China area 351) name their area code directly.
 .lw_area_regions <- function(regions) {
   .check_columns(
     regions,
     c("iso3c", "area_code", "region"),
     "data$food_loss_regions"
   )
+  iso_bridge <- .area_region_attributes("iso3c") |>
+    dplyr::filter(!is.na(.data$iso3c))
   by_iso <- regions |>
     dplyr::filter(!is.na(.data$iso3c)) |>
     dplyr::select("iso3c", "region") |>
-    dplyr::inner_join(
-      whep::regions_full |>
-        dplyr::filter(!is.na(.data$iso3c), !is.na(.data$code)) |>
-        dplyr::distinct(
-          iso3c = .data$iso3c,
-          area_code = as.integer(.data$code)
-        ),
-      by = "iso3c"
-    ) |>
+    dplyr::inner_join(iso_bridge, by = "iso3c") |>
     dplyr::select("area_code", "region")
   regions |>
     dplyr::filter(!is.na(.data$area_code)) |>

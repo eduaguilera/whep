@@ -1318,44 +1318,45 @@ build_primary_production <- function(
   dt[Cat_1 == "Fodder_green"]
 }
 
+# Bridge EU AgriDB region codes (`adb_region`) to WHEP `area_code` and `area`
+# via `whep::polity_regions` (`adb_region` + `iso3c`) and
+# `.current_area_lookup(include_unmapped = FALSE)`.
+.adb_region_area_lookup <- function() {
+  pr <- whep::polity_regions
+  adb <- pr[!is.na(pr$adb_region) & !is.na(pr$iso3c), , drop = FALSE]
+  adb <- unique(tibble::tibble(
+    adb_region = as.character(adb$adb_region),
+    iso3c = as.character(adb$iso3c)
+  ))
+
+  area_bridge <- tibble::as_tibble(
+    .current_area_lookup(include_unmapped = FALSE)
+  )
+  area_bridge <- area_bridge[!is.na(area_bridge$area_iso3c), , drop = FALSE]
+  area_bridge <- area_bridge[
+    !duplicated(area_bridge$area_iso3c),
+    ,
+    drop = FALSE
+  ]
+
+  idx <- match(adb$iso3c, area_bridge$area_iso3c)
+  tibble::tibble(
+    adb_region = adb$adb_region,
+    area = as.character(area_bridge$area_name[idx]),
+    area_code = as.integer(area_bridge$polity_area_code[idx])
+  )
+}
+
 .read_fodder_euadb <- function(years = NULL) {
   crops_eu <- whep::crops_eurostat
-  regions <- whep::regions_full
-
-  # The bridge is an ISO3-to-bucket lookup and now says so. It used to rename
-  # `area_iso3c` to `polity_code` so it would line up with `regions_full`'s
-  # column of that name, which was never a polity code but the vendored
-  # ISO3-like stem -- so this one join spoke a polity vocabulary it was not in
-  # (whep#687). Both sides keep their own name and the rename happens in the
-  # key, where it is visible.
-  area_bridge <- .current_area_lookup(include_unmapped = FALSE) |>
-    tibble::as_tibble() |>
-    dplyr::select(
-      "area_iso3c",
-      area_code = "polity_area_code"
-    ) |>
-    dplyr::filter(!is.na(.data$area_iso3c)) |>
-    dplyr::distinct(.data$area_iso3c, .keep_all = TRUE)
+  adb_lookup <- .adb_region_area_lookup()
 
   .read_input("eu-agridb-fodder", years = years, year_col = "Year") |>
     dplyr::rename(year = Year) |>
     dplyr::left_join(crops_eu, by = "Crop") |>
     dplyr::rename(adb_region = Region) |>
-    dplyr::left_join(
-      regions |>
-        dplyr::select(
-          adb_region = "ADB_Region",
-          area = "polity_name",
-          "legacy_polity_prefix"
-        ),
-      by = "adb_region"
-    ) |>
-    dplyr::left_join(
-      area_bridge,
-      by = c(legacy_polity_prefix = "area_iso3c")
-    ) |>
+    dplyr::left_join(adb_lookup, by = "adb_region") |>
     .warn_unmapped_adb_regions() |>
-    dplyr::select(-"legacy_polity_prefix") |>
     dplyr::select(
       year,
       area,
@@ -1384,10 +1385,9 @@ build_primary_production <- function(
   cli::cli_warn(c(
     "!" = "{length(regions)} EU AgriDB region{?s} resolve{?s/} to no WHEP
       area, so {dropped} fodder row{?s} will be dropped.",
-    "*" = "Unmapped {.field ADB_Region}: {.val {regions}}.",
-    "i" = "Add the key in
-      {.file inst/extdata/harmonization/regions_full.csv}, then rerun
-      {.file data-raw/harmonization_tables.R}."
+    "*" = "Unmapped {.field adb_region}: {.val {regions}}.",
+    "i" = "Add the key in {.code whep::polity_regions} via
+      {.file data-raw/table_mappings.R}."
   ))
   euadb
 }

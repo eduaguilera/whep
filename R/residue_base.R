@@ -289,6 +289,7 @@
 # Each area's HANPP region, UN M49 sub-region and Wirsenius region.
 .residue_area_regions <- function() {
   .area_region_attributes(c("region_hanpp", "region_un_sub")) |>
+    dplyr::filter(!is.na(.data$region_hanpp)) |>
     dplyr::mutate(
       region_wirsenius = .residue_wirsenius_region(
         .data$region_hanpp,
