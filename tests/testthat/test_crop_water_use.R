@@ -240,7 +240,7 @@ testthat::test_that("build_crop_water_use runs natively on polity_code without a
   testthat::expect_true("polity_code" %in% names(pol_agg))
   testthat::expect_false("area_code" %in% names(pol_agg))
 
-  # Conservation: cell-depth == stand-depth * stand_frac
+  # Conservation: cell depth equals stand depth times stand fraction.
   testthat::expect_equal(
     pol_grid$airrig_cell_mm,
     pol_grid$airrig_stand_mm * pol_grid$stand_frac,
