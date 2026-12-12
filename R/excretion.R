@@ -118,23 +118,7 @@ estimate_n_excretion <- function(intake, options = list()) {
   opt <- .excretion_options(options)
   .check_intake_cols(intake)
 
-  rows <- intake |>
-    .join_excretion_bridge(.species_taxonomy_bridge()) |>
-    .attach_feed_n(.forage_n_kgn_kgdm(opt$forage_n)) |>
-    .attach_vs_components(opt$method_digestibility)
-
-  rows |>
-    dplyr::summarise(
-      n_intake = sum(.data$intake_dm_t * .data$feed_n_content, na.rm = TRUE),
-      vs_excretion = sum(.data$vs_dm, na.rm = TRUE),
-      .by = c(
-        "year",
-        "territory",
-        "sub_territory",
-        "livestock_category",
-        "bo_category"
-      )
-    ) |>
+  .excretion_aggregate(intake, opt) |>
     .calc_excretion_n(opt) |>
     .calc_excretion_c(opt) |>
     dplyr::mutate(
@@ -249,76 +233,105 @@ estimate_n_excretion <- function(intake, options = list()) {
   invisible(NULL)
 }
 
-.join_excretion_bridge <- function(intake, bridge) {
-  out <- dplyr::left_join(
-    tibble::as_tibble(intake),
-    dplyr::select(
-      bridge,
-      "livestock_category",
-      "species_gen",
-      "bo_category"
-    ),
-    by = "livestock_category"
-  )
-  unmatched <- unique(out$livestock_category[is.na(out$bo_category)])
-  if (length(unmatched) > 0) {
+# Vectorised lookup + aggregation of feed N intake and volatile-solids dry
+# matter directly on the intake columns (no full-table copies via left_join).
+.excretion_aggregate <- function(intake, opt) {
+  n_rows <- nrow(intake)
+  if (n_rows == 0L) {
+    return(tibble::tibble(
+      year = intake$year[0],
+      territory = intake$territory[0],
+      sub_territory = intake$sub_territory[0],
+      livestock_category = intake$livestock_category[0],
+      bo_category = character(),
+      n_intake = numeric(),
+      vs_excretion = numeric()
+    ))
+  }
+  bridge <- .species_taxonomy_bridge()
+  lc_idx <- match(intake$livestock_category, bridge$livestock_category)
+  if (anyNA(lc_idx)) {
+    bad <- unique(intake$livestock_category[is.na(lc_idx)])
     cli::cli_abort(
-      "No taxonomy bridge row for livestock_category {.val {unmatched}}."
+      "No taxonomy bridge row for livestock_category {.val {bad}}."
     )
   }
-  out
+
+  forage <- .forage_n_kgn_kgdm(opt$forage_n)
+  feed_n <- .lookup_feed_n(intake$item_cbs_code, forage)
+  dig <- .lookup_digestibility(
+    lc_idx,
+    intake$feed_quality,
+    bridge$livestock_category,
+    opt$method_digestibility
+  )
+  ash_pct <- .lookup_ash_percent(lc_idx, bridge$species_gen)
+
+  dm <- as.numeric(intake$intake_dm_t)
+  dt <- data.table::setDT(list(
+    year = intake$year,
+    territory = intake$territory,
+    sub_territory = intake$sub_territory,
+    livestock_category = intake$livestock_category,
+    bo_category = bridge$bo_category[lc_idx],
+    .n_in = dm * feed_n,
+    .vs_dm = dm * (1 - dig) * (1 - ash_pct / 100)
+  ))
+  out <- dt[,
+    .(
+      n_intake = sum(.n_in, na.rm = TRUE),
+      vs_excretion = sum(.vs_dm, na.rm = TRUE)
+    ),
+    by = c(
+      "year",
+      "territory",
+      "sub_territory",
+      "livestock_category",
+      "bo_category"
+    )
+  ]
+  data.table::setDF(out)
+  attr(out, ".internal.selfref") <- NULL
+  tibble::as_tibble(out)
 }
 
-.attach_feed_n <- function(rows, forage = .forage_n_kgn_kgdm()) {
-  rows |>
-    dplyr::left_join(
-      dplyr::select(
-        .feed_n_content_lookup(),
-        "item_cbs_code",
-        "feed_n_kgn_kgdm"
-      ),
-      by = "item_cbs_code"
-    ) |>
-    dplyr::mutate(
-      feed_n_content = dplyr::if_else(
-        is.na(.data$item_cbs_code),
-        forage,
-        dplyr::coalesce(.data$feed_n_kgn_kgdm, forage)
-      )
-    )
+.lookup_feed_n <- function(item_cbs_code, forage) {
+  tbl <- .feed_n_content_lookup()
+  idx <- match(item_cbs_code, tbl$item_cbs_code)
+  val <- tbl$feed_n_kgn_kgdm[idx]
+  val[is.na(item_cbs_code) | is.na(val)] <- forage
+  val
 }
 
-# Volatile solids on the intake path: VS dry matter = intake DM that is neither
-# digested (1 - digestibility) nor mineral ash. Digestibility is looked up per
-# livestock category and feed quality (see .digestibility_table()); ash is the
-# IPCC Tier-2 per-species value.
-.attach_vs_components <- function(rows, method = "species_feed_quality") {
-  out <- rows |>
-    dplyr::left_join(
-      .digestibility_table(method),
-      by = c("livestock_category", "feed_quality")
-    ) |>
-    dplyr::left_join(
-      dplyr::select(
-        whep::ipcc_tier2_manure_ash,
-        "species_gen" = "category",
-        "ash_percent"
-      ),
-      by = "species_gen"
-    )
-  if (anyNA(out$digestibility)) {
-    bad <- unique(out$feed_quality[is.na(out$digestibility)])
+.lookup_digestibility <- function(lc_idx, feed_quality, lc_vocab, method) {
+  tbl <- .digestibility_table(method)
+  fq_vocab <- unique(tbl$feed_quality)
+  fq_idx <- match(feed_quality, fq_vocab)
+  if (anyNA(fq_idx)) {
+    bad <- unique(feed_quality[is.na(fq_idx)])
     cli::cli_abort("No digestibility for feed_quality {.val {bad}}.")
   }
-  if (anyNA(out$ash_percent)) {
+  n_lc <- length(lc_vocab)
+  mat <- rep(NA_real_, n_lc * length(fq_vocab))
+  t_lc <- match(tbl$livestock_category, lc_vocab)
+  t_fq <- match(tbl$feed_quality, fq_vocab)
+  mat[(t_fq - 1L) * n_lc + t_lc] <- tbl$digestibility
+  dig <- mat[(fq_idx - 1L) * n_lc + lc_idx]
+  if (anyNA(dig)) {
+    bad <- unique(feed_quality[is.na(dig)])
+    cli::cli_abort("No digestibility for feed_quality {.val {bad}}.")
+  }
+  dig
+}
+
+.lookup_ash_percent <- function(lc_idx, species_gen_vocab) {
+  ash <- whep::ipcc_tier2_manure_ash
+  by_lc <- ash$ash_percent[match(species_gen_vocab, ash$category)]
+  val <- by_lc[lc_idx]
+  if (anyNA(val)) {
     cli::cli_abort("No ash content for some species.")
   }
-  dplyr::mutate(
-    out,
-    vs_dm = .data$intake_dm_t *
-      (1 - .data$digestibility) *
-      (1 - .data$ash_percent / 100)
-  )
+  val
 }
 
 # One digestibility per livestock_category x feed_quality. "feed_quality" gives
@@ -390,23 +403,16 @@ estimate_n_excretion <- function(intake, options = list()) {
 }
 
 .calc_excretion_n <- function(agg, opt) {
-  out <- dplyr::left_join(
-    agg,
-    dplyr::select(
-      whep::ipcc_tier2_n_retention,
-      "bo_category" = "category",
-      "n_retention_frac"
-    ),
-    by = "bo_category"
-  )
-  if (anyNA(out$n_retention_frac)) {
+  ret <- whep::ipcc_tier2_n_retention
+  ret_frac <- ret$n_retention_frac[match(agg$bo_category, ret$category)]
+  if (anyNA(ret_frac)) {
     cli::cli_abort("Missing N retention fraction for some bo_category.")
   }
+  out <- agg
+  out$n_retention_frac <- ret_frac
   if (opt$method == "intake_minus_retention") {
-    return(dplyr::mutate(
-      out,
-      n_excretion = .data$n_intake * (1 - .data$n_retention_frac)
-    ))
+    out$n_excretion <- out$n_intake * (1 - ret_frac)
+    return(out)
   }
   out |>
     dplyr::left_join(

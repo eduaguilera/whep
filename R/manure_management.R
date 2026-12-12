@@ -46,50 +46,39 @@ split_manure_management <- function(excretion, options = list()) {
   )
   opt$mms_shares <- .mms_shares_arg(mms_shares)
   .check_excretion_cols(excretion)
-  bridge <- dplyr::select(
-    .species_taxonomy_bridge(),
-    "livestock_category",
-    "species_gen",
-    "loss_category",
-    "cn_species"
-  )
+  bridge <- .species_taxonomy_bridge()
+  ex <- tibble::as_tibble(excretion)
+  b_idx <- match(ex$livestock_category, bridge$livestock_category)
+  ex$species_gen <- bridge$species_gen[b_idx]
+  ex$loss_category <- bridge$loss_category[b_idx]
+  ex$cn_species <- bridge$cn_species[b_idx]
 
-  joined <- excretion |>
-    tibble::as_tibble() |>
-    dplyr::left_join(bridge, by = "livestock_category") |>
-    .attach_mms_shares(opt$mms_source, opt$mms_shares)
+  joined <- .attach_mms_shares(ex, opt$mms_source, opt$mms_shares)
   if (anyNA(joined$mms_type)) {
     bad <- unique(joined$species_gen[is.na(joined$mms_type)])
     cli::cli_abort("No MMS distribution for species {.val {bad}}.")
   }
 
-  joined |>
-    dplyr::mutate(
-      stream = dplyr::if_else(
-        .data$mms_type == "Pasture/Range/Paddock",
-        "grazing",
-        "collected"
-      ),
-      n_stream = .data$n_excretion * .data$fraction,
-      c_stream = .data$c_excretion * .data$fraction,
-      vs_stream = .data$vs_excretion * .data$fraction,
-      method_mms = paste0(opt$mms_shares, "/", opt$mms_source)
-    ) |>
-    dplyr::select(
-      "year",
-      "territory",
-      "sub_territory",
-      "livestock_category",
-      "species_gen",
-      "loss_category",
-      "cn_species",
-      "mms_type",
-      "stream",
-      "n_stream",
-      "c_stream",
-      "vs_stream",
-      "method_mms"
-    )
+  frac <- joined$fraction
+  tibble::tibble(
+    year = joined$year,
+    territory = joined$territory,
+    sub_territory = joined$sub_territory,
+    livestock_category = joined$livestock_category,
+    species_gen = joined$species_gen,
+    loss_category = joined$loss_category,
+    cn_species = joined$cn_species,
+    mms_type = joined$mms_type,
+    stream = ifelse(
+      joined$mms_type == "Pasture/Range/Paddock",
+      "grazing",
+      "collected"
+    ),
+    n_stream = joined$n_excretion * frac,
+    c_stream = joined$c_excretion * frac,
+    vs_stream = joined$vs_excretion * frac,
+    method_mms = rep(paste0(opt$mms_shares, "/", opt$mms_source), nrow(joined))
+  )
 }
 
 # Private helpers ----
@@ -150,28 +139,79 @@ split_manure_management <- function(excretion, options = list()) {
   region_col = NULL,
   shares = "gleam_2_0"
 ) {
+  out_cols <- c(names(rows), "mms_type", "fraction")
+  if (nrow(rows) == 0L) {
+    out <- tibble::as_tibble(rows)
+    out$mms_type <- character()
+    out$fraction <- numeric()
+    return(out)
+  }
   global <- .mms_global_shares(shares)
   if (is.null(region_col) || !rlang::has_name(rows, region_col)) {
-    return(.join_mms_shares(rows, global))
+    return(.join_mms_shares(rows, global, out_cols))
   }
   regional <- .mms_regional_shares(shares)
-  by <- c(
-    c("species_gen" = "species"),
-    rlang::set_names("region", region_col)
-  )
-  dplyr::bind_rows(
-    dplyr::inner_join(rows, regional, by = by, relationship = "many-to-many"),
-    .join_mms_shares(dplyr::anti_join(rows, regional, by = by), global)
-  )
+  reg_vec <- rows[[region_col]]
+  sp_vocab <- unique(c(rows$species_gen, regional$species))
+  rg_vocab <- unique(c(reg_vec, regional$region))
+  n_sp <- length(sp_vocab)
+  has_pair <- logical(n_sp * length(rg_vocab))
+  r_sp <- match(regional$species, sp_vocab)
+  r_rg <- match(regional$region, rg_vocab)
+  has_pair[(r_rg - 1L) * n_sp + r_sp] <- TRUE
+  row_sp <- match(rows$species_gen, sp_vocab)
+  row_rg <- match(reg_vec, rg_vocab)
+  is_hit <- !is.na(reg_vec) &
+    !is.na(rows$species_gen) &
+    has_pair[(row_rg - 1L) * n_sp + row_sp]
+
+  parts <- list()
+  if (any(is_hit)) {
+    hit_dt <- data.table::setDT(as.list(rows[is_hit, , drop = FALSE]))
+    reg_dt <- data.table::setDT(as.list(regional))
+    data.table::setnames(
+      reg_dt,
+      c("species", "region"),
+      c("species_gen", region_col)
+    )
+    parts[[length(parts) + 1L]] <- reg_dt[
+      hit_dt,
+      on = c("species_gen", region_col),
+      allow.cartesian = TRUE
+    ]
+  }
+  if (any(!is_hit)) {
+    miss_dt <- data.table::setDT(as.list(rows[!is_hit, , drop = FALSE]))
+    glob_dt <- data.table::setDT(as.list(global))
+    data.table::setnames(glob_dt, "species", "species_gen")
+    parts[[length(parts) + 1L]] <- glob_dt[
+      miss_dt,
+      on = "species_gen",
+      allow.cartesian = TRUE
+    ]
+  }
+  out <- data.table::rbindlist(parts, use.names = TRUE)
+  data.table::setcolorder(out, out_cols)
+  .mm_dt_to_tibble(out)
 }
 
-.join_mms_shares <- function(rows, shares) {
-  dplyr::left_join(
-    rows,
-    shares,
-    by = c("species_gen" = "species"),
-    relationship = "many-to-many"
-  )
+.join_mms_shares <- function(
+  rows,
+  shares,
+  out_cols = c(names(rows), "mms_type", "fraction")
+) {
+  r_dt <- data.table::setDT(as.list(rows))
+  s_dt <- data.table::setDT(as.list(shares))
+  data.table::setnames(s_dt, "species", "species_gen")
+  out <- s_dt[r_dt, on = "species_gen", allow.cartesian = TRUE]
+  data.table::setcolorder(out, out_cols)
+  .mm_dt_to_tibble(out)
+}
+
+.mm_dt_to_tibble <- function(dt) {
+  data.table::setDF(dt)
+  attr(dt, ".internal.selfref") <- NULL
+  tibble::as_tibble(dt)
 }
 
 # The shares are renormalised to sum to one within each (region, species), so
@@ -217,7 +257,12 @@ split_manure_management <- function(excretion, options = list()) {
 # The area code needs no ISO3 attached to it: since whep#678 the shared
 # resolver derives the ISO3 from `area_code` itself.
 .mms_region_of <- function(territory) {
-  .add_ipcc_region(.mms_region_keys(territory))$region
+  if (length(territory) == 0L) {
+    return(character())
+  }
+  u <- unique(territory)
+  reg_u <- .add_ipcc_region(.mms_region_keys(u))$region
+  reg_u[match(territory, u)]
 }
 
 .mms_region_keys <- function(territory) {
@@ -362,115 +407,121 @@ apply_management_losses <- function(split, options = list()) {
   ef5 <- .get_indirect_param("ef5_leaching", opt$indirect_n2o_source)
   n2_ratio <- .n2_to_n2o_ratio()
 
-  out <- split |>
-    tibble::as_tibble() |>
-    .attach_bedding_streams() |>
-    dplyr::left_join(
-      .manure_loss_fractions(),
-      by = c("mms_type", "loss_category" = "animal_category")
-    ) |>
-    dplyr::mutate(ef3_class = .ef3_animal_class(.data$species_gen)) |>
-    dplyr::left_join(
-      .manure_ef3(opt$ef3_source, opt$slurry_crust),
-      by = c("mms_type", "ef3_class")
-    ) |>
-    dplyr::select(-"ef3_class")
-  if (anyNA(out$frac_gas_ms) || anyNA(out$ef3)) {
+  out <- .attach_bedding_streams(tibble::as_tibble(split))
+  loss_vals <- .lookup_mms_loss_fracs(out$mms_type, out$loss_category)
+  ef3_class <- .ef3_animal_class(out$species_gen)
+  ef3_val <- .lookup_mms_ef3(
+    out$mms_type,
+    ef3_class,
+    opt$ef3_source,
+    opt$slurry_crust
+  )
+  if (anyNA(loss_vals$gas) || anyNA(ef3_val)) {
     cli::cli_abort("Missing loss fraction or EF3 for some MMS.")
   }
 
-  out <- out |>
-    dplyr::mutate(
-      n_volatilized = dplyr::if_else(
-        .data$stream == "grazing",
-        0,
-        .data$n_stream * .data$frac_gas_ms
-      ),
-      n_leached = dplyr::if_else(
-        .data$stream == "grazing",
-        0,
-        .data$n_stream * .data$frac_leach_ms
-      ),
-      n2o_direct_n = dplyr::if_else(
-        .data$stream == "grazing",
-        0,
-        .data$n_stream * .data$ef3
-      ),
-      n2_n = .data$n2o_direct_n * n2_ratio,
-      n2o_indirect_n = .data$n_volatilized * ef4 + .data$n_leached * ef5,
-      # IPCC 2019 Eq. 10.34: bedding N is added OUTSIDE the (1 - FracLossMS)
-      # term, because storage volatilization and leaching of bedding N are
-      # assumed zero (Ch. 10 p. 10.93). It is zero on every stream that took no
-      # bedding, so the grazing branch needs no separate treatment.
-      applied_n = .data$n_bedding +
-        dplyr::if_else(
-          .data$stream == "grazing",
-          .data$n_stream,
-          pmax(
-            0,
-            .data$n_stream -
-              .data$n_volatilized -
-              .data$n_leached -
-              .data$n2o_direct_n -
-              .data$n2_n
-          )
-        )
-    ) |>
-    dplyr::left_join(.mms_manure_type(), by = "mms_type") |>
-    .attach_storage_c_loss()
+  is_graze <- out$stream == "grazing"
+  n_st <- out$n_stream
+  n_vol <- ifelse(is_graze, 0, n_st * loss_vals$gas)
+  n_leach <- ifelse(is_graze, 0, n_st * loss_vals$leach)
+  n2o_dir <- ifelse(is_graze, 0, n_st * ef3_val)
+  n2_n <- n2o_dir * n2_ratio
+  n2o_ind <- n_vol * ef4 + n_leach * ef5
+  # IPCC 2019 Eq. 10.34: bedding N is added OUTSIDE the (1 - FracLossMS)
+  # term, because storage volatilization and leaching of bedding N are
+  # assumed zero (Ch. 10 p. 10.93). It is zero on every stream that took no
+  # bedding, so the grazing branch needs no separate treatment.
+  app_n <- out$n_bedding +
+    ifelse(
+      is_graze,
+      n_st,
+      pmax(0, n_st - n_vol - n_leach - n2o_dir - n2_n)
+    )
+
+  mt_tbl <- .mms_manure_type()
+  m_type <- mt_tbl$manure_type[match(out$mms_type, mt_tbl$mms_type)]
+  out <- .attach_storage_c_loss(out)
+  c_loss_frac <- out$c_loss_fraction
 
   # 1 applies the stream's own storage loss to the bedding carbon as well,
   # 0 exempts it; see the Bedding section.
   bedding_loss_share <- .bedding_c_loss_share(opt$bedding_c_loss)
+  c_st <- out$c_stream
+  vs_st <- out$vs_stream
+  app_c_ex <- c_st * (1 - c_loss_frac)
+  app_c <- app_c_ex +
+    out$c_bedding * (1 - c_loss_frac * bedding_loss_share)
+  c_lost <- c_st + out$c_bedding - app_c
+  # Volatile solids track the EXCRETA carbon only. Bedding is organic
+  # matter too, but vs_stream feeds the Tier 2 methane potential, and
+  # scaling it by a carbon ratio that now includes straw would move manure
+  # methane as a side effect of a soil-carbon change.
+  app_vs <- ifelse(c_st > 0, vs_st * app_c_ex / c_st, vs_st)
+  vs_dest <- vs_st - app_vs
+  n_rows <- nrow(out)
 
-  out |>
-    dplyr::mutate(
-      applied_c_excreta = .data$c_stream * (1 - .data$c_loss_fraction),
-      applied_c = .data$applied_c_excreta +
-        .data$c_bedding *
-          (1 - .data$c_loss_fraction * bedding_loss_share),
-      c_lost = .data$c_stream + .data$c_bedding - .data$applied_c,
-      # Volatile solids track the EXCRETA carbon only. Bedding is organic
-      # matter too, but vs_stream feeds the Tier 2 methane potential, and
-      # scaling it by a carbon ratio that now includes straw would move manure
-      # methane as a side effect of a soil-carbon change.
-      applied_vs = dplyr::if_else(
-        .data$c_stream > 0,
-        .data$vs_stream * .data$applied_c_excreta / .data$c_stream,
-        .data$vs_stream
-      ),
-      vs_destroyed = .data$vs_stream - .data$applied_vs,
-      method_losses = opt$method,
-      method_bedding_c = opt$bedding_c_loss,
-      method_indirect_n2o = opt$indirect_n2o_source,
-      method_direct_n2o = .ef3_method_tag(opt$ef3_source, opt$slurry_crust)
-    ) |>
-    dplyr::select(
-      "year",
-      "territory",
-      "sub_territory",
-      "livestock_category",
-      "species_gen",
-      "mms_type",
-      "manure_type",
-      "stream",
-      "applied_n",
-      "applied_c",
-      "applied_vs",
-      "n_volatilized",
-      "n_leached",
-      "n2o_direct_n",
-      "n2_n",
-      "n2o_indirect_n",
-      "c_lost",
-      "vs_destroyed",
-      "n_bedding",
-      "c_bedding",
-      "method_losses",
-      "method_bedding_c",
-      "method_indirect_n2o",
-      "method_direct_n2o"
+  tibble::tibble(
+    year = out$year,
+    territory = out$territory,
+    sub_territory = out$sub_territory,
+    livestock_category = out$livestock_category,
+    species_gen = out$species_gen,
+    mms_type = out$mms_type,
+    manure_type = m_type,
+    stream = out$stream,
+    applied_n = app_n,
+    applied_c = app_c,
+    applied_vs = app_vs,
+    n_volatilized = n_vol,
+    n_leached = n_leach,
+    n2o_direct_n = n2o_dir,
+    n2_n = n2_n,
+    n2o_indirect_n = n2o_ind,
+    c_lost = c_lost,
+    vs_destroyed = vs_dest,
+    n_bedding = out$n_bedding,
+    c_bedding = out$c_bedding,
+    method_losses = rep(opt$method, n_rows),
+    method_bedding_c = rep(opt$bedding_c_loss, n_rows),
+    method_indirect_n2o = rep(opt$indirect_n2o_source, n_rows),
+    method_direct_n2o = rep(
+      .ef3_method_tag(opt$ef3_source, opt$slurry_crust),
+      n_rows
     )
+  )
+}
+
+.lookup_mms_loss_fracs <- function(mms_type, loss_category) {
+  tbl <- .manure_loss_fractions()
+  m_vocab <- unique(tbl$mms_type)
+  c_vocab <- unique(tbl$animal_category)
+  n_m <- length(m_vocab)
+  n_c <- length(c_vocab)
+  gas_mat <- rep(NA_real_, n_m * n_c)
+  leach_mat <- rep(NA_real_, n_m * n_c)
+  t_idx <- (match(tbl$animal_category, c_vocab) - 1L) *
+    n_m +
+    match(tbl$mms_type, m_vocab)
+  gas_mat[t_idx] <- tbl$frac_gas_ms
+  leach_mat[t_idx] <- tbl$frac_leach_ms
+  m_idx <- match(mms_type, m_vocab)
+  c_idx <- match(loss_category, c_vocab)
+  r_idx <- (c_idx - 1L) * n_m + m_idx
+  list(gas = gas_mat[r_idx], leach = leach_mat[r_idx])
+}
+
+.lookup_mms_ef3 <- function(mms_type, ef3_class, ef3_source, slurry_crust) {
+  tbl <- .manure_ef3(ef3_source, slurry_crust)
+  m_vocab <- unique(tbl$mms_type)
+  c_vocab <- unique(tbl$ef3_class)
+  n_m <- length(m_vocab)
+  mat <- rep(NA_real_, n_m * length(c_vocab))
+  t_idx <- (match(tbl$ef3_class, c_vocab) - 1L) *
+    n_m +
+    match(tbl$mms_type, m_vocab)
+  mat[t_idx] <- tbl$ef3
+  r_idx <- (match(ef3_class, c_vocab) - 1L) * n_m + match(mms_type, m_vocab)
+  mat[r_idx]
 }
 
 # Bedding carbon and nitrogen are optional: a split that never met
@@ -628,23 +679,27 @@ apply_management_losses <- function(split, options = list()) {
 # than being silently absorbed here.
 .attach_storage_c_loss <- function(out) {
   coefs <- .storage_c_loss_coefs()
-  by_species <- coefs |>
-    dplyr::filter(.data$species != "All_species") |>
-    dplyr::select("mms_type", cn_species = "species", "c_loss_fraction")
-  by_mms <- coefs |>
-    dplyr::filter(.data$species == "All_species") |>
-    dplyr::select("mms_type", any_species = "c_loss_fraction")
-  joined <- out |>
-    dplyr::left_join(by_species, by = c("mms_type", "cn_species")) |>
-    dplyr::left_join(by_mms, by = "mms_type") |>
-    dplyr::mutate(
-      c_loss_fraction = dplyr::coalesce(
-        .data$c_loss_fraction,
-        .data$any_species
-      )
-    ) |>
-    dplyr::select(-"any_species")
-  missing <- sort(unique(joined$mms_type[is.na(joined$c_loss_fraction)]))
+  by_sp <- coefs[coefs$species != "All_species", , drop = FALSE]
+  by_mms <- coefs[coefs$species == "All_species", , drop = FALSE]
+  m_vocab <- unique(coefs$mms_type)
+  s_vocab <- unique(by_sp$species)
+  n_m <- length(m_vocab)
+  sp_mat <- rep(NA_real_, n_m * max(1L, length(s_vocab)))
+  if (nrow(by_sp) > 0L) {
+    sp_idx <- (match(by_sp$species, s_vocab) - 1L) *
+      n_m +
+      match(by_sp$mms_type, m_vocab)
+    sp_mat[sp_idx] <- by_sp$c_loss_fraction
+  }
+  r_m <- match(out$mms_type, m_vocab)
+  r_s <- match(out$cn_species, s_vocab)
+  val <- sp_mat[(r_s - 1L) * n_m + r_m]
+  fallback <- by_mms$c_loss_fraction[match(out$mms_type, by_mms$mms_type)]
+  miss_sp <- is.na(val)
+  if (any(miss_sp)) {
+    val[miss_sp] <- fallback[miss_sp]
+  }
+  missing <- sort(unique(out$mms_type[is.na(val)]))
   if (length(missing) > 0) {
     cli::cli_abort(c(
       "No storage carbon-loss fraction for MMS {.val {missing}}.",
@@ -653,7 +708,8 @@ apply_management_losses <- function(split, options = list()) {
            source. A missing system must not silently lose nothing."
     ))
   }
-  joined
+  out$c_loss_fraction <- val
+  out
 }
 
 # Map each engine MMS to the bio_coefs manure_type whose post-storage C:N applies:
