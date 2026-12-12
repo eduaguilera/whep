@@ -173,12 +173,14 @@ testthat::test_that("spatialized public outputs carry reporting polities", {
 })
 
 testthat::test_that("legacy area reference tables are backed by polities", {
-  # FAOSTAT area 351 "China" is a statistical aggregate of its components
-  # (mainland 41, Hong Kong 96, Macao 128, Taiwan 214), reported alongside them
-  # for every year. It is intentionally left unmapped so it cannot double-count
-  # China; every OTHER reporting area must still map to a polity. The dedup
-  # lives in the table_mappings data-raw script.
-  aggregate_codes <- 351L
+  # FAOSTAT deliberate aggregate areas (e.g. 351 "China") are reported alongside
+  # their components and left unmapped in upstream's `faostat_unmapped_areas`
+  # manifest contract so they cannot double-count; every OTHER reporting area
+  # must still map to a polity.
+  unmapped <- attr(whep::polities, "faostat_unmapped_areas")
+  testthat::expect_type(unmapped, "list")
+  testthat::expect_gt(length(unmapped$deliberate_area_codes), 0L)
+  aggregate_codes <- unmapped$deliberate_area_codes
 
   cw <- whep::polity_area_crosswalk
   testthat::expect_true(all(is.na(cw$polity_code[
