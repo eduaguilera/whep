@@ -99,14 +99,33 @@ build_energy_co2_extension <- function(
   } else {
     data$primary_prod
   }
+  is_polity <- is.data.frame(primary_prod) &&
+    rlang::has_name(primary_prod, "polity_code") &&
+    !rlang::has_name(primary_prod, "area_code")
+  if (is_polity) {
+    primary_prod <- .ensure_polity_key(primary_prod)
+  }
+  key_col <- if (is_polity) "polity_code" else "area_code"
 
   hierarchy <- .energy_hierarchy(unclassified)
   intensity <- .energy_intensity_by_country(hierarchy)
-  primary_prod |>
-    .energy_co2e_by_group(intensity, unclassified, hierarchy) |>
-    .energy_allocate_to_sectors(primary_prod) |>
-    .energy_finalise_extension(method) |>
-    .add_reporting_polity_columns()
+  by_group <- if (is_polity) {
+    .energy_co2e_by_group_polity(
+      primary_prod,
+      intensity,
+      unclassified,
+      hierarchy
+    )
+  } else {
+    .energy_co2e_by_group(primary_prod, intensity, unclassified, hierarchy)
+  }
+  out <- by_group |>
+    .energy_allocate_to_sectors(primary_prod, key_col = key_col) |>
+    .energy_finalise_extension(method, key_col = key_col)
+  if (is_polity) {
+    return(.attach_polity_label_meta(out))
+  }
+  .add_reporting_polity_columns(out)
 }
 
 # ---- meat-group definitions ----------------------------------------------
@@ -726,6 +745,61 @@ build_energy_co2_extension <- function(
     dplyr::select("year", "area_code", "grp", "co2e_kg", "ef_scope")
 }
 
+.energy_co2e_by_group_polity <- function(
+  primary_prod,
+  intensity,
+  unclassified = "drop",
+  hierarchy = .energy_hierarchy(unclassified)
+) {
+  groups <- .energy_meat_groups()
+  dressing <- .energy_dressing_by_group()
+  .energy_check_carcass_unit(primary_prod)
+
+  carcass <- primary_prod |>
+    dplyr::filter(
+      .data$item_cbs_code %in% groups$meat_code,
+      .data$unit == "tonnes"
+    ) |>
+    dplyr::inner_join(
+      dplyr::select(groups, "meat_code", "grp"),
+      by = c("item_cbs_code" = "meat_code")
+    ) |>
+    dplyr::summarise(
+      carcass_t = sum(.data$value, na.rm = TRUE),
+      .by = c("year", "polity_code", "grp")
+    ) |>
+    dplyr::mutate(iso3 = .polity_iso3_vec(.data$polity_code)) |>
+    dplyr::filter(!is.na(.data$iso3))
+
+  global_d <- stats::setNames(
+    tapply(dressing$dressing, dressing$grp, mean),
+    sort(unique(dressing$grp))
+  )
+  reg_vec <- hierarchy$gleam_region[match(carcass$iso3, hierarchy$iso3)]
+  d_key <- paste(dressing$grp, dressing$reg, sep = "\r")
+  c_d_key <- paste(carcass$grp, reg_vec, sep = "\r")
+  dress_val <- dplyr::coalesce(
+    dressing$dressing[match(c_d_key, d_key)],
+    unname(global_d[carcass$grp])
+  )
+
+  int_key <- paste(intensity$iso3, intensity$grp, sep = "\r")
+  c_int_key <- paste(carcass$iso3, carcass$grp, sep = "\r")
+  int_idx <- match(c_int_key, int_key)
+
+  carcass |>
+    dplyr::mutate(
+      dressing = dress_val,
+      ef_total = intensity$ef_total[int_idx],
+      ef_scope = intensity$ef_scope[int_idx]
+    ) |>
+    .energy_price_unclassified(unclassified) |>
+    dplyr::mutate(
+      co2e_kg = .data$carcass_t * 1000 / .data$dressing * .data$ef_total
+    ) |>
+    dplyr::select("year", "polity_code", "grp", "co2e_kg", "ef_scope")
+}
+
 # Carcass production is selected by `unit == "tonnes"`. A production table in
 # another unit vocabulary (build_production.R's own intermediates say `"t"`)
 # matches no row, the extension comes back with no rows at all, and a footprint
@@ -790,6 +864,26 @@ build_energy_co2_extension <- function(
 
 # One row per unpriceable reporting area, largest producer first.
 .energy_unpriced_summary <- function(unpriced) {
+  if (
+    rlang::has_name(unpriced, "polity_code") &&
+      !rlang::has_name(unpriced, "area_code")
+  ) {
+    pol_names <- stats::setNames(
+      .subset2(whep::polities, "polity_name"),
+      .subset2(whep::polities, "polity_code")
+    )
+    keys <- as.character(unpriced$polity_code)
+    agg <- tapply(unpriced$carcass_t, keys, sum, na.rm = TRUE)
+    pols <- names(agg)
+    return(
+      tibble::tibble(
+        polity_code = pols,
+        carcass_t = as.numeric(agg),
+        area_name = dplyr::coalesce(unname(pol_names[pols]), pols)
+      ) |>
+        dplyr::arrange(dplyr::desc(.data$carcass_t))
+    )
+  }
   unpriced |>
     dplyr::summarise(
       carcass_t = sum(.data$carcass_t, na.rm = TRUE),
@@ -955,8 +1049,12 @@ build_energy_co2_extension <- function(
 # sector set from the sector map (via a left join to head counts) so a
 # country-year is never silently dropped for lacking `slaughtered_heads` rows;
 # when a group has no head counts its CO2e is split equally across its sectors.
-.energy_allocate_to_sectors <- function(co2e, primary_prod) {
-  heads <- .energy_slaughter_heads(primary_prod)
+.energy_allocate_to_sectors <- function(
+  co2e,
+  primary_prod,
+  key_col = "area_code"
+) {
+  heads <- .energy_slaughter_heads(primary_prod, key_col = key_col)
   allocated <- co2e |>
     # The fan-out is the point of this join: one meat group feeds several
     # live-animal sectors. `co2e` is one row per (year, area_code, grp) and the
@@ -969,21 +1067,21 @@ build_energy_co2_extension <- function(
     ) |>
     dplyr::left_join(
       heads,
-      by = c("year", "area_code", "grp", "item_cbs_code")
+      by = c("year", key_col, "grp", "item_cbs_code")
     ) |>
-    .energy_apply_head_shares()
-  .energy_warn_missing_shares(allocated)
+    .energy_apply_head_shares(key_col = key_col)
+  .energy_warn_missing_shares(allocated, key_col = key_col)
   allocated |>
     dplyr::mutate(impact_u = .data$co2e_kg * .data$share) |>
     dplyr::summarise(
       impact_u = sum(.data$impact_u, na.rm = TRUE),
-      .by = c("year", "area_code", "item_cbs_code", "ef_scope")
+      .by = dplyr::all_of(c("year", key_col, "item_cbs_code", "ef_scope"))
     )
 }
 
-# Slaughtered head counts per (year, area_code, grp, item_cbs_code); may be
-# absent for a group when `primary_prod` has no matching rows.
-.energy_slaughter_heads <- function(primary_prod) {
+# Slaughtered head counts per (year, area_code|polity_code, grp, item_cbs_code);
+# may be absent for a group when `primary_prod` has no matching rows.
+.energy_slaughter_heads <- function(primary_prod, key_col = "area_code") {
   sector_map <- .energy_sector_map()
   primary_prod |>
     dplyr::filter(
@@ -993,14 +1091,14 @@ build_energy_co2_extension <- function(
     dplyr::inner_join(sector_map, by = "item_cbs_code") |>
     dplyr::summarise(
       heads = sum(.data$value, na.rm = TRUE),
-      .by = c("year", "area_code", "grp", "item_cbs_code")
+      .by = dplyr::all_of(c("year", key_col, "grp", "item_cbs_code"))
     )
 }
 
-# Within each (year, area_code, grp), turn head counts into allocation shares.
-# When the group has no positive head count, fall back to an equal split across
-# its sectors (this also guards the `0 / 0 = NaN` share case).
-.energy_apply_head_shares <- function(allocated) {
+# Within each (year, area_code|polity_code, grp), turn head counts into
+# allocation shares. When the group has no positive head count, fall back to an
+# equal split across its sectors (this also guards the `0 / 0 = NaN` case).
+.energy_apply_head_shares <- function(allocated, key_col = "area_code") {
   allocated |>
     dplyr::mutate(
       total_heads = sum(.data$heads, na.rm = TRUE),
@@ -1009,15 +1107,15 @@ build_energy_co2_extension <- function(
         dplyr::coalesce(.data$heads, 0) / .data$total_heads,
         1 / dplyr::n()
       ),
-      .by = c("year", "area_code", "grp")
+      .by = dplyr::all_of(c("year", key_col, "grp"))
     )
 }
 
 # Warn once when any group lacked head counts and used the equal-split fallback.
-.energy_warn_missing_shares <- function(allocated) {
+.energy_warn_missing_shares <- function(allocated, key_col = "area_code") {
   missing <- allocated |>
     dplyr::filter(.data$total_heads == 0) |>
-    dplyr::distinct(.data$year, .data$area_code, .data$grp)
+    dplyr::distinct(dplyr::across(dplyr::all_of(c("year", key_col, "grp"))))
   n <- nrow(missing)
   if (n > 0) {
     cli::cli_warn(c(
@@ -1030,22 +1128,31 @@ build_energy_co2_extension <- function(
 
 # ---- finalise --------------------------------------------------------------
 
-.energy_finalise_extension <- function(extension, method) {
-  extension |>
+.energy_finalise_extension <- function(
+  extension,
+  method,
+  key_col = "area_code"
+) {
+  out <- extension |>
     dplyr::filter(.data$impact_u > 0) |>
     dplyr::mutate(
       year = as.integer(.data$year),
-      area_code = as.integer(.data$area_code),
       item_cbs_code = as.integer(.data$item_cbs_code),
       method_energy = .energy_method_label(method, .data$ef_scope)
-    ) |>
-    dplyr::select(
-      "year",
-      "area_code",
-      "item_cbs_code",
-      "impact_u",
-      "method_energy"
     )
+  if (identical(key_col, "area_code")) {
+    out <- dplyr::mutate(out, area_code = as.integer(.data$area_code))
+  } else {
+    out <- dplyr::mutate(out, polity_code = as.character(.data$polity_code))
+  }
+  dplyr::select(
+    out,
+    "year",
+    dplyr::all_of(key_col),
+    "item_cbs_code",
+    "impact_u",
+    "method_energy"
+  )
 }
 
 # Per row, because the non-default treatments touch only the areas GLEAM cannot

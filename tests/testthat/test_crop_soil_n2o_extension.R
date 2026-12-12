@@ -443,3 +443,40 @@ testthat::test_that("residue N stamps which N content source each row used", {
     "generic_default_0.008"
   )
 })
+
+testthat::test_that("build_crop_soil_n2o_extension supports polity_code without area_code", {
+  # Area 10 = AUS-1901-2025. Polity-native inputs must match legacy area_code
+  # emissions exactly with no area_code column.
+  f <- .soil_n2o_fixture()
+  ext_area <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "area_share",
+    data = f
+  )
+
+  f_pol <- list(
+    primary_prod = f$primary_prod |>
+      dplyr::mutate(polity_code = "AUS-1901-2025") |>
+      dplyr::select(-"area_code"),
+    fertilizer = f$fertilizer |>
+      dplyr::mutate(polity_code = "AUS-1901-2025") |>
+      dplyr::select(-"Area Code"),
+    manure = f$manure |>
+      dplyr::mutate(polity_code = "AUS-1901-2025") |>
+      dplyr::select(-"Area Code"),
+    primary_residues = f$primary_residues |>
+      dplyr::mutate(polity_code = "AUS-1901-2025") |>
+      dplyr::select(-"area_code")
+  )
+  ext_pol <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "area_share",
+    data = f_pol
+  )
+
+  testthat::expect_false("area_code" %in% names(ext_pol))
+  testthat::expect_true("polity_code" %in% names(ext_pol))
+  testthat::expect_equal(
+    dplyr::arrange(ext_pol, .data$item_cbs_code)$impact_u,
+    dplyr::arrange(ext_area, .data$item_cbs_code)$impact_u,
+    tolerance = 1e-6
+  )
+})

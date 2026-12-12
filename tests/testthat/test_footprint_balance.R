@@ -292,3 +292,48 @@ testthat::test_that("the land-balance crop side pins its netting basis", {
   testthat::expect_identical(seen$unsupported_target, "unallocated")
   testthat::expect_setequal(ext$item_cbs_code, c(2511L, 3002L))
 })
+
+testthat::test_that("polity-native balance, trade melt, and comparison conserve land", {
+  prod <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "SDN-2011-2025"),
+    item_cbs_code = c(2511L, 2511L),
+    value = c(100, 0)
+  )
+  m <- matrix(
+    c(0, 0, 40, 0),
+    nrow = 2,
+    dimnames = list(
+      c("ESP-1800-2025", "SDN-2011-2025"),
+      c("ESP-1800-2025", "SDN-2011-2025")
+    )
+  )
+  bt_long <- whep::melt_bilateral_trade(tibble::tibble(
+    year = 2015L,
+    item_cbs_code = 2511L,
+    bilateral_trade = list(m)
+  ))
+  testthat::expect_true(all(
+    c("polity_code", "partner_polity_code") %in% names(bt_long)
+  ))
+  ext <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "SDN-2011-2025"),
+    item_cbs_code = c(2511L, 2511L),
+    value = c(50, 0)
+  )
+
+  fp <- whep::compute_footprint_balance(prod, bt_long, ext)
+  testthat::expect_false("area_code" %in% names(fp))
+  testthat::expect_equal(sum(fp$value), 50, tolerance = 1e-6)
+  testthat::expect_equal(
+    fp$value[match(c("ESP-1800-2025", "SDN-2011-2025"), fp$polity_code)],
+    c(30, 20),
+    tolerance = 1e-6
+  )
+
+  cmp <- whep::compare_footprint_methods(
+    fp,
+    dplyr::mutate(fp, value = .data$value - c(5, 0))
+  )
+  testthat::expect_true("polity_code" %in% names(cmp))
+  testthat::expect_equal(cmp$abs_diff[1], 5)
+})

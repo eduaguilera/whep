@@ -67,11 +67,14 @@ build_grassland_land_extension <- function(
     luh2 = .grassland_occupation_luh2(data$primary_prod),
     faostat_pasture = .grassland_occupation_faostat(data$landuse)
   )
+  is_polity <- rlang::has_name(occupation, "polity_code") &&
+    !rlang::has_name(occupation, "area_code")
   if (grassland_metric == "occupation") {
-    return(
-      dplyr::mutate(occupation, method_grassland = "occupation") |>
-        .add_reporting_polity_columns()
-    )
+    out <- dplyr::mutate(occupation, method_grassland = "occupation")
+    if (is_polity) {
+      return(.attach_polity_label_meta(out))
+    }
+    return(.add_reporting_polity_columns(out))
   }
 
   .check_usable_grass_yield(usable_grass_yield_dm_t_ha)
@@ -80,12 +83,15 @@ build_grassland_land_extension <- function(
   } else {
     data$feed_intake
   }
-  .grassland_active_grazing(
+  out <- .grassland_active_grazing(
     occupation,
     feed_intake,
     usable_grass_yield_dm_t_ha
-  ) |>
-    .add_reporting_polity_columns()
+  )
+  if (is_polity) {
+    return(.attach_polity_label_meta(out))
+  }
+  .add_reporting_polity_columns(out)
 }
 
 # LUH2 grassland area (hectares) from primary production, excluding rotational
@@ -94,6 +100,12 @@ build_grassland_land_extension <- function(
   if (is.null(primary_prod)) {
     primary_prod <- get_primary_production()
   }
+  is_polity <- rlang::has_name(primary_prod, "polity_code") &&
+    !rlang::has_name(primary_prod, "area_code")
+  if (is_polity) {
+    primary_prod <- .ensure_polity_key(primary_prod)
+  }
+  key_col <- if (is_polity) "polity_code" else "area_code"
   grass_items <- setdiff(.grass_item_cbs(), .fallow_item_cbs())
   primary_prod |>
     dplyr::filter(
@@ -103,7 +115,7 @@ build_grassland_land_extension <- function(
     ) |>
     dplyr::summarise(
       impact_u = sum(.data$value, na.rm = TRUE),
-      .by = c(year, area_code, item_cbs_code)
+      .by = dplyr::all_of(c("year", key_col, "item_cbs_code"))
     )
 }
 
@@ -184,23 +196,29 @@ build_grassland_land_extension <- function(
   feed_intake,
   usable_grass_yield_dm_t_ha
 ) {
+  is_polity <- rlang::has_name(occupation, "polity_code") &&
+    !rlang::has_name(occupation, "area_code")
+  key_col <- if (is_polity) "polity_code" else "area_code"
+  if (is_polity) {
+    feed_intake <- .ensure_polity_key(feed_intake)
+  }
   intake <- feed_intake |>
     dplyr::filter(.data$feed_type == "grass") |>
     dplyr::summarise(
       grazing_intake_dm_t = sum(.data$intake_dry_matter, na.rm = TRUE),
-      .by = c(year, area_code)
+      .by = dplyr::all_of(c("year", key_col))
     ) |>
-    dplyr::mutate(
-      year = as.integer(.data$year),
-      area_code = as.integer(.data$area_code)
-    )
+    dplyr::mutate(year = as.integer(.data$year))
+  if (!is_polity) {
+    intake <- dplyr::mutate(intake, area_code = as.integer(.data$area_code))
+  }
 
   joined <- occupation |>
     dplyr::mutate(
       occupation_total = sum(.data$impact_u, na.rm = TRUE),
-      .by = c(year, area_code)
+      .by = dplyr::all_of(c("year", key_col))
     ) |>
-    dplyr::left_join(intake, by = c("year", "area_code"))
+    dplyr::left_join(intake, by = c("year", key_col))
 
   # One country with grassland and no grazing is an observation, and the
   # zero-fill below is the right answer for it. NO country with any grazing at
@@ -215,9 +233,12 @@ build_grassland_land_extension <- function(
       i = "No row of {.arg feed_intake} joined a grassland row, so
            {.code grassland_metric = \"active_grazing\"} would charge zero
            hectares everywhere.",
-      i = "Check the {.field feed_type} vocabulary of {.fn get_feed_intake}
-           and that its {.field year}/{.field area_code} keys match the
-           grassland source."
+      i = paste0(
+        "Check the {.field feed_type} vocabulary of {.fn get_feed_intake} ",
+        "and that its {.field year}/{.field ",
+        key_col,
+        "} keys match the grassland source."
+      )
     )
   )
 
@@ -236,7 +257,13 @@ build_grassland_land_extension <- function(
       ),
       method_grassland = "active_grazing"
     ) |>
-    dplyr::select(year, area_code, item_cbs_code, impact_u, method_grassland)
+    dplyr::select(
+      "year",
+      dplyr::all_of(key_col),
+      "item_cbs_code",
+      "impact_u",
+      "method_grassland"
+    )
 }
 
 .check_usable_grass_yield <- function(usable_grass_yield_dm_t_ha) {

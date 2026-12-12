@@ -14,7 +14,8 @@
 #' `item_cbs_code`, with the pressure magnitude in `value_col`.
 #'
 #' @param extension Long-format extension tibble with columns `year`,
-#'   `area_code`, `item_cbs_code` and the column named by `value_col`.
+#'   `area_code` (or `polity_code`), `item_cbs_code` and the column named by
+#'   `value_col`.
 #' @param years Years to compute. Defaults to the distinct years present in
 #'   `extension`. Ignored when `io` is supplied.
 #' @param io Optional pre-built [build_io_model()] result (a tibble with one
@@ -25,6 +26,9 @@
 #'   already encodes its allocation).
 #' @param value_col Name of the extension magnitude column, `"impact_u"` by
 #'   default.
+#' @param project_fabio If `TRUE`, project the resulting footprint onto FABIO's
+#'   `polity_area_code` export buckets (Boundary-2 projection, summing folded
+#'   members while conserving totals). Defaults to `FALSE`.
 #' @param ... Further arguments passed to [compute_footprint()] (e.g.
 #'   `conserve_extensions`, `report_conservation`).
 #'
@@ -59,9 +63,13 @@ build_footprint <- function(
   io = NULL,
   method = c("mass", "value"),
   value_col = "impact_u",
+  project_fabio = FALSE,
   ...
 ) {
   method <- rlang::arg_match(method)
+  if (!rlang::is_bool(project_fabio)) {
+    cli::cli_abort("{.arg project_fabio} must be `TRUE` or `FALSE`.")
+  }
   .check_extension_table(extension, value_col)
   check_inputs_supplied(
     extension,
@@ -87,7 +95,7 @@ build_footprint <- function(
   )
   .check_extension_reach(aligned, io$year)
 
-  purrr::pmap(
+  out <- purrr::pmap(
     list(io$year, io$Z, io$X, io$Y, io$labels, io$fd_labels, aligned),
     function(yr, z_mat, x_vec, y_mat, labels, fd_labels, ext_vec) {
       compute_footprint(
@@ -103,6 +111,58 @@ build_footprint <- function(
     }
   ) |>
     dplyr::bind_rows()
+
+  if (isTRUE(project_fabio)) {
+    return(.project_fp_to_fabio(out))
+  }
+  out
+}
+
+# Boundary-2 projection of a footprint tibble onto FABIO's `polity_area_code`
+# buckets for both origin and target polities, conserving total `value`.
+.project_fp_to_fabio <- function(fp) {
+  year_col <- if (rlang::has_name(fp, "year")) "year" else NULL
+  step1 <- fp |>
+    .project_to_fabio_regions(
+      value_cols = NULL,
+      polity_col = "origin_polity_code",
+      year_col = year_col
+    ) |>
+    dplyr::rename(origin_polity_area_code = "polity_area_code") |>
+    dplyr::select(
+      -dplyr::any_of(c(
+        "origin_area",
+        "origin_polity_code",
+        "origin_polity_name",
+        "origin_polity_has_geometry",
+        "target_area",
+        "target_polity_name",
+        "target_polity_has_geometry"
+      ))
+    )
+
+  step2 <- step1 |>
+    .project_to_fabio_regions(
+      value_cols = "value",
+      polity_col = "target_polity_code",
+      year_col = year_col
+    ) |>
+    dplyr::rename(target_polity_area_code = "polity_area_code")
+
+  leading <- c(
+    "year",
+    "origin_polity_area_code",
+    "origin_item",
+    "target_polity_area_code",
+    "target_item",
+    "target_fd",
+    "value"
+  )
+  dplyr::select(
+    step2,
+    dplyr::any_of(leading),
+    dplyr::everything()
+  )
 }
 
 # Issue whep#1034: `align_extension()` zero-fills every sector that an
@@ -166,10 +226,10 @@ build_footprint <- function(
 #' filled with zero, and extension rows outside the model are dropped. Rows
 #' sharing an `(area_code, item_cbs_code)` are summed.
 #'
-#' @param extension Long-format extension tibble with `year`, `area_code`,
-#'   `item_cbs_code` and the column named by `value_col`.
+#' @param extension Long-format extension tibble with `year`, `area_code` (or
+#'   `polity_code`), `item_cbs_code` and the column named by `value_col`.
 #' @param labels One year's `labels` tibble from [build_io_model()], with
-#'   `area_code`, `item_cbs_code` and `index` columns.
+#'   `area_code` (or `polity_code`), `item_cbs_code` and `index` columns.
 #' @param year Year to select from `extension`.
 #' @param value_col Name of the extension magnitude column, `"impact_u"` by
 #'   default.
@@ -193,7 +253,11 @@ build_footprint <- function(
 #' )
 #' align_extension(extension, labels, 2000L)
 align_extension <- function(extension, labels, year, value_col = "impact_u") {
-  .check_extension_table(extension, value_col)
+  key_col <- .ext_align_key(labels)
+  if (identical(key_col, "polity_code")) {
+    return(.align_extension_polity(extension, labels, year, value_col))
+  }
+  .check_extension_table(extension, value_col, key_col = "area_code")
   label_cols <- c("area_code", "item_cbs_code", "index")
   assert_table_schema(labels, .seam_schema(labels, label_cols), "labels")
 
@@ -209,19 +273,82 @@ align_extension <- function(extension, labels, year, value_col = "impact_u") {
     dplyr::pull(.data$value)
 }
 
+.ext_align_key <- function(labels) {
+  if (
+    is.data.frame(labels) &&
+      rlang::has_name(labels, "polity_code") &&
+      !rlang::has_name(labels, "area_code")
+  ) {
+    return("polity_code")
+  }
+  "area_code"
+}
+
+.align_extension_polity <- function(extension, labels, year, value_col) {
+  if (
+    is.data.frame(extension) &&
+      !rlang::has_name(extension, "polity_code") &&
+      (rlang::has_name(extension, "reporting_polity_code") ||
+        (rlang::has_name(extension, "area_code") &&
+          rlang::has_name(extension, "year")))
+  ) {
+    extension <- .ensure_polity_key(extension)
+  }
+  .check_extension_table(extension, value_col, key_col = "polity_code")
+  label_cols <- c("polity_code", "item_cbs_code", "index")
+  assert_table_schema(labels, .seam_schema(labels, label_cols), "labels")
+
+  ext_yr <- extension |>
+    dplyr::filter(.data$year == .env$year) |>
+    dplyr::summarise(
+      value = sum(.data[[value_col]], na.rm = TRUE),
+      .by = c("year", "polity_code", "item_cbs_code")
+    )
+
+  ord_labels <- dplyr::arrange(labels, .data$index)
+  ext_key <- paste(
+    as.character(ext_yr$polity_code),
+    as.integer(ext_yr$item_cbs_code),
+    sep = "\r"
+  )
+  lab_key <- paste(
+    as.character(ord_labels$polity_code),
+    as.integer(ord_labels$item_cbs_code),
+    sep = "\r"
+  )
+  idx <- match(lab_key, ext_key)
+  vals <- ext_yr$value[idx]
+  vals[is.na(vals)] <- 0
+  as.numeric(vals)
+}
+
 # Seam schema for an extension table (whep#181). A row with a NA `year`,
-# `area_code` or `item_cbs_code` matches no sector label, so
+# `area_code`/`polity_code` or `item_cbs_code` matches no sector label, so
 # `align_extension()` used to drop it, and its magnitude, without a word. The
 # keys must therefore be complete. A NA *magnitude* is a different question --
 # whether an absent value may count as zero -- and belongs to whep#1034, so it
 # is not judged here.
-.check_extension_table <- function(extension, value_col) {
-  keys <- c("year", "area_code", "item_cbs_code")
+.check_extension_table <- function(extension, value_col, key_col = NULL) {
+  if (is.null(key_col)) {
+    key_col <- if (
+      is.data.frame(extension) &&
+        rlang::has_name(extension, "polity_code") &&
+        !rlang::has_name(extension, "area_code")
+    ) {
+      "polity_code"
+    } else {
+      "area_code"
+    }
+  }
+  keys <- c("year", key_col, "item_cbs_code")
   assert_table_schema(
     extension,
     .seam_schema(extension, c(keys, value_col), keys),
     "extension"
   )
+  if (identical(key_col, "polity_code")) {
+    .ensure_polity_key(extension)
+  }
   invisible(NULL)
 }
 

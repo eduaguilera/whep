@@ -7,11 +7,11 @@
 align_extension(extension, labels, year, value_col = "impact_u")
 }
 \arguments{
-\item{extension}{Long-format extension tibble with \code{year}, \code{area_code},
-\code{item_cbs_code} and the column named by \code{value_col}.}
+\item{extension}{Long-format extension tibble with \code{year}, \code{area_code} (or
+\code{polity_code}), \code{item_cbs_code} and the column named by \code{value_col}.}
 
 \item{labels}{One year's \code{labels} tibble from \code{\link[=build_io_model]{build_io_model()}}, with
-\code{area_code}, \code{item_cbs_code} and \code{index} columns.}
+\code{area_code} (or \code{polity_code}), \code{item_cbs_code} and \code{index} columns.}
 
 \item{year}{Year to select from \code{extension}.}
 
