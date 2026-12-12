@@ -458,6 +458,8 @@ reference:
 - subtitle: Polities
   contents:
   - polities
+  - polity_regions
+  - iso3_successor_map
   - polity_area_crosswalk
   - polity_label_aliases
   - polity_containment
@@ -465,6 +467,8 @@ reference:
   - polity_code_renames
   - regions_full
   - add_polity_code
+  - add_polity_name
+  - add_polity_region
   - polity_anchor_drift
   - polity_bucket_coverage
   - polity_coverage_gaps

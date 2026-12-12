@@ -80,6 +80,8 @@
     "polity_containment",            "table_mappings.R",         "WHEP_POLITIES_GPKG",
     "polity_label_item_corrections", "table_mappings.R",         "WHEP_POLITIES_GPKG",
     "polity_code_renames",           "table_mappings.R",         "WHEP_POLITIES_GPKG",
+    "iso3_successor_map",            "table_mappings.R",         "WHEP_POLITIES_GPKG",
+    "polity_regions",                "table_mappings.R",         "WHEP_POLITIES_GPKG",
     "coello_synthetic_n",            "coello_synthetic_n.R",     "WHEP_COELLO_DIR",
     "livestock_coefs",               "livestock_coefficients.R", "openxlsx"
   )
@@ -273,7 +275,8 @@ testthat::test_that("a data/*.rda built from its inputs passes", {
     WHEP_POLITIES_LABEL_ALIAS_MAP = "label_alias_map.csv",
     WHEP_POLITY_CONTAINMENT_CSV = "polity_containment.csv",
     WHEP_POLITIES_LABEL_ITEM_CORRECTIONS = "source_label_item_corrections.csv",
-    WHEP_POLITIES_RENAMES_CSV = "polity_code_renames.csv"
+    WHEP_POLITIES_RENAMES_CSV = "polity_code_renames.csv",
+    WHEP_POLITIES_ISO3_SUCCESSOR_MAP = "iso3_successor_map.csv"
   )
 }
 

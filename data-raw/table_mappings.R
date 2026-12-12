@@ -1374,6 +1374,389 @@ cli::cli_inform(
   "Loaded {nrow(polity_code_renames)} published polity code rename{?s}."
 )
 
+# ISO3-to-polity historical successor map published by whep-polities
+# (data/final/iso3_successor_map.csv). Maps modern ISO3 codes and historical
+# years onto the predecessor polity covering that territory in that year.
+whep_iso3_successor_csv <- Sys.getenv(
+  "WHEP_POLITIES_ISO3_SUCCESSOR_MAP",
+  unset = path.expand("~/whep-polities/data/final/iso3_successor_map.csv")
+)
+if (!file.exists(whep_iso3_successor_csv)) {
+  cli::cli_abort(c(
+    "The published ISO3 successor map is missing.",
+    x = "Looked for {.path {whep_iso3_successor_csv}}.",
+    i = paste(
+      "Point {.envvar WHEP_POLITIES_ISO3_SUCCESSOR_MAP} at",
+      "{.path iso3_successor_map.csv}."
+    )
+  ))
+}
+iso3_successor_map <- readr::read_csv(
+  whep_iso3_successor_csv,
+  show_col_types = FALSE,
+  na = excel_na,
+  col_types = readr::cols(
+    modern_iso3 = readr::col_character(),
+    year = readr::col_integer(),
+    polity_code = readr::col_character(),
+    polity_iso3 = readr::col_character(),
+    polity_name = readr::col_character(),
+    hop_depth = readr::col_integer()
+  )
+)
+unknown_successor_targets <- setdiff(
+  iso3_successor_map$polity_code,
+  polities$polity_code
+)
+if (length(unknown_successor_targets) > 0L) {
+  cli::cli_abort(c(
+    "The published ISO3 successor map targets polities this package cannot
+     carry.",
+    x = "Unknown: {.val {utils::head(unknown_successor_targets, 5)}}.",
+    i = "Rebuild from the same whep-polities revision that produced the map."
+  ))
+}
+cli::cli_inform(paste0(
+  "Loaded {nrow(iso3_successor_map)} published ISO3 successor map rows over ",
+  "{dplyr::n_distinct(iso3_successor_map$modern_iso3)} modern ISO3 codes."
+))
+
+# Polity-keyed regional and supranational groupings (whep#1674).
+# Exactly one row per live polity in `polities`, in the same row order, so
+# regional groupings live on `polity_code` rather than FAOSTAT `area_code` or
+# `iso3c`.
+clean_region_chr <- function(x) {
+  x <- as.character(x)
+  x[x %in% c("", "NA", "N/A", "#N/A", "#DIV/0!", "#REF!")] <- NA_character_
+  x
+}
+
+unique_region_val <- function(x) {
+  vals <- unique(stats::na.omit(x))
+  if (length(vals) == 1L) vals else x[NA_integer_]
+}
+
+row_promoted_codes <- polity_area_crosswalk$area_code[
+  polity_area_crosswalk$mapping_source == "fabio_row_promoted"
+]
+current_polity_by_area <- polity_area_crosswalk |>
+  dplyr::filter(
+    !(.data$mapping_source == "fabio_row_fold" &
+      .data$area_code %in% row_promoted_codes),
+    !is.na(.data$area_code),
+    !is.na(.data$polity_code)
+  ) |>
+  dplyr::mutate(
+    current_or_latest = !is.na(.data$polity_end_year) &
+      .data$polity_end_year >= 2025L
+  ) |>
+  dplyr::arrange(
+    .data$area_code,
+    dplyr::desc(.data$current_or_latest),
+    dplyr::desc(.data$polity_end_year),
+    dplyr::desc(.data$polity_start_year)
+  ) |>
+  dplyr::distinct(.data$area_code, .keep_all = TRUE) |>
+  dplyr::transmute(
+    code = as.integer(.data$area_code),
+    reporting_polity_code = .data$polity_code
+  )
+
+rf_region_cols <- c(
+  "region",
+  "region_krausmann",
+  "region_hanpp",
+  "region_un_sub",
+  "adb_region",
+  "eu27"
+)
+
+rf_for_polities <- regions_full_raw |>
+  dplyr::select(-dplyr::any_of("reporting_polity_code")) |>
+  dplyr::mutate(code = as.integer(.data$code)) |>
+  dplyr::left_join(current_polity_by_area, by = "code") |>
+  dplyr::transmute(
+    code = .data$code,
+    iso3c = clean_region_chr(.data$iso3c),
+    reporting_polity_code = clean_region_chr(.data$reporting_polity_code),
+    region = clean_region_chr(.data$region),
+    region_krausmann = clean_region_chr(.data$region_krausmann),
+    region_hanpp = clean_region_chr(.data$region_HANPP),
+    region_un_sub = clean_region_chr(.data$region_UN_sub),
+    adb_region = clean_region_chr(.data$ADB_Region),
+    eu27 = as.logical(.data$EU27)
+  )
+
+rf_direct <- rf_for_polities |>
+  dplyr::filter(
+    !is.na(.data$reporting_polity_code),
+    .data$reporting_polity_code != "ROW-1850-2025" | .data$code == 999L
+  ) |>
+  dplyr::select(
+    polity_code = "reporting_polity_code",
+    dplyr::all_of(rf_region_cols)
+  )
+
+rf_via_xwalk <- polity_area_crosswalk |>
+  dplyr::filter(
+    !is.na(.data$polity_code),
+    !is.na(.data$area_code),
+    .data$polity_code != "ROW-1850-2025"
+  ) |>
+  dplyr::distinct(.data$polity_code, code = as.integer(.data$area_code)) |>
+  dplyr::inner_join(
+    rf_for_polities |> dplyr::select("code", dplyr::all_of(rf_region_cols)),
+    by = "code"
+  ) |>
+  dplyr::summarise(
+    dplyr::across(dplyr::all_of(rf_region_cols), unique_region_val),
+    .by = "polity_code"
+  )
+
+rf_via_iso <- rf_for_polities |>
+  dplyr::filter(!is.na(.data$iso3c)) |>
+  dplyr::summarise(
+    dplyr::across(dplyr::all_of(rf_region_cols), unique_region_val),
+    .by = "iso3c"
+  )
+
+polity_base <- polities |>
+  sf::st_drop_geometry() |>
+  tibble::as_tibble() |>
+  dplyr::transmute(
+    polity_code = clean_region_chr(.data$polity_code),
+    polity_name = clean_region_chr(.data$polity_name),
+    iso3c = clean_region_chr(.data$iso3c),
+    continent = clean_region_chr(.data$continent)
+  )
+
+rf_join_a <- dplyr::left_join(polity_base, rf_direct, by = "polity_code")
+rf_join_b <- dplyr::left_join(polity_base, rf_via_xwalk, by = "polity_code")
+rf_join_c <- dplyr::left_join(polity_base, rf_via_iso, by = "iso3c")
+has_direct_rf <- polity_base$polity_code %in% rf_direct$polity_code
+has_xwalk_rf <- !has_direct_rf &
+  (polity_base$polity_code %in% rf_via_xwalk$polity_code)
+
+polity_regions <- polity_base
+for (col in rf_region_cols) {
+  polity_regions[[col]] <- dplyr::case_when(
+    has_direct_rf ~ rf_join_a[[col]],
+    has_xwalk_rf ~ rf_join_b[[col]],
+    TRUE ~ rf_join_c[[col]]
+  )
+}
+
+# FAO 2011 food-loss region (inst/extdata/coefs/food_loss_regions.csv).
+flr_raw <- here::here("inst", "extdata", "coefs", "food_loss_regions.csv") |>
+  readr::read_csv(show_col_types = FALSE, na = excel_na)
+
+flr_by_area <- polity_area_crosswalk |>
+  dplyr::filter(
+    !is.na(.data$polity_code),
+    !is.na(.data$area_code),
+    .data$polity_code != "ROW-1850-2025"
+  ) |>
+  dplyr::distinct(.data$polity_code, area_code = as.integer(.data$area_code)) |>
+  dplyr::inner_join(
+    flr_raw |>
+      dplyr::filter(!is.na(.data$area_code)) |>
+      dplyr::transmute(
+        area_code = as.integer(.data$area_code),
+        food_loss_region = clean_region_chr(.data$region)
+      ),
+    by = "area_code"
+  ) |>
+  dplyr::summarise(
+    food_loss_region = unique_region_val(.data$food_loss_region),
+    .by = "polity_code"
+  )
+
+flr_by_xwalk_iso <- polity_area_crosswalk |>
+  dplyr::filter(
+    !is.na(.data$polity_code),
+    !is.na(.data$area_iso3c),
+    .data$polity_code != "ROW-1850-2025"
+  ) |>
+  dplyr::distinct(
+    .data$polity_code,
+    iso3c = clean_region_chr(.data$area_iso3c)
+  ) |>
+  dplyr::inner_join(
+    flr_raw |>
+      dplyr::filter(!is.na(.data$iso3c)) |>
+      dplyr::transmute(
+        iso3c = clean_region_chr(.data$iso3c),
+        food_loss_region = clean_region_chr(.data$region)
+      ),
+    by = "iso3c"
+  ) |>
+  dplyr::summarise(
+    food_loss_region = unique_region_val(.data$food_loss_region),
+    .by = "polity_code"
+  )
+
+flr_by_iso <- flr_raw |>
+  dplyr::filter(!is.na(.data$iso3c)) |>
+  dplyr::transmute(
+    iso3c = clean_region_chr(.data$iso3c),
+    food_loss_region = clean_region_chr(.data$region)
+  ) |>
+  dplyr::summarise(
+    food_loss_region = unique_region_val(.data$food_loss_region),
+    .by = "iso3c"
+  )
+
+polity_regions$food_loss_region <- dplyr::coalesce(
+  dplyr::left_join(
+    polity_base,
+    flr_by_area,
+    by = "polity_code"
+  )$food_loss_region,
+  dplyr::left_join(
+    polity_base,
+    flr_by_xwalk_iso,
+    by = "polity_code"
+  )$food_loss_region,
+  dplyr::left_join(polity_base, flr_by_iso, by = "iso3c")$food_loss_region
+)
+
+# GLEAM geographic region (data/livestock_coefs.rda: gleam_geographic_hierarchy).
+lc_env <- new.env(parent = emptyenv())
+load(here::here("data", "livestock_coefs.rda"), envir = lc_env)
+gleam_geo <- lc_env$gleam_geographic_hierarchy
+
+gleam_by_polity <- gleam_geo |>
+  dplyr::filter(!is.na(.data$reporting_polity_code)) |>
+  dplyr::transmute(
+    polity_code = clean_region_chr(.data$reporting_polity_code),
+    gleam_region = clean_region_chr(.data$gleam_region)
+  ) |>
+  dplyr::summarise(
+    gleam_region = unique_region_val(.data$gleam_region),
+    .by = "polity_code"
+  )
+
+gleam_by_xwalk_iso <- polity_area_crosswalk |>
+  dplyr::filter(
+    !is.na(.data$polity_code),
+    !is.na(.data$area_iso3c),
+    .data$polity_code != "ROW-1850-2025"
+  ) |>
+  dplyr::distinct(
+    .data$polity_code,
+    iso3 = clean_region_chr(.data$area_iso3c)
+  ) |>
+  dplyr::inner_join(
+    gleam_geo |>
+      dplyr::transmute(
+        iso3 = clean_region_chr(.data$iso3),
+        gleam_region = clean_region_chr(.data$gleam_region)
+      ),
+    by = "iso3"
+  ) |>
+  dplyr::summarise(
+    gleam_region = unique_region_val(.data$gleam_region),
+    .by = "polity_code"
+  )
+
+gleam_by_iso <- gleam_geo |>
+  dplyr::filter(!is.na(.data$iso3)) |>
+  dplyr::transmute(
+    iso3c = clean_region_chr(.data$iso3),
+    gleam_region = clean_region_chr(.data$gleam_region)
+  ) |>
+  dplyr::summarise(
+    gleam_region = unique_region_val(.data$gleam_region),
+    .by = "iso3c"
+  )
+
+polity_regions$gleam_region <- dplyr::coalesce(
+  dplyr::left_join(
+    polity_base,
+    gleam_by_polity,
+    by = "polity_code"
+  )$gleam_region,
+  dplyr::left_join(
+    polity_base,
+    gleam_by_xwalk_iso,
+    by = "polity_code"
+  )$gleam_region,
+  dplyr::left_join(polity_base, gleam_by_iso, by = "iso3c")$gleam_region
+)
+
+# EMEP MSC-W core European countries (same 39-ISO3 list as
+# `.emep_core_iso3()` in R/n_deposition_emep.R; pinned in test_polity_regions.R).
+emep_core_iso3 <- c(
+  "ALB",
+  "AUT",
+  "BEL",
+  "BGR",
+  "BIH",
+  "BLR",
+  "CHE",
+  "CYP",
+  "CZE",
+  "DEU",
+  "DNK",
+  "ESP",
+  "EST",
+  "FIN",
+  "FRA",
+  "GBR",
+  "GRC",
+  "HRV",
+  "HUN",
+  "IRL",
+  "ISL",
+  "ITA",
+  "LTU",
+  "LUX",
+  "LVA",
+  "MDA",
+  "MKD",
+  "MLT",
+  "MNE",
+  "NLD",
+  "NOR",
+  "POL",
+  "PRT",
+  "ROU",
+  "SRB",
+  "SVK",
+  "SVN",
+  "SWE",
+  "UKR"
+)
+xwalk_emep_polities <- polity_area_crosswalk |>
+  dplyr::filter(
+    !is.na(.data$polity_code),
+    .data$polity_code != "ROW-1850-2025",
+    .data$area_iso3c %in% emep_core_iso3
+  ) |>
+  dplyr::pull(.data$polity_code) |>
+  unique()
+polity_regions$emep_core <- (!is.na(polity_regions$iso3c) &
+  polity_regions$iso3c %in% emep_core_iso3) |
+  (polity_regions$polity_code %in% xwalk_emep_polities)
+
+if (
+  !identical(polity_regions$polity_code, polities$polity_code) ||
+    anyNA(polity_regions$polity_code) ||
+    anyDuplicated(polity_regions$polity_code) > 0L
+) {
+  cli::cli_abort(
+    "{.code polity_regions} must have an exact 1:1 non-NA key with
+     {.code polities$polity_code}."
+  )
+}
+cli::cli_inform(paste0(
+  "Built polity_regions ({nrow(polity_regions)} rows): ",
+  "{sum(!is.na(polity_regions$region))} region, ",
+  "{sum(!is.na(polity_regions$food_loss_region))} food_loss_region, ",
+  "{sum(!is.na(polity_regions$gleam_region))} gleam_region, ",
+  "{sum(polity_regions$emep_core)} emep_core."
+))
+
 if (file.exists(whep_polities_manifest)) {
   full_manifest <- jsonlite::read_json(whep_polities_manifest)
   if (!is.null(full_manifest$identity_sha256)) {
@@ -1398,3 +1781,5 @@ usethis::use_data(polity_label_aliases, overwrite = TRUE)
 usethis::use_data(polity_containment, overwrite = TRUE)
 usethis::use_data(polity_label_item_corrections, overwrite = TRUE)
 usethis::use_data(polity_code_renames, overwrite = TRUE)
+usethis::use_data(iso3_successor_map, overwrite = TRUE, compress = "xz")
+usethis::use_data(polity_regions, overwrite = TRUE, compress = "xz")
