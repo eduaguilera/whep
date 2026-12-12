@@ -219,3 +219,51 @@ test_that("the crop-area placement reports no cell manure", {
     whep:::.sci_report_cell_manure(list(NULL, NULL))
   )
 })
+
+test_that("turnkey livestock placement avoids trace-cropland density blow-up", {
+  # Herds sit on cell (0.25, 0.25) with 1e-9 ha of wheat; cell (10.25, 0.25)
+  # is far beyond the 100 km transport radius and holds 1000 ha of wheat.
+  intake <- tibble::tribble(
+    ~year , ~territory , ~sub_territory , ~livestock_category ,
+    ~item_cbs_code , ~feed_quality , ~intake_dm_t ,
+    2020L , "1"        , "0.25_0.25"    , "Cattle_milk"       ,
+    2513L          , "high_quality" , 200         ,
+    2020L , "1"        , "0.25_0.25"    , "Cattle_milk"       ,
+    NA_integer_    , "grass"        , 600
+  )
+  data <- list(
+    npp = tibble::tribble(
+      ~area_code , ~item_prod_code , ~year ,
+      ~residue_soil_c_t , ~root_c_t , ~weed_npp_c_t ,
+      1L , "15" , 2020L , 100 , 50 , 0
+    ),
+    manure = NULL,
+    country_grid = tibble::tribble(
+      ~lon  , ~lat , ~area_code , ~cell_area_frac ,
+      0.25  , 0.25 , 1L         , 1               ,
+      10.25 , 0.25 , 1L         , 1
+    ),
+    crop_patterns = tibble::tribble(
+      ~lon  , ~lat , ~item_prod_code , ~harvest_fraction , ~crop_area_ha ,
+      0.25  , 0.25 , "15"            , 1e-12             , 1e-9          ,
+      10.25 , 0.25 , "15"            , 1                 , 1000
+    ),
+    residue_humification = whep::residue_humification
+  )
+  testthat::local_mocked_bindings(
+    .sci_cell_intake_context = function(years) list(),
+    .sci_cell_intake = function(yr, ctx, country_grid) intake,
+    .package = "whep"
+  )
+  out <- suppressWarnings(.smc_build(
+    data = data,
+    method_manure_placement = "livestock"
+  ))
+  # Trace cell stays bounded by the 170 kg N/ha ceiling (well under 50 MgC/ha),
+  # and the spilled manure lands on the far cell instead of blowing up.
+  testthat::expect_lt(max(out$manure_c_mgc_ha_yr), 50)
+  testthat::expect_gt(
+    out$manure_c_mgc_ha_yr[out$lon == 10.25],
+    0
+  )
+})

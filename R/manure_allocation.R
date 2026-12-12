@@ -32,8 +32,11 @@
 #'   (`"potential_uptake"` default, `"realised_removal"`, or `"fixed_ceiling"`),
 #'   `f_n_tolerance` (default 1.2, applied to the uptake-based caps),
 #'   `fixed_ceiling_kg_ha` (default 170, EU Nitrates) and `disposal_method`
-#'   (`"over_apply_local"` default, `"unmanaged_disposal"`, or
-#'   `"retain_unallocated"`).
+#'   (`"over_apply_local"` default, `"polity_room"`, `"unmanaged_disposal"`, or
+#'   `"retain_unallocated"`). Under `"polity_room"`, subnational post-transport
+#'   residual fills remaining cropland room within the same polity before
+#'   spreading any polity-wide overflow proportionally by cropland area; at
+#'   national resolution it matches `"over_apply_local"`.
 #'
 #' @return A tibble with one row per allocation target: `year`, `territory`,
 #'   `sub_territory`, `land_use` (`"Cropland"`/`"Grassland"`/`"Disposal"`/
@@ -99,7 +102,12 @@ allocate_manure_to_land <- function(
   )
   methods <- c("area_x_receptivity", "crop_n_demand")
   caps <- c("potential_uptake", "realised_removal", "fixed_ceiling")
-  disp <- c("over_apply_local", "unmanaged_disposal", "retain_unallocated")
+  disp <- c(
+    "over_apply_local",
+    "polity_room",
+    "unmanaged_disposal",
+    "retain_unallocated"
+  )
   if (!opt$method %in% methods) {
     cli::cli_abort(
       "Unknown {.arg method} {.val {opt$method}}. Use {.val {methods}}."
@@ -179,17 +187,42 @@ allocate_manure_to_land <- function(
 # downstream from .manure_type_shares(), the same proportional-share pattern
 # .stream_ratios() already uses for applied_c/applied_vs.
 .aggregate_applied_streams <- function(applied) {
-  applied |>
-    tibble::as_tibble() |>
-    dplyr::summarise(
-      coll_n = sum(.data$applied_n[.data$stream == "collected"]),
-      coll_c = sum(.data$applied_c[.data$stream == "collected"]),
-      coll_vs = sum(.data$applied_vs[.data$stream == "collected"]),
-      graze_n = sum(.data$applied_n[.data$stream == "grazing"]),
-      graze_c = sum(.data$applied_c[.data$stream == "grazing"]),
-      graze_vs = sum(.data$applied_vs[.data$stream == "grazing"]),
-      .by = c("year", "territory", "sub_territory")
-    )
+  dt <- data.table::setDT(as.list(.ma_norm_sub(applied)))
+  is_c <- dt$stream == "collected"
+  is_g <- dt$stream == "grazing"
+  dt[, `:=`(
+    .cn = data.table::fifelse(is_c, as.numeric(applied_n), 0),
+    .cc = data.table::fifelse(is_c, as.numeric(applied_c), 0),
+    .cv = data.table::fifelse(is_c, as.numeric(applied_vs), 0),
+    .gn = data.table::fifelse(is_g, as.numeric(applied_n), 0),
+    .gc = data.table::fifelse(is_g, as.numeric(applied_c), 0),
+    .gv = data.table::fifelse(is_g, as.numeric(applied_vs), 0)
+  )]
+  out <- dt[,
+    .(
+      coll_n = sum(.cn),
+      coll_c = sum(.cc),
+      coll_vs = sum(.cv),
+      graze_n = sum(.gn),
+      graze_c = sum(.gc),
+      graze_vs = sum(.gv)
+    ),
+    by = c("year", "territory", "sub_territory")
+  ]
+  .ma_dt_to_tibble(out)
+}
+
+.ma_norm_sub <- function(x) {
+  if (rlang::has_name(x, "sub_territory") && !is.character(x$sub_territory)) {
+    x$sub_territory <- as.character(x$sub_territory)
+  }
+  x
+}
+
+.ma_dt_to_tibble <- function(dt) {
+  data.table::setDF(dt)
+  attr(dt, ".internal.selfref") <- NULL
+  tibble::as_tibble(dt)
 }
 
 # Per-(year, territory, sub_territory, stream, manure_type) share of that
@@ -198,42 +231,30 @@ allocate_manure_to_land <- function(
 # the reattachment step is a no-op share of 1 and every existing aggregate
 # total is untouched.
 .manure_type_shares <- function(applied) {
-  applied <- tibble::as_tibble(applied)
-  if (!rlang::has_name(applied, "manure_type")) {
-    applied <- dplyr::mutate(applied, manure_type = "Excreta")
+  dt <- data.table::setDT(as.list(.ma_norm_sub(applied)))
+  if (!rlang::has_name(dt, "manure_type")) {
+    dt[, manure_type := "Excreta"]
   }
   valid <- c("Excreta", "Solid", "Liquid")
-  bad <- unique(applied$manure_type[
-    is.na(applied$manure_type) | !applied$manure_type %in% valid
-  ])
+  mt <- dt$manure_type
+  bad <- unique(mt[is.na(mt) | !mt %in% valid])
   if (length(bad) > 0L) {
     cli::cli_abort(c(
       "Unexpected or missing {.field manure_type} value{?s}: {.val {bad}}.",
       i = "Expected one of {.val Excreta}, {.val Solid} or {.val Liquid}."
     ))
   }
-  applied |>
-    dplyr::summarise(
-      type_n = sum(.data$applied_n),
-      .by = c("year", "territory", "sub_territory", "stream", "manure_type")
-    ) |>
-    dplyr::mutate(
-      stream_n = sum(.data$type_n),
-      share = dplyr::if_else(
-        .data$stream_n > 0,
-        .data$type_n / .data$stream_n,
-        0
-      ),
-      .by = c("year", "territory", "sub_territory", "stream")
-    ) |>
-    dplyr::select(
-      "year",
-      "territory",
-      "sub_territory",
-      "stream",
-      "manure_type",
-      "share"
-    )
+  out <- dt[,
+    .(type_n = sum(applied_n)),
+    by = c("year", "territory", "sub_territory", "stream", "manure_type")
+  ]
+  out[,
+    stream_n := sum(type_n),
+    by = c("year", "territory", "sub_territory", "stream")
+  ]
+  out[, share := data.table::fifelse(stream_n > 0, type_n / stream_n, 0)]
+  out[, c("type_n", "stream_n") := NULL]
+  .ma_dt_to_tibble(out)
 }
 
 # Split each pooled allocation row's N/C/VS across manure_type in proportion
@@ -243,39 +264,35 @@ allocate_manure_to_land <- function(
 # had positive pooled N) keeps a single "Excreta"-labelled row so mass is
 # never silently dropped.
 .reattach_manure_type <- function(allocation, type_shares) {
-  joined <- allocation |>
-    dplyr::mutate(row_id = dplyr::row_number()) |>
-    dplyr::left_join(
-      type_shares,
-      by = c(
-        "year",
-        "territory",
-        "sub_territory",
-        "source_stream" = "stream"
-      ),
-      relationship = "many-to-many"
-    )
-  unmatched <- joined |>
-    dplyr::filter(is.na(.data$manure_type)) |>
-    dplyr::mutate(manure_type = "Excreta", share = 1)
-  joined |>
-    dplyr::filter(!is.na(.data$manure_type)) |>
-    dplyr::bind_rows(unmatched) |>
-    dplyr::mutate(
-      applied_n = .data$applied_n * .data$share,
-      applied_c = .data$applied_c * .data$share,
-      applied_vs = .data$applied_vs * .data$share
-    ) |>
-    dplyr::arrange(.data$row_id) |>
-    dplyr::select(-"row_id", -"share") |>
-    dplyr::relocate("manure_type", .after = "source_stream")
+  a_dt <- data.table::setDT(as.list(allocation))
+  a_dt[, .ma_row_id := .I]
+  s_dt <- data.table::setDT(as.list(type_shares))
+  data.table::setnames(s_dt, "stream", "source_stream")
+  by_cols <- c("year", "territory", "sub_territory", "source_stream")
+  joined <- s_dt[a_dt, on = by_cols, allow.cartesian = TRUE]
+  unmatched <- is.na(joined$manure_type)
+  if (any(unmatched)) {
+    joined[unmatched, `:=`(manure_type = "Excreta", share = 1)]
+  }
+  joined[, `:=`(
+    applied_n = applied_n * share,
+    applied_c = applied_c * share,
+    applied_vs = applied_vs * share
+  )]
+  data.table::setorderv(joined, ".ma_row_id")
+  joined[, c(".ma_row_id", "share") := NULL]
+  cols <- names(allocation)
+  pos <- match("source_stream", cols)
+  out_cols <- append(cols, "manure_type", after = pos)
+  data.table::setcolorder(joined, out_cols)
+  .ma_dt_to_tibble(joined)
 }
 
 .prepare_crop_layer <- function(crops, opt) {
   if (is.null(crops)) {
     cli::cli_abort("{.arg gridded} must include a {.field crops} layer.")
   }
-  crops <- tibble::as_tibble(crops)
+  crops <- .ma_norm_sub(tibble::as_tibble(crops))
   weight_col <- if (opt$method == "crop_n_demand") {
     "crop_n_demand"
   } else {
@@ -369,7 +386,7 @@ allocate_manure_to_land <- function(
   if (is.null(grass)) {
     return(NULL)
   }
-  grass <- tibble::as_tibble(grass)
+  grass <- .ma_norm_sub(tibble::as_tibble(grass))
   if (opt$cap_method == "fixed_ceiling") {
     if (!rlang::has_name(grass, "grass_area_ha")) {
       cli::cli_abort(
@@ -400,32 +417,44 @@ allocate_manure_to_land <- function(
 # amendment redistribution): proportional fill clamped to cap, then the clamped
 # excess redistributed to remaining room.
 .fill_cropland <- function(streams, crops) {
-  coll <- dplyr::select(
-    streams,
-    "year",
-    "territory",
-    "sub_territory",
-    "coll_n"
-  )
-  crops |>
-    dplyr::left_join(coll, by = c("year", "territory", "sub_territory")) |>
-    .check_crops_joined(streams) |>
-    dplyr::filter(!is.na(.data$coll_n) & .data$coll_n > 0) |>
-    dplyr::mutate(
-      sum_w = sum(.data$weight),
-      share = dplyr::if_else(.data$sum_w > 0, .data$weight / .data$sum_w, 0),
-      a0 = pmin(.data$cap_n, .data$coll_n * .data$share),
-      excess0 = .data$coll_n - sum(.data$a0),
-      room = .data$cap_n - .data$a0,
-      sum_room = sum(.data$room),
-      crop_alloc_n = .data$a0 +
-        dplyr::if_else(
-          .data$sum_room > 0,
-          pmin(.data$room, .data$excess0 * .data$room / .data$sum_room),
-          0
-        ),
-      .by = c("year", "territory", "sub_territory")
-    )
+  by_cols <- c("year", "territory", "sub_territory")
+  c_dt <- data.table::setDT(as.list(crops))
+  s_dt <- data.table::setDT(as.list(streams[c(by_cols, "coll_n")]))
+  joined <- s_dt[c_dt, on = by_cols, allow.cartesian = TRUE]
+  .check_crops_joined(joined, streams)
+  joined <- joined[!is.na(coll_n) & coll_n > 0]
+  if (nrow(joined) == 0L) {
+    joined[, `:=`(
+      sum_w = numeric(),
+      share = numeric(),
+      a0 = numeric(),
+      excess0 = numeric(),
+      room = numeric(),
+      sum_room = numeric(),
+      crop_alloc_n = numeric()
+    )]
+    return(.ma_dt_to_tibble(joined))
+  }
+  joined[, sum_w := sum(weight), by = by_cols]
+  joined[, share := data.table::fifelse(sum_w > 0, weight / sum_w, 0)]
+  joined[, a0 := pmin(cap_n, coll_n * share)]
+  joined[, room := cap_n - a0]
+  joined[,
+    `:=`(
+      excess0 = coll_n - sum(a0),
+      sum_room = sum(room)
+    ),
+    by = by_cols
+  ]
+  joined[,
+    crop_alloc_n := a0 +
+      data.table::fifelse(
+        sum_room > 0,
+        pmin(room, excess0 * room / sum_room),
+        0
+      )
+  ]
+  .ma_dt_to_tibble(joined)
 }
 
 # A crop layer keyed on another territory vocabulary (an ISO3 against the
@@ -537,23 +566,18 @@ allocate_manure_to_land <- function(
 # Collected N not placed on cropland spills to grassland up to its cap; the rest
 # is residual handed to the disposal path.
 .grass_leftover <- function(streams, cropland, grass_cap) {
-  placed <- dplyr::summarise(
-    cropland,
-    placed = sum(.data$crop_alloc_n),
-    .by = c("year", "territory", "sub_territory")
-  )
-  streams |>
-    dplyr::select("year", "territory", "sub_territory", "coll_n") |>
-    dplyr::left_join(placed, by = c("year", "territory", "sub_territory")) |>
-    dplyr::mutate(
-      placed = dplyr::coalesce(.data$placed, 0),
-      leftover = .data$coll_n - .data$placed
-    ) |>
-    .join_grass_cap(grass_cap) |>
-    dplyr::mutate(
-      grass_alloc = pmin(.data$leftover, .data$grass_cap_n),
-      residual = .data$leftover - .data$grass_alloc
-    )
+  by_cols <- c("year", "territory", "sub_territory")
+  c_dt <- data.table::setDT(as.list(cropland))
+  placed <- c_dt[, .(placed = sum(crop_alloc_n)), by = by_cols]
+  s_dt <- data.table::setDT(as.list(streams[c(by_cols, "coll_n")]))
+  s_dt[placed, placed := i.placed, on = by_cols]
+  s_dt[, placed := data.table::fcoalesce(placed, 0)]
+  s_dt[, leftover := coll_n - placed]
+  out <- .ma_dt_to_tibble(s_dt) |>
+    .join_grass_cap(grass_cap)
+  out$grass_alloc <- pmin(out$leftover, out$grass_cap_n)
+  out$residual <- out$leftover - out$grass_alloc
+  out
 }
 
 .join_grass_cap <- function(leftover, grass_cap) {
@@ -599,6 +623,7 @@ allocate_manure_to_land <- function(
   fate <- switch(
     opt$disposal_method,
     over_apply_local = list(land_use = "Cropland", over_cap = TRUE),
+    polity_room = list(land_use = "Cropland", over_cap = TRUE),
     unmanaged_disposal = list(land_use = "Disposal", over_cap = FALSE),
     retain_unallocated = list(land_use = "Unallocated", over_cap = FALSE)
   )

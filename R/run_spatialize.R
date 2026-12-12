@@ -965,15 +965,23 @@ run_spatialize <- function(
     "gridded_cropland.parquet",
     .spatial_input_aliases()[["gridded_cropland"]]
   )
-  country_grid <- .load_country_grid(
-    input_dir,
-    config$country_grid,
-    config$level,
-    config$grid_vintage,
-    config$granted_containers,
-    config$double_claim
-  )
-  polity_support <- .load_polity_support(config)
+  country_grid <- if (isTRUE(config$skip_country_grid)) {
+    NULL
+  } else {
+    .load_country_grid(
+      input_dir,
+      config$country_grid,
+      config$level,
+      config$grid_vintage,
+      config$granted_containers,
+      config$double_claim
+    )
+  }
+  polity_support <- if (isTRUE(config$skip_polity_support)) {
+    NULL
+  } else {
+    .load_polity_support(config)
+  }
 
   species_proxy <- .read_livestock_mapping()
 

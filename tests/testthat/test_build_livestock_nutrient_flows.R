@@ -544,3 +544,181 @@ test_that("cell room is netted per land use against local placement", {
   expect_equal(out$grass_room_n, 60 - 10)
   expect_equal(out$room_n, out$crop_room_n + out$grass_room_n)
 })
+
+# ---- polity_room post-transport residual spillover ----
+
+.toy_trace_cell_setup <- function(far_crop_ha = 1000) {
+  # Animals stand on cell "0.25_0.25" which has a trace 1e-12 ha of cropland;
+  # cell "10.25_0.25" is far outside the default 100 km transport radius.
+  intake <- dplyr::mutate(.toy_intake_nat(), sub_territory = "0.25_0.25")
+  gridded <- list(
+    crops = tibble::tribble(
+      ~year , ~territory , ~sub_territory , ~crop    , ~crop_area_ha , ~manure_n_receptivity ,
+      2020L , "ESP"      , "0.25_0.25"    , "barley" , 1e-12         , 1e-12                 ,
+      2020L , "ESP"      , "10.25_0.25"   , "barley" , far_crop_ha   , far_crop_ha
+    )
+  )
+  list(intake = intake, gridded = gridded)
+}
+
+test_that("polity_room spills trace-cell surplus into polity cropland room", {
+  setup <- .toy_trace_cell_setup(far_crop_ha = 1000)
+  opts <- list(
+    allocation = list(
+      cap_method = "fixed_ceiling",
+      fixed_ceiling_kg_ha = 170,
+      disposal_method = "polity_room"
+    )
+  )
+  local_opts <- list(
+    allocation = list(
+      cap_method = "fixed_ceiling",
+      fixed_ceiling_kg_ha = 170,
+      disposal_method = "over_apply_local"
+    )
+  )
+
+  res_room <- whep::build_livestock_nutrient_flows(
+    setup$intake,
+    resolution = "subnational",
+    methods = opts,
+    gridded = setup$gridded
+  )
+  res_local <- whep::build_livestock_nutrient_flows(
+    setup$intake,
+    resolution = "subnational",
+    methods = local_opts,
+    gridded = setup$gridded
+  )
+
+  # Exact mass conservation across N, C, VS and manure_type.
+  bal <- .balance_n(res_room)
+  expect_equal(bal[["out"]], bal[["excreted"]], tolerance = 1e-6)
+  expect_equal(
+    sum(res_room$applied$applied_n),
+    sum(res_local$applied$applied_n),
+    tolerance = 1e-9
+  )
+  expect_equal(
+    sum(res_room$applied$applied_c),
+    sum(res_local$applied$applied_c),
+    tolerance = 1e-9
+  )
+  expect_equal(
+    sum(res_room$applied$applied_vs),
+    sum(res_local$applied$applied_vs),
+    tolerance = 1e-9
+  )
+  by_type_room <- dplyr::summarise(
+    res_room$applied,
+    n = sum(.data$applied_n),
+    .by = "manure_type"
+  ) |>
+    dplyr::arrange(.data$manure_type)
+  by_type_local <- dplyr::summarise(
+    res_local$applied,
+    n = sum(.data$applied_n),
+    .by = "manure_type"
+  ) |>
+    dplyr::arrange(.data$manure_type)
+  expect_equal(by_type_room, by_type_local, tolerance = 1e-9)
+
+  # Under over_apply_local, the trace cell gets a massive per-ha blow-up;
+  # under polity_room, every cell stays <= 170 kg N/ha and over_cap is FALSE.
+  crop_room <- dplyr::filter(res_room$applied, .data$land_use == "Cropland")
+  crop_local <- dplyr::filter(res_local$applied, .data$land_use == "Cropland")
+  trace_n_local <- sum(crop_local$applied_n[
+    crop_local$sub_territory == "0.25_0.25"
+  ])
+  trace_n_room <- sum(crop_room$applied_n[
+    crop_room$sub_territory == "0.25_0.25"
+  ])
+  expect_gt(trace_n_local / 1e-12, 1e10)
+  expect_lte(trace_n_room / 1e-12, 0.17 + 1e-9)
+  expect_false(any(crop_room$over_cap))
+  expect_true(all(res_room$applied$disposal_method == "polity_room"))
+})
+
+test_that("polity_room spreads polity-wide overflow proportionally by area", {
+  # Total cropland = 10 ha -> 1.7 t N polity ceiling; collected N exceeds it.
+  setup <- .toy_trace_cell_setup(far_crop_ha = 10)
+  res <- whep::build_livestock_nutrient_flows(
+    setup$intake,
+    resolution = "subnational",
+    methods = list(
+      allocation = list(
+        cap_method = "fixed_ceiling",
+        fixed_ceiling_kg_ha = 170,
+        disposal_method = "polity_room"
+      )
+    ),
+    gridded = setup$gridded
+  )
+
+  bal <- .balance_n(res)
+  expect_equal(bal[["out"]], bal[["excreted"]], tolerance = 1e-6)
+  crop_rows <- dplyr::filter(res$applied, .data$land_use == "Cropland")
+  expect_true(any(crop_rows$over_cap))
+  by_cell <- dplyr::summarise(
+    crop_rows,
+    n = sum(.data$applied_n),
+    .by = "sub_territory"
+  )
+  # Both cells end up at the exact same polity-average N/ha intensity.
+  ha <- c("0.25_0.25" = 1e-12, "10.25_0.25" = 10)
+  dens <- by_cell$n / unname(ha[by_cell$sub_territory])
+  expect_equal(dens[1], dens[2], tolerance = 1e-6)
+})
+
+test_that("polity_room preserves mass when polity has no cropland cells", {
+  intake <- dplyr::mutate(.toy_intake_nat(), sub_territory = "0.25_0.25")
+  # Empty crop layer for ESP (another polity has cropland so layer is non-empty)
+  gridded <- list(
+    crops = tibble::tribble(
+      ~year , ~territory , ~sub_territory , ~crop    , ~crop_area_ha , ~manure_n_receptivity ,
+      2020L , "FRA"      , "2.25_45.25"   , "barley" , 100           , 100
+    )
+  )
+  res <- testthat::with_mocked_bindings(
+    whep::build_livestock_nutrient_flows(
+      intake,
+      resolution = "subnational",
+      methods = list(
+        allocation = list(
+          cap_method = "fixed_ceiling",
+          fixed_ceiling_kg_ha = 170,
+          disposal_method = "polity_room"
+        )
+      ),
+      gridded = gridded
+    ),
+    check_inputs_supplied = function(data, ...) invisible(data),
+    .package = "whep"
+  )
+  bal <- .balance_n(res)
+  expect_equal(bal[["out"]], bal[["excreted"]], tolerance = 1e-6)
+})
+
+test_that("polity_room conserves mass under potential_uptake with zero crop_area_ha", {
+  intake <- dplyr::mutate(.toy_intake_nat(), sub_territory = "0.25_0.25")
+  gridded <- list(
+    crops = tibble::tribble(
+      ~year , ~territory , ~sub_territory , ~crop    , ~crop_area_ha , ~manure_n_receptivity , ~crop_n_cap ,
+      2020L , "ESP"      , "0.25_0.25"    , "barley" , 0             , 1                     , 0.01        ,
+      2020L , "ESP"      , "10.25_0.25"   , "barley" , 0             , 1                     , 0.5
+    )
+  )
+  res <- whep::build_livestock_nutrient_flows(
+    intake,
+    resolution = "subnational",
+    methods = list(
+      allocation = list(
+        cap_method = "potential_uptake",
+        disposal_method = "polity_room"
+      )
+    ),
+    gridded = gridded
+  )
+  bal <- .balance_n(res)
+  expect_equal(bal[["out"]], bal[["excreted"]], tolerance = 1e-6)
+})

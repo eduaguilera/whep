@@ -662,3 +662,36 @@ test_that("feed_exclusions reject a malformed table", {
     regexp = "livestock_category"
   )
 })
+
+test_that(".apply_cap_ledger treats NA caps as uncapped and guards NA feed_quality", {
+  rows <- tibble::tibble(
+    demand_id = c(1L, 2L),
+    year = c(2020L, 2020L),
+    territory = c("ESP", "ESP"),
+    sub_territory = c("a", "b"),
+    livestock_category = c("Cattle_milk", "Pigs"),
+    item_cbs_code = c(2513L, 2514L),
+    feed_group = c("cereals", "cereals"),
+    feed_quality = c(NA_character_, "high_quality"),
+    intake_dm_t = c(10, 50),
+    hierarchy_level = c("1_item_exact", "1_item_exact"),
+    requested_item = c(2513L, 2514L),
+    source_compartment = c("a", "b"),
+    avail_id = c(1L, 2L)
+  )
+  res <- whep:::.apply_cap_ledger(
+    cap_remaining = c(NA_real_, 20),
+    cap_pos_by_demand = c(1L, 2L),
+    rows = rows
+  )
+  expect_equal(
+    res$rows$intake_dm_t[res$rows$demand_id == 1L],
+    10
+  )
+  expect_equal(
+    res$rows$intake_dm_t[res$rows$demand_id == 2L],
+    20
+  )
+  expect_true(is.na(res$cap_remaining[1L]))
+  expect_equal(res$cap_remaining[2L], 0)
+})
