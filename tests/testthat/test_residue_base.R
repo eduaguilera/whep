@@ -966,3 +966,74 @@ testthat::test_that("display label columns are optional only for resolved keys",
     class = "whep_residue_anchor_missing_identity"
   )
 })
+
+testthat::test_that("residue base helpers match area_code runs natively on polity_code", {
+  residues_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod, ~item_cbs,            ~item_cbs_crop,       ~name_biomass, ~product_residue, ~prod_ygpit_mg,
+    2010L, "ESP-1800-2025", "Wheat",    "Straw",              "Wheat and products", "Wheat",       "Residue",        500,
+    2010L, "IND-1949-2025", "Wheat",    "Straw",              "Wheat and products", "Wheat",       "Residue",        800,
+    2010L, "ESP-1800-2025", "Tomatoes", "Other crop residues","Tomatoes and products", "Tomatoes", "Residue",        200
+  )
+  products_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod, ~prod_ygpit_mg, ~area_ygpit_ha,
+    2010L, "ESP-1800-2025", "Wheat",    400,            100,
+    2010L, "IND-1949-2025", "Wheat",    600,            200,
+    2010L, "ESP-1800-2025", "Tomatoes", 300,            10
+  )
+  pol_to_area <- c("ESP-1800-2025" = 203L, "IND-1949-2025" = 100L)
+  residues_area <- residues_pol |>
+    dplyr::mutate(
+      area = dplyr::if_else(
+        .data$polity_code == "ESP-1800-2025",
+        "Spain",
+        "India"
+      ),
+      area_code = unname(pol_to_area[.data$polity_code])
+    ) |>
+    dplyr::select(-"polity_code")
+  products_area <- products_pol |>
+    dplyr::mutate(
+      area = dplyr::if_else(
+        .data$polity_code == "ESP-1800-2025",
+        "Spain",
+        "India"
+      ),
+      area_code = unname(pol_to_area[.data$polity_code])
+    ) |>
+    dplyr::select(-"polity_code")
+
+  for (m in c("ipcc", "wirsenius")) {
+    out_pol <- whep:::.residue_ratio_corrected(residues_pol, products_pol, m)
+    out_area <- whep:::.residue_ratio_corrected(residues_area, products_area, m)
+    testthat::expect_false("area_code" %in% names(out_pol))
+    testthat::expect_equal(
+      dplyr::arrange(
+        out_pol,
+        .data$item_prod,
+        .data$prod_ygpit_mg
+      )$prod_ygpit_mg,
+      dplyr::arrange(
+        out_area,
+        .data$item_prod,
+        .data$prod_ygpit_mg
+      )$prod_ygpit_mg
+    )
+  }
+
+  cane_pol <- tibble::tibble(
+    name_biomass = "Sugarcane",
+    year = 2010L,
+    polity_code = "BRA-1909-2025",
+    prod_ygpit_mg = 100
+  )
+  cane_out <- whep:::.residue_sugar_cane_anchored(
+    cane_pol,
+    cane_pol,
+    "per_product"
+  )
+  testthat::expect_false("area_code" %in% names(cane_out))
+  testthat::expect_equal(
+    cane_out$prod_ygpit_mg * biomass_coef("Sugarcane", "Residue_kgDM_kgFM"),
+    14
+  )
+})

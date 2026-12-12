@@ -927,3 +927,76 @@ testthat::test_that("the supply-use assembly applies the seam contract", {
     class = "whep_error_schema_violation"
   )
 })
+
+testthat::test_that("supply-use and balance check work natively on polity_code", {
+  items_prod <- tibble::tribble(
+    ~item_prod_code, ~item_type,
+    15L,             "crop_product"
+  )
+  items_cbs <- tibble::tribble(
+    ~item_cbs_code, ~item_type,
+    2511L,          "crop",
+    961L,           "livestock_meat",
+    2731L,          "slaughter_product",
+    2515L,          "processed"
+  )
+  cbs_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~production, ~import, ~export, ~food, ~feed, ~seed, ~processing, ~other_uses, ~stock_withdrawal, ~stock_addition,
+    2020L, "ESP-1800-2025", 2511L,          "tonnes", 1000,        0,       0,       600,   100,   50,    200,         50,          0,                 0,
+    2020L, "ESP-1800-2025", 961L,           "heads",  500,         0,       0,       0,     0,     0,     500,         0,           0,                 0
+  )
+  primary_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    2020L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "tonnes", 1000,
+    2020L, "ESP-1800-2025", 961L,            961L,           NA_integer_,     "heads",  1200,
+    2020L, "ESP-1800-2025", 867L,            2731L,          961L,            "tonnes", 120
+  )
+  residues_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
+    2020L, "ESP-1800-2025", 2511L,               2105L,                  800
+  )
+  feed_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~live_anim_code, ~item_cbs_code, ~supply,
+    2020L, "ESP-1800-2025", 961L,            2511L,          100
+  )
+  coeffs_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code_to_process, ~value_to_process, ~item_cbs_code_processed, ~final_value_processed,
+    2020L, "ESP-1800-2025", 2511L,                     200,               2515L,                    150
+  )
+
+  to_area <- function(df) {
+    dplyr::mutate(dplyr::select(df, -"polity_code"), area_code = 203L)
+  }
+
+  su_pol <- whep:::.build_supply_use_from_inputs(
+    items_prod = items_prod,
+    items_cbs = items_cbs,
+    coeffs = coeffs_pol,
+    cbs = cbs_pol,
+    crop_residues = residues_pol,
+    primary_prod = primary_pol,
+    feed_intake = feed_pol
+  )
+  su_area <- whep:::.build_supply_use_from_inputs(
+    items_prod = items_prod,
+    items_cbs = items_cbs,
+    coeffs = to_area(coeffs_pol),
+    cbs = to_area(cbs_pol),
+    crop_residues = to_area(residues_pol),
+    primary_prod = to_area(primary_pol),
+    feed_intake = to_area(feed_pol)
+  )
+
+  testthat::expect_false("area_code" %in% names(su_pol))
+  testthat::expect_true("polity_code" %in% names(su_pol))
+  testthat::expect_true(all(whep::check_supply_use_balance(cbs_pol)$balanced))
+
+  key_cols <- c("year", "proc_group", "proc_cbs_code", "item_cbs_code", "type")
+  pol_cmp <- su_pol |>
+    dplyr::select(-"polity_code") |>
+    dplyr::arrange(dplyr::across(dplyr::all_of(key_cols)))
+  area_cmp <- su_area |>
+    dplyr::select(-"area_code") |>
+    dplyr::arrange(dplyr::across(dplyr::all_of(key_cols)))
+  testthat::expect_equal(pol_cmp, area_cmp)
+})

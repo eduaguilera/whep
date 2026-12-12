@@ -442,6 +442,9 @@ calculate_residue_destinies <- function(
   feed_share = "wirsenius"
 ) {
   if (!all(c("region_krausmann", "region_un_sub") %in% names(x))) {
+    x <- .attach_polity_residue_regions(x)
+  }
+  if (!all(c("region_krausmann", "region_un_sub") %in% names(x))) {
     cli::cli_abort(
       "method {.val recovery_regional} needs {.field region_krausmann} \\
        and {.field region_un_sub}."

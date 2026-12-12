@@ -37,7 +37,7 @@
   dt <- data.table::as.data.table(destiny)
   dt <- merge(dt, items, by = "item_cbs", all.x = TRUE, sort = FALSE)
 
-  grp <- c("year", "area", "area_code", "item_cbs", "item_cbs_code")
+  grp <- c("year", "area_code", "item_cbs", "item_cbs_code")
   dt[, sum_dests := sum(value, na.rm = TRUE), by = grp]
   dt[sum_dests == 0, sum_dests := NA_real_]
 
@@ -225,7 +225,7 @@
 
   ds <- dt[
     element == "domestic_supply",
-    .(year, area, area_code, item_cbs, item_cbs_code, domestic_supply = value)
+    .(year, area_code, item_cbs, item_cbs_code, domestic_supply = value)
   ]
 
   # Update-join: add columns in-place instead of merge+copy
@@ -237,7 +237,7 @@
   dt[
     ds,
     domestic_supply := i.domestic_supply,
-    on = c("year", "area", "area_code", "item_cbs", "item_cbs_code")
+    on = c("year", "area_code", "item_cbs", "item_cbs_code")
   ]
   dt
 }

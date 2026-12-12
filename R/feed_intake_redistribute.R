@@ -482,8 +482,9 @@ build_feed_demand <- function(
   data = .feed_demand_data()
 ) {
   prod <- .normalise_feed_primary(production)
+  geo_col <- .geo_key_col(prod)
   if (nrow(prod) == 0) {
-    return(.empty_feed_demand_codes())
+    return(.empty_feed_demand_codes(geo_col))
   }
   fcr <- .build_bouwman_fcr(data$conv_bouwman, sort(unique(prod$year)))
   totals <- .build_feed_demand(
@@ -495,8 +496,8 @@ build_feed_demand <- function(
     fcr
   ) |>
     dplyr::summarise(
-      demand_dm_t = sum(demand_aft, na.rm = TRUE),
-      .by = c(year, area_code, live_anim_code)
+      demand_dm_t = sum(.data$demand_aft, na.rm = TRUE),
+      .by = dplyr::all_of(c("year", geo_col, "live_anim_code"))
     ) |>
     .tag_legacy_method(data$crosswalk)
 
@@ -513,6 +514,7 @@ build_feed_demand <- function(
 # re-tags them; any uncovered ruminant keeps this FCR-fallback label, so the
 # recorded method always reflects the number actually used.
 .tag_legacy_method <- function(totals, crosswalk) {
+  geo_col <- .geo_key_col(totals)
   src <- crosswalk |>
     dplyr::transmute(
       live_anim_code = as.integer(live_anim_code),
@@ -523,12 +525,15 @@ build_feed_demand <- function(
   .warn_uncrosswalked_codes(totals, src$live_anim_code, "legacy tagging")
   totals |>
     dplyr::inner_join(src, by = "live_anim_code") |>
-    dplyr::transmute(
-      year,
-      area_code,
-      live_anim_code,
-      demand_dm_t,
-      method_demand = .demand_method_label(demand_source, "fcr")
+    dplyr::mutate(
+      method_demand = .demand_method_label(.data$demand_source, "fcr")
+    ) |>
+    dplyr::select(
+      "year",
+      dplyr::all_of(geo_col),
+      "live_anim_code",
+      "demand_dm_t",
+      "method_demand"
     )
 }
 
@@ -585,6 +590,7 @@ build_feed_demand <- function(
 # legacy FCR total and its `bouwman_fcr` label, so their demand is never
 # silently dropped and the recorded method stays honest.
 .overlay_energy_demand <- function(totals, production, crosswalk) {
+  geo_col <- .geo_key_col(totals)
   ruminant_codes <- crosswalk$live_anim_code[crosswalk$demand_source == "ipcc"]
   energy <- .build_demand_energy(production, ruminant_codes) |>
     dplyr::mutate(method_demand = "ipcc_tier2_energy")
@@ -606,11 +612,11 @@ build_feed_demand <- function(
     dplyr::bind_rows(
       dplyr::select(
         energy,
-        year,
-        area_code,
-        live_anim_code,
-        demand_dm_t,
-        method_demand
+        "year",
+        dplyr::all_of(geo_col),
+        "live_anim_code",
+        "demand_dm_t",
+        "method_demand"
       )
     )
 }
@@ -619,6 +625,7 @@ build_feed_demand <- function(
 # converted to dry-matter tonnes/year via the diet gross-energy content and a
 # 365-day year, summed over the GLEAM cohorts of each animal.
 .build_demand_energy <- function(production, ruminant_codes) {
+  geo_col <- .geo_key_col(production)
   # The emissions bridge joins the yield (t_head) rows on a CHARACTER
   # live_anim_code (the animal code); real production carries it as a double, so
   # cast it (do NOT drop it: the milk-yield join needs it, or lactation energy
@@ -631,7 +638,7 @@ build_feed_demand <- function(
   heads <- production |>
     dplyr::filter(unit == "heads", item_cbs_code %in% ruminant_codes)
   if (nrow(heads) == 0) {
-    return(.empty_demand_codes())
+    return(.empty_demand_codes(geo_col))
   }
   production |>
     dplyr::filter(
@@ -657,6 +664,7 @@ build_feed_demand <- function(
 
 # gross_energy (MJ/day/head) -> dry-matter tonnes/year, summed over cohorts.
 .energy_to_dm <- function(energy) {
+  geo_col <- .geo_key_col(energy)
   ge_content <- feed_characteristics |>
     dplyr::select(diet_quality, ge_content_mj_kg_dm) |>
     dplyr::distinct()
@@ -673,23 +681,31 @@ build_feed_demand <- function(
        diet_quality with no gross-energy density."
     )
   }
-  out |>
+  res <- out |>
     dplyr::summarise(
-      demand_dm_t = sum(dm_t, na.rm = TRUE),
-      .by = c(year, area_code, item_cbs_code)
+      demand_dm_t = sum(.data$dm_t, na.rm = TRUE),
+      .by = dplyr::all_of(c("year", geo_col, "item_cbs_code"))
     ) |>
-    dplyr::transmute(
-      year,
-      area_code = as.integer(area_code),
-      live_anim_code = as.integer(item_cbs_code),
-      demand_dm_t
-    )
+    dplyr::mutate(live_anim_code = as.integer(.data$item_cbs_code))
+  if (identical(geo_col, "polity_code")) {
+    res$polity_code <- as.character(res$polity_code)
+  } else {
+    res$area_code <- as.integer(res$area_code)
+  }
+  dplyr::select(
+    res,
+    "year",
+    dplyr::all_of(geo_col),
+    "live_anim_code",
+    "demand_dm_t"
+  )
 }
 
 # Aggregate per-animal totals (already carrying the method that produced each
 # row) to livestock_category, recording the method(s) the category's demand was
 # actually built from.
 .aggregate_demand_to_category <- function(totals, crosswalk) {
+  geo_col <- .geo_key_col(totals)
   cat_map <- crosswalk |>
     dplyr::transmute(
       live_anim_code = as.integer(live_anim_code),
@@ -705,9 +721,9 @@ build_feed_demand <- function(
   totals |>
     dplyr::inner_join(cat_map, by = "live_anim_code") |>
     dplyr::summarise(
-      demand_dm_t = sum(demand_dm_t, na.rm = TRUE),
-      method_demand = .combine_demand_methods(method_demand),
-      .by = c(year, area_code, livestock_category)
+      demand_dm_t = sum(.data$demand_dm_t, na.rm = TRUE),
+      method_demand = .combine_demand_methods(.data$method_demand),
+      .by = dplyr::all_of(c("year", geo_col, "livestock_category"))
     )
 }
 
@@ -734,6 +750,7 @@ build_feed_demand <- function(
 # multiplies a category's allocated intake by these shares to attribute it to the
 # individual live_anim_codes.
 .demand_code_shares <- function(codes, crosswalk) {
+  geo_col <- .geo_key_col(codes)
   cat_map <- crosswalk |>
     dplyr::transmute(
       live_anim_code = as.integer(live_anim_code),
@@ -745,15 +762,15 @@ build_feed_demand <- function(
   codes |>
     dplyr::inner_join(cat_map, by = "live_anim_code") |>
     dplyr::mutate(
-      code_share = .safe_share(demand_dm_t),
-      .by = c(year, area_code, livestock_category)
+      code_share = .safe_share(.data$demand_dm_t),
+      .by = dplyr::all_of(c("year", geo_col, "livestock_category"))
     ) |>
     dplyr::select(
-      year,
-      area_code,
-      livestock_category,
-      live_anim_code,
-      code_share
+      "year",
+      dplyr::all_of(geo_col),
+      "livestock_category",
+      "live_anim_code",
+      "code_share"
     )
 }
 
@@ -771,23 +788,37 @@ build_feed_demand <- function(
   }
 }
 
-.empty_feed_demand_codes <- function() {
-  tibble::tibble(
-    year = integer(),
-    area_code = integer(),
-    live_anim_code = integer(),
-    demand_dm_t = numeric(),
-    method_demand = character()
-  )
+.empty_feed_demand_codes <- function(geo_col = "area_code") {
+  empty_geo <- if (identical(geo_col, "polity_code")) {
+    character()
+  } else {
+    integer()
+  }
+  tibble::as_tibble(c(
+    list(year = integer()),
+    rlang::set_names(list(empty_geo), geo_col),
+    list(
+      live_anim_code = integer(),
+      demand_dm_t = numeric(),
+      method_demand = character()
+    )
+  ))
 }
 
-.empty_demand_codes <- function() {
-  tibble::tibble(
-    year = integer(),
-    area_code = integer(),
-    live_anim_code = integer(),
-    demand_dm_t = numeric()
-  )
+.empty_demand_codes <- function(geo_col = "area_code") {
+  empty_geo <- if (identical(geo_col, "polity_code")) {
+    character()
+  } else {
+    integer()
+  }
+  tibble::as_tibble(c(
+    list(year = integer()),
+    rlang::set_names(list(empty_geo), geo_col),
+    list(
+      live_anim_code = integer(),
+      demand_dm_t = numeric()
+    )
+  ))
 }
 
 # ---- Engine 2: MIX ----------------------------------------------------------
@@ -804,6 +835,7 @@ build_feed_demand <- function(
   if (nrow(demand_total) == 0) {
     return(.empty_feed_demand())
   }
+  geo_col <- .geo_key_col(demand_total)
   years <- sort(unique(as.integer(demand_total$year)))
   shares <- .bouwman_feedtype_shares(data$conv_bouwman, years)
   grazer_shares <- .grazer_feedtype_shares(shares)
@@ -814,11 +846,18 @@ build_feed_demand <- function(
   # category's demand into duplicates.
   bridge <- dplyr::distinct(data$crosswalk, livestock_category, item_bouwman)
 
-  keyed <- demand_total |>
-    dplyr::mutate(year = as.integer(year), area_code = as.integer(area_code)) |>
-    dplyr::left_join(bridge, by = "livestock_category") |>
-    dplyr::left_join(region, by = "area_code") |>
-    .with_region_weight()
+  base <- demand_total |>
+    dplyr::mutate(year = as.integer(.data$year)) |>
+    dplyr::left_join(bridge, by = "livestock_category")
+  if (identical(geo_col, "area_code")) {
+    base$area_code <- as.integer(base$area_code)
+    keyed <- dplyr::left_join(base, region, by = "area_code") |>
+      .with_region_weight()
+  } else {
+    base$polity_code <- as.character(base$polity_code)
+    keyed <- .attach_polity_feed_region(base, region) |>
+      .with_region_weight()
+  }
   .warn_dropped_mix(keyed, data$crosswalk)
 
   keyed |>
@@ -830,6 +869,7 @@ build_feed_demand <- function(
 # categories absent from the crosswalk, and areas with no Bouwman region (whose
 # demand the share join drops to NA and the emit step filters out).
 .warn_dropped_mix <- function(keyed, crosswalk) {
+  geo_col <- .geo_key_col(keyed)
   unknown <- setdiff(
     unique(keyed$livestock_category),
     crosswalk$livestock_category
@@ -844,7 +884,7 @@ build_feed_demand <- function(
   }
   no_region <- keyed[is.na(keyed$region_bouwman), , drop = FALSE]
   if (nrow(no_region) > 0) {
-    areas <- unique(no_region$area_code)
+    areas <- unique(no_region[[geo_col]])
     dropped <- round(sum(no_region$demand_dm_t, na.rm = TRUE))
     cli::cli_warn(c(
       "No Bouwman region for {length(areas)} area{?s} ({.val {areas}}):
@@ -928,25 +968,34 @@ build_feed_demand <- function(
 # (item_cbs_code / feed_group NA); each feed type maps to a representative
 # feed_quality and a fixed_demand flag.
 .emit_feed_demand <- function(mix) {
+  geo_col <- .geo_key_col(mix)
   mix |>
     .with_region_weight() |>
-    dplyr::mutate(demand_ft = demand_dm_t * dm_share * region_weight) |>
-    dplyr::filter(!is.na(feed_type), .data$demand_ft > 0) |>
+    dplyr::mutate(
+      demand_ft = .data$demand_dm_t * .data$dm_share * .data$region_weight
+    ) |>
+    dplyr::filter(!is.na(.data$feed_type), .data$demand_ft > 0) |>
     dplyr::left_join(.feedtype_feed_quality(), by = "feed_type") |>
     dplyr::summarise(
-      demand_dm_t = sum(demand_ft, na.rm = TRUE),
-      .by = c(year, area_code, livestock_category, feed_quality, fixed_demand)
+      demand_dm_t = sum(.data$demand_ft, na.rm = TRUE),
+      .by = dplyr::all_of(c(
+        "year",
+        geo_col,
+        "livestock_category",
+        "feed_quality",
+        "fixed_demand"
+      ))
     ) |>
     dplyr::transmute(
-      year,
-      territory = as.character(area_code),
+      year = .data$year,
+      territory = as.character(.data[[geo_col]]),
       sub_territory = NA_character_,
-      livestock_category,
+      livestock_category = .data$livestock_category,
       item_cbs_code = NA_integer_,
       feed_group = NA_character_,
-      feed_quality,
-      demand_dm_t,
-      fixed_demand
+      feed_quality = .data$feed_quality,
+      demand_dm_t = .data$demand_dm_t,
+      fixed_demand = .data$fixed_demand
     )
 }
 
@@ -1166,6 +1215,7 @@ build_feed_demand <- function(
 ) {
   feed_loss <- rlang::arg_match(feed_loss, .feed_loss_methods())
   cbs <- .normalise_feed_cbs(cbs)
+  geo_col <- .geo_key_col(cbs)
   items <- .feed_items_lookup(items_full)
   biomass <- .feed_biomass_lookup(biomass_coefs)
   tax <- tibble::as_tibble(feed_taxonomy) |>
@@ -1187,13 +1237,13 @@ build_feed_demand <- function(
   .warn_unclassified_feed(joined)
   joined |>
     dplyr::transmute(
-      year,
-      territory = as.character(area_code),
+      year = .data$year,
+      territory = as.character(.data[[geo_col]]),
       sub_territory = NA_character_,
-      item_cbs_code,
-      feed_group,
-      feed_quality,
-      avail_dm_t,
+      item_cbs_code = .data$item_cbs_code,
+      feed_group = .data$feed_group,
+      feed_quality = .data$feed_quality,
+      avail_dm_t = .data$avail_dm_t,
       feed_scale = "national",
       method_feed_loss = feed_loss
     ) |>
@@ -1775,32 +1825,30 @@ build_feed_demand <- function(
   data = .reshape_data(),
   local = FALSE
 ) {
+  geo_col <- .geo_key_col(code_shares)
   if (nrow(result) == 0) {
-    return(.empty_feed_intake(local))
+    return(.empty_feed_intake(local, geo_col = geo_col))
   }
-  result <- .assign_grass_sink_item(result)
-  .warn_unsplit_intake(result, code_shares)
+  result <- .assign_grass_sink_item(result, geo_col = geo_col)
+  .warn_unsplit_intake(result, code_shares, geo_col = geo_col)
   result |>
-    .split_intake_to_animals(code_shares) |>
+    .split_intake_to_animals(code_shares, geo_col = geo_col) |>
     .label_feed_type(data$item_feedtype) |>
     .intake_to_fresh_matter(data$item_kgdm, data$residue_kgdm) |>
-    .summarise_feed_intake(local)
+    .summarise_feed_intake(local, geo_col = geo_col)
 }
 
 # Surface intake the reverse-split would silently drop: rows whose area_code did
 # not parse from territory, or whose (year, area_code, livestock_category) has no
 # Engine-1 demand share. On the national path neither occurs; the guard turns a
 # future upstream desync into a visible warning rather than corrupted totals.
-.warn_unsplit_intake <- function(result, code_shares) {
-  keys <- dplyr::distinct(
-    code_shares,
-    year,
-    area_code,
-    livestock_category
-  )
+.warn_unsplit_intake <- function(result, code_shares, geo_col = "area_code") {
+  keys <- code_shares |>
+    dplyr::select("year", dplyr::all_of(geo_col), "livestock_category") |>
+    dplyr::distinct()
   unmatched <- result |>
     dplyr::filter(.data$intake_dm_t > 0) |>
-    dplyr::anti_join(keys, by = c("year", "area_code", "livestock_category"))
+    dplyr::anti_join(keys, by = c("year", geo_col, "livestock_category"))
   if (nrow(unmatched) == 0) {
     return(invisible(NULL))
   }
@@ -1820,30 +1868,39 @@ build_feed_demand <- function(
 # grass biomass density for the fresh-matter conversion. Grass-deficit substitute
 # rows (feed_group "substitute") are left item NA here and handled as leftover
 # roughage downstream (NOT folded into grass: their feed is non-grass, so the
-# grass density would corrupt fresh matter). Also recover the integer area_code.
-.assign_grass_sink_item <- function(result) {
-  result |>
+# grass density would corrupt fresh matter). Also recover the territorial key.
+.assign_grass_sink_item <- function(result, geo_col = "area_code") {
+  out <- result |>
     tibble::as_tibble() |>
     dplyr::mutate(
-      area_code = as.integer(territory),
       item_cbs_code = dplyr::if_else(
-        is.na(item_cbs_code) & feed_group == "grass",
+        is.na(.data$item_cbs_code) & .data$feed_group == "grass",
         3000L,
-        as.integer(item_cbs_code)
+        as.integer(.data$item_cbs_code)
       )
     )
+  if (identical(geo_col, "polity_code")) {
+    out$polity_code <- as.character(out$territory)
+  } else {
+    out$area_code <- as.integer(out$territory)
+  }
+  out
 }
 
 # Reverse-split each category row to its live animals, scaling intake by the
 # per-animal demand share (so the per-animal intakes sum back to the category's).
-.split_intake_to_animals <- function(result, code_shares) {
+.split_intake_to_animals <- function(
+  result,
+  code_shares,
+  geo_col = "area_code"
+) {
   result |>
     dplyr::inner_join(
       code_shares,
-      by = c("year", "area_code", "livestock_category"),
+      by = c("year", geo_col, "livestock_category"),
       relationship = "many-to-many"
     ) |>
-    dplyr::mutate(intake_dm_t = intake_dm_t * code_share)
+    dplyr::mutate(intake_dm_t = .data$intake_dm_t * .data$code_share)
 }
 
 # Label every allocated item with its Bouwman feed type. Grass-deficit substitute
@@ -1885,42 +1942,50 @@ build_feed_demand <- function(
 # Collapse to the contract grain and emit its columns. Demand-pull semantics:
 # supply = intake, loss = 0, loss_share = 0. The local grain keeps
 # sub_territory (cell); the national grain (sub_territory all NA) drops it.
-.summarise_feed_intake <- function(result, local = FALSE) {
-  result |>
+.summarise_feed_intake <- function(
+  result,
+  local = FALSE,
+  geo_col = "area_code"
+) {
+  out <- result |>
     dplyr::filter(
-      !is.na(item_cbs_code) | feed_group %in% "substitute",
-      intake_dm_t > 0
+      !is.na(.data$item_cbs_code) | .data$feed_group %in% "substitute",
+      .data$intake_dm_t > 0
     ) |>
     dplyr::summarise(
-      intake = sum(intake, na.rm = TRUE),
-      intake_dry_matter = sum(intake_dry_matter, na.rm = TRUE),
-      .by = c(
-        year,
-        area_code,
-        sub_territory,
-        live_anim_code,
-        item_cbs_code,
-        feed_type
-      )
+      intake = sum(.data$intake, na.rm = TRUE),
+      intake_dry_matter = sum(.data$intake_dry_matter, na.rm = TRUE),
+      .by = dplyr::all_of(c(
+        "year",
+        geo_col,
+        "sub_territory",
+        "live_anim_code",
+        "item_cbs_code",
+        "feed_type"
+      ))
     ) |>
     dplyr::mutate(
-      year = as.integer(year),
-      area_code = as.integer(area_code),
-      live_anim_code = as.integer(live_anim_code),
-      item_cbs_code = as.integer(item_cbs_code),
-      supply = intake,
+      year = as.integer(.data$year),
+      live_anim_code = as.integer(.data$live_anim_code),
+      item_cbs_code = as.integer(.data$item_cbs_code),
+      supply = .data$intake,
       loss = 0,
       loss_share = 0
-    ) |>
-    .select_feed_intake_cols(local)
+    )
+  if (identical(geo_col, "polity_code")) {
+    out$polity_code <- as.character(out$polity_code)
+  } else {
+    out$area_code <- as.integer(out$area_code)
+  }
+  .select_feed_intake_cols(out, local, geo_col = geo_col)
 }
 
 # Emit the contract columns, inserting sub_territory (cell) for the local
 # grain, and order by the key columns.
-.select_feed_intake_cols <- function(agg, local) {
+.select_feed_intake_cols <- function(agg, local, geo_col = "area_code") {
   cols <- c(
     "year",
-    "area_code",
+    geo_col,
     "live_anim_code",
     "item_cbs_code",
     "feed_type",
@@ -1936,7 +2001,7 @@ build_feed_demand <- function(
   key_cols <- intersect(
     c(
       "year",
-      "area_code",
+      geo_col,
       "sub_territory",
       "live_anim_code",
       "item_cbs_code",

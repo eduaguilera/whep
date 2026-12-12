@@ -173,7 +173,9 @@ calculate_manure_emissions <- function(data, tier = NULL, options = list()) {
 
   has_tier2 <- rlang::has_name(data, "cohort") &&
     (rlang::has_name(data, "weight") ||
-      rlang::has_name(data, "iso3"))
+      rlang::has_name(data, "iso3") ||
+      rlang::has_name(data, "polity_code") ||
+      rlang::has_name(data, "reporting_polity_code"))
 
   if (has_tier2) 2L else 1L
 }

@@ -686,11 +686,21 @@ read_population <- function(
 #
 # Warn rather than inform, for the same reason `.warn_folded_areas()` does: the
 # whole defect is that the loss was reportable and unreported.
-.warn_missing_population <- function(agg, population, mass_col, quantity) {
+.warn_missing_population <- function(
+  agg,
+  population,
+  mass_col,
+  quantity,
+  geo_col = "area_code"
+) {
   if (!isTRUE(getOption("whep.warn_missing_population", TRUE))) {
     return(invisible(NULL))
   }
-  dropped <- .missing_denominator_areas(agg, population, mass_col)
+  dropped <- if (identical(geo_col, "area_code")) {
+    .missing_denominator_areas(agg, population, mass_col)
+  } else {
+    .missing_denominator_polities(agg, population, mass_col, geo_col)
+  }
   if (nrow(dropped) == 0L) {
     return(invisible(dropped))
   }
@@ -730,6 +740,49 @@ read_population <- function(
     ) |>
     dplyr::arrange(dplyr::desc(.data$mass)) |>
     .missing_denominator_labels()
+}
+
+# Polity-native analogue of `.missing_denominator_areas()` using base
+# aggregation so year-free reporting does not introduce a new territorial
+# grouping signature.
+.missing_denominator_polities <- function(agg, population, mass_col, geo_col) {
+  pop_keys <- paste(population$year, population[[geo_col]], sep = "\r")
+  agg_keys <- paste(agg$year, agg[[geo_col]], sep = "\r")
+  miss <- agg[!agg_keys %in% pop_keys, , drop = FALSE]
+  if (nrow(miss) == 0L) {
+    return(tibble::tibble(
+      polity_code = character(),
+      mass = numeric(),
+      area_years = integer(),
+      label = character()
+    ))
+  }
+  groups <- split(miss[[mass_col]], as.character(miss[[geo_col]]))
+  codes <- names(groups)
+  mass <- vapply(groups, function(v) sum(v, na.rm = TRUE), numeric(1L))
+  counts <- lengths(groups)
+  ord <- order(mass, decreasing = TRUE)
+  codes <- codes[ord]
+  mass <- mass[ord]
+  counts <- counts[ord]
+  pr <- whep::polity_regions
+  pnames <- pr$polity_name[match(codes, pr$polity_code)]
+  labels <- paste0(
+    dplyr::coalesce(pnames, codes),
+    " (",
+    codes,
+    ", ",
+    counts,
+    " ",
+    ifelse(counts == 1L, "polity-year", "polity-years"),
+    ")"
+  )
+  tibble::tibble(
+    polity_code = codes,
+    mass = mass,
+    area_years = as.integer(counts),
+    label = labels
+  )
 }
 
 # One "Name (code, n area-years)" bullet per dropped area. The name is attached

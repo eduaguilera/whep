@@ -287,16 +287,17 @@ get_bilateral_trade <- function(
   if (is.null(cbs)) {
     cbs <- get_wide_cbs()
   }
+  geo_col <- .geo_key_col(cbs)
   # `unit` is kept when present and checked in `.cbs_margin_units()`, which
   # aborts naming the missing column rather than letting `select()` do it.
   cbs <- cbs |>
     dplyr::select(
-      year,
-      item_cbs_code,
-      area_code,
+      "year",
+      "item_cbs_code",
+      dplyr::all_of(geo_col),
       dplyr::any_of("unit"),
-      export,
-      import
+      "export",
+      "import"
     )
 
   cli::cli_progress_step("Reading raw bilateral trade data")
@@ -306,7 +307,7 @@ get_bilateral_trade <- function(
   # held and dropped (#1054).
   btd <- "bilateral_trade" |>
     whep_read_file() |>
-    .clean_bilateral_trade()
+    .clean_bilateral_trade(geo_col = geo_col)
 
   codes <- .get_all_country_codes(btd, cbs)
 
@@ -323,7 +324,7 @@ get_bilateral_trade <- function(
 
 .process_bilateral_trade <- function(btd, codes) {
   n <- length(codes)
-  code_int <- as.integer(levels(codes))
+  code_vals <- levels(codes)
   ngroups <- nrow(btd)
   # mclapply() forks, which is unavailable on Windows, and R CMD check caps
   # forked workers at two. `.parallel_workers()` applies both constraints,
@@ -336,7 +337,7 @@ get_bilateral_trade <- function(
     seq_len(ngroups),
     function(i) {
       btd$bilateral_trade[[i]] |>
-        .build_trade_matrix(n, code_int) |>
+        .build_trade_matrix(n, code_vals) |>
         .fill_missing_trade(btd$total_trade[[i]]) |>
         .balance_matrix(btd$total_trade[[i]])
     },
@@ -408,17 +409,22 @@ get_bilateral_trade <- function(
 # Put `build_detailed_trade()`'s bilateral trade table onto the six columns
 # the rest of this file works in (`year`, `from_code`, `to_code`,
 # `item_cbs_code`, `unit`, `value`).
-.clean_bilateral_trade <- function(btd) {
-  .check_btd_schema(btd)
+.clean_bilateral_trade <- function(btd, geo_col = NULL) {
+  cols <- .resolve_btd_geo_cols(btd, geo_col)
   btd$unit[btd$unit == "Head"] <- "heads"
   btd$element <- stringr::str_to_lower(btd$element)
   is_export <- btd$element == "export"
-  from <- btd$area_code_partner
-  from[is_export] <- btd$area_code[is_export]
-  to <- btd$area_code
-  to[is_export] <- btd$area_code_partner[is_export]
-  btd$from_code <- as.integer(from)
-  btd$to_code <- as.integer(to)
+  from <- btd[[cols$partner]]
+  from[is_export] <- btd[[cols$reporter]][is_export]
+  to <- btd[[cols$reporter]]
+  to[is_export] <- btd[[cols$partner]][is_export]
+  if (cols$is_polity) {
+    btd$from_code <- as.character(from)
+    btd$to_code <- as.character(to)
+  } else {
+    btd$from_code <- as.integer(from)
+    btd$to_code <- as.integer(to)
+  }
   btd$year <- as.integer(btd$year)
   btd$item_cbs_code <- as.integer(btd$item_cbs_code)
   .report_missing_btd_codes(btd$item_cbs_code)
@@ -427,11 +433,40 @@ get_bilateral_trade <- function(
   btd[c("year", "from_code", "to_code", "item_cbs_code", "unit", "value")]
 }
 
-.check_btd_schema <- function(btd) {
+.resolve_btd_geo_cols <- function(btd, geo_col = NULL) {
+  prefer_polity <- identical(geo_col, "polity_code")
+  has_area <- all(c("area_code", "area_code_partner") %in% names(btd))
+  pol_rep <- if ("polity_code" %in% names(btd)) {
+    "polity_code"
+  } else if ("reporting_polity_code" %in% names(btd)) {
+    "reporting_polity_code"
+  } else {
+    NULL
+  }
+  has_polity <- !is.null(pol_rep) && "partner_polity_code" %in% names(btd)
+  if ((prefer_polity || !has_area) && has_polity) {
+    .check_btd_schema(btd, c(pol_rep, "partner_polity_code"))
+    return(list(
+      reporter = pol_rep,
+      partner = "partner_polity_code",
+      is_polity = TRUE
+    ))
+  }
+  .check_btd_schema(btd)
+  list(
+    reporter = "area_code",
+    partner = "area_code_partner",
+    is_polity = FALSE
+  )
+}
+
+.check_btd_schema <- function(
+  btd,
+  geo_cols = c("area_code", "area_code_partner")
+) {
   required <- c(
     "year",
-    "area_code",
-    "area_code_partner",
+    geo_cols,
     "element",
     "item_cbs_code",
     "unit",
@@ -472,10 +507,23 @@ get_bilateral_trade <- function(
 # when both of them exist. Otherwise use the one present.
 .prefer_flow_direction <- function(bilateral_trade, direction) {
   is_preferred <- bilateral_trade$element == direction
-  key <- bilateral_trade$from_code +
-    bilateral_trade$to_code * 1e3 +
-    bilateral_trade$year * 1e6 +
-    bilateral_trade$item_cbs_code * 1e10
+  key <- if (
+    is.character(bilateral_trade$from_code) ||
+      is.character(bilateral_trade$to_code)
+  ) {
+    paste(
+      bilateral_trade$from_code,
+      bilateral_trade$to_code,
+      bilateral_trade$year,
+      bilateral_trade$item_cbs_code,
+      sep = "\r"
+    )
+  } else {
+    bilateral_trade$from_code +
+      bilateral_trade$to_code * 1e3 +
+      bilateral_trade$year * 1e6 +
+      bilateral_trade$item_cbs_code * 1e10
+  }
   has_preferred <- key %in% key[is_preferred]
   bilateral_trade[is_preferred | !has_preferred, ]
 }
@@ -517,7 +565,14 @@ get_bilateral_trade <- function(
 }
 
 .trade_targets <- function(total_trade, trade_matrix) {
-  use_names <- rlang::has_name(total_trade, "area_code") &&
+  geo_col <- if (rlang::has_name(total_trade, "area_code")) {
+    "area_code"
+  } else if (rlang::has_name(total_trade, "polity_code")) {
+    "polity_code"
+  } else {
+    NULL
+  }
+  use_names <- !is.null(geo_col) &&
     !is.null(rownames(trade_matrix)) &&
     !is.null(colnames(trade_matrix))
 
@@ -530,7 +585,7 @@ get_bilateral_trade <- function(
     ))
   }
 
-  area_codes <- as.character(total_trade$area_code)
+  area_codes <- as.character(total_trade[[geo_col]])
   row_idx <- match(rownames(trade_matrix), area_codes)
   col_idx <- match(colnames(trade_matrix), area_codes)
 
@@ -574,9 +629,10 @@ get_bilateral_trade <- function(
   seed_method = "target"
 ) {
   margin_units <- .cbs_margin_units(cbs)
+  geo_col <- .geo_key_col(cbs)
   cbs <- cbs |>
-    dplyr::select(-unit) |>
-    dplyr::mutate(area_code = factor(area_code, levels = codes))
+    dplyr::select(-unit)
+  cbs[[geo_col]] <- factor(cbs[[geo_col]], levels = codes)
 
   # The CBS-item filter is a row filter on the item code alone, so it can run
   # before the unit filter without changing what survives both. Doing it first
@@ -687,6 +743,7 @@ get_bilateral_trade <- function(
 # `method = "keep"` those (year, item) groups are kept instead, with margins
 # derived from their own reported flows -- see `.own_margin_totals()`.
 .attach_total_trade <- function(nested, cbs, codes, method) {
+  geo_col <- .geo_key_col(cbs)
   nested_cbs <- .get_nested_cbs(cbs, codes)
   anchored <- nested |>
     dplyr::inner_join(nested_cbs, dplyr::join_by(year, item_cbs_code)) |>
@@ -699,7 +756,12 @@ get_bilateral_trade <- function(
   unanchored <- nested |>
     dplyr::anti_join(nested_cbs, dplyr::join_by(year, item_cbs_code)) |>
     dplyr::mutate(
-      total_trade = purrr::map(bilateral_trade, .own_margin_totals, codes),
+      total_trade = purrr::map(
+        bilateral_trade,
+        .own_margin_totals,
+        codes,
+        geo_col = geo_col
+      ),
       has_cbs_totals = FALSE
     )
 
@@ -715,19 +777,23 @@ get_bilateral_trade <- function(
 # downstream code path identical to the anchored one. It is *not* a
 # statement that the totals are right; `has_cbs_totals` records that they
 # were self-derived.
-.own_margin_totals <- function(flows, codes) {
+.own_margin_totals <- function(flows, codes, geo_col = "area_code") {
   exports <- flows |>
     dplyr::summarise(export = sum(value, na.rm = TRUE), .by = from_code)
   imports <- flows |>
     dplyr::summarise(import = sum(value, na.rm = TRUE), .by = to_code)
 
-  tibble::tibble(area_code = codes) |>
-    dplyr::mutate(area_code_int = as.integer(as.character(area_code))) |>
-    dplyr::left_join(exports, dplyr::join_by(area_code_int == from_code)) |>
-    dplyr::left_join(imports, dplyr::join_by(area_code_int == to_code)) |>
-    dplyr::select(-area_code_int) |>
-    tidyr::replace_na(list(export = 0, import = 0)) |>
-    .balance_total_trade()
+  code_chr <- as.character(codes)
+  exp_idx <- match(code_chr, as.character(exports$from_code))
+  imp_idx <- match(code_chr, as.character(imports$to_code))
+  out <- tibble::as_tibble(c(
+    rlang::set_names(list(codes), geo_col),
+    list(
+      export = tidyr::replace_na(exports$export[exp_idx], 0),
+      import = tidyr::replace_na(imports$import[imp_idx], 0)
+    )
+  ))
+  .balance_total_trade(out)
 }
 
 # Reduce bilateral trade to its mass (tonnes) rows and drop `unit`, matching
@@ -804,6 +870,7 @@ get_bilateral_trade <- function(
 }
 
 .get_nested_cbs <- function(cbs, codes) {
+  geo_col <- .geo_key_col(cbs)
   cbs |>
     .complete_total_trade(codes) |>
     dplyr::group_by(year, item_cbs_code) |>
@@ -811,24 +878,25 @@ get_bilateral_trade <- function(
     dplyr::ungroup() |>
     tidyr::nest(
       total_trade = c(
-        area_code,
-        export,
-        import,
-        balanced_export,
-        balanced_import
+        dplyr::all_of(geo_col),
+        "export",
+        "import",
+        "balanced_export",
+        "balanced_import"
       ),
-      .by = c(year, item_cbs_code)
+      .by = c("year", "item_cbs_code")
     )
 }
 
 .complete_total_trade <- function(total_trade, codes) {
-  df_codes <- tibble::tibble(area_code = codes)
+  geo_col <- .geo_key_col(total_trade)
+  df_codes <- tibble::as_tibble(rlang::set_names(list(codes), geo_col))
   combs <- total_trade |>
-    dplyr::distinct(year, item_cbs_code) |>
+    dplyr::distinct(.data$year, .data$item_cbs_code) |>
     dplyr::cross_join(df_codes)
 
   total_trade |>
-    dplyr::right_join(combs, by = c("year", "item_cbs_code", "area_code")) |>
+    dplyr::right_join(combs, by = c("year", "item_cbs_code", geo_col)) |>
     tidyr::replace_na(list(export = 0, import = 0))
 }
 
@@ -958,10 +1026,11 @@ get_bilateral_trade <- function(
 }
 
 .get_all_country_codes <- function(btd, cbs) {
+  geo_col <- .geo_key_col(cbs)
   c(
-    dplyr::pull(btd, from_code),
-    dplyr::pull(btd, to_code),
-    dplyr::pull(cbs, area_code)
+    dplyr::pull(btd, "from_code"),
+    dplyr::pull(btd, "to_code"),
+    dplyr::pull(cbs, dplyr::all_of(geo_col))
   ) |>
     unique() |>
     sort() |>
@@ -981,8 +1050,8 @@ get_bilateral_trade <- function(
       value = sum(.data$value, na.rm = TRUE),
       .by = c("from_code", "to_code")
     )
-  rows <- match(btd$from_code, code_int)
-  cols <- match(btd$to_code, code_int)
+  rows <- match(as.character(btd$from_code), code_levels)
+  cols <- match(as.character(btd$to_code), code_levels)
   m[cbind(rows, cols)] <- btd$value
   m
 }

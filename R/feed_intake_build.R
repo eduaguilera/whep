@@ -7,6 +7,7 @@
   ) {
     cbs <- dplyr::rename(cbs, item_cbs_code = "item_code")
   }
+  geo_col <- .geo_key_col(cbs)
   if (
     !rlang::has_name(cbs, "feed") &&
       all(rlang::has_name(cbs, c("element", "value")))
@@ -24,14 +25,14 @@
         dplyr::filter(.data$element == "feed") |>
         dplyr::summarise(
           feed = sum(.data$value, na.rm = TRUE),
-          .by = c("year", "area_code", "item_cbs_code")
+          .by = dplyr::all_of(c("year", geo_col, "item_cbs_code"))
         )
     )
   }
 
   .abort_if_feed_not_tonnes(cbs)
   cbs |>
-    dplyr::select(year, area_code, item_cbs_code, feed)
+    dplyr::select("year", dplyr::all_of(geo_col), "item_cbs_code", "feed")
 }
 
 # The wide CBS mixes tonnes with head counts (get_livestock_cbs()), and the
@@ -85,17 +86,24 @@
       item_cbs_code = "item_code_cbs"
     )
   }
-  primary_prod |>
+  geo_col <- .geo_key_col(primary_prod)
+  out <- primary_prod |>
     dplyr::select(
-      year,
-      area_code,
-      item_prod_code,
+      "year",
+      dplyr::all_of(geo_col),
+      "item_prod_code",
       dplyr::any_of("item_cbs_code"),
       dplyr::any_of("live_anim_code"),
-      unit,
-      value
+      "unit",
+      "value"
     ) |>
-    dplyr::mutate(year = as.integer(year), area_code = as.integer(area_code))
+    dplyr::mutate(year = as.integer(.data$year))
+  if (identical(geo_col, "polity_code")) {
+    out$polity_code <- as.character(out$polity_code)
+  } else {
+    out$area_code <- as.integer(out$area_code)
+  }
+  out
 }
 
 .build_bouwman_fcr <- function(conv_bouwman, years) {
@@ -214,6 +222,7 @@
   regs_codes,
   fcr
 ) {
+  geo_col <- .geo_key_col(primary_prod)
   demand_fcr <- .build_feed_demand_fcr(
     primary_prod,
     items_prod_full,
@@ -229,7 +238,7 @@
   )
 
   dplyr::bind_rows(demand_fcr, demand_head) |>
-    dplyr::filter(!is.na(.data$area_code), !is.na(.data$feed_type))
+    dplyr::filter(!is.na(.data[[geo_col]]), !is.na(.data$feed_type))
 }
 
 .build_feed_demand_fcr <- function(
@@ -240,8 +249,9 @@
   fcr
 ) {
   prod_lookup <- .feed_prod_lookup(items_prod_full)
+  geo_col <- .geo_key_col(primary_prod)
 
-  primary_prod |>
+  base <- primary_prod |>
     dplyr::filter(.data$unit == "tonnes", !is.na(.data$value)) |>
     dplyr::mutate(item_prod_code = as.character(.data$item_prod_code)) |>
     dplyr::select(-dplyr::any_of("live_anim_code")) |>
@@ -252,16 +262,23 @@
     ) |>
     dplyr::summarise(
       value = sum(.data$value, na.rm = TRUE),
-      .by = c(
+      .by = dplyr::all_of(c(
         "year",
-        "area_code",
+        geo_col,
         "item_prod_code",
         "live_anim",
         "live_anim_code"
-      )
+      ))
     ) |>
-    .assign_bouwman_feed_class(animals_codes) |>
-    dplyr::left_join(regs_codes, by = "area_code") |>
+    .assign_bouwman_feed_class(animals_codes)
+
+  with_reg <- if (identical(geo_col, "area_code")) {
+    dplyr::left_join(base, regs_codes, by = "area_code")
+  } else {
+    .attach_polity_feed_region(base, regs_codes)
+  }
+
+  with_reg |>
     .with_region_weight() |>
     dplyr::left_join(
       fcr,
@@ -274,13 +291,13 @@
     dplyr::filter(!is.na(.data$fcr)) |>
     dplyr::summarise(
       demand_aft = sum(.data$demand_aft, na.rm = TRUE),
-      .by = c(
+      .by = dplyr::all_of(c(
         "year",
-        "area_code",
+        geo_col,
         "live_anim",
         "live_anim_code",
         "feed_type"
-      )
+      ))
     )
 }
 
@@ -290,6 +307,7 @@
   regs_codes,
   fcr
 ) {
+  geo_col <- .geo_key_col(primary_prod)
   demand_shares_grazers <- fcr |>
     dplyr::filter(
       .data$item_bouwman %in%
@@ -312,16 +330,29 @@
       cf_kraus = .data$conversion
     )
 
-  primary_prod |>
+  cast_geo <- if (identical(geo_col, "polity_code")) {
+    as.character
+  } else {
+    as.integer
+  }
+  base <- primary_prod |>
     dplyr::filter(.data$unit == "heads", !is.na(.data$value)) |>
-    dplyr::transmute(
+    dplyr::mutate(
       year = as.integer(.data$year),
-      area_code = as.integer(.data$area_code),
-      live_anim_code = as.integer(.data$item_prod_code),
-      value = .data$value
-    ) |>
-    dplyr::inner_join(kraus, by = "live_anim_code") |>
-    dplyr::left_join(regs_codes, by = "area_code") |>
+      live_anim_code = as.integer(.data$item_prod_code)
+    )
+  base[[geo_col]] <- cast_geo(base[[geo_col]])
+  base <- base |>
+    dplyr::select("year", dplyr::all_of(geo_col), "live_anim_code", "value") |>
+    dplyr::inner_join(kraus, by = "live_anim_code")
+
+  with_reg <- if (identical(geo_col, "area_code")) {
+    dplyr::left_join(base, regs_codes, by = "area_code")
+  } else {
+    .attach_polity_feed_region(base, regs_codes)
+  }
+
+  with_reg |>
     .with_region_weight() |>
     dplyr::left_join(
       demand_shares_grazers,
@@ -335,7 +366,13 @@
     ) |>
     dplyr::summarise(
       demand_aft = sum(.data$demand_aft, na.rm = TRUE),
-      .by = c("year", "area_code", "live_anim", "live_anim_code", "feed_type")
+      .by = dplyr::all_of(c(
+        "year",
+        geo_col,
+        "live_anim",
+        "live_anim_code",
+        "feed_type"
+      ))
     )
 }
 
@@ -472,6 +509,42 @@
   dplyr::mutate(df, region_weight = 1)
 }
 
+# Attach Bouwman `region_bouwman` and `region_weight` to a `polity_code`-keyed
+# frame via `whep::polity_regions$region` (using `match()` to stay free of new
+# year-free territorial joins). Expands `ROW-1850-2025` across
+# `.feed_region_fallbacks()` when `regs_codes` carries the Rest-of-World mix.
+.attach_polity_feed_region <- function(df, regs_codes = NULL) {
+  if (nrow(df) == 0L) {
+    return(dplyr::mutate(
+      df,
+      region_bouwman = character(),
+      region_weight = numeric()
+    ))
+  }
+  codes <- as.character(df$polity_code)
+  pr <- whep::polity_regions
+  reg <- as.character(pr$region[match(codes, pr$polity_code)])
+  has_row_mix <- !is.null(regs_codes) &&
+    rlang::has_name(regs_codes, "area_code") &&
+    any(as.integer(regs_codes$area_code) == 999L, na.rm = TRUE)
+  is_row <- is.na(reg) & codes == "ROW-1850-2025" & has_row_mix
+  if (!any(is_row)) {
+    return(dplyr::mutate(df, region_bouwman = reg, region_weight = 1))
+  }
+  fb <- .feed_region_fallbacks()
+  direct <- dplyr::mutate(
+    df[!is_row, , drop = FALSE],
+    region_bouwman = reg[!is_row],
+    region_weight = 1
+  )
+  row_df <- df[is_row, , drop = FALSE]
+  n_fb <- nrow(fb)
+  expanded <- row_df[rep(seq_len(nrow(row_df)), each = n_fb), , drop = FALSE]
+  expanded$region_bouwman <- rep(fb$region_bouwman, times = nrow(row_df))
+  expanded$region_weight <- rep(fb$region_weight, times = nrow(row_df))
+  dplyr::bind_rows(direct, expanded)
+}
+
 .empty_bouwman_fcr <- function() {
   tibble::tibble(
     year = integer(),
@@ -482,24 +555,31 @@
   )
 }
 
-.empty_feed_intake <- function(local = FALSE) {
-  out <- tibble::tibble(
-    year = integer(),
-    area_code = integer(),
-    live_anim_code = integer(),
-    item_cbs_code = integer(),
-    feed_type = character(),
-    supply = numeric(),
-    intake = numeric(),
-    intake_dry_matter = numeric(),
-    loss = numeric(),
-    loss_share = numeric()
-  )
+.empty_feed_intake <- function(local = FALSE, geo_col = "area_code") {
+  empty_geo <- if (identical(geo_col, "polity_code")) {
+    character()
+  } else {
+    integer()
+  }
+  out <- tibble::as_tibble(c(
+    list(year = integer()),
+    rlang::set_names(list(empty_geo), geo_col),
+    list(
+      live_anim_code = integer(),
+      item_cbs_code = integer(),
+      feed_type = character(),
+      supply = numeric(),
+      intake = numeric(),
+      intake_dry_matter = numeric(),
+      loss = numeric(),
+      loss_share = numeric()
+    )
+  ))
   if (local) {
     out <- tibble::add_column(
       out,
       sub_territory = character(),
-      .after = "area_code"
+      .after = geo_col
     )
   }
   out

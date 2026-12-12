@@ -34,26 +34,52 @@
       class = "whep_residue_no_dry_matter"
     )
   }
+  geo_col <- .geo_key_col(residues)
   feed <- residues |>
     dplyr::filter(
       as.integer(.data$item_cbs_code_residue) %in% feed_items,
-      !is.na(.data$area_code)
+      !is.na(.data[[geo_col]])
     )
   if (nrow(feed) == 0L) {
-    return(.empty_residue_kgdm())
+    return(.empty_residue_kgdm(geo_col))
   }
-  feed |>
+  split_feed <- feed |>
     .residue_recovered_split(warn = FALSE) |>
-    dplyr::transmute(
+    dplyr::mutate(
       year = as.integer(.data$year),
-      area_code = as.integer(.data$area_code),
       item_cbs_code = as.integer(.data$item_cbs_code_residue),
       # `feed_dm_t` is named for dry matter but carries the pin's fresh mass:
       # the destiny rates are unitless, so the split keeps the input's unit.
       feed_fm_t = .data$feed_dm_t,
       feed_true_dm_t = .data$feed_dm_t * .data$value_dm / .data$value
     ) |>
-    dplyr::filter(.data$feed_fm_t > 0) |>
+    dplyr::select(
+      "year",
+      dplyr::all_of(geo_col),
+      "item_cbs_code",
+      "feed_fm_t",
+      "feed_true_dm_t"
+    ) |>
+    dplyr::filter(.data$feed_fm_t > 0)
+  if (identical(geo_col, "polity_code")) {
+    return(
+      split_feed |>
+        dplyr::summarise(
+          feed_fm_t = sum(.data$feed_fm_t),
+          feed_true_dm_t = sum(.data$feed_true_dm_t),
+          .by = c("year", "polity_code", "item_cbs_code")
+        ) |>
+        dplyr::transmute(
+          year = as.integer(.data$year),
+          polity_code = as.character(.data$polity_code),
+          item_cbs_code = as.integer(.data$item_cbs_code),
+          residue_kgdm_kgfm = .data$feed_true_dm_t / .data$feed_fm_t
+        ) |>
+        dplyr::filter(!is.na(.data$residue_kgdm_kgfm))
+    )
+  }
+  split_feed |>
+    dplyr::mutate(area_code = as.integer(.data$area_code)) |>
     .sum_residue_feed_to_polity()
 }
 
@@ -87,20 +113,28 @@
     dplyr::filter(!is.na(.data$residue_kgdm_kgfm))
 }
 
-.empty_residue_kgdm <- function() {
-  tibble::tibble(
-    year = integer(),
-    area_code = integer(),
-    item_cbs_code = integer(),
-    residue_kgdm_kgfm = numeric()
-  )
+.empty_residue_kgdm <- function(geo_col = "area_code") {
+  empty_geo <- if (identical(geo_col, "polity_code")) {
+    character()
+  } else {
+    integer()
+  }
+  tibble::as_tibble(c(
+    list(year = integer()),
+    rlang::set_names(list(empty_geo), geo_col),
+    list(
+      item_cbs_code = integer(),
+      residue_kgdm_kgfm = numeric()
+    )
+  ))
 }
 
 # Replace the item-level dry-matter content of the residue rows with their own
-# crop-mix content, where one is supplied. `x` carries `year`, `area_code`,
-# `item_cbs_code` and `product_kgdm_kgfm`. `residue_kgdm = NULL` leaves `x`
-# untouched: a caller that supplies no residue table has no residue crop mix to
-# apply, which is the case only for hand-built fixtures.
+# crop-mix content, where one is supplied. `x` carries `year`, `area_code`
+# (or `polity_code`), `item_cbs_code` and `product_kgdm_kgfm`.
+# `residue_kgdm = NULL` leaves `x` untouched: a caller that supplies no residue
+# table has no residue crop mix to apply, which is the case only for hand-built
+# fixtures.
 #
 # A residue row the table does not cover keeps the item coefficient and is
 # named, with its mass, when `mass_col` is given. It should not happen on the
@@ -109,20 +143,30 @@
   if (is.null(residue_kgdm)) {
     return(x)
   }
+  geo_col <- .geo_key_col(x)
+  if (!rlang::has_name(residue_kgdm, geo_col)) {
+    geo_col <- .geo_key_col(residue_kgdm)
+  }
+  cast_geo <- if (identical(geo_col, "polity_code")) {
+    as.character
+  } else {
+    as.integer
+  }
   out <- x |>
     dplyr::mutate(
       .year = as.integer(.data$year),
-      .area_code = as.integer(.data$area_code),
+      .geo_key = cast_geo(.data[[geo_col]]),
       .item_cbs_code = as.integer(.data$item_cbs_code)
     ) |>
     dplyr::left_join(
-      dplyr::rename(
-        residue_kgdm,
-        .year = "year",
-        .area_code = "area_code",
-        .item_cbs_code = "item_cbs_code"
-      ),
-      by = c(".year", ".area_code", ".item_cbs_code"),
+      residue_kgdm |>
+        dplyr::transmute(
+          .year = as.integer(.data$year),
+          .geo_key = cast_geo(.data[[geo_col]]),
+          .item_cbs_code = as.integer(.data$item_cbs_code),
+          residue_kgdm_kgfm = .data$residue_kgdm_kgfm
+        ),
+      by = c(".year", ".geo_key", ".item_cbs_code"),
       relationship = "many-to-one"
     )
   if (!is.null(mass_col)) {
@@ -137,7 +181,7 @@
     ) |>
     dplyr::select(
       -".year",
-      -".area_code",
+      -".geo_key",
       -".item_cbs_code",
       -"residue_kgdm_kgfm"
     )

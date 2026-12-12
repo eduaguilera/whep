@@ -146,6 +146,7 @@ get_livestock_cbs <- function(
 ) {
   head_method <- rlang::arg_match(method_head_units)
   method_cull <- rlang::arg_match(method_cull)
+  geo_col <- .geo_key_col(primary_prod)
   slaughter_livestock <- .slaughter_livestock_items(primary_prod) |>
     dplyr::rename(item_cbs_code = live_anim_code)
 
@@ -157,13 +158,14 @@ get_livestock_cbs <- function(
       dplyr::join_by(item_cbs_code)
     ) |>
     dplyr::summarise(
-      slaughtered = sum(value, na.rm = TRUE),
-      .by = c(year, area_code, item_cbs_code)
+      slaughtered = sum(.data$value, na.rm = TRUE),
+      .by = dplyr::all_of(c("year", geo_col, "item_cbs_code"))
     )
 
   live_trade <- .get_livestock_trade_totals(
     slaughter_livestock$item_cbs_code,
-    head_method
+    head_method,
+    geo_col = geo_col
   )
 
   # A left_join here would drop any (year, area_code, item_cbs_code) that
@@ -174,7 +176,7 @@ get_livestock_cbs <- function(
   live_prod_raw <- dplyr::full_join(
     slaughtered,
     live_trade,
-    by = c("year", "area_code", "item_cbs_code")
+    by = c("year", geo_col, "item_cbs_code")
   )
   .warn_trade_only_livestock(live_prod_raw)
 
@@ -209,23 +211,23 @@ get_livestock_cbs <- function(
       method_cull = method_cull
     ) |>
     dplyr::select(
-      year,
-      area_code,
-      item_cbs_code,
-      unit,
-      production,
-      import,
-      export,
-      food,
-      feed,
-      seed,
-      processing,
-      processing_primary,
-      other_uses,
-      stock_withdrawal,
-      stock_addition,
-      domestic_supply,
-      method_cull
+      "year",
+      dplyr::all_of(geo_col),
+      "item_cbs_code",
+      "unit",
+      "production",
+      "import",
+      "export",
+      "food",
+      "feed",
+      "seed",
+      "processing",
+      "processing_primary",
+      "other_uses",
+      "stock_withdrawal",
+      "stock_addition",
+      "domestic_supply",
+      "method_cull"
     )
 }
 
@@ -366,7 +368,8 @@ get_livestock_cbs <- function(
 # 1,544,369,485 in 2010.
 .get_livestock_trade_totals <- function(
   livestock_items,
-  method_head_units = "convert"
+  method_head_units = "convert",
+  geo_col = "area_code"
 ) {
   btd <- tryCatch(
     "bilateral_trade" |>
@@ -377,7 +380,7 @@ get_livestock_cbs <- function(
         unit == "heads",
         item_cbs_code %in% livestock_items
       ) |>
-      .map_livestock_trade_polities(),
+      .map_livestock_trade_polities(geo_col = geo_col),
     error = function(e) {
       # A refused unit is a deliberate stop, not a failed read: re-signal it
       # directly so callers matching `whep_unhandled_trade_unit` still catch it.
@@ -393,33 +396,40 @@ get_livestock_cbs <- function(
   )
 
   if (nrow(btd) == 0) {
-    return(tibble::tibble(
-      year = integer(),
-      area_code = integer(),
-      item_cbs_code = integer(),
-      import = numeric(),
-      export = numeric()
-    ))
+    empty_geo <- if (identical(geo_col, "polity_code")) {
+      character()
+    } else {
+      integer()
+    }
+    return(tibble::as_tibble(c(
+      list(year = integer()),
+      rlang::set_names(list(empty_geo), geo_col),
+      list(
+        item_cbs_code = integer(),
+        import = numeric(),
+        export = numeric()
+      )
+    )))
   }
 
   imports <- btd |>
     dplyr::summarise(
-      import = sum(value, na.rm = TRUE),
-      .by = c(year, to_code, item_cbs_code)
+      import = sum(.data$value, na.rm = TRUE),
+      .by = c("year", "to_code", "item_cbs_code")
     ) |>
-    dplyr::rename(area_code = to_code)
+    dplyr::rename(!!geo_col := "to_code")
 
   exports <- btd |>
     dplyr::summarise(
-      export = sum(value, na.rm = TRUE),
-      .by = c(year, from_code, item_cbs_code)
+      export = sum(.data$value, na.rm = TRUE),
+      .by = c("year", "from_code", "item_cbs_code")
     ) |>
-    dplyr::rename(area_code = from_code)
+    dplyr::rename(!!geo_col := "from_code")
 
   dplyr::full_join(
     imports,
     exports,
-    by = c("year", "area_code", "item_cbs_code")
+    by = c("year", geo_col, "item_cbs_code")
   )
 }
 
@@ -429,8 +439,22 @@ get_livestock_cbs <- function(
 # so live-animal trade and slaughter reconcile on a consistent join key.
 # Rows whose reporter or partner code does not map to a polity are dropped,
 # mirroring the slaughter side, and codes are re-aggregated at polity level.
-.map_livestock_trade_polities <- function(btd) {
+.map_livestock_trade_polities <- function(btd, geo_col = "area_code") {
   dt <- data.table::as.data.table(btd)
+  if (
+    identical(geo_col, "polity_code") &&
+      is.character(dt$from_code) &&
+      is.character(dt$to_code)
+  ) {
+    dt <- dt[!is.na(from_code) & !is.na(to_code)]
+    return(
+      dt[,
+        .(value = sum(value, na.rm = TRUE)),
+        by = c("year", "from_code", "to_code", "item_cbs_code", "unit")
+      ] |>
+        tibble::as_tibble()
+    )
+  }
 
   dt <- dt |>
     .add_polity_columns_dt(
@@ -447,8 +471,13 @@ get_livestock_cbs <- function(
     )
 
   dt <- dt[!is.na(from_polity_code) & !is.na(to_polity_code)]
-  dt[, from_code := from_polity_area_code]
-  dt[, to_code := to_polity_area_code]
+  if (identical(geo_col, "polity_code")) {
+    dt[, from_code := as.character(from_polity_code)]
+    dt[, to_code := as.character(to_polity_code)]
+  } else {
+    dt[, from_code := from_polity_area_code]
+    dt[, to_code := to_polity_area_code]
+  }
 
   dt[,
     .(value = sum(value, na.rm = TRUE)),
@@ -548,23 +577,35 @@ get_processing_coefs <- function(
 # row at all would otherwise crash the mutate() below with "object
 # 'stock_variation' not found".
 .pivot_cbs_wide <- function(cbs_long) {
+  geo_col <- .geo_key_col(cbs_long)
   selected <- cbs_long |>
     dplyr::select(
-      year,
-      area_code,
-      item_cbs_code,
-      element,
-      value
+      "year",
+      dplyr::all_of(geo_col),
+      "item_cbs_code",
+      "element",
+      "value"
     )
 
-  dup_keys <- selected |>
-    dplyr::count(year, area_code, item_cbs_code, element) |>
-    dplyr::filter(n > 1)
+  dup_keys <- if (identical(geo_col, "polity_code")) {
+    selected |>
+      dplyr::count(
+        .data$year,
+        .data$polity_code,
+        .data$item_cbs_code,
+        .data$element
+      ) |>
+      dplyr::filter(.data$n > 1)
+  } else {
+    selected |>
+      dplyr::count(year, area_code, item_cbs_code, element) |>
+      dplyr::filter(n > 1)
+  }
 
   if (nrow(dup_keys) > 0) {
     cli::cli_abort(c(
       "{.fn .pivot_cbs_wide} found {nrow(dup_keys)} duplicate
-       {.val year}/{.val area_code}/{.val item_cbs_code}/{.val element}
+       {.val year}/{.val {geo_col}}/{.val item_cbs_code}/{.val element}
        key{?s} in {.arg cbs_long}.",
       "i" = "Each combination must have exactly one {.arg value}."
     ))
@@ -572,8 +613,8 @@ get_processing_coefs <- function(
 
   selected |>
     tidyr::pivot_wider(
-      names_from = element,
-      values_from = value,
+      names_from = "element",
+      values_from = "value",
       values_fill = 0
     ) |>
     ensure_columns(
@@ -668,5 +709,10 @@ get_processing_coefs <- function(
       tibble::as_tibble(rlang::rep_named(cols, list(double()))),
       defaults = rlang::rep_named(cols, list(0))
     ) |>
-    dplyr::relocate(dplyr::any_of(c("year", "area_code", "item_cbs_code")))
+    dplyr::relocate(dplyr::any_of(c(
+      "year",
+      "area_code",
+      "polity_code",
+      "item_cbs_code"
+    )))
 }

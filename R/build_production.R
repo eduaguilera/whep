@@ -3221,10 +3221,11 @@ build_primary_production <- function(
       .data$value != 0
     ) |>
     dplyr::summarise(
+      area = .data$area[1L],
       value = sum(.data$value, na.rm = TRUE),
       source = .data$source[1L],
       fao_flag = NA_character_,
-      .by = c("year", "area", "area_code", "item_prod_code", "unit")
+      .by = c("year", "area_code", "item_prod_code", "unit")
     )
 }
 
@@ -4328,7 +4329,7 @@ build_primary_production <- function(
     data.table::setDT(df)
   }
 
-  source_key <- c("year", "area", "area_code", "item_prod", "item_prod_code")
+  source_key <- c("year", "area_code", "item_prod", "item_prod_code")
   # Pick the best source per key by ranking every row ONCE and taking the
   # lowest-ranked (then alphabetical) source per group, instead of calling
   # .best_prod_source() per group. The per-group call re-ran dplyr::case_when's

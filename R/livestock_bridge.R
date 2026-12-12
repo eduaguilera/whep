@@ -78,7 +78,7 @@ prepare_livestock_emissions <- function(
       )
   }
 
-  # Map area_code -> iso3
+  # Map area_code -> iso3, or polity_code -> iso3 via polity_regions
   if (rlang::has_name(heads_data, "area_code")) {
     area_bridge <- .current_area_lookup(include_unmapped = FALSE) |>
       tibble::as_tibble() |>
@@ -91,6 +91,13 @@ prepare_livestock_emissions <- function(
         area_bridge,
         by = "area_code"
       )
+  } else if (
+    rlang::has_name(heads_data, "polity_code") &&
+      !rlang::has_name(heads_data, "iso3")
+  ) {
+    pr <- whep::polity_regions
+    idx <- match(as.character(heads_data$polity_code), pr$polity_code)
+    heads_data$iso3 <- as.character(pr$iso3c[idx])
   }
 
   if (expand_cohorts) {
@@ -229,7 +236,7 @@ prepare_livestock_emissions <- function(
       method_milk_yield = "whole_herd"
     ) |>
     dplyr::select(
-      dplyr::any_of(c("year", "area_code")),
+      dplyr::any_of(c("year", "area_code", "polity_code")),
       item_cbs_code,
       milk_yield_kg_day,
       "method_milk_yield"
@@ -245,7 +252,7 @@ prepare_livestock_emissions <- function(
       meat_yield_t_head = value
     ) |>
     dplyr::select(
-      dplyr::any_of(c("year", "area_code")),
+      dplyr::any_of(c("year", "area_code", "polity_code")),
       item_cbs_code,
       meat_yield_t_head
     )
@@ -428,7 +435,7 @@ prepare_livestock_emissions <- function(
 #' @noRd
 .yield_join_keys <- function(heads_data, yields) {
   intersect(
-    c("year", "area_code", "item_cbs_code"),
+    c("year", "area_code", "polity_code", "item_cbs_code"),
     intersect(names(heads_data), names(yields))
   )
 }
