@@ -2849,3 +2849,255 @@ test_that("the balance's residue recovery default is the package's", {
   args <- whep:::.nb_residue_destiny_args(list())
   expect_identical(args$recovery, default)
 })
+
+testthat::test_that("build_n_inputs, build_human_n, and build_nitrogen_balance run natively on polity_code", {
+  # Build a pure polity_code-keyed nitrogen fixture (zero area_code column)
+  # alongside an identical area_code-keyed twin and verify exact mass balance
+  # and numerical parity.
+  code_map <- c("203" = "ESP-1978-2025")
+  to_polity <- function(df) {
+    if (!is.data.frame(df) || !"area_code" %in% names(df)) {
+      return(df)
+    }
+    df |>
+      dplyr::mutate(
+        polity_code = unname(code_map[as.character(.data$area_code)])
+      ) |>
+      dplyr::select(-"area_code")
+  }
+
+  cell_polity_area <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    area_code = 203L,
+    polity_frac = 1,
+    cell_area_ha = 250000
+  )
+  cropland_area <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    area_code = 203L,
+    year = 2010L,
+    cropland_ha = 50000
+  )
+  pop_area <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    area_code = 203L,
+    year = 2010L,
+    population = 100000
+  )
+  human_area <- whep::build_human_n(
+    data = list(
+      cell_polity = cell_polity_area,
+      cropland_ha = cropland_area,
+      total_population = pop_area
+    )
+  )
+  human_pol <- whep::build_human_n(
+    data = list(
+      cell_polity = to_polity(cell_polity_area),
+      cropland_ha = to_polity(cropland_area),
+      total_population = to_polity(pop_area)
+    )
+  )
+  testthat::expect_true("polity_code" %in% names(human_pol))
+  testthat::expect_false("area_code" %in% names(human_pol))
+  testthat::expect_equal(human_pol$human_n_t, human_area$human_n_t)
+
+  # Full N inputs + balance on pure polity_code inputs (BNF + SOM + human +
+  # synthetic + agricultural land support + drivers).
+  bnf_area <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    area_code = 203L,
+    item_prod_code = 176L,
+    year = 2010L,
+    crop_npp_n_t = 30,
+    product_n_t = 12,
+    weed_npp_n_t = 0,
+    land_use = "cropland",
+    legumes_seeded = FALSE,
+    seeded_cover_crop_share = 0,
+    area_ha = 500
+  )
+  ag_support_area <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    area_code = 203L,
+    item_cbs_code = 2549L,
+    year = 2010L,
+    land_use = "cropland",
+    area_ha = 500
+  )
+  cb_area <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    area_code = 203L,
+    land_use = "cropland",
+    year = 2010L,
+    area_ha = 500,
+    son_change_kgn_ha = 20
+  )
+  fert_pol <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1978-2025",
+    synthetic_n_t = 50
+  )
+  prod_pol <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1978-2025",
+    item_cbs_code = 2549L,
+    area_share = 1
+  )
+  fert_area <- tibble::tibble(
+    Year = 2010L,
+    `Area Code` = 203L,
+    Element = "Agricultural Use",
+    Item = "Nutrient nitrogen N (total)",
+    Value = 50
+  )
+  prod_area <- tibble::tibble(
+    year = 2010L,
+    area_code = 203L,
+    item_prod_code = 176L,
+    item_cbs_code = 2549L,
+    unit = "ha",
+    value = 500
+  )
+
+  # Build inputs at polity resolution (no cell_polity needed for synthetic)
+  inputs_pol <- suppressMessages(whep::build_n_inputs(
+    resolution = "polity",
+    synthetic_method = "area_share",
+    data = list(
+      bnf_input = to_polity(bnf_area),
+      carbon_balance = to_polity(cb_area),
+      ag_land_support = to_polity(ag_support_area),
+      fertilizer = fert_pol,
+      primary_prod = prod_pol
+    )
+  ))
+  inputs_area <- suppressMessages(whep::build_n_inputs(
+    resolution = "polity",
+    synthetic_method = "area_share",
+    data = list(
+      bnf_input = bnf_area,
+      carbon_balance = cb_area,
+      ag_land_support = ag_support_area,
+      fertilizer = fert_area,
+      primary_prod = prod_area
+    )
+  ))
+  testthat::expect_true("polity_code" %in% names(inputs_pol))
+  testthat::expect_false("area_code" %in% names(inputs_pol))
+  testthat::expect_equal(
+    sum(inputs_pol$n_input_t),
+    sum(inputs_area$n_input_t),
+    tolerance = 1e-12
+  )
+
+  # Full build_nitrogen_balance() on pure polity_code inputs (grid & polity)
+  n_inputs_grid_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~item_cbs_code, ~year, ~fert_type,         ~n_input_t,
+    -3.75, 40.25, 203L,       2511L,          2010L, "synthetic",        80,
+    -3.75, 40.25, 203L,       2511L,          2010L, "manure_solid",     20,
+    -3.75, 40.25, 203L,       2511L,          2010L, "deposition",       10
+  )
+  drivers_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~item_cbs_code, ~year, ~fert_type,  ~climate_zone, ~moisture_regime,
+    -3.75, 40.25, 203L,       2511L,          2010L, "Synthetic", "MED",         "wet",
+    -3.75, 40.25, 203L,       2511L,          2010L, "Solid",     "MED",         "wet",
+    -3.75, 40.25, 203L,       2511L,          2010L, "Deposition","MED",         "wet"
+  )
+  leach_area <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    area_code = 203L,
+    item_cbs_code = 2511L,
+    year = 2010L,
+    moisture_regime = "wet"
+  )
+  npp_area <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    area_code = 203L,
+    item_prod_code = 15L,
+    item_cbs_code = 2511L,
+    year = 2010L,
+    area_ha = 100,
+    product_dm_t = 200,
+    residue_dm_t = 150,
+    root_dm_t = 50,
+    weed_ag_dm_t = 0,
+    weed_bg_dm_t = 0,
+    region_krausmann = "Western Europe",
+    region_un_sub = "Southern Europe"
+  )
+  methods <- list(
+    nh3 = "ipcc",
+    n2o = "ipcc2019",
+    leaching = "ipcc_fracleach",
+    regime = "none"
+  )
+  bal_area <- suppressMessages(whep::build_nitrogen_balance(
+    methods = methods,
+    resolution = "grid",
+    data = list(
+      n_inputs = n_inputs_grid_area,
+      npp_n_input = npp_area,
+      n_balance_drivers = drivers_area,
+      n_balance_leaching_drivers = leach_area
+    )
+  ))
+  bal_pol <- suppressMessages(whep::build_nitrogen_balance(
+    methods = methods,
+    resolution = "grid",
+    polity_validity = "flag",
+    data = list(
+      n_inputs = to_polity(n_inputs_grid_area),
+      npp_n_input = to_polity(npp_area),
+      n_balance_drivers = to_polity(drivers_area),
+      n_balance_leaching_drivers = to_polity(leach_area)
+    )
+  ))
+
+  testthat::expect_true("polity_code" %in% names(bal_pol))
+  testthat::expect_false("area_code" %in% names(bal_pol))
+  testthat::expect_true("reporting_polity_out_of_span" %in% names(bal_pol))
+  testthat::expect_false(any(bal_pol$reporting_polity_out_of_span))
+
+  # Mass conservation invariants on polity-native nitrogen balance
+  testthat::expect_equal(
+    bal_pol$n_input_full_t,
+    bal_pol$n_output_full_t + bal_pol$n_balance_t,
+    tolerance = 1e-10
+  )
+  testthat::expect_equal(
+    bal_pol$no3_n_t +
+      bal_pol$denitrification_n_t +
+      bal_pol$retained_profile_n_t,
+    bal_pol$surplus_t,
+    tolerance = 1e-10
+  )
+
+  # Exact numerical parity with area_code-keyed balance
+  num_cols <- c(
+    "n_input_full_t",
+    "n_input_std_t",
+    "prod_n_t",
+    "n_output_full_t",
+    "n_balance_t",
+    "nh3_n_t",
+    "n2o_direct_n_t",
+    "n2o_indirect_nh3_n_t",
+    "surplus_t",
+    "no3_n_t",
+    "denitrification_n_t"
+  )
+  testthat::expect_equal(
+    bal_pol[num_cols],
+    bal_area[num_cols],
+    tolerance = 1e-12
+  )
+})

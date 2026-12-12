@@ -274,3 +274,49 @@ testthat::test_that("the example runs the real pipeline", {
     9
   )
 })
+
+testthat::test_that("build_crop_water_consumption runs natively on polity_code without area_code", {
+  inputs_area <- .cwc_inputs()
+  area_pol <- whep::build_crop_water_consumption(
+    resolution = "polity",
+    data = inputs_area
+  )
+
+  code_map <- c("11" = "AUT-1919-2025", "203" = "ESP-1978-2025")
+  inputs_pol <- inputs_area
+  inputs_pol$cell_polity <- inputs_pol$cell_polity |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  testthat::expect_false("area_code" %in% names(inputs_pol$cell_polity))
+
+  pol_agg <- whep::build_crop_water_consumption(
+    resolution = "polity",
+    data = inputs_pol
+  )
+  testthat::expect_true("polity_code" %in% names(pol_agg))
+  testthat::expect_false("area_code" %in% names(pol_agg))
+
+  area_cmp <- area_pol |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::arrange(.data$year, .data$polity_code, .data$band)
+  pol_cmp <- dplyr::arrange(pol_agg, .data$year, .data$polity_code, .data$band)
+  testthat::expect_equal(
+    pol_cmp[c(
+      "stand_area_ha",
+      "blue_consump_m3",
+      "green_consump_m3",
+      "cft_nir_m3"
+    )],
+    area_cmp[c(
+      "stand_area_ha",
+      "blue_consump_m3",
+      "green_consump_m3",
+      "cft_nir_m3"
+    )],
+    tolerance = 1e-12
+  )
+})

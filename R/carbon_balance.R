@@ -700,7 +700,11 @@ build_carbon_balance <- function(
   # last year. A complete block carries every one of its cells in every one of
   # its years, so its cells are the span's cells.
   run$carry <- list(
-    cells = dplyr::distinct(classes[c("lon", "lat", "area_code")]),
+    cells = dplyr::distinct(classes[c(
+      "lon",
+      "lat",
+      .spatial_geo_key(classes)
+    )]),
     year = max(classes$year)
   )
   run$rows <- .cb_march_sort(step$rows, keep_key = TRUE)
@@ -718,7 +722,7 @@ build_carbon_balance <- function(
     .cb_derive_son(opts$method_som_cn) |>
     dplyr::mutate(!!!opts$stamps) |>
     .cb_finalise(opts$resolution, built$coverage) |>
-    .resolve_polity_validity(opts$polity_validity) |>
+    .balance_polity_tail(opts$polity_validity) |>
     .cb_attach_firsts(firsts)
 }
 
@@ -726,19 +730,22 @@ build_carbon_balance <- function(
   if (resolution != "polity") {
     return(NULL)
   }
-  first <- vctrs::vec_unique_loc(marched[c("area_code", "year")])
-  tibble::tibble(
-    area_code = marched$area_code[first],
+  geo_key <- .spatial_geo_key(marched)
+  first <- vctrs::vec_unique_loc(marched[c(geo_key, "year")])
+  out <- tibble::tibble(
     year = marched$year[first],
     .first_key = marched$.cell_key[first]
   )
+  out[[geo_key]] <- marched[[geo_key]][first]
+  out
 }
 
 .cb_attach_firsts <- function(out, firsts) {
   if (is.null(firsts)) {
     return(out)
   }
-  dplyr::left_join(out, firsts, by = c("area_code", "year"))
+  geo_key <- .spatial_geo_key(out)
+  dplyr::left_join(out, firsts, by = c(geo_key, "year"))
 }
 
 # Bind the blocks and restore the single pass's order: cells by their string
@@ -987,14 +994,15 @@ build_carbon_balance <- function(
 # how much land leaves the balance entirely (whep#1146).
 .cb_class_table <- function(d, model) {
   clay <- d$clay
+  geo_key <- .balance_geo_key(d$land_use, d$c_inputs, d$climate)
   base <- .cb_split_cropland_groups(d$land_use, d$c_inputs) |>
     dplyr::mutate(
       frac = .data$area_ha / sum(.data$area_ha),
-      .by = c("lon", "lat", "area_code", "year")
+      .by = dplyr::all_of(c("lon", "lat", geo_key, "year"))
     ) |>
     dplyr::left_join(
       d$c_inputs,
-      by = c("lon", "lat", "area_code", "year", "land_use")
+      by = c("lon", "lat", geo_key, "year", "land_use")
     )
   .cb_report_zero_input(base)
   base <- base |>
@@ -1032,13 +1040,14 @@ build_carbon_balance <- function(
 # still a valid mean over the hectares it covers -- what makes it dangerous is
 # that it does not say so.
 .cb_attach_land_coverage <- function(kept, full) {
+  geo_key <- .spatial_geo_key(full)
   coverage <- full |>
     dplyr::summarise(
       input_land_ha = sum(.data$area_ha),
       modelled_land_ha = sum(
         .data$area_ha[!is.na(.data$climate_modifier)]
       ),
-      .by = c("area_code", "year")
+      .by = dplyr::all_of(c(geo_key, "year"))
     )
   # A polity every one of whose compartments was dropped reaches the output with
   # no row at all, so no column on the output can report it -- it is simply
@@ -1078,7 +1087,8 @@ build_carbon_balance <- function(
   if (nrow(lost) == 0) {
     return(.cb_signal_report("cb_lost_polities", lost))
   }
-  codes <- sort(unique(lost$area_code))
+  geo_key <- .spatial_geo_key(lost)
+  codes <- sort(unique(lost[[geo_key]]))
   n_lost <- length(codes)
   cli::cli_warn(
     c(
@@ -1220,7 +1230,8 @@ build_carbon_balance <- function(
   if (nrow(groups) == 0L || !rlang::has_name(groups, "group_area_ha")) {
     return(land_use)
   }
-  keys <- c("lon", "lat", "area_code", "year")
+  geo_key <- .balance_geo_key(land_use, c_inputs)
+  keys <- c("lon", "lat", geo_key, "year")
   shares <- groups |>
     dplyr::mutate(
       group_share = .data$group_area_ha / sum(.data$group_area_ha),
@@ -1289,7 +1300,8 @@ build_carbon_balance <- function(
 # the 5-key; the precomputed back-compat table has one modifier per cell-year,
 # so it is joined on the 4-key and broadcast to every class.
 .cb_join_modifier <- function(base, modifiers) {
-  keys <- c("lon", "lat", "area_code", "year")
+  geo_key <- .balance_geo_key(base, modifiers)
+  keys <- c("lon", "lat", geo_key, "year")
   if (rlang::has_name(modifiers, "land_use")) {
     dplyr::left_join(base, modifiers, by = c(keys, "land_use"))
   } else {
@@ -1331,16 +1343,18 @@ build_carbon_balance <- function(
 # because the warning reports the lost share of it; that is why a table with
 # nothing dropped still yields a summary.
 .cb_climate_gap_summary <- function(classes, keep) {
+  geo_key <- .spatial_geo_key(classes)
   missing <- classes[!keep, ]
+  area_tbl <- tibble::tibble(
+    lost_ha = dplyr::if_else(keep, 0, classes$area_ha),
+    all_ha = classes$area_ha
+  )
+  area_tbl[[geo_key]] <- classes[[geo_key]]
   c(
     .cb_area_summary(missing),
     list(
-      cells = dplyr::distinct(missing[c("lon", "lat", "area_code")]),
-      by_area = .cb_gap_by_area(tibble::tibble(
-        area_code = classes$area_code,
-        lost_ha = dplyr::if_else(keep, 0, classes$area_ha),
-        all_ha = classes$area_ha
-      ))
+      cells = dplyr::distinct(missing[c("lon", "lat", geo_key)]),
+      by_area = .cb_gap_by_area(area_tbl)
     )
   )
 }
@@ -1364,11 +1378,20 @@ build_carbon_balance <- function(
 # for a message. Adding a kept row's zero leaves a floating sum unchanged, so
 # this is the sum of the dropped hectares exactly.
 .cb_gap_by_area <- function(x) {
+  geo_key <- .spatial_geo_key(x)
+  if (geo_key == "area_code") {
+    return(dplyr::summarise(
+      x,
+      lost_ha = sum(.data$lost_ha, na.rm = TRUE),
+      all_ha = sum(.data$all_ha, na.rm = TRUE),
+      .by = "area_code"
+    ))
+  }
   dplyr::summarise(
     x,
     lost_ha = sum(.data$lost_ha, na.rm = TRUE),
     all_ha = sum(.data$all_ha, na.rm = TRUE),
-    .by = "area_code"
+    .by = dplyr::all_of(geo_key)
   )
 }
 
@@ -1407,12 +1430,13 @@ build_carbon_balance <- function(
 # that is lost -- a global percentage hides a polity that loses a third of its
 # grassland.
 .cb_climate_gap_worst <- function(by_area, years) {
+  geo_key <- .spatial_geo_key(by_area)
   by_area |>
     dplyr::slice_max(.data$lost_ha, n = 3L, with_ties = FALSE) |>
     dplyr::mutate(
       txt = sprintf(
         "area %s (%s, %.1f%% of its land)",
-        as.character(.data$area_code),
+        as.character(.data[[geo_key]]),
         vapply(.data$lost_ha / years, .cb_area_text, ""),
         100 * .data$lost_ha / .data$all_ha
       )
@@ -1442,7 +1466,7 @@ build_carbon_balance <- function(
   cropland_cover = NULL,
   class_water = NULL
 ) {
-  keys <- c("lon", "lat", "area_code", "year")
+  keys <- c("lon", "lat", .spatial_geo_key(climate), "year")
   if (rlang::has_name(climate, "climate_modifier")) {
     return(dplyr::distinct(
       dplyr::select(climate, dplyr::all_of(c(keys, "climate_modifier")))
@@ -1710,11 +1734,12 @@ build_carbon_balance <- function(
   # the largest table in the balance ~12-fold and then discarded the surplus
   # at the join -- the comment here used to claim the saving the code did not
   # make, and a 2020 grid run spent 4.5 h of CPU without completing.
+  geo_key <- .spatial_geo_key(climate)
   climate |>
     dplyr::select(-dplyr::any_of("soil_cover")) |>
     dplyr::mutate(
       months_from_peak = .cb_months_from_peak(.data$month, .data$temp_c),
-      .by = c("lon", "lat", "area_code", "year")
+      .by = dplyr::all_of(c("lon", "lat", geo_key, "year"))
     ) |>
     tidyr::crossing(
       dplyr::distinct(dplyr::select(profile_of, ".cover_key", ".irrigated"))
@@ -2067,7 +2092,8 @@ build_carbon_balance <- function(
   if (is.null(irrigated_frac)) {
     return(dplyr::mutate(prepared, .irrigated_frac = 0))
   }
-  keys <- intersect(c("lon", "lat", "area_code", "year"), names(prepared))
+  geo_key <- .balance_geo_key(prepared, irrigated_frac)
+  keys <- intersect(c("lon", "lat", geo_key, "year"), names(prepared))
   share <- irrigated_frac |>
     dplyr::summarise(
       .irrigated_frac = sum(.data$irrigated_frac),
@@ -2085,11 +2111,12 @@ build_carbon_balance <- function(
   if (is.null(method) || method != "regime") {
     return(NULL)
   }
+  geo_key <- .spatial_geo_key(classes)
   irrigated <- classes |>
     dplyr::filter(.soc_is_irrigated_class(.data$land_use)) |>
     dplyr::summarise(
       irrigated_frac = sum(.data$frac),
-      .by = c("lon", "lat", "area_code", "year")
+      .by = dplyr::all_of(c("lon", "lat", geo_key, "year"))
     )
   list(method = "regime", irrigated_frac = irrigated)
 }
@@ -2590,11 +2617,21 @@ build_carbon_balance <- function(
 # so the initial stock reflects the equilibrium climate while the forward march
 # uses the year-specific modifier already carried in `soc_eq_mgc_ha`.
 .cb_initialise <- function(classes, model, d, init) {
-  first <- dplyr::filter(
-    classes,
-    .data$year == min(.data$year),
-    .by = c("lon", "lat", "area_code")
-  )
+  geo_key <- .spatial_geo_key(classes)
+  first <- if (geo_key == "area_code") {
+    dplyr::filter(
+      classes,
+      .data$year == min(.data$year),
+      .by = c("lon", "lat", "area_code")
+    )
+  } else {
+    cell_by <- c("lon", "lat", geo_key)
+    dplyr::filter(
+      classes,
+      .data$year == min(.data$year),
+      .by = dplyr::all_of(cell_by)
+    )
+  }
   first <- .cb_apply_equilibrium_climate(first, model, d)
   .cb_init_density(first, init)
 }
@@ -2608,6 +2645,7 @@ build_carbon_balance <- function(
   if (is.null(eq_climate)) {
     return(first)
   }
+  geo_key <- .balance_geo_key(first, eq_climate)
   eq_mod <- .cb_equilibrium_modifier_table(
     eq_climate,
     d$clay,
@@ -2617,8 +2655,17 @@ build_carbon_balance <- function(
     d$cropland_cover,
     class_water = .cb_class_water_spec(d$class_water, first)
   )
-  first |>
-    dplyr::left_join(eq_mod, by = c("lon", "lat", "area_code", "land_use")) |>
+  joined <- if (geo_key == "area_code") {
+    dplyr::left_join(
+      first,
+      eq_mod,
+      by = c("lon", "lat", "area_code", "land_use")
+    )
+  } else {
+    join_by <- c("lon", "lat", geo_key, "land_use")
+    dplyr::left_join(first, eq_mod, by = join_by)
+  }
+  joined |>
     dplyr::mutate(
       climate_modifier = dplyr::coalesce(
         .data$climate_modifier_eq,
@@ -2633,7 +2680,7 @@ build_carbon_balance <- function(
 # normal. The normal carries the same monthly raw drivers as the forward climate
 # but only one representative period per cell; each land-use class's monthly
 # soil-cover is attached (as in the forward path) before reducing to one
-# `climate_modifier_eq` per (lon, lat, area_code, land_use).
+# `climate_modifier_eq` per (lon, lat, geo_key, land_use).
 .cb_equilibrium_modifier_table <- function(
   eq_climate,
   clay,
@@ -2643,7 +2690,7 @@ build_carbon_balance <- function(
   cropland_cover = NULL,
   class_water = NULL
 ) {
-  cell_keys <- c("lon", "lat", "area_code", "land_use")
+  cell_keys <- c("lon", "lat", .spatial_geo_key(eq_climate), "land_use")
   eq_climate |>
     .cb_join_clay(clay) |>
     .cb_arrange_by_month() |>
@@ -2752,22 +2799,37 @@ build_carbon_balance <- function(
 # and 318 against 251 Tg N over 1950-2010, and the 2010 area-weighted cropland
 # stock 74.9 against 44.3 and 79.2 against 60.4 MgC/ha.
 .cb_init_density <- function(classes, init) {
-  classes |>
+  geo_key <- .spatial_geo_key(classes)
+  out <- if (geo_key == "area_code") {
     dplyr::mutate(
+      classes,
       stock_mgc_ha = if (init == "cell_average") {
         sum(.data$frac * .data$soc_eq_mgc_ha)
       } else {
         .data$soc_eq_mgc_ha
       },
       .by = c("lon", "lat", "area_code")
-    ) |>
-    dplyr::select(
-      "lon",
-      "lat",
-      "area_code",
-      "land_use",
-      "stock_mgc_ha"
     )
+  } else {
+    cell_by <- c("lon", "lat", geo_key)
+    dplyr::mutate(
+      classes,
+      stock_mgc_ha = if (init == "cell_average") {
+        sum(.data$frac * .data$soc_eq_mgc_ha)
+      } else {
+        .data$soc_eq_mgc_ha
+      },
+      .by = dplyr::all_of(cell_by)
+    )
+  }
+  dplyr::select(
+    out,
+    "lon",
+    "lat",
+    dplyr::all_of(geo_key),
+    "land_use",
+    "stock_mgc_ha"
+  )
 }
 
 # -- Forward march ------------------------------------------------------------
@@ -2785,20 +2847,19 @@ build_carbon_balance <- function(
 }
 
 # The march's opening state: the transferred stock per (cell_key, land_use),
-# carried across years. lon/lat/area_code ride along so a class whose row
+# carried across years. lon/lat/geo_key ride along so a class whose row
 # vanishes in a later year can be re-added at zero area (see
 # .cb_keep_vanished()).
 .cb_march_state <- function(init) {
+  geo_key <- .spatial_geo_key(init)
   init_dt <- data.table::as.data.table(init)
-  init_dt[, cell_key := paste(lon, lat, area_code, sep = "\r")]
-  init_dt[, .(
-    cell_key,
-    land_use,
-    lon,
-    lat,
-    area_code,
-    prev_stock = stock_mgc_ha
-  )]
+  init_dt[, cell_key := paste(lon, lat, get(geo_key), sep = "\r")]
+  out <- init_dt[,
+    c("cell_key", "land_use", "lon", "lat", geo_key, "stock_mgc_ha"),
+    with = FALSE
+  ]
+  data.table::setnames(out, "stock_mgc_ha", "prev_stock")
+  out
 }
 
 # March the years of `classes` in order from `state` and `prev`, and return
@@ -2807,9 +2868,10 @@ build_carbon_balance <- function(
 # step reads nothing but its own rows and these two tables, which is what
 # lets a later block continue from where an earlier one stopped.
 .cb_march_block <- function(classes, state, prev) {
+  geo_key <- .spatial_geo_key(classes)
   dt <- data.table::as.data.table(classes)
   dt[, `:=`(
-    cell_key = paste(lon, lat, area_code, sep = "\r"),
+    cell_key = paste(lon, lat, get(geo_key), sep = "\r"),
     eff_rate = data.table::fifelse(
       soc_eq_mgc_ha > 0,
       c_input_mgc_ha_yr / soc_eq_mgc_ha,
@@ -2871,7 +2933,7 @@ build_carbon_balance <- function(
   if (nrow(classes) == 0L) {
     return(invisible(classes))
   }
-  cell_cols <- c("lon", "lat", "area_code")
+  cell_cols <- c("lon", "lat", .spatial_geo_key(classes))
   keys <- classes[c(cell_cols, "year")]
   first <- min(classes$year)
   if (!is.null(carry)) {
@@ -2922,27 +2984,22 @@ build_carbon_balance <- function(
 # vectorised across cells, and build the output rows. Returns the year's rows
 # plus the carried state and the prev-year rate/input/area for the next step.
 .cb_march_year <- function(cur, state, prev) {
-  cur <- cur[, .(
-    cell_key,
-    lon,
-    lat,
-    area_code,
-    land_use,
-    year,
-    area_ha,
-    c_input_mgc_ha_yr,
-    eff_rate
-  )]
+  geo_key <- .spatial_geo_key(cur)
+  cur <- cur[,
+    c(
+      "cell_key",
+      "lon",
+      "lat",
+      geo_key,
+      "land_use",
+      "year",
+      "area_ha",
+      "c_input_mgc_ha_yr",
+      "eff_rate"
+    ),
+    with = FALSE
+  ]
   cur <- .cb_keep_vanished(cur, state)
-  # Join a coordinate-free slice of `state`. `state` gained lon/lat/area_code
-  # so `.cb_keep_vanished()` can build filler rows for a class that has gone,
-  # but in this right join X = `state`, so ITS lon/lat/area_code win the names
-  # and `cur`'s become i.lon/i.lat/i.area_code. A class APPEARING mid-span has
-  # no `state` row, so those three came out NA and were then written into the
-  # output rows and back into `state`, keeping the class NA-keyed for every
-  # later year -- and at `resolution = "polity"` every such row worldwide
-  # pooled into one spurious NA-coded polity. Under the crop-group default a
-  # class appearing mid-span is the normal case, not the exception.
   cur <- state[, .(cell_key, land_use, prev_stock)][
     cur,
     on = c("cell_key", "land_use")
@@ -2963,30 +3020,39 @@ build_carbon_balance <- function(
     mineralization = new_stock * eff_rate,
     luc = data.table::fifelse(area_ha > 0, mass_moved / area_ha, 0)
   )]
+  cur[, `:=`(
+    stock_mgc_ha = new_stock,
+    mineralization_mgc_ha = mineralization,
+    c_input_mgc_ha = c_input_mgc_ha_yr,
+    luc_transfer_mgc_ha = luc,
+    luc_transfer_mgc = mass_moved,
+    rate_mgc_ha = c_input_mgc_ha_yr - mineralization
+  )]
+  state_out <- cur[,
+    c("cell_key", "land_use", "lon", "lat", geo_key, "new_stock"),
+    with = FALSE
+  ]
+  data.table::setnames(state_out, "new_stock", "prev_stock")
   list(
-    rows = cur[, .(
-      lon,
-      lat,
-      area_code,
-      land_use,
-      year,
-      area_ha,
-      stock_mgc_ha = new_stock,
-      mineralization_mgc_ha = mineralization,
-      c_input_mgc_ha = c_input_mgc_ha_yr,
-      luc_transfer_mgc_ha = luc,
-      luc_transfer_mgc = mass_moved,
-      rate_mgc_ha = c_input_mgc_ha_yr - mineralization,
-      cell_key
-    )],
-    state = cur[, .(
-      cell_key,
-      land_use,
-      lon,
-      lat,
-      area_code,
-      prev_stock = new_stock
-    )],
+    rows = cur[,
+      c(
+        "lon",
+        "lat",
+        geo_key,
+        "land_use",
+        "year",
+        "area_ha",
+        "stock_mgc_ha",
+        "mineralization_mgc_ha",
+        "c_input_mgc_ha",
+        "luc_transfer_mgc_ha",
+        "luc_transfer_mgc",
+        "rate_mgc_ha",
+        "cell_key"
+      ),
+      with = FALSE
+    ],
+    state = state_out,
     prev = cur[, .(
       cell_key,
       land_use,
@@ -3017,13 +3083,13 @@ build_carbon_balance <- function(
   if (nrow(gone) == 0L) {
     return(cur)
   }
+  geo_key <- .spatial_geo_key(cur)
   yr <- cur$year[[1]]
-  filler <- gone[, .(
-    cell_key,
-    lon,
-    lat,
-    area_code,
-    land_use,
+  filler <- gone[,
+    c("cell_key", "lon", "lat", geo_key, "land_use"),
+    with = FALSE
+  ]
+  filler[, `:=`(
     year = yr,
     area_ha = 0,
     c_input_mgc_ha_yr = 0,
@@ -3231,13 +3297,13 @@ build_carbon_balance <- function(
 # implementation. luc_transfer_mgc_ha is the buffer
 # mass exchanged per current hectare (sums to zero across the cell).
 .cb_year_rows <- function(cur, transferred) {
+  geo_key <- .spatial_geo_key(cur)
   idx <- match(cur$land_use, transferred$land_use)
   stock <- transferred$stock_mgc_ha[idx]
   mineralization <- stock * .cb_effective_rate(cur)
-  tibble::tibble(
+  out <- tibble::tibble(
     lon = cur$lon,
     lat = cur$lat,
-    area_code = cur$area_code,
     land_use = cur$land_use,
     year = cur$year,
     area_ha = cur$area_ha,
@@ -3252,6 +3318,7 @@ build_carbon_balance <- function(
     luc_transfer_mgc = transferred$mass_moved[idx],
     rate_mgc_ha = cur$c_input_mgc_ha_yr - mineralization
   )
+  dplyr::mutate(out, "{geo_key}" := cur[[geo_key]], .after = "lat")
 }
 
 # Land-use-change carbon transfer, as in the source implementation's SOC
@@ -3354,7 +3421,8 @@ build_carbon_balance <- function(
   if (!rlang::has_name(classes, "input_cn")) {
     return(marched)
   }
-  key <- c("lon", "lat", "area_code", "land_use", "year")
+  geo_key <- .spatial_geo_key(classes)
+  key <- c("lon", "lat", geo_key, "land_use", "year")
   lookup <- classes |>
     tibble::as_tibble() |>
     dplyr::select(dplyr::all_of(key), "input_cn") |>
@@ -3587,6 +3655,7 @@ build_carbon_balance <- function(
   if (resolution == "grid") {
     return(tibble::as_tibble(marched))
   }
+  geo_key <- .spatial_geo_key(marched)
   marched |>
     dplyr::summarise(
       stock_mgc_ha = .cb_wmean(.data$stock_mgc_ha, .data$area_ha),
@@ -3606,7 +3675,7 @@ build_carbon_balance <- function(
       # a new method column cannot be forgotten.
       dplyr::across(dplyr::starts_with("method_"), \(x) x[1]),
       area_ha = sum(.data$area_ha),
-      .by = c("area_code", "year")
+      .by = dplyr::all_of(c(geo_key, "year"))
     ) |>
     # Attach the polity-year coverage to the rolled-up output. `area_ha` is the
     # modelled land, `input_land_ha` the land the land-use input gave the
@@ -3614,8 +3683,11 @@ build_carbon_balance <- function(
     # the densities in the same row are a mean over. Keyed with `year`, so it
     # is not a year-free territorial join.
     dplyr::left_join(
-      dplyr::select(coverage, "area_code", "year", "input_land_ha"),
-      by = c("area_code", "year")
+      dplyr::select(
+        coverage,
+        dplyr::all_of(c(geo_key, "year", "input_land_ha"))
+      ),
+      by = c(geo_key, "year")
     ) |>
     dplyr::mutate(
       modelled_land_frac = .data$area_ha / .data$input_land_ha

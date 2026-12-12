@@ -144,14 +144,15 @@
 # such country-year with its tonnage: the mass stays, and the assumption is
 # visible on the row that carries it.
 .ni_split_applied <- function(totals, shares) {
+  geo_key <- .spatial_geo_key(totals)
   joined <- totals |>
     dplyr::filter(.data$manure_applied_n_t > 0) |>
-    dplyr::left_join(shares, by = c("year", "area_code"))
+    dplyr::left_join(shares, by = c("year", geo_key))
   .ni_warn_all_solid(dplyr::filter(joined, is.na(.data$solid_share)))
   solid <- dplyr::transmute(
     joined,
     .data$year,
-    .data$area_code,
+    "{geo_key}" := .data[[geo_key]],
     fert_type = "manure_solid",
     n_t = .data$manure_applied_n_t * dplyr::coalesce(.data$solid_share, 1),
     method_manure = dplyr::if_else(
@@ -164,7 +165,7 @@
     dplyr::filter(!is.na(.data$solid_share)) |>
     dplyr::transmute(
       .data$year,
-      .data$area_code,
+      "{geo_key}" := .data[[geo_key]],
       fert_type = "manure_liquid",
       n_t = .data$manure_applied_n_t * (1 - .data$solid_share),
       method_manure = "faostat"
@@ -198,6 +199,7 @@
 # spatialize_country_n_to_crops(), called exactly as the synthetic term calls
 # it: to crops only when there are no cells, to cells when there are.
 .ni_spread_country_to_crops <- function(totals, shares, data) {
+  geo_key <- .spatial_geo_key(totals)
   if (is.null(data$cell_polity)) {
     return(
       spatialize_country_n_to_crops(
@@ -210,7 +212,7 @@
         dplyr::transmute(
           lon = NA_real_,
           lat = NA_real_,
-          .data$area_code,
+          "{geo_key}" := .data[[geo_key]],
           .data$item_cbs_code,
           .data$year,
           n_input_t = .data$n_t
@@ -228,7 +230,7 @@
     dplyr::transmute(
       .data$lon,
       .data$lat,
-      .data$area_code,
+      "{geo_key}" := .data[[geo_key]],
       .data$item_cbs_code,
       .data$year,
       n_input_t = .data$n_t,

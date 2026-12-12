@@ -97,7 +97,7 @@ build_crop_water_use <- function(
     .cwu_attach_group() |>
     .cwu_attach_polity(country_grid) |>
     .cwu_finalise(resolution) |>
-    .add_reporting_polity_columns()
+    .balance_polity_tail()
 }
 
 # The years to weight by, taken from the cube being weighted rather than from
@@ -135,8 +135,12 @@ build_crop_water_use <- function(
 # water between the polities sharing it in proportion to their share of the
 # cell, so the fraction is load-bearing, not decorative.
 .cwu_attach_polity <- function(cells, country_grid) {
+  geo_key <- .spatial_geo_key(country_grid)
   cg <- .normalize_carbon_support(country_grid) |>
-    dplyr::select("lon", "lat", "area_code", dplyr::any_of("cell_area_frac")) |>
+    dplyr::select(
+      dplyr::all_of(c("lon", "lat", geo_key)),
+      dplyr::any_of("cell_area_frac")
+    ) |>
     dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2))
   if (!rlang::has_name(cg, "cell_area_frac")) {
     cg$cell_area_frac <- 1
@@ -199,21 +203,24 @@ build_crop_water_use <- function(
 # the support scales both, so a border cell's water is split between the
 # polities sharing it exactly as its land is.
 .cwu_finalise <- function(cells, resolution) {
+  geo_key <- .spatial_geo_key(cells)
   if (identical(resolution, "grid")) {
     return(dplyr::select(
       cells,
-      "lon",
-      "lat",
-      "area_code",
-      "cell_area_frac",
-      "year",
-      "month",
-      "band",
-      "band_name",
-      "crop_group",
-      "stand_frac",
-      "airrig_stand_mm",
-      "airrig_cell_mm"
+      dplyr::all_of(c(
+        "lon",
+        "lat",
+        geo_key,
+        "cell_area_frac",
+        "year",
+        "month",
+        "band",
+        "band_name",
+        "crop_group",
+        "stand_frac",
+        "airrig_stand_mm",
+        "airrig_cell_mm"
+      ))
     ))
   }
   cells |>
@@ -227,7 +234,14 @@ build_crop_water_use <- function(
         .data$stand_w
       ),
       airrig_cell_mm = stats::weighted.mean(.data$airrig_cell_mm, .data$cell_w),
-      .by = c("area_code", "year", "month", "band", "band_name", "crop_group")
+      .by = dplyr::all_of(c(
+        geo_key,
+        "year",
+        "month",
+        "band",
+        "band_name",
+        "crop_group"
+      ))
     )
 }
 

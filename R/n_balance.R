@@ -410,7 +410,22 @@ build_nitrogen_balance <- function(
     "data$n_balance_drivers"
   )
   .nb_check_driver_sources(data, m, resolution)
-  key <- .nb_key(resolution)
+  geo_key <- .balance_geo_key(
+    data$n_inputs,
+    data$bnf_input,
+    data$npp_n_input,
+    data$ag_land_support,
+    data$cell_polity,
+    data$carbon_balance,
+    data$primary_prod,
+    data$fertilizer,
+    data$cropland_ha,
+    data[["total_population"]],
+    data$residue_destiny_input,
+    data$n_balance_drivers,
+    data$n_balance_leaching_drivers
+  )
+  key <- .nb_key(resolution, geo_key)
 
   # Compute calculate_npp_carbon_nitrogen() once and cache it on data, so
   # build_n_inputs()'s "recycling" term and this function's own prod_n_t
@@ -422,6 +437,7 @@ build_nitrogen_balance <- function(
   # table: derived twice they could disagree, and area_ha would silently fall
   # back to harvested area even though physical support was available.
   data$.polity_validity <- polity_validity
+  data$.geo_key <- geo_key
   data$ag_land_support <- .ni_resolve_land_support(data, years = NULL)
   data <- .nb_attach_regime_layer(data, key, resolution, m$regime)
   n_inputs <- (data$n_inputs %||%
@@ -444,7 +460,7 @@ build_nitrogen_balance <- function(
     .nb_indicators_pass2(m, data, split$key, gwp) |>
     dplyr::mutate(method_drivers = drivers$stamp) |>
     .nb_finalise() |>
-    .resolve_polity_validity(polity_validity)
+    .balance_polity_tail(polity_validity)
 }
 
 # ---- Private helpers: loss drivers ----------------------------------------
@@ -628,11 +644,11 @@ build_nitrogen_balance <- function(
   )
 }
 
-.nb_key <- function(resolution) {
+.nb_key <- function(resolution, geo_key = "area_code") {
   if (resolution == "grid") {
-    c("lon", "lat", "area_code", "item_cbs_code", "year")
+    c("lon", "lat", geo_key, "item_cbs_code", "year")
   } else {
-    c("area_code", "item_cbs_code", "year")
+    c(geo_key, "item_cbs_code", "year")
   }
 }
 
@@ -705,7 +721,8 @@ build_nitrogen_balance <- function(
   if (resolution != "grid") {
     return(invisible(n_inputs))
   }
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
+  geo_key <- .spatial_geo_key(n_inputs)
+  key <- c("lon", "lat", geo_key, "item_cbs_code", "year")
   .check_columns(n_inputs, key, "n_inputs")
   incomplete <- !stats::complete.cases(n_inputs[, key, drop = FALSE])
   if (any(incomplete)) {
@@ -928,6 +945,9 @@ build_nitrogen_balance <- function(
   if (length(missing) == 0L) {
     return(x)
   }
+  if (.spatial_geo_key(x) == "polity_code") {
+    return(add_polity_region(x, cols = missing, polity_col = "polity_code"))
+  }
   regions <- .sci_crop_regions() |>
     dplyr::select(".region_area_code" = "area_code", dplyr::all_of(missing))
   x |>
@@ -978,7 +998,7 @@ build_nitrogen_balance <- function(
       intake_dm_t = sum(.data$intake_dm_t, na.rm = TRUE),
       .by = c("year", "territory", "sub_territory")
     ) |>
-    .nb_grazed_coords() |>
+    .nb_grazed_coords(geo_key = .spatial_geo_key(x)) |>
     dplyr::summarise(
       grazed_weeds_n_t = sum(.data$intake_dm_t * weed_n_kgdm, na.rm = TRUE),
       .by = dplyr::all_of(key)
@@ -1024,13 +1044,18 @@ build_nitrogen_balance <- function(
 # grassland rows (.ni_manure_item_cbs()): this keys grazed weeds onto the
 # grass N rows they belong with instead of the NA "no specific item" code
 # (which never matches the 3000L grass input rows).
-.nb_grazed_coords <- function(x) {
+.nb_grazed_coords <- function(x, geo_key = "area_code") {
   coords <- .ni_manure_coords(x$sub_territory)
+  geo_val <- if (geo_key == "polity_code") {
+    as.character(x$territory)
+  } else {
+    .manure_territory_to_area_code(x$territory)
+  }
   x |>
     dplyr::mutate(
       lon = coords$lon,
       lat = coords$lat,
-      area_code = .manure_territory_to_area_code(.data$territory),
+      "{geo_key}" := geo_val,
       item_cbs_code = 3000L
     )
 }
@@ -1457,10 +1482,11 @@ build_nitrogen_balance <- function(
       .data$c_input_t,
       .data$.item_n_t
     )
+  geo_key <- .spatial_geo_key(rows)
   polity <- dplyr::summarise(
     own,
     .polity_cn = sum(.data$c_input_t) / sum(.data$.item_n_t),
-    .by = c("area_code", "item_cbs_code", "year")
+    .by = dplyr::all_of(c(geo_key, "item_cbs_code", "year"))
   )
   global <- dplyr::summarise(
     own,
@@ -1470,7 +1496,7 @@ build_nitrogen_balance <- function(
   out <- rows |>
     dplyr::left_join(
       polity,
-      by = c("area_code", "item_cbs_code", "year"),
+      by = c(geo_key, "item_cbs_code", "year"),
       relationship = "many-to-one"
     ) |>
     dplyr::left_join(
@@ -1836,8 +1862,9 @@ build_nitrogen_balance <- function(
 }
 
 .nb_present_key <- function(x) {
+  geo_key <- .spatial_geo_key(x)
   intersect(
-    c("lon", "lat", "area_code", "item_cbs_code", "water_regime", "year"),
+    c("lon", "lat", geo_key, "item_cbs_code", "water_regime", "year"),
     names(x)
   )
 }
@@ -1858,6 +1885,37 @@ build_nitrogen_balance <- function(
 
 .nb_loss_fert_type <- function(fert_type) {
   unname(.nb_fert_type_map[fert_type])
+}
+
+# ---- Shared polity-native key helpers (whep#1674) --------------------------
+
+# Returns "polity_code" when any supplied data frame carries `polity_code`
+# without `area_code`, otherwise "area_code" (preserving legacy callers).
+.balance_geo_key <- function(...) {
+  tables <- list(...)
+  for (tbl in tables) {
+    if (is.data.frame(tbl) && .spatial_geo_key(tbl) == "polity_code") {
+      return("polity_code")
+    }
+  }
+  "area_code"
+}
+
+# Finalise reporting-polity metadata and validity on a balance output.
+# Legacy `area_code`-keyed tables run through the exact existing resolver;
+# native `polity_code`-keyed tables (no `area_code`) skip area_code round-trip.
+.balance_polity_tail <- function(table, polity_validity = NULL) {
+  if (rlang::has_name(table, "area_code")) {
+    if (is.null(polity_validity)) {
+      return(.add_reporting_polity_columns(table))
+    }
+    return(.resolve_polity_validity(table, polity_validity))
+  }
+  out <- tibble::as_tibble(table)
+  if (is.null(polity_validity)) {
+    return(out)
+  }
+  .apply_polity_validity(out, polity_validity, attach_flag = TRUE)
 }
 
 # ---- Example fixture -------------------------------------------------------

@@ -2050,3 +2050,115 @@ testthat::test_that("a shared build replays what a fresh build raises", {
   testthat::expect_identical(replayed, fresh_warnings)
   testthat::expect_length(fresh_warnings, 1L)
 })
+
+testthat::test_that("build_water_balance runs natively on polity_code and conserves budget", {
+  inputs_area <- .wb_two_cell_diff_depths()
+  inputs_area$irrig <- dplyr::mutate(inputs_area$irrig, value = 10)
+  inputs_area$seepage <- dplyr::mutate(
+    inputs_area$seepage,
+    value = dplyr::if_else(.data$lon > 0, 200 / 12, 600 / 12)
+  )
+  inputs_area$runoff <- dplyr::mutate(
+    inputs_area$runoff,
+    value = dplyr::if_else(.data$lon > 0, 320 / 12, 720 / 12)
+  )
+  inputs_area$cell_polity$area_code <- c(11L, 203L)
+  wb_method <- list(blue_green = "irrig_share")
+  area_grid <- whep::build_water_balance(
+    data = inputs_area,
+    method = wb_method,
+    resolution = "grid"
+  )
+  area_pol <- whep::build_water_balance(
+    data = inputs_area,
+    method = wb_method,
+    resolution = "polity"
+  )
+
+  # Pure polity_code crosswalk (zero area_code column)
+  code_map <- c("11" = "AUT-1919-2025", "203" = "ESP-1978-2025")
+  pol_inputs <- inputs_area
+  pol_inputs$cell_polity <- pol_inputs$cell_polity |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  testthat::expect_false("area_code" %in% names(pol_inputs$cell_polity))
+
+  pol_grid <- whep::build_water_balance(
+    data = pol_inputs,
+    method = wb_method,
+    resolution = "grid"
+  )
+  pol_agg <- whep::build_water_balance(
+    data = pol_inputs,
+    method = wb_method,
+    resolution = "polity",
+    polity_validity = "flag"
+  )
+
+  testthat::expect_true("polity_code" %in% names(pol_grid))
+  testthat::expect_false("area_code" %in% names(pol_grid))
+  testthat::expect_true("polity_code" %in% names(pol_agg))
+  testthat::expect_false("area_code" %in% names(pol_agg))
+  testthat::expect_true("reporting_polity_out_of_span" %in% names(pol_agg))
+  testthat::expect_false(any(pol_agg$reporting_polity_out_of_span))
+
+  # Water budget conservation: water_input == aet + drainage + runoff + dS
+  for (res in list(pol_grid, pol_agg)) {
+    testthat::expect_equal(
+      res$water_input_mm,
+      res$aet_mm + res$drainage_mm + res$runoff_mm + res$soil_water_change_mm,
+      tolerance = 1e-10
+    )
+    testthat::expect_equal(
+      res$aet_mm,
+      res$aet_blue_mm + res$aet_green_mm,
+      tolerance = 1e-10
+    )
+  }
+
+  # Exact numeric parity with area_code-keyed runs
+  num_cols <- c(
+    "water_input_mm",
+    "prec_mm",
+    "irrig_mm",
+    "aet_mm",
+    "aet_blue_mm",
+    "aet_green_mm",
+    "drainage_mm",
+    "runoff_mm",
+    "soil_water_change_mm"
+  )
+  area_pol_cmp <- area_pol |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::arrange(.data$year, .data$polity_code)
+  pol_agg_cmp <- dplyr::arrange(pol_agg, .data$year, .data$polity_code)
+  testthat::expect_equal(
+    pol_agg_cmp[num_cols],
+    area_pol_cmp[num_cols],
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("get_soc_climate_drivers runs natively on polity_code without area_code", {
+  syn <- .socd_synthetic()
+  code_map <- c("11" = "AUT-1919-2025", "203" = "ESP-1978-2025")
+  area_out <- whep::get_soc_climate_drivers(data = syn)
+  pol_data <- syn
+  pol_data$cell_polity <- pol_data$cell_polity |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  pol_out <- whep::get_soc_climate_drivers(data = pol_data)
+
+  testthat::expect_true("polity_code" %in% names(pol_out))
+  testthat::expect_false("area_code" %in% names(pol_out))
+  testthat::expect_equal(nrow(pol_out), nrow(area_out))
+  testthat::expect_equal(pol_out$temp_c, area_out$temp_c)
+  testthat::expect_equal(pol_out$theta, area_out$theta)
+  testthat::expect_equal(pol_out$water_balance_mm, area_out$water_balance_mm)
+})

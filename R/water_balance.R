@@ -190,7 +190,7 @@ build_water_balance <- function(
     .wb_blue_green(method) |>
     .wb_attach_polity(data) |>
     .wb_finalise(method, resolution) |>
-    .resolve_polity_validity(polity_validity)
+    .balance_polity_tail(polity_validity)
 }
 
 #' Assemble monthly SOC climate drivers from CRU climate and LPJmL hydrology.
@@ -307,8 +307,15 @@ get_soc_climate_drivers <- function(
     ))
   }
   status <- if (polity_validity == "flag") "flag" else NULL
-  .socd_build(run_dir, years, polity_validity, partial_year, data) |>
-    .add_reporting_polity_columns(mapping_status = status)
+  out <- .socd_build(run_dir, years, polity_validity, partial_year, data)
+  if (rlang::has_name(out, "area_code")) {
+    return(.add_reporting_polity_columns(out, mapping_status = status))
+  }
+  .apply_polity_validity(
+    tibble::as_tibble(out),
+    polity_validity,
+    attach_flag = TRUE
+  )
 }
 
 # The monthly SOC climate drivers WITHOUT the reporting polity columns.
@@ -333,7 +340,8 @@ get_soc_climate_drivers <- function(
   rm(pin)
   .socd_collect_garbage()
   clay <- .wb_require_input(data$clay, "clay", c("clay_pct"))
-  polity <- .wb_require_input(data$cell_polity, "cell_polity", c("area_code"))
+  geo_key <- .balance_geo_key(data$cell_polity)
+  polity <- .wb_require_input(data$cell_polity, "cell_polity", c(geo_key))
   hydraulic <- .socd_soil_hydraulic(data)
   soil_temp <- .socd_soil_temp(data, run_dir, years)
   .assemble_soc_drivers(swc, monthly, clay, polity, hydraulic, soil_temp) |>
@@ -1102,6 +1110,7 @@ get_soc_climate_drivers <- function(
 # Stamp method_water (including the realized blue_green method), select the grid
 # schema, and aggregate to polity if asked.
 .wb_finalise <- function(terms, method, resolution) {
+  geo_key <- .spatial_geo_key(terms)
   grid <- terms |>
     dplyr::mutate(
       method_water = .wb_method_label(method, dplyr::first(.bg_method))
@@ -1109,7 +1118,7 @@ get_soc_climate_drivers <- function(
     dplyr::select(
       lon,
       lat,
-      area_code,
+      dplyr::all_of(geo_key),
       year,
       water_input_mm,
       prec_mm,
@@ -1143,6 +1152,7 @@ get_soc_climate_drivers <- function(
 # Aggregate the grid to (year, area_code): depth columns area-weighted mean,
 # weighting by the cell's polity-allocated land area (polity_frac*cell_area_ha).
 .wb_aggregate_polity <- function(grid) {
+  geo_key <- .spatial_geo_key(grid)
   depth_cols <- c(
     "water_input_mm",
     "prec_mm",
@@ -1166,7 +1176,7 @@ get_soc_climate_drivers <- function(
         \(col) .wb_weighted_mean(col, weight)
       ),
       method_water = dplyr::first(method_water),
-      .by = c(year, area_code)
+      .by = dplyr::all_of(c("year", geo_key))
     )
 }
 
@@ -1604,11 +1614,12 @@ get_soc_climate_drivers <- function(
   hydraulic,
   soil_temp = NULL
 ) {
+  geo_key <- .spatial_geo_key(polity)
   out <- swc |>
     dplyr::inner_join(monthly, by = c("lon", "lat", "year", "month")) |>
     dplyr::left_join(clay, by = c("lon", "lat")) |>
     dplyr::inner_join(
-      dplyr::select(polity, lon, lat, area_code),
+      dplyr::select(polity, dplyr::all_of(c("lon", "lat", geo_key))),
       by = c("lon", "lat")
     ) |>
     dplyr::left_join(hydraulic, by = c("lon", "lat")) |>
@@ -1624,7 +1635,7 @@ get_soc_climate_drivers <- function(
     out,
     lon,
     lat,
-    area_code,
+    dplyr::all_of(geo_key),
     year,
     month,
     temp_c,

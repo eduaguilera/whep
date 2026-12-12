@@ -100,7 +100,7 @@ build_crop_water_consumption <- function(
     return(grid)
   }
   .cwc_aggregate_polity(grid, data$cell_polity) |>
-    .add_reporting_polity_columns()
+    .balance_polity_tail()
 }
 
 # ---- Private helpers --------------------------------------------------
@@ -195,10 +195,11 @@ build_crop_water_consumption <- function(
 # Aggregate the per-band depths to per-polity volumes: mm over a cell times
 # its polity-allocated hectares, times 10 (1 mm over 1 ha is 10 m3).
 .cwc_aggregate_polity <- function(grid, crosswalk) {
+  geo_key <- .balance_geo_key(crosswalk)
   crosswalk <- .wb_require_input(
     crosswalk,
     "cell_polity",
-    c("lon", "lat", "area_code", "polity_frac", "cell_area_ha")
+    c("lon", "lat", geo_key, "polity_frac", "cell_area_ha")
   )
   keys <- intersect(c("band", "band_name", "crop_group"), names(grid))
   grid |>
@@ -209,7 +210,7 @@ build_crop_water_consumption <- function(
       blue_consump_m3 = .cwc_volume(.data$blue_consump_mm, .data$weight_ha),
       green_consump_m3 = .cwc_volume(.data$green_consump_mm, .data$weight_ha),
       cft_nir_m3 = .cwc_volume(.data$cft_nir_mm, .data$weight_ha),
-      .by = dplyr::all_of(c("year", "area_code", keys))
+      .by = dplyr::all_of(c("year", geo_key, keys))
     )
 }
 

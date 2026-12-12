@@ -940,3 +940,97 @@ testthat::test_that("a duplicate within one water regime is still refused", {
     class = "whep_nbc_duplicate_surplus"
   )
 })
+
+testthat::test_that("n_boundary_exceedance and n_boundary_country run natively on polity_code", {
+  rows <- tibble::tribble(
+    ~cell, ~area_code, ~item_cbs_code, ~surplus_n_t, ~n_input_std_t,
+    "A",   1L,         2511L,          10,           15,
+    "B",   1L,         2513L,          6,            10,
+    "B",   2L,         2511L,          4,            8
+  )
+  rates <- tibble::tribble(~cell, ~rate, "A", 40, "B", 50)
+  surplus_area <- .nbc_surplus(rows)
+  critical <- .nbc_critical(rates)
+  ag_area <- .nbc_ag_land(1:2)
+  nourish_area <- tibble::tribble(
+    ~year, ~area_code, ~nourish,
+    2015L, 1L,         "Adequate",
+    2015L, 2L,         "Over"
+  )
+  grid_area <- .nbc_grid(surplus_area, critical)
+  pol_exc_area <- .nbc_grid(surplus_area, critical, resolution = "polity")
+  ctry_area <- whep::build_n_boundary_country(
+    grid_area,
+    surplus_area,
+    ag_area,
+    nourishment = nourish_area
+  )
+
+  # Convert every territorial input to pure polity_code (zero area_code column)
+  code_map <- c("1" = "ARM-1991-2025", "2" = "AFG-1919-2025")
+  to_polity <- function(df) {
+    df |>
+      dplyr::mutate(
+        polity_code = unname(code_map[as.character(.data$area_code)])
+      ) |>
+      dplyr::select(-"area_code")
+  }
+  surplus_pol <- to_polity(surplus_area)
+  ag_pol <- to_polity(ag_area)
+  nourish_pol <- to_polity(nourish_area)
+  testthat::expect_false("area_code" %in% names(surplus_pol))
+
+  grid_pol <- .nbc_grid(surplus_pol, critical)
+  pol_exc_pol <- .nbc_grid(surplus_pol, critical, resolution = "polity")
+  ctry_pol <- whep::build_n_boundary_country(
+    grid_pol,
+    surplus_pol,
+    ag_pol,
+    nourishment = nourish_pol
+  )
+
+  testthat::expect_true("polity_code" %in% names(grid_pol))
+  testthat::expect_false("area_code" %in% names(grid_pol))
+  testthat::expect_true("polity_code" %in% names(pol_exc_pol))
+  testthat::expect_false("area_code" %in% names(pol_exc_pol))
+  testthat::expect_true("polity_code" %in% names(ctry_pol$country))
+  testthat::expect_false("area_code" %in% names(ctry_pol$country))
+
+  # Conservation invariant: zero reconciliation gap to cell exceedance
+  testthat::expect_equal(
+    ctry_pol$diagnostics$exceedance_gap_n_t,
+    0,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sum(ctry_pol$country$exceedance_n_t),
+    sum(pol_exc_pol$exceedance_n_t),
+    tolerance = 1e-12
+  )
+
+  # Exact numeric parity with area_code-keyed runs
+  num_cols <- c(
+    "exceedance_n_t",
+    "input_std_n_t",
+    "excess_share_of_inputs",
+    "positive_surplus_n_t",
+    "exceeding_surplus_n_t",
+    "beyond_share",
+    "ag_area_ha"
+  )
+  area_cmp <- ctry_area$country |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::arrange(.data$year, .data$polity_code)
+  pol_cmp <- dplyr::arrange(ctry_pol$country, .data$year, .data$polity_code)
+  testthat::expect_equal(
+    pol_cmp[num_cols],
+    area_cmp[num_cols],
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    as.character(pol_cmp$sjos_class),
+    as.character(area_cmp$sjos_class)
+  )
+})
