@@ -405,7 +405,7 @@ that tonnage difference in CBS items 5001-5003, which no commodity
 balance carries: item 1293's unbacked tonnage, screened by
 \code{method_unbacked_quantity} (#1023), and three CBS names with no
 \code{item_cbs_code}. On the tonnes that do reach a trade matrix the two
-versions differ by 0.056\%. \code{.clean_bilateral_trade()} reads either schema.
+versions differ by 0.056\%.
 }
 }
 

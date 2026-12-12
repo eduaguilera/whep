@@ -473,14 +473,11 @@ testthat::test_that("get_processing_coefs takes trade_recovery", {
 # `production = slaughtered + export - import` collapsed to `slaughtered`.
 .fake_livestock_btd <- function() {
   tibble::tribble(
-    ~area_code, ~area_code_p, ~year, ~Element, ~unit,       ~value,
-    231L,       9L,           2010L, "Export", "Head",      40,
-    231L,       9L,           2010L, "Export", "1000 Head", 5,
-    231L,       9L,           2010L, "Export", "No",        7
-  ) |>
-    dplyr::mutate(
-      item = c("Cattle, non-dairy", "Chickens, broilers", "Bees")
-    )
+    ~area_code, ~area_code_partner, ~year, ~element, ~item_cbs_code, ~unit,       ~value,
+    231L,       9L,                 2010L, "export", 961L,           "Head",      40,
+    231L,       9L,                 2010L, "export", 1053L,          "1000 Head", 5,
+    231L,       9L,                 2010L, "export", 1181L,          "No",        7
+  )
 }
 
 testthat::test_that("livestock trade keeps FAOSTAT's '1000 Head' rows", {

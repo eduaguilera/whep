@@ -638,7 +638,7 @@ read_luh2_landuse <- function(
 }
 
 # The carbon path's shared polycell support (see `.carbon_cell_support()` in
-# R/carbon_balance.R). NOT the centroid country grid: that pin carries only
+# R/spatial_support.R). NOT the centroid country grid: that pin carries only
 # (lon, lat, area_code), so `.normalize_country_grid()` defaulted
 # `cell_area_frac` to 1 and gave a border cell's whole land to one polity (EA4).
 .luh2_read_country_grid <- function() {

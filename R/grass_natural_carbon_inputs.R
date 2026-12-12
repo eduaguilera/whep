@@ -1526,7 +1526,7 @@ build_grass_natural_carbon_inputs <- function(
 }
 
 # The carbon path's shared polycell support (see `.carbon_cell_support()` in
-# R/carbon_balance.R), so the cells this path attaches polities to are exactly
+# R/spatial_support.R), so the cells this path attaches polities to are exactly
 # the cells `read_luh2_landuse()` measured its areas on.
 .gn_read_country_grid <- function() {
   .carbon_cell_support()

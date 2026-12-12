@@ -1405,85 +1405,34 @@ testthat::test_that("get_bilateral_trade rejects an unknown seed method", {
   )
 })
 
-# .match_btd_item_codes / .clean_bilateral_trade -------------------------------
+# .clean_bilateral_trade -------------------------------------------------------
 
-testthat::test_that(".match_btd_item_codes resolves CBS item names", {
-  items <- whep::items_cbs |>
-    dplyr::slice_head(n = 3)
-
-  testthat::expect_equal(
-    .match_btd_item_codes(items$item_cbs_name),
-    items$item_cbs_code
-  )
-})
-
-testthat::test_that(".match_btd_item_codes warns on unmatched items", {
-  known_name <- whep::items_cbs$item_cbs_name[[1]]
-  known_code <- whep::items_cbs$item_cbs_code[[1]]
-  # "Wheat" is a raw FAOSTAT trade name; the CBS name is "Wheat and products".
-  item <- c(known_name, "Wheat", "Wheat", "Maize (corn)")
-
-  testthat::expect_warning(
-    codes <- .match_btd_item_codes(item),
-    "3 rows will be dropped"
-  )
-  testthat::expect_equal(codes, c(known_code, NA, NA, NA))
-})
-
-testthat::test_that(".clean_bilateral_trade resolves every pin item", {
-  # The `bilateral_trade` pin ships pre-harmonized CBS item names, so the
-  # name match must resolve every row. A refreshed pin carrying raw FAOSTAT
-  # trade names ("Wheat" instead of "Wheat and products") would trip this.
-  btd <- tibble::tribble(
-    ~Year, ~area_code, ~area_code_p, ~Element,  ~item,                 ~Unit,    ~Value,
-    2010,  68,         203,          "Export",  "Wheat and products",  "tonnes", 5,
-    2010,  203,        68,           "Import",  "Barley and products", "tonnes", 7,
-    2010,  68,         203,          "Export",  "Sheep",               "Head",   3
-  )
-
-  result <- testthat::expect_no_warning(.clean_bilateral_trade(btd))
-
-  testthat::expect_false(any(is.na(result$item_cbs_code)))
-  testthat::expect_equal(sort(result$unit), c("heads", "tonnes", "tonnes"))
-  testthat::expect_equal(nrow(result), 3)
-})
-
-testthat::test_that(".clean_bilateral_trade reads both published schemas", {
-  # The live pin and `build_detailed_trade()` share exactly one column name,
-  # `area_code` (whep#1122): the pin is CamelCase, keys the partner as
-  # `area_code_p` and carries a CBS item *name*; the producer is snake_case,
-  # keys the partner as `area_code_partner` and carries `item_cbs_code`. The
-  # same flows expressed either way must clean to the same six columns, or a
-  # regenerated pin cannot be published without breaking its reader.
-  pin <- tibble::tribble(
-    ~Year, ~area_code, ~area_code_p, ~Element,  ~item,                 ~Unit,    ~Value,
-    2010,  68,         203,          "Export",  "Wheat and products",  "tonnes", 5,
-    2010,  203,        68,           "Import",  "Barley and products", "tonnes", 7,
-    2010,  68,         203,          "Export",  "Sheep",               "Head",   3
-  )
+testthat::test_that(".clean_bilateral_trade cleans build_detailed_trade schema", {
   producer <- tibble::tribble(
-    ~year, ~area_code, ~area_code_partner, ~element, ~item_cbs, ~item_cbs_code, ~unit,    ~value,
-    2010,  68,         203,                "export", "Wheat and products",  2511, "tonnes", 5,
-    2010,  203,        68,                 "import", "Barley and products", 2513, "tonnes", 7,
-    2010,  68,         203,                "export", "Sheep",                976, "heads",  3
+    ~year, ~area_code, ~area_code_partner, ~element, ~item_cbs,            ~item_cbs_code, ~unit,    ~value,
+    2010,  68,         203,                "export", "Wheat and products",  2511,          "tonnes", 5,
+    2010,  203,        68,                 "import", "Barley and products", 2513,          "tonnes", 7,
+    2010,  68,         203,                "export", "Sheep",                976,          "Head",   3
   )
 
-  from_pin <- testthat::expect_no_warning(.clean_bilateral_trade(pin))
-  from_producer <- testthat::expect_no_warning(
-    .clean_bilateral_trade(producer)
-  )
+  result <- testthat::expect_no_warning(.clean_bilateral_trade(producer))
 
-  testthat::expect_equal(from_producer, from_pin)
+  testthat::expect_named(
+    result,
+    c("year", "from_code", "to_code", "item_cbs_code", "unit", "value")
+  )
+  testthat::expect_equal(result$from_code, c(68L, 68L, 68L))
+  testthat::expect_equal(result$to_code, c(203L, 203L, 203L))
+  testthat::expect_equal(result$item_cbs_code, c(2511L, 2513L, 976L))
+  testthat::expect_equal(result$unit, c("tonnes", "tonnes", "heads"))
+  testthat::expect_equal(result$value, c(5, 7, 3))
 })
 
 testthat::test_that(".clean_bilateral_trade prefers exports in either case", {
-  # `Element` is capitalised on the pin and lower case on the producer, and
-  # the export-preferred deduplication keys on it. Matching only one spelling
-  # would keep both sides of every mirrored flow.
   producer <- tibble::tribble(
     ~year, ~area_code, ~area_code_partner, ~element, ~item_cbs_code, ~unit,    ~value,
     2010,  68,         203,                "export", 2511,           "tonnes", 5,
-    2010,  203,        68,                 "import", 2511,           "tonnes", 9
+    2010,  203,        68,                 "Import", 2511,           "tonnes", 9
   )
 
   result <- .clean_bilateral_trade(producer)
@@ -1495,8 +1444,7 @@ testthat::test_that(".clean_bilateral_trade prefers exports in either case", {
 })
 
 testthat::test_that(".clean_bilateral_trade reports a missing item code", {
-  # An `NA` code is dropped by the CBS inner join exactly as an unresolved
-  # item name is, so the code-keyed schema must report it too.
+  # An `NA` code is dropped by the CBS inner join later on, so report it.
   producer <- tibble::tribble(
     ~year, ~area_code, ~area_code_partner, ~element, ~item_cbs_code, ~unit,    ~value,
     2010,  68,         203,                "export", 2511,           "tonnes", 5,
@@ -1509,7 +1457,7 @@ testthat::test_that(".clean_bilateral_trade reports a missing item code", {
   )
 })
 
-testthat::test_that(".clean_bilateral_trade refuses an unknown schema", {
+testthat::test_that(".clean_bilateral_trade refuses retired or unknown schemas", {
   no_partner <- tibble::tribble(
     ~year, ~area_code, ~element, ~item_cbs_code, ~unit,    ~value,
     2010,  68,         "export", 2511,           "tonnes", 5
@@ -1518,6 +1466,10 @@ testthat::test_that(".clean_bilateral_trade refuses an unknown schema", {
     ~year, ~area_code, ~area_code_partner, ~element, ~unit,    ~value,
     2010,  68,         203,                "export", "tonnes", 5
   )
+  retired_pin <- tibble::tribble(
+    ~Year, ~area_code, ~area_code_p, ~Element, ~item,                ~Unit,    ~Value,
+    2010,  68,         203,          "Export", "Wheat and products", "tonnes", 5
+  )
 
   testthat::expect_error(
     .clean_bilateral_trade(no_partner),
@@ -1525,6 +1477,10 @@ testthat::test_that(".clean_bilateral_trade refuses an unknown schema", {
   )
   testthat::expect_error(
     .clean_bilateral_trade(no_item),
+    class = "whep_btd_schema"
+  )
+  testthat::expect_error(
+    .clean_bilateral_trade(retired_pin),
     class = "whep_btd_schema"
   )
 })

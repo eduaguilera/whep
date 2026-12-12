@@ -190,10 +190,10 @@ test_that("build_grass_availability dispatches lpjml and records the method", {
   expect_equal(unique(av$method_grass), "lpjml")
 })
 
-test_that("build_grass_availability errors on the unimplemented coefficient method", {
+test_that("build_grass_availability rejects unknown methods", {
   expect_error(
     whep::build_grass_availability(method = "coefficient"),
-    "not yet implemented"
+    'must be one of "lpjml"'
   )
 })
 

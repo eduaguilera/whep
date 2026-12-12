@@ -4,7 +4,7 @@
 # Exports the HWSD (Harmonized World Soil Database) map-unit x
 # texture-class attribute table from a local HWSD.SQLite database to the
 # hwsd_data.csv that whep::read_soil_ph() expects (see
-# .read_hwsd_attributes_local() in R/soil_ph.R).
+# .read_hwsd_attributes_local() in R/hwsd_soil.R).
 #
 # This is a ONE-OFF, real-data-dependent script. It is NOT sourced by any
 # build pipeline and NOT run during R CMD check or CI: it needs a local
@@ -25,9 +25,9 @@
 # check that model against.
 ## t_clay (HWSD field T_CLAY, "Topsoil Clay Fraction, % wt.") is exported
 # too: the soil-carbon per-cell clay driver reads it (.cb_hwsd_clay() in
-# R/carbon_balance.R), and an extract written without it made that reader
+# R/spatial_support.R), and an extract written without it made that reader
 # fail with a dplyr missing-column error (whep#596). The whole column set
-# the readers require is named in R/soil_ph.R (.hwsd_ph_columns(),
+# the readers require is named in R/hwsd_soil.R (.hwsd_ph_columns(),
 # .hwsd_texture_columns(), .hwsd_clay_columns()); keep this query a
 # superset of it.
 #

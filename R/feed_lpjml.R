@@ -9,33 +9,26 @@
 
 #' Build grazable grass availability.
 #'
-#' Multi-method wrapper for the grass forage supply ceiling that feeds
-#' allocation. The default `lpjml` method reads pinned LPJmL-derived
-#' managed-grassland net primary production/availability unless custom artifact
-#' data, a custom artifact path, or `run_dir` points to local inputs;
-#' `coefficient` applies a per-area grass-yield coefficient and is not yet
-#' implemented (it needs a `grass_yield_coef` dataset).
+#' Wrapper for the grass forage supply ceiling that feeds allocation. The
+#' `lpjml` method reads pinned LPJmL-derived managed-grassland net primary
+#' production/availability unless custom artifact data, a custom artifact path,
+#' or `run_dir` points to local inputs.
 #'
-#' @param method Grass-availability method, `"lpjml"` or `"coefficient"`.
-#' @param ... Passed to the selected method's builder, e.g.
-#'   [build_grass_availability_lpjml()].
+#' @param method Grass-availability method; currently `"lpjml"`.
+#' @param ... Passed to [build_grass_availability_lpjml()].
 #' @return A tibble of grass availability with a `method_grass` column
 #'   recording the method used.
 #' @export
 #' @examples
 #' build_grass_availability(method = "lpjml", example = TRUE)
 build_grass_availability <- function(
-  method = c("lpjml", "coefficient"),
+  method = "lpjml",
   ...
 ) {
   method <- rlang::arg_match(method)
   out <- switch(
     method,
-    lpjml = build_grass_availability_lpjml(...),
-    coefficient = cli::cli_abort(c(
-      "The {.val coefficient} grass method is not yet implemented.",
-      i = "It needs a {.field grass_yield_coef} dataset (a methodological choice)."
-    ))
+    lpjml = build_grass_availability_lpjml(...)
   )
   dplyr::mutate(out, method_grass = method)
 }

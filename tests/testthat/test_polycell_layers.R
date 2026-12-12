@@ -566,3 +566,29 @@ testthat::test_that("reading a pin behind the vocabulary names the missing polit
     .package = "whep"
   )
 })
+
+testthat::test_that(".half_degree_centre snaps positive, negative, and jittered coords", {
+  # Canonical half-degree centres with terra::xyFromCell() float drift
+  testthat::expect_identical(
+    whep:::.half_degree_centre(c(
+      -179.75,
+      -130.24999999999994,
+      -0.25,
+      0.25,
+      179.75
+    )),
+    c(-179.75, -130.25, -0.25, 0.25, 179.75)
+  )
+
+  # Quarter-degree LUH2 centres collapse onto their enclosing 0.5-degree cell
+  testthat::expect_identical(
+    whep:::.half_degree_centre(c(-0.375, -0.125, 0.125, 0.375)),
+    c(-0.25, -0.25, 0.25, 0.25)
+  )
+
+  # Near-zero negative coordinates stay in the [-0.5, 0) cell
+  testthat::expect_identical(
+    whep:::.half_degree_centre(c(-1e-15, 0, 1e-15)),
+    c(-0.25, 0.25, 0.25)
+  )
+})

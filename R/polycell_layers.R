@@ -144,20 +144,6 @@ glwd_water_fraction <- function(glwd_dir, cells = NULL) {
   ))
 }
 
-# Snap a raster-derived coordinate onto WHEP's canonical half-degree centre,
-# `k * 0.5 + 0.25`, which is how `.pcs_cells_sf()` forms it.
-#
-# `terra::xyFromCell()` accumulates float error walking out from the raster
-# origin, so a centre it reports as -130.25 is -130.24999999999994. That prints
-# identically and compares FALSE, and the water layer joins to the polycells on
-# `c("lon", "lat")` -- so without this the join matched 36 of 720 longitudes,
-# `inland_water_ha` came out 0.00 Mha worldwide, and every hectare of inland
-# water was silently booked as land. Nothing errored: a missing water row is
-# legitimately "this cell is dry".
-.glwd_snap <- function(x) {
-  floor(x / 0.5) * 0.5 + 0.25
-}
-
 .glwd_water_classes <- function(version) {
   if (version == "v2") {
     return(c(lake = 1L, lake = 2L, lake = 3L, river = 7L))
@@ -216,8 +202,8 @@ glwd_water_fraction <- function(glwd_dir, cells = NULL) {
     xy <- terra::xyFromCell(frac, seq_len(terra::ncell(frac)))
     values <- terra::values(frac)[, 1L]
     return(tibble::tibble(
-      lon = .glwd_snap(xy[, 1L]),
-      lat = .glwd_snap(xy[, 2L]),
+      lon = .half_degree_centre(xy[, 1L]),
+      lat = .half_degree_centre(xy[, 2L]),
       water_frac = pmin(1, pmax(0, dplyr::coalesce(values, 0)))
     ))
   }
@@ -759,8 +745,14 @@ read_polycell_support <- function(
     dplyr::arrange(.data$lon, .data$lat)
 }
 
+# Snap a coordinate onto WHEP's canonical half-degree centre, `k * 0.5 + 0.25`,
+# which is how `.pcs_cells_sf()` forms it. Used both to aggregate LUH2's
+# 0.25-degree centres and to remove float drift from `terra::xyFromCell()`
+# (e.g. -130.24999999999994 vs -130.25, which broke exact `c("lon", "lat")`
+# joins against polycells). Dividing directly by 0.5 avoids the mantissa loss
+# near zero that an `(x + 180)` shift introduces.
 .half_degree_centre <- function(x) {
-  floor((x + 180) / 0.5) * 0.5 - 180 + 0.25
+  floor(x / 0.5) * 0.5 + 0.25
 }
 
 
