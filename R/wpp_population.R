@@ -92,11 +92,8 @@ read_wpp_population <- function(
 }
 
 .resolve_wpp_dir <- function(dir = NULL) {
-  resolved <- dir %||% Sys.getenv("WHEP_WPP_DIR")
-  if (.has_path(resolved)) {
-    return(resolved)
-  }
-  .wpp_cache_dir()
+  .resolve_whep_path(dir, "WHEP_WPP_DIR", required = FALSE) %||%
+    .wpp_cache_dir()
 }
 
 # Read the CSV, downloading it on first use. `download` is injected so the

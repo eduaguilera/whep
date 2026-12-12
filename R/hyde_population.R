@@ -111,14 +111,12 @@ read_hyde_population <- function(
 
 # Resolve the HYDE data directory from the argument, else the env var.
 .resolve_hyde_dir <- function(hyde_dir) {
-  resolved <- hyde_dir %||% Sys.getenv("WHEP_HYDE_DIR")
-  if (!.has_path(resolved)) {
-    cli::cli_abort(c(
-      "No HYDE population directory available.",
-      i = "Pass {.arg hyde_dir} or set {.envvar WHEP_HYDE_DIR}."
-    ))
-  }
-  resolved
+  .resolve_whep_path(
+    hyde_dir,
+    "WHEP_HYDE_DIR",
+    label = "HYDE population directory",
+    arg = "hyde_dir"
+  )
 }
 
 # HYDE ZIPs are named by AD/BC year string; only AD (>= 1) years are handled.

@@ -2,26 +2,28 @@
 # data.table symbols (.N, .SD, ., ..) and package-internal dt variables.
 #
 # Nothing generates this list -- it is hand-maintained, file-grouped prose plus
-# strings, and `devtools::document()` never touches it. Two invariants keep it
+# strings, and `devtools::document()` never touches it. It is split into
+# multiple `utils::globalVariables()` calls so each `c(...)` stays small enough
+# for `lintr >= 3.3`'s XML AST linters (#1346, #1677). Two invariants keep it
 # workable with many branches in flight, and `tests/testthat/test_utils.R`
 # asserts both (#1129):
 #
-#   1. This file contains nothing but the one `utils::globalVariables()` call.
+#   1. This file contains nothing but `utils::globalVariables()` calls.
 #      That is what makes the `R/utils.R merge=union` line in `.gitattributes`
 #      safe: union merge keeps both sides of a conflicting hunk, which is the
 #      right answer for an allowlist of strings -- order carries no meaning and
 #      `globalVariables()` drops duplicates -- and the wrong answer for
 #      anything else. A helper belongs in another file.
-#   2. The list ends in the `NULL` sentinel below, so every entry line is
+#   2. Every `c(...)` list ends in a `NULL` sentinel, so every entry line is
 #      comma-terminated. Without it, two branches that each append a block
 #      merge into `"last of A"` followed by `"first of B"` with no comma
 #      between them -- a syntax error, which union merge would introduce
 #      silently. `c()` drops the `NULL`, so the sentinel costs nothing.
 #
-# Append new symbols as a block at the end, above the sentinel, preceded by a
-# comment naming the file and what the symbols are for. Do not reorder or
-# alphabetise: the file-grouped comments are the only thing making 2000 lines
-# reviewable.
+# Append new symbols as a block at the end of the final call, above the
+# sentinel, preceded by a comment naming the file and what the symbols are for.
+# Do not reorder or alphabetise: the file-grouped comments are the only thing
+# making 2000 lines reviewable.
 
 utils::globalVariables(
   c(
@@ -128,6 +130,12 @@ utils::globalVariables(
     "hi_correction_factor",
     "residue_dm_t",
     "method_residue",
+    NULL
+  )
+)
+
+utils::globalVariables(
+  c(
     "root_dm_t",
     "root_shoot_ratio",
     "bg_biomass_dm_kg_ha",
@@ -220,6 +228,12 @@ utils::globalVariables(
     "total_nonsymbiotic_bnf_t",
     "total_bnf_t",
     ".bnf_row",
+    NULL
+  )
+)
+
+utils::globalVariables(
+  c(
     # residue_destiny.R
     "region_krausmann",
     "region_un_sub",
@@ -320,6 +334,12 @@ utils::globalVariables(
     ".grp_pos",
     ".is_miss_tmp",
     ".lambda",
+    NULL
+  )
+)
+
+utils::globalVariables(
+  c(
     ".all_na",
     ".na",
     ".n_rates",
@@ -415,6 +435,12 @@ utils::globalVariables(
     "feed_share",
     "feed_total",
     "fertiliser_N",
+    NULL
+  )
+)
+
+utils::globalVariables(
+  c(
     "final_value_processed",
     "fixation",
     "food",
@@ -510,6 +536,12 @@ utils::globalVariables(
     "Livestock_cat",
     "Livestock_density",
     "livestock_mono",
+    NULL
+  )
+)
+
+utils::globalVariables(
+  c(
     "Livestock_name",
     "livestock_rum",
     "Livestock_type",
@@ -605,6 +637,12 @@ utils::globalVariables(
     "Prod_MgN",
     "Prod_MgN_total",
     "prod_type",
+    NULL
+  )
+)
+
+utils::globalVariables(
+  c(
     "prod_ygpit_mg",
     "Prod_ygpit_Mg",
     "Product_fraction",
@@ -700,6 +738,12 @@ utils::globalVariables(
     "target_area",
     "target_area_name",
     "target_fd",
+    NULL
+  )
+)
+
+utils::globalVariables(
+  c(
     "target_item",
     "type",
     "Typologie",
@@ -777,6 +821,12 @@ utils::globalVariables(
     "irrigated_sum",
     "rainfed_sum",
     "type_pot",
+    NULL
+  )
+)
+
+utils::globalVariables(
+  c(
     # spatialize.R — dplyr NSE cols
     "..out_cols",
     ".GRP",
@@ -874,6 +924,12 @@ utils::globalVariables(
     "n_intake",
     "nex_kg_n_head_yr",
     "cat_base",
+    NULL
+  )
+)
+
+utils::globalVariables(
+  c(
     "n_ret_category",
     "n_retention_frac",
     "n2o_leaching",
@@ -974,6 +1030,12 @@ utils::globalVariables(
     "contribution",
     "supply_lo",
     "supply_hi",
+    NULL
+  )
+)
+
+utils::globalVariables(
+  c(
     # redistribute_feed cap / reroute internals
     "avail_limit",
     "total_intake",
@@ -1065,6 +1127,12 @@ utils::globalVariables(
     "root_c_mg",
     "manure_c_mg",
     "weed_c_mg",
+    NULL
+  )
+)
+
+utils::globalVariables(
+  c(
     # .sci_sum_components() pre-masks c_mass_mg by input_type into these four
     # dot-prefixed data.table columns, then sums them per cell.
     ".residue",
@@ -1187,6 +1255,12 @@ utils::globalVariables(
     "external_dependency",
     "feed_import",
     "fertilizer",
+    NULL
+  )
+)
+
+utils::globalVariables(
+  c(
     "fertilizer_N",
     "fertilizer_dependency",
     "imported_mg_n",
@@ -1265,6 +1339,12 @@ utils::globalVariables(
     "contribution_per_yr_mgn",
     "rolling_mgn",
     "net_mgn",
+    NULL
+  )
+)
+
+utils::globalVariables(
+  c(
     # input_output_plots.R (per-ha normalization + accumulation term)
     # typology files (land-use panel, decomposition, kgN/ha, self-sufficiency)
     "arable_ha",
@@ -1352,6 +1432,12 @@ utils::globalVariables(
     "sq_ymax",
     "label_x",
     "label_y",
+    NULL
+  )
+)
+
+utils::globalVariables(
+  c(
     # intensification_specialization_plot.R (period-wide pivoted columns +
     # per-province system productivity)
     "1865-1870",
@@ -1528,6 +1614,12 @@ utils::globalVariables(
     "national_value",
     "state_sum",
     "to_whep",
+    NULL
+  )
+)
+
+utils::globalVariables(
+  c(
     # admin_stats_eurostat.R (#1000) — Eurostat SDMX-CSV columns and reader intermediates
     "conf_status",
     "geo",
@@ -1628,6 +1720,12 @@ utils::globalVariables(
     "tied_top",
     "tier",
     "value_from",
+    NULL
+  )
+)
+
+utils::globalVariables(
+  c(
     # admin_shares_gate.R (#1000) — three-tier seam gate on a back-cast
     # share table (identity at the anchor, seam log-ratio vs. the
     # observed distribution, cell-level smoke test)
@@ -1718,6 +1816,12 @@ utils::globalVariables(
     "unit_mc_rf",
     "unit_rf",
     "unit_rf_land",
+    NULL
+  )
+)
+
+utils::globalVariables(
+  c(
     # admin_shares_gate.R (#1000, T29b) — the tier-B hold-out leg
     "anchor_year",
     "n_units_gated",
@@ -1839,6 +1943,12 @@ utils::globalVariables(
     ".lineage_row",
     "lineage_polity_code",
     "method_polity_lineage",
+    NULL
+  )
+)
+
+utils::globalVariables(
+  c(
     # soil_carbon_inputs.R (#1006) — the nitrogen that travels with each
     # carbon component so an input C:N can be formed, and the data.table
     # masks `.sci_sum_components()` builds to total ONLY the components whose
@@ -2002,6 +2112,12 @@ utils::globalVariables(
     "i.near",
     "i.own",
     "i.total",
+    NULL
+  )
+)
+
+utils::globalVariables(
+  c(
     # consolidate_sources.R (issue 393) -- the scope-key match that resolves a
     # (source, category)-keyed priority entry to a rank, and the continuity
     # exemption mask that keeps a deliberately sparse source's anchors

@@ -407,15 +407,11 @@
 # region_krausmann for the recovery rate, UN M49 sub-region for the feed-use
 # fraction. They are different vocabularies on purpose (see
 # .residue_destiny_recovery): region_UN_sub -> region_HANPP is not 1:1.
-.residue_destiny_regions <- function(regions = whep::regions_full) {
-  regions |>
-    dplyr::transmute(
-      area_code = .data$code,
-      region_krausmann = .data$region_krausmann,
-      region_un_sub = .data$region_UN_sub
-    ) |>
-    dplyr::filter(!is.na(.data$area_code)) |>
-    dplyr::distinct(.data$area_code, .keep_all = TRUE)
+.residue_destiny_regions <- function(regions = NULL) {
+  .area_region_attributes(
+    cols = c("region_krausmann", "region_un_sub"),
+    regions = regions
+  )
 }
 
 # Residue that recovers nothing leaves the balance entirely: all of it stays on

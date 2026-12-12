@@ -1176,3 +1176,67 @@ testthat::test_that("prepare_upload.R stamps polities_sha256 on polity-keyed pin
   meta_other <- pins::pin_meta(board, "unrelated-pin")
   testthat::expect_null(meta_other$user$polities_sha256)
 })
+
+testthat::test_that(".resolve_whep_path honours explicit path over env var", {
+  withr::local_envvar(WHEP_TEST_PATH_DIR = "/from/env")
+
+  testthat::expect_identical(
+    whep:::.resolve_whep_path("/from/arg", "WHEP_TEST_PATH_DIR"),
+    "/from/arg"
+  )
+  testthat::expect_identical(
+    whep:::.resolve_whep_path(NULL, "WHEP_TEST_PATH_DIR"),
+    "/from/env"
+  )
+})
+
+testthat::test_that(".resolve_whep_path handles unset paths and error metadata", {
+  withr::local_envvar(WHEP_TEST_PATH_DIR = "")
+
+  testthat::expect_null(
+    whep:::.resolve_whep_path(NULL, "WHEP_TEST_PATH_DIR", required = FALSE)
+  )
+  testthat::expect_error(
+    whep:::.resolve_whep_path(
+      NULL,
+      "WHEP_TEST_PATH_DIR",
+      label = "test raster directory",
+      arg = "test_dir",
+      hint = c(i = "See {.file download_test.R}."),
+      class = "whep_test_missing_dir"
+    ),
+    "No test raster directory available.*test_dir.*WHEP_TEST_PATH_DIR.*download_test\\.R",
+    class = "whep_test_missing_dir"
+  )
+
+  # Empty explicit path does not fall back to a populated env var
+  withr::local_envvar(WHEP_TEST_PATH_DIR = "/from/env")
+  testthat::expect_null(
+    whep:::.resolve_whep_path("", "WHEP_TEST_PATH_DIR", required = FALSE)
+  )
+})
+
+testthat::test_that(".resolve_whep_path checks directory existence when requested", {
+  existing <- withr::local_tempdir()
+  missing <- file.path(existing, "does-not-exist")
+
+  testthat::expect_identical(
+    whep:::.resolve_whep_path(
+      existing,
+      "WHEP_TEST_PATH_DIR",
+      must_exist = TRUE
+    ),
+    existing
+  )
+  testthat::expect_error(
+    whep:::.resolve_whep_path(
+      missing,
+      "WHEP_TEST_PATH_DIR",
+      must_exist = TRUE,
+      label = "test raster directory",
+      class = "whep_test_missing_dir"
+    ),
+    "does not exist",
+    class = "whep_test_missing_dir"
+  )
+})

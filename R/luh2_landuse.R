@@ -328,7 +328,7 @@ read_luh2_landuse <- function(
 }
 
 .luh2_states_dir <- function() {
-  Sys.getenv("WHEP_LUH2_DIR", "")
+  .resolve_whep_path(NULL, "WHEP_LUH2_DIR", required = FALSE) %||% ""
 }
 
 # -- states.nc reader (pin payload and local fallback alike) ------------------

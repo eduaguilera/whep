@@ -75,175 +75,18 @@ fill_linear <- function(
   .by = NULL,
   .copy = TRUE
 ) {
-  value_col_name <- rlang::as_name(rlang::enquo(value_col))
-  time_col_name <- rlang::as_name(rlang::enquo(time_col))
-  source_col_name <- paste0("source_", value_col_name)
-  by_cols <- .by %||% character(0)
-
-  if (!rlang::is_bool(log_space)) {
-    cli::cli_abort("`log_space` must be a single `TRUE` or `FALSE`.")
-  }
-
-  cols <- list(
-    value = value_col_name,
-    time = time_col_name,
-    source = source_col_name,
-    by = by_cols
-  )
-  opts <- list(
+  .dt_to_tibble(.fill_linear_dt(
+    data = data,
+    value_col = {{ value_col }},
+    time_col = {{ time_col }},
     interpolate = interpolate,
     log_space = log_space,
     fill_forward = fill_forward,
-    fill_backward = fill_backward
-  )
-
-  n <- nrow(data)
-  if (n == 0L) {
-    data[[source_col_name]] <- character(0)
-    return(data)
-  }
-
-  # Convert once and reuse for both duplicate check and main work
-  is_dt <- data.table::is.data.table(data)
-  dt_work <- if (is_dt && .copy) {
-    data.table::copy(data)
-  } else if (is_dt) {
-    data.table::setalloccol(data)
-    data
-  } else {
-    data.table::as.data.table(data)
-  }
-
-  # Fast duplicate check
-  dup_cols <- c(by_cols, time_col_name)
-  if (anyDuplicated(dt_work[, ..dup_cols]) > 0L) {
-    dups <- dt_work[, .(n = .N), by = dup_cols][n > 1]
-    if (nrow(dups) > 0) {
-      caller <- tryCatch(
-        deparse(sys.call(sys.parent(1L))),
-        error = function(e) "unknown"
-      )
-      cli::cli_warn(
-        "Duplicate {time_col_name} values found within groups. \\
-        {nrow(dups)} group/time combination(s) have more than one row. \\
-        [called from: {caller}]"
-      )
-    }
-  }
-
-  # No groups: single series, sorted by time first (see the helper).
-  if (length(by_cols) == 0L) {
-    return(.fill_linear_ungrouped(data, cols, opts, value_smooth_window))
-  }
-
-  # Grouped path: fully vectorized using nafill + boundary correction.
-  # Avoids any per-group R expression evaluation (2M+ groups).
-  # ~3x faster than data.table by= with R body.
-  use_smoothing <- !is.null(value_smooth_window)
-
-  if (use_smoothing) {
-    # Smoothing requires per-group evaluation; fall back to by= path.
-    return(.fill_linear_by_group(
-      dt_work,
-      cols,
-      opts,
-      value_smooth_window,
-      is_dt
-    ))
-  }
-
-  dt <- dt_work
-  sort_cols <- c(by_cols, time_col_name)
-  .ensure_sorted_by(dt, sort_cols)
-
-  val <- dt[[value_col_name]]
-  tm <- as.numeric(dt[[time_col_name]])
-  nn <- length(val)
-  is_na <- is.na(val)
-
-  # Group boundaries via rleid on the by columns
-  grp <- data.table::rleidv(dt, cols = by_cols)
-
-  # Global nafill — crosses group boundaries (fixed below)
-  locf_raw <- data.table::nafill(val, "locf")
-  nocb_raw <- data.table::nafill(val, "nocb")
-
-  # Track which non-NA each fill came from via index-nafill
-  valid_idx <- data.table::fifelse(!is_na, seq_len(nn), NA_integer_)
-  locf_idx <- data.table::nafill(valid_idx, "locf")
-  nocb_idx <- data.table::nafill(valid_idx, "nocb")
-
-  # Discard fills that crossed a group boundary
-  locf_ok <- !is.na(locf_idx) & grp[locf_idx] == grp
-  nocb_ok <- !is.na(nocb_idx) & grp[nocb_idx] == grp
-
-  locf <- data.table::fifelse(locf_ok, locf_raw, NA_real_)
-  nocb <- data.table::fifelse(nocb_ok, nocb_raw, NA_real_)
-
-  # Fill result + source
-  filled <- val
-  source <- data.table::fifelse(is_na, "Gap not filled", "Original")
-
-  # Interpolation (NAs with valid values both before and after in group)
-  if (interpolate) {
-    time_valid <- data.table::fifelse(!is_na, tm, NA_real_)
-    tl <- data.table::fifelse(
-      locf_ok,
-      data.table::nafill(time_valid, "locf"),
-      NA_real_
-    )
-    tn <- data.table::fifelse(
-      nocb_ok,
-      data.table::nafill(time_valid, "nocb"),
-      NA_real_
-    )
-    denom <- tn - tl
-    frac <- data.table::fifelse(
-      !is.na(denom) & denom != 0,
-      (tm - tl) / denom,
-      NA_real_
-    )
-    interp <- locf + (nocb - locf) * frac
-    if (log_space) {
-      interp_log <- .loglinear_interp(tm, tl, tn, locf, nocb)
-      use_log <- !is.na(interp_log)
-      interp <- data.table::fifelse(use_log, interp_log, interp)
-    }
-    mask <- is_na & !is.na(interp) & locf_ok & nocb_ok
-    filled[mask] <- interp[mask]
-    if (log_space) {
-      source[mask] <- data.table::fifelse(
-        use_log[mask],
-        "Log-linear interpolation",
-        "Linear interpolation"
-      )
-    } else {
-      source[mask] <- "Linear interpolation"
-    }
-  }
-
-  # Carry backward (NAs before first valid in group)
-  if (fill_backward) {
-    mask <- is_na & !locf_ok & nocb_ok
-    filled[mask] <- nocb[mask]
-    source[mask] <- "First value carried backwards"
-  }
-
-  # Carry forward (NAs after last valid in group)
-  if (fill_forward) {
-    mask <- is_na & locf_ok & !nocb_ok
-    filled[mask] <- locf[mask]
-    source[mask] <- "Last value carried forward"
-  }
-
-  data.table::set(dt, j = value_col_name, value = filled)
-  data.table::set(dt, j = source_col_name, value = source)
-  data.table::setcolorder(dt, names(data))
-  if (is_dt) {
-    dt
-  } else {
-    .dt_to_tibble(dt)
-  }
+    fill_backward = fill_backward,
+    value_smooth_window = value_smooth_window,
+    .by = .by,
+    .copy = .copy
+  ))
 }
 
 #' Interpolate anchor points at arbitrary output positions.
@@ -339,6 +182,186 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
   .interp_vec_apply_log(anchors, xout, linear, method)
 }
 
+# Internal data.table core behind `fill_linear()`. Returns a `data.table` so
+# hot internal pipelines (`R/build_production.R`, `R/cbs_history.R`, etc.) can
+# chain `.copy = FALSE` calls without tibble round-trips, while exported
+# `fill_linear()` always converts the result to a tibble.
+.fill_linear_dt <- function(
+  data,
+  value_col,
+  time_col = year,
+  interpolate = TRUE,
+  log_space = FALSE,
+  fill_forward = TRUE,
+  fill_backward = TRUE,
+  value_smooth_window = NULL,
+  .by = NULL,
+  .copy = TRUE
+) {
+  value_col_name <- rlang::as_name(rlang::enquo(value_col))
+  time_col_name <- rlang::as_name(rlang::enquo(time_col))
+  source_col_name <- paste0("source_", value_col_name)
+  by_cols <- .by %||% character(0)
+
+  if (!rlang::is_bool(log_space)) {
+    cli::cli_abort("`log_space` must be a single `TRUE` or `FALSE`.")
+  }
+
+  cols <- list(
+    value = value_col_name,
+    time = time_col_name,
+    source = source_col_name,
+    by = by_cols
+  )
+  opts <- list(
+    interpolate = interpolate,
+    log_space = log_space,
+    fill_forward = fill_forward,
+    fill_backward = fill_backward
+  )
+
+  orig_names <- names(data)
+  is_dt <- data.table::is.data.table(data)
+  dt_work <- if (is_dt && .copy) {
+    data.table::copy(data)
+  } else if (is_dt) {
+    data.table::setalloccol(data)
+    data
+  } else {
+    data.table::as.data.table(data)
+  }
+
+  if (nrow(dt_work) == 0L) {
+    data.table::set(dt_work, j = source_col_name, value = character(0))
+    return(dt_work)
+  }
+
+  # Fast duplicate check
+  dup_cols <- c(by_cols, time_col_name)
+  if (anyDuplicated(dt_work[, ..dup_cols]) > 0L) {
+    dups <- dt_work[, .(n = .N), by = dup_cols][n > 1]
+    if (nrow(dups) > 0) {
+      caller <- tryCatch(
+        deparse(sys.call(sys.parent(1L))),
+        error = function(e) "unknown"
+      )
+      cli::cli_warn(
+        "Duplicate {time_col_name} values found within groups. \\
+        {nrow(dups)} group/time combination(s) have more than one row. \\
+        [called from: {caller}]"
+      )
+    }
+  }
+
+  # No groups: single series, sorted by time first (see the helper).
+  if (length(by_cols) == 0L) {
+    return(.fill_linear_ungrouped(dt_work, cols, opts, value_smooth_window))
+  }
+
+  # Grouped path: fully vectorized using nafill + boundary correction.
+  # Avoids any per-group R expression evaluation (2M+ groups).
+  # ~3x faster than data.table by= with R body.
+  if (!is.null(value_smooth_window)) {
+    # Smoothing requires per-group evaluation; fall back to by= path.
+    return(.fill_linear_by_group(
+      dt_work,
+      cols,
+      opts,
+      value_smooth_window,
+      orig_names
+    ))
+  }
+
+  dt <- dt_work
+  sort_cols <- c(by_cols, time_col_name)
+  .ensure_sorted_by(dt, sort_cols)
+
+  val <- dt[[value_col_name]]
+  tm <- as.numeric(dt[[time_col_name]])
+  nn <- length(val)
+  is_na <- is.na(val)
+
+  # Group boundaries via rleid on the by columns
+  grp <- data.table::rleidv(dt, cols = by_cols)
+
+  # Global nafill — crosses group boundaries (fixed below)
+  locf_raw <- data.table::nafill(val, "locf")
+  nocb_raw <- data.table::nafill(val, "nocb")
+
+  # Track which non-NA each fill came from via index-nafill
+  valid_idx <- data.table::fifelse(!is_na, seq_len(nn), NA_integer_)
+  locf_idx <- data.table::nafill(valid_idx, "locf")
+  nocb_idx <- data.table::nafill(valid_idx, "nocb")
+
+  # Discard fills that crossed a group boundary
+  locf_ok <- !is.na(locf_idx) & grp[locf_idx] == grp
+  nocb_ok <- !is.na(nocb_idx) & grp[nocb_idx] == grp
+
+  locf <- data.table::fifelse(locf_ok, locf_raw, NA_real_)
+  nocb <- data.table::fifelse(nocb_ok, nocb_raw, NA_real_)
+
+  # Fill result + source
+  filled <- val
+  source <- data.table::fifelse(is_na, "Gap not filled", "Original")
+
+  # Interpolation (NAs with valid values both before and after in group)
+  if (interpolate) {
+    time_valid <- data.table::fifelse(!is_na, tm, NA_real_)
+    tl <- data.table::fifelse(
+      locf_ok,
+      data.table::nafill(time_valid, "locf"),
+      NA_real_
+    )
+    tn <- data.table::fifelse(
+      nocb_ok,
+      data.table::nafill(time_valid, "nocb"),
+      NA_real_
+    )
+    denom <- tn - tl
+    frac <- data.table::fifelse(
+      !is.na(denom) & denom != 0,
+      (tm - tl) / denom,
+      NA_real_
+    )
+    interp <- locf + (nocb - locf) * frac
+    if (log_space) {
+      interp_log <- .loglinear_interp(tm, tl, tn, locf, nocb)
+      use_log <- !is.na(interp_log)
+      interp <- data.table::fifelse(use_log, interp_log, interp)
+    }
+    mask <- is_na & !is.na(interp) & locf_ok & nocb_ok
+    filled[mask] <- interp[mask]
+    if (log_space) {
+      source[mask] <- data.table::fifelse(
+        use_log[mask],
+        "Log-linear interpolation",
+        "Linear interpolation"
+      )
+    } else {
+      source[mask] <- "Linear interpolation"
+    }
+  }
+
+  # Carry backward (NAs before first valid in group)
+  if (fill_backward) {
+    mask <- is_na & !locf_ok & nocb_ok
+    filled[mask] <- nocb[mask]
+    source[mask] <- "First value carried backwards"
+  }
+
+  # Carry forward (NAs after last valid in group)
+  if (fill_forward) {
+    mask <- is_na & locf_ok & !nocb_ok
+    filled[mask] <- locf[mask]
+    source[mask] <- "Last value carried forward"
+  }
+
+  data.table::set(dt, j = value_col_name, value = filled)
+  data.table::set(dt, j = source_col_name, value = source)
+  data.table::setcolorder(dt, orig_names)
+  dt
+}
+
 # Fallback grouped path for the smoothing case (rare): a centered moving average
 # has to be taken per group, so this path evaluates one R expression per group
 # instead of the fully vectorized `nafill()` route in `fill_linear()`. It runs
@@ -350,7 +373,7 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
   cols,
   opts,
   value_smooth_window,
-  is_dt
+  orig_names
 ) {
   dt <- data
   by_cols <- cols$by
@@ -371,12 +394,8 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
     .SDcols = c(cols$value, cols$time)
   ]
 
-  data.table::setcolorder(dt, names(data))
-  if (is_dt) {
-    dt
-  } else {
-    .dt_to_tibble(dt)
-  }
+  data.table::setcolorder(dt, orig_names)
+  dt
 }
 
 # Ungrouped `fill_linear()`: one single series. Carrying forward, carrying
@@ -387,21 +406,21 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
 # is what the grouped path already did through `setkeyv()`, so both paths now
 # return their rows in key order. `method = "radix"` matches its C-locale
 # ordering, so a character time column sorts the same way on either path.
-.fill_linear_ungrouped <- function(data, cols, opts, value_smooth_window) {
-  ord <- order(data[[cols$time]], method = "radix")
+.fill_linear_ungrouped <- function(dt, cols, opts, value_smooth_window) {
+  ord <- order(dt[[cols$time]], method = "radix")
   if (!identical(ord, seq_along(ord))) {
-    data <- data[ord, , drop = FALSE]
+    dt <- dt[ord]
   }
-  orig_vals <- data[[cols$value]]
+  orig_vals <- dt[[cols$value]]
   res <- .fill_linear_vec(
     orig_vals,
     .smooth_centered(orig_vals, value_smooth_window),
-    data[[cols$time]],
+    dt[[cols$time]],
     opts
   )
-  data[[cols$value]] <- res$value
-  data[[cols$source]] <- res$source
-  data
+  data.table::set(dt, j = cols$value, value = res$value)
+  data.table::set(dt, j = cols$source, value = res$source)
+  dt
 }
 
 # Centered moving average applied before gap-filling, or the values untouched
@@ -1166,12 +1185,8 @@ fill_proxy_growth <- function(
   if (verbose) {
     n_orig <- sum(is.na(original_data[[value_col]]))
     n_final <- sum(is.na(result[[value_col]]))
-    message(
-      "Total filled: ",
-      n_orig - n_final,
-      " out of ",
-      n_orig,
-      " missing values"
+    cli::cli_inform(
+      "Total filled: {n_orig - n_final} out of {n_orig} missing values"
     )
   }
   result
@@ -1223,7 +1238,7 @@ fill_proxy_growth <- function(
   obs_col <- paste0("n_obs_", idx, "_", spec$spec_name)
 
   if (verbose) {
-    message("Calculating growth rates for: ", spec$spec_name)
+    cli::cli_inform("Calculating growth rates for: {spec$spec_name}")
   }
 
   # 1. Prepare data with relevant columns
@@ -1274,7 +1289,7 @@ fill_proxy_growth <- function(
 
 .fg_growth_prep <- function(data, spec, .by, time_col) {
   if (!spec$source_var %in% names(data)) {
-    return(data.frame())
+    return(tibble::tibble())
   }
 
   lag_vars <- .fg_series_vars(spec, .by, names(data))
@@ -1417,7 +1432,7 @@ fill_proxy_growth <- function(
   verbose
 ) {
   if (verbose) {
-    message("Step 2: Applying hierarchical filling...")
+    cli::cli_inform("Step 2: Applying hierarchical filling...")
   }
 
   by_cols <- .by %||% character(0)
@@ -1454,7 +1469,7 @@ fill_proxy_growth <- function(
     m_name <- paste0("growth_", spec_name)
 
     if (verbose) {
-      message("  Applying proxy level ", i, ": ", proxy_cols[i])
+      cli::cli_inform("  Applying proxy level {i}: {proxy_cols[i]}")
     }
 
     # Direction fill: skip internal runs exceeding max_gap_lin
@@ -2053,7 +2068,7 @@ fill_proxy_growth <- function(
 
   if (col_name %in% c("global", "all", "total")) {
     if (verbose) {
-      message("Using global aggregation (no grouping)")
+      cli::cli_inform("Using global aggregation (no grouping)")
     }
     return(list(
       source_var = value_col,
@@ -2071,11 +2086,8 @@ fill_proxy_growth <- function(
 
     if (is_numeric) {
       if (verbose) {
-        message(
-          "Auto-detected '",
-          col_name,
-          "' as numeric -> ",
-          "using as source variable"
+        cli::cli_inform(
+          "Auto-detected '{col_name}' as numeric -> using as source variable"
         )
       }
       return(list(
@@ -2090,11 +2102,8 @@ fill_proxy_growth <- function(
       ))
     }
     if (verbose) {
-      message(
-        "Auto-detected '",
-        col_name,
-        "' as categorical -> ",
-        "using as grouping variable"
+      cli::cli_inform(
+        "Auto-detected '{col_name}' as categorical -> using as grouping variable"
       )
     }
     return(list(

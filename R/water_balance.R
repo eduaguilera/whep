@@ -1524,7 +1524,9 @@ get_soc_climate_drivers <- function(
   supplied <- !is.null(data$swc) &&
     !is.null(data$prec) &&
     !is.null(data$irrig)
-  has_run <- .has_path(run_dir) || .has_path(Sys.getenv("WHEP_LPJML_RUN_DIR"))
+  has_run <- !is.null(
+    .resolve_whep_path(run_dir, "WHEP_LPJML_RUN_DIR", required = FALSE)
+  )
   !supplied && !has_run
 }
 

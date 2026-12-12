@@ -254,7 +254,7 @@ create_typo_ts_plot <- function(
   sq_height_y <- 1.2
   sq_size <- sq_height_y * (leg_h / y_range) / (pw / x_range)
 
-  legend_df <- data.frame(
+  legend_df <- tibble::tibble(
     Typology = typology_levels,
     Color = unname(typology_colors[typology_levels]),
     is_urban = typology_levels == "Urban systems",
@@ -276,7 +276,7 @@ create_typo_ts_plot <- function(
 
   urban_row <- legend_df[legend_df$is_urban, ]
   xs <- seq(urban_row$sq_xmin, urban_row$sq_xmax, length.out = 8)
-  stripe_lines <- data.frame(
+  stripe_lines <- tibble::tibble(
     x = xs,
     xend = xs,
     y = rep(urban_row$sq_ymin, 8),

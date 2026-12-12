@@ -604,14 +604,12 @@ read_soil_texture_fao <- function(
 
 # Resolve the HWSD data directory from the argument, else the env var.
 .resolve_hwsd_dir <- function(hwsd_dir) {
-  resolved <- hwsd_dir %||% Sys.getenv("WHEP_HWSD_DIR")
-  if (!.has_path(resolved)) {
-    cli::cli_abort(c(
-      "No HWSD soil directory available.",
-      i = "Pass {.arg hwsd_dir} or set {.envvar WHEP_HWSD_DIR}."
-    ))
-  }
-  resolved
+  .resolve_whep_path(
+    hwsd_dir,
+    "WHEP_HWSD_DIR",
+    label = "HWSD soil directory",
+    arg = "hwsd_dir"
+  )
 }
 
 # Read the HWSD map-unit x texture-class attribute table, checking it carries
@@ -1173,7 +1171,10 @@ read_soil_texture_fao <- function(
       "locally derived grid"
     ))
   }
-  if (source == "auto" && nzchar(Sys.getenv("WHEP_HWSD_DIR"))) {
+  if (
+    source == "auto" &&
+      !is.null(.resolve_whep_path(NULL, "WHEP_HWSD_DIR", required = FALSE))
+  ) {
     cli::cli_inform(c(
       i = "Reading the pinned {.val {alias}} even though
            {.envvar WHEP_HWSD_DIR} is set, so every user shares one vintage.",
@@ -1466,11 +1467,8 @@ read_soil_texture_fao <- function(
   # write into the user's real cache, and -- worse than the litter -- a later
   # test could then read a cached grid instead of exercising the aggregation
   # it means to test.
-  override <- Sys.getenv("WHEP_HWSD_CACHE_DIR")
-  if (nzchar(override)) {
-    return(override)
-  }
-  file.path(rappdirs::user_cache_dir("whep"), "hwsd")
+  .resolve_whep_path(NULL, "WHEP_HWSD_CACHE_DIR", required = FALSE) %||%
+    file.path(rappdirs::user_cache_dir("whep"), "hwsd")
 }
 
 # Everything the aggregation depends on goes into the key, so a cache hit can

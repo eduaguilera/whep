@@ -528,11 +528,8 @@ build_critical_n_binding <- function(
 # uses in R/natural_earth.R). The archive is 18.4 MB and CC-BY-4.0, so it is
 # small enough and freely enough licensed to fetch rather than require by hand.
 .resolve_critical_n_dir <- function(dir = NULL) {
-  resolved <- dir %||% Sys.getenv("WHEP_CRITICAL_N_DIR")
-  if (.has_path(resolved)) {
-    return(resolved)
-  }
-  .critn_cached_dir()
+  .resolve_whep_path(dir, "WHEP_CRITICAL_N_DIR", required = FALSE) %||%
+    .critn_cached_dir()
 }
 
 .critn_cache_dir <- function() {

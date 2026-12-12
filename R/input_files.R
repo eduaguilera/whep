@@ -880,6 +880,50 @@ whep_registry <- function(path) {
   any(nzchar(Sys.getenv(var_names)))
 }
 
+# Resolve a local path argument, falling back to a `WHEP_*` environment
+# variable. Returns the non-empty path string when supplied via `path` or
+# `env_var`. When neither is set, returns `NULL` if `required = FALSE`, or
+# aborts naming `arg` and `env_var` when `required = TRUE`. When
+# `must_exist = TRUE`, also verifies that the resolved directory exists.
+.resolve_whep_path <- function(
+  path = NULL,
+  env_var,
+  required = TRUE,
+  must_exist = FALSE,
+  label = env_var,
+  arg = "dir",
+  hint = NULL,
+  class = NULL,
+  call = rlang::caller_env()
+) {
+  resolved <- path %||% Sys.getenv(env_var, unset = "")
+  if (!.has_path(resolved)) {
+    if (!required) {
+      return(NULL)
+    }
+    cli::cli_abort(
+      c(
+        "No {label} available.",
+        i = "Pass {.arg {arg}} or set {.envvar {env_var}}.",
+        hint
+      ),
+      class = class,
+      call = call
+    )
+  }
+  if (must_exist && !dir.exists(resolved)) {
+    cli::cli_abort(
+      c(
+        "The {label} does not exist:",
+        x = "{.path {resolved}}."
+      ),
+      class = class,
+      call = call
+    )
+  }
+  resolved
+}
+
 .choose_version <- function(frozen_version, user_version) {
   if (is.null(user_version)) {
     if (

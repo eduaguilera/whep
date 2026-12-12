@@ -150,98 +150,35 @@ add_polity_code <- function(
   tibble::as_tibble(out)
 }
 
-# Which stand-in a row gets when NO mapped period covers its (anchored) year.
-#
-# `"forward"` (default) prefers a period that has NOT STARTED yet over one that
-# has already ENDED; `"nearest"` is the pre-#705 behaviour, pure year distance.
-# Both then break ties on distance and on the earlier start.
-#
-# Distance alone splits one reporting area's series between two entities at the
-# year the arithmetic happens to flip, with nothing in the data marking the
-# break. FAOSTAT area 178 Eritrea resolved 1850-1972 to `ERI-1889-1952`, the
-# Italian colonial administration, and 1973-1992 to `ERI-1993-2025` -- 1973 is
-# simply where 1993 gets nearer than 1952. Area 273 Montenegro split at 1961
-# between `MNE-1913-1918` and `MNE-2006-2025`, and that one turned on a SINGLE
-# year: 1961 - 1918 + 1 = 44 against 2006 - 1961 = 45.
-#
-# Preferring the not-yet-started period keeps each area on one entity and keeps
-# the back-cast anchor's own intent, which is to map pre-anchor data to the
-# 1961 territory "instead of a larger historical-extent period". When no period
-# covers 1961 the nearest one behind it is exactly such a historical-extent
-# period. It also makes the two areas consistent with the other 22 that have no
-# period at the anchor -- the post-Soviet and post-Yugoslav areas, whose only
-# period starts in 1991/1992 and which therefore already resolve forward.
-#
-# Measured over the whole crosswalk x 1850-2025: 235 of 46,640 (area, year)
-# pairs change, all of them areas 178 and 273. See whep#705.
-.polity_stand_in_mode <- function() {
-  valid <- c("forward", "nearest")
-  mode <- getOption("whep.polity_stand_in", "forward")
-  if (!rlang::is_string(mode) || !mode %in% valid) {
-    cli::cli_abort(c(
-      "{.code options(whep.polity_stand_in)} must be one of {.val {valid}}.",
-      "x" = "It is {.val {mode}}."
-    ))
-  }
-  mode
-}
-
-# Which territory a pre-anchor row is labelled with (whep#748).
-#
-# A pre-1961 row is a reconstruction with two territorial references. Its LEVEL
-# is the area's reported value at `backcast_anchor`, walked backwards by
-# `fill_proxy_growth()`, so it describes the anchor year's territory. Its
-# year-on-year MOVEMENT is a ratio of LUH2 land from the `luh2-areas` pin,
-# which is keyed on present-day ISO3, so it describes today's territory. Where
-# a territory changed after the anchor no single polity is right for both, and
-# `polity_anchor_drift()` reports where they differ.
-#
-# - `"anchor"` (default): the polity live at `backcast_anchor`, which names the
-#   territory of the level. What WHEP has always published.
-# - `"present_day"`: the polity live at `.backcast_reference_year()`, which
-#   names the territory of the movement. An area with no polity live in that
-#   year keeps its anchor polity rather than a stand-in, because there is then
-#   no present-day territory to name. It changes no value of the table it
-#   labels and no `polity_area_code` bucket: over the crosswalk's 1850-1960
-#   grid it relabels 5,106 `(area, year)` pairs of 46 areas, exactly the pairs
-#   `polity_anchor_drift()` reports with a reference polity live in 2023. A
-#   consumer that joins on `reporting_polity_code` follows the label.
-#
-# Which one a published row should carry has defensible alternatives and is the
-# maintainer's call, so both are implemented and the default is today's.
-# `mode` lets an exported resolver take an explicit argument; without one, one
-# switch, `options(whep.backcast_polity = )`, covers every call site, as with
-# `whep.polity_mapping_status`.
-.backcast_polity_mode <- function(mode = NULL) {
-  valid <- c("anchor", "present_day")
+.polity_option_mode <- function(option, valid, default, mode = NULL) {
   if (!is.null(mode)) {
     return(rlang::arg_match(mode, valid))
   }
-  mode <- getOption("whep.backcast_polity", "anchor")
-  if (!rlang::is_string(mode) || !mode %in% valid) {
+  val <- getOption(option, default)
+  if (!rlang::is_string(val) || !val %in% valid) {
     cli::cli_abort(c(
-      "{.code options(whep.backcast_polity)} must be one of {.val {valid}}.",
-      "x" = "It is {.val {mode}}."
+      "{.code options({option})} must be one of {.val {valid}}.",
+      "x" = "It is {.val {val}}."
     ))
   }
-  mode
+  val
 }
 
-# The year whose territory `"present_day"` names: the default `end_year` of
-# `build_primary_production()` and the default `reference_year` of
-# `polity_anchor_drift()`, so the convention relabels exactly the territory the
-# diagnostic measures against. On the shipped crosswalk every reference year
-# from 2014 to 2024 gives the same answer, so the choice is not load-bearing.
-.backcast_reference_year <- function() {
-  2023L
+# Which territory a pre-anchor row is labelled with (whep#748): `"anchor"`
+# (default, territory of the back-cast level) or `"present_day"` (territory of
+# the LUH2 movement at reference year 2023).
+.backcast_polity_mode <- function(mode = NULL) {
+  .polity_option_mode(
+    "whep.backcast_polity",
+    c("anchor", "present_day"),
+    "anchor",
+    mode
+  )
 }
 
-# Re-resolve the pre-anchor rows of `dt` at the reference year, and keep the
-# answer only where the area has a polity live in that year.
-#
-# The rows are resolved again rather than deduplicated by area and joined back,
-# because that join would be keyed on `area_code` with no year, the year-blind
-# territorial key `.territorial_joins()` exists to catch.
+# Re-resolve the pre-anchor rows of `dt` at the reference year (2023L, matching
+# `build_primary_production()` and `polity_anchor_drift()`), keeping the answer
+# only where the area has a polity live in that year.
 .resolve_backcast_at_reference <- function(
   map,
   dt,
@@ -257,7 +194,7 @@ add_polity_code <- function(
   request <- data.table::data.table(
     ..whep_backcast_rowid = dt[[cols$rowid]][pre_anchor],
     area_code = dt[[cols$code]][pre_anchor],
-    year = .backcast_reference_year()
+    year = 2023L
   )
   reference <- .add_polity_columns_dt(
     request,
@@ -279,8 +216,15 @@ add_polity_code <- function(
   map
 }
 
+# `"forward"` (default) prefers a not-yet-started period over an ended one;
+# `"nearest"` ranks by pure year distance (whep#705).
 .order_stand_in_matches <- function(matches, rowid_col) {
-  keys <- if (identical(.polity_stand_in_mode(), "forward")) {
+  mode <- .polity_option_mode(
+    "whep.polity_stand_in",
+    c("forward", "nearest"),
+    "forward"
+  )
+  keys <- if (identical(mode, "forward")) {
     c(rowid_col, "stand_in_ended", "year_distance", "join_start_year")
   } else {
     c(rowid_col, "year_distance", "join_start_year")
@@ -590,54 +534,15 @@ add_polity_code <- function(
   out
 }
 
-# The out-of-span signal on published output: available, and OFF by default.
-#
-# `add_polity_code()` says a nearest-period stand-in "is attributed to a polity
-# that did not exist in that year, so treat it as a coverage gap", and reports it
-# as `mapping_status == "out_of_span"`. The reporting-column boundary below then
-# deleted that column, so the documented uncertainty was visible in the resolver
-# and invisible in every built dataset (whep#545).
-#
-# Which of the two repairs to adopt is an owner decision, not a bug fix, because
-# either changes the schema of ~100 exported outputs and some consumers assert
-# exact column sets. So both are implemented and neither is imposed: the default
-# leaves every published schema exactly where it is, and
-# `options(whep.polity_mapping_status = )` selects
-#
-# - `"none"` (default): today's behaviour, no extra column.
-# - `"flag"`: one logical `reporting_polity_out_of_span` /
-#   `partner_polity_out_of_span`, the only part of the status a consumer can act
-#   on, leaving `"matched"`/`"manual"` provenance to `polity_area_crosswalk`.
-#   It stays STRICTLY `"out_of_span"`: whep#763 added `"backcast_anchor"` to the
-#   vocabulary, and folding it into a column named after the other class would
-#   move the values of an already-published (if opt-in) column while making
-#   the two indistinguishable again, which is the defect that issue is about.
-#   `"status"` and `polity_coverage_gaps()` both carry the new class.
-# - `"status"`: the full `reporting_mapping_status` / `partner_mapping_status`,
-#   which loses no information.
-#
-# One switch covers every call site, as with `whep.unfold_rest_of_world`, because
-# ~100 outputs disagreeing about whether they carry the column would be worse
-# than none of them carrying it. `polity_coverage_gaps()` answers the same
-# question for an already-built table without any schema change at all, and is
-# what a consumer should reach for first.
+# Out-of-span signal on published outputs (whep#545): `"none"` (default),
+# `"flag"` (`*_polity_out_of_span`), or `"status"` (`*_mapping_status`).
 .polity_status_mode <- function(mode = NULL) {
-  valid <- c("none", "flag", "status")
-  if (!is.null(mode)) {
-    return(rlang::arg_match(mode, valid))
-  }
-  # A mistyped option would otherwise be reported as a bad `mode` argument the
-  # caller never passed, and silently ignoring it would leave the signal off in
-  # exactly the run that asked for it.
-  mode <- getOption("whep.polity_mapping_status", "none")
-  if (!rlang::is_string(mode) || !mode %in% valid) {
-    cli::cli_abort(c(
-      "{.code options(whep.polity_mapping_status)} must be one of
-       {.val {valid}}.",
-      "x" = "It is {.val {mode}}."
-    ))
-  }
-  mode
+  .polity_option_mode(
+    "whep.polity_mapping_status",
+    c("none", "flag", "status"),
+    "none",
+    mode
+  )
 }
 
 # Both column names the switch can emit for a role, so a re-run drops whichever
@@ -730,14 +635,26 @@ add_polity_code <- function(
     resolved$reporting_has_geometry,
     resolved$reporting_polity_area_code
   )
-  if (all(purrr::map2_lgl(carried, fresh, .polity_values_equal))) {
+  if (
+    all(purrr::map2_lgl(
+      carried,
+      fresh,
+      \(x, y) isTRUE(all.equal(x, y, check.attributes = FALSE))
+    ))
+  ) {
     return(TRUE)
   }
   # A carried NA where the resolution has an answer is an INCOMPLETE carry, not
   # a contradiction -- `bind_rows()` filling in rows the fold never saw is the
   # ordinary way to get one -- so it just re-resolves. Two different non-NA
   # answers for one key cannot both be right, and that is worth saying out loud.
-  if (any(purrr::map2_lgl(carried, fresh, .polity_values_contradict))) {
+  if (
+    any(purrr::map2_lgl(
+      carried,
+      fresh,
+      \(x, y) any(!is.na(x) & !is.na(y) & x != y)
+    ))
+  ) {
     cli::cli_warn(c(
       "A carried reporting polity contradicts re-resolving
        {.field {code_column}}.",
@@ -749,15 +666,6 @@ add_polity_code <- function(
   FALSE
 }
 
-.polity_values_equal <- function(x, y) {
-  isTRUE(all.equal(x, y, check.attributes = FALSE))
-}
-
-.polity_values_contradict <- function(x, y) {
-  both <- !is.na(x) & !is.na(y)
-  any(both & x != y)
-}
-
 .add_reporting_polity_columns <- function(
   table,
   code_column = "area_code",
@@ -766,27 +674,26 @@ add_polity_code <- function(
   mode <- .polity_status_mode(mapping_status)
   dt <- data.table::as.data.table(table)
   if (.carried_reporting_polity(dt, code_column, mode)) {
-    # A copy, because `as.data.table()` hands back the caller's own data.table
-    # when it is given one, and the resolving path below never reorders the
-    # input's columns by reference.
+    # Copy because `as.data.table()` returns the caller's data.table by ref.
     out <- data.table::copy(dt)
-    # The identity is kept, but a status column from an earlier run under a
-    # different `whep.polity_mapping_status` is not: the carried path only runs
-    # in `"none"` mode, where that column is exactly what the resolving path
-    # drops, and leaving it would publish a status no longer tracking anything.
     stale <- intersect(.polity_status_cols("reporting_"), names(out))
     if (length(stale) > 0L) {
       out[, (stale) := NULL]
     }
     return(.order_reporting_polity_cols(out, code_column, character(0)))
   }
+  .resolve_role_polity_cols(dt, code_column, "reporting", mode)
+}
+
+# Shared resolver for reporting and partner polity columns.
+.resolve_role_polity_cols <- function(dt, code_column, role, mode) {
+  prefix <- paste0(role, "_")
+  is_reporting <- identical(role, "reporting")
   drop_existing <- intersect(
     c(
-      "polity_area_code",
-      "reporting_polity_code",
-      "reporting_polity_name",
-      "reporting_polity_has_geometry",
-      .polity_status_cols("reporting_")
+      if (is_reporting) "polity_area_code",
+      paste0(prefix, c("polity_code", "polity_name", "polity_has_geometry")),
+      .polity_status_cols(prefix)
     ),
     names(dt)
   )
@@ -799,34 +706,55 @@ add_polity_code <- function(
     dt,
     code_col = code_column,
     year_col = year_col,
-    prefix = "reporting_",
+    prefix = prefix,
     include_unmapped = TRUE,
     backcast_polity = .backcast_polity_mode()
   )
-  if ("reporting_has_geometry" %in% names(out)) {
-    data.table::setnames(
-      out,
-      "reporting_has_geometry",
-      "reporting_polity_has_geometry"
-    )
+  raw_geom <- paste0(prefix, "has_geometry")
+  if (raw_geom %in% names(out)) {
+    data.table::setnames(out, raw_geom, paste0(prefix, "polity_has_geometry"))
   }
-  out[, polity_area_code := reporting_polity_area_code]
-  kept <- .keep_polity_status_col(out, "reporting_", mode)
-  out[,
-    setdiff(
-      c(
-        "reporting_area_name",
-        "reporting_area_iso3c",
-        "reporting_polity_area_code",
-        "reporting_polity_start_year",
-        "reporting_polity_end_year",
-        "reporting_mapping_status"
-      ),
-      kept
-    ) := NULL
-  ]
+  if (is_reporting) {
+    out[, polity_area_code := reporting_polity_area_code]
+  }
+  kept <- .keep_polity_status_col(out, prefix, mode)
+  drop_meta <- paste0(
+    prefix,
+    c(
+      "area_name",
+      "area_iso3c",
+      if (is_reporting) "polity_area_code",
+      "polity_start_year",
+      "polity_end_year",
+      "mapping_status"
+    )
+  )
+  out[, setdiff(drop_meta, kept) := NULL]
 
-  .order_reporting_polity_cols(out, code_column, kept)
+  if (is_reporting) {
+    return(.order_reporting_polity_cols(out, code_column, kept))
+  }
+  leading_cols <- c(
+    "year",
+    code_column,
+    paste0(
+      prefix,
+      c(
+        "polity_area_code",
+        "polity_code",
+        "polity_name",
+        "polity_has_geometry"
+      )
+    ),
+    kept
+  )
+  data.table::setcolorder(
+    out,
+    c(intersect(leading_cols, names(out)), setdiff(names(out), leading_cols))
+  )
+  out <- tibble::as_tibble(out)
+  attr(out, ".internal.selfref") <- NULL
+  out
 }
 
 # The published column order and type of a reporting-annotated table. Shared by
@@ -873,65 +801,7 @@ add_polity_code <- function(
 ) {
   mode <- .polity_status_mode(mapping_status)
   dt <- data.table::as.data.table(table)
-  drop_existing <- intersect(
-    c(
-      "partner_polity_code",
-      "partner_polity_name",
-      "partner_polity_has_geometry",
-      .polity_status_cols("partner_")
-    ),
-    names(dt)
-  )
-  if (length(drop_existing) > 0L) {
-    dt[, (drop_existing) := NULL]
-  }
-
-  year_col <- if ("year" %in% names(dt)) "year" else NULL
-  out <- .add_polity_columns_dt(
-    dt,
-    code_col = code_column,
-    year_col = year_col,
-    prefix = "partner_",
-    include_unmapped = TRUE,
-    backcast_polity = .backcast_polity_mode()
-  )
-  if ("partner_has_geometry" %in% names(out)) {
-    data.table::setnames(
-      out,
-      "partner_has_geometry",
-      "partner_polity_has_geometry"
-    )
-  }
-  # Keep `partner_polity_area_code` so FABIO-collapsed partners are
-  # canonicalized symmetrically with the reporting side's `polity_area_code`.
-  kept <- .keep_polity_status_col(out, "partner_", mode)
-  out[,
-    setdiff(
-      c(
-        "partner_area_name",
-        "partner_area_iso3c",
-        "partner_polity_start_year",
-        "partner_polity_end_year",
-        "partner_mapping_status"
-      ),
-      kept
-    ) := NULL
-  ]
-
-  leading_cols <- c(
-    "year",
-    code_column,
-    "partner_polity_area_code",
-    "partner_polity_code",
-    "partner_polity_name",
-    "partner_polity_has_geometry",
-    kept
-  )
-  data.table::setcolorder(
-    out,
-    c(intersect(leading_cols, names(out)), setdiff(names(out), leading_cols))
-  )
-  tibble::as_tibble(out)
+  .resolve_role_polity_cols(dt, code_column, "partner", mode)
 }
 
 .reporting_polity_cols <- function() {
@@ -940,17 +810,6 @@ add_polity_code <- function(
     "reporting_polity_code",
     "reporting_polity_name",
     "reporting_polity_has_geometry"
-  )
-}
-
-.role_polity_cols <- function(role) {
-  paste0(
-    role,
-    c(
-      "_polity_code",
-      "_polity_name",
-      "_polity_has_geometry"
-    )
   )
 }
 
@@ -1013,7 +872,10 @@ add_polity_code <- function(
     )
   }
 
-  role_cols <- .role_polity_cols(role)
+  role_cols <- paste0(
+    role,
+    c("_polity_code", "_polity_name", "_polity_has_geometry")
+  )
   out <- dplyr::select(out, -dplyr::any_of(role_cols))
   lookup <- .label_reporting_polity_lookup(labels) |>
     dplyr::transmute(

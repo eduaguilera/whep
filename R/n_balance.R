@@ -743,18 +743,7 @@ build_nitrogen_balance <- function(
 # (for n_input_for_n2o_t); "accum_loss" is the documented gap and is always
 # absent from build_n_inputs()'s output, so it never needs a column here.
 .nb_ensure_fert_cols <- function(wide) {
-  needed <- c(
-    "bnf",
-    "recycling",
-    "manure_solid",
-    "manure_liquid",
-    "excreta",
-    "deposition",
-    "human",
-    "som_mineralization",
-    "synthetic"
-  )
-  missing <- setdiff(needed, names(wide))
+  missing <- setdiff(names(.nb_fert_type_map), names(wide))
   if (length(missing) > 0) {
     wide[missing] <- 0
   }
@@ -1535,25 +1524,9 @@ build_nitrogen_balance <- function(
   )
 }
 
-# The input fert_types a balance key's surplus is split over, in
-# build_n_inputs()' vocabulary and the loss cascade's: every term of
-# n_input_full_t. Recycled residues are not an input of the surplus, as in
-# the ported source, which books their surplus at 0.
-.nb_surplus_fert_types <- function() {
-  c(
-    bnf = "BNF",
-    excreta = "Excreta",
-    manure_liquid = "Liquid",
-    manure_solid = "Solid",
-    synthetic = "Synthetic",
-    human = "Human",
-    deposition = "Deposition",
-    som_mineralization = "SOM"
-  )
-}
-
 # The Meisinger cascade per input part. Each key's surplus is split over its
-# input fert_types in proportion to their N, n_surplus_t * N_f /
+# input fert_types (every term of n_input_full_t; recycled residues book their
+# surplus at 0) in proportion to their N, n_surplus_t * N_f /
 # n_input_full_t, as the ported source does (Surplus_MgN = MgN *
 # Surplus_share, Surplus_share = Surplus / N_input_full), and each part takes
 # its own topsoil denitrification class (Synthetic or Manure) and subsoil
@@ -1564,7 +1537,7 @@ build_nitrogen_balance <- function(
 # retained_profile_n_t.
 .nb_meisinger_parts <- function(joined, m, key) {
   .nb_check_no_fert_type(joined)
-  types <- .nb_surplus_fert_types()
+  types <- .nb_fert_type_map[names(.nb_fert_type_map) != "recycling"]
   joined$.row <- seq_len(nrow(joined))
   stay <- setdiff(key, "year")
   long <- joined |>
@@ -1871,18 +1844,20 @@ build_nitrogen_balance <- function(
 
 # ---- fert_type vocabulary bridge (documented mapping, see file header) ----
 
+.nb_fert_type_map <- c(
+  bnf = "BNF",
+  recycling = "Recycling",
+  manure_solid = "Solid",
+  manure_liquid = "Liquid",
+  excreta = "Excreta",
+  deposition = "Deposition",
+  human = "Human",
+  som_mineralization = "SOM",
+  synthetic = "Synthetic"
+)
+
 .nb_loss_fert_type <- function(fert_type) {
-  dplyr::case_when(
-    fert_type == "bnf" ~ "BNF",
-    fert_type == "recycling" ~ "Recycling",
-    fert_type == "manure_solid" ~ "Solid",
-    fert_type == "manure_liquid" ~ "Liquid",
-    fert_type == "excreta" ~ "Excreta",
-    fert_type == "deposition" ~ "Deposition",
-    fert_type == "human" ~ "Human",
-    fert_type == "som_mineralization" ~ "SOM",
-    fert_type == "synthetic" ~ "Synthetic"
-  )
+  unname(.nb_fert_type_map[fert_type])
 }
 
 # ---- Example fixture -------------------------------------------------------

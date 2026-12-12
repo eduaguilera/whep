@@ -26,19 +26,9 @@ get_polity_geometries <- function(polity_codes = NULL) {
   if (is.null(polity_codes)) {
     return(polities)
   }
-  .subset_polity_geometries(polities, polity_codes)
-}
-
-# Row-subsetting an sf data frame only keeps its geometry column an `sfc`
-# through `[.sf`, and that method exists only once the sf namespace is loaded.
-# sf is suggested here, not imported, so nothing guarantees it is. Without the
-# guard below `[.data.frame` ran instead and returned an object that still
-# claimed class `sf` and still carried `attr(, "sf_column") == "geom"`, while
-# the column those point at came back a bare list -- so it passed every cheap
-# structural check and only aborted later, inside sf, complaining about a
-# column nobody had renamed (whep#620). `.sf_namespace_available()` both
-# states the requirement and loads the namespace, which registers the method.
-.subset_polity_geometries <- function(geometries, polity_codes) {
+  # Row-subsetting an sf data frame only keeps its geometry column an `sfc`
+  # through `[.sf`, registered when the suggested sf namespace is loaded
+  # (whep#620). Without it `[.data.frame` returns a bare list under class `sf`.
   if (!.sf_namespace_available()) {
     cli::cli_abort(
       c(
@@ -49,7 +39,7 @@ get_polity_geometries <- function(polity_codes = NULL) {
       class = "whep_sf_required"
     )
   }
-  geometries[geometries$polity_code %in% polity_codes, ]
+  polities[polities$polity_code %in% polity_codes, ]
 }
 
 .sf_namespace_available <- function() {

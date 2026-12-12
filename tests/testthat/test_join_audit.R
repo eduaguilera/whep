@@ -133,7 +133,7 @@ test_that("every year-free territorial grouping is classified", {
   full <- whep:::.territorial_grouping_baseline()
   # Strict non-growth ratchet on `inst/extdata/join_audit_groupings.csv`.
   # Lower this cap whenever a year-free territorial grouping is retired.
-  expect_lte(sum(full$n), 159L)
+  expect_lte(sum(full$n), 155L)
   expect_equal(
     full,
     dplyr::arrange(full, .data$owner, .data$group_fn, .data$key)

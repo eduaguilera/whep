@@ -104,7 +104,11 @@
 #' polity_identity_conventions(kind = "package_data") |>
 #'   dplyr::select(object, carrier, resolver)
 polity_identity_conventions <- function(kind = NULL) {
-  registry <- .yearless_identity_registry()
+  registry <- dplyr::bind_rows(
+    .yearless_identity_data(),
+    .yearless_identity_inputs()
+  ) |>
+    dplyr::mutate(dplyr::across(dplyr::everything(), stringr::str_squish))
   if (is.null(kind)) {
     return(registry)
   }
@@ -129,13 +133,6 @@ polity_identity_conventions <- function(kind = NULL) {
 # tests/testthat/test_territorial_identity.R can check every claim against the
 # object it is made about, and so a new year-less territory-keyed dataset
 # cannot arrive without an answer.
-.yearless_identity_registry <- function() {
-  dplyr::bind_rows(
-    .yearless_identity_data(),
-    .yearless_identity_inputs()
-  ) |>
-    dplyr::mutate(dplyr::across(dplyr::everything(), .squish_registry_text))
-}
 
 # Registries and coefficient tables shipped as package data.
 .yearless_identity_data <- function() {
@@ -273,13 +270,6 @@ polity_identity_conventions <- function(kind = NULL) {
   )
 }
 
-# The tribbles above are wrapped to 80 columns, which puts newlines and runs of
-# spaces inside the long strings. Squish once here rather than making every
-# consumer do it.
-.squish_registry_text <- function(x) {
-  ifelse(is.na(x), NA_character_, stringr::str_squish(x))
-}
-
 # The year "the present day" means when a LABEL is resolved to its present-day
 # polity, i.e. the year `resolve_polity_label()` has to be asked about for the
 # open period to be the one it answers with.
@@ -339,21 +329,20 @@ polity_identity_conventions <- function(kind = NULL) {
 # forbids.
 .yearless_territorial_datasets <- function() {
   names <- .exposed_dataset_names()
-  keys <- purrr::map(names, .territorial_keys_if_yearless)
-  keep <- purrr::map_lgl(keys, ~ length(.x) > 0)
+  ns <- asNamespace("whep")
+  keys <- purrr::map(names, \(name) {
+    value <- try(get(name, envir = ns), silent = TRUE)
+    if (inherits(value, "try-error") || !is.data.frame(value)) {
+      return(character())
+    }
+    columns <- names(value)
+    if (any(grepl("year", columns, ignore.case = TRUE))) {
+      return(character())
+    }
+    columns[.is_territory_key(columns)]
+  })
+  keep <- purrr::map_lgl(keys, \(x) length(x) > 0L)
   stats::setNames(keys[keep], names[keep])
-}
-
-.territorial_keys_if_yearless <- function(name) {
-  value <- .exposed_dataset(name)
-  if (!is.data.frame(value)) {
-    return(character())
-  }
-  columns <- names(value)
-  if (any(grepl("year", columns, ignore.case = TRUE))) {
-    return(character())
-  }
-  columns[.is_territory_key(columns)]
 }
 
 # `utils::data()` indexes the .rda FILES, so it cannot see the 45 coefficient
@@ -366,9 +355,4 @@ polity_identity_conventions <- function(kind = NULL) {
   lazy <- .getNamespaceInfo(asNamespace("whep"), "lazydata")
   from_lazy <- if (is.null(lazy)) character() else ls(lazy)
   sort(unique(sub("\\s.*$", "", c(from_index, from_lazy))))
-}
-
-.exposed_dataset <- function(name) {
-  value <- try(get(name, envir = asNamespace("whep")), silent = TRUE)
-  if (inherits(value, "try-error")) NULL else value
 }

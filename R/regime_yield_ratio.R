@@ -1931,15 +1931,9 @@ split_regime_yield <- function(
   )
 }
 
-# WHEP region of each area code (`regions_full`, `code` -> `region`).
+# WHEP region of each area code (`area_code` -> `region`).
 .ryr_region_map <- function() {
-  whep::regions_full |>
-    dplyr::transmute(
-      area_code = as.integer(.data$code),
-      region = .data$region
-    ) |>
-    dplyr::filter(!is.na(.data$area_code)) |>
-    dplyr::distinct()
+  .area_region_attributes("region")
 }
 
 # Join the bounds onto the cells: the regional pool first where `bound =

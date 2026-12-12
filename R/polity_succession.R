@@ -80,21 +80,19 @@
   polity_codes <- unique(polity_codes[!is.na(polity_codes)])
   purrr::map(
     rlang::set_names(polity_codes),
-    \(code) .walk_descendant_nodes(code, edges, max_depth)
+    \(code) {
+      frontier <- unique(unlist(edges[code], use.names = FALSE))
+      seen <- character(0)
+      depth <- 0L
+      while (length(frontier) > 0L && depth < max_depth) {
+        frontier <- setdiff(frontier, seen)
+        seen <- c(seen, frontier)
+        frontier <- unique(unlist(edges[frontier], use.names = FALSE))
+        depth <- depth + 1L
+      }
+      sort(setdiff(unique(seen), code))
+    }
   )
-}
-
-.walk_descendant_nodes <- function(polity_code, edges, max_depth) {
-  frontier <- unique(unlist(edges[polity_code], use.names = FALSE))
-  seen <- character(0)
-  depth <- 0L
-  while (length(frontier) > 0L && depth < max_depth) {
-    frontier <- setdiff(frontier, seen)
-    seen <- c(seen, frontier)
-    frontier <- unique(unlist(edges[frontier], use.names = FALSE))
-    depth <- depth + 1L
-  }
-  sort(setdiff(unique(seen), polity_code))
 }
 
 # WHERE THE STOP RULE UNDER-REACHES, censused rather than remembered (#863).
@@ -126,7 +124,14 @@
   missed <- purrr::map2(
     own,
     edges,
-    \(code, parts) .iso3_parts_not_reached(code, unname(iso3[parts]))
+    \(code, parts) {
+      part_iso3 <- unname(iso3[parts])
+      part_iso3 <- part_iso3[!is.na(part_iso3)]
+      if (is.na(code) || !(code %in% part_iso3)) {
+        return(character(0))
+      }
+      sort(setdiff(part_iso3, code))
+    }
   )
   keep <- lengths(missed) > 0L
   tibble::tibble(
@@ -134,16 +139,6 @@
     iso3_code = own[keep],
     iso3_not_reached = purrr::map_chr(missed[keep], paste, collapse = "; ")
   )
-}
-
-# The parts' ISO3 codes a stop on `code` never reaches: empty unless the parent
-# reuses one part's code AND another part carries a different one.
-.iso3_parts_not_reached <- function(code, part_iso3) {
-  part_iso3 <- part_iso3[!is.na(part_iso3)]
-  if (is.na(code) || !(code %in% part_iso3)) {
-    return(character(0))
-  }
-  sort(setdiff(part_iso3, code))
 }
 
 # The polity a FAOSTAT-routed part stands for in the succession relation, in

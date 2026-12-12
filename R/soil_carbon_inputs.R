@@ -1572,14 +1572,9 @@ build_soil_carbon_inputs <- function(
 # region_un_sub for the residue feed-use fraction (whose table is M49
 # sub-region-valued; see .residue_destiny_recovery and #405).
 .sci_crop_regions <- function() {
-  whep::regions_full |>
-    dplyr::transmute(
-      area_code = as.integer(.data$code),
-      region_krausmann = .data$region_krausmann,
-      region_hanpp = .data$region_HANPP,
-      region_un_sub = .data$region_UN_sub
-    ) |>
-    dplyr::distinct(.data$area_code, .keep_all = TRUE)
+  .area_region_attributes(
+    c("region_krausmann", "region_hanpp", "region_un_sub")
+  )
 }
 
 # Manure carbon applied to cropland, the `applied` stream of

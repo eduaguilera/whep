@@ -155,14 +155,6 @@ build_polycell_land_uses <- function(
 
 # ---- Private helpers: inputs -------------------------------------------------
 
-# The classes carried by the spatial pattern. `natural` is deliberately absent:
-# it is the residual of `land_area_ha`, not a patterned quantity, so taking it
-# from LUH2 as well would let the pattern and the statistical anchor both claim
-# the same hectares.
-.plu_pattern_classes <- function() {
-  c("cropland", "grassland", "urban")
-}
-
 # The support is read at whatever grain it was published in. The pin is
 # interval-keyed (start_year/end_year), so `year` has to be expanded rather than
 # assumed; the reader itself validates nothing, hence the column check here.
@@ -263,7 +255,10 @@ build_polycell_land_uses <- function(
     ) |>
     dplyr::filter(.data$total > 0) |>
     dplyr::mutate(share = .data$fraction / .data$total) |>
-    dplyr::filter(.data$land_use %in% .plu_pattern_classes())
+    # `natural` is deliberately absent: it is the residual of `land_area_ha`,
+    # not a patterned quantity, so taking it from LUH2 as well would let the
+    # pattern and the statistical anchor both claim the same hectares.
+    dplyr::filter(.data$land_use %in% c("cropland", "grassland", "urban"))
 
   support |>
     dplyr::inner_join(
@@ -397,7 +392,15 @@ build_polycell_land_uses <- function(
   built_years
 ) {
   if (identical(grassland_level_source, "luh2")) {
-    return(.plu_grassland_from_pattern(pattern))
+    return(
+      pattern |>
+        dplyr::filter(.data$land_use == "grassland") |>
+        dplyr::summarise(
+          level_ha = sum(.data$pattern_ha, na.rm = TRUE),
+          .by = c("area_code", "year", "land_use")
+        ) |>
+        dplyr::mutate(level_source = "luh2", pattern_class = "grassland")
+    )
   }
   # Passed explicitly, never inherited: the extension's own default is "luh2"
   # (whep#759), which is a different class definition, not a different source.
@@ -413,16 +416,6 @@ build_polycell_land_uses <- function(
     .plu_bind_pasture_backcast(built_years, luh2_grassland) |>
     .plu_filter_years(years) |>
     dplyr::mutate(pattern_class = "grassland")
-}
-
-.plu_grassland_from_pattern <- function(pattern) {
-  pattern |>
-    dplyr::filter(.data$land_use == "grassland") |>
-    dplyr::summarise(
-      level_ha = sum(.data$pattern_ha, na.rm = TRUE),
-      .by = c("area_code", "year", "land_use")
-    ) |>
-    dplyr::mutate(level_source = "luh2", pattern_class = "grassland")
 }
 
 # `impact_u` summed over (area_code, year) is FAO item 6655 itself: verified
@@ -446,15 +439,13 @@ build_polycell_land_uses <- function(
 
 # ---- Private helpers: the pre-1961 pasture backcast --------------------------
 
-.plu_anchor_year <- function() 1961L
-
 # Carry the FAO 1961 pasture level backwards on LUH2's own national trend, so
 # the gridded grassland series does not step at FAOSTAT's start. This mirrors
 # .luh2_perennial_backcast() in R/arable_permanent_land.R exactly - same input,
 # same splice, same "no FAO anchor means no backcast" rule - so cropland and
 # grassland rest on one convention rather than two.
 .plu_bind_pasture_backcast <- function(grassland, built_years, luh2_grassland) {
-  anchor_year <- .plu_anchor_year()
+  anchor_year <- 1961L
   # Decided by the years actually being built. A modern-only build needs no
   # backcast, and must not read the trend input to discover that.
   if (length(built_years) == 0L || all(built_years >= anchor_year)) {
@@ -497,20 +488,18 @@ build_polycell_land_uses <- function(
 # `luh2-areas` input the cropland backcast reads. A read that fails yields no
 # trend and so no backcast; a pin whose state labels moved is a broken
 # contract rather than a failed read, and is re-raised (whep#1034).
+# One handler rather than a `whep_absent_input =` sibling: tryCatch() nests
+# its handlers, so a re-raise from the first would land in the second.
 .plu_luh2_grassland <- function() {
   tryCatch(
     .luh2_national_states(c("pastr", "range")),
-    error = .plu_reraise_absent_input
+    error = function(e) {
+      if (inherits(e, "whep_absent_input")) {
+        rlang::cnd_signal(e)
+      }
+      NULL
+    }
   )
-}
-
-# One handler rather than a `whep_absent_input =` sibling: tryCatch() nests
-# its handlers, so a re-raise from the first would land in the second.
-.plu_reraise_absent_input <- function(e) {
-  if (inherits(e, "whep_absent_input")) {
-    rlang::cnd_signal(e)
-  }
-  NULL
 }
 
 # ---- Private helpers: allocation ---------------------------------------------
@@ -596,8 +585,12 @@ build_polycell_land_uses <- function(
         .data$level_ha * .data$pattern_ha / .data$pattern_national_ha,
         .data$pattern_ha
       ),
+      # A backcast level is LUH2 carried on the FAO 1961 anchor, so its
+      # difference from the LUH2 pattern measures LUH2 against itself and must
+      # not enter the LUH2-exit metric.
       statistical_pattern_disagreement_ha = dplyr::if_else(
-        .data$anchored & .plu_is_statistical(.data$level_source),
+        .data$anchored &
+          .data$level_source %in% c("fao_cropland", "faostat_pasture"),
         .data$area_ha - .data$pattern_ha,
         NA_real_
       ),
@@ -611,13 +604,6 @@ build_polycell_land_uses <- function(
       pattern_source = "luh2",
       coverage_status = "observed"
     )
-}
-
-# A backcast level is LUH2 carried on the FAO 1961 anchor, so its difference
-# from the LUH2 pattern measures LUH2 against itself and must not enter the
-# LUH2-exit metric.
-.plu_is_statistical <- function(level_source) {
-  level_source %in% c("fao_cropland", "faostat_pasture")
 }
 
 # A statistical level whose class has no pattern anywhere in the country cannot
@@ -681,13 +667,9 @@ build_polycell_land_uses <- function(
       by = c("polycell_id", "year")
     ) |>
     dplyr::mutate(excess_ha = .data$claimed_ha - .data$land_area_ha) |>
-    dplyr::filter(.data$excess_ha > .plu_area_tolerance(.data$land_area_ha))
-}
-
-# Relative, because real polycells reach 1e5 ha and a fixed 1e-6 ha bound sits
-# at the edge of double-precision noise.
-.plu_area_tolerance <- function(land_area_ha) {
-  1e-6 + 1e-9 * abs(land_area_ha)
+    # Relative tolerance, because real polycells reach 1e5 ha and a fixed
+    # 1e-6 ha bound sits at the edge of double-precision noise.
+    dplyr::filter(.data$excess_ha > 1e-6 + 1e-9 * abs(.data$land_area_ha))
 }
 
 # Cap the rescaled classes pro rata at the polycell's land and leave the
@@ -828,7 +810,16 @@ build_polycell_land_uses <- function(
 .plu_spillover <- function(allocated, support, overfull, data, years) {
   donors <- .plu_donor_excess(allocated, overfull)
   receivers <- .plu_receiver_capacity(allocated, support, data, years)
-  moved <- .plu_spill_rings(donors, receivers, .plu_class_slots(allocated))
+  # Restrict pairing to real slots (polycell-year-class rows present in the
+  # pattern) so a hectare is either placed on a neighbour that can hold it or
+  # reported as unplaceable rather than dropped in `.plu_apply_received()`.
+  slots <- dplyr::distinct(
+    allocated,
+    .data$polycell_id,
+    .data$year,
+    .data$land_use
+  )
+  moved <- .plu_spill_rings(donors, receivers, slots)
 
   allocated |>
     .plu_apply_donor_excess(donors) |>
@@ -932,12 +923,16 @@ build_polycell_land_uses <- function(
     error = function(e) NULL
   )
   if (is.null(states) || !rlang::has_name(states, "land_use")) {
-    return(.plu_empty_natural_split())
+    return(tibble::tibble(
+      lon = numeric(0),
+      lat = numeric(0),
+      nonforest_share = numeric(0)
+    ))
   }
   states |>
-    dplyr::filter(.data$land_use %in% .plu_natural_states()) |>
+    dplyr::filter(.data$land_use %in% c("primf", "secdf", "primn", "secdn")) |>
     dplyr::mutate(
-      forested = .data$land_use %in% .plu_forest_states()
+      forested = .data$land_use %in% c("primf", "secdf")
     ) |>
     dplyr::summarise(
       nonforest = sum(.data$fraction[!.data$forested], na.rm = TRUE),
@@ -953,34 +948,6 @@ build_polycell_land_uses <- function(
         1
       )
     )
-}
-
-.plu_natural_states <- function() c("primf", "secdf", "primn", "secdn")
-
-.plu_forest_states <- function() c("primf", "secdf")
-
-.plu_empty_natural_split <- function() {
-  tibble::tibble(
-    lon = numeric(0),
-    lat = numeric(0),
-    nonforest_share = numeric(0)
-  )
-}
-
-# Widen the ring until nothing is left to place or no capacity remains anywhere
-# in the affected countries. Both bounds are needed: the first is the intent,
-# the second is what guarantees the loop ends when a country is genuinely full.
-# Where a class can actually be received. `.plu_apply_received()` credits a
-# receiver by joining on (polycell_id, year, land_use), so a hectare sent to a
-# polycell-year the pattern gave no row for that class has nowhere to land: the
-# donor is debited, the credit is dropped, and the residual books the land as
-# `natural` with `unplaceable_statistical_ha = 0`. Measured before this filter:
-# 143 such rows, 0.35 Mha at 2020, lost in silence -- which is exactly the
-# quiet cap the method contract forbids. Restricting the pairing to real slots
-# keeps the hectare with its donor, so it is either placed on a neighbour that
-# can hold it or reported as unplaceable.
-.plu_class_slots <- function(allocated) {
-  dplyr::distinct(allocated, .data$polycell_id, .data$year, .data$land_use)
 }
 
 # Capacity a donor could actually still reach, which is what the loop's second
@@ -1293,7 +1260,10 @@ build_polycell_land_uses <- function(
     return(NULL)
   }
   out <- tibble::as_tibble(raw)
-  names(out) <- .plu_landuse_names(names(out))
+  names(out) <- names(out) |>
+    stringr::str_to_lower() |>
+    stringr::str_replace_all("[^a-z0-9]+", "_") |>
+    stringr::str_remove("_$")
   .plu_check_landuse_labels(out, item_code)
   out |>
     dplyr::filter(
@@ -1316,13 +1286,6 @@ build_polycell_land_uses <- function(
   )
   check_labels_supplied(landuse, "item_code", item_code, details = remedy)
   check_labels_supplied(landuse, "element_code", 5110L, details = remedy)
-}
-
-.plu_landuse_names <- function(nms) {
-  nms |>
-    stringr::str_to_lower() |>
-    stringr::str_replace_all("[^a-z0-9]+", "_") |>
-    stringr::str_remove("_$")
 }
 
 .plu_filter_years <- function(x, years) {
