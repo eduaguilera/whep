@@ -230,13 +230,49 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 
 # ---- State object -----------------------------------------------------------
 
+.rf_dt_to_tibble <- function(dt) {
+  data.table::setDF(dt)
+  attr(dt, ".internal.selfref") <- NULL
+  tibble::as_tibble(dt)
+}
+
+# Pure-integer grouped sum (avoids rowsum()'s integer -> character -> integer
+# rownames conversion on multi-million-row allocations).
+.rf_sum_by_id <- function(val, id) {
+  dt <- data.table::setDT(list(.rf_id = id, .rf_v = as.numeric(val)))
+  dt[, .(.rf_s = sum(.rf_v)), by = .rf_id]
+}
+
 .init_state <- function(demand, avail) {
-  cap <- demand |>
-    dplyr::filter(feed_quality != "zoot_fixed") |>
-    dplyr::summarize(
-      .by = c(year, territory, sub_territory, livestock_category),
-      total_demand = sum(demand_dm_t, na.rm = TRUE)
-    )
+  dt <- data.table::setDT(list(
+    year = demand$year,
+    territory = demand$territory,
+    sub_territory = demand$sub_territory,
+    livestock_category = demand$livestock_category,
+    demand_dm_t = as.numeric(demand$demand_dm_t),
+    .rf_is_cap = demand$feed_quality != "zoot_fixed"
+  ))
+  dt[,
+    .rf_grp := .GRP,
+    by = c("year", "territory", "sub_territory", "livestock_category")
+  ]
+  n_grp <- if (nrow(dt) > 0L) max(dt$.rf_grp) else 0L
+  if (n_grp == 0L) {
+    cap_rem <- numeric()
+    cap_pos <- integer(nrow(demand))
+  } else {
+    agg <- dt[
+      .rf_is_cap == TRUE,
+      .(total_demand = sum(demand_dm_t, na.rm = TRUE)),
+      by = .rf_grp
+    ]
+    grp_to_pos <- rep(NA_integer_, n_grp)
+    if (nrow(agg) > 0L) {
+      grp_to_pos[agg$.rf_grp] <- seq_len(nrow(agg))
+    }
+    cap_rem <- as.numeric(agg$total_demand)
+    cap_pos <- grp_to_pos[dt$.rf_grp]
+  }
   list(
     # Plain (unnamed) vectors indexed by demand_id / avail_id, which are
     # dplyr::row_number()s and so equal their array position. Integer indexing
@@ -244,10 +280,10 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     # names (O(n)) on every call, which is O(n^2) across a run of many years.
     demand_remaining = demand$remaining,
     avail_remaining = avail$avail_dm_t,
-    cap_remaining = cap$total_demand,
+    cap_remaining = cap_rem,
     # demand_id -> position in cap_remaining (one cap bucket per demand row), so
     # cap lookups/updates also index by integer position rather than by key.
-    cap_pos_by_demand = match(.cap_key(demand), .cap_key(cap)),
+    cap_pos_by_demand = cap_pos,
     allocations = list()
   )
 }
@@ -270,11 +306,11 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
       return(state)
     }
   }
-  alloc <- rowsum(rows$intake_dm_t, group = rows$demand_id, reorder = FALSE)
-  ids <- as.integer(rownames(alloc))
+  alloc <- .rf_sum_by_id(rows$intake_dm_t, rows$demand_id)
+  ids <- alloc$.rf_id
   state$demand_remaining[ids] <- pmax(
     0,
-    state$demand_remaining[ids] - alloc[, 1]
+    state$demand_remaining[ids] - alloc$.rf_s
   )
   state$avail_remaining <- .decrement_avail(state$avail_remaining, rows)
   state$allocations[[length(state$allocations) + 1L]] <- rows
@@ -285,48 +321,106 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   if (is.null(rows) || nrow(rows) == 0) {
     return(.empty_alloc())
   }
-  rows[!is.na(rows$intake_dm_t) & rows$intake_dm_t > 1e-9, , drop = FALSE]
+  keep <- !is.na(rows$intake_dm_t) & rows$intake_dm_t > 1e-9
+  if (all(keep)) {
+    return(rows)
+  }
+  rows[keep, , drop = FALSE]
 }
 
 .apply_cap_ledger <- function(cap_remaining, cap_pos_by_demand, rows) {
   zoot <- rows$feed_quality == "zoot_fixed"
-  uncapped <- rows[zoot, , drop = FALSE]
-  capped <- rows[!zoot, , drop = FALSE]
-  if (nrow(capped) == 0) {
-    return(list(cap_remaining = cap_remaining, rows = uncapped))
+  has_zoot <- any(zoot)
+  capped <- if (has_zoot) rows[!zoot, , drop = FALSE] else rows
+  if (nrow(capped) == 0L) {
+    return(list(cap_remaining = cap_remaining, rows = rows))
   }
-  capped <- .order_cap_rows(capped)
   pos <- cap_pos_by_demand[capped$demand_id]
-  cap_left <- cap_remaining[pos]
-  prev <- stats::ave(capped$intake_dm_t, pos, FUN = cumsum) - capped$intake_dm_t
-  capped$intake_dm_t <- dplyr::if_else(
-    is.na(cap_left),
-    capped$intake_dm_t,
-    pmax(0, pmin(capped$intake_dm_t, cap_left - prev))
+  need <- .rf_sum_by_id(capped$intake_dm_t, pos)
+  u_pos <- need$.rf_id
+  known <- !is.na(u_pos)
+  over_u <- known & need$.rf_s > cap_remaining[u_pos]
+  if (!any(over_u)) {
+    # Fast path: every cap bucket fits within its remaining capacity, so no
+    # row is clamped and row order does not affect any intake value.
+    if (any(known)) {
+      k_pos <- u_pos[known]
+      cap_remaining[k_pos] <- pmax(0, cap_remaining[k_pos] - need$.rf_s[known])
+    }
+    return(list(cap_remaining = cap_remaining, rows = rows))
+  }
+  # Slow path: only sort and cumsum rows whose bucket actually exceeds cap.
+  over_pos <- u_pos[over_u]
+  is_over <- pos %in% over_pos
+  ok_rows <- capped[!is_over, , drop = FALSE]
+  over_rows <- capped[is_over, , drop = FALSE]
+  over_rows <- .clamp_over_cap_rows(
+    over_rows,
+    pos[is_over],
+    cap_remaining
   )
-  capped <- capped[capped$intake_dm_t > 1e-9, , drop = FALSE]
-  cap_remaining <- .update_cap_ledger(cap_remaining, cap_pos_by_demand, capped)
-  list(cap_remaining = cap_remaining, rows = dplyr::bind_rows(uncapped, capped))
+  # Update cap_remaining for under-cap buckets directly from `need`.
+  ok_known <- known & !over_u
+  if (any(ok_known)) {
+    k_pos <- u_pos[ok_known]
+    cap_remaining[k_pos] <- pmax(
+      0,
+      cap_remaining[k_pos] - need$.rf_s[ok_known]
+    )
+  }
+  cap_remaining <- .update_cap_ledger(
+    cap_remaining,
+    cap_pos_by_demand,
+    over_rows
+  )
+  parts <- list()
+  if (has_zoot) {
+    parts[[length(parts) + 1L]] <- rows[zoot, , drop = FALSE]
+  }
+  if (nrow(ok_rows) > 0L) {
+    parts[[length(parts) + 1L]] <- ok_rows
+  }
+  if (nrow(over_rows) > 0L) {
+    parts[[length(parts) + 1L]] <- over_rows
+  }
+  out_rows <- if (length(parts) == 0L) {
+    .empty_alloc()
+  } else if (length(parts) == 1L) {
+    parts[[1L]]
+  } else {
+    .rf_dt_to_tibble(data.table::rbindlist(parts, use.names = TRUE))
+  }
+  list(cap_remaining = cap_remaining, rows = out_rows)
 }
 
-.order_cap_rows <- function(capped) {
-  rank <- .feed_quality_rank(capped$feed_quality)
-  avail_tie <- if ("avail_id" %in% names(capped)) {
-    dplyr::coalesce(as.numeric(capped$avail_id), Inf)
+# Clamp only the rows belonging to over-cap buckets. Within each `pos` bucket
+# (which uniquely identifies year x territory x sub_territory x livestock_category),
+# sorting by (pos, rank, -intake_dm_t, demand_id, avail_tie) is pure integer/
+# numeric and matches .order_cap_rows()'s within-bucket priority order exactly.
+.clamp_over_cap_rows <- function(over_rows, pos, cap_remaining) {
+  rank <- .feed_quality_rank(over_rows$feed_quality)
+  avail_tie <- if ("avail_id" %in% names(over_rows)) {
+    v <- as.numeric(over_rows$avail_id)
+    v[is.na(v)] <- Inf
+    v
   } else {
-    rep(Inf, nrow(capped))
+    rep(Inf, nrow(over_rows))
   }
   ord <- order(
-    capped$year,
-    capped$territory,
-    capped$sub_territory,
-    capped$livestock_category,
+    pos,
     rank,
-    -capped$intake_dm_t,
-    capped$demand_id,
+    -over_rows$intake_dm_t,
+    over_rows$demand_id,
     avail_tie
   )
-  capped[ord, , drop = FALSE]
+  over_rows <- over_rows[ord, , drop = FALSE]
+  pos <- pos[ord]
+  dt <- data.table::setDT(list(.rf_pos = pos, .rf_in = over_rows$intake_dm_t))
+  dt[, .rf_prev := cumsum(.rf_in) - .rf_in, by = .rf_pos]
+  cap_left <- cap_remaining[pos]
+  new_in <- pmax(0, pmin(over_rows$intake_dm_t, cap_left - dt$.rf_prev))
+  over_rows$intake_dm_t <- new_in
+  over_rows[new_in > 1e-9, , drop = FALSE]
 }
 
 .update_cap_ledger <- function(cap_remaining, cap_pos_by_demand, capped) {
@@ -334,39 +428,30 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     return(cap_remaining)
   }
   pos <- cap_pos_by_demand[capped$demand_id]
-  alloc <- rowsum(capped$intake_dm_t, group = pos, reorder = FALSE)
-  ids <- as.integer(rownames(alloc))
-  # Rows whose demand has no cap bucket (pos NA) are uncapped; skip them so the
-  # update only touches real ledger positions (mirrors the prior match()-NA).
+  alloc <- .rf_sum_by_id(capped$intake_dm_t, pos)
+  ids <- alloc$.rf_id
   known <- !is.na(ids)
-  cap_remaining[ids[known]] <- pmax(
-    0,
-    cap_remaining[ids[known]] - alloc[known, 1]
-  )
+  if (any(known)) {
+    k_ids <- ids[known]
+    cap_remaining[k_ids] <- pmax(
+      0,
+      cap_remaining[k_ids] - alloc$.rf_s[known]
+    )
+  }
   cap_remaining
-}
-
-.cap_key <- function(df) {
-  paste(
-    df$year,
-    df$territory,
-    df$sub_territory,
-    df$livestock_category,
-    sep = "\001"
-  )
 }
 
 .decrement_avail <- function(avail_remaining, rows) {
   if (!"avail_id" %in% names(rows)) {
     return(avail_remaining)
   }
-  rows <- rows[!is.na(rows$avail_id), , drop = FALSE]
-  if (nrow(rows) == 0) {
+  keep <- !is.na(rows$avail_id)
+  if (!any(keep)) {
     return(avail_remaining)
   }
-  alloc <- rowsum(rows$intake_dm_t, group = rows$avail_id, reorder = FALSE)
-  ids <- as.integer(rownames(alloc))
-  avail_remaining[ids] <- pmax(0, avail_remaining[ids] - alloc[, 1])
+  alloc <- .rf_sum_by_id(rows$intake_dm_t[keep], rows$avail_id[keep])
+  ids <- alloc$.rf_id
+  avail_remaining[ids] <- pmax(0, avail_remaining[ids] - alloc$.rf_s)
   avail_remaining
 }
 
@@ -459,33 +544,30 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   if (nrow(ds) == 0 || nrow(as_) == 0) {
     return(.empty_alloc())
   }
-  matched <- .cartesian_match_groups(ds, as_, group_cols)
-  if (nrow(matched) == 0) {
+  demand_dt <- data.table::setDT(as.list(ds))
+  avail_dt <- data.table::setDT(as.list(as_))
+  matched_dt <- .cartesian_match_dt(demand_dt, avail_dt, group_cols)
+  if (nrow(matched_dt) == 0L) {
     return(.empty_alloc())
   }
-  shares <- .cartesian_compute_shares(ds, as_, matched, group_cols)
-  .cartesian_assemble(shares$res, group_cols, level)
+  res <- .cartesian_shares_dt(demand_dt, avail_dt, matched_dt, group_cols)
+  .cartesian_assemble(res, group_cols, level)
 }
 
-.cartesian_match_groups <- function(ds, as_, group_cols) {
-  demand_dt <- data.table::as.data.table(ds)
-  avail_dt <- data.table::as.data.table(as_)
+.cartesian_match_dt <- function(demand_dt, avail_dt, group_cols) {
   demand_groups <- demand_dt[,
-    list(demand_group = sum(remaining, na.rm = TRUE)),
+    .(demand_group = sum(remaining, na.rm = TRUE)),
     by = group_cols
   ]
   avail_groups <- avail_dt[,
-    list(avail_group = sum(avail_remaining, na.rm = TRUE)),
+    .(avail_group = sum(avail_remaining, na.rm = TRUE)),
     by = group_cols
   ]
   matched <- demand_groups[avail_groups, on = group_cols, nomatch = NULL]
-  tibble::as_tibble(matched[demand_group > 1e-9 & avail_group > 1e-9])
+  matched[demand_group > 1e-9 & avail_group > 1e-9]
 }
 
-.cartesian_compute_shares <- function(ds, as_, matched, group_cols) {
-  demand_dt <- data.table::as.data.table(ds)
-  avail_dt <- data.table::as.data.table(as_)
-  matched_dt <- data.table::as.data.table(matched)
+.cartesian_shares_dt <- function(demand_dt, avail_dt, matched_dt, group_cols) {
   dw <- demand_dt[
     matched_dt,
     on = group_cols,
@@ -511,7 +593,7 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   res[,
     intake_dm_t := pmin(demand_group, avail_group) * demand_share * avail_share
   ]
-  list(res = tibble::as_tibble(res[intake_dm_t > 1e-9]))
+  res[intake_dm_t > 1e-9]
 }
 
 .rename_avail_side <- function(aw, group_cols, share_col = "avail_share") {
@@ -525,9 +607,10 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 }
 
 .cartesian_assemble <- function(res, group_cols, level) {
-  if (nrow(res) == 0) {
+  if (nrow(res) == 0L) {
     return(.empty_alloc())
   }
+  n_rows <- nrow(res)
   tibble::tibble(
     demand_id = res$demand_id,
     year = res$year,
@@ -538,7 +621,7 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     feed_group = .pick_sub(res, "feed_group"),
     feed_quality = .pick_sub(res, "feed_quality"),
     intake_dm_t = res$intake_dm_t,
-    hierarchy_level = level,
+    hierarchy_level = rep(level, n_rows),
     requested_item = res$requested_item,
     source_compartment = res$source_prov,
     avail_id = res$avail_id
@@ -548,7 +631,12 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 .pick_sub <- function(res, col) {
   sub <- paste0(col, "_sub")
   if (sub %in% names(res)) {
-    dplyr::coalesce(res[[sub]], res[[col]])
+    v <- res[[sub]]
+    miss <- is.na(v)
+    if (any(miss)) {
+      v[miss] <- res[[col]][miss]
+    }
+    v
   } else {
     res[[col]]
   }
@@ -562,26 +650,24 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   if (nrow(ds) == 0 || nrow(as_) == 0) {
     return(.empty_alloc())
   }
-  matched <- .cartesian_match_groups(ds, as_, group_cols)
-  if (nrow(matched) == 0) {
+  demand_dt <- data.table::setDT(as.list(ds))
+  avail_dt <- data.table::setDT(as.list(as_))
+  matched_dt <- .cartesian_match_dt(demand_dt, avail_dt, group_cols)
+  if (nrow(matched_dt) == 0L) {
     return(.empty_alloc())
   }
-  res <- .grouped_compute(ds, as_, matched, group_cols)
+  res <- .grouped_compute_dt(demand_dt, avail_dt, matched_dt, group_cols)
   .cartesian_assemble(res, group_cols, level)
 }
 
-.grouped_compute <- function(ds, as_, matched, group_cols) {
-  demand_dt <- data.table::as.data.table(ds)
-  avail_dt <- data.table::as.data.table(as_)
-  matched_dt <- data.table::as.data.table(matched)
+.grouped_compute_dt <- function(demand_dt, avail_dt, matched_dt, group_cols) {
   dw <- demand_dt[
     matched_dt,
     on = group_cols,
     allow.cartesian = TRUE,
     nomatch = NULL
   ]
-  dw[, scale_factor := pmin(1, avail_group / demand_group)]
-  dw[, intake_dm_t := remaining * scale_factor]
+  dw[, intake_dm_t := remaining * pmin(1, avail_group / demand_group)]
   aw <- avail_dt[
     matched_dt,
     on = group_cols,
@@ -595,7 +681,7 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   }
   res <- dw[aw_small, on = group_cols, allow.cartesian = TRUE, nomatch = NULL]
   res[, intake_dm_t := intake_dm_t * share]
-  tibble::as_tibble(res[intake_dm_t > 1e-9])
+  res[intake_dm_t > 1e-9]
 }
 
 # ---- Group splitting --------------------------------------------------------
@@ -804,22 +890,92 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     options
   )
   pool <- .pool_avail(state, avail, opts)
-  if (nrow(pool) == 0) {
+  if (nrow(pool) == 0L) {
+    return(state)
+  }
+  live_demand <- .live_demand(state, demand)
+  if (nrow(live_demand) == 0L) {
     return(state)
   }
   pool_groups <- .split_by_group(pool)
-  demand_groups <- .split_by_group(demand)
-  for (key in names(pool_groups)) {
-    supply <- pool_groups[[key]]
-    ctx <- list(
-      yr = supply$year[1L],
-      terr = supply$territory[1L],
-      label = label,
-      opts = opts
-    )
-    state <- .priority_pool_group(state, demand_groups[[key]], supply, ctx)
+  demand_groups <- .split_by_group(live_demand)
+  keys <- names(pool_groups)
+  if (!opts$allow_trade) {
+    prov_parts <- vector("list", length(keys))
+    for (i in seq_along(keys)) {
+      k <- keys[[i]]
+      d_grp <- demand_groups[[k]]
+      if (is.null(d_grp)) {
+        next
+      }
+      sup <- pool_groups[[k]]
+      prov <- sup[sup$feed_scale == "provincial", , drop = FALSE]
+      if (nrow(prov) > 0L) {
+        prov_parts[[i]] <- .pool_match_prov(d_grp, prov, label)
+      }
+    }
+    prov_alloc <- .rf_bind_allocs(prov_parts)
+    if (nrow(prov_alloc) > 0L) {
+      state <- .add_alloc(state, prov_alloc, respect_cap = TRUE)
+      live_demand <- .live_demand(state, live_demand)
+      if (nrow(live_demand) == 0L) {
+        return(state)
+      }
+      demand_groups <- .split_by_group(live_demand)
+    }
+  }
+  nat_parts <- vector("list", length(keys))
+  for (i in seq_along(keys)) {
+    k <- keys[[i]]
+    d_grp <- demand_groups[[k]]
+    if (is.null(d_grp)) {
+      next
+    }
+    sup <- pool_groups[[k]]
+    nat <- if (opts$allow_trade) {
+      sup
+    } else {
+      sup[sup$feed_scale == "national", , drop = FALSE]
+    }
+    if (nrow(nat) > 0L) {
+      nat_parts[[i]] <- .pool_match_one(d_grp, nat, label, NA_character_)
+    }
+  }
+  nat_alloc <- .rf_bind_allocs(nat_parts)
+  if (nrow(nat_alloc) > 0L) {
+    state <- .add_alloc(state, nat_alloc, respect_cap = TRUE)
   }
   state
+}
+
+.rf_bind_allocs <- function(parts) {
+  non_empty <- Filter(function(x) !is.null(x) && nrow(x) > 0L, parts)
+  if (length(non_empty) == 0L) {
+    return(.empty_alloc())
+  }
+  if (length(non_empty) == 1L) {
+    return(non_empty[[1L]])
+  }
+  .rf_dt_to_tibble(data.table::rbindlist(non_empty, use.names = TRUE))
+}
+
+.pool_match_prov <- function(ds, supply, label) {
+  provs <- unique(supply$sub_territory)
+  out <- vector("list", length(provs))
+  for (j in seq_along(provs)) {
+    p <- provs[[j]]
+    d_sub <- ds[
+      !is.na(ds$sub_territory) & ds$sub_territory == p,
+      ,
+      drop = FALSE
+    ]
+    if (nrow(d_sub) == 0L) {
+      next
+    }
+    s_sub <- supply[supply$sub_territory == p, , drop = FALSE]
+    out[[j]] <- .pool_match_one(d_sub, s_sub, label, p)
+  }
+  .rf_bind_allocs(out)
 }
 
 .pool_avail <- function(state, avail, opts) {
@@ -836,81 +992,12 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   live
 }
 
-# `demand_grp` is this group's pre-split demand slice (or NULL when the group
-# has no demand rows); `.live_demand` then works on the slice, not the full
-# table.
-.priority_pool_group <- function(state, demand_grp, supply, ctx) {
-  if (is.null(demand_grp) || nrow(supply) == 0) {
-    return(state)
-  }
-  ds <- .live_demand(state, demand_grp)
-  if (nrow(ds) == 0) {
-    return(state)
-  }
-  prov <- supply[supply$feed_scale == "provincial", , drop = FALSE]
-  nat <- supply[supply$feed_scale == "national", , drop = FALSE]
-  if (!ctx$opts$allow_trade && nrow(prov) > 0) {
-    state <- .priority_pool_scope(state, ds, prov, ctx, "provincial")
-    ds <- .live_demand(state, demand_grp)
-  } else {
-    nat <- supply
-  }
-  if (nrow(nat) > 0 && nrow(ds) > 0) {
-    state <- .priority_pool_scope(state, ds, nat, ctx, "territory")
-  }
-  state
-}
-
-.priority_pool_scope <- function(state, ds, supply, ctx, scope) {
-  if (scope == "provincial") {
-    out <- purrr::map(
-      unique(supply$sub_territory),
-      function(p) {
-        .pool_match_one(
-          ds[!is.na(ds$sub_territory) & ds$sub_territory == p, , drop = FALSE],
-          supply[supply$sub_territory == p, , drop = FALSE],
-          ctx$label,
-          p
-        )
-      }
-    )
-    alloc <- dplyr::bind_rows(out)
-  } else {
-    alloc <- .pool_match_one(ds, supply, ctx$label, NA_character_)
-  }
-  .add_alloc(state, .filter_positive_intake(alloc), respect_cap = TRUE)
-}
-
 # Order-preserving cumulative allocator. Availability is swept in priority
 # order (feed_rank asc, then descending supply); demand is filled by priority
-# buckets (rank 1 first). A non-equi interval overlap on the cumulative supply
-# and cumulative demand-bucket axes assigns each availability slice to the
-# bucket it covers; the per-bucket fill is then split across rows in proportion
-# to remaining demand. Replaces the sequential row-loop in the afsetools origin
-# while preserving its result (cumsum within priority order via `:=`).
-.pool_match_one <- function(prov_demand, supply, label, source_prov) {
-  if (nrow(prov_demand) == 0 || nrow(supply) == 0) {
-    return(.empty_alloc())
-  }
-  supply_dt <- .pool_supply_axis(supply)
-  bucket_dt <- .pool_bucket_axis(prov_demand)
-  total_supply <- sum(supply$avail_remaining, na.rm = TRUE)
-  bucket_dt <- bucket_dt[
-    bucket_dt$bucket_lo < total_supply - 1e-12,
-    ,
-    drop = FALSE
-  ]
-  if (nrow(bucket_dt) == 0) {
-    return(.empty_alloc())
-  }
-  bucket_dt$bucket_hi <- pmin(bucket_dt$bucket_hi, total_supply)
-  contrib <- .pool_overlap(supply_dt, bucket_dt)
-  if (nrow(contrib) == 0) {
-    return(.empty_alloc())
-  }
-  .pool_expand_rows(contrib, prov_demand, label, source_prov)
-}
-
+# buckets (rank 1 first). Interval overlap on the cumulative supply and
+# cumulative demand-bucket axes assigns each availability slice to the bucket
+# it covers; the per-bucket fill is then split across rows in proportion to
+# remaining demand.
 .pool_supply_axis <- function(supply) {
   rank <- .feed_quality_rank(supply$feed_quality)
   ord <- order(rank, -supply$avail_remaining)
@@ -926,89 +1013,136 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   )
 }
 
-.pool_bucket_axis <- function(prov_demand) {
-  rank <- .feed_quality_rank(prov_demand$feed_quality)
-  bucket <- tibble::tibble(
-    priority = rank,
-    remaining = prov_demand$remaining
-  ) |>
-    dplyr::summarise(
-      bucket_total = sum(remaining, na.rm = TRUE),
-      .by = priority
-    ) |>
-    dplyr::arrange(priority)
-  hi <- cumsum(bucket$bucket_total)
-  bucket$bucket_lo <- hi - bucket$bucket_total
-  bucket$bucket_hi <- hi
-  bucket
-}
-
-.pool_overlap <- function(supply_dt, bucket_dt) {
-  s <- data.table::as.data.table(supply_dt)
-  b <- data.table::as.data.table(bucket_dt)
-  data.table::setkey(s, supply_lo, supply_hi)
-  joined <- data.table::foverlaps(
-    b,
-    s,
-    by.x = c("bucket_lo", "bucket_hi"),
-    by.y = c("supply_lo", "supply_hi"),
-    type = "any",
-    nomatch = NULL
+.pool_bucket_axis <- function(
+  prov_demand,
+  rank = .feed_quality_rank(prov_demand$feed_quality)
+) {
+  sums <- rowsum(prov_demand$remaining, rank, reorder = TRUE, na.rm = TRUE)
+  prio <- as.numeric(rownames(sums))
+  bt <- as.numeric(sums[, 1L])
+  hi <- cumsum(bt)
+  list(
+    priority = prio,
+    bucket_total = bt,
+    bucket_lo = hi - bt,
+    bucket_hi = hi
   )
-  joined[,
-    contribution := pmin(supply_hi, bucket_hi) - pmax(supply_lo, bucket_lo)
-  ]
-  joined <- joined[contribution > 1e-9]
-  tibble::as_tibble(joined)
 }
 
-.pool_expand_rows <- function(contrib, prov_demand, label, source_prov) {
-  prov_demand$priority <- .feed_quality_rank(prov_demand$feed_quality)
-  bucket_total <- prov_demand |>
-    dplyr::summarise(
-      bucket_total = sum(remaining, na.rm = TRUE),
-      .by = priority
-    )
-  rows <- prov_demand |>
-    dplyr::left_join(bucket_total, by = "priority") |>
-    dplyr::inner_join(
-      contrib |>
-        dplyr::select(
-          priority,
-          avail_id,
-          sub_item = item_cbs_code,
-          sub_group = feed_group,
-          sub_quality = feed_quality,
-          contribution
-        ),
-      by = "priority",
-      relationship = "many-to-many"
-    ) |>
-    dplyr::mutate(
-      intake_dm_t = contribution * remaining / bucket_total
-    )
-  .pool_assemble(rows, label, source_prov)
-}
-
-.pool_assemble <- function(rows, label, source_prov) {
-  rows <- rows[rows$intake_dm_t > 1e-9, , drop = FALSE]
-  if (nrow(rows) == 0) {
+.pool_match_one <- function(prov_demand, supply, label, source_prov) {
+  if (nrow(prov_demand) == 0L || nrow(supply) == 0L) {
     return(.empty_alloc())
   }
+  rank <- .feed_quality_rank(prov_demand$feed_quality)
+  supply_dt <- .pool_supply_axis(supply)
+  bucket <- .pool_bucket_axis(prov_demand, rank)
+  total_supply <- sum(supply$avail_remaining, na.rm = TRUE)
+  keep_b <- bucket$bucket_lo < total_supply - 1e-12
+  if (!any(keep_b)) {
+    return(.empty_alloc())
+  }
+  bucket$priority <- bucket$priority[keep_b]
+  bucket$bucket_total <- bucket$bucket_total[keep_b]
+  bucket$bucket_lo <- bucket$bucket_lo[keep_b]
+  bucket$bucket_hi <- pmin(bucket$bucket_hi[keep_b], total_supply)
+  contrib <- .pool_overlap(supply_dt, bucket)
+  if (nrow(contrib) == 0L) {
+    return(.empty_alloc())
+  }
+  .pool_expand_rows(contrib, prov_demand, rank, bucket, label, source_prov)
+}
+
+# Bucket count is at most 5 (the priority ranks), so a direct vectorised
+# overlap check is orders of magnitude faster than data.table::foverlaps().
+.pool_overlap <- function(supply_dt, bucket) {
+  ns <- nrow(supply_dt)
+  nb <- length(bucket$priority)
+  s_idx <- rep.int(seq_len(ns), nb)
+  b_idx <- rep(seq_len(nb), each = ns)
+  contrib <- pmin(supply_dt$supply_hi[s_idx], bucket$bucket_hi[b_idx]) -
+    pmax(supply_dt$supply_lo[s_idx], bucket$bucket_lo[b_idx])
+  keep <- contrib > 1e-9
+  if (!any(keep)) {
+    return(tibble::tibble(
+      priority = numeric(),
+      avail_id = integer(),
+      item_cbs_code = integer(),
+      feed_group = character(),
+      feed_quality = character(),
+      contribution = numeric()
+    ))
+  }
+  si <- s_idx[keep]
+  bi <- b_idx[keep]
   tibble::tibble(
-    demand_id = rows$demand_id,
-    year = rows$year,
-    territory = rows$territory,
-    sub_territory = rows$sub_territory,
-    livestock_category = rows$livestock_category,
-    item_cbs_code = rows$sub_item,
-    feed_group = rows$sub_group,
-    feed_quality = rows$sub_quality,
-    intake_dm_t = rows$intake_dm_t,
-    hierarchy_level = label,
-    requested_item = rows$requested_item,
-    source_compartment = source_prov,
-    avail_id = rows$avail_id
+    priority = bucket$priority[bi],
+    avail_id = supply_dt$avail_id[si],
+    item_cbs_code = supply_dt$item_cbs_code[si],
+    feed_group = supply_dt$feed_group[si],
+    feed_quality = supply_dt$feed_quality[si],
+    contribution = contrib[keep]
+  )
+}
+
+.pool_expand_rows <- function(
+  contrib,
+  prov_demand,
+  rank,
+  bucket,
+  label,
+  source_prov
+) {
+  b_match <- match(rank, bucket$priority)
+  keep_d <- !is.na(b_match)
+  if (!any(keep_d)) {
+    return(.empty_alloc())
+  }
+  d_idx <- which(keep_d)
+  r_d <- rank[d_idx]
+  rem_share <- prov_demand$remaining[d_idx] /
+    bucket$bucket_total[b_match[d_idx]]
+  u_prio <- unique(contrib$priority)
+  d_by_p <- split(seq_along(d_idx), r_d)
+  c_by_p <- split(seq_len(nrow(contrib)), contrib$priority)
+  d_out <- vector("list", length(u_prio))
+  c_out <- vector("list", length(u_prio))
+  for (i in seq_along(u_prio)) {
+    pk <- as.character(u_prio[[i]])
+    di <- d_by_p[[pk]]
+    ci <- c_by_p[[pk]]
+    if (length(di) == 0L || length(ci) == 0L) {
+      next
+    }
+    d_out[[i]] <- rep.int(di, length(ci))
+    c_out[[i]] <- rep(ci, each = length(di))
+  }
+  di_all <- unlist(d_out, use.names = FALSE)
+  ci_all <- unlist(c_out, use.names = FALSE)
+  if (length(di_all) == 0L) {
+    return(.empty_alloc())
+  }
+  intake <- contrib$contribution[ci_all] * rem_share[di_all]
+  pos <- intake > 1e-9
+  if (!any(pos)) {
+    return(.empty_alloc())
+  }
+  di_pos <- d_idx[di_all[pos]]
+  ci_pos <- ci_all[pos]
+  n_rows <- length(di_pos)
+  tibble::tibble(
+    demand_id = prov_demand$demand_id[di_pos],
+    year = prov_demand$year[di_pos],
+    territory = prov_demand$territory[di_pos],
+    sub_territory = prov_demand$sub_territory[di_pos],
+    livestock_category = prov_demand$livestock_category[di_pos],
+    item_cbs_code = contrib$item_cbs_code[ci_pos],
+    feed_group = contrib$feed_group[ci_pos],
+    feed_quality = contrib$feed_quality[ci_pos],
+    intake_dm_t = intake[pos],
+    hierarchy_level = rep(label, n_rows),
+    requested_item = prov_demand$requested_item[di_pos],
+    source_compartment = rep(source_prov, n_rows),
+    avail_id = contrib$avail_id[ci_pos]
   )
 }
 
@@ -1153,7 +1287,9 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   grass_availability <- options$grass_availability
   maintenance_share <- options$maintenance_share
   exclusions <- options$feed_exclusions
-  result <- dplyr::bind_rows(state$allocations)
+  result <- .rf_dt_to_tibble(
+    data.table::rbindlist(state$allocations, use.names = TRUE, fill = TRUE)
+  )
   result <- .add_zero_rows(result, demand)
   result <- .reroute_excess_to_grass(result, avail, mode)
   live_avail <- avail
@@ -1174,33 +1310,38 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   if (!is.null(grass_availability) && !is.null(maintenance_share)) {
     diagnosis <- .grass_deficit_diagnosis(result, demand, maintenance_share)
   }
-  out <- result |>
-    dplyr::select(
-      year,
-      territory,
-      sub_territory,
-      livestock_category,
-      item_cbs_code,
-      feed_group,
-      feed_quality,
-      demand_dm_t,
-      intake_dm_t,
-      scaling_factor,
-      hierarchy_level,
-      requested_item,
-      source_compartment,
-      fixed_demand
-    ) |>
-    dplyr::arrange(
-      year,
-      territory,
-      sub_territory,
-      livestock_category,
-      requested_item,
-      hierarchy_level,
-      item_cbs_code,
-      source_compartment
-    )
+  out_cols <- c(
+    "year",
+    "territory",
+    "sub_territory",
+    "livestock_category",
+    "item_cbs_code",
+    "feed_group",
+    "feed_quality",
+    "demand_dm_t",
+    "intake_dm_t",
+    "scaling_factor",
+    "hierarchy_level",
+    "requested_item",
+    "source_compartment",
+    "fixed_demand"
+  )
+  dt <- data.table::setDT(as.list(result[out_cols]))
+  data.table::setorderv(
+    dt,
+    c(
+      "year",
+      "territory",
+      "sub_territory",
+      "livestock_category",
+      "requested_item",
+      "hierarchy_level",
+      "item_cbs_code",
+      "source_compartment"
+    ),
+    na.last = TRUE
+  )
+  out <- .rf_dt_to_tibble(dt)
   if (!is.null(diagnosis)) {
     attr(out, "grass_deficit_diagnosis") <- diagnosis
   }
@@ -1374,45 +1515,42 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     return(.cap_return(result, NULL, return_deficit))
   }
   keys <- .grass_cap_keys(grass_availability)
-  result$row_id <- seq_len(nrow(result))
-  pasture <- result[is_pasture, , drop = FALSE]
-  totals <- pasture |>
-    dplyr::summarise(
-      total = sum(intake_dm_t, na.rm = TRUE),
-      .by = dplyr::all_of(keys)
-    ) |>
-    dplyr::inner_join(
-      .grass_avail_keyed(grass_availability, keys),
-      by = keys
-    ) |>
-    dplyr::mutate(excess = pmax(0, total - grass_avail_dm_t)) |>
-    dplyr::filter(excess > 1e-6)
-  if (nrow(totals) == 0) {
-    result$row_id <- NULL
+  p_idx <- which(is_pasture)
+  p_dt <- data.table::setDT(as.list(result[p_idx, , drop = FALSE]))
+  p_dt[, .rf_rid := p_idx]
+  tot_dt <- p_dt[, .(total = sum(intake_dm_t, na.rm = TRUE)), by = keys]
+  ga_dt <- data.table::setDT(as.list(.grass_avail_keyed(
+    grass_availability,
+    keys
+  )))
+  tot_dt <- tot_dt[ga_dt, on = keys, nomatch = NULL]
+  tot_dt[, excess := pmax(0, total - grass_avail_dm_t)]
+  tot_dt <- tot_dt[excess > 1e-6]
+  if (nrow(tot_dt) == 0L) {
     return(.cap_return(result, NULL, return_deficit))
   }
-  cut <- pasture |>
-    dplyr::inner_join(
-      totals[, c(keys, "total", "excess")],
-      by = keys
-    ) |>
-    dplyr::mutate(reduction = intake_dm_t / total * excess)
-  result$intake_dm_t[cut$row_id] <- pmax(
+  cut_dt <- p_dt[
+    tot_dt[, c(keys, "total", "excess"), with = FALSE],
+    on = keys,
+    nomatch = NULL
+  ]
+  cut_dt[, reduction := intake_dm_t / total * excess]
+  result$intake_dm_t[cut_dt$.rf_rid] <- pmax(
     0,
-    result$intake_dm_t[cut$row_id] - cut$reduction
+    result$intake_dm_t[cut_dt$.rf_rid] - cut_dt$reduction
   )
-  result$row_id <- NULL
   deficit <- NULL
   if (return_deficit) {
-    deficit <- dplyr::select(
-      cut,
-      demand_id,
-      year,
-      territory,
-      sub_territory,
-      livestock_category,
-      reduction
-    )
+    deficit <- .rf_dt_to_tibble(cut_dt[,
+      .(
+        demand_id,
+        year,
+        territory,
+        sub_territory,
+        livestock_category,
+        reduction
+      )
+    ])
   }
   .cap_return(result, deficit, return_deficit)
 }
@@ -1628,13 +1766,11 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   if (nrow(caps) == 0) {
     return(result)
   }
-  totals <- result |>
-    dplyr::summarise(
-      total_dm = sum(intake_dm_t, na.rm = TRUE),
-      .by = c(year, territory, sub_territory, livestock_category)
-    )
-  item_viol <- .item_cap_violations(result, caps, totals)
-  qual_viol <- .quality_cap_violations(result, caps, totals)
+  r_dt <- data.table::setDT(as.list(result))
+  by_lc <- c("year", "territory", "sub_territory", "livestock_category")
+  totals_dt <- r_dt[, .(total_dm = sum(intake_dm_t, na.rm = TRUE)), by = by_lc]
+  item_viol <- .item_cap_violations(r_dt, caps, totals_dt)
+  qual_viol <- .quality_cap_violations(r_dt, caps, totals_dt)
   if (nrow(item_viol) == 0 && nrow(qual_viol) == 0) {
     return(result)
   }
@@ -1693,55 +1829,85 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   )
 }
 
-.item_cap_violations <- function(result, caps, totals) {
+.item_cap_violations <- function(r_dt, caps, totals_dt) {
   item_caps <- caps[caps$var == "item_cbs_code", , drop = FALSE]
-  if (nrow(item_caps) == 0) {
+  if (nrow(item_caps) == 0L) {
     return(.empty_viol("item_cbs_code"))
   }
   item_caps$item_cbs_code <- suppressWarnings(as.integer(item_caps$var_value))
-  result |>
-    dplyr::summarise(
-      group_dm = sum(intake_dm_t, na.rm = TRUE),
-      .by = c(year, territory, sub_territory, livestock_category, item_cbs_code)
-    ) |>
-    dplyr::inner_join(
-      item_caps[, c("livestock_category", "item_cbs_code", "max_intake_share")],
-      by = c("livestock_category", "item_cbs_code")
-    ) |>
-    .finalise_violation(totals)
+  sub_dt <- r_dt[
+    livestock_category %in%
+      item_caps$livestock_category &
+      item_cbs_code %in% item_caps$item_cbs_code
+  ]
+  if (nrow(sub_dt) == 0L) {
+    return(.empty_viol("item_cbs_code"))
+  }
+  by_k <- c(
+    "year",
+    "territory",
+    "sub_territory",
+    "livestock_category",
+    "item_cbs_code"
+  )
+  grp <- sub_dt[, .(group_dm = sum(intake_dm_t, na.rm = TRUE)), by = by_k]
+  cap_dt <- data.table::setDT(as.list(
+    item_caps[, c("livestock_category", "item_cbs_code", "max_intake_share")]
+  ))
+  joined <- grp[
+    cap_dt,
+    on = c("livestock_category", "item_cbs_code"),
+    nomatch = NULL
+  ]
+  .finalise_violation(joined, totals_dt)
 }
 
-.quality_cap_violations <- function(result, caps, totals) {
+.quality_cap_violations <- function(r_dt, caps, totals_dt) {
   qual_caps <- caps[caps$var == "feed_quality", , drop = FALSE]
-  if (nrow(qual_caps) == 0) {
+  if (nrow(qual_caps) == 0L) {
     return(.empty_viol("feed_quality"))
   }
   qual_caps$feed_quality <- qual_caps$var_value
-  result |>
-    dplyr::summarise(
-      group_dm = sum(intake_dm_t, na.rm = TRUE),
-      .by = c(year, territory, sub_territory, livestock_category, feed_quality)
-    ) |>
-    dplyr::inner_join(
-      qual_caps[, c("livestock_category", "feed_quality", "max_intake_share")],
-      by = c("livestock_category", "feed_quality")
-    ) |>
-    .finalise_violation(totals)
+  sub_dt <- r_dt[
+    livestock_category %in%
+      qual_caps$livestock_category &
+      feed_quality %in% qual_caps$feed_quality
+  ]
+  if (nrow(sub_dt) == 0L) {
+    return(.empty_viol("feed_quality"))
+  }
+  by_k <- c(
+    "year",
+    "territory",
+    "sub_territory",
+    "livestock_category",
+    "feed_quality"
+  )
+  grp <- sub_dt[, .(group_dm = sum(intake_dm_t, na.rm = TRUE)), by = by_k]
+  cap_dt <- data.table::setDT(as.list(
+    qual_caps[, c("livestock_category", "feed_quality", "max_intake_share")]
+  ))
+  joined <- grp[
+    cap_dt,
+    on = c("livestock_category", "feed_quality"),
+    nomatch = NULL
+  ]
+  .finalise_violation(joined, totals_dt)
 }
 
-.finalise_violation <- function(grouped, totals) {
-  grouped |>
-    dplyr::left_join(
-      totals,
-      by = c("year", "territory", "sub_territory", "livestock_category")
-    ) |>
-    dplyr::mutate(
-      total_dm = dplyr::coalesce(total_dm, 0),
-      other_dm = total_dm - group_dm,
-      limit_dm = .strict_limit(other_dm, max_intake_share),
-      excess = group_dm - limit_dm
-    ) |>
-    dplyr::filter(is.finite(excess), excess > 1e-6)
+.finalise_violation <- function(grouped_dt, totals_dt) {
+  if (nrow(grouped_dt) == 0L) {
+    return(.rf_dt_to_tibble(grouped_dt))
+  }
+  by_lc <- c("year", "territory", "sub_territory", "livestock_category")
+  out <- totals_dt[grouped_dt, on = by_lc]
+  out[is.na(total_dm), total_dm := 0]
+  out[, `:=`(
+    other_dm = total_dm - group_dm,
+    limit_dm = .strict_limit(total_dm - group_dm, max_intake_share)
+  )]
+  out[, excess := group_dm - limit_dm]
+  .rf_dt_to_tibble(out[is.finite(excess) & excess > 1e-6])
 }
 
 .empty_viol <- function(key) {
@@ -1977,20 +2143,12 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 }
 
 .compute_scaling <- function(result, demand) {
-  intake <- rowsum(
-    result$intake_dm_t,
-    group = result$demand_id,
-    reorder = FALSE
-  )
-  ids <- as.integer(rownames(intake))
-  tot <- intake[, 1]
+  agg <- .rf_sum_by_id(result$intake_dm_t, result$demand_id)
+  ids <- agg$.rf_id
+  tot <- agg$.rf_s
   dm <- demand$demand_dm_t[ids]
   sf <- numeric(nrow(demand))
-  sf[ids] <- dplyr::if_else(
-    dm > 0,
-    tot / dm,
-    dplyr::if_else(tot > 0, NA_real_, 0)
-  )
+  sf[ids] <- ifelse(dm > 0, tot / dm, ifelse(tot > 0, NA_real_, 0))
   sf[result$demand_id]
 }
 
@@ -2073,15 +2231,27 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 # signature (state, demand, avail, ...). Demand and availability are row
 # subsets of the full tables, so the id-indexed state vectors still line up.
 .by_eligibility <- function(state, demand, avail, parts, allocate, ...) {
+  single_part <- length(parts) == 1L
   purrr::reduce(
     parts,
     function(st, part) {
-      allocate(
-        st,
-        demand[!demand$livestock_category %in% part$barred, , drop = FALSE],
-        avail[avail$avail_id %in% part$avail_ids, , drop = FALSE],
-        ...
-      )
+      if (length(part$avail_ids) == 0L) {
+        return(st)
+      }
+      if (!any(st$avail_remaining[part$avail_ids] > 1e-9, na.rm = TRUE)) {
+        return(st)
+      }
+      d_sub <- if (length(part$barred) == 0L) {
+        demand
+      } else {
+        demand[!demand$livestock_category %in% part$barred, , drop = FALSE]
+      }
+      a_sub <- if (single_part) {
+        avail
+      } else {
+        avail[avail$avail_id %in% part$avail_ids, , drop = FALSE]
+      }
+      allocate(st, d_sub, a_sub, ...)
     },
     .init = state
   )
