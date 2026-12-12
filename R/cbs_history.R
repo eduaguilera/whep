@@ -964,7 +964,7 @@
   }
   data.table::setorderv(df, c(by_cols, "year"))
   for (col in cols) {
-    df <- fill_linear(
+    df <- .fill_linear_dt(
       df,
       !!rlang::sym(col),
       year,

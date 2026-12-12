@@ -199,11 +199,8 @@ read_habitual_cv <- function(years = NULL, data = NULL, dir = NULL) {
 }
 
 .resolve_fs_dir <- function(dir = NULL) {
-  resolved <- dir %||% Sys.getenv("WHEP_FAOSTAT_FS_DIR")
-  if (.has_path(resolved)) {
-    return(resolved)
-  }
-  .fs_cache_dir()
+  .resolve_whep_path(dir, "WHEP_FAOSTAT_FS_DIR", required = FALSE) %||%
+    .fs_cache_dir()
 }
 
 .fs_read_file <- function(dir = NULL, download = .fs_download) {

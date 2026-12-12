@@ -83,8 +83,8 @@ read_lpjml_wind <- function(years = NULL, wind_dir = NULL, example = FALSE) {
 # `lpjml-wind-isimip-1901-2019` pin, so the driver is obtainable without
 # env-var setup (issue #1078).
 .wind_path <- function(wind_dir) {
-  resolved <- wind_dir %||% Sys.getenv("WHEP_WIND_DIR")
-  if (.has_path(resolved)) {
+  resolved <- .resolve_whep_path(wind_dir, "WHEP_WIND_DIR", required = FALSE)
+  if (!is.null(resolved)) {
     return(.wind_file(resolved))
   }
   whep_read_file("lpjml-wind-isimip-1901-2019", type = "nc")

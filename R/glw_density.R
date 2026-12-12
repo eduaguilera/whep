@@ -291,23 +291,18 @@ read_glw_density <- function(
 
 
 .resolve_glw_dir <- function(glw_dir) {
-  resolved <- glw_dir %||% Sys.getenv("WHEP_GLW3_DIR")
-  if (!.has_path(resolved)) {
-    cli::cli_abort(c(
-      "No GLW3 raster directory available.",
-      "i" = "Pass {.arg glw_dir} or set {.envvar WHEP_GLW3_DIR}.",
+  .resolve_whep_path(
+    glw_dir,
+    "WHEP_GLW3_DIR",
+    must_exist = TRUE,
+    label = "GLW3 raster directory",
+    arg = "glw_dir",
+    hint = c(
       "i" = "Fetch the rasters with {.code download_glw3(dest_dir)} from
              {.file inst/scripts/download/download_glw3.R}; the variable
              points at {.path <dest_dir>/GLW3}."
-    ))
-  }
-  if (!dir.exists(resolved)) {
-    cli::cli_abort(c(
-      "The GLW3 raster directory does not exist:",
-      "x" = "{.path {resolved}}."
-    ))
-  }
-  resolved
+    )
+  )
 }
 
 

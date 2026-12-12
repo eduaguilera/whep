@@ -335,10 +335,16 @@ Three distinct mechanisms, and picking the wrong one is a design error:
   produced or curated, which a user cannot otherwise obtain. Prepare with
   `inst/scripts/prepare_upload.R`.
 - **Env-var-gated local rasters** — multi-GB third-party archives stay on
-  local disk and are read via env vars: `WHEP_CRU_DIR`,
-  `WHEP_LPJML_RUN_DIR`, `WHEP_HYDE_DIR`, `WHEP_HANI_DIR`, `WHEP_WIND_DIR`,
-  `WHEP_LUH2_DIR`, `WHEP_HWSD_DIR`, `WHEP_CRITICAL_N_DIR`, plus the gridded
-  land surfaces (`WHEP_TYPE_CROPLAND_PATH`, `WHEP_GRIDDED_PASTURE_PATH`).
+  local disk and are read via `.resolve_whep_path()` in `R/input_files.R`:
+  `WHEP_CRU_DIR`, `WHEP_LPJML_RUN_DIR`, `WHEP_LPJML_INPUT_DIR`,
+  `WHEP_HYDE_DIR`, `WHEP_HANI_DIR`, `WHEP_EMEP_DIR`, `WHEP_WIND_DIR`,
+  `WHEP_LUH2_DIR`, `WHEP_LUH2_V2H_DIR`, `WHEP_HWSD_DIR`, `WHEP_GLW3_DIR`,
+  `WHEP_MONFREDA_DIR`, `WHEP_NASS_DIR`, `WHEP_NATURALEARTH_DIR`,
+  `WHEP_CRITICAL_N_DIR`, plus the gridded land surfaces
+  (`WHEP_TYPE_CROPLAND_PATH`, `WHEP_GRIDDED_PASTURE_PATH`), local pin/cache
+  overrides (`WHEP_HWSD_CACHE_DIR`, `WHEP_POLYCELL_SUPPORT_PATH`,
+  `WHEP_POLYCELL_SUBNATIONAL_PATH`), and restricted-board credentials
+  (`WHEP_RESTRICTED_BOARD`, `WHEP_RESTRICTED_USER`, `WHEP_RESTRICTED_SECRET`).
   The crop patterns are not one of them: every gridded crop term of the
   nitrogen balance is placed by the crop allocation (`R/crop_allocation.R`),
   which reads the `spatialize-crop-patterns` pin through the spatialization
@@ -367,8 +373,11 @@ Three distinct mechanisms, and picking the wrong one is a design error:
   override. Prefer this over a pin, which adds an uncheckable second copy
   (#457). Current cases: the LUH2 `states.nc` (`read_luh2_landuse()`, Zenodo
   record 15556812), the critical-nitrogen archive (`read_critical_n()`,
-  Zenodo record 6395016) and SPAM2010 (`read_spam_yields()`, Harvard
-  Dataverse doi:10.7910/DVN/PRFF8V, override `WHEP_SPAM_DIR`).
+  Zenodo record 6395016), SPAM2010 (`read_spam_yields()`, Harvard
+  Dataverse doi:10.7910/DVN/PRFF8V, override `WHEP_SPAM_DIR`), IMAGE-GNM
+  runoff (`read_image_gnm_runoff()`, override `WHEP_IMAGE_GNM_DIR`), UN WPP
+  2024 (`read_wpp_population()`, override `WHEP_WPP_DIR`), and FAOSTAT food
+  security (`WHEP_FAOSTAT_FS_DIR`).
 
 #### Fixing the reader is half the job: the pin it feeds is now stale
 

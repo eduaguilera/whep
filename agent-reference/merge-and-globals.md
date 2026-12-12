@@ -19,17 +19,19 @@ undeclared, and why #1135 had to be opened after it.
 the same settings, and **fails** on it, naming the symbol, its file and its
 lines.
 
-The call is ~2000 entries long: **append** a small block at the end, above
-the `NULL` sentinel, preceded by a comment naming the file and what the
-symbols are for, following the existing pattern. Do not reorder or
-alphabetise it — the file-grouped comments are the only thing making it
-reviewable.
+The declarations are split across multiple `utils::globalVariables()` calls so
+each `c(...)` stays small for `lintr` (#1677): **append** a small block at the
+end of the final call, above the `NULL` sentinel, preceded by a comment naming
+the file and what the symbols are for, following the existing pattern. Do not
+reorder or alphabetise it — the file-grouped comments are the only thing making
+it reviewable.
 
-The file must contain **nothing but** that one call, and the list must keep
-ending in `NULL`. Both are preconditions of the `merge=union` entry the next
-section explains, and the same test file asserts them: without the sentinel,
-two branches each appending a block merge into `"last of A"` followed by
-`"first of B"` with no comma between — a syntax error, introduced silently.
+The file must contain **nothing but** `utils::globalVariables()` calls, and
+every list must keep ending in `NULL`. Both are preconditions of the
+`merge=union` entry the next section explains, and the same test file asserts
+them: without the sentinel, two branches each appending a block merge into
+`"last of A"` followed by `"first of B"` with no comma between — a syntax error,
+introduced silently.
 
 ### Generated and append-only files — regenerate, never hand-merge
 

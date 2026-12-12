@@ -279,14 +279,12 @@ build_n_deposition <- function(
 
 # Resolve the HaNi data directory from the argument, else the env var.
 .resolve_hani_dir <- function(hani_dir) {
-  resolved <- hani_dir %||% Sys.getenv("WHEP_HANI_DIR")
-  if (!.has_path(resolved)) {
-    cli::cli_abort(c(
-      "No HaNi deposition directory available.",
-      i = "Pass {.arg hani_dir} or set {.envvar WHEP_HANI_DIR}."
-    ))
-  }
-  resolved
+  .resolve_whep_path(
+    hani_dir,
+    "WHEP_HANI_DIR",
+    label = "HaNi deposition directory",
+    arg = "hani_dir"
+  )
 }
 
 # Read one HaNi NetCDF, aggregating the native 5-arcmin grid to WHEP's

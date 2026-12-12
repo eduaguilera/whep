@@ -161,7 +161,7 @@
   # (Qatar barley: all feed in the full build, 22% processing in the scoped
   # one, whence beer, brans and DDGS). Their nearest anchors are 7 to 43 years
   # away, so this is not a margin the window can be widened by.
-  out <- fill_linear(
+  out <- .fill_linear_dt(
     out,
     dest_share,
     time_col = year,

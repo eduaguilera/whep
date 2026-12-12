@@ -250,15 +250,13 @@ correct_n_deposition <- function(
 }
 
 .resolve_emep_dir <- function(emep_dir) {
-  resolved <- emep_dir %||% Sys.getenv("WHEP_EMEP_DIR")
-  if (!.has_path(resolved)) {
-    cli::cli_abort(c(
-      "No EMEP deposition directory available.",
-      i = "Pass {.arg emep_dir} or set {.envvar WHEP_EMEP_DIR}; see
-           {.file inst/scripts/download/download_emep.R}."
-    ))
-  }
-  resolved
+  .resolve_whep_path(
+    emep_dir,
+    "WHEP_EMEP_DIR",
+    label = "EMEP deposition directory",
+    arg = "emep_dir",
+    hint = c(i = "See {.file inst/scripts/download/download_emep.R}.")
+  )
 }
 
 # One file per year; the met year and the emission year are the same in the

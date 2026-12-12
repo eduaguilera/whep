@@ -726,7 +726,10 @@
 # A run that is named but too old still aborts: it is never swapped for the
 # pin.
 .lid_run_dir_or_pin <- function(run_dir) {
-  if (is.null(run_dir) && !.has_path(Sys.getenv("WHEP_LPJML_RUN_DIR"))) {
+  if (
+    is.null(run_dir) &&
+      is.null(.resolve_whep_path(NULL, "WHEP_LPJML_RUN_DIR", required = FALSE))
+  ) {
     return(NULL)
   }
   .lid_resolve_run_dir(run_dir)
@@ -736,17 +739,13 @@
 # the other LPJmL readers detect a missing output: by the file. The defective
 # 2026-08-27 cube that does exist is refused on read, by its single band.
 .lid_resolve_run_dir <- function(run_dir) {
-  resolved <- run_dir %||% Sys.getenv("WHEP_LPJML_RUN_DIR")
-  if (!.has_path(resolved)) {
-    cli::cli_abort(
-      c(
-        "No LPJmL run to derive the irrigation depth from.",
-        i = "Pass {.arg run_dir} or set {.envvar WHEP_LPJML_RUN_DIR} to a
-             finished LPJmL run's output directory."
-      ),
-      class = "whep_lpjml_irrig_depth_no_run"
-    )
-  }
+  resolved <- .resolve_whep_path(
+    run_dir,
+    "WHEP_LPJML_RUN_DIR",
+    label = "LPJmL run to derive the irrigation depth from",
+    arg = "run_dir",
+    class = "whep_lpjml_irrig_depth_no_run"
+  )
   if (!file.exists(file.path(resolved, "cft_airrig_month.nc"))) {
     cli::cli_abort(
       c(

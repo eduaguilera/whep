@@ -389,7 +389,12 @@ build_grass_natural_carbon_inputs <- function(
   supplied <- !is.null(data$npp) &&
     !is.null(data$harvestc) &&
     !is.null(data$stand_frac)
-  supplied || .has_path(run_dir) || .has_path(Sys.getenv("WHEP_LPJML_RUN_DIR"))
+  supplied ||
+    !is.null(.resolve_whep_path(
+      run_dir,
+      "WHEP_LPJML_RUN_DIR",
+      required = FALSE
+    ))
 }
 
 .gn_check_net_c <- function(x, source) {

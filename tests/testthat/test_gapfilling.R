@@ -2276,3 +2276,40 @@ test_that("fill_proxy_growth smooths the proxy within each series", {
     tolerance = 1e-9
   )
 })
+
+testthat::test_that("fill_linear always returns a tibble even on data.table input", {
+  dt <- data.table::as.data.table(tibble::tibble(
+    category = c("a", "a", "a", "b", "b", "b"),
+    year = c(2000L, 2001L, 2002L, 2000L, 2001L, 2002L),
+    value = c(10, NA, 30, NA, 5, NA)
+  ))
+
+  grouped <- whep::fill_linear(dt, value, .by = "category")
+  testthat::expect_true(tibble::is_tibble(grouped))
+  testthat::expect_false(data.table::is.data.table(grouped))
+
+  smoothed <- whep::fill_linear(
+    dt,
+    value,
+    value_smooth_window = 3L,
+    .by = "category"
+  )
+  testthat::expect_true(tibble::is_tibble(smoothed))
+  testthat::expect_false(data.table::is.data.table(smoothed))
+
+  ungrouped <- whep::fill_linear(
+    data.table::as.data.table(tibble::tibble(
+      year = 2000:2002,
+      value = c(1, NA, 3)
+    )),
+    value
+  )
+  testthat::expect_true(tibble::is_tibble(ungrouped))
+  testthat::expect_false(data.table::is.data.table(ungrouped))
+
+  empty_dt <- dt[0]
+  empty_res <- whep::fill_linear(empty_dt, value, .by = "category")
+  testthat::expect_true(tibble::is_tibble(empty_res))
+  testthat::expect_false(data.table::is.data.table(empty_res))
+  testthat::expect_true("source_value" %in% names(empty_res))
+})
