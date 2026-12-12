@@ -256,6 +256,10 @@ build_feed_demand <- function(
   cbs = NULL
 ) {
   cbs <- cbs %||% get_wide_cbs()
+  prod_norm <- .normalise_feed_primary(
+    production %||% get_primary_production()
+  )
+  cbs_norm <- .normalise_feed_cbs(cbs)
   list(
     paths = .local_paths(
       run_dir = run_dir,
@@ -263,10 +267,10 @@ build_feed_demand <- function(
       grass_availability = grass_availability,
       grass_availability_path = grass_availability_path
     ),
-    production = .normalise_feed_primary(
-      production %||% get_primary_production()
-    ),
-    cbs = .normalise_feed_cbs(cbs),
+    production = prod_norm,
+    cbs = cbs_norm,
+    prod_by_year = .split_by_int_year(prod_norm),
+    cbs_by_year = .split_by_int_year(cbs_norm),
     data = .with_residue_kgdm(
       .feed_demand_data(),
       get_primary_residues(),
@@ -276,6 +280,25 @@ build_feed_demand <- function(
     feed_mode = feed_mode,
     grass_border_allowance = .local_intake_defaults()$grass_border_allowance
   )
+}
+
+.split_by_int_year <- function(df) {
+  if (is.null(df) || nrow(df) == 0L || !rlang::has_name(df, "year")) {
+    return(list())
+  }
+  split(df, as.integer(df$year))
+}
+
+.slice_local_year <- function(ctx, field, cache_field, yr) {
+  by_yr <- ctx[[cache_field]]
+  if (!is.null(by_yr)) {
+    hit <- by_yr[[as.character(as.integer(yr))]]
+    if (!is.null(hit)) {
+      return(hit)
+    }
+    return(ctx[[field]][0L, , drop = FALSE])
+  }
+  dplyr::filter(ctx[[field]], as.integer(.data$year) == yr)
 }
 
 # The local grain's engine settings that no argument exposes, owned here once
@@ -320,8 +343,8 @@ build_feed_demand <- function(
 .local_year_engine <- function(yr, ctx, country_grid = NULL) {
   spatial <- .local_spatial_inputs(yr, ctx$paths, country_grid)
   spatial$grass_border_allowance <- ctx$grass_border_allowance
-  prod_y <- dplyr::filter(ctx$production, as.integer(.data$year) == yr)
-  cbs_y <- dplyr::filter(ctx$cbs, as.integer(.data$year) == yr)
+  prod_y <- .slice_local_year(ctx, "production", "prod_by_year", yr)
+  cbs_y <- .slice_local_year(ctx, "cbs", "cbs_by_year", yr)
   .run_redistribute_local(
     prod_y,
     cbs_y,
@@ -381,7 +404,8 @@ build_feed_demand <- function(
     run_dir = run_dir,
     input_dir = input_dir,
     grass_availability = grass_availability,
-    grass_availability_path = grass_availability_path
+    grass_availability_path = grass_availability_path,
+    cache = new.env(parent = emptyenv())
   )
 }
 
@@ -405,15 +429,13 @@ build_feed_demand <- function(
 .local_spatial_inputs <- function(years, paths, country_grid = NULL) {
   input_dir <- if (.has_path(paths$input_dir)) paths$input_dir else NULL
   run_dir <- if (.has_path(paths$run_dir)) paths$run_dir else NULL
-  ls_inputs <- .load_livestock_inputs(input_dir)
-  if (!is.null(country_grid)) {
-    ls_inputs$country_grid <- country_grid
-  }
+  ls_inputs <- .cached_livestock_inputs(input_dir, paths$cache, country_grid)
+  grid <- country_grid %||% ls_inputs$country_grid
   gridded_heads <- build_gridded_livestock(
     livestock_data = ls_inputs$livestock_data,
     gridded_pasture = ls_inputs$gridded_pasture,
     gridded_cropland = ls_inputs$gridded_cropland,
-    country_grid = ls_inputs$country_grid,
+    country_grid = grid,
     species_proxy = ls_inputs$species_proxy,
     manure_pattern = ls_inputs$manure_pattern,
     years = years,
@@ -428,8 +450,35 @@ build_feed_demand <- function(
   )
   list(
     cell_shares = .heads_to_cell_shares(gridded_heads),
-    grass_avail = .grass_to_cells(grass, ls_inputs$country_grid)
+    grass_avail = .grass_to_cells(grass, grid)
   )
+}
+
+# Load the multi-year livestock spatialization inputs once per run context
+# instead of re-reading every pin (and rebuilding the year-aware country_grid
+# only to discard it) on every calendar year.
+.cached_livestock_inputs <- function(input_dir, cache, country_grid) {
+  skip_grid <- !is.null(country_grid)
+  skip_support <- skip_grid && !.grid_has_intervals(country_grid)
+  key <- paste0(
+    input_dir %||% "<pins>",
+    "|grid=",
+    !skip_grid,
+    "|sup=",
+    !skip_support
+  )
+  if (is.environment(cache) && exists(key, envir = cache, inherits = FALSE)) {
+    return(get(key, envir = cache, inherits = FALSE))
+  }
+  cfg <- list(
+    skip_country_grid = skip_grid,
+    skip_polity_support = skip_support
+  )
+  val <- .load_livestock_inputs(input_dir, cfg)
+  if (is.environment(cache)) {
+    assign(key, val, envir = cache)
+  }
+  val
 }
 
 # Curated live_anim_code -> livestock_category crosswalk: maps each live animal

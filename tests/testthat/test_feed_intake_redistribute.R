@@ -2410,3 +2410,69 @@ test_that("feed demand, mix, and national intake run natively on polity_code", {
     tolerance = 1e-6
   )
 })
+
+test_that(".local_spatial_inputs caches livestock inputs and skips unused grid", {
+  calls <- 0L
+  seen_cfg <- NULL
+  testthat::local_mocked_bindings(
+    .load_livestock_inputs = function(input_dir, config = list()) {
+      calls <<- calls + 1L
+      seen_cfg <<- config
+      list(
+        livestock_data = "livestock",
+        gridded_pasture = "pasture",
+        gridded_cropland = "cropland",
+        country_grid = "default_grid",
+        polity_support = NULL,
+        species_proxy = NULL,
+        manure_pattern = NULL
+      )
+    },
+    build_gridded_livestock = function(...) "heads",
+    build_grass_availability = function(...) "grass",
+    .heads_to_cell_shares = function(x) x,
+    .grass_to_cells = function(grass, grid) grid
+  )
+
+  paths <- whep:::.local_paths()
+  static_grid <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    area_code = 1L,
+    cell_area_frac = 1
+  )
+  out1 <- whep:::.local_spatial_inputs(2014L, paths, country_grid = static_grid)
+  out2 <- whep:::.local_spatial_inputs(2015L, paths, country_grid = static_grid)
+
+  expect_equal(calls, 1L)
+  expect_true(isTRUE(seen_cfg$skip_country_grid))
+  expect_true(isTRUE(seen_cfg$skip_polity_support))
+  expect_identical(out1$grass_avail, static_grid)
+  expect_identical(out2$grass_avail, static_grid)
+})
+
+test_that(".load_livestock_inputs skips country_grid and polity_support when flagged", {
+  grid_called <- FALSE
+  support_called <- FALSE
+  testthat::local_mocked_bindings(
+    .read_spatial_input = function(...) tibble::tibble(),
+    .read_livestock_mapping = function() tibble::tibble(),
+    .load_country_grid = function(...) {
+      grid_called <<- TRUE
+      tibble::tibble()
+    },
+    .load_polity_support = function(...) {
+      support_called <<- TRUE
+      tibble::tibble()
+    }
+  )
+
+  out <- whep:::.load_livestock_inputs(
+    NULL,
+    config = list(skip_country_grid = TRUE, skip_polity_support = TRUE)
+  )
+  expect_false(grid_called)
+  expect_false(support_called)
+  expect_null(out$country_grid)
+  expect_null(out$polity_support)
+})
