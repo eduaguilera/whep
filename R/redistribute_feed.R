@@ -81,7 +81,13 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     return(.empty_redistribute_result())
   }
 
-  mode <- .allocation_mode(demand)
+  has_fixed <- any(demand$fixed_demand)
+  has_variable <- any(!demand$fixed_demand)
+  mode <- dplyr::case_when(
+    has_fixed && has_variable ~ "mixed",
+    has_fixed ~ "fixed",
+    TRUE ~ "variable"
+  )
   parts <- .eligibility_parts(avail, options$feed_exclusions)
   state <- .init_state(demand, avail)
   state <- .apply_zoot_fixed(state, demand, avail, options)
@@ -222,16 +228,6 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   )
 }
 
-.allocation_mode <- function(demand) {
-  has_fixed <- any(demand$fixed_demand)
-  has_variable <- any(!demand$fixed_demand)
-  dplyr::case_when(
-    has_fixed && has_variable ~ "mixed",
-    has_fixed ~ "fixed",
-    TRUE ~ "variable"
-  )
-}
-
 # ---- State object -----------------------------------------------------------
 
 .init_state <- function(demand, avail) {
@@ -274,10 +270,11 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
       return(state)
     }
   }
-  state$demand_remaining <- .decrement_remaining(
-    state$demand_remaining,
-    rows$demand_id,
-    rows$intake_dm_t
+  alloc <- rowsum(rows$intake_dm_t, group = rows$demand_id, reorder = FALSE)
+  ids <- as.integer(rownames(alloc))
+  state$demand_remaining[ids] <- pmax(
+    0,
+    state$demand_remaining[ids] - alloc[, 1]
   )
   state$avail_remaining <- .decrement_avail(state$avail_remaining, rows)
   state$allocations[[length(state$allocations) + 1L]] <- rows
@@ -357,13 +354,6 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     df$livestock_category,
     sep = "\001"
   )
-}
-
-.decrement_remaining <- function(remaining, demand_id, intake) {
-  alloc <- rowsum(intake, group = demand_id, reorder = FALSE)
-  ids <- as.integer(rownames(alloc))
-  remaining[ids] <- pmax(0, remaining[ids] - alloc[, 1])
-  remaining
 }
 
 .decrement_avail <- function(avail_remaining, rows) {
@@ -524,13 +514,13 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   list(res = tibble::as_tibble(res[intake_dm_t > 1e-9]))
 }
 
-.rename_avail_side <- function(aw, group_cols) {
+.rename_avail_side <- function(aw, group_cols, share_col = "avail_share") {
   item_cols <- c("item_cbs_code", "feed_group", "feed_quality")
   for (nm in setdiff(item_cols, group_cols)) {
     data.table::setnames(aw, nm, paste0(nm, "_sub"))
   }
   extra <- intersect(paste0(item_cols, "_sub"), names(aw))
-  keep <- unique(c(group_cols, "avail_id", extra, "avail_share", "source_prov"))
+  keep <- unique(c(group_cols, "avail_id", extra, share_col, "source_prov"))
   aw[, keep, with = FALSE]
 }
 
@@ -599,7 +589,7 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     nomatch = NULL
   ]
   aw[, `:=`(share = avail_remaining / avail_group, source_prov = sub_territory)]
-  aw_small <- .rename_avail_side_grouped(aw, group_cols)
+  aw_small <- .rename_avail_side(aw, group_cols, "share")
   if ("source_compartment" %in% names(dw)) {
     dw[, source_compartment := NULL]
   }
@@ -608,28 +598,14 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   tibble::as_tibble(res[intake_dm_t > 1e-9])
 }
 
-.rename_avail_side_grouped <- function(aw, group_cols) {
-  item_cols <- c("item_cbs_code", "feed_group", "feed_quality")
-  for (nm in setdiff(item_cols, group_cols)) {
-    data.table::setnames(aw, nm, paste0(nm, "_sub"))
-  }
-  extra <- intersect(paste0(item_cols, "_sub"), names(aw))
-  keep <- unique(c(group_cols, "avail_id", extra, "share", "source_prov"))
-  aw[, keep, with = FALSE]
-}
-
 # ---- Group splitting --------------------------------------------------------
 
 # Allocation is independent per (year, territory). Splitting a table by that
 # key once (O(n)) and indexing each group is what keeps the per-group loops
 # linear; the previous `df[df$year == y & df$territory == t, ]` rescanned the
 # whole multi-year table on every iteration (O(n^2) over a run of many years).
-.group_key <- function(df) {
-  paste(df$year, df$territory, sep = "\r")
-}
-
 .split_by_group <- function(df) {
-  split(df, .group_key(df))
+  split(df, paste(df$year, df$territory, sep = "\r"))
 }
 
 # ---- Live views (apply remaining from state) --------------------------------
@@ -1096,16 +1072,12 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   if (nrow(ds) == 0) {
     return(state)
   }
-  alloc <- .surplus_alloc(items, ds)
-  .add_alloc(state, .filter_positive_intake(alloc), respect_cap = FALSE)
-}
-
-.surplus_alloc <- function(items, ds) {
-  out <- purrr::map(
+  alloc <- purrr::map(
     seq_len(nrow(items)),
     function(i) .surplus_one_item(items[i, , drop = FALSE], ds)
-  )
-  dplyr::bind_rows(out)
+  ) |>
+    dplyr::bind_rows()
+  .add_alloc(state, .filter_positive_intake(alloc), respect_cap = FALSE)
 }
 
 .surplus_one_item <- function(item, ds) {
@@ -1184,7 +1156,8 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   result <- dplyr::bind_rows(state$allocations)
   result <- .add_zero_rows(result, demand)
   result <- .reroute_excess_to_grass(result, avail, mode)
-  live_avail <- .avail_with_remaining(state, avail)
+  live_avail <- avail
+  live_avail$avail_remaining <- state$avail_remaining[avail$avail_id]
   if (!is.null(grass_availability)) {
     result <- .grass_deficit_cascade(
       result,
@@ -1676,11 +1649,6 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     exclusions
   )
   result[result$intake_dm_t > 1e-9, , drop = FALSE]
-}
-
-.avail_with_remaining <- function(state, avail) {
-  avail$avail_remaining <- state$avail_remaining[avail$avail_id]
-  avail
 }
 
 # Freed DM goes to the unlimited grassland sink unless grass itself is capped
