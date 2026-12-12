@@ -328,18 +328,21 @@ testthat::test_that("table_mappings.R matches upstream where it can be run", {
 })
 
 
-# Evaluates one top-level `<name> <- function(...)` out of a builder, so a
-# guard can be exercised without running the builder's CSV reads.
-.builder_function <- function(builder, name, root) {
+# Evaluates named top-level assignments out of a data-raw builder into one
+# fresh environment, so a guard or helper can be exercised without running
+# the builder's file reads or .rda writes.
+.builder_bindings <- function(builder, names, root) {
   exprs <- as.list(parse(file.path(root, "data-raw", builder)))
-  wanted <- purrr::keep(exprs, function(expr) {
-    rlang::is_call(expr, c("<-", "=")) &&
-      identical(rlang::expr_text(expr[[2]]), name)
-  })
-  testthat::expect_length(wanted, 1L)
   env <- new.env(parent = globalenv())
-  eval(wanted[[1]], envir = env)
-  rlang::env_get(env, name)
+  purrr::walk(names, function(name) {
+    wanted <- purrr::keep(exprs, function(expr) {
+      rlang::is_call(expr, c("<-", "=")) &&
+        identical(rlang::expr_text(expr[[2]]), name)
+    })
+    testthat::expect_length(wanted, 1L)
+    eval(wanted[[1]], envir = env)
+  })
+  env
 }
 
 testthat::test_that("the non-unique-key guard names the values (#621)", {
@@ -351,11 +354,11 @@ testthat::test_that("the non-unique-key guard names the values (#621)", {
   # a bare simpleError with none of the values in it. One duplicate hides the
   # defect, hence two here.
   root <- .skip_without_data_raw()
-  assert_unique_key <- .builder_function(
+  assert_unique_key <- .builder_bindings(
     "harmonization_tables.R",
     ".assert_unique_key",
     root
-  )
+  )$.assert_unique_key
   dup <- tibble::tibble(
     item_cbs_code = c(2511, 2511, 2513, 2513),
     label = c("a", "b", "c", "d")
@@ -387,28 +390,9 @@ testthat::test_that("the non-unique-key guard names the values (#621)", {
 # rebuild above only ever walks the happy path, because the repo's CSVs
 # are clean.
 
-.assigned_name <- function(expr) {
-  assigned <- is.call(expr) &&
-    identical(as.character(expr[[1]]), "<-") &&
-    is.name(expr[[2]])
-  if (assigned) rlang::as_name(expr[[2]]) else NA_character_
-}
-
-
-# Evaluates only the named top-level definitions of a builder, so a guard
-# can be called without the builder's file reads and .rda writes.
-.builder_definitions <- function(builder, defs, root) {
-  exprs <- as.list(parse(file.path(root, "data-raw", builder)))
-  env <- new.env(parent = globalenv())
-  wanted <- exprs[purrr::map_chr(exprs, .assigned_name) %in% defs]
-  purrr::walk(wanted, eval, envir = env)
-  env
-}
-
-
 testthat::test_that("a mistyped mapping_kind names the vocabulary it missed", {
   root <- .skip_without_data_raw()
-  env <- .builder_definitions(
+  env <- .builder_bindings(
     "harmonization_tables.R",
     c(".mapping_kinds", ".assert_target_presence", ".assert_mapping_rows"),
     root
@@ -430,22 +414,6 @@ testthat::test_that("a mistyped mapping_kind names the vocabulary it missed", {
   testthat::expect_match(refusal, "aggregat")
   testthat::expect_match(refusal, "sum_member")
 })
-
-# Evaluates several top-level assignments out of a builder into one
-# environment, for a builder function that reads the builder's own constants.
-.builder_bindings <- function(builder, names, root) {
-  exprs <- as.list(parse(file.path(root, "data-raw", builder)))
-  env <- new.env(parent = globalenv())
-  purrr::walk(names, function(name) {
-    wanted <- purrr::keep(exprs, function(expr) {
-      rlang::is_call(expr, c("<-", "=")) &&
-        identical(rlang::expr_text(expr[[2]]), name)
-    })
-    testthat::expect_length(wanted, 1L)
-    eval(wanted[[1]], envir = env)
-  })
-  env
-}
 
 testthat::test_that("the label-item corrections header is exact (#700)", {
   # whep-polities #700 added `unit` and `indicator` as key columns. readr reads

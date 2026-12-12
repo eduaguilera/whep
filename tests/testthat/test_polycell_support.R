@@ -2922,6 +2922,54 @@ testthat::test_that("polygonal intersections restore the source row after droppi
   )
 })
 
+testthat::test_that("s2 polygonal intersection keeps polygon beside empty cells", {
+  testthat::skip_if_not_installed("sf")
+  testthat::skip_if_not_installed("s2")
+  old_s2 <- sf::sf_use_s2()
+  withr::defer(suppressMessages(sf::sf_use_s2(old_s2)))
+  suppressMessages(sf::sf_use_s2(TRUE))
+
+  # With default s2 dimensions, intersecting `north` against its 4 candidate
+  # cells yields one GEOMETRYCOLLECTION(LINESTRING, POLYGON) and three empty
+  # collections. Under sf >= 1.1-4 (r-spatial/sf#2639), `st_intersection()`
+  # cracks the collection before filtering empty pairs and drops the polygon.
+  north <- pcs_rect(10.0, 10.5, 45.25, 45.5)
+  north_sfc <- sf::st_sfc(north, crs = 4326)
+  cells <- whep:::.pcs_cells_sf(whep:::.pcs_candidate_cells(north_sfc))
+  cells <- cells[lengths(sf::st_intersects(cells, north_sfc)) > 0L, ]
+
+  got <- whep:::.pcs_intersect_polygonal(cells, north_sfc)
+
+  testthat::expect_equal(nrow(got), 1L)
+  testthat::expect_equal(got$lon, 10.25)
+  testthat::expect_equal(got$lat, 45.25)
+  testthat::expect_equal(as.character(sf::st_geometry_type(got)), "POLYGON")
+  testthat::expect_equal(
+    as.numeric(sf::st_area(got)) / 1e4,
+    pcs_area_ha(north),
+    tolerance = 1e-9
+  )
+
+  # Empty and multi-feature `y` inputs also preserve 1:1 `idx` alignment.
+  empty_hit <- whep:::.pcs_intersect_sfc(
+    sf::st_geometry(cells),
+    sf::st_sfc(crs = 4326)
+  )
+  testthat::expect_length(empty_hit, 0L)
+  testthat::expect_equal(nrow(attr(empty_hit, "idx")), 0L)
+
+  south <- pcs_rect(10.0, 10.5, 45.0, 45.25)
+  both <- whep:::.pcs_intersect_sfc(
+    sf::st_geometry(cells),
+    sf::st_sfc(south, north, crs = 4326)
+  )
+  testthat::expect_length(both, 2L)
+  testthat::expect_equal(nrow(attr(both, "idx")), 2L)
+  testthat::expect_true(all(
+    sf::st_geometry_type(both) %in% c("POLYGON", "MULTIPOLYGON")
+  ))
+})
+
 testthat::test_that("the ice union is repaired before it is used", {
   testthat::skip_if_not_installed("sf")
 

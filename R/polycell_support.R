@@ -773,11 +773,58 @@ expand_polycell_years <- function(support, years) {
 # columns instead, filter to polygonal pieces, then restore the attributes with
 # the source-row index that the sfc method records in `idx`.
 .pcs_intersect_polygonal <- function(x, y) {
-  hit <- sf::st_intersection(sf::st_geometry(x), sf::st_geometry(y))
+  hit <- .pcs_intersect_sfc(sf::st_geometry(x), sf::st_geometry(y))
   if (length(hit) > 0L && !.pcs_has_intersection_index(hit)) {
     return(.pcs_intersect_by_source(x, y))
   }
   .pcs_restore_intersection_rows(x, hit)
+}
+
+# Under sf >= 1.1-4 (r-spatial/sf#2639), `st_cast_sfc_default()` cracks an
+# `sfc_GEOMETRYCOLLECTION` whenever any element is non-empty rather than only
+# when all are. Inside `sf::st_intersection()` on s2, `st_as_sfc.s2_geography()`
+# calls `st_cast()` before empty pairs are dropped via `lst[!e]`: if every
+# non-empty pair is a `GEOMETRYCOLLECTION` (such as a degenerate zero-length
+# linestring alongside a polygon) and other candidate cells are empty
+# collections, cracking changes `length(lst)` before `!e` subsets it, dropping
+# the polygon while leaving `idx` aligned with the surviving linestring.
+#
+# Calling `s2::s2_intersection()` directly with `dimensions = "polygon"` fixes
+# both halves: S2 emits only 2D polygonal output, and empty pairs are filtered
+# before `sf::st_as_sfc(s2::s2_as_binary())` (no `st_cast()`), keeping geometry
+# rows and `idx` 1:1.
+.pcs_intersect_sfc <- function(x_geom, y_geom) {
+  use_s2 <- sf::sf_use_s2() &&
+    isTRUE(sf::st_is_longlat(x_geom)) &&
+    sf::st_crs(x_geom) == sf::st_crs(y_geom) &&
+    rlang::is_installed("s2")
+  if (!use_s2) {
+    return(sf::st_intersection(x_geom, y_geom))
+  }
+  if (length(x_geom) == 0L || length(y_geom) == 0L) {
+    return(structure(
+      sf::st_sfc(crs = sf::st_crs(x_geom)),
+      idx = matrix(integer(), ncol = 2L)
+    ))
+  }
+  opts <- s2::s2_options(model = "semi-open", dimensions = "polygon")
+  parts <- purrr::map(seq_along(y_geom), \(j) {
+    s2::s2_intersection(x_geom, y_geom[j], options = opts)
+  })
+  raw <- if (length(parts) == 1L) parts[[1L]] else do.call(c, parts)
+  keep <- !s2::s2_is_empty(raw)
+  idx <- cbind(
+    rep(seq_along(x_geom), length(y_geom)),
+    rep(seq_along(y_geom), each = length(x_geom))
+  )
+  if (!any(keep)) {
+    return(structure(
+      sf::st_sfc(crs = sf::st_crs(x_geom)),
+      idx = idx[0L, , drop = FALSE]
+    ))
+  }
+  out <- sf::st_as_sfc(s2::s2_as_binary(raw[keep]), crs = sf::st_crs(x_geom))
+  structure(out, idx = idx[keep, , drop = FALSE])
 }
 
 .pcs_has_intersection_index <- function(hit) {
@@ -791,7 +838,7 @@ expand_polycell_years <- function(support, years) {
 .pcs_intersect_by_source <- function(x, y) {
   parts <- vector("list", nrow(x))
   for (i in seq_len(nrow(x))) {
-    hit <- sf::st_intersection(sf::st_geometry(x)[i], sf::st_geometry(y))
+    hit <- .pcs_intersect_sfc(sf::st_geometry(x)[i], sf::st_geometry(y))
     polygonal <- .pcs_polygonal_part(hit)
     if (length(polygonal) == 0L) {
       next

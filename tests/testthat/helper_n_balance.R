@@ -68,3 +68,108 @@ expect_n_fixtures_untouched <- function(prefix) {
     )
   }
 }
+
+# Shared minimal fixture tables for test_n_balance.R and
+# test_n_balance_inputs.R (#1678).
+
+nb_fixture_bnf_input <- function() {
+  tibble::tribble(
+    ~lon, ~lat,  ~area_code, ~year, ~item_prod_code, ~crop_npp_n_t,
+    ~product_n_t, ~weed_npp_n_t, ~land_use, ~legumes_seeded,
+    ~seeded_cover_crop_share, ~area_ha,
+    0.25, 50.25, 10L,        2010L, "176",           10,
+    5,            4,             "Cropland", 0,
+    0,                        40
+  )
+}
+
+nb_fixture_npp_input <- function(area_ha = NULL) {
+  out <- tibble::tribble(
+    ~lon, ~lat,  ~area_code, ~year, ~item_prod_code, ~item_cbs_code,
+    ~product_dm_t, ~residue_dm_t, ~root_dm_t,
+    0.25, 50.25, 10L,        2010L, "15",            2511L,
+    87.9,          135.75,        30
+  )
+  if (!is.null(area_ha)) {
+    out <- dplyr::mutate(out, area_ha = area_ha, .after = "item_cbs_code")
+  }
+  out
+}
+
+nb_fixture_livestock_intake <- function() {
+  tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category, ~item_cbs_code,
+    ~feed_quality,  ~intake_dm_t,
+    2010L, "10",       "0.25_50.25",   "Cattle_milk",       2513L,
+    "high_quality", 200,
+    2010L, "10",       "0.25_50.25",   "Cattle_milk",       NA,
+    "grass",        600
+  )
+}
+
+# `crop` defaults to the canonical `as.character(item_prod_code)` key ("44" =
+# Barley, item_cbs_code 2513); `test_n_balance.R` passes "barley" to keep its
+# historical fixture unchanged.
+nb_fixture_gridded <- function(crop = "44") {
+  list(
+    crops = tibble::tribble(
+      ~year, ~territory, ~sub_territory, ~crop, ~manure_n_receptivity,
+      ~crop_n_cap,
+      2010L, "10",       "0.25_50.25",   crop,  6,
+      200
+    ),
+    grass = tibble::tribble(
+      ~year, ~territory, ~sub_territory, ~grass_n_cap,
+      2010L, "10",       "0.25_50.25",   50
+    )
+  )
+}
+
+nb_fixture_nhx <- function() {
+  tibble::tribble(
+    ~lon, ~lat,  ~year, ~value_g,
+    0.25, 50.25, 2010L, 2000000000
+  )
+}
+
+nb_fixture_noy <- function() {
+  tibble::tribble(
+    ~lon, ~lat,  ~year, ~value_g,
+    0.25, 50.25, 2010L, 1000000000
+  )
+}
+
+nb_fixture_urban_population <- function() {
+  tibble::tribble(
+    ~lon, ~lat,  ~year, ~urban_pop,
+    0.25, 50.25, 2010L, 30898536
+  )
+}
+
+nb_fixture_cropland_ha <- function() {
+  tibble::tribble(
+    ~lon, ~lat,  ~area_code, ~year, ~cropland_ha,
+    0.25, 50.25, 10L,        2010L, 1000
+  )
+}
+
+nb_fixture_cell_polity <- function() {
+  tibble::tribble(
+    ~lon, ~lat,  ~area_code, ~polity_frac, ~cell_area_ha,
+    0.25, 50.25, 10L,        1,            3000
+  )
+}
+
+nb_fixture_fertilizer <- function() {
+  tibble::tribble(
+    ~Year, ~`Area Code`, ~Element,           ~Item,                         ~Value,
+    2010L, 10L,          "Agricultural Use", "Nutrient nitrogen N (total)", 100
+  )
+}
+
+nb_fixture_type_cropland <- function() {
+  tibble::tribble(
+    ~lon, ~lat,  ~year, ~luh2_type, ~type_ha,
+    0.25, 50.25, 2010L, "c3ann",    1000
+  )
+}

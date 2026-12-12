@@ -1,191 +1,5 @@
 # Helper fixtures --------------------------------------------------------------
-
-# BNF: minimal calculate_bnf() input (one crop, one cell-year).
-.nbi_bnf_input <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~area_code,
-    ~year,
-    ~item_prod_code,
-    ~crop_npp_n_t,
-    ~product_n_t,
-    ~weed_npp_n_t,
-    ~land_use,
-    ~legumes_seeded,
-    ~seeded_cover_crop_share,
-    ~area_ha,
-    0.25,
-    50.25,
-    10L,
-    2010L,
-    "176",
-    10,
-    5,
-    4,
-    "Cropland",
-    0,
-    0,
-    40
-  )
-}
-
-# NPP N: minimal calculate_npp_carbon_nitrogen() input (one crop, one
-# cell-year), item_prod_code 15 (wheat) matches whep::items_prod_full so
-# calculate_bnf()/npp joins resolve.
-.nbi_npp_input <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~area_code,
-    ~year,
-    ~item_prod_code,
-    ~item_cbs_code,
-    ~product_dm_t,
-    ~residue_dm_t,
-    ~root_dm_t,
-    0.25,
-    50.25,
-    10L,
-    2010L,
-    "15",
-    2511L,
-    87.9,
-    135.75,
-    30,
-  )
-}
-
-# Livestock intake: the redistribute_feed() realised-intake contract expected
-# by build_livestock_nutrient_flows(); territory is area_code cast to
-# character (the redistribute_feed() convention), sub_territory a "lon_lat"
-# cell id.
-.nbi_livestock_intake <- function() {
-  tibble::tribble(
-    ~year,
-    ~territory,
-    ~sub_territory,
-    ~livestock_category,
-    ~item_cbs_code,
-    ~feed_quality,
-    ~intake_dm_t,
-    2010L,
-    "10",
-    "0.25_50.25",
-    "Cattle_milk",
-    2513L,
-    "high_quality",
-    200,
-    2010L,
-    "10",
-    "0.25_50.25",
-    "Cattle_milk",
-    NA,
-    "grass",
-    600
-  )
-}
-
-.nbi_gridded <- function() {
-  list(
-    crops = tibble::tribble(
-      ~year,
-      ~territory,
-      ~sub_territory,
-      ~crop,
-      ~manure_n_receptivity,
-      ~crop_n_cap,
-      2010L,
-      "10",
-      "0.25_50.25",
-      # The canonical crop key: as.character(item_prod_code). 44 is Barley,
-      # whose item_cbs_code is 2513 -- the same answer the deprecated
-      # name key "barley" gives, so this fixture change moves no number.
-      "44",
-      6,
-      200
-    ),
-    grass = tibble::tribble(
-      ~year,
-      ~territory,
-      ~sub_territory,
-      ~grass_n_cap,
-      2010L,
-      "10",
-      "0.25_50.25",
-      50
-    )
-  )
-}
-
-.nbi_nhx <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~year,
-    ~value_g,
-    0.25,
-    50.25,
-    2010L,
-    2000000000
-  )
-}
-
-.nbi_noy <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~year,
-    ~value_g,
-    0.25,
-    50.25,
-    2010L,
-    1000000000
-  )
-}
-
-.nbi_urban_population <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~year,
-    ~urban_pop,
-    0.25,
-    50.25,
-    2010L,
-    30898536
-  )
-}
-
-.nbi_cropland_ha <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~area_code,
-    ~year,
-    ~cropland_ha,
-    0.25,
-    50.25,
-    10L,
-    2010L,
-    1000
-  )
-}
-
-.nbi_cell_polity <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~area_code,
-    ~polity_frac,
-    ~cell_area_ha,
-    0.25,
-    50.25,
-    10L,
-    1,
-    3000
-  )
-}
+# Shared minimal tables live in helper_n_balance.R (`nb_fixture_*()`).
 
 .nbi_carbon_balance <- function() {
   tibble::tribble(
@@ -233,21 +47,6 @@
   )
 }
 
-.nbi_fertilizer <- function() {
-  tibble::tribble(
-    ~Year,
-    ~`Area Code`,
-    ~Element,
-    ~Item,
-    ~Value,
-    2010L,
-    10L,
-    "Agricultural Use",
-    "Nutrient nitrogen N (total)",
-    100
-  )
-}
-
 .nbi_crop_patterns <- function() {
   tibble::tribble(
     ~lon,
@@ -262,21 +61,6 @@
     50.25,
     27L,
     0.2 # rice
-  )
-}
-
-.nbi_type_cropland <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~year,
-    ~luh2_type,
-    ~type_ha,
-    0.25,
-    50.25,
-    2010L,
-    "c3ann",
-    1000
   )
 }
 
@@ -314,13 +98,13 @@
 
 .nbi_full_data <- function() {
   list(
-    bnf_input = .nbi_bnf_input(),
-    npp_n_input = .nbi_npp_input(),
-    livestock_intake = .nbi_livestock_intake(),
-    gridded = .nbi_gridded(),
-    nhx = .nbi_nhx(),
-    noy = .nbi_noy(),
-    urban_population = .nbi_urban_population(),
+    bnf_input = nb_fixture_bnf_input(),
+    npp_n_input = nb_fixture_npp_input(),
+    livestock_intake = nb_fixture_livestock_intake(),
+    gridded = nb_fixture_gridded(),
+    nhx = nb_fixture_nhx(),
+    noy = nb_fixture_noy(),
+    urban_population = nb_fixture_urban_population(),
     # Named, because the default basis is the total population: the pinned
     # inputs below were measured on the urban basis.
     human_n_population_basis = "urban",
@@ -329,15 +113,15 @@
     # (#1336) would leave every tonne where it is and warn on every build.
     # These tests pin the balance, not the cap, which test_n_human.R pins.
     human_n_method_local_residual = "uncapped",
-    cropland_ha = .nbi_cropland_ha(),
-    cell_polity = .nbi_cell_polity(),
+    cropland_ha = nb_fixture_cropland_ha(),
+    cell_polity = nb_fixture_cell_polity(),
     carbon_balance = .nbi_carbon_balance(),
     primary_prod = .nbi_primary_prod(),
-    fertilizer = .nbi_fertilizer(),
+    fertilizer = nb_fixture_fertilizer(),
     crop_allocation = .ca_static_allocation(
-      .nbi_cell_polity(),
+      nb_fixture_cell_polity(),
       .nbi_crop_patterns(),
-      .nbi_type_cropland()
+      nb_fixture_type_cropland()
     ),
     # The national harvested areas the allocation's weights are scaled to when
     # the land support is derived: 600 ha wheat and 200 ha rice, the crop
@@ -347,7 +131,7 @@
       10L,        15L,             2010L, 600,
       10L,        27L,             2010L, 200
     ),
-    type_cropland = .nbi_type_cropland(),
+    type_cropland = nb_fixture_type_cropland(),
     ag_land_support = .nbi_ag_land_support()
   )
 }
@@ -587,9 +371,9 @@ testthat::test_that("manure territory resolves an iso3c code, not just a stringi
   # rather than silently NA out, but it now warns, and the warning has to reach
   # the exported boundary rather than dying inside the helper -- that is what
   # tells a caller their fixture is on the lossy vocabulary.
-  intake <- .nbi_livestock_intake()
+  intake <- nb_fixture_livestock_intake()
   intake$territory <- "ESP"
-  gridded <- .nbi_gridded()
+  gridded <- nb_fixture_gridded()
   gridded$crops$territory <- "ESP"
   gridded$grass$territory <- "ESP"
   data <- .nbi_full_data()
@@ -609,9 +393,9 @@ testthat::test_that("manure territory resolves an iso3c code, not just a stringi
 })
 
 testthat::test_that("an unresolvable manure territory aborts rather than propagating NA", {
-  intake <- .nbi_livestock_intake()
+  intake <- nb_fixture_livestock_intake()
   intake$territory <- "NOT_A_REAL_CODE"
-  gridded <- .nbi_gridded()
+  gridded <- nb_fixture_gridded()
   gridded$crops$territory <- "NOT_A_REAL_CODE"
   gridded$grass$territory <- "NOT_A_REAL_CODE"
   data <- .nbi_full_data()
@@ -659,7 +443,7 @@ testthat::test_that("resolution argument is validated", {
 })
 
 testthat::test_that("recycling is the soil-returned residue by default", {
-  # .nbi_npp_input() supplies residue_dm_t but not residue_soil_dm_t, so the
+  # nb_fixture_npp_input() supplies residue_dm_t but not residue_soil_dm_t, so the
   # residue destinies are applied before the N partition: only the residue
   # left on the field is recycled, never the gross residue.
   out <- .nbi_inputs()
@@ -668,7 +452,7 @@ testthat::test_that("recycling is the soil-returned residue by default", {
   testthat::expect_true(all(rec$method_recycling_n == "residue_soil_returned"))
   # By hand: root N plus the soil destiny of the residue, through the same
   # destiny call with the polity's regions.
-  npp <- .nbi_npp_input() |>
+  npp <- nb_fixture_npp_input() |>
     dplyr::left_join(
       dplyr::select(
         whep:::.sci_crop_regions(),
@@ -694,7 +478,7 @@ testthat::test_that("gross residue N is recycled only on explicit request, stamp
   gross <- whep::build_n_inputs(data = data)
   rec <- gross[gross$fert_type == "recycling", ]
   testthat::expect_true(all(rec$method_recycling_n == "total_residue"))
-  npp <- whep::calculate_npp_carbon_nitrogen(.nbi_npp_input())
+  npp <- whep::calculate_npp_carbon_nitrogen(nb_fixture_npp_input())
   testthat::expect_equal(sum(rec$n_input_t), npp$root_n_t + npp$residue_n_t)
   testthat::expect_gt(
     sum(rec$n_input_t),
@@ -711,7 +495,7 @@ testthat::test_that("a supplied NPP table without the soil residue is refused un
   # The destinies run on `npp_n_input`; a pre-computed NPP result handed in
   # as the balance's cache cannot be re-split, so it must carry the column.
   data <- list(
-    .npp_cache = whep::calculate_npp_carbon_nitrogen(.nbi_npp_input())
+    .npp_cache = whep::calculate_npp_carbon_nitrogen(nb_fixture_npp_input())
   )
   testthat::expect_error(
     whep:::.n_inputs_recycling(data),
@@ -766,7 +550,7 @@ testthat::test_that("method_recycling_n is NA for non-recycling fert_types", {
 })
 
 testthat::test_that("an unmapped Cropland crop name aborts rather than NA", {
-  gridded <- .nbi_gridded()
+  gridded <- nb_fixture_gridded()
   gridded$crops$crop <- "mixed cereals not a real crop"
   data <- .nbi_full_data()
   data$gridded <- gridded
@@ -842,7 +626,7 @@ testthat::test_that("the code key survives the full nitrogen assembly (#788)", {
   #    `dplyr::mutate()`"). The chained warning keeps the original TEXT but not
   #    its class, so a class filter here matches nothing and would pass
   #    vacuously. The class assertion lives on the direct call above instead.
-  gridded <- .nbi_gridded()
+  gridded <- nb_fixture_gridded()
   gridded$crops$crop <- "15"
   data <- .nbi_full_data()
   data$gridded <- gridded
@@ -870,7 +654,7 @@ testthat::test_that("a name-keyed crop still resolves but warns as deprecated", 
     class = "whep_crop_key_name_deprecated"
   )
 
-  gridded <- .nbi_gridded()
+  gridded <- nb_fixture_gridded()
   gridded$crops$crop <- "barley"
   data <- .nbi_full_data()
   data$gridded <- gridded
@@ -1769,7 +1553,7 @@ testthat::test_that("the manure chain's examples use the pipeline vocabulary", {
 # cell_area_ha and polity_frac = 1 are unchanged.
 .nbi_decomposed_cell_polity <- function() {
   dplyr::mutate(
-    .nbi_cell_polity(),
+    nb_fixture_cell_polity(),
     polity_area_ha = 2000,
     land_area_ha = 1200,
     inland_water_ha = 500,
@@ -1781,7 +1565,7 @@ testthat::test_that("the manure chain's examples use the pipeline vocabulary", {
 # `polity_area_ha` key, so the ONLY difference from the fixture above is the
 # presence of the category columns.
 .nbi_undecomposed_cell_polity <- function() {
-  dplyr::mutate(.nbi_cell_polity(), polity_area_ha = 2000)
+  dplyr::mutate(nb_fixture_cell_polity(), polity_area_ha = 2000)
 }
 
 .nbi_deposition_rows <- function(cell_polity) {
@@ -1906,11 +1690,11 @@ testthat::test_that("the deposition field's provenance reaches the ledger", {
 
   corrected <- data
   corrected$nhx <- dplyr::mutate(
-    .nbi_nhx(),
+    nb_fixture_nhx(),
     method_deposition = "hani_emep_corrected"
   )
   corrected$noy <- dplyr::mutate(
-    .nbi_noy(),
+    nb_fixture_noy(),
     method_deposition = "hani_emep_corrected"
   )
   fixed <- whep::build_n_inputs(data = corrected)
@@ -2281,8 +2065,8 @@ testthat::test_that("gridded_pasture is never read as gridded (#1214)", {
     .manure_to_n_inputs = function(applied) NULL
   )
   whep:::.n_inputs_manure(list(
-    livestock_intake = .nbi_livestock_intake(),
-    gridded_pasture = .nbi_gridded()$grass
+    livestock_intake = nb_fixture_livestock_intake(),
+    gridded_pasture = nb_fixture_gridded()$grass
   ))
   testthat::expect_null(seen)
 })
