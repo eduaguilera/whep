@@ -1471,3 +1471,93 @@ testthat::test_that("a build reads the ratio's year-invariant inputs once, not o
   testthat::expect_true("yield_ratio" %in% rules)
   testthat::expect_setequal(unique(together$year), 2009:2010)
 })
+
+testthat::test_that(".ci_collapse_class_dt matches .nb_method_stamp across 0..4 rules and zero weights", {
+  joined <- tibble::tribble(
+    ~lon, ~lat, ~area_code, ~year, ~land_use,
+    ~total_c_input_mgc_ha_yr, ~humified_fraction, ~input_cn, ~crop_area_ha,
+    ~method_c_input, ~method_unspatialized, ~method_crop_weights,
+    ~method_regime, ~method_regime_split, ~method_residue_regime,
+    ~method_regime_cn, ~method_manure_placement,
+    0.25, 0.25, 1L, 2000L, "cropland_rainfed_herbaceous",
+    2, 0.2, 20, 10, "m", "u", "w", "r", NA_character_, "", "a", "p",
+    0.25, 0.25, 1L, 2000L, "cropland_rainfed_herbaceous",
+    4, 0.3, 40, 30, "m", "u", "w", "r", NA_character_, NA_character_, "a", "p",
+    0.75, 0.25, 1L, 2000L, "cropland_rainfed_herbaceous",
+    1, 0.1, 10, 10, "m", "u", "w", "r", "yield_ratio", "x", "b", "p",
+    0.75, 0.25, 1L, 2000L, "cropland_rainfed_herbaceous",
+    3, 0.3, 30, 10, "m", "u", "w", "r", "area_split", "z", "a", "p",
+    0.75, 0.25, 1L, 2000L, "cropland_rainfed_herbaceous",
+    5, 0.5, 50, 10, "m", "u", "w", "r", "no_ratio", "y", "c", "p",
+    1.25, 0.25, 1L, 2000L, "cropland_rainfed_herbaceous",
+    2, 0.2, 25, 0, "m", "u", "w", "r", "no_ratio", "y", "a", "p",
+    1.25, 0.25, 1L, 2000L, "cropland_rainfed_herbaceous",
+    6, 0.4, 35, 0, "m", "u", "w", "r", "yield_ratio", "y", "b", "p"
+  )
+  out <- whep:::.ci_collapse_class_dt(joined, "renormalised", "known_crops")
+  testthat::expect_identical(
+    out$method_regime_split,
+    c(
+      NA_character_,
+      "area_split|no_ratio|yield_ratio",
+      "no_ratio|yield_ratio"
+    )
+  )
+  testthat::expect_identical(
+    out$method_residue_regime,
+    c(NA_character_, "x|y|z", "y")
+  )
+  testthat::expect_identical(
+    out$method_regime_cn,
+    c("a", "a|b|c", "a|b")
+  )
+  testthat::expect_equal(out$c_input_mgc_ha_yr[3], 4)
+  testthat::expect_equal(out$humified_fraction[3], 0.3)
+  testthat::expect_equal(out$input_cn[3], 30)
+  testthat::expect_equal(out$yield_split_c_share[3], 0.5)
+})
+
+testthat::test_that(".ci_regime_items handles integer columns and does not mutate caller data.table", {
+  joined <- data.table::data.table(
+    lon = 0.251,
+    lat = 0.251,
+    area_code = 1L,
+    item_prod_code = 15L,
+    year = 2000L,
+    total_c_input_mgc_ha_yr = 3L,
+    humified_fraction = 0.2,
+    input_cn = 25L,
+    crop_area_ha = 40L
+  )
+  orig_names <- names(joined)
+  orig_lon <- joined$lon
+  shares <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    area_code = 1L,
+    item_prod_code = "15",
+    year = 2000L,
+    irrigated_share = 1L
+  )
+  out <- suppressMessages(whep:::.ci_regime_items(joined, shares))
+  testthat::expect_identical(names(joined), orig_names)
+  testthat::expect_identical(joined$lon, orig_lon)
+  testthat::expect_equal(out$irrigated_share, 1)
+  collapsed <- whep:::.ci_collapse_class_dt(
+    dplyr::mutate(
+      out,
+      land_use = "cropland_irrigated_herbaceous",
+      method_c_input = "m",
+      method_unspatialized = "u",
+      method_crop_weights = "w",
+      method_regime = "r",
+      method_residue_regime = "rr",
+      method_regime_cn = "rc",
+      method_manure_placement = "mp"
+    ),
+    "renormalised",
+    "known_crops"
+  )
+  testthat::expect_equal(collapsed$c_input_mgc_ha_yr, 3)
+  testthat::expect_equal(collapsed$input_cn, 25)
+})

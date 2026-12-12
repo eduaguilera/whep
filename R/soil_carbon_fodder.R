@@ -186,14 +186,7 @@
     )
 }
 
-# Add the fodder layer's cell weights for the polity-crops the crop-pattern
-# weights do not already place. A crop that the crop pattern carries keeps its
-# own cells: the fodder layer only fills the hole, it never overrides a layer.
-#
-# An empty or all-zero layer is refused, not passed through: it would leave
-# every fodder crop on the uniform rule while the rows say "fodder_pattern",
-# and the carbon totals would reconcile either way.
-.sci_add_fodder_weights <- function(weights, country_grid, fodder_patterns) {
+.sci_fodder_grid_weights <- function(country_grid, fodder_patterns) {
   if (is.null(fodder_patterns) || nrow(fodder_patterns) == 0) {
     cli::cli_abort(
       c(
@@ -207,22 +200,58 @@
     )
   }
   check_inputs_supplied(fodder_patterns, "crop_area_ha")
-  fodder <- .sci_grid_weights(country_grid, fodder_patterns) |>
-    dplyr::anti_join(
-      dplyr::distinct(weights, .data$area_code, .data$item_prod_code),
-      by = c("area_code", "item_prod_code")
-    )
-  dplyr::bind_rows(weights, fodder)
+  .sci_grid_weights(country_grid, fodder_patterns)
 }
 
-# The polity-crops only the fodder layer places: those in the weights with the
-# fodder layer added that the crop weights alone do not carry.
-.sci_fodder_added <- function(weights, fodder_weights) {
-  dplyr::anti_join(
-    dplyr::distinct(fodder_weights, .data$area_code, .data$item_prod_code),
-    dplyr::distinct(weights, .data$area_code, .data$item_prod_code),
-    by = c("area_code", "item_prod_code")
+# Add the fodder layer's cell weights for the polity-crops the crop-pattern
+# weights do not already place. A crop that the crop pattern carries keeps its
+# own cells: the fodder layer only fills the hole, it never overrides a layer.
+#
+# An empty or all-zero layer is refused, not passed through: it would leave
+# every fodder crop on the uniform rule while the rows say "fodder_pattern",
+# and the carbon totals would reconcile either way.
+.sci_add_fodder_weights <- function(
+  weights,
+  country_grid,
+  fodder_patterns,
+  fodder_grid = NULL
+) {
+  .sci_fodder_merge(weights, country_grid, fodder_patterns, fodder_grid)$weights
+}
+
+.sci_fodder_merge <- function(
+  weights,
+  country_grid,
+  fodder_patterns,
+  fodder_grid = NULL
+) {
+  fodder_base <- fodder_grid %||%
+    .sci_fodder_grid_weights(country_grid, fodder_patterns)
+  w_keys <- unique(paste0(weights$area_code, "\r", weights$item_prod_code))
+  f_keys <- paste0(fodder_base$area_code, "\r", fodder_base$item_prod_code)
+  keep <- !(f_keys %in% w_keys)
+  if (!any(keep)) {
+    return(list(
+      weights = weights,
+      added = tibble::tibble(
+        area_code = weights$area_code[0L],
+        item_prod_code = weights$item_prod_code[0L]
+      )
+    ))
+  }
+  f_kept <- fodder_base[keep, , drop = FALSE]
+  added <- f_kept[
+    !duplicated(f_keys[keep]),
+    c("area_code", "item_prod_code"),
+    drop = FALSE
+  ]
+  out <- data.table::rbindlist(
+    list(weights, f_kept),
+    use.names = TRUE,
+    fill = TRUE
   )
+  data.table::setDF(out)
+  list(weights = tibble::as_tibble(out), added = added)
 }
 
 # One year's components that the fodder layer placed. Taken per year, because
