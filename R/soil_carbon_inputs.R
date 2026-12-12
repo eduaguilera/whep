@@ -1669,7 +1669,7 @@ build_soil_carbon_inputs <- function(
 }
 
 # The carbon path's shared polycell support (see `.carbon_cell_support()` in
-# R/carbon_balance.R). Its `cell_area_frac` is the polycell's share of the
+# R/spatial_support.R). Its `cell_area_frac` is the polycell's share of the
 # cell's LAND, which is the fraction a whole-cell crop area must be split by --
 # never `land_area_ha / cell_area_ha`, which would remove the water twice from
 # an already land-only quantity.

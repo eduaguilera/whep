@@ -168,7 +168,7 @@
 #' balance carries: item 1293's unbacked tonnage, screened by
 #' `method_unbacked_quantity` (#1023), and three CBS names with no
 #' `item_cbs_code`. On the tonnes that do reach a trade matrix the two
-#' versions differ by 0.056%. `.clean_bilateral_trade()` reads either schema.
+#' versions differ by 0.056%.
 #'
 #' @inheritSection whep_data_access_status Restricted access
 #'

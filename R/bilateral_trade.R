@@ -405,88 +405,47 @@ get_bilateral_trade <- function(
     )
 }
 
-# Put either published shape of the `bilateral_trade` data onto the six
-# columns the rest of this file works in.
-#
-# The alias has been published in two schemas that share exactly one column
-# name, `area_code` (whep#1122):
-#
-# - the 2025-07-14 pin `20250714T123347Z-2c392`, the predecessor pipeline's:
-#   `Year, area_code, area_code_p, Element, item, Unit, Value, area, area_p,
-#   Country_share` -- the partner keyed as `area_code_p`, the item carried as
-#   a CBS item *name*, `Element` capitalised;
-# - what `build_detailed_trade()`, this package's own producer, emits, and so
-#   the registered pin since whep#1122: the partner as `area_code_partner`,
-#   the item already resolved to `item_cbs_code`, `element` lower case, plus
-#   the polity columns.
-#
-# So the three columns that differ are resolved by what is present rather
-# than by a pin version, and a frame carrying neither spelling aborts naming
-# what it holds. Reading both is what lets the reader and the pin be updated
-# in either order; without it, uploading a regenerated pin breaks
-# `get_bilateral_trade()` and the live-animal branch of the commodity balance
-# at the same moment.
+# Put `build_detailed_trade()`'s bilateral trade table onto the six columns
+# the rest of this file works in (`year`, `from_code`, `to_code`,
+# `item_cbs_code`, `unit`, `value`).
 .clean_bilateral_trade <- function(btd) {
-  btd <- dplyr::rename_with(btd, tolower)
-  partner <- .btd_partner_column(btd)
+  .check_btd_schema(btd)
   btd$unit[btd$unit == "Head"] <- "heads"
   btd$element <- stringr::str_to_lower(btd$element)
   is_export <- btd$element == "export"
-  from <- btd[[partner]]
+  from <- btd$area_code_partner
   from[is_export] <- btd$area_code[is_export]
   to <- btd$area_code
-  to[is_export] <- btd[[partner]][is_export]
+  to[is_export] <- btd$area_code_partner[is_export]
   btd$from_code <- as.integer(from)
   btd$to_code <- as.integer(to)
   btd$year <- as.integer(btd$year)
-
-  btd$item_cbs_code <- .btd_item_codes(btd)
+  btd$item_cbs_code <- as.integer(btd$item_cbs_code)
+  .report_missing_btd_codes(btd$item_cbs_code)
 
   btd <- .prefer_flow_direction(btd, "export")
   btd[c("year", "from_code", "to_code", "item_cbs_code", "unit", "value")]
 }
 
-# The partner-country key, under whichever of the two spellings the data
-# carries. `area_code_partner` wins when both are present, because that is
-# the producer's own name for it.
-.btd_partner_column <- function(btd) {
-  partner <- intersect(c("area_code_partner", "area_code_p"), names(btd))
-  if (length(partner) == 0) {
-    cli::cli_abort(
-      c(
-        "Bilateral trade data has no partner-country column.",
-        "i" = "Expected {.field area_code_partner} \\
-               ({.fun build_detailed_trade}) or {.field area_code_p} \\
-               (the 2025-07-14 pin).",
-        "i" = "Columns present: {.field {names(btd)}}."
-      ),
-      class = "whep_btd_schema"
-    )
-  }
-  partner[[1]]
-}
-
-# CBS item codes, from whichever item key the data carries. The producer
-# resolves them itself, so they are taken as given; the name-keyed pin needs
-# `.match_btd_item_codes()`, which warns on anything it cannot resolve.
-#
-# A code the producer left `NA` is dropped by the CBS inner join later on,
-# exactly as an unresolved name is, so it is reported the same way rather
-# than passed through silently.
-.btd_item_codes <- function(btd) {
-  if (rlang::has_name(btd, "item_cbs_code")) {
-    codes <- as.integer(btd$item_cbs_code)
-    .report_missing_btd_codes(codes)
-    return(codes)
-  }
-  if (rlang::has_name(btd, "item")) {
-    return(.match_btd_item_codes(btd$item))
+.check_btd_schema <- function(btd) {
+  required <- c(
+    "year",
+    "area_code",
+    "area_code_partner",
+    "element",
+    "item_cbs_code",
+    "unit",
+    "value"
+  )
+  missing <- setdiff(required, names(btd))
+  if (length(missing) == 0) {
+    return(invisible(btd))
   }
   cli::cli_abort(
     c(
-      "Bilateral trade data has no item column.",
-      "i" = "Expected {.field item_cbs_code} ({.fun build_detailed_trade}) \\
-             or {.field item} (the 2025-07-14 pin).",
+      "Bilateral trade data is missing required column{?s}: \\
+       {.field {missing}}.",
+      "i" = "Expected {.fun build_detailed_trade} output schema.",
       "i" = "Columns present: {.field {names(btd)}}."
     ),
     class = "whep_btd_schema"
@@ -507,41 +466,6 @@ get_bilateral_trade <- function(
     ),
     class = "whep_btd_item_code_missing"
   )
-}
-
-# Resolve the bilateral trade pin's `item` strings to CBS item codes.
-# The pin ships pre-harmonized CBS item names: verified against the 20250714
-# pin, all 146 distinct item-unit combinations (135 item names, 10,344,152
-# rows, 94.85 Gt) resolve to a code, and `whep::items_cbs` is 1:1 between its
-# 170 names and 170 codes, so the name match is both exact and unambiguous
-# here. Unlike `build_trade.R`, this path must NOT go through
-# `whep::cbs_trade_codes`: that crosswalk is keyed on raw FAOSTAT trade names
-# (`item_trade`), a different vocabulary. Anything the match cannot resolve
-# keeps `NA` and is silently dropped later by the CBS inner join, so warn
-# rather than letting a refreshed pin lose rows without a trace.
-.match_btd_item_codes <- function(item) {
-  items <- .get_cbs_items("item", "item_cbs_code")
-  codes <- items$item_cbs_code[match(item, items$item)]
-  unmatched <- unique(item[is.na(codes)])
-
-  if (length(unmatched) > 0) {
-    n_rows <- sum(is.na(codes))
-    cli::cli_warn(c(
-      paste(
-        "{length(unmatched)} bilateral trade item name{?s} did not match",
-        "any {.field item_cbs_name}: {n_rows} row{?s} will be dropped."
-      ),
-      i = "Unmatched: {.val {unmatched}}.",
-      i = paste(
-        "The {.val bilateral_trade} pin is expected to carry CBS item",
-        "names. If it now carries raw FAOSTAT trade names, route them",
-        "through {.code whep::cbs_trade_codes} as {.file R/build_trade.R}",
-        "does."
-      )
-    ))
-  }
-
-  codes
 }
 
 # Keep all rows with preferred direction (Import, Export)

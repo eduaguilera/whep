@@ -30,7 +30,7 @@
 # `area_code`. There is therefore no (area_code, year) pair that could name a
 # polity which did not exist -- a soil property is about the place, not the
 # state, which is #671's option 3. The same holds for `.cb_hwsd_clay()` in
-# R/carbon_balance.R, which reuses `.aggregate_hwsd()` the same way.
+# R/spatial_support.R, which reuses `.aggregate_hwsd()` the same way.
 
 #' Read gridded soil pH onto WHEP's grid.
 #'
@@ -1298,7 +1298,7 @@ read_soil_texture_fao <- function(
 # calls this: it aggregates per-class pixel COUNTS and multiplies by the
 # coefficient table, so the coefficients stay in code instead of being frozen
 # into a published grid. This function is the previous route, kept because
-# `test_soil_ph.R` checks the counts route reproduces it exactly. Deleting it
+# `test_hwsd_soil.R` checks the counts route reproduces it exactly. Deleting it
 # would delete the only independent reference that check has.
 #
 # Aggregate the three per-map-unit hydraulic columns to the 0.5-degree grid,
