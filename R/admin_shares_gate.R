@@ -648,7 +648,12 @@ seam_gate <- function(
   if (nrow(unmatched) == 0L) {
     return(invisible(NULL))
   }
-  shown <- .sg_series_labels(unmatched)
+  shown <- sprintf(
+    "area_code %s, level %s, item %s",
+    unmatched$area_code,
+    unmatched$level,
+    unmatched$item_prod_code
+  )
   cli::cli_abort(
     c(
       "{nrow(unmatched)} seam series {?is/are} absent from
@@ -658,15 +663,6 @@ seam_gate <- function(
            the same series."
     ),
     class = "whep_seam_gate_seams_unmatched"
-  )
-}
-
-.sg_series_labels <- function(keys) {
-  sprintf(
-    "area_code %s, level %s, item %s",
-    keys$area_code,
-    keys$level,
-    keys$item_prod_code
   )
 }
 
@@ -805,19 +801,16 @@ seam_gate <- function(
       n_units = dplyr::n(),
       n_observed = sum(treatment == "observed", na.rm = TRUE),
       share_sum = sum(share),
-      max_rel_diff = .sg_full_max(rel_diff),
+      # `max()` only where every element is present: a partial maximum would
+      # claim a value basis the series does not have.
+      max_rel_diff = if (length(rel_diff) == 0L || anyNA(rel_diff)) {
+        NA_real_
+      } else {
+        max(rel_diff)
+      },
       basis = if (all(!is.na(rel_diff))) "value" else "share_only",
       .by = dplyr::all_of(.sg_series_key())
     )
-}
-
-# `max()` only where every element is present: a partial maximum would
-# claim a value basis the series does not have.
-.sg_full_max <- function(x) {
-  if (length(x) == 0L || anyNA(x)) {
-    return(NA_real_)
-  }
-  max(x)
 }
 
 # The two withholding reasons come last, so a series nothing gates still
@@ -852,16 +845,11 @@ seam_gate <- function(
       ),
       pass = dplyr::case_when(
         reason == "" ~ TRUE,
-        reason %in% .sg_tier_a_ungated() ~ NA,
+        reason %in% c("no_start_seam", "no_observed_anchor") ~ NA,
         .default = FALSE
       )
     ) |>
     dplyr::select(dplyr::all_of(.sg_tier_a_cols()))
-}
-
-# The tier-A reasons that withhold a verdict instead of failing one.
-.sg_tier_a_ungated <- function() {
-  c("no_start_seam", "no_observed_anchor")
 }
 
 .sg_tier_a_cols <- function() {
@@ -907,7 +895,13 @@ seam_gate <- function(
   }
   pairs <- .sg_consecutive_pairs(shares)
   reference <- .sg_reference_quantiles(pairs, gates, tol)
-  .sg_gated_pairs(shares, pairs, gates) |>
+  # Every unit present at a seam year, whether or not the year before it
+  # holds a row: a unit that simply appears at the seam is a gap in the
+  # gate, not a pass, and is reported as one.
+  shares |>
+    dplyr::select(dplyr::all_of(c(.sg_unit_key(), "year"))) |>
+    dplyr::inner_join(gates, by = c(.sg_series_key(), "year")) |>
+    dplyr::left_join(pairs, by = c(.sg_unit_key(), "year")) |>
     dplyr::left_join(reference, by = .sg_series_key()) |>
     .sg_score_pairs(tol) |>
     .sg_container_gate(tol)
@@ -979,33 +973,22 @@ seam_gate <- function(
     )
 }
 
-# Every unit present at a seam year, whether or not the year before it
-# holds a row: a unit that simply appears at the seam is a gap in the
-# gate, not a pass, and is reported as one.
-.sg_gated_pairs <- function(shares, pairs, gates) {
-  shares |>
-    dplyr::select(dplyr::all_of(c(.sg_unit_key(), "year"))) |>
-    dplyr::inner_join(gates, by = c(.sg_series_key(), "year")) |>
-    dplyr::left_join(pairs, by = c(.sg_unit_key(), "year"))
-}
-
-# A seam log-ratio is evidence only where both its rows are
-# observations. Read off the two treatments rather than off the seam
-# kind, because that is the operative fact: at a `"start"` seam the year
-# before `t0` is a row the back-cast produced from `t0` (or is absent),
-# so the comparison is with a construction and cannot fail.
-.sg_pair_basis <- function(treatment, prev_treatment) {
-  observed <- !is.na(treatment) &
-    !is.na(prev_treatment) &
-    treatment == "observed" &
-    prev_treatment == "observed"
-  dplyr::if_else(observed, "observed_both_sides", "vacuous_by_construction")
-}
-
+# A seam log-ratio is evidence only where both its rows are observations.
+# Read off the two treatments rather than off the seam kind, because that is
+# the operative fact: at a `"start"` seam the year before `t0` is a row the
+# back-cast produced from `t0` (or is absent), so the comparison is with a
+# construction and cannot fail.
 .sg_score_pairs <- function(scored, tol) {
   scored |>
     dplyr::mutate(
-      basis = .sg_pair_basis(treatment, prev_treatment),
+      basis = dplyr::if_else(
+        !is.na(treatment) &
+          !is.na(prev_treatment) &
+          treatment == "observed" &
+          prev_treatment == "observed",
+        "observed_both_sides",
+        "vacuous_by_construction"
+      ),
       n_reference = dplyr::coalesce(n_reference, 0L),
       status = dplyr::case_when(
         is.na(prev_year) ~ "no_previous_row",
@@ -1167,7 +1150,14 @@ seam_gate <- function(
       holdout_k = as.integer(tol$holdout_k),
       n_backcast_years = as.integer(t0 - first_year)
     ) |>
-    dplyr::select(dplyr::all_of(.sg_holdout_series_cols()))
+    dplyr::select(dplyr::all_of(c(
+      .sg_series_key(),
+      "t0",
+      "anchor_year",
+      "holdout_k",
+      "n_observed_years",
+      "n_backcast_years"
+    )))
 }
 
 .sg_series_first_year <- function(shares) {
@@ -1184,17 +1174,6 @@ seam_gate <- function(
     return(NA_integer_)
   }
   as.integer(years[[n]])
-}
-
-.sg_holdout_series_cols <- function() {
-  c(
-    .sg_series_key(),
-    "t0",
-    "anchor_year",
-    "holdout_k",
-    "n_observed_years",
-    "n_backcast_years"
-  )
 }
 
 .sg_holdout_series_prototype <- function() {
@@ -1447,20 +1426,16 @@ seam_gate <- function(
     return(.sg_tier_c_prototype())
   }
   .sg_validate_cells(cells)
-  keys <- .sg_cell_keys(cells)
+  # The engine's own compartment key plus the crop. `.compartment_cell_cols()`
+  # resolves to `(area_code, lon, lat)` on a level-0 output and adds
+  # `polycell_id` / `cell_id` / `level_polity_code` where the run carried
+  # them, which is what keeps one physical cell's compartments apart.
+  keys <- unique(c(.compartment_cell_cols(cells), "crop_name"))
   scored <- .sg_cell_shares(cells)
   plan <- .sg_cell_pair_plan(gates)
   rates <- .sg_scan_cell_pairs(scored, plan, keys, tol)
   regime <- .sg_regime_mismatch(scored, gates, keys)
   .sg_tier_c_gate(plan, rates, regime, tol)
-}
-
-# The engine's own compartment key plus the crop. `.compartment_cell_cols()`
-# resolves to `(area_code, lon, lat)` on a level-0 output and adds
-# `polycell_id` / `cell_id` / `level_polity_code` where the run carried
-# them, which is what keeps one physical cell's compartments apart.
-.sg_cell_keys <- function(cells) {
-  unique(c(.compartment_cell_cols(cells), "crop_name"))
 }
 
 .sg_cell_shares <- function(cells) {
@@ -1488,12 +1463,8 @@ seam_gate <- function(
 
 # The three pairs the plan names, as the offset of each pair's FIRST year
 # from the seam: the seam pair is (t0 - 1, t0), so its offset is -1.
-.sg_pair_offsets <- function() {
-  c(prev = -2L, seam = -1L, `next` = 0L)
-}
-
 .sg_cell_pair_plan <- function(gates) {
-  offsets <- .sg_pair_offsets()
+  offsets <- c(prev = -2L, seam = -1L, `next` = 0L)
   tidyr::expand_grid(gates, role = names(offsets)) |>
     dplyr::mutate(
       offset = unname(offsets[role]),
@@ -1669,7 +1640,19 @@ seam_gate <- function(
     tier_b_holdout = .sg_tier_verdict(tiers$tier_b_holdout$pass),
     tier_c = .sg_tier_verdict(tiers$tier_c$pass)
   )
-  c(by_tier, overall = .sg_overall_verdict(by_tier, coverage$n_ungated))
+  # A failure is a failure whatever else was measured, so it is read first.
+  # Short of one, a run is certified only if every series it carries was
+  # judged: a tier verdict of `TRUE` over the series that were gated says
+  # nothing about the ones that were not, and `TRUE` here would be read as
+  # saying it did.
+  overall <- if (any(!by_tier, na.rm = TRUE)) {
+    FALSE
+  } else if (coverage$n_ungated > 0L || all(is.na(by_tier))) {
+    NA
+  } else {
+    TRUE
+  }
+  c(by_tier, overall = overall)
 }
 
 .sg_tier_verdict <- function(pass) {
@@ -1678,21 +1661,6 @@ seam_gate <- function(
     return(NA)
   }
   all(pass)
-}
-
-# A failure is a failure whatever else was measured, so it is read
-# first. Short of one, a run is certified only if every series it
-# carries was judged: a tier verdict of `TRUE` over the series that were
-# gated says nothing about the ones that were not, and `TRUE` here would
-# be read as saying it did.
-.sg_overall_verdict <- function(tiers, n_ungated) {
-  if (any(!tiers, na.rm = TRUE)) {
-    return(FALSE)
-  }
-  if (n_ungated > 0L || all(is.na(tiers))) {
-    return(NA)
-  }
-  TRUE
 }
 
 # Judged means one thing in this file: a gate returned a `pass` that is

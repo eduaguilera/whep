@@ -568,7 +568,7 @@ build_carbon_balance <- function(
   run <- purrr::reduce(
     blocks,
     .cb_run_block,
-    .init = .cb_run_start(),
+    .init = list(state = NULL, prev = NULL, carry = NULL, parts = list()),
     data = data,
     opts = opts,
     log = log
@@ -578,10 +578,6 @@ build_carbon_balance <- function(
   store$parts <- run$parts
   rm(run)
   .cb_assemble(store, opts$resolution)
-}
-
-.cb_run_start <- function() {
-  list(state = NULL, prev = NULL, carry = NULL, parts = list())
 }
 
 # A span with no class rows at all marches nothing, and the single pass fails
@@ -645,28 +641,22 @@ build_carbon_balance <- function(
   cli::cli_progress_step("{what}: {paste(unique(years), collapse = '-')}")
 }
 
-# One block's inputs: the supplied tables cut to the block's years, and the
-# readers scoped to them.
+# One block's inputs: the year-keyed inputs cut to the block's years, and the
+# readers scoped to them. The cover layers and the equilibrium-climate normal
+# pass through whole: the covers are joined on (cell, year), so rows of other
+# years match nothing, and the normal has no year at all.
 .cb_block_inputs <- function(data, block, opts) {
+  data$c_inputs <- .cb_slice_years(data$c_inputs, block$years)
+  data$land_use <- .cb_slice_years(data$land_use, block$years)
+  data$climate <- .cb_slice_years(data$climate, block$years)
   d <- .cb_resolve_inputs(
-    .cb_block_data(data, block),
+    data,
     block$read,
     opts$crop_groups,
     opts$methods
   )
   d$class_water <- opts$class_water
   d
-}
-
-# The year-keyed inputs cut to a block. The cover layers and the
-# equilibrium-climate normal pass through whole: the covers are joined on
-# (cell, year), so rows of other years match nothing, and the normal has no
-# year at all.
-.cb_block_data <- function(data, block) {
-  data$c_inputs <- .cb_slice_years(data$c_inputs, block$years)
-  data$land_use <- .cb_slice_years(data$land_use, block$years)
-  data$climate <- .cb_slice_years(data$climate, block$years)
-  data
 }
 
 # Rows of `x` in `years`, in their original order. A table with no year, or a
@@ -706,19 +696,15 @@ build_carbon_balance <- function(
   step <- .cb_march_block(classes, run$state, run$prev)
   run$state <- step$state
   run$prev <- step$prev
-  run$carry <- .cb_lattice_carry(classes)
-  run$rows <- .cb_march_sort(step$rows, keep_key = TRUE)
-  run
-}
-
-# What the next block's lattice check needs from this one: its cells and its
-# last year. A complete block carries every one of its cells in every one of
-# its years, so its cells are the span's cells.
-.cb_lattice_carry <- function(classes) {
-  list(
+  # What the next block's lattice check needs from this one: its cells and its
+  # last year. A complete block carries every one of its cells in every one of
+  # its years, so its cells are the span's cells.
+  run$carry <- list(
     cells = dplyr::distinct(classes[c("lon", "lat", "area_code")]),
     year = max(classes$year)
   )
+  run$rows <- .cb_march_sort(step$rows, keep_key = TRUE)
+  run
 }
 
 # The tail on one block's marched rows. At polity resolution the first cell
@@ -862,7 +848,7 @@ build_carbon_balance <- function(
       emit = .cb_emit_undrawn
     ),
     cb_zero_input = list(
-      combine = .cb_combine_zero_input,
+      combine = .cb_combine_area_summaries,
       emit = .cb_emit_zero_input
     ),
     # Lost polities before the climate gap: `.cb_attach_land_coverage()`
@@ -1054,7 +1040,16 @@ build_carbon_balance <- function(
       ),
       .by = c("area_code", "year")
     )
-  .cb_warn_lost_polities(coverage)
+  # A polity every one of whose compartments was dropped reaches the output with
+  # no row at all, so no column on the output can report it -- it is simply
+  # missing from a table of polities, which reads as "has no land". Twelve real
+  # polities are in this position on the pinned LPJmL grid (whep#1166).
+  coverage |>
+    dplyr::filter(
+      .data$modelled_land_ha <= 0,
+      .data$input_land_ha > 0
+    ) |>
+    .cb_emit_lost_polities()
   attr(kept, "whep_land_coverage") <- coverage
   kept
 }
@@ -1074,19 +1069,6 @@ build_carbon_balance <- function(
     ))
   }
   coverage
-}
-
-# A polity every one of whose compartments was dropped reaches the output with
-# no row at all, so no column on the output can report it -- it is simply
-# missing from a table of polities, which reads as "has no land". Twelve real
-# polities are in this position on the pinned LPJmL grid (whep#1166).
-.cb_warn_lost_polities <- function(coverage) {
-  coverage |>
-    dplyr::filter(
-      .data$modelled_land_ha <= 0,
-      .data$input_land_ha > 0
-    ) |>
-    .cb_emit_lost_polities()
 }
 
 # `lost` holds the polity-years with land but no modelled land. That is a
@@ -1164,10 +1146,6 @@ build_carbon_balance <- function(
     report_summary = summary
   )
   invisible(NULL)
-}
-
-.cb_combine_zero_input <- function(summaries) {
-  .cb_combine_area_summaries(summaries)
 }
 
 # The rows, years and hectares a land report is built from: the area summed
@@ -1477,7 +1455,18 @@ build_carbon_balance <- function(
   # simulated year against 0.097 GB for the drivers themselves. Held for the
   # whole span that intermediate is ~55 GB at 1901-2022, and it is what took the
   # full-span build to a 95.5 GB peak before it could reach the march (#624).
-  groups <- .cb_year_row_groups(climate)
+  # Row indices of each year, as ONE pass over the year column. Filtering the
+  # table per year instead (climate[climate$year == yr, ]) rescans every row
+  # once per year, which cost 12% of the build at a five-year span and would
+  # scale with the square of the span. Returning indices rather than frames
+  # also keeps the chunks lazy, so only one year is materialised at a time
+  # instead of a second copy of the whole table. A table with no year column
+  # is one group.
+  groups <- if (!rlang::has_name(climate, "year") || nrow(climate) == 0L) {
+    list(seq_len(nrow(climate)))
+  } else {
+    split(seq_len(nrow(climate)), climate$year)
+  }
   parts <- lapply(groups, function(rows) {
     .cb_chunk_modifier(
       climate[rows, , drop = FALSE],
@@ -1525,19 +1514,6 @@ build_carbon_balance <- function(
     )
   )
   invisible(climate)
-}
-
-# Row indices of each year, as ONE pass over the year column. Filtering the
-# table per year instead (climate[climate$year == yr, ]) rescans every row once
-# per year, which cost 12% of the build at a five-year span and would scale with
-# the square of the span. Returning indices rather than frames also keeps the
-# chunks lazy, so only one year is materialised at a time instead of a second
-# copy of the whole table. A table with no year column is one group.
-.cb_year_row_groups <- function(climate) {
-  if (!rlang::has_name(climate, "year") || nrow(climate) == 0L) {
-    return(list(seq_len(nrow(climate))))
-  }
-  split(seq_len(nrow(climate)), climate$year)
 }
 
 # The modifier for one chunk of the monthly climate table.
@@ -1745,7 +1721,8 @@ build_carbon_balance <- function(
     ) |>
     dplyr::mutate(.curve_key = .cb_curve_key(.data$.cover_key)) |>
     dplyr::left_join(
-      .cb_cover_curve(),
+      whep::soc_soil_cover_curve |>
+        dplyr::mutate(land_use = stringr::str_to_lower(.data$land_use)),
       by = c(".curve_key" = "land_use", "months_from_peak")
     ) |>
     dplyr::select(-".curve_key") |>
@@ -2139,13 +2116,6 @@ build_carbon_balance <- function(
   peak <- month[which.max(temp_c)]
   raw <- (month - peak) %% 12
   dplyr::if_else(raw <= 6, raw, raw - 12L)
-}
-
-# The generic land-use monthly soil-cover curve, matched to lowercase land-use
-# labels so the LUH2 reader's classes (cropland, grassland, natural) resolve.
-.cb_cover_curve <- function() {
-  whep::soc_soil_cover_curve |>
-    dplyr::mutate(land_use = stringr::str_to_lower(.data$land_use))
 }
 
 # Order the monthly climate rows by month within each cell-year so the RothC
@@ -2585,7 +2555,9 @@ build_carbon_balance <- function(
     args$init_mode <- "steady_state"
   }
   traj <- calculate_soc_dynamics(model = model, data = args)
-  dplyr::last(.cb_total_stock(traj)$stock_mgc_ha)
+  # Every model reports the same `soc_total` on each of a year's pool rows
+  # (#350), so no per-model branch is needed here.
+  dplyr::last(dplyr::distinct(traj, .data$year, .data$soc_total)$soc_total)
 }
 
 # Seed the steady-state run with the analytic active equilibrium so the inert
@@ -2609,15 +2581,6 @@ build_carbon_balance <- function(
       .data$parameter == "decomposition_rate"
     ) |>
     dplyr::pull(.data$value)
-}
-
-# Collapse the selector's long per-pool output to a single total stock per year.
-# Every model reports the same `soc_total` on each of a year's pool rows (#350),
-# so no per-model branch is needed here.
-.cb_total_stock <- function(traj) {
-  traj |>
-    dplyr::distinct(.data$year, .data$soc_total) |>
-    dplyr::rename(stock_mgc_ha = "soc_total")
 }
 
 # Initialise each cell from the earliest year: every class starts at the
@@ -3225,8 +3188,14 @@ build_carbon_balance <- function(
   if (is.null(prev)) {
     return(prev_stock)
   }
-  k_prev <- .cb_lookup(.cb_rate_vec(prev), cur$land_use)
-  input_prev <- .cb_lookup(.cb_input_vec(prev), cur$land_use)
+  k_prev <- .cb_lookup(
+    stats::setNames(.cb_effective_rate(prev), prev$land_use),
+    cur$land_use
+  )
+  input_prev <- .cb_lookup(
+    stats::setNames(prev$c_input_mgc_ha_yr, prev$land_use),
+    cur$land_use
+  )
   prev_stock - prev_stock * k_prev + input_prev
 }
 
@@ -3236,17 +3205,6 @@ build_carbon_balance <- function(
 .cb_lookup <- function(vec, land_use) {
   looked <- vec[land_use]
   dplyr::coalesce(unname(looked), 0)
-}
-
-# Previous-year effective decay rate per class as a named vector (0 for a class
-# absent last year, so its stock does not decay before it exists).
-.cb_rate_vec <- function(prev) {
-  stats::setNames(.cb_effective_rate(prev), prev$land_use)
-}
-
-# Previous-year carbon input per class as a named vector.
-.cb_input_vec <- function(prev) {
-  stats::setNames(prev$c_input_mgc_ha_yr, prev$land_use)
 }
 
 # Previous-year area per class aligned to the current year's classes; a class
@@ -3453,12 +3411,6 @@ build_carbon_balance <- function(
     tibble::as_tibble()
 }
 
-.som_cn_bounds <- function() {
-  system.file("extdata", "balances", "som_cn_bounds.csv", package = "whep") |>
-    utils::read.csv(stringsAsFactors = FALSE) |>
-    tibble::as_tibble()
-}
-
 # Whether an input ratio carries information. Shared by the value and the
 # provenance stamp so the two cannot disagree about which route ran.
 .soc_cn_input_usable <- function(input_cn) {
@@ -3478,7 +3430,14 @@ build_carbon_balance <- function(
        {.val {coefs$method}}."
     )
   }
-  bounds <- .som_cn_bounds()
+  bounds <- system.file(
+    "extdata",
+    "balances",
+    "som_cn_bounds.csv",
+    package = "whep"
+  ) |>
+    utils::read.csv(stringsAsFactors = FALSE) |>
+    tibble::as_tibble()
   idx <- match(cropland_class, bounds$cropland_class)
   if (anyNA(idx)) {
     cli::cli_abort(
@@ -3649,24 +3608,19 @@ build_carbon_balance <- function(
       area_ha = sum(.data$area_ha),
       .by = c("area_code", "year")
     ) |>
-    .cb_join_coverage(coverage) |>
-    tibble::as_tibble()
-}
-
-# Attach the polity-year coverage to the rolled-up output. `area_ha` is the
-# modelled land, `input_land_ha` the land the land-use input gave the
-# polity-year before the climate drop, and `modelled_land_frac` the ratio the
-# densities in the same row are a mean over. Keyed with `year`, so it is not a
-# year-free territorial join.
-.cb_join_coverage <- function(polity, coverage) {
-  polity |>
+    # Attach the polity-year coverage to the rolled-up output. `area_ha` is the
+    # modelled land, `input_land_ha` the land the land-use input gave the
+    # polity-year before the climate drop, and `modelled_land_frac` the ratio
+    # the densities in the same row are a mean over. Keyed with `year`, so it
+    # is not a year-free territorial join.
     dplyr::left_join(
       dplyr::select(coverage, "area_code", "year", "input_land_ha"),
       by = c("area_code", "year")
     ) |>
     dplyr::mutate(
       modelled_land_frac = .data$area_ha / .data$input_land_ha
-    )
+    ) |>
+    tibble::as_tibble()
 }
 
 .cb_wmean <- function(value, weight) {

@@ -638,7 +638,11 @@ calculate_n_leaching <- function(
   if (method == "image_gnm") {
     return(.leaching_image_gnm(x))
   }
-  drainage <- .leaching_drainage_values(x, drainage_mm)
+  drainage <- if (is.character(drainage_mm) && length(drainage_mm) == 1) {
+    x[[drainage_mm]]
+  } else {
+    drainage_mm
+  }
   options <- list(
     transport = transport,
     none_class = none_class,
@@ -995,7 +999,16 @@ calculate_indirect_n2o_nh3 <- function(
 # deposition: it takes the Solid modifier of fertiliser_n2o_modifiers.
 .soil_n2o_ef_mf_aguilera <- function(x) {
   ef <- .soil_n2o_ef_disaggregated(x)
-  .soil_n2o_check_ef(ef)
+  # Any missing factor in the direct-N2O path is unsupported. The source
+  # table's ATL non-Tier_1/Flooded rows deliberately carry NA, while every
+  # supported MED irrigation key has a finite factor; neither case may silently
+  # propagate NA.
+  if (anyNA(ef)) {
+    cli::cli_abort(c(
+      "{.field n2o_efs_disaggregated} has no direct N2O factor for a row.",
+      i = "Check irrig_type/climate against whep::n2o_efs_disaggregated."
+    ))
+  }
   fert_type <- .human_legacy_fert_type(x$fert_type)
   fallback <- .n_excreta_fallback(x, fert_type)
   blended <- fert_type == "Excreta" & !fallback
@@ -1056,19 +1069,6 @@ calculate_indirect_n2o_nh3 <- function(
     ))
   }
   ef
-}
-
-# Any missing factor in the direct-N2O path is unsupported. The source table's
-# ATL non-Tier_1/Flooded rows deliberately carry NA, while every supported MED
-# irrigation key has a finite factor; neither case may silently propagate NA.
-# The separate indirect-NH3 path still bypasses this lookup entirely for ATL.
-.soil_n2o_check_ef <- function(ef) {
-  if (anyNA(ef)) {
-    cli::cli_abort(c(
-      "{.field n2o_efs_disaggregated} has no direct N2O factor for a row.",
-      i = "Check irrig_type/climate against whep::n2o_efs_disaggregated."
-    ))
-  }
 }
 
 # An NA mf must abort, not multiply the ef into a silent NA that a downstream
@@ -1221,14 +1221,6 @@ calculate_indirect_n2o_nh3 <- function(
 }
 
 # ---- Private helpers: calculate_n_leaching -----------------------------
-
-.leaching_drainage_values <- function(x, drainage_mm) {
-  if (is.character(drainage_mm) && length(drainage_mm) == 1) {
-    x[[drainage_mm]]
-  } else {
-    drainage_mm
-  }
-}
 
 # ipcc_fracleach: FracLEACH-(H) of IPCC 2019 Section 11.2.2.2 (p. 11.25) and
 # EF5 of Table 11.3 (p. 11.26), read from ipcc_2019_soil_n_ef. Dry land
@@ -1395,14 +1387,35 @@ calculate_indirect_n2o_nh3 <- function(
     "som_min",
     "som_max"
   )
+  # The top drainage bin is open: drainage at or beyond its tabulated 3,000 mm
+  # upper bound is still Very_high rather than an unmatched row. The other
+  # bins keep the source's strictly-open edges.
+  drainage_bins <- dplyr::mutate(
+    whep::drainage_ranges,
+    s_max = dplyr::if_else(
+      .data$s_max == max(.data$s_max),
+      Inf,
+      .data$s_max
+    )
+  )
   drainage_rate <- .bin_range(
     drainage_mm,
-    .leaching_drainage_bins(),
+    drainage_bins,
     "drainage_rate",
     "s_min",
     "s_max"
-  ) |>
-    .leaching_none_class(none_class)
+  )
+  # Meisinger's None class (drainage below 0.1 mm/yr) denitrifies the whole
+  # surplus in the literal table ("waterlogged"). Under "retention" it takes
+  # the Very_low row's share, so what does not denitrify is retained or
+  # stored rather than booked as denitrified.
+  if (none_class != "waterlogged") {
+    drainage_rate <- dplyr::if_else(
+      drainage_rate %in% "None",
+      "Very_low",
+      drainage_rate
+    )
+  }
   tibble::tibble(
     fert_cat = fert_cat,
     tillage = tillage_join,
@@ -1425,31 +1438,6 @@ calculate_indirect_n2o_nh3 <- function(
       "meisinger_denitrification",
       "fert_cat/tillage/som_content/drainage_rate/climate"
     )
-}
-
-# The top drainage bin is open: drainage at or beyond its tabulated 3,000 mm
-# upper bound is still Very_high rather than an unmatched row. The other
-# bins keep the source's strictly-open edges.
-.leaching_drainage_bins <- function() {
-  dplyr::mutate(
-    whep::drainage_ranges,
-    s_max = dplyr::if_else(
-      .data$s_max == max(.data$s_max),
-      Inf,
-      .data$s_max
-    )
-  )
-}
-
-# Meisinger's None class (drainage below 0.1 mm/yr) denitrifies the whole
-# surplus in the literal table ("waterlogged"). Under "retention" it takes
-# the Very_low row's share, so what does not denitrify is retained or
-# stored rather than booked as denitrified.
-.leaching_none_class <- function(drainage_rate, none_class) {
-  if (none_class == "waterlogged") {
-    return(drainage_rate)
-  }
-  dplyr::if_else(drainage_rate %in% "None", "Very_low", drainage_rate)
 }
 
 # meisinger_denitrification and subsoil_no3_reduction are lookup tables with
@@ -1581,21 +1569,16 @@ calculate_indirect_n2o_nh3 <- function(
   drainage
 }
 
-# The soil columns each transport reads (see calculate_n_leaching()).
-.leaching_soil_cols <- function(transport) {
-  switch(
+# A transport without its soil columns has no defensible value, so an absent
+# column or a missing value aborts here instead of becoming a zero transport.
+.leaching_check_soil <- function(x, transport) {
+  needed <- switch(
     transport,
     swat_mixing = ,
     swat_uniform = c("root_depth_cm", "soil_porosity"),
     burns = c("root_depth_cm", "soil_field_capacity"),
     unlimited = character()
   )
-}
-
-# A transport without its soil columns has no defensible value, so an absent
-# column or a missing value aborts here instead of becoming a zero transport.
-.leaching_check_soil <- function(x, transport) {
-  needed <- .leaching_soil_cols(transport)
   present <- needed[rlang::has_name(x, needed)]
   with_na <- present[purrr::map_lgl(present, \(col) anyNA(x[[col]]))]
   missing <- c(setdiff(needed, present), with_na)
@@ -1609,10 +1592,15 @@ calculate_indirect_n2o_nh3 <- function(
       class = c("whep_missing_leaching_driver", "whep_absent_input")
     )
   }
-  bad <- needed[purrr::map_lgl(
-    needed,
-    \(col) any(.leaching_soil_value_bad(x[[col]], col))
-  )]
+  bad <- needed[purrr::map_lgl(needed, \(col) {
+    values <- x[[col]]
+    any(switch(
+      col,
+      root_depth_cm = values <= 0,
+      soil_porosity = values <= 0 | values > 1,
+      soil_field_capacity = values <= 0 | values > 1
+    ))
+  })]
   if (length(bad) > 0L) {
     cli::cli_abort(
       c(
@@ -1625,15 +1613,6 @@ calculate_indirect_n2o_nh3 <- function(
     )
   }
   invisible(x)
-}
-
-.leaching_soil_value_bad <- function(values, col) {
-  switch(
-    col,
-    root_depth_cm = values <= 0,
-    soil_porosity = values <= 0 | values > 1,
-    soil_field_capacity = values <= 0 | values > 1
-  )
 }
 
 # The per-row shares of the cascade: topsoil denitrification `denit_share`,
@@ -2196,19 +2175,6 @@ calculate_indirect_n2o_nh3 <- function(
   )
 }
 
-# The columns image_gnm reads from `x`: the balance's own terms, then the
-# drivers a caller supplies. drainage_mm is not among them: eq. 14 reads the
-# eq. 5 split of the total runoff, and nothing else in the method reads the
-# deep seepage.
-.gnm_driver_cols <- function() {
-  c(.gnm_balance_cols(), .gnm_external_cols())
-}
-
-# The image_gnm columns a nitrogen balance row already carries.
-.gnm_balance_cols <- function() {
-  c("n_surplus_t", "n_input_std_t", "nh3_n_t", "area_ha")
-}
-
 # The image_gnm drivers a nitrogen balance does not hold, supplied in its
 # leaching driver table.
 .gnm_external_cols <- function() {
@@ -2240,7 +2206,15 @@ calculate_indirect_n2o_nh3 <- function(
       class = "whep_gnm_runoff_supplied"
     )
   }
-  needed <- .gnm_driver_cols()
+  # The balance's own terms plus the external drivers; drainage_mm is absent
+  # because eq. 14 reads the eq. 5 split of total runoff.
+  needed <- c(
+    "n_surplus_t",
+    "n_input_std_t",
+    "nh3_n_t",
+    "area_ha",
+    .gnm_external_cols()
+  )
   present <- needed[rlang::has_name(x, needed)]
   with_na <- present[purrr::map_lgl(present, \(col) anyNA(x[[col]]))]
   missing <- c(setdiff(needed, present), with_na)
