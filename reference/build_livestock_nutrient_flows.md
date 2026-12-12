@@ -130,7 +130,7 @@ build_livestock_nutrient_flows(intake, gridded = gridded)
 #> $applied
 #> # A tibble: 5 × 30
 #>    year territory sub_territory land_use  crop  source_stream manure_type
-#>   <int> <chr>     <lgl>         <chr>     <chr> <chr>         <chr>      
+#>   <int> <chr>     <chr>         <chr>     <chr> <chr>         <chr>      
 #> 1  2020 203       NA            Cropland  44    collected     Liquid     
 #> 2  2020 203       NA            Cropland  44    collected     Solid      
 #> 3  2020 203       NA            Cropland  15    collected     Liquid     

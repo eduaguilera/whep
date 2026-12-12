@@ -235,12 +235,17 @@ carbon sits moves. Recorded in <code>method_crop_weights</code>.</p></dd>
 gridded nitrogen balance uses for the same manure (whep#1300): the feed
 intake is spread to cells by gridded livestock heads on <code>country_grid</code>
 (the local grain of <code><a href="build_feed_intake_local.html">build_feed_intake_local()</a></code>), and
-<code><a href="build_livestock_nutrient_flows.html">build_livestock_nutrient_flows()</a></code> runs at <code>"subnational"</code>, so each
-cell's collected manure goes to that cell's crops up to the 170 kg N/ha
-ceiling and the excess is trucked to neighbouring cells with room. Its
+<code><a href="build_livestock_nutrient_flows.html">build_livestock_nutrient_flows()</a></code> runs at <code>"subnational"</code> with
+<code>disposal_method = "polity_room"</code>, so each cell's collected manure goes to
+that cell's crops up to the 170 kg N/ha EU Nitrates Directive (91/676/EEC)
+ceiling, the excess is trucked to neighbouring cells with room, and any
+post-transport residual fills remaining cropland room elsewhere in the same
+polity before any true polity-wide surplus is spread over the polity's
+cropland in proportion to cropland area (preventing extreme per-hectare
+blow-ups on trace-cropland cells while conserving polity manure mass). Its
 crop layer is that year's cell-crop area, the hectares the carbon is
-divided by. Manure with no crop – trucked in, or over-applied above the
-cap – is spread over its cell's crops by area, as the nitrogen balance
+divided by. Manure with no crop – trucked in, or spread across the polity
+– is spread over its cell's crops by area, as the nitrogen balance
 spreads it, and manure on a cell with no crop over its polity's
 cropland; only a polity with no cropland cell loses it, with a warning.
 Measured at 2010, it places 322.1 Tg C of cropland manure where

@@ -103,8 +103,11 @@ with <code>grass_n_cap</code> (t N) or <code>grass_area_ha</code>. The grassland
 (<code>"potential_uptake"</code> default, <code>"realised_removal"</code>, or <code>"fixed_ceiling"</code>),
 <code>f_n_tolerance</code> (default 1.2, applied to the uptake-based caps),
 <code>fixed_ceiling_kg_ha</code> (default 170, EU Nitrates) and <code>disposal_method</code>
-(<code>"over_apply_local"</code> default, <code>"unmanaged_disposal"</code>, or
-<code>"retain_unallocated"</code>).</p></dd>
+(<code>"over_apply_local"</code> default, <code>"polity_room"</code>, <code>"unmanaged_disposal"</code>, or
+<code>"retain_unallocated"</code>). Under <code>"polity_room"</code>, subnational post-transport
+residual fills remaining cropland room within the same polity before
+spreading any polity-wide overflow proportionally by cropland area; at
+national resolution it matches <code>"over_apply_local"</code>.</p></dd>
 
 </dl></div>
     <div class="section level2">
@@ -144,7 +147,7 @@ should not rely on the <code>manure_type</code>-broken-out <code>applied_c</code
 <span class="r-in"><span><span class="fu">allocate_manure_to_land</span><span class="op">(</span><span class="va">applied</span>, <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>crops <span class="op">=</span> <span class="va">crops</span><span class="op">)</span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 3 × 14</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>    year territory sub_territory land_use  crop  source_stream manure_type</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;lgl&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>      </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>      </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>020 203       <span style="color: #BB0000;">NA</span>            Cropland  44    collected     Solid      </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  <span style="text-decoration: underline;">2</span>020 203       <span style="color: #BB0000;">NA</span>            Cropland  15    collected     Solid      </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span>  <span style="text-decoration: underline;">2</span>020 203       <span style="color: #BB0000;">NA</span>            Grassland <span style="color: #BB0000;">NA</span>    grazing       Excreta    </span>

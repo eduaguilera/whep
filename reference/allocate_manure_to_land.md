@@ -56,7 +56,11 @@ allocate_manure_to_land(applied, gridded = list(), options = list())
   default, `"realised_removal"`, or `"fixed_ceiling"`), `f_n_tolerance`
   (default 1.2, applied to the uptake-based caps), `fixed_ceiling_kg_ha`
   (default 170, EU Nitrates) and `disposal_method` (`"over_apply_local"`
-  default, `"unmanaged_disposal"`, or `"retain_unallocated"`).
+  default, `"polity_room"`, `"unmanaged_disposal"`, or
+  `"retain_unallocated"`). Under `"polity_room"`, subnational
+  post-transport residual fills remaining cropland room within the same
+  polity before spreading any polity-wide overflow proportionally by
+  cropland area; at national resolution it matches `"over_apply_local"`.
 
 ## Value
 
@@ -95,7 +99,7 @@ crops <- tibble::tribble(
 allocate_manure_to_land(applied, list(crops = crops))
 #> # A tibble: 3 × 14
 #>    year territory sub_territory land_use  crop  source_stream manure_type
-#>   <int> <chr>     <lgl>         <chr>     <chr> <chr>         <chr>      
+#>   <int> <chr>     <chr>         <chr>     <chr> <chr>         <chr>      
 #> 1  2020 203       NA            Cropland  44    collected     Solid      
 #> 2  2020 203       NA            Cropland  15    collected     Solid      
 #> 3  2020 203       NA            Grassland NA    grazing       Excreta    

@@ -175,24 +175,30 @@ build_soil_carbon_inputs(
   [`build_feed_intake_local()`](https://eduaguilera.github.io/whep/reference/build_feed_intake_local.md)),
   and
   [`build_livestock_nutrient_flows()`](https://eduaguilera.github.io/whep/reference/build_livestock_nutrient_flows.md)
-  runs at `"subnational"`, so each cell's collected manure goes to that
-  cell's crops up to the 170 kg N/ha ceiling and the excess is trucked
-  to neighbouring cells with room. Its crop layer is that year's
-  cell-crop area, the hectares the carbon is divided by. Manure with no
-  crop – trucked in, or over-applied above the cap – is spread over its
-  cell's crops by area, as the nitrogen balance spreads it, and manure
-  on a cell with no crop over its polity's cropland; only a polity with
-  no cropland cell loses it, with a warning. Measured at 2010, it places
-  322.1 Tg C of cropland manure where `"crop_area"` places 346.9 Tg C,
-  because the cell-grain intake caps grazing at each cell's grass; 41.5%
-  of the manure carbon sits on a different cell. `"crop_area"` allocates
-  the polity's manure to its crops by harvested area and fans each
-  polity-crop out to cells by crop area, as residue and roots are, which
-  is what the package did before (whep#1307); it drops the over-cap
-  manure the national allocation leaves with no crop (whep#805). A
-  supplied `data$manure` must be keyed on cells (`sub_territory` a
-  `"lon_lat"` cell id) under `"livestock"`; a national stream aborts.
-  Recorded in `method_manure_placement`.
+  runs at `"subnational"` with `disposal_method = "polity_room"`, so
+  each cell's collected manure goes to that cell's crops up to the 170
+  kg N/ha EU Nitrates Directive (91/676/EEC) ceiling, the excess is
+  trucked to neighbouring cells with room, and any post-transport
+  residual fills remaining cropland room elsewhere in the same polity
+  before any true polity-wide surplus is spread over the polity's
+  cropland in proportion to cropland area (preventing extreme
+  per-hectare blow-ups on trace-cropland cells while conserving polity
+  manure mass). Its crop layer is that year's cell-crop area, the
+  hectares the carbon is divided by. Manure with no crop – trucked in,
+  or spread across the polity – is spread over its cell's crops by area,
+  as the nitrogen balance spreads it, and manure on a cell with no crop
+  over its polity's cropland; only a polity with no cropland cell loses
+  it, with a warning. Measured at 2010, it places 322.1 Tg C of cropland
+  manure where `"crop_area"` places 346.9 Tg C, because the cell-grain
+  intake caps grazing at each cell's grass; 41.5% of the manure carbon
+  sits on a different cell. `"crop_area"` allocates the polity's manure
+  to its crops by harvested area and fans each polity-crop out to cells
+  by crop area, as residue and roots are, which is what the package did
+  before (whep#1307); it drops the over-cap manure the national
+  allocation leaves with no crop (whep#805). A supplied `data$manure`
+  must be keyed on cells (`sub_territory` a `"lon_lat"` cell id) under
+  `"livestock"`; a national stream aborts. Recorded in
+  `method_manure_placement`.
 
 - example:
 
