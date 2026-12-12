@@ -241,6 +241,119 @@ add_item_prod_code <- function(
     dplyr::left_join(items, {{ name_column }})
 }
 
+#' Get polity names from polity codes
+#'
+#' @description
+#' Attach the canonical WHEP polity name from [polities] to a tibble keyed on
+#' `polity_code` (or a custom polity-code column such as
+#' `reporting_polity_code`). Unmatched codes receive `NA_character_`.
+#'
+#' @param df A data frame carrying a polity-code column.
+#' @param polity_col Unquoted (or quoted) name of the column in `df` containing
+#'   WHEP polity codes. Defaults to `polity_code`.
+#' @param name_col Character string giving the name of the output column for
+#'   polity names. Defaults to `"polity_name"`.
+#'
+#' @returns `df` with an additional column named `name_col` carrying polity
+#'   names from [polities].
+#'
+#' @seealso [polities], [add_polity_region()], [add_polity_code()].
+#' @export
+#'
+#' @examples
+#' df <- tibble::tibble(
+#'   polity_code = c("ESP-1800-2025", "FRA-1919-2025", "UNKNOWN-1900-2000")
+#' )
+#' add_polity_name(df)
+#'
+#' df |>
+#'   dplyr::rename(reporting_polity_code = polity_code) |>
+#'   add_polity_name(
+#'     polity_col = reporting_polity_code,
+#'     name_col = "reporting_polity_name"
+#'   )
+add_polity_name <- function(
+  df,
+  polity_col = polity_code,
+  name_col = "polity_name"
+) {
+  polity_col_name <- .resolve_polity_col_name(df, {{ polity_col }})
+  if (!rlang::is_string(name_col) || !nzchar(name_col)) {
+    cli::cli_abort(
+      "{.arg name_col} must be a non-empty single character string."
+    )
+  }
+
+  codes <- .subset2(whep::polities, "polity_code")
+  names_vec <- .subset2(whep::polities, "polity_name")
+  idx <- match(
+    as.character(df[[polity_col_name]]),
+    codes,
+    incomparables = NA_character_
+  )
+  df[[name_col]] <- names_vec[idx]
+  df
+}
+
+#' Get regional and supranational groupings from polity codes
+#'
+#' @description
+#' Attach selected regional and supranational grouping columns from
+#' [polity_regions] to a tibble keyed on `polity_code` (or a custom polity-code
+#' column such as `reporting_polity_code`). Unmatched codes receive `NA`.
+#'
+#' @param df A data frame carrying a polity-code column.
+#' @param cols Character vector of regional grouping columns to attach from
+#'   [polity_regions]. Allowed values are `"continent"`, `"region"`,
+#'   `"region_krausmann"`, `"region_hanpp"`, `"region_un_sub"`, `"adb_region"`,
+#'   `"eu27"`, `"food_loss_region"`, `"gleam_region"`, and `"emep_core"`.
+#'   Defaults to
+#'   `c("region", "region_krausmann", "region_hanpp", "region_un_sub", "eu27")`.
+#' @param polity_col Unquoted (or quoted) name of the column in `df` containing
+#'   WHEP polity codes. Defaults to `polity_code`.
+#'
+#' @returns `df` with the requested grouping columns from [polity_regions]
+#'   joined on `polity_col`.
+#'
+#' @seealso [polity_regions], [add_polity_name()], [add_polity_code()].
+#' @export
+#'
+#' @examples
+#' df <- tibble::tibble(
+#'   polity_code = c("ESP-1800-2025", "BRA-1909-2025", "UNKNOWN-1900-2000")
+#' )
+#' add_polity_region(df)
+#' add_polity_region(df, cols = c("region", "food_loss_region", "emep_core"))
+add_polity_region <- function(
+  df,
+  cols = c(
+    "region",
+    "region_krausmann",
+    "region_hanpp",
+    "region_un_sub",
+    "eu27"
+  ),
+  polity_col = polity_code
+) {
+  cols <- rlang::arg_match(
+    cols,
+    values = .polity_region_cols(),
+    multiple = TRUE
+  )
+  polity_col_name <- .resolve_polity_col_name(df, {{ polity_col }})
+
+  pr <- whep::polity_regions
+  idx <- match(
+    as.character(df[[polity_col_name]]),
+    .subset2(pr, "polity_code"),
+    incomparables = NA_character_
+  )
+  for (col in cols) {
+    df[[col]] <- .subset2(pr, col)[idx]
+  }
+  df
+}
+
 .get_polities <- function(name_column, code_column, join_column, table = NULL) {
   key_column <- .resolve_polity_key(table, code_column)
 
@@ -310,4 +423,41 @@ add_item_prod_code <- function(
       dplyr::across(dplyr::all_of(code_column)),
       .keep_all = TRUE
     )
+}
+
+.polity_region_cols <- function() {
+  c(
+    "continent",
+    "region",
+    "region_krausmann",
+    "region_hanpp",
+    "region_un_sub",
+    "adb_region",
+    "eu27",
+    "food_loss_region",
+    "gleam_region",
+    "emep_core"
+  )
+}
+
+.resolve_polity_col_name <- function(df, polity_col) {
+  if (!is.data.frame(df)) {
+    cli::cli_abort("{.arg df} must be a data frame.")
+  }
+  quo <- rlang::enquo(polity_col)
+  col_name <- tryCatch(
+    rlang::as_name(quo),
+    error = function(cnd) {
+      cli::cli_abort(
+        "{.arg polity_col} must be a column name (unquoted or string)."
+      )
+    }
+  )
+  if (!rlang::has_name(df, col_name)) {
+    cli::cli_abort(
+      "Column {.field {col_name}} not found in {.arg df}.",
+      class = "whep_missing_column"
+    )
+  }
+  col_name
 }

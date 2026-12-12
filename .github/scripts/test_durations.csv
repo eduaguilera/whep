@@ -61,7 +61,7 @@ admin_shares_seam,4.7
 join_audit,4.5
 population,4.3
 prices,4.3
-soil_ph,4.3
+hwsd_soil,4.3
 build_livestock_nutrient_flows,4.2
 input_files,4.1
 n_loss_drivers,4.1
@@ -151,6 +151,7 @@ decomposition_analysis,1.1
 fabio_fixes,1.1
 feed_intake_build,1.1
 fishstat_candidate,1.1
+polity_regions,1.1
 prepare_livestock_emissions,1.1
 build_footprint,1
 cbs_coverage,1

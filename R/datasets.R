@@ -1219,6 +1219,89 @@
 #' head(regions_full)
 "regions_full"
 
+#' Polity-keyed regional and supranational groupings
+#'
+#' @description
+#' Reference table attaching all WHEP regional and supranational groupings
+#' directly to canonical `polity_code` identities from [polities], with exactly
+#' one row per live polity in the same row order as [polities]. This removes the
+#' need to bounce through FAOSTAT `area_code` or `iso3c` when grouping
+#' polity-keyed outputs.
+#'
+#' For the six groupings inherited from [regions_full] (`region`,
+#' `region_krausmann`, `region_hanpp`, `region_un_sub`, `adb_region`, `eu27`),
+#' each polity is resolved by row-level precedence: (1) direct match on
+#' `reporting_polity_code` (using canonical `code == 999` for `ROW-1850-2025`),
+#' (2) unambiguous match via [polity_area_crosswalk], and (3) unambiguous match
+#' via `iso3c` so historical epochs carry their territory's regional group.
+#' Missing and spreadsheet-sentinel values (`""`, `"NA"`, `"N/A"`, `"#N/A"`) are
+#' normalized to `NA`.
+#'
+#' @format
+#' A tibble with one row per live polity in [polities] (1,301 rows) and 13
+#' columns:
+#' - `polity_code`: Canonical periodized WHEP polity code (primary key, unique,
+#'   non-`NA`).
+#' - `polity_name`: Canonical WHEP polity name from [polities].
+#' - `iso3c`: ISO 3166-1 alpha-3 (or legacy) code from [polities].
+#' - `continent`: Continent label from [polities].
+#' - `region`: General world region from [regions_full].
+#' - `region_krausmann`: Krausmann regional grouping from [regions_full].
+#' - `region_hanpp`: HANPP study regional grouping from [regions_full].
+#' - `region_un_sub`: UN M49 sub-region from [regions_full].
+#' - `adb_region`: Asian Development Bank region from [regions_full].
+#' - `eu27`: Logical EU27 membership flag from [regions_full].
+#' - `food_loss_region`: FAO (2011) food-loss region from
+#'   `inst/extdata/coefs/food_loss_regions.csv`.
+#' - `gleam_region`: GLEAM geographic region from
+#'   [gleam_geographic_hierarchy].
+#' - `emep_core`: Logical flag (`TRUE`/`FALSE`) indicating whether the polity
+#'   belongs to the 39 EMEP MSC-W core European countries used by
+#'   [correct_n_deposition()].
+#'
+#' @source Derived in `data-raw/table_mappings.R` from [polities],
+#'   [polity_area_crosswalk], `inst/extdata/harmonization/regions_full.csv`,
+#'   `inst/extdata/coefs/food_loss_regions.csv`,
+#'   [gleam_geographic_hierarchy], and the EMEP core country list in
+#'   [correct_n_deposition()].
+#'
+#' @seealso [polities], [add_polity_region()], [add_polity_name()],
+#'   [regions_full], [iso3_successor_map].
+#'
+#' @examples
+#' head(polity_regions)
+"polity_regions"
+
+#' Historical ISO3-to-polity successor map
+#'
+#' @description
+#' Published upstream lookup from `whep-polities`
+#' (`data/final/iso3_successor_map.csv`) mapping a modern ISO 3166-1 alpha-3
+#' country code and historical calendar year onto the predecessor WHEP
+#' `polity_code` covering that territory in that year, together with the
+#' lineage `hop_depth`.
+#'
+#' @format
+#' A tibble with one row per `(modern_iso3, year, polity_code)` entry and 6
+#' columns:
+#' - `modern_iso3`: Modern ISO 3166-1 alpha-3 country code (character).
+#' - `year`: Calendar year (integer).
+#' - `polity_code`: Historical WHEP `polity_code` covering `modern_iso3` in
+#'   `year` (character; every value is a live code in [polities]).
+#' - `polity_iso3`: ISO3 code carried by `polity_code`, or `NA_character_`.
+#' - `polity_name`: Name of `polity_code` (character).
+#' - `hop_depth`: Number of lineage hops from the modern state to
+#'   `polity_code` (integer).
+#'
+#' @source Published by `whep-polities` (`data/final/iso3_successor_map.csv`)
+#'   and imported in `data-raw/table_mappings.R`.
+#'
+#' @seealso [polities], [polity_regions], [resolve_polity_lineage()].
+#'
+#' @examples
+#' head(iso3_successor_map)
+"iso3_successor_map"
+
 # --- Admin-statistics source vocabularies (T11) ------------------------------
 #
 # NSE symbols this block needs: none; the file holds roxygen blocks and
