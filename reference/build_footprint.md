@@ -27,6 +27,7 @@ build_footprint(
   io = NULL,
   method = c("mass", "value"),
   value_col = "impact_u",
+  project_fabio = FALSE,
   ...
 )
 ```
@@ -35,8 +36,8 @@ build_footprint(
 
 - extension:
 
-  Long-format extension tibble with columns `year`, `area_code`,
-  `item_cbs_code` and the column named by `value_col`.
+  Long-format extension tibble with columns `year`, `area_code` (or
+  `polity_code`), `item_cbs_code` and the column named by `value_col`.
 
 - years:
 
@@ -61,6 +62,12 @@ build_footprint(
 - value_col:
 
   Name of the extension magnitude column, `"impact_u"` by default.
+
+- project_fabio:
+
+  If `TRUE`, project the resulting footprint onto FABIO's
+  `polity_area_code` export buckets (Boundary-2 projection, summing
+  folded members while conserving totals). Defaults to `FALSE`.
 
 - ...:
 

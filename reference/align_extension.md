@@ -19,14 +19,15 @@ align_extension(extension, labels, year, value_col = "impact_u")
 
 - extension:
 
-  Long-format extension tibble with `year`, `area_code`, `item_cbs_code`
-  and the column named by `value_col`.
+  Long-format extension tibble with `year`, `area_code` (or
+  `polity_code`), `item_cbs_code` and the column named by `value_col`.
 
 - labels:
 
   One year's `labels` tibble from
   [`build_io_model()`](https://eduaguilera.github.io/whep/reference/build_io_model.md),
-  with `area_code`, `item_cbs_code` and `index` columns.
+  with `area_code` (or `polity_code`), `item_cbs_code` and `index`
+  columns.
 
 - year:
 
