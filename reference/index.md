@@ -702,6 +702,10 @@ Add name columns in dataframes from their codes or viceversa.
 
 - [`polities`](https://eduaguilera.github.io/whep/reference/polities.md)
   : Polities
+- [`polity_regions`](https://eduaguilera.github.io/whep/reference/polity_regions.md)
+  : Polity-keyed regional and supranational groupings
+- [`iso3_successor_map`](https://eduaguilera.github.io/whep/reference/iso3_successor_map.md)
+  : Historical ISO3-to-polity successor map
 - [`polity_area_crosswalk`](https://eduaguilera.github.io/whep/reference/polity_area_crosswalk.md)
   : FAOSTAT/FABIO area-to-polity crosswalk
 - [`polity_label_aliases`](https://eduaguilera.github.io/whep/reference/polity_label_aliases.md)
@@ -716,6 +720,10 @@ Add name columns in dataframes from their codes or viceversa.
   : Full polity and region reference table
 - [`add_polity_code()`](https://eduaguilera.github.io/whep/reference/add_polity_code.md)
   : Add WHEP polity codes to a table
+- [`add_polity_name()`](https://eduaguilera.github.io/whep/reference/add_polity_name.md)
+  : Get polity names from polity codes
+- [`add_polity_region()`](https://eduaguilera.github.io/whep/reference/add_polity_region.md)
+  : Get regional and supranational groupings from polity codes
 - [`polity_anchor_drift()`](https://eduaguilera.github.io/whep/reference/polity_anchor_drift.md)
   : Find back-cast rows whose polity label and growth proxy describe
   different territories

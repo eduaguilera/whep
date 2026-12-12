@@ -80,7 +80,10 @@ build_gridded_livestock(
 
   - `year`: Integer year.
 
-  - `area_code`: Country code (WHEP polities).
+  - `polity_code` (native) or `area_code` (legacy): Territorial unit
+    key. When both `livestock_data` and `country_grid` supply
+    `polity_code`, allocation joins and groups natively on
+    `(polity_code, year)` without converting through `area_code`.
 
   - `species_group`: Livestock functional-type name (e.g. `"cattle"`,
     `"pigs"`, `"poultry"`).
@@ -118,7 +121,8 @@ build_gridded_livestock(
 
   - `lon`, `lat`: Cell centre coordinates.
 
-  - `area_code`: Country code.
+  - `polity_code` (native) or `area_code` (legacy): Territorial unit
+    key.
 
   - `cell_area_frac` (or `polity_frac`, `area_frac`, `country_frac`):
     This polity compartment's share of the physical cell, a partition
@@ -249,10 +253,10 @@ A tibble with gridded livestock data. Columns:
 
 - `lon`, `lat`: Cell centre coordinates.
 
-- `area_code`: WHEP polity code for this cell compartment.
-
-- `polity_area_code`, `reporting_polity_code`, `reporting_polity_name`,
-  `reporting_polity_has_geometry`: Polity metadata for `area_code`.
+- `polity_code` (native mode, with no `area_code` or bucket columns) or
+  `area_code` plus `polity_area_code`, `reporting_polity_code`,
+  `reporting_polity_name`, `reporting_polity_has_geometry` (legacy
+  mode).
 
 - `grid_area_code`: Only under `area_key = "polity_area"`; the reporting
   code the engine allocated on.

@@ -82,7 +82,7 @@ province.</p>
 <span>  grid_vintage <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"year_aware"</span>, <span class="st">"snapshot_2015"</span><span class="op">)</span>,</span>
 <span>  containers <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  double_claim <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"co_presence"</span>, <span class="st">"measured"</span><span class="op">)</span>,</span>
-<span>  geographic_key <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"reporting_area"</span>, <span class="st">"polity"</span><span class="op">)</span></span>
+<span>  geographic_key <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"polity"</span>, <span class="st">"reporting_area"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -138,15 +138,17 @@ refused</em>. Only read at <code>level &gt;= 1L</code>.</p></dd>
 
 
 <dt id="arg-geographic-key">geographic_key<a class="anchor" aria-label="anchor" href="#arg-geographic-key"></a></dt>
-<dd><p>Geographic identity for the level-0 year-aware read.
-<code>"polity"</code> retains each supplied <code>polity_code</code>, including territories
-without a FAOSTAT code. It neither folds source codes nor assigns land
-to modern owners. <code>"reporting_area"</code> retains the legacy interface for
-consumers not yet migrated. Polity mode requires explicit validity
-intervals and a partition without duplicate or measured excess claims.
-It cannot establish absence of geometric overlap from area totals alone;
-validate the source partition before supplying it. Use its result with
-polity-keyed inputs to <code><a href="build_gridded_landuse.html">build_gridded_landuse()</a></code>.</p></dd>
+<dd><p>Geographic identity for the level-0 year-aware read:
+<code>"polity"</code> (default) or <code>"reporting_area"</code>. <code>"polity"</code> retains each
+supplied <code>polity_code</code>, including territories without a FAOSTAT code. It
+neither folds source codes nor assigns land to modern owners.
+<code>"reporting_area"</code> retains the legacy area-code interface for consumers
+not yet migrated and for containment-depth (<code>level &gt;= 1L</code>) or
+<code>"snapshot_2015"</code> reads. Polity mode requires explicit validity intervals
+and a partition without duplicate or measured excess claims. It cannot
+establish absence of geometric overlap from area totals alone; validate
+the source partition before supplying it. Use its result with polity-keyed
+inputs to <code><a href="build_gridded_landuse.html">build_gridded_landuse()</a></code>.</p></dd>
 
 </dl></div>
     <div class="section level2">
@@ -343,10 +345,25 @@ than returning a grid that silently lacks it.</p>
 <span class="r-in"><span>  end_year <span class="op">=</span> <span class="fl">2025L</span>,</span></span>
 <span class="r-in"><span>  basis <span class="op">=</span> <span class="st">"prefecture inside JPN-1952-2025 for those years"</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="co"># Default level-0 read: polity-native, year-aware, retaining `polity_code`.</span></span></span>
+<span class="r-in"><span><span class="fu">read_level_country_grid</span><span class="op">(</span></span></span>
+<span class="r-in"><span>  level <span class="op">=</span> <span class="fl">0L</span>,</span></span>
+<span class="r-in"><span>  support <span class="op">=</span> <span class="va">support</span>,</span></span>
+<span class="r-in"><span>  grid_vintage <span class="op">=</span> <span class="st">"year_aware"</span></span></span>
+<span class="r-in"><span><span class="op">)</span></span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 2 × 8</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>     lon   lat polity_code      start_year end_year cell_area_ha land_area_ha</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>        <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>        <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  137.  35.2 JPN-23-1871-2025       <span style="text-decoration: underline;">1</span>952     <span style="text-decoration: underline;">2</span>025         <span style="text-decoration: underline;">3</span>000         <span style="text-decoration: underline;">1</span>200</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  138.  35.2 JPN-23-1871-2025       <span style="text-decoration: underline;">1</span>952     <span style="text-decoration: underline;">2</span>025         <span style="text-decoration: underline;">3</span>000         <span style="text-decoration: underline;">2</span>000</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 1 more variable: cell_area_frac &lt;dbl&gt;</span></span>
+<span class="r-in"><span></span></span>
+<span class="r-in"><span><span class="co"># Legacy reporting-area interface at containment depth 1.</span></span></span>
 <span class="r-in"><span><span class="fu">read_level_country_grid</span><span class="op">(</span></span></span>
 <span class="r-in"><span>  level <span class="op">=</span> <span class="fl">1L</span>,</span></span>
 <span class="r-in"><span>  support <span class="op">=</span> <span class="va">support</span>,</span></span>
-<span class="r-in"><span>  containment <span class="op">=</span> <span class="va">containment</span></span></span>
+<span class="r-in"><span>  containment <span class="op">=</span> <span class="va">containment</span>,</span></span>
+<span class="r-in"><span>  geographic_key <span class="op">=</span> <span class="st">"reporting_area"</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> No `containers` scope: every admitted containment edge is read (1 container).</span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BBBB;">ℹ</span> country_grid: polycell support at level 1, 2 compartments over 2 cells in 1 container.</span>
@@ -358,14 +375,15 @@ than returning a grid that silently lacks it.</p>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 4 more variables: start_year &lt;int&gt;, end_year &lt;int&gt;, cell_area_ha &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   land_area_ha &lt;dbl&gt;</span></span>
 <span class="r-in"><span></span></span>
-<span class="r-in"><span><span class="co"># The same read scoped to the containers a run grants a depth. Japan's</span></span></span>
-<span class="r-in"><span><span class="co"># reporting code is 110, so the edge above is kept and any other</span></span></span>
+<span class="r-in"><span><span class="co"># The same depth-1 read scoped to the containers a run grants a depth.</span></span></span>
+<span class="r-in"><span><span class="co"># Japan's reporting code is 110, so the edge above is kept and any other</span></span></span>
 <span class="r-in"><span><span class="co"># container's is left at level 0.</span></span></span>
 <span class="r-in"><span><span class="fu">read_level_country_grid</span><span class="op">(</span></span></span>
 <span class="r-in"><span>  level <span class="op">=</span> <span class="fl">1L</span>,</span></span>
 <span class="r-in"><span>  support <span class="op">=</span> <span class="va">support</span>,</span></span>
 <span class="r-in"><span>  containment <span class="op">=</span> <span class="va">containment</span>,</span></span>
-<span class="r-in"><span>  containers <span class="op">=</span> <span class="fl">110L</span></span></span>
+<span class="r-in"><span>  containers <span class="op">=</span> <span class="fl">110L</span>,</span></span>
+<span class="r-in"><span>  geographic_key <span class="op">=</span> <span class="st">"reporting_area"</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BBBB;">ℹ</span> country_grid: polycell support at level 1, 2 compartments over 2 cells in 1 container.</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 2 × 11</span></span>
@@ -375,22 +393,6 @@ than returning a grid that silently lacks it.</p>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  138.  35.2       110 JPN-23-1871-2025      1              1 JPN-23-1871-2025…</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 4 more variables: start_year &lt;int&gt;, end_year &lt;int&gt;, cell_area_ha &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   land_area_ha &lt;dbl&gt;</span></span>
-<span class="r-in"><span></span></span>
-<span class="r-in"><span><span class="co"># The same support read at level 0. The default vintage is year-aware,</span></span></span>
-<span class="r-in"><span><span class="co"># which takes this support and keeps its validity intervals; the 2015</span></span></span>
-<span class="r-in"><span><span class="co"># snapshot resolves the support itself and refuses one.</span></span></span>
-<span class="r-in"><span><span class="fu">read_level_country_grid</span><span class="op">(</span></span></span>
-<span class="r-in"><span>  level <span class="op">=</span> <span class="fl">0L</span>,</span></span>
-<span class="r-in"><span>  support <span class="op">=</span> <span class="va">support</span>,</span></span>
-<span class="r-in"><span>  grid_vintage <span class="op">=</span> <span class="st">"year_aware"</span></span></span>
-<span class="r-in"><span><span class="op">)</span></span></span>
-<span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BBBB;">ℹ</span> country_grid: polycell support, year-aware, 2 compartments over 2 cells in 1 epoch.</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 2 × 8</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>     lon   lat area_code cell_area_ha land_area_ha cell_area_frac start_year</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>        <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>        <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>          <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>      <span style="color: #949494; font-style: italic;">&lt;int&gt;</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  137.  35.2       110         <span style="text-decoration: underline;">3</span>000         <span style="text-decoration: underline;">1</span>200              1       <span style="text-decoration: underline;">1</span>952</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  138.  35.2       110         <span style="text-decoration: underline;">3</span>000         <span style="text-decoration: underline;">2</span>000              1       <span style="text-decoration: underline;">1</span>952</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 1 more variable: end_year &lt;int&gt;</span></span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

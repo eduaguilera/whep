@@ -61,22 +61,26 @@ spatialize_country_n_to_crops(
 
 - country_totals:
 
-  A tibble with `year`, `area_code`, `n_t`: the polity-level nitrogen
-  total for one fertiliser type.
+  A tibble with `year`, `polity_code` (native) or `area_code` (legacy),
+  and `n_t`: the polity-level nitrogen total for one fertiliser type.
 
 - crop_shares:
 
-  A tibble with `year`, `area_code`, `item_cbs_code`, `area_share`:
-  harvested-area-weighted crop shares within each country-year, e.g.
-  from
+  A tibble with `year`, `polity_code` (native) or `area_code` (legacy),
+  `item_cbs_code`, `area_share`: harvested-area- weighted crop shares
+  within each country-year, e.g. from
   [`build_crop_soil_n2o_extension()`](https://eduaguilera.github.io/whep/reference/build_crop_soil_n2o_extension.md)'s
   internal crop-area-share helper.
 
 - cell_polity:
 
-  The cell-to-polity support (`lon`, `lat`, `area_code`, `cell_area_ha`
-  and the `split` key column). Only required when `resolution` includes
-  `"grid"`. Rows are keyed on `area_code`:
+  The cell-to-polity support (`lon`, `lat`, `polity_code` or
+  `area_code`, `cell_area_ha` and the `split` key column). Only required
+  when `resolution` includes `"grid"`. When `country_totals`,
+  `crop_shares`, and `cell_polity` carry `polity_code`, spatialization
+  joins directly on `(year, polity_code)` without converting through
+  integer `area_code`. On the legacy `area_code` path, rows are keyed on
+  `area_code`:
   [`build_polycell_support()`](https://eduaguilera.github.io/whep/reference/build_polycell_support.md)
   keys on `polity_code` and does not derive the reporting vocabulary
   (DA-23), and `polity_area_crosswalk` folds distinct polities into one
@@ -153,14 +157,15 @@ spatialize_country_n_to_crops(
 
 ## Value
 
-A tibble. For `resolution = "polity_crop"`: `year`, `area_code`,
-`item_cbs_code`, `n_t`. For `resolution = "grid"`: `lon`, `lat`,
-`area_code`, `year`, `item_cbs_code`, `n_t`, `method_polity_split` and
-`method_crop_components`. Grid output carries a
-`crop_component_coverage` attribute with the supplied targets and their
-coverage status. `"supplied_targets_covered"` checks only the supplied
-component list, not completeness or correctness of the source inventory.
-Either gains `reporting_polity_out_of_span` when
+A tibble. For `resolution = "polity_crop"`: `year`, `polity_code`
+(native) or `area_code` (legacy), `item_cbs_code`, `n_t`. For
+`resolution = "grid"`: `lon`, `lat`, `polity_code` (native) or
+`area_code` (legacy), `year`, `item_cbs_code`, `n_t`,
+`method_polity_split` and `method_crop_components`. Grid output carries
+a `crop_component_coverage` attribute with the supplied targets and
+their coverage status. `"supplied_targets_covered"` checks only the
+supplied component list, not completeness or correctness of the source
+inventory. Either gains `reporting_polity_out_of_span` when
 `polity_validity = "flag"`; this output carries no reporting-polity
 columns, so the flag is attached directly rather than derived from them.
 
@@ -174,13 +179,13 @@ truncated or filtered away to conceal a missing crop component.
 
 ## Territorial compatibility
 
-This consumer still uses the numeric geography adapter. Distinct
-supplied reporting polities cannot share an area code within the same
-year; an ambiguous mapping aborts instead of pooling their observations.
-Native identity-keyed crop allocations are not yet consumed by this
-public path. Keep identity columns rather than removing them to bypass
-these checks; the remaining consumer migration is tracked in issues
-\#1483 and \#458.
+When `country_totals`, `crop_shares`, and (at `resolution = "grid"`)
+`cell_polity` supply `polity_code`, matching runs directly in
+`(year, polity_code)` space without converting through integer
+`area_code`. Legacy `area_code`-keyed callers remain supported across
+unambiguous adapter boundaries; distinct supplied reporting polities
+cannot share an area code within the same year. The remaining consumer
+migration is tracked in issues \#1483 and \#458.
 
 ## Examples
 

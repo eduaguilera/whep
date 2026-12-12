@@ -21,6 +21,8 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/add_item_prod_name.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/add_manure_bedding.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/add_polity_code.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/add_polity_name.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/add_polity_region.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/admin_coverage_prototype.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/admin_items_eurostat.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/admin_items_jrc.html</loc></url>
@@ -309,6 +311,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/ipcc_tier2_manure_ash.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/ipcc_tier2_n_retention.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/ipcc_tier2_ym_values.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/iso3_successor_map.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/items_cbs.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/items_full.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/items_prim.html</loc></url>
@@ -376,6 +379,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/polity_label_aliases.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/polity_label_item_corrections.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/polity_mapping_provenance.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/polity_regions.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/polycell_example_geometries.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/population_source_reach.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/prepare_livestock_emissions.html</loc></url>

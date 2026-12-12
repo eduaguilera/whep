@@ -156,21 +156,25 @@ support it was built on.</p>
 
 
 <dl><dt id="arg-country-totals">country_totals<a class="anchor" aria-label="anchor" href="#arg-country-totals"></a></dt>
-<dd><p>A tibble with <code>year</code>, <code>area_code</code>, <code>n_t</code>: the
-polity-level nitrogen total for one fertiliser type.</p></dd>
+<dd><p>A tibble with <code>year</code>, <code>polity_code</code> (native) or
+<code>area_code</code> (legacy), and <code>n_t</code>: the polity-level nitrogen total for one
+fertiliser type.</p></dd>
 
 
 <dt id="arg-crop-shares">crop_shares<a class="anchor" aria-label="anchor" href="#arg-crop-shares"></a></dt>
-<dd><p>A tibble with <code>year</code>, <code>area_code</code>, <code>item_cbs_code</code>,
-<code>area_share</code>: harvested-area-weighted crop shares within each
-country-year, e.g. from <code><a href="build_crop_soil_n2o_extension.html">build_crop_soil_n2o_extension()</a></code>'s internal
-crop-area-share helper.</p></dd>
+<dd><p>A tibble with <code>year</code>, <code>polity_code</code> (native) or
+<code>area_code</code> (legacy), <code>item_cbs_code</code>, <code>area_share</code>: harvested-area-
+weighted crop shares within each country-year, e.g. from
+<code><a href="build_crop_soil_n2o_extension.html">build_crop_soil_n2o_extension()</a></code>'s internal crop-area-share helper.</p></dd>
 
 
 <dt id="arg-cell-polity">cell_polity<a class="anchor" aria-label="anchor" href="#arg-cell-polity"></a></dt>
-<dd><p>The cell-to-polity support (<code>lon</code>, <code>lat</code>, <code>area_code</code>,
-<code>cell_area_ha</code> and the <code>split</code> key column). Only required when
-<code>resolution</code> includes <code>"grid"</code>. Rows are keyed on <code>area_code</code>:
+<dd><p>The cell-to-polity support (<code>lon</code>, <code>lat</code>, <code>polity_code</code>
+or <code>area_code</code>, <code>cell_area_ha</code> and the <code>split</code> key column). Only required
+when <code>resolution</code> includes <code>"grid"</code>. When <code>country_totals</code>, <code>crop_shares</code>,
+and <code>cell_polity</code> carry <code>polity_code</code>, spatialization joins directly on
+<code>(year, polity_code)</code> without converting through integer <code>area_code</code>.
+On the legacy <code>area_code</code> path, rows are keyed on <code>area_code</code>:
 <code><a href="build_polycell_support.html">build_polycell_support()</a></code> keys on <code>polity_code</code> and does not derive the
 reporting vocabulary (DA-23), and <code>polity_area_crosswalk</code> folds distinct
 polities into one <code>area_code</code> or leaves it <code>NA</code>, so a support must be
@@ -242,9 +246,10 @@ Without production-item targets, coverage is stamped
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble. For <code>resolution = "polity_crop"</code>: <code>year</code>, <code>area_code</code>,
-<code>item_cbs_code</code>, <code>n_t</code>. For <code>resolution = "grid"</code>: <code>lon</code>, <code>lat</code>,
-<code>area_code</code>, <code>year</code>, <code>item_cbs_code</code>, <code>n_t</code>, <code>method_polity_split</code> and
+    <p>A tibble. For <code>resolution = "polity_crop"</code>: <code>year</code>, <code>polity_code</code>
+(native) or <code>area_code</code> (legacy), <code>item_cbs_code</code>, <code>n_t</code>. For
+<code>resolution = "grid"</code>: <code>lon</code>, <code>lat</code>, <code>polity_code</code> (native) or <code>area_code</code>
+(legacy), <code>year</code>, <code>item_cbs_code</code>, <code>n_t</code>, <code>method_polity_split</code> and
 <code>method_crop_components</code>. Grid output carries a
 <code>crop_component_coverage</code> attribute with the supplied targets and their
 coverage status. <code>"supplied_targets_covered"</code> checks only the supplied
@@ -267,12 +272,13 @@ away to conceal a missing crop component.</p>
     <h2 id="territorial-compatibility">Territorial compatibility<a class="anchor" aria-label="anchor" href="#territorial-compatibility"></a></h2>
 
 
-<p>This consumer still uses the numeric geography adapter. Distinct supplied
-reporting polities cannot share an area code within the same year; an
-ambiguous mapping aborts instead of pooling their observations. Native
-identity-keyed crop allocations are not yet consumed by this public path.
-Keep identity columns rather than removing them to bypass these checks;
-the remaining consumer migration is tracked in issues #1483 and #458.</p>
+<p>When <code>country_totals</code>, <code>crop_shares</code>, and (at <code>resolution = "grid"</code>)
+<code>cell_polity</code> supply <code>polity_code</code>, matching runs directly in
+<code>(year, polity_code)</code> space without converting through integer <code>area_code</code>.
+Legacy <code>area_code</code>-keyed callers remain supported across unambiguous adapter
+boundaries; distinct supplied reporting polities cannot share an area code
+within the same year. The remaining consumer migration is tracked in issues
+#1483 and #458.</p>
     </div>
 
     <div class="section level2">

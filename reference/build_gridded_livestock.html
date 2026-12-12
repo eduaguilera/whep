@@ -198,7 +198,10 @@ LSU/ha reference for use with the <code>glw_density</code> parameter.</p>
 <dl><dt id="arg-livestock-data">livestock_data<a class="anchor" aria-label="anchor" href="#arg-livestock-data"></a></dt>
 <dd><p>A tibble with country-level livestock data.
 Required columns:</p><ul><li><p><code>year</code>: Integer year.</p></li>
-<li><p><code>area_code</code>: Country code (WHEP polities).</p></li>
+<li><p><code>polity_code</code> (native) or <code>area_code</code> (legacy): Territorial unit key.
+When both <code>livestock_data</code> and <code>country_grid</code> supply <code>polity_code</code>,
+allocation joins and groups natively on <code>(polity_code, year)</code> without
+converting through <code>area_code</code>.</p></li>
 <li><p><code>species_group</code>: Livestock functional-type name (e.g.
 <code>"cattle"</code>, <code>"pigs"</code>, <code>"poultry"</code>).</p></li>
 <li><p><code>heads</code>: Live animal count (number of head).
@@ -229,7 +232,7 @@ Required columns:</p><ul><li><p><code>lon</code>, <code>lat</code>: Cell centre 
 <dt id="arg-country-grid">country_grid<a class="anchor" aria-label="anchor" href="#arg-country-grid"></a></dt>
 <dd><p>A tibble mapping grid cells to countries.
 Required columns:</p><ul><li><p><code>lon</code>, <code>lat</code>: Cell centre coordinates.</p></li>
-<li><p><code>area_code</code>: Country code.</p></li>
+<li><p><code>polity_code</code> (native) or <code>area_code</code> (legacy): Territorial unit key.</p></li>
 <li><p><code>cell_area_frac</code> (or <code>polity_frac</code>, <code>area_frac</code>, <code>country_frac</code>):
 This polity compartment's share of the physical cell, a partition
 summing to 1 over the polities that overlap the cell. Required: a
@@ -342,10 +345,9 @@ returns it, and <code><a href="run_spatialize.html">run_spatialize()</a></code> 
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p>A tibble with gridded livestock data. Columns:</p><ul><li><p><code>lon</code>, <code>lat</code>: Cell centre coordinates.</p></li>
-<li><p><code>area_code</code>: WHEP polity code for this cell compartment.</p></li>
-<li><p><code>polity_area_code</code>, <code>reporting_polity_code</code>,
-<code>reporting_polity_name</code>, <code>reporting_polity_has_geometry</code>: Polity
-metadata for <code>area_code</code>.</p></li>
+<li><p><code>polity_code</code> (native mode, with no <code>area_code</code> or bucket columns) or
+<code>area_code</code> plus <code>polity_area_code</code>, <code>reporting_polity_code</code>,
+<code>reporting_polity_name</code>, <code>reporting_polity_has_geometry</code> (legacy mode).</p></li>
 <li><p><code>grid_area_code</code>: Only under <code>area_key = "polity_area"</code>; the
 reporting code the engine allocated on.</p></li>
 <li><p><code>polycell_id</code>, <code>cell_id</code>: Preserved when supplied in
