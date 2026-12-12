@@ -1,27 +1,25 @@
 # Build grazable grass availability.
 
-Multi-method wrapper for the grass forage supply ceiling that feeds
-allocation. The default `lpjml` method reads pinned LPJmL-derived
-managed-grassland net primary production/availability unless custom
-artifact data, a custom artifact path, or `run_dir` points to local
-inputs; `coefficient` applies a per-area grass-yield coefficient and is
-not yet implemented (it needs a `grass_yield_coef` dataset).
+Wrapper for the grass forage supply ceiling that feeds allocation. The
+`lpjml` method reads pinned LPJmL-derived managed-grassland net primary
+production/availability unless custom artifact data, a custom artifact
+path, or `run_dir` points to local inputs.
 
 ## Usage
 
 ``` r
-build_grass_availability(method = c("lpjml", "coefficient"), ...)
+build_grass_availability(method = "lpjml", ...)
 ```
 
 ## Arguments
 
 - method:
 
-  Grass-availability method, `"lpjml"` or `"coefficient"`.
+  Grass-availability method; currently `"lpjml"`.
 
 - ...:
 
-  Passed to the selected method's builder, e.g.
+  Passed to
   [`build_grass_availability_lpjml()`](https://eduaguilera.github.io/whep/reference/build_grass_availability_lpjml.md).
 
 ## Value
