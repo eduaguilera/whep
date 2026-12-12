@@ -1,0 +1,1130 @@
+#' Build processing coefficients
+#'
+#' @description
+#' Extract the final calibrated processing coefficients from the CBS
+#' building pipeline. These can be used independently for footprint
+#' calculations.
+#'
+#' @param cbs A tibble of final CBS in long format (one row per
+#'   `element`), as returned by [build_commodity_balances()]. The legacy
+#'   wide format, one column per element as returned by
+#'   [get_wide_cbs()], is still accepted.
+#' @param start_year Integer. First year to include. Default `1850`.
+#' @param end_year Integer. Last year to include. Default `2023`.
+#' @param example Logical. If `TRUE`, return a small hardcoded dataset
+#'   for illustration without downloading data. Default `FALSE`.
+#'
+#' @returns A tibble with columns: `year`, `area_code`,
+#'   `item_cbs_code_to_process`, `value_to_process`,
+#'   `item_cbs_code_processed`, `initial_conversion_factor`,
+#'   `initial_value_processed`, `conversion_factor_scaling`,
+#'   `final_conversion_factor`, `final_value_processed`.
+#'
+#' @export
+#'
+#' @examples
+#' build_processing_coefs(example = TRUE)
+build_processing_coefs <- function(
+  cbs,
+  start_year = 1850,
+  end_year = 2023,
+  example = FALSE
+) {
+  if (example) {
+    return(.example_build_proc_coefs())
+  }
+  cb_proc <- .prepare_cb_processing_for_cbs(whep::cb_processing)
+  years <- start_year:end_year
+
+  # build_commodity_balances() is already long: this only adds item names
+  # (and still converts a legacy wide CBS if one is passed in).
+  cbs <- .wide_cbs_to_long(cbs) |>
+    .filter_years(years)
+
+  cbs_glob <- cbs |>
+    dplyr::summarise(
+      value = sum(value, na.rm = TRUE),
+      .by = c(year, item_cbs, element)
+    )
+
+  processd_raw_glo <- .processed_raw(cbs_glob, cb_proc)
+
+  processed_agg_glo <- .calibrate_global_scaling(
+    processd_raw_glo,
+    cbs_glob
+  )
+
+  cb_processing_glo <- .build_global_proc_coefs(
+    cb_proc,
+    processed_agg_glo
+  )
+
+  proc_scaling <- cbs |>
+    .processed_raw(cb_processing_glo) |>
+    dplyr::summarise(
+      value_proc = sum(value_proc, na.rm = TRUE),
+      .by = c(area_code, year, item_cbs, element)
+    ) |>
+    dplyr::left_join(
+      cbs,
+      by = c("area_code", "year", "item_cbs", "element")
+    ) |>
+    dplyr::mutate(scaling = .cbs_safe_ratio(value, value_proc))
+
+  cbs |>
+    .processed_raw(cb_processing_glo) |>
+    dplyr::rename(value_proc_raw = value_proc) |>
+    dplyr::left_join(
+      proc_scaling |>
+        dplyr::select(
+          year,
+          area_code,
+          item_cbs,
+          scaling
+        ),
+      by = c("year", "area_code", "item_cbs")
+    ) |>
+    dplyr::mutate(
+      cf = Product_fraction * scaling,
+      value_proc = value * cf
+    ) |>
+    dplyr::filter(
+      !is.na(value),
+      !is.na(value_proc),
+      value != 0
+    ) |>
+    .format_proc_output()
+}
+
+# build_commodity_balances() has been long-format (one `element` column)
+# for a while now, so this only ever adds the item_cbs name. It used to also
+# convert a legacy wide CBS (one column per element) back to long, but that
+# branch referenced a `stock_retrieval` column that no longer exists in the
+# wide CBS shape (`.pivot_wider_cbs()` in commodity_balance_sheet.R splits
+# `stock_variation` into `stock_addition`/`stock_withdrawal` instead), was
+# unreachable from every call site, and had no test — so it was dead and
+# broken at the same time. Removed rather than fixed (whep#172); reintroduce
+# it against the current wide schema if a caller needs it again.
+.wide_cbs_to_long <- function(df) {
+  items <- whep::items_full
+
+  df |>
+    dplyr::left_join(
+      items |> dplyr::select(item_cbs_code, item_cbs),
+      by = "item_cbs_code"
+    )
+}
+
+.format_proc_output <- function(df) {
+  items <- whep::items_full
+
+  tibble::as_tibble(df) |>
+    dplyr::left_join(
+      items |>
+        dplyr::select(
+          item_cbs,
+          item_cbs_code_processed = item_cbs_code
+        ),
+      by = "item_cbs"
+    ) |>
+    dplyr::select(
+      year,
+      area_code,
+      item_cbs_code_to_process = item_cbs_code,
+      value_to_process = value,
+      item_cbs_code_processed,
+      initial_conversion_factor = Product_fraction,
+      initial_value_processed = value_proc_raw,
+      conversion_factor_scaling = scaling,
+      final_conversion_factor = cf,
+      final_value_processed = value_proc
+    ) |>
+    .add_reporting_polity_columns()
+}
+
+.prepare_cb_processing_for_cbs <- function(cb_processing) {
+  # FABIO allocates substitutable beverage feedstocks with a separate
+  # optimisation step. In this CBS-only pathway, using every candidate grain as
+  # an unconditional beer process over-allocates beer to high-volume processing
+  # items such as maize.
+  cb_processing |>
+    dplyr::filter(
+      .data$item_cbs != "Beer" |
+        .data$ProcessedItem %in% c("Barley and products", "Hops")
+    )
+}
+
+# -- Processing calibration ----------------------------------------------------
+
+.cbs_calibrate_processing <- function(cbs_raw) {
+  cb_proc <- .prepare_cb_processing_for_cbs(whep::cb_processing)
+  items <- whep::items_full
+
+  cbs_glob <- cbs_raw |>
+    dplyr::summarise(
+      value = sum(value, na.rm = TRUE),
+      .by = c(year, item_cbs, element)
+    )
+
+  processd_raw_glo <- .processed_raw(cbs_glob, cb_proc)
+
+  processed_agg_glo <- .calibrate_global_scaling(
+    processd_raw_glo,
+    cbs_glob
+  )
+
+  cb_processing_glo <- .build_global_proc_coefs(
+    cb_proc,
+    processed_agg_glo
+  )
+
+  no_data_products <- processed_agg_glo |>
+    dplyr::summarise(
+      scaling_raw = sum(scaling_raw, na.rm = TRUE),
+      .by = item_cbs
+    ) |>
+    dplyr::filter(scaling_raw == 0) |>
+    dplyr::pull(item_cbs)
+
+  processd_raw <- .processed_raw(cbs_raw, cb_processing_glo)
+
+  processed_agg <- .correct_processed(
+    processd_raw,
+    cbs_raw,
+    no_data_products = no_data_products
+  ) |>
+    dplyr::select(
+      year,
+      area,
+      area_code,
+      element,
+      item_cbs,
+      value_final
+    ) |>
+    dplyr::rename(value = value_final) |>
+    dplyr::mutate(
+      value = dplyr::if_else(
+        is.na(value) | is.infinite(value),
+        0,
+        value
+      )
+    )
+
+  list(
+    cb_processing_glo = cb_processing_glo,
+    cbs_glob = cbs_glob,
+    processd_raw = processd_raw,
+    processed_agg = processed_agg,
+    no_data_products = no_data_products
+  )
+}
+
+.calibrate_global_scaling <- function(
+  processd_raw_glo,
+  cbs_glob
+) {
+  items <- whep::items_full
+
+  processd_raw_glo |>
+    dplyr::summarise(
+      value_proc = sum(value_proc, na.rm = TRUE),
+      .by = c(year, item_cbs, element)
+    ) |>
+    dplyr::left_join(
+      cbs_glob,
+      by = c("year", "item_cbs", "element")
+    ) |>
+    dplyr::mutate(scaling_raw = value / value_proc) |>
+    dplyr::left_join(
+      items |>
+        dplyr::select(item_cbs, item_cbs_code, comm_group),
+      by = "item_cbs"
+    ) |>
+    dplyr::filter(item_cbs != "Flour") |>
+    dplyr::mutate(
+      scaling = dplyr::if_else(
+        comm_group == "Other processing residues" |
+          is.na(scaling_raw),
+        1,
+        scaling_raw
+      ),
+      scaling = dplyr::if_else(
+        year < 1961,
+        NA_real_,
+        scaling
+      )
+    ) |>
+    fill_linear(
+      scaling,
+      time_col = year,
+      .by = c("item_cbs")
+    )
+}
+
+.build_global_proc_coefs <- function(
+  cb_processing,
+  processed_agg_glo
+) {
+  cb_processing |>
+    dplyr::left_join(
+      processed_agg_glo |>
+        dplyr::select(year, item_cbs, scaling),
+      by = "item_cbs",
+      relationship = "many-to-many"
+    ) |>
+    dplyr::mutate(
+      Product_fraction = Product_fraction * scaling
+    ) |>
+    dplyr::select(
+      year,
+      ProcessedItem,
+      item_cbs,
+      Product_fraction,
+      Value_fraction
+    ) |>
+    dplyr::filter(!is.na(year))
+}
+
+# -- Add processed products ----------------------------------------------------
+
+.cbs_add_processed <- function(
+  cbs_raw,
+  proc_result,
+  years
+) {
+  items <- whep::items_full
+
+  processed <- proc_result$processed_agg |>
+    dplyr::left_join(
+      items |> dplyr::select(item_cbs, item_cbs_code),
+      by = "item_cbs"
+    ) |>
+    dplyr::mutate(source = "Processed")
+
+  observed <- cbs_raw |>
+    dplyr::left_join(
+      items |>
+        dplyr::select(item_cbs, item_cbs_code, group),
+      by = c("item_cbs", "item_cbs_code")
+    ) |>
+    dplyr::filter(!(group == "Crop products" & element == "production"))
+
+  reconciled <- .resolve_processed_production(observed, processed, items)
+
+  dplyr::bind_rows(
+    reconciled$observed,
+    reconciled$processed
+  ) |>
+    dplyr::filter(
+      year %in% years,
+      !is.na(area),
+      !is.na(element)
+    ) |>
+    dplyr::select(
+      year,
+      area,
+      area_code,
+      item_cbs,
+      item_cbs_code,
+      element,
+      source,
+      value,
+      dplyr::any_of("fao_flag")
+    )
+}
+
+# Reconcile the read production of an item against the production the
+# processing pathway supplies for it, so exactly one of the two survives per
+# area-year.
+#
+# Crop products need no reconciling: every one of them is a processing output,
+# so `.cbs_add_processed()` drops their read production wholesale and the
+# pathway is the only source. Butter is not (#757). FAOSTAT reports butter
+# production from 1961, but milk's `processing` destiny — the milk churned
+# into it — is reported only by the new FBS, from 2010. The pathway is
+# therefore silent over most of the series, and a wholesale drop erases
+# 1961-2009 butter (measured: world 2000 production 7.378 to 3.527 Mt).
+#
+# So a *positive* pathway estimate supersedes the read value, and a zero or
+# absent one leaves the read value standing and is itself discarded. Keying on
+# emptiness rather than existence matters because the old FBS records a trace
+# of milk processing in some areas, which is enough to emit a butter row worth
+# nothing and cancel the observed one.
+.resolve_processed_production <- function(observed, processed, items) {
+  derived <- items |>
+    dplyr::filter(!is.na(group), group != "Crop products") |>
+    dplyr::pull(item_cbs_code) |>
+    unique()
+
+  supplied <- processed |>
+    dplyr::filter(element == "production", value > 0) |>
+    dplyr::distinct(year, area_code, item_cbs_code, element)
+
+  list(
+    observed = dplyr::anti_join(
+      observed,
+      supplied,
+      by = c("year", "area_code", "item_cbs_code", "element")
+    ),
+    processed = processed |>
+      dplyr::filter(
+        !(item_cbs_code %in% derived & element == "production" & value <= 0)
+      )
+  )
+}
+
+# -- Redistribute non-processed ------------------------------------------------
+
+# The treatments of a `processing` destiny whose item has no pathway in
+# `cb_processing` -- no processed product for the mass to become (whep#781).
+# Measured on a real 2010 build, 15.92 Mt over 25 items: raw sugar 10.10 Mt,
+# coconut oil 0.99 Mt, poultry meat 0.61 Mt, onions 0.58 Mt, cottonseed oil
+# 0.57 Mt, and twenty smaller ones.
+#
+# * `"other_uses"` (default) books it on `other_uses`, the destiny
+#   `.cbs_reclassify_processing()` already gives the processing an item with a
+#   pathway cannot turn into product, and one the IO core carries as final
+#   demand. Food, feed and export stay as FAOSTAT reported them.
+# * `"processing"` keeps FAOSTAT's row as a terminal destiny. Supply-use
+#   still balances, but `.apply_leftovers()` (io_model.R) folds processing no
+#   product consumes into IO `food`, so the IO sees it as food.
+# * `"redistribute"` is the pre-whep#781 behaviour: the mass is split pro
+#   rata over food, feed, other_uses and export. It inflates FAOSTAT's food
+#   tonnage (coconut oil +58%, ricebran oil +45% at 2010), moves the export
+#   share out of domestic supply. An item that books none of those four
+#   destinies (or only zeros) has no share to split on, so its mass goes to
+#   `other_uses` instead of vanishing (whep#179).
+.cbs_unmatched_proc_choices <- function() {
+  c("other_uses", "processing", "redistribute")
+}
+
+.cbs_redistribute_notprocessed <- function(
+  cbs_raw2,
+  processd_raw,
+  src_lookup = NULL,
+  unmatched_processing = .cbs_unmatched_proc_choices()
+) {
+  unmatched_processing <- rlang::arg_match(unmatched_processing)
+  if (is.null(src_lookup)) {
+    src_lookup <- .extract_source_lookup(cbs_raw2)
+  }
+
+  dt <- data.table::as.data.table(cbs_raw2)
+  drop <- intersect(c("source", "fao_flag"), names(dt))
+  dt[, (drop) := NULL]
+
+  # Items with processing but no matching processed products
+  proc_keys <- data.table::as.data.table(processd_raw)[,
+    .(processed_item = unique(processed_item)),
+    by = .(year, area, area_code)
+  ]
+  data.table::setnames(proc_keys, "processed_item", "item_cbs")
+
+  np <- dt[element == "processing" & value > 0]
+  np[, element := NULL]
+  np <- np[!proc_keys, on = c("year", "area", "area_code", "item_cbs")]
+  np <- .cbs_route_unmatched(np, dt, unmatched_processing)
+
+  # Mark items that have non-processed redistribution (update-join)
+  np_keys <- unique(np[, .(year, area, area_code, item_cbs)])
+  np_keys[, .has_np := TRUE]
+  dt[
+    np_keys,
+    .has_np := i..has_np,
+    on = c("year", "area", "area_code", "item_cbs")
+  ]
+
+  ok <- dt[is.na(.has_np)]
+  ok[, .has_np := NULL]
+
+  affected <- dt[!is.na(.has_np)]
+  affected[, .has_np := NULL]
+  dt[, .has_np := NULL]
+
+  # Combine affected + redistributed, aggregate
+  combined <- data.table::rbindlist(
+    list(affected, np),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  fixed <- combined[
+    !is.na(element) & element != "processing",
+    .(value = sum(value, na.rm = TRUE)),
+    by = .(year, area, area_code, item_cbs, item_cbs_code, element)
+  ]
+
+  # Pivot wide to recompute domestic_supply, then back to long
+  # Recompute domestic_supply in long format (avoids dcast+melt overhead)
+  elem_cols <- c(
+    "domestic_supply",
+    "production",
+    "export",
+    "import",
+    "stock_variation",
+    "food",
+    "feed",
+    "seed",
+    "other_uses"
+  )
+  fixed <- fixed[element %in% elem_cols]
+  fixed <- fixed[element != "domestic_supply"]
+  ds_new <- fixed[
+    element %in% c("feed", "food", "seed", "other_uses"),
+    .(element = "domestic_supply", value = sum(value, na.rm = TRUE)),
+    by = .(year, area, area_code, item_cbs, item_cbs_code)
+  ]
+  fixed <- data.table::rbindlist(
+    list(fixed, ds_new),
+    use.names = TRUE
+  )
+  fixed <- fixed[,
+    .(value = sum(value, na.rm = TRUE)),
+    by = .(year, area, area_code, item_cbs, element)
+  ]
+
+  # Recombine — add item_cbs_code to fixed before binding
+  items_bridge <- unique(dt[, .(item_cbs, item_cbs_code)])
+  fixed <- merge(
+    fixed,
+    items_bridge,
+    by = "item_cbs",
+    all.x = TRUE,
+    sort = FALSE
+  )
+  out <- data.table::rbindlist(
+    list(
+      ok[, .(year, area, area_code, item_cbs, item_cbs_code, element, value)],
+      fixed
+    ),
+    use.names = TRUE
+  )
+  merge(
+    out,
+    src_lookup,
+    by = c("year", "area_code", "item_cbs_code", "element"),
+    all.x = TRUE,
+    sort = FALSE
+  )
+}
+
+# Turn the unmatched `processing` rows `np` (no `element` column) into the
+# destiny rows that replace them, per `.cbs_unmatched_proc_choices()`.
+# An empty result leaves every key untouched, processing row included.
+.cbs_route_unmatched <- function(np, dt, unmatched_processing) {
+  if (unmatched_processing == "processing") {
+    return(np[0L])
+  }
+  if (unmatched_processing == "other_uses") {
+    return(np[, element := "other_uses"])
+  }
+  # A destiny row with an NA value carries no share; keeping it would give it
+  # an NA share that the fallback below turns into a second full copy of the
+  # mass, on top of the shares of its siblings.
+  shares <- dt[
+    element %in% c("food", "feed", "other_uses", "export") & !is.na(value)
+  ]
+  shares[,
+    total := sum(value),
+    by = .(year, area, area_code, item_cbs)
+  ]
+  shares <- shares[is.finite(total) & total > 0]
+  shares[, share := value / total]
+  shares[, c("value", "total") := NULL]
+
+  np <- merge(
+    np,
+    shares,
+    by = c("year", "area", "area_code", "item_cbs", "item_cbs_code"),
+    all.x = TRUE,
+    sort = FALSE
+  )
+  # Declared assumption (#179): an item whose four destinies are absent or
+  # sum to zero has no share to split on. Its mass goes to `other_uses`, the
+  # default treatment's destiny, rather than vanishing through an NA share.
+  np[is.na(share) | is.na(element), `:=`(share = 1, element = "other_uses")]
+  np[, value := value * share]
+  np[, share := NULL]
+  np
+}
+
+# -- Second round of processed products ---------------------------------------
+
+.cbs_second_processed_round <- function(
+  cbs_raw5,
+  proc_result,
+  export_share_overflow = .cbs_export_overflow_choices(),
+  export_share_basis = .cbs_export_basis_choices()
+) {
+  export_share_basis <- rlang::arg_match(
+    export_share_basis,
+    .cbs_export_basis_choices()
+  )
+  cb_proc_glo <- proc_result$cb_processing_glo
+  cbs_glob <- proc_result$cbs_glob
+  export_glob <- .export_share_world(
+    cbs_raw5,
+    proc_result,
+    export_share_basis
+  )
+
+  processd_raw2 <- .processed_raw(cbs_raw5, cb_proc_glo)
+
+  processed_agg_raw2 <- .correct_processed(
+    processd_raw2,
+    cbs_raw5,
+    no_data_products = proc_result$no_data_products
+  ) |>
+    dplyr::left_join(
+      proc_result$processed_agg |>
+        dplyr::select(
+          year,
+          area,
+          area_code,
+          item_cbs,
+          value
+        ) |>
+        dplyr::rename(value_final_old = value),
+      by = c("year", "area", "area_code", "item_cbs")
+    ) |>
+    dplyr::filter(
+      is.na(value_final_old),
+      value_proc != 0
+    ) |>
+    dplyr::mutate(
+      scaling = dplyr::if_else(
+        is.na(scaling_raw),
+        1,
+        dplyr::if_else(
+          source_scaling_raw == "Original",
+          scaling_raw,
+          dplyr::if_else(
+            scaling_raw > 5,
+            5,
+            dplyr::if_else(scaling_raw < 0.2, 0.2, scaling_raw)
+          )
+        )
+      ),
+      value_final = value_proc * scaling
+    )
+
+  processed_new_bal <- .build_new_processed_balance(
+    processed_agg_raw2,
+    cbs_glob,
+    export_share_overflow = export_share_overflow,
+    export_glob = export_glob
+  )
+
+  join_keys <- c(
+    "year",
+    "area",
+    "area_code",
+    "item_cbs",
+    "item_cbs_code",
+    "element"
+  )
+
+  # Add processed values to existing rows (keeps original source),
+  # then append genuinely new groups — avoids grouped summarise + first().
+  dplyr::bind_rows(
+    cbs_raw5 |>
+      dplyr::left_join(
+        processed_new_bal |>
+          dplyr::select(dplyr::all_of(join_keys), value_new = value),
+        by = join_keys
+      ) |>
+      dplyr::mutate(
+        value = value + dplyr::coalesce(value_new, 0)
+      ) |>
+      dplyr::select(-value_new),
+    processed_new_bal |>
+      dplyr::anti_join(cbs_raw5, by = join_keys) |>
+      dplyr::mutate(source = "Processed_round2")
+  )
+}
+
+# -- Export share above one ---------------------------------------------------
+
+# What to do with a newly processed product whose GLOBAL export share exceeds
+# 1 (whep#1086), most conservative first.
+#
+# `export_share` is world `export / (production + import)` for the
+# `(year, item_cbs)` key, taken from the world sheet `export_share_basis`
+# names (whep#1143; before it, always `cbs_glob` -- the world aggregate of
+# `cbs_raw` as it stood BEFORE `.cbs_add_processed()` ran). It is then
+# multiplied by a country's newly created processed production, so a share
+# above 1 books more export than that country produced and `domestic_supply`
+# comes out negative.
+#
+# Measured on a real 1950-1965 build of `main` (2,012 keys): 77 shares exceed
+# 1, reaching 443 for Soyabean Cake 1956. Two mechanisms, and a cap repairs
+# neither:
+#
+# * 50 of the 77 have NO world production in the denominator at all. The oils
+#   and cakes (Cottonseed Oil, Soyabean Oil and Cake, Oilseed Cakes Other,
+#   Oilcrops Oil Other, Groundnut Cake and Oil, Sunflowerseed Oil, Rape and
+#   Mustard Oil, Wine, Sugar (Raw Equivalent)) carry pre-1961 trade but no
+#   production row, because the production of a processed product is exactly
+#   what this round is about to create. Soyabean Cake 1956 is 886 kt of
+#   world export over 2 kt of world import. The denominator excludes what
+#   the numerator is being compared with, so 1 is not a meaningful bound
+#   for these.
+# * The other 27 do have one, and are the `historical-trade-exports` defect
+#   of whep#1085: Tobacco (11 keys, 117 Mt of world export at 1951 against
+#   2.5 Mt of world production), Cotton lint (7), Hops (6), Soyabeans (2) and
+#   Fats, Animals, Raw (1). Those exports are not a tonnage and no conversion
+#   factor recovers the true value.
+#
+# On 1950-1965 no share above 1 is applied. Every one of the 77 is pre-1961,
+# and this function emits nothing before 1961: of the 44,675 rows
+# `.correct_processed()` returns at 1950-1965, all 29,427 pre-1961 ones
+# already carry a first-round value, so the `is.na(value_final_old)` filter
+# leaves 2,637 rows at 1961-1965 only. The largest share actually applied is
+# 0.319, and the round's output holds no negative value anywhere
+# (production 19.79 Mt, export 2.52 Mt, domestic_supply 17.27 Mt).
+#
+# After 2013 they ARE applied (whep#1177, measured on a real 2011-2023 build
+# of main at 18d6a20e, the first one the repaired faostat-cbs-new pin
+# allowed). 65 keys exceed 1 there; the 5 the round has no row for
+# (Miscellaneous 2020-2023, Abaca 2021) are not applied, and the other 60 --
+# oilseed cakes and molasses, every year 2014-2023, largest Sesameseed Cake
+# 2016 at 15.7 -- are. The round then books 51.06 Mt of export against
+# 32.73 Mt of production on those keys: 2,297 rows of negative
+# domestic_supply, -18.33 Mt. No negative domestic_supply survives into the
+# finished balance, but the export does: "report" against "drop" moves 6,880
+# final keys, 2.4-4.4 Mt of export a year and 33.6 Mt over 2014-2023, which
+# "drop" books mostly as feed. The 2005-2015 build gives the same 12 keys for
+# 2014-2015 with 7.01 Mt of export between the two policies. Why the share
+# exceeds 1 for these keys is whep#1143: the step-4 world sheet carries no
+# production for them from 2014 (the new FBS reports none), so the
+# denominator is world import alone. Those figures are for
+# `export_share_basis = "snapshot"`; see `.cbs_export_basis_choices()`.
+#
+# The -123.22 Mt of negative `production` whep#1086 cites is therefore not
+# from here: that figure is whep#1065's, and `.resolve_historical_supply()`
+# above attributes it to `.fill_historical_destinies()`.
+#
+# `method` is a policy, not an estimate. `"report"` is the default and is the
+# behaviour every published build has had: the share is kept exactly as
+# measured and is now named out loud. `"drop"` sets a violating share to
+# `NA`, which `tidyr::replace_na()` then books as 0, so the key gets no
+# export at all. `"abort"` refuses to build.
+#
+# There is deliberately no `"clamp"`, which is where this diverges from
+# whep#980's `share_overflow`. There a destiny genuinely cannot exceed the
+# supply it is apportioned from, so 1 is the true bound. Here 1 bounds a
+# ratio whose denominator is incomplete for 50 of the 77 keys, and capping it
+# would book a country's whole processed output as export -- an invented
+# number rather than a corrected one, which is the same reasoning
+# `.hist_trade_scale_choices()` gives for offering no clamp either.
+.cbs_export_overflow_choices <- function() {
+  c("report", "drop", "abort")
+}
+
+# Every `(year, item_cbs)` key whose world export exceeds the world
+# `production + import` it is divided by, flagged with whether this round has
+# a row for it -- an unapplied share cannot move a published number.
+.export_shares_above_one <- function(shares, processed_agg_raw2) {
+  applied <- processed_agg_raw2 |>
+    dplyr::distinct(year, item_cbs) |>
+    dplyr::mutate(applied = TRUE)
+
+  shares |>
+    dplyr::filter(!is.na(export_share), export_share > 1) |>
+    dplyr::left_join(applied, by = c("year", "item_cbs")) |>
+    dplyr::mutate(applied = tidyr::replace_na(applied, FALSE))
+}
+
+.report_export_overflow <- function(over, method) {
+  if (nrow(over) == 0L) {
+    return(invisible(over))
+  }
+  worst <- over |> dplyr::slice_max(export_share, n = 3L, with_ties = FALSE)
+  # Interpolated outside the cli strings, as `.report_negative_supply()` does.
+  worst_txt <- paste0(
+    worst$item_cbs,
+    " ",
+    worst$year,
+    " = ",
+    round(worst$export_share, 2),
+    "x world supply"
+  )
+  applied_txt <- paste0(sum(over$applied), " of ", nrow(over))
+  bullets <- c(
+    "!" = paste0(
+      "{nrow(over)} global export share{?s} exceed{?s/} 1, so the world ",
+      "exports more of that item than its world ",
+      "{.field production + import}."
+    ),
+    "*" = "Largest: {.val {worst_txt}}.",
+    "*" = paste0(
+      "Applied to a newly processed product, whose ",
+      "{.field domestic_supply} then comes out negative: ",
+      "{.val {applied_txt}}."
+    ),
+    "i" = paste0(
+      "{.arg export_share_overflow} is {.val {method}}; ",
+      "{.val {setdiff(.cbs_export_overflow_choices(), method)}} also ",
+      "selectable (whep#1086)."
+    )
+  )
+  if (method == "abort") {
+    cli::cli_abort(bullets, class = "whep_export_share_overflow")
+  }
+  cli::cli_warn(bullets, class = "whep_export_share_overflow")
+  invisible(over)
+}
+
+.apply_export_overflow <- function(shares, over, method) {
+  if (nrow(over) == 0L || method == "report") {
+    return(shares)
+  }
+  shares |>
+    dplyr::mutate(
+      export_share = dplyr::if_else(
+        !is.na(export_share) & export_share > 1,
+        NA_real_,
+        export_share
+      )
+    )
+}
+
+# -- Export share denominator (whep#1143) -------------------------------------
+
+# Which world balance the second round's export share is read off.
+#
+# The round splits a country's newly created processed production `P` into
+# `export = s * P` and `domestic_supply = P - s * P`, with `s` a world
+# `export / (production + import)` ratio. The three bases differ only in
+# which world sheet that ratio is taken from:
+#
+# * `"current"` (default) -- `cbs_raw5`, the balance the round runs on and
+#   adds its rows to. It carries the processed production `.cbs_add_processed()`
+#   created at step 5 and the trade `.cbs_impute_trade()` filled at step 7. It
+#   is the self-consistent choice: the share that leaves the world export
+#   share unchanged when the round adds `P` and books `s * P` of it as export
+#   solves `s = (E + s * P) / (S + P)`, i.e. `s = E / S` with `E` and `S` the
+#   world export and `production + import` the round starts from.
+# * `"processed"` -- `cbs_raw2`, the step-5 balance: processed production
+#   included, trade as read. It isolates the production fix from whatever
+#   step 7 imputes, which matters for items the CBS carries no trade for
+#   (DDGS, Sugarbeet pulp: share 0 here, 0.08-0.55 under `"current"`).
+# * `"snapshot"` -- `proc_result$cbs_glob`, the step-4 balance, which is what
+#   every build before whep#1143 used. It predates the processed production,
+#   so for a processed product whose FAOSTAT production is absent (every one
+#   before 1961, the oilseed cakes and molasses from 2014) the denominator is
+#   world import alone and the share is not bounded by 1.
+#
+# The measured before/after is in `build_commodity_balances()`
+# `export_share_basis`.
+.cbs_export_basis_choices <- function() {
+  c("current", "processed", "snapshot")
+}
+
+.export_share_world <- function(cbs_raw5, proc_result, basis) {
+  switch(
+    basis,
+    current = .cbs_world_trade_supply(cbs_raw5),
+    processed = proc_result$cbs_glob_processed %||%
+      cli::cli_abort(
+        "{.arg proc_result} carries no step-5 world sheet \\
+        ({.field cbs_glob_processed}), which {.val processed} reads."
+      ),
+    snapshot = proc_result$cbs_glob
+  )
+}
+
+# The world `production`, `import` and `export` of a balance, per
+# `(year, item_cbs)`: everything an export share reads.
+.cbs_world_trade_supply <- function(cbs) {
+  tibble::as_tibble(cbs) |>
+    dplyr::filter(element %in% c("production", "import", "export")) |>
+    dplyr::summarise(
+      value = sum(value, na.rm = TRUE),
+      .by = c(year, item_cbs, element)
+    )
+}
+
+.build_new_processed_balance <- function(
+  processed_agg_raw2,
+  cbs_glob,
+  export_share_overflow = .cbs_export_overflow_choices(),
+  export_glob = cbs_glob
+) {
+  export_share_overflow <- rlang::arg_match(
+    export_share_overflow,
+    .cbs_export_overflow_choices()
+  )
+  items <- whep::items_full
+
+  export_share <- export_glob |>
+    dplyr::filter(
+      element %in% c("production", "import")
+    ) |>
+    dplyr::summarise(
+      gross_avail = sum(value, na.rm = TRUE),
+      .by = c(year, item_cbs)
+    ) |>
+    dplyr::left_join(
+      export_glob |>
+        dplyr::filter(element == "export") |>
+        dplyr::rename(export_val = value) |>
+        dplyr::select(-element),
+      by = c("year", "item_cbs")
+    ) |>
+    dplyr::mutate(
+      export_share = .cbs_safe_ratio(export_val, gross_avail)
+    ) |>
+    dplyr::select(year, item_cbs, export_share)
+
+  over <- .export_shares_above_one(export_share, processed_agg_raw2)
+  .report_export_overflow(over, export_share_overflow)
+  export_share <- .apply_export_overflow(
+    export_share,
+    over,
+    export_share_overflow
+  )
+
+  dest_shares <- cbs_glob |>
+    dplyr::filter(
+      element %in% c("other_uses", "food", "feed")
+    ) |>
+    dplyr::mutate(
+      dest_share = value / sum(value, na.rm = TRUE),
+      .by = c(year, item_cbs)
+    ) |>
+    dplyr::select(year, item_cbs, element, dest_share)
+
+  base <- processed_agg_raw2 |>
+    dplyr::rename(production = value_final) |>
+    dplyr::select(
+      year,
+      area,
+      area_code,
+      item_cbs,
+      production
+    ) |>
+    dplyr::left_join(
+      export_share,
+      by = c("year", "item_cbs")
+    ) |>
+    dplyr::mutate(
+      export_share = tidyr::replace_na(
+        export_share,
+        0
+      ),
+      export = production * export_share,
+      # The second place a domestic supply is computed without a floor
+      # (whep#1065). `export_share` is a GLOBAL export / (production +
+      # import) ratio and nothing bounds it at 1, so this supply can come out
+      # negative, and from 2014 on it does (whep#1177): see
+      # `.cbs_export_overflow_choices()` for the measurement and for what
+      # each policy would do instead.
+      domestic_supply = production - export
+    ) |>
+    dplyr::select(
+      year,
+      area,
+      area_code,
+      item_cbs,
+      domestic_supply,
+      production,
+      export
+    ) |>
+    tidyr::pivot_longer(
+      domestic_supply:export,
+      names_to = "element",
+      values_to = "value"
+    )
+
+  ds_vals <- base |>
+    dplyr::filter(element == "domestic_supply") |>
+    dplyr::select(-element)
+
+  # An `inner_join`, not a `left_join` (whep#1144). `dest_shares` covers only
+  # the `(year, item_cbs)` keys the world sheet books a `food`, `feed` or
+  # `other_uses` on, and a by-product this round is about to create has none.
+  # Measured on a real 1950-1965 build, a `left_join` emitted 294 of the 5,783
+  # destiny rows with `element = NA` and `value = NA` -- DDGS (161), Soy hulls
+  # (38), DDGS Barley (36), Brans (30) and Sugarbeet pulp (29), over 49 areas,
+  # all at 1961-1965. A row with no element is not a balance row.
+  #
+  # The supply side of those keys is unaffected: `base` keeps their
+  # `domestic_supply`, and `.fill_default_destiny()` books it on the item's
+  # `default_destiny` (`Feed` for all five) at the final balance. That is
+  # already where the published `feed` of these items comes from -- it equals
+  # their `domestic_supply` to the tonne over the whole build.
+  destiny_rows <- ds_vals |>
+    dplyr::inner_join(
+      dest_shares,
+      by = c("year", "item_cbs")
+    ) |>
+    dplyr::mutate(value = value * dest_share) |>
+    dplyr::select(-dest_share)
+
+  dplyr::bind_rows(base, destiny_rows) |>
+    dplyr::left_join(
+      items |> dplyr::select(item_cbs, item_cbs_code),
+      by = "item_cbs"
+    )
+}
+
+# -- Reclassify processing ----------------------------------------------------
+
+.cbs_reclassify_processing <- function(
+  cbs_raw6,
+  cb_processing_glo,
+  src_lookup = NULL
+) {
+  # Save source provenance before pivot cycle
+  if (is.null(src_lookup)) {
+    src_lookup <- .extract_source_lookup(cbs_raw6)
+  }
+
+  proc_base <- cbs_raw6 |>
+    .processed_raw(cb_processing_glo)
+
+  proc_scaling <- proc_base |>
+    dplyr::summarise(
+      value_proc = sum(value_proc, na.rm = TRUE),
+      .by = c(
+        area,
+        area_code,
+        year,
+        item_cbs,
+        element
+      )
+    ) |>
+    dplyr::left_join(
+      cbs_raw6,
+      by = c(
+        "area",
+        "area_code",
+        "year",
+        "item_cbs",
+        "element"
+      )
+    ) |>
+    dplyr::mutate(scaling = .cbs_safe_ratio(value, value_proc))
+
+  proc_coefs_raw <- proc_base |>
+    dplyr::rename(value_proc_raw = value_proc) |>
+    dplyr::left_join(
+      proc_scaling |>
+        dplyr::select(
+          year,
+          area,
+          area_code,
+          item_cbs,
+          scaling
+        ),
+      by = c("year", "area", "area_code", "item_cbs")
+    ) |>
+    dplyr::mutate(
+      cf = Product_fraction * scaling,
+      value_proc = value * cf
+    ) |>
+    dplyr::filter(
+      !is.na(value),
+      !is.na(value_proc),
+      value != 0
+    )
+
+  reclassify_proc <- proc_coefs_raw |>
+    dplyr::summarise(
+      value = mean(value),
+      value_proc_raw = sum(value_proc_raw),
+      value_proc = sum(value_proc),
+      .by = c(
+        year,
+        area,
+        area_code,
+        processed_item,
+        item_cbs_code,
+        element
+      )
+    ) |>
+    dplyr::mutate(
+      proc_scaling = value_proc / value_proc_raw,
+      min_scaling = 0.3,
+      value_scaling = proc_scaling / min_scaling,
+      reclassified_value = dplyr::if_else(
+        value_scaling < 1,
+        value * (1 - value_scaling),
+        0
+      )
+    )
+
+  cbs_filtered <- cbs_raw6 |>
+    dplyr::filter(!is.na(element)) |>
+    .drop_cbs_provenance()
+
+  # Ensure processing and other_uses rows exist for groups that need
+
+  # reclassification, without expensive pivot_wider/pivot_longer roundtrip.
+  reclass_agg <- reclassify_proc |>
+    dplyr::summarise(
+      reclassified_value = sum(reclassified_value, na.rm = TRUE),
+      .by = c(year, area_code, item_cbs_code)
+    )
+
+  needed_keys <- reclass_agg |>
+    dplyr::filter(reclassified_value != 0) |>
+    dplyr::select(year, area_code, item_cbs_code) |>
+    dplyr::inner_join(
+      cbs_filtered |>
+        dplyr::distinct(year, area, area_code, item_cbs, item_cbs_code),
+      by = c("year", "area_code", "item_cbs_code")
+    )
+
+  for (elem in c("processing", "other_uses")) {
+    missing <- needed_keys |>
+      dplyr::anti_join(
+        cbs_filtered |> dplyr::filter(element == elem),
+        by = c("year", "area_code", "item_cbs_code")
+      ) |>
+      dplyr::mutate(element = elem, value = 0)
+    cbs_filtered <- dplyr::bind_rows(cbs_filtered, missing)
+  }
+
+  cbs_filtered |>
+    dplyr::left_join(
+      reclass_agg,
+      by = c("year", "area_code", "item_cbs_code")
+    ) |>
+    dplyr::mutate(
+      reclassified_value = tidyr::replace_na(
+        reclassified_value,
+        0
+      ),
+      value2 = dplyr::if_else(
+        element == "processing",
+        value - reclassified_value,
+        dplyr::if_else(
+          element == "other_uses",
+          value + reclassified_value,
+          value
+        )
+      )
+    ) |>
+    dplyr::filter(value2 != 0, area != "") |>
+    dplyr::left_join(
+      src_lookup,
+      by = c(
+        "year",
+        "area_code",
+        "item_cbs_code",
+        "element"
+      )
+    ) |>
+    dplyr::select(
+      year,
+      area,
+      area_code,
+      item_cbs,
+      item_cbs_code,
+      element,
+      source,
+      dplyr::any_of("fao_flag"),
+      value = value2
+    )
+}
