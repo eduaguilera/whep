@@ -693,3 +693,168 @@ testthat::test_that("a precomputed l_inv is recorded as such", {
     "precomputed_l_inv"
   )
 })
+
+# Polity-native end-to-end MRIO -> footprint -> conservation -> FABIO (whep#1674)
+
+testthat::test_that("polity-native MRIO footprint conserves mass and projects cleanly to FABIO regions", {
+  # Miniature 3-polity economy keyed EXCLUSIVELY on polity_code /
+  # partner_polity_code (zero area_code column!). SDN-2011-2025 and
+  # SSD-2011-2025 both fold to FABIO region 206; ESP-1800-2025 stays 203.
+  su <- tibble::tribble(
+    ~year, ~polity_code,    ~proc_group,       ~proc_cbs_code, ~item_cbs_code, ~type,    ~value,
+    2015L, "ESP-1800-2025", "crop_production", 2511L,          2511L,          "supply", 100,
+    2015L, "ESP-1800-2025", "crop_production", 2511L,          2511L,          "use",    5,
+    2015L, "ESP-1800-2025", "processing",      2511L,          2513L,          "supply", 40,
+    2015L, "ESP-1800-2025", "processing",      2511L,          2511L,          "use",    50,
+    2015L, "SDN-2011-2025", "crop_production", 2511L,          2511L,          "supply", 80,
+    2015L, "SDN-2011-2025", "crop_production", 2511L,          2511L,          "use",    4,
+    2015L, "SDN-2011-2025", "processing",      2511L,          2513L,          "supply", 30,
+    2015L, "SDN-2011-2025", "processing",      2511L,          2511L,          "use",    40,
+    2015L, "SSD-2011-2025", "crop_production", 2511L,          2511L,          "supply", 60,
+    2015L, "SSD-2011-2025", "crop_production", 2511L,          2511L,          "use",    2,
+    2015L, "SSD-2011-2025", "processing",      2511L,          2513L,          "supply", 20,
+    2015L, "SSD-2011-2025", "processing",      2511L,          2511L,          "use",    25
+  )
+  btd <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_cbs_code, ~value,
+    2015L, "ESP-1800-2025", "SDN-2011-2025",      2511L,          15,
+    2015L, "ESP-1800-2025", "SSD-2011-2025",      2511L,          10,
+    2015L, "SDN-2011-2025", "ESP-1800-2025",      2511L,          5,
+    2015L, "SDN-2011-2025", "SSD-2011-2025",      2513L,          6,
+    2015L, "SSD-2011-2025", "ESP-1800-2025",      2513L,          4
+  )
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~production, ~import, ~export, ~food, ~other_uses, ~stock_withdrawal, ~stock_addition,
+    2015L, "ESP-1800-2025", 2511L,          100,         5,       25,      20,    5,           0,                 0,
+    2015L, "ESP-1800-2025", 2513L,          40,          4,       0,       36,    8,           0,                 0,
+    2015L, "SDN-2011-2025", 2511L,          80,          15,      5,       36,    10,          0,                 0,
+    2015L, "SDN-2011-2025", 2513L,          30,          0,       6,       20,    4,           0,                 0,
+    2015L, "SSD-2011-2025", 2511L,          60,          10,      0,       33,    10,          0,                 0,
+    2015L, "SSD-2011-2025", 2513L,          20,          6,       4,       18,    4,           0,                 0
+  )
+  extension <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~impact_u,
+    2015L, "ESP-1800-2025", 2511L,          500,
+    2015L, "SDN-2011-2025", 2511L,          320,
+    2015L, "SSD-2011-2025", 2511L,          180
+  )
+
+  # Supply-use balance check retains polity_code
+  su_bal <- whep::check_supply_use_balance(
+    cbs |>
+      dplyr::mutate(
+        feed = 0,
+        seed = c(5, 0, 4, 0, 2, 0),
+        processing = c(50, 0, 40, 0, 25, 0)
+      )
+  )
+  testthat::expect_true("polity_code" %in% names(su_bal))
+  testthat::expect_true(all(su_bal$balanced))
+
+  # 1. Build polity-native IO model
+  io <- whep::build_io_model(su, btd, cbs)
+  testthat::expect_false("area_code" %in% names(io$labels[[1]]))
+
+  # 2. Compute polity-native footprint end-to-end
+  fp <- whep::build_footprint(extension, io = io)
+  testthat::expect_false("origin_area" %in% names(fp))
+  testthat::expect_false("target_area" %in% names(fp))
+  pointblank::expect_col_exists(
+    fp,
+    c(
+      "year",
+      "origin_polity_code",
+      "origin_polity_name",
+      "origin_polity_has_geometry",
+      "origin_item",
+      "target_polity_code",
+      "target_polity_name",
+      "target_polity_has_geometry",
+      "target_item",
+      "target_fd",
+      "value"
+    )
+  )
+
+  # 3. Exact global conservation (< 1e-6) via conservation and invariant checks.
+  aligned <- whep::align_extension(extension, io$labels[[1]], 2015L)
+  report <- whep::check_footprint_conservation(
+    fp,
+    extensions = aligned,
+    labels = io$labels[[1]],
+    x_vec = io$X[[1]]
+  )
+  testthat::expect_true("origin_polity_code" %in% names(report))
+  summary <- whep::assert_footprint_invariants(
+    fp,
+    extensions = aligned,
+    labels = io$labels[[1]],
+    x_vec = io$X[[1]],
+    max_rel_loss = 1e-6
+  )
+  testthat::expect_equal(summary$n_over_traced, 0L)
+  testthat::expect_equal(summary$n_flagged, 0L)
+  testthat::expect_equal(
+    summary$total_embodied,
+    sum(extension$impact_u),
+    tolerance = 1e-6
+  )
+  testthat::expect_equal(
+    sum(fp$value),
+    sum(extension$impact_u),
+    tolerance = 1e-6
+  )
+
+  # 4. Direct compute_footprint() without fd_labels also works natively
+  fp_direct <- whep::compute_footprint(
+    z_mat = io$Z[[1]],
+    x_vec = io$X[[1]],
+    y_mat = io$Y[[1]],
+    extensions = aligned,
+    labels = io$labels[[1]]
+  )
+  testthat::expect_false("origin_area" %in% names(fp_direct))
+  testthat::expect_equal(
+    sum(fp_direct$value),
+    sum(extension$impact_u),
+    tolerance = 1e-6
+  )
+
+  # 5. Boundary-2 FABIO projection collapses SDN-2011-2025 + SSD-2011-2025 into
+  # FABIO region 206 with exact global sum conservation (< 1e-6)
+  fp_fabio <- whep::build_footprint(extension, io = io, project_fabio = TRUE)
+  testthat::expect_setequal(
+    unique(fp_fabio$origin_polity_area_code),
+    c(203L, 206L)
+  )
+  testthat::expect_setequal(
+    unique(fp_fabio$target_polity_area_code),
+    c(203L, 206L)
+  )
+  testthat::expect_equal(
+    sum(fp_fabio$value),
+    sum(fp$value),
+    tolerance = 1e-6
+  )
+  # Origin 206 equals SDN + SSD direct extension (320 + 180 = 500)
+  orig_206 <- sum(fp_fabio$value[fp_fabio$origin_polity_area_code == 206L])
+  testthat::expect_equal(orig_206, 500, tolerance = 1e-6)
+
+  # Direct .project_to_fabio_regions() on consumer totals also conserves sum
+  by_consumer <- fp |>
+    dplyr::summarise(
+      value = sum(.data$value),
+      .by = c("year", "target_polity_code")
+    )
+  fabio_consumer <- whep:::.project_to_fabio_regions(
+    by_consumer,
+    value_cols = "value",
+    polity_col = "target_polity_code"
+  )
+  testthat::expect_setequal(fabio_consumer$polity_area_code, c(203L, 206L))
+  testthat::expect_equal(
+    sum(fabio_consumer$value),
+    sum(fp$value),
+    tolerance = 1e-6
+  )
+})

@@ -63,24 +63,40 @@ build_n_exceedance_extension <- function(
   category = c("exceedance", "within_boundary", "production")
 ) {
   category <- rlang::arg_match(category)
+  key_col <- .nex_key_col(exceedance)
   .check_columns(
     exceedance,
-    c("year", "area_code", "item_cbs_code", .nex_category_col(category)),
+    c("year", key_col, "item_cbs_code", .nex_category_col(category)),
     "exceedance"
   )
   .nex_validate_attribution(exceedance)
-  exceedance |>
+  out <- exceedance |>
     .nex_select_impact(category) |>
-    .nex_drop_bad_keys() |>
+    .nex_drop_bad_keys(key_col = key_col) |>
     .nex_validate_impact() |>
     dplyr::mutate(method_n_exceedance = category) |>
     dplyr::select(
       "year",
-      "area_code",
+      dplyr::all_of(key_col),
       "item_cbs_code",
       "impact_u",
       "method_n_exceedance"
     )
+  if (identical(key_col, "polity_code") && nrow(out) > 0L) {
+    .ensure_polity_key(out)
+  }
+  out
+}
+
+.nex_key_col <- function(exceedance) {
+  if (
+    is.data.frame(exceedance) &&
+      rlang::has_name(exceedance, "polity_code") &&
+      !rlang::has_name(exceedance, "area_code")
+  ) {
+    return("polity_code")
+  }
+  "area_code"
 }
 
 .nex_validate_attribution <- function(x) {
@@ -130,15 +146,15 @@ build_n_exceedance_extension <- function(
 # than decided in silence (#1173) -- including the part that matters most, that
 # dropping a row is also what stops .nex_validate_impact() from ever seeing a
 # non-finite impact on it.
-.nex_drop_bad_keys <- function(x) {
-  complete <- !is.na(x$year) & !is.na(x$area_code) & !is.na(x$item_cbs_code)
+.nex_drop_bad_keys <- function(x, key_col = "area_code") {
+  complete <- !is.na(x$year) & !is.na(x[[key_col]]) & !is.na(x$item_cbs_code)
   if (!all(complete)) {
-    .nex_report_bad_keys(dplyr::filter(x, !.env$complete))
+    .nex_report_bad_keys(dplyr::filter(x, !.env$complete), key_col = key_col)
   }
   dplyr::filter(x, .env$complete)
 }
 
-.nex_report_bad_keys <- function(dropped) {
+.nex_report_bad_keys <- function(dropped, key_col = "area_code") {
   n_dropped <- nrow(dropped)
   mass <- sum(dropped$impact_u, na.rm = TRUE)
   n_unusable <- sum(!is.finite(dropped$impact_u))
@@ -149,7 +165,7 @@ build_n_exceedance_extension <- function(
       x = "Excluded impact: {mass} t N.",
       x = "Of those, {n_unusable} carry a missing or infinite impact, which
            this drop removes before the finiteness check can refuse it.",
-      i = "The extension is keyed by {.field year}, {.field area_code} and
+      i = "The extension is keyed by {.field year}, {.field {key_col}} and
            {.field item_cbs_code}; a row missing any of them has no footprint
            to attach to."
     ),

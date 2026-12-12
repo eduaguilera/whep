@@ -1873,3 +1873,83 @@ test_that("a moved harvested-area unit cannot read as no cropland", {
     class = "whep_absent_label"
   )
 })
+
+test_that("crop land extensions support polity_code natively without area_code", {
+  gridded_crops <- tibble::tribble(
+    ~lon, ~lat, ~year, ~polity_code,    ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+    0.25, 50.25, 2015L, "ESP-1800-2025", 15L,             600,         0,
+    0.25, 50.25, 2015L, "ESP-1800-2025", 27L,             200,         0,
+    0.75, 50.25, 2015L, "SDN-2011-2025", 15L,             400,         0
+  )
+  gridded_cropland <- tibble::tribble(
+    ~lon, ~lat, ~year, ~cropland_ha,
+    0.25, 50.25, 2015L, 1000,
+    0.75, 50.25, 2015L, 500
+  )
+  items <- tibble::tribble(
+    ~item_prod_code, ~item_cbs_code,
+    15L, 2511L,
+    27L, 2805L
+  )
+
+  ext <- whep::build_crop_land_extension(
+    gridded_crops,
+    gridded_cropland,
+    items_prod_full = items
+  )
+  expect_false("area_code" %in% names(ext))
+  expect_true("polity_code" %in% names(ext))
+  expect_equal(sum(ext$impact_u), 1500, tolerance = 1e-6)
+
+  harv <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~harvested_ha,
+    2015L, "ESP-1800-2025", 2511L,          1000,
+    2015L, "SDN-2011-2025", 2807L,          500
+  )
+  cg <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~physical_ha, ~harvested_ha,
+    "ESP-1800-2025", 2511L,          950,          1000,
+    "SDN-2011-2025", 2807L,          400,          500
+  )
+  cg_ext <- whep::build_cropgrids_land_extension(harv, cg)
+  expect_false("area_code" %in% names(cg_ext))
+  expect_equal(sum(cg_ext$impact_u), 1350, tolerance = 1e-6)
+
+  fallow <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~fallow_ha,
+    2015L, "ESP-1800-2025", 2511L,          50,
+    2015L, "SDN-2011-2025", 2807L,          20
+  )
+  hayr <- whep::build_hayr_land_extension(
+    harv,
+    fallow,
+    .hayr_season_fixture()
+  )
+  expect_false("area_code" %in% names(hayr))
+  expect_equal(
+    sum(hayr$impact_u),
+    1000 * 8 / 12 + 50 + 500 * 5 / 12 + 20,
+    tolerance = 1e-6
+  )
+
+  # attribute_fallow_to_crops & gridded_fallow_weights on polity_code
+  fal_tot <- tibble::tribble(~polity_code, ~fallow_ha, "ESP-1800-2025", 100)
+  wt <- whep::gridded_fallow_weights(
+    tibble::tribble(
+      ~lon, ~lat, ~polity_code, ~item_cbs_code, ~rainfed_ha,
+      0.25, 50.25, "ESP-1800-2025", 2511L, 500
+    ),
+    grid_aez = tibble::tribble(~lon, ~lat, ~lgp, ~thermal, 0.25, 50.25, 100, 7L),
+    propensity = tibble::tribble(
+      ~item_cbs_code, ~zone, ~fallow_propensity,
+      2511L, "semiarid", 0.8
+    )
+  )
+  expect_false("area_code" %in% names(wt))
+  attr_fal <- whep::attribute_fallow_to_crops(cg, fal_tot, wt)
+  expect_false("area_code" %in% names(attr_fal))
+  expect_equal(
+    attr_fal$physical_ha[attr_fal$polity_code == "ESP-1800-2025"],
+    1050
+  )
+})

@@ -642,3 +642,144 @@ test_that("unknown stocks remain explicit while IO uses known flows", {
     class = "whep_io_stock_coverage"
   )
 })
+
+# Polity-native IO model (whep#1674) ------------------------------------
+
+io_three_polity_fixture <- function() {
+  # Three real polities: SDN-2011-2025 & SSD-2011-2025 (both fold to FABIO
+  # 206) plus ESP-1800-2025 (FABIO 203). Zero `area_code` column anywhere.
+  su <- tibble::tribble(
+    ~year, ~polity_code,    ~proc_group,       ~proc_cbs_code, ~item_cbs_code, ~type,    ~value,
+    2015L, "ESP-1800-2025", "crop_production", 2511L,          2511L,          "supply", 100,
+    2015L, "ESP-1800-2025", "crop_production", 2511L,          2511L,          "use",    5,
+    2015L, "ESP-1800-2025", "processing",      2511L,          2513L,          "supply", 40,
+    2015L, "ESP-1800-2025", "processing",      2511L,          2511L,          "use",    50,
+    2015L, "SDN-2011-2025", "crop_production", 2511L,          2511L,          "supply", 80,
+    2015L, "SDN-2011-2025", "crop_production", 2511L,          2511L,          "use",    4,
+    2015L, "SDN-2011-2025", "processing",      2511L,          2513L,          "supply", 30,
+    2015L, "SDN-2011-2025", "processing",      2511L,          2511L,          "use",    40,
+    2015L, "SSD-2011-2025", "crop_production", 2511L,          2511L,          "supply", 60,
+    2015L, "SSD-2011-2025", "crop_production", 2511L,          2511L,          "use",    2,
+    2015L, "SSD-2011-2025", "processing",      2511L,          2513L,          "supply", 20,
+    2015L, "SSD-2011-2025", "processing",      2511L,          2511L,          "use",    25
+  )
+
+  # Long-format bilateral trade keyed exclusively on polity_code /
+  # partner_polity_code (no area_code).
+  btd_long <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_cbs_code, ~value,
+    2015L, "ESP-1800-2025", "SDN-2011-2025",      2511L,          15,
+    2015L, "ESP-1800-2025", "SSD-2011-2025",      2511L,          10,
+    2015L, "SDN-2011-2025", "ESP-1800-2025",      2511L,          5,
+    2015L, "SDN-2011-2025", "SSD-2011-2025",      2513L,          6,
+    2015L, "SSD-2011-2025", "ESP-1800-2025",      2513L,          4
+  )
+
+  # Balanced CBS: production + import + sw == export + use + food + other + sa
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~production, ~import, ~export, ~food, ~other_uses, ~stock_withdrawal, ~stock_addition,
+    2015L, "ESP-1800-2025", 2511L,          100,         5,       25,      20,    5,           0,                 0,
+    2015L, "ESP-1800-2025", 2513L,          40,          4,       0,       36,    8,           0,                 0,
+    2015L, "SDN-2011-2025", 2511L,          80,          15,      5,       36,    10,          0,                 0,
+    2015L, "SDN-2011-2025", 2513L,          30,          0,       6,       20,    4,           0,                 0,
+    2015L, "SSD-2011-2025", 2511L,          60,          10,      0,       33,    10,          0,                 0,
+    2015L, "SSD-2011-2025", 2513L,          20,          6,       4,       18,    4,           0,                 0
+  )
+
+  list(su = su, btd_long = btd_long, cbs = cbs)
+}
+
+testthat::test_that("build_io_model supports polity_code primary key with no area_code", {
+  f <- io_three_polity_fixture()
+  io <- whep::build_io_model(f$su, f$btd_long, f$cbs)
+
+  testthat::expect_s3_class(io, "tbl_df")
+  testthat::expect_equal(nrow(io), 1L)
+  testthat::expect_equal(dim(io$Z[[1]]), c(6L, 6L))
+  testthat::expect_equal(nrow(io$Y[[1]]), 6L)
+  testthat::expect_equal(length(io$X[[1]]), 6L)
+
+  labs <- io$labels[[1]]
+  fd_labs <- io$fd_labels[[1]]
+  testthat::expect_false("area_code" %in% names(labs))
+  testthat::expect_false("area_code" %in% names(fd_labs))
+  pointblank::expect_col_exists(
+    labs,
+    c(
+      "polity_code",
+      "item_cbs_code",
+      "index",
+      "reporting_polity_code",
+      "reporting_polity_name",
+      "reporting_polity_has_geometry"
+    )
+  )
+  pointblank::expect_col_exists(
+    fd_labs,
+    c(
+      "polity_code",
+      "fd_col",
+      "reporting_polity_code",
+      "reporting_polity_name",
+      "reporting_polity_has_geometry"
+    )
+  )
+  testthat::expect_setequal(
+    unique(labs$polity_code),
+    c("ESP-1800-2025", "SDN-2011-2025", "SSD-2011-2025")
+  )
+  testthat::expect_true(all(!is.na(labs$reporting_polity_name)))
+
+  # Isomorphic integer area_code build produces identical Z, Y, X
+  code_map <- c(
+    "ESP-1800-2025" = 1L,
+    "SDN-2011-2025" = 2L,
+    "SSD-2011-2025" = 3L
+  )
+  su_int <- f$su |>
+    dplyr::mutate(area_code = unname(code_map[.data$polity_code])) |>
+    dplyr::select(-"polity_code")
+  cbs_int <- f$cbs |>
+    dplyr::mutate(area_code = unname(code_map[.data$polity_code])) |>
+    dplyr::select(-"polity_code")
+  m_2511 <- matrix(0, 3, 3, dimnames = list(c("1", "2", "3"), c("1", "2", "3")))
+  m_2511["1", "2"] <- 15
+  m_2511["1", "3"] <- 10
+  m_2511["2", "1"] <- 5
+  m_2513 <- matrix(0, 3, 3, dimnames = list(c("1", "2", "3"), c("1", "2", "3")))
+  m_2513["2", "3"] <- 6
+  m_2513["3", "1"] <- 4
+  btd_int <- tibble::tibble(
+    year = c(2015L, 2015L),
+    item_cbs_code = c(2511L, 2513L),
+    bilateral_trade = list(m_2511, m_2513)
+  )
+  io_int <- whep::build_io_model(su_int, btd_int, cbs_int)
+
+  testthat::expect_equal(as.matrix(io$Z[[1]]), as.matrix(io_int$Z[[1]]))
+  testthat::expect_equal(as.matrix(io$Y[[1]]), as.matrix(io_int$Y[[1]]))
+  testthat::expect_equal(io$X[[1]], io_int$X[[1]])
+
+  # Polity-named list-column bilateral_trade yields identical matrices
+  pol_names <- c("ESP-1800-2025", "SDN-2011-2025", "SSD-2011-2025")
+  dimnames(m_2511) <- list(pol_names, pol_names)
+  dimnames(m_2513) <- list(pol_names, pol_names)
+  btd_mat <- tibble::tibble(
+    year = c(2015L, 2015L),
+    item_cbs_code = c(2511L, 2513L),
+    bilateral_trade = list(m_2511, m_2513)
+  )
+  io_mat <- whep::build_io_model(f$su, btd_mat, f$cbs)
+  testthat::expect_equal(as.matrix(io$Z[[1]]), as.matrix(io_mat$Z[[1]]))
+  testthat::expect_equal(as.matrix(io$Y[[1]]), as.matrix(io_mat$Y[[1]]))
+  testthat::expect_equal(io$X[[1]], io_mat$X[[1]])
+})
+
+testthat::test_that("polity-native build_io_model refuses NA polity_code", {
+  f <- io_three_polity_fixture()
+  f$cbs$polity_code[1] <- NA_character_
+  testthat::expect_error(
+    whep::build_io_model(f$su, f$btd_long, f$cbs),
+    class = "whep_error_schema_violation"
+  )
+})

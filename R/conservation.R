@@ -71,40 +71,44 @@ check_footprint_conservation <- function(
   output_tol = 1e-8,
   tol = 0.01
 ) {
+  is_polity <- .conservation_is_polity(footprint, labels)
   .validate_conservation_inputs(
     footprint,
     extensions,
     labels,
     x_vec,
     output_tol,
-    tol
+    tol,
+    is_polity = is_polity
   )
 
+  origin_col <- if (is_polity) "origin_polity_code" else "origin_area"
   source_tbl <- .footprint_source_totals(
     extensions,
     labels,
     x_vec,
-    output_tol
+    output_tol,
+    is_polity = is_polity
   )
   embodied_tbl <- footprint |>
     dplyr::summarise(
-      embodied = sum(value, na.rm = TRUE),
-      .by = c(origin_area, origin_item)
+      embodied = sum(.data$value, na.rm = TRUE),
+      .by = dplyr::all_of(c(origin_col, "origin_item"))
     )
 
   source_tbl |>
     dplyr::full_join(
       embodied_tbl,
-      by = c("origin_area", "origin_item")
+      by = c(origin_col, "origin_item")
     ) |>
     dplyr::mutate(
-      direct = tidyr::replace_na(direct, 0),
-      embodied = tidyr::replace_na(embodied, 0),
-      discrepancy = embodied - direct,
-      rel_discrepancy = .safe_rel(discrepancy, direct),
-      status = .conservation_status(direct, embodied, tol)
+      direct = tidyr::replace_na(.data$direct, 0),
+      embodied = tidyr::replace_na(.data$embodied, 0),
+      discrepancy = .data$embodied - .data$direct,
+      rel_discrepancy = .safe_rel(.data$discrepancy, .data$direct),
+      status = .conservation_status(.data$direct, .data$embodied, tol)
     ) |>
-    dplyr::arrange(dplyr::desc(abs(rel_discrepancy)))
+    dplyr::arrange(dplyr::desc(abs(.data$rel_discrepancy)))
 }
 
 #' Summarise a footprint conservation report.
@@ -259,6 +263,7 @@ check_supply_use_balance <- function(cbs, tol = 1e-6) {
     dplyr::select(
       dplyr::any_of(c(
         "year",
+        "polity_code",
         "reporting_polity_code",
         "area_code",
         "item_cbs_code",
@@ -351,14 +356,37 @@ assert_footprint_invariants <- function(
 
 # --- Helpers ---
 
+.conservation_is_polity <- function(footprint, labels) {
+  (is.data.frame(labels) &&
+    rlang::has_name(labels, "polity_code") &&
+    !rlang::has_name(labels, "area_code")) ||
+    (is.data.frame(footprint) &&
+      rlang::has_name(footprint, "origin_polity_code") &&
+      !rlang::has_name(footprint, "origin_area"))
+}
+
 .footprint_source_totals <- function(
   extensions,
   labels,
   x_vec,
-  output_tol
+  output_tol,
+  is_polity = FALSE
 ) {
   direct <- ifelse(x_vec <= output_tol, 0, pmax(extensions, 0))
   direct[is.na(direct)] <- 0
+  if (is_polity) {
+    return(
+      tibble::tibble(
+        origin_polity_code = as.character(labels$polity_code),
+        origin_item = as.integer(labels$item_cbs_code),
+        direct = direct
+      ) |>
+        dplyr::summarise(
+          direct = sum(.data$direct),
+          .by = c("origin_polity_code", "origin_item")
+        )
+    )
+  }
   tibble::tibble(
     origin_area = as.integer(labels$area_code),
     origin_item = as.integer(labels$item_cbs_code),
@@ -390,14 +418,17 @@ assert_footprint_invariants <- function(
   labels,
   x_vec,
   output_tol,
-  tol
+  tol,
+  is_polity = FALSE
 ) {
+  origin_col <- if (is_polity) "origin_polity_code" else "origin_area"
+  label_col <- if (is_polity) "polity_code" else "area_code"
   .require_cols(
     footprint,
-    c("origin_area", "origin_item", "value"),
+    c(origin_col, "origin_item", "value"),
     "footprint"
   )
-  .require_cols(labels, c("area_code", "item_cbs_code"), "labels")
+  .require_cols(labels, c(label_col, "item_cbs_code"), "labels")
   n <- length(x_vec)
   if (length(extensions) != n) {
     cli::cli_abort(

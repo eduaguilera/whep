@@ -78,29 +78,54 @@ build_crop_land_extension <- function(
   multicropping = NULL
 ) {
   method <- match.arg(method)
+  key_col <- .ext_key_col(gridded_crops)
   .validate_crop_land_inputs(
     gridded_crops,
     gridded_cropland,
     items_prod_full,
     method,
-    multicropping
+    multicropping,
+    key_col = key_col
   )
+  if (identical(key_col, "polity_code")) {
+    gridded_crops <- .ensure_polity_key(gridded_crops)
+  }
 
   physical <- switch(
     method,
     cropland_apportion = .crop_physical_apportion(
       gridded_crops,
-      gridded_cropland
+      gridded_cropland,
+      key_col = key_col
     ),
     intensity_divide = .crop_physical_intensity(
       gridded_crops,
-      multicropping
+      multicropping,
+      key_col = key_col
     )
   )
 
-  .aggregate_crop_land_to_cbs(physical, items_prod_full) |>
-    dplyr::mutate(method_land = method) |>
-    .add_reporting_polity_columns()
+  out <- .aggregate_crop_land_to_cbs(
+    physical,
+    items_prod_full,
+    key_col = key_col
+  ) |>
+    dplyr::mutate(method_land = method)
+  if (identical(key_col, "polity_code")) {
+    return(.attach_polity_label_meta(out))
+  }
+  .add_reporting_polity_columns(out)
+}
+
+.ext_key_col <- function(df) {
+  if (
+    is.data.frame(df) &&
+      rlang::has_name(df, "polity_code") &&
+      !rlang::has_name(df, "area_code")
+  ) {
+    return("polity_code")
+  }
+  "area_code"
 }
 
 #' Get the per-crop physical cropland extension from spatialization inputs.
@@ -277,6 +302,15 @@ build_cropgrids_land_extension <- function(
   if (is.null(cropgrids)) {
     cropgrids <- .read_cropgrids_land(source)
   }
+  if (identical(.ext_key_col(harvested), "polity_code")) {
+    return(.build_cropgrids_polity(
+      harvested,
+      cropgrids,
+      source,
+      max_ratio,
+      min_cropgrids_ha
+    ))
+  }
   .check_required_cols(
     harvested,
     c("year", "area_code", "item_cbs_code", "harvested_ha"),
@@ -337,6 +371,100 @@ build_cropgrids_land_extension <- function(
     dplyr::transmute(
       year = as.integer(.data$year),
       area_code = .data$area_code,
+      item_cbs_code = .data$item_cbs_code,
+      impact_u = .data$impact_u,
+      method_land = .data$method_land
+    )
+}
+
+.build_cropgrids_polity <- function(
+  harvested,
+  cropgrids,
+  source,
+  max_ratio,
+  min_cropgrids_ha
+) {
+  .check_required_cols(
+    harvested,
+    c("year", "polity_code", "item_cbs_code", "harvested_ha"),
+    "harvested"
+  )
+  harvested <- .ensure_polity_key(harvested) |>
+    dplyr::filter(!as.integer(.data$item_cbs_code) %in% .grass_item_cbs()) |>
+    dplyr::mutate(
+      year = as.integer(.data$year),
+      polity_code = as.character(.data$polity_code),
+      item_cbs_code = as.integer(.data$item_cbs_code)
+    )
+
+  cg_is_polity <- rlang::has_name(cropgrids, "polity_code") &&
+    !rlang::has_name(cropgrids, "area_code")
+  cg_key <- if (cg_is_polity) "polity_code" else "area_code"
+  .check_required_cols(
+    cropgrids,
+    c(cg_key, "item_cbs_code", "physical_ha", "harvested_ha"),
+    "cropgrids"
+  )
+
+  cg_ok <- dplyr::filter(cropgrids, .data$harvested_ha >= min_cropgrids_ha)
+  cg_ratio <- cg_ok$physical_ha / cg_ok$harvested_ha
+  cg_keys <- paste(
+    as.character(cg_ok[[cg_key]]),
+    as.integer(cg_ok$item_cbs_code),
+    sep = "\r"
+  )
+
+  harv_lookup_key <- if (cg_is_polity) {
+    paste(harvested$polity_code, harvested$item_cbs_code, sep = "\r")
+  } else {
+    proj <- .project_to_fabio_regions(
+      tibble::tibble(polity_code = harvested$polity_code),
+      value_cols = NULL,
+      polity_col = "polity_code",
+      year_col = NULL
+    )
+    paste(
+      as.character(proj$polity_area_code),
+      harvested$item_cbs_code,
+      sep = "\r"
+    )
+  }
+
+  g_items <- sort(unique(as.integer(cropgrids$item_cbs_code)))
+  g_phys <- tapply(
+    cropgrids$physical_ha,
+    factor(as.integer(cropgrids$item_cbs_code), levels = g_items),
+    sum,
+    na.rm = TRUE
+  )
+  g_harv <- tapply(
+    cropgrids$harvested_ha,
+    factor(as.integer(cropgrids$item_cbs_code), levels = g_items),
+    sum,
+    na.rm = TRUE
+  )
+  g_ratio <- as.numeric(g_phys) / as.numeric(g_harv)
+
+  joined <- harvested |>
+    dplyr::mutate(
+      ratio = cg_ratio[match(harv_lookup_key, cg_keys)],
+      ratio_global = g_ratio[match(.data$item_cbs_code, g_items)]
+    )
+  .warn_ratio_fallback(joined)
+
+  joined |>
+    dplyr::mutate(
+      ratio = pmin(
+        dplyr::coalesce(.data$ratio, .data$ratio_global, 1),
+        max_ratio
+      ),
+      impact_u = .data$harvested_ha * .data$ratio,
+      method_land = source
+    ) |>
+    dplyr::filter(.data$impact_u > 0) |>
+    dplyr::transmute(
+      year = .data$year,
+      polity_code = .data$polity_code,
       item_cbs_code = .data$item_cbs_code,
       impact_u = .data$impact_u,
       method_land = .data$method_land
@@ -436,21 +564,30 @@ build_hayr_land_extension <- function(
   if (is.null(harvested)) {
     harvested <- .harvested_area_by_cbs(get_primary_production())
   }
+  key_col <- .ext_key_col(harvested)
   .check_required_cols(
     harvested,
-    c("year", "area_code", "item_cbs_code", "harvested_ha"),
+    c("year", key_col, "item_cbs_code", "harvested_ha"),
     "harvested"
   )
+  if (identical(key_col, "polity_code")) {
+    harvested <- .ensure_polity_key(harvested)
+  }
   if (is.null(season)) {
     season <- .read_hayr_table("mirca_season.csv")
   }
   .check_required_cols(season, c("item_cbs_code", "season_months"), "season")
   if (is.null(fallow)) {
-    fallow <- .hayr_attributed_fallow(harvested, base)
+    fallow <- .hayr_attributed_fallow(harvested, base, key_col = key_col)
+  } else if (
+    identical(key_col, "polity_code") &&
+      !rlang::has_name(fallow, "polity_code")
+  ) {
+    fallow <- .ensure_polity_key(fallow)
   }
   .check_required_cols(
     fallow,
-    c("year", "area_code", "item_cbs_code", "fallow_ha"),
+    c("year", key_col, "item_cbs_code", "fallow_ha"),
     "fallow"
   )
   prepared <- .prepare_hayr_season(season)
@@ -458,19 +595,43 @@ build_hayr_land_extension <- function(
   default_months <- prepared$default_months
 
   fallow <- fallow |>
-    dplyr::transmute(
+    dplyr::mutate(
       year = as.integer(.data$year),
-      area_code = as.integer(.data$area_code),
       item_cbs_code = as.integer(.data$item_cbs_code),
       fallow_ha = as.numeric(.data$fallow_ha)
     )
+  if (identical(key_col, "area_code")) {
+    fallow <- dplyr::mutate(fallow, area_code = as.integer(.data$area_code))
+  } else {
+    fallow <- dplyr::mutate(
+      fallow,
+      polity_code = as.character(.data$polity_code)
+    )
+  }
+  fallow <- dplyr::select(
+    fallow,
+    "year",
+    dplyr::all_of(key_col),
+    "item_cbs_code",
+    "fallow_ha"
+  )
 
   occ <- harvested |>
-    dplyr::transmute(
+    dplyr::mutate(
       year = as.integer(.data$year),
-      area_code = as.integer(.data$area_code),
-      item_cbs_code = as.integer(.data$item_cbs_code),
-      harvested_ha = .data$harvested_ha
+      item_cbs_code = as.integer(.data$item_cbs_code)
+    )
+  if (identical(key_col, "area_code")) {
+    occ <- dplyr::mutate(occ, area_code = as.integer(.data$area_code))
+  } else {
+    occ <- dplyr::mutate(occ, polity_code = as.character(.data$polity_code))
+  }
+  occ <- occ |>
+    dplyr::select(
+      "year",
+      dplyr::all_of(key_col),
+      "item_cbs_code",
+      "harvested_ha"
     ) |>
     dplyr::filter(
       !.data$item_cbs_code %in% .grass_item_cbs(),
@@ -483,7 +644,7 @@ build_hayr_land_extension <- function(
     dplyr::mutate(
       season_months = dplyr::coalesce(.data$season_months, default_months)
     ) |>
-    dplyr::left_join(fallow, by = c("year", "area_code", "item_cbs_code")) |>
+    dplyr::left_join(fallow, by = c("year", key_col, "item_cbs_code")) |>
     .hayr_check_fallow(base) |>
     dplyr::mutate(
       fallow_ha = dplyr::coalesce(.data$fallow_ha, 0),
@@ -494,12 +655,12 @@ build_hayr_land_extension <- function(
       method_land = paste0(base, "_hayr")
     ) |>
     dplyr::filter(.data$impact_u > 0) |>
-    dplyr::transmute(
-      year = .data$year,
-      area_code = .data$area_code,
-      item_cbs_code = .data$item_cbs_code,
-      impact_u = .data$impact_u,
-      method_land = .data$method_land
+    dplyr::select(
+      "year",
+      dplyr::all_of(key_col),
+      "item_cbs_code",
+      "impact_u",
+      "method_land"
     )
 }
 
@@ -530,52 +691,64 @@ build_hayr_land_extension <- function(
 
 # Rotational fallow attributed to each crop = the fallow-inclusive CROPGRIDS
 # physical extension minus the cropped-only one. Zero when fallow is excluded.
-.hayr_attributed_fallow <- function(harvested, base) {
+.hayr_attributed_fallow <- function(harvested, base, key_col = "area_code") {
   if (base != "cropgrids_fallow") {
-    return(
-      harvested |>
-        dplyr::transmute(
-          year = as.integer(.data$year),
-          area_code = as.integer(.data$area_code),
-          item_cbs_code = as.integer(.data$item_cbs_code),
-          fallow_ha = 0
-        )
-    )
+    out <- harvested |>
+      dplyr::mutate(
+        year = as.integer(.data$year),
+        item_cbs_code = as.integer(.data$item_cbs_code),
+        fallow_ha = 0
+      )
+    if (identical(key_col, "area_code")) {
+      out <- dplyr::mutate(out, area_code = as.integer(.data$area_code))
+    } else {
+      out <- dplyr::mutate(out, polity_code = as.character(.data$polity_code))
+    }
+    return(dplyr::select(
+      out,
+      "year",
+      dplyr::all_of(key_col),
+      "item_cbs_code",
+      "fallow_ha"
+    ))
   }
   cropped <- build_cropgrids_land_extension(
     harvested = harvested,
     source = "cropgrids"
   ) |>
-    dplyr::transmute(
-      year = .data$year,
-      area_code = .data$area_code,
-      item_cbs_code = .data$item_cbs_code,
-      cropped_ha = .data$impact_u
+    dplyr::select(
+      "year",
+      dplyr::all_of(key_col),
+      "item_cbs_code",
+      cropped_ha = "impact_u"
     )
   full <- build_cropgrids_land_extension(
     harvested = harvested,
     source = "cropgrids_fallow"
   ) |>
-    dplyr::transmute(
-      year = .data$year,
-      area_code = .data$area_code,
-      item_cbs_code = .data$item_cbs_code,
-      full_ha = .data$impact_u
+    dplyr::select(
+      "year",
+      dplyr::all_of(key_col),
+      "item_cbs_code",
+      full_ha = "impact_u"
     )
   dplyr::full_join(
     cropped,
     full,
-    by = c("year", "area_code", "item_cbs_code")
+    by = c("year", key_col, "item_cbs_code")
   ) |>
-    dplyr::transmute(
-      year = .data$year,
-      area_code = .data$area_code,
-      item_cbs_code = .data$item_cbs_code,
+    dplyr::mutate(
       fallow_ha = pmax(
         dplyr::coalesce(.data$full_ha, 0) -
           dplyr::coalesce(.data$cropped_ha, 0),
         0
       )
+    ) |>
+    dplyr::select(
+      "year",
+      dplyr::all_of(key_col),
+      "item_cbs_code",
+      "fallow_ha"
     )
 }
 
@@ -619,6 +792,9 @@ build_hayr_land_extension <- function(
 #' )
 #' attribute_fallow_to_crops(cropgrids, fallow_total, alloc_weight)
 attribute_fallow_to_crops <- function(cropgrids, fallow_total, alloc_weight) {
+  if (identical(.ext_key_col(cropgrids), "polity_code")) {
+    return(.attribute_fallow_polity(cropgrids, fallow_total, alloc_weight))
+  }
   .check_required_cols(
     cropgrids,
     c("area_code", "item_cbs_code", "physical_ha", "harvested_ha"),
@@ -677,6 +853,55 @@ attribute_fallow_to_crops <- function(cropgrids, fallow_total, alloc_weight) {
     dplyr::arrange(.data$area_code, .data$item_cbs_code)
 }
 
+.attribute_fallow_polity <- function(cropgrids, fallow_total, alloc_weight) {
+  .check_required_cols(
+    cropgrids,
+    c("polity_code", "item_cbs_code", "physical_ha", "harvested_ha"),
+    "cropgrids"
+  )
+  .check_required_cols(
+    fallow_total,
+    c("polity_code", "fallow_ha"),
+    "fallow_total"
+  )
+  .check_required_cols(
+    alloc_weight,
+    c("polity_code", "item_cbs_code", "weight"),
+    "alloc_weight"
+  )
+
+  cg <- cropgrids |>
+    dplyr::mutate(
+      polity_code = as.character(.data$polity_code),
+      item_cbs_code = as.integer(.data$item_cbs_code)
+    )
+  wt_key <- paste(
+    as.character(alloc_weight$polity_code),
+    as.integer(alloc_weight$item_cbs_code),
+    sep = "\r"
+  )
+  cg_key <- paste(cg$polity_code, cg$item_cbs_code, sep = "\r")
+  wt <- as.numeric(alloc_weight$weight)[match(cg_key, wt_key)]
+  wt[is.na(wt)] <- 0
+
+  fal <- as.numeric(fallow_total$fallow_ha)[
+    match(cg$polity_code, as.character(fallow_total$polity_code))
+  ]
+  fal[is.na(fal)] <- 0
+
+  wsum_by_pol <- tapply(wt, cg$polity_code, sum, na.rm = TRUE)
+  wsum <- as.numeric(wsum_by_pol[cg$polity_code])
+  added <- ifelse(wsum > 0, fal * wt / wsum, 0)
+
+  tibble::tibble(
+    polity_code = cg$polity_code,
+    item_cbs_code = cg$item_cbs_code,
+    physical_ha = cg$physical_ha + added,
+    harvested_ha = cg$harvested_ha
+  ) |>
+    dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+}
+
 #' Build agro-climatic, rainfed-gated fallow allocation weights.
 #'
 #' @description
@@ -722,6 +947,9 @@ gridded_fallow_weights <- function(
   if (is.null(propensity)) {
     propensity <- .read_fallow_propensity()
   }
+  if (identical(.ext_key_col(gridded_crops), "polity_code")) {
+    return(.gridded_fallow_wt_polity(gridded_crops, grid_aez, propensity))
+  }
   .check_required_cols(
     gridded_crops,
     c("lon", "lat", "area_code", "item_cbs_code", "rainfed_ha"),
@@ -763,6 +991,64 @@ gridded_fallow_weights <- function(
       weight = sum(.ext_na0(.data$rainfed_ha) * .data$p, na.rm = TRUE),
       .by = c(area_code, item_cbs_code)
     ) |>
+    dplyr::filter(.data$weight > 0)
+}
+
+.gridded_fallow_wt_polity <- function(gridded_crops, grid_aez, propensity) {
+  .check_required_cols(
+    gridded_crops,
+    c("lon", "lat", "polity_code", "item_cbs_code", "rainfed_ha"),
+    "gridded_crops"
+  )
+  .check_required_cols(grid_aez, c("lon", "lat", "lgp", "thermal"), "grid_aez")
+  .check_required_cols(
+    propensity,
+    c("item_cbs_code", "zone", "fallow_propensity"),
+    "propensity"
+  )
+
+  aez <- grid_aez |>
+    dplyr::transmute(
+      lon = .data$lon,
+      lat = .data$lat,
+      zone = .aez_zone(.data$lgp, .data$thermal)
+    )
+  prop <- propensity |>
+    dplyr::transmute(
+      item_cbs_code = as.integer(.data$item_cbs_code),
+      zone = .data$zone,
+      p = .data$fallow_propensity
+    )
+
+  scored <- gridded_crops |>
+    dplyr::mutate(
+      polity_code = as.character(.data$polity_code),
+      item_cbs_code = as.integer(.data$item_cbs_code)
+    ) |>
+    dplyr::left_join(aez, by = c("lon", "lat")) |>
+    .check_aez_joined() |>
+    .assume_aez_zone() |>
+    dplyr::left_join(prop, by = c("item_cbs_code", "zone")) |>
+    dplyr::mutate(
+      p = tidyr::replace_na(.data$p, 0),
+      w = .ext_na0(.data$rainfed_ha) * .data$p
+    )
+
+  if (nrow(scored) == 0L) {
+    return(tibble::tibble(
+      polity_code = character(),
+      item_cbs_code = integer(),
+      weight = numeric()
+    ))
+  }
+  keys <- paste(scored$polity_code, scored$item_cbs_code, sep = "\r")
+  agg <- rowsum(matrix(scored$w, ncol = 1L), group = keys, reorder = FALSE)
+  parts <- strsplit(rownames(agg), "\r", fixed = TRUE)
+  tibble::tibble(
+    polity_code = vapply(parts, `[[`, character(1L), 1L),
+    item_cbs_code = as.integer(vapply(parts, `[[`, character(1L), 2L)),
+    weight = as.numeric(agg[, 1L])
+  ) |>
     dplyr::filter(.data$weight > 0)
 }
 
@@ -1024,7 +1310,11 @@ gridded_fallow_weights <- function(
 
 # --- Physical-area conversion -------------------------------------------------
 
-.crop_physical_apportion <- function(gridded_crops, gridded_cropland) {
+.crop_physical_apportion <- function(
+  gridded_crops,
+  gridded_cropland,
+  key_col = "area_code"
+) {
   crops <- data.table::as.data.table(gridded_crops)
   crops[, harvested_ha := .ext_na0(rainfed_ha) + .ext_na0(irrigated_ha)]
   crops <- crops[harvested_ha > 0]
@@ -1055,10 +1345,17 @@ gridded_fallow_weights <- function(
       0
     )
   ]
-  crops[, .(lon, lat, year, area_code, item_prod_code, physical_ha)]
+  crops[,
+    c("lon", "lat", "year", key_col, "item_prod_code", "physical_ha"),
+    with = FALSE
+  ]
 }
 
-.crop_physical_intensity <- function(gridded_crops, multicropping) {
+.crop_physical_intensity <- function(
+  gridded_crops,
+  multicropping,
+  key_col = "area_code"
+) {
   crops <- data.table::as.data.table(gridded_crops)
   mc <- data.table::as.data.table(multicropping)
   join_cols <- intersect(c("lon", "lat", "year"), names(mc))
@@ -1070,12 +1367,19 @@ gridded_fallow_weights <- function(
       pmax(mc_rainfed, 1) +
       .ext_na0(irrigated_ha) / pmax(mc_irrigated, 1)
   ]
-  crops[, .(lon, lat, year, area_code, item_prod_code, physical_ha)]
+  crops[,
+    c("lon", "lat", "year", key_col, "item_prod_code", "physical_ha"),
+    with = FALSE
+  ]
 }
 
 # --- Aggregation to commodity-balance items -----------------------------------
 
-.aggregate_crop_land_to_cbs <- function(physical, items_prod_full) {
+.aggregate_crop_land_to_cbs <- function(
+  physical,
+  items_prod_full,
+  key_col = "area_code"
+) {
   crosswalk <- items_prod_full |>
     dplyr::transmute(
       item_prod_code = .as_integer_quiet(.data$item_prod_code),
@@ -1098,17 +1402,25 @@ gridded_fallow_weights <- function(
 
   out <- dt[,
     .(impact_u = sum(physical_ha, na.rm = TRUE)),
-    by = c("year", "area_code", "item_cbs_code")
+    by = c("year", key_col, "item_cbs_code")
   ]
   out[,
     `:=`(
       year = as.integer(year),
-      area_code = as.integer(area_code),
       item_cbs_code = as.integer(item_cbs_code)
     )
   ]
+  if (identical(key_col, "area_code")) {
+    out[, area_code := as.integer(area_code)]
+  } else {
+    data.table::set(
+      out,
+      j = key_col,
+      value = as.character(out[[key_col]])
+    )
+  }
   out <- out[impact_u > 0]
-  data.table::setorder(out, year, area_code, item_cbs_code)
+  data.table::setorderv(out, c("year", key_col, "item_cbs_code"))
   tibble::as_tibble(out)
 }
 
@@ -1133,7 +1445,8 @@ gridded_fallow_weights <- function(
   gridded_cropland,
   items_prod_full,
   method,
-  multicropping
+  multicropping,
+  key_col = "area_code"
 ) {
   .check_required_cols(
     gridded_crops,
@@ -1141,7 +1454,7 @@ gridded_fallow_weights <- function(
       "lon",
       "lat",
       "year",
-      "area_code",
+      key_col,
       "item_prod_code",
       "rainfed_ha",
       "irrigated_ha"

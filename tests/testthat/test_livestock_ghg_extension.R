@@ -771,3 +771,36 @@ testthat::test_that("a data.table primary_prod builds the same extension", {
   testthat::expect_equal(tier2_dt, tier2_tbl)
   testthat::expect_gt(nrow(tier2_dt), 0L)
 })
+
+testthat::test_that("build_livestock_ghg_extension supports polity_code without area_code", {
+  # Area 10 = AUS-1901-2025, Area 100 = IND-1949-2025. Polity-native input
+  # produces exact same emissions per (polity, item) with no area_code column.
+  pol_map <- c("10" = "AUS-1901-2025", "100" = "IND-1949-2025")
+  base_prod <- .ghg_prod_fixture()
+  pol_prod <- base_prod |>
+    dplyr::mutate(
+      polity_code = unname(pol_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+
+  ext_area <- whep::build_livestock_ghg_extension(
+    tier = 1,
+    data = list(primary_prod = base_prod)
+  ) |>
+    dplyr::mutate(
+      polity_code = unname(pol_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+
+  ext_pol <- whep::build_livestock_ghg_extension(
+    tier = 1,
+    data = list(primary_prod = pol_prod)
+  ) |>
+    dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+
+  testthat::expect_false("area_code" %in% names(ext_pol))
+  testthat::expect_true("polity_code" %in% names(ext_pol))
+  testthat::expect_equal(ext_pol$polity_code, ext_area$polity_code)
+  testthat::expect_equal(ext_pol$item_cbs_code, ext_area$item_cbs_code)
+  testthat::expect_equal(ext_pol$impact_u, ext_area$impact_u, tolerance = 1e-6)
+})

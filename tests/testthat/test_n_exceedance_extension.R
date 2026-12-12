@@ -180,3 +180,23 @@ testthat::test_that("explicit cell residuals block mandatory crop footprints", {
     class = "whep_n_attribution_undefined"
   )
 })
+
+testthat::test_that("build_n_exceedance_extension supports polity_code without area_code", {
+  exc <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~exceedance_n_t, ~within_boundary_n_t, ~actual_n_t,
+    2015L, "ESP-1800-2025", 2511L,          5,               3,                    8,
+    2015L, "SDN-2011-2025", 2513L,          0,               4,                    4,
+    2015L, NA_character_,   2511L,          2,               1,                    3
+  )
+  testthat::expect_warning(
+    out <- whep::build_n_exceedance_extension(exc, category = "exceedance"),
+    class = "whep_nex_incomplete_key"
+  )
+  testthat::expect_false("area_code" %in% names(out))
+  testthat::expect_named(
+    out,
+    c("year", "polity_code", "item_cbs_code", "impact_u", "method_n_exceedance")
+  )
+  testthat::expect_equal(out$polity_code, c("ESP-1800-2025", "SDN-2011-2025"))
+  testthat::expect_equal(out$impact_u, c(5, 0))
+})

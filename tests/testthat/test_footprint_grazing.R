@@ -325,3 +325,56 @@ testthat::test_that("a moved output unit cannot ship as an empty footprint", {
     class = "whep_absent_label"
   )
 })
+
+testthat::test_that("polity-native grazing allocation and footprint conserve grazing land", {
+  grass_land <- tibble::tibble(
+    year = 2015L,
+    polity_code = "ESP-1800-2025",
+    value = 200
+  )
+  grazer_intake <- tibble::tibble(
+    year = 2015L,
+    polity_code = "ESP-1800-2025",
+    live_anim_code = c(960L, 976L),
+    value = c(75, 25)
+  )
+  livestock_prod <- tibble::tibble(
+    year = 2015L,
+    polity_code = "ESP-1800-2025",
+    live_anim_code = c(960L, 976L),
+    item_cbs_code = c(2731L, 2732L),
+    value = c(100, 50)
+  )
+  trade <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    partner_polity_code = "SDN-2011-2025",
+    item_cbs_code = 2731L,
+    value = 40
+  )
+
+  alloc <- whep::allocate_grazing_to_products(
+    grass_land,
+    grazer_intake,
+    livestock_prod
+  )
+  testthat::expect_false("area_code" %in% names(alloc))
+  testthat::expect_equal(sum(alloc$value), 200, tolerance = 1e-6)
+
+  fp <- whep::build_grazing_feed_footprint(
+    year = 2015L,
+    data = list(
+      grass_land = grass_land,
+      grazer_intake = grazer_intake,
+      livestock_production = livestock_prod,
+      trade = trade
+    )
+  )
+  testthat::expect_false("area_code" %in% names(fp))
+  testthat::expect_true("polity_code" %in% names(fp))
+  testthat::expect_equal(sum(fp$value), 200, tolerance = 1e-6)
+  testthat::expect_equal(
+    fp$value[fp$polity_code == "SDN-2011-2025"],
+    60,
+    tolerance = 1e-6
+  )
+})

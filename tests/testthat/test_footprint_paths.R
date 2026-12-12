@@ -522,3 +522,62 @@ testthat::test_that("paths share compute_footprint's A denominator (#1110)", {
   testthat::expect_equal(unname(totals[[1]]), rep(9.5, 3))
   testthat::expect_equal(unname(totals[[2]]), rep(59.5, 3))
 })
+
+testthat::test_that("footprint paths and product stage support polity_code without area_code", {
+  z_mat <- matrix(c(0, 50, 0, 0), nrow = 2, byrow = TRUE)
+  x_vec <- c(100, 200)
+  y_mat <- matrix(c(10, 100), nrow = 2)
+  extensions <- c(200, 0)
+  labels <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    item_cbs_code = c(2511L, 2513L)
+  )
+  fd_labels <- tibble::tibble(
+    polity_code = "SDN-2011-2025",
+    fd_col = "food"
+  )
+
+  fp <- whep::compute_footprint(
+    z_mat = z_mat,
+    x_vec = x_vec,
+    y_mat = y_mat,
+    extensions = extensions,
+    labels = labels,
+    fd_labels = fd_labels,
+    conserve_extensions = FALSE
+  )
+  paths <- whep::compute_footprint_paths(
+    z_mat = z_mat,
+    x_vec = x_vec,
+    y_mat = y_mat,
+    extensions = extensions,
+    labels = labels,
+    fd_labels = fd_labels,
+    origin_area = "ESP-1800-2025",
+    conserve_extensions = FALSE
+  )
+  prod_paths <- whep::compute_fp_product_paths(
+    z_mat = z_mat,
+    x_vec = x_vec,
+    y_mat = y_mat,
+    extensions = extensions,
+    labels = labels,
+    fd_labels = fd_labels,
+    conserve_extensions = FALSE
+  )
+  staged <- whep::add_footprint_product_stage(
+    footprints = fp,
+    y_mat = y_mat,
+    labels = labels,
+    fd_labels = fd_labels
+  )
+
+  testthat::expect_false("origin_area" %in% names(paths))
+  testthat::expect_false("origin_area" %in% names(prod_paths))
+  testthat::expect_true("use_polity_code" %in% names(paths))
+  testthat::expect_true("product_polity_code" %in% names(prod_paths))
+  testthat::expect_true("product_polity_code" %in% names(staged))
+  testthat::expect_equal(sum(paths$value), sum(fp$value), tolerance = 1e-6)
+  testthat::expect_equal(sum(prod_paths$value), sum(fp$value), tolerance = 1e-6)
+  testthat::expect_equal(sum(staged$value), sum(fp$value), tolerance = 1e-6)
+})

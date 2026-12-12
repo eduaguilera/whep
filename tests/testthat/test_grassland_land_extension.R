@@ -293,3 +293,43 @@ testthat::test_that("a logical Note in the landuse pin does not move the result"
   testthat::expect_identical(build(NA), build(NA_character_))
   testthat::expect_equal(nrow(build(NA)), 2L)
 })
+
+testthat::test_that("build_grassland_land_extension supports polity_code without area_code", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2015L, "ESP-1800-2025", 3000L,          "ha",  1000,
+    2015L, "SDN-2011-2025", 3000L,          "ha",  2000,
+    2015L, "SDN-2011-2025", 3002L,          "ha",  500
+  )
+  occ <- whep::build_grassland_land_extension(
+    source = "luh2",
+    grassland_metric = "occupation",
+    data = list(primary_prod = prod)
+  )
+  testthat::expect_false("area_code" %in% names(occ))
+  testthat::expect_true("polity_code" %in% names(occ))
+  testthat::expect_equal(sum(occ$impact_u), 3500)
+
+  intake <- tibble::tribble(
+    ~year, ~polity_code,    ~feed_type, ~intake_dry_matter,
+    2015L, "ESP-1800-2025", "grass",    1030,
+    2015L, "SDN-2011-2025", "grass",    2060
+  )
+  act <- whep::build_grassland_land_extension(
+    source = "luh2",
+    grassland_metric = "active_grazing",
+    usable_grass_yield_dm_t_ha = 2.06,
+    data = list(primary_prod = prod, feed_intake = intake)
+  )
+  testthat::expect_false("area_code" %in% names(act))
+  testthat::expect_equal(
+    act$impact_u[act$polity_code == "ESP-1800-2025"],
+    500,
+    tolerance = 1e-6
+  )
+  testthat::expect_equal(
+    sum(act$impact_u[act$polity_code == "SDN-2011-2025"]),
+    1000,
+    tolerance = 1e-6
+  )
+})

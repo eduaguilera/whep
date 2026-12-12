@@ -1038,3 +1038,27 @@ testthat::test_that("a moved carcass unit cannot ship as no energy CO2", {
     class = "whep_absent_label"
   )
 })
+
+testthat::test_that("build_energy_co2_extension supports polity_code without area_code", {
+  # Area 231 = USA-1959-2025. Polity-native input must match the legacy
+  # area_code build to machine precision with no area_code column.
+  base_prod <- .energy_prod_fixture()
+  pol_prod <- base_prod |>
+    dplyr::mutate(polity_code = "USA-1959-2025") |>
+    dplyr::select(-"area_code")
+
+  ext_area <- suppressWarnings(
+    whep::build_energy_co2_extension(data = list(primary_prod = base_prod))
+  )
+  ext_pol <- suppressWarnings(
+    whep::build_energy_co2_extension(data = list(primary_prod = pol_prod))
+  )
+
+  testthat::expect_false("area_code" %in% names(ext_pol))
+  testthat::expect_true("polity_code" %in% names(ext_pol))
+  testthat::expect_equal(
+    dplyr::arrange(ext_pol, .data$item_cbs_code)$impact_u,
+    dplyr::arrange(ext_area, .data$item_cbs_code)$impact_u,
+    tolerance = 1e-6
+  )
+})

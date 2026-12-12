@@ -10,12 +10,14 @@ build_footprint(
   io = NULL,
   method = c("mass", "value"),
   value_col = "impact_u",
+  project_fabio = FALSE,
   ...
 )
 }
 \arguments{
 \item{extension}{Long-format extension tibble with columns \code{year},
-\code{area_code}, \code{item_cbs_code} and the column named by \code{value_col}.}
+\code{area_code} (or \code{polity_code}), \code{item_cbs_code} and the column named by
+\code{value_col}.}
 
 \item{years}{Years to compute. Defaults to the distinct years present in
 \code{extension}. Ignored when \code{io} is supplied.}
@@ -30,6 +32,10 @@ already encodes its allocation).}
 
 \item{value_col}{Name of the extension magnitude column, \code{"impact_u"} by
 default.}
+
+\item{project_fabio}{If \code{TRUE}, project the resulting footprint onto FABIO's
+\code{polity_area_code} export buckets (Boundary-2 projection, summing folded
+members while conserving totals). Defaults to \code{FALSE}.}
 
 \item{...}{Further arguments passed to \code{\link[=compute_footprint]{compute_footprint()}} (e.g.
 \code{conserve_extensions}, \code{report_conservation}).}

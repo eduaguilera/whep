@@ -48,6 +48,9 @@
 #' )
 #' compute_footprint_balance(production, trade, extension)
 compute_footprint_balance <- function(production, trade, extension) {
+  if (.balance_is_polity(production)) {
+    return(.compute_balance_polity(production, trade, extension))
+  }
   .require_cols(
     production,
     c("area_code", "item_cbs_code", "value"),
@@ -84,6 +87,157 @@ compute_footprint_balance <- function(production, trade, extension) {
     purrr::list_rbind()
 }
 
+.balance_is_polity <- function(df) {
+  is.data.frame(df) &&
+    rlang::has_name(df, "polity_code") &&
+    !rlang::has_name(df, "area_code")
+}
+
+.balance_trade_cols <- function(trade) {
+  if (
+    rlang::has_name(trade, "polity_code") &&
+      rlang::has_name(trade, "partner_polity_code")
+  ) {
+    return(c(from = "polity_code", to = "partner_polity_code"))
+  }
+  if (
+    rlang::has_name(trade, "from_polity_code") &&
+      rlang::has_name(trade, "to_polity_code")
+  ) {
+    return(c(from = "from_polity_code", to = "to_polity_code"))
+  }
+  c(from = "from_code", to = "to_code")
+}
+
+.compute_balance_polity <- function(production, trade, extension) {
+  tcols <- .balance_trade_cols(trade)
+  .require_cols(
+    production,
+    c("polity_code", "item_cbs_code", "value"),
+    "production"
+  )
+  .require_cols(
+    trade,
+    c(unname(tcols), "item_cbs_code", "value"),
+    "trade"
+  )
+  .require_cols(
+    extension,
+    c("polity_code", "item_cbs_code", "value"),
+    "extension"
+  )
+  .require_finite_value(production, "production")
+  .require_finite_value(trade, "trade")
+  .require_finite_value(extension, "extension")
+  .warn_orphan_land_polity(production, trade, extension, tcols)
+
+  items <- sort(unique(c(
+    production$item_cbs_code,
+    trade$item_cbs_code,
+    extension$item_cbs_code
+  )))
+  purrr::map(items, \(it) {
+    .balance_one_item_polity(
+      production[production$item_cbs_code == it, ],
+      trade[trade$item_cbs_code == it, ],
+      extension[extension$item_cbs_code == it, ],
+      it,
+      tcols
+    )
+  }) |>
+    purrr::list_rbind()
+}
+
+.balance_one_item_polity <- function(prod_i, trade_i, ext_i, item, tcols) {
+  pols <- sort(unique(c(
+    as.character(prod_i$polity_code),
+    as.character(trade_i[[tcols[["from"]]]]),
+    as.character(trade_i[[tcols[["to"]]]]),
+    as.character(ext_i$polity_code)
+  )))
+  if (length(pols) == 0L) {
+    return(.empty_balance_polity())
+  }
+
+  p <- .vec_by_area(as.character(prod_i$polity_code), prod_i$value, pols)
+  l <- .vec_by_area(as.character(ext_i$polity_code), ext_i$value, pols)
+  tmat <- .trade_matrix_polity(trade_i, pols, tcols)
+
+  exports <- rowSums(tmat)
+  imports <- colSums(tmat)
+  throughput <- p + imports
+  s <- .solve_balance_intensity(throughput, tmat, l)
+  value <- pmax(throughput - exports, 0) * s
+
+  tibble::tibble(
+    polity_code = pols,
+    item_cbs_code = as.integer(item),
+    value = value,
+    method = "land_balance"
+  ) |>
+    dplyr::filter(.data$value > 0)
+}
+
+.trade_matrix_polity <- function(trade_i, pols, tcols) {
+  n <- length(pols)
+  tmat <- matrix(0, n, n)
+  if (nrow(trade_i) == 0L) {
+    return(tmat)
+  }
+  ii <- match(as.character(trade_i[[tcols[["from"]]]]), pols)
+  jj <- match(as.character(trade_i[[tcols[["to"]]]]), pols)
+  vals <- as.numeric(trade_i$value)
+  keep <- !is.na(ii) & !is.na(jj) & !is.na(vals)
+  if (!any(keep)) {
+    return(tmat)
+  }
+  pair_key <- paste(ii[keep], jj[keep], sep = "\r")
+  agg <- rowsum(
+    matrix(vals[keep], ncol = 1L),
+    group = pair_key,
+    reorder = FALSE
+  )
+  parts <- strsplit(rownames(agg), "\r", fixed = TRUE)
+  ri <- as.integer(vapply(parts, `[[`, character(1L), 1L))
+  ci <- as.integer(vapply(parts, `[[`, character(1L), 2L))
+  tmat[cbind(ri, ci)] <- agg[, 1L]
+  tmat
+}
+
+.empty_balance_polity <- function() {
+  tibble::tibble(
+    polity_code = character(),
+    item_cbs_code = integer(),
+    value = numeric(),
+    method = character()
+  )
+}
+
+.warn_orphan_land_polity <- function(production, trade, extension, tcols) {
+  pos_ext <- dplyr::filter(extension, .data$value > 0)
+  if (nrow(pos_ext) == 0L) {
+    return(invisible())
+  }
+  sup_keys <- unique(c(
+    paste(production$item_cbs_code, production$polity_code, sep = "\r"),
+    paste(trade$item_cbs_code, trade[[tcols[["from"]]]], sep = "\r"),
+    paste(trade$item_cbs_code, trade[[tcols[["to"]]]], sep = "\r")
+  ))
+  ext_keys <- paste(pos_ext$item_cbs_code, pos_ext$polity_code, sep = "\r")
+  orphan <- pos_ext[!ext_keys %in% sup_keys, , drop = FALSE]
+  if (nrow(orphan) == 0L) {
+    return(invisible())
+  }
+  items <- unique(orphan$item_cbs_code)
+  items <- c(sort(items[!is.na(items)]), items[is.na(items)])
+  cli::cli_warn(c(
+    "!" = "Dropped {nrow(orphan)} extension land record{?s} \\
+           ({round(sum(orphan$value))} units total) with no production \\
+           or trade support from the balance footprint.",
+    "i" = "Affected item_cbs_code: {items}."
+  ))
+}
+
 #' Compare two footprint estimates.
 #'
 #' @description
@@ -108,6 +262,9 @@ compute_footprint_balance <- function(production, trade, extension) {
 #' b <- tibble::tibble(area_code = 1L, item_cbs_code = 10L, value = 25)
 #' compare_footprint_methods(a, b)
 compare_footprint_methods <- function(method_a, method_b) {
+  if (.balance_is_polity(method_a) && .balance_is_polity(method_b)) {
+    return(.compare_methods_polity(method_a, method_b))
+  }
   .require_cols(method_a, c("area_code", "item_cbs_code", "value"), "method_a")
   .require_cols(method_b, c("area_code", "item_cbs_code", "value"), "method_b")
 
@@ -136,6 +293,65 @@ compare_footprint_methods <- function(method_a, method_b) {
     ) |>
     dplyr::select(-in_a, -in_b) |>
     dplyr::arrange(dplyr::desc(abs_diff))
+}
+
+.compare_methods_polity <- function(method_a, method_b) {
+  .require_cols(
+    method_a,
+    c("polity_code", "item_cbs_code", "value"),
+    "method_a"
+  )
+  .require_cols(
+    method_b,
+    c("polity_code", "item_cbs_code", "value"),
+    "method_b"
+  )
+
+  agg_a <- .agg_polity_item_val(method_a)
+  agg_b <- .agg_polity_item_val(method_b)
+  all_keys <- unique(c(names(agg_a), names(agg_b)))
+  if (length(all_keys) == 0L) {
+    return(tibble::tibble(
+      polity_code = character(),
+      item_cbs_code = integer(),
+      value_a = numeric(),
+      value_b = numeric(),
+      abs_diff = numeric(),
+      rel_diff = numeric()
+    ))
+  }
+
+  parts <- strsplit(all_keys, "\r", fixed = TRUE)
+  pols <- vapply(parts, `[[`, character(1L), 1L)
+  items <- as.integer(vapply(parts, `[[`, character(1L), 2L))
+  in_a <- all_keys %in% names(agg_a)
+  in_b <- all_keys %in% names(agg_b)
+  val_a <- ifelse(in_a, unname(agg_a[all_keys]), 0)
+  val_b <- ifelse(in_b, unname(agg_b[all_keys]), 0)
+  abs_d <- abs(val_a - val_b)
+
+  tibble::tibble(
+    polity_code = pols,
+    item_cbs_code = items,
+    value_a = as.numeric(val_a),
+    value_b = as.numeric(val_b),
+    abs_diff = as.numeric(abs_d),
+    rel_diff = .safe_rel(abs_d, pmax(val_a, val_b))
+  ) |>
+    dplyr::arrange(dplyr::desc(.data$abs_diff))
+}
+
+.agg_polity_item_val <- function(df) {
+  if (nrow(df) == 0L) {
+    return(stats::setNames(numeric(0L), character(0L)))
+  }
+  keys <- paste(
+    as.character(df$polity_code),
+    as.integer(df$item_cbs_code),
+    sep = "\r"
+  )
+  res <- tapply(df$value, keys, sum)
+  stats::setNames(as.numeric(res), names(res))
 }
 
 #' Melt a bilateral trade matrix to long format.
@@ -348,10 +564,23 @@ build_land_balance_footprint <- function(
   if (nrow(idx) == 0) {
     return(NULL)
   }
+  rn <- rownames(m)[idx[, 1]]
+  cn <- colnames(m)[idx[, 2]]
+  rn_int <- suppressWarnings(as.integer(rn))
+  cn_int <- suppressWarnings(as.integer(cn))
+  if (any(is.na(rn_int)) || any(is.na(cn_int))) {
+    return(tibble::tibble(
+      year = as.integer(year),
+      polity_code = as.character(rn),
+      partner_polity_code = as.character(cn),
+      item_cbs_code = as.integer(item),
+      value = m[idx]
+    ))
+  }
   tibble::tibble(
     year = as.integer(year),
-    from_code = as.integer(rownames(m)[idx[, 1]]),
-    to_code = as.integer(colnames(m)[idx[, 2]]),
+    from_code = rn_int,
+    to_code = cn_int,
     item_cbs_code = as.integer(item),
     value = m[idx]
   )
