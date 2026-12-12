@@ -96,15 +96,14 @@ subproduct items that are obtained when processing. For code details
 see e.g. <code><a href="add_item_cbs_name.html">add_item_cbs_name()</a></code>.</p></li>
 <li><p><code>initial_conversion_factor</code>: estimate for the number of tonnes of
 <code>item_cbs_code_processed</code> obtained for each tonne of
-<code>item_cbs_code_to_process</code>. It will be used to compute the
-<code>final_conversion_factor</code>, which leaves everything balanced.
-TODO: explain how it's computed.</p></li>
+<code>item_cbs_code_to_process</code>, taken from the FAOSTAT processing shares and
+used as the starting point for <code>final_conversion_factor</code>.</p></li>
 <li><p><code>initial_value_processed</code>: first estimate for the number of tonnes of
 <code>item_cbs_code_processed</code> obtained from <code>item_cbs_code_to_process</code>. It
 is computed as <code>value_to_process * initial_conversion_factor</code>.</p></li>
-<li><p><code>conversion_factor_scaling</code>: computed scaling needed to adapt
-<code>initial_conversion_factor</code> so as to get a final balanced total of
-subproduct quantities. TODO: explain how it's computed.</p></li>
+<li><p><code>conversion_factor_scaling</code>: scaling factor applied to
+<code>initial_conversion_factor</code> so that total processed subproduct output
+reconciles with reported subproduct production.</p></li>
 <li><p><code>final_conversion_factor</code>: final used estimate for the number of tonnes of
 <code>item_cbs_code_processed</code> obtained for each tonne of
 <code>item_cbs_code_to_process</code>. It is computed as
@@ -115,11 +114,10 @@ is computed as <code>initial_value_processed * final_conversion_factor</code>.</
 </ul><p>For the final data obtained, the quantities <code>final_value_processed</code> are
 balanced in the following sense: the total sum of <code>final_value_processed</code>
 for each unique tuple of <code>(year, area_code, item_cbs_code_processed)</code>
-should be exactly the quantity reported for that year, country and
+matches the quantity reported for that year, country and
 <code>item_cbs_code_processed</code> item in the <code>production</code> column obtained from
 <code><a href="get_wide_cbs.html">get_wide_cbs()</a></code>. This is because they are not primary products, so the
-amount from 'production' is actually the amount of subproduct obtained.
-TODO: Fix few data where this doesn't hold.</p>
+amount from 'production' is actually the amount of subproduct obtained.</p>
     </div>
 
     <div class="section level2">

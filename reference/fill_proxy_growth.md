@@ -145,7 +145,7 @@ fill_proxy_growth(
 #> Auto-detected 'population' as numeric -> using as source variable
 #> Calculating growth rates for: population
 #> Step 2: Applying hierarchical filling...
-#>   Applying proxy level 1: population
+#> Applying proxy level 1: population
 #> Total filled: 2 out of 2 missing values
 #>   year country      gdp population    source_gdp
 #> 1 2010     ESP 1000.000       46.0      original

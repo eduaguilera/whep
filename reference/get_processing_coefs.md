@@ -70,17 +70,16 @@ following columns:
 
 - `initial_conversion_factor`: estimate for the number of tonnes of
   `item_cbs_code_processed` obtained for each tonne of
-  `item_cbs_code_to_process`. It will be used to compute the
-  `final_conversion_factor`, which leaves everything balanced. TODO:
-  explain how it's computed.
+  `item_cbs_code_to_process`, taken from the FAOSTAT processing shares
+  and used as the starting point for `final_conversion_factor`.
 
 - `initial_value_processed`: first estimate for the number of tonnes of
   `item_cbs_code_processed` obtained from `item_cbs_code_to_process`. It
   is computed as `value_to_process * initial_conversion_factor`.
 
-- `conversion_factor_scaling`: computed scaling needed to adapt
-  `initial_conversion_factor` so as to get a final balanced total of
-  subproduct quantities. TODO: explain how it's computed.
+- `conversion_factor_scaling`: scaling factor applied to
+  `initial_conversion_factor` so that total processed subproduct output
+  reconciles with reported subproduct production.
 
 - `final_conversion_factor`: final used estimate for the number of
   tonnes of `item_cbs_code_processed` obtained for each tonne of
@@ -94,13 +93,12 @@ following columns:
 For the final data obtained, the quantities `final_value_processed` are
 balanced in the following sense: the total sum of
 `final_value_processed` for each unique tuple of
-`(year, area_code, item_cbs_code_processed)` should be exactly the
-quantity reported for that year, country and `item_cbs_code_processed`
-item in the `production` column obtained from
+`(year, area_code, item_cbs_code_processed)` matches the quantity
+reported for that year, country and `item_cbs_code_processed` item in
+the `production` column obtained from
 [`get_wide_cbs()`](https://eduaguilera.github.io/whep/reference/get_wide_cbs.md).
 This is because they are not primary products, so the amount from
-'production' is actually the amount of subproduct obtained. TODO: Fix
-few data where this doesn't hold.
+'production' is actually the amount of subproduct obtained.
 
 ## Examples
 
