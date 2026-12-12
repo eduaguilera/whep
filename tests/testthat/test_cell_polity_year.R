@@ -81,9 +81,30 @@
 testthat::test_that("every mapping row names a real polity and a live code", {
   map <- whep:::.cell_polity_support_map()
   testthat::expect_true(all(map$polity_code %in% whep::polities$polity_code))
+  testthat::expect_true(all(
+    map$target_polity_code %in% whep::polities$polity_code
+  ))
   testthat::expect_true(all(map$rule %in% whep:::.cpy_rules()))
   testthat::expect_true(all(map$start_year < map$end_year))
   testthat::expect_false(anyDuplicated(map$polity_code) > 0)
+
+  xw <- tibble::as_tibble(whep::polity_area_crosswalk)
+  matched <- vapply(
+    seq_len(nrow(map)),
+    function(i) {
+      rows <- dplyr::filter(
+        xw,
+        .data$polity_code == map$target_polity_code[[i]]
+      )
+      any(
+        rows$area_code == map$area_code[[i]] |
+          rows$polity_area_code == map$area_code[[i]],
+        na.rm = TRUE
+      )
+    },
+    logical(1)
+  )
+  testthat::expect_true(all(matched))
 })
 
 testthat::test_that("Viet Nam and Yemen are placed without a gap", {
@@ -437,10 +458,102 @@ testthat::test_that("without year the crosswalk path is unchanged", {
 testthat::test_that("a malformed mapping row is refused", {
   bad <- tibble::tibble(
     polity_code = "X",
+    target_polity_code = "Y",
     area_code = 1L,
     start_year = 1990L,
     end_year = 1990L,
     rule = "guess"
   )
   testthat::expect_error(whep:::.cpy_check_map(bad), "invalid row")
+  bad_target <- tibble::tibble(
+    polity_code = "X",
+    target_polity_code = "",
+    area_code = 1L,
+    start_year = 1990L,
+    end_year = 1995L,
+    rule = "contained_fold"
+  )
+  testthat::expect_error(whep:::.cpy_check_map(bad_target), "invalid row")
+})
+
+testthat::test_that("polity-native support resolves all three rules without area_code", {
+  testthat::local_mocked_bindings(
+    .polity_reporting_area_code = function(...) {
+      cli::cli_abort("area_code lookup must not run in polity-native mode")
+    },
+    .package = "whep"
+  )
+  support <- dplyr::select(.cpy_support(), -"area_code")
+  reporting_1970 <- c(
+    "F228-1945-1991",
+    "BLX-1850-1999",
+    "DEU-1949-1990",
+    "F237-1954-1975",
+    "F249-1918-1990",
+    "IND-1949-2025",
+    "CHN-1950-2025",
+    "ESP-1800-2025",
+    "USA-1959-2025",
+    "SAU-1924-2000"
+  )
+  out_1970 <- suppressMessages(
+    whep:::.cell_polity_support_polity(support, 1970L, reporting_1970)
+  )
+  testthat::expect_false("area_code" %in% names(out_1970))
+  testthat::expect_identical(unique(out_1970$year), 1970L)
+  # aggregate_member: Belgium + Luxembourg -> BLX-1850-1999, DRV + RVN -> F237
+  cell_d <- .cpy_cell(out_1970, 4.25, 50.75)
+  testthat::expect_identical(cell_d$polity_code, "BLX-1850-1999")
+  testthat::expect_equal(cell_d$polity_frac, 1)
+  testthat::expect_identical(cell_d$polity_rule, "aggregate_member")
+  vnm <- dplyr::filter(out_1970, .data$polity_code == "F237-1954-1975")
+  testthat::expect_equal(nrow(vnm), 2L)
+  # contained_fold: EST-1945-1991 -> F228-1945-1991, ICN -> ESP-1800-2025
+  cell_c <- .cpy_cell(out_1970, 24.75, 57.25)
+  testthat::expect_identical(cell_c$polity_code, "F228-1945-1991")
+  testthat::expect_identical(cell_c$polity_rule, "contained_fold")
+  cell_b <- .cpy_cell(out_1970, 24.25, 57.25)
+  testthat::expect_identical(cell_b$polity_code, "F228-1945-1991")
+  testthat::expect_equal(cell_b$polity_frac, 1)
+  cell_h <- .cpy_cell(out_1970, -15.25, 28.25)
+  testthat::expect_identical(cell_h$polity_code, "ESP-1800-2025")
+  testthat::expect_equal(cell_h$polity_frac, 1)
+  # constant_territory: Yemen in 1970 uses YEM-1990-2000 -> F249-1918-1990
+  yem <- dplyr::filter(out_1970, .data$polity_code == "F249-1918-1990") |>
+    dplyr::arrange(.data$lon)
+  testthat::expect_equal(nrow(yem), 3L)
+  testthat::expect_equal(yem$polity_frac, c(1, 1, 0.6))
+  testthat::expect_identical(unique(yem$polity_rule), "constant_territory")
+  # Overlap without national data drops F78-1949-1990, keeps DEU-1949-1990
+  cell_e <- .cpy_cell(out_1970, 10.25, 51.25)
+  testthat::expect_identical(cell_e$polity_code, "DEU-1949-1990")
+  testthat::expect_equal(cell_e$polity_frac, 1)
+  # Invariant: cell shares never exceed 1 and match cell_area_frac
+  per_cell <- dplyr::summarise(
+    out_1970,
+    total = sum(.data$polity_frac),
+    .by = c("lon", "lat")
+  )
+  testthat::expect_true(all(per_cell$total <= 1 + 1e-12))
+  testthat::expect_equal(out_1970$polity_frac, out_1970$cell_area_frac)
+
+  # Direct recorded polity lookup
+  testthat::expect_identical(
+    whep:::.cpy_recorded_polity(
+      c("BEL-1831-2025", "ICN-1800-2025", "YEM-1990-2000", "USA-1959-2025"),
+      c(1970L, 2015L, 1970L, 1970L),
+      c(1971L, 2016L, 1971L, 1971L)
+    ),
+    c("BLX-1850-1999", "ESP-1800-2025", "F249-1918-1990", NA_character_)
+  )
+
+  # Failure branches
+  testthat::expect_error(
+    whep:::.cell_polity_support_polity(support, c(1970L, 1971L)),
+    class = "whep_cell_polity_year"
+  )
+  testthat::expect_error(
+    whep:::.cell_polity_support_polity(support, 1970L, character()),
+    class = "whep_cell_polity_reporting_polities"
+  )
 })

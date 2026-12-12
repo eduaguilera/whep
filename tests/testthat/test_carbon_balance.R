@@ -3002,3 +3002,56 @@ testthat::test_that("the unkeyed-land warning works without epoch columns", {
   warned <- testthat::capture_warnings(whep:::.carbon_drop_unkeyed(support))
   testthat::expect_no_match(warned, "Per year")
 })
+
+testthat::test_that(".carbon_cell_support and .normalize_carbon_support handle polity_code natively", {
+  support <- tibble::tribble(
+    ~lon , ~lat , ~polity_code    , ~start_year , ~end_year , ~cell_area_ha , ~land_area_ha ,
+    0.25 , 0.25 , "AAA-1900-2000" ,       1900L ,     2000L ,           100 ,            40 ,
+    0.25 , 0.25 , "BBB-1900-2000" ,       1900L ,     2000L ,           100 ,            60 ,
+    0.25 , 0.25 , "CCC-2000-2025" ,       2000L ,     2025L ,           100 ,           100
+  )
+  out_1999 <- whep:::.carbon_cell_support(support, year = 1999L)
+  testthat::expect_false("area_code" %in% names(out_1999))
+  testthat::expect_setequal(
+    out_1999$polity_code,
+    c("AAA-1900-2000", "BBB-1900-2000")
+  )
+  testthat::expect_identical(unique(out_1999$year), 1999L)
+  testthat::expect_equal(out_1999$cell_area_frac, c(0.4, 0.6))
+  testthat::expect_equal(sum(out_1999$cell_area_frac), 1)
+
+  # Half-open succession boundary: 2000 selects CCC, not AAA/BBB
+  out_2000 <- whep:::.carbon_cell_support(support, year = 2000L)
+  testthat::expect_identical(out_2000$polity_code, "CCC-2000-2025")
+  testthat::expect_equal(out_2000$cell_area_frac, 1)
+
+  # Explicit geographic_key = "polity" ignores area_code even when present
+  mixed <- dplyr::mutate(support, area_code = 999L)
+  out_explicit <- whep:::.carbon_cell_support(
+    mixed,
+    year = 1999L,
+    geographic_key = "polity"
+  )
+  testthat::expect_false("area_code" %in% names(out_explicit))
+  testthat::expect_equal(out_explicit, out_1999)
+
+  # .normalize_carbon_support accepts polity-keyed grids (and polity_frac alias)
+  normed <- whep:::.normalize_carbon_support(out_1999)
+  testthat::expect_identical(normed$polity_code, out_1999$polity_code)
+  aliased <- dplyr::rename(out_1999, polity_frac = "cell_area_frac")
+  normed_alias <- whep:::.normalize_carbon_support(aliased)
+  testthat::expect_equal(normed_alias$cell_area_frac, c(0.4, 0.6))
+
+  # Failure branches: duplicate cell-polity and missing polity_code
+  dup <- dplyr::bind_rows(out_1999[1, ], out_1999[1, ])
+  testthat::expect_error(
+    whep:::.normalize_carbon_support(dup),
+    class = "whep_polity_grid_duplicate"
+  )
+  bad_id <- out_1999
+  bad_id$polity_code[1] <- NA_character_
+  testthat::expect_error(
+    whep:::.normalize_carbon_support(bad_id),
+    class = "whep_polity_grid_identity"
+  )
+})

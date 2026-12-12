@@ -71,6 +71,7 @@
   map <- utils::read.csv(path, stringsAsFactors = FALSE) |>
     tibble::as_tibble() |>
     dplyr::mutate(
+      target_polity_code = as.character(.data$target_polity_code),
       area_code = as.integer(.data$area_code),
       start_year = as.integer(.data$start_year),
       end_year = as.integer(.data$end_year)
@@ -81,10 +82,19 @@
 .cpy_check_map <- function(map) {
   .check_columns(
     map,
-    c("polity_code", "area_code", "start_year", "end_year", "rule"),
+    c(
+      "polity_code",
+      "target_polity_code",
+      "area_code",
+      "start_year",
+      "end_year",
+      "rule"
+    ),
     "polity_cell_support_map"
   )
   bad <- !map$rule %in% .cpy_rules() |
+    is.na(map$target_polity_code) |
+    !nzchar(trimws(map$target_polity_code)) |
     is.na(map$area_code) |
     !(map$start_year < map$end_year)
   if (any(bad)) {
@@ -407,4 +417,220 @@
          Mha of land) counted twice and removed from overlapping cells' share
          denominators."
   ))
+}
+
+# Polity-native recorded target lookup: resolves `polity_code` directly to its
+# recorded `target_polity_code` over `[from, to)`, with no `area_code` step.
+.cpy_recorded_polity <- function(
+  polity_code,
+  from,
+  to,
+  map = .cell_polity_support_map()
+) {
+  from <- as.integer(from)
+  to <- as.integer(to)
+  vapply(
+    seq_along(polity_code),
+    function(i) {
+      hit <- which(
+        map$polity_code == polity_code[[i]] &
+          from[[i]] >= map$start_year &
+          to[[i]] <= map$end_year
+      )
+      if (length(hit) > 1L) {
+        cli::cli_abort(
+          "Two rows of {.file polity_cell_support_map.csv} cover
+           {.val {polity_code[[i]]}} in the same year."
+        )
+      }
+      if (length(hit) == 0L) NA_character_ else map$target_polity_code[[hit]]
+    },
+    character(1)
+  )
+}
+
+# Polity-native year-aware cell support: applies the three recorded rules
+# (`aggregate_member`, `contained_fold`, `constant_territory`) directly in
+# `polity_code` space via `target_polity_code`, without requiring or rounding
+# through integer `area_code`.
+.cell_polity_support_polity <- function(
+  support,
+  year,
+  reporting_polities = NULL
+) {
+  .cpy_check_polity_args(year, reporting_polities)
+  .check_columns(
+    support,
+    c(
+      "lon",
+      "lat",
+      "polity_code",
+      "start_year",
+      "end_year",
+      "cell_area_ha",
+      "polity_area_ha",
+      "land_area_ha"
+    ),
+    "polycell_support"
+  )
+  yr <- as.integer(year)
+  map <- .cpy_active_map(.cell_polity_support_map(), yr)
+  rows <- support |>
+    .cpy_rows_at_year(map, yr) |>
+    .cpy_key_polity(map, yr) |>
+    .cpy_mark_removed_polity(reporting_polities)
+  out <- .cpy_shares_polity(rows)
+  attr(out, "deduplicated") <- .cpy_removed_polity(rows)
+  attr(out, "overlap_kept") <- .cpy_overlap_kept_polity(rows)
+  .cpy_inform(rows, yr)
+  out
+}
+
+.cpy_check_polity_args <- function(year, reporting_polities) {
+  if (
+    length(year) != 1L ||
+      !is.numeric(year) ||
+      is.na(year) ||
+      year != round(year)
+  ) {
+    cli::cli_abort(
+      "{.arg year} must be one whole year; the support is read per year.",
+      class = "whep_cell_polity_year"
+    )
+  }
+  if (!is.null(reporting_polities)) {
+    ok <- is.character(reporting_polities) &&
+      length(reporting_polities) > 0L &&
+      !anyNA(reporting_polities) &&
+      all(nzchar(trimws(reporting_polities)))
+    if (!ok) {
+      cli::cli_abort(
+        "{.arg reporting_polities} must be a non-empty character vector of
+         polity codes, or {.val {NULL}}.",
+        class = "whep_cell_polity_reporting_polities"
+      )
+    }
+  }
+}
+
+.cpy_key_polity <- function(rows, map, year) {
+  idx <- match(rows$polity_code, map$polity_code)
+  target <- dplyr::coalesce(map$target_polity_code[idx], rows$polity_code)
+  rule <- dplyr::coalesce(map$rule[idx], "reporting")
+  rows |>
+    dplyr::mutate(
+      source_polity_code = .data$polity_code,
+      polity_code = target,
+      polity_rule = rule,
+      year = as.integer(year)
+    )
+}
+
+.cpy_mark_removed_polity <- function(rows, reporting_polities) {
+  if (anyNA(rows$land_area_ha) || any(rows$land_area_ha < 0)) {
+    cli::cli_abort(
+      "{.field polycell_support$land_area_ha} must be non-negative and
+       non-missing."
+    )
+  }
+  has_filter <- !is.null(reporting_polities)
+  rows |>
+    dplyr::mutate(
+      no_data = is.na(.data$polity_code) |
+        (has_filter & !.data$polity_code %in% reporting_polities)
+    ) |>
+    dplyr::mutate(
+      overlap = .cpy_cell_overlaps(.data$polity_area_ha, .data$cell_area_ha),
+      container = .data$polity_rule == "contained_fold" &
+        .data$polity_code %in%
+          .data$polity_code[
+            .data$polity_rule != "contained_fold" & !.data$no_data
+          ],
+      .by = c("lon", "lat")
+    ) |>
+    dplyr::mutate(
+      removed_frac = .carbon_duplicate_frac(
+        .data$polity_area_ha,
+        .data$cell_area_ha,
+        .data$overlap & (.data$no_data | .data$container)
+      ),
+      .by = c("lon", "lat")
+    ) |>
+    dplyr::mutate(
+      removed = .data$removed_frac > 0,
+      removed_reason = dplyr::case_when(
+        !.data$removed ~ NA_character_,
+        is.na(.data$polity_code) ~ "no_polity_code",
+        .data$no_data ~ "no_national_data",
+        .default = "duplicates_container"
+      )
+    )
+}
+
+.cpy_shares_polity <- function(rows) {
+  rows |>
+    dplyr::mutate(
+      land_area_ha = .data$land_area_ha * (1 - .data$removed_frac),
+      denominator = sum(.data$land_area_ha),
+      .by = c("lon", "lat")
+    ) |>
+    dplyr::filter(
+      .data$removed_frac < 1,
+      !is.na(.data$polity_code),
+      .data$denominator > 0
+    ) |>
+    dplyr::summarise(
+      land_ha = sum(.data$land_area_ha),
+      denominator = dplyr::first(.data$denominator),
+      polity_rule = paste(sort(unique(.data$polity_rule)), collapse = "+"),
+      .by = c("lon", "lat", "polity_code", "year")
+    ) |>
+    dplyr::mutate(
+      polity_frac = .data$land_ha / .data$denominator,
+      cell_area_frac = .data$polity_frac,
+      cell_area_ha = .cell_area_ha_lat(.data$lat),
+      method_cell_polity = "year_aware"
+    ) |>
+    dplyr::select(dplyr::all_of(c(
+      "lon",
+      "lat",
+      "polity_code",
+      "year",
+      "polity_frac",
+      "cell_area_ha",
+      "cell_area_frac",
+      "polity_rule",
+      "method_cell_polity"
+    )))
+}
+
+.cpy_removed_polity <- function(rows) {
+  rows |>
+    dplyr::filter(.data$removed) |>
+    dplyr::summarise(
+      cells = dplyr::n_distinct(.data$lon, .data$lat),
+      land_area_ha = sum(.data$land_area_ha * .data$removed_frac),
+      .by = c("source_polity_code", "polity_code", "year", "removed_reason")
+    ) |>
+    dplyr::arrange(dplyr::desc(.data$land_area_ha))
+}
+
+.cpy_overlap_kept_polity <- function(rows) {
+  rows |>
+    dplyr::filter(
+      .data$overlap,
+      !.data$no_data,
+      !.data$container
+    ) |>
+    dplyr::mutate(
+      n_kept = dplyr::n_distinct(.data$polity_code),
+      .by = c("lon", "lat")
+    ) |>
+    dplyr::filter(.data$n_kept > 1L) |>
+    dplyr::summarise(
+      cells = dplyr::n_distinct(.data$lon, .data$lat),
+      land_area_ha = sum(.data$land_area_ha),
+      .by = c("source_polity_code", "polity_code", "year")
+    ) |>
+    dplyr::arrange(dplyr::desc(.data$land_area_ha))
 }

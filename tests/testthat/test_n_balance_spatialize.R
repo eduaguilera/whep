@@ -1452,3 +1452,152 @@ testthat::test_that("an unreachable grid pin names the pin and the override", {
     "WHEP_TYPE_CROPLAND_PATH"
   )
 })
+
+# -- Polity-native (polity_code, year) N spatialization ----------------------
+
+testthat::test_that("spatialize_country_n_to_crops conserves N natively on polity_code", {
+  totals <- tibble::tribble(
+    ~year, ~polity_code,    ~n_t,
+    2010L, "AAA-1900-2025",  100,
+    2010L, "BBB-1900-2025",  200
+  )
+  shares <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~area_share,
+    2010L, "AAA-1900-2025",          2511L,         0.6,
+    2010L, "AAA-1900-2025",          2513L,         0.4,
+    2010L, "BBB-1900-2025",          2511L,         1.0
+  )
+  cell_polity <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_ha, ~land_area_ha,
+    0.25, 50.25, "AAA-1900-2025",          3000,          1200,
+    0.25, 50.25, "BBB-1900-2025",          3000,          1800,
+    0.75, 50.25, "AAA-1900-2025",          3000,          3000
+  )
+  # 1. polity_crop resolution: no area_code, exact conservation
+  pc <- whep::spatialize_country_n_to_crops(
+    totals,
+    shares,
+    cell_polity = NULL,
+    resolution = "polity_crop"
+  )
+  testthat::expect_false("area_code" %in% names(pc))
+  testthat::expect_setequal(pc$polity_code, c("AAA-1900-2025", "BBB-1900-2025"))
+  pc_sums <- dplyr::summarise(
+    pc,
+    n_t = sum(.data$n_t),
+    .by = c("year", "polity_code")
+  ) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_equal(pc_sums$n_t, c(100, 200))
+
+  # 2. grid resolution with polity-keyed crop_allocation (matched + fallback)
+  allocation <- list(
+    weights = tibble::tribble(
+      ~lon,  ~lat,  ~polity_code,    ~item_prod_code, ~year, ~crop_area_ha, ~area_weight,
+      0.25, 50.25, "AAA-1900-2025",              15L, 2010L,           300,          0.3,
+      0.75, 50.25, "AAA-1900-2025",              15L, 2010L,           700,          0.7,
+      0.25, 50.25, "BBB-1900-2025",              15L, 2010L,           500,          1.0
+    ),
+    fallback = tibble::tribble(
+      ~lon,  ~lat,  ~polity_code,    ~year, ~cropland_weight,
+      0.25, 50.25, "AAA-1900-2025", 2010L,              0.25,
+      0.75, 50.25, "AAA-1900-2025", 2010L,              0.75,
+      0.25, 50.25, "BBB-1900-2025", 2010L,              1.00
+    ),
+    share = "land_area_ha"
+  )
+  # Item 2513 (Barley) is absent from weights -> falls back to cropland_weight
+  testthat::expect_warning(
+    grid_out <- whep::spatialize_country_n_to_crops(
+      totals,
+      shares,
+      cell_polity,
+      resolution = "grid",
+      data = list(crop_allocation = allocation)
+    ),
+    "2513"
+  )
+  testthat::expect_false("area_code" %in% names(grid_out))
+  testthat::expect_identical(
+    unique(grid_out$method_polity_split),
+    "land_area_ha"
+  )
+  by_polity <- dplyr::summarise(
+    grid_out,
+    n_t = sum(.data$n_t),
+    .by = c("year", "polity_code")
+  ) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_equal(by_polity$n_t, c(100, 200))
+  testthat::expect_equal(sum(grid_out$n_t), sum(totals$n_t))
+
+  # 3. grid resolution from polity-keyed gridded_crops directly
+  gridded_crops <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~item_prod_code, ~year, ~rainfed_ha, ~irrigated_ha,
+    0.25, 50.25, "AAA-1900-2025",              15L, 2010L,         300,             0,
+    0.75, 50.25, "AAA-1900-2025",              15L, 2010L,         700,             0,
+    0.25, 50.25, "AAA-1900-2025",              44L, 2010L,         200,             0,
+    0.75, 50.25, "AAA-1900-2025",              44L, 2010L,         200,             0,
+    0.25, 50.25, "BBB-1900-2025",              15L, 2010L,         500,             0
+  )
+  from_crops <- whep::spatialize_country_n_to_crops(
+    totals,
+    shares,
+    cell_polity,
+    resolution = "grid",
+    data = list(gridded_crops = gridded_crops)
+  )
+  testthat::expect_false("area_code" %in% names(from_crops))
+  testthat::expect_equal(sum(from_crops$n_t), sum(totals$n_t))
+
+  # 4. Failure branches: mixed inputs, legacy crop_allocation, missing data
+  testthat::expect_error(
+    whep::spatialize_country_n_to_crops(
+      totals,
+      dplyr::rename(shares, area_code = "polity_code"),
+      cell_polity,
+      resolution = "polity_crop"
+    ),
+    class = "whep_crop_allocation_identity"
+  )
+  testthat::expect_error(
+    whep::spatialize_country_n_to_crops(
+      totals,
+      shares,
+      cell_polity,
+      resolution = "grid",
+      data = list()
+    ),
+    class = "whep_crop_allocation_identity"
+  )
+  legacy_alloc <- list(
+    weights = dplyr::transmute(
+      allocation$weights,
+      lon,
+      lat,
+      area_code = 10L,
+      item_prod_code,
+      year,
+      crop_area_ha,
+      area_weight = c(0.2, 0.5, 0.3)
+    ),
+    fallback = dplyr::transmute(
+      allocation$fallback,
+      lon,
+      lat,
+      area_code = 10L,
+      year,
+      cropland_weight = c(0.2, 0.5, 0.3)
+    )
+  )
+  testthat::expect_error(
+    whep::spatialize_country_n_to_crops(
+      totals,
+      shares,
+      cell_polity,
+      resolution = "grid",
+      data = list(crop_allocation = legacy_alloc)
+    ),
+    class = "whep_crop_allocation_identity"
+  )
+})

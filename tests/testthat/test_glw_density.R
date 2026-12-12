@@ -668,7 +668,7 @@ test_that("a livestock_glw_variant override reaches the resolved config", {
   # says so there as well as in `method_livestock_proxy`.
   config <- whep:::.resolve_spatialize_config(
     "whep",
-    list(livestock_glw_variant = "AW")
+    list(geographic_key = "reporting_area", livestock_glw_variant = "AW")
   ) |>
     whep:::.validate_level_config("livestock")
 
@@ -676,7 +676,7 @@ test_that("a livestock_glw_variant override reaches the resolved config", {
   expect_error(
     whep:::.resolve_spatialize_config(
       "whep",
-      list(livestock_glw_variant = "Aw")
+      list(geographic_key = "reporting_area", livestock_glw_variant = "Aw")
     ) |>
       whep:::.validate_level_config("livestock"),
     "livestock_glw_variant"

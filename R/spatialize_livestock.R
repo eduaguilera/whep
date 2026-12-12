@@ -52,7 +52,10 @@
 #' @param livestock_data A tibble with country-level livestock data.
 #'   Required columns:
 #'   - `year`: Integer year.
-#'   - `area_code`: Country code (WHEP polities).
+#'   - `polity_code` (native) or `area_code` (legacy): Territorial unit key.
+#'     When both `livestock_data` and `country_grid` supply `polity_code`,
+#'     allocation joins and groups natively on `(polity_code, year)` without
+#'     converting through `area_code`.
 #'   - `species_group`: Livestock functional-type name (e.g.
 #'     `"cattle"`, `"pigs"`, `"poultry"`).
 #'   - `heads`: Live animal count (number of head).
@@ -74,7 +77,7 @@
 #' @param country_grid A tibble mapping grid cells to countries.
 #'   Required columns:
 #'   - `lon`, `lat`: Cell centre coordinates.
-#'   - `area_code`: Country code.
+#'   - `polity_code` (native) or `area_code` (legacy): Territorial unit key.
 #'   - `cell_area_frac` (or `polity_frac`, `area_frac`, `country_frac`):
 #'     This polity compartment's share of the physical cell, a partition
 #'     summing to 1 over the polities that overlap the cell. Required: a
@@ -162,10 +165,9 @@
 #'
 #' @return A tibble with gridded livestock data. Columns:
 #'   - `lon`, `lat`: Cell centre coordinates.
-#'   - `area_code`: WHEP polity code for this cell compartment.
-#'   - `polity_area_code`, `reporting_polity_code`,
-#'     `reporting_polity_name`, `reporting_polity_has_geometry`: Polity
-#'     metadata for `area_code`.
+#'   - `polity_code` (native mode, with no `area_code` or bucket columns) or
+#'     `area_code` plus `polity_area_code`, `reporting_polity_code`,
+#'     `reporting_polity_name`, `reporting_polity_has_geometry` (legacy mode).
 #'   - `grid_area_code`: Only under `area_key = "polity_area"`; the
 #'     reporting code the engine allocated on.
 #'   - `polycell_id`, `cell_id`: Preserved when supplied in
@@ -271,6 +273,12 @@ build_gridded_livestock <- function(
 ) {
   proxy_method <- rlang::arg_match(proxy_method)
   area_key <- rlang::arg_match(area_key)
+  .check_livestock_polity_keys(livestock_data, country_grid, area_key)
+  native <- rlang::has_name(livestock_data, "polity_code")
+  if (native) {
+    livestock_data <- dplyr::select(livestock_data, -dplyr::any_of("area_code"))
+    country_grid <- dplyr::select(country_grid, -dplyr::any_of("area_code"))
+  }
   .validate_livestock_inputs(
     livestock_data,
     gridded_pasture,
@@ -292,32 +300,39 @@ build_gridded_livestock <- function(
     gridded_cropland <- filtered$gridded_cropland
   }
 
-  # The livestock table is on a HISTORICAL-POLITY basis where the crop table is
-  # on a constant-territory one: it reports the USSR through 1991 and Russia
-  # only from 1992. So it needs the reconciliation in the opposite direction --
-  # see `.level0_terminal_year_cells()`. Absent a support this is a no-op.
-  reconciled <- .level0_reconcile_vintage(
-    livestock_data,
-    country_grid,
-    polity_support
-  )
-  livestock_data <- reconciled$national
-  country_grid <- reconciled$grid
-  livestock_data <- .fold_national_to_grid_bucket(livestock_data, country_grid)
+  if (native) {
+    .check_livestock_polity_grid(livestock_data, country_grid)
+  } else {
+    # The livestock table is on a HISTORICAL-POLITY basis where the crop table is
+    # on a constant-territory one: it reports the USSR through 1991 and Russia
+    # only from 1992. So it needs the reconciliation in the opposite direction --
+    # see `.level0_terminal_year_cells()`. Absent a support this is a no-op.
+    reconciled <- .level0_reconcile_vintage(
+      livestock_data,
+      country_grid,
+      polity_support
+    )
+    livestock_data <- reconciled$national
+    country_grid <- reconciled$grid
+    livestock_data <- .fold_national_to_grid_bucket(
+      livestock_data,
+      country_grid
+    )
 
-  .warn_grid_missing_reporters(
-    livestock_data,
-    country_grid,
-    "heads",
-    "head"
-  )
+    .warn_grid_missing_reporters(
+      livestock_data,
+      country_grid,
+      "heads",
+      "head"
+    )
+  }
 
   if (is.null(species_proxy)) {
     species_proxy <- .default_species_proxy()
   }
 
   # Identify numeric value columns to distribute (beyond grouping keys)
-  key_cols <- c("year", "area_code", "species_group")
+  key_cols <- c("year", .spatial_geo_key(livestock_data), "species_group")
   numeric_cols <- setdiff(
     names(livestock_data)[
       vapply(livestock_data, is.numeric, logical(1))
@@ -366,6 +381,9 @@ build_gridded_livestock <- function(
   ) |>
     dplyr::bind_rows()
 
+  if (native) {
+    return(tibble::as_tibble(result))
+  }
   result |>
     .spatialize_apply_area_key(area_key, numeric_cols) |>
     .add_reporting_polity_columns()
@@ -1004,6 +1022,9 @@ build_gridded_livestock <- function(
   proxy_grid,
   numeric_cols
 ) {
+  if (.spatial_geo_key(country_data) == "polity_code") {
+    return(.allocate_livestock_polity(country_data, proxy_grid, numeric_cols))
+  }
   # Get countries that have data
   needed <- unique(country_data$area_code)
 
@@ -1052,6 +1073,52 @@ build_gridded_livestock <- function(
 }
 
 
+.allocate_livestock_polity <- function(
+  country_data,
+  proxy_grid,
+  numeric_cols
+) {
+  needed <- unique(country_data$polity_code)
+  yr <- as.integer(country_data$year[[1L]])
+
+  grid <- proxy_grid |>
+    dplyr::filter(.data$polity_code %in% needed) |>
+    dplyr::mutate(year = yr) |>
+    dplyr::mutate(
+      weight_sum = sum(.data$weight),
+      share = dplyr::if_else(
+        .data$weight_sum > 0,
+        .data$weight / .data$weight_sum,
+        0
+      ),
+      .by = c("year", "polity_code")
+    )
+
+  .warn_unallocated_livestock(needed, grid, country_data)
+
+  join_cols <- country_data |>
+    dplyr::mutate(year = as.integer(.data$year)) |>
+    dplyr::select("year", "polity_code", dplyr::all_of(numeric_cols))
+
+  grid <- grid |>
+    dplyr::inner_join(join_cols, by = c("year", "polity_code"))
+
+  for (col in numeric_cols) {
+    grid <- grid |>
+      dplyr::mutate(
+        !!col := .data[[col]] * .data$share
+      )
+  }
+
+  grid |>
+    dplyr::select(
+      dplyr::any_of(.compartment_id_cols(grid)),
+      "lon",
+      "lat",
+      dplyr::all_of(numeric_cols)
+    )
+}
+
 #' Warn about countries whose national totals cannot be allocated.
 #'
 #' A country with national livestock totals but no proxy grid cell (no
@@ -1060,14 +1127,15 @@ build_gridded_livestock <- function(
 #' and warn with the count, leaked heads (when available), and identities.
 #' @noRd
 .warn_unallocated_livestock <- function(needed, grid, country_data) {
-  dropped <- setdiff(needed, unique(grid$area_code))
+  geo_col <- .spatial_geo_key(country_data)
+  dropped <- setdiff(needed, unique(grid[[geo_col]]))
   if (length(dropped) == 0L) {
     return(invisible(NULL))
   }
   lost_heads <- if (rlang::has_name(country_data, "heads")) {
     country_data |>
-      dplyr::filter(area_code %in% dropped) |>
-      dplyr::pull(heads) |>
+      dplyr::filter(.data[[geo_col]] %in% dropped) |>
+      dplyr::pull("heads") |>
       sum(na.rm = TRUE)
   } else {
     NA_real_
@@ -1077,7 +1145,7 @@ build_gridded_livestock <- function(
   } else {
     " ({round(lost_heads)} head{?s} dropped)"
   }
-  # `codes` is integer, so the plural marker must follow an explicit scalar
+  # `codes` may be integer, so the plural marker must follow an explicit scalar
   # count: cli's make_quantity() errors on a numeric vector of length > 1.
   codes <- sort(dropped)
   cli::cli_warn(c(
@@ -1087,8 +1155,85 @@ build_gridded_livestock <- function(
       head_msg,
       ":"
     ),
-    "x" = "{length(codes)} area_code{?s}: {.val {codes}}."
+    "x" = "{length(codes)} {geo_col}{cli::qty(length(codes))}{?s}: {.val {codes}}."
   ))
+}
+
+.check_livestock_polity_keys <- function(national, grid, area_key) {
+  native <- c(
+    rlang::has_name(national, "polity_code"),
+    rlang::has_name(grid, "polity_code")
+  )
+  if (!any(native)) {
+    return(invisible(NULL))
+  }
+  if (!native[[1L]] && rlang::has_name(grid, "area_code")) {
+    return(invisible(NULL))
+  }
+  if (!all(native)) {
+    cli::cli_abort(
+      "Both livestock data and grid must carry {.field polity_code}.",
+      class = "whep_polity_key"
+    )
+  }
+  if (!identical(area_key, "grid")) {
+    cli::cli_abort(
+      "Polity-native allocation cannot be folded to numeric area buckets.",
+      class = "whep_polity_key"
+    )
+  }
+  purrr::walk(list(national, grid), .check_crop_polity_column)
+  .check_native_grid_time(grid)
+  keys <- c("polity_code", "year", "species_group")
+  .check_columns(national, keys, "livestock_data")
+  if (
+    !is.numeric(national$year) ||
+      any(!is.finite(national$year)) ||
+      any(national$year != trunc(national$year))
+  ) {
+    cli::cli_abort(
+      "Native livestock data requires finite, nonmissing whole-number years.",
+      class = "whep_polity_key"
+    )
+  }
+  if (anyDuplicated(national[keys]) > 0L) {
+    cli::cli_abort(
+      "Livestock data repeats a polity, year and species group.",
+      class = "whep_polity_key"
+    )
+  }
+  invisible(NULL)
+}
+
+.check_livestock_polity_grid <- function(national, grid) {
+  years <- sort(unique(as.integer(national$year)))
+  missing <- purrr::map(years, function(yr) {
+    wanted <- national |>
+      dplyr::filter(as.integer(.data$year) == yr) |>
+      dplyr::mutate(year = yr)
+    available <- .filter_country_grid_year(grid, yr) |>
+      dplyr::mutate(year = yr)
+    if (anyDuplicated(available[c("polity_code", "lon", "lat")]) > 0L) {
+      cli::cli_abort(
+        "The grid repeats a polity cell in year {yr}.",
+        class = "whep_polity_key"
+      )
+    }
+    dplyr::anti_join(wanted, available, by = c("year", "polity_code"))
+  }) |>
+    dplyr::bind_rows()
+  if (nrow(missing) > 0L) {
+    codes <- unique(missing$polity_code)
+    cli::cli_abort(
+      c(
+        "Livestock targets have no matching polity support in their year.",
+        x = "{.val {codes}}.",
+        i = "Resolve the source territory; lineage alone cannot reassign it."
+      ),
+      class = "whep_polity_support"
+    )
+  }
+  invisible(NULL)
 }
 
 #' Validate inputs for build_gridded_livestock.
@@ -1099,9 +1244,10 @@ build_gridded_livestock <- function(
   gridded_cropland,
   country_grid
 ) {
+  geo_key <- .spatial_geo_key(livestock_data)
   .check_columns(
     livestock_data,
-    c("year", "area_code", "species_group"),
+    c("year", geo_key, "species_group"),
     "livestock_data"
   )
   .check_columns(
@@ -1116,7 +1262,7 @@ build_gridded_livestock <- function(
   )
   .check_columns(
     country_grid,
-    c("lon", "lat", "area_code"),
+    c("lon", "lat", geo_key),
     "country_grid"
   )
 }
