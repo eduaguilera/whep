@@ -65,7 +65,16 @@
 #' @examples
 #' polity_bucket_coverage(years = 2015L)
 polity_bucket_coverage <- function(years = NULL) {
-  resolved <- .resolve_all_area_years(.coverage_years(years))
+  target_years <- if (is.null(years)) {
+    1961L:2025L
+  } else {
+    out <- sort(unique(as.integer(years[!is.na(years)])))
+    if (length(out) == 0L) {
+      cli::cli_abort("{.arg years} must contain at least one non-missing year.")
+    }
+    out
+  }
+  resolved <- .resolve_all_area_years(target_years)
   .fold_members(resolved) |>
     dplyr::left_join(
       .fold_bucket_labels(resolved),
@@ -88,17 +97,6 @@ polity_bucket_coverage <- function(years = NULL) {
 }
 
 # ---- helpers ----------------------------------------------------------------
-
-.coverage_years <- function(years) {
-  if (is.null(years)) {
-    return(1961L:2025L)
-  }
-  out <- sort(unique(as.integer(years[!is.na(years)])))
-  if (length(out) == 0L) {
-    cli::cli_abort("{.arg years} must contain at least one non-missing year.")
-  }
-  out
-}
 
 # Resolve every mapped reporting area for every requested year, through the
 # same helper the builds use, so this reports what they actually get rather
@@ -228,29 +226,12 @@ polity_bucket_coverage <- function(years = NULL) {
 # stays `"partial"`.
 .bucket_is_predecessor <- function(bucket_code, bucket_status, member_codes) {
   ended <- !is.na(bucket_status) & bucket_status == "out_of_span"
-  successors <- .polity_successor_keys()
-  key <- successors$successor_key[match(bucket_code, successors$polity_code)]
+  edges <- .polity_successor_edges()
+  key <- purrr::map_chr(edges[bucket_code], \(codes) {
+    codes <- sort(unique(stringr::str_trim(codes)))
+    if (length(codes) == 0L) NA_character_ else paste(codes, collapse = ", ")
+  })
   ended & !is.na(key) & key == member_codes
-}
-
-# One row per polity, with its published successors written the same way
-# `.fold_members()` writes a member set, so the two compare as plain strings.
-.polity_successor_keys <- function() {
-  polities <- whep::polities
-  tibble::tibble(
-    polity_code = as.character(polities$polity_code),
-    successor_key = .successor_key(polities$successor)
-  ) |>
-    dplyr::filter(!is.na(.data$successor_key))
-}
-
-.successor_key <- function(successor) {
-  successor |>
-    stringr::str_split(";") |>
-    purrr::map_chr(\(codes) {
-      codes <- sort(unique(stringr::str_trim(codes[!is.na(codes)])))
-      if (length(codes) == 0L) NA_character_ else paste(codes, collapse = ", ")
-    })
 }
 
 .polity_type_lookup <- function() {
@@ -597,6 +578,13 @@ row_promotion_status <- function(crosswalk = NULL) {
     cli::cli_abort("{.arg crosswalk} is missing {.field {missing}}.")
   }
   bucket_polity <- unique(cw$polity_code[cw$area_code %in% 999L])
+  # ISO3 codes carrying a live, non-aggregate polity upstream (classification
+  # only, never used for resolution; whep#711, #717).
+  own_iso3 <- unique(stats::na.omit(polities$iso3_code[
+    .polity_is_live(polities$wiki_status) &
+      !is.na(polities$polity_type) &
+      polities$polity_type != "aggregate"
+  ]))
   cw |>
     dplyr::filter(
       !is.na(.data$area_code),
@@ -616,30 +604,13 @@ row_promotion_status <- function(crosswalk = NULL) {
       status = dplyr::case_when(
         !.data$promoted ~ "folded",
         .data$own_polity ~ "own_polity",
-        .data$area_iso3c %in% .iso3_with_own_polity() ~ "polity_unmapped",
+        .data$area_iso3c %in% own_iso3 ~ "polity_unmapped",
         TRUE ~ "no_polity"
       )
     ) |>
     dplyr::select(!c("promoted", "own_polity")) |>
     dplyr::relocate("status", .after = "cbs") |>
     dplyr::arrange(.data$area_code)
-}
-
-# The ISO3 codes upstream holds a real territorial polity for, applying the same
-# two filters `data-raw/table_mappings.R` applies when it builds the crosswalk's
-# resolution candidates: retired and superseded polities are not candidates, and
-# an aggregate is not a territory.
-#
-# Used ONLY to classify a member the map does not name, never to resolve one.
-# The distinction matters: "upstream has a polity for ESH but no map row reaches
-# it" is a report about the map, whereas resolving an area to a polity because
-# their ISO3 strings agree is the inference whep#711 deleted.
-.iso3_with_own_polity <- function() {
-  live <- is.na(polities$wiki_status) |
-    !polities$wiki_status %in% c("retired", "superseded")
-  territorial <- !is.na(polities$polity_type) &
-    polities$polity_type != "aggregate"
-  unique(stats::na.omit(polities$iso3_code[live & territorial]))
 }
 
 # Report the folds that a single read ACTUALLY exercised, with row counts.
@@ -901,32 +872,14 @@ row_promotion_status <- function(crosswalk = NULL) {
   members
 }
 
-# The bucket identity columns `.bucket_area_labels()` attaches. Every one of
-# them is what `.add_reporting_polity_columns()` publishes for the same key,
-# `reporting_polity_area_code` included: a bucket whose own code resolves to no
-# polity in that year gets NA there, and copying the bucket code in instead
-# would be the one value on which the two paths disagree.
-.bucket_identity_cols <- function() {
-  c(
+.apply_bucket_area_labels <- function(dt, labels) {
+  cols <- c(
     "area",
     "reporting_polity_area_code",
     "reporting_polity_code",
     "reporting_polity_name",
     "reporting_polity_has_geometry"
   )
-}
-
-# Attach the bucket identity to an aggregated table and rename it to the
-# `area_code` / `area` pair the rest of the pipeline expects, in the column
-# order the grouped key already had.
-#
-# `polity_area_code` survives the rename, as the bucket's own resolution rather
-# than as a copy of the key, so an aggregated frame satisfies
-# `polity_area_code == area_code` wherever the bucket resolves at all -- the
-# fixed-point property that tells `.add_reporting_polity_columns()` the carried
-# identity was resolved for the key the frame still has.
-.apply_bucket_area_labels <- function(dt, labels) {
-  cols <- .bucket_identity_cols()
   # An update-join, not a merge: it cannot drop or reorder a row, so the identity
   # is provably an annotation rather than a second filter.
   dt[
@@ -971,27 +924,34 @@ row_promotion_status <- function(crosswalk = NULL) {
 #                    their own, and leave the 57 folds FABIO agrees with alone.
 #                    Those four are promoted in both halves; the rest keep the
 #                    bucket's code AND the bucket's polity. Warns.
-.unfold_rest_of_world_modes <- function() {
-  c("none", "all", "cbs_reporters")
-}
-
-.unfold_rest_of_world_mode <- function() {
-  value <- getOption("whep.unfold_rest_of_world", "all")
+.unfold_option_mode <- function(option, default, modes) {
+  value <- getOption(option, default)
   if (isTRUE(value)) {
     return("all")
   }
   if (is.null(value) || isFALSE(value)) {
     return("none")
   }
-  modes <- .unfold_rest_of_world_modes()
   if (is.character(value) && length(value) == 1L && value %in% modes) {
     return(value)
   }
   cli::cli_abort(c(
-    "{.code options(whep.unfold_rest_of_world = )} must be {.val TRUE},
+    "{.code options({option} = )} must be {.val TRUE},
      {.val FALSE} or one of {.val {modes}}.",
     "x" = "Got {.val {value}}."
   ))
+}
+
+.unfold_rest_of_world_modes <- function() {
+  c("none", "all", "cbs_reporters")
+}
+
+.unfold_rest_of_world_mode <- function() {
+  .unfold_option_mode(
+    "whep.unfold_rest_of_world",
+    "all",
+    .unfold_rest_of_world_modes()
+  )
 }
 
 # The ONE predicate deciding which members a mode promotes. `regions_full` and
@@ -1151,27 +1111,12 @@ row_promotion_status <- function(crosswalk = NULL) {
 # Sudan and 4,679,716 to South Sudan. whep#1050's `.restore_unproduced_stocks()`
 # re-emits a reported herd whose products are unreported, which is what used to
 # make South Sudan's share depend on Sudan's egg tonnage.
-.predecessor_unfold_modes <- function() {
-  c("none", "all")
-}
-
 .predecessor_unfold_mode <- function() {
-  value <- getOption("whep.unfold_predecessor_bucket", "none")
-  if (isTRUE(value)) {
-    return("all")
-  }
-  if (is.null(value) || isFALSE(value)) {
-    return("none")
-  }
-  modes <- .predecessor_unfold_modes()
-  if (is.character(value) && length(value) == 1L && value %in% modes) {
-    return(value)
-  }
-  cli::cli_abort(c(
-    "{.code options(whep.unfold_predecessor_bucket = )} must be {.val TRUE},
-     {.val FALSE} or one of {.val {modes}}.",
-    "x" = "Got {.val {value}}."
-  ))
+  .unfold_option_mode(
+    "whep.unfold_predecessor_bucket",
+    "none",
+    c("none", "all")
+  )
 }
 
 # The buckets whose own reporting area stopped reporting BEFORE the areas folded
