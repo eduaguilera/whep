@@ -119,41 +119,33 @@ resolve_polity_lineage <- function(
   )
   years <- sort(unique(as.integer(national$year)))
   .check_lineage_support(support, years)
-  polities <- .lineage_attributes(polities)
+  columns <- as.list(polities)
+  is_geometry <- purrr::map_lgl(columns, \(col) inherits(col, "sfc")) |
+    names(columns) %in% attr(polities, "sf_column")
+  polities <- tibble::as_tibble(columns[!is_geometry])
   .check_lineage_edges(polities, basis)
 
   pairs <- .lineage_anchor_pairs(national)
   resolved <- if (basis == "constant_territory") {
-    .lineage_constant_territory(pairs)
+    pairs |>
+      dplyr::transmute(
+        pair_id,
+        area_code,
+        year,
+        lineage_polity_code = code,
+        method_polity_lineage = dplyr::if_else(
+          is.na(code),
+          "unresolved",
+          "constant_territory"
+        )
+      )
   } else {
     .lineage_walk(pairs, support, polities)
   }
   .lineage_attach(national, resolved, polities)
 }
 
-# `polities` without its geometry, as a plain tibble. It is an sf data frame,
-# and once sf is loaded every dplyr verb on it dispatches to sf's methods:
-# `distinct.sf()` decides which rows are duplicates by comparing their polygons
-# on the sphere, which turned each lineage call from milliseconds into seconds
-# (the test suite ran 20-100 times slower in every file after one that loads
-# sf). The lineage reads attributes only. The columns are taken by name because
-# sf is suggested, not imported, so `sf::st_drop_geometry()` is not available.
-# A geometry column is recognised by its `sfc` class as well as by the
-# `sf_column` attribute, which a dplyr verb run without sf loaded can drop.
-.lineage_attributes <- function(polities) {
-  columns <- as.list(polities)
-  is_geometry <- purrr::map_lgl(columns, \(col) inherits(col, "sfc")) |
-    names(columns) %in% attr(polities, "sf_column")
-  tibble::as_tibble(columns[!is_geometry])
-}
-
 # --- Private helpers ----------------------------------------------------------
-
-# How far back the walk follows `predecessor` before giving up. The longest
-# real chain on the shipped polities is four steps (a post-Yugoslav successor
-# through F248-1991-1992 and F248-1920-1991); the cap exists so a cycle
-# introduced upstream terminates instead of hanging.
-.lineage_max_depth <- function() 12L
 
 # An empty support is not a support. Without this the function would answer
 # every row "unresolved" and look like a lineage that found nothing, which is
@@ -243,26 +235,6 @@ resolve_polity_lineage <- function(
     )
 }
 
-# `basis = "constant_territory"`: the reporting polity stands, whether or not
-# the support carries it. That is the status quo faithfully reproduced -- the
-# row keeps modern borders and the consumer's own missing-reporter guard is
-# what reports the 164.2 Mha of 1961 harvested area with nowhere to land. Only
-# a row with no reporting polity at all is `"unresolved"`.
-.lineage_constant_territory <- function(pairs) {
-  pairs |>
-    dplyr::transmute(
-      pair_id,
-      area_code,
-      year,
-      lineage_polity_code = code,
-      method_polity_lineage = dplyr::if_else(
-        is.na(code),
-        "unresolved",
-        "constant_territory"
-      )
-    )
-}
-
 # Breadth-first over the `predecessor` edges. A `while` rather than a map: the
 # frontier is the whole vector of unresolved pairs at one depth, so each pass
 # is vectorised and only the depth is iterated.
@@ -276,11 +248,18 @@ resolve_polity_lineage <- function(
     path = "0",
     via_aggregate = FALSE
   )
-  hits <- .lineage_empty_hits()
+  hits <- tibble::tibble(
+    pair_id = integer(0),
+    lineage_polity_code = character(0),
+    method_polity_lineage = character(0),
+    depth = integer(0),
+    path = character(0)
+  )
   descendants <- .lineage_descendants(polities)
   edges <- .lineage_edges(polities)
   depth <- 0L
-  while (nrow(frontier) > 0L && depth <= .lineage_max_depth()) {
+  # Cap at 12 hops (longest real chain is 4) so upstream cycles terminate.
+  while (nrow(frontier) > 0L && depth <= 12L) {
     # At depth 0 the candidate is the row's own polity, and a later interval
     # of it is that same country continued, so nothing is excluded there.
     excluded <- if (depth > 0L) descendants
@@ -292,16 +271,6 @@ resolve_polity_lineage <- function(
   .lineage_pick(hits, pairs)
 }
 
-.lineage_empty_hits <- function() {
-  tibble::tibble(
-    pair_id = integer(0),
-    lineage_polity_code = character(0),
-    method_polity_lineage = character(0),
-    depth = integer(0),
-    path = character(0)
-  )
-}
-
 # Split one depth's frontier into the candidates the support carries and those
 # it does not.
 .lineage_resolve_frontier <- function(frontier, support, descendants) {
@@ -311,29 +280,16 @@ resolve_polity_lineage <- function(
     dplyr::transmute(
       pair_id,
       lineage_polity_code = carried$code[hit],
-      method_polity_lineage = .lineage_method(
-        depth,
-        carried$is_sibling[hit],
-        via_aggregate
+      method_polity_lineage = dplyr::case_when(
+        carried$is_sibling[hit] ~ "sibling_interval",
+        via_aggregate ~ "aggregate",
+        depth == 0L ~ "anchor",
+        .default = "predecessor"
       ),
       depth,
       path
     )
   list(hits = hits, pending = frontier[!hit, , drop = FALSE])
-}
-
-# `"sibling_interval"` takes precedence over `"predecessor"` because it is the
-# surprising answer: the support and `polities` disagree about which interval
-# of one polity exists, and a reader must see that rather than a plain
-# succession. `"aggregate"` comes next for the same reason: the row lands on a
-# reporting union that contains its territory, not on an entity it succeeded.
-.lineage_method <- function(depth, is_sibling, via_aggregate) {
-  dplyr::case_when(
-    is_sibling ~ "sibling_interval",
-    via_aggregate ~ "aggregate",
-    depth == 0L ~ "anchor",
-    .default = "predecessor"
-  )
 }
 
 # For each candidate `(code, year)`, the polity code the support carries at
@@ -457,7 +413,11 @@ resolve_polity_lineage <- function(
       year,
       code = predecessor,
       depth = depth + 1L,
-      path = paste0(path, "-", .lineage_pad(edge_rank)),
+      path = paste0(
+        path,
+        "-",
+        formatC(as.integer(edge_rank), width = 3L, flag = "0")
+      ),
       via_aggregate = via_aggregate | is_aggregate
     )
 }
@@ -488,7 +448,8 @@ resolve_polity_lineage <- function(
     dplyr::anti_join(own, by = c("code", "predecessor")) |>
     dplyr::arrange(code, predecessor) |>
     dplyr::mutate(
-      edge_rank = .lineage_aggregate_rank() + dplyr::row_number(),
+      # Aggregate edges rank after a polity's own predecessor edges (offset 500).
+      edge_rank = 500L + dplyr::row_number(),
       is_aggregate = TRUE,
       .by = code
     )
@@ -510,15 +471,11 @@ resolve_polity_lineage <- function(
     ) |>
     dplyr::anti_join(own, by = c("code", "predecessor")) |>
     dplyr::mutate(
-      edge_rank = .lineage_aggregate_rank() + dplyr::row_number(),
+      edge_rank = 500L + dplyr::row_number(),
       is_aggregate = FALSE,
       .by = "code"
     )
 }
-
-# Aggregate edges rank after every edge a polity lists itself, so a real
-# predecessor at the same depth is preferred to the union containing it.
-.lineage_aggregate_rank <- function() 500L
 
 # (code, predecessor) pairs read from the `successor` list of every polity
 # whose `polity_type` is `"aggregate"`; none when `polities` has no such
@@ -537,12 +494,6 @@ resolve_polity_lineage <- function(
     tidyr::unnest_longer(code) |>
     dplyr::mutate(code = stringr::str_trim(code)) |>
     dplyr::filter(code != "")
-}
-
-# Zero-padded so `path` sorts as a lexicographic path rather than a string in
-# which "10" precedes "2".
-.lineage_pad <- function(rank) {
-  formatC(as.integer(rank), width = 3L, flag = "0")
 }
 
 # The nearest answer per pair: fewest predecessor steps, then the edge order.

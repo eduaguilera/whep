@@ -265,37 +265,19 @@ resolve_polity_label <- function(
   }
 }
 
-# Whether a source label carries a bracketed qualifier (a truncated one too).
-# Such a label may match a polity NAME only when the name carries the same
-# qualifier: "(excl ...)", "(incl ...)" and "(former)" name a different
-# territory from the bare name.
-.has_label_qualifier <- function(x) {
-  grepl("[([]", x)
-}
-
-# Labels the canonical-name route must refuse, derived from the crosswalk rather
-# than listed here.
-#
-# An area the crosswalk leaves `unmapped` has no polity to attribute to, and
-# letting a name lookup supply one behind its back is the second-authority
-# problem again. Today that is exactly one area: FAOSTAT 351 "China", the
-# aggregate of mainland (41), Hong Kong (96), Macao (128) and Taiwan (214), each
-# of which reports separately. The name route resolved it anyway, because
-# polity-name normalisation drops a NAME's parenthesised qualifier -- the rule
-# that lets
-# "Zimbabwe (1900-1953)" answer to "zimbabwe" also folds CHN-1950-2025
-# "China (PRC)" onto "china" -- which attributes aggregate rows to the mainland
-# polity and double-counts them against 41 + 96 + 128 + 214.
-#
-# The ALIAS route is untouched. A curator who decides what a given source means
-# by "China" still wins, and that is where such a decision belongs.
-.refused_polity_label_names <- function() {
-  cw <- polity_area_crosswalk
-  unmapped <- cw[!is.na(cw$mapping_status) & cw$mapping_status == "unmapped", ]
-  names <- c(unmapped$area_name, unmapped$legacy_polity_name)
-  # Both keys: the label key refuses the area's own label verbatim, the name
-  # key the bare form an unqualified label meets on the name route.
-  unique(stats::na.omit(c(.norm_polity_label(names), .norm_polity_name(names))))
+.recycle_label_arg <- function(x, n, nm) {
+  if (is.null(x)) {
+    return(rep(NA, n))
+  }
+  if (length(x) == 1L) {
+    return(rep(x, n))
+  }
+  if (length(x) != n) {
+    cli::cli_abort(
+      "{.arg {nm}} must be length 1 or the same length as {.arg label}."
+    )
+  }
+  x
 }
 
 # The resolver over explicit tables, so the rules can be exercised on fixtures
@@ -303,27 +285,14 @@ resolve_polity_label <- function(
 # cross-country names need subnational polities the snapshot does not carry).
 .resolve_polity_label <- function(label, query, back_cast, tables) {
   n <- length(label)
-
-  recycle <- function(x, nm) {
-    if (is.null(x)) {
-      return(rep(NA, n))
-    }
-    if (length(x) == 1L) {
-      return(rep(x, n))
-    }
-    if (length(x) != n) {
-      cli::cli_abort(
-        "{.arg {nm}} must be length 1 or the same length as {.arg label}."
-      )
-    }
-    x
-  }
-  source <- recycle(query$source, "source")
-  year <- recycle(query$year, "year")
-  item <- recycle(query$item, "item")
-  unit <- recycle(query$unit, "unit")
-  indicator <- recycle(query$indicator, "indicator")
-  country <- toupper(trimws(as.character(recycle(query$country, "country"))))
+  source <- .recycle_label_arg(query$source, n, "source")
+  year <- .recycle_label_arg(query$year, n, "year")
+  item <- .recycle_label_arg(query$item, n, "item")
+  unit <- .recycle_label_arg(query$unit, n, "unit")
+  indicator <- .recycle_label_arg(query$indicator, n, "indicator")
+  country <- toupper(trimws(as.character(
+    .recycle_label_arg(query$country, n, "country")
+  )))
 
   # Read before any subsetting, which would drop the attribute.
   label_key_of <- .alias_label_key(tables$aliases)
@@ -352,171 +321,59 @@ resolve_polity_label <- function(
   alias_key <- label_key_of(aliases$source_label)
   label_key <- label_key_of(label)
 
-  # Identity fallbacks, tried only after the alias route misses.
-  #
-  # A DEAD POLITY MUST NOT BE A RESOLUTION CANDIDATE, for the same reason
-  # `data-raw/table_mappings.R` filters them out of the crosswalk build: upstream
-  # retires a polity when a finer or corrected split supersedes it, and both rows
-  # stay in the published `polities` table because looking up a code you already
-  # hold is legitimate. What must not happen is resolving TO one.
-  #
-  # Only the INFERENCE routes below are filtered. The alias route is not: an alias
-  # names a code explicitly, and a curator who decided a label means a particular
-  # polity has made that decision whatever its status.
-  #
-  # Unfiltered, a corrected period and the row it corrected both cover the same
-  # year, the ambiguity guard cannot separate them, and the label resolves to
-  # nothing. Measured after the #530 re-sync: `CAN-1948-2025` (retired) sat beside
-  # `CAN-1949-2025`, and the same shape held for BRA, ARG, AGO, GRC and IRQ --
-  # 234 of `mueller_synthetic_n`'s 5,043 rows unresolvable, every one of them with
-  # exactly one LIVE candidate.
-  #
-  # `polities` is an sf data frame and sf is only suggested, so the attribute
-  # columns are taken by name rather than through `sf::st_drop_geometry()`.
-  # `.polity_is_live()` is the package's one reading of which rows are dead.
+  # Only live polities are candidates on inference routes (alias rules name a
+  # polity explicitly). Attribute columns are taken by name so sf stays
+  # optional.
   alive <- .polity_is_live(periods$wiki_status)
-  pol <- data.frame(
-    polity_code = periods$polity_code[alive],
+  live_iso <- toupper(trimws(periods$iso3_code[alive]))
+  live_codes <- periods$polity_code[alive]
+  pol <- tibble::tibble(
+    polity_code = live_codes,
     start_year = periods$start_year[alive],
     end_year = periods$end_year[alive],
-    country = .polity_country(
-      periods$polity_code[alive],
-      periods$iso3_code[alive]
-    ),
-    stringsAsFactors = FALSE
+    country = dplyr::if_else(
+      is.na(live_iso) | live_iso == "",
+      sub("-.*", "", live_codes),
+      live_iso
+    )
   )
-  # The exclusive upper bound the year test below compares against: EXCLUSIVE AT
-  # A SUCCESSION, INCLUSIVE AT AN OPEN END, the same reading
-  # `.polity_join_end_year()` gives `add_polity_code()` (#577). Read strictly
-  # exclusively, the label route answered `NA` for every polity whose interval
-  # ends at the open-period sentinel -- 203 of the 204 present-day countries in
-  # `gleam_geographic_hierarchy` at 2025 -- while the numeric route resolved them
-  # normally (#712).
-  #
-  # Openness is ABSENCE OF A SUCCESSOR, not `end_year == max(end_year)`. The year
-  # test would widen a period that ends at the maximum AND is succeeded, and that
-  # is what puts two candidates on a succession year; `.open_polity_codes()`
-  # already excludes the handed-over periods, so the widening can only add years
-  # nothing else claims.
+  # Exclusive at a succession, inclusive at an open end (#577, #712).
   pol$join_end_year <- .polity_join_end_year(
     pol$end_year,
     NA_integer_,
     pol$polity_code %in% .open_polity_codes(periods)
   )
-  # Two keys per polity name: without its own qualifier, for an unqualified
-  # label, and with it, for a label that carries one (`by_name()` below).
-  name_key <- .norm_polity_name(periods$polity_name[alive])
-  name_full_key <- .norm_polity_label(periods$polity_name[alive])
-  qualified <- keeps_qualifiers & .has_label_qualifier(label)
-  # The ISO3 index is what makes this usable for the datasets that motivated it.
-  # The alias map is keyed on the labels curators had to decide about, so a label
-  # that is simply a current ISO3 code is not in it: without this route,
-  # `mueller_synthetic_n`'s `iso3c` column resolved 380 of 5,043 rows -- only the
-  # 11 FAO-style legacy codes the map does carry -- and `crops_manure_n`'s `ISO`
-  # 860 of 31,648. Upstream's matcher resolves "by alias, then ISO/name family +
-  # year containment", so this is the second half of that rule, not a new one.
-  iso_key <- toupper(trimws(periods$iso3_code[alive]))
-  refuse_names <- .refused_polity_label_names()
-  # Names coexisting polities of more than one country carry (#680). Refused
-  # below when the caller gives no country to choose between them.
+  unmapped <- polity_area_crosswalk[
+    !is.na(polity_area_crosswalk$mapping_status) &
+      polity_area_crosswalk$mapping_status == "unmapped",
+  ]
+  refused_raw <- c(unmapped$area_name, unmapped$legacy_polity_name)
+  refuse_names <- unique(stats::na.omit(c(
+    .norm_polity_label(refused_raw),
+    .norm_polity_name(refused_raw)
+  )))
   shared_names <- .cross_country_polity_names(
     pol,
     periods$polity_name[alive],
     periods$polity_type[alive]
   )
+  ctx <- list(
+    label_key = label_key,
+    country = country,
+    year = year,
+    qualified = keeps_qualifiers & grepl("[([]", label),
+    relabelled = corrected$relabelled,
+    pol = pol,
+    name_key = .norm_polity_name(periods$polity_name[alive]),
+    name_full_key = .norm_polity_label(periods$polity_name[alive]),
+    iso_key = live_iso,
+    refuse_names = refuse_names,
+    shared_names = shared_names,
+    alias_key = alias_key,
+    aliases = aliases
+  )
 
-  family <- function(code) sub("-.*", "", code)
-
-  by_name <- function(i) {
-    if (label_key[i] %in% refuse_names) {
-      return(NA_character_)
-    }
-    if (is.na(country[i]) && label_key[i] %in% shared_names) {
-      return(NA_character_)
-    }
-    # A QUALIFIED LABEL NEVER FALLS BACK TO ITS BARE NAME. "australia (excl
-    # victoria)" is not Australia: it may match a polity name only when the
-    # name carries the same qualifier, and otherwise needs an alias of its own.
-    hit <- if (qualified[i]) {
-      which(name_full_key == label_key[i])
-    } else {
-      which(name_key == label_key[i])
-    }
-    # An ISO3 code is only ever three letters, so trying the ISO3 index for
-    # anything longer cannot match and would only widen the failure surface.
-    # Not for a relabelled row: its corrected label is a territory's NAME, and
-    # reading it as an ISO3 code would reopen the code route the correction
-    # exists to bypass.
-    if (
-      length(hit) == 0L &&
-        !corrected$relabelled[i] &&
-        grepl("^[a-z]{3}$", label_key[i])
-    ) {
-      hit <- which(!is.na(iso_key) & iso_key == toupper(label_key[i]))
-    }
-    if (!is.na(country[i])) {
-      hit <- hit[pol$country[hit] %in% country[i]]
-    }
-    if (length(hit) == 0L) {
-      return(NA_character_)
-    }
-    cand <- pol[hit, , drop = FALSE]
-    if (!is.na(year[i])) {
-      cand <- .polity_year_candidates(cand, year[i])
-    }
-    # A MEMBER NEVER CLAIMS ITS CONTAINER'S IDENTITY (whep#1000). Subnational
-    # polities carry their container's ISO3 -- Japan's 46 prefectures all say
-    # `JPN` -- so an ISO3 or name hit can return the container and its members
-    # together, and the guard below would then answer NA for Japan itself.
-    # The containment edge decides which is which: a candidate that is a
-    # member of another candidate, over an edge covering the year, steps
-    # aside. Only the edge decides, never `polity_type`, so a subnational
-    # polity whose container is not among the candidates keeps its own claim.
-    if (nrow(cand) > 1L) {
-      cand <- .drop_contained_candidates(cand, year[i])
-    }
-    # THE AMBIGUITY GUARD IS THE DESIGN. Nested periodisations and known
-    # duplicates make several polities share a normalised name, so resolving by
-    # row order would invent an answer -- which is precisely what the alias map
-    # exists to state explicitly. With no year given, several periods of one
-    # territory are as ambiguous as two different territories.
-    if (nrow(cand) != 1L) {
-      return(NA_character_)
-    }
-
-    # A CURATED RULE THAT SPEAKS ABOUT THIS YEAR OUTRANKS THE NAME, whatever its
-    # source. Falling through on any alias miss lets the name contradict every
-    # rule written for the label; refusing to fall through at all sends labels
-    # that merely carry a source-scoped alias back to NA. What separates the two
-    # is not source but AGREEMENT, so the name answers only where no rule speaks
-    # about that year, or where the rules that do speak agree on the family.
-    # Year-scoped rules are silent outside their span.
-    speaks <- which(alias_key == label_key[i])
-    if (length(speaks) > 0L) {
-      rules <- aliases[speaks, ]
-      # Same half-open rule as the year filter below: a rule bounded on one side
-      # speaks about the years inside that bound, not about every year.
-      rlo <- ifelse(is.na(rules$year_start), -Inf, rules$year_start)
-      rhi <- ifelse(is.na(rules$year_end), Inf, rules$year_end)
-      scoped <- !is.na(rules$year_start) | !is.na(rules$year_end)
-      covering <- !scoped |
-        is.na(year[i]) |
-        (year[i] >= rlo & year[i] <= rhi)
-      fams <- unique(family(rules$polity_code[covering]))
-      if (length(fams) > 0L && !family(cand$polity_code[1]) %in% fams) {
-        return(NA_character_)
-      }
-    }
-    cand$polity_code[1]
-  }
-
-  # Each element's answer depends on nothing but these per-element values and
-  # the tables above, so the routes run once per DISTINCT combination and the
-  # answer is mapped back to every row carrying it. A panel repeats each
-  # label-year many times over -- `crops_manure_n`'s 31,648 rows hold far
-  # fewer distinct ones -- and the per-row loop below is the resolver's cost
-  # (whep#1349). First occurrences are visited in row order, so an abort
-  # names the same first offending row it always did.
+  # Run routes once per distinct query tuple and map back (whep#1349).
   row_key <- vctrs::data_frame(
     label = label,
     source = source,
@@ -530,61 +387,32 @@ resolve_polity_label <- function(
   resolved <- vapply(
     vctrs::vec_unique_loc(row_key),
     function(i) {
-      # An UNROUTED rule's rows belong to no polity: a wrong territory with no
-      # right one to land on. Upstream says to drop them rather than resolve
-      # `correct_label`, so no route gets a turn.
       if (corrected$unrouted[i]) {
         return(NA_character_)
       }
       hit <- which(alias_key == label_key[i])
       if (length(hit) == 0L) {
-        return(by_name(i))
+        return(.resolve_label_by_name(i, ctx))
       }
       cand <- aliases[hit, ]
 
-      # A source-scoped alias applies only to that source.
       keep <- is.na(cand$source) |
         cand$source == "" |
         (!is.na(source[i]) & cand$source == source[i])
       cand <- cand[keep, ]
-      # No applicable rule for this source -- the name route gets its turn, and
-      # its own agreement check decides whether answering would contradict the
-      # rules that do exist.
       if (nrow(cand) == 0L) {
-        return(by_name(i))
+        return(.resolve_label_by_name(i, ctx))
       }
 
-      # A year-scoped alias applies only inside its range. With no year given,
-      # only unscoped aliases can match -- guessing a year would invent an
-      # answer.
-      #
-      # A MISSING BOUND IS UNBOUNDED ON THAT SIDE, not unscoped on both.
-      # Requiring both bounds before honouring either makes a half-open range
-      # do nothing at all: one published alias is `italy | iia | (blank) | 1860
-      # -> SAR-1800-1860`, and with `year_start` empty the 1860 bound would be
-      # ignored, so IIA data labelled "italy" would resolve to Sardinia in the
-      # year 2000. Upstream's validate_alias_chain_overlaps.py applies the same
-      # rule for the same reason.
       lo <- ifelse(is.na(cand$year_start), -Inf, cand$year_start)
       hi <- ifelse(is.na(cand$year_end), Inf, cand$year_end)
       scoped <- !is.na(cand$year_start) | !is.na(cand$year_end)
       in_range <- !scoped |
         (!is.na(year[i]) & year[i] >= lo & year[i] <= hi)
       cand <- cand[in_range, ]
-      # A YEAR mismatch does fall through, unlike the source mismatch above: for
-      # years no alias speaks about, the name route answers correct history
-      # rather than overriding curation. A source-scoped alias claims a label's
-      # meaning for a reporter; a year-scoped one claims it for a span, and
-      # outside that span it is silent, not contradicted.
       if (nrow(cand) == 0L) {
-        return(by_name(i))
+        return(.resolve_label_by_name(i, ctx))
       }
-      # An indicator-scoped alias applies only to rows carrying that indicator
-      # (whep-polities #703). Upstream never lets a blank and a scoped rule, or
-      # two rules with one scope, claim the same label, source and year, so at
-      # most one candidate survives. A split that leaves this row's indicator
-      # out answers `NA` and does NOT fall through to the name route: the
-      # unit's name would send crop rows back onto the post-split polygon.
       cand <- .alias_rules_for_indicator(
         cand,
         indicator[i],
@@ -594,10 +422,6 @@ resolve_polity_label <- function(
         return(NA_character_)
       }
 
-      # Most specific first: year-scoped, then source-scoped, then narrower
-      # span. A half-open range counts as scoped and gets an infinite span, so
-      # it outranks a rule with no bounds at all and loses to any rule bounded
-      # on both sides.
       lo <- ifelse(is.na(cand$year_start), -Inf, cand$year_start)
       hi <- ifelse(is.na(cand$year_end), Inf, cand$year_end)
       scoped <- !is.na(cand$year_start) | !is.na(cand$year_end)
@@ -621,6 +445,63 @@ resolve_polity_label <- function(
     ]
   )
   resolved
+}
+
+.resolve_label_by_name <- function(i, ctx) {
+  key_i <- ctx$label_key[i]
+  if (key_i %in% ctx$refuse_names) {
+    return(NA_character_)
+  }
+  if (is.na(ctx$country[i]) && key_i %in% ctx$shared_names) {
+    return(NA_character_)
+  }
+  # Qualified labels match only polity names carrying the same qualifier.
+  hit <- if (ctx$qualified[i]) {
+    which(ctx$name_full_key == key_i)
+  } else {
+    which(ctx$name_key == key_i)
+  }
+  if (
+    length(hit) == 0L &&
+      !ctx$relabelled[i] &&
+      grepl("^[a-z]{3}$", key_i)
+  ) {
+    hit <- which(!is.na(ctx$iso_key) & ctx$iso_key == toupper(key_i))
+  }
+  if (!is.na(ctx$country[i])) {
+    hit <- hit[ctx$pol$country[hit] %in% ctx$country[i]]
+  }
+  if (length(hit) == 0L) {
+    return(NA_character_)
+  }
+  cand <- ctx$pol[hit, , drop = FALSE]
+  if (!is.na(ctx$year[i])) {
+    cand <- .polity_year_candidates(cand, ctx$year[i])
+  }
+  if (nrow(cand) > 1L) {
+    cand <- .drop_contained_candidates(cand, ctx$year[i])
+  }
+  if (nrow(cand) != 1L) {
+    return(NA_character_)
+  }
+
+  # A curated rule speaking about this year outranks the name unless it agrees
+  # on the polity family.
+  speaks <- which(ctx$alias_key == key_i)
+  if (length(speaks) > 0L) {
+    rules <- ctx$aliases[speaks, ]
+    rlo <- ifelse(is.na(rules$year_start), -Inf, rules$year_start)
+    rhi <- ifelse(is.na(rules$year_end), Inf, rules$year_end)
+    scoped <- !is.na(rules$year_start) | !is.na(rules$year_end)
+    covering <- !scoped |
+      is.na(ctx$year[i]) |
+      (ctx$year[i] >= rlo & ctx$year[i] <= rhi)
+    fams <- unique(sub("-.*", "", rules$polity_code[covering]))
+    if (length(fams) > 0L && !sub("-.*", "", cand$polity_code[1]) %in% fams) {
+      return(NA_character_)
+    }
+  }
+  cand$polity_code[1]
 }
 
 # Relabel the rows a source files under another territory's label for one item
@@ -661,20 +542,18 @@ resolve_polity_label <- function(
   original <- key(label)
   rule_key <- key(rules$source_label)
   year <- suppressWarnings(as.integer(year))
-  scope <- function(x) {
-    if (is.null(x)) rep(NA_character_, n) else rep_len(as.character(x), n)
+  unit <- rep_len(as.character(unit %||% NA_character_), n)
+  indicator <- rep_len(as.character(indicator %||% NA_character_), n)
+  rule_unit <- if ("unit" %in% names(rules)) {
+    as.character(rules$unit)
+  } else {
+    rep(NA_character_, nrow(rules))
   }
-  rule_scope <- function(column) {
-    if (column %in% names(rules)) {
-      as.character(rules[[column]])
-    } else {
-      rep(NA_character_, nrow(rules))
-    }
+  rule_indicator <- if ("indicator" %in% names(rules)) {
+    as.character(rules$indicator)
+  } else {
+    rep(NA_character_, nrow(rules))
   }
-  unit <- scope(unit)
-  indicator <- scope(indicator)
-  rule_unit <- rule_scope("unit")
-  rule_indicator <- rule_scope("indicator")
   # `lapply()`, not `purrr::map()`: map would wrap the classed abort below in
   # its own indexed error class.
   hits <- lapply(seq_len(nrow(rules)), function(r) {
@@ -716,8 +595,9 @@ resolve_polity_label <- function(
   relabelled <- none
   relabelled[rows] <- TRUE
   unrouted <- none
+  # `UNROUTED` sentinel marks rows belonging to no polity (whep-polities #692).
   unrouted[rows] <- rep(
-    rules$polity_code %in% .label_item_unrouted,
+    rules$polity_code %in% "UNROUTED",
     lengths(hits)
   )
   list(label = label, relabelled = relabelled, unrouted = unrouted)
@@ -739,10 +619,6 @@ resolve_polity_label <- function(
     class = "whep_error_unscoped_label_item_correction"
   )
 }
-
-# The `polity_code` whep-polities writes on a label-item rule whose rows belong
-# to no polity (#692, `matchlib.LABEL_ITEM_UNROUTED`).
-.label_item_unrouted <- "UNROUTED"
 
 # The alias rules a caller asked for. `disposition` arrived with whep-polities
 # #667: empty for an observed territory, `"back_cast"` where the source
@@ -781,29 +657,19 @@ resolve_polity_label <- function(
     return(cand)
   }
   if (is.na(indicator)) {
-    .abort_unscoped_alias(where, unique(scope[scoped]))
+    scopes <- unique(scope[scoped])
+    cli::cli_abort(
+      c(
+        "{.val {where[['label']]}} ({where[['source']]}, {where[['year']]}) is
+        routed per indicator.",
+        x = "Its alias rules are scoped on indicator {.val {scopes}}, and the
+        caller gave none.",
+        i = "Pass {.arg indicator} to {.fn resolve_polity_label} for these rows."
+      ),
+      class = "whep_error_unscoped_indicator_alias"
+    )
   }
   cand[!scoped | scope == as.character(indicator), , drop = FALSE]
-}
-
-.abort_unscoped_alias <- function(where, scopes) {
-  cli::cli_abort(
-    c(
-      "{.val {where[['label']]}} ({where[['source']]}, {where[['year']]}) is
-      routed per indicator.",
-      x = "Its alias rules are scoped on indicator {.val {scopes}}, and the
-      caller gave none.",
-      i = "Pass {.arg indicator} to {.fn resolve_polity_label} for these rows."
-    ),
-    class = "whep_error_unscoped_indicator_alias"
-  )
-}
-
-# The country a polity belongs to, for restricting the name route: its ISO3
-# code, and its code prefix where upstream records none.
-.polity_country <- function(polity_code, iso3_code) {
-  iso <- toupper(trimws(iso3_code))
-  dplyr::if_else(is.na(iso) | iso == "", sub("-.*", "", polity_code), iso)
 }
 
 # Normalised names that live polities of two different countries carry AT THE
