@@ -1318,11 +1318,11 @@ read_soil_texture_fao <- function(
 
 # Gap-fill cells in the target grid missing from the aggregated hydraulic grid
 # from the nearest available neighbour, one property at a time via the shared
-# .gapfill_soil() (which fills a single value column), then rejoin. Each
-# property's no-neighbour fallback is its central-texture (loam) reference from
-# soil_hydraulic_by_texture, never the pH reader's neutral 7.0 (which is
-# impossible for a volumetric fraction in (0, 1) and would corrupt the ICBM
-# moisture modifier downstream).
+# Gap-fill all three soil hydraulic properties in one pass over the shared
+# coordinate grid. Each property's no-neighbour fallback is its central-texture
+# (loam) reference from soil_hydraulic_by_texture, never the pH reader's neutral
+# 7.0 (which is impossible for a volumetric fraction in (0, 1) and would corrupt
+# the ICBM moisture modifier downstream).
 .gapfill_soil_hydraulic <- function(grid, country_grid) {
   loam <- whep::soil_hydraulic_by_texture |>
     dplyr::filter(.data$usda_texture_class == "loam")
@@ -1331,18 +1331,35 @@ read_soil_texture_fao <- function(
     t_wilt = loam$wilting_point,
     porosity = loam$porosity
   )
-  filled <- purrr::imap(fallbacks, function(fallback, col) {
-    single <- dplyr::rename(grid, soil_ph = dplyr::all_of(col))
-    single <- dplyr::select(single, "lon", "lat", "soil_ph")
-    .gapfill_soil(
-      single,
-      country_grid,
-      fallback = fallback,
-      label = "soil hydraulic"
-    ) |>
-      dplyr::rename("{col}" := "soil_ph")
-  })
-  purrr::reduce(filled, dplyr::inner_join, by = c("lon", "lat"))
+  cols <- names(fallbacks)
+  missing <- country_grid |>
+    dplyr::select("lon", "lat") |>
+    dplyr::distinct() |>
+    dplyr::anti_join(grid, by = c("lon", "lat"))
+  if (nrow(missing) == 0L) {
+    return(dplyr::select(grid, "lon", "lat", dplyr::all_of(cols)))
+  }
+  cli::cli_alert_info("Gap-filling {nrow(missing)} soil hydraulic cells...")
+  filled_vals <- .fill_soil_cells_multi(
+    missing$lon,
+    missing$lat,
+    grid$lon,
+    grid$lat,
+    as.list(grid[, cols, drop = FALSE]),
+    max_search = 100L,
+    fallbacks = fallbacks
+  )
+  filled <- tibble::tibble(
+    lon = missing$lon,
+    lat = missing$lat,
+    t_field = filled_vals$t_field,
+    t_wilt = filled_vals$t_wilt,
+    porosity = filled_vals$porosity
+  )
+  dplyr::bind_rows(
+    dplyr::select(grid, "lon", "lat", dplyr::all_of(cols)),
+    filled
+  )
 }
 
 # Reclassify the HWSD map-unit raster to a per-cell numeric attribute
@@ -1796,57 +1813,97 @@ read_soil_texture_fao <- function(
 ) {
   missing <- country_grid |>
     dplyr::select("lon", "lat") |>
-    # Border cells occur once per overlapping polity in the country grid, but
-    # soil properties are cell-level. Fill each coordinate once or the three
-    # hydraulic-property joins multiply duplicate rows cartesianly.
     dplyr::distinct() |>
     dplyr::anti_join(soil_grid, by = c("lon", "lat"))
   if (nrow(missing) == 0) {
     return(soil_grid)
   }
   cli::cli_alert_info("Gap-filling {nrow(missing)} {label} cells...")
-  filled <- purrr::map2(
+  vals <- .fill_soil_cells_multi(
     missing$lon,
     missing$lat,
-    .fill_soil_cell,
-    soil_grid = soil_grid,
+    soil_grid$lon,
+    soil_grid$lat,
+    list(soil_ph = soil_grid$soil_ph),
     max_search = max_search,
-    fallback = fallback
+    fallbacks = c(soil_ph = fallback)
+  )$soil_ph
+  dplyr::bind_rows(
+    soil_grid,
+    tibble::tibble(lon = missing$lon, lat = missing$lat, soil_ph = vals)
   )
-  dplyr::bind_rows(soil_grid, dplyr::bind_rows(filled))
 }
 
-# Fill one missing cell's value from its nearest available HWSD neighbours,
-# searching outward in 0.5-degree rings; falls back to `fallback` when nothing
-# is found within `max_search` rings.
-.fill_soil_cell <- function(m_lon, m_lat, soil_grid, max_search, fallback) {
-  for (radius in seq_len(max_search)) {
-    neighbours <- soil_grid |>
-      dplyr::filter(
-        abs(.data$lon - m_lon) <= radius * 0.5,
-        abs(.data$lat - m_lat) <= radius * 0.5
-      )
-    if (nrow(neighbours) > 0) {
-      ph_val <- neighbours |>
-        dplyr::mutate(
-          dist = pmax(
-            sqrt((.data$lon - m_lon)^2 + (.data$lat - m_lat)^2),
-            0.01
-          ),
-          w = 1.0 / .data$dist^2
-        ) |>
-        dplyr::summarise(
-          ph = stats::weighted.mean(.data$soil_ph, w = .data$w)
-        ) |>
-        dplyr::pull("ph")
-      return(tibble::tibble(
-        lon = m_lon,
-        lat = m_lat,
-        soil_ph = round(ph_val, 2)
-      ))
+.fill_soil_cells_multi <- function(
+  m_lon,
+  m_lat,
+  s_lon,
+  s_lat,
+  val_list,
+  max_search,
+  fallbacks
+) {
+  n_miss <- length(m_lon)
+  col_names <- names(val_list)
+  n_cols <- length(col_names)
+  out <- lapply(col_names, function(nm) {
+    rep(as.numeric(fallbacks[[nm]]), n_miss)
+  })
+  names(out) <- col_names
+  valid <- is.finite(s_lon) & is.finite(s_lat)
+  if (!any(valid) || n_miss == 0L) {
+    return(out)
+  }
+  if (!all(valid)) {
+    s_lon <- s_lon[valid]
+    s_lat <- s_lat[valid]
+    val_list <- lapply(val_list, function(v) v[valid])
+  }
+  max_dist <- as.numeric(max_search) * 0.5
+  for (i in seq_len(n_miss)) {
+    lon_i <- m_lon[[i]]
+    lat_i <- m_lat[[i]]
+    if (!is.finite(lon_i) || !is.finite(lat_i)) {
+      next
+    }
+    dx <- s_lon - lon_i
+    dy <- s_lat - lat_i
+    cheb <- pmax(abs(dx), abs(dy))
+    min_c <- min(cheb)
+    if (min_c > max_dist) {
+      next
+    }
+    r <- max(1, ceiling(min_c * 2))
+    if (r > 1 && min_c <= (r - 1) * 0.5) {
+      r <- r - 1
+    } else if (min_c > r * 0.5) {
+      r <- r + 1
+    }
+    if (r > max_search) {
+      next
+    }
+    idx <- which(cheb <= r * 0.5)
+    d <- pmax(sqrt(dx[idx]^2 + dy[idx]^2), 0.01)
+    w <- 1 / (d * d)
+    w_sum <- sum(w)
+    for (k in seq_len(n_cols)) {
+      out[[k]][[i]] <- round(sum(val_list[[k]][idx] * w) / w_sum, 2)
     }
   }
-  tibble::tibble(lon = m_lon, lat = m_lat, soil_ph = fallback)
+  out
+}
+
+.fill_soil_cell <- function(m_lon, m_lat, soil_grid, max_search, fallback) {
+  val <- .fill_soil_cells_multi(
+    m_lon,
+    m_lat,
+    soil_grid$lon,
+    soil_grid$lat,
+    list(soil_ph = soil_grid$soil_ph),
+    max_search = max_search,
+    fallbacks = c(soil_ph = fallback)
+  )$soil_ph
+  tibble::tibble(lon = m_lon, lat = m_lat, soil_ph = val)
 }
 
 # Toy fixture for a runnable example (one cell).

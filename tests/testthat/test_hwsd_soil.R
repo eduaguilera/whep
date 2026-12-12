@@ -1858,3 +1858,30 @@ testthat::test_that("read_hwsd_topsoil_mass rejects an unknown method", {
     class = "rlang_error"
   )
 })
+
+testthat::test_that(".gapfill_soil_hydraulic matches IDW interpolation and skips NA coords", {
+  grid <- tibble::tribble(
+    ~lon,      ~lat,  ~t_field, ~t_wilt, ~porosity,
+    0.25,      0.25,  0.20,     0.10,    0.40,
+    1.25,      0.25,  0.40,     0.20,    0.50,
+    0.75,      0.75,  0.30,     0.15,    0.45,
+    NA_real_,  0.25,  0.99,     0.99,    0.99
+  )
+  country <- tibble::tribble(
+    ~lon, ~lat,
+    0.25, 0.25,
+    0.75, 0.25,
+    89.75, 89.75
+  )
+  out <- suppressMessages(whep:::.gapfill_soil_hydraulic(grid, country))
+  near <- dplyr::filter(out, .data$lon == 0.75, .data$lat == 0.25)
+  testthat::expect_equal(near$t_field, round((0.20 + 0.40 + 0.30) / 3, 2))
+  testthat::expect_equal(near$t_wilt, round((0.10 + 0.20 + 0.15) / 3, 2))
+  testthat::expect_equal(near$porosity, round((0.40 + 0.50 + 0.45) / 3, 2))
+  loam <- whep::soil_hydraulic_by_texture |>
+    dplyr::filter(.data$usda_texture_class == "loam")
+  far <- dplyr::filter(out, .data$lon == 89.75, .data$lat == 89.75)
+  testthat::expect_equal(far$t_field, loam$field_capacity)
+  testthat::expect_equal(far$t_wilt, loam$wilting_point)
+  testthat::expect_equal(far$porosity, loam$porosity)
+})
