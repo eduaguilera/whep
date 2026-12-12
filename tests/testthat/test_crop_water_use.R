@@ -214,3 +214,59 @@ testthat::test_that("a year with no stand fractions aborts, not vanishes", {
     c(2010L, 2011L)
   )
 })
+
+testthat::test_that("build_crop_water_use runs natively on polity_code without area_code", {
+  data_area <- .cwu_data()
+  area_grid <- whep::build_crop_water_use(data = data_area, resolution = "grid")
+  area_pol <- whep::build_crop_water_use(
+    data = data_area,
+    resolution = "polity"
+  )
+
+  code_map <- c("1" = "ARM-1991-2025")
+  data_pol <- data_area
+  data_pol$country_grid <- data_pol$country_grid |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  testthat::expect_false("area_code" %in% names(data_pol$country_grid))
+
+  pol_grid <- whep::build_crop_water_use(data = data_pol, resolution = "grid")
+  pol_agg <- whep::build_crop_water_use(data = data_pol, resolution = "polity")
+
+  testthat::expect_true("polity_code" %in% names(pol_grid))
+  testthat::expect_false("area_code" %in% names(pol_grid))
+  testthat::expect_true("polity_code" %in% names(pol_agg))
+  testthat::expect_false("area_code" %in% names(pol_agg))
+
+  # Conservation: cell-depth == stand-depth * stand_frac
+  testthat::expect_equal(
+    pol_grid$airrig_cell_mm,
+    pol_grid$airrig_stand_mm * pol_grid$stand_frac,
+    tolerance = 1e-12
+  )
+  # Numeric parity with area_code run
+  area_cmp <- area_pol |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::arrange(.data$polity_code, .data$year, .data$month, .data$band)
+  pol_cmp <- dplyr::arrange(
+    pol_agg,
+    .data$polity_code,
+    .data$year,
+    .data$month,
+    .data$band
+  )
+  testthat::expect_equal(
+    pol_cmp$airrig_stand_mm,
+    area_cmp$airrig_stand_mm,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    pol_cmp$airrig_cell_mm,
+    area_cmp$airrig_cell_mm,
+    tolerance = 1e-12
+  )
+})

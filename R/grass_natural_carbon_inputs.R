@@ -312,7 +312,7 @@ build_grass_natural_carbon_inputs <- function(
       method_grazed_area = grazed_basis
     ) |>
     .gn_finalise(resolution, d$land_use) |>
-    .add_reporting_polity_columns()
+    .balance_polity_tail()
 }
 
 # -- Input resolution ---------------------------------------------------------
@@ -794,6 +794,7 @@ build_grass_natural_carbon_inputs <- function(
   net <- .gn_net_c_class(d$net_c, "grassland") |>
     .gn_attach_polity(d$country_grid) |>
     .gn_extend_to_luh2(d$land_use, d$excreta, basis)
+  geo_key <- .spatial_geo_key(net)
   net |>
     .gn_grazing_terms(d, method_grazing, basis, grazed_basis) |>
     dplyr::mutate(
@@ -810,7 +811,7 @@ build_grass_natural_carbon_inputs <- function(
     dplyr::select(
       "lon",
       "lat",
-      "area_code",
+      dplyr::all_of(geo_key),
       "year",
       "land_use",
       "c_input_mgc_ha_yr",
@@ -838,6 +839,7 @@ build_grass_natural_carbon_inputs <- function(
     ))
   }
   .gn_check_whep_grazing(d, net$year)
+  geo_key <- .spatial_geo_key(net)
   net |>
     dplyr::left_join(
       # `charged = net` and `grazed_basis` are whep#1011: which grassland
@@ -850,7 +852,7 @@ build_grass_natural_carbon_inputs <- function(
         net,
         grazed_basis
       ),
-      by = c("area_code", "year")
+      by = c(geo_key, "year")
     ) |>
     dplyr::left_join(
       # `charged = net` and `basis` are whep#1051: which grassland hectares the
@@ -858,7 +860,7 @@ build_grass_natural_carbon_inputs <- function(
       # branch -- "lpjml" returns excreta_c = 0 above, so there is nothing to
       # divide and the basis cannot change a number on that path.
       .gn_excreta_density(d$excreta, d$land_use, d$country_grid, net, basis),
-      by = c("area_code", "year")
+      by = c(geo_key, "year")
     ) |>
     dplyr::mutate(
       grazed_c = dplyr::coalesce(.data$grazed_c_mgc_ha_yr, 0),
@@ -1067,13 +1069,14 @@ build_grass_natural_carbon_inputs <- function(
   charged = NULL,
   basis = "luh2_grassland"
 ) {
-  grazed_c <- .gn_grazed_mass(intake, grass_access_shares()$w_c_dm)
+  geo_key <- .balance_geo_key(land_use, country_grid, charged)
+  grazed_c <- .gn_grazed_mass(intake, grass_access_shares()$w_c_dm, geo_key)
   total_area <- .gn_grass_area(land_use, country_grid)
   charged_area <- .gn_grass_area(land_use, country_grid, charged)
   .gn_report_grazed_area(grazed_c, total_area, charged_area, basis)
   grass_area <- if (basis == "charged_grassland") charged_area else total_area
   grazed_c |>
-    dplyr::inner_join(grass_area, by = c("area_code", "year")) |>
+    dplyr::inner_join(grass_area, by = c(geo_key, "year")) |>
     dplyr::mutate(
       grazed_c_mgc_ha_yr = dplyr::if_else(
         .data$grass_area_ha > 0,
@@ -1081,7 +1084,7 @@ build_grass_natural_carbon_inputs <- function(
         0
       )
     ) |>
-    dplyr::select("area_code", "year", "grazed_c_mgc_ha_yr") |>
+    dplyr::select(dplyr::all_of(c(geo_key, "year", "grazed_c_mgc_ha_yr"))) |>
     .gn_check_grazed_mass(grazed_c, charged_area, basis)
 }
 
@@ -1091,11 +1094,12 @@ build_grass_natural_carbon_inputs <- function(
 # when no grass was grazed at all -- a zero share is not a finding, and a zero
 # total would make the percentage NaN.
 .gn_report_grazed_area <- function(grazed_c, total_area, charged_area, basis) {
+  geo_key <- .spatial_geo_key(total_area)
   gap <- total_area |>
-    dplyr::inner_join(grazed_c, by = c("area_code", "year")) |>
+    dplyr::inner_join(grazed_c, by = c(geo_key, "year")) |>
     dplyr::left_join(
       dplyr::rename(charged_area, charged_ha = "grass_area_ha"),
-      by = c("area_code", "year")
+      by = c(geo_key, "year")
     ) |>
     dplyr::mutate(charged_ha = dplyr::coalesce(.data$charged_ha, 0)) |>
     dplyr::filter(.data$charged_ha < .data$grass_area_ha)
@@ -1131,9 +1135,10 @@ build_grass_natural_carbon_inputs <- function(
   if (basis == "luh2_grassland") {
     return(density)
   }
+  geo_key <- .spatial_geo_key(density)
   bad <- density |>
-    dplyr::inner_join(grazed_c, by = c("area_code", "year")) |>
-    dplyr::inner_join(charged_area, by = c("area_code", "year")) |>
+    dplyr::inner_join(grazed_c, by = c(geo_key, "year")) |>
+    dplyr::inner_join(charged_area, by = c(geo_key, "year")) |>
     dplyr::filter(.data$grass_area_ha > 0) |>
     dplyr::mutate(
       removed_c_mg = .data$grazed_c_mgc_ha_yr * .data$grass_area_ha
@@ -1146,7 +1151,7 @@ build_grass_natural_carbon_inputs <- function(
     cli::cli_abort(c(
       "{.val {basis}} must take from every polity its whole grazed carbon,
        but {nrow(bad)} polity-year{?s} do{?es/} not.",
-      i = "Worst: {.val {bad$area_code[1]}} at {.val {bad$year[1]}},
+      i = "Worst: {.val {bad[[geo_key]][1]}} at {.val {bad$year[1]}},
            {round(bad$removed_c_mg[1], 3)} against
            {round(bad$grazed_c_mg[1], 3)} MgC."
     ))
@@ -1163,7 +1168,7 @@ build_grass_natural_carbon_inputs <- function(
 # cell then keeps its whole NPP as litter while `method_c_input` still says
 # `"lpjml_npp_minus_whep_grazing"`, and the charged-mass conservation check
 # holds vacuously over no rows (whep#1034). So the label is asserted first.
-.gn_grazed_mass <- function(intake, w_c_dm) {
+.gn_grazed_mass <- function(intake, w_c_dm, geo_key = "area_code") {
   check_labels_supplied(
     intake,
     "feed_quality",
@@ -1173,17 +1178,23 @@ build_grass_natural_carbon_inputs <- function(
            result; its {.val grass} rows are the carbon grazing removes."
     )
   )
-  intake |>
+  out <- intake |>
     dplyr::filter(.data$feed_quality == "grass") |>
     dplyr::summarise(
       grazed_dm_t = sum(.data$intake_dm_t, na.rm = TRUE),
       .by = c("year", "territory")
-    ) |>
-    dplyr::transmute(
-      area_code = .manure_territory_to_area_code(.data$territory),
-      year = as.integer(.data$year),
-      grazed_c_mg = .data$grazed_dm_t * w_c_dm
     )
+  geo_val <- if (geo_key == "polity_code") {
+    as.character(out$territory)
+  } else {
+    .manure_territory_to_area_code(out$territory)
+  }
+  dplyr::transmute(
+    out,
+    "{geo_key}" := geo_val,
+    year = as.integer(.data$year),
+    grazed_c_mg = .data$grazed_dm_t * w_c_dm
+  )
 }
 
 # Per-cell grassland carbon densities (MgC/ha), both per grassland stand,
@@ -1244,20 +1255,30 @@ build_grass_natural_carbon_inputs <- function(
   charged = NULL,
   basis = "luh2_grassland"
 ) {
+  geo_key <- .balance_geo_key(land_use, country_grid, charged)
   if (is.null(excreta)) {
-    return(tibble::tibble(
+    empty <- tibble::tibble(
       area_code = integer(),
       year = integer(),
       excreta_c_mgc_ha_yr = numeric()
-    ))
+    )
+    if (geo_key == "polity_code") {
+      empty <- dplyr::mutate(
+        empty,
+        polity_code = character(),
+        .before = "year"
+      ) |>
+        dplyr::select(-"area_code")
+    }
+    return(empty)
   }
-  grass_c <- .gn_grass_excreta_mass(excreta)
+  grass_c <- .gn_grass_excreta_mass(excreta, geo_key)
   total_area <- .gn_grass_area(land_use, country_grid)
   charged_area <- .gn_grass_area(land_use, country_grid, charged)
   .gn_report_excreta_area(grass_c, total_area, charged_area, basis)
   grass_area <- if (basis == "charged_grassland") charged_area else total_area
   grass_c |>
-    dplyr::inner_join(grass_area, by = c("area_code", "year")) |>
+    dplyr::inner_join(grass_area, by = c(geo_key, "year")) |>
     dplyr::mutate(
       excreta_c_mgc_ha_yr = dplyr::if_else(
         .data$grass_area_ha > 0,
@@ -1265,7 +1286,7 @@ build_grass_natural_carbon_inputs <- function(
         0
       )
     ) |>
-    dplyr::select("area_code", "year", "excreta_c_mgc_ha_yr") |>
+    dplyr::select(dplyr::all_of(c(geo_key, "year", "excreta_c_mgc_ha_yr"))) |>
     .gn_check_excreta_mass(grass_c, charged_area, basis)
 }
 
@@ -1278,14 +1299,15 @@ build_grass_natural_carbon_inputs <- function(
   if (basis != "luh2_all_grassland" || is.null(excreta)) {
     return(net)
   }
+  geo_key <- .balance_geo_key(net, land_use)
   land_use |>
     dplyr::filter(
       stringr::str_to_lower(.data$land_use) == "grassland",
       .data$area_ha > 0
     ) |>
     dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2)) |>
-    dplyr::distinct(.data$lon, .data$lat, .data$area_code, .data$year) |>
-    dplyr::anti_join(net, by = c("lon", "lat", "area_code", "year")) |>
+    dplyr::distinct(.data$lon, .data$lat, .data[[geo_key]], .data$year) |>
+    dplyr::anti_join(net, by = c("lon", "lat", geo_key, "year")) |>
     dplyr::mutate(npp_c_mgc_ha_yr = 0) |>
     dplyr::bind_rows(net)
 }
@@ -1295,11 +1317,12 @@ build_grass_natural_carbon_inputs <- function(
 # density. Silent when the two agree, which is what a fully covered polity set
 # (and every hand-built fixture) looks like.
 .gn_report_excreta_area <- function(grass_c, total_area, charged_area, basis) {
+  geo_key <- .spatial_geo_key(total_area)
   gap <- total_area |>
-    dplyr::inner_join(grass_c, by = c("area_code", "year")) |>
+    dplyr::inner_join(grass_c, by = c(geo_key, "year")) |>
     dplyr::left_join(
       dplyr::rename(charged_area, charged_ha = "grass_area_ha"),
-      by = c("area_code", "year")
+      by = c(geo_key, "year")
     ) |>
     dplyr::mutate(charged_ha = dplyr::coalesce(.data$charged_ha, 0)) |>
     dplyr::filter(.data$charged_ha < .data$grass_area_ha)
@@ -1333,9 +1356,10 @@ build_grass_natural_carbon_inputs <- function(
   if (basis == "luh2_grassland") {
     return(density)
   }
+  geo_key <- .spatial_geo_key(density)
   bad <- density |>
-    dplyr::inner_join(grass_c, by = c("area_code", "year")) |>
-    dplyr::inner_join(charged_area, by = c("area_code", "year")) |>
+    dplyr::inner_join(grass_c, by = c(geo_key, "year")) |>
+    dplyr::inner_join(charged_area, by = c(geo_key, "year")) |>
     dplyr::filter(.data$grass_area_ha > 0) |>
     dplyr::mutate(
       charged_c_mg = .data$excreta_c_mgc_ha_yr * .data$grass_area_ha
@@ -1348,7 +1372,7 @@ build_grass_natural_carbon_inputs <- function(
     cli::cli_abort(c(
       "{.val {basis}} must charge every polity its whole grazing excreta
        carbon, but {nrow(bad)} polity-year{?s} do{?es/} not.",
-      i = "Worst: {.val {bad$area_code[1]}} at {.val {bad$year[1]}},
+      i = "Worst: {.val {bad[[geo_key]][1]}} at {.val {bad$year[1]}},
            {round(bad$charged_c_mg[1], 3)} against
            {round(bad$excreta_c_mg[1], 3)} MgC."
     ))
@@ -1356,44 +1380,61 @@ build_grass_natural_carbon_inputs <- function(
   density
 }
 
-# Total grazing-excreta carbon (MgC) applied to grassland per polity-year. The
-# applied stream carries land_use "Grassland" and territory on the area_code key.
-.gn_grass_excreta_mass <- function(excreta) {
-  excreta |>
+# Total grazing-excreta carbon (MgC) applied to grassland per polity-year.
+.gn_grass_excreta_mass <- function(excreta, geo_key = "area_code") {
+  out <- excreta |>
     dplyr::filter(.data$land_use == "Grassland") |>
     dplyr::summarise(
       excreta_c_mg = sum(.data$applied_c, na.rm = TRUE),
       .by = c("year", "territory")
-    ) |>
-    dplyr::transmute(
-      area_code = .manure_territory_to_area_code(.data$territory),
-      year = as.integer(.data$year),
-      excreta_c_mg = .data$excreta_c_mg
     )
+  geo_val <- if (geo_key == "polity_code") {
+    as.character(out$territory)
+  } else {
+    .manure_territory_to_area_code(out$territory)
+  }
+  dplyr::transmute(
+    out,
+    "{geo_key}" := geo_val,
+    year = as.integer(.data$year),
+    excreta_c_mg = .data$excreta_c_mg
+  )
 }
 
 # Total grassland area (ha) per polity-year from the land-use layer. The
 # read_luh2_landuse() grid contract has already scaled area_ha by the cell's
 # polity fraction, so the country-grid join only validates the compartment and
 # must not apply that fraction a second time. `cells`, when given, restricts the
-# sum to those (lon, lat, area_code, year) compartments -- the grassland cells
+# sum to those (lon, lat, geo_key, year) compartments -- the grassland cells
 # the excreta density is charged to, as opposed to every grassland hectare LUH2
 # reports.
 .gn_grass_area <- function(land_use, country_grid, cells = NULL) {
+  geo_key <- .balance_geo_key(land_use, country_grid, cells)
   cg <- .normalize_carbon_support(country_grid) |>
-    dplyr::select("lon", "lat", "area_code")
-  grass <- land_use |>
-    dplyr::filter(stringr::str_to_lower(.data$land_use) == "grassland") |>
-    dplyr::inner_join(cg, by = c("lon", "lat", "area_code")) |>
-    dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2))
+    dplyr::select(dplyr::all_of(c("lon", "lat", geo_key)))
+  grass_raw <- dplyr::filter(
+    land_use,
+    stringr::str_to_lower(.data$land_use) == "grassland"
+  )
+  grass <- if (geo_key == "area_code") {
+    dplyr::inner_join(grass_raw, cg, by = c("lon", "lat", "area_code"))
+  } else {
+    join_by <- c("lon", "lat", geo_key)
+    dplyr::inner_join(grass_raw, cg, by = join_by)
+  }
+  grass <- dplyr::mutate(
+    grass,
+    lon = round(.data$lon, 2),
+    lat = round(.data$lat, 2)
+  )
   if (!is.null(cells)) {
-    keys <- c("lon", "lat", "area_code", "year")
+    keys <- c("lon", "lat", geo_key, "year")
     grass <- dplyr::semi_join(grass, dplyr::distinct(cells[keys]), by = keys)
   }
   dplyr::summarise(
     grass,
     grass_area_ha = sum(.data$area_ha),
-    .by = c("area_code", "year")
+    .by = dplyr::all_of(c(geo_key, "year"))
   )
 }
 
@@ -1402,8 +1443,9 @@ build_grass_natural_carbon_inputs <- function(
 # Attach the overlapping polities to each cell via the country grid; a border
 # cell keeps every polity it overlaps.
 .gn_attach_polity <- function(cells, country_grid) {
+  geo_key <- .spatial_geo_key(country_grid)
   cg <- .normalize_carbon_support(country_grid) |>
-    dplyr::select("lon", "lat", "area_code")
+    dplyr::select(dplyr::all_of(c("lon", "lat", geo_key)))
   cells |>
     dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2)) |>
     dplyr::inner_join(
@@ -1439,6 +1481,7 @@ build_grass_natural_carbon_inputs <- function(
   if (resolution == "grid") {
     return(tibble::as_tibble(x))
   }
+  geo_key <- .balance_geo_key(x, land_use)
   class_area <- land_use |>
     dplyr::mutate(
       lon = round(.data$lon, 2),
@@ -1447,12 +1490,12 @@ build_grass_natural_carbon_inputs <- function(
     ) |>
     dplyr::summarise(
       class_area_ha = sum(.data$area_ha),
-      .by = c("lon", "lat", "area_code", "year", "land_use")
+      .by = dplyr::all_of(c("lon", "lat", geo_key, "year", "land_use"))
     )
   x |>
     dplyr::left_join(
       class_area,
-      by = c("lon", "lat", "area_code", "year", "land_use")
+      by = c("lon", "lat", geo_key, "year", "land_use")
     ) |>
     dplyr::mutate(class_area_ha = dplyr::coalesce(.data$class_area_ha, 0)) |>
     dplyr::summarise(
@@ -1471,7 +1514,7 @@ build_grass_natural_carbon_inputs <- function(
       method_c_input = .data$method_c_input[1],
       method_excreta_area = .data$method_excreta_area[1],
       method_grazed_area = .data$method_grazed_area[1],
-      .by = c("area_code", "year", "land_use")
+      .by = dplyr::all_of(c(geo_key, "year", "land_use"))
     ) |>
     tibble::as_tibble()
 }

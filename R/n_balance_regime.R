@@ -103,7 +103,10 @@
   if (method != "yield_split" || is.null(shares)) {
     return(list(shares = shares, residue = NULL, bedding = NULL))
   }
-  parts <- .nb_item_part_factors(items, .nb_residue_item_key())
+  parts <- .nb_item_part_factors(
+    items,
+    .nb_residue_item_key(.spatial_geo_key(items))
+  )
   list(
     shares = shares,
     residue = .nb_residue_weights(parts, data, key),
@@ -287,8 +290,8 @@
 }
 
 # The production-item grain the regime layer is keyed on.
-.nb_regime_item_key <- function() {
-  c("lon", "lat", "area_code", "item_prod_code", "year")
+.nb_regime_item_key <- function(geo_key = "area_code") {
+  c("lon", "lat", geo_key, "item_prod_code", "year")
 }
 
 # NPP rows (production and the N chain's own area) joined to the regime
@@ -304,7 +307,7 @@
       sort(unique(npp$year)),
       data$country_grid %||% .sci_read_country_grid()
     )
-  item_key <- .nb_regime_item_key()
+  item_key <- .nb_regime_item_key(.spatial_geo_key(npp))
   npp |>
     .nb_fresh_production() |>
     dplyr::summarise(
@@ -364,14 +367,17 @@
 # integer codes), so the ratio joins back. Centres sit on .25/.75, which are
 # exact in binary, so the rounding never moves a grid key.
 .nb_round_cell_coords <- function(x) {
-  x |>
+  out <- x |>
     dplyr::mutate(
       lon = round(as.numeric(.data$lon), 2),
       lat = round(as.numeric(.data$lat), 2),
-      area_code = as.integer(.data$area_code),
       item_prod_code = as.integer(.data$item_prod_code),
       year = as.integer(.data$year)
     )
+  if (rlang::has_name(out, "area_code")) {
+    out <- dplyr::mutate(out, area_code = as.integer(.data$area_code))
+  }
+  out
 }
 
 # The regime layer supplies the irrigated fraction; the N chain supplies the
@@ -686,7 +692,7 @@
 # fraction times its residue (root) N per hectare times the part's residue
 # (root) factor. `parts` is .nb_item_part_factors()' result.
 .nb_residue_weights <- function(parts, data, key) {
-  item_key <- .nb_residue_item_key()
+  item_key <- .nb_residue_item_key(.spatial_geo_key(parts))
   values <- .nb_item_residue_n(data, item_key)
   unsplit_items <- dplyr::anti_join(values, parts, by = item_key)
   parts <- dplyr::bind_rows(parts, .nb_rainfed_parts(unsplit_items, item_key))
@@ -720,8 +726,8 @@
 }
 
 # The production-item grain the residue terms are re-evaluated at.
-.nb_residue_item_key <- function() {
-  c(.nb_regime_item_key(), "item_cbs_code")
+.nb_residue_item_key <- function(geo_key = "area_code") {
+  c(.nb_regime_item_key(geo_key), "item_cbs_code")
 }
 
 # Each production item's bedding over both parts as a multiple of its
@@ -732,7 +738,7 @@
   parts |>
     dplyr::summarise(
       bedding_factor = sum(.data$area_frac * .data$residue_factor),
-      .by = dplyr::all_of(.nb_residue_item_key())
+      .by = dplyr::all_of(.nb_residue_item_key(.spatial_geo_key(parts)))
     )
 }
 

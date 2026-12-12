@@ -3055,3 +3055,285 @@ testthat::test_that(".carbon_cell_support and .normalize_carbon_support handle p
     class = "whep_polity_grid_identity"
   )
 })
+
+testthat::test_that("build_carbon_inputs, build_grass_natural_carbon_inputs, and build_carbon_balance run natively on polity_code", {
+  code_map <- c("203" = "ESP-1978-2025", "11" = "AUT-1919-2025")
+  to_polity <- function(df) {
+    df |>
+      dplyr::mutate(
+        polity_code = unname(code_map[as.character(.data$area_code)])
+      ) |>
+      dplyr::select(-"area_code")
+  }
+
+  # 1. Grass/natural carbon inputs on pure polity_code support + land_use
+  country_grid_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~cell_area_frac,
+    -3.75, 40.25, 203L,       1,
+    14.25, 47.75, 11L,        1
+  )
+  net_c <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~land_use,   ~npp_c_mgc_ha_yr, ~net_c_mgc_ha_yr, ~litterfall_c_mgc_ha_yr, ~woody_share,
+    -3.75, 40.25, 2000L, "grassland", 4.0,              3.0,              NA_real_,                NA_real_,
+    -3.75, 40.25, 2000L, "natural",   5.0,              5.0,              4.2,                     0.7,
+    14.25, 47.75, 2000L, "grassland", 3.5,              2.5,              NA_real_,                NA_real_,
+    14.25, 47.75, 2000L, "natural",   6.0,              6.0,              5.1,                     0.8
+  )
+  lu_gn_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~year, ~land_use,   ~area_ha,
+    -3.75, 40.25, 203L,       2000L, "grassland", 100,
+    -3.75, 40.25, 203L,       2000L, "natural",   200,
+    14.25, 47.75, 11L,        2000L, "grassland", 150,
+    14.25, 47.75, 11L,        2000L, "natural",   250
+  )
+  intake_area <- tibble::tribble(
+    ~year, ~territory, ~feed_quality, ~intake_dm_t,
+    2000L, "203",      "grass",       100,
+    2000L, "11",       "grass",       150
+  )
+  intake_pol <- dplyr::mutate(
+    intake_area,
+    territory = unname(code_map[.data$territory])
+  )
+  excreta_area <- tibble::tribble(
+    ~year, ~territory, ~land_use,   ~applied_c,
+    2000L, "203",      "Grassland", 20,
+    2000L, "11",       "Grassland", 30
+  )
+  excreta_pol <- dplyr::mutate(
+    excreta_area,
+    territory = unname(code_map[.data$territory])
+  )
+  gn_area <- whep::build_grass_natural_carbon_inputs(
+    resolution = "polity",
+    data = list(
+      net_c = net_c,
+      country_grid = country_grid_area,
+      land_use = lu_gn_area,
+      livestock_intake = intake_area,
+      excreta = excreta_area
+    )
+  )
+  gn_pol <- whep::build_grass_natural_carbon_inputs(
+    resolution = "polity",
+    data = list(
+      net_c = net_c,
+      country_grid = to_polity(country_grid_area),
+      land_use = to_polity(lu_gn_area),
+      livestock_intake = intake_pol,
+      excreta = excreta_pol
+    )
+  )
+  testthat::expect_true("polity_code" %in% names(gn_pol))
+  testthat::expect_false("area_code" %in% names(gn_pol))
+  gn_area_cmp <- gn_area |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::arrange(.data$polity_code, .data$year, .data$land_use)
+  gn_pol_cmp <- dplyr::arrange(
+    gn_pol,
+    .data$polity_code,
+    .data$year,
+    .data$land_use
+  )
+  testthat::expect_equal(
+    gn_pol_cmp$c_input_mgc_ha_yr,
+    gn_area_cmp$c_input_mgc_ha_yr,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    gn_pol_cmp$humified_fraction,
+    gn_area_cmp$humified_fraction,
+    tolerance = 1e-12
+  )
+
+  # 2. build_carbon_inputs() on pure polity_code cropland + grass_natural
+  cropland_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~item_prod_code, ~year, ~crop_area_ha, ~total_c_input_mgc_ha_yr, ~humified_fraction,
+    -3.75, 40.25, 203L,       "15",            2000L, 120,           2.5,                      0.15,
+    14.25, 47.75, 11L,        "15",            2000L, 80,            3.0,                      0.18
+  )
+  ci_area <- whep::build_carbon_inputs(
+    resolution = "polity",
+    crop_groups = list(method = "none"),
+    data = list(
+      cropland = cropland_area,
+      net_c = net_c,
+      country_grid = country_grid_area,
+      land_use = lu_gn_area,
+      livestock_intake = intake_area,
+      excreta = excreta_area
+    )
+  )
+  ci_pol <- whep::build_carbon_inputs(
+    resolution = "polity",
+    crop_groups = list(method = "none"),
+    data = list(
+      cropland = to_polity(cropland_area),
+      net_c = net_c,
+      country_grid = to_polity(country_grid_area),
+      land_use = to_polity(lu_gn_area),
+      livestock_intake = intake_pol,
+      excreta = excreta_pol
+    )
+  )
+  testthat::expect_true("polity_code" %in% names(ci_pol))
+  testthat::expect_false("area_code" %in% names(ci_pol))
+  ci_area_cmp <- ci_area |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::arrange(.data$polity_code, .data$year, .data$land_use)
+  ci_pol_cmp <- dplyr::arrange(
+    ci_pol,
+    .data$polity_code,
+    .data$year,
+    .data$land_use
+  )
+  testthat::expect_equal(
+    ci_pol_cmp$c_input_mgc_ha_yr,
+    ci_area_cmp$c_input_mgc_ha_yr,
+    tolerance = 1e-12
+  )
+
+  # 3. Multi-year build_carbon_balance() with land-use change on pure polity_code
+  lu_cb_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~land_use,   ~year, ~area_ha,
+    -3.75, 40.25, 203L,       "cropland",  2000L, 100,
+    -3.75, 40.25, 203L,       "grassland", 2000L, 100,
+    -3.75, 40.25, 203L,       "cropland",  2001L, 120,
+    -3.75, 40.25, 203L,       "grassland", 2001L, 80,
+    14.25, 47.75, 11L,        "cropland",  2000L, 50,
+    14.25, 47.75, 11L,        "grassland", 2000L, 150,
+    14.25, 47.75, 11L,        "cropland",  2001L, 60,
+    14.25, 47.75, 11L,        "grassland", 2001L, 140
+  )
+  c_in_cb_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~land_use,   ~year, ~c_input_mgc_ha_yr, ~humified_fraction,
+    -3.75, 40.25, 203L,       "cropland",  2000L, 2.5,                0.15,
+    -3.75, 40.25, 203L,       "grassland", 2000L, 3.8,                0.22,
+    -3.75, 40.25, 203L,       "cropland",  2001L, 2.6,                0.15,
+    -3.75, 40.25, 203L,       "grassland", 2001L, 3.8,                0.22,
+    14.25, 47.75, 11L,        "cropland",  2000L, 3.0,                0.18,
+    14.25, 47.75, 11L,        "grassland", 2000L, 4.2,                0.24,
+    14.25, 47.75, 11L,        "cropland",  2001L, 3.1,                0.18,
+    14.25, 47.75, 11L,        "grassland", 2001L, 4.2,                0.24
+  )
+  clim_cb_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~year, ~climate_modifier,
+    -3.75, 40.25, 203L,       2000L, 1.0,
+    -3.75, 40.25, 203L,       2001L, 1.05,
+    14.25, 47.75, 11L,        2000L, 0.9,
+    14.25, 47.75, 11L,        2001L, 0.95
+  )
+  clay_cb <- tibble::tribble(
+    ~lon,  ~lat,  ~clay_pct,
+    -3.75, 40.25, 22,
+    14.25, 47.75, 28
+  )
+
+  cb_grid_area <- whep::build_carbon_balance(
+    resolution = "grid",
+    data = list(
+      land_use = lu_cb_area,
+      c_inputs = c_in_cb_area,
+      climate = clim_cb_area,
+      clay = clay_cb
+    )
+  )
+  cb_pol_area <- whep::build_carbon_balance(
+    resolution = "polity",
+    data = list(
+      land_use = lu_cb_area,
+      c_inputs = c_in_cb_area,
+      climate = clim_cb_area,
+      clay = clay_cb
+    )
+  )
+  cb_grid_pol <- whep::build_carbon_balance(
+    resolution = "grid",
+    data = list(
+      land_use = to_polity(lu_cb_area),
+      c_inputs = to_polity(c_in_cb_area),
+      climate = to_polity(clim_cb_area),
+      clay = clay_cb
+    )
+  )
+  cb_pol_pol <- whep::build_carbon_balance(
+    resolution = "polity",
+    polity_validity = "flag",
+    data = list(
+      land_use = to_polity(lu_cb_area),
+      c_inputs = to_polity(c_in_cb_area),
+      climate = to_polity(clim_cb_area),
+      clay = clay_cb
+    )
+  )
+
+  testthat::expect_true("polity_code" %in% names(cb_grid_pol))
+  testthat::expect_false("area_code" %in% names(cb_grid_pol))
+  testthat::expect_true("polity_code" %in% names(cb_pol_pol))
+  testthat::expect_false("area_code" %in% names(cb_pol_pol))
+  testthat::expect_true("reporting_polity_out_of_span" %in% names(cb_pol_pol))
+  testthat::expect_false(any(cb_pol_pol$reporting_polity_out_of_span))
+
+  # Conservation 1: LUC carbon transfer sums to 0 within every cell-polity-year
+  luc_sums <- cb_grid_pol |>
+    dplyr::summarise(
+      luc_net = sum(.data$luc_transfer_mgc),
+      .by = c("lon", "lat", "polity_code", "year")
+    )
+  testthat::expect_equal(
+    luc_sums$luc_net,
+    rep(0, nrow(luc_sums)),
+    tolerance = 1e-10
+  )
+
+  # Conservation 2: total C stock and C input conserved from grid -> polity roll-up
+  grid_totals <- cb_grid_pol |>
+    dplyr::summarise(
+      stock_mgc = sum(.data$stock_mgc_ha * .data$area_ha),
+      input_mgc = sum(.data$c_input_mgc_ha * .data$area_ha),
+      .by = c("polity_code", "year")
+    ) |>
+    dplyr::arrange(.data$polity_code, .data$year)
+  pol_totals <- cb_pol_pol |>
+    dplyr::mutate(
+      stock_mgc = .data$stock_mgc_ha * .data$area_ha,
+      input_mgc = .data$c_input_mgc_ha * .data$area_ha
+    ) |>
+    dplyr::arrange(.data$polity_code, .data$year)
+  testthat::expect_equal(
+    pol_totals$stock_mgc,
+    grid_totals$stock_mgc,
+    tolerance = 1e-10
+  )
+  testthat::expect_equal(
+    pol_totals$input_mgc,
+    grid_totals$input_mgc,
+    tolerance = 1e-10
+  )
+
+  # Exact numerical parity with area_code-keyed carbon balance
+  num_cols <- c(
+    "area_ha",
+    "stock_mgc_ha",
+    "mineralization_mgc_ha",
+    "c_input_mgc_ha",
+    "luc_transfer_mgc_ha",
+    "rate_mgc_ha",
+    "son_change_kgn_ha"
+  )
+  cb_area_cmp <- cb_pol_area |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::arrange(.data$polity_code, .data$year)
+  cb_pol_cmp <- dplyr::arrange(cb_pol_pol, .data$polity_code, .data$year)
+  testthat::expect_equal(
+    cb_pol_cmp[num_cols],
+    cb_area_cmp[num_cols],
+    tolerance = 1e-12
+  )
+})

@@ -291,7 +291,11 @@ build_n_boundary_exceedance <- function(
   critical <- .nbx_normalize_critical(critical, metric, land_use, impact_scope)
   .nbx_validate_years(surplus, critical, actual_year, critical_reference_year)
   actual_year <- as.integer(actual_year %||% unique(surplus$year))
-  .check_columns(surplus, .nbx_surplus_required(metric), "surplus")
+  .check_columns(
+    surplus,
+    .nbx_surplus_required(metric, .spatial_geo_key(surplus)),
+    "surplus"
+  )
   .check_columns(
     critical,
     c(
@@ -548,8 +552,8 @@ build_n_boundary_exceedance <- function(
   invisible(TRUE)
 }
 
-.nbx_surplus_required <- function(metric) {
-  base <- c("lon", "lat", "area_code", "item_cbs_code", "year", "area_ha")
+.nbx_surplus_required <- function(metric, geo_key = "area_code") {
+  base <- c("lon", "lat", geo_key, "item_cbs_code", "year", "area_ha")
   if (metric == "input") {
     return(c(base, "n_input_std_t"))
   }
@@ -635,6 +639,7 @@ build_n_boundary_exceedance <- function(
 }
 
 .nbx_prepare_actual <- function(x, metric) {
+  geo_key <- .spatial_geo_key(x)
   mass <- .nbx_actual_mass(x, metric)
   x <- dplyr::mutate(x, actual_n_t = .env$mass)
   keyed <- .nbx_add_cell_key(x, "actual pressure")
@@ -645,7 +650,7 @@ build_n_boundary_exceedance <- function(
     "source_col",
     "lon",
     "lat",
-    "area_code",
+    dplyr::all_of(geo_key),
     "item_cbs_code",
     "year",
     "area_ha",
@@ -672,13 +677,14 @@ build_n_boundary_exceedance <- function(
   if (!rlang::has_name(x, "water_regime")) {
     return(x)
   }
+  geo_key <- .spatial_geo_key(x)
   key <- c(
     "cell_id",
     "source_row",
     "source_col",
     "lon",
     "lat",
-    "area_code",
+    geo_key,
     "item_cbs_code",
     "year"
   )
@@ -2020,12 +2026,14 @@ build_n_boundary_exceedance <- function(
       land_scope_status = "provisional",
       urban_treatment = "included_provisional"
     )
+  geo_key <- .spatial_geo_key(joined)
+  na_geo <- if (geo_key == "polity_code") NA_character_ else NA_integer_
   residual <- joined |>
     dplyr::filter(!.data$attribution_defined) |>
     dplyr::arrange(
       .data$cell_id,
       .data$year,
-      .data$area_code,
+      .data[[geo_key]],
       .data$item_cbs_code
     ) |>
     dplyr::slice_head(
@@ -2033,7 +2041,7 @@ build_n_boundary_exceedance <- function(
       by = c("cell_id", "year", "boundary_component", "water_regime")
     ) |>
     dplyr::mutate(
-      area_code = NA_integer_,
+      "{geo_key}" := na_geo,
       item_cbs_code = NA_integer_,
       area_ha = NA_real_,
       actual_n_t = 0,
@@ -2068,6 +2076,8 @@ build_n_boundary_exceedance <- function(
   if (nrow(valid) == 0L || all(is.na(valid$managed_coverage_state))) {
     return(NULL)
   }
+  geo_key <- .spatial_geo_key(joined)
+  na_geo <- if (geo_key == "polity_code") NA_character_ else NA_integer_
   present <- dplyr::distinct(
     joined,
     .data$cell_id,
@@ -2093,7 +2103,7 @@ build_n_boundary_exceedance <- function(
       by = c("cell_id", "year", "boundary_component")
     ) |>
     dplyr::mutate(
-      area_code = NA_integer_,
+      "{geo_key}" := na_geo,
       item_cbs_code = NA_integer_,
       area_ha = NA_real_,
       actual_n_t = 0,
@@ -2393,10 +2403,11 @@ build_n_boundary_exceedance <- function(
   if (resolution == "grid") {
     return(.nbx_grid_cols(crop))
   }
+  geo_key <- .spatial_geo_key(crop)
   key <- if (resolution == "image_region") {
     c("image_region", "item_cbs_code", "year")
   } else {
-    c("area_code", "item_cbs_code", "year")
+    c(geo_key, "item_cbs_code", "year")
   }
   .nbx_aggregate(crop, key)
 }
@@ -2405,6 +2416,7 @@ build_n_boundary_exceedance <- function(
 # the grassland split it describes the managed allowance only. The extensive
 # allowance is IMAGE's 2010 level, not a threshold: its rows carry no label.
 .nbx_grid_cols <- function(x) {
+  geo_key <- .spatial_geo_key(x)
   extensive <- dplyr::coalesce(x$boundary_component == "extensive", FALSE)
   x$binding_threshold[extensive] <- NA_character_
   x$binding_matches_mi[extensive] <- NA
@@ -2415,7 +2427,7 @@ build_n_boundary_exceedance <- function(
     "source_col",
     "lon",
     "lat",
-    "area_code",
+    dplyr::all_of(geo_key),
     "item_cbs_code",
     "water_regime",
     "year",

@@ -214,7 +214,7 @@ build_carbon_inputs <- function(
   )
   dplyr::bind_rows(d$cropland, d$grass_natural) |>
     .ci_finalise(resolution, data$land_use) |>
-    .add_reporting_polity_columns()
+    .balance_polity_tail()
 }
 
 # -- Input resolution ---------------------------------------------------------
@@ -393,7 +393,13 @@ build_carbon_inputs <- function(
       method_residue_regime = .nb_method_stamp(.data$method_residue_regime),
       method_regime_cn = .nb_method_stamp(.data$method_regime_cn),
       method_manure_placement = .data$method_manure_placement[1],
-      .by = c("lon", "lat", "area_code", "year", "land_use")
+      .by = dplyr::all_of(c(
+        "lon",
+        "lat",
+        .spatial_geo_key(joined),
+        "year",
+        "land_use"
+      ))
     )
 }
 
@@ -424,7 +430,8 @@ build_carbon_inputs <- function(
     }
     return(cropland)
   }
-  join_keys <- c("lon", "lat", "area_code", "item_prod_code")
+  geo_key <- .balance_geo_key(cropland, crop_area)
+  join_keys <- c("lon", "lat", geo_key, "item_prod_code")
   if (rlang::has_name(crop_area, "year")) {
     join_keys <- c(join_keys, "year")
   }
@@ -517,9 +524,10 @@ build_carbon_inputs <- function(
 # The last five keep the crop's own densities on both parts: with no part
 # yield there is nothing to re-evaluate the model at.
 .ci_regime_items <- function(joined, shares, regime = NULL) {
+  geo_key <- .balance_geo_key(joined, shares)
   .check_columns(
     shares,
-    c("lon", "lat", "area_code", "item_prod_code", "year", "irrigated_share"),
+    c("lon", "lat", geo_key, "item_prod_code", "year", "irrigated_share"),
     "data$crop_regime_share"
   )
   shares <- shares |>
@@ -531,7 +539,7 @@ build_carbon_inputs <- function(
     dplyr::select(
       "lon",
       "lat",
-      "area_code",
+      dplyr::all_of(geo_key),
       "item_prod_code",
       "year",
       "irrigated_share"
@@ -544,7 +552,7 @@ build_carbon_inputs <- function(
     ) |>
     dplyr::left_join(
       shares,
-      by = c("lon", "lat", "area_code", "item_prod_code", "year")
+      by = c("lon", "lat", geo_key, "item_prod_code", "year")
     )
   n_gap <- sum(is.na(with_share$irrigated_share))
   if (n_gap > 0L) {
@@ -671,14 +679,20 @@ build_carbon_inputs <- function(
 # build_regime_yield_ratio() pools the cells it is given, with the build's
 # shared cache for the inputs that do not depend on them.
 .ci_bounded_ratio <- function(rows, regime) {
-  key <- c("lon", "lat", "area_code", "item_prod_code", "year")
+  geo_key <- .spatial_geo_key(rows)
+  key <- c("lon", "lat", geo_key, "item_prod_code", "year")
   production <- regime$production %||%
     get_primary_production(years = regime$years)
+  geo_val <- if (geo_key == "polity_code") {
+    as.character(rows[[geo_key]])
+  } else {
+    as.integer(rows[[geo_key]])
+  }
   cells <- rows |>
     dplyr::transmute(
       lon = round(as.numeric(.data$lon), 2),
       lat = round(as.numeric(.data$lat), 2),
-      area_code = as.integer(.data$area_code),
+      "{geo_key}" := geo_val,
       item_prod_code = as.integer(.data$item_prod_code),
       year = as.integer(.data$year),
       crop_area_ha = .data$crop_area_ha,
@@ -686,7 +700,7 @@ build_carbon_inputs <- function(
     ) |>
     dplyr::left_join(
       .ci_national_yield(production, unique(rows$year)),
-      by = c("area_code", "item_prod_code", "year"),
+      by = c(geo_key, "item_prod_code", "year"),
       relationship = "many-to-one"
     )
   has_yield <- !is.na(cells$yield_t_ha) & is.finite(cells$crop_area_ha)
@@ -734,26 +748,33 @@ build_carbon_inputs <- function(
 # crop-NPP chain divides a crop's carbon by that area. Only a positive
 # production on a positive area gives a yield.
 .ci_national_yield <- function(production, years) {
+  geo_key <- .spatial_geo_key(production)
   .check_columns(
     production,
-    c("year", "area_code", "item_prod_code", "unit", "value"),
+    c("year", geo_key, "item_prod_code", "unit", "value"),
     "data$regime_production"
   )
-  production |>
+  out <- production |>
     dplyr::filter(.data$unit %in% c("tonnes", "ha"), .data$year %in% years) |>
     dplyr::summarise(
       value = sum(.data$value, na.rm = TRUE),
-      .by = c("area_code", "item_prod_code", "year", "unit")
+      .by = dplyr::all_of(c(geo_key, "item_prod_code", "year", "unit"))
     ) |>
     tidyr::pivot_wider(names_from = "unit", values_from = "value") |>
     ensure_columns(tibble::tibble(tonnes = double(), ha = double())) |>
-    dplyr::filter(.data$tonnes > 0, .data$ha > 0) |>
-    dplyr::transmute(
-      area_code = as.integer(.data$area_code),
-      item_prod_code = as.integer(.data$item_prod_code),
-      year = as.integer(.data$year),
-      yield_t_ha = .data$tonnes / .data$ha
-    )
+    dplyr::filter(.data$tonnes > 0, .data$ha > 0)
+  geo_val <- if (geo_key == "polity_code") {
+    as.character(out[[geo_key]])
+  } else {
+    as.integer(out[[geo_key]])
+  }
+  dplyr::transmute(
+    out,
+    "{geo_key}" := geo_val,
+    item_prod_code = as.integer(.data$item_prod_code),
+    year = as.integer(.data$year),
+    yield_t_ha = .data$tonnes / .data$ha
+  )
 }
 
 # A crop row with both regimes whose densities could not be split by yield
@@ -953,14 +974,28 @@ build_carbon_inputs <- function(
     return(.ci_shares_for_years(data$crop_regime_share, years))
   }
   if (identical(cfg$irrigation, "none")) {
-    return(tibble::tibble(
+    geo_key <- .balance_geo_key(
+      data$cropland,
+      data$country_grid,
+      data$land_use
+    )
+    empty <- tibble::tibble(
       lon = numeric(),
       lat = numeric(),
       area_code = integer(),
       item_prod_code = character(),
       year = integer(),
       irrigated_share = numeric()
-    ))
+    )
+    if (geo_key == "polity_code") {
+      empty <- dplyr::mutate(
+        empty,
+        polity_code = character(),
+        .after = "lat"
+      ) |>
+        dplyr::select(-"area_code")
+    }
+    return(empty)
   }
   .ci_spatialized_regime_share(
     years,
@@ -1019,7 +1054,9 @@ build_carbon_inputs <- function(
 # `"spatialized"` crop weights of build_soil_carbon_inputs() make, so the crop
 # geography and its irrigated split come from the same allocation (whep#1002).
 .ci_spatialized_regime_share <- function(years, country_grid) {
-  .sci_engine_crops(years, country_grid) |>
+  out <- .sci_engine_crops(years, country_grid)
+  geo_key <- .spatial_geo_key(out)
+  out |>
     dplyr::mutate(
       total = .data$rainfed_ha + .data$irrigated_ha,
       irrigated_share = dplyr::if_else(
@@ -1031,7 +1068,7 @@ build_carbon_inputs <- function(
     dplyr::select(
       "lon",
       "lat",
-      "area_code",
+      dplyr::all_of(geo_key),
       "item_prod_code",
       "year",
       "irrigated_share"
@@ -1120,7 +1157,7 @@ build_carbon_inputs <- function(
         )),
         \(x) x[1]
       ),
-      .by = c("area_code", "year", "land_use")
+      .by = dplyr::all_of(c(.spatial_geo_key(x), "year", "land_use"))
     ) |>
     tibble::as_tibble()
 }
@@ -1134,6 +1171,7 @@ build_carbon_inputs <- function(
 # consumed by the carbon balance. Cropland retains its harvested-area weight;
 # unmatched classes retain the existing zero-weight/plain-mean fallback.
 .ci_attach_land_use_area <- function(x, land_use) {
+  geo_key <- .balance_geo_key(x, land_use)
   areas <- land_use |>
     dplyr::mutate(
       lon = round(.data$lon, 2),
@@ -1142,12 +1180,12 @@ build_carbon_inputs <- function(
     ) |>
     dplyr::summarise(
       land_area_ha = sum(.data$area_ha),
-      .by = c("lon", "lat", "area_code", "year", "land_use")
+      .by = dplyr::all_of(c("lon", "lat", geo_key, "year", "land_use"))
     )
   x |>
     dplyr::left_join(
       areas,
-      by = c("lon", "lat", "area_code", "year", "land_use")
+      by = c("lon", "lat", geo_key, "year", "land_use")
     ) |>
     dplyr::mutate(
       class_area_ha = dplyr::coalesce(
@@ -1206,6 +1244,7 @@ build_carbon_inputs <- function(
   crop_patterns <- data$crop_patterns %||% .sci_read_crop_patterns()
   cg <- .normalize_carbon_support(country_grid) |>
     dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2))
+  geo_key <- .spatial_geo_key(cg)
   crop_patterns |>
     dplyr::mutate(
       lon = round(.data$lon, 2),
@@ -1216,7 +1255,7 @@ build_carbon_inputs <- function(
     dplyr::transmute(
       lon = .data$lon,
       lat = .data$lat,
-      area_code = .data$area_code,
+      "{geo_key}" := .data[[geo_key]],
       item_prod_code = .data$item_prod_code,
       crop_area_ha = .data$crop_area_ha * .data$cell_area_frac
     )
