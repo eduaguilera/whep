@@ -69,7 +69,7 @@ split_manure_management <- function(excretion, options = list()) {
     loss_category = joined$loss_category,
     cn_species = joined$cn_species,
     mms_type = joined$mms_type,
-    stream = ifelse(
+    stream = data.table::fifelse(
       joined$mms_type == "Pasture/Range/Paddock",
       "grazing",
       "collected"
@@ -421,10 +421,10 @@ apply_management_losses <- function(split, options = list()) {
   }
 
   is_graze <- out$stream == "grazing"
-  n_st <- out$n_stream
-  n_vol <- ifelse(is_graze, 0, n_st * loss_vals$gas)
-  n_leach <- ifelse(is_graze, 0, n_st * loss_vals$leach)
-  n2o_dir <- ifelse(is_graze, 0, n_st * ef3_val)
+  n_st <- as.numeric(out$n_stream)
+  n_vol <- data.table::fifelse(is_graze, 0, n_st * loss_vals$gas)
+  n_leach <- data.table::fifelse(is_graze, 0, n_st * loss_vals$leach)
+  n2o_dir <- data.table::fifelse(is_graze, 0, n_st * ef3_val)
   n2_n <- n2o_dir * n2_ratio
   n2o_ind <- n_vol * ef4 + n_leach * ef5
   # IPCC 2019 Eq. 10.34: bedding N is added OUTSIDE the (1 - FracLossMS)
@@ -432,7 +432,7 @@ apply_management_losses <- function(split, options = list()) {
   # assumed zero (Ch. 10 p. 10.93). It is zero on every stream that took no
   # bedding, so the grazing branch needs no separate treatment.
   app_n <- out$n_bedding +
-    ifelse(
+    data.table::fifelse(
       is_graze,
       n_st,
       pmax(0, n_st - n_vol - n_leach - n2o_dir - n2_n)
@@ -456,7 +456,11 @@ apply_management_losses <- function(split, options = list()) {
   # matter too, but vs_stream feeds the Tier 2 methane potential, and
   # scaling it by a carbon ratio that now includes straw would move manure
   # methane as a side effect of a soil-carbon change.
-  app_vs <- ifelse(c_st > 0, vs_st * app_c_ex / c_st, vs_st)
+  app_vs <- data.table::fifelse(
+    c_st > 0,
+    as.numeric(vs_st) * app_c_ex / c_st,
+    as.numeric(vs_st)
+  )
   vs_dest <- vs_st - app_vs
   n_rows <- nrow(out)
 

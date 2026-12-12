@@ -504,8 +504,11 @@ build_livestock_nutrient_flows <- function(
   }
   opt <- .allocate_options(alloc_methods)
   by_cols <- c("year", "territory", "sub_territory")
-  if (rlang::has_name(crops, "crop_area_ha")) {
-    dt <- data.table::setDT(as.list(crops))
+  if (
+    identical(opt$cap_method, "fixed_ceiling") &&
+      rlang::has_name(crops, "crop_area_ha")
+  ) {
+    dt <- data.table::setDT(as.list(.ma_norm_sub(crops)))
     return(.ma_dt_to_tibble(
       dt[, .(crop_wt = sum(crop_area_ha)), by = by_cols]
     ))
@@ -629,9 +632,15 @@ build_livestock_nutrient_flows <- function(
       ),
       by = pol_keys
     ]
-    s2 <- cells[ov_n > 1e-12 & tot_wt > 0 & crop_wt > 0]
+    cells[,
+      wt_sh := data.table::fifelse(
+        tot_wt > 0,
+        crop_wt / tot_wt,
+        data.table::fifelse(tot_room > 0, rem_room / tot_room, 0)
+      )
+    ]
+    s2 <- cells[ov_n > 1e-12 & wt_sh > 0]
     if (nrow(s2) > 0L) {
-      s2[, wt_sh := crop_wt / tot_wt]
       parts[[length(parts) + 1L]] <- .polity_split_landing(
         s2[, .(
           year,

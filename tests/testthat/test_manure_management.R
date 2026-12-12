@@ -698,3 +698,23 @@ test_that("apply_management_losses reads the 2019 EF3 unless told not to", {
   expect_equal(slurry("none"), stream_liquid * 0)
   expect_equal(slurry("all"), stream_liquid * 0.005)
 })
+
+test_that("zero-row split and losses preserve exact character/numeric column types", {
+  ex0 <- .toy_excretion()[0L, ]
+  sp0 <- whep::split_manure_management(ex0)
+  lo0 <- whep::apply_management_losses(sp0)
+  expect_identical(nrow(sp0), 0L)
+  expect_identical(nrow(lo0), 0L)
+  expect_type(sp0$stream, "character")
+  expect_type(lo0$stream, "character")
+  expect_type(lo0$applied_n, "double")
+  expect_type(lo0$applied_vs, "double")
+  expect_type(lo0$n_volatilized, "double")
+  expect_type(lo0$n_leached, "double")
+  expect_type(lo0$n2o_direct_n, "double")
+  # Must bind cleanly with a non-empty table without vctrs type mismatch.
+  lo1 <- whep::apply_management_losses(
+    whep::split_manure_management(.toy_excretion())
+  )
+  expect_no_error(dplyr::bind_rows(lo0, lo1))
+})

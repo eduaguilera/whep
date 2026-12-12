@@ -698,3 +698,27 @@ test_that("polity_room preserves mass when polity has no cropland cells", {
   bal <- .balance_n(res)
   expect_equal(bal[["out"]], bal[["excreted"]], tolerance = 1e-6)
 })
+
+test_that("polity_room conserves mass under potential_uptake with zero crop_area_ha", {
+  intake <- dplyr::mutate(.toy_intake_nat(), sub_territory = "0.25_0.25")
+  gridded <- list(
+    crops = tibble::tribble(
+      ~year , ~territory , ~sub_territory , ~crop    , ~crop_area_ha , ~manure_n_receptivity , ~crop_n_cap ,
+      2020L , "ESP"      , "0.25_0.25"    , "barley" , 0             , 1                     , 0.01        ,
+      2020L , "ESP"      , "10.25_0.25"   , "barley" , 0             , 1                     , 0.5
+    )
+  )
+  res <- whep::build_livestock_nutrient_flows(
+    intake,
+    resolution = "subnational",
+    methods = list(
+      allocation = list(
+        cap_method = "potential_uptake",
+        disposal_method = "polity_room"
+      )
+    ),
+    gridded = gridded
+  )
+  bal <- .balance_n(res)
+  expect_equal(bal[["out"]], bal[["excreted"]], tolerance = 1e-6)
+})

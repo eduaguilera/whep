@@ -329,7 +329,7 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 }
 
 .apply_cap_ledger <- function(cap_remaining, cap_pos_by_demand, rows) {
-  zoot <- rows$feed_quality == "zoot_fixed"
+  zoot <- !is.na(rows$feed_quality) & rows$feed_quality == "zoot_fixed"
   has_zoot <- any(zoot)
   capped <- if (has_zoot) rows[!zoot, , drop = FALSE] else rows
   if (nrow(capped) == 0L) {
@@ -339,7 +339,13 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   need <- .rf_sum_by_id(capped$intake_dm_t, pos)
   u_pos <- need$.rf_id
   known <- !is.na(u_pos)
-  over_u <- known & need$.rf_s > cap_remaining[u_pos]
+  if (any(known)) {
+    known[known] <- !is.na(cap_remaining[u_pos[known]])
+  }
+  over_u <- logical(length(u_pos))
+  if (any(known)) {
+    over_u[known] <- need$.rf_s[known] > cap_remaining[u_pos[known]]
+  }
   if (!any(over_u)) {
     # Fast path: every cap bucket fits within its remaining capacity, so no
     # row is clamped and row order does not affect any intake value.
@@ -2148,7 +2154,11 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   tot <- agg$.rf_s
   dm <- demand$demand_dm_t[ids]
   sf <- numeric(nrow(demand))
-  sf[ids] <- ifelse(dm > 0, tot / dm, ifelse(tot > 0, NA_real_, 0))
+  sf[ids] <- data.table::fifelse(
+    dm > 0,
+    tot / dm,
+    data.table::fifelse(tot > 0, NA_real_, 0)
+  )
   sf[result$demand_id]
 }
 
