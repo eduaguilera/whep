@@ -201,15 +201,17 @@
 #'   returns are passed through unchanged; with `"year_aware"` those six
 #'   arrive alongside `start_year` and `end_year`.
 #'
-#' @param geographic_key Geographic identity for the level-0 year-aware read.
-#'   `"polity"` retains each supplied `polity_code`, including territories
-#'   without a FAOSTAT code. It neither folds source codes nor assigns land
-#'   to modern owners. `"reporting_area"` retains the legacy interface for
-#'   consumers not yet migrated. Polity mode requires explicit validity
-#'   intervals and a partition without duplicate or measured excess claims.
-#'   It cannot establish absence of geometric overlap from area totals alone;
-#'   validate the source partition before supplying it. Use its result with
-#'   polity-keyed inputs to [build_gridded_landuse()].
+#' @param geographic_key Geographic identity for the level-0 year-aware read:
+#'   `"polity"` (default) or `"reporting_area"`. `"polity"` retains each
+#'   supplied `polity_code`, including territories without a FAOSTAT code. It
+#'   neither folds source codes nor assigns land to modern owners.
+#'   `"reporting_area"` retains the legacy area-code interface for consumers
+#'   not yet migrated and for containment-depth (`level >= 1L`) or
+#'   `"snapshot_2015"` reads. Polity mode requires explicit validity intervals
+#'   and a partition without duplicate or measured excess claims. It cannot
+#'   establish absence of geometric overlap from area totals alone; validate
+#'   the source partition before supplying it. Use its result with polity-keyed
+#'   inputs to [build_gridded_landuse()].
 #' @seealso [build_allocation_layer()], [read_polycell_support()].
 #' @export
 #'
@@ -235,29 +237,30 @@
 #'   end_year = 2025L,
 #'   basis = "prefecture inside JPN-1952-2025 for those years"
 #' )
+#' # Default level-0 read: polity-native, year-aware, retaining `polity_code`.
+#' read_level_country_grid(
+#'   level = 0L,
+#'   support = support,
+#'   grid_vintage = "year_aware"
+#' )
+#'
+#' # Legacy reporting-area interface at containment depth 1.
 #' read_level_country_grid(
 #'   level = 1L,
 #'   support = support,
-#'   containment = containment
+#'   containment = containment,
+#'   geographic_key = "reporting_area"
 #' )
 #'
-#' # The same read scoped to the containers a run grants a depth. Japan's
-#' # reporting code is 110, so the edge above is kept and any other
+#' # The same depth-1 read scoped to the containers a run grants a depth.
+#' # Japan's reporting code is 110, so the edge above is kept and any other
 #' # container's is left at level 0.
 #' read_level_country_grid(
 #'   level = 1L,
 #'   support = support,
 #'   containment = containment,
-#'   containers = 110L
-#' )
-#'
-#' # The same support read at level 0. The default vintage is year-aware,
-#' # which takes this support and keeps its validity intervals; the 2015
-#' # snapshot resolves the support itself and refuses one.
-#' read_level_country_grid(
-#'   level = 0L,
-#'   support = support,
-#'   grid_vintage = "year_aware"
+#'   containers = 110L,
+#'   geographic_key = "reporting_area"
 #' )
 read_level_country_grid <- function(
   level = 0L,
@@ -267,7 +270,7 @@ read_level_country_grid <- function(
   grid_vintage = c("year_aware", "snapshot_2015"),
   containers = NULL,
   double_claim = c("co_presence", "measured"),
-  geographic_key = c("reporting_area", "polity")
+  geographic_key = c("polity", "reporting_area")
 ) {
   level <- .check_grid_level(level)
   containers <- .level_check_containers(containers)

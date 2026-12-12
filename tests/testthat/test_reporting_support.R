@@ -55,7 +55,7 @@ testthat::test_that("reporting subset preserves the complete border domain", {
   s <- whep::read_reporting_support(b)
   testthat::expect_equal(nrow(b$canonical_geometries), 2L)
   testthat::expect_gt(s$domain_land_area_ha, s$land_area_ha)
-  grid <- whep::read_level_country_grid(support = b, geographic_key = "polity")
+  grid <- whep::read_level_country_grid(support = b)
   testthat::expect_equal(
     grid$cell_area_frac,
     s$land_area_ha / s$domain_land_area_ha

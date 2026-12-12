@@ -10,10 +10,7 @@
 
 testthat::test_that("a polity grid needs no source reporting code", {
   support <- .polity_grid_fixture()
-  grid <- whep::read_level_country_grid(
-    support = support,
-    geographic_key = "polity"
-  )
+  grid <- whep::read_level_country_grid(support = support)
   testthat::expect_setequal(grid$polity_code, support$polity_code)
   testthat::expect_false("area_code" %in% names(grid))
   testthat::expect_equal(grid$land_area_ha, support$land_area_ha)
@@ -27,7 +24,6 @@ testthat::test_that("shared source buckets do not merge distinct polities", {
   support <- dplyr::mutate(.polity_grid_fixture(), area_code = 999L)
   grid <- whep::read_level_country_grid(
     support = support,
-    geographic_key = "polity",
     reference_year = 1949L
   )
   testthat::expect_setequal(
@@ -36,7 +32,6 @@ testthat::test_that("shared source buckets do not merge distinct polities", {
   )
   next_grid <- whep::read_level_country_grid(
     support = support,
-    geographic_key = "polity",
     reference_year = 1950L
   )
   testthat::expect_identical(next_grid$polity_code, "CCC-1950-2000")
@@ -46,15 +41,12 @@ testthat::test_that("native grid refuses missing identity and duplicate claims",
   support <- .polity_grid_fixture()
   support$polity_code[1] <- NA_character_
   testthat::expect_error(
-    whep::read_level_country_grid(support = support, geographic_key = "polity"),
+    whep::read_level_country_grid(support = support),
     class = "whep_polity_grid_identity"
   )
   duplicate <- dplyr::bind_rows(.polity_grid_fixture(), .polity_grid_fixture())
   testthat::expect_error(
-    whep::read_level_country_grid(
-      support = duplicate,
-      geographic_key = "polity"
-    ),
+    whep::read_level_country_grid(support = duplicate),
     class = "whep_polity_grid_duplicate"
   )
 })
@@ -63,12 +55,12 @@ testthat::test_that("native grid refuses measured overclaim and invalid areas", 
   support <- .polity_grid_fixture()
   support$land_area_ha[1] <- 40
   testthat::expect_error(
-    whep::read_level_country_grid(support = support, geographic_key = "polity"),
+    whep::read_level_country_grid(support = support),
     class = "whep_polity_grid_overclaim"
   )
   support$land_area_ha[1] <- NA_real_
   testthat::expect_error(
-    whep::read_level_country_grid(support = support, geographic_key = "polity"),
+    whep::read_level_country_grid(support = support),
     class = "whep_polity_grid_area"
   )
 })
@@ -77,7 +69,6 @@ testthat::test_that("native grid refuses unsupported vintage and depth", {
   testthat::expect_error(
     whep::read_level_country_grid(
       support = .polity_grid_fixture(),
-      geographic_key = "polity",
       level = 1L
     ),
     class = "whep_polity_grid_mode"
@@ -85,7 +76,6 @@ testthat::test_that("native grid refuses unsupported vintage and depth", {
   testthat::expect_error(
     whep::read_level_country_grid(
       support = .polity_grid_fixture(),
-      geographic_key = "polity",
       grid_vintage = "snapshot_2015"
     ),
     class = "whep_polity_grid_mode"
@@ -95,13 +85,13 @@ testthat::test_that("native grid refuses unsupported vintage and depth", {
 testthat::test_that("native reader rejects overlap roles and partial epochs", {
   support <- dplyr::mutate(.polity_grid_fixture(), support_role = "overlap")
   testthat::expect_error(
-    whep::read_level_country_grid(support = support, geographic_key = "polity"),
+    whep::read_level_country_grid(support = support),
     class = "whep_polity_grid_role"
   )
   support <- .polity_grid_fixture()
   support$start_year[2] <- 1920L
   testthat::expect_error(
-    whep::read_level_country_grid(support = support, geographic_key = "polity"),
+    whep::read_level_country_grid(support = support),
     class = "whep_level0_overlapping_epochs"
   )
 })
@@ -117,22 +107,16 @@ testthat::test_that("native default reader is injectable and empty data refuse",
     },
     .package = "whep"
   )
-  grid <- whep::read_level_country_grid(geographic_key = "polity")
+  grid <- whep::read_level_country_grid()
   testthat::expect_equal(nrow(grid), 3L)
   testthat::expect_error(
-    whep::read_level_country_grid(
-      support = .polity_grid_fixture()[0, ],
-      geographic_key = "polity"
-    ),
+    whep::read_level_country_grid(support = .polity_grid_fixture()[0, ]),
     class = "whep_polity_grid_area"
   )
 })
 
 testthat::test_that("native grid feeds crop allocation without numeric codes", {
-  grid <- whep::read_level_country_grid(
-    support = .polity_grid_fixture(),
-    geographic_key = "polity"
-  )
+  grid <- whep::read_level_country_grid(support = .polity_grid_fixture())
   targets <- tibble::tribble(
     ~year, ~polity_code, ~item_prod_code, ~harvested_area_ha,
     1949L, "AAA-1900-1950", 15L, 20,
@@ -164,7 +148,6 @@ testthat::test_that("native grid feeds crop allocation without numeric codes", {
 testthat::test_that("native periods exclude even the last end year", {
   grid <- whep::read_level_country_grid(
     support = .polity_grid_fixture(),
-    geographic_key = "polity",
     reference_year = 2000L
   )
   testthat::expect_equal(nrow(grid), 0L)
@@ -174,14 +157,12 @@ testthat::test_that("native mode validates arguments before dispatch", {
   testthat::expect_error(
     whep::read_level_country_grid(
       support = .polity_grid_fixture(),
-      geographic_key = "polity",
       level = 0.5
     )
   )
   testthat::expect_error(
     whep::read_level_country_grid(
       support = .polity_grid_fixture(),
-      geographic_key = "polity",
       grid_vintage = c("year_aware", "invalid")
     )
   )

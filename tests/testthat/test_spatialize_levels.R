@@ -192,13 +192,17 @@ testthat::test_that("the 2015 snapshot delegates to the unchanged path", {
     .package = "whep"
   )
   testthat::expect_identical(
-    whep:::read_level_country_grid(grid_vintage = "snapshot_2015"),
+    whep:::read_level_country_grid(
+      grid_vintage = "snapshot_2015",
+      geographic_key = "reporting_area"
+    ),
     sentinel
   )
   testthat::expect_identical(
     whep:::read_level_country_grid(
       level = 0L,
-      grid_vintage = "snapshot_2015"
+      grid_vintage = "snapshot_2015",
+      geographic_key = "reporting_area"
     ),
     sentinel
   )
@@ -209,7 +213,8 @@ testthat::test_that("the 2015 snapshot refuses arguments it would not read", {
     whep:::read_level_country_grid(
       level = 0L,
       support = .lv_support(),
-      grid_vintage = "snapshot_2015"
+      grid_vintage = "snapshot_2015",
+      geographic_key = "reporting_area"
     ),
     "not read at"
   )
@@ -217,7 +222,8 @@ testthat::test_that("the 2015 snapshot refuses arguments it would not read", {
     whep:::read_level_country_grid(
       level = 0L,
       reference_year = 2000L,
-      grid_vintage = "snapshot_2015"
+      grid_vintage = "snapshot_2015",
+      geographic_key = "reporting_area"
     ),
     "not read at"
   )
@@ -268,7 +274,8 @@ testthat::test_that("the 2015 snapshot refuses arguments it would not read", {
       level = 0L,
       support = support,
       grid_vintage = "year_aware",
-      ...
+      ...,
+      geographic_key = "reporting_area"
     ),
     warning = function(w) {
       if (grepl("carry\\s+no", conditionMessage(w))) {
@@ -280,7 +287,10 @@ testthat::test_that("the 2015 snapshot refuses arguments it would not read", {
 
 testthat::test_that("grid_vintage is validated against a closed vocabulary", {
   testthat::expect_error(
-    whep:::read_level_country_grid(grid_vintage = "2015"),
+    whep:::read_level_country_grid(
+      grid_vintage = "2015",
+      geographic_key = "reporting_area"
+    ),
     class = "rlang_error"
   )
   # The default is the year-aware read, which is what whep#1000 T31(j) asked
@@ -306,7 +316,8 @@ testthat::test_that("the year-aware read reports what it cannot key", {
     whep:::read_level_country_grid(
       level = 0L,
       support = .lv_epoch_support(),
-      grid_vintage = "year_aware"
+      grid_vintage = "year_aware",
+      geographic_key = "reporting_area"
     ),
     "carry\\s+no"
   )
@@ -340,7 +351,8 @@ testthat::test_that("a granted depth does not read grid_vintage", {
       level = 1L,
       support = .lv_support(),
       containment = .lv_containment(),
-      grid_vintage = "snapshot_2015"
+      grid_vintage = "snapshot_2015",
+      geographic_key = "reporting_area"
     ),
     "not read at"
   )
@@ -352,7 +364,8 @@ testthat::test_that("a granted depth does not read grid_vintage", {
     whep:::read_level_country_grid(
       level = 1L,
       support = .lv_support(),
-      containment = .lv_containment()
+      containment = .lv_containment(),
+      geographic_key = "reporting_area"
     ),
     message = "not read at"
   )
@@ -364,7 +377,8 @@ testthat::test_that("year-aware level 0 refuses a containment edge", {
       level = 0L,
       support = .lv_epoch_support(),
       containment = .lv_containment(),
-      grid_vintage = "year_aware"
+      grid_vintage = "year_aware",
+      geographic_key = "reporting_area"
     ),
     "not read at"
   )
@@ -504,7 +518,8 @@ testthat::test_that("year-aware level 0 refuses overlapping epochs in a cell", {
     whep:::read_level_country_grid(
       level = 0L,
       support = overlapping,
-      grid_vintage = "year_aware"
+      grid_vintage = "year_aware",
+      geographic_key = "reporting_area"
     ),
     class = "whep_level0_overlapping_epochs"
   )
@@ -513,7 +528,8 @@ testthat::test_that("year-aware level 0 refuses overlapping epochs in a cell", {
     whep:::read_level_country_grid(
       level = 0L,
       support = ok,
-      grid_vintage = "year_aware"
+      grid_vintage = "year_aware",
+      geographic_key = "reporting_area"
     )
   )
 })
@@ -786,7 +802,8 @@ testthat::test_that("level 1 keys cells on the unit and the container code", {
   grid <- whep:::read_level_country_grid(
     level = 1L,
     support = .lv_support(),
-    containment = .lv_containment()
+    containment = .lv_containment(),
+    geographic_key = "reporting_area"
   )
   testthat::expect_setequal(
     names(grid),
@@ -835,7 +852,8 @@ testthat::test_that("level 1 reads the support pins when none is passed", {
   )
   grid <- whep:::read_level_country_grid(
     level = 1L,
-    containment = .lv_containment()
+    containment = .lv_containment(),
+    geographic_key = "reporting_area"
   )
   testthat::expect_equal(nrow(grid), 3L)
 })
@@ -853,7 +871,8 @@ testthat::test_that("reference_year snapshots the grid on edge validity", {
     level = 1L,
     support = support,
     containment = containment,
-    reference_year = 1980L
+    reference_year = 1980L,
+    geographic_key = "reporting_area"
   )
   testthat::expect_setequal(
     grid$level_polity_code,
@@ -874,7 +893,8 @@ testthat::test_that("an aggregate container is refused, not folded to 999", {
       whep:::read_level_country_grid(
         level = 1L,
         support = .lv_support(),
-        containment = containment
+        containment = containment,
+        geographic_key = "reporting_area"
       ),
       class = "whep_level_no_edges"
     ),
@@ -888,7 +908,8 @@ testthat::test_that("a support with no rows for the depth aborts", {
     whep:::read_level_country_grid(
       level = 1L,
       support = support,
-      containment = .lv_containment()
+      containment = .lv_containment(),
+      geographic_key = "reporting_area"
     ),
     class = "whep_level_support_empty"
   )
@@ -916,7 +937,8 @@ testthat::test_that("a container kept beside its own units is refused", {
     whep:::read_level_country_grid(
       level = 1L,
       support = support,
-      containment = .lv_containment()
+      containment = .lv_containment(),
+      geographic_key = "reporting_area"
     ),
     class = "whep_level_support_double_claim"
   )
@@ -961,7 +983,8 @@ testthat::test_that("a within-container share is composed, not read raw", {
     grid <- whep:::read_level_country_grid(
       level = 1L,
       support = support,
-      containment = .lv_containment()
+      containment = .lv_containment(),
+      geographic_key = "reporting_area"
     ),
     "composing"
   )
@@ -1853,6 +1876,7 @@ testthat::test_that("the four depth overrides are recognised and recorded", {
     years = 2000L,
     components = "livestock",
     overrides = list(
+      geographic_key = "reporting_area",
       country_grid = "centroid",
       level = 0L,
       output_level = 0L,
@@ -1889,7 +1913,10 @@ testthat::test_that("an empty hold-out is still a recorded key", {
     preset = "whep",
     years = 2000L,
     components = "livestock",
-    overrides = list(country_grid = "centroid"),
+    overrides = list(
+      geographic_key = "reporting_area",
+      country_grid = "centroid"
+    ),
     paths = list(input_dir = tmp_in, out_dir = tmp_out)
   )
   meta <- yaml::read_yaml(file.path(tmp_out, "run_metadata.yaml"))
@@ -1925,7 +1952,11 @@ testthat::test_that("livestock_proxy reaches the livestock engine", {
       preset = "whep",
       years = 2000L,
       components = "livestock",
-      overrides = list(country_grid = "centroid", livestock_proxy = "glw3"),
+      overrides = list(
+        geographic_key = "reporting_area",
+        country_grid = "centroid",
+        livestock_proxy = "glw3"
+      ),
       paths = list(input_dir = tmp_in, out_dir = tmp_out)
     ),
     "glw"
@@ -1935,12 +1966,20 @@ testthat::test_that("livestock_proxy reaches the livestock engine", {
 testthat::test_that("the depth config is cross-checked before anything runs", {
   fn <- whep:::.validate_level_config
   testthat::expect_error(
-    fn(list(level = 0L, output_level = 1L), "landuse"),
+    fn(
+      list(
+        geographic_key = "reporting_area",
+        level = 0L,
+        output_level = 1L
+      ),
+      "landuse"
+    ),
     "finer than"
   )
   testthat::expect_error(
     fn(
       list(
+        geographic_key = "reporting_area",
         level = 1L,
         output_level = 0L,
         granted_containers = 900L,
@@ -1953,12 +1992,24 @@ testthat::test_that("the depth config is cross-checked before anything runs", {
   # A depth with nothing granted, and a grant with no depth, are both refused
   # here rather than hours into a run.
   testthat::expect_error(
-    fn(list(level = 1L, output_level = 0L), "landuse"),
+    fn(
+      list(
+        geographic_key = "reporting_area",
+        level = 1L,
+        output_level = 0L
+      ),
+      "landuse"
+    ),
     "grants a depth to no container"
   )
   testthat::expect_error(
     fn(
-      list(level = 0L, output_level = 0L, granted_containers = 900L),
+      list(
+        geographic_key = "reporting_area",
+        level = 0L,
+        output_level = 0L,
+        granted_containers = 900L
+      ),
       "landuse"
     ),
     "level = 0"
@@ -1966,6 +2017,7 @@ testthat::test_that("the depth config is cross-checked before anything runs", {
   testthat::expect_error(
     fn(
       list(
+        geographic_key = "reporting_area",
         level = 0L,
         output_level = 0L,
         livestock_proxy = "luh2",
@@ -1976,7 +2028,12 @@ testthat::test_that("the depth config is cross-checked before anything runs", {
     "fully named list"
   )
   ok <- fn(
-    list(level = 0L, output_level = 0L, livestock_proxy = "luh2"),
+    list(
+      geographic_key = "reporting_area",
+      level = 0L,
+      output_level = 0L,
+      livestock_proxy = "luh2"
+    ),
     "landuse"
   )
   testthat::expect_identical(ok$level, 0L)
@@ -1987,6 +2044,7 @@ testthat::test_that("a depth run warns that livestock keeps the grid grain", {
   testthat::expect_warning(
     fn(
       list(
+        geographic_key = "reporting_area",
         level = 1L,
         output_level = 0L,
         granted_containers = 900L,
@@ -2172,6 +2230,7 @@ testthat::test_that("run_spatialize writes the coverage report at depth", {
     years = 1975L,
     components = "landuse",
     overrides = list(
+      geographic_key = "reporting_area",
       level = 1L,
       granted_containers = 901L,
       use_type_constraint = FALSE,
@@ -2216,6 +2275,7 @@ testthat::test_that("output_level = 1 keeps the unit grain in the file", {
     years = 1975L,
     components = "landuse",
     overrides = list(
+      geographic_key = "reporting_area",
       level = 1L,
       output_level = 1L,
       granted_containers = 901L,
@@ -4180,7 +4240,8 @@ testthat::test_that("the containment edge cuts the support's interval", {
   grid <- whep:::read_level_country_grid(
     level = 1L,
     support = .lv_support(),
-    containment = edges
+    containment = edges,
+    geographic_key = "reporting_area"
   )
   aichi <- dplyr::filter(grid, level_polity_code == "JPN-23-1871-2025")
   testthat::expect_equal(nrow(aichi), 2L)
@@ -4214,7 +4275,8 @@ testthat::test_that("an empty intersection yields no compartment", {
   grid <- whep:::read_level_country_grid(
     level = 1L,
     support = .lv_support(),
-    containment = edges
+    containment = edges,
+    geographic_key = "reporting_area"
   )
   testthat::expect_identical(
     unique(grid$level_polity_code),
@@ -4256,7 +4318,8 @@ testthat::test_that("a share outside [0, 1] is refused at every bound", {
     whep:::read_level_country_grid(
       level = 1L,
       support = nested(frac),
-      containment = .lv_containment()
+      containment = .lv_containment(),
+      geographic_key = "reporting_area"
     )
   }
   testthat::expect_error(
@@ -4661,13 +4724,18 @@ testthat::test_that("an ungranted container's nesting does not abort a run", {
   # Alaska sitting inside the USA in the support refused a Japanese read.
   support <- .lv_two_container_support()
   testthat::expect_error(
-    whep:::read_level_country_grid(level = 1L, support = support),
+    whep:::read_level_country_grid(
+      level = 1L,
+      support = support,
+      geographic_key = "reporting_area"
+    ),
     class = "whep_level_support_double_claim"
   )
   grid <- suppressMessages(whep:::read_level_country_grid(
     level = 1L,
     support = support,
-    containers = 110L
+    containers = 110L,
+    geographic_key = "reporting_area"
   ))
   testthat::expect_identical(unique(grid$area_code), 110L)
   testthat::expect_identical(
@@ -4684,7 +4752,8 @@ testthat::test_that("scoping is not suppressing: a granted clash aborts", {
     whep:::read_level_country_grid(
       level = 1L,
       support = .lv_two_container_support(),
-      containers = 231L
+      containers = 231L,
+      geographic_key = "reporting_area"
     ),
     class = "whep_level_support_double_claim"
   )
@@ -4695,7 +4764,8 @@ testthat::test_that("a container with no edge at this depth is refused", {
     whep:::read_level_country_grid(
       level = 1L,
       support = .lv_two_container_support(),
-      containers = c(110L, 724L)
+      containers = c(110L, 724L),
+      geographic_key = "reporting_area"
     ),
     class = "whep_level_container_not_admitted"
   )
@@ -4703,11 +4773,19 @@ testthat::test_that("a container with no edge at this depth is refused", {
 
 testthat::test_that("containers is refused at level 0", {
   testthat::expect_error(
-    whep:::read_level_country_grid(level = 0L, containers = 110L),
+    whep:::read_level_country_grid(
+      level = 0L,
+      containers = 110L,
+      geographic_key = "reporting_area"
+    ),
     class = "rlang_error"
   )
   testthat::expect_error(
-    whep:::read_level_country_grid(level = 1L, containers = "110"),
+    whep:::read_level_country_grid(
+      level = 1L,
+      containers = "110",
+      geographic_key = "reporting_area"
+    ),
     class = "rlang_error"
   )
   testthat::expect_null(whep:::.level_check_containers(NULL))
@@ -4743,7 +4821,8 @@ testthat::test_that("the double-claim abort counts rows and cells apart", {
     suppressWarnings(whep:::read_level_country_grid(
       level = 1L,
       support = support,
-      containers = 110L
+      containers = 110L,
+      geographic_key = "reporting_area"
     )),
     class = "whep_level_support_double_claim"
   )
@@ -4773,7 +4852,8 @@ testthat::test_that("the measured rule passes a clash the cell cannot refute", {
     whep:::read_level_country_grid(
       level = 1L,
       support = support,
-      containment = .lv_containment()
+      containment = .lv_containment(),
+      geographic_key = "reporting_area"
     ),
     class = "whep_level_support_double_claim"
   )
@@ -4782,7 +4862,8 @@ testthat::test_that("the measured rule passes a clash the cell cannot refute", {
       level = 1L,
       support = support,
       containment = .lv_containment(),
-      double_claim = "measured"
+      double_claim = "measured",
+      geographic_key = "reporting_area"
     )),
     "does not refute"
   )
@@ -4791,7 +4872,8 @@ testthat::test_that("the measured rule passes a clash the cell cannot refute", {
       level = 1L,
       support = support,
       containment = .lv_containment(),
-      double_claim = "measured"
+      double_claim = "measured",
+      geographic_key = "reporting_area"
     )
   ))
   # PASSING THE CLASH DOES NOT REMOVE THE CONTAINER'S LAND from the cell's
@@ -4823,7 +4905,8 @@ testthat::test_that("the measured rule still refuses a proven over-claim", {
       level = 1L,
       support = support,
       containment = .lv_containment(),
-      double_claim = "measured"
+      double_claim = "measured",
+      geographic_key = "reporting_area"
     ),
     class = "whep_level_support_double_claim"
   )
@@ -4855,7 +4938,8 @@ testthat::test_that("the measured rule needs a cell area to measure against", {
       level = 1L,
       support = support,
       containment = .lv_containment(),
-      double_claim = "measured"
+      double_claim = "measured",
+      geographic_key = "reporting_area"
     ),
     "cell_area_ha"
   )
@@ -4863,7 +4947,11 @@ testthat::test_that("the measured rule needs a cell area to measure against", {
 
 testthat::test_that("an unknown double_claim rule is refused", {
   testthat::expect_error(
-    whep:::read_level_country_grid(level = 1L, double_claim = "loose"),
+    whep:::read_level_country_grid(
+      level = 1L,
+      double_claim = "loose",
+      geographic_key = "reporting_area"
+    ),
     class = "rlang_error"
   )
 })
@@ -5123,7 +5211,8 @@ testthat::test_that("a depth read drops a cell with no measured land", {
     grid <- whep::read_level_country_grid(
       level = 1L,
       support = support,
-      containment = .lv_containment()
+      containment = .lv_containment(),
+      geographic_key = "reporting_area"
     ),
     "hold no land"
   )
@@ -5159,13 +5248,15 @@ test_that("a depth read with no support reads both pins and matches", {
   )
   default <- read_level_country_grid(
     level = 1L,
-    containment = .lv_containment()
+    containment = .lv_containment(),
+    geographic_key = "reporting_area"
   ) |>
     suppressMessages()
   given <- read_level_country_grid(
     level = 1L,
     support = .lv_support(),
-    containment = .lv_containment()
+    containment = .lv_containment(),
+    geographic_key = "reporting_area"
   ) |>
     suppressMessages()
 

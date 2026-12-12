@@ -1448,3 +1448,114 @@ test_that("Sudan (former)'s final-year herd finds its cells year-aware", {
   expect_equal(sum(result$manure_n_mg), 45)
   expect_setequal(result$area_code, 206L)
 })
+
+# -- Polity-native (polity_code, year) livestock spatialization --------------
+
+test_that("build_gridded_livestock allocates natively on polity_code with mass conservation", {
+  polity_livestock <- tibble::tribble(
+    ~year, ~polity_code,    ~species_group, ~heads, ~enteric_ch4_kt,
+    1989L, "AAA-1900-1990", "cattle",         5000,            12.5,
+    1989L, "BBB-1900-1990", "cattle",         3000,             7.5,
+    1989L, "AAA-1900-1990", "pigs",           2000,             1.2,
+    1990L, "CCC-1990-2025", "cattle",         9000,            22.5
+  )
+  polity_grid <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~start_year, ~end_year, ~cell_area_frac,
+    0.25, 50.25, "AAA-1900-1990",       1900L,     1990L,             0.4,
+    0.25, 50.25, "BBB-1900-1990",       1900L,     1990L,             0.6,
+    0.75, 50.25, "AAA-1900-1990",       1900L,     1990L,             1.0,
+    0.25, 50.25, "CCC-1990-2025",       1990L,     2025L,             1.0,
+    0.75, 50.25, "CCC-1990-2025",       1990L,     2025L,             1.0
+  )
+  pasture <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~pasture_ha, ~rangeland_ha,
+    0.25, 50.25, 1989L,         500,           100,
+    0.75, 50.25, 1989L,         300,           100,
+    0.25, 50.25, 1990L,         600,           200,
+    0.75, 50.25, 1990L,         200,           200
+  )
+  cropland <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~cropland_ha,
+    0.25, 50.25, 1989L,          400,
+    0.75, 50.25, 1989L,          600,
+    0.25, 50.25, 1990L,          500,
+    0.75, 50.25, 1990L,          500
+  )
+
+  result <- suppressMessages(whep::build_gridded_livestock(
+    polity_livestock,
+    pasture,
+    cropland,
+    polity_grid
+  ))
+
+  expect_false("area_code" %in% names(result))
+  expect_false("polity_area_code" %in% names(result))
+  expect_true("polity_code" %in% names(result))
+  # Mass conservation invariant per (polity_code, year, species_group)
+  totals <- result |>
+    dplyr::summarise(
+      gridded_heads = sum(.data$heads),
+      gridded_ch4 = sum(.data$enteric_ch4_kt),
+      .by = c("year", "polity_code", "species_group")
+    ) |>
+    dplyr::inner_join(
+      polity_livestock,
+      by = c("year", "polity_code", "species_group")
+    )
+  expect_equal(nrow(totals), nrow(polity_livestock))
+  expect_equal(totals$gridded_heads, totals$heads)
+  expect_equal(totals$gridded_ch4, totals$enteric_ch4_kt)
+  expect_equal(sum(result$heads), sum(polity_livestock$heads))
+
+  # Shared area_code metadata never merges distinct polities
+  with_meta <- dplyr::mutate(polity_livestock, area_code = 999L)
+  grid_meta <- dplyr::mutate(polity_grid, area_code = 999L)
+  result_meta <- suppressMessages(whep::build_gridded_livestock(
+    with_meta,
+    pasture,
+    cropland,
+    grid_meta
+  ))
+  expect_equal(result_meta, result)
+
+  # Failure branches: mixed keys, unsupported bucket fold, missing polity support
+  expect_error(
+    whep::build_gridded_livestock(
+      polity_livestock,
+      pasture,
+      cropland,
+      dplyr::select(grid_meta, -"polity_code")
+    ),
+    class = "whep_polity_key"
+  )
+  expect_error(
+    whep::build_gridded_livestock(
+      polity_livestock,
+      pasture,
+      cropland,
+      polity_grid,
+      area_key = "polity_area"
+    ),
+    class = "whep_polity_key"
+  )
+  missing_target <- dplyr::bind_rows(
+    polity_livestock,
+    tibble::tibble(
+      year = 1989L,
+      polity_code = "ZZZ-1900-1990",
+      species_group = "cattle",
+      heads = 100,
+      enteric_ch4_kt = 0.2
+    )
+  )
+  expect_error(
+    whep::build_gridded_livestock(
+      missing_target,
+      pasture,
+      cropland,
+      polity_grid
+    ),
+    class = "whep_polity_support"
+  )
+})

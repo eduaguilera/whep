@@ -24,7 +24,10 @@ build_gridded_livestock(
 Required columns:
 \itemize{
 \item \code{year}: Integer year.
-\item \code{area_code}: Country code (WHEP polities).
+\item \code{polity_code} (native) or \code{area_code} (legacy): Territorial unit key.
+When both \code{livestock_data} and \code{country_grid} supply \code{polity_code},
+allocation joins and groups natively on \verb{(polity_code, year)} without
+converting through \code{area_code}.
 \item \code{species_group}: Livestock functional-type name (e.g.
 \code{"cattle"}, \code{"pigs"}, \code{"poultry"}).
 \item \code{heads}: Live animal count (number of head).
@@ -55,7 +58,7 @@ Required columns:
 Required columns:
 \itemize{
 \item \code{lon}, \code{lat}: Cell centre coordinates.
-\item \code{area_code}: Country code.
+\item \code{polity_code} (native) or \code{area_code} (legacy): Territorial unit key.
 \item \code{cell_area_frac} (or \code{polity_frac}, \code{area_frac}, \code{country_frac}):
 This polity compartment's share of the physical cell, a partition
 summing to 1 over the polities that overlap the cell. Required: a
@@ -160,10 +163,9 @@ returns it, and \code{\link[=run_spatialize]{run_spatialize()}} passes it automa
 A tibble with gridded livestock data. Columns:
 \itemize{
 \item \code{lon}, \code{lat}: Cell centre coordinates.
-\item \code{area_code}: WHEP polity code for this cell compartment.
-\item \code{polity_area_code}, \code{reporting_polity_code},
-\code{reporting_polity_name}, \code{reporting_polity_has_geometry}: Polity
-metadata for \code{area_code}.
+\item \code{polity_code} (native mode, with no \code{area_code} or bucket columns) or
+\code{area_code} plus \code{polity_area_code}, \code{reporting_polity_code},
+\code{reporting_polity_name}, \code{reporting_polity_has_geometry} (legacy mode).
 \item \code{grid_area_code}: Only under \code{area_key = "polity_area"}; the
 reporting code the engine allocated on.
 \item \code{polycell_id}, \code{cell_id}: Preserved when supplied in

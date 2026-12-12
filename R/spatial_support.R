@@ -23,16 +23,87 @@
 .carbon_support_year <- function() 2015L
 
 # Resolve the polycell support to the carbon path's grain: one row per cell and
-# `area_code`, carrying the cell's own area, the polycell's land, and the
-# polycell's share of the cell's land.
+# `area_code` (or `polity_code` under `geographic_key = "polity"` or when a
+# polity-only support is supplied), carrying the cell's own area, the
+# polycell's land, and the polycell's share of the cell's land.
 .carbon_cell_support <- function(
   support = NULL,
-  year = .carbon_support_year()
+  year = .carbon_support_year(),
+  geographic_key = NULL
 ) {
-  (support %||% read_polycell_support()) |>
+  if (is.null(geographic_key)) {
+    geographic_key <- if (
+      !is.null(support) && .spatial_geo_key(support) == "polity_code"
+    ) {
+      "polity"
+    } else {
+      "reporting_area"
+    }
+  } else {
+    geographic_key <- rlang::arg_match0(
+      geographic_key,
+      c("reporting_area", "polity"),
+      arg_nm = "geographic_key"
+    )
+  }
+  raw <- support %||% read_polycell_support()
+  if (geographic_key == "polity") {
+    return(
+      raw |>
+        dplyr::select(-dplyr::any_of("area_code")) |>
+        .carbon_support_at_year(year) |>
+        .carbon_support_to_polity(year)
+    )
+  }
+  raw |>
     .carbon_support_at_year(year) |>
     .carbon_key_recorded(year) |>
     .carbon_support_to_area_code()
+}
+
+# Polity-native single-year carbon support: keeps `polity_code` directly
+# without folding through integer `area_code` or matrix buckets.
+.carbon_support_to_polity <- function(support, year) {
+  .check_columns(
+    support,
+    c("lon", "lat", "polity_code", "cell_area_ha", "land_area_ha"),
+    "country_grid"
+  )
+  .carbon_check_polity_key(support, "country_grid")
+  land <- support$land_area_ha
+  if (!is.numeric(land) || anyNA(land) || any(!is.finite(land) | land < 0)) {
+    cli::cli_abort(
+      "{.field country_grid$land_area_ha} must be finite and non-negative.",
+      class = "whep_polity_grid_area"
+    )
+  }
+  out <- support |>
+    dplyr::mutate(
+      cell_land_ha = sum(.data$land_area_ha),
+      .by = c("lon", "lat")
+    )
+  dry <- dplyr::filter(out, .data$cell_land_ha <= 0)
+  if (nrow(dry) > 0L) {
+    cli::cli_warn(
+      "{dplyr::n_distinct(dry$lon, dry$lat)} cell{?s} hold no land and carry no
+       carbon; dropped from the carbon support."
+    )
+  }
+  out |>
+    dplyr::filter(.data$cell_land_ha > 0) |>
+    dplyr::mutate(
+      year = as.integer(year),
+      cell_area_frac = .data$land_area_ha / .data$cell_land_ha
+    ) |>
+    dplyr::select(dplyr::all_of(c(
+      "lon",
+      "lat",
+      "polity_code",
+      "year",
+      "cell_area_ha",
+      "land_area_ha",
+      "cell_area_frac"
+    )))
 }
 
 # Key a polity the reporting vocabulary cannot express on the code the
@@ -76,7 +147,11 @@
 # once. A support already expanded to one row per polycell-year is filtered on
 # its `year` column by the same helper.
 .carbon_support_at_year <- function(support, year) {
-  .check_columns(support, c("lon", "lat", "area_code"), "country_grid")
+  .check_columns(
+    support,
+    c("lon", "lat", .spatial_geo_key(support)),
+    "country_grid"
+  )
   if (!.country_grid_is_dynamic(support)) {
     return(support)
   }
@@ -496,9 +571,33 @@
 # two territories' land under one label, and the fold belongs at the boundary
 # that can report it.
 .normalize_carbon_support <- function(support, arg = "country_grid") {
-  .check_columns(support, c("lon", "lat", "area_code"), arg)
-  .carbon_check_support_key(support, arg)
-  .normalize_country_grid(support)
+  geo_key <- .spatial_geo_key(support)
+  .check_columns(support, c("lon", "lat", geo_key), arg)
+  if (geo_key == "polity_code") {
+    .carbon_check_polity_key(support, arg)
+  } else {
+    .carbon_check_support_key(support, arg)
+  }
+  .normalize_country_grid(support, arg = arg)
+}
+
+.carbon_check_polity_key <- function(support, arg = "country_grid") {
+  code <- support$polity_code
+  if (!is.character(code) || anyNA(code) || any(!nzchar(trimws(code)))) {
+    cli::cli_abort(
+      "{.arg {arg}} must carry nonmissing, nonempty character
+       {.field polity_code} values.",
+      class = "whep_polity_grid_identity"
+    )
+  }
+  key_cols <- c("lon", "lat", "polity_code", intersect("year", names(support)))
+  if (anyDuplicated(support[key_cols]) > 0L) {
+    cli::cli_abort(
+      "{.arg {arg}} must hold one row per cell and {.field polity_code}.",
+      class = "whep_polity_grid_duplicate"
+    )
+  }
+  invisible(NULL)
 }
 
 .carbon_check_support_key <- function(support, arg = "country_grid") {
