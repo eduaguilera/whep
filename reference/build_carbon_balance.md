@@ -25,6 +25,7 @@ build_carbon_balance(
   method_som_cn = c("justes_2009", "nicolardot_2001", "century"),
   method_input_cn = c("known_crops", "require_all"),
   block_years = 10L,
+  output_dir = NULL,
   example = FALSE
 )
 ```
@@ -267,6 +268,16 @@ historical reconstruction.
   with neither, the span is unknown before reading and the build runs as
   one block.
 
+- output_dir:
+
+  Optional path to a directory where each completed block is written as
+  a Parquet file (`part_001.parquet`, ...) and immediately released from
+  memory. When `NULL` (default), blocks are assembled and returned as a
+  single in-memory tibble. Use `output_dir` for full-span `"grid"` runs
+  so peak memory stays bounded by one block rather than growing with the
+  number of years; read the result back lazily with
+  `arrow::open_dataset(output_dir)`.
+
 - example:
 
   If `TRUE`, return a small fixture instead of reading remote data.
@@ -286,7 +297,9 @@ additionally carries `input_land_ha` (the land the land-use input gave
 that polity-year) and `modelled_land_frac` (`area_ha / input_land_ha`,
 the share of it the densities in the same row are a mean over); see the
 coverage section below. Plus the polity columns below, plus
-`reporting_polity_out_of_span` when `polity_validity = "flag"`.
+`reporting_polity_out_of_span` when `polity_validity = "flag"`. When
+`output_dir` is supplied, returns the character vector of written
+Parquet file paths instead of collecting all blocks in memory.
 
 ## Details
 
