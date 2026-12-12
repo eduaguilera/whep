@@ -370,3 +370,70 @@ testthat::test_that("an injected share layer is trimmed to the years asked", {
     2L
   )
 })
+
+testthat::test_that("spatialized crop build runs the engine once per year for weights and shares", {
+  calls <- 0L
+  layer <- tibble::tribble(
+    ~lon, ~lat, ~area_code, ~item_prod_code, ~year, ~rainfed_ha, ~irrigated_ha,
+    0.25, 5.25, 1L,         "15",            2000L, 60,          40,
+    0.25, 5.25, 1L,         "15",            2001L, 70,          30
+  )
+  testthat::local_mocked_bindings(
+    .sci_read_engine_inputs = function() list(),
+    .sci_engine_crops = function(yrs, country_grid, inputs = NULL) {
+      calls <<- calls + 1L
+      layer[layer$year %in% yrs, ]
+    },
+    .package = "whep"
+  )
+  data <- list(
+    npp = tibble::tribble(
+      ~area_code, ~item_prod_code, ~year, ~residue_soil_c_t, ~root_c_t,
+      ~weed_npp_c_t, ~residue_soil_n_t, ~root_n_t, ~weed_npp_n_t,
+      1L,         15L,             2000L, 100,               50,
+      10,            2,                 1,         0.5,
+      1L,         15L,             2001L, 120,               60,
+      12,            2.4,               1.2,       0.6
+    ),
+    manure = tibble::tibble(
+      year = integer(),
+      territory = character(),
+      land_use = character(),
+      crop = character(),
+      applied_c = numeric(),
+      applied_n = numeric()
+    ),
+    harvested_area = tibble::tribble(
+      ~area_code, ~item_prod_code, ~year, ~faostat_area_ha,
+      1L,         15L,             2000L, 100,
+      1L,         15L,             2001L, 100
+    ),
+    country_grid = tibble::tibble(
+      lon = 0.25,
+      lat = 5.25,
+      area_code = 1L,
+      cell_area_ha = 1000,
+      land_area_ha = 1000,
+      cell_area_frac = 1
+    ),
+    grass_natural = tibble::tribble(
+      ~lon, ~lat, ~area_code, ~year, ~land_use, ~c_input_mgc_ha_yr,
+      ~humified_fraction, ~input_cn, ~method_c_input,
+      0.25, 5.25, 1L,         2000L, "natural", 2, 0.3, 30, "test",
+      0.25, 5.25, 1L,         2001L, "natural", 2, 0.3, 30, "test"
+    )
+  )
+  out <- suppressMessages(whep::build_carbon_inputs(
+    resolution = "grid",
+    years = 2000:2001,
+    method_unspatialized = "drop",
+    method_crop_weights = "spatialized",
+    method_manure_placement = "crop_area",
+    crop_groups = list(method = "rotation_groups", regime = "area_split"),
+    data = data
+  ))
+  testthat::expect_identical(calls, 2L)
+  irr <- out[out$land_use == "cropland_irrigated_herbaceous", ]
+  irr <- irr[order(irr$year), ]
+  testthat::expect_equal(irr$group_area_ha, c(40, 30))
+})

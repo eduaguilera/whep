@@ -89,30 +89,23 @@
 # residue methods, rice on a paddy basis; whep#1519, whep#1609), so the
 # denominator is the evaluation the crop's own residue and root come from.
 .rr_model_at <- function(base, yield_col, with_regime) {
-  covariates <- c("item_prod_code", "area_code", "year", "region_hanpp")
+  covariates <- c("item_prod_code", "year", "region_hanpp")
   if (with_regime) {
     covariates <- c(covariates, "water_regime")
   }
-  rows <- base |>
-    dplyr::select(
-      dplyr::all_of(covariates),
-      yield_t_ha = dplyr::all_of(yield_col)
-    )
-  evaluated <- rows |>
-    dplyr::distinct() |>
-    dplyr::mutate(production_t = .data$yield_t_ha, area_ha = 1) |>
-    .sci_crop_npp() |>
-    dplyr::select(
-      dplyr::all_of(c(covariates, "yield_t_ha")),
-      "residue_dm_t",
-      "root_dm_t"
-    )
-  dplyr::left_join(
-    rows,
-    evaluated,
-    by = c(covariates, "yield_t_ha"),
-    relationship = "many-to-one"
+  join_cols <- c(covariates, "yield_t_ha")
+  rows_dt <- data.table::as.data.table(base[, covariates, drop = FALSE])
+  rows_dt[, yield_t_ha := base[[yield_col]]]
+  distinct_dt <- unique(rows_dt)
+  distinct_dt[, `:=`(production_t = yield_t_ha, area_ha = 1)]
+  data.table::setDF(distinct_dt)
+  evaluated <- .sci_crop_npp(tibble::as_tibble(distinct_dt))
+  ev_dt <- data.table::as.data.table(
+    evaluated[, c(join_cols, "residue_dm_t", "root_dm_t"), drop = FALSE]
   )
+  out <- ev_dt[rows_dt, on = join_cols]
+  data.table::setDF(out)
+  tibble::as_tibble(out)
 }
 
 .rr_ratio <- function(part, mean) {

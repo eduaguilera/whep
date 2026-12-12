@@ -192,6 +192,13 @@
 #'   largest. A block is cut from `years` when the land use is read, and from
 #'   the years of `data$land_use` when it is supplied; with neither, the span
 #'   is unknown before reading and the build runs as one block.
+#' @param output_dir Optional path to a directory where each completed block is
+#'   written as a Parquet file (\code{part_001.parquet}, ...) and immediately
+#'   released from memory. When \code{NULL} (default), blocks are assembled and
+#'   returned as a single in-memory tibble. Use \code{output_dir} for full-span
+#'   \code{"grid"} runs so peak memory stays bounded by one block rather than
+#'   growing with the number of years; read the result back lazily with
+#'   \code{arrow::open_dataset(output_dir)}.
 #' @param example If \code{TRUE}, return a small fixture instead of reading
 #'   remote data. Defaults to \code{FALSE}.
 #' @section Memory, and why the span is built in blocks:
@@ -358,7 +365,9 @@
 #'   same row are a mean over); see the coverage section below. Plus the
 #'   polity columns below, plus
 #'   \code{reporting_polity_out_of_span} when
-#'   \code{polity_validity = "flag"}.
+#'   \code{polity_validity = "flag"}. When \code{output_dir} is supplied,
+#'   returns the character vector of written Parquet file paths instead of
+#'   collecting all blocks in memory.
 #' @inheritSection whep_polity_columns Polity columns
 #' @source Aguilera, E., Guzman, G. I., Alvaro-Fuentes, J., Infante-Amate, J.,
 #'   Garcia-Ruiz, R., Carranza-Gallego, G., Soto, D. & Gonzalez de Molina, M.
@@ -383,6 +392,7 @@ build_carbon_balance <- function(
   method_som_cn = c("justes_2009", "nicolardot_2001", "century"),
   method_input_cn = c("known_crops", "require_all"),
   block_years = 10L,
+  output_dir = NULL,
   example = FALSE
 ) {
   crop_groups <- .ci_group_config(crop_groups)
@@ -393,6 +403,7 @@ build_carbon_balance <- function(
   method_input_cn <- rlang::arg_match(method_input_cn)
   polity_validity <- rlang::arg_match(polity_validity)
   block_years <- .cb_check_block_years(block_years)
+  output_dir <- .cb_check_output_dir(output_dir)
   if (isTRUE(example)) {
     return(.resolve_polity_validity(
       .example_carbon_balance(),
@@ -411,6 +422,7 @@ build_carbon_balance <- function(
     method_som_cn = method_som_cn,
     crop_groups = crop_groups,
     class_water = class_water,
+    output_dir = output_dir,
     methods = list(
       basis = density_basis,
       grazing = method_grazing,
@@ -483,6 +495,24 @@ build_carbon_balance <- function(
   block_years
 }
 
+.cb_check_output_dir <- function(output_dir) {
+  if (is.null(output_dir)) {
+    return(NULL)
+  }
+  ok <- is.character(output_dir) &&
+    length(output_dir) == 1L &&
+    !is.na(output_dir) &&
+    nzchar(output_dir)
+  if (!ok) {
+    cli::cli_abort(
+      "{.arg output_dir} must be {.code NULL} or a single non-empty directory
+       path.",
+      class = "whep_bad_output_dir"
+    )
+  }
+  output_dir
+}
+
 # The method columns the tail stamps. Every choice that moves a published
 # number is recorded, per the package's multi-method contract.
 # `density_basis` shifts the per-cell class density by an area-weighted median
@@ -544,8 +574,9 @@ build_carbon_balance <- function(
   if (opts$progress) {
     cli::cli_progress_step("Reading the carbon inputs over the whole span")
   }
-  data$c_inputs <- data$c_inputs %||%
+  c_inputs <- data$c_inputs %||%
     .cb_read_c_inputs(data, years, opts$crop_groups, opts$methods)
+  data$c_inputs <- .cb_trim_c_inputs(c_inputs)
   if (is.null(data$clay) && !is.null(data$climate)) {
     data$clay <- .cb_clay_from_climate(data$climate) %||% .cb_read_clay()
   }
@@ -555,36 +586,94 @@ build_carbon_balance <- function(
   data
 }
 
-# Build every block, carrying the soil state from one to the next, then put
-# the blocks back into the single pass's row order. The warnings and messages
-# the blocks gathered are raised once each on the way out -- also when a block
-# aborts, so a failed build still reports what it dropped before it failed,
-# as a single pass does. The parts move into an environment before they are
-# bound so that the binding can release each block's columns as it copies
-# them, instead of holding the output twice.
+.cb_trim_c_inputs <- function(c_inputs) {
+  if (is.null(c_inputs)) {
+    return(NULL)
+  }
+  keep <- intersect(
+    c(
+      "lon",
+      "lat",
+      "area_code",
+      "polity_code",
+      "year",
+      "land_use",
+      "c_input_mgc_ha_yr",
+      "humified_fraction",
+      "group_area_ha",
+      "input_cn"
+    ),
+    names(c_inputs)
+  )
+  c_inputs[keep]
+}
+
 .cb_run_blocks <- function(blocks, data, opts) {
   log <- .cb_report_log()
   on.exit(.cb_emit_reports(log), add = TRUE)
-  run <- purrr::reduce(
-    blocks,
-    .cb_run_block,
-    .init = list(state = NULL, prev = NULL, carry = NULL, parts = list()),
-    data = data,
-    opts = opts,
-    log = log
-  )
+  if (!is.null(opts$output_dir)) {
+    dir.create(opts$output_dir, recursive = TRUE, showWarnings = FALSE)
+  }
+  slices <- .cb_partition_span_data(data, blocks)
+  data <- slices$data
+  block_env <- slices$env
+
+  run <- .cb_run_start()
+  for (block in blocks) {
+    run <- .cb_run_block(run, block, data, block_env, opts, log)
+  }
+  rm(data, block_env, slices)
   .cb_check_blocks_marched(run)
+  if (!is.null(opts$output_dir)) {
+    return(unlist(run$files, use.names = FALSE))
+  }
   store <- new.env(parent = emptyenv())
   store$parts <- run$parts
   rm(run)
   .cb_assemble(store, opts$resolution)
 }
 
+.cb_run_start <- function() {
+  list(
+    state = NULL,
+    prev = NULL,
+    carry = NULL,
+    parts = list(),
+    files = list()
+  )
+}
+
+.cb_partition_span_data <- function(data, blocks) {
+  env <- new.env(parent = emptyenv())
+  if (length(blocks) <= 1L) {
+    return(list(data = data, env = env))
+  }
+  for (nm in c("c_inputs", "land_use", "climate")) {
+    tbl <- data[[nm]]
+    if (is.null(tbl) || !rlang::has_name(tbl, "year")) {
+      next
+    }
+    by_yr <- split(seq_len(nrow(tbl)), tbl$year)
+    slot <- new.env(parent = emptyenv())
+    for (block in blocks) {
+      idx <- unlist(by_yr[as.character(block$years)], use.names = FALSE)
+      slot[[as.character(block$index)]] <- if (length(idx) == 0L) {
+        vctrs::vec_slice(tbl, integer(0L))
+      } else {
+        vctrs::vec_slice(tbl, sort.int(idx))
+      }
+    }
+    env[[nm]] <- slot
+    data[[nm]] <- NULL
+  }
+  list(data = data, env = env)
+}
+
 # A span with no class rows at all marches nothing, and the single pass fails
 # on it inside `.cb_march()` with a data.table error about missing columns;
 # say what happened instead.
 .cb_check_blocks_marched <- function(run) {
-  if (length(run$parts) > 0L) {
+  if (length(run$parts) > 0L || length(run$files) > 0L) {
     return(invisible(run))
   }
   cli::cli_abort(
@@ -602,9 +691,9 @@ build_carbon_balance <- function(
 # the opening stock (first block only) is taken from them, and the block's
 # garbage is collected before the next block reads, because a read is where a
 # block peaks.
-.cb_run_block <- function(run, block, data, opts, log) {
+.cb_run_block <- function(run, block, data, block_env, opts, log) {
   .cb_block_step(opts, block, "Reading land use and climate")
-  inputs <- .cb_capture(.cb_block_inputs(data, block, opts))
+  inputs <- .cb_capture(.cb_block_inputs(data, block_env, block, opts))
   .cb_log_reports(log, "inputs", inputs$reports, block)
   .cb_block_step(opts, block, "Building the class table")
   built <- .cb_capture(.cb_block_classes(inputs$value, opts$model))
@@ -616,7 +705,13 @@ build_carbon_balance <- function(
     tail <- .cb_capture(.cb_block_tail(run$rows, built$value, opts))
     .cb_log_reports(log, "tail", tail$reports, block)
     run$rows <- NULL
-    run$parts <- c(run$parts, list(tail$value))
+    if (!is.null(opts$output_dir)) {
+      path <- .cb_write_block(tail$value, opts$output_dir, block$index)
+      run$files <- c(run$files, list(path))
+    } else {
+      run$parts <- c(run$parts, list(tail$value))
+    }
+    tail <- NULL
   }
   if (opts$progress) {
     cli::cli_progress_done()
@@ -624,6 +719,16 @@ build_carbon_balance <- function(
   rm(inputs, built)
   .cb_collect_garbage()
   run
+}
+
+.cb_write_block <- function(tbl, output_dir, index) {
+  drop <- intersect(c(".cell_key", ".first_key"), names(tbl))
+  if (length(drop) > 0L) {
+    tbl <- tbl[setdiff(names(tbl), drop)]
+  }
+  path <- file.path(output_dir, sprintf("part_%03d.parquet", index))
+  arrow::write_parquet(tbl, path)
+  path
 }
 
 # The full collection after each block. It changes no value, only how much
@@ -645,18 +750,29 @@ build_carbon_balance <- function(
 # readers scoped to them. The cover layers and the equilibrium-climate normal
 # pass through whole: the covers are joined on (cell, year), so rows of other
 # years match nothing, and the normal has no year at all.
-.cb_block_inputs <- function(data, block, opts) {
-  data$c_inputs <- .cb_slice_years(data$c_inputs, block$years)
-  data$land_use <- .cb_slice_years(data$land_use, block$years)
-  data$climate <- .cb_slice_years(data$climate, block$years)
+.cb_block_inputs <- function(data, block_env, block, opts) {
   d <- .cb_resolve_inputs(
-    data,
+    .cb_block_data(data, block_env, block),
     block$read,
     opts$crop_groups,
     opts$methods
   )
   d$class_water <- opts$class_water
   d
+}
+
+.cb_block_data <- function(data, block_env, block) {
+  bkey <- as.character(block$index)
+  for (nm in c("c_inputs", "land_use", "climate")) {
+    slot <- block_env[[nm]]
+    if (!is.null(slot) && exists(bkey, envir = slot, inherits = FALSE)) {
+      data[[nm]] <- slot[[bkey]]
+      rm(list = bkey, envir = slot)
+    } else {
+      data[[nm]] <- .cb_slice_years(data[[nm]], block$years)
+    }
+  }
+  data
 }
 
 # Rows of `x` in `years`, in their original order. A table with no year, or a
@@ -717,10 +833,14 @@ build_carbon_balance <- function(
 # cell-sorted march, and that is the block's first appearance too.
 .cb_block_tail <- function(marched, built, opts) {
   firsts <- .cb_polity_firsts(marched, opts$resolution)
-  marched |>
+  out <- marched |>
     .cb_attach_input_cn(built$classes) |>
-    .cb_derive_son(opts$method_som_cn) |>
-    dplyr::mutate(!!!opts$stamps) |>
+    .cb_derive_son(opts$method_som_cn)
+  n_out <- nrow(out)
+  for (nm in names(opts$stamps)) {
+    out[[nm]] <- rep(opts$stamps[[nm]], n_out)
+  }
+  out |>
     .cb_finalise(opts$resolution, built$coverage) |>
     .balance_polity_tail(opts$polity_validity) |>
     .cb_attach_firsts(firsts)
@@ -992,67 +1112,87 @@ build_carbon_balance <- function(
 # Both silences are now quantified in hectares: `.cb_report_zero_input()` says
 # how much land marches on a zero-filled input, and the climate warning says
 # how much land leaves the balance entirely (whep#1146).
+.cb_dt_to_tibble <- function(dt) {
+  data.table::setDF(dt)
+  attr(dt, ".internal.selfref") <- NULL
+  tibble::as_tibble(dt)
+}
+
+.cb_shallow_dt <- function(x) {
+  data.table::setDT(as.list(x))
+}
+
+.cb_dt_left_join <- function(lhs, rhs, by) {
+  extra <- setdiff(names(rhs), by)
+  if (length(extra) == 0L) {
+    return(lhs)
+  }
+  idx <- rhs[lhs, on = by, which = TRUE, allow.cartesian = TRUE]
+  if (length(idx) == nrow(lhs)) {
+    for (col in extra) {
+      data.table::set(lhs, j = col, value = rhs[[col]][idx])
+    }
+    return(lhs)
+  }
+  merge(lhs, rhs, by = by, all.x = TRUE, sort = FALSE)
+}
+
 .cb_class_table <- function(d, model) {
   clay <- d$clay
   geo_key <- .balance_geo_key(d$land_use, d$c_inputs, d$climate)
-  base <- .cb_split_cropland_groups(d$land_use, d$c_inputs) |>
-    dplyr::mutate(
-      frac = .data$area_ha / sum(.data$area_ha),
-      .by = dplyr::all_of(c("lon", "lat", geo_key, "year"))
-    ) |>
-    dplyr::left_join(
-      d$c_inputs,
-      by = c("lon", "lat", geo_key, "year", "land_use")
-    )
-  .cb_report_zero_input(base)
-  base <- base |>
-    dplyr::mutate(
-      c_input_mgc_ha_yr = dplyr::coalesce(.data$c_input_mgc_ha_yr, 0),
-      humified_fraction = dplyr::coalesce(.data$humified_fraction, 0)
-    )
+  base_dt <- .cb_shallow_dt(.cb_split_cropland_groups(d$land_use, d$c_inputs))
+  base_dt[,
+    frac := area_ha / sum(area_ha),
+    by = c("lon", "lat", geo_key, "year")
+  ]
+  base_dt <- .cb_dt_left_join(
+    base_dt,
+    .cb_shallow_dt(d$c_inputs),
+    c("lon", "lat", geo_key, "year", "land_use")
+  )
+  .cb_report_zero_input(base_dt)
+  for (col in c("c_input_mgc_ha_yr", "humified_fraction")) {
+    val <- if (rlang::has_name(base_dt, col)) {
+      data.table::fcoalesce(base_dt[[col]], 0)
+    } else {
+      rep(0, nrow(base_dt))
+    }
+    data.table::set(base_dt, j = col, value = val)
+  }
   modifiers <- .cb_climate_modifier_table(
     d$climate,
     clay,
     model,
-    base$land_use,
+    base_dt$land_use,
     d$natural_cover,
     d$cropland_cover,
-    class_water = .cb_class_water_spec(d$class_water, base)
+    class_water = .cb_class_water_spec(d$class_water, base_dt),
+    expand = FALSE
   )
-  joined <- base |>
-    .cb_join_modifier(modifiers) |>
-    dplyr::left_join(clay, by = c("lon", "lat"))
+  base_dt <- .cb_shallow_dt(.cb_join_modifier(base_dt, modifiers))
+  base_dt <- .cb_dt_left_join(base_dt, .cb_shallow_dt(clay), c("lon", "lat"))
+  joined <- .cb_dt_to_tibble(base_dt)
   joined |>
     .cb_drop_uncovered_climate() |>
     .cb_attach_land_coverage(joined)
 }
 
-# -- Coverage of the polity totals (whep#1166) --------------------------------
-
-# Record, per polity-year, how much of the land the land-use input carried
-# survived the climate drop above, and hang it on the class table for
-# `.cb_finalise()` to report.
-#
-# It has to be measured HERE, on the table before the drop, because that is the
-# last place the dropped land exists: downstream every uncovered compartment is
-# simply absent, and an output row's `area_ha` is then the modelled land with
-# nothing to compare it against. A polity total built on part of a polity is
-# still a valid mean over the hectares it covers -- what makes it dangerous is
-# that it does not say so.
 .cb_attach_land_coverage <- function(kept, full) {
   geo_key <- .spatial_geo_key(full)
-  coverage <- full |>
-    dplyr::summarise(
-      input_land_ha = sum(.data$area_ha),
-      modelled_land_ha = sum(
-        .data$area_ha[!is.na(.data$climate_modifier)]
-      ),
-      .by = dplyr::all_of(c(geo_key, "year"))
-    )
-  # A polity every one of whose compartments was dropped reaches the output with
-  # no row at all, so no column on the output can report it -- it is simply
-  # missing from a table of polities, which reads as "has no land". Twelve real
-  # polities are in this position on the pinned LPJmL grid (whep#1166).
+  dt <- data.table::data.table(
+    year = full$year,
+    area_ha = full$area_ha,
+    mod_ha = data.table::fifelse(is.na(full$climate_modifier), 0, full$area_ha)
+  )
+  data.table::set(dt, j = geo_key, value = full[[geo_key]])
+  cov_dt <- dt[,
+    .(
+      input_land_ha = sum(area_ha),
+      modelled_land_ha = sum(mod_ha)
+    ),
+    by = c(geo_key, "year")
+  ]
+  coverage <- .cb_dt_to_tibble(cov_dt)
   coverage |>
     dplyr::filter(
       .data$modelled_land_ha <= 0,
@@ -1224,31 +1364,82 @@ build_carbon_balance <- function(
 # its plain `cropland` row (zero carbon, as today), so nothing is dropped.
 # An ungrouped run is returned untouched.
 .cb_split_cropland_groups <- function(land_use, c_inputs) {
-  groups <- c_inputs[
-    .soc_is_cropland(c_inputs$land_use) & c_inputs$land_use != "cropland",
+  u_ci <- unique(c_inputs$land_use)
+  is_crop_ci <- (.soc_is_cropland(u_ci) & u_ci != "cropland")[
+    match(c_inputs$land_use, u_ci)
   ]
-  if (nrow(groups) == 0L || !rlang::has_name(groups, "group_area_ha")) {
+  if (!any(is_crop_ci) || !rlang::has_name(c_inputs, "group_area_ha")) {
     return(land_use)
   }
   geo_key <- .balance_geo_key(land_use, c_inputs)
   keys <- c("lon", "lat", geo_key, "year")
-  shares <- groups |>
-    dplyr::mutate(
-      group_share = .data$group_area_ha / sum(.data$group_area_ha),
-      .by = dplyr::all_of(keys)
-    ) |>
-    dplyr::filter(is.finite(.data$group_share)) |>
-    dplyr::select(dplyr::all_of(keys), "land_use", "group_share")
-  crop <- land_use[.soc_is_cropland(land_use$land_use), ]
-  other <- land_use[!.soc_is_cropland(land_use$land_use), ]
-  .cb_inform_undrawn_groups(groups, crop, keys)
-  split <- crop |>
-    dplyr::select(-"land_use") |>
-    dplyr::inner_join(shares, by = keys, relationship = "many-to-many") |>
-    dplyr::mutate(area_ha = .data$area_ha * .data$group_share) |>
-    dplyr::select(-"group_share")
-  unsplit <- dplyr::anti_join(crop, shares, by = keys)
-  dplyr::bind_rows(other, split, unsplit)
+  ci_ro <- .cb_shallow_dt(c_inputs)
+  g_dt <- ci_ro[is_crop_ci, c(keys, "land_use", "group_area_ha"), with = FALSE]
+  g_dt[, group_share := group_area_ha / sum(group_area_ha), by = keys]
+
+  u_lu <- unique(land_use$land_use)
+  is_crop_lu <- .soc_is_cropland(u_lu)[match(land_use$land_use, u_lu)]
+  lu_ro <- .cb_shallow_dt(land_use)
+  crop_dt <- lu_ro[is_crop_lu]
+  other_dt <- lu_ro[!is_crop_lu]
+
+  if (anyDuplicated(crop_dt, by = keys) == 0L) {
+    m <- crop_dt[g_dt, on = keys, which = TRUE]
+    miss <- is.na(m)
+    if (any(miss)) {
+      undrawn <- g_dt[miss]
+      .cb_emit_undrawn(list(
+        rows = nrow(undrawn),
+        cell_years = data.table::uniqueN(undrawn, by = keys),
+        area_ha = sum(undrawn$group_area_ha, na.rm = TRUE)
+      ))
+    }
+    ok <- !miss & is.finite(g_dt$group_share)
+    if (any(ok)) {
+      m_ok <- m[ok]
+      split_dt <- crop_dt[m_ok]
+      data.table::set(split_dt, j = "land_use", value = g_dt$land_use[ok])
+      data.table::set(
+        split_dt,
+        j = "area_ha",
+        value = split_dt$area_ha * g_dt$group_share[ok]
+      )
+      hit <- logical(nrow(crop_dt))
+      hit[m_ok] <- TRUE
+      unsplit_dt <- crop_dt[!hit]
+    } else {
+      split_dt <- crop_dt[0L]
+      unsplit_dt <- crop_dt
+    }
+    out <- data.table::rbindlist(
+      list(other_dt, split_dt, unsplit_dt),
+      use.names = TRUE
+    )
+    return(.cb_dt_to_tibble(out))
+  }
+
+  shares <- g_dt[
+    is.finite(group_share),
+    c(keys, "land_use", "group_share"),
+    with = FALSE
+  ]
+  .cb_inform_undrawn_groups(g_dt, crop_dt, keys)
+  crop_no_lu <- crop_dt[, setdiff(names(crop_dt), "land_use"), with = FALSE]
+  split_dt <- merge(
+    crop_no_lu,
+    shares,
+    by = keys,
+    allow.cartesian = TRUE,
+    sort = FALSE
+  )
+  split_dt[, area_ha := area_ha * group_share]
+  split_dt[, group_share := NULL]
+  unsplit_dt <- crop_dt[!shares, on = keys]
+  out <- data.table::rbindlist(
+    list(other_dt, split_dt, unsplit_dt),
+    use.names = TRUE
+  )
+  .cb_dt_to_tibble(out)
 }
 
 # Grouped inputs whose cell-year has NO LUH2 cropland row draw no area and
@@ -1256,13 +1447,15 @@ build_carbon_balance <- function(
 # land-use layer says no cropland is. That is a real disagreement between
 # two sources, so it is counted and reported rather than dropped silently.
 .cb_inform_undrawn_groups <- function(groups, crop, keys) {
-  undrawn <- dplyr::anti_join(groups, crop, by = keys)
+  g_dt <- .cb_shallow_dt(groups)
+  c_dt <- .cb_shallow_dt(crop)
+  undrawn <- g_dt[!c_dt, on = keys]
   if (nrow(undrawn) == 0L) {
     return(invisible(NULL))
   }
   .cb_emit_undrawn(list(
     rows = nrow(undrawn),
-    cell_years = dplyr::n_distinct(undrawn[keys]),
+    cell_years = data.table::uniqueN(undrawn, by = keys),
     area_ha = sum(undrawn$group_area_ha, na.rm = TRUE)
   ))
 }
@@ -1302,11 +1495,33 @@ build_carbon_balance <- function(
 .cb_join_modifier <- function(base, modifiers) {
   geo_key <- .balance_geo_key(base, modifiers)
   keys <- c("lon", "lat", geo_key, "year")
-  if (rlang::has_name(modifiers, "land_use")) {
-    dplyr::left_join(base, modifiers, by = c(keys, "land_use"))
-  } else {
-    dplyr::left_join(base, modifiers, by = keys)
+  b_dt <- .cb_shallow_dt(base)
+  m_dt <- .cb_shallow_dt(modifiers)
+  if (
+    rlang::has_name(m_dt, ".cover_key") &&
+      rlang::has_name(m_dt, ".irrigated")
+  ) {
+    prof <- .cb_profile_of(b_dt$land_use)
+    idx <- match(b_dt$land_use, prof$land_use)
+    b_dt[, `:=`(
+      .cover_key = prof$.cover_key[idx],
+      .irrigated = prof$.irrigated[idx]
+    )]
+    b_dt[
+      m_dt,
+      climate_modifier := i.climate_modifier,
+      on = c(keys, ".cover_key", ".irrigated")
+    ]
+    b_dt[, c(".cover_key", ".irrigated") := NULL]
+    return(.cb_dt_to_tibble(b_dt))
   }
+  join_keys <- if (rlang::has_name(m_dt, "land_use")) {
+    c(keys, "land_use")
+  } else {
+    keys
+  }
+  b_dt[m_dt, climate_modifier := i.climate_modifier, on = join_keys]
+  .cb_dt_to_tibble(b_dt)
 }
 
 # Drop cell-years that have land-use and carbon-input coverage but no climate
@@ -1379,20 +1594,25 @@ build_carbon_balance <- function(
 # this is the sum of the dropped hectares exactly.
 .cb_gap_by_area <- function(x) {
   geo_key <- .spatial_geo_key(x)
-  if (geo_key == "area_code") {
-    return(dplyr::summarise(
-      x,
-      lost_ha = sum(.data$lost_ha, na.rm = TRUE),
-      all_ha = sum(.data$all_ha, na.rm = TRUE),
-      .by = "area_code"
-    ))
+  dt <- data.table::as.data.table(x)
+  out <- if (geo_key == "area_code") {
+    dt[,
+      .(
+        lost_ha = sum(lost_ha, na.rm = TRUE),
+        all_ha = sum(all_ha, na.rm = TRUE)
+      ),
+      by = "area_code"
+    ]
+  } else {
+    dt[,
+      .(
+        lost_ha = sum(lost_ha, na.rm = TRUE),
+        all_ha = sum(all_ha, na.rm = TRUE)
+      ),
+      by = geo_key
+    ]
   }
-  dplyr::summarise(
-    x,
-    lost_ha = sum(.data$lost_ha, na.rm = TRUE),
-    all_ha = sum(.data$all_ha, na.rm = TRUE),
-    .by = dplyr::all_of(geo_key)
-  )
+  .cb_dt_to_tibble(out)
 }
 
 # The climate-gap warning: how much LAND leaves the balance, not only how many
@@ -1464,7 +1684,8 @@ build_carbon_balance <- function(
   land_use_classes,
   natural_cover = NULL,
   cropland_cover = NULL,
-  class_water = NULL
+  class_water = NULL,
+  expand = TRUE
 ) {
   keys <- c("lon", "lat", .spatial_geo_key(climate), "year")
   if (rlang::has_name(climate, "climate_modifier")) {
@@ -1473,19 +1694,6 @@ build_carbon_balance <- function(
     ))
   }
   .cb_check_climate_months(climate, keys)
-  # One year at a time. Each cell-year's modifier is reduced from its own twelve
-  # monthly rows, so nothing crosses years -- but attaching soil cover crosses
-  # the MONTHLY table with every land-use class, which measures 0.452 GB per
-  # simulated year against 0.097 GB for the drivers themselves. Held for the
-  # whole span that intermediate is ~55 GB at 1901-2022, and it is what took the
-  # full-span build to a 95.5 GB peak before it could reach the march (#624).
-  # Row indices of each year, as ONE pass over the year column. Filtering the
-  # table per year instead (climate[climate$year == yr, ]) rescans every row
-  # once per year, which cost 12% of the build at a five-year span and would
-  # scale with the square of the span. Returning indices rather than frames
-  # also keeps the chunks lazy, so only one year is materialised at a time
-  # instead of a second copy of the whole table. A table with no year column
-  # is one group.
   groups <- if (!rlang::has_name(climate, "year") || nrow(climate) == 0L) {
     list(seq_len(nrow(climate)))
   } else {
@@ -1500,10 +1708,11 @@ build_carbon_balance <- function(
       land_use_classes,
       natural_cover,
       cropland_cover,
-      class_water
+      class_water,
+      expand = expand
     )
   })
-  dplyr::bind_rows(parts)
+  .cb_dt_to_tibble(data.table::rbindlist(parts, use.names = TRUE))
 }
 
 # Refuse raw monthly drivers that are short a calendar month (whep#1073). The
@@ -1526,6 +1735,22 @@ build_carbon_balance <- function(
     return(invisible(climate))
   }
   by_cols <- keys[purrr::map_lgl(keys, \(k) rlang::has_name(climate, k))]
+  m <- climate$month
+  m_int <- suppressWarnings(as.integer(m))
+  if (
+    !anyNA(m) &&
+      !anyNA(m_int) &&
+      all(m >= 1L & m <= 12L & m == m_int) &&
+      length(by_cols) > 0L
+  ) {
+    bits <- c(1L, 2L, 4L, 8L, 16L, 32L, 64L, 128L, 256L, 512L, 1024L, 2048L)
+    chk_dt <- data.table::as.data.table(climate[by_cols])
+    chk_dt[, .m_bit := bits[m_int]]
+    res <- chk_dt[, .(.n = .N, .mask = sum(.m_bit)), by = by_cols]
+    if (all(res$.n == 12L & res$.mask == 4095L)) {
+      return(invisible(climate))
+    }
+  }
   check_keys_complete(
     climate[c(by_cols, "month")],
     list(month = 1:12),
@@ -1549,8 +1774,33 @@ build_carbon_balance <- function(
   land_use_classes,
   natural_cover = NULL,
   cropland_cover = NULL,
-  class_water = NULL
+  class_water = NULL,
+  expand = TRUE
 ) {
+  fast_chunk <- .cb_rothc_chunk_fast(
+    climate,
+    clay,
+    model,
+    keys,
+    land_use_classes,
+    natural_cover,
+    cropland_cover,
+    class_water
+  ) %||%
+    .cb_other_model_chunk_fast(
+      climate,
+      model,
+      keys,
+      land_use_classes,
+      natural_cover,
+      cropland_cover
+    )
+  if (!is.null(fast_chunk)) {
+    if (isTRUE(expand)) {
+      return(.cb_expand_to_classes(fast_chunk, land_use_classes))
+    }
+    return(fast_chunk)
+  }
   prepared <- climate |>
     .cb_join_clay(clay) |>
     .cb_arrange_by_month() |>
@@ -1561,12 +1811,8 @@ build_carbon_balance <- function(
       expand = FALSE
     ) |>
     .cb_attach_class_water(class_water)
-  # Reduce on the modifier key, expand to classes afterwards. Both paths below
-  # therefore run on ~7 keys per cell-year instead of ~88 classes.
   group_keys <- c(keys, ".cover_key", ".irrigated")
 
-  # Vectorised across cell-years where the shape allows it; NULL means fall
-  # through to the per-group path below, which stays the reference.
   fast <- .cb_rothc_modifier_vectorised(prepared, model, group_keys)
   reduced <- if (!is.null(fast)) {
     fast
@@ -1581,7 +1827,438 @@ build_carbon_balance <- function(
         .by = dplyr::all_of(group_keys)
       )
   }
-  .cb_expand_to_classes(reduced, land_use_classes)
+  if (isTRUE(expand)) {
+    .cb_expand_to_classes(reduced, land_use_classes)
+  } else {
+    reduced
+  }
+}
+
+.cb_rothc_chunk_fast <- function(
+  climate,
+  clay,
+  model,
+  keys,
+  land_use_classes,
+  natural_cover = NULL,
+  cropland_cover = NULL,
+  class_water = NULL
+) {
+  if (!model %in% c("hsoc", "rothc") || nrow(climate) == 0L) {
+    return(NULL)
+  }
+  if (
+    !all(c("temp_c", "water_minus_pet_mm", "month") %in% names(climate)) ||
+      !all(keys %in% names(climate))
+  ) {
+    return(NULL)
+  }
+  profile_of <- .cb_profile_of(land_use_classes)
+  profiles <- unique(
+    data.table::as.data.table(profile_of)[, .(.cover_key, .irrigated)]
+  )
+  if (nrow(profiles) == 0L) {
+    return(NULL)
+  }
+
+  has_nat <- !is.null(natural_cover) && nrow(natural_cover) > 0L
+  has_crop <- !is.null(cropland_cover) && nrow(cropland_cover) > 0L
+  if ((has_nat || has_crop) && !rlang::has_name(climate, "year")) {
+    return(NULL)
+  }
+  if (has_nat) {
+    .check_columns(
+      natural_cover,
+      c("lon", "lat", "year", "natural_cover"),
+      "data$natural_cover"
+    )
+  }
+  crop_lookup <- if (has_crop) .cb_crop_cover_lookup(cropland_cover) else NULL
+
+  dt <- .cb_shallow_dt(climate)
+  if (!rlang::has_name(dt, "clay_pct")) {
+    if (is.null(clay) || !rlang::has_name(clay, "clay_pct")) {
+      return(NULL)
+    }
+    clay_dt <- .cb_shallow_dt(clay)
+    if (anyDuplicated(clay_dt, by = c("lon", "lat")) > 0L) {
+      return(NULL)
+    }
+    dt[clay_dt, clay_pct := i.clay_pct, on = c("lon", "lat")]
+  }
+
+  dt[, .grp := .GRP, by = keys]
+  grp_counts <- tabulate(dt$.grp)
+  if (length(grp_counts) == 0L || any(grp_counts != grp_counts[[1L]])) {
+    return(NULL)
+  }
+  n_months <- grp_counts[[1L]]
+  if (n_months < 1L) {
+    return(NULL)
+  }
+  n_grp <- length(grp_counts)
+  ord <- order(dt$.grp, dt$month, method = "radix")
+  first_idx <- ord[seq.int(1L, length(ord), by = n_months)]
+  counts <- dt[first_idx, keys, with = FALSE]
+
+  temp <- matrix(dt$temp_c[ord], nrow = n_grp, ncol = n_months, byrow = TRUE)
+  month_mat <- matrix(
+    dt$month[ord],
+    nrow = n_grp,
+    ncol = n_months,
+    byrow = TRUE
+  )
+  wmp <- matrix(
+    dt$water_minus_pet_mm[ord],
+    nrow = n_grp,
+    ncol = n_months,
+    byrow = TRUE
+  )
+  clay_vec <- dt$clay_pct[first_idx]
+
+  a <- 47.91 / (1 + exp(106.06 / (temp + 18.27)))
+  cold <- !is.na(temp) & temp <= -18.27
+  if (any(cold)) {
+    a[cold] <- 0
+  }
+  max_tsmd <- .soc_topsoil_depth_m() *
+    100 *
+    (-(20 + 1.3 * clay_vec - 0.01 * clay_vec^2)) /
+    23
+  threshold <- 0.444 * max_tsmd
+
+  ab_map <- .cb_rothc_ab_by_regime(
+    dt,
+    ord,
+    counts,
+    profiles,
+    class_water,
+    a,
+    wmp,
+    max_tsmd,
+    threshold,
+    n_grp,
+    n_months
+  )
+
+  curve <- whep::soc_soil_cover_curve |>
+    dplyr::mutate(land_use = stringr::str_to_lower(.data$land_use))
+  mfp_idx <- NULL
+  nat_vec <- if (has_nat) {
+    nc <- unique(
+      data.table::as.data.table(natural_cover)[,
+        .(lon, lat, year, natural_cover)
+      ],
+      by = c("lon", "lat", "year")
+    )
+    tmp <- counts[, .(lon, lat, year)]
+    tmp[nc, nc_val := i.natural_cover, on = c("lon", "lat", "year")]
+    tmp$nc_val
+  } else {
+    NULL
+  }
+  crop_dt <- if (has_crop) data.table::as.data.table(crop_lookup) else NULL
+  grid_keys <- if (has_crop) dt[ord, .(lon, lat, year, month)] else NULL
+  n_prof <- nrow(profiles)
+  mod_list <- vector("list", n_prof)
+  for (p in seq_len(n_prof)) {
+    ck <- profiles$.cover_key[[p]]
+    reg <- ab_map$profile_reg[[p]]
+    ab <- ab_map$ab[[reg]]
+
+    curve_k <- .cb_curve_key(ck)
+    c_rows <- curve[curve$land_use == curve_k, , drop = FALSE]
+    c_vec <- rep(0, 12L)
+    if (nrow(c_rows) > 0L) {
+      pos <- as.integer(c_rows$months_from_peak) + 6L
+      valid <- pos >= 1L & pos <= 12L
+      c_vec[pos[valid]] <- c_rows$soil_cover[valid]
+    }
+    const_curve <- all(c_vec == c_vec[[1L]])
+    if (const_curve) {
+      cover <- c_vec[[1L]]
+    } else {
+      if (is.null(mfp_idx)) {
+        mfp_idx <- .cb_mfp_index_matrix(temp, month_mat)
+        if (is.null(mfp_idx)) {
+          return(NULL)
+        }
+      }
+      cover <- matrix(c_vec[mfp_idx], nrow = n_grp, ncol = n_months)
+    }
+
+    if (has_nat && tolower(ck) == "natural") {
+      base_c <- if (length(cover) == 1L) rep(cover, n_grp) else cover
+      if (length(base_c) == n_grp) {
+        cover <- data.table::fifelse(!is.na(nat_vec), nat_vec, base_c)
+      } else {
+        ov <- !is.na(nat_vec)
+        if (any(ov)) {
+          cover[ov, ] <- nat_vec[ov]
+        }
+      }
+    }
+
+    if (has_crop) {
+      cp <- .cb_cover_profile(ck)
+      sub_crop <- crop_dt[.crop_profile == cp]
+      if (nrow(sub_crop) > 0L) {
+        if (length(cover) == 1L || is.null(dim(cover))) {
+          cover <- matrix(cover, nrow = n_grp, ncol = n_months)
+        }
+        m_dt <- data.table::copy(grid_keys)
+        m_dt[
+          sub_crop,
+          cc_val := i.cropland_cover,
+          on = c("lon", "lat", "year", "month")
+        ]
+        cc_mat <- matrix(
+          m_dt$cc_val,
+          nrow = n_grp,
+          ncol = n_months,
+          byrow = TRUE
+        )
+        ov <- !is.na(cc_mat)
+        if (any(ov)) {
+          cover[ov] <- cc_mat[ov]
+        }
+      }
+    }
+
+    cover_factor <- 0.6 + 0.4 * (1 - cover)
+    mod_list[[p]] <- rowMeans(ab * cover_factor, na.rm = TRUE)
+  }
+
+  out <- counts[rep.int(seq_len(n_grp), n_prof)]
+  out[, `:=`(
+    .cover_key = rep(profiles$.cover_key, each = n_grp),
+    .irrigated = rep(profiles$.irrigated, each = n_grp),
+    climate_modifier = unlist(mod_list, use.names = FALSE)
+  )]
+  .cb_dt_to_tibble(out)
+}
+
+.cb_rothc_b <- function(balance, max_tsmd, threshold) {
+  n_grp <- nrow(balance)
+  n_months <- ncol(balance)
+  tsmd <- matrix(NA_real_, nrow = n_grp, ncol = n_months)
+  tsmd[, 1L] <- pmax.int(pmin.int(balance[, 1L], 0), max_tsmd)
+  if (n_months > 1L) {
+    for (m in 2L:n_months) {
+      tsmd[, m] <- pmax.int(
+        pmin.int(tsmd[, m - 1L] + balance[, m], 0),
+        max_tsmd
+      )
+    }
+  }
+  denom <- max_tsmd - threshold
+  b <- 0.2 + 0.8 * (max_tsmd - tsmd) / denom
+  wet <- !is.na(tsmd) & tsmd > threshold
+  if (any(wet)) {
+    b[wet] <- 1
+  }
+  low <- !is.na(b) & b < 0.2
+  if (any(low)) {
+    b[low] <- 0.2
+  }
+  b
+}
+
+.cb_rothc_ab_by_regime <- function(
+  dt,
+  ord,
+  counts,
+  profiles,
+  class_water,
+  a,
+  wmp,
+  max_tsmd,
+  threshold,
+  n_grp,
+  n_months
+) {
+  has_water <- all(c("precip_mm", "pet_mm") %in% names(dt))
+  is_nat <- tolower(profiles$.cover_key) == "natural"
+  regime <- has_water &&
+    !is.null(class_water) &&
+    identical(class_water$method, "regime")
+
+  if (!has_water) {
+    return(list(
+      ab = list(cell = a * .cb_rothc_b(wmp, max_tsmd, threshold)),
+      profile_reg = rep("cell", nrow(profiles))
+    ))
+  }
+
+  precip <- matrix(
+    dt$precip_mm[ord],
+    nrow = n_grp,
+    ncol = n_months,
+    byrow = TRUE
+  )
+  pet <- matrix(dt$pet_mm[ord], nrow = n_grp, ncol = n_months, byrow = TRUE)
+  rain <- precip - pet
+
+  if (!regime) {
+    profile_reg <- ifelse(is_nat, "rain", "cell")
+    needed <- unique(profile_reg)
+    ab <- list()
+    if ("cell" %in% needed) {
+      ab$cell <- a * .cb_rothc_b(wmp, max_tsmd, threshold)
+    }
+    if ("rain" %in% needed) {
+      ab$rain <- a * .cb_rothc_b(rain, max_tsmd, threshold)
+    }
+    return(list(ab = ab, profile_reg = profile_reg))
+  }
+
+  geo_key <- .balance_geo_key(counts, class_water$irrigated_frac)
+  ifrac_keys <- intersect(c("lon", "lat", geo_key, "year"), names(counts))
+  if_dt <- data.table::as.data.table(class_water$irrigated_frac)[,
+    .(.irrigated_frac = sum(irrigated_frac)),
+    by = ifrac_keys
+  ]
+  tmp <- counts[, ifrac_keys, with = FALSE]
+  tmp[if_dt, .irrigated_frac := i..irrigated_frac, on = ifrac_keys]
+  ifrac <- data.table::fcoalesce(tmp$.irrigated_frac, 0)
+  pos <- ifrac > 0
+
+  profile_reg <- ifelse(
+    is_nat,
+    "rain",
+    ifelse(profiles$.irrigated, "irrig", "non_irrig")
+  )
+  needed <- unique(profile_reg)
+  ab <- list()
+  if ("rain" %in% needed) {
+    ab$rain <- a * .cb_rothc_b(rain, max_tsmd, threshold)
+  }
+  if ("non_irrig" %in% needed) {
+    w_non <- wmp
+    if (any(pos)) {
+      w_non[pos, ] <- rain[pos, ]
+    }
+    ab$non_irrig <- a * .cb_rothc_b(w_non, max_tsmd, threshold)
+  }
+  if ("irrig" %in% needed) {
+    w_irr <- wmp
+    if (any(pos)) {
+      w_irr[pos, ] <- rain[pos, ] + (wmp[pos, ] - rain[pos, ]) / ifrac[pos]
+    }
+    ab$irrig <- a * .cb_rothc_b(w_irr, max_tsmd, threshold)
+  }
+  list(ab = ab, profile_reg = profile_reg)
+}
+
+.cb_mfp_index_matrix <- function(temp_mat, month_mat) {
+  t_work <- temp_mat
+  if (anyNA(t_work)) {
+    if (any(rowSums(is.na(t_work)) == ncol(t_work))) {
+      return(NULL)
+    }
+    t_work[is.na(t_work)] <- -Inf
+  }
+  peak_col <- max.col(t_work, ties.method = "first")
+  peak_m <- month_mat[cbind(seq_len(nrow(temp_mat)), peak_col)]
+  raw <- as.integer(month_mat) - as.integer(peak_m)
+  low <- raw < -5L
+  if (any(low)) {
+    raw[low] <- raw[low] + 12L
+  }
+  high <- raw > 6L
+  if (any(high)) {
+    raw[high] <- raw[high] - 12L
+  }
+  out <- raw + 6L
+  dim(out) <- dim(month_mat)
+  out
+}
+
+.cb_other_model_chunk_fast <- function(
+  climate,
+  model,
+  keys,
+  land_use_classes,
+  natural_cover = NULL,
+  cropland_cover = NULL
+) {
+  if (!model %in% c("icbm", "amg", "century", "lpjml") || nrow(climate) == 0L) {
+    return(NULL)
+  }
+  drivers <- .soc_climate_drivers(model)
+  if (
+    !all(c(keys, "month", drivers) %in% names(climate)) ||
+      (!is.null(natural_cover) && nrow(natural_cover) > 0L) ||
+      (!is.null(cropland_cover) && nrow(cropland_cover) > 0L)
+  ) {
+    return(NULL)
+  }
+  profile_of <- .cb_profile_of(land_use_classes)
+  profiles <- unique(
+    data.table::as.data.table(profile_of)[, .(.cover_key, .irrigated)]
+  )
+  if (nrow(profiles) == 0L) {
+    return(NULL)
+  }
+
+  dt <- .cb_shallow_dt(climate)
+  dt[, .grp := .GRP, by = keys]
+  grp_counts <- tabulate(dt$.grp)
+  if (length(grp_counts) == 0L || any(grp_counts != grp_counts[[1L]])) {
+    return(NULL)
+  }
+  n_months <- grp_counts[[1L]]
+  if (n_months < 1L) {
+    return(NULL)
+  }
+  n_grp <- length(grp_counts)
+  ord <- order(dt$.grp, dt$month, method = "radix")
+  first_idx <- ord[seq.int(1L, length(ord), by = n_months)]
+  counts <- dt[first_idx, keys, with = FALSE]
+
+  prod_vec <- switch(
+    model,
+    century = {
+      t_f <- .century_temperature_factor(dt$temp_c[ord])
+      w_f <- 1 / (1 + 30 * exp(-8.5 * (dt$precip_mm[ord] / dt$pet_mm[ord])))
+      t_f * w_f
+    },
+    amg = {
+      .amg_temperature_factor(dt$temp_c[ord]) *
+        .amg_moisture_factor(dt$water_balance_mm[ord])
+    },
+    lpjml = {
+      g <- .lpjml_temperature_factor(dt$temp_soil_c[ord])
+      f <- .lpjml_moisture_factor(dt$theta[ord])
+      pmin.int(pmax.int(g * f, 0), 1)
+    },
+    icbm = {
+      tc <- dt$temp_c[ord]
+      re_temp <- data.table::fifelse(
+        tc < -3.78,
+        0,
+        (tc + 3.78)^2 / (30 + 3.78)^2
+      )
+      re_wat <- .icbm_moisture_factor(
+        dt$theta[ord],
+        dt$t_field[ord],
+        dt$t_wilt[ord],
+        dt$porosity[ord]
+      )
+      re_temp * re_wat / 0.1056855
+    }
+  )
+
+  mod_mat <- matrix(prod_vec, nrow = n_grp, ncol = n_months, byrow = TRUE)
+  mod <- rowMeans(mod_mat, na.rm = TRUE)
+  n_prof <- nrow(profiles)
+  out <- counts[rep.int(seq_len(n_grp), n_prof)]
+  out[, `:=`(
+    .cover_key = rep(profiles$.cover_key, each = n_grp),
+    .irrigated = rep(profiles$.irrigated, each = n_grp),
+    climate_modifier = rep.int(mod, n_prof)
+  )]
+  .cb_dt_to_tibble(out)
 }
 
 # The RothC/HSOC climate modifier for EVERY cell-year at once.
@@ -1641,35 +2318,19 @@ build_carbon_balance <- function(
   # clay is a per-group scalar; the per-group path takes dplyr::first().
   clay <- as_mat(dt$clay_pct)[, 1L]
 
-  # Undefined at -18.27 C: below the asymptote the expression wraps back to ~47.91
-  # instead of zero decomposition, so it is floored, exactly as in the scalar fn.
-  a <- ifelse(temp <= -18.27, 0, 47.91 / (1 + exp(106.06 / (temp + 18.27))))
+  a <- 47.91 / (1 + exp(106.06 / (temp + 18.27)))
+  cold <- !is.na(temp) & temp <= -18.27
+  if (any(cold)) {
+    a[cold] <- 0
+  }
 
-  # Same depth rescaling as the scalar soc_rate_modifier_rothc(); both read the
-  # one accessor so a change to the topsoil layer cannot reach one path only.
   max_tsmd <- .soc_topsoil_depth_m() *
     100 *
     (-(20 + 1.3 * clay - 0.01 * clay^2)) /
     23
 
-  # tsmd[, 1] = max(min(balance_1, 0), max_tsmd), then carried forward. pmin/pmax
-  # propagate NA the same way min/max do here (both na.rm = FALSE), so an NA month
-  # still poisons its group's later months as before.
-  tsmd <- matrix(NA_real_, nrow = nrow(balance), ncol = n_months)
-  tsmd[, 1L] <- pmax(pmin(balance[, 1L], 0), max_tsmd)
-  for (m in seq_len(n_months)[-1L]) {
-    tsmd[, m] <- pmax(pmin(tsmd[, m - 1L] + balance[, m], 0), max_tsmd)
-  }
-
   threshold <- 0.444 * max_tsmd
-  max_mat <- matrix(max_tsmd, nrow = nrow(tsmd), ncol = n_months)
-  thr_mat <- matrix(threshold, nrow = nrow(tsmd), ncol = n_months)
-  b <- ifelse(
-    tsmd > thr_mat,
-    1,
-    0.2 + 0.8 * (max_mat - tsmd) / (max_mat - thr_mat)
-  )
-  b <- pmax(b, 0.2)
+  b <- .cb_rothc_b(balance, max_tsmd, threshold)
 
   cover_factor <- 0.6 + 0.4 * (1 - cover)
 
@@ -1735,12 +2396,10 @@ build_carbon_balance <- function(
   # at the join -- the comment here used to claim the saving the code did not
   # make, and a 2020 grid run spent 4.5 h of CPU without completing.
   geo_key <- .spatial_geo_key(climate)
-  climate |>
-    dplyr::select(-dplyr::any_of("soil_cover")) |>
-    dplyr::mutate(
-      months_from_peak = .cb_months_from_peak(.data$month, .data$temp_c),
-      .by = dplyr::all_of(c("lon", "lat", geo_key, "year"))
-    ) |>
+  by_cols <- intersect(c("lon", "lat", geo_key, "year"), names(climate))
+  base_clim <- dplyr::select(climate, -dplyr::any_of("soil_cover"))
+  base_clim$months_from_peak <- .cb_months_from_peak_vec(base_clim, by_cols)
+  base_clim |>
     tidyr::crossing(
       dplyr::distinct(dplyr::select(profile_of, ".cover_key", ".irrigated"))
     ) |>
@@ -1755,6 +2414,34 @@ build_carbon_balance <- function(
     .cb_apply_natural_cover(natural_cover, key = ".cover_key") |>
     .cb_apply_crop_cover(cropland_cover, key = ".cover_key") |>
     .cb_cover_expand(profile_of, expand)
+}
+
+.cb_months_from_peak_vec <- function(climate, by_cols) {
+  n <- nrow(climate)
+  if (n == 0L) {
+    return(numeric(0L))
+  }
+  dt <- .cb_shallow_dt(climate[c(by_cols, "month", "temp_c")])
+  dt[, .grp := .GRP, by = by_cols]
+  counts <- tabulate(dt$.grp)
+  if (
+    length(counts) > 0L && all(counts == counts[[1L]]) && counts[[1L]] >= 1L
+  ) {
+    n_m <- counts[[1L]]
+    n_g <- length(counts)
+    ord <- order(dt$.grp, method = "radix")
+    t_mat <- matrix(dt$temp_c[ord], nrow = n_g, ncol = n_m, byrow = TRUE)
+    m_mat <- matrix(dt$month[ord], nrow = n_g, ncol = n_m, byrow = TRUE)
+    idx_mat <- .cb_mfp_index_matrix(t_mat, m_mat)
+    if (!is.null(idx_mat)) {
+      mfp_ord <- as.double(as.vector(t(idx_mat)) - 6L)
+      out <- numeric(n)
+      out[ord] <- mfp_ord
+      return(out)
+    }
+  }
+  dt[, months_from_peak := .cb_months_from_peak(month, temp_c), by = by_cols]
+  dt$months_from_peak
 }
 
 # `expand = TRUE` returns the per-CLASS rows this has always returned, which is
@@ -2618,19 +3305,26 @@ build_carbon_balance <- function(
 # uses the year-specific modifier already carried in `soc_eq_mgc_ha`.
 .cb_initialise <- function(classes, model, d, init) {
   geo_key <- .spatial_geo_key(classes)
-  first <- if (geo_key == "area_code") {
-    dplyr::filter(
-      classes,
-      .data$year == min(.data$year),
-      .by = c("lon", "lat", "area_code")
-    )
+  if (nrow(classes) == 0L) {
+    return(.cb_init_density(classes, init))
+  }
+  min_y <- min(classes$year)
+  at_min <- classes$year == min_y
+  if (all(at_min)) {
+    first <- classes
   } else {
-    cell_by <- c("lon", "lat", geo_key)
-    dplyr::filter(
-      classes,
-      .data$year == min(.data$year),
-      .by = dplyr::all_of(cell_by)
+    key_dt <- data.table::data.table(
+      lon = classes$lon,
+      lat = classes$lat,
+      year = classes$year
     )
+    data.table::set(key_dt, j = geo_key, value = classes[[geo_key]])
+    if (geo_key == "area_code") {
+      key_dt[, .min_yr := min(year), by = c("lon", "lat", "area_code")]
+    } else {
+      key_dt[, .min_yr := min(year), by = c("lon", "lat", geo_key)]
+    }
+    first <- vctrs::vec_slice(classes, key_dt$year == key_dt$.min_yr)
   }
   first <- .cb_apply_equilibrium_climate(first, model, d)
   .cb_init_density(first, init)
@@ -2800,36 +3494,33 @@ build_carbon_balance <- function(
 # stock 74.9 against 44.3 and 79.2 against 60.4 MgC/ha.
 .cb_init_density <- function(classes, init) {
   geo_key <- .spatial_geo_key(classes)
-  out <- if (geo_key == "area_code") {
-    dplyr::mutate(
-      classes,
-      stock_mgc_ha = if (init == "cell_average") {
-        sum(.data$frac * .data$soc_eq_mgc_ha)
-      } else {
-        .data$soc_eq_mgc_ha
-      },
-      .by = c("lon", "lat", "area_code")
-    )
-  } else {
-    cell_by <- c("lon", "lat", geo_key)
-    dplyr::mutate(
-      classes,
-      stock_mgc_ha = if (init == "cell_average") {
-        sum(.data$frac * .data$soc_eq_mgc_ha)
-      } else {
-        .data$soc_eq_mgc_ha
-      },
-      .by = dplyr::all_of(cell_by)
-    )
+  if (init != "cell_average") {
+    return(tibble::tibble(
+      lon = classes$lon,
+      lat = classes$lat,
+      "{geo_key}" := classes[[geo_key]],
+      land_use = classes$land_use,
+      stock_mgc_ha = classes$soc_eq_mgc_ha
+    ))
   }
-  dplyr::select(
-    out,
-    "lon",
-    "lat",
-    dplyr::all_of(geo_key),
-    "land_use",
-    "stock_mgc_ha"
+  dt <- data.table::data.table(
+    lon = classes$lon,
+    lat = classes$lat,
+    land_use = classes$land_use,
+    prod = classes$frac * classes$soc_eq_mgc_ha
   )
+  data.table::set(dt, j = geo_key, value = classes[[geo_key]])
+  if (geo_key == "area_code") {
+    dt[, stock_mgc_ha := sum(prod), by = c("lon", "lat", "area_code")]
+  } else {
+    dt[, stock_mgc_ha := sum(prod), by = c("lon", "lat", geo_key)]
+  }
+  dt[, prod := NULL]
+  data.table::setcolorder(
+    dt,
+    c("lon", "lat", geo_key, "land_use", "stock_mgc_ha")
+  )
+  .cb_dt_to_tibble(dt)
 }
 
 # -- Forward march ------------------------------------------------------------
@@ -2852,13 +3543,23 @@ build_carbon_balance <- function(
 # .cb_keep_vanished()).
 .cb_march_state <- function(init) {
   geo_key <- .spatial_geo_key(init)
-  init_dt <- data.table::as.data.table(init)
-  init_dt[, cell_key := paste(lon, lat, get(geo_key), sep = "\r")]
-  out <- init_dt[,
-    c("cell_key", "land_use", "lon", "lat", geo_key, "stock_mgc_ha"),
-    with = FALSE
-  ]
-  data.table::setnames(out, "stock_mgc_ha", "prev_stock")
+  cell_cols <- c("lon", "lat", geo_key)
+  init_dt <- .cb_shallow_dt(init)
+  cells <- unique(init_dt[, cell_cols, with = FALSE])
+  ck <- paste(cells$lon, cells$lat, cells[[geo_key]], sep = "\r")
+  idx <- cells[init_dt, on = cell_cols, which = TRUE]
+  out <- data.table::data.table(
+    cell_key = ck[idx],
+    land_use = init_dt$land_use,
+    lon = init_dt$lon,
+    lat = init_dt$lat,
+    prev_stock = init_dt$stock_mgc_ha
+  )
+  data.table::set(out, j = geo_key, value = init_dt[[geo_key]])
+  data.table::setcolorder(
+    out,
+    c("cell_key", "land_use", "lon", "lat", geo_key, "prev_stock")
+  )
   out
 }
 
@@ -2869,25 +3570,342 @@ build_carbon_balance <- function(
 # lets a later block continue from where an earlier one stopped.
 .cb_march_block <- function(classes, state, prev) {
   geo_key <- .spatial_geo_key(classes)
-  dt <- data.table::as.data.table(classes)
-  dt[, `:=`(
-    cell_key = paste(lon, lat, get(geo_key), sep = "\r"),
-    eff_rate = data.table::fifelse(
+  cell_cols <- c("lon", "lat", geo_key)
+  dt <- .cb_shallow_dt(classes)
+  dt[,
+    eff_rate := data.table::fifelse(
       soc_eq_mgc_ha > 0,
       c_input_mgc_ha_yr / soc_eq_mgc_ha,
       0
     )
-  )]
-  years <- sort(unique(dt$year))
-  out <- vector("list", length(years))
-  # A loop, not a map: each year starts from the state the previous one left.
-  for (i in seq_along(years)) {
-    out[[i]] <- .cb_march_year(dt[year == years[i]], state, prev)
-    state <- out[[i]]$state
-    prev <- out[[i]]$prev
-    out[[i]] <- out[[i]]$rows
+  ]
+  cells <- unique(dt[, cell_cols, with = FALSE])
+  if (!is.null(state) && nrow(state) > 0L) {
+    cells <- unique(data.table::rbindlist(list(
+      cells,
+      state[, cell_cols, with = FALSE]
+    )))
   }
-  list(rows = data.table::rbindlist(out), state = state, prev = prev)
+  cells[, cell_key := paste(lon, lat, get(geo_key), sep = "\r")]
+  data.table::setorder(cells, cell_key)
+  cells[, cell_id := .I]
+  cell_keys <- cells$cell_key
+
+  lu_levels <- unique(c(
+    dt$land_use,
+    if (!is.null(state)) state$land_use,
+    if (!is.null(prev)) prev$land_use
+  ))
+  n_lu <- length(lu_levels)
+  n_cells <- nrow(cells)
+  use_int_pair <- as.double(n_cells) * as.double(n_lu) < 2e9
+
+  dt[cells, cell_id := i.cell_id, on = cell_cols]
+  dt[, lu_id := match(land_use, lu_levels)]
+  has_cn <- rlang::has_name(dt, "input_cn")
+
+  st_int <- .cb_march_encode_state(
+    state,
+    prev,
+    cells,
+    lu_levels,
+    use_int_pair,
+    geo_key
+  )
+  by_year <- split(dt, by = "year", sorted = TRUE)
+  out <- vector("list", length(by_year))
+  # A loop, not a map: each year starts from the state the previous one left.
+  for (i in seq_along(by_year)) {
+    step <- .cb_march_year_int(
+      by_year[[i]],
+      st_int,
+      lu_levels,
+      use_int_pair,
+      geo_key,
+      has_cn
+    )
+    st_int <- step$st
+    out[[i]] <- step$rows
+  }
+  rows <- data.table::rbindlist(out)
+  rows[, cell_key := cell_keys[cell_id]]
+  rows[, cell_id := NULL]
+  state_out <- data.table::data.table(
+    cell_key = cell_keys[st_int$cell_id],
+    land_use = lu_levels[st_int$lu_id],
+    lon = st_int$lon,
+    lat = st_int$lat,
+    prev_stock = st_int$prev_stock
+  )
+  data.table::set(state_out, j = geo_key, value = st_int[[geo_key]])
+  data.table::setcolorder(
+    state_out,
+    c("cell_key", "land_use", "lon", "lat", geo_key, "prev_stock")
+  )
+  prev_out <- st_int[, .(
+    cell_key = cell_keys[cell_id],
+    land_use = lu_levels[lu_id],
+    k_prev,
+    input_prev,
+    old_area
+  )]
+  list(rows = rows, state = state_out, prev = prev_out)
+}
+
+.cb_march_encode_state <- function(
+  state,
+  prev,
+  cells,
+  lu_levels,
+  use_int,
+  geo_key
+) {
+  if (is.null(state) || nrow(state) == 0L) {
+    return(NULL)
+  }
+  n_lu <- length(lu_levels)
+  st <- data.table::data.table(
+    cell_id = match(state$cell_key, cells$cell_key),
+    lu_id = match(state$land_use, lu_levels),
+    lon = state$lon,
+    lat = state$lat,
+    prev_stock = state$prev_stock
+  )
+  data.table::set(st, j = geo_key, value = state[[geo_key]])
+  st[,
+    pair_id := if (use_int) {
+      (cell_id - 1L) * n_lu + lu_id
+    } else {
+      as.double(cell_id - 1L) * as.double(n_lu) + as.double(lu_id)
+    }
+  ]
+  if (is.null(prev)) {
+    st[, has_prev := FALSE]
+  } else {
+    p_cid <- match(prev$cell_key, cells$cell_key)
+    p_lid <- match(prev$land_use, lu_levels)
+    p_pid <- if (use_int) {
+      (p_cid - 1L) * n_lu + p_lid
+    } else {
+      as.double(p_cid - 1L) * as.double(n_lu) + as.double(p_lid)
+    }
+    idx <- match(st$pair_id, p_pid)
+    st[, `:=`(
+      k_prev = data.table::fcoalesce(prev$k_prev[idx], 0),
+      input_prev = data.table::fcoalesce(prev$input_prev[idx], 0),
+      old_area = data.table::fcoalesce(prev$old_area[idx], 0),
+      has_prev = TRUE
+    )]
+  }
+  st
+}
+
+.cb_march_year_int <- function(
+  cur,
+  st,
+  lu_levels,
+  use_int,
+  geo_key,
+  has_cn = FALSE
+) {
+  n_lu <- length(lu_levels)
+  keep_cols <- c(
+    "cell_id",
+    "lu_id",
+    "lon",
+    "lat",
+    geo_key,
+    "land_use",
+    "year",
+    "area_ha",
+    "c_input_mgc_ha_yr",
+    "eff_rate"
+  )
+  if (has_cn) {
+    keep_cols <- c(keep_cols, "input_cn")
+  }
+  cur <- cur[, keep_cols, with = FALSE]
+  cur[,
+    pair_id := if (use_int) {
+      (cell_id - 1L) * n_lu + lu_id
+    } else {
+      as.double(cell_id - 1L) * as.double(n_lu) + as.double(lu_id)
+    }
+  ]
+  if (!is.null(st) && nrow(st) > 0L) {
+    gone <- is.na(match(st$pair_id, cur$pair_id)) &
+      !is.na(match(st$cell_id, cur$cell_id))
+    if (any(gone)) {
+      g <- st[gone]
+      yr <- cur$year[[1L]]
+      filler <- data.table::data.table(
+        cell_id = g$cell_id,
+        lu_id = g$lu_id,
+        lon = g$lon,
+        lat = g$lat,
+        land_use = lu_levels[g$lu_id],
+        year = yr,
+        area_ha = 0,
+        c_input_mgc_ha_yr = 0,
+        eff_rate = 0,
+        pair_id = g$pair_id
+      )
+      data.table::set(filler, j = geo_key, value = g[[geo_key]])
+      if (has_cn) {
+        filler[, input_cn := NA_real_]
+      }
+      cur <- data.table::rbindlist(list(cur, filler), use.names = TRUE)
+    }
+  }
+  if (is.null(st) || nrow(st) == 0L) {
+    cur[, `:=`(prev_stock = 0, stepped = 0, old_area = area_ha)]
+  } else {
+    idx <- match(cur$pair_id, st$pair_id)
+    ps <- st$prev_stock[idx]
+    ps[is.na(ps)] <- 0
+    if (!isTRUE(st$has_prev[[1L]])) {
+      cur[, `:=`(prev_stock = ps, stepped = ps, old_area = area_ha)]
+    } else {
+      kp <- st$k_prev[idx]
+      ip <- st$input_prev[idx]
+      oa <- st$old_area[idx]
+      kp[is.na(kp)] <- 0
+      ip[is.na(ip)] <- 0
+      oa[is.na(oa)] <- 0
+      cur[, `:=`(
+        prev_stock = ps,
+        stepped = ps - ps * kp + ip,
+        old_area = oa
+      )]
+    }
+  }
+  cur <- .cb_luc_all(cur, key_col = "cell_id")
+  cur[, `:=`(
+    mineralization = new_stock * eff_rate,
+    luc = data.table::fifelse(area_ha > 0, mass_moved / area_ha, 0)
+  )]
+  next_st <- data.table::data.table(
+    cell_id = cur$cell_id,
+    lu_id = cur$lu_id,
+    pair_id = cur$pair_id,
+    lon = cur$lon,
+    lat = cur$lat,
+    prev_stock = cur$new_stock,
+    k_prev = cur$eff_rate,
+    input_prev = cur$c_input_mgc_ha_yr,
+    old_area = cur$area_ha,
+    has_prev = TRUE
+  )
+  data.table::set(next_st, j = geo_key, value = cur[[geo_key]])
+  rows_dt <- data.table::data.table(
+    lon = cur$lon,
+    lat = cur$lat,
+    land_use = cur$land_use,
+    year = cur$year,
+    area_ha = cur$area_ha,
+    stock_mgc_ha = cur$new_stock,
+    mineralization_mgc_ha = cur$mineralization,
+    c_input_mgc_ha = cur$c_input_mgc_ha_yr,
+    luc_transfer_mgc_ha = cur$luc,
+    luc_transfer_mgc = cur$mass_moved,
+    rate_mgc_ha = cur$c_input_mgc_ha_yr - cur$mineralization,
+    cell_id = cur$cell_id
+  )
+  data.table::set(rows_dt, j = geo_key, value = cur[[geo_key]])
+  row_order <- c(
+    "lon",
+    "lat",
+    geo_key,
+    "land_use",
+    "year",
+    "area_ha",
+    "stock_mgc_ha",
+    "mineralization_mgc_ha",
+    "c_input_mgc_ha",
+    "luc_transfer_mgc_ha",
+    "luc_transfer_mgc",
+    "rate_mgc_ha",
+    "cell_id"
+  )
+  if (has_cn) {
+    rows_dt[, input_cn := cur$input_cn]
+    row_order <- c(row_order, "input_cn")
+  }
+  data.table::setcolorder(rows_dt, row_order)
+  list(
+    rows = rows_dt,
+    st = next_st
+  )
+}
+
+.cb_luc_all <- function(d, key_col = "cell_key") {
+  n <- nrow(d)
+  if (n == 0L) {
+    data.table::set(d, j = "new_stock", value = numeric(0L))
+    data.table::set(d, j = "mass_moved", value = numeric(0L))
+    return(d)
+  }
+  data.table::set(d, j = "area_change", value = d$area_ha - d$old_area)
+  data.table::setorderv(d, c(key_col, "area_change"))
+
+  cid <- d[[key_col]]
+  area_ha <- d$area_ha
+  old_area <- d$old_area
+  stepped <- d$stepped
+
+  is_shrink <- area_ha < old_area & stepped > 0
+  is_grow <- area_ha > old_area
+  shrink_area <- data.table::fifelse(is_shrink, old_area - area_ha, 0)
+  shrink_carbon <- data.table::fifelse(
+    is_shrink,
+    stepped * (old_area - area_ha),
+    0
+  )
+  gained <- data.table::fifelse(is_grow, area_ha - old_area, 0)
+
+  is_new <- c(TRUE, cid[-1L] != cid[-n])
+  g_idx <- cumsum(is_new)
+  sums <- rowsum(cbind(shrink_area, shrink_carbon), g_idx, reorder = FALSE)
+  pool_area <- sums[g_idx, 1L]
+  pool_carbon <- sums[g_idx, 2L]
+  dens <- data.table::fifelse(pool_area > 0, pool_carbon / pool_area, 0)
+
+  cum_prev <- numeric(n)
+  grow_pos <- which(is_grow)
+  if (length(grow_pos) > 1L) {
+    g_grow <- g_idx[grow_pos]
+    dup_grow <- g_grow[-1L] == g_grow[-length(g_grow)]
+    if (any(dup_grow)) {
+      multi_g <- unique(g_grow[which(dup_grow) + 1L])
+      in_multi <- grow_pos[g_grow %in% multi_g]
+      mdt <- data.table::data.table(g = g_idx[in_multi], v = gained[in_multi])
+      mdt[, cp := cumsum(v) - v, by = g]
+      cum_prev[in_multi] <- mdt$cp
+    }
+  }
+
+  remaining <- pool_area - cum_prev
+  active_grow <- is_grow & remaining > 0
+  drawn_area <- data.table::fifelse(
+    active_grow,
+    pmin.int(gained, remaining),
+    0
+  )
+  drawn_c <- dens * drawn_area
+  new_stock <- data.table::fifelse(
+    is_grow,
+    (stepped * old_area + drawn_c) / area_ha,
+    stepped
+  )
+  mass_moved <- data.table::fifelse(
+    active_grow,
+    drawn_c,
+    data.table::fifelse(is_shrink, -(stepped * (old_area - area_ha)), 0)
+  )
+
+  data.table::set(d, j = "new_stock", value = new_stock)
+  data.table::set(d, j = "mass_moved", value = mass_moved)
+  d
 }
 
 # Match the previous per-cell order: cells by their string key, then year,
@@ -2900,7 +3918,7 @@ build_carbon_balance <- function(
   } else {
     res[, cell_key := NULL]
   }
-  tibble::as_tibble(as.data.frame(res))
+  .cb_dt_to_tibble(res)
 }
 
 # Refuse a march over an incomplete (cell, year) lattice (whep#1073). The march
@@ -2978,196 +3996,6 @@ build_carbon_balance <- function(
     ),
     class = "whep_block_overlap"
   )
-}
-
-# Advance one year for ALL cells at once, apply the land-use-change transfer
-# vectorised across cells, and build the output rows. Returns the year's rows
-# plus the carried state and the prev-year rate/input/area for the next step.
-.cb_march_year <- function(cur, state, prev) {
-  geo_key <- .spatial_geo_key(cur)
-  cur <- cur[,
-    c(
-      "cell_key",
-      "lon",
-      "lat",
-      geo_key,
-      "land_use",
-      "year",
-      "area_ha",
-      "c_input_mgc_ha_yr",
-      "eff_rate"
-    ),
-    with = FALSE
-  ]
-  cur <- .cb_keep_vanished(cur, state)
-  cur <- state[, .(cell_key, land_use, prev_stock)][
-    cur,
-    on = c("cell_key", "land_use")
-  ]
-  cur[is.na(prev_stock), prev_stock := 0]
-  if (is.null(prev)) {
-    # First year: no prior rates, and old_area == new_area so no LUC transfer.
-    cur[, `:=`(stepped = prev_stock, old_area = area_ha)]
-  } else {
-    cur <- prev[cur, on = c("cell_key", "land_use")]
-    cur[is.na(k_prev), k_prev := 0]
-    cur[is.na(input_prev), input_prev := 0]
-    cur[is.na(old_area), old_area := 0]
-    cur[, stepped := prev_stock - prev_stock * k_prev + input_prev]
-  }
-  cur <- .cb_luc_all(cur)
-  cur[, `:=`(
-    mineralization = new_stock * eff_rate,
-    luc = data.table::fifelse(area_ha > 0, mass_moved / area_ha, 0)
-  )]
-  cur[, `:=`(
-    stock_mgc_ha = new_stock,
-    mineralization_mgc_ha = mineralization,
-    c_input_mgc_ha = c_input_mgc_ha_yr,
-    luc_transfer_mgc_ha = luc,
-    luc_transfer_mgc = mass_moved,
-    rate_mgc_ha = c_input_mgc_ha_yr - mineralization
-  )]
-  state_out <- cur[,
-    c("cell_key", "land_use", "lon", "lat", geo_key, "new_stock"),
-    with = FALSE
-  ]
-  data.table::setnames(state_out, "new_stock", "prev_stock")
-  list(
-    rows = cur[,
-      c(
-        "lon",
-        "lat",
-        geo_key,
-        "land_use",
-        "year",
-        "area_ha",
-        "stock_mgc_ha",
-        "mineralization_mgc_ha",
-        "c_input_mgc_ha",
-        "luc_transfer_mgc_ha",
-        "luc_transfer_mgc",
-        "rate_mgc_ha",
-        "cell_key"
-      ),
-      with = FALSE
-    ],
-    state = state_out,
-    prev = cur[, .(
-      cell_key,
-      land_use,
-      k_prev = eff_rate,
-      input_prev = c_input_mgc_ha_yr,
-      old_area = area_ha
-    )]
-  )
-}
-
-# A class whose ROW disappears in a later year must not take its carbon with
-# it. `state[cur, ...]` is a right join onto the current year, so a (cell,
-# class) present last year but absent this year was silently dropped, and
-# because `state` and `prev` are rebuilt from `cur`, its stock vanished from
-# the ledger -- in both the vectorised march and the sequential twin. Found
-# while preparing the per-crop-group balance, where classes (a woody species
-# in a cell) legitimately come and go. The row is re-added at zero area, so
-# the land-use-change transfer treats it as an ordinary shrink to zero and
-# releases stock x lost hectares into the cell pool. A cell that vanishes
-# entirely still loses its carbon; that is a support change, not a class
-# change, and is out of scope here.
-.cb_keep_vanished <- function(cur, state) {
-  if (is.null(state) || nrow(state) == 0L) {
-    return(cur)
-  }
-  gone <- state[!cur, on = c("cell_key", "land_use")]
-  gone <- gone[cell_key %in% cur$cell_key]
-  if (nrow(gone) == 0L) {
-    return(cur)
-  }
-  geo_key <- .spatial_geo_key(cur)
-  yr <- cur$year[[1]]
-  filler <- gone[,
-    c("cell_key", "lon", "lat", geo_key, "land_use"),
-    with = FALSE
-  ]
-  filler[, `:=`(
-    year = yr,
-    area_ha = 0,
-    c_input_mgc_ha_yr = 0,
-    eff_rate = 0
-  )]
-  data.table::rbindlist(list(cur, filler), use.names = TRUE)
-}
-
-# Vectorised land-use-change carbon transfer across all cells. Within a cell,
-# shrinking classes (with positive stock) release stock * lost_area into a pool;
-# the pool density carbon/area is constant while growing classes absorb from it,
-# so each grower (in area-change-ascending order) draws
-# min(gained_area, pool_area_remaining) at that fixed density. The remaining
-# pool area is pool_area minus the cumulative gained area of earlier growers,
-# which vectorises as an exclusive cumulative sum. Ordering by (cell, area
-# change) before the per-cell sum/cumsum makes the arithmetic follow the same
-# ascending order as the previous sequential loop.
-.cb_luc_all <- function(d) {
-  d[, area_change := area_ha - old_area]
-  data.table::setorder(d, cell_key, area_change)
-  d[, `:=`(
-    is_shrink = area_ha < old_area & stepped > 0,
-    is_grow = area_ha > old_area
-  )]
-  d[, `:=`(
-    shrink_area = data.table::fifelse(is_shrink, old_area - area_ha, 0),
-    shrink_carbon = data.table::fifelse(
-      is_shrink,
-      stepped * (old_area - area_ha),
-      0
-    ),
-    gained = data.table::fifelse(is_grow, area_ha - old_area, 0)
-  )]
-  d[,
-    `:=`(
-      pool_area = sum(shrink_area),
-      pool_carbon = sum(shrink_carbon)
-    ),
-    by = "cell_key"
-  ]
-  d[, dens := data.table::fifelse(pool_area > 0, pool_carbon / pool_area, 0)]
-  d[, cum_prev := cumsum(gained) - gained, by = "cell_key"]
-  d[, remaining := pool_area - cum_prev]
-  # A grower only takes carbon when the pool still has area at its turn; if not,
-  # its stock is unchanged (the old sequential code's `else` branch).
-  d[, active_grow := is_grow & remaining > 0]
-  d[,
-    drawn_area := data.table::fifelse(
-      active_grow,
-      pmin(gained, remaining),
-      0
-    )
-  ]
-  d[, drawn_c := dens * drawn_area]
-  # Every growing class re-averages the carbon it already holds over its new
-  # area, plus whatever the pool still had at its turn -- which may be nothing.
-  # Keeping the per-hectare density instead (the old sequential code's `else`
-  # branch, gated on `active_grow`) spreads the same density over more hectares
-  # and manufactures carbon: a class growing 10 -> 50 ha at 100 Mg C/ha against
-  # an empty pool turned 1,000 Mg C into 5,000. It was invisible because
-  # `mass_moved` still summed to zero across the cell, so the transfer looked
-  # balanced while the stock it produced was not. `is_grow` implies
-  # `area_ha > old_area >= 0`, so the divisor is positive.
-  d[,
-    new_stock := data.table::fifelse(
-      is_grow,
-      (stepped * old_area + drawn_c) / area_ha,
-      stepped
-    )
-  ]
-  d[,
-    mass_moved := data.table::fifelse(
-      active_grow,
-      drawn_c,
-      data.table::fifelse(is_shrink, -(stepped * (old_area - area_ha)), 0)
-    )
-  ]
-  d
 }
 
 # March one cell forward year by year (the source implementation's SOC
@@ -3418,16 +4246,19 @@ build_carbon_balance <- function(
 # builders carry no input nitrogen) it simply does not attach, and
 # `.cb_derive_son()` then takes the directional path it always did.
 .cb_attach_input_cn <- function(marched, classes) {
-  if (!rlang::has_name(classes, "input_cn")) {
+  if (
+    !rlang::has_name(classes, "input_cn") ||
+      rlang::has_name(marched, "input_cn")
+  ) {
     return(marched)
   }
   geo_key <- .spatial_geo_key(classes)
   key <- c("lon", "lat", geo_key, "land_use", "year")
-  lookup <- classes |>
-    tibble::as_tibble() |>
-    dplyr::select(dplyr::all_of(key), "input_cn") |>
-    dplyr::distinct(dplyr::across(dplyr::all_of(key)), .keep_all = TRUE)
-  dplyr::left_join(tibble::as_tibble(marched), lookup, by = key)
+  m_dt <- data.table::as.data.table(marched)
+  c_dt <- data.table::as.data.table(classes)[, c(key, "input_cn"), with = FALSE]
+  c_dt <- unique(c_dt, by = key)
+  m_dt[c_dt, input_cn := i.input_cn, on = key]
+  .cb_dt_to_tibble(m_dt)
 }
 
 # The C:N at which soil organic matter is FORMED, as a saturating function of
@@ -3555,61 +4386,39 @@ build_carbon_balance <- function(
     c("lon", "lat", "year", "area_ha", "land_use", "rate_mgc_ha"),
     "marched"
   )
-  cn <- .cb_cn_lookup()
-  out <- marched |>
-    dplyr::mutate(cropland_class = .cb_cropland_class(.data$land_use)) |>
-    dplyr::left_join(cn, by = "cropland_class") |>
-    dplyr::mutate(
-      net_rate = sum(.data$rate_mgc_ha * .data$area_ha, na.rm = TRUE),
-      .by = c("lon", "lat", "year", "cropland_class")
-    )
-  # Input-driven where an input ratio is available, directional where it is
-  # not. The two are alternatives, not a fallback chain: which one ran is
-  # recorded in `method_som_cn`.
+  out <- tibble::as_tibble(marched)
+  cropland_class <- .cb_cropland_class(out$land_use)
   if (rlang::has_name(out, "input_cn")) {
-    # Stamped PER ROW by what actually ran, not by what was asked for. The
-    # column being present does not mean it holds a ratio: measured on a real
-    # 2020 build, `input_cn` was NA on all 811,138 cropland rows, because the
-    # nitrogen of the NPP components only exists when
-    # `calculate_crop_npp_components()` has run and the turnkey chain does not
-    # call it. Stamping the requested method regardless made the output claim
-    # an input-driven ratio while every row used the land-use default -- a
-    # constant wearing an input-driven name (whep#1034).
-    out <- dplyr::mutate(
-      out,
-      cn_used = .soc_marginal_cn(
-        .data$input_cn,
-        .data$cropland_class,
-        method_som_cn
-      ),
-      method_som_cn = dplyr::if_else(
-        .soc_cn_input_usable(.data$input_cn),
-        method_som_cn,
-        "land_use_default"
-      )
+    cn_used <- .soc_marginal_cn(out$input_cn, cropland_class, method_som_cn)
+    usable <- .soc_cn_input_usable(out$input_cn)
+    out$method_som_cn <- data.table::fifelse(
+      usable,
+      method_som_cn,
+      "land_use_default"
     )
   } else {
-    out <- dplyr::mutate(
-      out,
-      cn_used = dplyr::if_else(
-        .data$net_rate < 0,
-        .data$cn_mineralization,
-        .data$cn_sequestration
-      ),
-      method_som_cn = "directional_ipcc_range"
+    cn <- .cb_cn_lookup()
+    idx <- match(cropland_class, cn$cropland_class)
+    dt <- data.table::data.table(
+      lon = out$lon,
+      lat = out$lat,
+      year = out$year,
+      cropland_class = cropland_class,
+      prod = out$rate_mgc_ha * out$area_ha
     )
+    dt[,
+      net_rate := sum(prod, na.rm = TRUE),
+      by = c("lon", "lat", "year", "cropland_class")
+    ]
+    cn_used <- data.table::fifelse(
+      dt$net_rate < 0,
+      cn$cn_mineralization[idx],
+      cn$cn_sequestration[idx]
+    )
+    out$method_som_cn <- rep("directional_ipcc_range", nrow(out))
   }
-  out |>
-    dplyr::mutate(
-      son_change_kgn_ha = -.data$rate_mgc_ha * 1000 / .data$cn_used
-    ) |>
-    dplyr::select(
-      -"cropland_class",
-      -"cn_mineralization",
-      -"cn_sequestration",
-      -"cn_used",
-      -"net_rate"
-    )
+  out$son_change_kgn_ha <- -out$rate_mgc_ha * 1000 / cn_used
+  out
 }
 
 # Classify any land-use label as Cropland vs NonCropland for the C:N lookup.
@@ -3617,11 +4426,9 @@ build_carbon_balance <- function(
 # natural, urban) resolve: only "cropland" maps to the Cropland C:N pair, every
 # other class maps to NonCropland.
 .cb_cropland_class <- function(land_use) {
-  dplyr::if_else(
-    .soc_is_cropland(land_use),
-    "Cropland",
-    "NonCropland"
-  )
+  u <- unique(land_use)
+  lbl <- data.table::fifelse(.soc_is_cropland(u), "Cropland", "NonCropland")
+  lbl[match(land_use, u)]
 }
 
 # The asymmetric C:N pair per cropland class (Conventional management). Keyed by

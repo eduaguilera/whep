@@ -24,7 +24,14 @@ whep_coef_table <- function(name) {
   .read_coef(name)
 }
 
+.coef_data_cache <- new.env(parent = emptyenv())
+.coef_meta_cache <- new.env(parent = emptyenv())
+
 .read_coef <- function(name) {
+  cached <- .coef_data_cache[[name]]
+  if (!is.null(cached)) {
+    return(cached)
+  }
   out <- system.file(
     "extdata",
     "coefs",
@@ -33,16 +40,21 @@ whep_coef_table <- function(name) {
   ) |>
     data.table::fread(na.strings = "") |>
     tibble::as_tibble()
-  # The item key is character in some tables (e.g. "Fallow") and numeric in
-  # others; coerce to character everywhere so joins on it never mismatch.
   if (rlang::has_name(out, "item_prod_code")) {
     out$item_prod_code <- as.character(out$item_prod_code)
   }
+  .coef_data_cache[[name]] <- out
   out
 }
 
 .coef_table_names <- function() {
-  system.file("extdata", "coefs", package = "whep") |>
+  cached <- .coef_meta_cache[["names"]]
+  if (!is.null(cached)) {
+    return(cached)
+  }
+  nms <- system.file("extdata", "coefs", package = "whep") |>
     list.files(pattern = "\\.csv$") |>
     stringr::str_remove("\\.csv$")
+  .coef_meta_cache[["names"]] <- nms
+  nms
 }

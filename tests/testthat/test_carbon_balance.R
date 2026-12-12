@@ -3337,3 +3337,156 @@ testthat::test_that("build_carbon_inputs, build_grass_natural_carbon_inputs, and
     tolerance = 1e-12
   )
 })
+
+testthat::test_that("factored chunk modifier matches scalar path across all models", {
+  withr::local_seed(99L)
+  cells <- tibble::tibble(
+    lon = c(0.25, 0.75, 1.25),
+    lat = c(40.25, -20.25, 65.25),
+    area_code = c(1L, 2L, 3L)
+  )
+  clim <- tidyr::crossing(cells, year = 2001L, month = 1:12) |>
+    dplyr::mutate(
+      temp_c = c(
+        15 + 10 * sin((1:12 - 4) * pi / 6),
+        20 - 8 * sin((1:12 - 4) * pi / 6),
+        -25 + 15 * sin((1:12 - 4) * pi / 6)
+      ),
+      temp_soil_c = .data$temp_c - 1,
+      precip_mm = stats::runif(dplyr::n(), 15, 110),
+      pet_mm = stats::runif(dplyr::n(), 20, 130),
+      water_minus_pet_mm = .data$precip_mm - .data$pet_mm + 10,
+      water_balance_mm = .data$water_minus_pet_mm,
+      theta = stats::runif(dplyr::n(), 0.12, 0.38),
+      t_field = 0.32,
+      t_wilt = 0.10,
+      porosity = 0.45,
+      clay_pct = rep(c(12, 28, 42), each = 12L)
+    )
+  clay <- dplyr::distinct(clim, .data$lon, .data$lat, .data$clay_pct)
+  classes <- c(
+    "cropland_rainfed_herbaceous",
+    "cropland_irrigated_herbaceous",
+    "cropland_rainfed_woody_01",
+    "grassland",
+    "natural",
+    "urban"
+  )
+  keys <- c("lon", "lat", "area_code", "year")
+  gk <- c(keys, ".cover_key", ".irrigated")
+
+  for (m in c("hsoc", "rothc", "century", "amg", "icbm", "lpjml")) {
+    fast <- whep:::.cb_chunk_modifier(
+      clim,
+      clay,
+      m,
+      keys,
+      classes,
+      expand = FALSE
+    )
+    prep <- clim |>
+      whep:::.cb_join_clay(clay) |>
+      whep:::.cb_arrange_by_month() |>
+      whep:::.cb_attach_soil_cover(classes, expand = FALSE) |>
+      whep:::.cb_attach_class_water(NULL)
+    ref <- prep |>
+      dplyr::summarise(
+        climate_modifier = whep:::.cb_year_climate_modifier(
+          m,
+          dplyr::pick(dplyr::everything()),
+          dplyr::first(.data$clay_pct)
+        ),
+        .by = dplyr::all_of(gk)
+      )
+    j <- dplyr::inner_join(fast, ref, by = gk, suffix = c(".f", ".r"))
+    testthat::expect_identical(nrow(j), nrow(ref), info = m)
+    testthat::expect_equal(
+      j$climate_modifier.f,
+      j$climate_modifier.r,
+      tolerance = 1e-12,
+      info = m
+    )
+  }
+})
+
+testthat::test_that(".cb_months_from_peak_vec handles NAs and ragged groups", {
+  clim <- tibble::tibble(
+    lon = c(rep(0.25, 12L), rep(0.75, 12L)),
+    lat = 10.25,
+    area_code = 1L,
+    year = 2001L,
+    month = c(1:12, 1:12),
+    temp_c = c(
+      NA,
+      5,
+      10,
+      15,
+      20,
+      25,
+      25,
+      22,
+      18,
+      12,
+      8,
+      4,
+      25,
+      24,
+      20,
+      15,
+      10,
+      5,
+      2,
+      4,
+      9,
+      14,
+      19,
+      23
+    )
+  )
+  by_cols <- c("lon", "lat", "area_code", "year")
+  fast <- whep:::.cb_months_from_peak_vec(clim, by_cols)
+  slow <- clim |>
+    dplyr::mutate(
+      m = whep:::.cb_months_from_peak(.data$month, .data$temp_c),
+      .by = dplyr::all_of(by_cols)
+    ) |>
+    dplyr::pull("m")
+  testthat::expect_identical(fast, slow)
+
+  ragged <- clim[-1L, ]
+  fast_r <- whep:::.cb_months_from_peak_vec(ragged, by_cols)
+  slow_r <- ragged |>
+    dplyr::mutate(
+      m = whep:::.cb_months_from_peak(.data$month, .data$temp_c),
+      .by = dplyr::all_of(by_cols)
+    ) |>
+    dplyr::pull("m")
+  testthat::expect_identical(fast_r, slow_r)
+})
+
+testthat::test_that("factored chunk modifier does not mutate unsorted caller climate", {
+  clim <- tibble::tibble(
+    lon = rep(c(0.75, 0.25), each = 12L),
+    lat = 40.25,
+    area_code = 1L,
+    year = 2001L,
+    month = c(12:1, 12:1),
+    temp_c = seq(5, 28, length.out = 24L),
+    precip_mm = rep(50, 24L),
+    pet_mm = rep(40, 24L),
+    water_minus_pet_mm = rep(10, 24L),
+    clay_pct = rep(20, 24L)
+  )
+  before_months <- clim$month + 0L
+  before_lons <- clim$lon + 0
+  whep:::.cb_chunk_modifier(
+    clim,
+    dplyr::distinct(clim, .data$lon, .data$lat, .data$clay_pct),
+    "hsoc",
+    c("lon", "lat", "area_code", "year"),
+    c("cropland", "natural"),
+    expand = FALSE
+  )
+  testthat::expect_identical(clim$month, before_months)
+  testthat::expect_identical(clim$lon, before_lons)
+})

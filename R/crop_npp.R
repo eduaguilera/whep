@@ -388,39 +388,42 @@ calculate_npp_carbon_nitrogen <- function(x) {
 }
 
 .residue_dm_conversions <- function(x) {
-  coefs <- whep::whep_coef_table("bio_coefs") |>
-    dplyr::select(
-      item_prod_code,
-      product_dm_kgfm,
-      residue_dm_kgfm,
-      residue_kg_product_fm_kg
-    )
-  x |>
-    dplyr::mutate(item_prod_code = as.character(item_prod_code)) |>
-    dplyr::left_join(coefs, by = "item_prod_code") |>
-    dplyr::mutate(
-      production_t = tidyr::replace_na(as.numeric(production_t), 0),
-      product_dm_t = production_t * product_dm_kgfm,
-      yield_dm_t_ha = dplyr::if_else(area_ha > 0, product_dm_t / area_ha, 0)
-    )
+  coefs <- whep::whep_coef_table("bio_coefs")
+  code <- as.character(x$item_prod_code)
+  idx <- match(code, coefs$item_prod_code)
+  prod_t <- as.numeric(x$production_t)
+  prod_t[is.na(prod_t)] <- 0
+  prod_dm <- prod_t * coefs$product_dm_kgfm[idx]
+  x$item_prod_code <- code
+  x$product_dm_kgfm <- coefs$product_dm_kgfm[idx]
+  x$residue_dm_kgfm <- coefs$residue_dm_kgfm[idx]
+  x$residue_kg_product_fm_kg <- coefs$residue_kg_product_fm_kg[idx]
+  x$production_t <- prod_t
+  x$product_dm_t <- prod_dm
+  x$yield_dm_t_ha <- data.table::fifelse(x$area_ha > 0, prod_dm / x$area_ha, 0)
+  x
 }
 
 .residue_ipcc <- function(x) {
-  mapping <- whep::whep_coef_table("ipcc_crop_mapping") |>
-    dplyr::select(item_prod_code, ipcc_crop, crop_group)
-  coefs <- whep::whep_coef_table("ipcc_residue_coefs") |>
-    dplyr::select(ipcc_crop, slope_ag, intercept_ag_dm_t_ha)
-  x |>
-    dplyr::left_join(mapping, by = "item_prod_code") |>
-    dplyr::left_join(coefs, by = "ipcc_crop") |>
-    dplyr::mutate(
-      residue_ipcc_t_ha = dplyr::if_else(
-        !is.na(slope_ag),
-        slope_ag * yield_dm_t_ha + intercept_ag_dm_t_ha,
-        NA_real_
-      ),
-      residue_ipcc_t = pmax(residue_ipcc_t_ha, 0) * area_ha
-    )
+  mapping <- whep::whep_coef_table("ipcc_crop_mapping")
+  coefs <- whep::whep_coef_table("ipcc_residue_coefs")
+  m_idx <- match(x$item_prod_code, mapping$item_prod_code)
+  ipcc_crop <- mapping$ipcc_crop[m_idx]
+  c_idx <- match(ipcc_crop, coefs$ipcc_crop)
+  slope <- coefs$slope_ag[c_idx]
+  intercept <- coefs$intercept_ag_dm_t_ha[c_idx]
+  res_ha <- data.table::fifelse(
+    !is.na(slope),
+    slope * x$yield_dm_t_ha + intercept,
+    NA_real_
+  )
+  x$ipcc_crop <- ipcc_crop
+  x$crop_group <- mapping$crop_group[m_idx]
+  x$slope_ag <- slope
+  x$intercept_ag_dm_t_ha <- intercept
+  x$residue_ipcc_t_ha <- res_ha
+  x$residue_ipcc_t <- pmax(res_ha, 0) * x$area_ha
+  x
 }
 
 .residue_ratio <- function(x) {
@@ -484,22 +487,19 @@ calculate_npp_carbon_nitrogen <- function(x) {
 # rainfed), so the cited 1.50 against 1.74 is not reproduced from it.
 .residue_irrigation_factor <- function(x) {
   if (!rlang::has_name(x, "water_regime")) {
-    return(dplyr::mutate(x, residue_ratio_factor = 1))
+    x$residue_ratio_factor <- rep(1, nrow(x))
+    return(x)
   }
-  irr <- whep::whep_coef_table("irrigation_adj") |>
-    dplyr::select(water_regime, residue_ratio_factor)
+  irr <- whep::whep_coef_table("irrigation_adj")
   .check_water_regime_labels(x, irr)
-  sens <- whep::whep_coef_table("irr_residue_crop_adj") |>
-    dplyr::select(crop_group, irr_residue_sensitivity)
-  x |>
-    dplyr::left_join(irr, by = "water_regime") |>
-    dplyr::left_join(sens, by = "crop_group") |>
-    dplyr::mutate(
-      residue_ratio_factor = tidyr::replace_na(residue_ratio_factor, 1),
-      irr_residue_sensitivity = tidyr::replace_na(irr_residue_sensitivity, 0),
-      residue_ratio_factor = 1 +
-        irr_residue_sensitivity * (residue_ratio_factor - 1)
-    )
+  sens <- whep::whep_coef_table("irr_residue_crop_adj")
+  f_irr <- irr$residue_ratio_factor[match(x$water_regime, irr$water_regime)]
+  f_irr[is.na(f_irr)] <- 1
+  s_val <- sens$irr_residue_sensitivity[match(x$crop_group, sens$crop_group)]
+  s_val[is.na(s_val)] <- 0
+  x$irr_residue_sensitivity <- s_val
+  x$residue_ratio_factor <- 1 + s_val * (f_irr - 1)
+  x
 }
 
 # Every `water_regime` must be a label of the irrigation table. One it does
@@ -531,46 +531,65 @@ calculate_npp_carbon_nitrogen <- function(x) {
 
 .residue_variety_factor <- function(x) {
   if (!all(c("year", "region_hanpp") %in% names(x))) {
-    return(dplyr::mutate(x, hi_correction_factor = 1))
+    x$hi_correction_factor <- rep(1, nrow(x))
+    return(x)
   }
-  adoption <- whep::whep_coef_table("modern_variety_adoption") |>
-    dplyr::select(region_hanpp, crop_group, year, modern_share) |>
-    .check_variety_regions(x) |>
-    .annual_variety_adoption(x$year)
-  ranges <- whep::whep_coef_table("hi_crop_ranges") |>
-    dplyr::select(crop_group, hi_gap_factor)
-  x |>
-    dplyr::left_join(adoption, by = c("region_hanpp", "crop_group", "year")) |>
-    dplyr::left_join(ranges, by = "crop_group") |>
-    dplyr::mutate(
-      # After the annual expansion every (region, crop group, year) of the
-      # table's vocabulary has a share, so this fill reaches only a polity with
-      # no HANPP region or an item with no IPCC crop group. Those keep the
-      # uncorrected residue: no adoption is known for them (whep#1034).
-      modern_share = tidyr::replace_na(modern_share, 1),
-      hi_gap_factor = tidyr::replace_na(hi_gap_factor, 1),
-      hi_correction_factor = 1 + (1 - modern_share) * (hi_gap_factor - 1)
+  adoption <- whep::whep_coef_table("modern_variety_adoption")
+  .check_variety_regions(adoption, x)
+  adoption <- .annual_variety_adoption(adoption, x$year)
+  ranges <- whep::whep_coef_table("hi_crop_ranges")
+  valid <- !is.na(x$region_hanpp) & !is.na(x$crop_group) & !is.na(x$year)
+  mod_share <- rep(1, nrow(x))
+  if (any(valid) && nrow(adoption) > 0L) {
+    a_key <- paste(
+      adoption$region_hanpp,
+      adoption$crop_group,
+      adoption$year,
+      sep = "\r"
     )
+    x_key <- paste(
+      x$region_hanpp[valid],
+      x$crop_group[valid],
+      x$year[valid],
+      sep = "\r"
+    )
+    matched <- adoption$modern_share[match(x_key, a_key)]
+    matched[is.na(matched)] <- 1
+    mod_share[valid] <- matched
+  }
+  gap <- ranges$hi_gap_factor[match(x$crop_group, ranges$crop_group)]
+  gap[is.na(gap)] <- 1
+  x$modern_share <- mod_share
+  x$hi_gap_factor <- gap
+  x$hi_correction_factor <- 1 + (1 - mod_share) * (gap - 1)
+  x
 }
 
-# The adoption table is tabulated by decade (1900, 1920, 1940, 1950, ...,
-# 2020), so a join on the exact year matches one year in ten. afsetools, which
-# this chain is ported from, interpolates it to annual resolution with
-# `zoo::na.approx()` before joining (`load_data.R`); the port dropped that
-# step, and every other year fell to `replace_na(modern_share, 1)`, which
-# switches the harvest-index correction off (whep#1034). Shares are
-# interpolated linearly between decades and held at the end values outside
-# 1900-2020: 1900 is zero in every region and crop group, and a year past 2020
-# has no reason to jump to full adoption.
 .annual_variety_adoption <- function(adoption, years) {
-  span <- range(c(adoption$year, years[!is.na(years)]))
-  annual <- seq.int(span[[1]], span[[2]])
-  adoption |>
-    dplyr::reframe(
-      modern_share = stats::approx(year, modern_share, annual, rule = 2)$y,
-      year = annual,
-      .by = c(region_hanpp, crop_group)
-    )
+  target <- sort(unique(years[!is.na(years)]))
+  if (length(target) == 0L) {
+    return(tibble::tibble(
+      region_hanpp = character(),
+      crop_group = character(),
+      year = integer(),
+      modern_share = numeric()
+    ))
+  }
+  dt <- data.table::data.table(
+    region_hanpp = adoption$region_hanpp,
+    crop_group = adoption$crop_group,
+    year = adoption$year,
+    modern_share = adoption$modern_share
+  )
+  out <- dt[,
+    .(
+      year = target,
+      modern_share = stats::approx(year, modern_share, target, rule = 2)$y
+    ),
+    by = c("region_hanpp", "crop_group")
+  ]
+  data.table::setDF(out)
+  tibble::as_tibble(out)
 }
 
 # A region label the adoption table does not carry joins no row, and the fill
@@ -661,25 +680,22 @@ calculate_npp_carbon_nitrogen <- function(x) {
 }
 
 .root_coefs_join <- function(x) {
-  bio <- whep::whep_coef_table("bio_coefs") |>
-    dplyr::select(item_prod_code, root_shoot_ratio, bg_biomass_dm_kg_ha)
-  mapping <- whep::whep_coef_table("ipcc_crop_mapping") |>
-    dplyr::select(item_prod_code, ipcc_crop, crop_group)
-  root <- whep::whep_coef_table("ipcc_root_coefs") |>
-    dplyr::select(ipcc_crop, rs_default, bg_ref_dm_t_ha)
-  x |>
-    dplyr::mutate(item_prod_code = as.character(item_prod_code)) |>
-    dplyr::select(
-      -dplyr::any_of(c(
-        "root_shoot_ratio",
-        "bg_biomass_dm_kg_ha",
-        "ipcc_crop",
-        "crop_group"
-      ))
-    ) |>
-    dplyr::left_join(bio, by = "item_prod_code") |>
-    dplyr::left_join(mapping, by = "item_prod_code") |>
-    dplyr::left_join(root, by = "ipcc_crop")
+  bio <- whep::whep_coef_table("bio_coefs")
+  mapping <- whep::whep_coef_table("ipcc_crop_mapping")
+  root <- whep::whep_coef_table("ipcc_root_coefs")
+  code <- as.character(x$item_prod_code)
+  b_idx <- match(code, bio$item_prod_code)
+  m_idx <- match(code, mapping$item_prod_code)
+  ipcc_crop <- mapping$ipcc_crop[m_idx]
+  r_idx <- match(ipcc_crop, root$ipcc_crop)
+  x$item_prod_code <- code
+  x$root_shoot_ratio <- bio$root_shoot_ratio[b_idx]
+  x$bg_biomass_dm_kg_ha <- bio$bg_biomass_dm_kg_ha[b_idx]
+  x$ipcc_crop <- ipcc_crop
+  x$crop_group <- mapping$crop_group[m_idx]
+  x$rs_default <- root$rs_default[r_idx]
+  x$bg_ref_dm_t_ha <- root$bg_ref_dm_t_ha[r_idx]
+  x
 }
 
 .root_n_factor <- function(x) {
@@ -734,22 +750,16 @@ calculate_npp_carbon_nitrogen <- function(x) {
 # group "Rice" (item 27, the only rice item in `ipcc_crop_mapping`).
 .root_irrigation_factor <- function(x, irrigation = "except_paddy") {
   if (!rlang::has_name(x, "water_regime")) {
-    return(dplyr::mutate(x, rs_ratio_factor = 1))
+    x$rs_ratio_factor <- rep(1, nrow(x))
+    return(x)
   }
-  irr <- whep::whep_coef_table("irrigation_adj") |>
-    dplyr::select(water_regime, rs_ratio_factor)
+  irr <- whep::whep_coef_table("irrigation_adj")
   .check_water_regime_labels(x, irr)
-  x |>
-    dplyr::left_join(irr, by = "water_regime") |>
-    dplyr::mutate(
-      rs_ratio_factor = tidyr::replace_na(rs_ratio_factor, 1),
-      rs_ratio_factor = .root_irrigation_scope(
-        rs_ratio_factor,
-        crop_group,
-        irrigation
-      ),
-      method_root_irrigation = irrigation
-    )
+  f_irr <- irr$rs_ratio_factor[match(x$water_regime, irr$water_regime)]
+  f_irr[is.na(f_irr)] <- 1
+  x$rs_ratio_factor <- .root_irrigation_scope(f_irr, x$crop_group, irrigation)
+  x$method_root_irrigation <- rep(irrigation, nrow(x))
+  x
 }
 
 .root_irrigation_scope <- function(factor, crop_group, irrigation) {

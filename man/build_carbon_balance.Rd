@@ -26,6 +26,7 @@ build_carbon_balance(
   method_som_cn = c("justes_2009", "nicolardot_2001", "century"),
   method_input_cn = c("known_crops", "require_all"),
   block_years = 10L,
+  output_dir = NULL,
   example = FALSE
 )
 }
@@ -212,6 +213,14 @@ largest. A block is cut from \code{years} when the land use is read, and from
 the years of \code{data$land_use} when it is supplied; with neither, the span
 is unknown before reading and the build runs as one block.}
 
+\item{output_dir}{Optional path to a directory where each completed block is
+written as a Parquet file (\code{part_001.parquet}, ...) and immediately
+released from memory. When \code{NULL} (default), blocks are assembled and
+returned as a single in-memory tibble. Use \code{output_dir} for full-span
+\code{"grid"} runs so peak memory stays bounded by one block rather than
+growing with the number of years; read the result back lazily with
+\code{arrow::open_dataset(output_dir)}.}
+
 \item{example}{If \code{TRUE}, return a small fixture instead of reading
 remote data. Defaults to \code{FALSE}.}
 }
@@ -233,7 +242,9 @@ land-use input gave that polity-year) and \code{modelled_land_frac}
 same row are a mean over); see the coverage section below. Plus the
 polity columns below, plus
 \code{reporting_polity_out_of_span} when
-\code{polity_validity = "flag"}.
+\code{polity_validity = "flag"}. When \code{output_dir} is supplied,
+returns the character vector of written Parquet file paths instead of
+collecting all blocks in memory.
 }
 \description{
 Reconstruct per-cell soil-organic-carbon stock trajectories: run the selected

@@ -267,8 +267,6 @@ build_soil_carbon_inputs <- function(
   reduce = NULL,
   method = "fodder_pattern"
 ) {
-  # The static weights, and the cropland support a reallocated polity-crop
-  # lands on, are the same every year, so they are built once.
   static <- if (d$method_crop_weights == "static") {
     .sci_support_weights(
       .sci_grid_weights(d$country_grid, d$crop_patterns),
@@ -276,83 +274,94 @@ build_soil_carbon_inputs <- function(
       d
     )
   }
+  if (is.null(static) && method == "fodder_pattern") {
+    d$fodder_grid <- .sci_fodder_grid_weights(d$country_grid, d$fodder_patterns)
+  }
+  faostat <- .sci_faostat_area(d$harvested_area)
+  faostat_by_year <- if (!is.null(faostat)) split(faostat, faostat$year)
+  crops_by_year <- if (is.null(static) && !is.null(d$gridded_crops)) {
+    split(d$gridded_crops, d$gridded_crops$year)
+  }
+  reduce_takes_layer <- !is.null(reduce) &&
+    "year_layer" %in% names(formals(reduce))
 
-  # Split ONCE rather than filtering inside the loop. Filtering per year rescans
-  # the whole component table every iteration -- 6.7e6 rows x 123 years is 8.3e8
-  # row-scans for work that one pass does -- so the memory fix would have cost
-  # time. split() keeps it at one pass, and the pieces are what the loop needs.
   by_year <- split(components, components$year)
-  # `reduce` collapses each year before the next is gridded. The gridded table
-  # is ~1.25e6 rows per simulated year and its only consumer collapses it 42-fold
-  # straight away, so accumulating every year first builds a 1.5e8-row table at
-  # 1901-2022 -- and then copies it again to bind. Reducing in the loop keeps
-  # only the collapsed years. NULL leaves the full detail, which is what the
-  # exported build_soil_carbon_inputs() returns (#624).
   parts <- lapply(by_year[order(as.integer(names(by_year)))], function(chunk) {
+    yr <- as.integer(chunk$year[[1]])
+    yr_key <- as.character(yr)
+    yr_ha <- if (!is.null(faostat_by_year)) faostat_by_year[[yr_key]]
+    year_layer <- if (is.null(static)) {
+      if (!is.null(crops_by_year)) {
+        crops_by_year[[yr_key]] %||% d$gridded_crops[0L, ]
+      } else {
+        .sci_year_layer(d, yr)
+      }
+    }
     w <- static %||%
-      .sci_support_weights(.sci_year_weights(d, chunk), method, d)
-    # Under "livestock" the manure is not among the polity-crop components:
-    # it arrives already on its cells (R/soil_carbon_manure_cells.R).
-    manure <- .sci_year_cell_manure(as.integer(chunk$year[[1]]), d, w$weights)
+      .sci_support_weights(.sci_year_weights(d, chunk, year_layer), method, d)
+    manure <- .sci_year_cell_manure(yr, d, w$weights)
     gridded <- chunk |>
-      .sci_grid_chunk(w$weights, w$fallback, d$harvested_area) |>
+      .sci_grid_chunk(w$weights, w$fallback, yr_ha) |>
       dplyr::bind_rows(manure$rows) |>
       .sci_finalise(resolution, d$residue_humification, method) |>
       dplyr::mutate(
         method_crop_weights = d$method_crop_weights,
         method_manure_placement = d$manure_placement
       )
+    collapsed <- if (is.null(reduce)) {
+      gridded
+    } else if (reduce_takes_layer) {
+      reduce(gridded, year_layer)
+    } else {
+      reduce(gridded)
+    }
     list(
-      gridded = if (is.null(reduce)) gridded else reduce(gridded),
-      lost = .sci_classify_unspatialized(chunk, w, d$harvested_area),
+      gridded = collapsed,
+      lost = .sci_classify_unspatialized(chunk, w, yr_ha),
       fodder = .sci_fodder_placed(chunk, w$added),
       manure = manure[c("over_cap", "reallocated", "dropped")]
     )
   })
-  # Once, over all years: these report totals, so reporting per year would both
-  # spam the caller and change the numbers they report.
   .sci_report_cell_manure(purrr::map(parts, "manure"))
   .sci_inform_fodder_placed(dplyr::bind_rows(purrr::map(parts, "fodder")))
   .sci_warn_unspatialized(
     dplyr::bind_rows(purrr::map(parts, "lost")),
     method
   )
-  dplyr::bind_rows(purrr::map(parts, "gridded"))
+  gridded_parts <- purrr::map(parts, "gridded")
+  rm(parts)
+  out <- data.table::rbindlist(gridded_parts, use.names = TRUE, fill = TRUE)
+  rm(gridded_parts)
+  data.table::setDF(out)
+  tibble::as_tibble(out)
 }
 
-# The crop weights of one year plus, unless the rule is "drop", the polity
-# cropland support built from them. A list so the loop carries them as one
-# value. The support is built from the crop weights alone, before the fodder
-# layer is added under "fodder_pattern", so adding it cannot move the cropland
-# a non-fodder crop is reallocated over. `added` holds the polity-crops only
-# the fodder layer places, for the message that sizes them.
 .sci_support_weights <- function(weights, method, d) {
   fallback <- if (method != "drop") .sci_cropland_weights(weights)
   added <- NULL
   if (method == "fodder_pattern") {
-    fodder <- .sci_add_fodder_weights(
+    merged <- .sci_fodder_merge(
       weights,
       d$country_grid,
-      d$fodder_patterns
+      d$fodder_patterns,
+      fodder_grid = d$fodder_grid
     )
-    added <- .sci_fodder_added(weights, fodder)
-    weights <- fodder
+    weights <- merged$weights
+    added <- merged$added
   }
   list(weights = weights, fallback = fallback, added = added)
 }
 
-# The engine's per-cell crop area for the year a chunk carries, as weights of
-# the same shape .sci_grid_weights() gives the static layer. A year the engine
-# placed nothing in aborts: every crop would then fall through to the
-# unspatialized branch, and the fallback support is itself derived from these
-# weights, so the whole year's carbon would be dropped behind a warning.
-.sci_year_weights <- function(d, chunk) {
-  yr <- as.integer(chunk$year[[1]])
+.sci_year_layer <- function(d, yr) {
   layer <- d$gridded_crops %||%
     .sci_engine_crops(yr, d$country_grid, d$engine_inputs)
-  weights <- layer |>
-    dplyr::filter(.data$year == yr) |>
-    .sci_spatialized_weights()
+  dplyr::filter(layer, .data$year == yr)
+}
+
+.sci_year_weights <- function(d, chunk, layer = NULL) {
+  yr <- as.integer(chunk$year[[1]])
+  layer <- layer %||% .sci_year_layer(d, yr)
+  weights <- .sci_spatialized_weights(layer)
   if (nrow(weights) == 0L) {
     cli::cli_abort(
       c(
@@ -385,23 +394,24 @@ build_soil_carbon_inputs <- function(
     ),
     "gridded_crops"
   )
-  layer |>
-    dplyr::transmute(
-      lon = round(.data$lon, 2),
-      lat = round(.data$lat, 2),
-      area_code = as.integer(.data$area_code),
-      item_prod_code = as.character(.data$item_prod_code),
-      crop_area_ha = .data$rainfed_ha + .data$irrigated_ha
-    ) |>
-    dplyr::summarise(
-      crop_area_ha = sum(.data$crop_area_ha),
-      .by = c("lon", "lat", "area_code", "item_prod_code")
-    ) |>
-    dplyr::filter(is.finite(.data$crop_area_ha), .data$crop_area_ha > 0) |>
-    dplyr::mutate(
-      area_weight = .data$crop_area_ha / sum(.data$crop_area_ha),
-      .by = c("area_code", "item_prod_code")
-    )
+  dt <- data.table::data.table(
+    lon = round(layer$lon, 2),
+    lat = round(layer$lat, 2),
+    area_code = as.integer(layer$area_code),
+    item_prod_code = as.character(layer$item_prod_code),
+    crop_area_ha = layer$rainfed_ha + layer$irrigated_ha
+  )
+  out <- dt[,
+    .(crop_area_ha = sum(crop_area_ha)),
+    by = c("lon", "lat", "area_code", "item_prod_code")
+  ]
+  out <- out[is.finite(crop_area_ha) & crop_area_ha > 0]
+  out[,
+    area_weight := crop_area_ha / sum(crop_area_ha),
+    by = c("area_code", "item_prod_code")
+  ]
+  data.table::setDF(out)
+  tibble::as_tibble(out)
 }
 
 # Run the spatialization engine for `years` on the pinned inputs and the
@@ -797,8 +807,8 @@ build_soil_carbon_inputs <- function(
 # distort the per-hectare density (per-ha = polity mass / sum of spatialized
 # area). When harvested_area is supplied, renormalize each polity-crop-year's
 # cell area so its cell-sum equals the FAOSTAT national area, making per-ha the
-# national density and conserving the polity carbon mass (see
-# .sci_rescale_cell_area). This leaves area_weight, and therefore the cell mass
+# national density and conserving the polity carbon mass (in
+# .sci_join_weights). This leaves area_weight, and therefore the cell mass
 # distribution, unchanged.
 # The per-cell share of each polity-crop's area. Time-invariant, so it is built
 # once and reused for every year (see .sci_grid_and_finalise()).
@@ -819,85 +829,83 @@ build_soil_carbon_inputs <- function(
     )
 }
 
-# Fan one year's polity-crop components out onto that polity-crop's cells.
 .sci_join_weights <- function(components, weights, harvested_area = NULL) {
-  components |>
-    dplyr::inner_join(
-      weights,
-      by = c("area_code", "item_prod_code"),
-      relationship = "many-to-many"
-    ) |>
-    .sci_rescale_cell_area(harvested_area) |>
-    # Nitrogen is scaled by the SAME area weight as carbon and carried through
-    # the select. Dropping it here is what made `input_cn` NA on all 811,138
-    # cropland rows of a real build: the column was rebuilt as all-NA by the
-    # missing-column guard in `.sci_sum_components()`, so the loss presented as
-    # "no component carried a nitrogen" rather than as an error. Scaling only
-    # the carbon would be worse than dropping it -- a polity-level nitrogen
-    # mass on every cell makes the input C:N far too narrow.
-    dplyr::mutate(
-      c_mass_mg = .data$c_mass_mg * .data$area_weight,
-      n_mass_mg = .data$n_mass_mg * .data$area_weight
-    ) |>
-    dplyr::select(
-      "lon",
-      "lat",
-      "area_code",
-      "item_prod_code",
-      "year",
-      "input_type",
-      "c_mass_mg",
-      "n_mass_mg",
-      "crop_area_ha"
-    )
+  c_dt <- data.table::as.data.table(components)
+  w_dt <- data.table::as.data.table(weights)
+  faostat <- .sci_faostat_area(harvested_area)
+  if (!is.null(faostat)) {
+    f_dt <- data.table::as.data.table(faostat)
+    c_dt <- f_dt[c_dt, on = c("area_code", "item_prod_code", "year")]
+  }
+  out <- w_dt[
+    c_dt,
+    on = c("area_code", "item_prod_code"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  if (!is.null(faostat)) {
+    out[,
+      crop_area_ha := data.table::fifelse(
+        is.finite(faostat_area_ha) & faostat_area_ha > 0,
+        as.numeric(area_weight) * as.numeric(faostat_area_ha),
+        as.numeric(crop_area_ha)
+      )
+    ]
+  }
+  out[, `:=`(
+    c_mass_mg = c_mass_mg * area_weight,
+    n_mass_mg = n_mass_mg * area_weight
+  )]
+  keep <- c(
+    "lon",
+    "lat",
+    "area_code",
+    "item_prod_code",
+    "year",
+    "input_type",
+    "c_mass_mg",
+    "n_mass_mg",
+    "crop_area_ha"
+  )
+  out <- out[, keep, with = FALSE]
+  data.table::setDF(out)
+  tibble::as_tibble(out)
 }
 
-# Renormalize the per-cell crop area to the FAOSTAT national harvested area.
-# Since area_weight = crop_area_ha / sum(crop_area_ha) per polity-crop, the
-# scaled cell area crop_area_ha * faostat_area / sum(crop_area_ha) is exactly
-# area_weight * faostat_area. Per-ha then becomes (polity_mass * area_weight) /
-# (area_weight * faostat_area) = polity_mass / faostat_area (uniform across the
-# polity's cells for that crop), and the cell masses still sum to the polity
-# mass, so mass is conserved. Groups with no supplied FAOSTAT area (NA/<=0) keep
-# their spatialized area unchanged, preserving the offline BYO-inputs path.
 .sci_rescale_cell_area <- function(joined, harvested_area) {
   faostat <- .sci_faostat_area(harvested_area)
   if (is.null(faostat)) {
     return(joined)
   }
-  joined |>
-    dplyr::left_join(
-      faostat,
-      by = c("area_code", "item_prod_code", "year")
-    ) |>
-    dplyr::mutate(
-      crop_area_ha = dplyr::if_else(
-        is.finite(.data$faostat_area_ha) & .data$faostat_area_ha > 0,
-        .data$area_weight * .data$faostat_area_ha,
-        .data$crop_area_ha
-      )
-    ) |>
-    dplyr::select(-"faostat_area_ha")
+  j_dt <- data.table::setDT(as.list(joined))
+  f_dt <- data.table::as.data.table(faostat)
+  out <- f_dt[j_dt, on = c("area_code", "item_prod_code", "year")]
+  out[,
+    crop_area_ha := data.table::fifelse(
+      is.finite(faostat_area_ha) & faostat_area_ha > 0,
+      as.numeric(area_weight) * as.numeric(faostat_area_ha),
+      as.numeric(crop_area_ha)
+    )
+  ]
+  out[, faostat_area_ha := NULL]
+  data.table::setcolorder(out, names(joined))
+  data.table::setDF(out)
+  tibble::as_tibble(out)
 }
 
-# The FAOSTAT national harvested area in the key types the joins use. NULL when
-# no table was supplied, which is the offline bring-your-own-inputs path.
 .sci_faostat_area <- function(harvested_area) {
   .crop_alloc_table_years(harvested_area)
   if (is.null(harvested_area) || nrow(harvested_area) == 0) {
     return(NULL)
   }
-  harvested_area |>
-    dplyr::transmute(
-      area_code = as.integer(.data$area_code),
-      item_prod_code = as.character(.data$item_prod_code),
-      year = as.integer(.data$year),
-      faostat_area_ha = as.numeric(.data$faostat_area_ha)
-    ) |>
-    dplyr::filter(
-      is.finite(.data$faostat_area_ha),
-      .data$faostat_area_ha > 0
-    )
+  area <- as.numeric(harvested_area$faostat_area_ha)
+  keep <- is.finite(area) & area > 0
+  tibble::tibble(
+    area_code = as.integer(harvested_area$area_code[keep]),
+    item_prod_code = as.character(harvested_area$item_prod_code[keep]),
+    year = as.integer(harvested_area$year[keep]),
+    faostat_area_ha = area[keep]
+  )
 }
 
 # Each cell's share of its polity's crop-pattern cropland: the support a crop
@@ -907,27 +915,30 @@ build_soil_carbon_inputs <- function(
 # the LUH2 cropland layer instead, which is a different (yearly) support for the
 # same idea -- see whep#1002, which is about making all of these one layer.
 .sci_cropland_weights <- function(weights) {
-  weights |>
-    dplyr::summarise(
-      cropland_area_ha = sum(.data$crop_area_ha),
-      .by = c("lon", "lat", "area_code")
-    ) |>
-    dplyr::filter(
-      is.finite(.data$cropland_area_ha),
-      .data$cropland_area_ha > 0
-    ) |>
-    dplyr::mutate(
-      cropland_weight = .data$cropland_area_ha /
-        sum(.data$cropland_area_ha),
-      .by = "area_code"
-    ) |>
-    dplyr::select("lon", "lat", "area_code", "cropland_weight")
+  dt <- data.table::data.table(
+    lon = weights$lon,
+    lat = weights$lat,
+    area_code = weights$area_code,
+    crop_area_ha = weights$crop_area_ha
+  )
+  out <- dt[,
+    .(cropland_area_ha = sum(crop_area_ha)),
+    by = c("lon", "lat", "area_code")
+  ]
+  out <- out[is.finite(cropland_area_ha) & cropland_area_ha > 0]
+  out[,
+    cropland_weight := cropland_area_ha / sum(cropland_area_ha),
+    by = "area_code"
+  ]
+  out[, cropland_area_ha := NULL]
+  data.table::setDF(out)
+  tibble::as_tibble(out)
 }
 
 # Fan the polity-crops that have NO crop-pattern cells onto the polity's
 # cropland cells instead, uniformly per hectare of cropland. The cell area a
 # reallocated crop carries is its share of the polity's FAOSTAT national
-# harvested area, exactly as .sci_rescale_cell_area() gives a matched crop, so
+# harvested area, exactly as .sci_join_weights() gives a matched crop, so
 # the per-hectare density is the national density and the cell masses sum back
 # to the polity mass. A group with no national area has no basis for a density
 # -- inventing one would smear the carbon over an area it never grew on -- so it
@@ -1210,97 +1221,80 @@ build_soil_carbon_inputs <- function(
     ),
     by = cell_keys
   ]
-  out <- per_cell[,
-    .(
-      crop_area_ha = sum(crop_area_ha),
-      residue_c_mg = sum(residue_c_mg),
-      root_c_mg = sum(root_c_mg),
-      weed_c_mg = sum(weed_c_mg),
-      manure_c_mg = sum(manure_c_mg),
-      input_n_mg = sum(input_n_mg),
-      input_c_with_n_mg = sum(input_c_with_n_mg),
-      residue_n_mg = sum(residue_n_mg),
-      root_n_mg = sum(root_n_mg)
-    ),
-    by = keys
-  ]
-  tibble::as_tibble(as.data.frame(out))
+  out <- if (identical(cell_keys, keys)) {
+    per_cell
+  } else {
+    per_cell[,
+      .(
+        crop_area_ha = sum(crop_area_ha),
+        residue_c_mg = sum(residue_c_mg),
+        root_c_mg = sum(root_c_mg),
+        weed_c_mg = sum(weed_c_mg),
+        manure_c_mg = sum(manure_c_mg),
+        input_n_mg = sum(input_n_mg),
+        input_c_with_n_mg = sum(input_c_with_n_mg),
+        residue_n_mg = sum(residue_n_mg),
+        root_n_mg = sum(root_n_mg)
+      ),
+      by = keys
+    ]
+  }
+  data.table::setDF(out)
+  tibble::as_tibble(out)
 }
 
 # Per-hectare carbon by dividing the grain's carbon mass by its crop area.
 .sci_per_hectare <- function(x) {
-  dplyr::mutate(
-    x,
-    residue_c_mgc_ha_yr = .sci_safe_div(.data$residue_c_mg, .data$crop_area_ha),
-    root_c_mgc_ha_yr = .sci_safe_div(.data$root_c_mg, .data$crop_area_ha),
-    weed_c_mgc_ha_yr = .sci_safe_div(.data$weed_c_mg, .data$crop_area_ha),
-    manure_c_mgc_ha_yr = .sci_safe_div(.data$manure_c_mg, .data$crop_area_ha),
-    # The C:N of the carbon input, over the components whose nitrogen is
-    # known. Unitless, so both masses may stay in Mg. It is what
-    # `.soc_marginal_cn()` reads to set the C:N of the organic matter this
-    # input forms; NA where no component carried a nitrogen, which that
-    # function treats as "no information" and answers with the land-use
-    # default.
-    # NA, not 0, when no component carried a nitrogen. `.sci_safe_div()` would
-    # return 0 for 0/0, and a 0 ratio is a value, not an absence -- it happens
-    # to reach the same fallback because `.soc_marginal_cn()` also rejects
-    # non-positive inputs, but only by luck. Say "unknown" explicitly.
-    input_cn = dplyr::if_else(
-      .data$input_n_mg > 0,
-      .sci_safe_div(.data$input_c_with_n_mg, .data$input_n_mg),
-      NA_real_
-    ),
-    # The nitrogen the input C:N is formed with, and the residue and root
-    # nitrogen within it (NA where that component's nitrogen is unknown).
-    input_n_mgn_ha_yr = .sci_safe_div(.data$input_n_mg, .data$crop_area_ha),
-    residue_n_mgn_ha_yr = .sci_safe_div(.data$residue_n_mg, .data$crop_area_ha),
-    root_n_mgn_ha_yr = .sci_safe_div(.data$root_n_mg, .data$crop_area_ha),
-    total_c_input_mgc_ha_yr = .data$residue_c_mgc_ha_yr +
-      .data$root_c_mgc_ha_yr +
-      .data$weed_c_mgc_ha_yr +
-      .data$manure_c_mgc_ha_yr
+  area <- x$crop_area_ha
+  pos_area <- area > 0
+  res <- data.table::fifelse(pos_area, x$residue_c_mg / area, 0)
+  root <- data.table::fifelse(pos_area, x$root_c_mg / area, 0)
+  weed <- data.table::fifelse(pos_area, x$weed_c_mg / area, 0)
+  man <- data.table::fifelse(pos_area, x$manure_c_mg / area, 0)
+  x$residue_c_mgc_ha_yr <- res
+  x$root_c_mgc_ha_yr <- root
+  x$weed_c_mgc_ha_yr <- weed
+  x$manure_c_mgc_ha_yr <- man
+  x$input_cn <- data.table::fifelse(
+    x$input_n_mg > 0,
+    x$input_c_with_n_mg / x$input_n_mg,
+    NA_real_
   )
+  x$input_n_mgn_ha_yr <- data.table::fifelse(pos_area, x$input_n_mg / area, 0)
+  x$residue_n_mgn_ha_yr <- data.table::fifelse(
+    pos_area,
+    x$residue_n_mg / area,
+    0
+  )
+  x$root_n_mgn_ha_yr <- data.table::fifelse(pos_area, x$root_n_mg / area, 0)
+  x$total_c_input_mgc_ha_yr <- res + root + weed + man
+  x
 }
 
-.sci_safe_div <- function(num, den) {
-  dplyr::if_else(den > 0, num / den, 0)
-}
-
-# Carbon-weighted humification fraction across the present components.
 .sci_humified_fraction <- function(x, keys, residue_humification) {
   h <- .sci_humification_lookup(residue_humification)
-  x |>
-    dplyr::mutate(
-      total_c_mg = .data$residue_c_mg +
-        .data$root_c_mg +
-        .data$weed_c_mg +
-        .data$manure_c_mg,
-      humified_fraction = .sci_safe_div(
-        .data$residue_c_mg *
-          h$crop_residue +
-          .data$root_c_mg * h$root +
-          .data$weed_c_mg * h$weed +
-          .data$manure_c_mg * h$manure,
-        .data$total_c_mg
-      )
-    ) |>
-    dplyr::select(
-      dplyr::all_of(keys),
-      # The area the densities were divided by, carried so a consumer can
-      # recover the carbon mass without re-deriving it from the static pattern
-      # -- which a reallocated crop is by definition absent from.
-      "crop_area_ha",
-      "residue_c_mgc_ha_yr",
-      "root_c_mgc_ha_yr",
-      "weed_c_mgc_ha_yr",
-      "manure_c_mgc_ha_yr",
-      "total_c_input_mgc_ha_yr",
-      "input_cn",
-      "input_n_mgn_ha_yr",
-      "residue_n_mgn_ha_yr",
-      "root_n_mgn_ha_yr",
-      "humified_fraction"
-    )
+  total_c <- x$residue_c_mg + x$root_c_mg + x$weed_c_mg + x$manure_c_mg
+  hum_num <- x$residue_c_mg *
+    h$crop_residue +
+    x$root_c_mg * h$root +
+    x$weed_c_mg * h$weed +
+    x$manure_c_mg * h$manure
+  x$humified_fraction <- data.table::fifelse(total_c > 0, hum_num / total_c, 0)
+  keep <- c(
+    keys,
+    "crop_area_ha",
+    "residue_c_mgc_ha_yr",
+    "root_c_mgc_ha_yr",
+    "weed_c_mgc_ha_yr",
+    "manure_c_mgc_ha_yr",
+    "total_c_input_mgc_ha_yr",
+    "input_cn",
+    "input_n_mgn_ha_yr",
+    "residue_n_mgn_ha_yr",
+    "root_n_mgn_ha_yr",
+    "humified_fraction"
+  )
+  x[, keep, drop = FALSE]
 }
 
 .sci_humification_lookup <- function(residue_humification) {
@@ -1423,22 +1417,29 @@ build_soil_carbon_inputs <- function(
   codes <- as.character(wide$item_prod_code)
   cereal <- codes %in% .residue_cereal_codes()
   lined <- !cereal & codes %in% .residue_ipcc_line_codes()
-  cereals <- wide[cereal, ] |>
-    .sci_paddy_basis(1 / .rice_milled_extraction_rate()) |>
-    calculate_crop_npp(residue_method = .cbs_cereal_residue_method()) |>
-    .sci_paddy_basis(.rice_milled_extraction_rate()) |>
-    dplyr::mutate(
-      crop_npp_dm_t = .data$product_dm_t + .data$residue_dm_t + .data$root_dm_t
+  other <- !cereal & !lined
+  parts <- list()
+  if (any(cereal)) {
+    parts[[length(parts) + 1L]] <- wide[cereal, ] |>
+      .sci_paddy_basis(1 / .rice_milled_extraction_rate()) |>
+      calculate_crop_npp(residue_method = .cbs_cereal_residue_method()) |>
+      .sci_paddy_basis(.rice_milled_extraction_rate()) |>
+      dplyr::mutate(
+        crop_npp_dm_t = .data$product_dm_t +
+          .data$residue_dm_t +
+          .data$root_dm_t
+      )
+  }
+  if (any(lined)) {
+    parts[[length(parts) + 1L]] <- calculate_crop_npp(
+      wide[lined, ],
+      residue_method = .sci_residue_method(.cbs_non_cereal_residue_method())
     )
-  non_cereals <- calculate_crop_npp(
-    wide[lined, ],
-    residue_method = .sci_residue_method(.cbs_non_cereal_residue_method())
-  )
-  dplyr::bind_rows(
-    cereals,
-    non_cereals,
-    calculate_crop_npp(wide[!cereal & !lined, ])
-  )
+  }
+  if (any(other) || length(parts) == 0L) {
+    parts[[length(parts) + 1L]] <- calculate_crop_npp(wide[other, ])
+  }
+  dplyr::bind_rows(parts)
 }
 
 # The cereal residue method the commodity balance prices straw with: the
