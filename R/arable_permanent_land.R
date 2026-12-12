@@ -199,14 +199,7 @@ get_arable_permanent_land <- function(
   # puts the 61 Rest-of-World members promoted by whep#628 -- Syria 212,
   # Greenland 85, Bermuda 17, ... -- in bucket 999, and summing their land there
   # hides it from a production side keyed on their own code (whep#716).
-  bridge <- .polity_crosswalk()[
-    !is.na(area_iso3c),
-    .(
-      area_code_fao = as.integer(area_code),
-      polity = as.integer(polity_area_code)
-    )
-  ]
-  bridge <- unique(bridge, by = "area_code_fao")
+  bridge <- .fao_rl_area_bridge()
   dt <- merge(dt, bridge, by = "area_code_fao")
   dt[, .(area_code = polity, year, item_code, ha)]
 }
