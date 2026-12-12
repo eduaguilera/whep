@@ -776,8 +776,7 @@ testthat::test_that("polity-native MRIO footprint conserves mass and projects cl
     )
   )
 
-  # 3. Exact global conservation (< 1e-6) via check_footprint_conservation() and
-  # assert_footprint_invariants()
+  # 3. Exact global conservation (< 1e-6) via conservation and invariant checks.
   aligned <- whep::align_extension(extension, io$labels[[1]], 2015L)
   report <- whep::check_footprint_conservation(
     fp,
