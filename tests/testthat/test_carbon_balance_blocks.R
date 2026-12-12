@@ -487,3 +487,57 @@ testthat::test_that("reports that cannot be merged are raised as they came", {
   said <- .cbb_record(whep:::.cb_emit_reports(log))$conditions
   testthat::expect_identical(said, list(c("warning", "an unknown report")))
 })
+
+testthat::test_that("output_dir streams each block to Parquet with identical data", {
+  d <- .cbb_data()
+  in_mem <- suppressWarnings(suppressMessages(
+    whep::build_carbon_balance(data = d, block_years = 3L)
+  ))
+  out_dir <- withr::local_tempdir()
+  paths <- suppressWarnings(suppressMessages(
+    whep::build_carbon_balance(data = d, block_years = 3L, output_dir = out_dir)
+  ))
+  testthat::expect_true(is.character(paths))
+  testthat::expect_length(paths, 3L)
+  testthat::expect_true(all(file.exists(paths)))
+
+  on_disk <- dplyr::collect(arrow::open_dataset(out_dir))
+  dt <- data.table::as.data.table(on_disk)
+  dt[, .ck := paste(lon, lat, area_code, sep = "\r")]
+  data.table::setorder(dt, .ck, year, land_use)
+  dt[, .ck := NULL]
+  data.table::setDF(dt)
+  attr(dt, ".internal.selfref") <- NULL
+  testthat::expect_identical(tibble::as_tibble(dt), in_mem)
+
+  pol_mem <- suppressWarnings(suppressMessages(
+    whep::build_carbon_balance(
+      resolution = "polity",
+      data = d,
+      block_years = 3L
+    )
+  ))
+  pol_dir <- withr::local_tempdir()
+  pol_paths <- suppressWarnings(suppressMessages(
+    whep::build_carbon_balance(
+      resolution = "polity",
+      data = d,
+      block_years = 3L,
+      output_dir = pol_dir
+    )
+  ))
+  testthat::expect_length(pol_paths, 3L)
+  pol_disk <- dplyr::collect(arrow::open_dataset(pol_dir)) |>
+    dplyr::arrange(.data$area_code, .data$year)
+  pol_ref <- dplyr::arrange(pol_mem, .data$area_code, .data$year)
+  testthat::expect_identical(pol_disk, pol_ref)
+})
+
+testthat::test_that("bad output_dir values are refused", {
+  for (bad in list("", NA_character_, c("a", "b"), 123)) {
+    testthat::expect_error(
+      whep::build_carbon_balance(output_dir = bad, example = TRUE),
+      class = "whep_bad_output_dir"
+    )
+  }
+})
