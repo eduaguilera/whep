@@ -271,6 +271,29 @@ add_polity_code <- function(
   map
 }
 
+.pack_area_year <- function(area_code, year = NULL) {
+  n <- length(area_code)
+  if (
+    n == 0L ||
+      !is.numeric(area_code) ||
+      anyNA(area_code) ||
+      any(area_code < 0 | area_code >= 100000 | area_code != trunc(area_code))
+  ) {
+    return(NULL)
+  }
+  if (is.null(year)) {
+    return(as.integer(area_code))
+  }
+  if (
+    !is.numeric(year) ||
+      anyNA(year) ||
+      any(year < 0 | year >= 10000 | year != trunc(year))
+  ) {
+    return(NULL)
+  }
+  as.integer(area_code) * 10000L + as.integer(year)
+}
+
 .add_polity_columns_dt <- function(
   data,
   code_col = "area_code",
@@ -280,12 +303,7 @@ add_polity_code <- function(
   backcast_anchor = 1961L,
   backcast_polity = "anchor"
 ) {
-  if (!data.table::is.data.table(data)) {
-    data.table::setDT(data)
-  }
-  dt <- data.table::copy(data)
-
-  if (!code_col %in% names(dt)) {
+  if (!code_col %in% names(data)) {
     cli::cli_abort("Column {.field {code_col}} is required for polity mapping.")
   }
 
@@ -301,15 +319,31 @@ add_polity_code <- function(
     "has_geometry"
   )
   mapped_cols <- paste0(prefix, base_cols)
-  old_cols <- intersect(mapped_cols, names(dt))
+  out <- data.table::setDT(as.list(data))
+  old_cols <- intersect(mapped_cols, names(out))
   if (length(old_cols) > 0) {
-    dt[, (old_cols) := NULL]
+    out[, (old_cols) := NULL]
   }
 
+  has_year <- !is.null(year_col) && year_col %in% names(out)
+  key_cols <- if (has_year) c(code_col, year_col) else code_col
+
+  out_packed <- .pack_area_year(
+    out[[code_col]],
+    if (has_year) out[[year_col]] else NULL
+  )
+  fast_packed <- !is.null(out_packed)
+  if (fast_packed) {
+    keep_u <- !duplicated(out_packed)
+    u_packed <- out_packed[keep_u]
+    dt <- out[keep_u, key_cols, with = FALSE]
+  } else {
+    dt <- unique(out[, key_cols, with = FALSE])
+  }
   rowid_col <- "..whep_polity_rowid"
   dt[, (rowid_col) := .I]
 
-  if (!is.null(year_col) && year_col %in% names(dt)) {
+  if (has_year) {
     lookup <- .polity_crosswalk(include_unmapped = include_unmapped)
     lookup <- lookup[!is.na(area_code)]
     # A caller-supplied or mocked crosswalk need not carry the upstream map's
@@ -528,9 +562,24 @@ add_polity_code <- function(
   }
 
   data.table::setnames(map, base_cols, mapped_cols)
-  out <- merge(dt, map, by = rowid_col, all.x = TRUE, sort = FALSE)
-  data.table::setorderv(out, rowid_col)
-  out[, (rowid_col) := NULL]
+  u_out <- merge(dt, map, by = rowid_col, all.x = TRUE, sort = FALSE)
+  if (nrow(out) == 0L) {
+    for (col in mapped_cols) {
+      data.table::set(out, j = col, value = u_out[[col]][0L])
+    }
+    return(out)
+  }
+  if (fast_packed) {
+    data.table::setorderv(u_out, rowid_col)
+    idx <- match(out_packed, u_packed)
+    for (col in mapped_cols) {
+      data.table::set(out, j = col, value = u_out[[col]][idx])
+    }
+    return(out)
+  }
+  u_out[, (rowid_col) := NULL]
+  i_cols <- paste0("i.", mapped_cols)
+  out[u_out, (mapped_cols) := mget(i_cols), on = key_cols]
   out
 }
 
@@ -678,15 +727,13 @@ add_polity_code <- function(
     return(.attach_polity_code_metadata(table, role = "reporting"))
   }
   mode <- .polity_status_mode(mapping_status)
-  dt <- data.table::as.data.table(table)
+  dt <- data.table::setDT(as.list(table))
   if (.carried_reporting_polity(dt, code_column, mode)) {
-    # Copy because `as.data.table()` returns the caller's data.table by ref.
-    out <- data.table::copy(dt)
-    stale <- intersect(.polity_status_cols("reporting_"), names(out))
+    stale <- intersect(.polity_status_cols("reporting_"), names(dt))
     if (length(stale) > 0L) {
-      out[, (stale) := NULL]
+      dt[, (stale) := NULL]
     }
-    return(.order_reporting_polity_cols(out, code_column, character(0)))
+    return(.order_reporting_polity_cols(dt, code_column, character(0)))
   }
   .resolve_role_polity_cols(dt, code_column, "reporting", mode)
 }
@@ -758,9 +805,9 @@ add_polity_code <- function(
     out,
     c(intersect(leading_cols, names(out)), setdiff(names(out), leading_cols))
   )
-  out <- tibble::as_tibble(out)
+  data.table::setDF(out)
   attr(out, ".internal.selfref") <- NULL
-  out
+  tibble::as_tibble(out)
 }
 
 # The published column order and type of a reporting-annotated table. Shared by
@@ -780,12 +827,9 @@ add_polity_code <- function(
     out,
     c(intersect(leading_cols, names(out)), setdiff(names(out), leading_cols))
   )
-  out <- tibble::as_tibble(out)
-  # data.table's over-allocation pointer survives the tibble conversion, which
-  # makes an otherwise unchanged output compare unequal to a plain tibble and
-  # can trigger data.table's shallow-copy warning downstream.
+  data.table::setDF(out)
   attr(out, ".internal.selfref") <- NULL
-  out
+  tibble::as_tibble(out)
 }
 
 # Attach the reporting-polity columns only to a frame that still carries the
