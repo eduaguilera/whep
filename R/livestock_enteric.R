@@ -386,12 +386,22 @@
   if (rlang::has_name(data, "polity_area_code")) {
     return(as.integer(data$polity_area_code))
   }
-  if (!rlang::has_name(data, "area_code")) {
+  if (rlang::has_name(data, "area_code")) {
+    lookup <- .current_area_lookup(include_unmapped = TRUE)
+    return(as.integer(lookup$polity_area_code)[
+      match(as.integer(data$area_code), lookup$area_code)
+    ])
+  }
+  pol_col <- if (rlang::has_name(data, "polity_code")) {
+    "polity_code"
+  } else if (rlang::has_name(data, "reporting_polity_code")) {
+    "reporting_polity_code"
+  } else {
     return(NULL)
   }
-  lookup <- .current_area_lookup(include_unmapped = TRUE)
-  as.integer(lookup$polity_area_code)[
-    match(as.integer(data$area_code), lookup$area_code)
+  cw <- whep::polity_area_crosswalk
+  as.integer(cw$polity_area_code)[
+    match(as.character(data[[pol_col]]), as.character(cw$polity_code))
   ]
 }
 

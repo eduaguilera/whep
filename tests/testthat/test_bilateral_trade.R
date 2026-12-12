@@ -1505,3 +1505,70 @@ testthat::test_that("the dropped-tonnage report ignores head-count rows", {
     "75 percent"
   )
 })
+
+testthat::test_that("detailed and bilateral trade run natively on polity_code", {
+  raw_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element, ~unit,    ~value,
+    2010L, "DEU-1990-2025", "ESP-1800-2025",      15L,              "Export", "tonnes", 60,
+    2010L, "ESP-1800-2025", "DEU-1990-2025",      15L,              "Import", "tonnes", 55,
+    2010L, "ESP-1800-2025", "FRA-1919-2025",      15L,              "Export", "tonnes", 40
+  )
+  dtm_pol <- whep::build_detailed_trade(raw_trade = raw_pol)
+
+  testthat::expect_false("area_code" %in% names(dtm_pol))
+  testthat::expect_false("area_code_partner" %in% names(dtm_pol))
+  testthat::expect_true(all(
+    c("polity_code", "partner_polity_code") %in% names(dtm_pol)
+  ))
+  testthat::expect_equal(
+    sum(dtm_pol$country_share[dtm_pol$element == "export"]),
+    2
+  )
+
+  cbs_pol <- tibble::tribble(
+    ~year, ~item_cbs_code, ~polity_code,    ~unit,    ~export, ~import,
+    2010L, 2511L,          "DEU-1990-2025", "tonnes", 60,      0,
+    2010L, 2511L,          "ESP-1800-2025", "tonnes", 40,      60,
+    2010L, 2511L,          "FRA-1919-2025", "tonnes", 0,       40
+  )
+  cbs_area <- tibble::tribble(
+    ~year, ~item_cbs_code, ~area_code, ~unit,    ~export, ~import,
+    2010L, 2511L,          79L,        "tonnes", 60,      0,
+    2010L, 2511L,          203L,       "tonnes", 40,      60,
+    2010L, 2511L,          68L,        "tonnes", 0,       40
+  )
+  btd_area <- tibble::tribble(
+    ~year, ~area_code, ~area_code_partner, ~element, ~item_cbs_code, ~unit,    ~value,
+    2010L, 79L,        203L,               "export", 2511L,          "tonnes", 60,
+    2010L, 203L,       79L,                "import", 2511L,          "tonnes", 55,
+    2010L, 203L,       68L,                "export", 2511L,          "tonnes", 40
+  )
+
+  testthat::local_mocked_bindings(
+    whep_read_file = function(name, ...) dtm_pol
+  )
+  bt_pol <- whep::get_bilateral_trade(cbs = cbs_pol)
+
+  testthat::local_mocked_bindings(
+    whep_read_file = function(name, ...) btd_area
+  )
+  bt_area <- whep::get_bilateral_trade(cbs = cbs_area)
+
+  m_pol <- bt_pol$bilateral_trade[[1L]]
+  m_area <- bt_area$bilateral_trade[[1L]]
+  pol_names <- c("DEU-1990-2025", "ESP-1800-2025", "FRA-1919-2025")
+  testthat::expect_equal(rownames(m_pol), pol_names)
+  testthat::expect_equal(colnames(m_pol), pol_names)
+  testthat::expect_equal(unname(rowSums(m_pol)), c(60, 40, 0), tolerance = 0.2)
+  testthat::expect_equal(unname(colSums(m_pol)), c(0, 60, 40), tolerance = 0.2)
+  testthat::expect_equal(
+    m_pol["DEU-1990-2025", "ESP-1800-2025"],
+    m_area["79", "203"],
+    tolerance = 1e-6
+  )
+  testthat::expect_equal(
+    m_pol["ESP-1800-2025", "FRA-1919-2025"],
+    m_area["203", "68"],
+    tolerance = 1e-6
+  )
+})

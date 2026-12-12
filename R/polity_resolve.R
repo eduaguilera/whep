@@ -671,6 +671,12 @@ add_polity_code <- function(
   code_column = "area_code",
   mapping_status = NULL
 ) {
+  if (
+    !rlang::has_name(table, code_column) &&
+      rlang::has_name(table, "polity_code")
+  ) {
+    return(.attach_polity_code_metadata(table, role = "reporting"))
+  }
   mode <- .polity_status_mode(mapping_status)
   dt <- data.table::as.data.table(table)
   if (.carried_reporting_polity(dt, code_column, mode)) {
@@ -788,7 +794,10 @@ add_polity_code <- function(
 # any balance the caller hands it -- and aborting there would be a regression
 # rather than a caught error.
 .add_polity_columns_if_keyed <- function(table, code_column = "area_code") {
-  if (!rlang::has_name(table, code_column)) {
+  if (
+    !rlang::has_name(table, code_column) &&
+      !rlang::has_name(table, "polity_code")
+  ) {
     return(table)
   }
   .add_reporting_polity_columns(table, code_column = code_column)
@@ -799,9 +808,75 @@ add_polity_code <- function(
   code_column = "area_code_partner",
   mapping_status = NULL
 ) {
+  if (
+    !rlang::has_name(table, code_column) &&
+      rlang::has_name(table, "partner_polity_code")
+  ) {
+    return(.attach_polity_code_metadata(
+      table,
+      role = "partner",
+      polity_col = "partner_polity_code"
+    ))
+  }
   mode <- .polity_status_mode(mapping_status)
   dt <- data.table::as.data.table(table)
   .resolve_role_polity_cols(dt, code_column, "partner", mode)
+}
+
+# Detect the active primary territorial key column for dual-mode core modules
+# (whep#1674): preserves `area_col` for legacy callers and uses `polity_col`
+# natively when `area_col` is absent.
+.geo_key_col <- function(
+  df,
+  area_col = "area_code",
+  polity_col = "polity_code"
+) {
+  if (rlang::has_name(df, area_col)) {
+    return(area_col)
+  }
+  if (rlang::has_name(df, polity_col)) {
+    return(polity_col)
+  }
+  area_col
+}
+
+# Attach reporting/partner polity metadata onto a native `polity_code`-keyed
+# table without requiring or synthesising `area_code`.
+.attach_polity_code_metadata <- function(
+  table,
+  role = c("reporting", "partner"),
+  polity_col = NULL
+) {
+  role <- rlang::arg_match(role)
+  polity_col <- polity_col %||%
+    if (identical(role, "reporting")) "polity_code" else "partner_polity_code"
+  prefix <- paste0(role, "_")
+  out <- tibble::as_tibble(table)
+  codes <- as.character(out[[polity_col]])
+
+  pr <- whep::polity_regions
+  pr_idx <- match(codes, pr$polity_code)
+  cw <- whep::polity_area_crosswalk
+  cw_idx <- match(codes, as.character(cw$polity_code))
+
+  code_out <- paste0(prefix, "polity_code")
+  name_out <- paste0(prefix, "polity_name")
+  geom_out <- paste0(prefix, "polity_has_geometry")
+  if (!rlang::has_name(out, code_out)) {
+    out[[code_out]] <- codes
+  }
+  if (!rlang::has_name(out, name_out)) {
+    out[[name_out]] <- as.character(pr$polity_name[pr_idx])
+  }
+  if (!rlang::has_name(out, geom_out)) {
+    out[[geom_out]] <- as.logical(cw$has_geometry[cw_idx])
+  }
+
+  leading <- intersect(
+    c("year", polity_col, code_out, name_out, geom_out),
+    names(out)
+  )
+  dplyr::select(out, dplyr::all_of(leading), dplyr::everything())
 }
 
 .reporting_polity_cols <- function() {

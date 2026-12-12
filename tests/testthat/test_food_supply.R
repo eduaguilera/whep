@@ -640,3 +640,65 @@ testthat::test_that("an injected fbs_supply still wins over the pins", {
   )
   testthat::expect_equal(out$protein_g_cap_day, 1)
 })
+
+testthat::test_that("build_food_supply preserves exact totals on polity_code-only inputs", {
+  cbs_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~food_t,
+    2010L, "ESP-1800-2025", 2511L,          1000,
+    2010L, "DEU-1990-2025", 2511L,          2000
+  )
+  pop_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2010L, "ESP-1800-2025", 4.6e7,
+    2010L, "DEU-1990-2025", 8.1e7
+  )
+  cbs_area <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~food_t,
+    2010L, 203L,       2511L,          1000,
+    2010L, 79L,        2511L,          2000
+  )
+  pop_area <- tibble::tribble(
+    ~year, ~area_code, ~population,
+    2010L, 203L,       4.6e7,
+    2010L, 79L,        8.1e7
+  )
+
+  out_pol <- whep::build_food_supply(
+    data = list(cbs_food = cbs_pol, population = pop_pol)
+  )
+  out_area <- whep::build_food_supply(
+    data = list(cbs_food = cbs_area, population = pop_area)
+  )
+
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_true("polity_code" %in% names(out_pol))
+  testthat::expect_equal(
+    dplyr::arrange(out_pol, .data$reporting_polity_code)$protein_g_cap_day,
+    dplyr::arrange(out_area, .data$reporting_polity_code)$protein_g_cap_day
+  )
+  testthat::expect_equal(
+    dplyr::arrange(out_pol, .data$reporting_polity_code)$energy_kcal_cap_day,
+    dplyr::arrange(out_area, .data$reporting_polity_code)$energy_kcal_cap_day
+  )
+
+  # Missing polity denominator still warns cleanly without requiring area_code.
+  testthat::expect_warning(
+    whep::build_food_supply(
+      data = list(cbs_food = cbs_pol, population = pop_pol[1L, ])
+    ),
+    "no population"
+  )
+
+  # faostat_fbs passthrough also accepts polity_code-only tables.
+  fbs_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~protein_g_cap_day, ~energy_kcal_cap_day, ~population,
+    2010L, "ESP-1800-2025", 95,                 3100,                 4.6e7
+  )
+  fbs_out <- whep::build_food_supply(
+    method = "faostat_fbs",
+    data = list(fbs_supply = fbs_pol)
+  )
+  testthat::expect_false("area_code" %in% names(fbs_out))
+  testthat::expect_equal(fbs_out$polity_code, "ESP-1800-2025")
+  testthat::expect_equal(fbs_out$protein_g_cap_day, 95)
+})

@@ -416,22 +416,22 @@ build_processing_coefs <- function(
   # Items with processing but no matching processed products
   proc_keys <- data.table::as.data.table(processd_raw)[,
     .(processed_item = unique(processed_item)),
-    by = .(year, area, area_code)
+    by = .(year, area_code)
   ]
   data.table::setnames(proc_keys, "processed_item", "item_cbs")
 
   np <- dt[element == "processing" & value > 0]
   np[, element := NULL]
-  np <- np[!proc_keys, on = c("year", "area", "area_code", "item_cbs")]
+  np <- np[!proc_keys, on = c("year", "area_code", "item_cbs")]
   np <- .cbs_route_unmatched(np, dt, unmatched_processing)
 
   # Mark items that have non-processed redistribution (update-join)
-  np_keys <- unique(np[, .(year, area, area_code, item_cbs)])
+  np_keys <- unique(np[, .(year, area_code, item_cbs)])
   np_keys[, .has_np := TRUE]
   dt[
     np_keys,
     .has_np := i..has_np,
-    on = c("year", "area", "area_code", "item_cbs")
+    on = c("year", "area_code", "item_cbs")
   ]
 
   ok <- dt[is.na(.has_np)]
@@ -525,16 +525,23 @@ build_processing_coefs <- function(
   ]
   shares[,
     total := sum(value),
-    by = .(year, area, area_code, item_cbs)
+    by = .(year, area_code, item_cbs)
   ]
   shares <- shares[is.finite(total) & total > 0]
   shares[, share := value / total]
-  shares[, c("value", "total") := NULL]
+  shares <- shares[, .(
+    year,
+    area_code,
+    item_cbs,
+    item_cbs_code,
+    element,
+    share
+  )]
 
   np <- merge(
     np,
     shares,
-    by = c("year", "area", "area_code", "item_cbs", "item_cbs_code"),
+    by = c("year", "area_code", "item_cbs", "item_cbs_code"),
     all.x = TRUE,
     sort = FALSE
   )
@@ -578,13 +585,12 @@ build_processing_coefs <- function(
       proc_result$processed_agg |>
         dplyr::select(
           year,
-          area,
           area_code,
           item_cbs,
           value
         ) |>
         dplyr::rename(value_final_old = value),
-      by = c("year", "area", "area_code", "item_cbs")
+      by = c("year", "area_code", "item_cbs")
     ) |>
     dplyr::filter(
       is.na(value_final_old),
@@ -616,7 +622,6 @@ build_processing_coefs <- function(
 
   join_keys <- c(
     "year",
-    "area",
     "area_code",
     "item_cbs",
     "item_cbs_code",
@@ -987,7 +992,6 @@ build_processing_coefs <- function(
     dplyr::summarise(
       value_proc = sum(value_proc, na.rm = TRUE),
       .by = c(
-        area,
         area_code,
         year,
         item_cbs,
@@ -995,9 +999,8 @@ build_processing_coefs <- function(
       )
     ) |>
     dplyr::left_join(
-      cbs_raw6,
+      dplyr::select(cbs_raw6, -dplyr::any_of("area")),
       by = c(
-        "area",
         "area_code",
         "year",
         "item_cbs",
@@ -1012,12 +1015,11 @@ build_processing_coefs <- function(
       proc_scaling |>
         dplyr::select(
           year,
-          area,
           area_code,
           item_cbs,
           scaling
         ),
-      by = c("year", "area", "area_code", "item_cbs")
+      by = c("year", "area_code", "item_cbs")
     ) |>
     dplyr::mutate(
       cf = Product_fraction * scaling,

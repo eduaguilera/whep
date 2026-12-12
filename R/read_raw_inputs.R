@@ -962,21 +962,21 @@
   cbs_dt <- cbs
   cbs_summary <- cbs_dt[,
     .(value = sum(value, na.rm = TRUE), item_cbs_code = item_cbs_code[1L]),
-    by = c("area", "area_code", "year", "item_cbs", "element")
+    by = c("area_code", "year", "item_cbs", "element")
   ]
 
   if (!data.table::is.data.table(processed_df)) {
     data.table::setDT(processed_df)
   }
   dt <- processed_df[,
-    .(value_proc = sum(value_proc, na.rm = TRUE)),
-    by = c("area", "area_code", "year", "item_cbs", "element")
+    .(area = area[1L], value_proc = sum(value_proc, na.rm = TRUE)),
+    by = c("area_code", "year", "item_cbs", "element")
   ]
   dt <- merge(dt, cb_proc_required, by = "item_cbs", all.x = TRUE, sort = FALSE)
   dt <- merge(
     dt,
     cbs_summary,
-    by = c("area", "area_code", "year", "item_cbs", "element"),
+    by = c("area_code", "year", "item_cbs", "element"),
     all.x = TRUE,
     sort = FALSE
   )
@@ -1000,7 +1000,7 @@
     dt,
     scaling_raw,
     time_col = year,
-    .by = c("area", "area_code", "item_cbs", "element"),
+    .by = c("area_code", "item_cbs", "element"),
     .copy = FALSE
   )
   if (!data.table::is.data.table(dt)) {

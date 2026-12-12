@@ -328,8 +328,13 @@
       .residue_krausmann_bridge(),
       by = "item_cbs_code_crop",
       relationship = "many-to-many"
-    ) |>
-    dplyr::left_join(.residue_destiny_regions(), by = "area_code") |>
+    )
+  dest <- if (rlang::has_name(dest, "area_code")) {
+    dplyr::left_join(dest, .residue_destiny_regions(), by = "area_code")
+  } else {
+    .attach_polity_residue_regions(dest)
+  }
+  dest <- dest |>
     # Split a multi-category CBS crop by how many PRODUCTION ITEMS each of its
     # categories covers, not evenly. Only item 2570 ("Oilcrops, Other") spans
     # two, and its twelve production items are not one-and-eleven: an even
@@ -412,6 +417,31 @@
     cols = c("region_krausmann", "region_un_sub"),
     regions = regions
   )
+}
+
+# Attach `region_krausmann` and `region_un_sub` directly from
+# `whep::polity_regions` via `match()` when a residue table is keyed on
+# `polity_code` (or `reporting_polity_code`) with no `area_code`.
+.attach_polity_residue_regions <- function(df) {
+  pol_col <- if (rlang::has_name(df, "polity_code")) {
+    "polity_code"
+  } else if (rlang::has_name(df, "reporting_polity_code")) {
+    "reporting_polity_code"
+  } else {
+    NULL
+  }
+  if (is.null(pol_col)) {
+    return(df)
+  }
+  pr <- whep::polity_regions
+  idx <- match(as.character(df[[pol_col]]), pr$polity_code)
+  if (!rlang::has_name(df, "region_krausmann")) {
+    df$region_krausmann <- pr$region_krausmann[idx]
+  }
+  if (!rlang::has_name(df, "region_un_sub")) {
+    df$region_un_sub <- pr$region_un_sub[idx]
+  }
+  df
 }
 
 # Residue that recovers nothing leaves the balance entirely: all of it stays on

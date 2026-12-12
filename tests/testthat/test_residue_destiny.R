@@ -506,3 +506,39 @@ test_that("the shares method records no feed-share variant", {
   )
   testthat::expect_true(is.na(out$method_residue_feed))
 })
+
+test_that("calculate_residue_destinies resolves polity_code via polity_regions", {
+  pol_in <- tibble::tribble(
+    ~polity_code,    ~item_prod_code, ~residue_dm_t,
+    "ESP-1800-2025", "15",            100,
+    "IND-1949-2025", "15",            200,
+    "BRA-1909-2025", "56",            150
+  )
+  pr <- whep::polity_regions
+  idx <- match(pol_in$polity_code, pr$polity_code)
+  reg_in <- tibble::tibble(
+    item_prod_code = pol_in$item_prod_code,
+    residue_dm_t = pol_in$residue_dm_t,
+    region_krausmann = pr$region_krausmann[idx],
+    region_un_sub = pr$region_un_sub[idx]
+  )
+
+  out_pol <- whep::calculate_residue_destinies(pol_in)
+  out_reg <- whep::calculate_residue_destinies(reg_in)
+
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_equal(out_pol$residue_feed_dm_t, out_reg$residue_feed_dm_t)
+  testthat::expect_equal(
+    out_pol$residue_bedding_dm_t,
+    out_reg$residue_bedding_dm_t
+  )
+  testthat::expect_equal(out_pol$residue_burn_dm_t, out_reg$residue_burn_dm_t)
+  testthat::expect_equal(out_pol$residue_soil_dm_t, out_reg$residue_soil_dm_t)
+  testthat::expect_equal(
+    out_pol$residue_feed_dm_t +
+      out_pol$residue_bedding_dm_t +
+      out_pol$residue_burn_dm_t +
+      out_pol$residue_soil_dm_t,
+    pol_in$residue_dm_t
+  )
+})

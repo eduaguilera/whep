@@ -183,18 +183,19 @@ build_food_supply <- function(
 # faostat_fbs: an injected `data$fbs_supply` passes through, keeping only the
 # contract columns; otherwise the supply is read from the two FBS pins (#413).
 .food_supply_fbs <- function(data) {
-  cols <- .food_supply_cols()
   if (is.null(data$fbs_supply)) {
     return(.read_fbs_supply(data))
   }
+  geo_col <- .geo_key_col(data$fbs_supply)
+  cols <- .food_supply_cols(geo_col)
   .check_columns(data$fbs_supply, cols, "data$fbs_supply")
   dplyr::select(data$fbs_supply, dplyr::all_of(cols))
 }
 
-.food_supply_cols <- function() {
+.food_supply_cols <- function(geo_col = "area_code") {
   c(
     "year",
-    "area_code",
+    geo_col,
     "protein_g_cap_day",
     "energy_kcal_cap_day",
     "population"
@@ -338,22 +339,23 @@ build_food_supply <- function(
   population <- data[["population"]]
   coefs <- data$biomass_coefs %||% whep::biomass_coefs
   items <- data$items_full %||% whep::items_full
+  geo_col <- .geo_key_col(cbs_food)
   .check_columns(
     cbs_food,
-    c("year", "area_code", "item_cbs_code", "food_t"),
+    c("year", geo_col, "item_cbs_code", "food_t"),
     "data$cbs_food"
   )
   .check_columns(
     population,
-    c("year", "area_code", "population"),
+    c("year", geo_col, "population"),
     "data$population"
   )
   cbs_food |>
     .food_join_nutrition(
       .food_nutrition_lookup(items, coefs, protein_basis, basket)
     ) |>
-    .food_aggregate() |>
-    .food_per_capita(population)
+    .food_aggregate(geo_col) |>
+    .food_per_capita(population, geo_col)
 }
 
 # Per-item nutrition coefficients keyed by item_cbs_code. Bridge item_cbs_code
@@ -520,7 +522,7 @@ build_food_supply <- function(
 # fraction) and gross energy megajoules (food tonnes times 1000 kg per tonne
 # times the energy density). A missing energy density contributes zero energy
 # (na.rm) while the item still counts for protein.
-.food_aggregate <- function(joined) {
+.food_aggregate <- function(joined, geo_col = "area_code") {
   dplyr::summarise(
     joined,
     protein_t = sum(.data$food_t * .data$protein_frac_kgfm, na.rm = TRUE),
@@ -528,7 +530,7 @@ build_food_supply <- function(
       .data$food_t * 1000 * .data$energy_mj_kgfm,
       na.rm = TRUE
     ),
-    .by = c("year", "area_code")
+    .by = dplyr::all_of(c("year", geo_col))
   )
 }
 
@@ -537,18 +539,28 @@ build_food_supply <- function(
 # (1 kcal = 0.004184 MJ). Country-years with no population are dropped -- and
 # named, because the inner join makes their food vanish from the output rather
 # than appear wrong in it (#543).
-.food_per_capita <- function(agg, population) {
-  .warn_missing_population(agg, population, "protein_t", "food protein")
+.food_per_capita <- function(agg, population, geo_col = "area_code") {
+  .warn_missing_population(
+    agg,
+    population,
+    "protein_t",
+    "food protein",
+    geo_col = geo_col
+  )
   agg |>
-    dplyr::inner_join(population, by = c("year", "area_code")) |>
-    dplyr::transmute(
-      year = .data$year,
-      area_code = .data$area_code,
+    dplyr::inner_join(population, by = c("year", geo_col)) |>
+    dplyr::mutate(
       protein_g_cap_day = .data$protein_t * 1e6 / .data$population / 365,
       energy_kcal_cap_day = .data$energy_mj /
         0.004184 /
         .data$population /
-        365,
-      population = .data$population
+        365
+    ) |>
+    dplyr::select(
+      "year",
+      dplyr::all_of(geo_col),
+      "protein_g_cap_day",
+      "energy_kcal_cap_day",
+      "population"
     )
 }

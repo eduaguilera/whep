@@ -342,6 +342,7 @@ NULL
         "heads",
         "year",
         "area_code",
+        "polity_code",
         "iso3",
         "reporting_polity_code"
       ))
@@ -1827,8 +1828,9 @@ NULL
     } else if (!resolved_before) {
       cli::cli_warn(
         c(
-          "{.arg mms_region} {.val resolve} needs {.var iso3}, {.var area_code} \\
-           or {.var polity_area_code}; the frame carries none.",
+          "{.arg mms_region} {.val resolve} needs {.var polity_code}, \\
+           {.var iso3}, {.var area_code} or {.var polity_area_code}; the \\
+           frame carries none.",
           i = "Using the {.val Global} MMS split; {.var method_mms} records it."
         ),
         class = "whep_no_region_key"

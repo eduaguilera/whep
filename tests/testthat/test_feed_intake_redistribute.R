@@ -2352,3 +2352,61 @@ test_that("post-anchor residue content is unchanged", {
     dplyr::filter(.data$year >= 1961L)
   expect_equal(got, baseline)
 })
+
+test_that("feed demand, mix, and national intake run natively on polity_code", {
+  prod_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,    ~value,
+    2000L, "DEU-1990-2025", 960L,           NA_character_,   "960",           "heads",  1e5,
+    2000L, "DEU-1990-2025", 2733L,          "1049",          "1035",          "tonnes", 5000
+  )
+  cbs_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~feed,
+    2000L, "DEU-1990-2025", 2511L,          1e5,
+    2000L, "DEU-1990-2025", 2514L,          1e5
+  )
+  prod_area <- dplyr::mutate(
+    dplyr::select(prod_pol, -"polity_code"),
+    area_code = 79L
+  )
+  cbs_area <- dplyr::mutate(
+    dplyr::select(cbs_pol, -"polity_code"),
+    area_code = 79L
+  )
+
+  eng_pol <- whep:::.national_redistribute(prod_pol, cbs_pol, "ipcc")
+  eng_area <- whep:::.national_redistribute(prod_area, cbs_area, "ipcc")
+  intake_pol <- whep:::.reshape_redistribute_intake(
+    eng_pol$result,
+    eng_pol$code_shares
+  )
+  intake_area <- whep:::.reshape_redistribute_intake(
+    eng_area$result,
+    eng_area$code_shares
+  )
+
+  expect_false("area_code" %in% names(intake_pol))
+  expect_true("polity_code" %in% names(intake_pol))
+  expect_equal(unique(intake_pol$polity_code), "DEU-1990-2025")
+  expect_equal(
+    dplyr::select(intake_pol, -"polity_code"),
+    dplyr::select(intake_area, -"area_code"),
+    tolerance = 1e-6
+  )
+
+  # Rest-of-World member-mix fallback works on ROW-1850-2025 as on area 999.
+  row_pol <- tibble::tibble(
+    year = 1970L,
+    polity_code = "ROW-1850-2025",
+    livestock_category = "Cattle_milk",
+    demand_dm_t = 1000,
+    method_demand = "ipcc_tier2_energy"
+  )
+  mix_pol <- whep:::.build_feed_mix(row_pol)
+  mix_999 <- whep:::.build_feed_mix(.demand_999())
+  expect_setequal(mix_pol$territory, "ROW-1850-2025")
+  expect_equal(
+    dplyr::arrange(mix_pol, .data$feed_quality)$demand_dm_t,
+    dplyr::arrange(mix_999, .data$feed_quality)$demand_dm_t,
+    tolerance = 1e-6
+  )
+})

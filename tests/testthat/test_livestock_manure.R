@@ -2086,3 +2086,66 @@ testthat::test_that("Nex policies agree on covered rows and preserve empty input
   testthat::expect_equal(nrow(empty), 0L)
   testthat::expect_true("n_excretion" %in% names(empty))
 })
+
+testthat::test_that("calculate_manure_emissions matches area_code runs natively on polity_code", {
+  pol_t1 <- tibble::tribble(
+    ~species,       ~polity_code,     ~heads,
+    "Dairy Cattle", "DEU-1990-2025",  1000,
+    "Beef Cattle",  "IND-1949-2025",  2000,
+    "Sheep",        "BRA-1909-2025",  5000,
+    "Dairy Cattle", "F228-1945-1991", 1500
+  )
+  area_t1 <- tibble::tribble(
+    ~species,       ~area_code, ~heads,
+    "Dairy Cattle", 79L,        1000,
+    "Beef Cattle",  100L,       2000,
+    "Sheep",        21L,        5000,
+    "Dairy Cattle", 228L,       1500
+  )
+
+  res_pol_t1 <- whep::calculate_manure_emissions(pol_t1, tier = 1)
+  res_area_t1 <- whep::calculate_manure_emissions(area_t1, tier = 1)
+
+  testthat::expect_false("area_code" %in% names(res_pol_t1))
+  testthat::expect_equal(
+    res_pol_t1$manure_ch4_tier1,
+    res_area_t1$manure_ch4_tier1
+  )
+  testthat::expect_equal(
+    res_pol_t1$manure_n2o_total,
+    res_area_t1$manure_n2o_total
+  )
+
+  pol_t2 <- tibble::tribble(
+    ~species,       ~cohort,        ~polity_code,    ~heads, ~diet_quality, ~milk_yield_kg_day,
+    "Dairy Cattle", "Adult Female", "DEU-1990-2025", 1000,   "High",        20,
+    "Beef Cattle",  "Adult Female", "IND-1949-2025", 2000,   "Medium",      0
+  )
+  area_t2 <- tibble::tribble(
+    ~species,       ~cohort,        ~area_code, ~heads, ~diet_quality, ~milk_yield_kg_day,
+    "Dairy Cattle", "Adult Female", 79L,        1000,   "High",        20,
+    "Beef Cattle",  "Adult Female", 100L,       2000,   "Medium",      0
+  )
+
+  opts <- list(mms_region = "resolve")
+  res_pol_t2 <- whep::calculate_manure_emissions(
+    pol_t2,
+    tier = 2,
+    options = opts
+  )
+  res_area_t2 <- whep::calculate_manure_emissions(
+    area_t2,
+    tier = 2,
+    options = opts
+  )
+
+  testthat::expect_false("area_code" %in% names(res_pol_t2))
+  testthat::expect_equal(
+    res_pol_t2$manure_ch4_tier2,
+    res_area_t2$manure_ch4_tier2
+  )
+  testthat::expect_equal(
+    res_pol_t2$manure_n2o_total,
+    res_area_t2$manure_n2o_total
+  )
+})

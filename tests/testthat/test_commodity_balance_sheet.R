@@ -848,3 +848,75 @@ testthat::test_that("CBS readers carry the historical mix into scoped intake", {
   testthat::expect_gt(sum(avail$avail_dm_t), 0)
   testthat::expect_equal(sum(avail$avail_dm_t), sum(wide$feed) * content * 0.9)
 })
+
+testthat::test_that("wide CBS and supply-use balance run natively on polity_code", {
+  polity_trade <- function(
+    livestock_items,
+    method_head_units = "convert",
+    ...
+  ) {
+    tibble::tribble(
+      ~year, ~polity_code,     ~item_cbs_code, ~import, ~export,
+      2000L, "ESP-1800-2025",  961L,           5,       15
+    )
+  }
+  area_trade <- function(livestock_items, method_head_units = "convert", ...) {
+    tibble::tribble(
+      ~year, ~area_code, ~item_cbs_code, ~import, ~export,
+      2000L, 203L,       961L,           5,       15
+    )
+  }
+
+  cbs_long_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,          ~value,
+    2000L, "ESP-1800-2025", 2511L,          "production",      100,
+    2000L, "ESP-1800-2025", 2511L,          "import",          20,
+    2000L, "ESP-1800-2025", 2511L,          "export",          10,
+    2000L, "ESP-1800-2025", 2511L,          "food",            80,
+    2000L, "ESP-1800-2025", 2511L,          "seed",            10,
+    2000L, "ESP-1800-2025", 2511L,          "other_uses",      20,
+    2000L, "ESP-1800-2025", 2511L,          "stock_variation", 0,
+    2000L, "ESP-1800-2025", 2511L,          "domestic_supply", 110
+  )
+  primary_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~unit,               ~value,
+    2000L, "ESP-1800-2025", 961L,           NA_integer_,     "slaughtered_heads", 100,
+    2000L, "ESP-1800-2025", 2731L,          961L,            "tonnes",            30
+  )
+  cbs_long_area <- dplyr::mutate(
+    dplyr::select(cbs_long_pol, -"polity_code"),
+    area_code = 203L
+  )
+  primary_area <- dplyr::mutate(
+    dplyr::select(primary_pol, -"polity_code"),
+    area_code = 203L
+  )
+
+  testthat::local_mocked_bindings(
+    .get_livestock_trade_totals = polity_trade
+  )
+  wide_pol <- whep:::.cbs_long_to_wide(cbs_long_pol, primary_pol, 2000L)
+
+  testthat::local_mocked_bindings(
+    .get_livestock_trade_totals = area_trade
+  )
+  wide_area <- whep:::.cbs_long_to_wide(cbs_long_area, primary_area, 2000L)
+
+  testthat::expect_false("area_code" %in% names(wide_pol))
+  testthat::expect_true("polity_code" %in% names(wide_pol))
+  testthat::expect_equal(unique(wide_pol$polity_code), "ESP-1800-2025")
+  testthat::expect_equal(
+    unique(wide_pol$reporting_polity_code),
+    "ESP-1800-2025"
+  )
+
+  bal_pol <- whep::check_supply_use_balance(wide_pol)
+  testthat::expect_true(all(bal_pol$balanced))
+  testthat::expect_equal(unique(bal_pol$reporting_polity_code), "ESP-1800-2025")
+
+  num_cols <- c("production", "import", "export", "food", "seed", "processing")
+  testthat::expect_equal(
+    dplyr::arrange(wide_pol, .data$item_cbs_code)[num_cols],
+    dplyr::arrange(wide_area, .data$item_cbs_code)[num_cols]
+  )
+})
