@@ -1,5 +1,4 @@
 file,seconds
-data_raw_freshness,151.9
 n_balance,55.2
 polycell_support,50.7
 carbon_balance_blocks,48.1
@@ -95,6 +94,7 @@ livestock_emissions,2.3
 n_boundary_regime,2.3
 polycell_land_uses,2.3
 critical_n,2.2
+data_raw_freshness,2.2
 footprint,2.2
 crop_allocation,2.1
 crop_npp,2.1
@@ -146,6 +146,7 @@ soc_models,1.2
 spatialize_polity_keys,1.2
 table_schema,1.2
 carbon_inputs_groups,1.1
+cbs_trade_provenance,1.1
 decomposition_analysis,1.1
 fabio_fixes,1.1
 feed_intake_build,1.1
@@ -270,7 +271,6 @@ natural_earth,0.1
 nbd_stage,0.1
 parallel_workers,0.1
 pins_internal,0.1
-polities_cats_vs_regions_full,0.1
 prepare_country_areas,0.1
 prepare_faostat_bulk,0.1
 prepare_fishstat_trade,0.1

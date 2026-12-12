@@ -1,184 +1,7 @@
 # Tests for R/n_balance.R (Module C, Task C7): build_nitrogen_balance().
 
 # Helper fixtures --------------------------------------------------------------
-
-.nb_bnf_input <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~area_code,
-    ~year,
-    ~item_prod_code,
-    ~crop_npp_n_t,
-    ~product_n_t,
-    ~weed_npp_n_t,
-    ~land_use,
-    ~legumes_seeded,
-    ~seeded_cover_crop_share,
-    ~area_ha,
-    0.25,
-    50.25,
-    10L,
-    2010L,
-    "176",
-    10,
-    5,
-    4,
-    "Cropland",
-    0,
-    0,
-    40
-  )
-}
-
-.nb_npp_input <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~area_code,
-    ~year,
-    ~item_prod_code,
-    ~item_cbs_code,
-    ~area_ha,
-    ~product_dm_t,
-    ~residue_dm_t,
-    ~root_dm_t,
-    0.25,
-    50.25,
-    10L,
-    2010L,
-    "15",
-    2511L,
-    40,
-    87.9,
-    135.75,
-    30,
-  )
-}
-
-.nb_livestock_intake <- function() {
-  tibble::tribble(
-    ~year,
-    ~territory,
-    ~sub_territory,
-    ~livestock_category,
-    ~item_cbs_code,
-    ~feed_quality,
-    ~intake_dm_t,
-    2010L,
-    "10",
-    "0.25_50.25",
-    "Cattle_milk",
-    2513L,
-    "high_quality",
-    200,
-    2010L,
-    "10",
-    "0.25_50.25",
-    "Cattle_milk",
-    NA,
-    "grass",
-    600
-  )
-}
-
-.nb_gridded <- function() {
-  list(
-    crops = tibble::tribble(
-      ~year,
-      ~territory,
-      ~sub_territory,
-      ~crop,
-      ~manure_n_receptivity,
-      ~crop_n_cap,
-      2010L,
-      "10",
-      "0.25_50.25",
-      "barley",
-      6,
-      200
-    ),
-    grass = tibble::tribble(
-      ~year,
-      ~territory,
-      ~sub_territory,
-      ~grass_n_cap,
-      2010L,
-      "10",
-      "0.25_50.25",
-      50
-    )
-  )
-}
-
-.nb_nhx <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~year,
-    ~value_g,
-    0.25,
-    50.25,
-    2010L,
-    2000000000
-  )
-}
-
-.nb_noy <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~year,
-    ~value_g,
-    0.25,
-    50.25,
-    2010L,
-    1000000000
-  )
-}
-
-.nb_urban_population <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~year,
-    ~urban_pop,
-    0.25,
-    50.25,
-    2010L,
-    30898536
-  )
-}
-
-.nb_cropland_ha <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~area_code,
-    ~year,
-    ~cropland_ha,
-    0.25,
-    50.25,
-    10L,
-    2010L,
-    1000
-  )
-}
-
-.nb_cell_polity <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~area_code,
-    ~polity_frac,
-    ~cell_area_ha,
-    0.25,
-    50.25,
-    10L,
-    1,
-    3000
-  )
-}
+# Shared minimal tables live in helper_n_balance.R (`nb_fixture_*()`).
 
 .nb_ag_land_support <- function() {
   tibble::tribble(
@@ -222,21 +45,6 @@
   )
 }
 
-.nb_fertilizer <- function() {
-  tibble::tribble(
-    ~Year,
-    ~`Area Code`,
-    ~Element,
-    ~Item,
-    ~Value,
-    2010L,
-    10L,
-    "Agricultural Use",
-    "Nutrient nitrogen N (total)",
-    100
-  )
-}
-
 .nb_crop_patterns <- function() {
   tibble::tribble(
     ~lon,
@@ -247,21 +55,6 @@
     50.25,
     15L,
     1
-  )
-}
-
-.nb_type_cropland <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~year,
-    ~luh2_type,
-    ~type_ha,
-    0.25,
-    50.25,
-    2010L,
-    "c3ann",
-    1000
   )
 }
 
@@ -290,13 +83,13 @@
 
 .nb_full_data <- function() {
   list(
-    bnf_input = .nb_bnf_input(),
-    npp_n_input = .nb_npp_input(),
-    livestock_intake = .nb_livestock_intake(),
-    gridded = .nb_gridded(),
-    nhx = .nb_nhx(),
-    noy = .nb_noy(),
-    urban_population = .nb_urban_population(),
+    bnf_input = nb_fixture_bnf_input(),
+    npp_n_input = nb_fixture_npp_input(area_ha = 40),
+    livestock_intake = nb_fixture_livestock_intake(),
+    gridded = nb_fixture_gridded(crop = "barley"),
+    nhx = nb_fixture_nhx(),
+    noy = nb_fixture_noy(),
+    urban_population = nb_fixture_urban_population(),
     # Named, because the default basis is the total population: the pinned
     # balances below were measured on the urban basis.
     human_n_population_basis = "urban",
@@ -305,18 +98,18 @@
     # (#1336) would leave every tonne where it is and warn on every build.
     # These tests pin the balance, not the cap, which test_n_human.R pins.
     human_n_method_local_residual = "uncapped",
-    cropland_ha = .nb_cropland_ha(),
-    cell_polity = .nb_cell_polity(),
+    cropland_ha = nb_fixture_cropland_ha(),
+    cell_polity = nb_fixture_cell_polity(),
     ag_land_support = .nb_ag_land_support(),
     carbon_balance = .nb_carbon_balance(),
     primary_prod = .nb_primary_prod(),
-    fertilizer = .nb_fertilizer(),
+    fertilizer = nb_fixture_fertilizer(),
     crop_allocation = .ca_static_allocation(
-      .nb_cell_polity(),
+      nb_fixture_cell_polity(),
       .nb_crop_patterns(),
-      .nb_type_cropland()
+      nb_fixture_type_cropland()
     ),
-    type_cropland = .nb_type_cropland(),
+    type_cropland = nb_fixture_type_cropland(),
     residue_destiny_input = .nb_residue_destiny_input()
   )
 }
@@ -604,7 +397,7 @@ testthat::test_that("recycling and the residue removals read one destiny argumen
   # fraction.
   key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
   residue <- dplyr::mutate(
-    .nb_npp_input(),
+    nb_fixture_npp_input(area_ha = 40),
     region_krausmann = "Western Europe",
     region_un_sub = "Western Europe"
   )
@@ -658,7 +451,7 @@ testthat::test_that("the manure bedding reads the balance's one destiny split", 
   # the manure input brings back.
   key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
   residue <- dplyr::mutate(
-    .nb_npp_input(),
+    nb_fixture_npp_input(area_ha = 40),
     region_krausmann = "Western Europe",
     region_un_sub = "Western Europe"
   )
@@ -1246,7 +1039,7 @@ testthat::test_that("C3b: the balance names the deposition scope it used", {
 testthat::test_that("C3b: the land scope reaches the balance and moves it", {
   data <- .nb_data_with_drivers()
   data$cell_polity <- dplyr::mutate(
-    .nb_cell_polity(),
+    nb_fixture_cell_polity(),
     polity_area_ha = 2000,
     land_area_ha = 1200,
     inland_water_ha = 500,
@@ -1288,8 +1081,8 @@ testthat::test_that("the balance names the deposition product it used", {
   testthat::expect_setequal(stats::na.omit(out$method_deposition), "supplied")
 
   data <- .nb_data_with_drivers()
-  data$nhx <- dplyr::mutate(.nb_nhx(), method_deposition = "hani_emep")
-  data$noy <- dplyr::mutate(.nb_noy(), method_deposition = "hani_emep")
+  data$nhx <- dplyr::mutate(nb_fixture_nhx(), method_deposition = "hani_emep")
+  data$noy <- dplyr::mutate(nb_fixture_noy(), method_deposition = "hani_emep")
   corrected <- .nb_run(data)
 
   testthat::expect_setequal(
