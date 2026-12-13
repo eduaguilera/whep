@@ -868,3 +868,60 @@ testthat::test_that("the balance hands its manure input the parts' bedding", {
     whep:::.ni_manure_bedding(expected)
   )
 })
+
+testthat::test_that("n_balance_regime helpers run natively on polity_code with parity", {
+  to_pol <- function(df) {
+    df |>
+      dplyr::mutate(polity_code = "ESP-1800-2025") |>
+      dplyr::select(-"area_code")
+  }
+  pol_key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
+
+  # Split conservation and exact numeric parity on pure polity_code tables.
+  split_area <- whep:::.nb_split_regime(
+    .regime_rows(),
+    .regime_shares(),
+    .regime_key,
+    area_cols = "bnf",
+    yield_cols = c("synthetic", "prod_n_t")
+  )
+  split_pol <- whep:::.nb_split_regime(
+    to_pol(.regime_rows()),
+    to_pol(.regime_shares()),
+    pol_key,
+    area_cols = "bnf",
+    yield_cols = c("synthetic", "prod_n_t")
+  )
+  testthat::expect_true("polity_code" %in% names(split_pol))
+  testthat::expect_false("area_code" %in% names(split_pol))
+  testthat::expect_equal(split_pol$synthetic, split_area$synthetic)
+  testthat::expect_equal(split_pol$bnf, split_area$bnf)
+  testthat::expect_equal(split_pol$prod_n_t, split_area$prod_n_t)
+
+  # .nb_regime_cells() joins pure polity_code NPP + regime_areas (and resolves
+  # legacy area_code regime_areas at Boundary 1 when NPP is polity_code).
+  d_area <- .regime_share_data()
+  cells_area <- whep:::.nb_regime_cells(d_area)
+  d_pol <- list(
+    .npp_cache = to_pol(d_area$.npp_cache),
+    regime_areas = to_pol(d_area$regime_areas)
+  )
+  cells_pol <- whep:::.nb_regime_cells(d_pol)
+  testthat::expect_true("polity_code" %in% names(cells_pol))
+  testthat::expect_false("area_code" %in% names(cells_pol))
+  testthat::expect_equal(cells_pol$irrigated_ha, cells_area$irrigated_ha)
+  testthat::expect_equal(cells_pol$rainfed_ha, cells_area$rainfed_ha)
+
+  d_mixed <- list(
+    .npp_cache = to_pol(d_area$.npp_cache),
+    regime_areas = d_area$regime_areas
+  )
+  cells_mixed <- whep:::.nb_regime_cells(d_mixed)
+  testthat::expect_equal(cells_mixed$irrigated_ha, cells_area$irrigated_ha)
+
+  # Default key helpers use polity_code natively.
+  testthat::expect_true("polity_code" %in% whep:::.nb_regime_item_key())
+  testthat::expect_false("area_code" %in% whep:::.nb_regime_item_key())
+  testthat::expect_true("polity_code" %in% whep:::.nb_residue_item_key())
+  testthat::expect_false("area_code" %in% whep:::.nb_residue_item_key())
+})

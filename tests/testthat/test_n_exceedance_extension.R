@@ -200,3 +200,28 @@ testthat::test_that("build_n_exceedance_extension supports polity_code without a
   testthat::expect_equal(out$polity_code, c("ESP-1800-2025", "SDN-2011-2025"))
   testthat::expect_equal(out$impact_u, c(5, 0))
 })
+
+testthat::test_that("build_n_exceedance_extension matches legacy parity across categories", {
+  legacy <- .nex_exceedance_fixture()
+  polity <- legacy |>
+    dplyr::mutate(polity_code = "AUS-1901-2025") |>
+    dplyr::select(-"area_code")
+
+  for (cat_name in c("exceedance", "within_boundary", "production")) {
+    out_area <- whep::build_n_exceedance_extension(legacy, category = cat_name)
+    out_pol <- whep::build_n_exceedance_extension(polity, category = cat_name)
+    testthat::expect_false("area_code" %in% names(out_pol))
+    testthat::expect_true("polity_code" %in% names(out_pol))
+    testthat::expect_equal(out_pol$impact_u, out_area$impact_u)
+    testthat::expect_identical(
+      out_pol$method_n_exceedance,
+      out_area$method_n_exceedance
+    )
+  }
+
+  both <- dplyr::mutate(legacy, polity_code = "AUS-1901-2025")
+  out_both <- whep::build_n_exceedance_extension(both)
+  testthat::expect_true("polity_code" %in% names(out_both))
+  testthat::expect_false("area_code" %in% names(out_both))
+  testthat::expect_equal(out_both$impact_u, c(5, 0))
+})

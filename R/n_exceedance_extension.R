@@ -91,12 +91,12 @@ build_n_exceedance_extension <- function(
 .nex_key_col <- function(exceedance) {
   if (
     is.data.frame(exceedance) &&
-      rlang::has_name(exceedance, "polity_code") &&
-      !rlang::has_name(exceedance, "area_code")
+      !rlang::has_name(exceedance, "polity_code") &&
+      rlang::has_name(exceedance, "area_code")
   ) {
-    return("polity_code")
+    return("area_code")
   }
-  "area_code"
+  "polity_code"
 }
 
 .nex_validate_attribution <- function(x) {
@@ -146,7 +146,7 @@ build_n_exceedance_extension <- function(
 # than decided in silence (#1173) -- including the part that matters most, that
 # dropping a row is also what stops .nex_validate_impact() from ever seeing a
 # non-finite impact on it.
-.nex_drop_bad_keys <- function(x, key_col = "area_code") {
+.nex_drop_bad_keys <- function(x, key_col = "polity_code") {
   complete <- !is.na(x$year) & !is.na(x[[key_col]]) & !is.na(x$item_cbs_code)
   if (!all(complete)) {
     .nex_report_bad_keys(dplyr::filter(x, !.env$complete), key_col = key_col)
@@ -154,7 +154,7 @@ build_n_exceedance_extension <- function(
   dplyr::filter(x, .env$complete)
 }
 
-.nex_report_bad_keys <- function(dropped, key_col = "area_code") {
+.nex_report_bad_keys <- function(dropped, key_col = "polity_code") {
   n_dropped <- nrow(dropped)
   mass <- sum(dropped$impact_u, na.rm = TRUE)
   n_unusable <- sum(!is.finite(dropped$impact_u))

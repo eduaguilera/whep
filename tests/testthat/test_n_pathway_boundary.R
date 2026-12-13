@@ -328,3 +328,100 @@ testthat::test_that("manure ammonia follows N input on a key with no area", {
   out <- whep:::.npb_share_manure_by_regime(joined, key)
   testthat::expect_equal(out$manure_mgmt_nh3_n_t, c(1, 3))
 })
+
+testthat::test_that("build_n_pathway_exceedance runs on pure polity_code with parity", {
+  bal_area <- .npb_balance_fixture()
+  bal_pol <- bal_area |>
+    dplyr::mutate(polity_code = "ARM-1991-2025") |>
+    dplyr::select(-"area_code")
+  loads <- .npb_loads_fixture()
+
+  grid_area <- whep::build_n_pathway_exceedance(
+    bal_area,
+    loads,
+    resolution = "grid"
+  )
+  grid_pol <- whep::build_n_pathway_exceedance(
+    bal_pol,
+    loads,
+    resolution = "grid"
+  )
+  testthat::expect_true("polity_code" %in% names(grid_pol))
+  testthat::expect_false("area_code" %in% names(grid_pol))
+  num_cols <- c(
+    "actual_air_kgn_ha",
+    "exceedance_air_n_t",
+    "within_air_n_t",
+    "actual_air_n_t",
+    "actual_water_kgn_ha",
+    "exceedance_water_n_t",
+    "within_water_n_t",
+    "actual_water_n_t"
+  )
+  testthat::expect_equal(grid_pol[num_cols], grid_area[num_cols])
+  testthat::expect_identical(
+    grid_pol$binding_boundary,
+    grid_area$binding_boundary
+  )
+  testthat::expect_equal(
+    grid_pol$exceedance_air_n_t + grid_pol$within_air_n_t,
+    grid_pol$actual_air_n_t
+  )
+  testthat::expect_equal(
+    grid_pol$exceedance_water_n_t + grid_pol$within_water_n_t,
+    grid_pol$actual_water_n_t
+  )
+
+  agg_area <- whep::build_n_pathway_exceedance(
+    bal_area,
+    loads,
+    resolution = "polity"
+  )
+  agg_pol <- whep::build_n_pathway_exceedance(
+    bal_pol,
+    loads,
+    resolution = "polity"
+  )
+  testthat::expect_true("polity_code" %in% names(agg_pol))
+  testthat::expect_false("area_code" %in% names(agg_pol))
+  mass_cols <- c(
+    "exceedance_air_n_t",
+    "within_air_n_t",
+    "actual_air_n_t",
+    "exceedance_water_n_t",
+    "within_water_n_t",
+    "actual_water_n_t"
+  )
+  testthat::expect_equal(agg_pol[mass_cols], agg_area[mass_cols])
+
+  manure_area <- tibble::tribble(
+    ~lon, ~lat, ~area_code, ~item_cbs_code, ~year, ~manure_mgmt_nh3_n_t,
+    0.25, 0.25, 1L,         2511L,          2010L, 1.0
+  )
+  manure_pol <- manure_area |>
+    dplyr::mutate(polity_code = "ARM-1991-2025") |>
+    dplyr::select(-"area_code")
+  tot_area <- whep::build_n_pathway_exceedance(
+    bal_area,
+    loads,
+    nh3_source = "total_agricultural",
+    data = list(manure_mgmt_nh3_n_t = manure_area),
+    resolution = "grid"
+  )
+  tot_pol <- whep::build_n_pathway_exceedance(
+    bal_pol,
+    loads,
+    nh3_source = "total_agricultural",
+    data = list(manure_mgmt_nh3_n_t = manure_pol),
+    resolution = "grid"
+  )
+  tot_mixed <- whep::build_n_pathway_exceedance(
+    bal_pol,
+    loads,
+    nh3_source = "total_agricultural",
+    data = list(manure_mgmt_nh3_n_t = manure_area),
+    resolution = "grid"
+  )
+  testthat::expect_equal(tot_pol[num_cols], tot_area[num_cols])
+  testthat::expect_equal(tot_mixed[num_cols], tot_area[num_cols])
+})

@@ -369,20 +369,37 @@
 # production item and year, with each item's commodity balance item. A
 # production item with no balance item (flowers) has no balance row to carry a
 # depth, so it leaves here, counted.
+.lid_geo_key <- function(df) {
+  if (
+    is.data.frame(df) &&
+      !rlang::has_name(df, "polity_code") &&
+      rlang::has_name(df, "area_code")
+  ) {
+    return("area_code")
+  }
+  "polity_code"
+}
+
 .lid_check_areas <- function(areas) {
-  .check_columns(areas, .lid_area_cols(), "regime_areas")
-  key <- c("lon", "lat", "area_code", "item_prod_code", "year")
+  geo_key <- .lid_geo_key(areas)
+  .check_columns(areas, .lid_area_cols(geo_key), "regime_areas")
+  key <- c("lon", "lat", geo_key, "item_prod_code", "year")
+  geo_val <- if (identical(geo_key, "polity_code")) {
+    as.character(areas[[geo_key]])
+  } else {
+    as.integer(areas[[geo_key]])
+  }
   out <- tibble::as_tibble(areas) |>
     dplyr::transmute(
       lon = round(as.numeric(.data$lon), 2),
       lat = round(as.numeric(.data$lat), 2),
-      area_code = as.integer(.data$area_code),
+      "{geo_key}" := .env$geo_val,
       item_prod_code = .as_integer_quiet(.data$item_prod_code),
       year = as.integer(.data$year),
       rainfed_ha = as.numeric(.data$rainfed_ha),
       irrigated_ha = as.numeric(.data$irrigated_ha)
     )
-  .lid_check_area_values(out)
+  .lid_check_area_values(out, geo_key)
   out |>
     dplyr::summarise(
       rainfed_ha = sum(.data$rainfed_ha),
@@ -397,11 +414,11 @@
     .lid_drop_unbalanced()
 }
 
-.lid_area_cols <- function() {
+.lid_area_cols <- function(geo_key = "polity_code") {
   c(
     "lon",
     "lat",
-    "area_code",
+    geo_key,
     "item_prod_code",
     "year",
     "rainfed_ha",
@@ -412,13 +429,18 @@
 # A missing key or hectare cannot be told from an absent crop, and a negative
 # hectare is not an area: the regime areas are both the rows and the weights,
 # so neither is repaired here.
-.lid_check_area_values <- function(areas) {
+.lid_check_area_values <- function(areas, geo_key = .lid_geo_key(areas)) {
+  bad_geo <- is.character(areas[[geo_key]]) &&
+    any(!is.na(areas[[geo_key]]) & !nzchar(trimws(areas[[geo_key]])))
   bad <- !stats::complete.cases(areas) |
     areas$rainfed_ha < 0 |
     areas$irrigated_ha < 0
+  if (bad_geo) {
+    bad <- bad | (!is.na(areas[[geo_key]]) & !nzchar(trimws(areas[[geo_key]])))
+  }
   bad <- bad %in% TRUE
   if (any(bad)) {
-    cols <- .lid_area_cols()
+    cols <- .lid_area_cols(geo_key)
     cli::cli_abort(
       c(
         "{sum(bad)} row{?s} of the regime areas carr{?ies/y} a missing key, a
@@ -501,8 +523,9 @@
 # direct method among them, so a missing stand is never averaged away.
 .lid_cbs_depth <- function(items) {
   .lid_check_weights(items)
+  geo_key <- .lid_geo_key(items)
   key <- intersect(
-    c("lon", "lat", "area_code", "item_cbs_code", "year"),
+    c("lon", "lat", geo_key, "item_cbs_code", "year"),
     names(items)
   )
   items |>
@@ -553,7 +576,8 @@
 # carrying the depth; a rainfed row where its rainfed hectares are, carrying 0
 # by definition of the regime.
 .lid_regime_rows <- function(cbs, areas, vintage) {
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
+  geo_key <- .lid_geo_key(areas)
+  key <- c("lon", "lat", geo_key, "item_cbs_code", "year")
   keys <- .lid_regime_keys(areas)
   irrigated <- keys |>
     dplyr::filter(.data$water_regime == "irrigated") |>
@@ -579,7 +603,8 @@
 # The rows of the regime areas at the balance item grain: per cell, polity,
 # balance item and year, one row per regime with positive hectares.
 .lid_regime_keys <- function(areas) {
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
+  geo_key <- .lid_geo_key(areas)
+  key <- c("lon", "lat", geo_key, "item_cbs_code", "year")
   areas |>
     dplyr::summarise(
       irrigated = sum(.data$irrigated_ha),
