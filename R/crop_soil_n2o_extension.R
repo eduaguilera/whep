@@ -2,14 +2,14 @@
 #'
 #' @description
 #' Estimate IPCC 2019 Tier 1 nitrous-oxide emissions from nitrogen applied to
-#' managed soils, as a footprint extension keyed by `(year, area_code,
+#' managed soils, as a footprint extension keyed by `(year, polity_code,
 #' item_cbs_code)` in kilograms of carbon-dioxide equivalent (CO2e). This is the
 #' soil-N2O analogue of [build_livestock_ghg_extension()] and feeds
 #' [build_footprint()] / [compute_footprint()] the same way.
 #'
 #' Three nitrogen inputs to soil are included:
 #' - **Synthetic fertiliser** (F_SN): FAOSTAT reports it only as a country total
-#'   (tonnes N per `area_code` per year), so it is allocated to crops by the
+#'   (tonnes N per polity per year), so it is allocated to crops by the
 #'   Coello 2025 rate-weighted, FAOSTAT-conserving crop share (default; the
 #'   national total is preserved), or by harvested-area share when
 #'   `synthetic_method = "area_share"`.
@@ -69,7 +69,7 @@
 #' @param example If `TRUE`, return a small fixture instead of reading remote
 #'   data. Defaults to `FALSE`.
 #'
-#' @return A tibble with columns `year`, `area_code`, `item_cbs_code`,
+#' @return A tibble with columns `year`, `polity_code`, `item_cbs_code`,
 #'   `impact_u` (soil N2O in kilograms CO2e) and `method_soil_n2o`, plus
 #'   `method_synthetic`, `method_residue_n` (which residue-N source fed the
 #'   row: `ipcc_2019_table_11_1a`, or `generic_default_0.008` for crops the
@@ -121,96 +121,61 @@ build_crop_soil_n2o_extension <- function(
     data$primary_residues
   }
 
-  is_polity <- is.data.frame(primary_prod) &&
-    rlang::has_name(primary_prod, "polity_code") &&
-    !rlang::has_name(primary_prod, "area_code")
-  if (is_polity) {
-    primary_prod <- .ensure_polity_key(primary_prod)
-    primary_residues <- .ensure_polity_key(primary_residues)
-    area_shares <- .crop_area_shares_polity(primary_prod)
-    synth_shares <- .synth_shares_polity(
-      primary_prod,
-      data$synthetic_method %||% "coello",
-      data$coello_rates
-    )
-    synthetic <- .synthetic_n_inputs(
-      fertilizer,
-      synth_shares,
-      key_col = "polity_code"
-    )
-    manure_n <- .manure_n_inputs(
-      manure,
-      area_shares,
-      key_col = "polity_code"
-    )
-    residue <- .residue_n_inputs(
-      primary_residues,
-      residue_removed_frac,
-      key_col = "polity_code"
-    )
-    return(
-      .soil_n2o_co2e(
-        synthetic,
-        manure_n,
-        residue,
-        gwp,
-        key_col = "polity_code"
-      ) |>
-        .attach_polity_label_meta()
-    )
-  }
+  prod_in <- .nb_enter_polity(primary_prod)
+  res_in <- .nb_enter_polity(primary_residues)
+  is_legacy <- prod_in$legacy || (nrow(primary_prod) == 0L && res_in$legacy)
 
-  area_shares <- .crop_area_shares(primary_prod)
-  synth_shares <- .n_synthetic_crop_shares(
-    primary_prod,
+  area_shares <- .crop_area_shares_polity(prod_in$data)
+  synth_shares <- .synth_shares_polity(
+    prod_in$data,
     data$synthetic_method %||% "coello",
     data$coello_rates
   )
   synthetic <- .synthetic_n_inputs(fertilizer, synth_shares)
   manure_n <- .manure_n_inputs(manure, area_shares)
-  residue <- .residue_n_inputs(primary_residues, residue_removed_frac)
-  .soil_n2o_co2e(synthetic, manure_n, residue, gwp) |>
-    .add_reporting_polity_columns()
+  residue <- .residue_n_inputs(res_in$data, residue_removed_frac)
+  out <- .soil_n2o_co2e(synthetic, manure_n, residue, gwp)
+
+  if (is_legacy) {
+    exit_state <- list(
+      legacy = TRUE,
+      map = .nb_merge_polity_maps(prod_in$map, res_in$map)
+    )
+    return(.nb_exit_polity(out, exit_state) |> .add_reporting_polity_columns())
+  }
+  .attach_polity_label_meta(out)
 }
 
-# Synthetic fertiliser N (tonnes N) per crop: country total split by area share.
-.synthetic_n_inputs <- function(fertilizer, shares, key_col = "area_code") {
-  country_n <- if (identical(key_col, "polity_code")) {
-    .synthetic_n_polity(fertilizer)
-  } else {
-    .synthetic_n_country(fertilizer)
-  }
+# Synthetic fertiliser N (tonnes N) per crop: polity total split by share.
+.synthetic_n_inputs <- function(fertilizer, shares) {
+  country_n <- .synthetic_n_polity(fertilizer)
   shares |>
     dplyr::inner_join(
       country_n,
-      by = c("year", key_col)
+      by = c("year", "polity_code")
     ) |>
     dplyr::mutate(n_t = .data$synthetic_n_t * .data$area_share) |>
     dplyr::select(
       "year",
-      dplyr::all_of(key_col),
+      "polity_code",
       "item_cbs_code",
       "n_t",
       "method_synthetic"
     )
 }
 
-# Applied-manure N (tonnes N) per crop: FAOSTAT country total split by area share.
-.manure_n_inputs <- function(manure, shares, key_col = "area_code") {
-  country_n <- if (identical(key_col, "polity_code")) {
-    .manure_applied_n_polity(manure)
-  } else {
-    .manure_applied_n_country(manure)
-  }
+# Applied-manure N (tonnes N) per crop: FAOSTAT polity total split by share.
+.manure_n_inputs <- function(manure, shares) {
+  country_n <- .manure_applied_n_polity(manure)
   shares |>
     dplyr::inner_join(
       country_n,
-      by = c("year", key_col)
+      by = c("year", "polity_code")
     ) |>
     dplyr::mutate(n_t = .data$manure_applied_n_t * .data$area_share) |>
     dplyr::select(
       "year",
-      dplyr::all_of(key_col),
+      "polity_code",
       "item_cbs_code",
       "n_t"
     )
@@ -321,6 +286,9 @@ build_crop_soil_n2o_extension <- function(
             .by = c("year", "polity_code")
           )
       )
+    }
+    if (rlang::has_name(manure, "Source")) {
+      manure <- dplyr::filter(manure, .data$Source == "FAO TIER 1")
     }
     if (rlang::has_name(manure, "Element")) {
       check_labels_supplied(
@@ -436,8 +404,13 @@ build_crop_soil_n2o_extension <- function(
     )
   }
   coello_rates <- coello_rates %||% whep::coello_synthetic_n
+  years <- unique(primary_prod$year)
+  if (length(years) > 0L && rlang::has_name(coello_rates, "year")) {
+    coello_rates <- dplyr::filter(coello_rates, .data$year %in% .env$years)
+  }
   if (!rlang::has_name(coello_rates, "polity_code")) {
     coello_rates <- .ensure_polity_key(coello_rates) |>
+      dplyr::filter(!is.na(.data$polity_code)) |>
       dplyr::summarise(
         kg_n_ha = mean(.data$kg_n_ha, na.rm = TRUE),
         .by = c("year", "polity_code", "item_cbs_code")
@@ -669,11 +642,7 @@ build_crop_soil_n2o_extension <- function(
 # `value` in fresh matter, and N_AG is per kg of dry matter, so reading `value`
 # here overstated residue N by the inverse of each crop's residue dry-matter
 # content -- about 1.15x for cereal straw, 7.6x for tomato haulm (whep#1215).
-.residue_n_inputs <- function(
-  primary_residues,
-  removed_frac,
-  key_col = "area_code"
-) {
+.residue_n_inputs <- function(primary_residues, removed_frac) {
   if (!rlang::has_name(primary_residues, "value_dm")) {
     cli::cli_abort(
       c(
@@ -688,7 +657,7 @@ build_crop_soil_n2o_extension <- function(
   primary_residues |>
     dplyr::summarise(
       residue_dm_t = sum(.data$value_dm, na.rm = TRUE),
-      .by = dplyr::all_of(c("year", key_col, "item_cbs_code_crop"))
+      .by = c("year", "polity_code", "item_cbs_code_crop")
     ) |>
     dplyr::rename(item_cbs_code = "item_cbs_code_crop") |>
     dplyr::left_join(n_content, by = "item_cbs_code") |>
@@ -706,7 +675,7 @@ build_crop_soil_n2o_extension <- function(
     ) |>
     dplyr::select(
       "year",
-      dplyr::all_of(key_col),
+      "polity_code",
       "item_cbs_code",
       "n_t",
       "method_residue_n"
@@ -714,16 +683,9 @@ build_crop_soil_n2o_extension <- function(
 }
 
 # Apply the IPCC 2019 Tier 1 soil-N2O factors to each N-input stream and sum to
-# (year, area_code|polity_code, item_cbs_code). Synthetic fertiliser N
-# volatilises and leaches; residue N only leaches (Eq 11.9), so the two get
-# different factors.
-.soil_n2o_co2e <- function(
-  synthetic,
-  manure,
-  residue,
-  gwp,
-  key_col = "area_code"
-) {
+# (year, polity_code, item_cbs_code). Synthetic fertiliser N volatilises and
+# leaches; residue N only leaches (Eq 11.9), so the two get different factors.
+.soil_n2o_co2e <- function(synthetic, manure, residue, gwp) {
   ef <- .soil_n2o_factors()
   gwp_n2o <- .ghg_gwp_factors(gwp)[["n2o"]]
   to_co2e <- ef$n_to_n2o * 1000 * gwp_n2o
@@ -759,13 +721,13 @@ build_crop_soil_n2o_extension <- function(
       impact_u = sum(.data$impact_u, na.rm = TRUE),
       method_synthetic = .collapse_method_labels(.data$method_synthetic),
       method_residue_n = .collapse_method_labels(.data$method_residue_n),
-      .by = dplyr::all_of(c("year", key_col, "item_cbs_code"))
+      .by = c("year", "polity_code", "item_cbs_code")
     ) |>
     dplyr::filter(.data$impact_u > 0) |>
     dplyr::mutate(method_soil_n2o = paste0("IPCC_2019_Tier1_", toupper(gwp))) |>
     dplyr::select(
       "year",
-      dplyr::all_of(key_col),
+      "polity_code",
       "item_cbs_code",
       "impact_u",
       "method_soil_n2o",

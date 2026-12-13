@@ -101,3 +101,43 @@ testthat::test_that("level_col renames the classification column", {
   pointblank::expect_col_exists(out, "impact_class")
   testthat::expect_false(rlang::has_name(out, "sjos_class"))
 })
+
+testthat::test_that("classify_sjos_n runs natively on polity_code with exact parity", {
+  code_map <- c("10" = "AUS-1901-2025", "20" = "BWA-1966-2025")
+  exc_pol <- .sjos_class_exceedance_fixture() |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  nour_pol <- .sjos_class_nourish_fixture() |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+
+  out_legacy <- whep::classify_sjos_n(
+    .sjos_class_exceedance_fixture(),
+    .sjos_class_nourish_fixture()
+  )
+  out_pol <- whep::classify_sjos_n(exc_pol, nour_pol)
+
+  testthat::expect_true("polity_code" %in% names(out_pol))
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_equal(
+    dplyr::select(out_pol, -"polity_code"),
+    dplyr::select(out_legacy, -"area_code")
+  )
+
+  # Boundary 1: native polity_code exceedance joins legacy area_code nourishment
+  out_mixed <- whep::classify_sjos_n(exc_pol, .sjos_class_nourish_fixture())
+  testthat::expect_identical(out_mixed, out_pol)
+
+  # Missing territorial key aborts cleanly
+  testthat::expect_error(
+    whep::classify_sjos_n(
+      dplyr::select(exc_pol, -"polity_code"),
+      nour_pol
+    ),
+    class = "whep_missing_polity_key"
+  )
+})
