@@ -578,62 +578,53 @@ get_processing_coefs <- function(
 # 'stock_variation' not found".
 .pivot_cbs_wide <- function(cbs_long) {
   geo_col <- .geo_key_col(cbs_long)
-  selected <- cbs_long |>
-    dplyr::select(
-      "year",
-      dplyr::all_of(geo_col),
-      "item_cbs_code",
-      "element",
-      "value"
+  id_cols <- c("year", geo_col, "item_cbs_code")
+  key_cols <- c(id_cols, "element")
+  dt <- data.table::as.data.table(as.list(cbs_long)[c(key_cols, "value")])
+
+  if (anyDuplicated(dt, by = key_cols) > 0L) {
+    n_dups <- sum(
+      duplicated(dt, by = key_cols) &
+        !duplicated(dt, by = key_cols, fromLast = TRUE)
     )
-
-  dup_keys <- if (identical(geo_col, "polity_code")) {
-    selected |>
-      dplyr::count(
-        .data$year,
-        .data$polity_code,
-        .data$item_cbs_code,
-        .data$element
-      ) |>
-      dplyr::filter(.data$n > 1)
-  } else {
-    selected |>
-      dplyr::count(year, area_code, item_cbs_code, element) |>
-      dplyr::filter(n > 1)
-  }
-
-  if (nrow(dup_keys) > 0) {
     cli::cli_abort(c(
-      "{.fn .pivot_cbs_wide} found {nrow(dup_keys)} duplicate
+      "{.fn .pivot_cbs_wide} found {n_dups} duplicate
        {.val year}/{.val {geo_col}}/{.val item_cbs_code}/{.val element}
        key{?s} in {.arg cbs_long}.",
       "i" = "Each combination must have exactly one {.arg value}."
     ))
   }
 
-  selected |>
-    tidyr::pivot_wider(
-      names_from = "element",
-      values_from = "value",
-      values_fill = 0
-    ) |>
-    ensure_columns(
-      tibble::tibble(stock_variation = double()),
-      defaults = list(stock_variation = 0)
-    ) |>
-    dplyr::mutate(
-      stock_addition = dplyr::if_else(
-        stock_variation > 0,
-        stock_variation,
-        0
-      ),
-      stock_withdrawal = dplyr::if_else(
-        stock_variation < 0,
-        -stock_variation,
-        0
-      )
-    ) |>
-    dplyr::select(-stock_variation)
+  if (nrow(dt) == 0L) {
+    return(tibble::as_tibble(c(
+      as.list(dt[, id_cols, with = FALSE]),
+      list(stock_addition = double(), stock_withdrawal = double())
+    )))
+  }
+
+  elem_cols <- unique(as.character(dt$element))
+  elem_cols[is.na(elem_cols)] <- "NA"
+  dt[, value := as.numeric(value)]
+  lhs <- paste(id_cols, collapse = " + ")
+  wide <- data.table::dcast(
+    dt,
+    stats::as.formula(paste(lhs, "~ element")),
+    value.var = "value",
+    fill = 0
+  )
+  present_elems <- intersect(elem_cols, names(wide))
+  data.table::setcolorder(wide, c(id_cols, present_elems))
+  sv <- if ("stock_variation" %in% names(wide)) {
+    wide[["stock_variation"]]
+  } else {
+    rep(0, nrow(wide))
+  }
+  wide[, stock_addition := data.table::fifelse(sv > 0, sv, 0)]
+  wide[, stock_withdrawal := data.table::fifelse(sv < 0, -sv, 0)]
+  if ("stock_variation" %in% names(wide)) {
+    wide[, stock_variation := NULL]
+  }
+  tibble::as_tibble(as.list(wide))
 }
 
 # The wide CBS dataset as users consume it. It lives beside the long build so
