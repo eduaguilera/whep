@@ -848,3 +848,72 @@ testthat::test_that("an all-zero irrigation layer is refused", {
     guard = .mr_classify_irrig(vacuous, window = "annual")
   )
 })
+
+testthat::test_that("classifier supports pure polity_code across shared cells with parity", {
+  # Two polities sharing one cell (9.25, 47.75), zero area_code column.
+  # Before Policy 11 migration, polity_code was omitted from .moisture_series_key()
+  # so two polities sharing a cell triggered a duplicate-key abort.
+  pol_base <- tibble::tribble(
+    ~polity_code,    ~water_regime, ~irrig_mm,
+    "DEU-1990-2025", "rainfed",     0,
+    "DEU-1990-2025", "irrigated",   700,
+    "CHE-1800-2025", "rainfed",     0,
+    "CHE-1800-2025", "irrigated",   200
+  ) |>
+    dplyr::mutate(
+      lon = 9.25,
+      lat = 47.75,
+      year = 2010L,
+      item_cbs_code = 2514L,
+      mat_c = 15,
+      frost_days = 30,
+      prec_mm = 400,
+      pet_mm = 1000
+    )
+  area_map <- c("DEU-1990-2025" = 79L, "CHE-1800-2025" = 211L)
+  area_base <- pol_base |>
+    dplyr::mutate(area_code = unname(area_map[.data$polity_code])) |>
+    dplyr::select(-"polity_code")
+
+  out_pol <- .mr_classify_irrig(pol_base, window = "annual") |>
+    dplyr::arrange(.data$polity_code, .data$water_regime)
+  out_area <- .mr_classify_irrig(area_base, window = "annual") |>
+    dplyr::mutate(
+      polity_code = ifelse(
+        .data$area_code == 79L,
+        "DEU-1990-2025",
+        "CHE-1800-2025"
+      )
+    ) |>
+    dplyr::arrange(.data$polity_code, .data$water_regime)
+
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_equal(nrow(out_pol), 4L)
+  testthat::expect_equal(out_pol$water_mm, out_area$water_mm, tolerance = 1e-12)
+  testthat::expect_identical(out_pol$moisture_regime, out_area$moisture_regime)
+
+  # Separate irrigation record + reporting_polity_code promotion without area_code.
+  rep_climate <- pol_base |>
+    dplyr::select(-"irrig_mm") |>
+    dplyr::rename(reporting_polity_code = "polity_code")
+  rep_irrig <- pol_base |>
+    dplyr::select(
+      "lon",
+      "lat",
+      reporting_polity_code = "polity_code",
+      "item_cbs_code",
+      "water_regime",
+      "year",
+      "irrig_mm"
+    )
+  out_rep <- .mr_classify(
+    rep_climate,
+    years = 2010L,
+    window = "annual",
+    water = "precip_irrig",
+    irrigation = rep_irrig
+  ) |>
+    dplyr::arrange(.data$polity_code, .data$water_regime)
+  testthat::expect_false("area_code" %in% names(out_rep))
+  testthat::expect_equal(out_rep$water_mm, out_pol$water_mm, tolerance = 1e-12)
+})

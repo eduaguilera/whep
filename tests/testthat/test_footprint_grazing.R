@@ -378,3 +378,95 @@ testthat::test_that("polity-native grazing allocation and footprint conserve gra
     tolerance = 1e-6
   )
 })
+
+testthat::test_that("grazing raw builders run purely on polity_code with parity", {
+  # Mock all four upstream builders returning pure polity_code (zero area_code).
+  mat <- matrix(
+    c(0, 40, 0, 0),
+    nrow = 2L,
+    byrow = TRUE,
+    dimnames = list(
+      c("AUS-1901-2025", "CHN-1950-2025"),
+      c("AUS-1901-2025", "CHN-1950-2025")
+    )
+  )
+  btd_pol <- tibble::tibble(
+    year = 2015L,
+    item_cbs_code = 2731L,
+    bilateral_trade = list(mat)
+  )
+  ext_pol <- tibble::tibble(
+    year = 2015L,
+    polity_code = "AUS-1901-2025",
+    impact_u = 200
+  )
+  intake_pol <- tibble::tibble(
+    year = 2015L,
+    polity_code = "AUS-1901-2025",
+    live_anim_code = 961L,
+    feed_type = c("grass", "residues", "crops"),
+    intake_dry_matter = c(60, 40, 25)
+  )
+  prod_pol <- tibble::tibble(
+    year = 2015L,
+    polity_code = "AUS-1901-2025",
+    live_anim_code = 961L,
+    item_cbs_code = 2731L,
+    unit = c("tonnes", "heads"),
+    value = c(100, 50)
+  )
+
+  fp_pol <- testthat::with_mocked_bindings(
+    whep::build_grazing_feed_footprint(year = 2015L),
+    build_grassland_land_extension = function(...) ext_pol,
+    get_feed_intake = function(...) intake_pol,
+    get_primary_production = function(...) prod_pol,
+    get_bilateral_trade = function(...) btd_pol
+  ) |>
+    dplyr::arrange(.data$polity_code)
+
+  testthat::expect_false("area_code" %in% names(fp_pol))
+  testthat::expect_equal(
+    fp_pol$polity_code,
+    c("AUS-1901-2025", "CHN-1950-2025")
+  )
+  testthat::expect_equal(fp_pol$value, c(120, 80), tolerance = 1e-12)
+  testthat::expect_equal(sum(fp_pol$value), 200, tolerance = 1e-12)
+
+  # Exact parity with legacy area_code inputs (10 = AUS, 41 = CHN) and Boundary-1
+  # resolution when legacy area_code tables mix with polity_code grass_land.
+  fp_mixed <- whep::build_grazing_feed_footprint(
+    year = 2015L,
+    data = list(
+      grass_land = tibble::tibble(
+        year = 2015L,
+        polity_code = "AUS-1901-2025",
+        value = 200
+      ),
+      grazer_intake = tibble::tibble(
+        year = 2015L,
+        area_code = 10L,
+        live_anim_code = 961L,
+        value = 100
+      ),
+      livestock_production = tibble::tibble(
+        year = 2015L,
+        area_code = c(10L, 41L),
+        live_anim_code = c(961L, 961L),
+        item_cbs_code = c(2731L, 2731L),
+        value = c(100, 0)
+      ),
+      trade = tibble::tibble(
+        from_code = 10L,
+        to_code = 41L,
+        item_cbs_code = 2731L,
+        value = 40
+      )
+    )
+  ) |>
+    dplyr::arrange(.data$polity_code)
+
+  testthat::expect_false("area_code" %in% names(fp_mixed))
+  testthat::expect_equal(fp_mixed$value, fp_pol$value, tolerance = 1e-12)
+  testthat::expect_equal(fp_mixed$polity_code, fp_pol$polity_code)
+})

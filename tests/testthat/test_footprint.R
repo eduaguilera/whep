@@ -858,3 +858,128 @@ testthat::test_that("polity-native MRIO footprint conserves mass and projects cl
     tolerance = 1e-6
   )
 })
+
+testthat::test_that("compute_footprint pure polity_code matches area_code numerically", {
+  z <- matrix(
+    c(5, 2, 1, 0, 3, 1, 0, 2, 0, 1, 4, 0, 1, 0, 1, 3),
+    nrow = 4,
+    byrow = TRUE
+  )
+  y <- matrix(
+    c(30, 20, 10, 5, 25, 15, 8, 3),
+    nrow = 4,
+    ncol = 4
+  )
+  x <- rowSums(z) + rowSums(y)
+  l_inv <- compute_leontief_inverse(z, x)
+  extensions <- c(10, 5, 8, 3)
+
+  # Spain (203 -> ESP-1800-2025), Australia (10 -> AUS-1901-2025)
+  area_to_pol <- c("203" = "ESP-1800-2025", "10" = "AUS-1901-2025")
+  labels_area <- tibble::tibble(
+    area_code = c(203L, 203L, 10L, 10L),
+    item_cbs_code = c(2511L, 2513L, 2511L, 2513L)
+  )
+  fd_area <- tibble::tibble(
+    area_code = c(203L, 203L, 10L, 10L),
+    fd_col = c("food", "other_uses", "food", "other_uses")
+  )
+  labels_pol <- tibble::tibble(
+    polity_code = c(
+      "ESP-1800-2025",
+      "ESP-1800-2025",
+      "AUS-1901-2025",
+      "AUS-1901-2025"
+    ),
+    item_cbs_code = c(2511L, 2513L, 2511L, 2513L)
+  )
+  fd_pol <- tibble::tibble(
+    polity_code = c(
+      "ESP-1800-2025",
+      "ESP-1800-2025",
+      "AUS-1901-2025",
+      "AUS-1901-2025"
+    ),
+    fd_col = c("food", "other_uses", "food", "other_uses")
+  )
+
+  # Dense l_inv + fd_labels: pure polity_code vs area_code exact parity
+  fp_area <- compute_footprint(
+    l_inv = l_inv,
+    x_vec = x,
+    y_mat = y,
+    extensions = extensions,
+    labels = labels_area,
+    fd_labels = fd_area
+  ) |>
+    dplyr::mutate(
+      origin_key = unname(area_to_pol[as.character(.data$origin_area)]),
+      target_key = unname(area_to_pol[as.character(.data$target_area)])
+    ) |>
+    dplyr::arrange(
+      .data$origin_key,
+      .data$origin_item,
+      .data$target_key,
+      .data$target_item,
+      .data$target_fd
+    )
+
+  fp_pol <- compute_footprint(
+    l_inv = l_inv,
+    x_vec = x,
+    y_mat = y,
+    extensions = extensions,
+    labels = labels_pol,
+    fd_labels = fd_pol
+  ) |>
+    dplyr::arrange(
+      .data$origin_polity_code,
+      .data$origin_item,
+      .data$target_polity_code,
+      .data$target_item,
+      .data$target_fd
+    )
+
+  testthat::expect_false("origin_area" %in% names(fp_pol))
+  testthat::expect_false("target_area" %in% names(fp_pol))
+  testthat::expect_equal(fp_pol$origin_polity_code, fp_area$origin_key)
+  testthat::expect_equal(fp_pol$target_polity_code, fp_area$target_key)
+  testthat::expect_equal(fp_pol$value, fp_area$value, tolerance = 1e-12)
+  testthat::expect_equal(sum(fp_pol$value), sum(extensions), tolerance = 1e-6)
+
+  # Boundary-1 promotion: reporting_polity_code-only labels + (area_code, year)
+  # fd_labels resolve cleanly onto polity_code with exact parity.
+  labels_rep <- dplyr::rename(labels_pol, reporting_polity_code = "polity_code")
+  fd_legacy_yr <- dplyr::mutate(fd_area, year = 2015L)
+  fp_boundary <- compute_footprint(
+    z_mat = z,
+    x_vec = x,
+    y_mat = y,
+    extensions = extensions,
+    labels = labels_rep,
+    fd_labels = fd_legacy_yr
+  ) |>
+    dplyr::arrange(
+      .data$origin_polity_code,
+      .data$origin_item,
+      .data$target_polity_code,
+      .data$target_item,
+      .data$target_fd
+    )
+  testthat::expect_false("origin_area" %in% names(fp_boundary))
+  testthat::expect_false("target_area" %in% names(fp_boundary))
+  testthat::expect_equal(fp_boundary$value, fp_pol$value, tolerance = 1e-8)
+
+  # Direct (no fd_labels) + zero-extension polity schema
+  fp_zero <- compute_footprint(
+    z_mat = Matrix::Matrix(0, nrow = 4, ncol = 4, sparse = TRUE),
+    x_vec = x,
+    y_mat = matrix(0, nrow = 4, ncol = 4),
+    extensions = rep(0, 4),
+    labels = labels_pol,
+    fd_labels = fd_pol
+  )
+  testthat::expect_equal(nrow(fp_zero), 0L)
+  testthat::expect_false("origin_area" %in% names(fp_zero))
+  testthat::expect_true("origin_polity_code" %in% names(fp_zero))
+})

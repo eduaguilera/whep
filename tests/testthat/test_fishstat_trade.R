@@ -368,3 +368,78 @@ testthat::test_that("a declared coverage schema can represent an empty pin", {
   testthat::expect_equal(nrow(out), 0L)
   testthat::expect_true(all(c("Year", "Value", "Unit") %in% names(out)))
 })
+
+testthat::test_that("FishStat post-ingest helpers run purely on polity_code with parity", {
+  # Pure polity_code rows (zero area_code column): live, pre-start, and unknown.
+  pol_rows <- tibble::tribble(
+    ~reporter_code, ~polity_code,    ~year, ~item_cbs_code, ~flow, ~value,
+    "690",          "SYC-1903-2025", 2010L, 2763L,          "I",   100,
+    "583",          "FSM-1978-2025", 1977L, 2763L,          "I",   5,
+    "583",          "FSM-1978-2025", 1978L, 2763L,          "I",   6,
+    "736",          "SUD-1956-2011", 1990L, 2763L,          "I",   7,
+    "999",          NA_character_,   2010L, 2763L,          "I",   2
+  )
+
+  resolved <- whep:::.fishstat_resolve_polities(pol_rows)
+  testthat::expect_false("area_code" %in% names(resolved))
+  testthat::expect_equal(
+    resolved$coverage_status,
+    c("adopted", "polity_not_live", "adopted", "adopted", "area_unresolved")
+  )
+  testthat::expect_true(is.na(resolved$polity_code[2]))
+  testthat::expect_equal(resolved$polity_code[3], "FSM-1978-2025")
+
+  # Pin assembly + coverage summary without Area Code column.
+  pol_pin <- whep:::.fishstat_trade_pin_rows(resolved)
+  testthat::expect_false("Area Code" %in% names(pol_pin))
+  testthat::expect_equal(sum(pol_pin$Value), sum(pol_rows$value))
+
+  cov <- whep:::.fishstat_trade_coverage(pol_pin)
+  testthat::expect_false("Area Code" %in% names(cov))
+  testthat::expect_equal(sum(cov$tonnes), sum(pol_rows$value))
+
+  # Adopted rows retain Polity Code when Area Code is absent.
+  testthat::expect_warning(
+    adopted <- whep:::.fishstat_adopted_rows(data.table::as.data.table(
+      pol_pin
+    )),
+    class = "whep_fishstat_unadopted"
+  )
+  testthat::expect_false("Area Code" %in% names(adopted))
+  testthat::expect_true("Polity Code" %in% names(adopted))
+  testthat::expect_equal(sum(adopted$Value), 113)
+
+  # Exact parity against Boundary-1 area_code preparation on same reporters.
+  area_pin <- .prepare_fixture(tibble::tribble(
+    ~COUNTRY_REPORTER.UN_CODE, ~TRADE_FLOW.ALPHA_CODE, ~PERIOD, ~VALUE,
+    690L,                      "I",                    2010L,   100,
+    583L,                      "I",                    1977L,   5,
+    583L,                      "I",                    1978L,   6,
+    736L,                      "I",                    1990L,   7,
+    999L,                      "I",                    2010L,   2
+  ))
+  testthat::expect_equal(
+    dplyr::select(
+      pol_pin,
+      "Year",
+      "Reporter Code",
+      "Polity Code",
+      "Coverage Status",
+      "Item Code",
+      "Element",
+      "Value",
+      "Unit"
+    ),
+    dplyr::select(
+      area_pin,
+      "Year",
+      "Reporter Code",
+      "Polity Code",
+      "Coverage Status",
+      "Item Code",
+      "Element",
+      "Value",
+      "Unit"
+    )
+  )
+})
