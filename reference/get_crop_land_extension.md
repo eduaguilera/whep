@@ -6,7 +6,7 @@ crop harvested area with
 (crop-level, no CFT aggregation), and converts it to a per-crop physical
 land extension with
 [`build_crop_land_extension()`](https://eduaguilera.github.io/whep/reference/build_crop_land_extension.md).
-The result is keyed by `(year, area_code, item_cbs_code)` and ready to
+The result is keyed by `(year, polity_code, item_cbs_code)` and ready to
 use as `extensions` in
 [`compute_footprint()`](https://eduaguilera.github.io/whep/reference/compute_footprint.md).
 
@@ -61,9 +61,9 @@ get_crop_land_extension(
 
 ## Value
 
-A tibble with columns `year`, `area_code`, `item_cbs_code`, `impact_u`
-(physical land in hectares), and `method_land`, plus the polity columns
-below.
+A tibble with columns `year`, `polity_code`, `item_cbs_code`, `impact_u`
+(physical land in hectares), and `method_land`, plus reporting polity
+metadata columns.
 
 ## Polity columns
 

@@ -20,7 +20,7 @@ gridded_fallow_weights(gridded_crops, grid_aez = NULL, propensity = NULL)
 - gridded_crops:
 
   Tibble keyed by grid cell and `item_cbs_code` with columns `lon`,
-  `lat`, `area_code`, `rainfed_ha`.
+  `lat`, `polity_code`, `rainfed_ha`.
 
 - grid_aez:
 
@@ -37,14 +37,14 @@ gridded_fallow_weights(gridded_crops, grid_aez = NULL, propensity = NULL)
 
 ## Value
 
-A tibble with `area_code`, `item_cbs_code`, `weight`.
+A tibble with `polity_code`, `item_cbs_code`, `weight`.
 
 ## Examples
 
 ``` r
 gridded_crops <- tibble::tribble(
-  ~lon, ~lat, ~area_code, ~item_cbs_code, ~rainfed_ha,
-  0.25, 50.25, 1L, 2511L, 500
+  ~lon, ~lat, ~polity_code, ~item_cbs_code, ~rainfed_ha,
+  0.25, 50.25, "ARM-1991-2025", 2511L, 500
 )
 grid_aez <- tibble::tribble(~lon, ~lat, ~lgp, ~thermal, 0.25, 50.25, 100, 7L)
 propensity <- tibble::tribble(
@@ -53,7 +53,7 @@ propensity <- tibble::tribble(
 )
 gridded_fallow_weights(gridded_crops, grid_aez, propensity)
 #> # A tibble: 1 × 3
-#>   area_code item_cbs_code weight
-#>       <int>         <int>  <dbl>
-#> 1         1          2511    400
+#>   polity_code   item_cbs_code weight
+#>   <chr>                 <int>  <dbl>
+#> 1 ARM-1991-2025          2511    400
 ```

@@ -7,7 +7,7 @@ to each year's sector labels with align_extension(), and trace it with
 compute_footprint().
 The extension table is the output of any build_*_extension() builder,
 such as build_grassland_land_extension() or
-build_livestock_ghg_extension(): rows keyed by year, area_code and
+build_livestock_ghg_extension(): rows keyed by year, polity_code and
 item_cbs_code, with the pressure magnitude in value_col."><meta property="og:description" content="Trace a long-format environmental extension table through the supply chain
 for one or more years and return a tidy footprint. This wraps the three
 steps that the footprint driver scripts used to repeat inline: build (or
@@ -16,7 +16,7 @@ to each year's sector labels with align_extension(), and trace it with
 compute_footprint().
 The extension table is the output of any build_*_extension() builder,
 such as build_grassland_land_extension() or
-build_livestock_ghg_extension(): rows keyed by year, area_code and
+build_livestock_ghg_extension(): rows keyed by year, polity_code and
 item_cbs_code, with the pressure magnitude in value_col."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
     <a href="#main" class="visually-hidden-focusable">Skip to contents</a>
 
@@ -65,7 +65,7 @@ to each year's sector labels with <code><a href="align_extension.html">align_ext
 <code><a href="compute_footprint.html">compute_footprint()</a></code>.</p>
 <p>The <code>extension</code> table is the output of any <code>build_*_extension()</code> builder,
 such as <code><a href="build_grassland_land_extension.html">build_grassland_land_extension()</a></code> or
-<code><a href="build_livestock_ghg_extension.html">build_livestock_ghg_extension()</a></code>: rows keyed by <code>year</code>, <code>area_code</code> and
+<code><a href="build_livestock_ghg_extension.html">build_livestock_ghg_extension()</a></code>: rows keyed by <code>year</code>, <code>polity_code</code> and
 <code>item_cbs_code</code>, with the pressure magnitude in <code>value_col</code>.</p>
     </div>
 
@@ -88,8 +88,7 @@ such as <code><a href="build_grassland_land_extension.html">build_grassland_land
 
 <dl><dt id="arg-extension">extension<a class="anchor" aria-label="anchor" href="#arg-extension"></a></dt>
 <dd><p>Long-format extension tibble with columns <code>year</code>,
-<code>area_code</code> (or <code>polity_code</code>), <code>item_cbs_code</code> and the column named by
-<code>value_col</code>.</p></dd>
+<code>polity_code</code>, <code>item_cbs_code</code> and the column named by <code>value_col</code>.</p></dd>
 
 
 <dt id="arg-years">years<a class="anchor" aria-label="anchor" href="#arg-years"></a></dt>
@@ -140,14 +139,17 @@ with an added <code>year</code> column.</p>
 <span class="r-in"><span>  Y <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">85</span>, <span class="fl">195</span><span class="op">)</span>, ncol <span class="op">=</span> <span class="fl">1</span><span class="op">)</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  labels <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span></span></span>
 <span class="r-in"><span>    index <span class="op">=</span> <span class="fl">1</span><span class="op">:</span><span class="fl">2</span>,</span></span>
-<span class="r-in"><span>    area_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1L</span>, <span class="fl">1L</span><span class="op">)</span>,</span></span>
+<span class="r-in"><span>    polity_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"ARM-1991-2025"</span>, <span class="st">"ARM-1991-2025"</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>    item_cbs_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1L</span>, <span class="fl">2L</span><span class="op">)</span></span></span>
 <span class="r-in"><span>  <span class="op">)</span><span class="op">)</span>,</span></span>
-<span class="r-in"><span>  fd_labels <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span>area_code <span class="op">=</span> <span class="fl">1L</span>, fd_col <span class="op">=</span> <span class="st">"food"</span><span class="op">)</span><span class="op">)</span></span></span>
+<span class="r-in"><span>  fd_labels <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span></span></span>
+<span class="r-in"><span>    polity_code <span class="op">=</span> <span class="st">"ARM-1991-2025"</span>,</span></span>
+<span class="r-in"><span>    fd_col <span class="op">=</span> <span class="st">"food"</span></span></span>
+<span class="r-in"><span>  <span class="op">)</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">extension</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span></span></span>
 <span class="r-in"><span>  year <span class="op">=</span> <span class="fl">2000L</span>,</span></span>
-<span class="r-in"><span>  area_code <span class="op">=</span> <span class="fl">1L</span>,</span></span>
+<span class="r-in"><span>  polity_code <span class="op">=</span> <span class="st">"ARM-1991-2025"</span>,</span></span>
 <span class="r-in"><span>  item_cbs_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1L</span>, <span class="fl">2L</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  impact_u <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">50</span>, <span class="fl">30</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
@@ -158,15 +160,14 @@ with an added <code>year</code> column.</p>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> Sparse solve path (no dense Leontief inverse).</span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> Computing footprints...</span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BB00;">✔</span> Footprint complete: 4 non-zero flows.</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 4 × 14</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   origin_area origin_polity_code origin_polity_name origin_polity_has_geometry</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>              <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>              <span style="color: #949494; font-style: italic;">&lt;lgl&gt;</span>                     </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>           1 ARM-1991-2025      Armenia            TRUE                      </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>           1 ARM-1991-2025      Armenia            TRUE                      </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span>           1 ARM-1991-2025      Armenia            TRUE                      </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">4</span>           1 ARM-1991-2025      Armenia            TRUE                      </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 10 more variables: origin_item &lt;int&gt;, target_area &lt;int&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   target_polity_code &lt;chr&gt;, target_polity_name &lt;chr&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 4 × 12</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   origin_polity_code origin_polity_name origin_polity_has_geometry origin_item</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>              <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>              <span style="color: #949494; font-style: italic;">&lt;lgl&gt;</span>                            <span style="color: #949494; font-style: italic;">&lt;int&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> ARM-1991-2025      Armenia            TRUE                                 1</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span> ARM-1991-2025      Armenia            TRUE                                 2</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span> ARM-1991-2025      Armenia            TRUE                                 1</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">4</span> ARM-1991-2025      Armenia            TRUE                                 2</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 8 more variables: target_polity_code &lt;chr&gt;, target_polity_name &lt;chr&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   target_polity_has_geometry &lt;lgl&gt;, target_item &lt;int&gt;, target_fd &lt;chr&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   value &lt;dbl&gt;, method_a_denominator &lt;chr&gt;, year &lt;int&gt;</span></span>
 </code></pre></div>

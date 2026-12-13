@@ -3,12 +3,12 @@
 harvested area with build_gridded_landuse() (crop-level, no CFT
 aggregation), and converts it to a per-crop physical land extension with
 build_crop_land_extension(). The result is keyed by
-(year, area_code, item_cbs_code) and ready to use as extensions in
+(year, polity_code, item_cbs_code) and ready to use as extensions in
 compute_footprint()."><meta property="og:description" content="Convenience wrapper that loads the gridded land-use inputs, spatializes crop
 harvested area with build_gridded_landuse() (crop-level, no CFT
 aggregation), and converts it to a per-crop physical land extension with
 build_crop_land_extension(). The result is keyed by
-(year, area_code, item_cbs_code) and ready to use as extensions in
+(year, polity_code, item_cbs_code) and ready to use as extensions in
 compute_footprint()."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
     <a href="#main" class="visually-hidden-focusable">Skip to contents</a>
 
@@ -53,7 +53,7 @@ compute_footprint()."><meta property="og:image" content="https://eduaguilera.git
 harvested area with <code><a href="build_gridded_landuse.html">build_gridded_landuse()</a></code> (crop-level, no CFT
 aggregation), and converts it to a per-crop physical land extension with
 <code><a href="build_crop_land_extension.html">build_crop_land_extension()</a></code>. The result is keyed by
-<code>(year, area_code, item_cbs_code)</code> and ready to use as <code>extensions</code> in
+<code>(year, polity_code, item_cbs_code)</code> and ready to use as <code>extensions</code> in
 <code><a href="compute_footprint.html">compute_footprint()</a></code>.</p>
     </div>
 
@@ -109,9 +109,9 @@ remote/large data. Defaults to <code>FALSE</code>.</p></dd>
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble with columns <code>year</code>, <code>area_code</code>, <code>item_cbs_code</code>,
-<code>impact_u</code> (physical land in hectares), and <code>method_land</code>, plus the polity
-columns below.</p>
+    <p>A tibble with columns <code>year</code>, <code>polity_code</code>, <code>item_cbs_code</code>,
+<code>impact_u</code> (physical land in hectares), and <code>method_land</code>, plus reporting
+polity metadata columns.</p>
     </div>
     <div class="section level2">
     <h2 id="polity-columns">Polity columns<a class="anchor" aria-label="anchor" href="#polity-columns"></a></h2>

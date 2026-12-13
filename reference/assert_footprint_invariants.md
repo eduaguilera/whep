@@ -25,7 +25,7 @@ assert_footprint_invariants(
 
   Footprint tibble from
   [`compute_footprint()`](https://eduaguilera.github.io/whep/reference/compute_footprint.md),
-  with `origin_area`, `origin_item` and `value` columns.
+  with `origin_polity_code`, `origin_item` and `value` columns.
 
 - extensions:
 
@@ -34,8 +34,8 @@ assert_footprint_invariants(
 
 - labels:
 
-  Tibble with `area_code` and `item_cbs_code` mapping each sector to its
-  meaning, as passed to
+  Tibble with `polity_code` (or `reporting_polity_code`) and
+  `item_cbs_code` mapping each sector to its meaning, as passed to
   [`compute_footprint()`](https://eduaguilera.github.io/whep/reference/compute_footprint.md).
 
 - x_vec:
@@ -62,7 +62,7 @@ x_vec <- c(100, 200)
 y_mat <- matrix(c(85, 195), ncol = 1)
 extensions <- c(50, 30)
 labels <- tibble::tibble(
-  area_code = c(1L, 1L),
+  polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
   item_cbs_code = c(1L, 2L)
 )
 fp <- compute_footprint(

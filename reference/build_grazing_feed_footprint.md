@@ -72,7 +72,7 @@ build_grazing_feed_footprint(
 
 ## Value
 
-A tibble with `area_code` (consuming country), `item_cbs_code` (meat or
+A tibble with `polity_code` (consuming polity), `item_cbs_code` (meat or
 milk item), `value` (embodied grazing land) and `method`
 (`"grazing_feed_allocation"`).
 

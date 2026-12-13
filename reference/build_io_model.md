@@ -33,7 +33,7 @@ build_io_model(
   [`build_supply_use()`](https://eduaguilera.github.io/whep/reference/build_supply_use.md).
   By default, this function calls
   [`build_supply_use()`](https://eduaguilera.github.io/whep/reference/build_supply_use.md)
-  internally. Must have columns: `year`, `area_code`, `proc_group`,
+  internally. Must have columns: `year`, `polity_code`, `proc_group`,
   `proc_cbs_code`, `item_cbs_code`, `type`, `value`.
 
 - bilateral_trade:
@@ -43,7 +43,8 @@ build_io_model(
   By default, this function calls
   [`get_bilateral_trade()`](https://eduaguilera.github.io/whep/reference/get_bilateral_trade.md)
   internally. Must have columns: `year`, `item_cbs_code`,
-  `bilateral_trade` (list-column of matrices).
+  `bilateral_trade` (list-column of matrices) or long-format `year`,
+  `polity_code`, `partner_polity_code`, `item_cbs_code`, `value`.
 
 - cbs:
 
@@ -51,13 +52,13 @@ build_io_model(
   [`get_wide_cbs()`](https://eduaguilera.github.io/whep/reference/get_wide_cbs.md).
   By default, this function calls
   [`get_wide_cbs()`](https://eduaguilera.github.io/whep/reference/get_wide_cbs.md)
-  internally. Must have columns: `year`, `area_code`, `item_cbs_code`,
+  internally. Must have columns: `year`, `polity_code`, `item_cbs_code`,
   `production`, `export`, `stock_withdrawal`, `stock_addition`, plus
   final demand columns (`food`, `other_uses`). `import` is read only
   when `bilateral_trade` is `NULL`, by
   [`get_bilateral_trade()`](https://eduaguilera.github.io/whep/reference/get_bilateral_trade.md),
-  which balances the trade matrices against it. `year`, `area_code` and
-  `item_cbs_code` must hold no `NA`, here and in `supply_use`: a row
+  which balances the trade matrices against it. `year`, `polity_code`
+  and `item_cbs_code` must hold no `NA`, here and in `supply_use`: a row
   with a missing code cannot be placed in the model.
 
 - years:
@@ -125,10 +126,10 @@ A tibble with one row per year and list-columns:
 
 - `method_stock_coverage`: the `stock_coverage` choice.
 
-- `labels`: Tibble mapping row/column indices to `area_code`,
+- `labels`: Tibble mapping row/column indices to `polity_code`,
   `item_cbs_code`, and reporting polity metadata.
 
-- `fd_labels`: Tibble mapping each Y column to its `area_code`
+- `fd_labels`: Tibble mapping each Y column to its `polity_code`
   (consuming polity), `fd_col` (demand category, e.g. `"food"`), and
   reporting polity metadata. Pass to
   [`compute_footprint()`](https://eduaguilera.github.io/whep/reference/compute_footprint.md)

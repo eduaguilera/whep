@@ -40,7 +40,7 @@ build_n_exceedance_extension(
 
   A
   [`build_n_boundary_exceedance()`](https://eduaguilera.github.io/whep/reference/build_n_boundary_exceedance.md)
-  output at `resolution = "country"`, keyed by `year`, `area_code`,
+  output at `resolution = "country"`, keyed by `year`, `polity_code`,
   `item_cbs_code` with the mass terms `exceedance_n_t`,
   `within_boundary_n_t`, `actual_n_t` and, for
   `category = "production"`, `production_n_t`.
@@ -55,7 +55,7 @@ build_n_exceedance_extension(
 
 A tibble with the
 [`build_footprint()`](https://eduaguilera.github.io/whep/reference/build_footprint.md)
-extension contract columns `year`, `area_code`, `item_cbs_code`,
+extension contract columns `year`, `polity_code`, `item_cbs_code`,
 `impact_u` (tonnes N) and `method_n_exceedance` (the chosen category).
 
 ## Examples
@@ -64,19 +64,19 @@ extension contract columns `year`, `area_code`, `item_cbs_code`,
 build_n_exceedance_extension(
   tibble::tribble(
     ~year,
-    ~area_code,
+    ~polity_code,
     ~item_cbs_code,
     ~exceedance_n_t,
     ~within_boundary_n_t,
     ~actual_n_t,
-    2010L, 10L, 2511L, 5, 3, 8,
-    2010L, 10L, 2513L, 0, 4, 4
+    2010L, "AUS-1901-2025", 2511L, 5, 3, 8,
+    2010L, "AUS-1901-2025", 2513L, 0, 4, 4
   ),
   category = "exceedance"
 )
 #> # A tibble: 2 × 5
-#>    year area_code item_cbs_code impact_u method_n_exceedance
-#>   <int>     <int>         <int>    <dbl> <chr>              
-#> 1  2010        10          2511        5 exceedance         
-#> 2  2010        10          2513        0 exceedance         
+#>    year polity_code   item_cbs_code impact_u method_n_exceedance
+#>   <int> <chr>                 <int>    <dbl> <chr>              
+#> 1  2010 AUS-1901-2025          2511        5 exceedance         
+#> 2  2010 AUS-1901-2025          2513        0 exceedance         
 ```

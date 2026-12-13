@@ -94,24 +94,24 @@ data.</p>
 
 
 <dl><dt id="arg-production">production<a class="anchor" aria-label="anchor" href="#arg-production"></a></dt>
-<dd><p>Tibble with <code>area_code</code>, <code>item_cbs_code</code> and
+<dd><p>Tibble with <code>polity_code</code>, <code>item_cbs_code</code> and
 <code>value</code> (quantity produced).</p></dd>
 
 
 <dt id="arg-trade">trade<a class="anchor" aria-label="anchor" href="#arg-trade"></a></dt>
-<dd><p>Tibble with <code>from_code</code>, <code>to_code</code>,
-<code>item_cbs_code</code> and <code>value</code> (quantity exported from <code>from_code</code>
-to <code>to_code</code>).</p></dd>
+<dd><p>Tibble with <code>polity_code</code>, <code>partner_polity_code</code> (or
+<code>from_polity_code</code>, <code>to_polity_code</code>), <code>item_cbs_code</code> and <code>value</code>
+(quantity exported from <code>polity_code</code> to <code>partner_polity_code</code>).</p></dd>
 
 
 <dt id="arg-extension">extension<a class="anchor" aria-label="anchor" href="#arg-extension"></a></dt>
-<dd><p>Tibble with <code>area_code</code>, <code>item_cbs_code</code> and
+<dd><p>Tibble with <code>polity_code</code>, <code>item_cbs_code</code> and
 <code>value</code> (direct land use of domestic production).</p></dd>
 
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble with <code>area_code</code> (consuming country),
+    <p>A tibble with <code>polity_code</code> (consuming polity),
 <code>item_cbs_code</code>, <code>value</code> (embodied land in consumption) and
 <code>method</code> (<code>"land_balance"</code>).</p>
     </div>
@@ -119,24 +119,27 @@ to <code>to_code</code>).</p></dd>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="va">production</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  area_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1L</span>, <span class="fl">2L</span><span class="op">)</span>,</span></span>
+<span class="r-in"><span>  polity_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"ESP-1800-2025"</span>, <span class="st">"FRA-1919-2025"</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  item_cbs_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">10L</span>, <span class="fl">10L</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  value <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">100</span>, <span class="fl">0</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">trade</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  from_code <span class="op">=</span> <span class="fl">1L</span>, to_code <span class="op">=</span> <span class="fl">2L</span>, item_cbs_code <span class="op">=</span> <span class="fl">10L</span>, value <span class="op">=</span> <span class="fl">40</span></span></span>
+<span class="r-in"><span>  polity_code <span class="op">=</span> <span class="st">"ESP-1800-2025"</span>,</span></span>
+<span class="r-in"><span>  partner_polity_code <span class="op">=</span> <span class="st">"FRA-1919-2025"</span>,</span></span>
+<span class="r-in"><span>  item_cbs_code <span class="op">=</span> <span class="fl">10L</span>,</span></span>
+<span class="r-in"><span>  value <span class="op">=</span> <span class="fl">40</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">extension</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  area_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1L</span>, <span class="fl">2L</span><span class="op">)</span>,</span></span>
+<span class="r-in"><span>  polity_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"ESP-1800-2025"</span>, <span class="st">"FRA-1919-2025"</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  item_cbs_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">10L</span>, <span class="fl">10L</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  value <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">50</span>, <span class="fl">0</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="fu">compute_footprint_balance</span><span class="op">(</span><span class="va">production</span>, <span class="va">trade</span>, <span class="va">extension</span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 2 × 4</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   area_code item_cbs_code value method      </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>       </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>         1            10    30 land_balance</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>         2            10    20 land_balance</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   polity_code   item_cbs_code value method      </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>       </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> ESP-1800-2025            10    30 land_balance</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span> FRA-1919-2025            10    20 land_balance</span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

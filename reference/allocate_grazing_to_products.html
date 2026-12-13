@@ -111,13 +111,13 @@ set aside and reported via a warning rather than silently dropped.</p>
 
 
 <dl><dt id="arg-grass-land">grass_land<a class="anchor" aria-label="anchor" href="#arg-grass-land"></a></dt>
-<dd><p>Tibble with <code>year</code>, <code>area_code</code> and <code>value</code>
-(grazing land, e.g. hectares). Multiple rows per country (for
+<dd><p>Tibble with <code>year</code>, <code>polity_code</code> and <code>value</code>
+(grazing land, e.g. hectares). Multiple rows per polity (for
 example one per grass item) are pooled.</p></dd>
 
 
 <dt id="arg-grazer-intake">grazer_intake<a class="anchor" aria-label="anchor" href="#arg-grazer-intake"></a></dt>
-<dd><p>Tibble with <code>year</code>, <code>area_code</code>,
+<dd><p>Tibble with <code>year</code>, <code>polity_code</code>,
 <code>live_anim_code</code> and <code>value</code> (the intake by which to split the
 land across animals), as from <code>get_feed_intake(format = "cbs")</code>. Using
 grazer
@@ -127,7 +127,7 @@ forage the feed model classes as residues, from dropping out.</p></dd>
 
 
 <dt id="arg-livestock-production">livestock_production<a class="anchor" aria-label="anchor" href="#arg-livestock-production"></a></dt>
-<dd><p>Tibble with <code>year</code>, <code>area_code</code>,
+<dd><p>Tibble with <code>year</code>, <code>polity_code</code>,
 <code>live_anim_code</code>, <code>item_cbs_code</code> and <code>value</code> (output production,
 tonnes).</p></dd>
 
@@ -142,7 +142,7 @@ goal.</p></dd>
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble with <code>year</code>, <code>area_code</code>, <code>item_cbs_code</code> (a
+    <p>A tibble with <code>year</code>, <code>polity_code</code>, <code>item_cbs_code</code> (a
 livestock output item), <code>value</code> (grazing land allocated to it) and
 <code>method_allocation</code> (the chosen <code>products</code>).</p>
     </div>
@@ -150,17 +150,17 @@ livestock output item), <code>value</code> (grazing land allocated to it) and
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="va">grass_land</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  year <span class="op">=</span> <span class="fl">2010L</span>, area_code <span class="op">=</span> <span class="fl">1L</span>, value <span class="op">=</span> <span class="fl">100</span></span></span>
+<span class="r-in"><span>  year <span class="op">=</span> <span class="fl">2010L</span>, polity_code <span class="op">=</span> <span class="st">"ESP-1800-2025"</span>, value <span class="op">=</span> <span class="fl">100</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">grazer_intake</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span></span></span>
 <span class="r-in"><span>  year <span class="op">=</span> <span class="fl">2010L</span>,</span></span>
-<span class="r-in"><span>  area_code <span class="op">=</span> <span class="fl">1L</span>,</span></span>
+<span class="r-in"><span>  polity_code <span class="op">=</span> <span class="st">"ESP-1800-2025"</span>,</span></span>
 <span class="r-in"><span>  live_anim_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">960L</span>, <span class="fl">976L</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  value <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">75</span>, <span class="fl">25</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">livestock_production</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span></span></span>
 <span class="r-in"><span>  year <span class="op">=</span> <span class="fl">2010L</span>,</span></span>
-<span class="r-in"><span>  area_code <span class="op">=</span> <span class="fl">1L</span>,</span></span>
+<span class="r-in"><span>  polity_code <span class="op">=</span> <span class="st">"ESP-1800-2025"</span>,</span></span>
 <span class="r-in"><span>  live_anim_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">960L</span>, <span class="fl">960L</span>, <span class="fl">976L</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  item_cbs_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">2848L</span>, <span class="fl">2731L</span>, <span class="fl">2732L</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  value <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">90</span>, <span class="fl">10</span>, <span class="fl">5</span><span class="op">)</span></span></span>
@@ -169,11 +169,11 @@ livestock output item), <code>value</code> (grazing land allocated to it) and
 <span class="r-in"><span>  <span class="va">grass_land</span>, <span class="va">grazer_intake</span>, <span class="va">livestock_production</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 3 × 5</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>    year area_code item_cbs_code value method_allocation</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>            </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>010         1          <span style="text-decoration: underline;">2</span>848  67.5 all              </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  <span style="text-decoration: underline;">2</span>010         1          <span style="text-decoration: underline;">2</span>731   7.5 all              </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span>  <span style="text-decoration: underline;">2</span>010         1          <span style="text-decoration: underline;">2</span>732  25   all              </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    year polity_code   item_cbs_code value method_allocation</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>            </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>010 ESP-1800-2025          <span style="text-decoration: underline;">2</span>848  67.5 all              </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  <span style="text-decoration: underline;">2</span>010 ESP-1800-2025          <span style="text-decoration: underline;">2</span>731   7.5 all              </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span>  <span style="text-decoration: underline;">2</span>010 ESP-1800-2025          <span style="text-decoration: underline;">2</span>732  25   all              </span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

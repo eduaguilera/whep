@@ -105,17 +105,18 @@ land-time per hectare than long-cycle and perennial crops.</p>
 
 
 <dl><dt id="arg-harvested">harvested<a class="anchor" aria-label="anchor" href="#arg-harvested"></a></dt>
-<dd><p>Tibble of harvested area with columns <code>year</code>, <code>area_code</code>,
-<code>item_cbs_code</code>, <code>harvested_ha</code>. If <code>NULL</code>, built from
-<code><a href="get_primary_production.html">get_primary_production()</a></code> (and reused to build the fallow term).</p></dd>
+<dd><p>Tibble of harvested area with columns <code>year</code>, <code>polity_code</code>
+(or Boundary-1 <code>area_code</code>), <code>item_cbs_code</code>, <code>harvested_ha</code>. If <code>NULL</code>,
+built from <code><a href="get_primary_production.html">get_primary_production()</a></code> (and reused to build the fallow
+term).</p></dd>
 
 
 <dt id="arg-fallow">fallow<a class="anchor" aria-label="anchor" href="#arg-fallow"></a></dt>
 <dd><p>Tibble of attributed rotational fallow with columns <code>year</code>,
-<code>area_code</code>, <code>item_cbs_code</code>, <code>fallow_ha</code>. If <code>NULL</code>: for
-<code>base = "cropgrids_fallow"</code> it is the difference between the fallow-inclusive
-and cropped CROPGRIDS physical extensions; for <code>base = "cropgrids"</code> it is
-zero (growing occupation only).</p></dd>
+<code>polity_code</code> (or Boundary-1 <code>area_code</code>), <code>item_cbs_code</code>, <code>fallow_ha</code>.
+If <code>NULL</code>: for <code>base = "cropgrids_fallow"</code> it is the difference between the
+fallow-inclusive and cropped CROPGRIDS physical extensions; for
+<code>base = "cropgrids"</code> it is zero (growing occupation only).</p></dd>
 
 
 <dt id="arg-season">season<a class="anchor" aria-label="anchor" href="#arg-season"></a></dt>
@@ -133,16 +134,16 @@ cycle length.</p></dd>
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble with columns <code>year</code>, <code>area_code</code>, <code>item_cbs_code</code>,
+    <p>A tibble with columns <code>year</code>, <code>polity_code</code>, <code>item_cbs_code</code>,
 <code>impact_u</code> (land occupation in hectare-years), and <code>method_land</code>.</p>
     </div>
 
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="va">harvested</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">area_code</span>, <span class="op">~</span><span class="va">item_cbs_code</span>, <span class="op">~</span><span class="va">harvested_ha</span>,</span></span>
-<span class="r-in"><span>  <span class="fl">2000L</span>, <span class="fl">1L</span>, <span class="fl">2807L</span>, <span class="fl">200</span>, <span class="co"># rice, double-cropped (two harvests per field)</span></span></span>
-<span class="r-in"><span>  <span class="fl">2000L</span>, <span class="fl">1L</span>, <span class="fl">2511L</span>, <span class="fl">100</span> <span class="co"># wheat, single-cropped</span></span></span>
+<span class="r-in"><span>  <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">polity_code</span>, <span class="op">~</span><span class="va">item_cbs_code</span>, <span class="op">~</span><span class="va">harvested_ha</span>,</span></span>
+<span class="r-in"><span>  <span class="fl">2000L</span>, <span class="st">"ARM-1991-2025"</span>, <span class="fl">2807L</span>, <span class="fl">200</span>, <span class="co"># rice, double-cropped</span></span></span>
+<span class="r-in"><span>  <span class="fl">2000L</span>, <span class="st">"ARM-1991-2025"</span>, <span class="fl">2511L</span>, <span class="fl">100</span> <span class="co"># wheat, single-cropped</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">season</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
 <span class="r-in"><span>  <span class="op">~</span><span class="va">item_cbs_code</span>, <span class="op">~</span><span class="va">season_months</span>,</span></span>
@@ -150,8 +151,8 @@ cycle length.</p></dd>
 <span class="r-in"><span>  <span class="fl">2511L</span>, <span class="fl">8</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">fallow</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">area_code</span>, <span class="op">~</span><span class="va">item_cbs_code</span>, <span class="op">~</span><span class="va">fallow_ha</span>,</span></span>
-<span class="r-in"><span>  <span class="fl">2000L</span>, <span class="fl">1L</span>, <span class="fl">2511L</span>, <span class="fl">20</span></span></span>
+<span class="r-in"><span>  <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">polity_code</span>, <span class="op">~</span><span class="va">item_cbs_code</span>, <span class="op">~</span><span class="va">fallow_ha</span>,</span></span>
+<span class="r-in"><span>  <span class="fl">2000L</span>, <span class="st">"ARM-1991-2025"</span>, <span class="fl">2511L</span>, <span class="fl">20</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="fu">build_hayr_land_extension</span><span class="op">(</span><span class="va">harvested</span>, <span class="va">fallow</span>, <span class="va">season</span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 2 × 5</span></span>

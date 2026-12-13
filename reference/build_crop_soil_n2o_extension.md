@@ -2,7 +2,7 @@
 
 Estimate IPCC 2019 Tier 1 nitrous-oxide emissions from nitrogen applied
 to managed soils, as a footprint extension keyed by
-`(year, area_code, item_cbs_code)` in kilograms of carbon-dioxide
+`(year, polity_code, item_cbs_code)` in kilograms of carbon-dioxide
 equivalent (CO2e). This is the soil-N2O analogue of
 [`build_livestock_ghg_extension()`](https://eduaguilera.github.io/whep/reference/build_livestock_ghg_extension.md)
 and feeds
@@ -14,10 +14,10 @@ the same way.
 Three nitrogen inputs to soil are included:
 
 - **Synthetic fertiliser** (F_SN): FAOSTAT reports it only as a country
-  total (tonnes N per `area_code` per year), so it is allocated to crops
-  by the Coello 2025 rate-weighted, FAOSTAT-conserving crop share
-  (default; the national total is preserved), or by harvested-area share
-  when `synthetic_method = "area_share"`.
+  total (tonnes N per polity per year), so it is allocated to crops by
+  the Coello 2025 rate-weighted, FAOSTAT-conserving crop share (default;
+  the national total is preserved), or by harvested-area share when
+  `synthetic_method = "area_share"`.
 
 - **Applied manure** (F_ON): FAOSTAT "Manure applied to soils (N
   content)" country total, allocated to crops by harvested area (Coello
@@ -115,7 +115,7 @@ build_crop_soil_n2o_extension(
 
 ## Value
 
-A tibble with columns `year`, `area_code`, `item_cbs_code`, `impact_u`
+A tibble with columns `year`, `polity_code`, `item_cbs_code`, `impact_u`
 (soil N2O in kilograms CO2e) and `method_soil_n2o`, plus
 `method_synthetic`, `method_residue_n` (which residue-N source fed the
 row: `ipcc_2019_table_11_1a`, or `generic_default_0.008` for crops the

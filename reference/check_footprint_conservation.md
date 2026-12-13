@@ -38,7 +38,7 @@ check_footprint_conservation(
 
   Footprint tibble from
   [`compute_footprint()`](https://eduaguilera.github.io/whep/reference/compute_footprint.md),
-  with `origin_area`, `origin_item` and `value` columns.
+  with `origin_polity_code`, `origin_item` and `value` columns.
 
 - extensions:
 
@@ -47,8 +47,8 @@ check_footprint_conservation(
 
 - labels:
 
-  Tibble with `area_code` and `item_cbs_code` mapping each sector to its
-  meaning, as passed to
+  Tibble with `polity_code` (or `reporting_polity_code`) and
+  `item_cbs_code` mapping each sector to its meaning, as passed to
   [`compute_footprint()`](https://eduaguilera.github.io/whep/reference/compute_footprint.md).
 
 - x_vec:
@@ -70,7 +70,7 @@ check_footprint_conservation(
 
 A tibble with one row per origin sector:
 
-- `origin_area`: Country where the pressure occurs.
+- `origin_polity_code`: Polity where the pressure occurs.
 
 - `origin_item`: Item causing the pressure.
 
@@ -95,7 +95,7 @@ x_vec <- c(100, 200)
 y_mat <- matrix(c(85, 195), ncol = 1)
 extensions <- c(50, 30)
 labels <- tibble::tibble(
-  area_code = c(1L, 1L),
+  polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
   item_cbs_code = c(1L, 2L)
 )
 fp <- compute_footprint(
@@ -110,8 +110,9 @@ fp <- compute_footprint(
 #> ✔ Footprint complete: 2 non-zero flows.
 check_footprint_conservation(fp, extensions, labels, x_vec)
 #> # A tibble: 2 × 7
-#>   origin_area origin_item direct embodied discrepancy rel_discrepancy status    
-#>         <int>       <int>  <dbl>    <dbl>       <dbl>           <dbl> <chr>     
-#> 1           1           1     50     47.5     -2.51          -0.0501  under_tra…
-#> 2           1           2     30     30.0     -0.0376        -0.00125 ok        
+#>   origin_polity_code origin_item direct embodied discrepancy rel_discrepancy
+#>   <chr>                    <int>  <dbl>    <dbl>       <dbl>           <dbl>
+#> 1 ESP-1800-2025                1     50     47.5     -2.51          -0.0501 
+#> 2 ESP-1800-2025                2     30     30.0     -0.0376        -0.00125
+#> # ℹ 1 more variable: status <chr>
 ```

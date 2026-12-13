@@ -1,7 +1,7 @@
 # Build the livestock greenhouse-gas emissions extension.
 
 Aggregate per-animal IPCC livestock emissions into a footprint extension
-keyed by `(year, area_code, item_cbs_code)`, expressed in kilograms of
+keyed by `(year, polity_code, item_cbs_code)`, expressed in kilograms of
 carbon-dioxide equivalent (CO2e). This bridges the cohort-level
 emissions pipeline
 ([`calculate_livestock_emissions()`](https://eduaguilera.github.io/whep/reference/calculate_livestock_emissions.md))
@@ -266,8 +266,9 @@ build_livestock_ghg_extension(
     N-excretion table and so takes the region-specific split; Tier 2
     carries no region and so takes the Global one.
 
-  - `"resolve"`: the IPCC region is resolved from `iso3`, `area_code` or
-    `polity_area_code` where it is missing, which makes the table's
+  - `"resolve"`: the IPCC region is resolved from `polity_code`,
+    `reporting_polity_code`, or `iso3` (with legacy `area_code` resolved
+    at Boundary 1) where it is missing, which makes the table's
     region-specific rows live on the Tier 2 path too. Opt-in because it
     changes which rows of the table apply, not because the rows are
     doubtful: since whep#958 they are the GLEAM 2.0 ingest.
@@ -388,7 +389,7 @@ build_livestock_ghg_extension(
 
 ## Value
 
-A tibble with columns `year`, `area_code`, `item_cbs_code`, `impact_u`
+A tibble with columns `year`, `polity_code`, `item_cbs_code`, `impact_u`
 (livestock emissions in kilograms CO2e), `method_ghg` (the chosen tier
 and GWP standard, e.g. `"IPCC_2019_Tier1_AR6"`), `method_mms` and
 `method_manure_ch4` (the manure-engine choices the summed rows took,

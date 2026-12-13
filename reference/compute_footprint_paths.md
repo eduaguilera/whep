@@ -54,7 +54,7 @@ compute_footprint_paths(
 
 - labels:
 
-  Tibble with `area_code` and `item_cbs_code` mapping sectors.
+  Tibble with `polity_code` and `item_cbs_code` mapping sectors.
 
 - fd_labels:
 
@@ -63,16 +63,10 @@ compute_footprint_paths(
 
 - origin_area:
 
-  Optional vector limiting origin sectors. Each value is matched against
-  `labels$area_code` – the LEGACY numeric area code – and a value that
-  matches no `area_code` is then resolved through the polity vocabulary
-  of
-  [polity_area_crosswalk](https://eduaguilera.github.io/whep/reference/polity_area_crosswalk.md),
-  so a `polity_area_code` (`206`, the Sudan aggregation bucket) or a
-  `polity_code` (`"SDN-2011-2025"`) selects the area codes it covers.
-  Legacy codes keep their legacy meaning. Values that resolve to no
-  sector are dropped with a warning, and a call in which nothing
-  resolves aborts instead of returning an empty table.
+  Optional vector of `polity_code` values limiting origin sectors.
+  Values that resolve to no sector are dropped with a warning, and a
+  call in which nothing resolves aborts instead of returning an empty
+  table.
 
 - origin_item:
 
@@ -115,9 +109,9 @@ compute_footprint_paths(
 
 ## Value
 
-A tibble with `origin_area`, `origin_item`, `use_area`, `use_item`,
-`target_area`, `target_item`, role-specific polity metadata,
-`target_fd`, `path_type`, and `value`.
+A tibble with `origin_polity_code`, `origin_item`, `use_polity_code`,
+`use_item`, `target_polity_code`, `target_item`, role-specific polity
+metadata, `target_fd`, `path_type`, and `value`.
 
 ## Examples
 
@@ -130,10 +124,10 @@ z_mat <- matrix(c(0, 50, 0, 0), nrow = 2, byrow = TRUE)
 x_vec <- c(100, 200)
 y_mat <- matrix(c(10, 100), nrow = 2)
 labels <- tibble::tibble(
-  area_code = c(1L, 1L),
+  polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
   item_cbs_code = c(10L, 20L)
 )
-fd_labels <- tibble::tibble(area_code = 2L, fd_col = "food")
+fd_labels <- tibble::tibble(polity_code = "AFG-1919-2025", fd_col = "food")
 
 compute_footprint_paths(
   z_mat = z_mat,
@@ -144,14 +138,14 @@ compute_footprint_paths(
   fd_labels = fd_labels,
   conserve_extensions = FALSE
 ) |>
-  dplyr::select(origin_item, use_item, target_area, path_type, value)
+  dplyr::select(origin_item, use_item, target_polity_code, path_type, value)
 #> ℹ Computing first-use footprint paths for 1 origin sector.
 #>   Final demand: 1 column.
 #> Decomposing first-use paths...
 #> ✔ First-use paths complete: 2 non-zero flows.
 #> # A tibble: 2 × 5
-#>   origin_item use_item target_area path_type    value
-#>         <int>    <int>       <int> <chr>        <dbl>
-#> 1          10       10           2 final_demand  20  
-#> 2          10       20           2 intermediate  50.0
+#>   origin_item use_item target_polity_code path_type    value
+#>         <int>    <int> <chr>              <chr>        <dbl>
+#> 1          10       10 AFG-1919-2025      final_demand  20  
+#> 2          10       20 AFG-1919-2025      intermediate  50.0
 ```

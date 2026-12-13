@@ -85,7 +85,7 @@ intermediate flow from sector <code>i</code> to sector <code>j</code>.</p>
 <dl><dt id="arg-supply-use">supply_use<a class="anchor" aria-label="anchor" href="#arg-supply-use"></a></dt>
 <dd><p>Tibble from <code><a href="build_supply_use.html">build_supply_use()</a></code>. By default,
 this function calls <code><a href="build_supply_use.html">build_supply_use()</a></code> internally. Must have
-columns: <code>year</code>, <code>area_code</code>, <code>proc_group</code>, <code>proc_cbs_code</code>,
+columns: <code>year</code>, <code>polity_code</code>, <code>proc_group</code>, <code>proc_cbs_code</code>,
 <code>item_cbs_code</code>, <code>type</code>, <code>value</code>.</p></dd>
 
 
@@ -93,17 +93,18 @@ columns: <code>year</code>, <code>area_code</code>, <code>proc_group</code>, <co
 <dd><p>Tibble from <code><a href="get_bilateral_trade.html">get_bilateral_trade()</a></code>. By
 default, this function calls <code><a href="get_bilateral_trade.html">get_bilateral_trade()</a></code>
 internally. Must have columns: <code>year</code>, <code>item_cbs_code</code>,
-<code>bilateral_trade</code> (list-column of matrices).</p></dd>
+<code>bilateral_trade</code> (list-column of matrices) or long-format
+<code>year</code>, <code>polity_code</code>, <code>partner_polity_code</code>, <code>item_cbs_code</code>, <code>value</code>.</p></dd>
 
 
 <dt id="arg-cbs">cbs<a class="anchor" aria-label="anchor" href="#arg-cbs"></a></dt>
 <dd><p>Tibble from <code><a href="get_wide_cbs.html">get_wide_cbs()</a></code>. By default, this
 function calls <code><a href="get_wide_cbs.html">get_wide_cbs()</a></code> internally. Must have
-columns: <code>year</code>, <code>area_code</code>, <code>item_cbs_code</code>, <code>production</code>,
+columns: <code>year</code>, <code>polity_code</code>, <code>item_cbs_code</code>, <code>production</code>,
 <code>export</code>, <code>stock_withdrawal</code>, <code>stock_addition</code>,
 plus final demand columns (<code>food</code>, <code>other_uses</code>). <code>import</code> is read
 only when <code>bilateral_trade</code> is <code>NULL</code>, by <code><a href="get_bilateral_trade.html">get_bilateral_trade()</a></code>,
-which balances the trade matrices against it. <code>year</code>, <code>area_code</code>
+which balances the trade matrices against it. <code>year</code>, <code>polity_code</code>
 and <code>item_cbs_code</code> must hold no <code>NA</code>, here and in <code>supply_use</code>: a row
 with a missing code cannot be placed in the model.</p></dd>
 
@@ -168,9 +169,9 @@ the <code>unknown_stock_accounts</code> attribute.</p></dd>
 <li><p><code>X</code>: Total output vector.</p></li>
 <li><p><code>method_stock_coverage</code>: the <code>stock_coverage</code> choice.</p></li>
 <li><p><code>labels</code>: Tibble mapping row/column indices to
-<code>area_code</code>, <code>item_cbs_code</code>, and reporting polity metadata.</p></li>
+<code>polity_code</code>, <code>item_cbs_code</code>, and reporting polity metadata.</p></li>
 <li><p><code>fd_labels</code>: Tibble mapping each Y column to its
-<code>area_code</code> (consuming polity), <code>fd_col</code> (demand
+<code>polity_code</code> (consuming polity), <code>fd_col</code> (demand
 category, e.g. <code>"food"</code>), and reporting polity metadata. Pass to
 <code><a href="compute_footprint.html">compute_footprint()</a></code> as <code>fd_labels</code> to get a
 <code>target_fd</code> column in the footprint output.</p></li>

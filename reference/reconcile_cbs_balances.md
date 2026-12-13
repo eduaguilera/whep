@@ -80,10 +80,10 @@ cbs <- tibble::tribble(
 )
 reconciled <- reconcile_cbs_balances(cbs, closure = "exact")
 check_supply_use_balance(reconciled)
-#> # A tibble: 1 × 12
-#>    year area_code item_cbs_code supply   use abs_diff rel_diff balanced
-#>   <int>     <int>         <int>  <dbl> <dbl>    <dbl>    <dbl> <lgl>   
-#> 1  2000        68          2514  3486. 3486.        0        0 TRUE    
-#> # ℹ 4 more variables: residuals <dbl>, balance_discrepancy <dbl>,
-#> #   accounting_diff <dbl>, accounting_balanced <lgl>
+#> # A tibble: 1 × 11
+#>    year item_cbs_code supply   use abs_diff rel_diff balanced residuals
+#>   <int>         <int>  <dbl> <dbl>    <dbl>    <dbl> <lgl>        <dbl>
+#> 1  2000          2514  3486. 3486.        0        0 TRUE             0
+#> # ℹ 3 more variables: balance_discrepancy <dbl>, accounting_diff <dbl>,
+#> #   accounting_balanced <lgl>
 ```

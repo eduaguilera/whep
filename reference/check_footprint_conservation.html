@@ -105,7 +105,7 @@ with output <code>&lt;= output_tol</code>.</p>
 
 <dl><dt id="arg-footprint">footprint<a class="anchor" aria-label="anchor" href="#arg-footprint"></a></dt>
 <dd><p>Footprint tibble from <code><a href="compute_footprint.html">compute_footprint()</a></code>,
-with <code>origin_area</code>, <code>origin_item</code> and <code>value</code> columns.</p></dd>
+with <code>origin_polity_code</code>, <code>origin_item</code> and <code>value</code> columns.</p></dd>
 
 
 <dt id="arg-extensions">extensions<a class="anchor" aria-label="anchor" href="#arg-extensions"></a></dt>
@@ -114,8 +114,8 @@ sector, as passed to <code><a href="compute_footprint.html">compute_footprint()<
 
 
 <dt id="arg-labels">labels<a class="anchor" aria-label="anchor" href="#arg-labels"></a></dt>
-<dd><p>Tibble with <code>area_code</code> and <code>item_cbs_code</code>
-mapping each sector to its meaning, as passed to
+<dd><p>Tibble with <code>polity_code</code> (or <code>reporting_polity_code</code>) and
+<code>item_cbs_code</code> mapping each sector to its meaning, as passed to
 <code><a href="compute_footprint.html">compute_footprint()</a></code>.</p></dd>
 
 
@@ -136,7 +136,7 @@ Discrepancies within <code>tol</code> of the direct pressure are <code>"ok"</cod
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble with one row per origin sector:</p><ul><li><p><code>origin_area</code>: Country where the pressure occurs.</p></li>
+    <p>A tibble with one row per origin sector:</p><ul><li><p><code>origin_polity_code</code>: Polity where the pressure occurs.</p></li>
 <li><p><code>origin_item</code>: Item causing the pressure.</p></li>
 <li><p><code>direct</code>: Direct (source) extension for the sector.</p></li>
 <li><p><code>embodied</code>: Footprint traced back to the sector.</p></li>
@@ -156,7 +156,7 @@ Rows are ordered by descending absolute relative discrepancy.</p></li>
 <span class="r-in"><span><span class="va">y_mat</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">85</span>, <span class="fl">195</span><span class="op">)</span>, ncol <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">extensions</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">50</span>, <span class="fl">30</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">labels</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  area_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1L</span>, <span class="fl">1L</span><span class="op">)</span>,</span></span>
+<span class="r-in"><span>  polity_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"ESP-1800-2025"</span>, <span class="st">"ESP-1800-2025"</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  item_cbs_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1L</span>, <span class="fl">2L</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">fp</span> <span class="op">&lt;-</span> <span class="fu"><a href="compute_footprint.html">compute_footprint</a></span><span class="op">(</span></span></span>
@@ -171,10 +171,11 @@ Rows are ordered by descending absolute relative discrepancy.</p></li>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BB00;">✔</span> Footprint complete: 2 non-zero flows.</span>
 <span class="r-in"><span><span class="fu">check_footprint_conservation</span><span class="op">(</span><span class="va">fp</span>, <span class="va">extensions</span>, <span class="va">labels</span>, <span class="va">x_vec</span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 2 × 7</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   origin_area origin_item direct embodied discrepancy rel_discrepancy status    </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>           <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>     </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>           1           1     50     47.5     -<span style="color: #BB0000;">2.51</span>          -<span style="color: #BB0000;">0.050</span><span style="color: #BB0000; text-decoration: underline;">1</span>  under_tra…</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>           1           2     30     30.0     -<span style="color: #BB0000;">0.037</span><span style="color: #BB0000; text-decoration: underline;">6</span>        -<span style="color: #BB0000;">0.001</span><span style="color: #BB0000; text-decoration: underline;">25</span> ok        </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   origin_polity_code origin_item direct embodied discrepancy rel_discrepancy</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>           <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> ESP-1800-2025                1     50     47.5     -<span style="color: #BB0000;">2.51</span>          -<span style="color: #BB0000;">0.050</span><span style="color: #BB0000; text-decoration: underline;">1</span> </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span> ESP-1800-2025                2     30     30.0     -<span style="color: #BB0000;">0.037</span><span style="color: #BB0000; text-decoration: underline;">6</span>        -<span style="color: #BB0000;">0.001</span><span style="color: #BB0000; text-decoration: underline;">25</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 1 more variable: status &lt;chr&gt;</span></span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

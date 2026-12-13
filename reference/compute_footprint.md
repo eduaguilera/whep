@@ -72,8 +72,8 @@ compute_footprint(
 
 - labels:
 
-  Tibble with `area_code` and `item_cbs_code` mapping row/column indices
-  to their meaning. From
+  Tibble with `polity_code` and `item_cbs_code` mapping row/column
+  indices to their meaning. From
   [`build_io_model()`](https://eduaguilera.github.io/whep/reference/build_io_model.md).
 
 - z_mat:
@@ -150,15 +150,15 @@ compute_footprint(
 
 A tibble with footprint results containing:
 
-- `origin_area`: Country where the pressure occurs.
+- `origin_polity_code`: WHEP polity where the pressure occurs.
 
-- `origin_polity_code`: WHEP polity for `origin_area`.
+- `origin_polity_name`, `origin_polity_has_geometry`: Polity metadata.
 
 - `origin_item`: Item causing the pressure.
 
-- `target_area`: Country consuming the product.
+- `target_polity_code`: WHEP polity consuming the product.
 
-- `target_polity_code`: WHEP polity for `target_area`.
+- `target_polity_name`, `target_polity_has_geometry`: Polity metadata.
 
 - `target_item`: Item consumed.
 
@@ -182,7 +182,7 @@ l_inv <- compute_leontief_inverse(z_mat, x_vec)
 y_mat <- matrix(c(85, 195), ncol = 1)
 extensions <- c(50, 30)
 labels <- tibble::tibble(
-  area_code = c(1L, 1L),
+  polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
   item_cbs_code = c(1L, 2L)
 )
 
@@ -194,13 +194,12 @@ compute_footprint(l_inv, x_vec, y_mat, extensions, labels)
 #> Computing multiplier matrix...
 #> Computing footprints...
 #> ✔ Footprint complete: 2 non-zero flows.
-#> # A tibble: 2 × 12
-#>   origin_area origin_polity_code origin_polity_name origin_polity_has_geometry
-#>         <int> <chr>              <chr>              <lgl>                     
-#> 1           1 ARM-1991-2025      Armenia            TRUE                      
-#> 2           1 ARM-1991-2025      Armenia            TRUE                      
-#> # ℹ 8 more variables: origin_item <int>, target_area <int>,
-#> #   target_polity_code <chr>, target_polity_name <chr>,
+#> # A tibble: 2 × 10
+#>   origin_polity_code origin_polity_name origin_polity_has_geometry origin_item
+#>   <chr>              <chr>              <lgl>                            <int>
+#> 1 ARM-1991-2025      Armenia            TRUE                                 1
+#> 2 ARM-1991-2025      Armenia            TRUE                                 2
+#> # ℹ 6 more variables: target_polity_code <chr>, target_polity_name <chr>,
 #> #   target_polity_has_geometry <lgl>, target_item <int>, value <dbl>,
 #> #   method_a_denominator <chr>
 
@@ -216,13 +215,12 @@ compute_footprint(
 #> Sparse solve path (no dense Leontief inverse).
 #> Computing footprints...
 #> ✔ Footprint complete: 2 non-zero flows.
-#> # A tibble: 2 × 12
-#>   origin_area origin_polity_code origin_polity_name origin_polity_has_geometry
-#>         <int> <chr>              <chr>              <lgl>                     
-#> 1           1 ARM-1991-2025      Armenia            TRUE                      
-#> 2           1 ARM-1991-2025      Armenia            TRUE                      
-#> # ℹ 8 more variables: origin_item <int>, target_area <int>,
-#> #   target_polity_code <chr>, target_polity_name <chr>,
+#> # A tibble: 2 × 10
+#>   origin_polity_code origin_polity_name origin_polity_has_geometry origin_item
+#>   <chr>              <chr>              <lgl>                            <int>
+#> 1 ARM-1991-2025      Armenia            TRUE                                 1
+#> 2 ARM-1991-2025      Armenia            TRUE                                 2
+#> # ℹ 6 more variables: target_polity_code <chr>, target_polity_name <chr>,
 #> #   target_polity_has_geometry <lgl>, target_item <int>, value <dbl>,
 #> #   method_a_denominator <chr>
 ```

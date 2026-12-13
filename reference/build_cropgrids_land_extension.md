@@ -2,7 +2,7 @@
 
 Convert FAOSTAT harvested area into per-crop *physical* cropland using
 CROPGRIDS, then return a land extension keyed by
-`(year, area_code, item_cbs_code)` for the FABIO footprint model.
+`(year, polity_code, item_cbs_code)` for the footprint model.
 
 CROPGRIDS (Tang et al. 2024) reports, per crop and country, both
 **harvested** area and **crop (physical) area** for 2020. Their ratio is
@@ -10,7 +10,7 @@ a genuinely per-crop multi-cropping correction — e.g. rice ~0.81
 (heavily double-cropped), most other crops ~0.95-1.0 (single-cropped) —
 which a single country-level cropping-intensity factor, or a cell-level
 apportionment by harvested share, cannot reproduce. This function
-applies that per-(area, item) physical / harvested ratio to WHEP
+applies that per-(polity, item) physical / harvested ratio to WHEP
 harvested area in each year: \\physical = harvested \times
 (physical\_{cg} / harvested\_{cg})\\.
 
@@ -40,22 +40,18 @@ build_cropgrids_land_extension(
 
 - harvested:
 
-  Tibble of harvested area with columns `year`, `area_code`,
+  Tibble of harvested area with columns `year`, `polity_code`,
   `item_cbs_code`, `harvested_ha`. If `NULL`, built from
   [`get_primary_production()`](https://eduaguilera.github.io/whep/reference/get_primary_production.md)
   (`unit == "ha"`).
 
 - cropgrids:
 
-  Tibble of national crop areas with columns `area_code`,
-  `item_cbs_code`, `physical_ha`, `harvested_ha`, where `area_code` is a
-  `polity_area_code` (the basis `harvested` is keyed on). If `NULL`, the
-  remote pin selected by `source` is read via
-  [`whep_read_file()`](https://eduaguilera.github.io/whep/reference/whep_read_file.md)
-  and re-keyed from its source-native raw FAOSTAT area codes to
-  `polity_area_code`, so areas that FABIO merges (Sudan and South Sudan
-  into 206) get one combined CROPGRIDS ratio instead of falling through
-  to the global per-item ratio.
+  Tibble of national crop areas with columns `polity_code` (or raw
+  Boundary-1 FAOSTAT `area_code`), `item_cbs_code`, `physical_ha`,
+  `harvested_ha`. If `NULL`, the remote pin selected by `source` is read
+  via
+  [`whep_read_file()`](https://eduaguilera.github.io/whep/reference/whep_read_file.md).
 
 - source:
 
@@ -84,26 +80,26 @@ build_cropgrids_land_extension(
 
 ## Value
 
-A tibble with columns `year`, `area_code`, `item_cbs_code`, `impact_u`
+A tibble with columns `year`, `polity_code`, `item_cbs_code`, `impact_u`
 (physical land area in hectares), and `method_land`.
 
 ## Examples
 
 ``` r
 harvested <- tibble::tribble(
-  ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
-  2000L, 33L, 2511L, 1000,
-  2000L, 33L, 2807L, 500
+  ~year, ~polity_code, ~item_cbs_code, ~harvested_ha,
+  2000L, "CAN-1949-2025", 2511L, 1000,
+  2000L, "CAN-1949-2025", 2807L, 500
 )
 cropgrids <- tibble::tribble(
-  ~area_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
-  33L, 2511L, 990, 1000,
-  33L, 2807L, 400, 500
+  ~polity_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
+  "CAN-1949-2025", 2511L, 990, 1000,
+  "CAN-1949-2025", 2807L, 400, 500
 )
 build_cropgrids_land_extension(harvested, cropgrids)
 #> # A tibble: 2 × 5
-#>    year area_code item_cbs_code impact_u method_land
-#>   <int>     <int>         <int>    <dbl> <chr>      
-#> 1  2000        33          2511      990 cropgrids  
-#> 2  2000        33          2807      400 cropgrids  
+#>    year polity_code   item_cbs_code impact_u method_land
+#>   <int> <chr>                 <int>    <dbl> <chr>      
+#> 1  2000 CAN-1949-2025          2511      990 cropgrids  
+#> 2  2000 CAN-1949-2025          2807      400 cropgrids  
 ```

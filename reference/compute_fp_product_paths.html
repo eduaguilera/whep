@@ -101,7 +101,7 @@ demand carries the origin footprint.</p>
 
 
 <dt id="arg-labels">labels<a class="anchor" aria-label="anchor" href="#arg-labels"></a></dt>
-<dd><p>Tibble with <code>area_code</code> and <code>item_cbs_code</code> mapping sectors.</p></dd>
+<dd><p>Tibble with <code>polity_code</code> and <code>item_cbs_code</code> mapping sectors.</p></dd>
 
 
 <dt id="arg-fd-labels">fd_labels<a class="anchor" aria-label="anchor" href="#arg-fd-labels"></a></dt>
@@ -109,14 +109,10 @@ demand carries the origin footprint.</p>
 
 
 <dt id="arg-origin-area">origin_area<a class="anchor" aria-label="anchor" href="#arg-origin-area"></a></dt>
-<dd><p>Optional vector limiting origin sectors. Each value is
-matched against <code>labels$area_code</code> – the LEGACY numeric area code – and a
-value that matches no <code>area_code</code> is then resolved through the polity
-vocabulary of <a href="polity_area_crosswalk.html">polity_area_crosswalk</a>, so a <code>polity_area_code</code> (<code>206</code>, the
-Sudan aggregation bucket) or a <code>polity_code</code> (<code>"SDN-2011-2025"</code>) selects
-the area codes it covers. Legacy codes keep their legacy meaning. Values
-that resolve to no sector are dropped with a warning, and a call in which
-nothing resolves aborts instead of returning an empty table.</p></dd>
+<dd><p>Optional vector of <code>polity_code</code> values limiting origin
+sectors. Values that resolve to no sector are dropped with a warning, and
+a call in which nothing resolves aborts instead of returning an empty
+table.</p></dd>
 
 
 <dt id="arg-origin-item">origin_item<a class="anchor" aria-label="anchor" href="#arg-origin-item"></a></dt>
@@ -159,9 +155,9 @@ before returning.</p></dd>
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble with <code>origin_area</code>, <code>origin_item</code>, <code>product_area</code>,
-<code>product_item</code>, <code>target_area</code>, role-specific polity metadata,
-<code>target_fd</code>, and <code>value</code>.</p>
+    <p>A tibble with <code>origin_polity_code</code>, <code>origin_item</code>,
+<code>product_polity_code</code>, <code>product_item</code>, <code>target_polity_code</code>,
+role-specific polity metadata, <code>target_fd</code>, and <code>value</code>.</p>
     </div>
 
     <div class="section level2">
@@ -172,7 +168,7 @@ before returning.</p></dd>
 <span class="r-in"><span><span class="co"># [compute_footprint()] under a shared `max_column_sum`.</span></span></span>
 <span class="r-in"><span><span class="va">z_mat</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">0</span>, <span class="fl">50</span>, <span class="fl">0</span>, <span class="fl">0</span><span class="op">)</span>, nrow <span class="op">=</span> <span class="fl">2</span>, byrow <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">labels</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  area_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1L</span>, <span class="fl">1L</span><span class="op">)</span>,</span></span>
+<span class="r-in"><span>  polity_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"ARM-1991-2025"</span>, <span class="st">"ARM-1991-2025"</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  item_cbs_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">10L</span>, <span class="fl">20L</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span></span></span>
@@ -182,19 +178,19 @@ before returning.</p></dd>
 <span class="r-in"><span>  y_mat <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">10</span>, <span class="fl">100</span><span class="op">)</span>, nrow <span class="op">=</span> <span class="fl">2</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  extensions <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">200</span>, <span class="fl">0</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  labels <span class="op">=</span> <span class="va">labels</span>,</span></span>
-<span class="r-in"><span>  fd_labels <span class="op">=</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span>area_code <span class="op">=</span> <span class="fl">2L</span>, fd_col <span class="op">=</span> <span class="st">"food"</span><span class="op">)</span>,</span></span>
+<span class="r-in"><span>  fd_labels <span class="op">=</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span>polity_code <span class="op">=</span> <span class="st">"AFG-1919-2025"</span>, fd_col <span class="op">=</span> <span class="st">"food"</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  conserve_extensions <span class="op">=</span> <span class="cn">FALSE</span></span></span>
 <span class="r-in"><span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select</a></span><span class="op">(</span><span class="va">origin_item</span>, <span class="va">product_area</span>, <span class="va">product_item</span>, <span class="va">value</span><span class="op">)</span></span></span>
+<span class="r-in"><span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select</a></span><span class="op">(</span><span class="va">origin_item</span>, <span class="va">product_polity_code</span>, <span class="va">product_item</span>, <span class="va">value</span><span class="op">)</span></span></span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BBBB;">ℹ</span> Computing final-product footprint paths for 1 origin sector.</span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span>   Final demand: 1 column.</span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> Decomposing final-product paths...</span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BB00;">✔</span> Final-product paths complete: 2 non-zero flows.</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 2 × 4</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   origin_item product_area product_item value</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>        <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>        <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>          10            1           10  20.0</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>          10            1           20  50.0</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   origin_item product_polity_code product_item value</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                      <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>          10 ARM-1991-2025                 10  20.0</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>          10 ARM-1991-2025                 20  50.0</span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

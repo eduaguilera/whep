@@ -71,7 +71,7 @@ high in arid/semi-arid zones, rainfed rice high in the humid tropics
 
 <dl><dt id="arg-gridded-crops">gridded_crops<a class="anchor" aria-label="anchor" href="#arg-gridded-crops"></a></dt>
 <dd><p>Tibble keyed by grid cell and <code>item_cbs_code</code> with
-columns <code>lon</code>, <code>lat</code>, <code>area_code</code>, <code>rainfed_ha</code>.</p></dd>
+columns <code>lon</code>, <code>lat</code>, <code>polity_code</code>, <code>rainfed_ha</code>.</p></dd>
 
 
 <dt id="arg-grid-aez">grid_aez<a class="anchor" aria-label="anchor" href="#arg-grid-aez"></a></dt>
@@ -87,14 +87,14 @@ pin is read via <code><a href="whep_read_file.html">whep_read_file()</a></code> 
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble with <code>area_code</code>, <code>item_cbs_code</code>, <code>weight</code>.</p>
+    <p>A tibble with <code>polity_code</code>, <code>item_cbs_code</code>, <code>weight</code>.</p>
     </div>
 
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="va">gridded_crops</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  <span class="op">~</span><span class="va">lon</span>, <span class="op">~</span><span class="va">lat</span>, <span class="op">~</span><span class="va">area_code</span>, <span class="op">~</span><span class="va">item_cbs_code</span>, <span class="op">~</span><span class="va">rainfed_ha</span>,</span></span>
-<span class="r-in"><span>  <span class="fl">0.25</span>, <span class="fl">50.25</span>, <span class="fl">1L</span>, <span class="fl">2511L</span>, <span class="fl">500</span></span></span>
+<span class="r-in"><span>  <span class="op">~</span><span class="va">lon</span>, <span class="op">~</span><span class="va">lat</span>, <span class="op">~</span><span class="va">polity_code</span>, <span class="op">~</span><span class="va">item_cbs_code</span>, <span class="op">~</span><span class="va">rainfed_ha</span>,</span></span>
+<span class="r-in"><span>  <span class="fl">0.25</span>, <span class="fl">50.25</span>, <span class="st">"ARM-1991-2025"</span>, <span class="fl">2511L</span>, <span class="fl">500</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">grid_aez</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span><span class="op">~</span><span class="va">lon</span>, <span class="op">~</span><span class="va">lat</span>, <span class="op">~</span><span class="va">lgp</span>, <span class="op">~</span><span class="va">thermal</span>, <span class="fl">0.25</span>, <span class="fl">50.25</span>, <span class="fl">100</span>, <span class="fl">7L</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">propensity</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
@@ -103,9 +103,9 @@ pin is read via <code><a href="whep_read_file.html">whep_read_file()</a></code> 
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="fu">gridded_fallow_weights</span><span class="op">(</span><span class="va">gridded_crops</span>, <span class="va">grid_aez</span>, <span class="va">propensity</span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 3</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   area_code item_cbs_code weight</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>         1          <span style="text-decoration: underline;">2</span>511    400</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   polity_code   item_cbs_code weight</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> ARM-1991-2025          <span style="text-decoration: underline;">2</span>511    400</span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

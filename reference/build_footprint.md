@@ -15,8 +15,8 @@ builder, such as
 [`build_grassland_land_extension()`](https://eduaguilera.github.io/whep/reference/build_grassland_land_extension.md)
 or
 [`build_livestock_ghg_extension()`](https://eduaguilera.github.io/whep/reference/build_livestock_ghg_extension.md):
-rows keyed by `year`, `area_code` and `item_cbs_code`, with the pressure
-magnitude in `value_col`.
+rows keyed by `year`, `polity_code` and `item_cbs_code`, with the
+pressure magnitude in `value_col`.
 
 ## Usage
 
@@ -36,8 +36,8 @@ build_footprint(
 
 - extension:
 
-  Long-format extension tibble with columns `year`, `area_code` (or
-  `polity_code`), `item_cbs_code` and the column named by `value_col`.
+  Long-format extension tibble with columns `year`, `polity_code`,
+  `item_cbs_code` and the column named by `value_col`.
 
 - years:
 
@@ -91,14 +91,17 @@ io <- tibble::tibble(
   Y = list(matrix(c(85, 195), ncol = 1)),
   labels = list(tibble::tibble(
     index = 1:2,
-    area_code = c(1L, 1L),
+    polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
     item_cbs_code = c(1L, 2L)
   )),
-  fd_labels = list(tibble::tibble(area_code = 1L, fd_col = "food"))
+  fd_labels = list(tibble::tibble(
+    polity_code = "ARM-1991-2025",
+    fd_col = "food"
+  ))
 )
 extension <- tibble::tibble(
   year = 2000L,
-  area_code = 1L,
+  polity_code = "ARM-1991-2025",
   item_cbs_code = c(1L, 2L),
   impact_u = c(50, 30)
 )
@@ -109,15 +112,14 @@ build_footprint(extension, io = io)
 #> Sparse solve path (no dense Leontief inverse).
 #> Computing footprints...
 #> ✔ Footprint complete: 4 non-zero flows.
-#> # A tibble: 4 × 14
-#>   origin_area origin_polity_code origin_polity_name origin_polity_has_geometry
-#>         <int> <chr>              <chr>              <lgl>                     
-#> 1           1 ARM-1991-2025      Armenia            TRUE                      
-#> 2           1 ARM-1991-2025      Armenia            TRUE                      
-#> 3           1 ARM-1991-2025      Armenia            TRUE                      
-#> 4           1 ARM-1991-2025      Armenia            TRUE                      
-#> # ℹ 10 more variables: origin_item <int>, target_area <int>,
-#> #   target_polity_code <chr>, target_polity_name <chr>,
+#> # A tibble: 4 × 12
+#>   origin_polity_code origin_polity_name origin_polity_has_geometry origin_item
+#>   <chr>              <chr>              <lgl>                            <int>
+#> 1 ARM-1991-2025      Armenia            TRUE                                 1
+#> 2 ARM-1991-2025      Armenia            TRUE                                 2
+#> 3 ARM-1991-2025      Armenia            TRUE                                 1
+#> 4 ARM-1991-2025      Armenia            TRUE                                 2
+#> # ℹ 8 more variables: target_polity_code <chr>, target_polity_name <chr>,
 #> #   target_polity_has_geometry <lgl>, target_item <int>, target_fd <chr>,
 #> #   value <dbl>, method_a_denominator <chr>, year <int>
 ```

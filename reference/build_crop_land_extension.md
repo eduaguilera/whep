@@ -2,8 +2,7 @@
 
 Convert gridded crop *harvested* area into per-crop *physical* land area
 and aggregate it to commodity-balance items, producing a land extension
-keyed by `(year, area_code, item_cbs_code)` for the FABIO footprint
-model.
+keyed by `(year, polity_code, item_cbs_code)` for the footprint model.
 
 The gridded land-use pipeline
 ([`build_gridded_landuse()`](https://eduaguilera.github.io/whep/reference/build_gridded_landuse.md))
@@ -53,7 +52,7 @@ build_crop_land_extension(
   Tibble of gridded crop harvested area, the crop-level output of
   [`build_gridded_landuse()`](https://eduaguilera.github.io/whep/reference/build_gridded_landuse.md)
   (built without CFT aggregation). Must have columns `lon`, `lat`,
-  `year`, `area_code`, `item_prod_code`, `rainfed_ha`, `irrigated_ha`.
+  `year`, `polity_code`, `item_prod_code`, `rainfed_ha`, `irrigated_ha`.
 
 - gridded_cropland:
 
@@ -80,9 +79,9 @@ build_crop_land_extension(
 
 ## Value
 
-A tibble with columns `year`, `area_code`, `item_cbs_code`, `impact_u`
+A tibble with columns `year`, `polity_code`, `item_cbs_code`, `impact_u`
 (physical land area in hectares), and `method_land` (the chosen method),
-plus the polity columns below.
+plus reporting polity metadata columns.
 
 ## Polity columns
 
@@ -139,10 +138,10 @@ extra column.
 
 ``` r
 gridded_crops <- tibble::tribble(
-  ~lon, ~lat, ~year, ~area_code, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
-  0.25, 50.25, 2000L, 1L, 15L, 600, 0,
-  0.25, 50.25, 2000L, 1L, 27L, 200, 0,
-  0.75, 50.25, 2000L, 1L, 15L, 400, 0
+  ~lon, ~lat, ~year, ~polity_code, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+  0.25, 50.25, 2000L, "ARM-1991-2025", 15L, 600, 0,
+  0.25, 50.25, 2000L, "ARM-1991-2025", 27L, 200, 0,
+  0.75, 50.25, 2000L, "ARM-1991-2025", 15L, 400, 0
 )
 gridded_cropland <- tibble::tribble(
   ~lon, ~lat, ~year, ~cropland_ha,

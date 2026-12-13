@@ -73,46 +73,46 @@ it isolates real fallow from fodder.</p>
 
 
 <dl><dt id="arg-cropgrids">cropgrids<a class="anchor" aria-label="anchor" href="#arg-cropgrids"></a></dt>
-<dd><p>Tibble of national crop areas with columns <code>area_code</code>,
+<dd><p>Tibble of national crop areas with columns <code>polity_code</code>,
 <code>item_cbs_code</code>, <code>physical_ha</code> (cropped physical area), <code>harvested_ha</code>.</p></dd>
 
 
 <dt id="arg-fallow-total">fallow_total<a class="anchor" aria-label="anchor" href="#arg-fallow-total"></a></dt>
-<dd><p>Tibble of reported fallow area with columns <code>area_code</code>
+<dd><p>Tibble of reported fallow area with columns <code>polity_code</code>
 and <code>fallow_ha</code>.</p></dd>
 
 
 <dt id="arg-alloc-weight">alloc_weight<a class="anchor" aria-label="anchor" href="#arg-alloc-weight"></a></dt>
-<dd><p>Tibble of <code>area_code</code>, <code>item_cbs_code</code>, <code>weight</code> giving
-the within-country allocation weight, e.g. from <code><a href="gridded_fallow_weights.html">gridded_fallow_weights()</a></code>.</p></dd>
+<dd><p>Tibble of <code>polity_code</code>, <code>item_cbs_code</code>, <code>weight</code> giving
+the within-polity allocation weight, e.g. from <code><a href="gridded_fallow_weights.html">gridded_fallow_weights()</a></code>.</p></dd>
 
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble with <code>area_code</code>, <code>item_cbs_code</code>, <code>physical_ha</code> (cropped
+    <p>A tibble with <code>polity_code</code>, <code>item_cbs_code</code>, <code>physical_ha</code> (cropped
 physical area plus attributed fallow), and <code>harvested_ha</code>.</p>
     </div>
 
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="va">cropgrids</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  <span class="op">~</span><span class="va">area_code</span>, <span class="op">~</span><span class="va">item_cbs_code</span>, <span class="op">~</span><span class="va">physical_ha</span>, <span class="op">~</span><span class="va">harvested_ha</span>,</span></span>
-<span class="r-in"><span>  <span class="fl">1L</span>, <span class="fl">2511L</span>, <span class="fl">500</span>, <span class="fl">500</span>,</span></span>
-<span class="r-in"><span>  <span class="fl">1L</span>, <span class="fl">2807L</span>, <span class="fl">400</span>, <span class="fl">400</span></span></span>
+<span class="r-in"><span>  <span class="op">~</span><span class="va">polity_code</span>, <span class="op">~</span><span class="va">item_cbs_code</span>, <span class="op">~</span><span class="va">physical_ha</span>, <span class="op">~</span><span class="va">harvested_ha</span>,</span></span>
+<span class="r-in"><span>  <span class="st">"ARM-1991-2025"</span>, <span class="fl">2511L</span>, <span class="fl">500</span>, <span class="fl">500</span>,</span></span>
+<span class="r-in"><span>  <span class="st">"ARM-1991-2025"</span>, <span class="fl">2807L</span>, <span class="fl">400</span>, <span class="fl">400</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
-<span class="r-in"><span><span class="va">fallow_total</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span><span class="op">~</span><span class="va">area_code</span>, <span class="op">~</span><span class="va">fallow_ha</span>, <span class="fl">1L</span>, <span class="fl">200</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="va">fallow_total</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span><span class="op">~</span><span class="va">polity_code</span>, <span class="op">~</span><span class="va">fallow_ha</span>, <span class="st">"ARM-1991-2025"</span>, <span class="fl">200</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="co"># all weight on wheat -&gt; the 200 ha reported fallow goes to wheat</span></span></span>
 <span class="r-in"><span><span class="va">alloc_weight</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  <span class="op">~</span><span class="va">area_code</span>, <span class="op">~</span><span class="va">item_cbs_code</span>, <span class="op">~</span><span class="va">weight</span>,</span></span>
-<span class="r-in"><span>  <span class="fl">1L</span>, <span class="fl">2511L</span>, <span class="fl">1</span>,</span></span>
-<span class="r-in"><span>  <span class="fl">1L</span>, <span class="fl">2807L</span>, <span class="fl">0</span></span></span>
+<span class="r-in"><span>  <span class="op">~</span><span class="va">polity_code</span>, <span class="op">~</span><span class="va">item_cbs_code</span>, <span class="op">~</span><span class="va">weight</span>,</span></span>
+<span class="r-in"><span>  <span class="st">"ARM-1991-2025"</span>, <span class="fl">2511L</span>, <span class="fl">1</span>,</span></span>
+<span class="r-in"><span>  <span class="st">"ARM-1991-2025"</span>, <span class="fl">2807L</span>, <span class="fl">0</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="fu">attribute_fallow_to_crops</span><span class="op">(</span><span class="va">cropgrids</span>, <span class="va">fallow_total</span>, <span class="va">alloc_weight</span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 2 × 4</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   area_code item_cbs_code physical_ha harvested_ha</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>        <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>         1          <span style="text-decoration: underline;">2</span>511         700          500</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>         1          <span style="text-decoration: underline;">2</span>807         400          400</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   polity_code   item_cbs_code physical_ha harvested_ha</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>        <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> ARM-1991-2025          <span style="text-decoration: underline;">2</span>511         700          500</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span> ARM-1991-2025          <span style="text-decoration: underline;">2</span>807         400          400</span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

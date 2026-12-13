@@ -54,7 +54,7 @@ compute_fp_product_paths(
 
 - labels:
 
-  Tibble with `area_code` and `item_cbs_code` mapping sectors.
+  Tibble with `polity_code` and `item_cbs_code` mapping sectors.
 
 - fd_labels:
 
@@ -63,16 +63,10 @@ compute_fp_product_paths(
 
 - origin_area:
 
-  Optional vector limiting origin sectors. Each value is matched against
-  `labels$area_code` – the LEGACY numeric area code – and a value that
-  matches no `area_code` is then resolved through the polity vocabulary
-  of
-  [polity_area_crosswalk](https://eduaguilera.github.io/whep/reference/polity_area_crosswalk.md),
-  so a `polity_area_code` (`206`, the Sudan aggregation bucket) or a
-  `polity_code` (`"SDN-2011-2025"`) selects the area codes it covers.
-  Legacy codes keep their legacy meaning. Values that resolve to no
-  sector are dropped with a warning, and a call in which nothing
-  resolves aborts instead of returning an empty table.
+  Optional vector of `polity_code` values limiting origin sectors.
+  Values that resolve to no sector are dropped with a warning, and a
+  call in which nothing resolves aborts instead of returning an empty
+  table.
 
 - origin_item:
 
@@ -115,9 +109,9 @@ compute_fp_product_paths(
 
 ## Value
 
-A tibble with `origin_area`, `origin_item`, `product_area`,
-`product_item`, `target_area`, role-specific polity metadata,
-`target_fd`, and `value`.
+A tibble with `origin_polity_code`, `origin_item`,
+`product_polity_code`, `product_item`, `target_polity_code`,
+role-specific polity metadata, `target_fd`, and `value`.
 
 ## Examples
 
@@ -128,7 +122,7 @@ A tibble with `origin_area`, `origin_item`, `product_area`,
 # [compute_footprint()] under a shared `max_column_sum`.
 z_mat <- matrix(c(0, 50, 0, 0), nrow = 2, byrow = TRUE)
 labels <- tibble::tibble(
-  area_code = c(1L, 1L),
+  polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
   item_cbs_code = c(10L, 20L)
 )
 
@@ -138,17 +132,17 @@ compute_fp_product_paths(
   y_mat = matrix(c(10, 100), nrow = 2),
   extensions = c(200, 0),
   labels = labels,
-  fd_labels = tibble::tibble(area_code = 2L, fd_col = "food"),
+  fd_labels = tibble::tibble(polity_code = "AFG-1919-2025", fd_col = "food"),
   conserve_extensions = FALSE
 ) |>
-  dplyr::select(origin_item, product_area, product_item, value)
+  dplyr::select(origin_item, product_polity_code, product_item, value)
 #> ℹ Computing final-product footprint paths for 1 origin sector.
 #>   Final demand: 1 column.
 #> Decomposing final-product paths...
 #> ✔ Final-product paths complete: 2 non-zero flows.
 #> # A tibble: 2 × 4
-#>   origin_item product_area product_item value
-#>         <int>        <int>        <int> <dbl>
-#> 1          10            1           10  20.0
-#> 2          10            1           20  50.0
+#>   origin_item product_polity_code product_item value
+#>         <int> <chr>                      <int> <dbl>
+#> 1          10 ARM-1991-2025                 10  20.0
+#> 2          10 ARM-1991-2025                 20  50.0
 ```

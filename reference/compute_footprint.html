@@ -161,7 +161,7 @@ length as <code>x_vec</code>.</p></dd>
 
 
 <dt id="arg-labels">labels<a class="anchor" aria-label="anchor" href="#arg-labels"></a></dt>
-<dd><p>Tibble with <code>area_code</code> and <code>item_cbs_code</code>
+<dd><p>Tibble with <code>polity_code</code> and <code>item_cbs_code</code>
 mapping row/column indices to their meaning. From
 <code><a href="build_io_model.html">build_io_model()</a></code>.</p></dd>
 
@@ -237,11 +237,11 @@ opt-in but never silent when requested.</p></dd>
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble with footprint results containing:</p><ul><li><p><code>origin_area</code>: Country where the pressure occurs.</p></li>
-<li><p><code>origin_polity_code</code>: WHEP polity for <code>origin_area</code>.</p></li>
+    <p>A tibble with footprint results containing:</p><ul><li><p><code>origin_polity_code</code>: WHEP polity where the pressure occurs.</p></li>
+<li><p><code>origin_polity_name</code>, <code>origin_polity_has_geometry</code>: Polity metadata.</p></li>
 <li><p><code>origin_item</code>: Item causing the pressure.</p></li>
-<li><p><code>target_area</code>: Country consuming the product.</p></li>
-<li><p><code>target_polity_code</code>: WHEP polity for <code>target_area</code>.</p></li>
+<li><p><code>target_polity_code</code>: WHEP polity consuming the product.</p></li>
+<li><p><code>target_polity_name</code>, <code>target_polity_has_geometry</code>: Polity metadata.</p></li>
 <li><p><code>target_item</code>: Item consumed.</p></li>
 <li><p><code>target_fd</code>: Demand category (e.g. <code>"food"</code>). Only
 present when <code>fd_labels</code> is provided.</p></li>
@@ -261,7 +261,7 @@ present when <code>fd_labels</code> is provided.</p></li>
 <span class="r-in"><span><span class="va">y_mat</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">85</span>, <span class="fl">195</span><span class="op">)</span>, ncol <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">extensions</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">50</span>, <span class="fl">30</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">labels</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  area_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1L</span>, <span class="fl">1L</span><span class="op">)</span>,</span></span>
+<span class="r-in"><span>  polity_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"ARM-1991-2025"</span>, <span class="st">"ARM-1991-2025"</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  item_cbs_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1L</span>, <span class="fl">2L</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span></span></span>
@@ -273,13 +273,12 @@ present when <code>fd_labels</code> is provided.</p></li>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> Computing multiplier matrix...</span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> Computing footprints...</span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BB00;">✔</span> Footprint complete: 2 non-zero flows.</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 2 × 12</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   origin_area origin_polity_code origin_polity_name origin_polity_has_geometry</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>              <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>              <span style="color: #949494; font-style: italic;">&lt;lgl&gt;</span>                     </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>           1 ARM-1991-2025      Armenia            TRUE                      </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>           1 ARM-1991-2025      Armenia            TRUE                      </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 8 more variables: origin_item &lt;int&gt;, target_area &lt;int&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   target_polity_code &lt;chr&gt;, target_polity_name &lt;chr&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 2 × 10</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   origin_polity_code origin_polity_name origin_polity_has_geometry origin_item</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>              <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>              <span style="color: #949494; font-style: italic;">&lt;lgl&gt;</span>                            <span style="color: #949494; font-style: italic;">&lt;int&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> ARM-1991-2025      Armenia            TRUE                                 1</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span> ARM-1991-2025      Armenia            TRUE                                 2</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 6 more variables: target_polity_code &lt;chr&gt;, target_polity_name &lt;chr&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   target_polity_has_geometry &lt;lgl&gt;, target_item &lt;int&gt;, value &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_a_denominator &lt;chr&gt;</span></span>
 <span class="r-in"><span></span></span>
@@ -295,13 +294,12 @@ present when <code>fd_labels</code> is provided.</p></li>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> Sparse solve path (no dense Leontief inverse).</span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> Computing footprints...</span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BB00;">✔</span> Footprint complete: 2 non-zero flows.</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 2 × 12</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   origin_area origin_polity_code origin_polity_name origin_polity_has_geometry</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>              <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>              <span style="color: #949494; font-style: italic;">&lt;lgl&gt;</span>                     </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>           1 ARM-1991-2025      Armenia            TRUE                      </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>           1 ARM-1991-2025      Armenia            TRUE                      </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 8 more variables: origin_item &lt;int&gt;, target_area &lt;int&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   target_polity_code &lt;chr&gt;, target_polity_name &lt;chr&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 2 × 10</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   origin_polity_code origin_polity_name origin_polity_has_geometry origin_item</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>              <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>              <span style="color: #949494; font-style: italic;">&lt;lgl&gt;</span>                            <span style="color: #949494; font-style: italic;">&lt;int&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> ARM-1991-2025      Armenia            TRUE                                 1</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span> ARM-1991-2025      Armenia            TRUE                                 2</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 6 more variables: target_polity_code &lt;chr&gt;, target_polity_name &lt;chr&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   target_polity_has_geometry &lt;lgl&gt;, target_item &lt;int&gt;, value &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_a_denominator &lt;chr&gt;</span></span>
 </code></pre></div>

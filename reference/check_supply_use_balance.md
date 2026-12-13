@@ -66,20 +66,19 @@ A tibble with the key columns present in `cbs` plus:
 ``` r
 get_wide_cbs(example = TRUE) |>
   check_supply_use_balance()
-#> # A tibble: 10 × 14
-#>     year reporting_polity_code area_code item_cbs_code unit       supply     use
-#>    <int> <chr>                     <int>         <dbl> <chr>       <dbl>   <dbl>
-#>  1  1987 COD-1960-2025               250          2106 tonnes 13741247    1.37e7
-#>  2  2012 CHN-1950-2025                41          2633 tonnes   146000    1.50e5
-#>  3  1984 LBR-1847-2025               123          2595 tonnes     3854    5.36e3
-#>  4  1995 CUB-1800-2025                49          2734 tonnes    71524    7.11e4
-#>  5  1961 VEN-1830-2025               236          2620 tonnes    11200    1.12e4
-#>  6  1961 NZL-1840-2025               156          2658 tonnes     6880    6.88e3
-#>  7  1977 NGA-1961-2025               159          2658 tonnes     2220    2.22e3
-#>  8  1982 PAK-1971-2025               165          2633 tonnes       87.5  8.75e1
-#>  9  1995 URY-1828-2025               234          2671 tonnes     4490    4.49e3
-#> 10  1975 AUS-1901-2025                10           677 tonnes     2270    2.27e3
-#> # ℹ 7 more variables: abs_diff <dbl>, rel_diff <dbl>, balanced <lgl>,
-#> #   residuals <dbl>, balance_discrepancy <dbl>, accounting_diff <dbl>,
-#> #   accounting_balanced <lgl>
+#> # A tibble: 10 × 13
+#>     year reporting_polity_code item_cbs_code unit       supply      use abs_diff
+#>    <int> <chr>                         <dbl> <chr>       <dbl>    <dbl>    <dbl>
+#>  1  1987 COD-1960-2025                  2106 tonnes 13741247     1.37e7    41247
+#>  2  2012 CHN-1950-2025                  2633 tonnes   146000     1.50e5     4158
+#>  3  1984 LBR-1847-2025                  2595 tonnes     3854     5.36e3     1503
+#>  4  1995 CUB-1800-2025                  2734 tonnes    71524     7.11e4      407
+#>  5  1961 VEN-1830-2025                  2620 tonnes    11200     1.12e4       23
+#>  6  1961 NZL-1840-2025                  2658 tonnes     6880     6.88e3        3
+#>  7  1977 NGA-1961-2025                  2658 tonnes     2220     2.22e3        2
+#>  8  1982 PAK-1971-2025                  2633 tonnes       87.5   8.75e1        0
+#>  9  1995 URY-1828-2025                  2671 tonnes     4490     4.49e3        0
+#> 10  1975 AUS-1901-2025                   677 tonnes     2270     2.27e3        0
+#> # ℹ 6 more variables: rel_diff <dbl>, balanced <lgl>, residuals <dbl>,
+#> #   balance_discrepancy <dbl>, accounting_diff <dbl>, accounting_balanced <lgl>
 ```

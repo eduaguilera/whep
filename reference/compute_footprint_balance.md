@@ -27,44 +27,48 @@ compute_footprint_balance(production, trade, extension)
 
 - production:
 
-  Tibble with `area_code`, `item_cbs_code` and `value` (quantity
+  Tibble with `polity_code`, `item_cbs_code` and `value` (quantity
   produced).
 
 - trade:
 
-  Tibble with `from_code`, `to_code`, `item_cbs_code` and `value`
-  (quantity exported from `from_code` to `to_code`).
+  Tibble with `polity_code`, `partner_polity_code` (or
+  `from_polity_code`, `to_polity_code`), `item_cbs_code` and `value`
+  (quantity exported from `polity_code` to `partner_polity_code`).
 
 - extension:
 
-  Tibble with `area_code`, `item_cbs_code` and `value` (direct land use
-  of domestic production).
+  Tibble with `polity_code`, `item_cbs_code` and `value` (direct land
+  use of domestic production).
 
 ## Value
 
-A tibble with `area_code` (consuming country), `item_cbs_code`, `value`
+A tibble with `polity_code` (consuming polity), `item_cbs_code`, `value`
 (embodied land in consumption) and `method` (`"land_balance"`).
 
 ## Examples
 
 ``` r
 production <- tibble::tibble(
-  area_code = c(1L, 2L),
+  polity_code = c("ESP-1800-2025", "FRA-1919-2025"),
   item_cbs_code = c(10L, 10L),
   value = c(100, 0)
 )
 trade <- tibble::tibble(
-  from_code = 1L, to_code = 2L, item_cbs_code = 10L, value = 40
+  polity_code = "ESP-1800-2025",
+  partner_polity_code = "FRA-1919-2025",
+  item_cbs_code = 10L,
+  value = 40
 )
 extension <- tibble::tibble(
-  area_code = c(1L, 2L),
+  polity_code = c("ESP-1800-2025", "FRA-1919-2025"),
   item_cbs_code = c(10L, 10L),
   value = c(50, 0)
 )
 compute_footprint_balance(production, trade, extension)
 #> # A tibble: 2 × 4
-#>   area_code item_cbs_code value method      
-#>       <int>         <int> <dbl> <chr>       
-#> 1         1            10    30 land_balance
-#> 2         2            10    20 land_balance
+#>   polity_code   item_cbs_code value method      
+#>   <chr>                 <int> <dbl> <chr>       
+#> 1 ESP-1800-2025            10    30 land_balance
+#> 2 FRA-1919-2025            10    20 land_balance
 ```

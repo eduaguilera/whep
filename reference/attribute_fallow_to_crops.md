@@ -21,45 +21,45 @@ attribute_fallow_to_crops(cropgrids, fallow_total, alloc_weight)
 
 - cropgrids:
 
-  Tibble of national crop areas with columns `area_code`,
+  Tibble of national crop areas with columns `polity_code`,
   `item_cbs_code`, `physical_ha` (cropped physical area),
   `harvested_ha`.
 
 - fallow_total:
 
-  Tibble of reported fallow area with columns `area_code` and
+  Tibble of reported fallow area with columns `polity_code` and
   `fallow_ha`.
 
 - alloc_weight:
 
-  Tibble of `area_code`, `item_cbs_code`, `weight` giving the
-  within-country allocation weight, e.g. from
+  Tibble of `polity_code`, `item_cbs_code`, `weight` giving the
+  within-polity allocation weight, e.g. from
   [`gridded_fallow_weights()`](https://eduaguilera.github.io/whep/reference/gridded_fallow_weights.md).
 
 ## Value
 
-A tibble with `area_code`, `item_cbs_code`, `physical_ha` (cropped
+A tibble with `polity_code`, `item_cbs_code`, `physical_ha` (cropped
 physical area plus attributed fallow), and `harvested_ha`.
 
 ## Examples
 
 ``` r
 cropgrids <- tibble::tribble(
-  ~area_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
-  1L, 2511L, 500, 500,
-  1L, 2807L, 400, 400
+  ~polity_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
+  "ARM-1991-2025", 2511L, 500, 500,
+  "ARM-1991-2025", 2807L, 400, 400
 )
-fallow_total <- tibble::tribble(~area_code, ~fallow_ha, 1L, 200)
+fallow_total <- tibble::tribble(~polity_code, ~fallow_ha, "ARM-1991-2025", 200)
 # all weight on wheat -> the 200 ha reported fallow goes to wheat
 alloc_weight <- tibble::tribble(
-  ~area_code, ~item_cbs_code, ~weight,
-  1L, 2511L, 1,
-  1L, 2807L, 0
+  ~polity_code, ~item_cbs_code, ~weight,
+  "ARM-1991-2025", 2511L, 1,
+  "ARM-1991-2025", 2807L, 0
 )
 attribute_fallow_to_crops(cropgrids, fallow_total, alloc_weight)
 #> # A tibble: 2 × 4
-#>   area_code item_cbs_code physical_ha harvested_ha
-#>       <int>         <int>       <dbl>        <dbl>
-#> 1         1          2511         700          500
-#> 2         1          2807         400          400
+#>   polity_code   item_cbs_code physical_ha harvested_ha
+#>   <chr>                 <int>       <dbl>        <dbl>
+#> 1 ARM-1991-2025          2511         700          500
+#> 2 ARM-1991-2025          2807         400          400
 ```

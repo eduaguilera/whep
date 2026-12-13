@@ -6,8 +6,8 @@ vector that
 expects, ordered to match a single year's `labels` from
 [`build_io_model()`](https://eduaguilera.github.io/whep/reference/build_io_model.md).
 Sectors absent from the extension are filled with zero, and extension
-rows outside the model are dropped. Rows sharing an
-`(area_code, item_cbs_code)` are summed.
+rows outside the model are dropped. Rows sharing a
+`(polity_code, item_cbs_code)` are summed.
 
 ## Usage
 
@@ -19,15 +19,14 @@ align_extension(extension, labels, year, value_col = "impact_u")
 
 - extension:
 
-  Long-format extension tibble with `year`, `area_code` (or
-  `polity_code`), `item_cbs_code` and the column named by `value_col`.
+  Long-format extension tibble with `year`, `polity_code`,
+  `item_cbs_code` and the column named by `value_col`.
 
 - labels:
 
   One year's `labels` tibble from
   [`build_io_model()`](https://eduaguilera.github.io/whep/reference/build_io_model.md),
-  with `area_code` (or `polity_code`), `item_cbs_code` and `index`
-  columns.
+  with `polity_code`, `item_cbs_code` and `index` columns.
 
 - year:
 
@@ -47,13 +46,13 @@ label `index`.
 ``` r
 extension <- tibble::tibble(
   year = 2000L,
-  area_code = 1L,
+  polity_code = "ARM-1991-2025",
   item_cbs_code = 10L,
   impact_u = 5
 )
 labels <- tibble::tibble(
   index = 1:2,
-  area_code = c(1L, 1L),
+  polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
   item_cbs_code = c(10L, 20L)
 )
 align_extension(extension, labels, 2000L)

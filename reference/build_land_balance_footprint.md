@@ -55,17 +55,17 @@ build_land_balance_footprint(
 
 - production:
 
-  Optional production tibble (`area_code`, `item_cbs_code`, `value`);
+  Optional production tibble (`polity_code`, `item_cbs_code`, `value`);
   built when `NULL`.
 
 - trade:
 
-  Optional trade tibble (`from_code`, `to_code`, `item_cbs_code`,
-  `value`); built when `NULL`.
+  Optional trade tibble (`polity_code`, `partner_polity_code`,
+  `item_cbs_code`, `value`); built when `NULL`.
 
 - extension:
 
-  Optional direct-land tibble (`area_code`, `item_cbs_code`, `value`);
+  Optional direct-land tibble (`polity_code`, `item_cbs_code`, `value`);
   built when `NULL`.
 
 - example:
