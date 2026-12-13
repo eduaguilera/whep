@@ -25,10 +25,10 @@ what kind of disagreement a pair carries:
 entities, e.g. area 181 is labelled SRH-1953-1964 (Southern Rhodesia)
 while its LUH2 movement is Zimbabwe's. The label can then overlap a
 sibling area's own published rows.
-&quot;interval&quot;: the same entity in two vintages, e.g. area 238 is labelled
-ETH-1952-1993, which includes Eritrea, while its movement is
-ETH-1993-2025, which does not. The entity name matches and the polygon
-does not, which is the harder class to notice.
+&quot;interval&quot;: the same entity in two vintages, e.g. area 4 (Algeria) is
+labelled DZA-1919-1962, while its movement is DZA-1962-2025. The
+entity name matches and the polygon does not, which is the harder class
+to notice.
 &quot;unmapped_reference&quot;: the area resolves to no polity at
 reference_year at all, so what the movement describes cannot be named.
 
@@ -70,10 +70,10 @@ what kind of disagreement a pair carries:
 entities, e.g. area 181 is labelled SRH-1953-1964 (Southern Rhodesia)
 while its LUH2 movement is Zimbabwe's. The label can then overlap a
 sibling area's own published rows.
-&quot;interval&quot;: the same entity in two vintages, e.g. area 238 is labelled
-ETH-1952-1993, which includes Eritrea, while its movement is
-ETH-1993-2025, which does not. The entity name matches and the polygon
-does not, which is the harder class to notice.
+&quot;interval&quot;: the same entity in two vintages, e.g. area 4 (Algeria) is
+labelled DZA-1919-1962, while its movement is DZA-1962-2025. The
+entity name matches and the polygon does not, which is the harder class
+to notice.
 &quot;unmapped_reference&quot;: the area resolves to no polity at
 reference_year at all, so what the movement describes cannot be named.
 
@@ -151,10 +151,10 @@ what kind of disagreement a pair carries:</p><ul><li><p><code>"entity"</code>: t
 entities, e.g. area 181 is labelled <code>SRH-1953-1964</code> (Southern Rhodesia)
 while its LUH2 movement is Zimbabwe's. The label can then overlap a
 sibling area's own published rows.</p></li>
-<li><p><code>"interval"</code>: the same entity in two vintages, e.g. area 238 is labelled
-<code>ETH-1952-1993</code>, which includes Eritrea, while its movement is
-<code>ETH-1993-2025</code>, which does not. The entity name matches and the polygon
-does not, which is the harder class to notice.</p></li>
+<li><p><code>"interval"</code>: the same entity in two vintages, e.g. area 4 (Algeria) is
+labelled <code>DZA-1919-1962</code>, while its movement is <code>DZA-1962-2025</code>. The
+entity name matches and the polygon does not, which is the harder class
+to notice.</p></li>
 <li><p><code>"unmapped_reference"</code>: the area resolves to no polity at
 <code>reference_year</code> at all, so what the movement describes cannot be named.</p></li>
 </ul><p>The comparison is always against the anchor, whatever
@@ -241,27 +241,25 @@ drift", never "nothing was supplied to look at".</p>
     <div class="section level2">
     <h2 id="see-also">See also<a class="anchor" aria-label="anchor" href="#see-also"></a></h2>
     <div class="dont-index"><p><code><a href="polity_coverage_gaps.html">polity_coverage_gaps()</a></code> for rows attributed to a polity not live
-in their year, <code><a href="polity_mapping_provenance.html">polity_mapping_provenance()</a></code> for which authority a row's
-identity rests on, and <code><a href="polity_bucket_coverage.html">polity_bucket_coverage()</a></code> for buckets that sum
-more than one territory.</p></div>
+in their year, and <code><a href="polity_mapping_provenance.html">polity_mapping_provenance()</a></code> for which authority a
+row's identity rests on.</p></div>
     </div>
 
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
-    <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="co"># Area 238 Ethiopia is the documented case: the 1850 row is labelled</span></span></span>
-<span class="r-in"><span><span class="co"># `ETH-1952-1993`, which includes Eritrea, while its LUH2 growth proxy is</span></span></span>
-<span class="r-in"><span><span class="co"># keyed on present-day `ETH`, which does not.</span></span></span>
+    <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="co"># Area 4 Algeria has historical periods before its present-day interval, so</span></span></span>
+<span class="r-in"><span><span class="co"># a pre-anchor 1850 row resolves differently at the anchor than at 2023.</span></span></span>
 <span class="r-in"><span><span class="fu">polity_anchor_drift</span><span class="op">(</span></span></span>
 <span class="r-in"><span>  <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>    area_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">238L</span>, <span class="fl">238L</span>, <span class="fl">11L</span><span class="op">)</span>,</span></span>
+<span class="r-in"><span>    area_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">4L</span>, <span class="fl">4L</span>, <span class="fl">11L</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>    year <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1850L</span>, <span class="fl">2000L</span>, <span class="fl">1850L</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>    value <span class="op">=</span> <span class="fl">1</span></span></span>
 <span class="r-in"><span>  <span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 9</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   area_code  year anchor_polity_code anchor_polity_name   data_year_polity_code</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>              <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>       238  <span style="text-decoration: underline;">1</span>850 ETH-1952-1993      Ethiopia (1952-1993) ETH-1800-1889        </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   area_code  year anchor_polity_code anchor_polity_name  data_year_polity_code</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>              <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>               <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>         4  <span style="text-decoration: underline;">1</span>850 DZA-1919-1962      Algeria (1919-1962) DZA-1831-1886        </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 4 more variables: reference_polity_code &lt;chr&gt;, reference_polity_name &lt;chr&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   drift_kind &lt;chr&gt;, n_rows &lt;int&gt;</span></span>
 </code></pre></div>

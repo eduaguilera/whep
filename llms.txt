@@ -1020,8 +1020,6 @@ Add name columns in dataframes from their codes or viceversa.
 - [`polity_anchor_drift()`](https://eduaguilera.github.io/whep/reference/polity_anchor_drift.md)
   : Find back-cast rows whose polity label and growth proxy describe
   different territories
-- [`polity_bucket_coverage()`](https://eduaguilera.github.io/whep/reference/polity_bucket_coverage.md)
-  : Report reporting buckets that sum more than one territory
 - [`polity_coverage_gaps()`](https://eduaguilera.github.io/whep/reference/polity_coverage_gaps.md)
   : Find rows attributed to a polity not live in the row's year
 - [`polity_mapping_provenance()`](https://eduaguilera.github.io/whep/reference/polity_mapping_provenance.md)
@@ -1032,10 +1030,6 @@ Add name columns in dataframes from their codes or viceversa.
   : Get area names from area codes
 - [`get_polity_geometries()`](https://eduaguilera.github.io/whep/reference/get_polity_geometries.md)
   : Get WHEP polity geometries
-- [`folded_reporting_areas()`](https://eduaguilera.github.io/whep/reference/folded_reporting_areas.md)
-  : List the reporting areas whose data is folded into another area code
-- [`row_promotion_status()`](https://eduaguilera.github.io/whep/reference/row_promotion_status.md)
-  : Report which Rest-of-World members report under their own territory
 - [`whep_polity_columns`](https://eduaguilera.github.io/whep/reference/whep_polity_columns.md)
   : Polity columns on WHEP outputs
 - [`resolve_polity_label()`](https://eduaguilera.github.io/whep/reference/resolve_polity_label.md)

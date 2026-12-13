@@ -3122,8 +3122,7 @@
   Caledonia to `NCL-1800-2025`, Palestine to `PSE-1948-2025`, and 27
   more. The resolution is year-aware, so a 1950 row and a 2020 row of
   the same area need not agree. The 30 members the upstream map names
-  nowhere stay on `ROW-1850-2025`; the new
-  [`row_promotion_status()`](https://eduaguilera.github.io/whep/reference/row_promotion_status.md)
+  nowhere stay on `ROW-1850-2025`; the new `row_promotion_status()`
   reports which is which and why, splitting them into `own_polity` (31),
   `polity_unmapped` (6 – a live polity exists upstream and only the map
   row is missing) and `no_polity` (24, three of which are not
@@ -3175,12 +3174,12 @@
   `polity_ended` / `polity_not_started`. The floor was applied before
   the span check, so the diagnostic could previously see only 2,664 of
   the 12,208 cells; it now sees all of them, 9,544 of which are new.
-  [`polity_bucket_coverage()`](https://eduaguilera.github.io/whep/reference/polity_bucket_coverage.md)
-  surfaces the same resolver column, so its `bucket_mapping_status`
-  would read `"backcast_anchor"` for a pre-1961 `years =` argument; on
-  the shipped crosswalk no bucket folds more than one polity before
-  1961, so it emits no such row today, and its `coverage` classification
-  is unchanged either way. **No published value changes** – a full
+  `polity_bucket_coverage()` surfaces the same resolver column, so its
+  `bucket_mapping_status` would read `"backcast_anchor"` for a pre-1961
+  `years =` argument; on the shipped crosswalk no bucket folds more than
+  one polity before 1961, so it emits no such row today, and its
+  `coverage` classification is unchanged either way. **No published
+  value changes** – a full
   [`get_primary_production()`](https://eduaguilera.github.io/whep/reference/get_primary_production.md)
   (6,310,390 rows) is
   [`identical()`](https://rdrr.io/r/base/identical.html) across the
@@ -3906,10 +3905,9 @@
   receiving an allocation from 33,614 to 36,226
   ([\#461](https://github.com/eduaguilera/whep/issues/461)).
 
-- **[`polity_bucket_coverage()`](https://eduaguilera.github.io/whep/reference/polity_bucket_coverage.md)
-  reported bucket 206 as a three-way fold in all 65 years and called its
-  label an extent mismatch; both were wrong
-  ([\#414](https://github.com/eduaguilera/whep/issues/414)).** No
+- **`polity_bucket_coverage()` reported bucket 206 as a three-way fold
+  in all 65 years and called its label an extent mismatch; both were
+  wrong ([\#414](https://github.com/eduaguilera/whep/issues/414)).** No
   published value changes — this is a diagnostic and the warning it
   drives.
 
@@ -4538,12 +4536,12 @@
   `faostat-trade-totals` (3,739), `faostat-production` (2,000) and
   `faostat-emissions-livestock` (144). The label is now derived after
   the sum from the **bucket’s own** code — the same polity
-  [`polity_bucket_coverage()`](https://eduaguilera.github.io/whep/reference/polity_bucket_coverage.md)
-  reports and the reporting columns resolve — so one `area_code` has one
-  `area` in one year. Each reader’s total is **unchanged to the digit**
-  and its row count falls by exactly its duplicate-key count.
-  **Published values do move, for bucket 206 only**, because the
-  duplicated keys were mishandled downstream in both directions:
+  `polity_bucket_coverage()` reports and the reporting columns resolve —
+  so one `area_code` has one `area` in one year. Each reader’s total is
+  **unchanged to the digit** and its row count falls by exactly its
+  duplicate-key count. **Published values do move, for bucket 206
+  only**, because the duplicated keys were mishandled downstream in both
+  directions:
   [`build_primary_production()`](https://eduaguilera.github.io/whep/reference/build_primary_production.md)
   changes 1,673 of 6,170,595 keys, all in 2012-2023, and against the raw
   pin the new value is the right one — bucket 206 goats in 2018 were
@@ -4648,20 +4646,20 @@
   over 1961-2023, against 664,412 and 1,775,719 under `"global_mean"`.
   Whether the default should move is left open in whep#415.
 
-- [`folded_reporting_areas()`](https://eduaguilera.github.io/whep/reference/folded_reporting_areas.md)
-  no longer calls all 61 Rest-of-World folds a FABIO convention, because
-  for four of them it is not one. FABIO’s own published region list –
-  `io_codes.csv` of the v1.1 release (Zenodo record 2577067), 192 areas
-  x 125 commodities, the file `inst/scripts/compare_fabio.R` already
-  downloads – gives **153 New Caledonia, 154 North Macedonia, 209
-  Eswatini and 212 Syria** each their own commodity block, distinct from
-  area 999 `RoW`; the FABIO source repository marks all four
-  `current == TRUE`, which is exactly the flag its `replace_RoW()` keeps
-  out of bucket 999. `regions_full` nonetheless gives them `fabio_code`
-  999 while flagging them `cbs` `TRUE`, and Syria is the single largest
-  contributor to the fold (24,426 `faostat-production` rows). Those four
-  now come back as a third `fold_kind`, `"cbs_reporter_folded"`,
-  separating them from the 57 folds FABIO does make; a new
+- `folded_reporting_areas()` no longer calls all 61 Rest-of-World folds
+  a FABIO convention, because for four of them it is not one. FABIO’s
+  own published region list – `io_codes.csv` of the v1.1 release (Zenodo
+  record 2577067), 192 areas x 125 commodities, the file
+  `inst/scripts/compare_fabio.R` already downloads – gives **153 New
+  Caledonia, 154 North Macedonia, 209 Eswatini and 212 Syria** each
+  their own commodity block, distinct from area 999 `RoW`; the FABIO
+  source repository marks all four `current == TRUE`, which is exactly
+  the flag its `replace_RoW()` keeps out of bucket 999. `regions_full`
+  nonetheless gives them `fabio_code` 999 while flagging them `cbs`
+  `TRUE`, and Syria is the single largest contributor to the fold
+  (24,426 `faostat-production` rows). Those four now come back as a
+  third `fold_kind`, `"cbs_reporter_folded"`, separating them from the
+  57 folds FABIO does make; a new
   `options(whep.unfold_rest_of_world = "cbs_reporters")` promotes only
   those four, alongside the existing `TRUE` (equivalently `"all"`) for
   all 61. **No published value changes**: `fabio_code`,
@@ -4780,36 +4778,34 @@
   right is an open decision
   ([\#492](https://github.com/eduaguilera/whep/issues/492)).
 
-- New
-  [`polity_bucket_coverage()`](https://eduaguilera.github.io/whep/reference/polity_bucket_coverage.md)
-  reports every FABIO reporting bucket (`polity_area_code`) that folds
-  more than one polity in a year, and says whether the polity the bucket
-  itself resolves to covers the fold (`"aggregate"`), covers only part
-  of it (`"partial"`), or is absent (`"unlabelled"`). Exactly one bucket
-  in the shipped crosswalk is `"partial"`: 206, which folds FAOSTAT
-  areas 276 Sudan and 277 South Sudan while no live polity means “Sudan
-  and South Sudan”. Measured on real FAOSTAT production for 2015, that
-  bucket carries 53,124,088 t for Sudan plus 14,876,146 t for South
-  Sudan – 21.9% of the bucket – under one polity label.
-  `.aggregate_to_polities()` now warns when it builds such a bucket;
-  silence it with `options(whep.warn_polity_folds = FALSE)`. **No
-  published value changes:** the fold, the numeric bucket and every
-  polity label are exactly as before, and the only new behaviour is the
-  warning and the new function.
+- New `polity_bucket_coverage()` reports every FABIO reporting bucket
+  (`polity_area_code`) that folds more than one polity in a year, and
+  says whether the polity the bucket itself resolves to covers the fold
+  (`"aggregate"`), covers only part of it (`"partial"`), or is absent
+  (`"unlabelled"`). Exactly one bucket in the shipped crosswalk is
+  `"partial"`: 206, which folds FAOSTAT areas 276 Sudan and 277 South
+  Sudan while no live polity means “Sudan and South Sudan”. Measured on
+  real FAOSTAT production for 2015, that bucket carries 53,124,088 t for
+  Sudan plus 14,876,146 t for South Sudan – 21.9% of the bucket – under
+  one polity label. `.aggregate_to_polities()` now warns when it builds
+  such a bucket; silence it with
+  `options(whep.warn_polity_folds = FALSE)`. **No published value
+  changes:** the fold, the numeric bucket and every polity label are
+  exactly as before, and the only new behaviour is the warning and the
+  new function.
 
 - The FABIO Rest-of-World fold is now **reported instead of silent**,
   and the measurement that was blocking a decision on it has been
-  redone. New
-  [`folded_reporting_areas()`](https://eduaguilera.github.io/whep/reference/folded_reporting_areas.md)
-  lists every reporting area whose `polity_area_code` is not its own
-  `area_code`: 61 areas folded into Rest of World, of which 14 carry
-  observed data (Syria 24,426 `faostat-production` rows, Eswatini
-  12,196, Réunion 11,970, Palestine 9,606, the Faroe Islands 2,458 and
-  nine more, 130,103 rows in total), plus 3 successor-state folds (62
-  into 238, 276 and 277 into 206). `.aggregate_to_polities()` now warns
-  per source, naming the areas and the rows it folded, because these
-  areas resolve with `mapping_status == "matched"` and so no coverage
-  count could show them. **No published value changes.**
+  redone. New `folded_reporting_areas()` lists every reporting area
+  whose `polity_area_code` is not its own `area_code`: 61 areas folded
+  into Rest of World, of which 14 carry observed data (Syria 24,426
+  `faostat-production` rows, Eswatini 12,196, Réunion 11,970, Palestine
+  9,606, the Faroe Islands 2,458 and nine more, 130,103 rows in total),
+  plus 3 successor-state folds (62 into 238, 276 and 277 into 206).
+  `.aggregate_to_polities()` now warns per source, naming the areas and
+  the rows it folded, because these areas resolve with
+  `mapping_status == "matched"` and so no coverage count could show
+  them. **No published value changes.**
   `options(whep.unfold_rest_of_world = TRUE)` promotes each member to
   its own code for sensitivity work; it warns on every crosswalk read
   and is not a production mode. Measured on a full-range

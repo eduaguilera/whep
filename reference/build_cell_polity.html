@@ -128,13 +128,9 @@ is silently empty on both sides.</p>
 <p><code>area_key</code> selects which of the two the output carries. It is not a
 fallback: <code>"grid"</code> is the default, reproduces the parquet's own codes
 bit-for-bit, and warns naming the codes that cannot resolve;
-<code>"polity_area"</code> resolves each code to its bucket through
-<a href="polity_area_crosswalk.html">polity_area_crosswalk</a> and re-sums <code>polity_frac</code> within
-<code>(lon, lat, area_code)</code>, so a cell straddling two areas of the same bucket
-stays one row per bucket and each cell's fractions still sum to 1. It
-respects <code>options(whep.unfold_rest_of_world = TRUE)</code> (see
-<code><a href="folded_reporting_areas.html">folded_reporting_areas()</a></code>), so the grid and the national tables agree
-about where a Rest-of-World member's rows belong.</p>
+<code>"polity_area"</code> resolves each code through <a href="polity_area_crosswalk.html">polity_area_crosswalk</a> and
+re-sums <code>polity_frac</code> within <code>(lon, lat, area_code)</code>, keeping each cell's
+fractions summing to 1.</p>
 <p>Under <code>"polity_area"</code> the raw reporting code is <strong>carried, not replaced</strong>:
 the output gains <code>grid_area_code</code> holding the parquet's own code, joined with
 <code>+</code> where a cell's areas collapse into one bucket. So the fold this performs

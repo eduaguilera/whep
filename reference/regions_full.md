@@ -68,17 +68,10 @@ It contains the following columns:
 - `cbs`: Logical CBS dataset membership flag; `TRUE` if the area has a
   commodity balance sheet of its own. 202 areas.
 
-- `fabio_code`: FABIO database numeric code, and the value
-  `polity_area_code` is derived from, so it is the fold instruction as
-  well as a fact about FABIO. It is the area's own `code` for a `cbs`
-  reporter and 999 (Rest of World) otherwise, with seven exceptions: 62
-  -\> 238, 276 -\> 206 and 277 -\> 206 are successor-state folds, and
-  153, 154, 209 and 212 are `cbs` reporters folded into 999 anyway.
-  Those four are a contradiction inside this table – FABIO's own
-  published region list enumerates all four as regions of their own –
-  left standing because correcting it would move published values. See
-  [folded_reporting_areas](https://eduaguilera.github.io/whep/reference/folded_reporting_areas.md)
-  and issue 556.
+- `fabio_code`: FABIO database numeric code, retained strictly for
+  Boundary-2 FABIO export projection (Policies 2 & 3). Internal
+  computation keeps every reporting area unfolded
+  (`polity_area_code == code`).
 
 - `ADB_Region`: Asian Development Bank region.
 
@@ -181,12 +174,12 @@ head(regions_full)
 #> # A tibble: 6 × 38
 #>   legacy_polity_prefix polity_name      V1  code iso3c FAOSTAT_name EU27  name  
 #>   <chr>                <chr>         <dbl> <int> <chr> <chr>        <lgl> <chr> 
-#> 1 ROW                  Rest of World    30    30 ATA   NA           FALSE Antar…
+#> 1 NA                   NA               30    30 ATA   NA           FALSE Antar…
 #> 2 NA                   NA              259   351 NA    China        FALSE China 
-#> 3 ROW                  Rest of World   149   152 NTZ   NA           FALSE Neutr…
-#> 4 ROW                  Rest of World   245   254 OXY   NA           FALSE Other…
+#> 3 NA                   NA              149   152 NTZ   NA           FALSE Neutr…
+#> 4 NA                   NA              245   254 OXY   NA           FALSE Other…
 #> 5 ROW                  Rest of World   260   999 ROW   NA           FALSE RoW   
-#> 6 ROW                  Rest of World   244   252 UXY   NA           FALSE Unspe…
+#> 6 NA                   NA              244   252 UXY   NA           FALSE Unspe…
 #> # ℹ 30 more variables: eia <chr>, iea <chr>, water_code <dbl>,
 #> #   water_area <chr>, baci <dbl>, fish <dbl>, region_code <dbl>, cbs <lgl>,
 #> #   fabio_code <dbl>, ADB_Region <chr>, region <chr>, uISO3c <dbl>,

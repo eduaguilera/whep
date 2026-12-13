@@ -24,7 +24,6 @@ cbs_options(
   tobacco_leaf_use = .tobacco_leaf_use_choices(),
   fbs_trade_basis = .fbs_trade_basis_choices(),
   residue_backcast = .cbs_residue_backcast_choices(),
-  bucket_coverage = .cbs_coverage_choices(),
   method_cbs_account = c("source", "balance_residual")
 )
 ```
@@ -363,9 +362,8 @@ cbs_options(
   `"member_sum"` grows it on the summed population and agricultural land
   of those members, the territory its rows describe, and grows its
   residue along the summed crops of those members (see
-  `residue_backcast`). This holds whatever
-  `options(whep.unfold_rest_of_world)` is set to. `"none"` gives it no
-  proxy, so its series starts in 1961.
+  `residue_backcast`). `"none"` gives it no proxy, so its series starts
+  in 1961.
 
   **The default moves published values**, for area 999 before 1961 only.
   Measured on a real 1955-1965 build with the default
@@ -624,32 +622,6 @@ cbs_options(
   `stock_variation` over all items moves from -3,057 / -3,222 Mt to -751
   / -723 Mt. No 1961-or-later value and no other item moves.
 
-- bucket_coverage:
-
-  How to handle a balance source reporting only some active members of a
-  bucket: `"complete_sources"` (default) excludes that source's
-  bucket-year before selection. The existing interpolation of the
-  bucket's complete-territory destiny shares, then world-share
-  estimation, supplies the balance. `"world_shares"` also excludes
-  partial sources but explicitly uses the same-year/item world destiny
-  shares for the affected bucket-years instead of their temporal
-  anchors. Affected bucket-years are excluded from the donors; this
-  method aborts when no positive same-year/item donor profile exists.
-  Both methods retain the structural feed allocation for processing
-  residues. The default is provisional: FAO (2017), *Guidelines for the
-  Compilation of Food Balance Sheets* (140-page UNSIAP edition),
-  sections 3.4.2.1-2, pp. 53-54, supports imputation and source flags
-  but does not prescribe this bucket policy. Both methods retain
-  production and the published geography. `method_cbs_coverage` records
-  the policy on affected bucket-years; `"reported_members"` means no
-  partial source was detected. The `cbs_coverage_log` attribute records
-  each partial source and member sets. `"not_checked"` marks inputs
-  without member metadata, including `.fixed_data`. This is a
-  bucket-year coverage check, not an item-level completeness guarantee.
-  The world-share estimate clears non-production FAOSTAT flags on
-  affected bucket-years: a source status is not an observation status
-  for the estimated bucket.
-
 - method_cbs_account:
 
   How the published balance books FAOSTAT's stock change, losses,
@@ -754,9 +726,6 @@ cbs_options()
 #> 
 #> $residue_backcast
 #> [1] "own_method"
-#> 
-#> $bucket_coverage
-#> [1] "complete_sources"
 #> 
 #> $method_cbs_account
 #> [1] "source"

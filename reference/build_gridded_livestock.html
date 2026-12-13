@@ -427,12 +427,9 @@ result (whep#582).</p>
 <p><code>area_key</code> selects which of the two the output carries. It is not a
 fallback: <code>"grid"</code> is the default, reproduces today's codes
 bit-for-bit, and warns naming the codes that cannot join;
-<code>"polity_area"</code> resolves each code to its bucket through
-<a href="polity_area_crosswalk.html">polity_area_crosswalk</a> before the polity columns are attached, so
-<code>area_code</code> and <code>polity_area_code</code> agree in every row. It respects
-<code>options(whep.unfold_rest_of_world)</code> (see <code><a href="folded_reporting_areas.html">folded_reporting_areas()</a></code>),
-so the output and the national tables agree about where a Rest-of-World
-member's rows belong.</p>
+<code>"polity_area"</code> resolves each code through <a href="polity_area_crosswalk.html">polity_area_crosswalk</a> before
+the polity columns are attached, so <code>area_code</code> and <code>polity_area_code</code> agree
+in every row.</p>
 <p>Under <code>"polity_area"</code> the raw reporting code is <strong>carried, not
 replaced</strong>: the output gains <code>grid_area_code</code>, joined with <code>+</code> where two
 reporting areas of one bucket meet in a cell and their rows collapse. So

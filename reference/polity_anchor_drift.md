@@ -33,10 +33,10 @@ what kind of disagreement a pair carries:
   Rhodesia) while its LUH2 movement is Zimbabwe's. The label can then
   overlap a sibling area's own published rows.
 
-- `"interval"`: the same entity in two vintages, e.g. area 238 is
-  labelled `ETH-1952-1993`, which includes Eritrea, while its movement
-  is `ETH-1993-2025`, which does not. The entity name matches and the
-  polygon does not, which is the harder class to notice.
+- `"interval"`: the same entity in two vintages, e.g. area 4 (Algeria)
+  is labelled `DZA-1919-1962`, while its movement is `DZA-1962-2025`.
+  The entity name matches and the polygon does not, which is the harder
+  class to notice.
 
 - `"unmapped_reference"`: the area resolves to no polity at
   `reference_year` at all, so what the movement describes cannot be
@@ -134,29 +134,26 @@ at".
 ## See also
 
 [`polity_coverage_gaps()`](https://eduaguilera.github.io/whep/reference/polity_coverage_gaps.md)
-for rows attributed to a polity not live in their year,
+for rows attributed to a polity not live in their year, and
 [`polity_mapping_provenance()`](https://eduaguilera.github.io/whep/reference/polity_mapping_provenance.md)
-for which authority a row's identity rests on, and
-[`polity_bucket_coverage()`](https://eduaguilera.github.io/whep/reference/polity_bucket_coverage.md)
-for buckets that sum more than one territory.
+for which authority a row's identity rests on.
 
 ## Examples
 
 ``` r
-# Area 238 Ethiopia is the documented case: the 1850 row is labelled
-# `ETH-1952-1993`, which includes Eritrea, while its LUH2 growth proxy is
-# keyed on present-day `ETH`, which does not.
+# Area 4 Algeria has historical periods before its present-day interval, so
+# a pre-anchor 1850 row resolves differently at the anchor than at 2023.
 polity_anchor_drift(
   tibble::tibble(
-    area_code = c(238L, 238L, 11L),
+    area_code = c(4L, 4L, 11L),
     year = c(1850L, 2000L, 1850L),
     value = 1
   )
 )
 #> # A tibble: 1 × 9
-#>   area_code  year anchor_polity_code anchor_polity_name   data_year_polity_code
-#>       <int> <int> <chr>              <chr>                <chr>                
-#> 1       238  1850 ETH-1952-1993      Ethiopia (1952-1993) ETH-1800-1889        
+#>   area_code  year anchor_polity_code anchor_polity_name  data_year_polity_code
+#>       <int> <int> <chr>              <chr>               <chr>                
+#> 1         4  1850 DZA-1919-1962      Algeria (1919-1962) DZA-1831-1886        
 #> # ℹ 4 more variables: reference_polity_code <chr>, reference_polity_name <chr>,
 #> #   drift_kind <chr>, n_rows <int>
 ```

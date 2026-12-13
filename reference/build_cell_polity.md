@@ -82,15 +82,10 @@ national data at all: the join is silently empty on both sides.
 `area_key` selects which of the two the output carries. It is not a
 fallback: `"grid"` is the default, reproduces the parquet's own codes
 bit-for-bit, and warns naming the codes that cannot resolve;
-`"polity_area"` resolves each code to its bucket through
+`"polity_area"` resolves each code through
 [polity_area_crosswalk](https://eduaguilera.github.io/whep/reference/polity_area_crosswalk.md)
-and re-sums `polity_frac` within `(lon, lat, area_code)`, so a cell
-straddling two areas of the same bucket stays one row per bucket and
-each cell's fractions still sum to 1. It respects
-`options(whep.unfold_rest_of_world = TRUE)` (see
-[`folded_reporting_areas()`](https://eduaguilera.github.io/whep/reference/folded_reporting_areas.md)),
-so the grid and the national tables agree about where a Rest-of-World
-member's rows belong.
+and re-sums `polity_frac` within `(lon, lat, area_code)`, keeping each
+cell's fractions summing to 1.
 
 Under `"polity_area"` the raw reporting code is **carried, not
 replaced**: the output gains `grid_area_code` holding the parquet's own

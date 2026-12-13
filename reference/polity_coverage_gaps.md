@@ -103,9 +103,8 @@ the intended state.
 
 [`add_polity_code()`](https://eduaguilera.github.io/whep/reference/add_polity_code.md)
 for the resolution itself,
-[`polity_bucket_coverage()`](https://eduaguilera.github.io/whep/reference/polity_bucket_coverage.md)
-for the related question of which buckets sum more than one territory,
-and whether their label covers the sum, and
+[`polity_mapping_provenance()`](https://eduaguilera.github.io/whep/reference/polity_mapping_provenance.md)
+for which authority a resolved identity rests on, and
 [`polity_anchor_drift()`](https://eduaguilera.github.io/whep/reference/polity_anchor_drift.md)
 for the narrower question of whether a back-cast row's label describes
 the same territory its growth proxy was measured on.
@@ -128,6 +127,6 @@ polity_coverage_gaps(
 #>   area_code  year polity_code   polity_name    polity_start_year polity_end_year
 #>       <int> <int> <chr>         <chr>                      <int>           <int>
 #> 1        51  2015 F51-1947-1993 Czechoslovaki…              1947            1993
-#> 2       238  1850 ETH-1952-1993 Ethiopia (195…              1952            1993
+#> 2       238  1850 ETH-1993-2025 Ethiopia                    1993            2025
 #> # ℹ 2 more variables: gap_kind <chr>, n_rows <int>
 ```

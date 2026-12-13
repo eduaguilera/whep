@@ -84,15 +84,9 @@ current reporting polity has a polygon.</p></li>
 <li><p><code>region_code</code>: Numeric regional code.</p></li>
 <li><p><code>cbs</code>: Logical CBS dataset membership flag; <code>TRUE</code> if the area has a
 commodity balance sheet of its own. 202 areas.</p></li>
-<li><p><code>fabio_code</code>: FABIO database numeric code, and the value
-<code>polity_area_code</code> is derived from, so it is the fold instruction as well
-as a fact about FABIO. It is the area's own <code>code</code> for a <code>cbs</code> reporter and
-999 (Rest of World) otherwise, with seven exceptions: 62 -&gt; 238, 276 -&gt; 206
-and 277 -&gt; 206 are successor-state folds, and 153, 154, 209 and 212 are
-<code>cbs</code> reporters folded into 999 anyway. Those four are a contradiction
-inside this table – FABIO's own published region list enumerates all four
-as regions of their own – left standing because correcting it would move
-published values. See <a href="folded_reporting_areas.html">folded_reporting_areas</a> and issue 556.</p></li>
+<li><p><code>fabio_code</code>: FABIO database numeric code, retained strictly for Boundary-2
+FABIO export projection (Policies 2 &amp; 3). Internal computation keeps every
+reporting area unfolded (<code>polity_area_code == code</code>).</p></li>
 <li><p><code>ADB_Region</code>: Asian Development Bank region.</p></li>
 <li><p><code>region</code>: General world region.</p></li>
 <li><p><code>uISO3c</code>: UN M49 numeric code.</p></li>
@@ -172,12 +166,12 @@ consumer was dropped in whep#386.</p>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 6 × 38</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   legacy_polity_prefix polity_name      V1  code iso3c FAOSTAT_name EU27  name  </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>        <span style="color: #949494; font-style: italic;">&lt;lgl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span> </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> ROW                  Rest of World    30    30 ATA   <span style="color: #BB0000;">NA</span>           FALSE Antar…</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> <span style="color: #BB0000;">NA</span>                   <span style="color: #BB0000;">NA</span>               30    30 ATA   <span style="color: #BB0000;">NA</span>           FALSE Antar…</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span> <span style="color: #BB0000;">NA</span>                   <span style="color: #BB0000;">NA</span>              259   351 <span style="color: #BB0000;">NA</span>    China        FALSE China </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span> ROW                  Rest of World   149   152 NTZ   <span style="color: #BB0000;">NA</span>           FALSE Neutr…</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">4</span> ROW                  Rest of World   245   254 OXY   <span style="color: #BB0000;">NA</span>           FALSE Other…</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span> <span style="color: #BB0000;">NA</span>                   <span style="color: #BB0000;">NA</span>              149   152 NTZ   <span style="color: #BB0000;">NA</span>           FALSE Neutr…</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">4</span> <span style="color: #BB0000;">NA</span>                   <span style="color: #BB0000;">NA</span>              245   254 OXY   <span style="color: #BB0000;">NA</span>           FALSE Other…</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">5</span> ROW                  Rest of World   260   999 ROW   <span style="color: #BB0000;">NA</span>           FALSE RoW   </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">6</span> ROW                  Rest of World   244   252 UXY   <span style="color: #BB0000;">NA</span>           FALSE Unspe…</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">6</span> <span style="color: #BB0000;">NA</span>                   <span style="color: #BB0000;">NA</span>              244   252 UXY   <span style="color: #BB0000;">NA</span>           FALSE Unspe…</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 30 more variables: eia &lt;chr&gt;, iea &lt;chr&gt;, water_code &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   water_area &lt;chr&gt;, baci &lt;dbl&gt;, fish &lt;dbl&gt;, region_code &lt;dbl&gt;, cbs &lt;lgl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   fabio_code &lt;dbl&gt;, ADB_Region &lt;chr&gt;, region &lt;chr&gt;, uISO3c &lt;dbl&gt;,</span></span>

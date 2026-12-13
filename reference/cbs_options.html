@@ -66,7 +66,6 @@ instead of 17 individual flags.</p>
 <span>  tobacco_leaf_use <span class="op">=</span> <span class="fu">.tobacco_leaf_use_choices</span><span class="op">(</span><span class="op">)</span>,</span>
 <span>  fbs_trade_basis <span class="op">=</span> <span class="fu">.fbs_trade_basis_choices</span><span class="op">(</span><span class="op">)</span>,</span>
 <span>  residue_backcast <span class="op">=</span> <span class="fu">.cbs_residue_backcast_choices</span><span class="op">(</span><span class="op">)</span>,</span>
-<span>  bucket_coverage <span class="op">=</span> <span class="fu">.cbs_coverage_choices</span><span class="op">(</span><span class="op">)</span>,</span>
 <span>  method_cbs_account <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"source"</span>, <span class="st">"balance_residual"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
@@ -385,8 +384,7 @@ it directly. Its rows are crop residues from the <code>crop_residues</code> pin,
 which books all of FABIO's Rest-of-World members on one label.</p>
 <p><code>"member_sum"</code> grows it on the summed population and agricultural land
 of those members, the territory its rows describe, and grows its residue
-along the summed crops of those members (see <code>residue_backcast</code>). This
-holds whatever <code>options(whep.unfold_rest_of_world)</code> is set to. <code>"none"</code>
+along the summed crops of those members (see <code>residue_backcast</code>). <code>"none"</code>
 gives it no proxy, so its series starts in 1961.</p>
 <p><strong>The default moves published values</strong>, for area 999 before 1961 only.
 Measured on a real 1955-1965 build with the default <code>residue_backcast</code>,
@@ -624,31 +622,6 @@ World <code>stock_variation</code> over all items moves from -3,057 / -3,222 Mt 
 -751 / -723 Mt. No 1961-or-later value and no other item moves.</p></dd>
 
 
-<dt id="arg-bucket-coverage">bucket_coverage<a class="anchor" aria-label="anchor" href="#arg-bucket-coverage"></a></dt>
-<dd><p>How to handle a balance source reporting only some
-active members of a bucket: <code>"complete_sources"</code> (default) excludes that
-source's bucket-year before selection. The existing interpolation of the
-bucket's complete-territory destiny shares, then world-share estimation,
-supplies the balance. <code>"world_shares"</code> also excludes partial sources but
-explicitly uses the same-year/item world destiny shares for the affected
-bucket-years instead of their temporal anchors. Affected bucket-years
-are excluded from the donors; this method aborts when no positive
-same-year/item donor profile exists. Both methods retain the structural
-feed allocation for processing residues. The default is provisional:
-FAO (2017), <em>Guidelines for the Compilation of Food Balance Sheets</em>
-(140-page UNSIAP edition), sections 3.4.2.1-2, pp. 53-54,
-supports imputation and source flags but does not prescribe this bucket
-policy. Both methods retain production and the published geography.
-<code>method_cbs_coverage</code> records the policy on affected bucket-years;
-<code>"reported_members"</code> means no partial source was detected. The
-<code>cbs_coverage_log</code> attribute records each partial source and member sets.
-<code>"not_checked"</code> marks inputs without member metadata, including
-<code>.fixed_data</code>. This is a bucket-year coverage check, not an item-level
-completeness guarantee. The world-share estimate clears non-production
-FAOSTAT flags on affected bucket-years: a source status is not an
-observation status for the estimated bucket.</p></dd>
-
-
 <dt id="arg-method-cbs-account">method_cbs_account<a class="anchor" aria-label="anchor" href="#arg-method-cbs-account"></a></dt>
 <dd><p>How the published balance books FAOSTAT's
 stock change, losses, residuals and tourist consumption. The
@@ -746,9 +719,6 @@ moves 2,945 production keys at 2015-2020 (49.4 Mt in absolute value, net
 <span class="r-out co"><span class="r-pr">#&gt;</span> </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> $residue_backcast</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> [1] "own_method"</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> $bucket_coverage</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> [1] "complete_sources"</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> $method_cbs_account</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> [1] "source"</span>

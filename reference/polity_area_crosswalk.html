@@ -65,7 +65,9 @@ the pair shipped as <code>reporting_polity_code</code>/<code>reporting_polity_na
 package's own names for a real periodized polity (see
 <a href="whep_polity_columns.html">whep_polity_columns</a>), which is exactly the trap #687 removed from
 <a href="regions_full.html">regions_full</a>.</p></li>
-<li><p><code>polity_area_code</code>: Numeric area code retained for WHEP matrix workflows.</p></li>
+<li><p><code>polity_area_code</code>: Numeric area code, permanently equal to <code>area_code</code>
+for every reporting area (Policies 2 &amp; 4, whep#680). <code>fabio_code</code> is
+retained strictly for Boundary-2 FABIO export projection.</p></li>
 <li><p><code>polity_code</code>, <code>polity_name</code>: Matched WHEP polity, or <code>NA</code> for
 statistical composites that are not real polities.</p></li>
 <li><p><code>polity_start_year</code>, <code>polity_end_year</code>: Validity interval for the matched
@@ -80,34 +82,23 @@ year past the territorial span.</p></li>
 <code>"upstream_map"</code> for the published <code>whep-polities</code> FAOSTAT area map, which
 is the authority for the years FAOSTAT reports; <code>"prefix_outside_map"</code> for a
 period of a mapped area lying outside every span the map declares, kept so
-sources reported under their own historical borders still resolve;
-<code>"fabio_row_fold"</code> where FABIO collapses the area into its Rest-of-World
-bucket; <code>"prefix_fallback"</code> where the map covers the area not at all and the
-mapping is inferred from the polity-code prefix;
-<code>"whep_bucket_aggregate"</code> for a row that answers for an aggregation
-<strong>bucket</strong> rather than for a reporting area, described below.</p></li>
+sources reported under their own historical borders still resolve; and
+<code>"prefix_fallback"</code> where the map covers the area not at all and the
+mapping is inferred from the polity-code prefix.</p></li>
 <li><p><code>map_year_start</code>, <code>map_year_end</code>: Inclusive reporting years the upstream map
 assigns to this area-polity pair, <code>NA</code> unless <code>mapping_source</code> is
 <code>"upstream_map"</code>.</p></li>
 <li><p><code>map_match_route</code>: Upstream's record of how it decided the row
 (<code>"iso-equal"</code>, <code>"registry"</code>, <code>"manual-route"</code>, <code>"manual-replace"</code>,
-<code>"manual-span"</code>), <code>NA</code> unless <code>mapping_source</code> is <code>"upstream_map"</code>.</p></li>
-<li><p><code>applies_from_year</code>: First year the row answers for, when that is later
-than <code>polity_start_year</code>. <code>NA</code> on every row that answers for a reporting
-area, whose lower bound is the polity's own start – a row that exists must
-resolve, so area 276 answers <code>SDN-2011-2025</code> from 2011 even though upstream
-begins reporting the area in 2012. It is non-<code>NA</code> only on a
-<code>"whep_bucket_aggregate"</code> row, where it is the first year the bucket
-actually sums more than one reporting area.</p></li>
+<code>"manual-territory"</code>), <code>NA</code> unless <code>mapping_source</code> is <code>"upstream_map"</code>.</p></li>
 <li><p><code>mapping_status</code>: Whether a polity was found, <strong>not</strong> how much to trust it.
 <code>"matched"</code> when a live polity resolved; <code>"manual"</code> when the decision was
 curated by hand, either by upstream (a <code>manual-*</code> <code>map_match_route</code>) or by
 this package's own area-prefix overrides; <code>"unmapped"</code> when no real polity
-is available, which is FAOSTAT area 351 "China" alone, deliberately left
-unmapped so it cannot double-count its own components; and
-<code>"not_a_reporting_area"</code> for a territory that carries no FAOSTAT/FABIO area
-at all, which has <code>NA</code> in both <code>area_code</code> and <code>polity_area_code</code> and so
-can never be joined to reported data.</p></li>
+is available (FAOSTAT area 351 "China" and uninhabited/adjustment codes);
+and <code>"not_a_reporting_area"</code> for a territory that carries no FAOSTAT/FABIO
+area at all, which has <code>NA</code> in both <code>area_code</code> and <code>polity_area_code</code> and
+so can never be joined to reported data.</p></li>
 <li><p><code>mapping_note</code>: Explanation for manual, unmapped and non-reporting rows.</p></li>
 </ul></div>
     <div class="section level2">
@@ -121,98 +112,17 @@ can never be joined to reported data.</p></li>
 
 
 <p>This is a <strong>contract</strong>, asserted by the test suite over the full reporting
-era, not an accident of the current snapshot: every <code>(area_code, year)</code> that
-resolves at all resolves to exactly <strong>one</strong> <code>polity_code</code>, over 17,184
-resolving pairs and 306 polities. A join that
-carries both columns is therefore already polity-correct, whether or not it
-names a polity, and the territorial identity is recoverable from the numeric
-code rather than lost by it.</p>
-<p>The one enumerated exception is FAOSTAT area 7 (Angola) in 1975, where
-<code>ANG-1905-1975</code> records no successor upstream and so is widened by a year
-into <code>AGO-1975-2025</code>'s first year. Resolution still returns <code>AGO-1975-2025</code>
-there, but by row order rather than by the data. See #683.</p>
-    </div>
-    <div class="section level2">
-    <h2 id="polity-area-code-is-a-bucket-and-does-not-carry-the-contract"><code>polity_area_code</code> is a bucket, and does not carry the contract<a class="anchor" aria-label="anchor" href="#polity-area-code-is-a-bucket-and-does-not-carry-the-contract"></a></h2>
-
-
-<p><code>polity_area_code</code> is the key rows are <strong>aggregated on</strong> for the matrix
-workflows, and several <code>area_code</code> values can share one. Where a bucket has
-one member, or its members agree, <code>(polity_area_code, year)</code> recovers the
-polity too. Over 1961-2025 exactly one bucket does not: <strong>206</strong>, which holds
-Sudan (former) 206, Sudan 276 and South Sudan 277 and answers with three
-polities in all 65 reported years. See #414. To say which territory a row
-belongs to, read this table's own <code>polity_code</code>, or resolve through
-<code><a href="add_polity_code.html">add_polity_code()</a></code>; do not infer it from the bucket. In a WHEP <em>output</em> the
-same answer is <code>reporting_polity_code</code>, materialised from this table's
-<code>polity_code</code>. This table carries no column of that name, and
-<code>legacy_polity_prefix</code> is not a substitute for one (#711).</p>
-    </div>
-    <div class="section level2">
-    <h2 id="a-bucket-that-sums-two-territories-gets-a-polity-that-means-both">A bucket that sums two territories gets a polity that means both<a class="anchor" aria-label="anchor" href="#a-bucket-that-sums-two-territories-gets-a-polity-that-means-both"></a></h2>
-
-
-<p>Every other row here answers for a <strong>reporting area</strong>, because that is what
-upstream's map is about. Bucket 206 from 2012 is the one place that is not
-enough: FAOSTAT reports area 206 through 2011 and areas 276/277 from 2012,
-WHEP sums the two successors back into bucket 206, and the bucket's own code
-had nothing later than <code>SUD-1956-2011</code> to answer with – a polity that ended
-at the secession, reported <code>out_of_span</code> on every post-2011 row (#414).</p>
-<p>Upstream now publishes the entity that means the sum, <code>F206-2011-2025</code>
-"Sudan and South Sudan (combined reporting)", <code>aggregate</code>, with a constructed
-polygon, on the same <code>F&lt;area&gt;</code> naming as <code>F237-1954-1975</code> (Vietnam) and
-<code>F249-1918-1990</code> (Yemen). It has no map row, correctly: as a claim about the
-reporting area it would be false. <code>data-raw/table_mappings.R</code> therefore adds
-one row per bucket that genuinely sums several territories and has no
-aggregate label of its own, deriving both the bucket-years and the polity
-from the two upstream tables rather than naming either by hand (#860).</p>
-<p>The row answers from <code>applies_from_year</code> (2012), not from the polity's own
-2011 start: at 2011 bucket 206 is still area 206 reporting alone, and
-upstream's map decides that year. So <code>(206, 2011)</code> stays <code>SUD-1956-2011</code> and
-only the years the bucket really is a two-territory sum move.</p>
-<p>The shape is unusual and deliberate: this aggregate is live <strong>at the same
-time as its own members</strong>, since areas 276 and 277 keep reporting
-separately. That is not a defect – <code>BLX-1850-1999</code> coexists with <code>BEL</code> and
-<code>LUX</code> for 149 years – and it makes bucket 206 the first bucket key carrying
-three live polities at once.</p>
-    </div>
-    <div class="section level2">
-    <h2 id="a-bucket-resolves-here-only-because-it-is-also-an-area">A bucket resolves here only because it is also an area<a class="anchor" aria-label="anchor" href="#a-bucket-resolves-here-only-because-it-is-also-an-area"></a></h2>
-
-
-<p>There is one key column, <code>area_code</code>, and callers hand it <strong>two kinds of
-code</strong>: a raw FAOSTAT reporting area, and a <code>polity_area_code</code> aggregation
-bucket – which is what <code>reporting_polity_code</code> is resolved from on every
-summed row. Nothing in a row says which of the two it answers for, and that
-works only because the bucket key space is a <strong>subset</strong> of the area key
-space: every <code>polity_area_code</code> is also an <code>area_code</code> here, in all three
-Rest-of-World modes. A bucket code that were not a reporting area would
-match no row, so the fold would keep its <code>area</code> label through the member
-fallback and lose <code>reporting_polity_code</code> to <code>NA</code> without complaint. The
-subset property is asserted by the test suite rather than assumed.</p>
-<p>A row may legitimately answer in <strong>both</strong> spaces, which is why the two are
-not split. <code>(238, ETH-1952-1993)</code> is the case: as a bucket row it dates
-bucket 238, which sums FAOSTAT area 62 Ethiopia PDR for 1961-1992; as an
-area row it dates FAOSTAT area 238 itself for a historical source reported
-under its own year's borders, which is how 149 historical-trade rows resolve
-at 1961. Marking it for one space would move the other. See #742.</p>
-<p><code>(206, F206-2011-2025)</code> is the one row written <strong>for</strong> the bucket, and it
-answers in the area space too: raw FAOSTAT area 206 for 2012 onwards
-resolves to it. Nothing is misattributed by that, because FAOSTAT emits no
-area-206 row after 2011 – the claim is unexercised rather than false – but
-it is the first row for which the two spaces could be told apart at all,
-which is the column #742 asks for and this table still does not carry.</p>
+era: every <code>(area_code, year)</code> that resolves at all resolves to exactly
+<strong>one</strong> <code>polity_code</code>, and every reporting area keeps its own code
+(<code>polity_area_code == area_code</code>, Policy 2).</p>
     </div>
     <div class="section level2">
     <h2 id="confidence-is-the-pair-not-mapping-status-alone">Confidence is the pair, not <code>mapping_status</code> alone<a class="anchor" aria-label="anchor" href="#confidence-is-the-pair-not-mapping-status-alone"></a></h2>
 
 
-<p><code>"matched"</code> covers outcomes of very different confidence – a curated hit in
-upstream's published FAOSTAT map, a prefix-inferred period outside every span
-that map declares, a prefix guess for an area the map does not cover, and the
-FABIO Rest-of-World fold. <strong><code>mapping_source</code> is the column that separates
-them</strong>, and it is non-<code>NA</code> on every row, so read the two together rather than
-filtering on <code>mapping_status == "matched"</code> and assuming a curated decision:</p>
+<p><code>"matched"</code> covers curated hits in upstream's published FAOSTAT map as well
+as prefix-inferred periods outside the map's spans. <strong><code>mapping_source</code> is
+the column that separates them</strong>, and it is non-<code>NA</code> on every row:</p>
 <p></p><div class="sourceCode r"><pre><code><span><span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/count.html" class="external-link">count</a></span><span class="op">(</span><span class="va">polity_area_crosswalk</span>, <span class="va">mapping_status</span>, <span class="va">mapping_source</span><span class="op">)</span></span></code></pre><p></p></div>
 <p>Curated rows are <code>mapping_source == "upstream_map"</code>; everything a prefix
 decided is <code>"prefix_outside_map"</code> or <code>"prefix_fallback"</code>. Prefix inference
@@ -224,38 +134,10 @@ time, so the two branches cannot disagree about a reported year.</p>
     <h2 id="the-row-space-is-reporting-areas-not-polities">The row space is reporting areas, not polities<a class="anchor" aria-label="anchor" href="#the-row-space-is-reporting-areas-not-polities"></a></h2>
 
 
-<p>This table is <strong>not an index of <a href="polities.html">polities</a></strong>, and reading a missing
-<code>polity_code</code> as a coverage gap is the mistake #875 records. The builder
-starts from the reporting areas of <code>regions_full.csv</code> and asks which polity
-each one names; a polity therefore has a row <strong>only if some reporting area
-names it</strong>. 176 of the 735 live polities have none, because no FAOSTAT or
-FABIO area was ever reported under their territory – 121 national, 33
-colonial, 8 aggregate and the rest smaller units. The 559 that remain are
-exactly the distinct non-<code>NA</code> <code>polity_code</code> values here.</p>
-<p>Absence is structural rather than accidental, and the test suite asserts it:
-not one of the absent aggregate polities carries a <code>legacy_polity_prefix</code>
-any reporting area carries, so the row space has no slot to put them in.
-A polity absent from here is reached by the <strong>label</strong> route instead –
-<code><a href="resolve_polity_label.html">resolve_polity_label()</a></code> over <a href="polity_label_aliases.html">polity_label_aliases</a>, which maps the label a
-historical source writes straight to a polity and needs no area code. That
-is how five of the eight absent aggregates resolve –
-<code>GCT-1919-1956</code> Gold Coast and British Togoland, <code>MASG-1946-1963</code>,
-<code>SYL-1944-1953</code> (all scoped to the <code>fao1952</code> yearbook),
-<code>PAPNG-1920-1949</code> (<code>mitchell</code>) and <code>AOI-1936-1941</code> (any source) – all of
-them pre-FAOSTAT combined reporting units that never had an area code.
-Two more (<code>EGYSUD-1934-1956</code>, <code>CODRU-1922-1960</code>) are upstream
-composed-union identities held for footnote series that fold a colony into
-its metropole, and upstream has registered no label for them yet, so they
-are reachable from neither route by design rather than by omission.</p>
-<p>No absence here can NA an <code>area_code</code> on a polycell, either:
-<code><a href="build_polycell_support.html">build_polycell_support()</a></code> excludes <code>polity_type == "aggregate"</code> by type
-before any lookup runs, so an aggregate emits no polycell to carry one.</p>
-<p><code>F206-2011-2025</code> used to be the one absence that was a real gap, and it is
-filled: it now has a row, keyed on the bucket rather than on a reporting
-area, so <code><a href="polity_bucket_coverage.html">polity_bucket_coverage()</a></code> classifies bucket 206 <code>"aggregate"</code> from
-2012 instead of <code>"predecessor"</code>. See the bucket section above; #742's
-<code>key_role</code> column, which would mark a row as answering in only one of the
-two key spaces, is still open and is not what <code>applies_from_year</code> does.</p>
+<p>This table is <strong>not an index of <a href="polities.html">polities</a></strong>: the builder starts from the
+reporting areas of <code>regions_full.csv</code> and asks which polity each one names.
+Polities that never had a FAOSTAT reporting area are reached via
+<code><a href="resolve_polity_label.html">resolve_polity_label()</a></code> over <a href="polity_label_aliases.html">polity_label_aliases</a>.</p>
     </div>
 
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>
