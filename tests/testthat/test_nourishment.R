@@ -9,18 +9,18 @@
 # band, above the ceiling, and exactly on each boundary.
 .nourish_fixture <- function() {
   tibble::tribble(
-    ~area_code, ~protein_g_cap_day,
-    10L, 30,
-    20L, 70,
-    30L, 100,
-    40L, .protein_floor,
-    50L, .protein_ceiling
+    ~polity_code,    ~protein_g_cap_day,
+    "AUS-1901-2025", 30,
+    "BWA-1966-2025", 70,
+    "ESP-1800-2025", 100,
+    "CHL-1902-2025", .protein_floor,
+    "FRA-1919-2025", .protein_ceiling
   )
 }
 
 testthat::test_that("below-floor supply normalizes below 1 and is Under", {
   out <- whep::normalize_nourishment(.nourish_fixture())
-  a10 <- dplyr::filter(out, area_code == 10)
+  a10 <- dplyr::filter(out, .data$polity_code == "AUS-1901-2025")
   testthat::expect_equal(a10$value_norm, 30 / .protein_floor)
   testthat::expect_lt(a10$value_norm, 1)
   testthat::expect_equal(a10$nourish, "Under")
@@ -28,7 +28,7 @@ testthat::test_that("below-floor supply normalizes below 1 and is Under", {
 
 testthat::test_that("in-band supply normalizes to 1-2 and is Adequate", {
   out <- whep::normalize_nourishment(.nourish_fixture())
-  a20 <- dplyr::filter(out, area_code == 20)
+  a20 <- dplyr::filter(out, .data$polity_code == "BWA-1966-2025")
   expected <- 1 + (70 - .protein_floor) / (.protein_ceiling - .protein_floor)
   testthat::expect_equal(a20$value_norm, expected)
   testthat::expect_gt(a20$value_norm, 1)
@@ -38,7 +38,7 @@ testthat::test_that("in-band supply normalizes to 1-2 and is Adequate", {
 
 testthat::test_that("above-ceiling supply normalizes above 2 and is Over", {
   out <- whep::normalize_nourishment(.nourish_fixture())
-  a30 <- dplyr::filter(out, area_code == 30)
+  a30 <- dplyr::filter(out, .data$polity_code == "ESP-1800-2025")
   testthat::expect_equal(a30$value_norm, 1 + 100 / .protein_ceiling)
   testthat::expect_gt(a30$value_norm, 2)
   testthat::expect_equal(a30$nourish, "Over")
@@ -46,8 +46,8 @@ testthat::test_that("above-ceiling supply normalizes above 2 and is Over", {
 
 testthat::test_that("the exact floor scores 1 (Adequate) and ceiling 2 (Over)", {
   out <- whep::normalize_nourishment(.nourish_fixture())
-  a40 <- dplyr::filter(out, area_code == 40)
-  a50 <- dplyr::filter(out, area_code == 50)
+  a40 <- dplyr::filter(out, .data$polity_code == "CHL-1902-2025")
+  a50 <- dplyr::filter(out, .data$polity_code == "FRA-1919-2025")
   testthat::expect_equal(a40$value_norm, 1)
   testthat::expect_equal(a40$nourish, "Adequate")
   testthat::expect_equal(a50$value_norm, 2)
@@ -102,14 +102,14 @@ testthat::test_that("a data-frame threshold classifies row by row", {
   # can land on different sides, because their demography, inequality, loss and
   # diet quality differ. A flat pair cannot express that.
   supply <- tibble::tribble(
-    ~year, ~area_code, ~protein_g_cap_day,
-    2010L, 10L,        70,
-    2010L, 20L,        70
+    ~year, ~polity_code,    ~protein_g_cap_day,
+    2010L, "AUS-1901-2025", 70,
+    2010L, "BWA-1966-2025", 70
   )
   band <- tibble::tribble(
-    ~year, ~area_code, ~floor_g_cap_day, ~ceiling_g_cap_day,
-    2010L, 10L,        60,               90,
-    2010L, 20L,        75,               95
+    ~year, ~polity_code,    ~floor_g_cap_day, ~ceiling_g_cap_day,
+    2010L, "AUS-1901-2025", 60,               90,
+    2010L, "BWA-1966-2025", 75,               95
   )
   out <- whep::normalize_nourishment(supply, thresholds = band)
   testthat::expect_equal(out$nourish, c("Adequate", "Under"))
@@ -119,12 +119,12 @@ testthat::test_that("a data-frame threshold classifies row by row", {
 
 testthat::test_that("the short floor/ceiling names work too", {
   supply <- tibble::tribble(
-    ~year, ~area_code, ~protein_g_cap_day,
-    2010L, 10L,        70
+    ~year, ~polity_code,    ~protein_g_cap_day,
+    2010L, "AUS-1901-2025", 70
   )
   band <- tibble::tribble(
-    ~year, ~area_code, ~floor, ~ceiling,
-    2010L, 10L,        60,     90
+    ~year, ~polity_code,    ~floor, ~ceiling,
+    2010L, "AUS-1901-2025", 60,     90
   )
   out <- whep::normalize_nourishment(supply, thresholds = band)
   testthat::expect_equal(out$nourish, "Adequate")
@@ -134,13 +134,13 @@ testthat::test_that("a row with no band is NA, not silently flat", {
   # Falling back to the retired flat pair would mix two threshold vintages
   # inside one classification without saying so.
   supply <- tibble::tribble(
-    ~year, ~area_code, ~protein_g_cap_day,
-    2010L, 10L,        70,
-    2010L, 99L,        70
+    ~year, ~polity_code,    ~protein_g_cap_day,
+    2010L, "AUS-1901-2025", 70,
+    2010L, "ISL-1800-2025", 70
   )
   band <- tibble::tribble(
-    ~year, ~area_code, ~floor_g_cap_day, ~ceiling_g_cap_day,
-    2010L, 10L,        60,               90
+    ~year, ~polity_code,    ~floor_g_cap_day, ~ceiling_g_cap_day,
+    2010L, "AUS-1901-2025", 60,               90
   )
   testthat::expect_warning(
     whep::normalize_nourishment(supply, thresholds = band),
@@ -154,13 +154,13 @@ testthat::test_that("a row with no band is NA, not silently flat", {
 
 testthat::test_that("a data frame without bound columns aborts", {
   supply <- tibble::tribble(
-    ~year, ~area_code, ~protein_g_cap_day,
-    2010L, 10L,        70
+    ~year, ~polity_code,    ~protein_g_cap_day,
+    2010L, "AUS-1901-2025", 70
   )
   testthat::expect_error(
     whep::normalize_nourishment(
       supply,
-      thresholds = tibble::tribble(~year, ~area_code, 2010L, 10L)
+      thresholds = tibble::tribble(~year, ~polity_code, 2010L, "AUS-1901-2025")
     ),
     "floor"
   )
@@ -173,13 +173,13 @@ testthat::test_that("a band with a duplicated country-year aborts", {
   # would then count it twice. build_nourishment_band() cannot produce that,
   # but a hand-built or joined-up band can.
   supply <- tibble::tribble(
-    ~year, ~area_code, ~protein_g_cap_day,
-    2010L, 10L,        70
+    ~year, ~polity_code,    ~protein_g_cap_day,
+    2010L, "AUS-1901-2025", 70
   )
   band <- tibble::tribble(
-    ~year, ~area_code, ~floor_g_cap_day, ~ceiling_g_cap_day,
-    2010L, 10L,        60,               90,
-    2010L, 10L,        65,               95
+    ~year, ~polity_code,    ~floor_g_cap_day, ~ceiling_g_cap_day,
+    2010L, "AUS-1901-2025", 60,               90,
+    2010L, "AUS-1901-2025", 65,               95
   )
   testthat::expect_error(
     whep::normalize_nourishment(supply, thresholds = band),
@@ -191,12 +191,12 @@ testthat::test_that("a band with a missing ceiling is reported, not silent", {
   # The warning used to test the floor only, so a row whose ceiling was NA
   # scored NA and vanished from the classification without a word.
   supply <- tibble::tribble(
-    ~year, ~area_code, ~protein_g_cap_day,
-    2010L, 10L,        70
+    ~year, ~polity_code,    ~protein_g_cap_day,
+    2010L, "AUS-1901-2025", 70
   )
   band <- tibble::tribble(
-    ~year, ~area_code, ~floor_g_cap_day, ~ceiling_g_cap_day,
-    2010L, 10L,        60,               NA_real_
+    ~year, ~polity_code,    ~floor_g_cap_day, ~ceiling_g_cap_day,
+    2010L, "AUS-1901-2025", 60,               NA_real_
   )
   testthat::expect_warning(
     whep::normalize_nourishment(supply, thresholds = band),
@@ -208,25 +208,24 @@ testthat::test_that("a band with a missing ceiling is reported, not silent", {
   testthat::expect_true(is.na(out$nourish))
 })
 
-testthat::test_that("two unbanded areas are named, not a cli crash", {
-  # `areas` is an integer vector, and interpolating one as cli's pluralisation
-  # quantity is only allowed at length 1. One unbanded area warned; two or more
-  # aborted from inside the warning with "length(object) == 1 is not TRUE", so
-  # the guard against a silent classification gap took down the classification
-  # instead. It fired on the real 2010 build, which has several unbanded areas.
+testthat::test_that("two unbanded polities are named, not a cli crash", {
+  # Interpolating a vector as cli's pluralisation quantity is only allowed at
+  # length 1. One unbanded polity warned; two or more aborted from inside the
+  # warning with "length(object) == 1 is not TRUE", so the guard against a
+  # silent classification gap took down the classification instead.
   supply <- tibble::tribble(
-    ~year, ~area_code, ~protein_g_cap_day,
-    2010L, 10L,        70,
-    2010L, 20L,        70,
-    2010L, 30L,        70
+    ~year, ~polity_code,    ~protein_g_cap_day,
+    2010L, "AUS-1901-2025", 70,
+    2010L, "BWA-1966-2025", 70,
+    2010L, "ESP-1800-2025", 70
   )
   band <- tibble::tribble(
-    ~year, ~area_code, ~floor_g_cap_day, ~ceiling_g_cap_day,
-    2010L, 10L,        60,               90
+    ~year, ~polity_code,    ~floor_g_cap_day, ~ceiling_g_cap_day,
+    2010L, "AUS-1901-2025", 60,               90
   )
   testthat::expect_warning(
     out <- whep::normalize_nourishment(supply, thresholds = band),
-    "Area codes: 20 and 30"
+    "Polity codes: BWA-1966-2025 and ESP-1800-2025"
   )
   testthat::expect_equal(sum(is.na(out$nourish)), 2L)
 })

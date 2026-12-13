@@ -19,14 +19,15 @@ food tonnes times \code{whep::biomass_coefs} divided by population) or
 the FBS pins).}
 
 \item{data}{Named list of injected inputs. For \code{"whep_native"}:
-\code{cbs_food} (\code{year}, \code{area_code}, \code{item_cbs_code}, \code{food_t}) and
-\code{population} (\code{year}, \code{area_code}, \code{population}) are required, and
+\code{cbs_food} (\code{year}, \code{polity_code}, \code{item_cbs_code}, \code{food_t}; legacy
+\code{area_code} is resolved at Boundary 1 via \code{.ensure_polity_key()}) and
+\code{population} (\code{year}, \code{polity_code}, \code{population}) are required, and
 \code{biomass_coefs} / \code{items_full} override the packaged
 \code{whep::biomass_coefs} / \code{whep::items_full}. For \code{"faostat_fbs"}:
-\code{fbs_supply} (\code{year}, \code{area_code}, \code{protein_g_cap_day},
-\code{energy_kcal_cap_day}, \code{population}) is returned as given if supplied;
-otherwise \code{fbs_old} and/or \code{fbs_new}, the raw pins in their own long
-FAOSTAT layout (\verb{Area Code}, \verb{Item Code}, \verb{Element Code}, \code{Year},
+\code{fbs_supply} (\code{year}, \code{polity_code}, \code{protein_g_cap_day},
+\code{energy_kcal_cap_day}, \code{population}) is returned on native \code{polity_code} if
+supplied; otherwise \code{fbs_old} and/or \code{fbs_new}, the raw pins in their own
+long FAOSTAT layout (\verb{Area Code}, \verb{Item Code}, \verb{Element Code}, \code{Year},
 \code{Value}), replace the \code{\link[=whep_read_file]{whep_read_file()}} read of whichever is absent.}
 
 \item{protein_basis}{How the inedible fraction is treated when converting
@@ -51,7 +52,7 @@ per species by world production (today FBS 2551 \verb{Nuts and products});
 Defaults to \code{FALSE}.}
 }
 \value{
-A tibble keyed by \code{year}, \code{area_code} with \code{protein_g_cap_day},
+A tibble keyed by \code{year}, \code{polity_code} with \code{protein_g_cap_day},
 \code{energy_kcal_cap_day}, \code{population}, \code{method_food_supply},
 \code{method_protein_basis} and \code{method_basket} (both \code{NA} for
 \code{"faostat_fbs"}), plus the polity columns below.
@@ -61,7 +62,7 @@ Assembles per-capita protein and dietary-energy supply, the state variable
 for the SJOS-N nourishment ("just") axis. Protein is the SJOS-N nourishment
 axis; dietary energy is a secondary cross-check. The default \code{"whep_native"}
 method multiplies the WHEP commodity-balance food element (tonnes fresh
-matter, per \code{year}, \code{area_code}, \code{item_cbs_code}) by the per-item nutrition
+matter, per \code{year}, \code{polity_code}, \code{item_cbs_code}) by the per-item nutrition
 coefficients in \code{whep::biomass_coefs} and divides by national population.
 Protein per kilogram fresh matter is nitrogen times 6.25
 (nitrogen-to-protein factor), on the basis selected by \code{protein_basis}.
@@ -120,12 +121,12 @@ energy per capita per day from item 2901 "Grand Total" (elements 674 and
 dietary energy as FAOSTAT derives it from food composition, not the gross
 (combustion) energy of \code{"whep_native"}, so the two methods' energy columns
 are not like for like. FAOSTAT areas are
-resolved onto \code{area_code} exactly as \code{\link[=read_fbs_population]{read_fbs_population()}} resolves them:
+resolved onto \code{polity_code} exactly as \code{\link[=read_fbs_population]{read_fbs_population()}} resolves them:
 year by year, dropping any area that resolves to no polity (the regional
 aggregates and area 351 "China", the aggregate over areas 41, 96, 128 and
-214, #939); where more than one FAOSTAT area lands in a bucket-year the
+214, #939); where more than one FAOSTAT area lands on a polity-year the
 per-capita values are population-weighted. \code{faostat-fbs-new} wins an
-overlapping \verb{(year, area_code)}. The old pin follows FAOSTAT's pre-2014
+overlapping \verb{(year, polity_code)}. The old pin follows FAOSTAT's pre-2014
 FBS methodology and the new one the revised methodology, so a series
 crossing 2010 changes vintage there.
 

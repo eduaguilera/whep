@@ -54,12 +54,12 @@
 #'   `protein_g_cap_day`.
 #' @param thresholds Either a named `floor`/`ceiling` pair applied to every row
 #'   (a named numeric vector or list), or a **data frame of per-polity-year
-#'   bounds** keyed by `year` and `polity_code` (or `reporting_polity_code`,
-#'   or legacy `area_code`) with either `floor_g_cap_day`/`ceiling_g_cap_day`
-#'   or `floor`/`ceiling` — so a [build_nourishment_band()] output passes
-#'   straight through. A row that matches no band is classified `NA` and named
-#'   in a warning, never silently given the flat default. When `NULL` (default)
-#'   the flat protein bounds from [nourishment_thresholds] are used.
+#'   bounds** keyed by `year` and `polity_code` with either
+#'   `floor_g_cap_day`/`ceiling_g_cap_day` or `floor`/`ceiling` — so a
+#'   [build_nourishment_band()] output passes straight through. A row that
+#'   matches no band is classified `NA` and named in a warning, never silently
+#'   given the flat default. When `NULL` (default) the flat protein bounds from
+#'   [nourishment_thresholds] are used.
 #' @return `x` with `value_norm` (numeric score) and `nourish` (`"Under"`,
 #'   `"Adequate"` or `"Over"`) added.
 #' @export
@@ -123,11 +123,8 @@ normalize_nourishment <- function(
   list(floor = thresholds[["floor"]], ceiling = thresholds[["ceiling"]])
 }
 
-# Shared Boundary-1/2 territorial key normalisers for the SJOS-N nourishment
-# axis (`R/nourishment.R`, `R/protein_requirement.R`, `R/protein_quality.R`,
-# issue 1674): resolve legacy `(area_code, year)` once onto `polity_code` via
-# `.ensure_polity_key()`, tagging any unmapped legacy code deterministically so
-# internal `(year, polity_code)` joins and groupings never collide on `NA`.
+# Shared Boundary-1/2 territorial key normalisers kept solely for unmigrated
+# external callers (`R/protein_requirement.R`, `R/protein_quality.R`, #1674).
 .nourish_boundary_enter <- function(df, required_cols, arg) {
   .check_columns(df, required_cols, arg)
   has_area <- rlang::has_name(df, "area_code")
@@ -165,7 +162,8 @@ normalize_nourishment <- function(
 }
 
 .nourish_ensure_polity <- function(df, arg) {
-  .nourish_boundary_enter(df, "year", arg)$data
+  .check_columns(df, "year", arg)
+  .ensure_polity_key(df)
 }
 
 .nourish_check_unique <- function(bounds, arg) {
@@ -195,12 +193,9 @@ normalize_nourishment <- function(
   # same guard the band applies to its own inputs applies here.
   .nourish_check_unique(bounds, "thresholds")
   x_had_polity <- rlang::has_name(x, "polity_code")
-  x_legacy <- !x_had_polity &&
-    !rlang::has_name(x, "reporting_polity_code") &&
-    rlang::has_name(x, "area_code")
   x_keyed <- .nourish_ensure_polity(x, "x")
   joined <- dplyr::left_join(x_keyed, bounds, by = c("year", "polity_code"))
-  .nourish_warn_unbanded(joined, legacy_area = x_legacy)
+  .nourish_warn_unbanded(joined)
   if (!x_had_polity) {
     joined <- dplyr::select(joined, -"polity_code")
   }
@@ -238,21 +233,12 @@ normalize_nourishment <- function(
 # EITHER bound missing is enough. A row matched to a band whose ceiling is NA
 # also scores NA, and testing only the floor would let that one through
 # unreported -- the country would simply vanish from the classification.
-.nourish_warn_unbanded <- function(joined, legacy_area = FALSE) {
+.nourish_warn_unbanded <- function(joined) {
   missing <- dplyr::filter(
     joined,
     is.na(.data$.nourish_floor) | is.na(.data$.nourish_ceiling)
   )
   if (nrow(missing) == 0L) {
-    return(invisible())
-  }
-  if (isTRUE(legacy_area)) {
-    areas <- unique(missing$area_code)
-    cli::cli_warn(c(
-      "!" = "{nrow(missing)} row{?s} have no threshold band, so their
-             {.field nourish} class is {.val {NA}}.",
-      "i" = "Area code{cli::qty(length(areas))}{?s}: {areas}."
-    ))
     return(invisible())
   }
   polities <- unique(missing$polity_code)

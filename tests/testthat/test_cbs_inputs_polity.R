@@ -1000,3 +1000,175 @@ testthat::test_that(".cbs_reclassify_processing conserves mass and handles edge 
     "CUSTOM_SRC"
   )
 })
+
+testthat::test_that(".residue_recovered_split handles empty, NA/Inf, negative, unmatched, and pre-region inputs", {
+  # Empty frames preserve schema for both polity_code and legacy area_code.
+  empty_pol <- whep:::.residue_recovered_split(
+    tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_cbs_code_crop = integer(),
+      value = double()
+    ),
+    warn = FALSE
+  )
+  empty_area <- whep:::.residue_recovered_split(
+    tibble::tibble(
+      year = integer(),
+      area_code = integer(),
+      item_cbs_code_crop = integer(),
+      value = double()
+    ),
+    warn = FALSE
+  )
+  testthat::expect_identical(nrow(empty_pol), 0L)
+  testthat::expect_identical(nrow(empty_area), 0L)
+  testthat::expect_true(is.null(attr(empty_pol, ".internal.selfref")))
+  testthat::expect_true(all(
+    c(
+      "recovered",
+      "feed_dm_t",
+      "method_residue_destiny",
+      "method_residue_recovery"
+    ) %in%
+      names(empty_area)
+  ))
+
+  # Missing geo key aborts loudly through calculate_residue_destinies().
+  testthat::expect_error(
+    whep:::.residue_recovered_split(
+      tibble::tibble(item_cbs_code_crop = 2511L, value = 100),
+      warn = FALSE
+    ),
+    "region_krausmann"
+  )
+
+  # NA / NaN / 0 / Inf / negative values preserve exact semantics.
+  special <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code_crop, ~value,
+    2020L, "ESP-1800-2025", 2511L,               NA_real_,
+    2020L, "ESP-1800-2025", 2511L,               0,
+    2020L, "ESP-1800-2025", 2511L,               NaN,
+    2020L, "ESP-1800-2025", 2570L,               1000
+  )
+  out_sp <- whep:::.residue_recovered_split(special, warn = FALSE)
+  testthat::expect_true(is.null(attr(out_sp, ".internal.selfref")))
+  testthat::expect_equal(out_sp$recovered[1:3], c(0, 0, 0))
+  testthat::expect_equal(out_sp$feed_dm_t[1:3], c(0, 0, 0))
+  testthat::expect_gt(out_sp$recovered[4], 0)
+
+  neg <- tibble::tibble(
+    year = 2020L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code_crop = 2511L,
+    value = -100
+  )
+  testthat::expect_warning(
+    out_neg <- whep:::.residue_recovered_split(neg, warn = FALSE),
+    class = "whep_bedding_capped"
+  )
+  testthat::expect_equal(out_neg$recovered, -70)
+
+  inf_tbl <- tibble::tibble(
+    year = 2020L,
+    area_code = 203L,
+    item_cbs_code_crop = c(2511L, 2570L),
+    value = c(Inf, Inf)
+  )
+  out_inf <- whep:::.residue_recovered_split(inf_tbl, warn = FALSE)
+  testthat::expect_equal(out_inf$recovered, c(0, 0))
+  testthat::expect_equal(out_inf$feed_dm_t, c(Inf, Inf))
+
+  # Unmatched crop and unmatched polity emit whep_unmatched_recovery with exact
+  # row count and dry-matter tonnage.
+  unm <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code_crop, ~value,
+    2020L, "ESP-1800-2025", 999999L,             1e7,
+    2020L, NA_character_,   2511L,               2e7,
+    2020L, NA_character_,   2570L,               3e7
+  )
+  testthat::expect_warning(
+    out_unm <- whep:::.residue_recovered_split(unm, warn = FALSE),
+    class = "whep_unmatched_recovery"
+  )
+  testthat::expect_equal(out_unm$recovered, c(0, 0, 0))
+
+  # Pre-supplied region columns (one or both) and mixed NA polity + area_code
+  # fallback match native polity_code output.
+  base_pol <- whep:::.residue_recovered_split(
+    tibble::tibble(
+      year = 2020L,
+      polity_code = c("ESP-1800-2025", "IND-1949-2025"),
+      item_cbs_code_crop = c(2511L, 2570L),
+      value = c(1000, 2000)
+    ),
+    warn = FALSE
+  )
+  one_reg <- whep:::.residue_recovered_split(
+    tibble::tibble(
+      polity_code = c("ESP-1800-2025", "IND-1949-2025"),
+      item_cbs_code_crop = c(2511L, 2570L),
+      region_krausmann = c("Western Europe", "Southern Asia"),
+      value = c(1000, 2000)
+    ),
+    warn = FALSE
+  )
+  testthat::expect_equal(one_reg$recovered, base_pol$recovered)
+  testthat::expect_equal(one_reg$feed_dm_t, base_pol$feed_dm_t)
+
+  mixed_fallback <- whep:::.residue_recovered_split(
+    tibble::tibble(
+      year = c(2020L, 2020L),
+      area_code = c(203L, 351L),
+      polity_code = c("ESP-1800-2025", NA_character_),
+      item_cbs_code_crop = c(2511L, 2511L),
+      value = c(1000, 500)
+    ),
+    warn = FALSE
+  )
+  testthat::expect_equal(mixed_fallback$recovered[1], base_pol$recovered[1])
+  testthat::expect_gt(mixed_fallback$recovered[2], 0)
+
+  # Conflicting bedding arguments still abort loudly.
+  testthat::expect_error(
+    whep:::.residue_recovered_split(
+      tibble::tibble(
+        year = 2020L,
+        polity_code = "ESP-1800-2025",
+        item_cbs_code_crop = 2511L,
+        value = 100
+      ),
+      warn = FALSE,
+      bedding = "wirsenius",
+      bedding_fraction = 0.2
+    ),
+    class = "whep_bedding_rule_conflict"
+  )
+
+  # Empty bridge table warns and zeroes recovered mass.
+  testthat::with_mocked_bindings(
+    {
+      testthat::expect_warning(
+        out_eb <- whep:::.residue_recovered_split(
+          tibble::tibble(
+            year = 2020L,
+            polity_code = "ESP-1800-2025",
+            item_cbs_code_crop = 2511L,
+            value = 1000
+          ),
+          warn = FALSE
+        ),
+        class = "whep_unmatched_recovery"
+      )
+      testthat::expect_equal(out_eb$recovered, 0)
+    },
+    .residue_krausmann_bridge = function(...) {
+      tibble::tibble(
+        item_cbs_code_crop = integer(),
+        item_prod_code = character(),
+        category_weight = integer()
+      )
+    },
+    .package = "whep"
+  )
+})

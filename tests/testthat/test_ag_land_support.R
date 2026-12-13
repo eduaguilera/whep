@@ -539,3 +539,28 @@ testthat::test_that("pure polity_code supports primary_prod, year-aware grid, an
     "area_code"
   )
 })
+
+testthat::test_that(".als_finalise returns a clean tibble without .internal.selfref and handles edge cases", {
+  out <- whep::build_ag_land_support(data = .alsf_polity_data())
+  testthat::expect_s3_class(out, "tbl_df")
+  testthat::expect_null(attr(out, ".internal.selfref"))
+
+  # Duplicate rows sum cleanly and non-positive/NA rows are dropped.
+  crop <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~land_use,  ~area_ha,
+    0.25, 50.25, "AUS-1901-2025", 2511L,          2010L, "cropland", 100,
+    0.25, 50.25, "AUS-1901-2025", 2511L,          2010L, "cropland", 50,
+    0.25, 50.25, "AUS-1901-2025", 2513L,          2010L, "cropland", 0,
+    0.25, 50.25, NA_character_,   2511L,          2010L, "cropland", 200
+  )
+  fin <- whep:::.als_finalise(crop, whep:::.als_empty())
+  testthat::expect_s3_class(fin, "tbl_df")
+  testthat::expect_null(attr(fin, ".internal.selfref"))
+  testthat::expect_equal(nrow(fin), 1L)
+  testthat::expect_equal(fin$area_ha, 150, tolerance = 1e-12)
+
+  # Empty inputs return empty canonical schema.
+  fin_empty <- whep:::.als_finalise(whep:::.als_empty(), whep:::.als_empty())
+  testthat::expect_s3_class(fin_empty, "tbl_df")
+  testthat::expect_equal(nrow(fin_empty), 0L)
+})

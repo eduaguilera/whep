@@ -506,10 +506,13 @@ test_that("an unplaceable statistical level warns rather than passing", {
 })
 
 test_that("the toy fixture matches the producer's own schema", {
+  ex <- whep::build_polycell_land_uses(example = TRUE)
   expect_identical(
-    names(whep::build_polycell_land_uses(example = TRUE)),
+    names(ex),
     whep:::.plu_output_cols()
   )
+  expect_false("area_code" %in% names(ex))
+  expect_false("polity_area_code" %in% names(ex))
 })
 
 test_that("the ledger names its grassland source rather than inheriting it", {
@@ -864,6 +867,8 @@ test_that("spillover never crosses a polity border sharing metadata area_code", 
   p1_unplaceable <- out$unplaceable_statistical_ha[
     out$polycell_id == "P1" & out$land_use == "cropland"
   ]
+  expect_false("area_code" %in% names(out))
+  expect_false("polity_area_code" %in% names(out))
   expect_equal(p2_crop, 10)
   expect_equal(p1_unplaceable, 50)
 })

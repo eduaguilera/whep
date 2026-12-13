@@ -349,8 +349,10 @@
   "area_code"
 }
 
-# A mixed native/legacy boundary needs a one-to-one source-code/year map.
-# Never turn a bucket shared by distinct polities into a territorial match.
+# Both sides must share the same territorial key mode (both native
+# `polity_code`/`reporting_polity_code`, or both legacy `area_code` for
+# unmigrated external callers). Mixed native/legacy pairs are refused rather
+# than silently bridged through numeric codes.
 .crop_alloc_pair <- function(table, reference) {
   table <- .crop_alloc_identity(table)
   reference <- .crop_alloc_identity(reference)
@@ -359,71 +361,13 @@
     .crop_alloc_has_identity(reference)
   )
   if (native[1] != native[2]) {
-    if (native[1]) {
-      reference <- .crop_alloc_resolve(reference, table)
-    } else {
-      table <- .crop_alloc_resolve(table, reference)
-    }
-  }
-  list(table = table, reference = reference)
-}
-
-.crop_alloc_resolve <- function(table, reference) {
-  .crop_alloc_table_years(table)
-  .crop_alloc_table_years(reference)
-
-  .check_columns(table, c("area_code", "year"), "legacy crop input")
-  reference <- .crop_alloc_identity(reference)
-  keep_rep <- rlang::has_name(reference, "reporting_polity_code")
-
-  if (!rlang::has_name(reference, "area_code")) {
-    out <- .ensure_polity_key(table)
-    vals <- out$polity_code
-    if (any(is.na(vals) | trimws(vals) == "")) {
-      cli::cli_abort(
-        "Legacy crop geography has an ambiguous or missing polity mapping.",
-        class = "whep_crop_allocation_identity"
-      )
-    }
-    if (keep_rep) {
-      out$reporting_polity_code <- out$polity_code
-    }
-    return(out)
-  }
-
-  map <- reference |>
-    dplyr::transmute(
-      .k_area = as.character(.data$area_code),
-      .k_year = as.integer(.data$year),
-      .data$polity_code
-    ) |>
-    dplyr::distinct()
-  keyed <- table |>
-    dplyr::mutate(
-      .k_area = as.character(.data$area_code),
-      .k_year = as.integer(.data$year)
-    )
-  ambiguous <- map |>
-    dplyr::count(.data$.k_area, .data$.k_year) |>
-    dplyr::filter(.data$n > 1L)
-  missing <- dplyr::anti_join(keyed, map, by = c(".k_area", ".k_year"))
-  if (nrow(ambiguous) > 0L || nrow(missing) > 0L) {
     cli::cli_abort(
-      "Legacy crop geography has an ambiguous or missing polity mapping.",
+      "Cannot pair a native {.field polity_code} table with a legacy numeric
+       crop table; resolve inputs to {.field polity_code} at entry.",
       class = "whep_crop_allocation_identity"
     )
   }
-  out <- keyed |>
-    dplyr::left_join(
-      map,
-      by = c(".k_area", ".k_year"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::select(-".k_area", -".k_year")
-  if (keep_rep) {
-    out$reporting_polity_code <- out$polity_code
-  }
-  out
+  list(table = table, reference = reference)
 }
 
 # Legacy callers can retain their numeric output contract only where every

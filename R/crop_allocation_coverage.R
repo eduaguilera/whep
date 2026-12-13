@@ -132,8 +132,7 @@
     dplyr::rename(target_area_ha = "value")
 }
 
-# Narrow source-adapter candidates before strict identity resolution. Native
-# inputs are matched on polity identity, never on their numeric annotations.
+# Narrow candidate rows on polity identity and year before identity validation.
 # Missing identities within this candidate domain remain errors.
 .crop_component_domain <- function(table, reference) {
   .crop_alloc_table_years(table)
@@ -145,12 +144,6 @@
       .crop_domain_polity_col(table),
       .crop_domain_polity_col(reference)
     ))
-  }
-  if (
-    rlang::has_name(table, "area_code") &&
-      rlang::has_name(reference, "area_code")
-  ) {
-    return(.crop_domain_match(table, reference, "area_code", "area_code"))
   }
   dplyr::semi_join(table, reference, by = "year")
 }
@@ -173,6 +166,16 @@
     .k_geo = as.character(.data[[ref_col]]),
     .k_year = as.integer(.data$year)
   )
-  dplyr::semi_join(table, reference, by = c(".k_geo", ".k_year")) |>
+  in_year <- dplyr::semi_join(table, reference, by = ".k_year")
+  is_missing <- is.na(in_year$.k_geo) | trimws(in_year$.k_geo) == ""
+  matched <- dplyr::semi_join(
+    in_year[!is_missing, , drop = FALSE],
+    reference,
+    by = c(".k_geo", ".k_year")
+  )
+  # Retain missing/blank polity identities inside requested years so
+  # `.crop_alloc_identity()` refuses them loudly rather than narrowing to zero.
+  missing_geo <- in_year[is_missing, , drop = FALSE]
+  dplyr::bind_rows(matched, missing_geo) |>
     dplyr::select(-".k_geo", -".k_year")
 }

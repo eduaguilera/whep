@@ -1666,9 +1666,9 @@ testthat::test_that("a cell with no crop pattern does not vote (#1091)", {
   # so the pattern table has no row for the cell and the join leaves
   # `harvest_fraction` missing.
   cells <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~item_prod_code, ~yield_t_ha, ~harvest_fraction,
-    0.25, 0.25,        20L,             56L,         2.0,              0.01,
-    0.75, 0.25,        20L,             56L,        10.0,          NA_real_
+    ~lon, ~lat, ~polity_code,    ~item_prod_code, ~yield_t_ha, ~harvest_fraction,
+    0.25, 0.25, "BWA-1966-2025",             56L,         2.0,              0.01,
+    0.75, 0.25, "BWA-1966-2025",             56L,        10.0,          NA_real_
   )
   testthat::expect_warning(
     whep:::.country_mean_yield(cells),
@@ -1687,17 +1687,20 @@ testthat::test_that("a cell with no crop pattern does not vote (#1091)", {
 
 testthat::test_that(".country_mean_yield weights by harvested area (#1091)", {
   cells <- tibble::tribble(
-    ~area_code, ~item_prod_code, ~yield_t_ha, ~harvest_fraction,
-    20L,                    56L,         2.0,              0.03,
-    20L,                    56L,         6.0,              0.01,
-    21L,                    56L,         5.0,              0.20
+    ~polity_code,    ~item_prod_code, ~yield_t_ha, ~harvest_fraction,
+    "BWA-1966-2025",             56L,         2.0,              0.03,
+    "BWA-1966-2025",             56L,         6.0,              0.01,
+    "BRA-1889-2025",             56L,         5.0,              0.20
   )
   out <- whep:::.country_mean_yield(cells)
   testthat::expect_equal(
-    out$country_mean[out$area_code == 20L],
+    out$country_mean[out$polity_code == "BWA-1966-2025"],
     (2 * 0.03 + 6 * 0.01) / 0.04
   )
-  testthat::expect_equal(out$country_mean[out$area_code == 21L], 5.0)
+  testthat::expect_equal(
+    out$country_mean[out$polity_code == "BRA-1889-2025"],
+    5.0
+  )
 })
 
 testthat::test_that("a pair with no pattern at all falls back (#1070)", {
@@ -1705,9 +1708,9 @@ testthat::test_that("a pair with no pattern at all falls back (#1070)", {
   # to weight with. `weight_total` is a sum of non-negative terms, exactly
   # zero only if every term is zero, so the guard is sound on this shape.
   cells <- tibble::tribble(
-    ~area_code, ~item_prod_code, ~yield_t_ha, ~harvest_fraction,
-    20L,                    56L,         2.0,          NA_real_,
-    20L,                    56L,         6.0,               0.0
+    ~polity_code,    ~item_prod_code, ~yield_t_ha, ~harvest_fraction,
+    "BWA-1966-2025",             56L,         2.0,          NA_real_,
+    "BWA-1966-2025",             56L,         6.0,               0.0
   )
   testthat::expect_warning(
     whep:::.country_mean_yield(cells),
@@ -1719,10 +1722,10 @@ testthat::test_that("a pair with no pattern at all falls back (#1070)", {
 
 testthat::test_that(".country_mean_yield names a crop with no pattern", {
   cells <- tibble::tribble(
-    ~area_code, ~item_prod_code, ~yield_t_ha, ~harvest_fraction,
-    20L,                    44L,         2.0,          NA_real_,
-    21L,                    44L,         3.0,          NA_real_,
-    20L,                    56L,         2.0,              0.01
+    ~polity_code,    ~item_prod_code, ~yield_t_ha, ~harvest_fraction,
+    "BWA-1966-2025",             44L,         2.0,          NA_real_,
+    "BRA-1889-2025",             44L,         3.0,          NA_real_,
+    "BWA-1966-2025",             56L,         2.0,              0.01
   )
   cnd <- testthat::expect_warning(
     whep:::.country_mean_yield(cells),
@@ -1735,8 +1738,17 @@ testthat::test_that(".country_mean_yield names a crop with no pattern", {
 
 testthat::test_that(".country_mean_yield checks its columns", {
   testthat::expect_error(
-    whep:::.country_mean_yield(tibble::tibble(area_code = 20L)),
+    whep:::.country_mean_yield(tibble::tibble(polity_code = "BWA-1966-2025")),
     class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.country_mean_yield(tibble::tibble(
+      area_code = 20L,
+      item_prod_code = 56L,
+      yield_t_ha = 2.0,
+      harvest_fraction = 0.01
+    )),
+    "polity_code"
   )
 })
 

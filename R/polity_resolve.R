@@ -1060,7 +1060,16 @@ add_polity_code <- function(
     )
     out <- tibble::as_tibble(df)
     out[[polity_col]] <- out[["reporting_polity_code"]]
-    return(out)
+    if (!anyNA(out[[polity_col]])) {
+      return(out)
+    }
+    return(.fill_missing_polity_key(
+      out,
+      year_col,
+      polity_col,
+      area_col,
+      try_reporting = FALSE
+    ))
   }
   has_area_year <- !is.null(area_col) &&
     !is.null(year_col) &&
@@ -1088,14 +1097,21 @@ add_polity_code <- function(
   .abort_missing_polity_key(df, year_col, polity_col, area_col)
 }
 
-.fill_missing_polity_key <- function(df, year_col, polity_col, area_col) {
+.fill_missing_polity_key <- function(
+  df,
+  year_col,
+  polity_col,
+  area_col,
+  try_reporting = TRUE
+) {
   miss <- is.na(df[[polity_col]])
   if (!any(miss)) {
     return(df)
   }
   out <- tibble::as_tibble(df)
   if (
-    polity_col != "reporting_polity_code" &&
+    try_reporting &&
+      polity_col != "reporting_polity_code" &&
       rlang::has_name(out, "reporting_polity_code")
   ) {
     rep_vals <- out[["reporting_polity_code"]]

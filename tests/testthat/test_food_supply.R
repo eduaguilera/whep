@@ -32,26 +32,26 @@
   )
 }
 
-# Area 10 mixes all three matched crops (sum + every branch); area 20 isolates
-# the N_kgN_kgFM branch with an inedible fraction; area 30 isolates the
+# AUS mixes all three matched crops (sum + every branch); BWA isolates the
+# N_kgN_kgFM branch with an inedible fraction; ESP isolates the
 # product-nitrogen branch.
 .food_cbs <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~food_t,
-    2010L, 10L, 2511L, 1000,
-    2010L, 10L, 2513L, 500,
-    2010L, 10L, 2555L, 200,
-    2010L, 20L, 2513L, 600,
-    2010L, 30L, 2555L, 400
+    ~year, ~polity_code,    ~item_cbs_code, ~food_t,
+    2010L, "AUS-1901-2025", 2511L,          1000,
+    2010L, "AUS-1901-2025", 2513L,          500,
+    2010L, "AUS-1901-2025", 2555L,          200,
+    2010L, "BWA-1966-2025", 2513L,          600,
+    2010L, "ESP-1800-2025", 2555L,          400
   )
 }
 
 .food_pop <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~population,
-    2010L, 10L, 10000,
-    2010L, 20L, 8000,
-    2010L, 30L, 4000
+    ~year, ~polity_code,    ~population,
+    2010L, "AUS-1901-2025", 10000,
+    2010L, "BWA-1966-2025", 8000,
+    2010L, "ESP-1800-2025", 4000
   )
 }
 
@@ -71,7 +71,7 @@
 
 testthat::test_that("edible_portion scales nitrogen by the edible fraction", {
   out <- whep::build_food_supply(data = .food_data())
-  a10 <- dplyr::filter(out, area_code == 10)
+  a10 <- dplyr::filter(out, .data$polity_code == "AUS-1901-2025")
   expected <- .food_g_day(
     1000 * 0.019 * 1.0 + 500 * 0.016 * 0.75 + 200 * (0.050 * 0.90) * 0.80,
     10000
@@ -87,7 +87,7 @@ testthat::test_that("whole_commodity reproduces the pre-#361 behaviour", {
     data = .food_data(),
     protein_basis = "whole_commodity"
   )
-  a10 <- dplyr::filter(out, area_code == 10)
+  a10 <- dplyr::filter(out, .data$polity_code == "AUS-1901-2025")
   expected <- .food_g_day(
     1000 * 0.019 + 500 * 0.016 + 200 * (0.050 * 0.90),
     10000
@@ -105,10 +105,13 @@ testthat::test_that("edible_portion never exceeds whole_commodity", {
   testthat::expect_true(
     all(edible$protein_g_cap_day <= whole$protein_g_cap_day)
   )
-  # Area 20 (Maize, Edible_portion 0.75) must strictly drop.
+  # BWA (Maize, Edible_portion 0.75) must strictly drop.
   testthat::expect_lt(
-    dplyr::filter(edible, area_code == 20)$protein_g_cap_day,
-    dplyr::filter(whole, area_code == 20)$protein_g_cap_day
+    dplyr::filter(
+      edible,
+      .data$polity_code == "BWA-1966-2025"
+    )$protein_g_cap_day,
+    dplyr::filter(whole, .data$polity_code == "BWA-1966-2025")$protein_g_cap_day
   )
 })
 
@@ -117,9 +120,9 @@ testthat::test_that("product_nitrogen ignores N_kgN_kgFM", {
     data = .food_data(),
     protein_basis = "product_nitrogen"
   )
-  # Area 20 is Maize: the agronomic product nitrogen (0.018 * 0.88), not the
+  # BWA is Maize: the agronomic product nitrogen (0.018 * 0.88), not the
   # 0.016 edible value, scaled by the 0.75 edible fraction.
-  a20 <- dplyr::filter(out, area_code == 20)
+  a20 <- dplyr::filter(out, .data$polity_code == "BWA-1966-2025")
   testthat::expect_equal(
     a20$protein_g_cap_day,
     .food_g_day(600 * (0.018 * 0.88) * 0.75, 8000)
@@ -128,9 +131,9 @@ testthat::test_that("product_nitrogen ignores N_kgN_kgFM", {
 
 testthat::test_that("nitrogen falls back to product N when N_kgN_kgFM is NA", {
   out <- whep::build_food_supply(data = .food_data())
-  # Area 30 is Soybeans: only Product_kgN_kgDM * Product_kgDM_kgFM exists,
+  # ESP is Soybeans: only Product_kgN_kgDM * Product_kgDM_kgFM exists,
   # scaled by the 0.80 edible fraction.
-  a30 <- dplyr::filter(out, area_code == 30)
+  a30 <- dplyr::filter(out, .data$polity_code == "ESP-1800-2025")
   testthat::expect_equal(
     a30$protein_g_cap_day,
     .food_g_day(400 * (0.050 * 0.90) * 0.80, 4000)
@@ -150,7 +153,7 @@ testthat::test_that("a missing Edible_portion counts as fully edible", {
 
 testthat::test_that("energy uses MJ / 0.004184 and the edible->whole coalesce", {
   out <- whep::build_food_supply(data = .food_data())
-  a10 <- dplyr::filter(out, area_code == 10)
+  a10 <- dplyr::filter(out, .data$polity_code == "AUS-1901-2025")
   # Wheat uses the edible gross energy (13); Maize and Soybeans the whole one.
   # Energy is not edible-scaled.
   expected <- (1000 * 13.0 + 500 * 15.0 + 200 * 16.0) *
@@ -166,7 +169,7 @@ testthat::test_that("an unmatched food item warns and is excluded", {
     .food_cbs(),
     tibble::tibble(
       year = 2010L,
-      area_code = 10L,
+      polity_code = "AUS-1901-2025",
       item_cbs_code = 9999L,
       food_t = 300
     )
@@ -175,25 +178,28 @@ testthat::test_that("an unmatched food item warns and is excluded", {
     out <- whep::build_food_supply(data = .food_data(cbs)),
     "Excluding 1 food item"
   )
-  # Spices (9999) has no nitrogen coefficient, so area-10 protein is unchanged
+  # Spices (9999) has no nitrogen coefficient, so AUS protein is unchanged
   # from the matched-only fixture (the item is excluded, not zero-filled).
   matched <- whep::build_food_supply(data = .food_data())
   testthat::expect_equal(
-    dplyr::filter(out, area_code == 10)$protein_g_cap_day,
-    dplyr::filter(matched, area_code == 10)$protein_g_cap_day
+    dplyr::filter(out, .data$polity_code == "AUS-1901-2025")$protein_g_cap_day,
+    dplyr::filter(
+      matched,
+      .data$polity_code == "AUS-1901-2025"
+    )$protein_g_cap_day
   )
 })
 
 testthat::test_that("an area with food but no population is named, not silent", {
-  # The inner join in .food_per_capita() makes such an area vanish from the
+  # The inner join in .food_per_capita() makes such a polity vanish from the
   # output rather than appear wrong in it, which is why the loss has to be
-  # reported here (#543). Area 18 is Bhutan, one of the 15 real areas the
+  # reported here (#543). Bhutan is one of the real polities the
   # gdp-population pin gives no denominator to.
   cbs <- dplyr::bind_rows(
     .food_cbs(),
     tibble::tibble(
       year = 2010L,
-      area_code = 18L,
+      polity_code = "BTN-1800-2025",
       item_cbs_code = 2511L,
       food_t = 800
     )
@@ -204,8 +210,11 @@ testthat::test_that("an area with food but no population is named, not silent", 
   )
   # Reported AND still dropped: the warning is about visibility, and does not
   # invent a denominator.
-  testthat::expect_false(18L %in% out$area_code)
-  testthat::expect_setequal(out$area_code, c(10L, 20L, 30L))
+  testthat::expect_false("BTN-1800-2025" %in% out$polity_code)
+  testthat::expect_setequal(
+    out$polity_code,
+    c("AUS-1901-2025", "BWA-1966-2025", "ESP-1800-2025")
+  )
 })
 
 testthat::test_that("the food-supply coverage warning can be switched off", {
@@ -214,7 +223,7 @@ testthat::test_that("the food-supply coverage warning can be switched off", {
     .food_cbs(),
     tibble::tibble(
       year = 2010L,
-      area_code = 18L,
+      polity_code = "BTN-1800-2025",
       item_cbs_code = 2511L,
       food_t = 800
     )
@@ -224,14 +233,15 @@ testthat::test_that("the food-supply coverage warning can be switched off", {
 
 testthat::test_that("faostat_fbs passes the injected supply through", {
   fbs <- tibble::tribble(
-    ~year, ~area_code, ~protein_g_cap_day, ~energy_kcal_cap_day, ~population,
-    2010L, 10L, 80.0, 2900.0, 1e6,
-    2010L, 32L, 55.0, 2400.0, 5e5
+    ~year, ~polity_code,    ~protein_g_cap_day, ~energy_kcal_cap_day, ~population,
+    2010L, "AUS-1901-2025", 80.0,               2900.0,               1e6,
+    2010L, "CMR-1961-2025", 55.0,               2400.0,               5e5
   )
   out <- whep::build_food_supply(
     method = "faostat_fbs",
     data = list(fbs_supply = fbs)
   )
+  testthat::expect_false("area_code" %in% names(out))
   testthat::expect_equal(
     dplyr::select(out, dplyr::all_of(names(fbs))),
     fbs
@@ -389,12 +399,12 @@ testthat::test_that("the nut basket applies on the edible-portion basis only", {
 
 testthat::test_that("the chosen basket is recorded and validated", {
   cbs_food <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~food_t,
-    2010L, 1L,         2551,           1e6
+    ~year, ~polity_code,    ~item_cbs_code, ~food_t,
+    2010L, "ARM-1991-2025", 2551,           1e6
   )
   population <- tibble::tribble(
-    ~year, ~area_code, ~population,
-    2010L, 1L,         1e6
+    ~year, ~polity_code,    ~population,
+    2010L, "ARM-1991-2025", 1e6
   )
   supply_of <- function(basket) {
     whep::build_food_supply(
@@ -421,9 +431,9 @@ testthat::test_that("the chosen basket is recorded and validated", {
     method = "faostat_fbs",
     data = list(
       fbs_supply = tibble::tribble(
-        ~year, ~area_code, ~protein_g_cap_day, ~energy_kcal_cap_day,
+        ~year, ~polity_code,    ~protein_g_cap_day, ~energy_kcal_cap_day,
         ~population,
-        2010L, 1L,         80,                 2800,
+        2010L, "ARM-1991-2025", 80,                 2800,
         1e6
       )
     )
@@ -472,12 +482,12 @@ testthat::test_that("wheat food protein is on the flour basis (#796)", {
   # published number. One country, one million tonnes of wheat food, one
   # million people: protein per head follows the wheat coefficient directly.
   cbs_food <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~food_t,
-    2010L, 724L,       2511,           1e6
+    ~year, ~polity_code,    ~item_cbs_code, ~food_t,
+    2010L, "ESP-1800-2025", 2511,           1e6
   )
   population <- tibble::tribble(
-    ~year, ~area_code, ~population,
-    2010L, 724L,       1e6
+    ~year, ~polity_code,    ~population,
+    2010L, "ESP-1800-2025", 1e6
   )
   data <- list(cbs_food = cbs_food, population = population)
   flour <- whep::build_food_supply(data = data)
@@ -648,13 +658,14 @@ testthat::test_that("faostat_fbs aborts on a pin with no Grand Total protein", {
 
 testthat::test_that("an injected fbs_supply still wins over the pins", {
   fbs <- tibble::tribble(
-    ~year, ~area_code, ~protein_g_cap_day, ~energy_kcal_cap_day, ~population,
-    2010L, 203L,       1,                  2,                    3
+    ~year, ~polity_code,    ~protein_g_cap_day, ~energy_kcal_cap_day, ~population,
+    2010L, "ESP-1800-2025", 1,                  2,                    3
   )
   out <- whep::build_food_supply(
     method = "faostat_fbs",
     data = list(fbs_supply = fbs, fbs_old = .fbs413_old())
   )
+  testthat::expect_false("area_code" %in% names(out))
   testthat::expect_equal(out$protein_g_cap_day, 1)
 })
 

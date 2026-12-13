@@ -138,18 +138,18 @@ testthat::test_that("dissolved states get a real region, not the Global EF", {
   # FAOSTAT production input (USSR 10.2e9 head-years, Yugoslav SFR 6.7e8,
   # Czechoslovakia 4.1e8, Belgium-Luxembourg 3.0e8, Serbia and Montenegro
   # 1.1e8, plus the RoW aggregate at 1.45e9 which is asserted separately below).
-  areas <- tibble::tribble(
-    ~area_code, ~species,
-    15L, "Dairy Cattle", # Belgium-Luxembourg -> Western Europe
-    51L, "Dairy Cattle", # Czechoslovakia     -> Eastern Europe
-    151L, "Dairy Cattle", # Netherlands Antilles -> Central & South America
-    186L, "Dairy Cattle", # Serbia and Montenegro -> Western Europe
-    228L, "Dairy Cattle", # USSR -> Russian Federation, IPCC Eastern Europe
-    248L, "Dairy Cattle" # Yugoslav SFR -> Western Europe
+  polities <- tibble::tribble(
+    ~polity_code,     ~species,
+    "BLX-1850-1999",  "Dairy Cattle", # Belgium-Luxembourg -> Western Europe
+    "F51-1947-1993",  "Dairy Cattle", # Czechoslovakia     -> Eastern Europe
+    "ANT-1961-2010",  "Dairy Cattle", # Netherlands Antilles -> Central & South America
+    "SCG-1992-2006",  "Dairy Cattle", # Serbia and Montenegro -> Western Europe
+    "F228-1945-1991", "Dairy Cattle", # USSR -> Russian Federation, IPCC Eastern Europe
+    "F248-1947-1991", "Dairy Cattle"  # Yugoslav SFR -> Western Europe
   ) |>
     dplyr::mutate(heads = 1)
 
-  result <- areas |>
+  result <- polities |>
     whep:::.calc_enteric_ch4_tier1()
 
   # IPCC 2019 Table 10.11 (Updated) dairy: Western Europe 126, Eastern Europe
@@ -161,12 +161,12 @@ testthat::test_that("dissolved states get a real region, not the Global EF", {
 })
 
 testthat::test_that("worldwide residual aggregates keep the Global EF", {
-  # `polity_area_code` 999 (Rest of World) spans every continent -- it also
-  # absorbs some 40 dependent territories such as Bermuda and Guam -- so the
-  # Global average is the right factor for it and it is deliberately left out
-  # of the #465 override table. This pins that as a decision, not an oversight.
+  # ROW-1850-2025 (Rest of World) spans every continent -- it also absorbs
+  # dependent territories such as Bermuda and Guam -- so the Global average is
+  # the right factor for it and it is deliberately left out of the #465
+  # override table. This pins that as a decision, not an oversight.
   result <- tibble::tibble(
-    area_code = 999L,
+    polity_code = "ROW-1850-2025",
     species = "Dairy Cattle",
     heads = 1
   ) |>
@@ -208,17 +208,13 @@ testthat::test_that("the region resolves natively from polity_code without iso3 
   )
 })
 
-testthat::test_that("a plain country resolves from area_code alone", {
-  # Regression for #678. `.has_gleam_region_key()` accepts `area_code`, but the
-  # resolver had no leg for it: the ISO3 leg needed an `iso3` column and the
-  # polity leg only covered dissolved federations. MEASURED on `origin/main`,
-  # all four of these returned region = NA and the Global dairy EF of 80.
+testthat::test_that("a plain country resolves from polity_code alone", {
   result <- tibble::tribble(
-    ~area_code, ~species,
-    203L, "Dairy Cattle", # Spain  -> Western Europe
-    231L, "Dairy Cattle", # USA    -> North America
-    21L, "Dairy Cattle", # Brazil -> Latin America
-    79L, "Dairy Cattle" # Germany -> Western Europe
+    ~polity_code,    ~species,
+    "ESP-1800-2025", "Dairy Cattle", # Spain   -> Western Europe
+    "USA-1959-2025", "Dairy Cattle", # USA     -> North America
+    "BRA-1909-2025", "Dairy Cattle", # Brazil  -> Latin America
+    "DEU-1990-2025", "Dairy Cattle"  # Germany -> Western Europe
   ) |>
     dplyr::mutate(heads = 1) |>
     whep:::.calc_enteric_ch4_tier1()
@@ -228,25 +224,17 @@ testthat::test_that("a plain country resolves from area_code alone", {
   testthat::expect_equal(result$enteric_ef_kgch4, c(126, 138, 87, 126))
 })
 
-testthat::test_that("area_code and iso3 keys resolve to the same region", {
-  # The invariant behind #678: attaching the ISO3 that `.current_area_lookup()`
-  # already holds for an `area_code` must not change the answer, over EVERY
-  # reporting area rather than a handful. Before the fix the `area_code`-only
-  # frame resolved 8 of 266 areas (the override table) against 214 with the
-  # ISO3 attached.
-  lookup <- tibble::as_tibble(
-    whep:::.current_area_lookup(include_unmapped = TRUE)
-  )
-  by_code <- tibble::tibble(area_code = lookup$area_code)
-  by_both <- dplyr::mutate(by_code, iso3 = as.character(lookup$area_iso3c))
+testthat::test_that("polity_code and iso3 keys resolve to the same region", {
+  pr <- whep::polity_regions |>
+    dplyr::filter(!is.na(.data$iso3c), !is.na(.data$gleam_region))
+  by_pol <- tibble::tibble(polity_code = pr$polity_code)
+  by_both <- dplyr::mutate(by_pol, iso3 = as.character(pr$iso3c))
 
   testthat::expect_equal(
-    whep:::.gleam_region_of(by_code),
+    whep:::.gleam_region_of(by_pol),
     whep:::.gleam_region_of(by_both)
   )
-  # Guards the measurement itself: a lookup that stopped carrying ISO3 codes
-  # would make the equality above hold vacuously.
-  testthat::expect_gt(sum(!is.na(whep:::.gleam_region_of(by_code))), 200L)
+  testthat::expect_gt(sum(!is.na(whep:::.gleam_region_of(by_pol))), 200L)
 })
 
 testthat::test_that("no polity_regions row disagrees with a polity_prefix override", {

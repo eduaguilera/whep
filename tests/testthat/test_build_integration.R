@@ -34,6 +34,7 @@ test_that("build_primary_production returns expected columns", {
     "reporting_polity_code",
     "reporting_polity_name",
     "reporting_polity_has_geometry",
+    "polity_code",
     "item_prod_code",
     "item_cbs_code",
     "live_anim_code",
@@ -117,6 +118,10 @@ test_that("build_primary_production matches expected output", {
   # column is completed as all-NA rather than regenerated into the fixture.
   expected <- prod_expected_fixture() |>
     whep:::.add_reporting_polity_columns() |>
+    dplyr::mutate(
+      polity_code = .data$reporting_polity_code,
+      .after = "reporting_polity_has_geometry"
+    ) |>
     dplyr::mutate(fao_flag = NA_character_)
   expect_equal(result, expected, ignore_attr = TRUE)
 })

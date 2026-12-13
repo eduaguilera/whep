@@ -408,27 +408,14 @@ test_that("estimate_n_excretion executes natively on (polity_code, year) with ze
   )
   terr_intake <- dplyr::rename(pol_intake, territory = "polity_code")
   rep_intake <- dplyr::rename(pol_intake, reporting_polity_code = "polity_code")
-  area_intake <- tibble::tribble(
-    ~year, ~area_code, ~sub_territory, ~livestock_category,
-    ~item_cbs_code, ~feed_quality,  ~intake_dm_t,
-    2020L, 203L,       NA_character_,  "Cattle_milk",
-    2513L,          "high_quality", 100,
-    2020L, 203L,       NA_character_,  "Cattle_milk",
-    NA_integer_,    "grass",        500,
-    1980L, 228L,       NA_character_,  "Pigs",
-    2514L,          "high_quality", 50
-  )
 
   res_pol <- whep::estimate_n_excretion(pol_intake)
   res_terr <- whep::estimate_n_excretion(terr_intake)
   res_rep <- whep::estimate_n_excretion(rep_intake)
-  res_area <- whep::estimate_n_excretion(area_intake)
 
   expect_false("area_code" %in% names(res_pol))
-  expect_false("area_code" %in% names(res_area))
   expect_equal(res_pol, res_terr)
   expect_equal(res_pol, res_rep)
-  expect_equal(res_pol, res_area)
   expect_setequal(res_pol$territory, c("ESP-1800-2025", "F228-1945-1991"))
   expect_true(all(
     res_pol$n_excretion > 0 & res_pol$n_excretion < res_pol$n_intake
@@ -442,7 +429,7 @@ test_that("estimate_n_excretion executes natively on (polity_code, year) with ze
   expect_equal(sum(split$vs_stream), sum(res_pol$vs_excretion))
 })
 
-test_that("intake_minus_product_n joins natively on (polity_code, year) with Boundary-1 parity", {
+test_that("intake_minus_product_n joins natively on (polity_code, year)", {
   pol_intake <- tibble::tribble(
     ~year, ~polity_code,    ~sub_territory, ~livestock_category,
     ~item_cbs_code, ~feed_quality,  ~intake_dm_t,
@@ -455,23 +442,19 @@ test_that("intake_minus_product_n joins natively on (polity_code, year) with Bou
     ~year, ~polity_code,    ~sub_territory, ~livestock_category, ~product_n,
     2020L, "ESP-1800-2025", NA_character_,  "Cattle_milk",       5
   )
-  area_prod <- tibble::tribble(
-    ~year, ~area_code, ~sub_territory, ~livestock_category, ~product_n,
-    2020L, 203L,       NA_character_,  "Cattle_milk",       5
-  )
+  terr_prod <- dplyr::rename(pol_prod, territory = "polity_code")
 
   res_pol <- whep::estimate_n_excretion(
     pol_intake,
     options = list(method = "intake_minus_product_n", product_n = pol_prod)
   )
-  res_area <- whep::estimate_n_excretion(
+  res_terr <- whep::estimate_n_excretion(
     pol_intake,
-    options = list(method = "intake_minus_product_n", product_n = area_prod)
+    options = list(method = "intake_minus_product_n", product_n = terr_prod)
   )
 
   expect_false("area_code" %in% names(res_pol))
-  expect_false("area_code" %in% names(res_area))
-  expect_equal(res_pol, res_area)
+  expect_equal(res_pol, res_terr)
   expect_equal(res_pol$n_excretion, res_pol$n_intake - 5)
 })
 

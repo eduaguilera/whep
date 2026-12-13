@@ -14,8 +14,8 @@ normalize_nourishment(x, value_col = protein_g_cap_day, thresholds = NULL)
 \code{protein_g_cap_day}.}
 
 \item{thresholds}{Either a named \code{floor}/\code{ceiling} pair applied to every row
-(a named numeric vector or list), or a \strong{data frame of per-country-year
-bounds} keyed by \code{year} and \code{area_code} with either
+(a named numeric vector or list), or a \strong{data frame of per-polity-year
+bounds} keyed by \code{year} and \code{polity_code} with either
 \code{floor_g_cap_day}/\code{ceiling_g_cap_day} or \code{floor}/\code{ceiling} — so a
 \code{\link[=build_nourishment_band]{build_nourishment_band()}} output passes straight through. A row that
 matches no band is classified \code{NA} and named in a warning, never silently
@@ -54,10 +54,10 @@ own metabolisable series if you want that comparison.
 \examples{
 normalize_nourishment(
   tibble::tribble(
-    ~area_code, ~protein_g_cap_day,
-    10L, 30,
-    20L, 70,
-    30L, 100
+    ~polity_code,    ~protein_g_cap_day,
+    "AUS-1901-2025", 30,
+    "BWA-1966-2025", 70,
+    "ESP-1800-2025", 100
   )
 )
 }

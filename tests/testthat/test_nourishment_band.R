@@ -9,28 +9,28 @@
 ) {
   list(
     requirement = tibble::tribble(
-      ~year, ~area_code, ~requirement_g_cap_day, ~population,
-      2010L, 10L,        average,                population
+      ~year, ~polity_code,    ~requirement_g_cap_day, ~population,
+      2010L, "AUS-1901-2025", average,                population
     ),
     requirement_safe = tibble::tribble(
-      ~year, ~area_code, ~requirement_g_cap_day,
-      2010L, 10L,        safe
+      ~year, ~polity_code,    ~requirement_g_cap_day,
+      2010L, "AUS-1901-2025", safe
     ),
     dispersion = tibble::tribble(
-      ~year, ~area_code, ~sigma,
-      2010L, 10L,        sigma
+      ~year, ~polity_code,    ~sigma,
+      2010L, "AUS-1901-2025", sigma
     ),
     loss_wedge = tibble::tribble(
-      ~year, ~area_code, ~omega,
-      2010L, 10L,        omega
+      ~year, ~polity_code,    ~omega,
+      2010L, "AUS-1901-2025", omega
     )
   )
 }
 
 .nb_supply <- function(value) {
   tibble::tribble(
-    ~year, ~area_code, ~protein_g_cap_day,
-    2010L, 10L,        value
+    ~year, ~polity_code,    ~protein_g_cap_day,
+    2010L, "AUS-1901-2025", value
   )
 }
 
@@ -205,8 +205,8 @@ testthat::test_that("quality divides BOTH bounds, not only the floor", {
   # exists to avoid.
   crude <- whep::build_nourishment_band(data = .nb_inputs())
   q <- tibble::tribble(
-    ~year, ~area_code, ~quality, ~method_quality,
-    2010L, 10L,        0.86,     "digestibility_share"
+    ~year, ~polity_code,    ~quality, ~method_quality,
+    2010L, "AUS-1901-2025", 0.86,     "digestibility_share"
   )
   corrected <- whep::build_nourishment_band(
     data = c(.nb_inputs(), list(quality = q))
@@ -226,8 +226,8 @@ testthat::test_that("the round trip survives the quality correction", {
   # The prevalence must multiply the supply by the same q the bounds divide by,
   # or supply at the floor stops returning `shortfall`.
   q <- tibble::tribble(
-    ~year, ~area_code, ~quality,
-    2010L, 10L,        0.86
+    ~year, ~polity_code,    ~quality,
+    2010L, "AUS-1901-2025", 0.86
   )
   out <- whep::build_nourishment_band(
     data = c(.nb_inputs(), list(quality = q))
@@ -299,11 +299,14 @@ testthat::test_that("out-of-range tolerances are rejected", {
 testthat::test_that("a country-year missing any term gets no band", {
   inputs <- .nb_inputs()
   inputs$dispersion <- tibble::tribble(
-    ~year, ~area_code, ~sigma,
-    2010L, 99L,        0.2
+    ~year, ~polity_code,    ~sigma,
+    2010L, "ISL-1800-2025", 0.2
   )
   out <- whep::build_nourishment_band(data = inputs)
-  testthat::expect_setequal(out$area_code, c(10L, 99L))
+  testthat::expect_setequal(
+    out$polity_code,
+    c("AUS-1901-2025", "ISL-1800-2025")
+  )
   testthat::expect_true(all(is.na(out$floor_g_cap_day)))
   testthat::expect_true(all(is.na(out$ceiling_g_cap_day)))
 })
@@ -343,24 +346,20 @@ testthat::test_that("requirement_safe is never read as requirement (#1214)", {
 })
 
 testthat::test_that("build_nourishment_band runs natively on pure polity_code with exact parity", {
-  pol_map <- c("10" = "AUS-1901-2025", "99" = "ISL-1800-2025")
-  to_polity <- function(df) {
-    df |>
-      dplyr::mutate(
-        polity_code = unname(pol_map[as.character(.data$area_code)])
-      ) |>
-      dplyr::select(-"area_code")
-  }
-
-  q_area <- tibble::tribble(
-    ~year, ~area_code, ~quality, ~method_quality,
-    2010L, 10L,        0.86,     "digestibility_share"
+  q_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~quality, ~method_quality,
+    2010L, "AUS-1901-2025", 0.86,     "digestibility_share"
   )
-  area_data <- c(
+  pol_data <- c(
     .nb_inputs(population = 5e7),
-    list(quality = q_area, supply = .nb_supply(60))
+    list(quality = q_pol, supply = .nb_supply(60))
   )
-  pol_data <- purrr::map(area_data, to_polity)
+  to_area <- function(df) {
+    df |>
+      dplyr::mutate(area_code = 10L) |>
+      dplyr::select(-"polity_code")
+  }
+  area_data <- purrr::map(pol_data, to_area)
 
   out_area <- whep::build_nourishment_band(data = area_data)
   out_pol <- whep::build_nourishment_band(data = pol_data)

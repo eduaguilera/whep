@@ -8,9 +8,9 @@ split_manure_management(excretion, options = list())
 }
 \arguments{
 \item{excretion}{A tibble from \code{\link[=estimate_n_excretion]{estimate_n_excretion()}} with \code{year},
-\code{territory} (a stringified \code{area_code}, see \code{\link[=estimate_n_excretion]{estimate_n_excretion()}}),
-\code{sub_territory}, \code{livestock_category}, \code{n_excretion}, \code{c_excretion} and
-\code{vs_excretion}.}
+\code{territory} (a \code{polity_code} string, or \code{polity_code} /
+\code{reporting_polity_code}), \code{sub_territory},
+\code{livestock_category}, \code{n_excretion}, \code{c_excretion} and \code{vs_excretion}.}
 
 \item{options}{A named list. \code{mms_source} selects how the MMS shares in
 \link{regional_mms_distribution} are read:
@@ -40,10 +40,10 @@ the per-species MMS shares sum to one.
 }
 \examples{
 excretion <- tibble::tribble(
-  ~year, ~territory, ~sub_territory, ~livestock_category,
+  ~year, ~territory,      ~sub_territory, ~livestock_category,
   ~n_excretion, ~c_excretion, ~vs_excretion,
-  2020L, "203", NA, "Cattle_milk", 100, 1900, 60,
-  2020L, "203", NA, "Pigs", 30, 270, 20
+  2020L, "ESP-1800-2025", NA, "Cattle_milk", 100, 1900, 60,
+  2020L, "ESP-1800-2025", NA, "Pigs", 30, 270, 20
 )
 split_manure_management(excretion)
 }
