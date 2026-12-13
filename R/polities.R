@@ -68,11 +68,10 @@
 #'   intended state.
 #'
 #' @seealso [add_polity_code()] for the resolution itself,
-#'   [polity_bucket_coverage()] for the related question of which buckets sum
-#'   more than one territory, and whether their label covers the sum, and
-#'   [polity_anchor_drift()] for the narrower question of whether a back-cast
-#'   row's label describes the same territory its growth proxy was measured
-#'   on.
+#'   [polity_mapping_provenance()] for which authority a resolved identity
+#'   rests on, and [polity_anchor_drift()] for the narrower question of whether
+#'   a back-cast row's label describes the same territory its growth proxy was
+#'   measured on.
 #' @export
 #' @examples
 #' # FAOSTAT area 51 "Czechoslovakia" is the live case: `F51-1947-1993` ended in
@@ -153,8 +152,6 @@ polity_coverage_gaps <- function(
   if (!include_unmapped) {
     out <- out[!is.na(polity_code)]
   }
-  out <- .unfold_rest_of_world(out)
-  out <- .unfold_predecessor_bucket(out)
   data.table::copy(out)
 }
 
@@ -1457,18 +1454,11 @@ polity_coverage_gaps <- function(
 }
 
 # Canonical latest polity per FAOSTAT `area_code`, mirroring the rule in
-# `data-raw/table_mappings.R` (preferring promoted polities over folded ROW
-# rows, then open 2025 polities, then latest `polity_end_year` /
-# `polity_start_year`).
+# `data-raw/table_mappings.R` (preferring open 2025 polities, then latest
+# `polity_end_year` / `polity_start_year`).
 .latest_polity_by_area <- function(crosswalk = whep::polity_area_crosswalk) {
   cw <- tibble::as_tibble(crosswalk)
-  row_promoted <- unique(cw$area_code[
-    !is.na(cw$mapping_source) & cw$mapping_source == "fabio_row_promoted"
-  ])
-  drop_row_fold <- !is.na(cw$mapping_source) &
-    cw$mapping_source == "fabio_row_fold" &
-    cw$area_code %in% row_promoted
-  keep <- !drop_row_fold & !is.na(cw$area_code) & !is.na(cw$polity_code)
+  keep <- !is.na(cw$area_code) & !is.na(cw$polity_code)
   cw <- cw[keep, , drop = FALSE]
 
   end_yr <- as.integer(cw$polity_end_year)

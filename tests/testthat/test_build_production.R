@@ -189,25 +189,6 @@ test_that("the un-fold drops bucket 206's stock rows after it retires", {
   expect_equal(sum(result$value[sudan_2012]), 100)
 })
 
-test_that("the fold keeps bucket 206 live after 2011", {
-  # Folded (the published mode) bucket 206 IS Sudan + South Sudan after 2011,
-  # and carries the region's fodder series: nothing of it may go.
-  skip_if_not_installed("withr")
-  withr::local_options(whep.unfold_predecessor_bucket = "none")
-  df <- .sudan_stock_rows()
-  expect_equal(whep:::.drop_unreported_stock_tail(df), df)
-  expect_equal(nrow(whep:::.retired_predecessor_buckets()), 0L)
-})
-
-test_that("the retired bucket and its last year come from the crosswalk", {
-  skip_if_not_installed("withr")
-  withr::local_options(whep.unfold_predecessor_bucket = "all")
-  expect_equal(
-    suppressWarnings(whep:::.retired_predecessor_buckets()),
-    tibble::tibble(area_code = 206L, last_year = 2011L)
-  )
-})
-
 test_that(".build_livestock_stocks applies the drop after the completion", {
   local_mocked_bindings(
     .read_livestock_stocks = function(years = NULL) NULL,

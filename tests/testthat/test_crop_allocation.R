@@ -206,6 +206,15 @@ testthat::test_that("the land support splits cropland by the allocation", {
 })
 
 testthat::test_that("national areas fold to the bucket only off the support", {
+  testthat::local_mocked_bindings(
+    .cell_polity_bucket_lookup = function() {
+      tibble::tibble(
+        area_code = c(276L, 277L),
+        polity_area_code = c(206L, 206L)
+      )
+    },
+    .package = "whep"
+  )
   areas <- tibble::tribble(
     ~year, ~area_code, ~item_prod_code, ~harvested_area_ha,
     2015L, 276L,       15L,             100,
@@ -497,6 +506,15 @@ testthat::test_that("legacy crop consumers refuse identity erasure", {
 
 
 testthat::test_that("a successor alone cannot expand to a shared bucket", {
+  testthat::local_mocked_bindings(
+    .cell_polity_bucket_lookup = function() {
+      tibble::tibble(
+        area_code = c(276L, 277L),
+        polity_area_code = c(206L, 206L)
+      )
+    },
+    .package = "whep"
+  )
   area <- tibble::tribble(
     ~year, ~area_code, ~item_prod_code, ~harvested_area_ha,
     2015L, 276L, 15L, 100

@@ -1,11 +1,7 @@
 # -- Source combination --------------------------------------------------------
 
-.cbs_combine_sources <- function(
-  inputs,
-  bucket_coverage = .cbs_coverage_choices()
-) {
-  inputs <- .cbs_coverage_inputs(inputs, bucket_coverage)
-  inputs <- .cbs_palm_coverage(inputs, bucket_coverage)
+.cbs_combine_sources <- function(inputs) {
+  inputs <- .cbs_palm_coverage(inputs)
   items <- whep::items_full
   cbs_trade <- whep::cbs_trade_codes
 
@@ -44,7 +40,6 @@
   # Select best value among sources, with FBS trade on the old vintage's
   # level (whep#1495, whep#1550)
   out <- .select_best_source(cbs_raw_all, rebase = inputs$fbs_rebase)
-  attr(out, "coverage_log") <- attr(inputs, "coverage_log")
   attr(out, "source_accounts") <- source_accounts
   attr(out, "palm_kernel_support") <- attr(inputs, "palm_kernel_support")
   out

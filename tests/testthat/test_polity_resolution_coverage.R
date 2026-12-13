@@ -36,24 +36,35 @@
   )
 }
 
-testthat::test_that("only three reporting areas fail to resolve", {
+testthat::test_that("only the documented unmapped areas fail to resolve", {
   resolved <- .resolution_grid()
 
   gaps <- resolved[is.na(polity_code), c("area_code", "year"), with = FALSE]
 
-  # Stated as rules rather than as a count, so the expectation carries the
-  # reason it holds:
-  #   15  Belgium-Luxembourg   -- reports jointly only to 1999, after which
-  #                               Belgium (255) and Luxembourg (256) report
-  #                               separately.
+  #   15  Belgium-Luxembourg   -- reports jointly only to 1999.
   #   151 Netherlands Antilles -- dissolved in 2010.
-  #   351 China                -- the FAOSTAT statistical aggregate, left
-  #                               unmapped on purpose so that it cannot
-  #                               double-count areas 41, 96, 128 and 214.
+  #   351 China                -- FAOSTAT statistical aggregate.
+  #   12 uninhabited / adjustment codes with no polity in whep-polities once
+  #       the fabio_row_fold fallback to ROW-1850-2025 is retired (Policy 2).
+  unmapped_codes <- c(
+    24L,
+    30L,
+    31L,
+    34L,
+    92L,
+    111L,
+    139L,
+    152L,
+    232L,
+    242L,
+    252L,
+    254L,
+    351L
+  )
   expected <- rbind(
     data.frame(area_code = 15L, year = 2000:2023),
     data.frame(area_code = 151L, year = 2011:2023),
-    data.frame(area_code = 351L, year = 1850:2023)
+    expand.grid(area_code = unmapped_codes, year = 1850:2023)
   )
 
   testthat::expect_setequal(
@@ -68,27 +79,7 @@ testthat::test_that("only three reporting areas fail to resolve", {
   )
 })
 
-testthat::test_that("two buckets carry one polity name per year, no more", {
-  # The shipped-data counterpart of the three-row fixture in
-  # `test_read_raw_inputs.R`. That one proves the aggregator sums a bucket;
-  # this one proves the crosswalk hands it a bucket that can be summed.
-  #
-  # The two live exceptions are exactly the two buckets that fold a member
-  # outside Rest-of-World, and both are filed:
-  #
-  #   206  FAOSTAT areas 206 "Sudan (former)", 276 "Sudan" and 277
-  #        "South Sudan" share it under three different polity names, so the
-  #        aggregator emits three rows for one key. That is why
-  #        `.select_best_source()`'s `fun.aggregate = sum` is load-bearing
-  #        (whep#557), and why the bucket's own label is contested
-  #        (whep#546, whep#414).
-  #   238  FAOSTAT areas 62 "Ethiopia PDR" and 238 "Ethiopia" share it, and
-  #        from 1993 the dissolved area 62 stands in with `ETH-1952-1993`
-  #        while 238 is a period hit on `ETH-1993-2025`. New with whep#741,
-  #        which stopped the crosswalk handing dead area 62 the live polity
-  #        the map awards to 238; that row was manufacturing the agreement,
-  #        not preventing the split. Area 62 publishes nothing after 1992, so
-  #        the aggregator never sees two labels for one key here.
+testthat::test_that("every area carries one polity name per year, no split buckets", {
   resolved <- .resolution_grid()
   resolved <- resolved[!is.na(polity_area_code)]
 
@@ -98,7 +89,7 @@ testthat::test_that("two buckets carry one polity name per year, no more", {
   ]
   split_buckets <- sort(unique(labels$polity_area_code[labels$n_labels > 1L]))
 
-  testthat::expect_equal(split_buckets, c(206L, 238L))
+  testthat::expect_equal(split_buckets, integer(0))
 })
 
 # WHAT A MISSING `polity_code` MEANS, AND WHAT IT DOES NOT (whep#875).
@@ -185,7 +176,6 @@ testthat::test_that("absent aggregates are label-reachable but for two", {
       "NGBC-1916-1960",
       "NZI-1926-1965",
       "PAPNG-1920-1949",
-      "SJM-1930-2025",
       "SSM-1914-1945",
       "SYL-1920-1944",
       "SYL-1944-1953",
@@ -193,26 +183,13 @@ testthat::test_that("absent aggregates are label-reachable but for two", {
     )
   )
 
-  # Two are reachable from neither route, and both for the same reason:
-  # `EGYSUD-1934-1956` and `CODRU-1922-1960` are upstream composed-union
-  # identities for footnote series that fold a colony into its metropole.
-  # Upstream has registered no label for either, so nothing in this package can
-  # reach them and nothing here can fix that.
-  #
-  # `F206-2011-2025` used to be the third, and was a different thing: a real
-  # gap in the BUCKET vocabulary rather than a missing label. whep#860 closed it
-  # by keying a crosswalk row on `polity_area_code` 206 -- so it is now absent
-  # from THIS list because it is present in the crosswalk, which is what the
-  # test below asserts rather than leaves implied.
-  #
-  # `CODRU-1922-1960` left this pair with the whep-polities d45990a3 re-sync
-  # (#1306), which gave it a label, and `PRT-CON-1800-2025` "Mainland
-  # Portugal" took its place: a statistical aggregate no label names yet.
+  # `F206-2011-2025` is retired from the unfolded crosswalk (Policy 2,
+  # whep#680), while `SJM-1930-2025` is now reached via area 260.
   testthat::expect_setequal(
     aggregates$polity_code[!reachable],
-    c("EGYSUD-1934-1956", "PRT-CON-1800-2025")
+    c("EGYSUD-1934-1956", "F206-2011-2025", "PRT-CON-1800-2025")
   )
-  testthat::expect_true(
+  testthat::expect_false(
     "F206-2011-2025" %in% whep::polity_area_crosswalk$polity_code
   )
 })

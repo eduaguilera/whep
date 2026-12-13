@@ -224,12 +224,9 @@
 #' `area_key` selects which of the two the output carries. It is not a
 #' fallback: `"grid"` is the default, reproduces today's codes
 #' bit-for-bit, and warns naming the codes that cannot join;
-#' `"polity_area"` resolves each code to its bucket through
-#' [polity_area_crosswalk] before the polity columns are attached, so
-#' `area_code` and `polity_area_code` agree in every row. It respects
-#' `options(whep.unfold_rest_of_world)` (see [folded_reporting_areas()]),
-#' so the output and the national tables agree about where a Rest-of-World
-#' member's rows belong.
+#' `"polity_area"` resolves each code through [polity_area_crosswalk] before
+#' the polity columns are attached, so `area_code` and `polity_area_code` agree
+#' in every row.
 #'
 #' Under `"polity_area"` the raw reporting code is **carried, not
 #' replaced**: the output gains `grid_area_code`, joined with `+` where two

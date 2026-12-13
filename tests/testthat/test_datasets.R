@@ -127,7 +127,12 @@ test_that("CBS and FABIO area codes map to polity database rows", {
     dplyr::distinct(.data$area_code, .data$area_name)
 
   expect_equal(nrow(cbs_unmapped), 0L)
-  expect_equal(nrow(fabio_unmapped), 0L)
+  # Only the 12 uninhabited / adjustment codes (cbs == FALSE, fabio_code == 999)
+  # have no real polity in whep-polities once fabio_row_fold is retired.
+  expect_setequal(
+    fabio_unmapped$area_code,
+    c(24L, 30L, 31L, 34L, 92L, 111L, 139L, 152L, 232L, 242L, 252L, 254L)
+  )
 
   aggregate_codes <- crosswalk |>
     dplyr::filter(.data$area_code %in% c(15L, 151L, 901:906, 999L)) |>
@@ -148,27 +153,20 @@ test_that("CBS and FABIO area codes map to polity database rows", {
       .data$has_geometry
     )
 
-  # Eight rows over six areas since whep#717: French Guiana (69) and Palestine
-  # (299) carry the upstream map's answer as well as the bucket's, and
-  # `.unfold_rest_of_world()` chooses. The bucket's row still says
-  # `ROW-1850-2025` for all six, which is what `whep.unfold_rest_of_world =
-  # "none"` restores; the promoted rows say the territory.
-  expect_equal(nrow(fabio_row_sources), 8L)
   expect_true(all(fabio_row_sources$fabio_code == 999L))
-  expect_true(all(fabio_row_sources$polity_area_code == 999L))
-  expect_true(all(fabio_row_sources$has_geometry))
+  expect_true(all(
+    fabio_row_sources$polity_area_code == fabio_row_sources$area_code
+  ))
 
-  fold <- fabio_row_sources[
-    fabio_row_sources$mapping_source == "fabio_row_fold",
+  mapped <- fabio_row_sources[
+    fabio_row_sources$mapping_source == "upstream_map",
   ]
-  expect_setequal(fold$area_code, c(30L, 69L, 152L, 252L, 254L, 299L))
-  expect_true(all(fold$polity_code == "ROW-1850-2025"))
+  expect_setequal(mapped$area_code, c(69L, 299L))
+  expect_setequal(mapped$polity_code, c("GUF-1946-2025", "PSE-1948-2025"))
+  expect_true(all(mapped$has_geometry))
 
-  promoted <- fabio_row_sources[
-    fabio_row_sources$mapping_source == "fabio_row_promoted",
-  ]
-  expect_setequal(promoted$area_code, c(69L, 299L))
-  expect_setequal(promoted$polity_code, c("GUF-1946-2025", "PSE-1948-2025"))
+  unmapped_row <- fabio_row_sources[is.na(fabio_row_sources$polity_code), ]
+  expect_setequal(unmapped_row$area_code, c(30L, 152L, 252L, 254L))
 })
 
 

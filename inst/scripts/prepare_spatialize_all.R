@@ -4379,31 +4379,45 @@ prepare_multicropping <- function(l_files_dir, output_dir) {
   )
 }
 
-# Each predecessor bucket (`whep:::.predecessor_bucket_codes()`), the last year
-# its own area reported, and the successor areas folded into it.
+# Each retired FABIO predecessor bucket (whose own area stopped reporting before
+# its successor areas did), the last year its own area reported, and its
+# successor areas.
 .livestock_predecessor_buckets <- function(
   crosswalk = whep::polity_area_crosswalk
 ) {
   cw <- tibble::as_tibble(crosswalk)
-  codes <- whep:::.predecessor_bucket_codes(cw)
   last <- cw |>
-    dplyr::filter(.data$area_code %in% codes, !is.na(.data$map_year_end)) |>
+    dplyr::filter(!is.na(.data$area_code), !is.na(.data$map_year_end)) |>
     dplyr::summarise(
       last_year = as.integer(max(.data$map_year_end)),
       .by = "area_code"
     ) |>
-    dplyr::transmute(bucket = as.integer(.data$area_code), .data$last_year)
+    dplyr::transmute(
+      area_code = as.integer(.data$area_code),
+      .data$last_year
+    )
   members <- cw |>
     dplyr::filter(
-      .data$polity_area_code %in% codes,
       !is.na(.data$area_code),
-      .data$area_code != .data$polity_area_code
+      !is.na(.data$fabio_code),
+      .data$area_code != .data$fabio_code,
+      .data$fabio_code != 999L
     ) |>
     dplyr::distinct(
-      bucket = as.integer(.data$polity_area_code),
+      bucket = as.integer(.data$fabio_code),
       member = as.integer(.data$area_code)
     )
-  dplyr::inner_join(last, members, by = "bucket")
+  members |>
+    dplyr::inner_join(
+      dplyr::rename(last, member = "area_code", member_last_year = "last_year"),
+      by = "member"
+    ) |>
+    dplyr::inner_join(
+      dplyr::rename(last, bucket = "area_code"),
+      by = "bucket"
+    ) |>
+    dplyr::filter(.data$member_last_year > .data$last_year) |>
+    dplyr::select("bucket", "last_year", "member")
 }
 
 # National head counts per species group, from the production table's

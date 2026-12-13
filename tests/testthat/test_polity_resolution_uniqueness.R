@@ -119,63 +119,10 @@ testthat::test_that("a mapped hand-over ends a period that is still alive", {
 })
 
 testthat::test_that("the shipped crosswalk resolves every area-year uniquely", {
-  # ZERO, not a pin -- see the header. The measured history of this number on the
-  # same detector: prefix inference alone gave 199 conflicting area-years across
-  # five groups (areas 15, 28, 101, 170, 273); adopting the upstream FAOSTAT map
-  # (#517) resolved the three FAOSTAT-era groups and left 86 area-years across
-  # two pre-1961 groups (areas 170 Peru and 273 Montenegro); refreshing the
-  # polities snapshot (#530) resolved both, because upstream retired
-  # `MNE-1913-1915` and superseded `PER-1825-1909`.
-  #
-  # Any regression here means a NEW overlap, so the offending code pairs are
-  # asserted before the count: a bare `nrow == 0` failure would not say which.
-  #
-  # ASSERTED IN EVERY MODE, because since whep#717 the shipped table holds two
-  # ALTERNATIVE answers for a Rest-of-World member -- `ROW-1850-2025` over
-  # 1850-2025 and, where upstream names them, that member's own periods -- and
-  # `.unfold_rest_of_world()` keeps one per area. What must partition time is
-  # the table the resolver reads, once per mode; the raw table is a union of
-  # three partitions and overlaps by construction (37 pairs, 4,111 area-years).
-  # Reading the raw table here would therefore be asserting the wrong thing in
-  # the loudest possible way.
-  for (mode in c("all", "none", "cbs_reporters")) {
-    out <- withr::with_options(
-      list(whep.unfold_rest_of_world = mode),
-      suppressWarnings(whep:::.area_year_polity_conflicts())
-    )
-    testthat::expect_equal(unique(out$polity_codes), character(0))
-    testthat::expect_equal(nrow(out), 0L)
-  }
-})
-
-testthat::test_that("the raw crosswalk holds one answer per area and mode", {
-  # The other half of the test above: an area may carry two answers ONLY when
-  # they belong to different `.unfold_rest_of_world()` modes, and the shipped
-  # table must not smuggle a genuine overlap in behind that licence. So every
-  # overlapping pair in the raw table has to be a fold row against the promoted
-  # rows of the SAME area -- never two fold rows, never two promoted ones, and
-  # never an area outside bucket 999.
   cw <- as.data.frame(whep::polity_area_crosswalk)
   out <- whep:::.area_year_polity_conflicts(cw)
-
-  testthat::expect_gt(nrow(out), 0L)
-  sources <- lapply(strsplit(out$polity_codes, ", ", fixed = TRUE), \(codes) {
-    sort(unique(cw$mapping_source[cw$polity_code %in% codes]))
-  })
-  testthat::expect_true(all(vapply(
-    sources,
-    \(s) identical(s, c("fabio_row_fold", "fabio_row_promoted")),
-    logical(1)
-  )))
-  conflicting_areas <- unique(out$area_code)
-  testthat::expect_true(all(
-    cw$fabio_code[cw$area_code %in% conflicting_areas] == 999L
-  ))
-  # And exactly the areas the promotion gives an identity to.
-  promoted <- sort(unique(
-    cw$area_code[cw$mapping_source == "fabio_row_promoted"]
-  ))
-  testthat::expect_setequal(conflicting_areas, promoted)
+  testthat::expect_equal(unique(out$polity_codes), character(0))
+  testthat::expect_equal(nrow(out), 0L)
 })
 
 # THE CONTRACT ------------------------------------------------------------------
@@ -332,74 +279,9 @@ testthat::test_that("the shipped snapshot's hand-overs include Angola", {
   ))
 })
 
-testthat::test_that("the bucket recovers the polity outside two folds", {
-  # The other half of the contract, and the half that fails: `polity_area_code`
-  # is a bucket several `area_code` values can share, so keying on it is keying
-  # on the polity only where the bucket has one member -- or where its members
-  # agree.
-  #
-  # Measured over 1961-2025, TWO buckets do not, and they are the only two that
-  # fold a member at all outside Rest-of-World:
-  #
-  #   206  Sudan (former) 206 + Sudan 276 + South Sudan 277, three polities in
-  #        EVERY reported year -- 65 of them, not just the 15 its periods
-  #        overlap in, because the pre-secession years reach 276 and 277 through
-  #        the nearest-period stand-in. That is #414. The bucket's OWN answer
-  #        changes at 2012 since #860 -- `SUD-1956-2011` through 2011, then the
-  #        aggregate `F206-2011-2025` -- so the trio is written two ways, but it
-  #        is a trio in the same 65 years either way.
-  #   238  Ethiopia PDR 62 + Ethiopia 238, two polities from 1993 on -- 33
-  #        years. Area 62 dissolved in 1993 and its own periods all end there,
-  #        so from 1993 it resolves to `ETH-1952-1993` as an out-of-span
-  #        stand-in while 238 resolves to `ETH-1993-2025` as a period hit.
-  #
-  # 238 IS NEW WITH #741, and it is a finding rather than a regression: the
-  # crosswalk used to hand dead area 62 the live `ETH-1993-2025`, which made
-  # the two members agree by giving one of them a polity the map awards to the
-  # other. Removing that row does not create the disagreement, it stops hiding
-  # it. Nothing published moves, because area 62 contributes no rows after 1992
-  # and `.bucket_area_labels()` labels a bucket from the BUCKET code anyway --
-  # verified on a real `get_primary_production()`, where bucket 238 carries
-  # `ETH-1952-1993` through 1992 and `ETH-1993-2025` after it, never both.
-  #
-  # Neither is decided here; both are enumerated so the count can only shrink
-  # deliberately.
+testthat::test_that("every unfolded polity_area_code recovers a unique polity per year", {
+  # Permanently unfolded (Policy 2, whep#680): `polity_area_code == area_code`
+  # for every reporting area, so zero bucket-year conflicts remain.
   out <- whep:::.bucket_year_polity_conflicts()
-
-  testthat::expect_setequal(out$polity_area_code, c(206L, 238L))
-  testthat::expect_setequal(
-    out$polity_codes,
-    c(
-      "SDN-2011-2025, SSD-2011-2025, SUD-1956-2011",
-      "F206-2011-2025, SDN-2011-2025, SSD-2011-2025",
-      "ETH-1952-1993, ETH-1993-2025"
-    )
-  )
-  sudan <- out[out$polity_area_code == 206L, ]
-  testthat::expect_setequal(
-    sudan$year[grepl("SUD-", sudan$polity_codes)],
-    1961:2011
-  )
-  testthat::expect_setequal(
-    sudan$year[grepl("F206-", sudan$polity_codes)],
-    2012:2025
-  )
-  testthat::expect_setequal(out$year, 1961:2025)
-  testthat::expect_equal(nrow(out), 98L)
-  testthat::expect_equal(sum(out$polity_area_code == 206L), 65L)
-  testthat::expect_setequal(out$year[out$polity_area_code == 238L], 1993:2025)
-})
-
-testthat::test_that("sharing a bucket is not itself a conflict", {
-  # The complement, and the false positive that would make the bucket check
-  # useless: `options(whep.unfold_rest_of_world = "none")` restores the FABIO
-  # fold, putting 21 reporting areas back into bucket 999 -- all of them under
-  # ONE polity. Agreement is not ambiguity, so 999 must stay clean and the two
-  # real folds must stay the only exceptions under either setting.
-  withr::local_options(whep.unfold_rest_of_world = "none")
-
-  out <- suppressWarnings(whep:::.bucket_year_polity_conflicts())
-
-  testthat::expect_false(999L %in% out$polity_area_code)
-  testthat::expect_setequal(out$polity_area_code, c(206L, 238L))
+  testthat::expect_equal(nrow(out), 0L)
 })

@@ -98,16 +98,8 @@
 #' reported rather than silently discarded, since their omission is what makes
 #' the result a countries-only total rather than a world total.
 #'
-#' `area_code` here is `polity_area_code`, which is a **bucket, not an
-#' identity**: several ISO3 codes can share one code, and this function sums
-#' them, so some rows are aggregates of more than one territory. WHEP models the
-#' reporting members of bucket 999 in their own right, so with the real pin and
-#' the default options the only such row is code 206 "Sudan (former)", carrying
-#' Sudan plus South Sudan from 2012 on; it resolves to `SUD-1956-2011`, the
-#' pre-secession territory its two members together cover. Under
-#' `options(whep.unfold_rest_of_world = "none")` code 999 folds Syria, North
-#' Macedonia, Palestine, Eswatini, Equatorial Guinea and French Guiana as well.
-#' Every folded row is named in a message.
+#' Every reporting area keeps its own `area_code` (`polity_area_code == area_code`,
+#' Policy 2); the `reporting_polity_code` column records the year-aware polity.
 #'
 #' The pin does not cover every area WHEP models, and that is a bigger gap than
 #' the fold. On the real pin 190 of the 256 area codes the crosswalk resolves

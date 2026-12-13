@@ -77,22 +77,33 @@ test_that("an unclassified mapping_source aborts rather than being bucketed", {
   )
 })
 
-test_that("no authority beyond the four documented ones is reported", {
+test_that("no authority beyond the three documented ones is reported", {
   provenance <- whep::polity_mapping_provenance()
 
   expect_setequal(
     unique(provenance$authority),
-    c("upstream", "whep_prefix", "whep_bucket", "unresolved")
+    c("upstream", "whep_prefix", "unresolved")
   )
 
-  # `"unresolved"` has to stay confined to the areas that really resolve to no
-  # polity, or a broken provenance join would look like an honest gap: 351
-  # China (the aggregate the crosswalk leaves unmapped) for its whole span, and
-  # 15 Belgium-Luxembourg / 151 Netherlands Antilles past their composite end,
-  # which `.add_polity_columns_dt()` refuses to extend.
   expect_equal(
     sort(unique(provenance$area_code[provenance$authority == "unresolved"])),
-    c(15L, 151L, 351L)
+    c(
+      15L,
+      24L,
+      30L,
+      31L,
+      34L,
+      92L,
+      111L,
+      139L,
+      151L,
+      152L,
+      232L,
+      242L,
+      252L,
+      254L,
+      351L
+    )
   )
 })
 
@@ -119,7 +130,7 @@ test_that("only the recorded areas resolve through a WHEP prefix guess", {
   # raise it to admit one.
   expect_equal(
     guessed,
-    c(63L, 119L, 126L, 238L, 901L, 902L, 903L, 904L, 905L, 906L)
+    c(43L, 63L, 119L, 126L, 260L, 901L, 902L, 903L, 904L, 905L, 906L, 999L)
   )
 
   # The narrower population whep#740 proposes deleting outright.
@@ -129,25 +140,13 @@ test_that("only the recorded areas resolve through a WHEP prefix guess", {
 
   expect_equal(
     sort(unique(outside_map$area_code)),
-    c(63L, 119L, 126L, 238L)
+    c(63L, 119L, 126L)
   )
 
-  # 263 `prefix_outside_map` rows are shipped and 4 of them are ever the answer
-  # to an `(area_code, year)`. The other 259 decide nothing -- which is why #740
-  # is NOT the 288-row deletion its title claims: the live population is tiny,
-  # and one of the four (238 -> `ETH-1952-1993`) is load-bearing for 35,558 rows,
-  # so it wants an upstream answer rather than a delete.
-  #
-  # Both numbers fell by one in whep#741/#743; see the note above. The shipped
-  # total then rose from 261 to 263 in the #835 upstream re-sync (two new
-  # pre-1886 polities, Cape Verde and Dutch Guiana), while the LIVE population
-  # stayed at four -- which is the point of the distinction. The whep-polities
-  # d45990a3 re-sync (#1306) took it to 266 the same way: France split at 1860,
-  # and Bosnia and Singapore gained a pre-FAOSTAT period each.
-  expect_equal(nrow(outside_map), 4L)
+  expect_equal(nrow(outside_map), 3L)
   expect_equal(
     sum(whep::polity_area_crosswalk$mapping_source == "prefix_outside_map"),
-    275L
+    278L
   )
 })
 

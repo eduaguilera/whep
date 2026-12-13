@@ -199,8 +199,7 @@
     include_unmapped = FALSE,
     backcast_anchor = -Inf
   )
-  labels <- .bucket_area_labels(out)
-  out[labels, on = c("polity_area_code", "year"), area := i.area]
+  out[, area := polity_name]
   out[, area_code := polity_area_code]
   keep <- unique(c(names(dt), "area", "area_code", "polity_code"))
   out[, keep, with = FALSE]

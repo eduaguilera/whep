@@ -1517,9 +1517,18 @@ testthat::test_that("the engine refuses a shared bucket and keeps source territo
     30.25, 10.25, 206L,       1,
     30.75, 10.25, 206L,       1
   )
-  testthat::expect_error(
-    whep:::.sci_engine_crops(2015L, support, inputs),
-    class = "whep_crop_allocation_identity"
+  testthat::with_mocked_bindings(
+    .cell_polity_bucket_lookup = function() {
+      tibble::tibble(
+        area_code = c(276L, 277L),
+        polity_area_code = c(206L, 206L)
+      )
+    },
+    .package = "whep",
+    testthat::expect_error(
+      whep:::.sci_engine_crops(2015L, support, inputs),
+      class = "whep_crop_allocation_identity"
+    )
   )
   support$area_code <- c(276L, 277L)
   out <- suppressMessages(whep:::.sci_engine_crops(2015L, support, inputs)) |>

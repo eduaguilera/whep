@@ -313,11 +313,16 @@ testthat::test_that(".residue_area_from_polity leaves a resolved table alone", {
 })
 
 testthat::test_that(".unique_polity_area refuses a polity many areas share", {
-  # The Rest-of-World bucket ROW-1850-2025 is carried by 15 area codes, so it
-  # names no single area and must not resolve to whichever one came first.
+  # Historical ETH-1800-1889 is carried by both 62 (Ethiopia PDR) and 238
+  # (Ethiopia), so it names no single area and must not resolve to whichever
+  # one came first. ROW-1850-2025 now belongs uniquely to 999 (#680).
   map <- .unique_polity_area()
 
-  testthat::expect_false("ROW-1850-2025" %in% map$polity_code)
+  testthat::expect_false("ETH-1800-1889" %in% map$polity_code)
+  testthat::expect_equal(
+    map$area_code_from_polity[map$polity_code == "ROW-1850-2025"],
+    999L
+  )
   testthat::expect_equal(
     map$area_code_from_polity[map$polity_code == "TZA-1964-2025"],
     215L

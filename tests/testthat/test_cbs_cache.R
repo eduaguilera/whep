@@ -298,79 +298,11 @@ testthat::test_that("extract query provenance survives a genuinely empty read", 
   testthat::expect_true(attr(all, "cbs_extract_query")$all_years)
 })
 
-testthat::test_that("dedicated palm support respects source-member coverage", {
-  old <- .cache_extract_fixture("faostat-fbs-old", NULL) |>
-    dplyr::mutate(
-      area = "Combined",
-      area_code = 206L,
-      value = dplyr::if_else(
-        year == 2013L & element == "processing",
-        200,
-        value
-      )
-    )
-  new <- .cache_extract_fixture("faostat-fbs-new", 2014:2016) |>
-    dplyr::mutate(area = "Combined", area_code = 206L)
-  attr(old, "bucket_members") <- tidyr::crossing(
-    year = unique(old$year),
-    area_code = c(276L, 277L)
-  ) |>
-    dplyr::mutate(polity_area_code = 206L) |>
-    dplyr::filter(year != 2013L | area_code != 277L)
-  attr(new, "bucket_members") <- tidyr::crossing(
-    year = unique(new$year),
-    area_code = c(276L, 277L)
-  ) |>
-    dplyr::mutate(polity_area_code = 206L)
-  empty <- old[0, ]
-  attr(empty, "bucket_members") <- NULL
-  testthat::local_mocked_bindings(
-    .resolve_all_area_years = \(years) {
-      tidyr::crossing(year = years, area_code = c(276L, 277L)) |>
-        dplyr::mutate(
-          polity_area_code = 206L,
-          mapping_status = "matched",
-          first_reported_year = NA,
-          last_reported_year = NA
-        )
-    },
-    .get_traded_residues = \(...) {
-      data.table::copy(data.table::as.data.table(empty))
-    },
-    .get_fiber_tobacco = \(...) {
-      data.table::copy(data.table::as.data.table(empty))
-    },
-    .package = "whep"
-  )
-  inputs <- list(
-    fbs_old = empty,
-    fbs_new = new,
-    cbs_crops = empty,
-    cbs_animals = empty,
-    cbs_new = empty,
-    fao_trade = empty,
-    primary_cbs = empty,
-    crop_residues = empty,
-    trade_hist = empty,
-    fbs_rebase = NULL,
-    palm_support = list(fbs_old = old, fbs_new = new)
-  )
-  actual <- whep:::.cbs_combine_sources(inputs) |>
-    dplyr::filter(year == 2015L, element == "processing")
-  # Dropping the partial 2013 source also removes its oil bridge. The
-  # existing estimator cannot cross that gap; it must not publish 400 t.
-  testthat::expect_equal(nrow(actual), 0L)
-  log <- attr(actual, "palm_kernel_support")$coverage_log
-  testthat::expect_true(any(log$year == 2013L & log$source == "fbs_old"))
-})
-
 testthat::test_that("empty queried palm support retains its supply receipt", {
   old <- .cache_extract_fixture("faostat-fbs-old", NULL)[0, ]
-  attr(old, "bucket_members") <- tibble::tibble()
   new <- .cache_extract_fixture("faostat-fbs-new", 2014:2015)
   inputs <- whep:::.cbs_palm_coverage(
-    list(palm_support = list(fbs_old = old, fbs_new = new)),
-    "complete_sources"
+    list(palm_support = list(fbs_old = old, fbs_new = new))
   )
   record <- attr(inputs, "palm_kernel_support")
   testthat::expect_true(record$sources$fbs_old$query$all_years)

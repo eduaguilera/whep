@@ -3723,10 +3723,10 @@ testthat::test_that("a supplied water layer does not warn about absence", {
 
 # -- whep#907: the label is the reporting area_code, not the matrix bucket ----
 
-testthat::test_that("a polity's label is its reporting area, not its bucket", {
-  # `polity_area_crosswalk` carries both codes on the same row. The bucket
-  # merges Sudan with South Sudan onto 206 and folds Syria into 999, and both
-  # are codes a `country_areas`-keyed caller cannot join to.
+testthat::test_that("a polity's label is its own unfolded reporting area", {
+  # With buckets unfolded (#680), polity_area_code equals area_code for every
+  # reporting area, so Sudan, South Sudan, Syria, North Macedonia and Eswatini
+  # all carry their own reporting codes in both columns.
   codes <- whep:::.polity_reporting_area_code(c(
     "SDN-2011-2025",
     "SSD-2011-2025",
@@ -3740,32 +3740,28 @@ testthat::test_that("a polity's label is its reporting area, not its bucket", {
     dplyr::pull(polity_area_code) |>
     unique() |>
     sort()
-  testthat::expect_equal(as.integer(buckets), c(206L, 999L))
+  testthat::expect_equal(as.integer(buckets), c(212L, 276L))
 })
 
-testthat::test_that("a residual aggregate keeps the bucket it is defined by", {
-  # `ROW` answers for 62 reporting areas at once, so no single reporting code
-  # names it; the historical Ethiopian polities carry both 62 and 238. Neither
-  # may be handed one of its members' codes.
+testthat::test_that("ROW keeps 999 and ETH-1952-1993 resolves to Ethiopia PDR (62)", {
+  # ROW-1850-2025 stays on 999, while Ethiopia PDR (62) owns ETH-1952-1993
+  # directly now that bucket folding is retired (#680).
   testthat::expect_equal(
     whep:::.polity_reporting_area_code("ROW-1850-2025"),
     999L
   )
   testthat::expect_equal(
     whep:::.polity_reporting_area_code("ETH-1952-1993"),
-    238L
+    62L
   )
 })
 
-testthat::test_that("a polity with no reporting region keeps its bucket", {
-  # Greenland and Western Sahara have a FAOSTAT code but no `regions.csv` row,
-  # so 999 is the only home the reporting vocabulary gives them. Inventing 85
-  # or 205 here would put a code in the grid that joins to nothing.
-  live <- whep:::.regions_csv_area_codes()
-  testthat::expect_false(85L %in% live)
+testthat::test_that("former ROW polities carry their own FAOSTAT area codes", {
+  # Greenland (85) and Western Sahara (205) have real FAOSTAT area codes and
+  # resolve to them directly now that bucket 999 is unfolded (#680).
   testthat::expect_equal(
     whep:::.polity_reporting_area_code(c("GRL-1800-2025", "ESH-1975-2025")),
-    c(999L, 999L)
+    c(85L, 205L)
   )
 })
 
@@ -3775,16 +3771,10 @@ testthat::test_that("an unknown polity resolves to NA, never to a guess", {
   ))
 })
 
-testthat::test_that("every resolved label is a code some caller can join", {
-  # The invariant, rather than a list of expectations: whatever the crosswalk
-  # grows to, the producer may only emit codes the reporting vocabulary knows.
-  # Exactly two escape it, both as a bucket rather than a reporting code and
-  # neither reaching the shipped support: 206, which `regions.csv` retired but
-  # which pre-2011 FAOSTAT reported Sudan under (whep#860), and 351, the
-  # FAOSTAT China aggregate that double-counts its own components (whep#384).
+testthat::test_that("every resolved label is a code in polity_area_crosswalk", {
   codes <- whep:::.polity_area_code_lookup()$area_code
-  extra <- sort(setdiff(unique(codes), whep:::.regions_csv_area_codes()))
-  testthat::expect_equal(extra, c(206L, 351L))
+  known <- unique(stats::na.omit(whep::polity_area_crosswalk$area_code))
+  testthat::expect_equal(setdiff(unique(codes), known), integer(0))
 })
 
 # whep#1010 — the provenance stamp -------------------------------------------

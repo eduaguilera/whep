@@ -1,6 +1,6 @@
 # -- Fill destiny gaps ---------------------------------------------------------
 
-.cbs_fill_destinies <- function(cbs_raw4, coverage_log = NULL) {
+.cbs_fill_destinies <- function(cbs_raw4) {
   destiny_list <- c(
     "food",
     "feed",
@@ -19,8 +19,7 @@
     .compute_destiny_shares()
 
   cli::cli_progress_step("Interpolating destiny shares")
-  destiny_filled <- .interpolate_destiny_shares(balance, destiny) |>
-    .cbs_world_coverage(balance, coverage_log)
+  destiny_filled <- .interpolate_destiny_shares(balance, destiny)
 
   cli::cli_progress_step("Assembling destiny output")
   .assemble_cbs_destinies(balance, destiny_filled)

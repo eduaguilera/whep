@@ -941,14 +941,16 @@ testthat::test_that("anchor dry matter fractions obey physical bounds", {
 })
 
 testthat::test_that("canonical anchor identities respect annual intervals", {
+  # Area 4 (Algeria) spans DZA-1919-1962 through 1961 and DZA-1962-2025 from
+  # 1962 onward.
   rows <- dplyr::bind_rows(
-    dplyr::mutate(.cane_anchor_fixture(), area_code = 206L, year = 2011L),
-    dplyr::mutate(.cane_anchor_fixture(), area_code = 206L, year = 2012L)
+    dplyr::mutate(.cane_anchor_fixture(), area_code = 4L, year = 1961L),
+    dplyr::mutate(.cane_anchor_fixture(), area_code = 4L, year = 1963L)
   )
   keyed <- whep:::.residue_anchor_keys(rows, rows)
   testthat::expect_equal(
     keyed$residue$anchor_polity_code,
-    c("SUD-1956-2011", "F206-2011-2025")
+    c("DZA-1919-1962", "DZA-1962-2025")
   )
   testthat::expect_equal(keyed$residue$anchor_source_code, c(0L, 0L))
   testthat::expect_equal(nrow(keyed$residue), 2L)

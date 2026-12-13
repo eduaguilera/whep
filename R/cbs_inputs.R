@@ -28,26 +28,10 @@
     cbs_crops <- cb$cbs_crops
     cbs_animals <- cb$cbs_animals
   } else {
-    fbs_new <- .extract_cb(
-      "faostat-fbs-new",
-      years = years,
-      keep_members = TRUE
-    )
-    fbs_old <- .extract_cb(
-      "faostat-fbs-old",
-      years = years,
-      keep_members = TRUE
-    )
-    cbs_crops <- .extract_cb(
-      "faostat-cbs-old-crops",
-      years = years,
-      keep_members = TRUE
-    )
-    cbs_animals <- .extract_cb(
-      "faostat-cbs-old-animal",
-      years = years,
-      keep_members = TRUE
-    )
+    fbs_new <- .extract_cb("faostat-fbs-new", years = years)
+    fbs_old <- .extract_cb("faostat-fbs-old", years = years)
+    cbs_crops <- .extract_cb("faostat-cbs-old-crops", years = years)
+    cbs_animals <- .extract_cb("faostat-cbs-old-animal", years = years)
   }
   palm_support <- .cbs_palm_support(
     list(fbs_new = fbs_new, fbs_old = fbs_old),
@@ -63,7 +47,6 @@
   cbs_new <- .extract_fao(
     "faostat-cbs-new",
     years = years,
-    keep_members = TRUE,
     keep_elements = c("Processed", "Residuals")
   )
   cbs_new_accounts <- attr(cbs_new, "source_accounts")
@@ -520,22 +503,40 @@
   .warn_unmapped_codes(dt, "polity_code", "area_code", "crop residues")
   dt <- dt[!is.na(polity_code)]
 
-  # Same grouping and same labelling rule as `.aggregate_to_polities()`. Two
-  # sites emitting two `area` vocabularies for one `area_code` is what dropped
-  # 702,166 rows in whep#382, so the label comes from the shared helper rather
-  # than from whichever member this particular read happened to resolve.
-  labels <- .bucket_area_labels(dt)
-  dt <- dt[,
-    .(value = sum(value, na.rm = TRUE)),
+  # Because every reporting area is unfolded (`polity_area_code == area_code`),
+  # `(area_code, year)` uniquely determines `(polity_code, polity_name,
+  # has_geometry)`. Carry them through directly.
+  out <- dt[,
+    .(
+      area = polity_name[1L],
+      value = sum(value, na.rm = TRUE),
+      reporting_polity_code = polity_code[1L],
+      reporting_polity_name = polity_name[1L],
+      reporting_polity_has_geometry = has_geometry[1L],
+      polity_area_code = polity_area_code[1L]
+    ),
     by = c(
       "year",
-      "polity_area_code",
+      "area_code",
       "item_cbs",
       "item_cbs_code",
       "element"
     )
   ]
-  .apply_bucket_area_labels(dt, labels)
+  data.table::setcolorder(out, c("year", "area_code", "area"))
+  out
+}
+
+# Verify cached CB extracts from a production build still carry the current
+# account ledger and stock-sign convention before reusing them.
+.cbs_reuse_extracts <- function(extracts) {
+  sources <- c("fbs_new", "fbs_old", "cbs_crops", "cbs_animals")
+  !is.null(extracts) &&
+    all(rlang::has_name(extracts, sources)) &&
+    purrr::every(extracts[sources], \(data) {
+      !is.null(attr(data, "source_accounts")) &&
+        identical(attr(data, "stock_convention"), "addition_positive")
+    })
 }
 
 # -- The pre-1961 crop-residue back-cast (whep#1508) ---------------------------

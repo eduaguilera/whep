@@ -144,13 +144,7 @@ testthat::test_that("compute_footprint_paths returns empty output for extension-
   )
 })
 
-testthat::test_that("origin_area accepts a polity_area_code for a folded area", {
-  # `origin_area` filters on `labels$area_code`, the legacy numeric area code.
-  # For the 64 areas whose FABIO aggregation key differs from their own code,
-  # `polity_area_code` is a different number: Sudan 276 and South Sudan 277 both
-  # sit in bucket 206. Passing 206 used to return 0 rows and no message at all,
-  # so a caller working in the polity vocabulary got a silent, valid-looking
-  # empty footprint. It must now resolve to the areas the bucket covers.
+testthat::test_that("origin_area resolves polity_code to unfolded area_code", {
   z_mat <- matrix(c(0, 50, 0, 0), nrow = 2, byrow = TRUE)
   x_vec <- c(100, 200)
   y_mat <- matrix(c(10, 100), nrow = 2)
@@ -161,7 +155,7 @@ testthat::test_that("origin_area accepts a polity_area_code for a folded area", 
   )
   fd_labels <- tibble::tibble(area_code = 277L, fd_col = "food")
 
-  legacy <- compute_footprint_paths(
+  by_code <- compute_footprint_paths(
     z_mat = z_mat,
     x_vec = x_vec,
     y_mat = y_mat,
@@ -171,17 +165,7 @@ testthat::test_that("origin_area accepts a polity_area_code for a folded area", 
     origin_area = 276L,
     conserve_extensions = FALSE
   )
-  bucket <- compute_footprint_paths(
-    z_mat = z_mat,
-    x_vec = x_vec,
-    y_mat = y_mat,
-    extensions = extensions,
-    labels = labels,
-    fd_labels = fd_labels,
-    origin_area = 206L,
-    conserve_extensions = FALSE
-  )
-  polity <- compute_footprint_paths(
+  by_polity <- compute_footprint_paths(
     z_mat = z_mat,
     x_vec = x_vec,
     y_mat = y_mat,
@@ -192,31 +176,18 @@ testthat::test_that("origin_area accepts a polity_area_code for a folded area", 
     conserve_extensions = FALSE
   )
 
-  testthat::expect_equal(nrow(legacy), 2)
-  testthat::expect_equal(bucket, legacy)
-  testthat::expect_equal(polity, legacy)
-  testthat::expect_equal(unique(bucket$origin_polity_code), "SDN-2011-2025")
+  testthat::expect_equal(nrow(by_code), 2)
+  testthat::expect_equal(by_polity, by_code)
+  testthat::expect_equal(unique(by_polity$origin_polity_code), "SDN-2011-2025")
 })
 
-testthat::test_that("origin_area keeps the legacy meaning of an area code", {
-  # Area 252 "Unspecified" resolves to `ROW-1850-2025` -- which is also a legacy
-  # `area_code` (999) in its own right. Resolving the polity vocabulary must not
-  # widen an existing legacy selection: 999 keeps meaning the single
-  # rest-of-world sector, while the polity code shared by both label rows
-  # selects both.
-  #
-  # It used to be American Samoa (5), which whep#717 gave `ASM-1900-2025`, so
-  # 5 no longer shares the bucket's polity with anything. 252 is the stable
-  # choice rather than the next area that happens to still be on the bucket: it
-  # is not a territory, so no upstream polity can ever be minted for it, which
-  # `test_polity_folds.R` asserts under "a member upstream does not name keeps
-  # the bucket".
+testthat::test_that("origin_area keeps exact area_code matching for 999", {
   z_mat <- matrix(0, nrow = 2, ncol = 2)
   x_vec <- c(100, 200)
   y_mat <- matrix(c(10, 20), nrow = 2)
   extensions <- c(100, 200)
   labels <- tibble::tibble(
-    area_code = c(252L, 999L),
+    area_code = c(276L, 999L),
     item_cbs_code = c(10L, 20L)
   )
   fd_labels <- tibble::tibble(area_code = 999L, fd_col = "food")
@@ -231,7 +202,7 @@ testthat::test_that("origin_area keeps the legacy meaning of an area code", {
     origin_area = 999L,
     conserve_extensions = FALSE
   )
-  both <- compute_footprint_paths(
+  by_polity <- compute_footprint_paths(
     z_mat = z_mat,
     x_vec = x_vec,
     y_mat = y_mat,
@@ -243,7 +214,7 @@ testthat::test_that("origin_area keeps the legacy meaning of an area code", {
   )
 
   testthat::expect_equal(row_only$origin_area, 999L)
-  testthat::expect_setequal(both$origin_area, c(252L, 999L))
+  testthat::expect_equal(by_polity$origin_area, 999L)
 })
 
 testthat::test_that("origin_area rejects values that resolve to no sector", {

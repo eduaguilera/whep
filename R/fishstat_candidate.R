@@ -86,9 +86,7 @@
     runtime_code_hash = rlang::hash(lapply(
       functions,
       .fishstat_code_signature
-    )),
-    unfold_rest_of_world = .unfold_rest_of_world_mode(),
-    unfold_predecessor_bucket = .predecessor_unfold_mode()
+    ))
   )
 }
 

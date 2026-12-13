@@ -724,8 +724,34 @@ off_bucket_livestock <- function() {
   )
 }
 
-test_that("build_gridded_livestock warns on off-bucket area codes", {
+test_that("build_gridded_livestock keeps unfolded Sudan codes silent", {
   fix <- off_bucket_livestock()
+
+  expect_no_warning(
+    result <- whep::build_gridded_livestock(
+      fix$livestock_data,
+      gridded_pasture,
+      gridded_cropland,
+      fix$country_grid,
+      years = 2000L
+    )
+  )
+  expect_setequal(result$area_code, c(276L, 277L, 68L))
+  expect_equal(sum(result$area_code != result$polity_area_code), 0L)
+  expect_false(rlang::has_name(result, "grid_area_code"))
+})
+
+test_that("build_gridded_livestock warns when a bucket lookup folds", {
+  fix <- off_bucket_livestock()
+  testthat::local_mocked_bindings(
+    .cell_polity_bucket_lookup = function() {
+      tibble::tibble(
+        area_code = c(68L, 276L, 277L),
+        polity_area_code = c(68L, 206L, 206L)
+      )
+    },
+    .package = "whep"
+  )
 
   expect_warning(
     result <- whep::build_gridded_livestock(
@@ -738,12 +764,20 @@ test_that("build_gridded_livestock warns on off-bucket area codes", {
     "cannot join"
   )
   expect_setequal(result$area_code, c(276L, 277L, 68L))
-  expect_gt(sum(result$area_code != result$polity_area_code), 0L)
   expect_false(rlang::has_name(result, "grid_area_code"))
 })
 
 test_that("livestock area_key = polity_area leaves no disagreeing key", {
   fix <- off_bucket_livestock()
+  testthat::local_mocked_bindings(
+    .cell_polity_bucket_lookup = function() {
+      tibble::tibble(
+        area_code = c(68L, 276L, 277L),
+        polity_area_code = c(68L, 206L, 206L)
+      )
+    },
+    .package = "whep"
+  )
 
   result <- whep::build_gridded_livestock(
     fix$livestock_data,
@@ -767,6 +801,15 @@ test_that("livestock area_key = polity_area leaves no disagreeing key", {
 
 test_that("livestock area_key = polity_area carries the raw code and mass", {
   fix <- off_bucket_livestock()
+  testthat::local_mocked_bindings(
+    .cell_polity_bucket_lookup = function() {
+      tibble::tibble(
+        area_code = c(68L, 276L, 277L),
+        polity_area_code = c(68L, 206L, 206L)
+      )
+    },
+    .package = "whep"
+  )
 
   keyed <- whep::build_gridded_livestock(
     fix$livestock_data,
@@ -990,6 +1033,15 @@ test_that("method_livestock_proxy survives the polity_area re-key", {
   # The column is a key, not a value, so it must not stop two reporting
   # areas of one bucket folding into a single cell row.
   fix <- off_bucket_livestock()
+  testthat::local_mocked_bindings(
+    .cell_polity_bucket_lookup = function() {
+      tibble::tibble(
+        area_code = c(68L, 276L, 277L),
+        polity_area_code = c(68L, 206L, 206L)
+      )
+    },
+    .package = "whep"
+  )
 
   keyed <- whep::build_gridded_livestock(
     fix$livestock_data,
@@ -1276,6 +1328,15 @@ sudan_bucket_fixture <- function() {
 
 test_that("a herd keyed on reporting codes reaches a bucket-keyed grid", {
   fix <- sudan_bucket_fixture()
+  testthat::local_mocked_bindings(
+    .cell_polity_bucket_lookup = function() {
+      tibble::tibble(
+        area_code = c(68L, 206L, 276L, 277L),
+        polity_area_code = c(68L, 206L, 206L, 206L)
+      )
+    },
+    .package = "whep"
+  )
 
   # Before whep#1312 this warned "2 reporting areas ... have no cell" and the
   # 8000 Sudanese head were dropped while every placed country conserved.
@@ -1301,6 +1362,15 @@ test_that("a herd keyed on reporting codes reaches a bucket-keyed grid", {
 
 test_that("folding a herd onto its bucket is said out loud", {
   fix <- sudan_bucket_fixture()
+  testthat::local_mocked_bindings(
+    .cell_polity_bucket_lookup = function() {
+      tibble::tibble(
+        area_code = c(68L, 206L, 276L, 277L),
+        polity_area_code = c(68L, 206L, 206L, 206L)
+      )
+    },
+    .package = "whep"
+  )
 
   expect_message(
     whep:::.fold_national_to_grid_bucket(
@@ -1316,6 +1386,15 @@ test_that("a code the grid carries is never folded onto its bucket", {
   # reporting area with cells of its own keeps them even where its bucket is
   # also on the grid.
   fix <- sudan_bucket_fixture()
+  testthat::local_mocked_bindings(
+    .cell_polity_bucket_lookup = function() {
+      tibble::tibble(
+        area_code = c(68L, 206L, 276L, 277L),
+        polity_area_code = c(68L, 206L, 206L, 206L)
+      )
+    },
+    .package = "whep"
+  )
   grid <- dplyr::bind_rows(
     fix$country_grid,
     tibble::tibble(
@@ -1361,7 +1440,16 @@ test_that("a code whose bucket has no cell either is left to the warning", {
 test_that("the bucket fold is judged per year on a year-aware grid", {
   # Sudan's reporting codes have their own cells from 2011, so a year-aware
   # reporting-code grid is left alone there; in a year the grid still holds
-  # only the bucket, the same codes fold.
+  # only the bucket, the same codes fold when a lookup maps them.
+  testthat::local_mocked_bindings(
+    .cell_polity_bucket_lookup = function() {
+      tibble::tibble(
+        area_code = c(206L, 276L, 277L),
+        polity_area_code = c(206L, 206L, 206L)
+      )
+    },
+    .package = "whep"
+  )
   national <- tibble::tribble(
     ~year, ~area_code, ~species_group, ~heads,
     2009L,       276L,       "cattle",     60,

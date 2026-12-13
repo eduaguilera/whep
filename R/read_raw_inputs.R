@@ -471,8 +471,7 @@
 .aggregate_to_polities <- function(
   df,
   ...,
-  source_label = NULL,
-  keep_members = FALSE
+  source_label = NULL
 ) {
   dots <- as.character(match.call(expand.dots = FALSE)$...)
 
@@ -487,67 +486,62 @@
     include_unmapped = FALSE
   )
   dt <- dt[!is.na(polity_code)]
-  # A bucket can fold several live territories. Say so out loud here, where the
-  # fold is created, rather than letting the summed value travel with a polity
-  # that covers only part of it (whep#414).
-  .warn_partial_bucket_polities(dt)
-  .warn_folded_areas(dt, source_label)
-  # The opposite shape to a fold: an area-year the source reports and WHEP's
-  # area vocabulary does not, so the rows land on a bucket no other input keys
-  # and are silently unjoinable downstream (whep#884).
+  # Warn when a source reports an area outside its recorded FAOSTAT reporting
+  # window (Boundary 1, whep#884).
   .warn_off_window_area_years(dt, source_label)
-  # `polity_name` is deliberately NOT a grouping key. It is a property of the
-  # member row, so keying on it splits a bucket whose members resolve to
-  # different polities -- the bucket stops summing without a single value
-  # moving (whep#563). The label is attached after the sum instead, from the
-  # bucket's own code, which is what `polity_bucket_coverage()` and the
-  # reporting columns already say a bucket is called.
-  by_cols <- c("year", "polity_area_code", "unit", "element", dots)
-  labels <- .bucket_area_labels(dt)
-  # Which members the sum is about to be taken over, recorded before the sum
-  # erases them, so a caller can tell two sources summing different members
-  # into one bucket (whep#588). See `.warn_partial_source_coverage()`. Opt-in,
-  # and stripped by the caller once read: an attribute riding on a frame makes
-  # it unequal to the same values without it.
-  members <- if (keep_members) .bucket_members(dt)
+  # Because every reporting area is unfolded (`polity_area_code == area_code`),
+  # `(area_code, year)` uniquely determines `(polity_code, polity_name,
+  # has_geometry)`. Carry them through directly without a second lookup.
+  by_cols <- c("year", "area_code", "unit", "element", dots)
 
   has_flag <- "fao_flag" %in% names(dt)
   if (has_flag) {
     enc <- .dt_encode_flag(dt$fao_flag)
     if (length(enc$vocab) == 0L) {
-      dt <- dt[, .(value = sum(value, na.rm = TRUE)), by = by_cols]
-      dt[, fao_flag := NA_character_]
-    } else {
-      dt[, `:=`(.f_lo = enc$lo, .f_hi = enc$hi)]
-      dt <- dt[,
+      out <- dt[,
         .(
+          area = polity_name[1L],
           value = sum(value, na.rm = TRUE),
-          .f_lo = min(.f_lo),
-          .f_hi = max(.f_hi)
+          reporting_polity_code = polity_code[1L],
+          reporting_polity_name = polity_name[1L],
+          reporting_polity_has_geometry = has_geometry[1L],
+          polity_area_code = polity_area_code[1L]
         ),
         by = by_cols
       ]
-      dt[, fao_flag := .dt_decode_flag(.f_lo, .f_hi, enc$vocab)]
-      dt[, c(".f_lo", ".f_hi") := NULL]
+      out[, fao_flag := NA_character_]
+    } else {
+      dt[, `:=`(.f_lo = enc$lo, .f_hi = enc$hi)]
+      out <- dt[,
+        .(
+          area = polity_name[1L],
+          value = sum(value, na.rm = TRUE),
+          .f_lo = min(.f_lo),
+          .f_hi = max(.f_hi),
+          reporting_polity_code = polity_code[1L],
+          reporting_polity_name = polity_name[1L],
+          reporting_polity_has_geometry = has_geometry[1L],
+          polity_area_code = polity_area_code[1L]
+        ),
+        by = by_cols
+      ]
+      out[, fao_flag := .dt_decode_flag(.f_lo, .f_hi, enc$vocab)]
+      out[, c(".f_lo", ".f_hi") := NULL]
     }
   } else {
-    dt <- dt[, .(value = sum(value, na.rm = TRUE)), by = by_cols]
+    out <- dt[,
+      .(
+        area = polity_name[1L],
+        value = sum(value, na.rm = TRUE),
+        reporting_polity_code = polity_code[1L],
+        reporting_polity_name = polity_name[1L],
+        reporting_polity_has_geometry = has_geometry[1L],
+        polity_area_code = polity_area_code[1L]
+      ),
+      by = by_cols
+    ]
   }
-
-  out <- .apply_bucket_area_labels(dt, labels)
-  if (keep_members) {
-    data.table::setattr(out, "bucket_members", members)
-  }
-  out
-}
-
-# One row per (bucket, year, member) that holds at least one value that is
-# neither missing nor zero: a row count is not a report, and an all-NA member
-# would otherwise be named as covered.
-.bucket_members <- function(dt) {
-  reported <- !is.na(dt$value) & dt$value != 0
-  out <- unique(dt[reported, .(polity_area_code, year, area_code)])
-  data.table::setorderv(out, c("polity_area_code", "year", "area_code"))
+  data.table::setcolorder(out, c("year", "area_code", "area"))
   out
 }
 
@@ -695,7 +689,6 @@
   years = NULL,
   keep_elements = character(),
   elements = NULL,
-  keep_members = FALSE,
   sort = TRUE
 ) {
   cb_elements <- c(
@@ -781,8 +774,7 @@
     dt,
     item_cbs,
     item_cbs_code,
-    source_label = pin_alias,
-    keep_members = keep_members
+    source_label = pin_alias
   )
   # Pin the row order, for the same reason `.extract_cb()` below does and one
   # stage earlier, so the two callers that stop here get it too: the CBS build
@@ -811,14 +803,12 @@
 .extract_cb <- function(
   pin_alias,
   years = NULL,
-  elements = NULL,
-  keep_members = FALSE
+  elements = NULL
 ) {
   dt <- .extract_fao(
     pin_alias,
     years = years,
     elements = elements,
-    keep_members = keep_members,
     sort = FALSE
   )
   items <- .items_cbs_bridge()
@@ -832,12 +822,8 @@
   # be a decision, not a side effect: see `.cb_codes_not_carried()`.
   .check_cb_codes_carried(dt, items, pin_alias)
   dt[, item_cbs := NULL]
-  members <- attr(dt, "bucket_members")
   out <- merge(dt, items, by = "item_cbs_code", sort = FALSE)
-  # `merge()` drops the member record `.aggregate_to_polities()` wrote, and the
-  # CBS needs it to see a bucket two sources sum differently (whep#588). It
-  # drops the source account ledger and the stock-sign marker too (whep#412).
-  data.table::setattr(out, "bucket_members", members)
+  # `merge()` drops the source account ledger and the stock-sign marker (whep#412).
   data.table::setattr(out, "source_accounts", attr(dt, "source_accounts"))
   data.table::setattr(out, "stock_convention", attr(dt, "stock_convention"))
   data.table::setattr(

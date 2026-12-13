@@ -25,7 +25,7 @@
     (isTRUE(query$all_years) ||
       (!is.null(years) && all(years %in% query$years)))
   if (!covered) {
-    data <- .extract_cb(pin_alias, years = years, keep_members = TRUE)
+    data <- .extract_cb(pin_alias, years = years)
   }
   # Retain a private copy: filtering or filling must not mutate the caller's
   # cached production object. Query provenance records even an empty read.
@@ -33,7 +33,7 @@
     tibble::as_tibble()
 }
 
-.cbs_palm_coverage <- function(inputs, method) {
+.cbs_palm_coverage <- function(inputs) {
   support <- inputs$palm_support
   if (is.null(support)) {
     return(inputs)
@@ -41,12 +41,9 @@
   queries <- purrr::map(support, \(data) {
     list(query = attr(data, "cbs_extract_query"), rows_read = nrow(data))
   })
-  support <- .cbs_coverage_inputs(support, method)
-  inputs$palm_support <- support
   attr(inputs, "palm_kernel_support") <- list(
     sources = queries,
-    rows_used = purrr::map_int(support, nrow),
-    coverage_log = attr(support, "coverage_log")
+    rows_used = purrr::map_int(support, nrow)
   )
   inputs
 }

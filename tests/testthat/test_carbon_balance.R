@@ -2718,25 +2718,15 @@ test_that("land marching on a zero-filled carbon input is reported in ha", {
 
 # ---- #1168: the support must be keyed on the national tables' code space ----
 
-testthat::test_that("1168: the support folds onto the matrix bucket", {
-  # The carbon path's NATIONAL tables come from `.aggregate_to_polities()`,
-  # which renames `polity_area_code` to `area_code`, so Sudan's crop totals
-  # arrive as bucket 206. Keying the cell support on the reporting codes 276
-  # and 277 left both sides of the join naming the same ground in different
-  # vocabularies, and the join was empty.
+testthat::test_that("1168: the support keeps unfolded Sudan, South Sudan, and Syria", {
   out <- suppressMessages(suppressWarnings(
     whep:::.carbon_cell_support(.c907_bucket_support(), year = 2015L)
   ))
-  testthat::expect_true(206L %in% out$area_code)
-  testthat::expect_false(any(out$area_code %in% c(276L, 277L)))
-  # Syria's bucket IS its reporting code, so the stale 999 the pin carries is
-  # recovered to 212 and stays there.
-  testthat::expect_true(212L %in% out$area_code)
+  testthat::expect_true(all(c(276L, 277L, 212L) %in% out$area_code))
+  testthat::expect_false(206L %in% out$area_code)
 })
 
-testthat::test_that("1168: the bucket fold conserves land", {
-  # A relabelling plus an extent fold: no hectare is created, destroyed or
-  # moved between cells, and each cell's land shares still sum to one.
+testthat::test_that("1168: support re-keying conserves land", {
   support <- .c907_bucket_support()
   out <- suppressMessages(suppressWarnings(
     whep:::.carbon_cell_support(support, year = 2015L)
@@ -2747,22 +2737,11 @@ testthat::test_that("1168: the bucket fold conserves land", {
     dplyr::pull(total)
   testthat::expect_equal(totals, rep(1, length(totals)))
   border <- dplyr::filter(out, lon == 27.25)
-  testthat::expect_equal(nrow(border), 1L)
-  testthat::expect_equal(border$land_area_ha, 80000)
-})
-
-testthat::test_that("1168: the bucket fold reports itself", {
-  testthat::expect_message(
-    suppressWarnings(
-      whep:::.carbon_cell_support(.c907_bucket_support(), year = 2015L)
-    ),
-    "Folded 2 polycells"
-  )
+  testthat::expect_equal(nrow(border), 2L)
+  testthat::expect_equal(sum(border$land_area_ha), 80000)
 })
 
 testthat::test_that("1168: a code that is its own bucket is untouched", {
-  # The fold must move only the codes the crosswalk actually buckets; every
-  # other reporting code is its own bucket and may not be relabelled.
   support <- tibble::tribble(
     ~lon, ~lat, ~polity_code, ~area_code, ~cell_area_ha, ~land_area_ha,
     ~start_year, ~end_year,
@@ -2774,31 +2753,15 @@ testthat::test_that("1168: a code that is its own bucket is untouched", {
   testthat::expect_identical(out$area_code, 203L)
 })
 
-testthat::test_that("1168: the fold follows the crosswalk's fold state", {
-  # The fold reads `.polity_crosswalk()`, the one place the regionalisation
-  # switches are applied, so the support tracks whatever code space the
-  # national tables are in rather than a frozen one. Restoring the
-  # Rest-of-World fold must therefore move the support with it -- which is why
-  # publishing the 206 un-fold (whep#680) makes this step a no-op instead of
-  # needing a second edit here.
-  # No `polity_code`, so the re-key stands aside and the fold is the only step
-  # under test. Area 5 is a Rest-of-World member the published default keeps in
-  # its own right.
+testthat::test_that("1168: unfolded Rest-of-World members keep their own code", {
   support <- tibble::tribble(
     ~lon, ~lat, ~area_code, ~cell_area_ha, ~land_area_ha,
     17.75, 12.25, 5L, 100000, 90000
   )
-  keyed <- function() {
-    suppressMessages(suppressWarnings(
-      whep:::.carbon_cell_support(support, year = 2015L)$area_code
-    ))
-  }
-  withr::with_options(list(whep.unfold_rest_of_world = "all"), {
-    testthat::expect_identical(keyed(), 5L)
-  })
-  withr::with_options(list(whep.unfold_rest_of_world = "none"), {
-    testthat::expect_identical(keyed(), 999L)
-  })
+  out <- suppressMessages(suppressWarnings(
+    whep:::.carbon_cell_support(support, year = 2015L)
+  ))
+  testthat::expect_identical(out$area_code, 5L)
 })
 
 # -- Key-lattice completeness of the march and its climate (whep#1073) --------

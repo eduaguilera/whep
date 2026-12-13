@@ -161,9 +161,44 @@ testthat::test_that("a border cell keeps each country's own level", {
   )
 })
 
-testthat::test_that("grid codes folded into one WPP bucket share its total", {
+testthat::test_that("unfolded Sudan codes keep separate WPP totals", {
   # 2012, after South Sudan's 2011 independence, so both grid codes are
-  # polities that existed in the row's year.
+  # distinct reporting polities (#680).
+  cell_polity <- tibble::tribble(
+    ~lon,  ~lat, ~area_code,
+    30.25, 15.25, 276L,
+    31.25, 7.25,  277L
+  )
+  hyde <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~popc,
+    30.25, 15.25, 2012L, 3000,
+    31.25, 7.25,  2012L, 1000
+  )
+  wpp <- tibble::tribble(
+    ~year, ~area_code, ~population,
+    2012L,       276L,        3e7,
+    2012L,       277L,        1e7
+  )
+  out <- whep::build_total_population_grid(
+    years = 2012L,
+    data = list(cell_polity = cell_polity, wpp = wpp, hyde = hyde)
+  )
+  testthat::expect_equal(
+    out$population[match(c(276L, 277L), out$area_code)],
+    c(3e7, 1e7)
+  )
+})
+
+testthat::test_that("grid codes folded into one WPP bucket share its total", {
+  testthat::local_mocked_bindings(
+    .cell_polity_bucket_lookup = function() {
+      tibble::tibble(
+        area_code = c(276L, 277L),
+        polity_area_code = c(206L, 206L)
+      )
+    },
+    .package = "whep"
+  )
   cell_polity <- tibble::tribble(
     ~lon,  ~lat, ~area_code,
     30.25, 15.25, 276L,
