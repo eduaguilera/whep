@@ -797,7 +797,7 @@ build_carbon_balance <- function(
     cli::cli_progress_done()
   }
   rm(inputs, built)
-  .cb_collect_garbage()
+  .collect_garbage()
   run
 }
 
@@ -811,10 +811,10 @@ build_carbon_balance <- function(
   path
 }
 
-# The full collection after each block. It changes no value, only how much
-# memory the next read starts from; it is its own function so that tests,
-# which build spans of a few cells many times over, can mock it away.
-.cb_collect_garbage <- function() {
+# The full collection after each block or pin release. It changes no value, only
+# how much memory the next read starts from; it is its own function so that
+# tests, which build spans of a few cells many times over, can mock it away.
+.collect_garbage <- function() {
   invisible(gc(full = TRUE))
 }
 
@@ -963,10 +963,7 @@ build_carbon_balance <- function(
   data.table::setDT(out)
   data.table::setorderv(out, key)
   out[, (key[[1L]]) := NULL]
-  data.table::setDF(out)
-  out <- tibble::as_tibble(out)
-  attr(out, ".internal.selfref") <- NULL
-  out
+  .ma_dt_to_tibble(out)
 }
 
 # Column by column, releasing each block's copy of a column once it is bound,
@@ -1201,12 +1198,6 @@ build_carbon_balance <- function(
 # Both silences are now quantified in hectares: `.cb_report_zero_input()` says
 # how much land marches on a zero-filled input, and the climate warning says
 # how much land leaves the balance entirely (whep#1146).
-.cb_dt_to_tibble <- function(dt) {
-  data.table::setDF(dt)
-  attr(dt, ".internal.selfref") <- NULL
-  tibble::as_tibble(dt)
-}
-
 .cb_shallow_dt <- function(x) {
   data.table::setDT(as.list(x))
 }
@@ -1260,7 +1251,7 @@ build_carbon_balance <- function(
   )
   base_dt <- .cb_shallow_dt(.cb_join_modifier(base_dt, modifiers))
   base_dt <- .cb_dt_left_join(base_dt, .cb_shallow_dt(clay), c("lon", "lat"))
-  joined <- .cb_dt_to_tibble(base_dt)
+  joined <- .ma_dt_to_tibble(base_dt)
   joined |>
     .cb_drop_uncovered_climate() |>
     .cb_attach_land_coverage(joined)
@@ -1281,7 +1272,7 @@ build_carbon_balance <- function(
     ),
     by = c(geo_key, "year")
   ]
-  coverage <- .cb_dt_to_tibble(cov_dt)
+  coverage <- .ma_dt_to_tibble(cov_dt)
   coverage |>
     dplyr::filter(
       .data$modelled_land_ha <= 0,
@@ -1504,7 +1495,7 @@ build_carbon_balance <- function(
       list(other_dt, split_dt, unsplit_dt),
       use.names = TRUE
     )
-    return(.cb_dt_to_tibble(out))
+    return(.ma_dt_to_tibble(out))
   }
 
   shares <- g_dt[
@@ -1528,7 +1519,7 @@ build_carbon_balance <- function(
     list(other_dt, split_dt, unsplit_dt),
     use.names = TRUE
   )
-  .cb_dt_to_tibble(out)
+  .ma_dt_to_tibble(out)
 }
 
 # Grouped inputs whose cell-year has NO LUH2 cropland row draw no area and
@@ -1602,7 +1593,7 @@ build_carbon_balance <- function(
       on = c(keys, ".cover_key", ".irrigated")
     ]
     b_dt[, c(".cover_key", ".irrigated") := NULL]
-    return(.cb_dt_to_tibble(b_dt))
+    return(.ma_dt_to_tibble(b_dt))
   }
   join_keys <- if (rlang::has_name(m_dt, "land_use")) {
     c(keys, "land_use")
@@ -1610,7 +1601,7 @@ build_carbon_balance <- function(
     keys
   }
   b_dt[m_dt, climate_modifier := i.climate_modifier, on = join_keys]
-  .cb_dt_to_tibble(b_dt)
+  .ma_dt_to_tibble(b_dt)
 }
 
 # Drop cell-years that have land-use and carbon-input coverage but no climate
@@ -1701,7 +1692,7 @@ build_carbon_balance <- function(
       by = geo_key
     ]
   }
-  .cb_dt_to_tibble(out)
+  .ma_dt_to_tibble(out)
 }
 
 # The climate-gap warning: how much LAND leaves the balance, not only how many
@@ -1801,7 +1792,7 @@ build_carbon_balance <- function(
       expand = expand
     )
   })
-  .cb_dt_to_tibble(data.table::rbindlist(parts, use.names = TRUE))
+  .ma_dt_to_tibble(data.table::rbindlist(parts, use.names = TRUE))
 }
 
 # Refuse raw monthly drivers that are short a calendar month (whep#1073). The
@@ -2124,7 +2115,7 @@ build_carbon_balance <- function(
     .irrigated = rep(profiles$.irrigated, each = n_grp),
     climate_modifier = unlist(mod_list, use.names = FALSE)
   )]
-  .cb_dt_to_tibble(out)
+  .ma_dt_to_tibble(out)
 }
 
 .cb_rothc_b <- function(balance, max_tsmd, threshold) {
@@ -2347,7 +2338,7 @@ build_carbon_balance <- function(
     .irrigated = rep(profiles$.irrigated, each = n_grp),
     climate_modifier = rep.int(mod, n_prof)
   )]
-  .cb_dt_to_tibble(out)
+  .ma_dt_to_tibble(out)
 }
 
 # The RothC/HSOC climate modifier for EVERY cell-year at once.
@@ -2400,12 +2391,11 @@ build_carbon_balance <- function(
   }
 
   # byrow: rows are groups, columns months, matching the sort above.
-  as_mat <- function(x) matrix(x, ncol = n_months, byrow = TRUE)
-  temp <- as_mat(dt$temp_c)
-  balance <- as_mat(dt$water_minus_pet_mm)
-  cover <- as_mat(dt$soil_cover)
+  temp <- .cb_month_matrix(dt$temp_c, n_months)
+  balance <- .cb_month_matrix(dt$water_minus_pet_mm, n_months)
+  cover <- .cb_month_matrix(dt$soil_cover, n_months)
   # clay is a per-group scalar; the per-group path takes dplyr::first().
-  clay <- as_mat(dt$clay_pct)[, 1L]
+  clay <- .cb_month_matrix(dt$clay_pct, n_months)[, 1L]
 
   a <- 47.91 / (1 + exp(106.06 / (temp + 18.27)))
   cold <- !is.na(temp) & temp <= -18.27
@@ -2446,6 +2436,10 @@ build_carbon_balance <- function(
   # compare unequal to the per-group path under all.equal() despite every
   # column being identical.
   tibble::as_tibble(as.data.frame(out))
+}
+
+.cb_month_matrix <- function(x, n_months) {
+  matrix(x, ncol = n_months, byrow = TRUE)
 }
 
 # get_soc_climate_drivers() already embeds clay_pct in its own output (RothC/
@@ -3224,12 +3218,15 @@ build_carbon_balance <- function(
   frac_hum <- 0.54 / (x + 1)
   c_dpm <- input / 12 * frac_dpm / n_sub
   c_rpm <- input / 12 * (1 - frac_dpm) / n_sub
-  survive <- \(k) 1 - exp(-k * climate_modifier * step_dt)
-  dpm <- c_dpm / survive(rates[["dpm"]])
-  rpm <- c_rpm / survive(rates[["rpm"]])
+  dpm <- c_dpm / .cb_rothc_decay_frac(rates[["dpm"]], climate_modifier, step_dt)
+  rpm <- c_rpm / .cb_rothc_decay_frac(rates[["rpm"]], climate_modifier, step_dt)
   total_dec <- (c_dpm + c_rpm) / (1 - frac_bio - frac_hum)
-  bio <- total_dec * frac_bio / survive(rates[["bio"]])
-  hum <- total_dec * frac_hum / survive(rates[["hum"]])
+  bio <- total_dec *
+    frac_bio /
+    .cb_rothc_decay_frac(rates[["bio"]], climate_modifier, step_dt)
+  hum <- total_dec *
+    frac_hum /
+    .cb_rothc_decay_frac(rates[["hum"]], climate_modifier, step_dt)
   k_fresh <- .cb_param("hsoc", "fresh")
   k_humus <- .cb_param("hsoc", "humus")
   seed <- pmax(
@@ -3240,6 +3237,10 @@ build_carbon_balance <- function(
     1
   )
   dpm + rpm + bio + hum + 0.049 * seed^1.139
+}
+
+.cb_rothc_decay_frac <- function(rate, climate_modifier, step_dt) {
+  1 - exp(-rate * climate_modifier * step_dt)
 }
 
 # Closed-form HSOC steady state, vectorised over its inputs. The active fresh
@@ -3609,7 +3610,7 @@ build_carbon_balance <- function(
     dt,
     c("lon", "lat", geo_key, "land_use", "stock_mgc_ha")
   )
-  .cb_dt_to_tibble(dt)
+  .ma_dt_to_tibble(dt)
 }
 
 # -- Forward march ------------------------------------------------------------
@@ -4007,7 +4008,7 @@ build_carbon_balance <- function(
   } else {
     res[, cell_key := NULL]
   }
-  .cb_dt_to_tibble(res)
+  .ma_dt_to_tibble(res)
 }
 
 # Refuse a march over an incomplete (cell, year) lattice (whep#1073). The march
@@ -4347,7 +4348,7 @@ build_carbon_balance <- function(
   c_dt <- data.table::as.data.table(classes)[, c(key, "input_cn"), with = FALSE]
   c_dt <- unique(c_dt, by = key)
   m_dt[c_dt, input_cn := i.input_cn, on = key]
-  .cb_dt_to_tibble(m_dt)
+  .ma_dt_to_tibble(m_dt)
 }
 
 # The C:N at which soil organic matter is FORMED, as a saturating function of

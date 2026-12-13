@@ -129,7 +129,7 @@ read_luh2_landuse <- function(
   if (!is.null(years)) {
     states <- dplyr::filter(states, .data$year %in% years)
   }
-  country_grid <- data$country_grid %||% .luh2_read_country_grid()
+  country_grid <- data$country_grid %||% .sci_read_country_grid()
 
   grid <- states |>
     .luh2_map_classes() |>
@@ -540,7 +540,7 @@ read_luh2_landuse <- function(
   dt <- data.table::as.data.table(long)
   dt[, lon5 := floor((lon + 180) / 0.5) * 0.5 - 180 + 0.25]
   dt[, lat5 := floor((lat + 90) / 0.5) * 0.5 - 90 + 0.25]
-  dt[, native_area := .luh2_native_cell_area_ha(lat)]
+  dt[, native_area := .cell_area_ha_lat(lat, step_deg = 0.25)]
   agg <- dt[,
     .(state_area = sum(fraction * native_area)),
     by = .(lon = lon5, lat = lat5, land_use)
@@ -548,17 +548,6 @@ read_luh2_landuse <- function(
   agg[, fraction := state_area / .cell_area_ha_lat(lat)]
   agg[, year := as.integer(year)]
   tibble::as_tibble(agg[, .(lon, lat, year, land_use, fraction)])
-}
-
-# Spherical area (ha) of a native 0.25-degree LUH2 cell centred at latitude
-# `lat`. Four of these tile one 0.5-degree carbon cell.
-.luh2_native_cell_area_ha <- function(lat) {
-  earth_radius_m <- 6371000
-  half_step_rad <- 0.125 * pi / 180
-  lon_step_rad <- 0.25 * pi / 180
-  band <- sin(lat * pi / 180 + half_step_rad) -
-    sin(lat * pi / 180 - half_step_rad)
-  earth_radius_m^2 * lon_step_rad * band / 1e4
 }
 
 .luh2_time_len_nc <- function(nc_path) {
@@ -699,12 +688,4 @@ read_luh2_landuse <- function(
   }
   cli::cli_alert_success("LUH2-GCB2022 states.nc verified against its MD5.")
   invisible(path)
-}
-
-# The carbon path's shared polycell support (see `.carbon_cell_support()` in
-# R/spatial_support.R). NOT the centroid country grid: that pin carries only
-# (lon, lat, area_code), so `.normalize_country_grid()` defaulted
-# `cell_area_frac` to 1 and gave a border cell's whole land to one polity (EA4).
-.luh2_read_country_grid <- function() {
-  .carbon_cell_support()
 }

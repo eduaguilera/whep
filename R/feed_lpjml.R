@@ -525,11 +525,12 @@ read_lpjml_grass_productivity <- function(
   grass_npp_gc_m2 * shares$aboveground * shares$grazable * 0.01 / shares$w_c_dm
 }
 
-# Cell area (ha) for a 0.5-degree cell centred at latitude `lat`.
-.cell_area_ha_lat <- function(lat) {
+# Spherical area (ha) of a square `step_deg`-degree cell centred at latitude
+# `lat` (defaults to the 0.5-degree WHEP grid; LUH2 native cells pass 0.25).
+.cell_area_ha_lat <- function(lat, step_deg = 0.5) {
   earth_radius_m <- 6371000
-  half_step_rad <- 0.25 * pi / 180
-  lon_step_rad <- 0.5 * pi / 180
+  half_step_rad <- (step_deg / 2) * pi / 180
+  lon_step_rad <- step_deg * pi / 180
   band <- sin(lat * pi / 180 + half_step_rad) -
     sin(lat * pi / 180 - half_step_rad)
   earth_radius_m^2 * lon_step_rad * band / 1e4

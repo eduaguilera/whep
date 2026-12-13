@@ -2,9 +2,9 @@
 # collection, which on these few-cell fixtures costs more than the build itself
 # and changes no value (whep#1349). The guard test below checks that the
 # package still collects once per build.
-.socd_real_collect_garbage <- whep:::.socd_collect_garbage
+.socd_real_collect_garbage <- whep:::.collect_garbage
 testthat::local_mocked_bindings(
-  .socd_collect_garbage = function() invisible(NULL),
+  .collect_garbage = function() invisible(NULL),
   .package = "whep"
 )
 
@@ -2024,7 +2024,7 @@ testthat::test_that("a SOC driver build still collects garbage once", {
   # still makes it, once per build, after the pin is released.
   calls <- 0L
   testthat::local_mocked_bindings(
-    .socd_collect_garbage = function() {
+    .collect_garbage = function() {
       calls <<- calls + 1L
       invisible(NULL)
     },
