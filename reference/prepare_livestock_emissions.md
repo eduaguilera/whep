@@ -3,8 +3,8 @@
 Bridge between
 [`build_primary_production()`](https://eduaguilera.github.io/whep/reference/build_primary_production.md)
 output and the livestock emission functions. Maps species codes to
-names, converts area codes to ISO3, extracts milk and meat yields, and
-optionally expands herds into GLEAM cohorts.
+names, derives ISO3 codes from `polity_code`, extracts milk and meat
+yields, and optionally expands herds into GLEAM cohorts.
 
 Any extra columns present in the input (e.g., `weight`, `diet_quality`,
 `fat_percent`) are preserved and flow through to the emission functions
@@ -28,7 +28,7 @@ prepare_livestock_emissions(
   A tibble from
   [`build_primary_production()`](https://eduaguilera.github.io/whep/reference/build_primary_production.md)
   with columns `item_cbs_code`, `unit`, `value`, and optionally `year`,
-  `area_code`, `live_anim_code`.
+  `polity_code`, `live_anim_code`.
 
 - expand_cohorts:
 
@@ -58,7 +58,7 @@ prepare_livestock_emissions(
 
 ## Value
 
-A tibble with columns `species`, `heads`, `iso3` (if `area_code`
+A tibble with columns `species`, `heads`, `iso3` (if `polity_code`
 present), and optionally `milk_yield_kg_day`, `method_milk_yield`,
 `weight_gain_kg_day`, cohort columns, plus all extra columns from the
 input. Milk is read for every milked species FAOSTAT reports (cattle,
@@ -74,11 +74,11 @@ tibble::tibble(
   item_cbs_code = 961,
   unit = "heads",
   value = 5000,
-  area_code = 79L
+  polity_code = "DEU-1990-2025"
 ) |>
   prepare_livestock_emissions()
 #> # A tibble: 1 × 6
-#>   item_cbs_code unit  heads area_code species           iso3 
-#>           <dbl> <chr> <dbl>     <int> <chr>             <chr>
-#> 1           961 heads  5000        79 Cattle, non-dairy DEU  
+#>   item_cbs_code unit  heads polity_code   species           iso3 
+#>           <dbl> <chr> <dbl> <chr>         <chr>             <chr>
+#> 1           961 heads  5000 DEU-1990-2025 Cattle, non-dairy DEU  
 ```

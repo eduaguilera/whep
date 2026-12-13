@@ -137,8 +137,7 @@ products. Smil, V. (2001) *Enriching the Earth*, MIT Press.
 
 A tibble with one row per cell-crop-year of `cells`:
 
-- `lon`, `lat`, `polity_code` (or `area_code` for legacy inputs),
-  `item_prod_code`, `year`: the key.
+- `lon`, `lat`, `polity_code`, `item_prod_code`, `year`: the key.
 
 - `ratio_spam`: the SPAM2010 ratio as computed, before the floor.
 

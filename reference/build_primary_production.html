@@ -77,6 +77,7 @@ surviving (deduplicated) values.</p></li>
 <span>  fodder_split <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"fao_mix"</span>, <span class="st">"equal"</span><span class="op">)</span>,</span>
 <span>  meat_nes_backcast <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"agriland"</span>, <span class="st">"none"</span><span class="op">)</span>,</span>
 <span>  backcast_method <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"ssm_proxy"</span>, <span class="st">"legacy"</span><span class="op">)</span>,</span>
+<span>  gapfill_method <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"legacy"</span>, <span class="st">"ssm_peer"</span>, <span class="st">"ssm_proxy"</span>, <span class="st">"ssm_local"</span><span class="op">)</span>,</span>
 <span>  include_uncertainty <span class="op">=</span> <span class="cn">FALSE</span>,</span>
 <span>  .raw_data <span class="op">=</span> <span class="cn">NULL</span></span>
 <span><span class="op">)</span></span></code></pre></div>
@@ -218,13 +219,44 @@ deterministic <code>international-yields</code> scaling.</p></li>
 </ul></dd>
 
 
+<dt id="arg-gapfill-method">gapfill_method<a class="anchor" aria-label="anchor" href="#arg-gapfill-method"></a></dt>
+<dd><p>Character. Method used for post-1961 gap-filling of
+green fodder area (<code>ha</code>), livestock stocks (<code>heads</code>/<code>LU</code>), and national
+crop/livestock yields (<code>yield_c</code>). Observed values are never overwritten
+under any method (Policy 8).</p><ul><li><p><code>"legacy"</code> (default) uses per-series linear interpolation and flat
+end-value carry-forward (<code><a href="fill_linear.html">fill_linear()</a></code>). Kept as the default per Policy
+7 because empirical staggered 5-fold country holdouts on real WHEP pins
+show mixed regime trade-offs across surfaces (below).</p></li>
+<li><p><code>"ssm_peer"</code> uses the 1D log-space state-space model with
+region-by-item peer trajectories (<code>impute_whep_panel(method = "ssm_peer")</code>). On real-data staggered 5-fold country holdouts, relative
+to <code>"legacy"</code>, <code>"ssm_peer"</code> reduces RMSE by 7.6% on fodder 5-year
+interior gaps (0.4610 vs 0.4989; n = 1,524), 0.6% on fodder 10-year
+forward tails (0.6617 vs 0.6659; n = 3,314), 7.4% on livestock stock
+5-year interior gaps (0.1598 vs 0.1725; bias -73%; n = 9,438), and 0.9%
+on crop yield 5-year forward tails (0.2847 vs 0.2874; n = 4,172), while
+slightly trailing <code>"legacy"</code> on livestock 5-year forward tails (0.2057
+vs 0.2026; n = 9,263) and crop yield 5-year interior gaps (0.2151 vs
+0.2141; n = 4,191), and delivers calibrated 90% intervals (78-87%
+empirical coverage when <code>include_uncertainty = TRUE</code>).</p></li>
+<li><p><code>"ssm_proxy"</code> adds national harvested cropland area (<code>dm_yield$ha</code>) with
+empirical-Bayes shrinkage alongside region-by-item peers for fodder area
+(reducing fodder 10-year forward RMSE by 1.8%, 0.6538 vs 0.6659, and
+5-year interior RMSE by 4.3%, 0.4776 vs 0.4989), falling back cleanly to
+<code>"ssm_peer"</code> for livestock stocks and yields where no external post-1961
+proxy column is attached.</p></li>
+<li><p><code>"ssm_local"</code> uses the per-series local-level log-space state-space
+smoother without cross-country pooling, providing calibrated uncertainty
+intervals on isolated series.</p></li>
+</ul></dd>
+
+
 <dt id="arg-include-uncertainty">include_uncertainty<a class="anchor" aria-label="anchor" href="#arg-include-uncertainty"></a></dt>
 <dd><p>Logical. If <code>FALSE</code> (default), return the
 standard column schema. If <code>TRUE</code>, append <code>imputation_status</code>,
 <code>value_sd_log</code>, <code>value_lower</code>, and <code>value_upper</code> (90% log-normal
 intervals from FAOSTAT flag reliability on observed rows and calibrated
-state-space variance propagated through <code>ha * t_ha</code> on <code>"ssm_proxy"</code>
-back-cast rows).</p></dd>
+state-space variance on <code>"ssm_proxy"</code> back-cast and non-<code>"legacy"</code>
+post-1961 gap-filled rows).</p></dd>
 
 
 <dt id="arg--raw-data">.raw_data<a class="anchor" aria-label="anchor" href="#arg--raw-data"></a></dt>
@@ -241,10 +273,11 @@ Default <code>NULL</code>.</p></dd>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p>A tibble with the columns of <code><a href="get_primary_production.html">get_primary_production()</a></code> plus
-<code>fao_flag</code>: <code>year</code>, legacy numeric <code>area_code</code>, numeric
-<code>polity_area_code</code>, <code>reporting_polity_code</code>, <code>reporting_polity_name</code>,
-<code>reporting_polity_has_geometry</code>, <code>item_prod_code</code>, <code>item_cbs_code</code>,
-<code>live_anim_code</code>, <code>unit</code>, <code>value</code>, <code>source</code>, and <code>fao_flag</code>.
+<code>polity_code</code> and <code>fao_flag</code>: <code>year</code>, canonical <code>polity_code</code>, legacy
+numeric <code>area_code</code>, numeric <code>polity_area_code</code>, <code>reporting_polity_code</code>,
+<code>reporting_polity_name</code>, <code>reporting_polity_has_geometry</code>,
+<code>item_prod_code</code>, <code>item_cbs_code</code>, <code>live_anim_code</code>, <code>unit</code>, <code>value</code>,
+<code>source</code>, and <code>fao_flag</code>.
 Item names can be recovered via <code><a href="add_item_prod_name.html">add_item_prod_name()</a></code> and related helpers.
 When <code>show_duplicates = TRUE</code>, returns a wide tibble with one
 column per source showing the competing values.</p>

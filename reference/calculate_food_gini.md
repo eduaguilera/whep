@@ -51,10 +51,10 @@ A tibble keyed by `year` with the `gini` coefficient.
 ``` r
 calculate_food_gini(
   tibble::tribble(
-    ~year, ~area_code, ~protein_g_cap_day, ~population,
-    2000L, 10L, 40, 100,
-    2000L, 20L, 40, 100,
-    2000L, 30L, 40, 100
+    ~year, ~polity_code,    ~protein_g_cap_day, ~population,
+    2000L, "AUS-1901-2025", 40,                 100,
+    2000L, "BWA-1966-2025", 40,                 100,
+    2000L, "ESP-1800-2025", 40,                 100
   )
 )
 #> # A tibble: 1 × 2

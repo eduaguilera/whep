@@ -51,8 +51,8 @@ normalize_nourishment(x, value_col = protein_g_cap_day, thresholds = NULL)
 - thresholds:
 
   Either a named `floor`/`ceiling` pair applied to every row (a named
-  numeric vector or list), or a **data frame of per-country-year
-  bounds** keyed by `year` and `area_code` with either
+  numeric vector or list), or a **data frame of per-polity-year bounds**
+  keyed by `year` and `polity_code` with either
   `floor_g_cap_day`/`ceiling_g_cap_day` or `floor`/`ceiling` — so a
   [`build_nourishment_band()`](https://eduaguilera.github.io/whep/reference/build_nourishment_band.md)
   output passes straight through. A row that matches no band is
@@ -71,16 +71,16 @@ normalize_nourishment(x, value_col = protein_g_cap_day, thresholds = NULL)
 ``` r
 normalize_nourishment(
   tibble::tribble(
-    ~area_code, ~protein_g_cap_day,
-    10L, 30,
-    20L, 70,
-    30L, 100
+    ~polity_code,    ~protein_g_cap_day,
+    "AUS-1901-2025", 30,
+    "BWA-1966-2025", 70,
+    "ESP-1800-2025", 100
   )
 )
 #> # A tibble: 3 × 4
-#>   area_code protein_g_cap_day value_norm nourish 
-#>       <int>             <dbl>      <dbl> <chr>   
-#> 1        10                30      0.483 Under   
-#> 2        20                70      1.34  Adequate
-#> 3        30               100      2.18  Over    
+#>   polity_code   protein_g_cap_day value_norm nourish 
+#>   <chr>                     <dbl>      <dbl> <chr>   
+#> 1 AUS-1901-2025                30      0.483 Under   
+#> 2 BWA-1966-2025                70      1.34  Adequate
+#> 3 ESP-1800-2025               100      2.18  Over    
 ```

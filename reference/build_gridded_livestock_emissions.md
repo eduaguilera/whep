@@ -45,7 +45,7 @@ build_gridded_livestock_emissions(
   A tibble of gridded head counts (required unless `example = TRUE`),
   for example from
   [`build_gridded_livestock()`](https://eduaguilera.github.io/whep/reference/build_gridded_livestock.md),
-  with columns `lon`, `lat`, `year`, `area_code`, `heads`, and either
+  with columns `lon`, `lat`, `year`, `polity_code`, `heads`, and either
   `species` (an IPCC species label such as `"Cattle, dairy"`) or
   `species_group` (a spatializer group label). Groups that name more
   than one IPCC species (`"sheep_goats"`, `"equines"`, `"poultry"`,
@@ -87,12 +87,9 @@ build_gridded_livestock_emissions(
     total is conserved exactly. It assumes the species mix is the same
     in every cell of a country, which is also what the spatializer
     assumed, because it gave all members of a group one spatial proxy.
-    Countries are matched on `area_code`; a cell whose `area_code` the
-    head table does not carry is matched on `polity_area_code` instead
-    (for example Sudan and South Sudan, reported together as polity
-    206), and `method_species` says which. A cell matched by neither is
-    returned with `NA` emissions and a warning, never split on an
-    invented ratio.
+    Polities are matched natively on `(polity_code, year)`. A cell whose
+    polity-year has no member in the head table is returned with `NA`
+    emissions and a warning, never split on an invented ratio.
 
   - `"refuse"`: abort on any aggregate group, the behaviour before
     whep#1126.
@@ -285,8 +282,9 @@ build_gridded_livestock_emissions(
     N-excretion table and so takes the region-specific split; Tier 2
     carries no region and so takes the Global one.
 
-  - `"resolve"`: the IPCC region is resolved from `iso3`, `area_code` or
-    `polity_area_code` where it is missing, which makes the table's
+  - `"resolve"`: the IPCC region is resolved from `polity_code`,
+    `reporting_polity_code`, or `iso3` (with legacy `area_code` resolved
+    at Boundary 1) where it is missing, which makes the table's
     region-specific rows live on the Tier 2 path too. Opt-in because it
     changes which rows of the table apply, not because the rows are
     doubtful: since whep#958 they are the GLEAM 2.0 ingest.
@@ -392,11 +390,11 @@ build_gridded_livestock_emissions(
   Optional named list of pre-loaded inputs: `cell_climate` (a
   [`build_cell_climate_zone()`](https://eduaguilera.github.io/whep/reference/build_cell_climate_zone.md)
   output), `feed_intake` (a feed-intake table) and `species_heads`
-  (national head counts by live-animal item, with `year`, `area_code`,
-  `item_cbs_code` and `value` or `heads`, optionally `polity_area_code`
-  and `unit`; rows with a `unit` other than `"heads"` are ignored,
-  except `"t_head"` rows, which give the milk yield, see section "Milk
-  yield"). `cell_climate` falls back to
+  (national head counts by live-animal item, with `year`, `polity_code`,
+  `item_cbs_code` and `value` or `heads`, optionally `unit`; rows with a
+  `unit` other than `"heads"` are ignored, except `"t_head"` rows, which
+  give the milk yield, see section "Milk yield"). `cell_climate` falls
+  back to
   [`build_cell_climate_zone()`](https://eduaguilera.github.io/whep/reference/build_cell_climate_zone.md),
   which reads CRU from `WHEP_CRU_DIR`. `species_heads` falls back to
   [`get_primary_production()`](https://eduaguilera.github.io/whep/reference/get_primary_production.md),
@@ -413,7 +411,7 @@ build_gridded_livestock_emissions(
 
 ## Value
 
-A tibble with one row per `year`, `area_code`, `lon`, `lat` and
+A tibble with one row per `year`, `polity_code`, `lon`, `lat` and
 `species`:
 
 - `heads`: Head count in the cell.
@@ -437,8 +435,8 @@ A tibble with one row per `year`, `area_code`, `lon`, `lat` and
 
 - `method_species`: How the row's `species` was resolved: `"supplied"`,
   `"one_to_one"` (the group is a single species),
-  `"national_head_share"`, `"polity_bucket_head_share"` or
-  `"unsplit_no_national_mix"` (emissions `NA`, see `method_species`).
+  `"national_head_share"` or `"unsplit_no_national_mix"` (emissions
+  `NA`, see `method_species`).
 
 - `method_climate_zone`: How the cell's climate zone was resolved, from
   [`build_cell_climate_zone()`](https://eduaguilera.github.io/whep/reference/build_cell_climate_zone.md),

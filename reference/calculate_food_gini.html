@@ -112,10 +112,10 @@ Defaults to <code>population</code>.</p></dd>
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">calculate_food_gini</span><span class="op">(</span></span></span>
 <span class="r-in"><span>  <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>    <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">area_code</span>, <span class="op">~</span><span class="va">protein_g_cap_day</span>, <span class="op">~</span><span class="va">population</span>,</span></span>
-<span class="r-in"><span>    <span class="fl">2000L</span>, <span class="fl">10L</span>, <span class="fl">40</span>, <span class="fl">100</span>,</span></span>
-<span class="r-in"><span>    <span class="fl">2000L</span>, <span class="fl">20L</span>, <span class="fl">40</span>, <span class="fl">100</span>,</span></span>
-<span class="r-in"><span>    <span class="fl">2000L</span>, <span class="fl">30L</span>, <span class="fl">40</span>, <span class="fl">100</span></span></span>
+<span class="r-in"><span>    <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">polity_code</span>,    <span class="op">~</span><span class="va">protein_g_cap_day</span>, <span class="op">~</span><span class="va">population</span>,</span></span>
+<span class="r-in"><span>    <span class="fl">2000L</span>, <span class="st">"AUS-1901-2025"</span>, <span class="fl">40</span>,                 <span class="fl">100</span>,</span></span>
+<span class="r-in"><span>    <span class="fl">2000L</span>, <span class="st">"BWA-1966-2025"</span>, <span class="fl">40</span>,                 <span class="fl">100</span>,</span></span>
+<span class="r-in"><span>    <span class="fl">2000L</span>, <span class="st">"ESP-1800-2025"</span>, <span class="fl">40</span>,                 <span class="fl">100</span></span></span>
 <span class="r-in"><span>  <span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 2</span></span>

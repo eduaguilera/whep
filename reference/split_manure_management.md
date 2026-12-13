@@ -19,10 +19,9 @@ split_manure_management(excretion, options = list())
 
   A tibble from
   [`estimate_n_excretion()`](https://eduaguilera.github.io/whep/reference/estimate_n_excretion.md)
-  with `year`, `territory` (a stringified `area_code`, see
-  [`estimate_n_excretion()`](https://eduaguilera.github.io/whep/reference/estimate_n_excretion.md)),
-  `sub_territory`, `livestock_category`, `n_excretion`, `c_excretion`
-  and `vs_excretion`.
+  with `year`, `territory` (a `polity_code` string, or `polity_code` /
+  `reporting_polity_code`), `sub_territory`, `livestock_category`,
+  `n_excretion`, `c_excretion` and `vs_excretion`.
 
 - options:
 
@@ -53,25 +52,25 @@ A tibble with one row per
 
 ``` r
 excretion <- tibble::tribble(
-  ~year, ~territory, ~sub_territory, ~livestock_category,
+  ~year, ~territory,      ~sub_territory, ~livestock_category,
   ~n_excretion, ~c_excretion, ~vs_excretion,
-  2020L, "203", NA, "Cattle_milk", 100, 1900, 60,
-  2020L, "203", NA, "Pigs", 30, 270, 20
+  2020L, "ESP-1800-2025", NA, "Cattle_milk", 100, 1900, 60,
+  2020L, "ESP-1800-2025", NA, "Pigs", 30, 270, 20
 )
 split_manure_management(excretion)
 #> # A tibble: 10 × 13
-#>     year territory sub_territory livestock_category species_gen loss_category
-#>    <int> <chr>     <lgl>         <chr>              <chr>       <chr>        
-#>  1  2020 203       NA            Cattle_milk        Cattle      Dairy Cattle 
-#>  2  2020 203       NA            Cattle_milk        Cattle      Dairy Cattle 
-#>  3  2020 203       NA            Cattle_milk        Cattle      Dairy Cattle 
-#>  4  2020 203       NA            Cattle_milk        Cattle      Dairy Cattle 
-#>  5  2020 203       NA            Cattle_milk        Cattle      Dairy Cattle 
-#>  6  2020 203       NA            Pigs               Swine       Swine        
-#>  7  2020 203       NA            Pigs               Swine       Swine        
-#>  8  2020 203       NA            Pigs               Swine       Swine        
-#>  9  2020 203       NA            Pigs               Swine       Swine        
-#> 10  2020 203       NA            Pigs               Swine       Swine        
+#>     year territory    sub_territory livestock_category species_gen loss_category
+#>    <int> <chr>        <lgl>         <chr>              <chr>       <chr>        
+#>  1  2020 ESP-1800-20… NA            Cattle_milk        Cattle      Dairy Cattle 
+#>  2  2020 ESP-1800-20… NA            Cattle_milk        Cattle      Dairy Cattle 
+#>  3  2020 ESP-1800-20… NA            Cattle_milk        Cattle      Dairy Cattle 
+#>  4  2020 ESP-1800-20… NA            Cattle_milk        Cattle      Dairy Cattle 
+#>  5  2020 ESP-1800-20… NA            Cattle_milk        Cattle      Dairy Cattle 
+#>  6  2020 ESP-1800-20… NA            Pigs               Swine       Swine        
+#>  7  2020 ESP-1800-20… NA            Pigs               Swine       Swine        
+#>  8  2020 ESP-1800-20… NA            Pigs               Swine       Swine        
+#>  9  2020 ESP-1800-20… NA            Pigs               Swine       Swine        
+#> 10  2020 ESP-1800-20… NA            Pigs               Swine       Swine        
 #> # ℹ 7 more variables: cn_species <chr>, mms_type <chr>, stream <chr>,
 #> #   n_stream <dbl>, c_stream <dbl>, vs_stream <dbl>, method_mms <chr>
 ```

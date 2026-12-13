@@ -89,17 +89,16 @@ deposition, so it never reaches the soil carbon this feeds.</p>
 
 <dl><dt id="arg-intake">intake<a class="anchor" aria-label="anchor" href="#arg-intake"></a></dt>
 <dd><p>A tibble of realised feed intake with at least <code>year</code>,
-<code>territory</code>, <code>sub_territory</code>, <code>livestock_category</code>, <code>item_cbs_code</code>,
-<code>feed_quality</code> and <code>intake_dm_t</code> (the default <code>format = "redistribute"</code>
-output of <code><a href="get_feed_intake.html">get_feed_intake()</a></code> or <code><a href="redistribute_feed.html">redistribute_feed()</a></code>). The reshaped CBS
-view (<code>get_feed_intake(format = "cbs")</code>) does not fit: it is keyed by
-<code>area_code</code> and <code>live_anim_code</code> and carries no <code>intake_dm_t</code>, and it is
+<code>territory</code> (or <code>polity_code</code> / <code>reporting_polity_code</code>), <code>sub_territory</code>,
+<code>livestock_category</code>, <code>item_cbs_code</code>, <code>feed_quality</code> and <code>intake_dm_t</code>
+(the default <code>format = "redistribute"</code> output of <code><a href="get_feed_intake.html">get_feed_intake()</a></code> or
+<code><a href="redistribute_feed.html">redistribute_feed()</a></code>). The reshaped CBS view
+(<code>get_feed_intake(format = "cbs")</code>) does not fit: it carries
+<code>live_anim_code</code> and <code>intake_dry_matter</code> instead of <code>intake_dm_t</code>, and is
 refused with a pointer to <code><a href="get_feed_intake.html">get_feed_intake()</a></code> / <code><a href="redistribute_feed.html">redistribute_feed()</a></code>.
-<code>territory</code> is a stringified <code>area_code</code> (<code>as.character(area_code)</code>, what
-<code><a href="redistribute_feed.html">redistribute_feed()</a></code> emits and what the whole manure chain carries
-through to the nitrogen inputs); an <code>iso3c</code> literal is still resolved
-there but is deprecated, since it can only answer with an aggregation
-bucket and so loses the territory for 62 of the 257 codes it knows.</p></dd>
+<code>territory</code> carries the row's <code>polity_code</code> (e.g. <code>"ESP-1800-2025"</code>),
+populated automatically when <code>intake</code> supplies <code>polity_code</code> or
+<code>reporting_polity_code</code> without a <code>territory</code> column.</p></dd>
 
 
 <dt id="arg-options">options<a class="anchor" aria-label="anchor" href="#arg-options"></a></dt>
@@ -189,16 +188,18 @@ straw 49 and crop tops 52, the same as the ruminant straws.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="va">intake</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">territory</span>, <span class="op">~</span><span class="va">sub_territory</span>, <span class="op">~</span><span class="va">livestock_category</span>,</span></span>
-<span class="r-in"><span>  <span class="op">~</span><span class="va">item_cbs_code</span>, <span class="op">~</span><span class="va">feed_quality</span>, <span class="op">~</span><span class="va">intake_dm_t</span>,</span></span>
-<span class="r-in"><span>  <span class="fl">2020L</span>, <span class="st">"203"</span>, <span class="cn">NA</span>, <span class="st">"Cattle_milk"</span>, <span class="fl">2513L</span>, <span class="st">"high_quality"</span>, <span class="fl">100</span>,</span></span>
-<span class="r-in"><span>  <span class="fl">2020L</span>, <span class="st">"203"</span>, <span class="cn">NA</span>, <span class="st">"Cattle_milk"</span>, <span class="cn">NA</span>, <span class="st">"grass"</span>, <span class="fl">500</span></span></span>
+<span class="r-in"><span>  <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">territory</span>,      <span class="op">~</span><span class="va">sub_territory</span>, <span class="op">~</span><span class="va">livestock_category</span>,</span></span>
+<span class="r-in"><span>  <span class="op">~</span><span class="va">item_cbs_code</span>, <span class="op">~</span><span class="va">feed_quality</span>,  <span class="op">~</span><span class="va">intake_dm_t</span>,</span></span>
+<span class="r-in"><span>  <span class="fl">2020L</span>, <span class="st">"ESP-1800-2025"</span>, <span class="cn">NA</span>,             <span class="st">"Cattle_milk"</span>,</span></span>
+<span class="r-in"><span>  <span class="fl">2513L</span>,          <span class="st">"high_quality"</span>, <span class="fl">100</span>,</span></span>
+<span class="r-in"><span>  <span class="fl">2020L</span>, <span class="st">"ESP-1800-2025"</span>, <span class="cn">NA</span>,             <span class="st">"Cattle_milk"</span>,</span></span>
+<span class="r-in"><span>  <span class="cn">NA</span>,             <span class="st">"grass"</span>,        <span class="fl">500</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="fu">estimate_n_excretion</span><span class="op">(</span><span class="va">intake</span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 13</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>    year territory sub_territory livestock_category n_intake n_excretion</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;lgl&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>020 203       <span style="color: #BB0000;">NA</span>            Cattle_milk            11.9        9.49</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    year territory     sub_territory livestock_category n_intake n_excretion</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;lgl&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>020 ESP-1800-2025 <span style="color: #BB0000;">NA</span>            Cattle_milk            11.9        9.49</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 7 more variables: c_excretion &lt;dbl&gt;, vs_excretion &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_n_excretion &lt;chr&gt;, method_vs &lt;chr&gt;, method_digestibility &lt;chr&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_c_excretion &lt;chr&gt;, method_forage_n &lt;chr&gt;</span></span>

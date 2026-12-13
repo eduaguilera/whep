@@ -4,8 +4,8 @@ Assembles per-capita protein and dietary-energy supply, the state
 variable for the SJOS-N nourishment ("just") axis. Protein is the SJOS-N
 nourishment axis; dietary energy is a secondary cross-check. The default
 `"whep_native"` method multiplies the WHEP commodity-balance food
-element (tonnes fresh matter, per `year`, `area_code`, `item_cbs_code`)
-by the per-item nutrition coefficients in
+element (tonnes fresh matter, per `year`, `polity_code`,
+`item_cbs_code`) by the per-item nutrition coefficients in
 [`whep::biomass_coefs`](https://eduaguilera.github.io/whep/reference/biomass_coefs.md)
 and divides by national population. Protein per kilogram fresh matter is
 nitrogen times 6.25 (nitrogen-to-protein factor), on the basis selected
@@ -68,13 +68,13 @@ population from item 2501 (element 511, thousands, converted to
 persons). FAOSTAT's energy element is dietary energy as FAOSTAT derives
 it from food composition, not the gross (combustion) energy of
 `"whep_native"`, so the two methods' energy columns are not like for
-like. FAOSTAT areas are resolved onto `area_code` exactly as
+like. FAOSTAT areas are resolved onto `polity_code` exactly as
 [`read_fbs_population()`](https://eduaguilera.github.io/whep/reference/read_fbs_population.md)
 resolves them: year by year, dropping any area that resolves to no
 polity (the regional aggregates and area 351 "China", the aggregate over
 areas 41, 96, 128 and 214, \#939); where more than one FAOSTAT area
-lands in a bucket-year the per-capita values are population-weighted.
-`faostat-fbs-new` wins an overlapping `(year, area_code)`. The old pin
+lands on a polity-year the per-capita values are population-weighted.
+`faostat-fbs-new` wins an overlapping `(year, polity_code)`. The old pin
 follows FAOSTAT's pre-2014 FBS methodology and the new one the revised
 methodology, so a series crossing 2010 changes vintage there.
 
@@ -120,17 +120,18 @@ build_food_supply(
 - data:
 
   Named list of injected inputs. For `"whep_native"`: `cbs_food`
-  (`year`, `area_code`, `item_cbs_code`, `food_t`) and `population`
-  (`year`, `area_code`, `population`) are required, and `biomass_coefs`
-  / `items_full` override the packaged
+  (`year`, `polity_code`, `item_cbs_code`, `food_t`; legacy `area_code`
+  is resolved at Boundary 1 via `.ensure_polity_key()`) and `population`
+  (`year`, `polity_code`, `population`) are required, and
+  `biomass_coefs` / `items_full` override the packaged
   [`whep::biomass_coefs`](https://eduaguilera.github.io/whep/reference/biomass_coefs.md)
   /
   [`whep::items_full`](https://eduaguilera.github.io/whep/reference/items_full.md).
-  For `"faostat_fbs"`: `fbs_supply` (`year`, `area_code`,
+  For `"faostat_fbs"`: `fbs_supply` (`year`, `polity_code`,
   `protein_g_cap_day`, `energy_kcal_cap_day`, `population`) is returned
-  as given if supplied; otherwise `fbs_old` and/or `fbs_new`, the raw
-  pins in their own long FAOSTAT layout (`Area Code`, `Item Code`,
-  `Element Code`, `Year`, `Value`), replace the
+  on native `polity_code` if supplied; otherwise `fbs_old` and/or
+  `fbs_new`, the raw pins in their own long FAOSTAT layout (`Area Code`,
+  `Item Code`, `Element Code`, `Year`, `Value`), replace the
   [`whep_read_file()`](https://eduaguilera.github.io/whep/reference/whep_read_file.md)
   read of whichever is absent.
 
@@ -164,7 +165,7 @@ build_food_supply(
 
 ## Value
 
-A tibble keyed by `year`, `area_code` with `protein_g_cap_day`,
+A tibble keyed by `year`, `polity_code` with `protein_g_cap_day`,
 `energy_kcal_cap_day`, `population`, `method_food_supply`,
 `method_protein_basis` and `method_basket` (both `NA` for
 `"faostat_fbs"`), plus the polity columns below.

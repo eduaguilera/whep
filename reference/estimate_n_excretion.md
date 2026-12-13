@@ -27,25 +27,22 @@ estimate_n_excretion(intake, options = list())
 
 - intake:
 
-  A tibble of realised feed intake with at least `year`, `territory`,
-  `sub_territory`, `livestock_category`, `item_cbs_code`, `feed_quality`
-  and `intake_dm_t` (the default `format = "redistribute"` output of
+  A tibble of realised feed intake with at least `year`, `territory` (or
+  `polity_code` / `reporting_polity_code`), `sub_territory`,
+  `livestock_category`, `item_cbs_code`, `feed_quality` and
+  `intake_dm_t` (the default `format = "redistribute"` output of
   [`get_feed_intake()`](https://eduaguilera.github.io/whep/reference/get_feed_intake.md)
   or
   [`redistribute_feed()`](https://eduaguilera.github.io/whep/reference/redistribute_feed.md)).
   The reshaped CBS view (`get_feed_intake(format = "cbs")`) does not
-  fit: it is keyed by `area_code` and `live_anim_code` and carries no
-  `intake_dm_t`, and it is refused with a pointer to
+  fit: it carries `live_anim_code` and `intake_dry_matter` instead of
+  `intake_dm_t`, and is refused with a pointer to
   [`get_feed_intake()`](https://eduaguilera.github.io/whep/reference/get_feed_intake.md)
   /
   [`redistribute_feed()`](https://eduaguilera.github.io/whep/reference/redistribute_feed.md).
-  `territory` is a stringified `area_code` (`as.character(area_code)`,
-  what
-  [`redistribute_feed()`](https://eduaguilera.github.io/whep/reference/redistribute_feed.md)
-  emits and what the whole manure chain carries through to the nitrogen
-  inputs); an `iso3c` literal is still resolved there but is deprecated,
-  since it can only answer with an aggregation bucket and so loses the
-  territory for 62 of the 257 codes it knows.
+  `territory` carries the row's `polity_code` (e.g. `"ESP-1800-2025"`),
+  populated automatically when `intake` supplies `polity_code` or
+  `reporting_polity_code` without a `territory` column.
 
 - options:
 
@@ -148,16 +145,18 @@ gives straw 49 and crop tops 52, the same as the ruminant straws.
 
 ``` r
 intake <- tibble::tribble(
-  ~year, ~territory, ~sub_territory, ~livestock_category,
-  ~item_cbs_code, ~feed_quality, ~intake_dm_t,
-  2020L, "203", NA, "Cattle_milk", 2513L, "high_quality", 100,
-  2020L, "203", NA, "Cattle_milk", NA, "grass", 500
+  ~year, ~territory,      ~sub_territory, ~livestock_category,
+  ~item_cbs_code, ~feed_quality,  ~intake_dm_t,
+  2020L, "ESP-1800-2025", NA,             "Cattle_milk",
+  2513L,          "high_quality", 100,
+  2020L, "ESP-1800-2025", NA,             "Cattle_milk",
+  NA,             "grass",        500
 )
 estimate_n_excretion(intake)
 #> # A tibble: 1 × 13
-#>    year territory sub_territory livestock_category n_intake n_excretion
-#>   <int> <chr>     <lgl>         <chr>                 <dbl>       <dbl>
-#> 1  2020 203       NA            Cattle_milk            11.9        9.49
+#>    year territory     sub_territory livestock_category n_intake n_excretion
+#>   <int> <chr>         <lgl>         <chr>                 <dbl>       <dbl>
+#> 1  2020 ESP-1800-2025 NA            Cattle_milk            11.9        9.49
 #> # ℹ 7 more variables: c_excretion <dbl>, vs_excretion <dbl>,
 #> #   method_n_excretion <chr>, method_vs <chr>, method_digestibility <chr>,
 #> #   method_c_excretion <chr>, method_forage_n <chr>

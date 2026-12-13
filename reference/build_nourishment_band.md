@@ -86,15 +86,16 @@ build_nourishment_band(
 
 - data:
 
-  Named list of injected inputs. `requirement` (`year`, `area_code`,
-  `requirement_g_cap_day`, optionally `population`), `requirement_safe`
-  (the same from
+  Named list of injected inputs. `requirement` (`year`, `polity_code` or
+  legacy `area_code`, `requirement_g_cap_day`, optionally `population`),
+  `requirement_safe` (the same from
   [`build_protein_requirement()`](https://eduaguilera.github.io/whep/reference/build_protein_requirement.md)
-  with `requirement = "safe"`), `dispersion` (`year`, `area_code`,
-  `sigma`) and `loss_wedge` (`year`, `area_code`, `omega`) are required;
-  optional `supply` (`year`, `area_code`, `protein_g_cap_day`,
-  optionally `population`) adds the prevalence and headcount columns,
-  and optional `quality` (`year`, `area_code`, `quality`) from
+  with `requirement = "safe"`), `dispersion` (`year`, `polity_code`,
+  `sigma`) and `loss_wedge` (`year`, `polity_code`, `omega`) are
+  required; optional `supply` (`year`, `polity_code`,
+  `protein_g_cap_day`, optionally `population`) adds the prevalence and
+  headcount columns, and optional `quality` (`year`, `polity_code`,
+  `quality`) from
   [`build_protein_quality()`](https://eduaguilera.github.io/whep/reference/build_protein_quality.md)
   divides both bounds.
 
@@ -117,9 +118,10 @@ build_nourishment_band(
 
 ## Value
 
-A tibble keyed by `year`, `area_code` with `floor_g_cap_day`,
-`ceiling_g_cap_day`, `requirement_g_cap_day`, `safe_g_cap_day`,
-`sigma_intake`, `sigma_deficit`, `omega`, `quality`, `method_quality`,
+A tibble keyed by `year`, `polity_code` (or `area_code` for legacy
+callers) with `floor_g_cap_day`, `ceiling_g_cap_day`,
+`requirement_g_cap_day`, `safe_g_cap_day`, `sigma_intake`,
+`sigma_deficit`, `omega`, `quality`, `method_quality`,
 `method_shortfall` and `method_ceiling`; plus
 `prevalence_protein_deficit`, `prevalence_protein_excess`,
 `people_under` and `people_over` when `data$supply` is given; plus the
@@ -182,27 +184,27 @@ extra column.
 build_nourishment_band(
   data = list(
     requirement = tibble::tribble(
-      ~year, ~area_code, ~requirement_g_cap_day,
-      2010L, 10L,        32
+      ~year, ~polity_code,    ~requirement_g_cap_day,
+      2010L, "AUS-1901-2025", 32
     ),
     requirement_safe = tibble::tribble(
-      ~year, ~area_code, ~requirement_g_cap_day,
-      2010L, 10L,        40
+      ~year, ~polity_code,    ~requirement_g_cap_day,
+      2010L, "AUS-1901-2025", 40
     ),
     dispersion = tibble::tribble(
-      ~year, ~area_code, ~sigma,
-      2010L, 10L,        0.26
+      ~year, ~polity_code,    ~sigma,
+      2010L, "AUS-1901-2025", 0.26
     ),
     loss_wedge = tibble::tribble(
-      ~year, ~area_code, ~omega,
-      2010L, 10L,        0.025
+      ~year, ~polity_code,    ~omega,
+      2010L, "AUS-1901-2025", 0.025
     )
   )
 )
-#> # A tibble: 1 × 17
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2010        10               10 AUS-1901-2025         Australia            
+#> # A tibble: 1 × 16
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2010 AUS-1901-2025 AUS-1901-2025         Australia            
 #> # ℹ 12 more variables: reporting_polity_has_geometry <lgl>,
 #> #   requirement_g_cap_day <dbl>, safe_g_cap_day <dbl>, sigma_intake <dbl>,
 #> #   sigma_deficit <dbl>, omega <dbl>, floor_g_cap_day <dbl>,

@@ -27,6 +27,7 @@ build_primary_production(
   fodder_split = c("fao_mix", "equal"),
   meat_nes_backcast = c("agriland", "none"),
   backcast_method = c("ssm_proxy", "legacy"),
+  gapfill_method = c("legacy", "ssm_peer", "ssm_proxy", "ssm_local"),
   include_uncertainty = FALSE,
   .raw_data = NULL
 )
@@ -185,13 +186,52 @@ build_primary_production(
     ([`fill_linear()`](https://eduaguilera.github.io/whep/reference/fill_linear.md)),
     and deterministic `international-yields` scaling.
 
+- gapfill_method:
+
+  Character. Method used for post-1961 gap-filling of green fodder area
+  (`ha`), livestock stocks (`heads`/`LU`), and national crop/livestock
+  yields (`yield_c`). Observed values are never overwritten under any
+  method (Policy 8).
+
+  - `"legacy"` (default) uses per-series linear interpolation and flat
+    end-value carry-forward
+    ([`fill_linear()`](https://eduaguilera.github.io/whep/reference/fill_linear.md)).
+    Kept as the default per Policy 7 because empirical staggered 5-fold
+    country holdouts on real WHEP pins show mixed regime trade-offs
+    across surfaces (below).
+
+  - `"ssm_peer"` uses the 1D log-space state-space model with
+    region-by-item peer trajectories
+    (`impute_whep_panel(method = "ssm_peer")`). On real-data staggered
+    5-fold country holdouts, relative to `"legacy"`, `"ssm_peer"`
+    reduces RMSE by 7.6% on fodder 5-year interior gaps (0.4610 vs
+    0.4989; n = 1,524), 0.6% on fodder 10-year forward tails (0.6617 vs
+    0.6659; n = 3,314), 7.4% on livestock stock 5-year interior gaps
+    (0.1598 vs 0.1725; bias -73%; n = 9,438), and 0.9% on crop yield
+    5-year forward tails (0.2847 vs 0.2874; n = 4,172), while slightly
+    trailing `"legacy"` on livestock 5-year forward tails (0.2057 vs
+    0.2026; n = 9,263) and crop yield 5-year interior gaps (0.2151 vs
+    0.2141; n = 4,191), and delivers calibrated 90% intervals (78-87%
+    empirical coverage when `include_uncertainty = TRUE`).
+
+  - `"ssm_proxy"` adds national harvested cropland area (`dm_yield$ha`)
+    with empirical-Bayes shrinkage alongside region-by-item peers for
+    fodder area (reducing fodder 10-year forward RMSE by 1.8%, 0.6538 vs
+    0.6659, and 5-year interior RMSE by 4.3%, 0.4776 vs 0.4989), falling
+    back cleanly to `"ssm_peer"` for livestock stocks and yields where
+    no external post-1961 proxy column is attached.
+
+  - `"ssm_local"` uses the per-series local-level log-space state-space
+    smoother without cross-country pooling, providing calibrated
+    uncertainty intervals on isolated series.
+
 - include_uncertainty:
 
   Logical. If `FALSE` (default), return the standard column schema. If
   `TRUE`, append `imputation_status`, `value_sd_log`, `value_lower`, and
   `value_upper` (90% log-normal intervals from FAOSTAT flag reliability
-  on observed rows and calibrated state-space variance propagated
-  through `ha * t_ha` on `"ssm_proxy"` back-cast rows).
+  on observed rows and calibrated state-space variance on `"ssm_proxy"`
+  back-cast and non-`"legacy"` post-1961 gap-filled rows).
 
 - .raw_data:
 
@@ -207,8 +247,9 @@ build_primary_production(
 
 A tibble with the columns of
 [`get_primary_production()`](https://eduaguilera.github.io/whep/reference/get_primary_production.md)
-plus `fao_flag`: `year`, legacy numeric `area_code`, numeric
-`polity_area_code`, `reporting_polity_code`, `reporting_polity_name`,
+plus `polity_code` and `fao_flag`: `year`, canonical `polity_code`,
+legacy numeric `area_code`, numeric `polity_area_code`,
+`reporting_polity_code`, `reporting_polity_name`,
 `reporting_polity_has_geometry`, `item_prod_code`, `item_cbs_code`,
 `live_anim_code`, `unit`, `value`, `source`, and `fao_flag`. Item names
 can be recovered via
