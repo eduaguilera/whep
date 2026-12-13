@@ -5,9 +5,9 @@
 # with R = 1.5: Y_r = 6 / (0.5 + 0.5 * 1.5) = 4.8 and Y_i = 7.2 t/ha.
 .rrs_maize_parts <- function() {
   tibble::tribble(
-    ~item_prod_code, ~area_code, ~year, ~yield_mean, ~yield_part, ~water_regime,
-    56L,             203L,       2010L, 6,           4.8,         "rainfed",
-    56L,             203L,       2010L, 6,           7.2,         "irrigated"
+    ~item_prod_code, ~polity_code,    ~year, ~yield_mean, ~yield_part, ~water_regime,
+    56L,             "ESP-1800-2025", 2010L, 6,           4.8,         "rainfed",
+    56L,             "ESP-1800-2025", 2010L, 6,           7.2,         "irrigated"
   )
 }
 
@@ -150,7 +150,7 @@ testthat::test_that("a lined non-cereal's regime evaluates the CBS's model", {
   # and the regime split must evaluate that same model.
   part <- tibble::tibble(
     item_prod_code = "236",
-    area_code = 203L,
+    polity_code = "ESP-1800-2025",
     year = 2010L,
     region_hanpp = "West Europe",
     yield_t_ha = 2.5,
@@ -170,22 +170,19 @@ testthat::test_that("a lined non-cereal's regime evaluates the CBS's model", {
 
 # ---- Policy 11: pure polity_code operation and parity (#1674) --------------
 
-testthat::test_that(".rr_part_factors runs on pure polity_code with exact legacy parity", {
-  parts_leg <- .rrs_maize_parts()
-  parts_pol <- parts_leg |>
-    dplyr::mutate(polity_code = "ESP-1800-2025") |>
-    dplyr::select(-"area_code")
+testthat::test_that(".rr_part_factors runs natively on polity_code and reporting_polity_code", {
+  parts_pol <- .rrs_maize_parts()
   parts_rpc <- dplyr::rename(parts_pol, reporting_polity_code = "polity_code")
 
-  out_leg <- whep:::.rr_part_factors(parts_leg)
   out_pol <- whep:::.rr_part_factors(parts_pol)
   out_rpc <- whep:::.rr_part_factors(parts_rpc)
 
-  testthat::expect_identical(out_pol, out_leg)
-  testthat::expect_identical(out_rpc, out_leg)
+  testthat::expect_identical(out_rpc, out_pol)
 
   rows_pol <- whep:::.rr_model_rows(parts_pol)
-  rows_leg <- whep:::.rr_model_rows(parts_leg)
   testthat::expect_false("area_code" %in% names(rows_pol))
-  testthat::expect_identical(rows_pol$region_hanpp, rows_leg$region_hanpp)
+  testthat::expect_identical(
+    rows_pol$region_hanpp,
+    c("West Europe", "West Europe")
+  )
 })

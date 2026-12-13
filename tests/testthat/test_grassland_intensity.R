@@ -852,15 +852,15 @@ testthat::test_that("the antimeridian is treated as near, not far", {
 
 .gic_fx_cell_polity <- function() {
   tibble::tribble(
-    ~lon,   ~lat,   ~area_code, ~polity_frac,
-    40.25,  55.25,  185L,       1,
-    40.75,  55.25,  185L,       1,
-    41.25,  55.25,  185L,       1,
-    -60.25, -34.75, 9L,         1,
-    -59.75, -34.75, 9L,         1,
-    -59.25, -34.75, 9L,         1,
-    -50.25, -10.25, 21L,        1,
-    -49.75, -10.25, 21L,        1
+    ~lon,   ~lat,   ~polity_code,    ~polity_frac,
+    40.25,  55.25,  "RUS-2014-2025", 1,
+    40.75,  55.25,  "RUS-2014-2025", 1,
+    41.25,  55.25,  "RUS-2014-2025", 1,
+    -60.25, -34.75, "ARG-1902-2025", 1,
+    -59.75, -34.75, "ARG-1902-2025", 1,
+    -59.25, -34.75, "ARG-1902-2025", 1,
+    -50.25, -10.25, "BRA-1909-2025", 1,
+    -49.75, -10.25, "BRA-1909-2025", 1
   )
 }
 
@@ -881,18 +881,18 @@ testthat::test_that("the antimeridian is treated as near, not far", {
 
 .gic_fx_stock_lu <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~unit,   ~value,
-    1961L, 228L,       961L,            "LU",    60,
-    1991L, 228L,       961L,            "LU",    100,
-    1992L, 185L,       961L,            "LU",    80,
-    1961L, 9L,         961L,            "LU",    100,
-    1961L, 21L,        961L,            "LU",    50,
-    2010L, 185L,       961L,            "LU",    100,
-    2010L, 9L,         961L,            "LU",    100,
-    2010L, 21L,        961L,            "LU",    0,
+    ~year, ~polity_code,     ~item_prod_code, ~unit,   ~value,
+    1961L, "F228-1945-1991", 961L,            "LU",    60,
+    1991L, "F228-1945-1991", 961L,            "LU",    100,
+    1992L, "RUS-1991-2014",  961L,            "LU",    80,
+    1961L, "ARG-1902-2025",  961L,            "LU",    100,
+    1961L, "BRA-1909-2025",  961L,            "LU",    50,
+    2010L, "RUS-1991-2014",  961L,            "LU",    100,
+    2010L, "ARG-1902-2025",  961L,            "LU",    100,
+    2010L, "BRA-1909-2025",  961L,            "LU",    0,
     # A non-grazer row and a head count, both excluded.
-    2010L, 185L,       1049L,           "LU",    500,
-    1961L, 228L,       961L,            "heads", 9999
+    2010L, "RUS-1991-2014",  1049L,           "LU",    500,
+    1961L, "F228-1945-1991", 961L,            "heads", 9999
   )
 }
 
@@ -1070,11 +1070,10 @@ testthat::test_that("an all-zero grazer LU table is refused", {
   data$stock_lu <- dplyr::mutate(data$stock_lu, value = 0)
   rows <- dplyr::filter(
     data$stock_lu,
-    .data$area_code == 9L,
+    .data$polity_code == "ARG-1902-2025",
     .data$year == 2010L,
     .data$item_prod_code %in% whep:::.grazer_item_codes()
-  ) |>
-    whep::add_polity_code(code_column = "area_code", year_column = "year")
+  )
   dens <- whep:::.grazing_density(
     rows,
     tibble::tibble(
@@ -1442,13 +1441,13 @@ testthat::test_that("a shared bucket keeps the bucket density", {
     dplyr::transmute(
       lon = .data$lon,
       lat = .data$lat,
-      polity_code = dplyr::case_match(
-        .data$area_code,
-        185L ~ "RUS-2014-2025",
-        9L ~ "ARG-1800-2025",
-        21L ~ "BRA-1889-2025"
+      polity_code = .data$polity_code,
+      area_code = dplyr::case_match(
+        .data$polity_code,
+        "RUS-2014-2025" ~ 185L,
+        "ARG-1902-2025" ~ 9L,
+        "BRA-1909-2025" ~ 21L
       ),
-      area_code = .data$area_code,
       start_year = 1800L,
       end_year = 2026L,
       cell_area_ha = 2e5,
@@ -1510,49 +1509,38 @@ testthat::test_that("an unknown cell support is refused", {
 
 # ---- Native polity_code inputs and exact parity (Policy 11, #1674) ----------
 
-testthat::test_that("build_grassland_intensity_classes() accepts polity_code-only inputs with exact parity", {
-  legacy <- .gic_fx_default()
+testthat::test_that("build_grassland_intensity_classes() runs natively on polity_code and guards missing keys", {
+  native <- .gic_fx_default()
 
-  pol_stock <- .gic_fx_stock_lu() |>
-    whep::add_polity_code(code_column = "area_code", year_column = "year") |>
-    dplyr::select("year", "polity_code", "item_prod_code", "unit", "value")
-  pol_cell <- .gic_fx_cell_polity() |>
-    dplyr::mutate(year = 2020L) |>
-    whep::add_polity_code(code_column = "area_code", year_column = "year") |>
-    dplyr::select("lon", "lat", "polity_code", "polity_frac")
-
-  pol_data <- .gic_fx_data()
-  pol_data$stock_lu <- pol_stock
-  pol_data$cell_polity <- pol_cell
-
-  native <- .gic_fx_run(years = c(1961L, 2010L), data = pol_data)
-  testthat::expect_identical(native, legacy)
-
-  # Native polity_code-only stock_lu also works with year_aware polycell support.
-  pol_support_data <- pol_data
-  pol_support_data$cell_polity <- NULL
-  testthat::local_mocked_bindings(
-    read_polycell_support = function(...) .gic_fx_support()
-  )
-  native_support <- suppressMessages(
-    whep::build_grassland_intensity_classes(
-      years = 1961L,
-      data = pol_support_data,
-      cell_support = "year_aware"
+  # Boundary-1 legacy cell_polity (e.g. build_cell_polity() area_code output)
+  # resolves to identical results.
+  leg_cell <- .gic_fx_cell_polity() |>
+    dplyr::transmute(
+      lon = .data$lon,
+      lat = .data$lat,
+      area_code = dplyr::case_match(
+        .data$polity_code,
+        "RUS-2014-2025" ~ 185L,
+        "ARG-1902-2025" ~ 9L,
+        "BRA-1909-2025" ~ 21L
+      ),
+      polity_frac = .data$polity_frac
     )
-  )
-  legacy_support <- .gic_fx_support_run()
-  testthat::expect_identical(native_support, legacy_support)
+  leg_data <- .gic_fx_data()
+  leg_data$cell_polity <- leg_cell
+  from_legacy <- .gic_fx_run(years = c(1961L, 2010L), data = leg_data)
+  testthat::expect_identical(from_legacy, native)
 
   # Missing territorial key aborts cleanly on stock_lu or cell_polity.
+  pol_data <- .gic_fx_data()
   bad_stock <- pol_data
-  bad_stock$stock_lu <- dplyr::select(pol_stock, -"polity_code")
+  bad_stock$stock_lu <- dplyr::select(pol_data$stock_lu, -"polity_code")
   testthat::expect_error(
     .gic_fx_run(data = bad_stock),
     class = "whep_grassland_input"
   )
   bad_cp <- pol_data
-  bad_cp$cell_polity <- dplyr::select(pol_cell, -"polity_code")
+  bad_cp$cell_polity <- dplyr::select(pol_data$cell_polity, -"polity_code")
   testthat::expect_error(
     .gic_fx_run(data = bad_cp),
     class = "whep_grassland_input"

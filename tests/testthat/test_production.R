@@ -1,17 +1,9 @@
-testthat::test_that(".warn_residues_no_area names rows that resolved to no area", {
-  # `get_primary_residues()` is the only builder that resolves its areas by NAME,
-  # through `add_area_code()`, and it left `area_code` as NA wherever no name
-  # matched. Those rows travelled to the output with NA polity columns and on into
-  # `build_supply_use()` in complete silence (whep#684).
-  #
-  # `.residue_area_from_polity()` now recovers the 14 short-form labels that were
-  # nearly all of that gap; this diagnostic stays for whatever neither route
-  # resolves, so the label used here is one no route holds.
+testthat::test_that(".warn_residues_no_area names rows that resolved to no polity", {
   dt <- tibble::tribble(
-    ~year, ~area, ~area_code,
-    1961L, "Nowhereland", NA_integer_,
-    1962L, "Nowhereland", NA_integer_,
-    1961L, "Spain", 203L
+    ~year, ~area,         ~polity_code,
+    1961L, "Nowhereland", NA_character_,
+    1962L, "Nowhereland", NA_character_,
+    1961L, "Spain",       "ESP-1800-2025"
   )
 
   testthat::expect_warning(
@@ -25,8 +17,8 @@ testthat::test_that(".warn_residues_no_area names rows that resolved to no area"
 
 testthat::test_that(".warn_residues_no_area stays quiet when every row resolved", {
   dt <- tibble::tribble(
-    ~year, ~area, ~area_code,
-    1961L, "Spain", 203L
+    ~year, ~area,   ~polity_code,
+    1961L, "Spain", "ESP-1800-2025"
   )
 
   testthat::expect_no_warning(.warn_residues_no_area(dt))
@@ -96,7 +88,7 @@ testthat::test_that("get_primary_residues aggregates residues on codes", {
     "resolved to no area"
   )
 
-  spain <- out |> dplyr::filter(area_code == 203L)
+  spain <- out |> dplyr::filter(.data$polity_code == "ESP-1800-2025")
   # The two Spanish straw rows are summed, the "Product" row (999) is not a
   # residue and the zero-tonne residue row is dropped.
   testthat::expect_equal(nrow(spain), 1)
@@ -136,7 +128,7 @@ testthat::test_that("get_primary_residues ignores NA rows within a group", {
     non_cereal_residue = "pin"
   )
 
-  spain <- out |> dplyr::filter(area_code == 203L)
+  spain <- out |> dplyr::filter(.data$polity_code == "ESP-1800-2025")
   # The valid 100-tonne row must survive; only the NA sibling is ignored.
   testthat::expect_equal(nrow(spain), 1)
   testthat::expect_equal(
@@ -246,7 +238,7 @@ testthat::test_that("get_primary_residues keeps unresolved areas visible", {
   # gap stays visible downstream instead of silently shrinking the totals.
   # It reaches no region either, so the pin's recovery cannot be undone for it
   # and it keeps the pin's own figure.
-  unresolved <- out |> dplyr::filter(is.na(area_code))
+  unresolved <- out |> dplyr::filter(is.na(.data$polity_code))
   testthat::expect_equal(unresolved$value, 7)
   testthat::expect_true(is.na(unresolved$reporting_polity_code))
   testthat::expect_equal(
@@ -275,7 +267,7 @@ testthat::test_that("get_primary_residues resolves a short-form area label", {
     non_cereal_residue = "pin"
   )))
 
-  tanzania <- out |> dplyr::filter(area_code == 215L)
+  tanzania <- out |> dplyr::filter(.data$polity_code == "TZA-1964-2025")
   testthat::expect_equal(nrow(tanzania), 1)
   testthat::expect_equal(
     tanzania$value,
@@ -284,50 +276,34 @@ testthat::test_that("get_primary_residues resolves a short-form area label", {
   testthat::expect_equal(tanzania$reporting_polity_code, "TZA-1964-2025")
 })
 
-testthat::test_that(".residue_area_from_polity keeps the label's own year", {
-  # A label's referent moves, so the polity route is asked per (label, year).
-  # "Tanzania" is TZA-1964-2025 from 1964 on and the pre-union TZA-1961-1964
-  # before it, which no FAOSTAT area reports: booking 1961 to the United
-  # Republic would be a wrong answer dressed as a fix, so it stays NA.
+testthat::test_that(".residue_polity_from_label resolves each label in its own year", {
+  # A label's referent moves, so alias lookup is asked per (label, year).
+  # "Tanzania" resolves to TZA-1961-1964 (Tanganyika) in 1961 and TZA-1964-2025
+  # from 1964 on; an unknown label stays NA.
   dt <- tibble::tribble(
-    ~year, ~area, ~area_code,
-    1961L, "Tanzania", NA_integer_,
-    2000L, "Tanzania", NA_integer_,
-    2000L, "Nowhereland", NA_integer_,
-    2000L, "Spain", 203L
+    ~year, ~area,         ~polity_code,
+    1961L, "Tanzania",    NA_character_,
+    2000L, "Tanzania",    NA_character_,
+    2000L, "Nowhereland", NA_character_,
+    2000L, "Spain",       "ESP-1800-2025"
   )
 
-  out <- suppressMessages(.residue_area_from_polity(dt))
+  out <- suppressMessages(.residue_polity_from_label(dt))
 
-  testthat::expect_equal(out$area_code, c(NA_integer_, 215L, NA_integer_, 203L))
+  testthat::expect_equal(
+    out$polity_code,
+    c("TZA-1961-1964", "TZA-1964-2025", NA_character_, "ESP-1800-2025")
+  )
   testthat::expect_identical(names(out), names(dt))
 })
 
-testthat::test_that(".residue_area_from_polity leaves a resolved table alone", {
+testthat::test_that(".residue_polity_from_label leaves a resolved table alone", {
   dt <- tibble::tribble(
-    ~year, ~area, ~area_code,
-    2000L, "Spain", 203L
+    ~year, ~area,   ~polity_code,
+    2000L, "Spain", "ESP-1800-2025"
   )
 
-  testthat::expect_identical(.residue_area_from_polity(dt), dt)
-})
-
-testthat::test_that(".unique_polity_area refuses a polity many areas share", {
-  # Historical ETH-1800-1889 is carried by both 62 (Ethiopia PDR) and 238
-  # (Ethiopia), so it names no single area and must not resolve to whichever
-  # one came first. ROW-1850-2025 now belongs uniquely to 999 (#680).
-  map <- .unique_polity_area()
-
-  testthat::expect_false("ETH-1800-1889" %in% map$polity_code)
-  testthat::expect_equal(
-    map$area_code_from_polity[map$polity_code == "ROW-1850-2025"],
-    999L
-  )
-  testthat::expect_equal(
-    map$area_code_from_polity[map$polity_code == "TZA-1964-2025"],
-    215L
-  )
-  testthat::expect_equal(anyDuplicated(map$polity_code), 0L)
+  testthat::expect_identical(.residue_polity_from_label(dt), dt)
 })
 
 testthat::test_that("get_primary_residues undoes the recovery the pin carries", {
@@ -361,8 +337,8 @@ testthat::test_that("get_primary_residues undoes the recovery the pin carries", 
     non_cereal_residue = "pin"
   ))
 
-  spain <- out[out$area_code == 203L, ]
-  tanzania <- out[out$area_code == 215L, ]
+  spain <- out[out$polity_code == "ESP-1800-2025", ]
+  tanzania <- out[out$polity_code == "TZA-1964-2025", ]
   spain_rate <- pin_recovery_rate("Pulses", "West Europe")
   tanzania_rate <- pin_recovery_rate("Pulses", "Sub-saharan Africa")
   testthat::expect_equal(spain$value, 70 / spain_rate)
@@ -587,13 +563,6 @@ testthat::test_that("pin recovery and no-area warning run natively on polity_cod
     2000L, "Russia",      "RUS-1991-2014", "Peas, dry", 90,
     2000L, "Nowhereland", NA_character_,   "Peas, dry", 7
   )
-  area_dt <- tibble::tribble(
-    ~year, ~area,         ~area_code,  ~item_prod,  ~prod_ygpit_mg,
-    2000L, "Spain",       203L,        "Peas, dry", 70,
-    2000L, "Tanzania",    215L,        "Peas, dry", 9,
-    2000L, "Russia",      185L,        "Peas, dry", 90,
-    2000L, "Nowhereland", NA_integer_, "Peas, dry", 7
-  )
 
   testthat::expect_warning(
     warned <- whep:::.warn_residues_no_area(pol_dt),
@@ -605,10 +574,17 @@ testthat::test_that("pin recovery and no-area warning run natively on polity_cod
   )
 
   out_pol <- whep:::.residue_gross_from_recovered(pol_dt)
-  out_area <- whep:::.residue_gross_from_recovered(area_dt)
 
   testthat::expect_false("area_code" %in% names(out_pol))
-  testthat::expect_equal(out_pol$prod_ygpit_mg, out_area$prod_ygpit_mg)
+  testthat::expect_equal(
+    out_pol$prod_ygpit_mg,
+    c(
+      70 / pin_recovery_rate("Pulses", "West Europe"),
+      9 / pin_recovery_rate("Pulses", "Sub-saharan Africa"),
+      90 / pin_recovery_rate("Pulses", "South and Central Asia"),
+      7
+    )
+  )
 
   bad_crop <- tibble::tibble(
     year = 2000L,

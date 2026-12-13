@@ -68,8 +68,7 @@ ratio. Defaults to \code{FALSE}.}
 \value{
 A tibble with one row per cell-crop-year of \code{cells}:
 \itemize{
-\item \code{lon}, \code{lat}, \code{polity_code} (or \code{area_code} for legacy inputs),
-\code{item_prod_code}, \code{year}: the key.
+\item \code{lon}, \code{lat}, \code{polity_code}, \code{item_prod_code}, \code{year}: the key.
 \item \code{ratio_spam}: the SPAM2010 ratio as computed, before the floor.
 \item \code{ratio_anchor}: \code{max(1, ratio_spam)}.
 \item \code{ratio_level}: the anchor carried to \code{year} by synthetic N.

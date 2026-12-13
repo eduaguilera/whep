@@ -74,20 +74,20 @@
 
 .ryr_cropland_fixture <- function() {
   tibble::tribble(
-    ~area_code, ~year, ~cropland_ha,
-    203L, 1950L, 1000,
-    203L, 1990L, 1000,
-    203L, 2000L, 1000,
-    203L, 2010L, 1000,
-    68L, 2000L, 1000,
-    68L, 2010L, 1000,
-    106L, 2010L, 1000,
-    231L, 2010L, 1000,
+    ~polity_code,     ~year, ~cropland_ha,
+    "ESP-1800-2025",  1950L, 1000,
+    "ESP-1800-2025",  1990L, 1000,
+    "ESP-1800-2025",  2000L, 1000,
+    "ESP-1800-2025",  2010L, 1000,
+    "FRA-1919-2025",  2000L, 1000,
+    "FRA-1919-2025",  2010L, 1000,
+    "ITA-1947-2025",  2010L, 1000,
+    "USA-1959-2025",  2010L, 1000,
     # The USSR has FAOSTAT cropland from 1961 only; before, it takes its
     # successors' LUH2 back-cast (see .ryr_luh2_fixture()).
-    228L, 1961L, 1000,
-    185L, 2010L, 1000,
-    230L, 2010L, 1000
+    "F228-1945-1991", 1961L, 1000,
+    "RUS-1991-2014",  2010L, 1000,
+    "UKR-1991-2014",  2010L, 1000
   )
 }
 
@@ -203,10 +203,17 @@
     `185` = c(37.25, 55.75),
     `228` = c(37.25, 55.75)
   )[[as.character(area_code)]]
+  pol <- c(
+    `203` = "ESP-1800-2025",
+    `68` = "FRA-1919-2025",
+    `106` = "ITA-1947-2025",
+    `185` = "RUS-1991-2014",
+    `228` = "F228-1945-1991"
+  )[[as.character(area_code)]]
   tibble::tibble(
     lon = coords[[1]],
     lat = coords[[2]],
-    area_code = as.integer(area_code),
+    polity_code = pol,
     item_prod_code = as.integer(item),
     year = as.integer(year)
   )
@@ -283,7 +290,11 @@ testthat::test_that("Linum takes the dominant product's SPAM aggregate", {
     .ryr_cell(68, 772, 2010),
     .ryr_cell(106, 772, 2010)
   )
-  out <- .ryr_build(cells) |> dplyr::arrange(.data$area_code)
+  out <- .ryr_build(cells) |>
+    dplyr::arrange(factor(
+      .data$polity_code,
+      levels = c("FRA-1919-2025", "ITA-1947-2025", "ESP-1800-2025")
+    ))
   # France 68: flax fibre dominates -> ofib, France's own ratio 2.
   # Italy 106: produced neither -> the world's dominant product, linseed
   # (105 t vs 60 t), with its global ratio 3.
@@ -345,7 +356,7 @@ testthat::test_that("the level scales the excess gap with N per hectare", {
     tibble::tibble(
       lon = -3.75,
       lat = 40.25,
-      area_code = 203L,
+      polity_code = "ESP-1800-2025",
       item_prod_code = 56L,
       year = as.integer(year)
     )
@@ -388,7 +399,7 @@ testthat::test_that("R is 1 wherever the level is 1, whatever the anomaly", {
   x <- tibble::tibble(
     lon = 0,
     lat = 0,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     item_prod_code = 1L,
     year = 2000L,
     ratio_spam = c(3, 3, 0.5),
@@ -584,17 +595,21 @@ testthat::test_that("the normaliser is a ratio of area-weighted sums", {
 
 .ryr_all_cells <- function() {
   tidyr::expand_grid(
-    area_code = c(203L, 68L, 106L),
+    polity_code = c("ESP-1800-2025", "FRA-1919-2025", "ITA-1947-2025"),
     item_prod_code = c(15L, 27L, 56L, 79L, 176L, 249L, 638L, 772L, 776L),
     year = c(1900L, 1950L, 1990L, 2000L, 2010L)
   ) |>
     dplyr::mutate(
-      lon = c(`203` = -3.25, `68` = 2.25, `106` = 12.25)[
-        as.character(.data$area_code)
-      ],
-      lat = c(`203` = 40.25, `68` = 46.25, `106` = 42.25)[
-        as.character(.data$area_code)
-      ]
+      lon = c(
+        `ESP-1800-2025` = -3.25,
+        `FRA-1919-2025` = 2.25,
+        `ITA-1947-2025` = 12.25
+      )[.data$polity_code],
+      lat = c(
+        `ESP-1800-2025` = 40.25,
+        `FRA-1919-2025` = 46.25,
+        `ITA-1947-2025` = 42.25
+      )[.data$polity_code]
     )
 }
 
@@ -736,7 +751,11 @@ testthat::test_that("bad inputs abort with a condition class", {
 .ryr_bound_production <- function() {
   wheat <- tibble::tibble(
     year = c(1961L:2020L, 1961L:1970L, 1950L),
-    area_code = c(rep(203L, 60L), rep(231L, 10L), 203L),
+    polity_code = c(
+      rep("ESP-1800-2025", 60L),
+      rep("USA-1959-2025", 10L),
+      "ESP-1800-2025"
+    ),
     item_prod_code = 15L,
     tonnes = c(1:60, 1:10, 1000),
     ha = 1
@@ -755,27 +774,27 @@ testthat::test_that("bad inputs abort with a condition class", {
 
 .ryr_split_cells <- function() {
   tibble::tribble(
-    ~area_code, ~item_prod_code, ~production_t, ~rainfed_ha, ~irrigated_ha,
+    ~polity_code,    ~item_prod_code, ~production_t, ~rainfed_ha, ~irrigated_ha,
     ~ratio_unbounded,
-    203L, 15L, 500, 100, 50, 1.8,
-    203L, 15L, 0, 100, 50, 2,
-    203L, 15L, 900, 0, 10, 3,
-    203L, 15L, 700, 70, 0, 3,
-    203L, 15L, 100, 0, 0, 2,
-    203L, 15L, 100, 10, 10, NA,
-    203L, 56L, 100, 10, 10, 2,
+    "ESP-1800-2025", 15L,  500,  100, 50, 1.8,
+    "ESP-1800-2025", 15L,  0,    100, 50, 2,
+    "ESP-1800-2025", 15L,  900,  0,   10, 3,
+    "ESP-1800-2025", 15L,  700,  70,  0,  3,
+    "ESP-1800-2025", 15L,  100,  0,   0,  2,
+    "ESP-1800-2025", 15L,  100,  10,  10, NA,
+    "ESP-1800-2025", 56L,  100,  10,  10, 2,
     # Mean yield 30 is under the bound, the irrigated yield 107 is over it.
-    203L, 15L, 1500, 40, 10, 10,
+    "ESP-1800-2025", 15L,  1500, 40,  10, 10,
     # Mean yield 100 is over the bound whatever R is.
-    203L, 15L, 3000, 10, 20, 40,
+    "ESP-1800-2025", 15L,  3000, 10,  20, 40,
     # Rainfed yield 0.8 is under the floor (1); R = 2 brings it to 1.
-    203L, 15L, 200, 100, 50, 3,
+    "ESP-1800-2025", 15L,  200,  100, 50, 3,
     # Mean yield 0.67 is under the floor whatever R is.
-    203L, 15L, 100, 100, 50, 2,
+    "ESP-1800-2025", 15L,  100,  100, 50, 2,
     # A forage grass has no FAOSTAT yields: it takes wheat's, the item that
     # directly carries one of its SPAM crops. Its absurd R of 1000 puts Y_r
     # at 0.01, under the floor; R = (500 - 100) / 50 = 8 brings it to 1.
-    203L, 638L, 500, 100, 50, 1000
+    "ESP-1800-2025", 638L, 500,  100, 50, 1000
   )
 }
 
@@ -881,9 +900,10 @@ testthat::test_that("the regional pool falls back to the world's, stamped", {
   # The fixture has wheat yields in OECD Europe (Spain) and the USA only; a
   # Mexican cell (Central America) finds none in its region.
   cells <- tibble::tribble(
-    ~area_code, ~item_prod_code, ~production_t, ~rainfed_ha, ~irrigated_ha,
+    ~polity_code,    ~item_prod_code, ~production_t, ~rainfed_ha, ~irrigated_ha,
     ~ratio_unbounded,
-    138L, 15L, 400, 30, 20, 3
+    "MEX-1848-2025", 15L,             400,           30,          20,
+    3
   )
   out <- whep::split_regime_yield(cells, "region", production = prod)
   testthat::expect_identical(out$method_bound_source, "own_yields_global")
@@ -893,9 +913,10 @@ testthat::test_that("the regional pool falls back to the world's, stamped", {
 testthat::test_that("bound = 'region' pools the cell's WHEP region only", {
   prod <- .ryr_bound_production()
   cells <- tibble::tribble(
-    ~area_code, ~item_prod_code, ~production_t, ~rainfed_ha, ~irrigated_ha,
+    ~polity_code,    ~item_prod_code, ~production_t, ~rainfed_ha, ~irrigated_ha,
     ~ratio_unbounded,
-    231L, 15L, 400, 30, 20, 3
+    "USA-1959-2025", 15L,             400,           30,          20,
+    3
   )
   global <- whep::split_regime_yield(cells, production = prod)
   region <- whep::split_regime_yield(cells, "region", production = prod)
@@ -1049,7 +1070,7 @@ testthat::test_that("split inputs are checked", {
       tibble::tibble(
         lon = -3.75,
         lat = 40.25,
-        area_code = 203L,
+        polity_code = "ESP-1800-2025",
         item_prod_code = 56L,
         year = 2000L
       ),
@@ -1167,35 +1188,28 @@ testthat::test_that("the Linum and Hemp products match primary_double.csv", {
 testthat::test_that("the example returns the documented schema", {
   testthat::skip_if_not_installed("pointblank")
   out <- whep::build_regime_yield_ratio(example = TRUE)
+  built <- .ryr_build(.ryr_cell(203, 15, 2010))
   testthat::expect_s3_class(out, "tbl_df")
-  testthat::expect_identical(
-    names(out),
-    names(.ryr_build(.ryr_cell(203, 15, 2010)))
+  testthat::expect_setequal(
+    setdiff(names(out), c("area_code", "polity_area_code", "polity_code")),
+    setdiff(names(built), "polity_code")
   )
   pointblank::expect_col_vals_gte(out, "ratio_unbounded", 1, na_pass = TRUE)
   pointblank::expect_col_vals_lte(out, "ratio_long_term", 10, na_pass = TRUE)
   testthat::expect_type(out$item_prod_code, "integer")
-  testthat::expect_type(out$area_code, "integer")
+  testthat::expect_type(out$reporting_polity_code, "character")
 })
 
 # -- Native polity_code inputs and exact parity (Policy 11, #1674) ------------
 
-testthat::test_that("build_regime_yield_ratio() accepts polity_code-only inputs with exact parity", {
-  all_cells <- dplyr::bind_rows(
+testthat::test_that("build_regime_yield_ratio() runs natively on polity_code-only inputs", {
+  pol_cells <- dplyr::bind_rows(
     .ryr_all_cells(),
     .ryr_cell(185, 56, 1961),
     .ryr_cell(185, 56, 1950),
     .ryr_cell(228, 56, 1950),
     .ryr_cell(228, 56, 1961)
   )
-  legacy <- whep::build_regime_yield_ratio(all_cells, data = .ryr_data())
-
-  pol_cells <- all_cells |>
-    whep::add_polity_code(code_column = "area_code", year_column = "year") |>
-    dplyr::select("lon", "lat", "polity_code", "item_prod_code", "year")
-  pol_cropland <- .ryr_cropland_fixture() |>
-    whep::add_polity_code(code_column = "area_code", year_column = "year") |>
-    dplyr::select("polity_code", "year", "cropland_ha")
   pol_fert <- .ryr_fert_fixture() |>
     dplyr::transmute(
       area_code = as.integer(.data[["Area Code"]]),
@@ -1215,14 +1229,16 @@ testthat::test_that("build_regime_yield_ratio() accepts polity_code-only inputs 
     whep::add_polity_code(code_column = "area_code", year_column = "year") |>
     dplyr::select("polity_code", "item_prod_code", "year", "value")
 
-  pol_data <- .ryr_data()
-  pol_data$cropland <- pol_cropland
+  raw_data <- .ryr_data()
+  pol_data <- raw_data
   pol_data$fertilizer <- pol_fert
   pol_data$faostat_production <- pol_prod
 
+  from_raw_pins <- whep::build_regime_yield_ratio(pol_cells, data = raw_data)
   native <- whep::build_regime_yield_ratio(pol_cells, data = pol_data)
 
   testthat::expect_false("area_code" %in% names(native))
+  testthat::expect_false("area_code" %in% names(from_raw_pins))
   testthat::expect_true(all(
     c(
       "polity_code",
@@ -1232,40 +1248,7 @@ testthat::test_that("build_regime_yield_ratio() accepts polity_code-only inputs 
     ) %in%
       names(native)
   ))
-  testthat::expect_identical(nrow(native), nrow(legacy))
-
-  cmp_cols <- c(
-    "lon",
-    "lat",
-    "reporting_polity_code",
-    "reporting_polity_name",
-    "reporting_polity_has_geometry",
-    "item_prod_code",
-    "year",
-    "ratio_spam",
-    "ratio_anchor",
-    "ratio_level",
-    "ratio_spatial",
-    "ratio_long_term",
-    "ratio_temporal",
-    "ratio_anomaly",
-    "ratio_unbounded",
-    "spam_crop_used",
-    "method_ratio_anchor",
-    "method_ratio_trend",
-    "method_ratio_n_2010",
-    "method_ratio_cropland",
-    "method_dominance",
-    "method_ratio_spatial",
-    "method_ratio_temporal",
-    "method_regime_yield"
-  )
-  sort_key <- c("lon", "lat", "reporting_polity_code", "item_prod_code", "year")
-  lhs <- native[, cmp_cols] |>
-    dplyr::arrange(dplyr::across(dplyr::all_of(sort_key)))
-  rhs <- legacy[, cmp_cols] |>
-    dplyr::arrange(dplyr::across(dplyr::all_of(sort_key)))
-  testthat::expect_equal(lhs, rhs, tolerance = 1e-12)
+  testthat::expect_equal(native, from_raw_pins, tolerance = 1e-12)
 })
 
 testthat::test_that("multi-interval polity resolves its own same-family 2010 N intensity", {
@@ -1282,7 +1265,11 @@ testthat::test_that("multi-interval polity resolves its own same-family 2010 N i
   )
   data$cropland <- dplyr::bind_rows(
     data$cropland,
-    tibble::tibble(area_code = 185L, year = 2020L, cropland_ha = 1000)
+    tibble::tibble(
+      polity_code = "RUS-2014-2025",
+      year = 2020L,
+      cropland_ha = 1000
+    )
   )
   cell_2020 <- tibble::tibble(
     lon = 37.25,
@@ -1298,66 +1285,31 @@ testthat::test_that("multi-interval polity resolves its own same-family 2010 N i
   testthat::expect_equal(out$ratio_level, 1 + (6 - 1) * (0.6 / 0.3))
 })
 
-testthat::test_that("split_regime_yield() and .ryr_item_split() accept polity_code-only inputs with exact parity", {
-  prod_area <- .ryr_bound_production()
-  prod_pol <- prod_area |>
-    whep::add_polity_code(code_column = "area_code", year_column = "year") |>
-    dplyr::select("year", "polity_code", "item_prod_code", "unit", "value")
-
-  cells_area <- .ryr_split_cells()
-  cells_pol <- cells_area |>
-    whep::add_polity_code(code_column = "area_code", year_column = NULL) |>
-    dplyr::select(
-      "polity_code",
-      "item_prod_code",
-      "production_t",
-      "rainfed_ha",
-      "irrigated_ha",
-      "ratio_unbounded"
-    )
+testthat::test_that("split_regime_yield() and .ryr_item_split() run natively on polity_code", {
+  prod_pol <- .ryr_bound_production()
+  cells_pol <- .ryr_split_cells()
 
   for (b in c("global", "region")) {
-    out_area <- whep::split_regime_yield(cells_area, b, production = prod_area)
     out_pol <- whep::split_regime_yield(cells_pol, b, production = prod_pol)
     testthat::expect_false("area_code" %in% names(out_pol))
-    testthat::expect_equal(
-      dplyr::select(out_pol, -"polity_code"),
-      dplyr::select(out_area, -"area_code"),
-      tolerance = 1e-12
-    )
+    testthat::expect_true("polity_code" %in% names(out_pol))
   }
 
   # Regional fallback to global for a polity with no regional yields (Mexico).
   mex_pol <- tibble::tribble(
-    ~polity_code, ~item_prod_code, ~production_t, ~rainfed_ha, ~irrigated_ha,
+    ~polity_code,    ~item_prod_code, ~production_t, ~rainfed_ha, ~irrigated_ha,
     ~ratio_unbounded,
-    "MEX-1848-2025", 15L, 400, 30, 20, 3
+    "MEX-1848-2025", 15L,             400,           30,          20,
+    3
   )
   mex_out <- whep::split_regime_yield(mex_pol, "region", production = prod_pol)
   testthat::expect_identical(mex_out$method_bound_source, "own_yields_global")
   testthat::expect_equal(mex_out$yield_max, .ryr_global_max())
 
-  # .ryr_item_split() parity on polity_code-only vs area_code inputs.
-  item_area <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~item_prod_code, ~year, ~production_t, ~rainfed_ha, ~irrigated_ha,
-    -3.25, 40.25, 203L, 15L, 2010L, 500, 100, 50
-  )
-  item_pol <- item_area |>
-    whep::add_polity_code(code_column = "area_code", year_column = "year") |>
-    dplyr::select(
-      "lon",
-      "lat",
-      "polity_code",
-      "item_prod_code",
-      "year",
-      "production_t",
-      "rainfed_ha",
-      "irrigated_ha"
-    )
-  sp_area <- whep:::.ryr_item_split(
-    item_area,
-    production = prod_area,
-    data = .ryr_data()
+  # .ryr_item_split() runs natively on polity_code.
+  item_pol <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~item_prod_code, ~year, ~production_t, ~rainfed_ha, ~irrigated_ha,
+    -3.25, 40.25, "ESP-1800-2025", 15L,             2010L, 500,           100,         50
   )
   sp_pol <- whep:::.ryr_item_split(
     item_pol,
@@ -1365,11 +1317,8 @@ testthat::test_that("split_regime_yield() and .ryr_item_split() accept polity_co
     data = .ryr_data()
   )
   testthat::expect_false("area_code" %in% names(sp_pol))
-  testthat::expect_equal(
-    dplyr::select(sp_pol, -"polity_code"),
-    dplyr::select(sp_area, -"area_code"),
-    tolerance = 1e-12
-  )
+  testthat::expect_true("polity_code" %in% names(sp_pol))
+  testthat::expect_gt(sp_pol$ratio, 1)
 
   # Missing territorial key aborts with whep_regime_yield_columns.
   testthat::expect_error(

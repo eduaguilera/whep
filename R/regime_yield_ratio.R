@@ -184,8 +184,7 @@
 #' @param example If `TRUE`, return a small fixture instead of building the
 #'   ratio. Defaults to `FALSE`.
 #' @return A tibble with one row per cell-crop-year of `cells`:
-#'   - `lon`, `lat`, `polity_code` (or `area_code` for legacy inputs),
-#'     `item_prod_code`, `year`: the key.
+#'   - `lon`, `lat`, `polity_code`, `item_prod_code`, `year`: the key.
 #'   - `ratio_spam`: the SPAM2010 ratio as computed, before the floor.
 #'   - `ratio_anchor`: `max(1, ratio_spam)`.
 #'   - `ratio_level`: the anchor carried to `year` by synthetic N.
@@ -248,8 +247,6 @@ build_regime_yield_ratio <- function(
     return(.example_regime_yield_ratio())
   }
   data <- .ryr_check_data(data)
-  input_has_area <- rlang::has_name(cells, "area_code")
-  input_has_polity <- rlang::has_name(cells, "polity_code")
   keys <- .ryr_check_cells(cells)
   anchor <- .ryr_anchor(
     dplyr::distinct(keys, .data$polity_code, .data$item_prod_code),
@@ -277,7 +274,7 @@ build_regime_yield_ratio <- function(
       relationship = "many-to-one"
     ) |>
     .ryr_combine() |>
-    .ryr_finalize_polity_cols(input_has_area, input_has_polity)
+    .ryr_finalize_polity_cols()
 }
 
 #' Split a cell-crop's production between its rainfed and irrigated regimes.
@@ -375,7 +372,11 @@ split_regime_yield <- function(
     ),
     "cells"
   )
-  .ryr_require_geo_col(cells, "cells")
+  .ryr_ensure_polity(
+    cells,
+    "cells",
+    year_col = if (rlang::has_name(cells, "year")) "year" else NULL
+  )
   .ryr_check_split_values(cells)
   production <- production %||%
     get_primary_production(
@@ -524,46 +525,32 @@ split_regime_yield <- function(
   get(key, envir = cache, inherits = FALSE)
 }
 
-.ryr_require_geo_col <- function(data, name) {
-  if (
-    any(
-      c("polity_code", "reporting_polity_code", "area_code") %in% names(data)
-    )
-  ) {
-    return(invisible(data))
-  }
-  cli::cli_abort(
-    "{.arg {name}} is missing territorial key column {.field polity_code}.",
-    class = "whep_regime_yield_columns"
+.ryr_ensure_polity <- function(data, name, year_col = "year") {
+  tryCatch(
+    .ensure_polity_key(data, year_col = year_col),
+    whep_missing_polity_key = function(cnd) {
+      cli::cli_abort(
+        "{.arg {name}} is missing territorial key column {.field polity_code}.",
+        class = "whep_regime_yield_columns"
+      )
+    }
   )
 }
 
 # The cell key, typed and with coordinates rounded to the 0.5-degree centres
-# every join below uses. External integer area codes are resolved to
-# `polity_code` once at Boundary 1 via `.ensure_polity_key()`. An item the
-# crop map does not know has no source for its ratio, so it is refused rather
-# than given one.
+# every join below uses. An item the crop map does not know has no source for
+# its ratio, so it is refused rather than given one.
 .ryr_check_cells <- function(cells) {
   .ryr_require_cols(cells, c("lon", "lat", "item_prod_code", "year"), "cells")
-  .ryr_require_geo_col(cells, "cells")
-  has_polity <- rlang::has_name(cells, "polity_code")
-  has_reporting <- rlang::has_name(cells, "reporting_polity_code")
-  has_area <- rlang::has_name(cells, "area_code")
+  keyed <- .ryr_ensure_polity(cells, "cells", year_col = "year")
   out <- tibble::tibble(
-    lon = round(as.numeric(cells$lon), 2),
-    lat = round(as.numeric(cells$lat), 2),
-    item_prod_code = as.integer(cells$item_prod_code),
-    year = as.integer(cells$year)
-  )
-  if (has_polity) {
-    out$polity_code <- as.character(cells$polity_code)
-  } else if (has_reporting) {
-    out$polity_code <- as.character(cells$reporting_polity_code)
-  }
-  if (has_area) {
-    out$area_code <- as.integer(cells$area_code)
-  }
-  out <- dplyr::distinct(out)
+    lon = round(as.numeric(keyed$lon), 2),
+    lat = round(as.numeric(keyed$lat), 2),
+    polity_code = as.character(keyed$polity_code),
+    item_prod_code = as.integer(keyed$item_prod_code),
+    year = as.integer(keyed$year)
+  ) |>
+    dplyr::distinct()
   if (anyNA(out)) {
     cli::cli_abort(
       "{.arg cells} has missing values in its key columns.",
@@ -581,16 +568,10 @@ split_regime_yield <- function(
       class = "whep_regime_yield_items"
     )
   }
-  .ensure_polity_key(out, year_col = "year")
+  out
 }
 
-.ryr_finalize_polity_cols <- function(df, input_has_area, input_has_polity) {
-  if (input_has_area) {
-    if (!input_has_polity) {
-      df <- dplyr::select(df, -"polity_code")
-    }
-    return(.add_reporting_polity_columns(df))
-  }
+.ryr_finalize_polity_cols <- function(df) {
   codes <- as.character(df$polity_code)
   pr <- whep::polity_regions
   pr_idx <- match(codes, pr$polity_code)
@@ -1408,7 +1389,7 @@ split_regime_yield <- function(
   }
   cropland <- data$cropland %||% get_arable_permanent_land(years = years)
   .ryr_require_cols(cropland, c("year", "cropland_ha"), "cropland")
-  .ryr_require_geo_col(cropland, "cropland")
+  cropland <- .ryr_ensure_polity(cropland, "cropland", year_col = "year")
   if (nrow(cropland) == 0L) {
     cli::cli_abort(
       "{.arg cropland} has no rows, so no country has an N intensity.",
@@ -1416,7 +1397,6 @@ split_regime_yield <- function(
     )
   }
   land <- cropland |>
-    .ensure_polity_key(year_col = "year") |>
     dplyr::filter(!is.na(.data$polity_code)) |>
     dplyr::transmute(
       polity_code = as.character(.data$polity_code),
@@ -1913,7 +1893,7 @@ split_regime_yield <- function(
     dplyr::select(
       "lon",
       "lat",
-      dplyr::any_of(c("polity_code", "area_code")),
+      "polity_code",
       "item_prod_code",
       "year",
       "ratio_spam",
@@ -1964,33 +1944,19 @@ split_regime_yield <- function(
     c("year", "item_prod_code", "unit", "value"),
     "production"
   )
-  .ryr_require_geo_col(production, "production")
-  filtered <- production |>
+  production <- .ryr_ensure_polity(production, "production", year_col = "year")
+  long <- production |>
     dplyr::filter(
       .data$unit %in% c("tonnes", "ha"),
       .data$year %in% .ryr_bound_years()
     ) |>
-    dplyr::mutate(
+    dplyr::transmute(
+      polity_code = as.character(.data$polity_code),
       item_prod_code = as.integer(.data$item_prod_code),
-      year = as.integer(.data$year)
+      year = as.integer(.data$year),
+      unit = .data$unit,
+      value = .data$value
     )
-  keyed <- .ensure_polity_key(filtered, year_col = "year")
-  geo_id <- if (rlang::has_name(keyed, "area_code")) {
-    dplyr::coalesce(
-      as.character(keyed$polity_code),
-      paste0("area_", as.integer(keyed$area_code))
-    )
-  } else {
-    as.character(keyed$polity_code)
-  }
-  long <- tibble::tibble(
-    geo_id = geo_id,
-    polity_code = as.character(keyed$polity_code),
-    item_prod_code = keyed$item_prod_code,
-    year = keyed$year,
-    unit = keyed$unit,
-    value = keyed$value
-  )
   if (anyDuplicated(dplyr::select(long, -"value")) > 0L) {
     cli::cli_abort(
       "{.arg production} has more than one value for an area, item, year and
@@ -2118,14 +2084,7 @@ split_regime_yield <- function(
   if (.has_populated_polity_key(cells, "reporting_polity_code")) {
     return(as.character(cells$reporting_polity_code))
   }
-  if (rlang::has_name(cells, "year")) {
-    return(.ensure_polity_key(cells, year_col = "year")$polity_code)
-  }
-  add_polity_code(
-    tibble::tibble(..ryr_code = as.integer(cells$area_code)),
-    code_column = "..ryr_code",
-    year_column = NULL
-  )$polity_code
+  .ensure_polity_key(cells, year_col = "year")$polity_code
 }
 
 # Join the bounds onto the cells: the regional pool first where `bound =

@@ -38,12 +38,13 @@
 # root, in carbon and in nitrogen, all scale by the part's two factors.
 
 # The residue and root factors of each part. `parts` has `item_prod_code`,
-# `area_code`, `year`, `yield_mean` and `yield_part` (fresh t/ha, in the units
-# of the production the crop's residue was computed from) and `water_regime`
-# (`"rainfed"` or `"irrigated"`). Returns `residue_factor` and `root_factor`,
-# one row per row of `parts`, in its order. A factor is 1 where the model
-# gives the crop no residue (root) at its mean yield: there is nothing to
-# scale, and the crop's own density is then zero on the default chains.
+# `polity_code`, `year`, `yield_mean` and `yield_part` (fresh t/ha, in the
+# units of the production the crop's residue was computed from) and
+# `water_regime` (`"rainfed"` or `"irrigated"`). Returns `residue_factor` and
+# `root_factor`, one row per row of `parts`, in its order. A factor is 1 where
+# the model gives the crop no residue (root) at its mean yield: there is
+# nothing to scale, and the crop's own density is then zero on the default
+# chains.
 .rr_part_factors <- function(parts) {
   .rr_check_model_labels()
   base <- .rr_model_rows(parts)
@@ -69,34 +70,16 @@
       class = "whep_regime_part_yield"
     )
   }
-  has_pol <- .has_populated_polity_key(parts, "polity_code") ||
-    .has_populated_polity_key(parts, "reporting_polity_code")
-  if (has_pol) {
-    keyed <- .ensure_polity_key(parts)
-    return(
-      keyed |>
-        dplyr::transmute(
-          item_prod_code = as.character(.data$item_prod_code),
-          polity_code = as.character(.data$polity_code),
-          year = as.integer(.data$year),
-          yield_mean = as.numeric(.data$yield_mean),
-          yield_part = as.numeric(.data$yield_part),
-          water_regime = .rr_model_regime(.data$water_regime)
-        ) |>
-        add_polity_region(cols = "region_hanpp", polity_col = "polity_code")
-    )
-  }
-  regions <- dplyr::select(.sci_crop_regions(), "area_code", "region_hanpp")
-  parts |>
+  .ensure_polity_key(parts) |>
     dplyr::transmute(
       item_prod_code = as.character(.data$item_prod_code),
-      area_code = as.integer(.data$area_code),
+      polity_code = as.character(.data$polity_code),
       year = as.integer(.data$year),
       yield_mean = as.numeric(.data$yield_mean),
       yield_part = as.numeric(.data$yield_part),
       water_regime = .rr_model_regime(.data$water_regime)
     ) |>
-    dplyr::left_join(regions, by = "area_code", relationship = "many-to-one")
+    add_polity_region(cols = "region_hanpp", polity_col = "polity_code")
 }
 
 # Residue and root dry matter on one hectare at the yield in `yield_col`,

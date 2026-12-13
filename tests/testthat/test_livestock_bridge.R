@@ -51,20 +51,20 @@ test_that("maps species via animals_codes", {
   )
 })
 
-test_that("maps area_code to iso3 via polities", {
+test_that("maps polity_code to iso3 via polities", {
   data <- tibble::tribble(
-    ~item_cbs_code, ~unit,   ~value, ~area_code,
-    960L,           "heads", 1000,   4
+    ~item_cbs_code, ~unit,   ~value, ~polity_code,
+    960L,           "heads", 1000,   "DZA-1962-2025"
   )
   result <- prepare_livestock_emissions(data)
   expect_true(rlang::has_name(result, "iso3"))
   expect_equal(result$iso3, "DZA")
 })
 
-test_that("unknown area_code produces iso3 = NA", {
+test_that("unknown polity_code produces iso3 = NA", {
   data <- tibble::tribble(
-    ~item_cbs_code, ~unit,   ~value, ~area_code,
-    960L,           "heads", 1000,   99999
+    ~item_cbs_code, ~unit,   ~value, ~polity_code,
+    960L,           "heads", 1000,   "ZZZ-2020-2025"
   )
   result <- prepare_livestock_emissions(data)
   expect_true(is.na(result$iso3))
@@ -72,10 +72,10 @@ test_that("unknown area_code produces iso3 = NA", {
 
 test_that("extracts milk yield and converts to kg/day", {
   data <- tibble::tribble(
-    ~item_cbs_code, ~unit,    ~value, ~year, ~area_code,
+    ~item_cbs_code, ~unit,    ~value, ~year, ~polity_code,
     ~live_anim_code, ~item_prod_code,
-    960L,  "heads",  1000, 2020L, 4L, NA_character_, "960",
-    960L,  "t_head", 5.0,  2020L, 4L, "960",        "882"
+    960L,  "heads",  1000, 2020L, "DZA-1962-2025", NA_character_, "960",
+    960L,  "t_head", 5.0,  2020L, "DZA-1962-2025", "960",         "882"
   )
   result <- prepare_livestock_emissions(data)
   expect_true(rlang::has_name(result, "milk_yield_kg_day"))
@@ -87,10 +87,10 @@ test_that("meat yield is converted to weight_gain_kg_day for energy model", {
   # Non-dairy cattle (961): carcass 0.2 t/head => live 0.2/0.55*1000 = 364 kg
   # weight_gain = (364 - 40) / 547.5 = 0.592 kg/day (IPCC cattle defaults).
   data <- tibble::tribble(
-    ~item_cbs_code, ~unit,    ~value, ~year, ~area_code,
+    ~item_cbs_code, ~unit,    ~value, ~year, ~polity_code,
     ~live_anim_code, ~item_prod_code,
-    961L,  "heads",  2000, 2020L, 4L, NA_character_, "961",
-    961L,  "t_head", 0.2,  2020L, 4L, "961",        "867"
+    961L,  "heads",  2000, 2020L, "DZA-1962-2025", NA_character_, "961",
+    961L,  "t_head", 0.2,  2020L, "DZA-1962-2025", "961",         "867"
   )
   result <- prepare_livestock_emissions(data)
   expect_true(rlang::has_name(result, "weight_gain_kg_day"))
@@ -105,10 +105,10 @@ test_that("the meat-derived gain reaches growing cohorts only", {
   # The gain is a growth rate to slaughter weight. Breeding cows and bulls are
   # mature and gain nothing over a year (IPCC 2019 Vol 4 Ch 10 p. 10.18).
   data <- tibble::tribble(
-    ~item_cbs_code, ~unit,    ~value, ~year, ~area_code,
+    ~item_cbs_code, ~unit,    ~value, ~year, ~polity_code,
     ~live_anim_code, ~item_prod_code,
-    961L,  "heads",  2000, 2020L, 4L, NA_character_, "961",
-    961L,  "t_head", 0.2,  2020L, 4L, "961",        "867"
+    961L,  "heads",  2000, 2020L, "DZA-1962-2025", NA_character_, "961",
+    961L,  "t_head", 0.2,  2020L, "DZA-1962-2025", "961",         "867"
   )
   result <- prepare_livestock_emissions(data, expand_cohorts = TRUE)
   gain <- (0.2 * 1000 / 0.55 - 40) / 547.5
@@ -134,11 +134,11 @@ test_that("secondary products under one live_anim_code do not duplicate heads", 
   # the animal's designated product (Item_Code_product 882 for dairy cattle)
   # must drive the yield; the head row must not fan out across the others.
   data <- tibble::tribble(
-    ~item_cbs_code, ~unit,    ~value, ~year, ~area_code,
+    ~item_cbs_code, ~unit,    ~value, ~year, ~polity_code,
     ~live_anim_code, ~item_prod_code,
-    960L,  "heads",  1000,  2020L, 4L, NA_character_, "960",
-    960L,  "t_head", 5.0,   2020L, 4L, "960",        "882",
-    960L,  "t_head", 0.01,  2020L, 4L, "960",        "886"
+    960L,  "heads",  1000,  2020L, "DZA-1962-2025", NA_character_, "960",
+    960L,  "t_head", 5.0,   2020L, "DZA-1962-2025", "960",         "882",
+    960L,  "t_head", 0.01,  2020L, "DZA-1962-2025", "960",         "886"
   )
   result <- prepare_livestock_emissions(data)
   expect_equal(nrow(result), 1)
@@ -191,9 +191,9 @@ test_that("result pipes to .calc_enteric_ch4_tier1", {
 # one returns a tibble; a tibble fixture cannot catch the regression.
 test_that("a data.table production table comes back as a tibble", {
   data <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~unit,   ~value,
-    2000L, 10L,        960L,           "heads", 1000,
-    2000L, 10L,        961L,           "heads", 2000
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,   ~value,
+    2000L, "AUS-1901-2025", 960L,           "heads", 1000,
+    2000L, "AUS-1901-2025", 961L,           "heads", 2000
   )
 
   from_tibble <- prepare_livestock_emissions(data)
@@ -232,10 +232,10 @@ test_that("yield rows that tag to no product cannot fall back to defaults", {
   # item rather than FAOSTAT's 882). Unguarded, no yield joins, the head row
   # goes on unchanged, and the energy model would take the species default.
   recoded <- tibble::tribble(
-    ~item_cbs_code, ~unit,    ~value, ~year, ~area_code,
+    ~item_cbs_code, ~unit,    ~value, ~year, ~polity_code,
     ~live_anim_code, ~item_prod_code,
-    960L,  "heads",  1000, 2020L, 4L, NA_character_, "960",
-    960L,  "t_head", 5.0,  2020L, 4L, "960",        "2848"
+    960L,  "heads",  1000, 2020L, "DZA-1962-2025", NA_character_, "960",
+    960L,  "t_head", 5.0,  2020L, "DZA-1962-2025", "960",         "2848"
   )
   unguarded <- testthat::with_mocked_bindings(
     prepare_livestock_emissions(recoded),
@@ -271,9 +271,9 @@ testthat::test_that("weight gain is NA for a species without fattening params", 
     1057L, "Poultry Birds"
   )
   meat_yields <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~meat_yield_t_head,
-    2010L, 10L, 866L, 0.3,
-    2010L, 10L, 1057L, 0.002
+    ~year, ~polity_code,    ~item_cbs_code, ~meat_yield_t_head,
+    2010L, "AUS-1901-2025", 866L,           0.3,
+    2010L, "AUS-1901-2025", 1057L,          0.002
   )
   result <- whep:::.meat_to_weight_gain(meat_yields, animals)
 
@@ -291,16 +291,16 @@ testthat::test_that("weight gain is NA for a species without fattening params", 
 # ewe, doe and buffalo cow reached the energy balance with no lactation energy.
 .milked_species_fixture <- function() {
   tibble::tribble(
-    ~item_cbs_code, ~unit,    ~value, ~year, ~area_code,
+    ~item_cbs_code, ~unit,    ~value, ~year, ~polity_code,
     ~live_anim_code, ~item_prod_code,
-    976L,  "heads",  1000,   2020L, 4L, NA_character_, "976",
-    976L,  "t_head", 0.12,   2020L, 4L, "976",         "982",
-    976L,  "t_head", 0.015,  2020L, 4L, "976",         "977",
-    1016L, "heads",  2000,   2020L, 4L, NA_character_, "1016",
-    1016L, "t_head", 0.06,   2020L, 4L, "1016",        "1020",
-    946L,  "heads",  500,    2020L, 4L, NA_character_, "946",
-    946L,  "t_head", 0.8,    2020L, 4L, "946",         "951",
-    946L,  "t_head", 0.05,   2020L, 4L, "946",         "947"
+    976L,  "heads",  1000,   2020L, "DZA-1962-2025", NA_character_, "976",
+    976L,  "t_head", 0.12,   2020L, "DZA-1962-2025", "976",         "982",
+    976L,  "t_head", 0.015,  2020L, "DZA-1962-2025", "976",         "977",
+    1016L, "heads",  2000,   2020L, "DZA-1962-2025", NA_character_, "1016",
+    1016L, "t_head", 0.06,   2020L, "DZA-1962-2025", "1016",        "1020",
+    946L,  "heads",  500,    2020L, "DZA-1962-2025", NA_character_, "946",
+    946L,  "t_head", 0.8,    2020L, "DZA-1962-2025", "946",         "951",
+    946L,  "t_head", 0.05,   2020L, "DZA-1962-2025", "946",         "947"
   )
 }
 
@@ -381,10 +381,10 @@ test_that("reported milk with no milked cohort to carry it aborts", {
 
 test_that("a species with no cohorts keeps its whole-herd milk yield", {
   camels <- tibble::tribble(
-    ~item_cbs_code, ~unit,    ~value, ~year, ~area_code,
+    ~item_cbs_code, ~unit,    ~value, ~year, ~polity_code,
     ~live_anim_code, ~item_prod_code,
-    1126L, "heads",  100,  2020L, 4L, NA_character_, "1126",
-    1126L, "t_head", 0.4,  2020L, 4L, "1126",        "1130"
+    1126L, "heads",  100,  2020L, "DZA-1962-2025", NA_character_, "1126",
+    1126L, "t_head", 0.4,  2020L, "DZA-1962-2025", "1126",        "1130"
   )
   result <- prepare_livestock_emissions(camels, expand_cohorts = TRUE)
 
@@ -397,9 +397,9 @@ test_that("without product codes only the designated product is tagged", {
   # A t_head row with no item_prod_code cannot say whether it is milk or meat,
   # so the co-products added for whep#1472 must not fan it out.
   data <- tibble::tribble(
-    ~item_cbs_code, ~unit,    ~value, ~year, ~area_code, ~live_anim_code,
-    976L,           "heads",  1000,   2020L, 4L,         NA_character_,
-    976L,           "t_head", 0.015,  2020L, 4L,         "976"
+    ~item_cbs_code, ~unit,    ~value, ~year, ~polity_code,    ~live_anim_code,
+    976L,           "heads",  1000,   2020L, "DZA-1962-2025", NA_character_,
+    976L,           "t_head", 0.015,  2020L, "DZA-1962-2025", "976"
   )
   result <- prepare_livestock_emissions(data)
   expect_equal(nrow(result), 1L)
