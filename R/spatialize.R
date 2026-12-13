@@ -1583,122 +1583,258 @@ build_gridded_landuse <- function(
     keyby = .crop_group
   ]
 
-  cell_group <- work$.cell_group
-  crop_group <- work$.crop_group
-  rf_capacity <- cell_capacity$rf_capacity
-  ir_capacity <- cell_capacity$ir_capacity
-  rf_capacity[is.na(rf_capacity)] <- Inf
-  ir_capacity[is.na(ir_capacity)] <- Inf
-  target_rf <- per_crop_target$target_rf
-  target_ir <- per_crop_target$target_ir
-  rainfed_vec <- work$rainfed_ha
-  irrigated_vec <- work$irrigated_ha
-  n_cells <- length(rf_capacity)
-  n_crops <- length(target_rf)
+  ctx <- .redistribute_setup(work, cell_capacity, per_crop_target)
+  rainfed_vec <- as.numeric(work$rainfed_ha)
+  irrigated_vec <- as.numeric(work$irrigated_ha)
+  rf_dirty <- TRUE
+  ir_dirty <- TRUE
+  total_rf <- numeric(ctx$n_cells)
+  total_ir <- numeric(ctx$n_cells)
+  rf_diff <- numeric(ctx$n_cells)
+  ir_diff <- numeric(ctx$n_cells)
 
   for (iter in seq_len(max_iterations)) {
     # Judge convergence on the target-preserving allocation that is returned.
     # Testing the temporarily clipped totals can stop at a feasible-looking
     # deficit, then reintroduce a large breach in the final target restoration.
-    rainfed_vec <- .restore_crop_targets(rainfed_vec, crop_group, target_rf)
-    irrigated_vec <- .restore_crop_targets(irrigated_vec, crop_group, target_ir)
-    total_rf <- .sum_by_group(cell_group, rainfed_vec, n_cells)
-    total_ir <- .sum_by_group(cell_group, irrigated_vec, n_cells)
-    rf_excess <- pmax(total_rf - rf_capacity, 0)
-    ir_excess <- pmax(total_ir - ir_capacity, 0)
-
-    max_excess <- max(
-      max(rf_excess, na.rm = TRUE),
-      max(ir_excess, na.rm = TRUE),
-      na.rm = TRUE
-    )
-    if (!is.finite(max_excess)) {
-      max_excess <- 0
+    if (rf_dirty) {
+      rainfed_vec <- .restore_targets_mat(
+        rainfed_vec,
+        ctx$target_rf,
+        ctx,
+        ctx$has_na_rf
+      )
+      total_rf <- .sum_by_matrix(
+        ctx$cell_mat,
+        rainfed_vec,
+        ctx$cp_fn,
+        ctx$has_na_rf
+      )
+      rf_diff <- total_rf - ctx$rf_capacity
+      rf_dirty <- FALSE
+    }
+    if (ir_dirty) {
+      irrigated_vec <- .restore_targets_mat(
+        irrigated_vec,
+        ctx$target_ir,
+        ctx,
+        ctx$has_na_ir
+      )
+      total_ir <- .sum_by_matrix(
+        ctx$cell_mat,
+        irrigated_vec,
+        ctx$cp_fn,
+        ctx$has_na_ir
+      )
+      ir_diff <- total_ir - ctx$ir_capacity
+      ir_dirty <- FALSE
     }
 
+    max_excess <- .max_positive_diff(rf_diff, ir_diff)
     if (max_excess <= tolerance) {
       break
     }
 
-    pass_target_ir <- .sum_by_group(crop_group, irrigated_vec, n_crops)
-    over_ir <- ir_excess > 0 & total_ir > 0
+    over_ir <- ir_diff > 0 & total_ir > 0
     if (any(over_ir, na.rm = TRUE)) {
-      ir_scale <- rep(1, n_cells)
-      ir_scale[over_ir] <- ir_capacity[over_ir] / total_ir[over_ir]
-      irrigated_vec <- irrigated_vec * ir_scale[cell_group]
-    }
-
-    current_ir <- .sum_by_group(
-      crop_group,
-      irrigated_vec,
-      n_crops
-    )
-    increment_ir <- numeric(n_crops)
-    grow_ir <- current_ir > 0 & pass_target_ir > 0
-    increment_ir[grow_ir] <- (pass_target_ir[grow_ir] - current_ir[grow_ir]) /
-      current_ir[grow_ir]
-    ir_idx <- which(
-      !over_ir[cell_group] &
-        increment_ir[crop_group] != 0 &
-        ir_capacity[cell_group] > 0 &
-        is.finite(ir_capacity[cell_group])
-    )
-    if (length(ir_idx) > 0L) {
-      # logit(1) = Inf and logistic(Inf) = 1: a full cell is valid.
-      # Clipping below 1 imposes a deficit that target restoration amplifies.
-      frac <- pmax(
-        pmin(irrigated_vec[ir_idx] / ir_capacity[cell_group[ir_idx]], 1),
-        1e-6
+      irrigated_vec <- .redistribute_regime(
+        irrigated_vec,
+        list(
+          capacity = ctx$ir_capacity,
+          total = total_ir,
+          over = over_ir,
+          cand = ctx$ir_cand,
+          has_na = ctx$has_na_ir
+        ),
+        ctx
       )
-      irrigated_vec[ir_idx] <- .logistic(
-        .logit(frac) + increment_ir[crop_group[ir_idx]]
-      ) *
-        ir_capacity[cell_group[ir_idx]]
+      ir_dirty <- TRUE
     }
 
-    pass_target_rf <- .sum_by_group(crop_group, rainfed_vec, n_crops)
-    over_rf <- rf_excess > 0 & total_rf > 0
+    over_rf <- rf_diff > 0 & total_rf > 0
     if (any(over_rf, na.rm = TRUE)) {
-      rf_scale <- rep(1, n_cells)
-      rf_scale[over_rf] <- rf_capacity[over_rf] / total_rf[over_rf]
-      rainfed_vec <- rainfed_vec * rf_scale[cell_group]
-    }
-
-    current_rf <- .sum_by_group(
-      crop_group,
-      rainfed_vec,
-      n_crops
-    )
-    increment_rf <- numeric(n_crops)
-    grow_rf <- current_rf > 0 & pass_target_rf > 0
-    increment_rf[grow_rf] <- (pass_target_rf[grow_rf] - current_rf[grow_rf]) /
-      current_rf[grow_rf]
-    rf_idx <- which(
-      !over_rf[cell_group] &
-        increment_rf[crop_group] != 0 &
-        rf_capacity[cell_group] > 0 &
-        is.finite(rf_capacity[cell_group])
-    )
-    if (length(rf_idx) > 0L) {
-      frac <- pmax(
-        pmin(rainfed_vec[rf_idx] / rf_capacity[cell_group[rf_idx]], 1),
-        1e-6
+      rainfed_vec <- .redistribute_regime(
+        rainfed_vec,
+        list(
+          capacity = ctx$rf_capacity,
+          total = total_rf,
+          over = over_rf,
+          cand = ctx$rf_cand,
+          has_na = ctx$has_na_rf
+        ),
+        ctx
       )
-      rainfed_vec[rf_idx] <- .logistic(
-        .logit(frac) + increment_rf[crop_group[rf_idx]]
-      ) *
-        rf_capacity[cell_group[rf_idx]]
+      rf_dirty <- TRUE
     }
   }
 
+  if (rf_dirty) {
+    rainfed_vec <- .restore_targets_mat(
+      rainfed_vec,
+      ctx$target_rf,
+      ctx,
+      ctx$has_na_rf
+    )
+  }
+  if (ir_dirty) {
+    irrigated_vec <- .restore_targets_mat(
+      irrigated_vec,
+      ctx$target_ir,
+      ctx,
+      ctx$has_na_ir
+    )
+  }
+
   work[, `:=`(
-    rainfed_ha = .restore_crop_targets(rainfed_vec, crop_group, target_rf),
-    irrigated_ha = .restore_crop_targets(irrigated_vec, crop_group, target_ir),
+    rainfed_ha = rainfed_vec,
+    irrigated_ha = irrigated_vec,
     .cell_group = NULL,
     .crop_group = NULL
   )]
 
   work
+}
+
+.redistribute_setup <- function(work, cell_capacity, per_crop_target) {
+  cell_group <- as.integer(work$.cell_group)
+  crop_group <- as.integer(work$.crop_group)
+  rf_capacity <- as.numeric(cell_capacity$rf_capacity)
+  ir_capacity <- as.numeric(cell_capacity$ir_capacity)
+  rf_capacity[is.na(rf_capacity)] <- Inf
+  ir_capacity[is.na(ir_capacity)] <- Inf
+  target_rf <- as.numeric(per_crop_target$target_rf)
+  target_ir <- as.numeric(per_crop_target$target_ir)
+  n_cells <- length(rf_capacity)
+  n_crops <- length(target_rf)
+  n_rows <- length(cell_group)
+
+  list(
+    cell_group = cell_group,
+    crop_group = crop_group,
+    rf_capacity = rf_capacity,
+    ir_capacity = ir_capacity,
+    target_rf = target_rf,
+    target_ir = target_ir,
+    n_cells = n_cells,
+    n_crops = n_crops,
+    n_rows = n_rows,
+    cell_mat = .build_group_sum_matrix(cell_group, n_cells),
+    crop_mat = .build_group_sum_matrix(crop_group, n_crops),
+    cp_fn = methods::selectMethod(
+      Matrix::crossprod,
+      c("dgCMatrix", "numeric")
+    ),
+    rf_cand = .redistribute_cand(rf_capacity, cell_group, crop_group),
+    ir_cand = .redistribute_cand(ir_capacity, cell_group, crop_group),
+    has_na_rf = anyNA(work$rainfed_ha),
+    has_na_ir = anyNA(work$irrigated_ha)
+  )
+}
+
+.redistribute_cand <- function(capacity, cell_group, crop_group) {
+  valid_cell <- capacity > 0 & is.finite(capacity)
+  idx <- which(valid_cell[cell_group])
+  all_rows <- length(idx) == length(cell_group)
+  cand_cell <- if (all_rows) cell_group else cell_group[idx]
+  cand_crop <- if (all_rows) crop_group else crop_group[idx]
+  list(
+    idx = idx,
+    all_rows = all_rows,
+    cell = cand_cell,
+    crop = cand_crop,
+    cap = capacity[cand_cell]
+  )
+}
+
+.redistribute_regime <- function(values, regime, ctx) {
+  pass_target <- .sum_by_matrix(ctx$crop_mat, values, ctx$cp_fn, regime$has_na)
+  scale <- rep.int(1, ctx$n_cells)
+  over <- regime$over
+  scale[over] <- regime$capacity[over] / regime$total[over]
+  values <- values * scale[ctx$cell_group]
+
+  cand <- regime$cand
+  if (length(cand$idx) == 0L) {
+    return(values)
+  }
+
+  current <- .sum_by_matrix(ctx$crop_mat, values, ctx$cp_fn, regime$has_na)
+  increment <- numeric(ctx$n_crops)
+  grow <- current > 0 & pass_target > 0
+  increment[grow] <- (pass_target[grow] - current[grow]) / current[grow]
+  nz_inc <- increment != 0
+  if (!any(nz_inc)) {
+    return(values)
+  }
+
+  not_over <- !over
+  mask <- if (all(nz_inc)) {
+    not_over[cand$cell]
+  } else {
+    not_over[cand$cell] & nz_inc[cand$crop]
+  }
+  sel <- which(mask)
+  if (length(sel) == 0L) {
+    return(values)
+  }
+
+  row_idx <- if (cand$all_rows) sel else cand$idx[sel]
+  cap_sel <- cand$cap[sel]
+  frac <- values[row_idx] / cap_sel
+  if (regime$has_na) {
+    frac <- pmax.int(pmin.int(frac, 1), 1e-6)
+  } else {
+    frac[frac > 1] <- 1
+    frac[frac < 1e-6] <- 1e-6
+  }
+  values[row_idx] <- .logistic(.logit(frac) + increment[cand$crop[sel]]) *
+    cap_sel
+  values
+}
+
+.max_positive_diff <- function(rf_diff, ir_diff) {
+  max_rf <- if (length(rf_diff) > 0L) max(rf_diff, na.rm = TRUE) else 0
+  max_ir <- if (length(ir_diff) > 0L) max(ir_diff, na.rm = TRUE) else 0
+  if (!is.finite(max_rf) || max_rf < 0) {
+    max_rf <- 0
+  }
+  if (!is.finite(max_ir) || max_ir < 0) {
+    max_ir <- 0
+  }
+  max(max_rf, max_ir)
+}
+
+.build_group_sum_matrix <- function(group, n_groups) {
+  Matrix::sparseMatrix(
+    i = seq_along(group),
+    j = as.integer(group),
+    x = rep.int(1, length(group)),
+    dims = c(length(group), as.integer(n_groups))
+  )
+}
+
+.sum_by_matrix <- function(mat, weights, cp_fn, may_have_na = TRUE) {
+  if (may_have_na && anyNA(weights)) {
+    weights[is.na(weights)] <- 0
+  }
+  if (length(weights) == 0L) {
+    return(numeric(ncol(mat)))
+  }
+  cp_fn(mat, weights)@x
+}
+
+.restore_targets_mat <- function(values, target, ctx, may_have_na = TRUE) {
+  current <- .sum_by_matrix(ctx$crop_mat, values, ctx$cp_fn, may_have_na)
+  positive <- current > 0 & target > 0
+  if (!any(positive)) {
+    return(values)
+  }
+  scale <- rep.int(1, ctx$n_crops)
+  scale[positive] <- target[positive] / current[positive]
+  if (all(scale == 1)) {
+    return(values)
+  }
+  values * scale[ctx$crop_group]
 }
 
 .restore_crop_targets <- function(values, group, target) {
@@ -1715,10 +1851,11 @@ build_gridded_landuse <- function(
   if (anyNA(weights)) {
     weights[is.na(weights)] <- 0
   }
-  summed <- rowsum(weights, group, reorder = FALSE)
-  out <- numeric(n_groups)
-  out[as.integer(rownames(summed))] <- as.numeric(summed[, 1L])
-  out
+  if (length(weights) == 0L) {
+    return(numeric(n_groups))
+  }
+  mat <- .build_group_sum_matrix(group, n_groups)
+  Matrix::crossprod(mat, as.numeric(weights))@x
 }
 
 #' Logit transformation.

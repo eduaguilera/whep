@@ -290,7 +290,8 @@
 # inside one cell coincide or are disjoint (`.level0_check_epochs()`).
 .carbon_discount_duplicates <- function(support, by) {
   key_col <- .carbon_support_geo_key(support)
-  if (!anyNA(support[[key_col]])) {
+  removable <- is.na(support[[key_col]])
+  if (!any(removable)) {
     return(support)
   }
   if (!rlang::has_name(support, "polity_area_ha")) {
@@ -302,24 +303,114 @@
     ))
     return(support)
   }
-  out <- support |>
-    dplyr::mutate(
-      duplicate_frac = .carbon_duplicate_frac(
-        .data$polity_area_ha,
-        .data$cell_area_ha,
-        is.na(.data[[key_col]])
-      ),
-      .by = dplyr::all_of(by)
-    )
-  .carbon_inform_duplicates(out, key_col = key_col)
+  dup_frac <- .carbon_discount_fracs(support, by, removable)
+  hit_idx <- which(dup_frac > 0)
+  if (length(hit_idx) == 0L) {
+    return(support)
+  }
+  hit <- support[hit_idx, , drop = FALSE]
+  hit$duplicate_frac <- dup_frac[hit_idx]
+  .carbon_inform_duplicates(hit, key_col = key_col)
   # A claim counted twice in full holds no land of its own: it leaves the
   # table here rather than entering a fold or the unkeyed report at zero.
-  out |>
-    dplyr::filter(.data$duplicate_frac < 1) |>
-    dplyr::mutate(
-      land_area_ha = .data$land_area_ha * (1 - .data$duplicate_frac)
-    ) |>
-    dplyr::select(-"duplicate_frac")
+  keep <- dup_frac < 1
+  out <- support[keep, , drop = FALSE]
+  adj <- dup_frac[keep]
+  nz <- which(adj > 0)
+  if (length(nz) > 0L) {
+    out$land_area_ha[nz] <- out$land_area_ha[nz] * (1 - adj[nz])
+  }
+  tibble::as_tibble(out)
+}
+
+.carbon_discount_fracs <- function(support, by, removable) {
+  tol <- .cpy_overlap_tolerance()
+  dup_frac <- numeric(nrow(support))
+  cand_idx <- which(vctrs::vec_in(
+    support[by],
+    support[which(removable), by, drop = FALSE]
+  ))
+  if (length(cand_idx) == 0L) {
+    return(dup_frac)
+  }
+
+  cand <- data.table::as.data.table(
+    support[cand_idx, c(by, "polity_area_ha", "cell_area_ha"), drop = FALSE]
+  )
+  rem_cand <- removable[cand_idx]
+  data.table::set(cand, j = ".row_id", value = cand_idx)
+  data.table::set(cand, j = ".rem", value = rem_cand)
+  data.table::set(
+    cand,
+    j = ".p_rem",
+    value = data.table::fifelse(rem_cand, cand$polity_area_ha, 0)
+  )
+  data.table::set(
+    cand,
+    j = ".p_kept",
+    value = data.table::fifelse(rem_cand, 0, cand$polity_area_ha)
+  )
+  data.table::set(cand, j = ".n_kept", value = as.integer(!rem_cand))
+
+  grp <- cand[,
+    lapply(.SD, sum),
+    by = by,
+    .SDcols = c("polity_area_ha", ".p_rem", ".p_kept", ".n_kept")
+  ]
+  first_cell <- cand[,
+    list(cell_area_ha = data.table::first(cell_area_ha)),
+    by = by
+  ]
+  grp <- first_cell[grp, on = by]
+
+  over <- !is.na(grp$polity_area_ha) &
+    !is.na(grp$cell_area_ha) &
+    grp$polity_area_ha > grp$cell_area_ha * (1 + tol) &
+    !is.na(grp$.p_rem) &
+    grp$.p_rem > 0
+  active <- grp[over]
+  if (nrow(active) == 0L) {
+    return(dup_frac)
+  }
+
+  min_kept_gap <- .carbon_min_kept_gap(cand, active, by)
+  sum_gap <- abs(active$.p_kept - active$.p_rem) / active$.p_rem
+  copies <- active$.n_kept > 0L & pmin(min_kept_gap, sum_gap) <= tol
+  frac_val <- data.table::fifelse(
+    copies,
+    1,
+    pmin(1, (active$polity_area_ha - active$cell_area_ha) / active$.p_rem)
+  )
+  data.table::set(active, j = ".frac_val", value = frac_val)
+
+  act_rem <- cand[which(cand$.rem), c(by, ".row_id"), with = FALSE][
+    active[, c(by, ".frac_val"), with = FALSE],
+    on = by,
+    nomatch = 0L
+  ]
+  dup_frac[act_rem$.row_id] <- act_rem$.frac_val
+  dup_frac
+}
+
+.carbon_min_kept_gap <- function(cand, active, by) {
+  kept <- cand[which(!cand$.rem), c(by, "polity_area_ha"), with = FALSE][
+    active[, c(by, ".p_rem"), with = FALSE],
+    on = by,
+    nomatch = 0L
+  ]
+  if (nrow(kept) == 0L) {
+    return(rep(Inf, nrow(active)))
+  }
+  data.table::set(
+    kept,
+    j = ".gap",
+    value = abs(kept$polity_area_ha - kept$.p_rem) / kept$.p_rem
+  )
+  min_dt <- kept[, lapply(.SD, min), by = by, .SDcols = ".gap"]
+  matched <- min_dt[active[, by, with = FALSE], on = by]
+  out <- matched$.gap
+  out[is.na(out)] <- Inf
+  out
 }
 
 # One cell's rows: the share of each removable claim that is counted twice,
