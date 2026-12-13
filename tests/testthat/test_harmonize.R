@@ -163,6 +163,7 @@ test_that("Complex harmonization (1 group, missing member) is failed successfull
 # harmonize_simple -------------------------------------------------------------
 
 test_that("harmonize_simple sums N:1 mappings per year", {
+  testthat::skip_if_not_installed("pointblank")
   input <- tibble::tribble(
     ~item_code_harm, ~year, ~value, ~type,
     1, 2000, 4, "simple",
@@ -182,6 +183,7 @@ test_that("harmonize_simple sums N:1 mappings per year", {
 })
 
 test_that("harmonize_simple ignores non-simple rows", {
+  testthat::skip_if_not_installed("pointblank")
   input <- tibble::tribble(
     ~item_code_harm, ~year, ~value, ~type,
     1, 2000, 10, "simple",
@@ -199,6 +201,7 @@ test_that("harmonize_simple ignores non-simple rows", {
 })
 
 test_that("harmonize_simple respects grouping columns", {
+  testthat::skip_if_not_installed("pointblank")
   input <- tibble::tribble(
     ~item_code_harm, ~year, ~value, ~type, ~country,
     1, 2000, 4, "simple", "usa",
@@ -221,6 +224,7 @@ test_that("harmonize_simple respects grouping columns", {
 })
 
 test_that("harmonize_simple handles NA values via na.rm", {
+  testthat::skip_if_not_installed("pointblank")
   input <- tibble::tribble(
     ~item_code_harm, ~year, ~value, ~type,
     1, 2000, 5, "simple",

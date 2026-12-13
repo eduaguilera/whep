@@ -3,6 +3,7 @@
 # estimate_energy_demand -------------------------------------------------------
 
 testthat::test_that("estimate_energy_demand returns expected columns", {
+  testthat::skip_if_not_installed("pointblank")
   result <- dairy_tier2_fixture() |>
     estimate_energy_demand()
 
@@ -48,6 +49,7 @@ testthat::test_that("GE for beef is lower than dairy", {
 })
 
 testthat::test_that("default weight is used when not provided", {
+  testthat::skip_if_not_installed("pointblank")
   input <- tibble::tibble(
     species = "Dairy Cattle",
     cohort = "Adult Female",
@@ -115,6 +117,7 @@ testthat::test_that("NEl increases with milk yield", {
 }
 
 testthat::test_that("ipcc2019 lactation uses the Eq 10.9 default EVmilk", {
+  testthat::skip_if_not_installed("pointblank")
   # IPCC 2019 Refinement Vol 4 Ch 10, Eq 10.9/10.10: EVmilk 4.6 MJ/kg for
   # sheep (7% fat) and 3 MJ/kg for goats (3.8% fat).
   result <- .small_ruminant_milk_fixture() |>
@@ -137,6 +140,7 @@ testthat::test_that("ipcc2019 lactation uses Eq 10.8 for cattle", {
 })
 
 testthat::test_that("the default lactation method is the milk composition", {
+  testthat::skip_if_not_installed("pointblank")
   # Sheep default composition: 7% fat, 5.5% protein, 4.8% lactose.
   # Goats: 4% fat, 3.5% protein, 4.5% lactose.
   result <- .small_ruminant_milk_fixture() |>
@@ -158,6 +162,7 @@ testthat::test_that("the default lactation method is the milk composition", {
 })
 
 testthat::test_that("composition without protein falls back to Eq 10.9", {
+  testthat::skip_if_not_installed("pointblank")
   result <- .small_ruminant_milk_fixture() |>
     dplyr::mutate(protein_percent = 0) |>
     estimate_energy_demand()

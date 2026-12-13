@@ -1,4 +1,5 @@
 testthat::test_that("build_grassland_land_extension example has expected structure", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::build_grassland_land_extension(example = TRUE)
 
   pointblank::expect_col_exists(

@@ -365,6 +365,7 @@ testthat::test_that("the run path reads each year from the given run", {
 }
 
 .lrg_write_cube <- function(dir, file, var_name, vals, names_pft, first_year) {
+  testthat::skip_if_not_installed("ncdf4")
   dim_lon <- ncdf4::ncdim_def("lon", "degrees_east", c(10.25, 10.75))
   dim_lat <- ncdf4::ncdim_def("lat", "degrees_north", 45.25)
   dim_pft <- ncdf4::ncdim_def("npft", "", seq_along(names_pft))

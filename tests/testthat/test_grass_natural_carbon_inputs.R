@@ -406,6 +406,7 @@ testthat::test_that("example = TRUE returns the documented schema", {
 }
 
 .gn_read_cftfrac_grassland <- function(run_dir, year) {
+  testthat::skip_if_not_installed("ncdf4")
   path <- file.path(run_dir, "cftfrac.nc")
   testthat::skip_if_not(file.exists(path), "cftfrac.nc absent")
   time_index <- year - 1901L + 1L
@@ -435,6 +436,7 @@ testthat::test_that("example = TRUE returns the documented schema", {
 }
 
 testthat::test_that("real LPJmL run gives plausible C-input magnitudes", {
+  testthat::skip_if_not_installed("ncdf4")
   run_dir <- .gn_real_run_dir()
   testthat::skip_if(
     !nzchar(run_dir) || !dir.exists(run_dir),
@@ -503,6 +505,7 @@ testthat::test_that("real LPJmL run gives plausible C-input magnitudes", {
 testthat::test_that(".gn_read_stand_frac reads cftfrac.nc grassland stands", {
   testthat::skip_on_cran()
   testthat::skip_on_ci()
+  testthat::skip_if_not_installed("ncdf4")
   run_dir <- Sys.getenv("WHEP_LPJML_RUN_DIR")
   testthat::skip_if(
     !nzchar(run_dir) || !file.exists(file.path(run_dir, "cftfrac.nc")),

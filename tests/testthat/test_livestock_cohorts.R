@@ -23,6 +23,7 @@ testthat::test_that("cohort heads sum to original heads", {
 })
 
 testthat::test_that("result has required columns", {
+  testthat::skip_if_not_installed("pointblank")
   input <- tibble::tibble(
     species = "Sheep",
     heads = 500
@@ -187,6 +188,7 @@ testthat::test_that("method_system_share records where each split came from", {
 })
 
 testthat::test_that("species with no GLEAM cohorts keep their whole herd", {
+  testthat::skip_if_not_installed("pointblank")
   # whep#1028: horses, asses, mules and camels have no production-system or
   # cohort rows in the GLEAM tables. The expansion used to leave each of them
   # one row with `cohort_heads = NA`, so every downstream count

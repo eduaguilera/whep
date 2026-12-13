@@ -222,6 +222,7 @@ testthat::test_that("every SJOS-N output table is non-empty", {
 })
 
 testthat::test_that("per-crop item_cbs_code survives through the chain", {
+  testthat::skip_if_not_installed("pointblank")
   out <- .sjos_example()
   pointblank::expect_col_exists(out$surplus, "item_cbs_code")
   pointblank::expect_col_exists(out$boundary_surplus$grid, "item_cbs_code")
@@ -231,6 +232,7 @@ testthat::test_that("per-crop item_cbs_code survives through the chain", {
 })
 
 testthat::test_that("the scatter carries both normalized axes", {
+  testthat::skip_if_not_installed("pointblank")
   out <- .sjos_example()
   pointblank::expect_col_exists(out$scatter, c("nourish_norm", "boundary_norm"))
   testthat::expect_true(all(is.finite(out$scatter$nourish_norm)))
@@ -260,6 +262,7 @@ testthat::test_that("sjos_class values are valid sjos_levels", {
 })
 
 testthat::test_that("an injected coherent data fixture composes cleanly", {
+  testthat::skip_if_not_installed("pointblank")
   out <- .sjos_injected()
   tables <- .sjos_nitrogen_tables(out)
   for (nm in names(tables)) {

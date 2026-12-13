@@ -76,6 +76,7 @@ k_tolerance <- 1e-6
 # assembly `build_io_model()` consumes and had no test of its own: deleting
 # its `bind_rows(livestock_cbs)` left the whole suite green.
 testthat::test_that(".cbs_wide_core balances and keeps its livestock rows", {
+  testthat::skip_if_not_installed("pointblank")
   local_mocked_bindings(
     .get_livestock_trade_totals = .empty_livestock_trade
   )
@@ -155,6 +156,7 @@ testthat::test_that(".pivot_cbs_wide aborts on a duplicate element key (#219)", 
 # the real builder: `build_processing_coefs()` appeared in the suite only as
 # `example = TRUE`, which returns a hardcoded tribble.
 testthat::test_that("build_processing_coefs returns consistent coefficients", {
+  testthat::skip_if_not_installed("pointblank")
   coefs <- build_processing_coefs(
     .make_proc_cbs_fixture(),
     start_year = 2000,
@@ -558,6 +560,7 @@ testthat::test_that("get_livestock_cbs rejects an unknown head method", {
 # set by the builder that produced it: the mass-only long CBS, or
 # `get_livestock_cbs()`.
 testthat::test_that("the wide CBS says which rows are head counts (#1055)", {
+  testthat::skip_if_not_installed("pointblank")
   local_mocked_bindings(
     .get_livestock_trade_totals = .empty_livestock_trade
   )
@@ -578,6 +581,7 @@ testthat::test_that("the wide CBS says which rows are head counts (#1055)", {
 })
 
 testthat::test_that("get_livestock_cbs labels its rows as heads (#1055)", {
+  testthat::skip_if_not_installed("pointblank")
   local_mocked_bindings(
     .get_livestock_trade_totals = .empty_livestock_trade
   )
@@ -692,6 +696,7 @@ testthat::test_that("breeding-swine slaughter counts toward live pigs (#1149)", 
 }
 
 testthat::test_that("dairy and layer cull count toward live cattle and chickens (#1237)", {
+  testthat::skip_if_not_installed("pointblank")
   local_mocked_bindings(.get_livestock_trade_totals = .mock_cattle_trade)
   primary <- .make_cull_fixture()
 
@@ -717,6 +722,7 @@ testthat::test_that("dairy and layer cull count toward live cattle and chickens 
 })
 
 testthat::test_that("method_cull = 'separate' keeps the cull on 960/1052 (#1237)", {
+  testthat::skip_if_not_installed("pointblank")
   local_mocked_bindings(.get_livestock_trade_totals = .mock_cattle_trade)
 
   result <- get_livestock_cbs(.make_cull_fixture(), method_cull = "separate")
@@ -751,6 +757,7 @@ testthat::test_that("the swine fold does not depend on method_cull (#1237)", {
 })
 
 testthat::test_that("the wide CBS records the cull method on head rows only (#1237)", {
+  testthat::skip_if_not_installed("pointblank")
   local_mocked_bindings(.get_livestock_trade_totals = .empty_livestock_trade)
 
   wide <- .cbs_wide_core(

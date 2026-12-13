@@ -858,6 +858,7 @@ test_that("build_carbon_balance stocks stay non-negative on injected data", {
 # -- Schema -------------------------------------------------------------------
 
 test_that("example = TRUE returns the documented grid schema", {
+  testthat::skip_if_not_installed("pointblank")
   cb <- whep::build_carbon_balance(example = TRUE)
   pointblank::expect_col_exists(
     cb,
@@ -2539,6 +2540,7 @@ testthat::test_that("an unshipped SOM C:N parameterisation is refused", {
 }
 
 test_that("polity resolution reports the land it did not model", {
+  testthat::skip_if_not_installed("pointblank")
   d <- .cb_test_data()
   # A second cell of the SAME polity, present in land_use and c_inputs but
   # absent from climate: it is dropped, so the polity's SOC densities are a

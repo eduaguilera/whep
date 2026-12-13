@@ -164,6 +164,7 @@ testthat::test_that("shared cell-year omissions do not pass coverage checks", {
 })
 
 .gwlp_test_file <- function(spec, run_dir, swap = FALSE) {
+  testthat::skip_if_not_installed("ncdf4")
   bands <- c("irrigated grassland", "rainfed grassland")
   lon <- ncdf4::ncdim_def("lon", "degrees_east", c(0.25, 0.75))
   lat <- ncdf4::ncdim_def("lat", "degrees_north", c(0.25, 0.75))

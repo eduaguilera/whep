@@ -1,4 +1,5 @@
 testthat::test_that("footprint_scope builds a one-row record with defaults", {
+  testthat::skip_if_not_installed("pointblank")
   scope <- whep::footprint_scope("cropland", "ha", "FABIO-MRIO")
 
   scope |>
