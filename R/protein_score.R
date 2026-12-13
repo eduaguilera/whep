@@ -79,11 +79,12 @@
 #' acid present in both `amino_acids` and `pattern` is scored.
 #'
 #' @param data Named list of injected inputs. `protein_supply` (`year`,
-#'   `area_code`, `item_cbs_code`, `protein_t`), `amino_acids`
+#'   `polity_code`, `item_cbs_code`, `protein_t`; legacy `area_code` is resolved
+#'   at Boundary 1 via `.ensure_polity_key()`), `amino_acids`
 #'   (`item_cbs_code`, `amino_acid`, `mg_per_g_protein`) and `digestibility`
 #'   (`item_cbs_code`, `digestibility`) are required; `pattern` (`amino_acid`,
 #'   `mg_per_g_protein`) overrides the packaged adult reference pattern.
-#' @return A tibble keyed by `year`, `area_code` with `quality`,
+#' @return A tibble keyed by `year`, `polity_code` with `quality`,
 #'   `amino_acid_score`, `digestibility`, `limiting_amino_acid`,
 #'   `protein_scored_share` and `method_quality`, plus the polity columns below.
 #' @inheritSection whep_polity_columns Polity columns
@@ -93,10 +94,10 @@
 #' build_protein_score(
 #'   data = list(
 #'     protein_supply = tibble::tribble(
-#'       ~year, ~area_code, ~item_cbs_code, ~protein_t,
-#'       2010L, 10L,        1L,             52.0,
-#'       2010L, 10L,        2L,             22.0,
-#'       2010L, 10L,        3L,             11.9
+#'       ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+#'       2010L, "AUS-1901-2025", 1L,             52.0,
+#'       2010L, "AUS-1901-2025", 2L,             22.0,
+#'       2010L, "AUS-1901-2025", 3L,             11.9
 #'     ),
 #'     digestibility = tibble::tribble(
 #'       ~item_cbs_code, ~digestibility,
@@ -117,10 +118,9 @@
 #'   )
 #' )
 build_protein_score <- function(data = list()) {
-  supply <- data$protein_supply
-  .check_columns(
-    supply,
-    c("year", "area_code", "item_cbs_code", "protein_t"),
+  norm <- .food_norm_polity(
+    data$protein_supply,
+    c("year", "item_cbs_code", "protein_t"),
     "data$protein_supply"
   )
   digestibility <- data$digestibility
@@ -137,18 +137,19 @@ build_protein_score <- function(data = list()) {
   )
   pattern <- .ps_pattern_long(data$pattern)
 
-  digestible <- .ps_digestible(supply, digestibility)
+  digestible <- .ps_digestible(norm$df, digestibility)
   digestible |>
     .ps_profile(amino_acids) |>
     .ps_score(pattern) |>
     dplyr::inner_join(
       .ps_digestibility(digestible),
-      by = c("year", "area_code")
+      by = c("year", "polity_code")
     ) |>
     dplyr::mutate(
       quality = pmin(1, .data$amino_acid_score) * .data$digestibility,
       method_quality = "amino_acid_score"
     ) |>
+    .food_attach_legacy_area(norm$area_map) |>
     .add_reporting_polity_columns()
 }
 
@@ -200,7 +201,7 @@ build_protein_score <- function(data = list()) {
 # excluded from BOTH the profile and the digestibility, rather than defaulting
 # to either, and their share is reported.
 .ps_digestible <- function(supply, digestibility) {
-  supply |>
+  .ensure_polity_key(supply) |>
     dplyr::left_join(
       dplyr::select(digestibility, "item_cbs_code", "digestibility"),
       by = "item_cbs_code"
@@ -222,11 +223,11 @@ build_protein_score <- function(data = list()) {
         na.rm = TRUE
       ),
       digestible_sum = sum(.data$digestible_t, na.rm = TRUE),
-      .by = c("year", "area_code")
+      .by = c("year", "polity_code")
     ) |>
     dplyr::transmute(
       year = .data$year,
-      area_code = .data$area_code,
+      polity_code = .data$polity_code,
       digestibility = dplyr::if_else(
         .data$scored_t > 0,
         .data$digestible_sum / .data$scored_t,
@@ -257,7 +258,7 @@ build_protein_score <- function(data = list()) {
     ) |>
     # Distinct output names: reusing `digestible_t` here would redefine it
     # before the next expression reads it, and the amino acid total would be
-    # computed from the country-year scalar instead of the item column. That
+    # computed from the polity-year scalar instead of the item column. That
     # silently truncates every score to 1 and hands back the digestibility.
     dplyr::summarise(
       digestible_sum = sum(.data$digestible_t, na.rm = TRUE),
@@ -265,7 +266,7 @@ build_protein_score <- function(data = list()) {
         .data$digestible_t * .data$mg_per_g_protein,
         na.rm = TRUE
       ),
-      .by = c("year", "area_code", "amino_acid")
+      .by = c("year", "polity_code", "amino_acid")
     ) |>
     dplyr::mutate(
       profile_mg_per_g = .data$amino_acid_mg / .data$digestible_sum
@@ -285,12 +286,12 @@ build_protein_score <- function(data = list()) {
     dplyr::slice_min(
       .data$ratio,
       n = 1L,
-      by = c("year", "area_code"),
+      by = c("year", "polity_code"),
       with_ties = FALSE
     ) |>
     dplyr::transmute(
       year = .data$year,
-      area_code = .data$area_code,
+      polity_code = .data$polity_code,
       amino_acid_score = .data$ratio,
       limiting_amino_acid = .data$amino_acid
     )
