@@ -406,6 +406,7 @@ testthat::test_that("example = TRUE returns the documented schema", {
 }
 
 .gn_read_cftfrac_grassland <- function(run_dir, year) {
+  testthat::skip_if_not_installed("ncdf4")
   path <- file.path(run_dir, "cftfrac.nc")
   testthat::skip_if_not(file.exists(path), "cftfrac.nc absent")
   time_index <- year - 1901L + 1L
@@ -435,6 +436,7 @@ testthat::test_that("example = TRUE returns the documented schema", {
 }
 
 testthat::test_that("real LPJmL run gives plausible C-input magnitudes", {
+  testthat::skip_if_not_installed("ncdf4")
   run_dir <- .gn_real_run_dir()
   testthat::skip_if(
     !nzchar(run_dir) || !dir.exists(run_dir),
@@ -503,6 +505,7 @@ testthat::test_that("real LPJmL run gives plausible C-input magnitudes", {
 testthat::test_that(".gn_read_stand_frac reads cftfrac.nc grassland stands", {
   testthat::skip_on_cran()
   testthat::skip_on_ci()
+  testthat::skip_if_not_installed("ncdf4")
   run_dir <- Sys.getenv("WHEP_LPJML_RUN_DIR")
   testthat::skip_if(
     !nzchar(run_dir) || !file.exists(file.path(run_dir, "cftfrac.nc")),
@@ -1583,16 +1586,16 @@ testthat::test_that("floored grazing carbon is reported as mass, weighted by are
   )
   # Only the first cell is short, by 4 MgC/ha over 1 ha = 4 Mg C.
   testthat::expect_warning(
-    whep:::.gn_warn_grazing_over_production(rows, land_use),
+    whep:::.gn_warn_grazing_over_prod(rows, land_use),
     "Tg C unremoved"
   )
   testthat::expect_warning(
-    whep:::.gn_warn_grazing_over_production(rows, land_use),
+    whep:::.gn_warn_grazing_over_prod(rows, land_use),
     "Mha"
   )
   # Without a land-use layer it must SAY it is not a mass rather than pretend.
   testthat::expect_warning(
-    whep:::.gn_warn_grazing_over_production(rows),
+    whep:::.gn_warn_grazing_over_prod(rows),
     "not a mass"
   )
 })
@@ -1616,7 +1619,7 @@ testthat::test_that("a tiny cell cannot dominate the floored-carbon report", {
     area_ha = c(1, 1e6)
   )
   w <- testthat::capture_warnings(
-    whep:::.gn_warn_grazing_over_production(rows, land_use)
+    whep:::.gn_warn_grazing_over_prod(rows, land_use)
   )
   # Unremoved mass = 100 Mg (tiny cell) + 0.01 * 1e6 = 10,100 Mg, against
   # asked = 100 + 5e6. So the share is ~0.2%, not the ~95% an unweighted

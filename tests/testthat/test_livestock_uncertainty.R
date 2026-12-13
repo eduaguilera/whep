@@ -1,6 +1,7 @@
 # test_livestock_uncertainty.R --------------------------------------------------
 
 testthat::test_that("uncertainty bounds returns lower and upper", {
+  testthat::skip_if_not_installed("pointblank")
   input <- tibble::tibble(
     species = "Dairy Cattle",
     enteric_ch4_tier2 = 12000,

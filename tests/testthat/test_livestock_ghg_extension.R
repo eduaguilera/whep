@@ -8,6 +8,7 @@
 }
 
 testthat::test_that("build_livestock_ghg_extension example has expected structure", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::build_livestock_ghg_extension(example = TRUE)
 
   pointblank::expect_col_exists(
@@ -27,6 +28,7 @@ testthat::test_that("build_livestock_ghg_extension example has expected structur
 })
 
 testthat::test_that("Tier 1 keys output by live-animal sector and labels the method", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::build_livestock_ghg_extension(
     tier = 1,
     gwp = "ar6",
@@ -113,6 +115,7 @@ testthat::test_that("rows sharing a sector are summed", {
 })
 
 testthat::test_that("Tier 2 drops rows it cannot resolve instead of emitting NA", {
+  testthat::skip_if_not_installed("pointblank")
   result <- suppressWarnings(
     whep::build_livestock_ghg_extension(
       tier = 2,

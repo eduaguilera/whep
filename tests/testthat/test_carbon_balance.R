@@ -6,7 +6,7 @@
 # Every build ends its block in a full garbage collection, which on these
 # fixtures costs more than the build itself and changes no value (whep#1349).
 testthat::local_mocked_bindings(
-  .cb_collect_garbage = function() invisible(NULL),
+  .collect_garbage = function() invisible(NULL),
   .package = "whep"
 )
 
@@ -858,6 +858,7 @@ test_that("build_carbon_balance stocks stay non-negative on injected data", {
 # -- Schema -------------------------------------------------------------------
 
 test_that("example = TRUE returns the documented grid schema", {
+  testthat::skip_if_not_installed("pointblank")
   cb <- whep::build_carbon_balance(example = TRUE)
   pointblank::expect_col_exists(
     cb,
@@ -1294,15 +1295,14 @@ test_that("C7: the whole carbon path resolves one support, not several", {
     .package = "whep"
   )
   outs <- list(
-    whep:::.luh2_read_country_grid(),
-    whep:::.gn_read_country_grid(),
     whep:::.sci_read_country_grid(),
+    whep:::.sci_read_country_grid(geographic_key = "polity"),
     whep:::.cb_read_cell_polity()
   )
   for (out in outs) {
     testthat::expect_true(all(c("lon", "lat", "area_code") %in% names(out)))
   }
-  testthat::expect_equal(length(calls), 4L)
+  testthat::expect_equal(length(calls), 3L)
 })
 
 test_that("C7: the climate-driver feed is the polycell footprint", {
@@ -2539,6 +2539,7 @@ testthat::test_that("an unshipped SOM C:N parameterisation is refused", {
 }
 
 test_that("polity resolution reports the land it did not model", {
+  testthat::skip_if_not_installed("pointblank")
   d <- .cb_test_data()
   # A second cell of the SAME polity, present in land_use and c_inputs but
   # absent from climate: it is dropped, so the polity's SOC densities are a

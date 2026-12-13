@@ -1,4 +1,5 @@
 test_that("read_cru_climate example returns the tidy schema", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::read_cru_climate(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -10,6 +11,7 @@ test_that("read_cru_climate example returns the tidy schema", {
 })
 
 test_that("read_cru_climate uses injected data and returns tidy schema", {
+  testthat::skip_if_not_installed("pointblank")
   injected <- tibble::tribble(
     ~lon, ~lat, ~year, ~month, ~value,
     -0.25, 51.75, 2000L, 1L, 4.2,
@@ -49,6 +51,7 @@ test_that("read_cru_climate filters injected data by year", {
 # mid-month day is irrelevant to the year/month decode (any day within a month
 # decodes to that month), so representative mid-month dates are used.
 .cru_fixture_cube <- function(var_name = "tmp", file = NULL) {
+  testthat::skip_if_not_installed("ncdf4")
   dir <- withr::local_tempdir(.local_envir = parent.frame())
   lon <- c(-179.75, -179.25, -178.75)
   lat <- c(-89.75, -89.25)
@@ -98,6 +101,7 @@ test_that("read_cru_climate filters injected data by year", {
 }
 
 test_that("read_cru_climate parses a synthetic CRU NetCDF end to end", {
+  testthat::skip_if_not_installed("pointblank")
   cube <- .cru_fixture_cube()
   out <- whep::read_cru_climate(var = "tmp", cru_dir = cube$dir)
 
@@ -169,6 +173,8 @@ test_that("read_cru_climate keeps its schema when no requested year exists", {
 })
 
 test_that("read_cru_climate reads a real CRU file (smoke)", {
+  testthat::skip_if_not_installed("ncdf4")
+  testthat::skip_if_not_installed("pointblank")
   cru_dir <- Sys.getenv("WHEP_CRU_DIR", "")
   testthat::skip_if(!dir.exists(cru_dir))
   out <- whep::read_cru_climate(var = "tmp", years = 2000, cru_dir = cru_dir)

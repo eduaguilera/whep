@@ -48,8 +48,8 @@ classify_panel_cells <- function(
   .by = NULL,
   options = list()
 ) {
-  val_name <- .cls_resolve_col(rlang::enquo(value_col), "value_col")
-  time_name <- .cls_resolve_col(rlang::enquo(time_col), "time_col")
+  val_name <- .panel_resolve_col(rlang::enquo(value_col), "value_col")
+  time_name <- .panel_resolve_col(rlang::enquo(time_col), "time_col")
   by_cols <- if (is.null(.by)) character(0) else .by
   opts <- .cls_parse_options(options)
 
@@ -162,13 +162,6 @@ classify_panel_cells <- function(
   tibble::as_tibble(sorted)
 }
 
-.cls_resolve_col <- function(quo, arg_name) {
-  if (rlang::quo_is_missing(quo) || rlang::quo_is_null(quo)) {
-    cli::cli_abort("{.arg {arg_name}} must be a column name.")
-  }
-  rlang::as_name(quo)
-}
-
 .cls_parse_options <- function(options) {
   defaults <- list(
     flag_col = NULL,
@@ -177,22 +170,7 @@ classify_panel_cells <- function(
     breaks = NULL,
     carry_forward_min = 3L
   )
-  if (!is.list(options)) {
-    cli::cli_abort("{.arg options} must be a named list.")
-  }
-  if (length(options) > 0L) {
-    opt_names <- names(options)
-    if (is.null(opt_names) || any(!nzchar(opt_names))) {
-      cli::cli_abort("All entries in {.arg options} must be named.")
-    }
-    unknown <- setdiff(opt_names, names(defaults))
-    if (length(unknown) > 0L) {
-      cli::cli_abort(
-        "Unknown {.arg options} entr{?y/ies}: {.field {unknown}}."
-      )
-    }
-    defaults <- utils::modifyList(defaults, options, keep.null = TRUE)
-  }
+  defaults <- .panel_merge_options(options, defaults)
   cf_min <- defaults$carry_forward_min
   if (
     !is.numeric(cf_min) ||

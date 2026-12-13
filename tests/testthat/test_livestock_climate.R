@@ -21,6 +21,7 @@
 # build_cell_climate_zone -----------------------------------------------------
 
 testthat::test_that("measured years are labelled as measured", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::build_cell_climate_zone(
     years = c(1901L, 1935L),
     data = .mat_fixture()
@@ -158,6 +159,7 @@ testthat::test_that("every zone emitted exists in climate_mcf", {
 })
 
 testthat::test_that("the example fixture matches the documented contract", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::build_cell_climate_zone(example = TRUE)
 
   result |>

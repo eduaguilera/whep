@@ -2,6 +2,7 @@
   layout = c("lon", "lat", "pft", "time"),
   n_lat = 2L
 ) {
+  testthat::skip_if_not_installed("ncdf4")
   path <- withr::local_tempfile(fileext = ".nc", .local_envir = parent.frame())
   dims <- list(
     lon = ncdf4::ncdim_def("lon", "degrees_east", c(0.25, 0.75)),

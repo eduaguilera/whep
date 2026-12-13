@@ -91,7 +91,7 @@ estimate_source_reliability <- function(
   min_value = 0,
   cap_log_diff = 2
 ) {
-  val_name <- .rel_resolve_col(rlang::enquo(value_col), "value_col")
+  val_name <- .panel_resolve_col(rlang::enquo(value_col), "value_col")
   .rel_validate_inputs(
     data_a = data_a,
     data_b = data_b,
@@ -192,9 +192,9 @@ pool_sources_precision <- function(
   .by = NULL,
   options = list()
 ) {
-  val_name <- .rel_resolve_col(rlang::enquo(value_col), "value_col")
-  src_name <- .rel_resolve_col(rlang::enquo(source_col), "source_col")
-  time_name <- .rel_resolve_col(rlang::enquo(time_col), "time_col")
+  val_name <- .panel_resolve_col(rlang::enquo(value_col), "value_col")
+  src_name <- .panel_resolve_col(rlang::enquo(source_col), "source_col")
+  time_name <- .panel_resolve_col(rlang::enquo(time_col), "time_col")
   opts <- .pool_parse_options(options)
   by_cols <- if (is.null(.by)) character(0) else .by
 
@@ -263,11 +263,191 @@ pool_sources_precision <- function(
   tibble::as_tibble(x)
 }
 
-.rel_resolve_col <- function(quo, arg_name) {
+.panel_valid_methods <- function() {
+  c(
+    "ssm_peer",
+    "ssm_local",
+    "ssm_proxy",
+    "kalman_llt",
+    "monotone_cubic",
+    "donor_share",
+    "interp_log",
+    "interp_linear",
+    "carry_last",
+    "leave_open"
+  )
+}
+
+.panel_resolve_col <- function(quo, arg_name) {
   if (rlang::quo_is_missing(quo) || rlang::quo_is_null(quo)) {
     cli::cli_abort("{.arg {arg_name}} must be a column name.")
   }
   rlang::as_name(quo)
+}
+
+.panel_col_as_char <- function(col_nm, df) {
+  as.character(df[[col_nm]])
+}
+
+.panel_col_val <- function(col_nm, df) {
+  df[[col_nm]]
+}
+
+.panel_make_key <- function(df, cols) {
+  if (is.null(cols) || length(cols) == 0L) {
+    return(rep("__all__", nrow(df)))
+  }
+  if (length(cols) == 1L) {
+    return(as.character(df[[cols]]))
+  }
+  parts <- lapply(cols, .panel_col_as_char, df = df)
+  do.call(paste, c(parts, list(sep = "\x1f")))
+}
+
+.panel_validate_keys <- function(
+  data,
+  val_nm,
+  time_nm,
+  .by,
+  arg_name = "data"
+) {
+  if (!is.data.frame(data)) {
+    cli::cli_abort("{.arg {arg_name}} must be a data frame or tibble.")
+  }
+  if (
+    !is.null(.by) &&
+      (!is.character(.by) || anyNA(.by) || any(!nzchar(.by)))
+  ) {
+    cli::cli_abort("{.arg .by} must be {.code NULL} or a character vector.")
+  }
+  req_cols <- unique(c(val_nm, time_nm, .by))
+  missing_cols <- setdiff(req_cols, names(data))
+  if (length(missing_cols) > 0L) {
+    cli::cli_abort(
+      paste0(
+        "{cli::qty(length(missing_cols))}Column{?s} ",
+        "{.val {missing_cols}} not found in {.arg {arg_name}}."
+      )
+    )
+  }
+  if (nrow(data) == 0L) {
+    return(invisible(TRUE))
+  }
+  .panel_validate_val_time(data, val_nm, time_nm, arg_name)
+
+  key_cols <- c(.by, time_nm)
+  if (anyDuplicated(.panel_make_key(data, key_cols)) > 0L) {
+    cli::cli_abort(
+      "Duplicate {.val {key_cols}} keys found in {.arg {arg_name}}."
+    )
+  }
+  invisible(TRUE)
+}
+
+.panel_validate_val_time <- function(data, val_nm, time_nm, arg_name) {
+  val_vec <- data[[val_nm]]
+  if (!is.numeric(val_vec) && !all(is.na(val_vec))) {
+    cli::cli_abort(
+      "Column {.val {val_nm}} in {.arg {arg_name}} must be numeric."
+    )
+  }
+  if (any(is.infinite(val_vec) | is.nan(val_vec))) {
+    cli::cli_abort(
+      "Column {.val {val_nm}} in {.arg {arg_name}} must not contain Inf or NaN."
+    )
+  }
+
+  time_vec <- data[[time_nm]]
+  if (!is.numeric(time_vec) || any(!is.finite(time_vec))) {
+    cli::cli_abort(
+      "Column {.val {time_nm}} in {.arg {arg_name}} must be finite numeric."
+    )
+  }
+  if (any(time_vec != floor(time_vec))) {
+    cli::cli_abort(
+      "Column {.val {time_nm}} in {.arg {arg_name}} must be integer-valued."
+    )
+  }
+  invisible(TRUE)
+}
+
+.panel_check_scalar_num <- function(
+  val,
+  label,
+  low = -Inf,
+  high = Inf,
+  open = FALSE,
+  allow_inf = FALSE
+) {
+  if (!is.numeric(val) || length(val) != 1L || is.na(val)) {
+    cli::cli_abort("{.code {label}} must be a single numeric value.")
+  }
+  if (!allow_inf && !is.finite(val)) {
+    cli::cli_abort("{.code {label}} must be finite.")
+  }
+  bad <- if (open) val <= low || val >= high else val < low || val > high
+  if (bad) {
+    cli::cli_abort("{.code {label}} is out of valid range.")
+  }
+  invisible(TRUE)
+}
+
+.panel_merge_options <- function(options, defaults) {
+  if (!is.list(options)) {
+    cli::cli_abort("{.arg options} must be a named list.")
+  }
+  if (length(options) == 0L) {
+    return(defaults)
+  }
+  opt_nms <- names(options)
+  if (is.null(opt_nms) || any(!nzchar(opt_nms))) {
+    cli::cli_abort("All elements of {.arg options} must be named.")
+  }
+  unknown <- setdiff(opt_nms, names(defaults))
+  if (length(unknown) > 0L) {
+    cli::cli_abort("Unknown option{?s} in {.arg options}: {.val {unknown}}.")
+  }
+  defaults[opt_nms] <- options
+  defaults
+}
+
+.panel_check_opt_col <- function(col_nm, data, opt_nm, numeric_only = FALSE) {
+  if (is.null(col_nm)) {
+    return(invisible(TRUE))
+  }
+  if (!rlang::is_string(col_nm)) {
+    cli::cli_abort("{.code options${opt_nm}} must be a single column name.")
+  }
+  if (!rlang::has_name(data, col_nm)) {
+    cli::cli_abort(
+      "Column {.val {col_nm}} from {.code options${opt_nm}} not in {.arg data}."
+    )
+  }
+  if (numeric_only && nrow(data) > 0L) {
+    v <- data[[col_nm]]
+    if (!is.numeric(v) && !all(is.na(v))) {
+      cli::cli_abort(
+        "Column {.val {col_nm}} from {.code options${opt_nm}} must be numeric."
+      )
+    }
+  }
+  invisible(TRUE)
+}
+
+.panel_check_reliability <- function(rel, label = "options$reliability") {
+  if (is.null(rel)) {
+    return(invisible(TRUE))
+  }
+  if (
+    !is.data.frame(rel) ||
+      !all(c("flag", "obs_sd_log") %in% names(rel))
+  ) {
+    cli::cli_abort(c(
+      "{.code {label}} must be a data frame with columns",
+      "*" = "{.val flag} and {.val obs_sd_log}."
+    ))
+  }
+  invisible(TRUE)
 }
 
 .rel_validate_inputs <- function(
@@ -331,26 +511,8 @@ pool_sources_precision <- function(
       )
     }
   }
-  if (
-    !is.numeric(min_value) ||
-      length(min_value) != 1L ||
-      !is.finite(min_value) ||
-      min_value < 0
-  ) {
-    cli::cli_abort(
-      "{.arg min_value} must be a single non-negative finite number."
-    )
-  }
-  if (
-    !is.numeric(cap_log_diff) ||
-      length(cap_log_diff) != 1L ||
-      !is.finite(cap_log_diff) ||
-      cap_log_diff <= 0
-  ) {
-    cli::cli_abort(
-      "{.arg cap_log_diff} must be a single positive finite number."
-    )
-  }
+  .panel_check_scalar_num(min_value, "min_value", low = 0)
+  .panel_check_scalar_num(cap_log_diff, "cap_log_diff", low = 0, open = TRUE)
   invisible(TRUE)
 }
 
@@ -406,57 +568,22 @@ pool_sources_precision <- function(
     conflict_z = 3,
     default_sd = 0.20
   )
-  if (!is.list(options)) {
-    cli::cli_abort("{.arg options} must be a named list.")
-  }
-  if (length(options) > 0L) {
-    opt_names <- names(options)
-    if (is.null(opt_names) || any(!nzchar(opt_names))) {
-      cli::cli_abort("All entries in {.arg options} must be named.")
-    }
-    unknown <- setdiff(opt_names, names(defaults))
-    if (length(unknown) > 0L) {
-      cli::cli_abort(
-        "Unknown {.arg options} entr{?y/ies}: {.field {unknown}}."
-      )
-    }
-    defaults <- utils::modifyList(defaults, options, keep.null = TRUE)
-  }
+  defaults <- .panel_merge_options(options, defaults)
   scale <- defaults$scale
   defaults$scale <- rlang::arg_match(scale, c("log", "linear"))
-  if (
-    !is.numeric(defaults$conflict_z) ||
-      length(defaults$conflict_z) != 1L ||
-      !is.finite(defaults$conflict_z) ||
-      defaults$conflict_z <= 0
-  ) {
-    cli::cli_abort(
-      "{.arg options$conflict_z} must be a single positive finite number."
-    )
-  }
-  if (
-    !is.numeric(defaults$default_sd) ||
-      length(defaults$default_sd) != 1L ||
-      !is.finite(defaults$default_sd) ||
-      defaults$default_sd <= 0
-  ) {
-    cli::cli_abort(
-      "{.arg options$default_sd} must be a single positive finite number."
-    )
-  }
-  if (!is.null(defaults$reliability)) {
-    if (
-      !is.data.frame(defaults$reliability) ||
-        !all(c("flag", "obs_sd_log") %in% names(defaults$reliability))
-    ) {
-      cli::cli_abort(
-        paste0(
-          "{.arg options$reliability} must be a data frame with ",
-          "{.field flag} and {.field obs_sd_log}."
-        )
-      )
-    }
-  }
+  .panel_check_scalar_num(
+    defaults$conflict_z,
+    "options$conflict_z",
+    low = 0,
+    open = TRUE
+  )
+  .panel_check_scalar_num(
+    defaults$default_sd,
+    "options$default_sd",
+    low = 0,
+    open = TRUE
+  )
+  .panel_check_reliability(defaults$reliability)
   defaults
 }
 

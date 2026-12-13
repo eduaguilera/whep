@@ -9,8 +9,8 @@ impute_whep_panel(
   value_col,
   time_col = year,
   .by = NULL,
-  method = c("ssm_peer", "ssm_local", "ssm_proxy", "interp_log", "interp_linear",
-    "carry_last"),
+  method = c("ssm_peer", "ssm_local", "ssm_proxy", "kalman_llt", "monotone_cubic",
+    "donor_share", "interp_log", "interp_linear", "carry_last", "leave_open"),
   options = list()
 )
 }
@@ -28,8 +28,9 @@ individual time series (for example \code{c("polity_code", "item_code")}).
 Default: \code{NULL}.}
 
 \item{method}{Character scalar naming the imputation method. One of
-\code{"ssm_peer"} (default), \code{"ssm_local"}, \code{"ssm_proxy"}, \code{"interp_log"},
-\code{"interp_linear"}, or \code{"carry_last"}. Methods are explicit alternatives,
+\code{"ssm_peer"} (default), \code{"ssm_local"}, \code{"ssm_proxy"}, \code{"kalman_llt"},
+\code{"monotone_cubic"}, \code{"donor_share"}, \code{"interp_log"}, \code{"interp_linear"},
+\code{"carry_last"}, or \code{"leave_open"}. Methods are explicit alternatives,
 never silent fallbacks.}
 
 \item{options}{Named list of model options. Recognised entries:
@@ -60,6 +61,13 @@ to EB-shrunk regional peer drift.
 \item \code{proxy_beta_col}: Optional numeric column name giving per-series proxy
 elasticity under \code{"ssm_proxy"} (overrides \code{proxy_beta} where finite).
 Default: \code{NULL}.
+\item \code{polity_col}: Optional character column name supplying polity codes for
+\code{method = "donor_share"}. Defaults to \code{"polity_code"} when \code{NULL}.
+\item \code{donor_method}: Donor pooling rule forwarded to \code{\link[=fill_donor_share]{fill_donor_share()}}
+under \code{method = "donor_share"}. One of \code{"ratio_of_sums"} (default),
+\code{"median"}, or \code{"inverse_variance"}.
+\item \code{donor_options}: Named list of additional options forwarded to
+\code{\link[=fill_donor_share]{fill_donor_share()}} under \code{method = "donor_share"}. Default: \code{list()}.
 \item \code{breaks}: Optional tibble of structural break years keyed on \code{time_col}
 and \code{.by} (or a subset of \code{.by}). Series are segmented at breaks so no
 fill crosses a break. Default: \code{NULL}.
@@ -83,7 +91,7 @@ Default: \code{Inf}.
 while retaining \code{value_estimate}).
 \item \code{denoise_observed}: Logical; if \code{FALSE} (default), observed positive
 cells retain their raw value; if \code{TRUE}, observed positive cells take
-the Kalman smoothed posterior mean.
+the Kalman smoothed posterior mean (for state-space methods).
 \item \code{level}: Nominal interval coverage in \verb{(0, 1)}. Default: \code{0.90}.
 \item \code{sd_scale}: Positive scalar or calibration tibble (\code{gap_position},
 \code{scale_factor}, and optionally \code{rel_sd} for deterministic methods).
@@ -101,11 +109,18 @@ added: \code{value_raw}, \code{value_estimate}, \code{status}, \code{method}, \c
 }
 \description{
 Unified multi-method imputation model for WHEP country/polity-item-year
-panels. Supports a 1D log-space local-level state-space model (exact
+panels. Supports 1D log-space local-level state-space models (exact
 scalar-unrolled Rauch-Tung-Striebel Kalman filter and smoother) with
 per-cell observation variance and optional Empirical-Bayes shrunk peer or
-proxy growth drift, alongside deterministic baselines (\code{"interp_log"},
-\code{"interp_linear"}, \code{"carry_last"}).
+proxy growth drift (\code{"ssm_peer"}, \code{"ssm_local"}, \code{"ssm_proxy"}), a
+zero-dependency log-space local linear trend Kalman smoother via
+\code{\link[stats:StructTS]{stats::StructTS()}} (\code{type = "trend"}) and \code{\link[stats:KalmanLike]{stats::KalmanSmooth()}}
+(\code{"kalman_llt"}, Harvey 1989), overshoot-free monotone cubic Hermite
+interpolation via \code{\link[stats:splinefun]{stats::splinefun()}} (\code{method = "hyman"}) and
+\code{\link[stats:splinefun]{stats::splinefunH()}} (\code{"monotone_cubic"}, Hyman 1983), hierarchical L1-L5
+donor-share imputation delegating to \code{\link[=fill_donor_share]{fill_donor_share()}} (\code{"donor_share"}),
+explicit unbridged \code{NA} passthrough (\code{"leave_open"}), and deterministic
+baselines (\code{"interp_log"}, \code{"interp_linear"}, \code{"carry_last"}).
 }
 \examples{
 panel <- tibble::tibble(
@@ -126,4 +141,12 @@ impute_whep_panel(
   method = "ssm_peer",
   options = list(peer_by = "region")
 )
+}
+\references{
+Harvey, A. C. (1989). \emph{Forecasting, Structural Time Series Models and the
+Kalman Filter}. Cambridge University Press.
+
+Hyman, J. M. (1983). Accurate monotonicity preserving cubic interpolation.
+\emph{SIAM Journal on Scientific and Statistical Computing}, 4, 645-654.
+\doi{10.1137/0904045}
 }

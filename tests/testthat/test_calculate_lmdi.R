@@ -1220,6 +1220,7 @@ test_that("limit decomposition is perfect with zeros at start, end, both", {
 })
 
 test_that("limit gives the whole change to the factor leaving zero", {
+  testthat::skip_if_not_installed("pointblank")
   data <- tibble::tribble(
     ~year, ~activity, ~intensity, ~emissions,
     2010,  100,       0,          0,
@@ -1289,6 +1290,7 @@ test_that("limit is the small-value result as the constant tends to zero", {
 })
 
 test_that("limit and small value move attribution by a measurable amount", {
+  testthat::skip_if_not_installed("pointblank")
   data <- tibble::tribble(
     ~year, ~activity, ~intensity, ~emissions,
     2010,  100,       0,          0,

@@ -10,6 +10,7 @@
   n_years = 2L,
   fill_value = 1
 ) {
+  testthat::skip_if_not_installed("ncdf4")
   dir <- withr::local_tempdir(.local_envir = parent.frame())
   fine_step <- 0.5 / 6
   fine_lon <- -0.5 +
@@ -52,6 +53,7 @@
 }
 
 testthat::test_that("read_n_deposition sums fine cells into one 0.5-deg cell", {
+  testthat::skip_if_not_installed("pointblank")
   cube <- .hani_fixture_cube(n_lon_blocks = 1L, n_lat_blocks = 1L, n_years = 1L)
   result <- whep::read_n_deposition(
     species = "nhx",
@@ -120,6 +122,7 @@ testthat::test_that("read_n_deposition returns its schema when requested years a
 # build_n_deposition() wearing HaNi's name.
 
 testthat::test_that("read_n_deposition tags its own rows as hani", {
+  testthat::skip_if_not_installed("pointblank")
   cube <- .hani_fixture_cube(n_lon_blocks = 1L, n_lat_blocks = 1L, n_years = 1L)
   result <- whep::read_n_deposition(
     species = "nhx",
@@ -141,6 +144,7 @@ testthat::test_that("read_n_deposition tags its own rows as hani", {
 }
 
 testthat::test_that("build_n_deposition converts mass to a per-hectare rate", {
+  testthat::skip_if_not_installed("pointblank")
   nhx <- tibble::tribble(
     ~lon, ~lat, ~year, ~value_g,
     -0.25, -0.25, 2020L, 2000000000
@@ -194,6 +198,7 @@ testthat::test_that("build_n_deposition filters preloaded inputs by years", {
 })
 
 testthat::test_that("build_n_deposition records an untagged field as supplied", {
+  testthat::skip_if_not_installed("pointblank")
   nhx <- tibble::tribble(
     ~lon, ~lat, ~year, ~value_g,
     -0.25, -0.25, 2020L, 2000000000
@@ -211,6 +216,7 @@ testthat::test_that("build_n_deposition records an untagged field as supplied", 
 })
 
 testthat::test_that("build_n_deposition carries an injected provenance tag", {
+  testthat::skip_if_not_installed("pointblank")
   nhx <- tibble::tribble(
     ~lon, ~lat, ~year, ~value_g, ~method_deposition,
     -0.25, -0.25, 2020L, 2000000000, "emep_corrected"
@@ -234,6 +240,7 @@ testthat::test_that("build_n_deposition carries an injected provenance tag", {
 })
 
 testthat::test_that("build_n_deposition takes the tag of the only species present", {
+  testthat::skip_if_not_installed("pointblank")
   nhx <- tibble::tribble(
     ~lon, ~lat, ~year, ~value_g, ~method_deposition,
     -0.25, -0.25, 2020L, 2000000000, "hani"
@@ -295,6 +302,7 @@ testthat::test_that("build_n_deposition refuses an unusable provenance column", 
 })
 
 testthat::test_that("build_n_deposition example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_n_deposition(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -405,6 +413,7 @@ testthat::test_that("C0: deposition conserves the HaNi source mass exactly", {
 })
 
 testthat::test_that("C0: deposition_n_t is value_g_total x polity_frac / 1e6", {
+  testthat::skip_if_not_installed("pointblank")
   out <- .nd_c0_build()
   cp <- .nd_c0_cell_polity()
   total_g <- dplyr::full_join(

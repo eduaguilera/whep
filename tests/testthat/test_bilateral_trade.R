@@ -1135,6 +1135,7 @@ testthat::test_that(".fill_missing_trade handles all-NA matrix", {
 
 
 testthat::test_that(".balance_total_trade rescales larger side", {
+  testthat::skip_if_not_installed("pointblank")
   total_trade <- tibble::tribble(
     ~area_code, ~export, ~import,
     1, 100, 50,

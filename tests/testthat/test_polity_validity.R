@@ -108,6 +108,7 @@ testthat::test_that("an all-in-span table warns about nothing", {
 })
 
 testthat::test_that("flag marks exactly the out-of-span rows, moving nothing", {
+  testthat::skip_if_not_installed("pointblank")
   testthat::expect_warning(
     kept <- whep:::.resolve_polity_validity(.pv_fixture(), "keep")
   )

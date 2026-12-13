@@ -509,7 +509,7 @@ testthat::test_that("fill_donor_share supports item_group_col, .by strata, and b
   testthat::expect_gt(esp_br$value_sd_log[4L], esp_br$value_sd_log[3L])
 })
 
-testthat::test_that("splice_panel_series links ratio, difference, and interp across overlap", {
+testthat::test_that("splice_panel_sources links ratio, difference, and interp across overlap", {
   old_df <- tibble::tibble(
     polity_code = "ESP-1800-2025",
     year = 1957:1963,
@@ -521,9 +521,9 @@ testthat::test_that("splice_panel_series links ratio, difference, and interp acr
     value = c(125, 137.5, 150, 162.5, 175)
   )
 
-  r_rat <- splice_panel_series(old_df, new_df, value, method = "ratio")
-  r_dif <- splice_panel_series(old_df, new_df, value, method = "difference")
-  r_int <- splice_panel_series(old_df, new_df, value, method = "interp")
+  r_rat <- splice_panel_sources(old_df, new_df, value, method = "ratio")
+  r_dif <- splice_panel_sources(old_df, new_df, value, method = "difference")
+  r_int <- splice_panel_sources(old_df, new_df, value, method = "interp")
 
   # Policy 8: default include_uncertainty = FALSE omits uncertainty columns
   unc_cols <- c(
@@ -591,7 +591,7 @@ testthat::test_that("splice_panel_series links ratio, difference, and interp acr
     year = 2002:2006,
     value = c(5, 15, 25, 35, 45)
   )
-  r_signed <- splice_panel_series(
+  r_signed <- splice_panel_sources(
     old_signed,
     new_signed,
     value,
@@ -606,7 +606,7 @@ testthat::test_that("splice_panel_series links ratio, difference, and interp acr
   )
 })
 
-testthat::test_that("splice_panel_series supports anchor='old', overlap_years, estimators", {
+testthat::test_that("splice_panel_sources supports anchor='old', overlap_years, estimators", {
   old_df <- tibble::tibble(
     polity_code = "ESP-1800-2025",
     year = 2008:2014,
@@ -618,7 +618,7 @@ testthat::test_that("splice_panel_series supports anchor='old', overlap_years, e
     value = c(200, 220, 240, 260, 500, 300, 320)
   )
   # Restrict overlap to 2010:2013 (exact old/new = 0.50), keep old level
-  res <- splice_panel_series(
+  res <- splice_panel_sources(
     old_df,
     new_df,
     value,
@@ -642,7 +642,7 @@ testthat::test_that("splice_panel_series supports anchor='old', overlap_years, e
   )
 })
 
-testthat::test_that("splice_panel_series enforces tolerances, records seams, propagates uncertainty", {
+testthat::test_that("splice_panel_sources enforces tolerances, records seams, propagates uncertainty", {
   old_df <- tibble::tibble(
     polity_code = c(
       rep("ESP-1800-2025", 5L),
@@ -709,7 +709,7 @@ testthat::test_that("splice_panel_series enforces tolerances, records seams, pro
     )
   )
 
-  res <- splice_panel_series(
+  res <- splice_panel_sources(
     old_df,
     new_df,
     value,
@@ -755,7 +755,7 @@ testthat::test_that("splice_panel_series enforces tolerances, records seams, pro
   testthat::expect_equal(fra$value, c(200, 210, 220))
 
   # Interp uncertainty widens monotonically from benchmark year toward seam
-  res_int <- splice_panel_series(
+  res_int <- splice_panel_sources(
     old_df |> dplyr::filter(.data$polity_code == "ESP-1800-2025"),
     new_df |> dplyr::filter(.data$polity_code == "ESP-1800-2025"),
     value,
@@ -767,7 +767,7 @@ testthat::test_that("splice_panel_series enforces tolerances, records seams, pro
   testthat::expect_gt(int_pre$value_sd_log[2L], int_pre$value_sd_log[1L])
 
   # Row-order invariance and empty input safety
-  res_rev <- splice_panel_series(
+  res_rev <- splice_panel_sources(
     old_df[rev(seq_len(nrow(old_df))), ],
     new_df[rev(seq_len(nrow(new_df))), ],
     value,
@@ -777,7 +777,7 @@ testthat::test_that("splice_panel_series enforces tolerances, records seams, pro
   )
   testthat::expect_equal(res_rev, res, tolerance = 1e-12)
 
-  res_empty <- splice_panel_series(
+  res_empty <- splice_panel_sources(
     old_df[0L, ],
     new_df[0L, ],
     value,
@@ -791,7 +791,7 @@ testthat::test_that("splice_panel_series enforces tolerances, records seams, pro
   # Disjoint zero-overlap seam records seam_year and seam_jump_log
   disj_old <- tibble::tibble(year = 1958:1960, value = c(80, 90, 100))
   disj_new <- tibble::tibble(year = 1961:1963, value = c(150, 160, 170))
-  r_disj <- splice_panel_series(disj_old, disj_new, value, .by = NULL)
+  r_disj <- splice_panel_sources(disj_old, disj_new, value, .by = NULL)
   testthat::expect_true(all(r_disj$splice_status == "seam_unlinked"))
   testthat::expect_equal(unique(r_disj$n_overlap), 0L)
   testthat::expect_equal(unique(r_disj$seam_year), 1961L)
@@ -807,7 +807,7 @@ testthat::test_that("splice_panel_series enforces tolerances, records seams, pro
     year = 1961:1965,
     value = c(90, 100, 100, 120, 125)
   )
-  r_spr <- splice_panel_series(
+  r_spr <- splice_panel_sources(
     spread_old,
     spread_new,
     value,
@@ -817,7 +817,7 @@ testthat::test_that("splice_panel_series enforces tolerances, records seams, pro
   testthat::expect_true(all(r_spr$splice_status == "seam_unlinked"))
 
   # max_diff_rel_sd rejects noisy difference overlap
-  r_dif_bad <- splice_panel_series(
+  r_dif_bad <- splice_panel_sources(
     spread_old,
     spread_new,
     value,
@@ -869,7 +869,7 @@ testthat::test_that("pointblank schema invariants hold on donor and splice outpu
     year = 1961:1964,
     value = c(120, 132, 144, 156)
   )
-  s_out <- splice_panel_series(
+  s_out <- splice_panel_sources(
     old_df,
     new_df,
     value,
@@ -896,7 +896,7 @@ testthat::test_that("pointblank schema invariants hold on donor and splice outpu
   )
 })
 
-testthat::test_that("fill_donor_share and splice_panel_series validate bad inputs loudly", {
+testthat::test_that("fill_donor_share and splice_panel_sources validate bad inputs loudly", {
   ok_df <- tibble::tibble(
     polity_code = c("ESP-1800-2025", "PRT-1800-2025"),
     year = c(2020L, 2020L),
@@ -962,29 +962,29 @@ testthat::test_that("fill_donor_share and splice_panel_series validate bad input
     "denominator_col"
   )
 
-  # splice_panel_series error branches
+  # splice_panel_sources error branches
   testthat::expect_error(
-    splice_panel_series("bad", ok_df, value),
+    splice_panel_sources("bad", ok_df, value),
     "data frame"
   )
   testthat::expect_error(
-    splice_panel_series(ok_df, ok_df, missing_col),
+    splice_panel_sources(ok_df, ok_df, missing_col),
     "not found"
   )
   testthat::expect_error(
-    splice_panel_series(ok_df, ok_df, value, method = "bogus"),
+    splice_panel_sources(ok_df, ok_df, value, method = "bogus"),
     "must be one of"
   )
   testthat::expect_error(
-    splice_panel_series(ok_df, ok_df, value, include_uncertainty = NA),
+    splice_panel_sources(ok_df, ok_df, value, include_uncertainty = NA),
     "TRUE"
   )
   testthat::expect_error(
-    splice_panel_series(ok_df, ok_df, value, options = list(min_overlap = 0L)),
+    splice_panel_sources(ok_df, ok_df, value, options = list(min_overlap = 0L)),
     "integer >= 1"
   )
   testthat::expect_error(
-    splice_panel_series(
+    splice_panel_sources(
       ok_df,
       ok_df,
       value,
@@ -993,7 +993,7 @@ testthat::test_that("fill_donor_share and splice_panel_series validate bad input
     "ratio_bounds"
   )
   testthat::expect_error(
-    splice_panel_series(
+    splice_panel_sources(
       ok_df,
       ok_df,
       value,
@@ -1002,7 +1002,7 @@ testthat::test_that("fill_donor_share and splice_panel_series validate bad input
     ">= 1"
   )
   testthat::expect_error(
-    splice_panel_series(
+    splice_panel_sources(
       ok_df,
       ok_df,
       value,
@@ -1011,7 +1011,7 @@ testthat::test_that("fill_donor_share and splice_panel_series validate bad input
     "not found"
   )
   testthat::expect_error(
-    splice_panel_series(
+    splice_panel_sources(
       tibble::tibble(
         polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
         year = c(2020L, 2020L),
@@ -1022,4 +1022,84 @@ testthat::test_that("fill_donor_share and splice_panel_series validate bad input
     ),
     "Duplicate"
   )
+})
+
+testthat::test_that("splice_panel_sources and fill_donor_share do not mutate inputs", {
+  old_base <- tibble::tribble(
+    ~polity_code,    ~year, ~value,
+    "FRA-1870-1940", 1962L, 55,
+    "ESP-1846-1914", 1960L, 90,
+    "FRA-1870-1940", 1960L, 45,
+    "ESP-1846-1914", 1962L, 110,
+    "FRA-1870-1940", 1961L, 50,
+    "ESP-1846-1914", 1961L, 100,
+    "FRA-1870-1940", 1963L, 60,
+    "ESP-1846-1914", 1963L, 120
+  )
+  new_base <- tibble::tribble(
+    ~polity_code,    ~year, ~value,
+    "FRA-1870-1940", 1964L, 78,
+    "ESP-1846-1914", 1961L, 120,
+    "FRA-1870-1940", 1961L, 60,
+    "ESP-1846-1914", 1964L, 156,
+    "FRA-1870-1940", 1962L, 66,
+    "ESP-1846-1914", 1962L, 132,
+    "FRA-1870-1940", 1963L, 72,
+    "ESP-1846-1914", 1963L, 144
+  )
+  dnr_base <- tibble::tribble(
+    ~polity_code,    ~year, ~yield,
+    "GRC-1947-2025", 2020L, 4.0,
+    "ESP-1800-2025", 2020L, NA_real_,
+    "ITA-1947-2025", 2020L, 3.5,
+    "PRT-1800-2025", 2020L, 3.0
+  )
+
+  converters <- list(
+    tbl = tibble::as_tibble,
+    df = as.data.frame,
+    dt = data.table::as.data.table
+  )
+
+  ref_spl <- NULL
+  ref_dnr <- NULL
+  for (nm in names(converters)) {
+    conv <- converters[[nm]]
+    old_in <- conv(unserialize(serialize(old_base, NULL)))
+    new_in <- conv(unserialize(serialize(new_base, NULL)))
+    snap_old <- serialize(old_in, NULL)
+    snap_new <- serialize(new_in, NULL)
+
+    res <- splice_panel_sources(
+      old_in,
+      new_in,
+      value,
+      .by = "polity_code",
+      method = "ratio"
+    )
+    testthat::expect_identical(serialize(old_in, NULL), snap_old)
+    testthat::expect_identical(serialize(new_in, NULL), snap_new)
+    if (is.null(ref_spl)) {
+      ref_spl <- res
+    } else {
+      testthat::expect_equal(res, ref_spl, tolerance = 1e-12)
+    }
+
+    emp_in <- conv(unserialize(serialize(old_base[0L, ], NULL)))
+    snap_emp <- serialize(emp_in, NULL)
+    res_one <- splice_panel_sources(old_in, emp_in, value, .by = "polity_code")
+    testthat::expect_identical(serialize(old_in, NULL), snap_old)
+    testthat::expect_identical(serialize(emp_in, NULL), snap_emp)
+    testthat::expect_true(all(res_one$splice_status == "single_source"))
+
+    dnr_in <- conv(unserialize(serialize(dnr_base, NULL)))
+    snap_dnr <- serialize(dnr_in, NULL)
+    res_d <- fill_donor_share(dnr_in, yield)
+    testthat::expect_identical(serialize(dnr_in, NULL), snap_dnr)
+    if (is.null(ref_dnr)) {
+      ref_dnr <- res_d
+    } else {
+      testthat::expect_equal(res_d, ref_dnr, tolerance = 1e-12)
+    }
+  }
 })

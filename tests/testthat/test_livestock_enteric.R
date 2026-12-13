@@ -3,6 +3,7 @@
 # .calc_enteric_ch4_tier1 -------------------------------------------------------
 
 testthat::test_that("Tier 1 returns expected columns", {
+  testthat::skip_if_not_installed("pointblank")
   result <- tier1_fixture() |>
     whep:::.calc_enteric_ch4_tier1()
 
@@ -46,6 +47,7 @@ testthat::test_that("Tier 1 total equals heads * EF", {
 })
 
 testthat::test_that("Tier 1 all 10 species have non-NA EFs", {
+  testthat::skip_if_not_installed("pointblank")
   all_species <- tibble::tibble(
     species = c(
       "Dairy Cattle",
@@ -356,6 +358,7 @@ testthat::test_that("Tier 2 scales cohort rows by cohort_heads, not heads", {
 })
 
 testthat::test_that("Tier 2 adds Method_Enteric column", {
+  testthat::skip_if_not_installed("pointblank")
   result <- dairy_tier2_fixture() |>
     estimate_energy_demand() |>
     whep:::.calc_enteric_ch4_tier2()

@@ -109,14 +109,14 @@
 #' `people_over` are the quantities that say by how much.
 #'
 #' @param data Named list of injected inputs. `requirement` (`year`,
-#'   `area_code`, `requirement_g_cap_day`, optionally `population`),
-#'   `requirement_safe` (the same from [build_protein_requirement()] with
-#'   `requirement = "safe"`), `dispersion` (`year`, `area_code`, `sigma`) and
-#'   `loss_wedge` (`year`, `area_code`, `omega`) are required; optional `supply`
-#'   (`year`, `area_code`, `protein_g_cap_day`, optionally `population`) adds
-#'   the prevalence and headcount columns, and optional `quality` (`year`,
-#'   `area_code`, `quality`) from [build_protein_quality()] divides both
-#'   bounds.
+#'   `polity_code` or legacy `area_code`, `requirement_g_cap_day`, optionally
+#'   `population`), `requirement_safe` (the same from
+#'   [build_protein_requirement()] with `requirement = "safe"`), `dispersion`
+#'   (`year`, `polity_code`, `sigma`) and `loss_wedge` (`year`, `polity_code`,
+#'   `omega`) are required; optional `supply` (`year`, `polity_code`,
+#'   `protein_g_cap_day`, optionally `population`) adds the prevalence and
+#'   headcount columns, and optional `quality` (`year`, `polity_code`,
+#'   `quality`) from [build_protein_quality()] divides both bounds.
 #' @param shortfall Tolerated prevalence of inadequacy, in `(0, 1)`. Defaults to
 #'   `0.025`.
 #' @param ceiling Named list with `multiple` (of the safe level, positive;
@@ -126,9 +126,10 @@
 #'   `0.12`, TRS 935 p.38 for adults on a per-kilogram basis. The report notes
 #'   this captures only about a fifth of observed between-individual variance,
 #'   so it is exposed for sensitivity rather than fixed.
-#' @return A tibble keyed by `year`, `area_code` with `floor_g_cap_day`,
-#'   `ceiling_g_cap_day`, `requirement_g_cap_day`, `safe_g_cap_day`,
-#'   `sigma_intake`, `sigma_deficit`, `omega`, `quality`, `method_quality`,
+#' @return A tibble keyed by `year`, `polity_code` (or `area_code` for legacy
+#'   callers) with `floor_g_cap_day`, `ceiling_g_cap_day`,
+#'   `requirement_g_cap_day`, `safe_g_cap_day`, `sigma_intake`,
+#'   `sigma_deficit`, `omega`, `quality`, `method_quality`,
 #'   `method_shortfall` and `method_ceiling`; plus
 #'   `prevalence_protein_deficit`, `prevalence_protein_excess`, `people_under`
 #'   and `people_over` when `data$supply` is given; plus the polity columns
@@ -164,13 +165,14 @@ build_nourishment_band <- function(
 ) {
   .nb_check_shortfall(shortfall)
   ceiling <- .nb_check_ceiling(ceiling)
-  terms <- .nb_join_terms(data)
+  inputs <- .nb_prepare_inputs(data)
   .nb_warn_safe_anchor(data[["requirement"]])
 
-  terms |>
+  inputs |>
+    .nb_join_terms() |>
     .nb_compose(shortfall, ceiling, requirement_sd) |>
-    .nb_apply_quality(data$quality) |>
-    .nb_add_prevalence(data, ceiling) |>
+    .nb_apply_quality(inputs$quality) |>
+    .nb_add_prevalence(inputs$supply, inputs$population, ceiling) |>
     dplyr::mutate(
       method_shortfall = shortfall,
       method_ceiling = sprintf(
@@ -179,6 +181,7 @@ build_nourishment_band <- function(
         100 * ceiling$share
       )
     ) |>
+    .nb_restore_legacy_area(inputs$legacy_map, inputs$had_polity) |>
     .add_reporting_polity_columns()
 }
 
@@ -231,51 +234,138 @@ build_nourishment_band <- function(
   ceiling
 }
 
-# Full-outer over the four terms, so a country-year missing one of them keeps a
-# row with an NA band instead of disappearing. A gap that is absent from the
-# table cannot be counted.
-.nb_join_terms <- function(data) {
-  average <- .nb_take(
+# Boundary-1 normalisation onto native (year, polity_code). Legacy callers
+# passing `area_code` resolve once at entry via `.ensure_polity_key()`, and
+# their provenance map is carried only to restore `area_code` on exit.
+.nb_prepare_inputs <- function(data) {
+  raw_slots <- list(
+    requirement = data[["requirement"]],
+    requirement_safe = data$requirement_safe,
+    dispersion = data$dispersion,
+    loss_wedge = data$loss_wedge,
+    quality = data$quality,
+    supply = data$supply
+  )
+  present <- purrr::compact(raw_slots)
+  had_polity <- any(purrr::map_lgl(
+    present,
+    \(x) rlang::has_name(x, "polity_code")
+  ))
+
+  req <- .nb_resolve_input(
     data[["requirement"]],
     "requirement_g_cap_day",
     "data$requirement"
   )
-  safe <- .nb_take(
+  safe <- .nb_resolve_input(
     data$requirement_safe,
     "requirement_g_cap_day",
     "data$requirement_safe"
-  ) |>
-    dplyr::rename(safe_g_cap_day = "requirement_g_cap_day")
-  dispersion <- .nb_take(data$dispersion, "sigma", "data$dispersion")
-  loss_wedge <- .nb_take(data$loss_wedge, "omega", "data$loss_wedge")
-  average |>
-    dplyr::full_join(safe, by = c("year", "area_code")) |>
-    dplyr::full_join(dispersion, by = c("year", "area_code")) |>
-    dplyr::full_join(loss_wedge, by = c("year", "area_code"))
+  )
+  disp <- .nb_resolve_input(data$dispersion, "sigma", "data$dispersion")
+  wedge <- .nb_resolve_input(data$loss_wedge, "omega", "data$loss_wedge")
+  quality <- if (is.null(data$quality)) {
+    NULL
+  } else {
+    .nb_resolve_input(data$quality, "quality", "data$quality")
+  }
+  supply <- if (is.null(data$supply)) {
+    NULL
+  } else {
+    .nb_resolve_input(data$supply, "protein_g_cap_day", "data$supply")
+  }
+
+  resolved_all <- purrr::compact(list(
+    req,
+    safe,
+    disp,
+    wedge,
+    quality,
+    supply
+  ))
+  list(
+    requirement = req,
+    requirement_safe = safe,
+    dispersion = disp,
+    loss_wedge = wedge,
+    quality = quality,
+    supply = supply,
+    population = .nb_population(supply, req),
+    legacy_map = .nb_legacy_area_map(resolved_all),
+    had_polity = had_polity
+  )
 }
 
-.nb_take <- function(table, value, arg) {
+.nb_resolve_input <- function(table, value, arg) {
   if (is.null(table)) {
     cli::cli_abort("{.field {arg}} is required.")
   }
-  .check_columns(table, c("year", "area_code", value), arg)
-  .nb_check_unique(table, arg)
-  dplyr::select(table, dplyr::all_of(c("year", "area_code", value)))
+  .check_columns(table, c("year", value), arg)
+  out <- .ensure_polity_key(table)
+  .nb_check_unique(out, arg)
+  out
 }
 
-# Every input must be one row per country-year. A table that is not -- an item
+.nb_legacy_area_map <- function(tables) {
+  with_area <- purrr::keep(tables, \(x) rlang::has_name(x, "area_code"))
+  if (length(with_area) == 0L) {
+    return(NULL)
+  }
+  with_area |>
+    purrr::map(\(x) dplyr::select(x, "year", "polity_code", "area_code")) |>
+    dplyr::bind_rows() |>
+    dplyr::distinct(.data$year, .data$polity_code, .keep_all = TRUE)
+}
+
+.nb_restore_legacy_area <- function(band, legacy_map, had_polity) {
+  if (is.null(legacy_map)) {
+    return(band)
+  }
+  out <- band |>
+    dplyr::left_join(legacy_map, by = c("year", "polity_code"))
+  if (!had_polity) {
+    out <- dplyr::select(out, -"polity_code")
+  }
+  out
+}
+
+# Full-outer over the four terms, so a polity-year missing one of them keeps a
+# row with an NA band instead of disappearing. A gap that is absent from the
+# table cannot be counted.
+.nb_join_terms <- function(inputs) {
+  average <- .nb_take(inputs[["requirement"]], "requirement_g_cap_day")
+  safe <- .nb_take(inputs$requirement_safe, "requirement_g_cap_day") |>
+    dplyr::rename(safe_g_cap_day = "requirement_g_cap_day")
+  dispersion <- .nb_take(inputs$dispersion, "sigma")
+  loss_wedge <- .nb_take(inputs$loss_wedge, "omega")
+  average |>
+    dplyr::full_join(safe, by = c("year", "polity_code")) |>
+    dplyr::full_join(dispersion, by = c("year", "polity_code")) |>
+    dplyr::full_join(loss_wedge, by = c("year", "polity_code"))
+}
+
+.nb_take <- function(table, value) {
+  dplyr::select(table, dplyr::all_of(c("year", "polity_code", value)))
+}
+
+# Every input must be one row per polity-year. A table that is not -- an item
 # dimension left in, say -- fans the band out on the join and multiplies the
 # headcounts by the number of duplicate keys, silently and by a factor nobody
 # would think to look for. Found doing exactly that with FAOSTAT element 674,
 # which is published per item.
 .nb_check_unique <- function(table, arg) {
-  keys <- dplyr::select(table, "year", "area_code")
+  key_col <- if (rlang::has_name(table, "polity_code")) {
+    "polity_code"
+  } else {
+    "area_code"
+  }
+  keys <- dplyr::select(table, "year", dplyr::all_of(key_col))
   extra <- nrow(keys) - nrow(dplyr::distinct(keys))
   if (extra == 0L) {
     return(invisible())
   }
   cli::cli_abort(c(
-    "{.field {arg}} must be one row per {.field year} and {.field area_code}.",
+    "{.field {arg}} must be one row per {.field year} and {.field {key_col}}.",
     "x" = "Found {extra} duplicate key{?s} in {nrow(keys)} row{?s}.",
     "i" = "An item or element dimension left in the table multiplies every
            per-capita figure it joins to."
@@ -289,7 +379,7 @@ build_nourishment_band <- function(
   dplyr::transmute(
     terms,
     year = .data$year,
-    area_code = .data$area_code,
+    polity_code = .data$polity_code,
     requirement_g_cap_day = .data$requirement_g_cap_day,
     safe_g_cap_day = .data$safe_g_cap_day,
     sigma_intake = .data$sigma,
@@ -326,18 +416,16 @@ build_nourishment_band <- function(
   if (is.null(quality)) {
     return(dplyr::mutate(band, quality = 1, method_quality = "none"))
   }
-  .check_columns(quality, c("year", "area_code", "quality"), "data$quality")
-  .nb_check_unique(quality, "data$quality")
   stamp <- if (rlang::has_name(quality, "method_quality")) {
-    dplyr::select(quality, "year", "area_code", "quality", "method_quality")
+    dplyr::select(quality, "year", "polity_code", "quality", "method_quality")
   } else {
     dplyr::mutate(
-      dplyr::select(quality, "year", "area_code", "quality"),
+      dplyr::select(quality, "year", "polity_code", "quality"),
       method_quality = "supplied"
     )
   }
   band |>
-    dplyr::left_join(stamp, by = c("year", "area_code")) |>
+    dplyr::left_join(stamp, by = c("year", "polity_code")) |>
     dplyr::mutate(
       floor_g_cap_day = .data$floor_g_cap_day / .data$quality,
       ceiling_g_cap_day = .data$ceiling_g_cap_day / .data$quality,
@@ -348,26 +436,16 @@ build_nourishment_band <- function(
 # The prevalences the bounds invert, and the headcounts they imply. Kept
 # optional because they need a supply the band itself does not: the band is a
 # pair of thresholds, not a measurement.
-.nb_add_prevalence <- function(band, data, ceiling) {
-  supply <- data$supply
+.nb_add_prevalence <- function(band, supply, population, ceiling) {
   if (is.null(supply)) {
     return(band)
   }
-  .check_columns(
-    supply,
-    c("year", "area_code", "protein_g_cap_day"),
-    "data$supply"
-  )
-  .nb_check_unique(supply, "data$supply")
   band |>
     dplyr::left_join(
-      dplyr::select(supply, "year", "area_code", "protein_g_cap_day"),
-      by = c("year", "area_code")
+      dplyr::select(supply, "year", "polity_code", "protein_g_cap_day"),
+      by = c("year", "polity_code")
     ) |>
-    dplyr::left_join(
-      .nb_population(data),
-      by = c("year", "area_code")
-    ) |>
+    dplyr::left_join(population, by = c("year", "polity_code")) |>
     dplyr::mutate(
       # Quality multiplies the supply here for the same reason it divides the
       # bounds above: one inequality, written from the other side. Leaving it
@@ -396,15 +474,15 @@ build_nourishment_band <- function(
 # build_protein_requirement() both emit one, and they agree by construction
 # because both divide by read_population(). Absent from both, the headcounts are
 # NA rather than a guess.
-.nb_population <- function(data) {
-  for (table in list(data$supply, data[["requirement"]])) {
-    if (rlang::has_name(table, "population")) {
-      return(dplyr::select(table, "year", "area_code", "population"))
+.nb_population <- function(supply, requirement) {
+  for (table in list(supply, requirement)) {
+    if (!is.null(table) && rlang::has_name(table, "population")) {
+      return(dplyr::select(table, "year", "polity_code", "population"))
     }
   }
   tibble::tibble(
     year = integer(0),
-    area_code = integer(0),
+    polity_code = character(0),
     population = numeric(0)
   )
 }

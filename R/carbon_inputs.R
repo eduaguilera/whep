@@ -314,35 +314,46 @@ build_carbon_inputs <- function(
   regime <- if (identical(cfg$method, "rotation_groups")) {
     .ci_regime_context(data, years, cfg)
   }
-  share_cache <- new.env(parent = emptyenv())
-  collapse <- function(cropland, year_layer = NULL) {
-    shares <- .ci_regime_shares(
-      data,
-      unique(cropland$year),
-      cfg,
-      year_layer = year_layer,
-      share_cache = share_cache
-    )
-    .ci_cropland_class(
-      cropland,
-      crop_area,
-      shares,
-      basis,
-      method_input_cn,
-      regime
-    )
-  }
+  ctx <- list(
+    data = data,
+    crop_area = crop_area,
+    cfg = cfg,
+    basis = basis,
+    method_input_cn = method_input_cn,
+    regime = regime,
+    share_cache = new.env(parent = emptyenv())
+  )
   if (!is.null(data$cropland)) {
-    return(collapse(data$cropland))
+    return(.ci_collapse_cropland(data$cropland, ctx))
   }
   .sci_build(
     "grid",
     data,
     years,
-    reduce = collapse,
+    reduce = \(cropland, year_layer = NULL) {
+      .ci_collapse_cropland(cropland, ctx, year_layer = year_layer)
+    },
     method = spatial$unspatialized,
     weights = spatial$weights,
     manure = spatial$manure %||% "livestock"
+  )
+}
+
+.ci_collapse_cropland <- function(cropland, ctx, year_layer = NULL) {
+  shares <- .ci_regime_shares(
+    ctx$data,
+    unique(cropland$year),
+    ctx$cfg,
+    year_layer = year_layer,
+    share_cache = ctx$share_cache
+  )
+  .ci_cropland_class(
+    cropland,
+    ctx$crop_area,
+    shares,
+    ctx$basis,
+    ctx$method_input_cn,
+    ctx$regime
   )
 }
 

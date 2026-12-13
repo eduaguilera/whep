@@ -163,6 +163,7 @@ testthat::test_that("a cover layer missing its columns is named", {
 # axis, so a 720x277 read tried to build 55 million rows. Every existing test
 # here injects a tibble and so never touched the NetCDF path that has the bug.
 .write_fpc_nc <- function(path, nlon, nlat, nband, nyear) {
+  testthat::skip_if_not_installed("ncdf4")
   lon <- ncdf4::ncdim_def("lon", "degrees_east", seq_len(nlon) - 0.25)
   lat <- ncdf4::ncdim_def("lat", "degrees_north", seq_len(nlat) - 0.25)
   pft <- ncdf4::ncdim_def("pft", "", seq_len(nband))

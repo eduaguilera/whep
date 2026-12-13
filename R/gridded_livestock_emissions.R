@@ -49,11 +49,12 @@
 #' @param gridded_livestock A tibble of gridded head counts (required unless
 #'   `example = TRUE`), for example from
 #'   [build_gridded_livestock()], with columns `lon`, `lat`, `year`,
-#'   `area_code`, `heads`, and either `species` (an IPCC species label such as
-#'   `"Cattle, dairy"`) or `species_group` (a spatializer group label). Groups
-#'   that name more than one IPCC species (`"sheep_goats"`, `"equines"`,
-#'   `"poultry"`, `"other"`) are split as `method_species` says. Polity
-#'   columns and cell identifiers are preserved when present.
+#'   `polity_code` (or legacy `area_code`), `heads`, and either `species` (an
+#'   IPCC species label such as `"Cattle, dairy"`) or `species_group` (a
+#'   spatializer group label). Groups that name more than one IPCC species
+#'   (`"sheep_goats"`, `"equines"`, `"poultry"`, `"other"`) are split as
+#'   `method_species` says. Polity columns and cell identifiers are preserved
+#'   when present.
 #' @param method_diet How each row's `diet_quality` is resolved, in decreasing
 #'   rigour:
 #'   - `"per_cell_feed"` (default): from the cell's own feed mix, falling back
@@ -80,11 +81,9 @@
 #'     conserved exactly. It assumes the species mix is the
 #'     same in every cell of a country, which is also what the spatializer
 #'     assumed, because it gave all members of a group one spatial proxy.
-#'     Countries are matched on `area_code`; a cell whose `area_code` the head
-#'     table does not carry is matched on `polity_area_code` instead (for
-#'     example Sudan and South Sudan, reported together as polity 206), and
-#'     `method_species` says which. A cell matched by neither is returned with
-#'     `NA` emissions and a warning, never split on an invented ratio.
+#'     Polities are matched natively on `(polity_code, year)`. A cell whose
+#'     polity-year has no member in the head table is returned with `NA`
+#'     emissions and a warning, never split on an invented ratio.
 #'   - `"refuse"`: abort on any aggregate group, the behaviour before whep#1126.
 #'
 #'   The rung used is recorded per row in `method_species`.
@@ -112,8 +111,8 @@
 #' @param data Optional named list of pre-loaded inputs: `cell_climate` (a
 #'   [build_cell_climate_zone()] output), `feed_intake` (a feed-intake table)
 #'   and `species_heads` (national head counts by live-animal item, with
-#'   `year`, `area_code`, `item_cbs_code` and `value` or `heads`, optionally
-#'   `polity_area_code` and `unit`; rows with a `unit` other than `"heads"`
+#'   `year`, `polity_code` or legacy `area_code`, `item_cbs_code` and `value`
+#'   or `heads`, optionally `unit`; rows with a `unit` other than `"heads"`
 #'   are ignored, except `"t_head"` rows, which give the milk yield, see
 #'   section "Milk yield"). `cell_climate` falls back to [build_cell_climate_zone()],
 #'   which reads CRU from `WHEP_CRU_DIR`. `species_heads` falls back to
@@ -134,8 +133,8 @@
 #' that neither supplies aborts: the yield is never filled with zero, which
 #' would book every dairy cow as giving no milk.
 #'
-#' @return A tibble with one row per `year`, `area_code`, `lon`, `lat` and
-#'   `species`:
+#' @return A tibble with one row per `year`, `polity_code` (or `area_code` for
+#'   legacy callers), `lon`, `lat` and `species`:
 #' - `heads`: Head count in the cell.
 #' - `enteric_ch4_kt`, `manure_ch4_kt`, `manure_n2o_kt`: Gridded emissions
 #'   (kilotonnes), the primary output.
@@ -149,9 +148,8 @@
 #'   per-cell drivers.
 #' - `species_group`: The spatializer group, when the input carried one.
 #' - `method_species`: How the row's `species` was resolved: `"supplied"`,
-#'   `"one_to_one"` (the group is a single species), `"national_head_share"`,
-#'   `"polity_bucket_head_share"` or `"unsplit_no_national_mix"` (emissions
-#'   `NA`, see `method_species`).
+#'   `"one_to_one"` (the group is a single species), `"national_head_share"` or
+#'   `"unsplit_no_national_mix"` (emissions `NA`, see `method_species`).
 #' - `method_climate_zone`: How the cell's climate zone was resolved, from
 #'   [build_cell_climate_zone()], prefixed `"nearest_cell; "` when it was
 #'   taken from the nearest climate cell (see `method_climate_gap`).
@@ -186,6 +184,10 @@ build_gridded_livestock_emissions <- function(
   # Validated here so an unknown option aborts before the climate join, not
   # minutes later inside the manure engine.
   .manure_options(options)
+  has_legacy_area <- is.data.frame(gridded_livestock) &&
+    rlang::has_name(gridded_livestock, "area_code")
+  had_polity <- is.data.frame(gridded_livestock) &&
+    rlang::has_name(gridded_livestock, "polity_code")
   gridded_livestock <- .check_gridded_livestock(gridded_livestock)
   species_heads <- data$species_heads
   if (is.null(species_heads) && .needs_national_heads(gridded_livestock)) {
@@ -212,11 +214,14 @@ build_gridded_livestock_emissions <- function(
       .national_diet_method(method_diet),
       data$feed_intake
     ) |>
-    .emissions_at_grain(tier, c("year", "area_code", "species"), options)
+    .emissions_at_grain(tier, c("year", "polity_code", "species"), options)
 
-  .attach_national_grain(gridded, national) |>
-    .bind_unsplit_rows(dplyr::filter(herd, is.na(species))) |>
-    .add_reporting_polity_columns()
+  out <- .attach_national_grain(gridded, national) |>
+    .bind_unsplit_rows(dplyr::filter(herd, is.na(species)))
+  if (has_legacy_area && !had_polity) {
+    out <- dplyr::select(out, -"polity_code")
+  }
+  .add_reporting_polity_columns(out)
 }
 
 #' Convert IPCC per-animal livestock emissions from kilograms to kilotonnes.
@@ -301,7 +306,7 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
     )
   }
   cells <- tibble::as_tibble(gridded_livestock)
-  required <- c("lon", "lat", "year", "area_code", "heads")
+  required <- c("lon", "lat", "year", "heads")
   missing <- setdiff(required, names(cells))
   if (length(missing) > 0L) {
     cli::cli_abort(
@@ -315,7 +320,9 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
        {.field species_group} column."
     )
   }
-  dplyr::filter(cells, !is.na(heads), heads > 0)
+  cells |>
+    .ensure_polity_key() |>
+    dplyr::filter(!is.na(heads), heads > 0)
 }
 
 # Spatializer group -> IPCC species label and the live-animal commodity code the
@@ -443,7 +450,7 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
   herd |>
     dplyr::left_join(
       yields,
-      by = intersect(c("year", "area_code", "item_cbs_code"), names(yields))
+      by = intersect(c("year", "polity_code", "item_cbs_code"), names(yields))
     ) |>
     .check_dairy_milk(dairy)
 }
@@ -452,7 +459,8 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
   if (is.null(species_heads) || !rlang::has_name(species_heads, "unit")) {
     return(NULL)
   }
-  rows <- tibble::as_tibble(species_heads)
+  rows <- tibble::as_tibble(species_heads) |>
+    .ensure_polity_key()
   yields <- .extract_production_yields(rows, animals_codes)
   if (is.null(yields) || !rlang::has_name(yields, "milk_yield_kg_day")) {
     return(NULL)
@@ -461,7 +469,7 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
     dplyr::filter(!is.na(milk_yield_kg_day)) |>
     dplyr::summarise(
       milk_yield_kg_day = max(milk_yield_kg_day),
-      .by = dplyr::any_of(c("year", "area_code", "item_cbs_code"))
+      .by = dplyr::any_of(c("year", "polity_code", "item_cbs_code"))
     )
 }
 
@@ -480,16 +488,16 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
   herd
 }
 
-# Each member's share of its group's national herd, per year and country key.
-# A member the country does not report contributes no row, and a group the
-# country reports no member of has no share at all: that is a missing input,
+# Each member's share of its group's national herd, per year and polity.
+# A member the polity does not report contributes no row, and a group the
+# polity reports no member of has no share at all: that is a missing input,
 # which the caller reports, never a zero-head split.
-.national_species_shares <- function(species_heads, members, key) {
-  heads <- .check_species_heads(species_heads, key)
+.national_species_shares <- function(species_heads, members) {
+  heads <- .check_species_heads(species_heads)
   heads |>
     dplyr::transmute(
       year = as.integer(year),
-      share_key = as.integer(.data[[key]]),
+      polity_code = as.character(.data$polity_code),
       item_cbs_code = as.integer(item_cbs_code),
       heads_item = .data[[.species_heads_value_col(heads)]]
     ) |>
@@ -497,31 +505,37 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
     dplyr::filter(!is.na(heads_item), heads_item > 0) |>
     dplyr::summarise(
       heads_item = sum(heads_item),
-      .by = c(year, share_key, species_group, species, item_cbs_code)
+      .by = c(
+        "year",
+        "polity_code",
+        "species_group",
+        "species",
+        "item_cbs_code"
+      )
     ) |>
     dplyr::mutate(
       species_share = heads_item / sum(heads_item),
-      .by = c(year, share_key, species_group)
+      .by = c("year", "polity_code", "species_group")
     ) |>
     dplyr::select(-heads_item)
 }
 
 # Columns a national head table must carry, and only its head rows.
-.check_species_heads <- function(species_heads, key) {
+.check_species_heads <- function(species_heads) {
   heads <- tibble::as_tibble(species_heads)
   if (rlang::has_name(heads, "unit")) {
     heads <- dplyr::filter(heads, unit == "heads")
   }
-  missing <- setdiff(c("year", key, "item_cbs_code"), names(heads))
+  missing <- setdiff(c("year", "item_cbs_code"), names(heads))
   if (length(missing) > 0L || is.null(.species_heads_value_col(heads))) {
     cli::cli_abort(c(
       "{.code data$species_heads} cannot split an aggregate species group.",
-      i = "It needs {.field year}, {.field {key}}, {.field item_cbs_code} and
-           a {.field value} or {.field heads} column, as
-           {.fun get_primary_production} returns."
+      i = "It needs {.field year}, {.field polity_code} (or legacy
+           {.field area_code}), {.field item_cbs_code} and a {.field value} or
+           {.field heads} column, as {.fun get_primary_production} returns."
     ))
   }
-  heads
+  .ensure_polity_key(heads)
 }
 
 .species_heads_value_col <- function(heads) {
@@ -530,58 +544,33 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
 }
 
 # Divide each aggregate row's heads among the group's members by the national
-# share: first by the row's own `area_code`, then, for rows whose `area_code`
-# the head table does not carry, by the `polity_area_code` bucket both tables
-# are aggregated on. Rows neither resolves keep `species` NA.
+# share on native `(year, polity_code, species_group)`. Rows with no national
+# mix keep `species` NA.
 .split_aggregate_groups <- function(cells, species_heads) {
   members <- .livestock_group_members()
-  by_area <- .national_species_shares(species_heads, members, "area_code")
-  split <- .split_by_share(cells, by_area, "area_code", "national_head_share")
+  shares <- .national_species_shares(species_heads, members)
+  split <- .split_by_share(cells, shares, "national_head_share")
   rest <- dplyr::anti_join(
     cells,
-    dplyr::rename(by_area, area_code = share_key),
-    by = c("year", "area_code", "species_group")
+    shares,
+    by = c("year", "polity_code", "species_group")
   )
-  bucketed <- NULL
-  if (nrow(rest) > 0L && .has_polity_key(rest, species_heads)) {
-    by_polity <- .national_species_shares(
-      species_heads,
-      members,
-      "polity_area_code"
-    )
-    bucketed <- .split_by_share(
-      rest,
-      by_polity,
-      "polity_area_code",
-      "polity_bucket_head_share"
-    )
-    rest <- dplyr::anti_join(
-      rest,
-      dplyr::rename(by_polity, polity_area_code = share_key),
-      by = c("year", "polity_area_code", "species_group")
-    )
-  }
   unsplit <- dplyr::mutate(
     rest,
     species = NA_character_,
     item_cbs_code = NA_integer_,
     method_species = "unsplit_no_national_mix"
   )
-  dplyr::bind_rows(split, bucketed, unsplit)
-}
-
-.has_polity_key <- function(cells, species_heads) {
-  rlang::has_name(cells, "polity_area_code") &&
-    rlang::has_name(species_heads, "polity_area_code")
+  dplyr::bind_rows(split, unsplit)
 }
 
 # One row per cell and member, carrying the member's share of the cell's heads.
-# Many-to-many by design: many cells per country, several members per group.
-.split_by_share <- function(cells, shares, key, label) {
+# Many-to-many by design: many cells per polity, several members per group.
+.split_by_share <- function(cells, shares, label) {
   cells |>
     dplyr::inner_join(
-      dplyr::rename(shares, !!key := share_key),
-      by = c("year", key, "species_group"),
+      shares,
+      by = c("year", "polity_code", "species_group"),
       relationship = "many-to-many"
     ) |>
     dplyr::mutate(heads = heads * species_share, method_species = label) |>
@@ -597,14 +586,14 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
   lost <- dplyr::summarise(
     unsplit,
     heads = sum(heads),
-    .by = c(year, species_group, area_code)
+    .by = c("year", "species_group", "polity_code")
   )
   cli::cli_warn(c(
     "!" = "{nrow(unsplit)} gridded row{?s} of an aggregate species group
       could not be split: the national head table reports no member of the
-      group for {nrow(lost)} country, group and year combination{?s}.",
-    i = "Groups: {.val {unique(lost$species_group)}}; area codes:
-         {.val {unique(lost$area_code)}}; head count
+      group for {nrow(lost)} polity, group and year combination{?s}.",
+    i = "Groups: {.val {unique(lost$species_group)}}; polities:
+         {.val {unique(lost$polity_code)}}; head count
          {.val {round(sum(lost$heads))}}.",
     i = "Their emissions are {.val NA}, never zero."
   ))
@@ -806,11 +795,11 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
 # consuming animal is always added to these, and the feed item is what the
 # taxonomy join reads, so neither appears here.
 .cell_diet_group_cols <- function() {
-  c("year", "area_code", "sub_territory")
+  c("year", "polity_code", "sub_territory")
 }
 
 .national_diet_group_cols <- function() {
-  c("year", "area_code")
+  c("year", "polity_code")
 }
 
 # Grouping keys the per-cell emissions are summed back to after the Tier 2
@@ -819,12 +808,13 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
 .cell_group_keys <- function(cells) {
   c(
     "year",
-    "area_code",
+    "polity_code",
     "lon",
     "lat",
     "species",
     intersect(
       c(
+        "area_code",
         "species_group",
         "method_species",
         "item_cbs_code",
@@ -846,7 +836,7 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
   )
 }
 
-# The national counterpart of the gridded herd: one row per country, year and
+# The national counterpart of the gridded herd: one row per polity, year and
 # species, carrying the head-weighted mean of the cells' temperatures. This is
 # the grain a national emission total implies, and is what the gridded run is
 # compared against.
@@ -859,7 +849,7 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
       mean_annual_temp_c = stats::weighted.mean(mean_annual_temp_c, heads),
       milk_yield_kg_day = .weighted_milk_yield(milk_yield_kg_day, heads),
       heads = sum(heads),
-      .by = c(year, area_code, species, item_cbs_code)
+      .by = c("year", "polity_code", "species", "item_cbs_code")
     ) |>
     dplyr::mutate(
       climate_zone = .climate_zone_from_mat(mean_annual_temp_c),
@@ -907,7 +897,7 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
 # Attach the national-grain estimate and the per-country divergence to every
 # cell, then warn about whatever stayed unresolved.
 .attach_national_grain <- function(gridded, national) {
-  keys <- c("year", "area_code", "species")
+  keys <- c("year", "polity_code", "species")
   ratios <- gridded |>
     dplyr::summarise(
       dplyr::across(
@@ -923,7 +913,7 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
     ) |>
     dplyr::transmute(
       year,
-      area_code,
+      polity_code = .data$polity_code,
       species,
       divergence_enteric_ch4 = .divergence_ratio(
         enteric_ch4_kt_grid,
@@ -1132,7 +1122,10 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
            explicitly."
     ))
   }
-  out <- .seed_supplied_diet(data)
+  had_polity <- rlang::has_name(data, "polity_code")
+  out <- .seed_supplied_diet(data) |>
+    .ensure_polity_key()
+  feed_intake <- .ensure_polity_key(tibble::as_tibble(feed_intake))
   if (method_diet == "per_cell_feed") {
     cell_cols <- .cell_diet_group_cols()
     .check_diet_keys(out, cell_cols, method_diet)
@@ -1154,7 +1147,11 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
     c(nation_cols, "item_cbs_code"),
     "national_feed"
   )
-  .check_diet_resolved(out, method_diet)
+  out <- .check_diet_resolved(out, method_diet)
+  if (!had_polity) {
+    out <- dplyr::select(out, -"polity_code")
+  }
+  out
 }
 
 # Sum a cell-grain intake table up to the national grain, so one classifier

@@ -4,35 +4,34 @@
 # This is the population basis build_human_n() uses under
 # `population_basis = "total"`, its default.
 #
-# THE METHOD. For a requested year y and a polycell (c, a) -- cell c, grid area
-# code a, whose polity_area_code bucket is p:
+# THE METHOD. For a requested year y and a polycell (c, p) -- cell c and
+# historical polity p (`polity_code`):
 #
-#   population of (c, a) in y  =  WPP total of p in y  x  share of (c, a) in y
+#   population of (c, p) in y  =  WPP total of p in y  x  share of (c, p) in y
 #
-# where the share of (c, a) is the polycell's share of bucket p's HYDE `popc` count
-# (the cell's count split across the areas holding it by `polity_frac`),
-# linearly interpolated in y between the two nearest HYDE snapshots and HELD at
-# the last snapshot past it. WPP is keyed on the polity_area_code bucket
-# (read_wpp_population() resolves ISO3 through `polity_area_code`), so the
-# shares are taken within the bucket and the output keeps the caller's own grid
-# `area_code`: a bucket holding two grid codes (206 holds 206 and 276) splits
-# its WPP total between them by their HYDE population.
+# where the share of (c, p) is the polycell's share of polity p's HYDE `popc`
+# count (the cell's count split across the polities holding it by
+# `polity_frac`), linearly interpolated in y between the two nearest HYDE
+# snapshots and HELD at the last snapshot past it. Legacy callers passing
+# numeric `area_code` are resolved once at Boundary 1 via `.ensure_polity_key()`
+# and re-attached on exit; all internal share interpolation and level scaling
+# run natively on `(polity_code, year)`.
 #
 # WHY THE SHARE IS INTERPOLATED AND NOT THE COUNT. WPP sets the LEVEL (annual,
 # the 2024 revision WHEP already uses elsewhere); HYDE sets only the SHAPE,
-# where inside a country the people are, which moves slowly enough for a
+# where inside a polity the people are, which moves slowly enough for a
 # decadal snapshot to stand in for the years between. Interpolating HYDE's
 # count instead would import HYDE's own country totals and discard the annual
-# WPP level. A share cannot leak a level: the shares of a bucket sum to 1 at
+# WPP level. A share cannot leak a level: the shares of a polity sum to 1 at
 # every snapshot, a convex combination of two partitions is a partition, so
-# each bucket's polycells sum back to exactly its WPP total. That identity is
+# each polity's polycells sum back to exactly its WPP total. That identity is
 # what the tests assert.
 #
 # WHY THE OUTPUT STAYS POLYCELL-RESOLVED. Summing the result to cells and
 # letting build_human_n() re-split each cell by `polity_frac` would keep the
-# global total but blend two countries' WPP/HYDE ratios on every border cell,
-# so no country's cells would sum to its own WPP total any more. Keeping
-# `area_code` on the rows, and having build_human_n() take them as they are,
+# global total but blend two polities' WPP/HYDE ratios on every border cell,
+# so no polity's cells would sum to its own WPP total any more. Keeping
+# `polity_code` on the rows, and having build_human_n() take them as they are,
 # keeps the per-polity identity through to the nitrogen. Global totals are
 # identical either way.
 #
@@ -41,16 +40,11 @@
 #   * a year the WPP table carries no row for -- WPP 2024 starts in 1950;
 #   * a `popc` member missing from a snapshot archive (.read_hyde_year()).
 #
-# THE BUCKET of a grid code is the one build_cell_polity(area_key =
-# "polity_area") assigns: its polity_area_code, or the code itself where the
-# crosswalk gives it none (.cell_polity_to_bucket()), so both routes agree on
-# which WPP total a polycell is levelled to.
-#
 # WHAT IS REPORTED, NOT DROPPED. Mass that cannot be placed stays visible in
 # the `coverage` attribute and in a warning: WPP totals with no HYDE pattern
-# (`unplaced`), HYDE population in a bucket WPP does not carry
+# (`unplaced`), HYDE population in a polity WPP does not carry
 # (`unmatched_hyde`), and interpolated share sums that left 1 and were
-# renormalised (`share_gaps`; a bucket present at only one bracketing
+# renormalised (`share_gaps`; a polity present at only one bracketing
 # snapshot). Held years are announced.
 
 #' Build gridded total population from UN WPP and HYDE.
@@ -71,9 +65,9 @@
 #' total population, so the level and the rate share one basis.
 #'
 #' @details
-#' WPP is keyed on the `polity_area_code` bucket, so shares are taken within
-#' each bucket (the one `build_cell_polity(area_key = "polity_area")` assigns)
-#' and the output keeps the grid `area_code` of `data$cell_polity`. A bucket
+#' Shares and WPP totals are matched natively on `(polity_code, year)`. Legacy
+#' callers passing `area_code`-keyed inputs are resolved once at Boundary 1 via
+#' `.ensure_polity_key()` and retain their `area_code` column on exit. A polity
 #' with a WPP total but no HYDE population, and one with HYDE population but no
 #' WPP total, are each reported in a warning and in the `coverage` attribute
 #' rather than dropped silently.
@@ -92,16 +86,17 @@
 #'   whose file names set the available snapshot years. Defaults to
 #'   `Sys.getenv("WHEP_HYDE_DIR")`. Ignored when `data$hyde` is supplied.
 #' @param data Named list of inputs: `cell_polity` (required; `lon`, `lat`,
-#'   `area_code`, optional `polity_frac`, as [build_cell_polity()] emits it,
-#'   with the numeric WHEP area code), `wpp` (optional; `year`, `area_code`,
-#'   `population`, bypassing [read_wpp_population()]) and `hyde` (optional;
-#'   `lon`, `lat`, `year`, `popc` on the 0.5-degree grid, bypassing the HYDE
-#'   archives; its years are the snapshot years).
+#'   `polity_code` or legacy `area_code`, optional `polity_frac`), `wpp`
+#'   (optional; `year`, `polity_code` or legacy `area_code`, `population`,
+#'   bypassing [read_wpp_population()]) and `hyde` (optional; `lon`, `lat`,
+#'   `year`, `popc` on the 0.5-degree grid, bypassing the HYDE archives; its
+#'   years are the snapshot years).
 #' @param example If `TRUE`, return a small fixture instead of reading data.
 #'   Defaults to `FALSE`.
-#' @return A tibble with `lon`, `lat`, `area_code`, `year` and `population`
-#'   (persons), one row per populated polycell-year, plus the polity columns
-#'   below, and the `coverage` attribute described in Details.
+#' @return A tibble with `lon`, `lat`, `polity_code` (or `area_code` for legacy
+#'   callers), `year` and `population` (persons), one row per populated
+#'   polycell-year, plus the polity columns below, and the `coverage` attribute
+#'   described in Details.
 #' @inheritSection whep_polity_columns Polity columns
 #' @export
 #' @examples
@@ -121,21 +116,26 @@ build_total_population_grid <- function(
     ))
   }
   years <- .tp_check_years(years)
-  polity <- .wb_require_input(data$cell_polity, "cell_polity", "area_code") |>
-    .human_resolve_area_code("cell_polity") |>
-    .tp_prepare_polity()
+  polity_prep <- .tp_prepare_polity(data$cell_polity, years)
   snapshots <- .tp_snapshot_years(data$hyde, hyde_dir)
   plan <- .tp_share_plan(years, snapshots)
   wpp <- .tp_wpp_level(
     data$wpp %||% read_wpp_population(years = years, by = "total"),
     years
   )
-  shares <- .tp_all_snapshot_shares(plan, data$hyde, hyde_dir, polity)
-  interpolated <- .tp_interpolate_shares(plan, shares)
+  shares <- .tp_all_snapshot_shares(
+    plan,
+    data$hyde,
+    hyde_dir,
+    polity_prep$polity
+  )
+  interpolated <- .tp_interpolate_shares(plan, shares) |>
+    .tp_relabel_handover_polities(polity_prep$relabel_map)
   placed <- .tp_apply_level(interpolated$shares, wpp)
   coverage <- .tp_coverage(plan, snapshots, placed, interpolated)
   .tp_report(coverage)
   out <- placed$rows |>
+    .tp_restore_legacy_area(polity_prep$legacy_map) |>
     .resolve_polity_validity(polity_validity) |>
     tibble::as_tibble()
   attr(out, "coverage") <- coverage
@@ -158,34 +158,114 @@ build_total_population_grid <- function(
   sort(unique(as.integer(years)))
 }
 
-# The caller's crosswalk, with `polity_frac` defaulting to 1 as
-# build_human_n() defaults it, and each grid code's bucket attached -- the key
-# WPP totals are published on -- by the same rule .cell_polity_to_bucket()
-# applies. A missing area code would join no WPP total and leave its people
-# unplaced without saying so.
-.tp_prepare_polity <- function(polity) {
-  if (anyNA(polity$area_code)) {
+# Boundary-1 normalisation of `data$cell_polity` onto native `polity_code`,
+# with `polity_frac` defaulting to 1 as build_human_n() defaults it. Pure
+# `polity_code` inputs pass straight through; legacy `area_code` inputs resolve
+# once across `years` via `.ensure_polity_key()`.
+.tp_prepare_polity <- function(cell_polity, years) {
+  polity <- .wb_require_input(cell_polity, "cell_polity", character(0))
+  if (!rlang::has_name(polity, "polity_frac")) {
+    polity <- dplyr::mutate(polity, polity_frac = 1)
+  }
+  if (!rlang::has_name(polity, "area_code")) {
+    polity <- .ensure_polity_key(polity)
+    if (anyNA(polity$polity_code)) {
+      cli::cli_abort(c(
+        "{.field polity_code} in {.arg data$cell_polity} holds
+         {sum(is.na(polity$polity_code))} missing value{?s}.",
+        i = "A polycell keyed on NA joins no WPP total."
+      ))
+    }
+    return(list(
+      polity = dplyr::transmute(
+        polity,
+        lon = as.numeric(.data$lon),
+        lat = as.numeric(.data$lat),
+        polity_code = as.character(.data$polity_code),
+        polity_frac = as.numeric(.data$polity_frac)
+      ),
+      relabel_map = NULL,
+      legacy_map = NULL
+    ))
+  }
+  .tp_resolve_legacy_polity(polity, years)
+}
+
+# Boundary-1 resolution for legacy year-less `cell_polity` tables carrying
+# numeric `area_code`. Shared with `R/n_human.R`.
+.tp_resolve_legacy_polity <- function(polity, years, allow_na = FALSE) {
+  polity <- .human_resolve_area_code(polity, "cell_polity")
+  codes <- polity[["area_code"]]
+  if (!allow_na && anyNA(codes)) {
     cli::cli_abort(c(
       "{.field area_code} in {.arg data$cell_polity} holds
-       {sum(is.na(polity$area_code))} missing value{?s}.",
+       {sum(is.na(codes))} missing value{?s}.",
       i = "A polycell keyed on NA joins no WPP total."
     ))
   }
   if (!rlang::has_name(polity, "polity_frac")) {
     polity <- dplyr::mutate(polity, polity_frac = 1)
   }
-  lookup <- .cell_polity_bucket_lookup()
-  polity |>
-    dplyr::transmute(
+  yr_map <- tidyr::expand_grid(area_code = unique(codes), year = years) |>
+    .ensure_polity_key()
+  yr_codes <- yr_map[["area_code"]]
+  ref_idx <- !duplicated(yr_codes)
+  ref_areas <- yr_codes[ref_idx]
+  ref_pols <- yr_map$polity_code[ref_idx]
+  yr_map$ref_polity <- ref_pols[match(yr_codes, ref_areas)]
+  has_handover <- any(yr_map$polity_code != yr_map$ref_polity, na.rm = TRUE)
+  relabel_map <- if (has_handover) {
+    dplyr::select(yr_map, "year", "ref_polity", "polity_code")
+  } else {
+    NULL
+  }
+  legacy_map <- yr_map |>
+    dplyr::select("year", "polity_code", "area_code") |>
+    dplyr::distinct(.data$year, .data$polity_code, .keep_all = TRUE)
+  list(
+    polity = dplyr::transmute(
+      polity,
       lon = as.numeric(.data$lon),
       lat = as.numeric(.data$lat),
-      area_code = .data$area_code,
-      polity_frac = as.numeric(.data$polity_frac),
-      bucket = dplyr::coalesce(
-        lookup$polity_area_code[match(.data$area_code, lookup$area_code)],
-        .data$area_code
-      )
-    )
+      polity_code = as.character(ref_pols[match(codes, ref_areas)]),
+      polity_frac = as.numeric(.data$polity_frac)
+    ),
+    relabel_map = relabel_map,
+    legacy_map = legacy_map
+  )
+}
+
+.tp_relabel_handover_polities <- function(interpolated, relabel_map) {
+  if (is.null(relabel_map)) {
+    return(interpolated)
+  }
+  list(
+    shares = .tp_remap_handover_tbl(interpolated$shares, relabel_map),
+    gaps = .tp_remap_handover_tbl(interpolated$gaps, relabel_map)
+  )
+}
+
+.tp_remap_handover_tbl <- function(df, relabel_map) {
+  df |>
+    dplyr::rename(ref_polity = "polity_code") |>
+    dplyr::left_join(relabel_map, by = c("year", "ref_polity")) |>
+    dplyr::select(-"ref_polity")
+}
+
+.tp_restore_legacy_area <- function(rows, legacy_map) {
+  if (is.null(legacy_map)) {
+    return(rows)
+  }
+  rows |>
+    dplyr::left_join(legacy_map, by = c("year", "polity_code")) |>
+    dplyr::transmute(
+      .data$lon,
+      .data$lat,
+      .data$area_code,
+      .data$year,
+      .data$population
+    ) |>
+    dplyr::arrange(.data$year, .data$lon, .data$lat, .data$area_code)
 }
 
 # Which snapshots exist is MEASURED, never assumed from HYDE's documented
@@ -250,21 +330,17 @@ build_total_population_grid <- function(
   )
 }
 
-# The WPP level, one row per year and bucket. A requested year with no WPP row
+# The WPP level, one row per year and polity. A requested year with no WPP row
 # has no total to place and is refused rather than extrapolated.
 .tp_wpp_level <- function(wpp, years) {
-  .check_columns(wpp, c("year", "area_code", "population"), "data$wpp")
-  level <- wpp |>
+  .check_columns(wpp, c("year", "population"), "data$wpp")
+  level <- .ensure_polity_key(wpp) |>
     dplyr::filter(.data$year %in% years) |>
     dplyr::summarise(
-      population = sum(.data$population),
-      .by = c("year", "area_code")
+      wpp_population = sum(.data$population),
+      .by = c("year", "polity_code")
     ) |>
-    dplyr::transmute(
-      year = as.integer(.data$year),
-      bucket = as.integer(.data$area_code),
-      wpp_population = .data$population
-    )
+    dplyr::mutate(year = as.integer(.data$year))
   missing <- setdiff(years, level$year)
   if (length(missing) > 0L) {
     cli::cli_abort(
@@ -318,41 +394,40 @@ build_total_population_grid <- function(
     )
 }
 
-# Each polycell's share of its bucket's HYDE population at one snapshot. A
-# cell's count is split across the areas holding it by `polity_frac`, the same
-# split build_human_n() applies. A bucket whose whole count is zero has no
-# pattern (0/0) and is left for the level step to report as unplaced. The
-# grid is one snapshot, and the groups carry its `year` so each share is
-# visibly that snapshot's; the year is dropped on the way out because the
-# interpolation step pairs two snapshots by their plan row, not by year.
+# Each polycell's share of its polity's HYDE population at one snapshot. A
+# cell's count is split across the polities holding it by `polity_frac`, the
+# same split build_human_n() applies. A polity whose whole count is zero has no
+# pattern (0/0) and is left for the level step to report as unplaced. The grid
+# is one snapshot, and the groups carry its `year` so each share is visibly
+# that snapshot's; the year is dropped on the way out because the interpolation
+# step pairs two snapshots by their plan row, not by year.
 .tp_snapshot_shares <- function(grid, polity) {
   polity |>
     dplyr::inner_join(grid, by = c("lon", "lat")) |>
     dplyr::summarise(
       pop_cp = sum(.data$pop * .data$polity_frac),
-      .by = c("lon", "lat", "area_code", "bucket", "year")
+      .by = c("lon", "lat", "polity_code", "year")
     ) |>
     dplyr::mutate(
-      bucket_total = sum(.data$pop_cp),
-      .by = c("bucket", "year")
+      polity_total = sum(.data$pop_cp),
+      .by = c("polity_code", "year")
     ) |>
-    dplyr::filter(.data$bucket_total > 0, .data$pop_cp > 0) |>
+    dplyr::filter(.data$polity_total > 0, .data$pop_cp > 0) |>
     dplyr::transmute(
       .data$lon,
       .data$lat,
-      .data$area_code,
-      .data$bucket,
-      share = .data$pop_cp / .data$bucket_total
+      .data$polity_code,
+      share = .data$pop_cp / .data$polity_total
     )
 }
 
 # Every requested year's shares, from the two snapshot tables its plan row
-# names, then renormalised per bucket-year. The full join with zero fill keeps
-# a polycell present at only one end. A bucket present at only one bracketing
+# names, then renormalised per polity-year. The full join with zero fill keeps
+# a polycell present at only one end. A polity present at only one bracketing
 # snapshot sums to its weight rather than to 1; that is renormalised and
 # reported, never silently rescaled.
 .tp_interpolate_shares <- function(plan, shares) {
-  keys <- c("lon", "lat", "area_code", "bucket")
+  keys <- c("lon", "lat", "polity_code")
   raw <- purrr::pmap(plan, \(year, lower, upper, weight, status) {
     dplyr::full_join(
       dplyr::rename(shares[[as.character(lower)]], share_lo = "share"),
@@ -369,9 +444,9 @@ build_total_population_grid <- function(
       dplyr::filter(.data$share > 0)
   }) |>
     dplyr::bind_rows() |>
-    dplyr::mutate(share_sum = sum(.data$share), .by = c("year", "bucket"))
+    dplyr::mutate(share_sum = sum(.data$share), .by = c("year", "polity_code"))
   gaps <- raw |>
-    dplyr::distinct(.data$year, .data$bucket, .data$share_sum) |>
+    dplyr::distinct(.data$year, .data$polity_code, .data$share_sum) |>
     dplyr::filter(abs(.data$share_sum - 1) > 1e-9)
   list(
     shares = raw |>
@@ -385,26 +460,26 @@ build_total_population_grid <- function(
 
 .tp_apply_level <- function(shares, wpp) {
   rows <- shares |>
-    dplyr::inner_join(wpp, by = c("year", "bucket")) |>
+    dplyr::inner_join(wpp, by = c("year", "polity_code")) |>
     dplyr::transmute(
       .data$lon,
       .data$lat,
-      .data$area_code,
+      .data$polity_code,
       .data$year,
       population = .data$wpp_population * .data$share
     ) |>
     dplyr::filter(.data$population > 0) |>
-    dplyr::arrange(.data$year, .data$lon, .data$lat, .data$area_code)
-  placed_keys <- dplyr::distinct(shares, .data$year, .data$bucket)
+    dplyr::arrange(.data$year, .data$lon, .data$lat, .data$polity_code)
+  placed_keys <- dplyr::distinct(shares, .data$year, .data$polity_code)
   list(
     rows = rows,
     unplaced = wpp |>
-      dplyr::anti_join(placed_keys, by = c("year", "bucket")) |>
+      dplyr::anti_join(placed_keys, by = c("year", "polity_code")) |>
       dplyr::filter(.data$wpp_population > 0) |>
-      dplyr::arrange(.data$year, .data$bucket),
+      dplyr::arrange(.data$year, .data$polity_code),
     unmatched_hyde = placed_keys |>
-      dplyr::anti_join(wpp, by = c("year", "bucket")) |>
-      dplyr::arrange(.data$year, .data$bucket)
+      dplyr::anti_join(wpp, by = c("year", "polity_code")) |>
+      dplyr::arrange(.data$year, .data$polity_code)
   )
 }
 

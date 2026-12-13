@@ -338,7 +338,7 @@ get_soc_climate_drivers <- function(
   # applies to the four monthly source series .socd_monthly_climate() holds
   # internally; reclaiming here releases those too.
   rm(pin)
-  .socd_collect_garbage()
+  .collect_garbage()
   clay <- .wb_require_input(data$clay, "clay", c("clay_pct"))
   polity <- .wb_normalize_cell_polity(data$cell_polity)
   hydraulic <- .socd_soil_hydraulic(data)
@@ -348,14 +348,6 @@ get_soc_climate_drivers <- function(
 }
 
 # ---- Private helpers --------------------------------------------------
-
-# The full collection after the pin is released. It changes no value, only how
-# much memory .assemble_soc_drivers() starts from; it is its own function so
-# that tests, which build drivers for a few cells many times over, can mock it
-# away (as .cb_collect_garbage() is in the carbon tests).
-.socd_collect_garbage <- function() {
-  invisible(gc(full = TRUE))
-}
 
 # Allowed members per method, with the default (first element) the most
 # rigorous. Members the caller omits take their default; bad values abort.
@@ -784,11 +776,10 @@ get_soc_climate_drivers <- function(
 # cubes come from the SAME run, which is the one case where the index is
 # stable; a cube carrying neither cannot be weighted at all.
 .wb_band_key <- function(raw, stand_frac) {
-  both <- \(col) rlang::has_name(raw, col) && rlang::has_name(stand_frac, col)
-  if (both("band_name")) {
+  if (.wb_both_have(raw, stand_frac, "band_name")) {
     return("band_name")
   }
-  if (both("band")) {
+  if (.wb_both_have(raw, stand_frac, "band")) {
     return("band")
   }
   cli::cli_abort(c(
@@ -796,6 +787,10 @@ get_soc_climate_drivers <- function(
     i = "Weighting needs {.field band_name} (preferred) or {.field band} on",
     i = "both the per-CFT cube and {.code data$stand_frac}."
   ))
+}
+
+.wb_both_have <- function(x, y, col) {
+  rlang::has_name(x, col) && rlang::has_name(y, col)
 }
 
 # Coerce one flux input to annual cell-year totals named `name`. Monthly inputs
@@ -1375,13 +1370,19 @@ get_soc_climate_drivers <- function(
 # an 11.9 GB result, and that peak alone is what a full-span
 # build_carbon_balance() could not fit (#624).
 .socd_monthly_year <- function(sources, groups, year, partial_year) {
-  rows <- function(name) {
-    sources[[name]][groups[[name]][[year]], , drop = FALSE]
-  }
-  rows("temp") |>
-    dplyr::inner_join(rows("pet"), by = c("lon", "lat", "year", "month")) |>
-    dplyr::inner_join(rows("prec"), by = c("lon", "lat", "year", "month")) |>
-    dplyr::inner_join(rows("irrig"), by = c("lon", "lat", "year", "month")) |>
+  .socd_year_slice(sources, groups, "temp", year) |>
+    dplyr::inner_join(
+      .socd_year_slice(sources, groups, "pet", year),
+      by = c("lon", "lat", "year", "month")
+    ) |>
+    dplyr::inner_join(
+      .socd_year_slice(sources, groups, "prec", year),
+      by = c("lon", "lat", "year", "month")
+    ) |>
+    dplyr::inner_join(
+      .socd_year_slice(sources, groups, "irrig", year),
+      by = c("lon", "lat", "year", "month")
+    ) |>
     dplyr::mutate(
       pet_mm = pet_mm_day * .days_in_month(year, month),
       water_minus_pet_mm = (precip_mm + irrig_mm) - pet_mm,
@@ -1400,6 +1401,10 @@ get_soc_climate_drivers <- function(
       water_balance_mm,
       method_water_input
     )
+}
+
+.socd_year_slice <- function(sources, groups, name, year) {
+  sources[[name]][groups[[name]][[year]], , drop = FALSE]
 }
 
 # Which cells of the LPJmL grid a year's CRU temperature, CRU PET and LPJmL

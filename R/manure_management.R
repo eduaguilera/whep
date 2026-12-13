@@ -195,7 +195,7 @@ split_manure_management <- function(excretion, options = list()) {
   }
   out <- data.table::rbindlist(parts, use.names = TRUE)
   data.table::setcolorder(out, out_cols)
-  .mm_dt_to_tibble(out)
+  .ma_dt_to_tibble(out)
 }
 
 .join_mms_shares <- function(
@@ -208,13 +208,7 @@ split_manure_management <- function(excretion, options = list()) {
   data.table::setnames(s_dt, "species", "species_gen")
   out <- s_dt[r_dt, on = "species_gen", allow.cartesian = TRUE]
   data.table::setcolorder(out, out_cols)
-  .mm_dt_to_tibble(out)
-}
-
-.mm_dt_to_tibble <- function(dt) {
-  data.table::setDF(dt)
-  attr(dt, ".internal.selfref") <- NULL
-  tibble::as_tibble(dt)
+  .ma_dt_to_tibble(out)
 }
 
 # The shares are renormalised to sum to one within each (region, species), so

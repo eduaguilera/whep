@@ -502,7 +502,7 @@ testthat::test_that("bedded straw N is priced as applied manure, not as excreta"
   # EF1 for other N inputs, never with the EF3PRP of grazing deposition. The
   # excreta rows and their species mix must come out untouched. The drivers
   # are set dry, where EF1 (0.005) differs from both EF3PRP factors.
-  key <- whep:::.nb_key("grid")
+  key <- whep:::.nb_key("grid", "area_code")
   run <- function(fraction) {
     data <- .nb_data_with_drivers()
     data$residue_bedding <- "fraction"
@@ -3099,5 +3099,143 @@ testthat::test_that("build_n_inputs, build_human_n, and build_nitrogen_balance r
     bal_pol[num_cols],
     bal_area[num_cols],
     tolerance = 1e-12
+  )
+})
+
+testthat::test_that("build_nitrogen_balance runs polity_code-only with residues, grazing, and SOM", {
+  # Verify Policy 11 internal paths in R/n_balance.R:
+  # - .nb_with_residue_regions() via add_polity_region() (no region cols given)
+  # - .nb_add_grazed_weeds() / .nb_grazed_coords() on native polity_code
+  # - .nb_add_som_sequestration() on native polity_code
+  # Zero area_code column anywhere in inputs or outputs, exact parity vs legacy.
+  n_inputs_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~item_cbs_code, ~year, ~fert_type,  ~n_input_t, ~excreta_cpp_share,
+    -3.75, 40.25, 203L,       2511L,          2010L, "synthetic", 80,         NA_real_,
+    -3.75, 40.25, 203L,       3000L,          2010L, "excreta",   25,         0.7
+  )
+  drivers_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~item_cbs_code, ~year, ~fert_type,  ~moisture_regime,
+    -3.75, 40.25, 203L,       2511L,          2010L, "Synthetic", "wet",
+    -3.75, 40.25, 203L,       3000L,          2010L, "Excreta",   "wet"
+  )
+  leach_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~item_cbs_code, ~year, ~moisture_regime,
+    -3.75, 40.25, 203L,       2511L,          2010L, "wet",
+    -3.75, 40.25, 203L,       3000L,          2010L, "wet",
+    -3.75, 40.25, 203L,       NA_integer_,    2010L, "wet"
+  )
+  res_area <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    area_code = 203L,
+    item_prod_code = 15L,
+    item_cbs_code = 2511L,
+    year = 2010L,
+    residue_dm_t = 120
+  )
+  intake_area <- tibble::tibble(
+    year = 2010L,
+    territory = "203",
+    sub_territory = "-3.75_40.25",
+    livestock_category = "Cattle_milk",
+    item_cbs_code = NA_integer_,
+    feed_quality = "grass",
+    intake_dm_t = 400
+  )
+  cb_area <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    area_code = 203L,
+    land_use = "cropland",
+    year = 2010L,
+    area_ha = 100,
+    son_change_kgn_ha = -15
+  )
+  to_pol <- function(df) {
+    df |>
+      dplyr::mutate(polity_code = "ESP-1800-2025") |>
+      dplyr::select(-"area_code")
+  }
+  intake_pol <- intake_area |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"territory")
+
+  methods <- list(
+    nh3 = "ipcc",
+    n2o = "ipcc2019",
+    leaching = "ipcc_fracleach",
+    regime = "none"
+  )
+  bal_area <- suppressMessages(whep::build_nitrogen_balance(
+    methods = methods,
+    resolution = "grid",
+    data = list(
+      n_inputs = n_inputs_area,
+      residue_destiny_input = res_area,
+      livestock_intake = intake_area,
+      carbon_balance = cb_area,
+      n_balance_drivers = drivers_area,
+      n_balance_leaching_drivers = leach_area
+    )
+  ))
+  bal_pol <- suppressMessages(whep::build_nitrogen_balance(
+    methods = methods,
+    resolution = "grid",
+    data = list(
+      n_inputs = to_pol(n_inputs_area),
+      residue_destiny_input = to_pol(res_area),
+      livestock_intake = intake_pol,
+      carbon_balance = to_pol(cb_area),
+      n_balance_drivers = to_pol(drivers_area),
+      n_balance_leaching_drivers = to_pol(leach_area)
+    )
+  ))
+
+  testthat::expect_true("polity_code" %in% names(bal_pol))
+  testthat::expect_false("area_code" %in% names(bal_pol))
+  testthat::expect_gt(sum(bal_pol$used_residue_n_t), 0)
+  testthat::expect_gt(sum(bal_pol$grazed_weeds_n_t), 0)
+  som_pol <- whep:::.nb_add_som_sequestration(
+    tibble::tibble(
+      lon = -3.75,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = NA_integer_,
+      year = 2010L
+    ),
+    list(carbon_balance = to_pol(cb_area)),
+    whep:::.nb_key("grid")
+  )
+  testthat::expect_equal(som_pol$som_sequestration_n_t, 1.5, tolerance = 1e-12)
+  testthat::expect_equal(
+    bal_pol$n_input_full_t,
+    bal_pol$n_output_full_t + bal_pol$n_balance_t,
+    tolerance = 1e-10
+  )
+
+  cmp_cols <- c(
+    "n_input_full_t",
+    "used_residue_n_t",
+    "bedding_residue_n_t",
+    "burnt_residue_n_t",
+    "grazed_weeds_n_t",
+    "som_sequestration_n_t",
+    "n_output_full_t",
+    "n_balance_t",
+    "surplus_t",
+    "total_gwp_co2e_kg"
+  )
+  testthat::expect_equal(
+    dplyr::arrange(bal_pol, .data$item_cbs_code)[cmp_cols],
+    dplyr::arrange(bal_area, .data$item_cbs_code)[cmp_cols],
+    tolerance = 1e-10
+  )
+  testthat::expect_equal(
+    whep:::.nb_key("grid"),
+    c("lon", "lat", "polity_code", "item_cbs_code", "year")
+  )
+  testthat::expect_error(
+    whep:::.nb_enter_polity(tibble::tibble(year = 2010L, value = 1)),
+    class = "whep_missing_polity_key"
   )
 })

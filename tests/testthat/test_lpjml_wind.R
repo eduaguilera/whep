@@ -14,6 +14,7 @@
   file_name = "wind_gswp3-w5e5_1901_2019_monthly.nc",
   dir = NULL
 ) {
+  testthat::skip_if_not_installed("ncdf4")
   if (is.null(dir)) {
     dir <- withr::local_tempdir(.local_envir = parent.frame())
   }
@@ -51,6 +52,7 @@
 }
 
 testthat::test_that("year/month are decoded correctly from the time axis", {
+  testthat::skip_if_not_installed("pointblank")
   cube <- .lpjml_wind_fixture_cube()
   result <- whep::read_lpjml_wind(wind_dir = cube$dir)
 
@@ -103,6 +105,7 @@ testthat::test_that("_FillValue cells are dropped as NA", {
 })
 
 testthat::test_that("example = TRUE returns a schema-complete fixture", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::read_lpjml_wind(example = TRUE)
 
   pointblank::expect_col_exists(
@@ -170,6 +173,8 @@ testthat::test_that("an empty wind directory aborts with the expected name", {
 
 testthat::test_that("reads the real GSWP3-W5E5 wind forcing file", {
   testthat::skip_on_cran()
+  testthat::skip_if_not_installed("ncdf4")
+  testthat::skip_if_not_installed("pointblank")
   testthat::skip_if(
     Sys.getenv("WHEP_WIND_DIR") == "",
     "WHEP_WIND_DIR not set; skipping real-data smoke test."

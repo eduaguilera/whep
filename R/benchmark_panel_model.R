@@ -15,8 +15,9 @@
 #'   individual time series (for example `c("polity_code", "item_code")`).
 #'   Default: `NULL`.
 #' @param methods Character vector of imputation methods to compare. Each entry
-#'   must be one of `"ssm_peer"`, `"ssm_local"`, `"ssm_proxy"`, `"interp_log"`,
-#'   `"interp_linear"`, or `"carry_last"`. Default:
+#'   must be one of `"ssm_peer"`, `"ssm_local"`, `"ssm_proxy"`, `"kalman_llt"`,
+#'   `"monotone_cubic"`, `"donor_share"`, `"interp_log"`, `"interp_linear"`,
+#'   `"carry_last"`, or `"leave_open"`. Default:
 #'   `c("ssm_local", "interp_log", "carry_last")`.
 #' @param options Named list of benchmark options. Recognised entries:
 #'   - `scenarios`: Subset of `c("short_interior", "long_interior", "backcast",
@@ -80,14 +81,10 @@ benchmark_panel_model <- function(
   methods = c("ssm_local", "interp_log", "carry_last"),
   options = list()
 ) {
-  val_quo <- rlang::enquo(value_col)
-  if (rlang::quo_is_missing(val_quo)) {
-    cli::cli_abort("{.arg value_col} must be supplied.")
-  }
-  val_nm <- rlang::as_name(val_quo)
-  time_nm <- rlang::as_name(rlang::enquo(time_col))
+  val_nm <- .panel_resolve_col(rlang::enquo(value_col), "value_col")
+  time_nm <- .panel_resolve_col(rlang::enquo(time_col), "time_col")
 
-  .bm_validate_panel(data, val_nm, time_nm, .by)
+  .panel_validate_keys(data, val_nm, time_nm, .by, arg_name = "data")
   methods <- .bm_validate_methods(methods)
   opt <- .bm_parse_options(options)
 
@@ -156,7 +153,7 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
       "{.arg benchmark} must be a {.cls whep_panel_benchmark} object."
     )
   }
-  .bm_check_scalar_num(level, "level", low = 0, high = 1, open = TRUE)
+  .panel_check_scalar_num(level, "level", low = 0, high = 1, open = TRUE)
   min_cells <- .bm_check_pos_int(min_cells, "min_cells")
 
   cells <- benchmark$cell_errors
@@ -201,72 +198,14 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
     dplyr::arrange(.data$method, .data$gap_position)
 }
 
-.bm_validate_panel <- function(data, val_nm, time_nm, .by) {
-  if (!is.data.frame(data)) {
-    cli::cli_abort("{.arg data} must be a data frame or tibble.")
-  }
-  if (!is.null(.by) && (!is.character(.by) || anyNA(.by))) {
-    cli::cli_abort("{.arg .by} must be {.code NULL} or a character vector.")
-  }
-  req_cols <- unique(c(val_nm, time_nm, .by))
-  missing_cols <- setdiff(req_cols, names(data))
-  if (length(missing_cols) > 0L) {
-    cli::cli_abort(
-      "Column{?s} {.val {missing_cols}} not found in {.arg data}."
-    )
-  }
-  if (nrow(data) == 0L) {
-    return(invisible(TRUE))
-  }
-
-  val_vec <- data[[val_nm]]
-  if (!is.numeric(val_vec) && !all(is.na(val_vec))) {
-    cli::cli_abort("Column {.val {val_nm}} in {.arg data} must be numeric.")
-  }
-  if (any(is.infinite(val_vec) | is.nan(val_vec))) {
-    cli::cli_abort(
-      "Column {.val {val_nm}} in {.arg data} must not contain Inf or NaN."
-    )
-  }
-
-  time_vec <- data[[time_nm]]
-  if (!is.numeric(time_vec) || any(!is.finite(time_vec))) {
-    cli::cli_abort(
-      "Column {.val {time_nm}} in {.arg data} must be finite numeric."
-    )
-  }
-  if (any(time_vec != floor(time_vec))) {
-    cli::cli_abort(
-      "Column {.val {time_nm}} in {.arg data} must be integer-valued."
-    )
-  }
-
-  key_cols <- c(.by, time_nm)
-  if (anyDuplicated(.bm_make_key(data, key_cols)) > 0L) {
-    cli::cli_abort("Duplicate {.val {key_cols}} keys found in {.arg data}.")
-  }
-  invisible(TRUE)
-}
-
 .bm_validate_methods <- function(methods) {
   if (!is.character(methods) || length(methods) == 0L || anyNA(methods)) {
     cli::cli_abort("{.arg methods} must be a non-empty character vector.")
   }
-  valid <- c(
-    "ssm_peer",
-    "ssm_local",
-    "ssm_proxy",
-    "interp_log",
-    "interp_linear",
-    "carry_last"
-  )
-  unique(rlang::arg_match(methods, valid, multiple = TRUE))
+  unique(rlang::arg_match(methods, .panel_valid_methods(), multiple = TRUE))
 }
 
 .bm_parse_options <- function(options) {
-  if (!is.list(options)) {
-    cli::cli_abort("{.arg options} must be a named list.")
-  }
   valid_sc <- c("short_interior", "long_interior", "backcast", "mnar_trough")
   defaults <- list(
     scenarios = valid_sc,
@@ -281,20 +220,7 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
     seed = NULL,
     max_series = NULL
   )
-
-  if (length(options) > 0L) {
-    opt_nms <- names(options)
-    if (is.null(opt_nms) || any(opt_nms == "")) {
-      cli::cli_abort("All elements of {.arg options} must be named.")
-    }
-    unknown <- setdiff(opt_nms, names(defaults))
-    if (length(unknown) > 0L) {
-      cli::cli_abort("Unknown option{?s} in {.arg options}: {.val {unknown}}.")
-    }
-    for (nm in opt_nms) {
-      defaults[[nm]] <- options[[nm]]
-    }
-  }
+  defaults <- .panel_merge_options(options, defaults)
 
   sc <- defaults$scenarios
   if (!is.character(sc) || length(sc) == 0L || anyNA(sc)) {
@@ -311,8 +237,14 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   defaults$mnar_len <- .bm_check_pos_int(defaults$mnar_len, "mnar_len")
   defaults$min_obs <- .bm_check_pos_int(defaults$min_obs, "min_obs")
 
-  .bm_check_scalar_num(defaults$level, "level", low = 0, high = 1, open = TRUE)
-  .bm_check_scalar_num(
+  .panel_check_scalar_num(
+    defaults$level,
+    "level",
+    low = 0,
+    high = 1,
+    open = TRUE
+  )
+  .panel_check_scalar_num(
     defaults$tolerance_log,
     "tolerance_log",
     low = 0,
@@ -323,7 +255,7 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
     cli::cli_abort("{.code options$model_options} must be a named list.")
   }
   if (!is.null(defaults$seed)) {
-    .bm_check_scalar_num(defaults$seed, "seed")
+    .panel_check_scalar_num(defaults$seed, "seed")
   }
   if (!is.null(defaults$max_series)) {
     defaults$max_series <- .bm_check_pos_int(defaults$max_series, "max_series")
@@ -344,40 +276,25 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   as.integer(val)
 }
 
-.bm_check_scalar_num <- function(
-  val,
-  opt_nm,
-  low = -Inf,
-  high = Inf,
-  open = FALSE
-) {
-  if (!is.numeric(val) || length(val) != 1L || !is.finite(val)) {
-    cli::cli_abort("{.code {opt_nm}} must be a single finite numeric value.")
+.bm_safe_mean <- function(x) {
+  if (all(is.na(x))) {
+    return(NA_real_)
   }
-  bad <- if (open) val <= low || val >= high else val < low || val > high
-  if (bad) {
-    cli::cli_abort("{.code {opt_nm}} is out of valid range.")
-  }
-  invisible(TRUE)
+  mean(x, na.rm = TRUE)
 }
 
-.bm_make_key <- function(df, cols) {
-  if (is.null(cols) || length(cols) == 0L) {
-    return(rep("__all__", nrow(df)))
+.bm_safe_median <- function(x) {
+  if (all(is.na(x))) {
+    return(NA_real_)
   }
-  if (length(cols) == 1L) {
-    return(as.character(df[[cols]]))
-  }
-  parts <- lapply(cols, .bm_col_as_char, df = df)
-  do.call(paste, c(parts, list(sep = "\x1f")))
+  stats::median(x, na.rm = TRUE)
 }
 
-.bm_col_as_char <- function(col_nm, df) {
-  as.character(df[[col_nm]])
-}
-
-.bm_sort_col <- function(col_nm, df) {
-  df[[col_nm]]
+.bm_safe_rms <- function(x) {
+  if (all(is.na(x))) {
+    return(NA_real_)
+  }
+  sqrt(mean(x^2, na.rm = TRUE))
 }
 
 .bm_run_benchmark <- function(data, val_nm, time_nm, .by, methods, opt) {
@@ -386,7 +303,7 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   }
 
   sort_cols <- c(.by, time_nm)
-  ord <- do.call(order, lapply(sort_cols, .bm_sort_col, df = data))
+  ord <- do.call(order, lapply(sort_cols, .panel_col_val, df = data))
   sorted <- .panel_as_tibble(data)[ord, , drop = FALSE]
 
   series_info <- .bm_prepare_series_info(sorted, val_nm, .by, opt)
@@ -457,7 +374,7 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
     is_pos <- is_pos & (is.na(st_vec) | !(st_vec %in% excl))
   }
 
-  s_id <- .bm_make_key(sorted, .by)
+  s_id <- .panel_make_key(sorted, .by)
   s_ids <- unique(s_id)
   s_rows <- split(seq_len(nrow(sorted)), s_id)
 
@@ -473,7 +390,7 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
     is.character(peer_by) &&
     all(peer_by %in% names(sorted))
   peer_id <- if (has_peer) {
-    .bm_make_key(sorted, peer_by)
+    .panel_make_key(sorted, peer_by)
   } else {
     rep("__all__", nrow(sorted))
   }
@@ -592,7 +509,11 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   method_res <- vector("list", length(methods))
   for (j in seq_along(methods)) {
     m <- methods[[j]]
-    folds <- if (identical(m, "ssm_peer")) peer_folds else list(elig_ids)
+    folds <- if (m %in% c("ssm_peer", "donor_share")) {
+      peer_folds
+    } else {
+      list(elig_ids)
+    }
     method_res[[j]] <- .bm_eval_method(
       sorted = sorted,
       folds = folds,
@@ -768,7 +689,7 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
     for (k in seq_along(s_split)) {
       s_idx <- s_split[[k]]
       sc_val <- g$..naive_scale[[s_idx[[1L]]]]
-      mae_s <- mean(g$abs_log_err[s_idx], na.rm = TRUE)
+      mae_s <- .bm_safe_mean(g$abs_log_err[s_idx])
       s_mase[[k]] <- if (is.finite(sc_val) && sc_val > 0 && is.finite(mae_s)) {
         mae_s / sc_val
       } else {
@@ -776,34 +697,18 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
       }
     }
 
-    med_mase <- if (all(is.na(s_mase))) {
-      NA_real_
-    } else {
-      stats::median(s_mase, na.rm = TRUE)
-    }
-    cov_val <- if (all(is.na(g$covered))) {
-      NA_real_
-    } else {
-      mean(g$covered, na.rm = TRUE)
-    }
-    w_val <- if (all(is.na(g$width_log))) {
-      NA_real_
-    } else {
-      mean(g$width_log, na.rm = TRUE)
-    }
-
     rows[[i]] <- data.table::data.table(
       scenario = g$scenario[[1L]],
       method = g$method[[1L]],
       n_cells = as.integer(nrow(g)),
       n_series = as.integer(length(s_split)),
-      med_mase = med_mase,
-      mean_mae_log = mean(g$abs_log_err, na.rm = TRUE),
-      med_mae_log = stats::median(g$abs_log_err, na.rm = TRUE),
-      med_bias_log = stats::median(g$log_err, na.rm = TRUE),
-      mean_crps = mean(g$crps, na.rm = TRUE),
-      coverage = cov_val,
-      mean_width_log = w_val
+      med_mase = .bm_safe_median(s_mase),
+      mean_mae_log = .bm_safe_mean(g$abs_log_err),
+      med_mae_log = .bm_safe_median(g$abs_log_err),
+      med_bias_log = .bm_safe_median(g$log_err),
+      mean_crps = .bm_safe_mean(g$crps),
+      coverage = .bm_safe_mean(g$covered),
+      mean_width_log = .bm_safe_mean(g$width_log)
     )
   }
 
@@ -835,13 +740,9 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   rows <- vector("list", length(grp_ids))
   for (i in seq_along(grp_ids)) {
     g <- sub[grp_split[[grp_ids[[i]]]], , drop = FALSE]
-    med_e <- stats::median(g$abs_log_err, na.rm = TRUE)
-    rms_e <- sqrt(mean(g$abs_log_err^2, na.rm = TRUE))
-    cov_v <- if (all(is.na(g$covered))) {
-      NA_real_
-    } else {
-      mean(g$covered, na.rm = TRUE)
-    }
+    med_e <- .bm_safe_median(g$abs_log_err)
+    rms_e <- .bm_safe_rms(g$abs_log_err)
+    cov_v <- .bm_safe_mean(g$covered)
 
     rows[[i]] <- data.table::data.table(
       scenario = g$scenario[[1L]],

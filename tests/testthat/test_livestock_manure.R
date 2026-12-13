@@ -3,6 +3,7 @@
 # .calc_manure_ch4_tier1 --------------------------------------------------------
 
 testthat::test_that("Manure Tier 1 returns expected columns", {
+  testthat::skip_if_not_installed("pointblank")
   result <- tier1_fixture() |>
     whep:::.calc_manure_ch4_tier1()
 
@@ -48,6 +49,7 @@ testthat::test_that("Manure Tier 1 Poultry exact subcategory match", {
 })
 
 testthat::test_that("Manure Tier 1 all species non-NA", {
+  testthat::skip_if_not_installed("pointblank")
   all_species <- tibble::tibble(
     species = c(
       "Dairy Cattle",
@@ -86,6 +88,7 @@ testthat::test_that("Manure Tier 1 uses regional EF when iso3 is supplied", {
 # .calc_manure_ch4_tier2 --------------------------------------------------------
 
 testthat::test_that("Manure Tier 2 returns expected columns", {
+  testthat::skip_if_not_installed("pointblank")
   result <- dairy_tier2_fixture() |>
     estimate_energy_demand() |>
     whep:::.calc_manure_ch4_tier2()
@@ -125,6 +128,7 @@ testthat::test_that("VS is positive", {
 # .calc_manure_n2o --------------------------------------------------------------
 
 testthat::test_that("N2O calculation returns expected columns", {
+  testthat::skip_if_not_installed("pointblank")
   result <- dairy_tier2_fixture() |>
     estimate_energy_demand() |>
     whep:::.calc_manure_n2o()

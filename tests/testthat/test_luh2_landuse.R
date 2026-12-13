@@ -74,6 +74,7 @@
 }
 
 test_that("example returns the documented schema", {
+  testthat::skip_if_not_installed("pointblank")
   ex <- whep::read_luh2_landuse(example = TRUE)
   pointblank::expect_col_exists(
     ex,
@@ -141,6 +142,17 @@ test_that(".cell_area_ha_lat equator ~309100 ha and shrinks with latitude", {
   testthat::expect_true(eq > mid && mid > high)
   # cos-law: 45-deg cell ~ cos(45) of equatorial
   testthat::expect_equal(mid / eq, cos(45 * pi / 180), tolerance = 0.01)
+  # Four 0.25-deg sub-cells tile one 0.5-deg cell exactly in spherical area.
+  for (lat5 in c(0.25, 45.25, -60.25, 89.75)) {
+    sub_area <- 2 *
+      whep:::.cell_area_ha_lat(lat5 - 0.125, step_deg = 0.25) +
+      2 * whep:::.cell_area_ha_lat(lat5 + 0.125, step_deg = 0.25)
+    testthat::expect_equal(
+      sub_area,
+      whep:::.cell_area_ha_lat(lat5),
+      tolerance = 1e-12
+    )
+  }
 })
 
 # RE-PINNED for DA-26 (C7). Before the migration `area_ha` was
@@ -230,6 +242,7 @@ test_that("area_basis = 'luh2_fraction' reproduces the pre-DA-26 areas", {
 })
 
 test_that("the chosen area basis is recorded on the output", {
+  testthat::skip_if_not_installed("pointblank")
   raw <- .luh2_raw_fixture()
   cg <- .luh2_country_grid_fixture()
   for (basis in c("polycell_land", "luh2_fraction")) {
@@ -376,6 +389,7 @@ test_that("1750 is retrievable when the source covers it", {
 })
 
 test_that("polity resolution sums area_ha to (area_code, year, land_use)", {
+  testthat::skip_if_not_installed("pointblank")
   raw <- .luh2_raw_fixture()
   out <- whep::read_luh2_landuse(
     resolution = "polity",
@@ -620,6 +634,7 @@ test_that("the retired luh2_v2h_states pin is no longer registered", {
 .luh2_fixture_states_nc <- function(
   global_attrs = list(source_id = "UofMD-landState-LUH2-GCB2022")
 ) {
+  testthat::skip_if_not_installed("ncdf4")
   dir <- withr::local_tempdir(.local_envir = parent.frame())
   lon <- c(-179.875, -179.625, -179.375, -179.125)
   lat <- c(89.875, 89.625)
@@ -663,6 +678,7 @@ test_that("the retired luh2_v2h_states pin is no longer registered", {
 }
 
 test_that("states.nc parser reads a synthetic file and maps 12 states to 4 classes", {
+  testthat::skip_if_not_installed("pointblank")
   fx <- .luh2_fixture_states_nc()
   states <- whep:::.luh2_read_states_nc(fx$path, years = fx$year)
 
@@ -707,6 +723,7 @@ test_that("states.nc parser reads a synthetic file and maps 12 states to 4 class
 })
 
 test_that("the LUH2 vintage read is recorded on the result", {
+  testthat::skip_if_not_installed("pointblank")
   # Issue #457: the base v2h release (850-2015) and the Global Carbon Budget
   # variants (850-2022) are different products, so a result must say which one
   # produced it instead of citing the base release by assumption.
@@ -755,7 +772,7 @@ test_that("read_luh2_landuse carries the vintage through to its output", {
     .luh2_read_states_source = function(years = NULL, ...) {
       whep:::.luh2_read_states_nc(fx$path, years = years, origin = "zenodo")
     },
-    .luh2_read_country_grid = function() {
+    .sci_read_country_grid = function(...) {
       tibble::tibble(
         lon = -179.75,
         lat = 89.75,
@@ -789,6 +806,7 @@ test_that("real Zenodo cache smoke test (skipped when not populated)", {
   # some earlier real run already filled.
   testthat::skip_on_cran()
   testthat::skip_on_ci()
+  testthat::skip_if_not_installed("ncdf4")
   cached <- file.path(whep:::.luh2_cache_dir(), "states.nc")
   testthat::skip_if(
     !file.exists(cached),
@@ -850,6 +868,7 @@ test_that("real Zenodo cache smoke test (skipped when not populated)", {
 }
 
 test_that("the real states.nc reads at 0.5 deg with plausible year-2000 land use", {
+  testthat::skip_if_not_installed("ncdf4")
   testthat::skip_if(
     !file.exists(.luh2_test_states_path()),
     "no real LUH2 states.nc present"
@@ -932,6 +951,7 @@ test_that("the real states.nc reads at 0.5 deg with plausible year-2000 land use
 })
 
 test_that("the real states.nc is readable for 1750", {
+  testthat::skip_if_not_installed("ncdf4")
   testthat::skip_if(
     !file.exists(.luh2_test_states_path()),
     "no real LUH2 states.nc present"
@@ -956,6 +976,7 @@ test_that("the real reference states.nc matches its published MD5", {
   # recorded claim -- assert it against the real file when one is present.
   testthat::skip_on_cran()
   testthat::skip_on_ci()
+  testthat::skip_if_not_installed("ncdf4")
   real_nc <- .luh2_test_states_path()
   testthat::skip_if(!file.exists(real_nc), "no real LUH2 states.nc present")
   testthat::skip_if(

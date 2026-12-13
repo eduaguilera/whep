@@ -331,8 +331,8 @@ build_grass_natural_carbon_inputs <- function(
   use_polity <- is.data.frame(aligned$land_use) &&
     .spatial_geo_key(aligned$land_use) == "polity_code"
   cg <- aligned$country_grid %||%
-    .gn_read_country_grid(geographic_key = if (use_polity) "polity" else NULL)
-  lu <- aligned$land_use %||% .gn_read_land_use(years)
+    .sci_read_country_grid(geographic_key = if (use_polity) "polity" else NULL)
+  lu <- aligned$land_use %||% .cb_read_land_use(years)
   aligned <- .cb_align_polity_tables(
     list(country_grid = cg, land_use = lu),
     static_names = "country_grid"
@@ -675,7 +675,7 @@ build_grass_natural_carbon_inputs <- function(
   hf <- .gn_natural_hf(rows, method_natural_hf, hf_woody, hf_herb)
   column <- .gn_natural_c_column(rows, method_natural_c)
   rows |>
-    .gn_zero_litter_without_production(column) |>
+    .gn_zero_litter_no_prod(column) |>
     dplyr::rename(c_input_mgc_ha_yr = dplyr::all_of(column)) |>
     dplyr::select(
       -dplyr::any_of(
@@ -704,7 +704,7 @@ build_grass_natural_carbon_inputs <- function(
 # the balance where production books a zero. So the NA is closed to zero
 # ONLY where production is exactly zero; a missing litter value on a cell
 # that did produce stays NA, as a gap to be seen rather than absorbed.
-.gn_zero_litter_without_production <- function(rows, column) {
+.gn_zero_litter_no_prod <- function(rows, column) {
   if (
     column != "litterfall_c_mgc_ha_yr" ||
       !rlang::has_name(rows, "npp_c_mgc_ha_yr")
@@ -881,7 +881,7 @@ build_grass_natural_carbon_inputs <- function(
       plant_c = pmax(.data$npp_c_mgc_ha_yr - .data$grazed_c, 0),
       excreta_c = dplyr::coalesce(.data$excreta_c_mgc_ha_yr, 0)
     ) |>
-    .gn_warn_grazing_over_production(d$land_use)
+    .gn_warn_grazing_over_prod(d$land_use)
 }
 
 # Grassland hectares per CELL, for weighting the floored-carbon report. The
@@ -912,7 +912,7 @@ build_grass_natural_carbon_inputs <- function(
 # rather than absorbing it silently. A large share here means the grazing
 # estimate and the production layer disagree, which is a finding, not a
 # rounding.
-.gn_warn_grazing_over_production <- function(rows, land_use = NULL) {
+.gn_warn_grazing_over_prod <- function(rows, land_use = NULL) {
   over <- rows$grazed_c > rows$npp_c_mgc_ha_yr
   if (!any(over, na.rm = TRUE)) {
     return(rows)
@@ -1142,7 +1142,7 @@ build_grass_natural_carbon_inputs <- function(
 # the charged hectares give up equals the polity's grass intake carbon. It is
 # the removal BEFORE the zero floor, which is the quantity the divisor
 # controls; how much of it a cell cannot actually give up is
-# `.gn_warn_grazing_over_production()`'s report, a separate defect. A relative
+# `.gn_warn_grazing_over_prod()`'s report, a separate defect. A relative
 # tolerance, because the density is a division; polities whose charged
 # grassland area is zero are excluded (they have nowhere to take it from).
 .gn_check_grazed_mass <- function(density, grazed_c, charged_area, basis) {
@@ -1237,7 +1237,7 @@ build_grass_natural_carbon_inputs <- function(
 # module into the pin. A grassland stand absent from the cell (no stand
 # fraction) gets zero weight, so a nominal zero-NPP band does not dilute the
 # productive stand's density; when no stand carries a fraction the density is a
-# simple mean (see .gn_wmean).
+# simple mean (see .ci_wmean).
 .gn_grassland_net <- function(npp, harvestc, stand_frac) {
   npp_g <- .gn_grassland_pft_values(npp, "value")
   harv_g <- .gn_grassland_pft_values(harvestc, "harvest")
@@ -1259,8 +1259,8 @@ build_grass_natural_carbon_inputs <- function(
     # real stand; drop it so it neither weights nor mean-dilutes the density.
     dplyr::filter(.data$stand_frac > 0 | .data$net_c > 0) |>
     dplyr::summarise(
-      npp_c_mgc_ha_yr = .gn_wmean(.data$gross_c, .data$stand_frac) * 0.01,
-      net_c_mgc_ha_yr = .gn_wmean(.data$net_c, .data$stand_frac) * 0.01,
+      npp_c_mgc_ha_yr = .ci_wmean(.data$gross_c, .data$stand_frac) * 0.01,
+      net_c_mgc_ha_yr = .ci_wmean(.data$net_c, .data$stand_frac) * 0.01,
       .by = c("lon", "lat", "year")
     )
 }
@@ -1486,13 +1486,6 @@ build_grass_natural_carbon_inputs <- function(
   v
 }
 
-.gn_wmean <- function(value, weight) {
-  if (sum(weight) == 0) {
-    return(mean(value))
-  }
-  sum(value * weight) / sum(weight)
-}
-
 # Grid output keeps the per-cell per-class rows; polity output aggregates to
 # (area_code, year, land_use) area-weighting the per-hectare densities by the
 # matching land-use area so total carbon mass is conserved. A class absent from
@@ -1519,15 +1512,15 @@ build_grass_natural_carbon_inputs <- function(
     ) |>
     dplyr::mutate(class_area_ha = dplyr::coalesce(.data$class_area_ha, 0)) |>
     dplyr::summarise(
-      c_input_mgc_ha_yr = .gn_wmean(
+      c_input_mgc_ha_yr = .ci_wmean(
         .data$c_input_mgc_ha_yr,
         .data$class_area_ha
       ),
-      # Carbon-weighted, matching `.ci_wmean()` on the cropland path: taking
+      # Carbon-weighted, matching the cropland path: taking
       # the first cell's fraction was harmless only while natural land carried
       # one global constant, and wrong for grassland, whose fraction is already
       # a per-cell blend of weed and excreta carbon.
-      humified_fraction = .gn_wmean(
+      humified_fraction = .ci_wmean(
         .data$humified_fraction,
         .data$c_input_mgc_ha_yr * .data$class_area_ha
       ),
@@ -1591,17 +1584,5 @@ build_grass_natural_carbon_inputs <- function(
     dt[is.finite(stand_frac) & stand_frac > 0]
   })
   data.table::rbindlist(parts)
-}
-
-# The carbon path's shared polycell support (see `.carbon_cell_support()` in
-# R/spatial_support.R), so the cells this path attaches polities to are exactly
-# the cells `read_luh2_landuse()` measured its areas on.
-.gn_read_country_grid <- function(geographic_key = NULL) {
-  .carbon_cell_support(geographic_key = geographic_key)
-}
-
-# Per-cell grassland (and other class) areas from LUH2 v2h.
-.gn_read_land_use <- function(years = NULL) {
-  read_luh2_landuse(resolution = "grid", years = years)
 }
 # nolint end

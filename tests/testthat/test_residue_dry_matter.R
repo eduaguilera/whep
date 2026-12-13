@@ -18,6 +18,7 @@
 }
 
 testthat::test_that(".residue_feed_kgdm is the dry matter of the feed itself", {
+  testthat::skip_if_not_installed("pointblank")
   res <- .residue_dm_fixture()
   out <- whep:::.residue_feed_kgdm(res)
 
@@ -48,6 +49,7 @@ testthat::test_that(".residue_feed_kgdm is the dry matter of the feed itself", {
 })
 
 testthat::test_that(".residue_feed_kgdm leaves Firewood and empty input out", {
+  testthat::skip_if_not_installed("pointblank")
   res <- .residue_dm_fixture() |>
     dplyr::mutate(item_cbs_code_residue = 2107L)
   out <- whep:::.residue_feed_kgdm(res)

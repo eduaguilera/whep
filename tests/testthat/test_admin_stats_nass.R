@@ -18,9 +18,6 @@
 # - a suppressed `(D)` value and two OTHER STATES (FIPS 98) residual rows;
 # - PRODUCTION in bushels, YIELD in bushels per acre and a PRICE RECEIVED
 #   row, which the reader must refuse rather than convert.
-#
-# The package's NAMESPACE is not regenerated in this wave, so the exported
-# reader is reached as `whep:::read_admin_stats_nass()` rather than `whep::`.
 
 nass_fixture <- function() {
   testthat::test_path("fixtures", "nass_qs_sample.txt")
@@ -39,11 +36,11 @@ nass_local_dump <- function(env = parent.frame()) {
 }
 
 nass_crops <- function(...) {
-  suppressWarnings(whep:::read_admin_stats_nass("crops", ...))
+  suppressWarnings(whep::read_admin_stats_nass("crops", ...))
 }
 
 nass_animals <- function(...) {
-  suppressWarnings(whep:::read_admin_stats_nass("animals", ...))
+  suppressWarnings(whep::read_admin_stats_nass("animals", ...))
 }
 
 # ---- Fixture parsing ---------------------------------------------------
@@ -367,11 +364,11 @@ testthat::test_that("a series matching no row warns by name", {
   # NASS publishes the annual hog inventory on 1 December, so the January
   # default matches nothing. The warning is what keeps that visible.
   testthat::expect_warning(
-    whep:::read_admin_stats_nass("animals"),
+    whep::read_admin_stats_nass("animals"),
     "HOGS - INVENTORY"
   )
   testthat::expect_no_warning(
-    whep:::read_admin_stats_nass(
+    whep::read_admin_stats_nass(
       "animals",
       short_desc = "CATTLE, INCL CALVES - INVENTORY"
     )
@@ -490,11 +487,11 @@ testthat::test_that("an unset WHEP_NASS_DIR aborts naming the script", {
   withr::local_envvar(WHEP_NASS_DIR = "")
 
   testthat::expect_error(
-    whep:::read_admin_stats_nass("crops"),
+    whep::read_admin_stats_nass("crops"),
     "WHEP_NASS_DIR"
   )
   testthat::expect_error(
-    whep:::read_admin_stats_nass("crops"),
+    whep::read_admin_stats_nass("crops"),
     "download_nass\\.R"
   )
 })
@@ -502,14 +499,14 @@ testthat::test_that("an unset WHEP_NASS_DIR aborts naming the script", {
 # ---- Argument validation and the example fixture ------------------------
 
 testthat::test_that("domain and agg_level are closed vocabularies", {
-  testthat::expect_error(whep:::read_admin_stats_nass("livestock"))
+  testthat::expect_error(whep::read_admin_stats_nass("livestock"))
   testthat::expect_error(
-    whep:::read_admin_stats_nass("crops", agg_level = "STATE OR COUNTY")
+    whep::read_admin_stats_nass("crops", agg_level = "STATE OR COUNTY")
   )
 })
 
 testthat::test_that("example = TRUE returns the documented shape", {
-  example <- whep:::read_admin_stats_nass(example = TRUE)
+  example <- whep::read_admin_stats_nass(example = TRUE)
   nass_local_dump()
   real <- nass_crops()
 

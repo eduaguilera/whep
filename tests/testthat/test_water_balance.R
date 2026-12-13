@@ -2,9 +2,9 @@
 # collection, which on these few-cell fixtures costs more than the build itself
 # and changes no value (whep#1349). The guard test below checks that the
 # package still collects once per build.
-.socd_real_collect_garbage <- whep:::.socd_collect_garbage
+.socd_real_collect_garbage <- whep:::.collect_garbage
 testthat::local_mocked_bindings(
-  .socd_collect_garbage = function() invisible(NULL),
+  .collect_garbage = function() invisible(NULL),
   .package = "whep"
 )
 
@@ -41,6 +41,7 @@ testthat::local_mocked_bindings(
 }
 
 testthat::test_that("build_water_balance closes the water budget exactly", {
+  testthat::skip_if_not_installed("pointblank")
   wb <- whep::build_water_balance(example = TRUE)
 
   resid <- wb$water_input_mm -
@@ -85,6 +86,7 @@ testthat::test_that("residual drainage still closes the 4-term budget", {
 })
 
 testthat::test_that("example exposes footprint columns and prec+irrig split", {
+  testthat::skip_if_not_installed("pointblank")
   wb <- whep::build_water_balance(example = TRUE)
 
   pointblank::expect_col_exists(
@@ -103,6 +105,7 @@ testthat::test_that("example exposes footprint columns and prec+irrig split", {
 })
 
 testthat::test_that("get_soc_climate_drivers returns monthly climate drivers", {
+  testthat::skip_if_not_installed("pointblank")
   drv <- whep::get_soc_climate_drivers(example = TRUE)
   pointblank::expect_col_exists(
     drv,
@@ -160,6 +163,7 @@ testthat::test_that("get_soc_climate_drivers returns monthly climate drivers", {
 }
 
 testthat::test_that("get_soc_climate_drivers wires CRU temp + prec+irrig-PET", {
+  testthat::skip_if_not_installed("pointblank")
   drv <- .wb_shared("get_soc_climate_drivers", data = .socd_synthetic())
   pointblank::expect_col_exists(
     drv,
@@ -269,6 +273,7 @@ testthat::test_that("SOC drivers feed a plausible HSOC modifier", {
 })
 
 testthat::test_that("SOC drivers emit the Century and AMG climate columns", {
+  testthat::skip_if_not_installed("pointblank")
   drv <- .wb_shared("get_soc_climate_drivers", data = .socd_synthetic())
   pointblank::expect_col_exists(
     drv,
@@ -310,6 +315,7 @@ testthat::test_that("SOC drivers drive non-neutral Century and AMG modifiers", {
 })
 
 testthat::test_that("SOC drivers emit the ICBM moisture columns", {
+  testthat::skip_if_not_installed("pointblank")
   drv <- .wb_shared("get_soc_climate_drivers", data = .socd_synthetic())
   pointblank::expect_col_exists(
     drv,
@@ -417,6 +423,7 @@ testthat::test_that("get_soc_climate_drivers reads real CRU for a few cells", {
 })
 
 testthat::test_that("polity resolution aggregates by year and area_code", {
+  testthat::skip_if_not_installed("pointblank")
   grid <- whep::build_water_balance(resolution = "grid", example = TRUE)
   pol <- whep::build_water_balance(resolution = "polity", example = TRUE)
 
@@ -468,6 +475,7 @@ testthat::test_that("residual drainage refuses total_minus_seepage runoff", {
 # plus irrigation equals AET plus runoff plus seepage plus the storage change.
 # .wb_synthetic_monthly() lives in helper_water_balance.R.
 testthat::test_that("real-path 4-term budget closes within 1% (runoff included)", {
+  testthat::skip_if_not_installed("pointblank")
   syn <- .wb_synthetic_monthly()
   wb <- suppressWarnings(
     whep::build_water_balance(data = syn$inputs, example = FALSE)
@@ -622,6 +630,7 @@ testthat::test_that("real-path rejects an invalid drainage method", {
 })
 
 testthat::test_that("real-path exposes prec/irrig split and footprint cols", {
+  testthat::skip_if_not_installed("pointblank")
   syn <- .wb_synthetic_monthly()
   wb <- suppressWarnings(
     whep::build_water_balance(data = syn$inputs, example = FALSE)
@@ -747,6 +756,7 @@ testthat::test_that("an unknown or unnameable band aborts", {
 })
 
 testthat::test_that("polity resolution carries the new footprint columns", {
+  testthat::skip_if_not_installed("pointblank")
   pol <- whep::build_water_balance(resolution = "polity", example = TRUE)
   pointblank::expect_col_exists(
     pol,
@@ -1151,6 +1161,7 @@ testthat::test_that("the validity warning names the count and the codes", {
 })
 
 testthat::test_that("flag marks exactly the out-of-span rows", {
+  testthat::skip_if_not_installed("pointblank")
   testthat::expect_warning(
     wb <- .wb_validity_call(resolution = "polity", polity_validity = "flag"),
     "kept and flagged"
@@ -2013,7 +2024,7 @@ testthat::test_that("a SOC driver build still collects garbage once", {
   # still makes it, once per build, after the pin is released.
   calls <- 0L
   testthat::local_mocked_bindings(
-    .socd_collect_garbage = function() {
+    .collect_garbage = function() {
       calls <<- calls + 1L
       invisible(NULL)
     },

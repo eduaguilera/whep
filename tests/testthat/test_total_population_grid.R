@@ -189,34 +189,37 @@ testthat::test_that("unfolded Sudan codes keep separate WPP totals", {
   )
 })
 
-testthat::test_that("grid codes folded into one WPP bucket share its total", {
-  testthat::local_mocked_bindings(
-    .cell_polity_bucket_lookup = function() {
-      tibble::tibble(
-        area_code = c(276L, 277L),
-        polity_area_code = c(206L, 206L)
-      )
-    },
-    .package = "whep"
-  )
+testthat::test_that("distinct polities are never silently folded into a predecessor bucket", {
+  # Policy 2 & Policy 3: Sudan (SDN-2011-2025) and South Sudan (SSD-2011-2025)
+  # run natively on polity_code and do not collapse into former Sudan
+  # (SUD-1956-2011).
   cell_polity <- tibble::tribble(
-    ~lon,  ~lat, ~area_code,
-    30.25, 15.25, 276L,
-    31.25, 7.25,  277L
+    ~lon,  ~lat,  ~polity_code,
+    30.25, 15.25, "SDN-2011-2025",
+    31.25, 7.25,  "SSD-2011-2025"
   )
   hyde <- tibble::tribble(
     ~lon,  ~lat,  ~year, ~popc,
     30.25, 15.25, 2012L, 3000,
     31.25, 7.25,  2012L, 1000
   )
-  wpp <- tibble::tibble(year = 2012L, area_code = 206L, population = 4e7)
-  out <- whep::build_total_population_grid(
-    years = 2012L,
-    data = list(cell_polity = cell_polity, wpp = wpp, hyde = hyde)
+  wpp_former <- tibble::tibble(
+    year = 2012L,
+    polity_code = "SUD-1956-2011",
+    population = 4e7
   )
+  out <- suppressWarnings(whep::build_total_population_grid(
+    years = 2012L,
+    data = list(cell_polity = cell_polity, wpp = wpp_former, hyde = hyde)
+  ))
+  testthat::expect_equal(nrow(out), 0L)
   testthat::expect_equal(
-    out$population[match(c(276L, 277L), out$area_code)],
-    c(3e7, 1e7)
+    attr(out, "coverage")$unplaced$polity_code,
+    "SUD-1956-2011"
+  )
+  testthat::expect_setequal(
+    attr(out, "coverage")$unmatched_hyde$polity_code,
+    c("SDN-2011-2025", "SSD-2011-2025")
   )
 })
 
@@ -230,7 +233,7 @@ testthat::test_that("a WPP total with no HYDE pattern is reported, not dropped",
     "no HYDE population pattern"
   )
   unplaced <- attr(out, "coverage")$unplaced
-  testthat::expect_equal(unplaced$bucket, 132L)
+  testthat::expect_equal(unplaced$polity_code, "MDV-1800-2025")
   testthat::expect_equal(unplaced$wpp_population, 3e5)
 })
 
@@ -319,4 +322,65 @@ testthat::test_that("build_total_population_grid example fixture is schema-compl
     c("lon", "lat", "area_code", "year", "population", "reporting_polity_code")
   )
   pointblank::expect_col_vals_gt(out, "population", 0)
+})
+
+testthat::test_that("build_total_population_grid runs natively on pure polity_code with exact parity", {
+  pol_map <- c("203" = "ESP-1800-2025", "68" = "FRA-1919-2025")
+  cell_pol <- .tp_cell_polity() |>
+    dplyr::mutate(
+      polity_code = unname(pol_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  wpp_pol <- .tp_wpp() |>
+    dplyr::mutate(
+      polity_code = unname(pol_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+
+  years <- c(2000L, 2004L, 2010L, 2013L)
+  out_area <- suppressMessages(.tp_build(years)) |>
+    dplyr::arrange(
+      .data$year,
+      .data$lon,
+      .data$lat,
+      .data$reporting_polity_code
+    )
+  out_pol <- suppressMessages(whep::build_total_population_grid(
+    years = years,
+    data = list(cell_polity = cell_pol, wpp = wpp_pol, hyde = .tp_hyde())
+  )) |>
+    dplyr::arrange(.data$year, .data$lon, .data$lat, .data$polity_code)
+
+  testthat::expect_true("polity_code" %in% names(out_pol))
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_identical(
+    out_pol$polity_code,
+    out_area$reporting_polity_code
+  )
+  testthat::expect_identical(out_pol$lon, out_area$lon)
+  testthat::expect_identical(out_pol$lat, out_area$lat)
+  testthat::expect_identical(out_pol$year, out_area$year)
+  testthat::expect_equal(
+    out_pol$population,
+    out_area$population,
+    tolerance = 1e-12
+  )
+
+  # Conservation invariant: every polity-year sums back to its WPP total.
+  totals <- out_pol |>
+    dplyr::summarise(
+      population = sum(.data$population),
+      .by = c("year", "polity_code")
+    ) |>
+    dplyr::inner_join(
+      wpp_pol,
+      by = c("year", "polity_code"),
+      suffix = c("", "_wpp")
+    )
+  testthat::expect_equal(nrow(totals), 8L)
+  testthat::expect_equal(
+    totals$population,
+    totals$population_wpp,
+    tolerance = 1e-12
+  )
 })

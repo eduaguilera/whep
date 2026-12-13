@@ -110,6 +110,7 @@ testthat::test_that("a year outside the file's coverage is refused", {
   var = "litfallc_nv",
   since = NULL
 ) {
+  testthat::skip_if_not_installed("ncdf4")
   lon <- ncdf4::ncdim_def("lon", "degrees_east", seq_len(nlon) - 0.25)
   lat <- ncdf4::ncdim_def("lat", "degrees_north", seq_len(nlat) - 0.25)
   tm <- if (is.null(since)) {
