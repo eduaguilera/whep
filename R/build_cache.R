@@ -191,8 +191,17 @@ whep_clear_cache <- function() {
     !is.null(years) &&
       exists("primary_prod", envir = .build_cache, inherits = FALSE)
   ) {
-    cli::cli_alert_info("Using cached primary_prod.")
-    return(get0("primary_prod", envir = .build_cache, inherits = FALSE))
+    cached <- get0("primary_prod", envir = .build_cache, inherits = FALSE)
+    if (
+      is.data.frame(cached) &&
+        nrow(cached) > 0L &&
+        rlang::has_name(cached, "year") &&
+        min(years, na.rm = TRUE) >= min(cached$year, na.rm = TRUE) &&
+        max(years, na.rm = TRUE) <= max(cached$year, na.rm = TRUE)
+    ) {
+      cli::cli_alert_info("Using cached primary_prod.")
+      return(cached)
+    }
   }
   .cache_get(
     .cache_key("primary_prod", years),

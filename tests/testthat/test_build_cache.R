@@ -248,4 +248,12 @@ test_that("a scoped primary_prod request reuses a cached full-range build", {
   expect_equal(calls, list(NULL))
   expect_equal(nrow(full), 3L)
   expect_equal(scoped$year, c(2014L, 2015L))
+
+  # An out-of-range request must not silently truncate against the cached span.
+  out_of_range <- suppressMessages(
+    whep::get_primary_production(years = 2024:2025)
+  )
+  expect_equal(length(calls), 2L)
+  expect_equal(calls[[2L]], 2024:2025)
+  expect_equal(nrow(out_of_range), 0L)
 })

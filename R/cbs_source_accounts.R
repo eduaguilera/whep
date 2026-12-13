@@ -26,7 +26,7 @@
       source_item_code = src$item_cbs_code[0L],
       source_element = character(),
       source_unit = character(),
-      source_value = numeric(),
+      source_value = src$value[0L],
       fao_flag = character(),
       reporting_polity_code = character(),
       source_alias = character(),
@@ -64,7 +64,7 @@
     source_element = sub$element,
     source_unit = as.character(sub$unit),
     source_value = sub$value,
-    fao_flag = sub$fao_flag,
+    fao_flag = as.character(sub$fao_flag),
     reporting_polity_code = sub$polity_code,
     source_alias = rep(pin_alias, n_rows),
     source_stock_convention = data.table::fifelse(
@@ -314,6 +314,7 @@
     empty <- tibble::as_tibble(sub) |>
       .add_reporting_polity_columns() |>
       ensure_columns(tibble::tibble(fao_flag = character()))
+    empty$value <- numeric()
     return(dplyr::select(
       empty,
       "year",

@@ -313,3 +313,18 @@ test_that("raw provenance preserves the publisher's domestic supply", {
   # This original comparator must not replace calibrated physical use.
   expect_false("domestic_supply" %in% whep:::.cbs_account_elements())
 })
+
+test_that(".cbs_input_account_records coerces logical all-NA fao_flag to character", {
+  raw <- tibble::tibble(
+    year = 2020L,
+    area_code = 203L,
+    item_cbs_code = 2511L,
+    element = "Losses",
+    unit = "1000 t",
+    value = 10,
+    fao_flag = NA
+  )
+  rec <- whep:::.cbs_input_account_records(raw, "faostat-fbs-new")
+  expect_type(rec$fao_flag, "character")
+  expect_true(is.na(rec$fao_flag))
+})
