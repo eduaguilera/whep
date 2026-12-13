@@ -7,7 +7,8 @@
 get_wide_cbs(
   years = NULL,
   trade_recovery = .cbs_trade_recovery_choices(),
-  example = FALSE
+  example = FALSE,
+  options = NULL
 )
 }
 \arguments{
@@ -29,6 +30,11 @@ so asking for one never serves the other's result.}
 \item{example}{If \code{TRUE}, return a small example output without
 downloading remote data. Default is \code{FALSE}. The example is the same
 fixture under either \code{trade_recovery}.}
+
+\item{options}{Optional policy and methodology options created by
+\code{\link[=cbs_options]{cbs_options()}}. When \code{NULL} (default), uses
+\code{cbs_options(trade_recovery = trade_recovery)} and keeps the default cache
+slot names unchanged. Non-default options get their own cache slots.}
 }
 \value{
 A tibble with the commodity balance sheet data in wide format.

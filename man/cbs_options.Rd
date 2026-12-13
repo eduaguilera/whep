@@ -20,7 +20,12 @@ cbs_options(
   tobacco_leaf_use = .tobacco_leaf_use_choices(),
   fbs_trade_basis = .fbs_trade_basis_choices(),
   residue_backcast = .cbs_residue_backcast_choices(),
-  method_cbs_account = c("source", "balance_residual")
+  method_cbs_account = c("source", "balance_residual"),
+  method_balance = .cbs_method_balance_choices(),
+  backcast_method = .cbs_backcast_method_choices(),
+  combine_mode = .cbs_combine_mode_choices(),
+  reconcile_mirror = FALSE,
+  include_uncertainty = FALSE
 )
 }
 \arguments{
@@ -611,6 +616,51 @@ moves 2,945 production keys at 2015-2020 (49.4 Mt in absolute value, net
 -35 Mt of 132,479 Mt). For example, Indonesia's 2015 wheat goes from
 1,984 kt to none, and Malaysia's 2020 palm kernel oil from 760 kt to
 2,178 kt.}
+
+\item{method_balance}{Final supply-use balancing method. One of \code{"legacy"}
+(default), \code{"stone_byron_discrepancy"}, or \code{"stone_byron_exact"}.
+\itemize{
+\item \code{"legacy"} keeps the existing sequential balancing in
+\code{.cbs_final_balance()} (\code{0.00e+00} change to default outputs).
+\item \code{"stone_byron_discrepancy"} reconciles each \verb{(year, polity, item)} row
+with \code{\link[=reconcile_cbs_balances]{reconcile_cbs_balances()}} (\code{closure = "discrepancy"}), weighting
+adjustments by observation reliability (flag/source provenance and any
+propagated \code{value_sd_log}) and recording an explicit signed
+\code{balance_discrepancy} element alongside \code{method_balance}.
+\item \code{"stone_byron_exact"} runs the same bounded variance-weighted GLS
+reconciliation with \code{closure = "exact"} (\code{balance_discrepancy == 0}).
+}
+
+Measured on a real 2010-2013 build (80,617 keys, \code{method_cbs_account = "source"}): \code{abs(balance_discrepancy)} falls from 998.12 Mt (\code{"legacy"})
+to 133.96 Mt (\code{"stone_byron_discrepancy"}, -86.6\%) and 0.00 Mt
+(\code{"stone_byron_exact"}), with 100\% accounting closure under all three;
+official \code{"A"} cells move by a median 0.004\% (12.82 Mt total under
+\code{"stone_byron_discrepancy"}, 25.19 Mt under \code{"stone_byron_exact"}).}
+
+\item{backcast_method}{Pre-1961 historical destiny backcasting method passed
+to \code{.cbs_extend_historical()}. One of \code{"legacy"} (default) or
+\code{"ssm_proxy"} (state-space proxy backcasting with income-adjusted
+population drivers and robust 1961-1965 anchoring). Measured on a real
+1955-1965 build, \code{"ssm_proxy"} adds 17,828 pre-1961 rows (2,805 keys) and
+leaves 1961-1965 totals unchanged.}
+
+\item{combine_mode}{Multi-source consolidation mode passed to
+\code{.cbs_combine_sources()}. One of \code{"priority"} (default, vintage hierarchy
+with \code{0.00e+00} change) or \code{"precision"} (inverse-variance log-scale
+pooling with \code{method_consolidation} and \code{conflict_flag}).}
+
+\item{reconcile_mirror}{Logical scalar. If \code{FALSE} (default), trade
+imputation uses unilateral reporter totals (\code{faostat-trade-totals} plus
+\code{fishstat-trade}). If \code{TRUE}, reconciles bilateral trade mirrors through
+\code{\link[=reconcile_trade_matrix]{reconcile_trade_matrix()}} (\code{.cbs_reconcile_bilateral_trade()}) before
+trade recovery and imputation, attaching \code{trade_mirror_summary} and
+\code{trade_mirror_residuals} attributes.}
+
+\item{include_uncertainty}{Logical scalar. If \code{FALSE} (default), returns the
+lean standard CBS schema. If \code{TRUE}, propagates opt-in per-row uncertainty
+columns (\code{imputation_status}, \code{value_sd_log}, \code{value_lower}, and
+\code{value_upper}, 90\% log-normal intervals) from source consolidation,
+historical backcasting, and flag/source provenance.}
 }
 \value{
 A validated list of class \code{"whep_cbs_options"}.
@@ -618,7 +668,7 @@ A validated list of class \code{"whep_cbs_options"}.
 \description{
 Groups the policy and methodology switches for \code{\link[=build_commodity_balances]{build_commodity_balances()}}
 into a validated options object so callers pass one structured argument
-instead of 17 individual flags.
+instead of 21 individual flags.
 }
 \examples{
 cbs_options()
