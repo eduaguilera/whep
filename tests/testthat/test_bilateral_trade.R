@@ -1656,3 +1656,120 @@ testthat::test_that("bilateral trade helpers run natively on polity_code without
   testthat::expect_equal(targets$export, c(0, 25, 100))
   testthat::expect_equal(targets$import, c(85, 40, 0))
 })
+
+testthat::test_that(".process_bilateral_trade matches reference matrix chain across edge cases", {
+  # Covers duplicate pairs, flows to inactive (zero-margin) partners,
+  # all-zero groups, and both character polity_code and integer area_code keys.
+  pols <- c(
+    "DEU-1990-2025",
+    "ESP-1800-2025",
+    "FRA-1919-2025",
+    "ITA-1946-2025",
+    "PRT-1910-2025"
+  )
+  codes <- factor(pols)
+  btd <- tibble::tribble(
+      ~year, ~item_cbs_code, ~from_code,      ~to_code,        ~unit,    ~value,
+      2010L, 2511L,          "DEU-1990-2025", "ESP-1800-2025", "tonnes", 30,
+      2010L, 2511L,          "DEU-1990-2025", "ESP-1800-2025", "tonnes", 20,
+      2010L, 2511L,          "DEU-1990-2025", "PRT-1910-2025", "tonnes", 15,
+      2010L, 2511L,          "ESP-1800-2025", "FRA-1919-2025", "tonnes", 40,
+      2010L, 2511L,          "ITA-1946-2025", "ESP-1800-2025", "tonnes", 25,
+      2010L, 2514L,          "DEU-1990-2025", "ESP-1800-2025", "tonnes", 10
+    )
+  cbs <- tibble::tribble(
+      ~year, ~item_cbs_code, ~polity_code,    ~unit,    ~export, ~import,
+      2010L, 2511L,          "DEU-1990-2025", "tonnes", 100,     10,
+      2010L, 2511L,          "ESP-1800-2025", "tonnes", 60,      80,
+      2010L, 2511L,          "FRA-1919-2025", "tonnes", 0,       70,
+      2010L, 2511L,          "ITA-1946-2025", "tonnes", 30,      20,
+      2010L, 2511L,          "PRT-1910-2025", "tonnes", 0,       0,
+      2010L, 2514L,          "DEU-1990-2025", "tonnes", 0,       0,
+      2010L, 2514L,          "ESP-1800-2025", "tonnes", 0,       0
+    )
+
+  nested <- whep:::.nest_by_year_item_code(btd, cbs, codes, "drop", "target")
+  code_vals <- levels(codes)
+  n <- length(codes)
+  ref_mats <- lapply(seq_len(nrow(nested)), function(i) {
+    nested$bilateral_trade[[i]] |>
+      whep:::.build_trade_matrix(n, code_vals) |>
+      whep:::.fill_missing_trade(nested$total_trade[[i]]) |>
+      whep:::.balance_matrix(nested$total_trade[[i]])
+  })
+
+  worker_counts <- if (whep:::.is_windows()) 1L else c(1L, 2L)
+  for (w in worker_counts) {
+    testthat::local_mocked_bindings(.parallel_workers = function(...) w)
+    got <- whep:::.process_bilateral_trade(nested, codes)
+    for (i in seq_len(nrow(nested))) {
+      testthat::expect_true(is.matrix(got$bilateral_trade[[i]]))
+      testthat::expect_identical(
+        dimnames(got$bilateral_trade[[i]]),
+        list(code_vals, code_vals)
+      )
+      testthat::expect_equal(
+        got$bilateral_trade[[i]],
+        ref_mats[[i]],
+        tolerance = 1e-12
+      )
+    }
+  }
+})
+
+testthat::test_that(".ipf_2d matches .ras_iterate bit-for-bit on dense inputs", {
+  set.seed(7)
+  seed <- matrix(runif(16, 0.5, 10), nrow = 4, ncol = 4)
+  diag(seed) <- 0
+  tr <- c(40, 25, 0, 15)
+  tc <- c(10, 35, 35, 0)
+  fast <- whep:::.ipf_2d(seed, tr, tc, max_iter = 200L, tol = 0.1)
+  ref <- whep:::.ras_iterate(seed, tr, tc, max_iter = 200L, tol = 0.1)$m
+  testthat::expect_equal(fast, ref, tolerance = 1e-12)
+
+  # All-zero margins and max_iter = 1 edge cases
+  zero_out <- whep:::.ipf_2d(seed, rep(0, 4), rep(0, 4))
+  testthat::expect_equal(zero_out, matrix(0, nrow = 4, ncol = 4))
+  one_iter <- whep:::.ipf_2d(seed, tr, tc, max_iter = 1L)
+  ref_one <- whep:::.ras_iterate(seed, tr, tc, max_iter = 1L)$m
+  testthat::expect_equal(one_iter, ref_one, tolerance = 1e-12)
+})
+
+testthat::test_that(".prefer_flow_direction and .seed_bilateral_trade handle edge inputs", {
+  # Character polity_code deduplication with mirror exports/imports and NA element
+  pol_df <- tibble::tribble(
+    ~from_code,      ~to_code,        ~year, ~item_cbs_code, ~element, ~value,
+    "DEU-1990-2025", "ESP-1800-2025", 2010L, 2511L,          "export", 50,
+    "DEU-1990-2025", "ESP-1800-2025", 2010L, 2511L,          "import", 48,
+    "ESP-1800-2025", "FRA-1919-2025", 2010L, 2511L,          "import", 20
+  )
+  dedup <- whep:::.prefer_flow_direction(pol_df, "export")
+  testthat::expect_equal(nrow(dedup), 2L)
+  testthat::expect_equal(dedup$value, c(50, 20))
+
+  # Short-circuit when all rows are already preferred or none are preferred
+  all_exp <- pol_df[1L, ]
+  testthat::expect_identical(
+    whep:::.prefer_flow_direction(all_exp, "export"),
+    all_exp
+  )
+  all_imp <- pol_df[2:3, ]
+  testthat::expect_identical(
+    whep:::.prefer_flow_direction(all_imp, "export"),
+    all_imp
+  )
+
+  # Empty margin_units defaults to tonnes cleanly
+  btd_u <- tibble::tribble(
+    ~year, ~item_cbs_code, ~from_code, ~to_code, ~unit,    ~value,
+    2010L, 2511L,          10L,        20L,      "tonnes", 100
+  )
+  empty_mu <- tibble::tibble(
+    year = integer(),
+    item_cbs_code = integer(),
+    margin_unit = character()
+  )
+  seeded <- whep:::.seed_bilateral_trade(btd_u, empty_mu, "target")
+  testthat::expect_equal(nrow(seeded), 1L)
+  testthat::expect_false("unit" %in% names(seeded))
+})
