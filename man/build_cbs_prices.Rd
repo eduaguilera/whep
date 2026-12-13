@@ -8,7 +8,12 @@ build_cbs_prices(
   cbs,
   trade_prices = NULL,
   residue_price_factor = 0.1,
-  example = FALSE
+  example = FALSE,
+  imputation_method = c("legacy", "monotone_cubic", "kalman_llt", "ssm_peer"),
+  max_gap = Inf,
+  max_jump = Inf,
+  breaks = NULL,
+  include_uncertainty = FALSE
 )
 }
 \arguments{
@@ -23,6 +28,28 @@ compared to the product. Default \code{0.1}.}
 
 \item{example}{Logical. If \code{TRUE}, return a small example tibble.
 Default \code{FALSE}.}
+
+\item{imputation_method}{Character scalar selecting the price gap-filling
+method for both palm-kernel ratio back-filling and final CBS price
+interpolation. One of \code{"legacy"} (default; \code{\link[=fill_linear]{fill_linear()}}, bitwise
+identical to prior releases), \code{"monotone_cubic"}, \code{"kalman_llt"}, or
+\code{"ssm_peer"} (commodity-group peer-drift state-space model via
+\code{\link[=impute_whep_panel]{impute_whep_panel()}}). Raw observed prices are never modified (Policy 8).}
+
+\item{max_gap}{Numeric scalar maximum calendar-year interior gap or
+extrapolation distance allowed to be filled. Default \code{Inf} (unbounded).}
+
+\item{max_jump}{Numeric scalar (\verb{>= 1} or \code{Inf}) maximum allowed
+multiplicative ratio between bracketing anchors of an interior gap.
+Default \code{Inf} (unbounded).}
+
+\item{breaks}{Optional numeric vector of finite regime boundary years across
+which interpolation and carry-forward/backward do not bridge. Default
+\code{NULL}.}
+
+\item{include_uncertainty}{Logical scalar. If \code{FALSE} (default), return the
+standard 4-column schema. If \code{TRUE}, append Policy 8 metadata columns
+(\code{imputation_status}, \code{value_sd_log}, \code{value_lower}, \code{value_upper}).}
 }
 \value{
 A tibble with columns:
@@ -31,6 +58,8 @@ A tibble with columns:
 \item \code{element}: \code{"import"} or \code{"export"}.
 \item \code{item_cbs_code}: Numeric CBS item code.
 \item \code{price}: Price in KDollars per tonne.
+\item When \code{include_uncertainty = TRUE}: \code{imputation_status}, \code{value_sd_log},
+\code{value_lower}, and \code{value_upper}.
 }
 }
 \description{

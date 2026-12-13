@@ -14,7 +14,12 @@ build_fao_arable_fallow_extension(
   temp_grassland_basis = c("modelled", "modelled_then_fao", "fao_official", "fao_all",
     "none"),
   fodder_gap = c("as_reported", "carry_forward", "drop"),
-  unsupported_target = c("unallocated", "zero", "drop", "abort")
+  unsupported_target = c("unallocated", "zero", "drop", "abort"),
+  imputation_method = c("legacy", "monotone_cubic", "kalman_llt", "ssm_peer"),
+  max_gap = Inf,
+  max_jump = Inf,
+  breaks = NULL,
+  include_uncertainty = FALSE
 )
 }
 \arguments{
@@ -78,6 +83,29 @@ land target has no crop row of the matching kind to carry it.
 row, \code{"zero"} lets the unreconcilable target contribute no land, \code{"drop"}
 removes the whole affected polity-year, and \code{"abort"} refuses to continue
 (the behaviour before whep#1026). See the unsupported-target section.}
+
+\item{imputation_method}{Character scalar selecting the imputation model
+used when \code{fodder_gap = "carry_forward"} (and forwarded to
+\code{\link[=get_arable_permanent_land]{get_arable_permanent_land()}} when \code{arable_permanent} is \code{NULL}). One of
+\code{"legacy"} (default; carry-forward via \code{\link[=fill_linear]{fill_linear()}}, bitwise identical
+to prior releases), \code{"monotone_cubic"}, \code{"kalman_llt"}, or \code{"ssm_peer"}
+(regional peer-drift state-space model via \code{\link[=impute_whep_panel]{impute_whep_panel()}}). Raw
+observed fodder rows are never overwritten (Policy 8).}
+
+\item{max_gap}{Numeric scalar maximum calendar-year gap or carry-forward
+horizon allowed when \code{fodder_gap = "carry_forward"}. Default \code{Inf}.}
+
+\item{max_jump}{Numeric scalar (\verb{>= 1} or \code{Inf}) maximum allowed
+multiplicative ratio between bracketing anchors on interior fodder gaps.
+Default \code{Inf}.}
+
+\item{breaks}{Optional numeric vector of finite regime boundary years across
+which fodder carry-forward or panel imputation does not bridge. Default
+\code{NULL}.}
+
+\item{include_uncertainty}{Logical scalar. If \code{FALSE} (default), return the
+standard lean schema. If \code{TRUE}, append Policy 8 metadata columns
+(\code{imputation_status}, \code{value_sd_log}, \code{value_lower}, \code{value_upper}).}
 }
 \value{
 A tibble with columns \code{year}, \code{polity_code} (plus transitional
@@ -98,7 +126,9 @@ did in an earlier year of that polity's panel -- the 2020 break of
 whep#938, whose land the other arable crops absorb under \code{"as_reported"},
 or which \code{"carry_forward"} fills) or \code{"not_reported"} (none that year or
 before). Under \code{unsupported_target = "unallocated"} a row with
-\code{item_cbs_code} \code{NA} carries the FAO land no crop can be named for.
+\code{item_cbs_code} \code{NA} carries the FAO land no crop can be named for. When
+\code{include_uncertainty = TRUE}, also appends \code{imputation_status},
+\code{value_sd_log}, \code{value_lower}, and \code{value_upper}.
 }
 \description{
 Turn per-crop harvested-derived physical area into a fallow-inclusive physical
