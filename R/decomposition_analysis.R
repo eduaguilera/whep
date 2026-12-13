@@ -826,6 +826,7 @@ decompose_destiny_mix <- function(n_nat_destiny = NULL, example = FALSE) {
 #' )
 #' plots <- plot_loss_decomp(decomp)
 plot_loss_decomp <- function(decomp = NULL) {
+  rlang::check_installed("ggplot2", "to draw the decomposition plot.")
   if (is.null(decomp)) {
     decomp <- decompose_terr_losses()
   }
@@ -884,6 +885,7 @@ plot_loss_decomp <- function(decomp = NULL) {
 #' )
 #' plots <- plot_loss_decomp_yearly(decomp)
 plot_loss_decomp_yearly <- function(decomp = NULL) {
+  rlang::check_installed("ggplot2", "to draw the decomposition plot.")
   if (is.null(decomp)) {
     decomp <- decompose_terr_losses()
   }
@@ -944,6 +946,7 @@ plot_loss_decomp_yearly <- function(decomp = NULL) {
 #' )
 #' plots <- plot_loss_decomp_rolling(decomp, window = 3)
 plot_loss_decomp_rolling <- function(decomp = NULL, window = 10) {
+  rlang::check_installed("ggplot2", "to draw the decomposition plot.")
   if (is.null(decomp)) {
     decomp <- decompose_terr_losses()
   }
@@ -1104,6 +1107,7 @@ plot_loss_decomp_rolling_panel <- function(
 #' )
 #' plots <- plot_loss_decomp_periods(decomp)
 plot_loss_decomp_periods <- function(decomp = NULL) {
+  rlang::check_installed("ggplot2", "to draw the decomposition plot.")
   if (is.null(decomp)) {
     decomp <- decompose_terr_losses_periods()
   }
@@ -1239,6 +1243,7 @@ plot_loss_decomp_periods_panel <- function(decomp = NULL) {
 #' )
 #' p <- plot_specialization_cov(covariance)
 plot_specialization_cov <- function(covariance = NULL) {
+  rlang::check_installed("ggplot2", "to draw the specialization plot.")
   if (is.null(covariance)) {
     covariance <- decompose_specialization_cov()
   }
@@ -1292,6 +1297,7 @@ plot_specialization_cov <- function(covariance = NULL) {
 #' )
 #' p <- plot_crop_livestock_conn(connectivity)
 plot_crop_livestock_conn <- function(connectivity = NULL) {
+  rlang::check_installed("ggplot2", "to draw the connectivity plot.")
   if (is.null(connectivity)) {
     connectivity <- decompose_crop_livestock_conn()
   }
@@ -1350,6 +1356,7 @@ plot_crop_livestock_conn <- function(connectivity = NULL) {
 #' )
 #' p <- plot_destiny_mix(destiny_mix)
 plot_destiny_mix <- function(destiny_mix = NULL) {
+  rlang::check_installed("ggplot2", "to draw the destiny mix plot.")
   if (is.null(destiny_mix)) {
     destiny_mix <- decompose_destiny_mix()
   }
@@ -1420,6 +1427,7 @@ plot_compart_factor <- function(
   manure = NULL,
   urban = NULL
 ) {
+  rlang::check_installed("ggplot2", "to draw the compartment factor plot.")
   if (is.null(cropland)) {
     cropland <- decompose_cropland_surplus()
   }
@@ -1481,6 +1489,7 @@ plot_compart_factor_yearly <- function(
   manure = NULL,
   urban = NULL
 ) {
+  rlang::check_installed("ggplot2", "to draw the compartment factor plot.")
   if (is.null(cropland)) {
     cropland <- decompose_cropland_surplus()
   }
@@ -1545,6 +1554,7 @@ plot_compart_factor_roll <- function(
   urban = NULL,
   window = 10
 ) {
+  rlang::check_installed("ggplot2", "to draw the compartment factor plot.")
   if (is.null(cropland)) {
     cropland <- decompose_cropland_surplus()
   }
@@ -2829,18 +2839,21 @@ plot_compart_factor_periods <- function(
 # taking the overall min/max across them — summing across compartments
 # first would inflate the range, since they're never actually stacked
 # together in the same bar.
+.stacked_bar_totals <- function(df, value_col, x_col) {
+  df |>
+    dplyr::mutate(
+      stack_side = dplyr::if_else(.data[[value_col]] >= 0, "pos", "neg")
+    ) |>
+    dplyr::summarise(
+      stack_total = sum(.data[[value_col]], na.rm = TRUE) / 1000,
+      .by = dplyr::all_of(c(x_col, "stack_side"))
+    )
+}
+
 .stacked_bar_range <- function(plot_data_list, value_col, x_col) {
-  stack_totals <- function(df) {
-    df |>
-      dplyr::mutate(
-        stack_side = dplyr::if_else(.data[[value_col]] >= 0, "pos", "neg")
-      ) |>
-      dplyr::summarise(
-        stack_total = sum(.data[[value_col]], na.rm = TRUE) / 1000,
-        .by = dplyr::all_of(c(x_col, "stack_side"))
-      )
-  }
-  totals <- purrr::list_rbind(purrr::map(plot_data_list, stack_totals))
+  totals <- plot_data_list |>
+    purrr::map(\(df) .stacked_bar_totals(df, value_col, x_col)) |>
+    purrr::list_rbind()
   c(min(c(totals$stack_total, 0)), max(c(totals$stack_total, 0)))
 }
 

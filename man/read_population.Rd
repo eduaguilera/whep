@@ -2,7 +2,7 @@
 % Please edit documentation in R/population.R
 \name{read_population}
 \alias{read_population}
-\title{Read national population on WHEP area codes.}
+\title{Read national population on WHEP polity codes.}
 \usage{
 read_population(
   years = NULL,
@@ -18,85 +18,85 @@ read_population(
 (default) keeps every year the pin covers.}
 
 \item{data}{Optional named list of pre-loaded inputs to avoid the pin read:
-\code{gdp_population} (the raw pin, with \code{Year}, \code{area_code} as ISO3, \code{pop} in
-thousands), \code{wpp_population} (a \code{\link[=read_wpp_population]{read_wpp_population()}} output) and
-\code{fbs_population} (a \code{\link[=read_fbs_population]{read_fbs_population()}} output). Falls back to
-\code{\link[=whep_read_file]{whep_read_file()}} when absent.}
+\code{gdp_population} (either the raw pin with \code{Year}, \code{area_code} as ISO3,
+\code{pop} in thousands, or a native \code{polity_code}-keyed table with \code{year}/
+\code{Year}, \code{polity_code}, and \code{population} in persons or \code{pop} in thousands),
+\code{wpp_population} (a \code{\link[=read_wpp_population]{read_wpp_population()}} output or native \code{polity_code}
+table) and \code{fbs_population} (a \code{\link[=read_fbs_population]{read_fbs_population()}} output or native
+\code{polity_code} table). Falls back to \code{\link[=whep_read_file]{whep_read_file()}} when absent.}
 
 \item{population_source}{\code{"pin_wpp_fbs_fallback"} (default), which fills
-the country-years the \code{gdp-population} pin does not cover from UN WPP and
+the polity-years the \code{gdp-population} pin does not cover from UN WPP and
 then what neither reaches from \code{\link[=read_fbs_population]{read_fbs_population()}}; \code{"pin"}, the pin
 alone; \code{"pin_wpp_fallback"}, the pin then UN WPP; or \code{"pin_fbs_fallback"},
 which fills from \code{\link[=read_fbs_population]{read_fbs_population()}} alone and never reads UN WPP.}
 
-\item{territory_overlap}{Which row survives when two area codes describe
+\item{territory_overlap}{Which row survives when two polities describe
 overlapping territory in the same year, as a dissolved federation and its
 successor states do. Overlaps are found from the polities database's
 \code{successor} relation, transitively.
 \itemize{
 \item \code{"federation"} (default) keeps the federation's row and drops the
 successor states' rows in the years the federation reports. WHEP's own
-numerator sits on the federation code in exactly those years — the
-commodity balances carry area 228 for 1961–1991 and Russia only from
-1992, area 51 to 1992 and Czechia only from 1993, area 15 to 1999 and
-Belgium only from 2000 — so this is the row a per-capita divide can
-actually use, and the sum over areas is the territory counted once.
+numerator sits on the federation polity in exactly those years, so this
+is the row a per-capita divide can actually use, and the sum over
+polities is the territory counted once.
 \item \code{"successors"} keeps the successor states and drops the federation. It
 is the finer grain, and it does not reproduce the federation's own
 figure: on \code{"pin_wpp_fbs_fallback"} the successor sum falls 1.6\% short of
 the USSR at 1961 and runs 2.0\% over it at 1991, and falls 14.8\% (1961) to
 17.5\% (1991) short of the Yugoslav SFR — the Kosovo gap of #863. Before
 1950 no source has the successors at all, so the federation's population
-is lost rather than redistributed. It also removes three areas from the
-table outright, because they exist only in the overlapping years:
-51 Czechoslovakia, and — undoing exactly what the FBS fill is for —
-186 Serbia and Montenegro (#862) and 151 Netherlands Antilles (#787).
+is lost rather than redistributed. It also removes three polities from
+the table outright, because they exist only in the overlapping years:
+Czechoslovakia, Serbia and Montenegro (#862), and Netherlands Antilles
+(#787).
 \item \code{"none"} composes the sources exactly as before and \strong{warns}. Any sum
-over areas then double counts; use it only to reproduce a number
+over polities then double counts; use it only to reproduce a number
 published before this argument existed.
 }
 
 The default answers "whose is the USSR's 1961?" the same way
 \code{\link[=resolve_polity_lineage]{resolve_polity_lineage()}} does on the spatial side (#1004, #1114): its
-default \code{basis = "historical_polity"} places a 1961 row keyed on area 185
-Russia onto \code{F228-1945-1991}, the polity the grid support carries that
-year, and its alternative \code{"constant_territory"} keeps the modern
-reporter, exactly as \code{"successors"} does here. The two are complementary,
-not competing: that function says which polity's \strong{cells} a row belongs
-on and moves no value, while this one says which of two \strong{rows} for one
-territory survives. The package therefore has one convention, stated in
-both places and selectable in both.}
+default \code{basis = "historical_polity"} places a 1961 Russia row onto
+\code{F228-1945-1991}, the polity the grid support carries that year, and its
+alternative \code{"constant_territory"} keeps the modern reporter, exactly as
+\code{"successors"} does here. The two are complementary, not competing: that
+function says which polity's \strong{cells} a row belongs on and moves no value,
+while this one says which of two \strong{rows} for one territory survives. The
+package therefore has one convention, stated in both places and selectable
+in both.}
 
 \item{example}{If \code{TRUE}, return a small fixture instead of reading remote
 data. Defaults to \code{FALSE}.}
 }
 \value{
-A tibble with \code{year}, \code{area_code}, \code{population} (persons),
-\code{source_pop} and \code{method_territory_overlap}, one row per area code and
-year, sorted by year then area code, plus the polity columns below.
-\code{source_pop} carries the pin's own
-vocabulary (\code{"Original"}, \code{"Linear interpolation"}, \code{"First value carried backwards"}), joined with \code{" + "} when a bucket sums ISO3 codes of
-differing provenance, or \code{"UN WPP 2024"} for a fallback-filled row. A row
-is one country in the common case, but \code{area_code} is
-an aggregation bucket: rows from 2012 on 206 ("Sudan (former)") are sums
-over several territories rather than a single country, as are rows on 999
-("Rest of World") when the Rest-of-World fold is restored.
+A tibble with \code{year}, \code{polity_code}, \code{population} (persons),
+\code{source_pop} and \code{method_territory_overlap}, one row per polity and year,
+sorted by year then \code{polity_code}, plus the reporting polity metadata
+columns below (and a transitional \code{area_code} boundary column when reading
+external pin inputs). \code{source_pop} carries the pin's own vocabulary
+(\code{"Original"}, \code{"Linear interpolation"}, \code{"First value carried backwards"}), joined with \code{" + "} when pre-split ISO3 codes collapse into
+one predecessor polity, or \code{"UN WPP 2024"} / \code{"FAOSTAT FBS"} for fallback-
+filled rows.
 }
 \description{
-Reads the \code{gdp-population} pin and returns population per country and year on
-the numeric \code{area_code} the rest of the package uses. The pin is keyed by
-ISO3 (in a column confusingly also called \code{area_code}) and reports population
-in thousands; both are converted here, so consumers such as
-\code{\link[=build_food_supply]{build_food_supply()}} and \code{\link[=build_n_percapita]{build_n_percapita()}} get the
-\code{year}/\code{area_code}/\code{population} contract they document.
+Reads the \code{gdp-population} pin and returns population per polity and year on
+the year-aware \code{polity_code} key the package uses internally (Policy 11,
+whep#1674). The raw pin is keyed by ISO3 (in a column named \code{area_code}) and
+reports population in thousands; both are converted at Boundary 1 on ingest,
+and native \code{polity_code}-only tables are also accepted directly without an
+\code{area_code} column.
 
 Regional residual aggregates in the pin (\code{RAFR}, \code{RASI}, \code{REUR}, \code{RLAM},
-\code{ROCE}) are not countries and carry no numeric code. They are dropped and
+\code{ROCE}) are not countries and resolve to no polity. They are dropped and
 reported rather than silently discarded, since their omission is what makes
 the result a countries-only total rather than a world total.
 
-Every reporting area keeps its own \code{area_code} (\code{polity_area_code == area_code},
-Policy 2); the \code{reporting_polity_code} column records the year-aware polity.
+Every reporting polity keeps its own \code{polity_code} (Policy 2); when reading
+external pin inputs, a transitional \code{area_code} boundary column is attached
+at exit for un-flipped downstream consumers until all callers migrate to
+\code{polity_code}.
 
 The pin does not cover every area WHEP models, and that is a bigger gap than
 the fold. On the real pin 190 of the 256 area codes the crosswalk resolves
@@ -125,23 +125,23 @@ the pin keeps every value it has under every composition.
 reaches from \code{\link[=read_fbs_population]{read_fbs_population()}}, the FAOSTAT Food Balance Sheet
 population. That source is keyed on the FAOSTAT area code rather than a
 present-day ISO3, so it is the only one that reaches a dissolved reporting
-area: it closes area 186 Serbia and Montenegro over 1992-2005 (#862) and area
-151 Netherlands Antilles over 1961-2010 (#787), the two largest holes in the
-denominator. It is anti-joined like the WPP fill, so it too cannot move a
-denominator that was already published.
+area: it closes Serbia and Montenegro over 1992-2005 (#862) and Netherlands
+Antilles over 1961-2010 (#787), the two largest holes in the denominator. It
+is anti-joined like the WPP fill, so it too cannot move a denominator that
+was already published.
 
 It is the default (#1133). The sources disagree on the value, not just on
-the coverage. For area 186 in 2000 FAOSTAT gives 10,801,000; a UN
-WPP 2024 territorial sum for the same ground (\code{SRB + MNE + XKX}) gives
+the coverage. For Serbia and Montenegro in 2000 FAOSTAT gives 10,801,000; a
+UN WPP 2024 territorial sum for the same ground (\code{SRB + MNE + XKX}) gives
 10,104,000, 6.5\% lower; and the \code{SRB + MNE} sum a successor walk can actually
 reach today gives 8,311,000, 23\% lower, because WPP publishes Kosovo
 separately and it carries no WHEP area code (#863). Under the default
-\code{territory_overlap = "federation"} area 186 keeps the FAOSTAT figure and the
-Serbia and Montenegro rows from UN WPP are dropped in those years, so the
-federation's denominator covers the same territory, from the same
-publisher, as the FAOSTAT food divided by it. Measured on the real inputs,
-the default adds 45 areas to the pin's 190 and changes no value the pin
-already carries; \code{"pin"} reproduces the earlier, pin-only table.
+\code{territory_overlap = "federation"} Serbia and Montenegro keeps the FAOSTAT
+figure and the Serbia and Montenegro successor rows from UN WPP are dropped
+in those years, so the federation's denominator covers the same territory,
+from the same publisher, as the FAOSTAT food divided by it. Measured on the
+real inputs, the default adds 45 areas to the pin's 190 and changes no value
+the pin already carries; \code{"pin"} reproduces the earlier, pin-only table.
 
 \code{population_source = "pin_fbs_fallback"} is FAOSTAT's own population
 behind the pin, skipping UN WPP. It reaches the two dissolved areas but
@@ -155,12 +155,12 @@ estimate; 2024-2100 are medium-variant projections and are dropped, with a
 message, rather than returned as population.
 
 Neither fill can overwrite a key the previous source already has, but an
-anti-join on \verb{(year, area_code)} cannot see two \strong{different} codes naming
-the same ground in the same year, and all three sources produce such pairs:
-the pin reports \code{167} Czechia inside \code{51} Czechoslovakia for 1850–1992, the
-UN WPP fill adds the Soviet, Yugoslav and Belgium-Luxembourg successor states
-in the federation's own years, and the FBS fill adds \code{186} Serbia and
-Montenegro beside the \code{272}/\code{273} rows the WPP fill has already added.
+anti-join on \verb{(year, polity_code)} cannot see two \strong{different} polities
+naming the same ground in the same year, and all three sources produce such
+pairs: the pin reports Czechia inside Czechoslovakia for 1850–1992, the UN
+WPP fill adds the Soviet, Yugoslav and Belgium-Luxembourg successor states
+in the federation's own years, and the FBS fill adds Serbia and Montenegro
+beside the Serbia/Montenegro rows the WPP fill has already added.
 \code{territory_overlap} decides which row survives; the overlaps are found from
 the polities database's \code{successor} relation, so the answer follows upstream
 rather than a list kept here (#939).
@@ -170,10 +170,10 @@ because both are keyed on a present-day ISO3 code. \code{\link[=population_sourc
 reports which areas that leaves out and whether the polities database's
 \code{successor} relation could stand in for them. Against UN WPP 2024's
 vocabulary, exactly one reporting area outside the Rest-of-World bucket is
-unreachable by either route: area 151 Netherlands Antilles, \code{ANT-1961-2010},
-which carries commodity-balance food in every year from 1961 to 2010 and for
-which upstream publishes no successor at all (#787). Reachable is not the
-same as safe to sum — see that function and the note at the top of
+unreachable by either route: Netherlands Antilles, \code{ANT-1961-2010}, which
+carries commodity-balance food in every year from 1961 to 2010 and for which
+upstream publishes no successor at all (#787). Reachable is not the same as
+safe to sum — see that function and the note at the top of
 \code{R/population_reach.R}.
 }
 \section{Polity columns}{

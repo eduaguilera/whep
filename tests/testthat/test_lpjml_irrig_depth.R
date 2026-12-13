@@ -470,3 +470,30 @@ testthat::test_that("every mapped item's basis is a known one", {
       whep:::.lrg_crop_bands(include_others = TRUE)$lpjml_crop
   ))
 })
+
+testthat::test_that(".lpjml_irrig_depth runs natively on polity_code with parity", {
+  areas_area <- .lid_areas()
+  areas_pol <- areas_area |>
+    dplyr::mutate(polity_code = "ARM-1991-2025") |>
+    dplyr::select(-"area_code")
+  testthat::expect_false("area_code" %in% names(areas_pol))
+
+  out_area <- whep:::.lpjml_irrig_depth(areas_area, data = .lid_data())
+  out_pol <- whep:::.lpjml_irrig_depth(areas_pol, data = .lid_data())
+
+  testthat::expect_true("polity_code" %in% names(out_pol))
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_identical(nrow(out_pol), nrow(out_area))
+  testthat::expect_equal(out_pol$irrig_mm, out_area$irrig_mm)
+  testthat::expect_identical(
+    out_pol$method_irrig_depth,
+    out_area$method_irrig_depth
+  )
+  testthat::expect_identical(out_pol$lpjml_crop, out_area$lpjml_crop)
+
+  bad_empty <- dplyr::mutate(areas_pol, polity_code = "")
+  testthat::expect_error(
+    whep:::.lid_check_areas(bad_empty),
+    class = "whep_lpjml_irrig_depth_areas"
+  )
+})

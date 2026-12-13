@@ -1893,19 +1893,6 @@ read_soil_texture_fao <- function(
   out
 }
 
-.fill_soil_cell <- function(m_lon, m_lat, soil_grid, max_search, fallback) {
-  val <- .fill_soil_cells_multi(
-    m_lon,
-    m_lat,
-    soil_grid$lon,
-    soil_grid$lat,
-    list(soil_ph = soil_grid$soil_ph),
-    max_search = max_search,
-    fallbacks = c(soil_ph = fallback)
-  )$soil_ph
-  tibble::tibble(lon = m_lon, lat = m_lat, soil_ph = val)
-}
-
 # Toy fixture for a runnable example (one cell).
 .example_soil_ph <- function() {
   tibble::tribble(

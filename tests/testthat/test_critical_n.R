@@ -335,6 +335,23 @@ testthat::test_that("the libarchive back-end unpacks a real 7z archive", {
   testthat::expect_true(all(file.exists(critn_mini_files(exdir))))
 })
 
+testthat::test_that("the libarchive back-end checks that archive is installed", {
+  record <- new.env(parent = emptyenv())
+  testthat::local_mocked_bindings(
+    check_installed = function(pkg, ...) {
+      record$pkg <- pkg
+      cli::cli_abort("Stub guard.", class = "whep_test_stub_guard")
+    },
+    .package = "rlang"
+  )
+
+  testthat::expect_error(
+    whep:::.critn_extract_archive("a.7z", "out"),
+    class = "whep_test_stub_guard"
+  )
+  testthat::expect_equal(record$pkg, "archive")
+})
+
 testthat::test_that("the 7-Zip binary back-end unpacks a real 7z archive", {
   testthat::skip_if(
     is.null(whep:::.critn_7z_binary()),

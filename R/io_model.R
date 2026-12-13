@@ -184,9 +184,12 @@ build_io_model <- function(
       }
     )
   }
-  key_col <- .io_territorial_key(supply_use, cbs, bilateral_trade)
-  bilateral_trade <- .io_normalize_btd(bilateral_trade, key_col)
-  .validate_io_inputs(supply_use, bilateral_trade, cbs, key_col = key_col)
+  prep <- .io_prepare_inputs(supply_use, bilateral_trade, cbs)
+  supply_use <- prep$su
+  bilateral_trade <- prep$btd
+  cbs <- prep$cbs
+  area_map <- prep$area_map
+  .validate_io_inputs(supply_use, bilateral_trade, cbs)
   if (method == "value" && is.null(prices)) {
     prices <- .cache_get(
       .cache_key("cbs_prices", build_years, cbs_method),
@@ -229,16 +232,16 @@ build_io_model <- function(
     cli::cli_inform(c(
       ">" = paste0("Year ", yr, " (", i, "/", n_years, ")...")
     ))
-    .build_io_year(
+    res <- .build_io_year(
       su = dplyr::filter(supply_use, year == yr),
       btd = dplyr::filter(bilateral_trade, year == yr),
       cbs_yr = dplyr::filter(cbs, year == yr),
       fd_cols = fd_cols,
       endogenize_losses = endogenize_losses,
       method = method,
-      prices_yr = .io_prices_for_year(prices, yr),
-      key_col = key_col
+      prices_yr = .io_prices_for_year(prices, yr)
     )
+    .io_attach_legacy_area(res, yr, area_map)
   })
 
   cli::cli_alert_success("IO model complete.")
@@ -331,17 +334,16 @@ build_io_model <- function(
   fd_cols,
   endogenize_losses = FALSE,
   method = "mass",
-  prices_yr = NULL,
-  key_col = "area_code"
+  prices_yr = NULL
 ) {
-  dims <- .get_io_dims(su, cbs_yr, key_col = key_col)
+  dims <- .get_io_dims(su, cbs_yr)
   n_sectors <- dims$n_areas * dims$n_items
   cli::cli_inform(c(
     " " = "  {dims$n_areas} areas, {dims$n_items} items,",
     " " = "  {dims$n_procs} processes -> {n_sectors} sectors."
   ))
 
-  cbs_yr <- .adjust_food_for_leftovers(cbs_yr, su, key_col = key_col)
+  cbs_yr <- .adjust_food_for_leftovers(cbs_yr, su)
 
   cli::cli_inform("  Computing trade shares...")
   trade_shares <- .build_trade_shares(btd, cbs_yr, dims)
@@ -414,9 +416,8 @@ build_io_model <- function(
     )
   }
 
-  io_year <- unique(cbs_yr$year)[1]
-  labels <- .build_io_labels(dims, year = io_year)
-  fd_labels <- .build_fd_labels(dims, fd_cols, year = io_year)
+  labels <- .build_io_labels(dims)
+  fd_labels <- .build_fd_labels(dims, fd_cols)
   list(
     Z = z_mat,
     Y = fixed$Y,
@@ -426,9 +427,13 @@ build_io_model <- function(
   )
 }
 
-# --- Input validation ---
+# --- Boundary-1 input normalisation and validation ---
 
-.io_territorial_key <- function(su, cbs, btd = NULL) {
+# Normalise IO inputs once at Boundary 1 so internal MRIO computation runs 100%
+# on `polity_code`. Legacy `area_code` inputs are converted via
+# `.ensure_polity_key()` and paired with a `(year, polity_code) -> area_code`
+# map for Boundary-2 label attachment.
+.io_prepare_inputs <- function(su, btd, cbs) {
   has_pol <- is.data.frame(su) &&
     is.data.frame(cbs) &&
     rlang::has_name(su, "polity_code") &&
@@ -437,21 +442,34 @@ build_io_model <- function(
     is.data.frame(cbs) &&
     rlang::has_name(su, "area_code") &&
     rlang::has_name(cbs, "area_code")
-  if (has_pol && !has_area) {
-    return("polity_code")
+  is_legacy <- has_area && (!has_pol || !.btd_is_polity(btd, su$polity_code))
+
+  if (!is_legacy) {
+    btd <- .io_normalize_btd(btd)
+    return(list(su = su, btd = btd, cbs = cbs, area_map = NULL))
   }
-  if (has_pol && has_area && !is.null(btd) && is.data.frame(btd)) {
-    if (
-      rlang::has_name(btd, "partner_polity_code") ||
-        .btd_uses_polity_dimnames(btd, su$polity_code)
-    ) {
-      return("polity_code")
-    }
-  }
-  "area_code"
+
+  .validate_io_legacy_keys(su, cbs)
+  su_pol <- .ensure_polity_key(su)
+  cbs_pol <- .ensure_polity_key(cbs)
+  area_map <- .io_legacy_area_map(su_pol, cbs_pol)
+  btd_pol <- .io_btd_area_to_polity(btd, area_map)
+  drop_cols <- c("area_code", "polity_area_code")
+  list(
+    su = dplyr::select(su_pol, -dplyr::any_of(drop_cols)),
+    btd = btd_pol,
+    cbs = dplyr::select(cbs_pol, -dplyr::any_of(drop_cols)),
+    area_map = area_map
+  )
 }
 
-.btd_uses_polity_dimnames <- function(btd, polity_codes) {
+.btd_is_polity <- function(btd, polity_codes) {
+  if (!is.data.frame(btd)) {
+    return(FALSE)
+  }
+  if (rlang::has_name(btd, "partner_polity_code")) {
+    return(TRUE)
+  }
   if (!rlang::has_name(btd, "bilateral_trade") || nrow(btd) == 0L) {
     return(FALSE)
   }
@@ -462,13 +480,96 @@ build_io_model <- function(
   any(rownames(first_mat) %in% as.character(polity_codes))
 }
 
-.io_normalize_btd <- function(btd, key_col) {
+.validate_io_legacy_keys <- function(su, cbs) {
+  keys <- c("year", "area_code", "item_cbs_code")
+  assert_table_schema(su, .seam_schema(su, keys, keys), "supply_use")
+  assert_table_schema(cbs, .seam_schema(cbs, keys, keys), "cbs")
+  invisible(NULL)
+}
+
+.io_legacy_area_map <- function(su_pol, cbs_pol) {
+  yr <- c(as.integer(su_pol$year), as.integer(cbs_pol$year))
+  ac <- c(as.integer(su_pol$area_code), as.integer(cbs_pol$area_code))
+  pc <- c(as.character(su_pol$polity_code), as.character(cbs_pol$polity_code))
+  keep <- !is.na(yr) & !is.na(ac) & !is.na(pc)
+  pair <- paste(yr[keep], ac[keep], sep = "\r")
+  uniq <- !duplicated(pair)
+  tibble::tibble(
+    year = yr[keep][uniq],
+    area_code = ac[keep][uniq],
+    polity_code = pc[keep][uniq]
+  )
+}
+
+.io_btd_area_to_polity <- function(btd, area_map) {
+  if (!is.data.frame(btd) || !rlang::has_name(btd, "bilateral_trade")) {
+    return(.io_normalize_btd(btd))
+  }
+  if (nrow(btd) == 0L || nrow(area_map) == 0L) {
+    return(btd)
+  }
+  mats <- purrr::map2(btd$year, btd$bilateral_trade, function(yr, m) {
+    if (!is.matrix(m) || nrow(m) == 0L) {
+      return(m)
+    }
+    ym <- area_map[area_map$year == as.integer(yr), , drop = FALSE]
+    if (nrow(ym) == 0L) {
+      return(m)
+    }
+    ym <- ym[order(ym$area_code), , drop = FALSE]
+    rn <- rownames(m)
+    cn <- colnames(m)
+    if (!is.null(rn) && !is.null(cn)) {
+      if (any(rn %in% ym$polity_code)) {
+        return(m)
+      }
+      r_idx <- match(rn, as.character(ym$area_code))
+      c_idx <- match(cn, as.character(ym$area_code))
+      rownames(m) <- ifelse(is.na(r_idx), rn, ym$polity_code[r_idx])
+      colnames(m) <- ifelse(is.na(c_idx), cn, ym$polity_code[c_idx])
+      return(m)
+    }
+    if (nrow(m) == nrow(ym) && ncol(m) == nrow(ym)) {
+      dimnames(m) <- list(ym$polity_code, ym$polity_code)
+    }
+    m
+  })
+  dplyr::mutate(btd, bilateral_trade = mats)
+}
+
+# Boundary-2 helper: attach legacy `area_code` + `polity_area_code` onto
+# `labels` and `fd_labels` only when the caller passed legacy `area_code` inputs.
+.io_attach_legacy_area <- function(res, yr, area_map) {
+  if (is.null(area_map)) {
+    return(res)
+  }
+  ym <- area_map[area_map$year == as.integer(yr), , drop = FALSE]
+  attach_one <- function(df) {
+    idx <- match(as.character(df$polity_code), ym$polity_code)
+    df |>
+      dplyr::mutate(area_code = ym$area_code[idx]) |>
+      dplyr::select(
+        -dplyr::any_of(c(
+          "polity_code",
+          "reporting_polity_code",
+          "reporting_polity_name",
+          "reporting_polity_has_geometry"
+        ))
+      ) |>
+      .add_label_polity_cols(year = yr) |>
+      dplyr::relocate("area_code", .before = 1L)
+  }
+  res$labels <- attach_one(res$labels)
+  res$fd_labels <- attach_one(res$fd_labels)
+  res
+}
+
+.io_normalize_btd <- function(btd) {
   if (!is.data.frame(btd) || rlang::has_name(btd, "bilateral_trade")) {
     return(btd)
   }
   if (
-    identical(key_col, "polity_code") &&
-      rlang::has_name(btd, "polity_code") &&
+    rlang::has_name(btd, "polity_code") &&
       rlang::has_name(btd, "partner_polity_code")
   ) {
     return(.btd_long_to_matrices(btd))
@@ -542,10 +643,10 @@ build_io_model <- function(
   mat
 }
 
-.validate_io_inputs <- function(su, btd, cbs, key_col = "area_code") {
+.validate_io_inputs <- function(su, btd, cbs) {
   required_su <- c(
     "year",
-    key_col,
+    "polity_code",
     "proc_group",
     "proc_cbs_code",
     "item_cbs_code",
@@ -563,7 +664,7 @@ build_io_model <- function(
   # (whep#181).
   required_cbs <- c(
     "year",
-    key_col,
+    "polity_code",
     "item_cbs_code",
     "production",
     "export",
@@ -572,29 +673,27 @@ build_io_model <- function(
     "food",
     "other_uses"
   )
-  # A NA area or item code cannot be placed on the model's axes, which
+  # A NA polity or item code cannot be placed on the model's axes, which
   # `.get_io_dims()` builds with `sort(unique())`: the row is dropped, with
   # its mass, and nothing says so (whep#181).
-  keys <- c("year", key_col, "item_cbs_code")
+  keys <- c("year", "polity_code", "item_cbs_code")
   su |>
     assert_table_schema(.seam_schema(su, required_su, keys), "supply_use")
   btd |>
     assert_table_schema(.seam_schema(btd, required_btd), "bilateral_trade")
   cbs |>
     assert_table_schema(.seam_schema(cbs, required_cbs, keys), "cbs")
-  if (identical(key_col, "polity_code")) {
-    .ensure_polity_key(su)
-    .ensure_polity_key(cbs)
-  }
+  .ensure_polity_key(su)
+  .ensure_polity_key(cbs)
   invisible(NULL)
 }
 
 # --- Dimension helpers ---
 
-.get_io_dims <- function(su, cbs_yr, key_col = "area_code") {
+.get_io_dims <- function(su, cbs_yr) {
   areas <- sort(unique(c(
-    su[[key_col]],
-    cbs_yr[[key_col]]
+    as.character(su$polity_code),
+    as.character(cbs_yr$polity_code)
   )))
   items <- sort(unique(c(
     su$item_cbs_code,
@@ -610,8 +709,7 @@ build_io_model <- function(
     procs = procs,
     n_areas = length(areas),
     n_items = length(items),
-    n_procs = nrow(procs),
-    key_col = key_col
+    n_procs = nrow(procs)
   )
 }
 
@@ -657,7 +755,6 @@ build_io_model <- function(
       "year",
       "polity_code",
       "reporting_polity_code",
-      "area_code",
       "item_cbs_code"
     )))
   if (nrow(unknown) > 0L) {
@@ -734,29 +831,18 @@ build_io_model <- function(
     dplyr::distinct(.data$item_cbs_code, .keep_all = TRUE) |>
     dplyr::select("item_cbs_code", "price")
 
-  key_col <- dims$key_col %||% "area_code"
-  su_priced <- su |>
+  su_value <- su |>
     dplyr::left_join(price_lookup, by = "item_cbs_code") |>
     dplyr::mutate(
       price_ok = .data$type == "supply" &
         !is.na(.data$price) &
         .data$price > 0 &
         is.finite(.data$price)
-    )
-  su_value <- if (identical(key_col, "polity_code")) {
-    su_priced |>
-      dplyr::mutate(
-        group_ok = all(.data$price_ok | .data$type != "supply"),
-        .by = c("year", "polity_code", "proc_group", "proc_cbs_code")
-      )
-  } else {
-    su_priced |>
-      dplyr::mutate(
-        group_ok = all(.data$price_ok | .data$type != "supply"),
-        .by = c(area_code, proc_group, proc_cbs_code)
-      )
-  }
-  su_value <- su_value |>
+    ) |>
+    dplyr::mutate(
+      group_ok = all(.data$price_ok | .data$type != "supply"),
+      .by = c("year", "polity_code", "proc_group", "proc_cbs_code")
+    ) |>
     dplyr::mutate(
       value = dplyr::if_else(
         .data$type == "supply" & .data$group_ok,
@@ -783,11 +869,10 @@ build_io_model <- function(
 }
 
 .build_use_flat <- function(su, dims) {
-  key_col <- dims$key_col %||% "area_code"
-  use_data <- dplyr::filter(su, type == "use")
+  use_data <- dplyr::filter(su, .data$type == "use")
   blocks <- purrr::map(dims$areas, function(area) {
     .tidy_to_matrix(
-      dplyr::filter(use_data, .data[[key_col]] == area),
+      dplyr::filter(use_data, .data$polity_code == area),
       proc_rows = dims$procs,
       item_cols = dims$items
     ) |>
@@ -818,24 +903,17 @@ build_io_model <- function(
 # --- Trade shares ---
 
 .build_trade_shares <- function(btd, cbs_yr, dims) {
-  key_col <- dims$key_col %||% "area_code"
   purrr::map(dims$items, function(item) {
-    .item_trade_shares(btd, cbs_yr, item, dims$areas, key_col = key_col)
+    .item_trade_shares(btd, cbs_yr, item, dims$areas)
   }) |>
     purrr::set_names(as.character(dims$items))
 }
 
-.item_trade_shares <- function(
-  btd,
-  cbs_yr,
-  item,
-  areas,
-  key_col = "area_code"
-) {
+.item_trade_shares <- function(btd, cbs_yr, item, areas) {
   n <- length(areas)
-  btd_row <- dplyr::filter(btd, item_cbs_code == item)
+  btd_row <- dplyr::filter(btd, .data$item_cbs_code == item)
 
-  if (nrow(btd_row) == 0) {
+  if (nrow(btd_row) == 0L) {
     return(diag(n))
   }
 
@@ -843,12 +921,7 @@ build_io_model <- function(
     btd_row$bilateral_trade[[1]],
     areas
   )
-  diag(trade_mat) <- .domestic_own_use(
-    cbs_yr,
-    item,
-    areas,
-    key_col = key_col
-  )
+  diag(trade_mat) <- .domestic_own_use(cbs_yr, item, areas)
   .col_normalize(trade_mat)
 }
 
@@ -886,14 +959,14 @@ build_io_model <- function(
   matrix(0, nrow = n, ncol = n)
 }
 
-.domestic_own_use <- function(cbs_yr, item, areas, key_col = "area_code") {
-  cbs_item <- dplyr::filter(cbs_yr, item_cbs_code == item)
+.domestic_own_use <- function(cbs_yr, item, areas) {
+  cbs_item <- dplyr::filter(cbs_yr, .data$item_cbs_code == item)
   result <- rep(0, length(areas))
-  if (nrow(cbs_item) == 0) {
+  if (nrow(cbs_item) == 0L) {
     return(result)
   }
 
-  idx <- match(cbs_item[[key_col]], areas)
+  idx <- match(cbs_item$polity_code, areas)
   valid <- !is.na(idx)
   own <- cbs_item$production[valid] +
     dplyr::coalesce(cbs_item$stock_withdrawal[valid], 0) -
@@ -945,165 +1018,86 @@ build_io_model <- function(
 }
 
 .build_fd_flat <- function(cbs_yr, dims, fd_cols) {
-  key_col <- dims$key_col %||% "area_code"
-  if (identical(key_col, "polity_code")) {
-    return(.build_fd_flat_polity(cbs_yr, dims, fd_cols))
+  n_items <- dims$n_items
+  n_areas <- dims$n_areas
+  n_fd <- length(fd_cols)
+  n_cols <- n_areas * n_fd
+  if (nrow(cbs_yr) == 0L || n_items == 0L || n_cols == 0L) {
+    return(Matrix::sparseMatrix(
+      i = integer(0L),
+      j = integer(0L),
+      x = numeric(0L),
+      dims = c(n_items, n_cols)
+    ))
   }
-  template <- tidyr::expand_grid(
-    area_code = dims$areas,
-    item_cbs_code = dims$items
-  )
-  fd_data <- cbs_yr |>
-    dplyr::select(
-      area_code,
-      item_cbs_code,
-      dplyr::all_of(fd_cols)
-    )
-  merged <- template |>
-    dplyr::left_join(
-      fd_data,
-      by = c("area_code", "item_cbs_code")
-    ) |>
-    dplyr::mutate(dplyr::across(
-      dplyr::all_of(fd_cols),
-      ~ tidyr::replace_na(.x, 0)
+  a_idx <- match(cbs_yr$polity_code, dims$areas)
+  i_idx <- match(cbs_yr$item_cbs_code, dims$items)
+  valid <- !is.na(a_idx) & !is.na(i_idx)
+  if (!any(valid)) {
+    return(Matrix::sparseMatrix(
+      i = integer(0L),
+      j = integer(0L),
+      x = numeric(0L),
+      dims = c(n_items, n_cols)
     ))
-  blocks <- purrr::map(dims$areas, function(area) {
-    merged |>
-      dplyr::filter(area_code == area) |>
-      dplyr::arrange(
-        match(item_cbs_code, dims$items)
-      ) |>
-      dplyr::select(dplyr::all_of(fd_cols)) |>
-      as.matrix() |>
-      methods::as("CsparseMatrix")
-  })
-  do.call(cbind, blocks)
-}
-
-.build_fd_flat_polity <- function(cbs_yr, dims, fd_cols) {
-  yr <- unique(cbs_yr$year)[1L]
-  template <- tidyr::expand_grid(
-    year = yr,
-    polity_code = dims$areas,
-    item_cbs_code = dims$items
+  }
+  a_v <- a_idx[valid]
+  i_v <- i_idx[valid]
+  ii <- integer(0L)
+  jj <- integer(0L)
+  xx <- numeric(0L)
+  for (k in seq_len(n_fd)) {
+    vals <- as.numeric(cbs_yr[[fd_cols[[k]]]][valid])
+    keep <- !is.na(vals) & vals != 0
+    if (any(keep)) {
+      ii <- c(ii, i_v[keep])
+      jj <- c(jj, (a_v[keep] - 1L) * n_fd + k)
+      xx <- c(xx, vals[keep])
+    }
+  }
+  Matrix::sparseMatrix(
+    i = ii,
+    j = jj,
+    x = xx,
+    dims = c(n_items, n_cols)
   )
-  fd_data <- cbs_yr |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "item_cbs_code",
-      dplyr::all_of(fd_cols)
-    )
-  merged <- template |>
-    dplyr::left_join(
-      fd_data,
-      by = c("year", "polity_code", "item_cbs_code")
-    ) |>
-    dplyr::mutate(dplyr::across(
-      dplyr::all_of(fd_cols),
-      ~ tidyr::replace_na(.x, 0)
-    ))
-  blocks <- purrr::map(dims$areas, function(area) {
-    merged |>
-      dplyr::filter(.data$polity_code == area) |>
-      dplyr::arrange(match(.data$item_cbs_code, dims$items)) |>
-      dplyr::select(dplyr::all_of(fd_cols)) |>
-      as.matrix() |>
-      methods::as("CsparseMatrix")
-  })
-  do.call(cbind, blocks)
 }
 
 .build_output_vector <- function(cbs_yr, dims, fallback = NULL) {
-  key_col <- dims$key_col %||% "area_code"
-  if (identical(key_col, "polity_code")) {
-    return(.build_output_vec_polity(cbs_yr, dims, fallback))
+  n_areas <- length(dims$areas)
+  n_items <- length(dims$items)
+  output <- numeric(n_areas * n_items)
+  if (nrow(cbs_yr) > 0L) {
+    a_idx <- match(cbs_yr$polity_code, dims$areas)
+    i_idx <- match(cbs_yr$item_cbs_code, dims$items)
+    ok <- !is.na(a_idx) & !is.na(i_idx) & !is.na(cbs_yr$production)
+    if (any(ok)) {
+      pos <- (a_idx[ok] - 1L) * n_items + i_idx[ok]
+      output[pos] <- as.numeric(cbs_yr$production[ok])
+    }
   }
-  template <- tidyr::expand_grid(
-    area_code = dims$areas,
-    item_cbs_code = dims$items
-  )
-  output <- template |>
-    dplyr::left_join(
-      cbs_yr |>
-        dplyr::select(area_code, item_cbs_code, production),
-      by = c("area_code", "item_cbs_code")
-    ) |>
-    dplyr::arrange(
-      match(.data$area_code, dims$areas),
-      match(.data$item_cbs_code, dims$items)
-    ) |>
-    dplyr::mutate(
-      production = tidyr::replace_na(.data$production, 0)
-    ) |>
-    dplyr::pull(.data$production)
-
   if (is.null(fallback)) {
-    return(as.numeric(output))
+    return(output)
   }
-
   fallback <- as.numeric(fallback)
-  output <- ifelse(output > 0, output, fallback)
-  as.numeric(output)
-}
-
-.build_output_vec_polity <- function(cbs_yr, dims, fallback = NULL) {
-  yr <- unique(cbs_yr$year)[1L]
-  template <- tidyr::expand_grid(
-    year = yr,
-    polity_code = dims$areas,
-    item_cbs_code = dims$items
-  )
-  output <- template |>
-    dplyr::left_join(
-      cbs_yr |>
-        dplyr::select("year", "polity_code", "item_cbs_code", "production"),
-      by = c("year", "polity_code", "item_cbs_code")
-    ) |>
-    dplyr::arrange(
-      match(.data$polity_code, dims$areas),
-      match(.data$item_cbs_code, dims$items)
-    ) |>
-    dplyr::mutate(
-      production = tidyr::replace_na(.data$production, 0)
-    ) |>
-    dplyr::pull(.data$production)
-
-  if (is.null(fallback)) {
-    return(as.numeric(output))
-  }
-
-  fallback <- as.numeric(fallback)
-  output <- ifelse(output > 0, output, fallback)
-  as.numeric(output)
+  ifelse(output > 0, output, fallback)
 }
 
 # --- Stock and leftover adjustments ---
 
-.adjust_food_for_leftovers <- function(cbs_yr, su, key_col = "area_code") {
+.adjust_food_for_leftovers <- function(cbs_yr, su) {
   has_processing <- rlang::has_name(cbs_yr, "processing")
   has_seed <- rlang::has_name(cbs_yr, "seed")
   if (!has_processing && !has_seed) {
     return(cbs_yr)
   }
-  if (identical(key_col, "polity_code")) {
-    return(.adjust_leftovers_polity(cbs_yr, su, has_processing, has_seed))
-  }
   su_used <- .compute_su_used(su, has_processing, has_seed)
-  cbs_yr |>
-    dplyr::left_join(su_used, by = c("area_code", "item_cbs_code")) |>
-    .apply_leftovers(has_processing, has_seed)
-}
-
-.adjust_leftovers_polity <- function(cbs_yr, su, has_processing, has_seed) {
-  su_used <- .compute_su_used_polity(su, has_processing, has_seed)
   cbs_yr |>
     dplyr::left_join(su_used, by = c("year", "polity_code", "item_cbs_code")) |>
     .apply_leftovers(has_processing, has_seed)
 }
 
-.compute_su_used_polity <- function(su, has_processing, has_seed) {
+.compute_su_used <- function(su, has_processing, has_seed) {
   parts <- list()
   if (has_processing) {
     parts$proc <- su |>
@@ -1134,40 +1128,6 @@ build_io_model <- function(
     parts$proc,
     parts$seed,
     by = c("year", "polity_code", "item_cbs_code")
-  )
-}
-
-.compute_su_used <- function(su, has_processing, has_seed) {
-  parts <- list()
-  if (has_processing) {
-    parts$proc <- su |>
-      dplyr::filter(
-        type == "use",
-        proc_group %in% c("processing", "slaughtering")
-      ) |>
-      dplyr::summarise(
-        processing_used = sum(value),
-        .by = c(area_code, item_cbs_code)
-      )
-  }
-  if (has_seed) {
-    parts$seed <- su |>
-      dplyr::filter(
-        type == "use",
-        proc_group == "crop_production"
-      ) |>
-      dplyr::summarise(
-        seed_used = sum(value),
-        .by = c(area_code, item_cbs_code)
-      )
-  }
-  if (length(parts) == 1L) {
-    return(parts[[1L]])
-  }
-  dplyr::full_join(
-    parts$proc,
-    parts$seed,
-    by = c("area_code", "item_cbs_code")
   )
 }
 
@@ -1223,48 +1183,24 @@ build_io_model <- function(
 }
 
 .build_sw_domestic <- function(cbs_yr, dims) {
-  key_col <- dims$key_col %||% "area_code"
-  if (identical(key_col, "polity_code")) {
-    return(.build_sw_domestic_polity(cbs_yr, dims))
+  key_col <- if (rlang::has_name(cbs_yr, "polity_code")) {
+    "polity_code"
+  } else {
+    "area_code"
   }
-  template <- tidyr::expand_grid(
-    area_code = dims$areas,
-    item_cbs_code = dims$items
-  )
-  merged <- template |>
-    dplyr::left_join(
-      cbs_yr |>
-        dplyr::select(area_code, item_cbs_code, stock_withdrawal),
-      by = c("area_code", "item_cbs_code")
-    ) |>
-    dplyr::mutate(
-      stock_withdrawal = tidyr::replace_na(stock_withdrawal, 0)
-    )
-  merged$stock_withdrawal
-}
-
-.build_sw_domestic_polity <- function(cbs_yr, dims) {
-  yr <- unique(cbs_yr$year)[1L]
-  template <- tidyr::expand_grid(
-    year = yr,
-    polity_code = dims$areas,
-    item_cbs_code = dims$items
-  )
-  merged <- template |>
-    dplyr::left_join(
-      cbs_yr |>
-        dplyr::select(
-          "year",
-          "polity_code",
-          "item_cbs_code",
-          "stock_withdrawal"
-        ),
-      by = c("year", "polity_code", "item_cbs_code")
-    ) |>
-    dplyr::mutate(
-      stock_withdrawal = tidyr::replace_na(.data$stock_withdrawal, 0)
-    )
-  merged$stock_withdrawal
+  n_areas <- length(dims$areas)
+  n_items <- length(dims$items)
+  sw <- numeric(n_areas * n_items)
+  if (nrow(cbs_yr) > 0L) {
+    a_idx <- match(cbs_yr[[key_col]], dims$areas)
+    i_idx <- match(cbs_yr$item_cbs_code, dims$items)
+    ok <- !is.na(a_idx) & !is.na(i_idx) & !is.na(cbs_yr$stock_withdrawal)
+    if (any(ok)) {
+      pos <- (a_idx[ok] - 1L) * n_items + i_idx[ok]
+      sw[pos] <- as.numeric(cbs_yr$stock_withdrawal[ok])
+    }
+  }
+  sw
 }
 
 # --- Losses endogenization ---
@@ -1424,10 +1360,9 @@ build_io_model <- function(
 }
 
 .build_block_diag_matrix <- function(data, dims) {
-  key_col <- dims$key_col %||% "area_code"
   blocks <- purrr::map(dims$areas, function(area) {
     .tidy_to_matrix(
-      dplyr::filter(data, .data[[key_col]] == area),
+      dplyr::filter(data, .data$polity_code == area),
       proc_rows = dims$procs,
       item_cols = dims$items
     )
@@ -1453,48 +1388,24 @@ build_io_model <- function(
 
 # --- Labels and output formatting ---
 
-.build_io_labels <- function(dims, year = NULL) {
-  key_col <- dims$key_col %||% "area_code"
-  if (identical(key_col, "polity_code")) {
-    return(
-      tidyr::expand_grid(
-        polity_code = as.character(dims$areas),
-        item_cbs_code = dims$items
-      ) |>
-        dplyr::mutate(index = dplyr::row_number()) |>
-        .attach_polity_label_meta()
-    )
-  }
+.build_io_labels <- function(dims) {
   tidyr::expand_grid(
-    area_code = dims$areas,
+    polity_code = as.character(dims$areas),
     item_cbs_code = dims$items
   ) |>
     dplyr::mutate(index = dplyr::row_number()) |>
-    .add_label_polity_cols(year = year)
+    .attach_polity_label_meta()
 }
 
-.build_fd_labels <- function(dims, fd_cols, year = NULL) {
-  key_col <- dims$key_col %||% "area_code"
-  if (identical(key_col, "polity_code")) {
-    return(
-      tibble::tibble(
-        polity_code = rep(
-          as.character(dims$areas),
-          each = length(fd_cols)
-        ),
-        fd_col = rep(fd_cols, times = dims$n_areas)
-      ) |>
-        .attach_polity_label_meta()
-    )
-  }
+.build_fd_labels <- function(dims, fd_cols) {
   tibble::tibble(
-    area_code = rep(
-      dims$areas,
+    polity_code = rep(
+      as.character(dims$areas),
       each = length(fd_cols)
     ),
     fd_col = rep(fd_cols, times = dims$n_areas)
   ) |>
-    .add_label_polity_cols(year = year)
+    .attach_polity_label_meta()
 }
 
 # Attach reporting polity metadata directly from `whep::polities` via `match()`

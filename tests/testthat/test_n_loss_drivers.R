@@ -380,3 +380,70 @@ testthat::test_that("the example returns both tables with the built columns", {
     testthat::expect_gt(nrow(example[[nm]]), 0L)
   }
 })
+
+testthat::test_that("build_n_loss_drivers runs on pure polity_code with parity", {
+  rows_area <- .nld_rows()
+  rows_pol <- rows_area |>
+    dplyr::mutate(polity_code = "DEU-1990-2025") |>
+    dplyr::select(-"area_code")
+  testthat::expect_false("area_code" %in% names(rows_pol))
+
+  ref <- .nld_build(rows_area)
+  classes_area <- suppressMessages(whep::build_cell_moisture_regime(
+    2010L,
+    window = "annual",
+    data = .nld_inputs(2010L)
+  ))
+  classes_pol <- classes_area |>
+    dplyr::mutate(polity_code = "DEU-1990-2025") |>
+    dplyr::select(-"area_code", -dplyr::any_of("reporting_polity_code"))
+
+  data_pol <- .nld_inputs(2010L)
+  data_pol$moisture_regime <- classes_pol
+  data_pol$regime_areas <- data_pol$regime_areas |>
+    dplyr::mutate(polity_code = "DEU-1990-2025") |>
+    dplyr::select(-"area_code")
+  out_pol <- suppressMessages(whep::build_n_loss_drivers(
+    rows_pol,
+    window = "annual",
+    data = data_pol
+  ))
+
+  for (nm in c("n_balance_drivers", "n_balance_leaching_drivers")) {
+    testthat::expect_true("polity_code" %in% names(out_pol[[nm]]))
+    testthat::expect_false("area_code" %in% names(out_pol[[nm]]))
+    testthat::expect_identical(nrow(out_pol[[nm]]), nrow(ref[[nm]]))
+    testthat::expect_identical(
+      out_pol[[nm]]$moisture_regime,
+      ref[[nm]]$moisture_regime
+    )
+    testthat::expect_identical(
+      out_pol[[nm]]$method_moisture_regime,
+      ref[[nm]]$method_moisture_regime
+    )
+  }
+  testthat::expect_identical(
+    out_pol$n_balance_drivers$climate,
+    ref$n_balance_drivers$climate
+  )
+  testthat::expect_identical(
+    out_pol$n_balance_drivers$irrig_type,
+    ref$n_balance_drivers$irrig_type
+  )
+
+  # Legacy area_code moisture_regime resolves via Boundary-1 .ensure_polity_key.
+  data_mixed <- .nld_inputs(2010L)
+  data_mixed$moisture_regime <- dplyr::select(
+    classes_area,
+    -dplyr::any_of(c("polity_code", "reporting_polity_code"))
+  )
+  out_mixed <- suppressMessages(whep::build_n_loss_drivers(
+    rows_pol,
+    window = "annual",
+    data = data_mixed
+  ))
+  testthat::expect_identical(
+    out_mixed$n_balance_leaching_drivers$moisture_regime,
+    ref$n_balance_leaching_drivers$moisture_regime
+  )
+})

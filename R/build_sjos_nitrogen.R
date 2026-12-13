@@ -282,6 +282,7 @@ build_sjos_nitrogen <- function(
 # bands. `data$ag_land` is read from the land-support builder only when it is
 # not injected, like the population.
 .sjos_country_table <- function(grid, surplus, data, nourishment, opts) {
+  geo_key <- .spatial_geo_key(nourishment)
   build_n_boundary_country(
     exceedance = grid,
     surplus = surplus,
@@ -289,9 +290,7 @@ build_sjos_nitrogen <- function(
       build_ag_land_support(years = unique(surplus$year)),
     nourishment = dplyr::distinct(
       nourishment,
-      .data$year,
-      .data$area_code,
-      .data$nourish
+      dplyr::pick(dplyr::all_of(c("year", geo_key, "nourish")))
     ),
     beyond_share_cut = opts$beyond_share_cut
   )
@@ -313,8 +312,20 @@ build_sjos_nitrogen <- function(
 # another injects `data$population`.
 .sjos_read_population <- function(data) {
   years <- sort(unique(c(data$cbs_food$year, data$n_inputs$year)))
-  read_population(years = years) |>
-    dplyr::select("year", "area_code", "population")
+  pop <- read_population(years = years)
+  target_key <- .balance_geo_key(data$balance, data$cbs_food, data$n_inputs)
+  if (
+    identical(target_key, "polity_code") &&
+      !rlang::has_name(pop, "polity_code")
+  ) {
+    pop <- .ensure_polity_key(pop)
+  }
+  geo_key <- if (rlang::has_name(pop, target_key)) {
+    target_key
+  } else {
+    .spatial_geo_key(pop)
+  }
+  dplyr::select(pop, dplyr::all_of(c("year", geo_key, "population")))
 }
 
 # The surplus-mode boundary at both grid (the per-crop map table Module 4 keys
@@ -594,6 +605,7 @@ build_sjos_nitrogen <- function(
 # the wedge and the quality term are weighted on exactly the supply the band is
 # compared against.
 .sjos_protein_by_item <- function(data) {
+  geo_key <- .spatial_geo_key(data$cbs_food)
   data$cbs_food |>
     .food_join_nutrition(
       .food_nutrition_lookup(
@@ -604,7 +616,7 @@ build_sjos_nitrogen <- function(
     ) |>
     dplyr::summarise(
       protein_t = sum(.data$food_t * .data$protein_frac_kgfm, na.rm = TRUE),
-      .by = c("year", "area_code", "item_cbs_code")
+      .by = dplyr::all_of(c("year", geo_key, "item_cbs_code"))
     )
 }
 
@@ -632,6 +644,7 @@ build_sjos_nitrogen <- function(
   origin_classes,
   nourishment
 ) {
+  geo_key <- .spatial_geo_key(nourishment)
   build_sjos_n_footprint(
     exceedance = country_exc,
     io = data$io,
@@ -641,7 +654,7 @@ build_sjos_nitrogen <- function(
       data,
       opts,
       origin_classes,
-      dplyr::select(nourishment, "year", "area_code", "nourish")
+      dplyr::select(nourishment, dplyr::all_of(c("year", geo_key, "nourish")))
     )
   )
 }
@@ -690,14 +703,16 @@ build_sjos_nitrogen <- function(
 # consumption in its own country, so the traced total equals the extension total
 # (conservation) and the per-crop item_cbs_code survives into the footprint.
 .sjos_fp_flows_fixture <- function(country_exc, category) {
-  build_n_exceedance_extension(country_exc, category = category) |>
-    dplyr::transmute(
-      year = .data$year,
-      origin_area = .data$area_code,
-      origin_item = .data$item_cbs_code,
-      target_area = .data$area_code,
-      target_fd = "food",
-      target_item = .data$item_cbs_code,
-      value = .data$impact_u
-    )
+  ext <- build_n_exceedance_extension(country_exc, category = category)
+  geo_key <- .spatial_geo_key(ext)
+  dplyr::transmute(
+    ext,
+    year = .data$year,
+    origin_area = .data[[geo_key]],
+    origin_item = .data$item_cbs_code,
+    target_area = .data[[geo_key]],
+    target_fd = "food",
+    target_item = .data$item_cbs_code,
+    value = .data$impact_u
+  )
 }

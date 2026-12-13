@@ -178,11 +178,7 @@ make_lpjml_covariate <- function(
 }
 
 .lpjml_surface_covariate <- function(surface, value_col, label = value_col) {
-  if (!requireNamespace("sf", quietly = TRUE)) {
-    cli::cli_abort(
-      "Package {.pkg sf} is required to evaluate LPJmL covariates."
-    )
-  }
+  rlang::check_installed("sf", "to evaluate LPJmL covariates.")
   .lpjml_check_surface(surface, value_col, label)
 
   surface <- as.data.frame(surface)
@@ -221,30 +217,44 @@ make_lpjml_covariate <- function(
   data.table::setkey(dt, year, lon_i, lat_i)
   available_years <- sort(unique(surface$year))
 
-  fn <- function(centroids_sf, year) {
-    coords <- sf::st_coordinates(sf::st_transform(centroids_sf, 4326))
-    nearest_year <- available_years[which.min(abs(available_years - year))]
-    query <- data.table::data.table(
-      year = as.integer(nearest_year),
-      lon_i = .lpjml_grid_index(
-        coords[, "X"],
-        grid$lon_min,
-        grid$lon_max,
-        grid$lon_res
-      ),
-      lat_i = .lpjml_grid_index(
-        coords[, "Y"],
-        grid$lat_min,
-        grid$lat_max,
-        grid$lat_res
-      )
+  covariate <- purrr::partial(
+    .lpjml_eval_covariate,
+    dt = dt,
+    grid = grid,
+    available_years = available_years
+  )
+  attr(covariate, "label") <- label
+  covariate
+}
+
+.lpjml_eval_covariate <- function(
+  centroids_sf,
+  year,
+  dt,
+  grid,
+  available_years
+) {
+  rlang::check_installed("sf", "to evaluate LPJmL covariates.")
+  coords <- sf::st_coordinates(sf::st_transform(centroids_sf, 4326))
+  nearest_year <- available_years[which.min(abs(available_years - year))]
+  query <- data.table::data.table(
+    year = as.integer(nearest_year),
+    lon_i = .lpjml_grid_index(
+      coords[, "X"],
+      grid$lon_min,
+      grid$lon_max,
+      grid$lon_res
+    ),
+    lat_i = .lpjml_grid_index(
+      coords[, "Y"],
+      grid$lat_min,
+      grid$lat_max,
+      grid$lat_res
     )
-    values <- dt[query, on = .(year, lon_i, lat_i)]$density
-    values[is.na(values)] <- 0
-    values
-  }
-  attr(fn, "label") <- label
-  fn
+  )
+  values <- dt[query, on = .(year, lon_i, lat_i)]$density
+  values[is.na(values)] <- 0
+  values
 }
 
 .lpjml_check_surface <- function(surface, value_col, label) {
