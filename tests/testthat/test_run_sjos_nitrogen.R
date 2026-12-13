@@ -1360,7 +1360,7 @@ testthat::test_that("the band table carries the chain's band and headcounts", {
     band,
     c(
       "year",
-      "area_code",
+      "polity_code",
       "polity_area_code",
       "reporting_polity_code",
       "reporting_polity_name",
@@ -1409,9 +1409,9 @@ testthat::test_that("the band table carries the chain's band and headcounts", {
   # Population is the country table's, and the headcounts are its shares.
   country <- .sjr_read(run$out, "whep_sjos_n_country", year)
   joined <- dplyr::inner_join(
-    dplyr::select(band, "area_code", "population"),
-    dplyr::select(country, "area_code", expected = "population"),
-    by = "area_code"
+    dplyr::select(band, "reporting_polity_code", "population"),
+    dplyr::select(country, "reporting_polity_code", expected = "population"),
+    by = "reporting_polity_code"
   )
   testthat::expect_equal(nrow(joined), nrow(country))
   testthat::expect_identical(joined$population, joined$expected)
