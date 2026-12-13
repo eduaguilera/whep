@@ -234,3 +234,90 @@ test_that("source labels past the 52-bit mask match the scalar rule", {
     paste(sprintf("source_%02d", 1:52), collapse = " + ")
   )
 })
+
+test_that("trade provenance aggregation and sources run natively on polity_code", {
+  fao_area <- tibble::tribble(
+    ~year, ~area_code, ~unit, ~element, ~item_code_trade, ~value, ~fao_flag,
+    2017L, 170L,       "t",   "import", 15L,              30,     "A"
+  ) |>
+    data.table::as.data.table()
+  fish_area <- .trade_provenance_record() |>
+    dplyr::select(-"source", -"fao_flag") |>
+    dplyr::mutate(unit = "tonnes") |>
+    data.table::as.data.table()
+
+  fao_pol <- tibble::as_tibble(fao_area) |>
+    dplyr::mutate(polity_code = "PER-1942-2025") |>
+    dplyr::select(-"area_code") |>
+    data.table::as.data.table()
+  fish_pol <- tibble::as_tibble(fish_area) |>
+    dplyr::mutate(polity_code = "PER-1942-2025") |>
+    dplyr::select(-"area_code") |>
+    data.table::as.data.table()
+
+  expect_identical(
+    whep:::.cbs_trade_keys(fao_pol),
+    c("year", "polity_code", "item_cbs_code", "element")
+  )
+
+  all_area <- whep:::.cbs_all_trade(fao_area, fish_area) |>
+    tibble::as_tibble() |>
+    dplyr::arrange(.data$item_cbs_code, .data$element)
+  all_pol <- whep:::.cbs_all_trade(fao_pol, fish_pol) |>
+    tibble::as_tibble() |>
+    dplyr::arrange(.data$item_cbs_code, .data$element)
+
+  expect_false("area_code" %in% names(all_pol))
+  expect_true("polity_code" %in% names(all_pol))
+  expect_equal(all_pol$value, all_area$value)
+  expect_identical(all_pol$source, all_area$source)
+  expect_identical(all_pol$fao_flag, all_area$fao_flag)
+
+  # .cbs_trade_sources() on pure polity_code frames and mixed legacy trade
+  before_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2017L, "PER-1942-2025", 2764L,          "import", 9,
+    2017L, "PER-1942-2025", 2764L,          "export", 0
+  )
+  out_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2017L, "PER-1942-2025", 2764L,          "import", 9,
+    2017L, "PER-1942-2025", 2764L,          "export", 1253.75
+  )
+  lookup_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~source,           ~fao_flag,
+    2017L, "PER-1942-2025", 2764L,          "import", "FAOSTAT_FBS_New", "I",
+    2017L, "PER-1942-2025", 2764L,          "export", "FAOSTAT_FBS_New", "I"
+  )
+  trade_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,  ~source,          ~fao_flag,
+    2017L, "PER-1942-2025", 2764L,          "export", 1253.75, "FishStat_trade", NA_character_
+  )
+
+  res_pol <- whep:::.cbs_trade_sources(
+    out_pol,
+    before_pol,
+    trade_pol,
+    lookup_pol,
+    trade_zero = "prefer_record"
+  )
+  expect_false("area_code" %in% names(res_pol))
+  expect_identical(
+    res_pol$source[res_pol$element == "export"],
+    "FishStat_trade"
+  )
+  expect_identical(
+    res_pol$source[res_pol$element == "import"],
+    "FAOSTAT_FBS_New"
+  )
+
+  # Boundary-1 resolution when trade record still carries legacy area_code
+  res_mixed <- whep:::.cbs_trade_sources(
+    out_pol,
+    before_pol,
+    .trade_provenance_record(),
+    lookup_pol,
+    trade_zero = "prefer_record"
+  )
+  expect_identical(res_mixed, res_pol)
+})

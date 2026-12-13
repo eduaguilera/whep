@@ -300,3 +300,271 @@ test_that(".cbs_fill_destinies handles NA item_cbs_code and mixed fallback", {
   expect_equal(mix_res$element, c("feed", "food"))
   expect_equal(mix_res$value, c(50, 50), tolerance = 1e-12)
 })
+
+test_that(".cbs_fill_destinies runs natively on polity_code with zero diff vs area_code", {
+  years <- 2000:2006
+  area_in <- dplyr::bind_rows(
+    .make_destiny_row(
+      year = years,
+      area = "Spain",
+      area_code = 203L,
+      item_cbs = "Wheat and products",
+      item_cbs_code = 2511,
+      element = "domestic_supply",
+      value = rep(100, length(years))
+    ),
+    .make_destiny_row(
+      year = years,
+      area = "Spain",
+      area_code = 203L,
+      item_cbs = "Wheat and products",
+      item_cbs_code = 2511,
+      element = "food",
+      value = c(0, 80, 0, 0, 0, 40, 0)
+    ),
+    .make_destiny_row(
+      year = years,
+      area = "Spain",
+      area_code = 203L,
+      item_cbs = "Wheat and products",
+      item_cbs_code = 2511,
+      element = "feed",
+      value = c(0, 20, 0, 0, 0, 60, 0)
+    ),
+    # Second polity with all-zero destinies exercising global-share fallback
+    .make_destiny_row(
+      year = c(2001L, 2005L),
+      area = "France",
+      area_code = 68L,
+      item_cbs = "Wheat and products",
+      item_cbs_code = 2511,
+      element = "domestic_supply",
+      value = c(200, 300)
+    ),
+    .make_destiny_row(
+      year = c(2001L, 2005L),
+      area = "France",
+      area_code = 68L,
+      item_cbs = "Wheat and products",
+      item_cbs_code = 2511,
+      element = "food",
+      value = c(0, 0)
+    ),
+    .make_destiny_row(
+      year = c(2001L, 2005L),
+      area = "France",
+      area_code = 68L,
+      item_cbs = "Wheat and products",
+      item_cbs_code = 2511,
+      element = "feed",
+      value = c(0, 0)
+    ),
+    # Anchor-only year (1995) carried to partial-skeleton supply year (2000)
+    .make_destiny_row(
+      year = 1995L,
+      area = "Germany",
+      area_code = 79L,
+      item_cbs = "Barley and products",
+      item_cbs_code = 2513,
+      element = "food",
+      value = 30
+    ),
+    .make_destiny_row(
+      year = 1995L,
+      area = "Germany",
+      area_code = 79L,
+      item_cbs = "Barley and products",
+      item_cbs_code = 2513,
+      element = "feed",
+      value = 70
+    ),
+    .make_destiny_row(
+      year = 2000L,
+      area = "Germany",
+      area_code = 79L,
+      item_cbs = "Barley and products",
+      item_cbs_code = 2513,
+      element = "domestic_supply",
+      value = 500
+    )
+  )
+
+  pol_map <- c(
+    "203" = "ESP-1800-2025",
+    "68" = "FRA-1919-2025",
+    "79" = "DEU-1990-2025"
+  )
+  pol_in <- area_in |>
+    dplyr::mutate(
+      polity_code = unname(pol_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area", -"area_code")
+  pol_copy <- data.table::copy(pol_in)
+
+  res_area <- whep:::.cbs_fill_destinies(area_in) |>
+    tibble::as_tibble() |>
+    dplyr::mutate(
+      polity_code = unname(pol_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(
+      "year",
+      "polity_code",
+      "item_cbs",
+      "item_cbs_code",
+      "element",
+      "source",
+      "value"
+    ) |>
+    dplyr::arrange(
+      .data$year,
+      .data$polity_code,
+      .data$item_cbs_code,
+      .data$element
+    )
+
+  res_pol <- whep:::.cbs_fill_destinies(pol_in) |>
+    tibble::as_tibble() |>
+    dplyr::arrange(
+      .data$year,
+      .data$polity_code,
+      .data$item_cbs_code,
+      .data$element
+    )
+
+  expect_identical(pol_in, pol_copy)
+  expect_false("area_code" %in% names(res_pol))
+  expect_false("area" %in% names(res_pol))
+  expect_identical(
+    names(res_pol),
+    c(
+      "year",
+      "polity_code",
+      "item_cbs",
+      "item_cbs_code",
+      "element",
+      "source",
+      "value"
+    )
+  )
+  expect_equal(nrow(res_pol), nrow(res_area))
+  expect_equal(max(abs(res_pol$value - res_area$value)), 0)
+  expect_identical(res_pol, res_area)
+
+  # Supply-use conservation invariant: sum(destinies) == domestic_supply
+  sums <- res_pol |>
+    dplyr::summarise(
+      ds = sum(.data$value[.data$element == "domestic_supply"]),
+      dest = sum(.data$value[.data$element != "domestic_supply"]),
+      .by = c("year", "polity_code", "item_cbs_code")
+    )
+  expect_equal(sums$dest, sums$ds, tolerance = 1e-12)
+
+  # Empty polity-only input keeps clean polity schema
+  empty_pol <- whep:::.cbs_fill_destinies(pol_in[0L, ])
+  expect_equal(nrow(empty_pol), 0L)
+  expect_identical(names(empty_pol), names(res_pol))
+})
+
+test_that(".cbs_fill_destinies resolves multi-label polity_code deterministically", {
+  pol_in <- tibble::tribble(
+    ~year, ~area,        ~polity_code,    ~item_cbs,            ~item_cbs_code, ~element,          ~value, ~source,
+    2000L, "Spain old",  "ESP-1800-2025", "Wheat and products", 2511,           "domestic_supply", 100,    "FAOSTAT_CBS",
+    2000L, "Spain old",  "ESP-1800-2025", "Wheat and products", 2511,           "food",            100,    "FAOSTAT_CBS",
+    2010L, "Spain",      "ESP-1800-2025", "Wheat and products", 2511,           "domestic_supply", 200,    "FAOSTAT_FBS_New",
+    2010L, "Spain",      "ESP-1800-2025", "Wheat and products", 2511,           "food",            200,    "FAOSTAT_FBS_New"
+  )
+  res <- whep:::.cbs_fill_destinies(pol_in) |>
+    tibble::as_tibble() |>
+    dplyr::filter(.data$element == "food")
+
+  expect_false("area_code" %in% names(res))
+  expect_equal(unique(res$area), "Spain")
+  expect_equal(sort(res$value), c(100, 200))
+})
+
+test_that(".cbs_final_balance runs natively on polity_code and conserves supply-use", {
+  base_area <- tibble::tribble(
+    ~year, ~area,   ~area_code, ~item_cbs,         ~item_cbs_code, ~element,          ~value, ~source,
+    2017L, "Spain", 203L,       "Palmkernel Cake", 2595L,          "import",          1000,   "FAOSTAT_FBS_New",
+    2017L, "Spain", 203L,       "Palmkernel Cake", 2595L,          "domestic_supply", 1000,   "FAOSTAT_FBS_New",
+    2017L, "Spain", 203L,       "Palmkernel Cake", 2595L,          "feed",            1000,   "FAOSTAT_FBS_New",
+    2017L, "Spain", 203L,       "Palmkernel Cake", 2595L,          "food",            5,      "FAOSTAT_FBS_New"
+  )
+  base_pol <- base_area |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area", -"area_code")
+
+  out_area <- whep:::.cbs_final_balance(base_area, years = 2017L) |>
+    tibble::as_tibble() |>
+    dplyr::arrange(.data$element)
+  out_pol <- whep:::.cbs_final_balance(base_pol, years = 2017L) |>
+    tibble::as_tibble() |>
+    dplyr::arrange(.data$element)
+
+  expect_false("area_code" %in% names(out_pol))
+  expect_true("polity_code" %in% names(out_pol))
+  expect_equal(out_pol$element, out_area$element)
+  expect_equal(out_pol$value, out_area$value)
+  expect_equal(out_pol$source, out_area$source)
+
+  wide_pol <- out_pol |>
+    whep:::.pivot_cbs_wide() |>
+    whep::ensure_columns(
+      tibble::tibble(
+        production = double(),
+        import = double(),
+        export = double(),
+        food = double(),
+        feed = double(),
+        seed = double(),
+        other_uses = double(),
+        processing = double(),
+        processing_primary = double()
+      ),
+      defaults = list(
+        production = 0,
+        import = 0,
+        export = 0,
+        food = 0,
+        feed = 0,
+        seed = 0,
+        other_uses = 0,
+        processing = 0,
+        processing_primary = 0
+      )
+    )
+  expect_true(all(whep::check_supply_use_balance(wide_pol)$balanced))
+})
+
+test_that(".format_cbs_output runs natively on polity_code with exact legacy parity", {
+  cbs_area <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~element,     ~value, ~source,           ~fao_flag,
+    2015L, 203L,       2511L,          "production", 100,    "FAOSTAT_prod",    "A",
+    2015L, 203L,       2511L,          "production", 200,    "FAOSTAT_CBS_Old", "A",
+    2015L, 203L,       2511L,          "food",       300,    "FAOSTAT_FBS_New", "I"
+  )
+  cbs_pol <- cbs_area |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+
+  out_area <- whep:::.format_cbs_output(cbs_area) |>
+    dplyr::arrange(.data$element)
+  out_pol <- whep:::.format_cbs_output(cbs_pol) |>
+    dplyr::arrange(.data$element)
+
+  expect_false("area_code" %in% names(out_pol))
+  expect_true(all(
+    c("polity_code", "reporting_polity_code", "reporting_polity_name") %in%
+      names(out_pol)
+  ))
+  expect_equal(out_pol$reporting_polity_code, out_area$reporting_polity_code)
+  expect_equal(out_pol$value, out_area$value)
+  expect_equal(out_pol$source, out_area$source)
+  expect_equal(out_pol$fao_flag, out_area$fao_flag)
+
+  # reporting_polity_code-only input promotes cleanly to polity_code
+  cbs_rep <- dplyr::rename(cbs_pol, reporting_polity_code = "polity_code")
+  out_rep <- whep:::.format_cbs_output(cbs_rep) |>
+    dplyr::arrange(.data$element)
+  expect_identical(out_rep, out_pol)
+})

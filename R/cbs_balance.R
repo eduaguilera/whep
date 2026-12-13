@@ -1,5 +1,18 @@
 # -- Fill destiny gaps ---------------------------------------------------------
 
+.cbs_bal_key <- function(df) {
+  if (rlang::has_name(df, "polity_code")) {
+    return("polity_code")
+  }
+  if (rlang::has_name(df, "area_code")) {
+    return("area_code")
+  }
+  if (rlang::has_name(df, "reporting_polity_code")) {
+    return("reporting_polity_code")
+  }
+  "polity_code"
+}
+
 .cbs_fill_destinies <- function(cbs_raw4) {
   destiny_list <- c(
     "food",
@@ -10,6 +23,7 @@
     "processing_primary"
   )
 
+  key_col <- .cbs_bal_key(cbs_raw4)
   cli::cli_progress_step("Computing destiny shares")
   # Shallow list wrapper avoids copying cbs_raw4 before splitting, and
   # subsetting allocates fresh independent tables so cbs_raw4 is never mutated.
@@ -28,23 +42,29 @@
   destiny[, elem_cat := "destiny"]
   rm(dt_in, elem_vec, is_dest)
 
-  destiny <- .compute_destiny_shares(destiny, .copy = FALSE)
+  destiny <- .compute_destiny_shares(destiny, .copy = FALSE, key_col = key_col)
 
   cli::cli_progress_step("Interpolating destiny shares")
   destiny_filled <- .interpolate_destiny_shares(
     balance,
     destiny,
-    .copy = FALSE
+    .copy = FALSE,
+    key_col = key_col
   )
   rm(destiny)
 
   cli::cli_progress_step("Assembling destiny output")
-  .assemble_cbs_destinies(balance, destiny_filled)
+  .assemble_cbs_destinies(balance, destiny_filled, key_col = key_col)
 }
 
-# Compute each destiny element's share of total destinies per (year, area, item).
-# "Other processing residues" items are special-cased: feed = 1, all others = 0.
-.compute_destiny_shares <- function(destiny, .copy = TRUE) {
+# Compute each destiny element's share of total destinies per (year, polity,
+# item). "Other processing residues" items assign 1 to feed and 0 to all other
+# destinies.
+.compute_destiny_shares <- function(
+  destiny,
+  .copy = TRUE,
+  key_col = .cbs_bal_key(destiny)
+) {
   dt <- if (data.table::is.data.table(destiny)) {
     if (.copy) data.table::copy(destiny) else destiny
   } else {
@@ -63,7 +83,7 @@
   opr_flag <- items$comm_group == "Other processing residues"
   is_opr <- opr_flag[match(dt$item_cbs, items$item_cbs)]
 
-  grp <- c("year", "area_code", "item_cbs", "item_cbs_code")
+  grp <- c("year", key_col, "item_cbs", "item_cbs_code")
   dt[, sum_dests := sum(value, na.rm = TRUE), by = grp]
 
   dt[,
@@ -86,9 +106,14 @@
 # is the caller's invariant, not this function's, and an unmatched key here is a
 # dropped row rather than an error. The label is detached and re-attached once
 # from the code at the end, the pattern `.select_best_source()` already uses.
-.interpolate_destiny_shares <- function(balance, destiny, .copy = TRUE) {
+.interpolate_destiny_shares <- function(
+  balance,
+  destiny,
+  .copy = TRUE,
+  key_col = .cbs_bal_key(destiny)
+) {
   by_cols <- c(
-    "area_code",
+    key_col,
     "item_cbs",
     "item_cbs_code",
     "element",
@@ -96,7 +121,7 @@
   )
   join_keys <- c(
     "year",
-    "area_code",
+    key_col,
     "item_cbs",
     "item_cbs_code",
     "element"
@@ -113,19 +138,28 @@
     data.table::as.data.table(destiny)
   }
 
-  area_lookup <- .cbs_destiny_area_lookup(dt_dest)
-  skel <- .prep_destiny_skeleton(dt_bal, dt_dest, by_cols, join_keys)
+  area_lookup <- .cbs_destiny_area_lookup(dt_dest, key_col)
+  skel <- .prep_destiny_skeleton(dt_bal, dt_dest, by_cols, join_keys, key_col)
 
   if (skel$status == "complete") {
     out <- skel$dt
     reused_grp <- skel$grp
   } else {
-    target_rows <- skel$sub_ds[
-      skel$sub_el,
-      on = c("area_code", "item_cbs", "item_cbs_code"),
-      nomatch = 0L,
-      allow.cartesian = TRUE
-    ]
+    target_rows <- if (key_col == "area_code") {
+      skel$sub_ds[
+        skel$sub_el,
+        on = c("area_code", "item_cbs", "item_cbs_code"),
+        nomatch = 0L,
+        allow.cartesian = TRUE
+      ]
+    } else {
+      skel$sub_ds[
+        skel$sub_el,
+        on = skel$grp_cols,
+        nomatch = 0L,
+        allow.cartesian = TRUE
+      ]
+    }
     out <- .finish_destiny_skeleton(skel, target_rows, by_cols, join_keys)
     reused_grp <- NULL
   }
@@ -151,42 +185,70 @@
     by_cols
   }
   out <- .fill_dest_share_linear(out, fill_by, grp = reused_grp)
-  .set_cbs_area_label(out, area_lookup)
+  .set_cbs_area_label(out, area_lookup, key_col)
 }
 
-# Attach the display area label in-place via integer match() instead of
+# Attach the display area label in-place via match() instead of
 # `.attach_cbs_area_label()`, which calls `as.data.table()` and deep-copies.
-.set_cbs_area_label <- function(dt, area_lookup) {
-  area_vals <- area_lookup$area[match(dt$area_code, area_lookup$area_code)]
+.set_cbs_area_label <- function(dt, area_lookup, key_col) {
+  if (is.null(area_lookup)) {
+    data.table::setcolorder(dt, c("year", key_col))
+    return(dt)
+  }
+  area_vals <- area_lookup$area[match(dt[[key_col]], area_lookup[[key_col]])]
   data.table::set(dt, j = "area", value = area_vals)
-  data.table::setcolorder(dt, c("year", "area", "area_code"))
+  data.table::setcolorder(dt, c("year", "area", key_col))
   dt
 }
 
-# Resolve one display label per area_code without copying all columns of
-# dt_dest; only codes with multiple distinct labels need source/year ranking.
-.cbs_destiny_area_lookup <- function(dt_dest) {
-  ua <- unique(dt_dest, by = c("area_code", "area"))[
+# Resolve one display label per territorial key without copying all columns of
+# dt_dest; only keys with multiple distinct labels need source/year ranking.
+.cbs_destiny_area_lookup <- function(dt_dest, key_col) {
+  if (!"area" %in% names(dt_dest)) {
+    return(NULL)
+  }
+  ua <- unique(dt_dest, by = c(key_col, "area"))[
     !is.na(area),
-    .(area_code, area)
+    c(key_col, "area"),
+    with = FALSE
   ]
-  if (nrow(ua) == 0L || anyDuplicated(ua$area_code) == 0L) {
+  key_vals <- ua[[key_col]]
+  if (nrow(ua) == 0L || anyDuplicated(key_vals) == 0L) {
     return(ua)
   }
-  multi <- unique(ua$area_code[duplicated(ua$area_code)])
-  cols <- intersect(c("area_code", "year", "area", "source"), names(dt_dest))
-  sub <- dt_dest[!is.na(area) & area_code %in% multi, cols, with = FALSE]
-  resolved <- .cbs_area_labels(sub)
-  data.table::rbindlist(list(ua[!area_code %in% multi], resolved))
+  multi <- unique(key_vals[duplicated(key_vals)])
+  cols <- intersect(c(key_col, "year", "area", "source"), names(dt_dest))
+  keep_multi <- !is.na(dt_dest$area) & dt_dest[[key_col]] %in% multi
+  labels <- unique(dt_dest[keep_multi, cols, with = FALSE])
+  order_vec <- .cbs_area_label_source_order()
+  if ("source" %in% names(labels)) {
+    rk <- match(labels$source, order_vec)
+    rk[is.na(rk)] <- length(order_vec) + 1L
+    labels[, label_source_rank := rk]
+  } else {
+    labels[, label_source_rank := 1L]
+  }
+  data.table::setorderv(
+    labels,
+    intersect(c(key_col, "label_source_rank", "year", "area"), names(labels))
+  )
+  resolved <- unique(labels, by = key_col)[, c(key_col, "area"), with = FALSE]
+  data.table::rbindlist(list(ua[!key_vals %in% multi], resolved))
 }
 
-# Sort dt_dest once on (area_code, item_cbs, item_cbs_code, element, year) so
+# Sort dt_dest once on (key_col, item_cbs, item_cbs_code, element, year) so
 # duplicate detection, distinct element extraction, and linear interpolation
 # share one sort and one rleidv() pass. Returns status = "complete" when every
 # target key is already present, or the minimal subset needing cartesian join.
-.prep_destiny_skeleton <- function(dt_bal, dt_dest, by_cols, join_keys) {
-  ds_key_cols <- c("year", "area_code", "item_cbs", "item_cbs_code")
-  grp_cols <- c("area_code", "item_cbs", "item_cbs_code")
+.prep_destiny_skeleton <- function(
+  dt_bal,
+  dt_dest,
+  by_cols,
+  join_keys,
+  key_col = by_cols[[1L]]
+) {
+  grp_cols <- c(key_col, "item_cbs", "item_cbs_code")
+  ds_key_cols <- c("year", grp_cols)
   key_ec <- c(grp_cols, "element")
   keep_cols <- c("year", by_cols, "dest_share", "value", "source")
 
@@ -233,6 +295,7 @@
   if (!one_elem_cat) {
     return(list(
       status = "full",
+      grp_cols = grp_cols,
       sub_ds = ds_keys,
       sub_el = dest_elem,
       dt_dest = dt_dest
@@ -282,6 +345,7 @@
 
   list(
     status = "partial",
+    grp_cols = grp_cols,
     kept = kept,
     sub_ds = ds_keys[incomplete, on = grp_cols, nomatch = 0L],
     sub_el = dest_elem[incomplete, on = grp_cols, nomatch = 0L],
@@ -383,7 +447,7 @@
   if (length(elem_cats) == 1L) {
     dedup[, elem_cat := elem_cats[1L]]
   } else {
-    key_ec <- c("area_code", "item_cbs", "item_cbs_code", "element")
+    key_ec <- setdiff(join_keys, "year")
     dedup <- merge(dedup, dest_elem, by = key_ec, all.x = TRUE, sort = FALSE)
   }
   data.table::setcolorder(dedup, keep_cols)
@@ -453,7 +517,11 @@
 }
 
 # Apply filled destiny shares to domestic supply and return final CBS rows.
-.assemble_cbs_destinies <- function(balance, destiny_filled) {
+.assemble_cbs_destinies <- function(
+  balance,
+  destiny_filled,
+  key_col = .cbs_bal_key(balance)
+) {
   if (!data.table::is.data.table(balance)) {
     data.table::setDT(balance)
   }
@@ -467,30 +535,38 @@
     all(!is.na(destiny_filled$elem_cat) & destiny_filled$elem_cat == "destiny")
 
   if (!bal_pure || !dest_pure) {
-    return(.assemble_cbs_destinies_mixed(balance, destiny_filled))
+    return(.assemble_cbs_destinies_mixed(
+      balance,
+      destiny_filled,
+      key_col = key_col
+    ))
   }
 
+  has_area <- "area" %in% names(balance) && "area" %in% names(destiny_filled)
   out_cols <- c(
     "year",
-    "area",
-    "area_code",
+    if (has_area) "area",
+    key_col,
     "item_cbs",
     "item_cbs_code",
     "element",
     "source",
     "value"
   )
+  ds_cols <- c("year", key_col, "item_cbs", "item_cbs_code")
 
   ds <- balance[
     element == "domestic_supply",
-    .(year, area_code, item_cbs, item_cbs_code, domestic_supply = value)
-  ]
-
-  bal_out <- balance[
-    !is.na(value) & value != 0 & !is.na(area) & area != "",
-    out_cols,
+    c(ds_cols, "value"),
     with = FALSE
   ]
+  data.table::setnames(ds, "value", "domestic_supply")
+
+  bal_keep <- !is.na(balance$value) & balance$value != 0
+  if (has_area) {
+    bal_keep <- bal_keep & !is.na(balance$area) & balance$area != ""
+  }
+  bal_out <- balance[bal_keep, out_cols, with = FALSE]
   if (!is.double(bal_out$value)) {
     bal_out[, value := as.double(value)]
   }
@@ -517,31 +593,30 @@
     }
   }
 
-  keep_dest <- which(
-    !is.na(destiny_filled$dest_share) &
-      destiny_filled$dest_share != 0 &
+  dest_ok <- !is.na(destiny_filled$dest_share) & destiny_filled$dest_share != 0
+  if (has_area) {
+    dest_ok <- dest_ok &
       !is.na(destiny_filled$area) &
       destiny_filled$area != ""
-  )
+  }
+  keep_dest <- which(dest_ok)
 
   if (length(keep_dest) > 0L && nrow(ds) > 0L) {
-    dest_out <- destiny_filled[
-      keep_dest,
-      .(
-        year,
-        area,
-        area_code,
-        item_cbs,
-        item_cbs_code,
-        element,
-        source,
-        dest_share
-      )
-    ]
+    dest_cols <- c(
+      "year",
+      if (has_area) "area",
+      key_col,
+      "item_cbs",
+      "item_cbs_code",
+      "element",
+      "source",
+      "dest_share"
+    )
+    dest_out <- destiny_filled[keep_dest, dest_cols, with = FALSE]
     dest_out[
       ds,
       domestic_supply := i.domestic_supply,
-      on = c("year", "area_code", "item_cbs", "item_cbs_code")
+      on = ds_cols
     ]
     dest_out[, value := domestic_supply * dest_share]
     dest_out <- dest_out[
@@ -582,13 +657,18 @@
   gs
 }
 
-.assemble_cbs_destinies_mixed <- function(balance, destiny_filled) {
+.assemble_cbs_destinies_mixed <- function(
+  balance,
+  destiny_filled,
+  key_col = .cbs_bal_key(balance)
+) {
+  has_area <- "area" %in% names(balance) && "area" %in% names(destiny_filled)
   dt <- data.table::rbindlist(
     list(balance, destiny_filled),
     use.names = TRUE,
     fill = TRUE
   )
-  dt <- .add_global_destiny_shares(dt)
+  dt <- .add_global_destiny_shares(dt, key_col = key_col)
   dt[,
     value := data.table::fifelse(
       elem_cat == "destiny",
@@ -600,13 +680,24 @@
     )
   ]
   dt[, value := data.table::fcoalesce(value, 0)]
-  dt[
-    value != 0 & area != "",
-    .(year, area, area_code, item_cbs, item_cbs_code, element, source, value)
-  ]
+  out_cols <- c(
+    "year",
+    if (has_area) "area",
+    key_col,
+    "item_cbs",
+    "item_cbs_code",
+    "element",
+    "source",
+    "value"
+  )
+  keep <- dt$value != 0
+  if (has_area) {
+    keep <- keep & !is.na(dt$area) & dt$area != ""
+  }
+  dt[keep, out_cols, with = FALSE]
 }
 
-.add_global_destiny_shares <- function(df) {
+.add_global_destiny_shares <- function(df, key_col = .cbs_bal_key(df)) {
   if (!data.table::is.data.table(df)) {
     data.table::setDT(df)
   }
@@ -622,10 +713,13 @@
   ]
   global_shares[, value := NULL]
 
+  ds_cols <- c("year", key_col, "item_cbs", "item_cbs_code")
   ds <- dt[
     element == "domestic_supply",
-    .(year, area_code, item_cbs, item_cbs_code, domestic_supply = value)
+    c(ds_cols, "value"),
+    with = FALSE
   ]
+  data.table::setnames(ds, "value", "domestic_supply")
 
   dt[
     global_shares,
@@ -635,7 +729,7 @@
   dt[
     ds,
     domestic_supply := i.domestic_supply,
-    on = c("year", "area_code", "item_cbs", "item_cbs_code")
+    on = ds_cols
   ]
   dt
 }
@@ -644,10 +738,22 @@
 
 .cbs_final_balance <- function(cbs_raw7, years, src_lookup = NULL) {
   items <- whep::items_full
+  key_col <- .cbs_bal_key(cbs_raw7)
+  merge_cols <- c("year", key_col, "item_cbs_code", "element")
 
   # Save source provenance before test_cbs pivot cycles
   if (is.null(src_lookup)) {
-    src_lookup <- .extract_source_lookup(cbs_raw7)
+    dt_src <- if (data.table::is.data.table(cbs_raw7)) {
+      cbs_raw7
+    } else {
+      data.table::as.data.table(cbs_raw7)
+    }
+    src_cols <- c(merge_cols, "source", intersect("fao_flag", names(dt_src)))
+    src_lookup <- unique(dt_src[, src_cols, with = FALSE], by = merge_cols)
+  } else if (
+    key_col == "polity_code" && !rlang::has_name(src_lookup, "polity_code")
+  ) {
+    src_lookup <- .ensure_polity_key(src_lookup)
   }
 
   items_dd <- data.table::as.data.table(items)[,
@@ -694,7 +800,7 @@
   merge(
     cbs_out,
     src_lookup,
-    by = c("year", "area_code", "item_cbs_code", "element"),
+    by = merge_cols,
     all.x = TRUE,
     sort = FALSE
   )
@@ -796,15 +902,19 @@
   )
 
   has_flag <- "fao_flag" %in% names(df)
+  key_col <- .cbs_bal_key(df)
+  if (key_col == "reporting_polity_code") {
+    df <- .ensure_polity_key(df)
+    key_col <- "polity_code"
+  }
   # `sel_cols` and the grouped sum below keep only the key, so the identity the
-  # input carries is lifted out first and written back after the sum, never
-  # added to `by_cols` (whep#707). It is a function of `(area_code, year)`,
-  # both of which the sum keeps.
+  # legacy input carries is lifted out first and written back after the sum,
+  # never added to `by_cols` (whep#707).
   polity_identity <- .park_polity_identity(list(df))
 
   sel_cols <- c(
     "year",
-    "area_code",
+    key_col,
     "item_cbs_code",
     "element",
     "value",
@@ -823,7 +933,7 @@
     data.table::setDT(dt)
   }
 
-  by_cols <- c("year", "area_code", "item_cbs_code", "element")
+  by_cols <- c("year", key_col, "item_cbs_code", "element")
   # Dedup by key + value only (not source/flag). Fewer sort columns
   # than unique(dt) on all columns. source[1L] in the aggregation
   # below handles differing sources for the same key+value.
