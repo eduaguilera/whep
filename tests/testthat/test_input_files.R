@@ -648,7 +648,10 @@ testthat::test_that("the documented readers read the documented aliases", {
     }
   )
 
-  testthat::expect_error(get_primary_residues(), class = "whep_test_stub")
+  testthat::expect_error(
+    get_primary_residues(source = "pin"),
+    class = "whep_test_stub"
+  )
   testthat::expect_error(
     get_bilateral_trade(cbs = .example_get_wide_cbs()),
     class = "whep_test_stub"

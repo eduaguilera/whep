@@ -184,6 +184,7 @@
     1965, 29, 2570, 2106, 102., 98.6, "pin",
     1966, 156, 2547, 2105, 56796., 51097., "pin"
   ) |>
+    dplyr::mutate(residue_kgdm_kgfm = .data$value_dm / .data$value) |>
     .add_reporting_polity_columns()
 }
 
