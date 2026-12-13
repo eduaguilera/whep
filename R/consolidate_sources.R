@@ -9,7 +9,28 @@
 #'   long-term historical energy panel.
 #'
 #' @details
-#'   Selection proceeds in four stages.
+#'   `consolidate_sources()` supports two explicit consolidation modes selected
+#'   by `mode`:
+#'
+#'   - `mode = "priority"` (default) picks one winning row per cell across four
+#'     stages (hard drop, measure-aware demotion, winner selection, and
+#'     continuity override).
+#'   - `mode = "precision"` implements Policy 7 & 8 precision-weighted source
+#'     pooling by delegating per-cell pooling to [pool_sources_precision()] on
+#'     the log scale using inverse-variance weights (`1 / obs_sd_log^2`) from
+#'     `reliability` (default [default_flag_reliability()]), flagging
+#'     inter-source conflicts whenever the maximum standardized pairwise
+#'     discrepancy exceeds `conflict_z`, and recording
+#'     `method_consolidation = "precision"`. Single-source cells pass through
+#'     their exact value unchanged. When `priority` is supplied, hard drop
+#'     (`rank >= drop_at`) still removes excluded sources before pooling; when
+#'     `measure$basis` is supplied, measure-demoted rows are excluded from a
+#'     cell's pool whenever at least one finite measure-consistent observation
+#'     exists (while lone demoted reporters are preserved).
+#'     `continuity_override` and coverage tie-breaks apply only to
+#'     `mode = "priority"`.
+#'
+#'   Under `mode = "priority"`, selection proceeds in four stages.
 #'
 #'   1. **Hard drop.** Every row whose source ranks at or above `drop_at` is
 #'   removed before any cell is contested, so a pinned source can never win even
@@ -103,6 +124,9 @@
 #'   here take the fallback rank `drop_at - 1L`. A data frame with more than
 #'   two columns must name them: which column carries the rank cannot be
 #'   guessed, and guessing wrong would publish another source's number.
+#'   Required when `mode = "priority"`; optional (`NULL` default) when
+#'   `mode = "precision"`, where it applies hard-drop filtering (`drop_at`) and
+#'   tie-breaks representative metadata columns.
 #' @param priority_scope One of `"specific"` (default) or `"source"`, selecting
 #'   how a scoped `priority` table is read. `"specific"` honours the scope
 #'   keys, so a source can outrank its usual tier in one category only.
@@ -166,23 +190,45 @@
 #'     `NULL`.
 #' @param verbose Logical. Report the drop count, how many rows took a
 #'   scope-specific priority rank, any resolved quality variants, name-order
-#'   ties, and continuity reversions. Default: `TRUE`.
+#'   ties, continuity reversions, and inter-source pooling conflicts. Default:
+#'   `TRUE`.
+#' @param mode Consolidation mode: `"priority"` (default) selects a single
+#'   winning source row per cell by rank and tie-breaks; `"precision"` pools
+#'   multiple finite sources per cell via [pool_sources_precision()] using
+#'   inverse-variance weights on the log scale and records
+#'   `method_consolidation = "precision"`.
+#' @param reliability Optional observation reliability specification used when
+#'   `mode = "precision"` or `include_uncertainty = TRUE`. May be `NULL`
+#'   (default, using an `obs_sd_log` column in `data` if present, else
+#'   [default_flag_reliability()] matched against `fao_flag`, `flag`, or
+#'   `tie_break$quality_col`, else equal observation SD `0.20`), a data frame
+#'   containing `obs_sd_log` keyed by `flag` and/or `source_col`, or a named
+#'   numeric vector mapping source labels to positive log-scale observation SDs.
+#' @param conflict_z Positive numeric z-score threshold flagging inter-source
+#'   disagreement (`|z| > conflict_z`) during precision pooling or uncertainty
+#'   reporting. Default: `3`.
+#' @param include_uncertainty Logical. When `TRUE`, attach `value_sd_log`
+#'   (log-scale pooled or winning observation SD) and `conflict_flag` (logical
+#'   indicator of inter-source disagreement exceeding `conflict_z`). Default:
+#'   `FALSE`.
 #'
 #' @return
-#'   A tibble with the winning row per (`.by`, `time_col`) cell, the original
-#'   columns of `data`, and five added provenance columns: `n_sources` (distinct
-#'   sources contesting the cell after the hard drop), `source_rank` (the
-#'   winner's base priority rank), `effective_rank` (base rank plus any measure
-#'   penalty applied), `measure_demoted` (whether the winner carried the
-#'   measure penalty; a flagged source only wins a cell that no
-#'   measure-consistent source reports), and `method_source`, naming the stage
-#'   that decided the cell: `"sole_source"` (no rival contested it),
-#'   `"nonmissing"` (the rival reported no value), `"priority"` or
-#'   `"priority_scoped"` (a lower effective rank, from a source-keyed or a
-#'   scope-keyed `priority` entry), `"coverage"`, `"quality"`, `"name_order"`
-#'   (ascending source name settled a full tie), or `"continuity"` (the
-#'   continuity override handed the cell back). Rows are ordered by `.by` then
-#'   `time_col`.
+#'   A tibble with one consolidated row per (`.by`, `time_col`) cell, the
+#'   original columns of `data`, and added provenance columns: `n_sources`
+#'   (distinct sources contesting the cell after hard drop under `"priority"`,
+#'   or finite observations pooled under `"precision"`), `source_rank` (the
+#'   winner's or highest-precision representative's base priority rank, or `NA`
+#'   when `priority` is `NULL`), `effective_rank` (base rank plus any measure
+#'   penalty applied), `measure_demoted` (whether the consolidated cell used a
+#'   measure-demoted source), and `method_source`, naming the stage that
+#'   decided the cell: `"sole_source"`, `"nonmissing"`, `"priority"`,
+#'   `"priority_scoped"`, `"coverage"`, `"quality"`, `"name_order"`, or
+#'   `"continuity"` under `mode = "priority"`; `"sole_source"`, `"nonmissing"`,
+#'   `"precision_pooled"`, `"precision_conflict"`, or `"all_missing"` under
+#'   `mode = "precision"`. Under `mode = "precision"`, `method_consolidation`
+#'   (`"precision"`) is also attached. When `include_uncertainty = TRUE`,
+#'   `value_sd_log` and `conflict_flag` are attached. Rows are ordered by `.by`
+#'   then `time_col`.
 #'
 #' @export
 #'
@@ -221,11 +267,29 @@
 #'   .by = c("region", "category"),
 #'   verbose = FALSE
 #' )
+#'
+#' # Precision-weighted pooling using FAOSTAT observation flags and uncertainty
+#' # propagation:
+#' flagged <- tibble::tribble(
+#'   ~year, ~region, ~source,    ~fao_flag, ~value,
+#'   2020,  "ESP",   "official", "A",       100,
+#'   2020,  "ESP",   "estimate", "E",       108
+#' )
+#'
+#' consolidate_sources(
+#'   flagged,
+#'   value_col = value,
+#'   source_col = source,
+#'   .by = "region",
+#'   mode = "precision",
+#'   include_uncertainty = TRUE,
+#'   verbose = FALSE
+#' )
 consolidate_sources <- function(
   data,
   value_col,
   source_col,
-  priority,
+  priority = NULL,
   .by = NULL,
   time_col = year,
   drop_at = 100L,
@@ -233,7 +297,11 @@ consolidate_sources <- function(
   tie_break = NULL,
   continuity_override = TRUE,
   verbose = TRUE,
-  priority_scope = c("specific", "source")
+  priority_scope = c("specific", "source"),
+  mode = c("priority", "precision"),
+  reliability = NULL,
+  conflict_z = 3,
+  include_uncertainty = FALSE
 ) {
   cols <- list(
     value = rlang::as_name(rlang::enquo(value_col)),
@@ -242,33 +310,66 @@ consolidate_sources <- function(
     by = .by
   )
   priority_scope <- rlang::arg_match(priority_scope)
+  mode <- rlang::arg_match(mode)
   measure <- .cs_measure_opts(measure)
   tie_break <- .cs_tie_break_opts(tie_break)
   continuity <- .cs_continuity_opts(continuity_override)
-  .cs_check_inputs(data, cols, measure, tie_break)
+  .cs_check_mode_args(
+    cols = cols,
+    mode = mode,
+    priority = priority,
+    reliability = reliability,
+    conflict_z = conflict_z,
+    include_uncertainty = include_uncertainty
+  )
+  .cs_check_inputs(data, cols, measure, tie_break, mode, include_uncertainty)
 
   cell_keys <- c(.by, cols$time)
-  spec <- .cs_priority_spec(priority, cols$source, names(data), priority_scope)
-  work <- .cs_hard_drop(
-    tibble::as_tibble(data),
-    cols$source,
-    spec,
-    drop_at,
-    verbose
+  work <- .cs_prepare_work(
+    data = data,
+    cols = cols,
+    priority = priority,
+    priority_scope = priority_scope,
+    drop_at = drop_at,
+    verbose = verbose
   )
   if (nrow(work) == 0L) {
-    return(.cs_empty_result(data))
+    return(.cs_empty_result(data, cols, mode, include_uncertainty))
   }
   work <- .cs_resolve_variants(work, cell_keys, cols, tie_break, verbose)
-
   work <- .cs_add_effective_rank(work, measure)
-  work <- .cs_add_tiebreaks(work, cols, tie_break)
 
+  if (identical(mode, "precision")) {
+    won <- .cs_consolidate_precision(
+      work = work,
+      cols = cols,
+      cell_keys = cell_keys,
+      tie_break = tie_break,
+      reliability = reliability,
+      conflict_z = conflict_z,
+      include_uncertainty = include_uncertainty,
+      verbose = verbose
+    )
+    return(.cs_finalize(won, data, cell_keys, mode, include_uncertainty))
+  }
+
+  work <- .cs_add_tiebreaks(work, cols, tie_break)
   won <- .cs_select_winners(work, cell_keys, cols$source, verbose)
   if (continuity$on) {
     won <- .cs_apply_continuity(won, work, cols, continuity, verbose)
   }
-  .cs_finalize(won, data, cell_keys)
+  if (include_uncertainty) {
+    won <- .cs_attach_priority_unc(
+      won = won,
+      work = work,
+      cols = cols,
+      cell_keys = cell_keys,
+      tie_break = tie_break,
+      reliability = reliability,
+      conflict_z = conflict_z
+    )
+  }
+  .cs_finalize(won, data, cell_keys, mode, include_uncertainty)
 }
 
 # --- Options ------------------------------------------------------------------
@@ -333,7 +434,14 @@ consolidate_sources <- function(
 
 # --- Validation ---------------------------------------------------------------
 
-.cs_check_inputs <- function(data, cols, measure, tie_break) {
+.cs_check_inputs <- function(
+  data,
+  cols,
+  measure,
+  tie_break,
+  mode = "priority",
+  include_uncertainty = FALSE
+) {
   needed <- c(
     cols$value,
     cols$source,
@@ -347,17 +455,123 @@ consolidate_sources <- function(
   }
   .cs_check_tie_break(data, cols, tie_break)
   .cs_check_measure_basis(data, measure$basis, cols$source)
-  reserved <- c(
+  if (
+    (identical(mode, "precision") || include_uncertainty) &&
+      !is.numeric(data[[cols$value]])
+  ) {
+    cli::cli_abort(c(
+      "{.code mode = \"precision\"} and {.code include_uncertainty = TRUE} require a numeric value column.",
+      "i" = "{.val {cols$value}} is {.cls {class(data[[cols$value]])}}."
+    ))
+  }
+  reserved <- .cs_reserved_cols(mode, include_uncertainty)
+  clash <- intersect(reserved, names(data))
+  if (length(clash) > 0L) {
+    cli::cli_abort(
+      "`data` already has reserved output column{?s}: {.val {clash}}."
+    )
+  }
+  invisible(NULL)
+}
+
+.cs_reserved_cols <- function(mode, include_uncertainty) {
+  cols <- c(
     "n_sources",
     "source_rank",
     "effective_rank",
     "measure_demoted",
     "method_source"
   )
-  clash <- intersect(reserved, names(data))
-  if (length(clash) > 0L) {
+  if (identical(mode, "precision")) {
+    cols <- c(cols, "method_consolidation")
+  }
+  if (include_uncertainty) {
+    cols <- c(cols, "value_sd_log", "conflict_flag")
+  }
+  cols
+}
+
+.cs_check_mode_args <- function(
+  cols,
+  mode,
+  priority,
+  reliability,
+  conflict_z,
+  include_uncertainty
+) {
+  if (!rlang::is_bool(include_uncertainty)) {
     cli::cli_abort(
-      "`data` already has reserved output column{?s}: {.val {clash}}."
+      "{.arg include_uncertainty} must be {.code TRUE} or {.code FALSE}."
+    )
+  }
+  if (
+    !is.numeric(conflict_z) ||
+      length(conflict_z) != 1L ||
+      !is.finite(conflict_z) ||
+      conflict_z <= 0
+  ) {
+    cli::cli_abort(
+      "{.arg conflict_z} must be a single positive finite number."
+    )
+  }
+  if (identical(mode, "priority") && is.null(priority)) {
+    cli::cli_abort(
+      "{.arg priority} is required when {.code mode = \"priority\"}."
+    )
+  }
+  .cs_check_reliability(reliability, cols$source)
+  invisible(NULL)
+}
+
+.cs_check_reliability <- function(reliability, source_name) {
+  if (is.null(reliability)) {
+    return(invisible(NULL))
+  }
+  if (is.numeric(reliability) && !is.data.frame(reliability)) {
+    nms <- names(reliability)
+    if (
+      length(reliability) == 0L ||
+        is.null(nms) ||
+        any(is.na(nms) | !nzchar(nms)) ||
+        anyDuplicated(nms) > 0L
+    ) {
+      cli::cli_abort(
+        "{.arg reliability} must be a non-empty uniquely named numeric vector."
+      )
+    }
+    .cs_check_sd_values(reliability, "reliability")
+    return(invisible(NULL))
+  }
+  if (!is.data.frame(reliability)) {
+    cli::cli_abort(
+      "{.arg reliability} must be {.code NULL}, a named numeric vector, or a data frame."
+    )
+  }
+  key_cols <- intersect(c(source_name, "flag"), names(reliability))
+  if (!"obs_sd_log" %in% names(reliability) || length(key_cols) == 0L) {
+    cli::cli_abort(
+      "{.arg reliability} data frame must contain {.field obs_sd_log} and {.field flag} or {.field {source_name}}."
+    )
+  }
+  if (!is.numeric(reliability$obs_sd_log)) {
+    cli::cli_abort(
+      "{.field obs_sd_log} in {.arg reliability} must be numeric."
+    )
+  }
+  .cs_check_sd_values(reliability$obs_sd_log, "reliability$obs_sd_log")
+  if (anyDuplicated(reliability[key_cols]) > 0L) {
+    cli::cli_abort(
+      "{.arg reliability} has duplicate key rows on {.field {key_cols}}."
+    )
+  }
+  invisible(NULL)
+}
+
+.cs_check_sd_values <- function(sd_vals, label) {
+  bad <- !is.na(sd_vals) & (!is.finite(sd_vals) | sd_vals <= 0)
+  if (any(bad)) {
+    cli::cli_abort(
+      "Non-missing values in {.arg {label}} must be finite and positive."
     )
   }
   invisible(NULL)
@@ -647,16 +861,46 @@ consolidate_sources <- function(
   dplyr::distinct(best, .cs_row, .keep_all = TRUE)
 }
 
+.cs_prepare_work <- function(
+  data,
+  cols,
+  priority,
+  priority_scope,
+  drop_at,
+  verbose
+) {
+  tbl <- tibble::as_tibble(data)
+  if (is.null(priority)) {
+    tbl$.base_rank <- rep(NA_integer_, nrow(tbl))
+    tbl$.rank_scoped <- rep(FALSE, nrow(tbl))
+    return(tbl)
+  }
+  spec <- .cs_priority_spec(priority, cols$source, names(data), priority_scope)
+  .cs_hard_drop(tbl, cols$source, spec, drop_at, verbose)
+}
+
 # An all-dropped input yields no winning cells: return the shaped empty tibble
-# (original columns plus the five provenance columns) rather than erroring, so a
-# panel of only pinned sources consolidates to zero rows just like any other.
-.cs_empty_result <- function(data) {
+# (original columns plus the mode-specific provenance columns) rather than
+# erroring, so a panel of only pinned sources consolidates to zero rows just
+# like any other.
+.cs_empty_result <- function(data, cols, mode, include_uncertainty) {
   out <- tibble::as_tibble(data)[0, , drop = FALSE]
+  if (identical(mode, "precision")) {
+    out[[cols$source]] <- character(0)
+    out[[cols$value]] <- numeric(0)
+  }
   out$n_sources <- integer(0)
   out$source_rank <- integer(0)
   out$effective_rank <- integer(0)
   out$measure_demoted <- logical(0)
   out$method_source <- character(0)
+  if (identical(mode, "precision")) {
+    out$method_consolidation <- character(0)
+  }
+  if (include_uncertainty) {
+    out$value_sd_log <- numeric(0)
+    out$conflict_flag <- logical(0)
+  }
   out
 }
 
@@ -1023,9 +1267,388 @@ consolidate_sources <- function(
   flagged[setdiff(names(flagged), iso_cols)]
 }
 
+# --- Precision pooling (Policy 7 & 8) -----------------------------------------
+
+.cs_consolidate_precision <- function(
+  work,
+  cols,
+  cell_keys,
+  tie_break,
+  reliability,
+  conflict_z,
+  include_uncertainty,
+  verbose
+) {
+  pool_work <- .cs_filter_measure_pool(work, cell_keys, cols$value)
+  sd_spec <- .cs_resolve_pool_sd(
+    pool_work,
+    cols,
+    tie_break,
+    reliability,
+    conflict_z
+  )
+  pool_in <- sd_spec$work
+  pool_in$.cs_row_sd <- sd_spec$row_sd
+
+  pooled <- .cs_call_pool_precision(pool_in, cols, sd_spec$options)
+
+  template <- .cs_select_template_rows(pool_in, cols, cell_keys)
+  cell_counts <- .cs_count_cell_rows(pool_in, cell_keys)
+  pool_tbl <- .cs_extract_pool_cols(pooled, cell_keys, cols$value)
+
+  won <- template |>
+    dplyr::left_join(cell_counts, by = cell_keys) |>
+    dplyr::left_join(pool_tbl, by = cell_keys)
+
+  won <- .cs_apply_pool_results(won, cols, include_uncertainty)
+  .cs_log_conflicts(sum(won$.pool_conflict, na.rm = TRUE), conflict_z, verbose)
+  won
+}
+
+.cs_filter_measure_pool <- function(work, cell_keys, value_name) {
+  cell_id <- vctrs::vec_group_id(work[cell_keys])
+  has_clean <- is.finite(as.numeric(work[[value_name]])) &
+    !work$.measure_demoted
+  clean_cells <- unique(cell_id[has_clean])
+  drop <- work$.measure_demoted & (cell_id %in% clean_cells)
+  work[!drop, , drop = FALSE]
+}
+
+.cs_detect_flag_col <- function(data, tie_break) {
+  candidates <- c("fao_flag", "flag", tie_break$quality_col)
+  hits <- intersect(candidates, names(data))
+  if (length(hits) == 0L) {
+    return(NULL)
+  }
+  hits[[1L]]
+}
+
+.cs_lookup_flag_sd <- function(flags, rel_tbl, default_sd = 0.20) {
+  hit <- match(as.character(flags), as.character(rel_tbl$flag))
+  sd_vals <- as.numeric(rel_tbl$obs_sd_log[hit])
+  sd_vals[!is.finite(sd_vals) | sd_vals <= 0] <- default_sd
+  sd_vals
+}
+
+.cs_lookup_src_flag_sd <- function(
+  sources,
+  flags,
+  rel_tbl,
+  source_name,
+  default_sd = 0.20
+) {
+  src_chr <- as.character(sources)
+  flg_chr <- as.character(flags)
+  rel_src <- as.character(rel_tbl[[source_name]])
+  rel_flg <- as.character(rel_tbl$flag)
+  rel_sd <- as.numeric(rel_tbl$obs_sd_log)
+
+  exact <- !is.na(rel_src) & !is.na(rel_flg)
+  src_only <- !is.na(rel_src) & is.na(rel_flg)
+  flg_only <- is.na(rel_src) & !is.na(rel_flg)
+
+  out <- rep(NA_real_, length(src_chr))
+  if (any(exact)) {
+    valid_pair <- !is.na(src_chr) & !is.na(flg_chr)
+    key_in <- paste(src_chr[valid_pair], flg_chr[valid_pair], sep = "\r")
+    key_rel <- paste(rel_src[exact], rel_flg[exact], sep = "\r")
+    hit <- match(key_in, key_rel)
+    out[valid_pair] <- rel_sd[exact][hit]
+  }
+  if (any(src_only) && anyNA(out)) {
+    hit <- match(src_chr, rel_src[src_only])
+    out <- dplyr::coalesce(out, rel_sd[src_only][hit])
+  }
+  if (any(flg_only) && anyNA(out)) {
+    hit <- match(flg_chr, rel_flg[flg_only])
+    out <- dplyr::coalesce(out, rel_sd[flg_only][hit])
+  }
+  out[!is.finite(out) | out <= 0] <- default_sd
+  out
+}
+
+.cs_resolve_pool_sd <- function(
+  work,
+  cols,
+  tie_break,
+  reliability,
+  conflict_z
+) {
+  default_sd <- 0.20
+  flag_col <- .cs_detect_flag_col(work, tie_break)
+
+  if (is.null(reliability)) {
+    return(.cs_resolve_default_sd(work, flag_col, conflict_z, default_sd))
+  }
+  if (is.numeric(reliability)) {
+    hit <- match(as.character(work[[cols$source]]), names(reliability))
+    row_sd <- as.numeric(reliability[hit])
+    row_sd[!is.finite(row_sd) | row_sd <= 0] <- default_sd
+    work$.cs_obs_sd <- row_sd
+    return(list(
+      work = work,
+      row_sd = row_sd,
+      options = list(sd_col = ".cs_obs_sd", conflict_z = conflict_z)
+    ))
+  }
+  .cs_resolve_table_sd(
+    work,
+    cols,
+    flag_col,
+    reliability,
+    conflict_z,
+    default_sd
+  )
+}
+
+.cs_resolve_default_sd <- function(work, flag_col, conflict_z, default_sd) {
+  if ("obs_sd_log" %in% names(work)) {
+    sd_raw <- as.numeric(work[["obs_sd_log"]])
+    .cs_check_sd_values(sd_raw, "obs_sd_log")
+    if (is.null(flag_col)) {
+      row_sd <- sd_raw
+      row_sd[is.na(row_sd)] <- default_sd
+      return(list(
+        work = work,
+        row_sd = row_sd,
+        options = list(sd_col = "obs_sd_log", conflict_z = conflict_z)
+      ))
+    }
+    flag_sd <- .cs_lookup_flag_sd(
+      work[[flag_col]],
+      default_flag_reliability(),
+      default_sd
+    )
+    row_sd <- dplyr::coalesce(sd_raw, flag_sd)
+    work$.cs_obs_sd <- row_sd
+    return(list(
+      work = work,
+      row_sd = row_sd,
+      options = list(sd_col = ".cs_obs_sd", conflict_z = conflict_z)
+    ))
+  }
+  if (!is.null(flag_col)) {
+    rel <- default_flag_reliability()
+    row_sd <- .cs_lookup_flag_sd(work[[flag_col]], rel, default_sd)
+    return(list(
+      work = work,
+      row_sd = row_sd,
+      options = list(
+        flag_col = flag_col,
+        reliability = rel,
+        conflict_z = conflict_z
+      )
+    ))
+  }
+  list(
+    work = work,
+    row_sd = rep(default_sd, nrow(work)),
+    options = list(conflict_z = conflict_z)
+  )
+}
+
+.cs_resolve_table_sd <- function(
+  work,
+  cols,
+  flag_col,
+  reliability,
+  conflict_z,
+  default_sd
+) {
+  has_flag <- "flag" %in% names(reliability)
+  has_src <- cols$source %in% names(reliability)
+
+  if (has_flag && !has_src) {
+    if (is.null(flag_col)) {
+      cli::cli_abort(c(
+        "{.arg reliability} is keyed on {.field flag}, but {.arg data} has no {.field fao_flag}, {.field flag}, or {.arg tie_break$quality_col} column.",
+        "i" = "Add a flag column, set {.code tie_break = list(quality_col = ...)}, or key {.arg reliability} on {.field {cols$source}}."
+      ))
+    }
+    row_sd <- .cs_lookup_flag_sd(work[[flag_col]], reliability, default_sd)
+    return(list(
+      work = work,
+      row_sd = row_sd,
+      options = list(
+        flag_col = flag_col,
+        reliability = reliability,
+        conflict_z = conflict_z
+      )
+    ))
+  }
+
+  if (has_src && !has_flag) {
+    hit <- match(
+      as.character(work[[cols$source]]),
+      as.character(reliability[[cols$source]])
+    )
+    row_sd <- as.numeric(reliability$obs_sd_log[hit])
+    row_sd[!is.finite(row_sd) | row_sd <= 0] <- default_sd
+    work$.cs_obs_sd <- row_sd
+    return(list(
+      work = work,
+      row_sd = row_sd,
+      options = list(sd_col = ".cs_obs_sd", conflict_z = conflict_z)
+    ))
+  }
+
+  if (is.null(flag_col)) {
+    cli::cli_abort(c(
+      "{.arg reliability} is keyed on {.field {cols$source}} and {.field flag}, but {.arg data} has no flag column.",
+      "i" = "Add a {.field fao_flag} or {.field flag} column, or set {.code tie_break = list(quality_col = ...)}."
+    ))
+  }
+  row_sd <- .cs_lookup_src_flag_sd(
+    work[[cols$source]],
+    work[[flag_col]],
+    reliability,
+    cols$source,
+    default_sd
+  )
+  work$.cs_obs_sd <- row_sd
+  list(
+    work = work,
+    row_sd = row_sd,
+    options = list(sd_col = ".cs_obs_sd", conflict_z = conflict_z)
+  )
+}
+
+.cs_select_template_rows <- function(pool_in, cols, cell_keys) {
+  val_na <- !is.finite(as.numeric(pool_in[[cols$value]]))
+  ord <- order(
+    val_na,
+    pool_in$.cs_row_sd,
+    pool_in$.effective_rank,
+    as.character(pool_in[[cols$source]]),
+    na.last = TRUE
+  )
+  ordered <- pool_in[ord, , drop = FALSE]
+  keep <- !duplicated(ordered[cell_keys])
+  ordered[keep, , drop = FALSE]
+}
+
+.cs_count_cell_rows <- function(pool_in, cell_keys) {
+  gid <- vctrs::vec_group_id(pool_in[cell_keys])
+  counts <- tabulate(gid)
+  first <- !duplicated(gid)
+  out <- pool_in[first, cell_keys, drop = FALSE]
+  out$.cell_n_rows <- as.integer(counts[gid[first]])
+  out
+}
+
+.cs_extract_pool_cols <- function(pooled, cell_keys, value_name) {
+  out <- pooled[cell_keys]
+  out$.pool_value <- pooled[[value_name]]
+  out$.pool_sd_log <- pooled[["sd_log"]]
+  out$.pool_n_sources <- pooled[["n_sources"]]
+  out$.pool_sources <- pooled[["sources"]]
+  out$.pool_conflict <- pooled[["conflict"]]
+  out
+}
+
+.cs_apply_pool_results <- function(won, cols, include_uncertainty) {
+  multi_or_na <- won$.pool_n_sources != 1L
+  val_out <- as.numeric(won[[cols$value]])
+  val_out[multi_or_na] <- won$.pool_value[multi_or_na]
+  won[[cols$value]] <- val_out
+  won[[cols$source]] <- won$.pool_sources
+  won$.n_sources <- won$.pool_n_sources
+  won$.method <- .cs_precision_method_src(
+    won$.pool_n_sources,
+    won$.cell_n_rows,
+    won$.pool_conflict
+  )
+  won$method_consolidation <- rep("precision", nrow(won))
+  if (include_uncertainty) {
+    won$value_sd_log <- won$.pool_sd_log
+    won$conflict_flag <- won$.pool_conflict
+  }
+  won
+}
+
+.cs_precision_method_src <- function(n_sources, cell_n_rows, conflict) {
+  dplyr::case_when(
+    n_sources == 0L ~ "all_missing",
+    n_sources == 1L & cell_n_rows == 1L ~ "sole_source",
+    n_sources == 1L ~ "nonmissing",
+    conflict ~ "precision_conflict",
+    .default = "precision_pooled"
+  )
+}
+
+.cs_log_conflicts <- function(n_conflict, conflict_z, verbose) {
+  if (verbose && n_conflict > 0L) {
+    cli::cli_alert_warning(
+      "Precision pooling detected inter-source conflict (|z| > {conflict_z}) in {n_conflict} cell{?s}."
+    )
+  }
+  invisible(NULL)
+}
+
+.cs_call_pool_precision <- function(pool_in, cols, options) {
+  keep_cols <- unique(c(
+    cols$by,
+    cols$time,
+    cols$value,
+    cols$source,
+    options$sd_col,
+    options$flag_col
+  ))
+  # Deep-copy vectors before delegating to pool_sources_precision(), whose
+  # internal data.table::setorderv() reorders shared columns in place.
+  pool_df <- tibble::as_tibble(lapply(pool_in[keep_cols], data.table::copy))
+  pool_sources_precision(
+    data = pool_df,
+    value_col = !!rlang::sym(cols$value),
+    source_col = !!rlang::sym(cols$source),
+    time_col = !!rlang::sym(cols$time),
+    .by = cols$by,
+    options = options
+  )
+}
+
+.cs_attach_priority_unc <- function(
+  won,
+  work,
+  cols,
+  cell_keys,
+  tie_break,
+  reliability,
+  conflict_z
+) {
+  pool_work <- .cs_filter_measure_pool(work, cell_keys, cols$value)
+  sd_spec <- .cs_resolve_pool_sd(
+    pool_work,
+    cols,
+    tie_break,
+    reliability,
+    conflict_z
+  )
+  pooled <- .cs_call_pool_precision(sd_spec$work, cols, sd_spec$options)
+
+  win_sd_spec <- .cs_resolve_pool_sd(
+    won,
+    cols,
+    tie_break,
+    reliability,
+    conflict_z
+  )
+  val_num <- as.numeric(won[[cols$value]])
+  win_sd <- win_sd_spec$row_sd
+  win_sd[!is.finite(val_num)] <- NA_real_
+  win_sd[is.finite(val_num) & val_num == 0] <- 0
+
+  conflict_tbl <- pooled[cell_keys]
+  conflict_tbl$.pool_conflict <- pooled[["conflict"]]
+  won <- dplyr::left_join(won, conflict_tbl, by = cell_keys)
+  won$value_sd_log <- win_sd
+  won$conflict_flag <- dplyr::coalesce(won$.pool_conflict, FALSE)
+  won
+}
+
 # --- Finalize -----------------------------------------------------------------
 
-.cs_finalize <- function(won, data, cell_keys) {
+.cs_finalize <- function(won, data, cell_keys, mode, include_uncertainty) {
   won$source_rank <- won$.base_rank
   won$effective_rank <- won$.effective_rank
   won$measure_demoted <- won$.measure_demoted
@@ -1033,11 +1656,7 @@ consolidate_sources <- function(
   won$method_source <- won$.method
   keep <- c(
     names(data),
-    "n_sources",
-    "source_rank",
-    "effective_rank",
-    "measure_demoted",
-    "method_source"
+    .cs_reserved_cols(mode, include_uncertainty)
   )
   won <- won[intersect(keep, names(won))]
   won <- dplyr::arrange(won, dplyr::across(dplyr::all_of(cell_keys)))
