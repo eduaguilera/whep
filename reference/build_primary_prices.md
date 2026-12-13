@@ -12,7 +12,12 @@ build_primary_prices(
   primary_prod,
   value_of_production = NULL,
   trade_prices = NULL,
-  example = FALSE
+  example = FALSE,
+  imputation_method = c("legacy", "monotone_cubic", "kalman_llt", "ssm_peer"),
+  max_gap = Inf,
+  max_jump = Inf,
+  breaks = NULL,
+  include_uncertainty = FALSE
 )
 ```
 
@@ -42,6 +47,41 @@ build_primary_prices(
 
   Logical. If `TRUE`, return a small example tibble. Default `FALSE`.
 
+- imputation_method:
+
+  Character scalar selecting the price gap-filling method. One of
+  `"legacy"` (default; linear interpolation and flat edge carry via
+  [`fill_linear()`](https://eduaguilera.github.io/whep/reference/fill_linear.md),
+  bitwise identical to prior releases), `"monotone_cubic"` (Hyman
+  monotone cubic Hermite interpolation), `"kalman_llt"` (log-space local
+  linear trend Kalman smoother), or `"ssm_peer"` (commodity-group
+  peer-drift state-space model via
+  [`impute_whep_panel()`](https://eduaguilera.github.io/whep/reference/impute_whep_panel.md)).
+  Raw observed prices are never modified (Policy 8).
+
+- max_gap:
+
+  Numeric scalar maximum calendar-year interior gap or extrapolation
+  distance allowed to be filled. Default `Inf` (unbounded).
+
+- max_jump:
+
+  Numeric scalar (`>= 1` or `Inf`) maximum allowed multiplicative ratio
+  between bracketing anchors of an interior gap. Default `Inf`
+  (unbounded).
+
+- breaks:
+
+  Optional numeric vector of finite regime boundary years across which
+  interpolation and carry-forward/backward do not bridge. Default
+  `NULL`.
+
+- include_uncertainty:
+
+  Logical scalar. If `FALSE` (default), return the standard 3-column
+  schema. If `TRUE`, append Policy 8 metadata columns
+  (`imputation_status`, `value_sd_log`, `value_lower`, `value_upper`).
+
 ## Value
 
 A tibble with columns:
@@ -51,6 +91,9 @@ A tibble with columns:
 - `item_prod_code`: Production item code (character).
 
 - `price`: Price in KDollars per tonne.
+
+- When `include_uncertainty = TRUE`: `imputation_status`,
+  `value_sd_log`, `value_lower`, and `value_upper`.
 
 ## Examples
 

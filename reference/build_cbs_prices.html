@@ -72,7 +72,12 @@ reported in a warning.</p>
 <span>  <span class="va">cbs</span>,</span>
 <span>  trade_prices <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  residue_price_factor <span class="op">=</span> <span class="fl">0.1</span>,</span>
-<span>  example <span class="op">=</span> <span class="cn">FALSE</span></span>
+<span>  example <span class="op">=</span> <span class="cn">FALSE</span>,</span>
+<span>  imputation_method <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"legacy"</span>, <span class="st">"monotone_cubic"</span>, <span class="st">"kalman_llt"</span>, <span class="st">"ssm_peer"</span><span class="op">)</span>,</span>
+<span>  max_gap <span class="op">=</span> <span class="cn">Inf</span>,</span>
+<span>  max_jump <span class="op">=</span> <span class="cn">Inf</span>,</span>
+<span>  breaks <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  include_uncertainty <span class="op">=</span> <span class="cn">FALSE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -99,6 +104,38 @@ compared to the product. Default <code>0.1</code>.</p></dd>
 <dd><p>Logical. If <code>TRUE</code>, return a small example tibble.
 Default <code>FALSE</code>.</p></dd>
 
+
+<dt id="arg-imputation-method">imputation_method<a class="anchor" aria-label="anchor" href="#arg-imputation-method"></a></dt>
+<dd><p>Character scalar selecting the price gap-filling
+method for both palm-kernel ratio back-filling and final CBS price
+interpolation. One of <code>"legacy"</code> (default; <code><a href="fill_linear.html">fill_linear()</a></code>, bitwise
+identical to prior releases), <code>"monotone_cubic"</code>, <code>"kalman_llt"</code>, or
+<code>"ssm_peer"</code> (commodity-group peer-drift state-space model via
+<code><a href="impute_whep_panel.html">impute_whep_panel()</a></code>). Raw observed prices are never modified (Policy 8).</p></dd>
+
+
+<dt id="arg-max-gap">max_gap<a class="anchor" aria-label="anchor" href="#arg-max-gap"></a></dt>
+<dd><p>Numeric scalar maximum calendar-year interior gap or
+extrapolation distance allowed to be filled. Default <code>Inf</code> (unbounded).</p></dd>
+
+
+<dt id="arg-max-jump">max_jump<a class="anchor" aria-label="anchor" href="#arg-max-jump"></a></dt>
+<dd><p>Numeric scalar (<code>&gt;= 1</code> or <code>Inf</code>) maximum allowed
+multiplicative ratio between bracketing anchors of an interior gap.
+Default <code>Inf</code> (unbounded).</p></dd>
+
+
+<dt id="arg-breaks">breaks<a class="anchor" aria-label="anchor" href="#arg-breaks"></a></dt>
+<dd><p>Optional numeric vector of finite regime boundary years across
+which interpolation and carry-forward/backward do not bridge. Default
+<code>NULL</code>.</p></dd>
+
+
+<dt id="arg-include-uncertainty">include_uncertainty<a class="anchor" aria-label="anchor" href="#arg-include-uncertainty"></a></dt>
+<dd><p>Logical scalar. If <code>FALSE</code> (default), return the
+standard 4-column schema. If <code>TRUE</code>, append Policy 8 metadata columns
+(<code>imputation_status</code>, <code>value_sd_log</code>, <code>value_lower</code>, <code>value_upper</code>).</p></dd>
+
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
@@ -106,6 +143,8 @@ Default <code>FALSE</code>.</p></dd>
 <li><p><code>element</code>: <code>"import"</code> or <code>"export"</code>.</p></li>
 <li><p><code>item_cbs_code</code>: Numeric CBS item code.</p></li>
 <li><p><code>price</code>: Price in KDollars per tonne.</p></li>
+<li><p>When <code>include_uncertainty = TRUE</code>: <code>imputation_status</code>, <code>value_sd_log</code>,
+<code>value_lower</code>, and <code>value_upper</code>.</p></li>
 </ul></div>
 
     <div class="section level2">

@@ -67,6 +67,9 @@ sheet years and gap-filling country shares via linear interpolation.</p>
 <span>  method_unbacked_quantity <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"drop"</span>, <span class="st">"keep"</span>, <span class="st">"abort"</span><span class="op">)</span>,</span>
 <span>  method_head_units <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"convert"</span>, <span class="st">"drop"</span>, <span class="st">"abort"</span><span class="op">)</span>,</span>
 <span>  method_time_coverage <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"cbs_cells"</span>, <span class="st">"cbs_years"</span><span class="op">)</span>,</span>
+<span>  extend_method <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"legacy"</span>, <span class="st">"classified"</span><span class="op">)</span>,</span>
+<span>  reconcile_mirror <span class="op">=</span> <span class="cn">FALSE</span>,</span>
+<span>  reconcile_closure <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"discrepancy"</span>, <span class="st">"exact"</span><span class="op">)</span>,</span>
 <span>  example <span class="op">=</span> <span class="cn">FALSE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
@@ -137,6 +140,34 @@ cell. The historical behaviour.</p></li>
 </ul><p>Ignored when <code>extend_time = FALSE</code>.</p></dd>
 
 
+<dt id="arg-extend-method">extend_method<a class="anchor" aria-label="anchor" href="#arg-extend-method"></a></dt>
+<dd><p>How <code>build_detailed_trade()</code> extends bilateral shares
+when <code>extend_time = TRUE</code>. See the <em>Time extension and CBS coverage</em>
+section. One of:</p><ul><li><p><code>"legacy"</code> (default): historical <code>tidyr::complete(..., fill = list( value = 0))</code> and unbounded <code><a href="fill_linear.html">fill_linear()</a></code>, preserving exact parity
+with existing builds.</p></li>
+<li><p><code>"classified"</code>: classifies the panel with <code><a href="classify_panel_cells.html">classify_panel_cells()</a></code> so
+unobserved gaps outside active reporting windows stay <code>NA_real_</code>,
+structural zeros stay <code>0</code>, non-existent polity years are excluded, and
+gap-filling is bounded (5-year extrapolation, 10-year interior span)
+with out-of-bound gaps kept explicit.</p></li>
+</ul><p>Ignored when <code>extend_time = FALSE</code>.</p></dd>
+
+
+<dt id="arg-reconcile-mirror">reconcile_mirror<a class="anchor" aria-label="anchor" href="#arg-reconcile-mirror"></a></dt>
+<dd><p>Logical. If <code>TRUE</code>, reconcile bilateral mirror
+flows and world balances on native <code>(polity_code, partner_polity_code, year)</code> via <code><a href="reconcile_trade_matrix.html">reconcile_trade_matrix()</a></code> before computing <code>country_share</code>.
+Default <code>FALSE</code>.</p></dd>
+
+
+<dt id="arg-reconcile-closure">reconcile_closure<a class="anchor" aria-label="anchor" href="#arg-reconcile-closure"></a></dt>
+<dd><p>World balance closure policy used when
+<code>reconcile_mirror = TRUE</code>. One of:</p><ul><li><p><code>"discrepancy"</code> (default): variance-weighted soft Stone-Byron closure
+(<code>closure = "soft"</code> in <code><a href="reconcile_trade_matrix.html">reconcile_trade_matrix()</a></code>) with an explicit
+<code>"reconcile_residual"</code> row whenever world discrepancy exceeds tolerance.</p></li>
+<li><p><code>"exact"</code>: exact zero world residual (<code>sum(exports) == sum(imports)</code>).</p></li>
+</ul><p>Ignored when <code>reconcile_mirror = FALSE</code>.</p></dd>
+
+
 <dt id="arg-example">example<a class="anchor" aria-label="anchor" href="#arg-example"></a></dt>
 <dd><p>Logical. If <code>TRUE</code>, return a small example tibble
 without downloading remote data. Default <code>FALSE</code>.</p></dd>
@@ -167,6 +198,12 @@ consumer can tell which variant it is holding.</p></li>
 rows, recorded for the same reason.</p></li>
 <li><p><code>method_time_coverage</code>: the coverage rule of the time extension, or
 <code>NA</code> when <code>extend_time = FALSE</code>.</p></li>
+<li><p>When <code>reconcile_mirror = TRUE</code>, additional mirror-reconciliation
+columns from <code><a href="reconcile_trade_matrix.html">reconcile_trade_matrix()</a></code>: <code>mirror_status</code>,
+<code>mirror_conflict</code>, <code>reconcile_residual</code>, and <code>method_trade_reconcile</code>.</p></li>
+<li><p>When <code>extend_time = TRUE</code> and <code>extend_method = "classified"</code>,
+additional panel classification columns from <code><a href="classify_panel_cells.html">classify_panel_cells()</a></code>:
+<code>status</code>, <code>gap_position</code>, and <code>distance</code>.</p></li>
 </ul></div>
     <div class="section level2">
     <h2 id="time-extension-and-cbs-coverage">Time extension and CBS coverage<a class="anchor" aria-label="anchor" href="#time-extension-and-cbs-coverage"></a></h2>
@@ -202,12 +239,45 @@ Against single-year CBS builds, <code>"cbs_cells"</code> keeps 144,812 of the
 for 2023 (89.0%), extending from trade years 1986-1987 and 2020-2021;
 and 231,530 of 249,833 for 2000 (92.7%) and 279,210 of 293,815 for 2010
 (95.0%), with trade years 1999-2001 and 2009-2011.</p>
-<p>Neither method bounds the <strong>year axis</strong>. The pin covers 1986-2021, while
-<code><a href="build_commodity_balances.html">build_commodity_balances()</a></code> defaults to 1850-2023, so 138 of the 174
-extended years (79%) lie outside the trade record entirely and carry the
-1986 (or 2021) partner mix held constant. CBS is itself extended back to
-1850, so scoping to its cells does not shorten that back-cast; pass a
-year-scoped <code>cbs</code> to limit it.</p>
+<p>Neither method bounds the <strong>year axis</strong> under <code>extend_method = "legacy"</code>.
+The pin covers 1986-2021, while <code><a href="build_commodity_balances.html">build_commodity_balances()</a></code> defaults to
+1850-2023, so 138 of the 174 extended years (79%) lie outside the trade
+record entirely and carry the 1986 (or 2021) partner mix held constant. CBS
+is itself extended back to 1850, so scoping to its cells does not shorten
+that back-cast; pass a year-scoped <code>cbs</code> to limit it, or select
+<code>extend_method = "classified"</code>.</p>
+<p>With <code>extend_method = "classified"</code>, the extension grid is completed with
+<code>NA_real_</code> instead of blind zero-fill and classified with
+<code><a href="classify_panel_cells.html">classify_panel_cells()</a></code>:</p><ul><li><p>Non-observed partner cells in years where the reporter actively reported
+that <code>(polity_code, item_cbs_code, element, unit)</code> flow are marked
+<code>status = "structural_zero"</code> with <code>value = 0</code> and <code>country_share = 0</code>.</p></li>
+<li><p>Non-observed cells outside the territorial lifespan of either
+<code>polity_code</code> or <code>partner_polity_code</code> in <code><a href="polities.html">whep::polities</a></code> are marked
+<code>"not_applicable"</code> and excluded, without overwriting any observed row.</p></li>
+<li><p>Remaining non-reporting years stay <code>status = "missing"</code> with
+<code>value = NA_real_</code> (never coerced to <code>0</code>). Bounded gap-filling
+interpolates interior gaps up to 10 years wide and carries boundary shares
+at most 5 years beyond the reporter's active span (operational defaults
+allowing short CBS bridges such as 2021-2023 while refusing multi-decade
+constant-share back-casts), renormalising surviving shares if a partner
+was excluded as <code>"not_applicable"</code>. Gaps beyond those bounds remain
+explicit (<code>country_share = NA_real_</code>, <code>source_country_share = "Unfilled"</code>).</p></li>
+</ul></div>
+    <div class="section level2">
+    <h2 id="bilateral-mirror-reconciliation">Bilateral mirror reconciliation<a class="anchor" aria-label="anchor" href="#bilateral-mirror-reconciliation"></a></h2>
+
+
+<p>When <code>reconcile_mirror = TRUE</code>, aggregated native polity-level flows are
+routed through <code><a href="reconcile_trade_matrix.html">reconcile_trade_matrix()</a></code> before computing <code>country_share</code>.
+Directed <code>(polity_code, partner_polity_code, year)</code> exports and mirror
+imports are merged by inverse-variance precision weighting (propagating
+<code>Flag</code> / <code>fao_flag</code> reliability from <code><a href="default_flag_reliability.html">default_flag_reliability()</a></code> when
+present in <code>raw_trade</code>), recovering single-sided reports onto both sides.
+<code>reconcile_closure</code> selects the world balance closure policy:
+<code>"discrepancy"</code> (default) maps to soft Stone-Byron closure (<code>closure = "soft"</code>) with an explicit <code>"reconcile_residual"</code> row whenever world
+imbalance exceeds tolerance, and <code>"exact"</code> enforces zero world residual.
+When <code>reconcile_mirror = FALSE</code> (default), reconciliation is skipped for
+bitwise parity with historical builds.</p>
     </div>
     <div class="section level2">
     <h2 id="quantities-faostat-does-not-back-with-a-mass">Quantities FAOSTAT does not back with a mass<a class="anchor" aria-label="anchor" href="#quantities-faostat-does-not-back-with-a-mass"></a></h2>

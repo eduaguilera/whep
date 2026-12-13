@@ -19,6 +19,9 @@ build_detailed_trade(
   method_unbacked_quantity = c("drop", "keep", "abort"),
   method_head_units = c("convert", "drop", "abort"),
   method_time_coverage = c("cbs_cells", "cbs_years"),
+  extend_method = c("legacy", "classified"),
+  reconcile_mirror = FALSE,
+  reconcile_closure = c("discrepancy", "exact"),
   example = FALSE
 )
 ```
@@ -96,6 +99,49 @@ build_detailed_trade(
 
   Ignored when `extend_time = FALSE`.
 
+- extend_method:
+
+  How `build_detailed_trade()` extends bilateral shares when
+  `extend_time = TRUE`. See the *Time extension and CBS coverage*
+  section. One of:
+
+  - `"legacy"` (default): historical
+    `tidyr::complete(..., fill = list( value = 0))` and unbounded
+    [`fill_linear()`](https://eduaguilera.github.io/whep/reference/fill_linear.md),
+    preserving exact parity with existing builds.
+
+  - `"classified"`: classifies the panel with
+    [`classify_panel_cells()`](https://eduaguilera.github.io/whep/reference/classify_panel_cells.md)
+    so unobserved gaps outside active reporting windows stay `NA_real_`,
+    structural zeros stay `0`, non-existent polity years are excluded,
+    and gap-filling is bounded (5-year extrapolation, 10-year interior
+    span) with out-of-bound gaps kept explicit.
+
+  Ignored when `extend_time = FALSE`.
+
+- reconcile_mirror:
+
+  Logical. If `TRUE`, reconcile bilateral mirror flows and world
+  balances on native `(polity_code, partner_polity_code, year)` via
+  [`reconcile_trade_matrix()`](https://eduaguilera.github.io/whep/reference/reconcile_trade_matrix.md)
+  before computing `country_share`. Default `FALSE`.
+
+- reconcile_closure:
+
+  World balance closure policy used when `reconcile_mirror = TRUE`. One
+  of:
+
+  - `"discrepancy"` (default): variance-weighted soft Stone-Byron
+    closure (`closure = "soft"` in
+    [`reconcile_trade_matrix()`](https://eduaguilera.github.io/whep/reference/reconcile_trade_matrix.md))
+    with an explicit `"reconcile_residual"` row whenever world
+    discrepancy exceeds tolerance.
+
+  - `"exact"`: exact zero world residual
+    (`sum(exports) == sum(imports)`).
+
+  Ignored when `reconcile_mirror = FALSE`.
+
 - example:
 
   Logical. If `TRUE`, return a small example tibble without downloading
@@ -142,6 +188,17 @@ A tibble with columns:
 - `method_time_coverage`: the coverage rule of the time extension, or
   `NA` when `extend_time = FALSE`.
 
+- When `reconcile_mirror = TRUE`, additional mirror-reconciliation
+  columns from
+  [`reconcile_trade_matrix()`](https://eduaguilera.github.io/whep/reference/reconcile_trade_matrix.md):
+  `mirror_status`, `mirror_conflict`, `reconcile_residual`, and
+  `method_trade_reconcile`.
+
+- When `extend_time = TRUE` and `extend_method = "classified"`,
+  additional panel classification columns from
+  [`classify_panel_cells()`](https://eduaguilera.github.io/whep/reference/classify_panel_cells.md):
+  `status`, `gap_position`, and `distance`.
+
 ## Time extension and CBS coverage
 
 With `extend_time = TRUE` every `(area, item, partner, element, unit)`
@@ -182,13 +239,57 @@ for 2023 (89.0%), extending from trade years 1986-1987 and 2020-2021;
 and 231,530 of 249,833 for 2000 (92.7%) and 279,210 of 293,815 for 2010
 (95.0%), with trade years 1999-2001 and 2009-2011.
 
-Neither method bounds the **year axis**. The pin covers 1986-2021, while
+Neither method bounds the **year axis** under
+`extend_method = "legacy"`. The pin covers 1986-2021, while
 [`build_commodity_balances()`](https://eduaguilera.github.io/whep/reference/build_commodity_balances.md)
 defaults to 1850-2023, so 138 of the 174 extended years (79%) lie
 outside the trade record entirely and carry the 1986 (or 2021) partner
 mix held constant. CBS is itself extended back to 1850, so scoping to
 its cells does not shorten that back-cast; pass a year-scoped `cbs` to
-limit it.
+limit it, or select `extend_method = "classified"`.
+
+With `extend_method = "classified"`, the extension grid is completed
+with `NA_real_` instead of blind zero-fill and classified with
+[`classify_panel_cells()`](https://eduaguilera.github.io/whep/reference/classify_panel_cells.md):
+
+- Non-observed partner cells in years where the reporter actively
+  reported that `(polity_code, item_cbs_code, element, unit)` flow are
+  marked `status = "structural_zero"` with `value = 0` and
+  `country_share = 0`.
+
+- Non-observed cells outside the territorial lifespan of either
+  `polity_code` or `partner_polity_code` in
+  [`whep::polities`](https://eduaguilera.github.io/whep/reference/polities.md)
+  are marked `"not_applicable"` and excluded, without overwriting any
+  observed row.
+
+- Remaining non-reporting years stay `status = "missing"` with
+  `value = NA_real_` (never coerced to `0`). Bounded gap-filling
+  interpolates interior gaps up to 10 years wide and carries boundary
+  shares at most 5 years beyond the reporter's active span (operational
+  defaults allowing short CBS bridges such as 2021-2023 while refusing
+  multi-decade constant-share back-casts), renormalising surviving
+  shares if a partner was excluded as `"not_applicable"`. Gaps beyond
+  those bounds remain explicit (`country_share = NA_real_`,
+  `source_country_share = "Unfilled"`).
+
+## Bilateral mirror reconciliation
+
+When `reconcile_mirror = TRUE`, aggregated native polity-level flows are
+routed through
+[`reconcile_trade_matrix()`](https://eduaguilera.github.io/whep/reference/reconcile_trade_matrix.md)
+before computing `country_share`. Directed
+`(polity_code, partner_polity_code, year)` exports and mirror imports
+are merged by inverse-variance precision weighting (propagating `Flag` /
+`fao_flag` reliability from
+[`default_flag_reliability()`](https://eduaguilera.github.io/whep/reference/default_flag_reliability.md)
+when present in `raw_trade`), recovering single-sided reports onto both
+sides. `reconcile_closure` selects the world balance closure policy:
+`"discrepancy"` (default) maps to soft Stone-Byron closure
+(`closure = "soft"`) with an explicit `"reconcile_residual"` row
+whenever world imbalance exceeds tolerance, and `"exact"` enforces zero
+world residual. When `reconcile_mirror = FALSE` (default),
+reconciliation is skipped for bitwise parity with historical builds.
 
 ## Quantities FAOSTAT does not back with a mass
 

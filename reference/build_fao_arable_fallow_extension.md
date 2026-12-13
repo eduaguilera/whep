@@ -56,7 +56,12 @@ build_fao_arable_fallow_extension(
   temp_grassland_basis = c("modelled", "modelled_then_fao", "fao_official", "fao_all",
     "none"),
   fodder_gap = c("as_reported", "carry_forward", "drop"),
-  unsupported_target = c("unallocated", "zero", "drop", "abort")
+  unsupported_target = c("unallocated", "zero", "drop", "abort"),
+  imputation_method = c("legacy", "monotone_cubic", "kalman_llt", "ssm_peer"),
+  max_gap = Inf,
+  max_jump = Inf,
+  breaks = NULL,
+  include_uncertainty = FALSE
 )
 ```
 
@@ -148,6 +153,42 @@ build_fao_arable_fallow_extension(
   affected polity-year, and `"abort"` refuses to continue (the behaviour
   before whep#1026). See the unsupported-target section.
 
+- imputation_method:
+
+  Character scalar selecting the imputation model used when
+  `fodder_gap = "carry_forward"` (and forwarded to
+  [`get_arable_permanent_land()`](https://eduaguilera.github.io/whep/reference/get_arable_permanent_land.md)
+  when `arable_permanent` is `NULL`). One of `"legacy"` (default;
+  carry-forward via
+  [`fill_linear()`](https://eduaguilera.github.io/whep/reference/fill_linear.md),
+  bitwise identical to prior releases), `"monotone_cubic"`,
+  `"kalman_llt"`, or `"ssm_peer"` (regional peer-drift state-space model
+  via
+  [`impute_whep_panel()`](https://eduaguilera.github.io/whep/reference/impute_whep_panel.md)).
+  Raw observed fodder rows are never overwritten (Policy 8).
+
+- max_gap:
+
+  Numeric scalar maximum calendar-year gap or carry-forward horizon
+  allowed when `fodder_gap = "carry_forward"`. Default `Inf`.
+
+- max_jump:
+
+  Numeric scalar (`>= 1` or `Inf`) maximum allowed multiplicative ratio
+  between bracketing anchors on interior fodder gaps. Default `Inf`.
+
+- breaks:
+
+  Optional numeric vector of finite regime boundary years across which
+  fodder carry-forward or panel imputation does not bridge. Default
+  `NULL`.
+
+- include_uncertainty:
+
+  Logical scalar. If `FALSE` (default), return the standard lean schema.
+  If `TRUE`, append Policy 8 metadata columns (`imputation_status`,
+  `value_sd_log`, `value_lower`, `value_upper`).
+
 ## Value
 
 A tibble with columns `year`, `polity_code` (plus transitional
@@ -169,7 +210,8 @@ whep#938, whose land the other arable crops absorb under
 `"as_reported"`, or which `"carry_forward"` fills) or `"not_reported"`
 (none that year or before). Under `unsupported_target = "unallocated"` a
 row with `item_cbs_code` `NA` carries the FAO land no crop can be named
-for.
+for. When `include_uncertainty = TRUE`, also appends
+`imputation_status`, `value_sd_log`, `value_lower`, and `value_upper`.
 
 ## Temporary grassland (no double-count)
 
