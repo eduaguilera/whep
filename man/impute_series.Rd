@@ -30,8 +30,8 @@ Default: \code{year}.}
 entry must be one of \code{"ssm_proxy"}, \code{"ssm_peer"}, \code{"ssm_local"},
 \code{"kalman_llt"}, \code{"proxy_growth"}, \code{"donor_share"}, \code{"monotone_cubic"},
 \code{"interp_log"}, \code{"linear"}, \code{"interp_linear"}, \code{"carry_last"},
-\code{"leave_open"}, or \code{"temporal_disagg"} (requires optional package
-\code{tempdisagg}). Default: \code{c("ssm_local", "linear", "leave_open")}.}
+\code{"leave_open"}, or \code{"temporal_disagg"} (planned catalogue entry, not yet
+implemented). Default: \code{c("ssm_local", "linear", "leave_open")}.}
 
 \item{include_uncertainty}{Logical scalar; if \code{FALSE} (default), returns
 lean provenance columns without uncertainty metadata. If \code{TRUE}, appends

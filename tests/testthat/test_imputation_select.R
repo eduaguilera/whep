@@ -606,13 +606,11 @@ testthat::test_that("impute_series and select_headline validate failure branches
     impute_series(neg_panel, value, methods = "kalman_llt")
   )
 
-  # Optional tempdisagg package aborts cleanly if absent
-  if (!requireNamespace("tempdisagg", quietly = TRUE)) {
-    testthat::expect_error(
-      impute_series(panel, value, methods = "temporal_disagg"),
-      class = "whep_missing_optional_pkg"
-    )
-  }
+  # Planned temporal_disagg catalogue entry aborts cleanly
+  testthat::expect_error(
+    impute_series(panel, value, methods = "temporal_disagg"),
+    class = "whep_method_not_implemented"
+  )
 
   # Invalid select_headline inputs
   cands <- impute_series(panel, value, methods = c("linear", "leave_open"))

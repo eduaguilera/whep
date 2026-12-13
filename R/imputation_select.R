@@ -28,8 +28,8 @@
 #'   entry must be one of `"ssm_proxy"`, `"ssm_peer"`, `"ssm_local"`,
 #'   `"kalman_llt"`, `"proxy_growth"`, `"donor_share"`, `"monotone_cubic"`,
 #'   `"interp_log"`, `"linear"`, `"interp_linear"`, `"carry_last"`,
-#'   `"leave_open"`, or `"temporal_disagg"` (requires optional package
-#'   `tempdisagg`). Default: `c("ssm_local", "linear", "leave_open")`.
+#'   `"leave_open"`, or `"temporal_disagg"` (planned catalogue entry, not yet
+#'   implemented). Default: `c("ssm_local", "linear", "leave_open")`.
 #' @param include_uncertainty Logical scalar; if `FALSE` (default), returns
 #'   lean provenance columns without uncertainty metadata. If `TRUE`, appends
 #'   `imputation_status`, `value_sd_log`, `value_lower`, and `value_upper`.
@@ -443,23 +443,19 @@ select_headline <- function(
     .sel_valid_methods(),
     multiple = TRUE
   ))
-  if (
-    "temporal_disagg" %in%
-      matched &&
-      !requireNamespace("tempdisagg", quietly = TRUE)
-  ) {
+  if ("temporal_disagg" %in% matched) {
     cli::cli_abort(
       c(
         paste0(
-          "Method {.val temporal_disagg} requires the optional ",
-          "package {.pkg tempdisagg}."
+          "Method {.val temporal_disagg} is planned in the imputation ",
+          "catalogue and is not yet implemented."
         ),
         "i" = paste0(
-          "Install {.pkg tempdisagg} or remove {.val temporal_disagg} ",
-          "from {.arg methods}."
+          "Remove {.val temporal_disagg} from {.arg methods} or inspect ",
+          "{.code read_imputation_catalogue(only_available = TRUE)}."
         )
       ),
-      class = "whep_missing_optional_pkg"
+      class = "whep_method_not_implemented"
     )
   }
   matched
