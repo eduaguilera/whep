@@ -57,6 +57,7 @@
 # The helpers ----------------------------------------------------------------
 
 testthat::test_that("the write-back changes no row, value or order", {
+  testthat::skip_if_not_installed("pointblank")
   parked <- whep:::.park_polity_identity(list(
     .with_identity(.identity_keys()[1:2, ])
   ))
@@ -149,6 +150,7 @@ testthat::test_that("nothing parked leaves the frame for the tail", {
 })
 
 testthat::test_that("a carried row keeps its identity; only the gaps are filled", {
+  testthat::skip_if_not_installed("pointblank")
   # `bind_rows()` of a carrying branch and one the fold never saw -- fodder
   # beside FAOSTAT production -- leaves the columns present and NA on the
   # second half. "The columns exist" must not be read as "the frame is carried".

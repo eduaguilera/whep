@@ -23,6 +23,7 @@
 # check_series_jumps: detection -------------------------------------------
 
 testthat::test_that("a known step flags at the right year and ratio", {
+  testthat::skip_if_not_installed("pointblank")
   flags <- whep::check_series_jumps(
     .step_series(),
     value,

@@ -324,6 +324,7 @@ testthat::test_that("the Canary Islands fold into Spain, which reports them", {
 })
 
 testthat::test_that("shares never exceed the cell and equal cell_area_frac", {
+  testthat::skip_if_not_installed("pointblank")
   for (yr in c(1961L, 1970L, 1990L, 1991L, 2005L)) {
     out <- .cpy_build(yr)
     per_cell <- dplyr::summarise(
@@ -399,6 +400,7 @@ testthat::test_that("the union's fertiliser lands on its cells, conserved", {
 })
 
 testthat::test_that("build_cell_polity reads the polycell support with year", {
+  testthat::skip_if_not_installed("pointblank")
   testthat::local_mocked_bindings(
     read_polycell_support = function(...) .cpy_support(),
     whep_read_file = function(...) {

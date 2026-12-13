@@ -127,6 +127,7 @@
 }
 
 testthat::test_that("read_spam_yields parses the real column layout end to end", {
+  testthat::skip_if_not_installed("pointblank")
   dir <- .spam_fixture_dir()
   out <- whep::read_spam_yields(vintage = "2010", dir = dir)
 
@@ -371,6 +372,7 @@ testthat::test_that("an unknown vintage is rejected", {
 })
 
 testthat::test_that("read_spam_yields(example = TRUE) returns the real schema", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::read_spam_yields(example = TRUE)
   testthat::expect_s3_class(out, "tbl_df")
   testthat::expect_gt(nrow(out), 0L)

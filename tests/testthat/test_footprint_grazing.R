@@ -24,6 +24,7 @@
 }
 
 testthat::test_that("forward allocation conserves all grazing land", {
+  testthat::skip_if_not_installed("pointblank")
   inp <- .grazing_inputs()
   out <- whep::allocate_grazing_to_products(
     inp$grass_land,
@@ -142,6 +143,7 @@ testthat::test_that("full output coverage stays silent", {
 })
 
 testthat::test_that("forward footprint routes grazing land to meat consumers", {
+  testthat::skip_if_not_installed("pointblank")
   grass_land <- tibble::tibble(year = 2010L, area_code = 10L, value = 200)
   grazer_intake <- tibble::tibble(
     year = 2010L,
@@ -234,6 +236,7 @@ testthat::test_that("grazing land with no grazer intake is surfaced", {
 })
 
 testthat::test_that("example output is a tidy tibble", {
+  testthat::skip_if_not_installed("pointblank")
   ex <- whep::build_grazing_feed_footprint(example = TRUE)
   ex |>
     pointblank::expect_col_exists(

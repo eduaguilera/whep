@@ -33,6 +33,7 @@
 # check_footprint_conservation ----------------------------------------
 
 testthat::test_that("conservation report flags under-traced and dropped", {
+  testthat::skip_if_not_installed("pointblank")
   report <- whep::check_footprint_conservation(
     .partial_footprint(),
     extensions = c(50, 30, 8),

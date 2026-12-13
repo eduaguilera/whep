@@ -459,6 +459,7 @@ test_that(".extract_cb drops Brans, Whey and Fish Meal on purpose", {
 })
 
 test_that("every code .extract_cb drops on purpose names where its mass is", {
+  testthat::skip_if_not_installed("pointblank")
   registry <- whep:::.cb_codes_not_carried()
   items <- whep::items_full
 

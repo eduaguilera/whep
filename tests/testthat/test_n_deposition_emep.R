@@ -5,6 +5,7 @@
 # cells. Each component is filled with its own constant, so a wrong component
 # choice or a missing one changes the result.
 .emep_fixture_file <- function(dir, year, emis_year = year, fills = NULL) {
+  testthat::skip_if_not_installed("ncdf4")
   fills <- fills %||%
     c(
       DDEP_RDN_m2Grid = 100,
@@ -100,6 +101,7 @@ testthat::test_that("read_emep_deposition aborts without a directory", {
 })
 
 testthat::test_that("read_emep_deposition example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::read_emep_deposition(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -158,6 +160,7 @@ testthat::test_that("read_emep_deposition example fixture is schema-complete", {
 }
 
 testthat::test_that("correct_n_deposition imposes EMEP's trajectory", {
+  testthat::skip_if_not_installed("pointblank")
   out <- .ndc_run(reference_years = 1992L)
 
   # Anchored on 1992, EMEP is 2x and 1.5x its 1992 level in 1990 and 1991
@@ -185,6 +188,7 @@ testthat::test_that("correct_n_deposition keeps HaNi's reference-period level", 
 })
 
 testthat::test_that("correct_n_deposition does not read a level gap as a trend", {
+  testthat::skip_if_not_installed("pointblank")
   # EMEP a constant 3x HaNi, as a coastal cell reads when HaNi books land only
   # and EMEP the whole cell: no trend difference, so nothing moves.
   emep <- .ndc_emep() |> dplyr::mutate(deposition_kgn_ha = 0.3)
@@ -228,6 +232,7 @@ testthat::test_that("correct_n_deposition can lower a year as well as raise one"
 })
 
 testthat::test_that("correct_n_deposition leaves rows without a reference alone", {
+  testthat::skip_if_not_installed("pointblank")
   out <- .ndc_run(reference_years = 1992L)
 
   untouched <- dplyr::filter(
@@ -282,6 +287,7 @@ testthat::test_that("correct_n_deposition defaults to the EMEP core countries", 
 })
 
 testthat::test_that("correct_n_deposition method none returns HaNi as read", {
+  testthat::skip_if_not_installed("pointblank")
   out <- .ndc_run(method = "none")
 
   testthat::expect_equal(out$value_g, .ndc_hani()$value_g)
@@ -376,6 +382,7 @@ testthat::test_that("a corrected field keeps its stamp through build_n_depositio
 })
 
 testthat::test_that("correct_n_deposition example runs", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::correct_n_deposition(
     hani = whep::read_n_deposition(example = TRUE),
     emep = whep::read_emep_deposition(example = TRUE),

@@ -3,6 +3,7 @@
 # example tibbles returned by the .example_* helpers in toy_examples.R.
 
 testthat::test_that("build_supply_use example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- build_supply_use(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -46,6 +47,7 @@ testthat::test_that("build_supply_use example returns valid tibble", {
 })
 
 testthat::test_that("get_feed_intake example returns valid tibbles for both formats", {
+  testthat::skip_if_not_installed("pointblank")
   result <- get_feed_intake(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -102,6 +104,7 @@ testthat::test_that("get_feed_intake example returns valid tibbles for both form
 })
 
 testthat::test_that("get_primary_production example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- get_primary_production(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -135,6 +138,7 @@ testthat::test_that("get_primary_production example returns valid tibble", {
 })
 
 testthat::test_that("get_primary_residues example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- get_primary_residues(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -154,6 +158,7 @@ testthat::test_that("get_primary_residues example returns valid tibble", {
 })
 
 testthat::test_that("get_processing_coefs example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- get_processing_coefs(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -180,6 +185,7 @@ testthat::test_that("get_processing_coefs example returns valid tibble", {
 })
 
 testthat::test_that("get_wide_cbs example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- get_wide_cbs(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -208,6 +214,7 @@ testthat::test_that("get_wide_cbs example returns valid tibble", {
 })
 
 testthat::test_that("create_n_prov_destiny example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- create_n_prov_destiny(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -235,6 +242,7 @@ testthat::test_that("create_n_prov_destiny example returns valid tibble", {
 })
 
 testthat::test_that("create_n_nat_destiny example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- create_n_nat_destiny(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -256,6 +264,7 @@ testthat::test_that("create_n_nat_destiny example returns valid tibble", {
 })
 
 testthat::test_that("create_n_soil_inputs example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- create_n_soil_inputs(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -283,6 +292,7 @@ testthat::test_that("create_n_soil_inputs example returns valid tibble", {
 })
 
 testthat::test_that("create_n_production example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- create_n_production(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -301,6 +311,7 @@ testthat::test_that("create_n_production example returns valid tibble", {
 })
 
 testthat::test_that("calculate_nue_crops example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- calculate_nue_crops(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -319,6 +330,7 @@ testthat::test_that("calculate_nue_crops example returns valid tibble", {
 })
 
 testthat::test_that("calculate_nue_livestock example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- calculate_nue_livestock(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -341,6 +353,7 @@ testthat::test_that("calculate_nue_livestock example returns valid tibble", {
 })
 
 testthat::test_that("calculate_system_nue example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- calculate_system_nue(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -362,6 +375,7 @@ testthat::test_that("calculate_system_nue example returns valid tibble", {
 })
 
 testthat::test_that("grafs Spain typologies example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::create_typologies_grafs_spain(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -384,6 +398,7 @@ testthat::test_that("grafs Spain typologies example returns valid tibble", {
 })
 
 testthat::test_that("Josette typologies example returns the data elements", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::create_typologies_of_josette(example = TRUE)
 
   testthat::expect_type(result, "list")

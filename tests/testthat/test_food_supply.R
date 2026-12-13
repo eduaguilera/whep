@@ -449,6 +449,7 @@ testthat::test_that("every food item resolves to one coefficient row", {
 })
 
 testthat::test_that("build_food_supply(example = TRUE) has the contract shape", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_food_supply(example = TRUE)
   testthat::expect_s3_class(out, "tbl_df")
   pointblank::expect_col_exists(

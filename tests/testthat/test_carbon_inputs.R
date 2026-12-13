@@ -106,6 +106,7 @@ test_that("year-varying crop areas weight only their matching input year", {
 })
 
 test_that("output carries every class with the balance c_inputs schema", {
+  testthat::skip_if_not_installed("pointblank")
   out <- .ci_single(resolution = "grid", data = .ci_test_data())
   pointblank::expect_col_exists(
     out,
@@ -260,6 +261,7 @@ test_that("polity grassland density uses its land-use area", {
 })
 
 test_that("example = TRUE returns the documented schema", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_carbon_inputs(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -1003,6 +1005,7 @@ testthat::test_that("crop_groups$regime is validated", {
 })
 
 testthat::test_that("the split rule survives the collapse to classes", {
+  testthat::skip_if_not_installed("pointblank")
   data <- .rs_carbon_data()
   out <- suppressMessages(whep::build_carbon_inputs(data = data))
   crops <- out[whep:::.soc_is_cropland(out$land_use), ]
@@ -1156,6 +1159,7 @@ testthat::test_that("irrigation = none reproduces the pre-split output", {
 })
 
 testthat::test_that("the single cropland class reproduces the pre-split output", {
+  testthat::skip_if_not_installed("pointblank")
   golden <- .rs_golden()
   for (resolution in c("grid", "polity")) {
     out <- whep::build_carbon_inputs(

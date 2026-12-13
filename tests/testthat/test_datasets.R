@@ -1237,6 +1237,7 @@ test_that("Bo values match IPCC 2019 Table 10.16a (high-productivity)", {
 # p. 10.38, 10.11 (Updated), pp. 10.40-10.43, and 10.21 (Updated),
 # pp. 10.91-10.93, and Ch 11 Table 11.1 (Updated), p. 11.13.
 test_that("ipcc_enteric_ef_tier1 holds the 2019 Tables 10.10 and 10.11", {
+  testthat::skip_if_not_installed("pointblank")
   ef <- whep::ipcc_enteric_ef_tier1
   assert_clean_tibble(
     ef,
@@ -1325,6 +1326,7 @@ test_that("ipcc_enteric_ef_tier1 holds the 2019 Tables 10.10 and 10.11", {
 # 10.19 (Updated), pp. 10.83-10.84, and Table 10A.5 (New), pp. 10.117-10.118.
 # Only the Tier 1 ("Mean") column of the five productivity-split regions.
 test_that("ipcc_n_excretion_tier1 is Table 10.19 x Table 10A.5", {
+  testthat::skip_if_not_installed("pointblank")
   nex <- whep::ipcc_n_excretion_tier1
   assert_clean_tibble(
     nex,
@@ -2160,6 +2162,7 @@ test_that("FAOSTAT production code 1807 maps only to Sheep and Goat Meat", {
 })
 
 testthat::test_that("coello_synthetic_n has the expected schema + range", {
+  testthat::skip_if_not_installed("pointblank")
   x <- whep::coello_synthetic_n
   pointblank::expect_col_exists(
     x,

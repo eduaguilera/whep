@@ -6,6 +6,7 @@
   file = "mseepage.nc",
   env = parent.frame()
 ) {
+  testthat::skip_if_not_installed("ncdf4")
   dir <- withr::local_tempdir(.local_envir = env)
   lon <- c(-179.75, -179.25)
   lat <- c(0.25, 0.75)
@@ -31,6 +32,7 @@
 }
 
 testthat::test_that("monthly read returns one tidy row per cell-month", {
+  testthat::skip_if_not_installed("pointblank")
   cube <- .lpjml_hydro_fixture_cube()
   result <- whep::read_lpjml_hydrology(
     "drainage",
@@ -63,6 +65,7 @@ testthat::test_that("monthly read returns one tidy row per cell-month", {
   n_years = 3L,
   n_layer = 1L
 ) {
+  testthat::skip_if_not_installed("ncdf4")
   dir <- withr::local_tempdir(.local_envir = parent.frame())
   lon <- c(-179.75, -179.25)
   lat <- c(0.25, 0.75)
@@ -227,6 +230,7 @@ testthat::test_that("non-contiguous years still returns only those years", {
 })
 
 testthat::test_that("annual read sums the 12 months per cell", {
+  testthat::skip_if_not_installed("pointblank")
   cube <- .lpjml_hydro_fixture_cube()
   result <- whep::read_lpjml_hydrology(
     "drainage",
@@ -259,6 +263,7 @@ testthat::test_that("annual read sums the 12 months per cell", {
 # Both must read, because both versions' output can sit side by side on one
 # machine and a run directory carries no version stamp to branch on.
 testthat::test_that("precipitation reads under the 5.x name `prec`", {
+  testthat::skip_if_not_installed("pointblank")
   cube <- .lpjml_hydro_fixture_cube(var_name = "prec", file = "mprec.nc")
   result <- whep::read_lpjml_hydrology(
     "prec",
@@ -273,6 +278,7 @@ testthat::test_that("precipitation reads under the 5.x name `prec`", {
 })
 
 testthat::test_that("precipitation reads under the 6.x name `pr`", {
+  testthat::skip_if_not_installed("pointblank")
   cube <- .lpjml_hydro_fixture_cube(var_name = "pr", file = "mprec.nc")
   result <- whep::read_lpjml_hydrology(
     "prec",
@@ -314,6 +320,7 @@ testthat::test_that("an unresolvable variable name aborts naming the file", {
   n_years = 3L,
   band_names = c("rainfed maize", "rainfed grassland", "irrigated grassland")
 ) {
+  testthat::skip_if_not_installed("ncdf4")
   dir <- withr::local_tempdir(.local_envir = parent.frame())
   lon <- c(-179.75, -179.25)
   lat <- c(0.25, 0.75)
@@ -471,6 +478,7 @@ testthat::test_that("coverage is read from the annual axis for annual cubes", {
 # directory, each holding a single constant value, so "aet" must come back as
 # their sum.
 .lpjml_hydro_aet_fixture <- function(first_year = 1900L, n_years = 3L) {
+  testthat::skip_if_not_installed("ncdf4")
   dir <- withr::local_tempdir(.local_envir = parent.frame())
   lon <- c(-179.75, -179.25)
   lat <- c(0.25, 0.75)
@@ -633,6 +641,7 @@ testthat::test_that("the guard leaves non-band variables alone", {
 # interrupted or still-running LPJmL simulation leaves on disk. `n_steps` is
 # deliberately not a multiple of 12.
 .lpjml_hydro_partial_cube <- function(n_steps = 23L) {
+  testthat::skip_if_not_installed("ncdf4")
   dir <- withr::local_tempdir(.local_envir = parent.frame())
   lon <- c(-179.75, -179.25)
   lat <- c(0.25, 0.75)
@@ -776,6 +785,7 @@ testthat::test_that("an unknown partial_year policy is rejected", {
 })
 
 testthat::test_that("fill-valued ocean cells are dropped, as in the CRU reader", {
+  testthat::skip_if_not_installed("ncdf4")
   cube <- .lpjml_hydro_fixture_cube()
   path <- file.path(cube$dir, cube$file)
   nc <- ncdf4::nc_open(path, write = TRUE)
@@ -811,6 +821,7 @@ testthat::test_that("fill-valued ocean cells are dropped, as in the CRU reader",
   source = "LPJmL C Version 6.1.1",
   env = parent.frame()
 ) {
+  testthat::skip_if_not_installed("ncdf4")
   cube <- .lpjml_hydro_fixture_cube(env = env)
   nc <- ncdf4::nc_open(file.path(cube$dir, cube$file), write = TRUE)
   if (!is.null(source)) {
@@ -859,6 +870,7 @@ testthat::test_that("drainage without a run reads the seepage pin", {
 })
 
 testthat::test_that("the seepage layer carries the run's vintage", {
+  testthat::skip_if_not_installed("pointblank")
   cube <- .lpjml_hydro_stamped_cube()
   layer <- whep:::.hydro_seepage_layer(cube$dir, years = 1901L)
 

@@ -138,6 +138,7 @@ testthat::test_that("area-keyed exports carry the reporting-polity columns", {
 })
 
 testthat::test_that("the attached polity columns are populated, not just present", {
+  testthat::skip_if_not_installed("pointblank")
   # A left join that matched nothing would satisfy the name check above while
   # telling the caller nothing, which is the failure mode of attaching columns
   # with the wrong code column or an incompatible code type. So check the

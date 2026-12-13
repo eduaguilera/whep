@@ -3,6 +3,7 @@
 # calculate_enteric_ch4 --------------------------------------------------------
 
 testthat::test_that("auto tier selects Tier 2 when GE available", {
+  testthat::skip_if_not_installed("pointblank")
   result <- dairy_tier2_fixture() |>
     calculate_enteric_ch4()
 
@@ -11,6 +12,7 @@ testthat::test_that("auto tier selects Tier 2 when GE available", {
 })
 
 testthat::test_that("auto tier selects Tier 1 when GE missing", {
+  testthat::skip_if_not_installed("pointblank")
   result <- single_tier1_fixture("Sheep", 100) |>
     calculate_enteric_ch4()
 
@@ -19,6 +21,7 @@ testthat::test_that("auto tier selects Tier 1 when GE missing", {
 })
 
 testthat::test_that("forced tier 1 uses Tier 1 even with GE", {
+  testthat::skip_if_not_installed("pointblank")
   result <- dairy_tier2_fixture() |>
     calculate_enteric_ch4(tier = 1)
 
@@ -29,6 +32,7 @@ testthat::test_that("forced tier 1 uses Tier 1 even with GE", {
 # calculate_manure_emissions ---------------------------------------------------
 
 testthat::test_that("calculate_manure_emissions includes CH4 and N2O", {
+  testthat::skip_if_not_installed("pointblank")
   result <- dairy_tier2_fixture() |>
     calculate_manure_emissions()
 
@@ -39,6 +43,7 @@ testthat::test_that("calculate_manure_emissions includes CH4 and N2O", {
 })
 
 testthat::test_that("Tier 1 manure returns CH4 only", {
+  testthat::skip_if_not_installed("pointblank")
   result <- single_tier1_fixture("Sheep", 100) |>
     calculate_manure_emissions(options = list(nex_missing = "as_shipped"))
 
@@ -73,6 +78,7 @@ testthat::test_that("full pipeline returns enteric + manure", {
 }
 
 testthat::test_that("Tier 2 gives uncovered species their Tier 1 value", {
+  testthat::skip_if_not_installed("pointblank")
   data <- .mixed_tier2_fixture()
   testthat::expect_message(
     tier2 <- whep::calculate_livestock_emissions(

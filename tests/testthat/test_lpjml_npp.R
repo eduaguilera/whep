@@ -13,6 +13,7 @@
   first_year = 1901L,
   n_year = 2L
 ) {
+  testthat::skip_if_not_installed("ncdf4")
   dir <- withr::local_tempdir(.local_envir = parent.frame())
   lon <- c(-179.75, -179.25)
   lat <- c(0.25, 0.75)
@@ -66,6 +67,7 @@
 }
 
 testthat::test_that("read_lpjml_npp returns tidy per cell-pft-year rows", {
+  testthat::skip_if_not_installed("pointblank")
   cube <- .lpjml_npp_fixture_cube()
   out <- whep::read_lpjml_npp(
     "npp",
@@ -126,6 +128,7 @@ testthat::test_that("read_lpjml_npp keeps its schema for an absent year", {
 })
 
 testthat::test_that("read_lpjml_npp example returns the documented schema", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::read_lpjml_npp(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -136,6 +139,7 @@ testthat::test_that("read_lpjml_npp example returns the documented schema", {
 })
 
 testthat::test_that("real pft_npp read carries the expected PFT vocabulary", {
+  testthat::skip_if_not_installed("ncdf4")
   run_dir <- Sys.getenv("WHEP_LPJML_RUN_DIR")
   testthat::skip_if(
     !nzchar(run_dir) || !dir.exists(run_dir),
