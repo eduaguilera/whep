@@ -2632,3 +2632,92 @@ testthat::test_that("pooled excreta reads the species' shared subsoil reduction"
     class = "whep_leaching_excreta_species"
   )
 })
+
+# Native polity_code execution and parity (Policy 11 / #1674) -----------------
+
+testthat::test_that("loss cascade runs natively on polity_code without area_code and preserves parity", {
+  pol_rows <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~fert_type,  ~n_input_t, ~n_surplus_t, ~n_input_for_n2o_t, ~moisture_regime, ~water_regime, ~climate, ~irrig_cat, ~land_use,  ~cn_input, ~tillage,        ~som_share, ~root_depth_cm, ~soil_porosity, ~soil_field_capacity, ~drainage_mm,
+    -3.75, 40.25, "ESP-1800-2025", 2511L,          2010L, "Synthetic", 100,        40,           100,                "dry",            "irrigated",   "MED",    "Rainfed",  "Cropland", 15,        "Tillage",       0.03,       100,            0.45,           0.30,                 250,
+    -3.75, 40.25, "ESP-1800-2025", 2511L,          2011L, "Synthetic", 110,        50,           110,                "dry",            "irrigated",   "MED",    "Rainfed",  "Cropland", 15,        "Tillage",       0.03,       100,            0.45,           0.30,                 300,
+    0.25,  50.25, "FRA-1945-2025", 2511L,          2010L, "Solid",     80,         35,           80,                 "wet",            "rainfed",     "ATL",    "Rainfed",  "Cropland", 25,        "Not_specified", 0.04,       80,             0.42,           0.28,                 600,
+    0.25,  50.25, "FRA-1945-2025", 2511L,          2011L, "Solid",     90,         45,           90,                 "wet",            "rainfed",     "ATL",    "Rainfed",  "Cropland", 25,        "Not_specified", 0.04,       80,             0.42,           0.28,                 0
+  )
+  area_rows <- pol_rows |>
+    dplyr::mutate(
+      area_code = dplyr::if_else(
+        .data$polity_code == "ESP-1800-2025",
+        203L,
+        68L
+      )
+    ) |>
+    dplyr::select(-"polity_code")
+
+  pol_nh3 <- whep::calculate_nh3(pol_rows, method = "ipcc")
+  area_nh3 <- whep::calculate_nh3(area_rows, method = "ipcc")
+  testthat::expect_false("area_code" %in% names(pol_nh3))
+  testthat::expect_identical(pol_nh3$nh3_n_t, area_nh3$nh3_n_t)
+
+  pol_n2o <- whep::calculate_soil_n2o(pol_nh3, method = "ipcc2019")
+  area_n2o <- whep::calculate_soil_n2o(area_nh3, method = "ipcc2019")
+  testthat::expect_false("area_code" %in% names(pol_n2o))
+  testthat::expect_identical(pol_n2o$n2o_direct_n_t, area_n2o$n2o_direct_n_t)
+
+  pol_ind <- whep::calculate_indirect_n2o_nh3(pol_n2o, method = "ipcc2019")
+  area_ind <- whep::calculate_indirect_n2o_nh3(area_n2o, method = "ipcc2019")
+  testthat::expect_false("area_code" %in% names(pol_ind))
+  testthat::expect_identical(
+    pol_ind$n2o_indirect_nh3_n_t,
+    area_ind$n2o_indirect_nh3_n_t
+  )
+
+  # Multi-year Meisinger carry-over keyed directly on (lon, lat, polity_code,
+  # item_cbs_code) with exact mass conservation and parity.
+  pol_leach <- whep::calculate_n_leaching(
+    pol_ind,
+    drainage_mm = "drainage_mm",
+    method = "meisinger_drainage",
+    carry_over_by = c("lon", "lat", "polity_code", "item_cbs_code")
+  )
+  area_leach <- whep::calculate_n_leaching(
+    area_ind,
+    drainage_mm = "drainage_mm",
+    method = "meisinger_drainage",
+    carry_over_by = c("lon", "lat", "area_code", "item_cbs_code")
+  )
+  testthat::expect_false("area_code" %in% names(pol_leach))
+  testthat::expect_true("polity_code" %in% names(pol_leach))
+  testthat::expect_identical(pol_leach$no3_n_t, area_leach$no3_n_t)
+  testthat::expect_identical(
+    pol_leach$denitrification_n_t,
+    area_leach$denitrification_n_t
+  )
+  testthat::expect_identical(
+    pol_leach$retained_profile_n_t,
+    area_leach$retained_profile_n_t
+  )
+  testthat::expect_identical(
+    pol_leach$retained_carried_in_n_t,
+    area_leach$retained_carried_in_n_t
+  )
+  # Row-wise mass conservation invariant: surplus plus carried-in pool equals
+  # leached, denitrified, and retained nitrate.
+  testthat::expect_equal(
+    pol_leach$n_surplus_t + pol_leach$retained_carried_in_n_t,
+    pol_leach$no3_n_t +
+      pol_leach$denitrification_n_t +
+      pol_leach$retained_profile_n_t,
+    tolerance = 1e-12
+  )
+
+  # IPCC FracLEACH on pure polity_code rows.
+  pol_fl <- whep::calculate_n_leaching(pol_ind, method = "ipcc_fracleach")
+  area_fl <- whep::calculate_n_leaching(area_ind, method = "ipcc_fracleach")
+  testthat::expect_false("area_code" %in% names(pol_fl))
+  testthat::expect_identical(pol_fl$no3_n_t, area_fl$no3_n_t)
+  testthat::expect_equal(
+    pol_fl$no3_n_t + pol_fl$denitrification_n_t + pol_fl$retained_profile_n_t,
+    pol_fl$n_surplus_t,
+    tolerance = 1e-12
+  )
+})
