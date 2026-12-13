@@ -189,11 +189,12 @@
   2010:2013
 }
 
-# One factor per (area_code, item_cbs_code, element) for import, export and,
-# for milk, feed: median(old / new) over the overlap, clamped to [lower bound,
-# 1], for the items `fbs_trade_basis` rebases. Empty under `"as_published"`,
-# and when the build reads no new-vintage row of the items, because then
-# there is nothing to rebase.
+# One factor per (polity_code, item_cbs_code, element) — or legacy
+# (area_code, item_cbs_code, element) for unmigrated CBS callers — for import,
+# export and, for milk, feed: median(old / new) over the overlap, clamped to
+# [lower bound, 1], for the items `fbs_trade_basis` rebases. Empty under
+# `"as_published"`, and when the build reads no new-vintage row of the items,
+# because then there is nothing to rebase.
 #
 # The overlap is read from the pins when the frames this build loaded do not
 # span it, so the factor -- and with it every 2014+ value -- does not depend on
@@ -203,19 +204,24 @@
   fbs_old,
   fbs_trade_basis = "rebased"
 ) {
+  use_polity <- .fbs_rebase_is_polity(fbs_new, fbs_old)
   items <- .fbs_rebase_items(fbs_trade_basis)
   if (!any(fbs_new$item_cbs_code %in% items)) {
-    return(.empty_fbs_rebase_factors())
+    return(.empty_fbs_rebase_factors(use_polity))
   }
   overlap <- .fbs_overlap_frames(fbs_new, fbs_old)
+  use_polity <- use_polity || .fbs_rebase_is_polity(overlap$new, overlap$old)
+  if (use_polity) {
+    return(.fbs_polity_factors(overlap$new, overlap$old, items))
+  }
   keys <- c("area_code", "item_cbs_code", "element", "year")
-  new <- .fbs_factor_rows(overlap$new, items)
-  old <- .fbs_factor_rows(overlap$old, items)
+  new <- .fbs_factor_rows(overlap$new, items, key_col = "area_code")
+  old <- .fbs_factor_rows(overlap$old, items, key_col = "area_code")
   data.table::setnames(new, "value", "new")
   data.table::setnames(old, "value", "old")
   both <- merge(new, old, by = keys)[new != 0]
   if (nrow(both) == 0L) {
-    return(.empty_fbs_rebase_factors())
+    return(.empty_fbs_rebase_factors(FALSE))
   }
   bounds <- .fbs_scale_ratio_bounds()
   factors <- both[,
@@ -227,7 +233,53 @@
   factors[]
 }
 
-.empty_fbs_rebase_factors <- function() {
+.fbs_rebase_is_polity <- function(fbs_new, fbs_old = NULL) {
+  .has_populated_polity_key(fbs_new, "polity_code") ||
+    .has_populated_polity_key(fbs_new, "reporting_polity_code") ||
+    (!is.null(fbs_old) &&
+      (.has_populated_polity_key(fbs_old, "polity_code") ||
+        .has_populated_polity_key(fbs_old, "reporting_polity_code")))
+}
+
+# Native `(polity_code, year)` overlap rebase factors (#1674).
+.fbs_polity_factors <- function(fbs_new, fbs_old, items) {
+  keys <- c("polity_code", "item_cbs_code", "element", "year")
+  new <- .fbs_factor_rows(
+    .ensure_polity_key(fbs_new),
+    items,
+    key_col = "polity_code"
+  )
+  old <- .fbs_factor_rows(
+    .ensure_polity_key(fbs_old),
+    items,
+    key_col = "polity_code"
+  )
+  data.table::setnames(new, "value", "new")
+  data.table::setnames(old, "value", "old")
+  both <- merge(new, old, by = keys)[new != 0]
+  if (nrow(both) == 0L) {
+    return(.empty_fbs_rebase_factors(TRUE))
+  }
+  bounds <- .fbs_scale_ratio_bounds()
+  group_cols <- c("polity_code", "item_cbs_code", "element")
+  factors <- both[,
+    .(n_overlap = .N, ratio = stats::median(old / new)),
+    by = group_cols
+  ][n_overlap >= bounds$min_overlap & is.finite(ratio)]
+  factors[, rebase_old_new := pmin(pmax(ratio, bounds$lower), 1)]
+  factors[, c("n_overlap", "ratio") := NULL]
+  factors[]
+}
+
+.empty_fbs_rebase_factors <- function(polity = TRUE) {
+  if (isTRUE(polity)) {
+    return(data.table::data.table(
+      polity_code = character(),
+      item_cbs_code = integer(),
+      element = character(),
+      rebase_old_new = double()
+    ))
+  }
   data.table::data.table(
     area_code = integer(),
     item_cbs_code = integer(),
@@ -238,21 +290,27 @@
 
 # The overlap rows a factor is taken from: import and export of every item,
 # and feed of the items whose cut comes out of feed first (milk).
-.fbs_factor_rows <- function(fbs, items) {
+.fbs_factor_rows <- function(fbs, items, key_col = "polity_code") {
   feed_items <- .fbs_rebase_destinies()$item_cbs_code[
     .fbs_rebase_destinies()$element == "feed"
   ]
-  rows <- .fbs_rebase_rows(fbs, items, c("import", "export", "feed"))
+  rows <- .fbs_rebase_rows(
+    fbs,
+    items,
+    c("import", "export", "feed"),
+    key_col = key_col
+  )
   rows[element != "feed" | item_cbs_code %in% feed_items]
 }
 
 # Some items' rows of one vintage for some elements, summed per key, with
-# integer codes so the two vintages and the factors join on one type.
+# consistent key types so the two vintages and the factors join on one type.
 .fbs_rebase_rows <- function(
   fbs,
   items,
   elements = c("import", "export"),
-  years = .fbs_overlap_years()
+  years = .fbs_overlap_years(),
+  key_col = "polity_code"
 ) {
   dt <- data.table::as.data.table(fbs)
   dt <- dt[
@@ -262,14 +320,15 @@
       year %in% years &
       !is.na(value)
   ]
+  dt[, item_cbs_code := as.integer(item_cbs_code)]
+  if (identical(key_col, "polity_code")) {
+    dt[, polity_code := as.character(polity_code)]
+  } else {
+    dt[, area_code := as.integer(area_code)]
+  }
   dt[,
     .(value = sum(value)),
-    by = .(
-      area_code = as.integer(area_code),
-      item_cbs_code = as.integer(item_cbs_code),
-      element,
-      year
-    )
+    by = c(key_col, "item_cbs_code", "element", "year")
   ]
 }
 
@@ -311,8 +370,18 @@
   if (is.null(factors) || nrow(factors) == 0L) {
     return(wide)
   }
+  use_polity <- rlang::has_name(factors, "polity_code") ||
+    (!rlang::has_name(wide, "area_code") &&
+      rlang::has_name(wide, "polity_code"))
+  if (use_polity) {
+    return(.rebase_selected_polity(wide, factors))
+  }
   sources <- c("FAOSTAT_FBS_New", "FAOSTAT_FBS_Old_scaled")
-  moved <- .fbs_rebase_corrections(wide[source %in% sources], factors)
+  moved <- .fbs_rebase_corrections(
+    wide[source %in% sources],
+    factors,
+    key_col = "area_code"
+  )
   if (nrow(moved) == 0L) {
     return(wide)
   }
@@ -341,28 +410,71 @@
   wide[]
 }
 
-# The corrected long rows: one per (year, area, item, element) that moves.
-.fbs_rebase_corrections <- function(dt, factors) {
-  keys <- c("year", "area_code", "item_cbs_code")
+.rebase_selected_polity <- function(wide, factors) {
+  had_polity <- rlang::has_name(wide, "polity_code")
+  work <- if (had_polity) {
+    data.table::as.data.table(wide)
+  } else {
+    data.table::as.data.table(.ensure_polity_key(wide))
+  }
+  sources <- c("FAOSTAT_FBS_New", "FAOSTAT_FBS_Old_scaled")
+  moved <- .fbs_rebase_corrections(
+    work[source %in% sources],
+    factors,
+    key_col = "polity_code"
+  )
+  if (nrow(moved) == 0L) {
+    return(wide)
+  }
+  work[, ("item_int") := as.integer(item_cbs_code)]
+  work[
+    moved,
+    `:=`(
+      value = i.value,
+      source = data.table::fifelse(
+        source == "FAOSTAT_FBS_New",
+        "FAOSTAT_FBS_New_rebased",
+        "FAOSTAT_FBS_Old_rebased"
+      )
+    ),
+    on = c(
+      year = "year",
+      polity_code = "polity_code",
+      item_int = "item_cbs_code",
+      element = "element"
+    )
+  ]
+  work[, ("item_int") := NULL]
+  if (!had_polity) {
+    work[, polity_code := NULL]
+  }
+  work[]
+}
+
+# The corrected long rows: one per (year, territory, item, element) that moves.
+.fbs_rebase_corrections <- function(dt, factors, key_col = "polity_code") {
+  keys <- c("year", key_col, "item_cbs_code")
   long <- .fbs_rebase_rows(
     dt,
     unique(factors$item_cbs_code),
     elements = c("import", "export", "food", "feed", "domestic_supply"),
-    years = unique(dt$year)
+    years = unique(dt$year),
+    key_col = key_col
   )
   if (nrow(long) == 0L) {
     return(long)
   }
-  wide <- data.table::dcast(
-    long,
-    year + area_code + item_cbs_code ~ element,
-    value.var = "value"
-  )
+  formula <- stats::as.formula(paste(
+    "year +",
+    key_col,
+    "+ item_cbs_code ~ element"
+  ))
+  wide <- data.table::dcast(long, formula, value.var = "value")
   wide <- .add_rebase_factor(wide, factors, "import")
   wide <- .add_rebase_factor(wide, factors, "export")
   wide <- .add_rebase_factor(wide, factors, "feed")
   corrected <- data.table::melt(
-    .fbs_rebase_balance(wide),
+    .fbs_rebase_balance(wide, key_col = key_col),
     id.vars = keys,
     variable.name = "element",
     variable.factor = FALSE,
@@ -373,12 +485,20 @@
     data.table::setnames("corrected", "value")
 }
 
-# The area's factor for one element as an `r_<element>` column, 1 where the
-# area has none.
+# The territory's factor for one element as an `r_<element>` column, 1 where
+# the territory has none.
 .add_rebase_factor <- function(wide, factors, element_name) {
   col <- paste0("r_", element_name)
   f <- factors[element == element_name, !"element"]
   wide[, (col) := 1]
+  if (
+    rlang::has_name(wide, "polity_code") &&
+      rlang::has_name(factors, "polity_code")
+  ) {
+    join_cols <- c("polity_code", "item_cbs_code")
+    wide[f, (col) := i.rebase_old_new, on = join_cols]
+    return(wide)
+  }
   wide[f, (col) := i.rebase_old_new, on = c("area_code", "item_cbs_code")]
   wide
 }
@@ -387,7 +507,7 @@
 # destinies: first feed, down to the old vintage's level (`r_feed`), where
 # feed is one of them, then food. A row whose net cut is not positive, or
 # is not smaller than what those destinies can give, is kept as published.
-.fbs_rebase_balance <- function(wide) {
+.fbs_rebase_balance <- function(wide, key_col = "polity_code") {
   wide <- ensure_columns(
     tibble::as_tibble(wide),
     tibble::tibble(
@@ -423,16 +543,17 @@
       domestic_supply = domestic_supply - net_cut
     )
   ]
-  wide[, .(
-    year,
-    area_code,
-    item_cbs_code,
-    import,
-    export,
-    food,
-    feed,
-    domestic_supply
-  )]
+  out_cols <- c(
+    "year",
+    key_col,
+    "item_cbs_code",
+    "import",
+    "export",
+    "food",
+    "feed",
+    "domestic_supply"
+  )
+  wide[, out_cols, with = FALSE]
 }
 
 # One 0/1 column per destiny, `in_food` and `in_feed`: whether the item's net
