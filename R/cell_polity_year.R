@@ -72,10 +72,12 @@
     tibble::as_tibble() |>
     dplyr::mutate(
       target_polity_code = as.character(.data$target_polity_code),
-      area_code = as.integer(.data$area_code),
       start_year = as.integer(.data$start_year),
       end_year = as.integer(.data$end_year)
     )
+  if (rlang::has_name(map, "area_code")) {
+    map$area_code <- as.integer(map$area_code)
+  }
   .cpy_check_map(map)
 }
 
@@ -85,17 +87,21 @@
     c(
       "polity_code",
       "target_polity_code",
-      "area_code",
       "start_year",
       "end_year",
       "rule"
     ),
     "polity_cell_support_map"
   )
+  bad_area <- if (rlang::has_name(map, "area_code")) {
+    is.na(map$area_code)
+  } else {
+    rep(FALSE, nrow(map))
+  }
   bad <- !map$rule %in% .cpy_rules() |
     is.na(map$target_polity_code) |
     !nzchar(trimws(map$target_polity_code)) |
-    is.na(map$area_code) |
+    bad_area |
     !(map$start_year < map$end_year)
   if (any(bad)) {
     cli::cli_abort(c(
@@ -148,10 +154,17 @@
   code
 }
 
-# Validate the year-aware arguments, then build. `reporting_areas` is required:
-# without it the de-duplication has nothing to test, and a silently weaker
-# support would be the result.
+# Validate the year-aware arguments, then build. Character `reporting_areas`
+# runs natively on `(polity_code, year)` via `.cell_polity_support_polity()`;
+# numeric codes remain supported for legacy callers.
 .cell_polity_at_year <- function(year, reporting_areas, area_key, version) {
+  if (is.character(reporting_areas)) {
+    .cpy_check_polity_args(year, reporting_areas)
+    return(
+      read_polycell_support(version = version) |>
+        .cell_polity_support_polity(as.integer(year), reporting_areas)
+    )
+  }
   .cpy_check_args(year, reporting_areas)
   read_polycell_support(version = version) |>
     .cell_polity_year_support(as.integer(year), reporting_areas, area_key)
@@ -186,15 +199,17 @@
   support,
   year,
   reporting_areas,
-  area_key
+  area_key = "grid"
 ) {
+  if (is.character(reporting_areas)) {
+    return(.cell_polity_support_polity(support, year, reporting_areas))
+  }
   .check_columns(
     support,
     c(
       "lon",
       "lat",
       "polity_code",
-      "area_code",
       "start_year",
       "end_year",
       "cell_area_ha",
@@ -246,33 +261,42 @@
   dplyr::bind_rows(valid, first)
 }
 
-# Key every row: the polity's reporting area code (the pinned code where the
-# crosswalk resolves none, as `.carbon_rekey_area_code()` does), then the
-# recorded mapping, then, under "polity_area", the bucket the national tables
-# are aggregated on.
+# Key every row on `target_polity_code` from the recorded mapping, then resolve
+# the legacy FAOSTAT reporting `area_code` once at this boundary (preserving an
+# optional supplied `area_code` only where the crosswalk resolves none).
 .cpy_key <- function(rows, map, area_key) {
-  resolved <- .polity_reporting_area_code(rows$polity_code)
-  keyed <- rows |>
-    dplyr::mutate(
-      area_code = dplyr::coalesce(resolved, as.integer(.data$area_code))
-    ) |>
+  has_area <- rlang::has_name(rows, "area_code")
+  rows <- dplyr::mutate(
+    rows,
+    ..cpy_fallback = if (has_area) {
+      as.integer(.data$area_code)
+    } else {
+      NA_integer_
+    }
+  )
+  rows |>
     dplyr::left_join(
-      dplyr::select(map, "polity_code", map_code = "area_code", "rule"),
+      dplyr::select(map, "polity_code", "target_polity_code", "rule"),
       by = "polity_code"
     ) |>
     dplyr::mutate(
-      area_code = dplyr::coalesce(.data$map_code, .data$area_code),
+      target_polity = dplyr::coalesce(
+        .data$target_polity_code,
+        .data$polity_code
+      ),
+      area_code = dplyr::coalesce(
+        .polity_reporting_area_code(.data$target_polity),
+        .data$..cpy_fallback
+      ),
       polity_rule = dplyr::coalesce(.data$rule, "reporting"),
       grid_area_code = .data$area_code
     ) |>
-    dplyr::select(-"map_code", -"rule")
-  if (area_key == "grid") {
-    return(keyed)
-  }
-  lookup <- .cell_polity_bucket_lookup()
-  bucket <- lookup$polity_area_code[match(keyed$area_code, lookup$area_code)]
-  keyed$area_code <- dplyr::coalesce(bucket, keyed$area_code)
-  keyed
+    dplyr::select(
+      -"..cpy_fallback",
+      -"target_polity_code",
+      -"target_polity",
+      -"rule"
+    )
 }
 
 # Flag, per cell, the rows an overlapping cell takes out of its denominator,
@@ -288,22 +312,28 @@
 # Serbia. A claim that copies a kept one still leaves whole; see
 # `.carbon_duplicate_frac()`.
 .cpy_mark_removed <- function(rows, reporting_areas) {
+  .cpy_mark_removed_by(rows, "area_code", reporting_areas, "no_area_code")
+}
+
+.cpy_mark_removed_by <- function(rows, key_col, reporting, missing_reason) {
   if (anyNA(rows$land_area_ha) || any(rows$land_area_ha < 0)) {
     cli::cli_abort(
       "{.field polycell_support$land_area_ha} must be non-negative and
        non-missing."
     )
   }
+  has_filter <- !is.null(reporting)
   rows |>
     dplyr::mutate(
-      no_data = is.na(.data$area_code) |
-        !.data$area_code %in% reporting_areas
+      ..cpy_key = .data[[key_col]],
+      no_data = is.na(.data$..cpy_key) |
+        (has_filter & !.data$..cpy_key %in% reporting)
     ) |>
     dplyr::mutate(
       overlap = .cpy_cell_overlaps(.data$polity_area_ha, .data$cell_area_ha),
       container = .data$polity_rule == "contained_fold" &
-        .data$area_code %in%
-          .data$area_code[
+        .data$..cpy_key %in%
+          .data$..cpy_key[
             .data$polity_rule != "contained_fold" & !.data$no_data
           ],
       .by = c("lon", "lat")
@@ -320,11 +350,12 @@
       removed = .data$removed_frac > 0,
       removed_reason = dplyr::case_when(
         !.data$removed ~ NA_character_,
-        is.na(.data$area_code) ~ "no_area_code",
+        is.na(.data$..cpy_key) ~ missing_reason,
         .data$no_data ~ "no_national_data",
         .default = "duplicates_container"
       )
-    )
+    ) |>
+    dplyr::select(-"..cpy_key")
 }
 
 # The land share over the land the cell keeps. The denominator includes the
@@ -527,44 +558,12 @@
 }
 
 .cpy_mark_removed_polity <- function(rows, reporting_polities) {
-  if (anyNA(rows$land_area_ha) || any(rows$land_area_ha < 0)) {
-    cli::cli_abort(
-      "{.field polycell_support$land_area_ha} must be non-negative and
-       non-missing."
-    )
-  }
-  has_filter <- !is.null(reporting_polities)
-  rows |>
-    dplyr::mutate(
-      no_data = is.na(.data$polity_code) |
-        (has_filter & !.data$polity_code %in% reporting_polities)
-    ) |>
-    dplyr::mutate(
-      overlap = .cpy_cell_overlaps(.data$polity_area_ha, .data$cell_area_ha),
-      container = .data$polity_rule == "contained_fold" &
-        .data$polity_code %in%
-          .data$polity_code[
-            .data$polity_rule != "contained_fold" & !.data$no_data
-          ],
-      .by = c("lon", "lat")
-    ) |>
-    dplyr::mutate(
-      removed_frac = .carbon_duplicate_frac(
-        .data$polity_area_ha,
-        .data$cell_area_ha,
-        .data$overlap & (.data$no_data | .data$container)
-      ),
-      .by = c("lon", "lat")
-    ) |>
-    dplyr::mutate(
-      removed = .data$removed_frac > 0,
-      removed_reason = dplyr::case_when(
-        !.data$removed ~ NA_character_,
-        is.na(.data$polity_code) ~ "no_polity_code",
-        .data$no_data ~ "no_national_data",
-        .default = "duplicates_container"
-      )
-    )
+  .cpy_mark_removed_by(
+    rows,
+    "polity_code",
+    reporting_polities,
+    "no_polity_code"
+  )
 }
 
 .cpy_shares_polity <- function(rows) {
