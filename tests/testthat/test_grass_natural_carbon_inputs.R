@@ -1733,3 +1733,120 @@ testthat::test_that("a moved grass label cannot read as an ungrazed sward", {
     class = "whep_absent_label"
   )
 })
+
+testthat::test_that("build_grass_natural_carbon_inputs resolves pure polity_code and Boundary-1 legacy inputs", {
+  code_map <- c("203" = "ESP-1800-2025", "11" = "AUT-1919-2025")
+  to_pol <- function(df) {
+    df |>
+      dplyr::mutate(
+        polity_code = unname(code_map[as.character(.data$area_code)])
+      ) |>
+      dplyr::select(-"area_code")
+  }
+  cg_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~cell_area_frac,
+    -3.75, 40.25, 203L,       1,
+    14.25, 47.75, 11L,        1
+  )
+  net_c <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~land_use,   ~npp_c_mgc_ha_yr, ~net_c_mgc_ha_yr,
+    ~litterfall_c_mgc_ha_yr, ~woody_share,
+    -3.75, 40.25, 2000L, "grassland", 4.0, 3.0, NA_real_, NA_real_,
+    -3.75, 40.25, 2000L, "natural",   5.0, 5.0, 4.2,      0.7,
+    14.25, 47.75, 2000L, "grassland", 3.5, 2.5, NA_real_, NA_real_,
+    14.25, 47.75, 2000L, "natural",   6.0, 6.0, 5.1,      0.8
+  )
+  lu_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~year, ~land_use,   ~area_ha,
+    -3.75, 40.25, 203L,       2000L, "grassland", 100,
+    -3.75, 40.25, 203L,       2000L, "natural",   200,
+    14.25, 47.75, 11L,        2000L, "grassland", 150,
+    14.25, 47.75, 11L,        2000L, "natural",   250
+  )
+  intake_legacy <- tibble::tribble(
+    ~year, ~territory, ~feed_quality, ~intake_dm_t,
+    2000L, "203",      "grass",       100,
+    2000L, "11",       "grass",       150
+  )
+  excreta_legacy <- tibble::tribble(
+    ~year, ~territory, ~land_use,   ~applied_c,
+    2000L, "203",      "Grassland", 20,
+    2000L, "11",       "Grassland", 30
+  )
+  intake_pol <- dplyr::mutate(
+    intake_legacy,
+    polity_code = unname(code_map[.data$territory])
+  ) |>
+    dplyr::select(-"territory")
+  excreta_pol <- dplyr::mutate(
+    excreta_legacy,
+    polity_code = unname(code_map[.data$territory])
+  ) |>
+    dplyr::select(-"territory")
+
+  ref_area <- whep::build_grass_natural_carbon_inputs(
+    resolution = "grid",
+    excreta_area_basis = "charged_grassland",
+    grazed_area_basis = "charged_grassland",
+    data = list(
+      net_c = net_c,
+      country_grid = cg_area,
+      land_use = lu_area,
+      livestock_intake = intake_legacy,
+      excreta = excreta_legacy
+    )
+  )
+  pure_pol <- whep::build_grass_natural_carbon_inputs(
+    resolution = "grid",
+    excreta_area_basis = "charged_grassland",
+    grazed_area_basis = "charged_grassland",
+    data = list(
+      net_c = net_c,
+      country_grid = to_pol(cg_area),
+      land_use = to_pol(lu_area),
+      livestock_intake = intake_pol,
+      excreta = excreta_pol
+    )
+  )
+  # Mixed Boundary-1 inputs: polity_code country_grid + legacy area_code
+  # land_use + legacy stringified area_code territory on intake/excreta
+  mixed_pol <- whep::build_grass_natural_carbon_inputs(
+    resolution = "grid",
+    excreta_area_basis = "charged_grassland",
+    grazed_area_basis = "charged_grassland",
+    data = list(
+      net_c = net_c,
+      country_grid = to_pol(cg_area),
+      land_use = lu_area,
+      livestock_intake = intake_legacy,
+      excreta = excreta_legacy
+    )
+  )
+
+  testthat::expect_true("polity_code" %in% names(pure_pol))
+  testthat::expect_false("area_code" %in% names(pure_pol))
+  testthat::expect_identical(mixed_pol, pure_pol)
+
+  cmp_area <- ref_area |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$polity_code, .data$land_use)
+  cmp_pol <- dplyr::arrange(
+    pure_pol,
+    .data$lon,
+    .data$lat,
+    .data$polity_code,
+    .data$land_use
+  )
+  testthat::expect_equal(
+    cmp_pol$c_input_mgc_ha_yr,
+    cmp_area$c_input_mgc_ha_yr,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    cmp_pol$humified_fraction,
+    cmp_area$humified_fraction,
+    tolerance = 1e-12
+  )
+})

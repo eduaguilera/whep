@@ -541,3 +541,110 @@ testthat::test_that("bad output_dir values are refused", {
     )
   }
 })
+
+testthat::test_that("block-streamed and Parquet carbon balance runs natively on polity_code", {
+  testthat::skip_if_not_installed("arrow")
+  d_area <- .cbb_data()
+  drop_meta <- c(
+    "area_code",
+    "area_name",
+    "area_iso3c",
+    "polity_area_code",
+    "polity_name",
+    "polity_start_year",
+    "polity_end_year",
+    "mapping_status",
+    "has_geometry"
+  )
+  to_pol <- function(df) {
+    if (!"area_code" %in% names(df)) {
+      return(df)
+    }
+    whep::add_polity_code(
+      df,
+      code_column = "area_code",
+      year_column = "year"
+    ) |>
+      dplyr::select(-dplyr::any_of(drop_meta))
+  }
+  d_pol <- purrr::map(d_area, to_pol)
+  for (nm in c("land_use", "c_inputs", "climate")) {
+    testthat::expect_false("area_code" %in% names(d_pol[[nm]]))
+    testthat::expect_true("polity_code" %in% names(d_pol[[nm]]))
+  }
+
+  single_pol <- suppressWarnings(suppressMessages(
+    whep::build_carbon_balance(data = d_pol, block_years = Inf)
+  ))
+  blocked_pol <- suppressWarnings(suppressMessages(
+    whep::build_carbon_balance(data = d_pol, block_years = 3L)
+  ))
+  testthat::expect_false("area_code" %in% names(blocked_pol))
+  testthat::expect_identical(blocked_pol, single_pol)
+
+  out_dir <- withr::local_tempdir()
+  paths <- suppressWarnings(suppressMessages(
+    whep::build_carbon_balance(
+      resolution = "polity",
+      data = d_pol,
+      block_years = 3L,
+      output_dir = out_dir
+    )
+  ))
+  testthat::expect_length(paths, 3L)
+  pol_disk <- dplyr::collect(arrow::open_dataset(out_dir)) |>
+    dplyr::arrange(.data$polity_code, .data$year)
+  pol_ref <- suppressWarnings(suppressMessages(
+    whep::build_carbon_balance(
+      resolution = "polity",
+      data = d_pol,
+      block_years = Inf
+    )
+  )) |>
+    dplyr::arrange(.data$polity_code, .data$year)
+  testthat::expect_false("area_code" %in% names(pol_disk))
+  testthat::expect_identical(pol_disk, pol_ref)
+
+  # Exact parity with legacy area_code run and mixed Boundary-1 input alignment
+  pol_area <- suppressWarnings(suppressMessages(
+    whep::build_carbon_balance(
+      resolution = "polity",
+      data = d_area,
+      block_years = 3L
+    )
+  )) |>
+    dplyr::rename(polity_code = "reporting_polity_code") |>
+    dplyr::arrange(.data$polity_code, .data$year)
+  num_cols <- c(
+    "area_ha",
+    "stock_mgc_ha",
+    "mineralization_mgc_ha",
+    "c_input_mgc_ha",
+    "luc_transfer_mgc_ha",
+    "rate_mgc_ha",
+    "son_change_kgn_ha"
+  )
+  testthat::expect_equal(
+    pol_ref[num_cols],
+    pol_area[num_cols],
+    tolerance = 1e-12
+  )
+
+  # Mixed Boundary-1: pure polity_code land_use + legacy area_code c_inputs/climate
+  d_mixed <- d_area
+  d_mixed$land_use <- d_pol$land_use
+  pol_mixed <- suppressWarnings(suppressMessages(
+    whep::build_carbon_balance(
+      resolution = "polity",
+      data = d_mixed,
+      block_years = 3L
+    )
+  )) |>
+    dplyr::arrange(.data$polity_code, .data$year)
+  testthat::expect_false("area_code" %in% names(pol_mixed))
+  testthat::expect_equal(
+    pol_mixed[num_cols],
+    pol_ref[num_cols],
+    tolerance = 1e-12
+  )
+})
