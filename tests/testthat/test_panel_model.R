@@ -1122,3 +1122,232 @@ testthat::test_that("donor_share delegates to fill_donor_share including unancho
     "polity_col"
   )
 })
+
+testthat::test_that("kalman_llt handles 3-anchor constant, near-constant, and fallback series", {
+  # Reproduces real FAOSTAT SRH-1953-1964: 3 constant anchors (1961-1963)
+  # with leading backcast (1953-1960) and trailing forward (1964) gaps.
+  srh_const <- tibble::tibble(
+    polity_code = rep("SRH-1953-1964", 12L),
+    year = 1953:1964,
+    value = c(rep(NA_real_, 8L), 100, 100, 100, NA_real_)
+  )
+  for (denoise in c(FALSE, TRUE)) {
+    res <- impute_whep_panel(
+      srh_const,
+      value,
+      .by = "polity_code",
+      method = "kalman_llt",
+      options = list(denoise_observed = denoise)
+    )
+    testthat::expect_true(all(is.finite(res$value) & res$value > 0))
+    testthat::expect_equal(res$value, rep(100, 12L), tolerance = 1e-6)
+    testthat::expect_true(all(is.finite(res$sd_log) & res$sd_log > 0))
+    testthat::expect_true(all(res$lower < res$value & res$upper > res$value))
+    back_sd <- res |>
+      dplyr::filter(.data$gap_position == "backward") |>
+      dplyr::arrange(.data$distance) |>
+      dplyr::pull(.data$sd_log)
+    testthat::expect_true(all(diff(back_sd) > 0))
+  }
+
+  # Constant 3-anchor with interior gaps and irregular years, near-constant
+  # (v_y <= 1e-12), and tiny-slope collinear 3-anchor with small obs_sd
+  three_anchor_cases <- list(
+    gapped_const = tibble::tibble(
+      year = 1953:1964,
+      value = c(NA, 100, NA, NA, 100, NA, NA, 100, rep(NA_real_, 4L)),
+      obs_sd = rep(0.03, 12L)
+    ),
+    irregular_const = tibble::tibble(
+      year = c(1953L, 1956L, 1960L, 1964L),
+      value = c(100, NA_real_, 100, 100),
+      obs_sd = rep(0.03, 4L)
+    ),
+    near_const = tibble::tibble(
+      year = 1953:1964,
+      value = c(NA, 100, 100 * exp(1e-7), 100, rep(NA_real_, 8L)),
+      obs_sd = rep(0.03, 12L)
+    ),
+    tiny_collinear = tibble::tibble(
+      year = 1953:1964,
+      value = c(
+        NA,
+        100,
+        NA,
+        100 * exp(1e-6),
+        NA,
+        100 * exp(2e-6),
+        rep(NA_real_, 6L)
+      ),
+      obs_sd = rep(1e-4, 12L)
+    )
+  )
+  for (sub in three_anchor_cases) {
+    out <- impute_whep_panel(
+      sub,
+      value,
+      method = "kalman_llt",
+      options = list(obs_sd_col = "obs_sd")
+    )
+    obs_mask <- is.finite(sub$value)
+    testthat::expect_identical(out$value[obs_mask], sub$value[obs_mask])
+    testthat::expect_true(all(is.finite(out$value) & out$value > 0))
+    testthat::expect_true(all(is.finite(out$sd_log) & out$sd_log > 0))
+    testthat::expect_true(all(out$lower < out$value & out$upper > out$value))
+  }
+
+  # Non-constant and collinear 3-anchor series under both StructTS and
+  # StructTS-failure fallback paths
+  df_3_collin <- tibble::tibble(
+    year = 1953:1964,
+    value = c(NA, 100, 110, 121, rep(NA_real_, 8L))
+  )
+  df_3_curved <- tibble::tibble(
+    year = 1953:1964,
+    value = c(NA, 100, NA, 130, NA, 190, rep(NA_real_, 6L))
+  )
+  for (sub in list(df_3_collin, df_3_curved)) {
+    res_norm <- impute_whep_panel(sub, value, method = "kalman_llt")
+    testthat::expect_true(all(is.finite(res_norm$value) & res_norm$value > 0))
+    testthat::expect_true(all(is.finite(res_norm$sd_log) & res_norm$sd_log > 0))
+  }
+
+  testthat::local_mocked_bindings(
+    StructTS = function(...) stop("simulated StructTS failure"),
+    .package = "stats"
+  )
+  for (sub in list(df_3_collin, df_3_curved)) {
+    res_fb <- impute_whep_panel(sub, value, method = "kalman_llt")
+    obs_mask <- is.finite(sub$value)
+    testthat::expect_identical(res_fb$value[obs_mask], sub$value[obs_mask])
+    testthat::expect_true(all(is.finite(res_fb$value) & res_fb$value > 0))
+    testthat::expect_true(all(is.finite(res_fb$sd_log) & res_fb$sd_log > 0))
+    testthat::expect_true(all(
+      res_fb$lower < res_fb$value & res_fb$upper > res_fb$value
+    ))
+  }
+
+  # 4-anchor fallback still computes sample variance of second differences
+  y4 <- log(c(100, 110, 130, 170))
+  obs4 <- c(1L, 2L, 3L, 4L)
+  v4 <- whep:::.pm_llt_estimate_vars(y4, obs4, 0.03^2)
+  expected_q_slp <- max(1e-6, stats::var(diff(diff(y4) / diff(obs4))) / 6)
+  testthat::expect_equal(v4$q_slp, expected_q_slp, tolerance = 1e-15)
+})
+
+testthat::test_that("all panel methods survive 0-, 1-, 2-, 3-, and 4-anchor edge cases", {
+  edge_series <- list(
+    all_na = tibble::tibble(year = 2000:2004, value = rep(NA_real_, 5L)),
+    zeros_only = tibble::tibble(
+      year = 2000:2004,
+      value = c(0, NA_real_, 0, NA_real_, 0)
+    ),
+    one_row = tibble::tibble(year = 2000L, value = 100),
+    one_anchor = tibble::tibble(
+      year = 2000:2004,
+      value = c(NA_real_, NA_real_, 100, NA_real_, NA_real_)
+    ),
+    two_const = tibble::tibble(
+      year = 2000:2004,
+      value = c(NA_real_, 100, NA_real_, 100, NA_real_)
+    ),
+    two_inc = tibble::tibble(
+      year = 2000:2004,
+      value = c(NA_real_, 100, NA_real_, 140, NA_real_)
+    ),
+    three_const = tibble::tibble(
+      year = 2000:2006,
+      value = c(NA_real_, 100, NA_real_, 100, NA_real_, 100, NA_real_)
+    ),
+    three_hump = tibble::tibble(
+      year = 2000:2006,
+      value = c(NA_real_, 100, NA_real_, 150, NA_real_, 110, NA_real_)
+    ),
+    four_const = tibble::tibble(
+      year = 2000:2006,
+      value = c(NA_real_, 100, 100, NA_real_, 100, 100, NA_real_)
+    )
+  )
+
+  methods <- c(
+    "kalman_llt",
+    "monotone_cubic",
+    "ssm_local",
+    "ssm_peer",
+    "ssm_proxy",
+    "interp_log",
+    "interp_linear",
+    "carry_last",
+    "leave_open"
+  )
+  prob_methods <- c("kalman_llt", "ssm_local", "ssm_peer", "ssm_proxy")
+
+  for (nm in names(edge_series)) {
+    base <- edge_series[[nm]]
+    n_yr <- nrow(base)
+    px_seq <- seq(10, length.out = n_yr)
+    panel <- dplyr::bind_rows(
+      dplyr::mutate(base, polity_code = "T", region = "R1", proxy = px_seq),
+      dplyr::mutate(
+        base,
+        polity_code = "P1",
+        region = "R1",
+        value = 200 * (1.05^(seq_len(n_yr) - 1L)),
+        proxy = px_seq
+      ),
+      dplyr::mutate(
+        base,
+        polity_code = "P2",
+        region = "R1",
+        value = 300 * (1.05^(seq_len(n_yr) - 1L)),
+        proxy = px_seq
+      ),
+      dplyr::mutate(
+        base,
+        polity_code = "P3",
+        region = "R1",
+        value = 150 * (1.05^(seq_len(n_yr) - 1L)),
+        proxy = px_seq
+      )
+    )
+    has_anchor <- any(is.finite(base$value) & base$value > 0)
+
+    for (m in methods) {
+      opts <- switch(
+        m,
+        ssm_peer = list(peer_by = "region"),
+        ssm_proxy = list(
+          proxy_col = "proxy",
+          proxy_beta = "eb",
+          peer_by = "region"
+        ),
+        list()
+      )
+      res <- impute_whep_panel(
+        panel,
+        value,
+        .by = "polity_code",
+        method = m,
+        options = opts
+      )
+      sub <- res |> dplyr::filter(.data$polity_code == "T")
+
+      testthat::expect_false(any(is.nan(sub$value) | is.infinite(sub$value)))
+      if (!has_anchor) {
+        miss_mask <- is.na(base$value)
+        testthat::expect_true(all(is.na(sub$value[miss_mask])))
+        testthat::expect_true(all(sub$status[miss_mask] == "unfilled"))
+      } else if (!identical(m, "leave_open")) {
+        obs_mask <- is.finite(base$value) & base$value > 0
+        testthat::expect_identical(sub$value[obs_mask], base$value[obs_mask])
+        testthat::expect_true(all(is.finite(sub$value) & sub$value > 0))
+        if (m %in% prob_methods) {
+          testthat::expect_true(all(is.finite(sub$sd_log) & sub$sd_log > 0))
+        }
+        if (identical(m, "monotone_cubic") && identical(nm, "three_hump")) {
+          testthat::expect_true(all(sub$value >= 100 & sub$value <= 150))
+        }
+      }
+    }
+  }
+})
