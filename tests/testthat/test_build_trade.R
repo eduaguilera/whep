@@ -587,7 +587,7 @@ testthat::test_that("extend_time errors on invalid CBS format", {
 
 # CBS coverage granularity (#232) ----------------------------------------------
 
-testthat::test_that(".extract_cbs_years_for_dtm returns reported years", {
+testthat::test_that(".cbs_flow_cells returns reported years", {
   wide <- tibble::tribble(
     ~year, ~area_code, ~item_cbs_code, ~import, ~export,
     2019L, 2, 2511, 1000, NA,
@@ -597,7 +597,7 @@ testthat::test_that(".extract_cbs_years_for_dtm returns reported years", {
 
   # 2021 reports neither flow, so it is not a CBS trade year.
   testthat::expect_equal(
-    whep:::.extract_cbs_years_for_dtm(wide),
+    sort(unique(whep:::.cbs_flow_cells(wide)$year)),
     c(2019L, 2020L)
   )
 
@@ -609,12 +609,12 @@ testthat::test_that(".extract_cbs_years_for_dtm returns reported years", {
 
   # Only import/export rows count, so 2020 (production only) drops out.
   testthat::expect_equal(
-    whep:::.extract_cbs_years_for_dtm(long),
+    sort(unique(whep:::.cbs_flow_cells(long)$year)),
     2019L
   )
 })
 
-testthat::test_that(".extract_cbs_years_for_dtm tolerates one flow only", {
+testthat::test_that(".cbs_flow_cells tolerates one flow only", {
   import_only <- tibble::tribble(
     ~year, ~area_code, ~item_cbs_code, ~import,
     1961L, 2, 2511, 1,
@@ -622,7 +622,7 @@ testthat::test_that(".extract_cbs_years_for_dtm tolerates one flow only", {
   )
 
   testthat::expect_equal(
-    whep:::.extract_cbs_years_for_dtm(import_only),
+    sort(unique(whep:::.cbs_flow_cells(import_only)$year)),
     1961L
   )
 })
@@ -802,7 +802,7 @@ testthat::test_that("coverage is read from long-format CBS too", {
   )
 })
 
-testthat::test_that(".extract_cbs_cells_for_dtm returns reported cells", {
+testthat::test_that(".covered_cbs_cells returns reported cells", {
   wide <- tibble::tribble(
     ~year, ~area_code, ~item_cbs_code, ~import, ~export,
     2019L, 2, 2511, 1000, NA,
@@ -810,7 +810,7 @@ testthat::test_that(".extract_cbs_cells_for_dtm returns reported cells", {
     2021L, 2, 2511, NA, NA
   )
 
-  cells <- whep:::.extract_cbs_cells_for_dtm(wide)
+  cells <- whep:::.covered_cbs_cells(whep:::.cbs_flow_cells(wide))
 
   testthat::expect_equal(
     dplyr::arrange(tibble::as_tibble(data.table::setDF(cells)), year),
@@ -828,7 +828,7 @@ testthat::test_that("CBS coverage resolves onto native polity_code", {
     ~year, ~area_code, ~polity_area_code, ~item_cbs_code, ~import, ~export,
     2020L, 276L,       206L,              2511L,          1000,    0
   )
-  cells_pac <- whep:::.extract_cbs_cells_for_dtm(cbs_pac)
+  cells_pac <- whep:::.covered_cbs_cells(whep:::.cbs_flow_cells(cbs_pac))
   testthat::expect_equal(cells_pac$polity_code, "SUD-1956-2011")
   testthat::expect_equal(cells_pac$element, "import")
 
@@ -837,7 +837,7 @@ testthat::test_that("CBS coverage resolves onto native polity_code", {
     ~year, ~reporting_polity_code, ~item_cbs_code, ~import, ~export,
     2020L, "SDN-2011-2025",        2511L,          1000,    0
   )
-  cells_pol <- whep:::.extract_cbs_cells_for_dtm(cbs_pol)
+  cells_pol <- whep:::.covered_cbs_cells(whep:::.cbs_flow_cells(cbs_pol))
   testthat::expect_equal(cells_pol$polity_code, "SDN-2011-2025")
   testthat::expect_equal(cells_pol$element, "import")
 })
@@ -1552,7 +1552,7 @@ testthat::test_that(".cbs_flow_cells does not mutate a caller data.table", {
   )
   orig_names <- names(cbs_dt)
 
-  cells <- whep:::.extract_cbs_cells_for_dtm(cbs_dt)
+  cells <- whep:::.covered_cbs_cells(whep:::.cbs_flow_cells(cbs_dt))
 
   testthat::expect_identical(names(cbs_dt), orig_names)
   testthat::expect_equal(cells$polity_code, "AFG-1919-2025")
