@@ -35,6 +35,39 @@ reading, gap-filling, historical extension, and balance validation.
 - [`build_cbs_prices()`](https://eduaguilera.github.io/whep/reference/build_cbs_prices.md)
   : Build CBS item prices
 
+## Panel imputation and balance reconciliation
+
+Empirical observation reliability, precision-weighted multi-source
+pooling, Step 0 missingness classification, 1D hierarchical state-space
+panel imputation, source splicing, masking benchmarks, conformal
+uncertainty calibration, and exact bounded Stone-Byron balance
+reconciliation.
+
+- [`default_flag_reliability()`](https://eduaguilera.github.io/whep/reference/default_flag_reliability.md)
+  : Return default log-scale observation reliability by data flag
+- [`estimate_source_reliability()`](https://eduaguilera.github.io/whep/reference/estimate_source_reliability.md)
+  : Estimate empirical log-scale reliability between two sources or
+  vintages
+- [`pool_sources_precision()`](https://eduaguilera.github.io/whep/reference/pool_sources_precision.md)
+  : Pool multiple data sources using inverse-variance precision weights
+- [`classify_panel_cells()`](https://eduaguilera.github.io/whep/reference/classify_panel_cells.md)
+  : Classify panel cells before temporal imputation
+- [`impute_whep_panel()`](https://eduaguilera.github.io/whep/reference/impute_whep_panel.md)
+  : Impute missing values in a WHEP panel dataset
+- [`splice_panel_sources()`](https://eduaguilera.github.io/whep/reference/splice_panel_sources.md)
+  : Splice historical and modern panel data sources across an overlap
+  window
+- [`benchmark_panel_model()`](https://eduaguilera.github.io/whep/reference/benchmark_panel_model.md)
+  : Benchmark panel imputation methods via real-data masking
+- [`calibrate_panel_sd()`](https://eduaguilera.github.io/whep/reference/calibrate_panel_sd.md)
+  : Calibrate panel imputation uncertainty from benchmark errors
+- [`reconcile_balance_block()`](https://eduaguilera.github.io/whep/reference/reconcile_balance_block.md)
+  : Reconcile a single linear accounting balance with box bounds.
+- [`reconcile_balance_multi()`](https://eduaguilera.github.io/whep/reference/reconcile_balance_multi.md)
+  : Reconcile multiple coupled linear balances with box bounds.
+- [`reconcile_cbs_balances()`](https://eduaguilera.github.io/whep/reference/reconcile_cbs_balances.md)
+  : Reconcile commodity balance sheet rows with Stone-Byron GLS.
+
 ## Spatialization
 
 Disaggregate country-level agricultural data to a 0.5-degree grid.

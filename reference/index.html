@@ -146,6 +146,92 @@
         </dt>
         <dd>Build CBS item prices</dd>
       </dl></div><div class="section level2">
+      <h2 id="panel-imputation-and-balance-reconciliation">Panel imputation and balance reconciliation<a class="anchor" aria-label="anchor" href="#panel-imputation-and-balance-reconciliation"></a></h2>
+
+      <div class="section-desc"><p>Empirical observation reliability, precision-weighted multi-source pooling, Step 0 missingness classification, 1D hierarchical state-space panel imputation, source splicing, masking benchmarks, conformal uncertainty calibration, and exact bounded Stone-Byron balance reconciliation.</p></div>
+
+      <dl></dl></div><div class="section level2">
+
+
+
+
+      <dl><dt>
+
+          <code><a href="default_flag_reliability.html">default_flag_reliability()</a></code>
+
+        </dt>
+        <dd>Return default log-scale observation reliability by data flag</dd>
+
+        <dt>
+
+          <code><a href="estimate_source_reliability.html">estimate_source_reliability()</a></code>
+
+        </dt>
+        <dd>Estimate empirical log-scale reliability between two sources or vintages</dd>
+
+        <dt>
+
+          <code><a href="pool_sources_precision.html">pool_sources_precision()</a></code>
+
+        </dt>
+        <dd>Pool multiple data sources using inverse-variance precision weights</dd>
+
+        <dt>
+
+          <code><a href="classify_panel_cells.html">classify_panel_cells()</a></code>
+
+        </dt>
+        <dd>Classify panel cells before temporal imputation</dd>
+
+        <dt>
+
+          <code><a href="impute_whep_panel.html">impute_whep_panel()</a></code>
+
+        </dt>
+        <dd>Impute missing values in a WHEP panel dataset</dd>
+
+        <dt>
+
+          <code><a href="splice_panel_sources.html">splice_panel_sources()</a></code>
+
+        </dt>
+        <dd>Splice historical and modern panel data sources across an overlap window</dd>
+
+        <dt>
+
+          <code><a href="benchmark_panel_model.html">benchmark_panel_model()</a></code>
+
+        </dt>
+        <dd>Benchmark panel imputation methods via real-data masking</dd>
+
+        <dt>
+
+          <code><a href="calibrate_panel_sd.html">calibrate_panel_sd()</a></code>
+
+        </dt>
+        <dd>Calibrate panel imputation uncertainty from benchmark errors</dd>
+
+        <dt>
+
+          <code><a href="reconcile_balance_block.html">reconcile_balance_block()</a></code>
+
+        </dt>
+        <dd>Reconcile a single linear accounting balance with box bounds.</dd>
+
+        <dt>
+
+          <code><a href="reconcile_balance_multi.html">reconcile_balance_multi()</a></code>
+
+        </dt>
+        <dd>Reconcile multiple coupled linear balances with box bounds.</dd>
+
+        <dt>
+
+          <code><a href="reconcile_cbs_balances.html">reconcile_cbs_balances()</a></code>
+
+        </dt>
+        <dd>Reconcile commodity balance sheet rows with Stone-Byron GLS.</dd>
+      </dl></div><div class="section level2">
       <h2 id="spatialization">Spatialization<a class="anchor" aria-label="anchor" href="#spatialization"></a></h2>
 
       <div class="section-desc"><p>Disaggregate country-level agricultural data to a 0.5-degree grid. <code><a href="../reference/run_spatialize.html">run_spatialize()</a></code> wraps <code><a href="../reference/build_gridded_landuse.html">build_gridded_landuse()</a></code> with named presets (LPJmL-faithful vs full WHEP) for direct cross-model comparison.</p></div>

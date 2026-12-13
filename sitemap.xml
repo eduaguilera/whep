@@ -54,6 +54,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/backcast_admin_shares.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/balance_io_flows.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/balance_ras.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/benchmark_panel_model.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/biomass_coefs.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/build_ag_land_support.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/build_allocation_layer.html</loc></url>
@@ -167,6 +168,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/calculate_system_nue.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/calculate_uncertainty_bounds.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/calculate_weed_bnf.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/calibrate_panel_sd.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/cb_processing.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/cbs_options.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/cbs_trade_codes.html</loc></url>
@@ -182,6 +184,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/check_series_jumps.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/check_supply_use_balance.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/check_table_schema.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/classify_panel_cells.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/classify_sjos_n.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/climate_mcf.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/climate_mcf_ipcc.html</loc></url>
@@ -221,6 +224,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/decompose_terr_losses_periods.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/decompose_urban_losses.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/decompose_weighted_ratio.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/default_flag_reliability.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/disaggregate_ussr.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/drainage_ranges.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/empty_table_from_schema.html</loc></url>
@@ -229,6 +233,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/estimate_dairy_drinking.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/estimate_energy_demand.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/estimate_n_excretion.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/estimate_source_reliability.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/europe_fao_spain_trade.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/evidence_conflicts.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/evidence_for.html</loc></url>
@@ -286,6 +291,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/hwsd_texture_usda.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/image_gnm_leaching_factors.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/image_gnm_runoff_factors.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/impute_whep_panel.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/index.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/indirect_n2o_ef.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/interp_vec.html</loc></url>
@@ -380,6 +386,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/polity_mapping_provenance.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/polity_regions.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/polycell_example_geometries.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/pool_sources_precision.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/population_source_reach.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/prepare_livestock_emissions.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/prepare_polity_crop_inputs.html</loc></url>
@@ -424,6 +431,9 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/read_spam_yields.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/read_wpp_population.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/reconcile_admin_allocation.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/reconcile_balance_block.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/reconcile_balance_multi.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/reconcile_cbs_balances.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/record_provenance.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/redistribute_feed.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/regime_yield_crop_mapping.html</loc></url>
@@ -454,6 +464,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/soil_hydraulic_by_texture.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/som_ranges.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/spatialize_country_n_to_crops.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/splice_panel_sources.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/split_manure_management.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/split_regime_yield.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/stamp_inputs_supplied.html</loc></url>
