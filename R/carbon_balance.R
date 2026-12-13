@@ -571,6 +571,7 @@ build_carbon_balance <- function(
   c_inputs <- data$c_inputs %||%
     .cb_read_c_inputs(data, years, opts$crop_groups, opts$methods)
   data$c_inputs <- .cb_trim_c_inputs(c_inputs)
+  data <- .cb_normalize_span_data(data)
   if (is.null(data$clay) && !is.null(data$climate)) {
     data$clay <- .cb_clay_from_climate(data$climate) %||% .cb_read_clay()
   }
@@ -578,6 +579,90 @@ build_carbon_balance <- function(
     cli::cli_progress_done()
   }
   data
+}
+
+.cb_normalize_span_data <- function(data) {
+  keys <- c("land_use", "c_inputs", "climate", "equilibrium_climate")
+  present <- intersect(keys, names(data))
+  if (length(present) == 0L) {
+    return(data)
+  }
+  aligned <- .cb_align_polity_tables(
+    data[present],
+    static_names = "equilibrium_climate"
+  )
+  for (nm in present) {
+    data[[nm]] <- aligned[[nm]]
+  }
+  data
+}
+
+# Boundary-1 single-table normaliser onto native `polity_code` (#1674).
+# Resolves `(area_code, year)` via `.ensure_polity_key()` (or static `area_code`
+# via `add_polity_code(..., year_column = NULL)` when `allow_static = TRUE`)
+# and drops the legacy `area_code` column.
+.cb_to_polity_only <- function(tbl, allow_static = FALSE) {
+  out <- if (.has_populated_polity_key(tbl, "polity_code")) {
+    .validate_polity_key_vec(tbl$polity_code, "polity_code")
+    tbl
+  } else if (.has_populated_polity_key(tbl, "reporting_polity_code")) {
+    .ensure_polity_key(tbl, year_col = NULL)
+  } else if (rlang::has_name(tbl, "year")) {
+    .ensure_polity_key(tbl)
+  } else if (allow_static && rlang::has_name(tbl, "area_code")) {
+    res <- tibble::as_tibble(tbl)
+    if (nrow(res) == 0L) {
+      res$polity_code <- character(0L)
+    } else {
+      u_ac <- unique(res$area_code)
+      resolved <- add_polity_code(
+        tibble::tibble(..whep_area = u_ac),
+        code_column = "..whep_area",
+        year_column = NULL,
+        polity_code_column = "polity_code"
+      )
+      res$polity_code <- resolved$polity_code[match(res$area_code, u_ac)]
+    }
+    res
+  } else {
+    .ensure_polity_key(tbl, year_col = NULL)
+  }
+  dplyr::select(out, -dplyr::any_of("area_code"))
+}
+
+# Boundary-1 territorial key aligner for carbon/grassland input lists (#1674).
+.cb_align_polity_tables <- function(tables, static_names = character()) {
+  for (nm in names(tables)) {
+    tbl <- tables[[nm]]
+    if (
+      is.data.frame(tbl) &&
+        !rlang::has_name(tbl, "polity_code") &&
+        !rlang::has_name(tbl, "area_code") &&
+        .has_populated_polity_key(tbl, "reporting_polity_code")
+    ) {
+      tables[[nm]] <- .ensure_polity_key(tbl, year_col = NULL)
+    }
+  }
+  any_polity <- any(vapply(
+    tables,
+    function(tbl) {
+      is.data.frame(tbl) && .spatial_geo_key(tbl) == "polity_code"
+    },
+    logical(1L)
+  ))
+  if (!any_polity) {
+    return(tables)
+  }
+  for (nm in names(tables)) {
+    tbl <- tables[[nm]]
+    if (is.data.frame(tbl) && rlang::has_name(tbl, "area_code")) {
+      tables[[nm]] <- .cb_to_polity_only(
+        tbl,
+        allow_static = nm %in% static_names
+      )
+    }
+  }
+  tables
 }
 
 .cb_trim_c_inputs <- function(c_inputs) {
@@ -590,6 +675,7 @@ build_carbon_balance <- function(
       "lat",
       "area_code",
       "polity_code",
+      "reporting_polity_code",
       "year",
       "land_use",
       "c_input_mgc_ha_yr",
@@ -1064,14 +1150,23 @@ build_carbon_balance <- function(
   # directly; only fall back to the standalone HWSD clay reader when the
   # climate table lacks it (the precomputed climate_modifier path).
   clay <- data$clay %||% .cb_clay_from_climate(climate) %||% .cb_read_clay()
+  aligned <- .cb_align_polity_tables(
+    list(
+      c_inputs = c_inputs,
+      land_use = land_use,
+      climate = climate,
+      equilibrium_climate = data$equilibrium_climate
+    ),
+    static_names = "equilibrium_climate"
+  )
   list(
-    c_inputs = c_inputs,
-    land_use = land_use,
-    climate = climate,
+    c_inputs = aligned$c_inputs,
+    land_use = aligned$land_use,
+    climate = aligned$climate,
     clay = clay,
     natural_cover = data$natural_cover,
     cropland_cover = data$cropland_cover,
-    equilibrium_climate = data$equilibrium_climate
+    equilibrium_climate = aligned$equilibrium_climate
   )
 }
 
@@ -4589,7 +4684,12 @@ build_carbon_balance <- function(
 # area -- so what this feed decides is the carbon path's FOOTPRINT, and handing
 # it a different table from the one the land-use areas are measured on is what
 # made one exported function carry two crosswalks (EA4, AM-1).
-.cb_read_cell_polity <- function() {
+.cb_read_cell_polity <- function(geographic_key = NULL) {
+  if (identical(geographic_key, "polity")) {
+    sup <- .carbon_cell_support(geographic_key = "polity")
+    cols <- c("lon", "lat", "polity_code")
+    return(sup[!duplicated(sup[cols]), cols, drop = FALSE])
+  }
   .carbon_cell_support() |>
     dplyr::distinct(.data$lon, .data$lat, .data$area_code)
 }

@@ -8,9 +8,9 @@
 #' the per-species MMS shares sum to one.
 #'
 #' @param excretion A tibble from [estimate_n_excretion()] with `year`,
-#'   `territory` (a stringified `area_code`, see [estimate_n_excretion()]),
-#'   `sub_territory`, `livestock_category`, `n_excretion`, `c_excretion` and
-#'   `vs_excretion`.
+#'   `territory` (a `polity_code` string, or `polity_code` /
+#'   `reporting_polity_code` / legacy `(area_code, year)`), `sub_territory`,
+#'   `livestock_category`, `n_excretion`, `c_excretion` and `vs_excretion`.
 #' @param options A named list. `mms_source` selects how the MMS shares in
 #'   [regional_mms_distribution] are read:
 #'   * `"regional_default"` (default): every territory takes the table's
@@ -29,10 +29,10 @@
 #' @export
 #' @examples
 #' excretion <- tibble::tribble(
-#'   ~year, ~territory, ~sub_territory, ~livestock_category,
+#'   ~year, ~territory,      ~sub_territory, ~livestock_category,
 #'   ~n_excretion, ~c_excretion, ~vs_excretion,
-#'   2020L, "203", NA, "Cattle_milk", 100, 1900, 60,
-#'   2020L, "203", NA, "Pigs", 30, 270, 20
+#'   2020L, "ESP-1800-2025", NA, "Cattle_milk", 100, 1900, 60,
+#'   2020L, "ESP-1800-2025", NA, "Pigs", 30, 270, 20
 #' )
 #' split_manure_management(excretion)
 split_manure_management <- function(excretion, options = list()) {
@@ -45,6 +45,7 @@ split_manure_management <- function(excretion, options = list()) {
     c("regional_default", "region_specific")
   )
   opt$mms_shares <- .mms_shares_arg(mms_shares)
+  excretion <- .ensure_excretion_territory(excretion)
   .check_excretion_cols(excretion)
   bridge <- .species_taxonomy_bridge()
   ex <- tibble::as_tibble(excretion)
@@ -108,7 +109,9 @@ split_manure_management <- function(excretion, options = list()) {
     return(.resolve_mms_shares(rows, shares = shares))
   }
   rows |>
-    dplyr::mutate(mms_region = .mms_region_of(.data$territory)) |>
+    dplyr::mutate(
+      mms_region = .mms_region_of(.data$territory, year = .data$year)
+    ) |>
     .resolve_mms_shares("mms_region", shares = shares)
 }
 
@@ -249,32 +252,53 @@ split_manure_management <- function(excretion, options = list()) {
 # through the same GLEAM-region lookup whep#465 built for the emission-factor
 # tables, rather than through a second crosswalk.
 #
-# `territory` is a stringified `area_code` (see estimate_n_excretion()) but an
-# ISO3 literal is still accepted there, so a non-numeric territory is tried as
-# an ISO3. Anything that is neither resolves to NA and takes the Global rows,
-# which is why the region is resolved here and not required upstream.
-#
-# The area code needs no ISO3 attached to it: since whep#678 the shared
-# resolver derives the ISO3 from `area_code` itself.
-.mms_region_of <- function(territory) {
+# Native `territory` values carry `polity_code` (e.g. `"USA-1959-2025"`);
+# legacy stringified integer area codes and ISO3 literals remain supported at
+# Boundary 1. Anything that matches none resolves to NA and takes Global rows.
+.mms_region_of <- function(territory, year = NULL) {
   if (length(territory) == 0L) {
     return(character())
   }
-  u <- unique(territory)
-  reg_u <- .add_ipcc_region(.mms_region_keys(u))$region
-  reg_u[match(territory, u)]
+  terr <- as.character(territory)
+  if (is.null(year)) {
+    u <- unique(terr)
+    reg_u <- .mms_resolve_region_vec(u)
+    return(reg_u[match(terr, u)])
+  }
+  yr <- as.integer(year)
+  key <- paste0(terr, "\r", yr)
+  keep <- !duplicated(key)
+  reg_u <- .mms_resolve_region_vec(terr[keep], year = yr[keep])
+  reg_u[match(key, key[keep])]
 }
 
-.mms_region_keys <- function(territory) {
+.mms_resolve_region_vec <- function(territory, year = NULL) {
+  out <- rep(NA_character_, length(territory))
   code <- suppressWarnings(as.integer(territory))
-  tibble::tibble(
-    area_code = code,
-    iso3 = dplyr::if_else(
-      is.na(code),
-      toupper(as.character(territory)),
-      NA_character_
-    )
-  )
+  is_code <- !is.na(code)
+  is_pol <- !is.na(territory) &
+    !is_code &
+    (grepl("-", territory, fixed = TRUE) |
+      territory %in% whep::polity_regions$polity_code)
+  is_iso <- !is.na(territory) & !is_code & !is_pol
+  if (any(is_pol)) {
+    out[is_pol] <- .add_ipcc_region(
+      tibble::tibble(polity_code = territory[is_pol])
+    )$region
+  }
+  if (any(is_code)) {
+    code_tbl <- tibble::tibble(area_code = code[is_code])
+    if (!is.null(year) && !anyNA(year[is_code])) {
+      code_tbl$year <- year[is_code]
+    }
+    out[is_code] <- .add_ipcc_region(code_tbl)$region
+  }
+  if (any(is_iso)) {
+    out[is_iso] <- .add_ipcc_region(
+      tibble::tibble(iso3 = toupper(territory[is_iso]))
+    )$region
+  }
+  out
 }
 
 #' Apply IPCC manure-management losses to the collected manure streams.
@@ -370,9 +394,9 @@ split_manure_management <- function(excretion, options = list()) {
 #' @export
 #' @examples
 #' excretion <- tibble::tribble(
-#'   ~year, ~territory, ~sub_territory, ~livestock_category,
+#'   ~year, ~territory,      ~sub_territory, ~livestock_category,
 #'   ~n_excretion, ~c_excretion, ~vs_excretion,
-#'   2020L, "203", NA, "Cattle_milk", 100, 1900, 60
+#'   2020L, "ESP-1800-2025", NA, "Cattle_milk", 100, 1900, 60
 #' )
 #' apply_management_losses(split_manure_management(excretion))
 apply_management_losses <- function(split, options = list()) {
@@ -401,6 +425,7 @@ apply_management_losses <- function(split, options = list()) {
   )
   opt$ef3_source <- .ef3_source_arg(opt$ef3_source)
   opt$slurry_crust <- .slurry_crust_arg(opt$slurry_crust)
+  split <- .ensure_excretion_territory(split)
   .check_split_cols(split)
 
   ef4 <- .get_indirect_param("ef4_volatilization", opt$indirect_n2o_source)

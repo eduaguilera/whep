@@ -1,7 +1,7 @@
 #' Build the native grassland land extension.
 #'
 #' @description
-#' Produce a grassland land extension keyed by `(year, area_code,
+#' Produce a grassland land extension keyed by `(year, polity_code,
 #' item_cbs_code)`, replacing the grassland rows that used to come from the
 #' external `land_fp` pin.
 #'
@@ -40,9 +40,9 @@
 #' @param example If `TRUE`, return a small fixture instead of reading remote
 #'   data. Defaults to `FALSE`.
 #'
-#' @return A tibble with columns `year`, `area_code`, `item_cbs_code`,
+#' @return A tibble with columns `year`, `polity_code`, `item_cbs_code`,
 #'   `impact_u` (grassland area in hectares) and `method_grassland` (the chosen
-#'   metric), plus the polity columns below.
+#'   metric), plus the reporting polity metadata columns.
 #'
 #' @inheritSection whep_polity_columns Polity columns
 #'
@@ -68,14 +68,11 @@ build_grassland_land_extension <- function(
     luh2 = .grassland_occupation_luh2(data$primary_prod),
     faostat_pasture = .grassland_occupation_faostat(data$landuse)
   )
-  is_polity <- rlang::has_name(occupation, "polity_code") &&
-    !rlang::has_name(occupation, "area_code")
   if (grassland_metric == "occupation") {
-    out <- dplyr::mutate(occupation, method_grassland = "occupation")
-    if (is_polity) {
-      return(.attach_polity_label_meta(out))
-    }
-    return(.add_reporting_polity_columns(out))
+    return(
+      dplyr::mutate(occupation, method_grassland = "occupation") |>
+        .attach_polity_label_meta()
+    )
   }
 
   .check_usable_grass_yield(usable_grass_yield_dm_t_ha)
@@ -84,15 +81,12 @@ build_grassland_land_extension <- function(
   } else {
     data$feed_intake
   }
-  out <- .grassland_active_grazing(
+  .grassland_active_grazing(
     occupation,
     feed_intake,
     usable_grass_yield_dm_t_ha
-  )
-  if (is_polity) {
-    return(.attach_polity_label_meta(out))
-  }
-  .add_reporting_polity_columns(out)
+  ) |>
+    .attach_polity_label_meta()
 }
 
 # LUH2 grassland area (hectares) from primary production, excluding rotational
@@ -101,12 +95,7 @@ build_grassland_land_extension <- function(
   if (is.null(primary_prod)) {
     primary_prod <- get_primary_production()
   }
-  is_polity <- rlang::has_name(primary_prod, "polity_code") &&
-    !rlang::has_name(primary_prod, "area_code")
-  if (is_polity) {
-    primary_prod <- .ensure_polity_key(primary_prod)
-  }
-  key_col <- if (is_polity) "polity_code" else "area_code"
+  primary_prod <- .ensure_polity_key(primary_prod)
   grass_items <- setdiff(.grass_item_cbs(), .fallow_item_cbs())
   primary_prod |>
     dplyr::filter(
@@ -114,21 +103,23 @@ build_grassland_land_extension <- function(
       !is.na(.data$item_cbs_code),
       .data$item_cbs_code %in% grass_items
     ) |>
+    dplyr::mutate(
+      year = as.integer(.data$year),
+      polity_code = as.character(.data$polity_code),
+      item_cbs_code = as.integer(.data$item_cbs_code)
+    ) |>
     dplyr::summarise(
       impact_u = sum(.data$value, na.rm = TRUE),
-      .by = dplyr::all_of(c("year", key_col, "item_cbs_code"))
+      .by = c("year", "polity_code", "item_cbs_code")
     )
 }
 
 # FAOSTAT "Permanent meadows and pastures" area (item 6655), filtered live from
 # the faostat-landuse pin (Value is in 1000 ha). Raw FAOSTAT reporting areas are
-# mapped to WHEP polities through polity_area_crosswalk and collapsed to
-# polity_area_code, the same country basis the LUH2 grassland source already
-# uses. Statistical aggregates that overlap their components (e.g. FAOSTAT
-# "China" 351, "World", continents) are unmapped in the crosswalk and dropped
-# here, so they cannot double-count. This replaces an earlier `!is.na(iso3c)`
-# heuristic on regions_full, which reinvented aggregate detection and left the
-# two grassland sources keyed on different area codes (raw FAOSTAT vs polity).
+# resolved at Boundary 1 to native `polity_code` through `add_polity_code()`,
+# matching the LUH2 grassland source. Statistical aggregates that overlap their
+# components (e.g. FAOSTAT "China" 351, "World", continents) are unmapped in the
+# crosswalk and dropped here, so they cannot double-count.
 #
 # The two labels this filter selects on are a VOCABULARY the pin owns, not a
 # contract WHEP controls. If a pin revision renames either, the filter matches
@@ -162,19 +153,21 @@ build_grassland_land_extension <- function(
   check_labels_supplied(landuse, "Item Code", 6655, details = remedy)
 }
 
-# Collapse raw FAOSTAT reporting areas to WHEP polity_area_code via the canonical
-# crosswalk, dropping unmapped statistical aggregates. Keeps the extension grain
-# (year, area_code, item_cbs_code); area_code is now a polity_area_code, matching
-# the LUH2 source.
+# Boundary-1 resolution: map raw FAOSTAT reporting areas onto native
+# `polity_code` via the canonical crosswalk, dropping unmapped statistical
+# aggregates while keeping real post-split and small polities unfolded.
 .grassland_faostat_to_polities <- function(occupation) {
   occupation |>
     add_polity_code(code_column = "area_code", year_column = "year") |>
     dplyr::filter(!is.na(.data$polity_code)) |>
+    dplyr::mutate(
+      year = as.integer(.data$year),
+      polity_code = as.character(.data$polity_code)
+    ) |>
     dplyr::summarise(
       impact_u = sum(.data$impact_u, na.rm = TRUE),
-      .by = c(year, polity_area_code, item_cbs_code)
-    ) |>
-    dplyr::rename(area_code = polity_area_code)
+      .by = c("year", "polity_code", "item_cbs_code")
+    )
 }
 
 .fallow_item_cbs <- function() {
@@ -189,7 +182,7 @@ build_grassland_land_extension <- function(
 # Grass intake from get_feed_intake() is booked under permanent grassland
 # (item_cbs 3000) only, while occupation spans all grass items (e.g. 3002
 # temporary grassland). Capping must therefore compare total grazing intake
-# against total grassland area per year/area, then split the capped total back
+# against total grassland area per year/polity, then split the capped total back
 # across items in proportion to their occupation, otherwise items with no
 # matching intake row (like 3002) would be silently zeroed.
 .grassland_active_grazing <- function(
@@ -197,32 +190,32 @@ build_grassland_land_extension <- function(
   feed_intake,
   usable_grass_yield_dm_t_ha
 ) {
-  is_polity <- rlang::has_name(occupation, "polity_code") &&
-    !rlang::has_name(occupation, "area_code")
-  key_col <- if (is_polity) "polity_code" else "area_code"
-  if (is_polity) {
-    feed_intake <- .ensure_polity_key(feed_intake)
-  }
+  occupation <- .ensure_polity_key(occupation)
+  feed_intake <- .ensure_polity_key(feed_intake)
   intake <- feed_intake |>
     dplyr::filter(.data$feed_type == "grass") |>
+    dplyr::mutate(
+      year = as.integer(.data$year),
+      polity_code = as.character(.data$polity_code)
+    ) |>
     dplyr::summarise(
       grazing_intake_dm_t = sum(.data$intake_dry_matter, na.rm = TRUE),
-      .by = dplyr::all_of(c("year", key_col))
-    ) |>
-    dplyr::mutate(year = as.integer(.data$year))
-  if (!is_polity) {
-    intake <- dplyr::mutate(intake, area_code = as.integer(.data$area_code))
-  }
+      .by = c("year", "polity_code")
+    )
 
   joined <- occupation |>
     dplyr::mutate(
-      occupation_total = sum(.data$impact_u, na.rm = TRUE),
-      .by = dplyr::all_of(c("year", key_col))
+      year = as.integer(.data$year),
+      polity_code = as.character(.data$polity_code)
     ) |>
-    dplyr::left_join(intake, by = c("year", key_col))
+    dplyr::mutate(
+      occupation_total = sum(.data$impact_u, na.rm = TRUE),
+      .by = c("year", "polity_code")
+    ) |>
+    dplyr::left_join(intake, by = c("year", "polity_code"))
 
-  # One country with grassland and no grazing is an observation, and the
-  # zero-fill below is the right answer for it. NO country with any grazing at
+  # One polity with grassland and no grazing is an observation, and the
+  # zero-fill below is the right answer for it. NO polity with any grazing at
   # all is an absent input: the cap is then zero everywhere and the whole
   # extension ships as zero, while non-negativity, the cap inequality and
   # conservation all still hold, because zero satisfies them (whep#1034). The
@@ -234,12 +227,9 @@ build_grassland_land_extension <- function(
       i = "No row of {.arg feed_intake} joined a grassland row, so
            {.code grassland_metric = \"active_grazing\"} would charge zero
            hectares everywhere.",
-      i = paste0(
-        "Check the {.field feed_type} vocabulary of {.fn get_feed_intake} ",
-        "and that its {.field year}/{.field ",
-        key_col,
-        "} keys match the grassland source."
-      )
+      i = "Check the {.field feed_type} vocabulary of {.fn get_feed_intake}
+           and that its {.field year}/{.field polity_code} keys match the
+           grassland source."
     )
   )
 
@@ -260,7 +250,7 @@ build_grassland_land_extension <- function(
     ) |>
     dplyr::select(
       "year",
-      dplyr::all_of(key_col),
+      "polity_code",
       "item_cbs_code",
       "impact_u",
       "method_grassland"

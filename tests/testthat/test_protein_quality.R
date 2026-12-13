@@ -245,3 +245,69 @@ testthat::test_that("the items table is never read as the classes (#1214)", {
     whep::build_protein_quality(data = list(protein_supply = supply))
   )
 })
+
+# ---- Policy 11: pure polity_code operation and parity (#1674) --------------
+
+testthat::test_that("build_protein_quality runs on pure polity_code with parity", {
+  supply_leg <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~protein_t,
+    2010L, 10L,        2731L,          40,
+    2010L, 10L,        2511L,          60,
+    2010L, 20L,        2546L,          50,
+    2010L, 20L,        2605L,          50
+  )
+  pol_map <- c("10" = "AUS-1901-2025", "20" = "BWA-1966-2025")
+  supply_pol <- supply_leg |>
+    dplyr::mutate(
+      polity_code = unname(pol_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+
+  for (m in c("trs935_item", "digestibility_share", "none")) {
+    out_leg <- whep::build_protein_quality(
+      data = list(protein_supply = supply_leg),
+      method = m
+    ) |>
+      dplyr::arrange(.data$reporting_polity_code)
+    out_pol <- whep::build_protein_quality(
+      data = list(protein_supply = supply_pol),
+      method = m
+    ) |>
+      dplyr::arrange(.data$polity_code)
+
+    testthat::expect_false("area_code" %in% names(out_pol))
+    testthat::expect_true("polity_code" %in% names(out_pol))
+    testthat::expect_identical(
+      out_pol$polity_code,
+      out_leg$reporting_polity_code
+    )
+    cols <- c(
+      "animal_protein_share",
+      "protein_classified_share",
+      "protein_measured_share",
+      "quality",
+      "method_quality"
+    )
+    testthat::expect_identical(out_pol[cols], out_leg[cols])
+  }
+
+  # reporting_polity_code-only input resolves natively without area_code.
+  out_rpc <- whep::build_protein_quality(
+    data = list(
+      protein_supply = dplyr::rename(
+        supply_pol,
+        reporting_polity_code = "polity_code"
+      )
+    )
+  )
+  testthat::expect_false("area_code" %in% names(out_rpc))
+  testthat::expect_equal(nrow(out_rpc), 2L)
+
+  # Missing all territorial keys aborts cleanly.
+  testthat::expect_error(
+    whep::build_protein_quality(
+      data = list(protein_supply = dplyr::select(supply_pol, -"polity_code"))
+    ),
+    class = "whep_missing_polity_key"
+  )
+})

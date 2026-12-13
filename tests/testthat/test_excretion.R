@@ -392,3 +392,115 @@ test_that("the digestibility table covers every species x feed quality once", {
   expect_equal(nrow(landed), nrow(over))
   expect_equal(landed$digestibility.x, landed$digestibility.y)
 })
+
+# Policy 11 (#1674): native (polity_code, year) execution & parity ----------
+
+test_that("estimate_n_excretion executes natively on (polity_code, year) with zero area_code", {
+  pol_intake <- tibble::tribble(
+    ~year, ~polity_code,     ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_quality,  ~intake_dm_t,
+    2020L, "ESP-1800-2025",  NA_character_,  "Cattle_milk",
+    2513L,          "high_quality", 100,
+    2020L, "ESP-1800-2025",  NA_character_,  "Cattle_milk",
+    NA_integer_,    "grass",        500,
+    1980L, "F228-1945-1991", NA_character_,  "Pigs",
+    2514L,          "high_quality", 50
+  )
+  terr_intake <- dplyr::rename(pol_intake, territory = "polity_code")
+  rep_intake <- dplyr::rename(pol_intake, reporting_polity_code = "polity_code")
+  area_intake <- tibble::tribble(
+    ~year, ~area_code, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_quality,  ~intake_dm_t,
+    2020L, 203L,       NA_character_,  "Cattle_milk",
+    2513L,          "high_quality", 100,
+    2020L, 203L,       NA_character_,  "Cattle_milk",
+    NA_integer_,    "grass",        500,
+    1980L, 228L,       NA_character_,  "Pigs",
+    2514L,          "high_quality", 50
+  )
+
+  res_pol <- whep::estimate_n_excretion(pol_intake)
+  res_terr <- whep::estimate_n_excretion(terr_intake)
+  res_rep <- whep::estimate_n_excretion(rep_intake)
+  res_area <- whep::estimate_n_excretion(area_intake)
+
+  expect_false("area_code" %in% names(res_pol))
+  expect_false("area_code" %in% names(res_area))
+  expect_equal(res_pol, res_terr)
+  expect_equal(res_pol, res_rep)
+  expect_equal(res_pol, res_area)
+  expect_setequal(res_pol$territory, c("ESP-1800-2025", "F228-1945-1991"))
+  expect_true(all(
+    res_pol$n_excretion > 0 & res_pol$n_excretion < res_pol$n_intake
+  ))
+  expect_equal(res_pol$c_excretion, res_pol$vs_excretion * 0.47)
+
+  # Pipes directly into split_manure_management() conserving N, C, and VS.
+  split <- whep::split_manure_management(res_pol)
+  expect_equal(sum(split$n_stream), sum(res_pol$n_excretion))
+  expect_equal(sum(split$c_stream), sum(res_pol$c_excretion))
+  expect_equal(sum(split$vs_stream), sum(res_pol$vs_excretion))
+})
+
+test_that("intake_minus_product_n joins natively on (polity_code, year) with Boundary-1 parity", {
+  pol_intake <- tibble::tribble(
+    ~year, ~polity_code,    ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_quality,  ~intake_dm_t,
+    2020L, "ESP-1800-2025", NA_character_,  "Cattle_milk",
+    2513L,          "high_quality", 100,
+    2020L, "ESP-1800-2025", NA_character_,  "Cattle_milk",
+    NA_integer_,    "grass",        500
+  )
+  pol_prod <- tibble::tribble(
+    ~year, ~polity_code,    ~sub_territory, ~livestock_category, ~product_n,
+    2020L, "ESP-1800-2025", NA_character_,  "Cattle_milk",       5
+  )
+  area_prod <- tibble::tribble(
+    ~year, ~area_code, ~sub_territory, ~livestock_category, ~product_n,
+    2020L, 203L,       NA_character_,  "Cattle_milk",       5
+  )
+
+  res_pol <- whep::estimate_n_excretion(
+    pol_intake,
+    options = list(method = "intake_minus_product_n", product_n = pol_prod)
+  )
+  res_area <- whep::estimate_n_excretion(
+    pol_intake,
+    options = list(method = "intake_minus_product_n", product_n = area_prod)
+  )
+
+  expect_false("area_code" %in% names(res_pol))
+  expect_false("area_code" %in% names(res_area))
+  expect_equal(res_pol, res_area)
+  expect_equal(res_pol$n_excretion, res_pol$n_intake - 5)
+})
+
+test_that("estimate_n_excretion handles empty and invalid polity_code inputs cleanly", {
+  empty_pol <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    sub_territory = character(),
+    livestock_category = character(),
+    item_cbs_code = integer(),
+    feed_quality = character(),
+    intake_dm_t = numeric()
+  )
+  res_empty <- whep::estimate_n_excretion(empty_pol)
+  expect_equal(nrow(res_empty), 0L)
+  expect_false("area_code" %in% names(res_empty))
+  expect_true("territory" %in% names(res_empty))
+
+  bad_pol <- tibble::tibble(
+    year = 2020L,
+    polity_code = "",
+    sub_territory = NA_character_,
+    livestock_category = "Cattle_milk",
+    item_cbs_code = 2513L,
+    feed_quality = "high_quality",
+    intake_dm_t = 100
+  )
+  expect_error(
+    whep::estimate_n_excretion(bad_pol),
+    class = "whep_invalid_polity_key"
+  )
+})

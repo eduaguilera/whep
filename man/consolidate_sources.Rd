@@ -8,7 +8,7 @@ consolidate_sources(
   data,
   value_col,
   source_col,
-  priority,
+  priority = NULL,
   .by = NULL,
   time_col = year,
   drop_at = 100L,
@@ -16,7 +16,11 @@ consolidate_sources(
   tie_break = NULL,
   continuity_override = TRUE,
   verbose = TRUE,
-  priority_scope = c("specific", "source")
+  priority_scope = c("specific", "source"),
+  mode = c("priority", "precision"),
+  reliability = NULL,
+  conflict_z = 3,
+  include_uncertainty = FALSE
 )
 }
 \arguments{
@@ -36,7 +40,10 @@ in \code{data} that scope the entry (\code{NA} matches any value). Lower rank wi
 A row takes the rank of the most specific entry it matches; sources absent
 here take the fallback rank \code{drop_at - 1L}. A data frame with more than
 two columns must name them: which column carries the rank cannot be
-guessed, and guessing wrong would publish another source's number.}
+guessed, and guessing wrong would publish another source's number.
+Required when \code{mode = "priority"}; optional (\code{NULL} default) when
+\code{mode = "precision"}, where it applies hard-drop filtering (\code{drop_at}) and
+tie-breaks representative metadata columns.}
 
 \item{.by}{Character vector of grouping columns that, with \code{time_col}, key a
 cell (for example \code{c("region", "category")}). \code{NULL} (default) keys cells
@@ -106,7 +113,8 @@ which would otherwise lose every anchor to the override. Default:
 
 \item{verbose}{Logical. Report the drop count, how many rows took a
 scope-specific priority rank, any resolved quality variants, name-order
-ties, and continuity reversions. Default: \code{TRUE}.}
+ties, continuity reversions, and inter-source pooling conflicts. Default:
+\code{TRUE}.}
 
 \item{priority_scope}{One of \code{"specific"} (default) or \code{"source"}, selecting
 how a scoped \code{priority} table is read. \code{"specific"} honours the scope
@@ -115,22 +123,47 @@ keys, so a source can outrank its usual tier in one category only.
 what the table expressed before scoping existed; it is the sensitivity
 run that says what the scope is worth. No effect on an unscoped
 \code{priority}.}
+
+\item{mode}{Consolidation mode: \code{"priority"} (default) selects a single
+winning source row per cell by rank and tie-breaks; \code{"precision"} pools
+multiple finite sources per cell via \code{\link[=pool_sources_precision]{pool_sources_precision()}} using
+inverse-variance weights on the log scale and records
+\code{method_consolidation = "precision"}.}
+
+\item{reliability}{Optional observation reliability specification used when
+\code{mode = "precision"} or \code{include_uncertainty = TRUE}. May be \code{NULL}
+(default, using an \code{obs_sd_log} column in \code{data} if present, else
+\code{\link[=default_flag_reliability]{default_flag_reliability()}} matched against \code{fao_flag}, \code{flag}, or
+\code{tie_break$quality_col}, else equal observation SD \code{0.20}), a data frame
+containing \code{obs_sd_log} keyed by \code{flag} and/or \code{source_col}, or a named
+numeric vector mapping source labels to positive log-scale observation SDs.}
+
+\item{conflict_z}{Positive numeric z-score threshold flagging inter-source
+disagreement (\verb{|z| > conflict_z}) during precision pooling or uncertainty
+reporting. Default: \code{3}.}
+
+\item{include_uncertainty}{Logical. When \code{TRUE}, attach \code{value_sd_log}
+(log-scale pooled or winning observation SD) and \code{conflict_flag} (logical
+indicator of inter-source disagreement exceeding \code{conflict_z}). Default:
+\code{FALSE}.}
 }
 \value{
-A tibble with the winning row per (\code{.by}, \code{time_col}) cell, the original
-columns of \code{data}, and five added provenance columns: \code{n_sources} (distinct
-sources contesting the cell after the hard drop), \code{source_rank} (the
-winner's base priority rank), \code{effective_rank} (base rank plus any measure
-penalty applied), \code{measure_demoted} (whether the winner carried the
-measure penalty; a flagged source only wins a cell that no
-measure-consistent source reports), and \code{method_source}, naming the stage
-that decided the cell: \code{"sole_source"} (no rival contested it),
-\code{"nonmissing"} (the rival reported no value), \code{"priority"} or
-\code{"priority_scoped"} (a lower effective rank, from a source-keyed or a
-scope-keyed \code{priority} entry), \code{"coverage"}, \code{"quality"}, \code{"name_order"}
-(ascending source name settled a full tie), or \code{"continuity"} (the
-continuity override handed the cell back). Rows are ordered by \code{.by} then
-\code{time_col}.
+A tibble with one consolidated row per (\code{.by}, \code{time_col}) cell, the
+original columns of \code{data}, and added provenance columns: \code{n_sources}
+(distinct sources contesting the cell after hard drop under \code{"priority"},
+or finite observations pooled under \code{"precision"}), \code{source_rank} (the
+winner's or highest-precision representative's base priority rank, or \code{NA}
+when \code{priority} is \code{NULL}), \code{effective_rank} (base rank plus any measure
+penalty applied), \code{measure_demoted} (whether the consolidated cell used a
+measure-demoted source), and \code{method_source}, naming the stage that
+decided the cell: \code{"sole_source"}, \code{"nonmissing"}, \code{"priority"},
+\code{"priority_scoped"}, \code{"coverage"}, \code{"quality"}, \code{"name_order"}, or
+\code{"continuity"} under \code{mode = "priority"}; \code{"sole_source"}, \code{"nonmissing"},
+\code{"precision_pooled"}, \code{"precision_conflict"}, or \code{"all_missing"} under
+\code{mode = "precision"}. Under \code{mode = "precision"}, \code{method_consolidation}
+(\code{"precision"}) is also attached. When \code{include_uncertainty = TRUE},
+\code{value_sd_log} and \code{conflict_flag} are attached. Rows are ordered by \code{.by}
+then \code{time_col}.
 }
 \description{
 Reduce a long panel in which several sources report the same
@@ -141,7 +174,29 @@ the general form of the priority-based deduplication used to build the
 long-term historical energy panel.
 }
 \details{
-Selection proceeds in four stages.
+\code{consolidate_sources()} supports two explicit consolidation modes selected
+by \code{mode}:
+\itemize{
+\item \code{mode = "priority"} (default) picks one winning row per cell across four
+stages (hard drop, measure-aware demotion, winner selection, and
+continuity override).
+\item \code{mode = "precision"} implements Policy 7 & 8 precision-weighted source
+pooling by delegating per-cell pooling to \code{\link[=pool_sources_precision]{pool_sources_precision()}} on
+the log scale using inverse-variance weights (\code{1 / obs_sd_log^2}) from
+\code{reliability} (default \code{\link[=default_flag_reliability]{default_flag_reliability()}}), flagging
+inter-source conflicts whenever the maximum standardized pairwise
+discrepancy exceeds \code{conflict_z}, and recording
+\code{method_consolidation = "precision"}. Single-source cells pass through
+their exact value unchanged. When \code{priority} is supplied, hard drop
+(\code{rank >= drop_at}) still removes excluded sources before pooling; when
+\code{measure$basis} is supplied, measure-demoted rows are excluded from a
+cell's pool whenever at least one finite measure-consistent observation
+exists (while lone demoted reporters are preserved).
+\code{continuity_override} and coverage tie-breaks apply only to
+\code{mode = "priority"}.
+}
+
+Under \code{mode = "priority"}, selection proceeds in four stages.
 \enumerate{
 \item \strong{Hard drop.} Every row whose source ranks at or above \code{drop_at} is
 removed before any cell is contested, so a pinned source can never win even
@@ -254,6 +309,24 @@ consolidate_sources(
   source_col = source,
   priority = scoped,
   .by = c("region", "category"),
+  verbose = FALSE
+)
+
+# Precision-weighted pooling using FAOSTAT observation flags and uncertainty
+# propagation:
+flagged <- tibble::tribble(
+  ~year, ~region, ~source,    ~fao_flag, ~value,
+  2020,  "ESP",   "official", "A",       100,
+  2020,  "ESP",   "estimate", "E",       108
+)
+
+consolidate_sources(
+  flagged,
+  value_col = value,
+  source_col = source,
+  .by = "region",
+  mode = "precision",
+  include_uncertainty = TRUE,
   verbose = FALSE
 )
 }

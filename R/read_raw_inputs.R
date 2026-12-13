@@ -345,7 +345,10 @@
   src %in%
     .paddy_rice_sources() |
     stringr::str_starts(src, "imputed_yield") |
-    stringr::str_starts(src, "historical_")
+    stringr::str_starts(src, "historical_") |
+    stringr::str_starts(src, "LUH2_SSM_") |
+    stringr::str_starts(src, "LUH2_polity_SSM_") |
+    stringr::str_starts(src, "SSM_")
 }
 
 # `paddy_by_source = TRUE` additionally treats a 2804/2807 row from a paddy

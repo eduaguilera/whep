@@ -58,18 +58,20 @@
     return(cbs_new)
   }
   dt <- data.table::copy(data.table::as.data.table(cbs_new))
+  orig_cols <- names(dt)
+  dt <- .tobacco_ensure_polity(dt)
   manufactured <- dt[
     item_cbs_code %in% .tobacco_product_codes & element == "production",
     .(manufactured = sum(value, na.rm = TRUE)),
-    by = c("area_code", "year")
+    by = c("polity_code", "year")
   ]
   is_leaf_use <- dt$item_cbs_code == .tobacco_leaf_code &
     dt$element == "other_uses"
   leaf <- manufactured[
     dt[is_leaf_use],
-    on = c("area_code", "year")
+    on = c("polity_code", "year")
   ]
-  # Areas with no manufactured production keep their leaf use: zero is the
+  # Polities with no manufactured production keep their leaf use: zero is the
   # absence of a production row, not a fill.
   leaf[is.na(manufactured), manufactured := 0]
   leaf[
@@ -81,7 +83,23 @@
   }
   leaf[, manufactured := NULL]
   data.table::rbindlist(
-    list(dt[!is_leaf_use], leaf[, names(dt), with = FALSE]),
+    list(
+      dt[!is_leaf_use, orig_cols, with = FALSE],
+      leaf[, orig_cols, with = FALSE]
+    ),
     use.names = TRUE
   )
+}
+
+.tobacco_ensure_polity <- function(dt) {
+  resolved <- data.table::as.data.table(.ensure_polity_key(dt))
+  if (anyNA(resolved$polity_code) && rlang::has_name(resolved, "area_code")) {
+    codes <- resolved[["area_code"]]
+    missing <- is.na(resolved$polity_code) & !is.na(codes)
+    resolved$polity_code[missing] <- paste0(
+      "UNMAPPED_AREA_",
+      as.integer(codes[missing])
+    )
+  }
+  resolved
 }

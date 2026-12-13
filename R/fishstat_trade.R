@@ -89,7 +89,11 @@
     .warn_fishstat_held_rows(held)
   }
   extra <- intersect(
-    c("Reporter Code", "Polity Code", "Coverage Status"),
+    c(
+      "Reporter Code",
+      if (rlang::has_name(dt, "Area Code")) "Polity Code",
+      "Coverage Status"
+    ),
     names(dt)
   )
   dt <- dt[dt[["Coverage Status"]] == "adopted"]
@@ -165,7 +169,12 @@
       last_year = max(.data$Year),
       rows = dplyr::n(),
       tonnes = sum(.data$Value),
-      .by = c("Reporter Code", "Area Code", "Polity Code", "Coverage Status")
+      .by = dplyr::any_of(c(
+        "Reporter Code",
+        "Area Code",
+        "Polity Code",
+        "Coverage Status"
+      ))
     ) |>
     dplyr::arrange(.data$`Coverage Status`, dplyr::desc(.data$tonnes))
 }
@@ -301,6 +310,12 @@
 # FishStat trade starts in 1976, so no back-cast anchor applies, and a polity
 # that has not begun or has ended is reported rather than substituted.
 .fishstat_resolve_polities <- function(rows) {
+  if (
+    rlang::has_name(rows, "polity_code") ||
+      rlang::has_name(rows, "reporting_polity_code")
+  ) {
+    return(.fishstat_polity_status(rows))
+  }
   keys <- rows |>
     dplyr::distinct(.data$area_code, .data$year) |>
     dplyr::filter(!is.na(.data$area_code))
@@ -332,6 +347,38 @@
         "area_unresolved"
       )
     )
+}
+
+# Resolve coverage status natively on `(polity_code, year)` when rows arrive
+# already keyed on polity without a Boundary-1 FAOSTAT `area_code`.
+.fishstat_polity_status <- function(rows) {
+  out <- tibble::as_tibble(rows)
+  if (!(rlang::has_name(out, "polity_code") && all(is.na(out$polity_code)))) {
+    out <- .ensure_polity_key(out)
+  }
+  pol <- whep::polities
+  codes <- as.character(out$polity_code)
+  idx <- match(
+    codes,
+    .subset2(pol, "polity_code"),
+    incomparables = NA_character_
+  )
+  starts <- dplyr::coalesce(.subset2(pol, "start_year")[idx], -Inf)
+  ends <- dplyr::coalesce(.subset2(pol, "end_year")[idx], Inf)
+  live <- !is.na(idx) &
+    !is.na(out$year) &
+    out$year >= starts &
+    out$year <= ends
+  status <- dplyr::case_when(
+    is.na(codes) | is.na(idx) ~ "area_unresolved",
+    live ~ "adopted",
+    .default = "polity_not_live"
+  )
+  dplyr::mutate(
+    out,
+    coverage_status = status,
+    polity_code = dplyr::if_else(status == "adopted", codes, NA_character_)
+  )
 }
 
 # Territories FAO's country notes book inside another reporter, with the years
@@ -515,6 +562,14 @@
 }
 
 .fishstat_trade_pin_rows <- function(rows) {
+  rename_map <- c(
+    Year = "year",
+    `Reporter Code` = "reporter_code",
+    `Area Code` = "area_code",
+    `Polity Code` = "polity_code",
+    `Coverage Status` = "coverage_status",
+    `Item Code` = "item_cbs_code"
+  )
   rows |>
     dplyr::mutate(
       Element = dplyr::if_else(
@@ -525,7 +580,7 @@
     ) |>
     dplyr::summarise(
       Value = sum(.data$value, na.rm = TRUE),
-      .by = c(
+      .by = dplyr::any_of(c(
         "year",
         "reporter_code",
         "area_code",
@@ -533,16 +588,9 @@
         "coverage_status",
         "item_cbs_code",
         "Element"
-      )
+      ))
     ) |>
-    dplyr::rename(
-      Year = "year",
-      `Reporter Code` = "reporter_code",
-      `Area Code` = "area_code",
-      `Polity Code` = "polity_code",
-      `Coverage Status` = "coverage_status",
-      `Item Code` = "item_cbs_code"
-    ) |>
+    dplyr::rename(dplyr::any_of(rename_map)) |>
     dplyr::mutate(Unit = "tonnes") |>
     dplyr::arrange(
       .data$Year,

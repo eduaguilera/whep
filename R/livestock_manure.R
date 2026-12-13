@@ -130,8 +130,9 @@
 #'     otherwise. Tier 1 resolves a region for the (sourced) per-head
 #'     N-excretion table and so takes the region-specific split; Tier 2 carries
 #'     no region and so takes the Global one.
-#'   * `"resolve"`: the IPCC region is resolved from `iso3`, `area_code` or
-#'     `polity_area_code` where it is missing, which makes the table's
+#'   * `"resolve"`: the IPCC region is resolved from `polity_code`,
+#'     `reporting_polity_code`, or `iso3` (with legacy `area_code` resolved at
+#'     Boundary 1) where it is missing, which makes the table's
 #'     region-specific rows live on the Tier 2 path too. Opt-in because it
 #'     changes which rows of the table apply, not because the rows are
 #'     doubtful: since whep#958 they are the GLEAM 2.0 ingest.
@@ -330,23 +331,30 @@ NULL
   if (length(missing) == 0L) {
     return(invisible(NULL))
   }
+  miss_ctx <- data[missing, , drop = FALSE]
+  ctx <- dplyr::select(
+    miss_ctx,
+    dplyr::any_of(c(
+      "heads",
+      "year",
+      "polity_code",
+      "iso3",
+      "reporting_polity_code"
+    ))
+  )
+  if (!rlang::has_name(ctx, "polity_code")) {
+    pol <- .resolve_livestock_polity(miss_ctx)
+    if (any(!is.na(pol))) {
+      ctx$polity_code <- pol
+    }
+  }
   missing_rows <- tibble::tibble(
     row = missing,
     species = data$species[missing],
     region = region[missing],
     category = category[missing]
   ) |>
-    dplyr::bind_cols(dplyr::select(
-      data[missing, ],
-      dplyr::any_of(c(
-        "heads",
-        "year",
-        "area_code",
-        "polity_code",
-        "iso3",
-        "reporting_polity_code"
-      ))
-    ))
+    dplyr::bind_cols(ctx)
   cli::cli_abort(
     c(
       "No selected Tier 1 N-excretion coefficient for {length(missing)} row{?s}.",
@@ -1807,8 +1815,9 @@ NULL
 #' GLEAM 2.0 ingest removed. This mirrors `split_manure_management()`, whose
 #' `mms_source` defaults to the Global rows.
 #'
-#' A `"resolve"` request that cannot be honoured -- no `iso3`, `area_code` or
-#' `polity_area_code` to resolve a region from -- warns rather than aborting,
+#' A `"resolve"` request that cannot be honoured -- no `polity_code`,
+#' `reporting_polity_code`, or `iso3` (or legacy `area_code`) to resolve a
+#' region from -- warns rather than aborting,
 #' because a frame with no territory (a global aggregate, a toy example) is a
 #' legitimate input; `method_mms` then records the split actually used. The CH4
 #' and N2O legs both pass through here, so an existing `method_mms` means the
@@ -1829,8 +1838,8 @@ NULL
       cli::cli_warn(
         c(
           "{.arg mms_region} {.val resolve} needs {.var polity_code}, \\
-           {.var iso3}, {.var area_code} or {.var polity_area_code}; the \\
-           frame carries none.",
+           {.var reporting_polity_code}, or {.var iso3}; the frame carries \\
+           none.",
           i = "Using the {.val Global} MMS split; {.var method_mms} records it."
         ),
         class = "whep_no_region_key"

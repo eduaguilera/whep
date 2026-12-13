@@ -55,17 +55,17 @@
 #' straw 49 and crop tops 52, the same as the ruminant straws.
 #'
 #' @param intake A tibble of realised feed intake with at least `year`,
-#'   `territory`, `sub_territory`, `livestock_category`, `item_cbs_code`,
-#'   `feed_quality` and `intake_dm_t` (the default `format = "redistribute"`
-#'   output of [get_feed_intake()] or [redistribute_feed()]). The reshaped CBS
-#'   view (`get_feed_intake(format = "cbs")`) does not fit: it is keyed by
-#'   `area_code` and `live_anim_code` and carries no `intake_dm_t`, and it is
+#'   `territory` (or `polity_code` / `reporting_polity_code`), `sub_territory`,
+#'   `livestock_category`, `item_cbs_code`, `feed_quality` and `intake_dm_t`
+#'   (the default `format = "redistribute"` output of [get_feed_intake()] or
+#'   [redistribute_feed()]). The reshaped CBS view
+#'   (`get_feed_intake(format = "cbs")`) does not fit: it carries
+#'   `live_anim_code` and `intake_dry_matter` instead of `intake_dm_t`, and is
 #'   refused with a pointer to [get_feed_intake()] / [redistribute_feed()].
-#'   `territory` is a stringified `area_code` (`as.character(area_code)`, what
-#'   [redistribute_feed()] emits and what the whole manure chain carries
-#'   through to the nitrogen inputs); an `iso3c` literal is still resolved
-#'   there but is deprecated, since it can only answer with an aggregation
-#'   bucket and so loses the territory for 62 of the 257 codes it knows.
+#'   `territory` carries the row's `polity_code` (e.g. `"ESP-1800-2025"`),
+#'   populated automatically at Boundary 1 when `intake` supplies `polity_code`,
+#'   `reporting_polity_code`, or legacy `(area_code, year)` without a
+#'   `territory` column.
 #' @param options A named list of method options:
 #'   * `method`: `"intake_minus_retention"` (default,
 #'     `n_intake * (1 - n_retention_frac)`) or `"intake_minus_product_n"`
@@ -109,14 +109,18 @@
 #' @export
 #' @examples
 #' intake <- tibble::tribble(
-#'   ~year, ~territory, ~sub_territory, ~livestock_category,
-#'   ~item_cbs_code, ~feed_quality, ~intake_dm_t,
-#'   2020L, "203", NA, "Cattle_milk", 2513L, "high_quality", 100,
-#'   2020L, "203", NA, "Cattle_milk", NA, "grass", 500
+#'   ~year, ~territory,      ~sub_territory, ~livestock_category,
+#'   ~item_cbs_code, ~feed_quality,  ~intake_dm_t,
+#'   2020L, "ESP-1800-2025", NA,             "Cattle_milk",
+#'   2513L,          "high_quality", 100,
+#'   2020L, "ESP-1800-2025", NA,             "Cattle_milk",
+#'   NA,             "grass",        500
 #' )
 #' estimate_n_excretion(intake)
 estimate_n_excretion <- function(intake, options = list()) {
   opt <- .excretion_options(options)
+  .check_cbs_shaped_intake(intake)
+  intake <- .ensure_excretion_territory(intake)
   .check_intake_cols(intake)
 
   .excretion_aggregate(intake, opt) |>
@@ -199,8 +203,8 @@ estimate_n_excretion <- function(intake, options = list()) {
   opt
 }
 
-.check_intake_cols <- function(intake) {
-  req <- c(
+.excretion_required_cols <- function() {
+  c(
     "year",
     "territory",
     "sub_territory",
@@ -209,16 +213,44 @@ estimate_n_excretion <- function(intake, options = list()) {
     "feed_quality",
     "intake_dm_t"
   )
+}
+
+# Boundary-1 territorial key normaliser for excretion tables (#1674).
+# Preserves an existing `territory` column untouched; otherwise promotes
+# `polity_code` / `reporting_polity_code` or resolves legacy `(area_code, year)`
+# once via `.ensure_polity_key()` so `area_code` never enters internal joins.
+.ensure_excretion_territory <- function(df) {
+  if (!is.data.frame(df) || rlang::has_name(df, "territory")) {
+    return(df)
+  }
+  has_key <- .has_populated_polity_key(df, "polity_code") ||
+    .has_populated_polity_key(df, "reporting_polity_code") ||
+    (rlang::has_name(df, "area_code") && rlang::has_name(df, "year"))
+  if (!has_key) {
+    return(df)
+  }
+  resolved <- .ensure_polity_key(df)
+  resolved$territory <- as.character(resolved$polity_code)
+  resolved
+}
+
+.check_cbs_shaped_intake <- function(intake) {
+  if (!is.data.frame(intake)) {
+    return(invisible(NULL))
+  }
+  req <- .excretion_required_cols()
   # `get_feed_intake(format = "cbs")` returns the reshaped CBS allocation
-  # (`area_code`, `live_anim_code`, `supply`, `intake_dry_matter`), not the
-  # canonical `redistribute_feed()` rows read here. The two vocabularies share
-  # only `year` and `item_cbs_code`, and no mapping between them is lossless
-  # (whep#181), so name the right source instead of only listing columns.
+  # (`live_anim_code`, `supply`, `intake_dry_matter`), not the canonical
+  # `redistribute_feed()` rows read here. The two vocabularies share only `year`
+  # and `item_cbs_code`, and no mapping between them is lossless (whep#181), so
+  # name the right source instead of only listing columns.
   cbs_shaped <- c("live_anim_code", "intake_dry_matter")
-  if (
-    !all(rlang::has_name(intake, req)) &&
-      all(rlang::has_name(intake, cbs_shaped))
-  ) {
+  has_terr <- rlang::has_name(intake, "territory") ||
+    .has_populated_polity_key(intake, "polity_code") ||
+    .has_populated_polity_key(intake, "reporting_polity_code")
+  has_canonical <- has_terr &&
+    all(rlang::has_name(intake, setdiff(req, "territory")))
+  if (!has_canonical && all(rlang::has_name(intake, cbs_shaped))) {
     cli::cli_abort(
       c(
         "{.arg intake} looks like {.code get_feed_intake(format = \"cbs\")}
@@ -229,6 +261,11 @@ estimate_n_excretion <- function(intake, options = list()) {
       class = c("whep_error_schema_violation", "whep_error_table_schema")
     )
   }
+  invisible(NULL)
+}
+
+.check_intake_cols <- function(intake) {
+  req <- .excretion_required_cols()
   assert_table_schema(intake, .seam_schema(intake, req), "intake")
   invisible(NULL)
 }
@@ -414,9 +451,17 @@ estimate_n_excretion <- function(intake, options = list()) {
     out$n_excretion <- out$n_intake * (1 - ret_frac)
     return(out)
   }
+  product_n <- .ensure_excretion_territory(tibble::as_tibble(opt$product_n)) |>
+    dplyr::select(
+      "year",
+      "territory",
+      "sub_territory",
+      "livestock_category",
+      "product_n"
+    )
   out |>
     dplyr::left_join(
-      tibble::as_tibble(opt$product_n),
+      product_n,
       by = c("year", "territory", "sub_territory", "livestock_category")
     ) |>
     dplyr::mutate(

@@ -718,3 +718,54 @@ test_that("zero-row split and losses preserve exact character/numeric column typ
   )
   expect_no_error(dplyr::bind_rows(lo0, lo1))
 })
+
+# Policy 11: pure polity_code operation and parity (#1674) -------------------
+
+test_that(".mms_region_of resolves native polity_code strings with legacy parity", {
+  legacy_codes <- c("231", "21", "79", "114", "228")
+  polity_codes <- c(
+    "USA-1959-2025",
+    "BRA-1909-2025",
+    "DEU-1990-2025",
+    "KEN-1963-2025",
+    "F228-1922-1991"
+  )
+  expect_identical(
+    whep:::.mms_region_of(polity_codes),
+    whep:::.mms_region_of(legacy_codes)
+  )
+  expect_identical(
+    whep:::.mms_region_of(c("USA-1959-2025", "21", "ESP", "ES", NA)),
+    c("North America", "Latin America", "Western Europe", NA, NA)
+  )
+})
+
+test_that("split_manure_management and losses run on pure polity_code with parity", {
+  opt <- list(mms_source = "region_specific")
+  ex_leg <- dplyr::bind_rows(.cattle_in("231"), .cattle_in("21"))
+  ex_pol_terr <- dplyr::bind_rows(
+    .cattle_in("USA-1959-2025"),
+    .cattle_in("BRA-1909-2025")
+  )
+  ex_pol_col <- ex_pol_terr |>
+    dplyr::rename(polity_code = "territory")
+
+  sp_leg <- whep::split_manure_management(ex_leg, options = opt)
+  sp_terr <- whep::split_manure_management(ex_pol_terr, options = opt)
+  sp_col <- whep::split_manure_management(ex_pol_col, options = opt)
+
+  expect_false("area_code" %in% names(sp_terr))
+  expect_identical(sp_col, sp_terr)
+  expect_identical(
+    dplyr::select(sp_terr, -"territory"),
+    dplyr::select(sp_leg, -"territory")
+  )
+
+  lo_leg <- whep::apply_management_losses(sp_leg)
+  lo_pol <- whep::apply_management_losses(sp_terr)
+  expect_false("area_code" %in% names(lo_pol))
+  expect_identical(
+    dplyr::select(lo_pol, -"territory"),
+    dplyr::select(lo_leg, -"territory")
+  )
+})

@@ -1300,133 +1300,23 @@ test_that(".livestock_proxy_method labels the regime, not the cell", {
   expect_identical(fn("luh2", "mixed", grass), "luh2_area")
 })
 
-# -- A national code the grid keys on its bucket (whep#1312) ---------------
-#
-# The livestock country pin keys Sudan on its reporting codes, 276 and 277,
-# from 2012 (whep#1274), while a bucket-keyed support -- the carbon path's
-# 2015 snapshot, or `build_cell_polity(area_key = "polity_area")`, which the
-# gridded nitrogen balance places its animals on -- holds that ground only as
-# the matrix bucket 206. The two sides named the same ground differently and
-# the whole herd matched no cell: 235.8 M head and 3.37 Tg N in 2015.
+# -- Unmatched legacy area codes warn and drop cleanly (#1674) -------------
 
-sudan_bucket_fixture <- function() {
-  list(
-    livestock_data = tibble::tribble(
-      ~year, ~area_code, ~species_group, ~heads, ~manure_n_mg,
-      2000L,       276L,       "cattle",   6000,          30,
-      2000L,       277L,       "cattle",   2000,          10,
-      2000L,        68L,       "cattle",   4000,          20
-    ),
-    country_grid = tibble::tribble(
-      ~lon,  ~lat, ~area_code, ~cell_area_frac,
-      0.25, 50.25,       206L,               1,
-      0.75, 50.25,       206L,               1,
-      1.25, 50.25,        68L,               1
-    )
+test_that("a code with no grid cell is warned and dropped without folding", {
+  national <- tibble::tribble(
+    ~year, ~area_code, ~species_group, ~heads, ~manure_n_mg,
+    2000L,       276L,       "cattle",   6000,          30,
+    2000L,       277L,       "cattle",   2000,          10,
+    2000L,        68L,       "cattle",   4000,          20
   )
-}
-
-test_that("a herd keyed on reporting codes reaches a bucket-keyed grid", {
-  fix <- sudan_bucket_fixture()
-  testthat::local_mocked_bindings(
-    .cell_polity_bucket_lookup = function() {
-      tibble::tibble(
-        area_code = c(68L, 206L, 276L, 277L),
-        polity_area_code = c(68L, 206L, 206L, 206L)
-      )
-    },
-    .package = "whep"
+  grid <- tibble::tribble(
+    ~lon,  ~lat, ~area_code, ~cell_area_frac,
+    1.25, 50.25,        68L,               1
   )
-
-  # Before whep#1312 this warned "2 reporting areas ... have no cell" and the
-  # 8000 Sudanese head were dropped while every placed country conserved.
-  expect_no_warning(
-    result <- suppressMessages(whep::build_gridded_livestock(
-      fix$livestock_data,
-      gridded_pasture,
-      gridded_cropland,
-      fix$country_grid,
-      years = 2000L
-    ))
-  )
-
-  expect_equal(sum(result$heads), sum(fix$livestock_data$heads))
-  expect_equal(sum(result$manure_n_mg), sum(fix$livestock_data$manure_n_mg))
-  sudan <- dplyr::filter(result, area_code == 206L)
-  expect_equal(sum(sudan$heads), 8000)
-  expect_setequal(result$area_code, c(206L, 68L))
-  # Keyed on the grid's own code: a code the grid does not carry never
-  # reaches the output.
-  expect_false(any(c(276L, 277L) %in% result$area_code))
-})
-
-test_that("folding a herd onto its bucket is said out loud", {
-  fix <- sudan_bucket_fixture()
-  testthat::local_mocked_bindings(
-    .cell_polity_bucket_lookup = function() {
-      tibble::tibble(
-        area_code = c(68L, 206L, 276L, 277L),
-        polity_area_code = c(68L, 206L, 206L, 206L)
-      )
-    },
-    .package = "whep"
-  )
-
-  expect_message(
-    whep:::.fold_national_to_grid_bucket(
-      fix$livestock_data,
-      fix$country_grid
-    ),
-    "276.*277.*206"
-  )
-})
-
-test_that("a code the grid carries is never folded onto its bucket", {
-  # The guard that keeps this a vocabulary repair and not an absorption: a
-  # reporting area with cells of its own keeps them even where its bucket is
-  # also on the grid.
-  fix <- sudan_bucket_fixture()
-  testthat::local_mocked_bindings(
-    .cell_polity_bucket_lookup = function() {
-      tibble::tibble(
-        area_code = c(68L, 206L, 276L, 277L),
-        polity_area_code = c(68L, 206L, 206L, 206L)
-      )
-    },
-    .package = "whep"
-  )
-  grid <- dplyr::bind_rows(
-    fix$country_grid,
-    tibble::tibble(
-      lon = 1.75,
-      lat = 50.25,
-      area_code = 276L,
-      cell_area_frac = 1
-    )
-  )
-
-  out <- whep:::.fold_national_to_grid_bucket(fix$livestock_data, grid)
-
-  expect_equal(
-    dplyr::filter(out, area_code == 276L)$heads,
-    6000
-  )
-  expect_equal(dplyr::filter(out, area_code == 206L)$heads, 2000)
-})
-
-test_that("a code whose bucket has no cell either is left to the warning", {
-  # Folding is only a relabelling onto ground the grid holds. With no 206 cell
-  # there is nothing to fold onto, so the herd stays visible as dropped rather
-  # than being handed to some other code.
-  fix <- sudan_bucket_fixture()
-  grid <- dplyr::filter(fix$country_grid, area_code == 68L)
-
-  out <- whep:::.fold_national_to_grid_bucket(fix$livestock_data, grid)
-  expect_identical(out, fix$livestock_data)
 
   warnings <- testthat::capture_warnings(
     result <- whep::build_gridded_livestock(
-      fix$livestock_data,
+      national,
       gridded_pasture,
       gridded_cropland,
       grid,
@@ -1435,57 +1325,6 @@ test_that("a code whose bucket has no cell either is left to the warning", {
   )
   expect_match(warnings, "8000 head", all = FALSE)
   expect_setequal(result$area_code, 68L)
-})
-
-test_that("the bucket fold is judged per year on a year-aware grid", {
-  # Sudan's reporting codes have their own cells from 2011, so a year-aware
-  # reporting-code grid is left alone there; in a year the grid still holds
-  # only the bucket, the same codes fold when a lookup maps them.
-  testthat::local_mocked_bindings(
-    .cell_polity_bucket_lookup = function() {
-      tibble::tibble(
-        area_code = c(206L, 276L, 277L),
-        polity_area_code = c(206L, 206L, 206L)
-      )
-    },
-    .package = "whep"
-  )
-  national <- tibble::tribble(
-    ~year, ~area_code, ~species_group, ~heads,
-    2009L,       276L,       "cattle",     60,
-    2009L,       277L,       "cattle",     20,
-    2015L,       276L,       "cattle",     70,
-    2015L,       277L,       "cattle",     30
-  )
-  grid <- tibble::tribble(
-    ~lon,  ~lat, ~area_code, ~cell_area_frac, ~start_year, ~end_year,
-    0.25, 50.25,       206L,               1,       1956L,     2011L,
-    0.25, 50.25,       276L,               1,       2011L,     2025L,
-    0.75, 50.25,       277L,               1,       2011L,     2025L
-  )
-
-  out <- suppressMessages(
-    whep:::.fold_national_to_grid_bucket(national, grid)
-  )
-
-  expect_equal(
-    dplyr::filter(out, year == 2009L)$area_code,
-    206L
-  )
-  expect_equal(dplyr::filter(out, year == 2009L)$heads, 80)
-  expect_identical(
-    dplyr::filter(out, year == 2015L) |> dplyr::arrange(area_code),
-    dplyr::filter(national, year == 2015L)
-  )
-})
-
-test_that("rows the fold does not reach are returned unchanged", {
-  # No published row may move where both sides already agree: a table whose
-  # every code has a cell comes back identical.
-  expect_identical(
-    whep:::.fold_national_to_grid_bucket(livestock_data, country_grid),
-    livestock_data
-  )
 })
 
 test_that("Sudan (former)'s final-year herd finds its cells year-aware", {
@@ -1646,4 +1485,87 @@ test_that("build_gridded_livestock allocates natively on polity_code with mass c
     ),
     class = "whep_polity_support"
   )
+})
+
+test_that("pure polity_code livestock matches legacy area_code across proxy modes", {
+  code_map <- c("1" = "ARM-1991-2025", "2" = "AFG-1919-2025")
+  polity_ls <- livestock_data |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  polity_grid <- country_grid |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  grass_npp <- tibble::tribble(
+    ~lon,  ~lat,  ~grass_npp,
+    0.25, 50.25,         300,
+    0.75, 50.25,         500,
+    1.25, 50.25,         200
+  )
+  manure_pat <- tibble::tribble(
+    ~lon,  ~lat, ~manure_intensity,
+    0.25, 50.25,               1.0,
+    0.75, 50.25,               0.2,
+    1.25, 50.25,               0.6
+  )
+
+  legacy <- suppressMessages(whep::build_gridded_livestock(
+    livestock_data,
+    gridded_pasture,
+    gridded_cropland,
+    country_grid,
+    manure_pattern = manure_pat,
+    grass_productivity = grass_npp
+  ))
+  native <- suppressMessages(whep::build_gridded_livestock(
+    polity_ls,
+    gridded_pasture,
+    gridded_cropland,
+    polity_grid,
+    manure_pattern = manure_pat,
+    grass_productivity = grass_npp
+  ))
+
+  expect_false("area_code" %in% names(native))
+  expect_equal(
+    dplyr::arrange(native, year, species_group, lon, lat)[
+      c(
+        "year",
+        "species_group",
+        "lon",
+        "lat",
+        "heads",
+        "enteric_ch4_kt",
+        "manure_n_mg",
+        "method_livestock_proxy"
+      )
+    ],
+    dplyr::arrange(legacy, year, species_group, lon, lat)[
+      c(
+        "year",
+        "species_group",
+        "lon",
+        "lat",
+        "heads",
+        "enteric_ch4_kt",
+        "manure_n_mg",
+        "method_livestock_proxy"
+      )
+    ],
+    tolerance = 1e-12
+  )
+
+  # reporting_polity_code without area_code promotes cleanly via .ensure_polity_key()
+  promoted <- suppressMessages(whep::build_gridded_livestock(
+    dplyr::rename(polity_ls, reporting_polity_code = "polity_code"),
+    gridded_pasture,
+    gridded_cropland,
+    dplyr::rename(polity_grid, reporting_polity_code = "polity_code"),
+    manure_pattern = manure_pat,
+    grass_productivity = grass_npp
+  ))
+  expect_identical(promoted, native)
 })

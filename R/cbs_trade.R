@@ -35,15 +35,19 @@
     trade_bridge[!is.na(item_cbs_code), .(item_code_trade, item_cbs_code)]
   )
 
-  dt <- data.table::copy(fao_trade)
+  fao_dt <- if (data.table::is.data.table(fao_trade)) {
+    fao_trade
+  } else {
+    data.table::as.data.table(fao_trade)
+  }
+  dt <- fao_dt[element %in% c("import", "export")]
   dt <- merge(
     dt,
     trade_bridge,
     by = "item_code_trade",
-    all.x = TRUE,
+    all = FALSE,
     sort = FALSE
   )
-  dt <- dt[!is.na(item_cbs_code) & element %in% c("import", "export")]
   dt[,
     value := data.table::fifelse(unit == "1000 An", value * 1000, value)
   ]
@@ -88,7 +92,11 @@
 # unnoticed for as long as it did. Nothing downstream can catch it either --
 # `check_supply_use_balance()` is row-wise and carries no unit dimension.
 .drop_non_mass_rows <- function(df, source_label) {
-  dt <- data.table::as.data.table(df)
+  dt <- if (data.table::is.data.table(df)) {
+    df
+  } else {
+    data.table::as.data.table(df)
+  }
   if (!rlang::has_name(dt, "unit")) {
     cli::cli_abort(c(
       "The {.val {source_label}} record has no {.field unit} column.",
@@ -96,21 +104,23 @@
              quantity it sums."
     ))
   }
-  non_mass <- dt[!unit %in% .mass_trade_units()]
-  if (nrow(non_mass) > 0L) {
-    units <- sort(unique(as.character(non_mass$unit)))
-    items <- length(unique(non_mass$item_cbs_code))
-    cli::cli_warn(c(
-      "Dropped {nrow(non_mass)} {.val {source_label}} trade row{?s} \\
-       not denominated in mass.",
-      "i" = "Unit{cli::qty(length(units))}{?s}: {.val {units}}.",
-      "i" = "{items} CBS item{cli::qty(items)}{?s}, totalling \\
-             {round(sum(non_mass$value, na.rm = TRUE))}.",
-      "i" = "Live-animal trade is in head counts; the CBS {.field value} \\
-             column is tonnes."
-    ))
+  is_mass <- dt$unit %in% .mass_trade_units()
+  if (all(is_mass)) {
+    return(dt)
   }
-  dt[unit %in% .mass_trade_units()]
+  non_mass <- dt[!is_mass]
+  units <- sort(unique(as.character(non_mass$unit)))
+  items <- length(unique(non_mass$item_cbs_code))
+  cli::cli_warn(c(
+    "Dropped {nrow(non_mass)} {.val {source_label}} trade row{?s} \\
+     not denominated in mass.",
+    "i" = "Unit{cli::qty(length(units))}{?s}: {.val {units}}.",
+    "i" = "{items} CBS item{cli::qty(items)}{?s}, totalling \\
+           {round(sum(non_mass$value, na.rm = TRUE))}.",
+    "i" = "Live-animal trade is in head counts; the CBS {.field value} \\
+           column is tonnes."
+  ))
+  dt[is_mass]
 }
 
 # Read FishStat trade data (pre-aggregated to CBS items) from pins.
@@ -881,27 +891,38 @@
     return(dplyr::mutate(rows, source = character(), fao_flag = character()))
   }
   keys <- c("year", "area_code", "item_cbs_code", "element")
-  record <- tibble::as_tibble(fao_trade_cbs) |>
-    ensure_columns(
-      tibble::tibble(source = character(), fao_flag = character())
-    ) |>
-    dplyr::semi_join(rows, by = keys) |>
-    dplyr::select(
-      dplyr::all_of(c(keys, "source", "fao_flag")),
-      record_value = "value"
-    )
-  rows |>
-    dplyr::left_join(record, by = keys, relationship = "one-to-one") |>
-    dplyr::mutate(
-      changed = .data$value != .data$record_value,
-      source = dplyr::if_else(
-        .data$changed,
-        .capped_source_label(.data$source),
-        .data$source
-      ),
-      fao_flag = dplyr::if_else(.data$changed, NA_character_, .data$fao_flag)
-    ) |>
-    dplyr::select(-"changed", -"record_value")
+  tr <- if (data.table::is.data.table(fao_trade_cbs)) {
+    fao_trade_cbs
+  } else {
+    data.table::as.data.table(fao_trade_cbs)
+  }
+  rows_keys <- data.table::as.data.table(as.list(rows)[keys])
+  idx <- tr[rows_keys, on = keys, which = TRUE]
+  if (length(idx) != nrow(rows)) {
+    cli::cli_abort(c(
+      "Crosswalked trade is not unique per {.val {keys}}.",
+      "i" = "Aggregate the trade record before recovering CBS rows."
+    ))
+  }
+  rec_val <- .subset2(tr, "value")[idx]
+  tr_src <- .as_chr_col(tr, "source")
+  tr_flg <- .as_chr_col(tr, "fao_flag")
+  rec_src <- if (is.null(tr_src)) {
+    rep(NA_character_, nrow(rows))
+  } else {
+    tr_src[idx]
+  }
+  rec_flg <- if (is.null(tr_flg)) {
+    rep(NA_character_, nrow(rows))
+  } else {
+    tr_flg[idx]
+  }
+  changed <- .subset2(rows, "value") != rec_val
+  dplyr::mutate(
+    rows,
+    source = dplyr::if_else(changed, .capped_source_label(rec_src), rec_src),
+    fao_flag = dplyr::if_else(changed, NA_character_, rec_flg)
+  )
 }
 
 # `"FishStat_trade"` -> `"FishStat_trade_capped_at_import"`, per dataset when
@@ -935,16 +956,22 @@
     return(empty)
   }
 
-  trade <- data.table::as.data.table(fao_trade_cbs)
-  trade <- trade[
+  trade_dt <- if (data.table::is.data.table(fao_trade_cbs)) {
+    fao_trade_cbs
+  } else {
+    data.table::as.data.table(fao_trade_cbs)
+  }
+  trade <- trade_dt[
     year %in%
       years &
       element %in% c("import", "export") &
       !item_cbs_code %in% .live_animal_cbs_codes()
   ]
-  covered <- unique(
-    data.table::as.data.table(cbs)[, .(year, area_code, item_cbs_code)]
-  )
+  covered <- unique(data.table::data.table(
+    year = .subset2(cbs, "year"),
+    area_code = .subset2(cbs, "area_code"),
+    item_cbs_code = .subset2(cbs, "item_cbs_code")
+  ))
   trade <- trade[!covered, on = c("year", "area_code", "item_cbs_code")]
   trade <- .drop_off_window_trade(trade)
   if (nrow(trade) == 0L) {
@@ -1094,26 +1121,36 @@
 # and comes from the canonical lookup, so an item the CBS names nowhere (Meat
 # Meal, 2112, after 2013, when FAOSTAT's balance for it ends) still gets one.
 .label_recovered_rows <- function(candidates, cbs) {
-  areas <- data.table::as.data.table(cbs)[,
-    .(year, area_code, area)
-  ] |>
-    unique() |>
-    tibble::as_tibble()
+  areas <- unique(data.table::data.table(
+    year = .subset2(cbs, "year"),
+    area_code = .subset2(cbs, "area_code"),
+    area = .subset2(cbs, "area")
+  ))
   .abort_if_area_label_ambiguous(areas)
 
   candidates |>
-    dplyr::inner_join(areas, by = c("year", "area_code")) |>
+    dplyr::inner_join(
+      tibble::as_tibble(as.list(areas)),
+      by = c("year", "area_code")
+    ) |>
     add_item_cbs_name(name_column = "item_cbs")
 }
 
 # One `area_code` must carry one `area` label in a given year (whep#563).
 .abort_if_area_label_ambiguous <- function(areas) {
-  ambiguous <- areas |>
-    dplyr::count(year, area_code) |>
-    dplyr::filter(.data$n > 1L)
-  if (nrow(ambiguous) > 0L) {
+  areas_dt <- if (data.table::is.data.table(areas)) {
+    areas
+  } else {
+    data.table::as.data.table(areas)
+  }
+  key_cols <- c("year", "area_code")
+  if (anyDuplicated(areas_dt, by = key_cols) > 0L) {
+    n_ambig <- sum(
+      duplicated(areas_dt, by = key_cols) &
+        !duplicated(areas_dt, by = key_cols, fromLast = TRUE)
+    )
     cli::cli_abort(c(
-      "{nrow(ambiguous)} (year, area_code) bucket{?s} carr{?ies/y} more than \\
+      "{n_ambig} (year, area_code) bucket{?s} carr{?ies/y} more than \\
        one {.field area} label.",
       "i" = "Recovered rows would split the bucket."
     ))
@@ -1154,9 +1191,14 @@
        left missing."
     )
   }
+  cbs_dt <- if (data.table::is.data.table(cbs)) {
+    cbs
+  } else {
+    data.table::as.data.table(cbs)
+  }
   data.table::rbindlist(
     list(
-      data.table::as.data.table(cbs),
+      cbs_dt,
       .cbs_recovered_to_schema(recovered, cbs)
     ),
     use.names = TRUE
@@ -1180,7 +1222,12 @@
   if (length(absent) == 0L) {
     return(recovered)
   }
-  ensure_columns(recovered, tibble::as_tibble(frame)[0L, absent])
+  proto <- stats::setNames(
+    lapply(absent, function(col) .subset2(frame, col)[0L]),
+    absent
+  ) |>
+    tibble::as_tibble()
+  ensure_columns(recovered, proto)
 }
 
 # The source lookup is frozen before the recovered rows exist, so their
@@ -1340,12 +1387,42 @@
   trade_zero = "prefer_record"
 ) {
   trade_zero <- rlang::arg_match(trade_zero, .cbs_trade_zero_choices())
-  # Save source provenance before pivot cycle
-  if (is.null(src_lookup)) {
-    src_lookup <- .extract_source_lookup(cbs_raw3)
+  if (nrow(cbs_raw3) == 0L) {
+    return(.cbs_impute_empty(cbs_raw3))
   }
 
-  destiny_list <- c(
+  idx <- .cbs_impute_index_keys(cbs_raw3)
+  wk <- idx$wk
+  n_keys <- idx$n_keys
+  wide <- .cbs_scatter_wide(cbs_raw3, idx$k_cbs, n_keys)
+  tr <- .cbs_join_trade_records(wk, fao_trade_cbs)
+
+  imp_before <- wide$import
+  exp_before <- wide$export
+  if (is.null(tr)) {
+    hit_imp <- rep(FALSE, n_keys)
+    hit_exp <- rep(FALSE, n_keys)
+  } else {
+    hit_imp <- .is_trade_zero_conflict(imp_before, tr$imp_val)
+    hit_exp <- .is_trade_zero_conflict(exp_before, tr$exp_val)
+    .alert_trade_zero_hits(hit_imp, hit_exp, tr$imp_val, tr$exp_val)
+  }
+
+  filled <- .cbs_apply_trade_tiers(
+    wide,
+    wk$item_cbs_code,
+    tr,
+    hit_imp,
+    hit_exp,
+    trade_zero
+  )
+
+  out_elems <- c(
+    "domestic_supply",
+    "production",
+    "export",
+    "import",
+    "stock_variation",
     "food",
     "feed",
     "seed",
@@ -1353,234 +1430,601 @@
     "processing",
     "processing_primary"
   )
+  prov <- .cbs_impute_provenance(
+    wk = wk,
+    cbs_raw3 = cbs_raw3,
+    k_cbs = idx$k_cbs,
+    src_lookup = src_lookup,
+    out_elems = out_elems,
+    trade_state = list(
+      imp_before = imp_before,
+      exp_before = exp_before,
+      imp_final = filled$import,
+      exp_final = filled$export,
+      hit_imp = hit_imp,
+      hit_exp = hit_exp,
+      rec_imp_val = if (is.null(tr)) NULL else tr$imp_val,
+      rec_exp_val = if (is.null(tr)) NULL else tr$exp_val,
+      rec_imp_src = if (is.null(tr)) NULL else tr$imp_src,
+      rec_exp_src = if (is.null(tr)) NULL else tr$exp_src,
+      rec_imp_flg = if (is.null(tr)) NULL else tr$imp_flg,
+      rec_exp_flg = if (is.null(tr)) NULL else tr$exp_flg
+    ),
+    trade_zero = trade_zero
+  )
 
-  # --- Tier 1: FAOSTAT trade dataset (aggregated to CBS items) ---
-  # Prepare import/export lookup from standalone FAOSTAT trade data.
-  if (!is.null(fao_trade_cbs) && nrow(fao_trade_cbs) > 0L) {
-    fao_imp <- fao_trade_cbs[fao_trade_cbs$element == "import", ]
-    fao_exp <- fao_trade_cbs[fao_trade_cbs$element == "export", ]
+  out_val <- c(
+    filled$domestic_supply,
+    filled$production,
+    filled$export,
+    filled$import,
+    filled$stock_variation,
+    filled$food,
+    filled$feed,
+    filled$seed,
+    filled$other_uses,
+    filled$processing,
+    filled$processing_primary
+  )
+  rm(idx, wide, tr, imp_before, exp_before, hit_imp, hit_exp, filled)
 
-    fao_imp_lookup <- fao_imp |>
-      dplyr::select(
-        year,
-        area_code,
-        item_cbs_code,
-        fao_trade_import = value
-      )
-    fao_exp_lookup <- fao_exp |>
-      dplyr::select(
-        year,
-        area_code,
-        item_cbs_code,
-        fao_trade_export = value
-      )
+  tibble::new_tibble(
+    list(
+      year = rep(wk$year, 11L),
+      area = rep(wk$area, 11L),
+      area_code = rep(wk$area_code, 11L),
+      item_cbs = rep(wk$item_cbs, 11L),
+      item_cbs_code = rep(wk$item_cbs_code, 11L),
+      element = rep(out_elems, each = n_keys),
+      value = out_val,
+      source = prov$source,
+      fao_flag = prov$fao_flag
+    ),
+    nrow = 11L * n_keys
+  )
+}
 
-    # Items that exist anywhere in FAOSTAT trade (for tier 2 eligibility)
-    tradeable_items <- unique(fao_trade_cbs$item_cbs_code)
-  } else {
-    fao_imp_lookup <- NULL
-    fao_exp_lookup <- NULL
-    tradeable_items <- integer(0)
+.cbs_impute_empty <- function(cbs_raw3) {
+  tibble::new_tibble(
+    list(
+      year = .subset2(cbs_raw3, "year")[0L],
+      area = .subset2(cbs_raw3, "area")[0L],
+      area_code = .subset2(cbs_raw3, "area_code")[0L],
+      item_cbs = .subset2(cbs_raw3, "item_cbs")[0L],
+      item_cbs_code = .subset2(cbs_raw3, "item_cbs_code")[0L],
+      element = character(),
+      value = numeric(),
+      source = character(),
+      fao_flag = character()
+    ),
+    nrow = 0L
+  )
+}
+
+.cbs_impute_index_keys <- function(cbs_raw3) {
+  key3 <- c("year", "area_code", "item_cbs_code")
+  dt_keys <- data.table::data.table(
+    year = .subset2(cbs_raw3, "year"),
+    area_code = .subset2(cbs_raw3, "area_code"),
+    item_cbs_code = .subset2(cbs_raw3, "item_cbs_code")
+  )
+  u_loc <- which(!duplicated(dt_keys))
+  wk <- data.table::data.table(
+    year = dt_keys$year[u_loc],
+    area_code = dt_keys$area_code[u_loc],
+    item_cbs_code = dt_keys$item_cbs_code[u_loc],
+    area = .subset2(cbs_raw3, "area")[u_loc],
+    item_cbs = .subset2(cbs_raw3, "item_cbs")[u_loc]
+  )
+  data.table::setkeyv(wk, key3)
+  k_cbs <- wk[dt_keys, on = key3, which = TRUE]
+  list(wk = wk, k_cbs = k_cbs, n_keys = nrow(wk))
+}
+
+.cbs_scatter_wide <- function(cbs_raw3, k_cbs, n_keys) {
+  in_elems <- c(
+    "production",
+    "import",
+    "export",
+    "stock_variation",
+    "food",
+    "feed",
+    "seed",
+    "other_uses",
+    "processing",
+    "processing_primary"
+  )
+  e_idx <- data.table::chmatch(.subset2(cbs_raw3, "element"), in_elems)
+  vals <- .subset2(cbs_raw3, "value")
+  if (!is.double(vals)) {
+    vals <- as.numeric(vals)
   }
 
-  wide <- cbs_raw3 |>
-    .drop_cbs_provenance() |>
-    tidyr::pivot_wider(
-      names_from = element,
-      values_from = value,
-      values_fill = NA
-    )
-
-  for (destiny in destiny_list) {
-    if (!destiny %in% names(wide)) {
-      wide[[destiny]] <- 0
+  cols <- list(
+    production = rep(NA_real_, n_keys),
+    import = rep(NA_real_, n_keys),
+    export = rep(NA_real_, n_keys),
+    stock_variation = rep(NA_real_, n_keys),
+    food = numeric(n_keys),
+    feed = numeric(n_keys),
+    seed = numeric(n_keys),
+    other_uses = numeric(n_keys),
+    processing = numeric(n_keys),
+    processing_primary = numeric(n_keys)
+  )
+  for (j in 1L:4L) {
+    rows <- which(e_idx == j)
+    if (length(rows) > 0L) {
+      cols[[j]][k_cbs[rows]] <- vals[rows]
     }
   }
-  for (balance_col in c("production", "import", "export", "stock_variation")) {
-    if (!balance_col %in% names(wide)) {
-      wide[[balance_col]] <- NA_real_
+  not_na <- !is.na(vals)
+  for (j in 5L:10L) {
+    rows <- which(e_idx == j & not_na)
+    if (length(rows) > 0L) {
+      cols[[j]][k_cbs[rows]] <- vals[rows]
+    }
+  }
+  cols$domestic_supply <- cols$food +
+    cols$other_uses +
+    cols$feed +
+    cols$processing +
+    cols$processing_primary +
+    cols$seed
+  cols
+}
+
+.cbs_join_trade_records <- function(wk, fao_trade_cbs) {
+  if (is.null(fao_trade_cbs) || nrow(fao_trade_cbs) == 0L) {
+    return(NULL)
+  }
+  n_keys <- nrow(wk)
+  key3 <- c("year", "area_code", "item_cbs_code")
+  tr_item <- .subset2(fao_trade_cbs, "item_cbs_code")
+  tradeable <- unique(tr_item)
+
+  tr_elem <- .subset2(fao_trade_cbs, "element")
+  is_imp <- !is.na(tr_elem) & tr_elem == "import"
+  is_exp <- !is.na(tr_elem) & tr_elem == "export"
+  keep <- which(is_imp | is_exp)
+
+  imp_val <- rep(NA_real_, n_keys)
+  exp_val <- rep(NA_real_, n_keys)
+  imp_src <- rep(NA_character_, n_keys)
+  exp_src <- rep(NA_character_, n_keys)
+  imp_flg <- rep(NA_character_, n_keys)
+  exp_flg <- rep(NA_character_, n_keys)
+
+  if (length(keep) > 0L) {
+    all_keep <- length(keep) == nrow(fao_trade_cbs)
+    tr_keys <- if (all_keep) {
+      data.table::data.table(
+        year = .subset2(fao_trade_cbs, "year"),
+        area_code = .subset2(fao_trade_cbs, "area_code"),
+        item_cbs_code = tr_item
+      )
+    } else {
+      data.table::data.table(
+        year = .subset2(fao_trade_cbs, "year")[keep],
+        area_code = .subset2(fao_trade_cbs, "area_code")[keep],
+        item_cbs_code = tr_item[keep]
+      )
+    }
+    k_tr <- wk[tr_keys, on = key3, which = TRUE]
+    tr_val_raw <- .subset2(fao_trade_cbs, "value")
+    tr_val <- if (all_keep) tr_val_raw else tr_val_raw[keep]
+    if (!is.double(tr_val)) {
+      tr_val <- as.numeric(tr_val)
+    }
+    tr_src <- .as_chr_col(fao_trade_cbs, "source")
+    tr_flg <- .as_chr_col(fao_trade_cbs, "fao_flag")
+    keep_imp <- if (all_keep) is_imp else is_imp[keep]
+
+    m_imp <- which(!is.na(k_tr) & keep_imp)
+    m_exp <- which(!is.na(k_tr) & !keep_imp)
+    k_imp <- k_tr[m_imp]
+    k_exp <- k_tr[m_exp]
+    if (anyDuplicated(k_imp) > 0L || anyDuplicated(k_exp) > 0L) {
+      cli::cli_abort(c(
+        "Crosswalked trade is not unique per {.val {c(key3, 'element')}}.",
+        "i" = "Aggregate the trade record before imputing CBS trade."
+      ))
+    }
+    if (length(m_imp) > 0L) {
+      imp_val[k_imp] <- tr_val[m_imp]
+      src_idx <- if (all_keep) m_imp else keep[m_imp]
+      if (!is.null(tr_src)) {
+        imp_src[k_imp] <- tr_src[src_idx]
+      }
+      if (!is.null(tr_flg)) {
+        imp_flg[k_imp] <- tr_flg[src_idx]
+      }
+    }
+    if (length(m_exp) > 0L) {
+      exp_val[k_exp] <- tr_val[m_exp]
+      src_idx <- if (all_keep) m_exp else keep[m_exp]
+      if (!is.null(tr_src)) {
+        exp_src[k_exp] <- tr_src[src_idx]
+      }
+      if (!is.null(tr_flg)) {
+        exp_flg[k_exp] <- tr_flg[src_idx]
+      }
     }
   }
 
-  wide <- wide |>
-    dplyr::mutate(
-      dplyr::across(
-        dplyr::any_of(destiny_list),
-        ~ tidyr::replace_na(., 0)
-      ),
-      # Domestic supply from destiny sums
-      domestic_supply = food +
-        other_uses +
-        feed +
-        processing +
-        processing_primary +
-        seed
-    )
+  list(
+    tradeable = tradeable,
+    imp_val = imp_val,
+    exp_val = exp_val,
+    imp_src = imp_src,
+    exp_src = exp_src,
+    imp_flg = imp_flg,
+    exp_flg = exp_flg
+  )
+}
 
-  # Join FAOSTAT trade lookups
-  if (!is.null(fao_imp_lookup)) {
-    wide <- wide |>
-      dplyr::left_join(
-        fao_imp_lookup,
-        by = c("year", "area_code", "item_cbs_code")
-      ) |>
-      dplyr::left_join(
-        fao_exp_lookup,
-        by = c("year", "area_code", "item_cbs_code")
-      )
-  } else {
-    wide <- wide |>
-      dplyr::mutate(
-        fao_trade_import = NA_real_,
-        fao_trade_export = NA_real_
-      )
+.alert_trade_zero_hits <- function(hit_imp, hit_exp, imp_val, exp_val) {
+  pairs <- sum(hit_imp) + sum(hit_exp)
+  if (pairs == 0L) {
+    return(invisible(NULL))
+  }
+  tonnes <- round(sum(imp_val[hit_imp]) + sum(exp_val[hit_exp]))
+  cli::cli_alert_info(
+    "CBS trade zeros against a positive trade record: \\
+     {pairs} key{?s}, {tonnes} tonnes."
+  )
+  invisible(NULL)
+}
+
+.cbs_apply_trade_tiers <- function(
+  wide,
+  item_codes,
+  tr,
+  hit_imp,
+  hit_exp,
+  trade_zero
+) {
+  imp <- wide$import
+  exp <- wide$export
+  prod <- wide$production
+  ds_old <- wide$domestic_supply
+  sv <- .zero_na(wide$stock_variation)
+
+  # Tier 1: standalone FAOSTAT/FishStat trade fills NA (and CBS zeros under
+  # `"prefer_record"`).
+  if (!is.null(tr)) {
+    na_imp <- is.na(imp)
+    if (any(na_imp)) {
+      imp[na_imp] <- tr$imp_val[na_imp]
+    }
+    na_exp <- is.na(exp)
+    if (any(na_exp)) {
+      exp[na_exp] <- tr$exp_val[na_exp]
+    }
+    if (trade_zero == "prefer_record") {
+      if (any(hit_imp)) {
+        imp[hit_imp] <- tr$imp_val[hit_imp]
+      }
+      if (any(hit_exp)) {
+        exp[hit_exp] <- tr$exp_val[hit_exp]
+      }
+    }
   }
 
-  .report_trade_zero_conflicts(wide)
+  # Tier 2: DS-production residual for tradeable items (excluding ethanol 2659
+  # and raw sugar cane/beet 2536/2537).
+  prod_na <- is.na(prod)
+  prod_zero <- prod
+  if (any(prod_na)) {
+    prod_zero[prod_na] <- 0
+  }
 
-  wide <- wide |>
-    dplyr::mutate(
-      # Tier 1: use FAOSTAT trade when CBS has no value
-      import = .fill_tier1_trade(import, fao_trade_import, trade_zero),
-      export = .fill_tier1_trade(export, fao_trade_export, trade_zero),
-      # Tier 2: DS-production residual, only for tradeable items
-      # (items that appear somewhere in FAOSTAT trade)
-      # Items eligible for tier 2 residual imputation: must appear in
-      # FAOSTAT/FishStat trade, and must not be ethanol (2659, use
-      # BACI/Comtrade instead) or raw sugar cane/beet (2536/2537, rarely
-      # traded -- FAOSTAT trade only).
-      is_tradeable = item_cbs_code %in%
-        tradeable_items &
-        !item_cbs_code %in% c(2659L, 2536L, 2537L),
-      has_reliable_anchor = !is.na(production) &
-        production > 0 &
-        domestic_supply > 0,
-      net_trade = domestic_supply -
-        dplyr::coalesce(production, 0),
-      import = dplyr::case_when(
-        !is.na(import) ~ import,
-        is_tradeable & has_reliable_anchor & net_trade > 0 ~ net_trade,
-        TRUE ~ 0
-      ),
-      export = dplyr::case_when(
-        !is.na(export) ~ export,
-        is_tradeable & has_reliable_anchor & net_trade < 0 ~ -net_trade,
-        TRUE ~ 0
-      ),
-      # NOTE: production is intentionally left as NA here so that
-      # .reestimate_domestic_supply() can impute it from the
-      # domestic-supply residual. Do not replace_na(production) before
-      # that call or the imputation branch becomes dead code (#142).
-      # A working zero for the calibration only: the source stock
-      # observations are parked before this stage and restored by
-      # .cbs_restore_accounts(), which publishes an unobserved one as NA.
-      stock_variation = tidyr::replace_na(stock_variation, 0)
-    ) |>
-    dplyr::select(
-      -fao_trade_import,
-      -fao_trade_export,
-      -is_tradeable,
-      -has_reliable_anchor,
-      -net_trade
-    ) |>
-    .reestimate_domestic_supply() |>
-    dplyr::mutate(
-      food = dplyr::if_else(
-        item_cbs_code == 2635,
-        domestic_supply,
-        food
+  na_imp2 <- is.na(imp)
+  na_exp2 <- is.na(exp)
+  has_na_imp <- any(na_imp2)
+  has_na_exp <- any(na_exp2)
+  if (has_na_imp || has_na_exp) {
+    if (is.null(tr)) {
+      if (has_na_imp) {
+        imp[na_imp2] <- 0
+      }
+      if (has_na_exp) {
+        exp[na_exp2] <- 0
+      }
+    } else {
+      is_tradeable <- (item_codes %in% tr$tradeable) &
+        !(item_codes %in% c(2659L, 2536L, 2537L))
+      anchor <- !prod_na & prod > 0 & ds_old > 0
+      eligible <- is_tradeable & anchor
+      net_trade <- ds_old - prod_zero
+      if (has_na_imp) {
+        imp[na_imp2] <- 0
+        t2_imp <- which(na_imp2 & eligible & net_trade > 0)
+        if (length(t2_imp) > 0L) {
+          imp[t2_imp] <- net_trade[t2_imp]
+        }
+      }
+      if (has_na_exp) {
+        exp[na_exp2] <- 0
+        t2_exp <- which(na_exp2 & eligible & net_trade < 0)
+        if (length(t2_exp) > 0L) {
+          exp[t2_exp] <- -net_trade[t2_exp]
+        }
+      }
+    }
+  }
+
+  # Re-estimate domestic supply, impute missing production (#142), close stock.
+  ds2 <- wide$food +
+    wide$feed +
+    wide$seed +
+    wide$other_uses +
+    wide$processing +
+    wide$processing_primary
+  net_bal1 <- prod_zero + imp - exp
+  net_bal2 <- net_bal1 - sv
+  ds3 <- data.table::fifelse(
+    !is.na(ds_old) & ds_old != 0,
+    ds_old,
+    data.table::fifelse(
+      !is.na(ds2) & ds2 != 0,
+      ds2,
+      data.table::fifelse(
+        net_bal1 > 0,
+        net_bal1,
+        data.table::fifelse(net_bal2 > 0, net_bal2, 0)
       )
-    ) |>
-    dplyr::select(
-      year,
-      area,
-      area_code,
-      item_cbs,
-      item_cbs_code,
-      domestic_supply,
-      production,
-      export,
-      import,
-      stock_variation,
-      food,
-      feed,
-      seed,
-      other_uses,
-      processing,
-      processing_primary
-    ) |>
-    tidyr::pivot_longer(
-      domestic_supply:processing_primary,
-      names_to = "element",
-      values_to = "value"
-    ) |>
-    .cbs_trade_sources(cbs_raw3, fao_trade_cbs, src_lookup, trade_zero)
+    )
+  )
+  if (any(prod_na)) {
+    prod_calc <- ds_old[prod_na] - imp[prod_na] + exp[prod_na] + sv[prod_na]
+    prod[prod_na] <- pmax(prod_calc, 0)
+  }
+  sv_out <- prod + imp - exp - ds3
+
+  food <- wide$food
+  tea <- which(item_codes == 2635)
+  if (length(tea) > 0L) {
+    food[tea] <- ds3[tea]
+  }
+
+  list(
+    domestic_supply = ds3,
+    production = prod,
+    export = exp,
+    import = imp,
+    stock_variation = sv_out,
+    food = food,
+    feed = wide$feed,
+    seed = wide$seed,
+    other_uses = wide$other_uses,
+    processing = wide$processing,
+    processing_primary = wide$processing_primary
+  )
+}
+
+.cbs_impute_provenance <- function(
+  wk,
+  cbs_raw3,
+  k_cbs,
+  src_lookup,
+  out_elems,
+  trade_state,
+  trade_zero
+) {
+  n_keys <- nrow(wk)
+  n_out <- length(out_elems) * n_keys
+  pos <- integer(0)
+  base_src <- NULL
+  base_flg <- NULL
+
+  if (is.null(src_lookup)) {
+    e_cbs <- data.table::chmatch(.subset2(cbs_raw3, "element"), out_elems)
+    all_keep <- !anyNA(e_cbs)
+    cbs_src <- .as_chr_col(cbs_raw3, "source")
+    cbs_flg <- .as_chr_col(cbs_raw3, "fao_flag")
+    if (all_keep) {
+      pos <- (e_cbs - 1L) * n_keys + k_cbs
+      base_src <- cbs_src
+      base_flg <- cbs_flg
+    } else {
+      keep <- which(!is.na(e_cbs))
+      if (length(keep) > 0L) {
+        pos <- (e_cbs[keep] - 1L) * n_keys + k_cbs[keep]
+        if (!is.null(cbs_src)) {
+          base_src <- cbs_src[keep]
+        }
+        if (!is.null(cbs_flg)) {
+          base_flg <- cbs_flg[keep]
+        }
+      }
+    }
+  } else if (nrow(src_lookup) > 0L) {
+    key3 <- c("year", "area_code", "item_cbs_code")
+    e_sl <- data.table::chmatch(.subset2(src_lookup, "element"), out_elems)
+    all_keep <- !anyNA(e_sl)
+    keep <- if (all_keep) NULL else which(!is.na(e_sl))
+    if (all_keep || length(keep) > 0L) {
+      sl_keys <- if (all_keep) {
+        data.table::data.table(
+          year = .subset2(src_lookup, "year"),
+          area_code = .subset2(src_lookup, "area_code"),
+          item_cbs_code = .subset2(src_lookup, "item_cbs_code")
+        )
+      } else {
+        data.table::data.table(
+          year = .subset2(src_lookup, "year")[keep],
+          area_code = .subset2(src_lookup, "area_code")[keep],
+          item_cbs_code = .subset2(src_lookup, "item_cbs_code")[keep]
+        )
+      }
+      k_sl <- wk[sl_keys, on = key3, which = TRUE]
+      rm(sl_keys)
+      all_hit <- !anyNA(k_sl)
+      sl_src <- .as_chr_col(src_lookup, "source")
+      sl_flg <- .as_chr_col(src_lookup, "fao_flag")
+      if (all_keep && all_hit) {
+        pos <- (e_sl - 1L) * n_keys + k_sl
+        base_src <- sl_src
+        base_flg <- sl_flg
+      } else {
+        hit <- if (all_hit) seq_along(k_sl) else which(!is.na(k_sl))
+        if (length(hit) > 0L) {
+          src_rows <- if (all_keep) hit else keep[hit]
+          pos <- (e_sl[src_rows] - 1L) * n_keys + k_sl[hit]
+          if (!is.null(sl_src)) {
+            base_src <- sl_src[src_rows]
+          }
+          if (!is.null(sl_flg)) {
+            base_flg <- sl_flg[src_rows]
+          }
+        }
+      }
+      rm(k_sl)
+    }
+  }
+
+  out_src <- rep(NA_character_, n_out)
+  out_flg <- rep(NA_character_, n_out)
+  if (length(pos) > 0L) {
+    if (!is.null(base_src)) {
+      out_src[pos] <- base_src
+    }
+    if (!is.null(base_flg)) {
+      out_flg[pos] <- base_flg
+    }
+  }
+  rm(pos, base_src, base_flg)
+
+  prefer_rec <- trade_zero == "prefer_record"
+  exp_patch <- .cbs_trade_source_patch(
+    trade_state$exp_before,
+    trade_state$exp_final,
+    trade_state$hit_exp,
+    trade_state$rec_exp_val,
+    trade_state$rec_exp_src,
+    trade_state$rec_exp_flg,
+    prefer_rec
+  )
+  if (!is.null(exp_patch)) {
+    idx <- (match("export", out_elems) - 1L) * n_keys + exp_patch$idx
+    out_src[idx] <- exp_patch$source
+    out_flg[idx] <- exp_patch$fao_flag
+  }
+
+  imp_patch <- .cbs_trade_source_patch(
+    trade_state$imp_before,
+    trade_state$imp_final,
+    trade_state$hit_imp,
+    trade_state$rec_imp_val,
+    trade_state$rec_imp_src,
+    trade_state$rec_imp_flg,
+    prefer_rec
+  )
+  if (!is.null(imp_patch)) {
+    idx <- (match("import", out_elems) - 1L) * n_keys + imp_patch$idx
+    out_src[idx] <- imp_patch$source
+    out_flg[idx] <- imp_patch$fao_flag
+  }
+
+  list(source = out_src, fao_flag = out_flg)
+}
+
+.cbs_trade_source_patch <- function(
+  before_val,
+  final_val,
+  hit,
+  rec_val,
+  rec_src,
+  rec_flg,
+  prefer_rec
+) {
+  changed <- which(is.na(before_val) | (prefer_rec & hit))
+  if (length(changed) == 0L) {
+    return(NULL)
+  }
+  fv <- final_val[changed]
+  if (is.null(rec_val)) {
+    src <- data.table::fifelse(
+      !is.na(fv) & fv > 0,
+      "trade_balance_residual",
+      "trade_default_zero"
+    )
+    return(list(
+      idx = changed,
+      source = src,
+      fao_flag = rep(NA_character_, length(changed))
+    ))
+  }
+  has_rec <- !is.na(rec_val[changed])
+  src <- data.table::fifelse(
+    has_rec,
+    rec_src[changed],
+    data.table::fifelse(
+      !is.na(fv) & fv > 0,
+      "trade_balance_residual",
+      "trade_default_zero"
+    )
+  )
+  flg <- data.table::fifelse(has_rec, rec_flg[changed], NA_character_)
+  list(idx = changed, source = src, fao_flag = flg)
+}
+
+.as_chr_col <- function(df, col) {
+  if (!col %in% names(df)) {
+    return(NULL)
+  }
+  x <- .subset2(df, col)
+  if (is.character(x)) x else as.character(x)
+}
+
+.zero_na <- function(x) {
+  if (anyNA(x)) {
+    x[is.na(x)] <- 0
+  }
+  x
 }
 
 .reestimate_domestic_supply <- function(df) {
-  df |>
-    dplyr::mutate(
-      ds2 = rowSums(
-        dplyr::pick(
-          food,
-          feed,
-          seed,
-          other_uses,
-          processing,
-          processing_primary
-        ),
-        na.rm = TRUE
-      ),
-      # A missing production counts as zero here, not as unknown. These two
-      # residuals are the last resort for a row that reports neither a
-      # domestic supply nor a destiny, and `production` is deliberately still
-      # NA at this point so the imputation below can derive it (#142). Reading
-      # it raw made both residuals NA, and `dplyr::if_else(NA, ...)` is NA, so
-      # `ds3` and `stock_variation` came out NA and the row was dropped
-      # downstream by the `value != 0` filters instead of balancing (#762).
-      net_bal1 = dplyr::coalesce(production, 0) + import - export,
-      net_bal2 = dplyr::coalesce(production, 0) +
-        import -
-        export -
-        stock_variation,
-      ds3 = dplyr::if_else(
-        !is.na(domestic_supply) & domestic_supply != 0,
-        domestic_supply,
-        dplyr::if_else(
-          !is.na(ds2) & ds2 != 0,
-          ds2,
-          dplyr::if_else(
-            net_bal1 > 0,
-            net_bal1,
-            dplyr::if_else(net_bal2 > 0, net_bal2, 0)
-          )
-        )
-      ),
-      # Stock variation is an addition here, in every source: the old FAO
-      # domains are sign-normalised on read (.normalise_fao_stock_sign()).
-      # So production + import - export - stock_variation = domestic_supply
-      # gives production = domestic_supply - import + export +
-      # stock_variation (whep#412).
-      prod_calc = domestic_supply -
-        import +
-        export +
-        stock_variation,
-      production = dplyr::if_else(
-        is.na(production),
-        pmax(prod_calc, 0),
-        production
-      ),
-      # The working balance closes on stock. A supplied stock change is not
-      # lost to it: .cbs_restore_accounts() puts the source observation back
-      # on the published balance (whep#412).
-      stock_variation = production + import - export - ds3,
-      domestic_supply = ds3
-    ) |>
-    dplyr::select(
-      -ds2,
-      -net_bal1,
-      -net_bal2,
-      -prod_calc,
-      -ds3
+  ds_old <- .subset2(df, "domestic_supply")
+  prod <- .subset2(df, "production")
+  imp <- .subset2(df, "import")
+  exp <- .subset2(df, "export")
+  sv <- .subset2(df, "stock_variation")
+
+  ds2 <- .zero_na(.subset2(df, "food")) +
+    .zero_na(.subset2(df, "feed")) +
+    .zero_na(.subset2(df, "seed")) +
+    .zero_na(.subset2(df, "other_uses")) +
+    .zero_na(.subset2(df, "processing")) +
+    .zero_na(.subset2(df, "processing_primary"))
+
+  prod_zero <- .zero_na(prod)
+  net_bal1 <- prod_zero + imp - exp
+  net_bal2 <- net_bal1 - sv
+  ds3 <- data.table::fifelse(
+    !is.na(ds_old) & ds_old != 0,
+    ds_old,
+    data.table::fifelse(
+      !is.na(ds2) & ds2 != 0,
+      ds2,
+      data.table::fifelse(
+        net_bal1 > 0,
+        net_bal1,
+        data.table::fifelse(net_bal2 > 0, net_bal2, 0)
+      )
     )
+  )
+
+  prod_na <- is.na(prod)
+  if (any(prod_na)) {
+    prod_calc <- ds_old[prod_na] - imp[prod_na] + exp[prod_na] + sv[prod_na]
+    prod[prod_na] <- pmax(prod_calc, 0)
+  }
+
+  out <- if (data.table::is.data.table(df)) data.table::copy(df) else df
+  out[["production"]] <- prod
+  out[["stock_variation"]] <- prod + imp - exp - ds3
+  out[["domestic_supply"]] <- ds3
+  out
 }

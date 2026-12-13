@@ -20,10 +20,10 @@
 # The result is the identity DM(feed) / FM(feed) for each CBS row, not a new
 # coefficient.
 
-# Per `(year, area_code, item_cbs_code)` dry-matter content of the residue feed
-# element, `area_code` being the CBS polity bucket. `residues` is the output of
-# `get_primary_residues()`, which carries both the fresh `value` and its
-# `value_dm`.
+# Per `(year, polity_code, item_cbs_code)` dry-matter content of the residue
+# feed element. `residues` is the output of `get_primary_residues()`, carrying
+# both the fresh `value` and its `value_dm`. Legacy `(area_code, year)` frames
+# are resolved once at Boundary 1 via `.ensure_polity_key()`.
 .residue_feed_kgdm <- function(residues, feed_items = c(2105L, 2106L)) {
   if (!rlang::has_name(residues, "value_dm")) {
     cli::cli_abort(
@@ -34,19 +34,28 @@
       class = "whep_residue_no_dry_matter"
     )
   }
-  geo_col <- .geo_key_col(residues)
+  residues <- .ensure_residue_dm_polity(residues)
   feed <- residues |>
+    dplyr::select(
+      "year",
+      "polity_code",
+      "item_cbs_code_crop",
+      "item_cbs_code_residue",
+      "value",
+      "value_dm"
+    ) |>
     dplyr::filter(
       as.integer(.data$item_cbs_code_residue) %in% feed_items,
-      !is.na(.data[[geo_col]])
+      !is.na(.data$polity_code)
     )
   if (nrow(feed) == 0L) {
-    return(.empty_residue_kgdm(geo_col))
+    return(.empty_residue_kgdm())
   }
   split_feed <- feed |>
     .residue_recovered_split(warn = FALSE) |>
     dplyr::mutate(
       year = as.integer(.data$year),
+      polity_code = as.character(.data$polity_code),
       item_cbs_code = as.integer(.data$item_cbs_code_residue),
       # `feed_dm_t` is named for dry matter but carries the pin's fresh mass:
       # the destiny rates are unitless, so the split keeps the input's unit.
@@ -55,87 +64,72 @@
     ) |>
     dplyr::select(
       "year",
-      dplyr::all_of(geo_col),
+      "polity_code",
       "item_cbs_code",
       "feed_fm_t",
       "feed_true_dm_t"
     ) |>
     dplyr::filter(.data$feed_fm_t > 0)
-  if (identical(geo_col, "polity_code")) {
-    dt <- data.table::as.data.table(split_feed)
-    agg <- dt[,
-      .(
-        feed_fm_t = sum(feed_fm_t),
-        feed_true_dm_t = sum(feed_true_dm_t)
-      ),
-      by = c("year", "polity_code", "item_cbs_code")
-    ]
-    return(
-      agg |>
-        tibble::as_tibble() |>
-        dplyr::transmute(
-          year = as.integer(.data$year),
-          polity_code = as.character(.data$polity_code),
-          item_cbs_code = as.integer(.data$item_cbs_code),
-          residue_kgdm_kgfm = .data$feed_true_dm_t / .data$feed_fm_t
-        ) |>
-        dplyr::filter(!is.na(.data$residue_kgdm_kgfm))
-    )
+  if (nrow(split_feed) == 0L) {
+    return(.empty_residue_kgdm())
   }
-  split_feed |>
-    dplyr::mutate(area_code = as.integer(.data$area_code)) |>
-    .sum_residue_feed_to_polity()
-}
-
-# Sum the per-crop feed onto the CBS polity bucket, as `.read_crop_residues()`
-# does for the balance itself, so each content row keys onto exactly one CBS
-# row. A bucket whose crops include one without a dry-matter content gets no
-# row: its CBS feed then reaches `.apply_residue_kgdm()` unmatched and is
-# reported there.
-.sum_residue_feed_to_polity <- function(feed) {
-  dt <- .add_polity_columns_dt(
-    data.table::as.data.table(feed),
-    code_col = "area_code",
-    year_col = "year",
-    include_unmapped = FALSE
-  )
-  dt <- dt[!is.na(polity_code)]
-  dt[,
+  dt <- data.table::as.data.table(split_feed)
+  agg <- dt[,
     .(
       feed_fm_t = sum(feed_fm_t),
       feed_true_dm_t = sum(feed_true_dm_t)
     ),
-    by = c("year", "polity_area_code", "item_cbs_code")
-  ] |>
+    by = c("year", "polity_code", "item_cbs_code")
+  ]
+  agg |>
     tibble::as_tibble() |>
     dplyr::transmute(
       year = as.integer(.data$year),
-      area_code = as.integer(.data$polity_area_code),
+      polity_code = as.character(.data$polity_code),
       item_cbs_code = as.integer(.data$item_cbs_code),
       residue_kgdm_kgfm = .data$feed_true_dm_t / .data$feed_fm_t
     ) |>
     dplyr::filter(!is.na(.data$residue_kgdm_kgfm))
 }
 
-.empty_residue_kgdm <- function(geo_col = "area_code") {
-  empty_geo <- if (identical(geo_col, "polity_code")) {
-    character()
-  } else {
-    integer()
-  }
-  tibble::as_tibble(c(
-    list(year = integer()),
-    rlang::set_names(list(empty_geo), geo_col),
-    list(
-      item_cbs_code = integer(),
-      residue_kgdm_kgfm = numeric()
-    )
-  ))
+# Boundary-1 territorial key normaliser for residue dry-matter tables: trusts
+# populated `polity_code` / `reporting_polity_code`, resolves legacy
+# `(area_code, year)` once via `.ensure_polity_key()`, and allows all-NA
+# unresolved `polity_code` frames through so missing keys filter out cleanly.
+.ensure_residue_dm_polity <- function(df) {
+  tryCatch(
+    .ensure_polity_key(df),
+    whep_missing_polity_key = function(e) {
+      if (is.data.frame(df) && rlang::has_name(df, "polity_code")) {
+        .validate_polity_key_vec(df$polity_code, "polity_code")
+        return(df)
+      }
+      if (is.data.frame(df) && rlang::has_name(df, "reporting_polity_code")) {
+        .validate_polity_key_vec(
+          df$reporting_polity_code,
+          "reporting_polity_code"
+        )
+        out <- tibble::as_tibble(df)
+        out$polity_code <- out$reporting_polity_code
+        return(out)
+      }
+      rlang::cnd_signal(e)
+    }
+  )
+}
+
+.empty_residue_kgdm <- function() {
+  tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    residue_kgdm_kgfm = numeric()
+  )
 }
 
 # Replace the item-level dry-matter content of the residue rows with their own
-# crop-mix content, where one is supplied. `x` carries `year`, `area_code`
-# (or `polity_code`), `item_cbs_code` and `product_kgdm_kgfm`.
+# crop-mix content, where one is supplied. `x` carries `year`, `polity_code`
+# (or a Boundary-1 resolvable key), `item_cbs_code` and `product_kgdm_kgfm`.
 # `residue_kgdm = NULL` leaves `x` untouched: a caller that supplies no residue
 # table has no residue crop mix to apply, which is the case only for hand-built
 # fixtures.
@@ -147,31 +141,25 @@
   if (is.null(residue_kgdm)) {
     return(x)
   }
-  geo_col <- .geo_key_col(x)
-  if (!rlang::has_name(residue_kgdm, geo_col)) {
-    geo_col <- .geo_key_col(residue_kgdm)
-  }
-  cast_geo <- if (identical(geo_col, "polity_code")) {
-    as.character
-  } else {
-    as.integer
-  }
+  x_pol <- .ensure_residue_dm_polity(x)$polity_code
+  kgdm_keyed <- .ensure_residue_dm_polity(residue_kgdm)
   out <- x |>
     dplyr::mutate(
       .year = as.integer(.data$year),
-      .geo_key = cast_geo(.data[[geo_col]]),
+      .polity_key = as.character(x_pol),
       .item_cbs_code = as.integer(.data$item_cbs_code)
     ) |>
     dplyr::left_join(
-      residue_kgdm |>
+      kgdm_keyed |>
         dplyr::transmute(
           .year = as.integer(.data$year),
-          .geo_key = cast_geo(.data[[geo_col]]),
+          .polity_key = as.character(.data$polity_code),
           .item_cbs_code = as.integer(.data$item_cbs_code),
           residue_kgdm_kgfm = .data$residue_kgdm_kgfm
         ),
-      by = c(".year", ".geo_key", ".item_cbs_code"),
-      relationship = "many-to-one"
+      by = c(".year", ".polity_key", ".item_cbs_code"),
+      relationship = "many-to-one",
+      na_matches = "never"
     )
   if (!is.null(mass_col)) {
     .warn_residue_kgdm_gap(out, mass_col)
@@ -185,7 +173,7 @@
     ) |>
     dplyr::select(
       -".year",
-      -".geo_key",
+      -".polity_key",
       -".item_cbs_code",
       -"residue_kgdm_kgfm"
     )

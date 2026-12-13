@@ -405,3 +405,99 @@ test_that("without product codes only the designated product is tagged", {
   expect_equal(nrow(result), 1L)
   expect_false(rlang::has_name(result, "milk_yield_kg_day"))
 })
+
+test_that("prepare_livestock_emissions runs purely on polity_code with yields", {
+  # Multi-polity milk AND meat yields with zero area_code column. Regression for
+  # .meat_to_weight_gain() previously dropping polity_code and causing
+  # cross-polity yield fan-out.
+  pol_data <- tibble::tribble(
+    ~item_cbs_code, ~unit,    ~value, ~year, ~polity_code,    ~live_anim_code, ~item_prod_code,
+    960L,           "heads",  1000,   2020L, "AUS-1901-2025", NA_character_,   "960",
+    960L,           "t_head", 6.0,    2020L, "AUS-1901-2025", "960",           "882",
+    961L,           "heads",  2000,   2020L, "AUS-1901-2025", NA_character_,   "961",
+    961L,           "t_head", 0.25,   2020L, "AUS-1901-2025", "961",           "867",
+    960L,           "heads",  500,    2020L, "IND-1949-2025", NA_character_,   "960",
+    960L,           "t_head", 2.0,    2020L, "IND-1949-2025", "960",           "882",
+    961L,           "heads",  1500,   2020L, "IND-1949-2025", NA_character_,   "961",
+    961L,           "t_head", 0.15,   2020L, "IND-1949-2025", "961",           "867"
+  )
+  area_map <- c("AUS-1901-2025" = 10L, "IND-1949-2025" = 100L)
+  area_data <- pol_data |>
+    dplyr::mutate(area_code = unname(area_map[.data$polity_code])) |>
+    dplyr::select(-"polity_code")
+
+  res_pol <- prepare_livestock_emissions(pol_data) |>
+    dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+  res_area <- prepare_livestock_emissions(area_data) |>
+    dplyr::mutate(
+      polity_code = ifelse(
+        .data$area_code == 10L,
+        "AUS-1901-2025",
+        "IND-1949-2025"
+      )
+    ) |>
+    dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+
+  expect_false("area_code" %in% names(res_pol))
+  expect_equal(nrow(res_pol), 4L)
+  expect_equal(res_pol$iso3, c("AUS", "AUS", "IND", "IND"))
+  expect_equal(res_pol$milk_yield_kg_day, res_area$milk_yield_kg_day)
+  expect_equal(res_pol$weight_gain_kg_day, res_area$weight_gain_kg_day)
+
+  # Cohort expansion on pure polity_code matches area_code numerically.
+  coh_pol <- prepare_livestock_emissions(pol_data, expand_cohorts = TRUE) |>
+    dplyr::arrange(
+      .data$polity_code,
+      .data$item_cbs_code,
+      .data$system,
+      .data$cohort
+    )
+  coh_area <- prepare_livestock_emissions(area_data, expand_cohorts = TRUE) |>
+    dplyr::mutate(
+      polity_code = ifelse(
+        .data$area_code == 10L,
+        "AUS-1901-2025",
+        "IND-1949-2025"
+      )
+    ) |>
+    dplyr::arrange(
+      .data$polity_code,
+      .data$item_cbs_code,
+      .data$system,
+      .data$cohort
+    )
+  expect_false("area_code" %in% names(coh_pol))
+  expect_equal(coh_pol$cohort_heads, coh_area$cohort_heads, tolerance = 1e-12)
+  expect_equal(
+    coh_pol$weight_gain_kg_day,
+    coh_area$weight_gain_kg_day,
+    tolerance = 1e-12
+  )
+
+  # Boundary-1 promotion of reporting_polity_code without area_code.
+  rep_data <- dplyr::rename(pol_data, reporting_polity_code = "polity_code")
+  res_rep <- prepare_livestock_emissions(rep_data) |>
+    dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+  expect_false("area_code" %in% names(res_rep))
+  expect_equal(res_rep$iso3, res_pol$iso3)
+  expect_equal(res_rep$weight_gain_kg_day, res_pol$weight_gain_kg_day)
+
+  # Direct regression for .meat_to_weight_gain(): preserves polity_code and
+  # reporting_polity_code with zero area_code column.
+  animals <- tibble::tribble(~item_cbs_code, ~item_cbs, 961L, "Cattle, non-dairy")
+  meat_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~reporting_polity_code, ~item_cbs_code, ~meat_yield_t_head,
+    2020L, "AUS-1901-2025", "AUS-1901-2025",        961L,           0.25,
+    2020L, "IND-1949-2025", "IND-1949-2025",        961L,           0.15
+  )
+  wg <- whep:::.meat_to_weight_gain(meat_pol, animals)
+  expect_true(all(c("polity_code", "reporting_polity_code") %in% names(wg)))
+  expect_false("area_code" %in% names(wg))
+  expect_equal(wg$polity_code, c("AUS-1901-2025", "IND-1949-2025"))
+  expect_equal(wg$reporting_polity_code, c("AUS-1901-2025", "IND-1949-2025"))
+  expect_equal(
+    wg$weight_gain_kg_day,
+    (c(250, 150) / 0.55 - 40) / 547.5,
+    tolerance = 1e-12
+  )
+})

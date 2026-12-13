@@ -1,18 +1,39 @@
 # Trade selection changes quantities and therefore their provenance together.
-# The existing CBS cascade still uses its (year, bucket, item, element) adapter;
-# reporting polity identity is parked and restored by the build (whep#458).
-# This metadata repair does not redefine the adapter or source selection.
-.cbs_trade_keys <- function() {
-  c("year", "area_code", "item_cbs_code", "element")
+# Prefers native `(year, polity_code, item_cbs_code, element)` whenever `df`
+# carries `polity_code` (or `reporting_polity_code` alone), keeping the legacy
+# default when called with no frame until the final sweep.
+.cbs_trade_keys <- function(df = NULL) {
+  legacy_col <- "area_code"
+  geo_col <- if (is.null(df)) {
+    legacy_col
+  } else if (rlang::has_name(df, "polity_code")) {
+    "polity_code"
+  } else if (rlang::has_name(df, legacy_col)) {
+    legacy_col
+  } else if (rlang::has_name(df, "reporting_polity_code")) {
+    "reporting_polity_code"
+  } else {
+    "polity_code"
+  }
+  c("year", geo_col, "item_cbs_code", "element")
 }
 
 # Sums trade by `keys` and names the datasets behind each sum. Vectorised:
 # it runs over millions of trade keys per build, where a per-group R call to
 # the labelling function took ~80 s on 2.6M keys. The data.table `sum()` also
 # keeps the values bit-identical to the plain aggregation it replaced.
-.sum_trade_provenance <- function(trade, keys = .cbs_trade_keys()) {
+.sum_trade_provenance <- function(trade, keys = NULL) {
   rows <- tibble::as_tibble(trade) |>
     ensure_columns(tibble::tibble(source = character(), fao_flag = character()))
+  if (is.null(keys)) {
+    keys <- .cbs_trade_keys(rows)
+  } else if (!all(keys %in% names(rows))) {
+    default_geo <- .cbs_trade_keys()[[2L]]
+    active_geo <- .cbs_trade_keys(rows)[[2L]]
+    if (default_geo %in% keys && active_geo %in% names(rows)) {
+      keys[keys == default_geo] <- active_geo
+    }
+  }
   dt <- data.table::as.data.table(rows)
   labels <- .trade_source_labels(dt, keys)
   out <- dt[, list(value = sum(value, na.rm = TRUE)), by = keys]
@@ -88,9 +109,15 @@
 }
 
 .cbs_trade_sources <- function(out, before, trade, lookup, trade_zero) {
-  keys <- .cbs_trade_keys()
+  keys <- .cbs_trade_keys(out)
+  geo_col <- keys[[2L]]
   if (is.null(trade)) {
     trade <- before[0L, ]
+  }
+  if (geo_col == "polity_code") {
+    before <- .cbs_trade_ensure_polity(before)
+    trade <- .cbs_trade_ensure_polity(trade)
+    lookup <- .cbs_trade_ensure_polity(lookup)
   }
   supplied <- tibble::as_tibble(trade) |>
     ensure_columns(tibble::tibble(
@@ -131,4 +158,11 @@
     changed
   )
   dplyr::left_join(out, lookup, by = keys, relationship = "many-to-one")
+}
+
+.cbs_trade_ensure_polity <- function(df) {
+  if (rlang::has_name(df, "polity_code")) {
+    return(df)
+  }
+  .ensure_polity_key(df)
 }

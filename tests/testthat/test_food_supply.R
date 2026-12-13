@@ -200,7 +200,7 @@ testthat::test_that("an area with food but no population is named, not silent", 
   )
   testthat::expect_warning(
     out <- whep::build_food_supply(data = .food_data(cbs)),
-    "Bhutan \\(18, 1 area-year\\)"
+    "Bhutan \\(BTN-1800-2025, 1 polity-year\\)"
   )
   # Reported AND still dropped: the warning is about visibility, and does not
   # invent a denominator.
@@ -553,28 +553,43 @@ testthat::test_that("wheat food protein is on the flour basis (#796)", {
 
 testthat::test_that("faostat_fbs reads the Grand Total from the pins", {
   out <- .fbs413_build()
-  spain_2000 <- dplyr::filter(out, area_code == 203L, year == 2000L)
+  testthat::expect_false("area_code" %in% names(out))
+  spain_2000 <- dplyr::filter(
+    out,
+    .data$polity_code == "ESP-1800-2025",
+    .data$year == 2000L
+  )
   testthat::expect_equal(spain_2000$protein_g_cap_day, 112.25)
   testthat::expect_equal(spain_2000$energy_kcal_cap_day, 3360)
   testthat::expect_equal(spain_2000$population, 40283 * 1000)
   testthat::expect_true(all(out$method_food_supply == "faostat_fbs"))
   testthat::expect_true(all(is.na(out$method_protein_basis)))
-  testthat::expect_equal(anyDuplicated(out[c("year", "area_code")]), 0L)
+  testthat::expect_equal(anyDuplicated(out[c("year", "polity_code")]), 0L)
 })
 
 testthat::test_that("faostat_fbs prefers the new vintage in an overlap", {
   spain_2010 <- .fbs413_build() |>
-    dplyr::filter(area_code == 203L, year == 2010L)
+    dplyr::filter(.data$polity_code == "ESP-1800-2025", .data$year == 2010L)
   testthat::expect_equal(nrow(spain_2010), 1L)
   testthat::expect_equal(spain_2010$protein_g_cap_day, 109.69)
   testthat::expect_equal(spain_2010$population, 46840.47 * 1000)
 })
 
 testthat::test_that("faostat_fbs drops the China and World aggregates", {
-  in_2000 <- dplyr::filter(.fbs413_build(), year == 2000L)
+  in_2000 <- dplyr::filter(.fbs413_build(), .data$year == 2000L)
   # Spain plus the four China members, and nothing else: the 351 aggregate
-  # (#939) and World (5000) are not areas.
+  # (#939) and World (5000) are not polities.
   testthat::expect_equal(nrow(in_2000), 5L)
+  testthat::expect_setequal(
+    in_2000$polity_code,
+    c(
+      "CHN-1950-2025",
+      "ESP-1800-2025",
+      "HKG-1898-2025",
+      "MAC-1800-2025",
+      "TWN-1945-2025"
+    )
+  )
   members <- (1280429 + 6835 + 432 + 21935) * 1000
   testthat::expect_equal(sum(in_2000$population), members + 40283 * 1000)
   testthat::expect_message(
@@ -591,9 +606,9 @@ testthat::test_that("faostat_fbs population agrees with read_fbs_population", {
   supply <- .fbs413_build()
   pop <- suppressMessages(whep::read_fbs_population(data = data))
   joined <- dplyr::inner_join(
-    dplyr::select(supply, "year", "area_code", "population"),
-    dplyr::select(pop, "year", "area_code", population_ref = "population"),
-    by = c("year", "area_code")
+    dplyr::select(supply, "year", "polity_code", "population"),
+    dplyr::select(pop, "year", "polity_code", population_ref = "population"),
+    by = c("year", "polity_code")
   )
   testthat::expect_equal(nrow(joined), nrow(supply))
   testthat::expect_equal(nrow(joined), nrow(pop))
@@ -602,7 +617,7 @@ testthat::test_that("faostat_fbs population agrees with read_fbs_population", {
 
 testthat::test_that("faostat_fbs keeps unfolded Sudan and South Sudan separate", {
   # With buckets unfolded (#680), 276 Sudan and 277 South Sudan stay separate
-  # reporting areas in 2015 instead of folding into 206.
+  # polities in 2015 instead of folding into 206.
   shared <- tibble::tribble(
     ~`Area Code`, ~`Item Code`, ~`Element Code`, ~Year, ~Value,
     276L,         2501L,        511L,            2015L, 30000,
@@ -612,9 +627,10 @@ testthat::test_that("faostat_fbs keeps unfolded Sudan and South Sudan separate",
     277L,         2901L,        664L,            2015L, 2000,
     277L,         2901L,        674L,            2015L, 50
   )
-  out <- dplyr::filter(.fbs413_build(new = shared), year == 2015L) |>
-    dplyr::arrange(.data$area_code)
-  testthat::expect_equal(out$area_code, c(276L, 277L))
+  out <- dplyr::filter(.fbs413_build(new = shared), .data$year == 2015L) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_false("area_code" %in% names(out))
+  testthat::expect_equal(out$polity_code, c("SDN-2011-2025", "SSD-2011-2025"))
   testthat::expect_equal(out$population, c(30000, 10000) * 1000)
   testthat::expect_equal(out$protein_g_cap_day, c(70, 50))
   testthat::expect_equal(out$energy_kcal_cap_day, c(2400, 2000))
@@ -701,4 +717,26 @@ testthat::test_that("build_food_supply preserves exact totals on polity_code-onl
   testthat::expect_false("area_code" %in% names(fbs_out))
   testthat::expect_equal(fbs_out$polity_code, "ESP-1800-2025")
   testthat::expect_equal(fbs_out$protein_g_cap_day, 95)
+
+  # Mixed Boundary-1 inputs (polity_code cbs_food + legacy area_code population)
+  # converge onto native (polity_code, year) with identical totals.
+  out_mixed <- whep::build_food_supply(
+    data = list(cbs_food = cbs_pol, population = pop_area)
+  )
+  testthat::expect_false("area_code" %in% names(out_mixed))
+  testthat::expect_equal(
+    dplyr::arrange(out_mixed, .data$polity_code)$protein_g_cap_day,
+    dplyr::arrange(out_pol, .data$polity_code)$protein_g_cap_day
+  )
+
+  # Missing both polity_code and area_code aborts cleanly at Boundary 1.
+  testthat::expect_error(
+    whep::build_food_supply(
+      data = list(
+        cbs_food = dplyr::select(cbs_pol, -"polity_code"),
+        population = pop_pol
+      )
+    ),
+    class = "whep_missing_polity_key"
+  )
 })

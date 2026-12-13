@@ -42,20 +42,24 @@ reference:
   desc: >
     Empirical observation reliability, precision-weighted multi-source pooling,
     Step 0 missingness classification, 1D hierarchical state-space panel
-    imputation, source splicing, masking benchmarks, conformal uncertainty
-    calibration, and exact bounded Stone-Byron balance reconciliation.
+    imputation, hierarchical donor-share imputation, multi-source overlap
+    splicing, masking benchmarks, conformal uncertainty calibration, and exact
+    bounded Stone-Byron balance reconciliation.
   contents:
   - default_flag_reliability
   - estimate_source_reliability
   - pool_sources_precision
   - classify_panel_cells
   - impute_whep_panel
+  - fill_donor_share
   - splice_panel_sources
+  - splice_panel_series
   - benchmark_panel_model
   - calibrate_panel_sd
   - reconcile_balance_block
   - reconcile_balance_multi
   - reconcile_cbs_balances
+  - reconcile_trade_matrix
 
 - title: Spatialization
   desc: >

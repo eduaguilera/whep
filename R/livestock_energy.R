@@ -15,12 +15,12 @@
 #' the species pregnancy fraction (IPCC 2019 Vol 4 Ch 10, pp. 10.18 and
 #' 10.28). Beef breeding cows (`"Adult Female"` of non-dairy cattle) take the
 #' "Pregnant, %" of the IPCC 2019 Table 10A.2 "Mature Females" row for their
-#' IPCC region, resolved from `iso3` or `area_code`. A cohort of `NA` or
+#' IPCC region, resolved from `polity_code` or `iso3`. A cohort of `NA` or
 #' `"All"` is a whole-herd row and keeps both species defaults. Any other
 #' cohort label aborts. Values the caller supplies are kept.
 #'
 #' @param data A dataframe with columns `species`, `cohort`, `heads`,
-#'   and optionally `iso3`. Optional production columns: `weight`,
+#'   and optionally `polity_code` or `iso3`. Optional production columns: `weight`,
 #'   `milk_yield_kg_day`, `fat_percent`, `weight_gain_kg_day`,
 #'   `work_hours_day`, `work_coef`, `cfi`, `pregnant_fraction`,
 #'   `temperature_c`, `diet_quality`, `grazing_distance_km`, `system`.
@@ -412,7 +412,7 @@ estimate_energy_demand <- function(
     )
 
   if (.has_gleam_region_key(data)) {
-    data$gleam_region <- .gleam_region_of(data)
+    data$gleam_region <- .gleam_region_of(.energy_region_frame(data))
     data <- data |>
       dplyr::left_join(
         gleam_animal_weights |>
@@ -450,6 +450,28 @@ estimate_energy_demand <- function(
         weight = dplyr::coalesce(weight, weight_kg_global)
       ) |>
       dplyr::select(-dplyr::any_of("weight_kg_global"))
+  }
+  data
+}
+
+#' Resolve territorial keys onto native `polity_code` at Boundary 1 for
+#' regional GLEAM/IPCC lookups without mutating the caller's output schema.
+#' @noRd
+.energy_region_frame <- function(data) {
+  if (
+    .has_populated_polity_key(data, "polity_code") ||
+      .has_populated_polity_key(data, "reporting_polity_code")
+  ) {
+    return(.ensure_polity_key(data))
+  }
+  if (rlang::has_name(data, "year") && .has_gleam_region_key(data)) {
+    resolved <- tryCatch(
+      .ensure_polity_key(data),
+      error = function(e) NULL
+    )
+    if (!is.null(resolved)) {
+      return(resolved)
+    }
   }
   data
 }
@@ -631,7 +653,7 @@ estimate_energy_demand <- function(
   )
   region <- rep(NA_character_, nrow(data))
   if (nrow(data) > 0 && .has_gleam_region_key(data)) {
-    region <- .add_ipcc_region(data)$region
+    region <- .add_ipcc_region(.energy_region_frame(data))$region
   }
   row <- match(region, rates$ipcc_region)
   global <- mean(rates$rate[!rates$assumed])

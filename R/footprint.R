@@ -156,6 +156,11 @@ compute_footprint <- function(
   if (!rlang::is_bool(report_conservation)) {
     cli::cli_abort("{.arg report_conservation} must be `TRUE` or `FALSE`.")
   }
+  key_col <- .fp_label_key(labels)
+  labels <- .fp_normalize_labels(labels, key_col)
+  if (!is.null(fd_labels)) {
+    fd_labels <- .fp_normalize_labels(fd_labels, key_col)
+  }
   n_fd <- ncol(y_mat)
   n_ext <- sum(extensions != 0)
 
@@ -285,14 +290,23 @@ compute_footprint <- function(
 # --- FABIO-style per-item footprint ---
 
 .fp_label_key <- function(labels) {
+  if (!is.data.frame(labels) || rlang::has_name(labels, "polity_code")) {
+    return("polity_code")
+  }
   if (
-    is.data.frame(labels) &&
-      rlang::has_name(labels, "polity_code") &&
+    rlang::has_name(labels, "reporting_polity_code") &&
       !rlang::has_name(labels, "area_code")
   ) {
     return("polity_code")
   }
   "area_code"
+}
+
+.fp_normalize_labels <- function(labels, key_col) {
+  if (!identical(key_col, "polity_code")) {
+    return(labels)
+  }
+  .ensure_polity_key(labels)
 }
 
 .add_role_polity_meta <- function(table, labels, role) {
@@ -378,7 +392,7 @@ compute_footprint <- function(
   label_item_idx,
   consumer_area,
   fd_col,
-  key_col = "area_code"
+  key_col = "polity_code"
 ) {
   y_vec <- as.numeric(y_vec)
   nz <- which(y_vec != 0)
@@ -424,7 +438,7 @@ compute_footprint <- function(
   items,
   consumer_area,
   fd_col,
-  key_col = "area_code"
+  key_col = "polity_code"
 ) {
   fp_mat <- Matrix::drop0(
     methods::as(fp_mat, "CsparseMatrix")
@@ -440,7 +454,7 @@ compute_footprint <- function(
 
   if (identical(key_col, "polity_code")) {
     return(tibble::tibble(
-      origin_polity_code = as.character(labels$polity_code[sp$i[keep]]),
+      origin_polity_code = as.character(labels[[key_col]][sp$i[keep]]),
       origin_item = as.integer(labels$item_cbs_code[sp$i[keep]]),
       target_polity_code = as.character(consumer_area),
       target_item = as.integer(items[sp$j[keep]]),
@@ -450,7 +464,7 @@ compute_footprint <- function(
   }
 
   tibble::tibble(
-    origin_area = as.integer(labels$area_code[sp$i[keep]]),
+    origin_area = as.integer(labels[[key_col]][sp$i[keep]]),
     origin_item = as.integer(labels$item_cbs_code[sp$i[keep]]),
     target_area = as.integer(consumer_area),
     target_item = as.integer(items[sp$j[keep]]),
@@ -492,7 +506,7 @@ compute_footprint <- function(
   fp_mat,
   labels,
   target_labs,
-  key_col = "area_code"
+  key_col = "polity_code"
 ) {
   fp_mat <- Matrix::drop0(
     methods::as(fp_mat, "CsparseMatrix")
@@ -508,18 +522,18 @@ compute_footprint <- function(
 
   if (identical(key_col, "polity_code")) {
     return(tibble::tibble(
-      origin_polity_code = as.character(labels$polity_code[sp$i[keep]]),
+      origin_polity_code = as.character(labels[[key_col]][sp$i[keep]]),
       origin_item = as.integer(labels$item_cbs_code[sp$i[keep]]),
-      target_polity_code = as.character(target_labs$polity_code[sp$j[keep]]),
+      target_polity_code = as.character(target_labs[[key_col]][sp$j[keep]]),
       target_item = as.integer(target_labs$item_cbs_code[sp$j[keep]]),
       value = sp$x[keep]
     ))
   }
 
   tibble::tibble(
-    origin_area = as.integer(labels$area_code[sp$i[keep]]),
+    origin_area = as.integer(labels[[key_col]][sp$i[keep]]),
     origin_item = as.integer(labels$item_cbs_code[sp$i[keep]]),
-    target_area = as.integer(target_labs$area_code[sp$j[keep]]),
+    target_area = as.integer(target_labs[[key_col]][sp$j[keep]]),
     target_item = as.integer(target_labs$item_cbs_code[sp$j[keep]]),
     value = sp$x[keep]
   )
@@ -602,22 +616,14 @@ compute_footprint <- function(
   }
 
   key_col <- .fp_label_key(labels)
-  if (identical(key_col, "polity_code")) {
-    source_key <- .fp_origin_key_chr(labels$polity_code, labels$item_cbs_code)
-    result_key <- .fp_origin_key_chr(
-      result$origin_polity_code,
-      result$origin_item
-    )
+  labels <- .fp_normalize_labels(labels, key_col)
+  origin_col <- if (identical(key_col, "polity_code")) {
+    "origin_polity_code"
   } else {
-    source_key <- .footprint_origin_key(
-      labels$area_code,
-      labels$item_cbs_code
-    )
-    result_key <- .footprint_origin_key(
-      result$origin_area,
-      result$origin_item
-    )
+    "origin_area"
   }
+  source_key <- .fp_origin_key(labels[[key_col]], labels$item_cbs_code)
+  result_key <- .fp_origin_key(result[[origin_col]], result$origin_item)
 
   source_value <- ifelse(x_vec <= output_tol, 0, pmax(extensions, 0))
   source_value[is.na(source_value)] <- 0
@@ -643,12 +649,13 @@ compute_footprint <- function(
   result[keep, , drop = FALSE]
 }
 
-.footprint_origin_key <- function(area, item) {
-  paste(as.integer(area), as.integer(item), sep = "\r")
-}
-
-.fp_origin_key_chr <- function(polity, item) {
-  paste(as.character(polity), as.integer(item), sep = "\r")
+.fp_origin_key <- function(territory, item) {
+  key <- if (is.numeric(territory)) {
+    as.integer(territory)
+  } else {
+    as.character(territory)
+  }
+  paste(key, as.integer(item), sep = "\r")
 }
 
 .sum_by_key <- function(value, key) {
@@ -659,7 +666,7 @@ compute_footprint <- function(
   )[, 1L]
 }
 
-.empty_footprint <- function(key_col = "area_code") {
+.empty_footprint <- function(key_col = "polity_code") {
   if (identical(key_col, "polity_code")) {
     return(tibble::tibble(
       origin_polity_code = character(0),
@@ -688,7 +695,7 @@ compute_footprint <- function(
   )
 }
 
-.empty_footprint_by_item <- function(key_col = "area_code") {
+.empty_footprint_by_item <- function(key_col = "polity_code") {
   if (identical(key_col, "polity_code")) {
     return(tibble::tibble(
       origin_polity_code = character(0),

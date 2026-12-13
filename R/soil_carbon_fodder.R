@@ -200,7 +200,59 @@
     )
   }
   check_inputs_supplied(fodder_patterns, "crop_area_ha")
+  if (.sci_fodder_is_polity_grid(country_grid)) {
+    return(.sci_fodder_polity_weights(country_grid, fodder_patterns))
+  }
   .sci_grid_weights(country_grid, fodder_patterns)
+}
+
+.sci_fodder_is_polity_grid <- function(country_grid) {
+  is.data.frame(country_grid) &&
+    (rlang::has_name(country_grid, "polity_code") ||
+      (rlang::has_name(country_grid, "reporting_polity_code") &&
+        !rlang::has_name(country_grid, "area_code")))
+}
+
+.sci_fodder_polity_weights <- function(country_grid, fodder_patterns) {
+  grid <- .normalize_carbon_support(country_grid) |>
+    dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2))
+  group_cols <- c("polity_code", "item_prod_code")
+  fodder_patterns |>
+    dplyr::mutate(
+      lon = round(.data$lon, 2),
+      lat = round(.data$lat, 2),
+      item_prod_code = as.character(.data$item_prod_code)
+    ) |>
+    dplyr::inner_join(
+      grid,
+      by = c("lon", "lat"),
+      relationship = "many-to-many"
+    ) |>
+    dplyr::transmute(
+      lon = .data$lon,
+      lat = .data$lat,
+      polity_code = .data$polity_code,
+      item_prod_code = .data$item_prod_code,
+      crop_area_ha = .data$crop_area_ha * .data$cell_area_frac
+    ) |>
+    dplyr::filter(
+      is.finite(.data$crop_area_ha),
+      .data$crop_area_ha > 0
+    ) |>
+    dplyr::mutate(
+      area_weight = .data$crop_area_ha / sum(.data$crop_area_ha),
+      .by = dplyr::all_of(group_cols)
+    )
+}
+
+.sci_fodder_geo_col <- function(weights, fodder_base) {
+  if (
+    rlang::has_name(weights, "polity_code") &&
+      rlang::has_name(fodder_base, "polity_code")
+  ) {
+    return("polity_code")
+  }
+  "area_code"
 }
 
 # Add the fodder layer's cell weights for the polity-crops the crop-pattern
@@ -227,22 +279,20 @@
 ) {
   fodder_base <- fodder_grid %||%
     .sci_fodder_grid_weights(country_grid, fodder_patterns)
-  w_keys <- unique(paste0(weights$area_code, "\r", weights$item_prod_code))
-  f_keys <- paste0(fodder_base$area_code, "\r", fodder_base$item_prod_code)
+  geo_col <- .sci_fodder_geo_col(weights, fodder_base)
+  w_keys <- unique(paste0(weights[[geo_col]], "\r", weights$item_prod_code))
+  f_keys <- paste0(fodder_base[[geo_col]], "\r", fodder_base$item_prod_code)
   keep <- !(f_keys %in% w_keys)
   if (!any(keep)) {
-    return(list(
-      weights = weights,
-      added = tibble::tibble(
-        area_code = weights$area_code[0L],
-        item_prod_code = weights$item_prod_code[0L]
-      )
-    ))
+    empty_added <- tibble::tibble(item_prod_code = weights$item_prod_code[0L])
+    empty_added[[geo_col]] <- weights[[geo_col]][0L]
+    empty_added <- dplyr::relocate(empty_added, dplyr::all_of(geo_col))
+    return(list(weights = weights, added = empty_added))
   }
   f_kept <- fodder_base[keep, , drop = FALSE]
   added <- f_kept[
     !duplicated(f_keys[keep]),
-    c("area_code", "item_prod_code"),
+    c(geo_col, "item_prod_code"),
     drop = FALSE
   ]
   out <- data.table::rbindlist(
@@ -260,6 +310,13 @@
 .sci_fodder_placed <- function(chunk, added) {
   if (is.null(added)) {
     return(NULL)
+  }
+  if (
+    rlang::has_name(chunk, "polity_code") &&
+      rlang::has_name(added, "polity_code")
+  ) {
+    key_cols <- c("polity_code", "item_prod_code")
+    return(dplyr::semi_join(chunk, added, by = key_cols))
   }
   dplyr::semi_join(chunk, added, by = c("area_code", "item_prod_code"))
 }

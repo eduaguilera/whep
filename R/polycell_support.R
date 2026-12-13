@@ -39,8 +39,8 @@
 #'   parsed out of `polity_code`. The intervals of one polity must partition
 #'   time: two that overlap are an error rather than a shape the producer
 #'   reconciles, and abort with class `whep_pcs_overlapping_interval`. Optional
-#'   `wiki_status`, `polity_type`, `polygon_status` and `area_code` columns are
-#'   honoured.
+#'   `wiki_status`, `polity_type`, and `polygon_status` columns are honoured;
+#'   an optional caller-supplied `area_code` column passes through untouched.
 #' @param water Optional per-cell `tibble` of inland water with `lon`, `lat`
 #'   and `water_frac`, a fraction of the **whole** cell, as
 #'   [read_glwd_water()] returns it.
@@ -58,7 +58,7 @@
 #'   appended to it.
 #'
 #' @return A `tibble` whose columns are a superset of `polycell_id`, `cell_id`,
-#'   `lon`, `lat`, `polity_code`, `area_code`, `start_year`, `end_year`,
+#'   `lon`, `lat`, `polity_code`, `start_year`, `end_year`,
 #'   `cell_area_ha`, `polity_area_ha`, `land_area_ha`, `inland_water_ha`,
 #'   `ice_area_ha`, `geometry_source`, `polygon_status`, `split_method`,
 #'   `coverage_status`, `support_role`, `area_engine`, `luh2_vintage` and
@@ -98,29 +98,13 @@
 #'   reproduce and carried `polity_frac` alongside, ended with C9; the
 #'   footprint diagnostics below are where that disagreement is now reported.
 #'
-#'   **Identity is `polity_code`, and only `polity_code`.** `area_code` rides
-#'   along as a label and is not a key: a polity can have no reporting area at
-#'   all, and two polities can share one. A table whose whole purpose is
-#'   correct territorial attribution cannot be keyed on a code that merges two
-#'   countries, so this one is not, and no `reporting_polity_code` or
-#'   `polity_area_code` is derived here. A consumer joining to a
-#'   reporting-vocabulary output converts at its own boundary, and **that
-#'   conversion is where the lossy fold happens** -- deliberately visible at
-#'   the consumer rather than hidden in the support.
-#'   [build_n_deposition()] refuses an unconverted support instead of
-#'   converting one silently.
-#'
-#'   The label is the **reporting** `area_code`, the code space `country_areas`
-#'   and the national nutrient tables are keyed on -- not the coarser
-#'   `polity_area_code` bucket the matrix workflows aggregate on. Writing the
-#'   bucket here, which this producer did until whep#907, put 206 (Sudan plus
-#'   South Sudan) and 999 (Rest of World, absorbing Syria, North Macedonia,
-#'   Eswatini, Palestine, Equatorial Guinea and French Guiana among 43
-#'   territories) in a column named `area_code`, and every `area_code`-keyed
-#'   consumer dropped those areas' whole national total. A polity with no
-#'   reporting region of its own -- Greenland, Western Sahara, most
-#'   dependencies -- still carries its bucket, because that is the only home
-#'   the reporting vocabulary gives it.
+#'   **Identity is `polity_code`, and only `polity_code`.** No `area_code`,
+#'   `reporting_polity_code` or `polity_area_code` is derived here: a polity can
+#'   have no reporting area at all, and two polities can share one. A table
+#'   whose whole purpose is correct territorial attribution stays strictly on
+#'   `polity_code`; any legacy FAOSTAT conversion happens only at an explicit
+#'   boundary, never hidden inside the support. [build_n_deposition()] refuses
+#'   an unconverted support instead of converting one silently.
 #'
 #' @section Land definitions in play:
 #' Four definitions of "land" are live in this pipeline and they disagree by
@@ -298,7 +282,7 @@ build_polycell_support <- function(
 #' pins, no rasters and no environment variables.
 #'
 #' @return An `sf` table with `polity_code`, `polity_type`, `wiki_status`,
-#'   `polygon_status`, `start_year`, `end_year`, `area_code` and a `geom`
+#'   `polygon_status`, `start_year`, `end_year` and a `geom`
 #'   multipolygon in WGS84.
 #' @export
 #'
@@ -315,7 +299,6 @@ polycell_example_geometries <- function() {
     polygon_status = "assigned",
     start_year = 2000L,
     end_year = 2020L,
-    area_code = 11L,
     geom = sf::st_sfc(
       sf::st_polygon(list(cbind(
         c(10.1, 11.4, 11.4, 10.1, 10.1),
@@ -343,7 +326,7 @@ polycell_example_geometries <- function() {
 #' @param years Integer vector of calendar years.
 #'
 #' @return A `tibble` with one row per polycell-year, `year` placed after
-#'   `area_code`.
+#'   `polity_code`.
 #' @export
 #'
 #' @examples
@@ -369,7 +352,7 @@ expand_polycell_years <- function(support, years) {
       # `support` is the caller's table, and a column of its own called
       # `covers` would shadow the vector and filter on the wrong thing.
       support[which(covers), , drop = FALSE] |>
-        dplyr::mutate(year = yr, .after = "area_code")
+        dplyr::mutate(year = yr, .after = "polity_code")
     }) |>
     dplyr::bind_rows()
 }
@@ -435,11 +418,13 @@ expand_polycell_years <- function(support, years) {
     start_year = as.integer(attrs$start_year),
     end_year = as.integer(attrs$end_year),
     polygon_status = .pcs_col(attrs, "polygon_status", NA_character_),
-    area_code = .pcs_area_code(attrs),
     coverage_status = .pcs_coverage_status(usable$coverage_status, attrs),
     support_role = dplyr::if_else(is_aggregate, "overlap", "partition"),
     geometry = usable$geom
   )
+  if (rlang::has_name(attrs, "area_code")) {
+    out$area_code <- as.integer(attrs$area_code)
+  }
   # `.polity_is_live()` is the package's one reading of which rows are dead, so
   # the producer's filter and `.active_polities()`'s tie-break cannot drift.
   live <- .polity_is_live(.pcs_col(attrs, "wiki_status", NA_character_)) &
@@ -482,65 +467,8 @@ expand_polycell_years <- function(support, years) {
   )
 }
 
-# `area_code` is a label, resolved from the periodized crosswalk rather than
-# invented. It stays NA where the crosswalk has no entry for the polity, which
-# is the ORDINARY case and not a defect: the crosswalk's row space is reporting
-# areas, so 168 of the 716 rows this producer prepares carry NA here because no
-# FAOSTAT or FABIO area was ever reported under their territory.
-#
-# AN AGGREGATE POLITY NEVER REACHES THE OUTPUT THROUGH THIS. `area_code` is
-# computed for every input row, but `.pcs_prepare_polities()` then keeps only
-# the rows that are live AND not `polity_type == "aggregate"`, so the eight live
-# aggregates absent from the crosswalk (whep#875) emit no polycell to carry an
-# NA. "Dead and aggregate rows receive no data and no land" in
-# `test_polycell_support.R` is the pin.
-.pcs_area_code <- function(attrs) {
-  if (rlang::has_name(attrs, "area_code")) {
-    return(as.integer(attrs$area_code))
-  }
-  .polity_reporting_area_code(attrs$polity_code)
-}
-
-# The REPORTING `area_code` a polity answers under -- the one code space
-# `country_areas`, the national fertilizer tables and every other national
-# input are keyed on. Resolved once here so the producer and the carbon seam
-# (`.carbon_support_to_area_code()`) cannot disagree.
-#
-# `polity_area_crosswalk` carries both codes on the same row and this used to
-# take the wrong one. `polity_area_code` is the coarser matrix bucket: it folds
-# 113 reporting areas into 999 and Sudan plus South Sudan into 206, so a column
-# named `area_code` that holds it cannot serve an `area_code`-keyed caller.
-# Measured on the deployed pin at 2015 (whep#907), the bucket space left 7
-# reporting areas with no cell at all -- Sudan, South Sudan, Syria, North
-# Macedonia, Eswatini, Palestine and Equatorial Guinea, 18.75 Mha of harvested
-# area, 1.37% of the global total -- while every one of them has a row in
-# `regions.csv` and a polity with a geometry.
-#
-# The bucket is kept in exactly two cases, and never as a fallback for a lookup
-# that merely failed:
-#
-#   * the polity maps to MORE THAN ONE reporting area, which makes it a
-#     residual aggregate -- `ROW` absorbs 62 of them by design and the
-#     historical Ethiopian polities carry both `62` and `238` -- so no single
-#     reporting code names it;
-#   * the reporting code is not in `regions.csv`. Greenland, Western Sahara and
-#     30-odd dependencies have a FAOSTAT code but no WHEP reporting region, and
-#     999 is the only home the vocabulary gives them.
-#
-# The resolution is therefore inside `regions.csv`'s vocabulary and independent
-# of `options(whep.unfold_rest_of_world)`, which is the point: a grid is keyed
-# on the raw reporting code and any fold to the bucket space -- the switchable
-# Rest-of-World one or the 206 one whep#414 still owns -- is applied downstream
-# at `area_key`, where it stays recoverable. `.check_cell_polity_vintage()`
-# already refuses a grid carrying 206 for the same reason.
-#
-# It reads the SHIPPED table rather than `.polity_crosswalk()`, which is the
-# opposite of what `.cell_polity_bucket_lookup()` does, because the unfold
-# switch operates on the AREA side and destroys the residual aggregate's
-# identity on this one: with the switch at its default, `ROW-1850-2025` maps to
-# 62 reporting areas each carrying its own `polity_area_code`, so the fallback
-# has no 999 to fall back to and hands `ROW`'s 72.92 Mha of leftover territory
-# whichever member sorts first (area 24, the British Indian Ocean Territory).
+# Legacy FAOSTAT reporting-area lookup retained for `spatialize_levels.R` and
+# `spatial_support.R` until those callers migrate off integer area keys.
 .polity_reporting_area_code <- function(polity_code) {
   lookup <- .polity_area_code_lookup()
   lookup$area_code[match(polity_code, lookup$polity_code)]
@@ -648,7 +576,9 @@ expand_polycell_years <- function(support, years) {
   inter$polity_code <- attrs$polity_code
   inter$start_year <- attrs$start_year
   inter$end_year <- attrs$end_year
-  inter$area_code <- attrs$area_code
+  if (rlang::has_name(attrs, "area_code")) {
+    inter$area_code <- attrs$area_code
+  }
   inter$polygon_status <- attrs$polygon_status
   inter$coverage_status <- attrs$coverage_status
   # Defaulted rather than read directly: a caller reaching this helper with a
@@ -1709,7 +1639,6 @@ expand_polycell_years <- function(support, years) {
     "lon",
     "lat",
     "polity_code",
-    "area_code",
     "start_year",
     "end_year",
     "cell_area_ha",
@@ -2089,25 +2018,47 @@ expand_polycell_years <- function(support, years) {
 # number was computed from, the crosswalk today's producer would rebuild, and
 # the polycell intersection. Picking one silently would make the migration's
 # movement and the restriction's movement inseparable.
+.pcs_footprint_key <- function(data) {
+  crosswalks <- purrr::compact(list(
+    data[["crosswalk"]],
+    data$producer_crosswalk
+  ))
+  if (length(crosswalks) == 0L) {
+    return("polity_code")
+  }
+  polity_only <- all(vapply(
+    crosswalks,
+    \(x) rlang::has_name(x, "polity_code") && !rlang::has_name(x, "area_code"),
+    logical(1L)
+  ))
+  if (polity_only) "polity_code" else "area_code"
+}
+
 .pcs_footprints <- function(support, data) {
+  key_col <- .pcs_footprint_key(data)
   sources <- list(
     deployed_crosswalk = data[["crosswalk"]],
     producer_crosswalk = data$producer_crosswalk,
-    polycell = .pcs_polycell_footprint(support, data)
+    polycell = .pcs_polycell_footprint(support, data, key_col)
   )
   sources |>
     purrr::compact() |>
-    purrr::imap(\(x, nm) .pcs_footprint_row(x, nm)) |>
+    purrr::imap(\(x, nm) .pcs_footprint_row(x, nm, key_col)) |>
     dplyr::bind_rows()
 }
 
-.pcs_footprint_row <- function(x, nm) {
-  tibble::tibble(
+.pcs_footprint_row <- function(x, nm, key_col = "polity_code") {
+  out <- tibble::tibble(
     footprint = nm,
     rows = nrow(x),
-    cells = nrow(dplyr::distinct(x, .data$lon, .data$lat)),
-    area_codes = dplyr::n_distinct(x$area_code)
+    cells = nrow(dplyr::distinct(x, .data$lon, .data$lat))
   )
+  if (identical(key_col, "polity_code")) {
+    out$polities <- dplyr::n_distinct(x$polity_code)
+  } else {
+    out$area_codes <- dplyr::n_distinct(x$area_code)
+  }
+  out
 }
 
 # Both crosswalks are present-day products with no epochs, so the polycell
@@ -2123,23 +2074,36 @@ expand_polycell_years <- function(support, years) {
 # other one, a wrongly CLOSED interval dropping a cell from the footprint and
 # manufacturing the very disagreement against the two crosswalks that it exists
 # to measure.
-.pcs_polycell_footprint <- function(support, data) {
+.pcs_polycell_footprint <- function(support, data, key_col = "polity_code") {
   yr <- as.integer(data$crosswalk_year %||% 2015L)
-  support[which(.pcs_covers_year(support, yr)), , drop = FALSE] |>
-    dplyr::distinct(.data$lon, .data$lat, .data$area_code)
+  slice <- support[which(.pcs_covers_year(support, yr)), , drop = FALSE]
+  if (identical(key_col, "polity_code")) {
+    return(dplyr::distinct(
+      slice,
+      dplyr::pick(dplyr::all_of(c("lon", "lat", key_col)))
+    ))
+  }
+  if (!rlang::has_name(slice, "area_code")) {
+    slice$area_code <- .polity_reporting_area_code(slice$polity_code)
+  }
+  dplyr::distinct(slice, .data$lon, .data$lat, .data$area_code)
 }
 
 .pcs_footprint_diff <- function(support, data) {
+  key_col <- .pcs_footprint_key(data)
   members <- list(
     deployed_crosswalk = data[["crosswalk"]],
     producer_crosswalk = data$producer_crosswalk,
-    polycell = .pcs_polycell_footprint(support, data)
+    polycell = .pcs_polycell_footprint(support, data, key_col)
   ) |>
     purrr::compact() |>
     purrr::imap(\(x, nm) {
-      x |>
-        dplyr::distinct(.data$lon, .data$lat, .data$area_code) |>
-        dplyr::mutate(footprint = nm, present = TRUE)
+      sub <- if (identical(key_col, "polity_code")) {
+        dplyr::distinct(x, dplyr::pick(dplyr::all_of(c("lon", "lat", key_col))))
+      } else {
+        dplyr::distinct(x, .data$lon, .data$lat, .data$area_code)
+      }
+      dplyr::mutate(sub, footprint = nm, present = TRUE)
     }) |>
     dplyr::bind_rows()
   if (nrow(members) == 0L) {
@@ -2151,11 +2115,11 @@ expand_polycell_years <- function(support, years) {
       values_from = "present",
       values_fill = FALSE
     ) |>
-    .pcs_keep_disagreements()
+    .pcs_keep_disagreements(key_col)
 }
 
-.pcs_keep_disagreements <- function(wide) {
-  flags <- setdiff(names(wide), c("lon", "lat", "area_code"))
+.pcs_keep_disagreements <- function(wide, key_col = "polity_code") {
+  flags <- setdiff(names(wide), c("lon", "lat", key_col))
   wide |>
     dplyr::filter(rowSums(dplyr::pick(dplyr::all_of(flags))) < length(flags))
 }
@@ -2330,7 +2294,6 @@ expand_polycell_years <- function(support, years) {
     polity_code = character(),
     start_year = integer(),
     end_year = integer(),
-    area_code = integer(),
     polygon_status = character(),
     coverage_status = character(),
     support_role = character(),

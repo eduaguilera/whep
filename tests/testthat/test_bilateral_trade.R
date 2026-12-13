@@ -1572,3 +1572,86 @@ testthat::test_that("detailed and bilateral trade run natively on polity_code", 
     tolerance = 1e-6
   )
 })
+
+testthat::test_that("get_bilateral_trade resolves legacy pin onto polity_code CBS cleanly", {
+  cbs_pol <- tibble::tribble(
+    ~year, ~item_cbs_code, ~polity_code,    ~unit,    ~export, ~import,
+    2010L, 2511L,          "DEU-1990-2025", "tonnes", 60,      0,
+    2010L, 2511L,          "ESP-1800-2025", "tonnes", 40,      60,
+    2010L, 2511L,          "FRA-1919-2025", "tonnes", 0,       40
+  )
+  btd_legacy <- tibble::tribble(
+    ~year, ~area_code, ~area_code_partner, ~element, ~item_cbs_code, ~unit,    ~value,
+    2010L, 79L,        203L,               "export", 2511L,          "tonnes", 60,
+    2010L, 203L,       79L,                "import", 2511L,          "tonnes", 55,
+    2010L, 203L,       68L,                "export", 2511L,          "tonnes", 40
+  )
+  btd_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~element, ~item_cbs_code, ~unit,    ~value,
+    2010L, "DEU-1990-2025", "ESP-1800-2025",      "export", 2511L,          "tonnes", 60,
+    2010L, "ESP-1800-2025", "DEU-1990-2025",      "import", 2511L,          "tonnes", 55,
+    2010L, "ESP-1800-2025", "FRA-1919-2025",      "export", 2511L,          "tonnes", 40
+  )
+
+  testthat::local_mocked_bindings(whep_read_file = function(name, ...) btd_pol)
+  bt_native <- whep::get_bilateral_trade(cbs = cbs_pol)
+
+  # Legacy pin must resolve onto polity_code (no mixed "203"/"ESP-1800-2025")
+  testthat::local_mocked_bindings(
+    whep_read_file = function(name, ...) btd_legacy
+  )
+  bt_from_legacy_pin <- whep::get_bilateral_trade(cbs = cbs_pol)
+
+  testthat::expect_identical(
+    bt_from_legacy_pin$bilateral_trade[[1L]],
+    bt_native$bilateral_trade[[1L]]
+  )
+
+  # reporting_polity_code-only CBS promotes cleanly to polity_code
+  cbs_rep <- dplyr::rename(cbs_pol, reporting_polity_code = "polity_code")
+  bt_rep <- whep::get_bilateral_trade(cbs = cbs_rep)
+  testthat::expect_identical(
+    bt_rep$bilateral_trade[[1L]],
+    bt_native$bilateral_trade[[1L]]
+  )
+
+  # Legacy area_code CBS against native polity-only pin promotes CBS cleanly
+  cbs_area <- tibble::tribble(
+    ~year, ~item_cbs_code, ~area_code, ~unit,    ~export, ~import,
+    2010L, 2511L,          79L,        "tonnes", 60,      0,
+    2010L, 2511L,          203L,       "tonnes", 40,      60,
+    2010L, 2511L,          68L,        "tonnes", 0,       40
+  )
+  testthat::local_mocked_bindings(whep_read_file = function(name, ...) btd_pol)
+  bt_from_legacy_cbs <- whep::get_bilateral_trade(cbs = cbs_area)
+  testthat::expect_identical(
+    bt_from_legacy_cbs$bilateral_trade[[1L]],
+    bt_native$bilateral_trade[[1L]]
+  )
+})
+
+testthat::test_that("bilateral trade helpers run natively on polity_code without area_code", {
+  codes <- factor(c("DEU-1990-2025", "ESP-1800-2025", "FRA-1919-2025"))
+  flows <- tibble::tribble(
+    ~from_code,      ~to_code,        ~value,
+    "DEU-1990-2025", "ESP-1800-2025", 40,
+    "DEU-1990-2025", "FRA-1919-2025", 60,
+    "ESP-1800-2025", "FRA-1919-2025", 25
+  )
+  margins <- whep:::.own_margin_totals(flows, codes)
+  testthat::expect_true("polity_code" %in% names(margins))
+  testthat::expect_false("area_code" %in% names(margins))
+  testthat::expect_equal(margins$export, c(100, 25, 0))
+  testthat::expect_equal(margins$import, c(0, 40, 85))
+
+  # .trade_targets aligns by polity_code dimnames even in permuted order
+  m <- matrix(
+    0,
+    nrow = 3L,
+    ncol = 3L,
+    dimnames = list(rev(levels(codes)), rev(levels(codes)))
+  )
+  targets <- whep:::.trade_targets(margins, m)
+  testthat::expect_equal(targets$export, c(0, 25, 100))
+  testthat::expect_equal(targets$import, c(85, 40, 0))
+})

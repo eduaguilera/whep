@@ -140,26 +140,27 @@
 #' applied to these two because their codes have no LUH2 country.
 #'
 #' @param cells A tibble of the cell-crop-years to build, with `lon`, `lat`
-#'   (0.5-degree cell centres), `area_code` (a WHEP area code; it is resolved
-#'   to its polity bucket for the national inputs), `item_prod_code` and
-#'   `year`. Other columns are dropped; duplicated keys are collapsed. The
-#'   country's LPJmL 1994-2023 ratio pools the cells of `cells` with that
-#'   `area_code` (any crop), so pass every cell of a country, as the gridded
-#'   land use holds them, or the spatial part is measured against a partial
-#'   country.
+#'   (0.5-degree cell centres), `polity_code` (or legacy `area_code`, resolved
+#'   to `polity_code` at Boundary 1), `item_prod_code` and `year`. Other
+#'   columns are dropped; duplicated keys are collapsed. The country's LPJmL
+#'   1994-2023 ratio pools the cells of `cells` with that `polity_code` (any
+#'   crop), so pass every cell of a country, as the gridded land use holds
+#'   them, or the spatial part is measured against a partial country.
 #' @param run_dir LPJmL run directory for the anomaly. `NULL` (default) uses
 #'   `WHEP_LPJML_RUN_DIR`, as [read_lpjml_regime_yield()] does.
 #' @param data Optional named list of inputs used instead of reading them,
 #'   chiefly for testing and for reusing work across calls:
 #'   - `spam`: [read_spam_yields()] output (SPAM2010).
-#'   - `fertilizer`: the `faostat-fertilizer-nutrients` table.
-#'   - `cropland`: [get_arable_permanent_land()] output (`area_code`, `year`,
-#'     `cropland_ha`).
+#'   - `fertilizer`: the `faostat-fertilizer-nutrients` table, or a
+#'     polity-keyed table (`polity_code`, `year`, `synthetic_n_t`).
+#'   - `cropland`: [get_arable_permanent_land()] output (`polity_code` or
+#'     legacy `area_code`, `year`, `cropland_ha`).
 #'   - `luh2`: the `luh2-areas` table (`ISO3`, `Year`, `Land_Use`,
 #'     `Area_Mha`), for the successors' back-cast cropland.
 #'   - `faostat_production`: the raw `faostat-production` table
-#'     (`Area Code`, `Item Code`, `Element`, `Year`, `Value`), for the Linum
-#'     and Hemp dominance.
+#'     (`Area Code`, `Item Code`, `Element`, `Year`, `Value`), or a
+#'     polity-keyed table (`polity_code`, `item_prod_code`, `year`, `value`),
+#'     for the Linum and Hemp dominance.
 #'   - `lpjml`: LPJmL crop yields for the years of `cells`, at the crop grain
 #'     (`lon`, `lat`, `year`, `lpjml_crop`, `yield_rainfed`, `yield_irrigated`,
 #'     `method_regime_yield`).
@@ -183,7 +184,8 @@
 #' @param example If `TRUE`, return a small fixture instead of building the
 #'   ratio. Defaults to `FALSE`.
 #' @return A tibble with one row per cell-crop-year of `cells`:
-#'   - `lon`, `lat`, `area_code`, `item_prod_code`, `year`: the key.
+#'   - `lon`, `lat`, `polity_code` (or `area_code` for legacy inputs),
+#'     `item_prod_code`, `year`: the key.
 #'   - `ratio_spam`: the SPAM2010 ratio as computed, before the floor.
 #'   - `ratio_anchor`: `max(1, ratio_spam)`.
 #'   - `ratio_level`: the anchor carried to `year` by synthetic N.
@@ -246,37 +248,36 @@ build_regime_yield_ratio <- function(
     return(.example_regime_yield_ratio())
   }
   data <- .ryr_check_data(data)
-  cells <- .ryr_check_cells(cells)
-  keys <- dplyr::left_join(
-    cells,
-    .ryr_bucket_table(),
-    by = "area_code",
-    relationship = "many-to-one"
-  )
+  input_has_area <- rlang::has_name(cells, "area_code")
+  input_has_polity <- rlang::has_name(cells, "polity_code")
+  keys <- .ryr_check_cells(cells)
   anchor <- .ryr_anchor(
-    dplyr::distinct(keys, .data$bucket, .data$item_prod_code),
+    dplyr::distinct(keys, .data$polity_code, .data$item_prod_code),
     data
   )
-  trend <- .ryr_trend(dplyr::distinct(keys, .data$bucket, .data$year), data)
-  anomaly <- .ryr_anomaly(cells, run_dir, data)
+  trend <- .ryr_trend(
+    dplyr::distinct(keys, .data$polity_code, .data$year),
+    data
+  )
+  anomaly <- .ryr_anomaly(keys, run_dir, data)
   keys |>
     dplyr::left_join(
       anchor,
-      by = c("bucket", "item_prod_code"),
+      by = c("polity_code", "item_prod_code"),
       relationship = "many-to-one"
     ) |>
     dplyr::left_join(
       trend,
-      by = c("bucket", "year"),
+      by = c("polity_code", "year"),
       relationship = "many-to-one"
     ) |>
     dplyr::left_join(
       anomaly,
-      by = c("lon", "lat", "area_code", "item_prod_code", "year"),
-      relationship = "one-to-one"
+      by = c("lon", "lat", "polity_code", "item_prod_code", "year"),
+      relationship = "many-to-one"
     ) |>
     .ryr_combine() |>
-    .add_reporting_polity_columns()
+    .ryr_finalize_polity_cols(input_has_area, input_has_polity)
 }
 
 #' Split a cell-crop's production between its rainfed and irrigated regimes.
@@ -311,17 +312,18 @@ build_regime_yield_ratio <- function(
 #' `ratio_unbounded` is) and the bounds are not tested. Only a cell-crop with
 #' no area at all, or with both regimes and no `ratio_unbounded`, gets `NA`.
 #'
-#' @param cells A tibble with `area_code`, `item_prod_code`, `production_t`
-#'   (production in the units of [get_primary_production()]'s `"tonnes"`
-#'   rows), `rainfed_ha`, `irrigated_ha` and `ratio_unbounded` (as
-#'   [build_regime_yield_ratio()] returns it). Other columns are kept.
+#' @param cells A tibble with `polity_code` (or legacy `area_code`),
+#'   `item_prod_code`, `production_t` (production in the units of
+#'   [get_primary_production()]'s `"tonnes"` rows), `rainfed_ha`,
+#'   `irrigated_ha` and `ratio_unbounded` (as [build_regime_yield_ratio()]
+#'   returns it). Other columns are kept.
 #' @param bound Which pool of national yields sets `Y_max` and `Y_min`:
 #'   `"global"` (default, all countries) or `"region"` (the countries of the
 #'   cell's WHEP region, the `region` column of [polity_regions]; where the
 #'   region has no yields for the item, the world's pool, stamped `_global`).
 #' @param production Optional [get_primary_production()] output (`year`,
-#'   `area_code`, `item_prod_code`, `unit`, `value`) used instead of building
-#'   it.
+#'   `polity_code` or legacy `area_code`, `item_prod_code`, `unit`, `value`)
+#'   used instead of building it.
 #' @return `cells` with:
 #'   - `ratio`: the irrigated:rainfed yield ratio used, after the bounds (1 on
 #'     a trivial split).
@@ -346,14 +348,14 @@ build_regime_yield_ratio <- function(
 #' @export
 #' @examples
 #' cells <- tibble::tribble(
-#'   ~area_code, ~item_prod_code, ~production_t, ~rainfed_ha, ~irrigated_ha,
+#'   ~polity_code, ~item_prod_code, ~production_t, ~rainfed_ha, ~irrigated_ha,
 #'   ~ratio_unbounded,
-#'   203L, 15L, 500, 100, 50, 1.8
+#'   "ESP-1800-2025", 15L, 500, 100, 50, 1.8
 #' )
 #' production <- tibble::tribble(
-#'   ~year, ~area_code, ~item_prod_code, ~unit, ~value,
-#'   2010L, 203L, 15L, "tonnes", 3000,
-#'   2010L, 203L, 15L, "ha", 1000
+#'   ~year, ~polity_code, ~item_prod_code, ~unit, ~value,
+#'   2010L, "ESP-1800-2025", 15L, "tonnes", 3000,
+#'   2010L, "ESP-1800-2025", 15L, "ha", 1000
 #' )
 #' split_regime_yield(cells, production = production)
 split_regime_yield <- function(
@@ -365,7 +367,6 @@ split_regime_yield <- function(
   .ryr_require_cols(
     cells,
     c(
-      "area_code",
       "item_prod_code",
       "production_t",
       "rainfed_ha",
@@ -374,6 +375,7 @@ split_regime_yield <- function(
     ),
     "cells"
   )
+  .ryr_require_geo_col(cells, "cells")
   .ryr_check_split_values(cells)
   production <- production %||%
     get_primary_production(
@@ -522,21 +524,46 @@ split_regime_yield <- function(
   get(key, envir = cache, inherits = FALSE)
 }
 
+.ryr_require_geo_col <- function(data, name) {
+  if (
+    any(
+      c("polity_code", "reporting_polity_code", "area_code") %in% names(data)
+    )
+  ) {
+    return(invisible(data))
+  }
+  cli::cli_abort(
+    "{.arg {name}} is missing territorial key column {.field polity_code}.",
+    class = "whep_regime_yield_columns"
+  )
+}
+
 # The cell key, typed and with coordinates rounded to the 0.5-degree centres
-# every join below uses. An item the crop map does not know has no source for
-# its ratio, so it is refused rather than given one.
+# every join below uses. External integer area codes are resolved to
+# `polity_code` once at Boundary 1 via `.ensure_polity_key()`. An item the
+# crop map does not know has no source for its ratio, so it is refused rather
+# than given one.
 .ryr_check_cells <- function(cells) {
-  key <- c("lon", "lat", "area_code", "item_prod_code", "year")
-  .ryr_require_cols(cells, key, "cells")
-  out <- cells |>
-    dplyr::transmute(
-      lon = round(as.numeric(.data$lon), 2),
-      lat = round(as.numeric(.data$lat), 2),
-      area_code = as.integer(.data$area_code),
-      item_prod_code = as.integer(.data$item_prod_code),
-      year = as.integer(.data$year)
-    ) |>
-    dplyr::distinct()
+  .ryr_require_cols(cells, c("lon", "lat", "item_prod_code", "year"), "cells")
+  .ryr_require_geo_col(cells, "cells")
+  has_polity <- rlang::has_name(cells, "polity_code")
+  has_reporting <- rlang::has_name(cells, "reporting_polity_code")
+  has_area <- rlang::has_name(cells, "area_code")
+  out <- tibble::tibble(
+    lon = round(as.numeric(cells$lon), 2),
+    lat = round(as.numeric(cells$lat), 2),
+    item_prod_code = as.integer(cells$item_prod_code),
+    year = as.integer(cells$year)
+  )
+  if (has_polity) {
+    out$polity_code <- as.character(cells$polity_code)
+  } else if (has_reporting) {
+    out$polity_code <- as.character(cells$reporting_polity_code)
+  }
+  if (has_area) {
+    out$area_code <- as.integer(cells$area_code)
+  }
+  out <- dplyr::distinct(out)
   if (anyNA(out)) {
     cli::cli_abort(
       "{.arg cells} has missing values in its key columns.",
@@ -554,7 +581,33 @@ split_regime_yield <- function(
       class = "whep_regime_yield_items"
     )
   }
-  out
+  .ensure_polity_key(out, year_col = "year")
+}
+
+.ryr_finalize_polity_cols <- function(df, input_has_area, input_has_polity) {
+  if (input_has_area) {
+    if (!input_has_polity) {
+      df <- dplyr::select(df, -"polity_code")
+    }
+    return(.add_reporting_polity_columns(df))
+  }
+  codes <- as.character(df$polity_code)
+  pr <- whep::polity_regions
+  pr_idx <- match(codes, pr$polity_code)
+  cw <- whep::polity_area_crosswalk
+  cw_idx <- match(codes, as.character(cw$polity_code))
+  df |>
+    dplyr::mutate(
+      reporting_polity_code = codes,
+      reporting_polity_name = as.character(pr$polity_name[pr_idx]),
+      reporting_polity_has_geometry = as.logical(cw$has_geometry[cw_idx])
+    ) |>
+    dplyr::relocate(
+      "reporting_polity_code",
+      "reporting_polity_name",
+      "reporting_polity_has_geometry",
+      .after = "polity_code"
+    )
 }
 
 .ryr_check_split_values <- function(cells) {
@@ -596,32 +649,29 @@ split_regime_yield <- function(
   mapping
 }
 
-# Each area code's polity bucket, the key of every national table this ratio
-# reads (FAOSTAT fertiliser, cropland, production, and SPAM through its ISO3).
-# `polity_area_code` is functionally determined by `area_code` (asserted), so
-# the lookup has no year. A bucket code that is no reporting area of its own
-# maps to itself; a code that is neither finds no row, so its bucket is NA and
-# it finds no national value.
-.ryr_bucket_table <- function() {
-  cw <- .polity_crosswalk() |>
-    as.data.frame() |>
-    tibble::as_tibble() |>
-    dplyr::filter(!is.na(.data$area_code), !is.na(.data$polity_area_code)) |>
-    dplyr::distinct(
-      area_code = as.integer(.data$area_code),
-      bucket = as.integer(.data$polity_area_code)
-    )
-  if (anyDuplicated(cw$area_code) > 0L) {
-    cli::cli_abort(
-      "An area code resolves to more than one polity bucket.",
-      class = "whep_regime_yield_buckets"
-    )
-  }
-  own <- setdiff(cw$bucket, cw$area_code)
-  dplyr::bind_rows(cw, tibble::tibble(area_code = own, bucket = own))
-}
+# -- Anchor: SPAM2010 ratio per polity and item -------------------------------
 
-# -- Anchor: SPAM2010 ratio per bucket and item -------------------------------
+# Resolve each polity code to the SPAM2010 ISO3 key: its own ISO3 when SPAM
+# carries it, or its unique reachable successor ISO3 for a 1:1 historical
+# continuation (e.g. Bechuanaland -> BWA, Tanganyika -> TZA). A dissolved
+# federation with several successors stays NA and takes the global SPAM ratio.
+.ryr_polity_spam_iso3 <- function(polity_codes, available_iso3) {
+  iso3 <- .polity_iso3_vec(polity_codes)
+  miss <- !is.na(polity_codes) & (is.na(iso3) | !(iso3 %in% available_iso3))
+  if (!any(miss)) {
+    return(iso3)
+  }
+  succ <- .successor_iso3_map(unique(polity_codes[miss]), available_iso3)
+  single <- succ[lengths(succ) == 1L]
+  if (length(single) == 0L) {
+    return(iso3)
+  }
+  resolved <- vapply(single, `[[`, character(1), 1L)
+  idx <- match(polity_codes[miss], names(resolved))
+  hit <- !is.na(idx)
+  iso3[which(miss)[hit]] <- unname(resolved[idx[hit]])
+  iso3
+}
 
 # Irrigated over rainfed yield from the regimes' summed harvested area and
 # production; NA unless both regimes have area and the rainfed one a harvest.
@@ -632,16 +682,22 @@ split_regime_yield <- function(
 
 .ryr_anchor <- function(pairs, data) {
   mapping <- .ryr_mapping()
-  pairs <- pairs |>
-    dplyr::left_join(
-      dplyr::select(mapping, "item_prod_code", "spam_crop", "spam_basis"),
-      by = "item_prod_code"
-    )
   spam <- .ryr_once(
     data,
     "spam_totals",
     .ryr_spam_totals(data$spam %||% read_spam_yields("2010"))
   )
+  pairs <- pairs |>
+    dplyr::left_join(
+      dplyr::select(mapping, "item_prod_code", "spam_crop", "spam_basis"),
+      by = "item_prod_code"
+    ) |>
+    dplyr::mutate(
+      iso3 = .ryr_polity_spam_iso3(
+        .data$polity_code,
+        unique(spam$country$iso3)
+      )
+    )
   kind <- dplyr::case_when(
     pairs$spam_basis == "composite_weighted" ~ "composite",
     pairs$spam_basis == "product_dominance" ~ "dominance",
@@ -678,7 +734,7 @@ split_regime_yield <- function(
       )
     ) |>
     dplyr::select(
-      "bucket",
+      "polity_code",
       "item_prod_code",
       "ratio_spam",
       "spam_crop_used",
@@ -688,8 +744,7 @@ split_regime_yield <- function(
 }
 
 # SPAM harvested area and production summed per SPAM crop and regime, per
-# polity bucket (ISO3 through `.luh2_bridge_iso3c()`, the package's one ISO3
-# bridge) and for the world (every pixel, mapped or not).
+# ISO3 country code and for the world (every pixel, mapped or not).
 .ryr_spam_totals <- function(spam) {
   .ryr_require_cols(
     spam,
@@ -699,7 +754,7 @@ split_regime_yield <- function(
   dt <- data.table::as.data.table(spam)[
     technology %in% c("I", "R"),
     list(
-      iso3c = iso3,
+      iso3,
       spam_crop,
       technology,
       h = harvested_area_ha,
@@ -713,22 +768,16 @@ split_regime_yield <- function(
       class = "whep_regime_yield_spam"
     )
   }
-  by_iso <- dt[,
+  country <- dt[,
     list(h = sum(h), p = sum(p)),
-    by = c("iso3c", "spam_crop", "technology")
+    by = c("iso3", "spam_crop", "technology")
   ]
-  country <- .luh2_bridge_iso3c(by_iso)[,
-    list(h = sum(h), p = sum(p)),
-    by = c("area_code", "spam_crop", "technology")
-  ]
-  global <- by_iso[,
+  global <- country[,
     list(h = sum(h), p = sum(p)),
     by = c("spam_crop", "technology")
   ]
   list(
-    country = .ryr_spread_tech(country) |>
-      dplyr::rename(bucket = "area_code") |>
-      dplyr::mutate(bucket = as.integer(.data$bucket)),
+    country = .ryr_spread_tech(country),
     global = .ryr_spread_tech(global)
   )
 }
@@ -805,13 +854,13 @@ split_regime_yield <- function(
 .ryr_scope_ratios <- function(pairs, spam, sep, combine) {
   members <- .ryr_members(pairs, sep)
   country <- .ryr_join_members(members, spam$country) |>
-    combine(c("bucket", "spam_crop")) |>
+    combine(c("iso3", "spam_crop")) |>
     dplyr::rename(ratio_country = "ratio")
   global <- .ryr_join_members(members, spam$global) |>
     combine("spam_crop") |>
     dplyr::rename(ratio_global = "ratio")
   pairs |>
-    dplyr::left_join(country, by = c("bucket", "spam_crop")) |>
+    dplyr::left_join(country, by = c("iso3", "spam_crop")) |>
     dplyr::left_join(global, by = "spam_crop")
 }
 
@@ -853,7 +902,7 @@ split_regime_yield <- function(
     dplyr::select(-"spam_crop") |>
     dplyr::left_join(
       .ryr_dominance(pairs, tonnes),
-      by = c("bucket", "item_prod_code")
+      by = c("polity_code", "item_prod_code")
     ) |>
     dplyr::mutate(spam_crop = .data$spam_crop_used)
   .ryr_scope_ratios(chosen, spam, "\\+", .ryr_sum_regimes) |>
@@ -875,17 +924,20 @@ split_regime_yield <- function(
     )
 }
 
-# Seed or fibre per bucket, from FAOSTAT production summed over 1961-2023;
-# a bucket that produced neither takes the world's dominant product. A tie
+# Seed or fibre per polity, from FAOSTAT production summed over 1961-2023;
+# a polity that produced neither takes the world's dominant product. A tie
 # goes to the fibre (`ooil` only where seed production exceeds fibre).
 .ryr_dominance <- function(pairs, tonnes) {
   world <- tonnes |>
     dplyr::summarise(value = sum(.data$value), .by = "item_prod_code")
   pairs |>
-    dplyr::distinct(.data$bucket, .data$item_prod_code) |>
+    dplyr::select("polity_code", "iso3", "item_prod_code") |>
+    dplyr::mutate(
+      dom_key = dplyr::coalesce(.data$iso3, .data$polity_code)
+    ) |>
     dplyr::left_join(.ryr_dominance_products(), by = "item_prod_code") |>
-    .ryr_attach_tonnes(tonnes, "seed_code", "seed_t", "bucket") |>
-    .ryr_attach_tonnes(tonnes, "fibre_code", "fibre_t", "bucket") |>
+    .ryr_attach_tonnes(tonnes, "seed_code", "seed_t", "dom_key") |>
+    .ryr_attach_tonnes(tonnes, "fibre_code", "fibre_t", "dom_key") |>
     .ryr_attach_tonnes(world, "seed_code", "world_seed_t") |>
     .ryr_attach_tonnes(world, "fibre_code", "world_fibre_t") |>
     dplyr::mutate(
@@ -902,66 +954,93 @@ split_regime_yield <- function(
       spam_crop_used = dplyr::if_else(.data$seed_wins, "ooil", "ofib")
     ) |>
     dplyr::select(
-      "bucket",
+      "polity_code",
       "item_prod_code",
       "spam_crop_used",
       "dominance_basis"
     )
 }
 
-# FAOSTAT tonnes of the seed and fibre products per polity bucket, 1961-2023,
+# FAOSTAT tonnes of the seed and fibre products per polity ISO3, 1961-2023,
 # read from the raw `faostat-production` pin, whose item codes are the ones
 # primary_double.csv consolidates (whep#1302): reading WHEP's production
 # instead would take a full 1961-2023 build to rank two products. Reporting
-# areas are summed onto their bucket; aggregates with no bucket (World,
-# regions, the China 351 aggregate) are dropped.
+# areas are resolved to `polity_code` at Boundary 1; aggregates with no polity
+# (World, regions, the China 351 aggregate) are dropped.
 .ryr_dominance_tonnes <- function(production) {
-  .ryr_require_cols(
-    production,
-    c("Area Code", "Item Code", "Element", "Year", "Value"),
-    "faostat_production"
-  )
-  check_labels_supplied(
-    production,
-    "Element",
-    "Production",
-    details = c(i = "Source: the {.val faostat-production} pin.")
-  )
   products <- .ryr_dominance_products()
   codes <- c(products$seed_code, products$fibre_code)
-  production |>
-    dplyr::transmute(
-      area_code = as.integer(.data[["Area Code"]]),
-      item_prod_code = as.integer(.data[["Item Code"]]),
-      year = as.integer(.data$Year),
-      element = .data$Element,
-      value = as.numeric(.data$Value)
-    ) |>
-    dplyr::filter(
-      .data$element == "Production",
-      .data$item_prod_code %in% codes,
-      .data$year %in% .ryr_bound_years(),
-      !is.na(.data$value)
-    ) |>
-    dplyr::inner_join(
-      .ryr_bucket_table(),
-      by = "area_code",
-      relationship = "many-to-one"
+  if (
+    rlang::has_name(production, "polity_code") &&
+      !rlang::has_name(production, "Area Code")
+  ) {
+    .ryr_require_cols(
+      production,
+      c("polity_code", "item_prod_code", "year", "value"),
+      "faostat_production"
+    )
+    resolved <- production |>
+      dplyr::transmute(
+        polity_code = as.character(.data$polity_code),
+        item_prod_code = as.integer(.data$item_prod_code),
+        year = as.integer(.data$year),
+        value = as.numeric(.data$value)
+      ) |>
+      dplyr::filter(
+        !is.na(.data$polity_code),
+        .data$item_prod_code %in% codes,
+        .data$year %in% .ryr_bound_years(),
+        !is.na(.data$value)
+      )
+  } else {
+    .ryr_require_cols(
+      production,
+      c("Area Code", "Item Code", "Element", "Year", "Value"),
+      "faostat_production"
+    )
+    check_labels_supplied(
+      production,
+      "Element",
+      "Production",
+      details = c(i = "Source: the {.val faostat-production} pin.")
+    )
+    resolved <- production |>
+      dplyr::transmute(
+        area_code = as.integer(.data[["Area Code"]]),
+        item_prod_code = as.integer(.data[["Item Code"]]),
+        year = as.integer(.data$Year),
+        element = .data$Element,
+        value = as.numeric(.data$Value)
+      ) |>
+      dplyr::filter(
+        .data$element == "Production",
+        .data$item_prod_code %in% codes,
+        .data$year %in% .ryr_bound_years(),
+        !is.na(.data$value)
+      ) |>
+      .ensure_polity_key(year_col = "year") |>
+      dplyr::filter(!is.na(.data$polity_code))
+  }
+  resolved |>
+    dplyr::mutate(
+      iso3 = dplyr::coalesce(
+        .polity_iso3_vec(.data$polity_code),
+        .data$polity_code
+      )
     ) |>
     dplyr::summarise(
       value = sum(.data$value),
-      .by = c("bucket", "item_prod_code")
-    ) |>
-    dplyr::rename(area_code = "bucket")
+      .by = c("iso3", "item_prod_code")
+    )
 }
 
-# Join one product's tonnes on by its code column (and the bucket, when
-# given), zero where the area produced none.
+# Join one product's tonnes on by its code column (and the country key, when
+# given), zero where the polity produced none.
 .ryr_attach_tonnes <- function(x, tonnes, code_col, value_col, area = NULL) {
   keyed <- dplyr::rename(tonnes, !!code_col := "item_prod_code")
   by <- code_col
   if (!is.null(area)) {
-    keyed <- dplyr::rename(keyed, !!area := "area_code")
+    keyed <- dplyr::rename(keyed, !!area := "iso3")
     by <- c(area, code_col)
   }
   x |>
@@ -971,18 +1050,18 @@ split_regime_yield <- function(
 
 # -- Level: the fertiliser-N scaling ------------------------------------------
 
-.ryr_trend <- function(bucket_years, data) {
-  needs_n <- any(bucket_years$year >= .ryr_first_synthetic_year())
+.ryr_trend <- function(polity_years, data) {
+  needs_n <- any(polity_years$year >= .ryr_first_synthetic_year())
   national <- if (needs_n) {
-    .ryr_n_intensity(bucket_years, data)
+    .ryr_n_intensity(polity_years, data)
   } else {
     list(n = .ryr_n_proto(), intensity = .ryr_n_intensity_proto())
   }
-  n_t <- .ryr_n_t(bucket_years, national)
-  n_2010 <- .ryr_n_2010(bucket_years, national$intensity)
-  bucket_years |>
-    dplyr::left_join(n_t, by = c("bucket", "year")) |>
-    dplyr::left_join(n_2010, by = c("bucket", "year")) |>
+  n_t <- .ryr_n_t(polity_years, national)
+  n_2010 <- .ryr_n_2010(polity_years, national$intensity)
+  polity_years |>
+    dplyr::left_join(n_t, by = c("polity_code", "year")) |>
+    dplyr::left_join(n_2010, by = c("polity_code", "year")) |>
     dplyr::mutate(
       method_ratio_trend = .ryr_trend_stamp(
         .data$year,
@@ -1008,7 +1087,7 @@ split_regime_yield <- function(
       )
     ) |>
     dplyr::select(
-      "bucket",
+      "polity_code",
       "year",
       "n_scale",
       "method_ratio_trend",
@@ -1042,7 +1121,7 @@ split_regime_yield <- function(
 
 .ryr_n_proto <- function() {
   tibble::tibble(
-    area_code = integer(),
+    polity_code = character(),
     year = integer(),
     synthetic_n_t = double(),
     n_source = character()
@@ -1051,7 +1130,7 @@ split_regime_yield <- function(
 
 .ryr_n_intensity_proto <- function() {
   tibble::tibble(
-    area_code = integer(),
+    polity_code = character(),
     year = integer(),
     synthetic_n_t = double(),
     cropland_ha = double(),
@@ -1061,41 +1140,52 @@ split_regime_yield <- function(
   )
 }
 
-# n_t of a bucket in year t. Its own FAOSTAT (or Smil back-cast) value
+# n_t of a polity in year t. Its own FAOSTAT (or Smil back-cast) value
 # where it reports one; otherwise the value of the polity that reported
 # fertiliser for its territory that year, found by walking the `predecessor`
-# edges of [polities] with resolve_polity_lineage() (the USSR's N per hectare
-# of USSR cropland for Russia before 1992). Where several reporting buckets
-# resolve to that one polity in a year their N and cropland are pooled. The
-# walk runs towards every polity that reported N, whether or not its cropland
-# is known, so a missing cropland shows as `no_cropland` (`n_path` set, `n_ha`
-# NA) rather than as a territory with no N.
-.ryr_n_t <- function(bucket_years, national) {
+# edges of [polities] directly on `polity_code` (the USSR's N per hectare
+# of USSR cropland for Russia before 1992). The walk runs towards every polity
+# that reported N, whether or not its cropland is known, so a missing cropland
+# shows as `no_cropland` (`n_path` set, `n_ha` NA) rather than as a territory
+# with no N.
+.ryr_n_t <- function(polity_years, national) {
   intensity <- national$intensity
   own <- intensity |>
     dplyr::transmute(
-      bucket = .data$area_code,
+      .data$polity_code,
       .data$year,
       n_ha = .data$n_ha,
       n_path = .data$n_source,
       cropland_path = .data$cropland_source
     )
-  rest <- bucket_years |>
+  rest <- polity_years |>
     dplyr::filter(
       .data$year >= .ryr_first_synthetic_year(),
-      !is.na(.data$bucket)
+      !is.na(.data$polity_code)
     ) |>
-    dplyr::anti_join(own, by = c("bucket", "year"))
-  reporters <- .ryr_reporter_polities(national$n)
-  support <- .ryr_as_support(reporters$polity_code, reporters$year)
+    dplyr::anti_join(own, by = c("polity_code", "year"))
+  support <- .ryr_as_support(national$n$polity_code, national$n$year)
+  polity_int <- national$n |>
+    dplyr::left_join(
+      dplyr::select(
+        intensity,
+        "polity_code",
+        "year",
+        "n_ha",
+        cropland_path = "cropland_source"
+      ),
+      by = c("polity_code", "year"),
+      relationship = "one-to-one"
+    ) |>
+    dplyr::select("polity_code", "year", "n_ha", "n_source", "cropland_path")
   inherited <- .ryr_lineage(rest, support) |>
     dplyr::inner_join(
-      .ryr_polity_intensity(national$n, intensity, reporters),
+      polity_int,
       by = c(lineage_polity_code = "polity_code", "year"),
       relationship = "many-to-one"
     ) |>
     dplyr::transmute(
-      .data$bucket,
+      .data$polity_code,
       .data$year,
       .data$n_ha,
       n_path = paste0(
@@ -1108,31 +1198,42 @@ split_regime_yield <- function(
   dplyr::bind_rows(own, inherited)
 }
 
-# n_2010 of a bucket. Its own 2010 value; for a polity with none (the
-# USSR, which did not exist in 2010), its successors' combined 2010 N over
-# their combined 2010 cropland. A successor is a bucket reporting in 2010
-# whose lineage in year t walks back to the bucket's own polity of year t.
-.ryr_n_2010 <- function(bucket_years, intensity) {
+# n_2010 of a polity. Its own 2010 value (exact polity match or unique
+# same-family interval in 2010, e.g. RUS-2014-2025 -> RUS-1991-2014); for a
+# historical polity with none (the USSR, which did not exist in 2010), its
+# successors' combined 2010 N over their combined 2010 cropland.
+.ryr_n_2010 <- function(polity_years, intensity) {
   base <- intensity |>
     dplyr::filter(.data$year == .ryr_anchor_year())
-  keyed <- bucket_years |>
+  keyed <- polity_years |>
     dplyr::filter(
       .data$year >= .ryr_first_synthetic_year(),
-      !is.na(.data$bucket)
+      !is.na(.data$polity_code)
     )
-  own <- keyed |>
-    dplyr::inner_join(
-      dplyr::select(base, bucket = "area_code", n_ha_2010 = "n_ha"),
-      by = "bucket"
-    ) |>
-    dplyr::mutate(n_2010_path = "own")
-  historical <- dplyr::anti_join(keyed, own, by = c("bucket", "year"))
+  exact_idx <- match(keyed$polity_code, base$polity_code)
+  base_fam <- .polity_family(base$polity_code)
+  uniq_fam <- !is.na(base_fam) &
+    !duplicated(base_fam) &
+    !duplicated(base_fam, fromLast = TRUE)
+  fam_idx <- match(
+    .polity_family(keyed$polity_code),
+    ifelse(uniq_fam, base_fam, NA_character_),
+    incomparables = NA_character_
+  )
+  idx <- dplyr::coalesce(exact_idx, fam_idx)
+  hit <- !is.na(idx)
+  own <- keyed[hit, , drop = FALSE] |>
+    dplyr::mutate(
+      n_ha_2010 = base$n_ha[idx[hit]],
+      n_2010_path = "own"
+    )
+  historical <- keyed[!hit, , drop = FALSE]
   dplyr::bind_rows(own, .ryr_successor_n_2010(historical, base))
 }
 
 .ryr_successor_n_2010 <- function(historical, base) {
   proto <- tibble::tibble(
-    bucket = integer(),
+    polity_code = character(),
     year = integer(),
     n_ha_2010 = double(),
     n_2010_path = character()
@@ -1140,141 +1241,152 @@ split_regime_yield <- function(
   if (nrow(historical) == 0L || nrow(base) == 0L) {
     return(proto)
   }
-  successors <- .ryr_successors(historical, unique(base$area_code))
+  successors <- .ryr_successors(historical, unique(base$polity_code))
   if (nrow(successors) == 0L) {
     return(proto)
   }
+  idx <- match(successors$successor, base$polity_code)
   successors |>
-    dplyr::inner_join(
-      dplyr::select(base, bucket = "area_code", "synthetic_n_t", "cropland_ha"),
-      by = "bucket"
+    dplyr::mutate(
+      synthetic_n_t = base$synthetic_n_t[idx],
+      cropland_ha = base$cropland_ha[idx]
     ) |>
+    dplyr::filter(!is.na(.data$synthetic_n_t)) |>
     dplyr::summarise(
       n_ha_2010 = sum(.data$synthetic_n_t) / sum(.data$cropland_ha),
       .by = c("historical", "year")
     ) |>
     dplyr::transmute(
-      bucket = .data$historical,
+      polity_code = .data$historical,
       .data$year,
       .data$n_ha_2010,
       n_2010_path = "successors"
     )
 }
 
-# The successors of each historical (bucket, year): the `candidates` buckets
-# whose lineage in that year walks back to the historical bucket's own polity
-# of that year. Returns `historical`, `year`, `bucket` (the successor).
+# The successors of each historical (polity_code, year): the `candidates`
+# polities whose lineage in that year walks back to the historical polity.
+# Returns `historical`, `year`, `successor`.
 .ryr_successors <- function(historical, candidates) {
   proto <- tibble::tibble(
-    historical = integer(),
+    historical = character(),
     year = integer(),
-    bucket = integer()
+    successor = character()
   )
   polity <- historical |>
-    dplyr::distinct(.data$bucket, .data$year) |>
-    dplyr::rename(area_code = "bucket") |>
-    .add_reporting_polity_columns() |>
-    dplyr::transmute(
-      historical = .data$area_code,
-      .data$year,
-      polity_code = .data$reporting_polity_code
-    ) |>
-    dplyr::filter(!is.na(.data$polity_code))
+    dplyr::distinct(.data$polity_code, .data$year) |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
+    dplyr::rename(historical = "polity_code")
   if (nrow(polity) == 0L) {
     return(proto)
   }
   pairs <- tidyr::expand_grid(
-    bucket = as.integer(candidates),
+    polity_code = as.character(candidates),
     year = unique(polity$year)
   )
-  support <- .ryr_as_support(polity$polity_code, polity$year)
+  support <- .ryr_as_support(polity$historical, polity$year)
   .ryr_lineage(pairs, support) |>
     dplyr::inner_join(
       polity,
-      by = c(lineage_polity_code = "polity_code", "year"),
+      by = c(lineage_polity_code = "historical", "year"),
       relationship = "many-to-many"
     ) |>
-    dplyr::filter(.data$historical != .data$bucket) |>
-    dplyr::select("historical", "year", "bucket")
-}
-
-# The polity each bucket reporting N stands for, in each year it reports.
-.ryr_reporter_polities <- function(n_rows) {
-  n_rows |>
-    dplyr::distinct(.data$area_code, .data$year) |>
-    .add_reporting_polity_columns() |>
+    dplyr::filter(.data$lineage_polity_code != .data$polity_code) |>
     dplyr::transmute(
-      bucket = .data$area_code,
+      historical = .data$lineage_polity_code,
       .data$year,
-      polity_code = .data$reporting_polity_code
-    ) |>
-    dplyr::filter(!is.na(.data$polity_code))
-}
-
-# N per hectare of each reporting polity-year, pooled over the buckets that
-# stand for it; `n_ha` is NA where any of them lacks cropland, so a pooled
-# value never rests on part of the polity's land.
-.ryr_polity_intensity <- function(n_rows, intensity, reporters) {
-  n_rows |>
-    dplyr::inner_join(
-      reporters,
-      by = c(area_code = "bucket", "year"),
-      relationship = "one-to-one"
-    ) |>
-    dplyr::left_join(
-      dplyr::select(
-        intensity,
-        "area_code",
-        "year",
-        "cropland_ha",
-        "cropland_source"
-      ),
-      by = c("area_code", "year"),
-      relationship = "one-to-one"
-    ) |>
-    dplyr::summarise(
-      n_ha = sum(.data$synthetic_n_t) / sum(.data$cropland_ha),
-      n_source = dplyr::first(.data$n_source),
-      cropland_path = dplyr::first(.data$cropland_source),
-      .by = c("polity_code", "year")
+      successor = .data$polity_code
     )
 }
 
-# One-year intervals of the given polities, the support
-# resolve_polity_lineage() walks towards.
+# One-year intervals of the given polities, the support lineage walks towards.
 .ryr_as_support <- function(polity_code, year) {
   tibble::tibble(polity_code = polity_code, start_year = as.integer(year)) |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
     dplyr::distinct() |>
     dplyr::mutate(end_year = .data$start_year + 1L)
 }
 
-# resolve_polity_lineage() on the (bucket, year) pairs, against `support`.
-# Years the support does not cover cannot be resolved and are left out (their
-# n stays NA and is stamped by the caller). The lineage warning is muffled: an
-# unresolved pair is stamped by the caller instead.
+# Pure polity-code BFS lineage walker over `whep::polities` `predecessor`,
+# aggregate, and routed-part edges, returning resolved `(polity_code, year)`
+# pairs against `support`. Years the support does not cover cannot be resolved
+# and are left out (their n stays NA and is stamped by the caller).
 .ryr_lineage <- function(pairs, support) {
-  pairs <- dplyr::filter(pairs, .data$year %in% support$start_year)
+  pairs <- dplyr::filter(
+    pairs,
+    .data$year %in% support$start_year,
+    !is.na(.data$polity_code)
+  )
   if (nrow(pairs) == 0L) {
     return(tibble::tibble(
-      bucket = integer(),
+      polity_code = character(),
       year = integer(),
       lineage_polity_code = character(),
       method_polity_lineage = character()
     ))
   }
-  withCallingHandlers(
-    resolve_polity_lineage(
-      dplyr::rename(pairs, area_code = "bucket"),
-      support
-    ),
-    whep_lineage_unresolved = function(w) invokeRestart("muffleWarning")
-  ) |>
-    dplyr::filter(!is.na(.data$lineage_polity_code)) |>
+  .ryr_walk_polity_lineage(pairs, support) |>
+    dplyr::filter(!is.na(.data$lineage_polity_code))
+}
+
+.ryr_walk_polity_lineage <- function(
+  pairs,
+  support,
+  polities = whep::polities
+) {
+  columns <- as.list(polities)
+  is_geometry <- purrr::map_lgl(columns, \(col) inherits(col, "sfc")) |
+    names(columns) %in% attr(polities, "sf_column")
+  pol_tbl <- tibble::as_tibble(columns[!is_geometry])
+  keyed <- pairs |>
     dplyr::transmute(
-      bucket = .data$area_code,
-      .data$year,
-      .data$lineage_polity_code,
-      .data$method_polity_lineage
+      pair_id = dplyr::row_number(),
+      polity_code = as.character(.data$polity_code),
+      year = as.integer(.data$year)
+    )
+  frontier <- dplyr::transmute(
+    keyed,
+    pair_id = .data$pair_id,
+    year = .data$year,
+    code = .data$polity_code,
+    depth = 0L,
+    path = "0",
+    via_aggregate = FALSE
+  )
+  hits <- tibble::tibble(
+    pair_id = integer(0),
+    lineage_polity_code = character(0),
+    method_polity_lineage = character(0),
+    depth = integer(0),
+    path = character(0)
+  )
+  descendants <- .lineage_descendants(pol_tbl)
+  edges <- .lineage_edges(pol_tbl)
+  depth <- 0L
+  while (nrow(frontier) > 0L && depth <= 12L) {
+    excluded <- if (depth > 0L) descendants
+    step <- .lineage_resolve_frontier(frontier, support, excluded)
+    hits <- dplyr::bind_rows(hits, step$hits)
+    frontier <- .lineage_expand(step$pending, edges)
+    depth <- depth + 1L
+  }
+  picked <- hits |>
+    dplyr::arrange(.data$pair_id, .data$depth, .data$path) |>
+    dplyr::distinct(.data$pair_id, .keep_all = TRUE) |>
+    dplyr::select("pair_id", "lineage_polity_code", "method_polity_lineage")
+  keyed |>
+    dplyr::left_join(picked, by = "pair_id") |>
+    dplyr::mutate(
+      method_polity_lineage = dplyr::coalesce(
+        .data$method_polity_lineage,
+        "unresolved"
+      )
+    ) |>
+    dplyr::select(
+      "polity_code",
+      "year",
+      "lineage_polity_code",
+      "method_polity_lineage"
     )
 }
 
@@ -1285,17 +1397,18 @@ split_regime_yield <- function(
   )
 }
 
-# National synthetic N per hectare of cropland, by bucket and year: a list of
-# the N rows (`n`, whether or not the bucket has cropland that year) and the
+# National synthetic N per hectare of cropland, by polity and year: a list of
+# the N rows (`n`, whether or not the polity has cropland that year) and the
 # intensity rows (`intensity`, those with cropland).
-.ryr_n_intensity <- function(bucket_years, data) {
-  years <- sort(unique(c(bucket_years$year, .ryr_anchor_year())))
+.ryr_n_intensity <- function(polity_years, data) {
+  years <- sort(unique(c(polity_years$year, .ryr_anchor_year())))
   years <- years[years >= .ryr_first_synthetic_year()]
   if (any(years < min(.ryr_smil_share_window()))) {
     years <- sort(unique(c(years, min(.ryr_smil_share_window()))))
   }
   cropland <- data$cropland %||% get_arable_permanent_land(years = years)
-  .ryr_require_cols(cropland, c("area_code", "year", "cropland_ha"), "cropland")
+  .ryr_require_cols(cropland, c("year", "cropland_ha"), "cropland")
+  .ryr_require_geo_col(cropland, "cropland")
   if (nrow(cropland) == 0L) {
     cli::cli_abort(
       "{.arg cropland} has no rows, so no country has an N intensity.",
@@ -1303,11 +1416,18 @@ split_regime_yield <- function(
     )
   }
   land <- cropland |>
+    .ensure_polity_key(year_col = "year") |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
     dplyr::transmute(
-      area_code = as.integer(.data$area_code),
+      polity_code = as.character(.data$polity_code),
       year = as.integer(.data$year),
       cropland_ha = .data$cropland_ha,
       cropland_source = "own"
+    ) |>
+    dplyr::summarise(
+      cropland_ha = sum(.data$cropland_ha),
+      cropland_source = dplyr::first(.data$cropland_source),
+      .by = c("polity_code", "year")
     )
   n_rows <- .ryr_once(
     data,
@@ -1319,7 +1439,7 @@ split_regime_yield <- function(
     dplyr::filter(.data$year %in% years)
   land <- dplyr::bind_rows(land, .ryr_successor_cropland(n_rows, land, data))
   intensity <- n_rows |>
-    dplyr::inner_join(land, by = c("area_code", "year")) |>
+    dplyr::inner_join(land, by = c("polity_code", "year")) |>
     dplyr::mutate(
       n_ha = dplyr::if_else(
         .data$cropland_ha > 0,
@@ -1329,7 +1449,7 @@ split_regime_yield <- function(
     ) |>
     dplyr::filter(!is.na(.data$n_ha)) |>
     dplyr::select(
-      "area_code",
+      "polity_code",
       "year",
       "synthetic_n_t",
       "cropland_ha",
@@ -1341,23 +1461,23 @@ split_regime_yield <- function(
 }
 
 # A polity with a Smil back-cast of N before 1961 but no cropland there
-# (the USSR 228 and Czechoslovakia 51, whose codes have no LUH2 country and so
-# no back-cast in get_arable_permanent_land()) takes its successors' combined
+# (the USSR and Czechoslovakia, which have no LUH2 country and so no
+# back-cast in get_arable_permanent_land()) takes its successors' combined
 # back-cast cropland. The back-cast follows get_arable_permanent_land()'s own
 # rule, applied to the successors together: their combined LUH2 cropland
 # (c3ann + c4ann + c3nfx + c3per + c4per) rescaled to the polity's own FAOSTAT
 # cropland in 1961, so the series meets FAOSTAT without a step. Successors are
-# the buckets whose 1961 lineage walks back to the polity's 1961 polity.
+# the polities whose 1961 lineage walks back to the historical polity.
 .ryr_successor_cropland <- function(n_rows, land, data) {
   anchor_year <- min(.ryr_smil_share_window())
   proto <- dplyr::slice(land, 0L)
+  anchor_polities <- unique(land$polity_code[land$year == anchor_year])
   missing <- n_rows |>
-    dplyr::filter(.data$year < anchor_year) |>
-    dplyr::anti_join(land, by = c("area_code", "year")) |>
-    dplyr::semi_join(
-      dplyr::filter(land, .data$year == anchor_year),
-      by = "area_code"
-    )
+    dplyr::filter(
+      .data$year < anchor_year,
+      .data$polity_code %in% anchor_polities
+    ) |>
+    dplyr::anti_join(land, by = c("polity_code", "year"))
   if (nrow(missing) == 0L) {
     return(proto)
   }
@@ -1366,22 +1486,27 @@ split_regime_yield <- function(
     "luh2_cft",
     .read_luh2_cft(luh2_data = data$luh2) |>
       tibble::as_tibble() |>
+      .ensure_polity_key(year_col = "year") |>
+      dplyr::filter(!is.na(.data$polity_code)) |>
       dplyr::transmute(
-        bucket = as.integer(.data$area_code),
+        successor = as.character(.data$polity_code),
         year = as.integer(.data$year),
         .data$luh2_cropland
       )
   )
   successors <- .ryr_successors(
-    tibble::tibble(bucket = unique(missing$area_code), year = anchor_year),
-    unique(luh2$bucket)
+    tibble::tibble(
+      polity_code = unique(missing$polity_code),
+      year = anchor_year
+    ),
+    unique(luh2$successor)
   )
   if (nrow(successors) == 0L) {
     return(proto)
   }
   combined <- successors |>
-    dplyr::select("historical", "bucket") |>
-    dplyr::inner_join(luh2, by = "bucket", relationship = "many-to-many") |>
+    dplyr::select("historical", "successor") |>
+    dplyr::inner_join(luh2, by = "successor", relationship = "many-to-many") |>
     dplyr::summarise(
       luh2_ha = sum(.data$luh2_cropland),
       .by = c("historical", "year")
@@ -1391,26 +1516,49 @@ split_regime_yield <- function(
     dplyr::select("historical", luh2_anchor = "luh2_ha")
   fao_anchor <- land |>
     dplyr::filter(.data$year == anchor_year) |>
-    dplyr::select(historical = "area_code", fao_anchor = "cropland_ha")
+    dplyr::select(historical = "polity_code", fao_anchor = "cropland_ha")
   missing |>
-    dplyr::distinct(historical = .data$area_code, .data$year) |>
+    dplyr::distinct(historical = .data$polity_code, .data$year) |>
     dplyr::inner_join(combined, by = c("historical", "year")) |>
     dplyr::inner_join(at_anchor, by = "historical") |>
     dplyr::inner_join(fao_anchor, by = "historical") |>
     dplyr::transmute(
-      area_code = .data$historical,
+      polity_code = .data$historical,
       .data$year,
       cropland_ha = .data$fao_anchor * .data$luh2_ha / .data$luh2_anchor,
       cropland_source = "successors_luh2_backcast"
     )
 }
 
-# FAOSTAT agricultural use of N per bucket (`.synthetic_n_country()`, the
-# reader the synthetic-N chain uses) from 1961, and the Smil back-cast for
-# 1913-1960.
+# FAOSTAT agricultural use of N per polity (`.synthetic_n_country()`, resolved
+# to `polity_code` at Boundary 1, or a native polity-keyed table) from 1961,
+# and the Smil back-cast for 1913-1960.
 .ryr_synthetic_n <- function(fertilizer) {
-  faostat <- .synthetic_n_country(fertilizer) |>
-    dplyr::mutate(n_source = "faostat")
+  faostat <- if (
+    rlang::has_name(fertilizer, "polity_code") &&
+      rlang::has_name(fertilizer, "synthetic_n_t")
+  ) {
+    fertilizer |>
+      dplyr::transmute(
+        year = as.integer(.data$year),
+        polity_code = as.character(.data$polity_code),
+        synthetic_n_t = as.numeric(.data$synthetic_n_t)
+      ) |>
+      dplyr::filter(
+        !is.na(.data$polity_code),
+        !is.na(.data$synthetic_n_t),
+        .data$synthetic_n_t >= 0
+      )
+  } else {
+    .synthetic_n_country(fertilizer) |>
+      .ensure_polity_key(year_col = "year") |>
+      dplyr::filter(!is.na(.data$polity_code)) |>
+      dplyr::summarise(
+        synthetic_n_t = sum(.data$synthetic_n_t),
+        .by = c("polity_code", "year")
+      )
+  }
+  faostat <- dplyr::mutate(faostat, n_source = "faostat")
   dplyr::bind_rows(faostat, .ryr_smil_backcast(faostat))
 }
 
@@ -1441,20 +1589,20 @@ split_regime_yield <- function(
     dplyr::filter(.data$year %in% window, .data$synthetic_n_t > 0) |>
     dplyr::summarise(
       share = mean(.data$synthetic_n_t) / global_mean,
-      .by = "area_code"
+      .by = "polity_code"
     )
   global |>
     dplyr::filter(.data$year < min(window)) |>
     tidyr::expand_grid(shares) |>
     dplyr::transmute(
       year = .data$year,
-      area_code = .data$area_code,
+      polity_code = .data$polity_code,
       synthetic_n_t = .data$global_t * .data$share,
       n_source = "smil_backcast"
     )
 }
 
-# -- Anomaly: LPJmL cell ratio over its crop x country normaliser -------------
+# -- Anomaly: LPJmL cell ratio over its crop x polity normaliser --------------
 
 .ryr_anomaly <- function(cells, run_dir, data) {
   items <- dplyr::select(.ryr_mapping(), "item_prod_code", "lpjml_crop")
@@ -1478,7 +1626,7 @@ split_regime_yield <- function(
     "lpjml"
   )
   .ryr_check_supplied(lpjml, "lpjml", "the years of {.arg cells}")
-  cell_map <- dplyr::distinct(cells, .data$lon, .data$lat, .data$area_code)
+  cell_map <- dplyr::distinct(cells, .data$lon, .data$lat, .data$polity_code)
   window <- .ryr_once(
     data,
     "window_sums",
@@ -1491,6 +1639,13 @@ split_regime_yield <- function(
     .ryr_lpjml_grid(data$lpjml_grid %||% .ryr_read_lpjml_grid(run_dir))
   )
   cells |>
+    dplyr::distinct(
+      .data$lon,
+      .data$lat,
+      .data$polity_code,
+      .data$item_prod_code,
+      .data$year
+    ) |>
     dplyr::left_join(
       grid,
       by = c("lon", "lat"),
@@ -1509,14 +1664,14 @@ split_regime_yield <- function(
     ) |>
     dplyr::left_join(
       .ryr_lpjml_normal(cell_map, window),
-      by = c("area_code", "lpjml_crop"),
+      by = c("polity_code", "lpjml_crop"),
       relationship = "many-to-one"
     ) |>
     .ryr_split_anomaly() |>
     dplyr::select(
       "lon",
       "lat",
-      "area_code",
+      "polity_code",
       "item_prod_code",
       "year",
       "ratio_spatial",
@@ -1717,10 +1872,10 @@ split_regime_yield <- function(
   .ryr_pooled_ratio(window, c("lon", "lat", "lpjml_crop"), "cell_normal")
 }
 
-# LPJmL's irrigated:rainfed ratio per crop and country over the window: each
+# LPJmL's irrigated:rainfed ratio per crop and polity over the window: each
 # regime's yield is the sum of yield x stand area over the sum of
-# stand area, pooled over the country's cells and the window years, the
-# LPJmL counterpart of the SPAM anchor. A cell of several area codes counts
+# stand area, pooled over the polity's cells and the window years, the
+# LPJmL counterpart of the SPAM anchor. A cell of several polities counts
 # in each.
 .ryr_lpjml_normal <- function(cell_map, window) {
   window |>
@@ -1729,7 +1884,7 @@ split_regime_yield <- function(
       by = c("lon", "lat"),
       relationship = "many-to-many"
     ) |>
-    .ryr_pooled_ratio(c("area_code", "lpjml_crop"), "lpjml_normal")
+    .ryr_pooled_ratio(c("polity_code", "lpjml_crop"), "lpjml_normal")
 }
 
 # -- Combination --------------------------------------------------------------
@@ -1758,7 +1913,7 @@ split_regime_yield <- function(
     dplyr::select(
       "lon",
       "lat",
-      "area_code",
+      dplyr::any_of(c("polity_code", "area_code")),
       "item_prod_code",
       "year",
       "ratio_spam",
@@ -1800,26 +1955,42 @@ split_regime_yield <- function(
 # -- Split and bound ----------------------------------------------------------
 
 # Each item's national yields (production over harvested area) over
-# 1961-2023, one row per area, item and year, with the area's WHEP region. A
-# duplicated national value would weigh twice, so it is refused.
+# 1961-2023, one row per polity, item and year, with the polity's WHEP region
+# from `whep::polity_regions`. A duplicated national value would weigh twice,
+# so it is refused.
 .ryr_national_yields <- function(production) {
   .ryr_require_cols(
     production,
-    c("year", "area_code", "item_prod_code", "unit", "value"),
+    c("year", "item_prod_code", "unit", "value"),
     "production"
   )
-  long <- production |>
+  .ryr_require_geo_col(production, "production")
+  filtered <- production |>
     dplyr::filter(
       .data$unit %in% c("tonnes", "ha"),
       .data$year %in% .ryr_bound_years()
     ) |>
-    dplyr::transmute(
-      area_code = as.integer(.data$area_code),
+    dplyr::mutate(
       item_prod_code = as.integer(.data$item_prod_code),
-      year = as.integer(.data$year),
-      .data$unit,
-      .data$value
+      year = as.integer(.data$year)
     )
+  keyed <- .ensure_polity_key(filtered, year_col = "year")
+  geo_id <- if (rlang::has_name(keyed, "area_code")) {
+    dplyr::coalesce(
+      as.character(keyed$polity_code),
+      paste0("area_", as.integer(keyed$area_code))
+    )
+  } else {
+    as.character(keyed$polity_code)
+  }
+  long <- tibble::tibble(
+    geo_id = geo_id,
+    polity_code = as.character(keyed$polity_code),
+    item_prod_code = keyed$item_prod_code,
+    year = keyed$year,
+    unit = keyed$unit,
+    value = keyed$value
+  )
   if (anyDuplicated(dplyr::select(long, -"value")) > 0L) {
     cli::cli_abort(
       "{.arg production} has more than one value for an area, item, year and
@@ -1832,11 +2003,11 @@ split_regime_yield <- function(
     ensure_columns(tibble::tibble(tonnes = double(), ha = double())) |>
     dplyr::filter(.data$tonnes > 0, .data$ha > 0) |>
     dplyr::transmute(
-      .data$area_code,
+      .data$polity_code,
       .data$item_prod_code,
       yield = .data$tonnes / .data$ha
     ) |>
-    dplyr::left_join(.ryr_region_map(), by = "area_code")
+    add_polity_region(cols = "region", polity_col = "polity_code")
 }
 
 # The 99th and 1st percentiles of a pool of yields, per `by`.
@@ -1931,9 +2102,30 @@ split_regime_yield <- function(
   )
 }
 
-# WHEP region of each area code (`area_code` -> `region`).
+# Legacy compatibility helper kept for test_polities.R; internal code reads
+# `whep::polity_regions` directly via `add_polity_region()`.
 .ryr_region_map <- function() {
   .area_region_attributes("region")
+}
+
+# Resolve each row of `cells` to its `polity_code` vector at Boundary 1 without
+# adding or removing columns on `cells`. Handles native `polity_code`,
+# `reporting_polity_code`, and legacy integer keys with or without `year`.
+.ryr_cells_polity_vec <- function(cells) {
+  if (.has_populated_polity_key(cells, "polity_code")) {
+    return(as.character(cells$polity_code))
+  }
+  if (.has_populated_polity_key(cells, "reporting_polity_code")) {
+    return(as.character(cells$reporting_polity_code))
+  }
+  if (rlang::has_name(cells, "year")) {
+    return(.ensure_polity_key(cells, year_col = "year")$polity_code)
+  }
+  add_polity_code(
+    tibble::tibble(..ryr_code = as.integer(cells$area_code)),
+    code_column = "..ryr_code",
+    year_column = NULL
+  )$polity_code
 }
 
 # Join the bounds onto the cells: the regional pool first where `bound =
@@ -1942,11 +2134,15 @@ split_regime_yield <- function(
   cells <- dplyr::mutate(cells, .ryr_item = as.integer(.data$item_prod_code))
   global <- dplyr::rename(bounds$global, .ryr_item = "item_prod_code")
   if (identical(bound, "region")) {
+    pr <- whep::polity_regions
+    pol_vec <- .ryr_cells_polity_vec(cells)
     cells <- cells |>
-      dplyr::left_join(
-        dplyr::rename(.ryr_region_map(), .ryr_region = "region"),
-        by = "area_code",
-        relationship = "many-to-one"
+      dplyr::mutate(
+        .ryr_region = pr$region[match(
+          pol_vec,
+          pr$polity_code,
+          incomparables = NA_character_
+        )]
       ) |>
       dplyr::left_join(
         dplyr::rename(
@@ -2004,6 +2200,8 @@ split_regime_yield <- function(
 # regime only is a trivial split: all its production is on that regime and
 # no ratio applies, so `ratio` is set to 1 and the bounds do not apply.
 .ryr_split <- function(cells) {
+  cells <- tibble::as_tibble(cells)
+  attr(cells, ".internal.selfref") <- NULL
   cells |>
     dplyr::mutate(
       .ryr_p = .data$production_t,
@@ -2125,13 +2323,13 @@ split_regime_yield <- function(
 # split_regime_yield() returns after the irrigated-yield ceiling and the
 # rainfed-yield floor, never `ratio_unbounded`.
 #
-# `cells` carries the item key (`lon`, `lat`, `area_code`, `item_prod_code`,
-# `year`, typed as build_regime_yield_ratio() types it), `production_t`,
-# `rainfed_ha` and `irrigated_ha`. `ratio` is a build_regime_yield_ratio()
-# table, built on `cells` when NULL: its country normaliser pools the cells
-# of `cells`, so two callers read the same ratio when they pass the same
-# table, or build it on the same cells. `production` is the
-# get_primary_production() table the yield bounds are pooled from, read
+# `cells` carries the item key (`lon`, `lat`, `polity_code` or legacy
+# `area_code`, `item_prod_code`, `year`, typed as build_regime_yield_ratio()
+# types it), `production_t`, `rainfed_ha` and `irrigated_ha`. `ratio` is a
+# build_regime_yield_ratio() table, built on `cells` when NULL: its country
+# normaliser pools the cells of `cells`, so two callers read the same ratio
+# when they pass the same table, or build it on the same cells. `production`
+# is the get_primary_production() table the yield bounds are pooled from, read
 # when NULL. `data` is the `data` of build_regime_yield_ratio() when the ratio
 # is built here: a caller that splits one year at a time passes the same
 # `data$cache` with every year, so the inputs that do not depend on the cells
@@ -2143,13 +2341,23 @@ split_regime_yield <- function(
   production = NULL,
   data = NULL
 ) {
-  key <- c("lon", "lat", "area_code", "item_prod_code", "year")
   ratio <- ratio %||% build_regime_yield_ratio(cells = cells, data = data)
-  cells |>
+  key <- c("lon", "lat", ".ryr_polity", "item_prod_code", "year")
+  cells_pol <- dplyr::mutate(
+    cells,
+    .ryr_polity = .ensure_polity_key(cells, year_col = "year")$polity_code
+  )
+  ratio_pol <- dplyr::mutate(
+    ratio,
+    .ryr_polity = .ensure_polity_key(ratio, year_col = "year")$polity_code
+  ) |>
+    dplyr::select(dplyr::all_of(c(key, "ratio_unbounded")))
+  cells_pol |>
     dplyr::left_join(
-      dplyr::select(ratio, dplyr::all_of(c(key, "ratio_unbounded"))),
+      ratio_pol,
       by = key,
       relationship = "many-to-one"
     ) |>
+    dplyr::select(-".ryr_polity") |>
     split_regime_yield(production = production)
 }

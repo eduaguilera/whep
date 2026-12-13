@@ -1793,6 +1793,7 @@ run_spatialize <- function(
 }
 
 .admin_gate_shares <- function(shares) {
+  geo_key <- .spatial_geo_key(shares)
   dplyr::mutate(
     shares,
     share_basis = .admin_share_basis(share, value),
@@ -1801,7 +1802,7 @@ run_spatialize <- function(
       value / sum(value, na.rm = TRUE),
       share
     ),
-    .by = c("area_code", "level", "item_prod_code", "year")
+    .by = dplyr::all_of(c(geo_key, "level", "item_prod_code", "year"))
   )
 }
 
@@ -1824,7 +1825,8 @@ run_spatialize <- function(
 }
 
 .admin_check_gate_key <- function(shares) {
-  key <- c("area_code", "level", "item_prod_code", "level_polity_code", "year")
+  geo_key <- .spatial_geo_key(shares)
+  key <- c(geo_key, "level", "item_prod_code", "level_polity_code", "year")
   dup <- sum(duplicated(shares[key]))
   if (dup == 0L) {
     return(invisible(NULL))
