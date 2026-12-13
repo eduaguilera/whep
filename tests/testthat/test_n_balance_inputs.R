@@ -725,7 +725,7 @@ testthat::test_that("unattributed Cropland manure is not mislabeled as grass", {
 
 testthat::test_that("unattributed Cropland manure stays on cropland support", {
   inputs <- dplyr::bind_rows(
-    whep:::.ni_empty(),
+    whep:::.ni_empty("area_code"),
     tibble::tibble(
       lon = 0.25,
       lat = 50.25,
@@ -758,7 +758,7 @@ testthat::test_that("unattributed Cropland manure stays on cropland support", {
 # knowing only the total, which is why the stream decomposition is asserted.
 .nbi_unallocatable_inputs <- function() {
   dplyr::bind_rows(
-    whep:::.ni_empty(),
+    whep:::.ni_empty("area_code"),
     tibble::tribble(
       ~lon, ~lat, ~area_code, ~year, ~fert_type, ~n_input_t,
       0.25, 50.25, 10L, 2010L, "deposition", 4,
@@ -848,7 +848,7 @@ testthat::test_that("unallocatable non-item nitrogen names its streams", {
 # the allocation join drops 38,425 t of 4.02 Mt (whep#446).
 .nbi_stranded_inputs <- function() {
   dplyr::bind_rows(
-    whep:::.ni_empty(),
+    whep:::.ni_empty("area_code"),
     tibble::tribble(
       ~lon, ~lat, ~area_code, ~year, ~fert_type, ~n_input_t,
       0.25, 50.25, 10L, 2010L, "human", 10,
@@ -906,7 +906,7 @@ testthat::test_that("drop discards stranded nitrogen and says how much", {
 
 testthat::test_that("reallocate still aborts when the polity has no cropland", {
   inputs <- dplyr::bind_rows(
-    whep:::.ni_empty(),
+    whep:::.ni_empty("area_code"),
     tibble::tibble(
       lon = 0.75,
       lat = 50.25,
@@ -1110,7 +1110,7 @@ testthat::test_that("transported manure is retained as an unattributed agricultu
 # found in the gridded surplus: real mass, on agricultural land, with no crop.
 .nbi_unattributed_manure <- function() {
   dplyr::bind_rows(
-    whep:::.ni_empty(),
+    whep:::.ni_empty("area_code"),
     tibble::tibble(
       lon = 0.25,
       lat = 50.25,
@@ -2055,7 +2055,7 @@ testthat::test_that("gridded_pasture is never read as gridded (#1214)", {
       seen <<- gridded
       list(applied = NULL)
     },
-    .manure_to_n_inputs = function(applied) NULL
+    .manure_to_n_inputs = function(applied, ...) NULL
   )
   whep:::.n_inputs_manure(list(
     livestock_intake = nb_fixture_livestock_intake(),
@@ -2263,6 +2263,278 @@ testthat::test_that("naming the default manure source changes nothing", {
       )
     ),
     suppressMessages(.nbi_inputs())
+  )
+})
+
+# Native polity_code execution and parity (Policy 11 / #1674) -----------------
+
+.nbi_polity_full_data <- function() {
+  pol <- "AUS-1901-2025"
+  swap_code <- function(df) {
+    df |>
+      dplyr::mutate(polity_code = pol, .after = "area_code") |>
+      dplyr::select(-"area_code")
+  }
+  base <- .nbi_full_data()
+  base$bnf_input <- swap_code(base$bnf_input)
+  base$npp_n_input <- swap_code(base$npp_n_input)
+  base$livestock_intake <- dplyr::mutate(
+    base$livestock_intake,
+    territory = pol
+  )
+  base$gridded$crops <- dplyr::mutate(base$gridded$crops, territory = pol)
+  base$gridded$grass <- dplyr::mutate(base$gridded$grass, territory = pol)
+  base$cropland_ha <- swap_code(base$cropland_ha)
+  base$cell_polity <- swap_code(base$cell_polity)
+  base$carbon_balance <- swap_code(base$carbon_balance)
+  base$primary_prod <- swap_code(base$primary_prod)
+  base$fertilizer <- tibble::tibble(
+    year = 2010L,
+    polity_code = pol,
+    synthetic_n_t = 100
+  )
+  base$crop_allocation <- list(
+    weights = swap_code(base$crop_allocation$weights),
+    fallback = swap_code(base$crop_allocation$fallback),
+    share = base$crop_allocation$share
+  )
+  base$harvested_area <- swap_code(base$harvested_area)
+  base$ag_land_support <- swap_code(base$ag_land_support)
+  base
+}
+
+testthat::test_that("empty N-input schema defaults natively to polity_code", {
+  empty <- whep:::.ni_empty()
+  testthat::expect_true("polity_code" %in% names(empty))
+  testthat::expect_false("area_code" %in% names(empty))
+  testthat::expect_type(empty$polity_code, "character")
+})
+
+testthat::test_that("build_n_inputs runs all 7 streams natively on polity_code with exact parity", {
+  pol_data <- .nbi_polity_full_data()
+  pol_data$synthetic_method <- "area_share"
+  area_data <- .nbi_full_data()
+  area_data$synthetic_method <- "area_share"
+
+  for (res in c("grid", "polity")) {
+    pol_out <- suppressMessages(
+      whep::build_n_inputs(resolution = res, data = pol_data)
+    )
+    area_out <- suppressMessages(
+      whep::build_n_inputs(resolution = res, data = area_data)
+    )
+    testthat::expect_true("polity_code" %in% names(pol_out))
+    testthat::expect_false("area_code" %in% names(pol_out))
+    testthat::expect_true(all(pol_out$polity_code == "AUS-1901-2025"))
+    testthat::expect_setequal(pol_out$fert_type, area_out$fert_type)
+    pol_by_type <- pol_out |>
+      dplyr::summarise(
+        n_input_t = sum(.data$n_input_t),
+        .by = c("polity_code", "item_cbs_code", "year", "fert_type")
+      ) |>
+      dplyr::arrange(.data$item_cbs_code, .data$fert_type)
+    area_by_type <- area_out |>
+      dplyr::summarise(
+        n_input_t = sum(.data$n_input_t),
+        .by = c("area_code", "item_cbs_code", "year", "fert_type")
+      ) |>
+      dplyr::arrange(.data$item_cbs_code, .data$fert_type)
+    testthat::expect_equal(
+      pol_by_type$n_input_t,
+      area_by_type$n_input_t,
+      tolerance = 1e-10
+    )
+    testthat::expect_equal(
+      sum(pol_out$n_input_t),
+      sum(area_out$n_input_t),
+      tolerance = 1e-10
+    )
+  }
+
+  # Grid-to-polity mass conservation on pure polity_code path.
+  pol_grid <- suppressMessages(
+    whep::build_n_inputs(resolution = "grid", data = pol_data)
+  )
+  pol_agg <- suppressMessages(
+    whep::build_n_inputs(resolution = "polity", data = pol_data)
+  )
+  testthat::expect_equal(
+    sum(pol_grid$n_input_t),
+    sum(pol_agg$n_input_t),
+    tolerance = 1e-10
+  )
+})
+
+testthat::test_that("polity_code deposition honours territory and land scopes", {
+  pol_data <- .nbi_polity_full_data()
+  pol_data$cell_polity <- dplyr::mutate(
+    pol_data$cell_polity,
+    polity_area_ha = 2000,
+    land_area_ha = 1200,
+    inland_water_ha = 500,
+    ice_area_ha = 300
+  )
+  terr <- suppressMessages(whep::build_n_inputs(data = pol_data)) |>
+    dplyr::filter(.data$fert_type == "deposition")
+  pol_data$deposition_scope <- "land"
+  land <- suppressMessages(whep::build_n_inputs(data = pol_data)) |>
+    dplyr::filter(.data$fert_type == "deposition")
+
+  testthat::expect_false("area_code" %in% names(land))
+  testthat::expect_equal(sum(terr$n_input_t), 1500, tolerance = 1e-10)
+  testthat::expect_equal(sum(land$n_input_t), 900, tolerance = 1e-10)
+  testthat::expect_true(all(land$method_deposition_scope == "land"))
+
+  # Refuses land scope when cell_polity lacks decomposition columns.
+  undecomp <- .nbi_polity_full_data()
+  undecomp$deposition_scope <- "land"
+  testthat::expect_error(
+    whep::build_n_inputs(data = undecomp),
+    "needs a decomposed territory"
+  )
+})
+
+testthat::test_that("polity_code synthetic N defaults to Coello, excludes grass, and handles Boundary-1 FAOSTAT", {
+  prod_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2010L, "AUS-1901-2025", 2511L,          "ha",  100,
+    2010L, "AUS-1901-2025", 2514L,          "ha",  100,
+    2010L, "AUS-1901-2025", 3000L,          "ha",  500
+  )
+  fert_pol <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    synthetic_n_t = 1000
+  )
+  rates_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~kg_n_ha,
+    2010L, "AUS-1901-2025", 2511L,          150,
+    2010L, "AUS-1901-2025", 2514L,           50
+  )
+
+  # Default method is "coello" on polity_code (no silent degradation to
+  # area_share), and grassland 3000L is excluded from cropland synthetic N.
+  res_pol <- whep::build_n_inputs(
+    resolution = "polity",
+    data = list(
+      primary_prod = prod_pol,
+      fertilizer = fert_pol,
+      coello_rates = rates_pol
+    )
+  ) |>
+    dplyr::filter(.data$fert_type == "synthetic")
+  testthat::expect_false("area_code" %in% names(res_pol))
+  testthat::expect_false(3000L %in% res_pol$item_cbs_code)
+  testthat::expect_equal(sum(res_pol$n_input_t), 1000, tolerance = 1e-10)
+  testthat::expect_equal(res_pol$n_input_t[res_pol$item_cbs_code == 2511L], 750)
+  testthat::expect_equal(res_pol$n_input_t[res_pol$item_cbs_code == 2514L], 250)
+  testthat::expect_true(all(res_pol$method_synthetic == "coello"))
+
+  # Boundary-1 area_code coello_rates (e.g. whep::coello_synthetic_n) gives
+  # bit-identical output on polity_code primary_prod.
+  res_b1_rates <- whep::build_n_inputs(
+    resolution = "polity",
+    data = list(
+      primary_prod = prod_pol,
+      fertilizer = fert_pol,
+      coello_rates = .nis_coello_rates()
+    )
+  ) |>
+    dplyr::filter(.data$fert_type == "synthetic")
+  testthat::expect_identical(res_b1_rates, res_pol)
+
+  # All-zero rates fall back cleanly to conserving area shares with stamp.
+  res_zero <- whep::build_n_inputs(
+    resolution = "polity",
+    data = list(
+      primary_prod = prod_pol,
+      fertilizer = fert_pol,
+      coello_rates = dplyr::mutate(rates_pol, kg_n_ha = 0)
+    )
+  ) |>
+    dplyr::filter(.data$fert_type == "synthetic")
+  testthat::expect_equal(sum(res_zero$n_input_t), 1000, tolerance = 1e-10)
+  testthat::expect_equal(res_zero$n_input_t, c(500, 500))
+  testthat::expect_true(all(res_zero$method_synthetic == "area_share"))
+
+  # Boundary-1 raw FAOSTAT fertilizer with unfolded Sudan/South Sudan + World
+  # rollup (5000L dropped, 276L -> SDN-2011-2025, 277L -> SSD-2011-2025).
+  res_sudan <- whep::build_n_inputs(
+    resolution = "polity",
+    synthetic_method = "area_share",
+    data = list(
+      primary_prod = tibble::tribble(
+        ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+        2015L, "SDN-2011-2025", 2511L,          "ha",  100,
+        2015L, "SDN-2011-2025", 2514L,          "ha",  100,
+        2015L, "SSD-2011-2025", 2511L,          "ha",  100
+      ),
+      fertilizer = tibble::tribble(
+        ~Element,           ~Item,                         ~Year, ~`Area Code`, ~Value,
+        "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 276L,         700,
+        "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 277L,         300,
+        "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 5000L,        1e6
+      )
+    )
+  ) |>
+    dplyr::filter(.data$fert_type == "synthetic")
+  testthat::expect_false("area_code" %in% names(res_sudan))
+  testthat::expect_setequal(
+    res_sudan$polity_code,
+    c("SDN-2011-2025", "SSD-2011-2025")
+  )
+  testthat::expect_equal(sum(res_sudan$n_input_t), 1000, tolerance = 1e-10)
+  testthat::expect_equal(
+    sum(res_sudan$n_input_t[res_sudan$polity_code == "SDN-2011-2025"]),
+    700
+  )
+  testthat::expect_equal(
+    sum(res_sudan$n_input_t[res_sudan$polity_code == "SSD-2011-2025"]),
+    300
+  )
+})
+
+testthat::test_that("polity_code standalone manure and stranded reallocation conserve mass", {
+  pol <- "AUS-1901-2025"
+  intake <- dplyr::mutate(nb_fixture_livestock_intake(), territory = pol)
+  gridded <- nb_fixture_gridded()
+  gridded$crops$territory <- pol
+  gridded$grass$territory <- pol
+  out <- whep::build_n_inputs(
+    data = list(livestock_intake = intake, gridded = gridded)
+  )
+  testthat::expect_true("polity_code" %in% names(out))
+  testthat::expect_false("area_code" %in% names(out))
+  testthat::expect_true(all(out$polity_code == pol))
+
+  # Stranded reallocation on pure polity_code inputs without area_code.
+  support_pol <- .nbi_ag_land_support() |>
+    dplyr::mutate(polity_code = pol) |>
+    dplyr::select(-"area_code")
+  stranded_pol <- dplyr::bind_rows(
+    whep:::.ni_empty(),
+    tibble::tribble(
+      ~lon, ~lat, ~polity_code, ~year, ~fert_type, ~n_input_t,
+      0.25, 50.25, pol,         2010L, "human",    10,
+      0.75, 50.25, pol,         2010L, "human",    4
+    ) |>
+      dplyr::mutate(
+        item_cbs_code = NA_integer_,
+        method_recycling_n = NA_character_,
+        method_synthetic = NA_character_
+      )
+  )
+  rescued <- suppressMessages(whep:::.ni_allocate_unattributed(
+    stranded_pol,
+    list(ag_land_support = support_pol),
+    method_unsupported = "reallocate"
+  ))
+  testthat::expect_false("area_code" %in% names(rescued))
+  testthat::expect_equal(sum(rescued$n_input_t), 14, tolerance = 1e-12)
+  testthat::expect_equal(
+    sum(rescued$n_input_t[rescued$item_cbs_code == 2511L]),
+    14 * 0.7,
+    tolerance = 1e-12
   )
 })
 
