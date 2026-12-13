@@ -74,7 +74,16 @@ allocate_grazing_to_products <- function(
   products = c("all", "meat_milk")
 ) {
   products <- rlang::arg_match(products)
-  key_col <- .grazing_key_col(grass_land)
+  resolved <- .grazing_resolve_inputs(
+    grass_land,
+    grazer_intake,
+    livestock_production
+  )
+  key_col <- resolved$key_col
+  grass_land <- resolved$grass_land
+  grazer_intake <- resolved$grazer_intake
+  livestock_production <- resolved$livestock_production
+
   .require_cols(grass_land, c("year", key_col, "value"), "grass_land")
   .require_cols(
     grazer_intake,
@@ -102,14 +111,72 @@ allocate_grazing_to_products <- function(
 }
 
 .grazing_key_col <- function(df) {
+  if (!is.data.frame(df) || rlang::has_name(df, "polity_code")) {
+    return("polity_code")
+  }
   if (
-    is.data.frame(df) &&
-      rlang::has_name(df, "polity_code") &&
+    rlang::has_name(df, "reporting_polity_code") &&
       !rlang::has_name(df, "area_code")
   ) {
     return("polity_code")
   }
   "area_code"
+}
+
+.grazing_resolve_inputs <- function(
+  grass_land,
+  grazer_intake,
+  livestock_production
+) {
+  keys <- c(
+    .grazing_key_col(grass_land),
+    .grazing_key_col(grazer_intake),
+    .grazing_key_col(livestock_production)
+  )
+  if (!any(keys == "polity_code")) {
+    return(list(
+      key_col = keys[[1L]],
+      grass_land = grass_land,
+      grazer_intake = grazer_intake,
+      livestock_production = livestock_production
+    ))
+  }
+  list(
+    key_col = "polity_code",
+    grass_land = .ensure_polity_key(grass_land),
+    grazer_intake = .ensure_polity_key(grazer_intake),
+    livestock_production = .ensure_polity_key(livestock_production)
+  )
+}
+
+.grazing_resolve_trade <- function(trade, year, key_col) {
+  if (!identical(key_col, "polity_code")) {
+    return(trade)
+  }
+  if (
+    rlang::has_name(trade, "polity_code") &&
+      rlang::has_name(trade, "partner_polity_code")
+  ) {
+    return(trade)
+  }
+  tibble::as_tibble(trade) |>
+    dplyr::mutate(..whep_yr = as.integer(year)) |>
+    .ensure_polity_key(
+      year_col = "..whep_yr",
+      polity_col = "polity_code",
+      area_col = "from_code"
+    ) |>
+    .ensure_polity_key(
+      year_col = "..whep_yr",
+      polity_col = "partner_polity_code",
+      area_col = "to_code"
+    ) |>
+    dplyr::select(
+      "polity_code",
+      "partner_polity_code",
+      "item_cbs_code",
+      "value"
+    )
 }
 
 #' Build a grazing-land footprint by forward feed-allocation.
@@ -177,7 +244,11 @@ build_grazing_feed_footprint <- function(
   grazer_intake <- data$grazer_intake %||%
     .grazing_forage_intake(year, intake_basis)
   production <- data$livestock_production %||% .grazing_production(year)
-  key_col <- .grazing_key_col(grass_land)
+  resolved <- .grazing_resolve_inputs(grass_land, grazer_intake, production)
+  key_col <- resolved$key_col
+  grass_land <- resolved$grass_land
+  grazer_intake <- resolved$grazer_intake
+  production <- resolved$livestock_production
   .warn_unattributed_land(grass_land, grazer_intake, key_col = key_col)
 
   extension <- allocate_grazing_to_products(
@@ -202,7 +273,8 @@ build_grazing_feed_footprint <- function(
       dplyr::filter(item_cbs_code %in% out_items) |>
       dplyr::summarise(value = sum(value), .by = c(area_code, item_cbs_code))
   }
-  trade <- data$trade %||% .grazing_meat_trade(year, out_items)
+  trade <- (data$trade %||% .grazing_meat_trade(year, out_items)) |>
+    .grazing_resolve_trade(year, key_col)
 
   compute_footprint_balance(prod_wide, trade, extension) |>
     dplyr::mutate(method = "grazing_feed_allocation")
@@ -216,7 +288,7 @@ build_grazing_feed_footprint <- function(
 .grazing_land_to_animal <- function(
   grass_land,
   grazer_intake,
-  key_col = "area_code"
+  key_col = .grazing_key_col(grass_land)
 ) {
   land <- grass_land |>
     dplyr::summarise(
@@ -248,7 +320,7 @@ build_grazing_feed_footprint <- function(
 .grazing_output_weights <- function(
   livestock_production,
   products,
-  key_col = "area_code"
+  key_col = .grazing_key_col(livestock_production)
 ) {
   if (products == "meat_milk") {
     livestock_production <- dplyr::filter(
@@ -282,7 +354,7 @@ build_grazing_feed_footprint <- function(
 .grazing_land_to_products <- function(
   land_by_animal,
   weights,
-  key_col = "area_code"
+  key_col = .grazing_key_col(land_by_animal)
 ) {
   joined <- land_by_animal |>
     dplyr::left_join(
@@ -342,16 +414,26 @@ build_grazing_feed_footprint <- function(
 # ledger, which anchors grassland on the FAOSTAT pasture statistic instead
 # (whep#759).
 .grazing_grass_land <- function(year) {
-  build_grassland_land_extension(
+  ext <- build_grassland_land_extension(
     source = "luh2",
     grassland_metric = "occupation"
   ) |>
-    dplyr::filter(year == .env$year) |>
-    dplyr::transmute(
-      year = as.integer(year),
-      area_code = as.integer(area_code),
-      value = .data$impact_u
-    )
+    dplyr::filter(.data$year == .env$year)
+  key_col <- .grazing_key_col(ext)
+  if (identical(key_col, "polity_code")) {
+    ext <- .ensure_polity_key(ext)
+  }
+  out <- dplyr::transmute(
+    ext,
+    year = as.integer(.data$year),
+    value = .data$impact_u
+  )
+  out[[key_col]] <- if (identical(key_col, "polity_code")) {
+    as.character(ext[[key_col]])
+  } else {
+    as.integer(ext[[key_col]])
+  }
+  dplyr::relocate(out, dplyr::all_of(key_col), .after = "year")
 }
 
 # Forage intake per country and grazing animal for one year. The
@@ -368,16 +450,25 @@ build_grazing_feed_footprint <- function(
       .data$live_anim_code %in% .grazer_animal_codes()
     )
   }
-  intake |>
+  key_col <- .grazing_key_col(intake)
+  if (identical(key_col, "polity_code")) {
+    intake <- .ensure_polity_key(intake)
+  }
+  out <- intake |>
     dplyr::summarise(
-      value = sum(intake_dry_matter, na.rm = TRUE),
-      .by = c(year, area_code, live_anim_code)
+      value = sum(.data$intake_dry_matter, na.rm = TRUE),
+      .by = dplyr::all_of(c("year", key_col, "live_anim_code"))
     ) |>
     dplyr::mutate(
-      year = as.integer(year),
-      area_code = as.integer(area_code),
-      live_anim_code = as.integer(live_anim_code)
+      year = as.integer(.data$year),
+      live_anim_code = as.integer(.data$live_anim_code)
     )
+  out[[key_col]] <- if (identical(key_col, "polity_code")) {
+    as.character(out[[key_col]])
+  } else {
+    as.integer(out[[key_col]])
+  }
+  out
 }
 
 # The forage feed types are get_feed_intake()'s `feed_type` vocabulary. A
@@ -409,7 +500,7 @@ build_grazing_feed_footprint <- function(
 # diagnosis that sends the reader to the animals, not to the unit (whep#1034).
 .grazing_production <- function(year) {
   out_items <- .livestock_output_items()
-  get_primary_production() |>
+  prod <- get_primary_production() |>
     check_labels_supplied(
       "unit",
       "tonnes",
@@ -420,29 +511,51 @@ build_grazing_feed_footprint <- function(
     ) |>
     dplyr::filter(
       .data$unit == "tonnes",
-      year == .env$year,
-      !is.na(live_anim_code),
-      item_cbs_code %in% out_items,
+      .data$year == .env$year,
+      !is.na(.data$live_anim_code),
+      .data$item_cbs_code %in% out_items,
       .data$value > 0
-    ) |>
+    )
+  key_col <- .grazing_key_col(prod)
+  if (identical(key_col, "polity_code")) {
+    prod <- .ensure_polity_key(prod)
+  }
+  out <- prod |>
     dplyr::summarise(
-      value = sum(value, na.rm = TRUE),
-      .by = c(year, area_code, live_anim_code, item_cbs_code)
+      value = sum(.data$value, na.rm = TRUE),
+      .by = dplyr::all_of(c("year", key_col, "live_anim_code", "item_cbs_code"))
     ) |>
     dplyr::mutate(
-      year = as.integer(year),
-      area_code = as.integer(area_code),
-      live_anim_code = as.integer(live_anim_code),
-      item_cbs_code = as.integer(item_cbs_code)
+      year = as.integer(.data$year),
+      live_anim_code = as.integer(.data$live_anim_code),
+      item_cbs_code = as.integer(.data$item_cbs_code)
     )
+  out[[key_col]] <- if (identical(key_col, "polity_code")) {
+    as.character(out[[key_col]])
+  } else {
+    as.integer(out[[key_col]])
+  }
+  out
 }
 
 # Bilateral trade for the meat and milk output items in one year.
 .grazing_meat_trade <- function(year, items) {
-  get_bilateral_trade() |>
+  melted <- get_bilateral_trade() |>
     melt_bilateral_trade() |>
-    dplyr::filter(year == .env$year, item_cbs_code %in% items) |>
-    dplyr::select(from_code, to_code, item_cbs_code, value)
+    dplyr::filter(.data$year == .env$year, .data$item_cbs_code %in% items)
+  if (
+    rlang::has_name(melted, "polity_code") &&
+      rlang::has_name(melted, "partner_polity_code")
+  ) {
+    return(dplyr::select(
+      melted,
+      "polity_code",
+      "partner_polity_code",
+      "item_cbs_code",
+      "value"
+    ))
+  }
+  dplyr::select(melted, "from_code", "to_code", "item_cbs_code", "value")
 }
 
 # Surface grazing land in countries with no grazer intake: it cannot be
@@ -451,7 +564,7 @@ build_grazing_feed_footprint <- function(
 .warn_unattributed_land <- function(
   grass_land,
   grazer_intake,
-  key_col = "area_code"
+  key_col = .grazing_key_col(grass_land)
 ) {
   total <- sum(grass_land$value, na.rm = TRUE)
   if (total <= 0) {
@@ -481,7 +594,7 @@ build_grazing_feed_footprint <- function(
 .warn_unattributed_output_land <- function(
   land_by_animal,
   joined,
-  key_col = "area_code"
+  key_col = .grazing_key_col(land_by_animal)
 ) {
   total <- sum(land_by_animal$land_animal, na.rm = TRUE)
   if (total <= 0) {
