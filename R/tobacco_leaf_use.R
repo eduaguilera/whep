@@ -59,7 +59,7 @@
   }
   dt <- data.table::copy(data.table::as.data.table(cbs_new))
   orig_cols <- names(dt)
-  dt <- .tobacco_ensure_polity(dt)
+  dt <- data.table::as.data.table(.ensure_polity_key(dt))
   manufactured <- dt[
     item_cbs_code %in% .tobacco_product_codes & element == "production",
     .(manufactured = sum(value, na.rm = TRUE)),
@@ -89,17 +89,4 @@
     ),
     use.names = TRUE
   )
-}
-
-.tobacco_ensure_polity <- function(dt) {
-  resolved <- data.table::as.data.table(.ensure_polity_key(dt))
-  if (anyNA(resolved$polity_code) && rlang::has_name(resolved, "area_code")) {
-    codes <- resolved[["area_code"]]
-    missing <- is.na(resolved$polity_code) & !is.na(codes)
-    resolved$polity_code[missing] <- paste0(
-      "UNMAPPED_AREA_",
-      as.integer(codes[missing])
-    )
-  }
-  resolved
 }

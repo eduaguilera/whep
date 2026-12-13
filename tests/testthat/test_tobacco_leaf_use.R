@@ -8,26 +8,26 @@
 # so a 1:1 leaf content cannot hold there.
 .tobacco_fixture <- function() {
   tibble::tribble(
-    ~area_code, ~item_cbs_code, ~element,          ~value,
-    150L,       826L,           "import",          94,
-    150L,       826L,           "export",          28,
-    150L,       826L,           "other_uses",      66,
-    150L,       831L,           "production",      54,
-    150L,       831L,           "import",          10,
-    150L,       831L,           "export",          64,
-    230L,       826L,           "production",      2,
-    230L,       826L,           "import",          28,
-    230L,       826L,           "other_uses",      30,
-    230L,       828L,           "production",      55,
-    230L,       828L,           "export",          26,
-    230L,       828L,           "other_uses",      29,
-    230L,       829L,           "production",      1.5,
-    230L,       829L,           "other_uses",      1.5,
-    203L,       836L,           "other_uses",      7
+    ~polity_code,    ~item_cbs_code, ~element,          ~value,
+    "NLD-1830-2025", 826L,           "import",          94,
+    "NLD-1830-2025", 826L,           "export",          28,
+    "NLD-1830-2025", 826L,           "other_uses",      66,
+    "NLD-1830-2025", 831L,           "production",      54,
+    "NLD-1830-2025", 831L,           "import",          10,
+    "NLD-1830-2025", 831L,           "export",          64,
+    "UKR-1991-2025", 826L,           "production",      2,
+    "UKR-1991-2025", 826L,           "import",          28,
+    "UKR-1991-2025", 826L,           "other_uses",      30,
+    "UKR-1991-2025", 828L,           "production",      55,
+    "UKR-1991-2025", 828L,           "export",          26,
+    "UKR-1991-2025", 828L,           "other_uses",      29,
+    "UKR-1991-2025", 829L,           "production",      1.5,
+    "UKR-1991-2025", 829L,           "other_uses",      1.5,
+    "ESP-1800-2025", 836L,           "other_uses",      7
   ) |>
     dplyr::mutate(
       year = 2019L,
-      area = as.character(area_code),
+      area = polity_code,
       item_cbs = "x",
       unit = "TRUE",
       fao_flag = "A"
@@ -54,12 +54,12 @@
   ) |>
     dplyr::filter(item_cbs == "Tobacco") |>
     tidyr::pivot_wider(
-      id_cols = area_code,
+      id_cols = polity_code,
       names_from = element,
       values_from = value,
       values_fill = 0
     ) |>
-    dplyr::arrange(area_code)
+    dplyr::arrange(polity_code)
 }
 
 # The stock change the aggregated Tobacco item needs to close, positive
@@ -95,7 +95,7 @@ test_that("one_to_one touches only the leaf's other_uses", {
   out <- whep:::.cbs_tobacco_leaf_use(cbs_new, "one_to_one")
   is_leaf_use <- out$item_cbs_code == 826L & out$element == "other_uses"
 
-  key <- c("area_code", "item_cbs_code", "element")
+  key <- c("polity_code", "item_cbs_code", "element")
   untouched <- dplyr::inner_join(
     cbs_new[!(item_cbs_code == 826L & element == "other_uses")],
     out[!is_leaf_use],
@@ -116,8 +116,8 @@ test_that("one_to_one leaves an area with no manufacture alone", {
   out <- whep:::.cbs_tobacco_leaf_use(cbs_new, "one_to_one")
 
   expect_equal(
-    out[order(area_code, item_cbs_code, element)],
-    cbs_new[order(area_code, item_cbs_code, element)]
+    out[order(polity_code, item_cbs_code, element)],
+    cbs_new[order(polity_code, item_cbs_code, element)]
   )
 })
 
@@ -138,7 +138,7 @@ test_that("build_commodity_balances validates tobacco_leaf_use", {
       .fixed_data = tibble::tibble(
         year = c(2010L, 2011L),
         area = "Spain",
-        area_code = 203L,
+        polity_code = "ESP-1800-2025",
         item_cbs = "Wheat and products",
         item_cbs_code = 2511L,
         element = "import",
@@ -151,39 +151,14 @@ test_that("build_commodity_balances validates tobacco_leaf_use", {
   )
 })
 
-# Policy 11: pure polity_code operation and parity (#1674) -------------------
+# Policy 11: pure polity_code operation (#1674) ------------------------------
 
-test_that(".cbs_tobacco_leaf_use runs on pure polity_code with exact parity", {
-  leg <- .tobacco_fixture()
-  pol_map <- c(
-    "150" = "NLD-1830-2025",
-    "230" = "UKR-1991-2025",
-    "203" = "ESP-1800-2025"
-  )
-  pol <- tibble::as_tibble(leg) |>
-    dplyr::mutate(
-      polity_code = unname(pol_map[as.character(.data$area_code)])
-    ) |>
-    dplyr::select(-"area_code") |>
-    data.table::as.data.table()
-
-  out_leg <- whep:::.cbs_tobacco_leaf_use(leg, "one_to_one")
+test_that(".cbs_tobacco_leaf_use runs natively on polity_code and reporting_polity_code", {
+  pol <- .tobacco_fixture()
   out_pol <- whep:::.cbs_tobacco_leaf_use(pol, "one_to_one")
 
   expect_false("area_code" %in% names(out_pol))
   expect_true("polity_code" %in% names(out_pol))
-  expect_identical(
-    out_pol[
-      order(polity_code, item_cbs_code, element),
-      .(year, item_cbs_code, element, value, fao_flag)
-    ],
-    out_leg[,
-      polity_code := unname(pol_map[as.character(area_code)])
-    ][
-      order(polity_code, item_cbs_code, element),
-      .(year, item_cbs_code, element, value, fao_flag)
-    ]
-  )
   # Input table is not mutated in place.
   expect_equal(pol$value[3], 66)
 

@@ -14,11 +14,12 @@
 #' @param example Logical. If `TRUE`, return a small hardcoded dataset
 #'   for illustration without downloading data. Default `FALSE`.
 #'
-#' @returns A tibble with columns: `year`, `area_code`,
+#' @returns A tibble with columns: `year`, `polity_code`,
 #'   `item_cbs_code_to_process`, `value_to_process`,
 #'   `item_cbs_code_processed`, `initial_conversion_factor`,
 #'   `initial_value_processed`, `conversion_factor_scaling`,
-#'   `final_conversion_factor`, `final_value_processed`.
+#'   `final_conversion_factor`, `final_value_processed`, plus
+#'   `reporting_polity_*` columns.
 #'
 #' @export
 #'
@@ -119,15 +120,13 @@ build_processing_coefs <- function(
 
 .format_proc_output <- function(df, orig = df) {
   items <- whep::items_full
-  legacy_col <- .cbs_legacy_geo_col()
-  geo_cols <- c(
-    if (
-      rlang::has_name(orig, "polity_code") || !rlang::has_name(orig, legacy_col)
-    ) {
-      "polity_code"
-    },
-    if (rlang::has_name(orig, legacy_col)) legacy_col
-  )
+  geo_col <- if (
+    !rlang::has_name(orig, "polity_code") && rlang::has_name(orig, "area_code")
+  ) {
+    "area_code"
+  } else {
+    "polity_code"
+  }
 
   tibble::as_tibble(as.data.frame(df)) |>
     dplyr::left_join(
@@ -140,7 +139,7 @@ build_processing_coefs <- function(
     ) |>
     dplyr::select(
       year,
-      dplyr::any_of(geo_cols),
+      dplyr::any_of(geo_col),
       item_cbs_code_to_process = item_cbs_code,
       value_to_process = value,
       item_cbs_code_processed,
@@ -206,7 +205,7 @@ build_processing_coefs <- function(
   ) |>
     dplyr::select(
       year,
-      dplyr::any_of(.proc_legacy_geo_cols()),
+      dplyr::any_of(c("area", "area_code")),
       polity_code,
       element,
       item_cbs,
@@ -339,7 +338,7 @@ build_processing_coefs <- function(
     .proc_restore_polity_col(cbs_raw) |>
     dplyr::select(
       year,
-      dplyr::any_of(c("area", "polity_code", .cbs_legacy_geo_col())),
+      dplyr::any_of(c("area", "polity_code", "area_code")),
       item_cbs,
       item_cbs_code,
       element,
@@ -429,10 +428,7 @@ build_processing_coefs <- function(
   src_lut <- .proc_source_lookup(cbs_in, src_lookup)
 
   dt <- data.table::as.data.table(as.list(cbs_in))
-  drop <- intersect(
-    c("source", "fao_flag", .proc_legacy_geo_cols()),
-    names(dt)
-  )
+  drop <- intersect(c("source", "fao_flag", "area", "area_code"), names(dt))
   if (length(drop) > 0L) {
     dt[, (drop) := NULL]
   }
@@ -922,13 +918,13 @@ build_processing_coefs <- function(
     dplyr::select(year, item_cbs, element, dest_share)
 
   proc_in <- .ensure_polity_key(processed_agg_raw2)
-  legacy_cols <- .proc_legacy_geo_cols()
+  carry_cols <- c("area", "area_code")
 
   base <- proc_in |>
     dplyr::rename(production = value_final) |>
     dplyr::select(
       year,
-      dplyr::any_of(legacy_cols),
+      dplyr::any_of(carry_cols),
       polity_code,
       item_cbs,
       production
@@ -953,7 +949,7 @@ build_processing_coefs <- function(
     ) |>
     dplyr::select(
       year,
-      dplyr::any_of(legacy_cols),
+      dplyr::any_of(carry_cols),
       polity_code,
       item_cbs,
       domestic_supply,
@@ -1008,16 +1004,16 @@ build_processing_coefs <- function(
 ) {
   cbs_in <- .proc_ensure_polity_key(cbs_raw6)
   dt_cbs <- data.table::setDT(as.list(cbs_in))
-  legacy_cols <- .proc_legacy_geo_cols()
+  carry_cols <- c("area", "area_code")
 
   proc_in <- dt_cbs[element == "processing"]
   proc_base <- .processed_raw(proc_in, cb_processing_glo)
   reclass_nz <- .reclass_compute_deltas(proc_base, dt_cbs)
-  out <- .reclass_apply_deltas(dt_cbs, reclass_nz, legacy_cols)
+  out <- .reclass_apply_deltas(dt_cbs, reclass_nz, carry_cols)
   out <- .reclass_attach_source(out, cbs_in, src_lookup)
 
   drop_temp <- !rlang::has_name(cbs_raw6, "polity_code") &&
-    rlang::has_name(cbs_raw6, .cbs_legacy_geo_col()) &&
+    rlang::has_name(cbs_raw6, "area_code") &&
     rlang::has_name(out, "polity_code")
   if (drop_temp) {
     data.table::set(out, j = "polity_code", value = NULL)
@@ -1025,7 +1021,7 @@ build_processing_coefs <- function(
 
   out_cols <- c(
     "year",
-    intersect(c("area", "polity_code", .cbs_legacy_geo_col()), names(out)),
+    intersect(c("area", "polity_code", "area_code"), names(out)),
     "item_cbs",
     "item_cbs_code",
     "element",
@@ -1443,11 +1439,7 @@ build_processing_coefs <- function(
 
 # -- Polity boundary helpers for CBS processing -------------------------------
 
-.proc_legacy_geo_cols <- function() {
-  c("area", .cbs_legacy_geo_col())
-}
-
-.proc_carry_geo <- function(out, src, cols = .proc_legacy_geo_cols()) {
+.proc_carry_geo <- function(out, src, cols = c("area", "area_code")) {
   carry <- setdiff(intersect(cols, names(src)), names(out))
   if (length(carry) == 0L) {
     return(out)
@@ -1482,7 +1474,7 @@ build_processing_coefs <- function(
 
 .proc_restore_polity_col <- function(df, orig) {
   drop_temp <- !rlang::has_name(orig, "polity_code") &&
-    rlang::has_name(orig, .cbs_legacy_geo_col()) &&
+    rlang::has_name(orig, "area_code") &&
     rlang::has_name(df, "polity_code")
   if (!drop_temp) {
     return(df)
@@ -1513,9 +1505,8 @@ build_processing_coefs <- function(
   cbs,
   no_data_products = character()
 ) {
-  legacy_col <- .cbs_legacy_geo_col()
-  proc_in <- .proc_swap_polity_slot(processed_df, legacy_col)
-  cbs_in <- .proc_swap_polity_slot(cbs, legacy_col)
+  proc_in <- .proc_swap_polity_slot(processed_df)
+  cbs_in <- .proc_swap_polity_slot(cbs)
   res <- .correct_processed(
     proc_in,
     cbs_in,
@@ -1523,10 +1514,10 @@ build_processing_coefs <- function(
   )
   if (
     !rlang::has_name(res, "polity_code") &&
-      rlang::has_name(res, legacy_col) &&
-      is.character(res[[legacy_col]])
+      rlang::has_name(res, "area_code") &&
+      is.character(res[["area_code"]])
   ) {
-    res <- dplyr::rename(res, polity_code = dplyr::all_of(legacy_col))
+    res <- dplyr::rename(res, polity_code = "area_code")
   } else {
     res <- .ensure_polity_key(res)
   }
@@ -1536,7 +1527,7 @@ build_processing_coefs <- function(
   .proc_carry_geo(res, cbs)
 }
 
-.proc_swap_polity_slot <- function(df, legacy_col) {
+.proc_swap_polity_slot <- function(df) {
   dt <- data.table::as.data.table(as.list(df))
   if (nrow(dt) > 0L) {
     if (!"area" %in% names(dt)) {
@@ -1545,14 +1536,14 @@ build_processing_coefs <- function(
     }
     data.table::set(
       dt,
-      j = legacy_col,
+      j = "area_code",
       value = as.character(dt[["polity_code"]])
     )
   } else {
     if (!"area" %in% names(dt)) {
       data.table::set(dt, j = "area", value = character(0L))
     }
-    data.table::set(dt, j = legacy_col, value = character(0L))
+    data.table::set(dt, j = "area_code", value = character(0L))
   }
   dt
 }

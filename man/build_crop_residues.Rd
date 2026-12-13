@@ -18,9 +18,10 @@ build_crop_residues(
 }
 \arguments{
 \item{production}{Optional primary production tibble in the schema of
-\code{\link[=get_primary_production]{get_primary_production()}} (keyed by either \code{area_code} or \code{polity_code},
-with \code{year}, \code{item_prod_code}, \code{unit}, and \code{value}). When \code{NULL} (default),
-reads \code{\link[=get_primary_production]{get_primary_production()}} for \code{years}.}
+\code{\link[=get_primary_production]{get_primary_production()}} (keyed by \code{polity_code}, with \code{year},
+\code{item_prod_code}, \code{unit}, and \code{value}; legacy \code{area_code} inputs are
+resolved at Boundary 1). When \code{NULL} (default), reads
+\code{\link[=get_primary_production]{get_primary_production()}} for \code{years}.}
 
 \item{years}{Optional integer vector of calendar years to include. When
 \code{NULL} (default), keeps all years in \code{production}.}
@@ -47,12 +48,11 @@ Table 11.2 line: \code{"ipcc"} (default), \code{"ensemble"}, or \code{"ratio"}.}
 remote data. Default is \code{FALSE}.}
 }
 \value{
-A tibble with \code{year}, the territorial key (\code{area_code} or
-\code{polity_code}), reporting polity metadata columns, \code{item_cbs_code_crop},
-\code{item_cbs_code_residue} (\code{2105} Straw, \code{2106} Other crop residues, \code{2107}
-Firewood), \code{value} (fresh matter, tonnes), \code{value_dm} (dry matter,
-tonnes), \code{residue_kgdm_kgfm} (effective dry-matter fraction), and
-\code{method_residue}.
+A tibble with \code{year}, \code{polity_code}, reporting polity metadata
+columns, \code{item_cbs_code_crop}, \code{item_cbs_code_residue} (\code{2105} Straw,
+\code{2106} Other crop residues, \code{2107} Firewood), \code{value} (fresh matter,
+tonnes), \code{value_dm} (dry matter, tonnes), \code{residue_kgdm_kgfm} (effective
+dry-matter fraction), and \code{method_residue}.
 }
 \description{
 Computes gross above-ground crop residue production directly from primary

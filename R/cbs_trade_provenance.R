@@ -1,20 +1,8 @@
 # Trade selection changes quantities and therefore their provenance together.
-# Prefers native `(year, polity_code, item_cbs_code, element)` whenever `df`
-# carries `polity_code` (or `reporting_polity_code` alone), keeping the legacy
-# default when called with no frame until the final sweep.
+# Defaults to native `(year, polity_code, item_cbs_code, element)` and detects
+# the active territorial key via `.cbs_active_geo_col()` when given a frame.
 .cbs_trade_keys <- function(df = NULL) {
-  legacy_col <- "area_code"
-  geo_col <- if (is.null(df)) {
-    legacy_col
-  } else if (rlang::has_name(df, "polity_code")) {
-    "polity_code"
-  } else if (rlang::has_name(df, legacy_col)) {
-    legacy_col
-  } else if (rlang::has_name(df, "reporting_polity_code")) {
-    "reporting_polity_code"
-  } else {
-    "polity_code"
-  }
+  geo_col <- if (is.null(df)) "polity_code" else .cbs_active_geo_col(df)
   c("year", geo_col, "item_cbs_code", "element")
 }
 
@@ -28,10 +16,10 @@
   if (is.null(keys)) {
     keys <- .cbs_trade_keys(rows)
   } else if (!all(keys %in% names(rows))) {
-    default_geo <- .cbs_trade_keys()[[2L]]
-    active_geo <- .cbs_trade_keys(rows)[[2L]]
-    if (default_geo %in% keys && active_geo %in% names(rows)) {
-      keys[keys == default_geo] <- active_geo
+    active_geo <- .cbs_active_geo_col(rows)
+    missing_keys <- setdiff(keys, names(rows))
+    if (length(missing_keys) == 1L && active_geo %in% names(rows)) {
+      keys[keys == missing_keys] <- active_geo
     }
   }
   dt <- data.table::as.data.table(rows)
@@ -115,9 +103,15 @@
     trade <- before[0L, ]
   }
   if (geo_col == "polity_code") {
-    before <- .cbs_trade_ensure_polity(before)
-    trade <- .cbs_trade_ensure_polity(trade)
-    lookup <- .cbs_trade_ensure_polity(lookup)
+    if (!rlang::has_name(before, "polity_code")) {
+      before <- .ensure_polity_key(before)
+    }
+    if (!rlang::has_name(trade, "polity_code")) {
+      trade <- .ensure_polity_key(trade)
+    }
+    if (!rlang::has_name(lookup, "polity_code")) {
+      lookup <- .ensure_polity_key(lookup)
+    }
   }
   supplied <- tibble::as_tibble(trade) |>
     ensure_columns(tibble::tibble(
@@ -158,11 +152,4 @@
     changed
   )
   dplyr::left_join(out, lookup, by = keys, relationship = "many-to-one")
-}
-
-.cbs_trade_ensure_polity <- function(df) {
-  if (rlang::has_name(df, "polity_code")) {
-    return(df)
-  }
-  .ensure_polity_key(df)
 }

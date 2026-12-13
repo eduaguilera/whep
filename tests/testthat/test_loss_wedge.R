@@ -3,10 +3,10 @@
 
 .lw_supply <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~protein_t,
-    2010L, 10L,        2511L,          100,
-    2010L, 10L,        2605L,          100,
-    2010L, 20L,        2511L,          300
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 2511L,          100,
+    2010L, "AUS-1901-2025", 2605L,          100,
+    2010L, "BWA-1966-2025", 2511L,          300
   )
 }
 
@@ -19,7 +19,7 @@ testthat::test_that("the half-of-minimum wedge composes the two retail steps", {
     data = list(
       protein_supply = dplyr::filter(
         .lw_supply(),
-        .data$area_code == 20L
+        .data$polity_code == "BWA-1966-2025"
       )
     )
   )
@@ -34,7 +34,7 @@ testthat::test_that("the wedge is protein-weighted across groups", {
     data = list(
       protein_supply = dplyr::filter(
         .lw_supply(),
-        .data$area_code == 10L
+        .data$polity_code == "AUS-1901-2025"
       )
     )
   )
@@ -53,7 +53,7 @@ testthat::test_that("gustavsson_min is the unhalved minimum and is larger", {
   )
   cereals_full <- 1 - 0.98 * 0.99
   testthat::expect_equal(
-    dplyr::filter(full, .data$area_code == 20L)$omega,
+    dplyr::filter(full, .data$polity_code == "BWA-1966-2025")$omega,
     cereals_full
   )
   testthat::expect_true(all(full$omega > half$omega))
@@ -81,9 +81,9 @@ testthat::test_that("items Annex 2 does not name are excluded and reported", {
   # group. They must not silently take a neighbouring group's rate, and their
   # share must be visible rather than absorbed.
   supply <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~protein_t,
-    2010L, 10L,        2511L,          75,
-    2010L, 10L,        2744L,          25
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 2511L,          75,
+    2010L, "AUS-1901-2025", 2744L,          25
   )
   out <- whep::build_loss_wedge(data = list(protein_supply = supply))
   testthat::expect_equal(out$omega, 1 - 0.99 * 0.995)
@@ -92,8 +92,8 @@ testthat::test_that("items Annex 2 does not name are excluded and reported", {
 
 testthat::test_that("a country-year with no grouped protein gets NA, not zero", {
   supply <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~protein_t,
-    2010L, 10L,        2744L,          25
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 2744L,          25
   )
   testthat::expect_warning(
     whep::build_loss_wedge(data = list(protein_supply = supply)),
@@ -126,17 +126,17 @@ testthat::test_that("food tonnes and injected protein agree", {
     2605L,          "Artichoke"
   )
   food <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~food_t,
-    2010L, 10L,        2511L,          1000,
-    2010L, 10L,        2605L,          1000
+    ~year, ~polity_code,    ~item_cbs_code, ~food_t,
+    2010L, "AUS-1901-2025", 2511L,          1000,
+    2010L, "AUS-1901-2025", 2605L,          1000
   )
   from_food <- whep::build_loss_wedge(
     data = list(cbs_food = food, biomass_coefs = coefs, items_full = items)
   )
   protein <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~protein_t,
-    2010L, 10L,        2511L,          1000 * 0.02 * 6.25,
-    2010L, 10L,        2605L,          1000 * 0.004 * 6.25
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 2511L,          1000 * 0.02 * 6.25,
+    2010L, "AUS-1901-2025", 2605L,          1000 * 0.004 * 6.25
   )
   from_protein <- whep::build_loss_wedge(
     data = list(protein_supply = protein)
@@ -191,10 +191,10 @@ testthat::test_that("the PACKAGED Annex 4 table is locked", {
   )
 })
 
-.lw_cereals <- function(area) {
+.lw_cereals <- function(polity) {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~protein_t,
-    2010L, area,       2511L,          100
+    ~year, ~polity_code, ~item_cbs_code, ~protein_t,
+    2010L, polity,       2511L,          100
   )
 }
 
@@ -202,7 +202,7 @@ testthat::test_that("the regional method uses a region's own unhalved rates", {
   # Spain is Annex 1 Region 1. Europe's cereal rates are 2% distribution and
   # 25% consumption, composed whole -- neither minimised nor halved.
   out <- whep::build_loss_wedge(
-    data = list(protein_supply = .lw_cereals(203L)),
+    data = list(protein_supply = .lw_cereals("ESP-1800-2025")),
     method = "gustavsson_regional_actual"
   )
   testthat::expect_equal(out$omega, 1 - 0.98 * 0.75)
@@ -213,41 +213,32 @@ testthat::test_that("regional rates differ by region for the same basket", {
   # sub-Saharan Africa's cereal consumption rate is 1% against Europe's 25%.
   # A wedge that did not vary here would not be regional at all.
   spain <- whep::build_loss_wedge(
-    data = list(protein_supply = .lw_cereals(203L)),
+    data = list(protein_supply = .lw_cereals("ESP-1800-2025")),
     method = "gustavsson_regional_actual"
   )
   nigeria <- whep::build_loss_wedge(
-    data = list(protein_supply = .lw_cereals(159L)),
+    data = list(protein_supply = .lw_cereals("NGA-1961-2025")),
     method = "gustavsson_regional_actual"
   )
   testthat::expect_equal(nigeria$omega, 1 - 0.98 * 0.99)
   testthat::expect_lt(nigeria$omega, spain$omega)
 })
 
-testthat::test_that("both China codes reach Industrialized Asia", {
-  # Annex 1 lists "China" without disambiguating, and WHEP splits it: area 41
-  # is `CHN` while the aggregate 351, which is what the FBS pin reports food
-  # on, carries no iso3c at all. Keying on iso3c alone would silently drop a
-  # fifth of world food protein.
+testthat::test_that("China reaches Industrialized Asia natively on polity_code", {
   out <- whep::build_loss_wedge(
-    data = list(
-      protein_supply = dplyr::bind_rows(
-        .lw_cereals(41L),
-        .lw_cereals(351L)
-      )
-    ),
+    data = list(protein_supply = .lw_cereals("CHN-1950-2025")),
     method = "gustavsson_regional_actual"
   )
-  testthat::expect_equal(nrow(out), 2L)
-  testthat::expect_equal(unique(out$omega), 1 - 0.98 * 0.80)
-  testthat::expect_equal(unique(out$method_region), "annex1")
+  testthat::expect_equal(nrow(out), 1L)
+  testthat::expect_equal(out$omega, 1 - 0.98 * 0.80)
+  testthat::expect_equal(out$method_region, "annex1")
 })
 
 testthat::test_that("areas outside Annex 1 take the global mean, and say so", {
   # Madagascar is in no Annex 1 region. Its wedge must be visibly a fallback,
   # never indistinguishable from a listed country's.
   out <- whep::build_loss_wedge(
-    data = list(protein_supply = .lw_cereals(129L)),
+    data = list(protein_supply = .lw_cereals("MDG-1882-2025")),
     method = "gustavsson_regional_actual"
   )
   # Mean distribution 2,2,2,2,4,2,4 -> 18/7; mean consumption
@@ -261,7 +252,7 @@ testthat::test_that("areas outside Annex 1 take the global mean, and say so", {
 testthat::test_that("annex1_only refuses to fill instead of filling", {
   testthat::expect_warning(
     whep::build_loss_wedge(
-      data = list(protein_supply = .lw_cereals(129L)),
+      data = list(protein_supply = .lw_cereals("MDG-1882-2025")),
       method = "gustavsson_regional_actual",
       coverage = "annex1_only"
     ),
@@ -269,7 +260,7 @@ testthat::test_that("annex1_only refuses to fill instead of filling", {
   )
   out <- suppressWarnings(
     whep::build_loss_wedge(
-      data = list(protein_supply = .lw_cereals(129L)),
+      data = list(protein_supply = .lw_cereals("MDG-1882-2025")),
       method = "gustavsson_regional_actual",
       coverage = "annex1_only"
     )
@@ -280,7 +271,7 @@ testthat::test_that("annex1_only refuses to fill instead of filling", {
 
 testthat::test_that("the region-invariant methods say they use no region", {
   out <- whep::build_loss_wedge(
-    data = list(protein_supply = .lw_cereals(203L))
+    data = list(protein_supply = .lw_cereals("ESP-1800-2025"))
   )
   testthat::expect_equal(out$method_region, "region_invariant")
   testthat::expect_equal(out$omega, 1 - 0.99 * 0.995)
@@ -291,17 +282,10 @@ testthat::test_that("the PACKAGED region table resolves one region per polity", 
   wedge <- whep::whep_coef_table("food_loss_wedge")
   testthat::expect_equal(nrow(regions), 153L)
   testthat::expect_setequal(unique(regions$region), unique(wedge$region))
-  # Every row is keyed exactly one way, by iso3c or by area code, never both
-  # and never neither.
-  keyed <- xor(!is.na(regions$iso3c), !is.na(regions$area_code))
-  testthat::expect_true(all(keyed))
   # Resolution must not hand one polity two regions.
   resolved <- whep:::.lw_polity_regions(regions)
   testthat::expect_equal(anyDuplicated(resolved$polity_code), 0L)
   testthat::expect_true("CHN-1950-2025" %in% resolved$polity_code)
-  testthat::expect_true(
-    whep:::.lw_unmapped_key(351L) %in% resolved$polity_code
-  )
 })
 
 testthat::test_that("the PACKAGED item mapping stays inside Annex 2", {
@@ -325,22 +309,18 @@ testthat::test_that("the PACKAGED item mapping stays inside Annex 2", {
   )
 })
 
-testthat::test_that("an area in two Annex 1 regions aborts, not double-weights", {
-  # Found by review. The packaged tables give one region per area, but
-  # `data$food_loss_regions` is injectable: two ISO3 codes folded into the same
-  # WHEP area and placed in different regions would match both wedge rows and
-  # weight the whole basket twice, at two different rates.
+testthat::test_that("a polity in two Annex 1 regions aborts, not double-weights", {
   regions <- tibble::tribble(
-    ~iso3c,        ~area_code, ~region,
-    NA_character_, 10L,        "Europe",
-    NA_character_, 10L,        "Sub-Saharan Africa"
+    ~polity_code,    ~region,
+    "AUS-1901-2025", "Europe",
+    "AUS-1901-2025", "Sub-Saharan Africa"
   )
   testthat::expect_error(
     whep::build_loss_wedge(
       data = list(
         protein_supply = tibble::tribble(
-          ~year, ~area_code, ~item_cbs_code, ~protein_t,
-          2010L, 10L,        2511L,          100
+          ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+          2010L, "AUS-1901-2025", 2511L,          100
         ),
         food_loss_regions = regions
       ),
@@ -351,16 +331,12 @@ testthat::test_that("an area in two Annex 1 regions aborts, not double-weights",
 })
 
 testthat::test_that("two clashing polities are named, not a cli crash", {
-  # Same defect as the single-polity case above, one step further: the abort
-  # interpolates the clashing polities as cli's pluralisation quantity, which
-  # cli accepts only at length 1. With multiple clashing polities the guard
-  # must name them rather than crashing inside cli.
   regions <- tibble::tribble(
-    ~iso3c,        ~area_code, ~region,
-    NA_character_, 10L,        "Europe",
-    NA_character_, 10L,        "Sub-Saharan Africa",
-    NA_character_, 20L,        "Europe",
-    NA_character_, 20L,        "South and Southeast Asia"
+    ~polity_code,    ~region,
+    "AUS-1901-2025", "Europe",
+    "AUS-1901-2025", "Sub-Saharan Africa",
+    "BWA-1966-2025", "Europe",
+    "BWA-1966-2025", "South and Southeast Asia"
   )
   testthat::expect_error(
     whep::build_loss_wedge(
@@ -397,8 +373,8 @@ testthat::test_that("two unregioned polities are named, not a cli crash", {
   # wedge on purpose, and must still be reported. Third instance of the same
   # length-1 quantity.
   regions <- tibble::tribble(
-    ~iso3c, ~area_code, ~region,
-    "ESP",  999L,       "Europe"
+    ~iso3c, ~region,
+    "ESP",  "Europe"
   )
   testthat::expect_warning(
     whep::build_loss_wedge(
@@ -416,8 +392,7 @@ testthat::test_that("two unregioned polities are named, not a cli crash", {
 testthat::test_that("default polity_regions lookup matches food_loss_regions.csv on all mapped polities", {
   from_csv <- whep:::.lw_polity_regions(
     whep::whep_coef_table("food_loss_regions")
-  ) |>
-    dplyr::filter(!whep:::.lw_is_unmapped_key(.data$polity_code))
+  )
   actual <- whep::polity_regions |>
     dplyr::filter(!is.na(.data$food_loss_region)) |>
     dplyr::transmute(
@@ -435,48 +410,16 @@ testthat::test_that("default polity_regions lookup matches food_loss_regions.csv
   testthat::expect_identical(cmp$region_pr, cmp$region_csv)
 })
 
-testthat::test_that("build_loss_wedge resolves food_loss_region natively on polity_code", {
+testthat::test_that("build_loss_wedge runs natively on pure polity_code", {
   supply_pol <- tibble::tribble(
-    ~year, ~area_code, ~polity_code,    ~item_cbs_code, ~protein_t,
-    2010L, 203L,       "ESP-1800-2025", 2511L,          100,
-    2010L, 159L,       "NGA-1961-2025", 2511L,          100
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "ESP-1800-2025", 2511L,          100,
+    2010L, "ESP-1800-2025", 2605L,          50,
+    2010L, "NGA-1961-2025", 2511L,          100,
+    2010L, "MDG-1882-2025", 2511L,          80
   )
-  out_pol <- whep::build_loss_wedge(
-    data = list(protein_supply = supply_pol),
-    method = "gustavsson_regional_actual"
-  )
-  out_area <- whep::build_loss_wedge(
-    data = list(protein_supply = dplyr::select(supply_pol, -"polity_code")),
-    method = "gustavsson_regional_actual"
-  )
-  testthat::expect_identical(out_pol, out_area)
-})
-
-testthat::test_that("build_loss_wedge runs natively on pure polity_code with exact parity", {
-  supply_area <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~protein_t,
-    2010L, 203L,       2511L,          100,
-    2010L, 203L,       2605L,          50,
-    2010L, 159L,       2511L,          100,
-    2010L, 129L,       2511L,          80
-  )
-  pol_map <- c(
-    "203" = "ESP-1800-2025",
-    "159" = "NGA-1961-2025",
-    "129" = "MDG-1882-2025"
-  )
-  supply_pol <- supply_area |>
-    dplyr::mutate(
-      polity_code = unname(pol_map[as.character(.data$area_code)])
-    ) |>
-    dplyr::select(-"area_code")
 
   for (m in c("gustavsson_half_min", "gustavsson_regional_actual", "none")) {
-    out_area <- whep::build_loss_wedge(
-      data = list(protein_supply = supply_area),
-      method = m
-    ) |>
-      dplyr::arrange(.data$reporting_polity_code)
     out_pol <- whep::build_loss_wedge(
       data = list(protein_supply = supply_pol),
       method = m
@@ -487,15 +430,8 @@ testthat::test_that("build_loss_wedge runs natively on pure polity_code with exa
     testthat::expect_false("area_code" %in% names(out_pol))
     testthat::expect_identical(
       out_pol$polity_code,
-      out_area$reporting_polity_code
+      out_pol$reporting_polity_code
     )
-    testthat::expect_identical(out_pol$omega, out_area$omega)
-    testthat::expect_identical(out_pol$floor_divisor, out_area$floor_divisor)
-    testthat::expect_identical(
-      out_pol$protein_grouped_share,
-      out_area$protein_grouped_share
-    )
-    testthat::expect_identical(out_pol$method_region, out_area$method_region)
   }
 
   # Also verify pure polity_code cbs_food and custom polity_code regions table

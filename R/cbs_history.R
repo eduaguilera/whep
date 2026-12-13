@@ -93,14 +93,13 @@
     value = suppressWarnings(as.numeric(raw$value)) * value_multiplier,
     source = source
   )
-  legacy_col <- .cbs_legacy_geo_col()
   if (has_legacy) {
     legacy_vals <- .coalesce_historical_cols(
       raw,
-      c(legacy_col, "polity_area_code")
+      c("area_code", "polity_area_code")
     )
-    dt[, (legacy_col) := suppressWarnings(as.integer(as.numeric(legacy_vals)))]
-    .report_historical_no_area(raw, dt[[legacy_col]], dt$year, years)
+    dt[, area_code := suppressWarnings(as.integer(as.numeric(legacy_vals)))]
+    .report_historical_no_area(raw, dt$area_code, dt$year, years)
   }
   dt <- .harmonize_element_names(dt)
 
@@ -126,7 +125,7 @@
       is.finite(value)
   ]
   if (has_legacy) {
-    dt <- dt[!is.na(dt[[legacy_col]])]
+    dt <- dt[!is.na(area_code)]
   } else {
     dt <- dt[!is.na(polity_code) & nzchar(trimws(polity_code))]
   }
@@ -138,23 +137,19 @@
     area_lookup <- .current_area_lookup(include_unmapped = TRUE)
     area_lookup <- unique(
       area_lookup[
-        !is.na(area_lookup[[legacy_col]]),
-        .(
-          area_code = as.integer(get(legacy_col)),
-          area_lookup = area_name
-        )
+        !is.na(area_code),
+        .(area_code = as.integer(area_code), area_name)
       ],
-      by = legacy_col
+      by = "area_code"
     )
-    dt <- merge(dt, area_lookup, by = "area_code", all.x = TRUE, sort = FALSE)
-    dt[, area := data.table::fcoalesce(dt[["area_lookup"]], area)]
-    dt[, area_lookup := NULL]
+    a_idx <- match(dt[["area_code"]], area_lookup[["area_code"]])
+    dt[, area := data.table::fcoalesce(area_lookup[["area_name"]][a_idx], area)]
     need_polity <- is.na(dt$polity_code) | !nzchar(trimws(dt$polity_code))
     if (any(need_polity)) {
       dt[
         need_polity,
         polity_code := .resolve_area_year_polity(
-          dt[[legacy_col]][need_polity],
+          dt[["area_code"]][need_polity],
           year
         )
       ]
@@ -248,11 +243,11 @@
   ]
   if (has_legacy) {
     leg_map <- unique(
-      dt[, c("polity_code", legacy_col), with = FALSE],
+      dt[, c("polity_code", "area_code"), with = FALSE],
       by = "polity_code"
     )
     val[,
-      (legacy_col) := leg_map[[legacy_col]][match(
+      area_code := leg_map[["area_code"]][match(
         polity_code,
         leg_map$polity_code
       )]
@@ -277,11 +272,7 @@
   tibble::as_tibble(out[, out_cols, with = FALSE])
 }
 
-.cbs_legacy_geo_col <- function() {
-  "area_code"
-}
-
-.empty_historical_cbs <- function(include_legacy = TRUE) {
+.empty_historical_cbs <- function(include_legacy = FALSE) {
   out <- tibble::tibble(
     year = integer(),
     polity_code = character(),
@@ -293,18 +284,14 @@
     value = double()
   )
   if (isTRUE(include_legacy)) {
-    out[[.cbs_legacy_geo_col()]] <- integer()
-    out <- dplyr::relocate(
-      out,
-      dplyr::all_of(.cbs_legacy_geo_col()),
-      .after = "area"
-    )
+    out[["area_code"]] <- integer()
+    out <- dplyr::relocate(out, "area_code", .after = "area")
   }
   out
 }
 
-.historical_cbs_cols <- function(include_legacy = TRUE) {
-  legacy <- if (isTRUE(include_legacy)) .cbs_legacy_geo_col() else character()
+.historical_cbs_cols <- function(include_legacy = FALSE) {
+  legacy <- if (isTRUE(include_legacy)) "area_code" else character()
   c(
     "year",
     "polity_code",
@@ -337,12 +324,10 @@
   yr_v <- yr[valid]
   key <- .pack_area_year(ac_v, yr_v) %||% paste(ac_v, yr_v, sep = "_")
   keep <- !duplicated(key)
-  legacy_col <- .cbs_legacy_geo_col()
-  u_keys <- data.table::data.table(year = yr_v[keep])
-  u_keys[, (legacy_col) := ac_v[keep]]
+  u_keys <- data.table::data.table(year = yr_v[keep], area_code = ac_v[keep])
   res <- .add_polity_columns_dt(
     u_keys,
-    code_col = legacy_col,
+    code_col = "area_code",
     year_col = "year",
     include_unmapped = TRUE,
     backcast_anchor = 1961L
@@ -351,14 +336,13 @@
   out
 }
 
-.ensure_cbs_hist_polity <- function(dt) {
+.ensure_cbs_hist_polity <- function(dt, drop_legacy = FALSE) {
   out <- if (data.table::is.data.table(dt)) {
     data.table::copy(dt)
   } else {
     data.table::setDT(as.list(dt))
   }
-  legacy_col <- .cbs_legacy_geo_col()
-  has_legacy <- legacy_col %in% names(out) && "year" %in% names(out)
+  has_legacy <- "area_code" %in% names(out) && "year" %in% names(out)
   if (
     "polity_code" %in%
       names(out) &&
@@ -369,24 +353,23 @@
     if (any(need) && has_legacy) {
       out[
         need,
-        polity_code := .resolve_area_year_polity(out[[legacy_col]][need], year)
+        polity_code := .resolve_area_year_polity(out[["area_code"]][need], year)
       ]
     }
-    return(out)
-  }
-  if (
+  } else if (
     "reporting_polity_code" %in%
       names(out) &&
       (nrow(out) == 0L || !all(is.na(out$reporting_polity_code)))
   ) {
     out[, polity_code := as.character(reporting_polity_code)]
-    return(out)
+  } else if (has_legacy) {
+    out[, polity_code := .resolve_area_year_polity(out[["area_code"]], year)]
+  } else {
+    out[, polity_code := NA_character_]
   }
-  if (has_legacy) {
-    out[, polity_code := .resolve_area_year_polity(out[[legacy_col]], year)]
-    return(out)
+  if (isTRUE(drop_legacy) && "area_code" %in% names(out)) {
+    out[, area_code := NULL]
   }
-  out[, polity_code := NA_character_]
   out
 }
 
@@ -394,15 +377,14 @@
 # once on entry so every internal operation runs strictly on `(polity_code,
 # year)`, and restores the legacy column on exit only for legacy callers.
 .enter_cbs_hist_polity <- function(df, drop_legacy = TRUE) {
-  legacy_col <- .cbs_legacy_geo_col()
-  has_legacy <- legacy_col %in% names(df)
+  has_legacy <- "area_code" %in% names(df)
   had_polity <- "polity_code" %in% names(df)
   dt <- .ensure_cbs_hist_polity(df)
   leg_map <- if (has_legacy) {
     unique(
       dt[
-        !is.na(polity_code) & !is.na(dt[[legacy_col]]),
-        c("polity_code", legacy_col),
+        !is.na(polity_code) & !is.na(area_code),
+        c("polity_code", "area_code"),
         with = FALSE
       ],
       by = "polity_code"
@@ -411,7 +393,7 @@
     NULL
   }
   if (isTRUE(drop_legacy) && has_legacy) {
-    dt[, (legacy_col) := NULL]
+    dt[, area_code := NULL]
   }
   list(dt = dt, has_legacy = has_legacy, had_polity = had_polity, map = leg_map)
 }
@@ -420,16 +402,15 @@
   if (!isTRUE(ctx$has_legacy)) {
     return(df)
   }
-  legacy_col <- .cbs_legacy_geo_col()
   is_dt <- data.table::is.data.table(df)
   out <- if (is_dt) df else tibble::as_tibble(df)
-  if (!is.null(ctx$map) && !(legacy_col %in% names(out))) {
+  if (!is.null(ctx$map) && !("area_code" %in% names(out))) {
     idx <- match(out$polity_code, ctx$map$polity_code)
-    vals <- ctx$map[[legacy_col]][idx]
+    vals <- ctx$map[["area_code"]][idx]
     if (is_dt) {
-      out[, (legacy_col) := vals]
+      out[, area_code := vals]
     } else {
-      out[[legacy_col]] <- vals
+      out[["area_code"]] <- vals
     }
   }
   if (!isTRUE(ctx$had_polity) && "polity_code" %in% names(out)) {
@@ -440,29 +421,17 @@
     }
   }
   if (isTRUE(reorder) && !is_dt) {
-    lead <- intersect(c("year", "area", "polity_code", legacy_col), names(out))
+    lead <- intersect(c("year", "area", "polity_code", "area_code"), names(out))
     out <- dplyr::select(out, dplyr::all_of(lead), dplyr::everything())
   }
   out
-}
-
-.drop_cbs_legacy_geo <- function(dt) {
-  legacy_col <- .cbs_legacy_geo_col()
-  if (legacy_col %in% names(dt)) {
-    dt[, (legacy_col) := NULL]
-  }
-  dt
-}
-
-.hist_geo_cols <- function(df) {
-  intersect(c("polity_code", .cbs_legacy_geo_col()), names(df))
 }
 
 .hist_worst_geo <- function(worst) {
   if ("polity_code" %in% names(worst)) {
     return(worst$polity_code)
   }
-  paste("area", worst[[.cbs_legacy_geo_col()]])
+  paste("area", worst[["area_code"]])
 }
 
 .polity_display_name <- function(polity_codes) {
@@ -826,7 +795,7 @@
   ctx <- .enter_cbs_hist_polity(df, drop_legacy = TRUE)
   dt_in <- ctx$dt
 
-  pa_dt <- .drop_cbs_legacy_geo(.ensure_cbs_hist_polity(primary_area))
+  pa_dt <- .ensure_cbs_hist_polity(primary_area, drop_legacy = TRUE)
   if ("area" %in% names(pa_dt)) {
     pa_dt[, area := NULL]
   }
@@ -1052,7 +1021,7 @@
 .one_share_above_one <- function(df, share_col, element) {
   out <- tibble::as_tibble(df) |>
     dplyr::filter(!is.na(.data[[share_col]]), .data[[share_col]] > 1)
-  geo_cols <- .hist_geo_cols(out)
+  geo_cols <- intersect(c("polity_code", "area_code"), names(out))
   out |>
     dplyr::transmute(
       destiny = element,
@@ -1254,7 +1223,7 @@
   is_computed <- is.na(df$domestic_supply) & !is.na(computed)
   keep <- which(is_computed & computed < 0)
   sub <- tibble::as_tibble(df)[keep, ]
-  geo_cols <- .hist_geo_cols(sub)
+  geo_cols <- intersect(c("polity_code", "area_code"), names(sub))
   sub |>
     dplyr::transmute(
       year = .data$year,
@@ -1690,11 +1659,7 @@
       }
     }
   } else {
-    iso_col <- if ("iso3c" %in% names(pop_in)) {
-      "iso3c"
-    } else {
-      .cbs_legacy_geo_col()
-    }
+    iso_col <- if ("iso3c" %in% names(pop_in)) "iso3c" else "area_code"
     pop_dt <- .proxy_polity_key(pop_in, iso3_col = iso_col)
     if (aggregate_proxy == "member_sum") {
       pop_dt <- rbind(
@@ -1750,9 +1715,12 @@
     if (!"polity_code" %in% names(out)) {
       out[, polity_code := character(0L)]
     }
-    return(.drop_cbs_legacy_geo(out))
+    if ("area_code" %in% names(out)) {
+      out[, area_code := NULL]
+    }
+    return(out)
   }
-  land_dt <- .drop_cbs_legacy_geo(.ensure_cbs_hist_polity(land_wide))
+  land_dt <- .ensure_cbs_hist_polity(land_wide, drop_legacy = TRUE)
   land_dt <- land_dt[!is.na(polity_code)]
   if (aggregate_proxy == "none") {
     land_dt <- land_dt[polity_code != .rest_of_world_polity_code()]
@@ -1927,7 +1895,7 @@
   )
   id_cols <- c(
     "year",
-    intersect(c("polity_code", "area", .cbs_legacy_geo_col()), names(dt)),
+    intersect(c("polity_code", "area", "area_code"), names(dt)),
     "item_cbs",
     "item_cbs_code",
     intersect("supply_negative", names(dt))
@@ -2396,14 +2364,10 @@
     }
   }
 
-  geo_col <- if ("polity_code" %in% names(dt)) {
-    "polity_code"
-  } else {
-    .cbs_legacy_geo_col()
-  }
+  geo_col <- .cbs_active_geo_col(dt)
   id_cols <- c(
     "year",
-    intersect(c("polity_code", "area", .cbs_legacy_geo_col()), names(dt)),
+    intersect(c("polity_code", "area", "area_code"), names(dt)),
     "item_cbs",
     "item_cbs_code",
     intersect("supply_negative", names(dt))

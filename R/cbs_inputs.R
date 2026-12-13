@@ -141,22 +141,18 @@
   dplyr::rename(out, item_cbs = item_cbs_name)
 }
 
-.cbs_has_legacy_geo <- function(df) {
-  rlang::has_name(df, .cbs_legacy_geo_col())
-}
-
 # Re-attach legacy FAOSTAT code by `(year, polity_code)` when an upstream
-# caller supplied it, without keying internal aggregations on it.
+# caller supplied it without `polity_code`, without keying internal
+# aggregations on it.
 .cbs_carry_legacy_geo <- function(out, src) {
-  legacy_col <- .cbs_legacy_geo_col()
   if (
-    !rlang::has_name(src, legacy_col) ||
-      rlang::has_name(out, legacy_col)
+    !rlang::has_name(src, "area_code") ||
+      rlang::has_name(out, "area_code")
   ) {
     return(out)
   }
   lut <- data.table::as.data.table(
-    as.list(src)[c("year", "polity_code", legacy_col)]
+    as.list(src)[c("year", "polity_code", "area_code")]
   )
   lut <- unique(
     lut[!is.na(polity_code)],
@@ -334,7 +330,7 @@
 
   has_pol <- rlang::has_name(res, "polity_code")
   has_rep <- rlang::has_name(res, "reporting_polity_code")
-  has_leg <- .cbs_has_legacy_geo(res)
+  has_leg <- rlang::has_name(res, "area_code")
   has_rk <- rlang::has_name(res, "region_krausmann")
   has_ru <- rlang::has_name(res, "region_un_sub")
 
@@ -344,9 +340,7 @@
       pol_vec <- as.character(
         if (has_pol) res$polity_code else res$reporting_polity_code
       )
-      if (!anyNA(pol_vec) || !has_leg) {
-        pair_info <- .residue_polity_pairs(pol_vec)
-      }
+      pair_info <- .residue_polity_pairs(pol_vec)
     } else if (rlang::has_name(res, "year") && has_leg) {
       dt_ay <- data.table::data.table(
         area_code = res$area_code,
@@ -354,33 +348,21 @@
       )
       u_ay <- unique(dt_ay)
       u_keyed <- .ensure_polity_key(tibble::as_tibble(u_ay))
-      if (!anyNA(u_keyed$polity_code)) {
-        u_pairs <- .residue_polity_pairs(as.character(u_keyed$polity_code))
-        u_dt <- data.table::data.table(
-          area_code = u_ay$area_code,
-          year = u_ay$year,
-          .pair_id = u_pairs$pair_id
-        )
-        pair_info <- list(
-          pair_id = u_dt[
-            dt_ay,
-            on = c("area_code", "year"),
-            ".pair_id",
-            with = FALSE
-          ][[1L]],
-          pair_rk = u_pairs$pair_rk,
-          pair_ru = u_pairs$pair_ru
-        )
-      }
-    }
-    if (is.null(pair_info) && has_leg) {
-      u_areas <- unique(res$area_code)
-      area_lut <- tibble::tibble(area_code = u_areas) |>
-        dplyr::left_join(.residue_destiny_regions(), by = "area_code")
-      pair_info <- .residue_region_pairs(
-        match(res$area_code, area_lut$area_code),
-        area_lut$region_krausmann,
-        area_lut$region_un_sub
+      u_pairs <- .residue_polity_pairs(as.character(u_keyed$polity_code))
+      u_dt <- data.table::data.table(
+        area_code = u_ay$area_code,
+        year = u_ay$year,
+        .pair_id = u_pairs$pair_id
+      )
+      pair_info <- list(
+        pair_id = u_dt[
+          dt_ay,
+          on = c("area_code", "year"),
+          ".pair_id",
+          with = FALSE
+        ][[1L]],
+        pair_rk = u_pairs$pair_rk,
+        pair_ru = u_pairs$pair_ru
       )
     }
   }
@@ -613,7 +595,7 @@
   if (is.null(reg_k) || is.null(reg_u)) {
     has_geo <- rlang::has_name(res, "polity_code") ||
       rlang::has_name(res, "reporting_polity_code") ||
-      .cbs_has_legacy_geo(res)
+      rlang::has_name(res, "area_code")
     if (n_res == 0L && has_geo) {
       if (is.null(reg_k)) {
         reg_k <- character()
@@ -936,8 +918,7 @@
     .filter_years(years) |>
     .residue_cbs_elements()
 
-  legacy_geo <- .cbs_has_legacy_geo(res)
-  legacy_col <- .cbs_legacy_geo_col()
+  legacy_geo <- rlang::has_name(res, "area_code")
   res <- .ensure_polity_key(res)
 
   # Map back to item_cbs names for CBS integration
@@ -955,7 +936,7 @@
 
   # Say what is dropped when legacy rows reach no polity.
   if (legacy_geo) {
-    .warn_unmapped_codes(dt, "polity_code", legacy_col, "crop residues")
+    .warn_unmapped_codes(dt, "polity_code", "area_code", "crop residues")
   }
   dt <- dt[!is.na(polity_code)]
 
@@ -990,9 +971,9 @@
     data.table::set(
       out,
       j = "polity_area_code",
-      value = as.integer(out[[legacy_col]])
+      value = as.integer(out[["area_code"]])
     )
-    data.table::setcolorder(out, c("year", legacy_col, "area"))
+    data.table::setcolorder(out, c("year", "area_code", "area"))
   } else {
     data.table::setcolorder(out, c("year", "polity_code", "area"))
   }
@@ -1059,8 +1040,8 @@
   aggregate_proxy = .cbs_aggregate_proxy_choices()
 ) {
   method <- rlang::arg_match(method, .cbs_residue_backcast_choices())
-  legacy_geo <- .cbs_has_legacy_geo(residues)
-  legacy_col <- .cbs_legacy_geo_col()
+  legacy_geo <- !rlang::has_name(residues, "polity_code") &&
+    rlang::has_name(residues, "area_code")
   rows <- .backcast_crop_residues(
     residues,
     primary_all,
@@ -1069,23 +1050,11 @@
     aggregate_proxy = aggregate_proxy
   )
   if (nrow(rows) == 0L) {
-    if (legacy_geo) {
-      return(.empty_historical_cbs())
-    }
-    return(tibble::tibble(
-      year = integer(),
-      area = character(),
-      polity_code = character(),
-      item_cbs = character(),
-      item_cbs_code = integer(),
-      element = character(),
-      source = character(),
-      value = double()
-    ))
+    return(.empty_historical_cbs(include_legacy = legacy_geo))
   }
   read_rows <- .read_crop_residues(residues = rows) |>
     tibble::as_tibble()
-  key_col <- if (legacy_geo) legacy_col else "polity_code"
+  key_col <- if (legacy_geo) "area_code" else "polity_code"
   out <- read_rows |>
     dplyr::mutate(
       year = as.integer(.data$year),
@@ -1103,7 +1072,7 @@
       "value"
     )
   if (legacy_geo) {
-    out[[legacy_col]] <- as.integer(out[[legacy_col]])
+    out[["area_code"]] <- as.integer(out[["area_code"]])
   } else {
     out$polity_code <- as.character(out$polity_code)
   }
@@ -1131,8 +1100,8 @@
 ) {
   method <- rlang::arg_match(method, .cbs_residue_backcast_choices())
   residues <- tibble::as_tibble(residues)
-  legacy_geo <- .cbs_has_legacy_geo(residues)
-  legacy_col <- .cbs_legacy_geo_col()
+  legacy_geo <- !rlang::has_name(residues, "polity_code") &&
+    rlang::has_name(residues, "area_code")
   if (nrow(residues) == 0L) {
     return(.empty_residue_backcast(legacy_geo = legacy_geo))
   }
@@ -1151,6 +1120,7 @@
   anchor <- .residue_backcast_anchor(first, proxy)
   .report_residue_backcast(anchor)
   keys <- c("year", "proxy_polity_code", "item_cbs_code_crop", "basis")
+  keep_legacy <- if (legacy_geo) "area_code" else character()
   anchor |>
     dplyr::filter(.data$proxy > 0) |>
     dplyr::mutate(
@@ -1159,7 +1129,7 @@
     ) |>
     dplyr::select(
       "polity_code",
-      dplyr::any_of(legacy_col),
+      dplyr::any_of(keep_legacy),
       "proxy_polity_code",
       "item_cbs_code_crop",
       "item_cbs_code_residue",
@@ -1176,7 +1146,7 @@
     ) |>
     dplyr::select(
       "year",
-      dplyr::any_of(legacy_col),
+      dplyr::any_of(keep_legacy),
       "polity_code",
       "item_cbs_code_crop",
       "item_cbs_code_residue",
@@ -1187,7 +1157,7 @@
     dplyr::filter(.data$value > 0)
 }
 
-.empty_residue_backcast <- function(legacy_geo = TRUE) {
+.empty_residue_backcast <- function(legacy_geo = FALSE) {
   base <- tibble::tibble(
     year = integer(),
     polity_code = character(),
@@ -1215,7 +1185,6 @@
 
 # The first-year residue rows, each stamped with the basis it grows along.
 .residue_backcast_rows <- function(residues, anchor_year, method) {
-  legacy_col <- .cbs_legacy_geo_col()
   res <- residues |>
     dplyr::filter(.data$year == anchor_year) |>
     .ensure_polity_key() |>
@@ -1243,15 +1212,15 @@
       item_cbs_code_residue = as.integer(.data$item_cbs_code_residue),
       basis = .residue_backcast_basis(.data$method_residue, method)
     )
-  if (rlang::has_name(out, legacy_col)) {
-    out[[legacy_col]] <- as.integer(out[[legacy_col]])
+  if (rlang::has_name(out, "area_code")) {
+    out[["area_code"]] <- as.integer(out[["area_code"]])
   }
   dplyr::select(
     out,
     "year",
     "polity_code",
     "fallback_polity_code",
-    dplyr::any_of(legacy_col),
+    dplyr::any_of("area_code"),
     "item_cbs_code_crop",
     "item_cbs_code_residue",
     "value",
@@ -1385,10 +1354,7 @@
 # One basis's values per production item. An estimator basis needs both a
 # production and a harvested area, as it does in `.residue_cereal_production()`.
 .residue_basis_values <- function(crops, basis) {
-  use_polity <- rlang::has_name(crops, "polity_code") &&
-    (nrow(crops) == 0L || !anyNA(crops$polity_code))
-  geo_col <- if (use_polity) "polity_code" else .cbs_legacy_geo_col()
-  keys <- c("year", geo_col, "item_cbs_code_crop")
+  keys <- c("year", "polity_code", "item_cbs_code_crop")
   if (basis %in% c("production", "area")) {
     col <- if (basis == "production") "production_t" else "area_ha"
     return(
@@ -1399,22 +1365,10 @@
   }
   filtered <- crops |>
     dplyr::filter(.data$production_t > 0, .data$area_ha > 0)
-  with_region <- if (use_polity) {
-    pr <- whep::polity_regions
-    idx <- match(as.character(filtered$polity_code), pr$polity_code)
-    dplyr::mutate(filtered, region_hanpp = pr$region_hanpp[idx])
-  } else {
-    dplyr::left_join(
-      filtered,
-      dplyr::select(
-        .residue_area_regions(),
-        dplyr::all_of(.cbs_legacy_geo_col()),
-        "region_hanpp"
-      ),
-      by = "area_code"
-    )
-  }
-  with_region |>
+  pr <- whep::polity_regions
+  idx <- match(as.character(filtered$polity_code), pr$polity_code)
+  filtered |>
+    dplyr::mutate(region_hanpp = pr$region_hanpp[idx]) |>
     calculate_crop_residues(method = basis) |>
     dplyr::select(dplyr::all_of(keys), proxy = "residue_dm_t") |>
     dplyr::mutate(basis = basis)
@@ -1451,7 +1405,6 @@
   geographic_key = c("area_code", "polity_code")
 ) {
   geographic_key <- rlang::arg_match(geographic_key)
-  legacy_col <- .cbs_legacy_geo_col()
   land_areas <- .read_land_areas(years = years)
   varnames_cropland <- c(
     "c3ann",
@@ -1464,7 +1417,7 @@
 
   keyed <- .proxy_bucket_key(land_areas, iso3_col = "iso3c")
   row_mask <- is.na(keyed[["polity_code"]]) &
-    keyed[[legacy_col]] == .rest_of_world_code()
+    keyed[["area_code"]] == .rest_of_world_code()
   if (any(row_mask)) {
     data.table::set(
       keyed,
@@ -1500,10 +1453,10 @@
   }
   land_wide <- land_wide |>
     dplyr::mutate(agriland = .data$Cropland + .data$Pasture)
-  if (identical(geographic_key, legacy_col)) {
+  if (identical(geographic_key, "area_code")) {
     land_wide <- .cbs_carry_legacy_geo(land_wide, keyed) |>
       dplyr::select(-"polity_code") |>
-      dplyr::relocate("year", dplyr::all_of(legacy_col))
+      dplyr::relocate("year", "area_code")
   }
   land_wide
 }

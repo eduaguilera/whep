@@ -223,7 +223,9 @@ testthat::test_that(".residue_recovered_split and .read_crop_residues match on p
     leg_split$method_residue_destiny
   )
 
-  # Unmapped FAOSTAT aggregate 351 still resolves via legacy area_code fallback.
+  # Unmapped FAOSTAT aggregate 351 is not a reporting polity: under Policy 11
+  # it warns loudly and yields zero recovered residue rather than falling back
+  # to a year-free area_code region join.
   agg351 <- tibble::tibble(
     year = 2020L,
     area_code = 351L,
@@ -231,8 +233,11 @@ testthat::test_that(".residue_recovered_split and .read_crop_residues match on p
     item_cbs_code_residue = 2105L,
     value = 1000
   )
-  out351 <- whep:::.residue_recovered_split(agg351, warn = FALSE)
-  testthat::expect_gt(out351$recovered, 0)
+  testthat::expect_warning(
+    out351 <- whep:::.residue_recovered_split(agg351, warn = FALSE),
+    class = "whep_unmatched_recovery"
+  )
+  testthat::expect_equal(out351$recovered, 0)
 
   leg_read <- whep:::.read_crop_residues(residues = leg_res) |>
     tibble::as_tibble()
@@ -1116,18 +1121,20 @@ testthat::test_that(".residue_recovered_split handles empty, NA/Inf, negative, u
   testthat::expect_equal(one_reg$recovered, base_pol$recovered)
   testthat::expect_equal(one_reg$feed_dm_t, base_pol$feed_dm_t)
 
-  mixed_fallback <- whep:::.residue_recovered_split(
-    tibble::tibble(
-      year = c(2020L, 2020L),
-      area_code = c(203L, 351L),
-      polity_code = c("ESP-1800-2025", NA_character_),
-      item_cbs_code_crop = c(2511L, 2511L),
-      value = c(1000, 500)
+  testthat::expect_warning(
+    mixed_pol <- whep:::.residue_recovered_split(
+      tibble::tibble(
+        year = c(2020L, 2020L),
+        polity_code = c("ESP-1800-2025", NA_character_),
+        item_cbs_code_crop = c(2511L, 2511L),
+        value = c(1000, 500)
+      ),
+      warn = FALSE
     ),
-    warn = FALSE
+    class = "whep_unmatched_recovery"
   )
-  testthat::expect_equal(mixed_fallback$recovered[1], base_pol$recovered[1])
-  testthat::expect_gt(mixed_fallback$recovered[2], 0)
+  testthat::expect_equal(mixed_pol$recovered[1], base_pol$recovered[1])
+  testthat::expect_equal(mixed_pol$recovered[2], 0)
 
   # Conflicting bedding arguments still abort loudly.
   testthat::expect_error(
