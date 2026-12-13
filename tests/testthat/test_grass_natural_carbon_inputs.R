@@ -1583,16 +1583,16 @@ testthat::test_that("floored grazing carbon is reported as mass, weighted by are
   )
   # Only the first cell is short, by 4 MgC/ha over 1 ha = 4 Mg C.
   testthat::expect_warning(
-    whep:::.gn_warn_grazing_over_production(rows, land_use),
+    whep:::.gn_warn_grazing_over_prod(rows, land_use),
     "Tg C unremoved"
   )
   testthat::expect_warning(
-    whep:::.gn_warn_grazing_over_production(rows, land_use),
+    whep:::.gn_warn_grazing_over_prod(rows, land_use),
     "Mha"
   )
   # Without a land-use layer it must SAY it is not a mass rather than pretend.
   testthat::expect_warning(
-    whep:::.gn_warn_grazing_over_production(rows),
+    whep:::.gn_warn_grazing_over_prod(rows),
     "not a mass"
   )
 })
@@ -1616,7 +1616,7 @@ testthat::test_that("a tiny cell cannot dominate the floored-carbon report", {
     area_ha = c(1, 1e6)
   )
   w <- testthat::capture_warnings(
-    whep:::.gn_warn_grazing_over_production(rows, land_use)
+    whep:::.gn_warn_grazing_over_prod(rows, land_use)
   )
   # Unremoved mass = 100 Mg (tiny cell) + 0.01 * 1e6 = 10,100 Mg, against
   # asked = 100 + 5e6. So the share is ~0.2%, not the ~95% an unweighted

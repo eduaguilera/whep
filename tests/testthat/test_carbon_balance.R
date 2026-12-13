@@ -6,7 +6,7 @@
 # Every build ends its block in a full garbage collection, which on these
 # fixtures costs more than the build itself and changes no value (whep#1349).
 testthat::local_mocked_bindings(
-  .cb_collect_garbage = function() invisible(NULL),
+  .collect_garbage = function() invisible(NULL),
   .package = "whep"
 )
 
@@ -1294,15 +1294,14 @@ test_that("C7: the whole carbon path resolves one support, not several", {
     .package = "whep"
   )
   outs <- list(
-    whep:::.luh2_read_country_grid(),
-    whep:::.gn_read_country_grid(),
     whep:::.sci_read_country_grid(),
+    whep:::.sci_read_country_grid(geographic_key = "polity"),
     whep:::.cb_read_cell_polity()
   )
   for (out in outs) {
     testthat::expect_true(all(c("lon", "lat", "area_code") %in% names(out)))
   }
-  testthat::expect_equal(length(calls), 4L)
+  testthat::expect_equal(length(calls), 3L)
 })
 
 test_that("C7: the climate-driver feed is the polycell footprint", {

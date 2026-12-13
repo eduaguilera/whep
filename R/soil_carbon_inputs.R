@@ -712,11 +712,7 @@ build_soil_carbon_inputs <- function(
   harvested_area <- data$harvested_area %||%
     (if (is.null(data$npp)) .sci_read_harvested_area(years) else NULL)
   country_grid <- data$country_grid %||%
-    (if (is_polity) {
-      .carbon_cell_support(geographic_key = "polity")
-    } else {
-      .sci_read_country_grid()
-    })
+    .sci_read_country_grid(geographic_key = if (is_polity) "polity" else NULL)
   gridded_crops <- if (weights != "static") data$gridded_crops
   if (is_polity) {
     npp <- .sci_ensure_polity_table(npp)
@@ -2034,8 +2030,8 @@ build_soil_carbon_inputs <- function(
 # cell's LAND, which is the fraction a whole-cell crop area must be split by --
 # never `land_area_ha / cell_area_ha`, which would remove the water twice from
 # an already land-only quantity.
-.sci_read_country_grid <- function() {
-  .carbon_cell_support()
+.sci_read_country_grid <- function(geographic_key = NULL) {
+  .carbon_cell_support(geographic_key = geographic_key)
 }
 
 # Per-cell crop harvested area (ha) used to grid the polity-crop carbon masses.

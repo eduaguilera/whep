@@ -7,7 +7,7 @@
 # Every block ends in a full garbage collection, which on this fixture costs
 # more than the block itself and changes no value (whep#1349).
 testthat::local_mocked_bindings(
-  .cb_collect_garbage = function() invisible(NULL),
+  .collect_garbage = function() invisible(NULL),
   .package = "whep"
 )
 

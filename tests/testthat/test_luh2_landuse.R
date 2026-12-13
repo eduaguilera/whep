@@ -141,6 +141,17 @@ test_that(".cell_area_ha_lat equator ~309100 ha and shrinks with latitude", {
   testthat::expect_true(eq > mid && mid > high)
   # cos-law: 45-deg cell ~ cos(45) of equatorial
   testthat::expect_equal(mid / eq, cos(45 * pi / 180), tolerance = 0.01)
+  # Four 0.25-deg sub-cells tile one 0.5-deg cell exactly in spherical area.
+  for (lat5 in c(0.25, 45.25, -60.25, 89.75)) {
+    sub_area <- 2 *
+      whep:::.cell_area_ha_lat(lat5 - 0.125, step_deg = 0.25) +
+      2 * whep:::.cell_area_ha_lat(lat5 + 0.125, step_deg = 0.25)
+    testthat::expect_equal(
+      sub_area,
+      whep:::.cell_area_ha_lat(lat5),
+      tolerance = 1e-12
+    )
+  }
 })
 
 # RE-PINNED for DA-26 (C7). Before the migration `area_ha` was
@@ -755,7 +766,7 @@ test_that("read_luh2_landuse carries the vintage through to its output", {
     .luh2_read_states_source = function(years = NULL, ...) {
       whep:::.luh2_read_states_nc(fx$path, years = years, origin = "zenodo")
     },
-    .luh2_read_country_grid = function() {
+    .sci_read_country_grid = function(...) {
       tibble::tibble(
         lon = -179.75,
         lat = 89.75,
