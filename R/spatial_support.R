@@ -23,9 +23,9 @@
 .carbon_support_year <- function() 2015L
 
 # Resolve the polycell support to the carbon path's grain: one row per cell and
-# `area_code` (or `polity_code` under `geographic_key = "polity"` or when a
-# polity-only support is supplied), carrying the cell's own area, the
-# polycell's land, and the polycell's share of the cell's land.
+# `polity_code` (native) or legacy `area_code` (under `geographic_key =
+# "reporting_area"`), carrying the cell's own area, the polycell's land, and
+# the polycell's share of the cell's land.
 .carbon_cell_support <- function(
   support = NULL,
   year = .carbon_support_year(),
@@ -33,7 +33,9 @@
 ) {
   if (is.null(geographic_key)) {
     geographic_key <- if (
-      !is.null(support) && .spatial_geo_key(support) == "polity_code"
+      !is.null(support) &&
+        .carbon_support_geo_key(support) %in%
+          c("polity_code", "reporting_polity_code")
     ) {
       "polity"
     } else {
@@ -50,8 +52,8 @@
   if (geographic_key == "polity") {
     return(
       raw |>
-        dplyr::select(-dplyr::any_of("area_code")) |>
         .carbon_support_at_year(year) |>
+        .carbon_support_ensure_polity(year) |>
         .carbon_support_to_polity(year)
     )
   }
@@ -61,8 +63,45 @@
     .carbon_support_to_area_code()
 }
 
+# Active territorial key column for a carbon cell support: prefers native
+# `polity_code` / `reporting_polity_code` whenever legacy numeric keys are
+# absent.
+.carbon_support_geo_key <- function(support) {
+  if (!rlang::has_name(support, "area_code")) {
+    if (rlang::has_name(support, "polity_code")) {
+      return("polity_code")
+    }
+    if (rlang::has_name(support, "reporting_polity_code")) {
+      return("reporting_polity_code")
+    }
+  }
+  "area_code"
+}
+
+# Boundary-1 polity normaliser for `.carbon_cell_support(geographic_key =
+# "polity")`: trusts existing `polity_code`, promotes `reporting_polity_code`,
+# or resolves legacy numeric keys once via `.ensure_polity_key()`, then drops
+# legacy numeric columns before internal land-share computations.
+.carbon_support_ensure_polity <- function(support, year) {
+  out <- if (rlang::has_name(support, "polity_code")) {
+    support
+  } else if (rlang::has_name(support, "reporting_polity_code")) {
+    .ensure_polity_key(support)
+  } else if (rlang::has_name(support, "area_code")) {
+    with_year <- if (rlang::has_name(support, "year")) {
+      support
+    } else {
+      dplyr::mutate(support, year = as.integer(.env$year))
+    }
+    .ensure_polity_key(with_year)
+  } else {
+    support
+  }
+  dplyr::select(out, -dplyr::any_of("area_code"))
+}
+
 # Polity-native single-year carbon support: keeps `polity_code` directly
-# without folding through integer `area_code` or matrix buckets.
+# without folding through numeric buckets.
 .carbon_support_to_polity <- function(support, year) {
   .check_columns(
     support,
@@ -77,33 +116,17 @@
       class = "whep_polity_grid_area"
     )
   }
-  out <- support |>
-    dplyr::mutate(
+  cell_land <- support |>
+    dplyr::summarise(
       cell_land_ha = sum(.data$land_area_ha),
       .by = c("lon", "lat")
     )
-  dry <- dplyr::filter(out, .data$cell_land_ha <= 0)
-  if (nrow(dry) > 0L) {
-    cli::cli_warn(
-      "{dplyr::n_distinct(dry$lon, dry$lat)} cell{?s} hold no land and carry no
-       carbon; dropped from the carbon support."
-    )
-  }
-  out |>
-    dplyr::filter(.data$cell_land_ha > 0) |>
-    dplyr::mutate(
-      year = as.integer(year),
-      cell_area_frac = .data$land_area_ha / .data$cell_land_ha
-    ) |>
-    dplyr::select(dplyr::all_of(c(
-      "lon",
-      "lat",
-      "polity_code",
-      "year",
-      "cell_area_ha",
-      "land_area_ha",
-      "cell_area_frac"
-    )))
+  .carbon_attach_land_share(
+    support,
+    cell_land,
+    key_col = "polity_code",
+    year = year
+  )
 }
 
 # Key a polity the reporting vocabulary cannot express on the code the
@@ -149,7 +172,7 @@
 .carbon_support_at_year <- function(support, year) {
   .check_columns(
     support,
-    c("lon", "lat", .spatial_geo_key(support)),
+    c("lon", "lat", .carbon_support_geo_key(support)),
     "country_grid"
   )
   if (!.country_grid_is_dynamic(support)) {
@@ -165,26 +188,13 @@
   out
 }
 
-# Collapse `polity_code` to the `area_code` the carbon path reports on.
-#
-# DA-23: the support keys on `polity_code` and the conversion to a reporting
-# code is lossy -- some polities have no reporting area at all, and two can
-# share one. Both losses are made visible here rather than absorbed: rows with
-# no `area_code` are dropped with their land reported, and polycells that share
-# an `area_code` inside one cell are summed with the fold reported. The sum is
-# right for an EXTENT and would be wrong for a value, which is why it is done
-# here, once, at the boundary that owns it, and refused by
-# `.normalize_carbon_support()` everywhere else.
-#
-# The code the fold runs on is resolved in two steps, and they are not the same
-# step. `.carbon_rekey_area_code()` re-resolves the pinned `area_code` column
-# from `polity_code`, because that column holds a FROZEN bucket vocabulary --
-# 206 for Sudan plus South Sudan, 999 for Syria and 42 other territories -- that
-# the crosswalk has since moved on from (whep#907). `.carbon_fold_to_bucket()`
-# then folds the recovered reporting codes onto TODAY'S bucket, because that is
-# the space the national carbon tables are keyed on (whep#1168). Syria comes
-# back as 212 and stays there; Sudan comes back as 276 and 277 and folds to 206,
-# which is where its crop totals are.
+# Legacy reporting-area boundary adapter (DA-23): collapses `polity_code` to
+# reporting `area_code` for legacy callers that have not migrated to native
+# `polity_code` yet. Rows with no reporting code are dropped with their land
+# reported, and polycells sharing one code inside one cell are summed with the
+# fold reported. `.carbon_rekey_area_code()` recovers each polity's reporting
+# code from `polity_code` so frozen pre-#907 pins do not stay on retired 206 /
+# 999 buckets.
 .carbon_support_to_area_code <- function(support) {
   .check_columns(
     support,
@@ -192,7 +202,6 @@
     "country_grid"
   )
   support <- .carbon_rekey_area_code(support) |>
-    .carbon_fold_to_bucket() |>
     .carbon_discount_duplicates(by = c("lon", "lat"))
   # The share denominator is the cell's WHOLE measured land, taken before any
   # row is dropped. Taking it after would renormalise the survivors over a
@@ -209,7 +218,7 @@
   support |>
     .carbon_drop_unkeyed() |>
     .carbon_fold_area_code() |>
-    .carbon_attach_land_share(cell_land)
+    .carbon_attach_land_share(cell_land, key_col = "area_code")
 }
 
 # Re-resolve `area_code` from `polity_code` so the support is keyed on the
@@ -252,67 +261,17 @@
   ))
 }
 
-# Fold the reporting `area_code` onto the matrix BUCKET the carbon path's
-# national tables are keyed on (whep#1168).
-#
-# The two sides of the gridded carbon join are in different code spaces. Every
-# national table the carbon path consumes -- crop NPP, manure, harvested area --
-# comes through `.aggregate_to_polities()`, which groups on `polity_area_code`
-# and renames it `area_code`, so Sudan's crop totals arrive as bucket 206. The
-# support, after `.carbon_rekey_area_code()`, is on the reporting codes 276 and
-# 277. Measured on the shipped `polycell_support` pin at 2015: 704 cells at 276
-# and 253 at 277, and no row at all at 206, against 11.73 Mha of FAOSTAT
-# harvested area over 50 crops booked to 206 at 2010. The join named the same
-# ground twice and matched nothing, so that cropland was spatialized nowhere.
-#
-# The fold is read through `.polity_crosswalk()`, NOT the shipped table, for the
-# same reason `.cell_polity_bucket_lookup()` is -- which is the lookup reused
-# here, so the two gridded chains cannot drift apart. That makes this a no-op
-# the day the un-fold is published (whep#680 / whep#1167): with the switch set,
-# 276 and 277 are their own buckets and nothing moves. It keys the support on
-# whatever code space the national tables are actually in, rather than on a
-# fixed one.
-#
-# It is a relabelling: no row is added or dropped and no hectare moves here.
-# The EXTENT fold that follows -- 276's and 277's land summed inside a border
-# cell -- is `.carbon_fold_area_code()`'s, which reports it. A code the
-# crosswalk does not bucket keeps its own code rather than being guessed at.
-.carbon_fold_to_bucket <- function(support) {
-  lookup <- .cell_polity_bucket_lookup()
-  support$area_code <- as.integer(support$area_code)
-  bucket <- lookup$polity_area_code[match(support$area_code, lookup$area_code)]
-  moved <- !is.na(bucket) & support$area_code != bucket
-  if (any(moved)) {
-    .carbon_inform_bucket(support[moved, , drop = FALSE], bucket[moved])
-  }
-  support$area_code[!is.na(bucket)] <- bucket[!is.na(bucket)]
-  support
-}
-
-.carbon_inform_bucket <- function(moved, codes) {
-  land <- round(sum(moved$land_area_ha, na.rm = TRUE) / 1e6, 2)
-  n_moved <- nrow(moved)
-  from <- sort(unique(moved$area_code))
-  n_from <- length(from)
-  cli::cli_inform(c(
-    i = "Folded {cli::qty(n_moved)}{n_moved} polycell{?s} ({land} Mha of land)
-         onto the matrix bucket the national carbon tables are keyed on.",
-    i = "{cli::qty(n_from)}Reporting {.field area_code}{?s} folded:
-         {.val {from}} onto {.val {sort(unique(codes))}}."
-  ))
-}
-
 # Take out of an unkeyed claim the land its cell proves is counted twice
 # (whep#1318).
 #
 # The support is documented as a partition, but some cells carry a polity on
 # top of the ones that partition them: a federation over its colonies (French
 # West Africa), a country over its own halves (Germany over the East and West
-# German polities). Where that layer has no `area_code` it is dropped below,
-# and its land left in the share denominator halved every member's share --
-# on the `20260907T111653Z-e654d` support, 1,296 Mha of unkeyed land lies in
-# such cells at 1950. This removes the layer only as far as the cell's own
-# area proves, the bound the nitrogen path's year-aware support applies too
+# German polities). Where that layer has no key it is dropped below, and its
+# land left in the share denominator halved every member's share -- on the
+# `20260907T111653Z-e654d` support, 1,296 Mha of unkeyed land lies in such
+# cells at 1950. This removes the layer only as far as the cell's own area
+# proves, the bound the nitrogen path's year-aware support applies too
 # (`.cpy_mark_removed()`, whep#1405). A cell cannot hold more territory than it
 # has, so what it claims beyond `cell_area_ha` is counted twice, and no more
 # of the unkeyed claim than that leaves. Removing the whole claim would hand
@@ -330,14 +289,15 @@
 # `by` is the cell, or the cell-epoch on the year-aware fold, whose intervals
 # inside one cell coincide or are disjoint (`.level0_check_epochs()`).
 .carbon_discount_duplicates <- function(support, by) {
-  if (!anyNA(support$area_code)) {
+  key_col <- .carbon_support_geo_key(support)
+  if (!anyNA(support[[key_col]])) {
     return(support)
   }
   if (!rlang::has_name(support, "polity_area_ha")) {
     cli::cli_inform(c(
       i = "The support carries no {.field polity_area_ha}, so an unkeyed
            claim counted twice in its cell cannot be measured.",
-      i = "Every claim with no {.field area_code} stays in its cell's share
+      i = "Every claim with no {.field {key_col}} stays in its cell's share
            denominator."
     ))
     return(support)
@@ -347,11 +307,11 @@
       duplicate_frac = .carbon_duplicate_frac(
         .data$polity_area_ha,
         .data$cell_area_ha,
-        is.na(.data$area_code)
+        is.na(.data[[key_col]])
       ),
       .by = dplyr::all_of(by)
     )
-  .carbon_inform_duplicates(out)
+  .carbon_inform_duplicates(out, key_col = key_col)
   # A claim counted twice in full holds no land of its own: it leaves the
   # table here rather than entering a fold or the unkeyed report at zero.
   out |>
@@ -402,7 +362,7 @@
   min(gap) <= .cpy_overlap_tolerance()
 }
 
-.carbon_inform_duplicates <- function(rows) {
+.carbon_inform_duplicates <- function(rows, key_col = "polity_code") {
   hit <- dplyr::filter(rows, .data$duplicate_frac > 0)
   if (nrow(hit) == 0L) {
     return(invisible(NULL))
@@ -412,7 +372,7 @@
   epochs <- rlang::has_name(hit, "start_year") &&
     dplyr::n_distinct(hit$start_year) > 1L
   cli::cli_inform(c(
-    i = "{cli::qty(n_hit)}{n_hit} polycell{?s} with no {.field area_code}
+    i = "{cli::qty(n_hit)}{n_hit} polycell{?s} with no {.field {key_col}}
          {?lies/lie} under other claims in cells holding more territory than
          their area.",
     i = "{land} Mha of their land{if (epochs) ', summed over epochs,' else ''}
@@ -421,22 +381,21 @@
   ))
 }
 
-# Rows the reporting vocabulary cannot express: no `area_code`, or no measured
-# land. The second case was the DA-13 shim's `"crosswalk_only"` padding, which
-# was NA throughout; C9 removed the padding, so `build_polycell_support()` no
-# longer produces it, but the guard stays because this function takes a support
-# from the caller and an NA land area silently deletes one polity's claim while
+# Rows the active vocabulary cannot express: missing territorial key, or no
+# measured land. The guard stays because this function takes a support from
+# the caller and an NA land area silently deletes one polity's claim while
 # the rest of the cell still looks like a complete partition.
 .carbon_drop_unkeyed <- function(support) {
-  keep <- !is.na(support$area_code) & !is.na(support$land_area_ha)
+  key_col <- .carbon_support_geo_key(support)
+  keep <- !is.na(support[[key_col]]) & !is.na(support$land_area_ha)
   if (!all(keep)) {
     lost <- support[!keep, , drop = FALSE]
-    .carbon_warn_unkeyed(lost)
+    .carbon_warn_unkeyed(lost, key_col = key_col)
   }
   support[keep, , drop = FALSE]
 }
 
-.carbon_warn_unkeyed <- function(lost) {
+.carbon_warn_unkeyed <- function(lost, key_col = "polity_code") {
   land <- sum(lost$land_area_ha, na.rm = TRUE)
   codes <- if (rlang::has_name(lost, "polity_code")) {
     lost |>
@@ -451,7 +410,7 @@
   }
   cli::cli_warn(c(
     "!" = "{nrow(lost)} polycell{?s} ({round(land / 1e6, 2)} Mha of land) carry
-           no {.field area_code} and are outside the carbon ledger.",
+           no {.field {key_col}} and are outside the carbon ledger.",
     i = "Largest: {.val {codes}}. The reporting vocabulary has no bucket for
          them; they are dropped here rather than folded into one.",
     .carbon_unkeyed_by_year(lost)
@@ -542,7 +501,12 @@
 
 # The polycell's share of the cell's land. A cell whose polycells hold no land
 # at all has no share to take, so it is dropped rather than divided by zero.
-.carbon_attach_land_share <- function(support, cell_land) {
+.carbon_attach_land_share <- function(
+  support,
+  cell_land,
+  key_col = "polity_code",
+  year = NULL
+) {
   out <- dplyr::left_join(support, cell_land, by = c("lon", "lat"))
   dry <- dplyr::filter(out, .data$cell_land_ha <= 0)
   if (nrow(dry) > 0L) {
@@ -551,27 +515,35 @@
        carbon; dropped from the carbon support."
     )
   }
-  out |>
+  out <- out |>
     dplyr::filter(.data$cell_land_ha > 0) |>
-    dplyr::mutate(cell_area_frac = .data$land_area_ha / .data$cell_land_ha) |>
-    dplyr::select(
-      "lon",
-      "lat",
-      "area_code",
-      "cell_area_ha",
-      "land_area_ha",
-      "cell_area_frac"
-    )
+    dplyr::mutate(cell_area_frac = .data$land_area_ha / .data$cell_land_ha)
+  if (!is.null(year)) {
+    out <- dplyr::mutate(out, year = as.integer(.env$year))
+  }
+  cols <- c(
+    "lon",
+    "lat",
+    key_col,
+    if (!is.null(year)) "year",
+    "cell_area_ha",
+    "land_area_ha",
+    "cell_area_frac"
+  )
+  dplyr::select(out, dplyr::all_of(cols))
 }
 
 # The single normaliser every carbon consumer runs its support through, whether
 # it came from `.carbon_cell_support()` or straight from the caller. A support
-# that is not already one row per cell and `area_code` is REFUSED here (the
-# pattern C3a used at `.nd_check_area_key()`): folding it silently would merge
-# two territories' land under one label, and the fold belongs at the boundary
-# that can report it.
+# that is not already one row per cell and territorial key is REFUSED here:
+# folding it silently would merge two territories' land under one label, and
+# the fold belongs at the boundary that can report it.
 .normalize_carbon_support <- function(support, arg = "country_grid") {
-  geo_key <- .spatial_geo_key(support)
+  geo_key <- .carbon_support_geo_key(support)
+  if (geo_key == "reporting_polity_code") {
+    support <- .ensure_polity_key(support)
+    geo_key <- "polity_code"
+  }
   .check_columns(support, c("lon", "lat", geo_key), arg)
   if (geo_key == "polity_code") {
     .carbon_check_polity_key(support, arg)
