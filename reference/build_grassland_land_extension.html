@@ -18,8 +18,9 @@ Two metrics are available, selected with grassland_metric:
 &quot;occupation&quot; (default): the full grassland area is charged as occupied
 land.
 &quot;active_grazing&quot;: grassland is capped at the area implied by actual
-grazing intake (the &quot;grass&quot; feed in get_feed_intake()) divided by a
-usable grass yield, so ungrazed or marginal rangeland is not charged.
+grazing intake (the &quot;grass&quot; feed in get_feed_intake(format = &quot;cbs&quot;))
+divided by a usable grass yield, so ungrazed or marginal rangeland is not
+charged.
 
 "><meta property="og:description" content="Produce a grassland land extension keyed by (year, area_code, item_cbs_code), replacing the grassland rows that used to come from the
 external land_fp pin.
@@ -40,8 +41,9 @@ Two metrics are available, selected with grassland_metric:
 &quot;occupation&quot; (default): the full grassland area is charged as occupied
 land.
 &quot;active_grazing&quot;: grassland is capped at the area implied by actual
-grazing intake (the &quot;grass&quot; feed in get_feed_intake()) divided by a
-usable grass yield, so ungrazed or marginal rangeland is not charged.
+grazing intake (the &quot;grass&quot; feed in get_feed_intake(format = &quot;cbs&quot;))
+divided by a usable grass yield, so ungrazed or marginal rangeland is not
+charged.
 
 "><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
     <a href="#main" class="visually-hidden-focusable">Skip to contents</a>
@@ -98,8 +100,9 @@ footprint studies.</p></li>
 </ul><p>Two metrics are available, selected with <code>grassland_metric</code>:</p><ul><li><p><code>"occupation"</code> (default): the full grassland area is charged as occupied
 land.</p></li>
 <li><p><code>"active_grazing"</code>: grassland is capped at the area implied by actual
-grazing intake (the <code>"grass"</code> feed in <code><a href="get_feed_intake.html">get_feed_intake()</a></code>) divided by a
-usable grass yield, so ungrazed or marginal rangeland is not charged.</p></li>
+grazing intake (the <code>"grass"</code> feed in <code>get_feed_intake(format = "cbs")</code>)
+divided by a usable grass yield, so ungrazed or marginal rangeland is not
+charged.</p></li>
 </ul></div>
 
     <div class="section level2">
@@ -137,8 +140,8 @@ hectare, used only by <code>"active_grazing"</code>. Defaults to <code>2.06</cod
 <code>primary_prod</code> (for <code>source = "luh2"</code>), <code>landuse</code> (the <code>faostat-landuse</code>
 pin, for <code>source = "faostat_pasture"</code>) and <code>feed_intake</code> (for
 <code>grassland_metric = "active_grazing"</code>). Each falls back to its reader
-(<code><a href="get_primary_production.html">get_primary_production()</a></code>, <code><a href="whep_read_file.html">whep_read_file()</a></code>, <code><a href="get_feed_intake.html">get_feed_intake()</a></code>) when
-absent.</p></dd>
+(<code><a href="get_primary_production.html">get_primary_production()</a></code>, <code><a href="whep_read_file.html">whep_read_file()</a></code>,
+<code>get_feed_intake(format = "cbs")</code>) when absent.</p></dd>
 
 
 <dt id="arg-example">example<a class="anchor" aria-label="anchor" href="#arg-example"></a></dt>

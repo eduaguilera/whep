@@ -46,10 +46,10 @@ allocate_grazing_to_products(
 
   Tibble with `year`, `area_code`, `live_anim_code` and `value` (the
   intake by which to split the land across animals), as from
-  [`get_feed_intake()`](https://eduaguilera.github.io/whep/reference/get_feed_intake.md).
-  Using grazer forage intake (grass plus roughage residues) rather than
-  the `"grass"` feed type alone keeps extensive-grazing countries, whose
-  forage the feed model classes as residues, from dropping out.
+  `get_feed_intake(format = "cbs")`. Using grazer forage intake (grass
+  plus roughage residues) rather than the `"grass"` feed type alone
+  keeps extensive-grazing countries, whose forage the feed model classes
+  as residues, from dropping out.
 
 - livestock_production:
 

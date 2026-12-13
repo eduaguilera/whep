@@ -63,8 +63,8 @@ build_gridded_livestock_emissions(
     [`build_feed_intake_local()`](https://eduaguilera.github.io/whep/reference/build_feed_intake_local.md).
 
   - `"national_feed"`: from the country's feed mix. Needs
-    `data$feed_intake`, for example from
-    [`get_feed_intake()`](https://eduaguilera.github.io/whep/reference/get_feed_intake.md).
+    `data$feed_intake` in CBS format, for example from
+    `get_feed_intake(format = "cbs")`.
 
   - `"uniform_medium"`: every row gets the IPCC `"Medium"` diet. This is
     an assumption, not a measurement, and is never selected implicitly.

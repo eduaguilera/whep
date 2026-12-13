@@ -29,12 +29,15 @@ estimate_n_excretion(intake, options = list())
 
   A tibble of realised feed intake with at least `year`, `territory`,
   `sub_territory`, `livestock_category`, `item_cbs_code`, `feed_quality`
-  and `intake_dm_t` (the
-  [`redistribute_feed()`](https://eduaguilera.github.io/whep/reference/redistribute_feed.md)
-  result). The output of
+  and `intake_dm_t` (the default `format = "redistribute"` output of
   [`get_feed_intake()`](https://eduaguilera.github.io/whep/reference/get_feed_intake.md)
-  does not fit: it is keyed by `area_code` and `live_anim_code` and
-  carries no `intake_dm_t`, and it is refused with a pointer to
+  or
+  [`redistribute_feed()`](https://eduaguilera.github.io/whep/reference/redistribute_feed.md)).
+  The reshaped CBS view (`get_feed_intake(format = "cbs")`) does not
+  fit: it is keyed by `area_code` and `live_anim_code` and carries no
+  `intake_dm_t`, and it is refused with a pointer to
+  [`get_feed_intake()`](https://eduaguilera.github.io/whep/reference/get_feed_intake.md)
+  /
   [`redistribute_feed()`](https://eduaguilera.github.io/whep/reference/redistribute_feed.md).
   `territory` is a stringified `area_code` (`as.character(area_code)`,
   what

@@ -51,7 +51,8 @@
 <span>  feed_mode <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"historical"</span>, <span class="st">"scenario"</span><span class="op">)</span>,</span>
 <span>  years <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  feed_eligibility <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"feed_table"</span>, <span class="st">"none"</span><span class="op">)</span>,</span>
-<span>  feed_loss <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"wirsenius"</span>, <span class="st">"flat"</span>, <span class="st">"none"</span><span class="op">)</span></span>
+<span>  feed_loss <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"wirsenius"</span>, <span class="st">"flat"</span>, <span class="st">"none"</span><span class="op">)</span>,</span>
+<span>  format <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"redistribute"</span>, <span class="st">"cbs"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -119,41 +120,121 @@ applies 10% to every item, the unsourced factor used before whep#1420.
 sink and scavenging are not Commodity Balance Sheet items and carry no
 loss under any method.</p></dd>
 
+
+<dt id="arg-format">format<a class="anchor" aria-label="anchor" href="#arg-format"></a></dt>
+<dd><p>Output schema to return:</p><ul><li><p><code>"redistribute"</code> (default): the canonical <code><a href="redistribute_feed.html">redistribute_feed()</a></code>
+per-livestock-category schema (<code>year</code>, <code>territory</code>, <code>sub_territory</code>,
+<code>livestock_category</code>, <code>item_cbs_code</code>, <code>feed_group</code>, <code>feed_quality</code>,
+<code>demand_dm_t</code>, <code>intake_dm_t</code>, <code>scaling_factor</code>, <code>hierarchy_level</code>,
+<code>requested_item</code>, <code>source_compartment</code>, <code>fixed_demand</code>,
+<code>method_feed_eligibility</code>), plus <code>area_code</code> and reporting polity
+columns. This passes directly into <code><a href="estimate_n_excretion.html">estimate_n_excretion()</a></code> and
+<code><a href="build_livestock_nutrient_flows.html">build_livestock_nutrient_flows()</a></code>.</p></li>
+<li><p><code>"cbs"</code>: the reshaped per-animal Commodity Balance Sheet view
+(<code>year</code>, <code>area_code</code>, <code>live_anim_code</code>, <code>item_cbs_code</code>, <code>feed_type</code>,
+<code>supply</code>, <code>intake</code>, <code>intake_dry_matter</code>, <code>loss</code>, <code>loss_share</code>), plus
+reporting polity columns, used by supply-use, grazing footprint, and
+diet-quality consumers. Dry-matter intake is conserved identically
+between the two formats (<code>sum(intake_dm_t) == sum(intake_dry_matter)</code>).</p></li>
+</ul></dd>
+
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble with the feed intake data.
-It contains the following columns:</p><ul><li><p><code>year</code>: The year in which the recorded event occurred.</p></li>
+    <p>A tibble with realised livestock feed intake.</p>
+<p>With <code>format = "redistribute"</code> (default), one row per allocated
+<code>year x territory x livestock_category x item</code> in the canonical
+<code><a href="redistribute_feed.html">redistribute_feed()</a></code> contract:</p><ul><li><p><code>year</code>: Calendar year.</p></li>
+<li><p><code>area_code</code>: Numeric area code corresponding to <code>territory</code>, alongside
+the reporting polity columns below.</p></li>
+<li><p><code>territory</code>: Character territory identifier (<code>as.character(area_code)</code>).</p></li>
+<li><p><code>sub_territory</code>: Sub-territory identifier (<code>NA</code> at national grain).</p></li>
+<li><p><code>livestock_category</code>: Livestock category (e.g. <code>Cattle_milk</code>, <code>Pigs</code>).</p></li>
+<li><p><code>item_cbs_code</code>: Allocated CBS feed item code (<code>NA</code> for unlimited
+grassland sink).</p></li>
+<li><p><code>feed_group</code>: Feed group from <code>feed_taxonomy</code> (e.g. <code>Cereals</code>, <code>grass</code>).</p></li>
+<li><p><code>feed_quality</code>: Feed quality class (e.g. <code>high_quality</code>, <code>grass</code>,
+<code>residues</code>, <code>scavenging</code>).</p></li>
+<li><p><code>demand_dm_t</code>, <code>intake_dm_t</code>: Demanded and realised intake in dry-matter
+tonnes.</p></li>
+<li><p><code>scaling_factor</code>, <code>hierarchy_level</code>, <code>requested_item</code>,
+<code>source_compartment</code>, <code>fixed_demand</code>, <code>method_feed_eligibility</code>:
+Allocation diagnostics from <code><a href="redistribute_feed.html">redistribute_feed()</a></code>.</p></li>
+</ul><p>With <code>format = "cbs"</code>, the reshaped per-animal table with columns:</p><ul><li><p><code>year</code>: The year in which the recorded event occurred.</p></li>
 <li><p><code>area_code</code>: The code of the country where the data is from. For code
 details see e.g. <code><a href="add_area_name.html">add_area_name()</a></code>.</p></li>
 <li><p><code>live_anim_code</code>: Commodity balance sheet code for the type of livestock
 that is fed. For code details see e.g. <code><a href="add_item_cbs_name.html">add_item_cbs_name()</a></code>.</p></li>
 <li><p><code>item_cbs_code</code>: The code of the item that is used for feeding the animal.
 For code details see e.g. <code><a href="add_item_cbs_name.html">add_item_cbs_name()</a></code>.</p></li>
-<li><p><code>feed_type</code>: The type of item that is being fed. It can be one of:</p><ul><li><p><code>animals</code>: Livestock product, e.g. <code>Bovine Meat</code>, <code>Butter, Ghee</code>, etc.</p></li>
-<li><p><code>crops</code>: Crop product, e.g. <code>Vegetables, Other</code>, <code>Oats</code>, etc.</p></li>
-<li><p><code>residues</code>: Crop residue, e.g. <code>Straw</code>, <code>Fodder legumes</code>, etc.</p></li>
-<li><p><code>grass</code>: Grass, e.g. <code>Grassland</code>, <code>Temporary grassland</code>, etc.</p></li>
-<li><p><code>scavenging</code>: Other residues. Single <code>Scavenging</code> item.</p></li>
-</ul></li>
-<li><p><code>supply</code>: The computed amount in tonnes of this item that should be fed to
-this animal, when sharing the total item <code>feed</code> use from the Commodity
-Balance Sheet among all livestock.</p></li>
-<li><p><code>intake</code>: The actual amount in tonnes that the animal needs, which can be
-less than the theoretical used amount from <code>supply</code>.</p></li>
-<li><p><code>intake_dry_matter</code>: The amount specified by <code>intake</code> but only considering
-dry matter, so it should be less than <code>intake</code>.</p></li>
-<li><p><code>loss</code>: The amount that is not used for feed. This is <code>supply - intake</code>.</p></li>
-<li><p><code>loss_share</code>: The percent that is lost. This is <code>loss / supply</code>.</p></li>
-</ul><p>This is not the input <code><a href="estimate_n_excretion.html">estimate_n_excretion()</a></code> reads: that function takes
-the per-livestock-category rows of <code><a href="redistribute_feed.html">redistribute_feed()</a></code> (<code>territory</code>,
-<code>livestock_category</code>, <code>feed_quality</code>, <code>intake_dm_t</code>), and refuses this
-table.</p>
+<li><p><code>feed_type</code>: The type of item that is being fed (<code>animals</code>, <code>crops</code>,
+<code>residues</code>, <code>grass</code>, or <code>scavenging</code>).</p></li>
+<li><p><code>supply</code>, <code>intake</code>: Fresh-matter feed supply and intake in tonnes.</p></li>
+<li><p><code>intake_dry_matter</code>: Realised intake in dry-matter tonnes.</p></li>
+<li><p><code>loss</code>, <code>loss_share</code>: Distribution loss and share (zero under the
+demand-pull allocator).</p></li>
+</ul></div>
+    <div class="section level2">
+    <h2 id="polity-columns">Polity columns<a class="anchor" aria-label="anchor" href="#polity-columns"></a></h2>
+
+
+<p>Every area-keyed output carries the polity its <code>area_code</code> resolves to in
+that row's year:</p><ul><li><p><code>polity_area_code</code>: The numeric key rows are AGGREGATED on, for the matrix
+workflows. It is a bucket, not an identity: use <code>reporting_polity_code</code> to
+say which territory a row belongs to.</p></li>
+<li><p><code>reporting_polity_code</code>: The polity itself, e.g. <code>ESP-1846-1914</code>. It is
+year-aware, so the same <code>area_code</code> resolves to different polities in
+different years, which is the point of the crosswalk.</p></li>
+<li><p><code>reporting_polity_name</code>: Its name. It can differ from the area's own name
+where the area folds into an aggregate.</p></li>
+<li><p><code>reporting_polity_has_geometry</code>: Whether the polity has a polygon in the
+WHEP polity database, for callers that need to map or intersect it. <code>FALSE</code>
+is a documented gap upstream, not an error.</p></li>
+</ul><p>Rows whose <code>area_code</code> resolves to no polity keep the columns with <code>NA</code>
+rather than being dropped, so a gap is visible instead of silent.</p>
+<p>Rows before the back-cast anchor year resolve to the polity live in that
+anchor year rather than to the polity live in the row's own year, because
+WHEP's pre-anchor series are back-cast onto the anchor-year territory. See
+<code><a href="add_polity_code.html">add_polity_code()</a></code> for the reasoning. Where that polity is not live in the
+row's own year – 41.5% of the pre-1961 <code>(area, year)</code> cells –
+<code><a href="add_polity_code.html">add_polity_code()</a></code> says so as <code>mapping_status == "backcast_anchor"</code>, and
+<code><a href="polity_coverage_gaps.html">polity_coverage_gaps()</a></code> reports it as <code>gap_kind == "backcast_anchor"</code>.
+These columns do not say so either way.</p>
+<p>A row whose year no mapped period covers is resolved to the NEAREST period of
+the same area instead, so <code>reporting_polity_code</code> can name a polity that did
+not exist in that row's year – FAOSTAT bucket 206 "Sudan (former)" keeps
+reporting after <code>SUD-1956-2011</code> ends, and its post-2011 rows carry that code.
+These columns do not say so: <code><a href="add_polity_code.html">add_polity_code()</a></code> reports such a row as
+<code>mapping_status == "out_of_span"</code>, and that column is dropped here so that
+adding it does not change the schema of every area-keyed output at once.
+<code><a href="polity_coverage_gaps.html">polity_coverage_gaps()</a></code> reports the stand-in rows of a built table, and
+<code>options(whep.polity_mapping_status = "flag")</code> (or <code>"status"</code>) carries the
+signal on the outputs themselves. Both are opt-in; the default is no extra
+column.</p>
     </div>
 
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">get_feed_intake</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 10 × 20</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>     year area_code polity_area_code reporting_polity_code reporting_polity_name</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 1</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 2</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 3</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 4</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 5</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 6</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 7</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 8</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 9</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">10</span>  <span style="text-decoration: underline;">2</span>010        79               79 DEU-1990-2025         Germany              </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 15 more variables: reporting_polity_has_geometry &lt;lgl&gt;, territory &lt;chr&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   sub_territory &lt;chr&gt;, livestock_category &lt;chr&gt;, item_cbs_code &lt;int&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   feed_group &lt;chr&gt;, feed_quality &lt;chr&gt;, demand_dm_t &lt;dbl&gt;, intake_dm_t &lt;dbl&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   scaling_factor &lt;dbl&gt;, hierarchy_level &lt;chr&gt;, requested_item &lt;int&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   source_compartment &lt;chr&gt;, fixed_demand &lt;lgl&gt;, method_feed_eligibility &lt;chr&gt;</span></span>
+<span class="r-in"><span><span class="fu">get_feed_intake</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span>, format <span class="op">=</span> <span class="st">"cbs"</span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 11 × 14</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>     year area_code polity_area_code reporting_polity_code reporting_polity_name </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 </span>

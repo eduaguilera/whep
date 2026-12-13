@@ -13,7 +13,7 @@ non-productive and not traded.
 
 The inputs are assembled from
 [`build_grassland_land_extension()`](https://eduaguilera.github.io/whep/reference/build_grassland_land_extension.md),
-[`get_feed_intake()`](https://eduaguilera.github.io/whep/reference/get_feed_intake.md),
+`get_feed_intake(format = "cbs")`,
 [`get_primary_production()`](https://eduaguilera.github.io/whep/reference/get_primary_production.md)
 and
 [`get_bilateral_trade()`](https://eduaguilera.github.io/whep/reference/get_bilateral_trade.md).

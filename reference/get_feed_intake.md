@@ -12,7 +12,8 @@ get_feed_intake(
   feed_mode = c("historical", "scenario"),
   years = NULL,
   feed_eligibility = c("feed_table", "none"),
-  feed_loss = c("wirsenius", "flat", "none")
+  feed_loss = c("wirsenius", "flat", "none"),
+  format = c("redistribute", "cbs")
 )
 ```
 
@@ -82,9 +83,69 @@ get_feed_intake(
   Grass from the grassland sink and scavenging are not Commodity Balance
   Sheet items and carry no loss under any method.
 
+- format:
+
+  Output schema to return:
+
+  - `"redistribute"` (default): the canonical
+    [`redistribute_feed()`](https://eduaguilera.github.io/whep/reference/redistribute_feed.md)
+    per-livestock-category schema (`year`, `territory`, `sub_territory`,
+    `livestock_category`, `item_cbs_code`, `feed_group`, `feed_quality`,
+    `demand_dm_t`, `intake_dm_t`, `scaling_factor`, `hierarchy_level`,
+    `requested_item`, `source_compartment`, `fixed_demand`,
+    `method_feed_eligibility`), plus `area_code` and reporting polity
+    columns. This passes directly into
+    [`estimate_n_excretion()`](https://eduaguilera.github.io/whep/reference/estimate_n_excretion.md)
+    and
+    [`build_livestock_nutrient_flows()`](https://eduaguilera.github.io/whep/reference/build_livestock_nutrient_flows.md).
+
+  - `"cbs"`: the reshaped per-animal Commodity Balance Sheet view
+    (`year`, `area_code`, `live_anim_code`, `item_cbs_code`,
+    `feed_type`, `supply`, `intake`, `intake_dry_matter`, `loss`,
+    `loss_share`), plus reporting polity columns, used by supply-use,
+    grazing footprint, and diet-quality consumers. Dry-matter intake is
+    conserved identically between the two formats
+    (`sum(intake_dm_t) == sum(intake_dry_matter)`).
+
 ## Value
 
-A tibble with the feed intake data. It contains the following columns:
+A tibble with realised livestock feed intake.
+
+With `format = "redistribute"` (default), one row per allocated
+`year x territory x livestock_category x item` in the canonical
+[`redistribute_feed()`](https://eduaguilera.github.io/whep/reference/redistribute_feed.md)
+contract:
+
+- `year`: Calendar year.
+
+- `area_code`: Numeric area code corresponding to `territory`, alongside
+  the reporting polity columns below.
+
+- `territory`: Character territory identifier
+  (`as.character(area_code)`).
+
+- `sub_territory`: Sub-territory identifier (`NA` at national grain).
+
+- `livestock_category`: Livestock category (e.g. `Cattle_milk`, `Pigs`).
+
+- `item_cbs_code`: Allocated CBS feed item code (`NA` for unlimited
+  grassland sink).
+
+- `feed_group`: Feed group from `feed_taxonomy` (e.g. `Cereals`,
+  `grass`).
+
+- `feed_quality`: Feed quality class (e.g. `high_quality`, `grass`,
+  `residues`, `scavenging`).
+
+- `demand_dm_t`, `intake_dm_t`: Demanded and realised intake in
+  dry-matter tonnes.
+
+- `scaling_factor`, `hierarchy_level`, `requested_item`,
+  `source_compartment`, `fixed_demand`, `method_feed_eligibility`:
+  Allocation diagnostics from
+  [`redistribute_feed()`](https://eduaguilera.github.io/whep/reference/redistribute_feed.md).
+
+With `format = "cbs"`, the reshaped per-animal table with columns:
 
 - `year`: The year in which the recorded event occurred.
 
@@ -100,45 +161,90 @@ A tibble with the feed intake data. It contains the following columns:
   animal. For code details see e.g.
   [`add_item_cbs_name()`](https://eduaguilera.github.io/whep/reference/add_item_cbs_name.md).
 
-- `feed_type`: The type of item that is being fed. It can be one of:
+- `feed_type`: The type of item that is being fed (`animals`, `crops`,
+  `residues`, `grass`, or `scavenging`).
 
-  - `animals`: Livestock product, e.g. `Bovine Meat`, `Butter, Ghee`,
-    etc.
+- `supply`, `intake`: Fresh-matter feed supply and intake in tonnes.
 
-  - `crops`: Crop product, e.g. `Vegetables, Other`, `Oats`, etc.
+- `intake_dry_matter`: Realised intake in dry-matter tonnes.
 
-  - `residues`: Crop residue, e.g. `Straw`, `Fodder legumes`, etc.
+- `loss`, `loss_share`: Distribution loss and share (zero under the
+  demand-pull allocator).
 
-  - `grass`: Grass, e.g. `Grassland`, `Temporary grassland`, etc.
+## Polity columns
 
-  - `scavenging`: Other residues. Single `Scavenging` item.
+Every area-keyed output carries the polity its `area_code` resolves to
+in that row's year:
 
-- `supply`: The computed amount in tonnes of this item that should be
-  fed to this animal, when sharing the total item `feed` use from the
-  Commodity Balance Sheet among all livestock.
+- `polity_area_code`: The numeric key rows are AGGREGATED on, for the
+  matrix workflows. It is a bucket, not an identity: use
+  `reporting_polity_code` to say which territory a row belongs to.
 
-- `intake`: The actual amount in tonnes that the animal needs, which can
-  be less than the theoretical used amount from `supply`.
+- `reporting_polity_code`: The polity itself, e.g. `ESP-1846-1914`. It
+  is year-aware, so the same `area_code` resolves to different polities
+  in different years, which is the point of the crosswalk.
 
-- `intake_dry_matter`: The amount specified by `intake` but only
-  considering dry matter, so it should be less than `intake`.
+- `reporting_polity_name`: Its name. It can differ from the area's own
+  name where the area folds into an aggregate.
 
-- `loss`: The amount that is not used for feed. This is
-  `supply - intake`.
+- `reporting_polity_has_geometry`: Whether the polity has a polygon in
+  the WHEP polity database, for callers that need to map or intersect
+  it. `FALSE` is a documented gap upstream, not an error.
 
-- `loss_share`: The percent that is lost. This is `loss / supply`.
+Rows whose `area_code` resolves to no polity keep the columns with `NA`
+rather than being dropped, so a gap is visible instead of silent.
 
-This is not the input
-[`estimate_n_excretion()`](https://eduaguilera.github.io/whep/reference/estimate_n_excretion.md)
-reads: that function takes the per-livestock-category rows of
-[`redistribute_feed()`](https://eduaguilera.github.io/whep/reference/redistribute_feed.md)
-(`territory`, `livestock_category`, `feed_quality`, `intake_dm_t`), and
-refuses this table.
+Rows before the back-cast anchor year resolve to the polity live in that
+anchor year rather than to the polity live in the row's own year,
+because WHEP's pre-anchor series are back-cast onto the anchor-year
+territory. See
+[`add_polity_code()`](https://eduaguilera.github.io/whep/reference/add_polity_code.md)
+for the reasoning. Where that polity is not live in the row's own year –
+41.5% of the pre-1961 `(area, year)` cells –
+[`add_polity_code()`](https://eduaguilera.github.io/whep/reference/add_polity_code.md)
+says so as `mapping_status == "backcast_anchor"`, and
+[`polity_coverage_gaps()`](https://eduaguilera.github.io/whep/reference/polity_coverage_gaps.md)
+reports it as `gap_kind == "backcast_anchor"`. These columns do not say
+so either way.
+
+A row whose year no mapped period covers is resolved to the NEAREST
+period of the same area instead, so `reporting_polity_code` can name a
+polity that did not exist in that row's year – FAOSTAT bucket 206 "Sudan
+(former)" keeps reporting after `SUD-1956-2011` ends, and its post-2011
+rows carry that code. These columns do not say so:
+[`add_polity_code()`](https://eduaguilera.github.io/whep/reference/add_polity_code.md)
+reports such a row as `mapping_status == "out_of_span"`, and that column
+is dropped here so that adding it does not change the schema of every
+area-keyed output at once.
+[`polity_coverage_gaps()`](https://eduaguilera.github.io/whep/reference/polity_coverage_gaps.md)
+reports the stand-in rows of a built table, and
+`options(whep.polity_mapping_status = "flag")` (or `"status"`) carries
+the signal on the outputs themselves. Both are opt-in; the default is no
+extra column.
 
 ## Examples
 
 ``` r
 get_feed_intake(example = TRUE)
+#> # A tibble: 10 × 20
+#>     year area_code polity_area_code reporting_polity_code reporting_polity_name
+#>    <int>     <int>            <int> <chr>                 <chr>                
+#>  1  2010       203              203 ESP-1800-2025         Spain                
+#>  2  2010       203              203 ESP-1800-2025         Spain                
+#>  3  2010       203              203 ESP-1800-2025         Spain                
+#>  4  2010       203              203 ESP-1800-2025         Spain                
+#>  5  2010       203              203 ESP-1800-2025         Spain                
+#>  6  2010       203              203 ESP-1800-2025         Spain                
+#>  7  2010       203              203 ESP-1800-2025         Spain                
+#>  8  2010       203              203 ESP-1800-2025         Spain                
+#>  9  2010       203              203 ESP-1800-2025         Spain                
+#> 10  2010        79               79 DEU-1990-2025         Germany              
+#> # ℹ 15 more variables: reporting_polity_has_geometry <lgl>, territory <chr>,
+#> #   sub_territory <chr>, livestock_category <chr>, item_cbs_code <int>,
+#> #   feed_group <chr>, feed_quality <chr>, demand_dm_t <dbl>, intake_dm_t <dbl>,
+#> #   scaling_factor <dbl>, hierarchy_level <chr>, requested_item <int>,
+#> #   source_compartment <chr>, fixed_demand <lgl>, method_feed_eligibility <chr>
+get_feed_intake(example = TRUE, format = "cbs")
 #> # A tibble: 11 × 14
 #>     year area_code polity_area_code reporting_polity_code reporting_polity_name 
 #>    <int>     <int>            <int> <chr>                 <chr>                 

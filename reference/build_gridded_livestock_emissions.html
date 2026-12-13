@@ -126,7 +126,8 @@ per row to that country's national mix where a cell has no classifiable
 feed. Needs <code>data$feed_intake</code> at cell grain (a <code>sub_territory</code> column),
 for example from <code><a href="build_feed_intake_local.html">build_feed_intake_local()</a></code>.</p></li>
 <li><p><code>"national_feed"</code>: from the country's feed mix. Needs
-<code>data$feed_intake</code>, for example from <code><a href="get_feed_intake.html">get_feed_intake()</a></code>.</p></li>
+<code>data$feed_intake</code> in CBS format, for example from
+<code>get_feed_intake(format = "cbs")</code>.</p></li>
 <li><p><code>"uniform_medium"</code>: every row gets the IPCC <code>"Medium"</code> diet. This is an
 assumption, not a measurement, and is never selected implicitly.</p></li>
 </ul><p>Whatever is requested, the value actually used is recorded per row in

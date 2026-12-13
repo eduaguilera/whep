@@ -374,10 +374,8 @@ build_livestock_ghg_extension(
   `primary_prod` (the
   [`get_primary_production()`](https://eduaguilera.github.io/whep/reference/get_primary_production.md)
   output) and, for Tier 2 with either feed-derived diet, `feed_intake`
-  (the
-  [`get_feed_intake()`](https://eduaguilera.github.io/whep/reference/get_feed_intake.md)
-  output). `primary_prod` falls back to its reader when absent;
-  `feed_intake` does not, because
+  (the `get_feed_intake(format = "cbs")` output). `primary_prod` falls
+  back to its reader when absent; `feed_intake` does not, because
   [`get_feed_intake()`](https://eduaguilera.github.io/whep/reference/get_feed_intake.md)
   rebuilds the whole feed allocation and would silently turn this
   extension into an hours-long build. Supply it, or choose

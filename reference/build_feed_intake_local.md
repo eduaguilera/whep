@@ -115,9 +115,8 @@ build_feed_intake_local(
 ## Value
 
 When `out_dir` is `NULL`, a tibble in the
-[`get_feed_intake()`](https://eduaguilera.github.io/whep/reference/get_feed_intake.md)
-contract plus a `sub_territory` (0.5-degree cell) column. Otherwise,
-invisibly, the written file paths.
+`get_feed_intake(format = "cbs")` contract plus a `sub_territory`
+(0.5-degree cell) column. Otherwise, invisibly, the written file paths.
 
 ## Polity columns
 

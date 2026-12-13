@@ -26,9 +26,8 @@ Two metrics are available, selected with `grassland_metric`:
 
 - `"active_grazing"`: grassland is capped at the area implied by actual
   grazing intake (the `"grass"` feed in
-  [`get_feed_intake()`](https://eduaguilera.github.io/whep/reference/get_feed_intake.md))
-  divided by a usable grass yield, so ungrazed or marginal rangeland is
-  not charged.
+  `get_feed_intake(format = "cbs")`) divided by a usable grass yield, so
+  ungrazed or marginal rangeland is not charged.
 
 ## Usage
 
@@ -66,8 +65,7 @@ build_grassland_land_extension(
   back to its reader
   ([`get_primary_production()`](https://eduaguilera.github.io/whep/reference/get_primary_production.md),
   [`whep_read_file()`](https://eduaguilera.github.io/whep/reference/whep_read_file.md),
-  [`get_feed_intake()`](https://eduaguilera.github.io/whep/reference/get_feed_intake.md))
-  when absent.
+  `get_feed_intake(format = "cbs")`) when absent.
 
 - example:
 
