@@ -695,3 +695,16 @@ test_that(".apply_cap_ledger treats NA caps as uncapped and guards NA feed_quali
   expect_true(is.na(res$cap_remaining[1L]))
   expect_equal(res$cap_remaining[2L], 0)
 })
+
+test_that(".rf_encode_col keeps NA distinct from unmatched non-NA demand values", {
+  enc <- whep:::.rf_encode_col(
+    c("A", "B", NA_character_, "C"),
+    c("B", NA_character_, "A")
+  )
+  expect_identical(enc$a, c(1L, NA_integer_, 2L))
+  expect_identical(enc$d, c(2L, 1L, NA_integer_, 0L))
+
+  lgl_enc <- whep:::.rf_encode_col(c(NA, NA), c("x", NA_character_))
+  expect_identical(lgl_enc$d, c(NA_integer_, NA_integer_))
+  expect_identical(lgl_enc$a, c(1L, NA_integer_))
+})

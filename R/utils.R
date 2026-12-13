@@ -2429,6 +2429,26 @@ utils::globalVariables(
     "observed_source",
     "i.observed_source",
     ".t1",
+    # redistribute_feed.R (#1705) — integer-encoded join keys and compact
+    # allocation columns
+    ".rf_ky",
+    ".rf_kt",
+    ".rf_ks",
+    ".rf_ki",
+    ".rf_kfg",
+    ".rf_kfq",
+    ".rf_nz",
+    ".rf_rk",
+    ".rf_prov",
+    ".rf_nat",
+    ".rf_ar",
+    ".rf_ag",
+    ".rf_an",
+    ".rf_a1",
+    ".rf_gid",
+    ".rf_dg",
+    ".rf_sh",
+    ".rf_df",
     NULL
   )
 )

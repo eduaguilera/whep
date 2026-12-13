@@ -80,6 +80,9 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   if (nrow(demand) == 0) {
     return(.empty_redistribute_result())
   }
+  encoded <- .encode_rf_keys(demand, avail)
+  demand <- encoded$demand
+  avail <- encoded$avail
 
   has_fixed <- any(demand$fixed_demand)
   has_variable <- any(!demand$fixed_demand)
@@ -88,7 +91,7 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     has_fixed ~ "fixed",
     TRUE ~ "variable"
   )
-  parts <- .eligibility_parts(avail, options$feed_exclusions)
+  parts <- .eligibility_parts(avail, options$feed_exclusions, demand)
   state <- .init_state(demand, avail)
   state <- .apply_zoot_fixed(state, demand, avail, options)
   state <- .run_allocation_levels(state, demand, avail, mode, options, parts)
@@ -167,65 +170,127 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 # ---- Preprocessing ----------------------------------------------------------
 
 .prep_feed_demand <- function(feed_demand) {
-  tibble::as_tibble(feed_demand) |>
-    dplyr::mutate(
-      territory = .blank_to_default(territory, "All_territories"),
-      sub_territory = .blank_to_na(sub_territory),
-      demand_id = dplyr::row_number(),
-      requested_item = item_cbs_code,
-      source_compartment = sub_territory,
-      remaining = demand_dm_t
-    )
+  dt <- data.table::setDT(as.list(feed_demand))
+  terr <- .blank_to_default(dt$territory, "All_territories")
+  sub_t <- .blank_to_na(dt$sub_territory)
+  dt[, `:=`(
+    territory = terr,
+    sub_territory = sub_t,
+    demand_id = seq_len(.N),
+    requested_item = item_cbs_code,
+    source_compartment = sub_t,
+    remaining = demand_dm_t
+  )]
+  dt
 }
 
 .prep_feed_avail <- function(feed_avail) {
-  avail <- tibble::as_tibble(feed_avail)
-  if (!rlang::has_name(avail, "territory")) {
-    avail <- dplyr::mutate(avail, territory = "All_territories")
+  dt <- data.table::setDT(as.list(feed_avail))
+  if (!"territory" %in% names(dt)) {
+    dt[, territory := "All_territories"]
   }
-  avail |>
-    dplyr::mutate(
-      territory = .blank_to_default(territory, "All_territories"),
-      feed_scale = .normalise_feed_scale(feed_scale, sub_territory),
-      sub_territory = dplyr::if_else(
-        feed_scale == "national",
-        NA_character_,
-        .blank_to_na(sub_territory)
-      )
-    ) |>
-    dplyr::summarize(
-      .by = c(
-        year,
-        territory,
-        sub_territory,
-        feed_scale,
-        item_cbs_code,
-        feed_group,
-        feed_quality
-      ),
-      avail_dm_t = sum(avail_dm_t, na.rm = TRUE)
-    ) |>
-    dplyr::mutate(avail_id = dplyr::row_number())
+  terr <- .blank_to_default(dt$territory, "All_territories")
+  fscale <- .normalise_feed_scale(dt$feed_scale, dt$sub_territory)
+  sub_t <- data.table::fifelse(
+    fscale == "national",
+    NA_character_,
+    .blank_to_na(dt$sub_territory)
+  )
+  dt[, `:=`(
+    territory = terr,
+    feed_scale = fscale,
+    sub_territory = sub_t
+  )]
+  out <- dt[,
+    .(avail_dm_t = sum(avail_dm_t, na.rm = TRUE)),
+    by = c(
+      "year",
+      "territory",
+      "sub_territory",
+      "feed_scale",
+      "item_cbs_code",
+      "feed_group",
+      "feed_quality"
+    )
+  ]
+  out[, avail_id := seq_len(.N)]
+  out
 }
 
 .blank_to_default <- function(x, default) {
   x <- as.character(x)
-  dplyr::if_else(is.na(x) | x == "" | x == "NA", default, x)
+  data.table::fifelse(is.na(x) | x == "" | x == "NA", default, x)
 }
 
 .blank_to_na <- function(x) {
   x <- as.character(x)
-  dplyr::if_else(is.na(x) | x == "" | x == "NA", NA_character_, x)
+  data.table::fifelse(is.na(x) | x == "" | x == "NA", NA_character_, x)
 }
 
 .normalise_feed_scale <- function(feed_scale, sub_territory) {
   scale <- tolower(as.character(feed_scale))
-  dplyr::case_when(
-    scale %in% c("national", "nacional", "import") ~ "national",
-    scale %in% c("provincial", "province", "local") ~ "provincial",
-    is.na(sub_territory) ~ "national",
-    TRUE ~ "provincial"
+  data.table::fcase(
+    scale %in% c("national", "nacional", "import")  ,
+    "national"                                      ,
+    scale %in% c("provincial", "province", "local") ,
+    "provincial"                                    ,
+    is.na(sub_territory)                            ,
+    "national"                                      ,
+    default = "provincial"
   )
+}
+
+# Pre-encode string grouping columns onto shared dense integer IDs once so
+# multi-pass allocation joins operate purely on 32-bit integers with zero
+# string hashing/sorting across demand rows. Vocabularies are built from the
+# much smaller `avail` table; non-NA demand values absent from `avail` map to
+# `0L` (distinct from `1..K` and from `NA_integer_`, preserving `!is.na()`).
+.rf_encode_col <- function(d_vec, a_vec) {
+  if (!is.character(d_vec)) {
+    d_vec <- as.character(d_vec)
+  }
+  if (!is.character(a_vec)) {
+    a_vec <- as.character(a_vec)
+  }
+  vocab <- unique(a_vec)
+  vocab <- vocab[!is.na(vocab)]
+  a_code <- data.table::chmatch(a_vec, vocab)
+  d_code <- data.table::chmatch(d_vec, vocab)
+  unmatched <- !is.na(d_vec) & is.na(d_code)
+  if (any(unmatched)) {
+    d_code[unmatched] <- 0L
+  }
+  list(d = d_code, a = a_code)
+}
+
+.encode_rf_keys <- function(demand, avail) {
+  kt <- .rf_encode_col(demand$territory, avail$territory)
+  ks <- .rf_encode_col(demand$sub_territory, avail$sub_territory)
+  kfg <- .rf_encode_col(demand$feed_group, avail$feed_group)
+  kfq <- .rf_encode_col(demand$feed_quality, avail$feed_quality)
+
+  demand[, `:=`(
+    .rf_ky = as.integer(year),
+    .rf_kt = kt$d,
+    .rf_ks = ks$d,
+    .rf_ki = as.integer(item_cbs_code),
+    .rf_kfg = kfg$d,
+    .rf_kfq = kfq$d,
+    .rf_nz = !is.na(feed_quality) & feed_quality != "zoot_fixed",
+    .rf_rk = .feed_quality_rank(feed_quality)
+  )]
+  avail[, `:=`(
+    .rf_ky = as.integer(year),
+    .rf_kt = kt$a,
+    .rf_ks = ks$a,
+    .rf_ki = as.integer(item_cbs_code),
+    .rf_kfg = kfg$a,
+    .rf_kfq = kfq$a,
+    .rf_prov = feed_scale == "provincial",
+    .rf_nat = feed_scale == "national",
+    .rf_rk = .feed_quality_rank(feed_quality)
+  )]
+  list(demand = demand, avail = avail)
 }
 
 # ---- State object -----------------------------------------------------------
@@ -288,9 +353,9 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   )
 }
 
-.add_alloc <- function(state, rows, respect_cap = TRUE) {
+.add_alloc <- function(state, rows, respect_cap = TRUE, unique_d = FALSE) {
   rows <- .filter_positive_intake(rows)
-  if (nrow(rows) == 0) {
+  if (nrow(rows) == 0L) {
     return(state)
   }
   if (respect_cap) {
@@ -302,16 +367,24 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     state$cap_remaining <- capped$cap_remaining
     rows <- capped$rows
     rows <- .filter_positive_intake(rows)
-    if (nrow(rows) == 0) {
+    if (nrow(rows) == 0L) {
       return(state)
     }
   }
-  alloc <- .rf_sum_by_id(rows$intake_dm_t, rows$demand_id)
-  ids <- alloc$.rf_id
-  state$demand_remaining[ids] <- pmax(
-    0,
-    state$demand_remaining[ids] - alloc$.rf_s
-  )
+  if (unique_d) {
+    ids <- rows$demand_id
+    state$demand_remaining[ids] <- pmax(
+      0,
+      state$demand_remaining[ids] - rows$intake_dm_t
+    )
+  } else {
+    alloc <- .rf_sum_by_id(rows$intake_dm_t, rows$demand_id)
+    ids <- alloc$.rf_id
+    state$demand_remaining[ids] <- pmax(
+      0,
+      state$demand_remaining[ids] - alloc$.rf_s
+    )
+  }
   state$avail_remaining <- .decrement_avail(state$avail_remaining, rows)
   state$allocations[[length(state$allocations) + 1L]] <- rows
   state
@@ -542,152 +615,176 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   )
 }
 
-# ---- Cartesian allocator (provincial, proportional share) -------------------
+# ---- Fast integer-keyed allocator (Levels 1-4) ------------------------------
 
-.allocate_cartesian <- function(state, demand, avail, group_cols, level) {
-  ds <- .live_demand(state, demand)
-  as_ <- .live_avail(state, avail)
-  if (nrow(ds) == 0 || nrow(as_) == 0) {
-    return(.empty_alloc())
-  }
-  demand_dt <- data.table::setDT(as.list(ds))
-  avail_dt <- data.table::setDT(as.list(as_))
-  matched_dt <- .cartesian_match_dt(demand_dt, avail_dt, group_cols)
-  if (nrow(matched_dt) == 0L) {
-    return(.empty_alloc())
-  }
-  res <- .cartesian_shares_dt(demand_dt, avail_dt, matched_dt, group_cols)
-  .cartesian_assemble(res, group_cols, level)
+# Maps semantic grouping names to pre-encoded integer key columns on demand/avail.
+.rf_int_key_cols <- function(group_cols) {
+  key_map <- c(
+    year = ".rf_ky",
+    territory = ".rf_kt",
+    sub_territory = ".rf_ks",
+    item_cbs_code = ".rf_ki",
+    feed_group = ".rf_kfg",
+    feed_quality = ".rf_kfq"
+  )
+  unname(key_map[group_cols])
 }
 
-.cartesian_match_dt <- function(demand_dt, avail_dt, group_cols) {
-  demand_groups <- demand_dt[,
-    .(demand_group = sum(remaining, na.rm = TRUE)),
-    by = group_cols
-  ]
-  avail_groups <- avail_dt[,
-    .(avail_group = sum(avail_remaining, na.rm = TRUE)),
-    by = group_cols
-  ]
-  matched <- demand_groups[avail_groups, on = group_cols, nomatch = NULL]
-  matched[demand_group > 1e-9 & avail_group > 1e-9]
-}
+# Zero-sort allocator: keys the small live-availability summary `ag` and binary-
+# searches integer keys of live demand into `ag` without sorting demand. When
+# every matched group has one availability row (typical for 1_item_exact), skips
+# the cartesian expansion join altogether and tags `unique_d = TRUE` for .add_alloc.
+.allocate_fast <- function(
+  state,
+  demand,
+  avail,
+  d_mask,
+  a_idx,
+  group_cols,
+  level,
+  is_grouped = FALSE
+) {
+  if (length(a_idx) == 0L) {
+    return(NULL)
+  }
+  a_rem_all <- state$avail_remaining[a_idx]
+  a_keep <- !is.na(a_rem_all) & a_rem_all > 1e-9
+  if (!any(a_keep)) {
+    return(NULL)
+  }
+  a_live <- a_idx[a_keep]
+  a_rem <- a_rem_all[a_keep]
 
-.cartesian_shares_dt <- function(demand_dt, avail_dt, matched_dt, group_cols) {
-  dw <- demand_dt[
-    matched_dt,
-    on = group_cols,
+  key_cols <- .rf_int_key_cols(group_cols)
+  a_list <- list(avail_id = a_live, .rf_ar = a_rem)
+  for (k in key_cols) {
+    a_list[[k]] <- avail[[k]][a_live]
+  }
+  a_dt <- data.table::setDT(a_list)
+  ag <- a_dt[,
+    .(
+      .rf_ag = sum(.rf_ar),
+      .rf_an = .N,
+      .rf_a1 = data.table::first(avail_id)
+    ),
+    by = key_cols
+  ]
+  ag <- ag[.rf_ag > 1e-9]
+  if (nrow(ag) == 0L) {
+    return(NULL)
+  }
+  data.table::setkeyv(ag, key_cols)
+  ag[, .rf_gid := seq_len(.N)]
+
+  d_rem_all <- state$demand_remaining
+  d_keep <- !is.na(d_rem_all) & d_rem_all > 1e-9 & demand$.rf_nz
+  if (!is.null(d_mask)) {
+    d_keep <- d_keep & d_mask
+  }
+  if (!any(d_keep)) {
+    return(NULL)
+  }
+  d_live <- which(d_keep)
+
+  dq_list <- vector("list", length(key_cols))
+  names(dq_list) <- key_cols
+  for (k in key_cols) {
+    dq_list[[k]] <- demand[[k]][d_live]
+  }
+  dq <- data.table::setDT(dq_list)
+  d_gid <- ag[dq, on = key_cols, .rf_gid]
+  hit <- !is.na(d_gid)
+  if (!any(hit)) {
+    return(NULL)
+  }
+  d_id <- d_live[hit]
+  d_g <- d_gid[hit]
+  d_r <- d_rem_all[d_id]
+
+  dg_dt <- data.table::setDT(list(.rf_gid = d_g, .rf_v = d_r))[,
+    .(.rf_dg = sum(.rf_v)),
+    by = .rf_gid
+  ]
+  dg_vec <- numeric(nrow(ag))
+  dg_vec[dg_dt$.rf_gid] <- dg_dt$.rf_dg
+  d_dg <- dg_vec[d_g]
+  ok_d <- d_dg > 1e-9
+  if (!all(ok_d)) {
+    if (!any(ok_d)) {
+      return(NULL)
+    }
+    d_id <- d_id[ok_d]
+    d_g <- d_g[ok_d]
+    d_r <- d_r[ok_d]
+    d_dg <- d_dg[ok_d]
+  }
+
+  d_ag <- ag$.rf_ag[d_g]
+  d_fac <- if (is_grouped) {
+    d_r * pmin(1, d_ag / d_dg)
+  } else {
+    pmin(d_dg, d_ag) * (d_r / d_dg)
+  }
+
+  if (all(ag$.rf_an == 1L)) {
+    pos <- d_fac > 1e-9
+    if (!any(pos)) {
+      return(NULL)
+    }
+    d_out <- d_id[pos]
+    a_out <- ag$.rf_a1[d_g[pos]]
+    in_out <- d_fac[pos]
+    out <- .rf_compact_alloc(d_out, a_out, in_out, level, avail)
+    attr(out, ".unique_d") <- TRUE
+    return(out)
+  }
+
+  # Multi-availability-per-group path: join only compact (id, gid, factor) on
+  # single integer `.rf_gid`.
+  a_exp <- ag[a_dt, on = key_cols, nomatch = NULL]
+  a_exp[, .rf_sh := .rf_ar / .rf_ag]
+  a_small <- a_exp[, .(avail_id, .rf_gid, .rf_sh)]
+  d_small <- data.table::setDT(list(
+    demand_id = d_id,
+    .rf_gid = d_g,
+    .rf_df = d_fac
+  ))
+  res <- d_small[
+    a_small,
+    on = ".rf_gid",
     allow.cartesian = TRUE,
     nomatch = NULL
   ]
-  dw[, demand_share := remaining / demand_group]
-  aw <- avail_dt[
-    matched_dt,
-    on = group_cols,
-    allow.cartesian = TRUE,
-    nomatch = NULL
-  ]
-  aw[, `:=`(
-    avail_share = avail_remaining / avail_group,
-    source_prov = sub_territory
-  )]
-  aw_small <- .rename_avail_side(aw, group_cols)
-  if ("source_compartment" %in% names(dw)) {
-    dw[, source_compartment := NULL]
+  intake <- res$.rf_df * res$.rf_sh
+  pos <- intake > 1e-9
+  if (!any(pos)) {
+    return(NULL)
   }
-  res <- dw[aw_small, on = group_cols, allow.cartesian = TRUE, nomatch = NULL]
-  res[,
-    intake_dm_t := pmin(demand_group, avail_group) * demand_share * avail_share
-  ]
-  res[intake_dm_t > 1e-9]
-}
-
-.rename_avail_side <- function(aw, group_cols, share_col = "avail_share") {
-  item_cols <- c("item_cbs_code", "feed_group", "feed_quality")
-  for (nm in setdiff(item_cols, group_cols)) {
-    data.table::setnames(aw, nm, paste0(nm, "_sub"))
-  }
-  extra <- intersect(paste0(item_cols, "_sub"), names(aw))
-  keep <- unique(c(group_cols, "avail_id", extra, share_col, "source_prov"))
-  aw[, keep, with = FALSE]
-}
-
-.cartesian_assemble <- function(res, group_cols, level) {
-  if (nrow(res) == 0L) {
-    return(.empty_alloc())
-  }
-  n_rows <- nrow(res)
-  tibble::tibble(
-    demand_id = res$demand_id,
-    year = res$year,
-    territory = res$territory,
-    sub_territory = res$sub_territory,
-    livestock_category = res$livestock_category,
-    item_cbs_code = .pick_sub(res, "item_cbs_code"),
-    feed_group = .pick_sub(res, "feed_group"),
-    feed_quality = .pick_sub(res, "feed_quality"),
-    intake_dm_t = res$intake_dm_t,
-    hierarchy_level = rep(level, n_rows),
-    requested_item = res$requested_item,
-    source_compartment = res$source_prov,
-    avail_id = res$avail_id
+  .rf_compact_alloc(
+    res$demand_id[pos],
+    res$avail_id[pos],
+    intake[pos],
+    level,
+    avail
   )
 }
 
-.pick_sub <- function(res, col) {
-  sub <- paste0(col, "_sub")
-  if (sub %in% names(res)) {
-    v <- res[[sub]]
-    miss <- is.na(v)
-    if (any(miss)) {
-      v[miss] <- res[[col]][miss]
-    }
-    v
-  } else {
-    res[[col]]
-  }
-}
-
-# ---- Grouped allocator (national scale) -------------------------------------
-
-.allocate_grouped <- function(state, demand, avail, group_cols, level) {
-  ds <- .live_demand(state, demand)
-  as_ <- .live_avail(state, avail)
-  if (nrow(ds) == 0 || nrow(as_) == 0) {
-    return(.empty_alloc())
-  }
-  demand_dt <- data.table::setDT(as.list(ds))
-  avail_dt <- data.table::setDT(as.list(as_))
-  matched_dt <- .cartesian_match_dt(demand_dt, avail_dt, group_cols)
-  if (nrow(matched_dt) == 0L) {
-    return(.empty_alloc())
-  }
-  res <- .grouped_compute_dt(demand_dt, avail_dt, matched_dt, group_cols)
-  .cartesian_assemble(res, group_cols, level)
-}
-
-.grouped_compute_dt <- function(demand_dt, avail_dt, matched_dt, group_cols) {
-  dw <- demand_dt[
-    matched_dt,
-    on = group_cols,
-    allow.cartesian = TRUE,
-    nomatch = NULL
-  ]
-  dw[, intake_dm_t := remaining * pmin(1, avail_group / demand_group)]
-  aw <- avail_dt[
-    matched_dt,
-    on = group_cols,
-    allow.cartesian = TRUE,
-    nomatch = NULL
-  ]
-  aw[, `:=`(share = avail_remaining / avail_group, source_prov = sub_territory)]
-  aw_small <- .rename_avail_side(aw, group_cols, "share")
-  if ("source_compartment" %in% names(dw)) {
-    dw[, source_compartment := NULL]
-  }
-  res <- dw[aw_small, on = group_cols, allow.cartesian = TRUE, nomatch = NULL]
-  res[, intake_dm_t := intake_dm_t * share]
-  res[intake_dm_t > 1e-9]
+.rf_compact_alloc <- function(
+  demand_id,
+  avail_id,
+  intake_dm_t,
+  level,
+  avail,
+  source_compartment = avail$sub_territory[avail_id]
+) {
+  data.table::setDT(list(
+    demand_id = demand_id,
+    avail_id = avail_id,
+    intake_dm_t = intake_dm_t,
+    hierarchy_level = rep.int(level, length(demand_id)),
+    source_compartment = source_compartment,
+    feed_quality = avail$feed_quality[avail_id]
+  ))
 }
 
 # ---- Group splitting --------------------------------------------------------
@@ -703,23 +800,29 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 # ---- Live views (apply remaining from state) --------------------------------
 
 .live_demand <- function(state, demand) {
-  demand$remaining <- state$demand_remaining[demand$demand_id]
-  demand[
-    !is.na(demand$remaining) &
-      demand$remaining > 1e-9 &
-      demand$feed_quality != "zoot_fixed",
-    ,
-    drop = FALSE
-  ]
+  rem <- state$demand_remaining[demand$demand_id]
+  keep <- !is.na(rem) & rem > 1e-9 & demand$feed_quality != "zoot_fixed"
+  if (!any(keep)) {
+    out <- demand[0L]
+    out$remaining <- numeric()
+    return(out)
+  }
+  out <- demand[keep]
+  out$remaining <- rem[keep]
+  out
 }
 
 .live_avail <- function(state, avail) {
-  avail$avail_remaining <- state$avail_remaining[avail$avail_id]
-  avail[
-    !is.na(avail$avail_remaining) & avail$avail_remaining > 1e-9,
-    ,
-    drop = FALSE
-  ]
+  rem <- state$avail_remaining[avail$avail_id]
+  keep <- !is.na(rem) & rem > 1e-9
+  if (!any(keep)) {
+    out <- avail[0L]
+    out$avail_remaining <- numeric()
+    return(out)
+  }
+  out <- avail[keep]
+  out$avail_remaining <- rem[keep]
+  out
 }
 
 .empty_alloc <- function() {
@@ -779,9 +882,9 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     "5_all_substitute"
   }
   if (mode %in% c("fixed", "mixed")) {
-    state <- .by_eligibility(state, demand, avail, parts, .allocate_trade)
+    state <- .by_eligibility_fast(state, demand, avail, parts, .allocate_trade)
   }
-  state <- .by_eligibility(
+  state <- .by_eligibility_fast(
     state,
     demand,
     avail,
@@ -790,7 +893,7 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     pool_level,
     list(scope = "non_grass")
   )
-  state <- .by_eligibility(
+  state <- .by_eligibility_fast(
     state,
     demand,
     avail,
@@ -799,7 +902,14 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     pool_level,
     list(scope = "grass")
   )
-  .by_eligibility(state, demand, avail, parts, .run_release_pass, pool_level)
+  .by_eligibility_fast(
+    state,
+    demand,
+    avail,
+    parts,
+    .run_release_pass,
+    pool_level
+  )
 }
 
 .run_primary_levels <- function(state, demand, avail, parts) {
@@ -812,74 +922,89 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     names(levels),
     levels,
     function(st, key, level) {
-      .by_eligibility(st, demand, avail, parts, .primary_pair, key, level)
+      .by_eligibility_fast(st, demand, avail, parts, .primary_pair, key, level)
     },
     .init = state
   )
 }
 
-.primary_pair <- function(state, demand, avail, key, level) {
-  prov <- avail[avail$feed_scale == "provincial", , drop = FALSE]
-  nat <- avail[avail$feed_scale == "national", , drop = FALSE]
+.primary_pair <- function(state, demand, avail, part, key, level) {
   prov_cols <- c("year", "territory", "sub_territory", key)
   nat_cols <- c("year", "territory", key)
-  alloc <- .allocate_cartesian(state, demand, prov, prov_cols, level)
-  state <- .add_alloc(state, alloc)
-  alloc <- .allocate_grouped(state, demand, nat, nat_cols, level)
-  .add_alloc(state, alloc)
+  alloc <- .allocate_fast(
+    state,
+    demand,
+    avail,
+    part$demand_ok,
+    part$avail_prov_idx,
+    prov_cols,
+    level,
+    is_grouped = FALSE
+  )
+  if (!is.null(alloc)) {
+    state <- .add_alloc(
+      state,
+      alloc,
+      unique_d = isTRUE(attr(alloc, ".unique_d"))
+    )
+  }
+  alloc <- .allocate_fast(
+    state,
+    demand,
+    avail,
+    part$demand_ok,
+    part$avail_nat_idx,
+    nat_cols,
+    level,
+    is_grouped = TRUE
+  )
+  if (!is.null(alloc)) {
+    state <- .add_alloc(
+      state,
+      alloc,
+      unique_d = isTRUE(attr(alloc, ".unique_d"))
+    )
+  }
+  state
 }
 
 # ---- Level 4: inter-provincial trade ----------------------------------------
 
-.allocate_trade <- function(state, demand, avail) {
-  trade_avail <- .trade_avail(state, avail)
-  ds <- .live_demand(state, demand)
-  ds <- ds[!is.na(ds$sub_territory), , drop = FALSE]
-  if (nrow(trade_avail) == 0 || nrow(ds) == 0) {
+.allocate_trade <- function(state, demand, avail, part) {
+  a_idx <- part$avail_prov_idx
+  if (length(a_idx) == 0L) {
     return(state)
   }
-  group_cols <- c("year", "territory", "item_cbs_code")
-  alloc <- .allocate_cartesian(
+  a_idx <- a_idx[
+    avail$feed_quality[a_idx] != "grass" & !is.na(avail$.rf_ks[a_idx])
+  ]
+  if (length(a_idx) == 0L) {
+    return(state)
+  }
+  d_mask <- !is.na(demand$.rf_ks)
+  if (!is.null(part$demand_ok)) {
+    d_mask <- d_mask & part$demand_ok
+  }
+  alloc <- .allocate_fast(
     state,
-    ds,
-    trade_avail,
-    group_cols,
-    "4_inter_prov_trade"
+    demand,
+    avail,
+    d_mask,
+    a_idx,
+    c("year", "territory", "item_cbs_code"),
+    "4_inter_prov_trade",
+    is_grouped = FALSE
   )
-  alloc <- .finalise_trade_alloc(alloc, trade_avail)
+  if (is.null(alloc) || nrow(alloc) == 0L) {
+    return(state)
+  }
+  d_sub <- demand$sub_territory[alloc$demand_id]
+  keep <- !is.na(alloc$source_compartment) &
+    (is.na(d_sub) | alloc$source_compartment != d_sub)
+  if (!all(keep)) {
+    alloc <- alloc[keep]
+  }
   .add_alloc(state, alloc)
-}
-
-.trade_avail <- function(state, avail) {
-  live <- .live_avail(state, avail)
-  live <- live[
-    live$feed_scale == "provincial" &
-      live$feed_quality != "grass" &
-      !is.na(live$sub_territory),
-    ,
-    drop = FALSE
-  ]
-  if (nrow(live) == 0) {
-    return(live)
-  }
-  live$trade_origin <- live$sub_territory
-  live$sub_territory <- NA_character_
-  live
-}
-
-.finalise_trade_alloc <- function(alloc, trade_avail) {
-  if (nrow(alloc) == 0) {
-    return(alloc)
-  }
-  origin <- stats::setNames(trade_avail$trade_origin, trade_avail$avail_id)
-  alloc$source_compartment <- unname(origin[as.character(alloc$avail_id)])
-  alloc[
-    !is.na(alloc$source_compartment) &
-      (is.na(alloc$sub_territory) |
-        alloc$source_compartment != alloc$sub_territory),
-    ,
-    drop = FALSE
-  ]
 }
 
 # ---- Level 5: priority pool (order-preserving cumulative allocation) ---------
@@ -888,6 +1013,7 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   state,
   demand,
   avail,
+  part,
   label,
   options = list()
 ) {
@@ -895,281 +1021,282 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     list(scope = "all", allow_trade = FALSE),
     options
   )
-  pool <- .pool_avail(state, avail, opts)
-  if (nrow(pool) == 0L) {
+  a_idx <- .pool_avail_idx(state, avail, part$avail_ids, opts)
+  if (length(a_idx) == 0L) {
     return(state)
   }
-  live_demand <- .live_demand(state, demand)
-  if (nrow(live_demand) == 0L) {
-    return(state)
-  }
-  pool_groups <- .split_by_group(pool)
-  demand_groups <- .split_by_group(live_demand)
-  keys <- names(pool_groups)
   if (!opts$allow_trade) {
-    prov_parts <- vector("list", length(keys))
-    for (i in seq_along(keys)) {
-      k <- keys[[i]]
-      d_grp <- demand_groups[[k]]
-      if (is.null(d_grp)) {
-        next
+    a_prov <- a_idx[avail$.rf_prov[a_idx] & !is.na(avail$.rf_ks[a_idx])]
+    if (length(a_prov) > 0L) {
+      prov_alloc <- .pool_run_scale(
+        state,
+        demand,
+        avail,
+        part$demand_ok,
+        a_prov,
+        c(".rf_ky", ".rf_kt", ".rf_ks"),
+        label,
+        use_sub_src = TRUE
+      )
+      if (!is.null(prov_alloc)) {
+        state <- .add_alloc(state, prov_alloc, respect_cap = TRUE)
       }
-      sup <- pool_groups[[k]]
-      prov <- sup[sup$feed_scale == "provincial", , drop = FALSE]
-      if (nrow(prov) > 0L) {
-        prov_parts[[i]] <- .pool_match_prov(d_grp, prov, label)
-      }
-    }
-    prov_alloc <- .rf_bind_allocs(prov_parts)
-    if (nrow(prov_alloc) > 0L) {
-      state <- .add_alloc(state, prov_alloc, respect_cap = TRUE)
-      live_demand <- .live_demand(state, live_demand)
-      if (nrow(live_demand) == 0L) {
-        return(state)
-      }
-      demand_groups <- .split_by_group(live_demand)
     }
   }
-  nat_parts <- vector("list", length(keys))
-  for (i in seq_along(keys)) {
-    k <- keys[[i]]
-    d_grp <- demand_groups[[k]]
-    if (is.null(d_grp)) {
-      next
+  a_nat <- if (opts$allow_trade) a_idx else a_idx[avail$.rf_nat[a_idx]]
+  if (length(a_nat) > 0L) {
+    nat_alloc <- .pool_run_scale(
+      state,
+      demand,
+      avail,
+      part$demand_ok,
+      a_nat,
+      c(".rf_ky", ".rf_kt"),
+      label,
+      use_sub_src = FALSE
+    )
+    if (!is.null(nat_alloc)) {
+      state <- .add_alloc(state, nat_alloc, respect_cap = TRUE)
     }
-    sup <- pool_groups[[k]]
-    nat <- if (opts$allow_trade) {
-      sup
-    } else {
-      sup[sup$feed_scale == "national", , drop = FALSE]
-    }
-    if (nrow(nat) > 0L) {
-      nat_parts[[i]] <- .pool_match_one(d_grp, nat, label, NA_character_)
-    }
-  }
-  nat_alloc <- .rf_bind_allocs(nat_parts)
-  if (nrow(nat_alloc) > 0L) {
-    state <- .add_alloc(state, nat_alloc, respect_cap = TRUE)
   }
   state
 }
 
-.rf_bind_allocs <- function(parts) {
-  non_empty <- Filter(function(x) !is.null(x) && nrow(x) > 0L, parts)
-  if (length(non_empty) == 0L) {
-    return(.empty_alloc())
+.pool_avail_idx <- function(state, avail, a_ids, opts) {
+  if (length(a_ids) == 0L) {
+    return(integer())
   }
-  if (length(non_empty) == 1L) {
-    return(non_empty[[1L]])
-  }
-  .rf_dt_to_tibble(data.table::rbindlist(non_empty, use.names = TRUE))
-}
-
-.pool_match_prov <- function(ds, supply, label) {
-  provs <- unique(supply$sub_territory)
-  out <- vector("list", length(provs))
-  for (j in seq_along(provs)) {
-    p <- provs[[j]]
-    d_sub <- ds[
-      !is.na(ds$sub_territory) & ds$sub_territory == p,
-      ,
-      drop = FALSE
-    ]
-    if (nrow(d_sub) == 0L) {
-      next
-    }
-    s_sub <- supply[supply$sub_territory == p, , drop = FALSE]
-    out[[j]] <- .pool_match_one(d_sub, s_sub, label, p)
-  }
-  .rf_bind_allocs(out)
-}
-
-.pool_avail <- function(state, avail, opts) {
-  live <- .live_avail(state, avail)
-  live <- live[live$feed_quality != "zoot_fixed", , drop = FALSE]
+  rem <- state$avail_remaining[a_ids]
+  fq <- avail$feed_quality[a_ids]
+  keep <- !is.na(rem) & rem > 1e-9 & fq != "zoot_fixed"
   if (opts$allow_trade) {
-    live <- live[live$feed_group != "grass", , drop = FALSE]
+    keep <- keep & avail$feed_group[a_ids] != "grass"
   }
   if (opts$scope == "non_grass") {
-    live <- live[live$feed_quality != "grass", , drop = FALSE]
+    keep <- keep & fq != "grass"
   } else if (opts$scope == "grass") {
-    live <- live[live$feed_quality == "grass", , drop = FALSE]
+    keep <- keep & fq == "grass"
   }
-  live
+  a_ids[keep]
 }
 
-# Order-preserving cumulative allocator. Availability is swept in priority
-# order (feed_rank asc, then descending supply); demand is filled by priority
-# buckets (rank 1 first). Interval overlap on the cumulative supply and
-# cumulative demand-bucket axes assigns each availability slice to the bucket
-# it covers; the per-bucket fill is then split across rows in proportion to
-# remaining demand.
-.pool_supply_axis <- function(supply) {
-  rank <- .feed_quality_rank(supply$feed_quality)
-  ord <- order(rank, -supply$avail_remaining)
-  s <- supply[ord, , drop = FALSE]
-  hi <- cumsum(s$avail_remaining)
-  tibble::tibble(
-    avail_id = s$avail_id,
-    item_cbs_code = s$item_cbs_code,
-    feed_group = s$feed_group,
-    feed_quality = s$feed_quality,
-    supply_lo = hi - s$avail_remaining,
-    supply_hi = hi
-  )
-}
-
-.pool_bucket_axis <- function(
-  prov_demand,
-  rank = .feed_quality_rank(prov_demand$feed_quality)
+.pool_run_scale <- function(
+  state,
+  demand,
+  avail,
+  d_mask,
+  a_idx,
+  key_cols,
+  label,
+  use_sub_src
 ) {
-  sums <- rowsum(prov_demand$remaining, rank, reorder = TRUE, na.rm = TRUE)
-  prio <- as.numeric(rownames(sums))
-  bt <- as.numeric(sums[, 1L])
-  hi <- cumsum(bt)
-  list(
-    priority = prio,
-    bucket_total = bt,
-    bucket_lo = hi - bt,
-    bucket_hi = hi
-  )
+  d_rem_all <- state$demand_remaining
+  d_keep <- !is.na(d_rem_all) & d_rem_all > 1e-9 & demand$.rf_nz
+  if (!is.null(d_mask)) {
+    d_keep <- d_keep & d_mask
+  }
+  if (use_sub_src) {
+    d_keep <- d_keep & !is.na(demand$.rf_ks)
+  }
+  if (!any(d_keep)) {
+    return(NULL)
+  }
+  d_live <- which(d_keep)
+
+  a_list <- vector("list", length(key_cols))
+  names(a_list) <- key_cols
+  for (k in key_cols) {
+    a_list[[k]] <- avail[[k]][a_idx]
+  }
+  a_dt <- data.table::setDT(a_list)
+  keys_dt <- unique(a_dt)
+  data.table::setkeyv(keys_dt, key_cols)
+  keys_dt[, .rf_gid := seq_len(.N)]
+
+  dq_list <- vector("list", length(key_cols))
+  names(dq_list) <- key_cols
+  for (k in key_cols) {
+    dq_list[[k]] <- demand[[k]][d_live]
+  }
+  d_gid <- keys_dt[data.table::setDT(dq_list), on = key_cols, .rf_gid]
+  hit <- !is.na(d_gid)
+  if (!any(hit)) {
+    return(NULL)
+  }
+  a_gid <- keys_dt[a_dt, on = key_cols, .rf_gid]
+
+  d_by_g <- split(d_live[hit], d_gid[hit])
+  a_by_g <- split(a_idx, a_gid)
+  g_names <- names(d_by_g)
+
+  a_rem_all <- state$avail_remaining
+  d_rk_all <- demand$.rf_rk
+  a_rk_all <- avail$.rf_rk
+  n_g <- length(g_names)
+  d_parts <- vector("list", n_g)
+  a_parts <- vector("list", n_g)
+  in_parts <- vector("list", n_g)
+
+  for (i in seq_len(n_g)) {
+    gn <- g_names[[i]]
+    res <- .pool_match_vecs(
+      d_by_g[[gn]],
+      a_by_g[[gn]],
+      d_rem_all,
+      d_rk_all,
+      a_rem_all,
+      a_rk_all
+    )
+    if (!is.null(res)) {
+      d_parts[[i]] <- res$d
+      a_parts[[i]] <- res$a
+      in_parts[[i]] <- res$intake
+    }
+  }
+  d_out <- unlist(d_parts, use.names = FALSE)
+  if (length(d_out) == 0L) {
+    return(NULL)
+  }
+  a_out <- unlist(a_parts, use.names = FALSE)
+  in_out <- unlist(in_parts, use.names = FALSE)
+  src_out <- if (use_sub_src) {
+    avail$sub_territory[a_out]
+  } else {
+    rep.int(NA_character_, length(d_out))
+  }
+  .rf_compact_alloc(d_out, a_out, in_out, label, avail, src_out)
 }
 
-.pool_match_one <- function(prov_demand, supply, label, source_prov) {
-  if (nrow(prov_demand) == 0L || nrow(supply) == 0L) {
-    return(.empty_alloc())
+# Order-preserving cumulative allocator on plain index vectors (zero table
+# slicing inside the per-group loop).
+.pool_match_vecs <- function(
+  d_idx,
+  a_idx,
+  d_rem_all,
+  d_rk_all,
+  a_rem_all,
+  a_rk_all
+) {
+  a_rem <- a_rem_all[a_idx]
+  a_rk <- a_rk_all[a_idx]
+  ord <- order(a_rk, -a_rem)
+  s_ai <- a_idx[ord]
+  s_rem <- a_rem[ord]
+  s_hi <- cumsum(s_rem)
+  s_lo <- s_hi - s_rem
+  total_supply <- s_hi[[length(s_hi)]]
+
+  d_rem <- d_rem_all[d_idx]
+  d_rk <- d_rk_all[d_idx]
+  prio <- sort(unique(d_rk))
+  nb <- length(prio)
+  bt <- if (nb == 1L) {
+    sum(d_rem, na.rm = TRUE)
+  } else {
+    vapply(
+      prio,
+      function(r) sum(d_rem[d_rk == r], na.rm = TRUE),
+      numeric(1L)
+    )
   }
-  rank <- .feed_quality_rank(prov_demand$feed_quality)
-  supply_dt <- .pool_supply_axis(supply)
-  bucket <- .pool_bucket_axis(prov_demand, rank)
-  total_supply <- sum(supply$avail_remaining, na.rm = TRUE)
-  keep_b <- bucket$bucket_lo < total_supply - 1e-12
+  b_hi_all <- cumsum(bt)
+  b_lo_all <- b_hi_all - bt
+  keep_b <- b_lo_all < total_supply - 1e-12
   if (!any(keep_b)) {
-    return(.empty_alloc())
+    return(NULL)
   }
-  bucket$priority <- bucket$priority[keep_b]
-  bucket$bucket_total <- bucket$bucket_total[keep_b]
-  bucket$bucket_lo <- bucket$bucket_lo[keep_b]
-  bucket$bucket_hi <- pmin(bucket$bucket_hi[keep_b], total_supply)
-  contrib <- .pool_overlap(supply_dt, bucket)
-  if (nrow(contrib) == 0L) {
-    return(.empty_alloc())
-  }
-  .pool_expand_rows(contrib, prov_demand, rank, bucket, label, source_prov)
-}
+  prio <- prio[keep_b]
+  bt <- bt[keep_b]
+  b_lo <- b_lo_all[keep_b]
+  b_hi <- pmin(b_hi_all[keep_b], total_supply)
 
-# Bucket count is at most 5 (the priority ranks), so a direct vectorised
-# overlap check is orders of magnitude faster than data.table::foverlaps().
-.pool_overlap <- function(supply_dt, bucket) {
-  ns <- nrow(supply_dt)
-  nb <- length(bucket$priority)
-  s_idx <- rep.int(seq_len(ns), nb)
-  b_idx <- rep(seq_len(nb), each = ns)
-  contrib <- pmin(supply_dt$supply_hi[s_idx], bucket$bucket_hi[b_idx]) -
-    pmax(supply_dt$supply_lo[s_idx], bucket$bucket_lo[b_idx])
-  keep <- contrib > 1e-9
-  if (!any(keep)) {
-    return(tibble::tibble(
-      priority = numeric(),
-      avail_id = integer(),
-      item_cbs_code = integer(),
-      feed_group = character(),
-      feed_quality = character(),
-      contribution = numeric()
+  ns <- length(s_ai)
+  nb <- length(prio)
+  s_i <- rep.int(seq_len(ns), nb)
+  b_i <- rep(seq_len(nb), each = ns)
+  contrib <- pmin(s_hi[s_i], b_hi[b_i]) - pmax(s_lo[s_i], b_lo[b_i])
+  keep_c <- contrib > 1e-9
+  if (!any(keep_c)) {
+    return(NULL)
+  }
+  si <- s_i[keep_c]
+  bi <- b_i[keep_c]
+  c_val <- contrib[keep_c]
+  c_ai <- s_ai[si]
+
+  if (nb == 1L) {
+    p0 <- prio[[1L]]
+    di <- if (length(unique(d_rk)) == 1L) {
+      seq_along(d_idx)
+    } else {
+      which(d_rk == p0)
+    }
+    rem_share <- d_rem[di] / bt[[1L]]
+    d_rep <- rep.int(seq_along(di), length(c_val))
+    c_rep <- rep(seq_along(c_val), each = length(di))
+    intake <- c_val[c_rep] * rem_share[d_rep]
+    pos <- intake > 1e-9
+    if (!any(pos)) {
+      return(NULL)
+    }
+    return(list(
+      d = d_idx[di[d_rep[pos]]],
+      a = c_ai[c_rep[pos]],
+      intake = intake[pos]
     ))
   }
-  si <- s_idx[keep]
-  bi <- b_idx[keep]
-  tibble::tibble(
-    priority = bucket$priority[bi],
-    avail_id = supply_dt$avail_id[si],
-    item_cbs_code = supply_dt$item_cbs_code[si],
-    feed_group = supply_dt$feed_group[si],
-    feed_quality = supply_dt$feed_quality[si],
-    contribution = contrib[keep]
-  )
-}
 
-.pool_expand_rows <- function(
-  contrib,
-  prov_demand,
-  rank,
-  bucket,
-  label,
-  source_prov
-) {
-  b_match <- match(rank, bucket$priority)
-  keep_d <- !is.na(b_match)
-  if (!any(keep_d)) {
-    return(.empty_alloc())
-  }
-  d_idx <- which(keep_d)
-  r_d <- rank[d_idx]
-  rem_share <- prov_demand$remaining[d_idx] /
-    bucket$bucket_total[b_match[d_idx]]
-  u_prio <- unique(contrib$priority)
-  d_by_p <- split(seq_along(d_idx), r_d)
-  c_by_p <- split(seq_len(nrow(contrib)), contrib$priority)
-  d_out <- vector("list", length(u_prio))
-  c_out <- vector("list", length(u_prio))
-  for (i in seq_along(u_prio)) {
-    pk <- as.character(u_prio[[i]])
-    di <- d_by_p[[pk]]
-    ci <- c_by_p[[pk]]
-    if (length(di) == 0L || length(ci) == 0L) {
+  d_out <- vector("list", nb)
+  a_out <- vector("list", nb)
+  in_out <- vector("list", nb)
+  for (b in seq_len(nb)) {
+    ci <- which(bi == b)
+    if (length(ci) == 0L) {
       next
     }
-    d_out[[i]] <- rep.int(di, length(ci))
-    c_out[[i]] <- rep(ci, each = length(di))
+    di <- which(d_rk == prio[[b]])
+    if (length(di) == 0L) {
+      next
+    }
+    rem_share <- d_rem[di] / bt[[b]]
+    d_rep <- rep.int(seq_along(di), length(ci))
+    c_rep <- rep(ci, each = length(di))
+    intake <- c_val[c_rep] * rem_share[d_rep]
+    pos <- intake > 1e-9
+    if (any(pos)) {
+      d_out[[b]] <- d_idx[di[d_rep[pos]]]
+      a_out[[b]] <- c_ai[c_rep[pos]]
+      in_out[[b]] <- intake[pos]
+    }
   }
-  di_all <- unlist(d_out, use.names = FALSE)
-  ci_all <- unlist(c_out, use.names = FALSE)
-  if (length(di_all) == 0L) {
-    return(.empty_alloc())
+  d_all <- unlist(d_out, use.names = FALSE)
+  if (length(d_all) == 0L) {
+    return(NULL)
   }
-  intake <- contrib$contribution[ci_all] * rem_share[di_all]
-  pos <- intake > 1e-9
-  if (!any(pos)) {
-    return(.empty_alloc())
-  }
-  di_pos <- d_idx[di_all[pos]]
-  ci_pos <- ci_all[pos]
-  n_rows <- length(di_pos)
-  tibble::tibble(
-    demand_id = prov_demand$demand_id[di_pos],
-    year = prov_demand$year[di_pos],
-    territory = prov_demand$territory[di_pos],
-    sub_territory = prov_demand$sub_territory[di_pos],
-    livestock_category = prov_demand$livestock_category[di_pos],
-    item_cbs_code = contrib$item_cbs_code[ci_pos],
-    feed_group = contrib$feed_group[ci_pos],
-    feed_quality = contrib$feed_quality[ci_pos],
-    intake_dm_t = intake[pos],
-    hierarchy_level = rep(label, n_rows),
-    requested_item = prov_demand$requested_item[di_pos],
-    source_compartment = rep(source_prov, n_rows),
-    avail_id = contrib$avail_id[ci_pos]
+  list(
+    d = d_all,
+    a = unlist(a_out, use.names = FALSE),
+    intake = unlist(in_out, use.names = FALSE)
   )
 }
 
 # ---- Release pass: trade leftover non-grass supply across provinces ----------
 
-.run_release_pass <- function(state, demand, avail, label) {
-  ds <- .live_demand(state, demand)
-  releasable <- .live_avail(state, avail)
-  releasable <- releasable[
-    releasable$feed_quality != "grass" &
-      releasable$feed_quality != "zoot_fixed",
-    ,
-    drop = FALSE
-  ]
-  if (nrow(ds) == 0 || nrow(releasable) == 0) {
+.run_release_pass <- function(state, demand, avail, part, label) {
+  a_idx <- .pool_avail_idx(
+    state,
+    avail,
+    part$avail_ids,
+    list(scope = "non_grass", allow_trade = FALSE)
+  )
+  if (length(a_idx) == 0L) {
     return(state)
   }
   .allocate_priority_pool(
     state,
     demand,
     avail,
+    part,
     label,
     list(scope = "all", allow_trade = TRUE)
   )
@@ -1252,39 +1379,92 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 }
 
 .allocate_grassland_sink <- function(state, demand, only_fixed = FALSE) {
-  demand$remaining <- state$demand_remaining[demand$demand_id]
-  target <- demand[
-    !is.na(demand$remaining) &
-      demand$remaining > 1e-9 &
-      demand$feed_quality != "zoot_fixed",
-    ,
-    drop = FALSE
-  ]
+  rem <- state$demand_remaining
+  keep <- !is.na(rem) & rem > 1e-9 & demand$.rf_nz
   if (only_fixed) {
-    target <- target[target$fixed_demand, , drop = FALSE]
+    keep <- keep & demand$fixed_demand
   }
-  if (nrow(target) == 0) {
+  if (!any(keep)) {
     return(state)
   }
-  rows <- tibble::tibble(
-    demand_id = target$demand_id,
-    year = target$year,
-    territory = target$territory,
-    sub_territory = target$sub_territory,
-    livestock_category = target$livestock_category,
-    item_cbs_code = NA_integer_,
-    feed_group = "grass",
-    feed_quality = "grass",
-    intake_dm_t = target$remaining,
-    hierarchy_level = "6_grassland_unlimited",
-    requested_item = target$requested_item,
-    source_compartment = target$sub_territory,
-    avail_id = NA_integer_
-  )
-  .add_alloc(state, rows)
+  idx <- which(keep)
+  n_rows <- length(idx)
+  rows <- data.table::setDT(list(
+    demand_id = idx,
+    avail_id = rep.int(NA_integer_, n_rows),
+    item_cbs_code = rep.int(NA_integer_, n_rows),
+    feed_group = rep.int("grass", n_rows),
+    feed_quality = rep.int("grass", n_rows),
+    intake_dm_t = rem[idx],
+    hierarchy_level = rep.int("6_grassland_unlimited", n_rows),
+    source_compartment = demand$sub_territory[idx]
+  ))
+  .add_alloc(state, rows, unique_d = TRUE)
 }
 
 # ---- Assembly ---------------------------------------------------------------
+
+.rf_expand_allocs <- function(dt, demand, avail) {
+  d_id <- dt$demand_id
+  a_id <- dt$avail_id
+  has_a <- !is.na(a_id)
+  is_zoot <- !is.na(dt$feed_quality) & dt$feed_quality == "zoot_fixed"
+  fill_a <- has_a & !is_zoot
+
+  if (!"item_cbs_code" %in% names(dt)) {
+    dt[, item_cbs_code := NA_integer_]
+  }
+  if (!"feed_group" %in% names(dt)) {
+    dt[, feed_group := NA_character_]
+  }
+  if (any(fill_a)) {
+    fa <- which(fill_a)
+    ai <- a_id[fa]
+    di <- d_id[fa]
+    it <- avail$item_cbs_code[ai]
+    miss_it <- is.na(it)
+    if (any(miss_it)) {
+      d_it <- demand$item_cbs_code[di[miss_it]]
+      if (typeof(it) != typeof(d_it) && is.numeric(it) && is.numeric(d_it)) {
+        it <- as.numeric(it)
+        d_it <- as.numeric(d_it)
+      }
+      it[miss_it] <- d_it
+    }
+    if (typeof(dt$item_cbs_code) != typeof(it)) {
+      if (is.double(it) || is.double(dt$item_cbs_code)) {
+        dt[, item_cbs_code := as.numeric(item_cbs_code)]
+        it <- as.numeric(it)
+      } else {
+        dt[, item_cbs_code := as.integer(item_cbs_code)]
+        it <- as.integer(it)
+      }
+    }
+    fg <- as.character(avail$feed_group[ai])
+    miss_fg <- is.na(fg)
+    if (any(miss_fg)) {
+      fg[miss_fg] <- as.character(demand$feed_group[di[miss_fg]])
+    }
+    fq <- as.character(avail$feed_quality[ai])
+    miss_fq <- is.na(fq)
+    if (any(miss_fq)) {
+      fq[miss_fq] <- as.character(demand$feed_quality[di[miss_fq]])
+    }
+    dt[, `:=`(
+      feed_group = as.character(feed_group),
+      feed_quality = as.character(feed_quality)
+    )]
+    dt[fa, `:=`(item_cbs_code = it, feed_group = fg, feed_quality = fq)]
+  }
+  dt[, `:=`(
+    year = demand$year[d_id],
+    territory = demand$territory[d_id],
+    sub_territory = demand$sub_territory[d_id],
+    livestock_category = demand$livestock_category[d_id],
+    requested_item = demand$requested_item[d_id]
+  )]
+  dt
+}
 
 .assemble_result <- function(state, demand, avail, mode, caps, options) {
   if (length(state$allocations) == 0) {
@@ -1293,9 +1473,12 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   grass_availability <- options$grass_availability
   maintenance_share <- options$maintenance_share
   exclusions <- options$feed_exclusions
-  result <- .rf_dt_to_tibble(
-    data.table::rbindlist(state$allocations, use.names = TRUE, fill = TRUE)
+  raw_dt <- data.table::rbindlist(
+    state$allocations,
+    use.names = TRUE,
+    fill = TRUE
   )
+  result <- .rf_dt_to_tibble(.rf_expand_allocs(raw_dt, demand, avail))
   result <- .add_zero_rows(result, demand)
   result <- .reroute_excess_to_grass(result, avail, mode)
   live_avail <- avail
@@ -1355,11 +1538,13 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 }
 
 .add_zero_rows <- function(result, demand) {
-  missing_ids <- setdiff(demand$demand_id, result$demand_id)
-  if (length(missing_ids) == 0) {
+  seen <- logical(nrow(demand))
+  seen[result$demand_id] <- TRUE
+  if (all(seen)) {
     return(result)
   }
-  zero <- demand[demand$demand_id %in% missing_ids, , drop = FALSE] |>
+  missing_ids <- which(!seen)
+  zero <- demand[missing_ids, , drop = FALSE] |>
     dplyr::transmute(
       demand_id,
       year,
@@ -1522,8 +1707,20 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   }
   keys <- .grass_cap_keys(grass_availability)
   p_idx <- which(is_pasture)
-  p_dt <- data.table::setDT(as.list(result[p_idx, , drop = FALSE]))
-  p_dt[, .rf_rid := p_idx]
+  need_cols <- unique(c(
+    keys,
+    "demand_id",
+    "year",
+    "territory",
+    "sub_territory",
+    "livestock_category",
+    "intake_dm_t"
+  ))
+  need_cols <- intersect(need_cols, names(result))
+  p_list <- lapply(need_cols, function(col) result[[col]][p_idx])
+  names(p_list) <- need_cols
+  p_list$.rf_rid <- p_idx
+  p_dt <- data.table::setDT(p_list)
   tot_dt <- p_dt[, .(total = sum(intake_dm_t, na.rm = TRUE)), by = keys]
   ga_dt <- data.table::setDT(as.list(.grass_avail_keyed(
     grass_availability,
@@ -2211,9 +2408,29 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 # it before the unrestricted items are shared among everyone; the reverse order
 # would let those categories fill up on shared items and leave the restricted
 # item stranded. With no exclusions there is one part holding every item.
-.eligibility_parts <- function(avail, exclusions) {
+.make_eligibility_part <- function(a_ids, barred, avail, demand = NULL) {
+  d_ok <- if (length(barred) == 0L || is.null(demand)) {
+    NULL
+  } else {
+    !(demand$livestock_category %in% barred)
+  }
+  list(
+    avail_ids = a_ids,
+    avail_prov_idx = a_ids[avail$feed_scale[a_ids] == "provincial"],
+    avail_nat_idx = a_ids[avail$feed_scale[a_ids] == "national"],
+    barred = barred,
+    demand_ok = d_ok
+  )
+}
+
+.eligibility_parts <- function(avail, exclusions, demand = NULL) {
   if (is.null(exclusions) || nrow(exclusions) == 0) {
-    return(list(list(avail_ids = avail$avail_id, barred = character())))
+    return(list(.make_eligibility_part(
+      avail$avail_id,
+      character(),
+      avail,
+      demand
+    )))
   }
   barred <- exclusions |>
     dplyr::summarise(
@@ -2229,11 +2446,28 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   keys <- unique(keyed$part_key)
   keys <- c(sort(setdiff(keys, "")), intersect("", keys))
   purrr::map(keys, function(k) {
-    list(
-      avail_ids = keyed$avail_id[keyed$part_key == k],
-      barred = if (k == "") character() else stringr::str_split_1(k, "\r")
+    .make_eligibility_part(
+      keyed$avail_id[keyed$part_key == k],
+      if (k == "") character() else stringr::str_split_1(k, "\r"),
+      avail,
+      demand
     )
   })
+}
+
+# Zero-copy eligibility dispatch for fast allocators that take `part` directly
+# (precomputed `demand_ok` mask and `avail_*_idx` integer vectors).
+.by_eligibility_fast <- function(state, demand, avail, parts, allocate, ...) {
+  for (part in parts) {
+    if (length(part$avail_ids) == 0L) {
+      next
+    }
+    if (!any(state$avail_remaining[part$avail_ids] > 1e-9, na.rm = TRUE)) {
+      next
+    }
+    state <- allocate(state, demand, avail, part, ...)
+  }
+  state
 }
 
 # Run one allocation step once per eligibility part: the part's items against
@@ -2253,13 +2487,15 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
       }
       d_sub <- if (length(part$barred) == 0L) {
         demand
+      } else if (!is.null(part$demand_ok)) {
+        demand[part$demand_ok]
       } else {
         demand[!demand$livestock_category %in% part$barred, , drop = FALSE]
       }
       a_sub <- if (single_part) {
         avail
       } else {
-        avail[avail$avail_id %in% part$avail_ids, , drop = FALSE]
+        avail[part$avail_ids]
       }
       allocate(st, d_sub, a_sub, ...)
     },
