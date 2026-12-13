@@ -150,6 +150,106 @@ testthat::test_that(".ensure_polity_key fills partial NA polity_code from fallba
   )
   out_nf <- whep:::.ensure_polity_key(no_fallback)
   testthat::expect_equal(out_nf$polity_code, c("ESP-1800-2025", NA_character_))
+
+  # Fallback order: polity_code, reporting_polity_code, then (area_code, year).
+  cascade <- tibble::tribble(
+    ~year , ~polity_code   , ~reporting_polity_code , ~area_code ,
+    2015L , "ESP-1800-2025", NA_character_          , NA_integer_,
+    2015L , NA_character_  , "FRA-1919-2025"        , NA_integer_,
+    1965L , NA_character_  , NA_character_          ,        16L ,
+    2015L , NA_character_  , NA_character_          , NA_integer_
+  )
+  out_cascade <- whep:::.ensure_polity_key(cascade)
+  testthat::expect_identical(
+    out_cascade$polity_code,
+    c("ESP-1800-2025", "FRA-1919-2025", "BGD-1947-1971", NA_character_)
+  )
+})
+
+testthat::test_that(".ensure_polity_key fills partial NA reporting_polity_code from area_code", {
+  # Bound CBS frames carry reporting_polity_code on most rows and NA on rows
+  # that only bring (area_code, year), such as fiber_tobacco in 2014+.
+  bound <- tibble::tribble(
+    ~year , ~reporting_polity_code , ~area_code , ~value ,
+    2015L , "ESP-1800-2025"        , NA_integer_,     10 ,
+    2015L , NA_character_          ,        68L ,     20 ,
+    1965L , NA_character_          ,        16L ,     30 ,
+    2000L , NA_character_          ,        16L ,     40
+  )
+  expected <- c(
+    "ESP-1800-2025",
+    "FRA-1919-2025",
+    "BGD-1947-1971",
+    "BGD-1971-2025"
+  )
+  out <- whep:::.ensure_polity_key(bound)
+  testthat::expect_s3_class(out, "tbl_df")
+  testthat::expect_identical(out$polity_code, expected)
+  testthat::expect_identical(
+    out$reporting_polity_code,
+    bound$reporting_polity_code
+  )
+
+  all_na_pol <- dplyr::mutate(bound, polity_code = NA_character_)
+  out_all_na <- whep:::.ensure_polity_key(all_na_pol)
+  testthat::expect_identical(out_all_na$polity_code, expected)
+
+  out_custom <- whep:::.ensure_polity_key(bound, polity_col = "custom_polity")
+  testthat::expect_identical(out_custom$custom_polity, expected)
+
+  out_rep_col <- whep:::.ensure_polity_key(
+    bound,
+    polity_col = "reporting_polity_code"
+  )
+  testthat::expect_identical(out_rep_col$reporting_polity_code, expected)
+
+  with_gaps <- tibble::tribble(
+    ~year , ~reporting_polity_code , ~area_code ,
+    2015L , "ESP-1800-2025"        ,       203L ,
+    2015L , NA_character_          ,        68L ,
+    2015L , NA_character_          , NA_integer_,
+    2015L , NA_character_          ,     99999L
+  )
+  out_gaps <- whep:::.ensure_polity_key(with_gaps)
+  testthat::expect_identical(
+    out_gaps$polity_code,
+    c("ESP-1800-2025", "FRA-1919-2025", NA_character_, NA_character_)
+  )
+
+  no_area <- tibble::tibble(
+    year = c(2015L, 2015L),
+    reporting_polity_code = c("ESP-1800-2025", NA_character_)
+  )
+  out_no_area <- whep:::.ensure_polity_key(no_area)
+  testthat::expect_identical(
+    out_no_area$polity_code,
+    c("ESP-1800-2025", NA_character_)
+  )
+
+  out_no_year <- whep:::.ensure_polity_key(bound, year_col = NULL)
+  testthat::expect_identical(
+    out_no_year$polity_code,
+    bound$reporting_polity_code
+  )
+
+  empty_rep <- tibble::tibble(
+    year = integer(0L),
+    reporting_polity_code = character(0L),
+    area_code = integer(0L)
+  )
+  out_empty <- whep:::.ensure_polity_key(empty_rep)
+  testthat::expect_equal(nrow(out_empty), 0L)
+  testthat::expect_identical(out_empty$polity_code, character(0L))
+
+  bad_rep <- tibble::tibble(
+    year = c(2015L, 2015L),
+    reporting_polity_code = c("  ", NA_character_),
+    area_code = c(203L, 68L)
+  )
+  testthat::expect_error(
+    whep:::.ensure_polity_key(bad_rep),
+    class = "whep_invalid_polity_key"
+  )
 })
 
 testthat::test_that(".add_role_polity_from_labels maps, relocates, replaces, and handles edge cases", {
