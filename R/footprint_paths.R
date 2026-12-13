@@ -105,23 +105,26 @@ compute_footprint_paths <- function(
     min_value
   )
 
-  key_col <- .fp_label_key(labels)
-  fd_key_col <- .fp_label_key(fd_labels)
+  norm <- .fp_paths_normalize_labels(labels, fd_labels)
+  pol_labels <- norm$labels
+  pol_fd_labels <- norm$fd_labels
   origin_idx <- .footprint_path_origin_indices(
-    labels,
+    pol_labels,
     extensions,
     x_vec,
     origin_area,
     origin_item,
-    output_tol
+    output_tol,
+    area_map = norm$area_map
   )
-  if (length(origin_idx) == 0) {
+  if (length(origin_idx) == 0L) {
     return(
-      .add_footprint_path_polities(
-        .empty_footprint_paths(key_col),
-        labels,
-        fd_labels
-      )
+      .empty_footprint_paths() |>
+        .add_footprint_path_polities(pol_labels, pol_fd_labels) |>
+        .fp_attach_legacy_role_areas(
+          norm$area_map,
+          c("origin", "use", "target")
+        )
     )
   }
 
@@ -160,8 +163,8 @@ compute_footprint_paths <- function(
   ia <- Matrix::Diagonal(n) - a_mat
   lu_fact <- .factor_ia(ia)
 
-  items <- sort(unique(labels$item_cbs_code))
-  g_mat <- .build_item_grouping(labels, items)
+  items <- sort(unique(pol_labels$item_cbs_code))
+  g_mat <- .build_item_grouping(pol_labels, items)
 
   cli::cli_inform("  Decomposing first-use paths...")
   paths <- purrr::map(seq_len(n_fd), function(j) {
@@ -172,30 +175,30 @@ compute_footprint_paths <- function(
       lu_fact,
       y_mat[, j],
       g_mat,
-      labels,
+      pol_labels,
       items,
-      fd_labels[[fd_key_col]][j],
-      fd_labels$fd_col[j],
-      min_value,
-      key_col = key_col
+      pol_fd_labels$polity_code[j],
+      pol_fd_labels$fd_col[j],
+      min_value
     )
   }) |>
     dplyr::bind_rows()
 
-  if (nrow(paths) == 0) {
+  if (nrow(paths) == 0L) {
     return(
-      .add_footprint_path_polities(
-        .empty_footprint_paths(key_col),
-        labels,
-        fd_labels
-      )
+      .empty_footprint_paths() |>
+        .add_footprint_path_polities(pol_labels, pol_fd_labels) |>
+        .fp_attach_legacy_role_areas(
+          norm$area_map,
+          c("origin", "use", "target")
+        )
     )
   }
 
   if (isTRUE(conserve_extensions)) {
     paths <- .conserve_footprint_extensions(
       paths,
-      labels,
+      pol_labels,
       extensions,
       x_vec,
       output_tol
@@ -203,14 +206,105 @@ compute_footprint_paths <- function(
   }
 
   paths <- paths |>
-    dplyr::filter(.data$value > min_value)
-
-  paths <- .add_footprint_path_polities(paths, labels, fd_labels)
+    dplyr::filter(.data$value > min_value) |>
+    .add_footprint_path_polities(pol_labels, pol_fd_labels) |>
+    .fp_attach_legacy_role_areas(norm$area_map, c("origin", "use", "target"))
 
   cli::cli_alert_success(
     "First-use paths complete: {nrow(paths)} non-zero flows."
   )
   paths
+}
+
+# Boundary-1 normaliser for footprint path labels/fd_labels (whep#1674).
+# Native `polity_code` inputs pass through with `area_map = NULL`. Legacy
+# `area_code` labels are resolved once to `polity_code`, stripped of `area_code`
+# for pure polity-native internal computation, and paired with a `polity_code ->
+# area_code` map for Boundary-2 legacy column attachment.
+.fp_paths_normalize_labels <- function(labels, fd_labels) {
+  is_legacy <- is.data.frame(labels) &&
+    rlang::has_name(labels, "area_code")
+  if (!is_legacy) {
+    pol_labels <- .ensure_polity_key(labels) |>
+      .attach_polity_label_meta()
+    pol_fd <- .ensure_polity_key(fd_labels) |>
+      .attach_polity_label_meta()
+    return(list(labels = pol_labels, fd_labels = pol_fd, area_map = NULL))
+  }
+
+  lab_full <- .add_label_polity_cols(labels)
+  fd_full <- if (rlang::has_name(fd_labels, "area_code")) {
+    .add_label_polity_cols(fd_labels)
+  } else {
+    .ensure_polity_key(fd_labels) |>
+      .attach_polity_label_meta()
+  }
+
+  lab_pol <- dplyr::coalesce(
+    as.character(lab_full$reporting_polity_code),
+    as.character(lab_full$area_code)
+  )
+  fd_pol <- if (rlang::has_name(fd_full, "polity_code")) {
+    as.character(fd_full$polity_code)
+  } else {
+    dplyr::coalesce(
+      as.character(fd_full$reporting_polity_code),
+      as.character(fd_full$area_code)
+    )
+  }
+
+  map_pol <- c(
+    lab_pol,
+    if (rlang::has_name(fd_full, "area_code")) fd_pol else character(0L)
+  )
+  map_area <- c(
+    as.integer(lab_full$area_code),
+    if (rlang::has_name(fd_full, "area_code")) {
+      as.integer(fd_full$area_code)
+    } else {
+      integer(0L)
+    }
+  )
+  keep <- !is.na(map_pol) & !is.na(map_area) & !duplicated(map_pol)
+  area_map <- stats::setNames(map_area[keep], map_pol[keep])
+
+  pol_labels <- lab_full |>
+    dplyr::mutate(polity_code = lab_pol) |>
+    dplyr::select(-dplyr::any_of(c("area_code", "polity_area_code")))
+  pol_fd <- fd_full |>
+    dplyr::mutate(polity_code = fd_pol) |>
+    dplyr::select(-dplyr::any_of(c("area_code", "polity_area_code")))
+
+  list(labels = pol_labels, fd_labels = pol_fd, area_map = area_map)
+}
+
+# Boundary-2 helper: attach legacy integer `<role>_area` columns before each
+# `<role>_polity_code` only when the caller supplied legacy `area_code` labels.
+.fp_attach_legacy_role_areas <- function(tbl, area_map, roles) {
+  if (is.null(area_map)) {
+    return(tbl)
+  }
+  out <- tibble::as_tibble(tbl)
+  for (role in roles) {
+    pol_col <- paste0(role, "_polity_code")
+    area_col <- paste0(role, "_area")
+    if (!rlang::has_name(out, pol_col) || rlang::has_name(out, area_col)) {
+      next
+    }
+    codes <- as.character(out[[pol_col]])
+    vals <- if (length(codes) == 0L) {
+      integer(0L)
+    } else {
+      as.integer(unname(area_map[codes]))
+    }
+    out[[area_col]] <- vals
+    out <- dplyr::relocate(
+      out,
+      dplyr::all_of(area_col),
+      .before = dplyr::all_of(pol_col)
+    )
+  }
+  out
 }
 
 .footprint_path_origin_indices <- function(
@@ -219,11 +313,12 @@ compute_footprint_paths <- function(
   x_vec,
   origin_area,
   origin_item,
-  output_tol
+  output_tol,
+  area_map = NULL
 ) {
   keep <- extensions > 0 & x_vec > output_tol
   if (!is.null(origin_area)) {
-    keep <- keep & .origin_area_selection(labels, origin_area)
+    keep <- keep & .origin_area_selection(labels, origin_area, area_map)
   }
   if (!is.null(origin_item)) {
     keep <- keep & labels$item_cbs_code %in% origin_item
@@ -231,48 +326,26 @@ compute_footprint_paths <- function(
   which(keep)
 }
 
-# `origin_area` filters on `labels$area_code`, the legacy numeric area code.
-# A caller holding the polity vocabulary instead -- a `polity_area_code` such as
-# 206, the aggregation bucket covering Sudan 276 and South Sudan 277, or a
-# `polity_code` such as "SDN-2011-2025" -- used to get a silent, valid-looking
-# empty table, because those values are absent from `area_code` for the 64 areas
-# whose aggregation key differs from their own code. Accept either vocabulary,
-# resolved through the same reporting-polity lookup that labels the output, so
-# what you filter on is what the output reports. A value that matches a legacy
-# `area_code` keeps its legacy meaning, so anything that worked before is
-# unchanged; only values matching no `area_code` reach the polity vocabulary.
-.origin_area_selection <- function(labels, origin_area) {
-  if (identical(.fp_label_key(labels), "polity_code")) {
-    return(.origin_polity_selection(labels, origin_area))
-  }
-  lookup <- .label_reporting_polity_lookup(labels)
-  resolved <- purrr::map(origin_area, ~ .resolve_one_origin_area(lookup, .x))
-  unmatched <- origin_area[purrr::map_int(resolved, length) == 0L]
-
-  if (length(unmatched) == length(origin_area)) {
-    cli::cli_abort(c(
-      "{.arg origin_area} matches no sector in {.arg labels}.",
-      "x" = "Unresolved: {.val {origin_area}}.",
-      "i" = paste(
-        "Values are matched against {.field area_code}, then against",
-        "{.field polity_area_code} and {.field polity_code}."
-      )
-    ))
-  }
-  if (length(unmatched) > 0L) {
-    cli::cli_warn(
-      "Ignoring {.arg origin_area} values with no sector: {.val {unmatched}}."
-    )
-  }
-
-  labels$area_code %in% unlist(resolved)
-}
-
-.origin_polity_selection <- function(labels, origin_area) {
+.origin_area_selection <- function(labels, origin_area, area_map = NULL) {
   avail <- unique(as.character(labels$polity_code))
-  vals <- as.character(origin_area)
-  matched <- !is.na(vals) & vals %in% avail
-  unmatched <- origin_area[!matched]
+  resolved <- purrr::map(origin_area, function(val) {
+    if (is.na(val)) {
+      return(character(0L))
+    }
+    chr <- as.character(val)
+    if (chr %in% avail) {
+      return(chr)
+    }
+    if (!is.null(area_map)) {
+      hits <- names(area_map)[as.character(unname(area_map)) == chr]
+      hits <- intersect(hits, avail)
+      if (length(hits) > 0L) {
+        return(hits)
+      }
+    }
+    character(0L)
+  })
+  unmatched <- origin_area[purrr::map_int(resolved, length) == 0L]
   if (length(unmatched) == length(origin_area)) {
     cli::cli_abort(c(
       "{.arg origin_area} matches no sector in {.arg labels}.",
@@ -285,24 +358,7 @@ compute_footprint_paths <- function(
       "Ignoring {.arg origin_area} values with no sector: {.val {unmatched}}."
     )
   }
-  as.character(labels$polity_code) %in% vals[matched]
-}
-
-.resolve_one_origin_area <- function(lookup, value) {
-  if (is.na(value)) {
-    return(lookup$area_code[0])
-  }
-  legacy <- .area_column_hits(lookup$area_code, value)
-  if (any(legacy)) {
-    return(lookup$area_code[legacy])
-  }
-  polity <- .area_column_hits(lookup$polity_area_code, value) |
-    .area_column_hits(lookup$reporting_polity_code, value)
-  lookup$area_code[polity]
-}
-
-.area_column_hits <- function(column, value) {
-  !is.na(column) & as.character(column) == as.character(value)
+  as.character(labels$polity_code) %in% unlist(resolved)
 }
 
 .footprint_paths_one_fd_col <- function(
@@ -314,10 +370,9 @@ compute_footprint_paths <- function(
   g_mat,
   labels,
   items,
-  consumer_area,
+  consumer_polity,
   fd_col,
-  min_value,
-  key_col = "area_code"
+  min_value
 ) {
   y_vec <- as.numeric(y_vec)
   if (all(y_vec == 0)) {
@@ -338,10 +393,9 @@ compute_footprint_paths <- function(
         v_mat,
         labels,
         items,
-        consumer_area,
+        consumer_polity,
         fd_col,
-        min_value,
-        key_col = key_col
+        min_value
       ),
       .footprint_intermediate_paths(
         i,
@@ -350,10 +404,9 @@ compute_footprint_paths <- function(
         req_mat,
         labels,
         items,
-        consumer_area,
+        consumer_polity,
         fd_col,
-        min_value,
-        key_col = key_col
+        min_value
       )
     )
   }) |>
@@ -366,43 +419,29 @@ compute_footprint_paths <- function(
   v_mat,
   labels,
   items,
-  consumer_area,
+  consumer_polity,
   fd_col,
-  min_value,
-  key_col = "area_code"
+  min_value
 ) {
   direct <- Matrix::summary(
     methods::as(v_mat[origin_idx, , drop = FALSE], "CsparseMatrix")
   )
-  if (nrow(direct) == 0) {
+  if (nrow(direct) == 0L) {
     return(NULL)
   }
   direct$value <- direct$x * intensity
   direct <- direct[direct$value > min_value, , drop = FALSE]
-  if (nrow(direct) == 0) {
+  if (nrow(direct) == 0L) {
     return(NULL)
   }
 
   target_items <- as.integer(items[direct$j])
-  if (identical(key_col, "polity_code")) {
-    return(tibble::tibble(
-      origin_polity_code = as.character(labels$polity_code[origin_idx]),
-      origin_item = as.integer(labels$item_cbs_code[origin_idx]),
-      use_polity_code = as.character(consumer_area),
-      use_item = target_items,
-      target_polity_code = as.character(consumer_area),
-      target_item = target_items,
-      target_fd = fd_col,
-      path_type = "final_demand",
-      value = direct$value
-    ))
-  }
   tibble::tibble(
-    origin_area = as.integer(labels$area_code[origin_idx]),
+    origin_polity_code = as.character(labels$polity_code[origin_idx]),
     origin_item = as.integer(labels$item_cbs_code[origin_idx]),
-    use_area = as.integer(consumer_area),
+    use_polity_code = as.character(consumer_polity),
     use_item = target_items,
-    target_area = as.integer(consumer_area),
+    target_polity_code = as.character(consumer_polity),
     target_item = target_items,
     target_fd = fd_col,
     path_type = "final_demand",
@@ -417,19 +456,18 @@ compute_footprint_paths <- function(
   req_mat,
   labels,
   items,
-  consumer_area,
+  consumer_polity,
   fd_col,
-  min_value,
-  key_col = "area_code"
+  min_value
 ) {
   a_row <- Matrix::summary(
     methods::as(a_mat[origin_idx, , drop = FALSE], "CsparseMatrix")
   )
-  if (nrow(a_row) == 0) {
+  if (nrow(a_row) == 0L) {
     return(NULL)
   }
   a_row <- a_row[a_row$x > 0, , drop = FALSE]
-  if (nrow(a_row) == 0) {
+  if (nrow(a_row) == 0L) {
     return(NULL)
   }
 
@@ -439,34 +477,21 @@ compute_footprint_paths <- function(
     req_use
   contrib <- Matrix::drop0(methods::as(contrib, "CsparseMatrix"))
   sp <- Matrix::summary(contrib)
-  if (nrow(sp) == 0) {
+  if (nrow(sp) == 0L) {
     return(NULL)
   }
   sp <- sp[sp$x > min_value, , drop = FALSE]
-  if (nrow(sp) == 0) {
+  if (nrow(sp) == 0L) {
     return(NULL)
   }
 
   actual_use_idx <- use_idx[sp$i]
-  if (identical(key_col, "polity_code")) {
-    return(tibble::tibble(
-      origin_polity_code = as.character(labels$polity_code[origin_idx]),
-      origin_item = as.integer(labels$item_cbs_code[origin_idx]),
-      use_polity_code = as.character(labels$polity_code[actual_use_idx]),
-      use_item = as.integer(labels$item_cbs_code[actual_use_idx]),
-      target_polity_code = as.character(consumer_area),
-      target_item = as.integer(items[sp$j]),
-      target_fd = fd_col,
-      path_type = "intermediate",
-      value = sp$x
-    ))
-  }
   tibble::tibble(
-    origin_area = as.integer(labels$area_code[origin_idx]),
+    origin_polity_code = as.character(labels$polity_code[origin_idx]),
     origin_item = as.integer(labels$item_cbs_code[origin_idx]),
-    use_area = as.integer(labels$area_code[actual_use_idx]),
+    use_polity_code = as.character(labels$polity_code[actual_use_idx]),
     use_item = as.integer(labels$item_cbs_code[actual_use_idx]),
-    target_area = as.integer(consumer_area),
+    target_polity_code = as.character(consumer_polity),
     target_item = as.integer(items[sp$j]),
     target_fd = fd_col,
     path_type = "intermediate",
@@ -504,9 +529,13 @@ compute_footprint_paths <- function(
       "{.arg fd_labels} must be a data frame with one row per Y column."
     )
   }
-  key_col <- .fp_label_key(labels)
-  missing_fd <- setdiff(c(key_col, "fd_col"), names(fd_labels))
-  if (length(missing_fd) > 0) {
+  has_fd_key <- rlang::has_name(fd_labels, "polity_code") ||
+    rlang::has_name(fd_labels, "area_code")
+  missing_fd <- c(
+    if (!has_fd_key) "polity_code" else character(0L),
+    setdiff("fd_col", names(fd_labels))
+  )
+  if (length(missing_fd) > 0L) {
     cli::cli_abort(
       "{.arg fd_labels} is missing column{?s}: {.field {missing_fd}}."
     )
@@ -522,38 +551,16 @@ compute_footprint_paths <- function(
   .validate_value_added_floor(value_added_floor)
 }
 
-.empty_footprint_paths <- function(key_col = "area_code") {
-  if (identical(key_col, "polity_code")) {
-    return(tibble::tibble(
-      origin_polity_code = character(0),
-      origin_polity_name = character(0),
-      origin_polity_has_geometry = logical(0),
-      origin_item = integer(0),
-      use_polity_code = character(0),
-      use_polity_name = character(0),
-      use_polity_has_geometry = logical(0),
-      use_item = integer(0),
-      target_polity_code = character(0),
-      target_polity_name = character(0),
-      target_polity_has_geometry = logical(0),
-      target_item = integer(0),
-      target_fd = character(0),
-      path_type = character(0),
-      value = numeric(0)
-    ))
-  }
+.empty_footprint_paths <- function() {
   tibble::tibble(
-    origin_area = integer(0),
     origin_polity_code = character(0),
     origin_polity_name = character(0),
     origin_polity_has_geometry = logical(0),
     origin_item = integer(0),
-    use_area = integer(0),
     use_polity_code = character(0),
     use_polity_name = character(0),
     use_polity_has_geometry = logical(0),
     use_item = integer(0),
-    target_area = integer(0),
     target_polity_code = character(0),
     target_polity_name = character(0),
     target_polity_has_geometry = logical(0),
@@ -565,23 +572,14 @@ compute_footprint_paths <- function(
 }
 
 .add_footprint_path_polities <- function(paths, labels, fd_labels) {
-  if (identical(.fp_label_key(labels), "polity_code")) {
-    use_labels <- dplyr::bind_rows(
-      .attach_polity_label_meta(labels),
-      .attach_polity_label_meta(fd_labels)
-    )
-    return(
-      paths |>
-        .add_role_polity_meta(labels, "origin") |>
-        .add_role_polity_meta(use_labels, "use") |>
-        .add_role_polity_meta(fd_labels, "target")
-    )
-  }
-  use_labels <- .bind_area_label_sources(labels, fd_labels)
+  use_labels <- dplyr::bind_rows(
+    .attach_polity_label_meta(labels),
+    .attach_polity_label_meta(fd_labels)
+  )
   paths |>
-    .add_role_polity_from_labels(labels, "origin") |>
-    .add_role_polity_from_labels(use_labels, "use") |>
-    .add_role_polity_from_labels(fd_labels, "target")
+    .add_role_polity_meta(labels, "origin") |>
+    .add_role_polity_meta(use_labels, "use") |>
+    .add_role_polity_meta(fd_labels, "target")
 }
 
 #' Compute final-product footprint paths.
@@ -656,22 +654,26 @@ compute_fp_product_paths <- function(
     min_value
   )
 
-  key_col <- .fp_label_key(labels)
+  norm <- .fp_paths_normalize_labels(labels, fd_labels)
+  pol_labels <- norm$labels
+  pol_fd_labels <- norm$fd_labels
   origin_idx <- .footprint_path_origin_indices(
-    labels,
+    pol_labels,
     extensions,
     x_vec,
     origin_area,
     origin_item,
-    output_tol
+    output_tol,
+    area_map = norm$area_map
   )
-  if (length(origin_idx) == 0) {
+  if (length(origin_idx) == 0L) {
     return(
-      .add_fp_product_polities(
-        .empty_footprint_product_paths(key_col),
-        labels,
-        fd_labels
-      )
+      .empty_footprint_product_paths() |>
+        .add_fp_product_polities(pol_labels, pol_fd_labels) |>
+        .fp_attach_legacy_role_areas(
+          norm$area_map,
+          c("origin", "product", "target")
+        )
     )
   }
 
@@ -717,28 +719,28 @@ compute_fp_product_paths <- function(
       intensity[i],
       lu_fact,
       y_mat,
-      labels,
-      fd_labels,
-      min_value,
-      key_col = key_col
+      pol_labels,
+      pol_fd_labels,
+      min_value
     )
   }) |>
     dplyr::bind_rows()
 
-  if (nrow(paths) == 0) {
+  if (nrow(paths) == 0L) {
     return(
-      .add_fp_product_polities(
-        .empty_footprint_product_paths(key_col),
-        labels,
-        fd_labels
-      )
+      .empty_footprint_product_paths() |>
+        .add_fp_product_polities(pol_labels, pol_fd_labels) |>
+        .fp_attach_legacy_role_areas(
+          norm$area_map,
+          c("origin", "product", "target")
+        )
     )
   }
 
   if (isTRUE(conserve_extensions)) {
     paths <- .conserve_footprint_extensions(
       paths,
-      labels,
+      pol_labels,
       extensions,
       x_vec,
       output_tol
@@ -746,9 +748,12 @@ compute_fp_product_paths <- function(
   }
 
   paths <- paths |>
-    dplyr::filter(.data$value > min_value)
-
-  paths <- .add_fp_product_polities(paths, labels, fd_labels)
+    dplyr::filter(.data$value > min_value) |>
+    .add_fp_product_polities(pol_labels, pol_fd_labels) |>
+    .fp_attach_legacy_role_areas(
+      norm$area_map,
+      c("origin", "product", "target")
+    )
 
   cli::cli_alert_success(
     "Final-product paths complete: {nrow(paths)} non-zero flows."
@@ -763,8 +768,7 @@ compute_fp_product_paths <- function(
   y_mat,
   labels,
   fd_labels,
-  min_value,
-  key_col = "area_code"
+  min_value
 ) {
   if (intensity <= 0) {
     return(NULL)
@@ -782,38 +786,25 @@ compute_fp_product_paths <- function(
     return(NULL)
   }
 
-  fd_key_col <- .fp_label_key(fd_labels)
   purrr::map(seq_len(ncol(y_mat)), function(j) {
     y_col <- Matrix::summary(
       methods::as(y_mat[, j, drop = FALSE], "CsparseMatrix")
     )
-    if (nrow(y_col) == 0) {
+    if (nrow(y_col) == 0L) {
       return(NULL)
     }
     y_col$value <- weights[y_col$i] * y_col$x
     y_col <- y_col[y_col$value > min_value, , drop = FALSE]
-    if (nrow(y_col) == 0) {
+    if (nrow(y_col) == 0L) {
       return(NULL)
     }
 
-    if (identical(key_col, "polity_code")) {
-      return(tibble::tibble(
-        origin_polity_code = as.character(labels$polity_code[origin_idx]),
-        origin_item = as.integer(labels$item_cbs_code[origin_idx]),
-        product_polity_code = as.character(labels$polity_code[y_col$i]),
-        product_item = as.integer(labels$item_cbs_code[y_col$i]),
-        target_polity_code = as.character(fd_labels[[fd_key_col]][j]),
-        target_fd = fd_labels$fd_col[j],
-        value = y_col$value
-      ))
-    }
-
     tibble::tibble(
-      origin_area = as.integer(labels$area_code[origin_idx]),
+      origin_polity_code = as.character(labels$polity_code[origin_idx]),
       origin_item = as.integer(labels$item_cbs_code[origin_idx]),
-      product_area = as.integer(labels$area_code[y_col$i]),
+      product_polity_code = as.character(labels$polity_code[y_col$i]),
       product_item = as.integer(labels$item_cbs_code[y_col$i]),
-      target_area = as.integer(fd_labels$area_code[j]),
+      target_polity_code = as.character(fd_labels$polity_code[j]),
       target_fd = fd_labels$fd_col[j],
       value = y_col$value
     )
@@ -821,36 +812,16 @@ compute_fp_product_paths <- function(
     dplyr::bind_rows()
 }
 
-.empty_footprint_product_paths <- function(key_col = "area_code") {
-  if (identical(key_col, "polity_code")) {
-    return(tibble::tibble(
-      origin_polity_code = character(0),
-      origin_polity_name = character(0),
-      origin_polity_has_geometry = logical(0),
-      origin_item = integer(0),
-      product_polity_code = character(0),
-      product_polity_name = character(0),
-      product_polity_has_geometry = logical(0),
-      product_item = integer(0),
-      target_polity_code = character(0),
-      target_polity_name = character(0),
-      target_polity_has_geometry = logical(0),
-      target_fd = character(0),
-      value = numeric(0)
-    ))
-  }
+.empty_footprint_product_paths <- function() {
   tibble::tibble(
-    origin_area = integer(0),
     origin_polity_code = character(0),
     origin_polity_name = character(0),
     origin_polity_has_geometry = logical(0),
     origin_item = integer(0),
-    product_area = integer(0),
     product_polity_code = character(0),
     product_polity_name = character(0),
     product_polity_has_geometry = logical(0),
     product_item = integer(0),
-    target_area = integer(0),
     target_polity_code = character(0),
     target_polity_name = character(0),
     target_polity_has_geometry = logical(0),
@@ -860,18 +831,10 @@ compute_fp_product_paths <- function(
 }
 
 .add_fp_product_polities <- function(paths, labels, fd_labels) {
-  if (identical(.fp_label_key(labels), "polity_code")) {
-    return(
-      paths |>
-        .add_role_polity_meta(labels, "origin") |>
-        .add_role_polity_meta(labels, "product") |>
-        .add_role_polity_meta(fd_labels, "target")
-    )
-  }
   paths |>
-    .add_role_polity_from_labels(labels, "origin") |>
-    .add_role_polity_from_labels(labels, "product") |>
-    .add_role_polity_from_labels(fd_labels, "target")
+    .add_role_polity_meta(labels, "origin") |>
+    .add_role_polity_meta(labels, "product") |>
+    .add_role_polity_meta(fd_labels, "target")
 }
 
 #' Add a final-demand product-area stage to footprints.
@@ -937,17 +900,6 @@ add_footprint_product_stage <- function(
   other_area_name = "Other",
   min_share = 0
 ) {
-  if (identical(.fp_label_key(labels), "polity_code")) {
-    return(.add_fp_stage_polity(
-      footprints,
-      y_mat,
-      labels,
-      fd_labels,
-      max_product_areas,
-      other_area_name,
-      min_share
-    ))
-  }
   .validate_add_stage_inputs(
     footprints,
     y_mat,
@@ -957,287 +909,22 @@ add_footprint_product_stage <- function(
     other_area_name,
     min_share
   )
+  norm <- .fp_paths_normalize_labels(labels, fd_labels)
+  pol_labels <- norm$labels
+  pol_fd_labels <- norm$fd_labels
+  fp_norm <- .fp_stage_normalize_footprints(footprints, norm$area_map)
 
-  total <- sum(footprints$value, na.rm = TRUE)
-  min_value <- total * min_share / 100
-  shares <- .fd_product_area_shares(
-    y_mat,
-    labels,
-    fd_labels,
-    max_product_areas,
-    other_area_name
-  )
-
-  footprint_cols <- names(footprints)
-  group_cols <- c(
-    setdiff(footprint_cols, "value"),
-    "product_area",
-    "product_area_name",
-    "product_item"
-  )
-  out_cols <- c(group_cols, "value", "product_share")
-
-  fp_dt <- data.table::as.data.table(footprints)
-  shares_dt <- data.table::as.data.table(shares)
-  joined <- shares_dt[
-    fp_dt,
-    on = c("target_area", "target_fd", "product_item" = "target_item"),
-    allow.cartesian = TRUE
-  ]
-
-  joined[
-    is.na(product_share),
-    `:=`(
-      product_area_name = target_area_name,
-      product_share = 1
-    )
-  ]
-  joined[is.na(product_area), product_area := target_area]
-  joined[, target_item := product_item]
-  joined[, value := value * product_share]
-  joined <- joined[!is.na(value) & value > min_value]
-
-  if (nrow(joined) == 0L) {
-    empty <- joined[0L, out_cols, with = FALSE]
-    return(
-      .add_fp_stage_polities(
-        tibble::as_tibble(empty),
-        labels,
-        fd_labels
-      )
-    )
-  }
-
-  result <- joined[,
-    .(
-      value = sum(value, na.rm = TRUE),
-      product_share = data.table::first(product_share)
-    ),
-    by = group_cols
-  ]
-  data.table::setorder(result, -value)
-  result[, out_cols, with = FALSE] |>
-    tibble::as_tibble() |>
-    .add_fp_stage_polities(labels, fd_labels)
-}
-
-.add_fp_stage_polities <- function(table, labels, fd_labels) {
-  out <- tibble::as_tibble(table)
-  if ("origin_area" %in% names(out)) {
-    out <- .add_role_polity_from_labels(out, labels, "origin")
-  }
-  out |>
-    .add_role_polity_from_labels(labels, "product") |>
-    .add_role_polity_from_labels(fd_labels, "target")
-}
-
-.fd_product_area_shares <- function(
-  y_mat,
-  labels,
-  fd_labels,
-  max_product_areas,
-  other_area_name
-) {
-  y_sp <- Matrix::summary(methods::as(y_mat, "CsparseMatrix"))
-  if (nrow(y_sp) == 0) {
-    return(tibble::tibble(
-      target_area = integer(0),
-      target_fd = character(0),
-      product_item = integer(0),
-      product_area = integer(0),
-      product_area_name = character(0),
-      product_share = numeric(0)
-    ))
-  }
-
-  area_names <- .label_reporting_polity_lookup(labels) |>
-    dplyr::transmute(
-      product_area = .data$area_code,
-      product_area_name = .data$reporting_polity_name
-    ) |>
-    dplyr::distinct(.data$product_area, .keep_all = TRUE) |>
-    data.table::as.data.table()
-
-  y_dt <- data.table::as.data.table(y_sp)
-  y_dt <- y_dt[x > 0]
-  y_dt[,
-    `:=`(
-      target_area = as.integer(fd_labels$area_code[j]),
-      target_fd = fd_labels$fd_col[j],
-      product_area = as.integer(labels$area_code[i]),
-      product_item = as.integer(labels$item_cbs_code[i])
-    )
-  ]
-  y_dt <- y_dt[,
-    .(product_value = sum(x, na.rm = TRUE)),
-    by = .(target_area, target_fd, product_item, product_area)
-  ]
-  data.table::setorder(
-    y_dt,
-    target_area,
-    target_fd,
-    product_item,
-    -product_value,
-    product_area
-  )
-  y_dt[,
-    `:=`(
-      product_total = sum(product_value, na.rm = TRUE),
-      product_area_rank = seq_len(.N)
-    ),
-    by = .(target_area, target_fd, product_item)
-  ]
-  y_dt[product_area_rank > max_product_areas, product_area := NA_integer_]
-  y_dt[
-    area_names,
-    product_area_name := i.product_area_name,
-    on = "product_area"
-  ]
-  y_dt[is.na(product_area_name), product_area_name := other_area_name]
-  y_dt <- y_dt[,
-    .(
-      product_value = sum(product_value, na.rm = TRUE),
-      product_total = data.table::first(product_total)
-    ),
-    by = .(
-      target_area,
-      target_fd,
-      product_item,
-      product_area,
-      product_area_name
-    )
-  ]
-  y_dt[,
-    product_share := data.table::fifelse(
-      product_total > 0,
-      product_value / product_total,
-      0
-    )
-  ]
-  tibble::as_tibble(y_dt[,
-    .(
-      target_area,
-      target_fd,
-      product_item,
-      product_area,
-      product_area_name,
-      product_share
-    )
-  ])
-}
-
-.validate_add_stage_inputs <- function(
-  footprints,
-  y_mat,
-  labels,
-  fd_labels,
-  max_product_areas,
-  other_area_name,
-  min_share
-) {
-  if (!is.data.frame(footprints)) {
-    cli::cli_abort("{.arg footprints} must be a data frame.")
-  }
-  required <- c("target_area", "target_item", "target_fd", "value")
-  missing <- setdiff(required, names(footprints))
-  if (length(missing) > 0) {
-    cli::cli_abort(
-      "{.arg footprints} is missing column{?s}: {.field {missing}}."
-    )
-  }
-  if (!"target_area_name" %in% names(footprints)) {
-    cli::cli_abort(
-      "{.arg footprints} must include {.field target_area_name}."
-    )
-  }
-  if (!is.numeric(footprints$value)) {
-    cli::cli_abort("{.field value} must be numeric.")
-  }
-  if (!methods::is(y_mat, "Matrix") && !is.matrix(y_mat)) {
-    cli::cli_abort("{.arg y_mat} must be a matrix.")
-  }
-  if (nrow(labels) != nrow(y_mat)) {
-    cli::cli_abort(
-      "{.arg labels} must have one row per row of {.arg y_mat}."
-    )
-  }
-  if (!is.data.frame(fd_labels) || nrow(fd_labels) != ncol(y_mat)) {
-    cli::cli_abort(
-      "{.arg fd_labels} must have one row per column of {.arg y_mat}."
-    )
-  }
-  missing_labels <- setdiff(c("area_code", "item_cbs_code"), names(labels))
-  if (length(missing_labels) > 0) {
-    cli::cli_abort(
-      "{.arg labels} is missing column{?s}: {.field {missing_labels}}."
-    )
-  }
-  key_col <- .fp_label_key(labels)
-  missing_fd <- setdiff(c(key_col, "fd_col"), names(fd_labels))
-  if (length(missing_fd) > 0) {
-    cli::cli_abort(
-      "{.arg fd_labels} is missing column{?s}: {.field {missing_fd}}."
-    )
-  }
-  if (
-    !is.numeric(max_product_areas) ||
-      length(max_product_areas) != 1 ||
-      is.na(max_product_areas) ||
-      max_product_areas < 1
-  ) {
-    cli::cli_abort(
-      "{.arg max_product_areas} must be one positive number."
-    )
-  }
-  if (
-    !is.character(other_area_name) ||
-      length(other_area_name) != 1 ||
-      is.na(other_area_name) ||
-      !nzchar(other_area_name)
-  ) {
-    cli::cli_abort(
-      "{.arg other_area_name} must be one non-empty string."
-    )
-  }
-  if (
-    !is.numeric(min_share) ||
-      length(min_share) != 1 ||
-      is.na(min_share) ||
-      min_share < 0
-  ) {
-    cli::cli_abort("{.arg min_share} must be one non-negative number.")
-  }
-}
-
-.add_fp_stage_polity <- function(
-  footprints,
-  y_mat,
-  labels,
-  fd_labels,
-  max_product_areas,
-  other_area_name,
-  min_share
-) {
-  .validate_stage_polity(
-    footprints,
-    y_mat,
-    labels,
-    fd_labels,
-    max_product_areas,
-    other_area_name,
-    min_share
-  )
-  total <- sum(footprints$value, na.rm = TRUE)
+  total <- sum(fp_norm$value, na.rm = TRUE)
   min_value <- total * min_share / 100
   shares <- .fd_product_polity_shares(
     y_mat,
-    labels,
-    fd_labels,
+    pol_labels,
+    pol_fd_labels,
     max_product_areas,
     other_area_name
   )
 
-  fp_cols <- names(footprints)
+  fp_cols <- names(fp_norm)
   name_col <- if ("target_polity_name" %in% fp_cols) {
     "target_polity_name"
   } else {
@@ -1251,7 +938,7 @@ add_footprint_product_stage <- function(
   )
   out_cols <- c(group_cols, "value", "product_share")
 
-  fp_dt <- data.table::as.data.table(footprints)
+  fp_dt <- data.table::as.data.table(fp_norm)
   shares_dt <- data.table::as.data.table(shares)
   joined <- shares_dt[
     fp_dt,
@@ -1297,7 +984,14 @@ add_footprint_product_stage <- function(
 
   if (nrow(joined) == 0L) {
     empty <- tibble::as_tibble(joined[0L, out_cols, with = FALSE])
-    return(.add_fp_stage_meta_pol(empty, labels, fd_labels))
+    return(
+      empty |>
+        .add_fp_stage_meta(pol_labels, pol_fd_labels) |>
+        .fp_attach_legacy_role_areas(
+          norm$area_map,
+          c("origin", "product", "target")
+        )
+    )
   }
 
   result <- joined[,
@@ -1311,10 +1005,38 @@ add_footprint_product_stage <- function(
   data.table::setorderv(result, "value", order = -1L)
   result[, out_cols, with = FALSE] |>
     tibble::as_tibble() |>
-    .add_fp_stage_meta_pol(labels, fd_labels)
+    .add_fp_stage_meta(pol_labels, pol_fd_labels) |>
+    .fp_attach_legacy_role_areas(
+      norm$area_map,
+      c("origin", "product", "target")
+    )
 }
 
-.add_fp_stage_meta_pol <- function(table, labels, fd_labels) {
+.fp_stage_normalize_footprints <- function(footprints, area_map) {
+  out <- tibble::as_tibble(footprints)
+  if (is.null(area_map)) {
+    return(out)
+  }
+  area_to_pol <- stats::setNames(
+    names(area_map),
+    as.character(unname(area_map))
+  )
+  for (role in c("origin", "target")) {
+    area_col <- paste0(role, "_area")
+    pol_col <- paste0(role, "_polity_code")
+    if (rlang::has_name(out, area_col) && !rlang::has_name(out, pol_col)) {
+      out[[pol_col]] <- unname(area_to_pol[as.character(out[[area_col]])])
+      out <- dplyr::relocate(
+        out,
+        dplyr::all_of(pol_col),
+        .after = dplyr::all_of(area_col)
+      )
+    }
+  }
+  out
+}
+
+.add_fp_stage_meta <- function(table, labels, fd_labels) {
   out <- tibble::as_tibble(table)
   if ("origin_polity_code" %in% names(out)) {
     out <- .add_role_polity_meta(out, labels, "origin")
@@ -1366,9 +1088,8 @@ add_footprint_product_stage <- function(
     ))
   }
 
-  fd_key <- .fp_label_key(fd_labels)
   y_dt <- data.table::data.table(
-    target_polity_code = as.character(fd_labels[[fd_key]][y_sp$j]),
+    target_polity_code = as.character(fd_labels$polity_code[y_sp$j]),
     target_fd = as.character(fd_labels$fd_col[y_sp$j]),
     product_polity_code = as.character(labels$polity_code[y_sp$i]),
     product_item = as.integer(labels$item_cbs_code[y_sp$i]),
@@ -1450,7 +1171,7 @@ add_footprint_product_stage <- function(
   ])
 }
 
-.validate_stage_polity <- function(
+.validate_add_stage_inputs <- function(
   footprints,
   y_mat,
   labels,
@@ -1462,11 +1183,18 @@ add_footprint_product_stage <- function(
   if (!is.data.frame(footprints)) {
     cli::cli_abort("{.arg footprints} must be a data frame.")
   }
-  required <- c("target_polity_code", "target_item", "target_fd", "value")
+  is_legacy <- is.data.frame(labels) && rlang::has_name(labels, "area_code")
+  target_col <- if (is_legacy) "target_area" else "target_polity_code"
+  required <- c(target_col, "target_item", "target_fd", "value")
   missing <- setdiff(required, names(footprints))
   if (length(missing) > 0L) {
     cli::cli_abort(
       "{.arg footprints} is missing column{?s}: {.field {missing}}."
+    )
+  }
+  if (is_legacy && !"target_area_name" %in% names(footprints)) {
+    cli::cli_abort(
+      "{.arg footprints} must include {.field target_area_name}."
     )
   }
   if (!is.numeric(footprints$value)) {
@@ -1485,13 +1213,19 @@ add_footprint_product_stage <- function(
       "{.arg fd_labels} must have one row per column of {.arg y_mat}."
     )
   }
-  missing_labels <- setdiff(c("polity_code", "item_cbs_code"), names(labels))
+  key_col <- if (is_legacy) "area_code" else "polity_code"
+  missing_labels <- setdiff(c(key_col, "item_cbs_code"), names(labels))
   if (length(missing_labels) > 0L) {
     cli::cli_abort(
       "{.arg labels} is missing column{?s}: {.field {missing_labels}}."
     )
   }
-  missing_fd <- setdiff(c("polity_code", "fd_col"), names(fd_labels))
+  has_fd_key <- rlang::has_name(fd_labels, "polity_code") ||
+    rlang::has_name(fd_labels, "area_code")
+  missing_fd <- c(
+    if (!has_fd_key) key_col else character(0L),
+    setdiff("fd_col", names(fd_labels))
+  )
   if (length(missing_fd) > 0L) {
     cli::cli_abort(
       "{.arg fd_labels} is missing column{?s}: {.field {missing_fd}}."
