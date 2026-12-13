@@ -22,38 +22,42 @@ available (1700-2025). The pre-1961 LUH2 backcast is computed only when
 (default) the pinned \code{faostat-landuse} dataset is read via \code{\link[=whep_read_file]{whep_read_file()}}.}
 
 \item{data}{Optional in-memory FAOSTAT RL table in the raw pin schema (columns
-\verb{Area Code}, \verb{Item Code}, \code{Element}, \code{Unit}, \code{Year}, \code{Value}), used instead
-of the pin (chiefly for testing). The two vocabularies this read selects
-on -- \code{Element == "Area"} and the \code{"1000 ha"} unit label -- are checked
-before the filter runs: either one moving takes every row with it, and a
-zero-row land base is indistinguishable downstream from a world with no
-cropland, so it is refused with a \code{whep_absent_label} error naming the
-labels the table does carry (#1034).}
+\verb{Area Code}, \verb{Item Code}, \code{Element}, \code{Unit}, \code{Year}, \code{Value}) or a native
+\code{polity_code}-keyed table (columns \code{polity_code}, \code{item_code}, \code{element},
+\code{unit}, \code{year}, \code{value}), used instead of the pin (chiefly for testing).
+The two vocabularies this read selects on -- \code{Element == "Area"} and the
+\code{"1000 ha"} unit label -- are checked before the filter runs: either one
+moving takes every row with it, and a zero-row land base is
+indistinguishable downstream from a world with no cropland, so it is
+refused with a \code{whep_absent_label} error naming the labels the table does
+carry (#1034).}
 
-\item{luh2_data}{Optional in-memory LUH2 land-use table (columns \code{ISO3},
-\code{Year}, \code{Land_Use}, \code{Area_Mha}) used for the pre-1961 backcast instead of
-the pinned \code{luh2-areas} dataset (chiefly for testing).}
+\item{luh2_data}{Optional in-memory LUH2 land-use table (columns \code{ISO3} or
+\code{polity_code}, \code{Year}, \code{Land_Use}, \code{Area_Mha}) used for the pre-1961
+backcast instead of the pinned \code{luh2-areas} dataset (chiefly for testing).}
 
 \item{example}{If \code{TRUE}, return a small illustrative table without reading
 remote data. Defaults to \code{FALSE}.}
 }
 \value{
-A tibble with one row per \verb{(area_code, year)}:
+A tibble with one row per \verb{(polity_code, year)}:
 \itemize{
-\item \code{area_code}: integer FAOSTAT area code, resolved through
-\link{polity_area_crosswalk} (the FAOSTAT "China" aggregate 351 is dropped).
+\item \code{polity_code}: character year-aware polity code from \code{whep-polities}
+(the FAOSTAT "China" aggregate 351 resolves to no polity and is dropped).
 \item \code{year}: integer.
 \item \code{arable_ha}, \code{permanent_ha}, \code{cropland_ha}: physical land area in hectares.
 \item \code{source}: provenance, \code{"fao"} (>= 1961) or \code{"luh2"} (pre-1961 backcast).
 }
 
-Plus the polity columns below.
+Plus the polity metadata columns below (and a transitional \code{area_code}
+boundary column when reading external FAOSTAT inputs until downstream
+callers flip to \code{polity_code}).
 }
 \description{
 Return FAO's physical land-use split of cropland into \strong{arable land}
 (annual/temporary crops plus their rotational fallow and temporary
 meadows) and \strong{permanent-crop land} (orchards, plantations, vineyards),
-keyed by \verb{(area_code, year)}.
+keyed by \verb{(polity_code, year)} (Policy 11, whep#1674).
 
 whep's other crop-area paths (\code{\link[=get_crop_land_extension]{get_crop_land_extension()}},
 \code{\link[=build_cropgrids_land_extension]{build_cropgrids_land_extension()}}) are all derived from crop \emph{production} /
@@ -74,7 +78,7 @@ spliced onto the FAO 1961 level so the series is continuous
 }
 \details{
 The FAO identity \verb{Cropland = Arable land + Permanent crops} holds in the
-source to rounding for essentially all country-years; \code{permanent_ha} is taken
+source to rounding for essentially all polity-years; \code{permanent_ha} is taken
 as \verb{Cropland - Arable land} (clamped at 0) so \code{arable_ha + permanent_ha}
 reconstructs \code{cropland_ha} exactly wherever FAO reports \code{Arable <= Cropland}.
 Where FAO reports \verb{Arable land} but not \verb{Permanent crops} (924 country-years,
@@ -83,10 +87,10 @@ implies; where it reports \verb{Permanent crops} but not \verb{Arable land} (a f
 coconut atolls) \code{arable_ha} is filled from \verb{Cropland - Permanent crops}.
 
 Pre-1961 backcast: LUH2 annual cropland is \code{c3ann + c4ann + c3nfx}, perennial
-is \code{c3per + c4per}. For each country the perennial fraction and the cropland
+is \code{c3per + c4per}. For each polity the perennial fraction and the cropland
 level are rescaled by their ratio to the LUH2 value at 1961 and multiplied by
 the FAO 1961 perennial fraction and cropland, so both match FAO exactly at the
-1961 splice point and carry LUH2's earlier dynamics backwards. Countries
+1961 splice point and carry LUH2's earlier dynamics backwards. Polities
 without a FAO 1961 anchor receive no backcast.
 }
 \section{Polity columns}{
