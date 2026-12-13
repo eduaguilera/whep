@@ -6,16 +6,37 @@
 \usage{
 get_primary_residues(
   example = FALSE,
+  source = c("production", "pin"),
+  production = NULL,
+  years = NULL,
   cereal_residue = c("ipcc", "ensemble", "ratio", "wirsenius"),
   oil_palm_residue = c("per_product", "per_hectare", "pin"),
   non_cereal_residue = c("ipcc", "ensemble", "ratio", "pin"),
   sugar_cane_residue = c("per_product", "pin", "supplied"),
+  other_residue = c("ensemble", "ratio"),
   sugar_cane_data = NULL
 )
 }
 \arguments{
 \item{example}{If \code{TRUE}, return a small example output without downloading
 remote data. Default is \code{FALSE}.}
+
+\item{source}{Where crop residues come from:
+\itemize{
+\item \code{"production"} (default): computed live from primary crop production and
+harvested area via \code{\link[=build_crop_residues]{build_crop_residues()}} with zero name-keyed joins
+(Policy 5, whep#1676).
+\item \code{"pin"}: read from the legacy frozen 2025 \code{crop_residues} pin for
+sensitivity comparison.
+}}
+
+\item{production}{Optional primary production tibble passed through to
+\code{\link[=build_crop_residues]{build_crop_residues()}} when \code{source = "production"}. When \code{NULL}
+(default), \code{\link[=get_primary_production]{get_primary_production()}} is called. Passing \code{production} with
+\code{source = "pin"} aborts.}
+
+\item{years}{Optional integer vector of calendar years to keep. \code{NULL}
+(default) returns all available years.}
 
 \item{cereal_residue}{How cereal residue is estimated. One of:
 \itemize{
@@ -78,6 +99,11 @@ undone and the ratio re-keyed like every other non-cereal crop.
 
 See the "Sugar cane residue" section.}
 
+\item{other_residue}{How all other primary crops (without an IPCC Table 11.2
+line and not oil palm or sugar cane) are estimated when
+\code{source = "production"}: \code{"ensemble"} (default, matching the soil carbon
+and nitrogen chain) or \code{"ratio"}. Ignored when \code{source = "pin"}.}
+
 \item{sugar_cane_data}{For \code{sugar_cane_residue = "supplied"}, a tibble
 with \code{reporting_polity_code}, \code{year}, \code{residue_dm_t} and \code{source}.
 Supply one nonnegative finite gross field-trash total (tonnes DM) per
@@ -117,13 +143,16 @@ fresh residue times its own residue dry-matter content,
 \code{Residue_kgDM_kgFM} in \link{biomass_coefs}, summed per row. \code{NA} where a
 crop with residue mass carries no such coefficient, so the gap stays
 visible rather than reading as zero.
+\item \code{residue_kgdm_kgfm}: The effective dry-matter content of the row
+(\code{value_dm / value}), so \code{value_dm == value * residue_kgdm_kgfm}.
 \item \code{method_residue}: how the row's residue was estimated: the
 \code{cereal_residue} method for a cereal, the \code{non_cereal_residue} method
 for a non-cereal crop with its own IPCC line,
 \code{"malaysia_nbs_per_product"} or \code{"malaysia_nbs_per_hectare"} for oil
 palm unless \code{oil_palm_residue} is \code{"pin"}; sugar cane uses
 \code{"hassuani_2005_provisional"}, \code{"supplied_gross_dm:<source>"}, or
-\code{"pin"} for its selected method; \code{"pin"} is used for
+\code{"pin"} for its selected method; \code{other_residue} (under
+\code{source = "production"}) or \code{"pin"} (under \code{source = "pin"}) is used for
 every other crop.
 }
 

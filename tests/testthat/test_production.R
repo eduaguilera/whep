@@ -90,6 +90,7 @@ testthat::test_that("get_primary_residues aggregates residues on codes", {
 
   testthat::expect_warning(
     out <- suppressMessages(whep::get_primary_residues(
+      source = "pin",
       non_cereal_residue = "pin"
     )),
     "resolved to no area"
@@ -130,7 +131,10 @@ testthat::test_that("get_primary_residues ignores NA rows within a group", {
       )
   })
 
-  out <- whep::get_primary_residues(non_cereal_residue = "pin")
+  out <- whep::get_primary_residues(
+    source = "pin",
+    non_cereal_residue = "pin"
+  )
 
   spain <- out |> dplyr::filter(area_code == 203L)
   # The valid 100-tonne row must survive; only the NA sibling is ignored.
@@ -167,7 +171,10 @@ testthat::test_that("get_primary_residues converts each crop's residue to DM", {
   straw_rate <- pin_recovery_rate("Pulses", "West Europe")
   other_rate <- pin_recovery_rate("Permanent crops", "West Europe")
 
-  out <- whep::get_primary_residues(non_cereal_residue = "pin")
+  out <- whep::get_primary_residues(
+    source = "pin",
+    non_cereal_residue = "pin"
+  )
 
   straw <- out[out$item_cbs_code_residue == 2105, ]
   testthat::expect_equal(straw$value, 100 / straw_rate)
@@ -197,7 +204,10 @@ testthat::test_that("get_primary_residues keeps a missing DM content visible", {
   })
 
   testthat::expect_warning(
-    out <- whep::get_primary_residues(non_cereal_residue = "pin"),
+    out <- whep::get_primary_residues(
+      source = "pin",
+      non_cereal_residue = "pin"
+    ),
     "no residue dry-matter content"
   )
   # The fresh mass is kept whole; the dry matter is NA, not a silent partial
@@ -215,6 +225,7 @@ testthat::test_that("get_primary_residues aborts without name_biomass", {
   })
   testthat::expect_error(
     suppressMessages(suppressWarnings(whep::get_primary_residues(
+      source = "pin",
       non_cereal_residue = "pin"
     ))),
     "name_biomass"
@@ -227,6 +238,7 @@ testthat::test_that("get_primary_residues keeps unresolved areas visible", {
   })
 
   out <- suppressMessages(suppressWarnings(whep::get_primary_residues(
+    source = "pin",
     non_cereal_residue = "pin"
   )))
 
@@ -259,6 +271,7 @@ testthat::test_that("get_primary_residues resolves a short-form area label", {
   })
 
   out <- suppressMessages(suppressWarnings(whep::get_primary_residues(
+    source = "pin",
     non_cereal_residue = "pin"
   )))
 
@@ -339,6 +352,7 @@ testthat::test_that("get_primary_residues undoes the recovery the pin carries", 
   })
 
   out <- suppressMessages(whep::get_primary_residues(
+    source = "pin",
     non_cereal_residue = "pin"
   ))
 
@@ -373,7 +387,7 @@ testthat::test_that("get_primary_residues refuses a pin row it cannot undo", {
     pin("Unobtainium", 10)
   })
   testthat::expect_error(
-    whep::get_primary_residues(non_cereal_residue = "pin"),
+    whep::get_primary_residues(source = "pin", non_cereal_residue = "pin"),
     class = "whep_residue_pin_recovery"
   )
   # A positive residue where the predecessor's rate is 0: the pin cannot have
@@ -382,14 +396,14 @@ testthat::test_that("get_primary_residues refuses a pin row it cannot undo", {
     pin("Potatoes", 10)
   })
   testthat::expect_error(
-    whep::get_primary_residues(non_cereal_residue = "pin"),
+    whep::get_primary_residues(source = "pin", non_cereal_residue = "pin"),
     class = "whep_residue_pin_recovery"
   )
   local_mocked_bindings(whep_read_file = function(name, ...) {
     dplyr::select(pin("Wheat", 10), -"Item_prod")
   })
   testthat::expect_error(
-    whep::get_primary_residues(non_cereal_residue = "pin"),
+    whep::get_primary_residues(source = "pin", non_cereal_residue = "pin"),
     class = "whep_residue_pin_recovery"
   )
 })
@@ -399,6 +413,164 @@ testthat::test_that("get_primary_residues(example = TRUE) needs no remote", {
 
   testthat::expect_s3_class(out, "tbl_df")
   testthat::expect_true(
-    all(c("year", "area_code", "item_cbs_code_crop", "value") %in% names(out))
+    all(
+      c(
+        "year",
+        "area_code",
+        "item_cbs_code_crop",
+        "item_cbs_code_residue",
+        "value",
+        "value_dm",
+        "residue_kgdm_kgfm",
+        "method_residue"
+      ) %in%
+        names(out)
+    )
+  )
+  testthat::expect_equal(out$value_dm, out$value * out$residue_kgdm_kgfm)
+})
+
+# Default live production source (Policy 5, whep#1676) -------------------------
+
+.live_prod_fixture <- function(geo = c("area_code", "polity_code")) {
+  geo <- rlang::arg_match(geo)
+  rows <- tibble::tribble(
+    ~year, ~area_code, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit,    ~value,
+    2010L, 203L,       "ESP-1800-2025", 15L,             2511L,          "tonnes", 1000,
+    2010L, 203L,       "ESP-1800-2025", 15L,             2511L,          "ha",     400,
+    2010L, 203L,       "ESP-1800-2025", 27L,             2807L,          "tonnes", 67,
+    2010L, 203L,       "ESP-1800-2025", 27L,             2807L,          "ha",     20,
+    2010L, 203L,       "ESP-1800-2025", 236L,            2555L,          "tonnes", 500,
+    2010L, 203L,       "ESP-1800-2025", 236L,            2555L,          "ha",     200,
+    2010L, 203L,       "ESP-1800-2025", 270L,            2558L,          "tonnes", 300,
+    2010L, 203L,       "ESP-1800-2025", 270L,            2558L,          "ha",     100,
+    2010L, 131L,       "MYS-1965-2025", 254L,            254L,           "tonnes", 83090935,
+    2010L, 131L,       "MYS-1965-2025", 254L,            254L,           "ha",     4850000,
+    2010L, 21L,        "BRA-1909-2025", 156L,            2536L,          "tonnes", 10000,
+    2010L, 21L,        "BRA-1909-2025", 156L,            2536L,          "ha",     120,
+    # Processed co-product with zero area must not double-count oil palm residue
+    2010L, 131L,       "MYS-1965-2025", 256L,            2562L,          "tonnes", 1000000,
+    # Grassland row must be excluded
+    2010L, 203L,       "ESP-1800-2025", 3001L,           3000L,          "ha",     5000
+  ) |>
+    dplyr::mutate(live_anim_code = NA_integer_)
+  if (identical(geo, "area_code")) {
+    return(dplyr::select(rows, -"polity_code"))
+  }
+  dplyr::select(rows, -"area_code")
+}
+
+testthat::test_that("get_primary_residues defaults to live production with zero name joins", {
+  prod_area <- .live_prod_fixture("area_code")
+  prod_pol <- .live_prod_fixture("polity_code")
+
+  testthat::local_mocked_bindings(
+    add_area_code = function(...) {
+      cli::cli_abort("name-keyed add_area_code() must not run on live path")
+    },
+    whep_read_file = function(...) {
+      cli::cli_abort("frozen pin must not be read on default production path")
+    }
+  )
+
+  out_area <- whep::get_primary_residues(production = prod_area)
+  out_pol <- whep::get_primary_residues(production = prod_pol)
+
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_true("polity_code" %in% names(out_pol))
+  testthat::expect_true(all(
+    c(
+      "year",
+      "area_code",
+      "reporting_polity_code",
+      "item_cbs_code_crop",
+      "item_cbs_code_residue",
+      "value",
+      "value_dm",
+      "residue_kgdm_kgfm",
+      "method_residue"
+    ) %in%
+      names(out_area)
+  ))
+  # Dry-matter identity holds on every row for both schemas
+  testthat::expect_equal(
+    out_area$value_dm,
+    out_area$value * out_area$residue_kgdm_kgfm
+  )
+  testthat::expect_equal(
+    out_pol$value_dm,
+    out_pol$value * out_pol$residue_kgdm_kgfm
+  )
+  # Native polity_code run matches area_code run identically
+  a_ord <- dplyr::arrange(
+    out_area,
+    .data$reporting_polity_code,
+    .data$item_cbs_code_crop
+  )
+  p_ord <- dplyr::arrange(
+    out_pol,
+    .data$reporting_polity_code,
+    .data$item_cbs_code_crop
+  )
+  testthat::expect_equal(p_ord$value, a_ord$value)
+  testthat::expect_equal(p_ord$value_dm, a_ord$value_dm)
+  testthat::expect_identical(p_ord$method_residue, a_ord$method_residue)
+  # Zero-area co-product (2562 Palm kernels) and grassland (3000) excluded
+  testthat::expect_false(any(out_area$item_cbs_code_crop %in% c(2562L, 3000L)))
+  # CBS destiny split conserves production == feed + other_uses
+  cbs_el <- whep:::.residue_cbs_elements(out_area) |>
+    tidyr::pivot_wider(
+      names_from = "element",
+      values_from = "value",
+      values_fill = 0
+    )
+  testthat::expect_equal(
+    cbs_el$production,
+    cbs_el$feed + cbs_el$other_uses
+  )
+  cbs_el_pol <- whep:::.residue_cbs_elements(out_pol) |>
+    tidyr::pivot_wider(
+      names_from = "element",
+      values_from = "value",
+      values_fill = 0
+    )
+  testthat::expect_equal(
+    cbs_el_pol$production,
+    cbs_el_pol$feed + cbs_el_pol$other_uses
+  )
+})
+
+testthat::test_that("get_primary_residues rejects invalid source and conflicting args", {
+  testthat::expect_error(
+    whep::get_primary_residues(source = "legacy"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::get_primary_residues(
+      source = "pin",
+      production = .live_prod_fixture("area_code")
+    ),
+    class = "whep_residue_unused_production"
+  )
+  testthat::expect_error(
+    whep::get_primary_residues(
+      source = "production",
+      non_cereal_residue = "pin"
+    ),
+    class = "whep_residue_source_conflict"
+  )
+  testthat::expect_error(
+    whep::get_primary_residues(
+      source = "production",
+      oil_palm_residue = "pin"
+    ),
+    class = "whep_residue_source_conflict"
+  )
+  testthat::expect_error(
+    whep::get_primary_residues(
+      source = "production",
+      sugar_cane_residue = "pin"
+    ),
+    class = "whep_residue_source_conflict"
   )
 })

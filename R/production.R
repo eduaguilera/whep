@@ -82,6 +82,18 @@ get_primary_production <- function(years = NULL, example = FALSE) {
 #'
 #' @param example If `TRUE`, return a small example output without downloading
 #'   remote data. Default is `FALSE`.
+#' @param source Where crop residues come from:
+#'   - `"production"` (default): computed live from primary crop production and
+#'     harvested area via [build_crop_residues()] with zero name-keyed joins
+#'     (Policy 5, whep#1676).
+#'   - `"pin"`: read from the legacy frozen 2025 `crop_residues` pin for
+#'     sensitivity comparison.
+#' @param production Optional primary production tibble passed through to
+#'   [build_crop_residues()] when `source = "production"`. When `NULL`
+#'   (default), [get_primary_production()] is called. Passing `production` with
+#'   `source = "pin"` aborts.
+#' @param years Optional integer vector of calendar years to keep. `NULL`
+#'   (default) returns all available years.
 #' @param cereal_residue How cereal residue is estimated. One of:
 #'   - `"ipcc"` (default): the IPCC yield-dependent line, above-ground residue
 #'     dry matter = slope x grain dry-matter yield + intercept, through
@@ -133,6 +145,10 @@ get_primary_production <- function(years = NULL, example = FALSE) {
 #'     undone and the ratio re-keyed like every other non-cereal crop.
 #'
 #'   See the "Sugar cane residue" section.
+#' @param other_residue How all other primary crops (without an IPCC Table 11.2
+#'   line and not oil palm or sugar cane) are estimated when
+#'   `source = "production"`: `"ensemble"` (default, matching the soil carbon
+#'   and nitrogen chain) or `"ratio"`. Ignored when `source = "pin"`.
 #' @param sugar_cane_data For `sugar_cane_residue = "supplied"`, a tibble
 #'   with `reporting_polity_code`, `year`, `residue_dm_t` and `source`.
 #'   Supply one nonnegative finite gross field-trash total (tonnes DM) per
@@ -169,13 +185,16 @@ get_primary_production <- function(years = NULL, example = FALSE) {
 #'    `Residue_kgDM_kgFM` in [biomass_coefs], summed per row. `NA` where a
 #'    crop with residue mass carries no such coefficient, so the gap stays
 #'    visible rather than reading as zero.
+#' - `residue_kgdm_kgfm`: The effective dry-matter content of the row
+#'    (`value_dm / value`), so `value_dm == value * residue_kgdm_kgfm`.
 #' - `method_residue`: how the row's residue was estimated: the
 #'    `cereal_residue` method for a cereal, the `non_cereal_residue` method
 #'    for a non-cereal crop with its own IPCC line,
 #'    `"malaysia_nbs_per_product"` or `"malaysia_nbs_per_hectare"` for oil
 #'    palm unless `oil_palm_residue` is `"pin"`; sugar cane uses
 #'    `"hassuani_2005_provisional"`, `"supplied_gross_dm:<source>"`, or
-#'    `"pin"` for its selected method; `"pin"` is used for
+#'    `"pin"` for its selected method; `other_residue` (under
+#'    `source = "production"`) or `"pin"` (under `source = "pin"`) is used for
 #'    every other crop.
 #'
 #' The pin's residue quantities are fresh matter. Across its crops the ratio of
@@ -429,21 +448,98 @@ get_primary_production <- function(years = NULL, example = FALSE) {
 #' get_primary_residues(example = TRUE)
 get_primary_residues <- function(
   example = FALSE,
+  source = c("production", "pin"),
+  production = NULL,
+  years = NULL,
   cereal_residue = c("ipcc", "ensemble", "ratio", "wirsenius"),
   oil_palm_residue = c("per_product", "per_hectare", "pin"),
   non_cereal_residue = c("ipcc", "ensemble", "ratio", "pin"),
   sugar_cane_residue = c("per_product", "pin", "supplied"),
+  other_residue = c("ensemble", "ratio"),
   sugar_cane_data = NULL
 ) {
+  source <- rlang::arg_match(source)
   cereal_residue <- rlang::arg_match(cereal_residue)
   sugar_cane_residue <- rlang::arg_match(sugar_cane_residue)
   .check_cane_data_method(sugar_cane_residue, sugar_cane_data)
   non_cereal_residue <- rlang::arg_match(non_cereal_residue)
   oil_palm_residue <- rlang::arg_match(oil_palm_residue)
+  other_residue <- rlang::arg_match(other_residue)
+  .check_residue_source_args(
+    source = source,
+    production = production,
+    oil_palm_residue = oil_palm_residue,
+    non_cereal_residue = non_cereal_residue,
+    sugar_cane_residue = sugar_cane_residue
+  )
   if (example) {
     return(.example_get_primary_residues())
   }
+  if (identical(source, "production")) {
+    return(build_crop_residues(
+      production = production,
+      years = years,
+      cereal_residue = cereal_residue,
+      oil_palm_residue = oil_palm_residue,
+      non_cereal_residue = non_cereal_residue,
+      sugar_cane_residue = sugar_cane_residue,
+      other_residue = other_residue,
+      sugar_cane_data = sugar_cane_data
+    ))
+  }
+  .primary_residues_from_pin(
+    years = years,
+    cereal_residue = cereal_residue,
+    oil_palm_residue = oil_palm_residue,
+    non_cereal_residue = non_cereal_residue,
+    sugar_cane_residue = sugar_cane_residue,
+    sugar_cane_data = sugar_cane_data
+  )
+}
 
+.check_residue_source_args <- function(
+  source,
+  production,
+  oil_palm_residue,
+  non_cereal_residue,
+  sugar_cane_residue
+) {
+  if (identical(source, "pin") && !is.null(production)) {
+    cli::cli_abort(
+      "{.arg production} is only used with {.code source = \"production\"}.",
+      class = "whep_residue_unused_production"
+    )
+  }
+  if (identical(source, "production")) {
+    pin_only <- c(
+      oil_palm_residue = oil_palm_residue,
+      non_cereal_residue = non_cereal_residue,
+      sugar_cane_residue = sugar_cane_residue
+    )
+    bad <- names(pin_only)[pin_only == "pin"]
+    if (length(bad) > 0L) {
+      cli::cli_abort(
+        c(
+          "{.val pin} is not available for {.arg {bad}} when
+           {.code source = \"production\"}.",
+          "i" = "Pass {.code source = \"pin\"} for legacy pin sensitivity runs,
+           or select a live estimator."
+        ),
+        class = "whep_residue_source_conflict"
+      )
+    }
+  }
+  invisible(NULL)
+}
+
+.primary_residues_from_pin <- function(
+  years = NULL,
+  cereal_residue = "ipcc",
+  oil_palm_residue = "per_product",
+  non_cereal_residue = "ipcc",
+  sugar_cane_residue = "per_product",
+  sugar_cane_data = NULL
+) {
   # The `crop_residues` pin is predecessor-pipeline output, not a curated
   # input: its `Product` rows equal the `primary_prod` pin's tonnes to the last
   # digit, and its `Residue` rows are the RECOVERED residue of the
@@ -464,7 +560,7 @@ get_primary_residues <- function(
     add_area_code(name_column = "area") |>
     .residue_area_from_polity()
   products <- dplyr::filter(pin, product_residue == "Product")
-  pin |>
+  out <- pin |>
     dplyr::filter(product_residue == "Residue") |>
     .warn_residues_no_area() |>
     .residue_gross_from_recovered() |>
@@ -506,6 +602,7 @@ get_primary_residues <- function(
       )
     ) |>
     dplyr::filter(value > 0) |>
+    dplyr::mutate(residue_kgdm_kgfm = .data$value_dm / .data$value) |>
     dplyr::select(
       year,
       area_code,
@@ -513,9 +610,11 @@ get_primary_residues <- function(
       item_cbs_code_residue,
       value,
       value_dm,
+      residue_kgdm_kgfm,
       method_residue
     ) |>
     .add_reporting_polity_columns()
+  .filter_years(out, years)
 }
 
 # Resolve a residue area label the NAME join could not, through the polity the
