@@ -1,14 +1,13 @@
-# Two cells, one bucket, one handover. Cell A is the old territory, cell B is
-# annexed in year 3. Cropland grows 10% a year in A and is flat in B, so the
-# only step in the series is the map changing, and the two boundary rules give
-# visibly different answers.
+# Two cells, two polities, one handover. Cell A is held by OLD (years 1-2),
+# and NEW holds cells A and B (years 3-4). Cropland grows 10% a year in A and
+# is flat in B.
 .two_cell_polity_areas <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~polity_code,
-    1L, 1L, "OLD",
-    2L, 1L, "OLD",
-    3L, 1L, "NEW",
-    4L, 1L, "NEW"
+    ~year, ~polity_code,
+    1L, "OLD",
+    2L, "OLD",
+    3L, "NEW",
+    4L, "NEW"
   ) |>
     data.table::as.data.table()
 }
@@ -71,94 +70,120 @@
 
 test_that("each year is measured inside that year's own polygon", {
   plain <- .two_cell_land("level_step")
+  expect_false("area_code" %in% names(plain))
   # Years 1-2 see cell A only (1.0, 1.1 Mha); years 3-4 see both
   # (1.21 + 0.5, 1.331 + 0.5).
   expect_equal(plain$Cropland, c(1, 1.1, 1.71, 1.831), tolerance = 1e-9)
+  expect_equal(plain$polity_code, c("OLD", "OLD", "NEW", "NEW"))
 })
 
 test_that("the boundary rule keeps growth inside one polygon", {
-  # Without the rule, the year-3 ratio is 1.71 / 1.1 = 1.5545: a 55% jump that
-  # is all map, and `fill_proxy_growth()` would compound it down the whole
-  # back-cast. With it, year 2 is re-measured inside the INCOMING polygon
-  # (1.1 + 0.5 = 1.6) and the ratio is 1.71 / 1.6 = 1.0687, which is the real
-  # growth of the land plus the flat annexed cell.
-  plain <- .two_cell_land("level_step")
-  relinked <- .two_cell_land("relink")
+  # Polity OLD spans years 1-4 on cell A; neighbour NEW overlaps cell A starting
+  # in year 3, halving OLD's cell share. Relinking re-measures year 2 under
+  # year 3's partition so the overlap step is removed.
+  pols <- tibble::tribble(
+    ~year, ~polity_code,
+    1L, "OLD",
+    2L, "OLD",
+    3L, "OLD",
+    3L, "NEW",
+    4L, "OLD",
+    4L, "NEW"
+  ) |>
+    data.table::as.data.table()
 
-  expect_equal(plain$Cropland[3] / plain$Cropland[2], 1.5545, tolerance = 1e-4)
-  expect_equal(
-    relinked$Cropland[3] / relinked$Cropland[2],
-    1.06875,
-    tolerance = 1e-4
+  plain <- build_historical_land_areas(
+    years = 1:4,
+    boundary_step = "level_step",
+    data = list(
+      polity_areas = pols,
+      cover = .two_cell_cover(),
+      cell_areas = .two_cell_areas()
+    )
   )
-  # The last year is the anchor and is identical under both rules; every
-  # earlier year is lifted by exactly the step the rule removed. Year 2
-  # becomes the 1.6 it measures inside the incoming polygon, and year 1
-  # follows it down the real 10% growth of cell A: 1.6 / 1.1.
-  expect_equal(dplyr::last(relinked$Cropland), dplyr::last(plain$Cropland))
+  relinked <- build_historical_land_areas(
+    years = 1:4,
+    boundary_step = "relink",
+    data = list(
+      polity_areas = pols,
+      cover = .two_cell_cover(),
+      cell_areas = .two_cell_areas()
+    )
+  )
+
+  expect_false("area_code" %in% names(relinked))
+  old_plain <- dplyr::filter(plain, .data$polity_code == "OLD")
+  old_relink <- dplyr::filter(relinked, .data$polity_code == "OLD")
   expect_equal(
-    relinked$Cropland,
-    c(1.6 / 1.1, 1.6, 1.71, 1.831),
+    old_plain$Cropland,
+    c(1, 1.1, 1.21 / 2, 1.331 / 2),
+    tolerance = 1e-9
+  )
+  # Year 2 re-measured under year 3's partition is 1.1 / 2; ratio is 1.1.
+  expect_equal(
+    dplyr::last(old_relink$Cropland),
+    dplyr::last(old_plain$Cropland)
+  )
+  expect_equal(
+    old_relink$Cropland,
+    c(1, 1.1, 1.21, 1.331) / 2,
     tolerance = 1e-9
   )
 })
 
 test_that("a cell's land is shared between the polygons that cover it", {
-  # Both polities cover cell A in year 3; each gets half of it, and the bucket
-  # holding both sees the cell once.
+  # Both polities cover cell A in year 3; each gets half of it.
   shared <- whep:::.land_in_polygons(
     .two_cell_areas()[year == 3L, .(lon, lat, land_use, area_ha)],
-    data.table::data.table(
-      area_code = c(1L, 2L),
-      polity_code = c("OLD", "NEW")
-    ),
+    data.table::data.table(polity_code = c("OLD", "NEW")),
     .two_cell_cover()
   )
+  expect_false("area_code" %in% names(shared))
   expect_equal(
-    shared[area_code == 2L & land_use == "cropland"]$land_mha,
+    shared[polity_code == "NEW" & land_use == "cropland"]$land_mha,
     1.21 / 2 + 0.5,
     tolerance = 1e-9
   )
   expect_equal(
-    shared[area_code == 1L & land_use == "cropland"]$land_mha,
+    shared[polity_code == "OLD" & land_use == "cropland"]$land_mha,
     1.21 / 2,
     tolerance = 1e-9
   )
 })
 
 test_that("an unmeasurable year cuts off only the years before it", {
-  # Four polities reachable from a reporting area have no polygon, so a bucket
-  # can lose one year in the middle of its chain. Accumulating the chain from
-  # the front would make that one hole NA the bucket's whole 1850-1961 series;
+  # A polity can lose one year in the middle of its chain. Accumulating the
+  # chain from the front would make that one hole NA the whole series;
   # accumulating from the end stops it at the break.
   measured <- data.table::data.table(
-    area_code = 1L,
+    polity_code = "OLD",
     land_use = "cropland",
     year = 1:4,
     land_now = c(1, NA, 3, 4),
     land_next = c(1, NA, 3, 4)
   )
   linked <- whep:::.chain_link_land(measured, "relink")
+  expect_false("area_code" %in% names(linked))
   expect_equal(linked$Cropland, c(NA, NA, 3, 4))
 })
 
-test_that("a residual polity standing in for several buckets is dropped", {
+test_that("out-of-span and unmapped polity rows are dropped", {
   resolved <- tibble::tribble(
-    ~year, ~area_code, ~polity_code, ~mapping_status,
-    1L, 1L, "OWN", "matched",
-    1L, 2L, "ROW", "matched",
-    1L, 3L, "ROW", "matched",
-    1L, 4L, "LATER", "out_of_span"
+    ~year, ~polity_code, ~mapping_status,
+    1L, "OWN", "matched",
+    1L, "LATER", "out_of_span",
+    1L, "NONE", "unmapped"
   ) |>
     data.table::as.data.table()
   kept <- whep:::.keep_measurable_polities(resolved)
-  expect_equal(kept$area_code, 1L)
+  expect_false("area_code" %in% names(kept))
+  expect_equal(kept$polity_code, "OWN")
 })
 
 test_that("a polity with no polycell is named, not silently dropped", {
   expect_warning(
     whep:::.warn_land_without_polycell(
-      data.table::data.table(year = 1L, area_code = 7L, polity_code = "GONE"),
+      data.table::data.table(year = 1L, polity_code = "GONE"),
       data.table::data.table(polity_code = "OTHER", lon = 0, lat = 0, frac = 1)
     ),
     "GONE"
@@ -285,16 +310,26 @@ test_that("an unknown boundary rule aborts", {
   )
 })
 
+test_that("data$polity_areas without polity_code aborts loudly", {
+  expect_error(
+    build_historical_land_areas(
+      years = 1:2,
+      data = list(
+        polity_areas = tibble::tibble(year = 1:2, area_code = 1L),
+        cover = .two_cell_cover(),
+        cell_areas = .two_cell_areas()
+      )
+    ),
+    "polity_code"
+  )
+})
+
 # A pin label is checked against the CURRENT `whep::polities`, not against a
 # hardcoded vocabulary, so these stay true across the next snapshot re-sync.
 # Everything they read is package data: no pin, no network (whep#905).
 .hist_land_pin_rows <- function(years = 1900L) {
-  suppressMessages(whep:::.polity_area_by_year(years)) |>
+  whep:::.polities_by_year(years) |>
     tibble::as_tibble() |>
-    dplyr::summarise(
-      polity_code = paste(sort(unique(polity_code)), collapse = "; "),
-      .by = c("year", "area_code")
-    ) |>
     utils::head(4)
 }
 
@@ -315,14 +350,12 @@ test_that("a retired polity code in the pin is named", {
   )
 })
 
-test_that("a bucket-year resolving to another polity today is named", {
-  # The label is swapped for a code that IS live, so `retired` stays empty and
-  # the moved-label branch is the only thing that can fire.
-  stale <- .hist_land_pin_rows()
-  other <- setdiff(whep::polities$polity_code, stale$polity_code)[1]
-  stale$polity_code[1] <- other
+test_that("a polity-year outside its live span is named", {
+  # ETH-1952-1993 exists in whep::polities, so `retired` stays empty and
+  # the moved-polities branch is the only thing that can fire at year 1900.
+  stale <- tibble::tibble(year = 1900L, polity_code = "ETH-1952-1993")
   expect_length(whep:::.hist_land_retired_codes(stale$polity_code), 0)
-  expect_equal(nrow(whep:::.hist_land_moved_labels(stale, 1900L)), 1)
+  expect_equal(nrow(whep:::.hist_land_moved_polities(stale, 1900L)), 1)
   expect_warning(
     whep:::.warn_stale_hist_land(stale, 1900L),
     "resolve to a different polity today"
@@ -330,8 +363,6 @@ test_that("a bucket-year resolving to another polity today is named", {
 })
 
 test_that("an unlabelled row is not read as drift", {
-  # 87 rows of the shipped pin carry no label; they are unmeasurable buckets,
-  # not evidence of a snapshot change.
   na_only <- .hist_land_pin_rows()
   na_only$polity_code <- NA_character_
   expect_silent(whep:::.warn_stale_hist_land(na_only, 1900L))
@@ -347,132 +378,6 @@ test_that("a pin with no polity_code column says so instead of passing", {
   )
 })
 
-# -- Pure polity_code-only execution & parity (Policy 11 / whep#1674) ----------
-
-test_that("build_historical_land_areas runs natively on polity_code without area_code", {
-  polity_only <- tibble::tribble(
-    ~year, ~polity_code,
-    1L, "OLD",
-    2L, "OLD",
-    3L, "NEW",
-    4L, "NEW"
-  ) |>
-    data.table::as.data.table()
-
-  res <- build_historical_land_areas(
-    years = 1:4,
-    boundary_step = "level_step",
-    data = list(
-      polity_areas = polity_only,
-      cover = .two_cell_cover(),
-      cell_areas = .two_cell_areas()
-    )
-  )
-  legacy <- .two_cell_land("level_step")
-
-  expect_false("area_code" %in% names(res))
-  expect_equal(
-    names(res),
-    c("year", "polity_code", "Cropland", "Pasture", "agriland")
-  )
-  # Policy 1 invariant: NEW begins in year 3 and is never fabricated in year 2.
-  expect_equal(nrow(res), 4L)
-  expect_equal(res$polity_code, c("OLD", "OLD", "NEW", "NEW"))
-  expect_equal(res$Cropland, legacy$Cropland, tolerance = 1e-12)
-  expect_equal(res$Pasture, legacy$Pasture, tolerance = 1e-12)
-  expect_equal(res$agriland, res$Cropland + res$Pasture, tolerance = 1e-12)
-})
-
-test_that("polity_code relink removes a neighbour-overlap step without area_code", {
-  # Polity A spans years 1-4 on cell A; neighbour B overlaps cell A starting
-  # in year 3, halving A's cell share. Relinking removes that map step.
-  pols <- tibble::tribble(
-    ~year, ~polity_code,
-    1L, "OLD",
-    2L, "OLD",
-    3L, "OLD",
-    3L, "NEW",
-    4L, "OLD",
-    4L, "NEW"
-  ) |>
-    data.table::as.data.table()
-
-  plain <- build_historical_land_areas(
-    years = 1:4,
-    boundary_step = "level_step",
-    data = list(
-      polity_areas = pols,
-      cover = .two_cell_cover(),
-      cell_areas = .two_cell_areas()
-    )
-  )
-  relinked <- build_historical_land_areas(
-    years = 1:4,
-    boundary_step = "relink",
-    data = list(
-      polity_areas = pols,
-      cover = .two_cell_cover(),
-      cell_areas = .two_cell_areas()
-    )
-  )
-
-  expect_false("area_code" %in% names(relinked))
-  old_plain <- dplyr::filter(plain, .data$polity_code == "OLD")
-  old_relink <- dplyr::filter(relinked, .data$polity_code == "OLD")
-  expect_equal(
-    old_plain$Cropland,
-    c(1, 1.1, 1.21 / 2, 1.331 / 2),
-    tolerance = 1e-9
-  )
-  # Year 2 re-measured under year 3's partition is 1.1 / 2; ratio is 1.1.
-  expect_equal(
-    old_relink$Cropland,
-    c(1, 1.1, 1.21, 1.331) / 2,
-    tolerance = 1e-9
-  )
-})
-
-test_that(".land_in_polygons, .chain_link_land, and .keep_measurable_polities work without area_code", {
-  shared <- whep:::.land_in_polygons(
-    .two_cell_areas()[year == 3L, .(lon, lat, land_use, area_ha)],
-    data.table::data.table(polity_code = c("OLD", "NEW")),
-    .two_cell_cover()
-  )
-  expect_false("area_code" %in% names(shared))
-  expect_equal(
-    shared[polity_code == "NEW" & land_use == "cropland"]$land_mha,
-    1.21 / 2 + 0.5,
-    tolerance = 1e-9
-  )
-  expect_equal(
-    shared[polity_code == "OLD" & land_use == "cropland"]$land_mha,
-    1.21 / 2,
-    tolerance = 1e-9
-  )
-
-  measured <- data.table::data.table(
-    polity_code = "OLD",
-    land_use = "cropland",
-    year = 1:4,
-    land_now = c(1, NA, 3, 4),
-    land_next = c(1, NA, 3, 4)
-  )
-  linked <- whep:::.chain_link_land(measured, "relink")
-  expect_false("area_code" %in% names(linked))
-  expect_equal(linked$Cropland, c(NA, NA, 3, 4))
-
-  resolved <- tibble::tribble(
-    ~year, ~polity_code, ~mapping_status,
-    1L, "OWN", "matched",
-    1L, "LATER", "out_of_span",
-    1L, "NONE", "unmapped"
-  ) |>
-    data.table::as.data.table()
-  kept <- whep:::.keep_measurable_polities(resolved)
-  expect_false("area_code" %in% names(kept))
-  expect_equal(kept$polity_code, "OWN")
-})
-
 test_that(".polities_by_year reads real validity spans without fabricating pre-1961 polities", {
   p1900 <- whep:::.polities_by_year(1900L)
   expect_equal(names(p1900), c("year", "polity_code"))
@@ -486,26 +391,4 @@ test_that(".polities_by_year reads real validity spans without fabricating pre-1
 
   p1920 <- whep:::.polities_by_year(1920L)
   expect_false("PAK-1937-1947" %in% p1920$polity_code)
-})
-
-test_that(".warn_stale_hist_land validates polity_code-only tables without area_code", {
-  valid <- whep:::.polities_by_year(1900L) |>
-    tibble::as_tibble() |>
-    utils::head(4)
-  expect_silent(whep:::.warn_stale_hist_land(valid, 1900L))
-
-  retired <- valid
-  retired$polity_code[1] <- "ZZZ-1234-5678"
-  expect_warning(whep:::.warn_stale_hist_land(retired, 1900L), "different")
-
-  out_of_span <- tibble::tibble(year = 1900L, polity_code = "ETH-1952-1993")
-  expect_length(whep:::.hist_land_retired_codes(out_of_span$polity_code), 0L)
-  expect_equal(
-    nrow(whep:::.hist_land_moved_labels(out_of_span, 1900L)),
-    1L
-  )
-  expect_warning(
-    whep:::.warn_stale_hist_land(out_of_span, 1900L),
-    "resolve to a different polity today"
-  )
 })

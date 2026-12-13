@@ -1,5 +1,8 @@
-.fake_production <- function(years = 2000:2001, area_codes = c(206L, 208L)) {
-  tidyr::expand_grid(year = years, area_code = area_codes) |>
+.fake_production <- function(
+  years = 2000:2001,
+  polity_codes = c("ESP-1800-2025", "FRA-1871-2025")
+) {
+  tidyr::expand_grid(year = years, polity_code = polity_codes) |>
     dplyr::mutate(item_prod_code = 15L, value = 1)
 }
 
@@ -84,14 +87,16 @@ test_that("the fingerprint refuses an empty or NA digest set", {
   )
 })
 
-test_that("the table digest tracks columns and the area_code domain", {
+test_that("the table digest tracks columns and the polity_code domain", {
   base <- .fake_production()
   expect_identical(
     whep:::.prod_cache_table_digest(base),
     whep:::.prod_cache_table_digest(dplyr::arrange(base, dplyr::desc(year)))
   )
-  # The whep#628 case: pre-polity codes 276/277 instead of 206.
-  old_model <- .fake_production(area_codes = c(276L, 277L))
+  # The whep#628 case: split Sudan/South Sudan instead of combined bucket.
+  old_model <- .fake_production(
+    polity_codes = c("SDN-2011-2025", "SSD-2011-2025")
+  )
   expect_false(identical(
     whep:::.prod_cache_table_digest(base),
     whep:::.prod_cache_table_digest(old_model)
@@ -102,10 +107,17 @@ test_that("the table digest tracks columns and the area_code domain", {
   ))
 })
 
-test_that("the table digest aborts without an area_code column", {
+test_that("the table digest aborts without a polity_code column", {
   expect_error(
     whep:::.prod_cache_table_digest(tibble::tibble(year = 2000L)),
-    "area_code"
+    "polity_code"
+  )
+  expect_error(
+    whep:::.prod_cache_table_digest(tibble::tibble(
+      year = 2000L,
+      area_code = 203L
+    )),
+    "polity_code"
   )
 })
 
@@ -147,9 +159,12 @@ test_that("a cache not covering the requested years is stale", {
   )
 })
 
-test_that("an area-model change invalidates a year-covering cache", {
-  # The whep#657 defect: same year span, older area vocabulary.
-  old <- .fake_production(years = 1961:2020, area_codes = c(276L, 277L))
+test_that("a polity-model change invalidates a year-covering cache", {
+  # The whep#657 defect: same year span, older polity vocabulary.
+  old <- .fake_production(
+    years = 1961:2020,
+    polity_codes = c("SDN-2011-2025", "SSD-2011-2025")
+  )
   meta <- whep:::.prod_cache_meta(old, "fp-june")
   expect_null(
     whep:::.prod_cache_stale_reason(meta, 2020, "fp-june", old)
@@ -163,7 +178,10 @@ test_that("an area-model change invalidates a year-covering cache", {
 test_that("a cache whose table no longer matches its sidecar is stale", {
   prod <- .fake_production(years = 2000:2001)
   meta <- whep:::.prod_cache_meta(prod, "fp1")
-  swapped <- .fake_production(years = 2000:2001, area_codes = c(276L, 277L))
+  swapped <- .fake_production(
+    years = 2000:2001,
+    polity_codes = c("SDN-2011-2025", "SSD-2011-2025")
+  )
   expect_match(
     whep:::.prod_cache_stale_reason(meta, 2000:2001, "fp1", swapped),
     "no longer matches its recorded schema"
@@ -172,52 +190,8 @@ test_that("a cache whose table no longer matches its sidecar is stale", {
 
 # Policy 11: pure polity_code operation (#1674) ------------------------------
 
-.fake_polity_production <- function(
-  years = 2000:2001,
-  polity_codes = c("ESP-1800-2025", "FRA-1871-2025")
-) {
-  tidyr::expand_grid(year = years, polity_code = polity_codes) |>
-    dplyr::mutate(item_prod_code = 15L, value = 1)
-}
-
-test_that("cache digest, meta, and staleness work on pure polity_code tables", {
-  base <- .fake_polity_production(years = 1999:2005)
-  expect_false("area_code" %in% names(base))
-  expect_identical(
-    whep:::.prod_cache_table_digest(base),
-    whep:::.prod_cache_table_digest(dplyr::arrange(base, dplyr::desc(year)))
-  )
-
-  changed_polities <- .fake_polity_production(
-    years = 1999:2005,
-    polity_codes = c("SDN-2011-2025", "SSD-2011-2025")
-  )
-  expect_false(identical(
-    whep:::.prod_cache_table_digest(base),
-    whep:::.prod_cache_table_digest(changed_polities)
-  ))
-
-  meta <- whep:::.prod_cache_meta(base, "fp-polity")
-  expect_null(
-    whep:::.prod_cache_stale_reason(meta, 2000:2001, "fp-polity", base)
-  )
-  expect_match(
-    whep:::.prod_cache_stale_reason(
-      meta,
-      2000:2001,
-      "fp-polity",
-      changed_polities
-    ),
-    "no longer matches its recorded schema"
-  )
-
-  # reporting_polity_code-only cached tables also digest without area_code.
+test_that("cache digest supports reporting_polity_code without area_code", {
+  base <- .fake_production(years = 1999:2005)
   rpc <- dplyr::rename(base, reporting_polity_code = "polity_code")
   expect_type(whep:::.prod_cache_table_digest(rpc), "character")
-
-  # Missing both polity_code and area_code aborts naming both.
-  expect_error(
-    whep:::.prod_cache_table_digest(tibble::tibble(year = 2000L)),
-    "polity_code.*area_code"
-  )
 })

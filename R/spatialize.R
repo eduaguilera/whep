@@ -261,8 +261,8 @@
 #' @examples
 #' # Minimal example with toy data
 #' country_areas <- tibble::tribble(
-#'   ~year, ~area_code, ~item_prod_code, ~harvested_area_ha,
-#'   2000L, 1L, 15L, 1000
+#'   ~year, ~polity_code, ~item_prod_code, ~harvested_area_ha,
+#'   2000L, "ARM-1991-2025", 15L, 1000
 #' )
 #' crop_patterns <- tibble::tribble(
 #'   ~lon, ~lat, ~item_prod_code, ~harvest_fraction,
@@ -275,9 +275,9 @@
 #'   0.75, 50.25, 2000L, 500
 #' )
 #' country_grid <- tibble::tribble(
-#'   ~lon, ~lat, ~area_code, ~cell_area_frac,
-#'   0.25, 50.25, 1L, 1,
-#'   0.75, 50.25, 1L, 1
+#'   ~lon, ~lat, ~polity_code, ~cell_area_frac,
+#'   0.25, 50.25, "ARM-1991-2025", 1,
+#'   0.75, 50.25, "ARM-1991-2025", 1
 #' )
 #' build_gridded_landuse(
 #'   country_areas, crop_patterns, gridded_cropland, country_grid,
@@ -2131,8 +2131,7 @@ build_gridded_landuse <- function(
 # is a sum of non-negative terms, exactly zero only if every term is zero, so
 # `> 0` is a sound test on that shape -- it is a sum, not a difference.
 .country_mean_yield <- function(cell_yields) {
-  geo_key <- .spatial_geo_key(cell_yields)
-  needed <- c(geo_key, "item_prod_code", "yield_t_ha", "harvest_fraction")
+  needed <- c("polity_code", "item_prod_code", "yield_t_ha", "harvest_fraction")
   absent_cols <- needed[!rlang::has_name(cell_yields, needed)]
   if (length(absent_cols) > 0L) {
     cli::cli_abort(
@@ -2141,28 +2140,14 @@ build_gridded_landuse <- function(
     )
   }
   .warn_patternless_yield_cells(cell_yields)
-  weighted <- dplyr::mutate(
-    cell_yields,
-    weight = dplyr::coalesce(.data$harvest_fraction, 0)
-  )
-  grouped <- if (geo_key == "polity_code") {
+  cell_yields |>
+    dplyr::mutate(weight = dplyr::coalesce(.data$harvest_fraction, 0)) |>
     dplyr::summarise(
-      weighted,
       weight_total = sum(.data$weight, na.rm = TRUE),
       weighted_yield = sum(.data$yield_t_ha * .data$weight, na.rm = TRUE),
       unweighted_yield = mean(.data$yield_t_ha, na.rm = TRUE),
-      .by = dplyr::all_of(c(geo_key, "item_prod_code"))
-    )
-  } else {
-    dplyr::summarise(
-      weighted,
-      weight_total = sum(.data$weight, na.rm = TRUE),
-      weighted_yield = sum(.data$yield_t_ha * .data$weight, na.rm = TRUE),
-      unweighted_yield = mean(.data$yield_t_ha, na.rm = TRUE),
-      .by = c("area_code", "item_prod_code")
-    )
-  }
-  grouped |>
+      .by = c("polity_code", "item_prod_code")
+    ) |>
     dplyr::mutate(
       country_mean = dplyr::if_else(
         .data$weight_total > 0,
@@ -2170,11 +2155,7 @@ build_gridded_landuse <- function(
         .data$unweighted_yield
       )
     ) |>
-    dplyr::select(dplyr::all_of(c(
-      geo_key,
-      "item_prod_code",
-      "country_mean"
-    ))) |>
+    dplyr::select("polity_code", "item_prod_code", "country_mean") |>
     dplyr::filter(.data$country_mean > 0)
 }
 

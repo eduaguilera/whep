@@ -35,7 +35,7 @@ Ethiopia's 1850 comes back to 3.24 Mha -- within 0.6\% of the present-day
 figure this method exists to replace (whep#761).}
 
 \item{data}{Named list of pre-loaded inputs bypassing the readers, for tests:
-\code{polity_areas} (\code{year}, \code{area_code}, \code{polity_code}), \code{support} (a
+\code{polity_areas} (\code{year}, \code{polity_code}), \code{support} (a
 \code{\link[=read_polycell_support]{read_polycell_support()}} table), \code{cover} (\code{polity_code}, \code{lon}, \code{lat},
 \code{frac}, which is \code{support} already reduced to one weight per cell) and
 \code{cell_areas} (\code{year}, \code{lon}, \code{lat}, \code{land_use}, \code{area_ha}). Each falls back
@@ -45,18 +45,14 @@ to its reader when absent.}
 data. Defaults to \code{FALSE}.}
 }
 \value{
-A tibble with columns \code{year}, \code{area_code}, \code{polity_code},
-\code{Cropland}, \code{Pasture} and \code{agriland}. \code{area_code} is the
-\code{polity_area_code} aggregation bucket, the same key \code{.read_land_areas()}
-emits, so the result is a drop-in for it at the back-cast seam.
-\code{polity_code} names the territory each year was measured on, and is
-semicolon-separated where a bucket holds more than one polity in a year.
+A tibble with columns \code{year}, \code{polity_code}, \code{Cropland}, \code{Pasture}
+and \code{agriland}, measured natively on each polity's polygon in each year.
 }
 \description{
 Emit the land table the pre-1962 production back-cast consumes -- \code{year},
-\code{area_code}, \code{Cropland}, \code{Pasture} and \code{agriland}, all in Mha -- with the
-hectares summed from gridded LUH2 inside the polygon of the polity that
-\code{area_code} resolved to in that year, instead of inside present-day borders.
+\code{polity_code}, \code{Cropland}, \code{Pasture} and \code{agriland}, all in Mha -- with the
+hectares summed from gridded LUH2 inside each polity's own polygon in that
+year, instead of inside present-day borders.
 
 The cell-by-polity intersection is not measured here: it is read from the
 polycell support table (\code{\link[=read_polycell_support]{read_polycell_support()}}), which is that
