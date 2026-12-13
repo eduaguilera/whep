@@ -43,53 +43,51 @@
     data.table::setDT(df)
   }
   dt <- df
-  bridge <- .iso3_area_code_bridge()
-
-  dt <- merge(
-    dt,
-    bridge,
-    by.x = "area_code",
-    by.y = "iso3c",
-    all.x = TRUE,
-    sort = FALSE
+  has_year <- "year" %in% names(dt)
+  if (has_year && !is.integer(dt$year)) {
+    dt[, year := as.integer(year)]
+  }
+  bridge <- .iso3_area_code_bridge(
+    years = if (has_year) unique(dt$year) else NULL
   )
+
+  dt <- if (has_year) {
+    merge(
+      dt,
+      bridge,
+      by.x = c("area_code", "year"),
+      by.y = c("iso3c", "year"),
+      all.x = TRUE,
+      sort = FALSE
+    )
+  } else {
+    merge(
+      dt,
+      bridge,
+      by.x = "area_code",
+      by.y = "iso3c",
+      all.x = TRUE,
+      sort = FALSE
+    )
+  }
   dt[, area_code := NULL]
   data.table::setnames(dt, "area_code_fao", "area_code")
   dt
 }
 
-# One FAOSTAT `area_code` per ISO3, with the tie broken on the polities
-# database rather than on row order. See `.iso3_to_fao_area_code()`.
-.iso3_area_code_bridge <- function() {
-  bridge <- .current_area_lookup(include_unmapped = FALSE)[
-    !is.na(area_iso3c),
-    .(
-      iso3c = area_iso3c,
-      area_code_fao = area_code,
-      is_canonical = !is.na(polity_area_code) & area_code == polity_area_code
-    )
-  ]
-  bridge <- unique(bridge)
-  # Keep the canonical rows for an ISO3 when it has any, all of them otherwise.
-  bridge[, keep := if (any(is_canonical)) is_canonical else TRUE, by = "iso3c"]
-  bridge <- bridge[keep == TRUE][, c("is_canonical", "keep") := NULL]
-
-  ambiguous <- sort(unique(bridge$iso3c[duplicated(bridge$iso3c)]))
-  if (length(ambiguous) > 0L) {
-    cli::cli_abort(
-      c(
-        "Cannot map {length(ambiguous)} ISO3 code{?s} to one FAOSTAT area.",
-        x = "Still ambiguous after the canonical-area rule: {.val {ambiguous}}.",
-        i = paste(
-          "Give the intended reporting area a matching",
-          "{.field polity_area_code} in the polities database, rather than",
-          "letting row order decide."
-        )
-      ),
-      class = "whep_ambiguous_iso3_area"
-    )
-  }
-  bridge
+# One FAOSTAT `area_code` per ISO3 (or `(iso3c, year)` when `years` is given),
+# delegated to the unified year-aware bridge `.iso3_year_area_bridge()`.
+.iso3_area_code_bridge <- function(years = NULL) {
+  bridge <- .iso3_year_area_bridge(
+    years = years,
+    crosswalk = .current_area_lookup(include_unmapped = FALSE),
+    code_col = "area_code",
+    include_unmapped = FALSE,
+    prefer_canonical = TRUE
+  )
+  out <- data.table::as.data.table(bridge)
+  data.table::setnames(out, "area_code", "area_code_fao")
+  out
 }
 
 # -- Reading helpers -----------------------------------------------------------

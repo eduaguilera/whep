@@ -383,3 +383,28 @@ testthat::test_that("a renamed grassland state is refused, not emptied", {
     c(5e6, 6e6)
   )
 })
+
+
+testthat::test_that(".luh2_bridge_iso3c is year-aware and conserves pre-split SSD under un-fold (#680)", {
+  skip_if_not_installed("withr")
+  withr::local_options(whep.unfold_predecessor_bucket = "all")
+
+  # With a year column: SDN and SSD both land on 206 through 2011, then split
+  # onto 276 and 277 from 2012 onward.
+  dated <- data.table::data.table(
+    iso3c = c("SDN", "SSD", "SDN", "SSD"),
+    year = c(2011L, 2011L, 2012L, 2012L),
+    Area_Mha = c(20, 5, 20, 5)
+  )
+  res <- suppressWarnings(whep:::.luh2_bridge_iso3c(dated))
+  res <- res[order(res$year, res$iso3c), ]
+  testthat::expect_equal(res$area_code, c(206L, 206L, 276L, 277L))
+
+  # Without a year column (e.g. SPAM in .ryr_spam_totals): maps to live areas.
+  undated <- data.table::data.table(iso3c = c("SDN", "SSD"))
+  res_live <- suppressWarnings(whep:::.luh2_bridge_iso3c(undated))
+  testthat::expect_equal(
+    res_live$area_code[match(c("SDN", "SSD"), res_live$iso3c)],
+    c(276L, 277L)
+  )
+})

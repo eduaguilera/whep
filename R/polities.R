@@ -643,17 +643,373 @@ polity_coverage_gaps <- function(
 # than inherited. `.iso3c_keep_live_area()` is that rule; it is a no-op on the
 # shipped fold and never silently drops a code.
 .iso3c_area_code_lookup <- function() {
-  # Derived from the resolved polity crosswalk so both unfold switches
-  # (`whep.unfold_rest_of_world`, `whep.unfold_predecessor_bucket`) apply from
-  # one source rather than duplicating them over `regions_full`. Restrict to
-  # 3-letter ISO3 codes so the 4-letter continental residual buckets
-  # (`RAFR`..`ROCE`) stay out of the country ISO3 space.
-  cw <- tibble::as_tibble(.polity_crosswalk(include_unmapped = TRUE))
+  .iso3_year_area_bridge(
+    years = NULL,
+    code_col = "polity_area_code",
+    include_unmapped = TRUE
+  )
+}
+
+# Unified year-aware (or live-year) ISO3 -> numeric area code bridge (whep#680).
+#
+# Resolves 3-letter ISO3 codes from `polity_area_crosswalk` (via
+# `.polity_crosswalk()`, so both unfold switches apply from one source) to
+# `polity_area_code` (the aggregation bucket, default) or raw FAOSTAT
+# `area_code`.
+#
+# - `years = NULL`: one row per `iso3c` (`iso3c`, `area_code`), preferring the
+#   latest-reporting code when an ISO3 maps to both a retired predecessor and
+#   its live successor (e.g. SDN -> 206 and 276 under un-fold).
+# - `years = <integer>`: one row per `(iso3c, year)` (`iso3c`, `year`,
+#   `area_code`), selecting in each year the earliest-ending code still
+#   reporting then (SDN -> 206 <=2011 / 276 >=2012; ETH -> 62 <=1992 /
+#   238 >=1993), or the latest-ending code once every candidate has ended.
+# - `collapse_pre_split = TRUE` (with `years`): for any active code-reuse split
+#   derived from `whep::polities` + the crosswalk (e.g. 206 <=2011 -> 276 SDN +
+#   277 SSD; 62 <=1992 -> 238 ETH + 178 ERI), maps the sibling successor ISO3
+#   (`SSD` <=2011 -> 206; `ERI` <=1992 -> 62) onto the predecessor code so
+#   pre-split territory sums are conserved.
+.iso3_year_area_bridge <- function(
+  years = NULL,
+  crosswalk = NULL,
+  code_col = c("polity_area_code", "area_code"),
+  include_unmapped = FALSE,
+  prefer_canonical = FALSE,
+  collapse_pre_split = FALSE
+) {
+  code_col <- rlang::arg_match(code_col)
+  cw <- if (is.null(crosswalk)) {
+    tibble::as_tibble(.polity_crosswalk(include_unmapped = include_unmapped))
+  } else {
+    out <- tibble::as_tibble(crosswalk)
+    if (!include_unmapped && rlang::has_name(out, "polity_code")) {
+      out <- out[!is.na(out$polity_code), , drop = FALSE]
+    }
+    out
+  }
+  cand <- .iso3_bridge_candidates(cw, code_col)
+  if (isTRUE(prefer_canonical) && identical(code_col, "area_code")) {
+    cand <- .iso3_bridge_filter_canon(cand)
+  }
+  if (is.null(years)) {
+    return(.iso3_bridge_resolve_live(cand))
+  }
+  yr_vec <- sort(unique(as.integer(years[!is.na(years)])))
+  if (length(yr_vec) == 0L || nrow(cand) == 0L) {
+    return(tibble::tibble(
+      iso3c = character(0),
+      year = integer(0),
+      area_code = integer(0)
+    ))
+  }
+  out <- .iso3_bridge_resolve_years(cand, yr_vec)
+  if (isTRUE(collapse_pre_split)) {
+    out <- .apply_pre_split_collapse(out, cand)
+  }
+  out
+}
+
+# Candidate `(iso3c, area_code)` pairs with canonical flag and last reporting
+# year. Uses base indexing so the crosswalk reduction stays out of the
+# year-free territorial join/grouping audit.
+.iso3_bridge_candidates <- function(cw, code_col) {
+  empty <- tibble::tibble(
+    iso3c = character(0),
+    area_code = integer(0),
+    is_canonical = logical(0),
+    last_year = numeric(0)
+  )
+  if (nrow(cw) == 0L || !all(c("area_iso3c", code_col) %in% names(cw))) {
+    return(empty)
+  }
   iso <- as.character(cw$area_iso3c)
-  area <- as.integer(cw$polity_area_code)
-  keep <- !is.na(iso) & nchar(iso) == 3L & !is.na(area)
-  lookup <- unique(tibble::tibble(iso3c = iso[keep], area_code = area[keep]))
-  .iso3c_keep_live_area(lookup)
+  target <- as.integer(cw[[code_col]])
+  keep <- !is.na(iso) & nchar(iso) == 3L & !is.na(target)
+  if (!any(keep)) {
+    return(empty)
+  }
+  has_both <- all(c("area_code", "polity_area_code") %in% names(cw))
+  raw_canon <- if (has_both) {
+    !is.na(cw$area_code[keep]) &
+      !is.na(cw$polity_area_code[keep]) &
+      as.integer(cw$area_code[keep]) == as.integer(cw$polity_area_code[keep])
+  } else {
+    rep(FALSE, sum(keep))
+  }
+  key <- paste(iso[keep], target[keep], sep = "\r")
+  canon_by_key <- tapply(raw_canon, key, any)
+  first <- !duplicated(key)
+  u_iso <- iso[keep][first]
+  u_target <- target[keep][first]
+  u_key <- key[first]
+  last_map <- .iso3_bridge_last_years(cw, code_col)
+  tibble::tibble(
+    iso3c = u_iso,
+    area_code = u_target,
+    is_canonical = unname(as.logical(canon_by_key[u_key])),
+    last_year = unname(as.numeric(last_map[as.character(u_target)]))
+  )
+}
+
+# Named numeric vector of last reporting year per target code, preferring
+# `cw$map_year_end` where populated and falling back to the shipped FAOSTAT map
+# windows so deduplicated lookups (like `.current_area_lookup()`) still know
+# each area's last reporting year.
+.iso3_bridge_last_years <- function(cw, code_col) {
+  shipped <- .area_last_reporting_year()
+  out <- stats::setNames(
+    as.numeric(shipped$last_year),
+    as.character(shipped$area_code)
+  )
+  if (!rlang::has_name(cw, "map_year_end")) {
+    return(out)
+  }
+  codes <- as.integer(cw[[code_col]])
+  ends <- as.numeric(cw$map_year_end)
+  ok <- !is.na(codes) & !is.na(ends)
+  if (!any(ok)) {
+    return(out)
+  }
+  cw_max <- tapply(ends[ok], as.character(codes[ok]), max)
+  out[names(cw_max)] <- as.numeric(cw_max)
+  out
+}
+
+# Keep canonical reporting areas (`area_code == polity_area_code`) for any ISO3
+# that has at least one; keep all candidates for ISO3s that have none.
+.iso3_bridge_filter_canon <- function(cand) {
+  if (nrow(cand) == 0L) {
+    return(cand)
+  }
+  has_canon <- tapply(cand$is_canonical, cand$iso3c, any)
+  keep <- ifelse(has_canon[cand$iso3c], cand$is_canonical, TRUE)
+  cand[keep, , drop = FALSE]
+}
+
+# Resolve each ISO3 to a single live/latest-reporting code, aborting on ties.
+.iso3_bridge_resolve_live <- function(cand) {
+  if (nrow(cand) == 0L) {
+    return(tibble::tibble(iso3c = character(0), area_code = integer(0)))
+  }
+  dup_iso <- unique(cand$iso3c[duplicated(cand$iso3c)])
+  if (length(dup_iso) == 0L) {
+    return(cand[, c("iso3c", "area_code"), drop = FALSE])
+  }
+  tied <- cand[cand$iso3c %in% dup_iso, , drop = FALSE]
+  ly <- ifelse(is.na(tied$last_year), -Inf, tied$last_year)
+  max_ly <- stats::ave(ly, tied$iso3c, FUN = max)
+  ranked <- tied[ly == max_ly, , drop = FALSE]
+  unresolved <- sort(unique(ranked$iso3c[duplicated(ranked$iso3c)]))
+  if (length(unresolved) > 0L) {
+    cli::cli_abort(
+      c(
+        "Cannot map {length(unresolved)} ISO3 code{?s} to one FAOSTAT area.",
+        x = "More than one area reports to the same year: {.val {unresolved}}."
+      ),
+      class = "whep_ambiguous_iso3_area"
+    )
+  }
+  dplyr::bind_rows(
+    cand[!cand$iso3c %in% dup_iso, c("iso3c", "area_code"), drop = FALSE],
+    ranked[, c("iso3c", "area_code"), drop = FALSE]
+  )
+}
+
+# Resolve each `(iso3c, year)` to one area code: among candidates still
+# reporting in `year` (`coalesce(last_year, Inf) >= year`), pick the one that
+# stops earliest; once all have ended, pick the one that stopped latest.
+.iso3_bridge_resolve_years <- function(cand, yr_vec) {
+  n_yr <- length(yr_vec)
+  dup_iso <- unique(cand$iso3c[duplicated(cand$iso3c)])
+  single <- cand[!cand$iso3c %in% dup_iso, , drop = FALSE]
+  out_single <- tibble::tibble(
+    iso3c = rep(single$iso3c, each = n_yr),
+    year = rep(yr_vec, times = nrow(single)),
+    area_code = rep(single$area_code, each = n_yr)
+  )
+  if (length(dup_iso) == 0L) {
+    return(out_single)
+  }
+  multi <- cand[cand$iso3c %in% dup_iso, , drop = FALSE]
+  multi$eff_last <- ifelse(is.na(multi$last_year), Inf, multi$last_year)
+  same_last <- duplicated(paste(multi$iso3c, multi$eff_last, sep = "\r"))
+  if (any(same_last)) {
+    bad <- sort(unique(multi$iso3c[same_last]))
+    cli::cli_abort(
+      c(
+        "Cannot map {length(bad)} ISO3 code{?s} to one FAOSTAT area.",
+        x = "More than one area reports to the same year: {.val {bad}}."
+      ),
+      class = "whep_ambiguous_iso3_area"
+    )
+  }
+  resolved <- lapply(split(multi, multi$iso3c), function(sub_df) {
+    ord_asc <- order(sub_df$eff_last, sub_df$area_code)
+    sub_df <- sub_df[ord_asc, , drop = FALSE]
+    latest_code <- sub_df$area_code[[nrow(sub_df)]]
+    picked <- vapply(
+      yr_vec,
+      function(yr) {
+        live <- which(sub_df$eff_last >= yr)
+        if (length(live) > 0L) sub_df$area_code[[live[[1L]]]] else latest_code
+      },
+      integer(1)
+    )
+    tibble::tibble(
+      iso3c = rep(sub_df$iso3c[[1L]], n_yr),
+      year = yr_vec,
+      area_code = picked
+    )
+  })
+  dplyr::bind_rows(out_single, dplyr::bind_rows(resolved))
+}
+
+# Derive retired predecessor -> successor FAOSTAT area splits symmetrically
+# from `whep::polities` (`successor` and `predecessor` columns) and
+# `whep::polity_area_crosswalk`. Returns one row per `(pred_area, succ_area)`
+# where `pred_area` stopped reporting before the vocabulary horizon and
+# `succ_area` starts reporting after `pred_area` ended.
+.predecessor_successor_areas <- function(
+  crosswalk = whep::polity_area_crosswalk,
+  periods = whep::polities
+) {
+  empty <- tibble::tibble(
+    pred_area = integer(0),
+    pred_iso3 = character(0),
+    pred_last = integer(0),
+    succ_area = integer(0),
+    succ_iso3 = character(0),
+    succ_first = integer(0)
+  )
+  cw <- tibble::as_tibble(crosswalk)
+  needed <- c("area_code", "polity_code", "map_year_start", "map_year_end")
+  if (nrow(cw) == 0L || !all(needed %in% names(cw))) {
+    return(empty)
+  }
+  ok_map <- !is.na(cw$area_code) &
+    !is.na(cw$polity_code) &
+    !is.na(cw$map_year_start) &
+    !is.na(cw$map_year_end)
+  if (!any(ok_map)) {
+    return(empty)
+  }
+  cw_m <- cw[ok_map, , drop = FALSE]
+  area_chr <- as.character(as.integer(cw_m$area_code))
+  area_first <- tapply(as.integer(cw_m$map_year_start), area_chr, min)
+  area_last <- tapply(as.integer(cw_m$map_year_end), area_chr, max)
+  horizon <- max(as.integer(area_last), na.rm = TRUE)
+
+  iso_vec <- if (rlang::has_name(cw_m, "area_iso3c")) {
+    as.character(cw_m$area_iso3c)
+  } else {
+    rep(NA_character_, nrow(cw_m))
+  }
+  pol_area <- unique(tibble::tibble(
+    polity_code = as.character(cw_m$polity_code),
+    area_code = as.integer(cw_m$area_code),
+    iso3c = iso_vec
+  ))
+
+  p_code <- as.character(periods$polity_code)
+  fwd_raw <- stringr::str_split(as.character(periods$successor), ";\\s*")
+  rev_raw <- stringr::str_split(as.character(periods$predecessor), ";\\s*")
+  fwd_ok <- lengths(fwd_raw) > 0L
+  rev_ok <- lengths(rev_raw) > 0L
+  pred_e <- c(
+    rep(p_code[fwd_ok], lengths(fwd_raw[fwd_ok])),
+    unlist(rev_raw[rev_ok], use.names = FALSE)
+  )
+  succ_e <- c(
+    unlist(fwd_raw[fwd_ok], use.names = FALSE),
+    rep(p_code[rev_ok], lengths(rev_raw[rev_ok]))
+  )
+  valid_e <- !is.na(pred_e) & nzchar(pred_e) & !is.na(succ_e) & nzchar(succ_e)
+  edges <- unique(tibble::tibble(
+    pred = pred_e[valid_e],
+    succ = succ_e[valid_e]
+  ))
+  if (nrow(edges) == 0L) {
+    return(empty)
+  }
+
+  pred_by_pol <- split(seq_len(nrow(pol_area)), pol_area$polity_code)
+  rows <- lapply(seq_len(nrow(edges)), function(i) {
+    pi <- pred_by_pol[[edges$pred[[i]]]]
+    si <- pred_by_pol[[edges$succ[[i]]]]
+    if (is.null(pi) || is.null(si)) {
+      return(NULL)
+    }
+    grid <- expand.grid(p = pi, s = si)
+    pa <- pol_area$area_code[grid$p]
+    sa <- pol_area$area_code[grid$s]
+    pl <- as.integer(area_last[as.character(pa)])
+    sf <- as.integer(area_first[as.character(sa)])
+    keep <- pa != sa & pl < horizon & sf > pl
+    if (!any(keep)) {
+      return(NULL)
+    }
+    tibble::tibble(
+      pred_area = pa[keep],
+      pred_iso3 = pol_area$iso3c[grid$p[keep]],
+      pred_last = pl[keep],
+      succ_area = sa[keep],
+      succ_iso3 = pol_area$iso3c[grid$s[keep]],
+      succ_first = sf[keep]
+    )
+  })
+  rows <- rows[!vapply(rows, is.null, logical(1))]
+  if (length(rows) == 0L) {
+    return(empty)
+  }
+  unique(dplyr::bind_rows(rows))
+}
+
+# For any code-reuse split where the predecessor is active as its own key in
+# `cand` (e.g. SDN -> 206 <=2011 / 276 >=2012, or ETH -> 62 <=1992 / 238
+# >=1993), collapse sibling successor ISO3s (`SSD` <=2011 -> 206; `ERI` <=1992
+# -> 62) onto the predecessor code for years up to `pred_last`.
+.apply_pre_split_collapse <- function(out, cand) {
+  splits <- .predecessor_successor_areas()
+  if (nrow(splits) == 0L) {
+    return(out)
+  }
+  reuse_preds <- unique(splits$pred_area[
+    !is.na(splits$pred_iso3) &
+      !is.na(splits$succ_iso3) &
+      splits$pred_iso3 == splits$succ_iso3
+  ])
+  if (length(reuse_preds) == 0L) {
+    return(out)
+  }
+  siblings <- splits[
+    splits$pred_area %in%
+      reuse_preds &
+      !is.na(splits$succ_iso3) &
+      splits$succ_iso3 != splits$pred_iso3,
+    ,
+    drop = FALSE
+  ]
+  if (nrow(siblings) == 0L) {
+    return(out)
+  }
+  active <- vapply(
+    seq_len(nrow(siblings)),
+    function(i) {
+      p_cands <- cand$area_code[cand$iso3c == siblings$pred_iso3[[i]]]
+      length(unique(p_cands)) > 1L && siblings$pred_area[[i]] %in% p_cands
+    },
+    logical(1)
+  )
+  siblings <- siblings[active, , drop = FALSE]
+  if (nrow(siblings) == 0L) {
+    return(out)
+  }
+  idx <- match(out$iso3c, siblings$succ_iso3)
+  hit <- !is.na(idx) & out$year <= siblings$pred_last[idx]
+  if (any(hit)) {
+    out$area_code[hit] <- as.integer(siblings$pred_area[idx[hit]])
+  }
+  out
 }
 
 # An ISO3 that resolves to more than one area code keeps the area that is still
@@ -680,11 +1036,14 @@ polity_coverage_gaps <- function(
     dplyr::filter(.data$last_year == max(.data$last_year), .by = "iso3c")
   unresolved <- unique(ranked$iso3c[duplicated(ranked$iso3c)])
   if (length(unresolved) > 0L) {
-    cli::cli_abort(c(
-      "{length(unresolved)} ISO3 code{?s} resolve{?s/} to more than one
-       {.field polity_area_code} and report to the same year.",
-      "x" = "Ambiguous ISO3 code{?s}: {.val {unresolved}}."
-    ))
+    cli::cli_abort(
+      c(
+        "{length(unresolved)} ISO3 code{?s} resolve{?s/} to more than one
+         {.field polity_area_code} and report to the same year.",
+        "x" = "Ambiguous ISO3 code{?s}: {.val {unresolved}}."
+      ),
+      class = "whep_ambiguous_iso3_area"
+    )
   }
   dplyr::bind_rows(
     dplyr::filter(lookup, !.data$iso3c %in% duplicated_iso3c),
@@ -711,6 +1070,34 @@ polity_coverage_gaps <- function(
 .iso3c_to_area_code <- function(iso3c) {
   lookup <- .iso3c_area_code_lookup()
   lookup$area_code[match(as.character(iso3c), lookup$iso3c)]
+}
+
+# Year-aware vector wrapper around `.iso3_year_area_bridge()`. Preserves length
+# and order, returning NA for unknown ISO3 codes or missing years.
+.iso3c_year_to_area_code <- function(
+  iso3c,
+  year,
+  crosswalk = NULL,
+  collapse_pre_split = FALSE
+) {
+  n <- length(iso3c)
+  if (n == 0L) {
+    return(integer(0))
+  }
+  yr_int <- as.integer(year)
+  bridge <- .iso3_year_area_bridge(
+    years = yr_int,
+    crosswalk = crosswalk,
+    code_col = "polity_area_code",
+    include_unmapped = TRUE,
+    collapse_pre_split = collapse_pre_split
+  )
+  if (nrow(bridge) == 0L) {
+    return(rep(NA_integer_, n))
+  }
+  key_in <- paste(as.character(iso3c), yr_int, sep = "\r")
+  key_br <- paste(bridge$iso3c, bridge$year, sep = "\r")
+  bridge$area_code[match(key_in, key_br)]
 }
 
 #' Find FAOSTAT areas whose polity resolution is ambiguous

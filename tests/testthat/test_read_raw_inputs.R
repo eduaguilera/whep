@@ -995,3 +995,27 @@ test_that(".extract_fao elements = keeps exactly the full extraction's rows", {
   # The paddy row is dropped in favour of the milled one either way.
   expect_equal(prod[item_cbs_code == 2807L, value], 70)
 })
+
+
+test_that(".iso3_area_code_bridge and .iso3_to_fao_area_code work under un-fold (#680)", {
+  skip_if_not_installed("withr")
+  withr::local_options(whep.unfold_predecessor_bucket = "all")
+
+  # Live bridge must not abort with whep_ambiguous_iso3_area when 206 and 276
+  # are both canonical.
+  live <- suppressWarnings(whep:::.iso3_area_code_bridge())
+  expect_false(anyDuplicated(live$iso3c) > 0L)
+  expect_equal(live$area_code_fao[live$iso3c == "SDN"], 276L)
+  expect_equal(live$area_code_fao[live$iso3c == "SSD"], 277L)
+  expect_equal(live$area_code_fao[live$iso3c == "ETH"], 238L)
+
+  # Year-aware stamping resolves SDN 2011 -> 206 and SDN 2012 -> 276.
+  dt <- data.table::data.table(
+    area_code = c("SDN", "SDN", "SSD", "ESP"),
+    year = c(2011L, 2012L, 2012L, 2012L),
+    value = c(1, 2, 3, 4)
+  )
+  out <- suppressWarnings(whep:::.iso3_to_fao_area_code(dt))
+  out <- out[order(out$value), ]
+  expect_equal(out$area_code, c(206L, 276L, 277L, 203L))
+})

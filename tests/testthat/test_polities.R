@@ -1993,3 +1993,66 @@ testthat::test_that("polity conflict helpers return tibbles", {
     "tbl_df"
   )
 })
+
+
+# ---- Unified year-aware ISO3 bridge (whep#680) ------------------------------
+
+testthat::test_that(".iso3_year_area_bridge resolves SDN and ETH year-aware without aborting", {
+  skip_if_not_installed("withr")
+  withr::local_options(whep.unfold_predecessor_bucket = "all")
+
+  # Raw FAOSTAT area_code space: SDN 2011->206, 2012->276; ETH 1992->62, 1993->238
+  raw_br <- suppressWarnings(whep:::.iso3_year_area_bridge(
+    years = c(1992L, 1993L, 2011L, 2012L),
+    code_col = "area_code",
+    collapse_pre_split = TRUE
+  ))
+  pick <- function(df, iso, yr) {
+    df$area_code[df$iso3c == iso & df$year == yr]
+  }
+  testthat::expect_equal(pick(raw_br, "SDN", 2011L), 206L)
+  testthat::expect_equal(pick(raw_br, "SDN", 2012L), 276L)
+  testthat::expect_equal(pick(raw_br, "SSD", 2011L), 206L)
+  testthat::expect_equal(pick(raw_br, "SSD", 2012L), 277L)
+  testthat::expect_equal(pick(raw_br, "ETH", 1992L), 62L)
+  testthat::expect_equal(pick(raw_br, "ETH", 1993L), 238L)
+  testthat::expect_equal(pick(raw_br, "ERI", 1992L), 62L)
+  testthat::expect_equal(pick(raw_br, "ERI", 1993L), 178L)
+
+  # polity_area_code space under whep.unfold_predecessor_bucket = "all"
+  pol_br <- suppressWarnings(whep:::.iso3_year_area_bridge(
+    years = c(2011L, 2012L),
+    code_col = "polity_area_code",
+    collapse_pre_split = TRUE
+  ))
+  testthat::expect_equal(pick(pol_br, "SDN", 2011L), 206L)
+  testthat::expect_equal(pick(pol_br, "SDN", 2012L), 276L)
+  testthat::expect_equal(pick(pol_br, "SSD", 2011L), 206L)
+  testthat::expect_equal(pick(pol_br, "SSD", 2012L), 277L)
+
+  # Live (years = NULL) mode resolves to the current successor without aborting
+  live_br <- suppressWarnings(whep:::.iso3_year_area_bridge(
+    years = NULL,
+    code_col = "polity_area_code"
+  ))
+  testthat::expect_equal(live_br$area_code[live_br$iso3c == "SDN"], 276L)
+  testthat::expect_equal(live_br$area_code[live_br$iso3c == "SSD"], 277L)
+  testthat::expect_equal(live_br$area_code[live_br$iso3c == "ETH"], 238L)
+  testthat::expect_false(anyDuplicated(live_br$iso3c) > 0L)
+})
+
+testthat::test_that(".iso3_year_area_bridge aborts when two areas tie on last_year", {
+  tied_cw <- tibble::tribble(
+    ~area_code, ~area_iso3c, ~polity_area_code, ~polity_code,     ~map_year_end,
+    900L,       "XXX",       900L,              "XXX-2000-2025",  2024L,
+    901L,       "XXX",       901L,              "YYY-2000-2025",  2024L
+  )
+  testthat::expect_error(
+    whep:::.iso3_year_area_bridge(years = NULL, crosswalk = tied_cw),
+    class = "whep_ambiguous_iso3_area"
+  )
+  testthat::expect_error(
+    whep:::.iso3_year_area_bridge(years = 2020L, crosswalk = tied_cw),
+    class = "whep_ambiguous_iso3_area"
+  )
+})

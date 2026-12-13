@@ -178,10 +178,20 @@
 # aggregation bucket. Taking it from the member row instead gave bucket 206 two
 # labels ("Sudan (former)" and "South Sudan") in the same year.
 .resolve_hist_trade_polities <- function(dt) {
-  area_bridge <- .iso3_area_code_bridge()
+  dt <- data.table::copy(data.table::as.data.table(dt))
+  if (!is.integer(dt$year)) {
+    dt[, year := as.integer(year)]
+  }
+  area_bridge <- .iso3_area_code_bridge(years = unique(dt$year))
   data.table::setnames(area_bridge, "area_code_fao", "area_code")
 
-  out <- merge(dt, area_bridge, by = "iso3c", all.x = TRUE, sort = FALSE)
+  out <- merge(
+    dt,
+    area_bridge,
+    by = c("iso3c", "year"),
+    all.x = TRUE,
+    sort = FALSE
+  )
   out <- .add_polity_columns_dt(
     out,
     code_col = "area_code",
@@ -414,9 +424,15 @@
   if (nrow(dt) == 0L) {
     return(empty)
   }
-  bridge <- .iso3_area_code_bridge()
-  data.table::setnames(bridge, "area_code_fao", "area_code")
-  dt <- merge(dt, bridge, by = "area_code", sort = FALSE)
+  if (!is.integer(dt$year)) {
+    dt[, year := as.integer(year)]
+  }
+  bridge <- data.table::as.data.table(.iso3_year_area_bridge(
+    years = unique(dt$year),
+    code_col = "polity_area_code",
+    include_unmapped = FALSE
+  ))
+  dt <- merge(dt, bridge, by = c("area_code", "year"), sort = FALSE)
   dt[,
     .(reporter_max = max(value, na.rm = TRUE)),
     by = c("iso3c", "item_code_trade", "element")

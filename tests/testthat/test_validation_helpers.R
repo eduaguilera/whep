@@ -269,3 +269,22 @@ test_that("the ambiguous-bucket abort names every clashing code (#621)", {
   )
   testthat::expect_match(conditionMessage(cnd1), "folds area 41")
 })
+
+
+test_that(".fabio_area_bridge resolves SDN without many-to-many error under un-fold (#680)", {
+  skip_if_not_installed("withr")
+  withr::local_options(whep.unfold_predecessor_bucket = "all")
+
+  cw_unfolded <- suppressWarnings(whep:::.polity_crosswalk(
+    include_unmapped = TRUE
+  ))
+  bridge <- suppressWarnings(whep:::.fabio_area_bridge(
+    .fabio_regions_fixture(),
+    whep_area_codes = c(1L, 276L, 277L, 999L),
+    crosswalk = cw_unfolded
+  ))
+  sdn <- dplyr::filter(bridge, .data$side == "fabio", .data$area_code == 276L)
+  ssd <- dplyr::filter(bridge, .data$side == "fabio", .data$area_code == 277L)
+  testthat::expect_equal(sdn$compare_area_code, 276L)
+  testthat::expect_equal(ssd$compare_area_code, 277L)
+})
