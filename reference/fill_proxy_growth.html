@@ -62,7 +62,8 @@ interpolation for small gaps.</p>
 <span>  value_smooth_window <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  proxy_smooth_window <span class="op">=</span> <span class="fl">1</span>,</span>
 <span>  output_format <span class="op">=</span> <span class="st">"clean"</span>,</span>
-<span>  verbose <span class="op">=</span> <span class="cn">TRUE</span></span>
+<span>  verbose <span class="op">=</span> <span class="cn">TRUE</span>,</span>
+<span>  max_jump <span class="op">=</span> <span class="cn">Inf</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -104,13 +105,18 @@ by specified column during aggregation.</p></li>
 
 
 <dt id="arg-max-gap">max_gap<a class="anchor" aria-label="anchor" href="#arg-max-gap"></a></dt>
-<dd><p>Numeric. Maximum gap size to fill using growth method.
-Default: Inf.</p></dd>
+<dd><p>Numeric. Maximum calendar-year gap span to fill. For interior
+gaps, measured as missing calendar years strictly between the two
+bracketing anchors (<code>(t_next - t_prev) - 1</code>); for leading and trailing
+gaps, measured as calendar years from the anchor to the furthest missing
+observation (<code>t_next - t_start</code> or <code>t_end - t_prev</code>). On an annual panel
+this equals the missing-row count. Default: <code>Inf</code>.</p></dd>
 
 
 <dt id="arg-max-gap-linear">max_gap_linear<a class="anchor" aria-label="anchor" href="#arg-max-gap-linear"></a></dt>
-<dd><p>Numeric. Maximum gap size for linear interpolation
-fallback. Default: 3.</p></dd>
+<dd><p>Numeric. Maximum calendar-year span for linear
+interpolation of interior gaps, measured on the same calendar-year scale
+as <code>max_gap</code>. Default: <code>3</code>.</p></dd>
 
 
 <dt id="arg-fill-scope">fill_scope<a class="anchor" aria-label="anchor" href="#arg-fill-scope"></a></dt>
@@ -138,12 +144,19 @@ Default: "clean".</p></dd>
 <dt id="arg-verbose">verbose<a class="anchor" aria-label="anchor" href="#arg-verbose"></a></dt>
 <dd><p>Logical. Print progress messages. Default: TRUE.</p></dd>
 
+
+<dt id="arg-max-jump">max_jump<a class="anchor" aria-label="anchor" href="#arg-max-jump"></a></dt>
+<dd><p>Numeric. Maximum allowed multiplicative ratio
+(<code>max(v1 / v0, v0 / v1)</code>) across an interior gap's bracketing anchors and
+per single proxy growth step (<code>max(1 + g, 1 / (1 + g))</code>). Must be <code>&gt;= 1</code>
+(or <code>Inf</code>). Default: <code>Inf</code> (no limit).</p></dd>
+
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A data frame with filled values. If output_format = "clean", returns
-original columns with updated value_col and added source column. If
-"detailed", includes all intermediate columns.</p>
+    <p>A tibble with filled values. If <code>output_format = "clean"</code>, returns
+original columns with updated <code>value_col</code> and added source column. If
+<code>"detailed"</code>, includes all intermediate columns.</p>
     </div>
     <div class="section level2">
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>

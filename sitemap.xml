@@ -292,6 +292,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/hwsd_texture_usda.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/image_gnm_leaching_factors.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/image_gnm_runoff_factors.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/impute_series.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/impute_whep_panel.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/index.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/indirect_n2o_ef.html</loc></url>
@@ -402,6 +403,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/read_cru_climate.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/read_emep_deposition.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/read_fbs_population.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/read_flag_reliability.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/read_glaciated_areas.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/read_glw_density.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/read_glwd_water.html</loc></url>
@@ -410,6 +412,8 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/read_hwsd_topsoil_soc.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/read_hyde_population.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/read_image_gnm_runoff.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/read_imputation_catalogue.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/read_imputation_methods.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/read_level_country_grid.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/read_lpjml_crop_cover.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/read_lpjml_grass_productivity.html</loc></url>
@@ -430,6 +434,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/read_soil_ph.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/read_soil_texture_fao.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/read_spam_yields.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/read_structural_zeros.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/read_wpp_population.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/reconcile_admin_allocation.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/reconcile_balance_block.html</loc></url>
@@ -452,6 +457,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/run_typology_sensitivity.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/seam_gate.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/seam_gate_tolerances.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/select_headline.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/sjos_levels.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/smil_2001_synthetic_n_global.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/soc_crop_group.html</loc></url>
@@ -466,7 +472,6 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/soil_hydraulic_by_texture.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/som_ranges.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/spatialize_country_n_to_crops.html</loc></url>
-<url><loc>https://eduaguilera.github.io/whep/reference/splice_panel_series.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/splice_panel_sources.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/split_manure_management.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/split_regime_yield.html</loc></url>
@@ -477,6 +482,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/temperature_adjustment.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/uncertainty_ranges.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/unit_cropland_extent.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/validate_imputation_registries.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/validate_national_trade.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/validate_national_trade_raw.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/whep-package.html</loc></url>

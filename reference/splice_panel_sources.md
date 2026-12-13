@@ -1,13 +1,13 @@
 # Splice historical and modern panel data sources across an overlap window
 
 Combines an older source (`old_data`) and a newer source (`new_data`)
-over `c(.by, time_col)` by measuring overlap agreement per `.by` group.
-When the overlap has at least `min_overlap` observations and its ratio
-coefficient of variation does not exceed `max_ratio_cv`, pre-overlap
-rows from `old_data` are linked via `"ratio"`, `"interp"`, or
-`"difference"` (`"linked"`). Otherwise the seam is left unadjusted
-(`"seam_unlinked"`). Structural splice uncertainty
-(`abs(val_ratio - val_interp)`) is reported on pre-overlap rows.
+keyed on `c(.by, time_col)` across a multi-year overlap window using
+`"ratio"`, `"interp"`, or `"difference"` splicing. Enforces overlap
+count and stability tolerances (`min_overlap`, `max_ratio_cv`,
+`max_ratio_spread`, `max_diff_rel_sd`), records explicit seam metadata
+(`seam_year`, `seam_jump_log`, `splice_status`, `splice_spread`), keeps
+anchor-source observations untouched, and optionally propagates
+log-scale splice uncertainty (`include_uncertainty = FALSE` by default).
 
 ## Usage
 
@@ -17,8 +17,9 @@ splice_panel_sources(
   new_data,
   value_col,
   time_col = year,
-  .by = NULL,
+  .by = "polity_code",
   method = c("ratio", "interp", "difference"),
+  include_uncertainty = FALSE,
   options = list()
 )
 ```
@@ -35,73 +36,119 @@ splice_panel_sources(
 
 - value_col:
 
-  Unquoted column name of the numeric value column present in both
-  `old_data` and `new_data`.
+  Numeric value column present in both `old_data` and `new_data`
+  (unquoted or string).
 
 - time_col:
 
-  Unquoted column name of the integer year column. Default: `year`.
+  Integer-valued time index column (unquoted or string). Default:
+  `year`.
 
 - .by:
 
-  Optional character vector of grouping columns present in both inputs.
-  Default: `NULL`.
+  Optional character vector of grouping columns identifying series in
+  both inputs. Default: `"polity_code"`.
 
 - method:
 
-  Character scalar specifying the splicing rule. One of `"ratio"`
-  (default), `"interp"`, or `"difference"`.
+  Character scalar naming the splicing rule. One of `"ratio"` (default),
+  `"interp"`, or `"difference"`.
+
+- include_uncertainty:
+
+  Logical scalar; if `FALSE` (default), omits uncertainty columns. If
+  `TRUE`, appends `imputation_status`, `value_sd_log`, `value_lower`,
+  and `value_upper`.
 
 - options:
 
-  Named list of splicing options:
+  Named list of splicing options. Recognised entries:
 
-  - `min_overlap`: Integer minimum number of overlapping observations
-    needed to link a seam. Default: `3L`.
+  - `min_overlap`: Positive integer minimum overlapping years required
+    to link a seam. Default: `3L`.
+
+  - `overlap_years`: Optional integer vector restricting which overlap
+    years calibrate the splice factor. Default: `NULL` (all overlap
+    years).
 
   - `max_ratio_cv`: Positive numeric maximum allowed coefficient of
-    variation of `new / old` ratios across the overlap window. Default:
-    `0.25`.
+    variation (`sd / mean`) of overlap ratios for `"ratio"` and
+    `"interp"`. Default: `0.25`.
+
+  - `max_ratio_spread`: Numeric scalar `>= 1` capping
+    `max(ratio) / min(ratio)` across overlap ratios. Default: `Inf`.
+
+  - `max_diff_rel_sd`: Positive numeric maximum allowed relative SD of
+    overlap differences (`sd(diff) / mean(|anchor|)`) for
+    `"difference"`. Default: `0.25`.
+
+  - `ratio_estimator`: Estimator for the pooled overlap ratio. One of
+    `"geometric"` (default), `"median"`, or `"ratio_of_sums"`.
+
+  - `diff_estimator`: Estimator for the pooled overlap difference. One
+    of `"mean"` (default) or `"median"`.
+
+  - `ratio_bounds`: Length-2 numeric vector `c(min, max)` clamping the
+    pooled overlap ratio (`0 <= min < max`). Default: `c(0, Inf)`.
+
+  - `anchor`: Reference source whose observed level is kept untouched.
+    One of `"new"` (default) or `"old"`.
+
+  - `benchmark_year`: Optional integer benchmark year held fixed under
+    `method = "interp"`. Default: `NULL` (earliest pre-overlap year when
+    `anchor = "new"`, latest post-overlap year when `anchor = "old"`).
+
+  - `sd_col`: Optional numeric column name of log-scale observation SDs
+    in `old_data` and/or `new_data` for uncertainty propagation.
+    Default: `NULL`.
+
+  - `flag_col`: Optional character column name of observation flags
+    mapped via `reliability` when `sd_col` is `NULL`. Default: `NULL`.
+
+  - `reliability`: Optional flag-to-SD lookup tibble (defaults to
+    [`default_flag_reliability()`](https://eduaguilera.github.io/whep/reference/default_flag_reliability.md)).
+    Default: `NULL`.
+
+  - `level`: Nominal interval coverage in `(0, 1)` when
+    `include_uncertainty = TRUE`. Default: `0.90`.
 
 ## Value
 
 An ungrouped tibble sorted by `c(.by, time_col)` containing the grouping
 keys, `time_col`, spliced `value_col`, `value_old`, `value_new`,
-`source`, `splice_status`, `splice_method`, `n_overlap`,
-`overlap_ratio`, `overlap_ratio_cv`, `overlap_diff`, and
-`splice_spread`.
+`source_splice`, `splice_status`, `method_splice`, `seam_year`,
+`seam_jump_log`, `n_overlap`, `overlap_ratio`, `overlap_ratio_cv`,
+`overlap_diff`, `overlap_diff_sd`, and `splice_spread`. When
+`include_uncertainty = TRUE`, also appends `imputation_status`,
+`value_sd_log`, `value_lower`, and `value_upper`.
 
 ## Examples
 
 ``` r
 old_df <- tibble::tibble(
-  polity_code = "A",
+  polity_code = "ESP-1800-2025",
   year = 1958:1963,
   value = c(80, 85, 90, 100, 110, 120)
 )
 new_df <- tibble::tibble(
-  polity_code = "A",
+  polity_code = "ESP-1800-2025",
   year = 1961:1965,
   value = c(120, 132, 144, 156, 168)
 )
-splice_panel_sources(
-  old_df,
-  new_df,
-  value,
-  .by = "polity_code",
-  method = "ratio"
-)
-#> # A tibble: 8 × 13
-#>   polity_code  year value value_old value_new source splice_status splice_method
-#>   <chr>       <int> <dbl>     <dbl>     <dbl> <chr>  <chr>         <chr>        
-#> 1 A            1958    96        80        NA old_s… linked        ratio        
-#> 2 A            1959   102        85        NA old_s… linked        ratio        
-#> 3 A            1960   108        90        NA old_s… linked        ratio        
-#> 4 A            1961   120       100       120 new    linked        ratio        
-#> 5 A            1962   132       110       132 new    linked        ratio        
-#> 6 A            1963   144       120       144 new    linked        ratio        
-#> 7 A            1964   156        NA       156 new    linked        ratio        
-#> 8 A            1965   168        NA       168 new    linked        ratio        
-#> # ℹ 5 more variables: n_overlap <int>, overlap_ratio <dbl>,
-#> #   overlap_ratio_cv <dbl>, overlap_diff <dbl>, splice_spread <dbl>
+splice_panel_sources(old_df, new_df, value, method = "ratio")
+#> # A tibble: 8 × 16
+#>   polity_code    year value value_old value_new source_splice splice_status
+#>   <chr>         <int> <dbl>     <dbl>     <dbl> <chr>         <chr>        
+#> 1 ESP-1800-2025  1958    96        80        NA old_spliced   linked       
+#> 2 ESP-1800-2025  1959   102        85        NA old_spliced   linked       
+#> 3 ESP-1800-2025  1960   108        90        NA old_spliced   linked       
+#> 4 ESP-1800-2025  1961   120       100       120 new           linked       
+#> 5 ESP-1800-2025  1962   132       110       132 new           linked       
+#> 6 ESP-1800-2025  1963   144       120       144 new           linked       
+#> 7 ESP-1800-2025  1964   156        NA       156 new           linked       
+#> 8 ESP-1800-2025  1965   168        NA       168 new           linked       
+#> # ℹ 9 more variables: method_splice <chr>, seam_year <int>,
+#> #   seam_jump_log <dbl>, n_overlap <int>, overlap_ratio <dbl>,
+#> #   overlap_ratio_cv <dbl>, overlap_diff <dbl>, overlap_diff_sd <dbl>,
+#> #   splice_spread <dbl>
 ```

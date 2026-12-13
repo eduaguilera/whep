@@ -63,7 +63,10 @@ indicating the source of the filled values.</p>
 <span>  fill_backward <span class="op">=</span> <span class="cn">TRUE</span>,</span>
 <span>  value_smooth_window <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  .by <span class="op">=</span> <span class="cn">NULL</span>,</span>
-<span>  .copy <span class="op">=</span> <span class="cn">TRUE</span></span>
+<span>  .copy <span class="op">=</span> <span class="cn">TRUE</span>,</span>
+<span>  max_gap <span class="op">=</span> <span class="cn">Inf</span>,</span>
+<span>  max_jump <span class="op">=</span> <span class="cn">Inf</span>,</span>
+<span>  breaks <span class="op">=</span> <span class="cn">NULL</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -124,6 +127,33 @@ smoothing is applied.</p></dd>
 <dd><p>Logical. If <code>TRUE</code> (default), data.table inputs are
 defensively copied before mutation. Set to <code>FALSE</code> when the caller
 owns the data and does not need the original preserved.</p></dd>
+
+
+<dt id="arg-max-gap">max_gap<a class="anchor" aria-label="anchor" href="#arg-max-gap"></a></dt>
+<dd><p>Numeric. Maximum calendar-year gap size allowed to be filled.
+For interior interpolation, measured as missing calendar years strictly
+between the two bracketing anchors (<code>(t_next - t_prev) - 1</code>, matching the
+missing-row count on an annual panel). For carry-forward and
+carry-backward, measured as calendar years from the anchor (<code>t - t_anchor</code>
+or <code>t_anchor - t</code>). Default: <code>Inf</code> (no limit).</p></dd>
+
+
+<dt id="arg-max-jump">max_jump<a class="anchor" aria-label="anchor" href="#arg-max-jump"></a></dt>
+<dd><p>Numeric. Maximum allowed multiplicative ratio
+(<code>max(v1 / v0, v0 / v1)</code>) between the two bracketing anchors of an
+interior gap. Must be <code>&gt;= 1</code> (or <code>Inf</code>). When finite, gaps whose anchors
+have opposite signs or jump between zero and a non-zero value are left
+unfilled, while <code>0</code> to <code>0</code> has ratio <code>1</code>. Default: <code>Inf</code> (no limit).</p></dd>
+
+
+<dt id="arg-breaks">breaks<a class="anchor" aria-label="anchor" href="#arg-breaks"></a></dt>
+<dd><p>Optional regime boundaries across which neither interpolation,
+carry-forward/backward, nor smoothing bridges. Supply either a numeric
+vector of boundary times (each value starts a new regime, so <code>time &lt; b</code>
+and <code>time &gt;= b</code> are filled independently) or a character vector of column
+names in <code>data</code> (logical columns start a new regime at every <code>TRUE</code> row;
+other columns start a new regime whenever consecutive rows change value).
+Default: <code>NULL</code> (no breaks).</p></dd>
 
 </dl></div>
     <div class="section level2">

@@ -1,11 +1,25 @@
 # Impute missing values in a WHEP panel dataset
 
 Unified multi-method imputation model for WHEP country/polity-item-year
-panels. Supports a 1D log-space local-level state-space model (exact
+panels. Supports 1D log-space local-level state-space models (exact
 scalar-unrolled Rauch-Tung-Striebel Kalman filter and smoother) with
 per-cell observation variance and optional Empirical-Bayes shrunk peer
-or proxy growth drift, alongside deterministic baselines
-(`"interp_log"`, `"interp_linear"`, `"carry_last"`).
+or proxy growth drift (`"ssm_peer"`, `"ssm_local"`, `"ssm_proxy"`), a
+zero-dependency log-space local linear trend Kalman smoother via
+[`stats::StructTS()`](https://rdrr.io/r/stats/StructTS.html)
+(`type = "trend"`) and
+[`stats::KalmanSmooth()`](https://rdrr.io/r/stats/KalmanLike.html)
+(`"kalman_llt"`, Harvey 1989), overshoot-free monotone cubic Hermite
+interpolation via
+[`stats::splinefun()`](https://rdrr.io/r/stats/splinefun.html)
+(`method = "hyman"`) and
+[`stats::splinefunH()`](https://rdrr.io/r/stats/splinefun.html)
+(`"monotone_cubic"`, Hyman 1983), hierarchical L1-L5 donor-share
+imputation delegating to
+[`fill_donor_share()`](https://eduaguilera.github.io/whep/reference/fill_donor_share.md)
+(`"donor_share"`), explicit unbridged `NA` passthrough (`"leave_open"`),
+and deterministic baselines (`"interp_log"`, `"interp_linear"`,
+`"carry_last"`).
 
 ## Usage
 
@@ -15,8 +29,8 @@ impute_whep_panel(
   value_col,
   time_col = year,
   .by = NULL,
-  method = c("ssm_peer", "ssm_local", "ssm_proxy", "interp_log", "interp_linear",
-    "carry_last"),
+  method = c("ssm_peer", "ssm_local", "ssm_proxy", "kalman_llt", "monotone_cubic",
+    "donor_share", "interp_log", "interp_linear", "carry_last", "leave_open"),
   options = list()
 )
 ```
@@ -45,9 +59,10 @@ impute_whep_panel(
 - method:
 
   Character scalar naming the imputation method. One of `"ssm_peer"`
-  (default), `"ssm_local"`, `"ssm_proxy"`, `"interp_log"`,
-  `"interp_linear"`, or `"carry_last"`. Methods are explicit
-  alternatives, never silent fallbacks.
+  (default), `"ssm_local"`, `"ssm_proxy"`, `"kalman_llt"`,
+  `"monotone_cubic"`, `"donor_share"`, `"interp_log"`,
+  `"interp_linear"`, `"carry_last"`, or `"leave_open"`. Methods are
+  explicit alternatives, never silent fallbacks.
 
 - options:
 
@@ -92,6 +107,20 @@ impute_whep_panel(
     proxy elasticity under `"ssm_proxy"` (overrides `proxy_beta` where
     finite). Default: `NULL`.
 
+  - `polity_col`: Optional character column name supplying polity codes
+    for `method = "donor_share"`. Defaults to `"polity_code"` when
+    `NULL`.
+
+  - `donor_method`: Donor pooling rule forwarded to
+    [`fill_donor_share()`](https://eduaguilera.github.io/whep/reference/fill_donor_share.md)
+    under `method = "donor_share"`. One of `"ratio_of_sums"` (default),
+    `"median"`, or `"inverse_variance"`.
+
+  - `donor_options`: Named list of additional options forwarded to
+    [`fill_donor_share()`](https://eduaguilera.github.io/whep/reference/fill_donor_share.md)
+    under `method = "donor_share"`. Default:
+    [`list()`](https://rdrr.io/r/base/list.html).
+
   - `breaks`: Optional tibble of structural break years keyed on
     `time_col` and `.by` (or a subset of `.by`). Series are segmented at
     breaks so no fill crosses a break. Default: `NULL`.
@@ -124,7 +153,7 @@ impute_whep_panel(
 
   - `denoise_observed`: Logical; if `FALSE` (default), observed positive
     cells retain their raw value; if `TRUE`, observed positive cells
-    take the Kalman smoothed posterior mean.
+    take the Kalman smoothed posterior mean (for state-space methods).
 
   - `level`: Nominal interval coverage in `(0, 1)`. Default: `0.90`.
 
@@ -142,6 +171,15 @@ An ungrouped tibble sorted by `c(.by, time_col)` preserving all input
 rows and columns, with `value_col` updated and diagnostic columns added:
 `value_raw`, `value_estimate`, `status`, `method`, `sd_log`, `lower`,
 `upper`, `distance`, and `gap_position`.
+
+## References
+
+Harvey, A. C. (1989). *Forecasting, Structural Time Series Models and
+the Kalman Filter*. Cambridge University Press.
+
+Hyman, J. M. (1983). Accurate monotonicity preserving cubic
+interpolation. *SIAM Journal on Scientific and Statistical Computing*,
+4, 645-654. [doi:10.1137/0904045](https://doi.org/10.1137/0904045)
 
 ## Examples
 

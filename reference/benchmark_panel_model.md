@@ -45,8 +45,9 @@ benchmark_panel_model(
 - methods:
 
   Character vector of imputation methods to compare. Each entry must be
-  one of `"ssm_peer"`, `"ssm_local"`, `"ssm_proxy"`, `"interp_log"`,
-  `"interp_linear"`, or `"carry_last"`. Default:
+  one of `"ssm_peer"`, `"ssm_local"`, `"ssm_proxy"`, `"kalman_llt"`,
+  `"monotone_cubic"`, `"donor_share"`, `"interp_log"`,
+  `"interp_linear"`, `"carry_last"`, or `"leave_open"`. Default:
   `c("ssm_local", "interp_log", "carry_last")`.
 
 - options:

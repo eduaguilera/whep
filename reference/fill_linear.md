@@ -18,7 +18,10 @@ fill_linear(
   fill_backward = TRUE,
   value_smooth_window = NULL,
   .by = NULL,
-  .copy = TRUE
+  .copy = TRUE,
+  max_gap = Inf,
+  max_jump = Inf,
+  breaks = NULL
 )
 ```
 
@@ -75,6 +78,34 @@ fill_linear(
   Logical. If `TRUE` (default), data.table inputs are defensively copied
   before mutation. Set to `FALSE` when the caller owns the data and does
   not need the original preserved.
+
+- max_gap:
+
+  Numeric. Maximum calendar-year gap size allowed to be filled. For
+  interior interpolation, measured as missing calendar years strictly
+  between the two bracketing anchors (`(t_next - t_prev) - 1`, matching
+  the missing-row count on an annual panel). For carry-forward and
+  carry-backward, measured as calendar years from the anchor
+  (`t - t_anchor` or `t_anchor - t`). Default: `Inf` (no limit).
+
+- max_jump:
+
+  Numeric. Maximum allowed multiplicative ratio
+  (`max(v1 / v0, v0 / v1)`) between the two bracketing anchors of an
+  interior gap. Must be `>= 1` (or `Inf`). When finite, gaps whose
+  anchors have opposite signs or jump between zero and a non-zero value
+  are left unfilled, while `0` to `0` has ratio `1`. Default: `Inf` (no
+  limit).
+
+- breaks:
+
+  Optional regime boundaries across which neither interpolation,
+  carry-forward/backward, nor smoothing bridges. Supply either a numeric
+  vector of boundary times (each value starts a new regime, so
+  `time < b` and `time >= b` are filled independently) or a character
+  vector of column names in `data` (logical columns start a new regime
+  at every `TRUE` row; other columns start a new regime whenever
+  consecutive rows change value). Default: `NULL` (no breaks).
 
 ## Value
 

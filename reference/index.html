@@ -148,7 +148,7 @@
       </dl></div><div class="section level2">
       <h2 id="panel-imputation-and-balance-reconciliation">Panel imputation and balance reconciliation<a class="anchor" aria-label="anchor" href="#panel-imputation-and-balance-reconciliation"></a></h2>
 
-      <div class="section-desc"><p>Empirical observation reliability, precision-weighted multi-source pooling, Step 0 missingness classification, 1D hierarchical state-space panel imputation, hierarchical donor-share imputation, multi-source overlap splicing, masking benchmarks, conformal uncertainty calibration, and exact bounded Stone-Byron balance reconciliation.</p></div>
+      <div class="section-desc"><p>Imputation provenance and domain registries, empirical observation reliability, precision-weighted multi-source pooling, Step 0 missingness classification, 1D hierarchical state-space panel imputation, hierarchical donor-share imputation, multi-candidate dispatch and headline selection, multi-source overlap splicing, masking benchmarks, conformal uncertainty calibration, and exact bounded Stone-Byron balance reconciliation.</p></div>
 
       <dl></dl></div><div class="section level2">
 
@@ -156,6 +156,41 @@
 
 
       <dl><dt>
+
+          <code><a href="read_imputation_methods.html">read_imputation_methods()</a></code>
+
+        </dt>
+        <dd>Read the imputation source-to-method provenance registry</dd>
+
+        <dt>
+
+          <code><a href="read_imputation_catalogue.html">read_imputation_catalogue()</a></code>
+
+        </dt>
+        <dd>Read the WHEP imputation method catalogue</dd>
+
+        <dt>
+
+          <code><a href="read_flag_reliability.html">read_flag_reliability()</a></code>
+
+        </dt>
+        <dd>Read the canonical flag-reliability prior registry</dd>
+
+        <dt>
+
+          <code><a href="read_structural_zeros.html">read_structural_zeros()</a></code>
+
+        </dt>
+        <dd>Read the documented structural-zero and not-applicable domain rules</dd>
+
+        <dt>
+
+          <code><a href="validate_imputation_registries.html">validate_imputation_registries()</a></code>
+
+        </dt>
+        <dd>Validate cross-registry integrity of the WHEP imputation registries</dd>
+
+        <dt>
 
           <code><a href="default_flag_reliability.html">default_flag_reliability()</a></code>
 
@@ -199,17 +234,24 @@
 
         <dt>
 
+          <code><a href="impute_series.html">impute_series()</a></code>
+
+        </dt>
+        <dd>Dispatch multiple imputation candidates across a WHEP panel</dd>
+
+        <dt>
+
+          <code><a href="select_headline.html">select_headline()</a></code>
+
+        </dt>
+        <dd>Select a per-cell headline series from multi-candidate imputations</dd>
+
+        <dt>
+
           <code><a href="splice_panel_sources.html">splice_panel_sources()</a></code>
 
         </dt>
         <dd>Splice historical and modern panel data sources across an overlap window</dd>
-
-        <dt>
-
-          <code><a href="splice_panel_series.html">splice_panel_series()</a></code>
-
-        </dt>
-        <dd>Splice historical and modern panel series across an overlap window</dd>
 
         <dt>
 

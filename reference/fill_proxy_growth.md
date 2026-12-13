@@ -19,7 +19,8 @@ fill_proxy_growth(
   value_smooth_window = NULL,
   proxy_smooth_window = 1,
   output_format = "clean",
-  verbose = TRUE
+  verbose = TRUE,
+  max_jump = Inf
 )
 ```
 
@@ -65,12 +66,18 @@ fill_proxy_growth(
 
 - max_gap:
 
-  Numeric. Maximum gap size to fill using growth method. Default: Inf.
+  Numeric. Maximum calendar-year gap span to fill. For interior gaps,
+  measured as missing calendar years strictly between the two bracketing
+  anchors (`(t_next - t_prev) - 1`); for leading and trailing gaps,
+  measured as calendar years from the anchor to the furthest missing
+  observation (`t_next - t_start` or `t_end - t_prev`). On an annual
+  panel this equals the missing-row count. Default: `Inf`.
 
 - max_gap_linear:
 
-  Numeric. Maximum gap size for linear interpolation fallback. Default:
-  3.
+  Numeric. Maximum calendar-year span for linear interpolation of
+  interior gaps, measured on the same calendar-year scale as `max_gap`.
+  Default: `3`.
 
 - fill_scope:
 
@@ -96,11 +103,18 @@ fill_proxy_growth(
 
   Logical. Print progress messages. Default: TRUE.
 
+- max_jump:
+
+  Numeric. Maximum allowed multiplicative ratio
+  (`max(v1 / v0, v0 / v1)`) across an interior gap's bracketing anchors
+  and per single proxy growth step (`max(1 + g, 1 / (1 + g))`). Must be
+  `>= 1` (or `Inf`). Default: `Inf` (no limit).
+
 ## Value
 
-A data frame with filled values. If output_format = "clean", returns
-original columns with updated value_col and added source column. If
-"detailed", includes all intermediate columns.
+A tibble with filled values. If `output_format = "clean"`, returns
+original columns with updated `value_col` and added source column. If
+`"detailed"`, includes all intermediate columns.
 
 ## Details
 
