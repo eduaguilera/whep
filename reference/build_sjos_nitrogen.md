@@ -298,31 +298,31 @@ build_sjos_nitrogen(example = TRUE)
 #> 
 #> 
 #> $boundary_pathway
-#> # A tibble: 7 × 32
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2010         1                1 ARM-1991-2025         Armenia              
-#> 2  2010         1                1 ARM-1991-2025         Armenia              
-#> 3  2010         1                1 ARM-1991-2025         Armenia              
-#> 4  2010         1                1 ARM-1991-2025         Armenia              
-#> 5  2010         2                2 AFG-1919-2025         Afghanistan          
-#> 6  2010         2                2 AFG-1919-2025         Afghanistan          
-#> 7  2010         2                2 AFG-1919-2025         Afghanistan          
-#> # ℹ 27 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
-#> #   lat <dbl>, item_cbs_code <int>, area_ha <dbl>, critical_air_kgn_ha <dbl>,
-#> #   actual_air_kgn_ha <dbl>, exceed_share_air <dbl>,
+#> # A tibble: 7 × 28
+#>     lon   lat area_code item_cbs_code  year area_ha critical_air_kgn_ha
+#>   <dbl> <dbl>     <int>         <int> <int>   <dbl>               <dbl>
+#> 1  0.25  0.25         1          2511  2010     100                  20
+#> 2  0.25  0.25         1          2513  2010      50                  20
+#> 3  0.75  0.25         1          2511  2010     200                  25
+#> 4  0.75  0.25         1          2555  2010      40                  25
+#> 5 10.2   5.25         2          2511  2010      80                  20
+#> 6 10.2   5.25         2          2513  2010      60                  20
+#> 7 10.8   5.25         2          2555  2010      20                  15
+#> # ℹ 21 more variables: actual_air_kgn_ha <dbl>, exceed_share_air <dbl>,
 #> #   exceedance_air_kgn_ha <dbl>, within_air_kgn_ha <dbl>,
 #> #   exceedance_air_n_t <dbl>, within_air_n_t <dbl>, actual_air_n_t <dbl>,
 #> #   critical_gw_kgn_ha <dbl>, critical_sw_kgn_ha <dbl>,
-#> #   critical_water_kgn_ha <dbl>, actual_water_kgn_ha <dbl>, …
+#> #   critical_water_kgn_ha <dbl>, actual_water_kgn_ha <dbl>,
+#> #   exceed_share_water <dbl>, exceedance_water_kgn_ha <dbl>,
+#> #   within_water_kgn_ha <dbl>, exceedance_water_n_t <dbl>, …
 #> 
 #> $nourishment
-#> # A tibble: 2 × 16
+#> # A tibble: 2 × 15
 #>    year area_code polity_area_code reporting_polity_code reporting_polity_name
 #>   <int>     <int>            <int> <chr>                 <chr>                
 #> 1  2010         1                1 ARM-1991-2025         Armenia              
 #> 2  2010         2                2 AFG-1919-2025         Afghanistan          
-#> # ℹ 11 more variables: reporting_polity_has_geometry <lgl>, polity_code <chr>,
+#> # ℹ 10 more variables: reporting_polity_has_geometry <lgl>,
 #> #   protein_g_cap_day <dbl>, energy_kcal_cap_day <dbl>, population <dbl>,
 #> #   method_food_supply <chr>, method_protein_basis <chr>, method_basket <chr>,
 #> #   value_norm <dbl>, nourish <chr>, method_population <chr>
