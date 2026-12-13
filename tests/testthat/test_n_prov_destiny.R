@@ -262,12 +262,12 @@ test_that(".add_grass_wood filters out NA production", {
 
 test_that(".spain_processing_coefs filters to Spain and names item codes", {
   # Mirrors get_processing_coefs(): both sides arrive as CBS codes, Spain is
-  # selected on area_code (203), and value_to_process is carried directly
-  # rather than recovered from value_proc / cf as the old pin required.
+  # selected on polity_code ("ESP-1800-2025"), and value_to_process is carried
+  # directly rather than recovered from value_proc / cf as the old pin required.
   processing_coefs <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code_to_process, ~item_cbs_code_processed,
-    2000L, 203L, 2620L, 2655L,
-    2000L, 2L, 2620L, 2655L
+    ~year, ~polity_code,    ~item_cbs_code_to_process, ~item_cbs_code_processed,
+    2000L, "ESP-1800-2025", 2620L,                     2655L,
+    2000L, "AFG-1919-2025", 2620L,                     2655L
   ) |>
     dplyr::mutate(value_to_process = 100, final_conversion_factor = 0.5)
 
@@ -283,11 +283,14 @@ test_that(".spain_processing_coefs filters to Spain and names item codes", {
 
 test_that(".spain_processing_coefs drops non-positive or missing cf", {
   processing_coefs <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code_to_process, ~item_cbs_code_processed,
+    ~year, ~polity_code,    ~item_cbs_code_to_process, ~item_cbs_code_processed,
     ~value_to_process, ~final_conversion_factor,
-    2000L, 203L, 2620L, 2655L, 100, 0.5,
-    2000L, 203L, 2563L, 2580L, 0, 0,
-    2000L, 203L, 2511L, 2592L, 10, NA_real_
+    2000L, "ESP-1800-2025", 2620L,                     2655L,
+    100,               0.5,
+    2000L, "ESP-1800-2025", 2563L,                     2580L,
+    0,                 0,
+    2000L, "ESP-1800-2025", 2511L,                     2592L,
+    10,                NA_real_
   )
 
   out <- .spain_processing_coefs(processing_coefs)

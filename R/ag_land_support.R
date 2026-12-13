@@ -108,121 +108,77 @@ build_ag_land_support <- function(
   .crop_alloc_refuse_patterns(data, "build_ag_land_support")
   raw_cell_polity <- data$cell_polity %||% build_cell_polity()
   .als_check_cell_polity(raw_cell_polity)
-  legacy_area <- !.als_has_polity_key(raw_cell_polity)
   cropland_ha <- .als_type_cropland(data, years)
   crop_years <- sort(unique(cropland_ha$year))
-  prepared <- .als_prepare_cell_polity(
-    raw_cell_polity,
-    data$grassland_ha,
-    crop_years
-  )
+  cell_polity <- .als_prepare_cell_polity(raw_cell_polity, crop_years)
   cropland <- .als_cropland_support(
     data,
-    prepared$cell_polity,
+    cell_polity,
     cropland_ha,
     raw_cell_polity
   )
   out <- .als_finalise(
     cropland,
-    .als_grassland_support(data, prepared$cell_polity, cropland, grassland)
+    .als_grassland_support(data, cell_polity, cropland, grassland)
   )
-  if (legacy_area) {
-    return(.als_legacy_boundary_out(out, prepared$area_map, polity_validity))
-  }
   .als_resolve_validity_native(out, polity_validity)
 }
 
 # ---- Boundary-1 territorial key normalization ------------------------------
 
-.als_has_polity_key <- function(df) {
-  .has_populated_polity_key(df, "polity_code") ||
-    .has_populated_polity_key(df, "reporting_polity_code")
-}
-
 .als_check_cell_polity <- function(cell_polity) {
-  if (.als_has_polity_key(cell_polity)) {
-    .check_columns(cell_polity, c("lon", "lat", "polity_frac"), "cell_polity")
-    .ensure_polity_key(
-      cell_polity,
-      year_col = NULL,
-      polity_col = "polity_code",
-      area_col = NULL
-    )
+  .check_columns(cell_polity, c("lon", "lat", "polity_frac"), "cell_polity")
+  if (
+    !.has_populated_polity_key(cell_polity, "polity_code") &&
+      !.has_populated_polity_key(cell_polity, "reporting_polity_code") &&
+      rlang::has_name(cell_polity, "area_code")
+  ) {
     return(invisible(NULL))
   }
-  .check_columns(
+  .ensure_polity_key(
     cell_polity,
-    c("lon", "lat", "area_code", "polity_frac"),
-    "cell_polity"
+    year_col = NULL,
+    polity_col = "polity_code",
+    area_col = NULL
   )
   invisible(NULL)
 }
 
-.als_prepare_cell_polity <- function(cell_polity, grassland_ha, years) {
-  if (.als_has_polity_key(cell_polity)) {
-    cp <- .ensure_polity_key(
-      cell_polity,
-      year_col = NULL,
-      polity_col = "polity_code",
-      area_col = NULL
-    )
-    keep <- c(
-      "lon",
-      "lat",
-      intersect("year", names(cp)),
-      "polity_code",
-      "polity_frac"
-    )
-    return(list(
-      cell_polity = dplyr::select(tibble::as_tibble(cp), dplyr::all_of(keep)),
-      area_map = NULL
-    ))
-  }
-  area_map <- .als_legacy_area_map(cell_polity, grassland_ha, years)
-  cp <- tibble::as_tibble(cell_polity) |>
-    dplyr::mutate(area_code = as.integer(.data$area_code))
-  if (rlang::has_name(cp, "year")) {
-    cp <- dplyr::mutate(cp, year = as.integer(.data$year)) |>
-      dplyr::filter(.data$year %in% years)
-  } else {
-    cp <- tidyr::expand_grid(cp, year = as.integer(years))
-  }
-  cp <- cp |>
-    dplyr::inner_join(area_map, by = c("area_code", "year")) |>
-    dplyr::select("lon", "lat", "polity_code", "year", "polity_frac")
-  list(cell_polity = cp, area_map = area_map)
-}
-
-.als_legacy_area_map <- function(cell_polity, grassland_ha, years) {
-  dplyr::bind_rows(
-    .als_area_year_pairs(cell_polity, years),
-    .als_area_year_pairs(grassland_ha, years)
-  ) |>
-    dplyr::distinct(.data$area_code, .data$year) |>
-    .ensure_polity_key() |>
-    dplyr::filter(!is.na(.data$polity_code)) |>
-    dplyr::distinct(.data$polity_code, .data$year, .keep_all = TRUE) |>
-    dplyr::select("polity_code", "year", "area_code")
-}
-
-.als_area_year_pairs <- function(df, years) {
-  if (is.null(df) || nrow(df) == 0L || !rlang::has_name(df, "area_code")) {
-    return(tibble::tibble(area_code = integer(), year = integer()))
-  }
-  if (rlang::has_name(df, "year")) {
-    return(
-      tibble::as_tibble(df) |>
-        dplyr::transmute(
-          area_code = as.integer(.data$area_code),
-          year = as.integer(.data$year)
-        ) |>
+.als_prepare_cell_polity <- function(cell_polity, years) {
+  if (
+    !.has_populated_polity_key(cell_polity, "polity_code") &&
+      !.has_populated_polity_key(cell_polity, "reporting_polity_code") &&
+      rlang::has_name(cell_polity, "area_code")
+  ) {
+    cp <- tibble::as_tibble(cell_polity) |>
+      dplyr::mutate(area_code = as.integer(.data$area_code))
+    cp <- if (rlang::has_name(cp, "year")) {
+      dplyr::mutate(cp, year = as.integer(.data$year)) |>
         dplyr::filter(.data$year %in% years)
+    } else {
+      tidyr::expand_grid(cp, year = as.integer(years))
+    }
+    return(
+      cp |>
+        .ensure_polity_key() |>
+        dplyr::filter(!is.na(.data$polity_code)) |>
+        dplyr::select("lon", "lat", "year", "polity_code", "polity_frac")
     )
   }
-  tidyr::expand_grid(
-    area_code = unique(as.integer(df$area_code)),
-    year = as.integer(years)
+  cp <- .ensure_polity_key(
+    cell_polity,
+    year_col = NULL,
+    polity_col = "polity_code",
+    area_col = NULL
   )
+  keep <- c(
+    "lon",
+    "lat",
+    intersect("year", names(cp)),
+    "polity_code",
+    "polity_frac"
+  )
+  dplyr::select(tibble::as_tibble(cp), dplyr::all_of(keep))
 }
 
 .als_cell_polity_join_cols <- function(cell_polity) {
@@ -322,7 +278,10 @@ build_ag_land_support <- function(
   years,
   raw_cell_polity = cell_polity
 ) {
-  if (!.als_has_polity_key(raw_cell_polity)) {
+  if (
+    !.has_populated_polity_key(raw_cell_polity, "polity_code") &&
+      !.has_populated_polity_key(raw_cell_polity, "reporting_polity_code")
+  ) {
     .crop_alloc_require_legacy(data$crop_allocation$weights)
     .crop_alloc_legacy_check(data$harvested_area)
   }
@@ -689,32 +648,6 @@ build_ag_land_support <- function(
     na.last = TRUE
   )
   .als_dt_to_tibble(dt)
-}
-
-.als_legacy_boundary_out <- function(out, area_map, polity_validity) {
-  out |>
-    dplyr::left_join(
-      area_map,
-      by = c("polity_code", "year"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::select(
-      "lon",
-      "lat",
-      "area_code",
-      "item_cbs_code",
-      "year",
-      "land_use",
-      "area_ha"
-    ) |>
-    dplyr::arrange(
-      .data$year,
-      .data$area_code,
-      .data$lon,
-      .data$lat,
-      .data$item_cbs_code
-    ) |>
-    .resolve_polity_validity(polity_validity)
 }
 
 .als_resolve_validity_native <- function(table, polity_validity) {

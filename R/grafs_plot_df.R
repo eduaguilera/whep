@@ -1127,7 +1127,8 @@ create_grafs_plot_df <- function(
 #' @noRd
 .processing_item_shares <- function(item_lookup, exclude_items) {
   get_processing_coefs(years = 1961:2023) |>
-    dplyr::filter(area_code == .spain_area_code) |>
+    .ensure_polity_key() |>
+    dplyr::filter(.data$polity_code == .spain_polity_code) |>
     add_item_cbs_name(
       code_column = "item_cbs_code_to_process",
       name_column = "Item"

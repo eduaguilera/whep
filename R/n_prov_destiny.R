@@ -1,7 +1,5 @@
-# Canonical polity code for Spain (1800-2025). Legacy numeric code retained
-# only while R/grafs_plot_df.R still references it.
+# Canonical polity code for Spain (1800-2025).
 .spain_polity_code <- "ESP-1800-2025"
-.spain_area_code <- 203L
 
 #' @title GRAFS Nitrogen (N) flows
 #'

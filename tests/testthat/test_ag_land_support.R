@@ -3,22 +3,10 @@
 
 .alsf_cell_polity <- function() {
   tibble::tribble(
-    ~lon,
-    ~lat,
-    ~area_code,
-    ~polity_frac,
-    0.25,
-    50.25,
-    10L,
-    1,
-    0.75,
-    50.25,
-    10L,
-    0.6,
-    0.75,
-    50.25,
-    20L,
-    0.4
+    ~lon, ~lat,  ~polity_code,    ~polity_frac,
+    0.25, 50.25, "AUS-1901-2025", 1,
+    0.75, 50.25, "AUS-1901-2025", 0.6,
+    0.75, 50.25, "BWA-1966-2025", 0.4
   )
 }
 
@@ -57,19 +45,19 @@
 # fixture's polity.
 .alsf_allocation <- function(years = c(2010L, 2011L)) {
   weights <- tibble::tribble(
-    ~lon, ~lat,  ~area_code, ~item_prod_code, ~crop_area_ha, ~area_weight,
-    0.25, 50.25, 10L,        15L,             900,           0.75,
-    0.75, 50.25, 10L,        15L,             300,           0.25,
-    0.25, 50.25, 10L,        44L,             300,           1,
-    0.75, 50.25, 20L,        15L,             100,           1,
-    0.25, 50.25, 277L,       15L,             900,           1
+    ~lon, ~lat,  ~polity_code,    ~item_prod_code, ~crop_area_ha, ~area_weight,
+    0.25, 50.25, "AUS-1901-2025", 15L,             900,           0.75,
+    0.75, 50.25, "AUS-1901-2025", 15L,             300,           0.25,
+    0.25, 50.25, "AUS-1901-2025", 44L,             300,           1,
+    0.75, 50.25, "BWA-1966-2025", 15L,             100,           1,
+    0.25, 50.25, "SSD-2011-2025", 15L,             900,           1
   )
   fallback <- tibble::tribble(
-    ~lon, ~lat,  ~area_code, ~cropland_weight,
-    0.25, 50.25, 10L,        0.8,
-    0.75, 50.25, 10L,        0.2,
-    0.75, 50.25, 20L,        1,
-    0.25, 50.25, 277L,       1
+    ~lon, ~lat,  ~polity_code,    ~cropland_weight,
+    0.25, 50.25, "AUS-1901-2025", 0.8,
+    0.75, 50.25, "AUS-1901-2025", 0.2,
+    0.75, 50.25, "BWA-1966-2025", 1,
+    0.25, 50.25, "SSD-2011-2025", 1
   )
   list(
     weights = tidyr::expand_grid(weights, year = years),
@@ -79,11 +67,11 @@
 
 .alsf_harvested_area <- function(years = c(2010L, 2011L)) {
   tibble::tribble(
-    ~area_code, ~item_prod_code, ~faostat_area_ha,
-    10L,        15L,             1200,
-    10L,        44L,             300,
-    20L,        15L,             100,
-    277L,       15L,             900
+    ~polity_code,    ~item_prod_code, ~faostat_area_ha,
+    "AUS-1901-2025", 15L,             1200,
+    "AUS-1901-2025", 44L,             300,
+    "BWA-1966-2025", 15L,             100,
+    "SSD-2011-2025", 15L,             900
   ) |>
     tidyr::expand_grid(year = years)
 }
@@ -132,7 +120,7 @@
   tibble::tibble(
     lon = double(),
     lat = double(),
-    area_code = integer(),
+    polity_code = character(),
     year = integer(),
     area_ha = double()
   )
@@ -199,15 +187,18 @@ testthat::test_that("a border cell is split by polity_frac", {
   out <- whep::build_ag_land_support(data = .alsf_data())
   border <- out |>
     dplyr::filter(.data$lon == 0.75, .data$land_use == "cropland") |>
-    dplyr::arrange(.data$area_code)
-  testthat::expect_equal(border$area_code, c(10L, 20L))
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_equal(
+    border$polity_code,
+    c("AUS-1901-2025", "BWA-1966-2025")
+  )
   testthat::expect_equal(border$area_ha, c(300, 200))
 })
 
 testthat::test_that("grassland support is all carried on CBS 3000", {
   out <- whep::build_ag_land_support(data = .alsf_data())
   grass <- dplyr::filter(out, .data$land_use == "grassland") |>
-    dplyr::arrange(.data$lon, .data$area_code)
+    dplyr::arrange(.data$lon, .data$polity_code)
   testthat::expect_setequal(grass$item_cbs_code, 3000L)
   # pasture_ha + rangeland_ha, split by polity_frac: 1000 whole, then 1000
   # shared 60/40. Pasture and rangeland are pooled, no class inferred.
@@ -271,7 +262,7 @@ testthat::test_that("years without grassland coverage warn and keep cropland", {
   data$grassland_ha <- tibble::tibble(
     lon = 0.25,
     lat = 50.25,
-    area_code = 10L,
+    polity_code = "AUS-1901-2025",
     year = 1999L,
     area_ha = 100
   )
@@ -286,7 +277,7 @@ testthat::test_that("years without grassland coverage warn and keep cropland", {
 testthat::test_that("cropland cells with no allocated crop warn, not vanish", {
   data <- .alsf_data()
   # Cropland in the first cell, where the allocation places no crop of
-  # polity 10 and its cropland support holds no cell either.
+  # AUS-1901-2025 and its cropland support holds no cell either.
   data$type_cropland <- tibble::tibble(
     lon = 0.25,
     lat = 50.25,
@@ -296,10 +287,13 @@ testthat::test_that("cropland cells with no allocated crop warn, not vanish", {
   )
   data$cell_polity <- dplyr::filter(.alsf_cell_polity(), .data$lon == 0.25)
   data$crop_allocation <- list(
-    weights = dplyr::filter(.alsf_allocation()$weights, .data$area_code == 20L),
+    weights = dplyr::filter(
+      .alsf_allocation()$weights,
+      .data$polity_code == "BWA-1966-2025"
+    ),
     fallback = dplyr::filter(
       .alsf_allocation()$fallback,
-      .data$area_code == 20L
+      .data$polity_code == "BWA-1966-2025"
     )
   )
   data$states <- NULL
@@ -313,13 +307,13 @@ testthat::test_that("cropland cells with no allocated crop warn, not vanish", {
 
 # ---- polity_validity (#675) -------------------------------------------
 
-# The same fixture re-keyed onto area 277 (South Sudan, SSD-2011-2025), whose
+# The same fixture re-keyed onto South Sudan (SSD-2011-2025), whose
 # polity postdates the fixture's 2010 year.
 .alsf_out_of_span_data <- function() {
   data <- .alsf_data()
   data$cell_polity <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~polity_frac,
-    0.25, 50.25, 277L, 1
+    ~lon, ~lat,  ~polity_code,    ~polity_frac,
+    0.25, 50.25, "SSD-2011-2025", 1
   )
   data
 }
@@ -361,33 +355,37 @@ testthat::test_that("build_ag_land_support is silent on an in-span polity", {
 # ---- Policy 11 (#1674): pure polity_code execution and parity ---------------
 
 .alsf_polity_data <- function(years = c(2010L, 2011L)) {
+  .alsf_data()
+}
+
+.alsf_legacy_data <- function(years = c(2010L, 2011L)) {
   cell_polity <- tibble::tribble(
-    ~lon, ~lat,  ~polity_code,    ~polity_frac,
-    0.25, 50.25, "AUS-1901-2025", 1,
-    0.75, 50.25, "AUS-1901-2025", 0.6,
-    0.75, 50.25, "BWA-1966-2025", 0.4
+    ~lon, ~lat,  ~area_code, ~polity_frac,
+    0.25, 50.25, 10L,        1,
+    0.75, 50.25, 10L,        0.6,
+    0.75, 50.25, 20L,        0.4
   )
   weights <- tibble::tribble(
-    ~lon, ~lat,  ~polity_code,    ~item_prod_code, ~crop_area_ha, ~area_weight,
-    0.25, 50.25, "AUS-1901-2025", 15L,             900,           0.75,
-    0.75, 50.25, "AUS-1901-2025", 15L,             300,           0.25,
-    0.25, 50.25, "AUS-1901-2025", 44L,             300,           1,
-    0.75, 50.25, "BWA-1966-2025", 15L,             100,           1,
-    0.25, 50.25, "SSD-2011-2025", 15L,             900,           1
+    ~lon, ~lat,  ~area_code, ~item_prod_code, ~crop_area_ha, ~area_weight,
+    0.25, 50.25, 10L,        15L,             900,           0.75,
+    0.75, 50.25, 10L,        15L,             300,           0.25,
+    0.25, 50.25, 10L,        44L,             300,           1,
+    0.75, 50.25, 20L,        15L,             100,           1,
+    0.25, 50.25, 277L,       15L,             900,           1
   )
   fallback <- tibble::tribble(
-    ~lon, ~lat,  ~polity_code,    ~cropland_weight,
-    0.25, 50.25, "AUS-1901-2025", 0.8,
-    0.75, 50.25, "AUS-1901-2025", 0.2,
-    0.75, 50.25, "BWA-1966-2025", 1,
-    0.25, 50.25, "SSD-2011-2025", 1
+    ~lon, ~lat,  ~area_code, ~cropland_weight,
+    0.25, 50.25, 10L,        0.8,
+    0.75, 50.25, 10L,        0.2,
+    0.75, 50.25, 20L,        1,
+    0.25, 50.25, 277L,       1
   )
   harvested <- tibble::tribble(
-    ~polity_code,    ~item_prod_code, ~faostat_area_ha,
-    "AUS-1901-2025", 15L,             1200,
-    "AUS-1901-2025", 44L,             300,
-    "BWA-1966-2025", 15L,             100,
-    "SSD-2011-2025", 15L,             900
+    ~area_code, ~item_prod_code, ~faostat_area_ha,
+    10L,        15L,             1200,
+    10L,        44L,             300,
+    20L,        15L,             100,
+    277L,       15L,             900
   ) |>
     tidyr::expand_grid(year = years)
   list(
@@ -440,42 +438,18 @@ testthat::test_that("build_ag_land_support runs pure polity_code with exact pari
     .package = "whep"
   )
 
-  # Exact numerical parity against legacy area_code inputs.
+  # Boundary-1 area_code entry shim resolves to native polity_code with exact parity.
   for (grass_src in c("gridded_pasture", "luh2", "none")) {
     native <- whep::build_ag_land_support(
       grassland = grass_src,
       data = .alsf_polity_data()
-    ) |>
-      dplyr::arrange(
-        .data$year,
-        .data$reporting_polity_code,
-        .data$lon,
-        .data$lat,
-        .data$item_cbs_code,
-        .data$land_use
-      )
-    legacy <- whep::build_ag_land_support(
-      grassland = grass_src,
-      data = .alsf_data()
-    ) |>
-      dplyr::arrange(
-        .data$year,
-        .data$reporting_polity_code,
-        .data$lon,
-        .data$lat,
-        .data$item_cbs_code,
-        .data$land_use
-      )
-    compare_cols <- c(
-      "year",
-      "reporting_polity_code",
-      "lon",
-      "lat",
-      "item_cbs_code",
-      "land_use"
     )
-    testthat::expect_identical(native[, compare_cols], legacy[, compare_cols])
-    testthat::expect_equal(native$area_ha, legacy$area_ha, tolerance = 0)
+    from_area <- whep::build_ag_land_support(
+      grassland = grass_src,
+      data = .alsf_legacy_data()
+    )
+    testthat::expect_false("area_code" %in% names(from_area))
+    testthat::expect_identical(native, from_area)
   }
 })
 
@@ -536,7 +510,7 @@ testthat::test_that("pure polity_code supports primary_prod, year-aware grid, an
   bad_data$cell_polity <- dplyr::select(bad_data$cell_polity, -"polity_code")
   testthat::expect_error(
     whep::build_ag_land_support(data = bad_data),
-    "area_code"
+    class = "whep_missing_polity_key"
   )
 })
 
