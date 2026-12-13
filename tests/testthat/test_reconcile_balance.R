@@ -1,0 +1,556 @@
+.rb_test_cbs_fixture <- function() {
+  tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code,
+    ~production, ~import, ~stock_withdrawal,
+    ~export, ~food, ~feed, ~seed, ~processing, ~other_uses,
+    ~stock_addition,
+    2000L, 203L, 2511L, 5000, 1000, 0, 500, 3000, 1500, 200, 500, 300, 0,
+    2000L, 68L, 2514L, 3000, 500, 0, 200, 2000, 800, 100, 200, 100, 0,
+    2000L, 79L, 2517L, 800, 50, 0, 50, 900, 10, 20, 150, 20, 0
+  )
+}
+
+.rb_quad_obj <- function(x, x0, sd) {
+  pos <- sd > 0
+  0.5 * sum(((x[pos] - x0[pos]) / sd[pos])^2)
+}
+
+testthat::test_that("unconstrained block matches closed-form Stone-Byron GLS", {
+  x0 <- c(120, 30, 80, 50)
+  sd <- c(4, 10, 8, 12)
+  g <- c(1, 1, -1, -1)
+  rhs <- 5
+
+  fit <- reconcile_balance_block(x0, sd, g, rhs = rhs)
+
+  v <- sd^2
+  denom <- sum(g^2 * v)
+  x_manual <- x0 - v * g * (sum(g * x0) - rhs) / denom
+  sd_post_manual <- sqrt(v - (v * g)^2 / denom)
+
+  testthat::expect_s3_class(fit, "whep_balance_fit")
+  testthat::expect_true(fit$feasible)
+  testthat::expect_equal(fit$discrepancy, 0)
+  testthat::expect_lt(abs(fit$residual), 1e-12)
+  testthat::expect_equal(fit$elements$value, x_manual, tolerance = 1e-10)
+  testthat::expect_equal(
+    fit$elements$adjustment,
+    x_manual - x0,
+    tolerance = 1e-10
+  )
+  testthat::expect_equal(
+    fit$elements$sd_post,
+    sd_post_manual,
+    tolerance = 1e-10
+  )
+  testthat::expect_true(all(!fit$elements$bound_active))
+})
+
+testthat::test_that("high-trust official element barely moves vs uncertain", {
+  fit <- reconcile_balance_block(
+    x0 = c(1000, 900),
+    sd = c(1, 30),
+    g = c(1, -1)
+  )
+
+  adj <- abs(fit$elements$adjustment)
+  testthat::expect_true(fit$feasible)
+  testthat::expect_lt(abs(fit$residual), 1e-12)
+  testthat::expect_gt(adj[2L] / sum(adj), 0.95)
+  testthat::expect_lt(adj[1L], 0.2)
+})
+
+testthat::test_that("fixed and zero-coefficient coordinates are handled", {
+  fit <- reconcile_balance_block(
+    x0 = c(100, 80, 42),
+    sd = c(0, 10, 5),
+    g = c(1, -1, 0)
+  )
+
+  testthat::expect_true(fit$feasible)
+  testthat::expect_equal(fit$elements$value, c(100, 100, 42), tolerance = 1e-12)
+  testthat::expect_equal(fit$elements$sd_post, c(0, 0, 5), tolerance = 1e-12)
+  testthat::expect_lt(abs(fit$residual), 1e-12)
+})
+
+testthat::test_that("non-negativity bound holds small element at zero", {
+  fit <- reconcile_balance_block(
+    x0 = c(85, 10, 100),
+    sd = c(2, 6, 3),
+    g = c(1, -1, -1)
+  )
+
+  expected <- c(85 + 4 * 15 / 13, 0, 100 - 9 * 15 / 13)
+
+  testthat::expect_true(fit$feasible)
+  testthat::expect_lt(abs(fit$residual), 1e-10)
+  testthat::expect_equal(fit$elements$value[2L], 0)
+  testthat::expect_equal(fit$elements$bound_active, c(FALSE, TRUE, FALSE))
+  testthat::expect_equal(fit$elements$value, expected, tolerance = 1e-10)
+  testthat::expect_true(all(fit$elements$value >= 0))
+})
+
+testthat::test_that("bounded block satisfies KKT optimality on random cases", {
+  withr::with_seed(2026L, {
+    for (trial in seq_len(25L)) {
+      p <- sample(4L:10L, 1L)
+      g <- sample(c(-1, 1), p, replace = TRUE)
+      if (all(g == 1) || all(g == -1)) {
+        g[1L] <- -g[1L]
+      }
+      lower <- stats::runif(p, 0, 5)
+      upper <- lower + stats::runif(p, 5, 40)
+      x_feas <- stats::runif(p, lower, upper)
+      rhs <- sum(g * x_feas)
+      x0 <- x_feas + stats::rnorm(p, sd = 25)
+      sd <- stats::runif(p, 1, 15)
+
+      fit <- reconcile_balance_block(
+        x0,
+        sd,
+        g,
+        rhs = rhs,
+        options = list(lower = lower, upper = upper)
+      )
+
+      x_hat <- fit$elements$value
+      lam <- fit$lambda
+      grad <- (x_hat - x0) / sd^2 - lam * g
+
+      testthat::expect_true(fit$feasible)
+      testthat::expect_lt(abs(fit$residual), 1e-10)
+      testthat::expect_true(all(x_hat >= lower - 1e-11))
+      testthat::expect_true(all(x_hat <= upper + 1e-11))
+
+      interior <- (x_hat > lower + 1e-9) & (x_hat < upper - 1e-9)
+      at_lo <- x_hat <= lower + 1e-9
+      at_hi <- x_hat >= upper - 1e-9
+
+      if (any(interior)) {
+        testthat::expect_lt(max(abs(grad[interior])), 1e-9)
+      }
+      if (any(at_lo)) {
+        testthat::expect_true(all(grad[at_lo] >= -1e-9))
+      }
+      if (any(at_hi)) {
+        testthat::expect_true(all(grad[at_hi] <= 1e-9))
+      }
+
+      obj_hat <- .rb_quad_obj(x_hat, x0, sd)
+      for (alpha in c(0.01, 0.1, 0.5, 1.0)) {
+        x_alt <- (1 - alpha) * x_hat + alpha * x_feas
+        testthat::expect_lte(obj_hat, .rb_quad_obj(x_alt, x0, sd) + 1e-10)
+      }
+    }
+  })
+})
+
+testthat::test_that("explicit discrepancy_sd interpolates exact and slack", {
+  x0 <- c(120, 80)
+  sd <- c(4, 6)
+  g <- c(1, -1)
+
+  fit_exact <- reconcile_balance_block(x0, sd, g)
+  fit_tiny <- reconcile_balance_block(
+    x0,
+    sd,
+    g,
+    options = list(discrepancy_sd = 1e-5)
+  )
+  fit_mid <- reconcile_balance_block(
+    x0,
+    sd,
+    g,
+    options = list(discrepancy_sd = 10)
+  )
+  fit_huge <- reconcile_balance_block(
+    x0,
+    sd,
+    g,
+    options = list(discrepancy_sd = 1e5)
+  )
+
+  testthat::expect_equal(
+    fit_tiny$elements$value,
+    fit_exact$elements$value,
+    tolerance = 1e-6
+  )
+  testthat::expect_lt(abs(fit_tiny$discrepancy), 1e-6)
+
+  testthat::expect_equal(fit_mid$discrepancy, 40 * 100 / 152, tolerance = 1e-10)
+  testthat::expect_lt(abs(fit_mid$residual), 1e-12)
+
+  testthat::expect_equal(fit_huge$discrepancy, 40, tolerance = 1e-4)
+  testthat::expect_equal(fit_huge$elements$value, x0, tolerance = 1e-4)
+  testthat::expect_lt(abs(fit_huge$residual), 1e-10)
+})
+
+testthat::test_that("infeasible blocks return feasible = FALSE cleanly", {
+  fit_low <- reconcile_balance_block(
+    x0 = c(10, 20),
+    sd = c(2, 3),
+    g = c(1, 1),
+    rhs = -5,
+    options = list(lower = 0, upper = Inf)
+  )
+  fit_high <- reconcile_balance_block(
+    x0 = c(5, 5),
+    sd = c(1, 1),
+    g = c(1, 1),
+    rhs = 25,
+    options = list(lower = 0, upper = 10)
+  )
+  fit_inverted <- reconcile_balance_block(
+    x0 = c(5, 5),
+    sd = c(1, 1),
+    g = c(1, -1),
+    options = list(lower = 10, upper = 5)
+  )
+  fit_fixed <- reconcile_balance_block(
+    x0 = c(10, 5),
+    sd = c(0, 0),
+    g = c(1, -1)
+  )
+
+  for (fit in list(fit_low, fit_high, fit_inverted, fit_fixed)) {
+    testthat::expect_false(fit$feasible)
+    testthat::expect_true(all(is.finite(fit$elements$value)))
+    testthat::expect_false(any(is.nan(fit$elements$value)))
+    testthat::expect_true(is.finite(fit$residual))
+  }
+})
+
+testthat::test_that("Monte Carlo draws preserve seed and quantify bound spread", {
+  set.seed(77L)
+  seed_before <- .Random.seed
+
+  fit <- reconcile_balance_block(
+    x0 = c(85, 10, 100),
+    sd = c(2, 6, 3),
+    g = c(1, -1, -1),
+    options = list(mc_draws = 300L, seed = 123L)
+  )
+
+  testthat::expect_identical(.Random.seed, seed_before)
+  testthat::expect_true(
+    all(c("sd_mc", "q05", "q95") %in% names(fit$elements))
+  )
+  testthat::expect_true(all(fit$elements$q05 >= 0))
+  testthat::expect_true(all(fit$elements$q05 <= fit$elements$value + 1e-12))
+  testthat::expect_true(all(fit$elements$sd_mc > 0))
+
+  fit2 <- reconcile_balance_block(
+    x0 = c(85, 10, 100),
+    sd = c(2, 6, 3),
+    g = c(1, -1, -1),
+    options = list(mc_draws = 300L, seed = 123L)
+  )
+  testthat::expect_equal(fit$elements$sd_mc, fit2$elements$sd_mc)
+  testthat::expect_equal(fit$elements$q05, fit2$elements$q05)
+})
+
+testthat::test_that("multi-constraint solver reconciles 2-level hierarchy", {
+  g_mat <- matrix(
+    c(
+      1,
+      -1,
+      -1,
+      0,
+      0,
+      -1,
+      0,
+      0,
+      1,
+      1
+    ),
+    nrow = 2L,
+    byrow = TRUE
+  )
+  x0 <- c(90, 105, 8, 55, 45)
+  sd <- c(3, 4, 12, 5, 5)
+
+  fit <- reconcile_balance_multi(x0, sd, g_mat)
+
+  testthat::expect_true(fit$converged)
+  testthat::expect_lt(fit$max_residual, 1e-9)
+  testthat::expect_true(all(fit$value >= 0))
+  testthat::expect_equal(fit$value[3L], 0)
+  testthat::expect_true(fit$bound_active[3L])
+  testthat::expect_equal(
+    fit$value[1L],
+    fit$value[2L] + fit$value[3L],
+    tolerance = 1e-9
+  )
+  testthat::expect_equal(
+    fit$value[4L] + fit$value[5L],
+    fit$value[1L],
+    tolerance = 1e-9
+  )
+
+  g_sp <- Matrix::Matrix(g_mat, sparse = TRUE)
+  fit_sp <- reconcile_balance_multi(x0, sd, g_sp)
+  testthat::expect_true(fit_sp$converged)
+  testthat::expect_equal(fit_sp$value, fit$value, tolerance = 1e-9)
+  testthat::expect_equal(fit_sp$sd_post, fit$sd_post, tolerance = 1e-9)
+})
+
+testthat::test_that("multi-constraint matches single-block solver for 1 row", {
+  x0 <- c(85, 10, 100)
+  sd <- c(2, 6, 3)
+  g <- c(1, -1, -1)
+
+  blk <- reconcile_balance_block(x0, sd, g)
+  mlt <- reconcile_balance_multi(x0, sd, matrix(g, nrow = 1L))
+
+  testthat::expect_true(mlt$converged)
+  testthat::expect_equal(mlt$value, blk$elements$value, tolerance = 1e-9)
+  testthat::expect_equal(mlt$sd_post, blk$elements$sd_post, tolerance = 1e-9)
+  testthat::expect_equal(mlt$bound_active, blk$elements$bound_active)
+})
+
+testthat::test_that("multi-constraint handles redundant rows and fixed elems", {
+  g_mat <- matrix(
+    c(
+      1,
+      -1,
+      -1,
+      2,
+      -2,
+      -2
+    ),
+    nrow = 2L,
+    byrow = TRUE
+  )
+  fit <- reconcile_balance_multi(
+    x0 = c(100, 60, 50),
+    sd = c(0, 5, 10),
+    g_mat = g_mat
+  )
+
+  testthat::expect_true(fit$converged)
+  testthat::expect_lt(fit$max_residual, 1e-9)
+  testthat::expect_equal(fit$value[1L], 100)
+  testthat::expect_equal(fit$sd_post[1L], 0)
+  testthat::expect_equal(sum(fit$value[2L:3L]), 100, tolerance = 1e-9)
+})
+
+testthat::test_that("multi-constraint handles trade margins and infeasibility", {
+  g_mat <- matrix(
+    c(
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1
+    ),
+    nrow = 4L,
+    byrow = TRUE
+  )
+  rhs <- c(60, 40, 70, 30)
+  x0 <- c(50, 2, 30, 35)
+  sd <- c(5, 10, 6, 8)
+
+  fit <- reconcile_balance_multi(x0, sd, g_mat, rhs = rhs)
+  testthat::expect_true(fit$converged)
+  testthat::expect_lt(fit$max_residual, 1e-9)
+  testthat::expect_true(all(fit$value >= 0))
+  testthat::expect_equal(as.numeric(g_mat %*% fit$value), rhs, tolerance = 1e-9)
+
+  infeas <- reconcile_balance_multi(
+    x0 = c(5, 5),
+    sd = c(1, 1),
+    g_mat = matrix(c(1, 1), nrow = 1L),
+    rhs = -10,
+    options = list(max_iter = 20L)
+  )
+  testthat::expect_false(infeas$converged)
+})
+
+testthat::test_that("CBS exact closure satisfies check_supply_use_balance", {
+  cbs <- .rb_test_cbs_fixture()
+  rec <- reconcile_cbs_balances(cbs, closure = "exact")
+  chk <- check_supply_use_balance(rec)
+
+  testthat::expect_s3_class(rec, "tbl_df")
+  testthat::expect_equal(nrow(rec), nrow(cbs))
+  testthat::expect_true(all(rec$balance_feasible))
+  testthat::expect_true(all(rec$balance_discrepancy == 0))
+  testthat::expect_lt(max(abs(rec$balance_residual)), 1e-9)
+  testthat::expect_true(all(rec$method_balance == "stone_byron_exact"))
+  testthat::expect_true(all(chk$balanced))
+  testthat::expect_true(all(chk$accounting_balanced))
+})
+
+testthat::test_that("CBS discrepancy closure satisfies accounting balance", {
+  cbs <- .rb_test_cbs_fixture()
+  rec <- reconcile_cbs_balances(
+    cbs,
+    closure = "discrepancy",
+    options = list(discrepancy_rel_sd = 0.05)
+  )
+  chk <- check_supply_use_balance(rec)
+
+  testthat::expect_true(all(rec$balance_feasible))
+  testthat::expect_true(all(rec$method_balance == "stone_byron_discrepancy"))
+  testthat::expect_true(all(chk$accounting_balanced))
+  testthat::expect_lt(abs(rec$balance_discrepancy[1L]), 1e-10)
+  testthat::expect_gt(abs(rec$balance_discrepancy[2L]), 1)
+})
+
+testthat::test_that("CBS honors explicit *_sd columns and signed stock_variation", {
+  cbs_explicit <- .rb_test_cbs_fixture()[2L, ] |>
+    dplyr::mutate(production_sd = 0)
+  rec_exp <- reconcile_cbs_balances(cbs_explicit, closure = "exact")
+  testthat::expect_equal(rec_exp$production, cbs_explicit$production)
+
+  cbs_signed <- tibble::tibble(
+    year = 2000L,
+    area_code = 1L,
+    item_cbs_code = 2511L,
+    production = 80,
+    import = 0,
+    export = 0,
+    food = 100,
+    stock_variation = 0
+  )
+  rec_signed <- reconcile_cbs_balances(
+    cbs_signed,
+    closure = "exact",
+    sd_rel = c(production = 0.01, food = 0.01, stock_variation = 10),
+    options = list(sd_floor = 10)
+  )
+  testthat::expect_true(rec_signed$balance_feasible)
+  testthat::expect_lt(rec_signed$stock_variation, 0)
+  testthat::expect_lt(abs(rec_signed$balance_residual), 1e-10)
+})
+
+testthat::test_that("CBS supports empty input and seeded MC uncertainty", {
+  empty_cbs <- .rb_test_cbs_fixture()[0L, ]
+  rec_empty <- reconcile_cbs_balances(empty_cbs)
+  testthat::expect_equal(nrow(rec_empty), 0L)
+  testthat::expect_true(
+    all(
+      c(
+        "balance_discrepancy",
+        "balance_residual",
+        "balance_bound_active",
+        "balance_feasible",
+        "method_balance"
+      ) %in%
+        names(rec_empty)
+    )
+  )
+
+  set.seed(99L)
+  seed_before <- .Random.seed
+  rec_mc <- reconcile_cbs_balances(
+    .rb_test_cbs_fixture()[2L, ],
+    options = list(mc_draws = 50L, seed = 42L)
+  )
+  testthat::expect_identical(.Random.seed, seed_before)
+  testthat::expect_true("food_sd_mc" %in% names(rec_mc))
+  testthat::expect_gt(rec_mc$food_sd_mc, 0)
+})
+
+testthat::test_that("CBS reconciles extended use columns and preserves NAs", {
+  cbs_ext <- tibble::tibble(
+    year = 2000L,
+    area_code = 203L,
+    item_cbs_code = 2559L,
+    production = 5000,
+    import = 100,
+    stock_withdrawal = 0,
+    export = 50,
+    food = 0,
+    feed = 0,
+    seed = 0,
+    processing = 0,
+    processing_primary = 4800,
+    other_uses = 0,
+    losses = 120,
+    tourist_consumption = NA_real_,
+    stock_addition = 0
+  )
+  rec <- reconcile_cbs_balances(cbs_ext, closure = "exact")
+  testthat::expect_true(rec$balance_feasible)
+  testthat::expect_true(is.na(rec$tourist_consumption))
+  testthat::expect_lt(abs(rec$balance_residual), 1e-9)
+})
+
+testthat::test_that("reconciliation functions abort on invalid arguments", {
+  testthat::expect_error(
+    reconcile_balance_block(numeric(), numeric(), numeric()),
+    "non-empty"
+  )
+  testthat::expect_error(
+    reconcile_balance_block(c(1, 2), c(-1, 1), c(1, -1)),
+    "non-negative"
+  )
+  testthat::expect_error(
+    reconcile_balance_block(
+      c(1, 2),
+      c(1, 1),
+      c(1, -1),
+      options = list(discrepancy_sd = 0)
+    ),
+    "positive"
+  )
+  testthat::expect_error(
+    reconcile_balance_block(
+      c(1, 2),
+      c(1, 1),
+      c(1, -1),
+      options = list(unknown_opt = 1)
+    ),
+    "Unknown option"
+  )
+  testthat::expect_error(
+    reconcile_balance_multi(c(1, 2), c(1, 1), matrix(1, nrow = 1L, ncol = 3L)),
+    "column"
+  )
+  testthat::expect_error(
+    reconcile_cbs_balances(list(a = 1)),
+    "data frame"
+  )
+  testthat::expect_error(
+    reconcile_cbs_balances(tibble::tibble(production = 100)),
+    "supply column and one use column"
+  )
+  testthat::expect_error(
+    reconcile_cbs_balances(.rb_test_cbs_fixture(), closure = "bad"),
+    "exact"
+  )
+})
+
+testthat::test_that("reconcile_cbs_balances honors non-zero FAOSTAT residuals", {
+  cbs <- tibble::tibble(
+    year = 2020L,
+    polity_code = "ESP",
+    item_cbs_code = 2511L,
+    production = 100,
+    import = 20,
+    stock_withdrawal = 0,
+    export = 10,
+    food = 60,
+    feed = 30,
+    seed = 5,
+    processing = 0,
+    other_uses = 5,
+    stock_addition = 0,
+    residuals = 4
+  )
+  rec <- reconcile_cbs_balances(cbs, closure = "exact")
+  chk <- check_supply_use_balance(rec, tol = 1e-6)
+  testthat::expect_true(all(chk$accounting_balanced))
+})
