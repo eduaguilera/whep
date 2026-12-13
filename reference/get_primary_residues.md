@@ -7,10 +7,14 @@ Get type and amount of residue produced for each crop production item.
 ``` r
 get_primary_residues(
   example = FALSE,
+  source = c("production", "pin"),
+  production = NULL,
+  years = NULL,
   cereal_residue = c("ipcc", "ensemble", "ratio", "wirsenius"),
   oil_palm_residue = c("per_product", "per_hectare", "pin"),
   non_cereal_residue = c("ipcc", "ensemble", "ratio", "pin"),
   sugar_cane_residue = c("per_product", "pin", "supplied"),
+  other_residue = c("ensemble", "ratio"),
   sugar_cane_data = NULL
 )
 ```
@@ -21,6 +25,31 @@ get_primary_residues(
 
   If `TRUE`, return a small example output without downloading remote
   data. Default is `FALSE`.
+
+- source:
+
+  Where crop residues come from:
+
+  - `"production"` (default): computed live from primary crop production
+    and harvested area via
+    [`build_crop_residues()`](https://eduaguilera.github.io/whep/reference/build_crop_residues.md)
+    with zero name-keyed joins (Policy 5, whep#1676).
+
+  - `"pin"`: read from the legacy frozen 2025 `crop_residues` pin for
+    sensitivity comparison.
+
+- production:
+
+  Optional primary production tibble passed through to
+  [`build_crop_residues()`](https://eduaguilera.github.io/whep/reference/build_crop_residues.md)
+  when `source = "production"`. When `NULL` (default),
+  [`get_primary_production()`](https://eduaguilera.github.io/whep/reference/get_primary_production.md)
+  is called. Passing `production` with `source = "pin"` aborts.
+
+- years:
+
+  Optional integer vector of calendar years to keep. `NULL` (default)
+  returns all available years.
 
 - cereal_residue:
 
@@ -101,6 +130,13 @@ get_primary_residues(
 
   See the "Sugar cane residue" section.
 
+- other_residue:
+
+  How all other primary crops (without an IPCC Table 11.2 line and not
+  oil palm or sugar cane) are estimated when `source = "production"`:
+  `"ensemble"` (default, matching the soil carbon and nitrogen chain) or
+  `"ratio"`. Ignored when `source = "pin"`.
+
 - sugar_cane_data:
 
   For `sugar_cane_residue = "supplied"`, a tibble with
@@ -152,13 +188,18 @@ A tibble with the crop residue data. It contains the following columns:
   summed per row. `NA` where a crop with residue mass carries no such
   coefficient, so the gap stays visible rather than reading as zero.
 
+- `residue_kgdm_kgfm`: The effective dry-matter content of the row
+  (`value_dm / value`), so `value_dm == value * residue_kgdm_kgfm`.
+
 - `method_residue`: how the row's residue was estimated: the
   `cereal_residue` method for a cereal, the `non_cereal_residue` method
   for a non-cereal crop with its own IPCC line,
   `"malaysia_nbs_per_product"` or `"malaysia_nbs_per_hectare"` for oil
   palm unless `oil_palm_residue` is `"pin"`; sugar cane uses
   `"hassuani_2005_provisional"`, `"supplied_gross_dm:<source>"`, or
-  `"pin"` for its selected method; `"pin"` is used for every other crop.
+  `"pin"` for its selected method; `other_residue` (under
+  `source = "production"`) or `"pin"` (under `source = "pin"`) is used
+  for every other crop.
 
 The pin's residue quantities are fresh matter. Across its crops the
 ratio of pinned residue to product tracks the fresh-matter
@@ -552,7 +593,7 @@ versions differ by 0.056%.
 
 ``` r
 get_primary_residues(example = TRUE)
-#> # A tibble: 10 × 11
+#> # A tibble: 10 × 12
 #>     year area_code polity_area_code reporting_polity_code reporting_polity_name
 #>    <dbl>     <dbl>            <int> <chr>                 <chr>                
 #>  1  1986       138              138 MEX-1848-2025         Mexico               
@@ -565,7 +606,7 @@ get_primary_residues(example = TRUE)
 #>  8  2002        28               28 MMR-1885-2025         Myanmar              
 #>  9  1965        29               29 BDI-1962-2025         Burundi              
 #> 10  1966       156              156 NZL-1840-2025         New Zealand          
-#> # ℹ 6 more variables: reporting_polity_has_geometry <lgl>,
+#> # ℹ 7 more variables: reporting_polity_has_geometry <lgl>,
 #> #   item_cbs_code_crop <dbl>, item_cbs_code_residue <dbl>, value <dbl>,
-#> #   value_dm <dbl>, method_residue <chr>
+#> #   value_dm <dbl>, method_residue <chr>, residue_kgdm_kgfm <dbl>
 ```
