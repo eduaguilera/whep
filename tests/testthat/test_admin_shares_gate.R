@@ -1410,13 +1410,15 @@ test_that("a seam naming a series the shares do not carry is refused", {
     class = "whep_seam_gate_seams_unmatched"
   )
   # The realistic shape is partial: most seams match, one names a series
-  # the table does not carry and so is gated by nothing.
+  # the table does not carry and so is gated by nothing (area_code 902L
+  # resolves at Boundary 1 to RASI-1850-2025).
   expect_error(
     whep:::seam_gate(
       shares,
       dplyr::bind_rows(gate_seams(), gate_seams(area_code = 902L))
     ),
-    "902"
+    "RASI-1850-2025",
+    class = "whep_seam_gate_seams_unmatched"
   )
   # A seam for an item the share table does not carry is the same
   # mismatch, on a key the container code cannot show.
@@ -1541,4 +1543,82 @@ test_that("the shared 1890 back-cast is the one a fresh build gives", {
     whep:::backcast_admin_shares(observed, wrong)$shares
   )
   expect_gte(length(gate_cache$trend), 2L)
+})
+
+# --- Native polity_code execution and parity (Policy 11, #1674) ---------------
+
+test_that("seam_gate runs natively on polity_code across all tiers with parity", {
+  extent_legacy <- gate_trend_extent(1, area_code = 203L)
+  observed_legacy <- gate_noisy_observed(extent_legacy)
+  shares_legacy <- gate_trend_backcast(extent_legacy, observed_legacy)
+  seams_legacy <- dplyr::bind_rows(
+    gate_seams(1900L, "start", area_code = 203L),
+    gate_seams(1915L, "source_switch", area_code = 203L)
+  )
+  cells_legacy <- gate_cells(years = 1898:1917, area_code = 203L)
+
+  to_polity <- function(tbl) {
+    tbl |>
+      dplyr::mutate(polity_code = "ESP-1800-2025") |>
+      dplyr::select(-"area_code")
+  }
+  shares_polity <- to_polity(shares_legacy)
+  seams_polity <- to_polity(seams_legacy)
+  cells_polity <- to_polity(cells_legacy)
+  extent_polity <- to_polity(extent_legacy)
+
+  out_polity <- suppressMessages(whep::seam_gate(
+    shares_polity,
+    seams_polity,
+    cells = cells_polity,
+    holdout = list(extent = extent_polity)
+  ))
+  out_legacy <- suppressMessages(whep::seam_gate(
+    shares_legacy,
+    seams_legacy,
+    cells = cells_legacy,
+    holdout = list(extent = extent_legacy)
+  ))
+
+  for (tier_nm in c("tier_a", "tier_b", "tier_b_holdout", "tier_c")) {
+    expect_false("area_code" %in% names(out_polity[[tier_nm]]))
+    expect_true("polity_code" %in% names(out_polity[[tier_nm]]))
+    expect_identical(
+      unique(out_polity[[tier_nm]]$polity_code),
+      "ESP-1800-2025"
+    )
+  }
+  expect_identical(out_polity$verdict, out_legacy$verdict)
+  expect_equal(out_polity$tier_a, out_legacy$tier_a, tolerance = 1e-12)
+  expect_equal(out_polity$tier_b, out_legacy$tier_b, tolerance = 1e-12)
+  expect_equal(
+    out_polity$tier_b_holdout,
+    out_legacy$tier_b_holdout,
+    tolerance = 1e-12
+  )
+  expect_equal(out_polity$tier_c, out_legacy$tier_c, tolerance = 1e-12)
+  expect_equal(out_polity$tier_a$share_sum, 1, tolerance = 1e-12)
+  expect_true(out_polity$verdict[["overall"]])
+})
+
+test_that("seam_gate aborts on unmatched polity_code seams or missing key", {
+  shares_polity <- gate_backcast_1890() |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  seams_bad <- gate_seams() |>
+    dplyr::mutate(polity_code = "FRA-1945-2025") |>
+    dplyr::select(-"area_code")
+
+  expect_error(
+    whep::seam_gate(shares_polity, seams_bad),
+    "FRA-1945-2025",
+    class = "whep_seam_gate_seams_unmatched"
+  )
+  expect_error(
+    whep::seam_gate(
+      dplyr::select(shares_polity, -"polity_code"),
+      seams_bad
+    ),
+    class = "whep_missing_polity_key"
+  )
 })

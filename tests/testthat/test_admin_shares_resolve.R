@@ -871,7 +871,7 @@ test_that("the invariants hold across seeded random candidate sets", {
 
 test_that("the contiguous run counts consecutive years around the year", {
   candidates <- tibble::tibble(
-    area_code = 840L,
+    polity_code = "USA-1959-2025",
     level = 1L,
     item_prod_code = 15L,
     species_group = NA_character_,
@@ -1012,4 +1012,121 @@ test_that("resolve_admin_shares aborts on a non-finite measurement", {
     whep:::resolve_admin_shares(rows),
     class = "whep_error_admin_nonfinite"
   )
+})
+
+# --- Native polity_code execution and parity (Policy 11, #1674) --------------
+
+test_that("resolve_admin_shares runs natively on polity_code with parity", {
+  legacy_input <- dplyr::bind_rows(
+    two_units("A_source", 1L, "admin1", 2000:2002, area_code = 231L),
+    two_units("B_source", 3L, "admin1", 2000:2002, area_code = 231L),
+    two_units("A_source", 1L, "admin1", 2000:2002, area_code = 203L),
+    two_units("B_source", 3L, "admin2", 2000:2002, area_code = 203L)
+  ) |>
+    dplyr::mutate(
+      share = value / sum(value),
+      .by = c("area_code", "level", "item_prod_code", "source", "year")
+    )
+  code_map <- c("231" = "USA-1959-2025", "203" = "ESP-1800-2025")
+  polity_input <- legacy_input |>
+    dplyr::mutate(polity_code = unname(code_map[as.character(area_code)])) |>
+    dplyr::relocate("polity_code", .before = 1L) |>
+    dplyr::select(-"area_code")
+
+  polity_overrides <- tibble::tibble(
+    polity_code = "USA-1959-2025",
+    item_prod_code = NA_integer_,
+    source = "B_source"
+  )
+  legacy_overrides <- tibble::tibble(
+    area_code = 231L,
+    item_prod_code = NA_integer_,
+    source = "B_source"
+  )
+
+  res_polity <- whep::resolve_admin_shares(
+    polity_input,
+    overrides = polity_overrides,
+    constraint_exclude = list("ESP-1800-2025" = 2002L)
+  )
+  res_legacy <- whep::resolve_admin_shares(
+    legacy_input,
+    overrides = legacy_overrides,
+    constraint_exclude = list("203" = 2002L)
+  )
+
+  for (nm in c("shares", "seams", "coverage", "excluded", "dropped")) {
+    expect_false("area_code" %in% names(res_polity[[nm]]))
+    expect_true("polity_code" %in% names(res_polity[[nm]]))
+    expect_equal(nrow(res_polity[[nm]]), nrow(res_legacy[[nm]]))
+  }
+
+  # Exact parity on every non-territorial column after mapping area_code.
+  as_polity <- function(tbl) {
+    tbl |>
+      dplyr::mutate(polity_code = unname(code_map[as.character(area_code)])) |>
+      dplyr::relocate("polity_code", .before = 1L) |>
+      dplyr::select(-"area_code")
+  }
+  expect_equal(res_polity$shares, as_polity(res_legacy$shares))
+  expect_equal(res_polity$coverage, as_polity(res_legacy$coverage))
+  expect_equal(res_polity$seams, as_polity(res_legacy$seams))
+  expect_equal(res_polity$excluded, as_polity(res_legacy$excluded))
+  expect_equal(res_polity$dropped, as_polity(res_legacy$dropped))
+
+  # Share conservation: shares sum to 1 per (polity_code, year).
+  sums <- res_polity$shares |>
+    dplyr::summarise(
+      share_sum = sum(share),
+      .by = c("polity_code", "level", "item_prod_code", "year")
+    )
+  expect_equal(sums$share_sum, rep(1, nrow(sums)), tolerance = 1e-12)
+})
+
+test_that("zero-row polity_code input returns typed polity_code prototypes", {
+  empty_polity <- whep:::admin_shares_prototype() |>
+    dplyr::mutate(polity_code = character(), .before = 1L) |>
+    dplyr::select(-"area_code")
+
+  resolved <- whep::resolve_admin_shares(empty_polity)
+  expect_equal(
+    vapply(resolved, nrow, integer(1)),
+    c(shares = 0L, seams = 0L, coverage = 0L, excluded = 0L, dropped = 0L)
+  )
+  expect_equal(
+    resolved$shares,
+    whep:::.resolved_shares_prototype("polity_code")
+  )
+  expect_equal(
+    resolved$dropped,
+    whep:::.dropped_shares_prototype("polity_code")
+  )
+  expect_equal(
+    resolved$coverage,
+    whep:::.admin_coverage_prototype("polity_code")
+  )
+  expect_equal(
+    resolved$seams,
+    whep:::.admin_seams_prototype("polity_code")
+  )
+})
+
+test_that("legacy area_code spanning a polity split resolves per historical polity", {
+  # Germany (FAOSTAT area_code 79) transitions from DEU-1949-1990 to
+  # DEU-1990-2025 in 1991: internal resolution keeps the two polities separate
+  # so a run or seam does not bleed across the historical boundary, while a
+  # legacy area_code override applies cleanly to both polities.
+  deu_input <- dplyr::bind_rows(
+    two_units("A_src", 1L, "admin1", c(1989L, 1990L, 1991L), area_code = 79L),
+    two_units("B_src", 3L, "admin1", c(1989L, 1990L, 1991L), area_code = 79L)
+  )
+  res <- whep::resolve_admin_shares(
+    deu_input,
+    overrides = tibble::tibble(area_code = 79L, source = "B_src")
+  )
+  expect_setequal(res$shares$resolved_source, "B_src")
+  expect_setequal(res$shares$resolution_rule, "override")
+  # Two distinct start seams: 1989 (DEU-1949-1990) and 1990 (DEU-1990-2025).
+  starts <- dplyr::filter(res$seams, seam_kind == "start")
+  expect_equal(sort(starts$seam_year), c(1989L, 1990L))
 })
