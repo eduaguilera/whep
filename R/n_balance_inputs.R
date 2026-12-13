@@ -732,9 +732,6 @@ build_n_inputs <- function(
   if (!is.null(data$ag_land_support) || is.null(data$cell_polity)) {
     return(data$ag_land_support)
   }
-  if (identical(data$.geo_key, "polity_code")) {
-    return(NULL)
-  }
   build_ag_land_support(
     years = years,
     grassland = data$grassland_source %||% "gridded_pasture",
@@ -1369,19 +1366,16 @@ build_n_inputs <- function(
   }
   scope <- .ni_deposition_scope(data)
   support <- .ni_land_support(data)
-  deposition <- if (geo_key == "polity_code") {
-    .ni_deposition_polity(data, scope)
-  } else {
-    build_n_deposition(
-      polity_validity = .ni_polity_validity(data),
-      data = list(
-        nhx = data$nhx,
-        noy = data$noy,
-        cell_polity = data$cell_polity
-      )
-    ) |>
-      .ni_deposition_in_scope(scope)
-  }
+  cell_polity <- .ni_ensure_polity(data$cell_polity, geo_key)
+  deposition <- build_n_deposition(
+    polity_validity = .ni_polity_validity(data),
+    data = list(
+      nhx = data$nhx,
+      noy = data$noy,
+      cell_polity = cell_polity
+    )
+  ) |>
+    .ni_deposition_in_scope(scope)
   dep_key <- .spatial_geo_key(deposition)
   dplyr::inner_join(
     support,
@@ -1408,138 +1402,6 @@ build_n_inputs <- function(
       method_deposition = .data$method_deposition,
       method_deposition_scope = scope
     )
-}
-
-# Native polity_code deposition assembly: computes whole-cell deposition rate
-# and scope fraction directly on polity_code without an area_code round-trip.
-.ni_deposition_polity <- function(data, scope) {
-  polity <- data$cell_polity
-  .check_columns(
-    polity,
-    c("lon", "lat", "polity_code", "cell_area_ha"),
-    "cell_polity"
-  )
-  .validate_polity_key_vec(polity$polity_code, "polity_code")
-  key_cols <- c("lon", "lat", "polity_code", intersect("year", names(polity)))
-  if (anyNA(polity$polity_code) || anyDuplicated(polity[key_cols]) > 0L) {
-    cli::cli_abort(
-      "{.arg cell_polity} must hold one row per cell and {.field polity_code}.",
-      class = "whep_polity_grid_duplicate"
-    )
-  }
-  polity <- .ni_dep_polity_scope_frac(polity, scope)
-  nhx <- data$nhx %||% read_n_deposition("nhx")
-  noy <- data$noy %||% read_n_deposition("noy")
-  total <- .ni_dep_combine_species(nhx, noy)
-  is_dynamic <- rlang::has_name(polity, "year") &&
-    (anyDuplicated(polity[c("lon", "lat", "polity_code")]) > 0L ||
-      all(unique(total$year) %in% unique(polity$year)))
-  join_by <- if (is_dynamic) c("lon", "lat", "year") else c("lon", "lat")
-  if (!is_dynamic) {
-    polity <- dplyr::select(polity, -dplyr::any_of("year"))
-  }
-  placed <- dplyr::inner_join(
-    total,
-    polity,
-    by = join_by,
-    relationship = "many-to-many"
-  )
-  check_inputs_supplied(
-    placed,
-    c(nhx = "value_g_nhx", noy = "value_g_noy"),
-    details = c(
-      i = "{.field nhx} and {.field noy} are summed into one deposition total."
-    )
-  )
-  placed |>
-    dplyr::transmute(
-      lon = .data$lon,
-      lat = .data$lat,
-      polity_code = .data$polity_code,
-      year = as.integer(.data$year),
-      deposition_kgn_ha = .data$value_g_total / 1000 / .data$cell_area_ha,
-      scope_frac = dplyr::if_else(
-        .data$value_g_total != 0,
-        .data$scope_frac,
-        0
-      ),
-      method_deposition = .data$method_deposition
-    )
-}
-
-.ni_dep_polity_scope_frac <- function(polity, scope) {
-  cat_cols <- c("land_area_ha", "inland_water_ha", "ice_area_ha")
-  if (!all(rlang::has_name(polity, cat_cols))) {
-    if (scope == "land") {
-      cli::cli_abort(c(
-        "Scope {.val land} needs a decomposed territory.",
-        i = "Pass a {.arg cell_polity} carrying {.field land_area_ha},
-             {.field inland_water_ha} and {.field ice_area_ha}, or use scope
-             {.val territory}."
-      ))
-    }
-    return(dplyr::mutate(polity, scope_frac = 1))
-  }
-  .check_columns(polity, c(cat_cols, "polity_area_ha"), "cell_polity")
-  total_cat <- polity$land_area_ha +
-    polity$inland_water_ha +
-    polity$ice_area_ha
-  gap <- abs(total_cat - polity$polity_area_ha) /
-    pmax(polity$polity_area_ha, .Machine$double.xmin)
-  if (anyNA(gap) || max(gap, 0) > 1e-9) {
-    cli::cli_abort(
-      "{.arg cell_polity} area categories must sum to {.field polity_area_ha}."
-    )
-  }
-  frac <- if (scope == "land") {
-    dplyr::if_else(
-      polity$polity_area_ha > 0,
-      polity$land_area_ha / polity$polity_area_ha,
-      0
-    )
-  } else {
-    rep(1, nrow(polity))
-  }
-  dplyr::mutate(polity, scope_frac = .env$frac)
-}
-
-.ni_dep_combine_species <- function(nhx, noy) {
-  joined <- dplyr::full_join(
-    .ni_dep_tag_source(nhx),
-    .ni_dep_tag_source(noy),
-    by = c("lon", "lat", "year"),
-    suffix = c("_nhx", "_noy")
-  )
-  clash <- !is.na(joined$method_deposition_nhx) &
-    !is.na(joined$method_deposition_noy) &
-    joined$method_deposition_nhx != joined$method_deposition_noy
-  if (any(clash)) {
-    cli::cli_abort(
-      "{.field nhx} and {.field noy} disagree on {.field method_deposition}."
-    )
-  }
-  dplyr::mutate(
-    joined,
-    value_g_total = dplyr::coalesce(.data$value_g_nhx, 0) +
-      dplyr::coalesce(.data$value_g_noy, 0),
-    method_deposition = dplyr::coalesce(
-      .data$method_deposition_nhx,
-      .data$method_deposition_noy
-    )
-  )
-}
-
-.ni_dep_tag_source <- function(x) {
-  if (!rlang::has_name(x, "method_deposition")) {
-    return(dplyr::mutate(x, method_deposition = "supplied"))
-  }
-  if (!is.character(x$method_deposition) || anyNA(x$method_deposition)) {
-    cli::cli_abort(
-      "{.field method_deposition} must be a character column with no
-       {.val NA}."
-    )
-  }
-  x
 }
 
 # DA-14, decided 2026-08-06 on the measurement in
@@ -1601,27 +1463,15 @@ build_n_inputs <- function(
   )
   names(cols)[[3L]] <- geo_key
   dt <- data.table::setDT(cols)
-  agg <- if (geo_key == "polity_code") {
-    dt[,
-      .(
-        deposition_kgn_ha = max(deposition_kgn_ha),
-        min_rate = min(deposition_kgn_ha),
-        scope_n_t = sum(value),
-        total_n_t = sum(area_ha)
-      ),
-      by = c("lon", "lat", "polity_code", "year", "method_deposition")
-    ]
-  } else {
-    dt[,
-      .(
-        deposition_kgn_ha = max(deposition_kgn_ha),
-        min_rate = min(deposition_kgn_ha),
-        scope_n_t = sum(value),
-        total_n_t = sum(area_ha)
-      ),
-      by = c("lon", "lat", "area_code", "year", "method_deposition")
-    ]
-  }
+  agg <- dt[,
+    .(
+      deposition_kgn_ha = max(deposition_kgn_ha),
+      min_rate = min(deposition_kgn_ha),
+      scope_n_t = sum(value),
+      total_n_t = sum(area_ha)
+    ),
+    by = c("lon", "lat", geo_key, "year", "method_deposition")
+  ]
   agg$rate_spread <- agg$deposition_kgn_ha - agg$min_rate
   agg <- .ni_check_one_rate(.ni_dt_to_tibble(agg))
   agg$scope_frac <- data.table::fifelse(
@@ -1852,17 +1702,10 @@ build_n_inputs <- function(
   }
   names(cols)[[3L]] <- geo_key
   dt <- data.table::setDT(cols)
-  agg <- if (geo_key == "polity_code") {
-    dt[,
-      .(area_ha = sum(area_ha)),
-      by = c("lon", "lat", "polity_code", "item_cbs_code", "year", "land_use")
-    ]
-  } else {
-    dt[,
-      .(area_ha = sum(area_ha)),
-      by = c("lon", "lat", "area_code", "item_cbs_code", "year", "land_use")
-    ]
-  }
+  agg <- dt[,
+    .(area_ha = sum(area_ha)),
+    by = c("lon", "lat", geo_key, "item_cbs_code", "year", "land_use")
+  ]
   .ni_dt_to_tibble(agg)
 }
 

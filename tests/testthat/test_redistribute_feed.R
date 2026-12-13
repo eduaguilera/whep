@@ -221,7 +221,7 @@ test_that(".cap_grass_to_availability bounds pasture grass at the polity supply"
     item_cbs_code = NA_integer_,
     intake_dm_t = c(60, 40)
   )
-  ga <- tibble::tibble(year = 2000L, area_code = "A", grass_avail_dm_t = 60)
+  ga <- tibble::tibble(year = 2000L, polity_code = "A", grass_avail_dm_t = 60)
   capped <- whep:::.cap_grass_to_availability(result, ga)
   expect_equal(sum(capped$intake_dm_t), 60, tolerance = 1e-9)
   expect_equal(sort(capped$intake_dm_t), c(24, 36), tolerance = 1e-9)
@@ -235,7 +235,7 @@ test_that(".cap_grass_to_availability leaves grass under the ceiling untouched",
     item_cbs_code = NA_integer_,
     intake_dm_t = c(30, 20)
   )
-  ga <- tibble::tibble(year = 2000L, area_code = "A", grass_avail_dm_t = 100)
+  ga <- tibble::tibble(year = 2000L, polity_code = "A", grass_avail_dm_t = 100)
   capped <- whep:::.cap_grass_to_availability(result, ga)
   expect_equal(sum(capped$intake_dm_t), 50, tolerance = 1e-9)
 })
@@ -776,11 +776,6 @@ test_that("redistribute_feed grass_availability accepts polity_code and reportin
   )
   ga_terr <- dplyr::rename(ga_pol, territory = "polity_code")
   ga_rep <- dplyr::rename(ga_pol, reporting_polity_code = "polity_code")
-  ga_area <- tibble::tribble(
-    ~year, ~area_code, ~sub_territory, ~grass_avail_dm_t,
-    2010L, 79L,        "c1",           40,
-    2010L, 203L,       "c1",           80
-  )
 
   out_pol <- whep::redistribute_feed(
     d_pol,
@@ -797,15 +792,14 @@ test_that("redistribute_feed grass_availability accepts polity_code and reportin
     a_pol,
     options = list(grass_availability = ga_rep)
   )
-  out_area <- whep::redistribute_feed(
-    d_pol,
-    a_pol,
-    options = list(grass_availability = ga_area)
-  )
 
   expect_identical(out_pol, out_terr)
   expect_identical(out_pol, out_rep)
-  expect_identical(out_pol, out_area)
+  expect_null(whep:::.grass_avail_terr_col(tibble::tibble(
+    year = 2010L,
+    area_code = 203L,
+    grass_avail_dm_t = 80
+  )))
   expect_equal(
     out_pol$intake_dm_t[out_pol$territory == "DEU-1990-2025"],
     40,
