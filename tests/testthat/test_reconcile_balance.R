@@ -554,3 +554,58 @@ testthat::test_that("reconcile_cbs_balances honors non-zero FAOSTAT residuals", 
   chk <- check_supply_use_balance(rec, tol = 1e-6)
   testthat::expect_true(all(chk$accounting_balanced))
 })
+
+testthat::test_that("reconcile helpers preserve caller inputs with polity_code", {
+  cbs_base <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code,
+    ~production, ~import, ~stock_withdrawal,
+    ~export, ~food, ~feed, ~seed, ~processing, ~other_uses,
+    ~stock_addition, ~production_sd,
+    2001L, "FRA-1870-1940", 2514L, 3000, 500, 0, 200, 2000, 800, 100, 200, 100, 0, 15,
+    2000L, "ESP-1846-1914", 2511L, 5000, 1000, 0, 500, 3000, 1500, 200, 500, 300, 0, 20
+  )
+
+  converters <- list(
+    tbl = tibble::as_tibble,
+    df = as.data.frame,
+    dt = data.table::as.data.table
+  )
+
+  ref_exact <- NULL
+  for (nm in names(converters)) {
+    conv <- converters[[nm]]
+    x_in <- conv(unserialize(serialize(cbs_base, NULL)))
+    snap_x <- serialize(x_in, NULL)
+
+    rec_ex <- reconcile_cbs_balances(x_in, closure = "exact")
+    testthat::expect_identical(serialize(x_in, NULL), snap_x)
+    testthat::expect_true("polity_code" %in% names(rec_ex))
+    testthat::expect_false("area_code" %in% names(rec_ex))
+    testthat::expect_true(all(check_supply_use_balance(rec_ex)$balanced))
+    if (is.null(ref_exact)) {
+      ref_exact <- rec_ex
+    } else {
+      testthat::expect_identical(rec_ex, ref_exact)
+    }
+
+    rec_disc <- reconcile_cbs_balances(x_in, closure = "discrepancy")
+    testthat::expect_identical(serialize(x_in, NULL), snap_x)
+    testthat::expect_true(
+      all(check_supply_use_balance(rec_disc)$accounting_balanced)
+    )
+  }
+
+  x0 <- c(120, 30, 80, 50)
+  sd_v <- c(4, 10, 8, 12)
+  g_v <- c(1, 1, -1, -1)
+  snap_blk <- serialize(list(x0, sd_v, g_v), NULL)
+  reconcile_balance_block(x0, sd_v, g_v)
+  testthat::expect_identical(serialize(list(x0, sd_v, g_v), NULL), snap_blk)
+
+  g_m <- matrix(c(1, -1, -1, 0, 0, -1, 0, 0, 1, 1), nrow = 2L, byrow = TRUE)
+  x0_m <- c(90, 105, 8, 55, 45)
+  sd_m <- c(3, 4, 12, 5, 5)
+  snap_mlt <- serialize(list(x0_m, sd_m, g_m), NULL)
+  reconcile_balance_multi(x0_m, sd_m, g_m)
+  testthat::expect_identical(serialize(list(x0_m, sd_m, g_m), NULL), snap_mlt)
+})

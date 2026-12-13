@@ -948,3 +948,144 @@ testthat::test_that("ssm_proxy does not inflate q_base from un-proxied post-anch
   sd_1950 <- res$sd_log[res$year == 1950L]
   testthat::expect_true(is.finite(sd_1950) && sd_1950 < 0.30)
 })
+
+testthat::test_that("impute_whep_panel does not mutate caller inputs", {
+  yrs <- 2010:2015
+  base_df <- tibble::tibble(
+    polity_code = rep(
+      c("FRA-1870-1940", "DEU-1871-1918", "ITA-1861-1946", "ESP-1846-1914"),
+      each = length(yrs)
+    ),
+    region = rep("WEUR", 4L * length(yrs)),
+    year = rep(rev(yrs), times = 4L),
+    value = rep(c(150, 140, NA_real_, 120, 110, 100), times = 4L) *
+      rep(c(1, 2, 1.5, 0.8), each = length(yrs)),
+    proxy = rep(seq(150, 100, length.out = length(yrs)), times = 4L),
+    flag = rep("A", 4L * length(yrs)),
+    obs_sd = rep(0.05, 4L * length(yrs))
+  )
+  all_pos_df <- dplyr::arrange(base_df, .data$polity_code, .data$year) |>
+    dplyr::mutate(value = dplyr::coalesce(.data$value, 130))
+
+  converters <- list(
+    tbl = tibble::as_tibble,
+    df = as.data.frame,
+    dt = data.table::as.data.table
+  )
+
+  methods <- c(
+    "ssm_peer",
+    "ssm_local",
+    "ssm_proxy",
+    "interp_log",
+    "interp_linear",
+    "carry_last"
+  )
+
+  for (m in methods) {
+    opts <- list(flag_col = "flag", obs_sd_col = "obs_sd")
+    if (m == "ssm_peer") {
+      opts$peer_by <- "region"
+    }
+    if (m == "ssm_proxy") {
+      opts$proxy_col <- "proxy"
+      opts$peer_by <- "region"
+    }
+
+    ref_res <- NULL
+    for (nm in names(converters)) {
+      conv <- converters[[nm]]
+      x_in <- conv(unserialize(serialize(base_df, NULL)))
+      snap_x <- serialize(x_in, NULL)
+
+      res <- impute_whep_panel(
+        x_in,
+        value,
+        .by = "polity_code",
+        method = m,
+        options = opts
+      )
+      testthat::expect_identical(serialize(x_in, NULL), snap_x)
+      if (is.null(ref_res)) {
+        ref_res <- res
+      } else {
+        testthat::expect_equal(res, ref_res, tolerance = 1e-12)
+      }
+    }
+  }
+
+  for (nm in names(converters)) {
+    conv <- converters[[nm]]
+    x_pos <- conv(unserialize(serialize(all_pos_df, NULL)))
+    snap_pos <- serialize(x_pos, NULL)
+    impute_whep_panel(
+      x_pos,
+      value,
+      .by = "polity_code",
+      method = "ssm_peer",
+      options = list(peer_by = "region", denoise_observed = TRUE)
+    )
+    testthat::expect_identical(serialize(x_pos, NULL), snap_pos)
+  }
+})
+
+testthat::test_that("splice_panel_sources does not mutate caller inputs", {
+  old_base <- tibble::tribble(
+    ~polity_code,    ~year, ~value,
+    "FRA-1870-1940", 1962L, 55,
+    "ESP-1846-1914", 1960L, 90,
+    "FRA-1870-1940", 1960L, 45,
+    "ESP-1846-1914", 1962L, 110,
+    "FRA-1870-1940", 1961L, 50,
+    "ESP-1846-1914", 1961L, 100,
+    "FRA-1870-1940", 1963L, 60,
+    "ESP-1846-1914", 1963L, 120
+  )
+  new_base <- tibble::tribble(
+    ~polity_code,    ~year, ~value,
+    "FRA-1870-1940", 1964L, 78,
+    "ESP-1846-1914", 1961L, 120,
+    "FRA-1870-1940", 1961L, 60,
+    "ESP-1846-1914", 1964L, 156,
+    "FRA-1870-1940", 1962L, 66,
+    "ESP-1846-1914", 1962L, 132,
+    "FRA-1870-1940", 1963L, 72,
+    "ESP-1846-1914", 1963L, 144
+  )
+
+  converters <- list(
+    tbl = tibble::as_tibble,
+    df = as.data.frame,
+    dt = data.table::as.data.table
+  )
+
+  ref_res <- NULL
+  for (nm in names(converters)) {
+    conv <- converters[[nm]]
+    old_in <- conv(unserialize(serialize(old_base, NULL)))
+    new_in <- conv(unserialize(serialize(new_base, NULL)))
+    snap_old <- serialize(old_in, NULL)
+    snap_new <- serialize(new_in, NULL)
+
+    res <- splice_panel_sources(
+      old_in,
+      new_in,
+      value,
+      .by = "polity_code",
+      method = "ratio"
+    )
+    testthat::expect_identical(serialize(old_in, NULL), snap_old)
+    testthat::expect_identical(serialize(new_in, NULL), snap_new)
+    if (is.null(ref_res)) {
+      ref_res <- res
+    } else {
+      testthat::expect_equal(res, ref_res, tolerance = 1e-12)
+    }
+
+    emp_in <- conv(unserialize(serialize(old_base[0L, ], NULL)))
+    snap_emp <- serialize(emp_in, NULL)
+    splice_panel_sources(old_in, emp_in, value, .by = "polity_code")
+    testthat::expect_identical(serialize(old_in, NULL), snap_old)
+    testthat::expect_identical(serialize(emp_in, NULL), snap_emp)
+  }
+})

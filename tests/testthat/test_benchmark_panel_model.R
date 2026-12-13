@@ -457,3 +457,40 @@ testthat::test_that("invalid inputs abort with informative errors", {
     "whep_panel_benchmark"
   )
 })
+
+testthat::test_that("benchmark_panel_model and calibrate_panel_sd preserve inputs", {
+  base_df <- bm_growth_panel(n_series = 4L, yrs = 2001:2020, rate = 0.04)
+  unsorted_df <- base_df[rev(seq_len(nrow(base_df))), ]
+
+  converters <- list(
+    tbl = tibble::as_tibble,
+    df = as.data.frame,
+    dt = data.table::as.data.table
+  )
+
+  ref_sum <- NULL
+  for (nm in names(converters)) {
+    conv <- converters[[nm]]
+    x_in <- conv(unserialize(serialize(unsorted_df, NULL)))
+    snap_x <- serialize(x_in, NULL)
+
+    bench <- benchmark_panel_model(
+      x_in,
+      value,
+      .by = "polity_code",
+      methods = c("ssm_local", "interp_log"),
+      options = list(scenarios = "short_interior", seed = 1L)
+    )
+    testthat::expect_identical(serialize(x_in, NULL), snap_x)
+    testthat::expect_true("polity_code" %in% names(bench$cell_errors))
+    if (is.null(ref_sum)) {
+      ref_sum <- bench$summary
+    } else {
+      testthat::expect_equal(bench$summary, ref_sum, tolerance = 1e-12)
+    }
+
+    snap_bench <- serialize(bench, NULL)
+    calibrate_panel_sd(bench, level = 0.90, min_cells = 5L)
+    testthat::expect_identical(serialize(bench, NULL), snap_bench)
+  }
+})
