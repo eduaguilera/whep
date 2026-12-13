@@ -6391,6 +6391,37 @@ test_that("cbs_options returns a validated options object and rejects raw lists"
   )
 })
 
+test_that(".resolve_hist_trade_polities and .hist_trade_reporter_reference work under un-fold (#680)", {
+  skip_if_not_installed("withr")
+  withr::local_options(whep.unfold_predecessor_bucket = "all")
+
+  resolved <- suppressWarnings(whep:::.resolve_hist_trade_polities(
+    data.table::data.table(
+      iso3c = c("SDN", "SDN", "SSD"),
+      year = c(2011L, 2012L, 2012L),
+      value = c(10, 20, 5)
+    )
+  ))
+  resolved <- resolved[order(resolved$year, resolved$iso3c), ]
+  expect_equal(resolved$area_code, c(206L, 276L, 277L))
+  expect_equal(
+    resolved$polity_code,
+    c("SUD-1956-2011", "SDN-2011-2025", "SSD-2011-2025")
+  )
+
+  fao_trade <- data.table::data.table(
+    year = c(2011L, 2012L, 2012L),
+    area_code = c(206L, 276L, 277L),
+    item_code_trade = c(162L, 162L, 162L),
+    element = c("import", "import", "import"),
+    unit = c("t", "t", "t"),
+    value = c(100, 150, 40)
+  )
+  ref <- suppressWarnings(whep:::.hist_trade_reporter_reference(fao_trade))
+  expect_equal(ref$reporter_max[ref$iso3c == "SDN"], 150)
+  expect_equal(ref$reporter_max[ref$iso3c == "SSD"], 40)
+})
+
 test_that("the shared CBS runs were never mutated", {
   expect_memo_fixtures_untouched("cbs_")
 })

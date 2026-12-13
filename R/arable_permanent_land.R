@@ -332,11 +332,25 @@ get_arable_permanent_land <- function(
 # members still carry bucket 999, so the back-cast leg would key them
 # differently from the FAO leg it is spliced onto (whep#716).
 .luh2_bridge_iso3c <- function(dt) {
-  bridge <- .polity_crosswalk()[
-    !is.na(area_iso3c),
-    .(iso3c = area_iso3c, area_code = as.integer(polity_area_code))
-  ]
-  bridge <- unique(bridge, by = "iso3c")
+  dt <- data.table::as.data.table(dt)
+  if ("year" %in% names(dt)) {
+    if (!is.integer(dt$year)) {
+      dt <- data.table::copy(dt)
+      dt[, year := as.integer(year)]
+    }
+    bridge <- data.table::as.data.table(.iso3_year_area_bridge(
+      years = unique(dt$year),
+      code_col = "polity_area_code",
+      include_unmapped = TRUE,
+      collapse_pre_split = TRUE
+    ))
+    return(merge(dt, bridge, by = c("iso3c", "year"), sort = FALSE))
+  }
+  bridge <- data.table::as.data.table(.iso3_year_area_bridge(
+    years = NULL,
+    code_col = "polity_area_code",
+    include_unmapped = TRUE
+  ))
   merge(dt, bridge, by = "iso3c", sort = FALSE)
 }
 

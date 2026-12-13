@@ -319,7 +319,14 @@ read_population <- function(
   if (!is.null(years)) {
     out <- dplyr::filter(out, .data$year %in% years)
   }
-  dplyr::mutate(out, area_code = .iso3c_to_area_code(.data$iso3c))
+  dplyr::mutate(
+    out,
+    area_code = .iso3c_year_to_area_code(
+      .data$iso3c,
+      .data$year,
+      collapse_pre_split = TRUE
+    )
+  )
 }
 
 # A bucket row can sum several ISO3 codes whose provenance differs, so the
@@ -354,10 +361,14 @@ read_population <- function(
   )
   fill <- wpp |>
     dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::summarise(
+      population = sum(as.numeric(.data$population)),
+      .by = c("year", "area_code")
+    ) |>
     dplyr::transmute(
       year = as.integer(.data$year),
       area_code = as.integer(.data$area_code),
-      population = as.numeric(.data$population),
+      population = .data$population,
       source_pop = "UN WPP 2024"
     ) |>
     dplyr::anti_join(pinned, by = c("year", "area_code"))

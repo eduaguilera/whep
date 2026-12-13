@@ -3752,3 +3752,242 @@ test_that("legacy identities and unresolved areas have explicit behavior", {
   x$polity_code <- NA_character_
   expect_equal(whep:::.prepare_historical_production(x, 1950L)$value, x$value)
 })
+
+
+# -- Pre-split SSD -> 206 grassland conservation under un-fold (#680) ----------
+
+test_that(".read_land_areas maps pre-split SSD to 206 under un-fold, conserving grassland", {
+  skip_if_not_installed("withr")
+  withr::local_options(whep.unfold_predecessor_bucket = "all")
+  local_mocked_bindings(
+    .read_input = function(name, years = NULL, year_col = NULL, ...) {
+      data.table::as.data.table(
+        tibble::tribble(
+          ~ISO3, ~Year, ~Land_Use, ~Area_Mha, ~C_stock_Tg,
+          "SDN", 2010L, "pastr",   20,        200,
+          "SSD", 2010L, "pastr",   5,         50,
+          "SDN", 2011L, "pastr",   20,        200,
+          "SSD", 2011L, "pastr",   5,         50,
+          "SDN", 2012L, "pastr",   20,        200,
+          "SSD", 2012L, "pastr",   5,         50
+        )
+      )
+    }
+  )
+
+  land <- suppressWarnings(whep:::.read_land_areas())
+  expect_true(all(land$area_code[land$year <= 2011L] == 206L))
+  expect_equal(land$area_code[land$year == 2012L & land$iso3c == "SDN"], 276L)
+  expect_equal(land$area_code[land$year == 2012L & land$iso3c == "SSD"], 277L)
+
+  grass <- whep:::.build_grassland(land)
+  by_yr <- grass |>
+    dplyr::summarise(total_ha = sum(.data$value), .by = "year") |>
+    dplyr::arrange(.data$year)
+  expect_equal(by_yr$total_ha, rep(25e6, 3L))
+  expect_equal(
+    grass$value[grass$year == 2011L & grass$area_code == 206L],
+    25e6
+  )
+})
+
+# -- Predecessor fodder inheritance conservation (#680) ------------------------
+
+.fodder_split_items <- function() {
+  tibble::tribble(
+    ~item_prod,        ~item_prod_code, ~Name_biomass,    ~Name_Eurostat,
+    "Forage products", "651",           "Forage biomass", NA_character_
+  )
+}
+
+.fodder_split_biomass <- function() {
+  tibble::tribble(
+    ~Name_biomass,    ~Product_kgDM_kgFM, ~Product_kgN_kgDM,
+    "Forage biomass", 0.25,               0.025
+  )
+}
+
+.fodder_split_euadb_empty <- function() {
+  tibble::tibble(
+    year = integer(),
+    area = character(),
+    area_code = integer(),
+    Name_Eurostat = character(),
+    Label = character(),
+    Unit = character(),
+    value = numeric()
+  )
+}
+
+test_that(".combine_fodder conserves 100% of forage t and ha across 206 -> 276 + 277 split (Case 1: post-window row)", {
+  skip_if_not_installed("withr")
+
+  # Predecessor 206 has fodder rows in 2011 and 2012 (faostat-production-old
+  # shape). Successors 276 and 277 have different crop areas and dry-matter
+  # yields in 2012.
+  i_fodder <- tibble::tribble(
+    ~year, ~area,            ~area_code, ~item_prod,        ~item_prod_code, ~value,
+    2011L, "Sudan (former)", 206L,       "Forage products", "651",           1000,
+    2012L, "Sudan (former)", 206L,       "Forage products", "651",           1200
+  )
+
+  # Folded dm_yield: 206 combines 276 (ha=800, y=4.0 -> dm=800) and 277
+  # (ha=200, y=2.0 -> dm=100), so combined yield_dm = (800+100)*4/1000 = 3.6.
+  dm_folded <- tibble::tribble(
+    ~year, ~area_code, ~ha,   ~yield_dm,
+    2011L, 206L,       1000,  3.5,
+    2012L, 206L,       1000,  3.6
+  )
+  dm_unfolded <- tibble::tribble(
+    ~year, ~area_code, ~ha,   ~yield_dm,
+    2011L, 206L,       1000,  3.5,
+    2012L, 276L,       800,   4.0,
+    2012L, 277L,       200,   2.0
+  )
+
+  withr::with_options(list(whep.unfold_predecessor_bucket = "none"), {
+    folded <- whep:::.combine_fodder(
+      i_fodder,
+      .fodder_split_euadb_empty(),
+      dm_folded,
+      .fodder_split_items(),
+      .fodder_split_biomass()
+    )
+  })
+
+  withr::with_options(list(whep.unfold_predecessor_bucket = "all"), {
+    unfolded <- suppressWarnings(whep:::.combine_fodder(
+      i_fodder,
+      .fodder_split_euadb_empty(),
+      dm_unfolded,
+      .fodder_split_items(),
+      .fodder_split_biomass()
+    ))
+  })
+
+  f_2012 <- dplyr::filter(folded, .data$year == 2012L)
+  u_2012 <- dplyr::filter(unfolded, .data$year == 2012L)
+
+  expect_setequal(unique(u_2012$area_code), c(276L, 277L))
+  expect_true(all(u_2012$source == "DM_yield_estimate_predecessor_split"))
+
+  # 100% conservation of BOTH forage tonnes and forage hectares (0.0% loss).
+  expect_equal(
+    sum(u_2012$value[u_2012$unit == "t"]),
+    sum(f_2012$value[f_2012$unit == "t"])
+  )
+  expect_equal(
+    sum(u_2012$value[u_2012$unit == "ha"]),
+    sum(f_2012$value[f_2012$unit == "ha"])
+  )
+  # Fodder ha shares match crop harvested area shares (80% / 20%).
+  ha_276 <- u_2012$value[u_2012$area_code == 276L & u_2012$unit == "ha"]
+  ha_277 <- u_2012$value[u_2012$area_code == 277L & u_2012$unit == "ha"]
+  expect_equal(ha_276 / (ha_276 + ha_277), 0.8)
+})
+
+test_that(".combine_fodder conserves 100% of forage t and ha across split-year carryover (Case 2: 206 -> 276+277 and 62 -> 238+178)", {
+  skip_if_not_installed("withr")
+
+  # Predecessor 206 ends at 2011; 276/277 appear in dm_yield in 2012 with zero
+  # fodder rows of their own.
+  i_fodder_sdn <- tibble::tribble(
+    ~year, ~area,            ~area_code, ~item_prod,        ~item_prod_code, ~value,
+    2011L, "Sudan (former)", 206L,       "Forage products", "651",           1000
+  )
+  dm_folded_sdn <- tibble::tribble(
+    ~year, ~area_code, ~ha,   ~yield_dm,
+    2011L, 206L,       1000,  4.0,
+    2012L, 206L,       1000,  3.6
+  )
+  dm_unfolded_sdn <- tibble::tribble(
+    ~year, ~area_code, ~ha,   ~yield_dm,
+    2011L, 206L,       1000,  4.0,
+    2012L, 276L,       800,   4.0,
+    2012L, 277L,       200,   2.0
+  )
+
+  # Folded baseline with 2012 in the year universe (via an unrelated EU row).
+  eu_anchor <- tibble::tribble(
+    ~year, ~area,   ~area_code, ~Name_Eurostat, ~Label,  ~Unit,  ~value,
+    2012L, "Spain", 203L,       "Other",        "Area",  "Mha",  0.1,
+    2012L, "Spain", 203L,       "Other",        "Yield", "kg/ha", 100
+  )
+  items_with_eu <- dplyr::bind_rows(
+    .fodder_split_items(),
+    tibble::tribble(
+      ~item_prod, ~item_prod_code, ~Name_biomass,    ~Name_Eurostat,
+      "Clover",   "640",           "Forage biomass", "Other"
+    )
+  )
+
+  withr::with_options(list(whep.unfold_predecessor_bucket = "none"), {
+    folded_sdn <- whep:::.combine_fodder(
+      i_fodder_sdn,
+      eu_anchor,
+      dplyr::bind_rows(
+        dm_folded_sdn,
+        tibble::tibble(year = 2012L, area_code = 203L, ha = 500, yield_dm = 5)
+      ),
+      items_with_eu,
+      .fodder_split_biomass()
+    ) |>
+      dplyr::filter(.data$area_code == 206L, .data$year == 2012L)
+  })
+
+  withr::with_options(list(whep.unfold_predecessor_bucket = "all"), {
+    unfolded_sdn <- suppressWarnings(whep:::.combine_fodder(
+      i_fodder_sdn,
+      .fodder_split_euadb_empty(),
+      dm_unfolded_sdn,
+      .fodder_split_items(),
+      .fodder_split_biomass()
+    )) |>
+      dplyr::filter(.data$year == 2012L)
+  })
+
+  expect_setequal(unique(unfolded_sdn$area_code), c(276L, 277L))
+  expect_true(all(
+    unfolded_sdn$source == "DM_yield_estimate_predecessor_split"
+  ))
+  expect_equal(
+    sum(unfolded_sdn$value[unfolded_sdn$unit == "t"]),
+    sum(folded_sdn$value[folded_sdn$unit == "t"])
+  )
+  expect_equal(
+    sum(unfolded_sdn$value[unfolded_sdn$unit == "ha"]),
+    sum(folded_sdn$value[folded_sdn$unit == "ha"])
+  )
+
+  # Ethiopia split: 62 -> 238 + 178 after 1992.
+  i_fodder_eth <- tibble::tribble(
+    ~year, ~area,          ~area_code, ~item_prod,        ~item_prod_code, ~value,
+    1992L, "Ethiopia PDR", 62L,        "Forage products", "651",           2000
+  )
+  dm_eth <- tibble::tribble(
+    ~year, ~area_code, ~ha,   ~yield_dm,
+    1992L, 62L,        1000,  4.0,
+    1993L, 238L,       900,   4.0,
+    1993L, 178L,       100,   4.0
+  )
+  eth_out <- whep:::.combine_fodder(
+    i_fodder_eth,
+    .fodder_split_euadb_empty(),
+    dm_eth,
+    .fodder_split_items(),
+    .fodder_split_biomass()
+  )
+  eth_92 <- dplyr::filter(eth_out, .data$year == 1992L)
+  eth_93 <- dplyr::filter(eth_out, .data$year == 1993L)
+
+  expect_setequal(unique(eth_93$area_code), c(178L, 238L))
+  expect_true(all(eth_93$source == "DM_yield_estimate_predecessor_split"))
+  expect_equal(
+    sum(eth_93$value[eth_93$unit == "t"]),
+    sum(eth_92$value[eth_92$unit == "t"])
+  )
+  expect_equal(
+    sum(eth_93$value[eth_93$unit == "ha"]),
+    sum(eth_92$value[eth_92$unit == "ha"])
+  )
+})

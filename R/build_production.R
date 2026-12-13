@@ -732,13 +732,9 @@ build_primary_production <- function(
 ) {
   dependency_land <- match.arg(dependency_land)
   cli::cli_progress_step("Reading land areas")
-  area_bridge <- .current_area_lookup(include_unmapped = FALSE)[
-    !is.na(area_iso3c),
-    .(iso3c = area_iso3c, area_code = polity_area_code)
-  ]
   dt <- .read_input("luh2-areas", years = years, year_col = "Year")
   data.table::setnames(dt, c("ISO3", "Year"), c("iso3c", "year"))
-  area_bridge <- .land_bridge_by_year(area_bridge, unique(dt$year))
+  area_bridge <- .land_bridge_by_year(years = unique(dt$year))
   area_bridge <- .add_land_bucket_label(area_bridge)
   if (dependency_land == "sovereign") {
     dt <- .attribute_dependency_land(dt, area_bridge$iso3c)
@@ -793,33 +789,18 @@ build_primary_production <- function(
   .fix_luh2_crop_collapse(dt)
 }
 
-# One `area_code` per (iso3c, year). An ISO3 that maps to several codes -- SDN
-# to 206 and 276 under `whep.unfold_predecessor_bucket = "all"` -- takes, in
-# each year, the code still reporting then that stops earliest (206 up to its
-# last year, 2011; the successor 276 after), or the latest-reporting code once
-# every candidate has ended. This is the year-aware form of
-# `.iso3c_keep_live_area()`, so land follows the herd's key (#1414). On the
-# shipped fold no ISO3 is duplicated and the result is the plain bridge.
-.land_bridge_by_year <- function(area_bridge, years) {
-  area_bridge <- unique(area_bridge, by = c("iso3c", "area_code"))
-  last_year <- data.table::as.data.table(.area_last_reporting_year())
-  area_bridge <- merge(area_bridge, last_year, by = "area_code", all.x = TRUE)
-  area_bridge[, last_year := data.table::fcoalesce(as.numeric(last_year), Inf)]
-  out <- area_bridge[,
-    .(year = as.integer(years)),
-    by = c("iso3c", "area_code", "last_year")
-  ]
-  out[, live := last_year >= year]
-  # Live codes rank before ended ones; among live the earliest-ending wins,
-  # among ended the latest-ending wins.
-  out[, rank_key := data.table::fifelse(live, last_year, -last_year)]
-  out[, live_first := !live]
-  data.table::setorderv(
-    out,
-    c("iso3c", "year", "live_first", "rank_key", "area_code")
-  )
-  out <- unique(out, by = c("iso3c", "year"))
-  out[, .(iso3c, year, area_code)]
+# One `area_code` per `(iso3c, year)` via the unified year-aware ISO3 bridge
+# `.iso3_year_area_bridge()`. Under `whep.unfold_predecessor_bucket = "all"`,
+# maps `SDN` to `206` (<=2011) and `276` (>=2012) and collapses pre-split `SSD`
+# (<=2011) onto `206` so `SUD-1956-2011` grassland area is conserved (#680,
+# #1414).
+.land_bridge_by_year <- function(area_bridge = NULL, years) {
+  data.table::as.data.table(.iso3_year_area_bridge(
+    years = years,
+    code_col = "polity_area_code",
+    include_unmapped = FALSE,
+    collapse_pre_split = TRUE
+  ))
 }
 
 # The `area` label a LUH2 aggregation bucket carries, one per bucket code.
@@ -1329,21 +1310,20 @@ build_primary_production <- function(
     iso3c = as.character(adb$iso3c)
   ))
 
-  area_bridge <- tibble::as_tibble(
-    .current_area_lookup(include_unmapped = FALSE)
+  iso_bridge <- .iso3_year_area_bridge(
+    years = NULL,
+    code_col = "polity_area_code",
+    include_unmapped = FALSE
   )
-  area_bridge <- area_bridge[!is.na(area_bridge$area_iso3c), , drop = FALSE]
-  area_bridge <- area_bridge[
-    !duplicated(area_bridge$area_iso3c),
-    ,
-    drop = FALSE
-  ]
-
-  idx <- match(adb$iso3c, area_bridge$area_iso3c)
+  area_codes <- iso_bridge$area_code[match(adb$iso3c, iso_bridge$iso3c)]
+  names_lut <- tibble::as_tibble(.current_area_lookup(include_unmapped = FALSE))
+  area_names <- as.character(
+    names_lut$area_name[match(area_codes, as.integer(names_lut$area_code))]
+  )
   tibble::tibble(
     adb_region = adb$adb_region,
-    area = as.character(area_bridge$area_name[idx]),
-    area_code = as.integer(area_bridge$polity_area_code[idx])
+    area = area_names,
+    area_code = as.integer(area_codes)
   )
 }
 
@@ -1441,12 +1421,19 @@ build_primary_production <- function(
   # attached once, at the end.
   source_labels <- .fodder_source_labels(i_fodder, fodder_euadb)
 
-  fodder_all <- i_fodder |>
+  fodder_inherited <- i_fodder |>
     dplyr::filter(year != 2013) |>
     dplyr::mutate(
       value = dplyr::if_else(value == 0, NA_real_, value)
     ) |>
-    dplyr::select(-dplyr::any_of("area")) |>
+    .inherit_predecessor_fodder(dm_yield)
+
+  pred_split_keys <- fodder_inherited |>
+    dplyr::filter(.data$source == "DM_yield_estimate_predecessor_split") |>
+    dplyr::distinct(.data$year, .data$area_code, .data$item_prod_code)
+
+  fodder_all <- fodder_inherited |>
+    dplyr::select(-dplyr::any_of(c("area", "source"))) |>
     # `inner_join`, not `right_join`: the 7705 `dm_yield` keys with no fodder
     # record added rows carrying nothing but a `yield_dm`, and the old
     # `!is.na(area)` drop in `.fill_fodder_gaps()` removed every one of them --
@@ -1467,6 +1454,23 @@ build_primary_production <- function(
     .merge_euadb_fodder(fodder_euadb, items_prod) |>
     .fill_fodder_gaps(dm_yield, items_prod, biomass, fodder_split)
 
+  if (nrow(pred_split_keys) > 0L) {
+    hit_key <- paste(
+      fodder_all$year,
+      fodder_all$area_code,
+      fodder_all$item_prod_code,
+      sep = "\r"
+    )
+    split_key <- paste(
+      pred_split_keys$year,
+      pred_split_keys$area_code,
+      pred_split_keys$item_prod_code,
+      sep = "\r"
+    )
+    fodder_all$source[hit_key %in% split_key] <-
+      "DM_yield_estimate_predecessor_split"
+  }
+
   fodder_all |>
     .attach_fodder_area(source_labels) |>
     dplyr::select(
@@ -1485,6 +1489,229 @@ build_primary_production <- function(
       names_to = "unit",
       values_to = "value"
     )
+}
+
+# Allocate a retired predecessor's fodder tonnage across its live successors in
+# `dm_yield` so country splits (206 -> 276 + 277 after 2011; 62 -> 238 + 178
+# after 1992) conserve 100% of fodder tonnage and harvested area (whep#680).
+#
+# Handles both shapes:
+# 1. Post-window predecessor rows in `i_fodder` (e.g. 206 at 2012 when 276/277
+#    are live in `dm_yield` and 206 is absent).
+# 2. Split-year carryover when the predecessor's last observed fodder row ends
+#    at or before the split while its live successors in `dm_yield` have zero
+#    fodder rows for that item.
+#
+# Allocates fodder `ha` in proportion to each successor's crop harvested area
+# `ha` in `dm_yield` (and multiplies by successor `yield_dm`, normalized to the
+# predecessor total in Case 1 or anchored to predecessor `ha` in Case 2), so
+# both `sum(t)` and `sum(ha)` are identically conserved. Stamps
+# `source = "DM_yield_estimate_predecessor_split"`.
+.inherit_predecessor_fodder <- function(i_fodder, dm_yield) {
+  fodder <- tibble::as_tibble(i_fodder)
+  if (!"source" %in% names(fodder)) {
+    fodder$source <- NA_character_
+  }
+  dm <- tibble::as_tibble(dm_yield)
+  if (nrow(fodder) == 0L || nrow(dm) == 0L) {
+    return(fodder)
+  }
+  splits <- .predecessor_successor_areas()
+  if (nrow(splits) == 0L) {
+    return(fodder)
+  }
+  preds <- intersect(
+    unique(as.integer(fodder$area_code)),
+    unique(splits$pred_area)
+  )
+  if (length(preds) == 0L) {
+    return(fodder)
+  }
+  added <- lapply(preds, function(pred) {
+    sub_sp <- splits[splits$pred_area == pred, , drop = FALSE]
+    .fodder_inherit_one_pred(
+      fodder,
+      dm,
+      pred_area = pred,
+      pred_last = sub_sp$pred_last[[1L]],
+      succ_areas = unique(sub_sp$succ_area)
+    )
+  })
+  added <- added[!vapply(added, is.null, logical(1))]
+  if (length(added) == 0L) {
+    return(fodder)
+  }
+  dplyr::bind_rows(fodder, dplyr::bind_rows(added))
+}
+
+.fodder_inherit_one_pred <- function(
+  fodder,
+  dm,
+  pred_area,
+  pred_last,
+  succ_areas
+) {
+  pred_dm_years <- unique(as.integer(dm$year[
+    as.integer(dm$area_code) == pred_area
+  ]))
+  dm_succ <- dm[
+    as.integer(dm$area_code) %in%
+      succ_areas &
+      as.integer(dm$year) > pred_last &
+      !as.integer(dm$year) %in% pred_dm_years,
+    ,
+    drop = FALSE
+  ]
+  if (nrow(dm_succ) == 0L) {
+    return(NULL)
+  }
+  pred_rows <- fodder[
+    as.integer(fodder$area_code) == pred_area & !is.na(fodder$value),
+    ,
+    drop = FALSE
+  ]
+  if (nrow(pred_rows) == 0L) {
+    return(NULL)
+  }
+  items <- split(pred_rows, pred_rows$item_prod_code)
+  out <- lapply(items, function(item_rows) {
+    post <- .fodder_pred_split_rows(fodder, dm_succ, item_rows)
+    if (!is.null(post)) {
+      return(post)
+    }
+    .fodder_split_carry_rows(
+      fodder,
+      dm,
+      dm_succ,
+      item_rows,
+      pred_area,
+      pred_last
+    )
+  })
+  out <- out[!vapply(out, is.null, logical(1))]
+  if (length(out) == 0L) {
+    return(NULL)
+  }
+  dplyr::bind_rows(out)
+}
+
+.alloc_fodder_weights <- function(live) {
+  n <- nrow(live)
+  if ("ha" %in% names(live)) {
+    ha <- as.numeric(live$ha)
+    ok <- is.finite(ha) & ha > 0
+    if (any(ok)) {
+      ha[!ok] <- 0
+      return(ha / sum(ha))
+    }
+  }
+  rep(1 / n, n)
+}
+
+.fodder_pred_split_rows <- function(fodder, dm_succ, item_rows) {
+  succ_years <- unique(as.integer(dm_succ$year))
+  post_rows <- item_rows[
+    as.integer(item_rows$year) %in% succ_years,
+    ,
+    drop = FALSE
+  ]
+  if (nrow(post_rows) == 0L) {
+    return(NULL)
+  }
+  item_code <- post_rows$item_prod_code[[1L]]
+  by_yr <- split(post_rows, as.integer(post_rows$year))
+  built <- lapply(by_yr, function(yr_rows) {
+    yr <- as.integer(yr_rows$year[[1L]])
+    val <- sum(yr_rows$value, na.rm = TRUE)
+    live <- dm_succ[as.integer(dm_succ$year) == yr, , drop = FALSE]
+    w <- .alloc_fodder_weights(live)
+    ydm <- as.numeric(live$yield_dm)
+    t_alloc <- if (all(is.finite(ydm) & ydm > 0)) {
+      val * (w * ydm) / sum(w * ydm)
+    } else {
+      val * w
+    }
+    has_own <- unique(as.integer(fodder$area_code[
+      !is.na(fodder$value) &
+        fodder$item_prod_code == item_code &
+        as.integer(fodder$year) == yr
+    ]))
+    emit <- !as.integer(live$area_code) %in% has_own
+    if (!any(emit)) {
+      return(NULL)
+    }
+    res <- yr_rows[rep(1L, sum(emit)), , drop = FALSE]
+    res$year <- yr
+    res$area_code <- as.integer(live$area_code[emit])
+    res$value <- t_alloc[emit]
+    res$source <- "DM_yield_estimate_predecessor_split"
+    if ("area" %in% names(res)) {
+      res$area <- NA_character_
+    }
+    res
+  })
+  built <- built[!vapply(built, is.null, logical(1))]
+  if (length(built) == 0L) {
+    return(NULL)
+  }
+  dplyr::bind_rows(built)
+}
+
+.fodder_split_carry_rows <- function(
+  fodder,
+  dm,
+  dm_succ,
+  item_rows,
+  pred_area,
+  pred_last
+) {
+  pre_rows <- item_rows[
+    as.integer(item_rows$year) <= pred_last,
+    ,
+    drop = FALSE
+  ]
+  if (nrow(pre_rows) == 0L) {
+    return(NULL)
+  }
+  y_last <- max(as.integer(pre_rows$year))
+  last_rows <- pre_rows[as.integer(pre_rows$year) == y_last, , drop = FALSE]
+  val_last <- sum(last_rows$value, na.rm = TRUE)
+  item_code <- last_rows$item_prod_code[[1L]]
+  y_first <- min(as.integer(dm_succ$year))
+  live <- dm_succ[as.integer(dm_succ$year) == y_first, , drop = FALSE]
+  has_own <- unique(as.integer(fodder$area_code[
+    !is.na(fodder$value) &
+      fodder$item_prod_code == item_code &
+      as.integer(fodder$year) >= y_first
+  ]))
+  emit <- !as.integer(live$area_code) %in% has_own
+  if (!any(emit)) {
+    return(NULL)
+  }
+  w <- .alloc_fodder_weights(live)
+  ydm_live <- as.numeric(live$yield_dm)
+  ydm_pred <- as.numeric(dm$yield_dm[
+    as.integer(dm$area_code) == pred_area & as.integer(dm$year) == y_last
+  ])
+  t_alloc <- if (
+    length(ydm_pred) > 0L &&
+      is.finite(ydm_pred[[1L]]) &&
+      ydm_pred[[1L]] > 0 &&
+      all(is.finite(ydm_live) & ydm_live > 0)
+  ) {
+    val_last * w * (ydm_live / ydm_pred[[1L]])
+  } else {
+    val_last * w
+  }
+  res <- last_rows[rep(1L, sum(emit)), , drop = FALSE]
+  res$year <- y_first
+  res$area_code <- as.integer(live$area_code[emit])
+  res$value <- t_alloc[emit]
+  res$source <- "DM_yield_estimate_predecessor_split"
+  if ("area" %in% names(res)) {
+    res$area <- NA_character_
+  }
+  res
 }
 
 # The label each source gave the bucket, one row per `(year, area_code)` so it
@@ -2164,7 +2391,7 @@ build_primary_production <- function(
     dplyr::distinct() |>
     dplyr::inner_join(
       shares,
-      by = c("year", "area_code", "area", "Item_Code")
+      by = c("year", "area_code", "Item_Code")
     ) |>
     dplyr::mutate(value = value * share) |>
     dplyr::select(year, area, area_code, item_cbs_code, value)
@@ -2173,23 +2400,19 @@ build_primary_production <- function(
 }
 
 .carry_forward_shares <- function(shares, target_years) {
-  # `area` belongs in the key for the same reason it does in
-  # `.compute_stock_shares()`: one `area_code` can carry two reporting
-  # territories, and without it the two are carried forward as one series with
-  # duplicate years. That is what fill_linear's "Duplicate year values found
-  # within groups" warning was reporting.
   shares |>
+    dplyr::select(year, area_code, Item_Code, item_cbs_code, share) |>
     tidyr::complete(
       year = target_years,
-      tidyr::nesting(area_code, area, Item_Code, item_cbs_code)
+      tidyr::nesting(area_code, Item_Code, item_cbs_code)
     ) |>
     fill_linear(
       share,
       time_col = year,
-      .by = c("area_code", "area", "Item_Code", "item_cbs_code")
+      .by = c("area_code", "Item_Code", "item_cbs_code")
     ) |>
     dplyr::filter(!is.na(share)) |>
-    dplyr::select(year, area_code, area, Item_Code, item_cbs_code, share)
+    dplyr::select(year, area_code, Item_Code, item_cbs_code, share)
 }
 
 .compute_stock_shares <- function() {
@@ -2210,29 +2433,22 @@ build_primary_production <- function(
     dplyr::filter(Item_Code %in% split_parents) |>
     dplyr::select(Item_Code, item_cbs_code)
 
-  # Keyed by `area` as well as `area_code`, and that second key is LOAD-BEARING
-  # rather than defensive -- do not drop it as redundant next to `area_code`.
-  #
-  # `area_code` here is polity_area_code, the reporting bucket, and a bucket can
-  # hold more than one reporting territory: FAOSTAT area 206 carries both Sudan
-  # and South Sudan from 2012 on. Without `area` the denominator `sum(value)`
-  # spans both territories, so a share describes one territory's stock over two
-  # territories' chickens. Measured on the full pin: 48 distinct
-  # (year, area_code, Item_Code, item_cbs_code) keys had two share rows, all in
-  # bucket 206 for 2012-2023, and in 2015 Sudan's broiler share read 0.6071
-  # where its own broilers over its own chickens are 0.8000.
-  #
-  # A share says how ONE territory's stock splits between sub-items, so the
-  # reporting territory is the right grouping. Summing South Sudan into Sudan
-  # would be the other repair and is wrong: they are reported separately.
+  # Keyed on `area_code` without the display name `area`: `.aggregate_to_polities()`
+  # already emits one row per `(year, area_code, item_cbs_code)` (#563), and
+  # keying on the periodized display label would split a country's share series
+  # across polity name changes.
   fao_stocks |>
     dplyr::inner_join(split_cbs, by = "item_cbs_code") |>
+    dplyr::summarise(
+      value = sum(value, na.rm = TRUE),
+      .by = c(year, area_code, Item_Code, item_cbs_code)
+    ) |>
     dplyr::mutate(
       share = value / sum(value, na.rm = TRUE),
-      .by = c(year, area_code, area, Item_Code)
+      .by = c(year, area_code, Item_Code)
     ) |>
     dplyr::filter(!is.na(share)) |>
-    dplyr::select(year, area_code, area, Item_Code, item_cbs_code, share)
+    dplyr::select(year, area_code, Item_Code, item_cbs_code, share)
 }
 
 .build_livestock_slaughter <- function(fao_combined) {

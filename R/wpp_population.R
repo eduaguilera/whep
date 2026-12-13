@@ -193,7 +193,11 @@ read_wpp_population <- function(
     ) |>
     dplyr::mutate(
       sex = dplyr::if_else(.data$sex == "male", "m", "f"),
-      area_code = .iso3c_to_area_code(.data$iso3c)
+      area_code = .iso3c_year_to_area_code(
+        .data$iso3c,
+        .data$year,
+        collapse_pre_split = TRUE
+      )
     ) |>
     dplyr::filter(is.finite(.data$population), .data$population > 0) |>
     dplyr::select(

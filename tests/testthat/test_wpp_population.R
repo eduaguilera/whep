@@ -135,3 +135,34 @@ testthat::test_that("an unresolved ISO3 is dropped and named, not kept as NA", {
   testthat::expect_false(any(is.na(out$area_code)))
   testthat::expect_setequal(out$iso3c, "ESP")
 })
+
+
+testthat::test_that("read_wpp_population maps pre-split SDN+SSD to 206 under un-fold (#680)", {
+  skip_if_not_installed("withr")
+  withr::local_options(whep.unfold_predecessor_bucket = "all")
+
+  raw <- tibble::tribble(
+    ~ISO3_code, ~LocTypeName,   ~Time, ~AgeGrpStart, ~AgeGrpSpan, ~PopMale, ~PopFemale,
+    "SDN",      "Country/Area", 1955L, 0L,           5L,          3500,     3500,
+    "SSD",      "Country/Area", 1955L, 0L,           5L,          1500,     1500,
+    "SDN",      "Country/Area", 2011L, 0L,           5L,          17000,    17000,
+    "SSD",      "Country/Area", 2011L, 0L,           5L,          5000,     5000,
+    "SDN",      "Country/Area", 2012L, 0L,           5L,          17500,    17500,
+    "SSD",      "Country/Area", 2012L, 0L,           5L,          5250,     5250
+  )
+
+  out <- suppressWarnings(whep::read_wpp_population(data = raw))
+  pre <- dplyr::filter(out, .data$year <= 2011L)
+  post <- dplyr::filter(out, .data$year >= 2012L)
+
+  testthat::expect_true(all(pre$area_code == 206L))
+  testthat::expect_equal(
+    post$area_code[match(c("SDN", "SSD"), post$iso3c)],
+    c(276L, 277L)
+  )
+  # Total persons conserved across every year.
+  testthat::expect_equal(
+    sum(out$population),
+    sum(raw$PopMale + raw$PopFemale) * 1000
+  )
+})

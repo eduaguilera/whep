@@ -144,12 +144,13 @@
 # WHEP bucket that carries its ISO3, falling back to its own code when WHEP
 # has no area for that ISO3 at all.
 .fabio_bridge_fabio_side <- function(fabio_regions, crosswalk) {
-  iso_bucket <- tibble::as_tibble(crosswalk) |>
-    dplyr::filter(!is.na(.data$area_iso3c), !is.na(.data$polity_area_code)) |>
-    dplyr::distinct(
-      iso3c = .data$area_iso3c,
-      whep_bucket = as.integer(.data$polity_area_code)
-    )
+  iso_bucket <- .iso3_year_area_bridge(
+    years = NULL,
+    crosswalk = crosswalk,
+    code_col = "polity_area_code",
+    include_unmapped = TRUE
+  ) |>
+    dplyr::rename(whep_bucket = "area_code")
 
   tibble::as_tibble(fabio_regions) |>
     dplyr::distinct(area_code = as.integer(.data$code), iso3c = .data$iso3c) |>

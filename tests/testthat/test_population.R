@@ -922,3 +922,125 @@ testthat::test_that("an unknown territory_overlap is rejected", {
     "arg_match|must be one of|drop"
   )
 })
+
+
+# ---- Pre-1961 & pre-split population conservation under un-fold (#680) ------
+
+testthat::test_that("read_population conserves pre-1961 and pre-split SDN+SSD -> 206 under un-fold", {
+  skip_if_not_installed("withr")
+  withr::local_options(whep.unfold_predecessor_bucket = "all")
+
+  raw <- tibble::tribble(
+    ~Year, ~area,         ~area_code, ~pop,
+    1950L, "Sudan",       "SDN",      6000,
+    1950L, "South Sudan", "SSD",      2500,
+    2011L, "Sudan",       "SDN",      34000,
+    2011L, "South Sudan", "SSD",      10000,
+    2012L, "Sudan",       "SDN",      35000,
+    2012L, "South Sudan", "SSD",      10500
+  )
+
+  out <- suppressMessages(suppressWarnings(
+    whep::read_population(
+      population_source = "pin",
+      data = list(gdp_population = raw)
+    )
+  ))
+
+  # Pre-split (1950 and 2011): SDN + SSD sum identically into 206.
+  y1950 <- dplyr::filter(out, .data$year == 1950L)
+  testthat::expect_equal(y1950$area_code, 206L)
+  testthat::expect_equal(y1950$population, (6000 + 2500) * 1000)
+
+  y2011 <- dplyr::filter(out, .data$year == 2011L)
+  testthat::expect_equal(y2011$area_code, 206L)
+  testthat::expect_equal(y2011$population, (34000 + 10000) * 1000)
+
+  # Post-split (2012): separate 276 and 277 with exact total conservation.
+  y2012 <- dplyr::filter(out, .data$year == 2012L) |>
+    dplyr::arrange(.data$area_code)
+  testthat::expect_equal(y2012$area_code, c(276L, 277L))
+  testthat::expect_equal(y2012$population, c(35000, 10500) * 1000)
+  testthat::expect_equal(sum(out$population), sum(raw$pop) * 1000)
+})
+
+testthat::test_that("read_population sums WPP pre-split SDN+SSD -> 206 without duplicate rows", {
+  skip_if_not_installed("withr")
+  withr::local_options(whep.unfold_predecessor_bucket = "all")
+
+  pin_empty <- tibble::tribble(
+    ~Year, ~area,   ~area_code, ~pop,
+    1955L, "Spain", "ESP",      29000
+  )
+  wpp_raw <- tibble::tribble(
+    ~ISO3_code, ~LocTypeName,   ~Time, ~AgeGrpStart, ~AgeGrpSpan, ~PopMale, ~PopFemale,
+    "SDN",      "Country/Area", 1955L, 0L,           5L,          3500,     3500,
+    "SSD",      "Country/Area", 1955L, 0L,           5L,          1500,     1500,
+    "SDN",      "Country/Area", 2012L, 0L,           5L,          17500,    17500,
+    "SSD",      "Country/Area", 2012L, 0L,           5L,          5250,     5250
+  )
+  wpp_parsed <- suppressWarnings(whep::read_wpp_population(data = wpp_raw))
+
+  out <- suppressMessages(suppressWarnings(
+    whep::read_population(
+      population_source = "pin_wpp_fallback",
+      data = list(gdp_population = pin_empty, wpp_population = wpp_parsed)
+    )
+  ))
+
+  sud_1955 <- dplyr::filter(out, .data$year == 1955L, .data$area_code == 206L)
+  testthat::expect_equal(nrow(sud_1955), 1L)
+  testthat::expect_equal(sud_1955$population, (7000 + 3000) * 1000)
+
+  sud_2012 <- dplyr::filter(out, .data$year == 2012L) |>
+    dplyr::arrange(.data$area_code)
+  testthat::expect_equal(sud_2012$area_code, c(276L, 277L))
+  testthat::expect_equal(sud_2012$population, c(35000, 10500) * 1000)
+})
+
+testthat::test_that("read_population conserves pre-1961 ETH+ERI -> 62 when bucket 238 is unfolded", {
+  unfolded_cw <- data.table::copy(data.table::as.data.table(
+    whep::polity_area_crosswalk
+  ))
+  unfolded_cw[area_code == 62L, polity_area_code := 62L]
+  testthat::local_mocked_bindings(
+    .polity_crosswalk = function(include_unmapped = TRUE) {
+      if (!include_unmapped) {
+        return(data.table::copy(unfolded_cw[!is.na(polity_code)]))
+      }
+      data.table::copy(unfolded_cw)
+    },
+    .package = "whep"
+  )
+
+  raw <- tibble::tribble(
+    ~Year, ~area,      ~area_code, ~pop,
+    1950L, "Ethiopia", "ETH",      18000,
+    1950L, "Eritrea",  "ERI",      1100,
+    1992L, "Ethiopia", "ETH",      50000,
+    1992L, "Eritrea",  "ERI",      3100,
+    1993L, "Ethiopia", "ETH",      52000,
+    1993L, "Eritrea",  "ERI",      3200
+  )
+
+  out <- suppressMessages(
+    whep::read_population(
+      population_source = "pin",
+      data = list(gdp_population = raw)
+    )
+  )
+
+  y1950 <- dplyr::filter(out, .data$year == 1950L)
+  testthat::expect_equal(y1950$area_code, 62L)
+  testthat::expect_equal(y1950$population, (18000 + 1100) * 1000)
+
+  y1992 <- dplyr::filter(out, .data$year == 1992L)
+  testthat::expect_equal(y1992$area_code, 62L)
+  testthat::expect_equal(y1992$population, (50000 + 3100) * 1000)
+
+  y1993 <- dplyr::filter(out, .data$year == 1993L) |>
+    dplyr::arrange(.data$area_code)
+  testthat::expect_equal(y1993$area_code, c(178L, 238L))
+  testthat::expect_equal(y1993$population, c(3200, 52000) * 1000)
+  testthat::expect_equal(sum(out$population), sum(raw$pop) * 1000)
+})
