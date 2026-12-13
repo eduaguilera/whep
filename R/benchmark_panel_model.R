@@ -197,7 +197,7 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   }
 
   data.table::rbindlist(rows) |>
-    tibble::as_tibble() |>
+    .panel_as_tibble() |>
     dplyr::arrange(.data$method, .data$gap_position)
 }
 
@@ -387,7 +387,7 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
 
   sort_cols <- c(.by, time_nm)
   ord <- do.call(order, lapply(sort_cols, .bm_sort_col, df = data))
-  sorted <- tibble::as_tibble(data)[ord, , drop = FALSE]
+  sorted <- .panel_as_tibble(data)[ord, , drop = FALSE]
 
   series_info <- .bm_prepare_series_info(sorted, val_nm, .by, opt)
 
@@ -410,7 +410,7 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
     return(.bm_empty_benchmark(sorted, time_nm, .by))
   }
 
-  scored <- data.table::rbindlist(non_empty) |> tibble::as_tibble()
+  scored <- data.table::rbindlist(non_empty) |> .panel_as_tibble()
   if (nrow(scored) == 0L) {
     return(.bm_empty_benchmark(sorted, time_nm, .by))
   }
@@ -808,7 +808,7 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   }
 
   data.table::rbindlist(rows) |>
-    tibble::as_tibble() |>
+    .panel_as_tibble() |>
     dplyr::arrange(.data$scenario, .data$mean_mae_log)
 }
 
@@ -856,7 +856,7 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   }
 
   data.table::rbindlist(rows) |>
-    tibble::as_tibble() |>
+    .panel_as_tibble() |>
     dplyr::arrange(.data$scenario, .data$method, .data$distance)
 }
 
@@ -909,7 +909,7 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
 
 .bm_empty_benchmark <- function(data, time_nm, .by) {
   key_cols <- c(.by, time_nm)
-  key_proto <- tibble::as_tibble(data)[0L, key_cols, drop = FALSE]
+  key_proto <- .panel_as_tibble(data)[0L, key_cols, drop = FALSE]
 
   cell_errors <- tibble::tibble(
     scenario = character(0),

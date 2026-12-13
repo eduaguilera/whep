@@ -270,3 +270,54 @@ testthat::test_that("classify_panel_cells handles empty and bad inputs", {
     "bad_col"
   )
 })
+
+testthat::test_that("classify_panel_cells does not mutate caller inputs", {
+  base_df <- tibble::tribble(
+    ~polity_code,    ~year, ~flag, ~value,
+    "FRA-1870-1940", 2021L, "E",   220,
+    "ESP-1846-1914", 2022L, "A",   100,
+    "FRA-1870-1940", 2020L, "A",   NA_real_,
+    "ESP-1846-1914", 2020L, "A",   100,
+    "ESP-1846-1914", 2021L, "A",   100
+  )
+  brk_df <- tibble::tibble(polity_code = "ESP-1846-1914", year = 2021L)
+  sz_df <- tibble::tibble(polity_code = "FRA-1870-1940", year = 2020L)
+
+  converters <- list(
+    tbl = tibble::as_tibble,
+    df = as.data.frame,
+    dt = data.table::as.data.table
+  )
+
+  ref_res <- NULL
+  for (nm in names(converters)) {
+    conv <- converters[[nm]]
+    x_in <- conv(unserialize(serialize(base_df, NULL)))
+    brk_in <- conv(unserialize(serialize(brk_df, NULL)))
+    sz_in <- conv(unserialize(serialize(sz_df, NULL)))
+    snap_x <- serialize(x_in, NULL)
+    snap_brk <- serialize(brk_in, NULL)
+    snap_sz <- serialize(sz_in, NULL)
+
+    res <- classify_panel_cells(
+      x_in,
+      value,
+      .by = "polity_code",
+      options = list(
+        flag_col = "flag",
+        breaks = brk_in,
+        structural_zeros = sz_in
+      )
+    )
+    testthat::expect_identical(serialize(x_in, NULL), snap_x)
+    testthat::expect_identical(serialize(brk_in, NULL), snap_brk)
+    testthat::expect_identical(serialize(sz_in, NULL), snap_sz)
+    testthat::expect_s3_class(res, "tbl_df")
+    testthat::expect_true("polity_code" %in% names(res))
+    if (is.null(ref_res)) {
+      ref_res <- res
+    } else {
+      testthat::expect_identical(res, ref_res)
+    }
+  }
+})
