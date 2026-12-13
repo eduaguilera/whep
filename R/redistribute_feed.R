@@ -802,22 +802,6 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 
 # ---- Live views (apply remaining from state) --------------------------------
 
-.live_demand <- function(state, demand) {
-  rem <- state$demand_remaining[demand$demand_id]
-  keep <- !is.na(rem) &
-    rem > 1e-9 &
-    !is.na(demand$feed_quality) &
-    demand$feed_quality != "zoot_fixed"
-  if (!any(keep)) {
-    out <- demand[0L]
-    out$remaining <- numeric()
-    return(out)
-  }
-  out <- demand[keep]
-  out$remaining <- rem[keep]
-  out
-}
-
 .live_avail <- function(state, avail) {
   rem <- state$avail_remaining[avail$avail_id]
   keep <- !is.na(rem) & rem > 1e-9
@@ -1130,42 +1114,226 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   if (!any(hit)) {
     return(NULL)
   }
+  d_id <- d_live[hit]
+  d_g_raw <- d_gid[hit]
   a_gid <- keys_dt[a_dt, on = key_cols, .rf_gid]
 
-  d_by_g <- split(d_live[hit], d_gid[hit])
-  a_by_g <- split(a_idx, a_gid)
-  g_names <- names(d_by_g)
-
-  a_rem_all <- state$avail_remaining
-  d_rk_all <- demand$.rf_rk
-  a_rk_all <- avail$.rf_rk
-  n_g <- length(g_names)
-  d_parts <- vector("list", n_g)
-  a_parts <- vector("list", n_g)
-  in_parts <- vector("list", n_g)
-
-  for (i in seq_len(n_g)) {
-    gn <- g_names[[i]]
-    res <- .pool_match_vecs(
-      d_by_g[[gn]],
-      a_by_g[[gn]],
-      d_rem_all,
-      d_rk_all,
-      a_rem_all,
-      a_rk_all
-    )
-    if (!is.null(res)) {
-      d_parts[[i]] <- res$d
-      a_parts[[i]] <- res$a
-      in_parts[[i]] <- res$intake
-    }
-  }
-  d_out <- unlist(d_parts, use.names = FALSE)
-  if (length(d_out) == 0L) {
+  # Compact matched groups onto dense 1..n_g integer IDs so all downstream
+  # priority-pool operations run vectorized across every group with zero
+  # per-group R loops or named-list O(n_g^2) lookups.
+  u_g <- unique(d_g_raw)
+  n_g <- length(u_g)
+  g_map <- integer(nrow(keys_dt))
+  g_map[u_g] <- seq_len(n_g)
+  d_g <- g_map[d_g_raw]
+  a_g_all <- g_map[a_gid]
+  a_hit <- a_g_all > 0L
+  if (!any(a_hit)) {
     return(NULL)
   }
-  a_out <- unlist(a_parts, use.names = FALSE)
-  in_out <- unlist(in_parts, use.names = FALSE)
+  a_id <- a_idx[a_hit]
+  a_g <- a_g_all[a_hit]
+
+  sup <- .pool_supply_intervals(
+    a_g,
+    a_id,
+    state$avail_remaining[a_id],
+    avail$.rf_rk[a_id],
+    n_g
+  )
+  dem <- .pool_bucket_intervals(
+    d_g,
+    d_rem_all[d_id],
+    demand$.rf_rk[d_id],
+    n_g
+  )
+  c_dt <- .pool_overlap_contribs(sup, dem)
+  if (is.null(c_dt)) {
+    return(NULL)
+  }
+  .pool_expand_contribs(
+    d_id,
+    dem$d_key,
+    d_rem_all[d_id],
+    dem$bt_vec,
+    c_dt,
+    label,
+    avail,
+    use_sub_src
+  )
+}
+
+# Sort supply within each group by (rank, -remaining) and compute exact
+# per-group cumulative supply intervals [s_lo, s_hi] plus total_supply[g].
+# Iterates over at most min(max_items_per_group, n_groups) slices, so the
+# addition sequence is bit-identical to per-group cumsum() with O(N) work.
+.pool_supply_intervals <- function(a_g, a_id, a_rem, a_rk, n_g) {
+  a_ord <- data.table::setDT(list(
+    .rf_gid = a_g,
+    .rf_rk = a_rk,
+    .rf_ar = a_rem,
+    avail_id = a_id
+  ))
+  data.table::setorderv(
+    a_ord,
+    c(".rf_gid", ".rf_rk", ".rf_ar"),
+    c(1L, 1L, -1L)
+  )
+  ag_s <- a_ord$.rf_gid
+  ar_s <- a_ord$.rf_ar
+  n_a <- length(ag_s)
+  starts <- which(c(TRUE, ag_s[-1L] != ag_s[-n_a]))
+  grp_lens <- diff(c(starts, n_a + 1L))
+  max_pos <- max(grp_lens)
+
+  s_hi <- numeric(n_a)
+  total_supply <- numeric(n_g)
+  if (max_pos <= length(starts)) {
+    idx_by_pos <- split(seq_len(n_a), sequence(grp_lens))
+    for (idx in idx_by_pos) {
+      g_k <- ag_s[idx]
+      nv <- total_supply[g_k] + ar_s[idx]
+      total_supply[g_k] <- nv
+      s_hi[idx] <- nv
+    }
+  } else {
+    for (j in seq_along(starts)) {
+      st <- starts[[j]]
+      en <- st + grp_lens[[j]] - 1L
+      cs <- cumsum(ar_s[st:en])
+      s_hi[st:en] <- cs
+      total_supply[ag_s[[st]]] <- cs[[length(cs)]]
+    }
+  }
+  list(
+    a_g = ag_s,
+    avail_id = a_ord$avail_id,
+    s_lo = s_hi - ar_s,
+    s_hi = s_hi,
+    total_supply = total_supply
+  )
+}
+
+# Aggregate demand into priority-rank buckets per group (at most 5 ranks from
+# .feed_quality_rank()) and compute cumulative demand intervals [b_lo, b_hi].
+.pool_bucket_intervals <- function(d_g, d_rem, d_rk, n_g) {
+  u_rks <- sort(unique(d_rk))
+  n_r <- length(u_rks)
+  rk_slot <- match(d_rk, u_rks)
+  d_key <- (d_g - 1L) * n_r + rk_slot
+
+  bt_dt <- data.table::setDT(list(.rf_id = d_key, .rf_v = d_rem))[,
+    .(.rf_s = sum(.rf_v, na.rm = TRUE)),
+    by = .rf_id
+  ]
+  bt_vec <- numeric(n_g * n_r)
+  bt_vec[bt_dt$.rf_id] <- bt_dt$.rf_s
+
+  bt_mat <- matrix(0, nrow = n_g, ncol = n_r)
+  bt_mat[cbind(
+    (bt_dt$.rf_id - 1L) %/% n_r + 1L,
+    (bt_dt$.rf_id - 1L) %% n_r + 1L
+  )] <- bt_dt$.rf_s
+
+  b_lo_mat <- matrix(0, nrow = n_g, ncol = n_r)
+  b_hi_mat <- matrix(0, nrow = n_g, ncol = n_r)
+  run_b <- numeric(n_g)
+  for (r in seq_len(n_r)) {
+    b_lo_mat[, r] <- run_b
+    run_b <- run_b + bt_mat[, r]
+    b_hi_mat[, r] <- run_b
+  }
+  list(
+    n_r = n_r,
+    d_key = d_key,
+    bt_vec = bt_vec,
+    bt_mat = bt_mat,
+    b_lo_mat = b_lo_mat,
+    b_hi_mat = b_hi_mat
+  )
+}
+
+# Intersect supply intervals [s_lo, s_hi] with active demand-bucket intervals
+# [b_lo, pmin(b_hi, total_supply)] across the <= 5 rank slots.
+.pool_overlap_contribs <- function(sup, dem) {
+  n_r <- dem$n_r
+  ag_s <- sup$a_g
+  ai_s <- sup$avail_id
+  s_lo <- sup$s_lo
+  s_hi <- sup$s_hi
+  tot_sup <- sup$total_supply
+
+  c_key_parts <- vector("list", n_r)
+  c_ai_parts <- vector("list", n_r)
+  c_val_parts <- vector("list", n_r)
+
+  for (r in seq_len(n_r)) {
+    bt_r <- dem$bt_mat[, r]
+    b_lo_r <- dem$b_lo_mat[, r]
+    active_g <- bt_r > 0 & b_lo_r < tot_sup - 1e-12
+    if (!any(active_g)) {
+      next
+    }
+    b_hi_r <- pmin.int(dem$b_hi_mat[, r], tot_sup)
+    a_sub <- which(active_g[ag_s])
+    if (length(a_sub) == 0L) {
+      next
+    }
+    g_sub <- ag_s[a_sub]
+    contrib <- pmin.int(s_hi[a_sub], b_hi_r[g_sub]) -
+      pmax.int(s_lo[a_sub], b_lo_r[g_sub])
+    keep_c <- contrib > 1e-9
+    if (!any(keep_c)) {
+      next
+    }
+    a_ok <- a_sub[keep_c]
+    c_key_parts[[r]] <- (ag_s[a_ok] - 1L) * n_r + r
+    c_ai_parts[[r]] <- ai_s[a_ok]
+    c_val_parts[[r]] <- contrib[keep_c]
+  }
+  c_keys <- unlist(c_key_parts, use.names = FALSE)
+  if (length(c_keys) == 0L) {
+    return(NULL)
+  }
+  data.table::setDT(list(
+    .rf_id = c_keys,
+    avail_id = unlist(c_ai_parts, use.names = FALSE),
+    .rf_v = unlist(c_val_parts, use.names = FALSE)
+  ))
+}
+
+# Fan bucket supply contributions onto member demand rows in one integer-keyed
+# data.table join.
+.pool_expand_contribs <- function(
+  d_id,
+  d_key,
+  d_rem,
+  bt_vec,
+  c_dt,
+  label,
+  avail,
+  use_sub_src
+) {
+  d_dt <- data.table::setDT(list(
+    .rf_id = d_key,
+    demand_id = d_id,
+    .rf_sh = d_rem / bt_vec[d_key]
+  ))
+  res <- d_dt[c_dt, on = ".rf_id", allow.cartesian = TRUE, nomatch = NULL]
+  intake <- res$.rf_v * res$.rf_sh
+  pos <- intake > 1e-9
+  if (!any(pos)) {
+    return(NULL)
+  }
+  if (all(pos)) {
+    d_out <- res$demand_id
+    a_out <- res$avail_id
+    in_out <- intake
+  } else {
+    d_out <- res$demand_id[pos]
+    a_out <- res$avail_id[pos]
+    in_out <- intake[pos]
+  }
   src_out <- if (use_sub_src) {
     avail$sub_territory[a_out]
   } else {
@@ -1179,119 +1347,6 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     avail,
     src_out,
     expand_mode = 2L
-  )
-}
-
-# Order-preserving cumulative allocator on plain index vectors (zero table
-# slicing inside the per-group loop).
-.pool_match_vecs <- function(
-  d_idx,
-  a_idx,
-  d_rem_all,
-  d_rk_all,
-  a_rem_all,
-  a_rk_all
-) {
-  a_rem <- a_rem_all[a_idx]
-  a_rk <- a_rk_all[a_idx]
-  ord <- order(a_rk, -a_rem)
-  s_ai <- a_idx[ord]
-  s_rem <- a_rem[ord]
-  s_hi <- cumsum(s_rem)
-  s_lo <- s_hi - s_rem
-  total_supply <- s_hi[[length(s_hi)]]
-
-  d_rem <- d_rem_all[d_idx]
-  d_rk <- d_rk_all[d_idx]
-  prio <- sort(unique(d_rk))
-  nb <- length(prio)
-  bt <- if (nb == 1L) {
-    sum(d_rem, na.rm = TRUE)
-  } else {
-    vapply(
-      prio,
-      function(r) sum(d_rem[d_rk == r], na.rm = TRUE),
-      numeric(1L)
-    )
-  }
-  b_hi_all <- cumsum(bt)
-  b_lo_all <- b_hi_all - bt
-  keep_b <- b_lo_all < total_supply - 1e-12
-  if (!any(keep_b)) {
-    return(NULL)
-  }
-  prio <- prio[keep_b]
-  bt <- bt[keep_b]
-  b_lo <- b_lo_all[keep_b]
-  b_hi <- pmin(b_hi_all[keep_b], total_supply)
-
-  ns <- length(s_ai)
-  nb <- length(prio)
-  s_i <- rep.int(seq_len(ns), nb)
-  b_i <- rep(seq_len(nb), each = ns)
-  contrib <- pmin(s_hi[s_i], b_hi[b_i]) - pmax(s_lo[s_i], b_lo[b_i])
-  keep_c <- contrib > 1e-9
-  if (!any(keep_c)) {
-    return(NULL)
-  }
-  si <- s_i[keep_c]
-  bi <- b_i[keep_c]
-  c_val <- contrib[keep_c]
-  c_ai <- s_ai[si]
-
-  if (nb == 1L) {
-    p0 <- prio[[1L]]
-    di <- if (length(unique(d_rk)) == 1L) {
-      seq_along(d_idx)
-    } else {
-      which(d_rk == p0)
-    }
-    rem_share <- d_rem[di] / bt[[1L]]
-    d_rep <- rep.int(seq_along(di), length(c_val))
-    c_rep <- rep(seq_along(c_val), each = length(di))
-    intake <- c_val[c_rep] * rem_share[d_rep]
-    pos <- intake > 1e-9
-    if (!any(pos)) {
-      return(NULL)
-    }
-    return(list(
-      d = d_idx[di[d_rep[pos]]],
-      a = c_ai[c_rep[pos]],
-      intake = intake[pos]
-    ))
-  }
-
-  d_out <- vector("list", nb)
-  a_out <- vector("list", nb)
-  in_out <- vector("list", nb)
-  for (b in seq_len(nb)) {
-    ci <- which(bi == b)
-    if (length(ci) == 0L) {
-      next
-    }
-    di <- which(d_rk == prio[[b]])
-    if (length(di) == 0L) {
-      next
-    }
-    rem_share <- d_rem[di] / bt[[b]]
-    d_rep <- rep.int(seq_along(di), length(ci))
-    c_rep <- rep(ci, each = length(di))
-    intake <- c_val[c_rep] * rem_share[d_rep]
-    pos <- intake > 1e-9
-    if (any(pos)) {
-      d_out[[b]] <- d_idx[di[d_rep[pos]]]
-      a_out[[b]] <- c_ai[c_rep[pos]]
-      in_out[[b]] <- intake[pos]
-    }
-  }
-  d_all <- unlist(d_out, use.names = FALSE)
-  if (length(d_all) == 0L) {
-    return(NULL)
-  }
-  list(
-    d = d_all,
-    a = unlist(a_out, use.names = FALSE),
-    intake = unlist(in_out, use.names = FALSE)
   )
 }
 
