@@ -255,51 +255,80 @@ build_supply_use <- function(example = FALSE) {
 .build_use_crop_production <- function(cbs_items, cbs) {
   cbs_items <- .ensure_process_column(cbs_items, "item_cbs_code")
   geo_col <- .geo_key_col(cbs)
+  has_supply <- "supply_value" %in% names(cbs_items)
 
   by <- "item_cbs_code"
   if (all(c("year", geo_col) %in% names(cbs_items))) {
     by <- c("year", geo_col, "item_cbs_code")
   }
 
-  use <- cbs |>
-    dplyr::inner_join(
-      cbs_items,
-      by = by,
-      relationship = "many-to-many"
-    ) |>
-    dplyr::filter(seed > 0)
-
-  if ("supply_value" %in% names(use)) {
-    use <- use |>
-      dplyr::mutate(
-        supply_value = tidyr::replace_na(.data$supply_value, 0),
-        total_supply_value = sum(.data$supply_value, na.rm = TRUE),
-        process_count = dplyr::n(),
-        seed_share = dplyr::if_else(
-          .data$total_supply_value > 0,
-          .data$supply_value / .data$total_supply_value,
-          1 / .data$process_count
-        ),
-        value = .data$seed * .data$seed_share,
-        .by = dplyr::all_of(c("year", geo_col, "item_cbs_code"))
-      )
-  } else {
-    use <- use |>
-      dplyr::mutate(value = .data$seed)
+  out_cols <- c("year", geo_col, "proc_cbs_code", "item_cbs_code", "value")
+  seed_vec <- cbs[["seed"]]
+  pos_idx <- which(!is.na(seed_vec) & seed_vec > 0)
+  if (length(pos_idx) == 0L || nrow(cbs_items) == 0L) {
+    return(.empty_use_crop_production(cbs, cbs_items, geo_col, by, has_supply))
   }
 
-  use |>
-    dplyr::summarise(
-      value = sum(.data$value, na.rm = TRUE),
-      .by = dplyr::all_of(c("year", geo_col, "proc_cbs_code", "item_cbs_code"))
-    ) |>
-    dplyr::select(
-      "year",
-      dplyr::all_of(geo_col),
-      "proc_cbs_code",
-      "item_cbs_code",
-      "value"
-    )
+  cbs_cols <- c("year", geo_col, "item_cbs_code", "seed")
+  cbs_dt <- data.table::setDT(as.list(cbs)[cbs_cols])[pos_idx]
+  ci_cols <- unique(c(by, "proc_cbs_code", if (has_supply) "supply_value"))
+  ci_dt <- data.table::setDT(as.list(cbs_items)[ci_cols])
+
+  for (col in by) {
+    x_col <- cbs_dt[[col]]
+    i_col <- ci_dt[[col]]
+    if (is.integer(x_col) && is.double(i_col)) {
+      data.table::set(cbs_dt, j = col, value = as.double(x_col))
+    } else if (is.double(x_col) && is.integer(i_col)) {
+      data.table::set(ci_dt, j = col, value = as.double(i_col))
+    }
+  }
+
+  use <- cbs_dt[ci_dt, on = by, nomatch = NULL, allow.cartesian = TRUE]
+  if (nrow(use) == 0L) {
+    return(.empty_use_crop_production(cbs, cbs_items, geo_col, by, has_supply))
+  }
+
+  alloc_cols <- c("year", geo_col, "item_cbs_code")
+  out_keys <- c("year", geo_col, "proc_cbs_code", "item_cbs_code")
+
+  if (has_supply) {
+    sv <- as.double(use[["supply_value"]])
+    sv[is.na(sv)] <- 0
+    is_multi <- duplicated(use, by = alloc_cols) |
+      duplicated(use, by = alloc_cols, fromLast = TRUE) |
+      !is.finite(sv)
+    seed_share <- rep(1, nrow(use))
+    if (any(is_multi)) {
+      sub_idx <- which(is_multi)
+      sub_dt <- data.table::setDT(c(
+        as.list(use)[alloc_cols],
+        list(.sv = sv)
+      ))[sub_idx]
+      j_agg <- quote(list(.tsv = sum(.sv), .cnt = .N))
+      agg <- sub_dt[, eval(j_agg), by = alloc_cols]
+      matched <- agg[sub_dt, on = alloc_cols]
+      tsv <- matched[[".tsv"]]
+      seed_share[sub_idx] <- data.table::fifelse(
+        tsv > 0,
+        matched[[".sv"]] / tsv,
+        1 / matched[[".cnt"]]
+      )
+    }
+    val <- as.double(use[["seed"]]) * seed_share
+  } else {
+    val <- use[["seed"]]
+  }
+
+  if (anyDuplicated(use, by = out_keys) == 0L && !anyNA(val)) {
+    out_list <- c(as.list(use)[out_keys], list(value = val))
+    return(tibble::as_tibble(out_list[out_cols]))
+  }
+
+  sum_dt <- data.table::setDT(c(as.list(use)[out_keys], list(value = val)))
+  j_sum <- quote(list(value = sum(value, na.rm = TRUE)))
+  res <- sum_dt[, eval(j_sum), by = out_keys]
+  tibble::as_tibble(as.list(res)[out_cols])
 }
 
 .build_supply_crop_product <- function(crop_prod_items, primary_prod) {
@@ -959,4 +988,34 @@ build_supply_use <- function(example = FALSE) {
       value = numeric()
     )
   ))
+}
+
+.empty_use_crop_production <- function(
+  cbs,
+  cbs_items,
+  geo_col,
+  by,
+  has_supply
+) {
+  empty_val <- if (has_supply) double() else cbs[["seed"]][0L]
+  tibble::as_tibble(c(
+    list(year = .empty_joined_col(cbs, cbs_items, "year", by)),
+    rlang::set_names(
+      list(.empty_joined_col(cbs, cbs_items, geo_col, by)),
+      geo_col
+    ),
+    list(
+      proc_cbs_code = cbs_items[["proc_cbs_code"]][0L],
+      item_cbs_code = .empty_joined_col(cbs, cbs_items, "item_cbs_code", by),
+      value = empty_val
+    )
+  ))
+}
+
+.empty_joined_col <- function(cbs, cbs_items, col, by) {
+  x <- cbs[[col]]
+  if (col %in% by && is.integer(x) && is.double(cbs_items[[col]])) {
+    return(double())
+  }
+  x[0L]
 }

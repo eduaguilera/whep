@@ -1003,3 +1003,66 @@ testthat::test_that("supply-use and balance check work natively on polity_code",
     dplyr::arrange(dplyr::across(dplyr::all_of(key_cols)))
   testthat::expect_equal(pol_cmp, area_cmp)
 })
+
+testthat::test_that(".build_use_crop_production handles zero/NA supply fallback, duplicates, empty, and polity_code", {
+  # Multi-process with all-zero/NA supply_value splits equally (1 / process_count);
+  # single-process keeps full seed; duplicate (year, area, proc, item) rows sum;
+  # zero and NA seed rows are dropped; integer/double join keys align cleanly.
+  cbs_items <- tibble::tribble(
+    ~year, ~area_code, ~proc_cbs_code, ~item_cbs_code, ~supply_value,
+    2000L, 1L,         100L,           2570,           0,
+    2000L, 1L,         200L,           2570,           NA_real_,
+    2000L, 1L,         2511L,          2511,           NA_real_,
+    2000L, 1L,         300L,           2571,           75,
+    2000L, 1L,         300L,           2571,           25,
+    2000L, 1L,         301L,           2571,           100
+  )
+  cbs <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~seed,
+    2000L, 1L,         2570L,          60,
+    2000L, 1L,         2511L,          40,
+    2000L, 1L,         2571L,          200,
+    2000L, 1L,         2572L,          0,
+    2000L, 1L,         2573L,          NA_real_
+  )
+
+  actual <- whep:::.build_use_crop_production(cbs_items, cbs)
+  expected <- tibble::tribble(
+    ~year, ~area_code, ~proc_cbs_code, ~item_cbs_code, ~value,
+    2000L, 1L,         100L,           2570,           30,
+    2000L, 1L,         200L,           2570,           30,
+    2000L, 1L,         2511L,          2511,           40,
+    2000L, 1L,         300L,           2571,           100,
+    2000L, 1L,         301L,           2571,           100
+  )
+  .expect_equal_unordered(actual, expected)
+  testthat::expect_null(attr(actual, ".internal.selfref"))
+
+  # Empty result when no positive seed rows exist
+  empty_res <- whep:::.build_use_crop_production(
+    cbs_items,
+    dplyr::mutate(cbs, seed = 0)
+  )
+  testthat::expect_identical(nrow(empty_res), 0L)
+  testthat::expect_identical(
+    names(empty_res),
+    c("year", "area_code", "proc_cbs_code", "item_cbs_code", "value")
+  )
+
+  # Native polity_code key support
+  cbs_items_pol <- cbs_items |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  cbs_pol <- cbs |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  actual_pol <- whep:::.build_use_crop_production(cbs_items_pol, cbs_pol)
+  testthat::expect_identical(
+    names(actual_pol),
+    c("year", "polity_code", "proc_cbs_code", "item_cbs_code", "value")
+  )
+  .expect_equal_unordered(
+    dplyr::select(actual_pol, -"polity_code"),
+    dplyr::select(expected, -"area_code")
+  )
+})
