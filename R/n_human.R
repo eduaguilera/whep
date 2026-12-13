@@ -94,33 +94,26 @@
 #'   `method_human_kgn_cap` output columns.
 #' @inheritParams build_water_balance
 #' @param data Optional named list of pre-loaded inputs: `total_population`
-#'   (`lon`, `lat`, `area_code`, `year`, `population`, one row per polycell as
-#'   [build_total_population_grid()] returns it; read under
-#'   `population_basis = "total"`, falling back to that builder when absent;
-#'   taken per polycell, not re-split by `polity_frac`, and every polycell
-#'   must exist in `cell_polity`), `urban_population` (`lon`, `lat`, `year`,
-#'   `urban_pop`; read under `population_basis = "urban"`, falling back to
-#'   `read_hyde_population(variable = "urban")` when absent), `cell_polity`
-#'   (`lon`, `lat`, `area_code`, plus optional `polity_frac`; a missing
-#'   `polity_frac` is treated as 1 for backwards compatibility) and
-#'   `cropland_ha` (`lon`, `lat`, `area_code`, `year`, `cropland_ha`,
+#'   (`lon`, `lat`, `polity_code` or legacy `area_code`, `year`, `population`,
+#'   one row per polycell as [build_total_population_grid()] returns it; read
+#'   under `population_basis = "total"`, falling back to that builder when
+#'   absent; taken per polycell, not re-split by `polity_frac`, and every
+#'   polycell must exist in `cell_polity`), `urban_population` (`lon`, `lat`,
+#'   `year`, `urban_pop`; read under `population_basis = "urban"`, falling back
+#'   to `read_hyde_population(variable = "urban")` when absent), `cell_polity`
+#'   (`lon`, `lat`, `polity_code` or legacy `area_code`, plus optional
+#'   `polity_frac`; a missing `polity_frac` is treated as 1) and `cropland_ha`
+#'   (`lon`, `lat`, `polity_code` or legacy `area_code`, `year`, `cropland_ha`,
 #'   required: the gridded cropland area used as the simple room proxy,
 #'   `cropland_ha * 0.170` t N/ha, the same EU-Nitrates fixed ceiling used by
 #'   [allocate_manure_to_land()]'s `fixed_ceiling_kg_ha` default). Supplying
 #'   only the other basis's population aborts with class
 #'   `whep_human_n_population_basis_mismatch` rather than silently reading a
-#'   default. Both frames' `area_code` must be the numeric WHEP area code,
-#'   whole-numbered, as [build_cell_polity()] emits it. Anything else -- an
-#'   ISO3 literal, an area name, a fractional value -- aborts with class
-#'   `whep_human_n_area_code_unresolved` (also
-#'   `whep_urban_area_code_unresolved`, its former name), naming the frame
-#'   that carries it. It is not bridged: the two frames key the same transport
-#'   partition, so one written in a different vocabulary from the other would
-#'   silently strand a cell's load on a cell with no room instead of placing
-#'   it, and an ISO3 resolves to a `polity_area_code` aggregation bucket that
-#'   is not every territory's own code (`"SSD"` would become 206, Sudan
-#'   (former)). Map to the code first, via [add_area_code()] or
-#'   [polity_area_crosswalk].
+#'   default. Legacy `area_code` inputs are validated as whole numeric WHEP
+#'   area codes at Boundary 1 (non-numeric or fractional values abort with class
+#'   `whep_human_n_area_code_unresolved`, also
+#'   `whep_urban_area_code_unresolved`) and resolved once via
+#'   `.ensure_polity_key()`.
 #' @param example If `TRUE`, return a small fixture instead of reading data.
 #'   Defaults to `FALSE`.
 #' @param method_residual What happens to human N that the transport step
@@ -189,7 +182,8 @@
 #'   cells with at least 1 ha). Recorded in the `method_human_local_residual`
 #'   output column; the part of `undelivered_t` it adds is the summary's
 #'   `over_room_t`.
-#' @return A tibble with `lon`, `lat`, `area_code`, `year`, `human_n_t`,
+#' @return A tibble with `lon`, `lat`, `polity_code` (or `area_code` for legacy
+#'   callers), `year`, `human_n_t`,
 #'   `human_n_relocated_t` (the part of `human_n_t` placed on the cell by
 #'   `method_residual`), `human_n_stranded_t` (the undelivered part no rule
 #'   could place: on a cell with no cropland, which no downstream cropland
@@ -233,33 +227,31 @@ build_human_n <- function(
     ))
   }
   .human_check_population_slot(data, population_basis)
-  geo_key <- .balance_geo_key(
-    data$cell_polity,
-    data$cropland_ha,
-    data[["total_population"]]
-  )
-  polity <- .wb_require_input(data$cell_polity, "cell_polity", geo_key) |>
-    .human_resolve_geo_key("cell_polity", geo_key)
+  polity <- .wb_require_input(data$cell_polity, "cell_polity", character(0)) |>
+    .human_validate_polity_input("cell_polity")
   cropland <- .wb_require_input(
     data$cropland_ha,
     "cropland_ha",
-    c(geo_key, "year", "cropland_ha")
+    c("year", "cropland_ha")
   ) |>
-    .human_filter_years(years) |>
-    .human_resolve_geo_key("cropland_ha", geo_key)
+    .human_validate_year_input("cropland_ha", years)
   population <- .human_polycell_population(
     population_basis,
     data,
     polity,
     years
   )
+  legacy_map <- .human_legacy_area_map(cropland, population)
+  had_polity <- rlang::has_name(data$cell_polity, "polity_code") ||
+    rlang::has_name(data$cropland_ha, "polity_code")
   generated <- .human_n_generated(population, population_basis)
   source_cells <- .human_source_cells(generated)
   sink_cells <- .human_sink_cells(cropland)
   flows <- allocate_manure_transport(source_cells, sink_cells) |>
     .human_route_residual(sink_cells, methods$local_residual)
   placed <- .human_place_undelivered(flows, sink_cells, methods$residual)
-  out <- .human_finalise(placed, population_basis, methods, geo_key) |>
+  out <- .human_finalise(placed, population_basis, methods) |>
+    .human_restore_legacy_area(legacy_map, had_polity) |>
     .balance_polity_tail(polity_validity)
   attr(out, "human_n_undelivered") <- .human_undelivered_summary(
     flows,
@@ -298,44 +290,52 @@ build_urban_n <- function(...) {
 
 # ---- Private helpers --------------------------------------------------
 
-# Require an input frame's `area_code` to BE the numeric WHEP area code, and
-# fix its type once, at the input boundary, before it is stringified into the
-# transport allocator's `territory` key by .human_source_cells() /
-# .human_sink_cells().
-#
-# Two separate defects live here, and only the first is about ordering.
-#
-# 1. Resolving after transport (the shape #487 introduced and #597 reported)
-#    left the resolution and the partition it keys disagreeing. Neither a
-#    column-set census nor an area_code census can see it, because the output
-#    schema and the output codes are identical either way and only the cell
-#    the nitrogen lands on moves: two frames written in different
-#    vocabularies for the SAME polity ("ESP" in cropland_ha, 203 in
-#    cell_polity) produced `territory` keys that never met in
-#    allocate_manure_transport(), so the source found no reachable sink and
-#    its whole load stranded on its own room-less cell -- then was relabelled
-#    onto area_code 203 anyway, silently, with no warning of any kind because
-#    the ISO3 never reached a resolver at all.
-#
-# 2. Accepting an ISO3 is wrong for THIS function. The other four callers of
-#    .manure_territory_to_area_code() receive `territory` from
-#    build_livestock_nutrient_flows(), i.e. in another frame's vocabulary, so
-#    a bridge is meaningful there. build_human_n() manufactures the key
-#    itself out of a column its own docs call `area_code`, so a bridge only
-#    buys a chance of silently answering with a polity_area_code aggregation
-#    bucket that is not the territory's own ("SSD" -> 206, Sudan (former)).
-#    The column is refused instead: no bridge, no warn-and-continue, no
-#    silent coercion of a label.
-#
-# The gridded pin build_cell_polity() emits is integer-keyed, so this is the
-# identity on real input (asserted over the whole crosswalk vocabulary in
-# test_n_human.R) and published values do not move.
-.human_resolve_geo_key <- function(x, input, geo_key) {
-  if (geo_key == "area_code") {
+# Boundary-1 territorial key validation for year-less `cell_polity` and
+# year-aware `cropland_ha` / `total_population`. Pure `polity_code` inputs are
+# validated directly via `.ensure_polity_key()`; legacy `area_code` inputs are
+# validated as whole numeric WHEP area codes before one-shot resolution via
+# `.ensure_polity_key()`.
+.human_validate_polity_input <- function(x, input) {
+  if (rlang::has_name(x, "area_code")) {
     return(.human_resolve_area_code(x, input))
   }
-  .validate_polity_key_vec(x[[geo_key]], geo_key)
-  x
+  .ensure_polity_key(x)
+}
+
+.human_validate_year_input <- function(x, input, years) {
+  x |>
+    .human_validate_polity_input(input) |>
+    .human_filter_years(years) |>
+    .ensure_polity_key()
+}
+
+.human_legacy_area_map <- function(cropland, population) {
+  key <- "area_code"
+  tables <- purrr::keep(
+    list(cropland, population),
+    \(x) rlang::has_name(x, key)
+  )
+  if (length(tables) == 0L) {
+    return(NULL)
+  }
+  tables |>
+    purrr::map(\(x) {
+      dplyr::select(x, "year", "polity_code", dplyr::all_of(key))
+    }) |>
+    dplyr::bind_rows() |>
+    dplyr::distinct(.data$year, .data$polity_code, .keep_all = TRUE)
+}
+
+.human_restore_legacy_area <- function(out, legacy_map, had_polity) {
+  if (is.null(legacy_map)) {
+    return(out)
+  }
+  out <- out |>
+    dplyr::left_join(legacy_map, by = c("year", "polity_code"))
+  if (!had_polity) {
+    out <- dplyr::select(out, -"polity_code")
+  }
+  out
 }
 
 .human_resolve_area_code <- function(x, input) {
@@ -354,7 +354,7 @@ build_urban_n <- function(...) {
              it. An {.field iso3c} would resolve to {.field polity_area_code},
              which is not year-aware."
       ),
-      class = .human_area_code_classes()
+      class = .human_key_error_classes()
     )
   }
   .human_check_whole_codes(codes, arg)
@@ -363,7 +363,7 @@ build_urban_n <- function(...) {
 
 # The refusal's class, plus the name it carried before the term was renamed,
 # so a handler written against the old name keeps working for one release.
-.human_area_code_classes <- function() {
+.human_key_error_classes <- function() {
   c("whep_human_n_area_code_unresolved", "whep_urban_area_code_unresolved")
 }
 
@@ -382,7 +382,7 @@ build_urban_n <- function(...) {
            {.val {utils::head(bad, 3)}}.",
       i = "Truncating would silently name a different territory."
     ),
-    class = .human_area_code_classes()
+    class = .human_key_error_classes()
   )
 }
 
@@ -420,7 +420,7 @@ build_urban_n <- function(...) {
   if (basis == "urban") "urban_population" else "total_population"
 }
 
-# Population per polycell-year (`lon`, `lat`, `area_code`, `year`,
+# Population per polycell-year (`lon`, `lat`, `polity_code`, `year`,
 # `population`) on the selected basis.
 #
 # "urban": a per-CELL urban count, split across the polities holding the cell
@@ -429,8 +429,8 @@ build_urban_n <- function(...) {
 # Population on a cell the crosswalk does not carry is dropped by that join.
 #
 # "total": already per POLYCELL, because build_total_population_grid() levels
-# each country to its own WPP total. Re-splitting it by polity_frac would
-# blend two countries' levels on every border cell, so it is taken as it is,
+# each polity to its own WPP total. Re-splitting it by polity_frac would
+# blend two polities' levels on every border cell, so it is taken as it is,
 # and a polycell the crosswalk does not carry is refused rather than dropped:
 # it means the population and the crosswalk are keyed in different
 # vocabularies, and its nitrogen would strand on a territory with no room.
@@ -448,24 +448,28 @@ build_urban_n <- function(...) {
   # (urban_pop * polity_frac) * rate -- and reproduce main's floating-point
   # result bit for bit rather than a mathematically equal but
   # differently-rounded one.
-  geo_key <- .spatial_geo_key(polity)
-  (data[["urban_population"]] %||%
+  joined <- (data[["urban_population"]] %||%
     read_hyde_population(years = years, variable = "urban")) |>
     .human_filter_years(years) |>
     dplyr::inner_join(polity, by = c("lon", "lat")) |>
-    dplyr::transmute(
-      .data$lon,
-      .data$lat,
-      "{geo_key}" := .data[[geo_key]],
-      .data$year,
-      population = .data$urban_pop * .data$polity_frac,
-      urban_pop = .data$urban_pop,
-      polity_frac = .data$polity_frac
+    .ensure_polity_key()
+  joined |>
+    dplyr::mutate(
+      population = .data$urban_pop * .data$polity_frac
+    ) |>
+    dplyr::select(
+      "lon",
+      "lat",
+      "polity_code",
+      "year",
+      "population",
+      "urban_pop",
+      "polity_frac",
+      dplyr::any_of("area_code")
     )
 }
 
 .human_total_population <- function(data, polity, years) {
-  geo_key <- .spatial_geo_key(polity)
   supplied <- data[["total_population"]] %||%
     build_total_population_grid(
       years = years,
@@ -473,53 +477,84 @@ build_urban_n <- function(...) {
     )
   .check_columns(
     supplied,
-    c("lon", "lat", geo_key, "year", "population"),
+    c("lon", "lat", "year", "population"),
     "data$total_population"
   )
   population <- supplied |>
-    .human_filter_years(years) |>
-    .human_resolve_geo_key("total_population", geo_key) |>
-    dplyr::transmute(
+    .human_validate_year_input("total_population", years) |>
+    dplyr::mutate(
       lon = as.numeric(.data$lon),
-      lat = as.numeric(.data$lat),
-      "{geo_key}" := .data[[geo_key]],
-      .data$year,
-      .data$population
+      lat = as.numeric(.data$lat)
+    ) |>
+    dplyr::select(
+      "lon",
+      "lat",
+      "polity_code",
+      "year",
+      "population",
+      dplyr::any_of("area_code")
     )
-  .human_check_polycells_known(population, polity)
+  polity_keyed <- .human_polity_for_check(polity, unique(population$year))
+  .human_check_polycells_known(population, polity_keyed)
   population
+}
+
+# Resolve a legacy year-less `cell_polity` onto `polity_code` for the
+# membership check against `population`. Native `polity_code` crosswalks pass
+# through untouched.
+.human_polity_for_check <- function(polity, ref_years) {
+  if (rlang::has_name(polity, "polity_code")) {
+    return(polity)
+  }
+  if (length(ref_years) == 0L) {
+    return(dplyr::mutate(polity, polity_code = character(nrow(polity))))
+  }
+  prep <- .tp_resolve_legacy_polity(polity, ref_years, allow_na = TRUE)
+  if (is.null(prep$relabel_map)) {
+    return(prep$polity)
+  }
+  prep$polity |>
+    dplyr::select("lon", "lat", ref_polity = "polity_code") |>
+    dplyr::inner_join(
+      prep$relabel_map,
+      by = "ref_polity",
+      relationship = "many-to-many"
+    ) |>
+    dplyr::select("lon", "lat", "year", "polity_code")
 }
 
 # Every polycell of a supplied total population must exist in the crosswalk.
 .human_check_polycells_known <- function(population, polity) {
-  geo_key <- .spatial_geo_key(population)
-  # The crosswalk has no year dimension, so this membership test is
-  # year-free by construction; it only decides whether to abort.
-  orphan <- if (geo_key == "area_code") {
+  # The crosswalk has no year dimension unless a legacy area spanned a polity
+  # handover across years; this membership test only decides whether to abort.
+  orphan <- if (rlang::has_name(polity, "year")) {
     dplyr::anti_join(
       population,
       polity,
-      by = c("lon", "lat", "area_code")
+      by = c("lon", "lat", "polity_code", "year")
     )
   } else {
-    key_cols <- c("lon", "lat", geo_key)
-    dplyr::anti_join(population, polity, by = key_cols)
+    dplyr::anti_join(
+      population,
+      polity,
+      by = c("lon", "lat", "polity_code")
+    )
   }
   if (nrow(orphan) == 0L) {
     return(invisible(NULL))
   }
-  codes <- utils::head(unique(orphan[[geo_key]]), 3)
+  codes <- utils::head(unique(orphan$polity_code), 3)
   cli::cli_abort(
     c(
       "{nrow(orphan)} polycell-year{?s} of {.field data$total_population}
        ha{?s/ve} no row in {.field data$cell_polity}.",
-      x = "{signif(sum(orphan$population), 6)} persons; area code{?s}
-           include {.val {codes}}.",
+      x = "{signif(sum(orphan$population), 6)} persons;
+           {cli::qty(length(codes))}polit{?y/ies} include {.val {codes}}.",
       i = "Build it from the same crosswalk:
            {.code build_total_population_grid(data = list(cell_polity =
            <the same table>))}."
     ),
-    class = .human_area_code_classes()
+    class = .human_key_error_classes()
   )
 }
 
@@ -588,12 +623,11 @@ build_urban_n <- function(...) {
 # needing placement (population and cropland-N-need do not coincide 1:1).
 # No human carbon/VS stream is modelled, so surplus_c and surplus_vs are 0.
 .human_source_cells <- function(generated) {
-  geo_key <- .spatial_geo_key(generated)
   generated |>
     dplyr::filter(.data$human_n_generated_t > 0) |>
     dplyr::transmute(
       year = .data$year,
-      territory = as.character(.data[[geo_key]]),
+      territory = as.character(.data$polity_code),
       sub_territory = paste0(.data$lon, "_", .data$lat),
       surplus_n = .data$human_n_generated_t,
       surplus_c = 0,
@@ -606,13 +640,12 @@ build_urban_n <- function(...) {
 # fixed_ceiling_kg_ha default as allocate_manure_to_land(), since Module C
 # has no crop-N-demand table wired in yet).
 .human_sink_cells <- function(cropland) {
-  geo_key <- .spatial_geo_key(cropland)
   fixed_ceiling_kg_ha <- 170
   cropland |>
     dplyr::filter(.data$cropland_ha > 0) |>
     dplyr::transmute(
       year = .data$year,
-      territory = as.character(.data[[geo_key]]),
+      territory = as.character(.data$polity_code),
       sub_territory = paste0(.data$lon, "_", .data$lat),
       room_n = fixed_ceiling_kg_ha / 1000 * .data$cropland_ha
     )
@@ -1025,24 +1058,19 @@ build_urban_n <- function(...) {
 # the residual rule (`human_n_relocated_t`) and how much is undelivered N no
 # rule could place (`human_n_stranded_t`): on a cell with no cropland, or above
 # the room of the cell's own cropland.
-.human_finalise <- function(flows, basis, methods, geo_key = "area_code") {
+.human_finalise <- function(flows, basis, methods) {
   coords <- .parse_cell_id(flows$sub_territory)
-  geo_val <- if (geo_key == "polity_code") {
-    as.character(flows$territory)
-  } else {
-    as.integer(flows$territory)
-  }
   flows |>
     dplyr::mutate(
       lon = coords$lon,
       lat = coords$lat,
-      "{geo_key}" := geo_val
+      polity_code = as.character(.data$territory)
     ) |>
     dplyr::summarise(
       human_n_t = sum(.data$applied_n),
       human_n_relocated_t = sum(.data$applied_n[.data$route == "relocated"]),
       human_n_stranded_t = sum(.data$applied_n[.data$route == "stranded"]),
-      .by = dplyr::all_of(c("lon", "lat", geo_key, "year"))
+      .by = c("lon", "lat", "polity_code", "year")
     ) |>
     dplyr::mutate(
       method_human = "calibration_rate|room_weighted",
