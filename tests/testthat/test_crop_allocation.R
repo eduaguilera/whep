@@ -436,7 +436,7 @@ testthat::test_that("native crop input needs no numeric geography", {
   testthat::expect_equal(result$lon, c(0.25, 0.75))
 })
 
-testthat::test_that("mixed crop geography resolves or rejects explicitly", {
+testthat::test_that("mixed crop geography is refused explicitly", {
   allocation <- .ca_native_allocation()
   legacy <- dplyr::select(.ca_native_totals(), -"reporting_polity_code")
   testthat::expect_error(
@@ -447,13 +447,6 @@ testthat::test_that("mixed crop geography resolves or rejects explicitly", {
     dplyr::mutate(x, area_code = c(10L, 20L))
   })
   legacy$area_code <- c(10L, 20L)
-  result <- whep:::.crop_allocation_spread(legacy, allocation, "n_t")$spread
-  testthat::expect_equal(
-    result$reporting_polity_code,
-    c("FIXTURE-A", "FIXTURE-B")
-  )
-  testthat::expect_equal(result$n_t, c(30, 70))
-  legacy$area_code[1] <- 30L
   testthat::expect_error(
     whep:::.crop_allocation_spread(legacy, allocation, "n_t"),
     class = "whep_crop_allocation_identity"
@@ -643,21 +636,9 @@ testthat::test_that("crop allocation pure polity_code matches area_code numerica
   )
   testthat::expect_equal(out_pol$area_ha, out_area$area_ha, tolerance = 1e-12)
 
-  # Boundary-1 resolution: legacy (area_code, year) pairs against a pure
-  # polity_code-only allocation via .ensure_polity_key() (10 -> AUS-1901-2025).
-  out_boundary <- whep:::.n_grid_npp(npp_area, checked) |>
-    dplyr::arrange(.data$item_prod_code, .data$lon)
-  testthat::expect_equal(out_boundary$polity_code, rep("AUS-1901-2025", 4L))
-  testthat::expect_equal(
-    out_boundary$crop_npp_n_t,
-    out_area$crop_npp_n_t,
-    tolerance = 1e-12
-  )
-
-  # Unmappable legacy area_code against pure polity_code allocation aborts.
-  bad_legacy <- dplyr::mutate(npp_area, area_code = 99999L)
+  # Mixing legacy area_code NPP against a native polity_code allocation aborts.
   testthat::expect_error(
-    whep:::.n_grid_npp(bad_legacy, checked),
+    whep:::.n_grid_npp(npp_area, checked),
     class = "whep_crop_allocation_identity"
   )
 })

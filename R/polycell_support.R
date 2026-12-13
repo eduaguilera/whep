@@ -2018,47 +2018,26 @@ expand_polycell_years <- function(support, years) {
 # number was computed from, the crosswalk today's producer would rebuild, and
 # the polycell intersection. Picking one silently would make the migration's
 # movement and the restriction's movement inseparable.
-.pcs_footprint_key <- function(data) {
-  crosswalks <- purrr::compact(list(
-    data[["crosswalk"]],
-    data$producer_crosswalk
-  ))
-  if (length(crosswalks) == 0L) {
-    return("polity_code")
-  }
-  polity_only <- all(vapply(
-    crosswalks,
-    \(x) rlang::has_name(x, "polity_code") && !rlang::has_name(x, "area_code"),
-    logical(1L)
-  ))
-  if (polity_only) "polity_code" else "area_code"
-}
-
 .pcs_footprints <- function(support, data) {
-  key_col <- .pcs_footprint_key(data)
   sources <- list(
     deployed_crosswalk = data[["crosswalk"]],
     producer_crosswalk = data$producer_crosswalk,
-    polycell = .pcs_polycell_footprint(support, data, key_col)
+    polycell = .pcs_polycell_footprint(support, data)
   )
   sources |>
     purrr::compact() |>
-    purrr::imap(\(x, nm) .pcs_footprint_row(x, nm, key_col)) |>
+    purrr::imap(\(x, nm) .pcs_footprint_row(x, nm)) |>
     dplyr::bind_rows()
 }
 
-.pcs_footprint_row <- function(x, nm, key_col = "polity_code") {
-  out <- tibble::tibble(
+.pcs_footprint_row <- function(x, nm) {
+  .pcs_require_cols(x, c("lon", "lat", "polity_code"), nm)
+  tibble::tibble(
     footprint = nm,
     rows = nrow(x),
-    cells = nrow(dplyr::distinct(x, .data$lon, .data$lat))
+    cells = nrow(dplyr::distinct(x, .data$lon, .data$lat)),
+    polities = dplyr::n_distinct(x$polity_code)
   )
-  if (identical(key_col, "polity_code")) {
-    out$polities <- dplyr::n_distinct(x$polity_code)
-  } else {
-    out$area_codes <- dplyr::n_distinct(x$area_code)
-  }
-  out
 }
 
 # Both crosswalks are present-day products with no epochs, so the polycell
@@ -2074,36 +2053,24 @@ expand_polycell_years <- function(support, years) {
 # other one, a wrongly CLOSED interval dropping a cell from the footprint and
 # manufacturing the very disagreement against the two crosswalks that it exists
 # to measure.
-.pcs_polycell_footprint <- function(support, data, key_col = "polity_code") {
+.pcs_polycell_footprint <- function(support, data) {
   yr <- as.integer(data$crosswalk_year %||% 2015L)
   slice <- support[which(.pcs_covers_year(support, yr)), , drop = FALSE]
-  if (identical(key_col, "polity_code")) {
-    return(dplyr::distinct(
-      slice,
-      dplyr::pick(dplyr::all_of(c("lon", "lat", key_col)))
-    ))
-  }
-  if (!rlang::has_name(slice, "area_code")) {
-    slice$area_code <- .polity_reporting_area_code(slice$polity_code)
-  }
-  dplyr::distinct(slice, .data$lon, .data$lat, .data$area_code)
+  dplyr::distinct(slice, .data$lon, .data$lat, .data$polity_code)
 }
 
 .pcs_footprint_diff <- function(support, data) {
-  key_col <- .pcs_footprint_key(data)
   members <- list(
     deployed_crosswalk = data[["crosswalk"]],
     producer_crosswalk = data$producer_crosswalk,
-    polycell = .pcs_polycell_footprint(support, data, key_col)
+    polycell = .pcs_polycell_footprint(support, data)
   ) |>
     purrr::compact() |>
     purrr::imap(\(x, nm) {
-      sub <- if (identical(key_col, "polity_code")) {
-        dplyr::distinct(x, dplyr::pick(dplyr::all_of(c("lon", "lat", key_col))))
-      } else {
-        dplyr::distinct(x, .data$lon, .data$lat, .data$area_code)
-      }
-      dplyr::mutate(sub, footprint = nm, present = TRUE)
+      .pcs_require_cols(x, c("lon", "lat", "polity_code"), nm)
+      x |>
+        dplyr::distinct(.data$lon, .data$lat, .data$polity_code) |>
+        dplyr::mutate(footprint = nm, present = TRUE)
     }) |>
     dplyr::bind_rows()
   if (nrow(members) == 0L) {
@@ -2115,11 +2082,11 @@ expand_polycell_years <- function(support, years) {
       values_from = "present",
       values_fill = FALSE
     ) |>
-    .pcs_keep_disagreements(key_col)
+    .pcs_keep_disagreements()
 }
 
-.pcs_keep_disagreements <- function(wide, key_col = "polity_code") {
-  flags <- setdiff(names(wide), c("lon", "lat", key_col))
+.pcs_keep_disagreements <- function(wide) {
+  flags <- setdiff(names(wide), c("lon", "lat", "polity_code"))
   wide |>
     dplyr::filter(rowSums(dplyr::pick(dplyr::all_of(flags))) < length(flags))
 }

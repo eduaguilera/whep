@@ -1671,10 +1671,10 @@ testthat::test_that("the DA-13 shim is gone and a crosswalk cannot revive it", {
   # removal proved only on the no-crosswalk path would pass while the shim was
   # still live on the path that had it.
   crosswalk <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~polity_frac,
-    10.25, 45.25, 11L, 0.7,
-    10.25, 45.25, 22L, 0.3,
-    99.75, 45.25, 33L, 1
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac,
+    10.25, 45.25, "AAA-2000-2020", 0.7,
+    10.25, 45.25, "BBB-2000-2020", 0.3,
+    99.75, 45.25, "CCC-2000-2020", 1
   ) |>
     dplyr::mutate(cell_area_ha = whep:::.cell_area_ha_lat(.data$lat))
 
@@ -1722,9 +1722,9 @@ testthat::test_that("both footprints are emitted and reconciled", {
   # different footprint. Silently picking either would make the migration's
   # movement and the restriction's movement inseparable.
   deployed <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~polity_frac,
-    10.25, 45.25, 11L, 1,
-    99.75, 45.25, 33L, 1
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac,
+    10.25, 45.25, "AAA-2000-2020", 1,
+    99.75, 45.25, "CCC-2000-2020", 1
   )
   producer <- deployed[1L, ]
   geometries <- pcs_polities(
@@ -3415,17 +3415,17 @@ testthat::test_that("the footprint resolves a crosswalk year at the open end", {
   geometries <- pcs_da24_geometries()
   base <- whep::build_polycell_support(years = 2015L, geometries = geometries)
   crosswalk <- base |>
-    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
     dplyr::summarise(
       polity_frac = sum(.data$polity_area_ha) /
         dplyr::first(.data$cell_area_ha),
-      .by = c("lon", "lat", "area_code")
+      .by = c("lon", "lat", "polity_code")
     ) |>
     # two cells the intersection cannot reproduce
     dplyr::bind_rows(tibble::tibble(
       lon = c(-179.75, -179.25),
       lat = c(-89.75, -89.25),
-      area_code = c(9001L, 9002L),
+      polity_code = c("ZZZ-9001", "ZZZ-9002"),
       polity_frac = c(0.5, 1)
     ))
 
@@ -3454,7 +3454,7 @@ testthat::test_that("the footprint resolves a crosswalk year at the open end", {
   # unreproducible crosswalk cells must not be counted into it.
   testthat::expect_equal(
     polycell_row(mid)$rows,
-    nrow(dplyr::distinct(base, .data$lon, .data$lat, .data$area_code))
+    nrow(dplyr::distinct(base, .data$lon, .data$lat, .data$polity_code))
   )
   testthat::expect_gt(polycell_row(at_end)$rows, 0L)
   # And they ARE still reported, as a footprint disagreement rather than as
@@ -3462,8 +3462,8 @@ testthat::test_that("the footprint resolves a crosswalk year at the open end", {
   # rather than moved it.
   diff <- attr(mid, "footprint_diff")
   testthat::expect_setequal(
-    dplyr::filter(diff, !.data$polycell)$area_code,
-    c(9001L, 9002L)
+    dplyr::filter(diff, !.data$polycell)$polity_code,
+    c("ZZZ-9001", "ZZZ-9002")
   )
 })
 
@@ -3480,7 +3480,7 @@ testthat::test_that("an unreproducible crosswalk cell adds no row at all", {
   crosswalk <- tibble::tibble(
     lon = c(-179.75, -179.25),
     lat = c(-89.75, -89.25),
-    area_code = c(9001L, 9002L),
+    polity_code = c("ZZZ-9001", "ZZZ-9002"),
     polity_frac = c(0.5, 1)
   )
   bare <- whep::build_polycell_support(geometries = geometries)
@@ -3977,7 +3977,7 @@ testthat::test_that("build_polycell_support runs pure polity_code with zero area
   )
 })
 
-testthat::test_that("legacy crosswalk footprint resolves area_code on pure support", {
+testthat::test_that("footprint crosswalk without polity_code aborts loudly", {
   testthat::skip_if_not_installed("sf")
 
   native_geom <- pcs_polities(
@@ -3990,18 +3990,14 @@ testthat::test_that("legacy crosswalk footprint resolves area_code on pure suppo
   )
   cw_legacy <- tibble::tribble(
     ~lon,  ~lat,  ~area_code, ~polity_frac,
-    10.25, 45.25, 10L,        1.0,
-    99.75, 45.25, 20L,        1.0
+    10.25, 45.25, 10L,        1.0
   )
-  reconciled <- suppressWarnings(whep::build_polycell_support(
-    years = 2015L,
-    geometries = native_geom,
-    data = list(crosswalk = cw_legacy)
-  ))
-  testthat::expect_false("area_code" %in% names(reconciled))
-  diff <- attr(reconciled, "footprint_diff")
-  testthat::expect_identical(
-    dplyr::filter(diff, !.data$polycell)$area_code,
-    20L
+  testthat::expect_error(
+    whep::build_polycell_support(
+      years = 2015L,
+      geometries = native_geom,
+      data = list(crosswalk = cw_legacy)
+    ),
+    "polity_code"
   )
 })
