@@ -186,7 +186,9 @@ correct_n_deposition <- function(
            read."
     )
   )
-  cells <- .ndc_cells(cell_polity, area_codes %||% .emep_core_area_codes())
+  polity <- .cb_to_polity_only(cell_polity, allow_static = TRUE)
+  polities <- .ndc_target_polities(area_codes)
+  cells <- .ndc_cells(polity, polities)
   factors <- .ndc_country_totals(hani, emep, cells) |>
     .ndc_trend_factors(reference_years)
   .ndc_apply(hani, cells, factors)
@@ -306,9 +308,25 @@ correct_n_deposition <- function(
   invisible(hani)
 }
 
+.ndc_target_polities <- function(target_codes) {
+  if (is.null(target_codes)) {
+    return(.emep_core_polities())
+  }
+  if (is.character(target_codes)) {
+    return(unique(target_codes[!is.na(target_codes)]))
+  }
+  cw <- whep::polity_area_crosswalk
+  hits <- cw$polity_code[
+    as.integer(cw$area_code) %in%
+      as.integer(target_codes) &
+      !is.na(cw$polity_code)
+  ]
+  unique(as.character(hits))
+}
+
 # One country per cell: the polity holding the largest share, so a border cell
 # is counted once in the country totals and gets one factor.
-.ndc_cells <- function(cell_polity, area_codes) {
+.ndc_cells <- function(cell_polity, polities) {
   cell_polity |>
     dplyr::slice_max(
       .data$polity_frac,
@@ -316,14 +334,15 @@ correct_n_deposition <- function(
       by = c("lon", "lat"),
       with_ties = FALSE
     ) |>
-    dplyr::filter(.data$area_code %in% area_codes) |>
-    dplyr::select("lon", "lat", "area_code", "cell_area_ha")
+    dplyr::filter(.data$polity_code %in% polities) |>
+    dplyr::select("lon", "lat", "polity_code", "cell_area_ha")
 }
 
 # HaNi and EMEP mass per country-year over the cells where both are positive.
 # A zero in either is an out-of-domain cell, not a measurement of no
 # deposition: HaNi is zero outside its land mask and EMEP outside its grid.
 .ndc_country_totals <- function(hani, emep, cells) {
+  geo_key <- .spatial_geo_key(cells)
   hani |>
     dplyr::inner_join(cells, by = c("lon", "lat")) |>
     dplyr::inner_join(
@@ -337,48 +356,77 @@ correct_n_deposition <- function(
     dplyr::summarise(
       hani_g = sum(.data$value_g),
       emep_g = sum(.data$emep_g),
-      .by = c("area_code", "year")
+      .by = dplyr::all_of(c(geo_key, "year"))
     )
 }
 
 .ndc_trend_factors <- function(totals, reference_years) {
+  geo_key <- .spatial_geo_key(totals)
   reference <- .ndc_reference(totals, reference_years)
-  totals |>
-    dplyr::inner_join(reference, by = "area_code") |>
+  joined <- if (geo_key == "area_code") {
+    dplyr::inner_join(totals, reference, by = "area_code")
+  } else {
+    join_by <- geo_key
+    dplyr::inner_join(totals, reference, by = join_by)
+  }
+  joined |>
     dplyr::mutate(
       deposition_correction = (.data$emep_g / .data$emep_ref) /
         (.data$hani_g / .data$hani_ref)
     ) |>
-    dplyr::select("area_code", "year", "deposition_correction")
+    dplyr::select(dplyr::all_of(c(geo_key, "year", "deposition_correction")))
 }
 
 # Each country's mean mass over the reference years. A country short of any
 # reference year would be anchored on a different period from its neighbours,
 # so that aborts rather than averaging whatever is there.
 .ndc_reference <- function(totals, reference_years) {
+  geo_key <- .spatial_geo_key(totals)
   in_ref <- dplyr::filter(totals, .data$year %in% reference_years)
-  short <- in_ref |>
-    dplyr::summarise(n_years = dplyr::n(), .by = "area_code") |>
-    dplyr::filter(.data$n_years < length(unique(reference_years)))
-  missing <- setdiff(unique(totals$area_code), in_ref$area_code)
-  bad <- c(short$area_code, missing)
+  counts <- if (geo_key == "area_code") {
+    dplyr::summarise(in_ref, n_years = dplyr::n(), .by = "area_code")
+  } else {
+    dplyr::summarise(
+      in_ref,
+      n_years = dplyr::n(),
+      .by = dplyr::all_of(geo_key)
+    )
+  }
+  short <- dplyr::filter(
+    counts,
+    .data$n_years < length(unique(reference_years))
+  )
+  missing <- setdiff(unique(totals[[geo_key]]), in_ref[[geo_key]])
+  bad <- c(short[[geo_key]], missing)
   if (nrow(totals) == 0L || length(bad) > 0L) {
-    .ndc_abort_reference(bad, reference_years)
+    .ndc_abort_reference(bad, reference_years, geo_key)
+  }
+  if (geo_key == "area_code") {
+    return(dplyr::summarise(
+      in_ref,
+      hani_ref = mean(.data$hani_g),
+      emep_ref = mean(.data$emep_g),
+      .by = "area_code"
+    ))
   }
   dplyr::summarise(
     in_ref,
     hani_ref = mean(.data$hani_g),
     emep_ref = mean(.data$emep_g),
-    .by = "area_code"
+    .by = dplyr::all_of(geo_key)
   )
 }
 
-.ndc_abort_reference <- function(bad, reference_years) {
+.ndc_abort_reference <- function(
+  bad,
+  reference_years,
+  geo_key = "polity_code"
+) {
   cli::cli_abort(
     c(
       "HaNi and EMEP do not both cover every reference year.",
-      x = "{cli::qty(length(bad))}Area code{?s} short of a reference year:
-           {.val {bad}}.",
+      x = "{cli::qty(length(bad))}{.field {geo_key}} value{?s} short of a
+           reference year: {.val {bad}}.",
       x = if (length(bad) == 0L) "No country has both products at all.",
       i = "Read both products for {.arg reference_years}
            ({min(reference_years)}-{max(reference_years)}) as well as the
@@ -389,12 +437,13 @@ correct_n_deposition <- function(
 }
 
 .ndc_apply <- function(hani, cells, factors) {
+  geo_key <- .spatial_geo_key(cells)
   hani |>
     dplyr::left_join(
-      dplyr::select(cells, "lon", "lat", "area_code"),
+      dplyr::select(cells, dplyr::all_of(c("lon", "lat", geo_key))),
       by = c("lon", "lat")
     ) |>
-    dplyr::left_join(factors, by = c("area_code", "year")) |>
+    dplyr::left_join(factors, by = c(geo_key, "year")) |>
     dplyr::mutate(
       corrected = !is.na(.data$deposition_correction),
       # An uncorrected row is returned as read and keeps its "hani" stamp:
@@ -408,7 +457,7 @@ correct_n_deposition <- function(
         .data$method_deposition
       )
     ) |>
-    dplyr::select(-"area_code", -"corrected")
+    dplyr::select(-dplyr::all_of(c(geo_key, "corrected")))
 }
 
 # Toy fixture for a runnable example (one cell, one year, one species).

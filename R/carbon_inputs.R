@@ -213,7 +213,7 @@ build_carbon_inputs <- function(
     method_input_cn
   )
   dplyr::bind_rows(d$cropland, d$grass_natural) |>
-    .ci_finalise(resolution, data$land_use) |>
+    .ci_finalise(resolution, d$land_use) |>
     .balance_polity_tail()
 }
 
@@ -228,6 +228,7 @@ build_carbon_inputs <- function(
   spatial = list(unspatialized = "fodder_pattern", weights = "spatialized"),
   method_input_cn = "known_crops"
 ) {
+  data <- .ci_normalize_data(data)
   # The static weights are only read when they are the basis; the
   # renormalised basis rides on the layer's own yearly area.
   crop_area <- if (density_basis == "static") {
@@ -249,8 +250,34 @@ build_carbon_inputs <- function(
         data = data,
         years = years,
         method_grazing = method_grazing
-      )
+      ),
+    land_use = data$land_use
   )
+}
+
+.ci_normalize_data <- function(data) {
+  keys <- c(
+    "cropland",
+    "grass_natural",
+    "land_use",
+    "crop_area",
+    "country_grid",
+    "crop_regime_share",
+    "regime_ratio",
+    "regime_production"
+  )
+  present <- intersect(keys, names(data))
+  if (length(present) == 0L) {
+    return(data)
+  }
+  aligned <- .cb_align_polity_tables(
+    data[present],
+    static_names = c("country_grid", "crop_area")
+  )
+  for (nm in present) {
+    data[[nm]] <- aligned[[nm]]
+  }
+  data
 }
 
 # -- Cropland crop -> class aggregation ---------------------------------------
@@ -483,7 +510,7 @@ build_carbon_inputs <- function(
   )
 }
 
-.ci_empty_class_tibble <- function(geo_key = "area_code") {
+.ci_empty_class_tibble <- function(geo_key = "polity_code") {
   empty_geo <- if (geo_key == "polity_code") character() else integer()
   tibble::tibble(
     lon = numeric(),
@@ -833,14 +860,22 @@ build_carbon_inputs <- function(
   root_i <- rep(1, nrow(rows))
   if (n_r + n_i > 0L) {
     idx <- c(eval_r, eval_i)
-    factors <- .rr_part_factors(tibble::tibble(
+    geo_key <- .spatial_geo_key(rows)
+    part_tbl <- tibble::tibble(
       item_prod_code = rows$item_prod_code[idx],
-      area_code = rows$area_code[idx],
       year = rows$year[idx],
       yield_mean = rows$yield_mean[idx],
       yield_part = c(rows$yield_rainfed[eval_r], rows$yield_irrigated[eval_i]),
       water_regime = c(rep("rainfed", n_r), rep("irrigated", n_i))
-    ))
+    )
+    if (geo_key == "polity_code") {
+      pols <- as.character(rows$polity_code[idx])
+      part_tbl$polity_code <- pols
+      part_tbl$area_code <- .polity_reporting_area_code(pols)
+    } else {
+      part_tbl$area_code <- rows[[geo_key]][idx]
+    }
+    factors <- .rr_part_factors(part_tbl)
     if (n_r > 0L) {
       r_pos <- seq_len(n_r)
       res_r[eval_r] <- factors$residue_factor[r_pos]
@@ -948,11 +983,12 @@ build_carbon_inputs <- function(
   } else {
     regime$ratio
   }
-  split <- .ryr_item_split(
+  split <- .ci_call_ryr_split(
     tibble::as_tibble(split_in),
     yr_ratio,
     regime$production,
-    regime$ratio_data
+    regime$ratio_data,
+    geo_key
   )
   if (is_unique) {
     out$ratio[has_yield] <- split$ratio
@@ -966,6 +1002,36 @@ build_carbon_inputs <- function(
     out$method_regime_split[has_yield] <- back$method_regime_split
   }
   out
+}
+
+.ci_call_ryr_split <- function(
+  split_in,
+  yr_ratio,
+  production,
+  ratio_data,
+  geo_key
+) {
+  if (geo_key != "polity_code") {
+    return(.ryr_item_split(split_in, yr_ratio, production, ratio_data))
+  }
+  .ryr_item_split(
+    .ci_ryr_bridge_area(split_in),
+    .ci_ryr_bridge_area(yr_ratio),
+    .ci_ryr_bridge_area(production),
+    ratio_data
+  )
+}
+
+.ci_ryr_bridge_area <- function(tbl) {
+  if (
+    is.null(tbl) ||
+      rlang::has_name(tbl, "area_code") ||
+      !rlang::has_name(tbl, "polity_code")
+  ) {
+    return(tbl)
+  }
+  tbl$area_code <- .polity_reporting_area_code(as.character(tbl$polity_code))
+  tbl
 }
 
 .ci_cached_national_yield <- function(regime, row_years) {
@@ -1253,23 +1319,15 @@ build_carbon_inputs <- function(
       data$country_grid,
       data$land_use
     )
-    empty <- tibble::tibble(
+    empty_geo <- if (geo_key == "polity_code") character() else integer()
+    return(tibble::tibble(
       lon = numeric(),
       lat = numeric(),
-      area_code = integer(),
+      "{geo_key}" := empty_geo,
       item_prod_code = character(),
       year = integer(),
       irrigated_share = numeric()
-    )
-    if (geo_key == "polity_code") {
-      empty <- dplyr::mutate(
-        empty,
-        polity_code = character(),
-        .after = "lat"
-      ) |>
-        dplyr::select(-"area_code")
-    }
-    return(empty)
+    ))
   }
   if (!is.null(year_layer)) {
     return(.ci_layer_regime_share(year_layer))

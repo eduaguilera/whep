@@ -30,6 +30,15 @@
 }
 
 .sci_check_cell_manure <- function(manure) {
+  if (
+    is.data.frame(manure) &&
+      !rlang::has_name(manure, "territory") &&
+      (.has_populated_polity_key(manure, "polity_code") ||
+        .has_populated_polity_key(manure, "reporting_polity_code"))
+  ) {
+    resolved <- .ensure_polity_key(manure)
+    manure$territory <- as.character(resolved$polity_code)
+  }
   .check_columns(manure, c("year", "territory", "sub_territory"), "manure")
   if (anyNA(manure$sub_territory)) {
     cli::cli_abort(
@@ -88,22 +97,56 @@
 # as it carries no other carbon (the NPP chain needs harvested area too) and
 # the nitrogen layer leaves it out as well (.n_manure_crop_layer()).
 .sci_manure_cell_area <- function(weights, yr, harvested_area) {
+  weights <- .cb_align_polity_tables(list(x = weights))$x
+  geo_key <- .spatial_geo_key(weights)
   w_dt <- data.table::setDT(as.list(weights))
   w_dt[, year := yr]
-  faostat <- .sci_faostat_area(harvested_area)
+  faostat <- .sci_manure_faostat_area(harvested_area, geo_key)
   if (!is.null(faostat)) {
-    f_dt <- unique(data.table::setDT(as.list(
-      faostat[c("area_code", "item_prod_code", "year")]
-    )))
-    w_dt <- w_dt[
-      f_dt,
-      on = c("area_code", "item_prod_code", "year"),
-      nomatch = NULL
-    ]
+    join_keys <- c(geo_key, "item_prod_code", "year")
+    f_dt <- unique(data.table::setDT(as.list(faostat[join_keys])))
+    w_dt <- w_dt[f_dt, on = join_keys, nomatch = NULL]
+    w_dt <- .sci_manure_rescale_dt(w_dt, faostat, join_keys)
   }
-  cells <- .ma_dt_to_tibble(w_dt) |>
-    .sci_rescale_cell_area(harvested_area)
-  cells[c("lon", "lat", "area_code", "item_prod_code", "year", "crop_area_ha")]
+  cells <- .ma_dt_to_tibble(w_dt)
+  cells[c("lon", "lat", geo_key, "item_prod_code", "year", "crop_area_ha")]
+}
+
+.sci_manure_faostat_area <- function(harvested_area, geo_key) {
+  .crop_alloc_table_years(harvested_area)
+  if (is.null(harvested_area) || nrow(harvested_area) == 0L) {
+    return(NULL)
+  }
+  if (geo_key == "polity_code") {
+    harvested_area <- .ensure_polity_key(harvested_area)
+  }
+  area <- as.numeric(harvested_area$faostat_area_ha)
+  keep <- is.finite(area) & area > 0
+  geo_val <- if (geo_key == "polity_code") {
+    as.character(harvested_area$polity_code[keep])
+  } else {
+    as.integer(harvested_area[[geo_key]][keep])
+  }
+  tibble::tibble(
+    "{geo_key}" := geo_val,
+    item_prod_code = as.character(harvested_area$item_prod_code[keep]),
+    year = as.integer(harvested_area$year[keep]),
+    faostat_area_ha = area[keep]
+  )
+}
+
+.sci_manure_rescale_dt <- function(w_dt, faostat, join_keys) {
+  f_dt <- data.table::as.data.table(faostat)
+  out <- f_dt[w_dt, on = join_keys]
+  out[,
+    crop_area_ha := data.table::fifelse(
+      is.finite(faostat_area_ha) & faostat_area_ha > 0,
+      as.numeric(area_weight) * as.numeric(faostat_area_ha),
+      as.numeric(crop_area_ha)
+    )
+  ]
+  out[, faostat_area_ha := NULL]
+  out
 }
 
 # The manure engine on one year's cell intake, with the fixed 170 kg N/ha
@@ -114,9 +157,17 @@
 # conserving 100% of polity manure mass.
 .sci_cell_applied <- function(yr, d, cell_area) {
   intake <- .sci_cell_intake(yr, d$cell_manure$intake_ctx, d$country_grid)
+  geo_key <- .spatial_geo_key(cell_area)
+  if (geo_key == "polity_code" && rlang::has_name(intake, "territory")) {
+    intake$territory <- .sci_resolve_manure_territory(
+      intake$territory,
+      intake$year,
+      geo_key = "polity_code"
+    )
+  }
   crops <- tibble::tibble(
     year = cell_area$year,
-    territory = as.character(cell_area$area_code),
+    territory = as.character(cell_area[[geo_key]]),
     sub_territory = .cell_id(cell_area$lon, cell_area$lat),
     crop = cell_area$item_prod_code,
     manure_n_receptivity = cell_area$crop_area_ha,
@@ -136,8 +187,10 @@
 }
 
 .sci_place_cell_manure <- function(applied, cell_area) {
-  rows <- .sci_cell_manure_rows(applied)
-  keys <- c("lon", "lat", "area_code", "item_prod_code", "year")
+  cell_area <- .cb_align_polity_tables(list(x = cell_area))$x
+  geo_key <- .spatial_geo_key(cell_area)
+  rows <- .sci_cell_manure_rows(applied, geo_key = geo_key)
+  keys <- c("lon", "lat", geo_key, "item_prod_code", "year")
   k_dt <- data.table::setDT(as.list(rows$kept))
   ca_dt <- data.table::setDT(as.list(cell_area))
 
@@ -146,12 +199,12 @@
   in_cell <- .sci_spread_manure(
     miss_dt,
     ca_dt,
-    c("lon", "lat", "area_code", "year")
+    c("lon", "lat", geo_key, "year")
   )
   in_polity <- .sci_spread_manure(
     in_cell$unplaced,
     ca_dt,
-    c("area_code", "year")
+    c(geo_key, "year")
   )
   out_cols <- c(keys, "c_mass_mg", "n_mass_mg", "crop_area_ha")
   all_dt <- data.table::rbindlist(
@@ -175,7 +228,7 @@
   )
 }
 
-.sci_cell_manure_rows <- function(applied) {
+.sci_cell_manure_rows <- function(applied, geo_key = "polity_code") {
   dt <- data.table::setDT(as.list(applied))
   if (!rlang::has_name(dt, "applied_n")) {
     dt[, applied_n := NA_real_]
@@ -185,11 +238,12 @@
   }
   crop_dt <- dt[land_use == "Cropland"]
   if (nrow(crop_dt) == 0L) {
+    empty_geo <- if (geo_key == "polity_code") character() else integer()
     return(list(
       kept = tibble::tibble(
         lon = numeric(),
         lat = numeric(),
-        area_code = integer(),
+        "{geo_key}" := empty_geo,
         item_prod_code = character(),
         year = integer(),
         c_mass_mg = numeric(),
@@ -199,29 +253,59 @@
     ))
   }
   cell <- .parse_cell_id(crop_dt$sub_territory)
-  u_terr <- unique(crop_dt$territory)
-  ac_map <- .manure_territory_to_area_code(u_terr)
+  terr_src <- if (rlang::has_name(crop_dt, "territory")) {
+    crop_dt$territory
+  } else {
+    .ensure_polity_key(crop_dt)$polity_code
+  }
+  geo_val <- .sci_resolve_manure_territory(terr_src, crop_dt$year, geo_key)
   u_crop <- unique(crop_dt$crop)
   crop_map <- .sci_manure_crop_prod_code(u_crop)
   crop_dt[, `:=`(
     lon = round(cell$lon, 2),
     lat = round(cell$lat, 2),
-    area_code = ac_map[match(territory, u_terr)],
     item_prod_code = crop_map[match(crop, u_crop)],
     year = as.integer(year)
   )]
+  data.table::set(crop_dt, j = geo_key, value = geo_val)
   kept <- crop_dt[,
     .(
       c_mass_mg = sum(applied_c, na.rm = TRUE),
       n_mass_mg = sum(applied_n)
     ),
-    by = c("lon", "lat", "area_code", "item_prod_code", "year")
+    by = c("lon", "lat", geo_key, "item_prod_code", "year")
   ]
   over_cap <- crop_dt[over_cap %in% TRUE]
   list(
     kept = .ma_dt_to_tibble(kept),
     over_cap = .ma_dt_to_tibble(over_cap)
   )
+}
+
+.sci_resolve_manure_territory <- function(
+  territory,
+  year,
+  geo_key = "polity_code"
+) {
+  terr <- as.character(territory)
+  if (geo_key == "area_code") {
+    u_terr <- unique(terr)
+    ac_map <- .manure_territory_to_area_code(u_terr)
+    return(ac_map[match(terr, u_terr)])
+  }
+  as_int <- suppressWarnings(as.integer(terr))
+  is_num <- !is.na(as_int) & !is.na(terr)
+  if (!any(is_num)) {
+    return(terr)
+  }
+  num_ac <- as_int[is_num]
+  num_yr <- as.integer(year[is_num])
+  pair <- paste(num_ac, num_yr, sep = "\r")
+  keep <- !duplicated(pair)
+  uniq <- tibble::tibble(area_code = num_ac[keep], year = num_yr[keep])
+  resolved <- .ensure_polity_key(uniq)
+  terr[is_num] <- resolved$polity_code[match(pair, pair[keep])]
+  terr
 }
 
 .sci_spread_manure <- function(rows, cell_area, by) {
@@ -307,13 +391,14 @@
   if (lost <= 0) {
     return(invisible(NULL))
   }
-  codes <- sort(unique(dropped$area_code))
+  geo_key <- .spatial_geo_key(dropped)
+  codes <- sort(unique(dropped[[geo_key]]))
   cli::cli_warn(
     c(
       "{.val {round(lost, 3)}} t C of cropland manure is in
        {cli::qty(length(codes))}polit{?y/ies} with no cropland cell on the
        support and is dropped from the carbon input.",
-      i = "Affected {.field area_code}: {.val {codes}}."
+      i = "Affected {.field {geo_key}}: {.val {codes}}."
     ),
     class = "whep_sci_manure_no_cropland"
   )

@@ -411,3 +411,79 @@ testthat::test_that("EMEP core membership derives from polity_regions with full 
     as.integer()
   testthat::expect_identical(sort(emep_areas), sort(expected_areas))
 })
+
+testthat::test_that("correct_n_deposition runs natively on polity_code with parity", {
+  cells_pol <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~polity_frac, ~cell_area_ha,
+    0.25, 0.25, "DEU-1990-2025", 1, 100000,
+    10.25, 0.25, "CHN-1949-2025", 1, 100000
+  )
+  testthat::expect_false("area_code" %in% names(cells_pol))
+
+  legacy_default <- whep::correct_n_deposition(
+    hani = .ndc_hani(),
+    emep = .ndc_emep(),
+    cell_polity = .ndc_cells(),
+    reference_years = 1992L
+  )
+  pol_default <- whep::correct_n_deposition(
+    hani = .ndc_hani(),
+    emep = .ndc_emep(),
+    cell_polity = cells_pol,
+    reference_years = 1992L
+  )
+  pol_named <- whep::correct_n_deposition(
+    hani = .ndc_hani(),
+    emep = .ndc_emep(),
+    cell_polity = cells_pol,
+    reference_years = 1992L,
+    area_codes = "DEU-1990-2025"
+  )
+  pol_legacy_arg <- whep::correct_n_deposition(
+    hani = .ndc_hani(),
+    emep = .ndc_emep(),
+    cell_polity = cells_pol,
+    reference_years = 1992L,
+    area_codes = 79L
+  )
+  pol_rep <- whep::correct_n_deposition(
+    hani = .ndc_hani(),
+    emep = .ndc_emep(),
+    cell_polity = dplyr::rename(
+      cells_pol,
+      reporting_polity_code = "polity_code"
+    ),
+    reference_years = 1992L
+  )
+
+  testthat::expect_identical(pol_default, legacy_default)
+  testthat::expect_identical(pol_named, legacy_default)
+  testthat::expect_identical(pol_legacy_arg, legacy_default)
+  testthat::expect_identical(pol_rep, legacy_default)
+
+  # Border cell winner-take-all on pure polity_code
+  border_pol <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~polity_frac, ~cell_area_ha,
+    0.25, 0.25, "DEU-1990-2025", 0.6, 100000,
+    0.25, 0.25, "BIH-1992-2025", 0.4, 100000
+  )
+  hani_one <- dplyr::filter(.ndc_hani(), .data$lon == 0.25)
+  out_border <- whep::correct_n_deposition(
+    hani = hani_one,
+    emep = .ndc_emep(),
+    cell_polity = border_pol,
+    reference_years = 1992L
+  )
+  testthat::expect_equal(.ndc_mass(out_border, 0.25, 1990L), 2e7)
+
+  # Incomplete reference year aborts cleanly on pure polity_code
+  testthat::expect_error(
+    whep::correct_n_deposition(
+      hani = .ndc_hani(),
+      emep = .ndc_emep(),
+      cell_polity = cells_pol,
+      reference_years = 1992:2019
+    ),
+    class = "whep_deposition_reference"
+  )
+})

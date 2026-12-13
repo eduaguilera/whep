@@ -324,12 +324,26 @@ build_grass_natural_carbon_inputs <- function(
 # excreta-area choice below is dormant on the in-repo pipelines and reaches a
 # published number only through a caller that supplies the stream.
 .gn_resolve_inputs <- function(data, years = NULL, run_dir = NULL) {
+  aligned <- .cb_align_polity_tables(
+    list(country_grid = data$country_grid, land_use = data$land_use),
+    static_names = "country_grid"
+  )
+  use_polity <- is.data.frame(aligned$land_use) &&
+    .spatial_geo_key(aligned$land_use) == "polity_code"
+  cg <- aligned$country_grid %||%
+    .gn_read_country_grid(geographic_key = if (use_polity) "polity" else NULL)
+  lu <- aligned$land_use %||% .gn_read_land_use(years)
+  aligned <- .cb_align_polity_tables(
+    list(country_grid = cg, land_use = lu),
+    static_names = "country_grid"
+  )
+  geo_key <- .spatial_geo_key(aligned$country_grid)
   list(
     net_c = .gn_resolve_net_c(data, years, run_dir),
-    country_grid = data$country_grid %||% .gn_read_country_grid(),
-    land_use = data$land_use %||% .gn_read_land_use(years),
-    excreta = data$excreta,
-    livestock_intake = data$livestock_intake,
+    country_grid = aligned$country_grid,
+    land_use = aligned$land_use,
+    excreta = .gn_ensure_territory(data$excreta, geo_key),
+    livestock_intake = .gn_ensure_territory(data$livestock_intake, geo_key),
     residue_humification = data$residue_humification %||%
       whep::residue_humification
   )
@@ -1168,7 +1182,7 @@ build_grass_natural_carbon_inputs <- function(
 # cell then keeps its whole NPP as litter while `method_c_input` still says
 # `"lpjml_npp_minus_whep_grazing"`, and the charged-mass conservation check
 # holds vacuously over no rows (whep#1034). So the label is asserted first.
-.gn_grazed_mass <- function(intake, w_c_dm, geo_key = "area_code") {
+.gn_grazed_mass <- function(intake, w_c_dm, geo_key = "polity_code") {
   check_labels_supplied(
     intake,
     "feed_quality",
@@ -1178,23 +1192,40 @@ build_grass_natural_carbon_inputs <- function(
            result; its {.val grass} rows are the carbon grazing removes."
     )
   )
+  intake <- .gn_ensure_territory(intake, geo_key)
   out <- intake |>
     dplyr::filter(.data$feed_quality == "grass") |>
     dplyr::summarise(
       grazed_dm_t = sum(.data$intake_dm_t, na.rm = TRUE),
       .by = c("year", "territory")
     )
-  geo_val <- if (geo_key == "polity_code") {
-    as.character(out$territory)
-  } else {
-    .manure_territory_to_area_code(out$territory)
-  }
+  geo_val <- .sci_resolve_manure_territory(out$territory, out$year, geo_key)
   dplyr::transmute(
     out,
     "{geo_key}" := geo_val,
     year = as.integer(.data$year),
     grazed_c_mg = .data$grazed_dm_t * w_c_dm
   )
+}
+
+.gn_ensure_territory <- function(tbl, geo_key = "polity_code") {
+  if (!is.data.frame(tbl) || rlang::has_name(tbl, "territory")) {
+    return(tbl)
+  }
+  if (
+    .has_populated_polity_key(tbl, "polity_code") ||
+      .has_populated_polity_key(tbl, "reporting_polity_code")
+  ) {
+    resolved <- .ensure_polity_key(tbl)
+    return(dplyr::mutate(
+      resolved,
+      territory = as.character(.data$polity_code)
+    ))
+  }
+  if (rlang::has_name(tbl, geo_key)) {
+    return(dplyr::mutate(tbl, territory = as.character(.data[[geo_key]])))
+  }
+  tbl
 }
 
 # Per-cell grassland carbon densities (MgC/ha), both per grassland stand,
@@ -1257,20 +1288,12 @@ build_grass_natural_carbon_inputs <- function(
 ) {
   geo_key <- .balance_geo_key(land_use, country_grid, charged)
   if (is.null(excreta)) {
-    empty <- tibble::tibble(
-      area_code = integer(),
+    empty_geo <- if (geo_key == "polity_code") character() else integer()
+    return(tibble::tibble(
+      "{geo_key}" := empty_geo,
       year = integer(),
       excreta_c_mgc_ha_yr = numeric()
-    )
-    if (geo_key == "polity_code") {
-      empty <- dplyr::mutate(
-        empty,
-        polity_code = character(),
-        .before = "year"
-      ) |>
-        dplyr::select(-"area_code")
-    }
-    return(empty)
+    ))
   }
   grass_c <- .gn_grass_excreta_mass(excreta, geo_key)
   total_area <- .gn_grass_area(land_use, country_grid)
@@ -1381,18 +1404,15 @@ build_grass_natural_carbon_inputs <- function(
 }
 
 # Total grazing-excreta carbon (MgC) applied to grassland per polity-year.
-.gn_grass_excreta_mass <- function(excreta, geo_key = "area_code") {
+.gn_grass_excreta_mass <- function(excreta, geo_key = "polity_code") {
+  excreta <- .gn_ensure_territory(excreta, geo_key)
   out <- excreta |>
     dplyr::filter(.data$land_use == "Grassland") |>
     dplyr::summarise(
       excreta_c_mg = sum(.data$applied_c, na.rm = TRUE),
       .by = c("year", "territory")
     )
-  geo_val <- if (geo_key == "polity_code") {
-    as.character(out$territory)
-  } else {
-    .manure_territory_to_area_code(out$territory)
-  }
+  geo_val <- .sci_resolve_manure_territory(out$territory, out$year, geo_key)
   dplyr::transmute(
     out,
     "{geo_key}" := geo_val,
@@ -1576,8 +1596,8 @@ build_grass_natural_carbon_inputs <- function(
 # The carbon path's shared polycell support (see `.carbon_cell_support()` in
 # R/spatial_support.R), so the cells this path attaches polities to are exactly
 # the cells `read_luh2_landuse()` measured its areas on.
-.gn_read_country_grid <- function() {
-  .carbon_cell_support()
+.gn_read_country_grid <- function(geographic_key = NULL) {
+  .carbon_cell_support(geographic_key = geographic_key)
 }
 
 # Per-cell grassland (and other class) areas from LUH2 v2h.

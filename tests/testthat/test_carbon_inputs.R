@@ -1561,3 +1561,108 @@ testthat::test_that(".ci_regime_items handles integer columns and does not mutat
   testthat::expect_equal(collapsed$c_input_mgc_ha_yr, 3)
   testthat::expect_equal(collapsed$input_cn, 25)
 })
+
+testthat::test_that("build_carbon_inputs yield_split runs natively on polity_code with parity", {
+  d_area <- .rs_carbon_data()
+  to_pol <- function(df) {
+    whep::add_polity_code(
+      df,
+      code_column = "area_code",
+      year_column = "year"
+    ) |>
+      dplyr::select(
+        -dplyr::any_of(c(
+          "area_code",
+          "area_name",
+          "area_iso3c",
+          "polity_area_code",
+          "polity_name",
+          "polity_start_year",
+          "polity_end_year",
+          "mapping_status",
+          "has_geometry"
+        ))
+      )
+  }
+  d_pol <- list(
+    cropland = to_pol(d_area$cropland),
+    crop_regime_share = to_pol(d_area$crop_regime_share),
+    grass_natural = to_pol(d_area$grass_natural),
+    regime_production = to_pol(d_area$regime_production),
+    regime_ratio = to_pol(d_area$regime_ratio)
+  )
+  for (tbl in d_pol) {
+    testthat::expect_false("area_code" %in% names(tbl))
+    testthat::expect_true("polity_code" %in% names(tbl))
+  }
+
+  cfg <- list(method = "rotation_groups", regime = "yield_split")
+  out_area <- suppressMessages(whep::build_carbon_inputs(
+    resolution = "grid",
+    crop_groups = cfg,
+    data = d_area
+  ))
+  out_pol <- suppressMessages(whep::build_carbon_inputs(
+    resolution = "grid",
+    crop_groups = cfg,
+    data = d_pol
+  ))
+
+  testthat::expect_true("polity_code" %in% names(out_pol))
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_identical(nrow(out_pol), nrow(out_area))
+
+  cmp_area <- dplyr::arrange(
+    out_area,
+    .data$lon,
+    .data$lat,
+    .data$year,
+    .data$land_use
+  )
+  cmp_pol <- dplyr::arrange(
+    out_pol,
+    .data$lon,
+    .data$lat,
+    .data$year,
+    .data$land_use
+  )
+  for (col in c(
+    "c_input_mgc_ha_yr",
+    "humified_fraction",
+    "group_area_ha",
+    "yield_split_c_share"
+  )) {
+    testthat::expect_equal(cmp_pol[[col]], cmp_area[[col]], tolerance = 1e-12)
+  }
+  testthat::expect_identical(
+    cmp_pol$method_regime_split,
+    cmp_area$method_regime_split
+  )
+  testthat::expect_identical(
+    cmp_pol$method_residue_regime,
+    cmp_area$method_residue_regime
+  )
+
+  # Mixed Boundary-1 inputs: pure polity_code cropland + legacy area_code
+  # shares/grass/ratio normalize cleanly onto polity_code
+  d_mixed <- d_area
+  d_mixed$cropland <- d_pol$cropland
+  out_mixed <- suppressMessages(whep::build_carbon_inputs(
+    resolution = "grid",
+    crop_groups = cfg,
+    data = d_mixed
+  ))
+  testthat::expect_false("area_code" %in% names(out_mixed))
+  testthat::expect_equal(
+    dplyr::arrange(out_mixed, .data$lon, .data$lat, .data$year, .data$land_use)[
+      c("c_input_mgc_ha_yr", "humified_fraction")
+    ],
+    cmp_pol[c("c_input_mgc_ha_yr", "humified_fraction")],
+    tolerance = 1e-12
+  )
+
+  # Empty class tibble defaults to polity_code
+  empty_cls <- whep:::.ci_empty_class_tibble()
+  testthat::expect_true("polity_code" %in% names(empty_cls))
+  testthat::expect_false("area_code" %in% names(empty_cls))
+})

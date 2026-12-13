@@ -3453,3 +3453,52 @@ testthat::test_that("factored chunk modifier does not mutate unsorted caller cli
   testthat::expect_identical(clim$month, before_months)
   testthat::expect_identical(clim$lon, before_lons)
 })
+
+testthat::test_that("build_carbon_balance handles equilibrium_climate and reporting_polity_code on polity_code", {
+  d_area <- .cb_raw_test_data()
+  eq_area <- dplyr::filter(d_area$climate, .data$year == 2000L) |>
+    dplyr::select(-"year") |>
+    dplyr::mutate(temp_c = .data$temp_c - 1)
+  d_area$equilibrium_climate <- eq_area
+
+  to_pol <- function(df) {
+    if (!"area_code" %in% names(df)) {
+      return(df)
+    }
+    dplyr::mutate(df, polity_code = "ARM-1991-2025") |>
+      dplyr::select(-"area_code")
+  }
+  d_pol <- purrr::map(d_area, to_pol)
+  d_rep <- d_pol
+  d_rep$c_inputs <- dplyr::rename(
+    d_pol$c_inputs,
+    reporting_polity_code = "polity_code"
+  )
+
+  ref <- whep::build_carbon_balance(
+    resolution = "polity",
+    data = d_area,
+    method_grazing = "lpjml"
+  )
+  pol <- whep::build_carbon_balance(
+    resolution = "polity",
+    data = d_pol,
+    method_grazing = "lpjml"
+  )
+  rep_out <- whep::build_carbon_balance(
+    resolution = "polity",
+    data = d_rep,
+    method_grazing = "lpjml"
+  )
+
+  testthat::expect_true("polity_code" %in% names(pol))
+  testthat::expect_false("area_code" %in% names(pol))
+  testthat::expect_identical(rep_out, pol)
+  num_cols <- c(
+    "area_ha",
+    "stock_mgc_ha",
+    "c_input_mgc_ha",
+    "son_change_kgn_ha"
+  )
+  testthat::expect_equal(pol[num_cols], ref[num_cols], tolerance = 1e-12)
+})
