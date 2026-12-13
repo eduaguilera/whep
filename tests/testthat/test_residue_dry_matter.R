@@ -23,10 +23,11 @@ testthat::test_that(".residue_feed_kgdm is the dry matter of the feed itself", {
 
   pointblank::expect_col_exists(
     out,
-    c("year", "area_code", "item_cbs_code", "residue_kgdm_kgfm")
+    c("year", "polity_code", "item_cbs_code", "residue_kgdm_kgfm")
   )
+  testthat::expect_false("area_code" %in% names(out))
   testthat::expect_equal(
-    anyDuplicated(out[c("year", "area_code", "item_cbs_code")]),
+    anyDuplicated(out[c("year", "polity_code", "item_cbs_code")]),
     0L
   )
 
@@ -131,4 +132,61 @@ testthat::test_that("the reshape returns residue intake to its fresh mass", {
   testthat::expect_equal(out$intake_dry_matter, 45)
   flat <- whep:::.intake_to_fresh_matter(result, item_kgdm)
   testthat::expect_equal(flat$intake, 50)
+})
+
+testthat::test_that(".residue_feed_kgdm and .apply_residue_kgdm run natively on polity_code with parity", {
+  res_area <- .residue_dm_fixture()
+  res_pol <- res_area |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+
+  kgdm_area <- whep:::.residue_feed_kgdm(res_area)
+  kgdm_pol <- whep:::.residue_feed_kgdm(res_pol)
+
+  testthat::expect_false("area_code" %in% names(kgdm_pol))
+  testthat::expect_false("area_code" %in% names(kgdm_area))
+  testthat::expect_identical(unique(kgdm_pol$polity_code), "ESP-1800-2025")
+  testthat::expect_equal(kgdm_pol, kgdm_area)
+
+  # Pure polity_code availability and reshape match legacy area_code runs
+  cbs_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~feed,
+    2010L, "ESP-1800-2025", 2106L,          1000,
+    2010L, "ESP-1800-2025", 2591L,          1000
+  )
+  cbs_area <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~feed,
+    2010L, 203L,       2106L,          1000,
+    2010L, 203L,       2591L,          1000
+  )
+  avail_pol <- whep:::.build_feed_avail_national(
+    cbs_pol,
+    residue_kgdm = kgdm_pol
+  )
+  avail_area <- whep:::.build_feed_avail_national(
+    cbs_area,
+    residue_kgdm = kgdm_pol
+  )
+  testthat::expect_equal(avail_pol$avail_dm_t, avail_area$avail_dm_t)
+
+  res_intake_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~feed_group, ~intake_dm_t,
+    2010L, "ESP-1800-2025", 2106L,          "residues",  45
+  )
+  item_kgdm <- tibble::tibble(item_cbs_code = 2106L, product_kgdm_kgfm = 0.9)
+  fresh_pol <- whep:::.intake_to_fresh_matter(
+    res_intake_pol,
+    item_kgdm,
+    kgdm_pol
+  )
+  testthat::expect_false("area_code" %in% names(fresh_pol))
+  expected_dm <- kgdm_pol$residue_kgdm_kgfm[kgdm_pol$item_cbs_code == 2106L]
+  testthat::expect_equal(fresh_pol$intake, 45 / expected_dm)
+
+  # All-NA unresolved polity_code rows return zero-row native schema cleanly
+  na_res <- dplyr::mutate(res_pol, polity_code = NA_character_)
+  empty_na <- whep:::.residue_feed_kgdm(na_res)
+  testthat::expect_identical(nrow(empty_na), 0L)
+  testthat::expect_true("polity_code" %in% names(empty_na))
+  testthat::expect_false("area_code" %in% names(empty_na))
 })

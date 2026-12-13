@@ -272,9 +272,6 @@ test_that("the ambiguous-bucket abort names every clashing code (#621)", {
 
 
 test_that(".fabio_area_bridge resolves SDN without many-to-many error under un-fold (#680)", {
-  skip_if_not_installed("withr")
-  withr::local_options(whep.unfold_predecessor_bucket = "all")
-
   cw_unfolded <- suppressWarnings(whep:::.polity_crosswalk(
     include_unmapped = TRUE
   ))
@@ -287,4 +284,126 @@ test_that(".fabio_area_bridge resolves SDN without many-to-many error under un-f
   ssd <- dplyr::filter(bridge, .data$side == "fabio", .data$area_code == 277L)
   testthat::expect_equal(sdn$compare_area_code, 276L)
   testthat::expect_equal(ssd$compare_area_code, 277L)
+})
+
+test_that(".join_conservation and .conservation_rel_error run natively on (polity_code, year)", {
+  gridded <- tibble::tribble(
+    ~polity_code,    ~year, ~grid_heads,
+    "ARM-1991-2025", 2010L, 500,
+    "ESP-1800-2025", 2010L, 300
+  )
+  reference <- tibble::tribble(
+    ~polity_code,    ~year, ~fao_heads,
+    "ARM-1991-2025", 2010L, 500,
+    "IND-1949-2025", 2010L, 900
+  )
+
+  scored <- whep:::.join_conservation(
+    gridded,
+    reference,
+    by = c("polity_code", "year"),
+    fill = c("grid_heads", "fao_heads")
+  ) |>
+    dplyr::mutate(
+      err = whep:::.conservation_rel_error(
+        .data$grid_heads,
+        .data$fao_heads
+      )
+    )
+
+  testthat::expect_false("area_code" %in% names(scored))
+  testthat::expect_setequal(
+    scored$polity_code,
+    c("ARM-1991-2025", "ESP-1800-2025", "IND-1949-2025")
+  )
+  testthat::expect_equal(
+    scored$err[scored$polity_code == "ARM-1991-2025"],
+    0
+  )
+  testthat::expect_true(is.infinite(
+    scored$err[scored$polity_code == "ESP-1800-2025"]
+  ))
+  testthat::expect_equal(
+    scored$err[scored$polity_code == "IND-1949-2025"],
+    100
+  )
+})
+
+test_that(".fabio_polity_bridge matches unfolded .fabio_area_bridge without area_code", {
+  regions <- .fabio_regions_fixture()
+  pols <- c(
+    "ARM-1991-2025",
+    "BTN-1800-2025",
+    "SDN-2011-2025",
+    "SSD-2011-2025",
+    "ROW-1850-2025"
+  )
+  bridge <- whep:::.fabio_polity_bridge(regions, whep_polity_codes = pols)
+
+  testthat::expect_false("area_code" %in% names(bridge))
+  ours <- dplyr::filter(bridge, .data$side == "whep")
+  theirs <- dplyr::filter(bridge, .data$side == "fabio")
+
+  testthat::expect_setequal(ours$polity_code, pols)
+  testthat::expect_false(anyNA(ours$compare_fabio_code))
+  testthat::expect_true(all(
+    ours$compare_fabio_code %in% theirs$compare_fabio_code
+  ))
+
+  # Exact parity with unfolded Boundary-2 .fabio_area_bridge()
+  area_bridge <- whep:::.fabio_area_bridge(
+    regions,
+    whep_area_codes = c(1L, 18L, 276L, 277L, 999L)
+  )
+  pol_to_area <- c(
+    "ARM-1991-2025" = 1L,
+    "BTN-1800-2025" = 18L,
+    "SDN-2011-2025" = 276L,
+    "SSD-2011-2025" = 277L,
+    "ROW-1850-2025" = 999L
+  )
+  area_whep <- dplyr::filter(area_bridge, .data$side == "whep")
+  expected_target <- area_whep$compare_area_code[match(
+    unname(pol_to_area[ours$polity_code]),
+    area_whep$area_code
+  )]
+  testthat::expect_equal(ours$compare_fabio_code, expected_target)
+  testthat::expect_equal(
+    ours$bridge_kind[ours$polity_code == "BTN-1800-2025"],
+    "pooled_into_row"
+  )
+  testthat::expect_equal(
+    ours$bridge_kind[ours$polity_code == "ROW-1850-2025"],
+    "direct"
+  )
+  testthat::expect_equal(
+    theirs$bridge_kind[theirs$fabio_code == 15L],
+    "unmatched"
+  )
+
+  # Multiple polities sharing one non-ROW ISO3 are explicitly tagged whep_fold
+  folded <- whep:::.fabio_polity_bridge(
+    regions,
+    whep_polity_codes = c("SUD-1956-2011", "SDN-2011-2025")
+  ) |>
+    dplyr::filter(.data$side == "whep")
+  testthat::expect_equal(folded$compare_fabio_code, c(276L, 276L))
+  testthat::expect_equal(folded$bridge_kind, c("whep_fold", "whep_fold"))
+
+  # Unusable inputs abort cleanly
+  testthat::expect_error(
+    whep:::.fabio_polity_bridge(
+      dplyr::select(regions, -"iso3c"),
+      whep_polity_codes = "ARM-1991-2025"
+    ),
+    "iso3c"
+  )
+  testthat::expect_error(
+    whep:::.fabio_polity_bridge(regions, whep_polity_codes = character(0)),
+    "at least one polity"
+  )
+  testthat::expect_error(
+    whep:::.fabio_polity_bridge(regions, whep_polity_codes = 1L),
+    class = "whep_invalid_polity_key"
+  )
 })

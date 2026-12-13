@@ -557,8 +557,7 @@ get_primary_residues <- function(
     whep_read_file() |>
     dplyr::rename_with(tolower) |>
     dplyr::filter(product_residue %in% c("Residue", "Product")) |>
-    add_area_code(name_column = "area") |>
-    .residue_area_from_polity()
+    .resolve_pin_polity()
   products <- dplyr::filter(pin, product_residue == "Product")
   out <- pin |>
     dplyr::filter(product_residue == "Residue") |>
@@ -595,7 +594,7 @@ get_primary_residues <- function(
       value_dm = .sum_residue_dm(prod_ygpit_mg, residue_kgdm_kgfm),
       .by = c(
         year,
-        area_code,
+        polity_code,
         item_cbs_code_crop,
         item_cbs_code_residue,
         method_residue
@@ -605,7 +604,7 @@ get_primary_residues <- function(
     dplyr::mutate(residue_kgdm_kgfm = .data$value_dm / .data$value) |>
     dplyr::select(
       year,
-      area_code,
+      polity_code,
       item_cbs_code_crop,
       item_cbs_code_residue,
       value,
@@ -613,8 +612,29 @@ get_primary_residues <- function(
       residue_kgdm_kgfm,
       method_residue
     ) |>
-    .add_reporting_polity_columns()
+    .attach_polity_code_metadata(role = "reporting") |>
+    .pin_attach_legacy_code()
   .filter_years(out, years)
+}
+
+# Boundary-1 ingest for the frozen 2025 `crop_residues` pin: resolves legacy
+# text `area` labels to `(polity_code, year)` once and drops the numeric code
+# so all internal recovery, ratio, anchor, and grouping steps run natively.
+.resolve_pin_polity <- function(dt) {
+  dt |>
+    add_area_code(name_column = "area") |>
+    .residue_area_from_polity() |>
+    .ensure_polity_key() |>
+    dplyr::select(-"area_code")
+}
+
+# Boundary-2 legacy code attachment for `source = "pin"` callers on main.
+.pin_attach_legacy_code <- function(df) {
+  cw <- whep::polity_area_crosswalk
+  cw <- cw[!is.na(cw$polity_code) & !is.na(cw$area_code), ]
+  idx <- match(as.character(df$polity_code), as.character(cw$polity_code))
+  df$area_code <- as.integer(cw$area_code[idx])
+  df
 }
 
 # Resolve a residue area label the NAME join could not, through the polity the
@@ -747,10 +767,15 @@ get_primary_residues <- function(
 # unattributable residue row should be dropped is a modelling question and this
 # is a diagnostic.
 .warn_residues_no_area <- function(dt) {
-  if (!all(c("area", "area_code", "year") %in% names(dt))) {
+  key_col <- if (rlang::has_name(dt, "polity_code")) {
+    "polity_code"
+  } else {
+    "area_code"
+  }
+  if (!all(c("area", key_col, "year") %in% names(dt))) {
     return(dt)
   }
-  missing <- is.na(dt$area_code)
+  missing <- is.na(dt[[key_col]])
   if (!any(missing)) {
     return(dt)
   }
@@ -810,6 +835,25 @@ get_primary_residues <- function(
       class = "whep_residue_pin_recovery"
     )
   }
+  if (rlang::has_name(dt, "polity_code")) {
+    rated <- dplyr::mutate(
+      dt,
+      pin_recovery_rate = .residue_pin_recovery_polity(dt)
+    )
+    .check_pin_recovery(rated)
+    return(
+      rated |>
+        dplyr::mutate(
+          prod_ygpit_mg = dplyr::case_when(
+            is.na(.data$polity_code) ~ .data$prod_ygpit_mg,
+            .data$pin_recovery_rate > 0 ~ .data$prod_ygpit_mg /
+              .data$pin_recovery_rate,
+            .default = .data$prod_ygpit_mg
+          )
+        ) |>
+        dplyr::select(-"pin_recovery_rate")
+    )
+  }
   rated <- dplyr::left_join(
     dt,
     .residue_pin_recovery_rates(dt),
@@ -827,6 +871,29 @@ get_primary_residues <- function(
       )
     ) |>
     dplyr::select(-"pin_recovery_rate")
+}
+
+# Native `polity_code` lookup of the predecessor's legacy recovery rate via
+# direct `match()` into `whep::polity_regions$region_hanpp` (zero joins).
+.residue_pin_recovery_polity <- function(dt) {
+  item_codes <- tibble::tibble(item_prod = as.character(dt$item_prod)) |>
+    add_item_prod_code(name_column = "item_prod") |>
+    dplyr::pull("item_prod_code") |>
+    as.character()
+  ipf <- whep::items_prod_full
+  cat_k <- ipf$Cat_Krausmann[match(
+    item_codes,
+    as.character(ipf$item_prod_code)
+  )]
+  pr <- whep::polity_regions
+  reg_h <- pr$region_hanpp[match(
+    as.character(dt$polity_code),
+    pr$polity_code
+  )]
+  rr <- .residue_recovery_rates("legacy")
+  r_key <- paste(rr$cat_krausmann, rr$region_krausmann, sep = "\r")
+  matched <- rr$recovery_rates[match(paste(cat_k, reg_h, sep = "\r"), r_key)]
+  dplyr::if_else(is.na(cat_k) | is.na(reg_h), NA_real_, matched)
 }
 
 # The legacy recovery rate behind each (item_prod, area_code) pair the pin
@@ -868,7 +935,12 @@ get_primary_residues <- function(
 # No cli pluralisation markers, for the reason `.warn_residues_no_area()`
 # gives.
 .check_pin_recovery <- function(rated) {
-  has_area <- !is.na(rated$area_code)
+  key_col <- if (rlang::has_name(rated, "polity_code")) {
+    "polity_code"
+  } else {
+    "area_code"
+  }
+  has_area <- !is.na(rated[[key_col]])
   no_rate <- has_area & is.na(rated$pin_recovery_rate)
   zero_rate_mass <- has_area &
     !no_rate &
