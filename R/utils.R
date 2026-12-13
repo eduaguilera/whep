@@ -2409,6 +2409,26 @@ utils::globalVariables(
     ".sh",
     "i.tot_crop_ha",
     "tot_crop_ha",
+    # R/read_raw_inputs.R, R/cbs_sources.R, R/cbs_source_accounts.R,
+    # R/cbs_balance.R, R/cbs_qc.R -- single-pass GForce flag/unit/sum helpers.
+    ".f_lo",
+    ".f_hi",
+    ".v_ok",
+    ".val_num",
+    ".ratio",
+    ".u_lo",
+    ".u_hi",
+    NULL
+  )
+)
+
+utils::globalVariables(
+  c(
+    # cbs_history.R / gapfilling.R — historical CBS extension & vectorized
+    # proxy growth filling
+    "observed_source",
+    "i.observed_source",
+    ".t1",
     NULL
   )
 )

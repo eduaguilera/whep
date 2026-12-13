@@ -176,29 +176,36 @@
 # would fire on every build without a number being wrong. The column itself is
 # still required: a frame that lost it is the shape of whep#865.
 .abort_if_units_mixed <- function(df, source_label, key_cols = NULL) {
-  dt <- data.table::as.data.table(df)
-  if (!rlang::has_name(dt, "unit")) {
+  if (!rlang::has_name(df, "unit")) {
     cli::cli_abort(c(
       "The {.val {source_label}} record has no {.field unit} column.",
       "i" = "A frame summed on {.field value} must carry the unit of the \\
              quantity it sums."
     ))
   }
-  if (is.null(key_cols)) {
-    .abort_on_units(.distinct_units(dt), source_label)
+  units <- .distinct_units(df)
+  if (length(units) <= 1L) {
     return(invisible(df))
   }
-  # The NA filter goes in `i` rather than into a subset of its own: this runs
-  # over the whole assembled CBS, so materialising a filtered copy of it is a
-  # cost the check does not need to pay.
-  per_key <- dt[
-    !is.na(unit),
-    .(n_units = data.table::uniqueN(unit)),
-    by = key_cols
-  ]
-  mixed <- per_key[n_units > 1L]
+  if (is.null(key_cols)) {
+    .abort_on_units(units, source_label)
+    return(invisible(df))
+  }
+  # Multiple distinct non-NA units exist globally; check whether any single
+  # `key_cols` group mixes two of them using a zero-copy integer GForce pass.
+  u_chr <- as.character(df$unit)
+  keep <- !is.na(u_chr)
+  sub <- data.table::setDT(lapply(
+    as.list(df)[key_cols],
+    function(x) x[keep]
+  ))
+  u_id <- match(u_chr[keep], units)
+  sub[, `:=`(.u_lo = u_id, .u_hi = u_id)]
+  per_key <- sub[, .(.u_lo = min(.u_lo), .u_hi = max(.u_hi)), by = key_cols]
+  mixed <- per_key[.u_lo != .u_hi, key_cols, with = FALSE]
   if (nrow(mixed) > 0L) {
-    offending <- dt[mixed, on = key_cols, nomatch = NULL]
+    sub[, unit := u_chr[keep]]
+    offending <- sub[mixed, on = key_cols, nomatch = NULL]
     .abort_on_units(
       .distinct_units(offending),
       source_label,

@@ -13,54 +13,81 @@
     "Tourist consumption",
     "Domestic supply quantity"
   )
-  records <- tibble::as_tibble(dt) |>
-    dplyr::filter(element %in% elements) |>
-    ensure_columns(tibble::tibble(fao_flag = character())) |>
-    dplyr::select(
-      year,
-      area_code,
-      item_cbs_code,
-      element,
-      unit,
-      value,
-      fao_flag
-    ) |>
-    .add_polity_columns_dt(
-      include_unmapped = TRUE,
-      backcast_anchor = 1850L
-    ) |>
-    tibble::as_tibble() |>
-    dplyr::transmute(
-      year,
-      source_area_code = area_code,
-      source_item_code = item_cbs_code,
-      source_element = element,
-      source_unit = as.character(unit),
-      source_value = value,
-      fao_flag,
-      reporting_polity_code = polity_code,
-      source_alias = pin_alias,
-      source_stock_convention = dplyr::if_else(
-        source_element == "Stock Variation",
-        .fao_stock_convention(pin_alias),
-        NA_character_
-      )
-    )
-  versions <- whep::whep_inputs |>
-    dplyr::select(source_alias = alias, source_version = version)
-  records |>
-    dplyr::left_join(
-      versions,
-      by = "source_alias",
-      relationship = "many-to-one"
-    ) |>
-    dplyr::arrange(
-      year,
-      source_area_code,
-      source_item_code,
-      source_element,
-      source_unit
-    )
+  src <- if (data.table::is.data.table(dt)) {
+    dt
+  } else {
+    data.table::setDT(as.list(dt))
+  }
+  sub <- src[element %in% elements]
+  if (nrow(sub) == 0L) {
+    return(tibble::tibble(
+      year = src$year[0L],
+      source_area_code = src$area_code[0L],
+      source_item_code = src$item_cbs_code[0L],
+      source_element = character(),
+      source_unit = character(),
+      source_value = src$value[0L],
+      fao_flag = character(),
+      reporting_polity_code = character(),
+      source_alias = character(),
+      source_stock_convention = character(),
+      source_version = character()
+    ))
+  }
+  keep <- c("year", "area_code", "item_cbs_code", "element", "unit", "value")
+  has_flag <- "fao_flag" %in% names(sub)
+  if (has_flag) {
+    keep <- c(keep, "fao_flag")
+  }
+  sub <- sub[, keep, with = FALSE]
+  if (!has_flag) {
+    sub[, fao_flag := NA_character_]
+  }
+  sub <- .add_polity_columns_dt(
+    sub,
+    include_unmapped = TRUE,
+    backcast_anchor = 1850L
+  )
+  versions <- whep::whep_inputs
+  v_idx <- match(pin_alias, versions$alias)
+  src_ver <- if (is.na(v_idx)) {
+    NA_character_
+  } else {
+    as.character(versions$version[v_idx])
+  }
+  stock_conv <- .fao_stock_convention(pin_alias)
+  n_rows <- nrow(sub)
+  out_dt <- data.table::setDT(list(
+    year = sub$year,
+    source_area_code = sub$area_code,
+    source_item_code = sub$item_cbs_code,
+    source_element = sub$element,
+    source_unit = as.character(sub$unit),
+    source_value = sub$value,
+    fao_flag = as.character(sub$fao_flag),
+    reporting_polity_code = sub$polity_code,
+    source_alias = rep(pin_alias, n_rows),
+    source_stock_convention = data.table::fifelse(
+      sub$element == "Stock Variation",
+      stock_conv,
+      NA_character_
+    ),
+    source_version = rep(src_ver, n_rows)
+  ))
+  data.table::setorderv(
+    out_dt,
+    c(
+      "year",
+      "source_area_code",
+      "source_item_code",
+      "source_element",
+      "source_unit"
+    ),
+    na.last = TRUE
+  )
+  data.table::setDF(out_dt)
+  attr(out_dt, ".internal.selfref") <- NULL
+  tibble::as_tibble(out_dt)
 }
 
 # Statistical residuals retain their source meaning. The model discrepancy
@@ -277,36 +304,88 @@
 # production-level ratio that .select_best_source() applies to old FBS values.
 # A stock observation is retained in its own normalized mass basis.
 .cbs_account_observations <- function(df) {
-  df |>
-    tibble::as_tibble() |>
-    dplyr::filter(element %in% .cbs_account_elements()) |>
+  src <- if (data.table::is.data.table(df)) {
+    df
+  } else {
+    data.table::setDT(as.list(df))
+  }
+  sub <- src[element %in% .cbs_account_elements()]
+  if (nrow(sub) == 0L) {
+    empty <- tibble::as_tibble(sub) |>
+      .add_reporting_polity_columns() |>
+      ensure_columns(tibble::tibble(fao_flag = character()))
+    empty$value <- numeric()
+    return(dplyr::select(
+      empty,
+      "year",
+      "reporting_polity_code",
+      "area_code",
+      "item_cbs_code",
+      "element",
+      "source",
+      "value",
+      "fao_flag"
+    ))
+  }
+  sub_tbl <- tibble::as_tibble(sub) |>
     .add_reporting_polity_columns() |>
-    tibble::as_tibble() |>
-    ensure_columns(tibble::tibble(fao_flag = character())) |>
-    dplyr::summarise(
-      value = .sum_if_any_cbs(value),
-      fao_flag = .fold_fao_flag(fao_flag),
-      .by = c(
-        year,
-        reporting_polity_code,
-        area_code,
-        item_cbs_code,
-        element,
-        source
-      )
-    ) |>
-    dplyr::mutate(
-      source_rank = dplyr::coalesce(
-        match(source, c("FAOSTAT_FBS_New", "FAOSTAT_FBS_Old", "FAOSTAT_CBS")),
-        4L
-      )
-    ) |>
-    dplyr::arrange(source_rank, source) |>
-    dplyr::slice_head(
-      n = 1L,
-      by = c(year, reporting_polity_code, item_cbs_code, element)
-    ) |>
-    dplyr::select(-source_rank)
+    ensure_columns(tibble::tibble(fao_flag = character()))
+  dt <- data.table::setDT(list(
+    year = sub_tbl$year,
+    reporting_polity_code = sub_tbl$reporting_polity_code,
+    area_code = sub_tbl$area_code,
+    item_cbs_code = sub_tbl$item_cbs_code,
+    element = sub_tbl$element,
+    source = sub_tbl$source,
+    .val_num = as.double(sub_tbl$value),
+    .v_ok = as.integer(!is.na(sub_tbl$value))
+  ))
+  by_cols <- c(
+    "year",
+    "reporting_polity_code",
+    "area_code",
+    "item_cbs_code",
+    "element",
+    "source"
+  )
+  enc <- .dt_encode_flag(sub_tbl$fao_flag)
+  if (length(enc$vocab) == 0L) {
+    agg <- dt[,
+      .(value = sum(.val_num, na.rm = TRUE), .v_ok = sum(.v_ok)),
+      by = by_cols
+    ]
+    agg[, fao_flag := NA_character_]
+  } else {
+    dt[, `:=`(.f_lo = enc$lo, .f_hi = enc$hi)]
+    agg <- dt[,
+      .(
+        value = sum(.val_num, na.rm = TRUE),
+        .v_ok = sum(.v_ok),
+        .f_lo = min(.f_lo),
+        .f_hi = max(.f_hi)
+      ),
+      by = by_cols
+    ]
+    agg[, fao_flag := .dt_decode_flag(.f_lo, .f_hi, enc$vocab)]
+    agg[, c(".f_lo", ".f_hi") := NULL]
+  }
+  agg[.v_ok == 0L, value := NA_real_]
+  agg[, .v_ok := NULL]
+  rk <- match(
+    agg$source,
+    c("FAOSTAT_FBS_New", "FAOSTAT_FBS_Old", "FAOSTAT_CBS")
+  )
+  rk[is.na(rk)] <- 4L
+  agg[, source_rank := rk]
+  data.table::setorderv(agg, c("source_rank", "source"), na.last = TRUE)
+  out <- unique(
+    agg,
+    by = c("year", "reporting_polity_code", "item_cbs_code", "element")
+  )
+  out[, source_rank := NULL]
+  data.table::setDF(out)
+  attr(out, ".internal.selfref") <- NULL
+  tibble::as_tibble(out)
 }
 
 # FAO's older FBS/CBS domains use positive withdrawals (Handbook 2001,

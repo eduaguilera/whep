@@ -429,29 +429,54 @@
   # than unique(dt) on all columns. source[1L] in the aggregation
   # below handles differing sources for the same key+value.
   dt <- unique(dt, by = c(by_cols, "value"))
+  dt[, `:=`(
+    .val_num = as.double(value),
+    .v_ok = as.integer(!is.na(value))
+  )]
   if (has_flag) {
-    # `source[1L]` is an arbitrary pick and always was; the flag must not be,
+    # `first(source)` is an arbitrary pick and always was; the flag must not be,
     # because it is a claim about the summed value rather than a label for one
-    # of its parts. `.fold_fao_flag()` keeps the flag when every row of the
-    # group agrees and reports the disagreement as NA (whep#581).
-    dt <- dt[,
-      .(
-        value = .sum_if_any_cbs(value),
-        source = source[1L],
-        fao_flag = .fold_fao_flag(fao_flag)
-      ),
-      by = by_cols
-    ]
+    # of its parts. Encoding flags lets a single C GForce pass match
+    # `.fold_fao_flag()` exactly (whep#581).
+    enc <- .dt_encode_flag(dt$fao_flag)
+    if (length(enc$vocab) == 0L) {
+      dt <- dt[,
+        .(
+          value = sum(.val_num, na.rm = TRUE),
+          .v_ok = sum(.v_ok),
+          source = data.table::first(source)
+        ),
+        by = by_cols
+      ]
+      dt[, fao_flag := NA_character_]
+    } else {
+      dt[, `:=`(.f_lo = enc$lo, .f_hi = enc$hi)]
+      dt <- dt[,
+        .(
+          value = sum(.val_num, na.rm = TRUE),
+          .v_ok = sum(.v_ok),
+          source = data.table::first(source),
+          .f_lo = min(.f_lo),
+          .f_hi = max(.f_hi)
+        ),
+        by = by_cols
+      ]
+      dt[, fao_flag := .dt_decode_flag(.f_lo, .f_hi, enc$vocab)]
+      dt[, c(".f_lo", ".f_hi") := NULL]
+    }
   } else {
     dt <- dt[,
       .(
-        value = .sum_if_any_cbs(value),
-        source = source[1L],
-        fao_flag = NA_character_
+        value = sum(.val_num, na.rm = TRUE),
+        .v_ok = sum(.v_ok),
+        source = data.table::first(source)
       ),
       by = by_cols
     ]
+    dt[, fao_flag := NA_character_]
   }
+  dt[.v_ok == 0L, value := NA_real_]
+  dt[, .v_ok := NULL]
   # Final rounding (coarser than the pre-dedup pass): the CBS balancing
   # cascade amplifies single-ULP input noise up to ~1e-8 relative, so 7 s.f.
   # (half the rounding unit, ~5e-7, is ~70x the worst observed noise) is needed
