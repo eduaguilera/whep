@@ -32,33 +32,16 @@ utils::globalVariables(
     # carbon_balance.R (vectorised SOC march, data.table NSE)
     "cell_key",
     "eff_rate",
-    "prev_stock",
-    "stepped",
     "old_area",
     "k_prev",
     "input_prev",
-    "is_shrink",
-    "is_grow",
-    "shrink_area",
-    "shrink_carbon",
-    "gained",
-    "pool_area",
-    "pool_carbon",
-    "dens",
-    "cum_prev",
-    "active_grow",
-    "drawn_area",
-    "drawn_c",
     "new_stock",
-    "mineralization",
-    "luc",
     # conservation.R (footprint + supply-use invariants)
     "origin_area",
     "origin_item",
     "direct",
     "embodied",
     "discrepancy",
-    "rel_discrepancy",
     "status",
     "abs_diff",
     "rel_diff",
@@ -69,10 +52,7 @@ utils::globalVariables(
     "value_a",
     "value_b",
     # footprint_grazing.R (forward feed-allocation)
-    "land_animal",
     "intake",
-    "intake_share",
-    "output_share",
     # footprint_uncertainty.R (Monte Carlo + sensitivity)
     ".draw",
     # build_production.R historical-anchor + prod-side lookups (merged from main)
@@ -107,26 +87,17 @@ utils::globalVariables(
     "item_prod_code",
     "production_t",
     "area_ha",
-    "product_dm_kgfm",
     "residue_dm_kgfm",
     "residue_kg_product_fm_kg",
     "product_dm_t",
-    "yield_dm_t_ha",
-    "ipcc_crop",
     "crop_group",
-    "slope_ag",
-    "intercept_ag_dm_t_ha",
-    "residue_ipcc_t_ha",
     "residue_ipcc_t",
     "residue_ipcc_adj_t",
     "residue_ratio_t",
     "residue_ratio_adj_t",
     "residue_ratio_factor",
-    "irr_residue_sensitivity",
     "water_regime",
-    "region_hanpp",
     "modern_share",
-    "hi_gap_factor",
     "hi_correction_factor",
     "residue_dm_t",
     "method_residue",
@@ -138,9 +109,7 @@ utils::globalVariables(
   c(
     "root_dm_t",
     "root_shoot_ratio",
-    "bg_biomass_dm_kg_ha",
     "rs_default",
-    "bg_ref_dm_t_ha",
     "n_input_kg_ha",
     "n_rs_idx",
     "n_rs_factor_raw",
@@ -316,23 +285,16 @@ utils::globalVariables(
     "i.source",
     ".has_np",
     ".fu_n",
-    ".fu_ok",
     ".run_id",
     ".t_n",
-    ".t_ok",
     ".tcbs_n",
-    ".tcbs_ok",
     "crop_pattern_ha",
     "qc_fodder_break",
     "qc_spike",
-    ".comb_g",
     ".comb_g_tmp",
     ".data",
     ".g_end",
     ".g_lead_tmp",
-    ".grp_n",
-    ".grp_pos",
-    ".is_miss_tmp",
     ".lambda",
     NULL
   )
@@ -368,8 +330,6 @@ utils::globalVariables(
     "area_code",
     "area_share",
     "area_code_fao",
-    "area_code_p",
-    "area_code_partner",
     "area_iso3c",
     "area_mha",
     "Area_ha",
@@ -381,8 +341,6 @@ utils::globalVariables(
     "arrowColor",
     "backfill_years",
     "forwardfill_years",
-    "balanced_export",
-    "balanced_import",
     "balance",
     "bilateral_trade",
     "Biomass_match",
@@ -414,8 +372,6 @@ utils::globalVariables(
     "dm",
     "Domestic_feed_MgN",
     "domestic_supply",
-    "ds2",
-    "ds3",
     "elem_cat",
     "element",
     "Element",
@@ -441,7 +397,6 @@ utils::globalVariables(
 
 utils::globalVariables(
   c(
-    "final_value_processed",
     "fixation",
     "food",
     "Food",
@@ -505,7 +460,6 @@ utils::globalVariables(
     "item_cbs_code_crop",
     "item_cbs_code_processed",
     "item_cbs_code_residue",
-    "item_cbs_code_to_process",
     "item_cbs_name",
     "item_code",
     "item_idx",
@@ -514,7 +468,6 @@ utils::globalVariables(
     "item_firewood",
     "item_prod",
     "item_prod_name",
-    "item_st",
     "item_trade",
     "item_type",
     "ItemCode",
@@ -525,8 +478,6 @@ utils::globalVariables(
     "kgnha_euadb",
     "label",
     "Label",
-    "lag_src",
-    "lag_yr",
     "Land_Use",
     "LandUse",
     "Liquid",
@@ -577,10 +528,7 @@ utils::globalVariables(
     "Name_Eurostat",
     "national_production_fm",
     "National_area",
-    "net_bal1",
-    "net_bal2",
     "Net_feed_import",
-    "net_trade",
     "No",
     "nue",
     "nue_system",
@@ -595,7 +543,6 @@ utils::globalVariables(
     "outputs",
     "Palm_kernels",
     "pets",
-    "partner_polity_area_code",
     "polity_area_code",
     "polity_code",
     "polity_end_year",
@@ -630,8 +577,6 @@ utils::globalVariables(
     "processing_used",
     "processing_primary_share",
     "processing_share",
-    "prod_calc",
-    "prod_cbs_count",
     "prod_cbs_ratio",
     "Prod_Mg",
     "Prod_MgN",
@@ -773,7 +718,6 @@ utils::globalVariables(
     "value_scaling",
     "value_share",
     "value_st",
-    "sum_value_st",
     "value_to_process",
     "value2",
     "Value_fraction",
@@ -800,12 +744,8 @@ utils::globalVariables(
     "FAOSTAT_prod",
     "FBS_Old_scaled",
     "fao_flag",
-    "fao_trade_export",
-    "fao_trade_import",
-    "has_reliable_anchor",
     "i",
     "j",
-    "is_tradeable",
     "other_mean",
     "scale_new_old",
     "scale_raw",
@@ -842,9 +782,6 @@ utils::globalVariables(
     "cft_name",
     "cropland_ha",
     "harvested_ha",
-    "method_grassland",
-    "method_ghg",
-    "method_soil_n2o",
     "p",
     "physical_ha",
     "ratio",
@@ -916,7 +853,6 @@ utils::globalVariables(
     "mcf_percent",
     "methane_potential",
     "method_energy",
-    "method_manure_ch4",
     "milk_yield_kg_day",
     "mms_type",
     "n_cohorts",
@@ -1012,24 +948,11 @@ utils::globalVariables(
     "demand_dm_t",
     "fixed_demand",
     "demand_id",
-    "remaining",
     "requested_item",
     "source_compartment",
-    "demand_group",
-    "avail_group",
-    "demand_share",
-    "avail_share",
     "avail_remaining",
     "avail_id",
     "intake_dm_t",
-    "hierarchy_level",
-    "scaling_factor",
-    "priority",
-    "bucket_lo",
-    "bucket_hi",
-    "contribution",
-    "supply_lo",
-    "supply_hi",
     NULL
   )
 )
@@ -1043,7 +966,6 @@ utils::globalVariables(
     "reduction",
     "group_dm",
     "total_dm",
-    "other_dm",
     "limit_dm",
     "var_value",
     "capped_excess",
@@ -1051,12 +973,10 @@ utils::globalVariables(
     "prev",
     "alloc",
     # feed_intake_redistribute.R (Engine 1 demand)
-    "demand_aft",
     "method_demand",
     "cohort_heads",
     "ge_content_mj_kg_dm",
     "demand_source",
-    "dm_t",
     # feed_intake_redistribute.R (Engine 2 mix)
     "region_bouwman",
     "item_bouwman",
@@ -1064,7 +984,6 @@ utils::globalVariables(
     "dm_share",
     "feed_type",
     "graniv_grazers",
-    "demand_ft",
     # feed_intake_redistribute.R (Engine 3 national availability)
     "product_kgdm_kgfm",
     # feed_intake_redistribute.R (Phase 6 reshape to contract)
@@ -1144,7 +1063,6 @@ utils::globalVariables(
     "soc_eq_mgc_ha",
     "stock_mgc_ha",
     "luc_transfer_mgc_ha",
-    "area_change",
     "mass_moved",
     # lpjml_npp.R (Module B, Task B2c-2) — per-PFT carbon reader NSE
     "npft",
@@ -1166,16 +1084,6 @@ utils::globalVariables(
     # n_balance_losses.R (Module C, Task C5) — NH3, soil N2O, leaching NSE
     # lpjml_wind.R (Module C, Task C6) — gridded windspeed reader NSE
     "windspeed_ms",
-    # n_balance_spatialize.R (Module C, Task C6) — cell_polity assembly +
-    # crop-pattern spatialization NSE columns
-    "cropland_share",
-    # n_balance_spatialize.R (C5) — the polity share of the cell that weights
-    # every grid cell, under whichever split key was resolved
-    "cell_frac",
-    # n_balance_inputs.R — recycling-N basis provenance stamp
-    # n_balance_spatialize.R / n_balance_inputs.R — synthetic-N crop-split
-    # basis provenance stamp (Coello vs area_share, Module 1)
-    "method_synthetic",
     # check_series_jumps.R (level-2 within-series jump detector)
     ".value_now",
     ".value_prev",
@@ -1223,81 +1131,39 @@ utils::globalVariables(
     # typology and intensification/specialization variables
     "Area_ha_crops",
     "Color",
-    "H",
-    "HHI",
-    "H_norm",
-    "Input",
     "LU_total_row",
     "MgN_dep",
     "MgN_fix",
     "MgN_manure",
     "MgN_syn",
     "MgN_urban",
-    "NRR",
-    "NUE",
     "Percent_N_input",
-    "Synthetic_fertilizer",
-    "Total_N_Mg",
     "Total_N_input_all",
-    "Total_all",
     "Typology_base",
     "area_ygpit_ha",
-    "bnf",
-    "circularity",
     "contribution_mgn",
-    "crop_N",
-    "crop_input",
-    "crop_output",
     "crop_productivity",
     "n_excr_mgn",
-    "external",
-    "external_GgN",
-    "external_dependency",
     "feed_import",
-    "fertilizer",
     NULL
   )
 )
 
 utils::globalVariables(
   c(
-    "fertilizer_N",
-    "fertilizer_dependency",
     "imported_mg_n",
     "indicator",
-    "intensification",
-    "intensification_index",
-    "internal",
-    "internal_GgN",
     "is_urban",
-    "kgN_ha",
-    "land_productivity",
     "landuse",
-    "liquid",
     "local_mg_n",
-    "mean_kgN",
-    "n_groups",
     "n_mg_n",
-    "name_clean",
-    "nitrogen_intensity",
-    "organic",
-    "organic_share",
     "pattern_fill",
     "pattern_type",
     "pop_mpeop_yg",
     "population",
     "prod_mgn",
     "prod_source",
-    "recycled",
-    "sd_kgN",
-    "solid",
-    "specialization",
-    "specialization_index",
     "synthetic_share",
-    "total_GgN",
-    "total_input_mg",
-    "total_inputs",
-    "value_MgN",
     "xend",
     "y",
     "yend",
@@ -1349,16 +1215,7 @@ utils::globalVariables(
     # typology files (land-use panel, decomposition, kgN/ha, self-sufficiency)
     "arable_ha",
     "permanent_ha",
-    "Fixation",
-    "Manure",
     "kind",
-    "land_prod",
-    "food_self_suf",
-    "external_share",
-    "internal_share",
-    "synth_share",
-    "local_consumed",
-    "total_consumed",
     # build_production.R / fao_arable_fallow extension (perennial back-cast
     # and arable/permanent reconciliation) -- pre-existing on main
     "N",
@@ -1382,7 +1239,6 @@ utils::globalVariables(
     "perennial_base",
     "permanent_rep",
     "permfrac",
-    "polity",
     "target_arable",
     "target_permanent",
     "tolerance",
@@ -1392,7 +1248,6 @@ utils::globalVariables(
     "GrazedAcorns_MgDM",
     "GrazedFodder_MgDM",
     "N_excr_MgN",
-    "Total_ha",
     # .split_local_consumption() local/import allocation
     "local_food",
     "local_food_raw",
@@ -1438,17 +1293,6 @@ utils::globalVariables(
 
 utils::globalVariables(
   c(
-    # intensification_specialization_plot.R (period-wide pivoted columns +
-    # per-province system productivity)
-    "1865-1870",
-    "2015-2020",
-    "delta_external",
-    "delta_productivity",
-    "system_MgN",
-    "system_N",
-    "system_productivity",
-    "agri_area_ha",
-    "n_productivity",
     # polycell_support.R. The producer itself is written entirely in `.data$`
     # form, so it needs no declarations; these two are the polycell keys the
     # compartment helpers in spatialize_compartments.R already name, and they
@@ -1477,11 +1321,6 @@ utils::globalVariables(
     "rows",
     # build_production.R — dissolved-federation LUH2 land bridge (whep#408)
     "n_successors",
-    # polity_folds.R (#563) — bucket area-label derivation NSE columns
-    "member_name",
-    # feed_intake_build.R / feed_intake_redistribute.R (#467) — weight of each
-    # Bouwman region in an aggregate reporting bucket's herd
-    "region_weight",
     # gapfilling.R (#171) — proxy-growth aggregation weight, lagged to the
     # period its growth rate was measured over
     "lag_weight",
@@ -1495,10 +1334,6 @@ utils::globalVariables(
     "member_code",
     # build_cbs.R (#580) — .cbs_area_labels() data.table NSE column
     "label_source_rank",
-    # read_raw_inputs.R (#586) — .iso3_area_code_bridge() data.table NSE
-    # columns for the canonical-area tie-break
-    "is_canonical",
-    "keep",
     # water_balance.R, feed_lpjml.R, feed_intake_redistribute.R,
     # run_spatialize.R — the cell-polity crosswalk's land-area share. Six
     # unqualified uses survive the polycell migration and are deliberate: the
@@ -1596,10 +1431,6 @@ utils::globalVariables(
     # are an official measurement rather than FAO's own gap-filling
     "temp_grassland_netted_ha",
     "flag",
-    # bilateral_trade.R (#943) — integer copy of the country factor level,
-    # used to join a trade matrix's own row/column margins onto the country
-    # dimension when no CBS row anchors the item
-    "area_code_int",
     # polities.R (#1000) — the containment edge the label resolver reads
     # admin_stats_nass.R (#1000) — USDA NASS bulk-dump column names and reader intermediates
     "AGG_LEVEL_DESC",
@@ -1651,7 +1482,6 @@ utils::globalVariables(
     "variable_code",
     # spatialize_levels.R (#1000) — level-aware country grid and allocation layer
     "cell_land_ha",
-    "container_area_code",
     "container_code",
     "container_land_ha",
     "end_year_edge",
@@ -1900,15 +1730,10 @@ utils::globalVariables(
     # `if_else()` in `.apply_diet_layer()`, which R CMD check reports as a
     # missing binding.
     "method_diet",
-    # livestock_ghg_extension.R (#1029) — the manure-management split the
-    # manure engine stamped, carried through the extension's sum so a
-    # non-default `options` run is self-describing downstream
-    "method_mms",
     # build_cbs.R (#953) — the source bucket the FAOSTAT observation-status
     # flag is folded on, so the restored `fao_flag` follows the source the
     # value was selected from, plus the joined-in flag column
     "source_group",
-    "n_group_flags",
     "i.fao_flag",
     # read_raw_inputs.R / build_production.R (#1044) — carrying the FAOSTAT
     # observation-status flag from the production pin to the CBS. The two
@@ -2156,10 +1981,6 @@ utils::globalVariables(
     "ElementCode",
     "fibre_t",
     "fibre_ratio",
-    # build_production.R (whep#1414) -- year-aware ISO3 land bridge
-    "live",
-    "rank_key",
-    "live_first",
     # soil_carbon_inputs.R (issue 1233) -- the residue and root nitrogen the
     # rainfed/irrigated split re-forms each part's input C:N from
     ".residue_n",
@@ -2236,10 +2057,7 @@ utils::globalVariables(
     "balance_discrepancy",
     "flow_use",
     "losses",
-    "source_element",
-    "source_item_code",
     "source_rank",
-    "source_unit",
     "tourist_consumption",
     # R/cbs_trade_provenance.R: per-key distinct source count (whep#1647)
     ".source_bit",
@@ -2404,7 +2222,6 @@ utils::globalVariables(
     ".rf_is_cap",
     ".rf_pos",
     ".rf_prev",
-    ".rf_rid",
     ".rf_v",
     ".sh",
     "i.tot_crop_ha",
@@ -2428,27 +2245,12 @@ utils::globalVariables(
     # proxy growth filling
     "observed_source",
     "i.observed_source",
-    ".t1",
     # redistribute_feed.R (#1705) — integer-encoded join keys and compact
     # allocation columns
-    ".rf_ky",
-    ".rf_kt",
-    ".rf_ks",
-    ".rf_ki",
-    ".rf_kfg",
-    ".rf_kfq",
-    ".rf_nz",
-    ".rf_rk",
-    ".rf_prov",
-    ".rf_nat",
     ".rf_ar",
     ".rf_ag",
-    ".rf_an",
-    ".rf_a1",
     ".rf_gid",
-    ".rf_dg",
     ".rf_sh",
-    ".rf_df",
     ".rf_mode",
     # build_production.R — single-pass GForce flag/ratio/stock-share columns
     ".bp_fid",
@@ -2469,19 +2271,28 @@ utils::globalVariables(
     ".residue_row",
     ".rc_rec",
     ".rc_feed",
-    "proxy",
     ".rb_prod",
     ".rb_area",
     # feed_intake_redistribute.R — GForce demand/share/intake aggregation
-    ".fi_geo",
     ".fi_mid",
     ".fi_md",
-    ".fi_lo",
-    ".fi_hi",
     ".fi_x",
     ".fi_tot",
     ".fi_n",
-    "loss_share",
+    # input_files.R, Typologies_Josette.R, grafs_plot_df.R, glw_density.R,
+    # supply_use.R, admin_shares_gate.R, cbs_source_accounts.R, conservation.R,
+    # soc_models.R, redistribute_feed.R — NSE column names colliding with
+    # graphics/stats/utils symbols (flagged by R CMD check under
+    # R_DEFAULT_PACKAGES=NULL)
+    "alias",
+    "box",
+    "data",
+    "density",
+    "family",
+    "offset",
+    "residuals",
+    "str",
+    "var",
     NULL
   )
 )
