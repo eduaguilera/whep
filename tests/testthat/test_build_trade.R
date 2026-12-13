@@ -815,26 +815,31 @@ testthat::test_that(".extract_cbs_cells_for_dtm returns reported cells", {
   testthat::expect_equal(
     dplyr::arrange(tibble::as_tibble(data.table::setDF(cells)), year),
     tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code, ~element,
-      2019L, 2L, 2511L, "import",
-      2020L, 2L, 2511L, "export"
+      ~year, ~polity_code,    ~item_cbs_code, ~element,
+      2019L, "AFG-1919-2025", 2511L,          "import",
+      2020L, "AFG-1919-2025", 2511L,          "export"
     )
   )
 })
 
-testthat::test_that("CBS coverage is keyed on the polity bucket", {
-  # The trade side is aggregated onto polity_area_code, so a CBS row whose
-  # provenance area_code folds into another bucket (Sudan 276 into 206) must
-  # cover that bucket, not its own provenance code.
-  cbs <- tibble::tribble(
+testthat::test_that("CBS coverage resolves onto native polity_code", {
+  # Legacy CBS carrying polity_area_code resolves that bucket onto polity_code.
+  cbs_pac <- tibble::tribble(
     ~year, ~area_code, ~polity_area_code, ~item_cbs_code, ~import, ~export,
-    2020L, 276L, 206L, 2511, 1000, 0
+    2020L, 276L,       206L,              2511L,          1000,    0
   )
+  cells_pac <- whep:::.extract_cbs_cells_for_dtm(cbs_pac)
+  testthat::expect_equal(cells_pac$polity_code, "SUD-1956-2011")
+  testthat::expect_equal(cells_pac$element, "import")
 
-  cells <- whep:::.extract_cbs_cells_for_dtm(cbs)
-
-  testthat::expect_equal(cells$area_code, 206L)
-  testthat::expect_equal(cells$element, "import")
+  # Native polity_code / reporting_polity_code is used directly without area_code.
+  cbs_pol <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~item_cbs_code, ~import, ~export,
+    2020L, "SDN-2011-2025",        2511L,          1000,    0
+  )
+  cells_pol <- whep:::.extract_cbs_cells_for_dtm(cbs_pol)
+  testthat::expect_equal(cells_pol$polity_code, "SDN-2011-2025")
+  testthat::expect_equal(cells_pol$element, "import")
 })
 
 testthat::test_that("build_detailed_trade rejects an unknown coverage method", {
@@ -1269,4 +1274,306 @@ testthat::test_that("integer Value column yields numeric value after units", {
   dt <- whep:::.read_and_clean_dtm(raw)
   testthat::expect_type(dt$value, "double")
   testthat::expect_equal(sort(dt$value), c(100, 7000))
+})
+
+# Policy 11: native (polity_code, partner_polity_code, year) parity ------------
+
+testthat::test_that("pure polity_code trade matches FAOSTAT area_code parity", {
+  raw_fao <- data.table::data.table(
+    `Reporter Country Code` = c(2L, 2L, 2L, 9L, 2L),
+    `Partner Country Code` = c(9L, 9L, 7L, 2L, 7L),
+    `Item Code` = c(15L, 16L, 15L, 15L, 15L),
+    Element = c(
+      "Import Quantity",
+      "Import Quantity",
+      "Import Quantity",
+      "Export Quantity",
+      "Import Quantity"
+    ),
+    Year = c(2019L, 2019L, 2019L, 2019L, 2020L),
+    Unit = rep("tonnes", 5L),
+    Value = c(250, 50, 700, 200, 400)
+  )
+  raw_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,          ~unit,    ~value,
+    2019L, "AFG-1919-2025", "ARG-1902-2025",      15L,              "Import Quantity", "tonnes", 250,
+    2019L, "AFG-1919-2025", "ARG-1902-2025",      16L,              "Import Quantity", "tonnes", 50,
+    2019L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "tonnes", 700,
+    2019L, "ARG-1902-2025", "AFG-1919-2025",      15L,              "Export Quantity", "tonnes", 200,
+    2020L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "tonnes", 400
+  )
+
+  res_fao <- build_detailed_trade(raw_trade = raw_fao)
+  res_pol <- build_detailed_trade(raw_trade = raw_pol)
+
+  testthat::expect_false(any(
+    c(
+      "area_code",
+      "polity_area_code",
+      "area_code_partner",
+      "partner_polity_area_code"
+    ) %in%
+      names(res_pol)
+  ))
+  testthat::expect_true(all(
+    c(
+      "polity_code",
+      "reporting_polity_code",
+      "reporting_polity_name",
+      "reporting_polity_has_geometry",
+      "partner_polity_code",
+      "partner_polity_name",
+      "partner_polity_has_geometry"
+    ) %in%
+      names(res_pol)
+  ))
+
+  shared_cols <- c(
+    "year",
+    "reporting_polity_code",
+    "reporting_polity_name",
+    "reporting_polity_has_geometry",
+    "partner_polity_code",
+    "partner_polity_name",
+    "partner_polity_has_geometry",
+    "element",
+    "item_cbs",
+    "item_cbs_code",
+    "unit",
+    "value",
+    "country_share",
+    "method_unbacked_quantity",
+    "method_head_units",
+    "method_time_coverage"
+  )
+  ord_fao <- dplyr::arrange(
+    res_fao[shared_cols],
+    year,
+    reporting_polity_code,
+    partner_polity_code,
+    element,
+    item_cbs_code
+  )
+  ord_pol <- dplyr::arrange(
+    res_pol[shared_cols],
+    year,
+    reporting_polity_code,
+    partner_polity_code,
+    element,
+    item_cbs_code
+  )
+  testthat::expect_equal(ord_pol, ord_fao)
+})
+
+testthat::test_that("extend_time runs natively on polity_code with full parity", {
+  raw_fao <- data.table::data.table(
+    `Reporter Country Code` = c(2L, 2L, 2L, 2L),
+    `Partner Country Code` = c(9L, 7L, 9L, 7L),
+    `Item Code` = rep(15L, 4L),
+    Element = rep("Import Quantity", 4L),
+    Year = c(2018L, 2018L, 2020L, 2020L),
+    Unit = rep("tonnes", 4L),
+    Value = c(400, 600, 600, 400)
+  )
+  raw_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,          ~unit,    ~value,
+    2018L, "AFG-1919-2025", "ARG-1902-2025",      15L,              "Import Quantity", "tonnes", 400,
+    2018L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "tonnes", 600,
+    2020L, "AFG-1919-2025", "ARG-1902-2025",      15L,              "Import Quantity", "tonnes", 600,
+    2020L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "tonnes", 400
+  )
+  cbs_area <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~import, ~export,
+    2018L, 2L,         2511L,          1000,    NA_real_,
+    2019L, 2L,         2511L,          1000,    NA_real_,
+    2020L, 2L,         2511L,          1000,    NA_real_,
+    2021L, 2L,         2511L,          1100,    NA_real_
+  )
+  cbs_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~import, ~export,
+    2018L, "AFG-1919-2025", 2511L,          1000,    NA_real_,
+    2019L, "AFG-1919-2025", 2511L,          1000,    NA_real_,
+    2020L, "AFG-1919-2025", 2511L,          1000,    NA_real_,
+    2021L, "AFG-1919-2025", 2511L,          1100,    NA_real_
+  )
+
+  res_fao_area <- build_detailed_trade(
+    raw_trade = raw_fao,
+    cbs = cbs_area,
+    extend_time = TRUE
+  )
+  res_fao_pol <- build_detailed_trade(
+    raw_trade = raw_fao,
+    cbs = cbs_pol,
+    extend_time = TRUE
+  )
+  res_pol_pol <- build_detailed_trade(
+    raw_trade = raw_pol,
+    cbs = cbs_pol,
+    extend_time = TRUE
+  )
+
+  # FAOSTAT trade with polity_code CBS is identical to FAOSTAT trade with
+  # legacy area_code CBS.
+  testthat::expect_identical(res_fao_pol, res_fao_area)
+
+  # Pure polity_code trade + polity_code CBS matches numerically across all years
+  # without carrying area_code columns.
+  testthat::expect_false("area_code" %in% names(res_pol_pol))
+  testthat::expect_false("area_code_partner" %in% names(res_pol_pol))
+  cmp_cols <- c(
+    "year",
+    "reporting_polity_code",
+    "partner_polity_code",
+    "element",
+    "item_cbs_code",
+    "country_share",
+    "source_country_share"
+  )
+  testthat::expect_equal(
+    dplyr::arrange(
+      res_pol_pol[cmp_cols],
+      year,
+      reporting_polity_code,
+      partner_polity_code
+    ),
+    dplyr::arrange(
+      res_fao_area[cmp_cols],
+      year,
+      reporting_polity_code,
+      partner_polity_code
+    )
+  )
+})
+
+testthat::test_that(".aggregate_dtm_to_polities emits pure polity_code keys", {
+  dt <- whep:::.read_and_clean_dtm(.fake_bilateral_trade()) |>
+    whep:::.map_dtm_to_cbs_items()
+  agg <- whep:::.aggregate_dtm_to_polities(dt)
+
+  testthat::expect_false("area_code" %in% names(agg))
+  testthat::expect_false("area_code_p" %in% names(agg))
+  testthat::expect_false("area_code_partner" %in% names(agg))
+  testthat::expect_true(all(
+    c("polity_code", "partner_polity_code") %in% names(agg)
+  ))
+  testthat::expect_setequal(
+    agg$polity_code,
+    c("AFG-1919-2025", "ARG-1902-2025")
+  )
+
+  shares <- whep:::.compute_country_shares(agg)
+  testthat::expect_equal(shares$country_share, rep(1, nrow(shares)))
+})
+
+testthat::test_that("polity-only historical polities work without area_code", {
+  raw_hist <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element, ~unit,    ~value,
+    1900L, "FRA-1871-1919", "GBR-1800-1921",      15L,              "Export", "tonnes", 80,
+    1900L, "FRA-1871-1919", "ESP-1800-2025",      15L,              "Export", "tonnes", 20
+  )
+
+  result <- testthat::expect_no_warning(
+    build_detailed_trade(raw_trade = raw_hist)
+  )
+
+  testthat::expect_equal(nrow(result), 2L)
+  testthat::expect_false("area_code" %in% names(result))
+  testthat::expect_equal(result$polity_code, rep("FRA-1871-1919", 2L))
+  testthat::expect_false(anyNA(result$reporting_polity_name))
+  testthat::expect_false(anyNA(result$partner_polity_name))
+  testthat::expect_equal(sum(result$country_share), 1)
+})
+
+testthat::test_that("unpacked area codes and all-unmapped inputs degrade cleanly", {
+  # Area code >= 100000 exercises the unpacked fallback in
+  # .resolve_dtm_polity_codes().
+  raw_large <- data.table::data.table(
+    `Reporter Country Code` = c(444444L, 2L),
+    `Partner Country Code` = c(9L, 9L),
+    `Item Code` = c(15L, 15L),
+    Element = c("Import Quantity", "Import Quantity"),
+    Year = c(2020L, 2020L),
+    Unit = c("tonnes", "tonnes"),
+    Value = c(100, 200)
+  )
+  testthat::expect_warning(
+    res_large <- build_detailed_trade(raw_trade = raw_large),
+    "Reporter.*not mapped to a polity"
+  )
+  testthat::expect_equal(nrow(res_large), 1L)
+  testthat::expect_equal(res_large$reporting_polity_code, "AFG-1919-2025")
+  testthat::expect_equal(res_large$value, 200)
+
+  # All rows unmapped returns a typed 0-row tibble with the full 20-col schema.
+  raw_unmapped <- raw_large[1L]
+  testthat::expect_warning(
+    res_empty <- build_detailed_trade(raw_trade = raw_unmapped),
+    "Reporter.*not mapped to a polity"
+  )
+  testthat::expect_equal(nrow(res_empty), 0L)
+  testthat::expect_equal(ncol(res_empty), 20L)
+  testthat::expect_type(res_empty$reporting_polity_code, "character")
+  testthat::expect_type(res_empty$area_code, "integer")
+})
+
+testthat::test_that("empty polity_code input returns clean 0-row polity schema", {
+  raw_pol_empty <- tibble::tibble(
+    year = integer(0),
+    polity_code = character(0),
+    partner_polity_code = character(0),
+    item_code_trade = integer(0),
+    element = character(0),
+    unit = character(0),
+    value = numeric(0)
+  )
+
+  res <- testthat::expect_no_warning(
+    build_detailed_trade(raw_trade = raw_pol_empty)
+  )
+
+  testthat::expect_s3_class(res, "tbl_df")
+  testthat::expect_equal(nrow(res), 0L)
+  testthat::expect_false("area_code" %in% names(res))
+  testthat::expect_true(all(
+    c("polity_code", "partner_polity_code") %in% names(res)
+  ))
+  testthat::expect_type(res$polity_code, "character")
+  testthat::expect_type(res$country_share, "double")
+})
+
+testthat::test_that(".cbs_flow_cells does not mutate a caller data.table", {
+  cbs_dt <- data.table::data.table(
+    Year = 2020L,
+    Polity_Code = "AFG-1919-2025",
+    Item_CBS_Code = 2511L,
+    Import = 1000,
+    Export = 0
+  )
+  orig_names <- names(cbs_dt)
+
+  cells <- whep:::.extract_cbs_cells_for_dtm(cbs_dt)
+
+  testthat::expect_identical(names(cbs_dt), orig_names)
+  testthat::expect_equal(cells$polity_code, "AFG-1919-2025")
+})
+
+testthat::test_that("aggregate polity self-loop survives while national self-loop drops", {
+  dt <- data.table::data.table(
+    year = c(2020L, 2020L, 2020L),
+    polity_code = c("ROW-1850-2025", "AFG-1919-2025", NA_character_),
+    partner_polity_code = c("ROW-1850-2025", "AFG-1919-2025", "ARG-1902-2025"),
+    element = rep("import", 3L),
+    item_cbs = rep("Wheat and products", 3L),
+    item_cbs_code = rep(2511, 3L),
+    unit = rep("tonnes", 3L),
+    value = c(50, 75, 100)
+  )
+
+  agg <- whep:::.aggregate_dtm_to_polities(dt)
+
+  testthat::expect_equal(nrow(agg), 1L)
+  testthat::expect_equal(agg$polity_code, "ROW-1850-2025")
+  testthat::expect_equal(agg$partner_polity_code, "ROW-1850-2025")
+  testthat::expect_equal(agg$value, 50)
 })

@@ -221,6 +221,7 @@ build_detailed_trade <- function(
   cli::cli_h1("Building detailed trade matrix")
 
   dtm <- .read_and_clean_dtm(raw_trade, head_method)
+  from_faostat <- "area_code" %in% names(dtm)
   dtm <- .screen_unbacked_quantities(dtm, method)
   dtm <- .map_dtm_to_cbs_items(dtm)
   dtm <- .aggregate_dtm_to_polities(dtm)
@@ -232,7 +233,7 @@ build_detailed_trade <- function(
     coverage_method <- NA_character_
   }
 
-  dtm <- .add_trade_polity_columns(dtm)
+  dtm <- .add_trade_polity_columns(dtm, include_area_codes = from_faostat)
 
   dtm |>
     tibble::as_tibble() |>
@@ -338,12 +339,14 @@ build_detailed_trade <- function(
   present <- !is.na(matched)
   nm[matched[present]] <- internal_cols[present]
 
+  has_polity <- all(c("polity_code", "partner_polity_code") %in% nm)
   has_code <- "item_code_trade" %in% nm
   wanted <- c(
-    "area_code",
-    "area_code_p",
-    "polity_code",
-    "partner_polity_code",
+    if (has_polity) {
+      c("polity_code", "partner_polity_code")
+    } else {
+      c("area_code", "area_code_p")
+    },
     "item_code_trade",
     if (!has_code) "item",
     "element",
@@ -360,10 +363,10 @@ build_detailed_trade <- function(
 
 .dtm_not_self_mask <- function(cols) {
   nm <- names(cols)
-  mask <- if (all(c("area_code", "area_code_p") %in% nm)) {
-    cols[["area_code"]] != cols[["area_code_p"]]
-  } else if (all(c("polity_code", "partner_polity_code") %in% nm)) {
+  mask <- if (all(c("polity_code", "partner_polity_code") %in% nm)) {
     cols[["polity_code"]] != cols[["partner_polity_code"]]
+  } else if (all(c("area_code", "area_code_p") %in% nm)) {
+    cols[["area_code"]] != cols[["area_code_p"]]
   } else {
     return(NULL)
   }
@@ -650,10 +653,10 @@ build_detailed_trade <- function(
   items_full <- data.table::as.data.table(whep::items_full)
   items_bridge <- unique(items_full[, .(item_cbs, item_cbs_code)])
 
-  geo_cols <- if ("area_code" %in% names(dt)) {
-    c("area_code", "area_code_p")
-  } else {
+  geo_cols <- if (all(c("polity_code", "partner_polity_code") %in% names(dt))) {
     c("polity_code", "partner_polity_code")
+  } else {
+    c("area_code", "area_code_p")
   }
 
   # Fast path when trade item codes are present and both bridges are 1-to-1:
@@ -781,37 +784,26 @@ build_detailed_trade <- function(
 
 .aggregate_dtm_to_polities <- function(dt) {
   cli::cli_progress_step("Aggregating to polity level")
-  if (
-    !"area_code" %in% names(dt) &&
-      all(c("polity_code", "partner_polity_code") %in% names(dt))
-  ) {
-    keep_rows <- !is.na(dt[["polity_code"]]) &
-      !is.na(dt[["partner_polity_code"]])
-    dt <- dt[keep_rows]
-    by_cols <- c(
-      "year",
-      "polity_code",
-      "partner_polity_code",
-      "element",
-      "item_cbs",
-      "item_cbs_code",
-      "unit"
-    )
-    dt <- dt[, .(value = sum(value, na.rm = TRUE)), by = by_cols]
-    aggregate_polities <- .aggregate_polity_strings()
-    not_self <- dt[["polity_code"]] != dt[["partner_polity_code"]] |
-      dt[["polity_code"]] %in% aggregate_polities
-    return(dt[not_self & !is.na(value) & value != 0])
+  if (!all(c("polity_code", "partner_polity_code") %in% names(dt))) {
+    dt <- .resolve_dtm_polity_codes(dt)
   }
 
-  dt <- .resolve_dtm_polity_codes(dt)
-
-  # Re-aggregate at polity level, omitting character item_cbs from the grouping
-  # key when item_cbs_code determines it uniquely.
+  # Re-aggregate natively on (polity_code, partner_polity_code, year), omitting
+  # character item_cbs from the grouping key when item_cbs_code determines it
+  # uniquely so data.table stays on C GForce sum().
   items_full <- data.table::as.data.table(whep::items_full)
   items_bridge <- unique(items_full[, .(item_cbs_code, item_cbs)])
   use_code_only <- !anyDuplicated(items_bridge[["item_cbs_code"]]) &&
     all(unique(dt[["item_cbs_code"]]) %in% items_bridge[["item_cbs_code"]])
+
+  rep_pol <- dt[["polity_code"]]
+  par_pol <- dt[["partner_polity_code"]]
+  has_na_pol <- anyNA(rep_pol) || anyNA(par_pol)
+  keep_pos <- if (has_na_pol) {
+    which(!is.na(rep_pol) & !is.na(par_pol))
+  } else {
+    NULL
+  }
 
   if (use_code_only) {
     cbs_int <- .as_integer_if_whole(dt[["item_cbs_code"]])
@@ -819,17 +811,17 @@ build_detailed_trade <- function(
     data.table::set(dt, j = "item_cbs_code", value = cbs_int)
     by_fast <- c(
       "year",
-      "area_code",
-      "area_code_partner",
+      "polity_code",
+      "partner_polity_code",
       "element",
       "item_cbs_code",
       "unit"
     )
-    dt <- dt[
-      !is.na(area_code) & !is.na(area_code_partner),
-      .(value = sum(value, na.rm = TRUE)),
-      by = by_fast
-    ]
+    dt <- if (has_na_pol) {
+      dt[keep_pos, .(value = sum(value, na.rm = TRUE)), by = by_fast]
+    } else {
+      dt[, .(value = sum(value, na.rm = TRUE)), by = by_fast]
+    }
     if (orig_double && !is.double(dt[["item_cbs_code"]])) {
       data.table::set(
         dt,
@@ -847,8 +839,8 @@ build_detailed_trade <- function(
       dt,
       c(
         "year",
-        "area_code",
-        "area_code_partner",
+        "polity_code",
+        "partner_polity_code",
         "element",
         "item_cbs",
         "item_cbs_code",
@@ -859,43 +851,56 @@ build_detailed_trade <- function(
   } else {
     by_cols <- c(
       "year",
-      "area_code",
-      "area_code_partner",
+      "polity_code",
+      "partner_polity_code",
       "element",
       "item_cbs",
       "item_cbs_code",
       "unit"
     )
-    dt <- dt[
-      !is.na(area_code) & !is.na(area_code_partner),
-      .(value = sum(value, na.rm = TRUE)),
-      by = by_cols
-    ]
+    dt <- if (has_na_pol) {
+      dt[keep_pos, .(value = sum(value, na.rm = TRUE)), by = by_cols]
+    } else {
+      dt[, .(value = sum(value, na.rm = TRUE)), by = by_cols]
+    }
   }
 
-  # Remove self-trade at polity level, but only for genuine single-country
-  # polities. Distinct FAOSTAT areas that collapse to an *aggregate* polity
-  # (e.g. the 62 territories mapped to Rest of World, 999) are different
-  # contemporaneous countries, so a flow between two of them (say American
-  # Samoa -> Andorra) is legitimate bilateral trade, not self-trade -- yet both
-  # collapse to 999, so a naive `a == a` filter would delete it (deepens #152).
-  # Genuine self-trade (same original area) was already dropped upstream in
-  # .read_and_clean_dtm(); here we keep a collapsed `a -> a` row only when `a`
-  # is an aggregate bucket, so its distinct-origin flows survive (aggregated).
-  aggregate_codes <- .aggregate_polity_codes()
-  dt[
-    (area_code != area_code_partner | area_code %in% aggregate_codes) &
-      !is.na(value) &
-      value != 0
-  ]
+  # Remove self-trade at polity level, keeping self-loops only for aggregate
+  # polities whose distinct source areas collapse onto one bucket (whep#152).
+  # Genuine self-trade was already dropped in `.read_and_clean_dtm()`.
+  same_polity <- dt[["polity_code"]] == dt[["partner_polity_code"]]
+  not_self <- !same_polity
+  if (any(same_polity)) {
+    same_idx <- which(same_polity)
+    not_self[same_idx] <- !is.na(data.table::chmatch(
+      dt[["polity_code"]][same_idx],
+      .aggregate_polity_strings()
+    ))
+  }
+  val <- dt[["value"]]
+  dt[which(not_self & !is.na(val) & val != 0)]
 }
 
-# Resolve reporter and partner FAOSTAT area codes to polity_area_code on the
-# deduplicated (area_code, year) pairs (~7k rows instead of ~11M), avoiding
-# materialising 18 temporary polity columns across millions of rows.
+# Boundary-1 resolution: map FAOSTAT reporter/partner codes to native
+# (polity_code, partner_polity_code) on deduplicated (area_code, year) pairs
+# (~7k rows instead of ~11M) and drop raw FAOSTAT codes immediately.
 .resolve_dtm_polity_codes <- function(dt) {
-  rep_key <- .pack_area_year(dt[["area_code"]], dt[["year"]])
-  par_key <- .pack_area_year(dt[["area_code_p"]], dt[["year"]])
+  if (nrow(dt) == 0L) {
+    out <- data.table::setDT(as.list(dt))
+    data.table::set(out, j = "polity_code", value = character(0L))
+    data.table::set(out, j = "partner_polity_code", value = character(0L))
+    drop_cols <- intersect(c("area_code", "area_code_p"), names(out))
+    if (length(drop_cols) > 0L) {
+      out[, (drop_cols) := NULL]
+    }
+    return(out)
+  }
+
+  rep_code <- dt[["area_code"]]
+  par_code <- dt[["area_code_p"]]
+  yr <- dt[["year"]]
+  rep_key <- .pack_area_year(rep_code, yr)
+  par_key <- .pack_area_year(par_code, yr)
 
   if (!is.null(rep_key) && !is.null(par_key)) {
     rep_keep <- !duplicated(rep_key)
@@ -903,16 +908,9 @@ build_detailed_trade <- function(
     pair_keys <- c(rep_key[rep_keep], par_key[par_keep])
     pair_keep <- !duplicated(pair_keys)
     pairs <- data.table::data.table(
-      area_code = c(
-        dt[["area_code"]][rep_keep],
-        dt[["area_code_p"]][par_keep]
-      )[pair_keep],
-      year = c(
-        dt[["year"]][rep_keep],
-        dt[["year"]][par_keep]
-      )[pair_keep]
+      area_code = c(rep_code[rep_keep], par_code[par_keep])[pair_keep],
+      year = c(yr[rep_keep], yr[par_keep])[pair_keep]
     )
-    pair_keys <- pair_keys[pair_keep]
 
     resolved <- .add_polity_columns_dt(
       pairs,
@@ -921,71 +919,50 @@ build_detailed_trade <- function(
       include_unmapped = FALSE
     )
     res_keys <- .pack_area_year(resolved[["area_code"]], resolved[["year"]])
-    pac <- resolved[["polity_area_code"]]
-    rep_pac <- pac[match(rep_key, res_keys)]
-    par_pac <- pac[match(par_key, res_keys)]
-
-    .warn_unmapped_code_vec(rep_pac, dt[["area_code"]], "reporter")
-    .warn_unmapped_code_vec(par_pac, dt[["area_code_p"]], "partner")
-
-    out <- data.table::setDT(as.list(dt))
-    data.table::set(out, j = "area_code", value = rep_pac)
-    data.table::set(out, j = "area_code_partner", value = par_pac)
-    out[, ("area_code_p") := NULL]
-    return(out)
+    pol <- as.character(resolved[["polity_code"]])
+    rep_pol <- pol[match(rep_key, res_keys)]
+    par_pol <- pol[match(par_key, res_keys)]
+  } else {
+    valid_rep <- !is.na(rep_code) & !is.na(yr)
+    valid_par <- !is.na(par_code) & !is.na(yr)
+    pairs <- unique(data.table::data.table(
+      area_code = c(rep_code[valid_rep], par_code[valid_par]),
+      year = c(yr[valid_rep], yr[valid_par])
+    ))
+    rep_pol <- rep(NA_character_, length(rep_code))
+    par_pol <- rep(NA_character_, length(par_code))
+    if (nrow(pairs) > 0L) {
+      resolved <- .add_polity_columns_dt(
+        pairs,
+        code_col = "area_code",
+        year_col = "year",
+        include_unmapped = FALSE
+      )
+      pol <- as.character(resolved[["polity_code"]])
+      res_str <- paste(resolved[["area_code"]], resolved[["year"]], sep = "\r")
+      if (any(valid_rep)) {
+        rep_pol[valid_rep] <- pol[data.table::chmatch(
+          paste(rep_code[valid_rep], yr[valid_rep], sep = "\r"),
+          res_str
+        )]
+      }
+      if (any(valid_par)) {
+        par_pol[valid_par] <- pol[data.table::chmatch(
+          paste(par_code[valid_par], yr[valid_par], sep = "\r"),
+          res_str
+        )]
+      }
+    }
   }
 
-  # Fallback when keys cannot be packed (empty table, NA or out-of-range codes)
-  dt <- .add_polity_columns_dt(
-    dt,
-    code_col = "area_code",
-    year_col = "year",
-    include_unmapped = FALSE
-  )
-  .warn_unmapped_codes(dt, "polity_area_code", "area_code", "reporter")
-  dt[, area_code := polity_area_code]
+  .warn_unmapped_code_vec(rep_pol, rep_code, "reporter")
+  .warn_unmapped_code_vec(par_pol, par_code, "partner")
 
-  dt <- .add_polity_columns_dt(
-    dt,
-    code_col = "area_code_p",
-    year_col = "year",
-    prefix = "partner_",
-    include_unmapped = FALSE
-  )
-  .warn_unmapped_codes(
-    dt,
-    "partner_polity_area_code",
-    "area_code_p",
-    "partner"
-  )
-  dt[, area_code_partner := partner_polity_area_code]
-
-  drop_cols <- intersect(
-    c(
-      "area_name",
-      "area_iso3c",
-      "polity_area_code",
-      "polity_code",
-      "polity_name",
-      "polity_start_year",
-      "polity_end_year",
-      "mapping_status",
-      "has_geometry",
-      "partner_area_name",
-      "partner_area_iso3c",
-      "partner_polity_area_code",
-      "partner_polity_code",
-      "partner_polity_name",
-      "partner_polity_start_year",
-      "partner_polity_end_year",
-      "partner_mapping_status",
-      "partner_has_geometry",
-      "area_code_p"
-    ),
-    names(dt)
-  )
-  dt[, (drop_cols) := NULL]
-  dt
+  out <- data.table::setDT(as.list(dt))
+  data.table::set(out, j = "polity_code", value = rep_pol)
+  data.table::set(out, j = "partner_polity_code", value = par_pol)
+  out[, c("area_code", "area_code_p") := NULL]
+  out
 }
 
 .warn_unmapped_code_vec <- function(mapped, original, role) {
@@ -999,9 +976,7 @@ build_detailed_trade <- function(
   )
 }
 
-# Polity codes that are artificial aggregates (e.g. Rest of World, 999) rather
-# than real single countries. Distinct areas collapsing to such a bucket are
-# different countries, so self-loops on them must not be treated as self-trade.
+# Retained for external caller `.proxy_polity_key()` in R/cbs_history.R.
 .aggregate_polity_codes <- function() {
   crosswalk <- data.table::as.data.table(whep::polity_area_crosswalk)
   unique(crosswalk[polity_type == "aggregate", polity_area_code])
@@ -1014,8 +989,7 @@ build_detailed_trade <- function(
 
 .compute_country_shares <- function(dt) {
   cli::cli_progress_step("Computing country shares")
-  geo_col <- .geo_key_col(dt)
-  group_cols <- c("year", geo_col, "element", "item_cbs_code", "unit")
+  group_cols <- c("year", "polity_code", "element", "item_cbs_code", "unit")
   total_col <- "..whep_group_total"
   dt[, (total_col) := sum(value, na.rm = TRUE), by = group_cols]
   data.table::set(
@@ -1027,26 +1001,117 @@ build_detailed_trade <- function(
   dt
 }
 
-.add_trade_polity_columns <- function(dt) {
-  dt |>
-    .add_reporting_polity_columns(code_column = "area_code") |>
-    .add_partner_polity_columns(code_column = "area_code_partner") |>
-    dplyr::select(
-      dplyr::any_of(c(
-        "year",
-        "area_code",
-        "polity_code",
-        "polity_area_code",
-        "reporting_polity_code",
-        "reporting_polity_name",
-        "reporting_polity_has_geometry",
-        "area_code_partner",
-        "partner_polity_code",
-        "partner_polity_name",
-        "partner_polity_has_geometry"
-      )),
-      dplyr::everything()
+.trade_polity_lookup <- function() {
+  pr <- whep::polity_regions
+  cw <- data.table::as.data.table(whep::polity_area_crosswalk)[
+    !is.na(
+      polity_code
     )
+  ]
+  data.table::setorderv(
+    cw,
+    c("polity_code", "polity_area_code"),
+    na.last = TRUE
+  )
+  cw <- unique(cw, by = "polity_code")
+  codes <- as.character(pr[["polity_code"]])
+  cw_idx <- data.table::chmatch(codes, as.character(cw[["polity_code"]]))
+  list(
+    polity_code = codes,
+    polity_name = as.character(pr[["polity_name"]]),
+    has_geometry = as.logical(cw[["has_geometry"]][cw_idx]),
+    polity_area_code = as.integer(cw[["polity_area_code"]][cw_idx])
+  )
+}
+
+.trade_polity_export_cols <- function() {
+  c(
+    "year",
+    "area_code",
+    "polity_area_code",
+    "reporting_polity_code",
+    "reporting_polity_name",
+    "reporting_polity_has_geometry",
+    "area_code_partner",
+    "partner_polity_code",
+    "partner_polity_name",
+    "partner_polity_has_geometry",
+    "partner_polity_area_code"
+  )
+}
+
+.add_trade_polity_columns <- function(dt, include_area_codes = FALSE) {
+  if (!all(c("polity_code", "partner_polity_code") %in% names(dt))) {
+    return(
+      dt |>
+        .add_reporting_polity_columns() |>
+        .add_partner_polity_columns() |>
+        dplyr::select(
+          dplyr::any_of(.trade_polity_export_cols()),
+          dplyr::everything()
+        )
+    )
+  }
+
+  out <- data.table::setDT(as.list(dt))
+  lut <- .trade_polity_lookup()
+  rep_pol <- as.character(out[["polity_code"]])
+  par_pol <- as.character(out[["partner_polity_code"]])
+  rep_idx <- data.table::chmatch(rep_pol, lut$polity_code)
+  par_idx <- data.table::chmatch(par_pol, lut$polity_code)
+
+  data.table::set(out, j = "reporting_polity_code", value = rep_pol)
+  data.table::set(
+    out,
+    j = "reporting_polity_name",
+    value = lut$polity_name[rep_idx]
+  )
+  data.table::set(
+    out,
+    j = "reporting_polity_has_geometry",
+    value = lut$has_geometry[rep_idx]
+  )
+  data.table::set(out, j = "partner_polity_code", value = par_pol)
+  data.table::set(
+    out,
+    j = "partner_polity_name",
+    value = lut$polity_name[par_idx]
+  )
+  data.table::set(
+    out,
+    j = "partner_polity_has_geometry",
+    value = lut$has_geometry[par_idx]
+  )
+
+  if (include_area_codes) {
+    rep_pac <- lut$polity_area_code[rep_idx]
+    par_pac <- lut$polity_area_code[par_idx]
+    data.table::set(out, j = "area_code", value = rep_pac)
+    data.table::set(out, j = "polity_area_code", value = rep_pac)
+    data.table::set(out, j = "area_code_partner", value = par_pac)
+    data.table::set(out, j = "partner_polity_area_code", value = par_pac)
+    out[, polity_code := NULL]
+    leading <- .trade_polity_export_cols()
+  } else {
+    leading <- c(
+      "year",
+      "polity_code",
+      "reporting_polity_code",
+      "reporting_polity_name",
+      "reporting_polity_has_geometry",
+      "partner_polity_code",
+      "partner_polity_name",
+      "partner_polity_has_geometry"
+    )
+  }
+
+  data.table::setcolorder(
+    out,
+    c(intersect(leading, names(out)), setdiff(names(out), leading))
+  )
+  data.table::setDF(out)
+  attr(out, ".internal.selfref") <- NULL
+  tibble::as_tibble(out)
 }
 
 .extend_dtm_time <- function(dt, cbs, min_share, coverage = "cbs_cells") {
@@ -1054,21 +1119,15 @@ build_detailed_trade <- function(
 
   cbs_flows <- .cbs_flow_cells(cbs)
   cbs_years <- sort(unique(cbs_flows$year))
-  geo_col <- .geo_key_col(dt)
-  partner_col <- if (identical(geo_col, "polity_code")) {
-    "partner_polity_code"
-  } else {
-    "area_code_partner"
-  }
 
   # Drop small partners to reduce dataset size
   dt[country_share < min_share, value := NA_real_]
   by_cols <- c(
     "year",
-    geo_col,
+    "polity_code",
     "item_cbs",
     "item_cbs_code",
-    partner_col,
+    "partner_polity_code",
     "element",
     "unit"
   )
@@ -1076,10 +1135,10 @@ build_detailed_trade <- function(
 
   # Complete all year combinations within each group
   nesting_cols <- c(
-    geo_col,
+    "polity_code",
     "item_cbs",
     "item_cbs_code",
-    partner_col,
+    "partner_polity_code",
     "element",
     "unit"
   )
@@ -1092,10 +1151,17 @@ build_detailed_trade <- function(
   data.table::setDT(dt)
 
   # Recompute shares after completing
+  total_col <- "..whep_group_total"
   dt[,
-    country_share := value / sum(value, na.rm = TRUE),
-    by = c("year", geo_col, "element", "item_cbs_code", "unit")
+    (total_col) := sum(value, na.rm = TRUE),
+    by = c("year", "polity_code", "element", "item_cbs_code", "unit")
   ]
+  data.table::set(
+    dt,
+    j = "country_share",
+    value = dt[["value"]] / dt[[total_col]]
+  )
+  dt[, (total_col) := NULL]
 
   # Extend year range to cover CBS years, then re-complete
   all_years <- sort(unique(c(dt$year, cbs_years)))
@@ -1128,26 +1194,17 @@ build_detailed_trade <- function(
 # the year, so this is not a year-free territorial join.
 .scope_to_cbs_cells <- function(dt, cbs_cells) {
   covered <- data.table::copy(cbs_cells)[, covered := TRUE]
-  geo_col <- .geo_key_col(dt)
-  if (identical(geo_col, "polity_code")) {
-    dt[, `:=`(
-      polity_code = as.character(polity_code),
-      item_cbs_code = as.integer(item_cbs_code)
-    )]
-    dt <- covered[dt, on = c("year", "polity_code", "item_cbs_code", "element")]
-  } else {
-    dt[, `:=`(
-      area_code = as.integer(area_code),
-      item_cbs_code = as.integer(item_cbs_code)
-    )]
-    dt <- covered[dt, on = c("year", "area_code", "item_cbs_code", "element")]
-  }
+  dt[, `:=`(
+    polity_code = as.character(polity_code),
+    item_cbs_code = as.integer(item_cbs_code)
+  )]
+  dt <- covered[dt, on = c("year", "polity_code", "item_cbs_code", "element")]
   dt <- dt[source_country_share == "Original" | !is.na(covered)]
   dt[, covered := NULL]
   dt
 }
 
-# The (year, area_code, item_cbs_code, element) cells in which CBS reports a
+# The (year, polity_code, item_cbs_code, element) cells in which CBS reports a
 # non-missing, non-zero import or export flow: the cells an extended share is
 # kept in under `method_time_coverage = "cbs_cells"` (whep#232). A zero is not
 # coverage: a share of a zero total partitions nothing, and a CBS that
@@ -1165,28 +1222,65 @@ build_detailed_trade <- function(
 }
 
 .covered_cbs_cells <- function(flows) {
-  flows <- flows[!is.na(value) & value != 0]
-  geo_col <- .geo_key_col(flows)
-  unique(flows[, c("year", geo_col, "item_cbs_code", "element"), with = FALSE])
+  flows <- flows[!is.na(value) & value != 0 & !is.na(polity_code)]
+  unique(flows[, c("year", "polity_code", "item_cbs_code", "element")])
 }
 
-# One row per reported CBS import/export flow, keyed by year, area, item and
+# Boundary-1 CBS territorial normaliser: resolve legacy numeric CBS inputs once
+# onto native `polity_code` so downstream coverage scoping stays pure.
+.resolve_cbs_polity_code <- function(cbs) {
+  if (.has_populated_polity_key(cbs, "polity_code")) {
+    return(cbs)
+  }
+  if (.has_populated_polity_key(cbs, "reporting_polity_code")) {
+    data.table::set(
+      cbs,
+      j = "polity_code",
+      value = as.character(cbs[["reporting_polity_code"]])
+    )
+    return(cbs)
+  }
+  code_col <- if ("polity_area_code" %in% names(cbs)) {
+    "polity_area_code"
+  } else {
+    "area_code"
+  }
+  key_dt <- data.table::data.table(
+    ..whep_code = cbs[[code_col]],
+    year = cbs[["year"]]
+  )
+  resolved <- .add_polity_columns_dt(
+    key_dt,
+    code_col = "..whep_code",
+    year_col = "year",
+    include_unmapped = FALSE
+  )
+  data.table::set(
+    cbs,
+    j = "polity_code",
+    value = as.character(resolved[["polity_code"]])
+  )
+  cbs
+}
+
+# One row per reported CBS import/export flow, keyed by year, polity, item and
 # element. Wide format (import/export as columns) keeps the non-missing
 # values; long format (an element column) keeps every import/export row.
 .cbs_flow_cells <- function(cbs) {
-  cbs <- data.table::as.data.table(cbs)
+  cbs <- data.table::setDT(as.list(cbs))
   data.table::setnames(cbs, tolower)
-  # The trade side is aggregated onto the polity bucket, so coverage is keyed
-  # on it too when the CBS carries it; `area_code` there is provenance, and
-  # e.g. Sudan's 276 folds into bucket 206.
-  if ("polity_area_code" %in% names(cbs)) {
-    cbs[, area_code := polity_area_code]
-  }
-  geo_col <- .geo_key_col(cbs)
-  keys <- c("year", geo_col, "item_cbs_code")
   flows <- intersect(c("import", "export"), names(cbs))
+  if (length(flows) == 0L && !"element" %in% names(cbs)) {
+    cli::cli_abort(
+      "CBS must have either {.field import}/{.field export} columns (wide
+       format) or an {.field element} column (long format)."
+    )
+  }
 
-  if (length(flows) > 0) {
+  cbs <- .resolve_cbs_polity_code(cbs)
+  keys <- c("year", "polity_code", "item_cbs_code")
+
+  if (length(flows) > 0L) {
     cells <- data.table::melt(
       cbs[, c(keys, flows), with = FALSE],
       id.vars = keys,
@@ -1196,7 +1290,7 @@ build_detailed_trade <- function(
       variable.factor = FALSE,
       na.rm = TRUE
     )
-  } else if ("element" %in% names(cbs)) {
+  } else {
     if (!"value" %in% names(cbs)) {
       cbs[, value := NA_real_]
     }
@@ -1205,25 +1299,12 @@ build_detailed_trade <- function(
       c(keys, "element", "value"),
       with = FALSE
     ]
-  } else {
-    cli::cli_abort(
-      "CBS must have either {.field import}/{.field export} columns (wide
-       format) or an {.field element} column (long format)."
-    )
   }
-  if (identical(geo_col, "polity_code")) {
-    cells[, `:=`(
-      year = as.integer(year),
-      polity_code = as.character(polity_code),
-      item_cbs_code = as.integer(item_cbs_code)
-    )]
-  } else {
-    cells[, `:=`(
-      year = as.integer(year),
-      area_code = as.integer(area_code),
-      item_cbs_code = as.integer(item_cbs_code)
-    )]
-  }
+  cells[, `:=`(
+    year = as.integer(year),
+    polity_code = as.character(polity_code),
+    item_cbs_code = as.integer(item_cbs_code)
+  )]
   cells
 }
 
