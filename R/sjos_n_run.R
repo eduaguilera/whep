@@ -776,11 +776,8 @@
     texts[marked],
     regexec(.sjr_uniform_pattern(), texts[marked])
   )
-  field <- \(i) {
-    purrr::map_chr(parsed, \(m) if (length(m) == 4L) m[[i]] else NA)
-  }
-  n_t <- suppressWarnings(as.numeric(field(3L)))
-  crops <- suppressWarnings(as.integer(field(2L)))
+  n_t <- suppressWarnings(as.numeric(.sjr_match_field(parsed, 3L)))
+  crops <- suppressWarnings(as.integer(.sjr_match_field(parsed, 2L)))
   classes <- grid$classes[marked]
   unread <- is.na(n_t) | is.na(crops) | is.na(classes) | classes != "warning"
   if (any(unread)) {
@@ -797,32 +794,37 @@
   tibble::tibble(n_t = n_t, crops = crops)
 }
 
+.sjr_match_field <- function(parsed, index) {
+  purrr::map_chr(parsed, \(m) {
+    if (length(m) == 4L) m[[index]] else NA_character_
+  })
+}
+
 # The conditions the grid balance raised in one year's report, with whether
 # their capture is complete and, when not, why. The report is the record the
 # balance run writes per year: `resolution`, `stages` (one record per stage,
 # each with its `warnings` count and captured `conditions`) and
 # `second_resolution_conditions`.
 .sjr_grid_conditions <- function(report, year) {
-  incomplete <- \(note, conditions = list()) {
-    c(.sjr_condition_text(conditions), list(complete = FALSE, note = note))
-  }
   if (is.null(report)) {
-    return(incomplete("no driver report for the year"))
+    return(.sjr_incomplete_conditions("no driver report for the year"))
   }
   .sjr_check_report_layout(report, year)
   if (!identical(report$resolution, "grid")) {
     conditions <- report$second_resolution_conditions$grid
     if (is.null(conditions)) {
-      return(incomplete("the driver report holds no grid conditions"))
+      return(.sjr_incomplete_conditions(
+        "the driver report holds no grid conditions"
+      ))
     }
-    return(incomplete(
+    return(.sjr_incomplete_conditions(
       "grid built as the second resolution; its warnings are not counted",
       conditions
     ))
   }
   stages <- report$stages
   if (length(stages) == 0L) {
-    return(incomplete("the driver report records no stages"))
+    return(.sjr_incomplete_conditions("the driver report records no stages"))
   }
   conditions <- purrr::list_flatten(purrr::map(stages, \(s) {
     s$conditions %||% list()
@@ -832,7 +834,7 @@
     uncounted <- purrr::map_chr(stages[!counted], \(s) {
       as.character(s$input %||% "?")
     })
-    return(incomplete(
+    return(.sjr_incomplete_conditions(
       paste(
         "warnings counted but not captured in stage",
         paste(uncounted, collapse = ", ")
@@ -844,6 +846,10 @@
     .sjr_condition_text(conditions),
     list(complete = TRUE, note = NA_character_)
   )
+}
+
+.sjr_incomplete_conditions <- function(note, conditions = list()) {
+  c(.sjr_condition_text(conditions), list(complete = FALSE, note = note))
 }
 
 # A stage's capture is complete when its `warnings` count equals the number of
@@ -858,32 +864,35 @@
 # The message and class of each captured condition; a field that is missing
 # or not one string is NA (an empty message).
 .sjr_condition_text <- function(conditions) {
-  text <- \(cnd, field) {
-    value <- if (is.list(cnd)) cnd[[field]] else NULL
-    if (rlang::is_string(value)) value else NA_character_
-  }
   list(
     messages = dplyr::coalesce(
-      purrr::map_chr(conditions, \(cnd) text(cnd, "message")),
+      purrr::map_chr(conditions, \(cnd) .sjr_condition_field(cnd, "message")),
       ""
     ),
-    classes = purrr::map_chr(conditions, \(cnd) text(cnd, "class"))
+    classes = purrr::map_chr(
+      conditions,
+      \(cnd) .sjr_condition_field(cnd, "class")
+    )
   )
+}
+
+.sjr_condition_field <- function(cnd, field) {
+  value <- if (is.list(cnd)) cnd[[field]] else NULL
+  if (rlang::is_string(value)) value else NA_character_
 }
 
 # The layout the balance run writes per year. Anything else -- a bare list of
 # stage records among them -- aborts rather than reading as "no report".
 .sjr_check_report_layout <- function(report, year) {
   keys <- c("resolution", "stages", "second_resolution_conditions")
-  record <- \(x) is.list(x) && length(x) > 0L && !is.null(names(x))
   same_year <- is.null(report$year) ||
     identical(as.integer(report$year), as.integer(year))
-  ok <- record(report) &&
+  ok <- .sjr_is_record(report) &&
     all(keys %in% names(report)) &&
     rlang::is_string(report$resolution) &&
     is.list(report$stages) &&
     is.null(names(report$stages)) &&
-    all(purrr::map_lgl(report$stages, record)) &&
+    all(purrr::map_lgl(report$stages, .sjr_is_record)) &&
     is.list(report$second_resolution_conditions) &&
     same_year
   if (!ok) {
@@ -897,6 +906,10 @@
     )
   }
   invisible(report)
+}
+
+.sjr_is_record <- function(x) {
+  is.list(x) && length(x) > 0L && !is.null(names(x))
 }
 
 # Every identity the year's tables must satisfy before any of them is written.
@@ -991,23 +1004,20 @@
   population_differs <- !(is.na(paired$band) & is.na(paired$country)) &
     !dplyr::coalesce(paired$band == paired$country, FALSE)
   scale <- tolerance * pmax(1, band$population)
-  off <- \(people, prevalence) {
-    !is.na(people) &
-      !dplyr::coalesce(
-        abs(people - prevalence * band$population) <= scale,
-        FALSE
-      )
-  }
   excess <- band$people_under + band$people_over - band$population
   breaches <- c(
     population_differs = sum(population_differs),
-    people_under_off = sum(off(
+    people_under_off = sum(.sjr_headcount_off(
       band$people_under,
-      band$prevalence_protein_deficit
+      band$prevalence_protein_deficit,
+      band$population,
+      scale
     )),
-    people_over_off = sum(off(
+    people_over_off = sum(.sjr_headcount_off(
       band$people_over,
-      band$prevalence_protein_excess
+      band$prevalence_protein_excess,
+      band$population,
+      scale
     )),
     tails_exceed_population = sum(excess > scale, na.rm = TRUE)
   )
@@ -1034,6 +1044,14 @@
       is.na(band$people_under) | is.na(band$people_over)
     )
   )
+}
+
+.sjr_headcount_off <- function(people, prevalence, population, scale) {
+  !is.na(people) &
+    !dplyr::coalesce(
+      abs(people - prevalence * population) <= scale,
+      FALSE
+    )
 }
 
 # ---- Writing ---------------------------------------------------------------

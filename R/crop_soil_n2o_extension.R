@@ -609,9 +609,12 @@ build_crop_soil_n2o_extension <- function(
 # map to bucket 999, which no crop-share key uses, so their national N would be
 # summed into a bucket the inner join then discards (whep#716).
 .n_country_to_polity <- function(totals, value_col) {
-  bridge <- .polity_crosswalk() |>
-    as.data.frame() |>
-    tibble::as_tibble() |>
+  cw <- .polity_crosswalk()
+  bridge <- tibble::tibble(
+    area_code = cw$area_code,
+    polity_code = cw$polity_code,
+    polity_area_code = cw$polity_area_code
+  ) |>
     dplyr::filter(!is.na(.data$area_code), !is.na(.data$polity_code)) |>
     dplyr::distinct(
       area_code = as.integer(.data$area_code),

@@ -151,24 +151,10 @@ build_sjos_n_footprint <- function(
 # rule without changing the generic engine's contract or dropping negative
 # crop contributions.
 .sjos_fp_trace_signed <- function(extension, io, years) {
-  trace_part <- function(sign) {
-    part <- dplyr::mutate(
-      extension,
-      impact_u = pmax(sign * .data$impact_u, 0)
-    ) |>
-      dplyr::filter(.data$impact_u > 0)
-    if (nrow(part) == 0L) {
-      return(NULL)
-    }
-    build_footprint(
-      part,
-      years = years,
-      io = io,
-      value_col = "impact_u"
-    ) |>
-      dplyr::mutate(value = sign * .data$value)
-  }
-  flows <- dplyr::bind_rows(trace_part(1), trace_part(-1))
+  flows <- dplyr::bind_rows(
+    .sjos_fp_trace_part(extension, io, years, 1),
+    .sjos_fp_trace_part(extension, io, years, -1)
+  )
   key <- setdiff(names(flows), "value")
   dplyr::summarise(
     flows,
@@ -176,6 +162,24 @@ build_sjos_n_footprint <- function(
     .by = dplyr::all_of(key)
   ) |>
     dplyr::filter(.data$value != 0)
+}
+
+.sjos_fp_trace_part <- function(extension, io, years, sign) {
+  part <- dplyr::mutate(
+    extension,
+    impact_u = pmax(sign * .data$impact_u, 0)
+  ) |>
+    dplyr::filter(.data$impact_u > 0)
+  if (nrow(part) == 0L) {
+    return(NULL)
+  }
+  build_footprint(
+    part,
+    years = years,
+    io = io,
+    value_col = "impact_u"
+  ) |>
+    dplyr::mutate(value = sign * .data$value)
 }
 
 # Boundary-1 territorial key normaliser for footprint flows: native IO/flow

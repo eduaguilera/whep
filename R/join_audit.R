@@ -259,11 +259,10 @@
 .grouping_key_cols <- function(e) {
   fname <- .call_name(e)
   nms <- names(e)
-  has <- function(a) !is.null(nms) && a %in% nms
-  if (fname %in% .dot_by_verbs() && has(".by")) {
+  if (fname %in% .dot_by_verbs() && ".by" %in% nms) {
     return(.static_key_cols(e[[which(nms == ".by")[1L]]]))
   }
-  if (identical(fname, "[") && (has("by") || has("keyby"))) {
+  if (identical(fname, "[") && any(c("by", "keyby") %in% nms)) {
     return(.static_key_cols(e[[which(nms %in% c("by", "keyby"))[1L]]]))
   }
   if (fname %in% .positional_group_verbs()) {

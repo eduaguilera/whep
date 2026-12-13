@@ -84,7 +84,7 @@ download_fabio_file <- function(file) {
 invisible(vapply(fabio_files, download_fabio_file, character(1)))
 
 # The EU aggregate used to be a 28-element ISO3 literal here. It is derived
-# now, from the published `regions_full$EU27` flag plus the one membership fact
+# now, from the published `polity_regions$eu27` flag plus the one membership fact
 # no published table in this package states (`GBR`); see `R/eu_aggregate.R` for
 # what each basis means and why the default carries the dissolved predecessors.
 #
