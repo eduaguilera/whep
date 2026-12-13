@@ -1165,3 +1165,108 @@ testthat::test_that("build_detailed_trade rejects an unknown head method", {
     class = "rlang_error"
   )
 })
+
+# Edge-case and non-mutation regression tests ----------------------------------
+
+testthat::test_that("build_detailed_trade does not mutate caller raw_trade", {
+  raw <- .fake_bilateral_trade()
+  orig_names <- names(raw)
+  orig_elements <- raw$Element
+
+  build_detailed_trade(raw_trade = raw)
+
+  testthat::expect_identical(names(raw), orig_names)
+  testthat::expect_identical(raw$Element, orig_elements)
+})
+
+testthat::test_that("element standardisation handles custom, NA, empty values", {
+  testthat::expect_identical(
+    whep:::.standardise_trade_element(character(0)),
+    character(0)
+  )
+  testthat::expect_identical(
+    whep:::.standardise_trade_element(
+      c(
+        "Import Quantity",
+        "Import",
+        "Export Quantity",
+        "Export",
+        "Re-Export",
+        "RE-EXPORT",
+        NA_character_
+      )
+    ),
+    c(
+      "import",
+      "import",
+      "export",
+      "export",
+      "re-export",
+      "re-export",
+      NA_character_
+    )
+  )
+})
+
+testthat::test_that("self-trade with unhandled unit and NA codes are dropped", {
+  raw <- data.table::data.table(
+    `Reporter Country Code` = c(2L, 2L, NA_integer_, 2L),
+    `Partner Country Code` = c(2L, 9L, 9L, NA_integer_),
+    `Item Code` = c(1181L, 15L, 15L, 15L),
+    Element = rep("Import Quantity", 4),
+    Year = rep(2020L, 4),
+    Unit = c("No", "tonnes", "tonnes", "tonnes"),
+    Value = c(5, 100, 200, 300)
+  )
+
+  # Self-trade row carries unit "No" but is dropped before unit validation.
+  result <- testthat::expect_no_warning(build_detailed_trade(raw_trade = raw))
+
+  testthat::expect_equal(nrow(result), 1L)
+  testthat::expect_equal(result$area_code, 2L)
+  testthat::expect_equal(result$area_code_partner, 9L)
+  testthat::expect_equal(result$value, 100)
+})
+
+testthat::test_that("unused FAOSTAT columns alongside Item Code are ignored", {
+  raw <- .fake_bilateral_trade()
+  raw[, `:=`(
+    `Reporter Countries` = "Country A",
+    `Partner Countries` = "Country B",
+    Item = "Wheat",
+    Flag = "A"
+  )]
+
+  res_extra <- build_detailed_trade(raw_trade = raw)
+  res_min <- build_detailed_trade(raw_trade = .fake_bilateral_trade())
+
+  testthat::expect_identical(res_extra, res_min)
+})
+
+testthat::test_that("empty raw_trade returns valid 0-row tibble schema", {
+  raw <- .fake_bilateral_trade()[0]
+  result <- testthat::expect_no_warning(build_detailed_trade(raw_trade = raw))
+
+  testthat::expect_s3_class(result, "tbl_df")
+  testthat::expect_equal(nrow(result), 0L)
+  testthat::expect_type(result$year, "integer")
+  testthat::expect_type(result$item_cbs_code, "double")
+  testthat::expect_type(result$value, "double")
+  testthat::expect_type(result$country_share, "double")
+})
+
+testthat::test_that("integer Value column yields numeric value after units", {
+  raw <- data.table::data.table(
+    `Reporter Country Code` = c(2L, 2L),
+    `Partner Country Code` = c(9L, 9L),
+    `Item Code` = c(15L, 1057L),
+    Element = c("Import Quantity", "Export Quantity"),
+    Year = c(2020L, 2020L),
+    Unit = c("tonnes", "1000 Head"),
+    Value = c(100L, 7L)
+  )
+
+  dt <- whep:::.read_and_clean_dtm(raw)
+  testthat::expect_type(dt$value, "double")
+  testthat::expect_equal(sort(dt$value), c(100, 7000))
+})
