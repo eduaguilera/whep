@@ -555,3 +555,62 @@ test_that("an open-ended or missing bound still resolves", {
   )
   expect_equal(whep:::.filter_country_grid_year(static, 2014), static)
 })
+
+test_that("missing-reporter guard and compartment helpers work on pure polity_code", {
+  fn <- whep:::.warn_grid_missing_reporters
+
+  # Static pure polity_code grid
+  national_static <- tibble::tribble(
+    ~polity_code,    ~harvested_area_ha,
+    "AAA-1900-2025", 100,
+    "BBB-1900-2025", 250
+  )
+  grid_static <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "AAA-1900-2025",
+    cell_area_frac = 1
+  )
+  w_static <- testthat::capture_warnings(
+    fn(national_static, grid_static, "harvested_area_ha", "ha")
+  )
+  expect_match(w_static, "1 polity in the national table", all = FALSE)
+  expect_match(w_static, "BBB-1900-2025", all = FALSE)
+  expect_match(w_static, "250 ha", all = FALSE)
+  expect_no_warning(
+    fn(national_static[1, ], grid_static, "harvested_area_ha", "ha")
+  )
+
+  # Year-aware pure polity_code grid (half-open intervals)
+  grid_dyn <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~start_year, ~end_year,
+    10.25, 50.25, "SUN-1945-1991", 1945L,       1991L
+  )
+  national_dyn <- tibble::tribble(
+    ~polity_code,    ~year, ~heads,
+    "SUN-1945-1991", 1990L, 1000,
+    "SUN-1945-1991", 1991L, 1500
+  )
+  w_dyn <- testthat::capture_warnings(
+    fn(national_dyn, grid_dyn, "heads", "head")
+  )
+  expect_match(w_dyn, "polity_code, year", all = FALSE)
+  expect_match(w_dyn, "SUN-1945-1991 in 1991", all = FALSE)
+  expect_match(w_dyn, "1500", all = FALSE)
+  expect_no_match(w_dyn, "1990")
+  expect_no_warning(fn(national_dyn[1, ], grid_dyn, "heads", "head"))
+
+  # .promote_reporting_polity promotes pure reporting_polity_code only
+  rep_only <- tibble::tibble(
+    reporting_polity_code = "AAA-1900-2025",
+    year = 2000L
+  )
+  promoted <- whep:::.promote_reporting_polity(rep_only)
+  expect_identical(promoted$polity_code, "AAA-1900-2025")
+  legacy <- tibble::tibble(
+    area_code = 1L,
+    reporting_polity_code = "ARM-1991-2025",
+    year = 2000L
+  )
+  expect_identical(whep:::.promote_reporting_polity(legacy), legacy)
+})

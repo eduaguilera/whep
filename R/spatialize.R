@@ -313,6 +313,8 @@ build_gridded_landuse <- function(
   country_grid,
   config = list()
 ) {
+  country_areas <- .promote_reporting_polity(country_areas)
+  country_grid <- .promote_reporting_polity(country_grid)
   .check_crop_polity_keys(country_areas, country_grid)
   native <- rlang::has_name(country_areas, "polity_code")
   if (native) {
@@ -484,6 +486,12 @@ build_gridded_landuse <- function(
   }
 
   if (native) {
+    if (data.table::is.data.table(result)) {
+      data.table::setDF(result)
+    }
+    if (data.table::is.data.table(breach)) {
+      data.table::setDF(breach)
+    }
     return(list(
       allocation = tibble::as_tibble(result),
       breach = tibble::as_tibble(breach)
@@ -710,7 +718,7 @@ build_gridded_landuse <- function(
            or drop the unit key from the national table."
     ))
   }
-  c("area_code", "level_polity_code", "item_prod_code")
+  c(.spatial_geo_key(country_areas), "level_polity_code", "item_prod_code")
 }
 
 #' Attach cropland to the static base grid and apply the LUH2 type split.
@@ -868,11 +876,16 @@ build_gridded_landuse <- function(
   )
   cells <- unique(units[, keep, with = FALSE])
   cells[, harvest_fraction := 0]
+  geo_key <- .spatial_geo_key(ca)
   wanted <- unique(data.table::as.data.table(ca)[,
-    c("area_code", "item_prod_code"),
+    c(geo_key, "item_prod_code"),
     with = FALSE
   ])
-  filled <- cells[wanted, on = "area_code", allow.cartesian = TRUE]
+  filled <- if (geo_key == "polity_code") {
+    cells[wanted, on = geo_key, allow.cartesian = TRUE]
+  } else {
+    cells[wanted, on = "area_code", allow.cartesian = TRUE]
+  }
   filled <- filled[!is.na(lon)]
   have <- unique(base_grid_cp[,
     c(cell_cols, "item_prod_code"),
@@ -926,12 +939,13 @@ build_gridded_landuse <- function(
     country_areas$irrigated_area_ha[over] -
       country_areas$harvested_area_ha[over]
   )]]
+  geo_key <- .spatial_geo_key(country_areas)
   cli::cli_abort(
     c(
       "{length(over)} {.arg country_areas} row{?s} have more irrigated than
        harvested area.",
-      x = "Worst: area_code {.val {country_areas$area_code[worst]}}, item
-           {.val {country_areas$item_prod_code[worst]}},
+      x = "Worst: {.field {geo_key}} {.val {country_areas[[geo_key]][worst]}},
+           item {.val {country_areas$item_prod_code[worst]}},
            {.val {country_areas$irrigated_area_ha[worst]}} irrigated of
            {.val {country_areas$harvested_area_ha[worst]}} harvested.",
       i = "Irrigated harvested area is part of harvested area. Cap it before
@@ -1097,10 +1111,11 @@ build_gridded_landuse <- function(
 # (whep#1367). The successors' areas are parts of the polity's, so the
 # polity's row is their sum. A table with no repeated key is returned as is.
 .sum_rekeyed_national <- function(country_areas) {
+  geo_key <- .spatial_geo_key(country_areas)
   unit_keyed <- rlang::has_name(country_areas, "level_polity_code")
   keys <- c(
     "year",
-    "area_code",
+    geo_key,
     if (unit_keyed) "level_polity_code",
     "item_prod_code"
   )
@@ -1108,17 +1123,10 @@ build_gridded_landuse <- function(
     return(country_areas)
   }
   values <- c("harvested_area_ha", "irrigated_area_ha")
-  if (unit_keyed) {
-    return(dplyr::summarise(
-      country_areas,
-      dplyr::across(dplyr::all_of(values), sum),
-      .by = c(year, area_code, level_polity_code, item_prod_code)
-    ))
-  }
   dplyr::summarise(
     country_areas,
     dplyr::across(dplyr::all_of(values), sum),
-    .by = c(year, area_code, item_prod_code)
+    .by = dplyr::all_of(keys)
   )
 }
 
@@ -1313,7 +1321,7 @@ build_gridded_landuse <- function(
   ) {
     return(NULL)
   }
-  unit_cols <- c("area_code", "level_polity_code")
+  unit_cols <- c(.spatial_geo_key(base), "level_polity_code")
   land <- base[,
     list(
       unit_rf_land = sum((cropland_ha - irrigated_ha) * cell_area_frac),
@@ -1986,7 +1994,8 @@ build_gridded_landuse <- function(
 # is a sum of non-negative terms, exactly zero only if every term is zero, so
 # `> 0` is a sound test on that shape -- it is a sum, not a difference.
 .country_mean_yield <- function(cell_yields) {
-  needed <- c("area_code", "item_prod_code", "yield_t_ha", "harvest_fraction")
+  geo_key <- .spatial_geo_key(cell_yields)
+  needed <- c(geo_key, "item_prod_code", "yield_t_ha", "harvest_fraction")
   absent_cols <- needed[!rlang::has_name(cell_yields, needed)]
   if (length(absent_cols) > 0L) {
     cli::cli_abort(
@@ -1995,14 +2004,28 @@ build_gridded_landuse <- function(
     )
   }
   .warn_patternless_yield_cells(cell_yields)
-  cell_yields |>
-    dplyr::mutate(weight = dplyr::coalesce(.data$harvest_fraction, 0)) |>
+  weighted <- dplyr::mutate(
+    cell_yields,
+    weight = dplyr::coalesce(.data$harvest_fraction, 0)
+  )
+  grouped <- if (geo_key == "polity_code") {
     dplyr::summarise(
+      weighted,
+      weight_total = sum(.data$weight, na.rm = TRUE),
+      weighted_yield = sum(.data$yield_t_ha * .data$weight, na.rm = TRUE),
+      unweighted_yield = mean(.data$yield_t_ha, na.rm = TRUE),
+      .by = dplyr::all_of(c(geo_key, "item_prod_code"))
+    )
+  } else {
+    dplyr::summarise(
+      weighted,
       weight_total = sum(.data$weight, na.rm = TRUE),
       weighted_yield = sum(.data$yield_t_ha * .data$weight, na.rm = TRUE),
       unweighted_yield = mean(.data$yield_t_ha, na.rm = TRUE),
       .by = c("area_code", "item_prod_code")
-    ) |>
+    )
+  }
+  grouped |>
     dplyr::mutate(
       country_mean = dplyr::if_else(
         .data$weight_total > 0,
@@ -2010,7 +2033,11 @@ build_gridded_landuse <- function(
         .data$unweighted_yield
       )
     ) |>
-    dplyr::select("area_code", "item_prod_code", "country_mean") |>
+    dplyr::select(dplyr::all_of(c(
+      geo_key,
+      "item_prod_code",
+      "country_mean"
+    ))) |>
     dplyr::filter(.data$country_mean > 0)
 }
 

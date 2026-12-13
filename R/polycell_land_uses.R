@@ -181,6 +181,7 @@ build_polycell_land_uses <- function(
   support |>
     dplyr::select(dplyr::any_of(unique(keep))) |>
     .plu_filter_years(years) |>
+    .ensure_polity_key() |>
     .plu_check_support_key() |>
     .plu_check_land_area()
 }
@@ -293,12 +294,11 @@ build_polycell_land_uses <- function(
 # LUH2 measured against itself, not evidence about LUH2.
 .plu_cropland_level <- function(cropland, meadows, years) {
   cropland <- cropland %||% get_arable_permanent_land(years = years)
-  .plu_check_cols(
-    cropland,
-    c("area_code", "year", "cropland_ha", "source"),
-    "data$cropland_level"
-  )
   cropland |>
+    .plu_normalize_polity(
+      c("year", "cropland_ha", "source"),
+      "data$cropland_level"
+    ) |>
     # Scoped here and not only in the reader call, because an INJECTED level
     # table arrives at its own span. The anchoring join keys on `year` and so
     # ignores the surplus rows, but `.plu_warn_unplaced_levels()` does not: left
@@ -307,7 +307,7 @@ build_polycell_land_uses <- function(
     # is scoped after its backcast.
     .plu_filter_years(years) |>
     dplyr::transmute(
-      area_code = as.integer(.data$area_code),
+      polity_code = as.character(.data$polity_code),
       year = as.integer(.data$year),
       land_use = "cropland",
       level_ha = as.numeric(.data$cropland_ha),
@@ -330,7 +330,7 @@ build_polycell_land_uses <- function(
     return(dplyr::mutate(cropland, pattern_class = .data$land_use))
   }
   cropland |>
-    dplyr::left_join(meadows, by = c("area_code", "year")) |>
+    dplyr::left_join(meadows, by = c("polity_code", "year")) |>
     dplyr::mutate(
       meadow_ha = pmin(
         dplyr::coalesce(.data$meadow_ha, 0),
@@ -366,17 +366,17 @@ build_polycell_land_uses <- function(
   if (is.null(meadows) || nrow(meadows) == 0L) {
     return(NULL)
   }
-  .plu_check_cols(meadows, c("area_code", "year", "meadow_ha"), "meadows")
   meadows |>
+    .plu_normalize_polity(c("year", "meadow_ha"), "meadows") |>
     dplyr::transmute(
-      area_code = as.integer(.data$area_code),
+      polity_code = as.character(.data$polity_code),
       year = as.integer(.data$year),
       meadow_ha = as.numeric(.data$meadow_ha)
     ) |>
     dplyr::filter(!is.na(.data$meadow_ha)) |>
     dplyr::summarise(
       meadow_ha = sum(.data$meadow_ha),
-      .by = c("area_code", "year")
+      .by = c("polity_code", "year")
     )
 }
 
@@ -397,7 +397,7 @@ build_polycell_land_uses <- function(
         dplyr::filter(.data$land_use == "grassland") |>
         dplyr::summarise(
           level_ha = sum(.data$pattern_ha, na.rm = TRUE),
-          .by = c("area_code", "year", "land_use")
+          .by = c("polity_code", "year", "land_use")
         ) |>
         dplyr::mutate(level_source = "luh2", pattern_class = "grassland")
     )
@@ -406,29 +406,25 @@ build_polycell_land_uses <- function(
   # (whep#759), which is a different class definition, not a different source.
   grassland <- grassland %||%
     build_grassland_land_extension(source = "faostat_pasture")
-  .plu_check_cols(
-    grassland,
-    c("area_code", "year", "impact_u"),
-    "data$grassland_level"
-  )
   grassland |>
+    .plu_normalize_polity(c("year", "impact_u"), "data$grassland_level") |>
     .plu_grassland_statistical() |>
     .plu_bind_pasture_backcast(built_years, luh2_grassland) |>
     .plu_filter_years(years) |>
     dplyr::mutate(pattern_class = "grassland")
 }
 
-# `impact_u` summed over (area_code, year) is FAO item 6655 itself: verified
+# `impact_u` summed over (polity_code, year) is FAO item 6655 itself: verified
 # 2026-08-11 at a median ratio of 1.0000 over 204 matched areas, with no area
 # differing by more than 1%.
 .plu_grassland_statistical <- function(grassland) {
   grassland |>
     dplyr::summarise(
       level_ha = sum(.data$impact_u, na.rm = TRUE),
-      .by = c("area_code", "year")
+      .by = c("polity_code", "year")
     ) |>
     dplyr::transmute(
-      area_code = as.integer(.data$area_code),
+      polity_code = as.character(.data$polity_code),
       year = as.integer(.data$year),
       land_use = "grassland",
       level_ha = .data$level_ha,
@@ -455,6 +451,9 @@ build_polycell_land_uses <- function(
   if (is.null(luh2)) {
     return(grassland)
   }
+  if (rlang::has_name(grassland, "polity_code")) {
+    return(.plu_backcast_polity(grassland, luh2, anchor_year))
+  }
   anchor <- grassland |>
     dplyr::filter(.data$year == anchor_year, .data$level_ha > 0) |>
     dplyr::select("area_code", fao_1961 = "level_ha")
@@ -474,6 +473,56 @@ build_polycell_land_uses <- function(
     dplyr::inner_join(anchor, by = "area_code") |>
     dplyr::transmute(
       .data$area_code,
+      .data$year,
+      land_use = "grassland",
+      level_ha = .data$fao_1961 * .data$luh2_ha / .data$luh2_1961,
+      level_source = "luh2_backcast_pasture"
+    ) |>
+    dplyr::filter(is.finite(.data$level_ha), .data$level_ha > 0)
+
+  dplyr::bind_rows(grassland, pre)
+}
+
+.plu_backcast_polity <- function(grassland, luh2, anchor_year) {
+  luh2 <- luh2 |>
+    .plu_normalize_polity(c("year", "luh2_ha"), "luh2_grassland") |>
+    dplyr::transmute(
+      polity_code = as.character(.data$polity_code),
+      year = as.integer(.data$year),
+      luh2_ha = as.numeric(.data$luh2_ha)
+    ) |>
+    dplyr::summarise(
+      luh2_ha = sum(.data$luh2_ha, na.rm = TRUE),
+      .by = c("polity_code", "year")
+    )
+  anchor <- grassland |>
+    dplyr::filter(.data$year == anchor_year, .data$level_ha > 0) |>
+    dplyr::transmute(
+      polity_code = as.character(.data$polity_code),
+      year = as.integer(.data$year),
+      fao_1961 = .data$level_ha
+    )
+  luh2_anchor <- luh2 |>
+    dplyr::filter(.data$year == anchor_year, .data$luh2_ha > 0) |>
+    dplyr::transmute(
+      polity_code = .data$polity_code,
+      year = .data$year,
+      luh2_1961 = .data$luh2_ha
+    )
+  anchors <- dplyr::inner_join(
+    anchor,
+    luh2_anchor,
+    by = c("polity_code", "year")
+  )
+  pre <- luh2 |>
+    dplyr::filter(.data$year < anchor_year) |>
+    dplyr::mutate(anchor_year = anchor_year) |>
+    dplyr::inner_join(
+      anchors,
+      by = c("polity_code", "anchor_year" = "year")
+    ) |>
+    dplyr::transmute(
+      .data$polity_code,
       .data$year,
       land_use = "grassland",
       level_ha = .data$fao_1961 * .data$luh2_ha / .data$luh2_1961,
@@ -512,7 +561,7 @@ build_polycell_land_uses <- function(
   dup <- levels |>
     dplyr::summarise(
       n = dplyr::n(),
-      .by = c("area_code", "year", "land_use", "pattern_class")
+      .by = c("polity_code", "year", "land_use", "pattern_class")
     ) |>
     dplyr::filter(.data$n > 1L)
   if (nrow(dup) == 0L) {
@@ -520,9 +569,9 @@ build_polycell_land_uses <- function(
   }
   cli::cli_abort(c(
     "{nrow(dup)} statistical level{?s} {?is/are} duplicated.",
-    i = "First: {.field {dup$land_use[1]}} for area {.val {dup$area_code[1]}}
-         in {.val {dup$year[1]}}, {dup$n[1]} rows.",
-    i = "One class-country-year carries one level."
+    i = "First: {.field {dup$land_use[1]}} for polity
+         {.val {dup$polity_code[1]}} in {.val {dup$year[1]}}, {dup$n[1]} rows.",
+    i = "One class-polity-year carries one level."
   ))
 }
 
@@ -534,11 +583,11 @@ build_polycell_land_uses <- function(
   pattern |>
     dplyr::mutate(
       pattern_national_ha = sum(.data$pattern_ha, na.rm = TRUE),
-      .by = c("area_code", "year", "land_use")
+      .by = c("polity_code", "year", "land_use")
     ) |>
     dplyr::left_join(
       levels,
-      by = c("area_code", "year", "land_use" = "pattern_class"),
+      by = c("polity_code", "year", "land_use" = "pattern_class"),
       relationship = "many-to-many",
       suffix = c("", "_level")
     ) |>
@@ -554,26 +603,31 @@ build_polycell_land_uses <- function(
 # row. area_ha and the disagreement are additive; the labels are identical
 # across the components because they come from the same statistical level.
 .plu_collapse_split_levels <- function(x) {
+  group_cols <- intersect(
+    c(
+      "polycell_id",
+      "lon",
+      "lat",
+      "polity_code",
+      "area_code",
+      "year",
+      "land_use",
+      "area_source",
+      "level_source",
+      "pattern_source",
+      "allocation_status",
+      "coverage_status",
+      .plu_polity_cols()
+    ),
+    names(x)
+  )
   x |>
     dplyr::summarise(
       area_ha = sum(.data$area_ha),
       statistical_pattern_disagreement_ha = sum(
         .data$statistical_pattern_disagreement_ha
       ),
-      .by = c(
-        "polycell_id",
-        "lon",
-        "lat",
-        "polity_code",
-        "area_code",
-        "year",
-        "land_use",
-        "area_source",
-        "level_source",
-        "pattern_source",
-        "allocation_status",
-        "coverage_status"
-      )
+      .by = dplyr::all_of(group_cols)
     )
 }
 
@@ -613,14 +667,14 @@ build_polycell_land_uses <- function(
   placed <- pattern |>
     dplyr::summarise(
       pattern_national_ha = sum(.data$pattern_ha, na.rm = TRUE),
-      .by = c("area_code", "year", "land_use")
+      .by = c("polity_code", "year", "land_use")
     ) |>
     dplyr::filter(.data$pattern_national_ha > 0)
   unplaced <- levels |>
     dplyr::filter(.data$level_ha > 0) |>
     dplyr::anti_join(
       placed,
-      by = c("area_code", "year", "pattern_class" = "land_use")
+      by = c("polity_code", "year", "pattern_class" = "land_use")
     )
   if (nrow(unplaced) == 0L) {
     return(invisible(NULL))
@@ -860,7 +914,7 @@ build_polycell_land_uses <- function(
       "polycell_id",
       "year",
       "land_use",
-      "area_code",
+      "polity_code",
       "lon",
       "lat",
       "donated_ha"
@@ -892,7 +946,7 @@ build_polycell_land_uses <- function(
     dplyr::select(
       "polycell_id",
       "year",
-      "area_code",
+      "polity_code",
       "lon",
       "lat",
       "free_nonforest",
@@ -963,9 +1017,9 @@ build_polycell_land_uses <- function(
 .plu_reachable_capacity <- function(free, left, slots) {
   reachable <- free |>
     dplyr::filter(.data$free_nonforest + .data$free_forest > 1e-9) |>
-    dplyr::select("polycell_id", "year", "area_code") |>
+    dplyr::select("polycell_id", "year", "polity_code") |>
     dplyr::inner_join(slots, by = c("polycell_id", "year")) |>
-    dplyr::semi_join(left, by = c("area_code", "year", "land_use")) |>
+    dplyr::semi_join(left, by = c("polity_code", "year", "land_use")) |>
     dplyr::distinct(.data$polycell_id, .data$year)
   dplyr::semi_join(free, reachable, by = c("polycell_id", "year"))
 }
@@ -1131,7 +1185,7 @@ build_polycell_land_uses <- function(
           t_lon = "lon",
           t_lat = "lat"
         ),
-      by = c("area_code", "year", "t_lon", "t_lat"),
+      by = c("polity_code", "year", "t_lon", "t_lat"),
       relationship = "many-to-many"
     ) |>
     # A receiver only counts for the donor's class if it HAS that class: the
@@ -1275,7 +1329,16 @@ build_polycell_land_uses <- function(
       year = as.integer(.data$year),
       meadow_ha = as.numeric(.data$value) * 1000
     ) |>
-    .plu_filter_years(years)
+    .plu_filter_years(years) |>
+    .ensure_polity_key() |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
+    dplyr::select("polity_code", "year", "meadow_ha")
+}
+
+.plu_normalize_polity <- function(df, required_cols, arg) {
+  .plu_check_cols(df, required_cols, arg)
+  .ensure_polity_key(df) |>
+    dplyr::filter(!is.na(.data$polity_code))
 }
 
 .plu_check_landuse_labels <- function(landuse, item_code) {
