@@ -119,8 +119,9 @@ build_n_percapita <- function(
 # Sum the framing's fert_type terms to the country total anthropogenic reactive
 # nitrogen (tonnes N) per (year, polity_code), collapsing any finer grid key.
 .n_percapita_anthropogenic <- function(n_inputs, framing, params) {
+  entered <- .nb_enter_polity(n_inputs)
   fert_types <- .n_percapita_fert_types(framing)
-  totals <- n_inputs |>
+  totals <- entered$data |>
     dplyr::filter(.data$fert_type %in% fert_types) |>
     dplyr::summarise(
       n_input_t = .sum_if_any(.data$n_input_t),
@@ -142,7 +143,8 @@ build_n_percapita <- function(
     year = .data$year,
     polity_code = .data$polity_code,
     anthropogenic_n_t = .data$synthetic * ratio + .data$bnf
-  )
+  ) |>
+    .nb_exit_polity(entered)
 }
 
 # Divide the country total (converted tonnes N -> kg N) by population to give
@@ -151,8 +153,10 @@ build_n_percapita <- function(
 # and names them, because dropping them silently is what made an incomplete
 # denominator invisible (#543).
 .n_percapita_per_capita <- function(anthropogenic, population) {
+  anth_in <- .nb_enter_polity(anthropogenic)
+  pop_in <- .nb_enter_polity(population, legacy = FALSE)
   invalid <- dplyr::filter(
-    population,
+    pop_in$data,
     !is.finite(.data$population) | .data$population <= 0
   )
   if (nrow(invalid) > 0L) {
@@ -161,15 +165,15 @@ build_n_percapita <- function(
     )
   }
   .warn_missing_population(
-    anthropogenic,
-    population,
+    anth_in$data,
+    pop_in$data,
     "anthropogenic_n_t",
     "anthropogenic nitrogen",
     geo_col = "polity_code"
   )
-  out <- anthropogenic |>
+  out <- anth_in$data |>
     dplyr::inner_join(
-      dplyr::select(population, "year", "polity_code", "population"),
+      dplyr::select(pop_in$data, "year", "polity_code", "population"),
       by = c("year", "polity_code")
     ) |>
     dplyr::transmute(
@@ -183,7 +187,7 @@ build_n_percapita <- function(
   # per-capita total can only come from a defective input. Reported, not
   # clipped (#378).
   .warn_out_of_bounds(out$n_percapita_kg, "n_percapita_kg", lower = 0)
-  out
+  .nb_exit_polity(out, anth_in)
 }
 
 # Toy fixture for a runnable example: two countries' per-capita reactive N,

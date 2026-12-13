@@ -183,9 +183,11 @@
 # such polity-year with its tonnage: the mass stays, and the assumption is
 # visible on the row that carries it.
 .ni_split_applied <- function(totals, shares) {
-  joined <- totals |>
+  tot_in <- .nb_enter_polity(totals)
+  shr_in <- .nb_enter_polity(shares, legacy = FALSE)
+  joined <- tot_in$data |>
     dplyr::filter(.data$manure_applied_n_t > 0) |>
-    dplyr::left_join(shares, by = c("year", "polity_code"))
+    dplyr::left_join(shr_in$data, by = c("year", "polity_code"))
   .ni_warn_all_solid(dplyr::filter(joined, is.na(.data$solid_share)))
   solid <- dplyr::transmute(
     joined,
@@ -208,7 +210,8 @@
       n_t = .data$manure_applied_n_t * (1 - .data$solid_share),
       method_manure = "faostat"
     )
-  dplyr::bind_rows(solid, liquid)
+  dplyr::bind_rows(solid, liquid) |>
+    .nb_exit_polity(tot_in)
 }
 
 .ni_warn_all_solid <- function(unsplit) {
@@ -503,7 +506,8 @@
 # EF3PRP,CPP animals, R/excreta_species_mix.R) is summed alongside and kept as
 # the row's share.
 .ni_pasture_polity <- function(species) {
-  species |>
+  entered <- .nb_enter_polity(species)
+  entered$data |>
     .ni_faostat_cpp_n("pasture_n_t") |>
     dplyr::summarise(
       n_t = sum(.data$pasture_n_t),
@@ -518,12 +522,15 @@
       n_input_t = .data$n_t,
       .data$cpp_n_t
     ) |>
-    .ni_faostat_species_mix()
+    .ni_faostat_species_mix() |>
+    .nb_exit_polity(entered)
 }
 
 # build_gridded_livestock() over the balance's own cell partition
 # (`cell_polity`), running natively on `(polity_code, year)`.
 .ni_pasture_grid <- function(species, data) {
+  entered <- .nb_enter_polity(species)
+  species <- entered$data
   spatial <- data$livestock_spatial
   proxy <- dplyr::distinct(species, .data$species_group) |>
     dplyr::left_join(
@@ -566,7 +573,8 @@
       cpp_n_t = sum(.data$cpp_n_t),
       .by = c("lon", "lat", "polity_code", "year")
     ) |>
-    .ni_faostat_species_mix()
+    .ni_faostat_species_mix() |>
+    .nb_exit_polity(entered)
 }
 
 .ni_faostat_grid_polity <- function(cell_polity, years) {
