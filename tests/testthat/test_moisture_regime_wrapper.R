@@ -100,7 +100,14 @@ testthat::test_that("the output carries the documented columns", {
   # One row per cell, polity, balance item and regime with hectares.
   testthat::expect_identical(nrow(out), 6L)
   testthat::expect_identical(
-    anyDuplicated(out[c(whep:::.cmr_row_key(), "year")]),
+    anyDuplicated(out[c(
+      "lon",
+      "lat",
+      "area_code",
+      "item_cbs_code",
+      "water_regime",
+      "year"
+    )]),
     0L
   )
 })
@@ -496,11 +503,25 @@ testthat::test_that("pooling without WHEP hectares aborts", {
 
 testthat::test_that("a trailing window averages each year's own inputs", {
   d <- .cmw_data(1981:2010)
+  d$regime_areas <- d$regime_areas |>
+    dplyr::mutate(
+      polity_code = dplyr::if_else(
+        .data$area_code == 79L,
+        "DEU-1990-2025",
+        "CHE-1800-2025"
+      )
+    ) |>
+    dplyr::select(-"area_code")
   d$crop_depth$irrig_mm_irrigated[
     d$crop_depth$lpjml_crop == "maize" & d$crop_depth$year == 2010L
   ] <- 420
   out <- .cmw_build_irrig(years = 2010L, data = d)
-  maize <- .cmw_row(out, 9.25, 79L, 2514L)
+  maize <- out[
+    out$lon == 9.25 &
+      out$polity_code == "DEU-1990-2025" &
+      out$item_cbs_code == 2514L &
+      out$water_regime == "irrigated",
+  ]
   testthat::expect_equal(maize$irrig_mm, (29 * 120 + 420) / 30)
   testthat::expect_identical(
     maize$method_moisture_regime,
@@ -509,13 +530,22 @@ testthat::test_that("a trailing window averages each year's own inputs", {
 })
 
 testthat::test_that("irrigation averages the years the land was irrigated", {
-  # Maize is irrigated in A for polity 79 only in 1999-2010, 12 of the 30
-  # window years. Its LPJmL depth is the year less 1900 mm, and A's
+  # Maize is irrigated in A for polity DEU-1990-2025 only in 1999-2010, 12 of
+  # the 30 window years. Its LPJmL depth is the year less 1900 mm, and A's
   # precipitation rises 10 mm a year from 600 in 1981.
   d <- .cmw_data(1981:2010)
+  d$regime_areas <- d$regime_areas |>
+    dplyr::mutate(
+      polity_code = dplyr::if_else(
+        .data$area_code == 79L,
+        "DEU-1990-2025",
+        "CHE-1800-2025"
+      )
+    ) |>
+    dplyr::select(-"area_code")
   early <- d$regime_areas$year < 1999L &
     d$regime_areas$item_prod_code == 56L &
-    d$regime_areas$area_code == 79L
+    d$regime_areas$polity_code == "DEU-1990-2025"
   d$regime_areas$irrigated_ha[early] <- 0
   maize_depth <- d$crop_depth$lpjml_crop == "maize" &
     d$crop_depth$lon == 9.25
@@ -525,7 +555,12 @@ testthat::test_that("irrigation averages the years the land was irrigated", {
   d$climate$annual_precip_mm[in_a] <- 600 + 10 * (d$climate$year[in_a] - 1981)
 
   out <- .cmw_build_irrig(years = 2010L, data = d)
-  maize <- .cmw_row(out, 9.25, 79L, 2514L)
+  maize <- out[
+    out$lon == 9.25 &
+      out$polity_code == "DEU-1990-2025" &
+      out$item_cbs_code == 2514L &
+      out$water_regime == "irrigated",
+  ]
 
   # Irrigation: the mean of 1999-2010 alone, not a 30-year mean.
   testthat::expect_equal(maize$irrig_mm, mean(99:110))
@@ -539,8 +574,14 @@ testthat::test_that("irrigation averages the years the land was irrigated", {
   )
   testthat::expect_identical(maize$method_irrig_depth, "lpjml_airrig_stand")
   # Vegetables, irrigated every year, carry no count; nothing is unclassified.
+  veg <- out[
+    out$lon == 9.25 &
+      out$polity_code == "DEU-1990-2025" &
+      out$item_cbs_code == 2605L &
+      out$water_regime == "irrigated",
+  ]
   testthat::expect_identical(
-    .cmw_row(out, 9.25, 79L, 2605L)$method_moisture_regime,
+    veg$method_moisture_regime,
     "ipcc2019_wet_dry;trailing_30;precip_irrig"
   )
   testthat::expect_false(anyNA(out$moisture_regime))
@@ -616,15 +657,14 @@ testthat::test_that("years outside the LPJmL run take the window's mean", {
 })
 
 testthat::test_that("an outside-run fill falls back to the country mean", {
-  key <- c("lon", "lat", "area_code", "item_cbs_code")
   depth <- tibble::tribble(
-    ~lon, ~lat,  ~area_code, ~item_cbs_code, ~year, ~irrig_mm, ~irrigated_ha,
-    9.25, 47.75, 79L,        2514L,          2008L, 100,       30,
-    9.75, 47.75, 79L,        2514L,          2008L, 200,       10
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~irrig_mm, ~irrigated_ha,
+    9.25, 47.75, "DEU-1990-2025", 2514L,          2008L, 100,       30,
+    9.75, 47.75, "DEU-1990-2025", 2514L,          2008L, 200,       10
   )
   outside <- tibble::tribble(
-    ~lon, ~lat,  ~area_code, ~item_cbs_code, ~year, ~irrigated_ha,
-    10.25, 47.75, 79L,        2514L,          2009L, 5
+    ~lon,  ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~irrigated_ha,
+    10.25, 47.75, "DEU-1990-2025", 2514L,          2009L, 5
   )
   fills <- whep:::.cmr_fill_outside_run(
     depth,
@@ -879,9 +919,10 @@ testthat::test_that("blocks of cells give the unblocked result exactly", {
     config = list(max_rows = 1)
   )
   testthat::expect_identical(blocked, whole)
+  areas_pol <- whep:::.nb_enter_polity(d$regime_areas, legacy = FALSE)$data
   testthat::expect_identical(
     length(whep:::.cmr_cell_blocks(
-      whep:::.lid_regime_keys(whep:::.lid_check_areas(d$regime_areas)),
+      whep:::.lid_regime_keys(whep:::.lid_check_areas(areas_pol)),
       list(plan = list(read_years = 1981:2010), needed = 1981:2010),
       max_rows = 1
     )),
@@ -960,7 +1001,11 @@ testthat::test_that("the example runs and matches the output schema", {
   )
   testthat::expect_identical(names(out), names(real))
   testthat::expect_equal(
-    dplyr::semi_join(real, out, by = c(whep:::.cmr_row_key(), "year")),
+    dplyr::semi_join(
+      real,
+      out,
+      by = c("lon", "lat", "area_code", "item_cbs_code", "water_regime", "year")
+    ),
     out
   )
 })

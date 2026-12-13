@@ -124,7 +124,7 @@ testthat::test_that("grid output has the documented schema and classes", {
   expected <- c(
     "lon",
     "lat",
-    "area_code",
+    "polity_code",
     "year",
     "land_use",
     "c_input_mgc_ha_yr",
@@ -288,22 +288,22 @@ testthat::test_that("grazing excreta adds a per-ha density to grassland", {
 
 testthat::test_that("grassland area is not polity-scaled twice", {
   country_grid <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~cell_area_frac,
-    0.25, 0.25, 1L, 0.25,
-    0.25, 0.25, 2L, 0.75
+    ~lon, ~lat, ~polity_code,    ~cell_area_frac,
+    0.25, 0.25, "ARM-1991-2025", 0.25,
+    0.25, 0.25, "AFG-1919-2025", 0.75
   )
   # The grid-level LUH2 result has already split a physical 400-ha grassland
   # cell into these two polity-compartment areas.
   land_use <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~year, ~land_use, ~area_ha,
-    0.25, 0.25, 1L, 2000L, "grassland", 100,
-    0.25, 0.25, 2L, 2000L, "grassland", 300
+    ~lon, ~lat, ~polity_code,    ~year, ~land_use,   ~area_ha,
+    0.25, 0.25, "ARM-1991-2025", 2000L, "grassland", 100,
+    0.25, 0.25, "AFG-1919-2025", 2000L, "grassland", 300
   )
 
   area <- whep:::.gn_grass_area(land_use, country_grid) |>
-    dplyr::arrange(.data$area_code)
+    dplyr::arrange(.data$polity_code)
 
-  testthat::expect_equal(area$grass_area_ha, c(100, 300))
+  testthat::expect_equal(area$grass_area_ha, c(300, 100))
   testthat::expect_equal(sum(area$grass_area_ha), 400)
 })
 
@@ -365,7 +365,9 @@ testthat::test_that("polity output aggregates area-weighted per class", {
   )
   testthat::expect_false(rlang::has_name(out, "lon"))
   testthat::expect_true(
-    all(c("area_code", "year", "land_use", "c_input_mgc_ha_yr") %in% names(out))
+    all(
+      c("polity_code", "year", "land_use", "c_input_mgc_ha_yr") %in% names(out)
+    )
   )
   testthat::expect_setequal(out$land_use, c("grassland", "natural"))
   grass <- dplyr::filter(out, .data$land_use == "grassland")
@@ -795,20 +797,20 @@ testthat::test_that("the woody PFT list is a strict subset of the natural one", 
     ),
     livestock_intake = .gn_intake_fixture(grass_dm_t = 0),
     country_grid = tibble::tribble(
-      ~lon, ~lat, ~area_code, ~cell_area_frac,
-      0.25, 0.25, 1L, 1,
-      0.75, 0.25, 1L, 1,
-      1.25, 0.25, 1L, 1
+      ~lon, ~lat, ~polity_code,    ~cell_area_frac,
+      0.25, 0.25, "ARM-1991-2025", 1,
+      0.75, 0.25, "ARM-1991-2025", 1,
+      1.25, 0.25, "ARM-1991-2025", 1
     ),
     land_use = tibble::tribble(
-      ~lon, ~lat, ~area_code, ~year, ~land_use, ~area_ha,
-      0.25, 0.25, 1L, 2000L, "grassland", 100,
-      0.75, 0.25, 1L, 2000L, "grassland", 300,
-      1.25, 0.25, 1L, 2000L, "grassland", 600
+      ~lon, ~lat, ~polity_code,    ~year, ~land_use,   ~area_ha,
+      0.25, 0.25, "ARM-1991-2025", 2000L, "grassland", 100,
+      0.75, 0.25, "ARM-1991-2025", 2000L, "grassland", 300,
+      1.25, 0.25, "ARM-1991-2025", 2000L, "grassland", 600
     ),
     excreta = tibble::tribble(
-      ~year, ~territory, ~sub_territory, ~land_use, ~crop, ~applied_c,
-      2000L, "1", NA, "Grassland", NA, 1000
+      ~year, ~territory,      ~sub_territory, ~land_use,   ~crop, ~applied_c,
+      2000L, "ARM-1991-2025", NA,             "Grassland", NA,    1000
     ),
     residue_humification = whep::residue_humification
   )
@@ -832,14 +834,20 @@ testthat::test_that("the woody PFT list is a strict subset of the natural one", 
     excreta_area_basis = basis
   ) |>
     dplyr::filter(.data$land_use == "grassland") |>
-    dplyr::select("lon", "lat", "area_code", "year", npp = "c_input_mgc_ha_yr")
+    dplyr::select(
+      "lon",
+      "lat",
+      "polity_code",
+      "year",
+      npp = "c_input_mgc_ha_yr"
+    )
   areas <- data$land_use |>
     dplyr::filter(.data$land_use == "grassland") |>
-    dplyr::select("lon", "lat", "area_code", "year", "area_ha")
+    dplyr::select("lon", "lat", "polity_code", "year", "area_ha")
   out |>
     dplyr::filter(.data$land_use == "grassland") |>
-    dplyr::left_join(base, by = c("lon", "lat", "area_code", "year")) |>
-    dplyr::inner_join(areas, by = c("lon", "lat", "area_code", "year")) |>
+    dplyr::left_join(base, by = c("lon", "lat", "polity_code", "year")) |>
+    dplyr::inner_join(areas, by = c("lon", "lat", "polity_code", "year")) |>
     dplyr::summarise(
       mass = sum(
         (.data$c_input_mgc_ha_yr - dplyr::coalesce(.data$npp, 0)) *
@@ -1176,17 +1184,17 @@ testthat::test_that("an unknown excreta area basis is refused", {
     dplyr::select(
       "lon",
       "lat",
-      "area_code",
+      "polity_code",
       "year",
       ungrazed = "c_input_mgc_ha_yr"
     )
   areas <- data$land_use |>
     dplyr::filter(.data$land_use == "grassland") |>
-    dplyr::select("lon", "lat", "area_code", "year", "area_ha")
+    dplyr::select("lon", "lat", "polity_code", "year", "area_ha")
   out |>
     dplyr::filter(.data$land_use == "grassland") |>
-    dplyr::inner_join(base, by = c("lon", "lat", "area_code", "year")) |>
-    dplyr::inner_join(areas, by = c("lon", "lat", "area_code", "year")) |>
+    dplyr::inner_join(base, by = c("lon", "lat", "polity_code", "year")) |>
+    dplyr::inner_join(areas, by = c("lon", "lat", "polity_code", "year")) |>
     dplyr::summarise(
       mass = sum((.data$ungrazed - .data$c_input_mgc_ha_yr) * .data$area_ha)
     ) |>
@@ -1300,12 +1308,20 @@ testthat::test_that("a conserving grazed basis that lost mass aborts", {
   # Reach the assertion directly: a density half of what the charged hectares
   # need, which is the shape a future change to the divisor would take.
   density <- tibble::tibble(
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     year = 2000L,
     grazed_c_mgc_ha_yr = 0.5
   )
-  grazed_c <- tibble::tibble(area_code = 1L, year = 2000L, grazed_c_mg = 400)
-  charged <- tibble::tibble(area_code = 1L, year = 2000L, grass_area_ha = 400)
+  grazed_c <- tibble::tibble(
+    polity_code = "ARM-1991-2025",
+    year = 2000L,
+    grazed_c_mg = 400
+  )
+  charged <- tibble::tibble(
+    polity_code = "ARM-1991-2025",
+    year = 2000L,
+    grass_area_ha = 400
+  )
   testthat::expect_error(
     whep:::.gn_check_grazed_mass(
       density,
@@ -1632,12 +1648,20 @@ testthat::test_that("a conserving basis that lost mass aborts", {
   # not deliver the polity's whole excreta carbon must stop the build rather
   # than ship a quietly short grassland input.
   density <- tibble::tibble(
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     year = 2000L,
     excreta_c_mgc_ha_yr = 1
   )
-  grass_c <- tibble::tibble(area_code = 1L, year = 2000L, excreta_c_mg = 1000)
-  charged <- tibble::tibble(area_code = 1L, year = 2000L, grass_area_ha = 400)
+  grass_c <- tibble::tibble(
+    polity_code = "ARM-1991-2025",
+    year = 2000L,
+    excreta_c_mg = 1000
+  )
+  charged <- tibble::tibble(
+    polity_code = "ARM-1991-2025",
+    year = 2000L,
+    grass_area_ha = 400
+  )
   testthat::expect_error(
     whep:::.gn_check_excreta_mass(
       density,
@@ -1830,26 +1854,5 @@ testthat::test_that("build_grass_natural_carbon_inputs resolves pure polity_code
   testthat::expect_false("area_code" %in% names(pure_pol))
   testthat::expect_identical(mixed_pol, pure_pol)
 
-  cmp_area <- ref_area |>
-    dplyr::mutate(
-      polity_code = unname(code_map[as.character(.data$area_code)])
-    ) |>
-    dplyr::arrange(.data$lon, .data$lat, .data$polity_code, .data$land_use)
-  cmp_pol <- dplyr::arrange(
-    pure_pol,
-    .data$lon,
-    .data$lat,
-    .data$polity_code,
-    .data$land_use
-  )
-  testthat::expect_equal(
-    cmp_pol$c_input_mgc_ha_yr,
-    cmp_area$c_input_mgc_ha_yr,
-    tolerance = 1e-12
-  )
-  testthat::expect_equal(
-    cmp_pol$humified_fraction,
-    cmp_area$humified_fraction,
-    tolerance = 1e-12
-  )
+  testthat::expect_identical(ref_area, pure_pol)
 })

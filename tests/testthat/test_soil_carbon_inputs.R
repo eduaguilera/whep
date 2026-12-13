@@ -91,7 +91,7 @@ test_that("polity output has the documented schema and keys", {
     data = .sci_fixture_data()
   )
   expected <- c(
-    "area_code",
+    "polity_code",
     "item_prod_code",
     "year",
     "residue_c_mgc_ha_yr",
@@ -115,7 +115,7 @@ test_that("grid output is keyed by cell x crop x year", {
     resolution = "grid",
     data = .sci_fixture_data()
   )
-  testthat::expect_true(all(c("lon", "lat", "area_code") %in% names(out)))
+  testthat::expect_true(all(c("lon", "lat", "polity_code") %in% names(out)))
   # 2 cells x 2 crops = 4 rows.
   testthat::expect_equal(nrow(out), 4L)
 })
@@ -189,14 +189,7 @@ test_that("grid to polity aggregation conserves total C mass", {
     ) |>
     dplyr::summarise(
       mass = sum(total_c_input_mgc_ha_yr * crop_area_ha),
-      .by = c("area_code", "item_prod_code", "year")
-    )
-  polity_mass <- polity |>
-    dplyr::transmute(
-      area_code,
-      item_prod_code,
-      year,
-      mass = total_c_input_mgc_ha_yr * 40 # 40 ha for crop 15, 20 for crop 27
+      .by = c("polity_code", "item_prod_code", "year")
     )
   # Compare by recomputing polity mass = per-ha x polity area.
   area_tot <- cp |>
@@ -204,7 +197,7 @@ test_that("grid to polity aggregation conserves total C mass", {
   polity_mass <- polity |>
     dplyr::left_join(area_tot, by = "item_prod_code") |>
     dplyr::transmute(
-      area_code,
+      polity_code,
       item_prod_code,
       year,
       mass = total_c_input_mgc_ha_yr * area
@@ -212,7 +205,7 @@ test_that("grid to polity aggregation conserves total C mass", {
   joined <- dplyr::inner_join(
     grid_mass,
     polity_mass,
-    by = c("area_code", "item_prod_code", "year"),
+    by = c("polity_code", "item_prod_code", "year"),
     suffix = c("_grid", "_polity")
   )
   testthat::expect_equal(joined$mass_grid, joined$mass_polity)
@@ -514,7 +507,7 @@ test_that(".sci_harvested_area keeps crop ha rows and drops grass/livestock", {
   out <- whep:::.sci_harvested_area(production)
   testthat::expect_setequal(
     names(out),
-    c("area_code", "item_prod_code", "year", "faostat_area_ha")
+    c("polity_code", "item_prod_code", "year", "faostat_area_ha")
   )
   testthat::expect_setequal(out$item_prod_code, c("15", "27"))
   crop15 <- out[out$item_prod_code == "15", ]
@@ -562,7 +555,7 @@ test_that(".sci_npp_from_primary_prod runs the crop chain to soil carbon", {
   testthat::expect_setequal(
     names(out),
     c(
-      "area_code",
+      "polity_code",
       "item_prod_code",
       "year",
       "residue_soil_c_t",
@@ -621,13 +614,13 @@ test_that(".sci_manure_crop_layer emits the manure-engine crops contract", {
   # Production-shaped fixture: two crops (ha rows), one livestock and one
   # grassland row that must be dropped, in polity 203.
   production <- tibble::tribble(
-    ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code,
+    ~polity_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code,
     ~year, ~unit, ~value,
-    203L, 15, 2511L, NA, 2000L, "ha", 40,
-    203L, 15, 2511L, NA, 2000L, "tonnes", 100,
-    203L, 27, 2807L, NA, 2000L, "ha", 20,
-    203L, 866, 2731L, 866L, 2000L, "heads", 5,
-    203L, 3000, 3000L, NA, 2000L, "ha", 999
+    "ESP-1800-2025", 15, 2511L, NA, 2000L, "ha", 40,
+    "ESP-1800-2025", 15, 2511L, NA, 2000L, "tonnes", 100,
+    "ESP-1800-2025", 27, 2807L, NA, 2000L, "ha", 20,
+    "ESP-1800-2025", 866, 2731L, 866L, 2000L, "heads", 5,
+    "ESP-1800-2025", 3000, 3000L, NA, 2000L, "ha", 999
   )
   out <- whep:::.sci_manure_crop_layer(production)
   testthat::expect_setequal(
@@ -643,8 +636,8 @@ test_that(".sci_manure_crop_layer emits the manure-engine crops contract", {
   )
   # Only the two crops survive (livestock and grassland dropped).
   testthat::expect_setequal(out$crop, c("15", "27"))
-  # territory is the stringified area_code, crop the item_prod_code string.
-  testthat::expect_true(all(out$territory == "203"))
+  # territory is the polity_code, crop the item_prod_code string.
+  testthat::expect_true(all(out$territory == "ESP-1800-2025"))
   testthat::expect_true(all(is.na(out$sub_territory)))
   # manure_n_receptivity is the harvested area (area-proportional allocation).
   crop15 <- out[out$crop == "15", ]
@@ -724,7 +717,7 @@ test_that(".sci_bedding_supply traces the cereal straw bedding (whep#1005)", {
       whep::calculate_residue_destinies(method = "recovery_regional")
   )
   out <- suppressWarnings(whep:::.sci_bedding_supply(prod))
-  testthat::expect_identical(out$territory, "203")
+  testthat::expect_identical(out$territory, "ESP-1800-2025")
   testthat::expect_identical(out$year, 2000L)
   # Every tonne of bedding the residue split carves arrives in the supply.
   testthat::expect_equal(
@@ -762,14 +755,14 @@ test_that(".sci_read_manure beds the housed manure by default", {
 # 1901-1910 died -- so a single-year run never showed it.
 testthat::test_that("unspatialized carbon warns, and does not abort, for many crops", {
   components <- tibble::tribble(
-    ~area_code, ~item_prod_code, ~c_mass_mg,
-    68L, 15L, 100.5,
-    68L, 56L, 200.25,
-    68L, 71L, 300.125
+    ~polity_code,    ~item_prod_code, ~c_mass_mg,
+    "FRA-1962-2025", 15L,             100.5,
+    "FRA-1962-2025", 56L,             200.25,
+    "FRA-1962-2025", 71L,             300.125
   )
   # No weights at all, so every component is unmatched.
   weights <- tibble::tibble(
-    area_code = integer(),
+    polity_code = character(),
     item_prod_code = integer()
   )
 
@@ -785,11 +778,11 @@ testthat::test_that("unspatialized carbon warns, and does not abort, for many cr
 
 testthat::test_that("unspatialized carbon warning reads singular for one crop", {
   components <- tibble::tribble(
-    ~area_code, ~item_prod_code, ~c_mass_mg,
-    68L, 15L, 100.5
+    ~polity_code,    ~item_prod_code, ~c_mass_mg,
+    "FRA-1962-2025", 15L,             100.5
   )
   weights <- tibble::tibble(
-    area_code = integer(),
+    polity_code = character(),
     item_prod_code = integer()
   )
 
@@ -923,7 +916,7 @@ testthat::test_that(".sci_join_weights carries nitrogen, scaled like carbon", {
   # missing-column guard rebuilt it as all-NA, and `input_cn` came out NA on
   # all 811,138 cropland rows of a real build while every test stayed green.
   components <- tibble::tibble(
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     item_prod_code = "15",
     year = 2020L,
     input_type = c("crop_residue", "manure"),
@@ -931,7 +924,7 @@ testthat::test_that(".sci_join_weights carries nitrogen, scaled like carbon", {
     n_mass_mg = c(NA_real_, 5)
   )
   weights <- tibble::tibble(
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     item_prod_code = "15",
     lon = c(0.25, 0.75),
     lat = 0.25,
@@ -961,7 +954,7 @@ testthat::test_that(".sci_join_weights carries nitrogen, scaled like carbon", {
 testthat::test_that("input_cn survives the join into .sci_sum_components", {
   # End to end through the REAL join, which is what no existing test did.
   components <- tibble::tibble(
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     item_prod_code = "15",
     year = 2020L,
     input_type = c("crop_residue", "manure"),
@@ -969,7 +962,7 @@ testthat::test_that("input_cn survives the join into .sci_sum_components", {
     n_mass_mg = c(NA_real_, 5)
   )
   weights <- tibble::tibble(
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     item_prod_code = "15",
     lon = 0.25,
     lat = 0.25,
@@ -978,7 +971,7 @@ testthat::test_that("input_cn survives the join into .sci_sum_components", {
   )
 
   out <- whep:::.sci_join_weights(components, weights) |>
-    whep:::.sci_sum_components(keys = c("area_code", "year")) |>
+    whep:::.sci_sum_components(keys = c("polity_code", "year")) |>
     whep:::.sci_per_hectare()
 
   # Only the manure carried a nitrogen, so the ratio is formed from the
@@ -1011,7 +1004,7 @@ testthat::test_that("a residue-plus-manure mix gives a mixed input C:N", {
   # The point of carrying the NPP nitrogen: the ratio must reflect ALL the
   # carbon, not just the stream that happened to have a nitrogen column.
   components <- tibble::tibble(
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     item_prod_code = "15",
     year = 2020L,
     input_type = c("crop_residue", "manure"),
@@ -1019,7 +1012,7 @@ testthat::test_that("a residue-plus-manure mix gives a mixed input C:N", {
     n_mass_mg = c(100 / 80, 50 / 12)
   )
   weights <- tibble::tibble(
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     item_prod_code = "15",
     lon = 0.25,
     lat = 0.25,
@@ -1028,7 +1021,7 @@ testthat::test_that("a residue-plus-manure mix gives a mixed input C:N", {
   )
 
   out <- whep:::.sci_join_weights(components, weights) |>
-    whep:::.sci_sum_components(keys = c("area_code", "year")) |>
+    whep:::.sci_sum_components(keys = c("polity_code", "year")) |>
     whep:::.sci_per_hectare()
 
   # 150 MgC over (100/80 + 50/12) MgN = 27.7, between the residue's 80 and the
@@ -1194,7 +1187,7 @@ testthat::test_that("a polity absent from the cell support cannot be reallocated
     "no cell in the polity support",
     all = FALSE
   )
-  testthat::expect_false(2L %in% run$out$area_code)
+  testthat::expect_false("AFG-1919-2025" %in% run$out$polity_code)
 })
 
 testthat::test_that("the reallocated carbon survives into build_carbon_inputs", {

@@ -611,7 +611,7 @@
   }
   entered$data |>
     dplyr::filter(.data$unit == "tonnes") |>
-    .sjr_drop_untraded_food(entered) |>
+    .sjr_drop_untraded_food() |>
     dplyr::transmute(
       year = .data$year,
       polity_code = .data$polity_code,
@@ -624,7 +624,7 @@
 # The tonnes rows of the polity-years that import something, with a warning
 # naming the polity-years that carry food and import nothing, and the share of
 # food that leaves with them.
-.sjr_drop_untraded_food <- function(tonnes, entered = list(legacy = FALSE)) {
+.sjr_drop_untraded_food <- function(tonnes) {
   by_polity <- dplyr::summarise(
     tonnes,
     traded = any(dplyr::coalesce(.data$import, 0) != 0),
@@ -635,27 +635,12 @@
   if (nrow(untraded) == 0L) {
     return(tonnes)
   }
-  .sjr_warn_untraded_food(untraded, sum(by_polity$food_t), entered)
+  .sjr_warn_untraded_food(untraded, sum(by_polity$food_t))
   dplyr::anti_join(tonnes, untraded, by = c("year", "polity_code"))
 }
 
-.sjr_warn_untraded_food <- function(
-  untraded,
-  total_food_t,
-  entered = list(legacy = FALSE)
-) {
-  dropped <- if (isTRUE(entered$legacy)) {
-    .nb_exit_polity(untraded, entered) |>
-      dplyr::summarise(
-        food_t = sum(.data$food_t),
-        area_years = dplyr::n(),
-        .by = "area_code"
-      ) |>
-      dplyr::arrange(dplyr::desc(.data$food_t)) |>
-      .missing_denominator_labels()
-  } else {
-    .sjr_untraded_polity_labels(untraded)
-  }
+.sjr_warn_untraded_food <- function(untraded, total_food_t) {
+  dropped <- .sjr_untraded_polity_labels(untraded)
   share <- if (total_food_t != 0) sum(dropped$food_t) / total_food_t else NA
   cli::cli_warn(
     c(
@@ -1093,7 +1078,7 @@
   if (is.null(band)) {
     return(NULL)
   }
-  band_in <- .nb_enter_polity(band)
+  band_pol <- .nb_enter_polity(band, legacy = FALSE)$data
   nour_in <- .nb_enter_polity(out$nourishment, legacy = FALSE)
   population <- dplyr::distinct(
     nour_in$data,
@@ -1102,7 +1087,7 @@
     .data$population,
     .data$method_population
   )
-  band_in$data |>
+  band_pol |>
     dplyr::select(
       "year",
       "polity_code",
@@ -1119,8 +1104,7 @@
       relationship = "one-to-one"
     ) |>
     dplyr::relocate("population", .after = "people_over") |>
-    .sjr_stamp_band(options$nourishment_thresholds) |>
-    .nb_exit_polity(band_in)
+    .sjr_stamp_band(options$nourishment_thresholds)
 }
 
 .sjr_band_columns <- function() {

@@ -452,20 +452,16 @@ testthat::test_that("fodder weights, merge, and placed run on pure polity_code w
   )
 
   # .sci_fodder_placed() matches on native polity_code with exact mass parity.
-  chunk_leg <- tibble::tibble(
-    area_code = 1L,
+  chunk_pol <- tibble::tibble(
+    polity_code = "ARM-1991-2025",
     item_prod_code = c("15", "641"),
     c_mass_mg = c(100, 60)
   )
-  chunk_pol <- chunk_leg |>
-    dplyr::mutate(polity_code = "ARM-1991-2025") |>
-    dplyr::select(-"area_code")
-  p_leg <- whep:::.sci_fodder_placed(chunk_leg, m_leg$added)
   p_pol <- whep:::.sci_fodder_placed(chunk_pol, m_pol$added)
   testthat::expect_false("area_code" %in% names(p_pol))
   testthat::expect_identical(p_pol$polity_code, "ARM-1991-2025")
-  testthat::expect_identical(p_pol$item_prod_code, p_leg$item_prod_code)
-  testthat::expect_identical(p_pol$c_mass_mg, p_leg$c_mass_mg)
+  testthat::expect_identical(p_pol$item_prod_code, "641")
+  testthat::expect_identical(p_pol$c_mass_mg, 60)
 
   # When crop weights already cover every fodder crop, added is empty with polity_code.
   full_pol <- whep:::.sci_fodder_merge(

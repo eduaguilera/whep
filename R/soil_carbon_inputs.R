@@ -197,10 +197,7 @@ build_soil_carbon_inputs <- function(
     weights = method_crop_weights,
     manure = method_manure_placement
   )
-  if (identical(.sci_geo_key(out), "polity_code")) {
-    return(.attach_polity_label_meta(out))
-  }
-  .add_reporting_polity_columns(out)
+  .attach_polity_label_meta(out)
 }
 
 # The gridded carbon inputs WITHOUT the reporting polity columns.
@@ -227,35 +224,6 @@ build_soil_carbon_inputs <- function(
 }
 
 # Private helpers ----
-
-.sci_geo_key <- function(x) {
-  if (
-    is.data.frame(x) &&
-      !rlang::has_name(x, "area_code") &&
-      (rlang::has_name(x, "polity_code") ||
-        rlang::has_name(x, "reporting_polity_code"))
-  ) {
-    return("polity_code")
-  }
-  "area_code"
-}
-
-.sci_inputs_geo_key <- function(data) {
-  for (nm in c("npp", "country_grid", "gridded_crops", "harvested_area")) {
-    if (identical(.sci_geo_key(data[[nm]]), "polity_code")) {
-      return("polity_code")
-    }
-  }
-  "area_code"
-}
-
-.sci_ensure_polity_table <- function(df, year_col = "year") {
-  if (is.null(df)) {
-    return(NULL)
-  }
-  .ensure_polity_key(df, year_col = year_col) |>
-    dplyr::select(-dplyr::any_of("area_code"))
-}
 
 # A static `crop_patterns` handed in under `"spatialized"` would otherwise be
 # ignored while the engine inputs are read from the pins in its place, so the
@@ -337,12 +305,7 @@ build_soil_carbon_inputs <- function(
     }
     w <- static %||%
       .sci_support_weights(.sci_year_weights(d, chunk, year_layer), method, d)
-    is_polity <- identical(.sci_geo_key(w$weights), "polity_code")
-    manure <- if (d$manure_placement == "livestock" && is_polity) {
-      .sci_year_cell_manure_polity(yr, d, w$weights)
-    } else {
-      .sci_year_cell_manure(yr, d, w$weights)
-    }
+    manure <- .sci_year_cell_manure(yr, d, w$weights)
     gridded <- chunk |>
       .sci_grid_chunk(w$weights, w$fallback, yr_ha) |>
       dplyr::bind_rows(manure$rows) |>
@@ -358,23 +321,14 @@ build_soil_carbon_inputs <- function(
     } else {
       reduce(gridded)
     }
-    fodder <- if (identical(.sci_geo_key(chunk), "polity_code")) {
-      .sci_fodder_placed_polity(chunk, w$added)
-    } else {
-      .sci_fodder_placed(chunk, w$added)
-    }
     list(
       gridded = collapsed,
       lost = .sci_classify_unspatialized(chunk, w, yr_ha),
-      fodder = fodder,
+      fodder = .sci_fodder_placed(chunk, w$added),
       manure = manure[c("over_cap", "reallocated", "dropped")]
     )
   })
-  if (identical(d$geo_key, "polity_code")) {
-    .sci_report_manure_polity(purrr::map(parts, "manure"))
-  } else {
-    .sci_report_cell_manure(purrr::map(parts, "manure"))
-  }
+  .sci_report_cell_manure(purrr::map(parts, "manure"))
   .sci_inform_fodder_placed(dplyr::bind_rows(purrr::map(parts, "fodder")))
   .sci_warn_unspatialized(
     dplyr::bind_rows(purrr::map(parts, "lost")),
@@ -392,21 +346,12 @@ build_soil_carbon_inputs <- function(
   fallback <- if (method != "drop") .sci_cropland_weights(weights)
   added <- NULL
   if (method == "fodder_pattern") {
-    merged <- if (identical(.sci_geo_key(weights), "polity_code")) {
-      .sci_fodder_merge_polity(
-        weights,
-        d$country_grid,
-        d$fodder_patterns,
-        fodder_grid = d$fodder_grid
-      )
-    } else {
-      .sci_fodder_merge(
-        weights,
-        d$country_grid,
-        d$fodder_patterns,
-        fodder_grid = d$fodder_grid
-      )
-    }
+    merged <- .sci_fodder_merge(
+      weights,
+      d$country_grid,
+      d$fodder_patterns,
+      fodder_grid = d$fodder_grid
+    )
     weights <- merged$weights
     added <- merged$added
   }
@@ -441,7 +386,11 @@ build_soil_carbon_inputs <- function(
 # rounded exactly as .sci_cell_crop_area() treats the static layer, so the two
 # methods join the components on the same keys.
 .sci_spatialized_weights <- function(layer) {
-  if (identical(.sci_geo_key(layer), "polity_code")) {
+  # Legacy `area_code` branch retained solely for unmigrated crop_allocation.R.
+  if (
+    !rlang::has_name(layer, "area_code") ||
+      rlang::has_name(layer, "polity_code")
+  ) {
     .crop_alloc_table_years(layer)
     layer <- .ensure_polity_key(layer)
     .check_columns(
@@ -516,7 +465,11 @@ build_soil_carbon_inputs <- function(
 .sci_engine_crops <- function(years, country_grid, inputs = NULL) {
   inputs <- inputs %||% .sci_read_engine_inputs()
   support <- .normalize_carbon_support(country_grid)
-  if (identical(.sci_geo_key(support), "polity_code")) {
+  # Legacy `area_code` branch retained solely for unmigrated crop_allocation.R.
+  if (
+    !rlang::has_name(support, "area_code") ||
+      rlang::has_name(support, "polity_code")
+  ) {
     support <- dplyr::select(
       support,
       "lon",
@@ -706,29 +659,26 @@ build_soil_carbon_inputs <- function(
     data[c("npp", "manure", "harvested_area", "gridded_crops")],
     .crop_alloc_table_years
   )
-  geo_key <- .sci_inputs_geo_key(data)
-  is_polity <- identical(geo_key, "polity_code")
   npp <- data$npp %||% .sci_read_npp(years)
   harvested_area <- data$harvested_area %||%
     (if (is.null(data$npp)) .sci_read_harvested_area(years) else NULL)
   country_grid <- data$country_grid %||%
-    .sci_read_country_grid(geographic_key = if (is_polity) "polity" else NULL)
+    .sci_read_country_grid(geographic_key = "polity")
   gridded_crops <- if (weights != "static") data$gridded_crops
-  if (is_polity) {
-    npp <- .sci_ensure_polity_table(npp)
-    harvested_area <- .sci_ensure_polity_table(harvested_area)
-    gridded_crops <- .sci_ensure_polity_table(gridded_crops)
-    if (identical(.sci_geo_key(country_grid), "polity_code")) {
-      country_grid <- .sci_ensure_polity_table(country_grid, year_col = NULL)
-    }
+  npp <- .cb_to_polity_only(npp)
+  if (!is.null(harvested_area)) {
+    harvested_area <- .cb_to_polity_only(harvested_area)
   }
+  if (!is.null(gridded_crops)) {
+    gridded_crops <- .cb_to_polity_only(gridded_crops)
+  }
+  country_grid <- .cb_to_polity_only(country_grid, allow_static = TRUE)
   fodder_patterns <- if (method == "fodder_pattern") {
     data$fodder_patterns %||% .sci_read_fodder_patterns()
   }
   static <- weights == "static"
   engine <- !static && is.null(gridded_crops)
   list(
-    geo_key = .sci_geo_key(npp),
     fodder_patterns = fodder_patterns,
     npp = npp,
     manure = if (manure == "crop_area") {
@@ -758,7 +708,6 @@ build_soil_carbon_inputs <- function(
 # carbon humified at the spontaneous-grass coefficient.
 .sci_assemble_components <- function(npp, manure) {
   .sci_check_npp(npp)
-  geo_key <- .sci_geo_key(npp)
   # The nitrogen of each component travels with its carbon, so the input C:N
   # the SOM stoichiometry needs (`.soc_marginal_cn()`) can be formed from the
   # same masses rather than from a second, differently-keyed table.
@@ -772,33 +721,21 @@ build_soil_carbon_inputs <- function(
   weed <- .sci_npp_component(npp, "weed", "weed_npp_c_t", "weed_npp_n_t")
   # NULL under the "livestock" placement, whose manure joins on cells instead.
   manure <- if (!is.null(manure)) {
-    .sci_manure_components(manure, geo_key = geo_key)
+    .sci_manure_components(manure)
   }
   dplyr::bind_rows(residue, root, weed, manure)
 }
 
 .sci_npp_component <- function(npp, input_type, c_col, n_col = NULL) {
-  geo_key <- .sci_geo_key(npp)
-  out <- if (identical(geo_key, "polity_code")) {
-    npp <- .ensure_polity_key(npp)
-    npp |>
-      dplyr::transmute(
-        polity_code = as.character(.data$polity_code),
-        item_prod_code = as.character(.data$item_prod_code),
-        year = as.integer(.data$year),
-        input_type = input_type,
-        c_mass_mg = .data[[c_col]]
-      )
-  } else {
-    npp |>
-      dplyr::transmute(
-        area_code = as.integer(.data$area_code),
-        item_prod_code = as.character(.data$item_prod_code),
-        year = as.integer(.data$year),
-        input_type = input_type,
-        c_mass_mg = .data[[c_col]]
-      )
-  }
+  npp <- .ensure_polity_key(npp)
+  out <- npp |>
+    dplyr::transmute(
+      polity_code = as.character(.data$polity_code),
+      item_prod_code = as.character(.data$item_prod_code),
+      year = as.integer(.data$year),
+      input_type = input_type,
+      c_mass_mg = .data[[c_col]]
+    )
   # NA rather than 0 when the nitrogen column is absent: a component whose
   # nitrogen is unknown must not be counted as nitrogen-free, which would make
   # the input C:N infinite and the derived SOM C:N its ceiling.
@@ -885,11 +822,9 @@ build_soil_carbon_inputs <- function(
   invisible(manure)
 }
 
-.sci_manure_components <- function(manure, geo_key = NULL) {
+.sci_manure_components <- function(manure) {
   .crop_alloc_table_years(manure)
   .sci_warn_dropped_manure_c(manure)
-  geo_key <- geo_key %||%
-    if (.sci_manure_is_polity(manure)) "polity_code" else "area_code"
   filtered <- manure |>
     # Same rule as the crop components: a manure stream with no nitrogen is
     # missing information, not nitrogen-free, so the column arrives as NA and
@@ -903,25 +838,7 @@ build_soil_carbon_inputs <- function(
       item_prod_code = .sci_manure_crop_prod_code(.data$crop),
       year = as.integer(.data$year)
     )
-  if (identical(geo_key, "polity_code")) {
-    filtered$polity_code <- .sci_manure_to_polity(filtered)
-    return(
-      filtered |>
-        dplyr::summarise(
-          c_mass_mg = sum(.data$applied_c, na.rm = TRUE),
-          n_mass_mg = sum(.data$applied_n),
-          .by = c("year", "polity_code", "item_prod_code")
-        ) |>
-        dplyr::transmute(
-          polity_code = as.character(.data$polity_code),
-          item_prod_code = .data$item_prod_code,
-          year = as.integer(.data$year),
-          input_type = "manure",
-          c_mass_mg = .data$c_mass_mg,
-          n_mass_mg = .data$n_mass_mg
-        )
-    )
-  }
+  filtered$polity_code <- .sci_manure_to_polity(filtered)
   filtered |>
     dplyr::summarise(
       c_mass_mg = sum(.data$applied_c, na.rm = TRUE),
@@ -929,37 +846,16 @@ build_soil_carbon_inputs <- function(
       # reads as "no nitrogen" rather than "nitrogen unknown" and would send
       # the input C:N to infinity.
       n_mass_mg = sum(.data$applied_n),
-      .by = c("year", "territory", "item_prod_code")
+      .by = c("year", "polity_code", "item_prod_code")
     ) |>
     dplyr::transmute(
-      area_code = .manure_territory_to_area_code(.data$territory),
+      polity_code = as.character(.data$polity_code),
       item_prod_code = .data$item_prod_code,
       year = as.integer(.data$year),
       input_type = "manure",
       c_mass_mg = .data$c_mass_mg,
       n_mass_mg = .data$n_mass_mg
     )
-}
-
-.sci_manure_is_polity <- function(manure) {
-  if (!is.data.frame(manure)) {
-    return(FALSE)
-  }
-  if (
-    rlang::has_name(manure, "polity_code") && !all(is.na(manure$polity_code))
-  ) {
-    return(TRUE)
-  }
-  if (!rlang::has_name(manure, "territory")) {
-    return(FALSE)
-  }
-  terr <- trimws(as.character(manure$territory))
-  non_na <- terr[!is.na(terr) & nzchar(terr)]
-  if (length(non_na) == 0L) {
-    return(FALSE)
-  }
-  known <- .subset2(whep::polities, "polity_code")
-  any(non_na %in% known | grepl("-[0-9]{4}-[0-9]{4}$", non_na))
 }
 
 .sci_manure_to_polity <- function(df) {
@@ -976,18 +872,16 @@ build_soil_carbon_inputs <- function(
   known <- .subset2(whep::polities, "polity_code")
   is_pol <- !is.na(terr) &
     (terr %in% known | grepl("-[0-9]{4}-[0-9]{4}$", terr))
-  out <- rep(NA_character_, length(terr))
-  out[is_pol] <- terr[is_pol]
   need_res <- !is.na(terr) & !is_pol
-  if (any(need_res)) {
-    ac <- .manure_territory_to_area_code(terr[need_res])
-    key_tbl <- tibble::tibble(
-      area_code = as.integer(ac),
-      year = as.integer(df$year[need_res])
-    )
-    out[need_res] <- as.character(.ensure_polity_key(key_tbl)$polity_code)
+  if (!any(need_res)) {
+    return(terr)
   }
-  out
+  ac <- .manure_territory_to_area_code(terr[need_res])
+  terr[need_res] <- .nb_territory_to_polity(
+    as.character(ac),
+    df$year[need_res]
+  )
+  terr
 }
 
 .sci_manure_crop_prod_code <- function(crop) {
@@ -1058,7 +952,10 @@ build_soil_carbon_inputs <- function(
       is.finite(.data$crop_area_ha),
       .data$crop_area_ha > 0
     )
-  if (identical(.sci_geo_key(cell_area), "polity_code")) {
+  if (
+    !rlang::has_name(cell_area, "area_code") ||
+      rlang::has_name(cell_area, "polity_code")
+  ) {
     dt <- data.table::as.data.table(cell_area)
     grp_cols <- c("polity_code", "item_prod_code")
     dt[, area_weight := crop_area_ha / sum(crop_area_ha), by = grp_cols]
@@ -1074,30 +971,19 @@ build_soil_carbon_inputs <- function(
 }
 
 .sci_join_weights <- function(components, weights, harvested_area = NULL) {
-  geo_key <- .sci_geo_key(components)
   c_dt <- data.table::as.data.table(components)
   w_dt <- data.table::as.data.table(weights)
   faostat <- .sci_faostat_area(harvested_area)
-  if (identical(geo_key, "polity_code")) {
-    yr_keys <- c("polity_code", "item_prod_code", "year")
-    wt_keys <- c("polity_code", "item_prod_code")
-    if (!is.null(faostat)) {
-      f_dt <- data.table::as.data.table(faostat)
-      c_dt <- f_dt[c_dt, on = yr_keys]
-    }
-    out <- w_dt[c_dt, on = wt_keys, nomatch = NULL, allow.cartesian = TRUE]
-  } else {
-    if (!is.null(faostat)) {
-      f_dt <- data.table::as.data.table(faostat)
-      c_dt <- f_dt[c_dt, on = c("area_code", "item_prod_code", "year")]
-    }
-    out <- w_dt[
-      c_dt,
-      on = c("area_code", "item_prod_code"),
-      nomatch = NULL,
-      allow.cartesian = TRUE
-    ]
+  if (!is.null(faostat)) {
+    f_dt <- data.table::as.data.table(faostat)
+    c_dt <- f_dt[c_dt, on = c("polity_code", "item_prod_code", "year")]
   }
+  out <- w_dt[
+    c_dt,
+    on = c("polity_code", "item_prod_code"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
   if (!is.null(faostat)) {
     out[,
       crop_area_ha := data.table::fifelse(
@@ -1114,7 +1000,7 @@ build_soil_carbon_inputs <- function(
   keep <- c(
     "lon",
     "lat",
-    geo_key,
+    "polity_code",
     "item_prod_code",
     "year",
     "input_type",
@@ -1132,8 +1018,7 @@ build_soil_carbon_inputs <- function(
   if (is.null(faostat)) {
     return(joined)
   }
-  geo_key <- .sci_geo_key(joined)
-  join_keys <- c(geo_key, "item_prod_code", "year")
+  join_keys <- c("polity_code", "item_prod_code", "year")
   j_dt <- data.table::setDT(as.list(joined))
   f_dt <- data.table::as.data.table(faostat)
   out <- f_dt[j_dt, on = join_keys]
@@ -1155,20 +1040,11 @@ build_soil_carbon_inputs <- function(
   if (is.null(harvested_area) || nrow(harvested_area) == 0) {
     return(NULL)
   }
-  geo_key <- .sci_geo_key(harvested_area)
+  harvested_area <- .ensure_polity_key(harvested_area)
   area <- as.numeric(harvested_area$faostat_area_ha)
   keep <- is.finite(area) & area > 0
-  if (identical(geo_key, "polity_code")) {
-    harvested_area <- .ensure_polity_key(harvested_area)
-    return(tibble::tibble(
-      polity_code = as.character(harvested_area$polity_code[keep]),
-      item_prod_code = as.character(harvested_area$item_prod_code[keep]),
-      year = as.integer(harvested_area$year[keep]),
-      faostat_area_ha = area[keep]
-    ))
-  }
   tibble::tibble(
-    area_code = as.integer(harvested_area$area_code[keep]),
+    polity_code = as.character(harvested_area$polity_code[keep]),
     item_prod_code = as.character(harvested_area$item_prod_code[keep]),
     year = as.integer(harvested_area$year[keep]),
     faostat_area_ha = area[keep]
@@ -1182,7 +1058,11 @@ build_soil_carbon_inputs <- function(
 # the LUH2 cropland layer instead, which is a different (yearly) support for the
 # same idea -- see whep#1002, which is about making all of these one layer.
 .sci_cropland_weights <- function(weights) {
-  if (identical(.sci_geo_key(weights), "polity_code")) {
+  # Legacy `area_code` branch retained solely for unmigrated crop_allocation.R.
+  if (
+    !rlang::has_name(weights, "area_code") ||
+      rlang::has_name(weights, "polity_code")
+  ) {
     dt <- data.table::data.table(
       lon = weights$lon,
       lat = weights$lat,
@@ -1243,51 +1123,24 @@ build_soil_carbon_inputs <- function(
   if (is.null(faostat) || nrow(fallback) == 0) {
     return(NULL)
   }
-  if (identical(.sci_geo_key(chunk), "polity_code")) {
-    pol_crop <- c("polity_code", "item_prod_code")
-    pol_yr <- c("polity_code", "item_prod_code", "year")
-    pol_key <- "polity_code"
-    w_keys <- unique(weights[, pol_crop, drop = FALSE])
-    return(
-      chunk |>
-        dplyr::anti_join(w_keys, by = pol_crop) |>
-        dplyr::inner_join(faostat, by = pol_yr) |>
-        dplyr::inner_join(
-          fallback,
-          by = pol_key,
-          relationship = "many-to-many"
-        ) |>
-        dplyr::transmute(
-          lon = .data$lon,
-          lat = .data$lat,
-          polity_code = .data$polity_code,
-          item_prod_code = .data$item_prod_code,
-          year = .data$year,
-          input_type = .data$input_type,
-          c_mass_mg = .data$c_mass_mg * .data$cropland_weight,
-          n_mass_mg = .data$n_mass_mg * .data$cropland_weight,
-          crop_area_ha = .data$cropland_weight * .data$faostat_area_ha
-        )
-    )
-  }
   chunk |>
     dplyr::anti_join(
-      dplyr::distinct(weights, .data$area_code, .data$item_prod_code),
-      by = c("area_code", "item_prod_code")
+      dplyr::distinct(weights, .data$polity_code, .data$item_prod_code),
+      by = c("polity_code", "item_prod_code")
     ) |>
     dplyr::inner_join(
       faostat,
-      by = c("area_code", "item_prod_code", "year")
+      by = c("polity_code", "item_prod_code", "year")
     ) |>
     dplyr::inner_join(
       fallback,
-      by = "area_code",
+      by = "polity_code",
       relationship = "many-to-many"
     ) |>
     dplyr::transmute(
       lon = .data$lon,
       lat = .data$lat,
-      area_code = .data$area_code,
+      polity_code = .data$polity_code,
       item_prod_code = .data$item_prod_code,
       year = .data$year,
       input_type = .data$input_type,
@@ -1313,28 +1166,25 @@ build_soil_carbon_inputs <- function(
 # set of unplaced groups and the polities with a cropland support -- change
 # from year to year. The rows of every year are then reported together.
 .sci_classify_unspatialized <- function(chunk, w, harvested_area = NULL) {
-  geo_key <- .sci_geo_key(chunk)
-  lost <- if (identical(geo_key, "polity_code")) {
-    pol_crop <- c("polity_code", "item_prod_code")
-    w_keys <- unique(w$weights[, pol_crop, drop = FALSE])
-    dplyr::anti_join(chunk, w_keys, by = pol_crop)
-  } else {
-    chunk |>
-      dplyr::anti_join(
-        dplyr::distinct(w$weights, .data$area_code, .data$item_prod_code),
-        by = c("area_code", "item_prod_code")
-      )
-  }
+  lost <- chunk |>
+    dplyr::anti_join(
+      dplyr::distinct(w$weights, .data$polity_code, .data$item_prod_code),
+      by = c("polity_code", "item_prod_code")
+    )
   if (nrow(lost) == 0 || is.null(w$fallback)) {
     return(dplyr::mutate(lost, fate = "dropped"))
   }
   faostat <- .sci_faostat_area(harvested_area)
-  has_cells <- lost[[geo_key]] %in% w$fallback[[geo_key]]
+  has_cells <- lost$polity_code %in% w$fallback$polity_code
   has_area <- if (is.null(faostat)) {
     rep(FALSE, nrow(lost))
   } else {
-    lost_keys <- paste(lost[[geo_key]], lost$item_prod_code, lost$year)
-    area_keys <- paste(faostat[[geo_key]], faostat$item_prod_code, faostat$year)
+    lost_keys <- paste(lost$polity_code, lost$item_prod_code, lost$year)
+    area_keys <- paste(
+      faostat$polity_code,
+      faostat$item_prod_code,
+      faostat$year
+    )
     lost_keys %in% area_keys
   }
   dplyr::mutate(
@@ -1392,7 +1242,7 @@ build_soil_carbon_inputs <- function(
   .sci_warn_dropped(
     dplyr::filter(lost, .data$fate == "no_cells"),
     "no cell in the polity support",
-    "Affected {geo_key} values: {.val {codes}}. No allocation rule can reach a
+    "Affected polity_code values: {.val {codes}}. No allocation rule can reach a
      polity the cell support does not carry (whep#1002)."
   )
   invisible(lost)
@@ -1427,8 +1277,7 @@ build_soil_carbon_inputs <- function(
     return(invisible(NULL))
   }
   n <- nrow(dropped)
-  geo_key <- .sci_geo_key(dropped)
-  codes <- sort(unique(dropped[[geo_key]]))
+  codes <- sort(unique(dropped$polity_code))
   mass <- round(sum(dropped$c_mass_mg, na.rm = TRUE), 3)
   cli::cli_warn(c(
     "!" = "{cli::qty(n)}{n} polity-crop carbon component{?s} ({mass} Mg C) had
@@ -1444,7 +1293,13 @@ build_soil_carbon_inputs <- function(
 .sci_cell_crop_area <- function(country_grid, crop_patterns) {
   grid <- .normalize_carbon_support(country_grid) |>
     dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2))
-  geo_key <- .sci_geo_key(grid)
+  geo_key <- if (
+    rlang::has_name(grid, "area_code") && !rlang::has_name(grid, "polity_code")
+  ) {
+    "area_code"
+  } else {
+    "polity_code"
+  }
   crop_patterns |>
     dplyr::mutate(
       lon = round(.data$lon, 2),
@@ -1472,11 +1327,10 @@ build_soil_carbon_inputs <- function(
   residue_humification,
   method = "fodder_pattern"
 ) {
-  geo_key <- .sci_geo_key(gridded)
   keys <- if (resolution == "polity") {
-    c(geo_key, "item_prod_code", "year")
+    c("polity_code", "item_prod_code", "year")
   } else {
-    c("lon", "lat", geo_key, "item_prod_code", "year")
+    c("lon", "lat", "polity_code", "item_prod_code", "year")
   }
   gridded |>
     .sci_sum_components(keys) |>
@@ -1668,12 +1522,9 @@ build_soil_carbon_inputs <- function(
 
 .sci_harvested_area <- function(primary_prod) {
   .crop_alloc_table_years(primary_prod)
-  geo_key <- .sci_geo_key(primary_prod)
-  if (identical(geo_key, "polity_code")) {
-    primary_prod <- .ensure_polity_key(primary_prod)
-  }
+  primary_prod <- .ensure_polity_key(primary_prod)
   grass <- c(3000L, 3002L, 3003L)
-  out <- primary_prod |>
+  primary_prod |>
     dplyr::filter(
       .data$unit == "ha",
       !is.na(.data$item_prod_code),
@@ -1682,31 +1533,20 @@ build_soil_carbon_inputs <- function(
     ) |>
     dplyr::summarise(
       faostat_area_ha = sum(.data$value, na.rm = TRUE),
-      .by = dplyr::all_of(c(geo_key, "item_prod_code", "year"))
+      .by = c("polity_code", "item_prod_code", "year")
     ) |>
-    dplyr::filter(.data$faostat_area_ha > 0)
-  if (identical(geo_key, "polity_code")) {
-    return(dplyr::transmute(
-      out,
+    dplyr::filter(.data$faostat_area_ha > 0) |>
+    dplyr::transmute(
       polity_code = as.character(.data$polity_code),
       item_prod_code = as.character(.data$item_prod_code),
       year = as.integer(.data$year),
       faostat_area_ha = .data$faostat_area_ha
-    ))
-  }
-  dplyr::transmute(
-    out,
-    area_code = as.integer(.data$area_code),
-    item_prod_code = as.character(.data$item_prod_code),
-    year = as.integer(.data$year),
-    faostat_area_ha = .data$faostat_area_ha
-  )
+    )
 }
 
 # Run the crop-NPP carbon chain on a get_primary_production() table and keep the
 # soil-carbon input columns build_soil_carbon_inputs() consumes.
 .sci_npp_from_primary_prod <- function(primary_prod, years = NULL) {
-  geo_key <- .sci_geo_key(primary_prod)
   out <- primary_prod |>
     .sci_crop_prod_wide(years) |>
     .sci_crop_npp() |>
@@ -1715,22 +1555,9 @@ build_soil_carbon_inputs <- function(
   # Keep the nitrogen of the two components that carry carbon here
   # (`residue_soil_n_t`, `root_n_t`) so `input_cn` reflects the whole input
   # rather than manure alone; weed carbon is identically zero on this path.
-  if (identical(geo_key, "polity_code")) {
-    return(dplyr::transmute(
-      out,
-      polity_code = as.character(.data$polity_code),
-      item_prod_code = as.character(.data$item_prod_code),
-      year = as.integer(.data$year),
-      residue_soil_c_t = .data$residue_soil_c_t,
-      root_c_t = .data$root_c_t,
-      weed_npp_c_t = .data$weed_npp_c_t,
-      residue_soil_n_t = .data$residue_soil_n_t,
-      root_n_t = .data$root_n_t
-    ))
-  }
   dplyr::transmute(
     out,
-    area_code = as.integer(.data$area_code),
+    polity_code = as.character(.data$polity_code),
     item_prod_code = as.character(.data$item_prod_code),
     year = as.integer(.data$year),
     residue_soil_c_t = .data$residue_soil_c_t,
@@ -1860,10 +1687,7 @@ build_soil_carbon_inputs <- function(
 .sci_crop_prod_wide <- function(primary_prod, years = NULL) {
   .crop_alloc_table_years(primary_prod)
   .crop_alloc_check_years(years)
-  geo_key <- .sci_geo_key(primary_prod)
-  if (identical(geo_key, "polity_code")) {
-    primary_prod <- .ensure_polity_key(primary_prod)
-  }
+  primary_prod <- .ensure_polity_key(primary_prod)
   grass <- c(3000L, 3002L, 3003L)
   crop_rows <- primary_prod |>
     dplyr::filter(
@@ -1879,7 +1703,7 @@ build_soil_carbon_inputs <- function(
     ) |>
     dplyr::summarise(
       value = sum(.data$value, na.rm = TRUE),
-      .by = dplyr::all_of(c(geo_key, "item_prod_code", "year", "unit"))
+      .by = c("polity_code", "item_prod_code", "year", "unit")
     ) |>
     tidyr::pivot_wider(
       names_from = "unit",
@@ -1888,18 +1712,15 @@ build_soil_carbon_inputs <- function(
     ) |>
     dplyr::filter(.data$production_t > 0, .data$area_ha > 0) |>
     dplyr::mutate(item_prod_code = as.character(.data$item_prod_code))
-  if (identical(geo_key, "polity_code")) {
-    reg <- .polity_region_attributes(
-      c("region_krausmann", "region_hanpp", "region_un_sub"),
-      key = "polity_code"
-    )
-    idx <- match(as.character(wide$polity_code), reg$polity_code)
-    wide$region_krausmann <- reg$region_krausmann[idx]
-    wide$region_hanpp <- reg$region_hanpp[idx]
-    wide$region_un_sub <- reg$region_un_sub[idx]
-    return(wide)
-  }
-  dplyr::left_join(wide, .sci_crop_regions(), by = "area_code")
+  reg <- .polity_region_attributes(
+    c("region_krausmann", "region_hanpp", "region_un_sub"),
+    key = "polity_code"
+  )
+  idx <- match(as.character(wide$polity_code), reg$polity_code)
+  wide$region_krausmann <- reg$region_krausmann[idx]
+  wide$region_hanpp <- reg$region_hanpp[idx]
+  wide$region_un_sub <- reg$region_un_sub[idx]
+  wide
 }
 
 # Refuse an empty crop-production table: the pivot would create neither a
@@ -1957,11 +1778,16 @@ build_soil_carbon_inputs <- function(
     years = years,
     format = "redistribute"
   )
+  if (rlang::has_name(intake, "territory")) {
+    intake$territory <- .nb_territory_to_polity(intake$territory, intake$year)
+  }
   build_livestock_nutrient_flows(
     intake,
     resolution = "national",
     methods = list(allocation = list(cap_method = "fixed_ceiling")),
-    gridded = list(crops = .sci_manure_crop_layer(production)),
+    gridded = list(
+      crops = .sci_manure_crop_layer(.cb_to_polity_only(production))
+    ),
     bedding = .sci_bedding_supply(production, years)
   )$applied
 }
@@ -1974,14 +1800,13 @@ build_soil_carbon_inputs <- function(
 # default bedding rule is the Wirsenius (2000) Table 3.21 share. The manure
 # territory is the stringified area_code (see .manure_territory_to_area_code()).
 .sci_bedding_supply <- function(production, years = NULL) {
-  geo_key <- .sci_geo_key(production)
   production |>
     .sci_crop_prod_wide(years) |>
     .sci_crop_npp() |>
     calculate_residue_destinies(method = "recovery_regional") |>
     dplyr::transmute(
       year = as.integer(.data$year),
-      territory = as.character(.data[[geo_key]]),
+      territory = as.character(.data$polity_code),
       item_prod_code = as.character(.data$item_prod_code),
       residue_bedding_dm_t = .data$residue_bedding_dm_t
     ) |>
@@ -1998,9 +1823,16 @@ build_soil_carbon_inputs <- function(
 # Grassland and livestock rows are excluded, matching .sci_crop_prod_wide().
 .sci_manure_crop_layer <- function(production) {
   .crop_alloc_table_years(production)
-  geo_key <- .sci_geo_key(production)
-  if (identical(geo_key, "polity_code")) {
+  # Legacy `area_code` branch kept until R/n_balance_inputs.R and
+  # inst/scripts/run_nitrogen_balance.R retire area_code.
+  geo_key <- if (
+    !rlang::has_name(production, "area_code") ||
+      rlang::has_name(production, "polity_code")
+  ) {
     production <- .ensure_polity_key(production)
+    "polity_code"
+  } else {
+    "area_code"
   }
   grass <- c(3000L, 3002L, 3003L)
   production |>
@@ -2073,234 +1905,4 @@ build_soil_carbon_inputs <- function(
       item_prod_code = .data$item_prod_code,
       crop_area_ha = .data$harvest_fraction * .data$cropland_ha
     )
-}
-
-# -- Polity-native fodder and cell-manure adapters (whep#1674) -----------------
-
-.sci_fodder_merge_polity <- function(
-  weights,
-  country_grid,
-  fodder_patterns,
-  fodder_grid = NULL
-) {
-  fodder_base <- fodder_grid %||%
-    .sci_fodder_grid_weights(country_grid, fodder_patterns)
-  w_keys <- unique(paste0(weights$polity_code, "\r", weights$item_prod_code))
-  f_keys <- paste0(fodder_base$polity_code, "\r", fodder_base$item_prod_code)
-  keep <- !(f_keys %in% w_keys)
-  if (!any(keep)) {
-    return(list(
-      weights = weights,
-      added = tibble::tibble(
-        polity_code = weights$polity_code[0L],
-        item_prod_code = weights$item_prod_code[0L]
-      )
-    ))
-  }
-  f_kept <- fodder_base[keep, , drop = FALSE]
-  added <- f_kept[
-    !duplicated(f_keys[keep]),
-    c("polity_code", "item_prod_code"),
-    drop = FALSE
-  ]
-  out <- data.table::rbindlist(
-    list(weights, f_kept),
-    use.names = TRUE,
-    fill = TRUE
-  )
-  data.table::setDF(out)
-  list(weights = tibble::as_tibble(out), added = added)
-}
-
-.sci_fodder_placed_polity <- function(chunk, added) {
-  if (is.null(added)) {
-    return(NULL)
-  }
-  pol_crop <- c("polity_code", "item_prod_code")
-  dplyr::semi_join(chunk, added, by = pol_crop)
-}
-
-.sci_year_cell_manure_polity <- function(yr, d, weights) {
-  cell_area <- .sci_manure_cell_area_polity(weights, yr, d$harvested_area)
-  applied <- if (is.null(d$cell_manure$manure)) {
-    .sci_cell_applied_polity(yr, d, cell_area)
-  } else {
-    dplyr::filter(d$cell_manure$manure, as.integer(.data$year) == yr)
-  }
-  .sci_place_cell_manure_polity(applied, cell_area)
-}
-
-.sci_manure_cell_area_polity <- function(weights, yr, harvested_area) {
-  w_dt <- data.table::setDT(as.list(weights))
-  w_dt[, year := yr]
-  faostat <- .sci_faostat_area(harvested_area)
-  if (!is.null(faostat)) {
-    f_cols <- c("polity_code", "item_prod_code", "year")
-    f_dt <- unique(data.table::setDT(as.list(faostat[f_cols])))
-    w_dt <- w_dt[f_dt, on = f_cols, nomatch = NULL]
-  }
-  cells <- .ma_dt_to_tibble(w_dt) |>
-    .sci_rescale_cell_area(harvested_area)
-  cells[c(
-    "lon",
-    "lat",
-    "polity_code",
-    "item_prod_code",
-    "year",
-    "crop_area_ha"
-  )]
-}
-
-.sci_cell_applied_polity <- function(yr, d, cell_area) {
-  intake <- .sci_cell_intake(yr, d$cell_manure$intake_ctx, d$country_grid)
-  crops <- tibble::tibble(
-    year = cell_area$year,
-    territory = as.character(cell_area$polity_code),
-    sub_territory = .cell_id(cell_area$lon, cell_area$lat),
-    crop = cell_area$item_prod_code,
-    manure_n_receptivity = cell_area$crop_area_ha,
-    crop_area_ha = cell_area$crop_area_ha
-  )
-  build_livestock_nutrient_flows(
-    intake,
-    resolution = "subnational",
-    methods = list(
-      allocation = list(
-        cap_method = "fixed_ceiling",
-        disposal_method = "polity_room"
-      )
-    ),
-    gridded = list(crops = crops)
-  )$applied
-}
-
-.sci_place_cell_manure_polity <- function(applied, cell_area) {
-  rows <- .sci_cell_manure_rows_polity(applied)
-  keys <- c("lon", "lat", "polity_code", "item_prod_code", "year")
-  k_dt <- data.table::setDT(as.list(rows$kept))
-  ca_dt <- data.table::setDT(as.list(cell_area))
-
-  direct_dt <- ca_dt[k_dt, on = keys, nomatch = NULL]
-  miss_dt <- k_dt[!ca_dt, on = keys]
-  in_cell <- .sci_spread_manure(
-    miss_dt,
-    ca_dt,
-    c("lon", "lat", "polity_code", "year")
-  )
-  in_polity <- .sci_spread_manure(
-    in_cell$unplaced,
-    ca_dt,
-    c("polity_code", "year")
-  )
-  out_cols <- c(keys, "c_mass_mg", "n_mass_mg", "crop_area_ha")
-  all_dt <- data.table::rbindlist(
-    list(
-      direct_dt[, out_cols, with = FALSE],
-      in_cell$rows[, out_cols, with = FALSE],
-      in_polity$rows[, out_cols, with = FALSE]
-    ),
-    use.names = TRUE
-  )
-  all_dt[, input_type := "manure"]
-  data.table::setcolorder(
-    all_dt,
-    c(keys, "input_type", "c_mass_mg", "n_mass_mg", "crop_area_ha")
-  )
-  list(
-    rows = .ma_dt_to_tibble(all_dt),
-    over_cap = rows$over_cap,
-    reallocated = .ma_dt_to_tibble(in_cell$unplaced),
-    dropped = .ma_dt_to_tibble(in_polity$unplaced)
-  )
-}
-
-.sci_cell_manure_rows_polity <- function(applied) {
-  dt <- data.table::setDT(as.list(applied))
-  if (!rlang::has_name(dt, "applied_n")) {
-    dt[, applied_n := NA_real_]
-  }
-  if (!rlang::has_name(dt, "over_cap")) {
-    data.table::set(dt, j = "over_cap", value = NA)
-  }
-  crop_dt <- dt[land_use == "Cropland"]
-  if (nrow(crop_dt) == 0L) {
-    return(list(
-      kept = tibble::tibble(
-        lon = numeric(),
-        lat = numeric(),
-        polity_code = character(),
-        item_prod_code = character(),
-        year = integer(),
-        c_mass_mg = numeric(),
-        n_mass_mg = numeric()
-      ),
-      over_cap = .ma_dt_to_tibble(crop_dt)
-    ))
-  }
-  cell <- .parse_cell_id(crop_dt$sub_territory)
-  pol_vec <- .sci_manure_to_polity(crop_dt)
-  u_crop <- unique(crop_dt$crop)
-  crop_map <- .sci_manure_crop_prod_code(u_crop)
-  crop_dt[, `:=`(
-    lon = round(cell$lon, 2),
-    lat = round(cell$lat, 2),
-    polity_code = as.character(pol_vec),
-    item_prod_code = crop_map[match(crop, u_crop)],
-    year = as.integer(year)
-  )]
-  kept <- crop_dt[,
-    .(
-      c_mass_mg = sum(applied_c, na.rm = TRUE),
-      n_mass_mg = sum(applied_n)
-    ),
-    by = c("lon", "lat", "polity_code", "item_prod_code", "year")
-  ]
-  over_cap <- crop_dt[crop_dt[["over_cap"]] %in% TRUE]
-  list(
-    kept = .ma_dt_to_tibble(kept),
-    over_cap = .ma_dt_to_tibble(over_cap)
-  )
-}
-
-.sci_report_manure_polity <- function(parts) {
-  over <- .sci_sum_part(parts, "over_cap", "applied_c")
-  if (over > 0) {
-    cli::cli_inform(
-      c(
-        i = "{.val {round(over)}} t C of cropland manure above the 170 kg N/ha
-             cap is kept on cropland, as the nitrogen balance keeps it
-             (whep#805)."
-      ),
-      class = "whep_sci_manure_over_cap_kept"
-    )
-  }
-  moved <- .sci_sum_part(parts, "reallocated", "c_mass_mg")
-  if (moved > 0) {
-    cli::cli_inform(
-      c(
-        i = "{.val {round(moved)}} t C of cropland manure sits on cells with no
-             crop on the support and is spread over its polity's cropland by
-             area."
-      ),
-      class = "whep_sci_manure_reallocated"
-    )
-  }
-  .sci_warn_no_cropland_polity(dplyr::bind_rows(purrr::map(parts, "dropped")))
-}
-
-.sci_warn_no_cropland_polity <- function(dropped) {
-  lost <- sum(dropped[["c_mass_mg"]], na.rm = TRUE)
-  if (lost <= 0) {
-    return(invisible(NULL))
-  }
-  codes <- sort(unique(dropped$polity_code))
-  cli::cli_warn(
-    c(
-      "{.val {round(lost, 3)}} t C of cropland manure is in
-       {cli::qty(length(codes))}polit{?y/ies} with no cropland cell on the
-       support and is dropped from the carbon input.",
-      i = "Affected {.field polity_code}: {.val {codes}}."
-    ),
-    class = "whep_sci_manure_no_cropland"
-  )
 }

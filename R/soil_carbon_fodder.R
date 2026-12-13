@@ -200,17 +200,14 @@
     )
   }
   check_inputs_supplied(fodder_patterns, "crop_area_ha")
-  if (.sci_fodder_is_polity_grid(country_grid)) {
-    return(.sci_fodder_polity_weights(country_grid, fodder_patterns))
+  # Legacy `area_code` branch retained solely for unmigrated crop_allocation.R.
+  if (
+    rlang::has_name(country_grid, "area_code") &&
+      !rlang::has_name(country_grid, "polity_code")
+  ) {
+    return(.sci_grid_weights(country_grid, fodder_patterns))
   }
-  .sci_grid_weights(country_grid, fodder_patterns)
-}
-
-.sci_fodder_is_polity_grid <- function(country_grid) {
-  is.data.frame(country_grid) &&
-    (rlang::has_name(country_grid, "polity_code") ||
-      (rlang::has_name(country_grid, "reporting_polity_code") &&
-        !rlang::has_name(country_grid, "area_code")))
+  .sci_fodder_polity_weights(country_grid, fodder_patterns)
 }
 
 .sci_fodder_polity_weights <- function(country_grid, fodder_patterns) {
@@ -245,16 +242,6 @@
     )
 }
 
-.sci_fodder_geo_col <- function(weights, fodder_base) {
-  if (
-    rlang::has_name(weights, "polity_code") &&
-      rlang::has_name(fodder_base, "polity_code")
-  ) {
-    return("polity_code")
-  }
-  "area_code"
-}
-
 # Add the fodder layer's cell weights for the polity-crops the crop-pattern
 # weights do not already place. A crop that the crop pattern carries keeps its
 # own cells: the fodder layer only fills the hole, it never overrides a layer.
@@ -270,7 +257,15 @@
 ) {
   fodder_base <- fodder_grid %||%
     .sci_fodder_grid_weights(country_grid, fodder_patterns)
-  geo_col <- .sci_fodder_geo_col(weights, fodder_base)
+  geo_col <- if (
+    rlang::has_name(weights, "area_code") &&
+      !rlang::has_name(weights, "polity_code") &&
+      rlang::has_name(fodder_base, "area_code")
+  ) {
+    "area_code"
+  } else {
+    "polity_code"
+  }
   w_keys <- unique(paste0(weights[[geo_col]], "\r", weights$item_prod_code))
   f_keys <- paste0(fodder_base[[geo_col]], "\r", fodder_base$item_prod_code)
   keep <- !(f_keys %in% w_keys)
@@ -302,14 +297,7 @@
   if (is.null(added)) {
     return(NULL)
   }
-  if (
-    rlang::has_name(chunk, "polity_code") &&
-      rlang::has_name(added, "polity_code")
-  ) {
-    key_cols <- c("polity_code", "item_prod_code")
-    return(dplyr::semi_join(chunk, added, by = key_cols))
-  }
-  dplyr::semi_join(chunk, added, by = c("area_code", "item_prod_code"))
+  dplyr::semi_join(chunk, added, by = c("polity_code", "item_prod_code"))
 }
 
 # Report the carbon the fodder layer placed, so the move from uniform

@@ -185,11 +185,14 @@ build_water_balance <- function(
   if (isTRUE(example)) {
     return(.wb_example(method, resolution, polity_validity))
   }
-  .wb_read_inputs(data, method, bands) |>
+  attached <- .wb_read_inputs(data, method, bands) |>
     .wb_compute_terms(method) |>
     .wb_blue_green(method) |>
-    .wb_attach_polity(data) |>
+    .wb_attach_polity(data)
+  entered <- .nb_enter_polity(attached)
+  entered$data |>
     .wb_finalise(method, resolution) |>
+    .nb_exit_polity(entered) |>
     .balance_polity_tail(polity_validity)
 }
 
@@ -306,16 +309,16 @@ get_soc_climate_drivers <- function(
       polity_validity
     ))
   }
-  status <- if (polity_validity == "flag") "flag" else NULL
   out <- .socd_build(run_dir, years, polity_validity, partial_year, data)
-  if (rlang::has_name(out, "area_code")) {
-    return(.add_reporting_polity_columns(out, mapping_status = status))
+  if (rlang::has_name(out, "polity_code")) {
+    return(.apply_polity_validity(
+      tibble::as_tibble(out),
+      polity_validity,
+      attach_flag = TRUE
+    ))
   }
-  .apply_polity_validity(
-    tibble::as_tibble(out),
-    polity_validity,
-    attach_flag = TRUE
-  )
+  status <- if (polity_validity == "flag") "flag" else NULL
+  .add_reporting_polity_columns(out, mapping_status = status)
 }
 
 # The monthly SOC climate drivers WITHOUT the reporting polity columns.
@@ -1128,7 +1131,6 @@ get_soc_climate_drivers <- function(
 # Stamp method_water (including the realized blue_green method), select the grid
 # schema, and aggregate to polity if asked.
 .wb_finalise <- function(terms, method, resolution) {
-  geo_key <- .spatial_geo_key(terms)
   grid <- terms |>
     dplyr::mutate(
       method_water = .wb_method_label(method, dplyr::first(.bg_method))
@@ -1136,7 +1138,7 @@ get_soc_climate_drivers <- function(
     dplyr::select(
       lon,
       lat,
-      dplyr::all_of(geo_key),
+      polity_code,
       year,
       water_input_mm,
       prec_mm,
@@ -1167,10 +1169,9 @@ get_soc_climate_drivers <- function(
   dplyr::select(grid, -polity_frac, -cell_area_ha)
 }
 
-# Aggregate the grid to (year, area_code): depth columns area-weighted mean,
+# Aggregate the grid to (year, polity_code): depth columns area-weighted mean,
 # weighting by the cell's polity-allocated land area (polity_frac*cell_area_ha).
 .wb_aggregate_polity <- function(grid) {
-  geo_key <- .spatial_geo_key(grid)
   depth_cols <- c(
     "water_input_mm",
     "prec_mm",
@@ -1194,7 +1195,7 @@ get_soc_climate_drivers <- function(
         \(col) .wb_weighted_mean(col, weight)
       ),
       method_water = dplyr::first(method_water),
-      .by = dplyr::all_of(c("year", geo_key))
+      .by = c("year", "polity_code")
     )
 }
 
@@ -1266,7 +1267,9 @@ get_soc_climate_drivers <- function(
   out <- if (resolution == "grid") {
     .wb_drop_polity_cols(grid)
   } else {
-    .wb_aggregate_polity(grid)
+    entered <- .nb_enter_polity(grid)
+    .wb_aggregate_polity(entered$data) |>
+      .nb_exit_polity(entered)
   }
   .resolve_polity_validity(out, polity_validity)
 }
@@ -1642,16 +1645,21 @@ get_soc_climate_drivers <- function(
   hydraulic,
   soil_temp = NULL
 ) {
-  geo_key <- .spatial_geo_key(polity)
-  out <- swc |>
+  pol_cols <- intersect(
+    c("lon", "lat", "polity_code", "area_code"),
+    names(polity)
+  )
+  joined <- swc |>
     dplyr::inner_join(monthly, by = c("lon", "lat", "year", "month")) |>
     dplyr::left_join(clay, by = c("lon", "lat")) |>
     dplyr::inner_join(
-      dplyr::select(polity, dplyr::all_of(c("lon", "lat", geo_key))),
+      dplyr::select(polity, dplyr::all_of(pol_cols)),
       by = c("lon", "lat")
     ) |>
     dplyr::left_join(hydraulic, by = c("lon", "lat")) |>
     dplyr::mutate(theta = .data$swc_topsoil * .data$porosity)
+  entered <- .nb_enter_polity(joined)
+  out <- entered$data
   if (!is.null(soil_temp)) {
     out <- dplyr::left_join(
       out,
@@ -1663,7 +1671,7 @@ get_soc_climate_drivers <- function(
     out,
     lon,
     lat,
-    dplyr::all_of(geo_key),
+    polity_code,
     year,
     month,
     temp_c,
@@ -1679,7 +1687,8 @@ get_soc_climate_drivers <- function(
     t_wilt,
     porosity,
     method_water_input
-  )
+  ) |>
+    .nb_exit_polity(entered)
 }
 
 # Soil temperature for the 0-30 cm carbon pool, depth-weighted across the two

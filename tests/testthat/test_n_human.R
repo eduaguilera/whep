@@ -740,7 +740,7 @@ testthat::test_that("the human-N area_code check is the identity on the numeric 
     whep::polity_area_crosswalk$area_code
   ))))
   testthat::expect_gt(length(codes), 200)
-  resolved <- whep:::.human_resolve_area_code(
+  resolved <- whep:::.human_validate_polity_input(
     tibble::tibble(area_code = codes),
     "cell_polity"
   )
@@ -749,12 +749,12 @@ testthat::test_that("the human-N area_code check is the identity on the numeric 
   # A zero-row frame (a year filter that keeps nothing) and an NA area_code
   # (a cell the crosswalk resolves to no reporting area, which the package
   # keeps rather than drops) must both survive rather than abort.
-  empty <- whep:::.human_resolve_area_code(
+  empty <- whep:::.human_validate_polity_input(
     tibble::tibble(area_code = integer(0)),
     "cropland_ha"
   )
   testthat::expect_identical(empty$area_code, integer(0))
-  with_na <- whep:::.human_resolve_area_code(
+  with_na <- whep:::.human_validate_polity_input(
     tibble::tibble(area_code = c(203L, NA_integer_)),
     "cell_polity"
   )
@@ -1099,7 +1099,7 @@ testthat::test_that("build_urban_n() forwards to build_human_n() and warns", {
 
 testthat::test_that("an area_code refusal still carries its former class", {
   cnd <- testthat::expect_error(
-    whep:::.human_resolve_area_code(
+    whep:::.human_validate_polity_input(
       tibble::tibble(area_code = "ESP"),
       "cell_polity"
     ),

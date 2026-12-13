@@ -136,9 +136,8 @@ build_crop_water_use <- function(
 # without `polity_code` are resolved once at Boundary 1 via
 # `.ensure_polity_key()`.
 .cwu_attach_polity <- function(cells, country_grid) {
-  prep <- .cwu_prepare_support(country_grid)
-  cg <- prep$support
-  join_by <- .cwu_support_join_by(cells, cg, prep$key_col)
+  cg <- .cwu_prepare_support(country_grid)
+  join_by <- .cwu_support_join_by(cells, cg)
   if (!"year" %in% join_by) {
     cg <- dplyr::select(cg, -dplyr::any_of("year"))
   }
@@ -151,11 +150,10 @@ build_crop_water_use <- function(
       by = join_by,
       relationship = "many-to-many"
     )
-  if (prep$key_col == "polity_code") {
+  if (rlang::has_name(joined, "polity_code")) {
     return(joined)
   }
-  .ensure_polity_key(joined, year_col = "year", polity_col = "polity_code") |>
-    dplyr::select(-dplyr::any_of("area_code"))
+  .nb_enter_polity(joined, legacy = FALSE)$data
 }
 
 .cwu_prepare_support <- function(country_grid) {
@@ -163,29 +161,33 @@ build_crop_water_use <- function(
     .has_populated_polity_key(country_grid, "polity_code") ||
       .has_populated_polity_key(country_grid, "reporting_polity_code")
   ) {
-    country_grid <- .ensure_polity_key(
+    country_grid <- .nb_enter_polity(
       country_grid,
       year_col = NULL,
-      polity_col = "polity_code"
-    ) |>
-      dplyr::select(-dplyr::any_of("area_code"))
+      legacy = FALSE
+    )$data
   }
-  key_col <- .spatial_geo_key(country_grid)
   cg <- .normalize_carbon_support(country_grid) |>
     dplyr::select(
-      dplyr::all_of(c("lon", "lat", key_col)),
-      dplyr::any_of(c("year", "cell_area_frac"))
+      "lon",
+      "lat",
+      dplyr::any_of(c("polity_code", "area_code", "year", "cell_area_frac"))
     ) |>
     dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2))
   if (!rlang::has_name(cg, "cell_area_frac")) {
     cg$cell_area_frac <- 1
   }
-  list(support = cg, key_col = key_col)
+  cg
 }
 
-.cwu_support_join_by <- function(cells, cg, key_col) {
+.cwu_support_join_by <- function(cells, cg) {
   if (!rlang::has_name(cg, "year")) {
     return(c("lon", "lat"))
+  }
+  key_col <- if (rlang::has_name(cg, "polity_code")) {
+    "polity_code"
+  } else {
+    "area_code"
   }
   is_dynamic <- anyDuplicated(cg[c("lon", "lat", key_col)]) > 0L ||
     all(unique(cells$year) %in% unique(cg$year))

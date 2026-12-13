@@ -204,15 +204,41 @@ build_n_boundary_country <- function(
     return(.example_n_boundary_country())
   }
   .nbc_check_cut(beyond_share_cut)
-  surplus <- .nbc_collapse_regimes(surplus, exceedance)
+  ex_in <- .nbc_enter_input(exceedance)
+  su_in <- .nbc_enter_input(surplus)
+  ag_in <- .nbc_enter_input(ag_land)
+  no_in <- .nbc_enter_input(nourishment)
+  entered <- list(
+    legacy = isTRUE(ex_in$legacy),
+    map = .nb_merge_polity_maps(ex_in$map, su_in$map, ag_in$map, no_in$map)
+  )
+  exceedance <- ex_in$data
+  surplus <- .nbc_collapse_regimes(su_in$data, exceedance)
   crop <- .nbc_crop_rows(exceedance, surplus)
-  country <- .nbc_country(crop, ag_land, beyond_share_cut) |>
-    .nbc_add_class(nourishment)
+  country <- .nbc_country(crop, ag_in$data, beyond_share_cut) |>
+    .nbc_add_class(no_in$data)
   diagnostics <- .nbc_diagnostics(exceedance, crop, country, surplus)
+  country <- .nb_exit_polity(country, entered)
+  if (isTRUE(entered$legacy)) {
+    country <- dplyr::arrange(country, .data$year, .data$area_code)
+  }
+  country <- .add_polity_columns_if_keyed(country)
   list(
-    country = .add_polity_columns_if_keyed(country),
+    country = country,
     diagnostics = diagnostics
   )
+}
+
+.nbc_enter_input <- function(df) {
+  if (
+    is.data.frame(df) &&
+      rlang::has_name(df, "area_code") &&
+      !rlang::has_name(df, "polity_code") &&
+      rlang::has_name(df, "year")
+  ) {
+    return(.nb_enter_polity(df))
+  }
+  list(data = df, legacy = FALSE, map = NULL)
 }
 
 # ---- Private helpers -------------------------------------------------------
@@ -232,12 +258,12 @@ build_n_boundary_country <- function(
   invisible(cut)
 }
 
-.nbc_grid_cols <- function(geo_key = "polity_code") {
+.nbc_grid_cols <- function() {
   c(
     "cell_id",
     "lon",
     "lat",
-    geo_key,
+    "polity_code",
     "item_cbs_code",
     "year",
     "actual_n_t",
@@ -269,11 +295,10 @@ build_n_boundary_country <- function(
 # component excluded by the grassland split have already left the grid, so the
 # rows joined here are exactly the rows the exceedance sums over.
 .nbc_crop_rows <- function(exceedance, surplus) {
-  geo_key <- .balance_geo_key(exceedance, surplus)
-  .check_columns(exceedance, .nbc_grid_cols(geo_key), "exceedance")
+  .check_columns(exceedance, .nbc_grid_cols(), "exceedance")
   .check_columns(
     surplus,
-    c("lon", "lat", geo_key, "item_cbs_code", "year", "n_input_std_t"),
+    c("lon", "lat", "polity_code", "item_cbs_code", "year", "n_input_std_t"),
     "surplus"
   )
   .nbc_check_stamps(exceedance)
@@ -292,9 +317,9 @@ build_n_boundary_country <- function(
       class = "whep_nbc_no_crop_rows"
     )
   }
-  if (anyNA(crop[[geo_key]])) {
+  if (anyNA(crop$polity_code)) {
     cli::cli_abort(
-      "{.arg exceedance} has crop rows with a missing {.field {geo_key}}.",
+      "{.arg exceedance} has crop rows with a missing {.field polity_code}.",
       class = "whep_nbc_missing_area"
     )
   }
@@ -381,7 +406,7 @@ build_n_boundary_country <- function(
   ) {
     return(surplus)
   }
-  key <- .nbc_input_key(geo_key = .balance_geo_key(surplus, exceedance))
+  key <- .nbc_input_key()
   .check_columns(surplus, c(key, "n_input_std_t"), "surplus")
   per_regime <- dplyr::count(
     surplus,
@@ -397,8 +422,8 @@ build_n_boundary_country <- function(
     )
 }
 
-.nbc_input_key <- function(separate = FALSE, geo_key = "polity_code") {
-  key <- c("lon", "lat", geo_key, "item_cbs_code", "year")
+.nbc_input_key <- function(separate = FALSE) {
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
   if (separate) c(key, "water_regime") else key
 }
 
@@ -410,8 +435,7 @@ build_n_boundary_country <- function(
 # was computed from; an input summed as zero there would understate the
 # denominator without a trace, so it aborts.
 .nbc_join_inputs <- function(crop, surplus) {
-  geo_key <- .balance_geo_key(crop, surplus)
-  key <- .nbc_input_key(.nbc_separate_regimes(crop), geo_key)
+  key <- .nbc_input_key(.nbc_separate_regimes(crop))
   .check_columns(surplus, key, "surplus")
   inputs <- surplus |>
     dplyr::filter(
@@ -451,8 +475,7 @@ build_n_boundary_country <- function(
 }
 
 .nbc_country <- function(crop, ag_land, cut) {
-  geo_key <- .spatial_geo_key(crop)
-  by <- c(geo_key, "year")
+  by <- c("polity_code", "year")
   # The exceedance is summed by the package's own crop aggregation, so a
   # country's exceedance here is the sum of its resolution = "country" rows.
   exceedance <- .nbx_aggregate(crop, by) |>
@@ -480,7 +503,7 @@ build_n_boundary_country <- function(
     .nbc_add_ag_area(ag_land) |>
     dplyr::select(
       "year",
-      dplyr::all_of(geo_key),
+      "polity_code",
       "exceedance_n_t",
       "input_std_n_t",
       "excess_share_of_inputs",
@@ -498,7 +521,7 @@ build_n_boundary_country <- function(
       "regime_comparison",
       "beyond_share_cut"
     ) |>
-    dplyr::arrange(.data$year, .data[[geo_key]])
+    dplyr::arrange(.data$year, .data$polity_code)
 }
 
 # Shares are undefined, not zero, where the denominator is not positive. The
@@ -546,8 +569,7 @@ build_n_boundary_country <- function(
 # stays NA rather than zero, and a table that matches no country-year at all
 # is not a land table for this run.
 .nbc_add_ag_area <- function(x, ag_land) {
-  geo_key <- .spatial_geo_key(x)
-  .check_columns(ag_land, c(geo_key, "year", "area_ha"), "ag_land")
+  .check_columns(ag_land, c("polity_code", "year", "area_ha"), "ag_land")
   check_inputs_supplied(
     ag_land,
     c("agricultural land area" = "area_ha"),
@@ -557,12 +579,12 @@ build_n_boundary_country <- function(
     dplyr::filter(.data$year %in% unique(x$year)) |>
     dplyr::summarise(
       ag_area_ha = sum(.data$area_ha),
-      .by = dplyr::all_of(c(geo_key, "year"))
+      .by = c("polity_code", "year")
     )
   out <- dplyr::left_join(
     x,
     area,
-    by = c(geo_key, "year"),
+    by = c("polity_code", "year"),
     relationship = "one-to-one"
   )
   if (all(is.na(out$ag_area_ha))) {
@@ -578,22 +600,25 @@ build_n_boundary_country <- function(
   if (is.null(nourishment)) {
     return(country)
   }
-  geo_key <- .spatial_geo_key(country)
-  .check_columns(nourishment, c("year", geo_key, "nourish"), "nourishment")
+  .check_columns(
+    nourishment,
+    c("year", "polity_code", "nourish"),
+    "nourishment"
+  )
   if (
-    dplyr::n_distinct(nourishment$year, nourishment[[geo_key]]) <
+    dplyr::n_distinct(nourishment$year, nourishment$polity_code) <
       nrow(nourishment)
   ) {
     cli::cli_abort(
       "{.arg nourishment} must have one row per {.field year} and
-       {.field {geo_key}}.",
+       {.field polity_code}.",
       class = "whep_nbc_duplicate_nourishment"
     )
   }
   country |>
     dplyr::left_join(
-      dplyr::select(nourishment, dplyr::all_of(c("year", geo_key, "nourish"))),
-      by = c("year", geo_key),
+      dplyr::select(nourishment, "year", "polity_code", "nourish"),
+      by = c("year", "polity_code"),
       relationship = "many-to-one"
     ) |>
     dplyr::mutate(
