@@ -252,13 +252,70 @@ build_detailed_trade <- function(
   method_head_units = "convert"
 ) {
   cli::cli_progress_step("Reading bilateral trade data")
-  dt <- raw_trade %||% whep_read_file("faostat-trade-bilateral")
-  if (!data.table::is.data.table(dt)) {
-    data.table::setDT(dt)
-  }
-  data.table::setnames(dt, tolower)
+  raw <- raw_trade %||% whep_read_file("faostat-trade-bilateral")
+  cols <- .extract_dtm_columns(raw)
+  rm(raw)
+  not_self <- .dtm_not_self_mask(cols)
 
-  # Rename FAOSTAT columns to internal names
+  scales <- .trade_unit_rescale(method_head_units)
+  n_scales <- nrow(scales)
+  all_units <- c(scales$unit, .trade_value_units())
+  unit_vec <- cols[["unit"]]
+  u_idx <- data.table::chmatch(unit_vec, all_units)
+
+  if (anyNA(u_idx)) {
+    unhandled <- if (is.null(not_self)) {
+      is.na(u_idx)
+    } else {
+      not_self & is.na(u_idx)
+    }
+    .report_unhandled_units_pos(
+      unit_vec,
+      cols[["value"]],
+      which(unhandled),
+      method_head_units
+    )
+  }
+
+  keep_rows <- which(
+    if (is.null(not_self)) u_idx <= n_scales else not_self & u_idx <= n_scales
+  )
+  kept_u_idx <- u_idx[keep_rows]
+  rm(unit_vec, u_idx, not_self)
+
+  col_order <- names(cols)
+  cols[["unit"]] <- NULL
+  dt <- data.table::setDT(cols)[keep_rows]
+  rm(cols, keep_rows)
+  data.table::set(dt, j = "unit", value = scales$unit_out[kept_u_idx])
+  data.table::setcolorder(dt, col_order)
+
+  .apply_trade_unit_rescale(dt, scales$rescale, kept_u_idx)
+  rm(kept_u_idx)
+  if ("element" %in% names(dt)) {
+    data.table::set(
+      dt,
+      j = "element",
+      value = .standardise_trade_element(dt[["element"]])
+    )
+  }
+  for (int_col in intersect(c("year", "area_code", "area_code_p"), names(dt))) {
+    data.table::set(
+      dt,
+      j = int_col,
+      value = .as_integer_if_whole(dt[[int_col]])
+    )
+  }
+  dt
+}
+
+# Extract only the needed columns from a tibble/data.frame/data.table BEFORE
+# calling setDT(), so unused Arrow ALTREP string columns (e.g. Reporter/Partner
+# names, Item names when item codes are present, Flag, M49/CPC codes) are never
+# materialized into R's string pool.
+.extract_dtm_columns <- function(raw) {
+  raw_list <- unclass(raw)
+  nm <- tolower(names(raw_list))
   fao_cols <- c(
     "reporter country code",
     "partner country code",
@@ -277,49 +334,77 @@ build_detailed_trade <- function(
     "unit",
     "value"
   )
-  present <- fao_cols %in% names(dt)
-  data.table::setnames(dt, fao_cols[present], internal_cols[present])
+  matched <- match(fao_cols, nm)
+  present <- !is.na(matched)
+  nm[matched[present]] <- internal_cols[present]
 
-  # Keep only needed columns
-  keep <- intersect(
-    c(
-      "area_code",
-      "area_code_p",
-      "polity_code",
-      "partner_polity_code",
-      "item_code_trade",
-      "item",
-      "element",
-      "year",
-      "unit",
-      "value"
-    ),
-    names(dt)
+  has_code <- "item_code_trade" %in% nm
+  wanted <- c(
+    "area_code",
+    "area_code_p",
+    "polity_code",
+    "partner_polity_code",
+    "item_code_trade",
+    if (!has_code) "item",
+    "element",
+    "year",
+    "unit",
+    "value"
   )
-  dt <- dt[, ..keep]
+  keep_pos <- match(wanted, nm)
+  keep_pos <- keep_pos[!is.na(keep_pos)]
+  cols <- raw_list[keep_pos]
+  names(cols) <- nm[keep_pos]
+  cols
+}
 
-  # Standardise element names
-  dt[,
-    element := data.table::fifelse(
-      element == "Import Quantity" | element == "Import",
-      "import",
-      data.table::fifelse(
-        element == "Export Quantity" | element == "Export",
-        "export",
-        tolower(element)
-      )
-    )
-  ]
-
-  # Remove self-trade
-  if (all(c("area_code", "area_code_p") %in% names(dt))) {
-    dt <- dt[area_code != area_code_p]
-  } else if (all(c("polity_code", "partner_polity_code") %in% names(dt))) {
-    dt <- dt[dt[["polity_code"]] != dt[["partner_polity_code"]]]
+.dtm_not_self_mask <- function(cols) {
+  nm <- names(cols)
+  mask <- if (all(c("area_code", "area_code_p") %in% nm)) {
+    cols[["area_code"]] != cols[["area_code_p"]]
+  } else if (all(c("polity_code", "partner_polity_code") %in% nm)) {
+    cols[["polity_code"]] != cols[["partner_polity_code"]]
+  } else {
+    return(NULL)
   }
+  mask[is.na(mask)] <- FALSE
+  mask
+}
 
-  # Standardise units and keep only the quantity rows
-  .normalise_trade_units(dt, method_head_units)
+# Standardise element labels via a tiny dictionary lookup so tolower() never
+# scans tens of millions of strings eagerly.
+.standardise_trade_element <- function(element) {
+  if (length(element) == 0L) {
+    return(character(0))
+  }
+  known_in <- c("Import Quantity", "Import", "Export Quantity", "Export")
+  known_out <- c("import", "import", "export", "export")
+  idx <- data.table::chmatch(element, known_in)
+  out <- known_out[idx]
+  if (anyNA(idx)) {
+    miss <- which(is.na(idx))
+    raw_miss <- element[miss]
+    uniq <- unique(raw_miss)
+    out[miss] <- tolower(uniq)[data.table::chmatch(raw_miss, uniq)]
+  }
+  out
+}
+
+.as_integer_if_whole <- function(x) {
+  if (!is.double(x) || length(x) == 0L) {
+    return(x)
+  }
+  xi <- suppressWarnings(as.integer(x))
+  no_overflow <- if (!anyNA(x)) {
+    !anyNA(xi)
+  } else {
+    sum(is.na(xi)) == sum(is.na(x))
+  }
+  if (no_overflow && !any(xi != x, na.rm = TRUE)) {
+    xi
+  } else {
+    x
+  }
 }
 
 # The unit labels the FAOSTAT trade record uses for a *quantity*, and the
@@ -371,29 +456,34 @@ build_detailed_trade <- function(
 # there is nothing to convert them onto and they still go, now loudly).
 .normalise_trade_units <- function(x, method = "convert") {
   scales <- .trade_unit_rescale(method)
-  idx <- match(x[["unit"]], scales$unit)
-  .report_unhandled_trade_units(x, is.na(idx), method)
+  n_scales <- nrow(scales)
+  all_units <- c(scales$unit, .trade_value_units())
+  unit_vec <- x[["unit"]]
+  idx <- data.table::chmatch(unit_vec, all_units)
+  .report_unhandled_units_pos(unit_vec, x[["value"]], which(is.na(idx)), method)
 
-  keep <- !is.na(idx)
-  x <- x[keep, , drop = FALSE]
-  rescale <- scales$rescale[idx[keep]]
-  .report_rescaled_head_units(x, rescale)
-
-  x[["value"]] <- x[["value"]] * rescale
-  x[["unit"]] <- scales$unit_out[idx[keep]]
+  keep_pos <- which(!is.na(idx) & idx <= n_scales)
+  x <- x[keep_pos, , drop = FALSE]
+  kept_idx <- idx[keep_pos]
+  x <- .apply_trade_unit_rescale(x, scales$rescale, kept_idx)
+  new_unit <- scales$unit_out[kept_idx]
+  if (data.table::is.data.table(x)) {
+    data.table::set(x, j = "unit", value = new_unit)
+  } else {
+    x[["unit"]] <- new_unit
+  }
   x
 }
 
-.report_unhandled_trade_units <- function(x, hit, method) {
-  hit <- hit & !x[["unit"]] %in% .trade_value_units()
-  if (!any(hit)) {
+.report_unhandled_units_pos <- function(unit_vec, value_vec, hit_pos, method) {
+  if (length(hit_pos) == 0L) {
     return(invisible(NULL))
   }
-  units <- sort(unique(x[["unit"]][hit]))
-  total <- sum(x[["value"]][hit], na.rm = TRUE)
+  units <- sort(unique(unit_vec[hit_pos]))
+  total <- sum(value_vec[hit_pos], na.rm = TRUE)
 
   report <- c(
-    "Dropping {sum(hit)} trade row{?s} whose unit this package cannot \\
+    "Dropping {length(hit_pos)} trade row{?s} whose unit this package cannot \\
      denominate.",
     "i" = "Unit{cli::qty(length(units))}{?s}: {.val {units}}, \\
            {signif(total, 4)} in total.",
@@ -408,16 +498,33 @@ build_detailed_trade <- function(
   cli::cli_warn(report, class = "whep_unhandled_trade_unit")
 }
 
-.report_rescaled_head_units <- function(x, rescale) {
-  hit <- rescale != 1
-  if (!any(hit)) {
-    return(invisible(NULL))
+.apply_trade_unit_rescale <- function(x, rescale_lut, kept_idx) {
+  hit_pos <- which(rescale_lut[kept_idx] != 1)
+  if (length(hit_pos) > 0L) {
+    val <- x[["value"]]
+    thousands <- sum(val[hit_pos], na.rm = TRUE)
+    cli::cli_inform(c(
+      "i" = "Rescaled {length(hit_pos)} {.val {'1000 Head'}} trade row{?s} onto \\
+             {.val heads}: {signif(thousands, 5)} thousand head."
+    ))
+    if (!is.double(val)) {
+      val <- as.numeric(val)
+    }
+    val[hit_pos] <- val[hit_pos] * rescale_lut[kept_idx[hit_pos]]
+    if (data.table::is.data.table(x)) {
+      data.table::set(x, j = "value", value = val)
+    } else {
+      x[["value"]] <- val
+    }
+  } else if (is.integer(x[["value"]])) {
+    val <- as.numeric(x[["value"]])
+    if (data.table::is.data.table(x)) {
+      data.table::set(x, j = "value", value = val)
+    } else {
+      x[["value"]] <- val
+    }
   }
-  thousands <- sum(x[["value"]][hit], na.rm = TRUE)
-  cli::cli_inform(c(
-    "i" = "Rescaled {sum(hit)} {.val {'1000 Head'}} trade row{?s} onto \\
-           {.val heads}: {signif(thousands, 5)} thousand head."
-  ))
+  x
 }
 
 # FAOSTAT trade items whose Detailed Trade Matrix `tonnes` figure FAOSTAT's own
@@ -478,22 +585,28 @@ build_detailed_trade <- function(
 .screen_unbacked_quantities <- function(dt, method = "drop") {
   codes <- .unbacked_mass_trade_items()
   hit <- if ("item_code_trade" %in% names(dt)) {
-    dt$item_code_trade %in% codes
+    if (length(codes) == 1L) {
+      dt[["item_code_trade"]] == codes
+    } else {
+      dt[["item_code_trade"]] %in% codes
+    }
   } else {
-    dt$item %in% .unbacked_mass_trade_names(codes)
+    !is.na(data.table::chmatch(dt[["item"]], .unbacked_mass_trade_names(codes)))
   }
-  hit <- hit & dt$unit == "tonnes"
+  hit <- !is.na(hit) & hit & dt[["unit"]] == "tonnes"
+  hit[is.na(hit)] <- FALSE
+  hit_pos <- which(hit)
 
-  if (!any(hit)) {
+  if (length(hit_pos) == 0L) {
     return(dt)
   }
 
-  .report_unbacked_quantities(dt, hit, codes, method)
+  .report_unbacked_quantities(dt, hit_pos, codes, method)
 
   if (method == "keep") {
     return(dt)
   }
-  dt[!hit]
+  dt[which(!hit)]
 }
 
 # The name-keyed fallback for a caller that injects raw trade without the item
@@ -505,14 +618,14 @@ build_detailed_trade <- function(
     unique()
 }
 
-.report_unbacked_quantities <- function(dt, hit, codes, method) {
-  screened <- sum(dt$value[hit], na.rm = TRUE)
-  mass <- sum(dt$value[dt$unit == "tonnes"], na.rm = TRUE)
+.report_unbacked_quantities <- function(dt, hit_pos, codes, method) {
+  screened <- sum(dt[["value"]][hit_pos], na.rm = TRUE)
+  mass <- sum(dt[["value"]][dt[["unit"]] == "tonnes"], na.rm = TRUE)
   share <- if (mass > 0) 100 * screened / mass else 0
-  years <- range(dt$year[hit], na.rm = TRUE)
+  years <- range(dt[["year"]][hit_pos], na.rm = TRUE)
 
   report <- c(
-    "{sum(hit)} bilateral trade row{?s} report{?s/} a {.field tonnes} \\
+    "{length(hit_pos)} bilateral trade row{?s} report{?s/} a {.field tonnes} \\
      quantity that FAOSTAT does not publish as a country-level mass.",
     "i" = "Trade item {cli::qty(length(codes))}code{?s}: {.val {codes}}.",
     "i" = "{signif(screened, 4)} of {signif(mass, 4)} tonnes, \\
@@ -536,6 +649,26 @@ build_detailed_trade <- function(
 
   items_full <- data.table::as.data.table(whep::items_full)
   items_bridge <- unique(items_full[, .(item_cbs, item_cbs_code)])
+
+  geo_cols <- if ("area_code" %in% names(dt)) {
+    c("area_code", "area_code_p")
+  } else {
+    c("polity_code", "partner_polity_code")
+  }
+
+  # Fast path when trade item codes are present and both bridges are 1-to-1:
+  # pre-join the tiny lookup tables, map via match() with zero full-table
+  # merges/sorts, and fuse filtering + C GForce sum without character item_cbs
+  # in the grouping key.
+  if (
+    "item_code_trade" %in%
+      names(dt) &&
+      !anyDuplicated(bridge[["item_code_trade"]]) &&
+      !anyDuplicated(items_bridge[["item_cbs"]]) &&
+      !anyDuplicated(items_bridge[["item_cbs_code"]])
+  ) {
+    return(.map_dtm_items_by_code(dt, bridge, items_bridge, geo_cols))
+  }
 
   # Prefer the stable trade item *code* join. The code bridge is also more
   # complete than the name bridge, so this maps more items. Fall back to
@@ -565,11 +698,6 @@ build_detailed_trade <- function(
   dt <- dt[!is.na(item_cbs_code)]
 
   # Aggregate across trade items that map to the same CBS item
-  geo_cols <- if ("area_code" %in% names(dt)) {
-    c("area_code", "area_code_p")
-  } else {
-    c("polity_code", "partner_polity_code")
-  }
   by_cols <- c(
     "year",
     "unit",
@@ -578,8 +706,77 @@ build_detailed_trade <- function(
     "item_cbs_code",
     "element"
   )
-  dt <- dt[, .(value = sum(value, na.rm = TRUE)), by = by_cols]
-  dt
+  dt[, .(value = sum(value, na.rm = TRUE)), by = by_cols]
+}
+
+.map_dtm_items_by_code <- function(dt, bridge, items_bridge, geo_cols) {
+  code_idx <- data.table::chmatch(
+    bridge[["item_cbs"]],
+    items_bridge[["item_cbs"]]
+  )
+  bridge_cbs_code <- items_bridge[["item_cbs_code"]][code_idx]
+  idx <- match(dt[["item_code_trade"]], bridge[["item_code_trade"]])
+
+  if (anyNA(idx)) {
+    codes <- unique(dt[["item_code_trade"]][is.na(idx)])
+    cli::cli_warn(
+      "Trade item codes not found in CBS mapping, dropping: {codes}"
+    )
+  }
+
+  cbs_code <- bridge_cbs_code[idx]
+  miss_pos <- which(!is.na(idx) & is.na(cbs_code))
+  if (length(miss_pos) > 0L) {
+    names_missing <- sort(unique(bridge[["item_cbs"]][idx[miss_pos]]))
+    mass <- sum(
+      dt[["value"]][miss_pos][dt[["unit"]][miss_pos] == "tonnes"],
+      na.rm = TRUE
+    )
+    cli::cli_warn(
+      c(
+        "{length(names_missing)} CBS item name{?s} ha{?s/ve} no
+         {.field item_cbs_code} in {.code whep::items_full}: dropping
+         {length(miss_pos)} trade row{?s}, {signif(mass, 4)} tonnes.",
+        "i" = "Name{?s}: {.val {names_missing}}."
+      ),
+      class = "whep_item_cbs_code_missing"
+    )
+  }
+
+  work <- data.table::setDT(as.list(dt))
+  data.table::set(
+    work,
+    j = "item_cbs_code",
+    value = .as_integer_if_whole(cbs_code)
+  )
+  by_fast <- c("year", "unit", geo_cols, "item_cbs_code", "element")
+  out <- work[
+    !is.na(item_cbs_code),
+    .(value = sum(value, na.rm = TRUE)),
+    by = by_fast
+  ]
+
+  if (
+    is.double(items_bridge[["item_cbs_code"]]) &&
+      !is.double(out[["item_cbs_code"]])
+  ) {
+    data.table::set(
+      out,
+      j = "item_cbs_code",
+      value = as.numeric(out[["item_cbs_code"]])
+    )
+  }
+  name_idx <- match(out[["item_cbs_code"]], items_bridge[["item_cbs_code"]])
+  data.table::set(
+    out,
+    j = "item_cbs",
+    value = items_bridge[["item_cbs"]][name_idx]
+  )
+  data.table::setcolorder(
+    out,
+    c("year", "unit", geo_cols, "item_cbs", "item_cbs_code", "element", "value")
+  )
+  out
 }
 
 .aggregate_dtm_to_polities <- function(dt) {
@@ -604,12 +801,141 @@ build_detailed_trade <- function(
     aggregate_polities <- .aggregate_polity_strings()
     not_self <- dt[["polity_code"]] != dt[["partner_polity_code"]] |
       dt[["polity_code"]] %in% aggregate_polities
-    dt <- dt[not_self]
-    dt[value == 0, value := NA_real_]
-    return(dt[!is.na(value)])
+    return(dt[not_self & !is.na(value) & value != 0])
   }
 
-  # Map reporter
+  dt <- .resolve_dtm_polity_codes(dt)
+
+  # Re-aggregate at polity level, omitting character item_cbs from the grouping
+  # key when item_cbs_code determines it uniquely.
+  items_full <- data.table::as.data.table(whep::items_full)
+  items_bridge <- unique(items_full[, .(item_cbs_code, item_cbs)])
+  use_code_only <- !anyDuplicated(items_bridge[["item_cbs_code"]]) &&
+    all(unique(dt[["item_cbs_code"]]) %in% items_bridge[["item_cbs_code"]])
+
+  if (use_code_only) {
+    cbs_int <- .as_integer_if_whole(dt[["item_cbs_code"]])
+    orig_double <- is.double(dt[["item_cbs_code"]])
+    data.table::set(dt, j = "item_cbs_code", value = cbs_int)
+    by_fast <- c(
+      "year",
+      "area_code",
+      "area_code_partner",
+      "element",
+      "item_cbs_code",
+      "unit"
+    )
+    dt <- dt[
+      !is.na(area_code) & !is.na(area_code_partner),
+      .(value = sum(value, na.rm = TRUE)),
+      by = by_fast
+    ]
+    if (orig_double && !is.double(dt[["item_cbs_code"]])) {
+      data.table::set(
+        dt,
+        j = "item_cbs_code",
+        value = as.numeric(dt[["item_cbs_code"]])
+      )
+    }
+    name_idx <- match(dt[["item_cbs_code"]], items_bridge[["item_cbs_code"]])
+    data.table::set(
+      dt,
+      j = "item_cbs",
+      value = items_bridge[["item_cbs"]][name_idx]
+    )
+    data.table::setcolorder(
+      dt,
+      c(
+        "year",
+        "area_code",
+        "area_code_partner",
+        "element",
+        "item_cbs",
+        "item_cbs_code",
+        "unit",
+        "value"
+      )
+    )
+  } else {
+    by_cols <- c(
+      "year",
+      "area_code",
+      "area_code_partner",
+      "element",
+      "item_cbs",
+      "item_cbs_code",
+      "unit"
+    )
+    dt <- dt[
+      !is.na(area_code) & !is.na(area_code_partner),
+      .(value = sum(value, na.rm = TRUE)),
+      by = by_cols
+    ]
+  }
+
+  # Remove self-trade at polity level, but only for genuine single-country
+  # polities. Distinct FAOSTAT areas that collapse to an *aggregate* polity
+  # (e.g. the 62 territories mapped to Rest of World, 999) are different
+  # contemporaneous countries, so a flow between two of them (say American
+  # Samoa -> Andorra) is legitimate bilateral trade, not self-trade -- yet both
+  # collapse to 999, so a naive `a == a` filter would delete it (deepens #152).
+  # Genuine self-trade (same original area) was already dropped upstream in
+  # .read_and_clean_dtm(); here we keep a collapsed `a -> a` row only when `a`
+  # is an aggregate bucket, so its distinct-origin flows survive (aggregated).
+  aggregate_codes <- .aggregate_polity_codes()
+  dt[
+    (area_code != area_code_partner | area_code %in% aggregate_codes) &
+      !is.na(value) &
+      value != 0
+  ]
+}
+
+# Resolve reporter and partner FAOSTAT area codes to polity_area_code on the
+# deduplicated (area_code, year) pairs (~7k rows instead of ~11M), avoiding
+# materialising 18 temporary polity columns across millions of rows.
+.resolve_dtm_polity_codes <- function(dt) {
+  rep_key <- .pack_area_year(dt[["area_code"]], dt[["year"]])
+  par_key <- .pack_area_year(dt[["area_code_p"]], dt[["year"]])
+
+  if (!is.null(rep_key) && !is.null(par_key)) {
+    rep_keep <- !duplicated(rep_key)
+    par_keep <- !duplicated(par_key)
+    pair_keys <- c(rep_key[rep_keep], par_key[par_keep])
+    pair_keep <- !duplicated(pair_keys)
+    pairs <- data.table::data.table(
+      area_code = c(
+        dt[["area_code"]][rep_keep],
+        dt[["area_code_p"]][par_keep]
+      )[pair_keep],
+      year = c(
+        dt[["year"]][rep_keep],
+        dt[["year"]][par_keep]
+      )[pair_keep]
+    )
+    pair_keys <- pair_keys[pair_keep]
+
+    resolved <- .add_polity_columns_dt(
+      pairs,
+      code_col = "area_code",
+      year_col = "year",
+      include_unmapped = FALSE
+    )
+    res_keys <- .pack_area_year(resolved[["area_code"]], resolved[["year"]])
+    pac <- resolved[["polity_area_code"]]
+    rep_pac <- pac[match(rep_key, res_keys)]
+    par_pac <- pac[match(par_key, res_keys)]
+
+    .warn_unmapped_code_vec(rep_pac, dt[["area_code"]], "reporter")
+    .warn_unmapped_code_vec(par_pac, dt[["area_code_p"]], "partner")
+
+    out <- data.table::setDT(as.list(dt))
+    data.table::set(out, j = "area_code", value = rep_pac)
+    data.table::set(out, j = "area_code_partner", value = par_pac)
+    out[, ("area_code_p") := NULL]
+    return(out)
+  }
+
+  # Fallback when keys cannot be packed (empty table, NA or out-of-range codes)
   dt <- .add_polity_columns_dt(
     dt,
     code_col = "area_code",
@@ -619,7 +945,6 @@ build_detailed_trade <- function(
   .warn_unmapped_codes(dt, "polity_area_code", "area_code", "reporter")
   dt[, area_code := polity_area_code]
 
-  # Map partner
   dt <- .add_polity_columns_dt(
     dt,
     code_col = "area_code_p",
@@ -635,8 +960,6 @@ build_detailed_trade <- function(
   )
   dt[, area_code_partner := partner_polity_area_code]
 
-  # Drop unmatched
-  dt <- dt[!is.na(area_code) & !is.na(area_code_partner)]
   drop_cols <- intersect(
     c(
       "area_name",
@@ -662,33 +985,18 @@ build_detailed_trade <- function(
     names(dt)
   )
   dt[, (drop_cols) := NULL]
-
-  # Re-aggregate at polity level
-  by_cols <- c(
-    "year",
-    "area_code",
-    "area_code_partner",
-    "element",
-    "item_cbs",
-    "item_cbs_code",
-    "unit"
-  )
-  dt <- dt[, .(value = sum(value, na.rm = TRUE)), by = by_cols]
-
-  # Remove self-trade at polity level, but only for genuine single-country
-  # polities. Distinct FAOSTAT areas that collapse to an *aggregate* polity
-  # (e.g. the 62 territories mapped to Rest of World, 999) are different
-  # contemporaneous countries, so a flow between two of them (say American
-  # Samoa -> Andorra) is legitimate bilateral trade, not self-trade -- yet both
-  # collapse to 999, so a naive `a == a` filter would delete it (deepens #152).
-  # Genuine self-trade (same original area) was already dropped upstream in
-  # .read_and_clean_dtm(); here we keep a collapsed `a -> a` row only when `a`
-  # is an aggregate bucket, so its distinct-origin flows survive (aggregated).
-  aggregate_codes <- .aggregate_polity_codes()
-  dt <- dt[area_code != area_code_partner | area_code %in% aggregate_codes]
-  dt[value == 0, value := NA_real_]
-  dt <- dt[!is.na(value)]
   dt
+}
+
+.warn_unmapped_code_vec <- function(mapped, original, role) {
+  if (!anyNA(mapped)) {
+    return(invisible(NULL))
+  }
+  codes <- unique(original[is.na(mapped)])
+  cli::cli_warn(
+    "{stringr::str_to_sentence(role)} area codes not mapped to
+     a polity, dropping: {codes}"
+  )
 }
 
 # Polity codes that are artificial aggregates (e.g. Rest of World, 999) rather
@@ -707,10 +1015,15 @@ build_detailed_trade <- function(
 .compute_country_shares <- function(dt) {
   cli::cli_progress_step("Computing country shares")
   geo_col <- .geo_key_col(dt)
-  dt[,
-    country_share := value / sum(value, na.rm = TRUE),
-    by = c("year", geo_col, "element", "item_cbs_code", "unit")
-  ]
+  group_cols <- c("year", geo_col, "element", "item_cbs_code", "unit")
+  total_col <- "..whep_group_total"
+  dt[, (total_col) := sum(value, na.rm = TRUE), by = group_cols]
+  data.table::set(
+    dt,
+    j = "country_share",
+    value = dt[["value"]] / dt[[total_col]]
+  )
+  dt[, (total_col) := NULL]
   dt
 }
 
