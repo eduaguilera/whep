@@ -325,8 +325,13 @@ estimate_energy_demand <- function(
 #' the "non-dairy" / "non dairy" forms.
 #' @noRd
 .is_dairy <- function(species) {
-  stringr::str_detect(species, "(?i)dairy") &
-    !stringr::str_detect(species, "(?i)non[- ]?dairy")
+  if (length(species) == 0L) {
+    return(logical())
+  }
+  u <- unique(species)
+  hit <- stringr::str_detect(u, "(?i)dairy") &
+    !stringr::str_detect(u, "(?i)non[- ]?dairy")
+  hit[match(species, u)]
 }
 
 #' Detect the breeding half of the swine herd from its species label.
@@ -343,38 +348,53 @@ estimate_energy_demand <- function(
 #' error separating the two items exists to avoid (whep#1107).
 #' @noRd
 .is_breeding_swine <- function(species) {
-  stringr::str_detect(species, "(?i)hog|breeding")
+  if (length(species) == 0L) {
+    return(logical())
+  }
+  u <- unique(species)
+  hit <- stringr::str_detect(u, "(?i)hog|breeding")
+  hit[match(species, u)]
 }
 
 #' Map species string to general category.
 #' @noRd
 .get_general_species <- function(s) {
-  dplyr::case_when(
-    stringr::str_detect(s, "(?i)Cattle") ~ "Cattle",
-    stringr::str_detect(s, "(?i)Buffalo") ~ "Buffalo",
-    stringr::str_detect(s, "(?i)Sheep") ~ "Sheep",
-    stringr::str_detect(s, "(?i)Goat") ~ "Goats",
-    stringr::str_detect(s, "(?i)Pig|Swine|Hog") ~ "Swine",
+  if (length(s) == 0L) {
+    return(character())
+  }
+  u <- unique(s)
+  mapped <- dplyr::case_when(
+    stringr::str_detect(u, "(?i)Cattle") ~ "Cattle",
+    stringr::str_detect(u, "(?i)Buffalo") ~ "Buffalo",
+    stringr::str_detect(u, "(?i)Sheep") ~ "Sheep",
+    stringr::str_detect(u, "(?i)Goat") ~ "Goats",
+    stringr::str_detect(u, "(?i)Pig|Swine|Hog") ~ "Swine",
     stringr::str_detect(
-      s,
+      u,
       "(?i)Poultry|Chicken|Hen|Duck|Geese|Goose|Turkey"
     ) ~
       "Poultry",
-    stringr::str_detect(s, "(?i)Horse") ~ "Horses",
-    stringr::str_detect(s, "(?i)Camel") ~ "Camels",
-    stringr::str_detect(s, "(?i)Mule|Ass|Donkey") ~ "Mules and Asses",
-    TRUE ~ s
+    stringr::str_detect(u, "(?i)Horse") ~ "Horses",
+    stringr::str_detect(u, "(?i)Camel") ~ "Camels",
+    stringr::str_detect(u, "(?i)Mule|Ass|Donkey") ~ "Mules and Asses",
+    TRUE ~ u
   )
+  mapped[match(s, u)]
 }
 
 #' Determine subcategory (Dairy vs Non-Dairy).
 #' @noRd
 .get_subcategory <- function(s) {
-  dplyr::case_when(
-    .is_dairy(s) ~ "Dairy",
-    stringr::str_detect(s, "(?i)Cattle|Buffalo") ~ "Non-Dairy",
+  if (length(s) == 0L) {
+    return(character())
+  }
+  u <- unique(s)
+  mapped <- dplyr::case_when(
+    .is_dairy(u) ~ "Dairy",
+    stringr::str_detect(u, "(?i)Cattle|Buffalo") ~ "Non-Dairy",
     TRUE ~ "All"
   )
+  mapped[match(s, u)]
 }
 
 #' Join animal weights with regional fallback.

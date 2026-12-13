@@ -375,3 +375,25 @@ testthat::test_that("an unknown method_cohorts aborts", {
     class = "rlang_error"
   )
 })
+
+testthat::test_that("cohort routing and species helpers handle empty inputs", {
+  empty_herds <- tibble::tibble(
+    species = character(),
+    heads = numeric(),
+    milk_yield_kg_day = numeric()
+  )
+  out <- whep::calculate_cohorts_systems(empty_herds)
+  testthat::expect_identical(nrow(out), 0L)
+  testthat::expect_true("method_milk_yield" %in% names(out))
+  testthat::expect_identical(
+    whep:::.get_general_species(character()),
+    character()
+  )
+  testthat::expect_identical(whep:::.get_subcategory(character()), character())
+  testthat::expect_identical(
+    whep:::.commodity_subcategory(character()),
+    character()
+  )
+  testthat::expect_identical(whep:::.is_dairy(character()), logical())
+  testthat::expect_identical(whep:::.is_breeding_swine(character()), logical())
+})
