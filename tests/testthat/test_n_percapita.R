@@ -211,3 +211,60 @@ testthat::test_that("a supplied population never reaches read_population()", {
   out <- whep::build_n_percapita(.npc_n_inputs(), .npc_population())
   testthat::expect_equal(nrow(out), 2L)
 })
+
+testthat::test_that("build_n_percapita runs natively on polity_code with exact parity", {
+  code_map <- c("10" = "AUS-1901-2025", "20" = "BWA-1966-2025")
+  inputs_pol <- .npc_n_inputs() |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  pop_pol <- .npc_population() |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+
+  out_legacy <- whep::build_n_percapita(.npc_n_inputs(), .npc_population()) |>
+    dplyr::arrange(.data$reporting_polity_code)
+  out_pol <- whep::build_n_percapita(inputs_pol, pop_pol) |>
+    dplyr::arrange(.data$polity_code)
+
+  testthat::expect_true("polity_code" %in% names(out_pol))
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_equal(out_pol$polity_code, out_legacy$reporting_polity_code)
+  testthat::expect_equal(
+    out_pol$n_percapita_kg,
+    out_legacy$n_percapita_kg,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(out_pol$framing, out_legacy$framing)
+
+  # Missing population warns with polity label and exact share
+  pop_partial <- dplyr::filter(pop_pol, .data$polity_code == "AUS-1901-2025")
+  testthat::expect_warning(
+    partial_out <- whep::build_n_percapita(inputs_pol, pop_partial),
+    "BWA-1966-2025"
+  )
+  testthat::expect_equal(partial_out$polity_code, "AUS-1901-2025")
+  testthat::expect_false("area_code" %in% names(partial_out))
+
+  # Pure polity_code composition into build_n_boundary_percapita()
+  nour_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~value_norm, ~population,
+    2000L, "AUS-1901-2025", 0.8,         3e9,
+    2000L, "BWA-1966-2025", 1.5,         3e9
+  )
+  scatter_pol <- whep::build_n_boundary_percapita(out_pol, nour_pol)
+  testthat::expect_named(
+    scatter_pol,
+    c("year", "polity_code", "nourish_norm", "boundary_norm", "population")
+  )
+  testthat::expect_false("area_code" %in% names(scatter_pol))
+
+  # Missing territorial key aborts cleanly
+  testthat::expect_error(
+    whep::build_n_percapita(dplyr::select(inputs_pol, -"polity_code"), pop_pol),
+    class = "whep_missing_polity_key"
+  )
+})

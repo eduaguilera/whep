@@ -40,12 +40,12 @@
 #' framing is stamped on every row.
 #'
 #' @param n_inputs A [build_n_inputs()] long-format output with `fert_type`,
-#'   `n_input_t` and the `year`, `area_code` keys (finer grid keys such as
-#'   `lon`/`lat`/`item_cbs_code` are summed away).
-#' @param population A tibble keyed by `year`, `area_code` with `population`
-#'   (absolute persons). Defaults to `NULL`, which reads
-#'   [read_population()] at its own default composition over the years of
-#'   `n_inputs`; supply a table to use any other source (for instance
+#'   `n_input_t` and the `year`, `polity_code` (or legacy `area_code`) keys
+#'   (finer grid keys such as `lon`/`lat`/`item_cbs_code` are summed away).
+#' @param population A tibble keyed by `year`, `polity_code` (or legacy
+#'   `area_code`) with `population` (absolute persons). Defaults to `NULL`,
+#'   which reads [read_population()] at its own default composition over the
+#'   years of `n_inputs`; supply a table to use any other source (for instance
 #'   `read_population(population_source = "pin")`).
 #' @param framing How the total anthropogenic reactive nitrogen is defined.
 #'   `"synthetic_bnf"` (default) scales the `"synthetic"` term by
@@ -54,7 +54,7 @@
 #'   here for `syn_tot_agri_ratio`.
 #' @param example If `TRUE`, return a small fixture instead of computing from
 #'   `n_inputs`/`population`. Defaults to `FALSE`.
-#' @return A tibble keyed by `year`, `area_code` with `n_percapita_kg`, the
+#' @return A tibble keyed by `year`, `polity_code` with `n_percapita_kg`, the
 #'   country total anthropogenic reactive nitrogen per capita (kg N/cap/yr),
 #'   `framing`, the anthropogenic definition it was computed under, and
 #'   `method_population`, `"read_population"` when the denominator was read by
@@ -78,25 +78,30 @@ build_n_percapita <- function(
   params <- params %||% whep::n_boundary_params
   .check_columns(
     n_inputs,
-    c("year", "area_code", "fert_type", "n_input_t"),
+    c("year", "fert_type", "n_input_t"),
     "n_inputs"
   )
+  inp <- .nb_enter_polity(n_inputs)
   method_population <- if (is.null(population)) {
     "read_population"
   } else {
     "supplied"
   }
   population <- population %||%
-    read_population(years = sort(unique(n_inputs$year)))
-  .check_columns(population, c("year", "area_code", "population"), "population")
-  n_inputs |>
+    read_population(years = sort(unique(inp$data$year)))
+  .check_columns(population, c("year", "population"), "population")
+  pop <- .nb_enter_polity(population, legacy = FALSE)
+  out <- inp$data |>
     .n_percapita_anthropogenic(framing, params) |>
-    .n_percapita_per_capita(population) |>
+    .n_percapita_per_capita(pop$data) |>
     dplyr::mutate(
       framing = .env$framing,
       method_population = .env$method_population
-    ) |>
-    .add_reporting_polity_columns()
+    )
+  if (inp$legacy) {
+    return(.nb_exit_polity(out, inp) |> .add_reporting_polity_columns())
+  }
+  .attach_polity_label_meta(out)
 }
 
 # ---- Private helpers -------------------------------------------------------
@@ -112,14 +117,14 @@ build_n_percapita <- function(
 }
 
 # Sum the framing's fert_type terms to the country total anthropogenic reactive
-# nitrogen (tonnes N) per (year, area_code), collapsing any finer grid key.
+# nitrogen (tonnes N) per (year, polity_code), collapsing any finer grid key.
 .n_percapita_anthropogenic <- function(n_inputs, framing, params) {
   fert_types <- .n_percapita_fert_types(framing)
   totals <- n_inputs |>
     dplyr::filter(.data$fert_type %in% fert_types) |>
     dplyr::summarise(
       n_input_t = .sum_if_any(.data$n_input_t),
-      .by = c("year", "area_code", "fert_type")
+      .by = c("year", "polity_code", "fert_type")
     ) |>
     tidyr::pivot_wider(
       names_from = "fert_type",
@@ -135,7 +140,7 @@ build_n_percapita <- function(
   dplyr::transmute(
     totals,
     year = .data$year,
-    area_code = .data$area_code,
+    polity_code = .data$polity_code,
     anthropogenic_n_t = .data$synthetic * ratio + .data$bnf
   )
 }
@@ -159,16 +164,17 @@ build_n_percapita <- function(
     anthropogenic,
     population,
     "anthropogenic_n_t",
-    "anthropogenic nitrogen"
+    "anthropogenic nitrogen",
+    geo_col = "polity_code"
   )
   out <- anthropogenic |>
     dplyr::inner_join(
-      dplyr::select(population, "year", "area_code", "population"),
-      by = c("year", "area_code")
+      dplyr::select(population, "year", "polity_code", "population"),
+      by = c("year", "polity_code")
     ) |>
     dplyr::transmute(
       year = .data$year,
-      area_code = .data$area_code,
+      polity_code = .data$polity_code,
       n_percapita_kg = .data$anthropogenic_n_t *
         .kg_per_tonne() /
         .data$population

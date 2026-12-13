@@ -12,7 +12,7 @@
 # calculate_indirect_n2o_nh3()) is run at the (key, fert_type) grain
 # directly on build_n_inputs()'s long-format rows, per the task's "build x
 # from the assembled N_input_for_N2O_MgN-style rows" instruction, then
-# summed back to the balance key (year/area_code/item_cbs_code, plus
+# summed back to the balance key (year/polity_code/item_cbs_code, plus
 # lon/lat at resolution = "grid"). calculate_n_leaching() instead runs once
 # per balance key (n_surplus_t is a balance-level quantity, not a
 # per-fert_type one).
@@ -102,7 +102,7 @@
 #'   * `residue_destiny_input`: [calculate_residue_destinies()]'s required
 #'     input (`item_prod_code`, `residue_dm_t`, plus whatever the chosen
 #'     `residue_destiny_method` needs; the polity's `region_krausmann` and
-#'     `region_un_sub` are taken from `area_code` when absent), for
+#'     `region_un_sub` are resolved from `polity_code` when absent), for
 #'     `used_residue_n_t`/`bedding_residue_n_t`/`burnt_residue_n_t`.
 #'     `residue_destiny_method` selects the method (default
 #'     `"recovery_regional"`), `residue_destiny_recovery` its recovery-rate
@@ -129,13 +129,13 @@
 #'   * `regime_areas`, `regime_ratio`, `regime_production`, `regime_shares`:
 #'     the rainfed/irrigated split's inputs (see Details), each read or built
 #'     when absent: the rainfed and irrigated hectares per cell and
-#'     production item (`lon`, `lat`, `area_code`, `item_prod_code`, `year`,
+#'     production item (`lon`, `lat`, `polity_code`, `item_prod_code`, `year`,
 #'     `rainfed_ha`, `irrigated_ha`; built with [build_gridded_landuse()]),
 #'     the [build_regime_yield_ratio()] table (built on the NPP rows; pass
 #'     the table [build_carbon_inputs()] reads to make both chains apply one
 #'     ratio), and the [get_primary_production()] table the yield bounds of
 #'     [split_regime_yield()] are pooled from. `regime_shares` replaces all
-#'     three with pre-built shares per grid key (`lon`, `lat`, `area_code`,
+#'     three with pre-built shares per grid key (`lon`, `lat`, `polity_code`,
 #'     `item_cbs_code`, `year`, `irrigated_area_share`,
 #'     `irrigated_yield_share`), which carry no production item: the residue
 #'     terms then follow the production share.
@@ -203,7 +203,7 @@
 #'   (default), `"ar5"` or `"ar4"`, matching [build_crop_soil_n2o_extension()].
 #' @param example If `TRUE`, return a small fixture instead of assembling
 #'   real data. Defaults to `FALSE`.
-#' @return A tibble keyed by `year`/`area_code`/`item_cbs_code` (plus
+#' @return A tibble keyed by `year`/`polity_code`/`item_cbs_code` (plus
 #'   `lon`/`lat` at `resolution = "grid"`, and `water_regime`, `"rainfed"` or
 #'   `"irrigated"`, at grid resolution unless `methods$regime = "none"`) with
 #'   `area_ha` (each crop's harvested hectares in the cell, summed over cells
@@ -492,7 +492,7 @@ build_nitrogen_balance <- function(
          {.code data${absent}} {?is/are} missing.",
         i = "{.fn build_n_loss_drivers} builds them on the grid key only.
              Build the balance at grid resolution, or supply driver tables
-             keyed by {.field area_code}, {.field item_cbs_code} and
+             keyed by {.field polity_code}, {.field item_cbs_code} and
              {.field year}."
       ),
       class = "whep_n_loss_drivers_polity"
@@ -644,7 +644,7 @@ build_nitrogen_balance <- function(
   )
 }
 
-.nb_key <- function(resolution, geo_key = "area_code") {
+.nb_key <- function(resolution, geo_key = "polity_code") {
   if (resolution == "grid") {
     c("lon", "lat", geo_key, "item_cbs_code", "year")
   } else {
@@ -783,7 +783,7 @@ build_nitrogen_balance <- function(
 # area_ha (each crop's harvested hectares, needed downstream by
 # calculate_n_surplus()/build_n_pathway_exceedance() to convert tonnes N to a
 # per-hectare rate) is summed from the SAME NPP rows onto the balance key: at
-# resolution = "grid" per (lon, lat, area_code, item_cbs_code, year), at
+# resolution = "grid" per (lon, lat, polity_code, item_cbs_code, year), at
 # "polity" over cells. Several item_prod_code crops can map to one
 # item_cbs_code, so the harvested areas are summed the same way prod_n_t is.
 .nb_add_prod_n <- function(x, data, key) {
@@ -910,7 +910,7 @@ build_nitrogen_balance <- function(
 # `data$residue_bedding` (default "wirsenius") with
 # `data$residue_bedding_fraction` (default 0, read under "fraction") and
 # `data$residue_feed_share` (default "wirsenius"). A residue table without
-# the polity's regions takes them from its `area_code`
+# the polity's regions resolves them from `polity_code`
 # (.nb_with_residue_regions()).
 .nb_residue_destinies <- function(x, data) {
   args <- .nb_residue_destiny_args(data)
@@ -937,27 +937,21 @@ build_nitrogen_balance <- function(
 
 # calculate_residue_destinies() reads the polity's Krausmann region (recovery
 # rate) and UN M49 sub-region (feed-use fraction). A residue table that does
-# not carry them takes them from its `area_code` through the crosswalk the
-# crop-NPP chain attaches them with (.sci_crop_regions()); one that does
-# keeps its own.
+# not carry them resolves `polity_code` once at Boundary 1 and attaches them
+# from `whep::polity_regions` via `add_polity_region()`; one that already
+# carries them keeps its own.
 .nb_with_residue_regions <- function(x) {
   missing <- setdiff(c("region_krausmann", "region_un_sub"), names(x))
   if (length(missing) == 0L) {
     return(x)
   }
-  if (.spatial_geo_key(x) == "polity_code") {
-    return(add_polity_region(x, cols = missing, polity_col = "polity_code"))
+  had_polity <- rlang::has_name(x, "polity_code")
+  resolved <- .ensure_polity_key(x) |>
+    add_polity_region(cols = missing, polity_col = "polity_code")
+  if (had_polity) {
+    return(resolved)
   }
-  regions <- .sci_crop_regions() |>
-    dplyr::select(".region_area_code" = "area_code", dplyr::all_of(missing))
-  x |>
-    dplyr::mutate(.region_area_code = as.integer(.data$area_code)) |>
-    dplyr::left_join(
-      regions,
-      by = ".region_area_code",
-      relationship = "many-to-one"
-    ) |>
-    dplyr::select(-".region_area_code")
+  dplyr::select(resolved, -"polity_code")
 }
 
 # The N content is joined on item_prod_code, and a key that does not match
@@ -984,7 +978,7 @@ build_nitrogen_balance <- function(
 # above-ground weed N-content coefficient crop_npp.R's .npp_cn_weeds() uses
 # for weed_ag_n_t, the closest analogous purpose in the package (grass and
 # spontaneous weed above-ground biomass share the one weed_coefs table).
-# Territory/sub_territory resolve to area_code/lon/lat via the SAME private
+# Territory/sub_territory resolve to polity_code/lon/lat via the SAME private
 # helpers build_n_inputs()'s manure term uses (R/n_balance_inputs.R).
 .nb_add_grazed_weeds <- function(x, data, key) {
   if (is.null(data$livestock_intake)) {
@@ -993,6 +987,7 @@ build_nitrogen_balance <- function(
   weed_n_kgdm <- whep::whep_coef_table("weed_coefs")$residue_n_kgdm_weed
   .nb_check_grazed_label(data$livestock_intake)
   grazed <- data$livestock_intake |>
+    .nb_grazed_territory() |>
     dplyr::filter(.data$feed_quality == "grass") |>
     dplyr::summarise(
       intake_dm_t = sum(.data$intake_dm_t, na.rm = TRUE),
@@ -1008,6 +1003,16 @@ build_nitrogen_balance <- function(
       details = .nb_grazed_remedy()
     )
   .nb_merge_output_term(x, grazed, key)
+}
+
+# Promote a native `polity_code` / `reporting_polity_code` column onto
+# `territory` when a caller passes a polity-keyed intake without `territory`.
+.nb_grazed_territory <- function(intake) {
+  if (rlang::has_name(intake, "territory")) {
+    return(intake)
+  }
+  resolved <- .ensure_polity_key(intake)
+  dplyr::mutate(resolved, territory = as.character(.data$polity_code))
 }
 
 # `"grass"` is redistribute_feed()'s vocabulary, not a contract this function
@@ -1044,10 +1049,10 @@ build_nitrogen_balance <- function(
 # grassland rows (.ni_manure_item_cbs()): this keys grazed weeds onto the
 # grass N rows they belong with instead of the NA "no specific item" code
 # (which never matches the 3000L grass input rows).
-.nb_grazed_coords <- function(x, geo_key = "area_code") {
+.nb_grazed_coords <- function(x, geo_key = "polity_code") {
   coords <- .ni_manure_coords(x$sub_territory)
   geo_val <- if (geo_key == "polity_code") {
-    as.character(x$territory)
+    .nb_territory_to_polity(x$territory, x$year)
   } else {
     .manure_territory_to_area_code(x$territory)
   }
@@ -1888,6 +1893,120 @@ build_nitrogen_balance <- function(
 }
 
 # ---- Shared polity-native key helpers (whep#1674) --------------------------
+
+# Boundary-1 territorial normaliser for N-balance and SJOS-N modules (#1674).
+# Resolves `polity_col` once at entry via `.ensure_polity_key()` and strips
+# `area_col` so internal joins and groupings run strictly on `(year,
+# polity_code)`. When a legacy caller supplies `area_col` without `polity_col`,
+# records the `(year, polity_code) -> area_code` boundary map and guards
+# synthetic unmapped legacy test codes so internal joins never collide on NA.
+.nb_enter_polity <- function(
+  df,
+  year_col = "year",
+  polity_col = "polity_code",
+  area_col = "area_code",
+  legacy = NULL
+) {
+  is_legacy <- if (is.null(legacy)) {
+    rlang::has_name(df, area_col) && !rlang::has_name(df, polity_col)
+  } else {
+    isTRUE(legacy)
+  }
+  orig_pos <- match(area_col, names(df))
+  out <- .ensure_polity_key(
+    df,
+    year_col = year_col,
+    polity_col = polity_col,
+    area_col = area_col
+  )
+  map <- NULL
+  if (rlang::has_name(out, area_col)) {
+    raw_area <- out[[area_col]]
+    miss <- is.na(out[[polity_col]]) & !is.na(raw_area)
+    if (any(miss)) {
+      out[[polity_col]][miss] <- paste0(".whep_unmapped_area_", raw_area[miss])
+    }
+    if (is_legacy) {
+      map <- tibble::tibble(
+        year = out[[year_col]],
+        polity_code = out[[polity_col]],
+        area_code = raw_area
+      ) |>
+        dplyr::distinct(.data$year, .data$polity_code, .keep_all = TRUE)
+    }
+    out <- dplyr::select(out, -dplyr::all_of(area_col))
+    if (!is.na(orig_pos) && rlang::has_name(out, polity_col)) {
+      out <- .nb_relocate_pos(out, polity_col, orig_pos)
+    }
+  }
+  list(data = out, legacy = is_legacy, map = map)
+}
+
+# Restore legacy `area_col` at exit from a Boundary-1 map; no-op for native
+# `polity_code` callers.
+.nb_exit_polity <- function(
+  df,
+  entered,
+  polity_col = "polity_code",
+  area_col = "area_code",
+  year_col = "year"
+) {
+  if (!isTRUE(entered$legacy)) {
+    return(df)
+  }
+  out <- tibble::as_tibble(df)
+  pos <- match(polity_col, names(out))
+  idx <- match(
+    paste(out[[year_col]], out[[polity_col]], sep = "\r"),
+    paste(entered$map$year, entered$map$polity_code, sep = "\r")
+  )
+  out[[area_col]] <- entered$map$area_code[idx]
+  out <- dplyr::select(out, -dplyr::all_of(polity_col))
+  if (!is.na(pos)) {
+    out <- .nb_relocate_pos(out, area_col, pos)
+  }
+  out
+}
+
+.nb_relocate_pos <- function(df, col, pos) {
+  if (pos <= 1L) {
+    return(dplyr::relocate(df, dplyr::all_of(col), .before = 1L))
+  }
+  others <- setdiff(names(df), col)
+  target <- others[min(pos - 1L, length(others))]
+  dplyr::relocate(df, dplyr::all_of(col), .after = dplyr::all_of(target))
+}
+
+.nb_merge_polity_maps <- function(...) {
+  maps <- purrr::compact(list(...))
+  if (length(maps) == 0L) {
+    return(NULL)
+  }
+  dplyr::bind_rows(maps) |>
+    dplyr::distinct(.data$year, .data$polity_code, .keep_all = TRUE)
+}
+
+# Resolve a manure/intake `territory` vector (native `polity_code`, stringified
+# integer FAOSTAT `area_code`, or deprecated `iso3c` literal) to `polity_code`.
+.nb_territory_to_polity <- function(territory, year) {
+  out <- as.character(territory)
+  if (length(out) == 0L) {
+    return(out)
+  }
+  is_int <- !is.na(out) & grepl("^[0-9]+$", trimws(out))
+  is_iso3 <- !is.na(out) & !is_int & grepl("^[A-Za-z]{3}$", trimws(out))
+  to_resolve <- is_int | is_iso3
+  if (!any(to_resolve)) {
+    return(out)
+  }
+  area_int <- .manure_territory_to_area_code(out[to_resolve])
+  resolved <- .ensure_polity_key(tibble::tibble(
+    area_code = area_int,
+    year = as.integer(year[to_resolve])
+  ))
+  out[to_resolve] <- resolved$polity_code
+  out
+}
 
 # Returns "polity_code" when any supplied data frame carries `polity_code`
 # without `area_code`, otherwise "area_code" (preserving legacy callers).

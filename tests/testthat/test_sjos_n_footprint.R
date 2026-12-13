@@ -600,3 +600,140 @@ testthat::test_that("consumer classes are year-specific on the traced IO path", 
   testthat::expect_equal(diag$n_flows_unclassified, c(0L, 2L))
   testthat::expect_equal(diag$impact_u_unclassified, c(0, 80))
 })
+
+testthat::test_that("build_sjos_n_footprint runs natively on polity_code with exact parity", {
+  code_map <- c("1" = "ARM-1991-2025", "2" = "AFG-1919-2025")
+  io_legacy <- .sjos_fp_io()
+  io_pol <- io_legacy |>
+    dplyr::mutate(
+      labels = list(
+        io_legacy$labels[[1]] |>
+          dplyr::mutate(
+            polity_code = unname(code_map[as.character(.data$area_code)])
+          ) |>
+          dplyr::select(-"area_code")
+      ),
+      fd_labels = list(
+        io_legacy$fd_labels[[1]] |>
+          dplyr::mutate(
+            polity_code = unname(code_map[as.character(.data$area_code)])
+          ) |>
+          dplyr::select(-"area_code")
+      )
+    )
+  exc_pol <- .sjos_fp_exceedance() |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  origin_area <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~nourish,   ~boundary_side,
+    2000L, 1L,         10L,            "Adequate", "Exceedance",
+    2000L, 1L,         20L,            "Adequate", "Exceedance",
+    2000L, 2L,         10L,            "Under",    "Within_boundary",
+    2000L, 2L,         20L,            "Under",    "Exceedance"
+  )
+  origin_pol <- origin_area |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  target_pol <- .sjos_fp_target_classes() |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+
+  out_legacy <- .sjos_fp_run_target(
+    .sjos_fp_target_classes(),
+    origin_classes = origin_area
+  )
+  out_pol <- suppressMessages(
+    whep::build_sjos_n_footprint(
+      exc_pol,
+      io = io_pol,
+      data = list(origin_classes = origin_pol, target_classes = target_pol)
+    )
+  )
+
+  for (tbl in c("fp_all", "fp_food")) {
+    testthat::expect_true(all(
+      c("origin_polity_code", "target_polity_code") %in% names(out_pol[[tbl]])
+    ))
+    testthat::expect_false(any(
+      c("area_code", "origin_area", "target_area") %in% names(out_pol[[tbl]])
+    ))
+    got <- dplyr::arrange(
+      out_pol[[tbl]],
+      .data$origin_polity_code,
+      .data$origin_item,
+      .data$target_polity_code,
+      .data$target_fd
+    )
+    want <- out_legacy[[tbl]] |>
+      dplyr::mutate(
+        origin_polity_code = unname(code_map[as.character(.data$origin_area)]),
+        target_polity_code = unname(code_map[as.character(.data$target_area)])
+      ) |>
+      dplyr::arrange(
+        .data$origin_polity_code,
+        .data$origin_item,
+        .data$target_polity_code,
+        .data$target_fd
+      )
+    testthat::expect_equal(got$impact_u, want$impact_u, tolerance = 1e-12)
+    testthat::expect_equal(got$origin, want$origin)
+    testthat::expect_equal(got$nourish, want$nourish)
+    testthat::expect_equal(got$boundary_side, want$boundary_side)
+    testthat::expect_equal(got$target_nourish, want$target_nourish)
+  }
+  testthat::expect_equal(
+    out_pol$target_class_diag,
+    out_legacy$target_class_diag
+  )
+
+  # Signed attribution conserves total mass on pure polity_code IO model
+  signed_pol <- exc_pol |>
+    dplyr::mutate(
+      exceedance_n_t = dplyr::if_else(
+        .data$polity_code == "ARM-1991-2025" & .data$item_cbs_code == 20L,
+        -20,
+        .data$exceedance_n_t
+      )
+    )
+  out_signed <- suppressMessages(
+    whep::build_sjos_n_footprint(signed_pol, io = io_pol)
+  )
+  testthat::expect_equal(
+    sum(out_signed$fp_all$impact_u),
+    sum(signed_pol$exceedance_n_t)
+  )
+  testthat::expect_false("origin_area" %in% names(out_signed$fp_all))
+
+  # Pre-traced polity_code flows warn cleanly on unclassified consumer polity
+  flows_pol <- tibble::tribble(
+    ~year, ~origin_polity_code, ~origin_item, ~target_polity_code, ~target_item,
+    ~target_fd, ~value,
+    2000L, "ARM-1991-2025", 10L, "ARM-1991-2025", 10L, "food", 60,
+    2000L, "ARM-1991-2025", 10L, "ALB-1913-2025", 10L, "food", 40
+  )
+  testthat::expect_warning(
+    unclass_out <- whep::build_sjos_n_footprint(
+      data = list(
+        fp_flows = flows_pol,
+        target_classes = dplyr::filter(
+          target_pol,
+          .data$polity_code == "ARM-1991-2025"
+        )
+      )
+    ),
+    class = "whep_sjos_fp_unclassified_target"
+  )
+  testthat::expect_equal(sum(unclass_out$fp_all$impact_u), 100)
+  testthat::expect_equal(
+    unclass_out$target_class_diag$impact_u_unclassified[
+      unclass_out$target_class_diag$table == "fp_all"
+    ],
+    40
+  )
+})

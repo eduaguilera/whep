@@ -10,15 +10,14 @@
 # engine, never the default and never a fallback.
 #
 #   * manure_solid + manure_liquid <- "Manure applied to soils (N content)",
-#     Item "All Animals". Read by .manure_applied_n_country()
+#     Item "All Animals". Read by .manure_applied_n_polity()
 #     (R/crop_soil_n2o_extension.R), which keeps the "FAO TIER 1" source,
-#     converts kg to t and re-keys onto the polity vocabulary, dropping the
-#     aggregate reporting codes. Split into solid and liquid with the ENGINE's
-#     own post-storage solid share per country-year, so the loss cascade's
-#     Solid/Liquid factors still apply; spread to crops by harvested-area share
-#     (.n_crop_area_shares(), the build_crop_soil_n2o_extension() precedent) and
-#     to cells by spatialize_country_n_to_crops(), the spreader the synthetic
-#     term already uses.
+#     converts kg to t and resolves raw FAOSTAT codes onto `(year, polity_code)`
+#     at Boundary 1, dropping aggregate reporting codes. Split into solid and
+#     liquid with the ENGINE's own post-storage solid share per polity-year, so
+#     the loss cascade's Solid/Liquid factors still apply; spread to crops by
+#     harvested-area share and to cells by spatialize_country_n_to_crops(), the
+#     spreader the synthetic term already uses.
 #   * excreta <- "Manure left on pasture (N content)", read PER SPECIES, mapped
 #     to a species group through inst/extdata/livestock_mapping.csv and spread
 #     to cells by build_gridded_livestock() with that mapping's spatial proxies
@@ -98,32 +97,72 @@
 
 # ---- Applied manure (cropland, solid + liquid) -------------------------------
 
+.ni_faostat_geo_key <- function(data) {
+  data$.geo_key %||%
+    .balance_geo_key(
+      data$primary_prod,
+      data$cell_polity,
+      data$ag_land_support,
+      data[["manure"]],
+      data$livestock_intake
+    )
+}
+
 .ni_faostat_applied <- function(data) {
-  .ni_faostat_one_source(data[["manure"]]) |>
-    dplyr::filter(.data$Element == "Manure applied to soils (N content)") |>
-    .ni_check_faostat_unit("kg")
-  split <- .manure_applied_n_country(data[["manure"]]) |>
+  manure <- .ni_faostat_one_source(data[["manure"]])
+  applied_rows <- if (rlang::has_name(manure, "Element")) {
+    dplyr::filter(
+      manure,
+      .data$Element == "Manure applied to soils (N content)"
+    )
+  } else {
+    manure
+  }
+  .ni_check_faostat_unit(applied_rows, "kg")
+  split <- .manure_applied_n_polity(data[["manure"]]) |>
     .ni_split_applied(.ni_engine_solid_share(data))
-  shares <- .n_crop_area_shares(data$primary_prod)
-  split |>
+  geo_key <- .ni_faostat_geo_key(data)
+  if (geo_key == "polity_code") {
+    shares <- .ni_faostat_crop_shares_polity(data$primary_prod)
+    spread_split <- split
+  } else {
+    shares <- .n_crop_area_shares(data$primary_prod)
+    spread_split <- .ni_faostat_to_legacy_area(split, data)
+  }
+  spread_split |>
     dplyr::distinct(.data$fert_type, .data$method_manure) |>
     purrr::pmap(\(fert_type, method_manure) {
-      split |>
+      spread_split |>
         dplyr::filter(
           .data$fert_type == !!fert_type,
           .data$method_manure == !!method_manure
         ) |>
-        dplyr::select("year", "area_code", "n_t") |>
+        dplyr::select("year", dplyr::all_of(geo_key), "n_t") |>
         .ni_spread_country_to_crops(shares, data) |>
         dplyr::mutate(fert_type = fert_type, method_manure = method_manure)
     }) |>
     dplyr::bind_rows()
 }
 
+.ni_faostat_crop_shares_polity <- function(primary_prod) {
+  if (rlang::has_name(primary_prod, "area_share")) {
+    return(.ni_synthetic_shares_polity(primary_prod, "area_share"))
+  }
+  .crop_area_shares_polity(.ensure_polity_key(primary_prod))
+}
+
 # The engine's post-storage solid share of collected manure N per
-# country-year, over every land use it reached. The same engine run the
+# polity-year, over every land use it reached. The same engine run the
 # default manure term uses, so the split is the default's own.
 .ni_engine_solid_share <- function(data) {
+  data$livestock_intake <- .nb_grazed_territory(data$livestock_intake)
+  if (
+    is.list(data[["gridded"]]) &&
+      is.data.frame(data[["gridded"]]$crops) &&
+      !rlang::has_name(data[["gridded"]]$crops, "territory")
+  ) {
+    data$gridded$crops <- .nb_grazed_territory(data$gridded$crops)
+  }
   .ni_manure_flows(data)$applied |>
     dplyr::summarise(
       solid = sum(.data$applied_n[.data$manure_type == "Solid"]),
@@ -132,27 +171,26 @@
     ) |>
     dplyr::transmute(
       year = as.integer(.data$year),
-      area_code = .manure_territory_to_area_code(.data$territory),
+      polity_code = .nb_territory_to_polity(.data$territory, .data$year),
       solid_share = .data$solid / (.data$solid + .data$liquid)
     ) |>
-    dplyr::filter(is.finite(.data$solid_share))
+    dplyr::filter(!is.na(.data$polity_code), is.finite(.data$solid_share))
 }
 
-# Split each national applied total by the engine's solid share. A country-year
+# Split each national applied total by the engine's solid share. A polity-year
 # the engine gives no share for (no collected manure there at all) is booked
 # wholly as solid and stamped "faostat_all_solid", and the warning names every
-# such country-year with its tonnage: the mass stays, and the assumption is
+# such polity-year with its tonnage: the mass stays, and the assumption is
 # visible on the row that carries it.
 .ni_split_applied <- function(totals, shares) {
-  geo_key <- .spatial_geo_key(totals)
   joined <- totals |>
     dplyr::filter(.data$manure_applied_n_t > 0) |>
-    dplyr::left_join(shares, by = c("year", geo_key))
+    dplyr::left_join(shares, by = c("year", "polity_code"))
   .ni_warn_all_solid(dplyr::filter(joined, is.na(.data$solid_share)))
   solid <- dplyr::transmute(
     joined,
     .data$year,
-    "{geo_key}" := .data[[geo_key]],
+    .data$polity_code,
     fert_type = "manure_solid",
     n_t = .data$manure_applied_n_t * dplyr::coalesce(.data$solid_share, 1),
     method_manure = dplyr::if_else(
@@ -165,7 +203,7 @@
     dplyr::filter(!is.na(.data$solid_share)) |>
     dplyr::transmute(
       .data$year,
-      "{geo_key}" := .data[[geo_key]],
+      .data$polity_code,
       fert_type = "manure_liquid",
       n_t = .data$manure_applied_n_t * (1 - .data$solid_share),
       method_manure = "faostat"
@@ -178,7 +216,7 @@
     return(invisible(NULL))
   }
   labels <- paste0(
-    unsplit$area_code,
+    unsplit$polity_code,
     "/",
     unsplit$year,
     ": ",
@@ -189,7 +227,7 @@
     c(
       "Booking FAOSTAT applied manure as solid for {nrow(unsplit)}
        country-year{?s} the manure engine gives no solid:liquid split for.",
-      i = "{.field area_code}/{.field year}: {.val {labels}}.",
+      i = "{.field polity_code}/{.field year}: {.val {labels}}.",
       i = "Stamped {.val faostat_all_solid} in {.field method_manure}."
     ),
     class = "whep_manure_faostat_all_solid"
@@ -248,6 +286,9 @@
   } else {
     .ni_pasture_grid(species, data)
   }
+  if (.ni_faostat_geo_key(data) != "polity_code") {
+    rows <- .ni_faostat_to_legacy_area(rows, data)
+  }
   dplyr::mutate(
     rows,
     item_cbs_code = 3000L,
@@ -266,8 +307,9 @@
 }
 
 # Per-species "Manure left on pasture (N content)" in tonnes N, one reporting
-# source, territories only (the aggregate reporting codes are dropped through
-# the same crosswalk .n_country_to_polity() uses).
+# source, resolved once at Boundary 1 onto `(year, polity_code)` so FAOSTAT's
+# non-territory rollups (5000 "World", 5xxx regions, 420 "Sub-Saharan Africa",
+# 351 "China") resolve to NA and are dropped without entering internal joins.
 .ni_pasture_by_species <- function(manure) {
   element <- "Manure left on pasture (N content)"
   check_labels_supplied(
@@ -279,18 +321,43 @@
   rows <- .ni_faostat_one_source(manure) |>
     dplyr::filter(.data$Element == element)
   .ni_check_faostat_unit(rows, "kg")
-  rows |>
-    dplyr::transmute(
-      year = as.integer(.data$Year),
-      area_code = as.integer(.data[["Area Code"]]),
-      item_code = as.integer(.data[["Item Code"]]),
-      item = .data$Item,
-      n_t = .data$Value / 1000
-    ) |>
+  yr_col <- if (rlang::has_name(rows, "Year")) "Year" else "year"
+  code_col <- if (rlang::has_name(rows, "Item Code")) {
+    "Item Code"
+  } else {
+    "item_code"
+  }
+  item_col <- if (rlang::has_name(rows, "Item")) "Item" else "item"
+  if (
+    rlang::has_name(rows, "polity_code") &&
+      !rlang::has_name(rows, "Area Code")
+  ) {
+    rows <- .ensure_polity_key(rows, year_col = yr_col)
+    parsed <- rows |>
+      dplyr::transmute(
+        year = as.integer(.data[[yr_col]]),
+        polity_code = as.character(.data$polity_code),
+        item_code = as.integer(.data[[code_col]]),
+        item = .data[[item_col]],
+        n_t = .data$Value / 1000
+      )
+  } else {
+    parsed <- rows |>
+      dplyr::transmute(
+        year = as.integer(.data[[yr_col]]),
+        .raw_area = as.integer(.data[["Area Code"]]),
+        item_code = as.integer(.data[[code_col]]),
+        item = .data[[item_col]],
+        n_t = .data$Value / 1000
+      ) |>
+      add_polity_code(code_column = ".raw_area", year_column = "year") |>
+      dplyr::select(-".raw_area")
+  }
+  parsed |>
     dplyr::filter(
       !is.na(.data$n_t),
       .data$n_t >= 0,
-      .data$area_code %in% .ni_territory_codes()
+      !is.na(.data$polity_code)
     ) |>
     .ni_check_pasture_leaves()
 }
@@ -316,33 +383,24 @@
   invisible(rows)
 }
 
-# The reporting codes that are territories: every code the polity crosswalk
-# resolves to a polity in some year, the set .n_country_to_polity() keeps.
-# FAOSTAT's rollups -- 5000 "World", the 5xxx regions, 420 "Sub-Saharan
-# Africa" and 351 "China" -- resolve to none, and reading them alongside their
-# members would count the same manure twice (420 alone is 18.4 Mt of pasture N
-# in 2010).
-.ni_territory_codes <- function() {
-  crosswalk <- tibble::as_tibble(as.data.frame(.polity_crosswalk()))
-  keep <- !is.na(crosswalk$area_code) & !is.na(crosswalk$polity_code)
-  unique(as.integer(crosswalk$area_code[keep]))
-}
-
 # The leaves (every item except the aggregates) must add back to "All
-# Animals" in every country-year that reports it; a new aggregate or a lost
+# Animals" in every polity-year that reports it; a new aggregate or a lost
 # leaf would otherwise double count or drop manure without a trace.
 .ni_check_pasture_leaves <- function(rows) {
   aggregates <- .ni_faostat_aggregate_items()
   total <- rows |>
     dplyr::filter(.data$item_code == 1755L) |>
-    dplyr::select("year", "area_code", all_animals = "n_t")
+    dplyr::summarise(
+      all_animals = sum(.data$n_t),
+      .by = c("year", "polity_code")
+    )
   leaves <- dplyr::filter(rows, !.data$item_code %in% aggregates)
   gap <- leaves |>
     dplyr::summarise(
       leaf_sum = sum(.data$n_t),
-      .by = c("year", "area_code")
+      .by = c("year", "polity_code")
     ) |>
-    dplyr::inner_join(total, by = c("year", "area_code")) |>
+    dplyr::inner_join(total, by = c("year", "polity_code")) |>
     dplyr::filter(
       abs(.data$leaf_sum - .data$all_animals) >
         1e-6 * pmax(.data$all_animals, 1)
@@ -410,7 +468,7 @@
   mapped |>
     dplyr::summarise(
       pasture_n_t = sum(.data$n_t),
-      .by = c("year", "area_code", "species_group")
+      .by = c("year", "polity_code", "species_group")
     )
 }
 
@@ -450,13 +508,12 @@
     dplyr::summarise(
       n_t = sum(.data$pasture_n_t),
       cpp_n_t = sum(.data$cpp_n_t),
-      .by = c("year", "area_code")
+      .by = c("year", "polity_code")
     ) |>
-    .n_country_to_polity(c("n_t", "cpp_n_t")) |>
     dplyr::transmute(
       lon = NA_real_,
       lat = NA_real_,
-      .data$area_code,
+      .data$polity_code,
       .data$year,
       n_input_t = .data$n_t,
       .data$cpp_n_t
@@ -465,9 +522,7 @@
 }
 
 # build_gridded_livestock() over the balance's own cell partition
-# (`cell_polity`), with the pasture, cropland and manure-intensity surfaces
-# its production callers use. Reporting codes are kept (`area_key = "grid"`),
-# the code space every other gridded term of the balance carries.
+# (`cell_polity`), running natively on `(polity_code, year)`.
 .ni_pasture_grid <- function(species, data) {
   spatial <- data$livestock_spatial
   proxy <- dplyr::distinct(species, .data$species_group) |>
@@ -479,15 +534,28 @@
       ),
       by = "species_group"
     )
-  gridded <- build_gridded_livestock(
-    livestock_data = species,
-    gridded_pasture = spatial$gridded_pasture,
-    gridded_cropland = spatial$gridded_cropland,
-    country_grid = data$cell_polity,
-    species_proxy = proxy,
-    manure_pattern = spatial$manure_pattern,
-    area_key = "grid"
-  )
+  grid_pol <- .ni_faostat_grid_polity(data$cell_polity, unique(species$year))
+  supported_species <- .ni_pasture_grid_supported(species, grid_pol)
+  gridded <- if (nrow(supported_species) == 0L) {
+    tibble::tibble(
+      lon = numeric(),
+      lat = numeric(),
+      polity_code = character(),
+      year = integer(),
+      species_group = character(),
+      pasture_n_t = numeric()
+    )
+  } else {
+    build_gridded_livestock(
+      livestock_data = supported_species,
+      gridded_pasture = spatial$gridded_pasture,
+      gridded_cropland = spatial$gridded_cropland,
+      country_grid = grid_pol,
+      species_proxy = proxy,
+      manure_pattern = spatial$manure_pattern,
+      area_key = "grid"
+    )
+  }
   .ni_warn_pasture_unplaced(species, gridded)
   # Each cell's species groups are summed away here, so their CPP part is
   # summed alongside, as in .ni_pasture_polity().
@@ -496,9 +564,34 @@
     dplyr::summarise(
       n_input_t = sum(.data$pasture_n_t),
       cpp_n_t = sum(.data$cpp_n_t),
-      .by = c("lon", "lat", "area_code", "year")
+      .by = c("lon", "lat", "polity_code", "year")
     ) |>
     .ni_faostat_species_mix()
+}
+
+.ni_faostat_grid_polity <- function(cell_polity, years) {
+  if (rlang::has_name(cell_polity, "polity_code")) {
+    return(dplyr::select(cell_polity, -dplyr::any_of("area_code")))
+  }
+  with_yr <- if (rlang::has_name(cell_polity, "year")) {
+    cell_polity
+  } else {
+    tidyr::crossing(cell_polity, year = as.integer(years))
+  }
+  .ensure_polity_key(with_yr) |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
+    dplyr::select(-dplyr::any_of("area_code"))
+}
+
+.ni_pasture_grid_supported <- function(species, grid_pol) {
+  if (rlang::has_name(grid_pol, "year")) {
+    return(dplyr::semi_join(
+      species,
+      dplyr::distinct(grid_pol, .data$year, .data$polity_code),
+      by = c("year", "polity_code")
+    ))
+  }
+  dplyr::filter(species, .data$polity_code %in% unique(grid_pol$polity_code))
 }
 
 # build_gridded_livestock() warns about countries it could not place but counts
@@ -508,22 +601,68 @@
   placed <- sum(gridded$pasture_n_t)
   lost <- species |>
     dplyr::anti_join(
-      dplyr::distinct(gridded, .data$year, .data$area_code),
-      by = c("year", "area_code")
+      dplyr::distinct(gridded, .data$year, .data$polity_code),
+      by = c("year", "polity_code")
     )
   if (national - placed <= 1e-9 * max(national, 1)) {
     return(invisible(NULL))
   }
-  codes <- sort(unique(lost$area_code))
+  codes <- sort(unique(lost$polity_code))
   cli::cli_warn(
     c(
       "{signif(national - placed, 6)} t of {signif(national, 6)} t FAOSTAT
        pasture manure N found no proxy cell and is not in the balance.",
-      i = "{cli::qty(length(codes))}Unplaced {.field area_code}{?s}:
+      i = "{cli::qty(length(codes))}Unplaced {.field polity_code}{?s}:
            {.val {codes}}."
     ),
     class = "whep_manure_faostat_unplaced"
   )
+}
+
+# Boundary-2 adapter for legacy `area_code` callers of `build_n_inputs()`
+# (outside this PR's file ownership): resolves `(year, polity_code)` back onto
+# the caller's legacy `area_code` using the caller's own boundary maps.
+.ni_faostat_to_legacy_area <- function(df, data) {
+  years <- sort(unique(as.integer(df$year)))
+  maps <- list()
+  if (
+    is.data.frame(data$primary_prod) &&
+      rlang::has_name(data$primary_prod, "area_code")
+  ) {
+    maps[[length(maps) + 1L]] <- .nb_enter_polity(
+      data$primary_prod,
+      legacy = TRUE
+    )$map
+  }
+  if (
+    is.data.frame(data$cell_polity) &&
+      rlang::has_name(data$cell_polity, "area_code")
+  ) {
+    cp <- if (rlang::has_name(data$cell_polity, "year")) {
+      data$cell_polity
+    } else {
+      tidyr::crossing(data$cell_polity, year = years)
+    }
+    maps[[length(maps) + 1L]] <- .nb_enter_polity(cp, legacy = TRUE)$map
+  }
+  if (
+    is.data.frame(data[["manure"]]) &&
+      rlang::has_name(data[["manure"]], "Area Code")
+  ) {
+    maps[[length(maps) + 1L]] <- .ni_faostat_raw_polity_map(data[["manure"]])
+  }
+  merged <- do.call(.nb_merge_polity_maps, maps)
+  .nb_exit_polity(df, list(legacy = TRUE, map = merged))
+}
+
+.ni_faostat_raw_polity_map <- function(manure) {
+  yr_col <- if (rlang::has_name(manure, "Year")) "Year" else "year"
+  raw <- tibble::tibble(
+    year = as.integer(manure[[yr_col]]),
+    area_code = as.integer(manure[["Area Code"]])
+  ) |>
+    dplyr::distinct(.data$year, .data$area_code)
+  .nb_enter_polity(raw, legacy = TRUE)$map
 }
 
 # The surfaces .ni_pasture_grid() spreads over, read from the same pins
@@ -550,7 +689,7 @@
 # than lose nitrogen). The same gap, and the same answer, as the synthetic
 # fertiliser's .n_drop_uncelled_fertilizer(): "drop" removes the raw FAOSTAT
 # applied rows of those polities and RETURNS what it removed, per year and
-# area_code with its share of that year's global applied manure N; "abort"
+# polity_code with its share of that year's global applied manure N; "abort"
 # refuses. Measured on the pin: 2010, 23 polities and 0.52% of global applied
 # manure N (0.126 Mt of it the Sudan bucket 206); 1990, 30 polities and 25.2%
 # (5.84 Mt of it the USSR, 228), because the cell-polity map is year-invariant
@@ -563,49 +702,86 @@
 ) {
   action <- rlang::arg_match(action)
   element <- "Manure applied to soils (N content)"
-  removed <- .manure_applied_n_country(manure) |>
+  sup <- .nb_enter_polity(supported)
+  removed_pol <- .manure_applied_n_polity(manure) |>
     dplyr::mutate(
       global_applied_n_t = sum(.data$manure_applied_n_t),
       .by = "year"
     ) |>
     dplyr::filter(.data$manure_applied_n_t > 0) |>
     dplyr::anti_join(
-      dplyr::distinct(supported, .data$year, .data$area_code),
-      by = c("year", "area_code")
+      dplyr::distinct(sup$data, .data$year, .data$polity_code),
+      by = c("year", "polity_code")
     ) |>
     dplyr::mutate(
       share_of_global = .data$manure_applied_n_t / .data$global_applied_n_t,
       method_unsupported_manure = action
     ) |>
     dplyr::arrange(.data$year, dplyr::desc(.data$manure_applied_n_t))
-  if (nrow(removed) == 0L) {
-    return(list(manure = manure, removed = removed))
+  removed_out <- if (sup$legacy) {
+    raw_map <- if (rlang::has_name(manure, "Area Code")) {
+      .ni_faostat_raw_polity_map(manure)
+    } else {
+      NULL
+    }
+    .nb_exit_polity(
+      removed_pol,
+      list(legacy = TRUE, map = .nb_merge_polity_maps(sup$map, raw_map))
+    )
+  } else {
+    removed_pol
+  }
+  if (nrow(removed_pol) == 0L) {
+    return(list(manure = manure, removed = removed_out))
   }
   if (action == "abort") {
     cli::cli_abort(
       c(
-        "{nrow(removed)} polity-year{?s} report FAOSTAT applied manure N but
-         ha{?s/ve} no crop share or cropland cell to spread it on.",
-        i = "{signif(sum(removed$manure_applied_n_t), 4)} t N; area codes:
-             {unique(removed$area_code)}.",
+        "{nrow(removed_pol)} polity-year{?s} report FAOSTAT applied manure N
+         but ha{?s/ve} no crop share or cropland cell to spread it on.",
+        i = "{signif(sum(removed_pol$manure_applied_n_t), 4)} t N; polities:
+             {unique(removed_pol$polity_code)}.",
         i = "Choose {.val drop} to remove it and record the removal."
       ),
       class = "whep_uncelled_manure"
     )
   }
-  drop <- removed |>
-    dplyr::reframe(
-      raw = .polity_raw_area_codes(.data$area_code),
-      .by = "year"
+  drop_keys <- paste(removed_pol$year, removed_pol$polity_code, sep = "\r")
+  keep <- .ni_drop_manure_rows(manure, element, drop_keys)
+  list(manure = keep, removed = removed_out)
+}
+
+.ni_drop_manure_rows <- function(manure, element, drop_keys) {
+  yr_col <- if (rlang::has_name(manure, "Year")) "Year" else "year"
+  is_applied <- if (rlang::has_name(manure, "Element")) {
+    manure$Element == element
+  } else {
+    rep(TRUE, nrow(manure))
+  }
+  if (
+    rlang::has_name(manure, "polity_code") &&
+      !rlang::has_name(manure, "Area Code")
+  ) {
+    row_keys <- paste(
+      as.integer(manure[[yr_col]]),
+      as.character(manure$polity_code),
+      sep = "\r"
     )
-  keep <- manure |>
-    dplyr::mutate(
-      .drop = .data$Element == element &
-        paste(as.integer(.data$Year), as.integer(.data[["Area Code"]])) %in%
-          paste(drop$year, drop$raw)
+  } else {
+    raw <- tibble::tibble(
+      year = as.integer(manure[[yr_col]]),
+      .raw_area = as.integer(manure[["Area Code"]])
     )
-  list(
-    manure = dplyr::select(dplyr::filter(keep, !.data$.drop), -".drop"),
-    removed = removed
-  )
+    resolved <- add_polity_code(
+      dplyr::distinct(raw, .data$year, .data$.raw_area),
+      code_column = ".raw_area",
+      year_column = "year"
+    )
+    idx <- match(
+      paste(raw$year, raw$.raw_area, sep = "\r"),
+      paste(resolved$year, resolved$.raw_area, sep = "\r")
+    )
+    row_keys <- paste(raw$year, resolved$polity_code[idx], sep = "\r")
+  }
+  manure[!(is_applied & row_keys %in% drop_keys), , drop = FALSE]
 }

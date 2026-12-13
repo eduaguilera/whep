@@ -463,3 +463,91 @@ testthat::test_that("build_crop_soil_n2o_extension supports polity_code without 
     tolerance = 1e-6
   )
 })
+
+testthat::test_that("build_crop_soil_n2o_extension runs polity_code-only across all streams with exact parity", {
+  # Multi-polity (SDN-2011-2025, SSD-2011-2025) exercising Coello synthetic
+  # rates, applied manure (with UNFCCC duplicate filtered), and crop residues
+  # (IPCC Table 11.1a + generic default) with zero area_code column.
+  code_map <- c("276" = "SDN-2011-2025", "277" = "SSD-2011-2025")
+  primary_prod_area <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~unit, ~value,
+    2015L, 276L,       2511L,          "ha",  6000,
+    2015L, 276L,       2514L,          "ha",  4000,
+    2015L, 277L,       2511L,          "ha",  2000
+  )
+  coello_area <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~kg_n_ha,
+    2015L, 276L,       2511L,          120,
+    2015L, 276L,       2514L,          40,
+    2015L, 277L,       2511L,          60
+  )
+  fert_area <- tibble::tribble(
+    ~Element,           ~Item,                         ~Year, ~`Area Code`, ~Value,
+    "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 276L,         900,
+    "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 277L,         100
+  )
+  manure_area <- tibble::tribble(
+    ~Item,         ~Element,                              ~Year, ~`Area Code`, ~Source,      ~Value,
+    "All Animals", "Manure applied to soils (N content)", 2015L, 276L,         "FAO TIER 1", 500000,
+    "All Animals", "Manure applied to soils (N content)", 2015L, 276L,         "UNFCCC",     450000,
+    "All Animals", "Manure applied to soils (N content)", 2015L, 277L,         "FAO TIER 1", 100000
+  )
+  res_area <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code_crop, ~item_cbs_code_residue, ~value, ~value_dm,
+    2015L, 276L,       2511L,               2105L,                  1000,   866,
+    2015L, 277L,       2601L,               2105L,                  500,    400
+  )
+
+  to_pol <- function(df, col = "area_code") {
+    df |>
+      dplyr::mutate(
+        polity_code = unname(code_map[as.character(.data[[col]])])
+      ) |>
+      dplyr::select(-dplyr::all_of(col))
+  }
+
+  ext_area <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "coello",
+    data = list(
+      primary_prod = primary_prod_area,
+      fertilizer = fert_area,
+      manure = manure_area,
+      primary_residues = res_area,
+      coello_rates = coello_area
+    )
+  ) |>
+    dplyr::arrange(.data$reporting_polity_code, .data$item_cbs_code)
+
+  ext_pol <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "coello",
+    data = list(
+      primary_prod = to_pol(primary_prod_area),
+      fertilizer = to_pol(fert_area, "Area Code"),
+      manure = to_pol(manure_area, "Area Code"),
+      primary_residues = to_pol(res_area),
+      coello_rates = to_pol(coello_area)
+    )
+  ) |>
+    dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+
+  testthat::expect_true("polity_code" %in% names(ext_pol))
+  testthat::expect_false("area_code" %in% names(ext_pol))
+  testthat::expect_equal(ext_pol$polity_code, ext_area$reporting_polity_code)
+  testthat::expect_equal(ext_pol$item_cbs_code, ext_area$item_cbs_code)
+  testthat::expect_equal(ext_pol$impact_u, ext_area$impact_u, tolerance = 1e-10)
+  testthat::expect_equal(ext_pol$method_synthetic, ext_area$method_synthetic)
+  testthat::expect_equal(ext_pol$method_residue_n, ext_area$method_residue_n)
+
+  # Missing territorial key aborts cleanly
+  testthat::expect_error(
+    whep::build_crop_soil_n2o_extension(
+      data = list(
+        primary_prod = dplyr::select(primary_prod_area, -"area_code"),
+        fertilizer = fert_area,
+        manure = manure_area,
+        primary_residues = res_area
+      )
+    ),
+    class = "whep_missing_polity_key"
+  )
+})

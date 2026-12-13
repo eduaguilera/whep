@@ -1,0 +1,86 @@
+# Policy 11 polity_code-native tests for R/sjos_n_run.R helpers.
+
+testthat::test_that(".sjr_cbs_food runs natively on polity_code with exact parity", {
+  cbs_area <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~unit,    ~food, ~import,
+    2010L, 68L,        2511L,          "tonnes", 25,    5,
+    2010L, 68L,        2731L,          "tonnes", 2,     0,
+    2010L, 87L,        2731L,          "tonnes", 2645,  0,
+    2010L, 87L,        2744L,          "tonnes", 1661,  NA,
+    2010L, 87L,        866L,           "heads",  0,     0
+  )
+  code_map <- c("68" = "FRA-1919-2025", "87" = "GLP-1816-2025")
+  cbs_pol <- cbs_area |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+
+  food_legacy <- suppressWarnings(whep:::.sjr_cbs_food(2010L, cbs_area))
+  testthat::expect_warning(
+    food_pol <- whep:::.sjr_cbs_food(2010L, cbs_pol),
+    "Guadeloupe \\(GLP-1816-2025, 1 polity-year\\)"
+  )
+  testthat::expect_true("polity_code" %in% names(food_pol))
+  testthat::expect_false("area_code" %in% names(food_pol))
+  testthat::expect_equal(unique(food_pol$polity_code), "FRA-1919-2025")
+  testthat::expect_equal(food_pol$food_t, food_legacy$food_t)
+  testthat::expect_equal(food_pol$item_cbs_code, food_legacy$item_cbs_code)
+
+  testthat::expect_error(
+    whep:::.sjr_cbs_food(2010L, dplyr::select(cbs_pol, -"polity_code")),
+    class = "whep_missing_polity_key"
+  )
+})
+
+testthat::test_that(".sjr_reconcile_band, .sjr_band_table, and .sjr_add_population run polity_code-only", {
+  band_pol <- tibble::tibble(
+    year = 2015L,
+    polity_code = c("ARM-1991-2025", "AFG-1919-2025"),
+    floor_g_cap_day = c(50, 52),
+    ceiling_g_cap_day = c(75, 78),
+    prevalence_protein_deficit = c(0.1, 0.2),
+    prevalence_protein_excess = c(0.3, 0.4),
+    people_under = c(10, 40),
+    people_over = c(30, 80),
+    method_quality = "tier1a"
+  )
+  nour_pol <- tibble::tibble(
+    year = 2015L,
+    polity_code = c("ARM-1991-2025", "AFG-1919-2025"),
+    population = c(100, 200),
+    method_population = "supplied"
+  )
+  country_pol <- tibble::tibble(
+    year = 2015L,
+    polity_code = c("ARM-1991-2025", "AFG-1919-2025"),
+    exceedance_n_t = c(5, 10)
+  )
+
+  with_pop <- whep:::.sjr_add_population(country_pol, nour_pol)
+  testthat::expect_true("polity_code" %in% names(with_pop))
+  testthat::expect_false("area_code" %in% names(with_pop))
+  testthat::expect_equal(with_pop$population, c(100, 200))
+
+  band_tbl <- whep:::.sjr_band_table(
+    list(nourishment_band = band_pol, nourishment = nour_pol),
+    whep:::.sjr_options()
+  )
+  testthat::expect_true("polity_code" %in% names(band_tbl))
+  testthat::expect_false("area_code" %in% names(band_tbl))
+  testthat::expect_equal(band_tbl$population, c(100, 200))
+
+  check <- whep:::.sjr_reconcile_band(band_tbl, with_pop, 2015L)
+  testthat::expect_equal(check$band_reconciliation_status, "pass")
+  testthat::expect_equal(check$band_max_headcount_excess, -60)
+
+  # Population mismatch aborts cleanly on polity_code
+  testthat::expect_error(
+    whep:::.sjr_reconcile_band(
+      band_tbl,
+      dplyr::mutate(with_pop, population = c(101, 200)),
+      2015L
+    ),
+    class = "whep_sjr_unreconciled"
+  )
+})
