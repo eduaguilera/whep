@@ -35,11 +35,10 @@ inclusive \code{map_year_end} below where the upstream map declares a reported
 year past the territorial span.
 \item \code{mapping_source}: How the area-to-polity decision was reached.
 \code{"upstream_map"} for the published \code{whep-polities} FAOSTAT area map, which
-is the authority for the years FAOSTAT reports; \code{"prefix_outside_map"} for a
-period of a mapped area lying outside every span the map declares, kept so
-sources reported under their own historical borders still resolve; and
-\code{"prefix_fallback"} where the map covers the area not at all and the
-mapping is inferred from the polity-code prefix.
+is the authority for all FAOSTAT reporting areas; and \code{"prefix_fallback"}
+only for statistical buckets (\code{901-906}, \code{999}), unmapped placeholders, and
+non-reporting territories (\code{area_code} is \code{NA}) absent from the upstream
+map. Pre-1961 periods of mapped areas are never inferred by ISO3 prefix.
 \item \code{map_year_start}, \code{map_year_end}: Inclusive reporting years the upstream map
 assigns to this area-polity pair, \code{NA} unless \code{mapping_source} is
 \code{"upstream_map"}.
@@ -86,11 +85,10 @@ the column that separates them}, and it is non-\code{NA} on every row:
 \if{html}{\out{<div class="sourceCode r">}}\preformatted{dplyr::count(polity_area_crosswalk, mapping_status, mapping_source)
 }\if{html}{\out{</div>}}
 
-Curated rows are \code{mapping_source == "upstream_map"}; everything a prefix
-decided is \code{"prefix_outside_map"} or \code{"prefix_fallback"}. Prefix inference
-never overrides the map where the map speaks: a prefix-derived period whose
-years overlap any span the map declares for that area is dropped at build
-time, so the two branches cannot disagree about a reported year.
+Curated rows are \code{mapping_source == "upstream_map"}; synthetic buckets and
+non-reporting territories absent from the upstream map carry
+\code{"prefix_fallback"}. No reporting area covered by the upstream map carries a
+prefix-inferred row.
 }
 
 \section{The row space is reporting areas, not polities}{

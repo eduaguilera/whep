@@ -3185,15 +3185,16 @@ test_that("a promoted member's pre-1850 trade resolves instead of dropping", {
     )
   )
   expect_equal(resolved$area_code, c(87L, 135L, 87L))
-  # And a year before even the member's own period still drops, so this is not
-  # a licence to back-fill: `GLP-1816-2025` starts in 1816.
+  # And a year before even the member's own period drops to NA, so this is not
+  # a licence to back-fill: `GLP-1816-2025` starts in 1816, and Pakistan had no
+  # polity in 1920.
   early <- whep:::.resolve_hist_trade_polities(data.table::data.table(
-    iso3c = "GLP",
-    year = 1700L,
+    iso3c = c("GLP", "PAK"),
+    year = c(1700L, 1920L),
     value = 1
   ))
-  expect_equal(early$polity_code, "GLP-1816-2025")
-  expect_equal(early$area_code, 87L)
+  expect_true(all(is.na(early$polity_code)))
+  expect_true(all(is.na(early$area_code)))
 })
 
 test_that(".resolve_hist_trade_polities leaves unknown iso3 labels unresolved", {

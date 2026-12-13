@@ -11,11 +11,16 @@ test_that("a pre-anchor row whose label and present-day polity differ drifts", {
 })
 
 test_that("the data-year polity is reported unfloored beside the anchor", {
+  # Within the upstream map era, a year before a custom anchor resolves to its
+  # own upstream period rather than the anchor's polity.
   out <- whep::polity_anchor_drift(
-    tibble::tibble(area_code = 4L, year = 1850L)
+    tibble::tibble(area_code = 4L, year = 1961L),
+    backcast_anchor = 2000L,
+    reference_year = 1961L
   )
 
-  expect_equal(out$data_year_polity_code, "DZA-1831-1886")
+  expect_equal(out$anchor_polity_code, "DZA-1962-2025")
+  expect_equal(out$data_year_polity_code, "DZA-1919-1962")
   expect_false(out$data_year_polity_code == out$anchor_polity_code)
 })
 
@@ -123,17 +128,17 @@ test_that("the anchor and the reference year are both selectable", {
   )
 })
 
-test_that("the crosswalk's own back-cast grid drifts for 50 areas", {
+test_that("the crosswalk's own back-cast grid drifts for 47 areas", {
   grid <- tidyr::expand_grid(
     area_code = sort(unique(as.integer(whep::polity_area_crosswalk$area_code))),
     year = 1850:1960
   )
   out <- whep::polity_anchor_drift(grid)
 
-  # 52 -> 50 once buckets 206 and 238 are permanently unfolded (Policy 2):
-  # area 238 no longer carries ETH-1952-1993 and area 206 no longer carries
-  # F206-2011-2025.
-  expect_equal(dplyr::n_distinct(out$area_code), 50L)
+  # 52 -> 50 once buckets 206 and 238 are permanently unfolded (Policy 2);
+  # 50 -> 47 once `prefix_outside_map` is retired (Estonia 63, Latvia 119 and
+  # Lithuania 126 no longer fabricate Soviet-annexation periods at 1961).
+  expect_equal(dplyr::n_distinct(out$area_code), 47L)
   expect_setequal(
     unique(out$drift_kind),
     c("entity", "interval", "unmapped_reference")
@@ -144,7 +149,7 @@ test_that("the crosswalk's own back-cast grid drifts for 50 areas", {
       .by = "drift_kind"
     )
   expect_equal(by_kind$areas[by_kind$drift_kind == "entity"], 12L)
-  expect_equal(by_kind$areas[by_kind$drift_kind == "interval"], 36L)
+  expect_equal(by_kind$areas[by_kind$drift_kind == "interval"], 33L)
   expect_equal(by_kind$areas[by_kind$drift_kind == "unmapped_reference"], 2L)
 })
 

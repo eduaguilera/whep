@@ -51,7 +51,11 @@ testthat::test_that("mapping_source accounts for every crosswalk row", {
   cw <- as.data.frame(whep::polity_area_crosswalk)
   testthat::expect_setequal(
     unique(cw$mapping_source),
-    c("upstream_map", "prefix_outside_map", "prefix_fallback")
+    c("upstream_map", "prefix_fallback")
+  )
+  testthat::expect_equal(
+    sum(cw$mapping_source == "prefix_outside_map"),
+    0L
   )
   # The map is the authority for the FAOSTAT era: all 244 mapped areas land
   # directly in `upstream_map` now that Rest-of-World folding is retired.
@@ -229,14 +233,13 @@ testthat::test_that("mapping_status and mapping_source are read as a pair", {
   matched_sources <- unique(cw$mapping_source[cw$mapping_status == "matched"])
   testthat::expect_setequal(
     matched_sources,
-    c("upstream_map", "prefix_outside_map", "prefix_fallback")
+    c("upstream_map", "prefix_fallback")
   )
 
   pair <- table(cw$mapping_status, cw$mapping_source)
   testthat::expect_equal(pair["matched", "upstream_map"], 285L)
-  testthat::expect_equal(pair["matched", "prefix_outside_map"], 263L)
   testthat::expect_equal(pair["matched", "prefix_fallback"], 7L)
-  testthat::expect_equal(sum(cw$mapping_status == "manual"), 35L)
+  testthat::expect_equal(sum(cw$mapping_status == "manual"), 20L)
   testthat::expect_equal(pair["manual", "upstream_map"], 20L)
   testthat::expect_setequal(
     cw$area_code[cw$mapping_status == "unmapped"],
@@ -286,43 +289,20 @@ testthat::test_that("a row with no reporting area is labelled as one", {
   )
 })
 
-testthat::test_that("prefix inference never contradicts the upstream map", {
-  # The second question #544 wanted answerable by filtering: is any area whose
-  # two branches DISAGREE resolved by the weaker one? The build drops a
-  # prefix-derived period whose years overlap any span the map declares for that
-  # area, so the answer must be none -- and this asserts it on the shipped table
-  # instead of trusting the build comment. 95 areas carry rows from both
-  # branches, so the check has something to bite on.
+testthat::test_that("no upstream-mapped area carries any prefix-inferred row", {
+  # With `prefix_outside_map` retired (whep-polities#200, whep#740), the
+  # upstream map and the prefix fallback are completely disjoint in `area_code`:
+  # no reporting area covered by upstream carries a single WHEP-inferred row.
   cw <- as.data.frame(whep::polity_area_crosswalk)
   curated <- cw[cw$mapping_source == "upstream_map", ]
   inferred <- cw[
-    cw$mapping_source %in%
-      c("prefix_outside_map", "prefix_fallback") &
-      !is.na(cw$area_code),
+    cw$mapping_source != "upstream_map" & !is.na(cw$area_code),
   ]
 
-  testthat::expect_gte(
-    length(intersect(curated$area_code, inferred$area_code)),
-    95L
+  testthat::expect_equal(
+    intersect(curated$area_code, inferred$area_code),
+    integer(0)
   )
-
-  clash <- merge(
-    inferred[, c(
-      "area_code",
-      "polity_code",
-      "polity_start_year",
-      "polity_end_year"
-    )],
-    curated[, c("area_code", "map_year_start", "map_year_end")],
-    by = "area_code"
-  )
-  # `polity_end_year` is EXCLUSIVE, `map_year_end` INCLUSIVE.
-  overlapping <- clash[
-    clash$polity_start_year <= clash$map_year_end &
-      clash$polity_end_year - 1L >= clash$map_year_start,
-  ]
-
-  testthat::expect_equal(nrow(overlapping), 0L)
 })
 
 testthat::test_that("no area is handed a polity owned outside its own fold", {
@@ -403,24 +383,16 @@ testthat::test_that("the split Ethiopia family keeps only what it is owed", {
   testthat::expect_equal(names(families)[families > 1L], "ETH")
 
   eth <- cw[!is.na(cw$area_code) & cw$area_code %in% c(62L, 238L), ]
-  testthat::expect_equal(sum(eth$mapping_source != "upstream_map"), 14L)
+  testthat::expect_equal(sum(eth$mapping_source != "upstream_map"), 0L)
 
   own <- function(area) {
     sort(eth$polity_code[eth$area_code == area])
   }
-  pre_map <- c(
-    "ETH-1800-1889",
-    "ETH-1889-1897",
-    "ETH-1897-1902",
-    "ETH-1902-1907",
-    "ETH-1907-1936",
-    "ETH-1936-1941",
-    "ETH-1941-1952"
-  )
-  # Permanently unfolded (Policy 2, whep#680): area 62 owns `ETH-1952-1993`
-  # and area 238 owns `ETH-1993-2025`; neither steals the other's mapped period.
-  testthat::expect_equal(own(62L), sort(c(pre_map, "ETH-1952-1993")))
-  testthat::expect_equal(own(238L), sort(c(pre_map, "ETH-1993-2025")))
+  # Permanently unfolded (Policy 2, whep#680) with zero prefix-inferred
+  # pre-1961 rows: area 62 owns ONLY `ETH-1952-1993` and area 238 owns ONLY
+  # `ETH-1993-2025`.
+  testthat::expect_equal(own(62L), "ETH-1952-1993")
+  testthat::expect_equal(own(238L), "ETH-1993-2025")
   testthat::expect_false("ETH-1993-2025" %in% own(62L))
   testthat::expect_false("ETH-1952-1993" %in% own(238L))
 })
