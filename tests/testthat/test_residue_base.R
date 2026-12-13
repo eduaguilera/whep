@@ -1282,3 +1282,42 @@ testthat::test_that("build_crop_residues validates required inputs and edge case
   testthat::expect_gt(nrow(ex), 0L)
   testthat::expect_equal(ex$value_dm, ex$value * ex$residue_kgdm_kgfm)
 })
+
+testthat::test_that(".collapse_residue_destiny handles empty, NA, and mixed rows", {
+  empty <- whep:::.collapse_residue_destiny(tibble::tibble(), 0L)
+  testthat::expect_identical(empty$recovered, double())
+  testthat::expect_identical(empty$method_residue_destiny, character())
+
+  mixed <- tibble::tibble(
+    .residue_row = c(2L, 1L, 2L, 3L),
+    residue_feed_dm_t = c(10, NA_real_, 5, 2),
+    residue_bedding_dm_t = c(1, 0, 2, 0),
+    residue_burn_dm_t = c(3, 0, 4, 1),
+    method_residue_destiny = c("m2a", "m1", "m2b", "m3"),
+    method_residue_recovery = c("r2a", NA_character_, "r2b", "r3")
+  )
+  out <- whep:::.collapse_residue_destiny(mixed, 3L)
+  testthat::expect_equal(out$recovered, c(0, 25, 3))
+  testthat::expect_equal(out$feed_dm_t, c(0, 15, 2))
+  testthat::expect_identical(out$method_residue_destiny, c("m1", "m2a", "m3"))
+  testthat::expect_identical(
+    out$method_residue_recovery,
+    c(NA_character_, "r2a", "r3")
+  )
+})
+
+testthat::test_that(".live_crop_prod_wide sums duplicates without mutating data.table input", {
+  dt_in <- data.table::data.table(
+    year = c(2010, 2010, 2010, 2010),
+    area_code = c(203L, 203L, 203L, 203L),
+    item_prod_code = c(15L, 15L, 15L, 15L),
+    unit = c("tonnes", "tonnes", "ha", "tonnes"),
+    value = c(100, 50, 40, NA_real_)
+  )
+  orig_year_type <- typeof(dt_in$year)
+  wide <- whep:::.live_crop_prod_wide(dt_in, "area_code")
+  testthat::expect_identical(typeof(dt_in$year), orig_year_type)
+  testthat::expect_identical(nrow(wide), 1L)
+  testthat::expect_equal(wide$production_t, 150)
+  testthat::expect_equal(wide$area_ha, 40)
+})

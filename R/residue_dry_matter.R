@@ -62,13 +62,17 @@
     ) |>
     dplyr::filter(.data$feed_fm_t > 0)
   if (identical(geo_col, "polity_code")) {
+    dt <- data.table::as.data.table(split_feed)
+    agg <- dt[,
+      .(
+        feed_fm_t = sum(feed_fm_t),
+        feed_true_dm_t = sum(feed_true_dm_t)
+      ),
+      by = c("year", "polity_code", "item_cbs_code")
+    ]
     return(
-      split_feed |>
-        dplyr::summarise(
-          feed_fm_t = sum(.data$feed_fm_t),
-          feed_true_dm_t = sum(.data$feed_true_dm_t),
-          .by = c("year", "polity_code", "item_cbs_code")
-        ) |>
+      agg |>
+        tibble::as_tibble() |>
         dplyr::transmute(
           year = as.integer(.data$year),
           polity_code = as.character(.data$polity_code),
