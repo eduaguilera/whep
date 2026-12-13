@@ -6382,6 +6382,32 @@ test_that(".resolve_hist_trade_polities and .hist_trade_reporter_reference work 
   expect_equal(ref$reporter_max[ref$iso3c == "SSD"], 40)
 })
 
+test_that(".hist_trade_reporter_reference handles folded many-to-many bridge keys", {
+  # Bucket 206 maps to both SDN and SSD in polity_area_code mode; when one
+  # folded bucket carries more rows than the bridge itself, merge() must allow
+  # the intentional 1-to-2 expansion instead of throwing a cartesian error.
+  n_items <- 400L
+  fao_trade <- data.table::data.table(
+    year = rep(2010L, n_items),
+    area_code = rep(206L, n_items),
+    item_code_trade = seq_len(n_items),
+    element = rep("import", n_items),
+    unit = rep("t", n_items),
+    value = as.numeric(seq_len(n_items))
+  )
+  ref <- whep:::.hist_trade_reporter_reference(fao_trade)
+  expect_equal(nrow(ref), 2L * n_items)
+  expect_setequal(unique(ref$iso3c), c("SDN", "SSD"))
+  expect_equal(
+    ref[iso3c == "SDN"][order(item_code_trade)]$reporter_max,
+    as.numeric(seq_len(n_items))
+  )
+  expect_equal(
+    ref[iso3c == "SSD"][order(item_code_trade)]$reporter_max,
+    as.numeric(seq_len(n_items))
+  )
+})
+
 test_that("the shared CBS runs were never mutated", {
   expect_memo_fixtures_untouched("cbs_")
 })

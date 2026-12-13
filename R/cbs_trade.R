@@ -423,6 +423,7 @@
   if (nrow(dt) == 0L) {
     return(empty)
   }
+  dt <- dt[, .(area_code, year, item_code_trade, element, value)]
   if (!is.integer(dt$year)) {
     dt[, year := as.integer(year)]
   }
@@ -431,7 +432,15 @@
     code_col = "polity_area_code",
     include_unmapped = FALSE
   ))
-  dt <- merge(dt, bridge, by = c("area_code", "year"), sort = FALSE)
+  # Folded polity buckets (e.g., 206 -> SDN + SSD) expand intentionally to each
+  # member ISO3 code, so allow the many-to-many join on (area_code, year).
+  dt <- merge(
+    dt,
+    bridge,
+    by = c("area_code", "year"),
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
   dt[,
     .(reporter_max = max(value, na.rm = TRUE)),
     by = c("iso3c", "item_code_trade", "element")
