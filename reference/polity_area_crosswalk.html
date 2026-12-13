@@ -80,11 +80,10 @@ inclusive <code>map_year_end</code> below where the upstream map declares a repo
 year past the territorial span.</p></li>
 <li><p><code>mapping_source</code>: How the area-to-polity decision was reached.
 <code>"upstream_map"</code> for the published <code>whep-polities</code> FAOSTAT area map, which
-is the authority for the years FAOSTAT reports; <code>"prefix_outside_map"</code> for a
-period of a mapped area lying outside every span the map declares, kept so
-sources reported under their own historical borders still resolve; and
-<code>"prefix_fallback"</code> where the map covers the area not at all and the
-mapping is inferred from the polity-code prefix.</p></li>
+is the authority for all FAOSTAT reporting areas; and <code>"prefix_fallback"</code>
+only for statistical buckets (<code>901-906</code>, <code>999</code>), unmapped placeholders, and
+non-reporting territories (<code>area_code</code> is <code>NA</code>) absent from the upstream
+map. Pre-1961 periods of mapped areas are never inferred by ISO3 prefix.</p></li>
 <li><p><code>map_year_start</code>, <code>map_year_end</code>: Inclusive reporting years the upstream map
 assigns to this area-polity pair, <code>NA</code> unless <code>mapping_source</code> is
 <code>"upstream_map"</code>.</p></li>
@@ -124,11 +123,10 @@ era: every <code>(area_code, year)</code> that resolves at all resolves to exact
 as prefix-inferred periods outside the map's spans. <strong><code>mapping_source</code> is
 the column that separates them</strong>, and it is non-<code>NA</code> on every row:</p>
 <p></p><div class="sourceCode r"><pre><code><span><span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/count.html" class="external-link">count</a></span><span class="op">(</span><span class="va">polity_area_crosswalk</span>, <span class="va">mapping_status</span>, <span class="va">mapping_source</span><span class="op">)</span></span></code></pre><p></p></div>
-<p>Curated rows are <code>mapping_source == "upstream_map"</code>; everything a prefix
-decided is <code>"prefix_outside_map"</code> or <code>"prefix_fallback"</code>. Prefix inference
-never overrides the map where the map speaks: a prefix-derived period whose
-years overlap any span the map declares for that area is dropped at build
-time, so the two branches cannot disagree about a reported year.</p>
+<p>Curated rows are <code>mapping_source == "upstream_map"</code>; synthetic buckets and
+non-reporting territories absent from the upstream map carry
+<code>"prefix_fallback"</code>. No reporting area covered by the upstream map carries a
+prefix-inferred row.</p>
     </div>
     <div class="section level2">
     <h2 id="the-row-space-is-reporting-areas-not-polities">The row space is reporting areas, not polities<a class="anchor" aria-label="anchor" href="#the-row-space-is-reporting-areas-not-polities"></a></h2>

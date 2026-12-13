@@ -8,8 +8,10 @@ column records which:
 - `"upstream_map"`: a row of `faostat_area_polity_map.csv` in
   `eduaguilera/whep-polities`. Upstream's statement about the territory.
 
-- `"prefix_outside_map"` and `"prefix_fallback"`: WHEP's own ISO3-prefix
-  match, built in `data-raw/table_mappings.R`. No upstream authority.
+- `"prefix_fallback"`: WHEP's own ISO3-prefix match for statistical
+  buckets and non-reporting territories absent from the upstream map
+  (`901-906`, `999`, and `area_code = NA` rows). No real reporting
+  country falls here.
 
 Counting crosswalk rows overstates exposure, because most manufactured
 rows are never picked. This reports the provenance of the
@@ -52,10 +54,9 @@ polity_mapping_provenance(
   First year of reported (non-back-cast) FAOSTAT data; passed to the
   same resolution
   [`add_polity_code()`](https://eduaguilera.github.io/whep/reference/add_polity_code.md)
-  documents. Set to `-Inf` to resolve strictly by data year, which is
-  what makes the manufactured pre-1961 periods live. The territory a
-  pre-anchor row is resolved to follows
-  `options(whep.backcast_polity = )`, as the builds' labels do.
+  documents. Set to `-Inf` to resolve strictly by data year against the
+  upstream map spans. The territory a pre-anchor row is resolved to
+  follows `options(whep.backcast_polity = )`, as the builds' labels do.
 
 ## Value
 
@@ -70,7 +71,7 @@ of rows of `table` that pair carries (always 1 when `table` is `NULL`).
 
 - `"upstream"`: `"upstream_map"`.
 
-- `"whep_prefix"`: `"prefix_outside_map"` or `"prefix_fallback"`.
+- `"whep_prefix"`: `"prefix_fallback"`.
 
 - `"unresolved"`: the area resolves to no polity, so nothing was said.
 
@@ -88,25 +89,25 @@ for the rows whose polity is a nearest-period stand-in.
 ## Examples
 
 ``` r
-# Area 238 Ethiopia is the one reporting area whose published identity rests
-# on a manufactured row: its pre-1993 years resolve to `ETH-1952-1993`, a
-# period no upstream map row declares.
+# Reporting areas resolve through the upstream FAOSTAT map; only synthetic
+# regional/ROW buckets (e.g. 999) use `"whep_prefix"`.
 polity_mapping_provenance(
-  tibble::tibble(area_code = 238L, year = c(1900L, 2000L), value = 1)
+  tibble::tibble(area_code = c(238L, 999L), year = 2000L, value = 1)
 )
 #> # A tibble: 2 × 7
-#>   area_code  year polity_code   mapping_source authority mapping_status n_rows
-#>       <int> <int> <chr>         <chr>          <chr>     <chr>           <int>
-#> 1       238  1900 ETH-1993-2025 upstream_map   upstream  out_of_span         1
-#> 2       238  2000 ETH-1993-2025 upstream_map   upstream  matched             1
+#>   area_code  year polity_code   mapping_source  authority  mapping_status n_rows
+#>       <int> <int> <chr>         <chr>           <chr>      <chr>           <int>
+#> 1       238  2000 ETH-1993-2025 upstream_map    upstream   matched             1
+#> 2       999  2000 ROW-1850-2025 prefix_fallback whep_pref… matched             1
 
 # The headline is one summarise away.
 polity_mapping_provenance(
-  tibble::tibble(area_code = c(11L, 238L), year = 1990L)
+  tibble::tibble(area_code = c(11L, 999L), year = 1990L)
 ) |>
   dplyr::summarise(n_rows = sum(n_rows), .by = authority)
-#> # A tibble: 1 × 2
-#>   authority n_rows
-#>   <chr>      <int>
-#> 1 upstream       2
+#> # A tibble: 2 × 2
+#>   authority   n_rows
+#>   <chr>        <int>
+#> 1 upstream         1
+#> 2 whep_prefix      1
 ```

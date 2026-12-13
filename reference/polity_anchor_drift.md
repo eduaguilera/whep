@@ -153,7 +153,7 @@ polity_anchor_drift(
 #> # A tibble: 1 × 9
 #>   area_code  year anchor_polity_code anchor_polity_name  data_year_polity_code
 #>       <int> <int> <chr>              <chr>               <chr>                
-#> 1         4  1850 DZA-1919-1962      Algeria (1919-1962) DZA-1831-1886        
+#> 1         4  1850 DZA-1919-1962      Algeria (1919-1962) DZA-1919-1962        
 #> # ℹ 4 more variables: reference_polity_code <chr>, reference_polity_name <chr>,
 #> #   drift_kind <chr>, n_rows <int>
 ```

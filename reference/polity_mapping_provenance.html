@@ -4,8 +4,9 @@ prefix-matched rows for periods or areas the map does not declare, and its
 mapping_source column records which:
 &quot;upstream_map&quot;: a row of faostat_area_polity_map.csv in
 eduaguilera/whep-polities. Upstream's statement about the territory.
-&quot;prefix_outside_map&quot; and &quot;prefix_fallback&quot;: WHEP's own ISO3-prefix
-match, built in data-raw/table_mappings.R. No upstream authority.
+&quot;prefix_fallback&quot;: WHEP's own ISO3-prefix match for statistical buckets
+and non-reporting territories absent from the upstream map (901-906,
+999, and area_code = NA rows). No real reporting country falls here.
 
 
 Counting crosswalk rows overstates exposure, because most manufactured
@@ -17,8 +18,9 @@ prefix-matched rows for periods or areas the map does not declare, and its
 mapping_source column records which:
 &quot;upstream_map&quot;: a row of faostat_area_polity_map.csv in
 eduaguilera/whep-polities. Upstream's statement about the territory.
-&quot;prefix_outside_map&quot; and &quot;prefix_fallback&quot;: WHEP's own ISO3-prefix
-match, built in data-raw/table_mappings.R. No upstream authority.
+&quot;prefix_fallback&quot;: WHEP's own ISO3-prefix match for statistical buckets
+and non-reporting territories absent from the upstream map (901-906,
+999, and area_code = NA rows). No real reporting country falls here.
 
 
 Counting crosswalk rows overstates exposure, because most manufactured
@@ -69,8 +71,9 @@ on."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.
 prefix-matched rows for periods or areas the map does not declare, and its
 <code>mapping_source</code> column records which:</p><ul><li><p><code>"upstream_map"</code>: a row of <code>faostat_area_polity_map.csv</code> in
 <code>eduaguilera/whep-polities</code>. Upstream's statement about the territory.</p></li>
-<li><p><code>"prefix_outside_map"</code> and <code>"prefix_fallback"</code>: WHEP's own ISO3-prefix
-match, built in <code>data-raw/table_mappings.R</code>. No upstream authority.</p></li>
+<li><p><code>"prefix_fallback"</code>: WHEP's own ISO3-prefix match for statistical buckets
+and non-reporting territories absent from the upstream map (<code>901-906</code>,
+<code>999</code>, and <code>area_code = NA</code> rows). No real reporting country falls here.</p></li>
 </ul><p>Counting crosswalk rows overstates exposure, because most manufactured
 rows are never picked. This reports the provenance of the <strong>resolution</strong>: for
 each <code>(area_code, year)</code>, the class of the crosswalk row that
@@ -111,9 +114,9 @@ it absent from <code>table</code>, to use the current/default mapping.</p></dd>
 <dt id="arg-backcast-anchor">backcast_anchor<a class="anchor" aria-label="anchor" href="#arg-backcast-anchor"></a></dt>
 <dd><p>First year of reported (non-back-cast) FAOSTAT data;
 passed to the same resolution <code><a href="add_polity_code.html">add_polity_code()</a></code> documents. Set to <code>-Inf</code>
-to resolve strictly by data year, which is what makes the manufactured
-pre-1961 periods live. The territory a pre-anchor row is resolved to
-follows <code>options(whep.backcast_polity = )</code>, as the builds' labels do.</p></dd>
+to resolve strictly by data year against the upstream map spans. The
+territory a pre-anchor row is resolved to follows
+<code>options(whep.backcast_polity = )</code>, as the builds' labels do.</p></dd>
 
 </dl></div>
     <div class="section level2">
@@ -128,7 +131,7 @@ rows of <code>table</code> that pair carries (always 1 when <code>table</code> i
 
 
 <p><code>authority</code> collapses <code>mapping_source</code> to the question "who said so":</p><ul><li><p><code>"upstream"</code>: <code>"upstream_map"</code>.</p></li>
-<li><p><code>"whep_prefix"</code>: <code>"prefix_outside_map"</code> or <code>"prefix_fallback"</code>.</p></li>
+<li><p><code>"whep_prefix"</code>: <code>"prefix_fallback"</code>.</p></li>
 <li><p><code>"unresolved"</code>: the area resolves to no polity, so nothing was said.</p></li>
 </ul><p>An unrecognised <code>mapping_source</code> aborts rather than being folded into one of
 these, so a new class of manufactured row cannot arrive already classified.</p>
@@ -142,27 +145,27 @@ stand-in.</p></div>
 
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
-    <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="co"># Area 238 Ethiopia is the one reporting area whose published identity rests</span></span></span>
-<span class="r-in"><span><span class="co"># on a manufactured row: its pre-1993 years resolve to `ETH-1952-1993`, a</span></span></span>
-<span class="r-in"><span><span class="co"># period no upstream map row declares.</span></span></span>
+    <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="co"># Reporting areas resolve through the upstream FAOSTAT map; only synthetic</span></span></span>
+<span class="r-in"><span><span class="co"># regional/ROW buckets (e.g. 999) use `"whep_prefix"`.</span></span></span>
 <span class="r-in"><span><span class="fu">polity_mapping_provenance</span><span class="op">(</span></span></span>
-<span class="r-in"><span>  <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span>area_code <span class="op">=</span> <span class="fl">238L</span>, year <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1900L</span>, <span class="fl">2000L</span><span class="op">)</span>, value <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span></span>
+<span class="r-in"><span>  <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span>area_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">238L</span>, <span class="fl">999L</span><span class="op">)</span>, year <span class="op">=</span> <span class="fl">2000L</span>, value <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 2 × 7</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   area_code  year polity_code   mapping_source authority mapping_status n_rows</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>          <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>           <span style="color: #949494; font-style: italic;">&lt;int&gt;</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>       238  <span style="text-decoration: underline;">1</span>900 ETH-1993-2025 upstream_map   upstream  out_of_span         1</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>       238  <span style="text-decoration: underline;">2</span>000 ETH-1993-2025 upstream_map   upstream  matched             1</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   area_code  year polity_code   mapping_source  authority  mapping_status n_rows</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>           <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>      <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>           <span style="color: #949494; font-style: italic;">&lt;int&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>       238  <span style="text-decoration: underline;">2</span>000 ETH-1993-2025 upstream_map    upstream   matched             1</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>       999  <span style="text-decoration: underline;">2</span>000 ROW-1850-2025 prefix_fallback whep_pref… matched             1</span>
 <span class="r-in"><span></span></span>
 <span class="r-in"><span><span class="co"># The headline is one summarise away.</span></span></span>
 <span class="r-in"><span><span class="fu">polity_mapping_provenance</span><span class="op">(</span></span></span>
-<span class="r-in"><span>  <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span>area_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">11L</span>, <span class="fl">238L</span><span class="op">)</span>, year <span class="op">=</span> <span class="fl">1990L</span><span class="op">)</span></span></span>
+<span class="r-in"><span>  <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span>area_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">11L</span>, <span class="fl">999L</span><span class="op">)</span>, year <span class="op">=</span> <span class="fl">1990L</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
 <span class="r-in"><span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/summarise.html" class="external-link">summarise</a></span><span class="op">(</span>n_rows <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum</a></span><span class="op">(</span><span class="va">n_rows</span><span class="op">)</span>, .by <span class="op">=</span> <span class="va">authority</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 2</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   authority n_rows</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>      <span style="color: #949494; font-style: italic;">&lt;int&gt;</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> upstream       2</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 2 × 2</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   authority   n_rows</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>        <span style="color: #949494; font-style: italic;">&lt;int&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> upstream         1</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span> whep_prefix      1</span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>
