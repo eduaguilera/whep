@@ -64,8 +64,9 @@ build_crop_residues(
 
   Optional primary production tibble in the schema of
   [`get_primary_production()`](https://eduaguilera.github.io/whep/reference/get_primary_production.md)
-  (keyed by either `area_code` or `polity_code`, with `year`,
-  `item_prod_code`, `unit`, and `value`). When `NULL` (default), reads
+  (keyed by `polity_code`, with `year`, `item_prod_code`, `unit`, and
+  `value`; legacy `area_code` inputs are resolved at Boundary 1). When
+  `NULL` (default), reads
   [`get_primary_production()`](https://eduaguilera.github.io/whep/reference/get_primary_production.md)
   for `years`.
 
@@ -111,12 +112,11 @@ build_crop_residues(
 
 ## Value
 
-A tibble with `year`, the territorial key (`area_code` or
-`polity_code`), reporting polity metadata columns, `item_cbs_code_crop`,
-`item_cbs_code_residue` (`2105` Straw, `2106` Other crop residues,
-`2107` Firewood), `value` (fresh matter, tonnes), `value_dm` (dry
-matter, tonnes), `residue_kgdm_kgfm` (effective dry-matter fraction),
-and `method_residue`.
+A tibble with `year`, `polity_code`, reporting polity metadata columns,
+`item_cbs_code_crop`, `item_cbs_code_residue` (`2105` Straw, `2106`
+Other crop residues, `2107` Firewood), `value` (fresh matter, tonnes),
+`value_dm` (dry matter, tonnes), `residue_kgdm_kgfm` (effective
+dry-matter fraction), and `method_residue`.
 
 ## Polity columns
 

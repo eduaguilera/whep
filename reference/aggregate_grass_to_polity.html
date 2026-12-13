@@ -70,9 +70,10 @@ with <code>lon</code>, <code>lat</code>, <code>year</code> and <code>grass_avail
 
 
 <dt id="arg-cell-polity">cell_polity<a class="anchor" aria-label="anchor" href="#arg-cell-polity"></a></dt>
-<dd><p>Cell-to-polity mapping with <code>lon</code>, <code>lat</code>, <code>area_code</code> and
-<code>polity_frac</code> (the cell's land-area fraction in the polity; pass 1 for a
-majority assignment, e.g. from <code>country_grid</code>).</p></dd>
+<dd><p>Cell-to-polity mapping with <code>lon</code>, <code>lat</code>, <code>polity_code</code>
+(or <code>reporting_polity_code</code>) and <code>polity_frac</code> (the cell's land-area
+fraction in the polity; pass 1 for a majority assignment, e.g. from
+<code>country_grid</code>).</p></dd>
 
 
 <dt id="arg-polity-validity">polity_validity<a class="anchor" aria-label="anchor" href="#arg-polity-validity"></a></dt>
@@ -90,7 +91,7 @@ already-built table.</p></dd>
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble with <code>area_code</code>, <code>year</code> and <code>grass_avail_dm_t</code>, plus
+    <p>A tibble with <code>polity_code</code>, <code>year</code> and <code>grass_avail_dm_t</code>, plus
 <code>reporting_polity_out_of_span</code> when <code>polity_validity = "flag"</code>. This
 output carries no reporting-polity columns, so the flag is attached
 directly rather than derived from them.</p>
@@ -102,14 +103,14 @@ directly rather than derived from them.</p>
 <span class="r-in"><span><span class="va">cp</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span></span></span>
 <span class="r-in"><span>  lon <span class="op">=</span> <span class="va">grass</span><span class="op">$</span><span class="va">lon</span>,</span></span>
 <span class="r-in"><span>  lat <span class="op">=</span> <span class="va">grass</span><span class="op">$</span><span class="va">lat</span>,</span></span>
-<span class="r-in"><span>  area_code <span class="op">=</span> <span class="fl">1L</span>,</span></span>
+<span class="r-in"><span>  polity_code <span class="op">=</span> <span class="st">"ARM-1991-2025"</span>,</span></span>
 <span class="r-in"><span>  polity_frac <span class="op">=</span> <span class="fl">1</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="fu">aggregate_grass_to_polity</span><span class="op">(</span><span class="va">grass</span>, <span class="va">cp</span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 3</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   area_code  year grass_avail_dm_t</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>         1  <span style="text-decoration: underline;">2</span>000            <span style="text-decoration: underline;">45</span>730</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   polity_code    year grass_avail_dm_t</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> ARM-1991-2025  <span style="text-decoration: underline;">2</span>000            <span style="text-decoration: underline;">45</span>730</span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

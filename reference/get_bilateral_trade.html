@@ -103,10 +103,9 @@ It contains the following columns:</p><ul><li><p><code>year</code>: The year in 
 For code details see e.g. <code><a href="add_item_cbs_name.html">add_item_cbs_name()</a></code>.</p></li>
 <li><p><code>bilateral_trade</code>: Square matrix of <code>NxN</code> dimensions where <code>N</code> is the
 total number of countries being considered. The matrix row and column
-names are exactly equal and they represent country codes.</p><ul><li><p>Row name: The code of the country where the data is from. For code
-details see e.g. <code><a href="add_area_name.html">add_area_name()</a></code>.</p></li>
-<li><p>Column name: FAOSTAT internal code for the country that is importing the
-item. See row name explanation above.</p></li>
+names are exactly equal and they represent country codes.</p><ul><li><p>Row name: Canonical reporting <code>polity_code</code> (e.g. <code>"ESP-1800-2025"</code>) of
+the exporting polity.</p></li>
+<li><p>Column name: Canonical reporting <code>polity_code</code> of the importing polity.</p></li>
 </ul><p>If <code>m</code> is the matrix, the value at <code>m["A", "B"]</code> is the trade from
 country <code>"A"</code> to country <code>"B"</code>, for the corresponding year and item, in
 the row's <code>unit</code> (tonnes, or head counts for live animals).

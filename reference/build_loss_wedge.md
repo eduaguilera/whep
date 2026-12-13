@@ -77,8 +77,8 @@ build_loss_wedge(
 - data:
 
   Named list of injected inputs. Supply the basket either as
-  `protein_supply` (`year`, `area_code`, `item_cbs_code`, `protein_t`)
-  or as `cbs_food` (`year`, `area_code`, `item_cbs_code`, `food_t`),
+  `protein_supply` (`year`, `polity_code`, `item_cbs_code`, `protein_t`)
+  or as `cbs_food` (`year`, `polity_code`, `item_cbs_code`, `food_t`),
   which is converted through the same nutrition lookup
   [`build_food_supply()`](https://eduaguilera.github.io/whep/reference/build_food_supply.md)
   uses. `biomass_coefs`, `items_full`, `food_loss_wedge`,
@@ -106,7 +106,7 @@ build_loss_wedge(
 
 ## Value
 
-A tibble keyed by `year`, `area_code` with `omega`, `floor_divisor`,
+A tibble keyed by `year`, `polity_code` with `omega`, `floor_divisor`,
 `protein_grouped_share`, `method_loss_wedge` and `method_region`, plus
 the polity columns below.
 
@@ -167,16 +167,16 @@ extra column.
 build_loss_wedge(
   data = list(
     protein_supply = tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code, ~protein_t,
-      2010L, 10L,        2511L,          100,
-      2010L, 10L,        2605L,          100
+      ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+      2010L, "AUS-1901-2025", 2511L,          100,
+      2010L, "AUS-1901-2025", 2605L,          100
     )
   )
 )
-#> # A tibble: 1 × 11
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2010        10               10 AUS-1901-2025         Australia            
+#> # A tibble: 1 × 10
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2010 AUS-1901-2025 AUS-1901-2025         Australia            
 #> # ℹ 6 more variables: reporting_polity_has_geometry <lgl>, omega <dbl>,
 #> #   protein_grouped_share <dbl>, method_region <chr>, floor_divisor <dbl>,
 #> #   method_loss_wedge <chr>

@@ -144,9 +144,10 @@ nitrogen chain, or <code>"ratio"</code>).</p></li>
 
 <dl><dt id="arg-production">production<a class="anchor" aria-label="anchor" href="#arg-production"></a></dt>
 <dd><p>Optional primary production tibble in the schema of
-<code><a href="get_primary_production.html">get_primary_production()</a></code> (keyed by either <code>area_code</code> or <code>polity_code</code>,
-with <code>year</code>, <code>item_prod_code</code>, <code>unit</code>, and <code>value</code>). When <code>NULL</code> (default),
-reads <code><a href="get_primary_production.html">get_primary_production()</a></code> for <code>years</code>.</p></dd>
+<code><a href="get_primary_production.html">get_primary_production()</a></code> (keyed by <code>polity_code</code>, with <code>year</code>,
+<code>item_prod_code</code>, <code>unit</code>, and <code>value</code>; legacy <code>area_code</code> inputs are
+resolved at Boundary 1). When <code>NULL</code> (default), reads
+<code><a href="get_primary_production.html">get_primary_production()</a></code> for <code>years</code>.</p></dd>
 
 
 <dt id="arg-years">years<a class="anchor" aria-label="anchor" href="#arg-years"></a></dt>
@@ -191,12 +192,11 @@ remote data. Default is <code>FALSE</code>.</p></dd>
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble with <code>year</code>, the territorial key (<code>area_code</code> or
-<code>polity_code</code>), reporting polity metadata columns, <code>item_cbs_code_crop</code>,
-<code>item_cbs_code_residue</code> (<code>2105</code> Straw, <code>2106</code> Other crop residues, <code>2107</code>
-Firewood), <code>value</code> (fresh matter, tonnes), <code>value_dm</code> (dry matter,
-tonnes), <code>residue_kgdm_kgfm</code> (effective dry-matter fraction), and
-<code>method_residue</code>.</p>
+    <p>A tibble with <code>year</code>, <code>polity_code</code>, reporting polity metadata
+columns, <code>item_cbs_code_crop</code>, <code>item_cbs_code_residue</code> (<code>2105</code> Straw,
+<code>2106</code> Other crop residues, <code>2107</code> Firewood), <code>value</code> (fresh matter,
+tonnes), <code>value_dm</code> (dry matter, tonnes), <code>residue_kgdm_kgfm</code> (effective
+dry-matter fraction), and <code>method_residue</code>.</p>
     </div>
     <div class="section level2">
     <h2 id="polity-columns">Polity columns<a class="anchor" aria-label="anchor" href="#polity-columns"></a></h2>

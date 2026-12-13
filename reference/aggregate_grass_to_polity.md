@@ -25,9 +25,10 @@ aggregate_grass_to_polity(
 
 - cell_polity:
 
-  Cell-to-polity mapping with `lon`, `lat`, `area_code` and
-  `polity_frac` (the cell's land-area fraction in the polity; pass 1 for
-  a majority assignment, e.g. from `country_grid`).
+  Cell-to-polity mapping with `lon`, `lat`, `polity_code` (or
+  `reporting_polity_code`) and `polity_frac` (the cell's land-area
+  fraction in the polity; pass 1 for a majority assignment, e.g. from
+  `country_grid`).
 
 - polity_validity:
 
@@ -45,7 +46,7 @@ aggregate_grass_to_polity(
 
 ## Value
 
-A tibble with `area_code`, `year` and `grass_avail_dm_t`, plus
+A tibble with `polity_code`, `year` and `grass_avail_dm_t`, plus
 `reporting_polity_out_of_span` when `polity_validity = "flag"`. This
 output carries no reporting-polity columns, so the flag is attached
 directly rather than derived from them.
@@ -57,12 +58,12 @@ grass <- build_grass_availability(method = "lpjml", example = TRUE)
 cp <- tibble::tibble(
   lon = grass$lon,
   lat = grass$lat,
-  area_code = 1L,
+  polity_code = "ARM-1991-2025",
   polity_frac = 1
 )
 aggregate_grass_to_polity(grass, cp)
 #> # A tibble: 1 × 3
-#>   area_code  year grass_avail_dm_t
-#>       <int> <int>            <dbl>
-#> 1         1  2000            45730
+#>   polity_code    year grass_avail_dm_t
+#>   <chr>         <int>            <dbl>
+#> 1 ARM-1991-2025  2000            45730
 ```

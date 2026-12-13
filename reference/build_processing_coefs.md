@@ -41,11 +41,12 @@ build_processing_coefs(
 
 ## Value
 
-A tibble with columns: `year`, `area_code`, `item_cbs_code_to_process`,
-`value_to_process`, `item_cbs_code_processed`,
-`initial_conversion_factor`, `initial_value_processed`,
-`conversion_factor_scaling`, `final_conversion_factor`,
-`final_value_processed`.
+A tibble with columns: `year`, `polity_code`,
+`item_cbs_code_to_process`, `value_to_process`,
+`item_cbs_code_processed`, `initial_conversion_factor`,
+`initial_value_processed`, `conversion_factor_scaling`,
+`final_conversion_factor`, `final_value_processed`, plus
+`reporting_polity_*` columns.
 
 ## Examples
 

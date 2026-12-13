@@ -79,12 +79,11 @@ following columns:
   total number of countries being considered. The matrix row and column
   names are exactly equal and they represent country codes.
 
-  - Row name: The code of the country where the data is from. For code
-    details see e.g.
-    [`add_area_name()`](https://eduaguilera.github.io/whep/reference/add_area_name.md).
+  - Row name: Canonical reporting `polity_code` (e.g. `"ESP-1800-2025"`)
+    of the exporting polity.
 
-  - Column name: FAOSTAT internal code for the country that is importing
-    the item. See row name explanation above.
+  - Column name: Canonical reporting `polity_code` of the importing
+    polity.
 
   If `m` is the matrix, the value at `m["A", "B"]` is the trade from
   country `"A"` to country `"B"`, for the corresponding year and item,
