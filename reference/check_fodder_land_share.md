@@ -1,7 +1,7 @@
 # Check how much arable land the fallow split attributes to fodder crops.
 
-Report, per `(year, area_code)`, the share of the reconciled arable land
-extension that lands on the FAOSTAT fodder items (commodity-balance
+Report, per `(year, polity_code)`, the share of the reconciled arable
+land extension that lands on the FAOSTAT fodder items (commodity-balance
 items of `Cat_1 == "Fodder_green"` that are not grass, i.e.
 `2000`-`2003`).
 
@@ -41,12 +41,13 @@ check_fodder_land_share(
 - extension:
 
   Tibble of the arable/permanent land extension with columns `year`,
-  `area_code`, `item_cbs_code` and `impact_u`, as returned by
+  `polity_code` (or transitional `area_code`), `item_cbs_code` and
+  `impact_u`, as returned by
   [`build_fao_arable_fallow_extension()`](https://eduaguilera.github.io/whep/reference/build_fao_arable_fallow_extension.md).
 
 - threshold:
 
-  Share of arable land above which a `(year, area_code)` is flagged
+  Share of arable land above which a `(year, polity_code)` is flagged
   (default `0.5`). Fodder is real land use, so a moderate share is
   expected; half a country's arable land is not.
 
@@ -58,10 +59,11 @@ check_fodder_land_share(
 
 ## Value
 
-A tibble with one row per `(year, area_code)` that has at least one
-arable row in `extension`, ordered by descending `fodder_share`:
+A tibble with one row per `(year, polity_code)` (or transitional
+`(year, area_code)` for legacy `area_code`-only input) that has at least
+one arable row in `extension`, ordered by descending `fodder_share`:
 
-- `year`, `area_code`: the country-year.
+- `year`, `polity_code`: the polity-year.
 
 - `fodder_ha`: arable land attributed to fodder items.
 
@@ -76,13 +78,13 @@ arable row in `extension`, ordered by descending `fodder_share`:
 
 ``` r
 extension <- tibble::tribble(
-  ~year, ~area_code, ~item_cbs_code, ~impact_u,
-  2000L, 10L, 2003L, 700, # fodder mix
-  2000L, 10L, 2511L, 300 # wheat
+  ~year, ~polity_code,    ~item_cbs_code, ~impact_u,
+  2000L, "AUS-1901-2025", 2003L,          700, # fodder mix
+  2000L, "AUS-1901-2025", 2511L,          300 # wheat
 )
 check_fodder_land_share(extension)
 #> # A tibble: 1 × 6
-#>    year area_code fodder_ha arable_ha fodder_share flagged
-#>   <int>     <int>     <dbl>     <dbl>        <dbl> <lgl>  
-#> 1  2000        10       700      1000          0.7 TRUE   
+#>    year polity_code   fodder_ha arable_ha fodder_share flagged
+#>   <int> <chr>             <dbl>     <dbl>        <dbl> <lgl>  
+#> 1  2000 AUS-1901-2025       700      1000          0.7 TRUE   
 ```

@@ -26,13 +26,13 @@ multipolygon in WGS84.
 if (requireNamespace("sf", quietly = TRUE)) {
   polycell_example_geometries()
 }
-#> Simple feature collection with 1 feature and 7 fields
+#> Simple feature collection with 1 feature and 6 fields
 #> Geometry type: POLYGON
 #> Dimension:     XY
 #> Bounding box:  xmin: 10.1 ymin: 44.9 xmax: 11.4 ymax: 45.4
 #> Geodetic CRS:  WGS 84
 #>     polity_code polity_type wiki_status polygon_status start_year end_year
 #> 1 AAA-2000-2020    national    reviewed       assigned       2000     2020
-#>   area_code                           geom
-#> 1        11 POLYGON ((10.1 44.9, 11.4 4...
+#>                             geom
+#> 1 POLYGON ((10.1 44.9, 11.4 4...
 ```

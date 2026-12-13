@@ -1,9 +1,9 @@
 # Check where the arable-land extension changes composition mid-panel.
 
-Report, per term and `area_code`, whether a term of the fallow-inclusive
-arable land extension is present for part of a country's panel and
-absent for the rest. Two terms switch off inside the published panel and
-neither switch is a land-use change:
+Report, per term and `polity_code`, whether a term of the
+fallow-inclusive arable land extension is present for part of a polity's
+panel and absent for the rest. Two terms switch off inside the published
+panel and neither switch is a land-use change:
 
 - **`fodder`** — the FAOSTAT fodder items (`Cat_1 == "Fodder_green"` and
   not grass, i.e. CBS `2000`-`2003`). FAOSTAT's fodder tonnage
@@ -38,11 +38,12 @@ check_arable_composition(extension, items_prod_full = whep::items_prod_full)
 
   Tibble of the arable/permanent land extension as returned by
   [`build_fao_arable_fallow_extension()`](https://eduaguilera.github.io/whep/reference/build_fao_arable_fallow_extension.md):
-  `year`, `area_code`, `item_cbs_code`, `impact_u`, and optionally
-  `temp_grassland_source` or `temp_grassland_netted_ha`. The
-  `temp_grassland_netting` term is reported only when one of them is
-  present. With `temp_grassland_source` a country-year counts as covered
-  whenever a source supplied the term, zero included; with
+  `year`, `polity_code` (or transitional `area_code`), `item_cbs_code`,
+  `impact_u`, and optionally `temp_grassland_source` or
+  `temp_grassland_netted_ha`. The `temp_grassland_netting` term is
+  reported only when one of them is present. With
+  `temp_grassland_source` a polity-year counts as covered whenever a
+  source supplied the term, zero included; with
   `temp_grassland_netted_ha` alone, only when it is positive.
 
 - items_prod_full:
@@ -53,13 +54,14 @@ check_arable_composition(extension, items_prod_full = whep::items_prod_full)
 
 ## Value
 
-A tibble with one row per `(term, area_code)`:
+A tibble with one row per `(term, polity_code)` (or transitional
+`(term, area_code)` for legacy `area_code`-only input):
 
 - `term`: `"fodder"` or `"temp_grassland_netting"`.
 
-- `area_code`: the country.
+- `polity_code`: the polity.
 
-- `panel_first_year`, `panel_last_year`: the years that country has
+- `panel_first_year`, `panel_last_year`: the years that polity has
   arable rows for.
 
 - `term_first_year`, `term_last_year`: the years the term is present, as
@@ -82,26 +84,26 @@ does not find either break by default. A term does not fall to a small
 value at the boundary, it stops having rows, and its `min_value` guard
 skips any pair involving a zero. With `dropouts = TRUE` it completes
 each series with zero and flags the stop, so
-`check_series_jumps(extension, impact_u, .by = c("area_code", "item_cbs_code"), dropouts = TRUE)`
+`check_series_jumps(extension, impact_u, .by = c("polity_code", "item_cbs_code"), dropouts = TRUE)`
 reports each fodder series at its break year. This function answers the
-coverage question per term and area instead, and also covers the netting
-term, which is not an item series.
+coverage question per term and polity instead, and also covers the
+netting term, which is not an item series.
 
 ## Examples
 
 ``` r
 extension <- tibble::tribble(
-  ~year, ~area_code, ~item_cbs_code, ~impact_u, ~temp_grassland_netted_ha,
-  2019L, 10L, 2003L, 100, 50, # fodder mix, netting fires
-  2019L, 10L, 2511L, 900, 50,
-  2020L, 10L, 2511L, 1000, 0 # fodder gone, netting off
+  ~year, ~polity_code,    ~item_cbs_code, ~impact_u, ~temp_grassland_netted_ha,
+  2019L, "AUS-1901-2025", 2003L,          100,       50, # fodder mix, netting
+  2019L, "AUS-1901-2025", 2511L,          900,       50,
+  2020L, "AUS-1901-2025", 2511L,          1000,      0 # fodder gone, off
 )
 check_arable_composition(extension)
 #> # A tibble: 2 × 10
-#>   term                area_code panel_first_year panel_last_year term_first_year
-#>   <chr>                   <int>            <int>           <int>           <int>
-#> 1 fodder                     10             2019            2020            2019
-#> 2 temp_grassland_net…        10             2019            2020            2019
+#>   term              polity_code panel_first_year panel_last_year term_first_year
+#>   <chr>             <chr>                  <int>           <int>           <int>
+#> 1 fodder            AUS-1901-2…             2019            2020            2019
+#> 2 temp_grassland_n… AUS-1901-2…             2019            2020            2019
 #> # ℹ 5 more variables: term_last_year <int>, n_years_absent <int>,
 #> #   break_year <int>, broken <lgl>, never_present <lgl>
 ```

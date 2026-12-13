@@ -3,7 +3,7 @@
 Return FAO's physical land-use split of cropland into **arable land**
 (annual/temporary crops plus their rotational fallow and temporary
 meadows) and **permanent-crop land** (orchards, plantations, vineyards),
-keyed by `(area_code, year)`.
+keyed by `(polity_code, year)` (Policy 11, whep#1674).
 
 whep's other crop-area paths
 ([`get_crop_land_extension()`](https://eduaguilera.github.io/whep/reference/get_crop_land_extension.md),
@@ -54,19 +54,22 @@ get_arable_permanent_land(
 - data:
 
   Optional in-memory FAOSTAT RL table in the raw pin schema (columns
-  `Area Code`, `Item Code`, `Element`, `Unit`, `Year`, `Value`), used
-  instead of the pin (chiefly for testing). The two vocabularies this
-  read selects on – `Element == "Area"` and the `"1000 ha"` unit label –
-  are checked before the filter runs: either one moving takes every row
-  with it, and a zero-row land base is indistinguishable downstream from
-  a world with no cropland, so it is refused with a `whep_absent_label`
-  error naming the labels the table does carry (#1034).
+  `Area Code`, `Item Code`, `Element`, `Unit`, `Year`, `Value`) or a
+  native `polity_code`-keyed table (columns `polity_code`, `item_code`,
+  `element`, `unit`, `year`, `value`), used instead of the pin (chiefly
+  for testing). The two vocabularies this read selects on –
+  `Element == "Area"` and the `"1000 ha"` unit label – are checked
+  before the filter runs: either one moving takes every row with it, and
+  a zero-row land base is indistinguishable downstream from a world with
+  no cropland, so it is refused with a `whep_absent_label` error naming
+  the labels the table does carry (#1034).
 
 - luh2_data:
 
-  Optional in-memory LUH2 land-use table (columns `ISO3`, `Year`,
-  `Land_Use`, `Area_Mha`) used for the pre-1961 backcast instead of the
-  pinned `luh2-areas` dataset (chiefly for testing).
+  Optional in-memory LUH2 land-use table (columns `ISO3` or
+  `polity_code`, `Year`, `Land_Use`, `Area_Mha`) used for the pre-1961
+  backcast instead of the pinned `luh2-areas` dataset (chiefly for
+  testing).
 
 - example:
 
@@ -75,11 +78,11 @@ get_arable_permanent_land(
 
 ## Value
 
-A tibble with one row per `(area_code, year)`:
+A tibble with one row per `(polity_code, year)`:
 
-- `area_code`: integer FAOSTAT area code, resolved through
-  [polity_area_crosswalk](https://eduaguilera.github.io/whep/reference/polity_area_crosswalk.md)
-  (the FAOSTAT "China" aggregate 351 is dropped).
+- `polity_code`: character year-aware polity code from `whep-polities`
+  (the FAOSTAT "China" aggregate 351 resolves to no polity and is
+  dropped).
 
 - `year`: integer.
 
@@ -89,12 +92,14 @@ A tibble with one row per `(area_code, year)`:
 - `source`: provenance, `"fao"` (\>= 1961) or `"luh2"` (pre-1961
   backcast).
 
-Plus the polity columns below.
+Plus the polity metadata columns below (and a transitional `area_code`
+boundary column when reading external FAOSTAT inputs until downstream
+callers flip to `polity_code`).
 
 ## Details
 
 The FAO identity `Cropland = Arable land + Permanent crops` holds in the
-source to rounding for essentially all country-years; `permanent_ha` is
+source to rounding for essentially all polity-years; `permanent_ha` is
 taken as `Cropland - Arable land` (clamped at 0) so
 `arable_ha + permanent_ha` reconstructs `cropland_ha` exactly wherever
 FAO reports `Arable <= Cropland`. Where FAO reports `Arable land` but
@@ -104,11 +109,11 @@ this yields the permanent land the survey implies; where it reports
 `arable_ha` is filled from `Cropland - Permanent crops`.
 
 Pre-1961 backcast: LUH2 annual cropland is `c3ann + c4ann + c3nfx`,
-perennial is `c3per + c4per`. For each country the perennial fraction
-and the cropland level are rescaled by their ratio to the LUH2 value at
-1961 and multiplied by the FAO 1961 perennial fraction and cropland, so
-both match FAO exactly at the 1961 splice point and carry LUH2's earlier
-dynamics backwards. Countries without a FAO 1961 anchor receive no
+perennial is `c3per + c4per`. For each polity the perennial fraction and
+the cropland level are rescaled by their ratio to the LUH2 value at 1961
+and multiplied by the FAO 1961 perennial fraction and cropland, so both
+match FAO exactly at the 1961 splice point and carry LUH2's earlier
+dynamics backwards. Polities without a FAO 1961 anchor receive no
 backcast.
 
 ## Polity columns

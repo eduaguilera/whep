@@ -51,19 +51,19 @@ if (requireNamespace("sf", quietly = TRUE)) {
   read_reporting_support(b, require_layers = FALSE)
 }
 #> # A tibble: 6 × 35
-#>   polycell_id      cell_id   lon   lat polity_code area_code start_year end_year
-#>   <chr>              <int> <dbl> <dbl> <chr>           <int>      <int>    <int>
-#> 1 AAA-2000-2020@3…  380269  10.2  44.8 AAA-2000-2…        11       2010     2011
-#> 2 AAA-2000-2020@3…  380270  10.2  45.2 AAA-2000-2…        11       2010     2011
-#> 3 AAA-2000-2020@3…  381269  10.8  44.8 AAA-2000-2…        11       2010     2011
-#> 4 AAA-2000-2020@3…  381270  10.8  45.2 AAA-2000-2…        11       2010     2011
-#> 5 AAA-2000-2020@3…  382269  11.2  44.8 AAA-2000-2…        11       2010     2011
-#> 6 AAA-2000-2020@3…  382270  11.2  45.2 AAA-2000-2…        11       2010     2011
-#> # ℹ 27 more variables: cell_area_ha <dbl>, polity_area_ha <dbl>,
-#> #   land_area_ha <dbl>, inland_water_ha <dbl>, ice_area_ha <dbl>,
-#> #   geometry_source <chr>, polygon_status <chr>, split_method <chr>,
-#> #   coverage_status <chr>, support_role <chr>, area_engine <chr>,
-#> #   luh2_vintage <chr>, layers_supplied <chr>, domain_area_ha <dbl>,
+#>   polycell_id   cell_id   lon   lat polity_code start_year end_year cell_area_ha
+#>   <chr>           <int> <dbl> <dbl> <chr>            <int>    <int>        <dbl>
+#> 1 AAA-2000-202…  380269  10.2  44.8 AAA-2000-2…       2010     2011      219523.
+#> 2 AAA-2000-202…  380270  10.2  45.2 AAA-2000-2…       2010     2011      217616.
+#> 3 AAA-2000-202…  381269  10.8  44.8 AAA-2000-2…       2010     2011      219523.
+#> 4 AAA-2000-202…  381270  10.8  45.2 AAA-2000-2…       2010     2011      217616.
+#> 5 AAA-2000-202…  382269  11.2  44.8 AAA-2000-2…       2010     2011      219523.
+#> 6 AAA-2000-202…  382270  11.2  45.2 AAA-2000-2…       2010     2011      217616.
+#> # ℹ 27 more variables: polity_area_ha <dbl>, land_area_ha <dbl>,
+#> #   inland_water_ha <dbl>, ice_area_ha <dbl>, geometry_source <chr>,
+#> #   polygon_status <chr>, split_method <chr>, coverage_status <chr>,
+#> #   support_role <chr>, area_engine <chr>, luh2_vintage <chr>,
+#> #   layers_supplied <chr>, area_code <int>, domain_area_ha <dbl>,
 #> #   domain_land_area_ha <dbl>, domain_water_ha <dbl>, domain_ice_free_ha <dbl>,
 #> #   domain_water_excess_ha <dbl>, water_fraction_ice_free <dbl>, …
 ```

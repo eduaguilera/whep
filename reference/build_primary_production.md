@@ -22,10 +22,12 @@ build_primary_production(
   example = FALSE,
   show_duplicates = FALSE,
   historical_data = NULL,
-  federation_land = c("none", "successor_union"),
+  federation_land = c("auto", "successor_union", "none"),
   land_method = c("present_day", "historical_polity"),
   fodder_split = c("fao_mix", "equal"),
   meat_nes_backcast = c("agriland", "none"),
+  backcast_method = c("ssm_proxy", "legacy"),
+  include_uncertainty = FALSE,
   .raw_data = NULL
 )
 ```
@@ -83,9 +85,11 @@ build_primary_production(
   present-day ISO3, so 15 Belgium-Luxembourg, 51 Czechoslovakia, 228
   USSR and 248 Yugoslav SFR have no land record of their own.
 
-  - `"none"` (default, current published behaviour) leaves them
-    unmatched; their pre-1962 production is not back-cast at all and the
-    build warns.
+  - `"auto"` (default) resolves to `"successor_union"` under
+    `backcast_method = "ssm_proxy"` (automatically rescuing dissolved
+    federations alongside native `BLX`/`CSK`/`SUN`/`YUG` rows in
+    `gdp-population`) and `"none"` under `backcast_method = "legacy"`
+    (preserving legacy pre-1962 totals bitwise).
 
   - `"successor_union"` rebuilds each federation's land series as the
     sum of its successor states' LUH2 land, resolved from the
@@ -96,6 +100,9 @@ build_primary_production(
     `land_method = "historical_polity"` it reaches only the federations
     the historical table has no polygon for, and their rows keep the
     `LUH2_*` source label, not `LUH2_polity_*`.
+
+  - `"none"` leaves them unmatched by LUH2 land; under `"legacy"` their
+    pre-1962 production is not back-cast at all and the build warns.
 
 - land_method:
 
@@ -152,6 +159,39 @@ build_primary_production(
     value supplied through `historical_data` is still kept. This also
     drops the terrestrial "other meat" the item holds elsewhere (France,
     India, Ethiopia), because the two cannot be told apart.
+
+- backcast_method:
+
+  Character. Method used for pre-1962 historical back-casting.
+
+  - `"ssm_proxy"` (default) uses the 1D log-space local-level
+    state-space proxy model
+    ([`impute_whep_panel()`](https://eduaguilera.github.io/whep/reference/impute_whep_panel.md))
+    with domain-grounded covariates verified on 20- and 40-year FAOSTAT
+    holdouts and pre-1961 historical `international-yields`: LUH2
+    `Cropland` for crops (population fallback), population for granivore
+    livestock (pigs and poultry), `sqrt(agriland * pop)` for grazers,
+    damped `GDPpc^0.25` (or `pop^0.25`) for livestock yields, and
+    `international-yields` (with `pop^0.50` fallback) for crop yields,
+    while conserving `tonnes = heads * t_head` and `tonnes = ha * t_ha`.
+    Pre-1961 anchors use flag-weighted reliability and de-trended
+    1961-1965 single-year shock down-weighting so isolated 1961
+    anomalies (e.g., 1961 China famine or 1961 Spain drought) do not
+    distort 1850-1960 while all observed values remain untouched.
+
+  - `"legacy"` uses deterministic 1:1 LUH2 `Cropland`/`agriland` scaling
+    ([`fill_proxy_growth()`](https://eduaguilera.github.io/whep/reference/fill_proxy_growth.md)),
+    flat livestock yields
+    ([`fill_linear()`](https://eduaguilera.github.io/whep/reference/fill_linear.md)),
+    and deterministic `international-yields` scaling.
+
+- include_uncertainty:
+
+  Logical. If `FALSE` (default), return the standard column schema. If
+  `TRUE`, append `imputation_status`, `value_sd_log`, `value_lower`, and
+  `value_upper` (90% log-normal intervals from FAOSTAT flag reliability
+  on observed rows and calibrated state-space variance propagated
+  through `ha * t_ha` on `"ssm_proxy"` back-cast rows).
 
 - .raw_data:
 

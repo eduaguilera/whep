@@ -362,6 +362,8 @@ and exact bounded Stone-Byron balance reconciliation.
   : Reconcile multiple coupled linear balances with box bounds.
 - [`reconcile_cbs_balances()`](https://eduaguilera.github.io/whep/reference/reconcile_cbs_balances.md)
   : Reconcile commodity balance sheet rows with Stone-Byron GLS.
+- [`reconcile_trade_matrix()`](https://eduaguilera.github.io/whep/reference/reconcile_trade_matrix.md)
+  : Reconcile bilateral trade mirrors and world trade balances
 
 ## Spatialization
 
@@ -731,7 +733,7 @@ balance.
 - [`build_total_population_grid()`](https://eduaguilera.github.io/whep/reference/build_total_population_grid.md)
   : Build gridded total population from UN WPP and HYDE.
 - [`read_population()`](https://eduaguilera.github.io/whep/reference/read_population.md)
-  : Read national population on WHEP area codes.
+  : Read national population on WHEP polity codes.
 - [`read_wpp_population()`](https://eduaguilera.github.io/whep/reference/read_wpp_population.md)
   : Read UN World Population Prospects population.
 - [`read_fbs_population()`](https://eduaguilera.github.io/whep/reference/read_fbs_population.md)

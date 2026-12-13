@@ -75,50 +75,50 @@ if (requireNamespace("sf", quietly = TRUE)) {
 #> 
 #> $support
 #> # A tibble: 6 × 35
-#>   polycell_id      cell_id   lon   lat polity_code area_code start_year end_year
-#>   <chr>              <int> <dbl> <dbl> <chr>           <int>      <int>    <int>
-#> 1 AAA-2000-2020@3…  380269  10.2  44.8 AAA-2000-2…        11       2010     2011
-#> 2 AAA-2000-2020@3…  380270  10.2  45.2 AAA-2000-2…        11       2010     2011
-#> 3 AAA-2000-2020@3…  381269  10.8  44.8 AAA-2000-2…        11       2010     2011
-#> 4 AAA-2000-2020@3…  381270  10.8  45.2 AAA-2000-2…        11       2010     2011
-#> 5 AAA-2000-2020@3…  382269  11.2  44.8 AAA-2000-2…        11       2010     2011
-#> 6 AAA-2000-2020@3…  382270  11.2  45.2 AAA-2000-2…        11       2010     2011
-#> # ℹ 27 more variables: cell_area_ha <dbl>, polity_area_ha <dbl>,
-#> #   land_area_ha <dbl>, inland_water_ha <dbl>, ice_area_ha <dbl>,
-#> #   geometry_source <chr>, polygon_status <chr>, split_method <chr>,
-#> #   coverage_status <chr>, support_role <chr>, area_engine <chr>,
-#> #   luh2_vintage <chr>, layers_supplied <chr>, domain_area_ha <dbl>,
+#>   polycell_id   cell_id   lon   lat polity_code start_year end_year cell_area_ha
+#>   <chr>           <int> <dbl> <dbl> <chr>            <int>    <int>        <dbl>
+#> 1 AAA-2000-202…  380269  10.2  44.8 AAA-2000-2…       2010     2011      219523.
+#> 2 AAA-2000-202…  380270  10.2  45.2 AAA-2000-2…       2010     2011      217616.
+#> 3 AAA-2000-202…  381269  10.8  44.8 AAA-2000-2…       2010     2011      219523.
+#> 4 AAA-2000-202…  381270  10.8  45.2 AAA-2000-2…       2010     2011      217616.
+#> 5 AAA-2000-202…  382269  11.2  44.8 AAA-2000-2…       2010     2011      219523.
+#> 6 AAA-2000-202…  382270  11.2  45.2 AAA-2000-2…       2010     2011      217616.
+#> # ℹ 27 more variables: polity_area_ha <dbl>, land_area_ha <dbl>,
+#> #   inland_water_ha <dbl>, ice_area_ha <dbl>, geometry_source <chr>,
+#> #   polygon_status <chr>, split_method <chr>, coverage_status <chr>,
+#> #   support_role <chr>, area_engine <chr>, luh2_vintage <chr>,
+#> #   layers_supplied <chr>, area_code <int>, domain_area_ha <dbl>,
 #> #   domain_land_area_ha <dbl>, domain_water_ha <dbl>, domain_ice_free_ha <dbl>,
 #> #   domain_water_excess_ha <dbl>, water_fraction_ice_free <dbl>, …
 #> 
 #> $footprints
 #> # A tibble: 6 × 35
-#>   polycell_id      cell_id   lon   lat polity_code area_code start_year end_year
-#>   <chr>              <int> <dbl> <dbl> <chr>           <int>      <int>    <int>
-#> 1 AAA-2000-2020@3…  380269  10.2  44.8 AAA-2000-2…        11       2010     2011
-#> 2 AAA-2000-2020@3…  380270  10.2  45.2 AAA-2000-2…        11       2010     2011
-#> 3 AAA-2000-2020@3…  381269  10.8  44.8 AAA-2000-2…        11       2010     2011
-#> 4 AAA-2000-2020@3…  381270  10.8  45.2 AAA-2000-2…        11       2010     2011
-#> 5 AAA-2000-2020@3…  382269  11.2  44.8 AAA-2000-2…        11       2010     2011
-#> 6 AAA-2000-2020@3…  382270  11.2  45.2 AAA-2000-2…        11       2010     2011
-#> # ℹ 27 more variables: cell_area_ha <dbl>, polity_area_ha <dbl>,
-#> #   land_area_ha <dbl>, inland_water_ha <dbl>, ice_area_ha <dbl>,
-#> #   geometry_source <chr>, polygon_status <chr>, split_method <chr>,
-#> #   coverage_status <chr>, support_role <chr>, area_engine <chr>,
-#> #   luh2_vintage <chr>, layers_supplied <chr>, domain_area_ha <dbl>,
+#>   polycell_id   cell_id   lon   lat polity_code start_year end_year cell_area_ha
+#>   <chr>           <int> <dbl> <dbl> <chr>            <int>    <int>        <dbl>
+#> 1 AAA-2000-202…  380269  10.2  44.8 AAA-2000-2…       2010     2011      219523.
+#> 2 AAA-2000-202…  380270  10.2  45.2 AAA-2000-2…       2010     2011      217616.
+#> 3 AAA-2000-202…  381269  10.8  44.8 AAA-2000-2…       2010     2011      219523.
+#> 4 AAA-2000-202…  381270  10.8  45.2 AAA-2000-2…       2010     2011      217616.
+#> 5 AAA-2000-202…  382269  11.2  44.8 AAA-2000-2…       2010     2011      219523.
+#> 6 AAA-2000-202…  382270  11.2  45.2 AAA-2000-2…       2010     2011      217616.
+#> # ℹ 27 more variables: polity_area_ha <dbl>, land_area_ha <dbl>,
+#> #   inland_water_ha <dbl>, ice_area_ha <dbl>, geometry_source <chr>,
+#> #   polygon_status <chr>, split_method <chr>, coverage_status <chr>,
+#> #   support_role <chr>, area_engine <chr>, luh2_vintage <chr>,
+#> #   layers_supplied <chr>, area_code <int>, domain_area_ha <dbl>,
 #> #   domain_land_area_ha <dbl>, domain_water_ha <dbl>, domain_ice_free_ha <dbl>,
 #> #   domain_water_excess_ha <dbl>, water_fraction_ice_free <dbl>, …
 #> 
 #> $canonical_geometries
-#> Simple feature collection with 1 feature and 7 fields
+#> Simple feature collection with 1 feature and 6 fields
 #> Geometry type: POLYGON
 #> Dimension:     XY
 #> Bounding box:  xmin: 10.1 ymin: 44.9 xmax: 11.4 ymax: 45.4
 #> Geodetic CRS:  WGS 84
 #>     polity_code polity_type wiki_status polygon_status start_year end_year
 #> 1 AAA-2000-2020    national    reviewed       assigned       2000     2020
-#>   area_code                           geom
-#> 1        11 POLYGON ((10.1 44.9, 11.4 4...
+#>                             geom
+#> 1 POLYGON ((10.1 44.9, 11.4 4...
 #> 
 #> $inventory
 #> # A tibble: 1 × 5
@@ -148,19 +148,19 @@ if (requireNamespace("sf", quietly = TRUE)) {
 #> 
 #> $domain_support
 #> # A tibble: 6 × 22
-#>   polycell_id      cell_id   lon   lat polity_code area_code start_year end_year
-#>   <chr>              <int> <dbl> <dbl> <chr>           <int>      <int>    <int>
-#> 1 __physical_doma…  380269  10.2  44.8 __physical…        NA       2010     2011
-#> 2 __physical_doma…  380270  10.2  45.2 __physical…        NA       2010     2011
-#> 3 __physical_doma…  381269  10.8  44.8 __physical…        NA       2010     2011
-#> 4 __physical_doma…  381270  10.8  45.2 __physical…        NA       2010     2011
-#> 5 __physical_doma…  382269  11.2  44.8 __physical…        NA       2010     2011
-#> 6 __physical_doma…  382270  11.2  45.2 __physical…        NA       2010     2011
-#> # ℹ 14 more variables: cell_area_ha <dbl>, polity_area_ha <dbl>,
-#> #   land_area_ha <dbl>, inland_water_ha <dbl>, ice_area_ha <dbl>,
-#> #   geometry_source <chr>, polygon_status <chr>, split_method <chr>,
-#> #   coverage_status <chr>, support_role <chr>, area_engine <chr>,
-#> #   luh2_vintage <chr>, layers_supplied <chr>, water_excess_ha <dbl>
+#>   polycell_id   cell_id   lon   lat polity_code start_year end_year cell_area_ha
+#>   <chr>           <int> <dbl> <dbl> <chr>            <int>    <int>        <dbl>
+#> 1 __physical_d…  380269  10.2  44.8 __physical…       2010     2011      219523.
+#> 2 __physical_d…  380270  10.2  45.2 __physical…       2010     2011      217616.
+#> 3 __physical_d…  381269  10.8  44.8 __physical…       2010     2011      219523.
+#> 4 __physical_d…  381270  10.8  45.2 __physical…       2010     2011      217616.
+#> 5 __physical_d…  382269  11.2  44.8 __physical…       2010     2011      219523.
+#> 6 __physical_d…  382270  11.2  45.2 __physical…       2010     2011      217616.
+#> # ℹ 14 more variables: polity_area_ha <dbl>, land_area_ha <dbl>,
+#> #   inland_water_ha <dbl>, ice_area_ha <dbl>, geometry_source <chr>,
+#> #   polygon_status <chr>, split_method <chr>, coverage_status <chr>,
+#> #   support_role <chr>, area_engine <chr>, luh2_vintage <chr>,
+#> #   layers_supplied <chr>, area_code <int>, water_excess_ha <dbl>
 #> 
 #> $geometry_checks
 #> $geometry_checks$containment

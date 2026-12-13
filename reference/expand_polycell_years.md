@@ -54,31 +54,30 @@ if (requireNamespace("sf", quietly = TRUE)) {
 #> ℹ This is correct for a smoke build and wrong for a published pin (#885).
 #>   Supply the layer, or state in the publishing commit that inland_water_ha is
 #>   zero by construction.
-#> # A tibble: 18 × 23
-#>    polycell_id        cell_id   lon   lat polity_code area_code  year start_year
-#>    <chr>                <int> <dbl> <dbl> <chr>           <int> <int>      <int>
-#>  1 AAA-2000-2020@380…  380269  10.2  44.8 AAA-2000-2…        11  2010       2000
-#>  2 AAA-2000-2020@380…  380270  10.2  45.2 AAA-2000-2…        11  2010       2000
-#>  3 AAA-2000-2020@381…  381269  10.8  44.8 AAA-2000-2…        11  2010       2000
-#>  4 AAA-2000-2020@381…  381270  10.8  45.2 AAA-2000-2…        11  2010       2000
-#>  5 AAA-2000-2020@382…  382269  11.2  44.8 AAA-2000-2…        11  2010       2000
-#>  6 AAA-2000-2020@382…  382270  11.2  45.2 AAA-2000-2…        11  2010       2000
-#>  7 AAA-2000-2020@380…  380269  10.2  44.8 AAA-2000-2…        11  2011       2000
-#>  8 AAA-2000-2020@380…  380270  10.2  45.2 AAA-2000-2…        11  2011       2000
-#>  9 AAA-2000-2020@381…  381269  10.8  44.8 AAA-2000-2…        11  2011       2000
-#> 10 AAA-2000-2020@381…  381270  10.8  45.2 AAA-2000-2…        11  2011       2000
-#> 11 AAA-2000-2020@382…  382269  11.2  44.8 AAA-2000-2…        11  2011       2000
-#> 12 AAA-2000-2020@382…  382270  11.2  45.2 AAA-2000-2…        11  2011       2000
-#> 13 AAA-2000-2020@380…  380269  10.2  44.8 AAA-2000-2…        11  2012       2000
-#> 14 AAA-2000-2020@380…  380270  10.2  45.2 AAA-2000-2…        11  2012       2000
-#> 15 AAA-2000-2020@381…  381269  10.8  44.8 AAA-2000-2…        11  2012       2000
-#> 16 AAA-2000-2020@381…  381270  10.8  45.2 AAA-2000-2…        11  2012       2000
-#> 17 AAA-2000-2020@382…  382269  11.2  44.8 AAA-2000-2…        11  2012       2000
-#> 18 AAA-2000-2020@382…  382270  11.2  45.2 AAA-2000-2…        11  2012       2000
-#> # ℹ 15 more variables: end_year <int>, cell_area_ha <dbl>,
-#> #   polity_area_ha <dbl>, land_area_ha <dbl>, inland_water_ha <dbl>,
-#> #   ice_area_ha <dbl>, geometry_source <chr>, polygon_status <chr>,
-#> #   split_method <chr>, coverage_status <chr>, support_role <chr>,
-#> #   area_engine <chr>, luh2_vintage <chr>, layers_supplied <chr>,
-#> #   water_excess_ha <dbl>
+#> # A tibble: 18 × 22
+#>    polycell_id         cell_id   lon   lat polity_code  year start_year end_year
+#>    <chr>                 <int> <dbl> <dbl> <chr>       <int>      <int>    <int>
+#>  1 AAA-2000-2020@3802…  380269  10.2  44.8 AAA-2000-2…  2010       2000     2020
+#>  2 AAA-2000-2020@3802…  380270  10.2  45.2 AAA-2000-2…  2010       2000     2020
+#>  3 AAA-2000-2020@3812…  381269  10.8  44.8 AAA-2000-2…  2010       2000     2020
+#>  4 AAA-2000-2020@3812…  381270  10.8  45.2 AAA-2000-2…  2010       2000     2020
+#>  5 AAA-2000-2020@3822…  382269  11.2  44.8 AAA-2000-2…  2010       2000     2020
+#>  6 AAA-2000-2020@3822…  382270  11.2  45.2 AAA-2000-2…  2010       2000     2020
+#>  7 AAA-2000-2020@3802…  380269  10.2  44.8 AAA-2000-2…  2011       2000     2020
+#>  8 AAA-2000-2020@3802…  380270  10.2  45.2 AAA-2000-2…  2011       2000     2020
+#>  9 AAA-2000-2020@3812…  381269  10.8  44.8 AAA-2000-2…  2011       2000     2020
+#> 10 AAA-2000-2020@3812…  381270  10.8  45.2 AAA-2000-2…  2011       2000     2020
+#> 11 AAA-2000-2020@3822…  382269  11.2  44.8 AAA-2000-2…  2011       2000     2020
+#> 12 AAA-2000-2020@3822…  382270  11.2  45.2 AAA-2000-2…  2011       2000     2020
+#> 13 AAA-2000-2020@3802…  380269  10.2  44.8 AAA-2000-2…  2012       2000     2020
+#> 14 AAA-2000-2020@3802…  380270  10.2  45.2 AAA-2000-2…  2012       2000     2020
+#> 15 AAA-2000-2020@3812…  381269  10.8  44.8 AAA-2000-2…  2012       2000     2020
+#> 16 AAA-2000-2020@3812…  381270  10.8  45.2 AAA-2000-2…  2012       2000     2020
+#> 17 AAA-2000-2020@3822…  382269  11.2  44.8 AAA-2000-2…  2012       2000     2020
+#> 18 AAA-2000-2020@3822…  382270  11.2  45.2 AAA-2000-2…  2012       2000     2020
+#> # ℹ 14 more variables: cell_area_ha <dbl>, polity_area_ha <dbl>,
+#> #   land_area_ha <dbl>, inland_water_ha <dbl>, ice_area_ha <dbl>,
+#> #   geometry_source <chr>, polygon_status <chr>, split_method <chr>,
+#> #   coverage_status <chr>, support_role <chr>, area_engine <chr>,
+#> #   luh2_vintage <chr>, layers_supplied <chr>, water_excess_ha <dbl>
 ```
