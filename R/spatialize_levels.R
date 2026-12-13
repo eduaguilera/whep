@@ -1013,7 +1013,11 @@ admin_coverage_prototype <- function() {
       by = c("lon", "lat", "start_year", "end_year")
     ) |>
     .level0_key_recorded()
-  cell_land <- .level_cell_land(support, unique(support$start_year))
+  cell_land <- .level_cell_land(
+    support,
+    unique(support$start_year),
+    target_cells = support[c("lon", "lat", "start_year")]
+  )
   support |>
     .carbon_drop_unkeyed() |>
     .level0_fold_epochs() |>
@@ -1235,15 +1239,33 @@ admin_coverage_prototype <- function() {
 # sharing a reporting code inside one cell are summed only where their validity
 # intervals coincide, so a successor is not added to its own predecessor.
 .level0_fold_epochs <- function(support) {
-  folded <- support |>
+  keys <- c("lon", "lat", "area_code", "start_year", "end_year")
+  cols <- c(keys, "cell_area_ha", "land_area_ha")
+  is_dup <- vctrs::vec_duplicate_detect(support[keys])
+  if (!any(is_dup)) {
+    return(tibble::as_tibble(support[, cols, drop = FALSE]))
+  }
+  dup_rows <- support[is_dup, , drop = FALSE]
+  first_dup <- vctrs::vec_duplicate_id(dup_rows[keys]) ==
+    seq_len(nrow(dup_rows))
+  folded_dup <- dup_rows |>
     dplyr::summarise(
-      cell_area_ha = dplyr::first(.data$cell_area_ha),
-      land_area_ha = sum(.data$land_area_ha),
+      land_area_ha = sum(land_area_ha),
       n_polities = dplyr::n(),
       .by = c("lon", "lat", "area_code", "start_year", "end_year")
     )
-  .carbon_warn_fold(folded, support)
-  dplyr::select(folded, -"n_polities")
+  folded_dup$cell_area_ha <- dup_rows$cell_area_ha[first_dup]
+  .carbon_warn_fold(folded_dup, support)
+  pos_s <- which(!is_dup)
+  if (length(pos_s) == 0L) {
+    return(tibble::as_tibble(folded_dup[, cols, drop = FALSE]))
+  }
+  pos_d <- which(is_dup)[first_dup]
+  out <- dplyr::bind_rows(
+    support[pos_s, cols, drop = FALSE],
+    folded_dup[, cols, drop = FALSE]
+  )
+  tibble::as_tibble(out[order(c(pos_s, pos_d)), , drop = FALSE])
 }
 
 # `.carbon_attach_land_share()` at epoch grain, and the same treatment of a
@@ -1577,7 +1599,11 @@ admin_coverage_prototype <- function() {
     ))
   }
   .level_check_no_double_claim(units, support, double_claim)
-  cell_land <- .level_cell_land(support, unique(units$start_year))
+  cell_land <- .level_cell_land(
+    support,
+    unique(units$start_year),
+    target_cells = units[c("lon", "lat", "start_year")]
+  )
   units |>
     dplyr::left_join(cell_land, by = c("lon", "lat", "start_year")) |>
     .level_drop_dry_cells() |>
@@ -1628,7 +1654,11 @@ admin_coverage_prototype <- function() {
   geographic_key = "polity"
 ) {
   years <- unique(units$start_year)
-  cell_land <- .level_cell_land(support, years)
+  cell_land <- .level_cell_land(
+    support,
+    years,
+    target_cells = units[c("lon", "lat", "start_year")]
+  )
   container_land <- .level_container_land(support, years)
   out <- units |>
     dplyr::left_join(cell_land, by = c("lon", "lat", "start_year")) |>
@@ -1665,19 +1695,252 @@ admin_coverage_prototype <- function() {
 # unit set uses. `.carbon_attach_land_share()` takes the same denominator at one
 # reference year; in interval grain it has to be taken per epoch, because
 # summing an interval-grain table whole counts each cell once per epoch.
-.level_cell_land <- function(support, years) {
-  purrr::map(
-    sort(unique(years)),
-    \(yr) {
-      .filter_country_grid_year(support, yr) |>
-        dplyr::summarise(
-          cell_land_ha = sum(land_area_ha, na.rm = TRUE),
-          .by = c("lon", "lat")
-        ) |>
-        dplyr::mutate(start_year = yr)
+.level_cell_land <- function(support, years, target_cells = NULL) {
+  yrs <- sort(unique(years))
+  if (length(yrs) == 0L) {
+    return(tibble::tibble())
+  }
+  if (nrow(support) == 0L) {
+    return(.level_cell_land_empty(support, yrs))
+  }
+  if ("year" %in% names(support)) {
+    return(.level_cell_land_by_year(support, yrs))
+  }
+
+  start_col <- intersect(
+    c("valid_from", "start_year", "from_year"),
+    names(support)
+  )
+  end_col <- intersect(
+    c("valid_to", "end_year", "to_year"),
+    names(support)
+  )
+  if (length(start_col) == 0L && length(end_col) == 0L) {
+    return(.level_cell_land_static(support, yrs, target_cells))
+  }
+  .level_cell_land_intervals(
+    support,
+    yrs,
+    start_col,
+    end_col,
+    target_cells
+  )
+}
+
+.level_cell_land_empty <- function(support, yrs) {
+  tibble::tibble(
+    lon = support$lon[0L],
+    lat = support$lat[0L],
+    cell_land_ha = numeric(),
+    start_year = yrs[0L]
+  )
+}
+
+.level_cell_land_by_year <- function(support, yrs) {
+  keep <- which(support$year %in% yrs)
+  if (length(keep) == 0L) {
+    return(.level_cell_land_empty(support, yrs))
+  }
+  dt <- data.table::data.table(
+    lon = support$lon[keep],
+    lat = support$lat[keep],
+    land_area_ha = support$land_area_ha[keep],
+    start_year = yrs[match(support$year[keep], yrs)]
+  )
+  out <- dt[,
+    list(cell_land_ha = sum(land_area_ha, na.rm = TRUE)),
+    by = c("lon", "lat", "start_year")
+  ]
+  data.table::setcolorder(out, c("lon", "lat", "cell_land_ha", "start_year"))
+  data.table::setorderv(out, "start_year")
+  data.table::setDF(out)
+  tibble::as_tibble(out)
+}
+
+.level_cell_land_static <- function(support, yrs, target_cells = NULL) {
+  dt <- data.table::data.table(
+    lon = support$lon,
+    lat = support$lat,
+    land_area_ha = support$land_area_ha
+  )
+  base <- dt[,
+    list(cell_land_ha = sum(land_area_ha, na.rm = TRUE)),
+    by = c("lon", "lat")
+  ]
+  if (!is.null(target_cells)) {
+    keys_dt <- unique(data.table::data.table(
+      lon = target_cells$lon,
+      lat = target_cells$lat,
+      start_year = target_cells$start_year
+    ))
+    yr_idx <- match(keys_dt$start_year, yrs)
+    keep <- which(!is.na(yr_idx))
+    if (length(keep) == 0L) {
+      return(.level_cell_land_empty(support, yrs))
     }
-  ) |>
-    purrr::list_rbind()
+    keys_dt <- keys_dt[keep]
+    data.table::set(keys_dt, j = "start_year", value = yrs[yr_idx[keep]])
+    out <- base[keys_dt, on = c("lon", "lat"), nomatch = 0L]
+    data.table::setcolorder(out, c("lon", "lat", "cell_land_ha", "start_year"))
+    data.table::setDF(out)
+    return(tibble::as_tibble(out))
+  }
+  m <- nrow(base)
+  idx <- rep.int(seq_len(m), length(yrs))
+  tibble::tibble(
+    lon = base$lon[idx],
+    lat = base$lat[idx],
+    cell_land_ha = base$cell_land_ha[idx],
+    start_year = rep(yrs, each = m)
+  )
+}
+
+.level_cell_land_intervals <- function(
+  support,
+  yrs,
+  start_col,
+  end_col,
+  target_cells = NULL
+) {
+  n <- nrow(support)
+  start_vals <- if (length(start_col) > 0L) {
+    support[[start_col[[1L]]]]
+  } else {
+    rep(-Inf, n)
+  }
+  end_vals <- if (length(end_col) > 0L) {
+    support[[end_col[[1L]]]]
+  } else {
+    rep(Inf, n)
+  }
+  start_vals[is.na(start_vals)] <- -Inf
+  end_vals[is.na(end_vals)] <- Inf
+
+  lo <- findInterval(start_vals, yrs, left.open = TRUE) + 1L
+  hi <- findInterval(end_vals, yrs, left.open = TRUE)
+
+  if (.spatial_geo_key(support) != "polity_code") {
+    max_end <- max(end_vals, na.rm = TRUE)
+    if (is.finite(max_end) && max_end %in% yrs) {
+      open_ended <- .open_ended_intervals(
+        start_vals,
+        end_vals,
+        .compartment_interval_groups(support)
+      )
+      inc_open <- which(open_ended)
+      if (length(inc_open) > 0L) {
+        hi[inc_open] <- findInterval(end_vals[inc_open], yrs)
+      }
+    }
+  }
+
+  keep <- which(lo <= hi)
+  if (length(keep) == 0L) {
+    return(.level_cell_land_empty(support, yrs))
+  }
+
+  dt <- data.table::data.table(
+    lon = support$lon[keep],
+    lat = support$lat[keep],
+    land_area_ha = support$land_area_ha[keep],
+    lo = lo[keep],
+    hi = hi[keep]
+  )
+  collapsed <- dt[,
+    list(cell_land_ha = sum(land_area_ha, na.rm = TRUE)),
+    by = c("lon", "lat", "lo", "hi")
+  ]
+  has_overlap <- .level_has_interval_overlap(collapsed)
+
+  if (!is.null(target_cells)) {
+    return(.level_cell_land_at_keys(collapsed, yrs, target_cells, has_overlap))
+  }
+
+  m <- nrow(collapsed)
+  lens <- collapsed$hi - collapsed$lo + 1L
+  exp_idx <- rep.int(seq_len(m), lens)
+  yr_idx <- sequence(lens, from = collapsed$lo)
+  if (!has_overlap) {
+    return(tibble::tibble(
+      lon = collapsed$lon[exp_idx],
+      lat = collapsed$lat[exp_idx],
+      cell_land_ha = collapsed$cell_land_ha[exp_idx],
+      start_year = yrs[yr_idx]
+    ))
+  }
+
+  exp_dt <- data.table::data.table(
+    lon = collapsed$lon[exp_idx],
+    lat = collapsed$lat[exp_idx],
+    cell_land_ha = collapsed$cell_land_ha[exp_idx],
+    start_year = yrs[yr_idx]
+  )
+  out <- exp_dt[,
+    lapply(.SD, sum),
+    by = c("lon", "lat", "start_year"),
+    .SDcols = "cell_land_ha"
+  ]
+  data.table::setcolorder(out, c("lon", "lat", "cell_land_ha", "start_year"))
+  data.table::setDF(out)
+  tibble::as_tibble(out)
+}
+
+.level_has_interval_overlap <- function(collapsed) {
+  m <- nrow(collapsed)
+  if (m <= 1L) {
+    return(FALSE)
+  }
+  if (anyNA(collapsed$lon) || anyNA(collapsed$lat)) {
+    return(TRUE)
+  }
+  data.table::setorderv(collapsed, c("lon", "lat", "lo", "hi"))
+  same_cell <- collapsed$lon[-1L] == collapsed$lon[-m] &
+    collapsed$lat[-1L] == collapsed$lat[-m]
+  any(same_cell & collapsed$lo[-1L] <= collapsed$hi[-m])
+}
+
+.level_cell_land_at_keys <- function(
+  collapsed,
+  yrs,
+  target_cells,
+  has_overlap
+) {
+  keys_dt <- unique(data.table::data.table(
+    lon = target_cells$lon,
+    lat = target_cells$lat,
+    start_year = target_cells$start_year
+  ))
+  yr_idx <- match(keys_dt$start_year, yrs)
+  keep <- which(!is.na(yr_idx))
+  if (length(keep) == 0L) {
+    return(.level_cell_land_empty(collapsed, yrs))
+  }
+  keys_dt <- keys_dt[keep]
+  data.table::set(keys_dt, j = "yr_idx", value = yr_idx[keep])
+  data.table::set(keys_dt, j = "start_year", value = yrs[yr_idx[keep]])
+  joined <- collapsed[
+    keys_dt,
+    on = c("lon", "lat", "lo<=yr_idx", "hi>=yr_idx"),
+    nomatch = 0L
+  ]
+  if (nrow(joined) == 0L) {
+    return(.level_cell_land_empty(collapsed, yrs))
+  }
+  if (has_overlap) {
+    joined <- joined[,
+      lapply(.SD, sum),
+      by = c("lon", "lat", "start_year"),
+      .SDcols = "cell_land_ha"
+    ]
+  } else {
+    joined <- joined[,
+      c("lon", "lat", "cell_land_ha", "start_year"),
+      with = FALSE
+    ]
+  }
+  data.table::setcolorder(joined, c("lon", "lat", "cell_land_ha", "start_year"))
+  data.table::setDF(joined)
+  tibble::as_tibble(joined)
 }
 
 # The container's own measured land per cell, taken on the same per-epoch basis

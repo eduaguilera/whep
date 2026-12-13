@@ -181,3 +181,46 @@ testthat::test_that(".normalize_carbon_support handles polity_code and reporting
     class = "whep_polity_grid_duplicate"
   )
 })
+
+testthat::test_that(".carbon_discount_duplicates matches .carbon_duplicate_frac across overlap shapes", {
+  # 1: partial excess (unkeyed 80k + kept 60k = 140k > 100k -> frac = 40/80 = 0.5)
+  # 2: coastal copy of single kept claim (unkeyed 40k == kept 40k, cell 70k -> frac = 1, dropped)
+  # 3: coastal copy of sum of kept claims (unkeyed 50k == 20k+30k, cell 80k -> frac = 1, dropped)
+  # 4: all-unkeyed overlapping cell (two 60k claims in 100k cell -> frac = 20/120 = 1/6)
+  # 5: NA polity_area_ha -> no overlap, kept untouched
+  sup <- tibble::tribble(
+    ~lon,  ~lat, ~area_code, ~cell_area_ha, ~land_area_ha, ~polity_area_ha,
+    0.25, 10.25,        10L,        100000,         60000,           60000,
+    0.25, 10.25, NA_integer_,       100000,         80000,           80000,
+    0.75, 10.25,        10L,         70000,         40000,           40000,
+    0.75, 10.25, NA_integer_,        70000,         40000,           40000,
+    1.25, 10.25,        10L,         80000,         20000,           20000,
+    1.25, 10.25,        20L,         80000,         30000,           30000,
+    1.25, 10.25, NA_integer_,        80000,         50000,           50000,
+    1.75, 10.25, NA_integer_,       100000,         60000,           60000,
+    1.75, 10.25, NA_integer_,       100000,         60000,           60000,
+    2.25, 10.25,        10L,        100000,         50000,        NA_real_,
+    2.25, 10.25, NA_integer_,       100000,         80000,           80000
+  )
+  out <- suppressMessages(
+    whep:::.carbon_discount_duplicates(sup, by = c("lon", "lat"))
+  )
+  ref <- sup |>
+    dplyr::mutate(
+      duplicate_frac = whep:::.carbon_duplicate_frac(
+        .data$polity_area_ha,
+        .data$cell_area_ha,
+        is.na(.data$area_code)
+      ),
+      .by = c("lon", "lat")
+    ) |>
+    dplyr::filter(.data$duplicate_frac < 1) |>
+    dplyr::mutate(
+      land_area_ha = .data$land_area_ha * (1 - .data$duplicate_frac)
+    ) |>
+    dplyr::select(-"duplicate_frac")
+
+  testthat::expect_s3_class(out, "tbl_df")
+  testthat::expect_null(attr(out, ".internal.selfref"))
+  testthat::expect_equal(out, ref, tolerance = 1e-12)
+})

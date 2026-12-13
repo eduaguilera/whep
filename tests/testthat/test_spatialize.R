@@ -2378,3 +2378,62 @@ testthat::test_that("spatialize helpers operate natively on pure polity_code", {
   )
   testthat::expect_match(conditionMessage(cnd), "ARM-1991-2025")
 })
+
+testthat::test_that(".sum_by_group handles gaps, NAs, and empty vectors", {
+  testthat::expect_identical(
+    whep:::.sum_by_group(integer(0), numeric(0), 3L),
+    c(0, 0, 0)
+  )
+  group <- c(3L, 1L, 3L, 1L)
+  weights <- c(10, NA_real_, 2.5, 4)
+  testthat::expect_equal(
+    whep:::.sum_by_group(group, weights, 4L),
+    c(4, 0, 12.5, 0)
+  )
+})
+
+testthat::test_that(".redistribute_country_dt handles edge capacities, NAs, and zero iters", {
+  # Rainfed-only overload with NA, Inf, and zero capacities alongside finite ones
+  work <- data.table::data.table(
+    area_code = 1L,
+    lon = c(0.25, 0.75, 1.25, 1.75, 0.25, 0.75),
+    lat = 50.25,
+    item_prod_code = c(15L, 15L, 15L, 15L, 27L, 27L),
+    rainfed_ha = c(90, 10, 5, 5, 40, 10),
+    irrigated_ha = c(0, 0, 0, 0, 0, 0),
+    rf_capacity = c(50, 200, 0, NA_real_, 50, 200),
+    ir_capacity = c(0, 0, 0, 0, 0, 0)
+  )
+  opts <- list(
+    alloc_cols = c("area_code", "item_prod_code"),
+    max_iterations = 200L
+  )
+  res <- whep:::.redistribute_country_dt(data.table::copy(work), opts)
+  testthat::expect_false(any(c(".cell_group", ".crop_group") %in% names(res)))
+  # Crop targets conserved exactly
+  by_crop <- res[, list(rf = sum(rainfed_ha)), keyby = item_prod_code]
+  testthat::expect_equal(by_crop$rf, c(110, 50), tolerance = 1e-9)
+  # Overloaded finite cell (0.25) brought within capacity tolerance
+  cell1_rf <- sum(res$rainfed_ha[res$lon == 0.25])
+  testthat::expect_lte(cell1_rf - 50, 1e-4)
+  # Untouched irrigated vector remains exactly zero
+  testthat::expect_identical(res$irrigated_ha, rep(0, nrow(work)))
+
+  # max_iterations = 0L still runs final target restoration cleanly
+  res0 <- whep:::.redistribute_country_dt(
+    data.table::copy(work),
+    list(alloc_cols = opts$alloc_cols, max_iterations = 0L)
+  )
+  testthat::expect_equal(res0$rainfed_ha, work$rainfed_ha)
+
+  # NA weights in input do not produce NaN or crash the fast path
+  work_na <- data.table::copy(work)
+  work_na$rainfed_ha[3L] <- NA_real_
+  res_na <- whep:::.redistribute_country_dt(work_na, opts)
+  testthat::expect_true(is.na(res_na$rainfed_ha[3L]))
+  testthat::expect_equal(
+    sum(res_na$rainfed_ha[res_na$item_prod_code == 15L], na.rm = TRUE),
+    105,
+    tolerance = 1e-9
+  )
+})

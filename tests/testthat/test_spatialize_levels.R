@@ -5930,3 +5930,139 @@ testthat::test_that("vintage reconciler handles terminal year on pure polity_cod
   kept <- whep:::.level0_reconcile_vintage(both, grid_polity, support)
   testthat::expect_identical(kept$grid, grid_polity)
 })
+
+testthat::test_that(".level0_fold_epochs handles singletons, mixed folds, all-folds, and empty", {
+  # Singleton-only input returns clean tibble in original order with no warning
+  singles <- tibble::tribble(
+    ~lon,  ~lat, ~area_code, ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha, ~polity_code,
+    2.25, 40.25,        10L,       1900L,     1950L,          1000,           400, "A-1900-1950",
+    0.25, 40.25,        20L,       1950L,     2025L,          1000,           600, "B-1950-2025"
+  )
+  out_single <- testthat::expect_no_warning(whep:::.level0_fold_epochs(singles))
+  testthat::expect_s3_class(out_single, "tbl_df")
+  testthat::expect_null(attr(out_single, ".internal.selfref"))
+  testthat::expect_identical(out_single$lon, c(2.25, 0.25))
+  testthat::expect_identical(out_single$land_area_ha, c(400, 600))
+
+  # Mixed singletons + folded rows preserves first-appearance order & warns
+  mixed <- tibble::tribble(
+    ~lon,  ~lat, ~area_code, ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha, ~polity_code,
+    2.25, 40.25,        10L,       1900L,     1950L,          1000,           300, "A1-1900-1950",
+    0.25, 40.25,        20L,       1950L,     2025L,          2000,           600, "B-1950-2025",
+    2.25, 40.25,        10L,       1900L,     1950L,          1100,           250, "A2-1900-1950"
+  )
+  testthat::expect_warning(
+    out_mixed <- whep:::.level0_fold_epochs(mixed),
+    "fold more than"
+  )
+  testthat::expect_s3_class(out_mixed, "tbl_df")
+  testthat::expect_null(attr(out_mixed, ".internal.selfref"))
+  testthat::expect_identical(out_mixed$lon, c(2.25, 0.25))
+  testthat::expect_identical(out_mixed$cell_area_ha, c(1000, 2000))
+  testthat::expect_identical(out_mixed$land_area_ha, c(550, 600))
+
+  # All-duplicated rows (zero singletons branch)
+  all_dup <- mixed[c(1L, 3L), ]
+  out_all <- suppressWarnings(whep:::.level0_fold_epochs(all_dup))
+  testthat::expect_identical(nrow(out_all), 1L)
+  testthat::expect_identical(out_all$land_area_ha, 550)
+  testthat::expect_null(attr(out_all, ".internal.selfref"))
+
+  # Empty input
+  out_empty <- whep:::.level0_fold_epochs(singles[0L, ])
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_identical(
+    names(out_empty),
+    c(
+      "lon",
+      "lat",
+      "area_code",
+      "start_year",
+      "end_year",
+      "cell_area_ha",
+      "land_area_ha"
+    )
+  )
+})
+
+testthat::test_that(".level_cell_land matches interval, overlapping, year, static, and empty paths", {
+  # Disjoint + open-ended terminal year on legacy area_code
+  sup <- tibble::tribble(
+    ~lon,  ~lat, ~area_code, ~start_year, ~end_year, ~land_area_ha,
+    0.25, 40.25,        10L,       1900L,     1950L,           300,
+    0.25, 40.25,        10L,       1950L,     2025L,           500,
+    0.25, 40.25,        20L,       1900L,     2025L,           200,
+    0.75, 40.25,        10L,       1950L,     2025L,      NA_real_
+  )
+  yrs <- c(1900L, 1950L, 2025L)
+  full <- whep:::.level_cell_land(sup, yrs) |>
+    dplyr::arrange(start_year, lon, lat)
+  testthat::expect_s3_class(full, "tbl_df")
+  testthat::expect_null(attr(full, ".internal.selfref"))
+  # 1900: cell1 = 300+200=500; 1950: cell1 = 500+200=700, cell2 = 0 (NA row kept)
+  # 2025 (open-ended): cell1 = 500+200=700, cell2 = 0
+  testthat::expect_equal(full$cell_land_ha, c(500, 700, 0, 700, 0))
+  testthat::expect_identical(
+    full$start_year,
+    c(1900L, 1950L, 1950L, 2025L, 2025L)
+  )
+
+  # Native polity_code uses strict half-open intervals at terminal year 2025
+  sup_pol <- dplyr::mutate(sup, polity_code = paste0("P", area_code)) |>
+    dplyr::select(-"area_code")
+  pol_res <- whep:::.level_cell_land(sup_pol, yrs)
+  testthat::expect_false(2025L %in% pol_res$start_year)
+
+  # Overlapping intervals (nested shape) with and without target_cells
+  ov <- tibble::tribble(
+    ~lon,  ~lat, ~area_code, ~start_year, ~end_year, ~land_area_ha,
+    0.25, 40.25,        10L,       1900L,     2000L,           100,
+    0.25, 40.25,        20L,       1950L,     2025L,            40
+  )
+  ov_full <- whep:::.level_cell_land(ov, c(1900L, 1950L, 2000L)) |>
+    dplyr::arrange(start_year)
+  testthat::expect_equal(ov_full$cell_land_ha, c(100, 140, 40))
+  testthat::expect_null(attr(ov_full, ".internal.selfref"))
+
+  keys <- tibble::tibble(
+    lon = c(0.25, 0.25),
+    lat = c(40.25, 40.25),
+    start_year = c(1950L, 2000L)
+  )
+  ov_keys <- whep:::.level_cell_land(ov, c(1900L, 1950L, 2000L), keys) |>
+    dplyr::arrange(start_year)
+  testthat::expect_equal(ov_keys$cell_land_ha, c(140, 40))
+  testthat::expect_null(attr(ov_keys, ".internal.selfref"))
+
+  # Explicit year column, static support, and empty inputs
+  by_yr <- tibble::tibble(
+    lon = c(0.25, 0.25),
+    lat = c(40.25, 40.25),
+    year = c(2000L, 2000L),
+    land_area_ha = c(120, 80)
+  )
+  res_yr <- whep:::.level_cell_land(by_yr, c(2000L, 2005L))
+  testthat::expect_equal(res_yr$cell_land_ha, 200)
+  testthat::expect_identical(res_yr$start_year, 2000L)
+
+  static <- tibble::tibble(
+    lon = c(0.25, 0.25),
+    lat = c(40.25, 40.25),
+    land_area_ha = c(30, 70)
+  )
+  res_st <- whep:::.level_cell_land(static, c(1990L, 2000L))
+  testthat::expect_equal(res_st$cell_land_ha, c(100, 100))
+  res_st_k <- whep:::.level_cell_land(
+    static,
+    c(1990L, 2000L),
+    tibble::tibble(lon = 0.25, lat = 40.25, start_year = 2000L)
+  )
+  testthat::expect_identical(nrow(res_st_k), 1L)
+  testthat::expect_equal(res_st_k$cell_land_ha, 100)
+
+  testthat::expect_identical(
+    nrow(whep:::.level_cell_land(sup, integer(0))),
+    0L
+  )
+  testthat::expect_identical(nrow(whep:::.level_cell_land(sup[0L, ], yrs)), 0L)
+})
