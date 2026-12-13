@@ -1032,7 +1032,10 @@ add_polity_code <- function(
   }
   if (.has_populated_polity_key(df, polity_col)) {
     .validate_polity_key_vec(df[[polity_col]], polity_col)
-    return(df)
+    if (!anyNA(df[[polity_col]])) {
+      return(df)
+    }
+    return(.fill_missing_polity_key(df, year_col, polity_col, area_col))
   }
   if (.has_populated_polity_key(df, "reporting_polity_code")) {
     .validate_polity_key_vec(
@@ -1067,6 +1070,47 @@ add_polity_code <- function(
     return(out)
   }
   .abort_missing_polity_key(df, year_col, polity_col, area_col)
+}
+
+.fill_missing_polity_key <- function(df, year_col, polity_col, area_col) {
+  miss <- is.na(df[[polity_col]])
+  if (!any(miss)) {
+    return(df)
+  }
+  out <- tibble::as_tibble(df)
+  if (
+    polity_col != "reporting_polity_code" &&
+      rlang::has_name(out, "reporting_polity_code")
+  ) {
+    rep_vals <- out[["reporting_polity_code"]]
+    if (is.character(rep_vals)) {
+      .validate_polity_key_vec(rep_vals, "reporting_polity_code")
+      out[[polity_col]][miss] <- rep_vals[miss]
+      miss <- is.na(out[[polity_col]])
+      if (!any(miss)) {
+        return(out)
+      }
+    }
+  }
+  has_area_year <- !is.null(area_col) &&
+    !is.null(year_col) &&
+    rlang::has_name(out, area_col) &&
+    rlang::has_name(out, year_col)
+  if (!has_area_year) {
+    return(out)
+  }
+  key_tbl <- tibble::tibble(
+    ..whep_area = out[[area_col]][miss],
+    ..whep_year = out[[year_col]][miss]
+  )
+  resolved <- add_polity_code(
+    key_tbl,
+    code_column = "..whep_area",
+    year_column = "..whep_year",
+    polity_code_column = polity_col
+  )
+  out[[polity_col]][miss] <- resolved[[polity_col]]
+  out
 }
 
 .has_populated_polity_key <- function(df, col) {

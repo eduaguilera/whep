@@ -141,10 +141,6 @@
   dplyr::rename(out, item_cbs = item_cbs_name)
 }
 
-.cbs_legacy_geo_col <- function() {
-  "area_code"
-}
-
 .cbs_has_legacy_geo <- function(df) {
   rlang::has_name(df, .cbs_legacy_geo_col())
 }
@@ -844,10 +840,6 @@
     base <- tibble::add_column(base, area_code = integer(), .after = "year")
   }
   base
-}
-
-.rest_of_world_polity_code <- function() {
-  "ROW-1850-2025"
 }
 
 .row_member_polities <- function() {
