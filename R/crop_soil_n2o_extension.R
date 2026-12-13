@@ -121,28 +121,20 @@ build_crop_soil_n2o_extension <- function(
     data$primary_residues
   }
 
-  prod_in <- .nb_enter_polity(primary_prod)
-  res_in <- .nb_enter_polity(primary_residues)
-  is_legacy <- prod_in$legacy || (nrow(primary_prod) == 0L && res_in$legacy)
+  primary_prod <- .ensure_polity_key(primary_prod)
+  primary_residues <- .ensure_polity_key(primary_residues)
 
-  area_shares <- .crop_area_shares_polity(prod_in$data)
+  area_shares <- .crop_area_shares_polity(primary_prod)
   synth_shares <- .synth_shares_polity(
-    prod_in$data,
+    primary_prod,
     data$synthetic_method %||% "coello",
     data$coello_rates
   )
   synthetic <- .synthetic_n_inputs(fertilizer, synth_shares)
   manure_n <- .manure_n_inputs(manure, area_shares)
-  residue <- .residue_n_inputs(res_in$data, residue_removed_frac)
+  residue <- .residue_n_inputs(primary_residues, residue_removed_frac)
   out <- .soil_n2o_co2e(synthetic, manure_n, residue, gwp)
 
-  if (is_legacy) {
-    exit_state <- list(
-      legacy = TRUE,
-      map = .nb_merge_polity_maps(prod_in$map, res_in$map)
-    )
-    return(.nb_exit_polity(out, exit_state) |> .add_reporting_polity_columns())
-  }
   .attach_polity_label_meta(out)
 }
 
@@ -458,46 +450,6 @@ build_crop_soil_n2o_extension <- function(
     )
 }
 
-# Country-total manure N applied to soils (tonnes N) from the FAOSTAT emissions
-# pin (reported in kg N as "Manure applied to soils (N content)").
-#
-# The Item and Element labels are the pin's vocabulary, not WHEP's contract, and
-# this pin has already lost labels once: the frozen revision carries 10 Element
-# labels where its predecessor carried 25. A label that has moved makes this
-# filter match nothing, the stream is then dropped by a `bind_rows()` and a
-# `sum(na.rm = TRUE)` in `.soil_n2o_co2e()`, and the extension ships short by
-# its whole applied-manure term with nothing raised (whep#1016, whep#1034).
-.manure_applied_n_country <- function(manure) {
-  check_labels_supplied(
-    manure,
-    "Element",
-    "Manure applied to soils (N content)",
-    details = c(i = "Source: the {.val faostat-emissions-livestock} pin.")
-  )
-  check_labels_supplied(
-    manure,
-    "Item",
-    "All Animals",
-    details = c(i = "Source: the {.val faostat-emissions-livestock} pin.")
-  )
-  manure |>
-    .faostat_tier1_only() |>
-    dplyr::filter(
-      .data$Item == "All Animals",
-      .data$Element == "Manure applied to soils (N content)"
-    ) |>
-    dplyr::transmute(
-      year = as.integer(.data$Year),
-      area_code = as.integer(.data[["Area Code"]]),
-      manure_applied_n_t = .data$Value / 1000
-    ) |>
-    dplyr::filter(
-      !is.na(.data$manure_applied_n_t),
-      .data$manure_applied_n_t >= 0
-    ) |>
-    .n_country_to_polity("manure_applied_n_t")
-}
-
 # Keep one FAOSTAT reporting system, then prove the key is unique.
 #
 # FAOSTAT publishes the livestock emissions domain under two sources, `FAO
@@ -543,11 +495,10 @@ build_crop_soil_n2o_extension <- function(
   manure
 }
 
-# Country-total synthetic fertiliser N (tonnes N) from the FAOSTAT pin.
-#
-# Same shape, and this pin has already recased a label in a shipped revision:
-# `Export Quantity` became `Export quantity` between two versions. Nothing in
-# the synthetic-fertiliser chain would notice the equivalent happening here.
+# Temporary Boundary-1 FAOSTAT synthetic-N reader kept for un-migrated callers
+# outside Cluster B2 (R/n_balance_inputs.R, R/n_balance_spatialize.R,
+# R/regime_yield_ratio.R); remove once those callers migrate to
+# `.synthetic_n_polity()`.
 .synthetic_n_country <- function(fertilizer) {
   check_labels_supplied(
     fertilizer,
@@ -561,6 +512,10 @@ build_crop_soil_n2o_extension <- function(
     "Nutrient nitrogen N (total)",
     details = c(i = "Source: the {.val faostat-fertilizer-nutrients} pin.")
   )
+  cw <- .polity_crosswalk()
+  valid_areas <- unique(as.integer(cw$area_code[
+    !is.na(cw$area_code) & !is.na(cw$polity_code)
+  ]))
   fertilizer |>
     dplyr::filter(
       .data$Element == "Agricultural Use",
@@ -571,71 +526,15 @@ build_crop_soil_n2o_extension <- function(
       area_code = as.integer(.data[["Area Code"]]),
       synthetic_n_t = .data$Value
     ) |>
-    dplyr::filter(!is.na(.data$synthetic_n_t), .data$synthetic_n_t >= 0) |>
-    .n_country_to_polity("synthetic_n_t")
-}
-
-# Re-key a raw-FAOSTAT country total onto the WHEP polity vocabulary, the
-# `area_code` every other whep table speaks. The crop shares these totals are
-# split by descend from get_primary_production(), which is aggregated to
-# `polity_area_code` by .aggregate_to_polities(); joining a literal FAOSTAT
-# `Area Code` against that either misses the join or lands on the wrong country.
-# Reporting units that FABIO folds into one bucket are summed, exactly as
-# .aggregate_to_polities() sums them: Sudan 276 + South Sudan 277 -> 206,
-# Ethiopia PDR 62 -> 238, and the ~20 small territories that fold into "rest of
-# world" -> 999. Measured on the 1961-2023 pins against a crop-share key set
-# rebuilt the same way get_primary_production() builds it, this recovers 103
-# country-years for each of the two totals, +0.234% of the joinable synthetic-N
-# mass and +0.278% of the joinable applied-manure mass.
-#
-# `polity_area_code` is functionally determined by `area_code` (0 of the 550
-# crosswalk rows disagree), so the bridge needs no year predicate; checked
-# against the year-aware .add_polity_columns_dt() path over the real pins, the
-# two agree to 0 on all 9883 synthetic and 11076 manure keys.
-#
-# Documented exception: the 40 aggregate/non-territory reporting codes in these
-# two pins get no polity and are dropped -- 5000 "World", the 51xx-58xx
-# continent, region, EU-27, OECD and income-group rollups, plus "China" 351,
-# which overlaps 41/96/128/214. This costs no coverage. Those codes are absent
-# from the crop shares too, so the inner join already discarded them, and there
-# is no output resolution that could carry them: both of
-# spatialize_country_n_to_crops()'s resolutions need a crop share. Keeping them
-# would double count the members they roll up.
-#
-# Read through `.polity_crosswalk()`, the one place `.unfold_rest_of_world()` is
-# applied (`R/polities.R`), so the bridge carries the fold state the crop shares
-# it joins against carry. On the shipped `polity_area_crosswalk` the 61
-# Rest-of-World members promoted by whep#628 -- Syria 212 among them -- still
-# map to bucket 999, which no crop-share key uses, so their national N would be
-# summed into a bucket the inner join then discards (whep#716).
-.n_country_to_polity <- function(totals, value_col) {
-  cw <- .polity_crosswalk()
-  bridge <- tibble::tibble(
-    area_code = cw$area_code,
-    polity_code = cw$polity_code,
-    polity_area_code = cw$polity_area_code
-  ) |>
-    dplyr::filter(!is.na(.data$area_code), !is.na(.data$polity_code)) |>
-    dplyr::distinct(
-      area_code = as.integer(.data$area_code),
-      polity_area_code = as.integer(.data$polity_area_code)
-    )
-  totals |>
-    dplyr::inner_join(bridge, by = "area_code") |>
-    dplyr::summarise(
-      dplyr::across(dplyr::all_of(value_col), sum),
-      .by = c(year, polity_area_code)
+    dplyr::filter(
+      !is.na(.data$synthetic_n_t),
+      .data$synthetic_n_t >= 0,
+      .data$area_code %in% valid_areas
     ) |>
-    dplyr::rename(area_code = "polity_area_code")
-}
-
-# Each crop's share of national harvested cropland area per year (grassland
-# excluded), used to split the country fertiliser total across crops. A thin
-# call-through to the promoted, shared implementation in
-# R/n_balance_spatialize.R (Task C6), reused by build_crop_soil_n2o_extension()
-# and by spatialize_country_n_to_crops().
-.crop_area_shares <- function(primary_prod) {
-  .n_crop_area_shares(primary_prod)
+    dplyr::summarise(
+      synthetic_n_t = sum(.data$synthetic_n_t),
+      .by = c("year", "area_code")
+    )
 }
 
 # Above-ground crop-residue N returned to soil (tonnes N) per crop: residue dry

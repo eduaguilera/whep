@@ -12,15 +12,16 @@ build_hayr_land_extension(
 )
 }
 \arguments{
-\item{harvested}{Tibble of harvested area with columns \code{year}, \code{area_code},
-\code{item_cbs_code}, \code{harvested_ha}. If \code{NULL}, built from
-\code{\link[=get_primary_production]{get_primary_production()}} (and reused to build the fallow term).}
+\item{harvested}{Tibble of harvested area with columns \code{year}, \code{polity_code}
+(or Boundary-1 \code{area_code}), \code{item_cbs_code}, \code{harvested_ha}. If \code{NULL},
+built from \code{\link[=get_primary_production]{get_primary_production()}} (and reused to build the fallow
+term).}
 
 \item{fallow}{Tibble of attributed rotational fallow with columns \code{year},
-\code{area_code}, \code{item_cbs_code}, \code{fallow_ha}. If \code{NULL}: for
-\code{base = "cropgrids_fallow"} it is the difference between the fallow-inclusive
-and cropped CROPGRIDS physical extensions; for \code{base = "cropgrids"} it is
-zero (growing occupation only).}
+\code{polity_code} (or Boundary-1 \code{area_code}), \code{item_cbs_code}, \code{fallow_ha}.
+If \code{NULL}: for \code{base = "cropgrids_fallow"} it is the difference between the
+fallow-inclusive and cropped CROPGRIDS physical extensions; for
+\code{base = "cropgrids"} it is zero (growing occupation only).}
 
 \item{season}{Tibble of mean crop cycle length with columns \code{item_cbs_code},
 \code{season_months} (strictly positive, unique keys). If \code{NULL}, the packaged
@@ -32,7 +33,7 @@ cycle length.}
 \verb{<base>_hayr}.}
 }
 \value{
-A tibble with columns \code{year}, \code{area_code}, \code{item_cbs_code},
+A tibble with columns \code{year}, \code{polity_code}, \code{item_cbs_code},
 \code{impact_u} (land occupation in hectare-years), and \code{method_land}.
 }
 \description{
@@ -58,9 +59,9 @@ land-time per hectare than long-cycle and perennial crops.
 }
 \examples{
 harvested <- tibble::tribble(
-  ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
-  2000L, 1L, 2807L, 200, # rice, double-cropped (two harvests per field)
-  2000L, 1L, 2511L, 100 # wheat, single-cropped
+  ~year, ~polity_code, ~item_cbs_code, ~harvested_ha,
+  2000L, "ARM-1991-2025", 2807L, 200, # rice, double-cropped
+  2000L, "ARM-1991-2025", 2511L, 100 # wheat, single-cropped
 )
 season <- tibble::tribble(
   ~item_cbs_code, ~season_months,
@@ -68,8 +69,8 @@ season <- tibble::tribble(
   2511L, 8
 )
 fallow <- tibble::tribble(
-  ~year, ~area_code, ~item_cbs_code, ~fallow_ha,
-  2000L, 1L, 2511L, 20
+  ~year, ~polity_code, ~item_cbs_code, ~fallow_ha,
+  2000L, "ARM-1991-2025", 2511L, 20
 )
 build_hayr_land_extension(harvested, fallow, season)
 }

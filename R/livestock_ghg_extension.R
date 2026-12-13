@@ -2,7 +2,7 @@
 #'
 #' @description
 #' Aggregate per-animal IPCC livestock emissions into a footprint extension
-#' keyed by `(year, area_code, item_cbs_code)`, expressed in kilograms of
+#' keyed by `(year, polity_code, item_cbs_code)`, expressed in kilograms of
 #' carbon-dioxide equivalent (CO2e). This bridges the cohort-level emissions
 #' pipeline ([calculate_livestock_emissions()]) to the input-output grain used
 #' by [build_io_model()] and [compute_footprint()], exactly like
@@ -80,7 +80,7 @@
 #' @param example If `TRUE`, return a small fixture instead of reading remote
 #'   data. Defaults to `FALSE`.
 #'
-#' @return A tibble with columns `year`, `area_code`, `item_cbs_code`,
+#' @return A tibble with columns `year`, `polity_code`, `item_cbs_code`,
 #'   `impact_u` (livestock emissions in kilograms CO2e), `method_ghg` (the
 #'   chosen tier and GWP standard, e.g. `"IPCC_2019_Tier1_AR6"`), `method_mms`
 #'   and `method_manure_ch4` (the manure-engine choices the summed rows took,
@@ -116,28 +116,23 @@ build_livestock_ghg_extension <- function(
   } else {
     data$primary_prod
   }
-  is_polity <- .ghg_is_polity(primary_prod)
-  if (is_polity) {
-    primary_prod <- .ensure_polity_key(primary_prod)
-  }
+  primary_prod <- .ensure_polity_key(primary_prod) |>
+    dplyr::select(-dplyr::any_of(c("area_code", "polity_area_code")))
 
-  out <- primary_prod |>
+  primary_prod |>
     .livestock_emissions_by_sector(
       tier,
       method_diet,
       data$feed_intake,
       options
     ) |>
-    .ghg_co2e_extension(tier, gwp, method_diet)
-  if (is_polity) {
-    return(.attach_polity_label_meta(out))
-  }
-  .add_reporting_polity_columns(out)
+    .ghg_co2e_extension(tier, gwp, method_diet) |>
+    .attach_polity_label_meta()
 }
 
 # Run the cohort emissions pipeline, expanding to cohorts only for Tier 2 so
 # Tier 1 stays at the lighter species grain. The IO-grain keys (year,
-# area_code, item_cbs_code) are carried through unchanged.
+# polity_code, item_cbs_code) are carried through unchanged.
 #
 # Tier 2 needs a diet before it can solve its energy balance, and it no longer
 # invents one: the requested rung of the diet ladder is applied here, on the
@@ -179,13 +174,10 @@ build_livestock_ghg_extension <- function(
 }
 
 # Convert enteric + manure CH4 (and Tier 2 manure N2O) to CO2e with the chosen
-# GWP100 factors, then sum to (year, polity_code|area_code, item_cbs_code).
+# GWP100 factors, then sum to (year, polity_code, item_cbs_code).
 .ghg_co2e_extension <- function(emissions, tier, gwp, method_diet = NULL) {
-  key_col <- .ghg_emission_key_col(emissions)
-  if (identical(key_col, "polity_code")) {
-    emissions <- .ensure_polity_key(emissions)
-  }
-  .check_emission_keys(emissions, key_col = key_col)
+  emissions <- .ensure_polity_key(emissions)
+  .check_emission_keys(emissions)
   factors <- .ghg_gwp_factors(gwp)
   ch4 <- .sum_emission_cols(
     emissions,
@@ -195,7 +187,7 @@ build_livestock_ghg_extension <- function(
   co2e <- ch4 * factors[["ch4"]] + n2o * factors[["n2o"]]
   .warn_dropped_ghg(co2e, emissions, tier)
 
-  out <- emissions |>
+  emissions |>
     dplyr::mutate(co2e_kg = co2e) |>
     dplyr::filter(!is.na(.data$co2e_kg)) |>
     ensure_columns(.manure_method_prototype()) |>
@@ -203,41 +195,24 @@ build_livestock_ghg_extension <- function(
       impact_u = sum(.data$co2e_kg, na.rm = TRUE),
       method_mms = .collapse_manure_method(.data$method_mms),
       method_manure_ch4 = .collapse_manure_method(.data$method_manure_ch4),
-      .by = dplyr::all_of(c("year", key_col, "item_cbs_code"))
+      .by = c("year", "polity_code", "item_cbs_code")
     ) |>
     dplyr::mutate(
       year = as.integer(.data$year),
+      polity_code = as.character(.data$polity_code),
       item_cbs_code = as.integer(.data$item_cbs_code),
       method_ghg = .ghg_method_label(tier, gwp, method_diet)
-    )
-  if (!identical(key_col, "polity_code")) {
-    out[[key_col]] <- as.integer(out[[key_col]])
-  }
-  out |>
+    ) |>
     dplyr::filter(.data$impact_u > 0) |>
     dplyr::select(
       "year",
-      dplyr::all_of(key_col),
+      "polity_code",
       "item_cbs_code",
       "impact_u",
       "method_ghg",
       "method_mms",
       "method_manure_ch4"
     )
-}
-
-.ghg_is_polity <- function(df) {
-  is.data.frame(df) &&
-    (rlang::has_name(df, "polity_code") ||
-      (rlang::has_name(df, "reporting_polity_code") &&
-        !rlang::has_name(df, "area_code")))
-}
-
-.ghg_emission_key_col <- function(emissions) {
-  if (.ghg_is_polity(emissions)) {
-    return("polity_code")
-  }
-  "area_code"
 }
 
 # The manure engine stamps which management split and which climate zone each
@@ -360,11 +335,8 @@ build_livestock_ghg_extension <- function(
   as.integer(tier)
 }
 
-.check_emission_keys <- function(
-  emissions,
-  key_col = .ghg_emission_key_col(emissions)
-) {
-  keys <- c("year", key_col, "item_cbs_code")
+.check_emission_keys <- function(emissions) {
+  keys <- c("year", "polity_code", "item_cbs_code")
   missing <- keys[!keys %in% names(emissions)]
   if (length(missing) > 0L) {
     cli::cli_abort(

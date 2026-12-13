@@ -30,7 +30,7 @@ Each falls back to its builder when absent.}
 downloading remote data. Default is \code{FALSE}.}
 }
 \value{
-A tibble with \code{area_code} (consuming country),
+A tibble with \code{polity_code} (consuming polity),
 \code{item_cbs_code} (meat or milk item), \code{value} (embodied grazing
 land) and \code{method} (\code{"grazing_feed_allocation"}).
 }

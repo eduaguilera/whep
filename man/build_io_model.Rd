@@ -19,21 +19,22 @@ build_io_model(
 \arguments{
 \item{supply_use}{Tibble from \code{\link[=build_supply_use]{build_supply_use()}}. By default,
 this function calls \code{\link[=build_supply_use]{build_supply_use()}} internally. Must have
-columns: \code{year}, \code{area_code}, \code{proc_group}, \code{proc_cbs_code},
+columns: \code{year}, \code{polity_code}, \code{proc_group}, \code{proc_cbs_code},
 \code{item_cbs_code}, \code{type}, \code{value}.}
 
 \item{bilateral_trade}{Tibble from \code{\link[=get_bilateral_trade]{get_bilateral_trade()}}. By
 default, this function calls \code{\link[=get_bilateral_trade]{get_bilateral_trade()}}
 internally. Must have columns: \code{year}, \code{item_cbs_code},
-\code{bilateral_trade} (list-column of matrices).}
+\code{bilateral_trade} (list-column of matrices) or long-format
+\code{year}, \code{polity_code}, \code{partner_polity_code}, \code{item_cbs_code}, \code{value}.}
 
 \item{cbs}{Tibble from \code{\link[=get_wide_cbs]{get_wide_cbs()}}. By default, this
 function calls \code{\link[=get_wide_cbs]{get_wide_cbs()}} internally. Must have
-columns: \code{year}, \code{area_code}, \code{item_cbs_code}, \code{production},
+columns: \code{year}, \code{polity_code}, \code{item_cbs_code}, \code{production},
 \code{export}, \code{stock_withdrawal}, \code{stock_addition},
 plus final demand columns (\code{food}, \code{other_uses}). \code{import} is read
 only when \code{bilateral_trade} is \code{NULL}, by \code{\link[=get_bilateral_trade]{get_bilateral_trade()}},
-which balances the trade matrices against it. \code{year}, \code{area_code}
+which balances the trade matrices against it. \code{year}, \code{polity_code}
 and \code{item_cbs_code} must hold no \code{NA}, here and in \code{supply_use}: a row
 with a missing code cannot be placed in the model.}
 
@@ -86,9 +87,9 @@ A tibble with one row per year and list-columns:
 \item \code{X}: Total output vector.
 \item \code{method_stock_coverage}: the \code{stock_coverage} choice.
 \item \code{labels}: Tibble mapping row/column indices to
-\code{area_code}, \code{item_cbs_code}, and reporting polity metadata.
+\code{polity_code}, \code{item_cbs_code}, and reporting polity metadata.
 \item \code{fd_labels}: Tibble mapping each Y column to its
-\code{area_code} (consuming polity), \code{fd_col} (demand
+\code{polity_code} (consuming polity), \code{fd_col} (demand
 category, e.g. \code{"food"}), and reporting polity metadata. Pass to
 \code{\link[=compute_footprint]{compute_footprint()}} as \code{fd_labels} to get a
 \code{target_fd} column in the footprint output.

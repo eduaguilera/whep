@@ -3,14 +3,14 @@
 .nex_exceedance_fixture <- function() {
   tibble::tribble(
     ~year,
-    ~area_code,
+    ~polity_code,
     ~item_cbs_code,
     ~exceedance_n_t,
     ~within_boundary_n_t,
     ~actual_n_t,
     ~production_n_t,
-    2010L, 10L, 2511L, 5, 3, 8, 12,
-    2010L, 10L, 2513L, 0, 4, 4, 7
+    2010L, "AUS-1901-2025", 2511L, 5, 3, 8, 12,
+    2010L, "AUS-1901-2025", 2513L, 0, 4, 4, 7
   )
 }
 
@@ -51,7 +51,7 @@ testthat::test_that("the extension contract columns exist", {
   out <- whep::build_n_exceedance_extension(.nex_exceedance_fixture())
   pointblank::expect_col_exists(
     out,
-    c("year", "area_code", "item_cbs_code", "impact_u", "method_n_exceedance")
+    c("year", "polity_code", "item_cbs_code", "impact_u", "method_n_exceedance")
   )
 })
 
@@ -77,14 +77,14 @@ testthat::test_that("the per-crop key is preserved and zero-impact kept", {
 testthat::test_that("rows with a missing key are dropped and reported", {
   exceedance <- tibble::tribble(
     ~year,
-    ~area_code,
+    ~polity_code,
     ~item_cbs_code,
     ~exceedance_n_t,
     ~within_boundary_n_t,
     ~actual_n_t,
     ~production_n_t,
-    2010L, 10L, 2511L, 5, 3, 8, 12,
-    2010L, NA_integer_, 2513L, 1, 1, 2, 3
+    2010L, "AUS-1901-2025", 2511L, 5, 3, 8, 12,
+    2010L, NA_character_, 2513L, 1, 1, 2, 3
   )
   # The drop stays, but it now names what it removed: an incomplete key is a
   # defensible reason to exclude a row and not a reason to do it in silence
@@ -109,14 +109,14 @@ testthat::test_that("a dropped non-finite impact is named, not swallowed", {
   # exactly the round trip that must not be silent.
   exceedance <- tibble::tribble(
     ~year,
-    ~area_code,
+    ~polity_code,
     ~item_cbs_code,
     ~exceedance_n_t,
     ~within_boundary_n_t,
     ~actual_n_t,
     ~production_n_t,
-    2010L, 10L, 2511L, 5, 3, 8, 12,
-    2010L, 10L, NA_integer_, Inf, 1, 2, 3
+    2010L, "AUS-1901-2025", 2511L, 5, 3, 8, 12,
+    2010L, "AUS-1901-2025", NA_integer_, Inf, 1, 2, 3
   )
   testthat::expect_warning(
     whep::build_n_exceedance_extension(exceedance),
@@ -202,11 +202,11 @@ testthat::test_that("build_n_exceedance_extension supports polity_code without a
   testthat::expect_equal(out$impact_u, c(5, 0))
 })
 
-testthat::test_that("build_n_exceedance_extension matches legacy parity across categories", {
-  legacy <- .nex_exceedance_fixture()
-  polity <- legacy |>
-    dplyr::mutate(polity_code = "AUS-1901-2025") |>
-    dplyr::select(-"area_code")
+testthat::test_that("build_n_exceedance_extension prefers polity_code over legacy area_code", {
+  polity <- .nex_exceedance_fixture()
+  legacy <- polity |>
+    dplyr::mutate(area_code = 10L) |>
+    dplyr::select(-"polity_code")
 
   for (cat_name in c("exceedance", "within_boundary", "production")) {
     out_area <- whep::build_n_exceedance_extension(legacy, category = cat_name)
@@ -220,7 +220,7 @@ testthat::test_that("build_n_exceedance_extension matches legacy parity across c
     )
   }
 
-  both <- dplyr::mutate(legacy, polity_code = "AUS-1901-2025")
+  both <- dplyr::mutate(polity, area_code = 10L)
   out_both <- whep::build_n_exceedance_extension(both)
   testthat::expect_true("polity_code" %in% names(out_both))
   testthat::expect_false("area_code" %in% names(out_both))

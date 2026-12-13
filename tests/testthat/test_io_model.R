@@ -1,33 +1,34 @@
 # Helper fixtures -------------------------------------------------------
 
 io_two_country_fixture <- function() {
+  pols <- c("AFG-1919-2025", "ARM-1991-2025")
   su <- tibble::tribble(
-    ~year, ~area_code, ~proc_group, ~proc_cbs_code, ~item_cbs_code, ~type, ~value,
-    2000, 1, "crop_production", 10, 10, "supply", 100,
-    2000, 1, "crop_production", 10, 10, "use", 5,
-    2000, 1, "processing", 10, 20, "supply", 40,
-    2000, 1, "processing", 10, 10, "use", 50,
-    2000, 2, "crop_production", 10, 10, "supply", 80,
-    2000, 2, "crop_production", 10, 10, "use", 3,
-    2000, 2, "processing", 10, 20, "supply", 30,
-    2000, 2, "processing", 10, 10, "use", 40,
+    ~year, ~polity_code, ~proc_group, ~proc_cbs_code, ~item_cbs_code, ~type, ~value,
+    2000L, "AFG-1919-2025", "crop_production", 10L, 10L, "supply", 100,
+    2000L, "AFG-1919-2025", "crop_production", 10L, 10L, "use", 5,
+    2000L, "AFG-1919-2025", "processing", 10L, 20L, "supply", 40,
+    2000L, "AFG-1919-2025", "processing", 10L, 10L, "use", 50,
+    2000L, "ARM-1991-2025", "crop_production", 10L, 10L, "supply", 80,
+    2000L, "ARM-1991-2025", "crop_production", 10L, 10L, "use", 3,
+    2000L, "ARM-1991-2025", "processing", 10L, 20L, "supply", 30,
+    2000L, "ARM-1991-2025", "processing", 10L, 10L, "use", 40,
   )
 
   btd <- tibble::tibble(
     year = c(2000L, 2000L),
-    item_cbs_code = c(10, 20),
+    item_cbs_code = c(10L, 20L),
     bilateral_trade = list(
-      matrix(c(0, 10, 5, 0), nrow = 2),
-      matrix(c(0, 2, 3, 0), nrow = 2)
+      matrix(c(0, 10, 5, 0), nrow = 2, dimnames = list(pols, pols)),
+      matrix(c(0, 2, 3, 0), nrow = 2, dimnames = list(pols, pols))
     )
   )
 
   cbs <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~production, ~import, ~export, ~food, ~other_uses, ~stock_withdrawal, ~stock_addition,
-    2000, 1, 10, 100, 5, 10, 20, 5, 3, 0,
-    2000, 1, 20, 40, 3, 2, 30, 5, 0, 2,
-    2000, 2, 10, 80, 10, 5, 15, 10, 0, 4,
-    2000, 2, 20, 30, 2, 3, 20, 4, 1, 0,
+    ~year, ~polity_code, ~item_cbs_code, ~production, ~import, ~export, ~food, ~other_uses, ~stock_withdrawal, ~stock_addition,
+    2000L, "AFG-1919-2025", 10L, 100, 5, 10, 20, 5, 3, 0,
+    2000L, "AFG-1919-2025", 20L, 40, 3, 2, 30, 5, 0, 2,
+    2000L, "ARM-1991-2025", 10L, 80, 10, 5, 15, 10, 0, 4,
+    2000L, "ARM-1991-2025", 20L, 30, 2, 3, 20, 4, 1, 0,
   )
 
   list(su = su, btd = btd, cbs = cbs)
@@ -35,26 +36,29 @@ io_two_country_fixture <- function() {
 
 io_single_country_fixture <- function() {
   su <- tibble::tribble(
-    ~year, ~area_code, ~proc_group, ~proc_cbs_code, ~item_cbs_code, ~type, ~value,
-    2000, 1, "crop_production", 10, 10, "supply", 100,
-    2000, 1, "crop_production", 10, 10, "use", 5,
-    2000, 1, "processing", 10, 20, "supply", 40,
-    2000, 1, "processing", 10, 10, "use", 50,
+    ~year, ~polity_code, ~proc_group, ~proc_cbs_code, ~item_cbs_code, ~type, ~value,
+    2000L, "ARM-1991-2025", "crop_production", 10L, 10L, "supply", 100,
+    2000L, "ARM-1991-2025", "crop_production", 10L, 10L, "use", 5,
+    2000L, "ARM-1991-2025", "processing", 10L, 20L, "supply", 40,
+    2000L, "ARM-1991-2025", "processing", 10L, 10L, "use", 50,
   )
 
+  m0 <- matrix(
+    0,
+    nrow = 1,
+    ncol = 1,
+    dimnames = list("ARM-1991-2025", "ARM-1991-2025")
+  )
   btd <- tibble::tibble(
     year = c(2000L, 2000L),
-    item_cbs_code = c(10, 20),
-    bilateral_trade = list(
-      matrix(0, nrow = 1, ncol = 1),
-      matrix(0, nrow = 1, ncol = 1)
-    )
+    item_cbs_code = c(10L, 20L),
+    bilateral_trade = list(m0, m0)
   )
 
   cbs <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~production, ~import, ~export, ~food, ~other_uses, ~stock_withdrawal, ~stock_addition,
-    2000, 1, 10, 100, 0, 0, 30, 10, 5, 0,
-    2000, 1, 20, 40, 0, 0, 25, 10, 0, 3,
+    ~year, ~polity_code, ~item_cbs_code, ~production, ~import, ~export, ~food, ~other_uses, ~stock_withdrawal, ~stock_addition,
+    2000L, "ARM-1991-2025", 10L, 100, 0, 0, 30, 10, 5, 0,
+    2000L, "ARM-1991-2025", 20L, 40, 0, 0, 25, 10, 0, 3,
   )
 
   list(su = su, btd = btd, cbs = cbs)
@@ -65,22 +69,28 @@ io_multi_output_fixture <- function() {
   # and 21 (mass 10). Export prices 1 and 9 give value shares 90:90 = 50:50,
   # vs mass shares 90:10.
   su <- tibble::tribble(
-    ~year, ~area_code, ~proc_group, ~proc_cbs_code, ~item_cbs_code, ~type, ~value,
-    2000, 1, "crop_production", 10, 10, "supply", 100,
-    2000, 1, "processing", 10, 10, "use", 80,
-    2000, 1, "processing", 10, 20, "supply", 90,
-    2000, 1, "processing", 10, 21, "supply", 10,
+    ~year, ~polity_code, ~proc_group, ~proc_cbs_code, ~item_cbs_code, ~type, ~value,
+    2000L, "ARM-1991-2025", "crop_production", 10L, 10L, "supply", 100,
+    2000L, "ARM-1991-2025", "processing", 10L, 10L, "use", 80,
+    2000L, "ARM-1991-2025", "processing", 10L, 20L, "supply", 90,
+    2000L, "ARM-1991-2025", "processing", 10L, 21L, "supply", 10,
+  )
+  m0 <- matrix(
+    0,
+    1,
+    1,
+    dimnames = list("ARM-1991-2025", "ARM-1991-2025")
   )
   btd <- tibble::tibble(
     year = rep(2000L, 3),
-    item_cbs_code = c(10, 20, 21),
-    bilateral_trade = list(matrix(0, 1, 1), matrix(0, 1, 1), matrix(0, 1, 1))
+    item_cbs_code = c(10L, 20L, 21L),
+    bilateral_trade = list(m0, m0, m0)
   )
   cbs <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~production, ~import, ~export, ~food, ~other_uses, ~stock_withdrawal, ~stock_addition,
-    2000, 1, 10, 100, 0, 0, 20, 0, 0, 0,
-    2000, 1, 20, 90, 0, 0, 80, 0, 0, 0,
-    2000, 1, 21, 10, 0, 0, 9, 0, 0, 0,
+    ~year, ~polity_code, ~item_cbs_code, ~production, ~import, ~export, ~food, ~other_uses, ~stock_withdrawal, ~stock_addition,
+    2000L, "ARM-1991-2025", 10L, 100, 0, 0, 20, 0, 0, 0,
+    2000L, "ARM-1991-2025", 20L, 90, 0, 0, 80, 0, 0, 0,
+    2000L, "ARM-1991-2025", 21L, 10, 0, 0, 9, 0, 0, 0,
   )
   prices <- tibble::tribble(
     ~year, ~element, ~item_cbs_code, ~price,
@@ -184,14 +194,14 @@ testthat::test_that("labels have correct dimensions", {
   pointblank::expect_col_exists(
     labels,
     c(
-      "area_code",
-      "polity_area_code",
+      "polity_code",
       "reporting_polity_code",
       "reporting_polity_name",
       "reporting_polity_has_geometry",
       "item_cbs_code"
     )
   )
+  testthat::expect_false("area_code" %in% names(labels))
   pointblank::expect_col_vals_not_null(labels, reporting_polity_code)
   testthat::expect_equal(
     nrow(labels),
@@ -207,14 +217,14 @@ testthat::test_that("build_io_model returns fd_labels with correct shape", {
   pointblank::expect_col_exists(
     fd_labs,
     c(
-      "area_code",
-      "polity_area_code",
+      "polity_code",
       "reporting_polity_code",
       "reporting_polity_name",
       "reporting_polity_has_geometry",
       "fd_col"
     )
   )
+  testthat::expect_false("area_code" %in% names(fd_labs))
   pointblank::expect_col_vals_not_null(fd_labs, reporting_polity_code)
   # 2 areas * 3 fd_cols (food, other_uses, stock_addition) = 6
   testthat::expect_equal(nrow(fd_labs), 6L)
@@ -260,22 +270,26 @@ testthat::test_that("the dropped final-demand column used to vanish from Y", {
   testthat::expect_false("food" %in% fd_cols)
 })
 
-testthat::test_that("build_io_model refuses NA area or item codes", {
+testthat::test_that("build_io_model refuses NA polity or item codes", {
   f <- io_two_country_fixture()
   na_item_su <- dplyr::mutate(
     f$su,
     item_cbs_code = dplyr::if_else(dplyr::row_number() == 3L, NA, item_cbs_code)
   )
-  na_area_cbs <- dplyr::mutate(
+  na_pol_cbs <- dplyr::mutate(
     f$cbs,
-    area_code = dplyr::if_else(dplyr::row_number() == 1L, NA, area_code)
+    polity_code = dplyr::if_else(
+      dplyr::row_number() == 1L,
+      NA_character_,
+      polity_code
+    )
   )
   testthat::expect_error(
     build_io_model(na_item_su, f$btd, f$cbs),
     class = "whep_error_schema_violation"
   )
   testthat::expect_error(
-    build_io_model(f$su, f$btd, na_area_cbs),
+    build_io_model(f$su, f$btd, na_pol_cbs),
     class = "whep_error_schema_violation"
   )
 })
@@ -285,15 +299,13 @@ testthat::test_that("a NA item code used to leave the model with its mass", {
   # matrix builder filters the unplaceable row out, so 40 t of supply
   # disappears from the supply matrix without a message.
   f <- io_single_country_fixture()
-  su_pol <- whep:::.ensure_polity_key(f$su)
-  cbs_pol <- whep:::.ensure_polity_key(f$cbs)
   su <- dplyr::mutate(
-    su_pol,
+    f$su,
     item_cbs_code = dplyr::if_else(dplyr::row_number() == 3L, NA, item_cbs_code)
   )
-  dims <- .get_io_dims(su, cbs_pol)
+  dims <- .get_io_dims(su, f$cbs)
   supply <- .build_mr_supply(su, dims)
-  full <- .build_mr_supply(su_pol, .get_io_dims(su_pol, cbs_pol))
+  full <- .build_mr_supply(f$su, .get_io_dims(f$su, f$cbs))
   testthat::expect_equal(sum(full) - sum(supply), 40)
 })
 
@@ -486,6 +498,7 @@ testthat::test_that(".build_shares_matrix produces correct shares", {
 })
 
 testthat::test_that(".extract_trade_matrix preserves off-diagonal named trade", {
+  pols <- c("AFG-1919-2025", "ARM-1991-2025", "AUS-1901-2025")
   trade <- matrix(
     c(
       0,
@@ -500,10 +513,13 @@ testthat::test_that(".extract_trade_matrix preserves off-diagonal named trade", 
     ),
     nrow = 3,
     byrow = TRUE,
-    dimnames = list(c("1", "2", "3"), c("1", "2", "3"))
+    dimnames = list(pols, pols)
   )
 
-  result <- .extract_trade_matrix(trade, areas = c(2L, 1L))
+  result <- .extract_trade_matrix(
+    trade,
+    areas = c("ARM-1991-2025", "AFG-1919-2025")
+  )
 
   testthat::expect_equal(
     result,

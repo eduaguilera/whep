@@ -18,15 +18,15 @@
 #' assumption -- an apples-to-apples stress test on shared FAOSTAT
 #' data.
 #'
-#' @param production Tibble with `area_code`, `item_cbs_code` and
+#' @param production Tibble with `polity_code`, `item_cbs_code` and
 #'   `value` (quantity produced).
-#' @param trade Tibble with `from_code`, `to_code`,
-#'   `item_cbs_code` and `value` (quantity exported from `from_code`
-#'   to `to_code`).
-#' @param extension Tibble with `area_code`, `item_cbs_code` and
+#' @param trade Tibble with `polity_code`, `partner_polity_code` (or
+#'   `from_polity_code`, `to_polity_code`), `item_cbs_code` and `value`
+#'   (quantity exported from `polity_code` to `partner_polity_code`).
+#' @param extension Tibble with `polity_code`, `item_cbs_code` and
 #'   `value` (direct land use of domestic production).
 #'
-#' @return A tibble with `area_code` (consuming country),
+#' @return A tibble with `polity_code` (consuming polity),
 #'   `item_cbs_code`, `value` (embodied land in consumption) and
 #'   `method` (`"land_balance"`).
 #'
@@ -34,15 +34,18 @@
 #'
 #' @examples
 #' production <- tibble::tibble(
-#'   area_code = c(1L, 2L),
+#'   polity_code = c("ESP-1800-2025", "FRA-1919-2025"),
 #'   item_cbs_code = c(10L, 10L),
 #'   value = c(100, 0)
 #' )
 #' trade <- tibble::tibble(
-#'   from_code = 1L, to_code = 2L, item_cbs_code = 10L, value = 40
+#'   polity_code = "ESP-1800-2025",
+#'   partner_polity_code = "FRA-1919-2025",
+#'   item_cbs_code = 10L,
+#'   value = 40
 #' )
 #' extension <- tibble::tibble(
-#'   area_code = c(1L, 2L),
+#'   polity_code = c("ESP-1800-2025", "FRA-1919-2025"),
 #'   item_cbs_code = c(10L, 10L),
 #'   value = c(50, 0)
 #' )
@@ -59,31 +62,25 @@ compute_footprint_balance <- function(production, trade, extension) {
     norm$trade$item_cbs_code,
     norm$extension$item_cbs_code
   )))
-  out <- if (length(items) == 0L) {
-    .empty_balance()
-  } else {
-    purrr::map(items, \(it) {
-      .balance_one_item(
-        norm$production[norm$production$item_cbs_code == it, ],
-        norm$trade[norm$trade$item_cbs_code == it, ],
-        norm$extension[norm$extension$item_cbs_code == it, ],
-        it
-      )
-    }) |>
-      purrr::list_rbind()
+  if (length(items) == 0L) {
+    return(.empty_balance())
   }
-  .balance_restore_legacy_key(out, norm$legacy_int)
+  purrr::map(items, \(it) {
+    .balance_one_item(
+      norm$production[norm$production$item_cbs_code == it, ],
+      norm$trade[norm$trade$item_cbs_code == it, ],
+      norm$extension[norm$extension$item_cbs_code == it, ],
+      it
+    )
+  }) |>
+    purrr::list_rbind()
 }
 
 .balance_normalize_inputs <- function(production, trade, extension) {
-  p <- .balance_norm_table(production, "production")
-  e <- .balance_norm_table(extension, "extension")
-  t_norm <- .balance_norm_trade(trade)
   list(
-    production = p$df,
-    trade = t_norm$df,
-    extension = e$df,
-    legacy_int = p$legacy_int && e$legacy_int
+    production = .balance_norm_table(production, "production"),
+    trade = .balance_norm_trade(trade),
+    extension = .balance_norm_table(extension, "extension")
   )
 }
 
@@ -91,20 +88,8 @@ compute_footprint_balance <- function(production, trade, extension) {
   if (!is.data.frame(df)) {
     cli::cli_abort("{.arg {name}} must be a data frame.")
   }
-  if (rlang::has_name(df, "polity_code")) {
-    .require_cols(df, c("polity_code", "item_cbs_code", "value"), name)
-    df <- .ensure_polity_key(df)
-    return(list(df = df, legacy_int = FALSE))
-  }
-  if (rlang::has_name(df, "area_code") && rlang::has_name(df, "year")) {
-    .require_cols(df, c("area_code", "item_cbs_code", "value"), name)
-    df <- .ensure_polity_key(df)
-    return(list(df = df, legacy_int = FALSE))
-  }
-  .require_cols(df, c("area_code", "item_cbs_code", "value"), name)
-  out <- tibble::as_tibble(df)
-  out[["polity_code"]] <- as.character(out[["area_code"]])
-  list(df = out, legacy_int = TRUE)
+  .require_cols(df, c("polity_code", "item_cbs_code", "value"), name)
+  .ensure_polity_key(df)
 }
 
 .balance_norm_trade <- function(trade) {
@@ -112,73 +97,43 @@ compute_footprint_balance <- function(production, trade, extension) {
     cli::cli_abort("{.arg trade} must be a data frame.")
   }
   if (
-    rlang::has_name(trade, "polity_code") &&
-      rlang::has_name(trade, "partner_polity_code")
-  ) {
-    .require_cols(
-      trade,
-      c("polity_code", "partner_polity_code", "item_cbs_code", "value"),
-      "trade"
-    )
-    return(list(df = tibble::as_tibble(trade), legacy_int = FALSE))
-  }
-  if (
     rlang::has_name(trade, "from_polity_code") &&
-      rlang::has_name(trade, "to_polity_code")
+      rlang::has_name(trade, "to_polity_code") &&
+      !rlang::has_name(trade, "polity_code")
   ) {
     .require_cols(
       trade,
       c("from_polity_code", "to_polity_code", "item_cbs_code", "value"),
       "trade"
     )
-    out <- tibble::as_tibble(trade) |>
-      dplyr::rename(
-        polity_code = "from_polity_code",
-        partner_polity_code = "to_polity_code"
-      )
-    return(list(df = out, legacy_int = FALSE))
+    return(
+      tibble::as_tibble(trade) |>
+        dplyr::rename(
+          polity_code = "from_polity_code",
+          partner_polity_code = "to_polity_code"
+        )
+    )
   }
   .require_cols(
     trade,
-    c("from_code", "to_code", "item_cbs_code", "value"),
+    c("polity_code", "partner_polity_code", "item_cbs_code", "value"),
     "trade"
   )
-  out <- tibble::as_tibble(trade)
-  if (rlang::has_name(out, "year")) {
-    out <- out |>
-      .ensure_polity_key(polity_col = "polity_code", area_col = "from_code") |>
-      .ensure_polity_key(
-        polity_col = "partner_polity_code",
-        area_col = "to_code"
-      )
-    return(list(df = out, legacy_int = FALSE))
-  }
-  out[["polity_code"]] <- as.character(out[["from_code"]])
-  out[["partner_polity_code"]] <- as.character(out[["to_code"]])
-  list(df = out, legacy_int = TRUE)
-}
-
-.balance_restore_legacy_key <- function(df, legacy_int) {
-  if (!isTRUE(legacy_int)) {
-    return(df)
-  }
-  df |>
-    dplyr::mutate(polity_code = as.integer(.data$polity_code)) |>
-    dplyr::rename(area_code = "polity_code")
+  tibble::as_tibble(trade)
 }
 
 #' Compare two footprint estimates.
 #'
 #' @description
 #' Align two consumption-based footprint estimates (for example the
-#' Leontief and land-balance methods) by consuming country and item
+#' Leontief and land-balance methods) by consuming polity and item
 #' and report their difference. Disagreement is diagnostic: it
 #' localises where a method's assumptions matter most.
 #'
-#' @param method_a,method_b Tibbles with `area_code`,
+#' @param method_a,method_b Tibbles with `polity_code`,
 #'   `item_cbs_code` and `value` (consumption footprint).
 #'
-#' @return A tibble with `area_code`, `item_cbs_code`, `value_a`,
+#' @return A tibble with `polity_code`, `item_cbs_code`, `value_a`,
 #'   `value_b`, `abs_diff` and `rel_diff` (relative to the larger
 #'   of the two), ordered by descending `abs_diff`. A cell missing
 #'   from one method counts as zero there; a cell present with an
@@ -187,27 +142,33 @@ compute_footprint_balance <- function(production, trade, extension) {
 #' @export
 #'
 #' @examples
-#' a <- tibble::tibble(area_code = 1L, item_cbs_code = 10L, value = 30)
-#' b <- tibble::tibble(area_code = 1L, item_cbs_code = 10L, value = 25)
+#' a <- tibble::tibble(
+#'   polity_code = "ESP-1800-2025",
+#'   item_cbs_code = 10L,
+#'   value = 30
+#' )
+#' b <- tibble::tibble(
+#'   polity_code = "ESP-1800-2025",
+#'   item_cbs_code = 10L,
+#'   value = 25
+#' )
 #' compare_footprint_methods(a, b)
 compare_footprint_methods <- function(method_a, method_b) {
   a <- .balance_norm_table(method_a, "method_a")
   b <- .balance_norm_table(method_b, "method_b")
-  legacy_int <- a$legacy_int && b$legacy_int
 
-  agg_a <- .agg_polity_item_val(a$df)
-  agg_b <- .agg_polity_item_val(b$df)
+  agg_a <- .agg_polity_item_val(a)
+  agg_b <- .agg_polity_item_val(b)
   all_keys <- unique(c(names(agg_a), names(agg_b)))
   if (length(all_keys) == 0L) {
-    empty <- tibble::tibble(
+    return(tibble::tibble(
       polity_code = character(),
       item_cbs_code = integer(),
       value_a = numeric(),
       value_b = numeric(),
       abs_diff = numeric(),
       rel_diff = numeric()
-    )
-    return(.balance_restore_legacy_key(empty, legacy_int))
+    ))
   }
 
   parts <- strsplit(all_keys, "\r", fixed = TRUE)
@@ -219,7 +180,7 @@ compare_footprint_methods <- function(method_a, method_b) {
   val_b <- ifelse(in_b, unname(agg_b[all_keys]), 0)
   abs_d <- abs(val_a - val_b)
 
-  out <- tibble::tibble(
+  tibble::tibble(
     polity_code = pols,
     item_cbs_code = items,
     value_a = as.numeric(val_a),
@@ -228,7 +189,6 @@ compare_footprint_methods <- function(method_a, method_b) {
     rel_diff = .safe_rel(abs_d, pmax(val_a, val_b))
   ) |>
     dplyr::arrange(dplyr::desc(.data$abs_diff))
-  .balance_restore_legacy_key(out, legacy_int)
 }
 
 .agg_polity_item_val <- function(df) {
@@ -249,7 +209,7 @@ compare_footprint_methods <- function(method_a, method_b) {
 #' @description
 #' Convert the `bilateral_trade` list-column of [get_bilateral_trade()]
 #' (one square origin-by-destination matrix per year and item) into
-#' the tidy `from_code`/`to_code` long form consumed by
+#' the tidy `polity_code`/`partner_polity_code` long form consumed by
 #' [compute_footprint_balance()]. Self-trade (diagonal) entries are
 #' dropped.
 #'
@@ -257,7 +217,7 @@ compare_footprint_methods <- function(method_a, method_b) {
 #'   `year`, `item_cbs_code` and a `bilateral_trade` matrix
 #'   list-column.
 #'
-#' @return A tibble with `year`, `from_code`, `to_code`,
+#' @return A tibble with `year`, `polity_code`, `partner_polity_code`,
 #'   `item_cbs_code` and `value`.
 #'
 #' @export
@@ -266,7 +226,10 @@ compare_footprint_methods <- function(method_a, method_b) {
 #' m <- matrix(
 #'   c(0, 40, 0, 0),
 #'   nrow = 2,
-#'   dimnames = list(c("1", "2"), c("1", "2"))
+#'   dimnames = list(
+#'     c("ESP-1800-2025", "FRA-1919-2025"),
+#'     c("ESP-1800-2025", "FRA-1919-2025")
+#'   )
 #' )
 #' bt <- tibble::tibble(
 #'   year = 2010L, item_cbs_code = 10L, bilateral_trade = list(m)
@@ -324,10 +287,10 @@ melt_bilateral_trade <- function(bilateral_trade) {
 #'
 #' @param year Year to build the footprint for.
 #' @param production Optional production tibble
-#'   (`area_code`, `item_cbs_code`, `value`); built when `NULL`.
-#' @param trade Optional trade tibble (`from_code`, `to_code`,
+#'   (`polity_code`, `item_cbs_code`, `value`); built when `NULL`.
+#' @param trade Optional trade tibble (`polity_code`, `partner_polity_code`,
 #'   `item_cbs_code`, `value`); built when `NULL`.
-#' @param extension Optional direct-land tibble (`area_code`,
+#' @param extension Optional direct-land tibble (`polity_code`,
 #'   `item_cbs_code`, `value`); built when `NULL`.
 #' @param example If `TRUE`, return a small example output without
 #'   downloading remote data. Default is `FALSE`.
@@ -463,23 +426,10 @@ build_land_balance_footprint <- function(
   if (nrow(idx) == 0) {
     return(NULL)
   }
-  rn <- rownames(m)[idx[, 1]]
-  cn <- colnames(m)[idx[, 2]]
-  rn_int <- suppressWarnings(as.integer(rn))
-  cn_int <- suppressWarnings(as.integer(cn))
-  if (any(is.na(rn_int)) || any(is.na(cn_int))) {
-    return(tibble::tibble(
-      year = as.integer(year),
-      polity_code = as.character(rn),
-      partner_polity_code = as.character(cn),
-      item_cbs_code = as.integer(item),
-      value = m[idx]
-    ))
-  }
   tibble::tibble(
     year = as.integer(year),
-    from_code = rn_int,
-    to_code = cn_int,
+    polity_code = as.character(rownames(m)[idx[, 1]]),
+    partner_polity_code = as.character(colnames(m)[idx[, 2]]),
     item_cbs_code = as.integer(item),
     value = m[idx]
   )
@@ -553,27 +503,9 @@ build_land_balance_footprint <- function(
 }
 
 .land_balance_trade <- function(year) {
-  melted <- get_bilateral_trade() |>
+  get_bilateral_trade() |>
     melt_bilateral_trade() |>
-    dplyr::filter(.data$year == .env$year)
-  if (
-    rlang::has_name(melted, "polity_code") &&
-      rlang::has_name(melted, "partner_polity_code")
-  ) {
-    return(dplyr::select(
-      melted,
-      "polity_code",
-      "partner_polity_code",
-      "item_cbs_code",
-      "value"
-    ))
-  }
-  melted |>
-    .ensure_polity_key(polity_col = "polity_code", area_col = "from_code") |>
-    .ensure_polity_key(
-      polity_col = "partner_polity_code",
-      area_col = "to_code"
-    ) |>
+    dplyr::filter(.data$year == .env$year) |>
     dplyr::select(
       "polity_code",
       "partner_polity_code",

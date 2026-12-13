@@ -1,21 +1,21 @@
-# One country grazes cattle (dairy) and sheep, producing milk, bovine
+# One polity grazes cattle (dairy) and sheep, producing milk, bovine
 # meat and mutton. Cattle eat 75% of the grass, sheep 25%.
 .grazing_inputs <- function() {
   list(
     grass_land = tibble::tibble(
       year = 2010L,
-      area_code = 1L,
+      polity_code = "ARM-1991-2025",
       value = 100
     ),
     grazer_intake = tibble::tibble(
       year = 2010L,
-      area_code = 1L,
+      polity_code = "ARM-1991-2025",
       live_anim_code = c(960L, 976L),
       value = c(75, 25)
     ),
     livestock_production = tibble::tibble(
       year = 2010L,
-      area_code = 1L,
+      polity_code = "ARM-1991-2025",
       live_anim_code = c(960L, 960L, 976L, 976L),
       item_cbs_code = c(2848L, 2731L, 2732L, 2748L),
       value = c(90, 10, 5, 1)
@@ -34,8 +34,9 @@ testthat::test_that("forward allocation conserves all grazing land", {
 
   out |>
     pointblank::expect_col_exists(
-      c("year", "area_code", "item_cbs_code", "value", "method_allocation")
+      c("year", "polity_code", "item_cbs_code", "value", "method_allocation")
     )
+  testthat::expect_false("area_code" %in% names(out))
   testthat::expect_equal(sum(out$value), 100)
   testthat::expect_true(all(out$method_allocation == "all"))
 })
@@ -83,7 +84,7 @@ testthat::test_that("animals that did not graze receive no land", {
     inp$livestock_production,
     tibble::tibble(
       year = 2010L,
-      area_code = 1L,
+      polity_code = "ARM-1991-2025",
       live_anim_code = 1053L,
       item_cbs_code = 2734L,
       value = 500
@@ -100,19 +101,23 @@ testthat::test_that("animals that did not graze receive no land", {
 })
 
 testthat::test_that("intake without eligible output is surfaced not dropped", {
-  grass_land <- tibble::tibble(year = 2010L, area_code = 1L, value = 100)
+  grass_land <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ARM-1991-2025",
+    value = 100
+  )
   # Cattle graze 75% of the land and produce milk; sheep graze the other
   # 25% but produce no eligible output at all. The second-stage join must
   # not silently drop the sheep's grazing land.
   grazer_intake <- tibble::tibble(
     year = 2010L,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     live_anim_code = c(960L, 976L),
     value = c(75, 25)
   )
   production <- tibble::tibble(
     year = 2010L,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     live_anim_code = 960L,
     item_cbs_code = 2848L,
     value = 90
@@ -144,24 +149,28 @@ testthat::test_that("full output coverage stays silent", {
 
 testthat::test_that("forward footprint routes grazing land to meat consumers", {
   testthat::skip_if_not_installed("pointblank")
-  grass_land <- tibble::tibble(year = 2010L, area_code = 10L, value = 200)
+  grass_land <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    value = 200
+  )
   grazer_intake <- tibble::tibble(
     year = 2010L,
-    area_code = 10L,
+    polity_code = "AUS-1901-2025",
     live_anim_code = 961L,
     value = 100
   )
   production <- tibble::tibble(
     year = 2010L,
-    area_code = c(10L, 41L),
+    polity_code = c("AUS-1901-2025", "CHN-1950-2025"),
     live_anim_code = c(961L, 961L),
     item_cbs_code = c(2731L, 2731L),
     value = c(100, 0)
   )
-  # Country 10 exports 40% of its bovine meat to country 41.
+  # AUS exports 40% of its bovine meat to CHN.
   trade <- tibble::tibble(
-    from_code = 10L,
-    to_code = 41L,
+    polity_code = "AUS-1901-2025",
+    partner_polity_code = "CHN-1950-2025",
     item_cbs_code = 2731L,
     value = 40
   )
@@ -178,11 +187,11 @@ testthat::test_that("forward footprint routes grazing land to meat consumers", {
 
   fp |>
     pointblank::expect_col_exists(
-      c("area_code", "item_cbs_code", "value", "method")
+      c("polity_code", "item_cbs_code", "value", "method")
     )
-  by_area <- fp |> dplyr::arrange(area_code)
-  # 60% of 200 ha stays with producer 10, 40% follows the meat to 41.
-  testthat::expect_equal(by_area$value, c(120, 80))
+  by_pol <- fp |> dplyr::arrange(polity_code)
+  # 60% of 200 ha stays with producer AUS, 40% follows the meat to CHN.
+  testthat::expect_equal(by_pol$value, c(120, 80))
   testthat::expect_equal(sum(fp$value), 200)
   testthat::expect_true(all(fp$method == "grazing_feed_allocation"))
 })
@@ -190,16 +199,16 @@ testthat::test_that("forward footprint routes grazing land to meat consumers", {
 testthat::test_that("missing columns are reported", {
   testthat::expect_error(
     whep::allocate_grazing_to_products(
-      tibble::tibble(area_code = 1L, value = 1),
+      tibble::tibble(polity_code = "ARM-1991-2025", value = 1),
       tibble::tibble(
         year = 1L,
-        area_code = 1L,
+        polity_code = "ARM-1991-2025",
         live_anim_code = 1L,
         value = 1
       ),
       tibble::tibble(
         year = 1L,
-        area_code = 1L,
+        polity_code = "ARM-1991-2025",
         live_anim_code = 1L,
         item_cbs_code = 1L,
         value = 1
@@ -212,13 +221,13 @@ testthat::test_that("missing columns are reported", {
 testthat::test_that("grazing land with no grazer intake is surfaced", {
   grass_land <- tibble::tibble(
     year = 2010L,
-    area_code = c(10L, 99L),
+    polity_code = c("AUS-1901-2025", "ISL-1944-2025"),
     value = c(100, 50)
   )
-  # Area 99 has grassland but no grazer intake -> 1/3 unattributable.
+  # ISL has grassland but no grazer intake -> 1/3 unattributable.
   grazer_intake <- tibble::tibble(
     year = 2010L,
-    area_code = 10L,
+    polity_code = "AUS-1901-2025",
     live_anim_code = 961L,
     value = 80
   )
@@ -229,7 +238,7 @@ testthat::test_that("grazing land with no grazer intake is surfaced", {
   # Full coverage must stay silent.
   testthat::expect_no_warning(
     whep:::.warn_unattributed_land(
-      dplyr::filter(grass_land, area_code == 10L),
+      dplyr::filter(grass_land, polity_code == "AUS-1901-2025"),
       grazer_intake
     )
   )
@@ -251,7 +260,7 @@ testthat::test_that("example output is a tidy tibble", {
 .grazing_raw_intake <- function(grass = "grass") {
   tibble::tibble(
     year = 2010L,
-    area_code = 10L,
+    polity_code = "AUS-1901-2025",
     live_anim_code = 961L,
     feed_type = c(grass, "residues", "crops"),
     intake_dry_matter = c(60, 40, 25)
@@ -261,7 +270,7 @@ testthat::test_that("example output is a tidy tibble", {
 .grazing_raw_production <- function(unit = "tonnes") {
   tibble::tibble(
     year = 2010L,
-    area_code = 10L,
+    polity_code = "AUS-1901-2025",
     live_anim_code = 961L,
     item_cbs_code = 2731L,
     unit = c(unit, "heads"),
@@ -276,10 +285,14 @@ testthat::test_that("example output is a tidy tibble", {
     whep::build_grazing_feed_footprint(
       year = 2010L,
       data = list(
-        grass_land = tibble::tibble(year = 2010L, area_code = 10L, value = 200),
+        grass_land = tibble::tibble(
+          year = 2010L,
+          polity_code = "AUS-1901-2025",
+          value = 200
+        ),
         trade = tibble::tibble(
-          from_code = 10L,
-          to_code = 41L,
+          polity_code = "AUS-1901-2025",
+          partner_polity_code = "CHN-1950-2025",
           item_cbs_code = 2731L,
           value = 40
         )
@@ -436,8 +449,8 @@ testthat::test_that("grazing raw builders run purely on polity_code with parity"
   testthat::expect_equal(fp_pol$value, c(120, 80), tolerance = 1e-12)
   testthat::expect_equal(sum(fp_pol$value), 200, tolerance = 1e-12)
 
-  # Exact parity with legacy area_code inputs (10 = AUS, 41 = CHN) and Boundary-1
-  # resolution when legacy area_code tables mix with polity_code grass_land.
+  # Boundary-1 resolution when year-bearing legacy area_code tables are passed
+  # alongside native polity_code trade.
   fp_mixed <- whep::build_grazing_feed_footprint(
     year = 2015L,
     data = list(
@@ -460,8 +473,8 @@ testthat::test_that("grazing raw builders run purely on polity_code with parity"
         value = c(100, 0)
       ),
       trade = tibble::tibble(
-        from_code = 10L,
-        to_code = 41L,
+        polity_code = "AUS-1901-2025",
+        partner_polity_code = "CHN-1950-2025",
         item_cbs_code = 2731L,
         value = 40
       )

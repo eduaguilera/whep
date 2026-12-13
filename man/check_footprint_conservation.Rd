@@ -15,13 +15,13 @@ check_footprint_conservation(
 }
 \arguments{
 \item{footprint}{Footprint tibble from \code{\link[=compute_footprint]{compute_footprint()}},
-with \code{origin_area}, \code{origin_item} and \code{value} columns.}
+with \code{origin_polity_code}, \code{origin_item} and \code{value} columns.}
 
 \item{extensions}{Numeric vector of environmental extensions per
 sector, as passed to \code{\link[=compute_footprint]{compute_footprint()}}.}
 
-\item{labels}{Tibble with \code{area_code} and \code{item_cbs_code}
-mapping each sector to its meaning, as passed to
+\item{labels}{Tibble with \code{polity_code} (or \code{reporting_polity_code}) and
+\code{item_cbs_code} mapping each sector to its meaning, as passed to
 \code{\link[=compute_footprint]{compute_footprint()}}.}
 
 \item{x_vec}{Numeric vector of total output per sector.}
@@ -36,7 +36,7 @@ Discrepancies within \code{tol} of the direct pressure are \code{"ok"}.}
 \value{
 A tibble with one row per origin sector:
 \itemize{
-\item \code{origin_area}: Country where the pressure occurs.
+\item \code{origin_polity_code}: Polity where the pressure occurs.
 \item \code{origin_item}: Item causing the pressure.
 \item \code{direct}: Direct (source) extension for the sector.
 \item \code{embodied}: Footprint traced back to the sector.
@@ -75,7 +75,7 @@ x_vec <- c(100, 200)
 y_mat <- matrix(c(85, 195), ncol = 1)
 extensions <- c(50, 30)
 labels <- tibble::tibble(
-  area_code = c(1L, 1L),
+  polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
   item_cbs_code = c(1L, 2L)
 )
 fp <- compute_footprint(

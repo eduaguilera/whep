@@ -10,12 +10,11 @@
 #'
 #' The `extension` table is the output of any `build_*_extension()` builder,
 #' such as [build_grassland_land_extension()] or
-#' [build_livestock_ghg_extension()]: rows keyed by `year`, `area_code` and
+#' [build_livestock_ghg_extension()]: rows keyed by `year`, `polity_code` and
 #' `item_cbs_code`, with the pressure magnitude in `value_col`.
 #'
 #' @param extension Long-format extension tibble with columns `year`,
-#'   `area_code` (or `polity_code`), `item_cbs_code` and the column named by
-#'   `value_col`.
+#'   `polity_code`, `item_cbs_code` and the column named by `value_col`.
 #' @param years Years to compute. Defaults to the distinct years present in
 #'   `extension`. Ignored when `io` is supplied.
 #' @param io Optional pre-built [build_io_model()] result (a tibble with one
@@ -45,14 +44,17 @@
 #'   Y = list(matrix(c(85, 195), ncol = 1)),
 #'   labels = list(tibble::tibble(
 #'     index = 1:2,
-#'     area_code = c(1L, 1L),
+#'     polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
 #'     item_cbs_code = c(1L, 2L)
 #'   )),
-#'   fd_labels = list(tibble::tibble(area_code = 1L, fd_col = "food"))
+#'   fd_labels = list(tibble::tibble(
+#'     polity_code = "ARM-1991-2025",
+#'     fd_col = "food"
+#'   ))
 #' )
 #' extension <- tibble::tibble(
 #'   year = 2000L,
-#'   area_code = 1L,
+#'   polity_code = "ARM-1991-2025",
 #'   item_cbs_code = c(1L, 2L),
 #'   impact_u = c(50, 30)
 #' )
@@ -70,6 +72,7 @@ build_footprint <- function(
   if (!rlang::is_bool(project_fabio)) {
     cli::cli_abort("{.arg project_fabio} must be `TRUE` or `FALSE`.")
   }
+  extension <- .ext_enter_polity(extension)
   .check_extension_table(extension, value_col)
   extension <- .ensure_polity_key(extension)
   check_inputs_supplied(
@@ -225,12 +228,12 @@ build_footprint <- function(
 #' that [compute_footprint()] expects, ordered to match a single year's
 #' `labels` from [build_io_model()]. Sectors absent from the extension are
 #' filled with zero, and extension rows outside the model are dropped. Rows
-#' sharing an `(area_code, item_cbs_code)` are summed.
+#' sharing a `(polity_code, item_cbs_code)` are summed.
 #'
-#' @param extension Long-format extension tibble with `year`, `area_code` (or
-#'   `polity_code`), `item_cbs_code` and the column named by `value_col`.
+#' @param extension Long-format extension tibble with `year`, `polity_code`,
+#'   `item_cbs_code` and the column named by `value_col`.
 #' @param labels One year's `labels` tibble from [build_io_model()], with
-#'   `area_code` (or `polity_code`), `item_cbs_code` and `index` columns.
+#'   `polity_code`, `item_cbs_code` and `index` columns.
 #' @param year Year to select from `extension`.
 #' @param value_col Name of the extension magnitude column, `"impact_u"` by
 #'   default.
@@ -243,17 +246,18 @@ build_footprint <- function(
 #' @examples
 #' extension <- tibble::tibble(
 #'   year = 2000L,
-#'   area_code = 1L,
+#'   polity_code = "ARM-1991-2025",
 #'   item_cbs_code = 10L,
 #'   impact_u = 5
 #' )
 #' labels <- tibble::tibble(
 #'   index = 1:2,
-#'   area_code = c(1L, 1L),
+#'   polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
 #'   item_cbs_code = c(10L, 20L)
 #' )
 #' align_extension(extension, labels, 2000L)
 align_extension <- function(extension, labels, year, value_col = "impact_u") {
+  extension <- .ext_enter_polity(extension)
   .check_extension_table(extension, value_col)
   extension <- .ensure_polity_key(extension)
   labels <- .normalize_align_labels(labels, year)
@@ -283,47 +287,52 @@ align_extension <- function(extension, labels, year, value_col = "impact_u") {
   as.numeric(vals)
 }
 
-.normalize_align_labels <- function(labels, year) {
-  key_col <- if (
-    is.data.frame(labels) && rlang::has_name(labels, "polity_code")
+# Temporary Boundary-1 entry shim for un-migrated area_code callers
+# (e.g. R/sjos_n_footprint.R, tests/testthat/test_sjos_n_footprint.R).
+.ext_enter_polity <- function(extension) {
+  if (
+    is.data.frame(extension) &&
+      !rlang::has_name(extension, "polity_code") &&
+      rlang::has_name(extension, "area_code") &&
+      rlang::has_name(extension, "year")
   ) {
-    "polity_code"
-  } else {
-    "area_code"
+    return(.ensure_polity_key(extension))
   }
-  label_cols <- c(key_col, "item_cbs_code", "index")
-  assert_table_schema(labels, .seam_schema(labels, label_cols), "labels")
-  if (identical(key_col, "polity_code")) {
-    return(.ensure_polity_key(labels))
+  extension
+}
+
+.normalize_align_labels <- function(labels, year) {
+  if (
+    is.data.frame(labels) &&
+      !rlang::has_name(labels, "polity_code") &&
+      rlang::has_name(labels, "area_code")
+  ) {
+    labels <- labels |>
+      dplyr::mutate(year = as.integer(.env$year)) |>
+      .ensure_polity_key()
   }
-  labels |>
-    dplyr::mutate(year = as.integer(.env$year)) |>
-    .ensure_polity_key()
+  assert_table_schema(
+    labels,
+    .seam_schema(labels, c("polity_code", "item_cbs_code", "index")),
+    "labels"
+  )
+  .ensure_polity_key(labels)
 }
 
 # Seam schema for an extension table (whep#181). A row with a NA `year`,
-# `polity_code`/`area_code` or `item_cbs_code` matches no sector label, so
+# `polity_code` or `item_cbs_code` matches no sector label, so
 # `align_extension()` used to drop it, and its magnitude, without a word. The
 # keys must therefore be complete. A NA *magnitude* is a different question --
 # whether an absent value may count as zero -- and belongs to whep#1034, so it
 # is not judged here.
 .check_extension_table <- function(extension, value_col) {
-  key_col <- if (
-    is.data.frame(extension) && rlang::has_name(extension, "polity_code")
-  ) {
-    "polity_code"
-  } else {
-    "area_code"
-  }
-  keys <- c("year", key_col, "item_cbs_code")
+  keys <- c("year", "polity_code", "item_cbs_code")
   assert_table_schema(
     extension,
     .seam_schema(extension, c(keys, value_col), keys),
     "extension"
   )
-  if (identical(key_col, "polity_code")) {
-    .ensure_polity_key(extension)
-  }
+  .ensure_polity_key(extension)
   invisible(NULL)
 }
 
