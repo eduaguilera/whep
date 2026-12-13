@@ -943,18 +943,51 @@ build_crop_residues <- function(
 # HANPP in West Europe, and which share their pair with Italy, Spain and
 # Portugal.
 .residue_wirsenius_region <- function(region_hanpp, region_un_sub) {
-  overrides <- whep::whep_coef_table("residue_feed_regions") |>
-    dplyr::select("region_hanpp", "region_un_sub", "region_wirsenius")
-  # A NA sub-region is a key here (the USSR row), and dplyr joins NA to NA.
-  tibble::tibble(region_hanpp, region_un_sub) |>
-    dplyr::left_join(overrides, by = c("region_hanpp", "region_un_sub")) |>
-    dplyr::mutate(
-      region_wirsenius = dplyr::coalesce(
-        .data$region_wirsenius,
-        .data$region_hanpp
-      )
-    ) |>
-    dplyr::pull("region_wirsenius")
+  rh <- as.character(region_hanpp)
+  rs <- as.character(region_un_sub)
+  n_h <- length(rh)
+  n_s <- length(rs)
+  if (n_h == 0L || n_s == 0L) {
+    return(character(0L))
+  }
+  if (n_h == 1L && n_s > 1L) {
+    rh <- rep.int(rh, n_s)
+  } else if (n_s == 1L && n_h > 1L) {
+    rs <- rep.int(rs, n_h)
+  }
+  overrides <- whep::whep_coef_table("residue_feed_regions")
+  ov_h <- as.character(overrides$region_hanpp)
+  ov_s <- as.character(overrides$region_un_sub)
+  ov_w <- as.character(overrides$region_wirsenius)
+  if (length(ov_h) == 0L) {
+    return(rh)
+  }
+  # A NA sub-region is a key here (the USSR row), and chmatch matches NA to NA.
+  u_h <- unique(ov_h)
+  u_s <- unique(ov_s)
+  n_uh <- length(u_h)
+  ov_mat <- rep.int(NA_character_, n_uh * length(u_s))
+  ov_idx <- data.table::chmatch(ov_h, u_h) +
+    (data.table::chmatch(ov_s, u_s) - 1L) * n_uh
+  ov_mat[ov_idx] <- ov_w
+
+  h_idx <- data.table::chmatch(rh, u_h)
+  hit <- which(!is.na(h_idx))
+  if (length(hit) == 0L) {
+    return(rh)
+  }
+  s_idx <- data.table::chmatch(rs[hit], u_s)
+  ok <- !is.na(s_idx)
+  if (!any(ok)) {
+    return(rh)
+  }
+  hit_ok <- hit[ok]
+  ov_val <- ov_mat[h_idx[hit_ok] + (s_idx[ok] - 1L) * n_uh]
+  rep_mask <- !is.na(ov_val)
+  if (any(rep_mask)) {
+    rh[hit_ok[rep_mask]] <- ov_val[rep_mask]
+  }
+  rh
 }
 
 # Residue from the pin's own production and harvested area, through

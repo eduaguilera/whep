@@ -588,3 +588,54 @@ test_that("calculate_residue_destinies matches across polity_code, reporting_pol
   testthat::expect_equal(out_na$residue_soil_dm_t, 50)
   testthat::expect_false(out_na$residue_recovery_matched)
 })
+
+test_that("calculate_residue_destinies handles empty frames and multi-row mixed inputs cleanly", {
+  empty_reg <- whep::calculate_residue_destinies(tibble::tibble(
+    item_prod_code = character(),
+    residue_dm_t = double(),
+    region_krausmann = character(),
+    region_un_sub = character()
+  ))
+  testthat::expect_identical(nrow(empty_reg), 0L)
+  testthat::expect_true(is.null(attr(empty_reg, ".internal.selfref")))
+  testthat::expect_identical(typeof(empty_reg$residue_feed_dm_t), "double")
+  testthat::expect_identical(
+    typeof(empty_reg$residue_recovery_matched),
+    "logical"
+  )
+  testthat::expect_identical(
+    typeof(empty_reg$method_residue_feed),
+    "character"
+  )
+
+  # Mixed cereal, pulse (legacy feed fallback), USSR NA sub-region override,
+  # and unmatched region conserve mass on every row without losing attributes.
+  mixed <- tibble::tribble(
+    ~item_prod_code, ~residue_dm_t, ~region_krausmann,       ~region_un_sub,
+    "15",            100,           "Western Europe",        "Western Europe",
+    "176",           200,           "Eastern Asia",          "Eastern Asia",
+    "15",            300,           "South and Central Asia", NA_character_,
+    "15",            50,            "Nowhere",               "Nowhere"
+  )
+  out <- suppressWarnings(whep::calculate_residue_destinies(mixed))
+  testthat::expect_true(is.null(attr(out, ".internal.selfref")))
+  testthat::expect_equal(
+    out$residue_feed_dm_t +
+      out$residue_bedding_dm_t +
+      out$residue_burn_dm_t +
+      out$residue_soil_dm_t,
+    mixed$residue_dm_t
+  )
+  testthat::expect_identical(
+    out$region_krausmann,
+    c("West Europe", "East Asia", "East Europe", "Nowhere")
+  )
+  testthat::expect_identical(
+    out$method_residue_feed,
+    c("wirsenius", "legacy", "wirsenius", "legacy")
+  )
+  testthat::expect_identical(
+    out$residue_recovery_matched,
+    c(TRUE, TRUE, TRUE, FALSE)
+  )
+})
