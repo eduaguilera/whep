@@ -919,3 +919,55 @@ testthat::test_that("wide CBS and supply-use balance run natively on polity_code
     dplyr::arrange(wide_area, .data$item_cbs_code)[num_cols]
   )
 })
+
+testthat::test_that(".pivot_cbs_wide handles empty, NA stock_variation, and triple duplicates", {
+  empty <- tibble::tibble(
+    year = integer(),
+    area_code = integer(),
+    item_cbs_code = integer(),
+    element = character(),
+    value = numeric()
+  )
+  out_empty <- whep:::.pivot_cbs_wide(empty)
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_identical(
+    names(out_empty),
+    c(
+      "year",
+      "area_code",
+      "item_cbs_code",
+      "stock_addition",
+      "stock_withdrawal"
+    )
+  )
+  testthat::expect_null(attr(out_empty, ".internal.selfref"))
+
+  with_na <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~element,          ~value,
+    2000L, 1L,         2511L,          "production",      10,
+    2000L, 1L,         2511L,          "stock_variation", NA_real_,
+    2000L, 1L,         2513L,          "production",      20,
+    2000L, 1L,         2513L,          "stock_variation", -5
+  )
+  out_na <- whep:::.pivot_cbs_wide(with_na)
+  testthat::expect_true(is.na(out_na$stock_addition[
+    out_na$item_cbs_code == 2511L
+  ]))
+  testthat::expect_equal(
+    out_na$stock_withdrawal[out_na$item_cbs_code == 2513L],
+    5
+  )
+  testthat::expect_null(attr(out_na, ".internal.selfref"))
+
+  triple <- tibble::tibble(
+    year = c(2000L, 2000L, 2000L),
+    area_code = c(1L, 1L, 1L),
+    item_cbs_code = c(2511L, 2511L, 2511L),
+    element = c("production", "production", "production"),
+    value = c(1, 2, 3)
+  )
+  testthat::expect_error(
+    whep:::.pivot_cbs_wide(triple),
+    "found 1 duplicate"
+  )
+})
