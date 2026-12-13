@@ -2538,6 +2538,67 @@ testthat::test_that("polity_code standalone manure and stranded reallocation con
   )
 })
 
+testthat::test_that("build_n_inputs accepts data.table inputs when livestock_intake is NULL", {
+  # Regression test for WHEP_NBD_SKIP_HEAVY=1: get_primary_production(years=)
+  # returns a data.table via .filter_years(), which previously reached
+  # .crop_component_targets() -> ensure_columns() and aborted with
+  # "`data` must be a tibble." when livestock_intake and carbon_balance were
+  # skipped (NULL).
+  pol_data <- .nbi_polity_full_data()
+  pol_data$livestock_intake <- NULL
+  pol_data$carbon_balance <- NULL
+  pol_data$primary_prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit, ~value,
+    2010L, "AUS-1901-2025", 15L,             2511L,          "ha",  700,
+    2010L, "AUS-1901-2025", 27L,             2807L,          "ha",  300
+  )
+
+  ref <- suppressMessages(
+    whep::build_n_inputs(years = 2010L, resolution = "grid", data = pol_data)
+  )
+
+  dt_data <- pol_data
+  dt_data$primary_prod <- data.table::as.data.table(pol_data$primary_prod)
+  dt_data$ag_land_support <- data.table::as.data.table(pol_data$ag_land_support)
+  dt_data$fertilizer <- data.table::as.data.table(pol_data$fertilizer)
+  dt_data$bnf_input <- data.table::as.data.table(pol_data$bnf_input)
+  dt_data$npp_n_input <- data.table::as.data.table(pol_data$npp_n_input)
+
+  got <- suppressMessages(
+    whep::build_n_inputs(years = 2010L, resolution = "grid", data = dt_data)
+  )
+
+  testthat::expect_s3_class(got, "tbl_df")
+  testthat::expect_null(attr(got, ".internal.selfref"))
+  testthat::expect_false(any(
+    got$fert_type %in% c("excreta", "manure_solid", "manure_liquid")
+  ))
+  testthat::expect_true("synthetic" %in% got$fert_type)
+  testthat::expect_equal(got, ref, tolerance = 1e-12)
+
+  # Also verify .ni_land_support strips .internal.selfref and handles empty,
+  # mixed-case, and duplicate rows identically.
+  dup_support <- dplyr::bind_rows(
+    pol_data$ag_land_support,
+    dplyr::mutate(pol_data$ag_land_support[1L, ], land_use = "CROPLAND"),
+    dplyr::mutate(pol_data$ag_land_support[1L, ], area_ha = 0)
+  )
+  ls_out <- whep:::.ni_land_support(list(ag_land_support = dup_support))
+  testthat::expect_s3_class(ls_out, "tbl_df")
+  testthat::expect_null(attr(ls_out, ".internal.selfref"))
+  testthat::expect_equal(
+    ls_out$area_ha[ls_out$item_cbs_code == 2511L],
+    1400,
+    tolerance = 1e-12
+  )
+
+  empty_ls <- whep:::.ni_land_support(list(
+    ag_land_support = pol_data$ag_land_support[0L, ]
+  ))
+  testthat::expect_s3_class(empty_ls, "tbl_df")
+  testthat::expect_equal(nrow(empty_ls), 0L)
+})
+
 # Runs last: every fixture the tests above shared must still be exactly what
 # a fresh build produces, so no test's edits leaked into another's input.
 testthat::test_that("the shared input fixtures were never mutated", {

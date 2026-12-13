@@ -836,3 +836,95 @@ test_that("redistribute_feed grass_availability accepts polity_code and reportin
     tolerance = 1e-12
   )
 })
+
+test_that("vectorized priority pool preserves rank priority across multi-group and single-group regimes", {
+  # Two territories (max_pos > n_g: 4 supply items in 2 groups) with multiple
+  # demand quality ranks and tied supply quantities.
+  d <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "T1", "T1", "cattle_a", NA_integer_, NA_character_, "low_quality", 60, TRUE,
+    2010L, "T1", "T1", "cattle_b", NA_integer_, NA_character_, "residues",    40, TRUE,
+    2010L, "T1", "T1", "cattle_c", NA_integer_, NA_character_, "grass",      100, TRUE,
+    2010L, "T2", "T2", "cattle_a", NA_integer_, NA_character_, "low_quality", 30, TRUE,
+    2010L, "T2", "T2", "cattle_b", NA_integer_, NA_character_, "grass",       70, TRUE
+  )
+  # Supply has only high_quality items so levels 1-3 leave all demand unmet and
+  # Level 5 priority pool allocates strictly in demand rank order:
+  # low_quality (rank 2) -> residues (rank 3) -> grass (rank 4).
+  a <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "T1", NA_character_, 2511L, "cereals", "high_quality", 50, "national",
+    2010L, "T1", NA_character_, 2513L, "cereals", "high_quality", 50, "national",
+    2010L, "T1", NA_character_, 2514L, "cereals", "high_quality", 20, "national",
+    2010L, "T1", NA_character_, 2515L, "cereals", "high_quality", 10, "national",
+    2010L, "T2", NA_character_, 2511L, "cereals", "high_quality", 50, "national"
+  )
+  out <- whep::redistribute_feed(
+    d,
+    a,
+    options = list(distribute_surplus = FALSE)
+  )
+  pool <- dplyr::filter(out, .data$hierarchy_level == "5_all_substitute")
+
+  # T1 total supply = 130: fills low_quality (60) + residues (40) completely,
+  # and gives remaining 30 to grass (the other 70 goes to grassland sink).
+  t1_pool <- dplyr::filter(pool, .data$territory == "T1")
+  expect_equal(
+    sum(t1_pool$intake_dm_t[t1_pool$livestock_category == "cattle_a"]),
+    60,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sum(t1_pool$intake_dm_t[t1_pool$livestock_category == "cattle_b"]),
+    40,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sum(t1_pool$intake_dm_t[t1_pool$livestock_category == "cattle_c"]),
+    30,
+    tolerance = 1e-12
+  )
+
+  # T2 total supply = 50: fills low_quality (30) completely and gives 20 to grass.
+  t2_pool <- dplyr::filter(pool, .data$territory == "T2")
+  expect_equal(
+    sum(t2_pool$intake_dm_t[t2_pool$livestock_category == "cattle_a"]),
+    30,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sum(t2_pool$intake_dm_t[t2_pool$livestock_category == "cattle_b"]),
+    20,
+    tolerance = 1e-12
+  )
+
+  # Multi-group regime (n_g > max_pos): 5 territories x 2 items each.
+  d_many <- purrr::map_dfr(paste0("G", 1:5), function(g) {
+    dplyr::mutate(d[1:3, ], territory = g, sub_territory = g)
+  })
+  a_many <- purrr::map_dfr(paste0("G", 1:5), function(g) {
+    dplyr::mutate(a[1:2, ], territory = g)
+  })
+  out_many <- whep::redistribute_feed(
+    d_many,
+    a_many,
+    options = list(distribute_surplus = FALSE)
+  )
+  pool_many <- dplyr::filter(
+    out_many,
+    .data$hierarchy_level == "5_all_substitute"
+  )
+  expect_equal(sum(pool_many$intake_dm_t), 5 * 100, tolerance = 1e-12)
+  expect_equal(
+    sum(pool_many$intake_dm_t[pool_many$livestock_category == "cattle_a"]),
+    5 * 60,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sum(pool_many$intake_dm_t[pool_many$livestock_category == "cattle_b"]),
+    5 * 40,
+    tolerance = 1e-12
+  )
+})

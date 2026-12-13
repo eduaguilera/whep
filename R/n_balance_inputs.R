@@ -397,6 +397,7 @@ build_n_inputs <- function(
     )
   }
   .crop_alloc_check_years(years)
+  data <- .ni_as_tibble_inputs(data)
   .crop_alloc_table_years(data$primary_prod)
   .crop_alloc_refuse_patterns(data, "build_n_inputs")
   data$.n_input_resolution <- resolution
@@ -780,14 +781,50 @@ build_n_inputs <- function(
 # (R/crop_allocation.R, whep#1002): the allocation itself when the caller
 # built it once, else what it is built from.
 .ni_allocation_data <- function(data) {
+  primary_prod <- data$primary_prod
+  if (is.data.frame(primary_prod)) {
+    primary_prod <- .ni_as_tibble(primary_prod)
+  }
   list(
     crop_allocation = data$crop_allocation,
     gridded_crops = data$gridded_crops,
     engine_inputs = data$engine_inputs,
     fodder_patterns = data$fodder_patterns,
-    primary_prod = data$primary_prod,
+    primary_prod = primary_prod,
     component_policy = data$component_policy
   )
+}
+
+.ni_as_tibble <- function(x) {
+  if (tibble::is_tibble(x) && is.null(attr(x, ".internal.selfref"))) {
+    return(x)
+  }
+  out <- if (data.table::is.data.table(x)) {
+    tibble::as_tibble(as.data.frame(x))
+  } else {
+    tibble::as_tibble(x)
+  }
+  attr(out, ".internal.selfref") <- NULL
+  out
+}
+
+.ni_as_tibble_inputs <- function(data) {
+  if (!is.list(data) || length(data) == 0L) {
+    return(data)
+  }
+  for (nm in names(data)) {
+    val <- data[[nm]]
+    if (is.data.frame(val)) {
+      data[[nm]] <- .ni_as_tibble(val)
+    }
+  }
+  data
+}
+
+.ni_dt_to_tibble <- function(dt) {
+  data.table::setDF(dt)
+  attr(dt, ".internal.selfref") <- NULL
+  tibble::as_tibble(dt)
 }
 
 .ni_resolve <- function(x, resolution) {
@@ -1552,40 +1589,47 @@ build_n_inputs <- function(
     ))
   }
   geo_key <- .spatial_geo_key(deposition)
-  deposition |>
-    dplyr::mutate(
-      in_scope_n_t = dplyr::if_else(in_scope, .data$deposition_n_t, 0)
-    ) |>
-    dplyr::summarise(
-      # `rate_spread` FIRST. A later expression in dplyr::summarise() sees the
-      # earlier results, so computing it after a `deposition_kgn_ha` summary
-      # would measure the spread of a scalar and be 0 by construction -- a
-      # guard that reads as if it fires and never can.
-      rate_spread = max(.data$deposition_kgn_ha) -
-        min(.data$deposition_kgn_ha),
-      deposition_kgn_ha = max(.data$deposition_kgn_ha),
-      scope_n_t = sum(.data$in_scope_n_t),
-      total_n_t = sum(.data$deposition_n_t),
-      # `method_deposition` is a grouping key, not a summary. It is one value
-      # per cell-year by construction -- .nd_combine_source() aborts when NHx
-      # and NOy disagree -- so grouping on it cannot split a polycell here;
-      # were that ever to change, the many-to-one join in
-      # .n_inputs_deposition() refuses the duplicate rather than charging the
-      # cell's hectares twice.
-      .by = dplyr::all_of(c("lon", "lat", geo_key, "year", "method_deposition"))
-    ) |>
-    .ni_check_one_rate() |>
-    dplyr::mutate(
-      # A cell that received no deposition has 0/0 categories. Its rate is 0
-      # too, so the charge is 0 whatever this fraction is; NaN would poison
-      # every sum downstream instead.
-      scope_frac = dplyr::if_else(
-        .data$total_n_t != 0,
-        .data$scope_n_t / .data$total_n_t,
-        0
-      )
-    ) |>
-    .ni_deposition_scope_cols()
+  cols <- list(
+    lon = deposition$lon,
+    lat = deposition$lat,
+    geo = deposition[[geo_key]],
+    year = deposition$year,
+    method_deposition = deposition$method_deposition,
+    deposition_kgn_ha = deposition$deposition_kgn_ha,
+    value = data.table::fifelse(in_scope, deposition$deposition_n_t, 0),
+    area_ha = deposition$deposition_n_t
+  )
+  names(cols)[[3L]] <- geo_key
+  dt <- data.table::setDT(cols)
+  agg <- if (geo_key == "polity_code") {
+    dt[,
+      .(
+        deposition_kgn_ha = max(deposition_kgn_ha),
+        min_rate = min(deposition_kgn_ha),
+        scope_n_t = sum(value),
+        total_n_t = sum(area_ha)
+      ),
+      by = c("lon", "lat", "polity_code", "year", "method_deposition")
+    ]
+  } else {
+    dt[,
+      .(
+        deposition_kgn_ha = max(deposition_kgn_ha),
+        min_rate = min(deposition_kgn_ha),
+        scope_n_t = sum(value),
+        total_n_t = sum(area_ha)
+      ),
+      by = c("lon", "lat", "area_code", "year", "method_deposition")
+    ]
+  }
+  agg$rate_spread <- agg$deposition_kgn_ha - agg$min_rate
+  agg <- .ni_check_one_rate(.ni_dt_to_tibble(agg))
+  agg$scope_frac <- data.table::fifelse(
+    agg$total_n_t != 0,
+    agg$scope_n_t / agg$total_n_t,
+    0
+  )
+  .ni_deposition_scope_cols(agg)
 }
 
 .ni_deposition_scope_cols <- function(x) {
@@ -1745,45 +1789,81 @@ build_n_inputs <- function(
     ),
     "ag_land_support"
   )
-  out <- support |>
-    dplyr::mutate(
-      land_use = stringr::str_to_lower(.data$land_use),
-      item_cbs_code = as.integer(.data$item_cbs_code)
-    )
-  invalid_land <- setdiff(unique(out$land_use), c("cropland", "grassland"))
+  raw_lu <- support$land_use
+  u_lu <- unique(raw_lu)
+  lu <- if (is.character(raw_lu) && all(u_lu %in% c("cropland", "grassland"))) {
+    raw_lu
+  } else {
+    stringr::str_to_lower(raw_lu)
+  }
+  ic <- if (is.integer(support$item_cbs_code)) {
+    support$item_cbs_code
+  } else {
+    as.integer(support$item_cbs_code)
+  }
+  invalid_land <- setdiff(unique(lu), c("cropland", "grassland"))
   if (length(invalid_land) > 0L) {
     cli::cli_abort(c(
       "{.field ag_land_support$land_use} is agricultural support only.",
       i = "Unexpected value{?s}: {.val {invalid_land}}."
     ))
   }
-  invalid_grass <- dplyr::filter(
-    out,
-    .data$land_use == "grassland",
-    .data$item_cbs_code != 3000L
-  )
-  if (nrow(invalid_grass) > 0L) {
+  if (any(lu == "grassland" & !is.na(ic) & ic != 3000L)) {
     cli::cli_abort(
       "Grassland support must use {.field item_cbs_code = 3000}."
     )
   }
-  out |>
-    dplyr::filter(
-      is.finite(.data$area_ha),
-      .data$area_ha > 0,
-      !is.na(.data$item_cbs_code)
-    ) |>
-    dplyr::summarise(
-      area_ha = sum(.data$area_ha),
-      .by = dplyr::all_of(c(
-        "lon",
-        "lat",
-        geo_key,
-        "item_cbs_code",
-        "year",
-        "land_use"
-      ))
+  area <- support$area_ha
+  keep <- is.finite(area) & area > 0 & !is.na(ic)
+  if (!any(keep)) {
+    empty_cols <- list(
+      lon = support$lon[0L],
+      lat = support$lat[0L],
+      geo = support[[geo_key]][0L],
+      item_cbs_code = integer(),
+      year = support$year[0L],
+      land_use = character(),
+      area_ha = double()
     )
+    names(empty_cols)[[3L]] <- geo_key
+    return(tibble::as_tibble(empty_cols))
+  }
+  cols <- if (all(keep)) {
+    list(
+      lon = support$lon,
+      lat = support$lat,
+      geo = support[[geo_key]],
+      item_cbs_code = ic,
+      year = support$year,
+      land_use = lu,
+      area_ha = area
+    )
+  } else {
+    idx <- which(keep)
+    list(
+      lon = support$lon[idx],
+      lat = support$lat[idx],
+      geo = support[[geo_key]][idx],
+      item_cbs_code = ic[idx],
+      year = support$year[idx],
+      land_use = lu[idx],
+      area_ha = area[idx]
+    )
+  }
+  names(cols)[[3L]] <- geo_key
+  dt <- data.table::setDT(cols)
+  agg <- if (geo_key == "polity_code") {
+    dt[,
+      .(area_ha = sum(area_ha)),
+      by = c("lon", "lat", "polity_code", "item_cbs_code", "year", "land_use")
+    ]
+  } else {
+    dt[,
+      .(area_ha = sum(area_ha)),
+      by = c("lon", "lat", "area_code", "item_cbs_code", "year", "land_use")
+    ]
+  }
+  .ni_dt_to_tibble(agg)
 }
 
 # `.source_row` numbers each non-item row so its mass is split across the
@@ -1859,12 +1939,23 @@ build_n_inputs <- function(
 # own cell-year for the normal path, the row's polity-year when a stranded row
 # is reallocated.
 .ni_spread_over_support <- function(sourced, cropland, by) {
-  sourced |>
-    dplyr::inner_join(cropland, by = by, relationship = "many-to-many") |>
-    dplyr::mutate(
-      n_input_t = .data$n_input_t * .data$area_ha / sum(.data$area_ha),
-      .by = ".source_row"
-    )
+  joined <- dplyr::inner_join(
+    sourced,
+    cropland,
+    by = by,
+    relationship = "many-to-many"
+  )
+  if (nrow(joined) == 0L) {
+    return(joined)
+  }
+  dt <- data.table::setDT(list(
+    .rf_id = joined$.source_row,
+    area_ha = joined$area_ha
+  ))
+  tot <- dt[, .(area_ha = sum(area_ha)), by = ".rf_id"]
+  denom <- tot$area_ha[match(joined$.source_row, tot$.rf_id)]
+  joined$n_input_t <- joined$n_input_t * joined$area_ha / denom
+  joined
 }
 
 # Which land the non-item nitrogen is spread over. "cropland_area" is the
