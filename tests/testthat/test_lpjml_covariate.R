@@ -145,3 +145,33 @@ testthat::test_that("covariate factory can read pinned spatialization inputs", {
   testthat::expect_gt(values[[1]], 0)
   testthat::expect_gt(values[[2]], values[[1]])
 })
+
+testthat::test_that("LPJmL covariate checks sf via rlang::check_installed", {
+  tmp <- withr::local_tempdir()
+  .write_lpjml_covariate_inputs(tmp)
+  record <- new.env(parent = emptyenv())
+  testthat::local_mocked_bindings(
+    check_installed = function(pkg, ...) {
+      record$pkg <- pkg
+      cli::cli_abort("Stub guard.", class = "whep_test_stub_guard")
+    },
+    .package = "rlang"
+  )
+
+  testthat::expect_error(
+    whep::make_lpjml_covariate(
+      input_dir = tmp,
+      years = 2000L,
+      weighting = "total_cropland"
+    ),
+    class = "whep_test_stub_guard"
+  )
+  testthat::expect_equal(record$pkg, "sf")
+
+  record$pkg <- NULL
+  testthat::expect_error(
+    whep:::.lpjml_eval_covariate(NULL, 2000L, NULL, NULL, 2000L),
+    class = "whep_test_stub_guard"
+  )
+  testthat::expect_equal(record$pkg, "sf")
+})

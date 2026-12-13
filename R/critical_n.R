@@ -749,6 +749,10 @@ build_critical_n_binding <- function(
 # of having to arrange for `archive` to be the extractor .critn_extract()
 # happens to pick.
 .critn_extract_archive <- function(archive, exdir) {
+  rlang::check_installed(
+    "archive",
+    "to extract the critical-nitrogen .7z archive."
+  )
   archive::archive_extract(archive, dir = exdir)
   invisible(exdir)
 }
@@ -810,17 +814,18 @@ build_critical_n_binding <- function(
     dplyr::select("cell_id", "image_region")
 }
 
+.critn_read_source_area <- function(root, file) {
+  .read_esri_asc(file.path(root, "Input_files", file)) |>
+    .nbx_add_cell_key("deposited source-area raster") |>
+    dplyr::transmute(cell_id = .data$cell_id, source_area_ha = .data$value)
+}
+
 .critical_n_source_area <- function(root, land_use) {
-  read_area <- function(file) {
-    .read_esri_asc(file.path(root, "Input_files", file)) |>
-      .nbx_add_cell_key("deposited source-area raster") |>
-      dplyr::transmute(cell_id = .data$cell_id, source_area_ha = .data$value)
-  }
-  crop <- read_area("a_crop.asc")
+  crop <- .critn_read_source_area(root, "a_crop.asc")
   if (land_use == "ara") {
     return(crop)
   }
-  grass <- read_area("a_gr_int.asc")
+  grass <- .critn_read_source_area(root, "a_gr_int.asc")
   if (land_use == "igl") {
     return(grass)
   }

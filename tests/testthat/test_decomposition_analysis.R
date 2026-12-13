@@ -826,3 +826,52 @@ test_that("decomposition panels check their plotting packages up front", {
       expect_equal(record$pkg, c("ggplot2", "patchwork"))
     })
 })
+
+test_that("decomposition ggplot helpers check ggplot2 up front", {
+  calls <- list(
+    plot_loss_decomp = function() whep::plot_loss_decomp(),
+    plot_loss_decomp_yearly = function() whep::plot_loss_decomp_yearly(),
+    plot_loss_decomp_rolling = function() whep::plot_loss_decomp_rolling(),
+    plot_loss_decomp_periods = function() whep::plot_loss_decomp_periods(),
+    plot_specialization_cov = function() whep::plot_specialization_cov(),
+    plot_crop_livestock_conn = function() whep::plot_crop_livestock_conn(),
+    plot_destiny_mix = function() whep::plot_destiny_mix(),
+    plot_compart_factor = function() whep::plot_compart_factor(),
+    plot_compart_factor_yearly = function() whep::plot_compart_factor_yearly(),
+    plot_compart_factor_roll = function() whep::plot_compart_factor_roll()
+  )
+  record <- new.env(parent = emptyenv())
+  local_mocked_bindings(
+    check_installed = function(pkg, ...) {
+      record$pkg <- pkg
+      cli::cli_abort("Stub guard.", class = "whep_test_stub_guard")
+    },
+    .package = "rlang"
+  )
+
+  calls |>
+    purrr::iwalk(\(call, name) {
+      record$pkg <- NULL
+      expect_error(call(), class = "whep_test_stub_guard")
+      expect_equal(record$pkg, "ggplot2")
+    })
+})
+
+test_that(".stacked_bar_range sums positive and negative stacks per frame", {
+  a <- tibble::tribble(
+    ~period, ~val,
+    "p1", 3000,
+    "p1", 2000,
+    "p1", -1500
+  )
+  b <- tibble::tribble(
+    ~period, ~val,
+    "p1", 1000,
+    "p1", -4000
+  )
+
+  expect_equal(
+    whep:::.stacked_bar_range(list(a, b), value_col = "val", x_col = "period"),
+    c(-4, 5)
+  )
+})
