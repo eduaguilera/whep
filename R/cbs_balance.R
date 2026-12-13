@@ -736,7 +736,22 @@
 
 # -- Final balance -------------------------------------------------------------
 
-.cbs_final_balance <- function(cbs_raw7, years, src_lookup = NULL) {
+.cbs_method_balance_choices <- function() {
+  c("legacy", "stone_byron_discrepancy", "stone_byron_exact")
+}
+
+.cbs_final_balance <- function(
+  cbs_raw7,
+  years,
+  src_lookup = NULL,
+  method_balance = .cbs_method_balance_choices(),
+  defer_balance = FALSE,
+  unc_lookup = NULL
+) {
+  method_balance <- rlang::arg_match(
+    method_balance,
+    .cbs_method_balance_choices()
+  )
   key_col <- .cbs_bal_key(cbs_raw7)
   merge_cols <- c("year", key_col, "item_cbs_code", "element")
   dt_in <- data.table::setDT(as.list(cbs_raw7))
@@ -770,11 +785,50 @@
     dt_in[yr_keep, keep_in, with = FALSE]
   }
 
-  cbs_wide <- .test_cbs(cbs_in)
-  cbs_wide <- .cbs_fix_final_balance(cbs_wide)
-  cbs_wide <- .test_cbs_score(cbs_wide, update_multi_type = FALSE)
-  cbs_wide <- .cbs_apply_default_destiny(cbs_wide)
+  if (identical(method_balance, "legacy")) {
+    cbs_wide <- .test_cbs(cbs_in)
+    cbs_wide <- .cbs_fix_final_balance(cbs_wide)
+    cbs_wide <- .test_cbs_score(cbs_wide, update_multi_type = FALSE)
+    cbs_wide <- .cbs_apply_default_destiny(cbs_wide)
 
+    return(.cbs_final_melt_src(
+      cbs_wide,
+      src_lookup,
+      merge_cols,
+      key_col,
+      dedup_src = dedup_src
+    ))
+  }
+
+  # Under Stone-Byron balancing, skip legacy export-clobbering and default-
+  # destiny overwriting so raw/calibrated provenance survives into the GLS
+  # solver. When build_commodity_balances() defers balancing until after
+  # .cbs_restore_accounts(), return the un-clobbered long table directly.
+  out <- .cbs_final_passthrough(
+    cbs_in = cbs_in,
+    src_lookup = src_lookup,
+    merge_cols = merge_cols,
+    key_col = key_col,
+    dedup_src = dedup_src
+  )
+  if (isTRUE(defer_balance)) {
+    return(out)
+  }
+  .cbs_reconcile_stone_byron(
+    out,
+    method_balance = method_balance,
+    unc_lookup = unc_lookup
+  )
+}
+
+.cbs_final_passthrough <- function(
+  cbs_in,
+  src_lookup,
+  merge_cols,
+  key_col,
+  dedup_src = FALSE
+) {
+  cbs_wide <- .test_cbs(cbs_in)
   .cbs_final_melt_src(
     cbs_wide,
     src_lookup,
@@ -782,6 +836,582 @@
     key_col,
     dedup_src = dedup_src
   )
+}
+
+.cbs_sb_key_col <- function(df) {
+  if (
+    rlang::has_name(df, "polity_code") &&
+      !anyNA(df[["polity_code"]]) &&
+      !rlang::has_name(df, "reporting_polity_code")
+  ) {
+    return("polity_code")
+  }
+  if (
+    rlang::has_name(df, "reporting_polity_code") &&
+      !anyNA(df[["reporting_polity_code"]])
+  ) {
+    return("reporting_polity_code")
+  }
+  if (rlang::has_name(df, "polity_code") && !anyNA(df[["polity_code"]])) {
+    return("polity_code")
+  }
+  if (rlang::has_name(df, "area_code")) {
+    return("area_code")
+  }
+  .cbs_bal_key(df)
+}
+
+.cbs_sb_elem_sd <- function(elem_dt, keys, unc_lookup = NULL) {
+  n <- nrow(elem_dt)
+  if (n == 0L) {
+    return(numeric(0))
+  }
+  val <- as.double(elem_dt[["value"]])
+  elem_chr <- as.character(elem_dt[["element"]])
+  defaults <- .rb_default_cbs_sd_rel()
+  elem_def <- unname(defaults[elem_chr])
+  elem_def[is.na(elem_def)] <- 0.25
+
+  src_chr <- if ("source" %in% names(elem_dt)) {
+    as.character(elem_dt[["source"]])
+  } else {
+    rep(NA_character_, n)
+  }
+  is_derived <- is.na(src_chr) |
+    src_chr %in%
+      c(
+        "Processed",
+        "Processed_round2",
+        "trade_balance_residual",
+        "trade_default_zero",
+        "WHEP_default_destiny",
+        "mean"
+      ) |
+    startsWith(src_chr, "historical_fill")
+  src_sd <- data.table::fifelse(is_derived, pmax(elem_def, 0.25), elem_def)
+
+  flg_sd <- rep(NA_real_, n)
+  if ("fao_flag" %in% names(elem_dt)) {
+    rel <- default_flag_reliability()
+    flg_chr <- as.character(elem_dt[["fao_flag"]])
+    matched <- as.numeric(rel[["obs_sd_log"]][match(
+      flg_chr,
+      as.character(rel[["flag"]])
+    )])
+    ok_flg <- is.finite(matched) & matched > 0
+    flg_sd[ok_flg] <- matched[ok_flg]
+  }
+  rel_sd <- data.table::fcoalesce(flg_sd, src_sd)
+
+  if (
+    !is.null(unc_lookup) &&
+      nrow(unc_lookup) > 0L &&
+      "value_sd_log" %in% names(unc_lookup)
+  ) {
+    key_col <- keys[[2L]]
+    ul <- data.table::as.data.table(unc_lookup)
+    ul_geo <- if (key_col %in% names(ul)) {
+      key_col
+    } else if ("polity_code" %in% names(ul)) {
+      "polity_code"
+    } else if ("reporting_polity_code" %in% names(ul)) {
+      "reporting_polity_code"
+    } else if ("area_code" %in% names(ul)) {
+      "area_code"
+    } else {
+      NULL
+    }
+    if (!is.null(ul_geo) && ul_geo %in% names(elem_dt)) {
+      join_k <- c("year", ul_geo, "item_cbs_code", "element")
+      if (all(join_k %in% names(ul)) && all(join_k %in% names(elem_dt))) {
+        ul_sub <- unique(
+          ul[
+            is.finite(as.double(ul[["value_sd_log"]])) &
+              as.double(ul[["value_sd_log"]]) > 0,
+            c(join_k, "value_sd_log"),
+            with = FALSE
+          ],
+          by = join_k
+        )
+        if (nrow(ul_sub) > 0L) {
+          hit <- ul_sub[
+            elem_dt[, join_k, with = FALSE],
+            on = join_k,
+            which = TRUE
+          ]
+          ok_u <- !is.na(hit)
+          if (any(ok_u)) {
+            rel_sd[ok_u] <- as.double(ul_sub[["value_sd_log"]][hit[ok_u]])
+          }
+        }
+      }
+    }
+  }
+
+  sd_val <- pmax(abs(val) * rel_sd, 1e-3)
+  sd_val[is.na(val)] <- NA_real_
+  sd_val
+}
+
+.cbs_seed_default_destiny <- function(wide_list, template, n_keys) {
+  dom_cols <- intersect(
+    c(
+      "food",
+      "feed",
+      "seed",
+      "processing",
+      "processing_primary",
+      "other_uses",
+      "losses",
+      "tourist_consumption"
+    ),
+    names(wide_list)
+  )
+  has_dom <- rep(FALSE, n_keys)
+  for (col in dom_cols) {
+    v <- wide_list[[col]]
+    has_dom <- has_dom | (!is.na(v) & v > 0)
+  }
+  prod_v <- if ("production" %in% names(wide_list)) {
+    data.table::fcoalesce(wide_list[["production"]], 0)
+  } else {
+    double(n_keys)
+  }
+  imp_v <- if ("import" %in% names(wide_list)) {
+    data.table::fcoalesce(wide_list[["import"]], 0)
+  } else {
+    double(n_keys)
+  }
+  exp_v <- if ("export" %in% names(wide_list)) {
+    data.table::fcoalesce(wide_list[["export"]], 0)
+  } else {
+    double(n_keys)
+  }
+  net_sup <- prod_v + imp_v - exp_v
+  need_seed <- which(!has_dom & net_sup > 0)
+  if (length(need_seed) == 0L) {
+    return(list(
+      wide_list = wide_list,
+      seeded_gid = integer(0),
+      seeded_elem = character(0)
+    ))
+  }
+
+  items_dd <- unique(
+    data.table::as.data.table(whep::items_full)[, .(
+      item_cbs_code,
+      default_destiny
+    )],
+    by = "item_cbs_code"
+  )
+  dd <- items_dd[["default_destiny"]][match(
+    as.integer(template[["item_cbs_code"]][need_seed]),
+    as.integer(items_dd[["item_cbs_code"]])
+  )]
+  targets <- c(
+    Feed = "feed",
+    Food = "food",
+    Other_uses = "other_uses",
+    Processing = "processing"
+  )
+  target_el <- unname(targets[dd])
+  valid <- !is.na(target_el)
+  if (!any(valid)) {
+    return(list(
+      wide_list = wide_list,
+      seeded_gid = integer(0),
+      seeded_elem = character(0)
+    ))
+  }
+
+  seeded_gid <- need_seed[valid]
+  seeded_elem <- target_el[valid]
+  for (el in unique(seeded_elem)) {
+    sel <- seeded_elem == el
+    gids <- seeded_gid[sel]
+    if (!el %in% names(wide_list)) {
+      wide_list[[el]] <- rep(NA_real_, n_keys)
+      wide_list[[paste0(el, "_sd")]] <- rep(NA_real_, n_keys)
+    }
+    vals <- net_sup[gids]
+    wide_list[[el]][gids] <- vals
+    wide_list[[paste0(el, "_sd")]][gids] <- pmax(vals * 0.25, 1e-3)
+  }
+
+  list(
+    wide_list = wide_list,
+    seeded_gid = seeded_gid,
+    seeded_elem = seeded_elem
+  )
+}
+
+.cbs_sb_pivot_inputs <- function(dt_all, keys, unc_lookup = NULL) {
+  reconcile_elems <- c(
+    "production",
+    "import",
+    "export",
+    "food",
+    "feed",
+    "seed",
+    "processing",
+    "processing_primary",
+    "other_uses",
+    "losses",
+    "tourist_consumption",
+    "stock_variation"
+  )
+  tmpl_cols <- setdiff(
+    names(dt_all),
+    c("element", "value", "source", "fao_flag", "method_balance")
+  )
+  template <- unique(dt_all[, tmpl_cols, with = FALSE], by = keys)
+  n_keys <- nrow(template)
+  key_tbl <- template[, keys, with = FALSE]
+
+  has_flag <- "fao_flag" %in% names(dt_all)
+  has_src <- "source" %in% names(dt_all)
+  elem_cols <- c(
+    keys,
+    "element",
+    "value",
+    if (has_src) "source",
+    if (has_flag) "fao_flag"
+  )
+  elem_dt <- dt_all[
+    dt_all[["element"]] %in% reconcile_elems,
+    elem_cols,
+    with = FALSE
+  ]
+
+  by_el <- c(keys, "element")
+  if (nrow(elem_dt) > 0L && anyDuplicated(elem_dt, by = by_el) > 0L) {
+    val_num <- as.double(elem_dt[["value"]])
+    v_ok <- as.integer(!is.na(val_num))
+    data.table::set(elem_dt, j = ".val_num", value = val_num)
+    data.table::set(elem_dt, j = ".v_ok", value = v_ok)
+    if (has_src && has_flag) {
+      elem_dt <- elem_dt[,
+        .(
+          value = sum(.val_num, na.rm = TRUE),
+          .v_ok = sum(.v_ok),
+          source = data.table::first(source),
+          fao_flag = .fold_fao_flag(fao_flag)
+        ),
+        by = by_el
+      ]
+    } else if (has_src) {
+      elem_dt <- elem_dt[,
+        .(
+          value = sum(.val_num, na.rm = TRUE),
+          .v_ok = sum(.v_ok),
+          source = data.table::first(source)
+        ),
+        by = by_el
+      ]
+    } else {
+      elem_dt <- elem_dt[,
+        .(value = sum(.val_num, na.rm = TRUE), .v_ok = sum(.v_ok)),
+        by = by_el
+      ]
+    }
+    elem_dt[elem_dt[[".v_ok"]] == 0L, value := NA_real_]
+    data.table::set(elem_dt, j = ".v_ok", value = NULL)
+  }
+
+  sd_val <- .cbs_sb_elem_sd(elem_dt, keys, unc_lookup = unc_lookup)
+  elem_gid <- if (nrow(elem_dt) > 0L) {
+    key_tbl[elem_dt[, keys, with = FALSE], on = keys, which = TRUE]
+  } else {
+    integer(0)
+  }
+
+  present_elems <- intersect(reconcile_elems, unique(elem_dt[["element"]]))
+  wide_list <- list()
+  for (el in present_elems) {
+    pos <- which(elem_dt[["element"]] == el)
+    v_col <- rep(NA_real_, n_keys)
+    s_col <- rep(NA_real_, n_keys)
+    v_col[elem_gid[pos]] <- as.double(elem_dt[["value"]][pos])
+    s_col[elem_gid[pos]] <- sd_val[pos]
+    wide_list[[el]] <- v_col
+    wide_list[[paste0(el, "_sd")]] <- s_col
+  }
+
+  seeded <- .cbs_seed_default_destiny(wide_list, template, n_keys)
+  wide_list <- seeded$wide_list
+  present_elems <- intersect(reconcile_elems, names(wide_list))
+
+  # Ensure reconcile_cbs_balances() always sees >= 1 supply and >= 1 use col.
+  if (!any(c("production", "import") %in% present_elems)) {
+    wide_list[["production"]] <- rep(NA_real_, n_keys)
+    wide_list[["production_sd"]] <- rep(NA_real_, n_keys)
+  }
+  use_check <- setdiff(reconcile_elems, c("production", "import"))
+  if (!any(use_check %in% present_elems)) {
+    wide_list[["food"]] <- rep(NA_real_, n_keys)
+    wide_list[["food_sd"]] <- rep(NA_real_, n_keys)
+  }
+
+  res_dt <- dt_all[dt_all[["element"]] == "residuals", elem_cols, with = FALSE]
+  if (nrow(res_dt) > 0L) {
+    res_gid <- key_tbl[res_dt[, keys, with = FALSE], on = keys, which = TRUE]
+    res_vec <- double(n_keys)
+    res_vals <- as.double(res_dt[["value"]])
+    ok_r <- !is.na(res_gid) & !is.na(res_vals)
+    if (any(ok_r)) {
+      res_vec[res_gid[ok_r]] <- res_vals[ok_r]
+    }
+    wide_list[["residuals"]] <- res_vec
+  }
+
+  list(
+    template = template,
+    elem_dt = elem_dt,
+    elem_gid = elem_gid,
+    res_dt = res_dt,
+    present_elems = present_elems,
+    wide_tbl = tibble::new_tibble(wide_list, nrow = n_keys),
+    seeded_gid = seeded$seeded_gid,
+    seeded_elem = seeded$seeded_elem,
+    has_src = has_src,
+    has_flag = has_flag
+  )
+}
+
+.cbs_sb_rebuild_long <- function(
+  piv,
+  rec,
+  keys,
+  method_balance,
+  emit_disc_all = FALSE
+) {
+  template <- piv$template
+  n_keys <- nrow(template)
+  elem_dt <- data.table::copy(piv$elem_dt)
+  elem_gid <- piv$elem_gid
+  has_src <- piv$has_src
+  has_flag <- piv$has_flag
+
+  if (nrow(elem_dt) > 0L) {
+    new_vals <- as.double(elem_dt[["value"]])
+    for (el in piv$present_elems) {
+      pos <- which(elem_dt[["element"]] == el)
+      if (length(pos) > 0L) {
+        new_vals[pos] <- rec[[el]][elem_gid[pos]]
+      }
+    }
+    data.table::set(elem_dt, j = "value", value = new_vals)
+  }
+
+  parts <- list(elem_dt)
+
+  if (length(piv$seeded_gid) > 0L) {
+    s_vals <- double(length(piv$seeded_gid))
+    for (el in unique(piv$seeded_elem)) {
+      sel <- piv$seeded_elem == el
+      s_vals[sel] <- rec[[el]][piv$seeded_gid[sel]]
+    }
+    seed_dt <- template[piv$seeded_gid, keys, with = FALSE]
+    data.table::set(seed_dt, j = "element", value = piv$seeded_elem)
+    data.table::set(seed_dt, j = "value", value = s_vals)
+    if (has_src) {
+      data.table::set(
+        seed_dt,
+        j = "source",
+        value = rep("WHEP_default_destiny", nrow(seed_dt))
+      )
+    }
+    if (has_flag) {
+      data.table::set(
+        seed_dt,
+        j = "fao_flag",
+        value = rep(NA_character_, nrow(seed_dt))
+      )
+    }
+    parts <- c(parts, list(seed_dt))
+  }
+
+  if (nrow(piv$res_dt) > 0L) {
+    parts <- c(parts, list(piv$res_dt))
+  }
+
+  dom_cols <- intersect(
+    c(
+      "food",
+      "feed",
+      "seed",
+      "processing",
+      "processing_primary",
+      "other_uses",
+      "losses",
+      "tourist_consumption"
+    ),
+    names(rec)
+  )
+  dom_sup <- double(n_keys)
+  for (col in dom_cols) {
+    v <- rec[[col]]
+    ok <- !is.na(v)
+    if (any(ok)) {
+      dom_sup[ok] <- dom_sup[ok] + v[ok]
+    }
+  }
+  ds_dt <- template[, keys, with = FALSE]
+  data.table::set(ds_dt, j = "element", value = rep("domestic_supply", n_keys))
+  data.table::set(ds_dt, j = "value", value = dom_sup)
+  if (has_src) {
+    data.table::set(
+      ds_dt,
+      j = "source",
+      value = rep("WHEP_stone_byron", n_keys)
+    )
+  }
+  if (has_flag) {
+    data.table::set(
+      ds_dt,
+      j = "fao_flag",
+      value = rep(NA_character_, n_keys)
+    )
+  }
+  parts <- c(parts, list(ds_dt))
+
+  disc_vec <- data.table::fcoalesce(as.double(rec[["balance_discrepancy"]]), 0)
+  emit_disc <- emit_disc_all ||
+    identical(method_balance, "stone_byron_discrepancy") ||
+    any(disc_vec != 0)
+  if (emit_disc) {
+    disc_dt <- template[, keys, with = FALSE]
+    data.table::set(
+      disc_dt,
+      j = "element",
+      value = rep("balance_discrepancy", n_keys)
+    )
+    data.table::set(disc_dt, j = "value", value = disc_vec)
+    if (has_src) {
+      data.table::set(
+        disc_dt,
+        j = "source",
+        value = rep("WHEP_stone_byron", n_keys)
+      )
+    }
+    if (has_flag) {
+      data.table::set(
+        disc_dt,
+        j = "fao_flag",
+        value = rep(NA_character_, n_keys)
+      )
+    }
+    parts <- c(parts, list(disc_dt))
+  }
+
+  combined <- data.table::rbindlist(parts, use.names = TRUE, fill = TRUE)
+  extra_tmpl <- setdiff(names(template), keys)
+  if (length(extra_tmpl) > 0L) {
+    key_tbl <- template[, keys, with = FALSE]
+    hit <- key_tbl[combined[, keys, with = FALSE], on = keys, which = TRUE]
+    for (col in extra_tmpl) {
+      data.table::set(combined, j = col, value = template[[col]][hit])
+    }
+  }
+  data.table::set(
+    combined,
+    j = "method_balance",
+    value = rep(method_balance, nrow(combined))
+  )
+
+  col_order <- c(
+    intersect(names(template), names(combined)),
+    "element",
+    "value",
+    if (has_src) "source",
+    if (has_flag) "fao_flag",
+    "method_balance"
+  )
+  col_order <- unique(c(col_order, names(combined)))
+  data.table::setcolorder(combined, col_order)
+  combined
+}
+
+.cbs_reconcile_stone_byron <- function(
+  df,
+  method_balance = c("stone_byron_discrepancy", "stone_byron_exact"),
+  unc_lookup = NULL
+) {
+  method_balance <- rlang::arg_match(method_balance)
+  closure <- if (identical(method_balance, "stone_byron_exact")) {
+    "exact"
+  } else {
+    "discrepancy"
+  }
+  is_dt <- data.table::is.data.table(df)
+  if (nrow(df) == 0L) {
+    out <- if (is_dt) data.table::copy(df) else tibble::as_tibble(df)
+    out[["method_balance"]] <- character(0)
+    attr(out, "balance_reconciliation") <- tibble::tibble(
+      n_rows = 0L,
+      n_feasible = 0L,
+      n_bound_active = 0L,
+      max_abs_residual = 0,
+      total_abs_discrepancy = 0,
+      method_balance = method_balance
+    )
+    return(out)
+  }
+
+  dt_all <- data.table::as.data.table(df)
+  key_col <- .cbs_sb_key_col(dt_all)
+  keys <- c("year", key_col, "item_cbs_code")
+  piv <- .cbs_sb_pivot_inputs(dt_all, keys, unc_lookup = unc_lookup)
+  rec <- reconcile_cbs_balances(piv$wide_tbl, closure = closure)
+
+  has_data <- rep(FALSE, nrow(piv$wide_tbl))
+  for (el in piv$present_elems) {
+    has_data <- has_data | !is.na(piv$wide_tbl[[el]])
+  }
+  n_infeas <- sum(has_data & !rec[["balance_feasible"]])
+  if (n_infeas > 0L) {
+    cli::cli_warn(
+      "{n_infeas} CBS key{?s} could not close under {.val {method_balance}}; \\
+       boundary-clamped values retained.",
+      class = "whep_cbs_reconcile_infeasible"
+    )
+  }
+
+  emit_disc_all <- "method_cbs_account" %in%
+    names(dt_all) &&
+    any(dt_all[["method_cbs_account"]] == "source", na.rm = TRUE)
+  out_dt <- .cbs_sb_rebuild_long(
+    piv = piv,
+    rec = rec,
+    keys = keys,
+    method_balance = method_balance,
+    emit_disc_all = emit_disc_all
+  )
+
+  res_vals <- rec[["balance_residual"]][has_data]
+  disc_vals <- rec[["balance_discrepancy"]][has_data]
+  diag_tbl <- tibble::tibble(
+    n_rows = sum(has_data),
+    n_feasible = sum(rec[["balance_feasible"]][has_data], na.rm = TRUE),
+    n_bound_active = sum(rec[["balance_bound_active"]][has_data], na.rm = TRUE),
+    max_abs_residual = if (length(res_vals) > 0L) {
+      max(abs(res_vals), na.rm = TRUE)
+    } else {
+      0
+    },
+    total_abs_discrepancy = sum(abs(disc_vals), na.rm = TRUE),
+    method_balance = method_balance
+  )
+
+  out <- if (is_dt) {
+    out_dt
+  } else {
+    data.table::setDF(out_dt)
+    attr(out_dt, ".internal.selfref") <- NULL
+    tibble::as_tibble(out_dt)
+  }
+  attr(out, "balance_reconciliation") <- diag_tbl
+  out
 }
 
 .cbs_apply_default_destiny <- function(cbs_wide) {

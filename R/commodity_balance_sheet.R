@@ -21,6 +21,10 @@
 #' @param example If `TRUE`, return a small example output without
 #'   downloading remote data. Default is `FALSE`. The example is the same
 #'   fixture under either `trade_recovery`.
+#' @param options Optional policy and methodology options created by
+#'   [cbs_options()]. When `NULL` (default), uses
+#'   `cbs_options(trade_recovery = trade_recovery)` and keeps the default cache
+#'   slot names unchanged. Non-default options get their own cache slots.
 #'
 #' @returns
 #' A tibble with the commodity balance sheet data in wide format.
@@ -74,18 +78,35 @@
 get_wide_cbs <- function(
   years = NULL,
   trade_recovery = .cbs_trade_recovery_choices(),
-  example = FALSE
+  example = FALSE,
+  options = NULL
 ) {
+  has_tr <- !missing(trade_recovery)
   trade_recovery <- rlang::arg_match(trade_recovery)
+  if (!is.null(options)) {
+    options <- .validate_cbs_options(options)
+    if (has_tr && !identical(trade_recovery, options$trade_recovery)) {
+      cli::cli_abort(
+        "{.arg trade_recovery} ({.val {trade_recovery}}) conflicts with \\
+         {.code options$trade_recovery} ({.val {options$trade_recovery}})."
+      )
+    }
+    trade_recovery <- options$trade_recovery
+  }
   if (example) {
     return(.example_get_wide_cbs())
   }
   build_years <- .build_years(years)
-  cbs_built <- .cached_cbs_built(build_years, trade_recovery)
+  cbs_built <- if (is.null(options)) {
+    .cached_cbs_built(build_years, trade_recovery)
+  } else {
+    .cached_cbs_built(build_years, trade_recovery, options = options)
+  }
   primary_prod <- .cached_cbs_primary_prod()
+  cache_method <- .cbs_cache_method(trade_recovery, options)
 
   .cache_get(
-    .cache_key("cbs_wide", build_years, .cbs_cache_method(trade_recovery)),
+    .cache_key("cbs_wide", build_years, cache_method),
     .cbs_long_to_wide(cbs_built, primary_prod, build_years)
   )
 }
@@ -659,13 +680,44 @@ get_processing_coefs <- function(
   wide <- cbs_long |>
     .pivot_cbs_wide() |>
     .ensure_wide_cbs_destinies() |>
-    dplyr::mutate(unit = "tonnes", .after = "item_cbs_code") |>
+    dplyr::mutate(unit = "tonnes", .after = "item_cbs_code")
+  if ("method_balance" %in% names(cbs_long)) {
+    mb <- unique(as.character(cbs_long[["method_balance"]]))
+    mb <- mb[!is.na(mb)]
+    wide[["method_balance"]] <- if (length(mb) > 0L) mb[[1L]] else NA_character_
+  }
+  wide <- wide |>
     dplyr::bind_rows(livestock_cbs) |>
     .abort_if_units_mixed("wide CBS", key_cols = "item_cbs_code")
+  acct_cols <- intersect(
+    c("losses", "tourist_consumption", "residuals", "balance_discrepancy"),
+    names(wide)
+  )
+  if (length(acct_cols) > 0L && any(wide[["unit"]] == "heads", na.rm = TRUE)) {
+    heads_idx <- which(wide[["unit"]] == "heads")
+    for (col in acct_cols) {
+      v <- wide[[col]]
+      v[heads_idx] <- tidyr::replace_na(v[heads_idx], 0)
+      wide[[col]] <- v
+    }
+  }
   attr(wide, "residue_feed_kgdm") <- attr(cbs_long, "residue_feed_kgdm")
   attr(wide, "source_accounts") <- attr(cbs_long, "source_accounts")
   attr(wide, "input_accounts") <- attr(cbs_long, "input_accounts")
   attr(wide, "palm_kernel_support") <- attr(cbs_long, "palm_kernel_support")
+  if (!is.null(attr(cbs_long, "balance_reconciliation"))) {
+    attr(wide, "balance_reconciliation") <- attr(
+      cbs_long,
+      "balance_reconciliation"
+    )
+  }
+  if (!is.null(attr(cbs_long, "trade_mirror_summary"))) {
+    attr(wide, "trade_mirror_summary") <- attr(cbs_long, "trade_mirror_summary")
+    attr(wide, "trade_mirror_residuals") <- attr(
+      cbs_long,
+      "trade_mirror_residuals"
+    )
+  }
   wide
 }
 

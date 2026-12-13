@@ -3,7 +3,7 @@
 #' @description
 #' Groups the policy and methodology switches for [build_commodity_balances()]
 #' into a validated options object so callers pass one structured argument
-#' instead of 17 individual flags.
+#' instead of 21 individual flags.
 #'
 #' @param trade_recovery One of `"byproduct_residual"` (default),
 #'   `"pass_through"`, `"net_import"` or `"none"`, selecting what happens to a
@@ -578,6 +578,46 @@
 #'   1,984 kt to none, and Malaysia's 2020 palm kernel oil from 760 kt to
 #'   2,178 kt.
 #'
+#' @param method_balance Final supply-use balancing method. One of `"legacy"`
+#'   (default), `"stone_byron_discrepancy"`, or `"stone_byron_exact"`.
+#'   - `"legacy"` keeps the existing sequential balancing in
+#'     `.cbs_final_balance()` (`0.00e+00` change to default outputs).
+#'   - `"stone_byron_discrepancy"` reconciles each `(year, polity, item)` row
+#'     with [reconcile_cbs_balances()] (`closure = "discrepancy"`), weighting
+#'     adjustments by observation reliability (flag/source provenance and any
+#'     propagated `value_sd_log`) and recording an explicit signed
+#'     `balance_discrepancy` element alongside `method_balance`.
+#'   - `"stone_byron_exact"` runs the same bounded variance-weighted GLS
+#'     reconciliation with `closure = "exact"` (`balance_discrepancy == 0`).
+#'
+#'   Measured on a real 2010-2013 build (80,617 keys, `method_cbs_account =
+#'   "source"`): `abs(balance_discrepancy)` falls from 998.12 Mt (`"legacy"`)
+#'   to 133.96 Mt (`"stone_byron_discrepancy"`, -86.6%) and 0.00 Mt
+#'   (`"stone_byron_exact"`), with 100% accounting closure under all three;
+#'   official `"A"` cells move by a median 0.004% (12.82 Mt total under
+#'   `"stone_byron_discrepancy"`, 25.19 Mt under `"stone_byron_exact"`).
+#' @param backcast_method Pre-1961 historical destiny backcasting method passed
+#'   to `.cbs_extend_historical()`. One of `"legacy"` (default) or
+#'   `"ssm_proxy"` (state-space proxy backcasting with income-adjusted
+#'   population drivers and robust 1961-1965 anchoring). Measured on a real
+#'   1955-1965 build, `"ssm_proxy"` adds 17,828 pre-1961 rows (2,805 keys) and
+#'   leaves 1961-1965 totals unchanged.
+#' @param combine_mode Multi-source consolidation mode passed to
+#'   `.cbs_combine_sources()`. One of `"priority"` (default, vintage hierarchy
+#'   with `0.00e+00` change) or `"precision"` (inverse-variance log-scale
+#'   pooling with `method_consolidation` and `conflict_flag`).
+#' @param reconcile_mirror Logical scalar. If `FALSE` (default), trade
+#'   imputation uses unilateral reporter totals (`faostat-trade-totals` plus
+#'   `fishstat-trade`). If `TRUE`, reconciles bilateral trade mirrors through
+#'   [reconcile_trade_matrix()] (`.cbs_reconcile_bilateral_trade()`) before
+#'   trade recovery and imputation, attaching `trade_mirror_summary` and
+#'   `trade_mirror_residuals` attributes.
+#' @param include_uncertainty Logical scalar. If `FALSE` (default), returns the
+#'   lean standard CBS schema. If `TRUE`, propagates opt-in per-row uncertainty
+#'   columns (`imputation_status`, `value_sd_log`, `value_lower`, and
+#'   `value_upper`, 90% log-normal intervals) from source consolidation,
+#'   historical backcasting, and flag/source provenance.
+#'
 #' @returns A validated list of class `"whep_cbs_options"`.
 #' @export
 #' @examples
@@ -598,8 +638,23 @@ cbs_options <- function(
   tobacco_leaf_use = .tobacco_leaf_use_choices(),
   fbs_trade_basis = .fbs_trade_basis_choices(),
   residue_backcast = .cbs_residue_backcast_choices(),
-  method_cbs_account = c("source", "balance_residual")
+  method_cbs_account = c("source", "balance_residual"),
+  method_balance = .cbs_method_balance_choices(),
+  backcast_method = .cbs_backcast_method_choices(),
+  combine_mode = .cbs_combine_mode_choices(),
+  reconcile_mirror = FALSE,
+  include_uncertainty = FALSE
 ) {
+  if (!rlang::is_bool(reconcile_mirror)) {
+    cli::cli_abort(
+      "{.arg reconcile_mirror} must be {.code TRUE} or {.code FALSE}."
+    )
+  }
+  if (!rlang::is_bool(include_uncertainty)) {
+    cli::cli_abort(
+      "{.arg include_uncertainty} must be {.code TRUE} or {.code FALSE}."
+    )
+  }
   structure(
     list(
       trade_recovery = rlang::arg_match(trade_recovery),
@@ -617,7 +672,12 @@ cbs_options <- function(
       tobacco_leaf_use = rlang::arg_match(tobacco_leaf_use),
       fbs_trade_basis = rlang::arg_match(fbs_trade_basis),
       residue_backcast = rlang::arg_match(residue_backcast),
-      method_cbs_account = rlang::arg_match(method_cbs_account)
+      method_cbs_account = rlang::arg_match(method_cbs_account),
+      method_balance = rlang::arg_match(method_balance),
+      backcast_method = rlang::arg_match(backcast_method),
+      combine_mode = rlang::arg_match(combine_mode),
+      reconcile_mirror = reconcile_mirror,
+      include_uncertainty = include_uncertainty
     ),
     class = "whep_cbs_options"
   )
@@ -743,6 +803,11 @@ build_commodity_balances <- function(
     ))
   }
   scale_log <- NULL
+  unc_lookup <- NULL
+  mirror_summary <- NULL
+  mirror_residuals <- NULL
+  bilat_reconciled <- NULL
+  bal_reconcile <- NULL
   residue_kgdm <- attr(.fixed_data, "residue_feed_kgdm")
   # Supplied balances carry their ledger as an attribute; without one, their
   # own account rows are the observations.
@@ -765,9 +830,18 @@ build_commodity_balances <- function(
       silk_duplicate_use = options$silk_duplicate_use,
       tobacco_leaf_use = options$tobacco_leaf_use,
       fbs_trade_basis = options$fbs_trade_basis,
-      residue_backcast = options$residue_backcast
+      residue_backcast = options$residue_backcast,
+      combine_mode = options$combine_mode,
+      backcast_method = options$backcast_method,
+      reconcile_mirror = options$reconcile_mirror,
+      method_balance = options$method_balance,
+      include_uncertainty = options$include_uncertainty
     )
     scale_log <- attr(raw, ".hist_trade_scale_log")
+    unc_lookup <- attr(raw, ".cbs_unc_lookup")
+    mirror_summary <- attr(raw, "trade_mirror_summary")
+    mirror_residuals <- attr(raw, "trade_mirror_residuals")
+    bilat_reconciled <- attr(raw, "bilateral_reconciled")
     residue_kgdm <- attr(raw, "residue_feed_kgdm")
     source_accounts <- attr(raw, "source_accounts")
     input_accounts <- attr(raw, "input_accounts")
@@ -778,9 +852,19 @@ build_commodity_balances <- function(
         trade_zero = options$trade_zero,
         export_share_overflow = options$export_share_overflow,
         unmatched_processing = options$unmatched_processing,
-        export_share_basis = options$export_share_basis
+        export_share_basis = options$export_share_basis,
+        method_balance = options$method_balance,
+        defer_balance = !identical(options$method_balance, "legacy"),
+        reconcile_mirror = options$reconcile_mirror &&
+          is.null(mirror_summary),
+        include_uncertainty = options$include_uncertainty
       ) |>
       .attach_polity_identity(attr(raw, ".polity_identity"))
+    if (is.null(mirror_summary)) {
+      mirror_summary <- attr(fixed, "trade_mirror_summary")
+      mirror_residuals <- attr(fixed, "trade_mirror_residuals")
+      bilat_reconciled <- attr(fixed, "bilateral_reconciled")
+    }
   } else {
     if (!is.null(historical_data)) {
       cli::cli_warn(
@@ -788,7 +872,12 @@ build_commodity_balances <- function(
       )
     }
     defaults <- cbs_options()
-    ignored_opts <- setdiff(names(defaults), "method_cbs_account")
+    live_fixed <- c(
+      "method_cbs_account",
+      "method_balance",
+      "include_uncertainty"
+    )
+    ignored_opts <- setdiff(names(defaults), live_fixed)
     for (opt_name in ignored_opts) {
       if (!identical(options[[opt_name]], defaults[[opt_name]])) {
         cli::cli_warn(
@@ -811,6 +900,24 @@ build_commodity_balances <- function(
     source_accounts,
     options$method_cbs_account
   )
+  unmatched_accounts <- attr(long, "unmatched_source_accounts")
+  if (!identical(options$method_balance, "legacy")) {
+    long <- .cbs_reconcile_stone_byron(
+      long,
+      method_balance = options$method_balance,
+      unc_lookup = unc_lookup
+    )
+    bal_reconcile <- attr(long, "balance_reconciliation")
+  }
+  if (is.null(.fixed_data) && identical(options$combine_mode, "precision")) {
+    long <- .cbs_attach_consolidation(long, unc_lookup)
+  }
+  if (isTRUE(options$include_uncertainty)) {
+    long <- .finalise_cbs_uncertainty(long, unc_lookup = unc_lookup)
+  }
+  if (!is.null(unmatched_accounts)) {
+    attr(long, "unmatched_source_accounts") <- unmatched_accounts
+  }
   attr(long, "hist_trade_scale_log") <- scale_log
   # Keep the exact crop mix behind the feed rows, including the backcast
   # method selected above, for the downstream feed allocator (whep#1556).
@@ -818,6 +925,16 @@ build_commodity_balances <- function(
   attr(long, "source_accounts") <- source_accounts
   attr(long, "input_accounts") <- input_accounts
   attr(long, "palm_kernel_support") <- palm_support
+  if (!is.null(bal_reconcile)) {
+    attr(long, "balance_reconciliation") <- bal_reconcile
+  }
+  if (!is.null(mirror_summary)) {
+    attr(long, "trade_mirror_summary") <- mirror_summary
+    attr(long, "trade_mirror_residuals") <- mirror_residuals
+  }
+  if (!is.null(bilat_reconciled)) {
+    attr(long, "bilateral_reconciled") <- bilat_reconciled
+  }
 
   if (format == "long") {
     return(long)
@@ -825,6 +942,16 @@ build_commodity_balances <- function(
   wide <- .cbs_long_to_wide(long, primary_all, start_year:end_year)
   attr(wide, "hist_trade_scale_log") <- scale_log
   attr(wide, "palm_kernel_support") <- palm_support
+  if (!is.null(bal_reconcile)) {
+    attr(wide, "balance_reconciliation") <- bal_reconcile
+  }
+  if (!is.null(mirror_summary)) {
+    attr(wide, "trade_mirror_summary") <- mirror_summary
+    attr(wide, "trade_mirror_residuals") <- mirror_residuals
+  }
+  if (!is.null(bilat_reconciled)) {
+    attr(wide, "bilateral_reconciled") <- bilat_reconciled
+  }
   wide
 }
 
@@ -885,8 +1012,32 @@ build_commodity_balances <- function(
   silk_duplicate_use = .silk_duplicate_use_choices(),
   tobacco_leaf_use = .tobacco_leaf_use_choices(),
   fbs_trade_basis = .fbs_trade_basis_choices(),
-  residue_backcast = .cbs_residue_backcast_choices()
+  residue_backcast = .cbs_residue_backcast_choices(),
+  combine_mode = .cbs_combine_mode_choices(),
+  backcast_method = .cbs_backcast_method_choices(),
+  reconcile_mirror = FALSE,
+  method_balance = .cbs_method_balance_choices(),
+  include_uncertainty = FALSE
 ) {
+  combine_mode <- rlang::arg_match(combine_mode, .cbs_combine_mode_choices())
+  backcast_method <- rlang::arg_match(
+    backcast_method,
+    .cbs_backcast_method_choices()
+  )
+  method_balance <- rlang::arg_match(
+    method_balance,
+    .cbs_method_balance_choices()
+  )
+  if (!rlang::is_bool(reconcile_mirror)) {
+    cli::cli_abort(
+      "{.arg reconcile_mirror} must be {.code TRUE} or {.code FALSE}."
+    )
+  }
+  if (!rlang::is_bool(include_uncertainty)) {
+    cli::cli_abort(
+      "{.arg include_uncertainty} must be {.code TRUE} or {.code FALSE}."
+    )
+  }
   output_years <- start_year:end_year
 
   # FAOSTAT CBS data begins at 1961. When historical extension is needed,
@@ -915,9 +1066,25 @@ build_commodity_balances <- function(
 
   # 2. Build first raw CBS (combine sources, select best)
   cli::cli_progress_step("Combining CBS sources")
-  cbs_raw0 <- .cbs_combine_sources(inputs)
+  track_src_meta <- identical(combine_mode, "precision") ||
+    isTRUE(include_uncertainty)
+  cbs_raw0 <- if (track_src_meta) {
+    .cbs_combine_sources(
+      inputs,
+      combine_mode = combine_mode,
+      include_uncertainty = include_uncertainty
+    )
+  } else {
+    .cbs_combine_sources(inputs)
+  }
   source_accounts <- data.table::copy(attr(cbs_raw0, "source_accounts"))
   palm_support <- attr(cbs_raw0, "palm_kernel_support")
+  src_meta <- NULL
+  if (track_src_meta) {
+    parked_src <- .cbs_park_unc_lookup(cbs_raw0)
+    cbs_raw0 <- parked_src$data
+    src_meta <- parked_src$lookup
+  }
   historical_rows <- .prepare_historical_cbs(
     historical_data,
     years = output_years
@@ -939,18 +1106,40 @@ build_commodity_balances <- function(
 
   # 3. Historical extension
   cli::cli_progress_step("Extending CBS historical series")
-  cbs_raw <- .cbs_extend_historical(
-    cbs_raw0,
-    inputs,
-    years,
-    share_overflow = share_overflow,
-    negative_supply = negative_supply,
-    seed_backcast = seed_backcast,
-    aggregate_proxy = aggregate_proxy
-  )
+  cbs_raw <- if (
+    identical(backcast_method, "legacy") && !isTRUE(include_uncertainty)
+  ) {
+    .cbs_extend_historical(
+      cbs_raw0,
+      inputs,
+      years,
+      share_overflow = share_overflow,
+      negative_supply = negative_supply,
+      seed_backcast = seed_backcast,
+      aggregate_proxy = aggregate_proxy
+    )
+  } else {
+    .cbs_extend_historical(
+      cbs_raw0,
+      inputs,
+      years,
+      share_overflow = share_overflow,
+      negative_supply = negative_supply,
+      seed_backcast = seed_backcast,
+      aggregate_proxy = aggregate_proxy,
+      backcast_method = backcast_method,
+      include_uncertainty = include_uncertainty
+    )
+  }
 
   # Trim to requested years and attach context for downstream
   cbs_raw <- .filter_years(cbs_raw, output_years)
+  unc_lookup <- NULL
+  if (track_src_meta || isTRUE(include_uncertainty)) {
+    parked_hist <- .cbs_park_unc_lookup(cbs_raw)
+    cbs_raw <- parked_hist$data
+    unc_lookup <- .cbs_merge_unc_lookups(parked_hist$lookup, src_meta)
+  }
   attr(cbs_raw, "source_accounts") <- source_accounts
   attr(cbs_raw, "input_accounts") <- dplyr::bind_rows(
     lapply(inputs, attr, which = "source_accounts")
@@ -962,6 +1151,9 @@ build_commodity_balances <- function(
     inputs$trade_hist,
     "hist_trade_scale_log"
   )
+  if (!is.null(unc_lookup)) {
+    attr(cbs_raw, ".cbs_unc_lookup") <- unc_lookup
+  }
   # The reporting identity the folds emitted, parked for the tail: none of the
   # balancing steps carries it (whep#707). `primary_all` holds the one the
   # production build published, the extracts the one their folds emitted.
@@ -981,10 +1173,33 @@ build_commodity_balances <- function(
   # Both aggregates are reduced to their mass rows first: this attribute is the
   # tonnes-denominated trade the imputation reads, and the FAOSTAT record also
   # carries live-animal head counts (whep#865).
-  attr(cbs_raw, ".fao_trade") <- .cbs_all_trade(
+  uni_trade <- .cbs_all_trade(
     inputs$fao_trade,
     inputs$fishstat_trade
   )
+  if (isTRUE(reconcile_mirror)) {
+    mirror_closure <- if (identical(method_balance, "stone_byron_exact")) {
+      "exact"
+    } else {
+      "discrepancy"
+    }
+    bilat_raw <- .cbs_read_bilateral_trade(
+      years = output_years,
+      silk_basis = silk_basis
+    )
+    mirrored <- .cbs_prepare_mirror_trade(
+      bilat_trade = bilat_raw,
+      uni_trade = uni_trade,
+      closure = mirror_closure,
+      include_uncertainty = include_uncertainty
+    )
+    attr(cbs_raw, ".fao_trade") <- mirrored$trade
+    attr(cbs_raw, "trade_mirror_summary") <- mirrored$summary
+    attr(cbs_raw, "trade_mirror_residuals") <- mirrored$residuals
+    attr(cbs_raw, "bilateral_reconciled") <- mirrored$bilateral_reconciled
+  } else {
+    attr(cbs_raw, ".fao_trade") <- uni_trade
+  }
   cbs_raw
 }
 
@@ -1028,16 +1243,31 @@ build_commodity_balances <- function(
   trade_zero = "prefer_record",
   export_share_overflow = .cbs_export_overflow_choices(),
   unmatched_processing = .cbs_unmatched_proc_choices(),
-  export_share_basis = .cbs_export_basis_choices()
+  export_share_basis = .cbs_export_basis_choices(),
+  method_balance = .cbs_method_balance_choices(),
+  defer_balance = FALSE,
+  reconcile_mirror = FALSE,
+  include_uncertainty = FALSE
 ) {
+  method_balance <- rlang::arg_match(
+    method_balance,
+    .cbs_method_balance_choices()
+  )
+  if (!rlang::is_bool(reconcile_mirror)) {
+    cli::cli_abort(
+      "{.arg reconcile_mirror} must be {.code TRUE} or {.code FALSE}."
+    )
+  }
   years <- attr(df, ".years") %||% 1850:2023
   fao_trade_cbs <- attr(df, ".fao_trade")
+  unc_lookup <- attr(df, ".cbs_unc_lookup")
   cbs_raw <- df
 
   # Strip attributes to avoid carrying large objects downstream
   attr(cbs_raw, ".years") <- NULL
   attr(cbs_raw, ".fao_trade") <- NULL
   attr(cbs_raw, ".polity_identity") <- NULL
+  attr(cbs_raw, ".cbs_unc_lookup") <- NULL
 
   # 4. Processing coefficients (global calibration)
   cli::cli_progress_step("Calibrating processing coefficients")
@@ -1065,6 +1295,30 @@ build_commodity_balances <- function(
     src_lookup = src_lookup,
     unmatched_processing = unmatched_processing
   )
+
+  mirror_summary <- NULL
+  mirror_residuals <- NULL
+  bilat_reconciled <- NULL
+  if (
+    isTRUE(reconcile_mirror) &&
+      !is.null(fao_trade_cbs) &&
+      nrow(fao_trade_cbs) > 0L
+  ) {
+    mirror_closure <- if (identical(method_balance, "stone_byron_exact")) {
+      "exact"
+    } else {
+      "discrepancy"
+    }
+    rec_tr <- .cbs_reconcile_mirror_input(
+      fao_trade_cbs,
+      closure = mirror_closure,
+      include_uncertainty = include_uncertainty
+    )
+    fao_trade_cbs <- rec_tr$trade
+    mirror_summary <- rec_tr$summary
+    mirror_residuals <- rec_tr$residuals
+    bilat_reconciled <- rec_tr$bilateral_reconciled
+  }
 
   # 6b. Recover trade the CBS row set cannot see (opt-in, whep#762)
   if (trade_recovery != "none") {
@@ -1114,5 +1368,467 @@ build_commodity_balances <- function(
 
   # 11. Final balancing
   cli::cli_progress_step("Final balancing")
-  .cbs_final_balance(cbs_raw7, years, src_lookup = src_lookup)
+  out <- .cbs_final_balance(
+    cbs_raw7,
+    years,
+    src_lookup = src_lookup,
+    method_balance = method_balance,
+    defer_balance = defer_balance,
+    unc_lookup = unc_lookup
+  )
+  if (!is.null(mirror_summary)) {
+    attr(out, "trade_mirror_summary") <- mirror_summary
+    attr(out, "trade_mirror_residuals") <- mirror_residuals
+    attr(out, "bilateral_reconciled") <- bilat_reconciled
+  }
+  out
+}
+
+.cbs_combine_mode_choices <- function() {
+  c("priority", "precision")
+}
+
+.cbs_park_unc_lookup <- function(df) {
+  meta_cols <- c(
+    "imputation_status",
+    "value_sd_log",
+    "value_lower",
+    "value_upper",
+    "method_consolidation",
+    "conflict_flag"
+  )
+  present <- intersect(meta_cols, names(df))
+  if (length(present) == 0L) {
+    return(list(data = df, lookup = NULL))
+  }
+  geo_cols <- intersect(
+    c("polity_code", "reporting_polity_code", "area_code"),
+    names(df)
+  )
+  key_cols <- c("year", geo_cols, "item_cbs_code", "element")
+  keep_lk <- intersect(c(key_cols, present), names(df))
+  dt <- data.table::as.data.table(df)
+  lookup <- dt[, keep_lk, with = FALSE]
+  if (length(geo_cols) > 0L) {
+    dedup_k <- c("year", geo_cols[[1L]], "item_cbs_code", "element")
+    lookup <- unique(lookup, by = dedup_k)
+  }
+  core_cols <- setdiff(names(df), present)
+  clean <- if (data.table::is.data.table(df)) {
+    dt[, core_cols, with = FALSE]
+  } else {
+    tibble::as_tibble(df)[, core_cols, drop = FALSE]
+  }
+  list(data = clean, lookup = lookup)
+}
+
+.cbs_merge_unc_lookups <- function(hist_lk, src_lk) {
+  if (is.null(hist_lk) || nrow(hist_lk) == 0L) {
+    return(src_lk)
+  }
+  if (is.null(src_lk) || nrow(src_lk) == 0L) {
+    return(hist_lk)
+  }
+  h_dt <- data.table::copy(data.table::as.data.table(hist_lk))
+  s_dt <- data.table::as.data.table(src_lk)
+  geo_cand <- intersect(
+    c("polity_code", "reporting_polity_code", "area_code"),
+    intersect(names(h_dt), names(s_dt))
+  )
+  if (length(geo_cand) == 0L) {
+    return(h_dt)
+  }
+  join_k <- c("year", geo_cand[[1L]], "item_cbs_code", "element")
+  s_sub <- unique(s_dt, by = join_k)
+  hit <- s_sub[h_dt[, join_k, with = FALSE], on = join_k, which = TRUE]
+  ok <- !is.na(hit)
+  if (any(ok)) {
+    if ("value_sd_log" %in% names(s_sub)) {
+      s_sd <- as.double(s_sub[["value_sd_log"]][hit[ok]])
+      h_sd <- if ("value_sd_log" %in% names(h_dt)) {
+        as.double(h_dt[["value_sd_log"]])
+      } else {
+        rep(NA_real_, nrow(h_dt))
+      }
+      is_post <- h_dt[["year"]][ok] > 1960L
+      use_src <- is_post & is.finite(s_sd) & s_sd >= 0
+      if (any(use_src)) {
+        h_sd[which(ok)[use_src]] <- s_sd[use_src]
+      }
+      data.table::set(h_dt, j = "value_sd_log", value = h_sd)
+    }
+    for (col in intersect(
+      c("method_consolidation", "conflict_flag"),
+      names(s_sub)
+    )) {
+      if (!col %in% names(h_dt)) {
+        na_val <- if (is.logical(s_sub[[col]])) {
+          rep(NA, nrow(h_dt))
+        } else {
+          rep(NA_character_, nrow(h_dt))
+        }
+        data.table::set(h_dt, j = col, value = na_val)
+      }
+      cur <- h_dt[[col]]
+      cur[ok] <- s_sub[[col]][hit[ok]]
+      data.table::set(h_dt, j = col, value = cur)
+    }
+  }
+  h_dt
+}
+
+.cbs_read_bilateral_trade <- function(years, silk_basis) {
+  raw <- .read_input(
+    "faostat-trade-bilateral",
+    years = years,
+    year_col = "Year"
+  )
+  if (is.null(raw) || nrow(raw) == 0L) {
+    return(data.table::data.table())
+  }
+  dt <- data.table::as.data.table(raw)
+  nm <- names(dt)
+  ren_from <- c(
+    "Reporter Country Code",
+    "Partner Country Code",
+    "Item Code",
+    "Element",
+    "Year",
+    "Unit",
+    "Value",
+    "Flag"
+  )
+  ren_to <- c(
+    "area_code",
+    "area_code_partner",
+    "item_code_trade",
+    "element",
+    "year",
+    "unit",
+    "value",
+    "fao_flag"
+  )
+  hit <- ren_from %in% nm
+  if (any(hit)) {
+    data.table::setnames(dt, ren_from[hit], ren_to[hit])
+  }
+  el_chr <- as.character(dt[["element"]])
+  el_norm <- data.table::fifelse(
+    el_chr %in% c("Import Quantity", "import"),
+    "import",
+    data.table::fifelse(
+      el_chr %in% c("Export Quantity", "export"),
+      "export",
+      NA_character_
+    )
+  )
+  data.table::set(dt, j = "element", value = el_norm)
+  u_chr <- tolower(trimws(as.character(dt[["unit"]])))
+  is_kt <- u_chr %in% c("1000 tonnes", "1000 t")
+  is_mass <- u_chr %in% c("t", "tonnes", "1000 tonnes", "1000 t")
+  keep <- !is.na(el_norm) & is_mass & !is.na(dt[["value"]])
+  if (all(c("area_code", "area_code_partner") %in% names(dt))) {
+    keep <- keep &
+      !is.na(dt[["area_code"]]) &
+      !is.na(dt[["area_code_partner"]]) &
+      dt[["area_code"]] != dt[["area_code_partner"]]
+  }
+  dt <- dt[keep]
+  if (nrow(dt) == 0L) {
+    return(dt)
+  }
+  if (any(is_kt[keep])) {
+    vals <- as.double(dt[["value"]])
+    kt_sub <- is_kt[keep]
+    vals[kt_sub] <- vals[kt_sub] * 1000
+    data.table::set(dt, j = "value", value = vals)
+  }
+  data.table::set(dt, j = "unit", value = rep("tonnes", nrow(dt)))
+  keep_cols <- intersect(
+    c(
+      "year",
+      "area_code",
+      "area_code_partner",
+      "polity_code",
+      "partner_polity_code",
+      "item_code_trade",
+      "item_cbs_code",
+      "element",
+      "unit",
+      "value",
+      "fao_flag"
+    ),
+    names(dt)
+  )
+  dt <- dt[, keep_cols, with = FALSE]
+  if ("item_code_trade" %in% names(dt)) {
+    dt <- .trade_silk_mass_basis(dt, silk_basis)
+  }
+  dt
+}
+
+.cbs_reconcile_mirror_input <- function(
+  bilat_trade,
+  closure = c("discrepancy", "exact"),
+  include_uncertainty = FALSE
+) {
+  rec <- .cbs_reconcile_bilateral_trade(
+    bilateral_trade = bilat_trade,
+    closure = closure,
+    include_uncertainty = include_uncertainty
+  )
+  summary_tbl <- attr(rec, "trade_mirror_summary")
+  bilat_rec <- attr(rec, "bilateral_reconciled")
+  residuals_tbl <- rec[rec[["element"]] == "reconcile_residual", , drop = FALSE]
+  flows <- rec[rec[["element"]] %in% c("import", "export"), , drop = FALSE]
+  if ("unit" %in% names(flows)) {
+    flows <- .mass_only_trade(flows, "faostat-trade-bilateral")
+  } else {
+    flows <- data.table::as.data.table(flows)
+  }
+  list(
+    trade = flows,
+    summary = summary_tbl,
+    residuals = residuals_tbl,
+    bilateral_reconciled = bilat_rec
+  )
+}
+
+.cbs_prepare_mirror_trade <- function(
+  bilat_trade,
+  uni_trade,
+  closure = c("discrepancy", "exact"),
+  include_uncertainty = FALSE
+) {
+  if (is.null(bilat_trade) || nrow(bilat_trade) == 0L) {
+    cli::cli_inform(
+      "No bilateral trade rows cover the requested years; retaining unilateral trade totals."
+    )
+    return(list(
+      trade = uni_trade,
+      summary = tibble::tibble(),
+      residuals = tibble::tibble(),
+      bilateral_reconciled = NULL
+    ))
+  }
+  rec_tr <- .cbs_reconcile_mirror_input(
+    bilat_trade,
+    closure = closure,
+    include_uncertainty = include_uncertainty
+  )
+  flows <- rec_tr$trade
+  if (!is.null(uni_trade) && nrow(uni_trade) > 0L) {
+    uni_dt <- data.table::as.data.table(.ensure_polity_key(uni_trade))
+    covered_years <- unique(flows[["year"]])
+    keep_uni <- !(uni_dt[["year"]] %in% covered_years) |
+      (!is.na(uni_dt[["source"]]) & uni_dt[["source"]] == "FishStat_trade")
+    uni_extra <- uni_dt[keep_uni]
+    if (nrow(uni_extra) > 0L) {
+      key4 <- c("year", "polity_code", "item_cbs_code", "element")
+      uni_extra <- uni_extra[!flows[, key4, with = FALSE], on = key4]
+      if (nrow(uni_extra) > 0L) {
+        keep_c <- intersect(
+          c(key4, "value", "source", "fao_flag"),
+          names(flows)
+        )
+        flows <- data.table::rbindlist(
+          list(
+            flows[, keep_c, with = FALSE],
+            uni_extra[, intersect(keep_c, names(uni_extra)), with = FALSE]
+          ),
+          use.names = TRUE,
+          fill = TRUE
+        )
+      }
+    }
+  }
+  rec_tr$trade <- flows
+  rec_tr
+}
+
+.cbs_match_unc_rows <- function(long, unc_lookup) {
+  if (is.null(unc_lookup) || nrow(unc_lookup) == 0L || nrow(long) == 0L) {
+    return(NULL)
+  }
+  ul <- data.table::as.data.table(unc_lookup)
+  l_geo <- if (
+    "reporting_polity_code" %in%
+      names(long) &&
+      !anyNA(long[["reporting_polity_code"]])
+  ) {
+    "reporting_polity_code"
+  } else if ("polity_code" %in% names(long) && !anyNA(long[["polity_code"]])) {
+    "polity_code"
+  } else if ("area_code" %in% names(long)) {
+    "area_code"
+  } else {
+    NULL
+  }
+  if (is.null(l_geo)) {
+    return(NULL)
+  }
+  u_geo <- if (l_geo %in% names(ul)) {
+    l_geo
+  } else if (l_geo == "reporting_polity_code" && "polity_code" %in% names(ul)) {
+    "polity_code"
+  } else if ("area_code" %in% names(ul) && "area_code" %in% names(long)) {
+    l_geo <- "area_code"
+    "area_code"
+  } else {
+    NULL
+  }
+  if (is.null(u_geo)) {
+    return(NULL)
+  }
+  ul_work <- data.table::copy(ul)
+  if (!identical(u_geo, l_geo)) {
+    data.table::setnames(ul_work, u_geo, l_geo)
+  }
+  join_k <- c("year", l_geo, "item_cbs_code", "element")
+  if (!all(join_k %in% names(ul_work)) || !all(join_k %in% names(long))) {
+    return(NULL)
+  }
+  ul_work <- unique(ul_work, by = join_k)
+  l_keys <- data.table::setDT(as.list(long)[join_k])
+  hit <- ul_work[l_keys, on = join_k, which = TRUE]
+  list(ul = ul_work, hit = hit)
+}
+
+.cbs_attach_consolidation <- function(long, unc_lookup = NULL) {
+  out <- tibble::as_tibble(long)
+  n <- nrow(out)
+  cf <- rep(FALSE, n)
+  m <- .cbs_match_unc_rows(out, unc_lookup)
+  if (!is.null(m) && "conflict_flag" %in% names(m$ul)) {
+    ok <- !is.na(m$hit)
+    if (any(ok)) {
+      matched <- m$ul[["conflict_flag"]][m$hit[ok]]
+      cf[ok] <- data.table::fcoalesce(as.logical(matched), FALSE)
+    }
+  }
+  out[["method_consolidation"]] <- rep("precision", n)
+  out[["conflict_flag"]] <- cf
+  out
+}
+
+.finalise_cbs_uncertainty <- function(long, unc_lookup = NULL, level = 0.90) {
+  out <- tibble::as_tibble(long)
+  n <- nrow(out)
+  if (n == 0L) {
+    out[["imputation_status"]] <- character(0)
+    out[["value_sd_log"]] <- numeric(0)
+    out[["value_lower"]] <- numeric(0)
+    out[["value_upper"]] <- numeric(0)
+    return(out)
+  }
+
+  val <- as.double(out[["value"]])
+  src <- as.character(out[["source"]])
+  flg <- if ("fao_flag" %in% names(out)) {
+    as.character(out[["fao_flag"]])
+  } else {
+    rep(NA_character_, n)
+  }
+  elem <- as.character(out[["element"]])
+
+  is_missing <- is.na(val)
+  is_zero <- !is_missing & is.finite(val) & val == 0
+  is_derived <- elem %in%
+    c("domestic_supply", "balance_discrepancy") |
+    (!is.na(src) &
+      src %in%
+        c(
+          "Processed",
+          "Processed_round2",
+          "WHEP_account_reconciliation",
+          "WHEP_stone_byron"
+        ))
+  is_imputed <- !is.na(src) &
+    (startsWith(src, "historical_fill") |
+      startsWith(src, "historical_residue_") |
+      src %in%
+        c(
+          "trade_balance_residual",
+          "trade_default_zero",
+          "WHEP_default_destiny",
+          "mean"
+        ))
+  is_obs <- !is_missing & !is_derived & !is_imputed
+
+  imp_status <- ifelse(
+    is_missing,
+    "missing",
+    ifelse(
+      is_imputed,
+      "imputed",
+      ifelse(
+        is_derived,
+        "derived",
+        ifelse(is_zero, "published_zero", "observed")
+      )
+    )
+  )
+
+  rel <- default_flag_reliability()
+  flg_sd <- as.numeric(rel[["obs_sd_log"]][match(
+    flg,
+    as.character(rel[["flag"]])
+  )])
+  flg_sd[!is.finite(flg_sd) | flg_sd <= 0] <- NA_real_
+
+  lk_sd <- rep(NA_real_, n)
+  m <- .cbs_match_unc_rows(out, unc_lookup)
+  if (!is.null(m)) {
+    ok <- !is.na(m$hit)
+    if (any(ok) && "value_sd_log" %in% names(m$ul)) {
+      matched_sd <- as.double(m$ul[["value_sd_log"]][m$hit[ok]])
+      good <- is.finite(matched_sd) & matched_sd >= 0
+      if (any(good)) {
+        lk_sd[which(ok)[good]] <- matched_sd[good]
+      }
+    }
+    if (any(ok) && "imputation_status" %in% names(m$ul)) {
+      matched_st <- as.character(m$ul[["imputation_status"]][m$hit[ok]])
+      use_st <- !is.na(matched_st) &
+        matched_st %in% c("imputed", "structural_zero", "published_zero") &
+        !is_missing[ok] &
+        !is_derived[ok]
+      if (any(use_st)) {
+        imp_status[which(ok)[use_st]] <- matched_st[use_st]
+      }
+    }
+    if (!"conflict_flag" %in% names(out) && "conflict_flag" %in% names(m$ul)) {
+      cf <- rep(FALSE, n)
+      if (any(ok)) {
+        cf[ok] <- data.table::fcoalesce(
+          as.logical(m$ul[["conflict_flag"]][m$hit[ok]]),
+          FALSE
+        )
+      }
+      out[["conflict_flag"]] <- cf
+    }
+  }
+
+  sd_log <- dplyr::coalesce(lk_sd, flg_sd)
+  sd_log[is.na(sd_log) & is_obs] <- 0.15
+  sd_log[is.na(sd_log) & (is_imputed | is_derived)] <- 0.25
+  sd_log[
+    is_missing | elem %in% c("residuals", "balance_discrepancy")
+  ] <- NA_real_
+
+  z <- stats::qnorm(0.5 + level / 2)
+  has_pos <- is.finite(val) & val > 0 & is.finite(sd_log) & sd_log >= 0
+  lower <- rep(NA_real_, n)
+  upper <- rep(NA_real_, n)
+  lower[has_pos] <- val[has_pos] * exp(-z * sd_log[has_pos])
+  upper[has_pos] <- val[has_pos] * exp(z * sd_log[has_pos])
+  lower[is_zero] <- 0
+  upper[is_zero] <- 0
+  sd_log[is_zero] <- 0
+
+  out[["imputation_status"]] <- imp_status
+  out[["value_sd_log"]] <- sd_log
+  out[["value_lower"]] <- lower
+  out[["value_upper"]] <- upper
+  out
 }
