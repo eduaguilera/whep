@@ -1,12 +1,14 @@
 # WHEP agent reference — standing methodological policies
 
 Read before pausing to ask the maintainer about territorial keys, country
-splits, model resolution, pre-CRAN breaking refactors, stale frozen pins, or
-autonomous merging of policy-compliant changes.
+splits, model resolution, pre-CRAN breaking refactors, stale frozen pins,
+statistical gapfilling/backcasting defaults, uncertainty handling, mass-balance
+reconciliation, pre-1961 covariate completeness, sole `polity_code` output
+schemas, or autonomous merging of policy-compliant changes.
 
-These six project-wide policies were locked by the maintainer on 2026-12-13 so
-agents can resolve recurring methodological forks consistently without blocking
-on repeated questions.
+These eleven project-wide policies were locked by the maintainer on 2026-12-13
+so agents can resolve recurring methodological forks consistently without
+blocking on repeated questions.
 
 ---
 
@@ -21,6 +23,11 @@ on repeated questions.
   **surface or abort loudly at Boundary 1 (ingest)** so the missing mapping is
   identified and added upstream in `whep-polities`. Once upstream ships the
   mapping, remove the `whep`-side workaround.
+- Pre-1961 `area_code` back-casts follow `whep-polities#200`: do not fabricate
+  pre-1961 `area_code` crosswalk rows (`prefix_outside_map` is retired); label
+  back-casts with their unique reporting-era anchor (`backcast_anchor`), and
+  resolve genuine pre-1961 observations directly against `whep::polities` /
+  `whep::polity_label_aliases`.
 
 ## 2. Real historical polities, never artificial combined buckets
 
@@ -71,13 +78,74 @@ on repeated questions.
 
 ## 6. Autonomy on policy-compliant changes
 
-- If a change strictly follows Policies 1 through 5, passes mass-balance and
+- If a change strictly follows Policies 1 through 11, passes mass-balance and
   domain invariants, and passes CI, agents may **implement, measure before and
   after numeric diffs, merge once green, and report the numeric deltas
   afterward** without blocking on maintainer pre-approval.
 - Still pause and ask for:
   - **Irreversible external writes**: publishing or overwriting pins on a
     remote board, force-pushing shared branches, deleting external data.
-  - **Novel science choices not settled by Policies 1 through 5**: new
+  - **Novel science choices not settled by Policies 1 through 11**: new
     biophysical coefficients, emission factors, or competing estimation
-    formulas where two rigorous scientific methods disagree.
+    formulas where two rigorous scientific methods disagree without empirical
+    holdout proof.
+
+## 7. Empirical statistical defaults (gapfilling, backcasting, reconciliation)
+
+- When a new statistical gapfilling, backcasting, or reconciliation method
+  (such as `ssm_proxy` backcasting, precision-weighted source pooling, or
+  Stone-Byron reconciliation) demonstrably beats the legacy heuristic on
+  empirical holdout benchmarks and passes mass-balance invariants, **switch the
+  default to the empirically superior method**.
+- Always keep the legacy heuristic selectable via an explicit `method =`
+  argument (never a silent fallback) and report the measured holdout accuracy
+  and before/after published totals in the PR body.
+
+## 8. Observed-data fidelity and opt-in uncertainty metadata
+
+- Keep raw observed data values intact (do not overwrite published official
+  observations by default).
+- For **pre-1961 backcasting anchors**, allow **flag-weighted / multi-year
+  robust anchoring** (e.g., 1961–1965 de-trended level or down-weighting
+  flagged `E`/`I` / anomaly points) so single-year shocks such as the 1961
+  China Great Leap Forward famine or the 1961 Spain drought do not distort the
+  entire 1850–1960 trajectory.
+- Keep per-row uncertainty columns (`imputation_status`, `value_sd_log`,
+  `value_lower`, `value_upper`) **opt-in** (`include_uncertainty = FALSE` by
+  default) so standard table schemas stay lean while full uncertainty
+  propagation remains one flag away.
+
+## 9. Variance-weighted soft mass-balance reconciliation
+
+- Across CBS supply-use, bilateral trade mirrors, and nutrient/carbon balances,
+  default to **variance-weighted soft reconciliation (Stone-Byron GLS/QP)**
+  with an **explicit discrepancy / residual row** whenever imbalances exceed
+  tolerance so real accounting gaps remain visible rather than silently
+  absorbed.
+- Expose exact hard zero-residual closure explicitly via `closure = "exact"`
+  (bounded variance-weighted QP), and keep legacy deterministic sequential
+  balancing selectable as a baseline via `method =`.
+
+## 10. Pre-1961 completeness and empirical historical calibration
+
+- Maximize real-world historical completeness before 1961: automatically use
+  available historical covariates (such as successor-union LUH2 land and native
+  `SUN`/`CSK`/`YUG` series in `gdp-population`) rather than leaving dissolved
+  federations un-backcast by default.
+- Calibrate pre-1950 backcasting elasticities (`beta`) empirically against
+  genuine pre-1961 historical national statistics (e.g., Mitchell, USDA,
+  European historical series in WHEP) whenever available, recording the
+  measured calibration evidence in code/tests.
+
+## 11. Sole `polity_code` key across internal and exported WHEP tables
+
+- Compute **100% internally on `polity_code`** across all upstream and
+  downstream builders (production, population, arable/permanent land, CBS,
+  supply-use, trade, livestock, feed, N/C/water balances, spatialization, and
+  IO/footprints).
+- Converge WHEP outputs onto **`polity_code` as the sole primary geographic
+  key** (retiring `area_code` from internal computations and core output
+  schemas, deleting `.geo_key_col()` / dual-key `area_code` fallback arms and
+  `R/polity_identity_carry.R`).
+- Attach numeric `area_code` / `fabio_code` **only at external FAOSTAT / FABIO
+  ingest and export boundaries** via explicit boundary helpers.
