@@ -820,3 +820,303 @@ testthat::test_that("polity-native build_io_model refuses NA polity_code", {
     class = "whep_error_schema_violation"
   )
 })
+
+# Sparse matrix construction and batched mutation parity ----------------
+
+testthat::test_that(".expand_with_shares matches dense reference across shapes", {
+  ref_expand <- function(flat_mat, shares_mat, n_areas, n_cols_per_area) {
+    n_items <- nrow(flat_mat)
+    x_exp <- flat_mat[rep(seq_len(n_items), n_areas), , drop = FALSE]
+    y_exp <- shares_mat[,
+      rep(seq_len(n_areas), each = n_cols_per_area),
+      drop = FALSE
+    ]
+    Matrix::drop0(methods::as(y_exp * x_exp, "CsparseMatrix"))
+  }
+
+  # Branch 1: sparse multi-item minority (< 50% of columns have >1 item)
+  n_areas <- 3L
+  n_items <- 4L
+  n_cpa <- 4L
+  flat_sparse <- Matrix::sparseMatrix(
+    i = c(1L, 2L, 3L, 1L, 4L, 2L),
+    j = c(1L, 2L, 5L, 6L, 6L, 11L),
+    x = c(10, 20, 30, 40, 50, 60),
+    dims = c(n_items, n_areas * n_cpa),
+    repr = "C"
+  )
+  shares_sparse <- Matrix::sparseMatrix(
+    i = c(1L, 5L, 9L, 2L, 6L, 3L, 11L, 4L, 8L, 12L),
+    j = c(1L, 1L, 1L, 1L, 3L, 2L, 2L, 2L, 2L, 2L),
+    x = c(0.5, 0.3, 0.2, 1.0, 0.4, 0.7, 0.3, 0.1, 0.4, 0.5),
+    dims = c(n_areas * n_items, n_areas),
+    repr = "C"
+  )
+  got1 <- whep:::.expand_with_shares(flat_sparse, shares_sparse, n_areas, n_cpa)
+  ref1 <- ref_expand(flat_sparse, shares_sparse, n_areas, n_cpa)
+  testthat::expect_s4_class(got1, "dgCMatrix")
+  testthat::expect_true(methods::validObject(got1))
+  testthat::expect_equal(dim(got1), dim(ref1))
+  testthat::expect_equal(Matrix::nnzero(got1), Matrix::nnzero(ref1))
+  testthat::expect_equal(as.matrix(got1), as.matrix(ref1), tolerance = 1e-12)
+
+  # Branch 2: multi-item majority (>= 50% of columns have >1 item) + dimnames
+  flat_dense_cols <- Matrix::sparseMatrix(
+    i = c(1L, 2L, 3L, 2L, 4L, 1L, 3L),
+    j = c(1L, 1L, 2L, 2L, 3L, 3L, 4L),
+    x = c(5, 7, 11, 13, 17, 19, 23),
+    dims = c(4L, 4L),
+    dimnames = list(paste0("i", 1:4), paste0("c", 1:4)),
+    repr = "C"
+  )
+  shares_named <- Matrix::sparseMatrix(
+    i = c(1L, 5L, 2L, 6L, 3L, 7L, 4L, 8L),
+    j = c(1L, 1L, 1L, 2L, 2L, 1L, 2L, 2L),
+    x = c(0.6, 0.4, 1.0, 0.8, 0.5, 0.5, 0.2, 0.8),
+    dims = c(8L, 2L),
+    dimnames = list(paste0("r", 1:8), c("A1", "A2")),
+    repr = "C"
+  )
+  got2 <- whep:::.expand_with_shares(flat_dense_cols, shares_named, 2L, 2L)
+  ref2 <- ref_expand(flat_dense_cols, shares_named, 2L, 2L)
+  testthat::expect_true(methods::validObject(got2))
+  testthat::expect_identical(dimnames(got2), dimnames(ref2))
+  testthat::expect_equal(as.matrix(got2), as.matrix(ref2), tolerance = 1e-12)
+
+  # Symmetric dense input (coercion to dgCMatrix must not lose triangle)
+  flat_sym <- diag(c(2, 3))
+  shares_sym <- matrix(c(0.5, 0.2, 0.5, 0.8, 0.1, 0.3, 0.9, 0.7), 4L, 2L)
+  got_sym <- whep:::.expand_with_shares(flat_sym, shares_sym, 2L, 1L)
+  ref_sym <- ref_expand(flat_sym, shares_sym, 2L, 1L)
+  testthat::expect_s4_class(got_sym, "dgCMatrix")
+  testthat::expect_equal(
+    as.matrix(got_sym),
+    as.matrix(ref_sym),
+    tolerance = 1e-12
+  )
+
+  # Non-overlapping nonzeros and empty inputs return valid zero dgCMatrix
+  flat_disj <- Matrix::sparseMatrix(
+    i = 1L,
+    j = 1L,
+    x = 5,
+    dims = c(2L, 2L),
+    repr = "C"
+  )
+  shares_disj <- Matrix::sparseMatrix(
+    i = 2L,
+    j = 2L,
+    x = 1,
+    dims = c(4L, 2L),
+    repr = "C"
+  )
+  got_disj <- whep:::.expand_with_shares(flat_disj, shares_disj, 2L, 1L)
+  testthat::expect_s4_class(got_disj, "dgCMatrix")
+  testthat::expect_equal(dim(got_disj), c(4L, 2L))
+  testthat::expect_equal(Matrix::nnzero(got_disj), 0L)
+
+  flat_zero <- Matrix::sparseMatrix(
+    i = integer(0L),
+    j = integer(0L),
+    x = numeric(0L),
+    dims = c(2L, 2L),
+    repr = "C"
+  )
+  got_zero <- whep:::.expand_with_shares(flat_zero, shares_disj, 2L, 1L)
+  testthat::expect_s4_class(got_zero, "dgCMatrix")
+  testthat::expect_equal(Matrix::nnzero(got_zero), 0L)
+})
+
+testthat::test_that(".merge_stock_into_fd batches sparse updates and drops exact zeros", {
+  dims <- list(
+    areas = c("ESP-1800-2025", "FRA-1800-2025"),
+    items = c(10L, 20L),
+    n_areas = 2L,
+    n_items = 2L
+  )
+  fd_cols <- c("food", "stock_addition")
+  cbs_yr <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~stock_withdrawal,
+    "ESP-1800-2025", 10L,            5,
+    "ESP-1800-2025", 20L,            0,
+    "FRA-1800-2025", 10L,            12,
+    "FRA-1800-2025", 20L,            4
+  )
+  y_sp <- Matrix::sparseMatrix(
+    i = c(1L, 1L, 3L, 4L),
+    j = c(1L, 2L, 4L, 4L),
+    x = c(30, 5, 10, 9),
+    dims = c(4L, 4L),
+    repr = "C"
+  )
+  got_sp <- whep:::.merge_stock_into_fd(y_sp, cbs_yr, NULL, dims, fd_cols)
+  got_dn <- whep:::.merge_stock_into_fd(
+    as.matrix(y_sp),
+    cbs_yr,
+    NULL,
+    dims,
+    fd_cols
+  )
+
+  testthat::expect_s4_class(got_sp, "dgCMatrix")
+  testthat::expect_true(methods::validObject(got_sp))
+  # Entry (1, 2) cancelled 5 - 5 = 0 and was dropped from stored nonzeros
+  testthat::expect_equal(got_sp[1L, 2L], 0)
+  testthat::expect_equal(got_sp[3L, 4L], -2)
+  testthat::expect_equal(got_sp[4L, 4L], 5)
+  testthat::expect_equal(as.matrix(got_sp), got_dn, tolerance = 1e-12)
+  testthat::expect_equal(length(got_sp@x), Matrix::nnzero(got_sp))
+})
+
+testthat::test_that(".rebalance_diagonal matches sparse and dense paths and conserves X", {
+  # 2 areas x 2 items = 4 sectors; 2 fd_cols -> Y is 4 x 4
+  dims <- list(
+    areas = c("A1", "A2"),
+    items = c(10L, 20L),
+    n_areas = 2L,
+    n_items = 2L
+  )
+  fd_cols <- c("food", "other_uses")
+  # Sector 1 (A1, item 10): diag=50, off-diag Z[1,2]=-10, dom Y=(12, 8) ->
+  #   X = 50 - 10 + 20 = 60? Need diag >= X with positive domestic Y:
+  #   put off-diag Z = 0, foreign Y[1, 3] = -25, dom Y[1, 1:2] = (12, 8) ->
+  #   X[1] = 50 + (20 - 25) = 45 <= diag(50), domestic Y sum = 20 > 0!
+  # Sector 3 (A2, item 10): diag=60, dom Y[3, 3:4] = (-3, -2) ->
+  #   X[3] = 55 <= diag(60), domestic Y sum = -5 <= 0 -> global fallback!
+  #   Global for item 10 = (12 - 3, 8 - 2) = (9, 6), sum = 15 > 0.
+  # Sector 4 (A2, item 20): diag=40, dom Y[4, 3:4] = (-5, -5) ->
+  #   X[4] = 30 <= diag(40), global for item 20 = (-5, -5) <= 0 -> skipped!
+  z_sp <- Matrix::sparseMatrix(
+    i = c(1L, 2L, 3L, 4L),
+    j = c(1L, 2L, 3L, 4L),
+    x = c(50, 10, 60, 40),
+    dims = c(4L, 4L),
+    repr = "C"
+  )
+  y_sp <- Matrix::sparseMatrix(
+    i = c(1L, 1L, 1L, 2L, 3L, 3L, 4L, 4L),
+    j = c(1L, 2L, 3L, 1L, 3L, 4L, 3L, 4L),
+    x = c(12, 8, -25, 5, -3, -2, -5, -5),
+    dims = c(4L, 4L),
+    repr = "C"
+  )
+  x_before <- as.numeric(Matrix::rowSums(z_sp) + Matrix::rowSums(y_sp))
+
+  res_sp <- whep:::.rebalance_diagonal(z_sp, y_sp, dims, fd_cols)
+  res_dn <- whep:::.rebalance_diagonal(
+    as.matrix(z_sp),
+    as.matrix(y_sp),
+    dims,
+    fd_cols
+  )
+
+  testthat::expect_s4_class(res_sp$Z, "dgCMatrix")
+  testthat::expect_s4_class(res_sp$Y, "dgCMatrix")
+  testthat::expect_true(methods::validObject(res_sp$Z))
+  testthat::expect_true(methods::validObject(res_sp$Y))
+  testthat::expect_equal(as.matrix(res_sp$Z), res_dn$Z, tolerance = 1e-12)
+  testthat::expect_equal(as.matrix(res_sp$Y), res_dn$Y, tolerance = 1e-12)
+
+  # Sector 1 used domestic shares (12/20, 8/20) on bal = 40
+  testthat::expect_equal(res_sp$Z[1L, 1L], 10)
+  testthat::expect_equal(res_sp$Y[1L, 1L], 12 + 40 * 12 / 20, tolerance = 1e-12)
+  testthat::expect_equal(res_sp$Y[1L, 2L], 8 + 40 * 8 / 20, tolerance = 1e-12)
+  # Sector 3 fell back to global item-10 shares (9/15, 6/15) on bal = 48
+  testthat::expect_equal(res_sp$Z[3L, 3L], 12)
+  testthat::expect_equal(res_sp$Y[3L, 3L], -3 + 48 * 9 / 15, tolerance = 1e-12)
+  testthat::expect_equal(res_sp$Y[3L, 4L], -2 + 48 * 6 / 15, tolerance = 1e-12)
+  # Sector 4 skipped (global sum <= 0)
+  testthat::expect_equal(res_sp$Z[4L, 4L], 40)
+
+  # Total output X is strictly conserved for every sector
+  x_after <- as.numeric(Matrix::rowSums(res_sp$Z) + Matrix::rowSums(res_sp$Y))
+  testthat::expect_equal(x_after, x_before, tolerance = 1e-12)
+})
+
+testthat::test_that(".fix_negative_output adjusts first negative Y col with empty cols", {
+  # 4 sectors x 5 Y columns; cols 1 and 3 are completely empty (tests findInterval)
+  z_sp <- Matrix::sparseMatrix(
+    i = c(1L, 2L, 3L, 4L),
+    j = c(1L, 2L, 3L, 4L),
+    x = c(5, 2, 10, -4),
+    dims = c(4L, 4L),
+    repr = "C"
+  )
+  # Row 1: negative in cols 2 and 4 -> must adjust col 2 (first negative)
+  # Row 2: negative only in col 5 -> must adjust col 5
+  # Row 3: positive X -> untouched
+  # Row 4: negative X from Z, positive Y -> untouched
+  y_sp <- Matrix::sparseMatrix(
+    i = c(1L, 1L, 2L, 3L, 4L),
+    j = c(2L, 4L, 5L, 2L, 5L),
+    x = c(-10, -8, -7, 20, 1),
+    dims = c(4L, 5L),
+    repr = "C"
+  )
+  res_sp <- whep:::.fix_negative_output(z_sp, y_sp)
+  res_dn <- whep:::.fix_negative_output(as.matrix(z_sp), as.matrix(y_sp))
+
+  testthat::expect_s4_class(res_sp$Y, "dgCMatrix")
+  testthat::expect_true(methods::validObject(res_sp$Y))
+  testthat::expect_equal(as.matrix(res_sp$Y), res_dn$Y, tolerance = 1e-12)
+  testthat::expect_equal(res_sp$X, res_dn$X, tolerance = 1e-12)
+  # Row 1 deficit = 13 added to col 2 (-10 + 13 = 3), col 4 stays -8
+  testthat::expect_equal(res_sp$Y[1L, 2L], 3)
+  testthat::expect_equal(res_sp$Y[1L, 4L], -8)
+  # Row 2 deficit = 5 added to col 5 (-7 + 5 = -2)
+  testthat::expect_equal(res_sp$Y[2L, 5L], -2)
+  # Row 4 had no negative Y entry so stays negative (-3)
+  testthat::expect_equal(res_sp$X, c(0, 0, 30, -3), tolerance = 1e-12)
+})
+
+testthat::test_that(".build_shares_matrix handles sparse, dense, diagonal, and empty blocks", {
+  shares <- list(
+    "10" = Matrix::Diagonal(x = c(0.9, 0.8)),
+    "20" = Matrix::sparseMatrix(
+      i = c(1L, 2L),
+      j = c(2L, 1L),
+      x = c(0.4, 0.6),
+      dims = c(2L, 2L),
+      repr = "C"
+    ),
+    "30" = matrix(0, nrow = 2L, ncol = 2L)
+  )
+  got <- whep:::.build_shares_matrix(shares, c(10L, 20L, 30L), 2L, 3L)
+  testthat::expect_s4_class(got, "dgCMatrix")
+  testthat::expect_true(methods::validObject(got))
+  testthat::expect_equal(dim(got), c(6L, 2L))
+  testthat::expect_equal(as.numeric(got[1L, ]), c(0.9, 0))
+  testthat::expect_equal(as.numeric(got[2L, ]), c(0, 0.4))
+  testthat::expect_equal(as.numeric(got[3L, ]), c(0, 0))
+  testthat::expect_equal(as.numeric(got[4L, ]), c(0, 0.8))
+  testthat::expect_equal(as.numeric(got[5L, ]), c(0.6, 0))
+  testthat::expect_equal(as.numeric(got[6L, ]), c(0, 0))
+
+  empty <- whep:::.build_shares_matrix(list(), integer(0L), 2L, 0L)
+  testthat::expect_s4_class(empty, "dgCMatrix")
+  testthat::expect_equal(dim(empty), c(0L, 2L))
+})
+
+testthat::test_that("polity-native build_io_model preserves footprint conservation invariants", {
+  f <- io_three_polity_fixture()
+  io <- whep::build_io_model(f$su, f$btd_long, f$cbs)
+  z_mat <- io$Z[[1L]]
+  y_mat <- io$Y[[1L]]
+  x_vec <- io$X[[1L]]
+  labels <- io$labels[[1L]]
+  ext <- c(100, 0, 80, 0, 60, 0)
+
+  l_inv <- whep::compute_leontief_inverse(z_mat, x_vec, max_column_sum = 100)
+  fp <- whep::compute_footprint(
+    l_inv = l_inv,
+    x_vec = x_vec,
+    y_mat = y_mat,
+    extensions = ext,
+    labels = labels
+  )
+  cons <- whep::check_footprint_conservation(fp, ext, labels, x_vec)
+  testthat::expect_true(all(cons$status == "ok"))
+  testthat::expect_no_error(
+    whep::assert_footprint_invariants(fp, ext, labels, x_vec)
+  )
+})

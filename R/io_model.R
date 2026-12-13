@@ -870,15 +870,14 @@ build_io_model <- function(
 
 .build_use_flat <- function(su, dims) {
   use_data <- dplyr::filter(su, .data$type == "use")
-  blocks <- purrr::map(dims$areas, function(area) {
-    .tidy_to_matrix(
-      dplyr::filter(use_data, .data$polity_code == area),
-      proc_rows = dims$procs,
-      item_cols = dims$items
-    ) |>
-      Matrix::t()
-  })
-  do.call(cbind, blocks)
+  idx <- .match_su_indices(use_data, dims)
+  Matrix::sparseMatrix(
+    i = idx$item,
+    j = (idx$area - 1L) * dims$n_procs + idx$proc,
+    x = idx$value,
+    dims = c(dims$n_items, dims$n_areas * dims$n_procs),
+    repr = "C"
+  )
 }
 
 .expand_with_shares <- function(
@@ -887,17 +886,105 @@ build_io_model <- function(
   n_areas,
   n_cols_per_area
 ) {
-  n_items <- nrow(flat_mat)
-  x_exp <- flat_mat[
-    rep(seq_len(n_items), n_areas),
-    ,
-    drop = FALSE
-  ]
-  y_exp <- shares_mat[,
-    rep(seq_len(n_areas), each = n_cols_per_area),
-    drop = FALSE
-  ]
-  methods::as(y_exp * x_exp, "CsparseMatrix")
+  flat_c <- .as_dgc_matrix(flat_mat)
+  shares_c <- .as_dgc_matrix(shares_mat)
+  n_areas <- as.integer(n_areas)
+  n_cols_per_area <- as.integer(n_cols_per_area)
+  if (ncol(shares_c) != n_areas) {
+    shares_c <- shares_c[, seq_len(n_areas), drop = FALSE]
+  }
+
+  n_items <- nrow(flat_c)
+  n_cols <- ncol(flat_c)
+  n_rows_out <- n_areas * n_items
+  dn <- .expand_dimnames(flat_c, shares_c, n_areas, n_cols_per_area)
+
+  if (
+    n_items == 0L ||
+      n_cols == 0L ||
+      n_areas == 0L ||
+      n_cols_per_area == 0L ||
+      length(flat_c@x) == 0L ||
+      length(shares_c@x) == 0L
+  ) {
+    return(.empty_dgc(n_rows_out, n_cols, dn))
+  }
+
+  sh_r0 <- shares_c@i
+  sh_a <- rep.int(seq_len(n_areas), diff(shares_c@p))
+  sh_key <- (sh_a - 1L) * n_items + (sh_r0 %% n_items) + 1L
+  n_keys <- n_areas * n_items
+
+  ord <- order(sh_key, sh_r0, method = "radix")
+  sh_r0_ord <- sh_r0[ord]
+  sh_x_ord <- shares_c@x[ord]
+  sh_cnt <- tabulate(sh_key, nbins = n_keys)
+  sh_end <- cumsum(sh_cnt)
+  sh_start <- sh_end - sh_cnt + 1L
+
+  fl_p <- flat_c@p
+  fl_j <- rep.int(seq_len(n_cols), diff(fl_p))
+  fl_a <- ((fl_j - 1L) %/% n_cols_per_area) + 1L
+  fl_key <- (fl_a - 1L) * n_items + flat_c@i + 1L
+  cnt <- sh_cnt[fl_key]
+
+  cs_cnt <- c(0L, cumsum(cnt))
+  out_p <- cs_cnt[fl_p + 1L]
+  if (out_p[n_cols + 1L] == 0L) {
+    return(.empty_dgc(n_rows_out, n_cols, dn))
+  }
+
+  keep <- cnt > 0L
+  cnt_k <- cnt[keep]
+  st_k <- sh_start[fl_key[keep]]
+  out_idx <- sequence(cnt_k, from = st_k)
+  out_i0 <- sh_r0_ord[out_idx]
+  out_x <- sh_x_ord[out_idx] * rep.int(flat_c@x[keep], cnt_k)
+
+  surv_per_col <- tabulate(fl_j[keep], nbins = n_cols)
+  multi_cols <- which(surv_per_col > 1L)
+  if (length(multi_cols) > 0L) {
+    if (length(multi_cols) * 2L >= n_cols) {
+      out_j <- rep.int(fl_j[keep], cnt_k)
+      ord_out <- order(out_j, out_i0, method = "radix")
+      out_i0 <- out_i0[ord_out]
+      out_x <- out_x[ord_out]
+    } else {
+      m_st <- out_p[multi_cols] + 1L
+      m_len <- out_p[multi_cols + 1L] - out_p[multi_cols]
+      m_pos <- sequence(m_len, from = m_st)
+      m_col <- rep.int(seq_along(multi_cols), m_len)
+      m_ord <- order(m_col, out_i0[m_pos], method = "radix")
+      out_i0[m_pos] <- out_i0[m_pos[m_ord]]
+      out_x[m_pos] <- out_x[m_pos[m_ord]]
+    }
+  }
+
+  res <- methods::new(
+    "dgCMatrix",
+    i = out_i0,
+    p = out_p,
+    x = out_x,
+    Dim = c(n_rows_out, as.integer(n_cols)),
+    Dimnames = dn
+  )
+  if (any(out_x == 0, na.rm = TRUE)) {
+    res <- Matrix::drop0(res)
+  }
+  res
+}
+
+.expand_dimnames <- function(flat_c, shares_c, n_areas, n_cols_per_area) {
+  rn <- rownames(shares_c)
+  if (is.null(rn) && !is.null(rownames(flat_c))) {
+    rn <- rep(rownames(flat_c), n_areas)
+  }
+  cn <- if (!is.null(colnames(shares_c))) {
+    rep(colnames(shares_c), each = n_cols_per_area)
+  } else {
+    colnames(flat_c)
+  }
+  list(rn, cn)
 }
 
 # --- Trade shares ---
@@ -983,21 +1070,62 @@ build_io_model <- function(
   n_areas,
   n_items
 ) {
-  share_blocks <- purrr::map(
-    as.character(items),
-    ~ trade_shares[[.x]]
+  n_areas <- as.integer(n_areas)
+  n_items <- as.integer(n_items)
+  n_rows <- n_areas * n_items
+  if (n_areas == 0L || n_items == 0L) {
+    return(.empty_dgc(n_rows, n_areas))
+  }
+  item_keys <- as.character(items)
+  triplets <- purrr::imap(
+    item_keys,
+    .shares_block_triplets,
+    trade_shares = trade_shares,
+    n_areas = n_areas,
+    n_items = n_items
+  ) |>
+    purrr::compact()
+  if (length(triplets) == 0L) {
+    return(.empty_dgc(n_rows, n_areas))
+  }
+  Matrix::sparseMatrix(
+    i = unlist(purrr::map(triplets, "i"), use.names = FALSE),
+    j = unlist(purrr::map(triplets, "j"), use.names = FALSE),
+    x = unlist(purrr::map(triplets, "x"), use.names = FALSE),
+    dims = c(n_rows, n_areas),
+    repr = "C"
   )
-  big <- do.call(rbind, share_blocks)
-  row_order <- .interleave_index(n_areas, n_items)
-  methods::as(big[row_order, , drop = FALSE], "CsparseMatrix")
 }
 
-.interleave_index <- function(n_areas, n_items) {
-  as.vector(t(matrix(
-    seq_len(n_items * n_areas),
-    nrow = n_areas,
-    ncol = n_items
-  )))
+.shares_block_triplets <- function(key, k, trade_shares, n_areas, n_items) {
+  m <- trade_shares[[key]]
+  if (methods::is(m, "sparseMatrix")) {
+    mc <- .as_dgc_matrix(m)
+    x <- mc@x
+    nz <- which(is.na(x) | x != 0)
+    if (length(nz) == 0L) {
+      return(NULL)
+    }
+    a_src <- mc@i[nz] + 1L
+    a_dst <- findInterval(nz - 1L, mc@p)
+    return(list(
+      i = (a_src - 1L) * n_items + k,
+      j = a_dst,
+      x = x[nz]
+    ))
+  }
+  vals <- as.numeric(m)
+  nz <- which(is.na(vals) | vals != 0)
+  if (length(nz) == 0L) {
+    return(NULL)
+  }
+  a_src <- ((nz - 1L) %% n_areas) + 1L
+  a_dst <- ((nz - 1L) %/% n_areas) + 1L
+  list(
+    i = (a_src - 1L) * n_items + k,
+    j = a_dst,
+    x = vals[nz]
+  )
 }
 
 # --- Final demand ---
@@ -1170,15 +1298,26 @@ build_io_model <- function(
   # from its own stocks. Build a domestic-block vector (no trade
   # share expansion) and subtract from the stock_addition column.
   sw_domestic <- .build_sw_domestic(cbs_yr, dims)
-  n_fd <- length(fd_cols)
-  for (a in seq_len(dims$n_areas)) {
-    y_col <- (a - 1L) * n_fd + sa_idx
-    rows <- ((a - 1L) * dims$n_items + 1L):(a * dims$n_items)
-    y_mat[rows, y_col] <- y_mat[rows, y_col] -
-      sw_domestic[
-        ((a - 1L) * dims$n_items + 1L):(a * dims$n_items)
-      ]
+  nz <- which(sw_domestic != 0)
+  if (length(nz) == 0L) {
+    return(y_mat)
   }
+  n_fd <- length(fd_cols)
+  a_idx <- ((nz - 1L) %/% dims$n_items) + 1L
+  y_col <- (a_idx - 1L) * n_fd + sa_idx
+  if (methods::is(y_mat, "sparseMatrix")) {
+    delta <- Matrix::sparseMatrix(
+      i = nz,
+      j = y_col,
+      x = -sw_domestic[nz],
+      dims = dim(y_mat),
+      dimnames = dimnames(y_mat),
+      repr = "C"
+    )
+    return(Matrix::drop0(y_mat + delta))
+  }
+  idx <- cbind(nz, y_col)
+  y_mat[idx] <- y_mat[idx] - sw_domestic[nz]
   y_mat
 }
 
@@ -1249,8 +1388,9 @@ build_io_model <- function(
   x_vec <- Matrix::rowSums(z_mat) + Matrix::rowSums(y_mat)
   diag_z <- Matrix::diag(z_mat)
   valid <- (x_vec != 0) & (diag_z >= x_vec)
-  n_fix <- sum(valid)
-  if (n_fix == 0) {
+  fix_idx <- which(valid)
+  n_fix <- length(fix_idx)
+  if (n_fix == 0L) {
     return(list(Z = z_mat, Y = y_mat))
   }
 
@@ -1258,116 +1398,227 @@ build_io_model <- function(
     "  Rebalancing {n_fix} sector{?s} with diag(Z) >= X."
   )
 
-  # Pre-compute global Y totals per (item, fd_category) by
-  # summing across all countries for each commodity.
   n_fd <- length(fd_cols)
   n_items <- dims$n_items
   n_areas <- dims$n_areas
+  area_idx <- ((fix_idx - 1L) %/% n_items) + 1L
+  item_idx <- ((fix_idx - 1L) %% n_items) + 1L
+
+  dom <- .rebal_domestic_fd(y_mat, fix_idx, area_idx, n_areas, n_items, n_fd)
+  y_rows <- dom$y_rows
+  rs <- rowSums(y_rows)
+  use_global <- rs <= 0
+  if (any(use_global)) {
+    y_rows[use_global, ] <- dom$y_global[item_idx[use_global], , drop = FALSE]
+    rs[use_global] <- rowSums(y_rows[use_global, , drop = FALSE])
+  }
+
+  apply_fix <- rs > 0
+  if (!any(apply_fix)) {
+    return(list(Z = z_mat, Y = y_mat))
+  }
+
+  f_idx <- fix_idx[apply_fix]
+  f_area <- area_idx[apply_fix]
+  f_bal <- diag_z[f_idx] * 0.8
+  f_delta_y <- f_bal * (y_rows[apply_fix, , drop = FALSE] / rs[apply_fix])
+
+  dy_i <- rep.int(f_idx, n_fd)
+  dy_j <- rep.int((f_area - 1L) * n_fd, n_fd) +
+    rep(seq_len(n_fd), each = length(f_idx))
+  dy_x <- as.vector(f_delta_y)
+  keep_y <- dy_x != 0
+  if (any(keep_y)) {
+    if (methods::is(y_mat, "sparseMatrix")) {
+      delta_y <- Matrix::sparseMatrix(
+        i = dy_i[keep_y],
+        j = dy_j[keep_y],
+        x = dy_x[keep_y],
+        dims = dim(y_mat),
+        dimnames = dimnames(y_mat),
+        repr = "C"
+      )
+      y_mat <- Matrix::drop0(y_mat + delta_y)
+    } else {
+      idx_y <- cbind(dy_i[keep_y], dy_j[keep_y])
+      y_mat[idx_y] <- y_mat[idx_y] + dy_x[keep_y]
+    }
+  }
+
+  diag_z[f_idx] <- diag_z[f_idx] * 0.2
+  Matrix::diag(z_mat) <- diag_z
+
+  list(Z = z_mat, Y = y_mat)
+}
+
+.rebal_domestic_fd <- function(
+  y_mat,
+  fix_idx,
+  area_idx,
+  n_areas,
+  n_items,
+  n_fd
+) {
+  n_fix <- length(fix_idx)
+  if (methods::is(y_mat, "sparseMatrix")) {
+    y_c <- .as_dgc_matrix(y_mat)
+    y_i <- y_c@i + 1L
+    y_j <- rep.int(seq_len(ncol(y_c)), diff(y_c@p))
+    row_area <- ((y_i - 1L) %/% n_items) + 1L
+    col_area <- ((y_j - 1L) %/% n_fd) + 1L
+    is_dom <- row_area == col_area
+    dom_r <- y_i[is_dom]
+    dom_item <- ((dom_r - 1L) %% n_items) + 1L
+    dom_fd <- ((y_j[is_dom] - 1L) %% n_fd) + 1L
+    dom_x <- y_c@x[is_dom]
+
+    y_global <- as.matrix(Matrix::sparseMatrix(
+      i = dom_item,
+      j = dom_fd,
+      x = dom_x,
+      dims = c(n_items, n_fd),
+      repr = "C"
+    ))
+    y_rows <- matrix(0, nrow = n_fix, ncol = n_fd)
+    pos <- match(dom_r, fix_idx)
+    ok <- !is.na(pos)
+    if (any(ok)) {
+      y_rows[cbind(pos[ok], dom_fd[ok])] <- dom_x[ok]
+    }
+    return(list(y_global = y_global, y_rows = y_rows))
+  }
+
   y_global <- matrix(0, nrow = n_items, ncol = n_fd)
   for (a in seq_len(n_areas)) {
     y_cols_a <- ((a - 1L) * n_fd + 1L):(a * n_fd)
     rows_a <- ((a - 1L) * n_items + 1L):(a * n_items)
-    block <- as.matrix(
-      y_mat[rows_a, y_cols_a, drop = FALSE]
-    )
-    y_global <- y_global + block
+    y_global <- y_global + as.matrix(y_mat[rows_a, y_cols_a, drop = FALSE])
   }
-
-  for (i in which(valid)) {
-    # Find which country and item this sector belongs to
-    area_idx <- ((i - 1) %/% n_items) + 1L
-    item_idx <- ((i - 1) %% n_items) + 1L
-    # Columns of Y belonging to this country
-    y_cols <- ((area_idx - 1L) * n_fd + 1L):(area_idx * n_fd)
-    y_row <- as.numeric(y_mat[i, y_cols])
-
-    # If this sector has no positive domestic final demand, use
-    # global average across all countries for this commodity
-    if (sum(y_row) <= 0) {
-      y_row <- y_global[item_idx, ]
-    }
-
-    if (sum(y_row) > 0) {
-      bal <- diag_z[i] * 0.8
-      share <- y_row / sum(y_row)
-      y_mat[i, y_cols] <- y_mat[i, y_cols] + bal * share
-      z_mat[i, i] <- diag_z[i] * 0.2
-    }
-  }
-
-  list(Z = z_mat, Y = y_mat)
+  row_rep <- rep.int(fix_idx, n_fd)
+  col_rep <- rep.int((area_idx - 1L) * n_fd, n_fd) +
+    rep(seq_len(n_fd), each = n_fix)
+  y_rows <- matrix(
+    as.numeric(y_mat[cbind(row_rep, col_rep)]),
+    nrow = n_fix,
+    ncol = n_fd
+  )
+  list(y_global = y_global, y_rows = y_rows)
 }
 
 # --- Output fixing ---
 
 .fix_negative_output <- function(z_mat, y_mat) {
-  x_vec <- Matrix::rowSums(z_mat) + Matrix::rowSums(y_mat)
+  rs_z <- Matrix::rowSums(z_mat)
+  x_vec <- rs_z + Matrix::rowSums(y_mat)
   neg <- which(x_vec < 0)
-  if (length(neg) == 0) {
+  if (length(neg) == 0L) {
     return(list(X = as.numeric(x_vec), Y = y_mat))
   }
 
-  for (i in neg) {
-    deficit <- -x_vec[i]
-    y_row <- y_mat[i, ]
-    y_neg <- which(y_row < 0)
-    if (length(y_neg) > 0) {
-      y_mat[i, y_neg[1]] <- y_mat[i, y_neg[1]] + deficit
+  if (methods::is(y_mat, "sparseMatrix")) {
+    y_c <- .as_dgc_matrix(y_mat)
+    neg_pos <- which(y_c@x < 0)
+    if (length(neg_pos) > 0L) {
+      neg_r <- y_c@i[neg_pos] + 1L
+      hit <- match(neg, neg_r)
+      found <- !is.na(hit)
+      if (any(found)) {
+        fix_i <- neg[found]
+        fix_j <- findInterval(neg_pos[hit[found]] - 1L, y_c@p)
+        delta <- Matrix::sparseMatrix(
+          i = fix_i,
+          j = fix_j,
+          x = -x_vec[fix_i],
+          dims = dim(y_mat),
+          dimnames = dimnames(y_mat),
+          repr = "C"
+        )
+        y_mat <- Matrix::drop0(y_mat + delta)
+      }
+    }
+  } else {
+    sub <- y_mat[neg, , drop = FALSE]
+    sub_neg <- !is.na(sub) & (sub < 0)
+    has_neg <- rowSums(sub_neg) > 0
+    if (any(has_neg)) {
+      fix_i <- neg[has_neg]
+      fix_j <- max.col(sub_neg[has_neg, , drop = FALSE], ties.method = "first")
+      idx <- cbind(fix_i, fix_j)
+      y_mat[idx] <- y_mat[idx] - x_vec[fix_i]
     }
   }
+
   list(
-    X = as.numeric(
-      Matrix::rowSums(z_mat) + Matrix::rowSums(y_mat)
-    ),
+    X = as.numeric(rs_z + Matrix::rowSums(y_mat)),
     Y = y_mat
   )
 }
 
 # --- Matrix utilities ---
 
-.tidy_to_matrix <- function(data, proc_rows, item_cols) {
-  n_procs <- nrow(proc_rows)
-  n_items <- length(item_cols)
-  if (nrow(data) == 0) {
-    return(Matrix::sparseMatrix(
-      i = integer(0),
-      j = integer(0),
-      x = numeric(0),
-      dims = c(n_procs, n_items)
+.as_dgc_matrix <- function(mat) {
+  if (methods::is(mat, "dgCMatrix")) {
+    return(mat)
+  }
+  methods::as(
+    methods::as(methods::as(mat, "dMatrix"), "generalMatrix"),
+    "CsparseMatrix"
+  )
+}
+
+.empty_dgc <- function(nrow, ncol, dimnames = list(NULL, NULL)) {
+  methods::new(
+    "dgCMatrix",
+    i = integer(0L),
+    p = integer(as.integer(ncol) + 1L),
+    x = numeric(0L),
+    Dim = c(as.integer(nrow), as.integer(ncol)),
+    Dimnames = dimnames
+  )
+}
+
+.match_su_indices <- function(data, dims) {
+  if (
+    nrow(data) == 0L ||
+      dims$n_areas == 0L ||
+      dims$n_procs == 0L ||
+      dims$n_items == 0L
+  ) {
+    return(list(
+      area = integer(0L),
+      proc = integer(0L),
+      item = integer(0L),
+      value = numeric(0L)
     ))
   }
-
-  agg <- data |>
-    dplyr::inner_join(
-      proc_rows |>
-        dplyr::mutate(proc_idx = dplyr::row_number()),
-      by = c("proc_group", "proc_cbs_code")
-    ) |>
-    dplyr::mutate(
-      item_idx = match(item_cbs_code, item_cols)
-    ) |>
-    dplyr::filter(!is.na(item_idx)) |>
-    dplyr::summarise(
-      value = sum(value),
-      .by = c(proc_idx, item_idx)
-    )
-  Matrix::sparseMatrix(
-    i = agg$proc_idx,
-    j = agg$item_idx,
-    x = agg$value,
-    dims = c(n_procs, n_items)
+  a_idx <- match(
+    as.character(data$polity_code),
+    as.character(dims$areas),
+    incomparables = NA_character_
+  )
+  p_idx <- vctrs::vec_match(
+    data[, c("proc_group", "proc_cbs_code"), drop = FALSE],
+    dims$procs[, c("proc_group", "proc_cbs_code"), drop = FALSE]
+  )
+  i_idx <- match(data$item_cbs_code, dims$items, incomparables = NA)
+  valid <- !is.na(a_idx) & !is.na(p_idx) & !is.na(i_idx)
+  list(
+    area = a_idx[valid],
+    proc = p_idx[valid],
+    item = i_idx[valid],
+    value = as.numeric(data$value[valid])
   )
 }
 
 .build_block_diag_matrix <- function(data, dims) {
-  blocks <- purrr::map(dims$areas, function(area) {
-    .tidy_to_matrix(
-      dplyr::filter(data, .data$polity_code == area),
-      proc_rows = dims$procs,
-      item_cols = dims$items
-    )
-  })
-  .block_diag(blocks)
+  idx <- .match_su_indices(data, dims)
+  Matrix::sparseMatrix(
+    i = (idx$area - 1L) * dims$n_procs + idx$proc,
+    j = (idx$area - 1L) * dims$n_items + idx$item,
+    x = idx$value,
+    dims = c(dims$n_areas * dims$n_procs, dims$n_areas * dims$n_items),
+    repr = "C"
+  )
 }
 
 .block_diag <- function(matrices) {
