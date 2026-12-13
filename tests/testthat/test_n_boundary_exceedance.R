@@ -323,6 +323,7 @@ testthat::test_that("off-grid coordinates and duplicate boundary keys abort", {
 })
 
 testthat::test_that("build_n_boundary_exceedance example uses the real path", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_n_boundary_exceedance(example = TRUE)
   testthat::expect_s3_class(out, "tbl_df")
   pointblank::expect_col_exists(

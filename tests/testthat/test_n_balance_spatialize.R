@@ -198,6 +198,7 @@ testthat::test_that("an unreachable pin names both routes", {
 })
 
 testthat::test_that("the example fixture runs offline and is well formed", {
+  testthat::skip_if_not_installed("pointblank")
   withr::local_envvar(WHEP_POLITY_FRACTION_PATH = "")
   testthat::local_mocked_bindings(
     whep_read_file = function(...) {
@@ -218,6 +219,7 @@ testthat::test_that("the example fixture runs offline and is well formed", {
 })
 
 testthat::test_that("build_cell_polity adds cell_area_ha from latitude", {
+  testthat::skip_if_not_installed("pointblank")
   path <- withr::local_tempfile(fileext = ".parquet")
   raw <- tibble::tribble(
     ~lon, ~lat, ~area_code, ~polity_frac,
@@ -281,6 +283,7 @@ testthat::test_that("build_cell_polity keeps on-bucket grids silent", {
 })
 
 testthat::test_that("area_key = polity_area preserves unfolded areas", {
+  testthat::skip_if_not_installed("pointblank")
   path <- .nbs_write_grid(.nbs_off_bucket_grid())
 
   result <- whep::build_cell_polity(
@@ -300,6 +303,7 @@ testthat::test_that("area_key = polity_area preserves unfolded areas", {
 })
 
 testthat::test_that("area_key = polity_area conserves each cell's fractions", {
+  testthat::skip_if_not_installed("pointblank")
   path <- .nbs_write_grid(.nbs_off_bucket_grid())
 
   result <- whep::build_cell_polity(
@@ -441,6 +445,7 @@ testthat::test_that("build_cell_polity rejects an unknown area_key", {
 # spatialize_country_n_to_crops --------------------------------------------
 
 testthat::test_that("polity_crop resolution splits totals by area share", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::spatialize_country_n_to_crops(
     country_totals = .nbs_country_totals(),
     crop_shares = .nbs_crop_shares(),
@@ -497,6 +502,7 @@ testthat::test_that("polity_crop aborts rather than dropping a total with no cro
 })
 
 testthat::test_that("grid resolution conserves mass to the country total", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::spatialize_country_n_to_crops(
     country_totals = .nbs_country_totals(),
     crop_shares = .nbs_crop_shares(),

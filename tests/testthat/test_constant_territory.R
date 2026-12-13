@@ -32,6 +32,7 @@
 .reported <- data.frame(year = 1900L, polity_code = "SRC", value = 100)
 
 test_that("uniform density: covered mass is conserved and split by area", {
+  testthat::skip_if_not_installed("sf")
   res <- build_constant_territory_series(
     .reported,
     ref_year = 2000,
@@ -59,6 +60,7 @@ test_that("uniform density: covered mass is conserved and split by area", {
 })
 
 test_that("donor='none' performs no imputation but still reports the gap", {
+  testthat::skip_if_not_installed("sf")
   res <- build_constant_territory_series(
     .reported,
     ref_year = 2000,
@@ -74,6 +76,7 @@ test_that("donor='none' performs no imputation but still reports the gap", {
 })
 
 test_that("non-uniform covariate shifts mass dasymetrically (not by area)", {
+  testthat::skip_if_not_installed("sf")
   # density 1 west of x=50k, density 3 east of it. Conservation must still hold,
   # but the east (T_R covered part) should take 3x the mass of the west (T_L).
   cov_fn <- function(centroids, year) {
@@ -102,6 +105,7 @@ test_that("non-uniform covariate shifts mass dasymetrically (not by area)", {
 })
 
 test_that("years with no usable source are skipped, output schema is stable", {
+  testthat::skip_if_not_installed("sf")
   res <- build_constant_territory_series(
     data.frame(year = 1700L, polity_code = "SRC", value = 5), # SRC not active 1700
     ref_year = 2000,
@@ -717,6 +721,7 @@ test_that("a reported source is never discarded by the same-polity tie-break", {
 })
 
 test_that("a starved (zero-weight) source is not smeared and is accounted", {
+  testthat::skip_if_not_installed("sf")
   # SRC reports value 100, but the covariate density is zero everywhere over
   # SRC's own extent (x < 100k) and positive only over the uncovered strip
   # (x >= 100k). SRC therefore has cells but zero gridded weight: it cannot be
@@ -750,6 +755,7 @@ test_that("a starved (zero-weight) source is not smeared and is accounted", {
 })
 
 test_that("numeric polity_code keys index by name, not position", {
+  testthat::skip_if_not_installed("sf")
   # Same synthetic geometry, but with numeric polity codes and the source (code
   # 30) listed LAST, so name- vs position-indexing give different answers.
   polys <- sf::st_sf(
@@ -784,6 +790,7 @@ test_that("numeric polity_code keys index by name, not position", {
 })
 
 test_that("a polity is not active in its exclusive end year", {
+  testthat::skip_if_not_installed("sf")
   # `end_year` is EXCLUSIVE (see [polities]), so a polity and its successors
   # must not both be active in the hand-over year. Reading it inclusively made
   # them overlap -- on the shipped snapshot, 238 polities carry a polygon in

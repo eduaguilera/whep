@@ -22,6 +22,7 @@
 }
 
 testthat::test_that("land balance conserves direct land across consumers", {
+  testthat::skip_if_not_installed("pointblank")
   inp <- .balance_inputs()
   fp <- whep::compute_footprint_balance(
     inp$production,
@@ -128,6 +129,7 @@ testthat::test_that("balance aborts on NA extension rather than wiping item", {
 })
 
 testthat::test_that("compare_footprint_methods reports differences", {
+  testthat::skip_if_not_installed("pointblank")
   a <- tibble::tibble(
     area_code = c(1L, 2L),
     item_cbs_code = c(10L, 10L),
@@ -192,6 +194,7 @@ testthat::test_that("compare does not turn an NA value into zero", {
 # melt_bilateral_trade ------------------------------------------------
 
 testthat::test_that("melt_bilateral_trade melts items and drops self-trade", {
+  testthat::skip_if_not_installed("pointblank")
   m1 <- matrix(
     c(0, 40, 5, 0),
     nrow = 2,
@@ -242,6 +245,7 @@ testthat::test_that("build_land_balance_footprint uses injected inputs", {
 })
 
 testthat::test_that("build_land_balance_footprint example has output schema", {
+  testthat::skip_if_not_installed("pointblank")
   ex <- whep::build_land_balance_footprint(example = TRUE)
 
   ex |>

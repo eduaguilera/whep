@@ -1,7 +1,3 @@
-# Every call goes through `whep:::` rather than `whep::`: this file runs
-# before the roxygen pass that adds `resolve_admin_shares()` to NAMESPACE,
-# and `whep:::` reaches the private helpers the same way.
-
 # Complete a compact tibble of the varying columns onto the admin-shares
 # contract, so each fixture below shows only what it is testing.
 resolve_rows <- function(rows) {
@@ -25,7 +21,7 @@ resolve_rows <- function(rows) {
       source_native_name = level_polity_code,
       source_id = source
     ) |>
-    whep:::ensure_columns(whep:::admin_shares_prototype())
+    whep::ensure_columns(whep::admin_shares_prototype())
 }
 
 # Two sibling units of one source, for one container-item-year.
@@ -112,7 +108,7 @@ admin_shares_key <- function() {
 # The three invariants this task is judged on, asserted together so every
 # fixture below can call them.
 expect_resolution_invariants <- function(input, resolved) {
-  contract <- names(whep:::admin_shares_prototype())
+  contract <- names(whep::admin_shares_prototype())
   parts <- nrow(resolved$shares) +
     nrow(resolved$dropped) +
     nrow(resolved$excluded)
@@ -131,7 +127,7 @@ expect_resolution_invariants <- function(input, resolved) {
 
 test_that("the shipped fixture resolves as a single candidate throughout", {
   fixture <- .level1_admin_shares()
-  resolved <- whep:::resolve_admin_shares(fixture)
+  resolved <- whep::resolve_admin_shares(fixture)
 
   expect_named(
     resolved,
@@ -148,7 +144,7 @@ test_that("the shipped fixture resolves as a single candidate throughout", {
 })
 
 test_that("the coverage report counts the fixture's reporting units", {
-  resolved <- whep:::resolve_admin_shares(.level1_admin_shares())
+  resolved <- whep::resolve_admin_shares(.level1_admin_shares())
   coverage <- resolved$coverage
 
   expect_equal(names(coverage), names(whep:::.admin_coverage_prototype()))
@@ -165,7 +161,7 @@ test_that("the coverage report counts the fixture's reporting units", {
 })
 
 test_that("A2 entering at 1975 is a coverage-change seam, and 1974 a start", {
-  resolved <- whep:::resolve_admin_shares(.level1_admin_shares())
+  resolved <- whep::resolve_admin_shares(.level1_admin_shares())
   seams <- resolved$seams
 
   expect_equal(names(seams), names(whep:::.admin_seams_prototype()))
@@ -187,7 +183,7 @@ test_that("tier 1 beats tier 3 at equal grain, and at finer grain", {
     two_units("public_t1", 1L, "admin1", 2000:2002),
     two_units("panel_t3", 3L, "admin1", 2000:2002)
   )
-  resolved <- whep:::resolve_admin_shares(equal_grain)
+  resolved <- whep::resolve_admin_shares(equal_grain)
 
   expect_setequal(resolved$shares$resolved_source, "public_t1")
   expect_setequal(resolved$shares$resolution_rule, "tier")
@@ -199,7 +195,7 @@ test_that("tier 1 beats tier 3 at equal grain, and at finer grain", {
     two_units("public_t1", 1L, "admin2", 2000:2002),
     two_units("panel_t3", 3L, "admin1", 2000:2002)
   )
-  finer <- whep:::resolve_admin_shares(finer_public)
+  finer <- whep::resolve_admin_shares(finer_public)
   expect_setequal(finer$shares$resolved_source, "public_t1")
   expect_setequal(finer$shares$resolution_rule, "grain")
 })
@@ -209,7 +205,7 @@ test_that("grain beats tier where the lower tier is coarser", {
     two_units("public_t1", 1L, "admin1", 2000:2002),
     two_units("panel_t3", 3L, "admin2", 2000:2002)
   )
-  resolved <- whep:::resolve_admin_shares(input)
+  resolved <- whep::resolve_admin_shares(input)
 
   expect_setequal(resolved$shares$resolved_source, "panel_t3")
   expect_setequal(resolved$shares$resolved_grain, "admin2")
@@ -238,7 +234,7 @@ test_that("Spain post-2000 resolves to the NUTS-3 tier-2 provinces", {
       nuts_version = "2016"
     )
   )
-  resolved <- whep:::resolve_admin_shares(spain)
+  resolved <- whep::resolve_admin_shares(spain)
 
   expect_setequal(resolved$coverage$resolved_source, "ES_provinces_nuts3")
   expect_setequal(resolved$coverage$resolved_tier, 2L)
@@ -258,7 +254,7 @@ test_that("the run-length tie-break is local to the year in question", {
     two_units("alpha_src", 2L, "admin1", setdiff(1990:2000, 1998)),
     two_units("beta_src", 2L, "admin1", c(1996:1999, 2005L))
   )
-  resolved <- whep:::resolve_admin_shares(input)
+  resolved <- whep::resolve_admin_shares(input)
   by_year <- resolved$coverage |>
     dplyr::select(year, resolved_source, resolution_rule)
 
@@ -302,7 +298,7 @@ test_that("each change of resolved source is a seam", {
     two_units("alpha_src", 2L, "admin1", setdiff(1990:2000, 1998)),
     two_units("beta_src", 2L, "admin1", c(1996:1999, 2005L))
   )
-  seams <- whep:::resolve_admin_shares(input)$seams
+  seams <- whep::resolve_admin_shares(input)$seams
 
   # 1998 is alpha's gap year, so beta stands alone there; 2000 is beta's,
   # and 2005 is beta's isolated late year.
@@ -321,7 +317,7 @@ test_that("an unbroken tie falls to the source name, and warns", {
   )
 
   expect_warning(
-    resolved <- whep:::resolve_admin_shares(input),
+    resolved <- whep::resolve_admin_shares(input),
     "tied on grain"
   )
   expect_setequal(resolved$shares$resolved_source, "alpha_src")
@@ -336,13 +332,13 @@ test_that("the tie warning names both tied sources", {
     two_units("alpha_src", 2L, "admin1", 2000:2001)
   )
 
-  expect_warning(whep:::resolve_admin_shares(input), "alpha_src")
-  expect_warning(whep:::resolve_admin_shares(input), "zeta_src")
+  expect_warning(whep::resolve_admin_shares(input), "alpha_src")
+  expect_warning(whep::resolve_admin_shares(input), "zeta_src")
 })
 
 test_that("every seam kind fires where the series changes", {
   input <- seam_series()
-  seams <- whep:::resolve_admin_shares(input)$seams
+  seams <- whep::resolve_admin_shares(input)$seams
   fired <- seams |>
     dplyr::select(seam_kind, seam_year) |>
     dplyr::arrange(seam_kind, seam_year)
@@ -383,13 +379,13 @@ test_that("every seam kind fires where the series changes", {
 
 test_that("an override changes only the container it names", {
   input <- two_containers()
-  base <- whep:::resolve_admin_shares(input)
+  base <- whep::resolve_admin_shares(input)
   overrides <- tibble::tibble(
     area_code = 840L,
     item_prod_code = NA_integer_,
     source = "B_source"
   )
-  forced <- whep:::resolve_admin_shares(input, overrides = overrides)
+  forced <- whep::resolve_admin_shares(input, overrides = overrides)
 
   expect_equal(
     dplyr::filter(forced$shares, area_code == 724L),
@@ -428,7 +424,7 @@ test_that("an item-specific override beats a container-wide one", {
     item_prod_code = c(NA_integer_, 44L),
     source = c("B_source", "A_source")
   )
-  resolved <- whep:::resolve_admin_shares(input, overrides = overrides)
+  resolved <- whep::resolve_admin_shares(input, overrides = overrides)
   by_item <- dplyr::filter(resolved$coverage, area_code == 840L)
 
   expect_setequal(
@@ -445,7 +441,7 @@ test_that("an item-specific override beats a container-wide one", {
 test_that("overrides may omit item_prod_code entirely", {
   input <- two_containers()
   overrides <- tibble::tibble(area_code = 840L, source = "B_source")
-  resolved <- whep:::resolve_admin_shares(input, overrides = overrides)
+  resolved <- whep::resolve_admin_shares(input, overrides = overrides)
 
   expect_setequal(
     dplyr::filter(resolved$shares, area_code == 840L)$resolved_source,
@@ -462,13 +458,13 @@ test_that("an override may keep a coarser source over a finer one", {
     two_units("public_t1", 1L, "admin1", 2000:2001),
     two_units("panel_t3", 3L, "admin2", 2000:2001)
   )
-  base <- whep:::resolve_admin_shares(input)
+  base <- whep::resolve_admin_shares(input)
   overrides <- tibble::tibble(
     area_code = 840L,
     item_prod_code = 15L,
     source = "public_t1"
   )
-  forced <- whep:::resolve_admin_shares(input, overrides = overrides)
+  forced <- whep::resolve_admin_shares(input, overrides = overrides)
 
   expect_setequal(base$coverage$resolved_source, "panel_t3")
   expect_setequal(forced$coverage$resolved_source, "public_t1")
@@ -484,11 +480,11 @@ test_that("an override on an uncontested group is still recorded", {
     item_prod_code = NA_integer_,
     source = "only_src"
   )
-  resolved <- whep:::resolve_admin_shares(input, overrides = overrides)
+  resolved <- whep::resolve_admin_shares(input, overrides = overrides)
 
   expect_setequal(resolved$coverage$resolution_rule, "override")
   expect_setequal(
-    whep:::resolve_admin_shares(input)$coverage$resolution_rule,
+    whep::resolve_admin_shares(input)$coverage$resolution_rule,
     "single_candidate"
   )
 })
@@ -502,7 +498,7 @@ test_that("an override that forces no winner warns", {
   )
 
   expect_warning(
-    resolved <- whep:::resolve_admin_shares(input, overrides = overrides),
+    resolved <- whep::resolve_admin_shares(input, overrides = overrides),
     "forced no winner"
   )
   expect_setequal(
@@ -513,8 +509,8 @@ test_that("an override that forces no winner warns", {
 
 test_that("an exclusion changes only the container-years it names", {
   input <- two_containers()
-  base <- whep:::resolve_admin_shares(input)
-  held_out <- whep:::resolve_admin_shares(
+  base <- whep::resolve_admin_shares(input)
+  held_out <- whep::resolve_admin_shares(
     input,
     constraint_exclude = list("840" = 2001:2002)
   )
@@ -535,7 +531,7 @@ test_that("an exclusion changes only the container-years it names", {
     unique(dplyr::filter(held_out$shares, area_code == 840L)$year),
     2000L
   )
-  expect_named(held_out$excluded, names(whep:::admin_shares_prototype()))
+  expect_named(held_out$excluded, names(whep::admin_shares_prototype()))
   expect_resolution_invariants(input, held_out)
 })
 
@@ -546,13 +542,13 @@ test_that("an excluded year is not evidence of a contiguous run", {
     two_units("z_long_src", 2L, "admin1", 1990:2000),
     two_units("a_late_src", 2L, "admin1", 1996:2000)
   )
-  base <- whep:::resolve_admin_shares(input)
+  base <- whep::resolve_admin_shares(input)
   at_base <- dplyr::filter(base$coverage, year == 1998L)
   expect_equal(at_base$resolved_source, "z_long_src")
   expect_equal(at_base$resolution_rule, "run_length")
 
   expect_warning(
-    held_out <- whep:::resolve_admin_shares(
+    held_out <- whep::resolve_admin_shares(
       input,
       constraint_exclude = list("840" = 1993:1995)
     ),
@@ -565,7 +561,7 @@ test_that("an excluded year is not evidence of a contiguous run", {
 
 test_that("changing one container's tier changes only that container", {
   input <- two_containers()
-  base <- whep:::resolve_admin_shares(input)
+  base <- whep::resolve_admin_shares(input)
   retiered <- input |>
     dplyr::mutate(
       tier = dplyr::if_else(
@@ -577,7 +573,7 @@ test_that("changing one container's tier changes only that container", {
   # B_source now ties A_source on tier, grain and run length for 840, and
   # the name tie-break settles it; 724 is untouched.
   expect_warning(
-    moved <- whep:::resolve_admin_shares(retiered),
+    moved <- whep::resolve_admin_shares(retiered),
     "tied on grain"
   )
 
@@ -602,7 +598,7 @@ test_that("production loses to area, and yield never binds", {
     two_units("public_t1", 1L, "admin1", 2000:2001, indicator = "yield"),
     two_units("public_t1", 1L, "admin1", 2002L, indicator = "production")
   )
-  resolved <- whep:::resolve_admin_shares(input)
+  resolved <- whep::resolve_admin_shares(input)
 
   expect_setequal(
     dplyr::filter(resolved$coverage, year < 2002L)$resolved_indicator,
@@ -637,14 +633,14 @@ test_that("a non-observed row aborts before anything is resolved", {
     )
 
   expect_error(
-    whep:::resolve_admin_shares(input),
+    whep::resolve_admin_shares(input),
     class = "whep_error_admin_not_observed"
   )
-  expect_error(whep:::resolve_admin_shares(input), "observed rows only")
+  expect_error(whep::resolve_admin_shares(input), "observed rows only")
 })
 
 test_that("a zero-row input returns the typed empty tables", {
-  resolved <- whep:::resolve_admin_shares(whep:::admin_shares_prototype())
+  resolved <- whep::resolve_admin_shares(whep::admin_shares_prototype())
 
   expect_equal(
     vapply(resolved, nrow, integer(1)),
@@ -657,7 +653,7 @@ test_that("a zero-row input returns the typed empty tables", {
 })
 
 test_that("the winners' columns match the prototype the empty case returns", {
-  resolved <- whep:::resolve_admin_shares(.level1_admin_shares())
+  resolved <- whep::resolve_admin_shares(.level1_admin_shares())
 
   expect_equal(
     names(resolved$shares),
@@ -674,7 +670,7 @@ test_that("a source carrying two tiers in one group aborts", {
     dplyr::mutate(tier = c(1L, 3L))
 
   expect_error(
-    whep:::resolve_admin_shares(input),
+    whep::resolve_admin_shares(input),
     class = "whep_error_admin_tier_conflict"
   )
 })
@@ -684,7 +680,7 @@ test_that("a mixed-grain candidate warns and keeps its finer units", {
     dplyr::mutate(grain = c("admin1", "admin2"))
 
   expect_warning(
-    resolved <- whep:::resolve_admin_shares(input),
+    resolved <- whep::resolve_admin_shares(input),
     "more than one grain"
   )
   expect_equal(nrow(resolved$shares), 2L)
@@ -699,7 +695,7 @@ test_that("a mixed-grain candidate is ranked on its coarsest grain", {
   )
 
   expect_warning(
-    resolved <- whep:::resolve_admin_shares(input),
+    resolved <- whep::resolve_admin_shares(input),
     "more than one grain"
   )
   expect_setequal(resolved$shares$resolved_source, "even_t3")
@@ -710,32 +706,32 @@ test_that("a malformed constraint_exclude or overrides argument aborts", {
   input <- two_units("public_t1", 1L, "admin1", 2000L)
 
   expect_error(
-    whep:::resolve_admin_shares(input, constraint_exclude = list(1961:1989)),
+    whep::resolve_admin_shares(input, constraint_exclude = list(1961:1989)),
     class = "whep_error_admin_exclude"
   )
   expect_error(
-    whep:::resolve_admin_shares(
+    whep::resolve_admin_shares(
       input,
       constraint_exclude = list(USA = 1961:1989)
     ),
     class = "whep_error_admin_exclude"
   )
   expect_error(
-    whep:::resolve_admin_shares(
+    whep::resolve_admin_shares(
       input,
       constraint_exclude = list("840" = "1961")
     ),
     class = "whep_error_admin_exclude"
   )
   expect_error(
-    whep:::resolve_admin_shares(
+    whep::resolve_admin_shares(
       input,
       overrides = tibble::tibble(area_code = 840L)
     ),
     class = "whep_error_admin_overrides"
   )
   expect_error(
-    whep:::resolve_admin_shares(
+    whep::resolve_admin_shares(
       input,
       overrides = tibble::tibble(
         area_code = c(840L, 840L),
@@ -749,14 +745,14 @@ test_that("a malformed constraint_exclude or overrides argument aborts", {
 
 test_that("an empty constraint_exclude list or override table withholds nothing", {
   input <- two_units("public_t1", 1L, "admin1", 2000:2001)
-  base <- whep:::resolve_admin_shares(input)
+  base <- whep::resolve_admin_shares(input)
 
   expect_equal(
-    whep:::resolve_admin_shares(input, constraint_exclude = list()),
+    whep::resolve_admin_shares(input, constraint_exclude = list()),
     base
   )
   expect_equal(
-    whep:::resolve_admin_shares(
+    whep::resolve_admin_shares(
       input,
       overrides = tibble::tibble(
         area_code = integer(),
@@ -770,11 +766,11 @@ test_that("an empty constraint_exclude list or override table withholds nothing"
 
 test_that("a table that is not admin-shares shaped aborts", {
   expect_error(
-    whep:::resolve_admin_shares(tibble::tibble(area_code = 840L)),
+    whep::resolve_admin_shares(tibble::tibble(area_code = 840L)),
     class = "whep_error_schema_violation"
   )
   expect_error(
-    whep:::resolve_admin_shares("not a table"),
+    whep::resolve_admin_shares("not a table"),
     class = "whep_error_admin_resolve_input"
   )
 })
@@ -827,7 +823,7 @@ expect_random_invariants <- function(seed) {
   constraint_exclude <- list("724" = 1998:2000)
   resolve <- function() {
     suppressWarnings(
-      whep:::resolve_admin_shares(input, overrides, constraint_exclude)
+      whep::resolve_admin_shares(input, overrides, constraint_exclude)
     )
   }
   resolved <- resolve()
@@ -886,10 +882,10 @@ test_that("the contiguous run counts consecutive years around the year", {
 
 testthat::test_that("not_shipped flags resolved rows of a withheld family", {
   shares <- .level1_admin_shares()
-  out <- whep:::resolve_admin_shares(shares, not_shipped = "fixture")
+  out <- whep::resolve_admin_shares(shares, not_shipped = "fixture")
   testthat::expect_true("not_shipped" %in% names(out$coverage))
   testthat::expect_true(all(out$coverage$not_shipped))
-  out2 <- whep:::resolve_admin_shares(shares)
+  out2 <- whep::resolve_admin_shares(shares)
   testthat::expect_false(any(out2$coverage$not_shipped))
 })
 
@@ -941,7 +937,7 @@ test_that("a shares-only candidate wins on grain and keeps no value", {
     two_share_units("admin-stats-latam", 3, "admin2", 2000)
   )
 
-  resolved <- whep:::resolve_admin_shares(rows)
+  resolved <- whep::resolve_admin_shares(rows)
 
   expect_equal(unique(resolved$shares$resolved_source), "admin-stats-latam")
   expect_equal(unique(resolved$coverage$resolution_rule), "grain")
@@ -963,7 +959,7 @@ test_that("a shares-only candidate can also lose, and is dropped whole", {
     two_share_units("admin-stats-latam", 3, "admin1", 2000)
   )
 
-  resolved <- whep:::resolve_admin_shares(rows)
+  resolved <- whep::resolve_admin_shares(rows)
 
   expect_equal(unique(resolved$shares$resolved_source), "ES_provinces")
   expect_equal(unique(resolved$dropped$source), "admin-stats-latam")
@@ -984,7 +980,7 @@ test_that("a shares-only series is a run like any other", {
     )
   )
 
-  resolved <- whep:::resolve_admin_shares(rows)
+  resolved <- whep::resolve_admin_shares(rows)
 
   won <- dplyr::filter(resolved$coverage, year == 2002L)
   expect_equal(won$resolved_source, "latam_long")
@@ -996,7 +992,7 @@ test_that("resolve_admin_shares aborts on a row with neither measurement", {
   rows$share <- NA_real_
 
   expect_error(
-    whep:::resolve_admin_shares(rows),
+    whep::resolve_admin_shares(rows),
     class = "whep_error_admin_no_measure"
   )
 })
@@ -1009,7 +1005,7 @@ test_that("resolve_admin_shares aborts on a non-finite measurement", {
   rows$value <- c(NaN, NaN)
 
   expect_error(
-    whep:::resolve_admin_shares(rows),
+    whep::resolve_admin_shares(rows),
     class = "whep_error_admin_nonfinite"
   )
 })
@@ -1084,7 +1080,7 @@ test_that("resolve_admin_shares runs natively on polity_code with parity", {
 })
 
 test_that("zero-row polity_code input returns typed polity_code prototypes", {
-  empty_polity <- whep:::admin_shares_prototype() |>
+  empty_polity <- whep::admin_shares_prototype() |>
     dplyr::mutate(polity_code = character(), .before = 1L) |>
     dplyr::select(-"area_code")
 

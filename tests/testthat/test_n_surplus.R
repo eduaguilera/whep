@@ -45,6 +45,7 @@ testthat::test_that("burnt_residue_n_t does not affect the surplus", {
 })
 
 testthat::test_that("per-crop item_cbs_code and the grid key are retained", {
+  testthat::skip_if_not_installed("pointblank")
   balance <- .n_surplus_balance_fixture()
   out <- whep::calculate_n_surplus(balance)
   pointblank::expect_col_exists(
@@ -55,6 +56,7 @@ testthat::test_that("per-crop item_cbs_code and the grid key are retained", {
 })
 
 testthat::test_that("surplus_kgn_ha is emitted from area_ha", {
+  testthat::skip_if_not_installed("pointblank")
   balance <- .n_surplus_balance_fixture()
   out <- whep::calculate_n_surplus(balance)
   pointblank::expect_col_exists(out, "surplus_kgn_ha")
@@ -88,6 +90,7 @@ testthat::test_that("calculate_n_surplus rejects an unknown method", {
 })
 
 testthat::test_that("calculate_n_surplus(example = TRUE) is self-consistent", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::calculate_n_surplus(example = TRUE)
   testthat::expect_s3_class(out, "tbl_df")
   pointblank::expect_col_exists(

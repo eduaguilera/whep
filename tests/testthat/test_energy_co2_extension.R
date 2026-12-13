@@ -19,6 +19,7 @@
 }
 
 testthat::test_that("example has the expected structure", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::build_energy_co2_extension(example = TRUE)
 
   pointblank::expect_col_exists(
@@ -30,6 +31,7 @@ testthat::test_that("example has the expected structure", {
 })
 
 testthat::test_that("output is keyed by the meat live-animal sectors", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::build_energy_co2_extension(
     data = list(primary_prod = .energy_prod_fixture())
   )

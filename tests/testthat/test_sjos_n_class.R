@@ -93,6 +93,7 @@ testthat::test_that("known zero pressure is within and missing evidence is NA", 
 })
 
 testthat::test_that("level_col renames the classification column", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::classify_sjos_n(
     .sjos_class_exceedance_fixture(),
     .sjos_class_nourish_fixture(),

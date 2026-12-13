@@ -12,6 +12,7 @@
 }
 
 testthat::test_that("build_human_n converts population to a nitrogen load", {
+  testthat::skip_if_not_installed("pointblank")
   urban_population <- tibble::tribble(
     ~lon, ~lat, ~year, ~urban_pop,
     -0.25, -0.25, 2000L, 30898536
@@ -280,6 +281,7 @@ testthat::test_that("build_human_n requires cell_polity and cropland_ha", {
 })
 
 testthat::test_that("build_human_n example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_human_n(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -606,6 +608,7 @@ testthat::test_that("build_human_n refuses a non-numeric area_code, naming the f
 })
 
 testthat::test_that("build_human_n refuses a mixed-vocabulary pair instead of stranding its load", {
+  testthat::skip_if_not_installed("pointblank")
   # THE ORDERING BUG, kept as a test with its expectation changed from "both
   # resolve and share a territory" to "aborts". Spain is written numerically
   # in `cell_polity` and as an ISO3 in `cropland_ha` -- one polity, two
@@ -858,6 +861,7 @@ testthat::test_that("the total basis applies the per-total-inhabitant rate", {
 })
 
 testthat::test_that("the basis is stamped on every row, both halves together", {
+  testthat::skip_if_not_installed("pointblank")
   urban_pop <- tibble::tibble(
     lon = -3.75,
     lat = 40.25,
@@ -1232,6 +1236,7 @@ testthat::test_that("a main-built n_inputs table gets the stamp columns it never
 }
 
 testthat::test_that("undelivered human N is reported, never returned silently", {
+  testthat::skip_if_not_installed("pointblank")
   cnd <- testthat::expect_warning(
     out <- whep::build_human_n(
       population_basis = "urban",
@@ -1321,6 +1326,7 @@ testthat::test_that("nearest moves undelivered N to the closest ring with cropla
 })
 
 testthat::test_that("polity spreads undelivered N over the polity's cropland", {
+  testthat::skip_if_not_installed("pointblank")
   out <- suppressWarnings(
     whep::build_human_n(
       population_basis = "urban",
@@ -1429,6 +1435,7 @@ testthat::test_that("residual on a cell with cropland is not undelivered", {
 })
 
 testthat::test_that("the example carries the undelivered-N columns", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_human_n(example = TRUE, method_residual = "polity")
   pointblank::expect_col_exists(
     out,
@@ -1635,6 +1642,7 @@ testthat::test_that("build_n_inputs forwards human_n_method_residual", {
 }
 
 testthat::test_that("a sliver of cropland keeps only its own room", {
+  testthat::skip_if_not_installed("pointblank")
   testthat::expect_message(
     out <- whep::build_human_n(
       population_basis = "urban",
@@ -1682,6 +1690,7 @@ testthat::test_that("no cropland cell ends above its room while the polity has r
 })
 
 testthat::test_that("uncapped keeps the whole residual on the sliver, as before", {
+  testthat::skip_if_not_installed("pointblank")
   data <- .human_sliver_data()
   out <- testthat::expect_no_message(
     whep::build_human_n(

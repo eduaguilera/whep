@@ -185,6 +185,7 @@ testthat::test_that("each medium conserves and shares stay in [0, 1]", {
 })
 
 testthat::test_that("grid resolution retains the per-crop key and stamps", {
+  testthat::skip_if_not_installed("pointblank")
   balance <- .npb_balance_fixture()
   out <- whep::build_n_pathway_exceedance(
     balance,
@@ -254,6 +255,7 @@ testthat::test_that("total_agricultural without manure aborts", {
 })
 
 testthat::test_that("polity resolution sums the per-medium mass terms", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_n_pathway_exceedance(
     .npb_balance_fixture(),
     .npb_loads_fixture(),
@@ -275,6 +277,7 @@ testthat::test_that("polity resolution sums the per-medium mass terms", {
 })
 
 testthat::test_that("build_n_pathway_exceedance(example = TRUE) runs", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_n_pathway_exceedance(example = TRUE)
   testthat::expect_s3_class(out, "tbl_df")
   pointblank::expect_col_exists(
