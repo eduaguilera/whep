@@ -152,61 +152,66 @@ build_crop_residues <- function(
   )
   grass <- c(3000L, 3002L, 3003L)
 
-  dt <- tibble::as_tibble(production)
+  keep_cols <- intersect(
+    c(
+      "year",
+      geo_col,
+      "item_prod_code",
+      "item_cbs_code",
+      "live_anim_code",
+      "unit",
+      "value"
+    ),
+    names(production)
+  )
+  dt <- data.table::as.data.table(as.list(production)[keep_cols])
   if (!is.null(years)) {
-    dt <- dplyr::filter(dt, as.integer(.data$year) %in% as.integer(years))
+    dt <- dt[as.integer(year) %in% as.integer(years)]
   }
-  dt <- dt |>
-    dplyr::mutate(
-      year = as.integer(.data$year),
-      item_prod_code = as.character(.data$item_prod_code)
-    ) |>
-    dplyr::filter(
-      .data$unit %in% c("tonnes", "ha"),
-      !is.na(.data$item_prod_code),
-      .data$item_prod_code %in% primary_codes
-    )
-  if (rlang::has_name(dt, "live_anim_code")) {
-    dt <- dplyr::filter(dt, is.na(.data$live_anim_code))
+  dt[, `:=`(
+    year = as.integer(year),
+    item_prod_code = as.character(item_prod_code)
+  )]
+  dt <- dt[
+    unit %in%
+      c("tonnes", "ha") &
+      !is.na(item_prod_code) &
+      item_prod_code %in% primary_codes
+  ]
+  if ("live_anim_code" %in% names(dt)) {
+    dt <- dt[is.na(live_anim_code)]
   }
   ipf_idx <- match(dt$item_prod_code, as.character(ipf$item_prod_code))
   cbs_from_ipf <- as.integer(ipf$item_cbs_code[ipf_idx])
-  if (rlang::has_name(dt, "item_cbs_code")) {
-    dt$item_cbs_code_crop <- dplyr::coalesce(
-      as.integer(dt$item_cbs_code),
-      cbs_from_ipf
-    )
+  if ("item_cbs_code" %in% names(dt)) {
+    dt[,
+      item_cbs_code_crop := data.table::fcoalesce(
+        as.integer(item_cbs_code),
+        cbs_from_ipf
+      )
+    ]
   } else {
-    dt$item_cbs_code_crop <- cbs_from_ipf
+    dt[, item_cbs_code_crop := cbs_from_ipf]
   }
-  dt <- dplyr::filter(
-    dt,
-    !is.na(.data$item_cbs_code_crop),
-    !.data$item_cbs_code_crop %in% grass
-  )
+  dt <- dt[!is.na(item_cbs_code_crop) & !item_cbs_code_crop %in% grass]
   if (nrow(dt) == 0L) {
     return(tibble::tibble())
   }
-  wide <- dt |>
-    dplyr::mutate(
-      unit = dplyr::if_else(.data$unit == "tonnes", "production_t", "area_ha")
-    ) |>
-    dplyr::summarise(
-      value = sum(.data$value, na.rm = TRUE),
-      .by = dplyr::all_of(c(
-        "year",
-        geo_col,
-        "item_prod_code",
-        "item_cbs_code_crop",
-        "unit"
-      ))
-    ) |>
-    tidyr::pivot_wider(
-      names_from = "unit",
-      values_from = "value",
-      values_fill = 0
-    ) |>
-    ensure_columns(tibble::tibble(production_t = double(), area_ha = double()))
+  val <- as.numeric(dt$value)
+  dt[, `:=`(
+    .rb_prod = data.table::fifelse(unit == "tonnes", val, 0),
+    .rb_area = data.table::fifelse(unit == "ha", val, 0)
+  )]
+  by_cols <- c("year", geo_col, "item_prod_code", "item_cbs_code_crop")
+  wide <- tibble::as_tibble(
+    dt[,
+      .(
+        production_t = sum(.rb_prod, na.rm = TRUE),
+        area_ha = sum(.rb_area, na.rm = TRUE)
+      ),
+      by = by_cols
+    ]
+  )
 
   # Check oil palm per-hectare rows before dropping zero-area co-products:
   # oil palm fruit (254) with production but zero area must abort loudly rather
@@ -456,48 +461,65 @@ build_crop_residues <- function(
     )
   kgdm <- bm$residue_kgdm_kgfm[match(name_bio, bm$name_biomass)]
 
-  out <- priced |>
-    dplyr::mutate(
-      item_cbs_code_residue = dplyr::case_when(
-        cat_1 %in% c("Cereals", "Pulses") ~ 2105L,
-        herb_woody == "Woody" ~ 2107L,
-        .default = 2106L
-      ),
-      residue_kgdm_kgfm = kgdm,
-      value_dm = .data$residue_dm_t,
-      value = dplyr::if_else(
-        !is.na(.data$residue_kgdm_kgfm) & .data$residue_kgdm_kgfm > 0,
-        .data$residue_dm_t / .data$residue_kgdm_kgfm,
-        NA_real_
-      )
-    ) |>
-    dplyr::filter(!is.na(.data$value), .data$value > 0) |>
-    dplyr::summarise(
-      value = sum(.data$value, na.rm = TRUE),
-      value_dm = sum(.data$value_dm, na.rm = TRUE),
-      .by = dplyr::all_of(c(
-        "year",
-        geo_col,
-        "item_cbs_code_crop",
-        "item_cbs_code_residue",
-        "method_residue"
-      ))
-    ) |>
-    dplyr::filter(.data$value > 0) |>
-    dplyr::mutate(residue_kgdm_kgfm = .data$value_dm / .data$value) |>
-    dplyr::select(
-      "year",
-      dplyr::all_of(geo_col),
-      "item_cbs_code_crop",
-      "item_cbs_code_residue",
-      "value",
-      "value_dm",
-      "residue_kgdm_kgfm",
-      "method_residue"
+  res_code <- data.table::fifelse(
+    cat_1 %in% c("Cereals", "Pulses"),
+    2105L,
+    data.table::fifelse(
+      !is.na(herb_woody) & herb_woody == "Woody",
+      2107L,
+      2106L
     )
-  if (nrow(out) == 0L) {
+  )
+  val_dm <- as.numeric(priced$residue_dm_t)
+  val <- data.table::fifelse(
+    !is.na(kgdm) & kgdm > 0,
+    val_dm / kgdm,
+    NA_real_
+  )
+  keep <- !is.na(val) & val > 0
+  if (!any(keep)) {
     return(.empty_crop_residues(geo_col))
   }
+  dt <- data.table::data.table(
+    year = priced$year[keep],
+    .rb_geo = priced[[geo_col]][keep],
+    item_cbs_code_crop = priced$item_cbs_code_crop[keep],
+    item_cbs_code_residue = res_code[keep],
+    method_residue = priced$method_residue[keep],
+    value = val[keep],
+    value_dm = val_dm[keep]
+  )
+  data.table::setnames(dt, ".rb_geo", geo_col)
+  by_cols <- c(
+    "year",
+    geo_col,
+    "item_cbs_code_crop",
+    "item_cbs_code_residue",
+    "method_residue"
+  )
+  agg <- dt[,
+    .(
+      value = sum(value, na.rm = TRUE),
+      value_dm = sum(value_dm, na.rm = TRUE)
+    ),
+    by = by_cols
+  ]
+  agg <- agg[value > 0]
+  if (nrow(agg) == 0L) {
+    return(.empty_crop_residues(geo_col))
+  }
+  agg[, residue_kgdm_kgfm := value_dm / value]
+  out_cols <- c(
+    "year",
+    geo_col,
+    "item_cbs_code_crop",
+    "item_cbs_code_residue",
+    "value",
+    "value_dm",
+    "residue_kgdm_kgfm",
+    "method_residue"
+  )
+  out <- tibble::as_tibble(agg[, out_cols, with = FALSE])
   .add_reporting_polity_columns(out)
 }
 

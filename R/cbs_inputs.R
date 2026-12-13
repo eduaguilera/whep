@@ -301,66 +301,144 @@
   bedding = "wirsenius",
   bedding_fraction = 0
 ) {
-  res <- dplyr::mutate(
+  res <- tibble::as_tibble(res)
+  res$item_cbs_code_crop <- as.integer(res$item_cbs_code_crop)
+  n_res <- nrow(res)
+  res$.residue_row <- seq_len(n_res)
+  bridge <- .residue_krausmann_bridge()
+  if (nrow(bridge) > 0L) {
+    w <- as.numeric(bridge$category_weight)
+    w_sum <- stats::ave(w, bridge$item_cbs_code_crop, FUN = sum)
+    bridge$category_share <- w / w_sum
+  } else {
+    bridge$category_share <- double()
+  }
+  dest <- dplyr::left_join(
     res,
-    item_cbs_code_crop = as.integer(.data$item_cbs_code_crop),
-    .residue_row = dplyr::row_number()
+    bridge,
+    by = "item_cbs_code_crop",
+    relationship = "many-to-many"
   )
-  dest <- res |>
-    dplyr::left_join(
-      .residue_krausmann_bridge(),
-      by = "item_cbs_code_crop",
-      relationship = "many-to-many"
-    )
   dest <- if (rlang::has_name(dest, "area_code")) {
     dplyr::left_join(dest, .residue_destiny_regions(), by = "area_code")
   } else {
     .attach_polity_residue_regions(dest)
   }
-  dest <- dest |>
-    # Split a multi-category CBS crop by how many PRODUCTION ITEMS each of its
-    # categories covers, not evenly. Only item 2570 ("Oilcrops, Other") spans
-    # two, and its twelve production items are not one-and-eleven: an even
-    # split silently gives the minority category half the mass, which is an
-    # unweighted mean of two recovery rates rather than the crop's own.
-    dplyr::mutate(
-      residue_dm_t = .data$value *
-        .data$category_weight /
-        sum(.data$category_weight),
-      .by = ".residue_row"
-    ) |>
-    calculate_residue_destinies(
-      method = method_destiny,
-      bedding = bedding,
-      bedding_fraction = bedding_fraction
-    ) |>
-    dplyr::summarise(
-      # EVERY removed destiny, not just feed and burn. Bedding is carved out of
-      # the burn share by calculate_residue_destinies(), so summing only those
-      # two would drop the bedding mass from residue `production` while leaving
-      # `feed` untouched -- silently breaking `production = feed + other_uses`,
-      # since `other_uses` is derived as `recovered - feed` below. Bedding is
-      # not a CBS element of its own: it is part of `other_uses`, which is
-      # exactly what it is, a non-feed use of the straw that left the field.
-      recovered = sum(
-        .data$residue_feed_dm_t +
-          .data$residue_bedding_dm_t +
-          .data$residue_burn_dm_t,
-        na.rm = TRUE
-      ),
-      feed_dm_t = sum(.data$residue_feed_dm_t, na.rm = TRUE),
-      # Keep the multi-method stamp `calculate_residue_destinies()` sets. It
-      # used to be discarded here, so the CBS recorded nowhere how its residue
-      # rows had been produced.
-      method_residue_destiny = dplyr::first(.data$method_residue_destiny),
-      method_residue_recovery = dplyr::first(.data$method_residue_recovery),
-      .by = ".residue_row"
-    )
-  out <- dplyr::left_join(res, dest, by = ".residue_row")
+  # Split a multi-category CBS crop by how many PRODUCTION ITEMS each of its
+  # categories covers, not evenly. Only item 2570 ("Oilcrops, Other") spans
+  # two, and its twelve production items are not one-and-eleven: an even
+  # split silently gives the minority category half the mass, which is an
+  # unweighted mean of two recovery rates rather than the crop's own.
+  dest$residue_dm_t <- as.numeric(dest$value) * dest$category_share
+  dest <- calculate_residue_destinies(
+    dest,
+    method = method_destiny,
+    bedding = bedding,
+    bedding_fraction = bedding_fraction
+  )
+  collapsed <- .collapse_residue_destiny(dest, n_res)
+  out <- res
+  out$.residue_row <- NULL
+  out$recovered <- collapsed$recovered
+  out$feed_dm_t <- collapsed$feed_dm_t
+  out$method_residue_destiny <- collapsed$method_residue_destiny
+  out$method_residue_recovery <- collapsed$method_residue_recovery
   if (isTRUE(warn)) {
     .warn_unrecovered_residue(out)
   }
-  dplyr::select(out, -".residue_row")
+  out
+}
+
+# Collapse calculate_residue_destinies() back to one row per input residue row.
+# Fast-paths the ~99% of rows with a unique .residue_row and runs C GForce sum()
+# only over duplicated multi-category rows (e.g. CBS item 2570).
+#
+# EVERY removed destiny enters `recovered` (feed + bedding + burn). Bedding is
+# carved out of burn by calculate_residue_destinies(), so summing all three
+# keeps `production = feed + other_uses` closed.
+.collapse_residue_destiny <- function(dest, n_res) {
+  if (n_res == 0L || nrow(dest) == 0L) {
+    return(list(
+      recovered = rep(NA_real_, n_res),
+      feed_dm_t = rep(NA_real_, n_res),
+      method_residue_destiny = rep(NA_character_, n_res),
+      method_residue_recovery = rep(NA_character_, n_res)
+    ))
+  }
+  row_id <- dest$.residue_row
+  rec <- as.numeric(
+    dest$residue_feed_dm_t +
+      dest$residue_bedding_dm_t +
+      dest$residue_burn_dm_t
+  )
+  feed <- as.numeric(dest$residue_feed_dm_t)
+  md <- as.character(dest$method_residue_destiny)
+  mr <- as.character(dest$method_residue_recovery)
+
+  if (!anyDuplicated(row_id) && length(row_id) == n_res) {
+    rec[is.na(rec)] <- 0
+    feed[is.na(feed)] <- 0
+    if (identical(row_id, seq_len(n_res))) {
+      return(list(
+        recovered = rec,
+        feed_dm_t = feed,
+        method_residue_destiny = md,
+        method_residue_recovery = mr
+      ))
+    }
+    ord <- order(row_id)
+    return(list(
+      recovered = rec[ord],
+      feed_dm_t = feed[ord],
+      method_residue_destiny = md[ord],
+      method_residue_recovery = mr[ord]
+    ))
+  }
+
+  out_rec <- rep(NA_real_, n_res)
+  out_feed <- rep(NA_real_, n_res)
+  out_md <- rep(NA_character_, n_res)
+  out_mr <- rep(NA_character_, n_res)
+
+  dup_ids <- unique(row_id[duplicated(row_id)])
+  is_dup <- row_id %in% dup_ids
+  if (any(!is_dup)) {
+    u_id <- row_id[!is_dup]
+    rec_u <- rec[!is_dup]
+    rec_u[is.na(rec_u)] <- 0
+    feed_u <- feed[!is_dup]
+    feed_u[is.na(feed_u)] <- 0
+    out_rec[u_id] <- rec_u
+    out_feed[u_id] <- feed_u
+    out_md[u_id] <- md[!is_dup]
+    out_mr[u_id] <- mr[!is_dup]
+  }
+  if (length(dup_ids) > 0L) {
+    dt_dup <- data.table::data.table(
+      .residue_row = row_id[is_dup],
+      .rc_rec = rec[is_dup],
+      .rc_feed = feed[is_dup]
+    )
+    agg <- dt_dup[,
+      .(
+        recovered = sum(.rc_rec, na.rm = TRUE),
+        feed_dm_t = sum(.rc_feed, na.rm = TRUE)
+      ),
+      by = .residue_row
+    ]
+    d_id <- agg$.residue_row
+    first_idx <- match(d_id, row_id)
+    out_rec[d_id] <- agg$recovered
+    out_feed[d_id] <- agg$feed_dm_t
+    out_md[d_id] <- md[first_idx]
+    out_mr[d_id] <- mr[first_idx]
+  }
+  list(
+    recovered = out_rec,
+    feed_dm_t = out_feed,
+    method_residue_destiny = out_md,
+    method_residue_recovery = out_mr
+  )
 }
 
 # CBS crop item -> a representative production item for each Krausmann
@@ -779,12 +857,14 @@
         dplyr::mutate(area_code = .rest_of_world_code())
     )
   }
-  proxy |>
-    dplyr::summarise(
-      proxy = sum(.data$proxy, na.rm = TRUE),
-      .by = c("year", "area_code", "item_cbs_code_crop", "basis")
-    ) |>
-    dplyr::rename(proxy_area_code = "area_code")
+  dt <- data.table::as.data.table(proxy)
+  dt[, proxy := as.numeric(proxy)]
+  dt <- dt[,
+    .(proxy = sum(proxy, na.rm = TRUE)),
+    by = c("year", "area_code", "item_cbs_code_crop", "basis")
+  ]
+  data.table::setnames(dt, "area_code", "proxy_area_code")
+  tibble::as_tibble(dt)
 }
 
 # Crop production (t) and harvested area (ha) per year, area and production

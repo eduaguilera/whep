@@ -2465,6 +2465,13 @@ utils::globalVariables(
     "i.prod_cbs_count",
     "i.sumprod_cbs_ratio",
     "fao_flag_folded",
+    # cbs_inputs.R / residue_base.R — GForce crop-residue aggregation columns
+    ".residue_row",
+    ".rc_rec",
+    ".rc_feed",
+    "proxy",
+    ".rb_prod",
+    ".rb_area",
     NULL
   )
 )
