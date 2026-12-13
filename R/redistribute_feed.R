@@ -630,10 +630,10 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   unname(key_map[group_cols])
 }
 
-# Zero-sort allocator: keys the small live-availability summary `ag` and binary-
-# searches integer keys of live demand into `ag` without sorting demand. When
-# every matched group has one availability row (typical for 1_item_exact), skips
-# the cartesian expansion join altogether and tags `unique_d = TRUE` for .add_alloc.
+# Zero-sort allocator: keys the small live-availability summary `ag` and
+# binary-searches integer keys of live demand into `ag` without sorting demand.
+# When every matched group has one availability row (typical for 1_item_exact),
+# skips the cartesian expansion join and tags `unique_d = TRUE` for .add_alloc.
 .allocate_fast <- function(
   state,
   demand,
@@ -775,15 +775,18 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   intake_dm_t,
   level,
   avail,
-  source_compartment = avail$sub_territory[avail_id]
+  source_compartment = avail$sub_territory[avail_id],
+  expand_mode = 1L
 ) {
+  n <- length(demand_id)
   data.table::setDT(list(
     demand_id = demand_id,
     avail_id = avail_id,
     intake_dm_t = intake_dm_t,
-    hierarchy_level = rep.int(level, length(demand_id)),
+    hierarchy_level = rep.int(level, n),
     source_compartment = source_compartment,
-    feed_quality = avail$feed_quality[avail_id]
+    feed_quality = avail$feed_quality[avail_id],
+    .rf_mode = rep.int(expand_mode, n)
   ))
 }
 
@@ -801,7 +804,10 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 
 .live_demand <- function(state, demand) {
   rem <- state$demand_remaining[demand$demand_id]
-  keep <- !is.na(rem) & rem > 1e-9 & demand$feed_quality != "zoot_fixed"
+  keep <- !is.na(rem) &
+    rem > 1e-9 &
+    !is.na(demand$feed_quality) &
+    demand$feed_quality != "zoot_fixed"
   if (!any(keep)) {
     out <- demand[0L]
     out$remaining <- numeric()
@@ -1068,16 +1074,17 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   }
   rem <- state$avail_remaining[a_ids]
   fq <- avail$feed_quality[a_ids]
-  keep <- !is.na(rem) & rem > 1e-9 & fq != "zoot_fixed"
+  keep <- !is.na(rem) & rem > 1e-9 & !is.na(fq) & fq != "zoot_fixed"
   if (opts$allow_trade) {
-    keep <- keep & avail$feed_group[a_ids] != "grass"
+    fg <- avail$feed_group[a_ids]
+    keep <- keep & !is.na(fg) & fg != "grass"
   }
   if (opts$scope == "non_grass") {
     keep <- keep & fq != "grass"
   } else if (opts$scope == "grass") {
     keep <- keep & fq == "grass"
   }
-  a_ids[keep]
+  a_ids[which(keep)]
 }
 
 .pool_run_scale <- function(
@@ -1164,7 +1171,15 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   } else {
     rep.int(NA_character_, length(d_out))
   }
-  .rf_compact_alloc(d_out, a_out, in_out, label, avail, src_out)
+  .rf_compact_alloc(
+    d_out,
+    a_out,
+    in_out,
+    label,
+    avail,
+    src_out,
+    expand_mode = 2L
+  )
 }
 
 # Order-preserving cumulative allocator on plain index vectors (zero table
@@ -1407,9 +1422,9 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 .rf_expand_allocs <- function(dt, demand, avail) {
   d_id <- dt$demand_id
   a_id <- dt$avail_id
-  has_a <- !is.na(a_id)
-  is_zoot <- !is.na(dt$feed_quality) & dt$feed_quality == "zoot_fixed"
-  fill_a <- has_a & !is_zoot
+  has_mode <- ".rf_mode" %in% names(dt)
+  mode_vec <- if (has_mode) dt$.rf_mode else rep.int(NA_integer_, nrow(dt))
+  compact_idx <- which(!is.na(mode_vec))
 
   if (!"item_cbs_code" %in% names(dt)) {
     dt[, item_cbs_code := NA_integer_]
@@ -1417,12 +1432,13 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   if (!"feed_group" %in% names(dt)) {
     dt[, feed_group := NA_character_]
   }
-  if (any(fill_a)) {
-    fa <- which(fill_a)
-    ai <- a_id[fa]
-    di <- d_id[fa]
+  if (length(compact_idx) > 0L) {
+    ai <- a_id[compact_idx]
+    di <- d_id[compact_idx]
+    fallback <- mode_vec[compact_idx] == 1L
+
     it <- avail$item_cbs_code[ai]
-    miss_it <- is.na(it)
+    miss_it <- fallback & is.na(it)
     if (any(miss_it)) {
       d_it <- demand$item_cbs_code[di[miss_it]]
       if (typeof(it) != typeof(d_it) && is.numeric(it) && is.numeric(d_it)) {
@@ -1440,21 +1456,30 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
         it <- as.integer(it)
       }
     }
+
     fg <- as.character(avail$feed_group[ai])
-    miss_fg <- is.na(fg)
+    miss_fg <- fallback & is.na(fg)
     if (any(miss_fg)) {
       fg[miss_fg] <- as.character(demand$feed_group[di[miss_fg]])
     }
     fq <- as.character(avail$feed_quality[ai])
-    miss_fq <- is.na(fq)
+    miss_fq <- fallback & is.na(fq)
     if (any(miss_fq)) {
       fq[miss_fq] <- as.character(demand$feed_quality[di[miss_fq]])
     }
-    dt[, `:=`(
-      feed_group = as.character(feed_group),
-      feed_quality = as.character(feed_quality)
-    )]
-    dt[fa, `:=`(item_cbs_code = it, feed_group = fg, feed_quality = fq)]
+    if (!is.character(dt$feed_group)) {
+      dt[, feed_group := as.character(feed_group)]
+    }
+    if (!is.character(dt$feed_quality)) {
+      dt[, feed_quality := as.character(feed_quality)]
+    }
+    dt[
+      compact_idx,
+      `:=`(item_cbs_code = it, feed_group = fg, feed_quality = fq)
+    ]
+  }
+  if (has_mode) {
+    dt[, .rf_mode := NULL]
   }
   dt[, `:=`(
     year = demand$year[d_id],
@@ -2488,14 +2513,14 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
       d_sub <- if (length(part$barred) == 0L) {
         demand
       } else if (!is.null(part$demand_ok)) {
-        demand[part$demand_ok]
+        demand[part$demand_ok, , drop = FALSE]
       } else {
         demand[!demand$livestock_category %in% part$barred, , drop = FALSE]
       }
       a_sub <- if (single_part) {
         avail
       } else {
-        avail[part$avail_ids]
+        avail[part$avail_ids, , drop = FALSE]
       }
       allocate(st, d_sub, a_sub, ...)
     },

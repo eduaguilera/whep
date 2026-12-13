@@ -2449,6 +2449,7 @@ utils::globalVariables(
     ".rf_dg",
     ".rf_sh",
     ".rf_df",
+    ".rf_mode",
     NULL
   )
 )
