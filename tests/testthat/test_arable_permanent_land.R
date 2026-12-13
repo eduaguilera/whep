@@ -604,3 +604,422 @@ testthat::test_that("build_fao_arable_fallow_extension and diagnostics run nativ
     class = "whep_missing_polity_key"
   )
 })
+
+# Bounded gapfilling and panel-model options -----------------------------------
+
+.apl_multi_year_fao <- function(shock_1961 = 1.0) {
+  yrs <- 1961L:1966L
+  pols <- c(
+    "ESP-1939-2025",
+    "FRA-1871-2025",
+    "ITA-1947-2025",
+    "PRT-1910-2025"
+  )
+  bases <- c(10000, 18000, 12000, 3000)
+  pfracs <- c(0.25, 0.10, 0.20, 0.30)
+  rows <- purrr::map(seq_along(pols), function(i) {
+    crop <- bases[[i]] * (1 + 0.01 * (yrs - 1961L))
+    if (i == 1L) {
+      crop[[1L]] <- crop[[1L]] * shock_1961
+    }
+    perm <- crop * pfracs[[i]]
+    arab <- crop - perm
+    tibble::tibble(
+      polity_code = rep(pols[[i]], each = 3L, times = length(yrs)),
+      item_code = rep(c(6620L, 6621L, 6650L), times = length(yrs)),
+      element = "Area",
+      unit = "1000 ha",
+      year = rep(yrs, each = 3L),
+      value = as.numeric(rbind(crop, arab, perm))
+    )
+  })
+  dplyr::bind_rows(rows)
+}
+
+.apl_multi_year_luh2 <- function() {
+  yrs <- 1955L:1966L
+  pols <- c(
+    "ESP-1939-2025",
+    "FRA-1871-2025",
+    "ITA-1947-2025",
+    "PRT-1910-2025"
+  )
+  bases <- c(10, 18, 12, 3)
+  pfracs <- c(0.25, 0.10, 0.20, 0.30)
+  rows <- purrr::map(seq_along(pols), function(i) {
+    tot <- bases[[i]] * (1 + 0.01 * (yrs - 1961L))
+    per <- tot * pfracs[[i]]
+    ann <- tot - per
+    tibble::tibble(
+      polity_code = rep(pols[[i]], each = 2L, times = length(yrs)),
+      year = rep(yrs, each = 2L),
+      Land_Use = rep(c("c3ann", "c3per"), times = length(yrs)),
+      Area_Mha = as.numeric(rbind(ann, per))
+    )
+  })
+  dplyr::bind_rows(rows)
+}
+
+testthat::test_that("get_arable_permanent_land legacy defaults match explicit legacy and respect bounds", {
+  fao <- .apl_multi_year_fao()
+  luh2 <- .apl_multi_year_luh2()
+
+  def_out <- whep::get_arable_permanent_land(
+    years = 1955L:1966L,
+    data = fao,
+    luh2_data = luh2
+  )
+  exp_leg <- whep::get_arable_permanent_land(
+    years = 1955L:1966L,
+    data = fao,
+    luh2_data = luh2,
+    imputation_method = "legacy",
+    max_gap = Inf,
+    max_jump = Inf,
+    breaks = NULL,
+    include_uncertainty = FALSE
+  )
+  testthat::expect_identical(def_out, exp_leg)
+  testthat::expect_false("imputation_status" %in% names(def_out))
+
+  # max_gap = 2 bounds pre-1961 backcast to 1959-1960 only.
+  b_gap <- whep::get_arable_permanent_land(
+    years = 1955L:1966L,
+    data = fao,
+    luh2_data = luh2,
+    max_gap = 2
+  )
+  pre_yrs <- sort(unique(b_gap$year[b_gap$year < 1961L]))
+  testthat::expect_identical(pre_yrs, c(1959L, 1960L))
+
+  # max_gap = 0 blocks all pre-1961 backcasts while keeping FAO rows intact.
+  b_zero <- whep::get_arable_permanent_land(
+    years = 1955L:1966L,
+    data = fao,
+    luh2_data = luh2,
+    max_gap = 0
+  )
+  testthat::expect_equal(sum(b_zero$year < 1961L), 0L)
+  testthat::expect_equal(
+    b_zero$cropland_ha,
+    def_out$cropland_ha[def_out$year >= 1961L]
+  )
+
+  # breaks = 1958 stops backcast from bridging across 1958.
+  b_brk <- whep::get_arable_permanent_land(
+    years = 1955L:1966L,
+    data = fao,
+    luh2_data = luh2,
+    breaks = 1958
+  )
+  testthat::expect_identical(
+    sort(unique(b_brk$year[b_brk$year < 1961L])),
+    c(1958L, 1959L, 1960L)
+  )
+
+  # max_jump blocks extreme LUH2 ratio swings while preserving normal years.
+  luh2_jump <- luh2 |>
+    dplyr::mutate(
+      Area_Mha = dplyr::if_else(
+        .data$polity_code == "ESP-1939-2025" & .data$year == 1955L,
+        .data$Area_Mha * 6,
+        .data$Area_Mha
+      )
+    )
+  b_jmp <- whep::get_arable_permanent_land(
+    years = 1955L:1966L,
+    data = fao,
+    luh2_data = luh2_jump,
+    max_jump = 3
+  )
+  esp_yrs <- b_jmp$year[b_jmp$polity_code == "ESP-1939-2025"]
+  testthat::expect_false(1955L %in% esp_yrs)
+  testthat::expect_true(1956L %in% esp_yrs)
+})
+
+testthat::test_that("get_arable_permanent_land panel methods preserve FAO identity, Policy 8 fidelity, and shock robustness", {
+  fao_shock <- .apl_multi_year_fao(shock_1961 = 0.70)
+  luh2 <- .apl_multi_year_luh2()
+
+  leg <- whep::get_arable_permanent_land(
+    years = 1955L:1966L,
+    data = fao_shock,
+    luh2_data = luh2,
+    imputation_method = "legacy"
+  )
+  for (m in c("ssm_proxy", "monotone_cubic", "kalman_llt", "ssm_peer")) {
+    out <- whep::get_arable_permanent_land(
+      years = 1955L:1966L,
+      data = fao_shock,
+      luh2_data = luh2,
+      imputation_method = m,
+      include_uncertainty = TRUE
+    )
+    # Exact additive FAO identity and non-negativity across every row.
+    testthat::expect_equal(
+      out$arable_ha + out$permanent_ha,
+      out$cropland_ha,
+      tolerance = 1e-8
+    )
+    testthat::expect_true(all(out$arable_ha >= 0 & out$permanent_ha >= 0))
+    # Policy 8: raw observed FAO rows are 100% untouched.
+    obs_m <- dplyr::filter(out, .data$year >= 1961L)
+    obs_l <- dplyr::filter(leg, .data$year >= 1961L)
+    testthat::expect_equal(obs_m$cropland_ha, obs_l$cropland_ha)
+    testthat::expect_equal(obs_m$arable_ha, obs_l$arable_ha)
+    testthat::expect_equal(obs_m$permanent_ha, obs_l$permanent_ha)
+    testthat::expect_true(all(obs_m$imputation_status == "observed"))
+    testthat::expect_true(all(obs_m$value_sd_log == 0))
+    # Pre-1961 provenance and uncertainty columns.
+    pre_m <- dplyr::filter(out, .data$year < 1961L)
+    testthat::expect_true(nrow(pre_m) > 0L)
+    testthat::expect_true(all(pre_m$source == paste0("luh2_", m)))
+    testthat::expect_true(all(pre_m$imputation_status == "imputed"))
+    if (m %in% c("ssm_proxy", "kalman_llt", "ssm_peer")) {
+      testthat::expect_true(all(
+        is.finite(pre_m$value_sd_log) & pre_m$value_sd_log > 0
+      ))
+      testthat::expect_true(all(
+        pre_m$value_lower < pre_m$cropland_ha &
+          pre_m$cropland_ha < pre_m$value_upper
+      ))
+    }
+  }
+
+  # Under -30% 1961 shock on Spain, ssm_proxy robust anchoring beats legacy.
+  ssm_out <- whep::get_arable_permanent_land(
+    years = 1955L:1966L,
+    data = fao_shock,
+    luh2_data = luh2,
+    imputation_method = "ssm_proxy"
+  )
+  true_esp_1960 <- 10000 * (1 - 0.01) * 1000
+  leg_1960 <- leg$cropland_ha[
+    leg$polity_code == "ESP-1939-2025" & leg$year == 1960L
+  ]
+  ssm_1960 <- ssm_out$cropland_ha[
+    ssm_out$polity_code == "ESP-1939-2025" & ssm_out$year == 1960L
+  ]
+  testthat::expect_lt(
+    abs(ssm_1960 - true_esp_1960),
+    abs(leg_1960 - true_esp_1960)
+  )
+})
+
+testthat::test_that("get_arable_permanent_land panel methods fill interior FAO gaps with max_gap and max_jump guards", {
+  fao_gap <- tibble::tribble(
+    ~polity_code,    ~item_code, ~element, ~unit,     ~year, ~value,
+    "ESP-1939-2025", 6620L,      "Area",   "1000 ha", 2010L, 1000,
+    "ESP-1939-2025", 6621L,      "Area",   "1000 ha", 2010L, 700,
+    "ESP-1939-2025", 6620L,      "Area",   "1000 ha", 2011L, 1020,
+    "ESP-1939-2025", 6621L,      "Area",   "1000 ha", 2011L, 714,
+    "ESP-1939-2025", 6620L,      "Area",   "1000 ha", 2014L, 1080,
+    "ESP-1939-2025", 6621L,      "Area",   "1000 ha", 2014L, 756,
+    "ESP-1939-2025", 6620L,      "Area",   "1000 ha", 2015L, 1100,
+    "ESP-1939-2025", 6621L,      "Area",   "1000 ha", 2015L, 770
+  )
+
+  # Legacy does not manufacture interior post-1961 rows.
+  leg <- whep::get_arable_permanent_land(years = 2010L:2015L, data = fao_gap)
+  testthat::expect_identical(leg$year, c(2010L, 2011L, 2014L, 2015L))
+
+  # monotone_cubic fills the 2-year interior gap (2012-2013) cleanly.
+  mc <- whep::get_arable_permanent_land(
+    years = 2010L:2015L,
+    data = fao_gap,
+    imputation_method = "monotone_cubic"
+  )
+  testthat::expect_identical(mc$year, 2010L:2015L)
+  testthat::expect_equal(mc$arable_ha + mc$permanent_ha, mc$cropland_ha)
+  testthat::expect_equal(
+    mc$source[mc$year %in% c(2012L, 2013L)],
+    rep("fao_monotone_cubic", 2L)
+  )
+
+  # max_gap = 1 blocks the 2-year gap (2012-2013).
+  mc_b1 <- whep::get_arable_permanent_land(
+    years = 2010L:2015L,
+    data = fao_gap,
+    imputation_method = "monotone_cubic",
+    max_gap = 1
+  )
+  testthat::expect_identical(mc_b1$year, c(2010L, 2011L, 2014L, 2015L))
+})
+
+testthat::test_that("build_fao_arable_fallow_extension supports bounded carry_forward, panel methods, and opt-in uncertainty", {
+  # Four European polities with trending fodder (2003) that lapses in 2020-2022.
+  pols <- c(
+    "ESP-1939-2025",
+    "FRA-1871-2025",
+    "ITA-1947-2025",
+    "PRT-1910-2025"
+  )
+  yrs <- 2015L:2022L
+  base_rows <- purrr::map(seq_along(pols), function(i) {
+    fod_yrs <- 2016L:2019L
+    fod_ha <- (100 + 20 * i) * exp(0.08 * (fod_yrs - 2016L))
+    dplyr::bind_rows(
+      tibble::tibble(
+        year = fod_yrs,
+        polity_code = pols[[i]],
+        item_cbs_code = 2003L,
+        impact_u = fod_ha
+      ),
+      tibble::tibble(
+        year = yrs,
+        polity_code = pols[[i]],
+        item_cbs_code = 2511L,
+        impact_u = 800 + 50 * i
+      )
+    )
+  })
+  base_pol <- dplyr::bind_rows(base_rows)
+  ap_pol <- tidyr::expand_grid(polity_code = pols, year = yrs) |>
+    dplyr::mutate(arable_ha = 1500, permanent_ha = 0)
+  empty_tg <- tibble::tibble(
+    polity_code = character(),
+    year = integer(),
+    item_cbs_code = integer(),
+    impact_u = numeric()
+  )
+
+  # Legacy carry_forward default matches explicit legacy bitwise.
+  leg1 <- suppressWarnings(whep::build_fao_arable_fallow_extension(
+    base_extension = base_pol,
+    arable_permanent = ap_pol,
+    temporary_grassland = empty_tg,
+    items_prod_full = .fodder_break_items(),
+    fodder_gap = "carry_forward"
+  ))
+  leg2 <- suppressWarnings(whep::build_fao_arable_fallow_extension(
+    base_extension = base_pol,
+    arable_permanent = ap_pol,
+    temporary_grassland = empty_tg,
+    items_prod_full = .fodder_break_items(),
+    fodder_gap = "carry_forward",
+    imputation_method = "legacy",
+    max_gap = Inf,
+    max_jump = Inf,
+    breaks = NULL,
+    include_uncertainty = FALSE
+  ))
+  testthat::expect_identical(leg1, leg2)
+  testthat::expect_false("imputation_status" %in% names(leg1))
+
+  # max_gap = 1 carries fodder into 2020 only, not 2021-2022.
+  leg_g1 <- suppressWarnings(whep::build_fao_arable_fallow_extension(
+    base_extension = base_pol,
+    arable_permanent = ap_pol,
+    temporary_grassland = empty_tg,
+    items_prod_full = .fodder_break_items(),
+    fodder_gap = "carry_forward",
+    max_gap = 1
+  ))
+  fod_yrs_g1 <- sort(unique(leg_g1$year[leg_g1$item_cbs_code == 2003L]))
+  testthat::expect_identical(fod_yrs_g1, 2016L:2020L)
+
+  # breaks = 2020 prevents carry-forward across 2020.
+  leg_brk <- suppressWarnings(whep::build_fao_arable_fallow_extension(
+    base_extension = base_pol,
+    arable_permanent = ap_pol,
+    temporary_grassland = empty_tg,
+    items_prod_full = .fodder_break_items(),
+    fodder_gap = "carry_forward",
+    breaks = 2020
+  ))
+  testthat::expect_identical(
+    sort(unique(leg_brk$year[leg_brk$item_cbs_code == 2003L])),
+    2016L:2019L
+  )
+
+  # Panel methods (monotone_cubic, kalman_llt, ssm_peer) reconcile to arable_ha,
+  # never invent pre-2016 fodder, and expose opt-in uncertainty.
+  for (m in c("monotone_cubic", "kalman_llt", "ssm_peer")) {
+    out <- suppressWarnings(whep::build_fao_arable_fallow_extension(
+      base_extension = base_pol,
+      arable_permanent = ap_pol,
+      temporary_grassland = empty_tg,
+      items_prod_full = .fodder_break_items(),
+      fodder_gap = "carry_forward",
+      imputation_method = m,
+      max_gap = 2,
+      include_uncertainty = TRUE
+    ))
+    totals <- out |>
+      dplyr::summarise(s = sum(.data$impact_u), .by = c("polity_code", "year"))
+    testthat::expect_equal(totals$s, rep(1500, nrow(totals)), tolerance = 1e-8)
+    fod_yrs_m <- sort(unique(out$year[out$item_cbs_code == 2003L]))
+    # Never invents 2015 (pre-start) and honours max_gap = 2 (stops at 2021).
+    testthat::expect_identical(fod_yrs_m, 2016L:2021L)
+    obs_fod <- dplyr::filter(
+      out,
+      .data$item_cbs_code == 2003L,
+      .data$year <= 2019L
+    )
+    imp_fod <- dplyr::filter(
+      out,
+      .data$item_cbs_code == 2003L,
+      .data$year > 2019L
+    )
+    testthat::expect_true(all(obs_fod$imputation_status == "observed"))
+    testthat::expect_true(all(imp_fod$imputation_status == "imputed"))
+    if (m %in% c("kalman_llt", "ssm_peer")) {
+      testthat::expect_true(all(
+        is.finite(imp_fod$value_sd_log) & imp_fod$value_sd_log > 0
+      ))
+      testthat::expect_true(all(
+        imp_fod$value_lower < imp_fod$impact_u &
+          imp_fod$impact_u < imp_fod$value_upper
+      ))
+    }
+  }
+
+  # Validation aborts on invalid arguments.
+  testthat::expect_error(
+    whep::get_arable_permanent_land(data = .rl_raw_fixture(), max_gap = -1)
+  )
+  testthat::expect_error(
+    whep::get_arable_permanent_land(data = .rl_raw_fixture(), max_jump = 0.5)
+  )
+  testthat::expect_error(
+    whep::get_arable_permanent_land(data = .rl_raw_fixture(), breaks = "bad")
+  )
+  testthat::expect_error(
+    whep::get_arable_permanent_land(
+      data = .rl_raw_fixture(),
+      include_uncertainty = "yes"
+    )
+  )
+})
+
+testthat::test_that("kalman_llt handles 3-anchor constant series without NA variance crash", {
+  # Mirrors real FAOSTAT LandUse polity SRH-1953-1964 (3 constant years).
+  fao_const3 <- tibble::tribble(
+    ~polity_code,    ~item_code, ~element, ~unit,     ~year, ~value,
+    "ESP-1939-2025", 6620L,      "Area",   "1000 ha", 1961L, 1000,
+    "ESP-1939-2025", 6621L,      "Area",   "1000 ha", 1961L, 700,
+    "ESP-1939-2025", 6620L,      "Area",   "1000 ha", 1962L, 1000,
+    "ESP-1939-2025", 6621L,      "Area",   "1000 ha", 1962L, 700,
+    "ESP-1939-2025", 6620L,      "Area",   "1000 ha", 1963L, 1000,
+    "ESP-1939-2025", 6621L,      "Area",   "1000 ha", 1963L, 700
+  )
+  luh2_c3 <- tibble::tribble(
+    ~polity_code,    ~year, ~Land_Use, ~Area_Mha,
+    "ESP-1939-2025", 1959L, "c3ann",   0.7,
+    "ESP-1939-2025", 1959L, "c3per",   0.3,
+    "ESP-1939-2025", 1960L, "c3ann",   0.7,
+    "ESP-1939-2025", 1960L, "c3per",   0.3,
+    "ESP-1939-2025", 1961L, "c3ann",   0.7,
+    "ESP-1939-2025", 1961L, "c3per",   0.3
+  )
+  res <- whep::get_arable_permanent_land(
+    years = 1959L:1963L,
+    data = fao_const3,
+    luh2_data = luh2_c3,
+    imputation_method = "kalman_llt",
+    include_uncertainty = TRUE
+  )
+  testthat::expect_identical(res$year, 1959L:1963L)
+  testthat::expect_equal(res$cropland_ha, rep(1e6, 5L), tolerance = 1e-6)
+  testthat::expect_equal(res$arable_ha + res$permanent_ha, res$cropland_ha)
+})

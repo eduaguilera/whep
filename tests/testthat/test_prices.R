@@ -1347,3 +1347,330 @@ testthat::test_that("build_primary_prices and build_cbs_prices run on pure polit
     whep::build_cbs_prices(cbs = cbs_leg, trade_prices = tp)
   )
 })
+
+# Bounded gapfilling and panel-model options -----------------------------------
+
+.px_cereal_trade_fixture <- function() {
+  # Four cereal trade items (Wheat 15, Barley 44, Maize 56, Oats 75) with
+  # co-moving prices over 2015-2020; Wheat has a 2-year interior gap
+  # (2017-2018) so monotone_cubic, kalman_llt, and ssm_peer are all active.
+  yrs <- 2015L:2020L
+  factor_yr <- c(1.0, 1.1, 1.4, 1.6, 1.5, 1.8)
+  items <- tibble::tribble(
+    ~item_trade, ~item_code_trade, ~base_p,
+    "Wheat",     15,               0.30,
+    "Barley",    44,               0.25,
+    "Maize",     56,               0.22,
+    "Oats",      75,               0.28
+  )
+  rows <- purrr::map(seq_len(nrow(items)), function(i) {
+    keep_yr <- if (i == 1L) c(2015L, 2016L, 2019L, 2020L) else yrs
+    p_vals <- items$base_p[[i]] * factor_yr[match(keep_yr, yrs)]
+    data.table::data.table(
+      year = keep_yr,
+      item_trade = items$item_trade[[i]],
+      item_code_trade = items$item_code_trade[[i]],
+      element = "export",
+      kdollars = p_vals * 1000,
+      tonnes = 1000,
+      price = p_vals
+    )
+  })
+  data.table::rbindlist(rows)
+}
+
+testthat::test_that("build_primary_prices legacy defaults match explicit legacy and enforce max_gap, max_jump, breaks", {
+  tp <- .px_cereal_trade_fixture()
+  prod_df <- tidyr::expand_grid(
+    year = 2015L:2020L,
+    polity_code = "ESP-1939-2025",
+    item_prod_code = c("15", "44", "56", "75"),
+    unit = "tonnes",
+    value = 5000
+  )
+
+  def_res <- whep::build_primary_prices(prod_df, trade_prices = tp)
+  leg_res <- whep::build_primary_prices(
+    prod_df,
+    trade_prices = tp,
+    imputation_method = "legacy",
+    max_gap = Inf,
+    max_jump = Inf,
+    breaks = NULL,
+    include_uncertainty = FALSE
+  )
+  testthat::expect_identical(def_res, leg_res)
+  testthat::expect_identical(
+    names(def_res),
+    c("year", "item_prod_code", "price")
+  )
+
+  # Wheat has a 2-year gap (2017-2018); max_gap = 1 leaves it unfilled.
+  g1 <- whep::build_primary_prices(prod_df, trade_prices = tp, max_gap = 1)
+  w_g1 <- g1$year[g1$item_prod_code == "15"]
+  testthat::expect_identical(sort(w_g1), c(2015L, 2016L, 2019L, 2020L))
+
+  # max_gap = 2 fills the 2-year gap.
+  g2 <- whep::build_primary_prices(prod_df, trade_prices = tp, max_gap = 2)
+  testthat::expect_identical(
+    sort(g2$year[g2$item_prod_code == "15"]),
+    2015L:2020L
+  )
+
+  # breaks = 2018 blocks bridging across 2018 (each side carries within its own
+  # regime, wait: 2017 gets carried forward from 2016 and 2018 carried back
+  # from 2019, never linearly interpolated across 2018!).
+  brk <- whep::build_primary_prices(prod_df, trade_prices = tp, breaks = 2018)
+  w_brk <- dplyr::arrange(
+    dplyr::filter(brk, .data$item_prod_code == "15"),
+    .data$year
+  )
+  testthat::expect_equal(
+    w_brk$price[w_brk$year == 2017L],
+    w_brk$price[w_brk$year == 2016L]
+  )
+  testthat::expect_equal(
+    w_brk$price[w_brk$year == 2018L],
+    w_brk$price[w_brk$year == 2019L]
+  )
+
+  # max_jump = 2 blocks interpolation across a 5x jump on Wheat.
+  tp_jmp <- data.table::copy(tp)
+  tp_jmp[item_code_trade == 15 & year >= 2019L, price := price * 5]
+  jmp_res <- whep::build_primary_prices(
+    prod_df,
+    trade_prices = tp_jmp,
+    max_jump = 2
+  )
+  testthat::expect_identical(
+    sort(jmp_res$year[jmp_res$item_prod_code == "15"]),
+    c(2015L, 2016L, 2019L, 2020L)
+  )
+})
+
+testthat::test_that("build_primary_prices panel methods preserve observed prices and expose opt-in uncertainty", {
+  tp <- .px_cereal_trade_fixture()
+  prod_df <- tidyr::expand_grid(
+    year = 2015L:2020L,
+    polity_code = "ESP-1939-2025",
+    item_prod_code = c("15", "44", "56", "75"),
+    unit = "tonnes",
+    value = 5000
+  )
+  obs_wheat <- tp[item_code_trade == 15][order(year)]
+
+  for (m in c("monotone_cubic", "kalman_llt", "ssm_peer")) {
+    res <- whep::build_primary_prices(
+      prod_df,
+      trade_prices = tp,
+      imputation_method = m,
+      include_uncertainty = TRUE
+    )
+    testthat::expect_true(all(
+      c(
+        "year",
+        "item_prod_code",
+        "price",
+        "imputation_status",
+        "value_sd_log",
+        "value_lower",
+        "value_upper"
+      ) %in%
+        names(res)
+    ))
+    w <- dplyr::arrange(
+      dplyr::filter(res, .data$item_prod_code == "15"),
+      .data$year
+    )
+    testthat::expect_identical(w$year, 2015L:2020L)
+    # Policy 8: observed prices are never modified.
+    w_obs <- dplyr::filter(w, .data$year %in% obs_wheat$year)
+    testthat::expect_equal(w_obs$price, obs_wheat$price)
+    testthat::expect_true(all(w_obs$imputation_status == "observed"))
+    w_imp <- dplyr::filter(w, .data$year %in% c(2017L, 2018L))
+    testthat::expect_true(all(w_imp$imputation_status == "imputed"))
+    testthat::expect_true(all(w_imp$price > 0))
+    if (m %in% c("kalman_llt", "ssm_peer")) {
+      testthat::expect_true(all(
+        is.finite(w_imp$value_sd_log) & w_imp$value_sd_log > 0
+      ))
+      testthat::expect_true(all(
+        w_imp$value_lower < w_imp$price & w_imp$price < w_imp$value_upper
+      ))
+    }
+  }
+
+  # Panel methods also respect max_gap and max_jump.
+  tp_jmp <- data.table::copy(tp)
+  tp_jmp[item_code_trade == 15 & year >= 2019L, price := price * 6]
+  kl_jmp <- whep::build_primary_prices(
+    prod_df,
+    trade_prices = tp_jmp,
+    imputation_method = "kalman_llt",
+    max_jump = 2
+  )
+  testthat::expect_identical(
+    sort(kl_jmp$year[kl_jmp$item_prod_code == "15"]),
+    c(2015L, 2016L, 2019L, 2020L)
+  )
+})
+
+testthat::test_that("build_cbs_prices supports bounded guards, panel methods, palm-kernel bounds, and opt-in uncertainty", {
+  tp <- .px_cereal_trade_fixture()
+  cbs_df <- tidyr::expand_grid(
+    year = 2015L:2020L,
+    polity_code = "ESP-1939-2025",
+    item_cbs_code = c(2511L, 2513L, 2514L, 2516L)
+  )
+
+  # Bitwise legacy parity on default arguments.
+  def_res <- whep::build_cbs_prices(cbs = cbs_df, trade_prices = tp)
+  leg_res <- whep::build_cbs_prices(
+    cbs = cbs_df,
+    trade_prices = tp,
+    imputation_method = "legacy",
+    max_gap = Inf,
+    max_jump = Inf,
+    breaks = NULL,
+    include_uncertainty = FALSE
+  )
+  testthat::expect_identical(def_res, leg_res)
+  testthat::expect_identical(
+    names(def_res),
+    c("year", "element", "item_cbs_code", "price")
+  )
+
+  # max_gap = 1 leaves the 2-year interior gap (2017-2018) on Wheat (2511) NA.
+  g1 <- whep::build_cbs_prices(cbs = cbs_df, trade_prices = tp, max_gap = 1)
+  w_g1 <- dplyr::filter(g1, .data$item_cbs_code == 2511L)
+  testthat::expect_true(all(is.na(w_g1$price[w_g1$year %in% c(2017L, 2018L)])))
+  testthat::expect_true(all(
+    !is.na(w_g1$price[!w_g1$year %in% c(2017L, 2018L)])
+  ))
+
+  # Panel methods fill Wheat (2511) interior gap, keep observed untouched, and
+  # emit Policy 8 uncertainty when requested.
+  obs_w <- dplyr::filter(
+    def_res,
+    .data$item_cbs_code == 2511L,
+    .data$year %in% c(2015L, 2016L, 2019L, 2020L)
+  ) |>
+    dplyr::arrange(.data$year)
+  for (m in c("monotone_cubic", "kalman_llt", "ssm_peer")) {
+    out <- whep::build_cbs_prices(
+      cbs = cbs_df,
+      trade_prices = tp,
+      imputation_method = m,
+      include_uncertainty = TRUE
+    )
+    w <- dplyr::arrange(
+      dplyr::filter(out, .data$item_cbs_code == 2511L),
+      .data$year
+    )
+    testthat::expect_equal(
+      w$price[w$year %in% obs_w$year],
+      obs_w$price
+    )
+    testthat::expect_true(all(
+      w$imputation_status[w$year %in% obs_w$year] == "observed"
+    ))
+    w_imp <- dplyr::filter(w, .data$year %in% c(2017L, 2018L))
+    testthat::expect_true(all(w_imp$imputation_status == "imputed"))
+    testthat::expect_true(all(w_imp$price > 0))
+    if (m %in% c("kalman_llt", "ssm_peer")) {
+      testthat::expect_true(all(
+        is.finite(w_imp$value_sd_log) & w_imp$value_sd_log > 0
+      ))
+      testthat::expect_true(all(
+        w_imp$value_lower < w_imp$price & w_imp$price < w_imp$value_upper
+      ))
+    }
+  }
+
+  # Palm kernel (2562) / Palm oil (2577) ratio back-fill respects max_gap and
+  # breaks under both legacy and panel methods.
+  pk_dt <- data.table::data.table(
+    year = c(2017L, 2018L, 2019L, 2020L, 2019L, 2020L),
+    item_cbs = c(rep("Palm Oil", 4L), rep("Palm kernels", 2L)),
+    item_cbs_code = c(rep(2577L, 4L), rep(2562L, 2L)),
+    element = rep("export", 6L),
+    tonnes = rep(1000, 6L),
+    kdollars = c(480, 500, 600, 550, 300, 275),
+    price = c(0.48, 0.50, 0.60, 0.55, 0.30, 0.275)
+  )
+  pk_b1 <- whep:::.estimate_missing_prices(
+    pk_dt,
+    gap_opts = list(
+      method = "legacy",
+      max_gap = 1,
+      max_jump = Inf,
+      breaks = NULL,
+      include_uncertainty = FALSE
+    )
+  )
+  pk_yrs <- sort(pk_b1$year[pk_b1$item_cbs_code == 2562L])
+  # 2018 is 1 year before 2019 (filled); 2017 is 2 years before 2019 (blocked).
+  testthat::expect_identical(pk_yrs, c(2018L, 2019L, 2020L))
+
+  pk_brk <- whep:::.estimate_missing_prices(
+    pk_dt,
+    gap_opts = list(
+      method = "kalman_llt",
+      max_gap = Inf,
+      max_jump = Inf,
+      breaks = 2019,
+      include_uncertainty = FALSE
+    )
+  )
+  # Break at 2019 blocks back-filling into 2017-2018; observed 2019-2020 kept.
+  testthat::expect_identical(
+    sort(pk_brk$year[pk_brk$item_cbs_code == 2562L]),
+    c(2019L, 2020L)
+  )
+  testthat::expect_equal(
+    pk_brk$price[pk_brk$item_cbs_code == 2562L & pk_brk$year == 2019L],
+    0.30
+  )
+
+  # Validation errors abort cleanly.
+  testthat::expect_error(
+    whep::build_cbs_prices(cbs = cbs_df, trade_prices = tp, max_gap = -2)
+  )
+  testthat::expect_error(
+    whep::build_primary_prices(
+      tibble::tibble(
+        year = 2020L,
+        polity_code = "ESP-1939-2025",
+        item_prod_code = "15",
+        unit = "tonnes",
+        value = 100
+      ),
+      trade_prices = tp,
+      imputation_method = "bogus"
+    )
+  )
+
+  # 3-anchor constant price series does not crash under kalman_llt.
+  tp_const3 <- data.table::data.table(
+    year = c(2017L, 2018L, 2019L),
+    item_trade = rep("Wheat", 3L),
+    item_code_trade = rep(15, 3L),
+    element = rep("export", 3L),
+    kdollars = rep(500, 3L),
+    tonnes = rep(1000, 3L),
+    price = rep(0.5, 3L)
+  )
+  cbs_const3 <- tibble::tibble(
+    year = 2016L:2020L,
+    polity_code = "ESP-1939-2025",
+    item_cbs_code = 2511L
+  )
+  res_c3 <- whep::build_cbs_prices(
+    cbs = cbs_const3,
+    trade_prices = tp_const3,
+    imputation_method = "kalman_llt",
+    include_uncertainty = TRUE
+  )
+  testthat::expect_equal(res_c3$price, rep(0.5, 5L), tolerance = 1e-6)
+  testthat::expect_true(all(is.finite(res_c3$value_sd_log)))
+})

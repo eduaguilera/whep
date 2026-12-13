@@ -9,7 +9,13 @@ get_arable_permanent_land(
   input_dir = NULL,
   data = NULL,
   luh2_data = NULL,
-  example = FALSE
+  example = FALSE,
+  imputation_method = c("legacy", "ssm_proxy", "monotone_cubic", "kalman_llt",
+    "ssm_peer"),
+  max_gap = Inf,
+  max_jump = Inf,
+  breaks = NULL,
+  include_uncertainty = FALSE
 )
 }
 \arguments{
@@ -38,6 +44,31 @@ backcast instead of the pinned \code{luh2-areas} dataset (chiefly for testing).}
 
 \item{example}{If \code{TRUE}, return a small illustrative table without reading
 remote data. Defaults to \code{FALSE}.}
+
+\item{imputation_method}{Character scalar selecting the pre-1961 backcast
+and interior gap-filling method on \verb{(polity_code, year)} series. One of
+\code{"legacy"} (default; deterministic 1961 LUH2 ratio splice, bitwise
+identical to prior releases), \code{"ssm_proxy"} (log-space state-space model
+driven by LUH2 cropland with Policy 8 robust 1961-1965 anchor
+down-weighting), \code{"monotone_cubic"} (Hyman monotone cubic Hermite
+interpolation), \code{"kalman_llt"} (local linear trend Kalman smoother), or
+\code{"ssm_peer"} (regional peer-drift state-space model using
+\link{polity_regions}). Raw FAO observations are never modified (Policy 8).}
+
+\item{max_gap}{Numeric scalar maximum calendar-year distance or interior gap
+size allowed to be filled. Default \code{Inf} (unbounded, matching legacy).}
+
+\item{max_jump}{Numeric scalar (\verb{>= 1} or \code{Inf}) maximum allowed
+multiplicative ratio between bracketing anchors (or relative to the 1961
+anchor on backcasts). Default \code{Inf} (unbounded).}
+
+\item{breaks}{Optional numeric vector of finite regime boundary years across
+which neither backcasting nor gap-filling bridges. Default \code{NULL}.}
+
+\item{include_uncertainty}{Logical scalar. If \code{FALSE} (default), return the
+standard lean schema. If \code{TRUE}, append Policy 8 metadata columns
+(\code{imputation_status}, \code{value_sd_log}, \code{value_lower}, \code{value_upper})
+pertaining to \code{cropland_ha}.}
 }
 \value{
 A tibble with one row per \verb{(polity_code, year)}:
@@ -46,7 +77,12 @@ A tibble with one row per \verb{(polity_code, year)}:
 (the FAOSTAT "China" aggregate 351 resolves to no polity and is dropped).
 \item \code{year}: integer.
 \item \code{arable_ha}, \code{permanent_ha}, \code{cropland_ha}: physical land area in hectares.
-\item \code{source}: provenance, \code{"fao"} (>= 1961) or \code{"luh2"} (pre-1961 backcast).
+\item \code{source}: provenance, \code{"fao"} (>= 1961 observed), \code{"luh2"} (legacy
+pre-1961 backcast), \code{"luh2_<method>"} (panel-model pre-1961 backcast), or
+\code{"fao_<method>"} (panel-model post-1961 interior gap fill).
+\item When \code{include_uncertainty = TRUE}: \code{imputation_status}, \code{value_sd_log},
+\code{value_lower}, and \code{value_upper} (90\% log-scale interval for
+\code{cropland_ha}).
 }
 
 Plus the polity metadata columns below (and a transitional \code{area_code}

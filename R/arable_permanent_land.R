@@ -61,13 +61,38 @@
 #'   backcast instead of the pinned `luh2-areas` dataset (chiefly for testing).
 #' @param example If `TRUE`, return a small illustrative table without reading
 #'   remote data. Defaults to `FALSE`.
+#' @param imputation_method Character scalar selecting the pre-1961 backcast
+#'   and interior gap-filling method on `(polity_code, year)` series. One of
+#'   `"legacy"` (default; deterministic 1961 LUH2 ratio splice, bitwise
+#'   identical to prior releases), `"ssm_proxy"` (log-space state-space model
+#'   driven by LUH2 cropland with Policy 8 robust 1961-1965 anchor
+#'   down-weighting), `"monotone_cubic"` (Hyman monotone cubic Hermite
+#'   interpolation), `"kalman_llt"` (local linear trend Kalman smoother), or
+#'   `"ssm_peer"` (regional peer-drift state-space model using
+#'   [polity_regions]). Raw FAO observations are never modified (Policy 8).
+#' @param max_gap Numeric scalar maximum calendar-year distance or interior gap
+#'   size allowed to be filled. Default `Inf` (unbounded, matching legacy).
+#' @param max_jump Numeric scalar (`>= 1` or `Inf`) maximum allowed
+#'   multiplicative ratio between bracketing anchors (or relative to the 1961
+#'   anchor on backcasts). Default `Inf` (unbounded).
+#' @param breaks Optional numeric vector of finite regime boundary years across
+#'   which neither backcasting nor gap-filling bridges. Default `NULL`.
+#' @param include_uncertainty Logical scalar. If `FALSE` (default), return the
+#'   standard lean schema. If `TRUE`, append Policy 8 metadata columns
+#'   (`imputation_status`, `value_sd_log`, `value_lower`, `value_upper`)
+#'   pertaining to `cropland_ha`.
 #'
 #' @return A tibble with one row per `(polity_code, year)`:
 #' - `polity_code`: character year-aware polity code from `whep-polities`
 #'   (the FAOSTAT "China" aggregate 351 resolves to no polity and is dropped).
 #' - `year`: integer.
 #' - `arable_ha`, `permanent_ha`, `cropland_ha`: physical land area in hectares.
-#' - `source`: provenance, `"fao"` (>= 1961) or `"luh2"` (pre-1961 backcast).
+#' - `source`: provenance, `"fao"` (>= 1961 observed), `"luh2"` (legacy
+#'   pre-1961 backcast), `"luh2_<method>"` (panel-model pre-1961 backcast), or
+#'   `"fao_<method>"` (panel-model post-1961 interior gap fill).
+#' - When `include_uncertainty = TRUE`: `imputation_status`, `value_sd_log`,
+#'   `value_lower`, and `value_upper` (90% log-scale interval for
+#'   `cropland_ha`).
 #'
 #' Plus the polity metadata columns below (and a transitional `area_code`
 #' boundary column when reading external FAOSTAT inputs until downstream
@@ -84,11 +109,36 @@ get_arable_permanent_land <- function(
   input_dir = NULL,
   data = NULL,
   luh2_data = NULL,
-  example = FALSE
+  example = FALSE,
+  imputation_method = c(
+    "legacy",
+    "ssm_proxy",
+    "monotone_cubic",
+    "kalman_llt",
+    "ssm_peer"
+  ),
+  max_gap = Inf,
+  max_jump = Inf,
+  breaks = NULL,
+  include_uncertainty = FALSE
 ) {
   if (isTRUE(example)) {
     return(.example_arable_permanent_land())
   }
+  opts <- .apl_validate_gap_opts(
+    imputation_method = imputation_method,
+    choices = c(
+      "legacy",
+      "ssm_proxy",
+      "monotone_cubic",
+      "kalman_llt",
+      "ssm_peer"
+    ),
+    max_gap = max_gap,
+    max_jump = max_jump,
+    breaks = breaks,
+    include_uncertainty = include_uncertainty
+  )
   years <- if (is.null(years)) NULL else as.integer(years)
   native_input <- !is.null(data) &&
     is.data.frame(data) &&
@@ -98,13 +148,23 @@ get_arable_permanent_land <- function(
   rl_long <- .read_fao_rl(data = data, input_dir = input_dir)
   fao <- .fao_rl_to_wide(rl_long)
   fao$source <- "fao"
+  fao_filled <- .apl_fill_fao_gaps(fao, years, opts)
 
   need_pre <- is.null(years) || any(years < 1961L)
-  out <- fao
+  out <- fao_filled
   if (need_pre) {
-    pre <- .luh2_perennial_backcast(fao, years = years, luh2_data = luh2_data)
+    pre <- .luh2_perennial_backcast(
+      fao,
+      years = years,
+      luh2_data = luh2_data,
+      imputation_method = opts$method,
+      max_gap = opts$max_gap,
+      max_jump = opts$max_jump,
+      breaks = opts$breaks,
+      include_uncertainty = opts$include_uncertainty
+    )
     if (!is.null(pre) && nrow(pre) > 0L) {
-      out <- dplyr::bind_rows(fao, pre)
+      out <- dplyr::bind_rows(fao_filled, pre)
     }
   }
 
@@ -112,7 +172,7 @@ get_arable_permanent_land <- function(
     out <- out[out$year %in% years, , drop = FALSE]
   }
   out <- out[order(out$polity_code, out$year), , drop = FALSE]
-  res <- tibble::as_tibble(out)
+  res <- .apl_finalise_unc(tibble::as_tibble(out), opts$include_uncertainty)
   attr(res, ".internal.selfref") <- NULL
   if (native_input) {
     return(.attach_polity_code_metadata(res, role = "reporting"))
@@ -562,7 +622,16 @@ get_arable_permanent_land <- function(
 # Backcast arable/permanent for years < 1961 by splicing the LUH2 perennial
 # fraction and cropland shape onto the FAO 1961 anchor on `polity_code` (see
 # Details on the exported function).
-.luh2_perennial_backcast <- function(fao, years = NULL, luh2_data = NULL) {
+.luh2_perennial_backcast <- function(
+  fao,
+  years = NULL,
+  luh2_data = NULL,
+  imputation_method = "legacy",
+  max_gap = Inf,
+  max_jump = Inf,
+  breaks = NULL,
+  include_uncertainty = FALSE
+) {
   anchor_year <- 1961L
   fao_in <- .ensure_polity_key(fao)
   fao_dt <- data.table::as.data.table(fao_in)
@@ -588,6 +657,20 @@ get_arable_permanent_land <- function(
     return(NULL)
   }
 
+  if (!identical(imputation_method, "legacy")) {
+    return(.luh2_panel_backcast(
+      fao_dt = fao_dt,
+      anchor = anchor,
+      luh2 = luh2,
+      pre_years = pre_years,
+      method = imputation_method,
+      max_gap = max_gap,
+      max_jump = max_jump,
+      breaks = breaks,
+      include_uncertainty = include_uncertainty
+    ))
+  }
+
   luh2_anchor <- luh2[
     year == anchor_year,
     .(
@@ -610,6 +693,11 @@ get_arable_permanent_land <- function(
     .(polity_code, year, perennial, luh2_cropland)
   ]
   pre <- merge(pre, anchors, by = "polity_code")
+
+  pre <- .apl_apply_legacy_guards(pre, anchor_year, max_gap, max_jump, breaks)
+  if (nrow(pre) == 0L) {
+    return(NULL)
+  }
 
   pre[,
     luh2_permfrac := data.table::fifelse(
@@ -634,7 +722,7 @@ get_arable_permanent_land <- function(
     arable_ha = (1 - permfrac) * cropland_ha
   )]
   pre[, source := "luh2"]
-  pre[
+  res <- pre[
     is.finite(cropland_ha) & cropland_ha > 0,
     .(
       polity_code = as.character(polity_code),
@@ -645,6 +733,616 @@ get_arable_permanent_land <- function(
       source
     )
   ]
+  if (isTRUE(include_uncertainty)) {
+    data.table::set(res, j = ".apl_status", value = rep("imputed", nrow(res)))
+    data.table::set(res, j = ".apl_sd_log", value = rep(NA_real_, nrow(res)))
+    data.table::set(res, j = ".apl_lower", value = rep(NA_real_, nrow(res)))
+    data.table::set(res, j = ".apl_upper", value = rep(NA_real_, nrow(res)))
+  }
+  res
+}
+
+# -- Bounded gapfilling and panel-model helpers --------------------------------
+
+.apl_validate_gap_opts <- function(
+  imputation_method,
+  choices,
+  max_gap,
+  max_jump,
+  breaks,
+  include_uncertainty
+) {
+  method <- rlang::arg_match(imputation_method, values = choices)
+  max_gap <- .validate_max_gap(max_gap, allow_null = FALSE)
+  max_jump <- .validate_max_jump(max_jump)
+  breaks <- .apl_validate_breaks(breaks)
+  if (!rlang::is_bool(include_uncertainty)) {
+    cli::cli_abort(
+      "{.arg include_uncertainty} must be a single `TRUE` or `FALSE`."
+    )
+  }
+  list(
+    method = method,
+    max_gap = max_gap,
+    max_jump = max_jump,
+    breaks = breaks,
+    include_uncertainty = include_uncertainty
+  )
+}
+
+.apl_validate_breaks <- function(breaks) {
+  if (is.null(breaks) || length(breaks) == 0L) {
+    return(NULL)
+  }
+  if (!is.numeric(breaks) || any(!is.finite(breaks))) {
+    cli::cli_abort(
+      "{.arg breaks} must be `NULL` or a numeric vector of finite years."
+    )
+  }
+  sort(unique(as.numeric(breaks)))
+}
+
+.apl_breaks_tbl <- function(breaks) {
+  if (is.null(breaks) || length(breaks) == 0L) {
+    return(NULL)
+  }
+  tibble::tibble(year = as.integer(breaks))
+}
+
+.apl_polity_regions <- function(polity_codes) {
+  pr <- whep::polity_regions
+  idx <- match(as.character(polity_codes), as.character(pr[["polity_code"]]))
+  reg <- as.character(pr[["region"]][idx])
+  reg[is.na(reg) | !nzchar(reg)] <- "__global__"
+  reg
+}
+
+.apl_apply_legacy_guards <- function(
+  pre,
+  anchor_year,
+  max_gap,
+  max_jump,
+  breaks
+) {
+  if (nrow(pre) == 0L) {
+    return(pre)
+  }
+  if (is.finite(max_gap)) {
+    dist <- anchor_year - pre[["year"]]
+    keep_gap <- max_gap > 0 & is.finite(dist) & dist <= max_gap
+    pre <- pre[keep_gap]
+  }
+  if (!is.null(breaks) && nrow(pre) > 0L) {
+    pre_cuts <- breaks[breaks <= anchor_year]
+    if (length(pre_cuts) > 0L) {
+      pre <- pre[pre[["year"]] >= max(pre_cuts)]
+    }
+  }
+  if (is.finite(max_jump) && nrow(pre) > 0L) {
+    ratios <- .jump_ratio(pre[["luh2_cropland"]], pre[["luh2_crop1961"]])
+    pre <- pre[ratios <= max_jump]
+  }
+  pre
+}
+
+.apl_panel_max_jump <- function(res_dt, by_cols, val_nm, max_jump) {
+  dt <- data.table::as.data.table(res_dt)
+  if (!is.finite(max_jump) || nrow(dt) == 0L) {
+    return(dt)
+  }
+  sort_cols <- c(by_cols, "year")
+  data.table::setorderv(dt, sort_cols)
+  grp <- data.table::rleidv(dt, cols = by_cols)
+  raw_v <- as.numeric(dt[["value_raw"]])
+  is_obs <- is.finite(raw_v)
+  idx <- ifelse(is_obs, seq_len(nrow(dt)), NA_integer_)
+  l_idx <- data.table::nafill(idx, "locf")
+  r_idx <- data.table::nafill(idx, "nocb")
+  ok_l <- !is.na(l_idx) & grp[l_idx] == grp
+  ok_r <- !is.na(r_idx) & grp[r_idx] == grp
+  v0 <- ifelse(ok_l, raw_v[ifelse(ok_l, l_idx, 1L)], NA_real_)
+  v1 <- ifelse(ok_r, raw_v[ifelse(ok_r, r_idx, 1L)], NA_real_)
+  bad <- dt[["gap_position"]] == "interior" &
+    dt[["status"]] == "imputed" &
+    ok_l &
+    ok_r &
+    (.jump_ratio(v0, v1) > max_jump)
+  if (any(bad)) {
+    vals <- dt[[val_nm]]
+    vals[bad] <- NA_real_
+    data.table::set(dt, j = val_nm, value = vals)
+    st <- dt[["status"]]
+    st[bad] <- "beyond_cap"
+    data.table::set(dt, j = "status", value = st)
+    for (col in c("sd_log", "lower", "upper")) {
+      v <- dt[[col]]
+      v[bad] <- NA_real_
+      data.table::set(dt, j = col, value = v)
+    }
+  }
+  dt
+}
+
+.apl_run_panel_impute <- function(data, val_nm, by_cols, method, opts) {
+  val_sym <- rlang::sym(val_nm)
+  if (!identical(method, "kalman_llt") || nrow(data) == 0L) {
+    return(impute_whep_panel(
+      data,
+      !!val_sym,
+      time_col = year,
+      .by = by_cols,
+      method = method,
+      options = opts
+    ))
+  }
+  # Guard against base R/panel_model.R:1126 NA variance on 3-anchor constant
+  # series under kalman_llt (stats::var(diff(diffs)) on length-1 vector).
+  vals <- as.numeric(data[[val_nm]])
+  keys <- .panel_make_key(data, by_cols)
+  idx_by_key <- split(seq_len(nrow(data)), keys)
+  const3 <- vapply(
+    idx_by_key,
+    function(ii) {
+      v <- vals[ii]
+      vp <- v[is.finite(v) & v > 0]
+      if (length(vp) != 3L) {
+        return(FALSE)
+      }
+      vv <- stats::var(log(vp))
+      !is.finite(vv) || vv <= 1e-12
+    },
+    logical(1L)
+  )
+  if (!any(const3)) {
+    return(impute_whep_panel(
+      data,
+      !!val_sym,
+      time_col = year,
+      .by = by_cols,
+      method = method,
+      options = opts
+    ))
+  }
+  is_c3 <- keys %in% names(const3)[const3]
+  parts <- list()
+  if (any(!is_c3)) {
+    parts[[length(parts) + 1L]] <- impute_whep_panel(
+      data[!is_c3, , drop = FALSE],
+      !!val_sym,
+      time_col = year,
+      .by = by_cols,
+      method = method,
+      options = opts
+    )
+  }
+  parts[[length(parts) + 1L]] <- impute_whep_panel(
+    data[is_c3, , drop = FALSE],
+    !!val_sym,
+    time_col = year,
+    .by = by_cols,
+    method = "ssm_local",
+    options = opts
+  )
+  out <- dplyr::bind_rows(parts)
+  ord_cols <- c(by_cols, "year")
+  ord_list <- lapply(ord_cols, function(col) out[[col]])
+  out[do.call(order, ord_list), , drop = FALSE]
+}
+
+.apl_panel_opts <- function(panel, method, max_gap, breaks, proxy_col = NULL) {
+  opts <- list(
+    denoise_observed = FALSE,
+    max_distance = max_gap,
+    max_interior_gap = max_gap,
+    beyond_cap = "leave_open",
+    breaks = .apl_breaks_tbl(breaks)
+  )
+  if (identical(method, "ssm_peer")) {
+    opts$peer_by <- ".apl_region"
+  }
+  if (identical(method, "ssm_proxy") && !is.null(proxy_col)) {
+    opts$proxy_col <- proxy_col
+    opts$proxy_beta <- 1.0
+    if (".apl_obs_sd" %in% names(panel)) {
+      opts$obs_sd_col <- ".apl_obs_sd"
+    }
+  }
+  opts
+}
+
+.luh2_panel_backcast <- function(
+  fao_dt,
+  anchor,
+  luh2,
+  pre_years,
+  method,
+  max_gap,
+  max_jump,
+  breaks,
+  include_uncertainty
+) {
+  elig_pols <- unique(anchor[["polity_code"]])
+  pre_mask <- luh2[["year"]] %in%
+    pre_years &
+    luh2[["polity_code"]] %in% elig_pols
+  if (!any(pre_mask)) {
+    return(NULL)
+  }
+  luh2_sub <- luh2[pre_mask]
+  luh2_c <- as.numeric(luh2_sub[["luh2_cropland"]])
+  luh2_p <- as.numeric(luh2_sub[["perennial"]])
+  pre_panel <- data.table::data.table(
+    polity_code = as.character(luh2_sub[["polity_code"]]),
+    year = as.integer(luh2_sub[["year"]]),
+    cropland_ha = NA_real_,
+    permfrac = NA_real_,
+    luh2_cropland = luh2_c,
+    luh2_permfrac = ifelse(luh2_c > 0, luh2_p / luh2_c, NA_real_)
+  )
+
+  anc_mask <- fao_dt[["polity_code"]] %in%
+    elig_pols &
+    fao_dt[["year"]] >= 1961L &
+    fao_dt[["year"]] <= 1975L
+  fao_anc <- fao_dt[anc_mask]
+  anc_panel <- data.table::data.table(
+    polity_code = as.character(fao_anc[["polity_code"]]),
+    year = as.integer(fao_anc[["year"]]),
+    cropland_ha = as.numeric(fao_anc[["cropland_ha"]]),
+    permfrac = as.numeric(fao_anc[["permanent_ha"]]) /
+      as.numeric(fao_anc[["cropland_ha"]])
+  )
+
+  luh2_anc_src <- data.table::data.table(
+    polity_code = as.character(luh2[["polity_code"]]),
+    year = as.integer(luh2[["year"]]),
+    luh2_cropland = as.numeric(luh2[["luh2_cropland"]]),
+    luh2_permfrac = ifelse(
+      as.numeric(luh2[["luh2_cropland"]]) > 0,
+      as.numeric(luh2[["perennial"]]) / as.numeric(luh2[["luh2_cropland"]]),
+      NA_real_
+    )
+  )
+  anc_panel <- merge(
+    anc_panel,
+    luh2_anc_src,
+    by = c("polity_code", "year"),
+    all.x = TRUE
+  )
+
+  if (identical(method, "ssm_proxy")) {
+    ok_1961 <- anc_panel[["year"]] == 1961L &
+      is.finite(anc_panel[["luh2_cropland"]]) &
+      anc_panel[["luh2_cropland"]] > 0
+    keep_pols <- unique(anc_panel[["polity_code"]][ok_1961])
+    pre_panel <- pre_panel[pre_panel[["polity_code"]] %in% keep_pols]
+    anc_panel <- anc_panel[anc_panel[["polity_code"]] %in% keep_pols]
+    if (nrow(pre_panel) == 0L) {
+      return(NULL)
+    }
+  }
+
+  panel <- data.table::rbindlist(list(pre_panel, anc_panel), use.names = TRUE)
+  data.table::setorderv(panel, c("polity_code", "year"))
+  if (identical(method, "ssm_peer")) {
+    data.table::set(
+      panel,
+      j = ".apl_region",
+      value = .apl_polity_regions(panel[["polity_code"]])
+    )
+  }
+  if (identical(method, "ssm_proxy")) {
+    obs_sd <- .compute_robust_anchor_sd(
+      panel,
+      group_cols = "polity_code",
+      value_col = "cropland_ha",
+      proxy_col = "luh2_cropland",
+      anchor_window = 1961L:1965L
+    )
+    data.table::set(panel, j = ".apl_obs_sd", value = obs_sd)
+  }
+
+  opts <- .apl_panel_opts(
+    panel,
+    method = method,
+    max_gap = max_gap,
+    breaks = breaks,
+    proxy_col = if (identical(method, "ssm_proxy")) "luh2_cropland" else NULL
+  )
+  imp_c <- data.table::as.data.table(.apl_run_panel_impute(
+    panel,
+    val_nm = "cropland_ha",
+    by_cols = "polity_code",
+    method = method,
+    opts = opts
+  ))
+
+  pf_imp <- .apl_impute_permfrac(panel, anchor, method, max_gap, breaks)
+  imp_c <- merge(imp_c, pf_imp, by = c("polity_code", "year"), all.x = TRUE)
+
+  pre_out <- imp_c[imp_c[["year"]] < 1961L]
+  if (is.finite(max_jump) && nrow(pre_out) > 0L) {
+    a_idx <- match(pre_out[["polity_code"]], anchor[["polity_code"]])
+    anc_val <- anchor[["fao_crop1961"]][a_idx]
+    pre_out <- pre_out[
+      .jump_ratio(pre_out[["cropland_ha"]], anc_val) <= max_jump
+    ]
+  }
+  c_val <- as.numeric(pre_out[["cropland_ha"]])
+  keep <- is.finite(c_val) & c_val > 0
+  if (!any(keep)) {
+    return(NULL)
+  }
+  pre_out <- pre_out[keep]
+  c_val <- as.numeric(pre_out[["cropland_ha"]])
+  pf_val <- pmin(pmax(as.numeric(pre_out[[".pf_hat"]]), 0), 1)
+  res <- data.table::data.table(
+    polity_code = as.character(pre_out[["polity_code"]]),
+    year = as.integer(pre_out[["year"]]),
+    arable_ha = (1 - pf_val) * c_val,
+    permanent_ha = pf_val * c_val,
+    cropland_ha = c_val,
+    source = rep(paste0("luh2_", method), nrow(pre_out))
+  )
+  if (isTRUE(include_uncertainty)) {
+    data.table::set(
+      res,
+      j = ".apl_status",
+      value = as.character(pre_out[["status"]])
+    )
+    data.table::set(
+      res,
+      j = ".apl_sd_log",
+      value = as.numeric(pre_out[["sd_log"]])
+    )
+    data.table::set(
+      res,
+      j = ".apl_lower",
+      value = as.numeric(pre_out[["lower"]])
+    )
+    data.table::set(
+      res,
+      j = ".apl_upper",
+      value = as.numeric(pre_out[["upper"]])
+    )
+  }
+  res
+}
+
+.apl_impute_permfrac <- function(panel, anchor, method, max_gap, breaks) {
+  a_idx <- match(panel[["polity_code"]], anchor[["polity_code"]])
+  fallback_pf <- anchor[["fao_permfrac1961"]][a_idx]
+  pf_vec <- as.numeric(panel[["permfrac"]])
+
+  if (identical(method, "ssm_proxy")) {
+    ok_pf <- is.finite(panel[["luh2_permfrac"]]) & panel[["luh2_permfrac"]] > 0
+    has_anc_pf <- unique(panel[["polity_code"]][
+      panel[["year"]] == 1961L & ok_pf & is.finite(pf_vec) & pf_vec > 0
+    ])
+  } else {
+    has_anc_pf <- unique(panel[["polity_code"]][is.finite(pf_vec) & pf_vec > 0])
+  }
+
+  out_pf <- fallback_pf
+  if (length(has_anc_pf) > 0L) {
+    sub_mask <- panel[["polity_code"]] %in% has_anc_pf
+    sub_p <- data.table::copy(panel[sub_mask])
+    if (identical(method, "ssm_proxy")) {
+      obs_sd <- .compute_robust_anchor_sd(
+        sub_p,
+        group_cols = "polity_code",
+        value_col = "permfrac",
+        proxy_col = "luh2_permfrac",
+        anchor_window = 1961L:1965L
+      )
+      data.table::set(sub_p, j = ".apl_obs_sd", value = obs_sd)
+    }
+    pf_opts <- .apl_panel_opts(
+      sub_p,
+      method = method,
+      max_gap = max_gap,
+      breaks = breaks,
+      proxy_col = if (identical(method, "ssm_proxy")) "luh2_permfrac" else NULL
+    )
+    imp_pf <- .apl_run_panel_impute(
+      sub_p,
+      val_nm = "permfrac",
+      by_cols = "polity_code",
+      method = method,
+      opts = pf_opts
+    )
+    key_all <- paste0(panel[["polity_code"]], "\x1f", panel[["year"]])
+    key_sub <- paste0(imp_pf[["polity_code"]], "\x1f", imp_pf[["year"]])
+    hit <- match(key_sub, key_all)
+    est_pf <- as.numeric(imp_pf[["permfrac"]])
+    ok_est <- !is.na(hit) & is.finite(est_pf)
+    out_pf[hit[ok_est]] <- est_pf[ok_est]
+  }
+
+  out_pf[!is.finite(out_pf)] <- 0
+  data.table::data.table(
+    polity_code = as.character(panel[["polity_code"]]),
+    year = as.integer(panel[["year"]]),
+    .pf_hat = pmin(pmax(out_pf, 0), 1)
+  )
+}
+
+.apl_fill_fao_gaps <- function(fao, years, opts) {
+  if (identical(opts$method, "legacy") || nrow(fao) == 0L) {
+    return(fao)
+  }
+  pols <- unique(fao[["polity_code"]])
+  grid_parts <- lapply(pols, function(p) {
+    yrs_p <- sort(unique(fao[["year"]][fao[["polity_code"]] == p]))
+    if (length(yrs_p) < 2L) {
+      return(NULL)
+    }
+    full_yrs <- seq.int(yrs_p[[1L]], yrs_p[[length(yrs_p)]])
+    miss <- setdiff(full_yrs, yrs_p)
+    if (!is.null(years)) {
+      miss <- intersect(miss, years)
+    }
+    if (length(miss) == 0L) {
+      return(NULL)
+    }
+    data.table::data.table(
+      polity_code = rep(p, length(full_yrs)),
+      year = as.integer(full_yrs)
+    )
+  })
+  grid_parts <- grid_parts[!vapply(grid_parts, is.null, logical(1L))]
+  if (length(grid_parts) == 0L) {
+    return(fao)
+  }
+
+  grid <- data.table::rbindlist(grid_parts)
+  panel <- merge(
+    grid,
+    data.table::as.data.table(fao),
+    by = c("polity_code", "year"),
+    all.x = TRUE
+  )
+  data.table::set(
+    panel,
+    j = "permfrac",
+    value = as.numeric(panel[["permanent_ha"]]) /
+      as.numeric(panel[["cropland_ha"]])
+  )
+  fill_method <- if (identical(opts$method, "ssm_proxy")) {
+    "ssm_local"
+  } else {
+    opts$method
+  }
+  if (identical(fill_method, "ssm_peer")) {
+    data.table::set(
+      panel,
+      j = ".apl_region",
+      value = .apl_polity_regions(panel[["polity_code"]])
+    )
+  }
+  p_opts <- .apl_panel_opts(
+    panel,
+    method = fill_method,
+    max_gap = opts$max_gap,
+    breaks = opts$breaks
+  )
+  imp_c <- .apl_panel_max_jump(
+    .apl_run_panel_impute(
+      panel,
+      val_nm = "cropland_ha",
+      by_cols = "polity_code",
+      method = fill_method,
+      opts = p_opts
+    ),
+    by_cols = "polity_code",
+    val_nm = "cropland_ha",
+    max_jump = opts$max_jump
+  )
+  imp_p <- .apl_run_panel_impute(
+    panel,
+    val_nm = "permfrac",
+    by_cols = "polity_code",
+    method = fill_method,
+    opts = p_opts
+  )
+  pf_hat <- as.numeric(imp_p[["permfrac"]])
+  pf_hat[!is.finite(pf_hat)] <- 0
+  pf_hat <- pmin(pmax(pf_hat, 0), 1)
+
+  added_mask <- is.na(imp_c[["value_raw"]]) &
+    is.finite(imp_c[["cropland_ha"]]) &
+    imp_c[["cropland_ha"]] > 0
+  if (!any(added_mask)) {
+    return(fao)
+  }
+  sub <- imp_c[added_mask]
+  c_v <- as.numeric(sub[["cropland_ha"]])
+  pf_v <- pf_hat[added_mask]
+  added <- data.table::data.table(
+    polity_code = as.character(sub[["polity_code"]]),
+    year = as.integer(sub[["year"]]),
+    arable_ha = (1 - pf_v) * c_v,
+    permanent_ha = pf_v * c_v,
+    cropland_ha = c_v,
+    source = rep(paste0("fao_", opts$method), nrow(sub))
+  )
+  if (isTRUE(opts$include_uncertainty)) {
+    data.table::set(
+      added,
+      j = ".apl_status",
+      value = as.character(sub[["status"]])
+    )
+    data.table::set(
+      added,
+      j = ".apl_sd_log",
+      value = as.numeric(sub[["sd_log"]])
+    )
+    data.table::set(
+      added,
+      j = ".apl_lower",
+      value = as.numeric(sub[["lower"]])
+    )
+    data.table::set(
+      added,
+      j = ".apl_upper",
+      value = as.numeric(sub[["upper"]])
+    )
+  }
+  dplyr::bind_rows(fao, added)
+}
+
+.apl_finalise_unc <- function(res, include_uncertainty) {
+  if (!isTRUE(include_uncertainty)) {
+    drop_cols <- intersect(
+      c(".apl_status", ".apl_sd_log", ".apl_lower", ".apl_upper"),
+      names(res)
+    )
+    if (length(drop_cols) > 0L) {
+      res <- res[, setdiff(names(res), drop_cols), drop = FALSE]
+    }
+    return(res)
+  }
+  n <- nrow(res)
+  is_obs <- res[["source"]] == "fao"
+  st <- if (".apl_status" %in% names(res)) {
+    as.character(res[[".apl_status"]])
+  } else {
+    rep(NA_character_, n)
+  }
+  sd_v <- if (".apl_sd_log" %in% names(res)) {
+    as.numeric(res[[".apl_sd_log"]])
+  } else {
+    rep(NA_real_, n)
+  }
+  lo_v <- if (".apl_lower" %in% names(res)) {
+    as.numeric(res[[".apl_lower"]])
+  } else {
+    rep(NA_real_, n)
+  }
+  hi_v <- if (".apl_upper" %in% names(res)) {
+    as.numeric(res[[".apl_upper"]])
+  } else {
+    rep(NA_real_, n)
+  }
+
+  st[is_obs] <- "observed"
+  st[is.na(st)] <- "imputed"
+  sd_v[is_obs] <- 0
+  lo_v[is_obs] <- as.numeric(res[["cropland_ha"]])[is_obs]
+  hi_v[is_obs] <- as.numeric(res[["cropland_ha"]])[is_obs]
+
+  res$imputation_status <- st
+  res$value_sd_log <- sd_v
+  res$value_lower <- lo_v
+  res$value_upper <- hi_v
+  drop_cols <- intersect(
+    c(".apl_status", ".apl_sd_log", ".apl_lower", ".apl_upper"),
+    names(res)
+  )
+  if (length(drop_cols) > 0L) {
+    res <- res[, setdiff(names(res), drop_cols), drop = FALSE]
+  }
+  res
 }
 
 .example_arable_permanent_land <- function() {
@@ -859,6 +1557,24 @@ get_arable_permanent_land <- function(
 #'   row, `"zero"` lets the unreconcilable target contribute no land, `"drop"`
 #'   removes the whole affected polity-year, and `"abort"` refuses to continue
 #'   (the behaviour before whep#1026). See the unsupported-target section.
+#' @param imputation_method Character scalar selecting the imputation model
+#'   used when `fodder_gap = "carry_forward"` (and forwarded to
+#'   [get_arable_permanent_land()] when `arable_permanent` is `NULL`). One of
+#'   `"legacy"` (default; carry-forward via [fill_linear()], bitwise identical
+#'   to prior releases), `"monotone_cubic"`, `"kalman_llt"`, or `"ssm_peer"`
+#'   (regional peer-drift state-space model via [impute_whep_panel()]). Raw
+#'   observed fodder rows are never overwritten (Policy 8).
+#' @param max_gap Numeric scalar maximum calendar-year gap or carry-forward
+#'   horizon allowed when `fodder_gap = "carry_forward"`. Default `Inf`.
+#' @param max_jump Numeric scalar (`>= 1` or `Inf`) maximum allowed
+#'   multiplicative ratio between bracketing anchors on interior fodder gaps.
+#'   Default `Inf`.
+#' @param breaks Optional numeric vector of finite regime boundary years across
+#'   which fodder carry-forward or panel imputation does not bridge. Default
+#'   `NULL`.
+#' @param include_uncertainty Logical scalar. If `FALSE` (default), return the
+#'   standard lean schema. If `TRUE`, append Policy 8 metadata columns
+#'   (`imputation_status`, `value_sd_log`, `value_lower`, `value_upper`).
 #'
 #' @return A tibble with columns `year`, `polity_code` (plus transitional
 #'   `area_code` when `base_extension` carried `area_code`), `item_cbs_code`,
@@ -878,7 +1594,9 @@ get_arable_permanent_land <- function(
 #'   whep#938, whose land the other arable crops absorb under `"as_reported"`,
 #'   or which `"carry_forward"` fills) or `"not_reported"` (none that year or
 #'   before). Under `unsupported_target = "unallocated"` a row with
-#'   `item_cbs_code` `NA` carries the FAO land no crop can be named for.
+#'   `item_cbs_code` `NA` carries the FAO land no crop can be named for. When
+#'   `include_uncertainty = TRUE`, also appends `imputation_status`,
+#'   `value_sd_log`, `value_lower`, and `value_upper`.
 #'
 #' @export
 #'
@@ -927,11 +1645,29 @@ build_fao_arable_fallow_extension <- function(
     "none"
   ),
   fodder_gap = c("as_reported", "carry_forward", "drop"),
-  unsupported_target = c("unallocated", "zero", "drop", "abort")
+  unsupported_target = c("unallocated", "zero", "drop", "abort"),
+  imputation_method = c(
+    "legacy",
+    "monotone_cubic",
+    "kalman_llt",
+    "ssm_peer"
+  ),
+  max_gap = Inf,
+  max_jump = Inf,
+  breaks = NULL,
+  include_uncertainty = FALSE
 ) {
   temp_grassland_basis <- rlang::arg_match(temp_grassland_basis)
   fodder_gap <- rlang::arg_match(fodder_gap)
   unsupported_target <- rlang::arg_match(unsupported_target)
+  gap_opts <- .apl_validate_gap_opts(
+    imputation_method = imputation_method,
+    choices = c("legacy", "monotone_cubic", "kalman_llt", "ssm_peer"),
+    max_gap = max_gap,
+    max_jump = max_jump,
+    breaks = breaks,
+    include_uncertainty = include_uncertainty
+  )
   if (is.null(base_extension)) {
     base_extension <- build_cropgrids_land_extension(
       harvested = harvested,
@@ -957,7 +1693,11 @@ build_fao_arable_fallow_extension <- function(
 
   if (is.null(arable_permanent)) {
     arable_permanent <- get_arable_permanent_land(
-      years = sort(unique(base$year))
+      years = sort(unique(base$year)),
+      imputation_method = gap_opts$method,
+      max_gap = gap_opts$max_gap,
+      max_jump = gap_opts$max_jump,
+      breaks = gap_opts$breaks
     )
   }
   .check_required_cols(
@@ -995,7 +1735,8 @@ build_fao_arable_fallow_extension <- function(
     )
   ]
   coverage <- .fodder_coverage(base)
-  base <- .apply_fodder_gap(base, fodder_gap)
+  gap_res <- .apply_fodder_gap(base, fodder_gap, opts = gap_opts)
+  base <- gap_res$base
 
   # Static (year-independent) allocation weight, e.g. gridded_fallow_weights().
   # When NULL, each year's fallow is distributed by that year's cropped arable
@@ -1044,6 +1785,7 @@ build_fao_arable_fallow_extension <- function(
   )
   .warn_fodder_land_share(out, items_prod_full)
   .warn_arable_composition(out, items_prod_full)
+  out <- .apl_attach_fodder_unc(out, gap_res$unc, gap_opts$include_uncertainty)
   if (emit_area_code) {
     # Transitional Policy-11 boundary column: attach 1:1 `area_code` for
     # un-flipped callers (`R/footprint_balance.R`). Drop once callers flip.
@@ -1773,15 +2515,18 @@ check_arable_composition <- function(
 # Fodder treatment for the arable reconciliation (whep#938). "as_reported"
 # leaves the base untouched; "drop" removes the fodder items from the whole
 # panel; "carry_forward" is `.carry_fodder_forward()` below.
-.apply_fodder_gap <- function(base, treatment) {
+.apply_fodder_gap <- function(base, treatment, opts = NULL) {
   if (identical(treatment, "as_reported")) {
-    return(base)
+    return(list(base = base, unc = NULL))
   }
   fodder_codes <- .item_cbs_fodder()
   if (identical(treatment, "drop")) {
-    return(base[!(kind == "arable" & item_cbs_code %in% fodder_codes)])
+    return(list(
+      base = base[!(kind == "arable" & item_cbs_code %in% fodder_codes)],
+      unc = NULL
+    ))
   }
-  .carry_fodder_forward(base, fodder_codes)
+  .carry_fodder_forward(base, fodder_codes, opts = opts)
 }
 
 # Per (polity_code, year) of the arable base, before any fodder_gap treatment:
@@ -1823,12 +2568,20 @@ check_arable_composition <- function(
 # is about, and `fill_backward = FALSE` so no fodder is invented before a
 # series starts. The year axis is the global panel restricted to each polity's
 # own arable years, so a polity that has left the panel gains nothing.
-.carry_fodder_forward <- function(base, fodder_codes) {
+.carry_fodder_forward <- function(base, fodder_codes, opts = NULL) {
   arable <- base[kind == "arable"]
   fodder <- arable[item_cbs_code %in% fodder_codes]
   if (nrow(fodder) == 0L) {
-    return(base)
+    return(list(base = base, unc = NULL))
   }
+  opts <- opts %||%
+    list(
+      method = "legacy",
+      max_gap = Inf,
+      max_jump = Inf,
+      breaks = NULL,
+      include_uncertainty = FALSE
+    )
   grid <- .cross_join(
     unique(arable[, .(year)]),
     unique(fodder[, .(polity_code, item_cbs_code)])
@@ -1844,6 +2597,25 @@ check_arable_composition <- function(
     by = c("year", "polity_code", "item_cbs_code"),
     all.x = TRUE
   )
+
+  if (identical(opts$method, "legacy")) {
+    filled_res <- .fill_fodder_legacy(grid, opts)
+  } else {
+    filled_res <- .impute_fodder_panel(grid, opts)
+  }
+  filled <- filled_res$filled
+  filled[, kind := "arable"]
+  combined <- data.table::rbindlist(
+    list(
+      base[!(kind == "arable" & item_cbs_code %in% fodder_codes)],
+      filled[, .(year, polity_code, item_cbs_code, physical_ha, kind)]
+    ),
+    use.names = TRUE
+  )
+  list(base = combined, unc = filled_res$unc)
+}
+
+.fill_fodder_legacy <- function(grid, opts) {
   filled <- .fill_linear_dt(
     grid,
     physical_ha,
@@ -1851,17 +2623,127 @@ check_arable_composition <- function(
     interpolate = FALSE,
     fill_backward = FALSE,
     .by = c("polity_code", "item_cbs_code"),
+    max_gap = opts$max_gap,
+    max_jump = opts$max_jump,
+    breaks = opts$breaks,
     .copy = FALSE
   )
   filled <- data.table::as.data.table(filled)[!is.na(physical_ha)]
-  filled[, kind := "arable"]
-  data.table::rbindlist(
-    list(
-      base[!(kind == "arable" & item_cbs_code %in% fodder_codes)],
-      filled[, .(year, polity_code, item_cbs_code, physical_ha, kind)]
-    ),
-    use.names = TRUE
+  unc <- NULL
+  if (isTRUE(opts$include_uncertainty) && nrow(filled) > 0L) {
+    src <- as.character(filled[["source_physical_ha"]])
+    is_imp <- src != "Original"
+    if (any(is_imp)) {
+      unc <- data.table::data.table(
+        year = as.integer(filled[["year"]][is_imp]),
+        polity_code = as.character(filled[["polity_code"]][is_imp]),
+        item_cbs_code = as.integer(filled[["item_cbs_code"]][is_imp]),
+        .fod_status = rep("imputed", sum(is_imp)),
+        .fod_sd_log = rep(NA_real_, sum(is_imp))
+      )
+    }
+  }
+  list(filled = filled, unc = unc)
+}
+
+.impute_fodder_panel <- function(grid, opts) {
+  work <- data.table::copy(grid)
+  p_opts <- list(
+    denoise_observed = FALSE,
+    max_distance = opts$max_gap,
+    max_interior_gap = opts$max_gap,
+    beyond_cap = "leave_open",
+    breaks = .apl_breaks_tbl(opts$breaks)
   )
+  if (identical(opts$method, "ssm_peer")) {
+    data.table::set(
+      work,
+      j = ".apl_region",
+      value = .apl_polity_regions(work[["polity_code"]])
+    )
+    p_opts$peer_by <- c(".apl_region", "item_cbs_code")
+  }
+  imp <- .apl_run_panel_impute(
+    work,
+    val_nm = "physical_ha",
+    by_cols = c("polity_code", "item_cbs_code"),
+    method = opts$method,
+    opts = p_opts
+  )
+  imp <- .apl_panel_max_jump(
+    imp,
+    by_cols = c("polity_code", "item_cbs_code"),
+    val_nm = "physical_ha",
+    max_jump = opts$max_jump
+  )
+  # Match `fill_backward = FALSE`: never invent fodder before a series starts.
+  is_back <- imp[["gap_position"]] == "backward"
+  if (any(is_back)) {
+    v <- imp[["physical_ha"]]
+    v[is_back] <- NA_real_
+    data.table::set(imp, j = "physical_ha", value = v)
+  }
+  vals <- as.numeric(imp[["physical_ha"]])
+  keep <- is.finite(vals) & vals > 0
+  filled <- imp[keep]
+  unc <- NULL
+  if (isTRUE(opts$include_uncertainty) && nrow(filled) > 0L) {
+    is_imp <- filled[["status"]] != "observed"
+    if (any(is_imp)) {
+      unc <- data.table::data.table(
+        year = as.integer(filled[["year"]][is_imp]),
+        polity_code = as.character(filled[["polity_code"]][is_imp]),
+        item_cbs_code = as.integer(filled[["item_cbs_code"]][is_imp]),
+        .fod_status = as.character(filled[["status"]][is_imp]),
+        .fod_sd_log = as.numeric(filled[["sd_log"]][is_imp])
+      )
+    }
+  }
+  list(
+    filled = filled[, .(year, polity_code, item_cbs_code, physical_ha)],
+    unc = unc
+  )
+}
+
+.apl_attach_fodder_unc <- function(out, unc, include_uncertainty) {
+  if (!isTRUE(include_uncertainty)) {
+    return(out)
+  }
+  n <- nrow(out)
+  st <- ifelse(is.na(out[["item_cbs_code"]]), "unallocated", "observed")
+  sd_v <- ifelse(st == "observed", 0, NA_real_)
+  if (!is.null(unc) && nrow(unc) > 0L && n > 0L) {
+    k_out <- paste0(
+      out[["year"]],
+      "\x1f",
+      out[["polity_code"]],
+      "\x1f",
+      out[["item_cbs_code"]]
+    )
+    k_unc <- paste0(
+      unc[["year"]],
+      "\x1f",
+      unc[["polity_code"]],
+      "\x1f",
+      unc[["item_cbs_code"]]
+    )
+    hit <- match(k_out, k_unc)
+    has_hit <- !is.na(hit)
+    st[has_hit] <- unc[[".fod_status"]][hit[has_hit]]
+    sd_v[has_hit] <- unc[[".fod_sd_log"]][hit[has_hit]]
+  }
+  z <- stats::qnorm(0.95)
+  val <- as.numeric(out[["impact_u"]])
+  lo <- rep(NA_real_, n)
+  hi <- rep(NA_real_, n)
+  ok <- is.finite(val) & val > 0 & is.finite(sd_v) & sd_v >= 0
+  lo[ok] <- val[ok] * exp(-z * sd_v[ok])
+  hi[ok] <- val[ok] * exp(z * sd_v[ok])
+  out$imputation_status <- st
+  out$value_sd_log <- sd_v
+  out$value_lower <- lo
+  out$value_upper <- hi
+  out
 }
 
 # Per (polity_code, year): add rotational fallow to arable crops up to FAO
