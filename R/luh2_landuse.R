@@ -5,7 +5,7 @@
 # here into the four carbon-balance classes (cropland, grassland, natural,
 # urban) and converted to areas via the spherical 0.5-degree cell area; finer
 # native cells are area-aggregated to the 0.5-degree grid. The output matches
-# the land_use input contract of build_carbon_balance(): (lon, lat, area_code,
+# the land_use input contract of build_carbon_balance(): (lon, lat, polity_code,
 # year, land_use, fraction, area_ha) with lowercase class names.
 #
 # WHERE states.nc COMES FROM (issue #457, settled 2026-08-04): the reference
@@ -58,7 +58,7 @@
 #' different years and do not agree.
 #'
 #' @param resolution `"grid"` (default, per cell and class) or `"polity"`
-#'   (aggregated to `area_code` per year and class).
+#'   (aggregated to `polity_code` per year and class).
 #' @param area_basis Which land definition the class areas are measured on:
 #'   `"polycell_land"` (default) spreads each class's share of the cell's LUH2
 #'   land over the polycell's measured `land_area_ha`; `"luh2_fraction"` keeps
@@ -77,20 +77,22 @@
 #' @param data Named list of pre-loaded inputs bypassing the readers: `states`
 #'   (raw per-cell-year-state fractions with `lon`, `lat`, `year`, `land_use`,
 #'   `fraction`) and `country_grid`, the polycell support resolved to one row
-#'   per cell and `area_code` (`lon`, `lat`, `area_code`, `cell_area_frac` and,
-#'   for `area_basis = "polycell_land"`, `land_area_ha`). Each falls back to its
+#'   per cell and `polity_code` (or legacy `area_code` at Boundary 1; columns
+#'   `lon`, `lat`, `polity_code`, `cell_area_frac` and, for
+#'   `area_basis = "polycell_land"`, `land_area_ha`). Each falls back to its
 #'   reader when absent. A support carrying more than one row per cell and
-#'   `area_code`, or an `NA` one, is refused rather than folded (DA-23).
+#'   territory, or an `NA` key, is refused rather than folded (DA-23).
 #' @param example If `TRUE`, return a small fixture instead of reading remote
 #'   data. Defaults to `FALSE`.
-#' @return A tibble with columns `lon`, `lat`, `area_code`, `year`, `land_use`,
+#' @return A tibble with columns `lon`, `lat`, `polity_code` (or `area_code`
+#'   for legacy numeric supports), `year`, `land_use`,
 #'   `fraction`, `area_ha` and `method_land_area` at `"grid"` resolution; at
 #'   `"polity"` resolution `lon` and `lat` are dropped and `area_ha` is summed
-#'   per `(area_code, year, land_use)`. `fraction` stays LUH2's share of the
+#'   per `(polity_code, year, land_use)`. `fraction` stays LUH2's share of the
 #'   whole cell and is repeated on every polycell of that cell, so under
 #'   `"polycell_land"` it is a source datum rather than a factor `area_ha` can
 #'   be recovered from. Both resolutions carry the polity columns below,
-#'   resolved from the `area_code` the support assigns and the row's `year`;
+#'   resolved from the territorial key the support assigns and the row's `year`;
 #'   the cell-to-area assignment itself is a static snapshot, which is what LUH2
 #'   has, so a pre-modern year is the snapshot cell's area read at that year.
 #'   When the states grid was read from a NetCDF, a provenance record naming the
@@ -177,44 +179,106 @@ read_luh2_landuse <- function(
 }
 
 # Assign each cell to its overlapping polities via the support table and, for
-# resolution "polity", sum area_ha to (area_code, year, land_use). A border cell
-# keeps every polity it overlaps.
+# resolution "polity", sum area_ha to (polity_code, year, land_use). A border
+# cell keeps every polity it overlaps.
 .luh2_to_polity <- function(grid, country_grid, resolution, area_basis) {
-  joined <- .luh2_class_areas(grid, country_grid, area_basis) |>
+  entered <- .luh2_enter_polity_support(country_grid)
+  joined <- .luh2_class_areas(grid, entered$cg, area_basis) |>
     dplyr::mutate(method_land_area = area_basis)
 
-  if (resolution == "grid") {
-    return(
-      joined |>
-        dplyr::select(
-          "lon",
-          "lat",
-          "area_code",
-          "year",
-          "land_use",
-          "fraction",
-          "area_ha",
-          "method_land_area"
-        ) |>
-        tibble::as_tibble()
-    )
+  out <- if (resolution == "grid") {
+    joined |>
+      dplyr::select(
+        "lon",
+        "lat",
+        "polity_code",
+        "year",
+        "land_use",
+        "fraction",
+        "area_ha",
+        "method_land_area"
+      ) |>
+      tibble::as_tibble()
+  } else {
+    joined |>
+      dplyr::summarise(
+        area_ha = sum(.data$area_ha, na.rm = TRUE),
+        method_land_area = dplyr::first(.data$method_land_area),
+        .by = c("polity_code", "year", "land_use")
+      ) |>
+      tibble::as_tibble()
   }
+  .luh2_exit_legacy_key(out, entered$legacy_map)
+}
 
-  joined |>
-    dplyr::summarise(
-      area_ha = sum(.data$area_ha, na.rm = TRUE),
-      method_land_area = dplyr::first(.data$method_land_area),
-      .by = c("area_code", "year", "land_use")
-    ) |>
-    tibble::as_tibble()
+# Boundary-1 support normaliser: accepts native `polity_code` (or
+# `reporting_polity_code` promoted via `.ensure_polity_key()`) untouched, and
+# lifts legacy numeric supports once onto a reversible `polity_code` key so all
+# internal area calculations run natively on `polity_code`.
+.luh2_enter_polity_support <- function(country_grid, legacy_col = "area_code") {
+  if (!rlang::has_name(country_grid, legacy_col)) {
+    if (
+      !rlang::has_name(country_grid, "polity_code") &&
+        rlang::has_name(country_grid, "reporting_polity_code")
+    ) {
+      country_grid <- .ensure_polity_key(
+        country_grid,
+        year_col = NULL,
+        area_col = NULL
+      )
+    }
+    return(list(
+      cg = .normalize_carbon_support(country_grid),
+      legacy_map = NULL
+    ))
+  }
+  cg <- .normalize_carbon_support(country_grid)
+  legacy_map <- .luh2_legacy_key_map(cg[[legacy_col]])
+  inv <- stats::setNames(names(legacy_map), as.character(legacy_map))
+  cg$polity_code <- unname(inv[as.character(as.integer(cg[[legacy_col]]))])
+  cg[[legacy_col]] <- NULL
+  list(cg = cg, legacy_map = legacy_map)
+}
+
+.luh2_legacy_key_map <- function(codes) {
+  uniq <- sort(unique(as.integer(codes[!is.na(codes)])))
+  if (length(uniq) == 0L) {
+    return(stats::setNames(integer(0L), character(0L)))
+  }
+  tbl <- tibble::tibble(
+    ..key = uniq,
+    year = rep(.carbon_support_year(), length(uniq))
+  )
+  resolved <- .ensure_polity_key(tbl, area_col = "..key")$polity_code
+  fallback <- paste0("AREA-", uniq)
+  bad <- is.na(resolved) |
+    duplicated(resolved) |
+    duplicated(resolved, fromLast = TRUE)
+  keys <- dplyr::if_else(bad, fallback, resolved)
+  stats::setNames(uniq, keys)
+}
+
+.luh2_exit_legacy_key <- function(df, legacy_map, legacy_col = "area_code") {
+  if (is.null(legacy_map) || !rlang::has_name(df, "polity_code")) {
+    return(df)
+  }
+  pos <- match("polity_code", names(df))
+  df[[legacy_col]] <- as.integer(unname(legacy_map[df$polity_code]))
+  df$polity_code <- NULL
+  others <- setdiff(names(df), legacy_col)
+  if (pos <= 1L) {
+    return(dplyr::select(df, dplyr::all_of(c(legacy_col, others))))
+  }
+  before <- others[seq_len(min(pos - 1L, length(others)))]
+  after <- setdiff(others, before)
+  dplyr::select(df, dplyr::all_of(c(before, legacy_col, after)))
 }
 
 # Dispatch the class area onto the chosen land definition. The two bases split
 # the SAME cell between the same polities and differ only in the total they
 # spread: LUH2's own land (~12.99 Gha) or the support's measured land
 # (~12.78 Gha).
-.luh2_class_areas <- function(grid, country_grid, area_basis) {
-  cg <- .normalize_carbon_support(country_grid)
+.luh2_class_areas <- function(grid, cg, area_basis) {
   if (area_basis == "polycell_land") {
     return(.luh2_areas_polycell_land(grid, cg))
   }
@@ -245,7 +309,7 @@ read_luh2_landuse <- function(
     )
   out <- shares |>
     dplyr::inner_join(
-      dplyr::select(cg, "lon", "lat", "area_code", "land_area_ha"),
+      dplyr::select(cg, "lon", "lat", "polity_code", "land_area_ha"),
       by = c("lon", "lat"),
       # Classes on one side, polities on the other: the cartesian product IS
       # the polycell-class grain this function produces.
@@ -263,7 +327,7 @@ read_luh2_landuse <- function(
 .luh2_areas_luh2_fraction <- function(grid, cg) {
   grid |>
     dplyr::inner_join(
-      dplyr::select(cg, "lon", "lat", "area_code", "cell_area_frac"),
+      dplyr::select(cg, "lon", "lat", "polity_code", "cell_area_frac"),
       by = c("lon", "lat"),
       relationship = "many-to-many"
     ) |>
@@ -279,7 +343,7 @@ read_luh2_landuse <- function(
     dplyr::distinct(
       .data$lon,
       .data$lat,
-      .data$area_code,
+      .data$polity_code,
       .data$year,
       .data$land_area_ha
     )

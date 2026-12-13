@@ -329,3 +329,157 @@ testthat::test_that(".normalise_feed_cbs aborts on feed carried in non-tonnes ro
     class = "whep_feed_cbs_units"
   )
 })
+
+# Policy 11: pure polity_code-only execution and numerical parity --------------
+
+testthat::test_that(".normalise_feed_cbs and .normalise_feed_primary run on polity_code", {
+  raw_cbs <- tibble::tribble(
+    ~Year, ~polity_code,    ~item_code, ~Element, ~Value,
+    2000,  "ESP-1800-2025", 2514L,      "Feed",   10,
+    2000,  "ESP-1800-2025", 2514L,      "Food",    5,
+    2000,  "ESP-1800-2025", 2514L,      "Feed",    2
+  )
+  out_cbs <- whep:::.normalise_feed_cbs(raw_cbs)
+  testthat::expect_equal(
+    names(out_cbs),
+    c("year", "polity_code", "item_cbs_code", "feed")
+  )
+  testthat::expect_false("area_code" %in% names(out_cbs))
+  testthat::expect_equal(out_cbs$polity_code, "ESP-1800-2025")
+  testthat::expect_equal(out_cbs$feed, 12)
+
+  # reporting_polity_code promotes cleanly without area_code.
+  rep_cbs <- dplyr::rename(raw_cbs, reporting_polity_code = polity_code)
+  testthat::expect_equal(whep:::.normalise_feed_cbs(rep_cbs), out_cbs)
+
+  raw_prod <- tibble::tibble(
+    Year = 1995,
+    polity_code = "CHN-1950-2025",
+    item_code = 947L,
+    unit = "tonnes",
+    value = 1200
+  )
+  out_prod <- whep:::.normalise_feed_primary(raw_prod)
+  testthat::expect_false("area_code" %in% names(out_prod))
+  testthat::expect_type(out_prod$polity_code, "character")
+  testthat::expect_equal(out_prod$polity_code, "CHN-1950-2025")
+})
+
+testthat::test_that(".feed_region_lookup supports pure polity_regions with RoW parity", {
+  legacy_row <- whep:::.feed_region_lookup() |>
+    dplyr::filter(.data$area_code == 999L) |>
+    dplyr::arrange(.data$region_bouwman)
+
+  polity_lut <- whep:::.feed_region_lookup(whep::polity_regions)
+  testthat::expect_false("area_code" %in% names(polity_lut))
+  testthat::expect_true("polity_code" %in% names(polity_lut))
+
+  polity_row <- polity_lut |>
+    dplyr::filter(.data$polity_code == "ROW-1850-2025") |>
+    dplyr::arrange(.data$region_bouwman)
+  testthat::expect_equal(sum(polity_row$region_weight), 1)
+  testthat::expect_equal(polity_row$region_bouwman, legacy_row$region_bouwman)
+  testthat::expect_equal(polity_row$region_weight, legacy_row$region_weight)
+
+  none_lut <- whep:::.feed_region_lookup(
+    whep::polity_regions,
+    fallback = "none"
+  )
+  testthat::expect_false("ROW-1850-2025" %in% none_lut$polity_code)
+})
+
+testthat::test_that("feed demand builders run on pure polity_code with exact parity", {
+  fcr <- whep:::.build_bouwman_fcr(whep::conv_bouwman, 1995L)
+  regs_legacy <- whep:::.feed_region_lookup()
+  regs_polity <- whep:::.feed_region_lookup(whep::polity_regions)
+
+  prod_legacy <- tibble::tribble(
+    ~year, ~area_code, ~item_prod_code, ~unit,    ~value,
+    1995L, 41L,        947L,            "tonnes", 1200,
+    1995L, 41L,        951L,            "tonnes",  500,
+    1995L, 41L,       1096L,            "heads",   250,
+    1995L, 203L,       867L,            "tonnes",  300,
+    1995L, 999L,       867L,            "tonnes",  100
+  )
+  prod_polity <- prod_legacy |>
+    dplyr::mutate(
+      polity_code = dplyr::case_when(
+        area_code == 41L ~ "CHN-1950-2025",
+        area_code == 203L ~ "ESP-1800-2025",
+        area_code == 999L ~ "ROW-1850-2025"
+      )
+    ) |>
+    dplyr::select(-area_code)
+
+  dem_legacy <- whep:::.build_feed_demand(
+    prod_legacy,
+    whep::items_prod_full,
+    whep::animals_codes,
+    whep::conv_krausmann,
+    regs_legacy,
+    fcr
+  ) |>
+    dplyr::mutate(
+      polity_code = dplyr::case_when(
+        area_code == 41L ~ "CHN-1950-2025",
+        area_code == 203L ~ "ESP-1800-2025",
+        area_code == 999L ~ "ROW-1850-2025"
+      )
+    ) |>
+    dplyr::select(-area_code) |>
+    dplyr::relocate("polity_code", .after = "year") |>
+    dplyr::arrange(year, polity_code, live_anim_code, feed_type)
+
+  dem_polity <- whep:::.build_feed_demand(
+    prod_polity,
+    whep::items_prod_full,
+    whep::animals_codes,
+    whep::conv_krausmann,
+    regs_polity,
+    fcr
+  ) |>
+    dplyr::arrange(year, polity_code, live_anim_code, feed_type)
+
+  testthat::expect_false("area_code" %in% names(dem_polity))
+  testthat::expect_true("polity_code" %in% names(dem_polity))
+  testthat::expect_equal(dem_polity, dem_legacy, tolerance = 1e-12)
+
+  # Weighted custom polity_code region mix averages the regions cleanly.
+  halves <- tibble::tibble(
+    polity_code = "ROW-1850-2025",
+    region_bouwman = c("Middle East", "OECD Europe"),
+    region_weight = c(0.5, 0.5)
+  )
+  row_only <- dplyr::filter(prod_polity, polity_code == "ROW-1850-2025")
+  mixed <- whep:::.build_feed_demand_fcr(
+    row_only,
+    whep::items_prod_full,
+    whep::animals_codes,
+    halves,
+    fcr
+  ) |>
+    dplyr::arrange(feed_type)
+  expected <- halves$region_bouwman |>
+    purrr::map(\(r) {
+      whep:::.build_feed_demand_fcr(
+        row_only,
+        whep::items_prod_full,
+        whep::animals_codes,
+        tibble::tibble(polity_code = "ROW-1850-2025", region_bouwman = r),
+        fcr
+      )
+    }) |>
+    dplyr::bind_rows() |>
+    dplyr::summarise(
+      demand_aft = sum(.data$demand_aft) / 2,
+      .by = c("year", "polity_code", "live_anim", "live_anim_code", "feed_type")
+    ) |>
+    dplyr::arrange(feed_type)
+  testthat::expect_equal(mixed, expected, tolerance = 1e-12)
+
+  # Empty feed intake defaults to polity_code.
+  empty_fi <- whep:::.empty_feed_intake()
+  testthat::expect_true("polity_code" %in% names(empty_fi))
+  testthat::expect_false("area_code" %in% names(empty_fi))
+  testthat::expect_type(empty_fi$polity_code, "character")
+})
