@@ -2,11 +2,18 @@
 #'
 #' @description
 #' Unified multi-method imputation model for WHEP country/polity-item-year
-#' panels. Supports a 1D log-space local-level state-space model (exact
+#' panels. Supports 1D log-space local-level state-space models (exact
 #' scalar-unrolled Rauch-Tung-Striebel Kalman filter and smoother) with
 #' per-cell observation variance and optional Empirical-Bayes shrunk peer or
-#' proxy growth drift, alongside deterministic baselines (`"interp_log"`,
-#' `"interp_linear"`, `"carry_last"`).
+#' proxy growth drift (`"ssm_peer"`, `"ssm_local"`, `"ssm_proxy"`), a
+#' zero-dependency log-space local linear trend Kalman smoother via
+#' [stats::StructTS()] (`type = "trend"`) and [stats::KalmanSmooth()]
+#' (`"kalman_llt"`, Harvey 1989), overshoot-free monotone cubic Hermite
+#' interpolation via [stats::splinefun()] (`method = "hyman"`) and
+#' [stats::splinefunH()] (`"monotone_cubic"`, Hyman 1983), hierarchical L1-L5
+#' donor-share imputation delegating to [fill_donor_share()] (`"donor_share"`),
+#' explicit unbridged `NA` passthrough (`"leave_open"`), and deterministic
+#' baselines (`"interp_log"`, `"interp_linear"`, `"carry_last"`).
 #'
 #' @param data A data frame or tibble containing one observation per
 #'   `(.by, time_col)` key.
@@ -17,8 +24,9 @@
 #'   individual time series (for example `c("polity_code", "item_code")`).
 #'   Default: `NULL`.
 #' @param method Character scalar naming the imputation method. One of
-#'   `"ssm_peer"` (default), `"ssm_local"`, `"ssm_proxy"`, `"interp_log"`,
-#'   `"interp_linear"`, or `"carry_last"`. Methods are explicit alternatives,
+#'   `"ssm_peer"` (default), `"ssm_local"`, `"ssm_proxy"`, `"kalman_llt"`,
+#'   `"monotone_cubic"`, `"donor_share"`, `"interp_log"`, `"interp_linear"`,
+#'   `"carry_last"`, or `"leave_open"`. Methods are explicit alternatives,
 #'   never silent fallbacks.
 #' @param options Named list of model options. Recognised entries:
 #'   - `flag_col`: Character column name of provenance flags mapped to
@@ -47,6 +55,13 @@
 #'   - `proxy_beta_col`: Optional numeric column name giving per-series proxy
 #'     elasticity under `"ssm_proxy"` (overrides `proxy_beta` where finite).
 #'     Default: `NULL`.
+#'   - `polity_col`: Optional character column name supplying polity codes for
+#'     `method = "donor_share"`. Defaults to `"polity_code"` when `NULL`.
+#'   - `donor_method`: Donor pooling rule forwarded to [fill_donor_share()]
+#'     under `method = "donor_share"`. One of `"ratio_of_sums"` (default),
+#'     `"median"`, or `"inverse_variance"`.
+#'   - `donor_options`: Named list of additional options forwarded to
+#'     [fill_donor_share()] under `method = "donor_share"`. Default: `list()`.
 #'   - `breaks`: Optional tibble of structural break years keyed on `time_col`
 #'     and `.by` (or a subset of `.by`). Series are segmented at breaks so no
 #'     fill crosses a break. Default: `NULL`.
@@ -70,7 +85,7 @@
 #'     while retaining `value_estimate`).
 #'   - `denoise_observed`: Logical; if `FALSE` (default), observed positive
 #'     cells retain their raw value; if `TRUE`, observed positive cells take
-#'     the Kalman smoothed posterior mean.
+#'     the Kalman smoothed posterior mean (for state-space methods).
 #'   - `level`: Nominal interval coverage in `(0, 1)`. Default: `0.90`.
 #'   - `sd_scale`: Positive scalar or calibration tibble (`gap_position`,
 #'     `scale_factor`, and optionally `rel_sd` for deterministic methods).
@@ -83,6 +98,14 @@
 #'   input rows and columns, with `value_col` updated and diagnostic columns
 #'   added: `value_raw`, `value_estimate`, `status`, `method`, `sd_log`,
 #'   `lower`, `upper`, `distance`, and `gap_position`.
+#'
+#' @references
+#' Harvey, A. C. (1989). *Forecasting, Structural Time Series Models and the
+#' Kalman Filter*. Cambridge University Press.
+#'
+#' Hyman, J. M. (1983). Accurate monotonicity preserving cubic interpolation.
+#' *SIAM Journal on Scientific and Statistical Computing*, 4, 645-654.
+#' \doi{10.1137/0904045}
 #'
 #' @export
 #'
@@ -114,21 +137,21 @@ impute_whep_panel <- function(
     "ssm_peer",
     "ssm_local",
     "ssm_proxy",
+    "kalman_llt",
+    "monotone_cubic",
+    "donor_share",
     "interp_log",
     "interp_linear",
-    "carry_last"
+    "carry_last",
+    "leave_open"
   ),
   options = list()
 ) {
   method <- rlang::arg_match(method)
-  val_quo <- rlang::enquo(value_col)
-  if (rlang::quo_is_missing(val_quo)) {
-    cli::cli_abort("{.arg value_col} must be supplied.")
-  }
-  val_nm <- rlang::as_name(val_quo)
-  time_nm <- rlang::as_name(rlang::enquo(time_col))
+  val_nm <- .panel_resolve_col(rlang::enquo(value_col), "value_col")
+  time_nm <- .panel_resolve_col(rlang::enquo(time_col), "time_col")
 
-  .pm_validate_panel_keys(data, val_nm, time_nm, .by, arg_name = "data")
+  .panel_validate_keys(data, val_nm, time_nm, .by, arg_name = "data")
   opt <- .pm_parse_impute_options(options, data, method, .by, time_nm)
 
   if (nrow(data) == 0L) {
@@ -136,6 +159,10 @@ impute_whep_panel <- function(
   }
 
   work <- .pm_prepare_work_table(data, val_nm, time_nm, .by, method, opt)
+  if (identical(method, "donor_share")) {
+    work <- .pm_attach_donor_share(work, data, val_nm, time_nm, .by, opt)
+  }
+
   peer_index <- NULL
   if (
     identical(method, "ssm_peer") ||
@@ -160,185 +187,7 @@ impute_whep_panel <- function(
   .pm_finalize_impute_output(work, res_dt, data, val_nm)
 }
 
-#' Splice historical and modern panel data sources across an overlap window
-#'
-#' @description
-#' Combines an older source (`old_data`) and a newer source (`new_data`) over
-#' `c(.by, time_col)` by measuring overlap agreement per `.by` group. When the
-#' overlap has at least `min_overlap` observations and its ratio coefficient of
-#' variation does not exceed `max_ratio_cv`, pre-overlap rows from `old_data`
-#' are linked via `"ratio"`, `"interp"`, or `"difference"` (`"linked"`).
-#' Otherwise the seam is left unadjusted (`"seam_unlinked"`). Structural splice
-#' uncertainty (`abs(val_ratio - val_interp)`) is reported on pre-overlap rows.
-#'
-#' @param old_data A data frame or tibble containing the historical source.
-#' @param new_data A data frame or tibble containing the newer source.
-#' @param value_col Unquoted column name of the numeric value column present in
-#'   both `old_data` and `new_data`.
-#' @param time_col Unquoted column name of the integer year column.
-#'   Default: `year`.
-#' @param .by Optional character vector of grouping columns present in both
-#'   inputs. Default: `NULL`.
-#' @param method Character scalar specifying the splicing rule. One of
-#'   `"ratio"` (default), `"interp"`, or `"difference"`.
-#' @param options Named list of splicing options:
-#'   - `min_overlap`: Integer minimum number of overlapping observations needed
-#'     to link a seam. Default: `3L`.
-#'   - `max_ratio_cv`: Positive numeric maximum allowed coefficient of
-#'     variation of `new / old` ratios across the overlap window.
-#'     Default: `0.25`.
-#'
-#' @return An ungrouped tibble sorted by `c(.by, time_col)` containing the
-#'   grouping keys, `time_col`, spliced `value_col`, `value_old`, `value_new`,
-#'   `source`, `splice_status`, `splice_method`, `n_overlap`, `overlap_ratio`,
-#'   `overlap_ratio_cv`, `overlap_diff`, and `splice_spread`.
-#'
-#' @export
-#'
-#' @examples
-#' old_df <- tibble::tibble(
-#'   polity_code = "A",
-#'   year = 1958:1963,
-#'   value = c(80, 85, 90, 100, 110, 120)
-#' )
-#' new_df <- tibble::tibble(
-#'   polity_code = "A",
-#'   year = 1961:1965,
-#'   value = c(120, 132, 144, 156, 168)
-#' )
-#' splice_panel_sources(
-#'   old_df,
-#'   new_df,
-#'   value,
-#'   .by = "polity_code",
-#'   method = "ratio"
-#' )
-splice_panel_sources <- function(
-  old_data,
-  new_data,
-  value_col,
-  time_col = year,
-  .by = NULL,
-  method = c("ratio", "interp", "difference"),
-  options = list()
-) {
-  method <- rlang::arg_match(method)
-  val_quo <- rlang::enquo(value_col)
-  if (rlang::quo_is_missing(val_quo)) {
-    cli::cli_abort("{.arg value_col} must be supplied.")
-  }
-  val_nm <- rlang::as_name(val_quo)
-  time_nm <- rlang::as_name(rlang::enquo(time_col))
-
-  .pm_validate_panel_keys(old_data, val_nm, time_nm, .by, "old_data")
-  .pm_validate_panel_keys(new_data, val_nm, time_nm, .by, "new_data")
-  opt <- .pm_parse_splice_options(options)
-
-  if (nrow(old_data) == 0L && nrow(new_data) == 0L) {
-    return(.pm_empty_splice_output(old_data, val_nm, time_nm, .by))
-  }
-
-  keys <- c(.by, time_nm)
-  old_dt <- data.table::as.data.table(as.list(old_data)[c(keys, val_nm)])
-  new_dt <- data.table::as.data.table(as.list(new_data)[c(keys, val_nm)])
-  data.table::setnames(old_dt, val_nm, "..val_old")
-  data.table::setnames(new_dt, val_nm, "..val_new")
-  data.table::set(
-    old_dt,
-    j = "..val_old",
-    value = as.numeric(old_dt[["..val_old"]])
-  )
-  data.table::set(
-    new_dt,
-    j = "..val_new",
-    value = as.numeric(new_dt[["..val_new"]])
-  )
-  data.table::set(old_dt, j = time_nm, value = as.integer(old_dt[[time_nm]]))
-  data.table::set(new_dt, j = time_nm, value = as.integer(new_dt[[time_nm]]))
-
-  merged <- merge(old_dt, new_dt, by = keys, all = TRUE, sort = TRUE)
-  data.table::setorderv(merged, keys)
-
-  if (is.null(.by) || length(.by) == 0L) {
-    out_dt <- .pm_splice_one_group(merged, val_nm, time_nm, method, opt)
-    return(.panel_as_tibble(out_dt))
-  }
-
-  grp_key <- .pm_make_composite_key(merged, .by)
-  grp_ids <- unique(grp_key)
-  grp_split <- split(seq_len(nrow(merged)), grp_key)
-  res_list <- vector("list", length(grp_ids))
-
-  for (i in seq_along(grp_ids)) {
-    idx <- grp_split[[grp_ids[[i]]]]
-    res_list[[i]] <- .pm_splice_one_group(
-      merged[idx, ],
-      val_nm = val_nm,
-      time_nm = time_nm,
-      method = method,
-      opt = opt
-    )
-  }
-
-  out_dt <- data.table::rbindlist(res_list)
-  data.table::setorderv(out_dt, keys)
-  .panel_as_tibble(out_dt)
-}
-
-.pm_validate_panel_keys <- function(data, val_nm, time_nm, .by, arg_name) {
-  if (!is.data.frame(data)) {
-    cli::cli_abort("{.arg {arg_name}} must be a data frame or tibble.")
-  }
-  if (!is.null(.by) && (!is.character(.by) || anyNA(.by))) {
-    cli::cli_abort("{.arg .by} must be {.code NULL} or a character vector.")
-  }
-  req_cols <- unique(c(val_nm, time_nm, .by))
-  missing_cols <- setdiff(req_cols, names(data))
-  if (length(missing_cols) > 0L) {
-    cli::cli_abort(
-      "Column{?s} {.val {missing_cols}} not found in {.arg {arg_name}}."
-    )
-  }
-
-  val_vec <- data[[val_nm]]
-  if (nrow(data) > 0L && !is.numeric(val_vec) && !all(is.na(val_vec))) {
-    cli::cli_abort(
-      "Column {.val {val_nm}} in {.arg {arg_name}} must be numeric."
-    )
-  }
-  if (nrow(data) > 0L && any(is.infinite(val_vec) | is.nan(val_vec))) {
-    cli::cli_abort(
-      "Column {.val {val_nm}} in {.arg {arg_name}} must not contain Inf or NaN."
-    )
-  }
-
-  time_vec <- data[[time_nm]]
-  if (nrow(data) > 0L) {
-    if (!is.numeric(time_vec) || any(!is.finite(time_vec))) {
-      cli::cli_abort(
-        "Column {.val {time_nm}} in {.arg {arg_name}} must be finite numeric."
-      )
-    }
-    if (any(time_vec != floor(time_vec))) {
-      cli::cli_abort(
-        "Column {.val {time_nm}} in {.arg {arg_name}} must be integer-valued."
-      )
-    }
-    key_cols <- c(.by, time_nm)
-    key_str <- .pm_make_composite_key(data, key_cols)
-    if (anyDuplicated(key_str) > 0L) {
-      cli::cli_abort(
-        "Duplicate {.val {key_cols}} keys found in {.arg {arg_name}}."
-      )
-    }
-  }
-  invisible(TRUE)
-}
-
 .pm_parse_impute_options <- function(options, data, method, .by, time_nm) {
-  if (!is.list(options)) {
-    cli::cli_abort("{.arg options} must be a named list.")
-  }
   defaults <- list(
     flag_col = NULL,
     obs_sd_col = NULL,
@@ -350,6 +199,9 @@ splice_panel_sources <- function(
     proxy_col = NULL,
     proxy_beta = 1.0,
     proxy_beta_col = NULL,
+    polity_col = NULL,
+    donor_method = "ratio_of_sums",
+    donor_options = list(),
     breaks = NULL,
     segment_col = NULL,
     weak_obs_col = NULL,
@@ -362,44 +214,82 @@ splice_panel_sources <- function(
     sd_scale = 1.0,
     drift_sd_factor = 0.35
   )
-
-  if (length(options) > 0L) {
-    opt_nms <- names(options)
-    if (is.null(opt_nms) || any(opt_nms == "")) {
-      cli::cli_abort("All elements of {.arg options} must be named.")
-    }
-    unknown <- setdiff(opt_nms, names(defaults))
-    if (length(unknown) > 0L) {
-      cli::cli_abort("Unknown option{?s} in {.arg options}: {.val {unknown}}.")
-    }
-    for (nm in opt_nms) {
-      defaults[[nm]] <- options[[nm]]
-    }
-  }
-
-  beyond_cap <- defaults$beyond_cap
-  defaults$beyond_cap <- rlang::arg_match(
-    beyond_cap,
-    c("flag", "leave_open")
+  defaults <- .panel_merge_options(options, defaults)
+  defaults$beyond_cap <- rlang::arg_match0(
+    defaults$beyond_cap,
+    c("flag", "leave_open"),
+    arg_nm = "options$beyond_cap"
+  )
+  defaults$donor_method <- rlang::arg_match0(
+    defaults$donor_method,
+    c("ratio_of_sums", "median", "inverse_variance"),
+    arg_nm = "options$donor_method"
   )
   .pm_validate_impute_opt_vals(defaults, data, method, .by, time_nm)
   defaults
 }
 
 .pm_validate_impute_opt_vals <- function(opt, data, method, .by, time_nm) {
-  .pm_check_opt_col(opt$flag_col, data, "flag_col")
-  .pm_check_opt_col(opt$obs_sd_col, data, "obs_sd_col", numeric_only = TRUE)
-  .pm_check_opt_col(opt$status_col, data, "status_col")
-  .pm_check_opt_col(opt$proxy_col, data, "proxy_col", numeric_only = TRUE)
-  .pm_check_opt_col(
+  .panel_check_opt_col(opt$flag_col, data, "flag_col")
+  .panel_check_opt_col(opt$obs_sd_col, data, "obs_sd_col", numeric_only = TRUE)
+  .panel_check_opt_col(opt$status_col, data, "status_col")
+  .panel_check_opt_col(opt$proxy_col, data, "proxy_col", numeric_only = TRUE)
+  .panel_check_opt_col(
     opt$proxy_beta_col,
     data,
     "proxy_beta_col",
     numeric_only = TRUE
   )
-  .pm_check_opt_col(opt$segment_col, data, "segment_col")
-  .pm_check_opt_col(opt$weak_obs_col, data, "weak_obs_col")
+  .panel_check_opt_col(opt$segment_col, data, "segment_col")
+  .panel_check_opt_col(opt$weak_obs_col, data, "weak_obs_col")
 
+  .pm_validate_peer_proxy_opts(opt, data, method)
+  .pm_validate_donor_opts(opt, data, method)
+  .panel_check_reliability(opt$reliability)
+  .pm_validate_breaks_opt(opt$breaks, .by, time_nm)
+
+  .panel_check_scalar_num(
+    opt$level,
+    "options$level",
+    low = 0,
+    high = 1,
+    open = TRUE
+  )
+  .panel_check_scalar_num(
+    opt$peer_min_donors,
+    "options$peer_min_donors",
+    low = 1
+  )
+  .panel_check_scalar_num(opt$peer_shrink, "options$peer_shrink", low = 0)
+  .panel_check_scalar_num(
+    opt$drift_sd_factor,
+    "options$drift_sd_factor",
+    low = 0
+  )
+  .panel_check_scalar_num(
+    opt$max_distance,
+    "options$max_distance",
+    low = 0,
+    allow_inf = TRUE
+  )
+  .panel_check_scalar_num(
+    opt$max_interior_gap,
+    "options$max_interior_gap",
+    low = 0,
+    allow_inf = TRUE
+  )
+
+  if (!rlang::is_bool(opt$peer_eb_weight)) {
+    cli::cli_abort("{.code options$peer_eb_weight} must be TRUE or FALSE.")
+  }
+  if (!rlang::is_bool(opt$denoise_observed)) {
+    cli::cli_abort("{.code options$denoise_observed} must be TRUE or FALSE.")
+  }
+  .pm_validate_sd_scale(opt$sd_scale)
+  invisible(TRUE)
+}
+
+.pm_validate_peer_proxy_opts <- function(opt, data, method) {
   if (
     identical(method, "ssm_peer") ||
       (identical(method, "ssm_proxy") && !is.null(opt$peer_by))
@@ -419,111 +309,53 @@ splice_panel_sources <- function(
       )
     }
   }
-
   if (identical(method, "ssm_proxy") && is.null(opt$proxy_col)) {
     cli::cli_abort(
       "{.code options$proxy_col} is required for {.val ssm_proxy}."
     )
   }
-
   .pm_validate_proxy_beta(opt$proxy_beta)
-
-  if (!is.null(opt$reliability)) {
-    if (
-      !is.data.frame(opt$reliability) ||
-        !all(c("flag", "obs_sd_log") %in% names(opt$reliability))
-    ) {
-      cli::cli_abort(c(
-        "{.code options$reliability} must be a data frame with columns",
-        "*" = "{.val flag} and {.val obs_sd_log}."
-      ))
-    }
-  }
-
-  if (!is.null(opt$breaks)) {
-    if (!is.data.frame(opt$breaks) || !rlang::has_name(opt$breaks, time_nm)) {
-      cli::cli_abort(
-        "{.code options$breaks} must contain {.val {time_nm}}."
-      )
-    }
-    if (
-      !is.null(.by) &&
-        length(intersect(.by, names(opt$breaks))) == 0L &&
-        ncol(opt$breaks) > 1L
-    ) {
-      cli::cli_abort(
-        "{.code options$breaks} must share grouping column(s) with {.arg .by}."
-      )
-    }
-  }
-
-  .pm_check_scalar_num(opt$level, "level", low = 0, high = 1, open = TRUE)
-  .pm_check_scalar_num(opt$peer_min_donors, "peer_min_donors", low = 1)
-  .pm_check_scalar_num(opt$peer_shrink, "peer_shrink", low = 0)
-  .pm_check_scalar_num(opt$drift_sd_factor, "drift_sd_factor", low = 0)
-  .pm_check_scalar_num(
-    opt$max_distance,
-    "max_distance",
-    low = 0,
-    allow_inf = TRUE
-  )
-  .pm_check_scalar_num(
-    opt$max_interior_gap,
-    "max_interior_gap",
-    low = 0,
-    allow_inf = TRUE
-  )
-
-  if (!rlang::is_bool(opt$peer_eb_weight)) {
-    cli::cli_abort("{.code options$peer_eb_weight} must be TRUE or FALSE.")
-  }
-  if (!rlang::is_bool(opt$denoise_observed)) {
-    cli::cli_abort("{.code options$denoise_observed} must be TRUE or FALSE.")
-  }
-  .pm_validate_sd_scale(opt$sd_scale)
   invisible(TRUE)
 }
 
-.pm_check_opt_col <- function(col_nm, data, opt_nm, numeric_only = FALSE) {
-  if (is.null(col_nm)) {
+.pm_validate_donor_opts <- function(opt, data, method) {
+  .panel_check_opt_col(opt$polity_col, data, "polity_col")
+  if (!is.list(opt$donor_options)) {
+    cli::cli_abort("{.code options$donor_options} must be a named list.")
+  }
+  if (!identical(method, "donor_share")) {
     return(invisible(TRUE))
   }
-  if (!is.character(col_nm) || length(col_nm) != 1L || is.na(col_nm)) {
-    cli::cli_abort("{.code options${opt_nm}} must be a single column name.")
-  }
-  if (!rlang::has_name(data, col_nm)) {
+  pol_nm <- if (is.null(opt$polity_col)) "polity_code" else opt$polity_col
+  if (!rlang::has_name(data, pol_nm)) {
     cli::cli_abort(
-      "Column {.val {col_nm}} from {.code options${opt_nm}} not in {.arg data}."
+      paste0(
+        "Column {.val {pol_nm}} not found in {.arg data}; ",
+        "supply {.code options$polity_col} for {.val donor_share}."
+      )
     )
   }
-  if (numeric_only && nrow(data) > 0L) {
-    v <- data[[col_nm]]
-    if (!is.numeric(v) && !all(is.na(v))) {
-      cli::cli_abort(
-        "Column {.val {col_nm}} from {.code options${opt_nm}} must be numeric."
-      )
-    }
+  if (nrow(data) > 0L && !is.character(data[[pol_nm]])) {
+    cli::cli_abort("Column {.val {pol_nm}} in {.arg data} must be character.")
   }
   invisible(TRUE)
 }
 
-.pm_check_scalar_num <- function(
-  val,
-  opt_nm,
-  low = -Inf,
-  high = Inf,
-  open = FALSE,
-  allow_inf = FALSE
-) {
-  if (!is.numeric(val) || length(val) != 1L || is.na(val)) {
-    cli::cli_abort("{.code options${opt_nm}} must be a single numeric value.")
+.pm_validate_breaks_opt <- function(breaks, .by, time_nm) {
+  if (is.null(breaks)) {
+    return(invisible(TRUE))
   }
-  if (!allow_inf && !is.finite(val)) {
-    cli::cli_abort("{.code options${opt_nm}} must be finite.")
+  if (!is.data.frame(breaks) || !rlang::has_name(breaks, time_nm)) {
+    cli::cli_abort("{.code options$breaks} must contain {.val {time_nm}}.")
   }
-  bad <- if (open) val <= low || val >= high else val < low || val > high
-  if (bad) {
-    cli::cli_abort("{.code options${opt_nm}} is out of valid range.")
+  if (
+    !is.null(.by) &&
+      length(intersect(.by, names(breaks))) == 0L &&
+      ncol(breaks) > 1L
+  ) {
+    cli::cli_abort(
+      "{.code options$breaks} must share grouping column(s) with {.arg .by}."
+    )
   }
   invisible(TRUE)
 }
@@ -574,50 +406,6 @@ splice_panel_sources <- function(
     )
   }
   invisible(TRUE)
-}
-
-.pm_parse_splice_options <- function(options) {
-  if (!is.list(options)) {
-    cli::cli_abort("{.arg options} must be a named list.")
-  }
-  defaults <- list(min_overlap = 3L, max_ratio_cv = 0.25)
-  if (length(options) > 0L) {
-    opt_nms <- names(options)
-    if (is.null(opt_nms) || any(opt_nms == "")) {
-      cli::cli_abort("All elements of {.arg options} must be named.")
-    }
-    unknown <- setdiff(opt_nms, names(defaults))
-    if (length(unknown) > 0L) {
-      cli::cli_abort("Unknown option{?s} in {.arg options}: {.val {unknown}}.")
-    }
-    for (nm in opt_nms) {
-      defaults[[nm]] <- options[[nm]]
-    }
-  }
-  .pm_check_scalar_num(defaults$min_overlap, "min_overlap", low = 1)
-  .pm_check_scalar_num(
-    defaults$max_ratio_cv,
-    "max_ratio_cv",
-    low = 0,
-    open = TRUE
-  )
-  defaults$min_overlap <- as.integer(defaults$min_overlap)
-  defaults
-}
-
-.pm_make_composite_key <- function(df, cols) {
-  if (is.null(cols) || length(cols) == 0L) {
-    return(rep("__all__", nrow(df)))
-  }
-  if (length(cols) == 1L) {
-    return(as.character(df[[cols]]))
-  }
-  parts <- lapply(cols, .pm_col_as_char, df = df)
-  do.call(paste, c(parts, list(sep = "\x1f")))
-}
-
-.pm_col_as_char <- function(col_nm, df) {
-  as.character(df[[col_nm]])
 }
 
 .pm_resolve_obs_sd <- function(df, opt) {
@@ -672,7 +460,13 @@ splice_panel_sources <- function(
     is.finite(val_raw) &
     val_raw > 0
 
-  log_methods <- c("ssm_peer", "ssm_local", "ssm_proxy", "interp_log")
+  log_methods <- c(
+    "ssm_peer",
+    "ssm_local",
+    "ssm_proxy",
+    "kalman_llt",
+    "interp_log"
+  )
   if (any(is_val_neg) && method %in% log_methods) {
     cli::cli_abort(c(
       "Negative values found in {.arg value_col}.",
@@ -707,9 +501,9 @@ splice_panel_sources <- function(
   }
 
   brk_sub <- .panel_as_tibble(breaks)[valid_brk, , drop = FALSE]
-  brk_keys <- .pm_make_composite_key(brk_sub, break_by)
+  brk_keys <- .panel_make_key(brk_sub, break_by)
   brk_map <- split(as.integer(brk_sub[[time_nm]]), brk_keys)
-  row_keys <- .pm_make_composite_key(work, break_by)
+  row_keys <- .panel_make_key(work, break_by)
 
   seg_id <- rep(1L, n)
   matched_keys <- intersect(unique(row_keys), names(brk_map))
@@ -723,7 +517,7 @@ splice_panel_sources <- function(
 
 .pm_prepare_work_table <- function(data, val_nm, time_nm, .by, method, opt) {
   sort_cols <- c(.by, time_nm)
-  ord_list <- lapply(sort_cols, .pm_sort_col, df = data)
+  ord_list <- lapply(sort_cols, .panel_col_val, df = data)
   ord <- do.call(order, ord_list)
 
   sorted <- .panel_as_tibble(data)[ord, , drop = FALSE]
@@ -735,12 +529,12 @@ splice_panel_sources <- function(
   }
 
   kind <- .pm_classify_input_cells(val_raw, status_in, method)
-  series_id <- .pm_make_composite_key(sorted, .by)
+  series_id <- .panel_make_key(sorted, .by)
   peer_id <- if (
     identical(method, "ssm_peer") ||
       (identical(method, "ssm_proxy") && !is.null(opt$peer_by))
   ) {
-    .pm_make_composite_key(sorted, opt$peer_by)
+    .panel_make_key(sorted, opt$peer_by)
   } else {
     rep("__none__", nrow(sorted))
   }
@@ -793,8 +587,77 @@ splice_panel_sources <- function(
   work
 }
 
-.pm_sort_col <- function(col_nm, df) {
-  df[[col_nm]]
+.pm_attach_donor_share <- function(work, data, val_nm, time_nm, .by, opt) {
+  sorted <- .panel_as_tibble(data)[work$..row_ord, , drop = FALSE]
+  pol_nm <- if (is.null(opt$polity_col)) "polity_code" else opt$polity_col
+  dnr_opts <- .pm_build_donor_options(opt, pol_nm, .by)
+
+  val_sym <- rlang::sym(val_nm)
+  pol_sym <- rlang::sym(pol_nm)
+  time_sym <- rlang::sym(time_nm)
+
+  dnr_res <- fill_donor_share(
+    data = sorted,
+    value_col = !!val_sym,
+    polity_col = !!pol_sym,
+    time_col = !!time_sym,
+    method = opt$donor_method,
+    include_uncertainty = TRUE,
+    options = dnr_opts
+  )
+
+  key_cols <- unique(c(pol_nm, .by, time_nm))
+  hit <- match(
+    .panel_make_key(sorted, key_cols),
+    .panel_make_key(dnr_res, key_cols)
+  )
+  data.table::set(
+    work,
+    j = "..dnr_val",
+    value = as.numeric(dnr_res[[val_nm]][hit])
+  )
+  data.table::set(
+    work,
+    j = "..dnr_sd",
+    value = as.numeric(dnr_res[["value_sd_log"]][hit])
+  )
+  data.table::set(
+    work,
+    j = "..dnr_status",
+    value = as.character(dnr_res[["imputation_status"]][hit])
+  )
+  work
+}
+
+.pm_build_donor_options <- function(opt, pol_nm, .by) {
+  dnr <- opt$donor_options
+  fwd <- c(
+    flag_col = "flag_col",
+    sd_col = "obs_sd_col",
+    reliability = "reliability",
+    weak_obs_col = "weak_obs_col",
+    status_col = "status_col",
+    level = "level"
+  )
+  for (nm in names(fwd)) {
+    src <- opt[[fwd[[nm]]]]
+    if (is.null(dnr[[nm]]) && !is.null(src)) {
+      dnr[[nm]] <- src
+    }
+  }
+  extra_by <- setdiff(.by, c(pol_nm, dnr$item_col, dnr$.by))
+  item_hit <- intersect(
+    c("item_prod_code", "item_cbs_code", "item_code", "item"),
+    extra_by
+  )
+  if (is.null(dnr$item_col) && length(item_hit) > 0L) {
+    dnr$item_col <- item_hit[[1L]]
+    extra_by <- setdiff(extra_by, dnr$item_col)
+  }
+  if (length(extra_by) > 0L) {
+    dnr$.by <- unique(c(dnr$.by, extra_by))
+  }
+  dnr
 }
 
 .pm_build_peer_index <- function(work) {
@@ -1156,11 +1019,40 @@ splice_panel_sources <- function(
   if (is_ssm) rep(1.0, n) else rep(NA_real_, n)
 }
 
+.pm_monotone_cubic <- function(anc_x, anc_y, xout) {
+  n <- length(anc_x)
+  dy <- diff(anc_y)
+  if (all(dy >= 0) || all(dy <= 0)) {
+    fn <- stats::splinefun(anc_x, anc_y, method = "hyman")
+  } else {
+    m <- stats::splinefun(anc_x, anc_y, method = "fmm")(anc_x, deriv = 1L)
+    slopes <- dy / diff(anc_x)
+    s0 <- c(slopes[[1L]], slopes)
+    s1 <- c(slopes, slopes[[n - 1L]])
+    same <- (s0 * s1) > 0
+    bound <- 3 * pmin(abs(s0), abs(s1))
+    m[!same] <- 0
+    pos <- same & s1 > 0
+    neg <- same & s1 < 0
+    m[pos] <- pmin(pmax(0, m[pos]), bound[pos])
+    m[neg] <- pmax(pmin(0, m[neg]), -bound[neg])
+    fn <- stats::splinefunH(anc_x, anc_y, m = m)
+  }
+  est <- fn(xout)
+  est[xout < anc_x[[1L]]] <- anc_y[[1L]]
+  est[xout > anc_x[[n]]] <- anc_y[[n]]
+  est
+}
+
 .pm_impute_deterministic <- function(seg_years, seg_vals, is_anchor, method) {
   anc_x <- seg_years[is_anchor]
   anc_y <- seg_vals[is_anchor]
   if (length(anc_x) == 1L) {
     return(rep(anc_y[[1L]], length(seg_years)))
+  }
+
+  if (identical(method, "monotone_cubic")) {
+    return(.pm_monotone_cubic(anc_x, anc_y, seg_years))
   }
 
   if (identical(method, "interp_log")) {
@@ -1189,12 +1081,139 @@ splice_panel_sources <- function(
   anc_y[idx_left]
 }
 
-.pm_impute_segment <- function(seg_df, method, opt, peer_index) {
+.pm_llt_model <- function(y0, q_lvl, q_slp, h_obs, kap) {
+  list(
+    Z = c(1, 0),
+    a = c(y0, 0),
+    P = matrix(0, 2L, 2L),
+    T = matrix(c(1, 0, 1, 1), 2L, 2L),
+    V = diag(c(q_lvl, q_slp)),
+    h = h_obs,
+    Pn = diag(kap, 2L)
+  )
+}
+
+.pm_llt_estimate_vars <- function(y_grid, obs_idx, r_med) {
+  n_obs <- length(obs_idx)
+  y_obs <- y_grid[obs_idx]
+  v_y <- stats::var(y_obs)
+  y_span <- y_grid[obs_idx[[1L]]:obs_idx[[n_obs]]]
+
+  fit <- NULL
+  if (n_obs >= 3L && is.finite(v_y) && v_y > 1e-12) {
+    fit <- suppressWarnings(tryCatch(
+      stats::StructTS(stats::ts(y_span), type = "trend"),
+      error = function(e) NULL
+    ))
+    if (is.null(fit) || !all(is.finite(fit$coef)) || sum(fit$coef) <= 1e-14) {
+      fit <- suppressWarnings(tryCatch(
+        stats::StructTS(
+          stats::ts(y_span),
+          type = "trend",
+          fixed = c(NA, NA, max(r_med, 1e-6))
+        ),
+        error = function(e) NULL
+      ))
+    }
+  }
+
+  if (!is.null(fit) && all(is.finite(fit$coef)) && sum(fit$coef) > 1e-14) {
+    q_lvl <- max(0, fit$coef[["level"]])
+    q_slp <- max(0, fit$coef[["slope"]])
+    h_obs <- max(0, fit$coef[["epsilon"]])
+  } else {
+    diffs <- diff(y_obs) / diff(obs_idx)
+    q_slp <- if (length(diffs) >= 2L) {
+      max(1e-6, stats::var(diff(diffs)) / 6)
+    } else {
+      1e-4
+    }
+    q_lvl <- if (is.finite(v_y) && v_y > 1e-12) {
+      max(1e-6, 0.1 * v_y / n_obs)
+    } else {
+      0.02^2
+    }
+    h_obs <- r_med
+  }
+
+  if (q_lvl + q_slp <= 1e-12) {
+    q_slp <- 1e-6
+  }
+  kap <- max(1e4, 1e4 * max(if (is.finite(v_y)) v_y else 1, 1))
+  list(q_lvl = q_lvl, q_slp = q_slp, h_obs = h_obs, kap = kap)
+}
+
+.pm_fit_kalman_llt_segment <- function(seg_df, is_anchor) {
+  yrs <- seg_df$..year
+  t_min <- min(yrs)
+  t_max <- max(yrs)
+  tt <- t_max - t_min + 1L
+  row_pos <- yrs - t_min + 1L
+
+  y_grid <- rep(NA_real_, tt)
+  r_grid <- rep(NA_real_, tt)
+  y_grid[row_pos[is_anchor]] <- log(seg_df$..val_raw[is_anchor])
+  r_grid[row_pos[is_anchor]] <- seg_df$..obs_sd[is_anchor]^2
+
+  obs_idx <- which(is.finite(y_grid))
+  n_obs <- length(obs_idx)
+  r_med <- stats::median(r_grid[obs_idx])
+  t1 <- obs_idx[[1L]]
+  t_last <- obs_idx[[n_obs]]
+
+  if (n_obs == 1L) {
+    dist <- abs(seq_len(tt) - t1)
+    sd_lat <- sqrt(r_grid[[t1]] + dist * (0.05^2))
+    return(list(
+      mean = rep(y_grid[[t1]], length(row_pos)),
+      sd_latent = sd_lat[row_pos],
+      r_med = r_med
+    ))
+  }
+
+  vars <- .pm_llt_estimate_vars(y_grid, obs_idx, r_med)
+  y_fwd <- y_grid[seq.int(t1, tt)]
+  mod_fwd <- .pm_llt_model(
+    y_fwd[[1L]],
+    vars$q_lvl,
+    vars$q_slp,
+    vars$h_obs,
+    vars$kap
+  )
+  ks_fwd <- stats::KalmanSmooth(y_fwd, mod_fwd)
+
+  mu_all <- numeric(tt)
+  var_all <- numeric(tt)
+  mu_all[seq.int(t1, tt)] <- ks_fwd$smooth[, 1L]
+  var_all[seq.int(t1, tt)] <- pmax(ks_fwd$var[, 1L, 1L], 0)
+
+  if (t1 > 1L) {
+    y_rev <- rev(y_grid[seq_len(t_last)])
+    mod_rev <- .pm_llt_model(
+      y_rev[[1L]],
+      vars$q_lvl,
+      vars$q_slp,
+      vars$h_obs,
+      vars$kap
+    )
+    ks_rev <- stats::KalmanSmooth(y_rev, mod_rev)
+    lead <- seq_len(t1 - 1L)
+    mu_all[lead] <- rev(ks_rev$smooth[, 1L])[lead]
+    var_all[lead] <- rev(pmax(ks_rev$var[, 1L, 1L], 0))[lead]
+  }
+
+  list(
+    mean = mu_all[row_pos],
+    sd_latent = sqrt(var_all[row_pos]),
+    r_med = max(vars$h_obs, r_med)
+  )
+}
+
+.pm_init_segment_state <- function(seg_df) {
   n <- nrow(seg_df)
   yrs <- seg_df$..year
   raw <- seg_df$..val_raw
   kind <- seg_df$..kind
-  obs_sd <- seg_df$..obs_sd
 
   is_anchor <- kind == "anchor"
   is_zero <- kind %in% c("published_zero", "structural_zero")
@@ -1229,138 +1248,230 @@ splice_panel_sources <- function(
   upper[is_zero] <- 0
   val_out[is_na_app] <- NA_real_
 
-  if (!any(is_anchor)) {
-    return(.pm_pack_segment_res(
-      seg_df$..row_ord,
-      val_out,
-      raw,
-      val_est,
-      status,
-      method,
-      sd_log,
-      lower,
-      upper,
-      dist,
-      gap_pos
-    ))
+  list(
+    yrs = yrs,
+    raw = raw,
+    obs_sd = seg_df$..obs_sd,
+    is_anchor = is_anchor,
+    is_miss = is_miss,
+    gap_pos = gap_pos,
+    dist = dist,
+    int_gap = int_gap,
+    val_out = val_out,
+    val_est = val_est,
+    sd_log = sd_log,
+    lower = lower,
+    upper = upper,
+    status = status
+  )
+}
+
+.pm_apply_horizon_caps <- function(st, fillable, opt) {
+  if (!any(fillable)) {
+    return(st)
   }
+  over_dist <- st$gap_pos %in%
+    c("backward", "forward") &
+    st$dist > opt$max_distance
+  over_gap <- st$gap_pos == "interior" & st$int_gap > opt$max_interior_gap
+  is_capped <- fillable & (over_dist | over_gap)
+  is_ok_fill <- fillable & !is_capped
 
-  z <- stats::qnorm(0.5 + opt$level / 2)
-  is_ssm <- method %in% c("ssm_peer", "ssm_local", "ssm_proxy")
+  st$status[is_ok_fill] <- "imputed"
+  st$val_out[is_ok_fill] <- st$val_est[is_ok_fill]
 
-  if (!any(is_miss) && !opt$denoise_observed) {
-    val_est[is_anchor] <- raw[is_anchor]
-    val_out[is_anchor] <- raw[is_anchor]
-    if (is_ssm) {
-      sd_log[is_anchor] <- obs_sd[is_anchor]
-      lower[is_anchor] <- raw[is_anchor] * exp(-z * sd_log[is_anchor])
-      upper[is_anchor] <- raw[is_anchor] * exp(z * sd_log[is_anchor])
+  st$status[is_capped] <- "beyond_cap"
+  if (identical(opt$beyond_cap, "flag")) {
+    st$val_out[is_capped] <- st$val_est[is_capped]
+  } else {
+    st$val_out[is_capped] <- NA_real_
+  }
+  st
+}
+
+.pm_fill_prob_segment <- function(st, seg_df, method, opt, peer_index, z) {
+  fit <- if (identical(method, "kalman_llt")) {
+    .pm_fit_kalman_llt_segment(seg_df, st$is_anchor)
+  } else {
+    .pm_fit_ssm_segment(seg_df, st$is_anchor, method, opt, peer_index)
+  }
+  scale_vec <- .pm_resolve_sd_scale(
+    st$gap_pos,
+    opt$sd_scale,
+    is_ssm = TRUE,
+    method = method
+  )
+  active <- st$is_anchor | st$is_miss
+  st$val_est[active] <- exp(fit$mean[active])
+
+  if (any(st$is_anchor)) {
+    anc <- st$is_anchor
+    if (opt$denoise_observed) {
+      st$val_out[anc] <- st$val_est[anc]
+      st$sd_log[anc] <- fit$sd_latent[anc] * scale_vec[anc]
+      st$lower[anc] <- exp(fit$mean[anc] - z * st$sd_log[anc])
+      st$upper[anc] <- exp(fit$mean[anc] + z * st$sd_log[anc])
     } else {
-      sd_log[is_anchor] <- 0
-      lower[is_anchor] <- raw[is_anchor]
-      upper[is_anchor] <- raw[is_anchor]
+      st$val_out[anc] <- st$raw[anc]
+      st$sd_log[anc] <- st$obs_sd[anc]
+      st$lower[anc] <- st$raw[anc] * exp(-z * st$sd_log[anc])
+      st$upper[anc] <- st$raw[anc] * exp(z * st$sd_log[anc])
     }
-    return(.pm_pack_segment_res(
-      seg_df$..row_ord,
-      val_out,
-      raw,
-      val_est,
-      status,
-      method,
-      sd_log,
-      lower,
-      upper,
-      dist,
-      gap_pos
-    ))
   }
 
-  if (is_ssm) {
-    fit <- .pm_fit_ssm_segment(seg_df, is_anchor, method, opt, peer_index)
-    scale_vec <- .pm_resolve_sd_scale(
-      gap_pos,
+  if (any(st$is_miss)) {
+    ms <- st$is_miss
+    sd_pred <- sqrt(fit$sd_latent[ms]^2 + fit$r_med) * scale_vec[ms]
+    st$sd_log[ms] <- sd_pred
+    st$lower[ms] <- exp(fit$mean[ms] - z * sd_pred)
+    st$upper[ms] <- exp(fit$mean[ms] + z * sd_pred)
+  }
+  st
+}
+
+.pm_fill_det_segment <- function(st, method, opt, z) {
+  est_all <- .pm_impute_deterministic(st$yrs, st$raw, st$is_anchor, method)
+  active <- st$is_anchor | st$is_miss
+  st$val_est[active] <- est_all[active]
+  st$val_out[st$is_anchor] <- st$raw[st$is_anchor]
+  st$sd_log[st$is_anchor] <- 0
+  st$lower[st$is_anchor] <- st$raw[st$is_anchor]
+  st$upper[st$is_anchor] <- st$raw[st$is_anchor]
+
+  if (any(st$is_miss)) {
+    rel_sd <- .pm_resolve_sd_scale(
+      st$gap_pos,
       opt$sd_scale,
-      is_ssm = TRUE,
+      is_ssm = FALSE,
       method = method
     )
-    val_est[is_anchor | is_miss] <- exp(fit$mean[is_anchor | is_miss])
+    st$sd_log[st$is_miss] <- rel_sd[st$is_miss]
+    has_sd <- st$is_miss & is.finite(st$sd_log) & st$val_est > 0
+    st$lower[has_sd] <- st$val_est[has_sd] * exp(-z * st$sd_log[has_sd])
+    st$upper[has_sd] <- st$val_est[has_sd] * exp(z * st$sd_log[has_sd])
+  }
+  st
+}
 
-    if (any(is_anchor)) {
-      if (opt$denoise_observed) {
-        val_out[is_anchor] <- val_est[is_anchor]
-        sd_log[is_anchor] <- fit$sd_latent[is_anchor] * scale_vec[is_anchor]
-        lower[is_anchor] <- exp(
-          fit$mean[is_anchor] - z * sd_log[is_anchor]
-        )
-        upper[is_anchor] <- exp(
-          fit$mean[is_anchor] + z * sd_log[is_anchor]
-        )
-      } else {
-        val_out[is_anchor] <- raw[is_anchor]
-        sd_log[is_anchor] <- obs_sd[is_anchor]
-        lower[is_anchor] <- raw[is_anchor] * exp(-z * sd_log[is_anchor])
-        upper[is_anchor] <- raw[is_anchor] * exp(z * sd_log[is_anchor])
-      }
-    }
-
-    if (any(is_miss)) {
-      sd_pred <- sqrt(fit$sd_latent[is_miss]^2 + fit$r_med) *
-        scale_vec[is_miss]
-      sd_log[is_miss] <- sd_pred
-      lower[is_miss] <- exp(fit$mean[is_miss] - z * sd_pred)
-      upper[is_miss] <- exp(fit$mean[is_miss] + z * sd_pred)
-    }
-  } else {
-    est_all <- .pm_impute_deterministic(yrs, raw, is_anchor, method)
-    val_est[is_anchor | is_miss] <- est_all[is_anchor | is_miss]
-    val_out[is_anchor] <- raw[is_anchor]
-    sd_log[is_anchor] <- 0
-    lower[is_anchor] <- raw[is_anchor]
-    upper[is_anchor] <- raw[is_anchor]
-
-    if (any(is_miss)) {
-      rel_sd <- .pm_resolve_sd_scale(
-        gap_pos,
-        opt$sd_scale,
-        is_ssm = FALSE,
-        method = method
-      )
-      sd_log[is_miss] <- rel_sd[is_miss]
-      has_sd <- is_miss & is.finite(sd_log) & val_est > 0
-      lower[has_sd] <- val_est[has_sd] * exp(-z * sd_log[has_sd])
-      upper[has_sd] <- val_est[has_sd] * exp(z * sd_log[has_sd])
-    }
+.pm_fill_donor_segment <- function(st, seg_df, opt, z) {
+  if (any(st$is_anchor)) {
+    anc <- st$is_anchor
+    st$val_est[anc] <- st$raw[anc]
+    st$val_out[anc] <- st$raw[anc]
+    st$sd_log[anc] <- 0
+    st$lower[anc] <- st$raw[anc]
+    st$upper[anc] <- st$raw[anc]
   }
 
-  if (any(is_miss)) {
-    over_dist <- gap_pos %in% c("backward", "forward") & dist > opt$max_distance
-    over_gap <- gap_pos == "interior" & int_gap > opt$max_interior_gap
-    is_capped <- is_miss & (over_dist | over_gap)
-    is_ok_fill <- is_miss & !is_capped
+  filled_mask <- st$is_miss &
+    seg_df$..dnr_status == "imputed" &
+    is.finite(seg_df$..dnr_val)
+  if (!any(filled_mask)) {
+    return(st)
+  }
 
-    status[is_ok_fill] <- "imputed"
-    val_out[is_ok_fill] <- val_est[is_ok_fill]
+  st$val_est[filled_mask] <- seg_df$..dnr_val[filled_mask]
+  dnr_sd <- seg_df$..dnr_sd
+  has_prob_sd <- filled_mask & is.finite(dnr_sd) & dnr_sd > 0
+  if (any(has_prob_sd)) {
+    sc <- .pm_resolve_sd_scale(
+      st$gap_pos,
+      opt$sd_scale,
+      is_ssm = TRUE,
+      method = "donor_share"
+    )
+    st$sd_log[has_prob_sd] <- dnr_sd[has_prob_sd] * sc[has_prob_sd]
+  }
+  no_prob_sd <- filled_mask & !has_prob_sd
+  if (any(no_prob_sd)) {
+    rel_sd <- .pm_resolve_sd_scale(
+      st$gap_pos,
+      opt$sd_scale,
+      is_ssm = FALSE,
+      method = "donor_share"
+    )
+    st$sd_log[no_prob_sd] <- ifelse(
+      is.finite(rel_sd[no_prob_sd]),
+      rel_sd[no_prob_sd],
+      dnr_sd[no_prob_sd]
+    )
+  }
+  ok_ci <- filled_mask &
+    is.finite(st$sd_log) &
+    st$sd_log > 0 &
+    st$val_est > 0
+  st$lower[ok_ci] <- st$val_est[ok_ci] * exp(-z * st$sd_log[ok_ci])
+  st$upper[ok_ci] <- st$val_est[ok_ci] * exp(z * st$sd_log[ok_ci])
 
-    status[is_capped] <- "beyond_cap"
-    if (identical(opt$beyond_cap, "flag")) {
-      val_out[is_capped] <- val_est[is_capped]
+  .pm_apply_horizon_caps(st, filled_mask, opt)
+}
+
+.pm_impute_segment <- function(seg_df, method, opt, peer_index) {
+  st <- .pm_init_segment_state(seg_df)
+  z <- stats::qnorm(0.5 + opt$level / 2)
+
+  if (identical(method, "leave_open")) {
+    if (any(st$is_anchor)) {
+      anc <- st$is_anchor
+      st$val_est[anc] <- st$raw[anc]
+      st$val_out[anc] <- st$raw[anc]
+      st$sd_log[anc] <- 0
+      st$lower[anc] <- st$raw[anc]
+      st$upper[anc] <- st$raw[anc]
+    }
+    return(.pm_pack_state(seg_df$..row_ord, st, method))
+  }
+
+  if (identical(method, "donor_share")) {
+    st <- .pm_fill_donor_segment(st, seg_df, opt, z)
+    return(.pm_pack_state(seg_df$..row_ord, st, method))
+  }
+
+  if (!any(st$is_anchor)) {
+    return(.pm_pack_state(seg_df$..row_ord, st, method))
+  }
+
+  is_prob <- method %in% c("ssm_peer", "ssm_local", "ssm_proxy", "kalman_llt")
+
+  if (!any(st$is_miss) && !opt$denoise_observed) {
+    anc <- st$is_anchor
+    st$val_est[anc] <- st$raw[anc]
+    st$val_out[anc] <- st$raw[anc]
+    if (is_prob) {
+      st$sd_log[anc] <- st$obs_sd[anc]
+      st$lower[anc] <- st$raw[anc] * exp(-z * st$sd_log[anc])
+      st$upper[anc] <- st$raw[anc] * exp(z * st$sd_log[anc])
     } else {
-      val_out[is_capped] <- NA_real_
+      st$sd_log[anc] <- 0
+      st$lower[anc] <- st$raw[anc]
+      st$upper[anc] <- st$raw[anc]
     }
+    return(.pm_pack_state(seg_df$..row_ord, st, method))
   }
 
+  if (is_prob) {
+    st <- .pm_fill_prob_segment(st, seg_df, method, opt, peer_index, z)
+  } else {
+    st <- .pm_fill_det_segment(st, method, opt, z)
+  }
+
+  st <- .pm_apply_horizon_caps(st, st$is_miss, opt)
+  .pm_pack_state(seg_df$..row_ord, st, method)
+}
+
+.pm_pack_state <- function(row_ord, st, method) {
   .pm_pack_segment_res(
-    seg_df$..row_ord,
-    val_out,
-    raw,
-    val_est,
-    status,
+    row_ord,
+    st$val_out,
+    st$raw,
+    st$val_est,
+    st$status,
     method,
-    sd_log,
-    lower,
-    upper,
-    dist,
-    gap_pos
+    st$sd_log,
+    st$lower,
+    st$upper,
+    st$dist,
+    st$gap_pos
   )
 }
 
@@ -1501,114 +1612,5 @@ splice_panel_sources <- function(
   out$upper <- numeric(0)
   out$distance <- integer(0)
   out$gap_position <- character(0)
-  out
-}
-
-.pm_splice_one_group <- function(grp_dt, val_nm, time_nm, method, opt) {
-  n <- nrow(grp_dt)
-  yrs <- grp_dt[[time_nm]]
-  v_old <- grp_dt$..val_old
-  v_new <- grp_dt$..val_new
-
-  has_old <- is.finite(v_old)
-  has_new <- is.finite(v_new)
-  ov_idx <- which(has_old & has_new)
-  ov_pos <- which(has_old & has_new & v_old > 0 & v_new > 0)
-  n_ov <- length(ov_idx)
-
-  ov_ratio <- NA_real_
-  ov_cv <- NA_real_
-  ov_diff <- NA_real_
-
-  if (n_ov >= 1L) {
-    ov_diff <- mean(v_new[ov_idx] - v_old[ov_idx])
-  }
-  if (length(ov_pos) >= 1L) {
-    ratios <- v_new[ov_pos] / v_old[ov_pos]
-    ov_ratio <- exp(mean(log(ratios)))
-    if (length(ratios) >= 2L) {
-      ov_cv <- stats::sd(ratios) / mean(ratios)
-    } else {
-      ov_cv <- 0
-    }
-  }
-
-  need_ratio <- method %in% c("ratio", "interp")
-  bad_cv <- is.finite(ov_cv) && ov_cv > opt$max_ratio_cv
-  unlinked <- n_ov < opt$min_overlap ||
-    bad_cv ||
-    (need_ratio && (length(ov_pos) < opt$min_overlap || !is.finite(ov_ratio)))
-  splice_status <- if (unlinked) "seam_unlinked" else "linked"
-
-  t_first_new <- if (any(has_new)) min(yrs[has_new]) else Inf
-  is_pre <- !has_new & has_old & yrs < t_first_new
-  is_post_old <- !has_new & has_old & yrs >= t_first_new
-
-  val_ratio <- rep(NA_real_, n)
-  val_interp <- rep(NA_real_, n)
-  spread <- rep(NA_real_, n)
-  spread[has_new] <- 0
-
-  if (any(is_pre) && is.finite(ov_ratio) && ov_ratio > 0) {
-    val_ratio[is_pre] <- v_old[is_pre] * ov_ratio
-    t_min_pre <- min(yrs[is_pre])
-    t_seam <- if (length(ov_pos) >= 1L) min(yrs[ov_pos]) else t_first_new
-    span <- max(1, t_seam - t_min_pre)
-    w_t <- (yrs[is_pre] - t_min_pre) / span
-    val_interp[is_pre] <- v_old[is_pre] * (ov_ratio^w_t)
-    spread[is_pre] <- abs(val_ratio[is_pre] - val_interp[is_pre])
-  }
-
-  val_out <- rep(NA_real_, n)
-  src <- rep("missing", n)
-  val_out[has_new] <- v_new[has_new]
-  src[has_new] <- "new"
-
-  if (unlinked) {
-    val_out[is_pre | is_post_old] <- v_old[is_pre | is_post_old]
-    src[is_pre | is_post_old] <- "old_unadjusted"
-  } else {
-    if (identical(method, "ratio")) {
-      val_out[is_pre] <- val_ratio[is_pre]
-      val_out[is_post_old] <- v_old[is_post_old] * ov_ratio
-    } else if (identical(method, "interp")) {
-      val_out[is_pre] <- val_interp[is_pre]
-      val_out[is_post_old] <- v_old[is_post_old] * ov_ratio
-    } else {
-      val_out[is_pre | is_post_old] <- v_old[is_pre | is_post_old] + ov_diff
-    }
-    src[is_pre | is_post_old] <- "old_spliced"
-  }
-
-  keep_cols <- setdiff(names(grp_dt), c("..val_old", "..val_new"))
-  res <- data.table::as.data.table(as.list(grp_dt)[keep_cols])
-  data.table::set(res, j = val_nm, value = val_out)
-  data.table::set(res, j = "value_old", value = v_old)
-  data.table::set(res, j = "value_new", value = v_new)
-  data.table::set(res, j = "source", value = src)
-  data.table::set(res, j = "splice_status", value = rep(splice_status, n))
-  data.table::set(res, j = "splice_method", value = rep(method, n))
-  data.table::set(res, j = "n_overlap", value = rep(as.integer(n_ov), n))
-  data.table::set(res, j = "overlap_ratio", value = rep(ov_ratio, n))
-  data.table::set(res, j = "overlap_ratio_cv", value = rep(ov_cv, n))
-  data.table::set(res, j = "overlap_diff", value = rep(ov_diff, n))
-  data.table::set(res, j = "splice_spread", value = spread)
-  res
-}
-
-.pm_empty_splice_output <- function(proto, val_nm, time_nm, .by) {
-  keys <- c(.by, time_nm)
-  out <- .panel_as_tibble(proto)[0L, keys, drop = FALSE]
-  out[[val_nm]] <- numeric(0)
-  out$value_old <- numeric(0)
-  out$value_new <- numeric(0)
-  out$source <- character(0)
-  out$splice_status <- character(0)
-  out$splice_method <- character(0)
-  out$n_overlap <- integer(0)
-  out$overlap_ratio <- numeric(0)
-  out$overlap_ratio_cv <- numeric(0)
-  out$overlap_diff <- numeric(0)
-  out$splice_spread <- numeric(0)
   out
 }

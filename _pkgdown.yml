@@ -53,7 +53,6 @@ reference:
   - impute_whep_panel
   - fill_donor_share
   - splice_panel_sources
-  - splice_panel_series
   - benchmark_panel_model
   - calibrate_panel_sd
   - reconcile_balance_block
