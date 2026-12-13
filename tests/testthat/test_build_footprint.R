@@ -296,3 +296,70 @@ testthat::test_that("align_extension's column checks carry the schema class", {
     class = "whep_error_schema_violation"
   )
 })
+
+testthat::test_that("align_extension and build_footprint work purely on polity_code", {
+  labels <- tibble::tibble(
+    index = 1:2,
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    item_cbs_code = c(2511L, 2513L)
+  )
+  io <- tibble::tibble(
+    year = 2015L,
+    Z = list(matrix(c(0, 5, 10, 0), nrow = 2)),
+    X = list(c(100, 200)),
+    Y = list(matrix(c(90, 195), ncol = 1)),
+    labels = list(labels),
+    fd_labels = list(tibble::tibble(
+      polity_code = "ESP-1800-2025",
+      fd_col = "food"
+    ))
+  )
+  ext <- tibble::tibble(
+    year = 2015L,
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    item_cbs_code = c(2511L, 2513L),
+    impact_u = c(50, 30)
+  )
+
+  aligned <- whep::align_extension(ext, labels, 2015L)
+  testthat::expect_equal(aligned, c(50, 30))
+
+  fp <- whep::build_footprint(ext, io = io)
+  testthat::expect_false("origin_area" %in% names(fp))
+  testthat::expect_false("target_area" %in% names(fp))
+  testthat::expect_true(all(fp$origin_polity_code == "ESP-1800-2025"))
+  summary <- whep::assert_footprint_invariants(
+    fp,
+    extensions = aligned,
+    labels = labels,
+    x_vec = io$X[[1]]
+  )
+  testthat::expect_equal(summary$n_flagged, 0L)
+
+  # Legacy area_code extension aligns against polity_code labels via Boundary 1
+  ext_legacy <- tibble::tibble(
+    year = 2015L,
+    area_code = c(203L, 203L),
+    item_cbs_code = c(2511L, 2513L),
+    impact_u = c(50, 30)
+  )
+  testthat::expect_equal(
+    whep::align_extension(ext_legacy, labels, 2015L),
+    aligned
+  )
+
+  # NA polity_code is refused
+  bad_ext <- dplyr::bind_rows(
+    ext,
+    tibble::tibble(
+      year = 2015L,
+      polity_code = NA_character_,
+      item_cbs_code = 2511L,
+      impact_u = 10
+    )
+  )
+  testthat::expect_error(
+    whep::align_extension(bad_ext, labels, 2015L),
+    class = "whep_error_schema_violation"
+  )
+})

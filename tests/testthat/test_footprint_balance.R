@@ -290,6 +290,8 @@ testthat::test_that("the land-balance crop side pins its netting basis", {
   ext <- whep:::.land_balance_extension(2019L)
   testthat::expect_identical(seen$temp_grassland_basis, "modelled")
   testthat::expect_identical(seen$unsupported_target, "unallocated")
+  testthat::expect_true("polity_code" %in% names(ext))
+  testthat::expect_false("area_code" %in% names(ext))
   testthat::expect_setequal(ext$item_cbs_code, c(2511L, 3002L))
 })
 
@@ -336,4 +338,43 @@ testthat::test_that("polity-native balance, trade melt, and comparison conserve 
   )
   testthat::expect_true("polity_code" %in% names(cmp))
   testthat::expect_equal(cmp$abs_diff[1], 5)
+
+  # Boundary-1 normalization of year-bearing legacy area_code tables
+  prod_yr <- tibble::tibble(
+    year = 2015L,
+    area_code = c(203L, 276L),
+    item_cbs_code = c(2511L, 2511L),
+    value = c(100, 0)
+  )
+  trade_yr <- tibble::tibble(
+    year = 2015L,
+    from_code = 203L,
+    to_code = 276L,
+    item_cbs_code = 2511L,
+    value = 40
+  )
+  ext_yr <- tibble::tibble(
+    year = 2015L,
+    area_code = c(203L, 276L),
+    item_cbs_code = c(2511L, 2511L),
+    value = c(50, 0)
+  )
+  fp_from_legacy <- whep::compute_footprint_balance(prod_yr, trade_yr, ext_yr)
+  testthat::expect_false("area_code" %in% names(fp_from_legacy))
+  testthat::expect_equal(fp_from_legacy, fp)
+
+  # Pure polity_code orphan land warning
+  ext_orphan <- dplyr::bind_rows(
+    ext,
+    tibble::tibble(
+      polity_code = "SSD-2011-2025",
+      item_cbs_code = 2513L,
+      value = 25
+    )
+  )
+  testthat::expect_warning(
+    fp_orphan <- whep::compute_footprint_balance(prod, bt_long, ext_orphan),
+    "no production or trade support"
+  )
+  testthat::expect_equal(sum(fp_orphan$value), 50, tolerance = 1e-6)
 })

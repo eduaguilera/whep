@@ -71,6 +71,7 @@ build_footprint <- function(
     cli::cli_abort("{.arg project_fabio} must be `TRUE` or `FALSE`.")
   }
   .check_extension_table(extension, value_col)
+  extension <- .ensure_polity_key(extension)
   check_inputs_supplied(
     extension,
     stats::setNames(value_col, "extension magnitude"),
@@ -194,7 +195,7 @@ build_footprint <- function(
         "The extension reaches no sector of the input-output model in any of
          its {length(years)} year{?s}.",
         reach,
-        i = "Check that {.field area_code} and {.field item_cbs_code} are on
+        i = "Check that {.field polity_code} and {.field item_cbs_code} are on
              the same vocabulary as {.fn build_io_model}'s labels, and that the
              extension's own inputs arrived."
       ),
@@ -253,53 +254,12 @@ build_footprint <- function(
 #' )
 #' align_extension(extension, labels, 2000L)
 align_extension <- function(extension, labels, year, value_col = "impact_u") {
-  key_col <- .ext_align_key(labels)
-  if (identical(key_col, "polity_code")) {
-    return(.align_extension_polity(extension, labels, year, value_col))
-  }
-  .check_extension_table(extension, value_col, key_col = "area_code")
-  label_cols <- c("area_code", "item_cbs_code", "index")
-  assert_table_schema(labels, .seam_schema(labels, label_cols), "labels")
-
-  extension |>
-    dplyr::filter(.data$year == .env$year) |>
-    dplyr::summarise(
-      value = sum(.data[[value_col]], na.rm = TRUE),
-      .by = c(area_code, item_cbs_code)
-    ) |>
-    dplyr::right_join(labels, by = c("area_code", "item_cbs_code")) |>
-    tidyr::replace_na(list(value = 0)) |>
-    dplyr::arrange(.data$index) |>
-    dplyr::pull(.data$value)
-}
-
-.ext_align_key <- function(labels) {
-  if (
-    is.data.frame(labels) &&
-      rlang::has_name(labels, "polity_code") &&
-      !rlang::has_name(labels, "area_code")
-  ) {
-    return("polity_code")
-  }
-  "area_code"
-}
-
-.align_extension_polity <- function(extension, labels, year, value_col) {
-  if (
-    is.data.frame(extension) &&
-      !rlang::has_name(extension, "polity_code") &&
-      (rlang::has_name(extension, "reporting_polity_code") ||
-        (rlang::has_name(extension, "area_code") &&
-          rlang::has_name(extension, "year")))
-  ) {
-    extension <- .ensure_polity_key(extension)
-  }
-  .check_extension_table(extension, value_col, key_col = "polity_code")
-  label_cols <- c("polity_code", "item_cbs_code", "index")
-  assert_table_schema(labels, .seam_schema(labels, label_cols), "labels")
+  .check_extension_table(extension, value_col)
+  extension <- .ensure_polity_key(extension)
+  labels <- .normalize_align_labels(labels, year)
 
   ext_yr <- extension |>
-    dplyr::filter(.data$year == .env$year) |>
+    dplyr::filter(.data$year == .env$year, !is.na(.data$polity_code)) |>
     dplyr::summarise(
       value = sum(.data[[value_col]], na.rm = TRUE),
       .by = c("year", "polity_code", "item_cbs_code")
@@ -311,34 +271,49 @@ align_extension <- function(extension, labels, year, value_col = "impact_u") {
     as.integer(ext_yr$item_cbs_code),
     sep = "\r"
   )
-  lab_key <- paste(
-    as.character(ord_labels$polity_code),
-    as.integer(ord_labels$item_cbs_code),
-    sep = "\r"
+  lab_pol <- as.character(ord_labels$polity_code)
+  lab_key <- ifelse(
+    is.na(lab_pol),
+    NA_character_,
+    paste(lab_pol, as.integer(ord_labels$item_cbs_code), sep = "\r")
   )
-  idx <- match(lab_key, ext_key)
+  idx <- match(lab_key, ext_key, incomparables = NA_character_)
   vals <- ext_yr$value[idx]
   vals[is.na(vals)] <- 0
   as.numeric(vals)
 }
 
+.normalize_align_labels <- function(labels, year) {
+  key_col <- if (
+    is.data.frame(labels) && rlang::has_name(labels, "polity_code")
+  ) {
+    "polity_code"
+  } else {
+    "area_code"
+  }
+  label_cols <- c(key_col, "item_cbs_code", "index")
+  assert_table_schema(labels, .seam_schema(labels, label_cols), "labels")
+  if (identical(key_col, "polity_code")) {
+    return(.ensure_polity_key(labels))
+  }
+  labels |>
+    dplyr::mutate(year = as.integer(.env$year)) |>
+    .ensure_polity_key()
+}
+
 # Seam schema for an extension table (whep#181). A row with a NA `year`,
-# `area_code`/`polity_code` or `item_cbs_code` matches no sector label, so
+# `polity_code`/`area_code` or `item_cbs_code` matches no sector label, so
 # `align_extension()` used to drop it, and its magnitude, without a word. The
 # keys must therefore be complete. A NA *magnitude* is a different question --
 # whether an absent value may count as zero -- and belongs to whep#1034, so it
 # is not judged here.
-.check_extension_table <- function(extension, value_col, key_col = NULL) {
-  if (is.null(key_col)) {
-    key_col <- if (
-      is.data.frame(extension) &&
-        rlang::has_name(extension, "polity_code") &&
-        !rlang::has_name(extension, "area_code")
-    ) {
-      "polity_code"
-    } else {
-      "area_code"
-    }
+.check_extension_table <- function(extension, value_col) {
+  key_col <- if (
+    is.data.frame(extension) && rlang::has_name(extension, "polity_code")
+  ) {
+    "polity_code"
+  } else {
+    "area_code"
   }
   keys <- c("year", key_col, "item_cbs_code")
   assert_table_schema(

@@ -551,4 +551,41 @@ testthat::test_that("footprint paths and product stage support polity_code witho
   testthat::expect_equal(sum(paths$value), sum(fp$value), tolerance = 1e-6)
   testthat::expect_equal(sum(prod_paths$value), sum(fp$value), tolerance = 1e-6)
   testthat::expect_equal(sum(staged$value), sum(fp$value), tolerance = 1e-6)
+
+  # Pure polity_code origin_area error / warning branches and empty schema
+  testthat::expect_error(
+    whep::compute_footprint_paths(
+      z_mat = z_mat,
+      x_vec = x_vec,
+      y_mat = y_mat,
+      extensions = extensions,
+      labels = labels,
+      fd_labels = fd_labels,
+      origin_area = "NO-SUCH-POLITY"
+    ),
+    "matches no sector"
+  )
+  empty_pol <- whep::compute_footprint_paths(
+    z_mat = z_mat,
+    x_vec = x_vec,
+    y_mat = y_mat,
+    extensions = c(0, 0),
+    labels = labels,
+    fd_labels = fd_labels
+  )
+  testthat::expect_equal(nrow(empty_pol), 0L)
+  testthat::expect_false("origin_area" %in% names(empty_pol))
+  testthat::expect_true("use_polity_code" %in% names(empty_pol))
+
+  # Conservation with conserve_extensions = TRUE on pure polity_code paths
+  paths_cons <- whep::compute_footprint_paths(
+    z_mat = z_mat,
+    x_vec = x_vec,
+    y_mat = y_mat,
+    extensions = extensions,
+    labels = labels,
+    fd_labels = fd_labels,
+    conserve_extensions = TRUE
+  )
+  testthat::expect_lte(sum(paths_cons$value), sum(extensions) + 1e-6)
 })
