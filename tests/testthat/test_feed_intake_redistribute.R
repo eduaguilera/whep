@@ -2476,3 +2476,157 @@ test_that(".load_livestock_inputs skips country_grid and polity_support when fla
   expect_null(out$country_grid)
   expect_null(out$polity_support)
 })
+
+test_that(".local_spatial_inputs caches pinned grass across multi-year runs", {
+  grass_calls <- 0L
+  seen_years <- NULL
+  grass_tbl <- tibble::tribble(
+    ~lon, ~lat, ~year, ~grass_npp_gc_m2, ~grass_avail_dm_t_ha, ~grass_avail_dm_t,
+    0.25, 0.25, 2014L, 100,              1.0,                  10.0,
+    0.25, 0.25, 2015L, 120,              1.2,                  12.0
+  )
+  testthat::local_mocked_bindings(
+    .load_livestock_inputs = function(...) {
+      list(
+        livestock_data = "livestock",
+        gridded_pasture = "pasture",
+        gridded_cropland = "cropland",
+        country_grid = "default_grid",
+        polity_support = NULL,
+        species_proxy = NULL,
+        manure_pattern = NULL
+      )
+    },
+    build_gridded_livestock = function(...) "heads",
+    build_grass_availability = function(years = NULL, ...) {
+      grass_calls <<- grass_calls + 1L
+      seen_years <<- years
+      dplyr::filter(grass_tbl, as.integer(.data$year) %in% as.integer(years))
+    },
+    .heads_to_cell_shares = function(x) x,
+    .grass_to_cells = function(grass, grid) grass
+  )
+
+  static_grid <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    area_code = 1L,
+    cell_area_frac = 1
+  )
+  paths <- whep:::.local_paths(years = c(1600L, 2014L, 2015L))
+
+  out_2014 <- whep:::.local_spatial_inputs(
+    2014L,
+    paths,
+    country_grid = static_grid
+  )
+  out_2015 <- whep:::.local_spatial_inputs(
+    2015L,
+    paths,
+    country_grid = static_grid
+  )
+  out_empty <- whep:::.local_spatial_inputs(
+    1600L,
+    paths,
+    country_grid = static_grid
+  )
+
+  expect_equal(grass_calls, 1L)
+  expect_identical(seen_years, c(1600L, 2014L, 2015L))
+  expect_identical(out_2014$grass_avail, grass_tbl[1L, ])
+  expect_identical(out_2015$grass_avail, grass_tbl[2L, ])
+  expect_identical(out_empty$grass_avail, grass_tbl[0L, ])
+})
+
+test_that(".local_spatial_inputs bypasses grass cache for custom or 1-yr runs", {
+  grass_calls <- 0L
+  seen_years <- list()
+  grass_tbl <- tibble::tribble(
+    ~lon, ~lat, ~year, ~grass_npp_gc_m2, ~grass_avail_dm_t_ha, ~grass_avail_dm_t,
+    0.25, 0.25, 2014L, 100,              1.0,                  10.0,
+    0.25, 0.25, 2015L, 120,              1.2,                  12.0
+  )
+  testthat::local_mocked_bindings(
+    .load_livestock_inputs = function(...) {
+      list(
+        livestock_data = "livestock",
+        gridded_pasture = "pasture",
+        gridded_cropland = "cropland",
+        country_grid = "default_grid",
+        polity_support = NULL,
+        species_proxy = NULL,
+        manure_pattern = NULL
+      )
+    },
+    build_gridded_livestock = function(...) "heads",
+    build_grass_availability = function(years = NULL, ...) {
+      grass_calls <<- grass_calls + 1L
+      seen_years[[grass_calls]] <<- years
+      dplyr::filter(grass_tbl, as.integer(.data$year) %in% as.integer(years))
+    },
+    .heads_to_cell_shares = function(x) x,
+    .grass_to_cells = function(grass, grid) grass
+  )
+
+  static_grid <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    area_code = 1L,
+    cell_area_frac = 1
+  )
+
+  p_single <- whep:::.local_paths(years = 2014L)
+  whep:::.local_spatial_inputs(2014L, p_single, country_grid = static_grid)
+  expect_identical(seen_years[[1L]], 2014L)
+
+  p_custom <- whep:::.local_paths(
+    grass_availability = grass_tbl,
+    years = c(2014L, 2015L)
+  )
+  whep:::.local_spatial_inputs(2014L, p_custom, country_grid = static_grid)
+  whep:::.local_spatial_inputs(2015L, p_custom, country_grid = static_grid)
+  expect_equal(grass_calls, 3L)
+  expect_identical(seen_years[[2L]], 2014L)
+  expect_identical(seen_years[[3L]], 2015L)
+})
+
+test_that(".local_spatial_inputs preserves non-df grass mocks with multi-year paths", {
+  testthat::local_mocked_bindings(
+    .load_livestock_inputs = function(...) {
+      list(
+        livestock_data = "livestock",
+        gridded_pasture = "pasture",
+        gridded_cropland = "cropland",
+        country_grid = "default_grid",
+        polity_support = NULL,
+        species_proxy = NULL,
+        manure_pattern = NULL
+      )
+    },
+    build_gridded_livestock = function(...) "heads",
+    build_grass_availability = function(...) "grass",
+    .heads_to_cell_shares = function(x) x,
+    .grass_to_cells = function(grass, grid) grass
+  )
+
+  paths <- whep:::.local_paths(years = c(2014L, 2015L))
+  out <- whep:::.local_spatial_inputs(2014L, paths, country_grid = "g")
+  expect_identical(out$grass_avail, "grass")
+})
+
+test_that(".write_local_years narrows cached grass years to unwritten files", {
+  tmp <- withr::local_tempdir()
+  file.create(file.path(tmp, "feed_intake_local_2014.parquet"))
+  seen_years <- NULL
+  testthat::local_mocked_bindings(
+    .local_year_intake = function(yr, ctx) {
+      seen_years <<- ctx$paths$years
+      tibble::tibble(year = yr)
+    }
+  )
+  ctx <- list(paths = whep:::.local_paths(years = c(2014L, 2015L)))
+  suppressMessages(
+    whep:::.write_local_years(c(2014L, 2015L), ctx, tmp, overwrite = FALSE)
+  )
+  expect_identical(seen_years, 2015L)
+})

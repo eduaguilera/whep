@@ -156,6 +156,9 @@ build_feed_intake_local <- function(
   ctx$feed_eligibility <- feed_eligibility
   ctx$data$feed_loss <- feed_loss
   years <- .resolve_local_years(years, ctx$production)
+  if (is.list(ctx$paths)) {
+    ctx$paths$years <- years
+  }
   if (is.null(out_dir)) {
     return(.bind_local_years(years, ctx))
   }
@@ -260,12 +263,16 @@ build_feed_demand <- function(
     production %||% get_primary_production()
   )
   cbs_norm <- .normalise_feed_cbs(cbs)
+  prod_years <- if (rlang::has_name(prod_norm, "year")) {
+    sort(unique(as.integer(prod_norm$year)))
+  }
   list(
     paths = .local_paths(
       run_dir = run_dir,
       input_dir = input_dir,
       grass_availability = grass_availability,
-      grass_availability_path = grass_availability_path
+      grass_availability_path = grass_availability_path,
+      years = prod_years
     ),
     production = prod_norm,
     cbs = cbs_norm,
@@ -364,6 +371,15 @@ build_feed_demand <- function(
   if (!dir.exists(out_dir)) {
     dir.create(out_dir, recursive = TRUE)
   }
+  if (!overwrite && is.list(ctx$paths)) {
+    pending <- years[
+      !file.exists(file.path(
+        out_dir,
+        sprintf("feed_intake_local_%d.parquet", years)
+      ))
+    ]
+    ctx$paths$years <- pending
+  }
   written <- purrr::map_chr(years, function(yr) {
     f <- file.path(out_dir, sprintf("feed_intake_local_%d.parquet", yr))
     if (file.exists(f) && !overwrite) {
@@ -398,13 +414,15 @@ build_feed_demand <- function(
   run_dir = NULL,
   input_dir = NULL,
   grass_availability = NULL,
-  grass_availability_path = NULL
+  grass_availability_path = NULL,
+  years = NULL
 ) {
   list(
     run_dir = run_dir,
     input_dir = input_dir,
     grass_availability = grass_availability,
     grass_availability_path = grass_availability_path,
+    years = years,
     cache = new.env(parent = emptyenv())
   )
 }
@@ -441,17 +459,72 @@ build_feed_demand <- function(
     years = years,
     polity_support = ls_inputs$polity_support
   )
-  grass <- build_grass_availability(
-    method = "lpjml",
-    run_dir = run_dir,
-    availability = paths$grass_availability,
-    availability_path = paths$grass_availability_path,
-    years = years
-  )
+  grass <- .cached_grass_availability(years, run_dir, paths)
   list(
     cell_shares = .heads_to_cell_shares(gridded_heads),
     grass_avail = .grass_to_cells(grass, grid)
   )
+}
+
+# Read the pinned lpjml-grass-availability table once for the run's requested
+# year span and slice per year, avoiding repeated pin reads across multi-year
+# runs without over-reading on single-year calls.
+.cached_grass_availability <- function(years, run_dir, paths) {
+  req <- unique(as.integer(years))
+  use_cache <- is.environment(paths$cache) &&
+    is.null(run_dir) &&
+    is.null(paths$grass_availability) &&
+    is.null(paths$grass_availability_path) &&
+    length(paths$years) > 1L &&
+    length(req) > 0L &&
+    !anyNA(req)
+  if (!use_cache) {
+    return(build_grass_availability(
+      method = "lpjml",
+      run_dir = run_dir,
+      availability = paths$grass_availability,
+      availability_path = paths$grass_availability_path,
+      years = years
+    ))
+  }
+  cache <- paths$cache
+  if (!exists("grass_by_year", envir = cache, inherits = FALSE)) {
+    fetch_years <- sort(unique(as.integer(c(paths$years, req))))
+    raw <- build_grass_availability(
+      method = "lpjml",
+      run_dir = NULL,
+      availability = NULL,
+      availability_path = NULL,
+      years = fetch_years
+    )
+    if (!is.data.frame(raw) || !rlang::has_name(raw, "year")) {
+      return(raw)
+    }
+    cache$grass_by_year <- .split_by_int_year(raw)
+    cache$grass_empty <- raw[0L, , drop = FALSE]
+    cache$grass_loaded_years <- fetch_years
+  }
+  if (!all(req %in% cache$grass_loaded_years)) {
+    return(build_grass_availability(
+      method = "lpjml",
+      run_dir = NULL,
+      availability = NULL,
+      availability_path = NULL,
+      years = years
+    ))
+  }
+  .slice_cached_grass(cache, req)
+}
+
+.slice_cached_grass <- function(cache, req) {
+  if (length(req) == 1L) {
+    return(cache$grass_by_year[[as.character(req)]] %||% cache$grass_empty)
+  }
+  hits <- purrr::compact(cache$grass_by_year[as.character(req)])
+  if (length(hits) == 0L) {
+    return(cache$grass_empty)
+  }
+  dplyr::bind_rows(hits)
 }
 
 # Load the multi-year livestock spatialization inputs once per run context
