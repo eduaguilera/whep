@@ -69,6 +69,23 @@
       class = "whep_regime_part_yield"
     )
   }
+  has_pol <- .has_populated_polity_key(parts, "polity_code") ||
+    .has_populated_polity_key(parts, "reporting_polity_code")
+  if (has_pol) {
+    keyed <- .ensure_polity_key(parts)
+    return(
+      keyed |>
+        dplyr::transmute(
+          item_prod_code = as.character(.data$item_prod_code),
+          polity_code = as.character(.data$polity_code),
+          year = as.integer(.data$year),
+          yield_mean = as.numeric(.data$yield_mean),
+          yield_part = as.numeric(.data$yield_part),
+          water_regime = .rr_model_regime(.data$water_regime)
+        ) |>
+        add_polity_region(cols = "region_hanpp", polity_col = "polity_code")
+    )
+  }
   regions <- dplyr::select(.sci_crop_regions(), "area_code", "region_hanpp")
   parts |>
     dplyr::transmute(

@@ -251,3 +251,70 @@ testthat::test_that("more than one uncovered age is named, not a cli crash", {
     "No protein requirement for ages"
   )
 })
+
+# ---- Policy 11: pure polity_code operation and parity (#1674) --------------
+
+testthat::test_that("build_protein_requirement runs on pure polity_code with parity", {
+  pop_leg <- dplyr::bind_rows(.pr_young(), .pr_old())
+  pol_map <- c("10" = "AUS-1901-2025", "20" = "BWA-1966-2025")
+  pop_pol <- pop_leg |>
+    dplyr::mutate(
+      polity_code = unname(pol_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+
+  for (req in c("average", "safe")) {
+    out_leg <- whep::build_protein_requirement(
+      data = list(population_age = pop_leg),
+      requirement = req
+    ) |>
+      dplyr::arrange(.data$reporting_polity_code)
+    out_pol <- whep::build_protein_requirement(
+      data = list(population_age = pop_pol),
+      requirement = req
+    ) |>
+      dplyr::arrange(.data$polity_code)
+
+    testthat::expect_false("area_code" %in% names(out_pol))
+    testthat::expect_true("polity_code" %in% names(out_pol))
+    testthat::expect_identical(
+      out_pol$polity_code,
+      out_leg$reporting_polity_code
+    )
+    testthat::expect_identical(
+      out_pol$reporting_polity_code,
+      out_leg$reporting_polity_code
+    )
+    num_cols <- c(
+      "requirement_g_cap_day",
+      "lysine_mg_g",
+      "saa_mg_g",
+      "threonine_mg_g",
+      "tryptophan_mg_g",
+      "population",
+      "method_requirement"
+    )
+    testthat::expect_identical(out_pol[num_cols], out_leg[num_cols])
+  }
+
+  # reporting_polity_code-only input resolves natively without area_code.
+  out_rpc <- whep::build_protein_requirement(
+    data = list(
+      population_age = dplyr::rename(
+        pop_pol,
+        reporting_polity_code = "polity_code"
+      )
+    )
+  ) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_false("area_code" %in% names(out_rpc))
+  testthat::expect_equal(nrow(out_rpc), 2L)
+
+  # Missing all territorial keys aborts cleanly.
+  testthat::expect_error(
+    whep::build_protein_requirement(
+      data = list(population_age = dplyr::select(pop_pol, -"polity_code"))
+    ),
+    class = "whep_missing_polity_key"
+  )
+})

@@ -1282,3 +1282,68 @@ testthat::test_that(".finalise_cbs_prices still interpolates within an item's CB
   testthat::expect_equal(result$year, 2000:2004)
   testthat::expect_equal(result$price, seq(10, 20, by = 2.5))
 })
+
+# Policy 11: pure polity_code operation and parity (#1674) --------------------
+
+testthat::test_that("build_primary_prices and build_cbs_prices run on pure polity_code with parity", {
+  prod_leg <- tibble::tribble(
+    ~year, ~area_code, ~item_prod_code, ~unit,    ~value,
+    2020L, 2L,         "15",            "tonnes", 5000
+  )
+  prod_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~value,
+    2020L, "AFG-1919-2025", "15",            "tonnes", 5000
+  )
+  empty_trade <- data.table::data.table(
+    year = integer(),
+    item_trade = character(),
+    item_code_trade = numeric(),
+    element = character(),
+    kdollars = numeric(),
+    tonnes = numeric(),
+    price = numeric()
+  )
+  vop_leg <- tibble::tibble(
+    Item.Code = "15",
+    Area.Code = 2L,
+    Element = "Gross Production Value (constant 2014-2016 thousand US$)",
+    Unit = "1000 US$",
+    Year = 2020L,
+    Value = 2500
+  )
+  vop_pol <- tibble::tibble(
+    item_prod_code = "15",
+    polity_code = "AFG-1919-2025",
+    element = "Gross Production Value (constant 2014-2016 thousand US$)",
+    unit = "1000 US$",
+    year = 2020L,
+    value = 2500
+  )
+
+  res_leg <- whep::build_primary_prices(
+    primary_prod = prod_leg,
+    value_of_production = vop_leg,
+    trade_prices = empty_trade
+  )
+  res_pol <- whep::build_primary_prices(
+    primary_prod = prod_pol,
+    value_of_production = vop_pol,
+    trade_prices = empty_trade
+  )
+  testthat::expect_identical(res_pol, res_leg)
+  testthat::expect_equal(res_pol$price, 0.5)
+
+  cbs_leg <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code,
+    2020L, 2L,         2511L
+  )
+  cbs_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code,
+    2020L, "AFG-1919-2025", 2511L
+  )
+  tp <- .fake_trade_prices()
+  testthat::expect_identical(
+    whep::build_cbs_prices(cbs = cbs_pol, trade_prices = tp),
+    whep::build_cbs_prices(cbs = cbs_leg, trade_prices = tp)
+  )
+})

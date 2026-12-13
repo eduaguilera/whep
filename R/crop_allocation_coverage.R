@@ -138,28 +138,41 @@
 .crop_component_domain <- function(table, reference) {
   .crop_alloc_table_years(table)
   .crop_alloc_table_years(reference)
-  keys <- "year"
-  native <- .crop_alloc_has_identity(table) &&
-    .crop_alloc_has_identity(reference)
+  if (.crop_alloc_has_identity(table) && .crop_alloc_has_identity(reference)) {
+    return(.crop_domain_match(
+      table,
+      reference,
+      .crop_domain_polity_col(table),
+      .crop_domain_polity_col(reference)
+    ))
+  }
   if (
-    !native &&
-      rlang::has_name(table, "area_code") &&
+    rlang::has_name(table, "area_code") &&
       rlang::has_name(reference, "area_code")
   ) {
-    table <- dplyr::mutate(
-      table,
-      .k_area = as.character(.data$area_code),
-      .k_year = as.integer(.data$year)
-    )
-    reference <- dplyr::mutate(
-      reference,
-      .k_area = as.character(.data$area_code),
-      .k_year = as.integer(.data$year)
-    )
-    return(
-      dplyr::semi_join(table, reference, by = c(".k_area", ".k_year")) |>
-        dplyr::select(-".k_area", -".k_year")
-    )
+    return(.crop_domain_match(table, reference, "area_code", "area_code"))
   }
-  dplyr::semi_join(table, reference, by = keys)
+  dplyr::semi_join(table, reference, by = "year")
+}
+
+.crop_domain_polity_col <- function(df) {
+  if (rlang::has_name(df, "polity_code")) {
+    return("polity_code")
+  }
+  "reporting_polity_code"
+}
+
+.crop_domain_match <- function(table, reference, table_col, ref_col) {
+  table <- dplyr::mutate(
+    table,
+    .k_geo = as.character(.data[[table_col]]),
+    .k_year = as.integer(.data$year)
+  )
+  reference <- dplyr::mutate(
+    reference,
+    .k_geo = as.character(.data[[ref_col]]),
+    .k_year = as.integer(.data$year)
+  )
+  dplyr::semi_join(table, reference, by = c(".k_geo", ".k_year")) |>
+    dplyr::select(-".k_geo", -".k_year")
 }
