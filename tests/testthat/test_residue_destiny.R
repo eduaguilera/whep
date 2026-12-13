@@ -542,3 +542,49 @@ test_that("calculate_residue_destinies resolves polity_code via polity_regions",
     pol_in$residue_dm_t
   )
 })
+
+test_that("calculate_residue_destinies matches across polity_code, reporting_polity_code, and legacy area_code", {
+  pol_in <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~residue_dm_t,
+    2010L, "ESP-1800-2025", "15",            100,
+    2010L, "IND-1949-2025", "15",            200,
+    2000L, "RUS-1991-2014", "15",            150
+  )
+  rep_in <- dplyr::rename(pol_in, reporting_polity_code = "polity_code")
+  area_in <- tibble::tribble(
+    ~year, ~area_code, ~item_prod_code, ~residue_dm_t,
+    2010L, 203L,       "15",            100,
+    2010L, 100L,       "15",            200,
+    2000L, 185L,       "15",            150
+  )
+
+  out_pol <- whep::calculate_residue_destinies(pol_in)
+  out_rep <- whep::calculate_residue_destinies(rep_in)
+  out_area <- whep::calculate_residue_destinies(area_in)
+
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_false("area_code" %in% names(out_rep))
+  for (col in c(
+    "residue_feed_dm_t",
+    "residue_bedding_dm_t",
+    "residue_burn_dm_t",
+    "residue_soil_dm_t"
+  )) {
+    testthat::expect_equal(out_pol[[col]], out_rep[[col]])
+    testthat::expect_equal(out_pol[[col]], out_area[[col]])
+  }
+
+  # All-NA unresolved polity_code rows stay visible via unmatched warning
+  na_pol <- tibble::tibble(
+    year = 2010L,
+    polity_code = NA_character_,
+    item_prod_code = "15",
+    residue_dm_t = 50
+  )
+  testthat::expect_warning(
+    out_na <- whep::calculate_residue_destinies(na_pol),
+    class = "whep_unmatched_recovery"
+  )
+  testthat::expect_equal(out_na$residue_soil_dm_t, 50)
+  testthat::expect_false(out_na$residue_recovery_matched)
+})
