@@ -32,8 +32,7 @@ A tibble with one row per area-code/polity-period mapping. Key columns:
   `reporting_polity_code`/`reporting_polity_name`, the package's own
   names for a real periodized polity (see
   [whep_polity_columns](https://eduaguilera.github.io/whep/reference/whep_polity_columns.md)),
-  which is exactly the trap \#687 removed from
-  [regions_full](https://eduaguilera.github.io/whep/reference/regions_full.md).
+  which is exactly the trap \#687 removed from `regions_full`.
 
 - `polity_area_code`: Numeric area code, permanently equal to
   `area_code` for every reporting area (Policies 2 & 4, whep#680).

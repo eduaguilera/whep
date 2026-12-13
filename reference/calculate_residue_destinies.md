@@ -25,8 +25,8 @@ calculate_residue_destinies(
   A tibble with `item_prod_code` and `residue_dm_t`. The
   `recovery_regional` method also needs `region_krausmann` (for the
   recovery rate) and `region_un_sub` (for the feed-use fraction, the UN
-  M49 sub-regions of `regions_full$region_UN_sub`). `region_krausmann`
-  can use the recovery-table labels or the matching `regions_full`
+  M49 sub-regions of `polity_regions$region_un_sub`). `region_krausmann`
+  can use the recovery-table labels or the matching `polity_regions`
   labels. The `shares` method needs `year`.
 
 - method:

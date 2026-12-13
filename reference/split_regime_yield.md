@@ -58,7 +58,7 @@ split_regime_yield(cells, bound = c("global", "region"), production = NULL)
   Which pool of national yields sets `Y_max` and `Y_min`: `"global"`
   (default, all countries) or `"region"` (the countries of the cell's
   WHEP region, the `region` column of
-  [regions_full](https://eduaguilera.github.io/whep/reference/regions_full.md);
+  [polity_regions](https://eduaguilera.github.io/whep/reference/polity_regions.md);
   where the region has no yields for the item, the world's pool, stamped
   `_global`).
 

@@ -4,9 +4,9 @@ directly to canonical polity_code identities from polities, with exactly
 one row per live polity in the same row order as polities. This removes the
 need to bounce through FAOSTAT area_code or iso3c when grouping
 polity-keyed outputs.
-For the six groupings inherited from regions_full (region,
-region_krausmann, region_hanpp, region_un_sub, adb_region, eu27),
-each polity is resolved by row-level precedence: (1) direct match on
+For the six groupings built from inst/extdata/harmonization/regions_full.csv
+(region, region_krausmann, region_hanpp, region_un_sub, adb_region,
+eu27), each polity is resolved by row-level precedence: (1) direct match on
 reporting_polity_code (using canonical code == 999 for ROW-1850-2025),
 (2) unambiguous match via polity_area_crosswalk, and (3) unambiguous match
 via iso3c so historical epochs carry their territory's regional group.
@@ -16,9 +16,9 @@ directly to canonical polity_code identities from polities, with exactly
 one row per live polity in the same row order as polities. This removes the
 need to bounce through FAOSTAT area_code or iso3c when grouping
 polity-keyed outputs.
-For the six groupings inherited from regions_full (region,
-region_krausmann, region_hanpp, region_un_sub, adb_region, eu27),
-each polity is resolved by row-level precedence: (1) direct match on
+For the six groupings built from inst/extdata/harmonization/regions_full.csv
+(region, region_krausmann, region_hanpp, region_un_sub, adb_region,
+eu27), each polity is resolved by row-level precedence: (1) direct match on
 reporting_polity_code (using canonical code == 999 for ROW-1850-2025),
 (2) unambiguous match via polity_area_crosswalk, and (3) unambiguous match
 via iso3c so historical epochs carry their territory's regional group.
@@ -68,9 +68,9 @@ directly to canonical <code>polity_code</code> identities from <a href="polities
 one row per live polity in the same row order as <a href="polities.html">polities</a>. This removes the
 need to bounce through FAOSTAT <code>area_code</code> or <code>iso3c</code> when grouping
 polity-keyed outputs.</p>
-<p>For the six groupings inherited from <a href="regions_full.html">regions_full</a> (<code>region</code>,
-<code>region_krausmann</code>, <code>region_hanpp</code>, <code>region_un_sub</code>, <code>adb_region</code>, <code>eu27</code>),
-each polity is resolved by row-level precedence: (1) direct match on
+<p>For the six groupings built from <code>inst/extdata/harmonization/regions_full.csv</code>
+(<code>region</code>, <code>region_krausmann</code>, <code>region_hanpp</code>, <code>region_un_sub</code>, <code>adb_region</code>,
+<code>eu27</code>), each polity is resolved by row-level precedence: (1) direct match on
 <code>reporting_polity_code</code> (using canonical <code>code == 999</code> for <code>ROW-1850-2025</code>),
 (2) unambiguous match via <a href="polity_area_crosswalk.html">polity_area_crosswalk</a>, and (3) unambiguous match
 via <code>iso3c</code> so historical epochs carry their territory's regional group.
@@ -91,12 +91,12 @@ non-<code>NA</code>).</p></li>
 <li><p><code>polity_name</code>: Canonical WHEP polity name from <a href="polities.html">polities</a>.</p></li>
 <li><p><code>iso3c</code>: ISO 3166-1 alpha-3 (or legacy) code from <a href="polities.html">polities</a>.</p></li>
 <li><p><code>continent</code>: Continent label from <a href="polities.html">polities</a>.</p></li>
-<li><p><code>region</code>: General world region from <a href="regions_full.html">regions_full</a>.</p></li>
-<li><p><code>region_krausmann</code>: Krausmann regional grouping from <a href="regions_full.html">regions_full</a>.</p></li>
-<li><p><code>region_hanpp</code>: HANPP study regional grouping from <a href="regions_full.html">regions_full</a>.</p></li>
-<li><p><code>region_un_sub</code>: UN M49 sub-region from <a href="regions_full.html">regions_full</a>.</p></li>
-<li><p><code>adb_region</code>: Asian Development Bank region from <a href="regions_full.html">regions_full</a>.</p></li>
-<li><p><code>eu27</code>: Logical EU27 membership flag from <a href="regions_full.html">regions_full</a>.</p></li>
+<li><p><code>region</code>: General world region.</p></li>
+<li><p><code>region_krausmann</code>: Krausmann regional grouping.</p></li>
+<li><p><code>region_hanpp</code>: HANPP study regional grouping.</p></li>
+<li><p><code>region_un_sub</code>: UN M49 sub-region.</p></li>
+<li><p><code>adb_region</code>: Asian Development Bank region.</p></li>
+<li><p><code>eu27</code>: Logical EU27 membership flag.</p></li>
 <li><p><code>food_loss_region</code>: FAO (2011) food-loss region from
 <code>inst/extdata/coefs/food_loss_regions.csv</code>.</p></li>
 <li><p><code>gleam_region</code>: GLEAM geographic region from
@@ -116,7 +116,7 @@ belongs to the 39 EMEP MSC-W core European countries used by
     <div class="section level2">
     <h2 id="see-also">See also<a class="anchor" aria-label="anchor" href="#see-also"></a></h2>
     <div class="dont-index"><p><a href="polities.html">polities</a>, <code><a href="add_polity_region.html">add_polity_region()</a></code>, <code><a href="add_polity_name.html">add_polity_name()</a></code>,
-<a href="regions_full.html">regions_full</a>, <a href="iso3_successor_map.html">iso3_successor_map</a>.</p></div>
+<a href="iso3_successor_map.html">iso3_successor_map</a>.</p></div>
     </div>
 
     <div class="section level2">

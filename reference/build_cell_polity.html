@@ -120,7 +120,7 @@ data in <code>year</code>, in the code space <code>area_key</code> selects.</p><
 
 
 <p>The parquet is rasterized from present-day polygons through
-<code>inst/extdata/regions.csv</code>, so its <code>area_code</code> is a raw reporting-area code
+<a href="polity_area_crosswalk.html">polity_area_crosswalk</a>, so its <code>area_code</code> is a raw reporting-area code
 and <strong>not</strong> necessarily a <a href="polity_area_crosswalk.html">polity_area_crosswalk</a> <code>polity_area_code</code>: the
 bucket every polity-keyed national table in whep is aggregated on. Grid
 codes that are not a bucket cannot join to national data at all: the join
@@ -151,7 +151,7 @@ whep#458, not a column added here.</p>
 
 <p>WHEP produces this crosswalk itself, in section 1b of
 <code>inst/scripts/prepare_spatialize_all.R</code>, from Natural Earth polygons and
-<code>inst/extdata/regions.csv</code>. It is therefore published as the
+<a href="polity_area_crosswalk.html">polity_area_crosswalk</a>. It is therefore published as the
 <code>spatialize-cell-polity-fraction</code> pin alongside the nine other artefacts of
 that script, and the pin is what this function reads by default: no user has
 to run the producer, or hold the Natural Earth shapefile, to get the table
@@ -163,8 +163,8 @@ are <strong>overrides</strong> for a local development build, in the shape
     <h2 id="vintage-of-the-area-vocabulary">Vintage of the area vocabulary<a class="anchor" aria-label="anchor" href="#vintage-of-the-area-vocabulary"></a></h2>
 
 
-<p>The table's <code>area_code</code> values must all exist in the <code>regions.csv</code> the
-installed package carries, because that is the table its producer
+<p>The table's <code>area_code</code> values must all exist among the present-day reporting
+areas of <a href="polity_area_crosswalk.html">polity_area_crosswalk</a>, because that is the vocabulary its producer
 rasterizes through. A copy built through an older vintage keyed Ethiopia
 <code>62</code> and Sudan (former) <code>206</code> where today's lookup uses <code>238</code> and <code>276</code>, so
 adopting it deleted both countries from every consumer (whep#694). Such a

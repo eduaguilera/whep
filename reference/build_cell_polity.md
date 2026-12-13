@@ -72,8 +72,9 @@ A tibble with `lon`, `lat`, `area_code`, `polity_frac` and
 ## Which area code the grid is keyed on
 
 The parquet is rasterized from present-day polygons through
-`inst/extdata/regions.csv`, so its `area_code` is a raw reporting-area
-code and **not** necessarily a
+[polity_area_crosswalk](https://eduaguilera.github.io/whep/reference/polity_area_crosswalk.md),
+so its `area_code` is a raw reporting-area code and **not** necessarily
+a
 [polity_area_crosswalk](https://eduaguilera.github.io/whep/reference/polity_area_crosswalk.md)
 `polity_area_code`: the bucket every polity-keyed national table in whep
 is aggregated on. Grid codes that are not a bucket cannot join to
@@ -107,28 +108,30 @@ by epic whep#458, not a column added here.
 
 WHEP produces this crosswalk itself, in section 1b of
 `inst/scripts/prepare_spatialize_all.R`, from Natural Earth polygons and
-`inst/extdata/regions.csv`. It is therefore published as the
-`spatialize-cell-polity-fraction` pin alongside the nine other artefacts
-of that script, and the pin is what this function reads by default: no
-user has to run the producer, or hold the Natural Earth shapefile, to
-get the table WHEP's own runs use. `WHEP_POLITY_FRACTION_PATH` and
-`polity_fraction_path` are **overrides** for a local development build,
-in the shape
+[polity_area_crosswalk](https://eduaguilera.github.io/whep/reference/polity_area_crosswalk.md).
+It is therefore published as the `spatialize-cell-polity-fraction` pin
+alongside the nine other artefacts of that script, and the pin is what
+this function reads by default: no user has to run the producer, or hold
+the Natural Earth shapefile, to get the table WHEP's own runs use.
+`WHEP_POLITY_FRACTION_PATH` and `polity_fraction_path` are **overrides**
+for a local development build, in the shape
 [`read_polycell_support()`](https://eduaguilera.github.io/whep/reference/read_polycell_support.md)
 already uses.
 
 ## Vintage of the area vocabulary
 
-The table's `area_code` values must all exist in the `regions.csv` the
-installed package carries, because that is the table its producer
-rasterizes through. A copy built through an older vintage keyed Ethiopia
-`62` and Sudan (former) `206` where today's lookup uses `238` and `276`,
-so adopting it deleted both countries from every consumer (whep#694).
-Such a table is **refused** with class `whep_stale_cell_polity_grid`
-rather than read, and the message names the producer re-run that
-rebuilds it. The check guards the override, which is the only route that
-can now go stale, but it runs on the pin too so that pinning an older
-`version` cannot reintroduce the deletion either.
+The table's `area_code` values must all exist among the present-day
+reporting areas of
+[polity_area_crosswalk](https://eduaguilera.github.io/whep/reference/polity_area_crosswalk.md),
+because that is the vocabulary its producer rasterizes through. A copy
+built through an older vintage keyed Ethiopia `62` and Sudan (former)
+`206` where today's lookup uses `238` and `276`, so adopting it deleted
+both countries from every consumer (whep#694). Such a table is
+**refused** with class `whep_stale_cell_polity_grid` rather than read,
+and the message names the producer re-run that rebuilds it. The check
+guards the override, which is the only route that can now go stale, but
+it runs on the pin too so that pinning an older `version` cannot
+reintroduce the deletion either.
 
 ## Year-aware support
 

@@ -110,27 +110,17 @@ crop.
 
 ## The trap this register exists to make visible
 
-[regions_full](https://eduaguilera.github.io/whep/reference/regions_full.md)
-carries a column of ISO3-like stems (`"AFG"`, `"ROW"`, `"RAFR"`) kept
-for older callers, of which **not one value is a
-[polities](https://eduaguilera.github.io/whep/reference/polities.md)
-code**. Until whep#687 that column was literally named `polity_code`, so
-a join from `regions_full` to
-[polities](https://eduaguilera.github.io/whep/reference/polities.md) or
 [polity_area_crosswalk](https://eduaguilera.github.io/whep/reference/polity_area_crosswalk.md)
-on the one column whose name promised identity came back empty and
-nothing warned. It is now `legacy_polity_prefix`, which claims nothing.
-Its real carrier is `reporting_polity_code`, a
+vendors a column of ISO3-like stems (`"AFG"`, `"ROW"`, `"RAFR"`) kept
+from `regions_full.csv` for older callers, of which **not one value is a
 [polities](https://eduaguilera.github.io/whep/reference/polities.md)
-code on all 259 of `regions_full`'s non-`NA` rows.
-
-[polity_area_crosswalk](https://eduaguilera.github.io/whep/reference/polity_area_crosswalk.md)
-vendors the same stems, and shipped them under `reporting_polity_code` —
-the name that means the opposite — until whep#711 renamed them
-`legacy_polity_prefix`/`legacy_polity_name` to match. The register does
-not reach that table, because it enumerates year-*less* objects and the
-crosswalk carries a year; the guard for it lives in
-`tests/testthat/test_territorial_identity.R` alongside \#687's.
+code**. Until whep#711 those stems shipped under `reporting_polity_code`
+– the name that means the opposite – before being renamed
+`legacy_polity_prefix`/`legacy_polity_name` (the same trap whep#687
+removed from the now-retired `regions_full` table). The register does
+not reach `polity_area_crosswalk`, because it enumerates year-*less*
+objects and the crosswalk carries a year; the guard for it lives in
+`tests/testthat/test_territorial_identity.R`.
 
 ## See also
 
@@ -146,32 +136,30 @@ for what a year-*aware* WHEP output carries.
 ``` r
 polity_identity_conventions() |>
   dplyr::select(object, kind, identity, status)
-#> # A tibble: 11 × 4
+#> # A tibble: 10 × 4
 #>    object                     kind            identity           status         
 #>    <chr>                      <chr>           <chr>              <chr>          
 #>  1 polity_regions             package_data    polity_period      carried        
-#>  2 regions_full               package_data    present_day_polity carried        
-#>  3 gleam_geographic_hierarchy package_data    present_day_polity carried        
-#>  4 mueller_synthetic_n        package_data    identity_free      resolved_by_co…
-#>  5 crops_manure_n             package_data    identity_free      resolved_by_co…
-#>  6 gleam_dressing_percentages package_data    identity_free      resolved_by_co…
-#>  7 gleam_fracremove           package_data    identity_free      resolved_by_co…
-#>  8 gleam_mechanization_levels package_data    identity_free      resolved_by_co…
-#>  9 spatialize-crop-patterns   input_pin       identity_free      carried        
-#> 10 spatialize-country-grid    input_pin       polity_period      recommended    
-#> 11 build_cell_polity          function_output polity_period      recommended    
+#>  2 gleam_geographic_hierarchy package_data    present_day_polity carried        
+#>  3 mueller_synthetic_n        package_data    identity_free      resolved_by_co…
+#>  4 crops_manure_n             package_data    identity_free      resolved_by_co…
+#>  5 gleam_dressing_percentages package_data    identity_free      resolved_by_co…
+#>  6 gleam_fracremove           package_data    identity_free      resolved_by_co…
+#>  7 gleam_mechanization_levels package_data    identity_free      resolved_by_co…
+#>  8 spatialize-crop-patterns   input_pin       identity_free      carried        
+#>  9 spatialize-country-grid    input_pin       polity_period      recommended    
+#> 10 build_cell_polity          function_output polity_period      recommended    
 
 polity_identity_conventions(kind = "package_data") |>
   dplyr::select(object, carrier, resolver)
-#> # A tibble: 8 × 3
+#> # A tibble: 7 × 3
 #>   object                     carrier               resolver                     
 #>   <chr>                      <chr>                 <chr>                        
 #> 1 polity_regions             polity_code           whep::polities               
-#> 2 regions_full               reporting_polity_code add_polity_code(year_column …
-#> 3 gleam_geographic_hierarchy reporting_polity_code resolve_polity_label(iso3, y…
-#> 4 mueller_synthetic_n        NA                    resolve_polity_label(iso3c, …
-#> 5 crops_manure_n             NA                    resolve_polity_label(ISO, so…
-#> 6 gleam_dressing_percentages NA                    resolve_polity_label(country…
-#> 7 gleam_fracremove           NA                    resolve_polity_label(country…
-#> 8 gleam_mechanization_levels NA                    resolve_polity_label(country…
+#> 2 gleam_geographic_hierarchy reporting_polity_code resolve_polity_label(iso3, y…
+#> 3 mueller_synthetic_n        NA                    resolve_polity_label(iso3c, …
+#> 4 crops_manure_n             NA                    resolve_polity_label(ISO, so…
+#> 5 gleam_dressing_percentages NA                    resolve_polity_label(country…
+#> 6 gleam_fracremove           NA                    resolve_polity_label(country…
+#> 7 gleam_mechanization_levels NA                    resolve_polity_label(country…
 ```

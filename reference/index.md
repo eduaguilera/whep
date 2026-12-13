@@ -718,8 +718,6 @@ Add name columns in dataframes from their codes or viceversa.
   : Source label corrections scoped to one item
 - [`polity_code_renames`](https://eduaguilera.github.io/whep/reference/polity_code_renames.md)
   : Polity code renames
-- [`regions_full`](https://eduaguilera.github.io/whep/reference/regions_full.md)
-  : Full polity and region reference table
 - [`add_polity_code()`](https://eduaguilera.github.io/whep/reference/add_polity_code.md)
   : Add WHEP polity codes to a table
 - [`add_polity_name()`](https://eduaguilera.github.io/whep/reference/add_polity_name.md)

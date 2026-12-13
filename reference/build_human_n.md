@@ -119,7 +119,7 @@ build_urban_n(...)
   would become 206, Sudan (former)). Map to the code first, via
   [`add_area_code()`](https://eduaguilera.github.io/whep/reference/add_area_code.md)
   or
-  [regions_full](https://eduaguilera.github.io/whep/reference/regions_full.md).
+  [polity_area_crosswalk](https://eduaguilera.github.io/whep/reference/polity_area_crosswalk.md).
 
 - example:
 
