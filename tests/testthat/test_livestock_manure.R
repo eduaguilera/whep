@@ -2149,3 +2149,110 @@ testthat::test_that("calculate_manure_emissions matches area_code runs natively 
     res_area_t2$manure_n2o_total
   )
 })
+
+testthat::test_that("calculate_manure_emissions achieves exact (polity_code, year) parity and invariants", {
+  pol_t1 <- tibble::tribble(
+    ~year, ~polity_code,     ~species,       ~heads,
+    1980L, "BLX-1850-1999",  "Dairy Cattle", 500,
+    1980L, "F51-1947-1993",  "Dairy Cattle", 600,
+    1980L, "F228-1945-1991", "Dairy Cattle", 1500,
+    1980L, "F248-1947-1991", "Beef Cattle",  800,
+    2020L, "DEU-1990-2025",  "Dairy Cattle", 1000,
+    2020L, "IND-1949-2025",  "Buffalo",      2000,
+    2020L, "BRA-1909-2025",  "Sheep",        3000
+  )
+  area_t1 <- tibble::tribble(
+    ~year, ~area_code, ~species,       ~heads,
+    1980L, 15L,        "Dairy Cattle", 500,
+    1980L, 51L,        "Dairy Cattle", 600,
+    1980L, 228L,       "Dairy Cattle", 1500,
+    1980L, 248L,       "Beef Cattle",  800,
+    2020L, 79L,        "Dairy Cattle", 1000,
+    2020L, 100L,       "Buffalo",      2000,
+    2020L, 21L,        "Sheep",        3000
+  )
+
+  res_pol <- whep::calculate_manure_emissions(pol_t1, tier = 1)
+  res_area <- whep::calculate_manure_emissions(area_t1, tier = 1)
+
+  testthat::expect_false("area_code" %in% names(res_pol))
+  testthat::expect_equal(res_pol$manure_ch4_tier1, res_area$manure_ch4_tier1)
+  testthat::expect_equal(res_pol$n_excretion, res_area$n_excretion)
+  testthat::expect_equal(res_pol$manure_n2o_direct, res_area$manure_n2o_direct)
+  testthat::expect_equal(
+    res_pol$manure_n2o_indirect,
+    res_area$manure_n2o_indirect
+  )
+  testthat::expect_equal(res_pol$manure_n2o_total, res_area$manure_n2o_total)
+  testthat::expect_equal(
+    res_pol$manure_n2o_total,
+    res_pol$manure_n2o_direct + res_pol$manure_n2o_indirect
+  )
+  testthat::expect_true(all(
+    res_pol$manure_n2o_direct_pasture + res_pol$manure_n2o_indirect_pasture <=
+      res_pol$manure_n2o_total
+  ))
+
+  # Missing Tier 1 Nex reports polity_code (and never area_code) even when a
+  # legacy caller supplied (area_code, year).
+  err_pol <- rlang::catch_cnd(whep::calculate_manure_emissions(
+    tibble::tibble(
+      year = 2020L,
+      polity_code = "IND-1949-2025",
+      species = "Geese",
+      heads = 10
+    ),
+    tier = 1
+  ))
+  err_area <- rlang::catch_cnd(whep::calculate_manure_emissions(
+    tibble::tibble(
+      year = 2020L,
+      area_code = 100L,
+      species = "Geese",
+      heads = 10
+    ),
+    tier = 1
+  ))
+  testthat::expect_s3_class(err_pol, "whep_missing_nex")
+  testthat::expect_s3_class(err_area, "whep_missing_nex")
+  testthat::expect_false("area_code" %in% names(err_pol$missing_coefficients))
+  testthat::expect_false("area_code" %in% names(err_area$missing_coefficients))
+  testthat::expect_identical(
+    err_pol$missing_coefficients$polity_code,
+    "IND-1949-2025"
+  )
+  testthat::expect_identical(
+    err_area$missing_coefficients$polity_code,
+    "IND-1949-2025"
+  )
+
+  # mms_region = "resolve" honours pure polity_code natively and warns on a
+  # retired polity_area_code-only frame.
+  pol_t2 <- tibble::tibble(
+    year = 2020L,
+    polity_code = "DEU-1990-2025",
+    species = "Dairy Cattle",
+    cohort = "Adult Female",
+    heads = 1000,
+    diet_quality = "High",
+    milk_yield_kg_day = 20
+  )
+  out_pol <- whep::calculate_manure_emissions(
+    pol_t2,
+    tier = 2,
+    options = list(mms_region = "resolve")
+  )
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_identical(out_pol$method_mms, "gleam_2_0/region_specific")
+
+  pac_only <- dairy_tier2_fixture() |>
+    dplyr::mutate(polity_area_code = 228L)
+  testthat::expect_warning(
+    whep::calculate_manure_emissions(
+      pac_only,
+      tier = 2,
+      options = list(mms_region = "resolve")
+    ),
+    class = "whep_no_region_key"
+  )
+})
