@@ -1,12 +1,6 @@
 # Tests for R/spatialize_levels.R, plus the T12 edits to
 # R/spatialize_compartments.R and R/run_spatialize.R (whep#1000).
 #
-# New functions are exercised through `whep:::` so the file passes whether or
-# not the exports have been rolled into NAMESPACE yet; the two exported ones
-# (`read_level_country_grid()`, `build_allocation_layer()`,
-# `admin_coverage_prototype()`) are also reached through `whep::` where that
-# is the point of the test.
-#
 # NOTHING here reads the network or a `WHEP_*` path: every support and edge
 # table is injected, and the one pin read is stubbed with
 # `local_mocked_bindings()` (the pattern at test_run_spatialize.R:291).
@@ -192,14 +186,14 @@ testthat::test_that("the 2015 snapshot delegates to the unchanged path", {
     .package = "whep"
   )
   testthat::expect_identical(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       grid_vintage = "snapshot_2015",
       geographic_key = "reporting_area"
     ),
     sentinel
   )
   testthat::expect_identical(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 0L,
       grid_vintage = "snapshot_2015",
       geographic_key = "reporting_area"
@@ -210,7 +204,7 @@ testthat::test_that("the 2015 snapshot delegates to the unchanged path", {
 
 testthat::test_that("the 2015 snapshot refuses arguments it would not read", {
   testthat::expect_error(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 0L,
       support = .lv_support(),
       grid_vintage = "snapshot_2015",
@@ -219,7 +213,7 @@ testthat::test_that("the 2015 snapshot refuses arguments it would not read", {
     "not read at"
   )
   testthat::expect_error(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 0L,
       reference_year = 2000L,
       grid_vintage = "snapshot_2015",
@@ -270,7 +264,7 @@ testthat::test_that("the 2015 snapshot refuses arguments it would not read", {
 # rather than repeated in each test that is about something else.
 .lv_epoch_grid <- function(support = .lv_epoch_support(), ...) {
   withCallingHandlers(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 0L,
       support = support,
       grid_vintage = "year_aware",
@@ -287,7 +281,7 @@ testthat::test_that("the 2015 snapshot refuses arguments it would not read", {
 
 testthat::test_that("grid_vintage is validated against a closed vocabulary", {
   testthat::expect_error(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       grid_vintage = "2015",
       geographic_key = "reporting_area"
     ),
@@ -313,7 +307,7 @@ testthat::test_that("the year-aware read reports what it cannot key", {
   # The drop is the reason the denominator has to be taken before it, so the
   # run must be able to see how much land left the ledger.
   testthat::expect_warning(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 0L,
       support = .lv_epoch_support(),
       grid_vintage = "year_aware",
@@ -347,7 +341,7 @@ testthat::test_that("a granted depth does not read grid_vintage", {
   # not ABORT under the shipped default either, which is the snapshot: that
   # would make every depth run fail on a key it never reads.
   testthat::expect_message(
-    grid <- whep:::read_level_country_grid(
+    grid <- whep::read_level_country_grid(
       level = 1L,
       support = .lv_support(),
       containment = .lv_containment(),
@@ -361,7 +355,7 @@ testthat::test_that("a granted depth does not read grid_vintage", {
   # Silent when nothing was supplied: the notice exists for a caller who set
   # the key, not as a line every depth run prints about a key it never read.
   testthat::expect_no_message(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 1L,
       support = .lv_support(),
       containment = .lv_containment(),
@@ -373,7 +367,7 @@ testthat::test_that("a granted depth does not read grid_vintage", {
 
 testthat::test_that("year-aware level 0 refuses a containment edge", {
   testthat::expect_error(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 0L,
       support = .lv_epoch_support(),
       containment = .lv_containment(),
@@ -515,7 +509,7 @@ testthat::test_that("year-aware level 0 refuses overlapping epochs in a cell", {
   overlapping <- ok
   overlapping$start_year[overlapping$area_code == 2L] <- 1850L
   testthat::expect_error(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 0L,
       support = overlapping,
       grid_vintage = "year_aware",
@@ -525,7 +519,7 @@ testthat::test_that("year-aware level 0 refuses overlapping epochs in a cell", {
   )
   # The same two rows on identical intervals are the ordinary case.
   testthat::expect_no_error(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 0L,
       support = ok,
       grid_vintage = "year_aware",
@@ -799,7 +793,7 @@ testthat::test_that(".check_grid_level refuses a non-depth", {
 # --- read_level_country_grid: level 1 ---------------------------------------
 
 testthat::test_that("level 1 keys cells on the unit and the container code", {
-  grid <- whep:::read_level_country_grid(
+  grid <- whep::read_level_country_grid(
     level = 1L,
     support = .lv_support(),
     containment = .lv_containment(),
@@ -850,7 +844,7 @@ testthat::test_that("level 1 reads the support pins when none is passed", {
     .read_subnational_support = function(...) .lv_province_support(),
     .package = "whep"
   )
-  grid <- whep:::read_level_country_grid(
+  grid <- whep::read_level_country_grid(
     level = 1L,
     containment = .lv_containment(),
     geographic_key = "reporting_area"
@@ -867,7 +861,7 @@ testthat::test_that("reference_year snapshots the grid on edge validity", {
     .lv_containment(),
     start_year = c(1952L, 1990L)
   )
-  grid <- whep:::read_level_country_grid(
+  grid <- whep::read_level_country_grid(
     level = 1L,
     support = support,
     containment = containment,
@@ -890,7 +884,7 @@ testthat::test_that("an aggregate container is refused, not folded to 999", {
   )
   testthat::expect_warning(
     testthat::expect_error(
-      whep:::read_level_country_grid(
+      whep::read_level_country_grid(
         level = 1L,
         support = .lv_support(),
         containment = containment,
@@ -905,7 +899,7 @@ testthat::test_that("an aggregate container is refused, not folded to 999", {
 testthat::test_that("a support with no rows for the depth aborts", {
   support <- dplyr::mutate(.lv_support(), polity_code = "USA-1959-2025")
   testthat::expect_error(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 1L,
       support = support,
       containment = .lv_containment(),
@@ -934,7 +928,7 @@ testthat::test_that("a container kept beside its own units is refused", {
     )
   )
   testthat::expect_error(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 1L,
       support = support,
       containment = .lv_containment(),
@@ -980,7 +974,7 @@ testthat::test_that("a within-container share is composed, not read raw", {
     )
   grid <- NULL
   testthat::expect_message(
-    grid <- whep:::read_level_country_grid(
+    grid <- whep::read_level_country_grid(
       level = 1L,
       support = support,
       containment = .lv_containment(),
@@ -1003,7 +997,7 @@ testthat::test_that("a within-container share is composed, not read raw", {
 
 testthat::test_that("the layer takes granted depth and level 0 elsewhere", {
   inputs <- .lv_layer_inputs()
-  out <- .pr_conditions(whep:::build_allocation_layer(
+  out <- .pr_conditions(whep::build_allocation_layer(
     inputs$grid0,
     inputs$grid_deep,
     inputs$granted
@@ -1034,7 +1028,7 @@ testthat::test_that("the layer takes granted depth and level 0 elsewhere", {
 
 testthat::test_that("assertion (a) holds on the named fixture cells", {
   inputs <- .lv_layer_inputs()
-  layer <- .pr_conditions(whep:::build_allocation_layer(
+  layer <- .pr_conditions(whep::build_allocation_layer(
     inputs$grid0,
     inputs$grid_deep,
     inputs$granted
@@ -1071,14 +1065,14 @@ testthat::test_that("assertion (a) aborts on a cell that does not partition", {
     )
   )
   testthat::expect_error(
-    whep:::build_allocation_layer(inputs$grid0, broken, inputs$granted),
+    whep::build_allocation_layer(inputs$grid0, broken, inputs$granted),
     class = "whep_alloc_layer_not_partition"
   )
 })
 
 testthat::test_that("a cell no polity fully claims is reported, not refused", {
   inputs <- .lv_short_layer_inputs()
-  out <- .pr_conditions(whep:::build_allocation_layer(
+  out <- .pr_conditions(whep::build_allocation_layer(
     inputs$grid0,
     inputs$grid_deep,
     inputs$granted
@@ -1111,7 +1105,7 @@ testthat::test_that("a cell short in a later epoch is reported at it", {
   # 1900 and A2's 0.5 from 1975: whole from 1975, and short before and after.
   # Every one of those epochs is a row, and the hectares are that epoch's own.
   inputs <- .lv_short_layer_inputs()
-  out <- .pr_conditions(whep:::build_allocation_layer(
+  out <- .pr_conditions(whep::build_allocation_layer(
     inputs$grid0,
     inputs$grid_deep,
     inputs$granted
@@ -1144,7 +1138,7 @@ testthat::test_that("the shortfall has no hectares without land on the layer", {
   grid0 <- dplyr::select(inputs$grid0, -"land_area_ha")
   deep <- dplyr::select(inputs$grid_deep, -"land_area_ha")
   out <- .pr_conditions(
-    whep:::build_allocation_layer(grid0, deep, inputs$granted)
+    whep::build_allocation_layer(grid0, deep, inputs$granted)
   )
   testthat::expect_true(
     any(grepl("no land column on the layer", out$warnings))
@@ -1163,7 +1157,7 @@ testthat::test_that("a half-filled land column is not silently under-read", {
   # the same statement as its being FILLED, so the gap is said out loud.
   inputs <- .lv_short_layer_inputs()
   deep <- dplyr::select(inputs$grid_deep, -"land_area_ha")
-  out <- .pr_conditions(whep:::build_allocation_layer(
+  out <- .pr_conditions(whep::build_allocation_layer(
     inputs$grid0,
     deep,
     inputs$granted
@@ -1192,7 +1186,7 @@ testthat::test_that("an epoch nobody claims has no hectares, and says so", {
   ) |>
     dplyr::mutate(land_area_ha = 3000)
   out <- .pr_conditions(
-    whep:::build_allocation_layer(
+    whep::build_allocation_layer(
       grid0,
       deep,
       tibble::tibble(area_code = 900L, level = 1L)
@@ -1228,7 +1222,7 @@ testthat::test_that("the unclaimed headline is an area, not hectare-epochs", {
       level = 1L
     )
   out <- .pr_conditions(
-    whep:::build_allocation_layer(
+    whep::build_allocation_layer(
       grid0,
       deep,
       tibble::tibble(area_code = 900L, level = 1L)
@@ -1252,11 +1246,11 @@ testthat::test_that("a cell claimed twice aborts even beside a short cell", {
     )
   )
   testthat::expect_error(
-    whep:::build_allocation_layer(inputs$grid0, over, inputs$granted),
+    whep::build_allocation_layer(inputs$grid0, over, inputs$granted),
     class = "whep_alloc_layer_not_partition"
   )
   testthat::expect_error(
-    whep:::build_allocation_layer(inputs$grid0, over, inputs$granted),
+    whep::build_allocation_layer(inputs$grid0, over, inputs$granted),
     "claimed twice"
   )
 })
@@ -1290,7 +1284,7 @@ testthat::test_that("the unclaimed report is empty when every cell is whole", {
       start_year = rep(c(1850L, 1950L), each = 2L),
       end_year = rep(c(1950L, 2100L), each = 2L)
     )
-  layer <- whep:::build_allocation_layer(
+  layer <- whep::build_allocation_layer(
     grid0,
     deep,
     tibble::tibble(area_code = 900L, level = 1L)
@@ -1300,7 +1294,7 @@ testthat::test_that("the unclaimed report is empty when every cell is whole", {
   testthat::expect_equal(nrow(attr(layer, "ragged_coverage")), 0L)
   # The no-grant path returns `grid0` unexamined, but still carries both
   # diagnostics so a caller never has to test for their presence.
-  none <- whep:::build_allocation_layer(inputs$grid0, inputs$grid_deep, NULL)
+  none <- whep::build_allocation_layer(inputs$grid0, inputs$grid_deep, NULL)
   testthat::expect_equal(nrow(attr(none, "unclaimed_land")), 0L)
   testthat::expect_named(attr(none, "unclaimed_land"), cols)
 })
@@ -1317,7 +1311,7 @@ testthat::test_that("assertion (a) aborts on two shares of one epoch", {
       dplyr::mutate(cell_area_frac = 0.4)
   )
   testthat::expect_error(
-    whep:::build_allocation_layer(inputs$grid0, split, inputs$granted),
+    whep::build_allocation_layer(inputs$grid0, split, inputs$granted),
     class = "whep_alloc_layer_varying_share"
   )
 })
@@ -1342,7 +1336,7 @@ testthat::test_that("a share the sweep cannot read is refused, not skipped", {
     dplyr::mutate(start_year = 1900L, end_year = 2000L)
   granted <- tibble::tibble(area_code = 900L, level = 1L)
   testthat::expect_error(
-    whep:::build_allocation_layer(grid0, twice, granted),
+    whep::build_allocation_layer(grid0, twice, granted),
     class = "whep_alloc_layer_not_partition"
   )
   # The same layer with one earlier row whose share is NA. Nothing about the
@@ -1361,11 +1355,11 @@ testthat::test_that("a share the sweep cannot read is refused, not skipped", {
     twice
   )
   testthat::expect_error(
-    whep:::build_allocation_layer(grid0, masked, granted),
+    whep::build_allocation_layer(grid0, masked, granted),
     class = "whep_alloc_layer_share_not_finite"
   )
   testthat::expect_error(
-    whep:::build_allocation_layer(grid0, masked, granted),
+    whep::build_allocation_layer(grid0, masked, granted),
     "is not finite"
   )
   # `Inf` and `NaN` are refused by the same check, and by name: `Inf` used to
@@ -1377,7 +1371,7 @@ testthat::test_that("a share the sweep cannot read is refused, not skipped", {
       cell_area_frac = dplyr::coalesce(cell_area_frac, value)
     )
     testthat::expect_error(
-      whep:::build_allocation_layer(grid0, bad, granted),
+      whep::build_allocation_layer(grid0, bad, granted),
       class = "whep_alloc_layer_share_not_finite"
     )
   }
@@ -1405,11 +1399,11 @@ testthat::test_that("a negative share cannot cancel an over-claim", {
   # assertion (a) exactly as effectively, just by cancelling rather than by
   # propagating.
   testthat::expect_error(
-    whep:::build_allocation_layer(grid0, deep, granted),
+    whep::build_allocation_layer(grid0, deep, granted),
     class = "whep_alloc_layer_share_not_finite"
   )
   testthat::expect_error(
-    whep:::build_allocation_layer(grid0, deep, granted),
+    whep::build_allocation_layer(grid0, deep, granted),
     "is negative"
   )
 })
@@ -1434,7 +1428,7 @@ testthat::test_that("a share moving between epochs is read per epoch", {
         cell_area_frac = 0.4
       )
   )
-  out <- .pr_conditions(whep:::build_allocation_layer(
+  out <- .pr_conditions(whep::build_allocation_layer(
     inputs$grid0,
     moved,
     inputs$granted
@@ -1466,7 +1460,7 @@ testthat::test_that("a share moving between epochs is read per epoch", {
     )
   )
   testthat::expect_error(
-    whep:::build_allocation_layer(inputs$grid0, over, inputs$granted),
+    whep::build_allocation_layer(inputs$grid0, over, inputs$granted),
     class = "whep_alloc_layer_not_partition"
   )
 })
@@ -1479,7 +1473,7 @@ testthat::test_that("a compartment's repeated intervals are counted once", {
       dplyr::filter(level_polity_code %in% "A-A1-1900-2100", lon == 10.25) |>
       dplyr::mutate(start_year = 1800L, end_year = 1900L)
   )
-  out <- .pr_conditions(whep:::build_allocation_layer(
+  out <- .pr_conditions(whep::build_allocation_layer(
     inputs$grid0,
     repeated,
     inputs$granted
@@ -1517,7 +1511,7 @@ testthat::test_that("assertion (b) reports ragged cells and never fills", {
     )
   )
   out <- .pr_conditions(
-    whep:::build_allocation_layer(grid0, deep, inputs$granted)
+    whep::build_allocation_layer(grid0, deep, inputs$granted)
   )
   layer <- out$value
   testthat::expect_true(any(grepl("ragged", out$warnings)))
@@ -1543,7 +1537,7 @@ testthat::test_that("assertion (b) reports ragged cells and never fills", {
 testthat::test_that("a granted container with no deep rows aborts", {
   inputs <- .lv_layer_inputs()
   testthat::expect_error(
-    whep:::build_allocation_layer(
+    whep::build_allocation_layer(
       inputs$grid0,
       inputs$grid_deep,
       tibble::tibble(area_code = c(900L, 902L), level = c(1L, 1L))
@@ -1554,7 +1548,7 @@ testthat::test_that("a granted container with no deep rows aborts", {
 
 testthat::test_that("no grant returns grid0 with an empty diagnostic", {
   inputs <- .lv_layer_inputs()
-  layer <- whep:::build_allocation_layer(inputs$grid0, inputs$grid_deep, NULL)
+  layer <- whep::build_allocation_layer(inputs$grid0, inputs$grid_deep, NULL)
   testthat::expect_equal(nrow(layer), nrow(inputs$grid0))
   testthat::expect_equal(nrow(attr(layer, "ragged_coverage")), 0L)
 })
@@ -1562,7 +1556,7 @@ testthat::test_that("no grant returns grid0 with an empty diagnostic", {
 testthat::test_that("granted is validated", {
   inputs <- .lv_layer_inputs()
   testthat::expect_error(
-    whep:::build_allocation_layer(
+    whep::build_allocation_layer(
       inputs$grid0,
       inputs$grid_deep,
       tibble::tibble(area_code = 900L, level = 0L)
@@ -1570,7 +1564,7 @@ testthat::test_that("granted is validated", {
     "depth of at least 1"
   )
   testthat::expect_error(
-    whep:::build_allocation_layer(
+    whep::build_allocation_layer(
       inputs$grid0,
       inputs$grid_deep,
       tibble::tibble(area_code = c(900L, 900L), level = c(1L, 1L))
@@ -2125,7 +2119,7 @@ testthat::test_that("admin_coverage.csv is written with a header and no rows", {
   testthat::expect_equal(nrow(back), 0L)
   testthat::expect_identical(
     names(back),
-    names(whep:::admin_coverage_prototype())
+    names(whep::admin_coverage_prototype())
   )
 })
 
@@ -2242,7 +2236,7 @@ testthat::test_that("run_spatialize writes the coverage report at depth", {
   coverage <- utils::read.csv(file.path(tmp_out, "admin_coverage.csv"))
   testthat::expect_identical(
     names(coverage),
-    names(whep:::admin_coverage_prototype())
+    names(whep::admin_coverage_prototype())
   )
   testthat::expect_equal(nrow(coverage), 2L)
   testthat::expect_identical(unique(coverage$area_code), 901L)
@@ -3577,7 +3571,7 @@ testthat::test_that("a succession is not a cell claimed twice", {
   # year-aware level-0 read, so that vintage could not be combined with any
   # granted depth.
   out <- .pr_conditions(
-    whep:::build_allocation_layer(
+    whep::build_allocation_layer(
       .pr_epoch_grid0(),
       .pr_epoch_deep(),
       tibble::tibble(area_code = 900L, level = 1L)
@@ -3606,7 +3600,7 @@ testthat::test_that("a succession is not a cell claimed twice", {
     end_year = dplyr::if_else(area_code == 228L, 2025L, end_year)
   )
   testthat::expect_error(
-    whep:::build_allocation_layer(
+    whep::build_allocation_layer(
       overlapping,
       .pr_epoch_deep(),
       tibble::tibble(area_code = 900L, level = 1L)
@@ -3626,7 +3620,7 @@ testthat::test_that("a cell short in one epoch is reported at that epoch", {
     cell_area_frac = dplyr::if_else(area_code == 228L, 0.5, cell_area_frac)
   )
   early <- .pr_conditions(
-    whep:::build_allocation_layer(
+    whep::build_allocation_layer(
       partial,
       .pr_epoch_deep(),
       tibble::tibble(area_code = 900L, level = 1L)
@@ -3647,7 +3641,7 @@ testthat::test_that("a cell short in one epoch is reported at that epoch", {
   # half claimed and half of that cell's land is claimed by nobody in every
   # one of those years.
   late <- .pr_conditions(
-    whep:::build_allocation_layer(
+    whep::build_allocation_layer(
       dplyr::mutate(
         .pr_epoch_grid0(),
         cell_area_frac = dplyr::if_else(area_code == 185L, 0.5, cell_area_frac)
@@ -3669,7 +3663,7 @@ testthat::test_that("a cell short in one epoch is reported at that epoch", {
     cell_area_frac = dplyr::if_else(lon == 20.25, 0.5, cell_area_frac)
   )
   reported <- .pr_conditions(
-    whep:::build_allocation_layer(
+    whep::build_allocation_layer(
       short,
       .pr_epoch_deep(),
       tibble::tibble(area_code = 900L, level = 1L)
@@ -3730,7 +3724,7 @@ testthat::test_that("a cell short in one epoch is reported at that epoch", {
 
 .pr_ending_out <- function(deep, grid0 = .pr_ending_grid0(), codes = 900L) {
   .pr_conditions(
-    whep:::build_allocation_layer(
+    whep::build_allocation_layer(
       grid0,
       deep,
       tibble::tibble(area_code = codes, level = 1L)
@@ -3993,7 +3987,7 @@ testthat::test_that("units reproducing level 0 every year are not ragged", {
       start_year = rep(c(1850L, 1950L), each = 2L),
       end_year = rep(c(1950L, 2100L), each = 2L)
     )
-  layer <- whep:::build_allocation_layer(
+  layer <- whep::build_allocation_layer(
     grid0,
     deep,
     tibble::tibble(area_code = 900L, level = 1L)
@@ -4020,7 +4014,7 @@ testthat::test_that("a cell's peak epoch is not the container's", {
   ) |>
     dplyr::mutate(start_year = 1950L, end_year = 2000L)
   granted <- tibble::tibble(area_code = 900L, level = 1L)
-  out <- .pr_conditions(whep:::build_allocation_layer(grid0, deep, granted))
+  out <- .pr_conditions(whep::build_allocation_layer(grid0, deep, granted))
   testthat::expect_equal(nrow(attr(out$value, "ragged_coverage")), 0L)
   # And with the two epochs exchanged, which used to give a different answer.
   swapped <- dplyr::mutate(
@@ -4030,7 +4024,7 @@ testthat::test_that("a cell's peak epoch is not the container's", {
   )
   deep_swapped <- dplyr::mutate(deep, start_year = 1900L, end_year = 1950L)
   swap <- .pr_conditions(
-    whep:::build_allocation_layer(swapped, deep_swapped, granted)
+    whep::build_allocation_layer(swapped, deep_swapped, granted)
   )
   testthat::expect_equal(nrow(attr(swap$value, "ragged_coverage")), 0L)
 })
@@ -4050,7 +4044,7 @@ testthat::test_that("a cell a granted depth never reaches is still ragged", {
   ) |>
     dplyr::mutate(start_year = 1900L, end_year = 2000L)
   out <- .pr_conditions(
-    whep:::build_allocation_layer(
+    whep::build_allocation_layer(
       grid0,
       deep,
       tibble::tibble(area_code = 900L, level = 1L)
@@ -4098,7 +4092,7 @@ testthat::test_that("one cell's two granted containers are swept apart", {
   ) |>
     dplyr::mutate(start_year = 1900L, end_year = 2000L)
   out <- .pr_conditions(
-    whep:::build_allocation_layer(
+    whep::build_allocation_layer(
       grid0,
       deep,
       tibble::tibble(area_code = c(900L, 901L), level = 1L)
@@ -4145,7 +4139,7 @@ testthat::test_that("a gap in both sides at once is not ragged", {
       end_year = c(1848L, 2000L)
     )
   out <- .pr_conditions(
-    whep:::build_allocation_layer(
+    whep::build_allocation_layer(
       grid0,
       deep,
       tibble::tibble(area_code = 900L, level = 1L)
@@ -4178,7 +4172,7 @@ testthat::test_that("a unit in a cell level 0 does not give it is ragged", {
   ) |>
     dplyr::mutate(start_year = 1900L, end_year = 2000L)
   out <- .pr_conditions(
-    whep:::build_allocation_layer(
+    whep::build_allocation_layer(
       grid0,
       deep,
       tibble::tibble(area_code = 900L, level = 1L)
@@ -4211,7 +4205,7 @@ testthat::test_that("a container row beside its units is ragged anywhere", {
       end_year = c(2100L, 1950L)
     )
   out <- .pr_conditions(
-    whep:::build_allocation_layer(
+    whep::build_allocation_layer(
       grid0,
       deep,
       tibble::tibble(area_code = 900L, level = 1L)
@@ -4237,7 +4231,7 @@ testthat::test_that("the containment edge cuts the support's interval", {
       start_year
     )
   )
-  grid <- whep:::read_level_country_grid(
+  grid <- whep::read_level_country_grid(
     level = 1L,
     support = .lv_support(),
     containment = edges,
@@ -4272,7 +4266,7 @@ testthat::test_that("an empty intersection yields no compartment", {
       end_year
     )
   )
-  grid <- whep:::read_level_country_grid(
+  grid <- whep::read_level_country_grid(
     level = 1L,
     support = .lv_support(),
     containment = edges,
@@ -4315,7 +4309,7 @@ testthat::test_that("a share outside [0, 1] is refused at every bound", {
       )
   }
   read <- function(frac) {
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 1L,
       support = nested(frac),
       containment = .lv_containment(),
@@ -4682,7 +4676,7 @@ testthat::test_that("the coverage prototype is the resolver's own schema", {
   )
   testthat::expect_type(proto$not_shipped, "logical")
 
-  coverage <- whep:::resolve_admin_shares(.level1_admin_shares())$coverage
+  coverage <- whep::resolve_admin_shares(.level1_admin_shares())$coverage
   tmp <- withr::local_tempdir()
   path <- whep:::.write_admin_coverage(tmp, coverage)
   back <- utils::read.csv(path)
@@ -4724,14 +4718,14 @@ testthat::test_that("an ungranted container's nesting does not abort a run", {
   # Alaska sitting inside the USA in the support refused a Japanese read.
   support <- .lv_two_container_support()
   testthat::expect_error(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 1L,
       support = support,
       geographic_key = "reporting_area"
     ),
     class = "whep_level_support_double_claim"
   )
-  grid <- suppressMessages(whep:::read_level_country_grid(
+  grid <- suppressMessages(whep::read_level_country_grid(
     level = 1L,
     support = support,
     containers = 110L,
@@ -4749,7 +4743,7 @@ testthat::test_that("scoping is not suppressing: a granted clash aborts", {
   # carry its own row beside its unit, the gate must fire exactly as before:
   # `containers` chooses whose clashes are read, never whether they matter.
   testthat::expect_error(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 1L,
       support = .lv_two_container_support(),
       containers = 231L,
@@ -4761,7 +4755,7 @@ testthat::test_that("scoping is not suppressing: a granted clash aborts", {
 
 testthat::test_that("a container with no edge at this depth is refused", {
   testthat::expect_error(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 1L,
       support = .lv_two_container_support(),
       containers = c(110L, 724L),
@@ -4773,7 +4767,7 @@ testthat::test_that("a container with no edge at this depth is refused", {
 
 testthat::test_that("containers is refused at level 0", {
   testthat::expect_error(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 0L,
       containers = 110L,
       geographic_key = "reporting_area"
@@ -4781,7 +4775,7 @@ testthat::test_that("containers is refused at level 0", {
     class = "rlang_error"
   )
   testthat::expect_error(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 1L,
       containers = "110",
       geographic_key = "reporting_area"
@@ -4818,7 +4812,7 @@ testthat::test_that("the double-claim abort counts rows and cells apart", {
       land_area_ha = c(1000, 2000, 2000)
     )
   err <- testthat::expect_error(
-    suppressWarnings(whep:::read_level_country_grid(
+    suppressWarnings(whep::read_level_country_grid(
       level = 1L,
       support = support,
       containers = 110L,
@@ -4849,7 +4843,7 @@ testthat::test_that("the measured rule passes a clash the cell cannot refute", {
       land_area_ha = c(1000, 500)
     )
   testthat::expect_error(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 1L,
       support = support,
       containment = .lv_containment(),
@@ -4858,7 +4852,7 @@ testthat::test_that("the measured rule passes a clash the cell cannot refute", {
     class = "whep_level_support_double_claim"
   )
   testthat::expect_warning(
-    suppressMessages(whep:::read_level_country_grid(
+    suppressMessages(whep::read_level_country_grid(
       level = 1L,
       support = support,
       containment = .lv_containment(),
@@ -4868,7 +4862,7 @@ testthat::test_that("the measured rule passes a clash the cell cannot refute", {
     "does not refute"
   )
   grid <- suppressWarnings(suppressMessages(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 1L,
       support = support,
       containment = .lv_containment(),
@@ -4901,7 +4895,7 @@ testthat::test_that("the measured rule still refuses a proven over-claim", {
       land_area_ha = 3000
     )
   testthat::expect_error(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 1L,
       support = support,
       containment = .lv_containment(),
@@ -4934,7 +4928,7 @@ testthat::test_that("the measured rule needs a cell area to measure against", {
     -"cell_area_ha"
   )
   testthat::expect_error(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 1L,
       support = support,
       containment = .lv_containment(),
@@ -4947,7 +4941,7 @@ testthat::test_that("the measured rule needs a cell area to measure against", {
 
 testthat::test_that("an unknown double_claim rule is refused", {
   testthat::expect_error(
-    whep:::read_level_country_grid(
+    whep::read_level_country_grid(
       level = 1L,
       double_claim = "loose",
       geographic_key = "reporting_area"
