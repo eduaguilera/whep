@@ -87,6 +87,7 @@ testthat::test_that("a missing kilogram column aborts instead of zeroing", {
 # build_gridded_livestock_emissions -------------------------------------------
 
 testthat::test_that("the example fixture matches the documented contract", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::build_gridded_livestock_emissions(example = TRUE)
 
   result |>

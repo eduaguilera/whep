@@ -41,6 +41,7 @@ testthat::test_that("read_critical_n parses an ESRI grid at cell centres", {
 })
 
 testthat::test_that("critical layers carry source land, IMAGE, and integer keys", {
+  testthat::skip_if_not_installed("pointblank")
   tmp <- withr::local_tempdir()
   .critical_n_write_asc(tmp)
   out <- whep::read_critical_n("critical_n_surplus", dir = tmp)
@@ -56,6 +57,7 @@ testthat::test_that("critical layers carry source land, IMAGE, and integer keys"
 })
 
 testthat::test_that("source manifest pins every grid-boundary raster", {
+  testthat::skip_if_not_installed("pointblank")
   manifest <- whep:::.critn_manifest()
   pointblank::expect_col_exists(
     manifest,
@@ -121,6 +123,7 @@ testthat::test_that("selected source rasters fail closed on content drift", {
 })
 
 testthat::test_that("read_critical_n(example = TRUE) returns lon/lat/value", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::read_critical_n(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -131,6 +134,7 @@ testthat::test_that("read_critical_n(example = TRUE) returns lon/lat/value", {
 })
 
 testthat::test_that("read_critical_n(data=) bypasses the file read", {
+  testthat::skip_if_not_installed("pointblank")
   grid <- tibble::tribble(
     ~lon, ~lat, ~value,
     -0.25, 51.75, 84,

@@ -70,6 +70,7 @@ testthat::test_that(".read_hwsd_attributes_local names the missing column", {
 })
 
 testthat::test_that(".read_hwsd_attributes_local reads a complete extract", {
+  testthat::skip_if_not_installed("pointblank")
   dir <- .write_hwsd_extract(withr::local_tempdir())
 
   out <- whep:::.read_hwsd_attributes_local(
@@ -95,6 +96,7 @@ testthat::test_that("read_soil_hydraulic names a missing texture column", {
 # ---- .derive_dominant_soil() -------------------------------------------
 
 testthat::test_that(".derive_dominant_soil picks dominant texture's pH", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep:::.derive_dominant_soil(.hwsd_attr_fixture())
 
   pointblank::expect_col_exists(result, c("mu_global", "t_ph_h2o"))
@@ -115,6 +117,7 @@ testthat::test_that(".derive_dominant_soil picks dominant texture's pH", {
 # crosswalk cannot reach: the block mean is taken over the pixels that do carry
 # a pH, and a cell with none is gap-filled from its neighbours.
 testthat::test_that(".derive_dominant_soil leaves out a unit with no pH", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep:::.derive_dominant_soil(.hwsd_attr_fixture())
 
   testthat::expect_false(2L %in% result$mu_global)
@@ -136,6 +139,7 @@ testthat::test_that(".derive_dominant_soil drops rows with NA texture", {
 # ---- .derive_dominant_texture() / read_soil_hydraulic() ----------------
 
 testthat::test_that(".derive_dominant_texture picks the largest-share class", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep:::.derive_dominant_texture(.hwsd_attr_fixture())
 
   pointblank::expect_col_exists(result, c("mu_global", "t_usda_tex"))
@@ -145,6 +149,7 @@ testthat::test_that(".derive_dominant_texture picks the largest-share class", {
 })
 
 testthat::test_that("read_soil_hydraulic example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::read_soil_hydraulic(example = TRUE)
 
   pointblank::expect_col_exists(
@@ -156,6 +161,7 @@ testthat::test_that("read_soil_hydraulic example fixture is schema-complete", {
 })
 
 testthat::test_that("read_soil_hydraulic maps dominant texture to hydraulics", {
+  testthat::skip_if_not_installed("pointblank")
   testthat::skip_if_not_installed("terra")
   dir <- withr::local_tempdir()
   # Map unit 1 is dominantly texture 13 (sand): sand hydraulics are porosity
@@ -200,6 +206,7 @@ testthat::test_that("read_soil_hydraulic maps dominant texture to hydraulics", {
 # ---- .gapfill_soil() ---------------------------------------------------
 
 testthat::test_that(".gapfill_soil fills a missing cell from a neighbour", {
+  testthat::skip_if_not_installed("pointblank")
   soil_grid <- tibble::tribble(
     ~lon, ~lat, ~soil_ph,
     -0.25, -0.25, 6.0
@@ -306,6 +313,7 @@ testthat::test_that(".gapfill_soil_hydraulic falls back to loam, not pH 7.0", {
 # ---- read_soil_ph() -----------------------------------------------------
 
 testthat::test_that("read_soil_ph example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::read_soil_ph(example = TRUE)
 
   pointblank::expect_col_exists(out, c("lon", "lat", "soil_ph"))
@@ -313,6 +321,7 @@ testthat::test_that("read_soil_ph example fixture is schema-complete", {
 })
 
 testthat::test_that("read_soil_ph aggregates HWSD raster + attributes", {
+  testthat::skip_if_not_installed("pointblank")
   testthat::skip_if_not_installed("terra")
   dir <- withr::local_tempdir()
   readr::write_csv(.hwsd_attr_fixture(), file.path(dir, "hwsd_data.csv"))
@@ -572,6 +581,7 @@ testthat::test_that("read_soil_ph aggregates at the target support", {
 })
 
 testthat::test_that("read_soil_ph reads real local HWSD data (smoke)", {
+  testthat::skip_if_not_installed("pointblank")
   testthat::skip_if_not_installed("terra")
   .skip_unless_hwsd_columns(whep:::.hwsd_ph_columns())
 
@@ -1566,6 +1576,7 @@ testthat::test_that("drainage and texture counts tally the pixels per class", {
 })
 
 testthat::test_that("the readers return the modal class with a stamp", {
+  testthat::skip_if_not_installed("pointblank")
   testthat::skip_if_not_installed("terra")
   dir <- .write_class_hwsd(withr::local_tempdir())
 
@@ -1777,6 +1788,7 @@ testthat::test_that("the pin and the local archive agree for both readers", {
 })
 
 testthat::test_that("the class readers have runnable examples", {
+  testthat::skip_if_not_installed("pointblank")
   drainage <- whep::read_soil_drainage(example = TRUE)
   texture <- whep::read_soil_texture_fao(example = TRUE)
 

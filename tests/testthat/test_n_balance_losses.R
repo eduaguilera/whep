@@ -191,6 +191,7 @@ testthat::test_that("calculate_nh3(method = \"manner_default\") dispatches witho
 })
 
 testthat::test_that("calculate_nh3 example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::calculate_nh3(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -696,6 +697,7 @@ testthat::test_that("calculate_soil_n2o(method = \"ipcc2006\") aborts on an unsu
 })
 
 testthat::test_that("calculate_soil_n2o example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::calculate_soil_n2o(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -1527,6 +1529,7 @@ testthat::test_that("ipcc_fracleach refuses an absent or incomplete moisture reg
 })
 
 testthat::test_that("calculate_n_leaching example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::calculate_n_leaching(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -2534,6 +2537,7 @@ testthat::test_that("calculate_indirect_n2o_nh3 aborts on a missing climate colu
 })
 
 testthat::test_that("calculate_indirect_n2o_nh3 example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::calculate_indirect_n2o_nh3(example = TRUE)
   pointblank::expect_col_exists(
     out,

@@ -641,6 +641,7 @@ testthat::test_that("an unknown methods name aborts with its own name (#621)", {
 })
 
 testthat::test_that("example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_nitrogen_balance(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -649,6 +650,7 @@ testthat::test_that("example fixture is schema-complete", {
 })
 
 testthat::test_that("example fixture carries a positive area_ha keyed to the crop", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_nitrogen_balance(example = TRUE)
   pointblank::expect_col_exists(out, "area_ha")
   # area_ha is explicit physical agricultural support, keyed to the crop.
@@ -657,6 +659,7 @@ testthat::test_that("example fixture carries a positive area_ha keyed to the cro
 })
 
 testthat::test_that("build_nitrogen_balance emits per-crop area_ha on the grid key", {
+  testthat::skip_if_not_installed("pointblank")
   # Explicit agricultural support supplies the physical crop area (1000 ha
   # for item_cbs 2511). It must survive on the grid row so boundary pressure
   # is not computed from harvested-area proxies.
@@ -669,6 +672,7 @@ testthat::test_that("build_nitrogen_balance emits per-crop area_ha on the grid k
 })
 
 testthat::test_that("resolution = \"polity\" sums area_ha per key over cells", {
+  testthat::skip_if_not_installed("pointblank")
   grid <- .nb_run(resolution = "grid")
   polity <- .nb_run(resolution = "polity")
   pointblank::expect_col_exists(polity, "area_ha")
@@ -1099,6 +1103,7 @@ testthat::test_that("the balance names the deposition product it used", {
 # polity_validity threading (whep#727) ----------------------------------------
 
 testthat::test_that("build_nitrogen_balance forwards polity_validity down", {
+  testthat::skip_if_not_installed("pointblank")
   # Prepared before mocking, so the shared fixture is never built under it.
   data <- .nb_data_with_drivers()
   seen <- new.env(parent = emptyenv())
@@ -1133,6 +1138,7 @@ testthat::test_that("the balance keeps every row by default", {
 })
 
 testthat::test_that("the balance example honours polity_validity", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_nitrogen_balance(example = TRUE, polity_validity = "flag")
   pointblank::expect_col_exists(out, "reporting_polity_out_of_span")
 })
@@ -1355,6 +1361,7 @@ testthat::test_that("residue destinies no N coefficient joins are refused", {
 }
 
 testthat::test_that("the regime split conserves the unsplit balance", {
+  testthat::skip_if_not_installed("pointblank")
   unsplit <- .nb_regime_unsplit()
   split <- .nb_regime_yield_split()
   key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
@@ -1833,6 +1840,7 @@ testthat::test_that("fallback-labelled excreta is pooled apart from grazing excr
 })
 
 testthat::test_that("the default balance prices its loss rows with the wet IPCC factors", {
+  testthat::skip_if_not_installed("pointblank")
   out <- .nb_run_methods()
   inputs <- .nb_inputs_with_drivers()
   n_of <- function(type) sum(inputs$n_input_t[inputs$fert_type == type])

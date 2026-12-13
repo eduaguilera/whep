@@ -47,6 +47,7 @@ testthat::test_that("the default category is exceedance", {
 })
 
 testthat::test_that("the extension contract columns exist", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_n_exceedance_extension(.nex_exceedance_fixture())
   pointblank::expect_col_exists(
     out,

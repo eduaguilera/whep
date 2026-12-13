@@ -1581,6 +1581,7 @@ testthat::test_that(".successor_stop_map names the polities walked to", {
 })
 
 testthat::test_that("shipped polities excludes dead rows and ships renames", {
+  testthat::skip_if_not_installed("sf")
   p <- sf::st_drop_geometry(whep::polities)
   testthat::expect_false(any(p$wiki_status %in% c("retired", "superseded")))
   testthat::expect_equal(nrow(p), 1301L)

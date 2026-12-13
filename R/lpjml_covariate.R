@@ -181,7 +181,7 @@ make_lpjml_covariate <- function(
   rlang::check_installed("sf", "to evaluate LPJmL covariates.")
   .lpjml_check_surface(surface, value_col, label)
 
-  surface <- as.data.frame(surface)
+  surface <- tibble::as_tibble(surface)
   surface <- surface[!is.na(surface[[value_col]]) & surface[[value_col]] > 0, ]
   .lpjml_abort_if_empty(surface, label, NULL)
 

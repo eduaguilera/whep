@@ -21,6 +21,7 @@
 }
 
 testthat::test_that(".nb_split_regime conserves every split column", {
+  testthat::skip_if_not_installed("pointblank")
   x <- .regime_rows()
   out <- whep:::.nb_split_regime(
     x,
@@ -349,6 +350,7 @@ testthat::test_that("with supplied shares, residue N follows the yield share, st
 })
 
 testthat::test_that("every split column sums back over water_regime", {
+  testthat::skip_if_not_installed("pointblank")
   out <- .regime_split_tables()
   wide <- .regime_wide()
   value_cols <- setdiff(

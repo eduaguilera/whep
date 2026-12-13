@@ -212,7 +212,7 @@
 #' to see. `share` is COMPUTED per sibling group, not hand-typed, so it is
 #' exact rather than rounded, and the schema is checked, not assumed: see
 #' `tests/testthat/test_helper_level1_grid.R`
-#' (`whep:::ensure_admin_shares()`).
+#' (`whep::ensure_admin_shares()`).
 #'
 #' @return A tibble conforming to `admin_shares_schema()` (R/admin_shares.R).
 #' @noRd

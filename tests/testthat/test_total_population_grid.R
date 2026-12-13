@@ -281,6 +281,7 @@ testthat::test_that("a country present at one snapshot only is renormalised, lou
 }
 
 testthat::test_that("the popc pattern is read from real HYDE-style archives", {
+  testthat::skip_if_not_installed("zip")
   dir <- withr::local_tempdir()
   .tp_write_hyde_zip(dir, 2000L, c(1, 3))
   .tp_write_hyde_zip(dir, 2010L, c(1, 1))
@@ -316,6 +317,7 @@ testthat::test_that("years are required and whole", {
 })
 
 testthat::test_that("build_total_population_grid example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_total_population_grid(example = TRUE)
   pointblank::expect_col_exists(
     out,

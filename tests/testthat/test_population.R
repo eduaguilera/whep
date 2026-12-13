@@ -978,6 +978,7 @@ testthat::test_that("read_population conserves pre-1961 ETH+ERI -> 62 when bucke
 # ---- Native polity_code-only path & parity (Policy 11, whep#1674) -----------
 
 testthat::test_that("read_population runs natively on polity_code with zero area_code and exact parity", {
+  testthat::skip_if_not_installed("pointblank")
   pin_pol <- tibble::tribble(
     ~year, ~polity_code,    ~population,
     2010L, "ESP-1800-2025", 46600,
