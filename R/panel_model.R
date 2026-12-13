@@ -1123,8 +1123,10 @@ impute_whep_panel <- function(
     h_obs <- max(0, fit$coef[["epsilon"]])
   } else {
     diffs <- diff(y_obs) / diff(obs_idx)
-    q_slp <- if (length(diffs) >= 2L) {
-      max(1e-6, stats::var(diff(diffs)) / 6)
+    d2 <- diff(diffs)
+    v_d2 <- if (length(d2) >= 2L) stats::var(d2) else NA_real_
+    q_slp <- if (is.finite(v_d2)) {
+      max(1e-6, v_d2 / 6)
     } else {
       1e-4
     }
