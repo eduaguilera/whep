@@ -695,3 +695,59 @@ test_that(".apply_cap_ledger treats NA caps as uncapped and guards NA feed_quali
   expect_true(is.na(res$cap_remaining[1L]))
   expect_equal(res$cap_remaining[2L], 0)
 })
+
+test_that(".rf_encode_col keeps NA distinct from unmatched non-NA demand values", {
+  enc <- whep:::.rf_encode_col(
+    c("A", "B", NA_character_, "C"),
+    c("B", NA_character_, "A")
+  )
+  expect_identical(enc$a, c(1L, NA_integer_, 2L))
+  expect_identical(enc$d, c(2L, 1L, NA_integer_, 0L))
+
+  lgl_enc <- whep:::.rf_encode_col(c(NA, NA), c("x", NA_character_))
+  expect_identical(lgl_enc$d, c(NA_integer_, NA_integer_))
+  expect_identical(lgl_enc$a, c(1L, NA_integer_))
+})
+
+test_that("priority pool and zoot avail preserve exact avail item metadata", {
+  # Priority-pool allocation of NA-item grass must keep item_cbs_code = NA so
+  # grass_availability recognizes it as pasture grass (not demand's 2514L).
+  d_pool <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "T1", "P1", "cattle", 2514L, "cereals", "high_quality", 60, TRUE
+  )
+  a_pool <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "T1", NA_character_, NA_integer_, "grass", "grass", 60, "national"
+  )
+  ga <- tibble::tribble(
+    ~year, ~territory, ~grass_avail_dm_t,
+    2010L, "T1", 20
+  )
+  out_pool <- whep::redistribute_feed(
+    d_pool,
+    a_pool,
+    options = list(grass_availability = ga)
+  )
+  expect_true(is.na(out_pool$item_cbs_code))
+  expect_equal(out_pool$intake_dm_t, 20)
+
+  # Non-zoot demand matching a zoot_fixed availability item at Level 1 must
+  # keep item_cbs_code and feed_group from avail.
+  d_z <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "T1", "P1", "calves", 2848L, "milk", "high_quality", 10, TRUE
+  )
+  a_z <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "T1", "P1", 2848L, "milk", "zoot_fixed", 10, "provincial"
+  )
+  out_z <- whep::redistribute_feed(d_z, a_z)
+  expect_identical(out_z$item_cbs_code, 2848L)
+  expect_identical(out_z$feed_group, "milk")
+  expect_identical(out_z$feed_quality, "zoot_fixed")
+})
