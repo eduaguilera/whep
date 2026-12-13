@@ -110,9 +110,9 @@ fill_donor_share <- function(
   options = list()
 ) {
   method <- rlang::arg_match(method)
-  val_nm <- .dnr_resolve_col(rlang::enquo(value_col), "value_col")
-  pol_nm <- .dnr_resolve_col(rlang::enquo(polity_col), "polity_col")
-  time_nm <- .dnr_resolve_col(rlang::enquo(time_col), "time_col")
+  val_nm <- .panel_resolve_col(rlang::enquo(value_col), "value_col")
+  pol_nm <- .panel_resolve_col(rlang::enquo(polity_col), "polity_col")
+  time_nm <- .panel_resolve_col(rlang::enquo(time_col), "time_col")
   .dnr_check_bool(include_uncertainty, "include_uncertainty")
 
   opt <- .dnr_parse_options(options, data, method)
@@ -132,12 +132,12 @@ fill_donor_share <- function(
   .dnr_finalize_output(work, filled, val_nm, method, include_uncertainty, opt)
 }
 
-#' Splice historical and modern panel series across an overlap window
+#' Splice historical and modern panel data sources across an overlap window
 #'
 #' @description
 #' Combines an older source (`old_data`) and a newer source (`new_data`) keyed
 #' on `c(.by, time_col)` across a multi-year overlap window using `"ratio"`,
-#' `"difference"`, or `"interp"` splicing. Enforces overlap count and stability
+#' `"interp"`, or `"difference"` splicing. Enforces overlap count and stability
 #' tolerances (`min_overlap`, `max_ratio_cv`, `max_ratio_spread`,
 #' `max_diff_rel_sd`), records explicit seam metadata (`seam_year`,
 #' `seam_jump_log`, `splice_status`, `splice_spread`), keeps anchor-source
@@ -153,7 +153,7 @@ fill_donor_share <- function(
 #' @param .by Optional character vector of grouping columns identifying series
 #'   in both inputs. Default: `"polity_code"`.
 #' @param method Character scalar naming the splicing rule. One of `"ratio"`
-#'   (default), `"difference"`, or `"interp"`.
+#'   (default), `"interp"`, or `"difference"`.
 #' @param include_uncertainty Logical scalar; if `FALSE` (default), omits
 #'   uncertainty columns. If `TRUE`, appends `imputation_status`,
 #'   `value_sd_log`, `value_lower`, and `value_upper`.
@@ -212,20 +212,20 @@ fill_donor_share <- function(
 #'   year = 1961:1965,
 #'   value = c(120, 132, 144, 156, 168)
 #' )
-#' splice_panel_series(old_df, new_df, value, method = "ratio")
-splice_panel_series <- function(
+#' splice_panel_sources(old_df, new_df, value, method = "ratio")
+splice_panel_sources <- function(
   old_data,
   new_data,
   value_col,
   time_col = year,
   .by = "polity_code",
-  method = c("ratio", "difference", "interp"),
+  method = c("ratio", "interp", "difference"),
   include_uncertainty = FALSE,
   options = list()
 ) {
   method <- rlang::arg_match(method)
-  val_nm <- .dnr_resolve_col(rlang::enquo(value_col), "value_col")
-  time_nm <- .dnr_resolve_col(rlang::enquo(time_col), "time_col")
+  val_nm <- .panel_resolve_col(rlang::enquo(value_col), "value_col")
+  time_nm <- .panel_resolve_col(rlang::enquo(time_col), "time_col")
   by_cols <- if (is.null(.by)) character(0) else .by
   .dnr_check_bool(include_uncertainty, "include_uncertainty")
 
@@ -261,7 +261,7 @@ splice_panel_series <- function(
       include_uncertainty,
       opt
     )
-    return(tibble::as_tibble(out_dt))
+    return(.panel_as_tibble(out_dt))
   }
 
   grp_id <- data.table::rleidv(merged, cols = by_cols)
@@ -279,7 +279,7 @@ splice_panel_series <- function(
 
   out_dt <- data.table::rbindlist(res_list)
   data.table::setorderv(out_dt, keys)
-  tibble::as_tibble(out_dt)
+  .panel_as_tibble(out_dt)
 }
 
 # Shared helpers ---------------------------------------------------------------
@@ -294,79 +294,9 @@ splice_panel_series <- function(
   )
 }
 
-.dnr_resolve_col <- function(quo, arg_name) {
-  if (rlang::quo_is_missing(quo) || rlang::quo_is_null(quo)) {
-    cli::cli_abort("{.arg {arg_name}} must be a column name.")
-  }
-  rlang::as_name(quo)
-}
-
 .dnr_check_bool <- function(x, arg_name) {
   if (!rlang::is_bool(x)) {
     cli::cli_abort("{.arg {arg_name}} must be a single `TRUE` or `FALSE`.")
-  }
-  invisible(TRUE)
-}
-
-.dnr_check_pos_num <- function(x, arg_name) {
-  if (!is.numeric(x) || length(x) != 1L || !is.finite(x) || x <= 0) {
-    cli::cli_abort("{.arg {arg_name}} must be a single positive finite number.")
-  }
-  invisible(TRUE)
-}
-
-.dnr_check_prob <- function(x, arg_name) {
-  if (!is.numeric(x) || length(x) != 1L || !is.finite(x) || x <= 0 || x >= 1) {
-    cli::cli_abort("{.arg {arg_name}} must be a single finite number in (0,1).")
-  }
-  invisible(TRUE)
-}
-
-.dnr_check_named_list <- function(options, valid_names) {
-  if (!is.list(options)) {
-    cli::cli_abort("{.arg options} must be a named list.")
-  }
-  if (length(options) == 0L) {
-    return(invisible(TRUE))
-  }
-  nms <- names(options)
-  if (is.null(nms) || any(!nzchar(nms))) {
-    cli::cli_abort("All entries in {.arg options} must be named.")
-  }
-  unknown <- setdiff(nms, valid_names)
-  if (length(unknown) > 0L) {
-    cli::cli_abort("Unknown {.arg options} entr{?y/ies}: {.field {unknown}}.")
-  }
-  invisible(TRUE)
-}
-
-.dnr_check_reliability <- function(rel, arg_name) {
-  if (is.null(rel)) {
-    return(invisible(TRUE))
-  }
-  if (
-    !is.data.frame(rel) ||
-      !all(c("flag", "obs_sd_log") %in% names(rel))
-  ) {
-    cli::cli_abort(
-      "{.arg {arg_name}} must be a data frame with {.field flag} and {.field obs_sd_log}."
-    )
-  }
-  invisible(TRUE)
-}
-
-.dnr_check_opt_col <- function(col, data, opt_name, numeric_only = FALSE) {
-  if (is.null(col)) {
-    return(invisible(TRUE))
-  }
-  if (!rlang::is_string(col) || !rlang::has_name(data, col)) {
-    cli::cli_abort("{.arg options${opt_name}} must name a column in data.")
-  }
-  if (numeric_only && nrow(data) > 0L) {
-    v <- data[[col]]
-    if (!is.numeric(v) && !all(is.na(v))) {
-      cli::cli_abort("Column {.field {col}} must be numeric.")
-    }
   }
   invisible(TRUE)
 }
@@ -395,14 +325,6 @@ splice_panel_series <- function(
   rep(default_sd, n)
 }
 
-.dnr_composite_key <- function(df, cols) {
-  if (length(cols) == 0L) {
-    return(rep("", nrow(df)))
-  }
-  parts <- purrr::map(cols, \(nm) as.character(df[[nm]]))
-  do.call(paste, c(parts, list(sep = "\r")))
-}
-
 # Donor imputation option parsing & validation ---------------------------------
 
 .dnr_parse_options <- function(options, data, method) {
@@ -426,10 +348,7 @@ splice_panel_series <- function(
     polity_regions = NULL,
     level = 0.90
   )
-  .dnr_check_named_list(options, names(defaults))
-  if (length(options) > 0L) {
-    defaults <- utils::modifyList(defaults, options, keep.null = TRUE)
-  }
+  defaults <- .panel_merge_options(options, defaults)
 
   defaults$mode <- rlang::arg_match0(
     defaults$mode,
@@ -515,9 +434,20 @@ splice_panel_series <- function(
       "{.arg options$max_donor_share} must be a finite number in (0, 1]."
     )
   }
-  .dnr_check_pos_num(opt$default_sd, "options$default_sd")
-  .dnr_check_prob(opt$level, "options$level")
-  .dnr_check_reliability(opt$reliability, "options$reliability")
+  .panel_check_scalar_num(
+    opt$default_sd,
+    "options$default_sd",
+    low = 0,
+    open = TRUE
+  )
+  .panel_check_scalar_num(
+    opt$level,
+    "options$level",
+    low = 0,
+    high = 1,
+    open = TRUE
+  )
+  .panel_check_reliability(opt$reliability)
   if (!is.null(opt$polity_regions)) {
     req <- c("polity_code", "region_un_sub", "region", "continent")
     if (
@@ -536,19 +466,19 @@ splice_panel_series <- function(
   if (!is.data.frame(data)) {
     cli::cli_abort("{.arg data} must be a data frame or tibble.")
   }
-  .dnr_check_opt_col(opt$item_col, data, "item_col")
-  .dnr_check_opt_col(opt$item_group_col, data, "item_group_col")
-  .dnr_check_opt_col(opt$weight_col, data, "weight_col", numeric_only = TRUE)
-  .dnr_check_opt_col(
+  .panel_check_opt_col(opt$item_col, data, "item_col")
+  .panel_check_opt_col(opt$item_group_col, data, "item_group_col")
+  .panel_check_opt_col(opt$weight_col, data, "weight_col", numeric_only = TRUE)
+  .panel_check_opt_col(
     opt$denominator_col,
     data,
     "denominator_col",
     numeric_only = TRUE
   )
-  .dnr_check_opt_col(opt$sd_col, data, "sd_col", numeric_only = TRUE)
-  .dnr_check_opt_col(opt$flag_col, data, "flag_col")
-  .dnr_check_opt_col(opt$weak_obs_col, data, "weak_obs_col")
-  .dnr_check_opt_col(opt$status_col, data, "status_col")
+  .panel_check_opt_col(opt$sd_col, data, "sd_col", numeric_only = TRUE)
+  .panel_check_opt_col(opt$flag_col, data, "flag_col")
+  .panel_check_opt_col(opt$weak_obs_col, data, "weak_obs_col")
+  .panel_check_opt_col(opt$status_col, data, "status_col")
   if (!is.null(opt$.by)) {
     if (
       !rlang::is_character(opt$.by) || any(is.na(opt$.by) | !nzchar(opt$.by))
@@ -618,7 +548,7 @@ splice_panel_series <- function(
     cli::cli_abort("Column {.field {pol_nm}} must be character.")
   }
   key_cols <- unique(c(pol_nm, opt$item_col, opt$.by, time_nm))
-  keys <- .dnr_composite_key(data, key_cols)
+  keys <- .panel_make_key(data, key_cols)
   if (anyDuplicated(keys) > 0L) {
     cli::cli_abort("Duplicate {.field {key_cols}} keys found in {.arg data}.")
   }
@@ -630,7 +560,7 @@ splice_panel_series <- function(
 .dnr_prepare_work <- function(data, val_nm, pol_nm, time_nm, opt, method) {
   sort_cols <- unique(c(pol_nm, opt$item_col, opt$.by, time_nm))
   sorted <- dplyr::arrange(
-    tibble::as_tibble(data),
+    .panel_as_tibble(data),
     dplyr::across(dplyr::all_of(sort_cols))
   )
   n <- nrow(sorted)
@@ -646,7 +576,7 @@ splice_panel_series <- function(
   by_vec <- if (is.null(opt$.by) || length(opt$.by) == 0L) {
     rep("..all..", n)
   } else {
-    .dnr_composite_key(sorted, opt$.by)
+    .panel_make_key(sorted, opt$.by)
   }
 
   val_vec <- as.numeric(sorted[[val_nm]])
@@ -1336,7 +1266,7 @@ splice_panel_series <- function(
 }
 
 .dnr_empty_output <- function(data, include_uncertainty) {
-  out <- tibble::as_tibble(data)
+  out <- .panel_as_tibble(data)
   out[["donor_level"]] <- character(0)
   out[["n_donors"]] <- integer(0)
   out[["donor_max_share"]] <- numeric(0)
@@ -1370,10 +1300,7 @@ splice_panel_series <- function(
     reliability = NULL,
     level = 0.90
   )
-  .dnr_check_named_list(options, names(defaults))
-  if (length(options) > 0L) {
-    defaults <- utils::modifyList(defaults, options, keep.null = TRUE)
-  }
+  defaults <- .panel_merge_options(options, defaults)
 
   defaults$ratio_estimator <- rlang::arg_match0(
     defaults$ratio_estimator,
@@ -1438,8 +1365,18 @@ splice_panel_series <- function(
       )
     }
   }
-  .dnr_check_pos_num(opt$max_ratio_cv, "options$max_ratio_cv")
-  .dnr_check_pos_num(opt$max_diff_rel_sd, "options$max_diff_rel_sd")
+  .panel_check_scalar_num(
+    opt$max_ratio_cv,
+    "options$max_ratio_cv",
+    low = 0,
+    open = TRUE
+  )
+  .panel_check_scalar_num(
+    opt$max_diff_rel_sd,
+    "options$max_diff_rel_sd",
+    low = 0,
+    open = TRUE
+  )
   mrs <- opt$max_ratio_spread
   if (!is.numeric(mrs) || length(mrs) != 1L || is.na(mrs) || mrs < 1) {
     cli::cli_abort("{.arg options$max_ratio_spread} must be a number >= 1.")
@@ -1456,8 +1393,14 @@ splice_panel_series <- function(
       "{.arg options$ratio_bounds} must be `c(min, max)` with `0 <= min < max`."
     )
   }
-  .dnr_check_prob(opt$level, "options$level")
-  .dnr_check_reliability(opt$reliability, "options$reliability")
+  .panel_check_scalar_num(
+    opt$level,
+    "options$level",
+    low = 0,
+    high = 1,
+    open = TRUE
+  )
+  .panel_check_reliability(opt$reliability)
   invisible(TRUE)
 }
 
@@ -1469,14 +1412,6 @@ splice_panel_series <- function(
   by_cols,
   opt
 ) {
-  if (length(by_cols) > 0L) {
-    if (
-      !rlang::is_character(by_cols) ||
-        any(is.na(by_cols) | !nzchar(by_cols))
-    ) {
-      cli::cli_abort("{.arg .by} must be `NULL` or a character vector.")
-    }
-  }
   .spl_validate_one_table(old_data, val_nm, time_nm, by_cols, "old_data", opt)
   .spl_validate_one_table(new_data, val_nm, time_nm, by_cols, "new_data", opt)
   if (
@@ -1501,16 +1436,7 @@ splice_panel_series <- function(
 }
 
 .spl_validate_one_table <- function(df, val_nm, time_nm, by_cols, arg_nm, opt) {
-  if (!is.data.frame(df)) {
-    cli::cli_abort("{.arg {arg_nm}} must be a data frame or tibble.")
-  }
-  req <- unique(c(by_cols, time_nm, val_nm))
-  miss <- setdiff(req, names(df))
-  if (length(miss) > 0L) {
-    cli::cli_abort(
-      "{cli::qty(length(miss))}Column{?s} {.field {miss}} not found in {.arg {arg_nm}}."
-    )
-  }
+  .panel_validate_keys(df, val_nm, time_nm, by_cols, arg_name = arg_nm)
   if (!is.null(opt$sd_col) && !rlang::is_string(opt$sd_col)) {
     cli::cli_abort("{.arg options$sd_col} must be a single column name.")
   }
@@ -1528,34 +1454,6 @@ splice_panel_series <- function(
   if (!is.null(opt$flag_col) && !rlang::is_string(opt$flag_col)) {
     cli::cli_abort("{.arg options$flag_col} must be a single column name.")
   }
-  if (nrow(df) == 0L) {
-    return(invisible(TRUE))
-  }
-  v <- df[[val_nm]]
-  if (!is.numeric(v) && !all(is.na(v))) {
-    cli::cli_abort(
-      "Column {.field {val_nm}} in {.arg {arg_nm}} must be numeric."
-    )
-  }
-  if (any(is.infinite(v) | is.nan(v))) {
-    cli::cli_abort(
-      "Column {.field {val_nm}} in {.arg {arg_nm}} must not contain Inf or NaN."
-    )
-  }
-  t_vec <- df[[time_nm]]
-  if (
-    !is.numeric(t_vec) || any(!is.finite(t_vec)) || any(t_vec != floor(t_vec))
-  ) {
-    cli::cli_abort(
-      "Column {.field {time_nm}} in {.arg {arg_nm}} must be finite integer numeric."
-    )
-  }
-  keys <- .dnr_composite_key(df, c(by_cols, time_nm))
-  if (anyDuplicated(keys) > 0L) {
-    cli::cli_abort(
-      "Duplicate {.field {c(by_cols, time_nm)}} keys found in {.arg {arg_nm}}."
-    )
-  }
   invisible(TRUE)
 }
 
@@ -1568,36 +1466,38 @@ splice_panel_series <- function(
   opt
 ) {
   keys <- c(by_cols, time_nm)
+  old_tbl <- .panel_as_tibble(old_data)
+  new_tbl <- .panel_as_tibble(new_data)
   old_sd <- .dnr_resolve_obs_sd(
-    old_data,
+    old_tbl,
     opt$sd_col,
     opt$flag_col,
     opt$reliability,
     0
   )
   new_sd <- .dnr_resolve_obs_sd(
-    new_data,
+    new_tbl,
     opt$sd_col,
     opt$flag_col,
     opt$reliability,
     0
   )
 
-  old_dt <- data.table::as.data.table(as.list(old_data)[keys])
+  old_dt <- data.table::as.data.table(as.list(old_tbl)[keys])
   data.table::set(old_dt, j = time_nm, value = as.integer(old_dt[[time_nm]]))
   data.table::set(
     old_dt,
     j = "..val_old",
-    value = as.numeric(old_data[[val_nm]])
+    value = as.numeric(old_tbl[[val_nm]])
   )
   data.table::set(old_dt, j = "..sd_old", value = old_sd)
 
-  new_dt <- data.table::as.data.table(as.list(new_data)[keys])
+  new_dt <- data.table::as.data.table(as.list(new_tbl)[keys])
   data.table::set(new_dt, j = time_nm, value = as.integer(new_dt[[time_nm]]))
   data.table::set(
     new_dt,
     j = "..val_new",
-    value = as.numeric(new_data[[val_nm]])
+    value = as.numeric(new_tbl[[val_nm]])
   )
   data.table::set(new_dt, j = "..sd_new", value = new_sd)
 
@@ -2080,7 +1980,7 @@ splice_panel_series <- function(
   include_uncertainty
 ) {
   keys <- c(by_cols, time_nm)
-  out <- tibble::as_tibble(proto)[0L, keys, drop = FALSE]
+  out <- .panel_as_tibble(proto)[0L, keys, drop = FALSE]
   out[[val_nm]] <- numeric(0)
   out[["value_old"]] <- numeric(0)
   out[["value_new"]] <- numeric(0)

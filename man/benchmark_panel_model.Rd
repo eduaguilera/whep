@@ -27,8 +27,9 @@ individual time series (for example \code{c("polity_code", "item_code")}).
 Default: \code{NULL}.}
 
 \item{methods}{Character vector of imputation methods to compare. Each entry
-must be one of \code{"ssm_peer"}, \code{"ssm_local"}, \code{"ssm_proxy"}, \code{"interp_log"},
-\code{"interp_linear"}, or \code{"carry_last"}. Default:
+must be one of \code{"ssm_peer"}, \code{"ssm_local"}, \code{"ssm_proxy"}, \code{"kalman_llt"},
+\code{"monotone_cubic"}, \code{"donor_share"}, \code{"interp_log"}, \code{"interp_linear"},
+\code{"carry_last"}, or \code{"leave_open"}. Default:
 \code{c("ssm_local", "interp_log", "carry_last")}.}
 
 \item{options}{Named list of benchmark options. Recognised entries:

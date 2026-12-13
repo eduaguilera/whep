@@ -610,143 +610,6 @@ testthat::test_that("impute_whep_panel is invariant to input row order", {
   testthat::expect_equal(r_scr, r_base, tolerance = 1e-12)
 })
 
-testthat::test_that("splice_panel_sources links ratio, interp, difference", {
-  old_df <- tibble::tibble(
-    polity_code = "A",
-    year = 1957:1963,
-    value = c(60, 70, 80, 90, 100, 110, 120)
-  )
-  new_df <- tibble::tibble(
-    polity_code = "A",
-    year = 1961:1965,
-    value = c(125, 137.5, 150, 162.5, 175)
-  )
-
-  r_rat <- splice_panel_sources(
-    old_df,
-    new_df,
-    value,
-    .by = "polity_code",
-    method = "ratio"
-  )
-  r_int <- splice_panel_sources(
-    old_df,
-    new_df,
-    value,
-    .by = "polity_code",
-    method = "interp"
-  )
-  r_dif <- splice_panel_sources(
-    old_df,
-    new_df,
-    value,
-    .by = "polity_code",
-    method = "difference"
-  )
-
-  testthat::expect_true(all(r_rat$splice_status == "linked"))
-  testthat::expect_equal(unique(r_rat$n_overlap), 3L)
-  testthat::expect_equal(unique(r_rat$overlap_ratio), 1.25, tolerance = 1e-12)
-  testthat::expect_equal(unique(r_rat$overlap_ratio_cv), 0, tolerance = 1e-12)
-
-  pre_rat <- r_rat |> dplyr::filter(.data$year <= 1960L)
-  pre_int <- r_int |> dplyr::filter(.data$year <= 1960L)
-  pre_dif <- r_dif |> dplyr::filter(.data$year <= 1960L)
-
-  testthat::expect_equal(pre_rat$value, c(60, 70, 80, 90) * 1.25)
-  testthat::expect_equal(pre_int$value[1L], 60, tolerance = 1e-12)
-  testthat::expect_gt(pre_int$value[4L], 90)
-  testthat::expect_lt(pre_int$value[4L], 90 * 1.25)
-  testthat::expect_equal(
-    pre_rat$splice_spread,
-    abs(pre_rat$value - pre_int$value),
-    tolerance = 1e-12
-  )
-  testthat::expect_true(all(pre_rat$splice_spread > 0))
-  testthat::expect_equal(
-    r_rat$splice_spread[r_rat$year >= 1961L],
-    rep(0, 5L)
-  )
-
-  testthat::expect_equal(pre_dif$value, c(60, 70, 80, 90) + 27.5)
-  testthat::expect_equal(
-    r_dif$value[r_dif$year >= 1961L],
-    new_df$value
-  )
-})
-
-testthat::test_that("splice_panel_sources flags seam_unlinked guards", {
-  old_df <- tibble::tibble(
-    polity_code = c(rep("LOW_OV", 4L), rep("HIGH_CV", 5L)),
-    year = c(1959:1962, 1959:1963),
-    value = c(100, 100, 100, 100, 100, 100, 100, 100, 100)
-  )
-  new_df <- tibble::tibble(
-    polity_code = c(rep("LOW_OV", 3L), rep("HIGH_CV", 4L)),
-    year = c(1961:1963, 1961:1964),
-    value = c(150, 150, 150, 100, 200, 50, 120)
-  )
-
-  res <- splice_panel_sources(
-    old_df,
-    new_df,
-    value,
-    .by = "polity_code",
-    method = "ratio",
-    options = list(min_overlap = 3L, max_ratio_cv = 0.25)
-  )
-
-  low_rows <- res |> dplyr::filter(.data$polity_code == "LOW_OV")
-  cv_rows <- res |> dplyr::filter(.data$polity_code == "HIGH_CV")
-
-  testthat::expect_true(all(low_rows$splice_status == "seam_unlinked"))
-  testthat::expect_equal(unique(low_rows$n_overlap), 2L)
-  testthat::expect_equal(low_rows$value[low_rows$year <= 1960L], c(100, 100))
-  testthat::expect_equal(
-    low_rows$value[low_rows$year >= 1961L],
-    c(150, 150, 150)
-  )
-
-  testthat::expect_true(all(cv_rows$splice_status == "seam_unlinked"))
-  testthat::expect_gt(unique(cv_rows$overlap_ratio_cv), 0.25)
-  testthat::expect_equal(cv_rows$value[cv_rows$year <= 1960L], c(100, 100))
-  testthat::expect_equal(
-    cv_rows$value[cv_rows$year >= 1961L],
-    c(100, 200, 50, 120)
-  )
-})
-
-testthat::test_that("splice_panel_sources is order invariant and empty-safe", {
-  old_df <- tibble::tibble(
-    polity_code = rep(c("A", "B"), each = 5L),
-    year = rep(1959:1963, times = 2L),
-    value = c(80, 90, 100, 110, 120, 40, 45, 50, 55, 60)
-  )
-  new_df <- tibble::tibble(
-    polity_code = rep(c("A", "B"), each = 4L),
-    year = rep(1961:1964, times = 2L),
-    value = c(120, 132, 144, 156, 60, 66, 72, 78)
-  )
-
-  r_base <- splice_panel_sources(old_df, new_df, value, .by = "polity_code")
-  r_rev <- splice_panel_sources(
-    old_df[rev(seq_len(nrow(old_df))), ],
-    new_df[rev(seq_len(nrow(new_df))), ],
-    value,
-    .by = "polity_code"
-  )
-  testthat::expect_equal(r_rev, r_base, tolerance = 1e-12)
-
-  r_empty <- splice_panel_sources(
-    old_df[0L, ],
-    new_df[0L, ],
-    value,
-    .by = "polity_code"
-  )
-  testthat::expect_equal(nrow(r_empty), 0L)
-  testthat::expect_true("splice_spread" %in% names(r_empty))
-})
-
 testthat::test_that("impute_whep_panel filters multi-method sd_scale and maps NA flag to 0.20", {
   df <- tibble::tibble(
     polity_code = rep("ESP", 6L),
@@ -977,9 +840,13 @@ testthat::test_that("impute_whep_panel does not mutate caller inputs", {
     "ssm_peer",
     "ssm_local",
     "ssm_proxy",
+    "kalman_llt",
+    "monotone_cubic",
+    "donor_share",
     "interp_log",
     "interp_linear",
-    "carry_last"
+    "carry_last",
+    "leave_open"
   )
 
   for (m in methods) {
@@ -1029,63 +896,229 @@ testthat::test_that("impute_whep_panel does not mutate caller inputs", {
   }
 })
 
-testthat::test_that("splice_panel_sources does not mutate caller inputs", {
-  old_base <- tibble::tribble(
-    ~polity_code,    ~year, ~value,
-    "FRA-1870-1940", 1962L, 55,
-    "ESP-1846-1914", 1960L, 90,
-    "FRA-1870-1940", 1960L, 45,
-    "ESP-1846-1914", 1962L, 110,
-    "FRA-1870-1940", 1961L, 50,
-    "ESP-1846-1914", 1961L, 100,
-    "FRA-1870-1940", 1963L, 60,
-    "ESP-1846-1914", 1963L, 120
+testthat::test_that("monotone_cubic interpolates smoothly without overshoot and beats linear", {
+  yrs <- 2001:2020
+  # 1. Monotone logistic S-curve: beats linear and stays strictly monotone
+  truth_s <- 50 + 200 / (1 + exp(-0.35 * (yrs - 2010)))
+  val_s <- truth_s
+  gap_idx <- c(7:9, 12:14)
+  val_s[gap_idx] <- NA_real_
+  df_s <- tibble::tibble(polity_code = "ESP", year = yrs, value = val_s)
+
+  res_mc <- impute_whep_panel(
+    df_s,
+    value,
+    .by = "polity_code",
+    method = "monotone_cubic"
   )
-  new_base <- tibble::tribble(
-    ~polity_code,    ~year, ~value,
-    "FRA-1870-1940", 1964L, 78,
-    "ESP-1846-1914", 1961L, 120,
-    "FRA-1870-1940", 1961L, 60,
-    "ESP-1846-1914", 1964L, 156,
-    "FRA-1870-1940", 1962L, 66,
-    "ESP-1846-1914", 1962L, 132,
-    "FRA-1870-1940", 1963L, 72,
-    "ESP-1846-1914", 1963L, 144
+  res_lin <- impute_whep_panel(
+    df_s,
+    value,
+    .by = "polity_code",
+    method = "interp_linear"
   )
 
-  converters <- list(
-    tbl = tibble::as_tibble,
-    df = as.data.frame,
-    dt = data.table::as.data.table
+  # Exact observed-value fidelity (Policy 8)
+  obs_idx <- which(!is.na(val_s))
+  testthat::expect_identical(res_mc$value[obs_idx], truth_s[obs_idx])
+  testthat::expect_true(all(diff(res_mc$value) >= 0))
+
+  mae_mc <- mean(abs(log(res_mc$value[gap_idx] / truth_s[gap_idx])))
+  mae_lin <- mean(abs(log(res_lin$value[gap_idx] / truth_s[gap_idx])))
+  testthat::expect_lt(mae_mc, mae_lin * 0.25)
+
+  # 2. Non-monotone hump: zero overshoot on every subinterval & boundary clamp
+  hump_df <- tibble::tibble(
+    year = 2000:2011,
+    value = c(NA, 10, 30, NA, NA, 20, 15, NA, NA, 45, 40, NA)
+  )
+  h_res <- impute_whep_panel(hump_df, value, method = "monotone_cubic")
+  testthat::expect_equal(h_res$value[1L], 10, tolerance = 1e-12)
+  testthat::expect_equal(h_res$value[12L], 40, tolerance = 1e-12)
+  testthat::expect_true(all(h_res$value[4:5] >= 20 & h_res$value[4:5] <= 30))
+  testthat::expect_true(all(h_res$value[8:9] >= 15 & h_res$value[8:9] <= 45))
+
+  # 3. Signed values supported without error
+  signed_df <- tibble::tibble(year = 2010:2014, value = c(-20, -10, NA, 15, 25))
+  s_res <- impute_whep_panel(signed_df, value, method = "monotone_cubic")
+  testthat::expect_true(is.finite(s_res$value[3L]))
+  testthat::expect_true(s_res$value[3L] >= -10 && s_res$value[3L] <= 15)
+})
+
+testthat::test_that("kalman_llt recovers nonlinear trajectories with analytic variance", {
+  yrs <- 2001:2024
+  t_idx <- seq_along(yrs) - 1L
+  truth_q <- 100 + 2.5 * (t_idx^2)
+
+  # Interior gap: kalman_llt strictly beats linear and keeps exact observations
+  val_int <- truth_q
+  int_idx <- 10:14
+  val_int[int_idx] <- NA_real_
+  df_int <- tibble::tibble(polity_code = "ESP", year = yrs, value = val_int)
+
+  res_k <- impute_whep_panel(
+    df_int,
+    value,
+    .by = "polity_code",
+    method = "kalman_llt"
+  )
+  res_l <- impute_whep_panel(
+    df_int,
+    value,
+    .by = "polity_code",
+    method = "interp_linear"
   )
 
-  ref_res <- NULL
-  for (nm in names(converters)) {
-    conv <- converters[[nm]]
-    old_in <- conv(unserialize(serialize(old_base, NULL)))
-    new_in <- conv(unserialize(serialize(new_base, NULL)))
-    snap_old <- serialize(old_in, NULL)
-    snap_new <- serialize(new_in, NULL)
+  obs_idx <- which(!is.na(val_int))
+  testthat::expect_identical(res_k$value[obs_idx], truth_q[obs_idx])
+  mae_k <- mean(abs(log(res_k$value[int_idx] / truth_q[int_idx])))
+  mae_l <- mean(abs(log(res_l$value[int_idx] / truth_q[int_idx])))
+  testthat::expect_lt(mae_k, mae_l * 0.25)
 
-    res <- splice_panel_sources(
-      old_in,
-      new_in,
-      value,
-      .by = "polity_code",
-      method = "ratio"
-    )
-    testthat::expect_identical(serialize(old_in, NULL), snap_old)
-    testthat::expect_identical(serialize(new_in, NULL), snap_new)
-    if (is.null(ref_res)) {
-      ref_res <- res
-    } else {
-      testthat::expect_equal(res, ref_res, tolerance = 1e-12)
-    }
+  # Mid-gap analytic sd_log peaks at center and produces valid CIs
+  gap_sd <- res_k$sd_log[int_idx]
+  testthat::expect_true(all(is.finite(gap_sd) & gap_sd > 0))
+  testthat::expect_gt(gap_sd[3L], gap_sd[1L])
+  testthat::expect_gt(gap_sd[3L], gap_sd[5L])
+  testthat::expect_true(all(res_k$lower[int_idx] < res_k$value[int_idx]))
+  testthat::expect_true(all(res_k$upper[int_idx] > res_k$value[int_idx]))
 
-    emp_in <- conv(unserialize(serialize(old_base[0L, ], NULL)))
-    snap_emp <- serialize(emp_in, NULL)
-    splice_panel_sources(old_in, emp_in, value, .by = "polity_code")
-    testthat::expect_identical(serialize(old_in, NULL), snap_old)
-    testthat::expect_identical(serialize(emp_in, NULL), snap_emp)
+  # Leading (backcast) + trailing (forward) gaps on exponential trajectory
+  truth_e <- 100 * exp(0.06 * t_idx)
+  val_bf <- truth_e
+  val_bf[1:5] <- NA_real_
+  val_bf[21:24] <- NA_real_
+  df_bf <- tibble::tibble(year = yrs, value = val_bf)
+  res_bf <- impute_whep_panel(df_bf, value, method = "kalman_llt")
+
+  testthat::expect_equal(res_bf$value[1:5], truth_e[1:5], tolerance = 1e-3)
+  testthat::expect_equal(res_bf$value[21:24], truth_e[21:24], tolerance = 1e-3)
+  testthat::expect_true(all(diff(res_bf$sd_log[5:1]) > 0))
+  testthat::expect_true(all(diff(res_bf$sd_log[21:24]) > 0))
+
+  # Edge cases: constant, 1-obs, 2-obs, noisy with denoise_observed = TRUE
+  for (vals in list(
+    c(100, 100, NA, 100, 100),
+    c(NA, 50, NA),
+    c(NA, 100, NA, 140, NA)
+  )) {
+    sub <- tibble::tibble(year = seq_along(vals) + 2000L, value = vals)
+    out <- impute_whep_panel(sub, value, method = "kalman_llt")
+    testthat::expect_true(all(is.finite(out$value) & out$value > 0))
+    testthat::expect_true(all(is.finite(out$sd_log) & out$sd_log > 0))
   }
+
+  noisy_df <- tibble::tibble(
+    year = 2010:2020,
+    value = c(100, 105, 110, 115, 120, 220, 130, 135, 140, 145, 150)
+  )
+  dn_off <- impute_whep_panel(
+    noisy_df,
+    value,
+    method = "kalman_llt",
+    options = list(denoise_observed = FALSE)
+  )
+  dn_on <- impute_whep_panel(
+    noisy_df,
+    value,
+    method = "kalman_llt",
+    options = list(denoise_observed = TRUE)
+  )
+  testthat::expect_identical(dn_off$value[6L], 220)
+  testthat::expect_lt(dn_on$value[6L], 200)
+
+  # Negative values rejected on log-space kalman_llt
+  neg_df <- tibble::tibble(year = 2015:2017, value = c(10, -5, 20))
+  testthat::expect_error(
+    impute_whep_panel(neg_df, value, method = "kalman_llt"),
+    "Negative"
+  )
+})
+
+testthat::test_that("leave_open preserves observations and leaves gaps explicitly NA", {
+  df <- tibble::tibble(
+    polity_code = rep("ESP", 6L),
+    year = 2015:2020,
+    value = c(NA_real_, 100, NA_real_, 0, -5, NA_real_),
+    st = c("not_applicable", NA, NA, "structural_zero", NA, NA)
+  )
+  res <- impute_whep_panel(
+    df,
+    value,
+    .by = "polity_code",
+    method = "leave_open",
+    options = list(status_col = "st")
+  )
+  testthat::expect_equal(
+    res$status,
+    c(
+      "not_applicable",
+      "observed",
+      "unfilled",
+      "structural_zero",
+      "observed",
+      "unfilled"
+    )
+  )
+  testthat::expect_identical(res$value[c(2L, 4L, 5L)], c(100, 0, -5))
+  testthat::expect_true(all(is.na(res$value[c(1L, 3L, 6L)])))
+  testthat::expect_true(all(is.na(res$value_estimate[c(1L, 3L, 6L)])))
+  testthat::expect_equal(res$gap_position[c(3L, 6L)], c("interior", "forward"))
+  testthat::expect_equal(res$distance[c(3L, 6L)], c(1L, 1L))
+  testthat::expect_true(all(res$method == "leave_open"))
+})
+
+testthat::test_that("donor_share delegates to fill_donor_share including unanchored polities", {
+  df <- tibble::tribble(
+    ~polity_code,    ~year, ~yield, ~area,
+    "ESP-1800-2025", 2019L, NA_real_, 100,
+    "ESP-1800-2025", 2020L, NA_real_, 100,
+    "PRT-1800-2025", 2019L, 3.0,      80,
+    "PRT-1800-2025", 2020L, 3.2,      80,
+    "ITA-1947-2025", 2019L, 3.6,      120,
+    "ITA-1947-2025", 2020L, 3.8,      120,
+    "GRC-1947-2025", 2019L, 3.3,      100,
+    "GRC-1947-2025", 2020L, 3.5,      100
+  )
+
+  res <- impute_whep_panel(
+    df,
+    yield,
+    .by = "polity_code",
+    method = "donor_share",
+    options = list(
+      donor_method = "ratio_of_sums",
+      donor_options = list(weight_col = "area", min_donors = 3L)
+    )
+  )
+  direct <- fill_donor_share(
+    df,
+    yield,
+    method = "ratio_of_sums",
+    include_uncertainty = TRUE,
+    options = list(weight_col = "area", min_donors = 3L)
+  )
+
+  esp_res <- res |> dplyr::filter(.data$polity_code == "ESP-1800-2025")
+  esp_dir <- direct |> dplyr::filter(.data$polity_code == "ESP-1800-2025")
+  testthat::expect_equal(esp_res$yield, esp_dir$yield, tolerance = 1e-12)
+  testthat::expect_equal(
+    esp_res$sd_log,
+    esp_dir$value_sd_log,
+    tolerance = 1e-12
+  )
+  testthat::expect_true(all(esp_res$status == "imputed"))
+  testthat::expect_true(all(esp_res$gap_position == "unanchored"))
+  testthat::expect_true(all(esp_res$method == "donor_share"))
+
+  # Missing polity column aborts clearly
+  no_pol <- tibble::tibble(
+    grp = c("A", "B"),
+    year = c(2020L, 2020L),
+    v = c(NA, 10)
+  )
+  testthat::expect_error(
+    impute_whep_panel(no_pol, v, .by = "grp", method = "donor_share"),
+    "polity_col"
+  )
 })

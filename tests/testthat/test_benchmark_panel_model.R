@@ -494,3 +494,99 @@ testthat::test_that("benchmark_panel_model and calibrate_panel_sd preserve input
     testthat::expect_identical(serialize(bench, NULL), snap_bench)
   }
 })
+
+testthat::test_that("monotone_cubic and kalman_llt beat linear on smooth nonlinear trajectories", {
+  yrs <- 2001:2024
+  t_idx <- seq_along(yrs) - 1L
+  codes <- sprintf("N%02d", seq_len(6L))
+  n_t <- length(yrs)
+  vals <- numeric(length(codes) * n_t)
+  for (i in seq_along(codes)) {
+    scale_i <- 0.8 + 0.1 * i
+    # Smooth nonlinear logistic + quadratic curvature
+    traj <- scale_i *
+      (60 + 220 / (1 + exp(-0.30 * (t_idx - 11))) + 0.6 * t_idx^2)
+    idx <- seq.int((i - 1L) * n_t + 1L, i * n_t)
+    vals[idx] <- traj
+  }
+
+  df <- tibble::tibble(
+    polity_code = rep(codes, each = n_t),
+    region = rep("R1", length(codes) * n_t),
+    year = rep(yrs, times = length(codes)),
+    value = vals
+  )
+
+  # Verify Policy 8 observed-value fidelity (denoise_observed = FALSE) directly
+  masked <- df
+  mask_rows <- masked$year %in% 2010:2014
+  masked$value[mask_rows] <- NA_real_
+  for (m in c("monotone_cubic", "kalman_llt", "donor_share", "leave_open")) {
+    imp <- impute_whep_panel(
+      masked,
+      value,
+      .by = "polity_code",
+      method = m,
+      options = list(donor_options = list(min_donors = 3L))
+    )
+    testthat::expect_identical(imp$value[!mask_rows], df$value[!mask_rows])
+  }
+
+  bench <- benchmark_panel_model(
+    df,
+    value,
+    .by = "polity_code",
+    methods = c(
+      "kalman_llt",
+      "monotone_cubic",
+      "donor_share",
+      "interp_linear",
+      "leave_open"
+    ),
+    options = list(
+      scenarios = c("short_interior", "long_interior", "backcast"),
+      short_len = 5L,
+      long_len = 8L,
+      backcast_len = 6L,
+      model_options = list(donor_options = list(min_donors = 3L))
+    )
+  )
+
+  for (sc in c("short_interior", "long_interior")) {
+    s_sub <- bench$summary |> dplyr::filter(.data$scenario == sc)
+    mae_lin <- s_sub$mean_mae_log[s_sub$method == "interp_linear"]
+    mae_mc <- s_sub$mean_mae_log[s_sub$method == "monotone_cubic"]
+    mae_kl <- s_sub$mean_mae_log[s_sub$method == "kalman_llt"]
+    testthat::expect_lt(mae_mc, mae_lin * 0.5)
+    testthat::expect_lt(mae_kl, mae_lin * 0.5)
+  }
+
+  # Backcast: kalman_llt beats linear with valid probabilistic coverage
+  bc <- bench$summary |> dplyr::filter(.data$scenario == "backcast")
+  testthat::expect_lt(
+    bc$mean_mae_log[bc$method == "kalman_llt"],
+    bc$mean_mae_log[bc$method == "interp_linear"] * 0.5
+  )
+  testthat::expect_true(is.finite(bc$coverage[bc$method == "kalman_llt"]))
+
+  # donor_share fills via K-fold out-of-fold donors with finite MAE
+  dnr_rows <- bench$summary |> dplyr::filter(.data$method == "donor_share")
+  testthat::expect_true(all(is.finite(dnr_rows$mean_mae_log)))
+
+  # leave_open produces clean NA_real_ (never NaN) and horizon_cap == 0L
+  lo_rows <- bench$summary |> dplyr::filter(.data$method == "leave_open")
+  testthat::expect_true(all(is.na(lo_rows$mean_mae_log)))
+  testthat::expect_false(any(is.nan(lo_rows$mean_mae_log)))
+  testthat::expect_false(any(is.nan(lo_rows$mean_crps)))
+  lo_caps <- bench$horizon_caps |> dplyr::filter(.data$method == "leave_open")
+  testthat::expect_true(all(lo_caps$horizon_cap == 0L))
+
+  # calibrate_panel_sd handles all new methods cleanly
+  cal <- calibrate_panel_sd(bench, level = 0.90, min_cells = 5L)
+  kl_cal <- cal |> dplyr::filter(.data$method == "kalman_llt")
+  mc_cal <- cal |> dplyr::filter(.data$method == "monotone_cubic")
+  lo_cal <- cal |> dplyr::filter(.data$method == "leave_open")
+  testthat::expect_true(all(is.finite(kl_cal$scale_factor)))
+  testthat::expect_true(all(is.finite(mc_cal$rel_sd)))
+  testthat::expect_true(all(lo_cal$n_cells == 0L))
+})
