@@ -407,18 +407,29 @@
   # zero where there is no observation is a different claim from a missing one. `fill = NA` is
   # respected either way -- verified on a synthetic cast, absent combinations remain NA whether
   # or not a function is supplied.
-  wide <- data.table::dcast(
-    src_pivot,
-    stats::as.formula(paste(
-      paste(key_cols, collapse = " + "),
-      "~ source"
-    )),
-    value.var = "value",
-    fill = NA,
-    fun.aggregate = function(x) {
-      if (all(is.na(x))) NA_real_ else sum(x, na.rm = TRUE)
-    }
-  )
+  src_pivot[, `:=`(
+    .val_num = as.double(value),
+    .v_ok = as.integer(!is.na(value))
+  )]
+  src_agg <- src_pivot[,
+    .(value = sum(.val_num, na.rm = TRUE), .v_ok = sum(.v_ok)),
+    by = c(key_cols, "source")
+  ]
+  src_agg[.v_ok == 0L, value := NA_real_]
+  src_agg[, .v_ok := NULL]
+  if (nrow(src_agg) == 0L) {
+    wide <- src_agg[, key_cols, with = FALSE]
+  } else {
+    wide <- data.table::dcast(
+      src_agg,
+      stats::as.formula(paste(
+        paste(key_cols, collapse = " + "),
+        "~ source"
+      )),
+      value.var = "value",
+      fill = NA_real_
+    )
+  }
   for (col in setdiff(primary_sources, names(wide))) {
     wide[, (col) := NA_real_]
   }
@@ -459,13 +470,11 @@
       !is.na(FAOSTAT_FBS_Old) &
       FAOSTAT_FBS_Old != 0
   ]
+  overlap[, .ratio := FAOSTAT_FBS_New / FAOSTAT_FBS_Old]
   overlap_ratio <- overlap[,
     .(
       n_overlap = .N,
-      scale_raw = stats::median(
-        FAOSTAT_FBS_New / FAOSTAT_FBS_Old,
-        na.rm = TRUE
-      )
+      scale_raw = stats::median(.ratio, na.rm = TRUE)
     ),
     by = group_cols
   ][is.finite(scale_raw)]
@@ -608,9 +617,19 @@
 # 5x cheaper: measured on a real 2010-2013 `cbs_raw_all`, 1.4 s against 6.8 s
 # for 1.9M groups, which is most of what carrying the flag costs at all.
 .fold_flags_by <- function(flags, by_cols) {
-  out <- unique(flags, by = c(by_cols, "fao_flag"))
-  out[, n_group_flags := .N, by = by_cols]
-  out[n_group_flags == 1L, c(by_cols, "fao_flag"), with = FALSE]
+  enc <- .dt_encode_flag(flags$fao_flag)
+  if (length(enc$vocab) == 0L) {
+    return(flags[0L, c(by_cols, "fao_flag"), with = FALSE])
+  }
+  work <- data.table::setDT(c(
+    as.list(flags)[by_cols],
+    list(.f_lo = enc$lo, .f_hi = enc$hi)
+  ))
+  out <- work[, .(.f_lo = min(.f_lo), .f_hi = max(.f_hi)), by = by_cols]
+  out <- out[.f_lo == .f_hi]
+  out[, fao_flag := enc$vocab[.f_lo]]
+  out[, c(".f_lo", ".f_hi") := NULL]
+  out
 }
 
 # Bounds for the FBS_Old -> FBS_New scaling ratio. The [lower, upper] band
@@ -672,10 +691,26 @@
   # The best-source pick below keeps one row per key, so the surviving flag is
   # the one belonging to the source that survived with it.
   if ("fao_flag" %in% names(dt)) {
-    dt <- dt[,
-      .(value = mean(value, na.rm = TRUE), fao_flag = .fold_fao_flag(fao_flag)),
-      by = c(key_cols, "source")
-    ]
+    enc <- .dt_encode_flag(dt$fao_flag)
+    if (length(enc$vocab) == 0L) {
+      dt <- dt[,
+        .(value = mean(value, na.rm = TRUE)),
+        by = c(key_cols, "source")
+      ]
+      dt[, fao_flag := NA_character_]
+    } else {
+      dt[, `:=`(.f_lo = enc$lo, .f_hi = enc$hi)]
+      dt <- dt[,
+        .(
+          value = mean(value, na.rm = TRUE),
+          .f_lo = min(.f_lo),
+          .f_hi = max(.f_hi)
+        ),
+        by = c(key_cols, "source")
+      ]
+      dt[, fao_flag := .dt_decode_flag(.f_lo, .f_hi, enc$vocab)]
+      dt[, c(".f_lo", ".f_hi") := NULL]
+    }
   } else {
     dt <- dt[,
       .(value = mean(value, na.rm = TRUE)),
