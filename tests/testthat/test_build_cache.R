@@ -229,3 +229,23 @@ test_that("a scoped CBS reads the full-range primary production", {
   # request must hand it the full-range production, not the window's.
   expect_equal(asked, list(NULL))
 })
+
+test_that("a scoped primary_prod request reuses a cached full-range build", {
+  local_isolated_build_cache()
+  calls <- list()
+  testthat::local_mocked_bindings(
+    .build_primary_prod_years = function(years) {
+      calls <<- c(calls, list(years))
+      tibble::tibble(year = c(2010L, 2014L, 2015L), value = c(1, 2, 3))
+    },
+    .package = "whep"
+  )
+
+  full <- suppressMessages(whep:::.cached_primary_prod(NULL))
+  scoped <- suppressMessages(whep::get_primary_production(years = 2014:2015))
+
+  # Full build ran once; the scoped request reused it without rebuilding.
+  expect_equal(calls, list(NULL))
+  expect_equal(nrow(full), 3L)
+  expect_equal(scoped$year, c(2014L, 2015L))
+})

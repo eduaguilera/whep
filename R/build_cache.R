@@ -182,9 +182,18 @@ whep_clear_cache <- function() {
   )
 }
 
-# Primary production, cached under its context window. Callers that need the
-# requested window only should .filter_years() the result themselves.
+# Primary production, cached under its context window. When the full-range
+# build is already cached (e.g. built for the CBS chain), any narrower window
+# reuses it rather than rebuilding primary production a second time; callers
+# that need the requested window only .filter_years() the result themselves.
 .cached_primary_prod <- function(years) {
+  if (
+    !is.null(years) &&
+      exists("primary_prod", envir = .build_cache, inherits = FALSE)
+  ) {
+    cli::cli_alert_info("Using cached primary_prod.")
+    return(get0("primary_prod", envir = .build_cache, inherits = FALSE))
+  }
   .cache_get(
     .cache_key("primary_prod", years),
     .build_primary_prod_years(years)
