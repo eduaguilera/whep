@@ -21,8 +21,9 @@
 #' - `"occupation"` (default): the full grassland area is charged as occupied
 #'   land.
 #' - `"active_grazing"`: grassland is capped at the area implied by actual
-#'   grazing intake (the `"grass"` feed in [get_feed_intake()]) divided by a
-#'   usable grass yield, so ungrazed or marginal rangeland is not charged.
+#'   grazing intake (the `"grass"` feed in `get_feed_intake(format = "cbs")`)
+#'   divided by a usable grass yield, so ungrazed or marginal rangeland is not
+#'   charged.
 #'
 #' @param source Grassland area source, `"luh2"` (default) or
 #'   `"faostat_pasture"`.
@@ -34,8 +35,8 @@
 #'   `primary_prod` (for `source = "luh2"`), `landuse` (the `faostat-landuse`
 #'   pin, for `source = "faostat_pasture"`) and `feed_intake` (for
 #'   `grassland_metric = "active_grazing"`). Each falls back to its reader
-#'   ([get_primary_production()], [whep_read_file()], [get_feed_intake()]) when
-#'   absent.
+#'   ([get_primary_production()], [whep_read_file()],
+#'   `get_feed_intake(format = "cbs")`) when absent.
 #' @param example If `TRUE`, return a small fixture instead of reading remote
 #'   data. Defaults to `FALSE`.
 #'
@@ -79,7 +80,7 @@ build_grassland_land_extension <- function(
 
   .check_usable_grass_yield(usable_grass_yield_dm_t_ha)
   feed_intake <- if (is.null(data$feed_intake)) {
-    get_feed_intake()
+    get_feed_intake(format = "cbs")
   } else {
     data$feed_intake
   }

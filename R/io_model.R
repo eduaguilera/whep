@@ -156,7 +156,8 @@ build_io_model <- function(
             feed_mode = "historical",
             production = primary_prod_build,
             cbs = cbs,
-            years = build_years
+            years = build_years,
+            format = "cbs"
           )
 
           cli::cli_progress_step("Assembling supply-use tables")

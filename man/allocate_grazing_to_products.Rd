@@ -18,7 +18,8 @@ example one per grass item) are pooled.}
 
 \item{grazer_intake}{Tibble with \code{year}, \code{area_code},
 \code{live_anim_code} and \code{value} (the intake by which to split the
-land across animals), as from \code{\link[=get_feed_intake]{get_feed_intake()}}. Using grazer
+land across animals), as from \code{get_feed_intake(format = "cbs")}. Using
+grazer
 forage intake (grass plus roughage residues) rather than the
 \code{"grass"} feed type alone keeps extensive-grazing countries, whose
 forage the feed model classes as residues, from dropping out.}

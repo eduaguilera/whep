@@ -26,8 +26,8 @@ hectare, used only by \code{"active_grazing"}. Defaults to \code{2.06}.}
 \code{primary_prod} (for \code{source = "luh2"}), \code{landuse} (the \code{faostat-landuse}
 pin, for \code{source = "faostat_pasture"}) and \code{feed_intake} (for
 \code{grassland_metric = "active_grazing"}). Each falls back to its reader
-(\code{\link[=get_primary_production]{get_primary_production()}}, \code{\link[=whep_read_file]{whep_read_file()}}, \code{\link[=get_feed_intake]{get_feed_intake()}}) when
-absent.}
+(\code{\link[=get_primary_production]{get_primary_production()}}, \code{\link[=whep_read_file]{whep_read_file()}},
+\code{get_feed_intake(format = "cbs")}) when absent.}
 
 \item{example}{If \code{TRUE}, return a small fixture instead of reading remote
 data. Defaults to \code{FALSE}.}
@@ -60,8 +60,9 @@ Two metrics are available, selected with \code{grassland_metric}:
 \item \code{"occupation"} (default): the full grassland area is charged as occupied
 land.
 \item \code{"active_grazing"}: grassland is capped at the area implied by actual
-grazing intake (the \code{"grass"} feed in \code{\link[=get_feed_intake]{get_feed_intake()}}) divided by a
-usable grass yield, so ungrazed or marginal rangeland is not charged.
+grazing intake (the \code{"grass"} feed in \code{get_feed_intake(format = "cbs")})
+divided by a usable grass yield, so ungrazed or marginal rangeland is not
+charged.
 }
 }
 \section{Polity columns}{

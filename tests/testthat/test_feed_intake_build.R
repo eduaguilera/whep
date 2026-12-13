@@ -39,7 +39,29 @@ testthat::test_that("get_feed_intake builds internally instead of reading feed_i
   out <- whep::get_feed_intake()
 
   testthat::expect_s3_class(out, "tbl_df")
-  core_cols <- c(
+  redist_cols <- c(
+    "year",
+    "area_code",
+    "territory",
+    "sub_territory",
+    "livestock_category",
+    "item_cbs_code",
+    "feed_group",
+    "feed_quality",
+    "demand_dm_t",
+    "intake_dm_t",
+    "scaling_factor",
+    "hierarchy_level",
+    "requested_item",
+    "source_compartment",
+    "fixed_demand",
+    "method_feed_eligibility"
+  )
+  testthat::expect_true(all(redist_cols %in% names(out)))
+
+  cbs_out <- whep::get_feed_intake(format = "cbs")
+  testthat::expect_s3_class(cbs_out, "tbl_df")
+  cbs_cols <- c(
     "year",
     "area_code",
     "live_anim_code",
@@ -51,10 +73,7 @@ testthat::test_that("get_feed_intake builds internally instead of reading feed_i
     "loss",
     "loss_share"
   )
-  # The toy fixture is a minimal, not a coherent feed system, so the allocator
-  # can legitimately return no rows; the contract shape (core columns present,
-  # alongside the added reporting-polity columns) is what this guards.
-  testthat::expect_true(all(core_cols %in% names(out)))
+  testthat::expect_true(all(cbs_cols %in% names(cbs_out)))
 })
 
 testthat::test_that("buffalo dairy products use dairy Bouwman demand in builder", {

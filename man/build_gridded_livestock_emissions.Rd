@@ -33,7 +33,8 @@ per row to that country's national mix where a cell has no classifiable
 feed. Needs \code{data$feed_intake} at cell grain (a \code{sub_territory} column),
 for example from \code{\link[=build_feed_intake_local]{build_feed_intake_local()}}.
 \item \code{"national_feed"}: from the country's feed mix. Needs
-\code{data$feed_intake}, for example from \code{\link[=get_feed_intake]{get_feed_intake()}}.
+\code{data$feed_intake} in CBS format, for example from
+\code{get_feed_intake(format = "cbs")}.
 \item \code{"uniform_medium"}: every row gets the IPCC \code{"Medium"} diet. This is an
 assumption, not a measurement, and is never selected implicitly.
 }

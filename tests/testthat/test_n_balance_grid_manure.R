@@ -469,13 +469,25 @@ test_that("polity manure intake uses the same residue mix as public intake", {
   expect_equal(residue_dm, sum(avail$avail_dm_t))
   expect_equal(actual, expected)
 
+  public_redist <- whep:::.build_redistribute_intake(
+    "national",
+    "ipcc",
+    "historical",
+    production,
+    cbs,
+    years = 2010L,
+    format = "redistribute"
+  )
+  expect_equal(dplyr::select(public_redist, -area_code), actual)
+
   public <- whep:::.build_redistribute_intake(
     "national",
     "ipcc",
     "historical",
     production,
     cbs,
-    years = 2010L
+    years = 2010L,
+    format = "cbs"
   )
   expect_equal(
     public,

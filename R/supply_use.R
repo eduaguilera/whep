@@ -93,7 +93,8 @@ build_supply_use <- function(example = FALSE) {
       demand_tier = "ipcc",
       feed_mode = "historical",
       production = primary_prod,
-      cbs = cbs
+      cbs = cbs,
+      format = "cbs"
     )
   ) |>
     .add_reporting_polity_columns()

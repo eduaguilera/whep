@@ -61,7 +61,8 @@
 #'     feed. Needs `data$feed_intake` at cell grain (a `sub_territory` column),
 #'     for example from [build_feed_intake_local()].
 #'   - `"national_feed"`: from the country's feed mix. Needs
-#'     `data$feed_intake`, for example from [get_feed_intake()].
+#'     `data$feed_intake` in CBS format, for example from
+#'     `get_feed_intake(format = "cbs")`.
 #'   - `"uniform_medium"`: every row gets the IPCC `"Medium"` diet. This is an
 #'     assumption, not a measurement, and is never selected implicitly.
 #'
@@ -1083,8 +1084,9 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
   if (length(missing) > 0L) {
     cli::cli_abort(c(
       "{.arg feed_intake} is missing required column{?s}: {.field {missing}}.",
-      i = "A cell-grain diet additionally needs {.field sub_territory}, for
-           example from {.fun build_feed_intake_local}."
+      i = "Pass {.code get_feed_intake(format = \"cbs\")} for national diets,
+           or {.fun build_feed_intake_local} for cell-grain diets (which
+           additionally need {.field sub_territory})."
     ))
   }
   dplyr::mutate(

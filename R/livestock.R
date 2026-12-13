@@ -44,10 +44,46 @@
 #'   `"none"` takes the `feed` element as intake. Grass from the grassland
 #'   sink and scavenging are not Commodity Balance Sheet items and carry no
 #'   loss under any method.
+#' @param format Output schema to return:
+#'   - `"redistribute"` (default): the canonical [redistribute_feed()]
+#'     per-livestock-category schema (`year`, `territory`, `sub_territory`,
+#'     `livestock_category`, `item_cbs_code`, `feed_group`, `feed_quality`,
+#'     `demand_dm_t`, `intake_dm_t`, `scaling_factor`, `hierarchy_level`,
+#'     `requested_item`, `source_compartment`, `fixed_demand`,
+#'     `method_feed_eligibility`), plus `area_code` and reporting polity
+#'     columns. This passes directly into [estimate_n_excretion()] and
+#'     [build_livestock_nutrient_flows()].
+#'   - `"cbs"`: the reshaped per-animal Commodity Balance Sheet view
+#'     (`year`, `area_code`, `live_anim_code`, `item_cbs_code`, `feed_type`,
+#'     `supply`, `intake`, `intake_dry_matter`, `loss`, `loss_share`), plus
+#'     reporting polity columns, used by supply-use, grazing footprint, and
+#'     diet-quality consumers. Dry-matter intake is conserved identically
+#'     between the two formats (`sum(intake_dm_t) == sum(intake_dry_matter)`).
 #'
 #' @returns
-#' A tibble with the feed intake data.
-#' It contains the following columns:
+#' A tibble with realised livestock feed intake.
+#'
+#' With `format = "redistribute"` (default), one row per allocated
+#' `year x territory x livestock_category x item` in the canonical
+#' [redistribute_feed()] contract:
+#' - `year`: Calendar year.
+#' - `area_code`: Numeric area code corresponding to `territory`, alongside
+#'   the reporting polity columns below.
+#' - `territory`: Character territory identifier (`as.character(area_code)`).
+#' - `sub_territory`: Sub-territory identifier (`NA` at national grain).
+#' - `livestock_category`: Livestock category (e.g. `Cattle_milk`, `Pigs`).
+#' - `item_cbs_code`: Allocated CBS feed item code (`NA` for unlimited
+#'   grassland sink).
+#' - `feed_group`: Feed group from `feed_taxonomy` (e.g. `Cereals`, `grass`).
+#' - `feed_quality`: Feed quality class (e.g. `high_quality`, `grass`,
+#'   `residues`, `scavenging`).
+#' - `demand_dm_t`, `intake_dm_t`: Demanded and realised intake in dry-matter
+#'   tonnes.
+#' - `scaling_factor`, `hierarchy_level`, `requested_item`,
+#'   `source_compartment`, `fixed_demand`, `method_feed_eligibility`:
+#'   Allocation diagnostics from [redistribute_feed()].
+#'
+#' With `format = "cbs"`, the reshaped per-animal table with columns:
 #' - `year`: The year in which the recorded event occurred.
 #' - `area_code`: The code of the country where the data is from. For code
 #'    details see e.g. `add_area_name()`.
@@ -55,31 +91,20 @@
 #'    that is fed. For code details see e.g. `add_item_cbs_name()`.
 #' - `item_cbs_code`: The code of the item that is used for feeding the animal.
 #'    For code details see e.g. `add_item_cbs_name()`.
-#' - `feed_type`: The type of item that is being fed. It can be one of:
-#'    - `animals`: Livestock product, e.g. `Bovine Meat`, `Butter, Ghee`, etc.
-#'    - `crops`: Crop product, e.g. `Vegetables, Other`, `Oats`, etc.
-#'    - `residues`: Crop residue, e.g. `Straw`, `Fodder legumes`, etc.
-#'    - `grass`: Grass, e.g. `Grassland`, `Temporary grassland`, etc.
-#'    - `scavenging`: Other residues. Single `Scavenging` item.
-#' - `supply`: The computed amount in tonnes of this item that should be fed to
-#'    this animal, when sharing the total item `feed` use from the Commodity
-#'    Balance Sheet among all livestock.
-#' - `intake`: The actual amount in tonnes that the animal needs, which can be
-#'    less than the theoretical used amount from `supply`.
-#' - `intake_dry_matter`: The amount specified by `intake` but only considering
-#'    dry matter, so it should be less than `intake`.
-#' - `loss`: The amount that is not used for feed. This is `supply - intake`.
-#' - `loss_share`: The percent that is lost. This is `loss / supply`.
+#' - `feed_type`: The type of item that is being fed (`animals`, `crops`,
+#'    `residues`, `grass`, or `scavenging`).
+#' - `supply`, `intake`: Fresh-matter feed supply and intake in tonnes.
+#' - `intake_dry_matter`: Realised intake in dry-matter tonnes.
+#' - `loss`, `loss_share`: Distribution loss and share (zero under the
+#'    demand-pull allocator).
 #'
-#' This is not the input [estimate_n_excretion()] reads: that function takes
-#' the per-livestock-category rows of [redistribute_feed()] (`territory`,
-#' `livestock_category`, `feed_quality`, `intake_dm_t`), and refuses this
-#' table.
+#' @inheritSection whep_polity_columns Polity columns
 #'
 #' @export
 #'
 #' @examples
 #' get_feed_intake(example = TRUE)
+#' get_feed_intake(example = TRUE, format = "cbs")
 get_feed_intake <- function(
   example = FALSE,
   grain = c("national", "local"),
@@ -87,15 +112,17 @@ get_feed_intake <- function(
   feed_mode = c("historical", "scenario"),
   years = NULL,
   feed_eligibility = c("feed_table", "none"),
-  feed_loss = c("wirsenius", "flat", "none")
+  feed_loss = c("wirsenius", "flat", "none"),
+  format = c("redistribute", "cbs")
 ) {
   grain <- rlang::arg_match(grain)
   demand_tier <- rlang::arg_match(demand_tier)
   feed_mode <- rlang::arg_match(feed_mode)
   feed_eligibility <- rlang::arg_match(feed_eligibility)
   feed_loss <- rlang::arg_match(feed_loss)
+  format <- rlang::arg_match(format)
   if (example) {
-    return(.example_get_feed_intake())
+    return(.example_get_feed_intake(format = format))
   }
   .build_redistribute_intake(
     grain = grain,
@@ -103,7 +130,8 @@ get_feed_intake <- function(
     feed_mode = feed_mode,
     years = years,
     feed_eligibility = feed_eligibility,
-    feed_loss = feed_loss
+    feed_loss = feed_loss,
+    format = format
   ) |>
     .add_reporting_polity_columns()
 }

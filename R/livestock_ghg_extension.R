@@ -72,10 +72,11 @@
 #' @param data Optional named list of pre-loaded inputs to avoid remote reads:
 #'   `primary_prod` (the [get_primary_production()] output) and, for Tier 2
 #'   with either feed-derived diet, `feed_intake` (the
-#'   [get_feed_intake()] output). `primary_prod` falls back to its reader when
-#'   absent; `feed_intake` does not, because [get_feed_intake()] rebuilds the
-#'   whole feed allocation and would silently turn this extension into an
-#'   hours-long build. Supply it, or choose `method_diet = "uniform_medium"`.
+#'   `get_feed_intake(format = "cbs")` output). `primary_prod` falls back to its
+#'   reader when absent; `feed_intake` does not, because [get_feed_intake()]
+#'   rebuilds the whole feed allocation and would silently turn this extension
+#'   into an hours-long build. Supply it, or choose
+#'   `method_diet = "uniform_medium"`.
 #' @param example If `TRUE`, return a small fixture instead of reading remote
 #'   data. Defaults to `FALSE`.
 #'
@@ -169,9 +170,9 @@ build_livestock_ghg_extension <- function(
       "Tier 2 with {.arg method_diet} {.val {method_diet}} needs a
        feed-intake table.",
       i = "Pass it as {.code data$feed_intake}, e.g. from
-           {.fun get_feed_intake} -- which rebuilds the whole feed allocation
-           and is not read for you, because that would turn this extension
-           into an hours-long build without saying so.",
+           {.code get_feed_intake(format = \"cbs\")} -- which rebuilds the whole
+           feed allocation and is not read for you, because that would turn this
+           extension into an hours-long build without saying so.",
       i = "Or select {.val uniform_medium} to assume the IPCC {.val Medium}
            diet explicitly."
     ))

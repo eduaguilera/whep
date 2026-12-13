@@ -1585,12 +1585,10 @@ build_soil_carbon_inputs <- function(
 
 # Manure carbon applied to cropland, the `applied` stream of
 # build_livestock_nutrient_flows(). The realised feed intake it consumes is the
-# redistribute_feed() national result (the same contract estimate_n_excretion
-# needs: year, territory, sub_territory, livestock_category, item_cbs_code,
-# feed_quality, intake_dm_t), built turnkey from the cached production and CBS
-# pins via .run_redistribute_national() (get_feed_intake()'s own internal engine;
-# its public output is a reshaped per-animal table that is NOT the excretion
-# contract, so the engine result is used directly). feed_mode is "historical"
+# canonical national redistribute_feed() schema (the same contract
+# estimate_n_excretion needs: year, territory, sub_territory,
+# livestock_category, item_cbs_code, feed_quality, intake_dm_t), built turnkey
+# via get_feed_intake(format = "redistribute") with feed_mode = "historical"
 # (distribute_surplus = FALSE). allocate_manure_to_land() requires a cropland
 # receptivity layer, supplied turnkey by .sci_manure_crop_layer() with the
 # fixed-ceiling (EU Nitrates-Directive 170 kg N/ha) cap, which needs only
@@ -1599,12 +1597,12 @@ build_soil_carbon_inputs <- function(
 # streams are bedded with the straw .sci_bedding_supply() traces (whep#1005).
 .sci_read_manure <- function(years = NULL) {
   production <- get_primary_production(years = years)
-  cbs <- get_wide_cbs(years = years)
-  intake <- .run_redistribute_national(
-    production = production,
-    cbs = cbs,
+  intake <- get_feed_intake(
+    grain = "national",
     demand_tier = "ipcc",
-    options = list(distribute_surplus = FALSE)
+    feed_mode = "historical",
+    years = years,
+    format = "redistribute"
   )
   build_livestock_nutrient_flows(
     intake,
