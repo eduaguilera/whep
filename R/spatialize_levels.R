@@ -1235,14 +1235,18 @@ admin_coverage_prototype <- function() {
 }
 
 # The container's reporting `area_code`, resolved through the package's own
-# polity lookup and NEVER by name. An aggregate container is refused: its
-# reporting code is a matrix bucket (999 pools 62 territories), so a unit filed
-# under one would be attributed to Rest of World.
+# polity lookup and NEVER by name. Historical pre-1961 containers whose own
+# interval predates the upstream FAOSTAT map (e.g. `USA-1867-1959`,
+# `JPN-1945-1952`) walk `whep::polities$successor` forward to their reporting-era
+# successor and resolve only when that walk lands on a SINGLE reporting
+# `area_code` (a split like `AUH-1908-1918` resolves to `NA`). An aggregate
+# container is refused: its reporting code is a matrix bucket (999 pools 62
+# territories), so a unit filed under one would be attributed to Rest of World.
 .level_resolve_containers <- function(edges) {
   types <- .level_polity_types()
   edges <- edges |>
     dplyr::mutate(
-      container_area_code = .polity_reporting_area_code(container_code),
+      container_area_code = .level_container_area_code(container_code),
       polity_type = types$polity_type[match(container_code, types$polity_code)]
     )
   drop_type <- edges$polity_type %in% "aggregate"
@@ -1268,14 +1272,72 @@ admin_coverage_prototype <- function() {
   )
 }
 
+.level_container_area_code <- function(container_code) {
+  direct <- .polity_reporting_area_code(container_code)
+  miss <- which(is.na(direct) & !is.na(container_code))
+  if (length(miss) == 0L) {
+    return(direct)
+  }
+  p <- whep::polities
+  codes <- as.character(.subset2(p, "polity_code"))
+  succ_raw <- as.character(.subset2(p, "successor"))
+  succ_map <- stats::setNames(
+    lapply(succ_raw, function(s) {
+      if (is.na(s) || !nzchar(trimws(s))) {
+        return(character(0))
+      }
+      parts <- trimws(strsplit(s, ";", fixed = TRUE)[[1L]])
+      parts[nzchar(parts)]
+    }),
+    codes
+  )
+  lookup <- .polity_area_code_lookup()
+  area_by_code <- stats::setNames(lookup$area_code, lookup$polity_code)
+
+  u_miss <- unique(container_code[miss])
+  walked <- vapply(
+    u_miss,
+    function(code) {
+      visited <- character(0)
+      frontier <- code
+      found <- integer(0)
+      while (length(frontier) > 0L) {
+        frontier <- setdiff(unique(frontier), visited)
+        if (length(frontier) == 0L) {
+          break
+        }
+        visited <- c(visited, frontier)
+        hits <- unname(area_by_code[frontier])
+        found <- unique(c(found, hits[!is.na(hits)]))
+        if (length(found) > 1L) {
+          return(NA_integer_)
+        }
+        unmapped <- frontier[is.na(hits)]
+        if (length(unmapped) == 0L) {
+          break
+        }
+        frontier <- unlist(succ_map[unmapped], use.names = FALSE)
+      }
+      if (length(found) == 1L) as.integer(found) else NA_integer_
+    },
+    integer(1)
+  )
+  direct[miss] <- unname(walked[match(container_code[miss], u_miss)])
+  direct
+}
+
 .level_polity_types <- function() {
-  types <- whep::polity_area_crosswalk |>
-    dplyr::distinct(polity_code, polity_type)
+  p <- whep::polities
+  types <- tibble::tibble(
+    polity_code = as.character(.subset2(p, "polity_code")),
+    polity_type = as.character(.subset2(p, "polity_type"))
+  ) |>
+    dplyr::distinct(.data$polity_code, .data$polity_type)
   dup <- unique(types$polity_code[duplicated(types$polity_code)])
   if (length(dup) > 0L) {
     cli::cli_abort(c(
-      "{.field polity_area_crosswalk} gives {length(dup)} polit{?y/ies} more
-       than one {.field polity_type}.",
+      "{.field polities} gives {length(dup)} polit{?y/ies} more than one
+       {.field polity_type}.",
       x = "{.val {dup}}."
     ))
   }
