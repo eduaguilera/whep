@@ -14,7 +14,10 @@ fill_linear(
   fill_backward = TRUE,
   value_smooth_window = NULL,
   .by = NULL,
-  .copy = TRUE
+  .copy = TRUE,
+  max_gap = Inf,
+  max_jump = Inf,
+  breaks = NULL
 )
 }
 \arguments{
@@ -52,6 +55,27 @@ smoothing is applied.}
 \item{.copy}{Logical. If \code{TRUE} (default), data.table inputs are
 defensively copied before mutation. Set to \code{FALSE} when the caller
 owns the data and does not need the original preserved.}
+
+\item{max_gap}{Numeric. Maximum calendar-year gap size allowed to be filled.
+For interior interpolation, measured as missing calendar years strictly
+between the two bracketing anchors (\code{(t_next - t_prev) - 1}, matching the
+missing-row count on an annual panel). For carry-forward and
+carry-backward, measured as calendar years from the anchor (\code{t - t_anchor}
+or \code{t_anchor - t}). Default: \code{Inf} (no limit).}
+
+\item{max_jump}{Numeric. Maximum allowed multiplicative ratio
+(\code{max(v1 / v0, v0 / v1)}) between the two bracketing anchors of an
+interior gap. Must be \verb{>= 1} (or \code{Inf}). When finite, gaps whose anchors
+have opposite signs or jump between zero and a non-zero value are left
+unfilled, while \code{0} to \code{0} has ratio \code{1}. Default: \code{Inf} (no limit).}
+
+\item{breaks}{Optional regime boundaries across which neither interpolation,
+carry-forward/backward, nor smoothing bridges. Supply either a numeric
+vector of boundary times (each value starts a new regime, so \code{time < b}
+and \code{time >= b} are filled independently) or a character vector of column
+names in \code{data} (logical columns start a new regime at every \code{TRUE} row;
+other columns start a new regime whenever consecutive rows change value).
+Default: \code{NULL} (no breaks).}
 }
 \value{
 A tibble data frame (ungrouped) where gaps in value_col have been

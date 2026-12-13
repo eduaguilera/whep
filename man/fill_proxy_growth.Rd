@@ -16,7 +16,8 @@ fill_proxy_growth(
   value_smooth_window = NULL,
   proxy_smooth_window = 1,
   output_format = "clean",
-  verbose = TRUE
+  verbose = TRUE,
+  max_jump = Inf
 )
 }
 \arguments{
@@ -45,11 +46,16 @@ by specified column during aggregation.
 
 \item{.by}{A character vector with the grouping variables (optional).}
 
-\item{max_gap}{Numeric. Maximum gap size to fill using growth method.
-Default: Inf.}
+\item{max_gap}{Numeric. Maximum calendar-year gap span to fill. For interior
+gaps, measured as missing calendar years strictly between the two
+bracketing anchors (\code{(t_next - t_prev) - 1}); for leading and trailing
+gaps, measured as calendar years from the anchor to the furthest missing
+observation (\code{t_next - t_start} or \code{t_end - t_prev}). On an annual panel
+this equals the missing-row count. Default: \code{Inf}.}
 
-\item{max_gap_linear}{Numeric. Maximum gap size for linear interpolation
-fallback. Default: 3.}
+\item{max_gap_linear}{Numeric. Maximum calendar-year span for linear
+interpolation of interior gaps, measured on the same calendar-year scale
+as \code{max_gap}. Default: \code{3}.}
 
 \item{fill_scope}{Quosure. Filter expression to limit filling scope.
 Default: NULL.}
@@ -66,11 +72,16 @@ of proxy reference values before computing growth rates. Default: 1.}
 Default: "clean".}
 
 \item{verbose}{Logical. Print progress messages. Default: TRUE.}
+
+\item{max_jump}{Numeric. Maximum allowed multiplicative ratio
+(\code{max(v1 / v0, v0 / v1)}) across an interior gap's bracketing anchors and
+per single proxy growth step (\code{max(1 + g, 1 / (1 + g))}). Must be \verb{>= 1}
+(or \code{Inf}). Default: \code{Inf} (no limit).}
 }
 \value{
-A data frame with filled values. If output_format = "clean", returns
-original columns with updated value_col and added source column. If
-"detailed", includes all intermediate columns.
+A tibble with filled values. If \code{output_format = "clean"}, returns
+original columns with updated \code{value_col} and added source column. If
+\code{"detailed"}, includes all intermediate columns.
 }
 \description{
 Fills missing values using growth rates from a proxy variable (reference
