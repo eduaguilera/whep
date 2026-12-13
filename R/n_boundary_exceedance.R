@@ -552,7 +552,7 @@ build_n_boundary_exceedance <- function(
   invisible(TRUE)
 }
 
-.nbx_surplus_required <- function(metric, geo_key = "area_code") {
+.nbx_surplus_required <- function(metric, geo_key = "polity_code") {
   base <- c("lon", "lat", geo_key, "item_cbs_code", "year", "area_ha")
   if (metric == "input") {
     return(c(base, "n_input_std_t"))

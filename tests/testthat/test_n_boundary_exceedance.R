@@ -1587,3 +1587,47 @@ testthat::test_that("build_n_boundary_exceedance drops legacy alias arguments", 
     c("actual", "boundary", "indicator", "land_class", "cell_polity") %in% fmls
   ))
 })
+
+testthat::test_that("build_n_boundary_exceedance runs on pure polity_code with parity", {
+  code_map <- c("1" = "ARM-1991-2025", "2" = "AFG-1919-2025")
+  surplus_area <- .nbx_actual(c(4, 4), year = 2015L)
+  surplus_pol <- surplus_area |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  testthat::expect_false("area_code" %in% names(surplus_pol))
+
+  for (res in c("cell", "grid", "country")) {
+    out_area <- whep::build_n_boundary_exceedance(
+      surplus = surplus_area,
+      critical = .nbx_boundary(),
+      land_use = "ara",
+      resolution = res,
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    )
+    out_pol <- whep::build_n_boundary_exceedance(
+      surplus = surplus_pol,
+      critical = .nbx_boundary(),
+      land_use = "ara",
+      resolution = res,
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    )
+    testthat::expect_false("area_code" %in% names(out_pol))
+    if (res != "cell") {
+      testthat::expect_true("polity_code" %in% names(out_pol))
+      testthat::expect_equal(out_pol$exceedance_n_t, out_area$exceedance_n_t)
+      testthat::expect_equal(
+        out_pol$within_boundary_n_t,
+        out_area$within_boundary_n_t
+      )
+    } else {
+      testthat::expect_equal(
+        out_pol$cell_positive_overshoot_n_t,
+        out_area$cell_positive_overshoot_n_t
+      )
+    }
+  }
+})

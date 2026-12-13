@@ -565,3 +565,44 @@ test_that("raw national intake reports missing crop-mix coverage", {
     "1000 t fresh"
   )
 })
+
+test_that(".n_manure_crop_layer runs natively on polity_code with parity", {
+  prod_area <- .gm_production(203L)
+  support_area <- .gm_support(203L)
+  alloc_area <- .gm_allocation(support_area, year = 2010L)
+
+  prod_pol <- prod_area |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  support_pol <- support_area |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  alloc_pol <- purrr::map(alloc_area, \(tbl) {
+    tbl |>
+      dplyr::mutate(polity_code = "ESP-1800-2025") |>
+      dplyr::select(-"area_code")
+  })
+
+  nat_area <- whep:::.n_manure_crop_layer("polity", prod_area)
+  nat_pol <- whep:::.n_manure_crop_layer("polity", prod_pol)
+  expect_identical(nat_pol$territory, "ESP-1800-2025")
+  expect_equal(nat_pol$crop_area_ha, nat_area$crop_area_ha)
+
+  grid_area <- suppressMessages(whep:::.n_manure_crop_layer(
+    "grid",
+    prod_area,
+    support_area,
+    alloc_area
+  ))
+  grid_pol <- suppressMessages(whep:::.n_manure_crop_layer(
+    "grid",
+    prod_pol,
+    support_pol,
+    alloc_pol
+  ))
+  expect_true(all(grid_pol$territory == "ESP-1800-2025"))
+  expect_setequal(grid_pol$sub_territory, .gm_cells())
+  expect_equal(sum(grid_pol$crop_area_ha), 2e4)
+  expect_equal(grid_pol$crop_area_ha, grid_area$crop_area_ha)
+  expect_equal(grid_pol$manure_n_receptivity, grid_area$manure_n_receptivity)
+})

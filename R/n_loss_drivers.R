@@ -242,6 +242,7 @@ build_n_loss_drivers <- function(
   water <- rlang::arg_match(water)
   opts <- .nld_methods(methods)
   rows <- .nld_check_rows(rows)
+  geo_key <- .nld_geo_key(rows)
   years <- sort(unique(rows$.year))
   spec <- .cmr_spec(years, window, water, config)
   data <- as.list(data)
@@ -253,17 +254,39 @@ build_n_loss_drivers <- function(
     spec,
     data
   )
-  drivers <- .nld_row_classes(rows, classes, cells) |>
+  drivers <- .nld_row_classes(rows, classes, cells, geo_key) |>
     .nld_check_classified() |>
     .nld_atl_med()
   leaching <- .nld_leaching_drivers(drivers, opts, data, spec)
-  .nld_tables(drivers, rows, leaching, opts$leaching)
+  .nld_tables(drivers, rows, leaching, opts$leaching, geo_key)
 }
 
 # ---- Private helpers ---------------------------------------------------------
 
-.nld_key <- function() {
-  c("lon", "lat", "area_code", "item_cbs_code", "year", "water_regime")
+.nld_geo_key <- function(df) {
+  if (
+    is.data.frame(df) &&
+      !rlang::has_name(df, "polity_code") &&
+      rlang::has_name(df, "area_code")
+  ) {
+    return("area_code")
+  }
+  "polity_code"
+}
+
+.nld_geo_values <- function(df, target_key, arg) {
+  if (identical(target_key, "polity_code")) {
+    if (!rlang::has_name(df, "polity_code")) {
+      df <- .ensure_polity_key(df)
+    }
+    return(as.character(df$polity_code))
+  }
+  .check_columns(df, target_key, arg)
+  as.character(as.integer(df[[target_key]]))
+}
+
+.nld_key <- function(geo_key = "polity_code") {
+  c("lon", "lat", geo_key, "item_cbs_code", "year", "water_regime")
 }
 
 # The loss fert_types of .nb_loss_rows() (R/n_balance.R), in the loss
@@ -289,8 +312,8 @@ build_n_loss_drivers <- function(
 # centres and integer codes, the form build_cell_moisture_regime() keys on),
 # so the tables are returned in the caller's own key values.
 .nld_check_rows <- function(rows) {
-  key <- .nld_key()
   if (!is.data.frame(rows) || nrow(rows) == 0L) {
+    key <- .nld_key()
     cli::cli_abort(
       c(
         "{.arg rows} must be a data frame of balance rows.",
@@ -299,6 +322,8 @@ build_n_loss_drivers <- function(
       class = "whep_n_loss_drivers_rows"
     )
   }
+  geo_key <- .nld_geo_key(rows)
+  key <- .nld_key(geo_key)
   missing <- setdiff(key, names(rows))
   if (length(missing) > 0L) {
     cli::cli_abort(
@@ -311,11 +336,12 @@ build_n_loss_drivers <- function(
     )
   }
   .nld_check_row_values(rows)
+  geo_val <- .nld_geo_values(rows, geo_key, "rows")
   tibble::as_tibble(rows) |>
     dplyr::mutate(
       .lon = round(as.numeric(.data$lon), 2),
       .lat = round(as.numeric(.data$lat), 2),
-      .area = as.integer(.data$area_code),
+      .polity = .env$geo_val,
       .item = as.integer(.data$item_cbs_code),
       .year = as.integer(.data$year)
     )
@@ -339,14 +365,20 @@ build_n_loss_drivers <- function(
 # Each distinct balance key with its class: its own where
 # build_cell_moisture_regime() classed it, else its cell's on precipitation
 # alone, stamped with the reason.
-.nld_row_classes <- function(rows, classes, cells) {
-  join <- c(".lon", ".lat", ".area", ".item", "water_regime", ".year")
+.nld_row_classes <- function(
+  rows,
+  classes,
+  cells,
+  geo_key = .nld_geo_key(rows)
+) {
+  join <- c(".lon", ".lat", ".polity", ".item", "water_regime", ".year")
+  own_geo <- .nld_geo_values(classes, geo_key, "moisture_regime")
   own <- classes |>
     ensure_columns(tibble::tibble(climate_fill_km = double())) |>
     dplyr::transmute(
       .lon = round(as.numeric(.data$lon), 2),
       .lat = round(as.numeric(.data$lat), 2),
-      .area = as.integer(.data$area_code),
+      .polity = .env$own_geo,
       .item = as.integer(.data$item_cbs_code),
       water_regime = .data$water_regime,
       .year = as.integer(.data$year),
@@ -364,7 +396,7 @@ build_n_loss_drivers <- function(
     .cell_method = .data$method_moisture_regime,
     .cell_km = .data$climate_fill_km
   )
-  distinct_cols <- unique(c(.nld_key(), join))
+  distinct_cols <- unique(c(.nld_key(geo_key), join))
   rows |>
     .nld_key_n(distinct_cols) |>
     dplyr::left_join(own, by = join, relationship = "many-to-one") |>
@@ -521,8 +553,14 @@ build_n_loss_drivers <- function(
 }
 
 # The two tables, in the caller's own key values.
-.nld_tables <- function(drivers, rows, leaching, method) {
-  key <- .nld_key()
+.nld_tables <- function(
+  drivers,
+  rows,
+  leaching,
+  method,
+  geo_key = .nld_geo_key(rows)
+) {
+  key <- .nld_key(geo_key)
   drivers <- dplyr::select(
     drivers,
     dplyr::all_of(key),
