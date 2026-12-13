@@ -346,3 +346,166 @@ test_that("a pin with no polity_code column says so instead of passing", {
     "carries no"
   )
 })
+
+# -- Pure polity_code-only execution & parity (Policy 11 / whep#1674) ----------
+
+test_that("build_historical_land_areas runs natively on polity_code without area_code", {
+  polity_only <- tibble::tribble(
+    ~year, ~polity_code,
+    1L, "OLD",
+    2L, "OLD",
+    3L, "NEW",
+    4L, "NEW"
+  ) |>
+    data.table::as.data.table()
+
+  res <- build_historical_land_areas(
+    years = 1:4,
+    boundary_step = "level_step",
+    data = list(
+      polity_areas = polity_only,
+      cover = .two_cell_cover(),
+      cell_areas = .two_cell_areas()
+    )
+  )
+  legacy <- .two_cell_land("level_step")
+
+  expect_false("area_code" %in% names(res))
+  expect_equal(
+    names(res),
+    c("year", "polity_code", "Cropland", "Pasture", "agriland")
+  )
+  # Policy 1 invariant: NEW begins in year 3 and is never fabricated in year 2.
+  expect_equal(nrow(res), 4L)
+  expect_equal(res$polity_code, c("OLD", "OLD", "NEW", "NEW"))
+  expect_equal(res$Cropland, legacy$Cropland, tolerance = 1e-12)
+  expect_equal(res$Pasture, legacy$Pasture, tolerance = 1e-12)
+  expect_equal(res$agriland, res$Cropland + res$Pasture, tolerance = 1e-12)
+})
+
+test_that("polity_code relink removes a neighbour-overlap step without area_code", {
+  # Polity A spans years 1-4 on cell A; neighbour B overlaps cell A starting
+  # in year 3, halving A's cell share. Relinking removes that map step.
+  pols <- tibble::tribble(
+    ~year, ~polity_code,
+    1L, "OLD",
+    2L, "OLD",
+    3L, "OLD",
+    3L, "NEW",
+    4L, "OLD",
+    4L, "NEW"
+  ) |>
+    data.table::as.data.table()
+
+  plain <- build_historical_land_areas(
+    years = 1:4,
+    boundary_step = "level_step",
+    data = list(
+      polity_areas = pols,
+      cover = .two_cell_cover(),
+      cell_areas = .two_cell_areas()
+    )
+  )
+  relinked <- build_historical_land_areas(
+    years = 1:4,
+    boundary_step = "relink",
+    data = list(
+      polity_areas = pols,
+      cover = .two_cell_cover(),
+      cell_areas = .two_cell_areas()
+    )
+  )
+
+  expect_false("area_code" %in% names(relinked))
+  old_plain <- dplyr::filter(plain, .data$polity_code == "OLD")
+  old_relink <- dplyr::filter(relinked, .data$polity_code == "OLD")
+  expect_equal(
+    old_plain$Cropland,
+    c(1, 1.1, 1.21 / 2, 1.331 / 2),
+    tolerance = 1e-9
+  )
+  # Year 2 re-measured under year 3's partition is 1.1 / 2; ratio is 1.1.
+  expect_equal(
+    old_relink$Cropland,
+    c(1, 1.1, 1.21, 1.331) / 2,
+    tolerance = 1e-9
+  )
+})
+
+test_that(".land_in_polygons, .chain_link_land, and .keep_measurable_polities work without area_code", {
+  shared <- whep:::.land_in_polygons(
+    .two_cell_areas()[year == 3L, .(lon, lat, land_use, area_ha)],
+    data.table::data.table(polity_code = c("OLD", "NEW")),
+    .two_cell_cover()
+  )
+  expect_false("area_code" %in% names(shared))
+  expect_equal(
+    shared[polity_code == "NEW" & land_use == "cropland"]$land_mha,
+    1.21 / 2 + 0.5,
+    tolerance = 1e-9
+  )
+  expect_equal(
+    shared[polity_code == "OLD" & land_use == "cropland"]$land_mha,
+    1.21 / 2,
+    tolerance = 1e-9
+  )
+
+  measured <- data.table::data.table(
+    polity_code = "OLD",
+    land_use = "cropland",
+    year = 1:4,
+    land_now = c(1, NA, 3, 4),
+    land_next = c(1, NA, 3, 4)
+  )
+  linked <- whep:::.chain_link_land(measured, "relink")
+  expect_false("area_code" %in% names(linked))
+  expect_equal(linked$Cropland, c(NA, NA, 3, 4))
+
+  resolved <- tibble::tribble(
+    ~year, ~polity_code, ~mapping_status,
+    1L, "OWN", "matched",
+    1L, "LATER", "out_of_span",
+    1L, "NONE", "unmapped"
+  ) |>
+    data.table::as.data.table()
+  kept <- whep:::.keep_measurable_polities(resolved)
+  expect_false("area_code" %in% names(kept))
+  expect_equal(kept$polity_code, "OWN")
+})
+
+test_that(".polities_by_year reads real validity spans without fabricating pre-1961 polities", {
+  p1900 <- whep:::.polities_by_year(1900L)
+  expect_equal(names(p1900), c("year", "polity_code"))
+  expect_false("area_code" %in% names(p1900))
+  expect_true("ESP-1800-2025" %in% p1900$polity_code)
+  expect_true("ETH-1897-1902" %in% p1900$polity_code)
+  # Future polities and aggregates must never appear in 1900.
+  expect_false("ETH-1952-1993" %in% p1900$polity_code)
+  expect_false("BLX-1850-1999" %in% p1900$polity_code)
+  expect_false("ROW-1850-2025" %in% p1900$polity_code)
+
+  p1920 <- whep:::.polities_by_year(1920L)
+  expect_false("PAK-1937-1947" %in% p1920$polity_code)
+})
+
+test_that(".warn_stale_hist_land validates polity_code-only tables without area_code", {
+  valid <- whep:::.polities_by_year(1900L) |>
+    tibble::as_tibble() |>
+    utils::head(4)
+  expect_silent(whep:::.warn_stale_hist_land(valid, 1900L))
+
+  retired <- valid
+  retired$polity_code[1] <- "ZZZ-1234-5678"
+  expect_warning(whep:::.warn_stale_hist_land(retired, 1900L), "different")
+
+  out_of_span <- tibble::tibble(year = 1900L, polity_code = "ETH-1952-1993")
+  expect_length(whep:::.hist_land_retired_codes(out_of_span$polity_code), 0L)
+  expect_equal(
+    nrow(whep:::.hist_land_moved_labels(out_of_span, 1900L)),
+    1L
+  )
+  expect_warning(
+    whep:::.warn_stale_hist_land(out_of_span, 1900L),
+    "resolve to a different polity today"
+  )
+})

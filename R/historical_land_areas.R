@@ -122,6 +122,12 @@ build_historical_land_areas <- function(
   years <- sort(unique(as.integer(years)))
   data <- data %||% list()
   polity_areas <- data$polity_areas %||% .polity_area_by_year(years)
+  if (
+    !rlang::has_name(polity_areas, "polity_code") &&
+      rlang::has_name(polity_areas, "area_code")
+  ) {
+    polity_areas <- .resolve_hist_land_areas(polity_areas)
+  }
   cover <- data$cover %||%
     .polity_cell_cover(unique(polity_areas$polity_code), data$support)
   .warn_land_without_polycell(polity_areas, cover)
@@ -156,18 +162,94 @@ build_historical_land_areas <- function(
   )
 }
 
-# Name the territory each row was measured on. Keyed on (year, area_code), so
-# the label is the one that year and not a present-day stand-in.
+.hist_land_key_col <- function(df) {
+  if (rlang::has_name(df, "area_code")) {
+    return("area_code")
+  }
+  "polity_code"
+}
+
+.resolve_hist_land_areas <- function(polity_areas) {
+  req <- data.table::as.data.table(polity_areas)
+  resolved <- .add_polity_columns_dt(
+    req,
+    code_col = "area_code",
+    year_col = "year",
+    include_unmapped = FALSE,
+    backcast_anchor = -Inf
+  )
+  out <- unique(resolved[
+    !is.na(polity_code) & !is.na(polity_area_code),
+    .(
+      year = as.integer(year),
+      area_code = as.integer(polity_area_code),
+      polity_code = as.character(polity_code),
+      mapping_status
+    )
+  ])
+  .keep_measurable_polities(out)
+}
+
+# Native `(year, polity_code)` schedule read directly from `whep::polities`
+# real `[start_year, join_end_year)` validity spans (Policy 1 & Policy 11:
+# zero `area_code`, zero fabricated pre-1961 polities).
+.polities_by_year <- function(years) {
+  years <- sort(unique(as.integer(years)))
+  if (length(years) == 0L) {
+    return(data.table::data.table(year = integer(), polity_code = character()))
+  }
+  p <- whep::polities
+  alive <- .polity_is_live(.subset2(p, "wiki_status"))
+  ptype <- as.character(.subset2(p, "polity_type"))
+  codes <- as.character(.subset2(p, "polity_code"))
+  pstart <- as.integer(.subset2(p, "start_year"))
+  pend <- as.integer(.subset2(p, "end_year"))
+  jend <- .polity_join_end_year(
+    pend,
+    NA_integer_,
+    codes %in% .open_polity_codes()
+  )
+  keep <- alive &
+    !is.na(codes) &
+    !is.na(pstart) &
+    !is.na(jend) &
+    !is.na(ptype) &
+    ptype != "aggregate"
+  codes <- codes[keep]
+  pstart <- pstart[keep]
+  jend <- jend[keep]
+  rows <- lapply(years, function(yr) {
+    hit <- pstart <= yr & jend > yr
+    if (!any(hit)) {
+      return(NULL)
+    }
+    data.table::data.table(year = yr, polity_code = codes[hit])
+  })
+  out <- data.table::rbindlist(rows, use.names = TRUE)
+  if (nrow(out) == 0L) {
+    return(data.table::data.table(year = integer(), polity_code = character()))
+  }
+  out <- unique(out, by = c("year", "polity_code"))
+  data.table::setorder(out, year, polity_code)
+  out
+}
+
+# Name the territory each row was measured on. Native `polity_code`-keyed
+# tables already carry their territory key and pass through unchanged.
 .label_land_polities <- function(wide, polity_areas) {
+  if (rlang::has_name(wide, "polity_code")) {
+    return(wide)
+  }
+  key_col <- .hist_land_key_col(wide)
   labels <- polity_areas |>
     tibble::as_tibble() |>
     dplyr::summarise(
       polity_code = paste(sort(unique(.data$polity_code)), collapse = "; "),
-      .by = c("year", "area_code")
+      .by = dplyr::all_of(c("year", key_col))
     )
   wide |>
-    dplyr::left_join(labels, by = c("year", "area_code")) |>
-    dplyr::relocate("polity_code", .after = "area_code")
+    dplyr::left_join(labels, by = c("year", key_col)) |>
+    dplyr::relocate("polity_code", .after = dplyr::all_of(key_col))
 }
 
 # The polity every reporting bucket resolves to in every requested year, with
@@ -185,24 +267,7 @@ build_historical_land_areas <- function(
     area_code = areas[!is.na(areas)],
     year = as.integer(years)
   )
-  resolved <- .add_polity_columns_dt(
-    request,
-    code_col = "area_code",
-    year_col = "year",
-    include_unmapped = FALSE,
-    backcast_anchor = -Inf
-  )
-  out <- unique(resolved[
-    !is.na(polity_code) & !is.na(polity_area_code),
-    .(
-      year,
-      area_code = as.integer(polity_area_code),
-      polity_code,
-      mapping_status
-    )
-  ])
-  data.table::setorder(out, year, area_code, polity_code)
-  .keep_measurable_polities(out)
+  .resolve_hist_land_areas(request)
 }
 
 # A polygon can only be measured for a bucket when it really is that bucket's
@@ -229,25 +294,36 @@ build_historical_land_areas <- function(
 # USSR and Yugoslavia -- which this method reaches WITHOUT
 # `federation_land = "successor_union"`, because each has a polygon of its own.
 .keep_measurable_polities <- function(resolved) {
-  claims <- resolved[,
-    .(n_buckets = data.table::uniqueN(area_code)),
-    by = .(year, polity_code)
+  dt <- data.table::as.data.table(resolved)
+  key_col <- .hist_land_key_col(dt)
+  if (identical(key_col, "polity_code")) {
+    keep <- dt[!(mapping_status %in% c("out_of_span", "unmapped"))]
+    data.table::setorder(keep, year, polity_code)
+    return(unique(keep[, .(year, polity_code)]))
+  }
+  claims <- dt[,
+    .(n_buckets = data.table::uniqueN(.SD[[1L]])),
+    by = .(year, polity_code),
+    .SDcols = key_col
   ]
-  out <- merge(resolved, claims, by = c("year", "polity_code"), sort = FALSE)
+  out <- merge(dt, claims, by = c("year", "polity_code"), sort = FALSE)
   keep <- out[
     !(mapping_status %in% c("out_of_span", "unmapped")) & n_buckets == 1L
   ]
   .inform_unmeasurable_buckets(out, keep)
-  data.table::setorder(keep, year, area_code, polity_code)
-  keep[, .(year, area_code, polity_code)]
+  keep_cols <- c("year", key_col, "polity_code")
+  data.table::setorderv(keep, keep_cols)
+  keep[, keep_cols, with = FALSE]
 }
 
 .inform_unmeasurable_buckets <- function(resolved, keep) {
-  lost <- setdiff(unique(resolved$area_code), unique(keep$area_code))
-  partial <- keep[, .(n = data.table::uniqueN(year)), by = area_code]
+  key_col <- .hist_land_key_col(resolved)
+  lost <- setdiff(unique(resolved[[key_col]]), unique(keep[[key_col]]))
+  partial <- keep[, .(n = data.table::uniqueN(year)), by = key_col]
   full <- data.table::uniqueN(keep$year)
+  n_kept <- length(unique(keep[[key_col]]))
   cli::cli_inform(c(
-    "i" = "{length(unique(keep$area_code))} bucket{?s} can be measured on
+    "i" = "{n_kept} bucket{?s} can be measured on
       {?its/their} own borders; {length(lost)} cannot in any year and
       {sum(partial$n < full)} only in some.",
     "i" = "A bucket is skipped where the resolver falls back out of span, or
@@ -325,37 +401,53 @@ build_historical_land_areas <- function(
 # step disappear -- `test_historical_land_areas.R` is what caught it.
 .measure_land_year <- function(yr, polity_areas, cover, cell_areas = NULL) {
   areas <- .luh2_year_cell_areas(yr, cell_areas)
-  live <- data.table::as.data.table(polity_areas)[year == yr]
+  pa_dt <- data.table::as.data.table(polity_areas)
+  key_col <- .hist_land_key_col(pa_dt)
+  live <- pa_dt[year == yr]
   now <- .land_in_polygons(areas, live, cover)
   data.table::setnames(now, "land_mha", "land_now")
   now[, year := yr]
-  ahead <- data.table::as.data.table(polity_areas)[year == yr + 1L]
+  ahead <- pa_dt[year == yr + 1L]
   if (nrow(ahead) == 0L) {
     return(now[, land_next := land_now][])
   }
   nxt <- .land_in_polygons(areas, ahead, cover)
   data.table::setnames(nxt, "land_mha", "land_next")
   nxt[, year := yr]
-  merge(now, nxt, by = c("year", "area_code", "land_use"), all = TRUE)
+  # Native `polity_code` mode left-joins `nxt` onto `now` so a polity that only
+  # comes into existence in `yr + 1` is never fabricated in `yr` (Policy 1).
+  if (identical(key_col, "polity_code")) {
+    return(merge(now, nxt, by = c("year", key_col, "land_use"), all.x = TRUE))
+  }
+  merge(now, nxt, by = c("year", key_col, "land_use"), all = TRUE)
 }
 
-# Sum gridded land into each bucket, sharing every cell among the polygons that
-# cover it in proportion to the covered fraction, renormalised to one per cell.
+# Sum gridded land into each territory, sharing every cell among the polygons
+# that cover it in proportion to the covered fraction, renormalised to one per
+# cell. Runs natively on `polity_code` when no legacy `area_code` is supplied.
 .land_in_polygons <- function(cell_areas, live, cover) {
+  live_dt <- data.table::as.data.table(live)
+  key_col <- .hist_land_key_col(live_dt)
+  sel_cols <- unique(c(key_col, "polity_code"))
   shares <- merge(
-    data.table::as.data.table(live)[, .(area_code, polity_code)],
+    unique(live_dt[, sel_cols, with = FALSE]),
     cover,
     by = "polity_code",
     allow.cartesian = TRUE
   )
-  shares <- unique(shares, by = c("area_code", "lon", "lat"))
+  shares <- unique(shares, by = c(key_col, "lon", "lat"))
   shares[, share := frac / sum(frac), by = .(lon, lat)]
-  merge(
+  joined <- merge(
     cell_areas,
-    shares[, .(area_code, lon, lat, share)],
+    shares[, c(key_col, "lon", "lat", "share"), with = FALSE],
     by = c("lon", "lat"),
     allow.cartesian = TRUE
-  )[,
+  )
+  if (identical(key_col, "polity_code")) {
+    grp <- c("polity_code", "land_use")
+    return(joined[, .(land_mha = sum(area_ha * share) / 1e6), by = grp])
+  }
+  joined[,
     .(land_mha = sum(area_ha * share) / 1e6),
     by = .(area_code, land_use)
   ]
@@ -388,20 +480,29 @@ build_historical_land_areas <- function(
 # CONSTANT overlap between two polygons, because both sides of it are measured
 # with the same year's polity set and a constant factor cancels.
 .chain_link_land <- function(measured, boundary_step) {
-  data.table::setorder(measured, area_code, land_use, year)
+  dt <- data.table::as.data.table(measured)
+  key_col <- .hist_land_key_col(dt)
+  data.table::setorderv(dt, c(key_col, "land_use", "year"))
   if (boundary_step == "level_step") {
-    measured[, land_mha := land_now]
+    dt[, land_mha := land_now]
+  } else if (identical(key_col, "polity_code")) {
+    grp <- c("polity_code", "land_use")
+    dt[, log_ratio := .safe_log_ratio(land_next, land_now), by = grp]
+    dt[,
+      land_mha := utils::tail(land_now, 1) * exp(.suffix_sum(log_ratio)),
+      by = grp
+    ]
   } else {
-    measured[,
+    dt[,
       log_ratio := .safe_log_ratio(land_next, land_now),
       by = .(area_code, land_use)
     ]
-    measured[,
+    dt[,
       land_mha := utils::tail(land_now, 1) * exp(.suffix_sum(log_ratio)),
       by = .(area_code, land_use)
     ]
   }
-  .land_series_to_wide(measured)
+  .land_series_to_wide(dt)
 }
 
 # log( land_next(y-1) / land_now(y) ), NA where either side is missing or zero.
@@ -424,6 +525,22 @@ build_historical_land_areas <- function(
 }
 
 .land_series_to_wide <- function(measured) {
+  key_col <- .hist_land_key_col(measured)
+  proto <- if (identical(key_col, "polity_code")) {
+    tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      Cropland = double(),
+      Pasture = double()
+    )
+  } else {
+    tibble::tibble(
+      year = integer(),
+      area_code = integer(),
+      Cropland = double(),
+      Pasture = double()
+    )
+  }
   measured |>
     tibble::as_tibble() |>
     dplyr::mutate(
@@ -433,19 +550,11 @@ build_historical_land_areas <- function(
         "Pasture"
       )
     ) |>
-    dplyr::select("year", "area_code", "land_use", "land_mha") |>
+    dplyr::select(dplyr::all_of(c("year", key_col, "land_use", "land_mha"))) |>
     tidyr::pivot_wider(names_from = "land_use", values_from = "land_mha") |>
-    ensure_columns(
-      tibble::tibble(
-        year = integer(),
-        area_code = integer(),
-        Cropland = double(),
-        Pasture = double()
-      ),
-      defaults = list(Cropland = 0, Pasture = 0)
-    ) |>
+    ensure_columns(proto, defaults = list(Cropland = 0, Pasture = 0)) |>
     dplyr::mutate(agriland = .data$Cropland + .data$Pasture) |>
-    dplyr::arrange(.data$year, .data$area_code)
+    dplyr::arrange(.data$year, .data[[key_col]])
 }
 
 # A polity with data and no polycell cannot be measured, and because the series
@@ -468,8 +577,9 @@ build_historical_land_areas <- function(
   if (length(missing) == 0L) {
     return(invisible(NULL))
   }
+  key_col <- .hist_land_key_col(polity_areas)
   affected <- unique(
-    polity_areas$area_code[polity_areas$polity_code %in% missing]
+    polity_areas[[key_col]][polity_areas$polity_code %in% missing]
   )
   cli::cli_warn(c(
     "!" = "{length(missing)} polit{?y/ies} reachable from a reporting area have
@@ -531,13 +641,18 @@ build_historical_land_areas <- function(
     ))
     return(invisible(NULL))
   }
+  key_col <- .hist_land_key_col(land)
+  sel_cols <- unique(c("year", key_col, "polity_code"))
   labelled <- land |>
     dplyr::filter(!is.na(.data$polity_code)) |>
-    dplyr::select("year", "area_code", "polity_code")
-  .inform_hist_land_drift(
-    .hist_land_retired_codes(labelled$polity_code),
+    dplyr::select(dplyr::all_of(sel_cols))
+  retired <- .hist_land_retired_codes(labelled$polity_code)
+  moved <- if (identical(key_col, "polity_code")) {
+    .hist_land_moved_polities(labelled, years, retired)
+  } else {
     .hist_land_moved_labels(labelled, years)
-  )
+  }
+  .inform_hist_land_drift(retired, moved)
 }
 
 # Polity codes the pin names that the current snapshot has dropped. Split on
@@ -548,18 +663,32 @@ build_historical_land_areas <- function(
   sort(setdiff(named, whep::polities$polity_code))
 }
 
+# Pure `polity_code`-keyed rows whose polity exists in `whep::polities` but is
+# no longer live in that `year` under the current snapshot.
+.hist_land_moved_polities <- function(labelled, years, retired = character()) {
+  live <- .polities_by_year(years) |> tibble::as_tibble()
+  labelled |>
+    dplyr::filter(!(.data$polity_code %in% retired)) |>
+    dplyr::anti_join(live, by = c("year", "polity_code")) |>
+    dplyr::mutate(expected = "out_of_span")
+}
+
 # Bucket-years whose label is not what the resolver returns today. The
 # resolver's own census is suppressed: it reports on the request made here, not
 # on the pin, so repeating it would read as a diagnostic of the drift.
 .hist_land_moved_labels <- function(labelled, years) {
+  key_col <- .hist_land_key_col(labelled)
+  if (identical(key_col, "polity_code")) {
+    return(.hist_land_moved_polities(labelled, years))
+  }
   today <- suppressMessages(.polity_area_by_year(years)) |>
     tibble::as_tibble() |>
     dplyr::summarise(
       expected = paste(sort(unique(.data$polity_code)), collapse = "; "),
-      .by = c("year", "area_code")
+      .by = dplyr::all_of(c("year", key_col))
     )
   labelled |>
-    dplyr::inner_join(today, by = c("year", "area_code")) |>
+    dplyr::inner_join(today, by = c("year", key_col)) |>
     dplyr::filter(.data$polity_code != .data$expected)
 }
 
@@ -567,9 +696,10 @@ build_historical_land_areas <- function(
   if (length(retired) == 0L && nrow(moved) == 0L) {
     return(invisible(NULL))
   }
+  key_col <- .hist_land_key_col(moved)
   examples <- utils::head(
     paste0(
-      moved$area_code,
+      moved[[key_col]],
       "@",
       moved$year,
       ": ",
