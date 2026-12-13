@@ -424,7 +424,16 @@ build_carbon_balance <- function(
     ),
     progress = .cb_show_progress()
   )
-  opts$stamps <- .cb_method_stamps(opts, density_basis, method_grazing)
+  # Record multi-method choices (`method_som_cn` stamps in `.cb_derive_son()`).
+  opts$stamps <- list(
+    method_soc = opts$model,
+    method_soc_init = opts$init,
+    method_class_water = opts$class_water,
+    method_area_basis = density_basis,
+    method_grazing = method_grazing,
+    method_input_cn = opts$methods$input_cn,
+    method_crop_groups = opts$crop_groups$method %||% "none"
+  )
   blocks <- .cb_block_plan(data, years, block_years)
   data <- .cb_span_inputs(data, years, opts)
   .cb_run_blocks(blocks, data, opts)
@@ -505,25 +514,6 @@ build_carbon_balance <- function(
     )
   }
   output_dir
-}
-
-# The method columns the tail stamps. Every choice that moves a published
-# number is recorded, per the package's multi-method contract.
-# `density_basis` shifts the per-cell class density by an area-weighted median
-# 0.988 (p5-p95 0.922-1.043) over 40,065 cropland cells, `method_grazing`
-# changes grassland's carbon input outright, and `crop_groups` decides what a
-# class IS -- yet two runs differing in any of them were previously identical
-# in every method column. `method_som_cn` is stamped by `.cb_derive_son()`.
-.cb_method_stamps <- function(opts, density_basis, method_grazing) {
-  list(
-    method_soc = opts$model,
-    method_soc_init = opts$init,
-    method_class_water = opts$class_water,
-    method_area_basis = density_basis,
-    method_grazing = method_grazing,
-    method_input_cn = opts$methods$input_cn,
-    method_crop_groups = opts$crop_groups$method %||% "none"
-  )
 }
 
 # The blocks, in order, each with the years it slices the supplied inputs to
@@ -675,7 +665,13 @@ build_carbon_balance <- function(
   data <- slices$data
   block_env <- slices$env
 
-  run <- .cb_run_start()
+  run <- list(
+    state = NULL,
+    prev = NULL,
+    carry = NULL,
+    parts = list(),
+    files = list()
+  )
   for (block in blocks) {
     run <- .cb_run_block(run, block, data, block_env, opts, log)
   }
@@ -688,16 +684,6 @@ build_carbon_balance <- function(
   store$parts <- run$parts
   rm(run)
   .cb_assemble(store, opts$resolution)
-}
-
-.cb_run_start <- function() {
-  list(
-    state = NULL,
-    prev = NULL,
-    carry = NULL,
-    parts = list(),
-    files = list()
-  )
 }
 
 .cb_partition_span_data <- function(data, blocks) {
@@ -897,7 +883,10 @@ build_carbon_balance <- function(
   if (!is.null(opts$polity_validity)) {
     out <- .apply_polity_validity(out, opts$polity_validity, attach_flag = TRUE)
   }
-  .cb_attach_firsts(out, firsts)
+  if (is.null(firsts)) {
+    return(out)
+  }
+  dplyr::left_join(out, firsts, by = c("polity_code", "year"))
 }
 
 .cb_polity_firsts <- function(marched, resolution) {
@@ -910,13 +899,6 @@ build_carbon_balance <- function(
     .first_key = marched$.cell_key[first],
     polity_code = marched$polity_code[first]
   )
-}
-
-.cb_attach_firsts <- function(out, firsts) {
-  if (is.null(firsts)) {
-    return(out)
-  }
-  dplyr::left_join(out, firsts, by = c("polity_code", "year"))
 }
 
 # Bind the blocks and restore the single pass's order: cells by their string
@@ -2767,7 +2749,7 @@ build_carbon_balance <- function(
     )
   }
   regime <- !is.null(class_water) && identical(class_water$method, "regime")
-  prepared |>
+  out <- prepared |>
     .cb_join_irrigated_frac(if (regime) class_water$irrigated_frac) |>
     dplyr::mutate(
       .rain = .data$precip_mm - .data$pet_mm,
@@ -2786,17 +2768,11 @@ build_carbon_balance <- function(
       -".irrig",
       -".natural",
       -".irrigated_frac"
-    ) |>
-    .cb_drop_derived_keys()
-}
-
-# Keys derived here are scaffolding, not output: drop them again so a
-# per-class caller gets back exactly the columns it passed in.
-.cb_drop_derived_keys <- function(x) {
-  if (!rlang::has_name(x, ".derived_keys")) {
-    return(x)
+    )
+  if (rlang::has_name(out, ".derived_keys")) {
+    out <- dplyr::select(out, -".derived_keys", -".cover_key", -".irrigated")
   }
-  dplyr::select(x, -".derived_keys", -".cover_key", -".irrigated")
+  out
 }
 
 # Attach each cell-year's irrigated share of the cell as `.irrigated_frac`;
@@ -4041,11 +4017,16 @@ build_carbon_balance <- function(
   # without the per-call data-mask overhead (this runs once per cell-year).
   cur <- cur[order(cur$land_use, method = "radix"), , drop = FALSE]
   stepped <- .cb_advance_stock(cur, prev, state)
+  old_area <- if (is.null(prev)) {
+    cur$area_ha
+  } else {
+    .cb_lookup(stats::setNames(prev$area_ha, prev$land_use), cur$land_use)
+  }
   transferred <- .cb_luc_transfer(
     tibble::tibble(
       land_use = cur$land_use,
       stock_mgc_ha = stepped,
-      old_area_ha = .cb_prev_areas(cur, prev),
+      old_area_ha = old_area,
       new_area_ha = cur$area_ha
     )
   )
@@ -4101,16 +4082,6 @@ build_carbon_balance <- function(
 .cb_lookup <- function(vec, land_use) {
   looked <- vec[land_use]
   dplyr::coalesce(unname(looked), 0)
-}
-
-# Previous-year area per class aligned to the current year's classes; a class
-# absent last year has zero previous area, so it enters the transfer as a pure
-# area gain drawing from the released-carbon buffer.
-.cb_prev_areas <- function(cur, prev) {
-  if (is.null(prev)) {
-    return(cur$area_ha)
-  }
-  .cb_lookup(stats::setNames(prev$area_ha, prev$land_use), cur$land_use)
 }
 
 # Effective annual decay rate making the stock relax to the model equilibrium
