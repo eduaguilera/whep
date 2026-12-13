@@ -2718,3 +2718,30 @@ testthat::test_that("residue support retains parents and production pricing", {
     whep:::.convert_fm_dm_n(coefs$biomass, "single")
   testthat::expect_equal(sum(out$support_n), sum(ordinary$production_n))
 })
+
+testthat::test_that(".spain_processing_coefs runs on pure polity_code with parity", {
+  legacy <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code_to_process, ~item_cbs_code_processed,
+    ~value_to_process, ~final_conversion_factor,
+    1950L, 203L,       2620L,                     2655L,
+    80,                0.5,
+    2000L, 203L,       2620L,                     2655L,
+    100,               0.5,
+    2000L, 2L,         2620L,                     2655L,
+    100,               0.5
+  )
+  polity <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code_to_process, ~item_cbs_code_processed,
+    ~value_to_process, ~final_conversion_factor,
+    1950L, "ESP-1800-2025", 2620L,                     2655L,
+    80,                0.5,
+    2000L, "ESP-1800-2025", 2620L,                     2655L,
+    100,               0.5,
+    2000L, "AFG-1919-2025", 2620L,                     2655L,
+    100,               0.5
+  )
+  out_legacy <- whep:::.spain_processing_coefs(legacy)
+  out_polity <- whep:::.spain_processing_coefs(polity)
+  testthat::expect_identical(out_polity, out_legacy)
+  testthat::expect_identical(out_polity$Year, c(1950L, 2000L))
+})

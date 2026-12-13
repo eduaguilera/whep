@@ -262,15 +262,6 @@
 # An empty or all-zero layer is refused, not passed through: it would leave
 # every fodder crop on the uniform rule while the rows say "fodder_pattern",
 # and the carbon totals would reconcile either way.
-.sci_add_fodder_weights <- function(
-  weights,
-  country_grid,
-  fodder_patterns,
-  fodder_grid = NULL
-) {
-  .sci_fodder_merge(weights, country_grid, fodder_patterns, fodder_grid)$weights
-}
-
 .sci_fodder_merge <- function(
   weights,
   country_grid,

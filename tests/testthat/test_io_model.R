@@ -285,13 +285,15 @@ testthat::test_that("a NA item code used to leave the model with its mass", {
   # matrix builder filters the unplaceable row out, so 40 t of supply
   # disappears from the supply matrix without a message.
   f <- io_single_country_fixture()
+  su_pol <- whep:::.ensure_polity_key(f$su)
+  cbs_pol <- whep:::.ensure_polity_key(f$cbs)
   su <- dplyr::mutate(
-    f$su,
+    su_pol,
     item_cbs_code = dplyr::if_else(dplyr::row_number() == 3L, NA, item_cbs_code)
   )
-  dims <- .get_io_dims(su, f$cbs)
+  dims <- .get_io_dims(su, cbs_pol)
   supply <- .build_mr_supply(su, dims)
-  full <- .build_mr_supply(f$su, .get_io_dims(f$su, f$cbs))
+  full <- .build_mr_supply(su_pol, .get_io_dims(su_pol, cbs_pol))
   testthat::expect_equal(sum(full) - sum(supply), 40)
 })
 
@@ -401,13 +403,13 @@ testthat::test_that("sparse default IO builds run requested years independently"
 
 testthat::test_that(".build_output_vector falls back when production is absent", {
   dims <- list(
-    areas = 1L,
+    areas = "ESP-1800-2025",
     items = c(10L, 20L)
   )
   cbs <- tibble::tribble(
-    ~area_code, ~item_cbs_code, ~production,
-    1L, 10L, 100,
-    1L, 20L, 0
+    ~polity_code,    ~item_cbs_code, ~production,
+    "ESP-1800-2025", 10L,            100,
+    "ESP-1800-2025", 20L,            0
   )
 
   result <- .build_output_vector(cbs, dims, fallback = c(80, 70))
@@ -730,11 +732,12 @@ testthat::test_that("build_io_model supports polity_code primary key with no are
   )
   testthat::expect_true(all(!is.na(labs$reporting_polity_name)))
 
-  # Isomorphic integer area_code build produces identical Z, Y, X
+  # Legacy FAOSTAT area_code build (203=ESP, 276=SDN, 277=SSD) normalises at
+  # Boundary 1 to identical Z, Y, X matrices
   code_map <- c(
-    "ESP-1800-2025" = 1L,
-    "SDN-2011-2025" = 2L,
-    "SSD-2011-2025" = 3L
+    "ESP-1800-2025" = 203L,
+    "SDN-2011-2025" = 276L,
+    "SSD-2011-2025" = 277L
   )
   su_int <- f$su |>
     dplyr::mutate(area_code = unname(code_map[.data$polity_code])) |>
@@ -742,13 +745,23 @@ testthat::test_that("build_io_model supports polity_code primary key with no are
   cbs_int <- f$cbs |>
     dplyr::mutate(area_code = unname(code_map[.data$polity_code])) |>
     dplyr::select(-"polity_code")
-  m_2511 <- matrix(0, 3, 3, dimnames = list(c("1", "2", "3"), c("1", "2", "3")))
-  m_2511["1", "2"] <- 15
-  m_2511["1", "3"] <- 10
-  m_2511["2", "1"] <- 5
-  m_2513 <- matrix(0, 3, 3, dimnames = list(c("1", "2", "3"), c("1", "2", "3")))
-  m_2513["2", "3"] <- 6
-  m_2513["3", "1"] <- 4
+  m_2511 <- matrix(
+    0,
+    3,
+    3,
+    dimnames = list(c("203", "276", "277"), c("203", "276", "277"))
+  )
+  m_2511["203", "276"] <- 15
+  m_2511["203", "277"] <- 10
+  m_2511["276", "203"] <- 5
+  m_2513 <- matrix(
+    0,
+    3,
+    3,
+    dimnames = list(c("203", "276", "277"), c("203", "276", "277"))
+  )
+  m_2513["276", "277"] <- 6
+  m_2513["277", "203"] <- 4
   btd_int <- tibble::tibble(
     year = c(2015L, 2015L),
     item_cbs_code = c(2511L, 2513L),
@@ -773,6 +786,30 @@ testthat::test_that("build_io_model supports polity_code primary key with no are
   testthat::expect_equal(as.matrix(io$Z[[1]]), as.matrix(io_mat$Z[[1]]))
   testthat::expect_equal(as.matrix(io$Y[[1]]), as.matrix(io_mat$Y[[1]]))
   testthat::expect_equal(io$X[[1]], io_mat$X[[1]])
+})
+
+testthat::test_that("polity-native build_io_model supports value allocation and leftovers", {
+  f <- io_three_polity_fixture()
+  cbs_left <- dplyr::mutate(
+    f$cbs,
+    processing = c(55, 0, 42, 0, 27, 0),
+    seed = c(6, 0, 5, 0, 3, 0)
+  )
+  prices <- tibble::tribble(
+    ~year, ~element, ~item_cbs_code, ~price,
+    2015L, "export", 2511L,          1,
+    2015L, "export", 2513L,          4
+  )
+  io_val <- whep::build_io_model(
+    f$su,
+    f$btd_long,
+    cbs_left,
+    method = "value",
+    prices = prices
+  )
+  testthat::expect_equal(nrow(io_val), 1L)
+  testthat::expect_false("area_code" %in% names(io_val$labels[[1]]))
+  testthat::expect_true(all(is.finite(io_val$X[[1]])))
 })
 
 testthat::test_that("polity-native build_io_model refuses NA polity_code", {

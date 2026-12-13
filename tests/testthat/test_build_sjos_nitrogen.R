@@ -827,3 +827,103 @@ testthat::test_that("the shared SJOS-N fixtures were never mutated", {
   .sjos_injected()
   expect_n_fixtures_unchanged("sjos_")
 })
+
+testthat::test_that("build_sjos_nitrogen helpers run on pure polity_code with parity", {
+  to_pol <- function(df) {
+    df |>
+      dplyr::mutate(polity_code = "ARM-1991-2025") |>
+      dplyr::select(-"area_code")
+  }
+  d_area <- .sjos_nitrogen_test_data()
+  d_area$ag_land <- tibble::tibble(
+    area_code = 1L,
+    year = 2010L,
+    area_ha = 150
+  )
+  d_pol <- d_area
+  d_pol$balance <- to_pol(d_area$balance)
+  d_pol$cbs_food <- to_pol(d_area$cbs_food)
+  d_pol$ag_land <- to_pol(d_area$ag_land)
+
+  # Protein by item runs natively on polity_code without area_code.
+  prot_area <- whep:::.sjos_protein_by_item(d_area)
+  prot_pol <- whep:::.sjos_protein_by_item(d_pol)
+  testthat::expect_true("polity_code" %in% names(prot_pol))
+  testthat::expect_false("area_code" %in% names(prot_pol))
+  testthat::expect_equal(prot_pol$protein_t, prot_area$protein_t)
+
+  # Surplus, boundary_surplus, boundary_pathway, fp_flows fixture, and country
+  # table all run end-to-end on pure polity_code with exact parity.
+  opts <- list(
+    surplus_method = "harvest_removal",
+    boundary_land_use = "ara",
+    grassland_split = "none",
+    negative_critical = "keep",
+    nh3_source = "soil",
+    footprint_category = "exceedance",
+    beyond_share_cut = 0.5
+  )
+  surp_area <- whep::calculate_n_surplus(d_area$balance)
+  surp_pol <- whep::calculate_n_surplus(d_pol$balance)
+  bnd_area <- whep:::.sjos_boundary_surplus(surp_area, d_area, opts)
+  bnd_pol <- whep:::.sjos_boundary_surplus(surp_pol, d_pol, opts)
+  testthat::expect_false("area_code" %in% names(bnd_pol$country))
+  testthat::expect_equal(
+    bnd_pol$country$exceedance_n_t,
+    bnd_area$country$exceedance_n_t
+  )
+
+  pw_area <- whep:::.sjos_boundary_pathway(d_area, opts)
+  pw_pol <- whep:::.sjos_boundary_pathway(d_pol, opts)
+  testthat::expect_false("area_code" %in% names(pw_pol))
+  testthat::expect_equal(pw_pol$exceedance_air_n_t, pw_area$exceedance_air_n_t)
+
+  fl_area <- whep:::.sjos_fp_flows_fixture(bnd_area$country, "exceedance")
+  fl_pol <- whep:::.sjos_fp_flows_fixture(bnd_pol$country, "exceedance")
+  testthat::expect_true(all(fl_pol$origin_area == "ARM-1991-2025"))
+  testthat::expect_true(all(fl_pol$target_area == "ARM-1991-2025"))
+  testthat::expect_equal(fl_pol$value, fl_area$value)
+
+  nourish_area <- tibble::tibble(
+    year = 2010L,
+    area_code = 1L,
+    nourish = "Adequate"
+  )
+  nourish_pol <- to_pol(nourish_area)
+  ct_area <- whep:::.sjos_country_table(
+    bnd_area$grid,
+    surp_area,
+    d_area,
+    nourish_area,
+    opts
+  )
+  ct_pol <- whep:::.sjos_country_table(
+    bnd_pol$grid,
+    surp_pol,
+    d_pol,
+    nourish_pol,
+    opts
+  )
+  testthat::expect_true("polity_code" %in% names(ct_pol$country))
+  testthat::expect_false("area_code" %in% names(ct_pol$country))
+  testthat::expect_equal(
+    ct_pol$country$exceedance_n_t,
+    ct_area$country$exceedance_n_t
+  )
+  testthat::expect_identical(
+    as.character(ct_pol$country$sjos_class),
+    as.character(ct_area$country$sjos_class)
+  )
+
+  # .sjos_read_population resolves legacy population to polity_code when caller
+  # data carry pure polity_code.
+  testthat::local_mocked_bindings(
+    read_population = function(years) {
+      tibble::tibble(year = 2010L, area_code = 1L, population = 3e6)
+    },
+    .package = "whep"
+  )
+  pop_pol <- whep:::.sjos_read_population(d_pol)
+  testthat::expect_named(pop_pol, c("year", "polity_code", "population"))
+  testthat::expect_identical(pop_pol$polity_code, "ARM-1991-2025")
+})

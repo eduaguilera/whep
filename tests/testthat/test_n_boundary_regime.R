@@ -338,3 +338,70 @@ testthat::test_that("the country table compares the parts it was given", {
   testthat::expect_equal(c1_netted$exceeding_surplus_n_t, 6.75)
   testthat::expect_equal(separate$diagnostics$exceedance_gap_n_t, 0)
 })
+
+testthat::test_that("separate regime comparison runs on pure polity_code with parity", {
+  code_map <- c("1" = "ARM-1991-2025", "2" = "AFG-1919-2025")
+  surplus_pol <- .nbr_surplus() |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  testthat::expect_false("area_code" %in% names(surplus_pol))
+
+  grid_area <- .nbr_run("separate", "grid")
+  grid_pol <- .nbr_run("separate", "grid", surplus = surplus_pol)
+  testthat::expect_true("polity_code" %in% names(grid_pol))
+  testthat::expect_false("area_code" %in% names(grid_pol))
+  testthat::expect_equal(grid_pol$exceedance_n_t, grid_area$exceedance_n_t)
+  testthat::expect_equal(grid_pol$critical_n_t, grid_area$critical_n_t)
+
+  # Grassland-split + separate exercises .nbx_regime_rows() directly.
+  gs_area <- .gs_surplus() |>
+    dplyr::mutate(water_regime = "rainfed")
+  b_crop <- gs_area$lon == 0.75 & gs_area$item_cbs_code == 2511L
+  irrigated <- gs_area[b_crop, ] |>
+    dplyr::mutate(
+      water_regime = "irrigated",
+      area_ha = 40,
+      surplus_n_t = 14,
+      n_input_std_t = 14
+    )
+  gs_area$area_ha[b_crop] <- 60
+  gs_area$surplus_n_t[b_crop] <- 1
+  gs_area$n_input_std_t[b_crop] <- 1
+  gs_area <- dplyr::bind_rows(gs_area, irrigated)
+  gs_pol <- gs_area |>
+    dplyr::mutate(polity_code = paste0("POL-", .data$area_code)) |>
+    dplyr::select(-"area_code")
+
+  gs_grid_area <- suppressMessages(whep::build_n_boundary_exceedance(
+    surplus = gs_area,
+    critical = .gs_critical(),
+    land_use = "all",
+    resolution = "grid",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    grassland = .gs_grassland(),
+    regime_comparison = "separate"
+  ))
+  gs_grid_pol <- suppressMessages(whep::build_n_boundary_exceedance(
+    surplus = gs_pol,
+    critical = .gs_critical(),
+    land_use = "all",
+    resolution = "grid",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    grassland = .gs_grassland(),
+    regime_comparison = "separate"
+  ))
+  testthat::expect_true("polity_code" %in% names(gs_grid_pol))
+  testthat::expect_false("area_code" %in% names(gs_grid_pol))
+  testthat::expect_equal(
+    gs_grid_pol$exceedance_n_t,
+    gs_grid_area$exceedance_n_t
+  )
+  testthat::expect_equal(
+    sum(gs_grid_pol$exceedance_n_t),
+    sum(gs_grid_area$exceedance_n_t)
+  )
+})

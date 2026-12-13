@@ -259,6 +259,10 @@ compute_trade_flows_raw <- function(n_nat_destiny = NULL, example = FALSE) {
 #' )
 #' p <- plot_national_trade_validation(validation)
 plot_national_trade_validation <- function(validation = NULL) {
+  rlang::check_installed(
+    "ggplot2",
+    "to draw the national trade validation plot."
+  )
   if (is.null(validation)) {
     validation <- validate_national_trade()
   }
@@ -327,6 +331,10 @@ plot_national_trade_validation <- function(validation = NULL) {
 #' )
 #' p <- plot_national_trade_flows_raw(trade_flows)
 plot_national_trade_flows_raw <- function(trade_flows = NULL) {
+  rlang::check_installed(
+    "ggplot2",
+    "to draw the national trade flows plot."
+  )
   if (is.null(trade_flows)) {
     trade_flows <- compute_trade_flows_raw()
   }

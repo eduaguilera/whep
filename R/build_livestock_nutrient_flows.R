@@ -270,24 +270,9 @@ build_livestock_nutrient_flows <- function(
   rlang::arg_match(land_split, .transport_land_splits())
 }
 
-# allocate_manure_transport()'s public contract is pooled across manure_type
-# (a cell's spare cropland-N-capacity does not care which manure_type fills
-# it, and that function is also reused by build_human_n(); its signature is
-# out of scope here). To reattach manure_type to the transported/residual
-# rows, this recomputes the same source-to-sink pairwise flows with the
-# package's own transport helpers, defined in the manure transport module, so
-# each sink's transported total can be split by the manure_type mix each
-# contributing source cell actually sent, and each source's residual by its
-# own local manure_type mix -- the same proportional-share pattern the
-# manure allocation module's own reattachment helper uses.
-.transport_manure_type_split <- function(local, surplus, room, transport_m) {
-  opt <- .transport_options(transport_m)
-  sources <- .transport_sources(surplus)
-  sinks <- .transport_sinks(room)
-  pair_flows <- .transport_flows(sources, sinks, opt)
-  .transport_type_from_flows(local, sources, pair_flows)
-}
-
+# Split each sink's transported total by the manure_type mix sent by its
+# contributing source cells, and each source's residual by its own local
+# manure_type mix.
 .transport_type_from_flows <- function(local, sources, pair_flows) {
   type_mix <- .surplus_type_mix(local)
   list(

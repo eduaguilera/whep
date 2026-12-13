@@ -57,3 +57,17 @@ test_that("expand_trade_sources aborts clearly on a non-positive
     "Timeline_Freq.*positive.*bad_freq_source"
   )
 })
+
+test_that(".add_reporter_polity sets NA reporting_polity_code when no years are present", {
+  no_years <- tibble::tibble(
+    Name = "empty_source",
+    Reporter = "France",
+    Year = NA_integer_
+  )
+
+  out <- whep:::.add_reporter_polity(no_years)
+  expect_equal(nrow(out), 1L)
+  expect_true("reporting_polity_code" %in% names(out))
+  expect_true(is.na(out$reporting_polity_code))
+  expect_type(out$reporting_polity_code, "character")
+})

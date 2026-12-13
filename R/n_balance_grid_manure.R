@@ -81,8 +81,11 @@
   allocation = NULL
 ) {
   resolution <- rlang::arg_match0(resolution, c("grid", "polity"))
-  .crop_alloc_legacy_check(production)
-  .crop_alloc_require_legacy(allocation$weights)
+  is_polity <- .spatial_geo_key(production) == "polity_code"
+  if (!is_polity) {
+    .crop_alloc_legacy_check(production)
+    .crop_alloc_require_legacy(allocation$weights)
+  }
   national <- .sci_manure_crop_layer(production)
   if (resolution == "polity") {
     return(national)
@@ -94,23 +97,29 @@
     country_grid,
     list(crop_allocation = allocation)
   )$weights
+  w_key <- .crop_alloc_key(weights)
+  if (is_polity && !identical(w_key, "reporting_polity_code")) {
+    weights <- .ensure_polity_key(weights)
+    w_key <- "polity_code"
+  }
+  weight_tbl <- dplyr::transmute(
+    weights,
+    lon = .data$lon,
+    lat = .data$lat,
+    .geo = as.character(.data[[w_key]]),
+    item_prod_code = .data$item_prod_code,
+    year = .data$year,
+    area_weight = .data$area_weight
+  )
   gridded <- national |>
     dplyr::mutate(
-      area_code = as.integer(.data$territory),
+      .geo = as.character(.data$territory),
       .crop_int = .as_integer_quiet(.data$crop),
       year = as.integer(.data$year)
     ) |>
     dplyr::inner_join(
-      dplyr::select(
-        weights,
-        "lon",
-        "lat",
-        "area_code",
-        "item_prod_code",
-        "year",
-        "area_weight"
-      ),
-      by = c("area_code", .crop_int = "item_prod_code", "year"),
+      weight_tbl,
+      by = c(".geo", .crop_int = "item_prod_code", "year"),
       relationship = "many-to-many"
     ) |>
     dplyr::transmute(

@@ -89,7 +89,8 @@ build_n_pathway_exceedance <- function(
   }
   nh3_source <- rlang::arg_match(nh3_source)
   resolution <- rlang::arg_match(resolution)
-  .check_columns(balance, .npb_balance_required(), "balance")
+  geo_key <- .balance_geo_key(balance, data$manure_mgmt_nh3_n_t)
+  .check_columns(balance, .npb_balance_required(geo_key), "balance")
   .npb_check_loads(critical_loads)
   balance |>
     .npb_join_critical(critical_loads) |>
@@ -98,18 +99,18 @@ build_n_pathway_exceedance <- function(
     .npb_binding() |>
     .npb_stamp(nh3_source) |>
     .npb_resolve(resolution) |>
-    .add_reporting_polity_columns()
+    .balance_polity_tail()
 }
 
 # ---- Private helpers -------------------------------------------------------
 
 # Columns the balance input must carry: the full grid key, harvested area and
 # the two loss terms compared to the medium-specific critical loads.
-.npb_balance_required <- function() {
+.npb_balance_required <- function(geo_key = "polity_code") {
   c(
     "lon",
     "lat",
-    "area_code",
+    geo_key,
     "item_cbs_code",
     "year",
     "area_ha",
@@ -214,7 +215,15 @@ build_n_pathway_exceedance <- function(
              grid, or request {.val soil}."
     ))
   }
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
+  geo_key <- .spatial_geo_key(x)
+  if (
+    identical(geo_key, "polity_code") &&
+      !rlang::has_name(manure, "polity_code") &&
+      rlang::has_name(manure, "area_code")
+  ) {
+    manure <- .ensure_polity_key(manure)
+  }
+  key <- c("lon", "lat", geo_key, "item_cbs_code", "year")
   .check_columns(
     manure,
     c(key, "manure_mgmt_nh3_n_t"),
@@ -351,16 +360,18 @@ build_n_pathway_exceedance <- function(
   if (resolution == "grid") {
     return(.npb_grid_cols(x))
   }
-  .npb_aggregate(x, c("area_code", "item_cbs_code", "year"))
+  geo_key <- .spatial_geo_key(x)
+  .npb_aggregate(x, c(geo_key, "item_cbs_code", "year"))
 }
 
 # The per-crop grid table Module 4 consumes.
 .npb_grid_cols <- function(x) {
+  geo_key <- .spatial_geo_key(x)
   dplyr::select(
     x,
     "lon",
     "lat",
-    "area_code",
+    dplyr::all_of(geo_key),
     "item_cbs_code",
     dplyr::any_of("water_regime"),
     "year",

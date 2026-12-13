@@ -232,7 +232,7 @@ build_n_boundary_country <- function(
   invisible(cut)
 }
 
-.nbc_grid_cols <- function(geo_key = "area_code") {
+.nbc_grid_cols <- function(geo_key = "polity_code") {
   c(
     "cell_id",
     "lon",
@@ -397,7 +397,7 @@ build_n_boundary_country <- function(
     )
 }
 
-.nbc_input_key <- function(separate = FALSE, geo_key = "area_code") {
+.nbc_input_key <- function(separate = FALSE, geo_key = "polity_code") {
   key <- c("lon", "lat", geo_key, "item_cbs_code", "year")
   if (separate) c(key, "water_regime") else key
 }

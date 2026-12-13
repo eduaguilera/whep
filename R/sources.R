@@ -69,16 +69,13 @@ expand_trade_sources <- function(trade_sources) {
 # with an example that has no such column, so a missing reporter yields NA rather
 # than an error.
 .add_reporter_polity <- function(x) {
-  no_polity <- function(x) {
-    dplyr::mutate(x, reporting_polity_code = NA_character_)
-  }
   if (!all(c("Reporter", "Year") %in% names(x))) {
-    return(no_polity(x))
+    return(.no_reporter_polity(x))
   }
   years <- unique(stats::na.omit(as.integer(x$Year)))
   # Nothing to resolve the reporter IN, so nothing to resolve it to.
   if (length(years) == 0L) {
-    return(no_polity(x))
+    return(.no_reporter_polity(x))
   }
   x$.yr <- as.integer(x$Year)
   x$.lbl <- as.character(x$Reporter)
@@ -97,6 +94,10 @@ expand_trade_sources <- function(trade_sources) {
   )
   out <- dplyr::left_join(x, key, by = c(".yr", ".lbl"))
   dplyr::select(out, -".yr", -".lbl")
+}
+
+.no_reporter_polity <- function(x) {
+  dplyr::mutate(x, reporting_polity_code = NA_character_)
 }
 
 .expand_trade_years <- function(trade_sources) {
