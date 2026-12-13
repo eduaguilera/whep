@@ -6383,9 +6383,19 @@ test_that(".resolve_hist_trade_polities and .hist_trade_reporter_reference work 
 })
 
 test_that(".hist_trade_reporter_reference handles folded many-to-many bridge keys", {
-  # Bucket 206 maps to both SDN and SSD in polity_area_code mode; when one
-  # folded bucket carries more rows than the bridge itself, merge() must allow
-  # the intentional 1-to-2 expansion instead of throwing a cartesian error.
+  # When a bridge bucket maps one area_code to multiple ISO3 codes and that
+  # bucket carries more rows than the bridge itself, merge() must allow the
+  # intentional 1-to-2 expansion instead of throwing a cartesian error.
+  testthat::local_mocked_bindings(
+    .iso3_year_area_bridge = function(...) {
+      tibble::tibble(
+        iso3c = c("SDN", "SSD"),
+        year = c(2010L, 2010L),
+        area_code = c(206L, 206L)
+      )
+    },
+    .package = "whep"
+  )
   n_items <- 400L
   fao_trade <- data.table::data.table(
     year = rep(2010L, n_items),
