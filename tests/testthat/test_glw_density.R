@@ -1,9 +1,5 @@
 # Tests for R/glw_density.R (plan T15a-ii, the GLW3 data mechanism).
 #
-# `read_glw_density()` is reached through `whep:::` rather than `whep::`:
-# roxygen has not run on this branch yet, so it is not in NAMESPACE, and
-# the dispatcher's documentation pass exports it.
-#
 # Nothing here reaches the network or a `WHEP_*` path. The raster leg
 # writes its own tiny GeoTIFF into a temporary directory and passes it
 # through `glw_dir`; the crosswalk and aggregation legs are plain tibbles
@@ -274,7 +270,7 @@ test_that("a raster offset from WHEP's grid aborts naming the offset", {
   glw_write_test_raster(dir, extent = c(10.1, 11.1, 40.1, 41.1))
 
   expect_error(
-    whep:::read_glw_density(
+    whep::read_glw_density(
       species = "cattle",
       glw_dir = dir,
       crosswalk = glw_test_crosswalk()
@@ -347,7 +343,7 @@ test_that("an unset WHEP_GLW3_DIR aborts naming the download script", {
   withr::local_envvar(WHEP_GLW3_DIR = "")
 
   expect_error(
-    whep:::read_glw_density(species = "cattle"),
+    whep::read_glw_density(species = "cattle"),
     "download_glw3"
   )
 })
@@ -374,7 +370,7 @@ test_that("a directory that does not exist aborts naming it", {
   missing_dir <- file.path(withr::local_tempdir(), "absent")
 
   expect_error(
-    whep:::read_glw_density(species = "cattle", glw_dir = missing_dir),
+    whep::read_glw_density(species = "cattle", glw_dir = missing_dir),
     "does not exist"
   )
 })
@@ -406,7 +402,7 @@ test_that("a missing raster aborts naming the paths searched", {
   dir <- withr::local_tempdir()
 
   expect_error(
-    whep:::read_glw_density(
+    whep::read_glw_density(
       species = "cattle",
       glw_dir = dir,
       crosswalk = glw_test_crosswalk()
@@ -427,13 +423,50 @@ test_that("terra is demanded before any raster path is searched", {
   )
 
   expect_error(
-    whep:::read_glw_density(
+    whep::read_glw_density(
       species = "cattle",
       glw_dir = dir,
       crosswalk = glw_test_crosswalk()
     ),
     "terra sentinel"
   )
+})
+
+test_that("GLW3 raster entry points check terra via rlang::check_installed", {
+  withr::local_envvar(WHEP_GLW3_DIR = "")
+  dir <- withr::local_tempdir()
+  record <- new.env(parent = emptyenv())
+  testthat::local_mocked_bindings(
+    check_installed = function(pkg, ...) {
+      record$pkg <- pkg
+      cli::cli_abort("Stub guard.", class = "whep_test_stub_guard")
+    },
+    .package = "rlang"
+  )
+
+  expect_error(
+    whep::read_glw_density(
+      species = "cattle",
+      glw_dir = dir,
+      crosswalk = glw_test_crosswalk()
+    ),
+    class = "whep_test_stub_guard"
+  )
+  expect_equal(record$pkg, "terra")
+
+  record$pkg <- NULL
+  expect_error(
+    whep:::.read_glw_species("cattle", glw_test_crosswalk(), dir, "DA"),
+    class = "whep_test_stub_guard"
+  )
+  expect_equal(record$pkg, "terra")
+
+  record$pkg <- NULL
+  expect_error(
+    whep:::.check_glw_alignment(NULL),
+    class = "whep_test_stub_guard"
+  )
+  expect_equal(record$pkg, "terra")
 })
 
 # --- the raster path --------------------------------------------------
@@ -444,7 +477,7 @@ test_that("a 12 x 12 raster block-sums to four 0.5-degree cells", {
   dir <- withr::local_tempdir()
   glw_write_test_raster(dir)
 
-  out <- whep:::read_glw_density(
+  out <- whep::read_glw_density(
     species = "cattle",
     glw_dir = dir,
     crosswalk = glw_test_crosswalk()
@@ -478,7 +511,7 @@ test_that("a raster in a GLW3 subdirectory of glw_dir is found", {
   dir.create(file.path(parent, "GLW3"))
   glw_write_test_raster(file.path(parent, "GLW3"))
 
-  out <- whep:::read_glw_density(
+  out <- whep::read_glw_density(
     species = "cattle",
     glw_dir = parent,
     crosswalk = glw_test_crosswalk()
@@ -497,7 +530,7 @@ test_that("missing pixels are skipped, not turned into a missing cell", {
   values[c(7:12, 19:24, 31:36, 43:48, 55:60, 67:72)] <- NA
   glw_write_test_raster(dir, values = values)
 
-  out <- whep:::read_glw_density(
+  out <- whep::read_glw_density(
     species = "cattle",
     glw_dir = dir,
     crosswalk = glw_test_crosswalk()
@@ -521,7 +554,7 @@ test_that("the AW variant reads its own file, never the DA one", {
   # Only the dasymetric raster is on disk, so the areal-weighted read must
   # abort rather than fall back to it.
   expect_error(
-    whep:::read_glw_density(
+    whep::read_glw_density(
       species = "cattle",
       variant = "AW",
       glw_dir = dir,
@@ -533,7 +566,7 @@ test_that("the AW variant reads its own file, never the DA one", {
 
 test_that("an unknown variant aborts", {
   expect_error(
-    whep:::read_glw_density(variant = "Da"),
+    whep::read_glw_density(variant = "Da"),
     class = "rlang_error"
   )
 })
@@ -552,7 +585,7 @@ test_that("the returned table records which product was read", {
   dir <- withr::local_tempdir()
   glw_write_test_raster(dir, variant = "Da")
 
-  out <- whep:::read_glw_density(
+  out <- whep::read_glw_density(
     species = "cattle",
     glw_dir = dir,
     crosswalk = glw_test_crosswalk()
@@ -579,7 +612,7 @@ test_that("the areal-weighted read records itself, not the default", {
   terra::values(raster) <- seq_len(144)
   terra::writeRaster(raster, file.path(dir, "6_Ct_2010_Aw.tif"))
 
-  out <- whep:::read_glw_density(
+  out <- whep::read_glw_density(
     species = "cattle",
     variant = "AW",
     glw_dir = dir,
@@ -688,7 +721,7 @@ test_that("a livestock_glw_variant override reaches the resolved config", {
 test_that("example = TRUE returns the contract without touching disk", {
   withr::local_envvar(WHEP_GLW3_DIR = "")
 
-  out <- whep:::read_glw_density(example = TRUE)
+  out <- whep::read_glw_density(example = TRUE)
 
   expect_s3_class(out, "tbl_df")
   expect_named(
@@ -707,7 +740,7 @@ test_that("the fixture obeys the crosswalk rules it illustrates", {
   # are each cell-for-cell identical (whep#1000, wave-7 review finding 10).
   withr::local_envvar(WHEP_GLW3_DIR = "")
 
-  out <- whep:::read_glw_density(example = TRUE)
+  out <- whep::read_glw_density(example = TRUE)
 
   replicated <- list(
     c("cattle_dairy", "cattle_non_dairy"),

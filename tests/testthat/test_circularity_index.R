@@ -262,3 +262,31 @@ test_that(".finn_for_group ignores flows whose origin is not a compartment", {
 
   expect_equal(out$finn_index, 0)
 })
+
+
+# plotting Suggests guards -----------------------------------------------------
+
+test_that("circularity plots check ggplot2 up front", {
+  record <- new.env(parent = emptyenv())
+  local_mocked_bindings(
+    check_installed = function(pkg, ...) {
+      record$pkg <- pkg
+      cli::cli_abort("Stub guard.", class = "whep_test_stub_guard")
+    },
+    .package = "rlang"
+  )
+
+  calls <- list(
+    plot_finn_circularity = function() whep::plot_finn_circularity(),
+    evolution = function() whep:::.plot_fci_evolution(NULL, c(1860, 2013)),
+    periods = function() whep:::.plot_fci_periods(NULL),
+    change = function() whep:::.plot_fci_change(NULL)
+  )
+
+  calls |>
+    purrr::iwalk(\(call, name) {
+      record$pkg <- NULL
+      expect_error(call(), class = "whep_test_stub_guard")
+      expect_equal(record$pkg, "ggplot2")
+    })
+})

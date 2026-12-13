@@ -307,12 +307,7 @@ read_glw_density <- function(
 
 
 .require_terra_for_glw <- function() {
-  if (!rlang::is_installed("terra")) {
-    cli::cli_abort(c(
-      "Package {.pkg terra} is required to read the GLW3 GeoTIFFs.",
-      "i" = "Install it with {.code install.packages(\"terra\")}."
-    ))
-  }
+  rlang::check_installed("terra", "to read the GLW3 GeoTIFFs.")
   invisible(NULL)
 }
 
@@ -394,6 +389,7 @@ read_glw_density <- function(
 # offset hides under it) and exists only to absorb the floating-point
 # representation of an extent accumulated from repeated 1/12 additions.
 .check_glw_alignment <- function(raster, target = 0.5) {
+  rlang::check_installed("terra", "to check GLW3 raster alignment.")
   edges <- c(
     xmin = terra::xmin(raster),
     xmax = terra::xmax(raster),
@@ -423,6 +419,7 @@ read_glw_density <- function(
 # entirely missing stays NA and is dropped by `na.rm` in the data-frame
 # conversion.
 .read_glw_species <- function(sp, crosswalk, dir, variant) {
+  rlang::check_installed("terra", "to read the GLW3 GeoTIFFs.")
   code <- crosswalk |>
     dplyr::filter(glw_species == sp) |>
     dplyr::pull(glw_code) |>

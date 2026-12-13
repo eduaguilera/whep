@@ -81,6 +81,7 @@ plot_finn_circularity <- function(
   n_prov_destiny = NULL,
   typologies = NULL
 ) {
+  rlang::check_installed("ggplot2", "to draw the Finn Cycling Index plots.")
   if (is.null(finn_data)) {
     finn_data <- create_finn_indicator(n_prov_destiny)
   }
@@ -263,6 +264,7 @@ plot_finn_circularity <- function(
 }
 
 .plot_fci_evolution <- function(fci_df, periods) {
+  rlang::check_installed("ggplot2", "to draw the Finn Cycling Index plots.")
   colors <- .finn_typology_colors()
   summary_df <- .finn_fci_summary(fci_df)
 
@@ -347,6 +349,7 @@ plot_finn_circularity <- function(
 }
 
 .plot_fci_periods <- function(fci_df) {
+  rlang::check_installed("ggplot2", "to draw the Finn Cycling Index plots.")
   colors <- .finn_typology_colors()
   ranges <- .fci_period_ranges()
   typo_order <- .fci_typology_order()
@@ -394,6 +397,7 @@ plot_finn_circularity <- function(
 }
 
 .plot_fci_change <- function(fci_df) {
+  rlang::check_installed("ggplot2", "to draw the Finn Cycling Index plots.")
   ranges <- .fci_period_ranges()
   typo_colors <- .finn_typology_colors()
   typo_order <- .fci_typology_order()
