@@ -1155,10 +1155,11 @@ testthat::test_that("successors and aggregates reach their reporting polity", {
     grazers
   )$map |>
     dplyr::arrange(.data$area_code)
-  # Russia walks its predecessor edge to the USSR. Estonia's predecessor
-  # chain is its own pre-1940 polities, so the successor walk places it on
-  # the USSR. Belgium and Luxembourg reach Belgium-Luxembourg through the
-  # aggregate's successor list in the lineage itself (whep#1298).
+  # Russia and Estonia both walk their predecessor edges directly to the USSR
+  # (once `prefix_outside_map` is retired, area 63 anchors on `EST-1991-2025`
+  # instead of the fabricated Soviet-era `EST-1945-1991`). Belgium and
+  # Luxembourg reach Belgium-Luxembourg through the aggregate's successor list
+  # in the lineage itself (whep#1298).
   testthat::expect_equal(
     map$polity_code,
     c(
@@ -1172,7 +1173,7 @@ testthat::test_that("successors and aggregates reach their reporting polity", {
   testthat::expect_equal(
     map$method_polity_lineage,
     c(
-      "successor_walk",
+      "predecessor",
       "anchor",
       "predecessor",
       "aggregate",

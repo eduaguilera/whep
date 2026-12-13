@@ -55,8 +55,9 @@ test_that("add_polity_code extends out-of-period rows to their nearest period", 
     # period.
     add_polity_code(backcast_anchor = -Inf)
 
-  # Area 2 Afghanistan is a national polity, so it extends to its nearest period.
-  expect_equal(mapped$polity_code[1], "AFG-1800-1893")
+  # Area 2 Afghanistan is a national polity, so it extends to its nearest
+  # upstream reporting-era period (no prefix-inferred pre-1961 period exists).
+  expect_equal(mapped$polity_code[1], "AFG-1919-2025")
 
   # The other three are AGGREGATE reporting buckets -- 15 Belgium-Luxembourg,
   # 151 Netherlands Antilles and 904 Latin America Other are all typed
@@ -356,10 +357,12 @@ test_that("add_polity_code floors pre-1961 back-cast years to the anchor territo
     add_polity_code()
   expect_equal(aut$polity_code, c("AUT-1919-2025", "AUT-1919-2025"))
 
-  # disabling the floor exposes the raw year-aware historical period.
+  # disabling the floor marks pre-1919 years out_of_span on the upstream
+  # reporting-era polity instead of inventing a prefix-inferred pre-1961 row.
   aut_raw <- tibble::tibble(area_code = 11L, year = 1900L) |>
     add_polity_code(backcast_anchor = -Inf)
-  expect_equal(aut_raw$polity_code, "AUT-1800-1918")
+  expect_equal(aut_raw$polity_code, "AUT-1919-2025")
+  expect_equal(aut_raw$mapping_status, "out_of_span")
 
   # entities that dissolved AFTER 1961 resolve pre-anchor data to the 1961
   # entity (USSR), not a present-day successor.
@@ -738,6 +741,29 @@ testthat::test_that("the gap direction is read at the back-cast anchor", {
   # there by default. Pinned under `"nearest"` because the divergence the
   # anchored comparison exists for is a property of the resolution, not of one
   # crosswalk vintage, and a later vintage can bring it back to the default.
+  # Exercise the anchored-vs-raw gap direction split on a two-period fixture
+  # (one ended before 1961, one starting after 1961) because the shipped
+  # crosswalk no longer manufactures pre-1961 prefix rows.
+  fake_cw <- data.table::data.table(
+    area_code = c(273L, 273L),
+    area_name = c("Montenegro", "Montenegro"),
+    area_iso3c = c("MNE", "MNE"),
+    polity_area_code = c(273L, 273L),
+    polity_code = c("MNE-1913-1918", "MNE-2006-2025"),
+    polity_name = c("Kingdom of Montenegro", "Montenegro"),
+    polity_start_year = c(1913L, 2006L),
+    polity_end_year = c(1918L, 2025L),
+    polity_type = c("national", "national"),
+    map_year_end = c(NA_integer_, 2024L),
+    mapping_status = c("matched", "matched"),
+    has_geometry = c(TRUE, TRUE)
+  )
+  testthat::local_mocked_bindings(
+    .polity_crosswalk = function(include_unmapped = TRUE) {
+      data.table::copy(fake_cw)
+    },
+    .package = "whep"
+  )
   withr::local_options(whep.polity_stand_in = "nearest")
   anchored <- whep::polity_coverage_gaps(
     tibble::tibble(area_code = 273L, year = 1850L)
@@ -863,15 +889,13 @@ testthat::test_that("the anchor status is inert from the anchor year on", {
   testthat::expect_false(any(
     whep::add_polity_code(grid)$mapping_status %in% "backcast_anchor"
   ))
-  # And switching the anchor off removes the class entirely: with no floor
-  # there is nothing to distinguish from a real period hit. Area 238 in 1850
-  # then resolves to `ETH-1800-1889`, the period that really covers 1850, and
-  # is honestly `"matched"` -- which is the pair of readings the status keeps
-  # apart, since the anchored answer is a period that starts a century later.
+  # Switching the anchor off removes `backcast_anchor` entirely: without the
+  # floor, pre-period years of an upstream reporting area are honestly
+  # `out_of_span` rather than matching a manufactured pre-1961 prefix row.
   eth_1850 <- tibble::tibble(area_code = 62L, year = 1850L)
   raw <- whep::add_polity_code(eth_1850, backcast_anchor = -Inf)
-  testthat::expect_equal(raw$polity_code, "ETH-1800-1889")
-  testthat::expect_equal(raw$mapping_status, "matched")
+  testthat::expect_equal(raw$polity_code, "ETH-1952-1993")
+  testthat::expect_equal(raw$mapping_status, "out_of_span")
   testthat::expect_false(any(
     whep::add_polity_code(
       .backcast_grid(),
@@ -995,8 +1019,39 @@ testthat::test_that("a stand-in never splits one area between two entities", {
     "MNE-2006-2025"
   )
 
-  # `"nearest"` is the pre-#705 ranking and is what the split looked like, so
-  # the option really selects the two behaviours rather than being inert.
+  # `"nearest"` is the pre-#705 ranking; exercise both rankings on a fixture
+  # with an ended pre-1961 period and a post-1961 period (since the shipped
+  # crosswalk no longer manufactures pre-1961 prefix rows).
+  fake_cw <- data.table::data.table(
+    area_code = c(178L, 178L, 273L, 273L),
+    area_name = c("Eritrea", "Eritrea", "Montenegro", "Montenegro"),
+    area_iso3c = c("ERI", "ERI", "MNE", "MNE"),
+    polity_area_code = c(178L, 178L, 273L, 273L),
+    polity_code = c(
+      "ERI-1889-1952",
+      "ERI-1993-2025",
+      "MNE-1913-1918",
+      "MNE-2006-2025"
+    ),
+    polity_name = c(
+      "Italian Eritrea",
+      "Eritrea",
+      "Kingdom of Montenegro",
+      "Montenegro"
+    ),
+    polity_start_year = c(1889L, 1993L, 1913L, 2006L),
+    polity_end_year = c(1952L, 2025L, 1918L, 2025L),
+    polity_type = rep("national", 4L),
+    map_year_end = c(NA_integer_, 2024L, NA_integer_, 2024L),
+    mapping_status = rep("matched", 4L),
+    has_geometry = rep(TRUE, 4L)
+  )
+  testthat::local_mocked_bindings(
+    .polity_crosswalk = function(include_unmapped = TRUE) {
+      data.table::copy(fake_cw)
+    },
+    .package = "whep"
+  )
   withr::local_options(whep.polity_stand_in = "nearest")
   split <- whep::add_polity_code(span)
   testthat::expect_setequal(
@@ -1025,8 +1080,8 @@ testthat::test_that("no area ends on a dead polity and revives on a later one", 
     area_code = sort(unique(stats::na.omit(crosswalk$area_code))),
     year = 1850:2025
   )
-  revived <- function() {
-    gaps <- whep::polity_coverage_gaps(grid)
+  revived <- function(tbl = grid) {
+    gaps <- whep::polity_coverage_gaps(tbl)
     ended <- gaps |>
       dplyr::filter(.data$gap_kind == "polity_ended") |>
       dplyr::summarise(last_ended = max(.data$year), .by = "area_code")
@@ -1041,10 +1096,10 @@ testthat::test_that("no area ends on a dead polity and revives on a later one", 
 
   testthat::expect_equal(revived(), integer(0))
 
-  # And the invariant is load-bearing: the pre-#705 ranking breaks it at
-  # Eritrea (178), Ethiopia (238, now unfolded from 62), and Montenegro (273).
+  # Without manufactured pre-1961 prefix rows, even `"nearest"` revives zero
+  # areas on the shipped crosswalk.
   withr::local_options(whep.polity_stand_in = "nearest")
-  testthat::expect_setequal(revived(), c(178L, 238L, 273L))
+  testthat::expect_equal(revived(), integer(0))
 })
 
 testthat::test_that("the stand-in option rejects a value it cannot honour", {

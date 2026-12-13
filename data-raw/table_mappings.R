@@ -697,10 +697,17 @@ mapped_areas <- reporting_areas |>
   ) |>
   dplyr::mutate(mapping_source = "upstream_map")
 
-# The prefix branch for everything the map does not decide: the six regional
-# "Other" buckets, Rest of World (999), areas with a live ISO3 polity outside
-# the FAOSTAT map (43 CCK, 260 SJM), unmapped placeholders (351 China,
-# uninhabited islands/adjustments), and non-reporting territories.
+# The prefix branch for everything the upstream FAOSTAT map does not decide:
+# the six regional "Other" buckets (901-906), Rest of World (999), unmapped
+# placeholders (351 China, uninhabited islands/adjustments), and non-reporting
+# territories (`area_code` is NA). No real reporting country falls here.
+#
+# Pre-1961 periods of mapped areas are deliberately NOT inferred by ISO3
+# prefix (whep-polities#200, whep#740): `faostat_area_polity_map.csv` covers
+# the FAOSTAT reporting era (1961+); pre-1961 back-casts resolve through the
+# area's unique reporting-era anchor (`backcast_anchor = 1961L`), and genuine
+# pre-1961 observations resolve directly against `whep::polities` /
+# `whep::polity_label_aliases` rather than through FAOSTAT `area_code`.
 prefix_areas <- reporting_areas |>
   dplyr::filter(!.data$area_in_map) |>
   dplyr::left_join(
@@ -710,109 +717,9 @@ prefix_areas <- reporting_areas |>
   ) |>
   dplyr::mutate(mapping_source = "prefix_fallback")
 
-# PERIODS OUTSIDE THE MAP'S REACH STAY REACHABLE. The map spans the years FAOSTAT
-# actually reports, which begin in 1961, so taking it as the ONLY route would
-# delete every pre-1961 period from the crosswalk -- and those are load-bearing:
-# `.resolve_hist_trade_polities()` resolves genuine historical trade sources with
-# the back-cast floor switched OFF precisely because they are reported under
-# their own year's borders. Dropping them would not drop the rows, it would
-# re-attribute an 1890 Austria figure to `AUT-1919-2025` as an out-of-span
-# stand-in. So a prefix-derived period of a mapped area is kept when it overlaps
-# NO span the map declares for that area, and dropped when it does -- which is
-# what kept `BLX-1921-1999` (1921-1999, overlapping the map's 1961-1999 span for
-# area 15) out while keeping `AFG-1800-1893` in. Since the #530 re-sync upstream
-# has retired `BLX-1921-1999` outright, so that particular row is now excluded one
-# step earlier by the dead-polity filter; the rule still governs every live period
-# of a mapped area, which is where it earns its place.
-#
-# The comparison is deliberately mixed-convention: `polity_end_year` is EXCLUSIVE
-# so a period covers `start:(end - 1)`, while the map's `map_year_end` is
-# INCLUSIVE. Treating them alike would drop a period that merely abuts a span.
-#
-# AND NOT FOR A STATISTICAL COMPOSITE. Where every polity the map names for an
-# area is typed `aggregate`, the area is a composite reporting unit rather than a
-# territory -- FAOSTAT area 15 Belgium-Luxembourg and area 151 Netherlands
-# Antilles are the two -- and the constituent history that shares its prefix is
-# not the same territory. Inferring a period outside its mapped span would let a
-# 2023 area-151 figure land on `ANT-1816-1960`, a colonial entity that ended 63
-# years earlier. `.add_polity_columns_dt()` already refuses to extend aggregate
-# reporting areas; this keeps the crosswalk from handing it a way around that.
-composite_areas <- faostat_area_map |>
-  dplyr::left_join(
-    live_polity_attrs |> dplyr::select("polity_code", "polity_type"),
-    by = "polity_code"
-  ) |>
-  dplyr::summarise(
-    all_aggregate = all(.data$polity_type == "aggregate"),
-    .by = "area_code"
-  ) |>
-  dplyr::filter(.data$all_aggregate) |>
-  dplyr::pull(.data$area_code)
-
-prefix_candidates <- reporting_areas |>
-  dplyr::filter(
-    .data$area_in_map,
-    !.data$area_code %in% composite_areas
-  ) |>
-  dplyr::left_join(
-    canonical_polity_attrs,
-    by = c("mapping_prefix" = "polity_prefix"),
-    relationship = "many-to-many"
-  ) |>
-  dplyr::filter(!is.na(.data$polity_code))
-
-# Subsumes the codes the map itself names for the area: a mapped period always
-# overlaps its own span, every map span having been checked to lie inside its
-# polity's validity.
-shadowed_by_map <- prefix_candidates |>
-  dplyr::distinct(
-    .data$area_code,
-    .data$polity_code,
-    .data$polity_start_year,
-    .data$polity_end_year
-  ) |>
-  dplyr::inner_join(
-    faostat_area_map |>
-      dplyr::select("area_code", "map_year_start", "map_year_end"),
-    by = "area_code",
-    relationship = "many-to-many"
-  ) |>
-  dplyr::filter(
-    .data$polity_start_year <= .data$map_year_end,
-    .data$polity_end_year - 1L >= .data$map_year_start
-  ) |>
-  dplyr::distinct(.data$area_code, .data$polity_code)
-
-# AND A POLITY THE MAP AWARDED TO ANOTHER AREA IS NOT AVAILABLE.
-# `shadowed_by_map` joins `by = "area_code"`, so it only tests whether a
-# candidate overlaps a span of its own area. Because buckets 206, 238 and 999
-# are permanently unfolded (Policy 2, whep#680), every reporting area answers
-# strictly for its own polities: area 62 owns `ETH-1952-1993` (1961-1992) and
-# area 238 owns `ETH-1993-2025` (1993-2024), so neither steals the other's
-# mapped period. Pre-map historical periods (`ETH-1800-1889`..`ETH-1941-1952`)
-# are owned by no map row and stay reachable via `prefix_outside_map`.
-map_owners <- faostat_area_map |>
-  dplyr::distinct(.data$polity_code, owner_area = .data$area_code)
-
-owned_elsewhere <- prefix_candidates |>
-  dplyr::distinct(.data$area_code, .data$polity_code) |>
-  dplyr::inner_join(
-    map_owners,
-    by = "polity_code",
-    relationship = "many-to-many"
-  ) |>
-  dplyr::filter(.data$area_code != .data$owner_area) |>
-  dplyr::distinct(.data$area_code, .data$polity_code)
-
-outside_map_areas <- prefix_candidates |>
-  dplyr::anti_join(shadowed_by_map, by = c("area_code", "polity_code")) |>
-  dplyr::anti_join(owned_elsewhere, by = c("area_code", "polity_code")) |>
-  dplyr::mutate(mapping_source = "prefix_outside_map")
-
 polity_area_crosswalk <- dplyr::bind_rows(
   mapped_areas,
-  prefix_areas,
-  outside_map_areas
+  prefix_areas
 ) |>
   dplyr::mutate(
     # Permanently unfolded: every reporting area keeps its own code
@@ -1112,6 +1019,13 @@ rf_via_iso <- rf_for_polities |>
     .by = "iso3c"
   )
 
+rf_via_family <- rf_via_xwalk |>
+  dplyr::mutate(polity_family = sub("-.*", "", .data$polity_code)) |>
+  dplyr::summarise(
+    dplyr::across(dplyr::all_of(rf_region_cols), unique_region_val),
+    .by = "polity_family"
+  )
+
 polity_base <- polities |>
   sf::st_drop_geometry() |>
   tibble::as_tibble() |>
@@ -1122,19 +1036,32 @@ polity_base <- polities |>
     continent = clean_region_chr(.data$continent)
   )
 
+polity_with_family <- dplyr::mutate(
+  polity_base,
+  polity_family = sub("-.*", "", .data$polity_code)
+)
 rf_join_a <- dplyr::left_join(polity_base, rf_direct, by = "polity_code")
 rf_join_b <- dplyr::left_join(polity_base, rf_via_xwalk, by = "polity_code")
 rf_join_c <- dplyr::left_join(polity_base, rf_via_iso, by = "iso3c")
+rf_join_d <- dplyr::left_join(
+  polity_with_family,
+  rf_via_family,
+  by = "polity_family"
+)
 has_direct_rf <- polity_base$polity_code %in% rf_direct$polity_code
 has_xwalk_rf <- !has_direct_rf &
   (polity_base$polity_code %in% rf_via_xwalk$polity_code)
+has_iso_rf <- !has_direct_rf &
+  !has_xwalk_rf &
+  (!is.na(polity_base$iso3c) & polity_base$iso3c %in% rf_via_iso$iso3c)
 
 polity_regions <- polity_base
 for (col in rf_region_cols) {
   polity_regions[[col]] <- dplyr::case_when(
     has_direct_rf ~ rf_join_a[[col]],
     has_xwalk_rf ~ rf_join_b[[col]],
-    TRUE ~ rf_join_c[[col]]
+    has_iso_rf ~ rf_join_c[[col]],
+    TRUE ~ rf_join_d[[col]]
   )
 }
 

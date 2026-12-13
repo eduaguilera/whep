@@ -157,26 +157,18 @@
 
 # Resolve an iso3c + year table from a genuine historical trade source to the
 # polity active in its own reported year, adding `area`, `area_code` -- the
-# polity aggregation bucket -- and `polity_code`. Unlike WHEP's pre-1962 FAOSTAT
-# series, which are back-cast onto ~1961 territory, these sources are reported
-# under their own year's borders, so the back-cast floor documented in
-# .add_polity_columns_dt must be switched off. Rows whose iso3c is unknown, or
-# whose reported year predates every period of its area, keep NA and are dropped
-# by the caller.
+# polity aggregation bucket -- and `polity_code`.
 #
-# The ISO3 bridge goes through `.iso3_area_code_bridge()`, which breaks the tie
-# an ISO3 naming two reporting areas creates on the polities database rather
-# than on row order (whep#586/whep#718). Doing it here with
-# `unique(..., by = "iso3c")` kept the LOWEST `area_code`, so `ETH` entered as
-# 62 ("Ethiopia PDR", dissolved 1993) instead of 238 -- and because the
-# resolution below is year-aware on the code it is given, that decided the
-# `polity_code` too, not only the label (whep#719).
-#
-# The `area` label is attached from the resolved BUCKET rather than carried in
-# from the bridge row, the same rule `.aggregate_to_polities()` follows: the
-# label has to be a property of `area_code`, and `area_code` here is the
-# aggregation bucket. Taking it from the member row instead gave bucket 206 two
-# labels ("Sudan (former)" and "South Sudan") in the same year.
+# Two authoritative routes, with no fake pre-1961 stand-ins:
+# 1. Reporting-era rows covered by `polity_area_crosswalk` (`matched`/`manual`)
+#    resolve through `.add_polity_columns_dt(backcast_anchor = -Inf)` so
+#    FAOSTAT reporting-year transitions (e.g. Sudan 2011 -> `SUD-1956-2011`,
+#    Ethiopia 1961 -> `ETH-1952-1993`) follow the upstream FAOSTAT map.
+# 2. Pre-reporting rows outside the FAOSTAT map's era resolve directly against
+#    `whep::polities` by `(iso3_code, year)` inside each polity's real
+#    `[start_year, join_end_year)` span. Rows whose `iso3c` is unknown or whose
+#    year predates every real polity for that ISO3 (e.g. `ROW 1830`, `GLP 1700`,
+#    `PAK 1920`) stay `NA` and are dropped by the caller.
 .resolve_hist_trade_polities <- function(dt) {
   dt <- data.table::copy(data.table::as.data.table(dt))
   if (!is.integer(dt$year)) {
@@ -199,10 +191,103 @@
     include_unmapped = FALSE,
     backcast_anchor = -Inf
   )
+  in_span <- !is.na(out$polity_code) &
+    out$mapping_status %in% c("matched", "manual")
+  out[!in_span, `:=`(polity_code = NA_character_, polity_name = NA_character_)]
+
+  need_hist <- which(!in_span & !is.na(out$iso3c) & !is.na(out$year))
+  if (length(need_hist) > 0L) {
+    hist_hits <- .resolve_polities_by_iso3_year(
+      out$iso3c[need_hist],
+      out$year[need_hist]
+    )
+    out[
+      need_hist,
+      `:=`(
+        polity_code = hist_hits$polity_code,
+        polity_name = hist_hits$polity_name
+      )
+    ]
+  }
+
   out[, area := polity_name]
-  out[, area_code := polity_area_code]
+  out[,
+    area_code := data.table::fifelse(
+      is.na(polity_code),
+      NA_integer_,
+      as.integer(polity_area_code)
+    )
+  ]
   keep <- unique(c(names(dt), "area", "area_code", "polity_code"))
   out[, keep, with = FALSE]
+}
+
+.resolve_polities_by_iso3_year <- function(iso3c, year) {
+  n <- length(iso3c)
+  empty <- list(
+    polity_code = rep(NA_character_, n),
+    polity_name = rep(NA_character_, n)
+  )
+  if (n == 0L) {
+    return(empty)
+  }
+  p <- whep::polities
+  alive <- .polity_is_live(.subset2(p, "wiki_status"))
+  codes <- as.character(.subset2(p, "polity_code"))[alive]
+  iso <- toupper(trimws(as.character(.subset2(p, "iso3_code"))[alive]))
+  keep_p <- !is.na(iso) & nzchar(iso)
+  if (!any(keep_p)) {
+    return(empty)
+  }
+  codes <- codes[keep_p]
+  iso <- iso[keep_p]
+  pnames <- as.character(.subset2(p, "polity_name"))[alive][keep_p]
+  pstart <- as.numeric(.subset2(p, "start_year"))[alive][keep_p]
+  pend <- as.numeric(.subset2(p, "end_year"))[alive][keep_p]
+  ptype <- as.character(.subset2(p, "polity_type"))[alive][keep_p]
+  jend <- .polity_join_end_year(
+    pend,
+    NA_integer_,
+    codes %in% .open_polity_codes()
+  )
+  type_rank <- match(
+    ptype,
+    c("national", "colonial", "aggregate", "subnational")
+  )
+  type_rank[is.na(type_rank)] <- 5L
+  exact_stem <- sub("-.*", "", codes) == iso
+
+  ord <- order(type_rank, as.integer(!exact_stem), -pstart)
+  codes <- codes[ord]
+  iso <- iso[ord]
+  pnames <- pnames[ord]
+  pstart <- pstart[ord]
+  jend <- jend[ord]
+  by_iso <- split(seq_along(iso), iso)
+
+  q_iso <- toupper(trimws(as.character(iso3c)))
+  q_yr <- as.numeric(year)
+  keys <- vctrs::data_frame(iso = q_iso, yr = q_yr)
+  grp <- vctrs::vec_group_id(keys)
+  u_loc <- vctrs::vec_unique_loc(keys)
+
+  hit_idx <- vapply(
+    u_loc,
+    function(i) {
+      cand <- by_iso[[q_iso[i]]]
+      if (is.null(cand) || is.na(q_yr[i])) {
+        return(NA_integer_)
+      }
+      ok <- cand[pstart[cand] <= q_yr[i] & jend[cand] > q_yr[i]]
+      if (length(ok) == 0L) NA_integer_ else ok[1L]
+    },
+    integer(1)
+  )[grp]
+
+  list(
+    polity_code = ifelse(is.na(hit_idx), NA_character_, codes[hit_idx]),
+    polity_name = ifelse(is.na(hit_idx), NA_character_, pnames[hit_idx])
+  )
 }
 
 .read_historical_trade <- function(
