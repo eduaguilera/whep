@@ -2604,3 +2604,85 @@ test_that(".write_local_years narrows cached grass years to unwritten files", {
   )
   expect_identical(seen_years, 2015L)
 })
+
+test_that(".aggregate_demand_to_category handles mixed, NA, and empty methods", {
+  cw <- whep:::.livestock_crosswalk()
+  cattle_codes <- as.integer(cw$live_anim_code[
+    cw$livestock_category == "Cattle_meat"
+  ])
+  skip_if(length(cattle_codes) < 2L)
+  totals <- tibble::tibble(
+    year = c(2010L, 2010L, 2011L, 2012L),
+    area_code = c(1L, 1L, 1L, 1L),
+    live_anim_code = c(
+      cattle_codes[1L],
+      cattle_codes[2L],
+      cattle_codes[1L],
+      cattle_codes[1L]
+    ),
+    demand_dm_t = c(100, 50, 20, 10),
+    method_demand = c(
+      "ipcc_tier2_energy",
+      "bouwman_fcr",
+      NA_character_,
+      "bouwman_fcr"
+    )
+  )
+  out <- whep:::.aggregate_demand_to_category(totals, cw)
+  expect_equal(out$demand_dm_t[out$year == 2010L], 150)
+  expect_identical(
+    out$method_demand[out$year == 2010L],
+    "bouwman_fcr+ipcc_tier2_energy"
+  )
+  expect_identical(out$method_demand[out$year == 2011L], "")
+  expect_identical(out$method_demand[out$year == 2012L], "bouwman_fcr")
+  expect_null(attr(out, ".internal.selfref"))
+
+  empty <- whep:::.aggregate_demand_to_category(totals[0L, ], cw)
+  expect_identical(nrow(empty), 0L)
+  expect_identical(
+    names(empty),
+    c("year", "area_code", "livestock_category", "demand_dm_t", "method_demand")
+  )
+})
+
+test_that(".demand_code_shares falls back to equal split on zero/NA demand", {
+  cw <- whep:::.livestock_crosswalk()
+  cattle_codes <- as.integer(cw$live_anim_code[
+    cw$livestock_category == "Cattle_meat"
+  ])
+  skip_if(length(cattle_codes) < 2L)
+  codes <- tibble::tibble(
+    year = c(2010L, 2010L),
+    area_code = c(1L, 1L),
+    live_anim_code = cattle_codes[1:2],
+    demand_dm_t = c(0, NA_real_)
+  )
+  out <- whep:::.demand_code_shares(codes, cw)
+  expect_equal(out$code_share, c(0.5, 0.5))
+  expect_null(attr(out, ".internal.selfref"))
+})
+
+test_that(".summarise_feed_intake keeps substitute NA items last and handles empty", {
+  res <- tibble::tibble(
+    year = c(2010L, 2010L, 2010L),
+    area_code = c(1L, 1L, 1L),
+    sub_territory = c("c1", "c1", "c1"),
+    live_anim_code = c(10L, 10L, 10L),
+    item_cbs_code = c(NA_integer_, 2511L, 2511L),
+    feed_group = c("substitute", "crop", "crop"),
+    feed_type = c("Grains", "Grains", "Grains"),
+    intake_dm_t = c(5, 10, 20),
+    intake = c(5, 11, 22),
+    intake_dry_matter = c(5, 10, 20)
+  )
+  out <- whep:::.summarise_feed_intake(res, local = TRUE)
+  expect_identical(out$item_cbs_code, c(2511L, NA_integer_))
+  expect_equal(out$intake, c(33, 5))
+  expect_equal(out$supply, c(33, 5))
+  expect_null(attr(out, ".internal.selfref"))
+
+  empty <- whep:::.summarise_feed_intake(res[0L, ], local = FALSE)
+  expect_identical(nrow(empty), 0L)
+  expect_false("sub_territory" %in% names(empty))
+})
