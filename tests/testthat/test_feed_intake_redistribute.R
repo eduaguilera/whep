@@ -2686,3 +2686,331 @@ test_that(".summarise_feed_intake keeps substitute NA items last and handles emp
   expect_identical(nrow(empty), 0L)
   expect_false("sub_territory" %in% names(empty))
 })
+
+test_that(".grass_to_cells and .heads_to_cell_shares run natively on polity_code", {
+  grass <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~grass_avail_dm_t,
+    10.25, 50.25, 2000L, 1000,
+    10.75, 50.25, 2000L, 500
+  )
+  cp_pol <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_frac,
+    10.25, 50.25, "DEU-1990-2025", 0.6,
+    10.25, 50.25, "ESP-1800-2025", 0.4,
+    10.75, 50.25, "DEU-1990-2025", 1.0
+  )
+  cp_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~cell_area_frac,
+    10.25, 50.25, 79L,        0.6,
+    10.25, 50.25, 203L,       0.4,
+    10.75, 50.25, 79L,        1.0
+  )
+
+  g_pol <- whep:::.grass_to_cells(grass, cp_pol)
+  g_area <- whep:::.grass_to_cells(grass, cp_area)
+  expect_setequal(unique(g_pol$territory), c("DEU-1990-2025", "ESP-1800-2025"))
+  expect_equal(
+    g_pol$grass_avail_dm_t,
+    g_area$grass_avail_dm_t,
+    tolerance = 1e-12
+  )
+  expect_equal(sum(g_pol$grass_avail_dm_t), 1500, tolerance = 1e-12)
+
+  # Empty grass input returns typed empty tibble cleanly.
+  g_empty <- whep:::.grass_to_cells(grass[0L, ], cp_pol)
+  expect_identical(nrow(g_empty), 0L)
+  expect_identical(
+    names(g_empty),
+    c("year", "territory", "sub_territory", "grass_avail_dm_t")
+  )
+
+  # Year-aware polity grid respects validity intervals without cross-period fanout.
+  grass_hist <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~grass_avail_dm_t,
+    30.25, 50.25, 1970L, 1000,
+    30.25, 50.25, 2000L, 800
+  )
+  cp_hist <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,     ~cell_area_frac, ~start_year, ~end_year,
+    30.25, 50.25, "F228-1945-1991", 1.0,             1945L,       1991L,
+    30.25, 50.25, "RUS-1991-2014",  1.0,             1991L,       2014L
+  )
+  g_hist <- whep:::.grass_to_cells(grass_hist, cp_hist)
+  expect_identical(nrow(g_hist), 2L)
+  expect_identical(
+    g_hist$territory[order(g_hist$year)],
+    c("F228-1945-1991", "RUS-1991-2014")
+  )
+  expect_equal(sum(g_hist$grass_avail_dm_t), 1800, tolerance = 1e-12)
+
+  # .heads_to_cell_shares runs natively on polity_code with parity.
+  heads_pol <- tibble::tribble(
+    ~year, ~species_group, ~polity_code,    ~lon,  ~lat,  ~heads,
+    2000L, "cattle_dairy", "DEU-1990-2025", 10.25, 50.25, 70,
+    2000L, "cattle_dairy", "DEU-1990-2025", 10.75, 50.25, 30,
+    2000L, "cattle_dairy", "ESP-1800-2025", 10.25, 50.25, 50
+  )
+  heads_area <- heads_pol |>
+    dplyr::mutate(area_code = c(79L, 79L, 203L)) |>
+    dplyr::select(-"polity_code")
+
+  cs_pol <- whep:::.heads_to_cell_shares(heads_pol)
+  cs_area <- whep:::.heads_to_cell_shares(heads_area)
+  expect_setequal(unique(cs_pol$territory), c("DEU-1990-2025", "ESP-1800-2025"))
+  expect_equal(
+    dplyr::select(cs_pol, -"territory"),
+    dplyr::select(cs_area, -"territory"),
+    tolerance = 1e-12
+  )
+
+  # .cells_to_polity_area passes native polity_code tables through untouched.
+  expect_identical(whep:::.cells_to_polity_area(cp_pol), cp_pol)
+})
+
+test_that("local feed intake runs end-to-end natively on polity_code with parity", {
+  prod_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,    ~value,
+    2000L, "DEU-1990-2025", 960L,           NA_character_,   "960",           "heads",  1e6
+  )
+  cbs_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~feed,
+    2000L, "DEU-1990-2025", 2591L,          1e5
+  )
+  heads_pol <- tibble::tribble(
+    ~year, ~species_group, ~polity_code,    ~lon,  ~lat,  ~heads,
+    2000L, "cattle_dairy", "DEU-1990-2025", 10.25, 50.25, 700,
+    2000L, "cattle_dairy", "DEU-1990-2025", 10.75, 50.25, 300
+  )
+  grass <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~grass_avail_dm_t,
+    10.25, 50.25, 2000L, 1e5,
+    10.75, 50.25, 2000L, 1e12
+  )
+  cp_pol <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_frac,
+    10.25, 50.25, "DEU-1990-2025", 1.0,
+    10.75, 50.25, "DEU-1990-2025", 1.0
+  )
+
+  prod_area <- dplyr::mutate(
+    dplyr::select(prod_pol, -"polity_code"),
+    area_code = 79L
+  )
+  cbs_area <- dplyr::mutate(
+    dplyr::select(cbs_pol, -"polity_code"),
+    area_code = 79L
+  )
+  heads_area <- dplyr::mutate(
+    dplyr::select(heads_pol, -"polity_code"),
+    area_code = 79L
+  )
+  cp_area <- dplyr::mutate(
+    dplyr::select(cp_pol, -"polity_code"),
+    area_code = 79L
+  )
+
+  sp_pol <- list(
+    cell_shares = whep:::.heads_to_cell_shares(heads_pol),
+    grass_avail = whep:::.grass_to_cells(grass, cp_pol),
+    grass_border_allowance = 0.1
+  )
+  sp_area <- list(
+    cell_shares = whep:::.heads_to_cell_shares(heads_area),
+    grass_avail = whep:::.grass_to_cells(grass, cp_area),
+    grass_border_allowance = 0.1
+  )
+
+  eng_pol <- whep:::.run_redistribute_local(prod_pol, cbs_pol, "ipcc", sp_pol)
+  eng_area <- whep:::.run_redistribute_local(
+    prod_area,
+    cbs_area,
+    "ipcc",
+    sp_area
+  )
+  out_pol <- whep:::.reshape_redistribute_intake(
+    eng_pol$result,
+    eng_pol$code_shares,
+    local = TRUE
+  )
+  out_area <- whep:::.reshape_redistribute_intake(
+    eng_area$result,
+    eng_area$code_shares,
+    local = TRUE
+  )
+
+  expect_true("polity_code" %in% names(out_pol))
+  expect_false("area_code" %in% names(out_pol))
+  expect_identical(unique(out_pol$polity_code), "DEU-1990-2025")
+  expect_equal(
+    dplyr::select(out_pol, -"polity_code"),
+    dplyr::select(out_area, -"area_code"),
+    tolerance = 1e-6
+  )
+})
+
+test_that("multi-polity t_head yields match area_code without cross-polity fanout", {
+  prod_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,    ~value,
+    2010L, "DEU-1990-2025", 960L,           NA_character_,   "960",           "heads",  1e5,
+    2010L, "DEU-1990-2025", 961L,           NA_character_,   "961",           "heads",  2e5,
+    2010L, "DEU-1990-2025", 2848L,          "960",           "882",           "t_head", 7.5,
+    2010L, "DEU-1990-2025", 2731L,          "961",           "867",           "t_head", 0.34,
+    2010L, "ESP-1800-2025", 960L,           NA_character_,   "960",           "heads",  8e4,
+    2010L, "ESP-1800-2025", 961L,           NA_character_,   "961",           "heads",  1.5e5,
+    2010L, "ESP-1800-2025", 2848L,          "960",           "882",           "t_head", 5.0,
+    2010L, "ESP-1800-2025", 2731L,          "961",           "867",           "t_head", 0.25
+  )
+  prod_area <- prod_pol |>
+    dplyr::mutate(
+      area_code = dplyr::if_else(
+        .data$polity_code == "DEU-1990-2025",
+        79L,
+        203L
+      )
+    ) |>
+    dplyr::select(-"polity_code")
+
+  ruminants <- c(960L, 961L, 946L, 976L, 1016L)
+  e_pol <- whep:::.build_demand_energy(prod_pol, ruminants) |>
+    dplyr::arrange(.data$year, .data$polity_code, .data$live_anim_code)
+  e_area <- whep:::.build_demand_energy(prod_area, ruminants) |>
+    dplyr::mutate(
+      polity_code = dplyr::if_else(
+        .data$area_code == 79L,
+        "DEU-1990-2025",
+        "ESP-1800-2025"
+      )
+    ) |>
+    dplyr::select("year", "polity_code", "live_anim_code", "demand_dm_t") |>
+    dplyr::arrange(.data$year, .data$polity_code, .data$live_anim_code)
+
+  expect_identical(nrow(e_pol), 4L)
+  expect_false("area_code" %in% names(e_pol))
+  expect_equal(e_pol, e_area, tolerance = 1e-10)
+})
+
+test_that("reporting_polity_code promotion and mixed-key residue alignment work", {
+  prod_rep <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,    ~value,
+    2010L, "ESP-1800-2025",        960L,           NA_character_,   "960",           "heads",  1e5
+  )
+  cbs_area <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~feed,
+    2010L, 203L,       2514L,          5e4,
+    2010L, 203L,       2106L,          1e4
+  )
+  residues_area <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code_crop, ~item_cbs_code_residue, ~value, ~value_dm,
+    2010L, 203L,       2601L,               2106L,                  1000,   200
+  )
+  # Unmapped legacy area_code rows drop cleanly without many-to-one NA collision.
+  kgdm_unmapped <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~residue_kgdm_kgfm,
+    2010L, 203L,       2106L,          0.2,
+    2010L, 999991L,    2106L,          0.5,
+    2010L, 999992L,    2106L,          0.5
+  )
+  kgdm_aligned <- whep:::.align_residue_kgdm_polity(kgdm_unmapped)
+  expect_identical(nrow(kgdm_aligned), 1L)
+  expect_identical(kgdm_aligned$polity_code, "ESP-1800-2025")
+  expect_false("area_code" %in% names(kgdm_aligned))
+  prod_area <- dplyr::mutate(
+    dplyr::select(prod_rep, -"reporting_polity_code"),
+    area_code = 203L
+  )
+
+  redist_pol <- whep:::.build_redistribute_intake(
+    grain = "national",
+    demand_tier = "ipcc",
+    feed_mode = "historical",
+    production = prod_rep,
+    cbs = cbs_area,
+    years = 2010L,
+    residues = residues_area,
+    format = "redistribute"
+  )
+  cbs_pol <- whep:::.build_redistribute_intake(
+    grain = "national",
+    demand_tier = "ipcc",
+    feed_mode = "historical",
+    production = prod_rep,
+    cbs = cbs_area,
+    years = 2010L,
+    residues = residues_area,
+    format = "cbs"
+  )
+  cbs_ref <- whep:::.build_redistribute_intake(
+    grain = "national",
+    demand_tier = "ipcc",
+    feed_mode = "historical",
+    production = prod_area,
+    cbs = cbs_area,
+    years = 2010L,
+    residues = residues_area,
+    format = "cbs"
+  )
+
+  expect_true("polity_code" %in% names(redist_pol))
+  expect_false("area_code" %in% names(redist_pol))
+  expect_identical(unique(redist_pol$polity_code), "ESP-1800-2025")
+  expect_true("polity_code" %in% names(cbs_pol))
+  expect_false("area_code" %in% names(cbs_pol))
+  expect_equal(
+    dplyr::select(cbs_pol, -"polity_code"),
+    dplyr::select(cbs_ref, -"area_code"),
+    tolerance = 1e-9
+  )
+})
+
+test_that("GForce feed helpers run natively on polity_code with parity", {
+  cw <- whep:::.livestock_crosswalk()
+  codes_pol <- tibble::tibble(
+    year = c(2010L, 2010L, 2010L),
+    polity_code = c("DEU-1990-2025", "DEU-1990-2025", "ESP-1800-2025"),
+    live_anim_code = c(961L, 946L, 960L),
+    demand_dm_t = c(300, 100, 500),
+    method_demand = c("ipcc_tier2_energy", "bouwman_fcr", "ipcc_tier2_energy")
+  )
+  codes_area <- codes_pol |>
+    dplyr::mutate(area_code = c(79L, 79L, 203L)) |>
+    dplyr::select(-"polity_code")
+
+  agg_pol <- whep:::.aggregate_demand_to_category(codes_pol, cw)
+  agg_area <- whep:::.aggregate_demand_to_category(codes_area, cw)
+  expect_true("polity_code" %in% names(agg_pol))
+  expect_false("area_code" %in% names(agg_pol))
+  expect_null(attr(agg_pol, ".internal.selfref"))
+  expect_identical(
+    dplyr::select(agg_pol, -"polity_code"),
+    dplyr::select(agg_area, -"area_code")
+  )
+
+  sh_pol <- whep:::.demand_code_shares(codes_pol, cw)
+  sh_area <- whep:::.demand_code_shares(codes_area, cw)
+  expect_true("polity_code" %in% names(sh_pol))
+  expect_false("area_code" %in% names(sh_pol))
+  expect_null(attr(sh_pol, ".internal.selfref"))
+  expect_identical(
+    dplyr::select(sh_pol, -"polity_code"),
+    dplyr::select(sh_area, -"area_code")
+  )
+
+  res_pol <- tibble::tibble(
+    year = c(2010L, 2010L, 2010L),
+    polity_code = c("DEU-1990-2025", "DEU-1990-2025", "DEU-1990-2025"),
+    sub_territory = c("c1", "c1", "c1"),
+    live_anim_code = c(960L, 960L, 960L),
+    item_cbs_code = c(NA_integer_, 2511L, 2511L),
+    feed_group = c("substitute", "crop", "crop"),
+    feed_type = c("residues", "crops", "crops"),
+    intake_dm_t = c(5, 10, 20),
+    intake = c(5, 11, 22),
+    intake_dry_matter = c(5, 10, 20)
+  )
+  sum_pol <- whep:::.summarise_feed_intake(res_pol, local = TRUE)
+  expect_true("polity_code" %in% names(sum_pol))
+  expect_false("area_code" %in% names(sum_pol))
+  expect_null(attr(sum_pol, ".internal.selfref"))
+  expect_identical(sum_pol$item_cbs_code, c(2511L, NA_integer_))
+  expect_equal(sum_pol$intake, c(33, 5))
+})

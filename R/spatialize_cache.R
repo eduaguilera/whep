@@ -52,11 +52,29 @@
   rlang::hash(digests[order(names(digests))])
 }
 
-# Column set plus the sorted `area_code` domain: what a stale area model
-# actually changes in the cached table.
+# Column set plus the sorted territorial-key domain (`polity_code`, or legacy
+# `area_code`): what a stale polity/area model actually changes in the cache.
 .prod_cache_table_digest <- function(prod) {
+  if (rlang::has_name(prod, "polity_code")) {
+    return(rlang::hash(list(
+      columns = sort(names(prod)),
+      polity_codes = sort(unique(as.character(prod$polity_code)))
+    )))
+  }
+  if (
+    rlang::has_name(prod, "reporting_polity_code") &&
+      !rlang::has_name(prod, "area_code")
+  ) {
+    return(rlang::hash(list(
+      columns = sort(names(prod)),
+      polity_codes = sort(unique(as.character(prod$reporting_polity_code)))
+    )))
+  }
   if (!rlang::has_name(prod, "area_code")) {
-    cli::cli_abort("Cached production table has no {.field area_code} column.")
+    cli::cli_abort(
+      "Cached production table has no {.field polity_code} or
+       {.field area_code} column."
+    )
   }
   rlang::hash(list(
     columns = sort(names(prod)),

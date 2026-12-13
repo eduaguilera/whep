@@ -1066,3 +1066,160 @@ test_that("a residual is refused where the units sit at two depths", {
     "different"
   )
 })
+
+# --- Policy 11: pure polity_code-only execution and numerical parity ----------
+
+test_that("aggregate_unit_extent runs on pure polity_code with exact parity", {
+  grid_legacy <- seam_grid_a()
+  grid_polity <- grid_legacy |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-area_code)
+  cfrac_legacy <- .level1_level0_shares()
+  cfrac_polity <- cfrac_legacy |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-area_code)
+  cropland <- seam_tilted_cropland()
+
+  ext_legacy <- whep:::aggregate_unit_extent(
+    cropland,
+    grid_legacy,
+    "cropland_ha",
+    container_frac = cfrac_legacy,
+    residual_code = "A-RESIDUAL"
+  )
+  ext_polity <- whep:::aggregate_unit_extent(
+    cropland,
+    grid_polity,
+    "cropland_ha",
+    container_frac = cfrac_polity,
+    residual_code = "A-RESIDUAL"
+  )
+
+  expect_false("area_code" %in% names(ext_polity))
+  expect_true("polity_code" %in% names(ext_polity))
+  expect_equal(unique(ext_polity$polity_code), "ESP-1800-2025")
+  expect_equal(
+    dplyr::select(ext_polity, -polity_code),
+    dplyr::select(ext_legacy, -area_code),
+    tolerance = 1e-12
+  )
+
+  # Boundary-1 promotion of reporting_polity_code without area_code.
+  grid_rep <- dplyr::rename(grid_polity, reporting_polity_code = polity_code)
+  ext_rep <- whep:::aggregate_unit_extent(cropland, grid_rep, "cropland_ha")
+  expect_false("area_code" %in% names(ext_rep))
+  expect_equal(
+    ext_rep,
+    whep:::aggregate_unit_extent(cropland, grid_polity, "cropland_ha")
+  )
+})
+
+test_that("check_extent_jumps runs on pure polity_code with exact parity", {
+  ext_legacy <- seam_extent(
+    rep("Z1", 4),
+    1900:1903,
+    c(1000, 1010, 5, 1020)
+  )
+  ext_polity <- ext_legacy |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-area_code)
+
+  flags_legacy <- whep:::check_extent_jumps(ext_legacy)
+  flags_polity <- whep:::check_extent_jumps(ext_polity)
+
+  expect_false("area_code" %in% names(flags_polity))
+  expect_true("polity_code" %in% names(flags_polity))
+  expect_equal(
+    dplyr::select(flags_polity, -polity_code),
+    dplyr::select(flags_legacy, -area_code)
+  )
+})
+
+test_that("backcast_admin_shares runs on pure polity_code with exact parity", {
+  shares_legacy <- .level1_admin_shares()
+  extent_legacy <- seam_extent_a()
+  seam_legacy <- tibble::tibble(
+    area_code = 900L,
+    item_prod_code = c(15L, 44L),
+    t0 = 1975L
+  )
+
+  shares_polity <- shares_legacy |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-area_code)
+  extent_polity <- extent_legacy |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-area_code)
+  seam_polity <- seam_legacy |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-area_code)
+
+  out_legacy <- whep:::backcast_admin_shares(
+    shares_legacy,
+    extent_legacy,
+    seam = seam_legacy
+  )
+  out_polity <- whep:::backcast_admin_shares(
+    shares_polity,
+    extent_polity,
+    seam = seam_polity
+  )
+
+  expect_false("area_code" %in% names(out_polity$shares))
+  expect_false("area_code" %in% names(out_polity$diagnostics))
+  expect_true("polity_code" %in% names(out_polity$shares))
+  expect_true("polity_code" %in% names(out_polity$diagnostics))
+  expect_equal(
+    dplyr::select(out_polity$shares, -polity_code),
+    dplyr::select(out_legacy$shares, -area_code),
+    tolerance = 1e-12
+  )
+  expect_equal(out_polity$counters, out_legacy$counters)
+  expect_equal(
+    dplyr::select(out_polity$diagnostics, -polity_code),
+    dplyr::select(out_legacy$diagnostics, -area_code)
+  )
+  expect_true(all(out_polity$diagnostics$polity_code == "ESP-1800-2025"))
+
+  # Share conservation holds natively on polity_code.
+  sums <- out_polity$shares |>
+    dplyr::filter(!is.na(share)) |>
+    dplyr::summarise(
+      total = sum(share),
+      .by = c(polity_code, item_prod_code, year)
+    )
+  expect_equal(sums$total, rep(1, nrow(sums)), tolerance = 1e-12)
+})
+
+test_that("backcast_admin_shares matches real FAOSTAT area_code and polity_code", {
+  shares_legacy <- seam_shares(
+    c("A1", "A2"),
+    rep(1992L, 2),
+    c(0.6, 0.4),
+    area_code = 203L
+  )
+  extent_legacy <- seam_extent(
+    rep(c("A1", "A2"), each = 3),
+    rep(1990:1992, times = 2),
+    c(800, 900, 1000, 600, 550, 500),
+    area_code = 203L
+  )
+  shares_polity <- shares_legacy |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-area_code)
+  extent_polity <- extent_legacy |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-area_code)
+
+  out_legacy <- whep:::backcast_admin_shares(shares_legacy, extent_legacy)
+  out_polity <- whep:::backcast_admin_shares(shares_polity, extent_polity)
+  out_mixed <- whep:::backcast_admin_shares(shares_polity, extent_legacy)
+
+  expect_equal(
+    dplyr::select(out_polity$shares, -polity_code),
+    dplyr::select(out_legacy$shares, -area_code),
+    tolerance = 1e-12
+  )
+  expect_equal(out_mixed$shares, out_polity$shares, tolerance = 1e-12)
+  expect_false("area_code" %in% names(out_mixed$shares))
+})

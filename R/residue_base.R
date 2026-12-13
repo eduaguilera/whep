@@ -89,21 +89,19 @@ build_crop_residues <- function(
   if (is.null(production)) {
     production <- get_primary_production(years = years)
   }
-  geo_col <- .live_check_production(production)
+  production <- .live_check_production(production)
   wide <- .live_crop_prod_wide(
     production = production,
-    geo_col = geo_col,
     years = years,
     oil_palm_residue = oil_palm_residue,
     sugar_cane_residue = sugar_cane_residue
   )
   if (nrow(wide) == 0L) {
-    return(.empty_crop_residues(geo_col))
+    return(.empty_crop_residues())
   }
   wide |>
-    .live_attach_regions(geo_col = geo_col) |>
+    .live_attach_regions() |>
     .live_price_residues(
-      geo_col = geo_col,
       cereal_residue = cereal_residue,
       oil_palm_residue = oil_palm_residue,
       non_cereal_residue = non_cereal_residue,
@@ -111,7 +109,7 @@ build_crop_residues <- function(
       other_residue = other_residue,
       sugar_cane_data = sugar_cane_data
     ) |>
-    .live_finalise_residues(geo_col = geo_col)
+    .live_finalise_residues()
 }
 
 # Live production-based crop-residue helpers (whep#1676) ----------------------
@@ -125,10 +123,11 @@ build_crop_residues <- function(
   }
   required <- c("year", "item_prod_code", "unit", "value")
   missing <- required[!rlang::has_name(production, required)]
-  has_geo <- rlang::has_name(production, "area_code") ||
-    rlang::has_name(production, "polity_code")
+  has_geo <- rlang::has_name(production, "polity_code") ||
+    rlang::has_name(production, "reporting_polity_code") ||
+    rlang::has_name(production, "area_code")
   if (!has_geo) {
-    missing <- c(missing, "area_code or polity_code")
+    missing <- c(missing, "polity_code")
   }
   if (length(missing) > 0L) {
     cli::cli_abort(
@@ -136,12 +135,11 @@ build_crop_residues <- function(
       class = "whep_residue_missing_columns"
     )
   }
-  .geo_key_col(production)
+  .ensure_residue_dm_polity(production)
 }
 
 .live_crop_prod_wide <- function(
   production,
-  geo_col,
   years = NULL,
   oil_palm_residue = "per_product",
   sugar_cane_residue = "per_product"
@@ -155,7 +153,7 @@ build_crop_residues <- function(
   keep_cols <- intersect(
     c(
       "year",
-      geo_col,
+      "polity_code",
       "item_prod_code",
       "item_cbs_code",
       "live_anim_code",
@@ -170,6 +168,7 @@ build_crop_residues <- function(
   }
   dt[, `:=`(
     year = as.integer(year),
+    polity_code = as.character(polity_code),
     item_prod_code = as.character(item_prod_code)
   )]
   dt <- dt[
@@ -202,7 +201,7 @@ build_crop_residues <- function(
     .rb_prod = data.table::fifelse(unit == "tonnes", val, 0),
     .rb_area = data.table::fifelse(unit == "ha", val, 0)
   )]
-  by_cols <- c("year", geo_col, "item_prod_code", "item_cbs_code_crop")
+  by_cols <- c("year", "polity_code", "item_prod_code", "item_cbs_code_crop")
   wide <- tibble::as_tibble(
     dt[,
       .(
@@ -251,26 +250,18 @@ build_crop_residues <- function(
   )
 }
 
-# Attach HANPP and UN M49 sub-regions via direct `match()` (zero year-free
-# territorial joins, works natively on `polity_code` or `area_code`).
-.live_attach_regions <- function(df, geo_col) {
-  if (identical(geo_col, "polity_code")) {
-    pr <- whep::polity_regions
-    idx <- match(as.character(df$polity_code), pr$polity_code)
-    df$region_hanpp <- pr$region_hanpp[idx]
-    df$region_un_sub <- pr$region_un_sub[idx]
-    return(df)
-  }
-  reg <- .area_region_attributes(c("region_hanpp", "region_un_sub"))
-  idx <- match(as.integer(df$area_code), as.integer(reg$area_code))
-  df$region_hanpp <- reg$region_hanpp[idx]
-  df$region_un_sub <- reg$region_un_sub[idx]
+# Attach HANPP and UN M49 sub-regions via direct `match()` into
+# `whep::polity_regions` natively on `polity_code` (zero territorial joins).
+.live_attach_regions <- function(df) {
+  pr <- whep::polity_regions
+  idx <- match(as.character(df$polity_code), pr$polity_code)
+  df$region_hanpp <- pr$region_hanpp[idx]
+  df$region_un_sub <- pr$region_un_sub[idx]
   df
 }
 
 .live_price_residues <- function(
   wide,
-  geo_col,
   cereal_residue,
   oil_palm_residue,
   non_cereal_residue,
@@ -401,9 +392,7 @@ build_crop_residues <- function(
 
 .live_sugar_cane_supplied <- function(cane, supplied) {
   .check_cane_supplied_data(supplied)
-  resolved <- .add_reporting_polity_columns(cane)
-  cane$anchor_polity_code <- resolved$reporting_polity_code
-  if (anyDuplicated(cane[c("year", "anchor_polity_code")]) > 0L) {
+  if (anyDuplicated(cane[c("year", "polity_code")]) > 0L) {
     cli::cli_abort(
       "Multiple rows identify the same sugar cane polity-year; totals are ambiguous.",
       class = "whep_residue_anchor_duplicate",
@@ -413,7 +402,7 @@ build_crop_residues <- function(
   missing <- dplyr::anti_join(
     cane,
     supplied,
-    by = c("anchor_polity_code" = "reporting_polity_code", "year"),
+    by = c("polity_code" = "reporting_polity_code", "year"),
     na_matches = "never"
   )
   if (nrow(missing) > 0L) {
@@ -432,17 +421,17 @@ build_crop_residues <- function(
         "residue_dm_t",
         "source"
       ),
-      by = c("anchor_polity_code" = "reporting_polity_code", "year"),
+      by = c("polity_code" = "reporting_polity_code", "year"),
       relationship = "many-to-one",
       na_matches = "never"
     ) |>
     dplyr::mutate(
       method_residue = paste0("supplied_gross_dm:", .data$source)
     ) |>
-    dplyr::select(-"anchor_polity_code", -"source")
+    dplyr::select(-"source")
 }
 
-.live_finalise_residues <- function(priced, geo_col) {
+.live_finalise_residues <- function(priced) {
   ipf <- whep::items_prod_full
   ipf_idx <- match(priced$item_prod_code, as.character(ipf$item_prod_code))
   cat_1 <- ipf$Cat_1[ipf_idx]
@@ -478,21 +467,20 @@ build_crop_residues <- function(
   )
   keep <- !is.na(val) & val > 0
   if (!any(keep)) {
-    return(.empty_crop_residues(geo_col))
+    return(.empty_crop_residues())
   }
   dt <- data.table::data.table(
     year = priced$year[keep],
-    .rb_geo = priced[[geo_col]][keep],
+    polity_code = as.character(priced$polity_code[keep]),
     item_cbs_code_crop = priced$item_cbs_code_crop[keep],
     item_cbs_code_residue = res_code[keep],
     method_residue = priced$method_residue[keep],
     value = val[keep],
     value_dm = val_dm[keep]
   )
-  data.table::setnames(dt, ".rb_geo", geo_col)
   by_cols <- c(
     "year",
-    geo_col,
+    "polity_code",
     "item_cbs_code_crop",
     "item_cbs_code_residue",
     "method_residue"
@@ -506,12 +494,12 @@ build_crop_residues <- function(
   ]
   agg <- agg[value > 0]
   if (nrow(agg) == 0L) {
-    return(.empty_crop_residues(geo_col))
+    return(.empty_crop_residues())
   }
   agg[, residue_kgdm_kgfm := value_dm / value]
   out_cols <- c(
     "year",
-    geo_col,
+    "polity_code",
     "item_cbs_code_crop",
     "item_cbs_code_residue",
     "value",
@@ -520,28 +508,21 @@ build_crop_residues <- function(
     "method_residue"
   )
   out <- tibble::as_tibble(agg[, out_cols, with = FALSE])
-  .add_reporting_polity_columns(out)
+  .attach_polity_code_metadata(out, role = "reporting")
 }
 
-.empty_crop_residues <- function(geo_col = "area_code") {
-  empty_geo <- if (identical(geo_col, "polity_code")) {
-    character()
-  } else {
-    integer()
-  }
-  base <- tibble::as_tibble(c(
-    list(year = integer()),
-    rlang::set_names(list(empty_geo), geo_col),
-    list(
-      item_cbs_code_crop = integer(),
-      item_cbs_code_residue = integer(),
-      value = double(),
-      value_dm = double(),
-      residue_kgdm_kgfm = double(),
-      method_residue = character()
-    )
-  ))
-  .add_reporting_polity_columns(base)
+.empty_crop_residues <- function() {
+  base <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code_crop = integer(),
+    item_cbs_code_residue = integer(),
+    value = double(),
+    value_dm = double(),
+    residue_kgdm_kgfm = double(),
+    method_residue = character()
+  )
+  .attach_polity_code_metadata(base, role = "reporting")
 }
 
 # The gross crop-residue base behind `get_primary_residues()` (whep#1448).
@@ -587,13 +568,22 @@ build_crop_residues <- function(
 # non-cereal crop with its own IPCC line by `non_cereal` unless that is
 # `"pin"`; every other row keeps the pin's ratio, re-keyed on Wirsenius's own
 # region membership.
+# Prefer native `polity_code` on pin helpers while retaining legacy `area_code`
+# fallback for direct callers without `polity_code`.
+.residue_pin_geo_col <- function(df) {
+  if (rlang::has_name(df, "polity_code")) {
+    return("polity_code")
+  }
+  "area_code"
+}
+
 .residue_ratio_corrected <- function(
   residues,
   products,
   method,
   non_cereal = "pin"
 ) {
-  geo_col <- .geo_key_col(residues)
+  geo_col <- .residue_pin_geo_col(residues)
   has_area <- !is.na(residues[[geo_col]])
   cereal <- .residue_is_cereal(residues$item_prod) & has_area
   lined <- !cereal &
@@ -696,7 +686,7 @@ build_crop_residues <- function(
 # region changes nothing else in the row. Rows with no area reach no region
 # and keep the pin's figure, as in `.residue_gross_from_recovered()`.
 .residue_ratio_membership <- function(dt) {
-  if (!rlang::has_name(dt, "area_code") && rlang::has_name(dt, "polity_code")) {
+  if (rlang::has_name(dt, "polity_code")) {
     ratios <- .residue_polity_ratios(dt)
     return(
       dt |>
@@ -736,9 +726,7 @@ build_crop_residues <- function(
 # matter, through the same `Residue_kgDM_kgFM` that converts it back.
 .residue_cereal_wirsenius <- function(rows) {
   coefs <- .residue_biomass_ratio(rows$name_biomass)
-  if (
-    !rlang::has_name(rows, "area_code") && rlang::has_name(rows, "polity_code")
-  ) {
+  if (rlang::has_name(rows, "polity_code")) {
     ratios <- .residue_polity_ratios(rows)
     return(
       rows |>
@@ -986,16 +974,16 @@ build_crop_residues <- function(
 # beans in West Europe) gets its residue here: the residue exists, and the
 # recovery rate downstream decides how much of it leaves the field.
 .residue_from_yield <- function(rows, products, method) {
-  geo_col <- .geo_key_col(rows)
+  geo_col <- .residue_pin_geo_col(rows)
   items <- .residue_yield_items(rows)
   crops <- .residue_yield_production(products, items$item_prod)
   .check_yield_products(rows, crops)
-  crops_reg <- if (identical(geo_col, "area_code")) {
-    dplyr::left_join(crops, .residue_area_regions(), by = "area_code")
-  } else {
+  crops_reg <- if (identical(geo_col, "polity_code")) {
     pr <- whep::polity_regions
     idx <- match(as.character(crops$polity_code), pr$polity_code)
     dplyr::mutate(crops, region_hanpp = pr$region_hanpp[idx])
+  } else {
+    dplyr::left_join(crops, .residue_area_regions(), by = "area_code")
   }
   crops_reg |>
     add_item_prod_code(name_column = "item_prod") |>
@@ -1076,7 +1064,7 @@ build_crop_residues <- function(
       class = "whep_residue_no_product"
     )
   }
-  geo_col <- .geo_key_col(products)
+  geo_col <- .residue_pin_geo_col(products)
   filtered <- products |>
     dplyr::filter(
       !is.na(.data[[geo_col]]),
@@ -1108,7 +1096,7 @@ build_crop_residues <- function(
 # needs. Without either, the residue would come out as zero and be dropped: an
 # absent input read as no residue. Neither happens on the real pin.
 .check_yield_products <- function(rows, crops) {
-  geo_col <- .geo_key_col(rows)
+  geo_col <- .residue_pin_geo_col(rows)
   keys <- c("year", geo_col, "item_prod")
   has_mass <- !is.na(rows$prod_ygpit_mg) & rows$prod_ygpit_mg > 0
   orphan <- dplyr::anti_join(
@@ -1381,8 +1369,12 @@ build_crop_residues <- function(
   if (!rlang::has_name(x, "area")) {
     x <- ensure_columns(x, tibble::tibble(area = character()))
   }
-  resolved <- .add_reporting_polity_columns(x)
-  missing <- is.na(resolved$reporting_polity_code) &
+  anchor_pol <- if (rlang::has_name(x, "polity_code")) {
+    as.character(x$polity_code)
+  } else {
+    .add_reporting_polity_columns(x)$reporting_polity_code
+  }
+  missing <- is.na(anchor_pol) &
     (is.na(x$area) | !nzchar(stringr::str_trim(x$area)))
   if (any(missing)) {
     cli::cli_abort(
@@ -1393,7 +1385,7 @@ build_crop_residues <- function(
   }
   dplyr::mutate(
     x,
-    anchor_polity_code = resolved$reporting_polity_code,
+    anchor_polity_code = anchor_pol,
     anchor_source_code = dplyr::if_else(
       is.na(.data$anchor_polity_code),
       match(.data$area, labels),

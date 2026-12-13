@@ -21,7 +21,7 @@
 #' `cropland_ha = i.cropland_ha * cell_area_frac`; a type-aware run
 #' replaces that with `type_ha * cell_area_frac` joined on
 #' `(lon, lat, luh2_type)`, zeroes cells with no row for the crop's type,
-#' and restores total cropland for a whole `(area_code, item_prod_code)`
+#' and restores total cropland for a whole `(polity_code, item_prod_code)`
 #' group whose type potential `sum(harvest_fraction * cropland_ha)` is not
 #' positive. `R/spatialize_livestock.R:358-405` builds the livestock
 #' weight from `pasture_ha + rangeland_ha` (`pasture`), `rangeland_ha`
@@ -52,8 +52,9 @@
 #'   `lat`, `year`, plus any extra key columns named in `extent_by`, plus
 #'   the numeric columns named by `quantity`.
 #' @param country_grid A tibble of compartments: `lon`, `lat`,
-#'   `area_code`, `level_polity_code`, `level`, `cell_area_frac`. One row
-#'   per `(lon, lat, area_code, level_polity_code)`; an interval-grained
+#'   `polity_code` (or legacy `area_code`, resolved once at Boundary 1),
+#'   `level_polity_code`, `level`, `cell_area_frac`. One row
+#'   per `(lon, lat, polity_code, level_polity_code)`; an interval-grained
 #'   layer must be filtered to one geometry first.
 #' @param quantity Either a character vector of `gridded` columns summed
 #'   with weight 1, or a lookup table with a `quantity` column of column
@@ -64,9 +65,10 @@
 #'   Each must be a column of `gridded` (carried through the aggregation)
 #'   or a key column of a `quantity` lookup (which selects columns per
 #'   key), never both.
-#' @param container_frac Optional tibble `lon`, `lat`, `area_code`,
-#'   `cell_area_frac` giving the container's own share of each cell on the
-#'   same land basis. Required by `residual_code`, ignored without it.
+#' @param container_frac Optional tibble `lon`, `lat`, `polity_code`
+#'   (or legacy `area_code`), `cell_area_frac` giving the container's own
+#'   share of each cell on the same land basis. Required by `residual_code`,
+#'   ignored without it.
 #' @param residual_code Optional `level_polity_code` for a residual
 #'   pseudo-unit, whose extent is
 #'   `E_res(t) = E_container(t) - sum_u E_u(t)`. `NULL` (default) emits no
@@ -77,7 +79,8 @@
 #'   larger negative residual aborts: it means the unit fractions exceed
 #'   the container's.
 #'
-#' @return A tibble: `area_code`, `level_polity_code`, `level`, the
+#' @return A tibble: `polity_code` (or `area_code` when entered on legacy
+#'   numeric keys), `level_polity_code`, `level`, the
 #'   `extent_by` columns, `year`, `extent_ha` and `extent_basis` (the
 #'   `weight * column` terms behind the row, `+`-joined in a stable
 #'   order). One row per unit, key and year for which at least one
@@ -89,7 +92,7 @@
 #' grid <- tibble::tibble(
 #'   lon = c(10.25, 10.75, 10.75),
 #'   lat = 40.25,
-#'   area_code = 900L,
+#'   polity_code = "ESP-1800-2025",
 #'   level_polity_code = c("A1", "A1", "A2"),
 #'   level = 1L,
 #'   cell_area_frac = c(1, 0.3, 0.5)
@@ -112,20 +115,25 @@ aggregate_unit_extent <- function(
   tolerance = 1e-8
 ) {
   spec <- .aue_spec(quantity, extent_by, gridded)
+  entered <- .aue_enter_polity(country_grid, container_frac, gridded)
+  country_grid <- entered$country_grid
+  container_frac <- entered$container_frac
   .aue_validate(gridded, country_grid, spec, container_frac, residual_code)
   cells <- .aue_cell_quantity(gridded, spec)
   units <- .aue_sum_to_units(cells, country_grid, spec)
-  if (is.null(residual_code)) {
-    return(units)
+  out <- if (is.null(residual_code)) {
+    units
+  } else {
+    .aue_add_residual(
+      units,
+      cells,
+      container_frac,
+      spec,
+      residual_code,
+      tolerance
+    )
   }
-  .aue_add_residual(
-    units,
-    cells,
-    container_frac,
-    spec,
-    residual_code,
-    tolerance
-  )
+  .backcast_exit_legacy(out, entered$legacy_map, .aue_out_key_order(spec))
 }
 
 #' Flag implausible year-on-year jumps in a per-unit extent
@@ -161,7 +169,7 @@ aggregate_unit_extent <- function(
 #'
 #' @examples
 #' extent <- tibble::tibble(
-#'   area_code = 900L,
+#'   polity_code = "ESP-1800-2025",
 #'   level_polity_code = "A1",
 #'   level = 1L,
 #'   year = 1900:1903,
@@ -281,14 +289,14 @@ check_extent_jumps <- function(
 #' cannot bite, there being no interior run inside the window.
 #'
 #' @param shares An admin-shares table (see [admin_shares_schema()]).
-#'   Minimum columns: `area_code`, `level`, `item_prod_code`,
-#'   `indicator_used`, `level_polity_code`, `year`, `share`,
-#'   `treatment_year`. Every other contract column present is carried onto
-#'   the produced rows from their anchor row.
+#'   Minimum columns: `polity_code` (or legacy `area_code`), `level`,
+#'   `item_prod_code`, `indicator_used`, `level_polity_code`, `year`,
+#'   `share`, `treatment_year`. Every other contract column present is
+#'   carried onto the produced rows from their anchor row.
 #' @param extent A per-unit extent table from [aggregate_unit_extent()].
 #'   Its year range is the range the shares are completed to.
-#' @param seam Optional tibble overriding `t0` per series: `area_code`,
-#'   `item_prod_code`, `t0`, optionally `level`. An override is the
+#' @param seam Optional tibble overriding `t0` per series: `polity_code`
+#'   (or legacy `area_code`), `item_prod_code`, `t0`, optionally `level`. An override is the
 #'   temporal hold-out lever: every year below the given `t0` becomes a
 #'   back-cast year even where an observation exists, and the superseded
 #'   observations are counted (`seam_supersedes_observed`).
@@ -345,7 +353,7 @@ check_extent_jumps <- function(
 #'
 #' @examples
 #' shares <- tibble::tibble(
-#'   area_code = 900L,
+#'   polity_code = "ESP-1800-2025",
 #'   level = 1L,
 #'   item_prod_code = 15L,
 #'   indicator_used = "area_harvested",
@@ -355,7 +363,7 @@ check_extent_jumps <- function(
 #'   treatment_year = "observed"
 #' )
 #' extent <- tibble::tibble(
-#'   area_code = 900L,
+#'   polity_code = "ESP-1800-2025",
 #'   level_polity_code = rep(c("A1", "A2"), each = 3),
 #'   level = 1L,
 #'   year = rep(1900:1902, times = 2),
@@ -373,6 +381,10 @@ backcast_admin_shares <- function(
   config <- .backcast_config(settings)
   repair <- config$repair
   tolerance <- config$tolerance
+  entered <- .backcast_enter_polity(shares, extent, seam)
+  shares <- entered$shares
+  extent <- entered$extent
+  seam <- entered$seam
   .backcast_validate(shares, extent, binding_indicator, repair)
   anchors <- .backcast_resolve_t0(shares, seam, binding_indicator)
   guard <- .backcast_guard_extent(
@@ -408,7 +420,17 @@ backcast_admin_shares <- function(
     .backcast_gap_diag(final$data, shares)
   )
   record <- .backcast_settings(config, binding_indicator)
-  .backcast_assemble(shares, final$data, diag, record)
+  res <- .backcast_assemble(shares, final$data, diag, record)
+  if (is.null(entered$legacy_map)) {
+    return(res)
+  }
+  res$shares <- .backcast_exit_legacy(
+    res$shares,
+    entered$legacy_map,
+    .backcast_row_key()
+  )
+  res$diagnostics <- .backcast_exit_legacy(res$diagnostics, entered$legacy_map)
+  res
 }
 
 # --- Private helpers: unit extent ---------------------------------------------
@@ -505,7 +527,7 @@ backcast_admin_shares <- function(
     c(
       "lon",
       "lat",
-      "area_code",
+      "polity_code",
       "level_polity_code",
       "level",
       "cell_area_frac"
@@ -529,7 +551,7 @@ backcast_admin_shares <- function(
   }
   .require_cols(
     container_frac,
-    c("lon", "lat", "area_code", "cell_area_frac"),
+    c("lon", "lat", "polity_code", "cell_area_frac"),
     "container_frac"
   )
   if (residual_code %in% country_grid$level_polity_code) {
@@ -541,7 +563,7 @@ backcast_admin_shares <- function(
 }
 
 .aue_check_grid_unique <- function(country_grid) {
-  keys <- c("lon", "lat", "area_code", "level_polity_code")
+  keys <- c("lon", "lat", "polity_code", "level_polity_code")
   dup <- .backcast_duplicate_keys(country_grid, keys)
   if (nrow(dup) > 0) {
     cli::cli_abort(
@@ -595,7 +617,7 @@ backcast_admin_shares <- function(
   keep <- c(
     "lon",
     "lat",
-    "area_code",
+    "polity_code",
     "level_polity_code",
     "level",
     "cell_area_frac"
@@ -616,7 +638,7 @@ backcast_admin_shares <- function(
 }
 
 .aue_out_key_order <- function(spec) {
-  c("area_code", "level_polity_code", "level", spec$out_keys, "year")
+  c("polity_code", "level_polity_code", "level", spec$out_keys, "year")
 }
 
 # The `weight * column` terms behind every row, in a stable order, so the
@@ -661,7 +683,7 @@ backcast_admin_shares <- function(
   residual_code,
   tolerance
 ) {
-  by_cols <- c("area_code", spec$out_keys, "year")
+  by_cols <- c("polity_code", spec$out_keys, "year")
   container <- .aue_container_extent(cells, container_frac, by_cols)
   unit_sum <- units |>
     dplyr::summarise(
@@ -686,7 +708,7 @@ backcast_admin_shares <- function(
 
 .aue_container_extent <- function(cells, container_frac, by_cols) {
   cf <- data.table::as.data.table(container_frac)[,
-    list(lon, lat, area_code, cell_area_frac)
+    list(lon, lat, polity_code, cell_area_frac)
   ]
   joined <- cells[
     cf,
@@ -711,13 +733,13 @@ backcast_admin_shares <- function(
       "{nrow(bad)} residual extent{?s} {?is/are} negative beyond
        {.arg tolerance}.",
       "i" = "The unit fractions exceed the container's in
-             {.val {unique(bad$area_code)}}."
+             {.val {unique(bad$polity_code)}}."
     )
   )
 }
 
 # The one depth a container's units sit at. Read inside the aggregation
-# that already keys on the year, rather than joined back on `area_code`
+# that already keys on the year, rather than joined back on `polity_code`
 # alone, so the residual adds no year-free territorial join (whep#669,
 # `R/join_audit.R`).
 .aue_one_level <- function(level) {
@@ -731,14 +753,177 @@ backcast_admin_shares <- function(
   depths
 }
 
+# --- Private helpers: Boundary-1 polity key normalisation ---------------------
+
+.aue_enter_polity <- function(country_grid, container_frac, gridded) {
+  entered <- .backcast_enter_frames(
+    list(country_grid = country_grid, container_frac = container_frac),
+    .backcast_ref_year(gridded)
+  )
+  list(
+    country_grid = entered$frames$country_grid,
+    container_frac = entered$frames$container_frac,
+    legacy_map = entered$legacy_map
+  )
+}
+
+.backcast_enter_polity <- function(shares, extent, seam) {
+  entered <- .backcast_enter_frames(
+    list(shares = shares, extent = extent, seam = seam),
+    .backcast_ref_year(extent, shares)
+  )
+  list(
+    shares = entered$frames$shares,
+    extent = entered$frames$extent,
+    seam = entered$frames$seam,
+    legacy_map = entered$legacy_map
+  )
+}
+
+.backcast_enter_frames <- function(frames, ref_year, legacy_col = "area_code") {
+  lead <- frames[[1L]]
+  if (.backcast_is_polity_frame(lead, legacy_col)) {
+    promoted <- purrr::imap(frames, \(df, nm) {
+      .backcast_promote_polity(
+        df,
+        year_col = if (nm == "seam") "t0" else "year",
+        legacy_col = legacy_col
+      )
+    })
+    return(list(frames = promoted, legacy_map = NULL))
+  }
+  if (!is.data.frame(lead) || !rlang::has_name(lead, legacy_col)) {
+    return(list(frames = frames, legacy_map = NULL))
+  }
+  codes <- unlist(
+    lapply(frames, \(df) {
+      if (is.data.frame(df) && rlang::has_name(df, legacy_col)) {
+        df[[legacy_col]]
+      }
+    }),
+    use.names = FALSE
+  )
+  legacy_map <- .backcast_legacy_map(codes, ref_year)
+  converted <- lapply(
+    frames,
+    .backcast_to_polity,
+    legacy_map = legacy_map,
+    legacy_col = legacy_col
+  )
+  list(frames = converted, legacy_map = legacy_map)
+}
+
+.backcast_is_polity_frame <- function(df, legacy_col) {
+  is.data.frame(df) &&
+    (rlang::has_name(df, "polity_code") ||
+      (rlang::has_name(df, "reporting_polity_code") &&
+        !rlang::has_name(df, legacy_col)))
+}
+
+.backcast_promote_polity <- function(df, year_col, legacy_col) {
+  if (is.null(df) || !is.data.frame(df)) {
+    return(df)
+  }
+  if (
+    rlang::has_name(df, "polity_code") ||
+      rlang::has_name(df, "reporting_polity_code")
+  ) {
+    return(.ensure_polity_key(df, year_col = NULL, area_col = NULL))
+  }
+  if (
+    rlang::has_name(df, legacy_col) &&
+      !is.null(year_col) &&
+      rlang::has_name(df, year_col)
+  ) {
+    return(.ensure_polity_key(df, year_col = year_col, area_col = legacy_col))
+  }
+  df
+}
+
+.backcast_ref_year <- function(...) {
+  for (df in list(...)) {
+    if (is.data.frame(df) && rlang::has_name(df, "year")) {
+      yrs <- df$year[!is.na(df$year)]
+      if (length(yrs) > 0L) {
+        return(as.integer(max(yrs)))
+      }
+    }
+  }
+  NA_integer_
+}
+
+.backcast_legacy_map <- function(codes, ref_year) {
+  uniq <- sort(unique(as.integer(codes[!is.na(codes)])))
+  if (length(uniq) == 0L) {
+    return(stats::setNames(integer(0L), character(0L)))
+  }
+  resolved <- rep(NA_character_, length(uniq))
+  if (length(ref_year) == 1L && !is.na(ref_year)) {
+    tbl <- tibble::tibble(
+      ..key = uniq,
+      year = rep(as.integer(ref_year), length(uniq))
+    )
+    resolved <- .ensure_polity_key(tbl, area_col = "..key")$polity_code
+  }
+  fallback <- paste0("AREA-", uniq)
+  bad <- is.na(resolved) |
+    duplicated(resolved) |
+    duplicated(resolved, fromLast = TRUE)
+  keys <- dplyr::if_else(bad, fallback, resolved)
+  stats::setNames(uniq, keys)
+}
+
+.backcast_to_polity <- function(df, legacy_map, legacy_col) {
+  if (is.null(df) || !rlang::has_name(df, legacy_col)) {
+    return(df)
+  }
+  out <- tibble::as_tibble(df)
+  inv <- stats::setNames(names(legacy_map), as.character(legacy_map))
+  pos <- match(legacy_col, names(out))
+  out$polity_code <- unname(inv[as.character(as.integer(out[[legacy_col]]))])
+  out[[legacy_col]] <- NULL
+  .backcast_place_col(out, "polity_code", pos)
+}
+
+.backcast_exit_legacy <- function(
+  df,
+  legacy_map,
+  sort_cols = NULL,
+  legacy_col = "area_code"
+) {
+  if (is.null(legacy_map) || !rlang::has_name(df, "polity_code")) {
+    return(df)
+  }
+  out <- tibble::as_tibble(df)
+  pos <- match("polity_code", names(out))
+  out[[legacy_col]] <- as.integer(unname(legacy_map[out$polity_code]))
+  out$polity_code <- NULL
+  out <- .backcast_place_col(out, legacy_col, pos)
+  if (!is.null(sort_cols)) {
+    order_cols <- ifelse(sort_cols == "polity_code", legacy_col, sort_cols)
+    out <- dplyr::arrange(out, dplyr::pick(dplyr::any_of(order_cols)))
+  }
+  out
+}
+
+.backcast_place_col <- function(df, col, pos) {
+  others <- setdiff(names(df), col)
+  if (pos <= 1L) {
+    return(dplyr::select(df, dplyr::all_of(c(col, others))))
+  }
+  before <- others[seq_len(min(pos - 1L, length(others)))]
+  after <- setdiff(others, before)
+  dplyr::select(df, dplyr::all_of(c(before, col, after)))
+}
+
 # --- Private helpers: seam keys and validation --------------------------------
 
 .backcast_series_key <- function() {
-  c("area_code", "level", "item_prod_code")
+  c("polity_code", "level", "item_prod_code")
 }
 
 .backcast_unit_key <- function() {
-  c("area_code", "level", "item_prod_code", "level_polity_code")
+  c("polity_code", "level", "item_prod_code", "level_polity_code")
 }
 
 .backcast_row_key <- function() {
@@ -753,7 +938,7 @@ backcast_admin_shares <- function(
   .require_cols(shares, .backcast_required_cols(), "shares")
   .require_cols(
     extent,
-    c("area_code", "level_polity_code", "level", "year", "extent_ha"),
+    c("polity_code", "level_polity_code", "level", "year", "extent_ha"),
     "extent"
   )
   if (!rlang::is_string(binding_indicator)) {
@@ -835,7 +1020,7 @@ backcast_admin_shares <- function(
   if (is.null(seam)) {
     return(auto)
   }
-  .require_cols(seam, c("area_code", "item_prod_code", "t0"), "seam")
+  .require_cols(seam, c("polity_code", "item_prod_code", "t0"), "seam")
   keys <- intersect(names(seam), .backcast_series_key())
   overrides <- seam |>
     dplyr::select(dplyr::all_of(c(keys, "t0"))) |>
@@ -1416,7 +1601,7 @@ backcast_admin_shares <- function(
 
 .backcast_diag_prototype <- function() {
   tibble::tibble(
-    area_code = integer(),
+    polity_code = character(),
     level = integer(),
     item_prod_code = integer(),
     level_polity_code = character(),
@@ -1432,7 +1617,7 @@ backcast_admin_shares <- function(
     return(.backcast_diag_prototype())
   }
   tibble::tibble(
-    area_code = .backcast_diag_col(rows, "area_code", NA_integer_),
+    polity_code = .backcast_diag_col(rows, "polity_code", NA_character_),
     level = .backcast_diag_col(rows, "level", NA_integer_),
     item_prod_code = .backcast_diag_col(rows, "item_prod_code", NA_integer_),
     level_polity_code = .backcast_diag_col(

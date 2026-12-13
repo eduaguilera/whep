@@ -202,3 +202,46 @@ testthat::test_that("an input with no population rows returns no rows", {
   )
   testthat::expect_equal(nrow(out), 0L)
 })
+
+testthat::test_that("read_fbs_population resolves native polity_code and prefers new per polity", {
+  out <- .fbsp_read()
+  testthat::expect_true("polity_code" %in% names(out))
+  testthat::expect_setequal(
+    dplyr::filter(out, .data$area_code == 186L)$polity_code,
+    c("SCG-1992-2006", "SCG-XK-1999-2006")
+  )
+  testthat::expect_equal(
+    dplyr::filter(
+      out,
+      .data$polity_code == "ESP-1800-2025",
+      .data$year == 2010L
+    )$population,
+    46840470
+  )
+
+  # Pure polity_code-only deduplication in .fbs_pop_prefer_new() carries zero
+  # area_code and matches legacy area_code deduplication identically.
+  stacked_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~population, ~source_rank,
+    2010L, "ESP-1800-2025", 46071000,    2L,
+    2010L, "ESP-1800-2025", 46840470,    1L,
+    2000L, "ESP-1800-2025", 40283000,    2L
+  )
+  stacked_area <- tibble::tribble(
+    ~year, ~area_code, ~population, ~source_rank,
+    2010L, 203L,       46071000,    2L,
+    2010L, 203L,       46840470,    1L,
+    2000L, 203L,       40283000,    2L
+  )
+  pref_pol <- whep:::.fbs_pop_prefer_new(stacked_pol)
+  pref_area <- whep:::.fbs_pop_prefer_new(stacked_area)
+  testthat::expect_false("area_code" %in% names(pref_pol))
+  testthat::expect_equal(
+    dplyr::arrange(pref_pol, .data$year)$population,
+    dplyr::arrange(pref_area, .data$year)$population
+  )
+  testthat::expect_equal(
+    dplyr::arrange(pref_pol, .data$year)$polity_code,
+    dplyr::arrange(pref_area, .data$year)$polity_code
+  )
+})

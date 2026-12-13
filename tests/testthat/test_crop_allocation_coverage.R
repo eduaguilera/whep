@@ -446,3 +446,79 @@ testthat::test_that("mixed geography cannot resolve an invalid year", {
     class = "whep_crop_allocation_year"
   )
 })
+
+# ---- Policy 11: pure polity_code operation and parity (#1674) --------------
+
+testthat::test_that(".crop_component_audit narrows and checks pure polity_code tables", {
+  primary_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit, ~value,
+    ~source, ~fao_flag,
+    2010L, "AUS-1901-2025", 536L,            2625L,          "ha",  100,
+    "observed", "A",
+    2010L, "AUS-1901-2025", 550L,            2625L,          "ha",  100,
+    "imputed", "M",
+    # Unrequested polity with NA target must be narrowed out natively.
+    2010L, "BWA-1966-2025", 536L,            2625L,          "ha",  NA_real_,
+    "imputed", "M"
+  )
+  weights_pol <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    item_prod_code = 536L,
+    area_weight = 1
+  )
+  groups_pol <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = 2625L
+  )
+  mapping <- tibble::tibble(
+    item_prod_code = c(536L, 550L),
+    item_cbs_code = 2625L
+  )
+
+  audit_pol <- whep:::.crop_component_audit(
+    list(weights = weights_pol),
+    primary_pol,
+    mapping,
+    groups_pol
+  )
+  testthat::expect_false("area_code" %in% names(audit_pol))
+  testthat::expect_equal(nrow(audit_pol), 2L)
+  testthat::expect_true(all(audit_pol$polity_code == "AUS-1901-2025"))
+  testthat::expect_equal(
+    audit_pol$coverage_status[order(audit_pol$item_prod_code)],
+    c("placed", "missing_component")
+  )
+
+  # Exact parity with legacy area_code audit on the same requested rows.
+  audit_leg <- whep:::.crop_component_audit(
+    list(
+      weights = dplyr::mutate(
+        dplyr::select(weights_pol, -"polity_code"),
+        area_code = 10L
+      )
+    ),
+    primary_pol[1:2, ] |>
+      dplyr::select(-"polity_code") |>
+      dplyr::mutate(area_code = 10L),
+    mapping,
+    groups_pol |>
+      dplyr::select(-"polity_code") |>
+      dplyr::mutate(area_code = 10L)
+  )
+  testthat::expect_identical(
+    audit_pol$coverage_status[order(audit_pol$item_prod_code)],
+    audit_leg$coverage_status[order(audit_leg$item_prod_code)]
+  )
+
+  # Cross-column native match (polity_code vs reporting_polity_code).
+  groups_rpc <- dplyr::rename(groups_pol, reporting_polity_code = "polity_code")
+  audit_rpc <- whep:::.crop_component_audit(
+    list(weights = weights_pol),
+    primary_pol,
+    mapping,
+    groups_rpc
+  )
+  testthat::expect_identical(audit_rpc, audit_pol)
+})

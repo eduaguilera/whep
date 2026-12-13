@@ -487,3 +487,66 @@ testthat::test_that(".read_lpjml_pin does not relabel a year wiring error", {
     "Could not read the pinned"
   )
 })
+
+# ---- Policy 11: pure polity_code operation and parity (#1674) --------------
+
+test_that("aggregate_grass_to_polity runs on pure polity_code with exact parity", {
+  grass <- .grass_c0_grass()
+  cp_leg <- .grass_c0_cell_polity()
+  pol_map <- c(
+    "1" = "ARM-1991-2025",
+    "2" = "AFG-1919-2025",
+    "3" = "ALB-1913-2025",
+    "4" = "DZA-1962-2025",
+    "5" = "ASM-1900-2025",
+    "6" = "AND-1800-2025"
+  )
+  cp_pol <- cp_leg |>
+    dplyr::mutate(
+      polity_code = unname(pol_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+
+  agg_leg <- whep::aggregate_grass_to_polity(grass, cp_leg) |>
+    dplyr::mutate(
+      polity_code = unname(pol_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::arrange(.data$polity_code, .data$year)
+  agg_pol <- whep::aggregate_grass_to_polity(grass, cp_pol) |>
+    dplyr::arrange(.data$polity_code, .data$year)
+
+  expect_setequal(names(agg_pol), c("polity_code", "year", "grass_avail_dm_t"))
+  expect_false("area_code" %in% names(agg_pol))
+  expect_identical(agg_pol$polity_code, agg_leg$polity_code)
+  expect_identical(agg_pol$grass_avail_dm_t, agg_leg$grass_avail_dm_t)
+  expect_equal(sum(agg_pol$grass_avail_dm_t), 1290)
+})
+
+test_that("aggregate_grass_to_polity enforces polity_validity on pure polity_code", {
+  grass <- .fl_out_of_span_grass()
+  cp_pol <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "SSD-2011-2025",
+    polity_frac = 1
+  )
+
+  expect_warning(
+    kept <- whep::aggregate_grass_to_polity(grass, cp_pol, "keep"),
+    "did not exist in that row's year"
+  )
+  expect_warning(
+    dropped <- whep::aggregate_grass_to_polity(grass, cp_pol, "drop"),
+    "did not exist in that row's year"
+  )
+  expect_warning(
+    flagged <- whep::aggregate_grass_to_polity(grass, cp_pol, "flag"),
+    "did not exist in that row's year"
+  )
+
+  expect_false("area_code" %in% names(kept))
+  expect_equal(nrow(kept), 2L)
+  expect_equal(dropped$year, 2020L)
+  expect_equal(dropped$grass_avail_dm_t, 200)
+  expect_equal(flagged$reporting_polity_out_of_span, flagged$year == 2000L)
+})

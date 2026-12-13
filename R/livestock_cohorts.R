@@ -34,7 +34,7 @@
 #' column says which applied to each row.
 #'
 #' @param data Dataframe with `species`, `heads`, and
-#'   optionally `iso3` or `region`.
+#'   optionally `polity_code`, `iso3`, or `region`.
 #' @param system_shares Optional dataframe with `species_gen`,
 #'   `system`, `system_share` columns. If `NULL`, a herd whose commodity names
 #'   a production system goes wholly to it, and every other herd uses WHEP's

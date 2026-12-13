@@ -173,18 +173,36 @@ testthat::test_that("worldwide residual aggregates keep the Global EF", {
   testthat::expect_equal(result$enteric_ef_kgch4, 80)
 })
 
-testthat::test_that("the region resolves from polity_area_code without iso3", {
-  # The polity-keyed leg tested on a FIXTURE: every frame the shipped pipeline
-  # produces carries `iso3` as well, because `prepare_livestock_emissions()`
-  # attaches both, so an assertion over real data could not tell the two legs
-  # apart. Dropping `iso3` here forces the resolution through
-  # `polity_area_code` alone, which is what #465 asked for.
-  result <- tibble::tibble(polity_area_code = c(228L, 51L, 999L)) |>
+testthat::test_that("the region resolves natively from polity_code without iso3 or area_code", {
+  # Periodised dissolved-federation polities (including pre-1961 periods absent
+  # from polity_area_crosswalk) resolve natively on polity_code via
+  # polity_prefix overrides; ROW-1850-2025 intentionally keeps NA (Global EF).
+  result <- tibble::tibble(
+    polity_code = c(
+      "F228-1945-1991",
+      "F228-1921-1940",
+      "F51-1947-1993",
+      "F51-1918-1938",
+      "SCG-XK-1999-2006",
+      "ROW-1850-2025"
+    )
+  ) |>
     whep:::.add_ipcc_region()
 
   testthat::expect_equal(
     result$region,
-    c("Eastern Europe", "Eastern Europe", NA_character_)
+    c(
+      "Eastern Europe",
+      "Eastern Europe",
+      "Eastern Europe",
+      "Eastern Europe",
+      "Western Europe",
+      NA_character_
+    )
+  )
+  # Legacy numeric polity_area_code bucket is retired as a region key (#1674).
+  testthat::expect_false(
+    whep:::.has_gleam_region_key(tibble::tibble(polity_area_code = 228L))
   )
 })
 
@@ -229,21 +247,16 @@ testthat::test_that("area_code and iso3 keys resolve to the same region", {
   testthat::expect_gt(sum(!is.na(whep:::.gleam_region_of(by_code))), 200L)
 })
 
-testthat::test_that("the derived ISO3 leg never displaces an override", {
-  # The middle leg runs BEFORE the polity overrides, so an area whose derived
-  # ISO3 happens to sit in `gleam_geographic_hierarchy` would take the ISO3
-  # region instead of the region #465 assigned it. MEASURED: no reporting area
-  # is in both sets, so the ordering is currently unobservable. This pins it,
-  # so a future ISO3 that lands in both fails here rather than silently
-  # re-routing a dissolved federation.
-  lookup <- tibble::as_tibble(
-    whep:::.current_area_lookup(include_unmapped = TRUE)
-  )
+testthat::test_that("no polity_regions row disagrees with a polity_prefix override", {
+  # Polity-prefix overrides only fill polities that polity_regions leaves NA
+  # (or agree identically, as for Russian Empire F228-1800-1856/1856-1905).
+  pr <- whep::polity_regions
   overrides <- whep:::.gleam_region_overrides()
-  in_hierarchy <- lookup$area_iso3c %in% whep::gleam_geographic_hierarchy$iso3
-  has_override <- lookup$polity_area_code %in% overrides$polity_area_code
+  prefix <- stringr::str_extract(pr$polity_code, "^[^-]+")
+  ov_reg <- overrides$gleam_region[match(prefix, overrides$polity_prefix)]
+  both <- !is.na(pr$gleam_region) & !is.na(ov_reg)
 
-  testthat::expect_equal(sum(in_hierarchy & has_override), 0L)
+  testthat::expect_true(all(pr$gleam_region[both] == ov_reg[both]))
 })
 
 testthat::test_that("every override region is a key the IPCC crosswalk knows", {
@@ -255,7 +268,9 @@ testthat::test_that("every override region is a key the IPCC crosswalk knows", {
   known <- unique(whep::gleam_geographic_hierarchy$gleam_region)
   testthat::expect_true(all(overrides$gleam_region %in% known))
 
-  resolved <- tibble::tibble(polity_area_code = overrides$polity_area_code) |>
+  resolved <- tibble::tibble(
+    polity_code = paste0(overrides$polity_prefix, "-1980-1990")
+  ) |>
     whep:::.add_ipcc_region()
   testthat::expect_false(anyNA(resolved$region))
 })
@@ -616,5 +631,58 @@ testthat::test_that("calculate_enteric_ch4 matches area_code runs natively on po
   testthat::expect_equal(
     res_pol_t2$enteric_ch4_tier2,
     res_area_t2$enteric_ch4_tier2
+  )
+})
+
+testthat::test_that("calculate_enteric_ch4 achieves exact (polity_code, year) parity with Boundary-1 area_code", {
+  pol_t1 <- tibble::tribble(
+    ~year, ~polity_code,     ~species,       ~heads,
+    1980L, "BLX-1850-1999",  "Dairy Cattle", 100,
+    1980L, "F51-1947-1993",  "Dairy Cattle", 200,
+    1980L, "ANT-1961-2010",  "Dairy Cattle", 50,
+    1995L, "SCG-1992-2006",  "Dairy Cattle", 75,
+    1980L, "F228-1945-1991", "Dairy Cattle", 500,
+    1980L, "F248-1947-1991", "Dairy Cattle", 150,
+    2020L, "DEU-1990-2025",  "Beef Cattle",  300,
+    2020L, "IND-1949-2025",  "Buffalo",      400,
+    2020L, "ROW-1850-2025",  "Dairy Cattle", 25
+  )
+  area_t1 <- tibble::tribble(
+    ~year, ~area_code, ~species,       ~heads,
+    1980L, 15L,        "Dairy Cattle", 100,
+    1980L, 51L,        "Dairy Cattle", 200,
+    1980L, 151L,       "Dairy Cattle", 50,
+    1995L, 186L,       "Dairy Cattle", 75,
+    1980L, 228L,       "Dairy Cattle", 500,
+    1980L, 248L,       "Dairy Cattle", 150,
+    2020L, 79L,        "Beef Cattle",  300,
+    2020L, 100L,       "Buffalo",      400,
+    2020L, 999L,       "Dairy Cattle", 25
+  )
+
+  res_pol <- whep::calculate_enteric_ch4(pol_t1, tier = 1)
+  res_area <- whep::calculate_enteric_ch4(area_t1, tier = 1)
+  res_rep <- pol_t1 |>
+    dplyr::rename(reporting_polity_code = "polity_code") |>
+    whep::calculate_enteric_ch4(tier = 1)
+
+  testthat::expect_false("area_code" %in% names(res_pol))
+  testthat::expect_false("area_code" %in% names(res_rep))
+  testthat::expect_equal(res_pol$enteric_ef_kgch4, res_area$enteric_ef_kgch4)
+  testthat::expect_equal(res_pol$enteric_ch4_tier1, res_area$enteric_ch4_tier1)
+  testthat::expect_equal(res_pol$enteric_ch4_tier1, res_rep$enteric_ch4_tier1)
+  testthat::expect_equal(
+    res_pol$enteric_ch4_tier1,
+    res_pol$heads * res_pol$enteric_ef_kgch4
+  )
+
+  # Empty 0-row and invalid polity_code edge cases.
+  testthat::expect_identical(
+    whep:::.gleam_region_of(pol_t1[0, ]),
+    character(0L)
+  )
+  testthat::expect_error(
+    whep:::.gleam_region_of(tibble::tibble(polity_code = "")),
+    class = "whep_invalid_polity_key"
   )
 })

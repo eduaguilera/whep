@@ -357,3 +357,185 @@ testthat::test_that("build_ag_land_support is silent on an in-span polity", {
     whep::build_ag_land_support(data = .alsf_data())
   )
 })
+
+# ---- Policy 11 (#1674): pure polity_code execution and parity ---------------
+
+.alsf_polity_data <- function(years = c(2010L, 2011L)) {
+  cell_polity <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~polity_frac,
+    0.25, 50.25, "AUS-1901-2025", 1,
+    0.75, 50.25, "AUS-1901-2025", 0.6,
+    0.75, 50.25, "BWA-1966-2025", 0.4
+  )
+  weights <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_prod_code, ~crop_area_ha, ~area_weight,
+    0.25, 50.25, "AUS-1901-2025", 15L,             900,           0.75,
+    0.75, 50.25, "AUS-1901-2025", 15L,             300,           0.25,
+    0.25, 50.25, "AUS-1901-2025", 44L,             300,           1,
+    0.75, 50.25, "BWA-1966-2025", 15L,             100,           1,
+    0.25, 50.25, "SSD-2011-2025", 15L,             900,           1
+  )
+  fallback <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~cropland_weight,
+    0.25, 50.25, "AUS-1901-2025", 0.8,
+    0.75, 50.25, "AUS-1901-2025", 0.2,
+    0.75, 50.25, "BWA-1966-2025", 1,
+    0.25, 50.25, "SSD-2011-2025", 1
+  )
+  harvested <- tibble::tribble(
+    ~polity_code,    ~item_prod_code, ~faostat_area_ha,
+    "AUS-1901-2025", 15L,             1200,
+    "AUS-1901-2025", 44L,             300,
+    "BWA-1966-2025", 15L,             100,
+    "SSD-2011-2025", 15L,             900
+  ) |>
+    tidyr::expand_grid(year = years)
+  list(
+    cell_polity = cell_polity,
+    type_cropland = .alsf_type_cropland(),
+    crop_allocation = list(
+      weights = tidyr::expand_grid(weights, year = years),
+      fallback = tidyr::expand_grid(fallback, year = years)
+    ),
+    harvested_area = harvested,
+    gridded_pasture = .alsf_gridded_pasture(),
+    states = .alsf_states()
+  )
+}
+
+testthat::test_that("build_ag_land_support runs pure polity_code with exact parity", {
+  testthat::with_mocked_bindings(
+    {
+      for (grass_src in c("gridded_pasture", "luh2", "none")) {
+        native <- whep::build_ag_land_support(
+          grassland = grass_src,
+          data = .alsf_polity_data()
+        )
+        testthat::expect_false("area_code" %in% names(native))
+        testthat::expect_false("polity_area_code" %in% names(native))
+        pointblank::expect_col_exists(
+          native,
+          c(
+            "year",
+            "polity_code",
+            "reporting_polity_code",
+            "reporting_polity_name",
+            "reporting_polity_has_geometry",
+            "lon",
+            "lat",
+            "item_cbs_code",
+            "land_use",
+            "area_ha"
+          )
+        )
+        testthat::expect_identical(
+          native$polity_code,
+          native$reporting_polity_code
+        )
+      }
+    },
+    add_polity_code = function(...) {
+      cli::cli_abort("area_code lookup must not run on polity_code inputs")
+    },
+    .package = "whep"
+  )
+
+  # Exact numerical parity against legacy area_code inputs.
+  for (grass_src in c("gridded_pasture", "luh2", "none")) {
+    native <- whep::build_ag_land_support(
+      grassland = grass_src,
+      data = .alsf_polity_data()
+    ) |>
+      dplyr::arrange(
+        .data$year,
+        .data$reporting_polity_code,
+        .data$lon,
+        .data$lat,
+        .data$item_cbs_code,
+        .data$land_use
+      )
+    legacy <- whep::build_ag_land_support(
+      grassland = grass_src,
+      data = .alsf_data()
+    ) |>
+      dplyr::arrange(
+        .data$year,
+        .data$reporting_polity_code,
+        .data$lon,
+        .data$lat,
+        .data$item_cbs_code,
+        .data$land_use
+      )
+    compare_cols <- c(
+      "year",
+      "reporting_polity_code",
+      "lon",
+      "lat",
+      "item_cbs_code",
+      "land_use"
+    )
+    testthat::expect_identical(native[, compare_cols], legacy[, compare_cols])
+    testthat::expect_equal(native$area_ha, legacy$area_ha, tolerance = 0)
+  }
+})
+
+testthat::test_that("pure polity_code supports primary_prod, year-aware grid, and validity", {
+  # Derive harvested_area from pure polity_code primary_prod + year-aware grid.
+  data <- .alsf_polity_data()
+  data$harvested_area <- NULL
+  data$primary_prod <- tibble::tribble(
+    ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~year, ~value,
+    "AUS-1901-2025", "15",            2511L,          NA_character_,   "ha",  2010L, 1200,
+    "AUS-1901-2025", "44",            2513L,          NA_character_,   "ha",  2010L, 300,
+    "BWA-1966-2025", "15",            2511L,          NA_character_,   "ha",  2010L, 100
+  )
+  data$cell_polity <- dplyr::mutate(data$cell_polity, year = 2010L)
+  out_pp <- whep::build_ag_land_support(data = data)
+  out_ref <- whep::build_ag_land_support(data = .alsf_polity_data())
+  testthat::expect_false("area_code" %in% names(out_pp))
+  testthat::expect_equal(out_pp, out_ref)
+
+  # Native polity_validity ("keep", "flag", "drop") on out-of-span SSD in 2010.
+  oos_data <- .alsf_polity_data()
+  oos_data$cell_polity <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~polity_frac,
+    0.25, 50.25, "SSD-2011-2025", 1
+  )
+  testthat::expect_warning(
+    kept <- whep::build_ag_land_support(data = oos_data),
+    "did not exist in that row's year"
+  )
+  testthat::expect_false("area_code" %in% names(kept))
+  testthat::expect_gt(nrow(kept), 0L)
+  testthat::expect_warning(
+    dropped <- whep::build_ag_land_support(
+      data = oos_data,
+      polity_validity = "drop"
+    )
+  )
+  testthat::expect_equal(nrow(dropped), 0L)
+  testthat::expect_warning(
+    flagged <- whep::build_ag_land_support(
+      data = oos_data,
+      polity_validity = "flag"
+    )
+  )
+  testthat::expect_true(all(flagged$reporting_polity_out_of_span))
+
+  # In-span native call with flag is silent and marks FALSE.
+  testthat::expect_no_warning(
+    in_span_flag <- whep::build_ag_land_support(
+      data = .alsf_polity_data(),
+      polity_validity = "flag"
+    )
+  )
+  testthat::expect_true(all(!in_span_flag$reporting_polity_out_of_span))
+
+  # Failure branch: cell_polity without either polity_code or area_code aborts.
+  bad_data <- .alsf_polity_data()
+  bad_data$cell_polity <- dplyr::select(bad_data$cell_polity, -"polity_code")
+  testthat::expect_error(
+    whep::build_ag_land_support(data = bad_data),
+    "area_code"
+  )
+})

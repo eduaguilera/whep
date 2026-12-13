@@ -1309,15 +1309,72 @@ testthat::test_that(".collapse_residue_destiny handles empty, NA, and mixed rows
 testthat::test_that(".live_crop_prod_wide sums duplicates without mutating data.table input", {
   dt_in <- data.table::data.table(
     year = c(2010, 2010, 2010, 2010),
-    area_code = c(203L, 203L, 203L, 203L),
+    polity_code = rep("ESP-1800-2025", 4L),
     item_prod_code = c(15L, 15L, 15L, 15L),
     unit = c("tonnes", "tonnes", "ha", "tonnes"),
     value = c(100, 50, 40, NA_real_)
   )
   orig_year_type <- typeof(dt_in$year)
-  wide <- whep:::.live_crop_prod_wide(dt_in, "area_code")
+  wide <- whep:::.live_crop_prod_wide(dt_in)
   testthat::expect_identical(typeof(dt_in$year), orig_year_type)
+  testthat::expect_false("area_code" %in% names(wide))
   testthat::expect_identical(nrow(wide), 1L)
+  testthat::expect_identical(wide$polity_code, "ESP-1800-2025")
   testthat::expect_equal(wide$production_t, 150)
   testthat::expect_equal(wide$area_ha, 40)
+})
+
+testthat::test_that("build_crop_residues matches across polity_code, reporting_polity_code, and legacy area_code", {
+  prod_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit,    ~value,
+    2010L, "ESP-1800-2025", 15L,             2511L,          "tonnes", 1000,
+    2010L, "ESP-1800-2025", 15L,             2511L,          "ha",     400,
+    2010L, "RUS-1991-2014", 15L,             2511L,          "tonnes", 800,
+    2010L, "RUS-1991-2014", 15L,             2511L,          "ha",     300,
+    2010L, "MYS-1965-2025", 254L,            254L,           "tonnes", 83090935,
+    2010L, "MYS-1965-2025", 254L,            254L,           "ha",     4850000,
+    2010L, "BRA-1909-2025", 156L,            2536L,          "tonnes", 10000,
+    2010L, "BRA-1909-2025", 156L,            2536L,          "ha",     120
+  )
+  prod_rep <- dplyr::rename(prod_pol, reporting_polity_code = "polity_code")
+  pol_map <- c(
+    "ESP-1800-2025" = 203L,
+    "RUS-1991-2014" = 185L,
+    "MYS-1965-2025" = 131L,
+    "BRA-1909-2025" = 21L
+  )
+  prod_area <- prod_pol |>
+    dplyr::mutate(area_code = unname(pol_map[.data$polity_code])) |>
+    dplyr::select(-"polity_code")
+  supplied <- tibble::tibble(
+    reporting_polity_code = "BRA-1909-2025",
+    year = 2010L,
+    residue_dm_t = 999,
+    source = "polity_survey"
+  )
+
+  run_live <- function(df) {
+    whep::build_crop_residues(
+      production = df,
+      cereal_residue = "wirsenius",
+      oil_palm_residue = "per_hectare",
+      sugar_cane_residue = "supplied",
+      sugar_cane_data = supplied
+    ) |>
+      dplyr::arrange(.data$polity_code, .data$item_cbs_code_crop)
+  }
+
+  out_pol <- run_live(prod_pol)
+  out_rep <- run_live(prod_rep)
+  out_area <- run_live(prod_area)
+
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_false("area_code" %in% names(out_rep))
+  testthat::expect_false("area_code" %in% names(out_area))
+  testthat::expect_equal(out_pol, out_rep)
+  testthat::expect_equal(out_pol, out_area)
+  testthat::expect_equal(
+    out_pol$value_dm,
+    out_pol$value * out_pol$residue_kgdm_kgfm
+  )
 })

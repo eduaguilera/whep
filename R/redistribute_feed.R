@@ -16,7 +16,7 @@
 #' @param options A named list of allocation options. See
 #'   `.redistribute_feed_options()` for the available entries and their
 #'   defaults. Supply `grass_availability` (a tibble with `year`, `territory`
-#'   or `area_code`, and `grass_avail_dm_t`) to bound the otherwise-unlimited
+#'   or `polity_code`, and `grass_avail_dm_t`) to bound the otherwise-unlimited
 #'   pasture grass at that supply per polity-year. The grass deficit then
 #'   cascades: pasture grass is capped at the ceiling, the deficit is
 #'   redistributed to leftover non-grass availability in the polity (added as
@@ -1749,7 +1749,8 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   tot_dt <- p_dt[, .(total = sum(intake_dm_t, na.rm = TRUE)), by = keys]
   ga_dt <- data.table::setDT(as.list(.grass_avail_keyed(
     grass_availability,
-    keys
+    keys,
+    terr_vals = unique(p_dt$territory)
   )))
   tot_dt <- tot_dt[ga_dt, on = keys, nomatch = NULL]
   tot_dt[, excess := pmax(0, total - grass_avail_dm_t)]
@@ -1906,6 +1907,56 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     dplyr::mutate(maintenance_share = dplyr::coalesce(maintenance_share, 0))
 }
 
+.grass_avail_terr_col <- function(ga, terr_vals = NULL) {
+  cands <- c("territory", "polity_code", "reporting_polity_code", "area_code")
+  hits <- cands[rlang::has_name(ga, cands)]
+  if (length(hits) == 0L) {
+    return(NULL)
+  }
+  if (
+    length(hits) > 1L &&
+      !is.null(terr_vals) &&
+      !hits[[1L]] %in% c("territory", "polity_code")
+  ) {
+    matched <- vapply(
+      hits,
+      function(col) any(as.character(ga[[col]]) %in% terr_vals),
+      logical(1L)
+    )
+    if (any(matched)) {
+      return(hits[which(matched)[[1L]]])
+    }
+  }
+  hits[[1L]]
+}
+
+.resolve_grass_terr <- function(ga, terr_vals = NULL) {
+  terr_col <- .grass_avail_terr_col(ga, terr_vals)
+  if (is.null(terr_col) || identical(terr_col, "territory")) {
+    return(ga)
+  }
+  if (terr_col %in% c("polity_code", "reporting_polity_code")) {
+    if (.has_populated_polity_key(ga, terr_col)) {
+      ga <- .ensure_polity_key(ga)
+      ga$territory <- ga$polity_code
+      return(ga)
+    }
+  }
+  raw_terr <- as.character(ga[[terr_col]])
+  if (
+    !is.null(terr_vals) &&
+      is.numeric(ga[[terr_col]]) &&
+      rlang::has_name(ga, "year") &&
+      !any(raw_terr %in% terr_vals)
+  ) {
+    ga <- .ensure_polity_key(ga)
+    ga$territory <- ga$polity_code
+    return(ga)
+  }
+  ga$territory <- raw_terr
+  ga
+}
+
 # Grass binds per cell when supplied per sub_territory (local grain), else
 # per polity (national grain). The cap key follows the grain of the supplied
 # grass availability. When a sub_territory is present the polity is kept in the
@@ -1919,9 +1970,7 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   if (!has_sub) {
     return(c("year", "territory"))
   }
-  has_terr <- rlang::has_name(ga, "territory") ||
-    rlang::has_name(ga, "area_code")
-  if (has_terr) {
+  if (!is.null(.grass_avail_terr_col(ga))) {
     c("year", "territory", "sub_territory")
   } else {
     c("year", "sub_territory")
@@ -1930,11 +1979,9 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 
 # Normalise supplied grass availability to (keys, grass_avail_dm_t), where keys
 # is the cap grain from `.grass_cap_keys` (per territory or per sub_territory).
-.grass_avail_keyed <- function(grass_availability, keys) {
-  ga <- tibble::as_tibble(grass_availability)
-  if ("area_code" %in% names(ga) && !("territory" %in% names(ga))) {
-    ga$territory <- ga$area_code
-  }
+.grass_avail_keyed <- function(grass_availability, keys, terr_vals = NULL) {
+  ga <- tibble::as_tibble(grass_availability) |>
+    .resolve_grass_terr(terr_vals)
   if ("territory" %in% names(ga)) {
     ga$territory <- as.character(ga$territory)
   }

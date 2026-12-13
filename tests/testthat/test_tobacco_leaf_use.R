@@ -150,3 +150,54 @@ test_that("build_commodity_balances validates tobacco_leaf_use", {
     "tobacco_leaf_use"
   )
 })
+
+# Policy 11: pure polity_code operation and parity (#1674) -------------------
+
+test_that(".cbs_tobacco_leaf_use runs on pure polity_code with exact parity", {
+  leg <- .tobacco_fixture()
+  pol_map <- c(
+    "150" = "NLD-1830-2025",
+    "230" = "UKR-1991-2025",
+    "203" = "ESP-1800-2025"
+  )
+  pol <- tibble::as_tibble(leg) |>
+    dplyr::mutate(
+      polity_code = unname(pol_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code") |>
+    data.table::as.data.table()
+
+  out_leg <- whep:::.cbs_tobacco_leaf_use(leg, "one_to_one")
+  out_pol <- whep:::.cbs_tobacco_leaf_use(pol, "one_to_one")
+
+  expect_false("area_code" %in% names(out_pol))
+  expect_true("polity_code" %in% names(out_pol))
+  expect_identical(
+    out_pol[
+      order(polity_code, item_cbs_code, element),
+      .(year, item_cbs_code, element, value, fao_flag)
+    ],
+    out_leg[,
+      polity_code := unname(pol_map[as.character(area_code)])
+    ][
+      order(polity_code, item_cbs_code, element),
+      .(year, item_cbs_code, element, value, fao_flag)
+    ]
+  )
+  # Input table is not mutated in place.
+  expect_equal(pol$value[3], 66)
+
+  # reporting_polity_code-only table also runs cleanly without leaking polity_code.
+  rpc <- data.table::copy(pol)
+  data.table::setnames(rpc, "polity_code", "reporting_polity_code")
+  out_rpc <- whep:::.cbs_tobacco_leaf_use(rpc, "one_to_one")
+  expect_false("area_code" %in% names(out_rpc))
+  expect_false("polity_code" %in% names(out_rpc))
+  expect_equal(
+    out_rpc[
+      order(reporting_polity_code, item_cbs_code, element),
+      .(value, fao_flag)
+    ],
+    out_pol[order(polity_code, item_cbs_code, element), .(value, fao_flag)]
+  )
+})

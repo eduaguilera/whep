@@ -24,7 +24,7 @@
 #' for the SJOS-N nourishment ("just") axis. Protein is the SJOS-N nourishment
 #' axis; dietary energy is a secondary cross-check. The default `"whep_native"`
 #' method multiplies the WHEP commodity-balance food element (tonnes fresh
-#' matter, per `year`, `area_code`, `item_cbs_code`) by the per-item nutrition
+#' matter, per `year`, `polity_code`, `item_cbs_code`) by the per-item nutrition
 #' coefficients in `whep::biomass_coefs` and divides by national population.
 #' Protein per kilogram fresh matter is nitrogen times 6.25
 #' (nitrogen-to-protein factor), on the basis selected by `protein_basis`.
@@ -84,12 +84,12 @@
 #' dietary energy as FAOSTAT derives it from food composition, not the gross
 #' (combustion) energy of `"whep_native"`, so the two methods' energy columns
 #' are not like for like. FAOSTAT areas are
-#' resolved onto `area_code` exactly as [read_fbs_population()] resolves them:
+#' resolved onto `polity_code` exactly as [read_fbs_population()] resolves them:
 #' year by year, dropping any area that resolves to no polity (the regional
 #' aggregates and area 351 "China", the aggregate over areas 41, 96, 128 and
-#' 214, #939); where more than one FAOSTAT area lands in a bucket-year the
+#' 214, #939); where more than one FAOSTAT area lands on a polity-year the
 #' per-capita values are population-weighted. `faostat-fbs-new` wins an
-#' overlapping `(year, area_code)`. The old pin follows FAOSTAT's pre-2014
+#' overlapping `(year, polity_code)`. The old pin follows FAOSTAT's pre-2014
 #' FBS methodology and the new one the revised methodology, so a series
 #' crossing 2010 changes vintage there.
 #'
@@ -115,14 +115,15 @@
 #'   `"faostat_fbs"` (FAOSTAT FBS per-capita supply, injected or read from
 #'   the FBS pins).
 #' @param data Named list of injected inputs. For `"whep_native"`:
-#'   `cbs_food` (`year`, `area_code`, `item_cbs_code`, `food_t`) and
-#'   `population` (`year`, `area_code`, `population`) are required, and
+#'   `cbs_food` (`year`, `polity_code`, `item_cbs_code`, `food_t`; legacy
+#'   `area_code` is resolved at Boundary 1 via `.ensure_polity_key()`) and
+#'   `population` (`year`, `polity_code`, `population`) are required, and
 #'   `biomass_coefs` / `items_full` override the packaged
 #'   `whep::biomass_coefs` / `whep::items_full`. For `"faostat_fbs"`:
-#'   `fbs_supply` (`year`, `area_code`, `protein_g_cap_day`,
-#'   `energy_kcal_cap_day`, `population`) is returned as given if supplied;
-#'   otherwise `fbs_old` and/or `fbs_new`, the raw pins in their own long
-#'   FAOSTAT layout (`Area Code`, `Item Code`, `Element Code`, `Year`,
+#'   `fbs_supply` (`year`, `polity_code`, `protein_g_cap_day`,
+#'   `energy_kcal_cap_day`, `population`) is returned on native `polity_code` if
+#'   supplied; otherwise `fbs_old` and/or `fbs_new`, the raw pins in their own
+#'   long FAOSTAT layout (`Area Code`, `Item Code`, `Element Code`, `Year`,
 #'   `Value`), replace the [whep_read_file()] read of whichever is absent.
 #' @param protein_basis How the inedible fraction is treated when converting
 #'   nitrogen density to protein, for `"whep_native"` only:
@@ -142,7 +143,7 @@
 #'   [items_full] bridges the item to.
 #' @param example If `TRUE`, return a small fixture instead of computing.
 #'   Defaults to `FALSE`.
-#' @return A tibble keyed by `year`, `area_code` with `protein_g_cap_day`,
+#' @return A tibble keyed by `year`, `polity_code` with `protein_g_cap_day`,
 #'   `energy_kcal_cap_day`, `population`, `method_food_supply`,
 #'   `method_protein_basis` and `method_basket` (both `NA` for
 #'   `"faostat_fbs"`), plus the polity columns below.
@@ -180,30 +181,75 @@ build_food_supply <- function(
 
 # ---- Private helpers -------------------------------------------------------
 
-# faostat_fbs: an injected `data$fbs_supply` passes through, keeping only the
-# contract columns; otherwise the supply is read from the two FBS pins (#413).
+# faostat_fbs: an injected `data$fbs_supply` normalises onto `polity_code` at
+# Boundary 1 and keeps only the contract columns; otherwise the supply is read
+# from the two FBS pins (#413).
 .food_supply_fbs <- function(data) {
   if (is.null(data$fbs_supply)) {
     return(.read_fbs_supply(data))
   }
-  geo_col <- .geo_key_col(data$fbs_supply)
-  cols <- .food_supply_cols(geo_col)
-  .check_columns(data$fbs_supply, cols, "data$fbs_supply")
-  dplyr::select(data$fbs_supply, dplyr::all_of(cols))
+  norm <- .food_norm_polity(
+    data$fbs_supply,
+    c("year", "protein_g_cap_day", "energy_kcal_cap_day", "population"),
+    "data$fbs_supply"
+  )
+  dplyr::select(norm$df, dplyr::all_of(.food_supply_cols())) |>
+    .food_attach_legacy_area(norm$area_map)
 }
 
-.food_supply_cols <- function(geo_col = "area_code") {
+.food_supply_cols <- function() {
   c(
     "year",
-    geo_col,
+    "polity_code",
     "protein_g_cap_day",
     "energy_kcal_cap_day",
     "population"
   )
 }
 
-# Both vintages, each parsed and bucketed on its own, then the newer pin's row
-# kept for an overlapping (year, area_code) -- `read_fbs_population()`'s rule.
+# Boundary-1 territorial key normaliser for food-supply inputs (#1674).
+# Resolves legacy `(area_code, year)` once via `.ensure_polity_key()` and
+# records the `(year, polity_code) -> area_code` map solely so unmigrated
+# legacy callers keep `area_code`; pure `polity_code` inputs carry none.
+.food_norm_polity <- function(df, req_cols, arg) {
+  .check_columns(df, req_cols, arg)
+  legacy_area <- !.has_populated_polity_key(df, "polity_code") &&
+    !.has_populated_polity_key(df, "reporting_polity_code") &&
+    rlang::has_name(df, "area_code")
+  resolved <- .ensure_polity_key(df)
+  area_map <- if (legacy_area) {
+    dplyr::distinct(
+      resolved,
+      .data$year,
+      .data$polity_code,
+      .data$area_code
+    ) |>
+      dplyr::slice_head(n = 1L, by = c("year", "polity_code"))
+  }
+  list(df = resolved, area_map = area_map)
+}
+
+.food_attach_legacy_area <- function(out, area_map, fallback_polity = FALSE) {
+  if (is.null(area_map)) {
+    return(out)
+  }
+  key_out <- paste(out$year, out$polity_code, sep = "\r")
+  key_map <- paste(area_map$year, area_map$polity_code, sep = "\r")
+  exact <- area_map$area_code[match(key_out, key_map)]
+  out$area_code <- if (isTRUE(fallback_polity)) {
+    dplyr::coalesce(
+      exact,
+      area_map$area_code[match(out$polity_code, area_map$polity_code)]
+    )
+  } else {
+    exact
+  }
+  dplyr::relocate(out, "area_code", .after = "year")
+}
+
+# Both vintages, each parsed and resolved onto `polity_code` on its own, then
+# the newer pin's row kept for an overlapping `(year, polity_code)` --
+# `read_fbs_population()`'s rule.
 .read_fbs_supply <- function(data) {
   old <- data$fbs_old %||% whep_read_file("faostat-fbs-old")
   new <- data$fbs_new %||% whep_read_file("faostat-fbs-new")
@@ -212,13 +258,14 @@ build_food_supply <- function(
     .fbs_supply_parse(new, "FAOSTAT FBS new", 1L)
   ) |>
     .fbs_pop_prefer_new() |>
-    dplyr::arrange(.data$year, .data$area_code) |>
+    dplyr::arrange(.data$year, .data$polity_code) |>
     dplyr::select(dplyr::all_of(.food_supply_cols()))
 }
 
 # One pin reduced to Grand Total protein and energy per capita plus population,
-# one row per FAOSTAT area and year. Only the five columns named are read, so a
-# pin's other columns (the new pin's logical `Note`, #1178) cannot matter.
+# one row per FAOSTAT area and year, then resolved to `polity_code` at
+# Boundary 1. Only the five columns named are read, so a pin's other columns
+# (the new pin's logical `Note`, #1178) cannot matter.
 .fbs_supply_parse <- function(raw, label, rank) {
   needed <- c("Area Code", "Item Code", "Element Code", "Year", "Value")
   .check_columns(raw, needed, "the FAOSTAT FBS table")
@@ -244,7 +291,7 @@ build_food_supply <- function(
     ) |>
     ensure_columns(.fbs_supply_prototype()) |>
     dplyr::mutate(population = .data$population_thousands * 1000) |>
-    .fbs_supply_bucket(rank)
+    .fbs_supply_resolve(rank)
 }
 
 # item-element keys -> output column. Item 2901 is FAOSTAT's Grand Total, the
@@ -288,13 +335,13 @@ build_food_supply <- function(
   long
 }
 
-# FAOSTAT area -> polity bucket, year by year, keeping only areas that resolve
-# to a polity (the #939 rule `.fbs_pop_bucket()` applies to population). An
-# area-year with no positive population or no protein value cannot be
-# expressed per capita and is dropped. A bucket-year holding several FAOSTAT
-# areas gets population-weighted per-capita values, never a sum of two
+# Boundary-1 FAOSTAT area -> `polity_code`, year by year, keeping only areas
+# that resolve to a polity (the #939 rule `.fbs_pop_resolve()` applies to
+# population). An area-year with no positive population or no protein value
+# cannot be expressed per capita and is dropped. A polity-year holding several
+# FAOSTAT areas gets population-weighted per-capita values, never a sum of two
 # per-capita figures.
-.fbs_supply_bucket <- function(parsed, rank) {
+.fbs_supply_resolve <- function(parsed, rank) {
   resolved <- add_polity_code(
     parsed,
     code_column = "area_code",
@@ -304,7 +351,6 @@ build_food_supply <- function(
   resolved |>
     dplyr::filter(
       !is.na(.data$year),
-      !is.na(.data$polity_area_code),
       !is.na(.data$polity_code),
       is.finite(.data$population),
       .data$population > 0,
@@ -320,42 +366,33 @@ build_food_supply <- function(
         .data$population
       ),
       population = sum(.data$population),
-      .by = c("year", "polity_area_code")
+      .by = c("year", "polity_code")
     ) |>
-    dplyr::transmute(
-      year = .data$year,
-      area_code = as.integer(.data$polity_area_code),
-      protein_g_cap_day = .data$protein_g_cap_day,
-      energy_kcal_cap_day = .data$energy_kcal_cap_day,
-      population = .data$population,
-      source_rank = .env$rank
-    )
+    dplyr::mutate(source_rank = .env$rank)
 }
 
 # whep_native: commodity-balance food tonnes times the per-item nutrition
-# coefficients, aggregated per country-year and divided by national population.
+# coefficients, aggregated per polity-year and divided by national population.
 .food_supply_whep_native <- function(data, protein_basis, basket) {
-  cbs_food <- data$cbs_food
-  population <- data[["population"]]
-  coefs <- data$biomass_coefs %||% whep::biomass_coefs
-  items <- data$items_full %||% whep::items_full
-  geo_col <- .geo_key_col(cbs_food)
-  .check_columns(
-    cbs_food,
-    c("year", geo_col, "item_cbs_code", "food_t"),
+  cbs_norm <- .food_norm_polity(
+    data$cbs_food,
+    c("year", "item_cbs_code", "food_t"),
     "data$cbs_food"
   )
-  .check_columns(
-    population,
-    c("year", geo_col, "population"),
+  pop_norm <- .food_norm_polity(
+    data[["population"]],
+    c("year", "population"),
     "data$population"
   )
-  cbs_food |>
+  coefs <- data$biomass_coefs %||% whep::biomass_coefs
+  items <- data$items_full %||% whep::items_full
+  cbs_norm$df |>
     .food_join_nutrition(
       .food_nutrition_lookup(items, coefs, protein_basis, basket)
     ) |>
-    .food_aggregate(geo_col) |>
-    .food_per_capita(population, geo_col)
+    .food_aggregate() |>
+    .food_per_capita(pop_norm$df) |>
+    .food_attach_legacy_area(cbs_norm$area_map)
 }
 
 # Per-item nutrition coefficients keyed by item_cbs_code. Bridge item_cbs_code
@@ -518,11 +555,11 @@ build_food_supply <- function(
   ))
 }
 
-# Country-year totals: protein tonnes (food tonnes times the protein mass
+# Polity-year totals: protein tonnes (food tonnes times the protein mass
 # fraction) and gross energy megajoules (food tonnes times 1000 kg per tonne
 # times the energy density). A missing energy density contributes zero energy
 # (na.rm) while the item still counts for protein.
-.food_aggregate <- function(joined, geo_col = "area_code") {
+.food_aggregate <- function(joined) {
   dplyr::summarise(
     joined,
     protein_t = sum(.data$food_t * .data$protein_frac_kgfm, na.rm = TRUE),
@@ -530,25 +567,26 @@ build_food_supply <- function(
       .data$food_t * 1000 * .data$energy_mj_kgfm,
       na.rm = TRUE
     ),
-    .by = dplyr::all_of(c("year", geo_col))
+    .by = c("year", "polity_code")
   )
 }
 
-# Divide the country-year totals by population and 365 days. Protein tonnes to
+# Divide the polity-year totals by population and 365 days. Protein tonnes to
 # grams is 1e6; gross-energy megajoules to kilocalories is division by 0.004184
-# (1 kcal = 0.004184 MJ). Country-years with no population are dropped -- and
+# (1 kcal = 0.004184 MJ). Polity-years with no population are dropped -- and
 # named, because the inner join makes their food vanish from the output rather
 # than appear wrong in it (#543).
-.food_per_capita <- function(agg, population, geo_col = "area_code") {
+.food_per_capita <- function(agg, population) {
+  pop_keyed <- dplyr::select(population, "year", "polity_code", "population")
   .warn_missing_population(
     agg,
-    population,
+    pop_keyed,
     "protein_t",
     "food protein",
-    geo_col = geo_col
+    geo_col = "polity_code"
   )
   agg |>
-    dplyr::inner_join(population, by = c("year", geo_col)) |>
+    dplyr::inner_join(pop_keyed, by = c("year", "polity_code")) |>
     dplyr::mutate(
       protein_g_cap_day = .data$protein_t * 1e6 / .data$population / 365,
       energy_kcal_cap_day = .data$energy_mj /
@@ -558,7 +596,7 @@ build_food_supply <- function(
     ) |>
     dplyr::select(
       "year",
-      dplyr::all_of(geo_col),
+      "polity_code",
       "protein_g_cap_day",
       "energy_kcal_cap_day",
       "population"

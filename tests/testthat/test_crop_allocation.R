@@ -584,3 +584,80 @@ testthat::test_that("NPP allocation refuses an unclassified numeric unit", {
     "neither a quantity"
   )
 })
+
+testthat::test_that("crop allocation pure polity_code matches area_code numerically", {
+  # Pure polity_code-only allocation & NPP (zero area_code, zero
+  # reporting_polity_code), mirroring .ca_allocation() for AUS-1901-2025.
+  pol_alloc <- list(
+    weights = .ca_allocation()$weights |>
+      dplyr::mutate(polity_code = "AUS-1901-2025") |>
+      dplyr::select(-"area_code"),
+    fallback = .ca_allocation()$fallback |>
+      dplyr::mutate(polity_code = "AUS-1901-2025") |>
+      dplyr::select(-"area_code")
+  )
+  checked <- whep:::.crop_allocation_check(pol_alloc, 2010L)
+  testthat::expect_false("area_code" %in% names(checked$weights))
+  testthat::expect_false("reporting_polity_code" %in% names(checked$weights))
+  testthat::expect_identical(
+    whep:::.crop_alloc_key(checked$weights),
+    "polity_code"
+  )
+
+  # CBS pooling keeps pure polity_code with exact cell_share parity.
+  mapping <- tibble::tribble(
+    ~item_prod_code, ~item_cbs_code,
+    15L,             2511L,
+    27L,             2807L
+  )
+  cbs_area <- whep:::.crop_allocation_cbs(.ca_allocation(), mapping) |>
+    dplyr::arrange(.data$item_cbs_code, .data$lon)
+  cbs_pol <- whep:::.crop_allocation_cbs(checked, mapping) |>
+    dplyr::arrange(.data$item_cbs_code, .data$lon)
+  testthat::expect_false("area_code" %in% names(cbs_pol))
+  testthat::expect_true("polity_code" %in% names(cbs_pol))
+  testthat::expect_equal(
+    cbs_pol$cell_share,
+    cbs_area$cell_share,
+    tolerance = 1e-12
+  )
+
+  # NPP spreading (matched + fallback) matches legacy area_code numerically.
+  npp_area <- tibble::tribble(
+    ~year, ~area_code, ~item_prod_code, ~crop_npp_n_t, ~area_ha,
+    2010L, 10L,        15L,             40,            600,
+    2010L, 10L,        44L,             10,            100
+  )
+  npp_pol <- npp_area |>
+    dplyr::mutate(polity_code = "AUS-1901-2025") |>
+    dplyr::select(-"area_code")
+  out_area <- whep:::.n_grid_npp(npp_area, .ca_allocation()) |>
+    dplyr::arrange(.data$item_prod_code, .data$lon)
+  out_pol <- whep:::.n_grid_npp(npp_pol, checked) |>
+    dplyr::arrange(.data$item_prod_code, .data$lon)
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_equal(
+    out_pol$crop_npp_n_t,
+    out_area$crop_npp_n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(out_pol$area_ha, out_area$area_ha, tolerance = 1e-12)
+
+  # Boundary-1 resolution: legacy (area_code, year) pairs against a pure
+  # polity_code-only allocation via .ensure_polity_key() (10 -> AUS-1901-2025).
+  out_boundary <- whep:::.n_grid_npp(npp_area, checked) |>
+    dplyr::arrange(.data$item_prod_code, .data$lon)
+  testthat::expect_equal(out_boundary$polity_code, rep("AUS-1901-2025", 4L))
+  testthat::expect_equal(
+    out_boundary$crop_npp_n_t,
+    out_area$crop_npp_n_t,
+    tolerance = 1e-12
+  )
+
+  # Unmappable legacy area_code against pure polity_code allocation aborts.
+  bad_legacy <- dplyr::mutate(npp_area, area_code = 99999L)
+  testthat::expect_error(
+    whep:::.n_grid_npp(bad_legacy, checked),
+    class = "whep_crop_allocation_identity"
+  )
+})

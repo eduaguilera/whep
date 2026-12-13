@@ -169,3 +169,55 @@ test_that("a cache whose table no longer matches its sidecar is stale", {
     "no longer matches its recorded schema"
   )
 })
+
+# Policy 11: pure polity_code operation (#1674) ------------------------------
+
+.fake_polity_production <- function(
+  years = 2000:2001,
+  polity_codes = c("ESP-1800-2025", "FRA-1871-2025")
+) {
+  tidyr::expand_grid(year = years, polity_code = polity_codes) |>
+    dplyr::mutate(item_prod_code = 15L, value = 1)
+}
+
+test_that("cache digest, meta, and staleness work on pure polity_code tables", {
+  base <- .fake_polity_production(years = 1999:2005)
+  expect_false("area_code" %in% names(base))
+  expect_identical(
+    whep:::.prod_cache_table_digest(base),
+    whep:::.prod_cache_table_digest(dplyr::arrange(base, dplyr::desc(year)))
+  )
+
+  changed_polities <- .fake_polity_production(
+    years = 1999:2005,
+    polity_codes = c("SDN-2011-2025", "SSD-2011-2025")
+  )
+  expect_false(identical(
+    whep:::.prod_cache_table_digest(base),
+    whep:::.prod_cache_table_digest(changed_polities)
+  ))
+
+  meta <- whep:::.prod_cache_meta(base, "fp-polity")
+  expect_null(
+    whep:::.prod_cache_stale_reason(meta, 2000:2001, "fp-polity", base)
+  )
+  expect_match(
+    whep:::.prod_cache_stale_reason(
+      meta,
+      2000:2001,
+      "fp-polity",
+      changed_polities
+    ),
+    "no longer matches its recorded schema"
+  )
+
+  # reporting_polity_code-only cached tables also digest without area_code.
+  rpc <- dplyr::rename(base, reporting_polity_code = "polity_code")
+  expect_type(whep:::.prod_cache_table_digest(rpc), "character")
+
+  # Missing both polity_code and area_code aborts naming both.
+  expect_error(
+    whep:::.prod_cache_table_digest(tibble::tibble(year = 2000L)),
+    "polity_code.*area_code"
+  )
+})

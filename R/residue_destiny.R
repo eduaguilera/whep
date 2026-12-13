@@ -442,7 +442,7 @@ calculate_residue_destinies <- function(
   feed_share = "wirsenius"
 ) {
   if (!all(c("region_krausmann", "region_un_sub") %in% names(x))) {
-    x <- .attach_polity_residue_regions(x)
+    x <- .attach_destiny_regions(x)
   }
   if (!all(c("region_krausmann", "region_un_sub") %in% names(x))) {
     cli::cli_abort(
@@ -487,6 +487,36 @@ calculate_residue_destinies <- function(
     )
   .check_unmatched_recovery(joined, unmatched_recovery)
   dplyr::select(joined, -cat_krausmann, -recovery_rates, -feed_use_fraction)
+}
+
+# Attach `region_krausmann` and `region_un_sub` from `whep::polity_regions`
+# using native `polity_code` / `reporting_polity_code` or Boundary-1
+# `.ensure_polity_key()` resolution for legacy `(area_code, year)` frames.
+.attach_destiny_regions <- function(x) {
+  keyed <- tryCatch(
+    .ensure_polity_key(x),
+    whep_missing_polity_key = function(e) NULL
+  )
+  pol_codes <- if (!is.null(keyed)) {
+    as.character(keyed$polity_code)
+  } else if (rlang::has_name(x, "polity_code")) {
+    .validate_polity_key_vec(x$polity_code, "polity_code")
+    as.character(x$polity_code)
+  } else if (rlang::has_name(x, "reporting_polity_code")) {
+    .validate_polity_key_vec(x$reporting_polity_code, "reporting_polity_code")
+    as.character(x$reporting_polity_code)
+  } else {
+    return(x)
+  }
+  pr <- whep::polity_regions
+  idx <- match(pol_codes, pr$polity_code)
+  if (!rlang::has_name(x, "region_krausmann")) {
+    x$region_krausmann <- pr$region_krausmann[idx]
+  }
+  if (!rlang::has_name(x, "region_un_sub")) {
+    x$region_un_sub <- pr$region_un_sub[idx]
+  }
+  x
 }
 
 # Say -- or refuse -- when a residue row reached no recovery rate.

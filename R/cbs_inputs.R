@@ -117,12 +117,8 @@
 }
 
 # The pin's `area` label is carried through untouched, because nothing keys on
-# it. `.fill_with_proxies()` is this input's only consumer, and it reduces the
-# pin to `(year, area_code, pop)` on the reporting bucket resolved from the
-# ISO3 in `area_code` -- so the label never reaches a join (whep#721). This
-# reader used to relabel `area` into the `polity_name` vocabulary for a
-# name-keyed proxy join; commit 2210d05d moved that join onto the polity, and
-# the relabelling became inert with respect to every published number.
+# it. `.fill_with_proxies()` is this input's only consumer, reducing the pin
+# onto reporting territories resolved from its ISO3 column (whep#721).
 .read_gdp_pop <- function(years = NULL) {
   dt <- .read_input("gdp-population", years = years, year_col = "Year")
   if ("Year" %in% names(dt)) {
@@ -131,35 +127,78 @@
   dt
 }
 
-# Enrich codes-only primary output with names needed by the CBS pipeline.
-# build_primary_production() may already return item_cbs_name (a newer, richer
-# output than the "codes-only" shape this function originally assumed);
-# re-adding it via add_item_cbs_name() would collide with the existing column
-# (dplyr suffixes both to .x/.y) and leave no plain item_cbs_name to rename.
-# Skip the join when the name is already present.
-.enrich_primary_with_names <- function(primary_all) {
-  out <- primary_all |>
-    add_area_name() |>
-    dplyr::rename(area = area_name)
+# Enrich primary production output with CBS item names when absent.
+# build_primary_production() may already return item_cbs_name; skip the join
+# when the name is already present so dplyr does not suffix columns to .x/.y.
+.enrich_primary_item_cbs <- function(primary_all) {
+  out <- primary_all
+  if ("item_cbs" %in% names(out)) {
+    return(out)
+  }
   if (!"item_cbs_name" %in% names(out)) {
     out <- add_item_cbs_name(out, code_column = "item_cbs_code")
   }
   dplyr::rename(out, item_cbs = item_cbs_name)
 }
 
+.cbs_legacy_geo_col <- function() {
+  "area_code"
+}
+
+.cbs_has_legacy_geo <- function(df) {
+  rlang::has_name(df, .cbs_legacy_geo_col())
+}
+
+# Re-attach legacy FAOSTAT code by `(year, polity_code)` when an upstream
+# caller supplied it, without keying internal aggregations on it.
+.cbs_carry_legacy_geo <- function(out, src) {
+  legacy_col <- .cbs_legacy_geo_col()
+  if (
+    !rlang::has_name(src, legacy_col) ||
+      rlang::has_name(out, legacy_col)
+  ) {
+    return(out)
+  }
+  lut <- data.table::as.data.table(
+    as.list(src)[c("year", "polity_code", legacy_col)]
+  )
+  lut <- unique(
+    lut[!is.na(polity_code)],
+    by = c("year", "polity_code")
+  )
+  if (is.integer(out[["year"]])) {
+    data.table::set(lut, j = "year", value = as.integer(lut[["year"]]))
+  } else if (is.double(out[["year"]])) {
+    data.table::set(lut, j = "year", value = as.double(lut[["year"]]))
+  }
+  if (data.table::is.data.table(out)) {
+    return(merge(
+      out,
+      lut,
+      by = c("year", "polity_code"),
+      all.x = TRUE,
+      sort = FALSE
+    ))
+  }
+  dplyr::left_join(
+    out,
+    tibble::as_tibble(lut),
+    by = c("year", "polity_code")
+  )
+}
+
 .primary_to_cbs <- function(primary_all) {
   fodder_codes <- c(2000L, 2001L, 2002L, 2003L, 3002L)
 
-  dt <- .enrich_primary_with_names(primary_all)
-  if (!data.table::is.data.table(dt)) {
-    data.table::setDT(dt)
-  }
+  dt <- .ensure_polity_key(primary_all) |>
+    .enrich_primary_item_cbs() |>
+    as.list() |>
+    data.table::as.data.table()
   dt[, element := "production"]
-  dt <- dt[!is.na(item_cbs_code)]
+  dt <- dt[!is.na(item_cbs_code) & !is.na(polity_code)]
   by_cols <- c(
     "year",
-    "area",
-    "area_code",
+    "polity_code",
     "item_cbs",
     "item_cbs_code",
     "unit",
@@ -173,56 +212,38 @@
   # NA however faithfully `build_primary_production()` reported it. An
   # unflagged part is WHEP's own estimate, so it blocks the flag too.
   agg <- dt[, .(value = sum(value, na.rm = TRUE)), by = by_cols]
-  dt <- .add_folded_fao_flags(agg, dt, by_cols, unflagged = "blocks")
-  dt <- dt[!is.na(area)]
+  agg <- .add_folded_fao_flags(agg, dt, by_cols, unflagged = "blocks")
+  agg <- add_polity_name(agg, polity_col = "polity_code", name_col = "area")
+  data.table::setDT(agg)
+  agg <- agg[!is.na(area)]
+  agg <- .cbs_carry_legacy_geo(agg, dt)
 
-  feed_dt <- dt[item_cbs_code %in% fodder_codes]
-  feed_dt <- data.table::copy(feed_dt)
+  feed_dt <- data.table::copy(agg[item_cbs_code %in% fodder_codes])
   feed_dt[, element := "feed"]
 
-  dt <- data.table::rbindlist(list(dt, feed_dt), use.names = TRUE)
-  dt[unit == "tonnes"]
+  out <- data.table::rbindlist(list(agg, feed_dt), use.names = TRUE)
+  out[unit == "tonnes"]
 }
 
 # The harvested area the pre-1962 seed back-cast recovers its rate from.
 #
-# Keyed on the CODE, never on the `area` label. This table is joined onto the
-# pre-1962 CBS frame in `.fill_historical_destinies()`, and the two sides speak
-# different dialects of one vocabulary. Both carry exactly one label per code,
-# but they pick it by different rules: here `.enrich_primary_with_names()`
-# takes the FAOSTAT-facing name of the code's LATEST polity via
-# `add_area_name()` ("Poland", "Czechoslovakia", "Russian Federation"), while
-# the CBS side carries what `.cbs_area_labels()` stamps -- best source, first
-# year, alphabetical -- which is the periodized polity name ("Poland
-# (1945-2025)", "Czechoslovakia (1947-1993)", "Russia (1991-2014)"). Measured
-# on a real 1850-2023 build, 38 of the 186 codes both sides carry disagree,
-# and joining on the label as well as the code dropped 101,578 of 423,836
-# harvested-area keys, 24.0% of them (whep#699).
-#
-# Dropping `area` from the aggregation as well as from the join is what keeps
-# that join one-to-one: a code that arrived under two labels would otherwise
-# give one `(year, area_code, item_cbs_code)` two rows and duplicate the CBS
-# row it matches.
+# Keyed on the polity code, never on the `area` display label (whep#699).
+# Dropping `area` from the aggregation keeps the historical seed join
+# one-to-one without carrying duplicate labels for one territory.
 .primary_to_cbs_area <- function(primary_all) {
-  dt <- .enrich_primary_with_names(primary_all)
-  if (!data.table::is.data.table(dt)) {
-    data.table::setDT(dt)
-  }
-  dt[, element := "production"]
-  dt <- dt[!is.na(item_cbs_code)]
+  dt <- .ensure_polity_key(primary_all) |>
+    .enrich_primary_item_cbs() |>
+    as.list() |>
+    data.table::as.data.table()
+  dt <- dt[unit == "ha" & !is.na(item_cbs_code) & !is.na(polity_code)]
   by_cols <- c(
     "year",
-    "area_code",
+    "polity_code",
     "item_cbs",
-    "item_cbs_code",
-    "unit",
-    "element"
+    "item_cbs_code"
   )
-  dt <- dt[, .(value = sum(value, na.rm = TRUE)), by = by_cols]
-  dt <- dt[unit == "ha" & element == "production"]
-  data.table::setnames(dt, "value", "area_ha")
-  dt[, c("unit", "element") := NULL]
-  dt
+  agg <- dt[, .(area_ha = sum(value, na.rm = TRUE)), by = by_cols]
+  .cbs_carry_legacy_geo(agg, dt)
 }
 
 # The residue rows the CBS carries, and only those.
@@ -319,10 +340,27 @@
     by = "item_cbs_code_crop",
     relationship = "many-to-many"
   )
-  dest <- if (rlang::has_name(dest, "area_code")) {
-    dplyr::left_join(dest, .residue_destiny_regions(), by = "area_code")
+  if (
+    !rlang::has_name(dest, "polity_code") &&
+      !rlang::has_name(dest, "reporting_polity_code") &&
+      rlang::has_name(dest, "year") &&
+      .cbs_has_legacy_geo(dest)
+  ) {
+    dest <- .ensure_polity_key(dest)
+  }
+  pol_col <- if (rlang::has_name(dest, "polity_code")) {
+    "polity_code"
+  } else if (rlang::has_name(dest, "reporting_polity_code")) {
+    "reporting_polity_code"
   } else {
+    NULL
+  }
+  use_polity <- !is.null(pol_col) &&
+    (nrow(dest) == 0L || !anyNA(dest[[pol_col]]))
+  dest <- if (use_polity || !.cbs_has_legacy_geo(dest)) {
     .attach_polity_residue_regions(dest)
+  } else {
+    dplyr::left_join(dest, .residue_destiny_regions(), by = "area_code")
   }
   # Split a multi-category CBS crop by how many PRODUCTION ITEMS each of its
   # categories covers, not evenly. Only item 2570 ("Oilcrops, Other") spans
@@ -469,7 +507,7 @@
     dplyr::select(-"Cat_Krausmann")
 }
 
-# The two regional vocabularies the destiny split needs, per area_code:
+# The two regional vocabularies the destiny split needs per territory:
 # region_krausmann for the recovery rate, UN M49 sub-region for the feed-use
 # fraction. They are different vocabularies on purpose (see
 # .residue_destiny_recovery): region_UN_sub -> region_HANPP is not 1:1.
@@ -479,7 +517,7 @@
 
 # Attach `region_krausmann` and `region_un_sub` directly from
 # `whep::polity_regions` via `match()` when a residue table is keyed on
-# `polity_code` (or `reporting_polity_code`) with no `area_code`.
+# `polity_code` (or `reporting_polity_code`).
 .attach_polity_residue_regions <- function(df) {
   pol_col <- if (rlang::has_name(df, "polity_code")) {
     "polity_code"
@@ -541,6 +579,10 @@
     .filter_years(years) |>
     .residue_cbs_elements()
 
+  legacy_geo <- .cbs_has_legacy_geo(res)
+  legacy_col <- .cbs_legacy_geo_col()
+  res <- .ensure_polity_key(res)
+
   # Map back to item_cbs names for CBS integration
   res <- add_item_cbs_name(res, code_column = "item_cbs_code_residue") |>
     dplyr::rename(item_cbs = item_cbs_name)
@@ -554,51 +596,49 @@
   items_bridge <- unique(items_bridge, by = c("item_cbs", "item_cbs_code"))
   dt <- merge(dt, items_bridge, by = "item_cbs", all.x = TRUE, sort = FALSE)
 
-  dt <- dt[,
-    .(value = sum(value, na.rm = TRUE)),
-    by = c("year", "area_code", "item_cbs", "item_cbs_code", "element")
-  ]
-
-  dt <- .add_polity_columns_dt(
-    dt,
-    code_col = "area_code",
-    year_col = "year",
-    include_unmapped = FALSE
-  )
-  # Say what is dropped. Of the places this pipeline discards rows with no
-  # polity, the trade ones already announce it and this one did not, so the
-  # residue rows that `get_primary_residues()` could not attribute to an area
-  # disappeared here without a word: 3,937 of 246,471 at full range.
-  #
-  # Today it always reports the single code `NA`, because every non-NA area code
-  # reaching here came out of the crosswalk in the first place. That is the point
-  # of it -- it stays as the tripwire for a code that is real but unmapped, and
-  # `.warn_residues_no_area()` names the labels and years upstream where the
-  # attribution actually fails.
-  .warn_unmapped_codes(dt, "polity_code", "area_code", "crop residues")
+  # Say what is dropped when legacy rows reach no polity.
+  if (legacy_geo) {
+    .warn_unmapped_codes(dt, "polity_code", legacy_col, "crop residues")
+  }
   dt <- dt[!is.na(polity_code)]
 
-  # Because every reporting area is unfolded (`polity_area_code == area_code`),
-  # `(area_code, year)` uniquely determines `(polity_code, polity_name,
-  # has_geometry)`. Carry them through directly.
   out <- dt[,
-    .(
-      area = polity_name[1L],
-      value = sum(value, na.rm = TRUE),
-      reporting_polity_code = polity_code[1L],
-      reporting_polity_name = polity_name[1L],
-      reporting_polity_has_geometry = has_geometry[1L],
-      polity_area_code = polity_area_code[1L]
-    ),
-    by = c(
-      "year",
-      "area_code",
-      "item_cbs",
-      "item_cbs_code",
-      "element"
-    )
+    .(value = sum(value, na.rm = TRUE)),
+    by = c("year", "polity_code", "item_cbs", "item_cbs_code", "element")
   ]
-  data.table::setcolorder(out, c("year", "area_code", "area"))
+  out <- add_polity_name(out, polity_col = "polity_code", name_col = "area")
+  data.table::setDT(out)
+  cw <- whep::polity_area_crosswalk
+  geom_idx <- match(
+    as.character(out[["polity_code"]]),
+    as.character(cw[["polity_code"]])
+  )
+  data.table::set(
+    out,
+    j = "reporting_polity_code",
+    value = as.character(out[["polity_code"]])
+  )
+  data.table::set(
+    out,
+    j = "reporting_polity_name",
+    value = as.character(out[["area"]])
+  )
+  data.table::set(
+    out,
+    j = "reporting_polity_has_geometry",
+    value = as.logical(cw[["has_geometry"]][geom_idx])
+  )
+  if (legacy_geo) {
+    out <- .cbs_carry_legacy_geo(out, dt)
+    data.table::set(
+      out,
+      j = "polity_area_code",
+      value = as.integer(out[[legacy_col]])
+    )
+    data.table::setcolorder(out, c("year", legacy_col, "area"))
+  } else {
+    data.table::setcolorder(out, c("year", "polity_code", "area"))
+  }
   out
 }
 
@@ -662,6 +702,8 @@
   aggregate_proxy = .cbs_aggregate_proxy_choices()
 ) {
   method <- rlang::arg_match(method, .cbs_residue_backcast_choices())
+  legacy_geo <- .cbs_has_legacy_geo(residues)
+  legacy_col <- .cbs_legacy_geo_col()
   rows <- .backcast_crop_residues(
     residues,
     primary_all,
@@ -670,20 +712,44 @@
     aggregate_proxy = aggregate_proxy
   )
   if (nrow(rows) == 0L) {
-    return(.empty_historical_cbs())
+    if (legacy_geo) {
+      return(.empty_historical_cbs())
+    }
+    return(tibble::tibble(
+      year = integer(),
+      area = character(),
+      polity_code = character(),
+      item_cbs = character(),
+      item_cbs_code = integer(),
+      element = character(),
+      source = character(),
+      value = double()
+    ))
   }
-  out <- .read_crop_residues(residues = rows) |>
-    tibble::as_tibble() |>
-    dplyr::transmute(
+  read_rows <- .read_crop_residues(residues = rows) |>
+    tibble::as_tibble()
+  key_col <- if (legacy_geo) legacy_col else "polity_code"
+  out <- read_rows |>
+    dplyr::mutate(
       year = as.integer(.data$year),
-      area = .data$area,
-      area_code = as.integer(.data$area_code),
-      item_cbs = .data$item_cbs,
       item_cbs_code = as.integer(.data$item_cbs_code),
-      element = .data$element,
-      source = .residue_backcast_source(method),
-      value = .data$value
+      source = .residue_backcast_source(method)
+    ) |>
+    dplyr::select(
+      "year",
+      "area",
+      dplyr::all_of(key_col),
+      "item_cbs",
+      "item_cbs_code",
+      "element",
+      "source",
+      "value"
     )
+  if (legacy_geo) {
+    out[[legacy_col]] <- as.integer(out[[legacy_col]])
+  } else {
+    out$polity_code <- as.character(out$polity_code)
+  }
   attr(out, "residue_feed_kgdm") <- .residue_feed_kgdm(rows)
   out
 }
@@ -695,7 +761,7 @@
 }
 
 # Gross residue rows (the `get_primary_residues()` schema) for every year of
-# `years` before the first year `residues` reports. Each (area, crop, residue
+# `years` before the first year `residues` reports. Each (polity, crop, residue
 # item) keeps the ratio of its residue to its basis in that first year, spent
 # on the basis of the earlier year. A year in which production reports no such
 # crop gets no residue: there is nothing for it to be the residue of.
@@ -708,13 +774,15 @@
 ) {
   method <- rlang::arg_match(method, .cbs_residue_backcast_choices())
   residues <- tibble::as_tibble(residues)
+  legacy_geo <- .cbs_has_legacy_geo(residues)
+  legacy_col <- .cbs_legacy_geo_col()
   if (nrow(residues) == 0L) {
-    return(.empty_residue_backcast())
+    return(.empty_residue_backcast(legacy_geo = legacy_geo))
   }
   anchor_year <- min(residues$year)
   target <- as.integer(years[years < anchor_year])
   if (length(target) == 0L) {
-    return(.empty_residue_backcast())
+    return(.empty_residue_backcast(legacy_geo = legacy_geo))
   }
   first <- .residue_backcast_rows(residues, anchor_year, method)
   proxy <- .residue_backcast_proxy(
@@ -725,60 +793,119 @@
   )
   anchor <- .residue_backcast_anchor(first, proxy)
   .report_residue_backcast(anchor)
-  keys <- c("year", "proxy_area_code", "item_cbs_code_crop", "basis")
+  keys <- c("year", "proxy_polity_code", "item_cbs_code_crop", "basis")
   anchor |>
     dplyr::filter(.data$proxy > 0) |>
-    dplyr::transmute(
-      area_code = .data$area_code,
-      proxy_area_code = .data$proxy_area_code,
-      item_cbs_code_crop = .data$item_cbs_code_crop,
-      item_cbs_code_residue = .data$item_cbs_code_residue,
-      basis = .data$basis,
-      method_residue = .data$method_residue,
+    dplyr::mutate(
       per_proxy = .data$value / .data$proxy,
       dm_per_proxy = .data$value_dm / .data$proxy
     ) |>
+    dplyr::select(
+      "polity_code",
+      dplyr::any_of(legacy_col),
+      "proxy_polity_code",
+      "item_cbs_code_crop",
+      "item_cbs_code_residue",
+      "basis",
+      "method_residue",
+      "per_proxy",
+      "dm_per_proxy"
+    ) |>
     tidyr::expand_grid(year = target) |>
     dplyr::inner_join(proxy, by = keys) |>
-    dplyr::transmute(
-      year = .data$year,
-      area_code = .data$area_code,
-      item_cbs_code_crop = .data$item_cbs_code_crop,
-      item_cbs_code_residue = .data$item_cbs_code_residue,
+    dplyr::mutate(
       value = .data$per_proxy * .data$proxy,
-      value_dm = .data$dm_per_proxy * .data$proxy,
-      method_residue = .data$method_residue
+      value_dm = .data$dm_per_proxy * .data$proxy
+    ) |>
+    dplyr::select(
+      "year",
+      dplyr::any_of(legacy_col),
+      "polity_code",
+      "item_cbs_code_crop",
+      "item_cbs_code_residue",
+      "value",
+      "value_dm",
+      "method_residue"
     ) |>
     dplyr::filter(.data$value > 0)
 }
 
-.empty_residue_backcast <- function() {
-  tibble::tibble(
+.empty_residue_backcast <- function(legacy_geo = TRUE) {
+  base <- tibble::tibble(
     year = integer(),
-    area_code = integer(),
+    polity_code = character(),
     item_cbs_code_crop = integer(),
     item_cbs_code_residue = integer(),
     value = double(),
     value_dm = double(),
     method_residue = character()
   )
+  if (legacy_geo) {
+    base <- tibble::add_column(base, area_code = integer(), .after = "year")
+  }
+  base
+}
+
+.rest_of_world_polity_code <- function() {
+  "ROW-1850-2025"
+}
+
+.row_member_polities <- function() {
+  cw <- whep::polity_area_crosswalk
+  row_code <- .rest_of_world_polity_code()
+  in_bucket <- !is.na(cw$fabio_code) &
+    cw$fabio_code == 999L &
+    !is.na(cw$polity_code) &
+    cw$polity_code != row_code
+  unique(as.character(cw$polity_code[in_bucket]))
 }
 
 # The first-year residue rows, each stamped with the basis it grows along.
 .residue_backcast_rows <- function(residues, anchor_year, method) {
-  residues |>
-    dplyr::filter(.data$year == anchor_year, !is.na(.data$area_code)) |>
-    dplyr::transmute(
+  legacy_col <- .cbs_legacy_geo_col()
+  res <- residues |>
+    dplyr::filter(.data$year == anchor_year) |>
+    .ensure_polity_key() |>
+    dplyr::filter(!is.na(.data$polity_code))
+  fallback_polity <- if (rlang::has_name(res, "polity_area_code")) {
+    fb_tbl <- tibble::tibble(
+      year = as.integer(res$year),
+      polity_area_code = as.integer(res$polity_area_code)
+    )
+    .ensure_polity_key(
+      fb_tbl,
+      year_col = "year",
+      polity_col = "fallback_polity_code",
+      area_col = "polity_area_code"
+    )$fallback_polity_code
+  } else {
+    as.character(res$polity_code)
+  }
+  out <- res |>
+    dplyr::mutate(
       year = as.integer(.data$year),
-      area_code = as.integer(.data$area_code),
-      polity_area_code = as.integer(.data$polity_area_code),
+      polity_code = as.character(.data$polity_code),
+      fallback_polity_code = as.character(fallback_polity),
       item_cbs_code_crop = as.integer(.data$item_cbs_code_crop),
       item_cbs_code_residue = as.integer(.data$item_cbs_code_residue),
-      value = .data$value,
-      value_dm = .data$value_dm,
-      method_residue = .data$method_residue,
       basis = .residue_backcast_basis(.data$method_residue, method)
     )
+  if (rlang::has_name(out, legacy_col)) {
+    out[[legacy_col]] <- as.integer(out[[legacy_col]])
+  }
+  dplyr::select(
+    out,
+    "year",
+    "polity_code",
+    "fallback_polity_code",
+    dplyr::any_of(legacy_col),
+    "item_cbs_code_crop",
+    "item_cbs_code_residue",
+    "value",
+    "value_dm",
+    "method_residue",
+    "basis"
+  )
 }
 
 # What a residue row grows along: `"production"`, `"area"`, or the name of the
@@ -801,30 +928,32 @@
 # The first-year rows with the value of their basis in that year, in the
 # territory each is read against.
 #
-# The territory is the residue row's own `area_code`, with two exceptions the
-# production build does not carry as a code. Rest of World (999) is the summed
-# members `.residue_backcast_proxy()` appends under `aggregate_proxy =
-# "member_sum"`, as in `.fill_with_proxies()` (whep#724). And a code production
-# does not report at all is read through the bucket it resolves to in the
-# first year: the pin books all of Sudan on the post-2011 code 276 from 1961,
-# which resolves to the former Sudan, 206, the code production carries.
+# The territory is the residue row's own `polity_code`, with two exceptions the
+# production build may not carry directly. Rest of World (`ROW-1850-2025`) is
+# the summed members `.residue_backcast_proxy()` appends under
+# `aggregate_proxy = "member_sum"`, as in `.fill_with_proxies()` (whep#724).
+# And a polity production does not report at all is read through its fallback
+# polity (e.g., legacy pin Sudan 276 resolving through former Sudan 206).
 .residue_backcast_anchor <- function(first, proxy) {
-  carried <- c(unique(proxy$proxy_area_code), .rest_of_world_code())
+  carried <- c(
+    unique(proxy$proxy_polity_code),
+    .rest_of_world_polity_code()
+  )
   first |>
     dplyr::mutate(
-      proxy_area_code = dplyr::if_else(
-        .data$area_code %in% carried,
-        .data$area_code,
-        .data$polity_area_code
+      proxy_polity_code = dplyr::if_else(
+        .data$polity_code %in% carried,
+        .data$polity_code,
+        .data$fallback_polity_code
       )
     ) |>
     dplyr::left_join(
       proxy,
-      by = c("year", "proxy_area_code", "item_cbs_code_crop", "basis")
+      by = c("year", "proxy_polity_code", "item_cbs_code_crop", "basis")
     )
 }
 
-# Each basis per year, area and CBS crop item, for the crops that need it.
+# Each basis per year, polity and CBS crop item, for the crops that need it.
 .residue_backcast_proxy <- function(
   primary_all,
   years,
@@ -849,39 +978,41 @@
     }) |>
     dplyr::bind_rows(.residue_basis_values(crops[0, ], "production"))
   if (aggregate_proxy == "member_sum") {
-    members <- .rest_of_world_member_codes()
+    members <- .row_member_polities()
     proxy <- dplyr::bind_rows(
       proxy,
       proxy |>
-        dplyr::filter(.data$area_code %in% members) |>
-        dplyr::mutate(area_code = .rest_of_world_code())
+        dplyr::filter(.data$polity_code %in% members) |>
+        dplyr::mutate(polity_code = .rest_of_world_polity_code())
     )
   }
   dt <- data.table::as.data.table(proxy)
   dt[, proxy := as.numeric(proxy)]
   dt <- dt[,
     .(proxy = sum(proxy, na.rm = TRUE)),
-    by = c("year", "area_code", "item_cbs_code_crop", "basis")
+    by = c("year", "polity_code", "item_cbs_code_crop", "basis")
   ]
-  data.table::setnames(dt, "area_code", "proxy_area_code")
+  data.table::setnames(dt, "polity_code", "proxy_polity_code")
   tibble::as_tibble(dt)
 }
 
-# Crop production (t) and harvested area (ha) per year, area and production
+# Crop production (t) and harvested area (ha) per year, polity and production
 # item, with the CBS crop item each maps to.
 .residue_backcast_crops <- function(primary_all, years) {
-  dt <- data.table::as.data.table(primary_all)[
+  keyed <- .ensure_polity_key(primary_all)
+  dt <- data.table::as.data.table(keyed)[
     unit %in%
       c("tonnes", "ha") &
       year %in% years &
       !is.na(item_cbs_code) &
-      !is.na(value)
+      !is.na(value) &
+      !is.na(polity_code)
   ]
   dt <- dt[,
     .(value = sum(value)),
     by = .(
       year = as.integer(year),
-      area_code = as.integer(area_code),
+      polity_code = as.character(polity_code),
       item_cbs_code_crop = as.integer(item_cbs_code),
       item_prod_code = as.character(item_prod_code),
       unit
@@ -889,7 +1020,7 @@
   ]
   data.table::dcast(
     dt,
-    year + area_code + item_cbs_code_crop + item_prod_code ~ unit,
+    year + polity_code + item_cbs_code_crop + item_prod_code ~ unit,
     value.var = "value",
     fill = NA_real_
   ) |>
@@ -901,7 +1032,10 @@
 # One basis's values per production item. An estimator basis needs both a
 # production and a harvested area, as it does in `.residue_cereal_production()`.
 .residue_basis_values <- function(crops, basis) {
-  keys <- c("year", "area_code", "item_cbs_code_crop")
+  use_polity <- rlang::has_name(crops, "polity_code") &&
+    (nrow(crops) == 0L || !anyNA(crops$polity_code))
+  geo_col <- if (use_polity) "polity_code" else .cbs_legacy_geo_col()
+  keys <- c("year", geo_col, "item_cbs_code_crop")
   if (basis %in% c("production", "area")) {
     col <- if (basis == "production") "production_t" else "area_ha"
     return(
@@ -910,12 +1044,24 @@
         dplyr::mutate(basis = basis)
     )
   }
-  crops |>
-    dplyr::filter(.data$production_t > 0, .data$area_ha > 0) |>
+  filtered <- crops |>
+    dplyr::filter(.data$production_t > 0, .data$area_ha > 0)
+  with_region <- if (use_polity) {
+    pr <- whep::polity_regions
+    idx <- match(as.character(filtered$polity_code), pr$polity_code)
+    dplyr::mutate(filtered, region_hanpp = pr$region_hanpp[idx])
+  } else {
     dplyr::left_join(
-      dplyr::select(.residue_area_regions(), "area_code", "region_hanpp"),
+      filtered,
+      dplyr::select(
+        .residue_area_regions(),
+        dplyr::all_of(.cbs_legacy_geo_col()),
+        "region_hanpp"
+      ),
       by = "area_code"
-    ) |>
+    )
+  }
+  with_region |>
     calculate_crop_residues(method = basis) |>
     dplyr::select(dplyr::all_of(keys), proxy = "residue_dm_t") |>
     dplyr::mutate(basis = basis)
@@ -933,7 +1079,7 @@
   tonnes <- .cbs_tonnes(sum(lost$value))
   share <- round(100 * sum(lost$value) / sum(anchor$value), 2)
   first_year <- min(anchor$year)
-  areas <- sort(unique(lost$area_code))
+  areas <- sort(unique(lost$polity_code))
   cli::cli_inform(
     c(
       "i" = "{n_rows} first-year crop-residue row{?s} find{?s/} no crop
@@ -947,7 +1093,12 @@
   invisible(NULL)
 }
 
-.read_land_areas_wide <- function(years = NULL) {
+.read_land_areas_wide <- function(
+  years = NULL,
+  geographic_key = c("area_code", "polity_code")
+) {
+  geographic_key <- rlang::arg_match(geographic_key)
+  legacy_col <- .cbs_legacy_geo_col()
   land_areas <- .read_land_areas(years = years)
   varnames_cropland <- c(
     "c3ann",
@@ -958,13 +1109,19 @@
   )
   varnames_pasture <- c("pastr", "range")
 
-  # Keyed on the reporting bucket, not on the label .read_land_areas() attaches:
-  # that label is the crosswalk's static area_name, while the frame this feeds
-  # carries the periodized polity_name. `polity_area_code` rather than
-  # `polity_code` because the frame is aggregated to buckets and its `area_code`
-  # IS the bucket -- see .fill_with_proxies().
-  land_wide <- land_areas |>
-    .proxy_bucket_key(iso3_col = "iso3c") |>
+  keyed <- .proxy_bucket_key(land_areas, iso3_col = "iso3c")
+  row_mask <- is.na(keyed[["polity_code"]]) &
+    keyed[[legacy_col]] == .rest_of_world_code()
+  if (any(row_mask)) {
+    data.table::set(
+      keyed,
+      i = which(row_mask),
+      j = "polity_code",
+      value = .rest_of_world_polity_code()
+    )
+  }
+
+  land_wide <- keyed |>
     dplyr::mutate(
       land_use = dplyr::if_else(
         Land_Use %in% varnames_cropland,
@@ -972,10 +1129,10 @@
         dplyr::if_else(Land_Use %in% varnames_pasture, "Pasture", "Other")
       )
     ) |>
-    dplyr::filter(land_use != "Other") |>
+    dplyr::filter(land_use != "Other", !is.na(.data$polity_code)) |>
     dplyr::summarise(
       area_mha = sum(Area_Mha, na.rm = TRUE),
-      .by = c(year, area_code, land_use)
+      .by = c(year, polity_code, land_use)
     ) |>
     tidyr::pivot_wider(
       names_from = land_use,
@@ -988,6 +1145,12 @@
   if (!"Pasture" %in% names(land_wide)) {
     land_wide$Pasture <- 0
   }
-  land_wide |>
+  land_wide <- land_wide |>
     dplyr::mutate(agriland = .data$Cropland + .data$Pasture)
+  if (identical(geographic_key, legacy_col)) {
+    land_wide <- .cbs_carry_legacy_geo(land_wide, keyed) |>
+      dplyr::select(-"polity_code") |>
+      dplyr::relocate("year", dplyr::all_of(legacy_col))
+  }
+  land_wide
 }

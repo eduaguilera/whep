@@ -751,3 +751,88 @@ test_that("priority pool and zoot avail preserve exact avail item metadata", {
   expect_identical(out_z$feed_group, "milk")
   expect_identical(out_z$feed_quality, "zoot_fixed")
 })
+
+test_that("redistribute_feed grass_availability accepts polity_code and reporting_polity_code", {
+  d_pol <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "DEU-1990-2025", "c1",           "Cattle_milk",
+    NA_integer_,    NA_character_, "grass",     100,          TRUE,
+    2010L, "ESP-1800-2025", "c1",           "Cattle_milk",
+    NA_integer_,    NA_character_, "grass",     100,          TRUE
+  )
+  a_pol <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "DEU-1990-2025", NA_character_,  2514L,
+    "cereals",   "high_quality", 0,          "national"
+  )
+
+  # Border cell shared by DEU and ESP capped independently via polity_code.
+  ga_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~sub_territory, ~grass_avail_dm_t,
+    2010L, "DEU-1990-2025", "c1",           40,
+    2010L, "ESP-1800-2025", "c1",           80
+  )
+  ga_terr <- dplyr::rename(ga_pol, territory = "polity_code")
+  ga_rep <- dplyr::rename(ga_pol, reporting_polity_code = "polity_code")
+  ga_area <- tibble::tribble(
+    ~year, ~area_code, ~sub_territory, ~grass_avail_dm_t,
+    2010L, 79L,        "c1",           40,
+    2010L, 203L,       "c1",           80
+  )
+
+  out_pol <- whep::redistribute_feed(
+    d_pol,
+    a_pol,
+    options = list(grass_availability = ga_pol)
+  )
+  out_terr <- whep::redistribute_feed(
+    d_pol,
+    a_pol,
+    options = list(grass_availability = ga_terr)
+  )
+  out_rep <- whep::redistribute_feed(
+    d_pol,
+    a_pol,
+    options = list(grass_availability = ga_rep)
+  )
+  out_area <- whep::redistribute_feed(
+    d_pol,
+    a_pol,
+    options = list(grass_availability = ga_area)
+  )
+
+  expect_identical(out_pol, out_terr)
+  expect_identical(out_pol, out_rep)
+  expect_identical(out_pol, out_area)
+  expect_equal(
+    out_pol$intake_dm_t[out_pol$territory == "DEU-1990-2025"],
+    40,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    out_pol$intake_dm_t[out_pol$territory == "ESP-1800-2025"],
+    80,
+    tolerance = 1e-12
+  )
+
+  # National-grain grass_availability keyed by polity_code alone.
+  d_nat <- dplyr::mutate(d_pol, sub_territory = NA_character_)
+  ga_nat <- dplyr::select(ga_pol, -"sub_territory")
+  out_nat <- whep::redistribute_feed(
+    d_nat,
+    a_pol,
+    options = list(grass_availability = ga_nat)
+  )
+  expect_equal(
+    out_nat$intake_dm_t[out_nat$territory == "DEU-1990-2025"],
+    40,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    out_nat$intake_dm_t[out_nat$territory == "ESP-1800-2025"],
+    80,
+    tolerance = 1e-12
+  )
+})

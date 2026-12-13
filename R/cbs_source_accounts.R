@@ -19,10 +19,11 @@
     data.table::setDT(as.list(dt))
   }
   sub <- src[element %in% elements]
+  has_area <- "area_code" %in% names(src)
   if (nrow(sub) == 0L) {
     return(tibble::tibble(
       year = src$year[0L],
-      source_area_code = src$area_code[0L],
+      source_area_code = if (has_area) src$area_code[0L] else integer(),
       source_item_code = src$item_cbs_code[0L],
       source_element = character(),
       source_unit = character(),
@@ -34,7 +35,11 @@
       source_version = character()
     ))
   }
-  keep <- c("year", "area_code", "item_cbs_code", "element", "unit", "value")
+  geo_keep <- intersect(
+    c("area_code", "polity_code", "reporting_polity_code"),
+    names(sub)
+  )
+  keep <- c("year", geo_keep, "item_cbs_code", "element", "unit", "value")
   has_flag <- "fao_flag" %in% names(sub)
   if (has_flag) {
     keep <- c(keep, "fao_flag")
@@ -43,11 +48,18 @@
   if (!has_flag) {
     sub[, fao_flag := NA_character_]
   }
-  sub <- .add_polity_columns_dt(
-    sub,
-    include_unmapped = TRUE,
-    backcast_anchor = 1850L
-  )
+  if ("polity_code" %in% names(sub) && !all(is.na(sub$polity_code))) {
+    sub <- data.table::as.data.table(.ensure_polity_key(sub))
+  } else if (has_area) {
+    sub <- .add_polity_columns_dt(
+      sub,
+      include_unmapped = TRUE,
+      backcast_anchor = 1850L
+    )
+  } else {
+    sub <- data.table::as.data.table(.ensure_polity_key(sub))
+  }
+  src_area <- if (has_area) sub$area_code else rep(NA_integer_, nrow(sub))
   versions <- whep::whep_inputs
   v_idx <- match(pin_alias, versions$alias)
   src_ver <- if (is.na(v_idx)) {
@@ -59,7 +71,7 @@
   n_rows <- nrow(sub)
   out_dt <- data.table::setDT(list(
     year = sub$year,
-    source_area_code = sub$area_code,
+    source_area_code = src_area,
     source_item_code = sub$item_cbs_code,
     source_element = sub$element,
     source_unit = as.character(sub$unit),
@@ -74,11 +86,12 @@
     ),
     source_version = rep(src_ver, n_rows)
   ))
+  order_geo <- if (has_area) "source_area_code" else "reporting_polity_code"
   data.table::setorderv(
     out_dt,
     c(
       "year",
-      "source_area_code",
+      order_geo,
       "source_item_code",
       "source_element",
       "source_unit"
@@ -115,7 +128,16 @@
   if (method == "balance_residual") {
     return(dplyr::mutate(model, method_cbs_account = method))
   }
-  keys <- c("year", "reporting_polity_code", "item_cbs_code")
+  polity_key <- if (
+    rlang::has_name(model, "polity_code") &&
+      !rlang::has_name(model, "reporting_polity_code")
+  ) {
+    "polity_code"
+  } else {
+    "reporting_polity_code"
+  }
+  observations <- .cbs_align_account_polity(observations, polity_key)
+  keys <- c("year", polity_key, "item_cbs_code")
   .cbs_check_account_identity(model, observations, keys)
   template <- model |>
     dplyr::distinct(dplyr::across(dplyr::all_of(keys)), .keep_all = TRUE) |>
@@ -172,6 +194,23 @@
   out
 }
 
+.cbs_align_account_polity <- function(observations, polity_key) {
+  if (rlang::has_name(observations, polity_key)) {
+    return(observations)
+  }
+  alt <- if (polity_key == "polity_code") {
+    "reporting_polity_code"
+  } else {
+    "polity_code"
+  }
+  if (!rlang::has_name(observations, alt)) {
+    return(observations)
+  }
+  out <- tibble::as_tibble(observations)
+  out[[polity_key]] <- out[[alt]]
+  out
+}
+
 # The selected account observations keyed on the dated reporting polity. A
 # build whose sources carried none (a mocked or custom input) has an empty
 # ledger: every stock change is then unobserved, never a silent zero.
@@ -188,7 +227,22 @@
     ))
   }
   if (rlang::has_name(observations, "reporting_polity_code")) {
-    return(tibble::as_tibble(observations))
+    out <- tibble::as_tibble(observations)
+    if (
+      anyNA(out$reporting_polity_code) &&
+        rlang::has_name(out, "polity_code")
+    ) {
+      out$reporting_polity_code <- dplyr::coalesce(
+        out$reporting_polity_code,
+        out$polity_code
+      )
+    }
+    return(out)
+  }
+  if (rlang::has_name(observations, "polity_code")) {
+    return(tibble::as_tibble(
+      .attach_polity_code_metadata(observations, role = "reporting")
+    ))
   }
   tibble::as_tibble(.add_reporting_polity_columns(observations))
 }
@@ -227,7 +281,8 @@
   duplicate <- observed |>
     dplyr::count(dplyr::across(dplyr::all_of(c(keys, "element")))) |>
     dplyr::filter(n > 1L)
-  if (nrow(duplicate) > 0L || anyNA(observed$reporting_polity_code)) {
+  polity_key <- keys[[2L]]
+  if (nrow(duplicate) > 0L || anyNA(observed[[polity_key]])) {
     cli::cli_abort(
       "Source account identities must be resolved and unique per element.",
       class = "whep_cbs_account_identity"
@@ -311,29 +366,23 @@
   }
   sub <- src[element %in% .cbs_account_elements()]
   if (nrow(sub) == 0L) {
-    empty <- tibble::as_tibble(sub) |>
-      .add_reporting_polity_columns() |>
-      ensure_columns(tibble::tibble(fao_flag = character()))
-    empty$value <- numeric()
-    return(dplyr::select(
-      empty,
-      "year",
-      "reporting_polity_code",
-      "area_code",
-      "item_cbs_code",
-      "element",
-      "source",
-      "value",
-      "fao_flag"
+    return(tibble::tibble(
+      year = sub$year[0L],
+      polity_code = character(),
+      reporting_polity_code = character(),
+      item_cbs_code = sub$item_cbs_code[0L],
+      element = character(),
+      source = character(),
+      value = numeric(),
+      fao_flag = character()
     ))
   }
   sub_tbl <- tibble::as_tibble(sub) |>
-    .add_reporting_polity_columns() |>
+    .ensure_polity_key() |>
     ensure_columns(tibble::tibble(fao_flag = character()))
   dt <- data.table::setDT(list(
     year = sub_tbl$year,
-    reporting_polity_code = sub_tbl$reporting_polity_code,
-    area_code = sub_tbl$area_code,
+    polity_code = sub_tbl$polity_code,
     item_cbs_code = sub_tbl$item_cbs_code,
     element = sub_tbl$element,
     source = sub_tbl$source,
@@ -342,8 +391,7 @@
   ))
   by_cols <- c(
     "year",
-    "reporting_polity_code",
-    "area_code",
+    "polity_code",
     "item_cbs_code",
     "element",
     "source"
@@ -380,9 +428,22 @@
   data.table::setorderv(agg, c("source_rank", "source"), na.last = TRUE)
   out <- unique(
     agg,
-    by = c("year", "reporting_polity_code", "item_cbs_code", "element")
+    by = c("year", "polity_code", "item_cbs_code", "element")
   )
-  out[, source_rank := NULL]
+  out[, `:=`(source_rank = NULL, reporting_polity_code = polity_code)]
+  data.table::setcolorder(
+    out,
+    c(
+      "year",
+      "polity_code",
+      "reporting_polity_code",
+      "item_cbs_code",
+      "element",
+      "source",
+      "value",
+      "fao_flag"
+    )
+  )
   data.table::setDF(out)
   attr(out, ".internal.selfref") <- NULL
   tibble::as_tibble(out)

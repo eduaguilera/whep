@@ -39,8 +39,11 @@
 #'   area whose territory is a dissolved federation. LUH2 land use is keyed on
 #'   present-day ISO3, so 15 Belgium-Luxembourg, 51 Czechoslovakia, 228 USSR and
 #'   248 Yugoslav SFR have no land record of their own.
-#'   * `"none"` (default, current published behaviour) leaves them unmatched;
-#'     their pre-1962 production is not back-cast at all and the build warns.
+#'   * `"auto"` (default) resolves to `"successor_union"` under
+#'     `backcast_method = "ssm_proxy"` (automatically rescuing dissolved
+#'     federations alongside native `BLX`/`CSK`/`SUN`/`YUG` rows in
+#'     `gdp-population`) and `"none"` under `backcast_method = "legacy"`
+#'     (preserving legacy pre-1962 totals bitwise).
 #'   * `"successor_union"` rebuilds each federation's land series as the sum of
 #'     its successor states' LUH2 land, resolved from the `successor` relation
 #'     published in [polities]. This back-casts 14.3% more of the 1961-62
@@ -48,6 +51,8 @@
 #'     Under `land_method = "historical_polity"` it reaches only the
 #'     federations the historical table has no polygon for, and their rows
 #'     keep the `LUH2_*` source label, not `LUH2_polity_*`.
+#'   * `"none"` leaves them unmatched by LUH2 land; under `"legacy"` their
+#'     pre-1962 production is not back-cast at all and the build warns.
 #' @param land_method Character. Which borders the pre-1962 `ha` half of
 #'   `tonnes = ha * t_ha` is measured on. The yield half is historical either
 #'   way and is untouched by this argument.
@@ -87,6 +92,29 @@
 #'     value supplied through `historical_data` is still kept. This also drops
 #'     the terrestrial "other meat" the item holds elsewhere (France, India,
 #'     Ethiopia), because the two cannot be told apart.
+#' @param backcast_method Character. Method used for pre-1962 historical
+#'   back-casting.
+#'   * `"ssm_proxy"` (default) uses the 1D log-space local-level state-space
+#'     proxy model ([impute_whep_panel()]) with domain-grounded covariates
+#'     verified on 20- and 40-year FAOSTAT holdouts and pre-1961 historical
+#'     `international-yields`: LUH2 `Cropland` for crops (population fallback),
+#'     population for granivore livestock (pigs and poultry),
+#'     `sqrt(agriland * pop)` for grazers, damped `GDPpc^0.25` (or `pop^0.25`)
+#'     for livestock yields, and `international-yields` (with `pop^0.50`
+#'     fallback) for crop yields, while conserving `tonnes = heads * t_head`
+#'     and `tonnes = ha * t_ha`. Pre-1961 anchors use flag-weighted reliability
+#'     and de-trended 1961-1965 single-year shock down-weighting so isolated
+#'     1961 anomalies (e.g., 1961 China famine or 1961 Spain drought) do not
+#'     distort 1850-1960 while all observed values remain untouched.
+#'   * `"legacy"` uses deterministic 1:1 LUH2 `Cropland`/`agriland` scaling
+#'     (`fill_proxy_growth()`), flat livestock yields (`fill_linear()`), and
+#'     deterministic `international-yields` scaling.
+#' @param include_uncertainty Logical. If `FALSE` (default), return the
+#'   standard column schema. If `TRUE`, append `imputation_status`,
+#'   `value_sd_log`, `value_lower`, and `value_upper` (90% log-normal
+#'   intervals from FAOSTAT flag reliability on observed rows and calibrated
+#'   state-space variance propagated through `ha * t_ha` on `"ssm_proxy"`
+#'   back-cast rows).
 #' @param .raw_data Optional tibble with the same structure as the output
 #'   of the internal `.read_production()` step. When supplied, the
 #'   remote-data read is skipped entirely and the pipeline starts from
@@ -153,16 +181,35 @@ build_primary_production <- function(
   example = FALSE,
   show_duplicates = FALSE,
   historical_data = NULL,
-  federation_land = c("none", "successor_union"),
+  federation_land = c("auto", "successor_union", "none"),
   land_method = c("present_day", "historical_polity"),
   fodder_split = c("fao_mix", "equal"),
   meat_nes_backcast = c("agriland", "none"),
+  backcast_method = c("ssm_proxy", "legacy"),
+  include_uncertainty = FALSE,
   .raw_data = NULL
 ) {
+  backcast_method <- rlang::arg_match(backcast_method)
+  if (!rlang::is_bool(include_uncertainty)) {
+    cli::cli_abort("{.arg include_uncertainty} must be `TRUE` or `FALSE`.")
+  }
   if (example) {
-    return(.example_build_primary_prod())
+    ex <- .example_build_primary_prod()
+    if (include_uncertainty) {
+      return(.finalise_prod_uncertainty(ex))
+    }
+    return(ex)
   }
   federation_land <- rlang::arg_match(federation_land)
+  resolved_fed_land <- if (identical(federation_land, "auto")) {
+    if (identical(backcast_method, "ssm_proxy")) {
+      "successor_union"
+    } else {
+      "none"
+    }
+  } else {
+    federation_land
+  }
   land_method <- rlang::arg_match(land_method)
   fodder_split <- rlang::arg_match(fodder_split)
   meat_nes_backcast <- rlang::arg_match(meat_nes_backcast)
@@ -172,10 +219,11 @@ build_primary_production <- function(
       start_year,
       end_year,
       historical_data,
-      federation_land = federation_land,
+      federation_land = resolved_fed_land,
       land_method = land_method,
       fodder_split = fodder_split,
-      meat_nes_backcast = meat_nes_backcast
+      meat_nes_backcast = meat_nes_backcast,
+      backcast_method = backcast_method
     )
   } else {
     if (!is.null(historical_data)) {
@@ -229,9 +277,16 @@ build_primary_production <- function(
       # identity is resolved by the tail exactly as before, so its absence
       # costs a resolution and no value. `.read_production()` carries it
       # (whep#707); a `.raw_data` frame need not.
-      dplyr::any_of(.reporting_polity_cols())
+      dplyr::any_of(.reporting_polity_cols()),
+      dplyr::any_of(
+        if (include_uncertainty) ".backcast_sd_log" else character()
+      )
     ) |>
     .add_reporting_polity_columns()
+
+  if (include_uncertainty) {
+    result <- .finalise_prod_uncertainty(result)
+  }
 
   attr(result, ".cb_extracts") <- cb_extracts
   result
@@ -382,7 +437,8 @@ build_primary_production <- function(
   federation_land = "none",
   land_method = "present_day",
   fodder_split = "fao_mix",
-  meat_nes_backcast = "agriland"
+  meat_nes_backcast = "agriland",
+  backcast_method = "legacy"
 ) {
   output_years <- start_year:end_year
   years_df <- tibble::tibble(year = output_years)
@@ -397,8 +453,13 @@ build_primary_production <- function(
   # the margin now only widens the land-area and historical-yield reads. A
   # full-range request takes the historical branch and is therefore unaffected.
   needs_historical <- start_year < 1962L
+  anchor_ceiling <- if (identical(backcast_method, "ssm_proxy")) {
+    1975L
+  } else {
+    1965L
+  }
   years <- if (needs_historical) {
-    start_year:max(end_year, 1965L)
+    start_year:max(end_year, anchor_ceiling)
   } else {
     max(start_year - .yield_year_margin, 1850L):(end_year + .yield_year_margin)
   }
@@ -488,6 +549,15 @@ build_primary_production <- function(
   # 9. Historical extension
   land_areas <- .read_land_areas(years = years)
   int_yields <- .read_int_yields(years = years)
+  pop_wide <- if (needs_historical && identical(backcast_method, "ssm_proxy")) {
+    .read_backcast_covariates(
+      years = years,
+      land_areas = land_areas,
+      federation_land = federation_land
+    )
+  } else {
+    NULL
+  }
 
   primary_ext <- .extend_historical(
     primary_raw2,
@@ -495,7 +565,9 @@ build_primary_production <- function(
     land_areas,
     federation_land = federation_land,
     land_wide = .historical_land_wide(land_method, years),
-    meat_nes_backcast = meat_nes_backcast
+    meat_nes_backcast = meat_nes_backcast,
+    backcast_method = backcast_method,
+    pop_wide = pop_wide
   )
 
   # 10. Add grassland + historical yields
@@ -505,10 +577,29 @@ build_primary_production <- function(
     dplyr::bind_rows(grassland)
   fao_flags <- .production_flag_lookup(prod_long)
 
-  result <- prod_long |>
-    .add_historical_yields(int_yields) |>
+  wide_with_yields <- if (identical(backcast_method, "ssm_proxy")) {
+    .add_historical_yields(
+      prod_long,
+      int_yields,
+      backcast_method = backcast_method,
+      pop_wide = pop_wide
+    )
+  } else {
+    .add_historical_yields(prod_long, int_yields)
+  }
+  unc_lookup <- if (identical(backcast_method, "ssm_proxy")) {
+    .production_uncertainty_lookup(prod_long, wide_with_yields)
+  } else {
+    NULL
+  }
+
+  result <- wide_with_yields |>
     .finalise_primary() |>
-    .attach_production_flags(fao_flags) |>
+    .attach_production_flags(fao_flags)
+  if (!is.null(unc_lookup)) {
+    result <- .attach_production_uncertainty(result, unc_lookup)
+  }
+  result <- result |>
     dplyr::bind_rows(fao_slaughter) |>
     .filter_years(output_years) |>
     .attach_polity_identity(polity_identity)
@@ -3969,7 +4060,9 @@ build_primary_production <- function(
   land_areas,
   federation_land = "none",
   land_wide = NULL,
-  meat_nes_backcast = "agriland"
+  meat_nes_backcast = "agriland",
+  backcast_method = "legacy",
+  pop_wide = NULL
 ) {
   cli::cli_progress_step("Extending historical series")
 
@@ -4001,7 +4094,7 @@ build_primary_production <- function(
     )
   }
 
-  primary_raw2 |>
+  pre_in <- primary_raw2 |>
     dplyr::mutate(
       land_use = dplyr::if_else(
         unit %in% c("ha", "t_ha") | (unit == "tonnes" & is.na(live_anim_code)),
@@ -4009,12 +4102,26 @@ build_primary_production <- function(
         "Agriland"
       )
     ) |>
-    dplyr::full_join(years_df, by = "year") |>
+    dplyr::full_join(years_df, by = "year")
+
+  filled <- if (identical(backcast_method, "ssm_proxy")) {
+    .fill_pre_faostat_ssm(
+      pre_in,
+      land_wide,
+      pop_wide = pop_wide,
+      join_keys = c("year", area_key),
+      land_label = land_label
+    )
+  } else {
     .fill_pre_faostat(
+      pre_in,
       land_wide,
       join_keys = c("year", area_key),
       land_label = land_label
-    ) |>
+    )
+  }
+
+  filled |>
     dplyr::filter(
       !is.na(area),
       area != "",
@@ -4033,12 +4140,16 @@ build_primary_production <- function(
   if (meat_nes_backcast == "agriland") {
     return(df)
   }
+  src <- dplyr::coalesce(df$source, "")
+  is_meat_proxy <- stringr::str_ends(src, "_agriland") |
+    stringr::str_ends(src, "_agriland_pop") |
+    src %in% c("SSM_pop", "historical_SSM_pop")
   df |>
     dplyr::filter(
       !(.data$item_prod_code %in%
         1166L &
         .data$year < 1962L &
-        stringr::str_ends(dplyr::coalesce(.data$source, ""), "_agriland"))
+        is_meat_proxy)
     )
 }
 
@@ -4555,7 +4666,12 @@ build_primary_production <- function(
     dplyr::mutate(unit = "ha", source = "LUH2_grassland")
 }
 
-.add_historical_yields <- function(df, int_yields) {
+.add_historical_yields <- function(
+  df,
+  int_yields,
+  backcast_method = "legacy",
+  pop_wide = NULL
+) {
   force(df)
   cli::cli_progress_step("Adding historical yields")
   # Capture source per key. Prefer tonnes/t rows as the production source
@@ -4563,6 +4679,11 @@ build_primary_production <- function(
   # provenance.
   if (!data.table::is.data.table(df)) {
     data.table::setDT(df)
+  }
+  yield_flags <- if (identical(backcast_method, "ssm_proxy")) {
+    .yield_flag_lookup(df)
+  } else {
+    NULL
   }
 
   source_key <- c("year", "area_code", "item_prod", "item_prod_code")
@@ -4673,14 +4794,22 @@ build_primary_production <- function(
   # -- and through `tonnes = ha * t_ha` below, the back-cast tonnage itself --
   # comes out of a lag between two different countries. This is whep#632's fix
   # applied to the second site the same mismatch reaches.
-  wide <- fill_proxy_growth(
-    wide,
-    value_col = t_ha,
-    proxy_col = "yield",
-    time_col = year,
-    .by = c("area_code", "item_prod_code"),
-    verbose = FALSE
-  )
+  if (identical(backcast_method, "ssm_proxy")) {
+    wide <- .backcast_crop_yields_ssm(
+      wide,
+      pop_wide = pop_wide,
+      flag_lookup = yield_flags
+    )
+  } else {
+    wide <- fill_proxy_growth(
+      wide,
+      value_col = t_ha,
+      proxy_col = "yield",
+      time_col = year,
+      .by = c("area_code", "item_prod_code"),
+      verbose = FALSE
+    )
+  }
   if (!data.table::is.data.table(wide)) {
     data.table::setDT(wide)
   }
@@ -4959,8 +5088,13 @@ build_primary_production <- function(
     stringr::str_starts(source, "DM_yield_estimate") ~ 6L,
     source == "fill_linear" ~ 7L,
     source == "fill_linear_historical" ~ 8L,
-    source == "LUH2_cropland" ~ 9L,
-    source == "LUH2_agriland" ~ 10L,
+    source == "LUH2_cropland" |
+      stringr::str_starts(source, "LUH2_SSM_cropland") |
+      stringr::str_starts(source, "LUH2_polity_SSM_cropland") ~ 9L,
+    source == "LUH2_agriland" |
+      stringr::str_starts(source, "LUH2_SSM_agriland") |
+      stringr::str_starts(source, "LUH2_polity_SSM_agriland") |
+      stringr::str_starts(source, "SSM_") ~ 10L,
     source == "LUH2_grassland" ~ 11L,
     source == "Estimated" ~ 12L,
     TRUE ~ 13L

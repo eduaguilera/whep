@@ -557,3 +557,95 @@ testthat::test_that("polity-native support resolves all three rules without area
     class = "whep_cell_polity_reporting_polities"
   )
 })
+
+testthat::test_that("build_cell_polity accepts character polity codes without area_code", {
+  support <- dplyr::select(.cpy_support(), -"area_code")
+  reporting_1970 <- c(
+    "F228-1945-1991",
+    "BLX-1850-1999",
+    "DEU-1949-1990",
+    "F237-1954-1975",
+    "F249-1918-1990",
+    "IND-1949-2025",
+    "CHN-1950-2025",
+    "ESP-1800-2025",
+    "USA-1959-2025",
+    "SAU-1924-2000"
+  )
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(...) support,
+    .polity_reporting_area_code = function(...) {
+      cli::cli_abort("area_code lookup must not run in polity-native mode")
+    },
+    .package = "whep"
+  )
+  out <- suppressMessages(whep::build_cell_polity(
+    year = 1970L,
+    reporting_areas = reporting_1970
+  ))
+  testthat::expect_false("area_code" %in% names(out))
+  testthat::expect_identical(unique(out$year), 1970L)
+  testthat::expect_equal(
+    out,
+    suppressMessages(whep:::.cell_polity_year_support(
+      support,
+      1970L,
+      reporting_1970
+    ))
+  )
+})
+
+testthat::test_that("polity-native support matches legacy area_code shares identically", {
+  support_no_area <- dplyr::select(.cpy_support(), -"area_code")
+  reporting_polities_1970 <- c(
+    "F228-1945-1991",
+    "BLX-1850-1999",
+    "DEU-1949-1990",
+    "F237-1954-1975",
+    "F249-1918-1990",
+    "IND-1949-2025",
+    "CHN-1950-2025",
+    "ESP-1800-2025",
+    "USA-1959-2025",
+    "SAU-1924-2000"
+  )
+  native <- suppressMessages(whep:::.cell_polity_support_polity(
+    support_no_area,
+    1970L,
+    reporting_polities_1970
+  ))
+  # Legacy path also works on polycell_support with no area_code column.
+  legacy <- suppressMessages(whep:::.cell_polity_year_support(
+    support_no_area,
+    1970L,
+    c(.cpy_reporting(), 231L),
+    "grid"
+  ))
+  native_keyed <- native |>
+    dplyr::mutate(
+      area_code = whep:::.polity_reporting_area_code(.data$polity_code)
+    ) |>
+    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$area_code)
+  legacy_sorted <- dplyr::arrange(legacy, .data$lon, .data$lat, .data$area_code)
+  testthat::expect_equal(
+    native_keyed[, c("lon", "lat", "area_code", "polity_rule")],
+    legacy_sorted[, c("lon", "lat", "area_code", "polity_rule")],
+    ignore_attr = TRUE
+  )
+  testthat::expect_equal(
+    native_keyed$polity_frac,
+    legacy_sorted$polity_frac,
+    tolerance = 0
+  )
+  testthat::expect_equal(
+    native_keyed$cell_area_ha,
+    legacy_sorted$cell_area_ha,
+    tolerance = 0
+  )
+
+  # Pure polity-only support map (no area_code column) passes validation.
+  polity_map <- dplyr::select(whep:::.cell_polity_support_map(), -"area_code")
+  testthat::expect_false("area_code" %in% names(polity_map))
+  testthat::expect_identical(whep:::.cpy_check_map(polity_map), polity_map)
+})

@@ -801,3 +801,59 @@ testthat::test_that("method_pregnancy names the rule each row took", {
   )
   testthat::expect_equal(dplyr::last(result$pregnant_fraction), 0.7)
 })
+
+testthat::test_that("estimate_energy_demand runs natively on polity_code with parity", {
+  pol_df <- tibble::tibble(
+    year = 2000L,
+    polity_code = c(
+      "USA-1959-2025",
+      "IND-1949-2025",
+      "KEN-1963-2025",
+      "CHN-1950-2025",
+      "FRA-1919-2025"
+    ),
+    species = "Cattle, non-dairy",
+    cohort = "Adult Female",
+    diet_quality = "Medium",
+    heads = 100
+  )
+  iso_df <- pol_df |>
+    dplyr::mutate(iso3 = c("USA", "IND", "KEN", "CHN", "FRA")) |>
+    dplyr::select(-"polity_code")
+  area_df <- pol_df |>
+    dplyr::mutate(area_code = c(231L, 100L, 114L, 41L, 68L)) |>
+    dplyr::select(-"polity_code")
+  rep_df <- dplyr::rename(pol_df, reporting_polity_code = "polity_code")
+
+  res_pol <- estimate_energy_demand(pol_df)
+  res_iso <- estimate_energy_demand(iso_df)
+  res_area <- estimate_energy_demand(area_df)
+  res_rep <- estimate_energy_demand(rep_df)
+
+  testthat::expect_true("polity_code" %in% names(res_pol))
+  testthat::expect_false("area_code" %in% names(res_pol))
+  testthat::expect_false("iso3" %in% names(res_pol))
+  testthat::expect_false("polity_code" %in% names(res_area))
+  testthat::expect_equal(
+    dplyr::select(res_pol, -"polity_code"),
+    dplyr::select(res_iso, -"iso3"),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    dplyr::select(res_pol, -"polity_code"),
+    dplyr::select(res_area, -"area_code"),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    dplyr::select(res_pol, -"polity_code"),
+    dplyr::select(res_rep, -"reporting_polity_code"),
+    tolerance = 1e-12
+  )
+
+  # Invalid non-character polity_code aborts cleanly at Boundary 1.
+  bad_pol <- dplyr::mutate(pol_df, polity_code = seq_len(nrow(pol_df)))
+  testthat::expect_error(
+    estimate_energy_demand(bad_pol),
+    class = "whep_invalid_polity_key"
+  )
+})
