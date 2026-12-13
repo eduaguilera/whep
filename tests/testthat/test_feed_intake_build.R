@@ -1,18 +1,19 @@
 testthat::test_that(".normalise_feed_cbs accepts raw long CBS pins", {
   raw <- tibble::tribble(
-    ~Year, ~area_code, ~item_code, ~Element, ~Value,
-    2000, 1, 2514, "Feed", 10,
-    2000, 1, 2514, "Food", 5,
-    2000, 1, 2514, "Feed", 2
+    ~Year, ~polity_code,    ~item_code, ~Element, ~Value,
+    2000,  "ARM-1991-2025", 2514,       "Feed",   10,
+    2000,  "ARM-1991-2025", 2514,       "Food",    5,
+    2000,  "ARM-1991-2025", 2514,       "Feed",    2
   )
 
   out <- whep:::.normalise_feed_cbs(raw)
 
   testthat::expect_equal(
     names(out),
-    c("year", "area_code", "item_cbs_code", "feed")
+    c("year", "polity_code", "item_cbs_code", "feed")
   )
   testthat::expect_equal(out$feed, 12)
+  testthat::expect_null(attr(out, ".internal.selfref"))
 })
 
 testthat::test_that("get_feed_intake builds internally instead of reading feed_intake pin", {
@@ -77,13 +78,16 @@ testthat::test_that("get_feed_intake builds internally instead of reading feed_i
 })
 
 testthat::test_that("buffalo dairy products use dairy Bouwman demand in builder", {
-  regs <- tibble::tibble(area_code = 41L, region_bouwman = "East Asia")
+  regs <- tibble::tibble(
+    polity_code = "CHN-1950-2025",
+    region_bouwman = "East Asia"
+  )
   fcr <- whep:::.build_bouwman_fcr(whep::conv_bouwman, 1995L)
 
   buffalo_demand <- function(item_prod_code) {
     primary <- tibble::tibble(
       year = 1995L,
-      area_code = 41L,
+      polity_code = "CHN-1950-2025",
       item_prod_code = item_prod_code,
       unit = "tonnes",
       value = 1
@@ -110,19 +114,21 @@ testthat::test_that("buffalo dairy products use dairy Bouwman demand in builder"
 
 # whep#467 --------------------------------------------------------------------
 #
-# Reporting bucket 999 (Rest of World) folds 62 FAOSTAT areas, 58 of which have
-# a Bouwman feed region of their own. The fold keeps none of them, so the bucket
-# row carried region = NA and every join keyed on the region missed. Measured on
-# a full get_primary_production() at the parent commit: bucket 999's 808,638,528
-# t of dry-matter demand (0.131% of world demand, demand_tier = "ipcc") was
-# dropped in full by .build_feed_mix(), and with demand_tier = "fcr" the bucket
-# produced no demand at all -- 191 areas instead of 194. The continent residuals
-# 901-905 have the same gap but carry no production row at all.
+# Reporting bucket ROW-1850-2025 (Rest of World) folds 62 FAOSTAT areas, 58 of
+# which have a Bouwman feed region of their own. The fold keeps none of them,
+# so the bucket row carried region = NA and every join keyed on the region
+# missed. Measured on a full get_primary_production() at the parent commit:
+# bucket 999's 808,638,528 t of dry-matter demand (0.131% of world demand,
+# demand_tier = "ipcc") was dropped in full by .build_feed_mix(), and with
+# demand_tier = "fcr" the bucket produced no demand at all -- 191 areas instead
+# of 194. The continent residuals 901-905 have the same gap but carry no
+# production row at all.
 
 testthat::test_that(".feed_region_lookup gives Rest of World a weighted mix", {
   lookup <- whep:::.feed_region_lookup()
-  row <- dplyr::filter(lookup, .data$area_code == 999L)
+  row <- dplyr::filter(lookup, .data$polity_code == "ROW-1850-2025")
 
+  testthat::expect_false("area_code" %in% names(lookup))
   testthat::expect_gt(nrow(row), 1L)
   testthat::expect_equal(sum(row$region_weight), 1)
   testthat::expect_true(all(!is.na(row$region_bouwman)))
@@ -135,18 +141,18 @@ testthat::test_that(".feed_region_lookup gives Rest of World a weighted mix", {
 testthat::test_that("region_fallback 'none' is the pre-467 status quo", {
   status_quo <- whep:::.feed_region_lookup(fallback = "none")
 
-  testthat::expect_false(999L %in% status_quo$area_code)
+  testthat::expect_false("ROW-1850-2025" %in% status_quo$polity_code)
   testthat::expect_true(all(status_quo$region_weight == 1))
-  # One area_code, one region: the fallback must not disturb resolved buckets.
+  # One polity_code, one region: the fallback must not disturb resolved polities.
   testthat::expect_equal(
     nrow(status_quo),
-    dplyr::n_distinct(status_quo$area_code)
+    dplyr::n_distinct(status_quo$polity_code)
   )
   resolved <- whep:::.feed_region_lookup() |>
-    dplyr::filter(.data$area_code != 999L)
+    dplyr::filter(.data$polity_code != "ROW-1850-2025")
   testthat::expect_equal(
-    dplyr::arrange(resolved, .data$area_code),
-    dplyr::arrange(status_quo, .data$area_code)
+    dplyr::arrange(resolved, .data$polity_code),
+    dplyr::arrange(status_quo, .data$polity_code)
   )
 })
 
@@ -181,14 +187,25 @@ testthat::test_that("the Rest-of-World weights come from FABIO RoW members", {
 })
 
 testthat::test_that("continent residuals stay unmapped, deliberately", {
-  # 901-905 (Africa/Asia/Europe/Latin America/North America Other) span several
-  # Bouwman regions each and carry no production row at all, so no weight can be
-  # measured for them. Pinned so it reads as a decision, not an oversight.
+  # RAFR/RASI/REUR/RLAM/RNAM (901-905) span several Bouwman regions each and
+  # carry no production row at all, so no weight can be measured for them.
+  # Pinned so it reads as a decision, not an oversight.
+  unmapped <- c(
+    "RAFR-1850-2025",
+    "RASI-1850-2025",
+    "REUR-1850-2025",
+    "RLAM-1850-2025",
+    "RNAM-1850-2025"
+  )
   lookup <- whep:::.feed_region_lookup()
-  testthat::expect_equal(sum(lookup$area_code %in% 901:905), 0L)
-  # 906 (Oceania Other) is different: the crosswalk resolves it directly.
+  testthat::expect_equal(sum(lookup$polity_code %in% unmapped), 0L)
+  # ROCE-1850-2025 (906, Oceania Other) resolves directly from the crosswalk.
+  cw_lookup <- whep:::.feed_region_lookup(whep::polity_area_crosswalk)
   testthat::expect_equal(
-    dplyr::filter(lookup, .data$area_code == 906L)$region_bouwman,
+    dplyr::filter(
+      cw_lookup,
+      .data$polity_code == "ROCE-1850-2025"
+    )$region_bouwman,
     "Oceania"
   )
 })
@@ -197,7 +214,7 @@ testthat::test_that("a weighted region lookup averages the regions it mixes", {
   fcr <- whep:::.build_bouwman_fcr(whep::conv_bouwman, 1995L)
   primary <- tibble::tibble(
     year = 1995L,
-    area_code = 999L,
+    polity_code = "ROW-1850-2025",
     item_prod_code = 867,
     unit = "tonnes",
     value = 100
@@ -215,14 +232,17 @@ testthat::test_that("a weighted region lookup averages the regions it mixes", {
   }
 
   halves <- tibble::tibble(
-    area_code = 999L,
+    polity_code = "ROW-1850-2025",
     region_bouwman = c("Middle East", "OECD Europe"),
     region_weight = c(0.5, 0.5)
   )
   mixed <- demand_of(halves)
   expected <- halves$region_bouwman |>
     purrr::map(\(r) {
-      demand_of(tibble::tibble(area_code = 999L, region_bouwman = r))
+      demand_of(tibble::tibble(
+        polity_code = "ROW-1850-2025",
+        region_bouwman = r
+      ))
     }) |>
     dplyr::bind_rows() |>
     dplyr::summarise(
@@ -244,11 +264,14 @@ testthat::test_that("a weighted region lookup averages the regions it mixes", {
 # columns that remain carry the same values as before the columns existed.
 
 testthat::test_that(".build_feed_demand drops the dead columns", {
-  regs <- tibble::tibble(area_code = 41L, region_bouwman = "East Asia")
+  regs <- tibble::tibble(
+    polity_code = "CHN-1950-2025",
+    region_bouwman = "East Asia"
+  )
   fcr <- whep:::.build_bouwman_fcr(whep::conv_bouwman, 1995L)
   primary <- tibble::tibble(
     year = 1995L,
-    area_code = 41L,
+    polity_code = "CHN-1950-2025",
     item_prod_code = 947,
     unit = "tonnes",
     value = 1200
@@ -267,10 +290,11 @@ testthat::test_that(".build_feed_demand drops the dead columns", {
     c("demand_tot", "demand_share", "graniv_grazers") %in% names(out)
   ))
   testthat::expect_true(all(
-    c("year", "area_code", "live_anim_code", "feed_type", "demand_aft") %in%
+    c("year", "polity_code", "live_anim_code", "feed_type", "demand_aft") %in%
       names(out)
   ))
   testthat::expect_gt(sum(out$demand_aft, na.rm = TRUE), 0)
+  testthat::expect_null(attr(out, ".internal.selfref"))
 })
 
 # whep#1151 --------------------------------------------------------------------
@@ -281,11 +305,14 @@ testthat::test_that(".build_feed_demand drops the dead columns", {
 # types (the grazer DM shares sum to one), for the unit to hold end to end.
 
 testthat::test_that("per head demand is conversion tonnes DM per head", {
-  regs <- tibble::tibble(area_code = 41L, region_bouwman = "East Asia")
+  regs <- tibble::tibble(
+    polity_code = "CHN-1950-2025",
+    region_bouwman = "East Asia"
+  )
   fcr <- whep:::.build_bouwman_fcr(whep::conv_bouwman, 1995L)
   primary <- tibble::tibble(
     year = 1995L,
-    area_code = 41L,
+    polity_code = "CHN-1950-2025",
     item_prod_code = c(1096, 1126),
     unit = "heads",
     value = c(1, 250)
@@ -314,10 +341,10 @@ testthat::test_that("per head demand is conversion tonnes DM per head", {
 
 testthat::test_that(".normalise_feed_cbs aborts on feed carried in non-tonnes rows", {
   cbs <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~unit, ~feed,
-    2000L, 1L, 2514L, "tonnes", 10,
-    2000L, 1L, 866L, "heads", 0,
-    2000L, 1L, 867L, NA, 5
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~feed,
+    2000L, "ARM-1991-2025", 2514L,          "tonnes", 10,
+    2000L, "ARM-1991-2025", 866L,           "heads",   0,
+    2000L, "ARM-1991-2025", 867L,           NA,        5
   )
   # Heads rows with zero feed and unlabelled rows are the normal shape: no
   # change to the output.
@@ -366,8 +393,8 @@ testthat::test_that(".normalise_feed_cbs and .normalise_feed_primary run on poli
 })
 
 testthat::test_that(".feed_region_lookup supports pure polity_regions with RoW parity", {
-  legacy_row <- whep:::.feed_region_lookup() |>
-    dplyr::filter(.data$area_code == 999L) |>
+  cw_row <- whep:::.feed_region_lookup(whep::polity_area_crosswalk) |>
+    dplyr::filter(.data$polity_code == "ROW-1850-2025") |>
     dplyr::arrange(.data$region_bouwman)
 
   polity_lut <- whep:::.feed_region_lookup(whep::polity_regions)
@@ -378,8 +405,8 @@ testthat::test_that(".feed_region_lookup supports pure polity_regions with RoW p
     dplyr::filter(.data$polity_code == "ROW-1850-2025") |>
     dplyr::arrange(.data$region_bouwman)
   testthat::expect_equal(sum(polity_row$region_weight), 1)
-  testthat::expect_equal(polity_row$region_bouwman, legacy_row$region_bouwman)
-  testthat::expect_equal(polity_row$region_weight, legacy_row$region_weight)
+  testthat::expect_equal(polity_row$region_bouwman, cw_row$region_bouwman)
+  testthat::expect_equal(polity_row$region_weight, cw_row$region_weight)
 
   none_lut <- whep:::.feed_region_lookup(
     whep::polity_regions,
@@ -390,7 +417,6 @@ testthat::test_that(".feed_region_lookup supports pure polity_regions with RoW p
 
 testthat::test_that("feed demand builders run on pure polity_code with exact parity", {
   fcr <- whep:::.build_bouwman_fcr(whep::conv_bouwman, 1995L)
-  regs_legacy <- whep:::.feed_region_lookup()
   regs_polity <- whep:::.feed_region_lookup(whep::polity_regions)
 
   prod_legacy <- tibble::tribble(
@@ -411,23 +437,14 @@ testthat::test_that("feed demand builders run on pure polity_code with exact par
     ) |>
     dplyr::select(-area_code)
 
-  dem_legacy <- whep:::.build_feed_demand(
+  dem_from_legacy <- whep:::.build_feed_demand(
     prod_legacy,
     whep::items_prod_full,
     whep::animals_codes,
     whep::conv_krausmann,
-    regs_legacy,
+    regs_polity,
     fcr
   ) |>
-    dplyr::mutate(
-      polity_code = dplyr::case_when(
-        area_code == 41L ~ "CHN-1950-2025",
-        area_code == 203L ~ "ESP-1800-2025",
-        area_code == 999L ~ "ROW-1850-2025"
-      )
-    ) |>
-    dplyr::select(-area_code) |>
-    dplyr::relocate("polity_code", .after = "year") |>
     dplyr::arrange(year, polity_code, live_anim_code, feed_type)
 
   dem_polity <- whep:::.build_feed_demand(
@@ -442,7 +459,8 @@ testthat::test_that("feed demand builders run on pure polity_code with exact par
 
   testthat::expect_false("area_code" %in% names(dem_polity))
   testthat::expect_true("polity_code" %in% names(dem_polity))
-  testthat::expect_equal(dem_polity, dem_legacy, tolerance = 1e-12)
+  testthat::expect_equal(dem_polity, dem_from_legacy, tolerance = 1e-12)
+  testthat::expect_null(attr(dem_polity, ".internal.selfref"))
 
   # Weighted custom polity_code region mix averages the regions cleanly.
   halves <- tibble::tibble(

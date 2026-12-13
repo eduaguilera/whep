@@ -1,45 +1,70 @@
 .normalise_feed_cbs <- function(cbs) {
-  cbs <- tibble::as_tibble(cbs) |>
-    dplyr::rename_with(tolower) |>
-    .feed_prepare_geo()
+  cbs <- tibble::as_tibble(cbs)
+  nms <- names(cbs)
+  low <- tolower(nms)
+  if (!identical(nms, low)) {
+    names(cbs) <- low
+  }
+  cbs <- .feed_ensure_polity(cbs)
   if (
     !rlang::has_name(cbs, "item_cbs_code") &&
       rlang::has_name(cbs, "item_code")
   ) {
     cbs <- dplyr::rename(cbs, item_cbs_code = "item_code")
   }
-  geo_col <- .geo_key_col(cbs)
   if (
     !rlang::has_name(cbs, "feed") &&
       all(rlang::has_name(cbs, c("element", "value")))
   ) {
-    out <- cbs |>
-      dplyr::mutate(
-        element = stringr::str_replace_all(
-          stringr::str_to_lower(.data$element),
-          "[^a-z0-9]+",
-          "_"
-        ),
-        element = stringr::str_replace_all(.data$element, "_$", "")
-      ) |>
-      dplyr::filter(.data$element == "feed") |>
-      dplyr::summarise(
-        feed = sum(.data$value, na.rm = TRUE),
-        .by = dplyr::all_of(c("year", geo_col, "item_cbs_code"))
-      )
-    if (identical(geo_col, "polity_code")) {
-      out$polity_code <- as.character(out$polity_code)
+    el_raw <- cbs$element
+    u_el <- unique(el_raw)
+    u_clean <- stringr::str_replace_all(
+      stringr::str_replace_all(
+        stringr::str_to_lower(u_el),
+        "[^a-z0-9]+",
+        "_"
+      ),
+      "_$",
+      ""
+    )
+    is_feed <- which(u_clean[match(el_raw, u_el)] == "feed")
+    if (length(is_feed) == 0L) {
+      return(tibble::tibble(
+        year = cbs$year[0L],
+        polity_code = character(),
+        item_cbs_code = cbs$item_cbs_code[0L],
+        feed = numeric()
+      ))
     }
-    return(out)
+    dt <- data.table::data.table(
+      year = cbs$year[is_feed],
+      polity_code = as.character(cbs$polity_code[is_feed]),
+      item_cbs_code = cbs$item_cbs_code[is_feed],
+      .fi_x = as.numeric(cbs$value[is_feed])
+    )
+    agg <- dt[,
+      .(feed = sum(.fi_x, na.rm = TRUE)),
+      by = c("year", "polity_code", "item_cbs_code")
+    ]
+    return(tibble::as_tibble(as.list(agg)))
   }
 
   .abort_if_feed_not_tonnes(cbs)
-  out <- cbs |>
-    dplyr::select("year", dplyr::all_of(geo_col), "item_cbs_code", "feed")
-  if (identical(geo_col, "polity_code")) {
+  req <- c("year", "polity_code", "item_cbs_code", "feed")
+  if (!all(rlang::has_name(cbs, req))) {
+    out <- dplyr::select(cbs, dplyr::all_of(req))
     out$polity_code <- as.character(out$polity_code)
+    return(out)
   }
-  out
+  tibble::new_tibble(
+    list(
+      year = cbs$year,
+      polity_code = as.character(cbs$polity_code),
+      item_cbs_code = cbs$item_cbs_code,
+      feed = cbs$feed
+    ),
+    nrow = nrow(cbs)
+  )
 }
 
 # The wide CBS mixes tonnes with head counts (get_livestock_cbs()), and the
@@ -53,17 +78,20 @@
   if (!rlang::has_name(cbs, "unit")) {
     return(invisible(cbs))
   }
-  bad <- dplyr::filter(
-    cbs,
-    !is.na(.data$unit),
-    .data$unit != "tonnes",
-    dplyr::coalesce(.data$feed, 0) != 0
+  unit_v <- cbs$unit
+  feed_v <- cbs$feed
+  bad_idx <- which(
+    !is.na(unit_v) &
+      unit_v != "tonnes" &
+      !is.na(feed_v) &
+      feed_v != 0
   )
-  if (nrow(bad) > 0L) {
+  if (length(bad_idx) > 0L) {
+    bad_units <- unique(unit_v[bad_idx])
     cli::cli_abort(
       c(
-        "{nrow(bad)} commodity-balance row{?s} not in tonnes carr{?ies/y} feed.",
-        "i" = "Feed in other units ({.val {unique(bad$unit)}}) cannot be \
+        "{length(bad_idx)} commodity-balance row{?s} not in tonnes carr{?ies/y} feed.",
+        "i" = "Feed in other units ({.val {bad_units}}) cannot be \
                added to tonnes."
       ),
       class = "whep_feed_cbs_units"
@@ -73,9 +101,13 @@
 }
 
 .normalise_feed_primary <- function(primary_prod) {
-  primary_prod <- tibble::as_tibble(primary_prod) |>
-    dplyr::rename_with(tolower) |>
-    .feed_prepare_geo()
+  primary_prod <- tibble::as_tibble(primary_prod)
+  nms <- names(primary_prod)
+  low <- tolower(nms)
+  if (!identical(nms, low)) {
+    names(primary_prod) <- low
+  }
+  primary_prod <- .feed_ensure_polity(primary_prod)
   if (
     !rlang::has_name(primary_prod, "item_prod_code") &&
       rlang::has_name(primary_prod, "item_code")
@@ -94,39 +126,58 @@
       item_cbs_code = "item_code_cbs"
     )
   }
-  geo_col <- .geo_key_col(primary_prod)
-  out <- primary_prod |>
-    dplyr::select(
-      "year",
-      dplyr::all_of(geo_col),
-      "item_prod_code",
-      dplyr::any_of("item_cbs_code"),
-      dplyr::any_of("live_anim_code"),
-      "unit",
-      "value"
-    ) |>
-    dplyr::mutate(year = as.integer(.data$year))
-  out[[geo_col]] <- .feed_cast_geo(out[[geo_col]], geo_col)
+  req <- c("year", "polity_code", "item_prod_code", "unit", "value")
+  if (!all(rlang::has_name(primary_prod, req))) {
+    out <- primary_prod |>
+      dplyr::select(
+        "year",
+        "polity_code",
+        "item_prod_code",
+        dplyr::any_of("item_cbs_code"),
+        dplyr::any_of("live_anim_code"),
+        "unit",
+        "value"
+      ) |>
+      dplyr::mutate(
+        year = as.integer(.data$year),
+        polity_code = as.character(.data$polity_code)
+      )
+    return(out)
+  }
+  cols <- list(
+    year = as.integer(primary_prod$year),
+    polity_code = as.character(primary_prod$polity_code),
+    item_prod_code = primary_prod$item_prod_code
+  )
+  if (rlang::has_name(primary_prod, "item_cbs_code")) {
+    cols$item_cbs_code <- primary_prod$item_cbs_code
+  }
+  if (rlang::has_name(primary_prod, "live_anim_code")) {
+    cols$live_anim_code <- primary_prod$live_anim_code
+  }
+  cols$unit <- primary_prod$unit
+  cols$value <- primary_prod$value
+  tibble::new_tibble(cols, nrow = nrow(primary_prod))
+}
+
+.feed_ensure_polity <- function(df) {
+  if (!is.data.frame(df)) {
+    return(df)
+  }
+  if (rlang::has_name(df, "polity_code") && !rlang::has_name(df, "area_code")) {
+    x <- df$polity_code
+    .validate_polity_key_vec(
+      if (is.character(x)) unique(x) else x,
+      "polity_code"
+    )
+    return(df)
+  }
+  out <- .ensure_polity_key(df)
+  if (rlang::has_name(out, "area_code")) {
+    out$area_code <- NULL
+  }
+  out$polity_code <- as.character(out$polity_code)
   out
-}
-
-.feed_prepare_geo <- function(df) {
-  if (
-    !rlang::has_name(df, "area_code") &&
-      (rlang::has_name(df, "polity_code") ||
-        rlang::has_name(df, "reporting_polity_code"))
-  ) {
-    return(.ensure_polity_key(df, year_col = NULL, area_col = NULL))
-  }
-  df
-}
-
-.feed_cast_geo <- function(x, geo_col) {
-  if (identical(geo_col, "polity_code")) {
-    as.character(x)
-  } else {
-    as.integer(x)
-  }
 }
 
 .build_bouwman_fcr <- function(conv_bouwman, years) {
@@ -245,8 +296,7 @@
   regs_codes,
   fcr
 ) {
-  primary_prod <- .feed_prepare_geo(primary_prod)
-  geo_col <- .geo_key_col(primary_prod)
+  primary_prod <- .feed_ensure_polity(primary_prod)
   demand_fcr <- .build_feed_demand_fcr(
     primary_prod,
     items_prod_full,
@@ -261,8 +311,23 @@
     fcr
   )
 
-  dplyr::bind_rows(demand_fcr, demand_head) |>
-    dplyr::filter(!is.na(.data[[geo_col]]), !is.na(.data$feed_type))
+  out <- dplyr::bind_rows(demand_fcr, demand_head)
+  keep <- !is.na(out$polity_code) & !is.na(out$feed_type)
+  if (all(keep)) {
+    return(out)
+  }
+  out[keep, , drop = FALSE]
+}
+
+.empty_feed_demand_aft <- function() {
+  tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    live_anim = character(),
+    live_anim_code = integer(),
+    feed_type = character(),
+    demand_aft = numeric()
+  )
 }
 
 .build_feed_demand_fcr <- function(
@@ -272,58 +337,95 @@
   regs_codes,
   fcr
 ) {
-  primary_prod <- .feed_prepare_geo(primary_prod)
+  primary_prod <- .feed_ensure_polity(primary_prod)
   prod_lookup <- .feed_prod_lookup(items_prod_full)
-  geo_col <- .geo_key_col(primary_prod)
-
-  base <- primary_prod |>
-    dplyr::filter(.data$unit == "tonnes", !is.na(.data$value)) |>
-    dplyr::mutate(item_prod_code = as.character(.data$item_prod_code)) |>
-    dplyr::select(-dplyr::any_of("live_anim_code")) |>
-    dplyr::left_join(prod_lookup, by = "item_prod_code") |>
-    dplyr::filter(
-      .data$group == "Livestock products",
-      !is.na(.data$live_anim_code)
-    ) |>
-    dplyr::summarise(
-      value = sum(.data$value, na.rm = TRUE),
-      .by = dplyr::all_of(c(
-        "year",
-        geo_col,
-        "item_prod_code",
-        "live_anim",
-        "live_anim_code"
-      ))
-    ) |>
-    .assign_bouwman_feed_class(animals_codes)
-
-  with_reg <- if (identical(geo_col, "area_code")) {
-    dplyr::left_join(base, regs_codes, by = "area_code")
-  } else {
-    .attach_polity_feed_region(base, regs_codes)
+  liv_idx <- which(
+    prod_lookup$group == "Livestock products" &
+      !is.na(prod_lookup$live_anim_code)
+  )
+  if (length(liv_idx) == 0L || nrow(primary_prod) == 0L || nrow(fcr) == 0L) {
+    return(.empty_feed_demand_aft())
   }
+  prod_lookup <- prod_lookup[liv_idx, , drop = FALSE]
+  prod_lookup$item_bouwman <- .lookup_bouwman_feed_class(
+    prod_lookup$live_anim,
+    prod_lookup$live_anim_code,
+    prod_lookup$item_prod_code,
+    animals_codes
+  )
 
-  with_reg |>
-    .with_region_weight() |>
-    dplyr::left_join(
-      fcr,
-      by = c("year", "region_bouwman", "item_bouwman"),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::mutate(
-      demand_aft = .data$value * .data$fcr * .data$region_weight
-    ) |>
-    dplyr::filter(!is.na(.data$fcr)) |>
-    dplyr::summarise(
-      demand_aft = sum(.data$demand_aft, na.rm = TRUE),
-      .by = dplyr::all_of(c(
-        "year",
-        geo_col,
-        "live_anim",
-        "live_anim_code",
-        "feed_type"
-      ))
-    )
+  idx_t <- which(primary_prod$unit == "tonnes")
+  if (length(idx_t) == 0L) {
+    return(.empty_feed_demand_aft())
+  }
+  keep <- idx_t[!is.na(primary_prod$value[idx_t])]
+  if (length(keep) == 0L) {
+    return(.empty_feed_demand_aft())
+  }
+  ipc <- as.character(primary_prod$item_prod_code[keep])
+  m <- data.table::chmatch(ipc, prod_lookup$item_prod_code)
+  hit <- which(!is.na(m))
+  if (length(hit) == 0L) {
+    return(.empty_feed_demand_aft())
+  }
+  src_idx <- keep[hit]
+  m_hit <- m[hit]
+  dt <- data.table::data.table(
+    year = as.integer(primary_prod$year[src_idx]),
+    polity_code = as.character(primary_prod$polity_code[src_idx]),
+    live_anim = as.character(prod_lookup$live_anim[m_hit]),
+    live_anim_code = as.integer(prod_lookup$live_anim_code[m_hit]),
+    item_bouwman = as.character(prod_lookup$item_bouwman[m_hit]),
+    value = as.numeric(primary_prod$value[src_idx])
+  )
+  base_dt <- dt[,
+    .(value = sum(value, na.rm = TRUE)),
+    by = c("year", "polity_code", "live_anim", "live_anim_code", "item_bouwman")
+  ]
+  with_reg <- .attach_polity_feed_region(
+    tibble::as_tibble(as.list(base_dt)),
+    regs_codes
+  )
+  if (nrow(with_reg) == 0L) {
+    return(.empty_feed_demand_aft())
+  }
+  fcr_ok <- which(!is.na(fcr$fcr))
+  if (length(fcr_ok) == 0L) {
+    return(.empty_feed_demand_aft())
+  }
+  fcr_dt <- data.table::data.table(
+    year = as.integer(fcr$year[fcr_ok]),
+    region_bouwman = as.character(fcr$region_bouwman[fcr_ok]),
+    item_bouwman = as.character(fcr$item_bouwman[fcr_ok]),
+    feed_type = as.character(fcr$feed_type[fcr_ok]),
+    fcr = as.numeric(fcr$fcr[fcr_ok])
+  )
+  wr_dt <- data.table::data.table(
+    year = as.integer(with_reg$year),
+    polity_code = as.character(with_reg$polity_code),
+    live_anim = as.character(with_reg$live_anim),
+    live_anim_code = as.integer(with_reg$live_anim_code),
+    region_bouwman = as.character(with_reg$region_bouwman),
+    item_bouwman = as.character(with_reg$item_bouwman),
+    value = as.numeric(with_reg$value),
+    .fi_tot = as.numeric(with_reg$region_weight)
+  )
+  joined <- fcr_dt[
+    wr_dt,
+    on = c("year", "region_bouwman", "item_bouwman"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  if (nrow(joined) == 0L) {
+    return(.empty_feed_demand_aft())
+  }
+  joined[, .fi_x := value * fcr * .fi_tot]
+  agg <- joined[,
+    .(.fi_x = sum(.fi_x, na.rm = TRUE)),
+    by = c("year", "polity_code", "live_anim", "live_anim_code", "feed_type")
+  ]
+  data.table::setnames(agg, ".fi_x", "demand_aft")
+  tibble::as_tibble(as.list(agg))
 }
 
 .build_feed_demand_head <- function(
@@ -332,69 +434,115 @@
   regs_codes,
   fcr
 ) {
-  primary_prod <- .feed_prepare_geo(primary_prod)
-  geo_col <- .geo_key_col(primary_prod)
-  demand_shares_grazers <- fcr |>
-    dplyr::filter(
-      .data$item_bouwman %in%
-        c("Dairy cattle", "Beef cattle", "Sheep and goats")
-    ) |>
-    dplyr::mutate(
-      fcr_tot = sum(.data$fcr, na.rm = TRUE),
-      dm_share = .data$fcr / .data$fcr_tot,
-      .by = c("item_bouwman", "year", "region_bouwman")
-    ) |>
-    dplyr::summarise(
-      dm_share_grazers = mean(.data$dm_share, na.rm = TRUE),
-      .by = c("year", "region_bouwman", "feed_type")
-    )
-
-  kraus <- tibble::as_tibble(conv_krausmann) |>
-    dplyr::transmute(
-      live_anim_code = as.integer(.data$item_cbs_code),
-      live_anim = .data$species,
-      cf_kraus = .data$conversion
-    )
-
-  base <- primary_prod |>
-    dplyr::filter(.data$unit == "heads", !is.na(.data$value)) |>
-    dplyr::mutate(
-      year = as.integer(.data$year),
-      live_anim_code = as.integer(.data$item_prod_code)
-    )
-  base[[geo_col]] <- .feed_cast_geo(base[[geo_col]], geo_col)
-  base <- base |>
-    dplyr::select("year", dplyr::all_of(geo_col), "live_anim_code", "value") |>
-    dplyr::inner_join(kraus, by = "live_anim_code")
-
-  with_reg <- if (identical(geo_col, "area_code")) {
-    dplyr::left_join(base, regs_codes, by = "area_code")
-  } else {
-    .attach_polity_feed_region(base, regs_codes)
+  primary_prod <- .feed_ensure_polity(primary_prod)
+  if (nrow(primary_prod) == 0L) {
+    return(.empty_feed_demand_aft())
+  }
+  idx_h <- which(primary_prod$unit == "heads")
+  if (length(idx_h) == 0L) {
+    return(.empty_feed_demand_aft())
+  }
+  keep <- idx_h[!is.na(primary_prod$value[idx_h])]
+  if (length(keep) == 0L) {
+    return(.empty_feed_demand_aft())
   }
 
-  with_reg |>
-    .with_region_weight() |>
-    dplyr::left_join(
-      demand_shares_grazers,
-      by = c("year", "region_bouwman")
-    ) |>
-    dplyr::mutate(
-      demand_aft = .data$value *
-        .data$cf_kraus *
-        .data$dm_share_grazers *
-        .data$region_weight
-    ) |>
-    dplyr::summarise(
-      demand_aft = sum(.data$demand_aft, na.rm = TRUE),
-      .by = dplyr::all_of(c(
-        "year",
-        geo_col,
-        "live_anim",
-        "live_anim_code",
-        "feed_type"
-      ))
+  kraus <- tibble::as_tibble(conv_krausmann)
+  k_code <- as.integer(kraus$item_cbs_code)
+  k_anim <- as.character(kraus$species)
+  k_cf <- as.numeric(kraus$conversion)
+  lac <- as.integer(primary_prod$item_prod_code[keep])
+
+  if (anyDuplicated(k_code) == 0L) {
+    m <- match(lac, k_code)
+    hit <- which(!is.na(m))
+    if (length(hit) == 0L) {
+      return(.empty_feed_demand_aft())
+    }
+    src_idx <- keep[hit]
+    m_hit <- m[hit]
+    base <- tibble::new_tibble(
+      list(
+        year = as.integer(primary_prod$year[src_idx]),
+        polity_code = as.character(primary_prod$polity_code[src_idx]),
+        live_anim_code = lac[hit],
+        live_anim = k_anim[m_hit],
+        value = as.numeric(primary_prod$value[src_idx]) * k_cf[m_hit]
+      ),
+      nrow = length(hit)
     )
+  } else {
+    base <- tibble::tibble(
+      year = as.integer(primary_prod$year[keep]),
+      polity_code = as.character(primary_prod$polity_code[keep]),
+      live_anim_code = lac,
+      value = as.numeric(primary_prod$value[keep])
+    ) |>
+      dplyr::inner_join(
+        tibble::tibble(
+          live_anim_code = k_code,
+          live_anim = k_anim,
+          .fi_x = k_cf
+        ),
+        by = "live_anim_code"
+      )
+    if (nrow(base) == 0L) {
+      return(.empty_feed_demand_aft())
+    }
+    base$value <- base$value * base$.fi_x
+    base$.fi_x <- NULL
+  }
+
+  grazers <- c("Dairy cattle", "Beef cattle", "Sheep and goats")
+  fcr_g <- which(fcr$item_bouwman %in% grazers)
+  dsg_dt <- if (length(fcr_g) == 0L) {
+    data.table::data.table(
+      year = integer(),
+      region_bouwman = character(),
+      feed_type = character(),
+      dm_share = numeric()
+    )
+  } else {
+    g_dt <- data.table::data.table(
+      year = as.integer(fcr$year[fcr_g]),
+      region_bouwman = as.character(fcr$region_bouwman[fcr_g]),
+      item_bouwman = as.character(fcr$item_bouwman[fcr_g]),
+      feed_type = as.character(fcr$feed_type[fcr_g]),
+      fcr = as.numeric(fcr$fcr[fcr_g])
+    )
+    g_dt[,
+      .fi_tot := sum(fcr, na.rm = TRUE),
+      by = c("item_bouwman", "year", "region_bouwman")
+    ]
+    g_dt[, dm_share := fcr / .fi_tot]
+    g_dt[,
+      .(dm_share = mean(dm_share, na.rm = TRUE)),
+      by = c("year", "region_bouwman", "feed_type")
+    ]
+  }
+
+  with_reg <- .attach_polity_feed_region(base, regs_codes)
+  wr_dt <- data.table::data.table(
+    year = as.integer(with_reg$year),
+    polity_code = as.character(with_reg$polity_code),
+    live_anim = as.character(with_reg$live_anim),
+    live_anim_code = as.integer(with_reg$live_anim_code),
+    region_bouwman = as.character(with_reg$region_bouwman),
+    value = as.numeric(with_reg$value),
+    .fi_tot = as.numeric(with_reg$region_weight)
+  )
+  joined <- dsg_dt[
+    wr_dt,
+    on = c("year", "region_bouwman"),
+    allow.cartesian = TRUE
+  ]
+  joined[, .fi_x := value * dm_share * .fi_tot]
+  agg <- joined[,
+    .(.fi_x = sum(.fi_x, na.rm = TRUE)),
+    by = c("year", "polity_code", "live_anim", "live_anim_code", "feed_type")
+  ]
+  data.table::setnames(agg, ".fi_x", "demand_aft")
+  tibble::as_tibble(as.list(agg))
 }
 
 .feed_items_lookup <- function(items_full) {
@@ -430,44 +578,21 @@
     dplyr::distinct(.data$Name_biomass, .keep_all = TRUE)
 }
 
-# Bouwman feed region per territory, as a WEIGHTED lookup: one row per
-# (polity_code, region_bouwman) for native polity tables, or per legacy
-# (area_code, region_bouwman) when passed a numeric crosswalk. Every territory
-# resolved directly gets a single row at weight 1, so the join and every
-# product downstream is unchanged for it.
+# Bouwman feed region per polity, as a WEIGHTED lookup: one row per
+# (polity_code, region_bouwman). Every polity resolved directly gets a single
+# row at weight 1, so the join and every product downstream is unchanged for it.
 #
-# `fallback` fills only the buckets the crosswalk leg leaves empty (whep#467):
-# - "member_mix": Rest of World (ROW-1850-2025 / legacy 999) is split across
-#   its members' own regions.
+# `fallback` fills only the buckets the lookup leaves empty (whep#467):
+# - "member_mix": Rest of World (ROW-1850-2025) is split across its members'
+#   own regions.
 # - "none": the status quo, where such a bucket has no region and its feed
 #   demand is dropped by `.warn_dropped_mix()` and the share joins.
 .feed_region_lookup <- function(
-  crosswalk = whep::polity_area_crosswalk,
+  crosswalk = whep::polity_regions,
   fallback = c("member_mix", "none")
 ) {
   fallback <- rlang::arg_match(fallback)
-  cw <- tibble::as_tibble(crosswalk)
-  if (rlang::has_name(cw, "polity_code") && !rlang::has_name(cw, "area_code")) {
-    return(.polity_feed_region_lookup(cw, fallback))
-  }
-  direct <- cw |>
-    dplyr::transmute(
-      area_code = as.integer(.data$area_code),
-      region_bouwman = .data$region
-    ) |>
-    dplyr::filter(!is.na(.data$area_code), !is.na(.data$region_bouwman)) |>
-    dplyr::distinct(.data$area_code, .keep_all = TRUE) |>
-    dplyr::mutate(region_weight = 1)
-  if (fallback == "none") {
-    return(direct)
-  }
-  dplyr::bind_rows(
-    direct,
-    dplyr::filter(
-      .feed_region_fallbacks(),
-      !.data$area_code %in% direct$area_code
-    )
-  )
+  .polity_feed_region_lookup(tibble::as_tibble(crosswalk), fallback)
 }
 
 .polity_feed_region_lookup <- function(cw, fallback) {
@@ -477,21 +602,57 @@
     "region"
   }
   has_wt <- rlang::has_name(cw, "region_weight")
-  direct <- tibble::tibble(
-    polity_code = as.character(cw$polity_code),
-    region_bouwman = as.character(cw[[reg_col]]),
-    region_weight = if (has_wt) as.numeric(cw$region_weight) else 1
-  ) |>
-    dplyr::filter(!is.na(.data$polity_code), !is.na(.data$region_bouwman))
+  has_area <- rlang::has_name(cw, "area_code")
+  pol <- as.character(cw$polity_code)
+  reg <- as.character(cw[[reg_col]])
+  wt <- if (has_wt) as.numeric(cw$region_weight) else rep(1, nrow(cw))
+  keep <- !is.na(pol) & !is.na(reg)
   if (!has_wt) {
-    direct <- direct[!duplicated(direct$polity_code), , drop = FALSE]
+    keep[keep] <- !duplicated(pol[keep])
   }
+  cols <- list(
+    polity_code = pol[keep],
+    region_bouwman = reg[keep],
+    region_weight = wt[keep]
+  )
+  if (has_area) {
+    cols$area_code <- as.integer(cw$area_code[keep])
+  }
+  direct <- tibble::as_tibble(cols)
   if (fallback == "none" || "ROW-1850-2025" %in% direct$polity_code) {
     return(direct)
   }
-  dplyr::bind_rows(direct, .feed_region_fallbacks_polity())
+  fb <- .feed_region_fallbacks_polity()
+  if (has_area) {
+    fb$area_code <- rep(999L, nrow(fb))
+  }
+  dplyr::bind_rows(direct, fb)
 }
 
+# The Rest-of-World bucket's Bouwman regions, weighted by the herd its members
+# actually carry.
+#
+# Bucket 999 (ROW-1850-2025) folds 62 FAOSTAT reporting areas
+# (`folded_reporting_areas()`), 58 of which have a Bouwman region of their own;
+# the fold discards all 58 and leaves the bucket with none. Only 13 of the 62
+# carry any livestock at all, so the bucket's mix is measurable rather than
+# assumed: the weights below are the members' livestock units summed over
+# 1850-2023, from a full `get_primary_production()` run with
+# `options(whep.unfold_rest_of_world = TRUE)` (see `folded_reporting_areas()`),
+# which promotes each member to its own polity. Livestock units are used rather
+# than the feed demand itself because the IPCC Tier-2 demand model is
+# region-dependent, which would make the weights circular; the two bases agree
+# on the ranking and on the dominant region (Middle East 0.69 by livestock
+# units, 0.82 by Tier-2 demand).
+#
+# Cross-checked against a source that touches neither the fold nor the unfold
+# switch (which is itself unreliable for stocks, whep#589): raw FAOSTAT
+# `Stocks` from the `faostat-production` pin converted with `liv_lu_coefs`
+# gives the same 13 members and region shares within 0.019 of these (Middle
+# East 0.688 there against 0.693 here).
+#
+# Regenerate with `inst/scripts/row_feed_region_weights.R` after a polities
+# re-sync, since a re-sync can move members in or out of the bucket.
 .feed_region_fallbacks_polity <- function() {
   .row_member_herds() |>
     dplyr::summarise(
@@ -502,39 +663,6 @@
       polity_code = "ROW-1850-2025",
       region_bouwman = .data$region_bouwman,
       region_weight = .data$herd / sum(.data$herd)
-    )
-}
-
-# The Rest-of-World bucket's Bouwman regions, weighted by the herd its members
-# actually carry.
-#
-# Bucket 999 folds 62 FAOSTAT reporting areas (`folded_reporting_areas()`), 58
-# of which have a Bouwman region of their own; the fold discards all 58 and
-# leaves the bucket with none. Only 13 of the 62 carry any livestock at all, so
-# the bucket's mix is measurable rather than assumed: the weights below are the
-# members' livestock units summed over 1850-2023, from a full
-# `get_primary_production()` run with
-# `options(whep.unfold_rest_of_world = TRUE)` (see `folded_reporting_areas()`),
-# which promotes each member to its own polity. Livestock units are
-# used rather than the feed demand itself because the IPCC Tier-2 demand model
-# is region-dependent, which would make the weights circular; the two bases
-# agree on the ranking and on the dominant region (Middle East 0.69 by
-# livestock units, 0.82 by Tier-2 demand).
-#
-# Cross-checked against a source that touches neither the fold nor the unfold
-# switch (which is itself unreliable for stocks, whep#589): raw FAOSTAT
-# `Stocks` from the `faostat-production` pin converted with `liv_lu_coefs`
-# gives the same 13 members and region shares within 0.019 of these (Middle
-# East 0.688 there against 0.693 here).
-#
-# Regenerate with `inst/scripts/row_feed_region_weights.R` after a polities
-# re-sync, since a re-sync can move members in or out of the bucket.
-.feed_region_fallbacks <- function() {
-  .feed_region_fallbacks_polity() |>
-    dplyr::transmute(
-      area_code = 999L,
-      region_bouwman = .data$region_bouwman,
-      region_weight = .data$region_weight
     )
 }
 
@@ -570,7 +698,7 @@
 # Attach Bouwman `region_bouwman` and `region_weight` to a `polity_code`-keyed
 # frame. Uses `regs_codes` natively when it carries `(polity_code,
 # region_bouwman)`, else resolves via `whep::polity_regions$region` (using
-# `match()` to stay free of new year-free territorial joins) and expands
+# `chmatch()` to stay free of new year-free territorial joins) and expands
 # `ROW-1850-2025` across `.feed_region_fallbacks_polity()` when `regs_codes`
 # carries the Rest-of-World mix.
 .attach_polity_feed_region <- function(df, regs_codes = NULL) {
@@ -590,25 +718,24 @@
   }
   codes <- as.character(df$polity_code)
   pr <- whep::polity_regions
-  reg <- as.character(pr$region[match(codes, pr$polity_code)])
+  reg <- as.character(pr$region[data.table::chmatch(codes, pr$polity_code)])
   has_row_mix <- !is.null(regs_codes) &&
-    ((rlang::has_name(regs_codes, "polity_code") &&
-      any(
-        as.character(regs_codes$polity_code) == "ROW-1850-2025",
-        na.rm = TRUE
-      )) ||
-      (rlang::has_name(regs_codes, "area_code") &&
-        any(as.integer(regs_codes$area_code) == 999L, na.rm = TRUE)))
+    rlang::has_name(regs_codes, "polity_code") &&
+    any(
+      as.character(regs_codes$polity_code) == "ROW-1850-2025",
+      na.rm = TRUE
+    )
   is_row <- is.na(reg) & codes == "ROW-1850-2025" & has_row_mix
   if (!any(is_row)) {
-    return(dplyr::mutate(df, region_bouwman = reg, region_weight = 1))
+    out <- df
+    out$region_bouwman <- reg
+    out$region_weight <- rep(1, nrow(df))
+    return(out)
   }
   fb <- .feed_region_fallbacks_polity()
-  direct <- dplyr::mutate(
-    df[!is_row, , drop = FALSE],
-    region_bouwman = reg[!is_row],
-    region_weight = 1
-  )
+  direct <- df[!is_row, , drop = FALSE]
+  direct$region_bouwman <- reg[!is_row]
+  direct$region_weight <- rep(1, nrow(direct))
   row_df <- df[is_row, , drop = FALSE]
   n_fb <- nrow(fb)
   expanded <- row_df[rep(seq_len(nrow(row_df)), each = n_fb), , drop = FALSE]
@@ -620,21 +747,42 @@
 .match_polity_feed_region <- function(df, regs_codes) {
   regs <- .with_region_weight(tibble::as_tibble(regs_codes))
   codes <- as.character(df$polity_code)
-  by_code <- split(seq_len(nrow(regs)), as.character(regs$polity_code))
-  hit_list <- by_code[codes]
+  reg_pol <- as.character(regs$polity_code)
+  reg_nm <- as.character(regs$region_bouwman)
+  reg_wt <- as.numeric(regs$region_weight)
+  dup_pols <- unique(reg_pol[duplicated(reg_pol)])
+  if (length(dup_pols) == 0L) {
+    idx <- data.table::chmatch(codes, reg_pol)
+    out <- df
+    out$region_bouwman <- reg_nm[idx]
+    out$region_weight <- data.table::fcoalesce(reg_wt[idx], 1)
+    return(out)
+  }
+  is_dup <- codes %in% dup_pols
+  if (!any(is_dup)) {
+    idx <- data.table::chmatch(codes, reg_pol)
+    out <- df
+    out$region_bouwman <- reg_nm[idx]
+    out$region_weight <- data.table::fcoalesce(reg_wt[idx], 1)
+    return(out)
+  }
+  single_pos <- which(!is_dup)
+  dup_pos <- which(is_dup)
+  idx_single <- data.table::chmatch(codes[single_pos], reg_pol)
+
+  dup_reg_idx <- which(reg_pol %in% dup_pols)
+  by_code <- split(dup_reg_idx, reg_pol[dup_reg_idx])
+  hit_list <- by_code[codes[dup_pos]]
   counts <- lengths(hit_list)
-  row_idx <- rep(seq_len(nrow(df)), pmax(counts, 1L))
-  reg_idx <- unlist(
-    lapply(hit_list, \(idx) if (length(idx) == 0L) NA_integer_ else idx),
-    use.names = FALSE
-  )
-  out <- df[row_idx, , drop = FALSE]
-  out$region_bouwman <- as.character(regs$region_bouwman[reg_idx])
-  out$region_weight <- dplyr::coalesce(
-    as.numeric(regs$region_weight[reg_idx]),
-    1
-  )
-  tibble::as_tibble(out)
+  dup_row_pos <- rep(dup_pos, counts)
+  dup_reg_pos <- unlist(hit_list, use.names = FALSE)
+
+  all_rows <- c(single_pos, dup_row_pos)
+  all_regs <- c(idx_single, dup_reg_pos)
+  cols <- lapply(as.list(df), `[`, all_rows)
+  cols$region_bouwman <- reg_nm[all_regs]
+  cols$region_weight <- data.table::fcoalesce(reg_wt[all_regs], 1)
+  tibble::new_tibble(cols, nrow = length(all_rows))
 }
 
 .empty_bouwman_fcr <- function() {
@@ -647,31 +795,24 @@
   )
 }
 
-.empty_feed_intake <- function(local = FALSE, geo_col = "polity_code") {
-  empty_geo <- if (identical(geo_col, "polity_code")) {
-    character()
-  } else {
-    integer()
-  }
-  out <- tibble::as_tibble(c(
-    list(year = integer()),
-    rlang::set_names(list(empty_geo), geo_col),
-    list(
-      live_anim_code = integer(),
-      item_cbs_code = integer(),
-      feed_type = character(),
-      supply = numeric(),
-      intake = numeric(),
-      intake_dry_matter = numeric(),
-      loss = numeric(),
-      loss_share = numeric()
-    )
-  ))
+.empty_feed_intake <- function(local = FALSE) {
+  out <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    live_anim_code = integer(),
+    item_cbs_code = integer(),
+    feed_type = character(),
+    supply = numeric(),
+    intake = numeric(),
+    intake_dry_matter = numeric(),
+    loss = numeric(),
+    loss_share = numeric()
+  )
   if (local) {
     out <- tibble::add_column(
       out,
       sub_territory = character(),
-      .after = geo_col
+      .after = "polity_code"
     )
   }
   out
@@ -698,48 +839,45 @@
     "feed_demand"
   )
 
-  animals <- tibble::as_tibble(animals_codes) |>
-    dplyr::transmute(
-      .feed_live_anim = as.character(.data$item_cbs),
-      .feed_live_anim_code = .normalise_feed_class_code(.data$item_cbs_code),
-      item_bouwman = .data$item_bouwman
-    ) |>
-    dplyr::distinct(
-      .data$.feed_live_anim,
-      .data$.feed_live_anim_code,
-      .keep_all = TRUE
-    )
+  demand$item_bouwman <- .lookup_bouwman_feed_class(
+    demand[[live_anim_col]],
+    demand[[live_anim_code_col]],
+    demand[[item_prod_code_col]],
+    animals_codes
+  )
+  demand
+}
 
-  demand |>
-    dplyr::mutate(
-      .feed_live_anim = as.character(.data[[live_anim_col]]),
-      .feed_live_anim_code = .normalise_feed_class_code(
-        .data[[live_anim_code_col]]
-      ),
-      .feed_item_prod_code = .normalise_feed_class_code(
-        .data[[item_prod_code_col]]
-      )
-    ) |>
-    dplyr::select(-dplyr::any_of("item_bouwman")) |>
-    dplyr::left_join(
-      animals,
-      by = c(".feed_live_anim", ".feed_live_anim_code")
-    ) |>
-    dplyr::mutate(
-      item_bouwman = dplyr::case_when(
-        .data$.feed_live_anim_code == "946" &
-          .data$.feed_item_prod_code %in% .buffalo_dairy_product_codes() ~
-          "Dairy cattle",
-        TRUE ~ .data$item_bouwman
-      )
-    ) |>
-    dplyr::select(
-      -dplyr::all_of(c(
-        ".feed_live_anim",
-        ".feed_live_anim_code",
-        ".feed_item_prod_code"
-      ))
-    )
+.lookup_bouwman_feed_class <- function(
+  live_anim,
+  live_anim_code,
+  item_prod_code,
+  animals_codes
+) {
+  if (length(live_anim) == 0L) {
+    return(character())
+  }
+  anim <- tibble::as_tibble(animals_codes)
+  if (nrow(anim) == 0L) {
+    return(rep(NA_character_, length(live_anim)))
+  }
+  a_la <- as.character(anim$item_cbs)
+  a_lac <- .normalise_feed_class_code(anim$item_cbs_code)
+  a_key <- paste0(a_la, "\r", a_lac)
+  keep <- !duplicated(a_key)
+  a_key <- a_key[keep]
+  a_bouw <- as.character(anim$item_bouwman[keep])
+
+  d_la <- as.character(live_anim)
+  d_lac <- .normalise_feed_class_code(live_anim_code)
+  d_ipc <- .normalise_feed_class_code(item_prod_code)
+  idx <- data.table::chmatch(paste0(d_la, "\r", d_lac), a_key)
+  out <- a_bouw[idx]
+  is_buf_dairy <- !is.na(d_lac) &
+    d_lac == "946" &
+    d_ipc %in% .buffalo_dairy_product_codes()
+  out[is_buf_dairy] <- "Dairy cattle"
+  out
 }
 
 .find_feed_class_col <- function(data, candidates, data_name) {
@@ -753,7 +891,16 @@
 }
 
 .normalise_feed_class_code <- function(x) {
-  stringr::str_remove(as.character(x), "\\.0+$")
+  if (is.integer(x)) {
+    return(as.character(x))
+  }
+  chr <- as.character(x)
+  if (length(chr) > 1000L) {
+    u <- unique(chr)
+    u_clean <- stringr::str_remove(u, "\\.0+$")
+    return(u_clean[data.table::chmatch(chr, u)])
+  }
+  stringr::str_remove(chr, "\\.0+$")
 }
 
 .buffalo_dairy_product_codes <- function() {
