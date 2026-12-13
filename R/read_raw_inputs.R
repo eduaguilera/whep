@@ -1130,20 +1130,224 @@
 }
 
 .test_cbs <- function(df) {
-  items_prod <- data.table::as.data.table(whep::items_prod_full)
-  prim_double <- data.table::as.data.table(whep::primary_double)
-
-  if (!data.table::is.data.table(df)) {
-    data.table::setDT(df)
+  dt <- if (data.table::is.data.table(df)) {
+    df
+  } else {
+    data.table::setDT(as.list(df))
   }
-  dt <- df
 
-  # pivot_wider: element -> columns, value -> values, fill with 0
   id_cols <- setdiff(names(dt), c("element", "value", "source"))
+  wide <- .test_cbs_pivot_wide(dt, id_cols)
+  .test_cbs_score(wide, update_multi_type = TRUE)
+}
+
+.test_cbs_dcast <- function(dt, id_cols) {
   form <- stats::as.formula(
     paste(paste(id_cols, collapse = " + "), "~ element")
   )
-  dt <- data.table::dcast(dt, form, value.var = "value", fill = 0)
+  data.table::dcast(dt, form, value.var = "value", fill = 0)
+}
+
+.test_cbs_encode_key <- function(x) {
+  if (is.character(x)) {
+    u <- unique(x)
+    return(list(id = data.table::chmatch(x, u) - 1L, k = length(u)))
+  }
+  if (is.numeric(x)) {
+    rg <- range(x)
+    if (all(is.finite(rg)) && max(abs(rg)) < 2e9) {
+      span <- as.double(rg[2L]) - as.double(rg[1L]) + 1
+      if (span >= 1 && span <= 65536) {
+        xi <- if (is.integer(x)) x else as.integer(x)
+        if (is.integer(x) || all(xi == x)) {
+          n_span <- as.integer(span)
+          off <- xi - as.integer(rg[1L]) + 1L
+          present <- logical(n_span)
+          present[off] <- TRUE
+          k <- sum(present)
+          if (k == n_span) {
+            return(list(id = off - 1L, k = k))
+          }
+          lut <- integer(n_span)
+          lut[present] <- seq_len(k) - 1L
+          return(list(id = lut[off], k = k))
+        }
+      }
+    }
+  }
+  u <- unique(x)
+  list(id = match(x, u) - 1L, k = length(u))
+}
+
+.test_cbs_dense_groups <- function(dt, id_cols) {
+  geo_col <- if ("polity_code" %in% id_cols) {
+    "polity_code"
+  } else if ("area_code" %in% id_cols) {
+    "area_code"
+  } else if ("reporting_polity_code" %in% id_cols) {
+    "reporting_polity_code"
+  } else {
+    return(NULL)
+  }
+  core_cols <- c("year", geo_col, "item_cbs_code")
+  if (!all(core_cols %in% id_cols)) {
+    return(NULL)
+  }
+  if (
+    anyNA(dt[["year"]]) ||
+      anyNA(dt[[geo_col]]) ||
+      anyNA(dt[["item_cbs_code"]])
+  ) {
+    return(NULL)
+  }
+
+  ye <- .test_cbs_encode_key(dt[["year"]])
+  pe <- .test_cbs_encode_key(dt[[geo_col]])
+  ie <- .test_cbs_encode_key(dt[["item_cbs_code"]])
+  dom <- as.double(ye$k) * as.double(pe$k) * as.double(ie$k)
+  if (dom <= 0 || dom > 15000000) {
+    return(NULL)
+  }
+
+  key <- (ye$id * pe$k + pe$id) * ie$k + ie$id + 1L
+  slot <- integer(as.integer(dom))
+  slot[key] <- seq_len(nrow(dt))
+  present <- which(slot > 0L)
+  rep_idx <- slot[present]
+  m <- length(rep_idx)
+  slot[present] <- seq_len(m)
+  gid <- slot[key]
+
+  extra_cols <- setdiff(id_cols, core_cols)
+  for (col in extra_cols) {
+    v <- dt[[col]]
+    if (!is.atomic(v)) {
+      return(NULL)
+    }
+    ref <- v[rep_idx][gid]
+    eq <- v == ref
+    if (anyNA(eq)) {
+      na_eq <- is.na(eq)
+      eq[na_eq] <- is.na(v[na_eq]) & is.na(ref[na_eq])
+    }
+    if (!all(eq)) {
+      return(NULL)
+    }
+  }
+  list(gid = gid, rep_idx = rep_idx, m = m)
+}
+
+.test_cbs_group_ids <- function(dt, id_cols) {
+  dense <- .test_cbs_dense_groups(dt, id_cols)
+  if (!is.null(dense)) {
+    return(dense)
+  }
+  work <- data.table::setDT(as.list(dt)[id_cols])
+  work[, (".whep_gid") := .GRP, by = id_cols]
+  gid <- work[[".whep_gid"]]
+  rep_idx <- if (length(gid) == 1L) {
+    1L
+  } else {
+    which(c(TRUE, gid[-1L] > cummax(gid[-length(gid)])))
+  }
+  list(gid = gid, rep_idx = rep_idx, m = length(rep_idx))
+}
+
+.test_cbs_pivot_wide <- function(dt, id_cols) {
+  if (length(id_cols) == 0L) {
+    return(.test_cbs_dcast(dt, id_cols))
+  }
+  if (nrow(dt) == 0L) {
+    return(dt[, id_cols, with = FALSE])
+  }
+
+  elem_raw <- dt[["element"]]
+  elem <- if (is.factor(elem_raw)) as.character(elem_raw) else elem_raw
+  if (!is.character(elem) || anyNA(elem)) {
+    return(.test_cbs_dcast(dt, id_cols))
+  }
+
+  grp <- .test_cbs_group_ids(dt, id_cols)
+  gid <- grp$gid
+  m <- grp$m
+
+  std_el <- c(
+    "domestic_supply",
+    "export",
+    "feed",
+    "food",
+    "import",
+    "other_uses",
+    "processing",
+    "processing_primary",
+    "production",
+    "seed",
+    "stock_variation"
+  )
+  el_id <- data.table::chmatch(elem, std_el, nomatch = 0L)
+  if (all(el_id > 0L)) {
+    u_el <- std_el
+  } else {
+    u_el <- sort(unique(elem))
+    el_id <- data.table::chmatch(elem, u_el)
+  }
+  f_el <- structure(el_id, levels = u_el, class = "factor")
+  el_pos <- split.default(seq_len(nrow(dt)), f_el)
+  val <- as.double(dt[["value"]])
+
+  wide <- dt[grp$rep_idx, id_cols, with = FALSE]
+  seen <- integer(m)
+  for (k in seq_along(u_el)) {
+    pos <- el_pos[[k]]
+    if (length(pos) == 0L) {
+      data.table::set(wide, j = u_el[k], value = numeric(m))
+      next
+    }
+    g <- gid[pos]
+    seen[g] <- pos
+    if (!all(seen[g] == pos)) {
+      return(.test_cbs_dcast(dt, id_cols))
+    }
+    v <- numeric(m)
+    v[g] <- val[pos]
+    data.table::set(wide, j = u_el[k], value = v)
+  }
+  wide
+}
+
+.test_cbs_multi_type <- function(dt) {
+  items_prod <- data.table::as.data.table(whep::items_prod_full)
+  prim_double <- data.table::as.data.table(whep::primary_double)
+  pd_sub <- prim_double[is.na(Item_area)]
+  pd_sub <- merge(
+    pd_sub,
+    items_prod,
+    by = "item_prod",
+    all.x = TRUE,
+    sort = FALSE
+  )
+  pd_sub <- pd_sub[, .(item_cbs_code, Multi_type)]
+  if (anyDuplicated(pd_sub[["item_cbs_code"]]) == 0L) {
+    mt <- pd_sub[["Multi_type"]][match(
+      dt[["item_cbs_code"]],
+      pd_sub[["item_cbs_code"]]
+    )]
+    mt[is.na(mt)] <- "Single"
+    data.table::set(dt, j = "multi_type", value = mt)
+    return(dt)
+  }
+  dt <- merge(dt, pd_sub, by = "item_cbs_code", all.x = TRUE, sort = FALSE)
+  mt <- data.table::fifelse(
+    is.na(dt[["Multi_type"]]),
+    "Single",
+    dt[["Multi_type"]]
+  )
+  data.table::set(dt, j = "multi_type", value = mt)
+  data.table::set(dt, j = "Multi_type", value = NULL)
+  dt
+}
+
+.test_cbs_score <- function(dt, update_multi_type = TRUE) {
   expected_elements <- c(
     "domestic_supply",
     "production",
@@ -1158,88 +1362,75 @@
     "other_uses"
   )
   missing_elements <- setdiff(expected_elements, names(dt))
-  if (length(missing_elements) > 0L) {
-    dt[, (missing_elements) := 0]
+  for (col in missing_elements) {
+    data.table::set(dt, j = col, value = numeric(nrow(dt)))
   }
 
-  dt[, `:=`(
-    ds_destinies = round(
-      domestic_supply -
-        food -
-        feed -
-        seed -
-        processing -
-        processing_primary -
-        other_uses,
-      4
-    ),
-    balance = round(
-      production +
-        import -
-        export -
-        stock_variation -
-        food -
-        feed -
-        seed -
-        processing -
-        processing_primary -
-        other_uses,
-      4
-    ),
-    balance2 = round(
-      production + import - export - stock_variation - domestic_supply,
-      4
-    )
-  )]
-  dt[,
-    supply_agrees := .supply_sides_agree(
-      production,
-      import,
-      export,
-      stock_variation,
-      domestic_supply
-    )
-  ]
+  prod_v <- dt[["production"]]
+  imp_v <- dt[["import"]]
+  exp_v <- dt[["export"]]
+  sv_v <- dt[["stock_variation"]]
+  ds_v <- dt[["domestic_supply"]]
+  food_v <- dt[["food"]]
+  feed_v <- dt[["feed"]]
+  seed_v <- dt[["seed"]]
+  proc_v <- dt[["processing"]]
+  pp_v <- dt[["processing_primary"]]
+  oth_v <- dt[["other_uses"]]
 
-  # Join with prim_double to get Multi_type
-  pd_sub <- prim_double[is.na(Item_area)]
-  pd_sub <- merge(
-    pd_sub,
-    items_prod,
-    by = "item_prod",
-    all.x = TRUE,
-    sort = FALSE
+  ds_dest <- round(
+    ds_v - food_v - feed_v - seed_v - proc_v - pp_v - oth_v,
+    4
   )
-  pd_sub <- pd_sub[, .(item_cbs_code, Multi_type)]
-  dt <- merge(dt, pd_sub, by = "item_cbs_code", all.x = TRUE, sort = FALSE)
+  bal <- round(
+    prod_v +
+      imp_v -
+      exp_v -
+      sv_v -
+      food_v -
+      feed_v -
+      seed_v -
+      proc_v -
+      pp_v -
+      oth_v,
+    4
+  )
+  bal2 <- round(prod_v + imp_v - exp_v - sv_v - ds_v, 4)
+  agrees <- .supply_sides_agree(prod_v, imp_v, exp_v, sv_v, ds_v)
 
-  dt[,
-    multi_type := data.table::fifelse(
-      is.na(Multi_type),
-      "Single",
-      Multi_type
-    )
-  ]
-  dt[,
-    destiny_replacement := data.table::fifelse(
-      multi_type != "Single",
+  data.table::set(dt, j = "ds_destinies", value = ds_dest)
+  data.table::set(dt, j = "balance", value = bal)
+  data.table::set(dt, j = "balance2", value = bal2)
+
+  if (update_multi_type) {
+    dt <- .test_cbs_multi_type(dt)
+  }
+
+  mt <- dt[["multi_type"]]
+  not_single <- mt != "Single"
+  if (anyNA(not_single)) {
+    dest_rep <- data.table::fifelse(
+      not_single,
       "none",
-      data.table::fifelse(
-        supply_agrees,
-        "default_prone",
-        "none"
-      )
+      data.table::fifelse(agrees, "default_prone", "none")
     )
-  ]
-  dt[,
-    check := data.table::fifelse(
-      multi_type != "Single",
-      supply_agrees,
-      balance == 0
-    )
-  ]
-  dt[, supply_agrees := NULL]
-  dt[, Multi_type := NULL]
+    chk <- data.table::fifelse(not_single, agrees, bal == 0)
+  } else {
+    dest_rep <- rep("default_prone", length(mt))
+    is_none <- not_single | !agrees
+    dest_rep[which(is_none)] <- "none"
+    na_ag <- !not_single & is.na(agrees)
+    if (any(na_ag)) {
+      dest_rep[na_ag] <- NA_character_
+    }
+    chk <- bal == 0
+    if (any(not_single)) {
+      chk[not_single] <- agrees[not_single]
+    }
+  }
+
+  data.table::set(dt, j = "destiny_replacement", value = dest_rep)
+  data.table::set(dt, j = "check", value = chk)
   dt
 }
 

@@ -1006,171 +1006,439 @@ build_processing_coefs <- function(
   cb_processing_glo,
   src_lookup = NULL
 ) {
-  cbs_in <- .ensure_polity_key(cbs_raw6)
-  src_lut <- .proc_source_lookup(cbs_in, src_lookup)
+  cbs_in <- .proc_ensure_polity_key(cbs_raw6)
+  dt_cbs <- data.table::setDT(as.list(cbs_in))
   legacy_cols <- .proc_legacy_geo_cols()
 
-  proc_base <- data.table::as.data.table(as.list(cbs_in)) |>
-    .processed_raw(cb_processing_glo)
+  proc_in <- dt_cbs[element == "processing"]
+  proc_base <- .processed_raw(proc_in, cb_processing_glo)
+  reclass_nz <- .reclass_compute_deltas(proc_base, dt_cbs)
+  out <- .reclass_apply_deltas(dt_cbs, reclass_nz, legacy_cols)
+  out <- .reclass_attach_source(out, cbs_in, src_lookup)
 
-  proc_scaling <- proc_base |>
-    dplyr::summarise(
-      value_proc = sum(value_proc, na.rm = TRUE),
-      .by = c(
-        polity_code,
-        year,
-        item_cbs,
-        element
-      )
-    ) |>
-    dplyr::left_join(
-      dplyr::select(cbs_in, -dplyr::any_of(legacy_cols)),
-      by = c(
-        "polity_code",
-        "year",
-        "item_cbs",
-        "element"
-      )
-    ) |>
-    dplyr::mutate(scaling = .cbs_safe_ratio(value, value_proc))
-
-  proc_coefs_raw <- proc_base |>
-    dplyr::rename(value_proc_raw = value_proc) |>
-    dplyr::left_join(
-      proc_scaling |>
-        dplyr::select(
-          year,
-          polity_code,
-          item_cbs,
-          scaling
-        ),
-      by = c("year", "polity_code", "item_cbs")
-    ) |>
-    dplyr::mutate(
-      cf = Product_fraction * scaling,
-      value_proc = value * cf
-    ) |>
-    dplyr::filter(
-      !is.na(value),
-      !is.na(value_proc),
-      value != 0
-    )
-
-  reclassify_proc <- proc_coefs_raw |>
-    dplyr::summarise(
-      value = mean(value),
-      value_proc_raw = sum(value_proc_raw),
-      value_proc = sum(value_proc),
-      .by = c(
-        year,
-        polity_code,
-        processed_item,
-        item_cbs_code,
-        element
-      )
-    ) |>
-    dplyr::mutate(
-      proc_scaling = value_proc / value_proc_raw,
-      min_scaling = 0.3,
-      value_scaling = proc_scaling / min_scaling,
-      reclassified_value = dplyr::if_else(
-        value_scaling < 1,
-        value * (1 - value_scaling),
-        0
-      )
-    )
-
-  cbs_filtered <- cbs_in |>
-    dplyr::filter(!is.na(element)) |>
-    .drop_cbs_provenance()
-
-  # Ensure processing and other_uses rows exist for groups that need
-  # reclassification, without expensive pivot_wider/pivot_longer roundtrip.
-  reclass_agg <- reclassify_proc |>
-    dplyr::summarise(
-      reclassified_value = sum(reclassified_value, na.rm = TRUE),
-      .by = c(year, polity_code, item_cbs_code)
-    )
-
-  key_meta <- cbs_filtered |>
-    dplyr::distinct(
-      year,
-      polity_code,
-      item_cbs,
-      item_cbs_code,
-      .keep_all = TRUE
-    ) |>
-    dplyr::select(
-      year,
-      polity_code,
-      dplyr::any_of(legacy_cols),
-      item_cbs,
-      item_cbs_code
-    )
-
-  needed_keys <- reclass_agg |>
-    dplyr::filter(reclassified_value != 0) |>
-    dplyr::select(year, polity_code, item_cbs_code) |>
-    dplyr::inner_join(
-      key_meta,
-      by = c("year", "polity_code", "item_cbs_code")
-    )
-
-  for (elem in c("processing", "other_uses")) {
-    missing <- needed_keys |>
-      dplyr::anti_join(
-        cbs_filtered |> dplyr::filter(element == elem),
-        by = c("year", "polity_code", "item_cbs_code")
-      ) |>
-      dplyr::mutate(element = elem, value = 0)
-    cbs_filtered <- dplyr::bind_rows(cbs_filtered, missing)
+  drop_temp <- !rlang::has_name(cbs_raw6, "polity_code") &&
+    rlang::has_name(cbs_raw6, .cbs_legacy_geo_col()) &&
+    rlang::has_name(out, "polity_code")
+  if (drop_temp) {
+    data.table::set(out, j = "polity_code", value = NULL)
   }
 
-  out <- cbs_filtered |>
-    dplyr::left_join(
-      reclass_agg,
-      by = c("year", "polity_code", "item_cbs_code")
-    ) |>
-    dplyr::mutate(
-      reclassified_value = tidyr::replace_na(
-        reclassified_value,
-        0
-      ),
-      value2 = dplyr::if_else(
-        element == "processing",
-        value - reclassified_value,
-        dplyr::if_else(
-          element == "other_uses",
-          value + reclassified_value,
-          value
+  out_cols <- c(
+    "year",
+    intersect(c("area", "polity_code", .cbs_legacy_geo_col()), names(out)),
+    "item_cbs",
+    "item_cbs_code",
+    "element",
+    "source",
+    intersect("fao_flag", names(out)),
+    "value"
+  )
+  data.table::setcolorder(out, out_cols)
+  tibble::as_tibble(out)
+}
+
+.proc_ensure_polity_key <- function(df) {
+  if (
+    is.data.frame(df) &&
+      rlang::has_name(df, "polity_code") &&
+      (nrow(df) == 0L || !all(is.na(df[["polity_code"]])))
+  ) {
+    pc <- df[["polity_code"]]
+    if (is.character(pc)) {
+      .validate_polity_key_vec(unique(pc), "polity_code")
+      return(df)
+    }
+  }
+  .ensure_polity_key(df)
+}
+
+.reclass_compute_deltas <- function(proc_base, dt_cbs) {
+  empty_res <- data.table::data.table(
+    year = dt_cbs[["year"]][0L],
+    polity_code = character(0L),
+    item_cbs_code = dt_cbs[["item_cbs_code"]][0L],
+    reclassified_value = numeric(0L)
+  )
+  if (nrow(proc_base) == 0L) {
+    return(empty_res)
+  }
+
+  if (!data.table::is.data.table(proc_base)) {
+    proc_base <- data.table::as.data.table(proc_base)
+  }
+  # base::sum / base::mean preserve R's 80-bit LDOUBLE accumulation order so
+  # results stay bit-identical to dplyr::summarise (no 1-ULP balance straddle).
+  proc_sum <- proc_base[,
+    .(value_proc = base::sum(value_proc, na.rm = TRUE)),
+    by = c("polity_code", "year", "item_cbs", "element")
+  ]
+  prod_elems <- unique(proc_sum[["element"]])
+  cbs_prod <- dt_cbs[
+    element %in% prod_elems,
+    c("polity_code", "year", "item_cbs", "element", "value"),
+    with = FALSE
+  ]
+  if (
+    anyDuplicated(
+      cbs_prod,
+      by = c("polity_code", "year", "item_cbs", "element")
+    ) ==
+      0L
+  ) {
+    p_hit <- cbs_prod[
+      proc_sum,
+      on = c("polity_code", "year", "item_cbs", "element"),
+      which = TRUE
+    ]
+    proc_scaling <- proc_sum
+    data.table::set(
+      proc_scaling,
+      j = "value",
+      value = cbs_prod[["value"]][p_hit]
+    )
+  } else {
+    proc_scaling <- merge(
+      proc_sum,
+      cbs_prod,
+      by = c("polity_code", "year", "item_cbs", "element"),
+      all.x = TRUE,
+      sort = FALSE,
+      allow.cartesian = TRUE
+    )
+  }
+  data.table::set(
+    proc_scaling,
+    j = "scaling",
+    value = .cbs_safe_ratio(
+      proc_scaling[["value"]],
+      proc_scaling[["value_proc"]]
+    )
+  )
+
+  data.table::setnames(proc_base, "value_proc", "value_proc_raw")
+  if (
+    anyDuplicated(proc_scaling, by = c("year", "polity_code", "item_cbs")) == 0L
+  ) {
+    s_hit <- proc_scaling[
+      proc_base,
+      on = c("year", "polity_code", "item_cbs"),
+      which = TRUE
+    ]
+    proc_coefs_raw <- proc_base
+    data.table::set(
+      proc_coefs_raw,
+      j = "scaling",
+      value = proc_scaling[["scaling"]][s_hit]
+    )
+  } else {
+    proc_coefs_raw <- merge(
+      proc_base,
+      proc_scaling[,
+        c("year", "polity_code", "item_cbs", "scaling"),
+        with = FALSE
+      ],
+      by = c("year", "polity_code", "item_cbs"),
+      all.x = TRUE,
+      sort = FALSE,
+      allow.cartesian = TRUE
+    )
+  }
+  val_v <- as.double(proc_coefs_raw[["value"]])
+  cf_v <- proc_coefs_raw[["Product_fraction"]] * proc_coefs_raw[["scaling"]]
+  vp_v <- val_v * cf_v
+  keep_c <- !is.na(val_v) & !is.na(vp_v) & val_v != 0
+  if (!any(keep_c)) {
+    return(empty_res)
+  }
+
+  data.table::set(proc_coefs_raw, j = "value", value = val_v)
+  data.table::set(proc_coefs_raw, j = "value_proc", value = vp_v)
+  proc_coefs_raw <- proc_coefs_raw[keep_c]
+
+  reclassify_proc <- proc_coefs_raw[,
+    .(
+      value = base::mean(value),
+      value_proc_raw = base::sum(value_proc_raw),
+      value_proc = base::sum(value_proc)
+    ),
+    by = c("year", "polity_code", "processed_item", "item_cbs_code", "element")
+  ]
+  val_sc <- (reclassify_proc[["value_proc"]] /
+    reclassify_proc[["value_proc_raw"]]) /
+    0.3
+  rv <- data.table::fifelse(
+    val_sc < 1,
+    reclassify_proc[["value"]] * (1 - val_sc),
+    0
+  )
+  data.table::set(reclassify_proc, j = "reclassified_value", value = rv)
+
+  reclass_agg <- reclassify_proc[,
+    .(reclassified_value = base::sum(reclassified_value, na.rm = TRUE)),
+    by = c("year", "polity_code", "item_cbs_code")
+  ]
+  reclass_agg[!is.na(reclassified_value) & reclassified_value != 0]
+}
+
+.reclass_match_keys <- function(cbs_work, reclass_nz) {
+  if (
+    !anyNA(reclass_nz[["year"]]) &&
+      !anyNA(reclass_nz[["polity_code"]]) &&
+      !anyNA(reclass_nz[["item_cbs_code"]])
+  ) {
+    ie <- .cbs_encode_key_pair(
+      cbs_work[["item_cbs_code"]],
+      reclass_nz[["item_cbs_code"]]
+    )
+    cand <- which(!is.na(ie$x))
+    if (length(cand) == 0L) {
+      return(integer(nrow(cbs_work)))
+    }
+    ye <- .cbs_encode_key_pair(cbs_work[["year"]][cand], reclass_nz[["year"]])
+    pe <- .cbs_encode_key_pair(
+      cbs_work[["polity_code"]][cand],
+      reclass_nz[["polity_code"]]
+    )
+    dom <- as.double(ye$k) * as.double(pe$k) * as.double(ie$k)
+    if (dom > 0 && dom <= 15000000) {
+      r_slot <- (ye$y * pe$k + pe$y) * ie$k + ie$y + 1L
+      c_slot <- (ye$x * pe$k + pe$x) * ie$k + ie$x[cand] + 1L
+      lut <- integer(as.integer(dom))
+      lut[r_slot] <- seq_len(nrow(reclass_nz))
+      m_all <- integer(nrow(cbs_work))
+      ok <- !is.na(c_slot)
+      if (any(ok)) {
+        m_all[cand[ok]] <- lut[c_slot[ok]]
+      }
+      return(m_all)
+    }
+  }
+  hit <- reclass_nz[
+    cbs_work[, c("year", "polity_code", "item_cbs_code"), with = FALSE],
+    on = c("year", "polity_code", "item_cbs_code"),
+    which = TRUE
+  ]
+  hit[is.na(hit)] <- 0L
+  hit
+}
+
+.reclass_apply_deltas <- function(dt_cbs, reclass_nz, legacy_cols) {
+  keep_base <- c(
+    "year",
+    "polity_code",
+    intersect(legacy_cols, names(dt_cbs)),
+    "item_cbs",
+    "item_cbs_code",
+    "element",
+    "value"
+  )
+  valid_el <- !is.na(dt_cbs[["element"]])
+  cbs_work <- if (all(valid_el)) {
+    data.table::setDT(as.list(dt_cbs)[keep_base])
+  } else {
+    dt_cbs[valid_el, keep_base, with = FALSE]
+  }
+
+  new_val <- as.double(cbs_work[["value"]])
+  miss_parts <- list()
+
+  if (nrow(reclass_nz) > 0L && nrow(cbs_work) > 0L) {
+    m_all <- .reclass_match_keys(cbs_work, reclass_nz)
+    hit_all <- which(m_all > 0L)
+    if (length(hit_all) > 0L) {
+      hit_j <- m_all[hit_all]
+      hit_el <- cbs_work[["element"]][hit_all]
+      rv <- reclass_nz[["reclassified_value"]]
+
+      p_mask <- hit_el == "processing"
+      o_mask <- hit_el == "other_uses"
+      if (any(p_mask)) {
+        p_rows <- hit_all[p_mask]
+        new_val[p_rows] <- new_val[p_rows] - rv[hit_j[p_mask]]
+      }
+      if (any(o_mask)) {
+        o_rows <- hit_all[o_mask]
+        new_val[o_rows] <- new_val[o_rows] + rv[hit_j[o_mask]]
+      }
+
+      nr <- nrow(reclass_nz)
+      has_proc <- logical(nr)
+      has_oth <- logical(nr)
+      if (any(p_mask)) {
+        has_proc[hit_j[p_mask]] <- TRUE
+      }
+      if (any(o_mask)) {
+        has_oth[hit_j[o_mask]] <- TRUE
+      }
+      need_any <- !has_proc | !has_oth
+      if (any(need_any)) {
+        sub_mask <- need_any[hit_j]
+        sub_rows <- hit_all[sub_mask]
+        sub_j <- hit_j[sub_mask]
+        meta_cols <- setdiff(keep_base, c("element", "value"))
+        cand <- cbs_work[sub_rows, meta_cols, with = FALSE]
+        dedup_keep <- !duplicated(
+          cand,
+          by = c("year", "polity_code", "item_cbs", "item_cbs_code")
         )
-      )
-    ) |>
-    dplyr::filter(value2 != 0)
-  if (rlang::has_name(out, "area")) {
-    out <- dplyr::filter(out, area != "")
+        needed <- cand[dedup_keep]
+        nk_j <- sub_j[dedup_keep]
+
+        miss_map <- list(
+          processing = list(mask = !has_proc[nk_j], sign = -1),
+          other_uses = list(mask = !has_oth[nk_j], sign = 1)
+        )
+        for (el in names(miss_map)) {
+          miss_i <- which(miss_map[[el]]$mask)
+          if (length(miss_i) == 0L) {
+            next
+          }
+          m_dt <- needed[miss_i]
+          m_val <- miss_map[[el]]$sign * rv[nk_j[miss_i]]
+          data.table::set(m_dt, j = "element", value = el)
+          data.table::set(m_dt, j = "value", value = m_val)
+          keep_m <- !is.na(m_val) & m_val != 0
+          if ("area" %in% names(m_dt)) {
+            keep_m <- keep_m & !is.na(m_dt[["area"]]) & m_dt[["area"]] != ""
+          }
+          if (any(keep_m)) {
+            miss_parts[[el]] <- if (all(keep_m)) m_dt else m_dt[keep_m]
+          }
+        }
+      }
+    }
   }
-  out |>
-    dplyr::left_join(
-      tibble::as_tibble(src_lut),
-      by = c(
-        "year",
-        "polity_code",
-        "item_cbs_code",
-        "element"
-      )
-    ) |>
-    .proc_restore_polity_col(cbs_raw6) |>
-    dplyr::select(
-      year,
-      dplyr::any_of(c("area", "polity_code", .cbs_legacy_geo_col())),
-      item_cbs,
-      item_cbs_code,
-      element,
-      source,
-      dplyr::any_of("fao_flag"),
-      value = value2
-    )
+
+  keep_out <- !is.na(new_val) & new_val != 0
+  if ("area" %in% names(cbs_work)) {
+    keep_out <- keep_out &
+      !is.na(cbs_work[["area"]]) &
+      cbs_work[["area"]] != ""
+  }
+  all_kept <- all(keep_out)
+  if (all_kept) {
+    out <- data.table::setDT(as.list(cbs_work))
+    data.table::set(out, j = "value", value = new_val)
+  } else {
+    keep_i <- which(keep_out)
+    out <- cbs_work[keep_i]
+    data.table::set(out, j = "value", value = new_val[keep_i])
+  }
+  if (length(miss_parts) > 0L) {
+    out <- data.table::rbindlist(c(list(out), miss_parts), use.names = TRUE)
+  }
+  out
+}
+
+.reclass_dense_src_idx <- function(out, src_in) {
+  if (
+    anyNA(src_in[["year"]]) ||
+      anyNA(src_in[["polity_code"]]) ||
+      anyNA(src_in[["item_cbs_code"]]) ||
+      anyNA(src_in[["element"]])
+  ) {
+    return(NULL)
+  }
+
+  ye <- .cbs_encode_key_pair(out[["year"]], src_in[["year"]])
+  pe <- .cbs_encode_key_pair(out[["polity_code"]], src_in[["polity_code"]])
+  ie <- .cbs_encode_key_pair(out[["item_cbs_code"]], src_in[["item_cbs_code"]])
+  dom <- as.double(ye$k) * as.double(pe$k) * as.double(ie$k)
+  if (dom <= 0 || dom > 15000000) {
+    return(NULL)
+  }
+
+  out_slot <- (ye$x * pe$k + pe$x) * ie$k + ie$x + 1L
+  rhs_slot <- (ye$y * pe$k + pe$y) * ie$k + ie$y + 1L
+
+  re_raw <- src_in[["element"]]
+  re_chr <- if (is.factor(re_raw)) as.character(re_raw) else re_raw
+  u_el <- unique(re_chr)
+  n_el <- length(u_el)
+  if (n_el == 0L) {
+    return(rep(NA_integer_, nrow(out)))
+  }
+
+  re_id <- data.table::chmatch(re_chr, u_el)
+  oe_raw <- out[["element"]]
+  oe_chr <- if (is.factor(oe_raw)) as.character(oe_raw) else oe_raw
+  oe_id <- data.table::chmatch(oe_chr, u_el, nomatch = 0L)
+
+  lvls <- as.character(seq_len(n_el))
+  r_by_el <- split.default(
+    seq_len(nrow(src_in)),
+    structure(re_id, levels = lvls, class = "factor")
+  )
+  keep_o <- which(oe_id > 0L)
+  o_by_el <- split.default(
+    keep_o,
+    structure(oe_id[keep_o], levels = lvls, class = "factor")
+  )
+
+  lut <- integer(as.integer(dom))
+  idx <- rep(NA_integer_, nrow(out))
+  for (k in seq_len(n_el)) {
+    o_rows <- o_by_el[[k]]
+    r_rows <- r_by_el[[k]]
+    if (length(o_rows) == 0L || length(r_rows) == 0L) {
+      next
+    }
+    rs <- rhs_slot[r_rows]
+    # Write in reverse so first occurrence wins, matching unique(by = by_cols).
+    lut[rev(rs)] <- rev(r_rows)
+    os <- out_slot[o_rows]
+    ok <- !is.na(os)
+    if (any(ok)) {
+      h <- lut[os[ok]]
+      h[h == 0L] <- NA_integer_
+      idx[o_rows[ok]] <- h
+    }
+    lut[rs] <- 0L
+  }
+  idx
+}
+
+.reclass_attach_source <- function(out, cbs_in, src_lookup) {
+  src_in <- if (is.null(src_lookup)) {
+    cbs_in
+  } else {
+    .proc_ensure_polity_key(src_lookup)
+  }
+  has_flag <- "fao_flag" %in% names(src_in)
+
+  if (nrow(out) == 0L) {
+    data.table::set(out, j = "source", value = src_in[["source"]][0L])
+    if (has_flag) {
+      data.table::set(out, j = "fao_flag", value = src_in[["fao_flag"]][0L])
+    }
+    return(out)
+  }
+  if (nrow(src_in) == 0L) {
+    na_idx <- rep(NA_integer_, nrow(out))
+    data.table::set(out, j = "source", value = src_in[["source"]][na_idx])
+    if (has_flag) {
+      data.table::set(out, j = "fao_flag", value = src_in[["fao_flag"]][na_idx])
+    }
+    return(out)
+  }
+
+  idx <- .reclass_dense_src_idx(out, src_in)
+  if (!is.null(idx)) {
+    data.table::set(out, j = "source", value = src_in[["source"]][idx])
+    if (has_flag) {
+      data.table::set(out, j = "fao_flag", value = src_in[["fao_flag"]][idx])
+    }
+    return(out)
+  }
+
+  src_lut <- .proc_source_lookup(cbs_in, src_lookup)
+  merge(
+    out,
+    src_lut,
+    by = c("year", "polity_code", "item_cbs_code", "element"),
+    all.x = TRUE,
+    sort = FALSE
+  )
 }
 
 # -- Polity boundary helpers for CBS processing -------------------------------

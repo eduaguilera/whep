@@ -1940,6 +1940,85 @@ test_that(".test_cbs tolerates missing standard element columns", {
   expect_true("check" %in% names(result))
 })
 
+test_that(".test_cbs handles empty input, multi_type, and fallback keys", {
+  empty_in <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs = character(),
+    item_cbs_code = double(),
+    element = character(),
+    value = double()
+  )
+  empty_res <- whep:::.test_cbs(empty_in)
+  expect_equal(nrow(empty_res), 0L)
+  expect_true(all(
+    c(
+      "domestic_supply",
+      "production",
+      "food",
+      "feed",
+      "ds_destinies",
+      "balance",
+      "balance2",
+      "multi_type",
+      "destiny_replacement",
+      "check"
+    ) %in%
+      names(empty_res)
+  ))
+
+  # Multi-type item (328 = Primary_area in primary_double) vs Single item,
+  # plus double item_cbs_code and factor element column.
+  mixed <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs,         ~item_cbs_code, ~element,          ~value,
+    2017L, "ESP-1800-2025", "Seed cotton",     328,            "production",      100,
+    2017L, "ESP-1800-2025", "Seed cotton",     328,            "domestic_supply", 100,
+    2017L, "ESP-1800-2025", "Palmkernel Cake", 2595,           "import",          500,
+    2017L, "ESP-1800-2025", "Palmkernel Cake", 2595,           "domestic_supply", 500,
+    2017L, "ESP-1800-2025", "Palmkernel Cake", 2595,           "food",            10
+  ) |>
+    dplyr::mutate(element = factor(.data$element))
+  res_mix <- whep:::.test_cbs(mixed) |>
+    tibble::as_tibble() |>
+    dplyr::arrange(.data$item_cbs_code)
+
+  expect_equal(res_mix$multi_type, c("Primary_area", "Single"))
+  expect_equal(res_mix$destiny_replacement, c("none", "default_prone"))
+  expect_equal(res_mix$check, c(TRUE, FALSE))
+
+  # Two distinct area labels sharing one code must not collapse into one row.
+  split_lbl <- tibble::tribble(
+    ~year, ~area,     ~area_code, ~item_cbs, ~item_cbs_code, ~element,     ~value,
+    2017L, "Spain A", 203L,       "Wheat",   2511,           "production", 100,
+    2017L, "Spain B", 203L,       "Wheat",   2511,           "production", 200
+  )
+  res_split <- whep:::.test_cbs(split_lbl)
+  expect_equal(nrow(res_split), 2L)
+  expect_equal(sort(res_split$production), c(100, 200))
+
+  # Duplicate (id_cols, element) rows fall back to dcast with its warning.
+  dup_in <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs, ~item_cbs_code, ~element,     ~value,
+    2017L, "ESP-1800-2025", "Wheat",   2511,           "production", 100,
+    2017L, "ESP-1800-2025", "Wheat",   2511,           "production", 50
+  )
+  expect_warning(
+    res_dup <- whep:::.test_cbs(dup_in),
+    "defaulting to length"
+  )
+  expect_equal(res_dup$production, 2)
+
+  # NA key + non-standard element fall back cleanly without dropping rows.
+  na_in <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs, ~item_cbs_code, ~element,       ~value,
+    2017L, NA_character_,   "Wheat",   2511,           "production",   40,
+    2017L, "ESP-1800-2025", "Wheat",   2511,           "custom_elem",  15
+  )
+  res_na <- whep:::.test_cbs(na_in)
+  expect_equal(nrow(res_na), 2L)
+  expect_true("custom_elem" %in% names(res_na))
+})
+
 
 # -- .untest_cbs ---------------------------------------------------------------
 

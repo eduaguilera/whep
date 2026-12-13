@@ -568,3 +568,127 @@ test_that(".format_cbs_output runs natively on polity_code with exact legacy par
     dplyr::arrange(.data$element)
   expect_identical(out_rep, out_pol)
 })
+
+test_that(".cbs_final_balance repairs DS clamp, default destiny, and provenance edge cases", {
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs,         ~item_cbs_code, ~element,          ~value, ~source,           ~fao_flag,
+    # Row 1: negative domestic_supply + negative balance -> DS clamped to 0, export recomputed
+    2017L, "ESP-1800-2025", "Wheat and products", 2511,        "production",      100,    "FAOSTAT_prod",    "A",
+    2017L, "ESP-1800-2025", "Wheat and products", 2511,        "import",          10,     "FAOSTAT_FBS_New", "E",
+    2017L, "ESP-1800-2025", "Wheat and products", 2511,        "export",          20,     "FAOSTAT_FBS_New", "E",
+    2017L, "ESP-1800-2025", "Wheat and products", 2511,        "domestic_supply", -30,    "FAOSTAT_FBS_New", "I",
+    2017L, "ESP-1800-2025", "Wheat and products", 2511,        "food",            150,    "FAOSTAT_FBS_New", "I",
+    # Row 2: default_prone oilseed cake (default_destiny = Feed) with partial food
+    2017L, "ESP-1800-2025", "Palmkernel Cake", 2595,           "import",          1000,   "FAOSTAT_FBS_New", "A",
+    2017L, "ESP-1800-2025", "Palmkernel Cake", 2595,           "domestic_supply", 1000,   "FAOSTAT_FBS_New", "A",
+    2017L, "ESP-1800-2025", "Palmkernel Cake", 2595,           "food",            25,     "FAOSTAT_FBS_New", "E",
+    # Row 3: out-of-scope year must be excluded
+    2010L, "ESP-1800-2025", "Palmkernel Cake", 2595,           "import",          500,    "FAOSTAT_CBS",     "A",
+    2010L, "ESP-1800-2025", "Palmkernel Cake", 2595,           "domestic_supply", 500,    "FAOSTAT_CBS",     "A"
+  )
+
+  # Explicit src_lookup carrying legacy area_code resolves onto polity_code
+  src_leg <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~element,     ~source,        ~fao_flag,
+    2017L, 203L,       2511,           "production", "LUT_PROD",     "X",
+    2017L, 203L,       2595,           "import",     "LUT_IMP",      "Y"
+  )
+
+  out <- whep:::.cbs_final_balance(cbs, years = 2017L, src_lookup = src_leg) |>
+    tibble::as_tibble()
+
+  expect_true(all(out$year == 2017L))
+  expect_false(any(out$value == 0))
+
+  # Row 1: DS was clamped to 0 (so dropped by value != 0); export = 100 + 10 - 0 - 0 = 110
+  w_exp <- out$value[out$item_cbs_code == 2511 & out$element == "export"]
+  expect_equal(w_exp, 110)
+  expect_equal(
+    out$source[out$item_cbs_code == 2511 & out$element == "production"],
+    "LUT_PROD"
+  )
+  expect_equal(
+    out$fao_flag[out$item_cbs_code == 2511 & out$element == "production"],
+    "X"
+  )
+  expect_true(is.na(out$source[
+    out$item_cbs_code == 2595 & out$element == "feed"
+  ]))
+
+  # Row 2: Palmkernel Cake balances with feed = 975, food = 25
+  pk <- out |>
+    dplyr::filter(.data$item_cbs_code == 2595) |>
+    dplyr::select(
+      "year",
+      "polity_code",
+      "item_cbs",
+      "item_cbs_code",
+      "element",
+      "value"
+    ) |>
+    whep:::.pivot_cbs_wide() |>
+    whep::ensure_columns(
+      tibble::tibble(
+        production = double(),
+        import = double(),
+        export = double(),
+        food = double(),
+        feed = double(),
+        seed = double(),
+        other_uses = double(),
+        processing = double(),
+        processing_primary = double()
+      ),
+      defaults = list(
+        production = 0,
+        import = 0,
+        export = 0,
+        food = 0,
+        feed = 0,
+        seed = 0,
+        other_uses = 0,
+        processing = 0,
+        processing_primary = 0
+      )
+    )
+  expect_equal(pk$feed, 975)
+  expect_equal(pk$food, 25)
+  expect_true(all(whep::check_supply_use_balance(pk)$balanced))
+
+  # Empty year scope returns 0 rows with full provenance columns
+  out_empty <- whep:::.cbs_final_balance(cbs, years = 1999L)
+  expect_equal(nrow(out_empty), 0L)
+  expect_true(all(
+    c(
+      "year",
+      "polity_code",
+      "item_cbs_code",
+      "element",
+      "value",
+      "source",
+      "fao_flag"
+    ) %in%
+      names(out_empty)
+  ))
+
+  # Empty src_lookup attaches NA provenance cleanly
+  out_nosrc <- whep:::.cbs_final_balance(
+    cbs,
+    years = 2017L,
+    src_lookup = src_leg[0L, ]
+  )
+  expect_true(all(is.na(out_nosrc$source)))
+  expect_true(all(is.na(out_nosrc$fao_flag)))
+
+  # src_lookup with NA key exercises merge fallback cleanly
+  src_na <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~source,
+    2017L, "ESP-1800-2025", 2595,           "import",     "FROM_FALLBACK",
+    2017L, NA_character_,   2595,           "import",     "NA_ROW"
+  )
+  out_fb <- whep:::.cbs_final_balance(cbs, years = 2017L, src_lookup = src_na)
+  expect_equal(
+    out_fb$source[out_fb$item_cbs_code == 2595 & out_fb$element == "import"],
+    "FROM_FALLBACK"
+  )
+})
