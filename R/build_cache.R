@@ -101,12 +101,40 @@ whep_clear_cache <- function() {
 # The cache-slot qualifier for a CBS build method. `"none"` returns NULL, so it
 # keeps the slot names it had when it was the default; every other method,
 # including today's default `"byproduct_residual"` (whep#1450), gets its own
-# suffix.
-.cbs_cache_method <- function(trade_recovery) {
-  if (identical(trade_recovery, "none")) {
+# suffix. When `options` carries any non-default `cbs_options()` field besides
+# `trade_recovery`, a deterministic suffix separates that slot without altering
+# any default slot name.
+.cbs_cache_method <- function(trade_recovery, options = NULL) {
+  base <- if (identical(trade_recovery, "none")) {
+    NULL
+  } else {
+    trade_recovery
+  }
+  if (is.null(options)) {
+    return(base)
+  }
+  tag <- .cbs_options_cache_tag(options)
+  if (is.null(tag)) {
+    return(base)
+  }
+  c(base, tag)
+}
+
+.cbs_options_cache_tag <- function(options) {
+  opts <- .validate_cbs_options(options)
+  defaults <- cbs_options()
+  check_names <- sort(setdiff(names(defaults), "trade_recovery"))
+  diffs <- vapply(
+    check_names,
+    function(nm) !identical(opts[[nm]], defaults[[nm]]),
+    logical(1L)
+  )
+  if (!any(diffs)) {
     return(NULL)
   }
-  trade_recovery
+  changed <- check_names[diffs]
+  vals <- vapply(changed, function(nm) as.character(opts[[nm]]), character(1L))
+  paste(paste0(changed, "=", vals), collapse = "__")
 }
 
 # Collapse a requested year window to the contiguous range the builds work on.
@@ -219,15 +247,22 @@ whep_clear_cache <- function() {
 # window: see "Why a scoped CBS is cut from the full-range one" above.
 .cached_cbs_built <- function(
   years,
-  trade_recovery = .cbs_trade_recovery_choices()[[1]]
+  trade_recovery = .cbs_trade_recovery_choices()[[1]],
+  options = NULL
 ) {
-  key <- .cache_key("cbs_built", NULL, .cbs_cache_method(trade_recovery))
+  opts <- if (is.null(options)) {
+    cbs_options(trade_recovery = trade_recovery)
+  } else {
+    .validate_cbs_options(options)
+  }
+  method <- .cbs_cache_method(opts$trade_recovery, options)
+  key <- .cache_key("cbs_built", NULL, method)
   full <- .cache_get(key, {
     primary_prod <- .cached_cbs_primary_prod()
     cli::cli_h1("Building commodity balance sheets")
     build_commodity_balances(
       primary_prod,
-      options = cbs_options(trade_recovery = trade_recovery)
+      options = opts
     )
   })
   if (is.null(years)) {

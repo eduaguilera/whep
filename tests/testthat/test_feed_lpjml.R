@@ -202,11 +202,11 @@ test_that("aggregate_grass_to_polity conserves total grass", {
   cp <- tibble::tibble(
     lon = grass$lon,
     lat = grass$lat,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     polity_frac = 1
   )
   agg <- whep::aggregate_grass_to_polity(grass, cp)
-  expect_setequal(names(agg), c("area_code", "year", "grass_avail_dm_t"))
+  expect_setequal(names(agg), c("polity_code", "year", "grass_avail_dm_t"))
   expect_equal(
     sum(agg$grass_avail_dm_t),
     sum(grass$grass_avail_dm_t),
@@ -224,12 +224,12 @@ test_that("aggregate_grass_to_polity splits a border cell by polity_frac", {
   cp <- tibble::tibble(
     lon = c(0.25, 0.25),
     lat = c(0.25, 0.25),
-    area_code = c(1L, 2L),
+    polity_code = c("ARM-1991-2025", "AFG-1919-2025"),
     polity_frac = c(0.7, 0.3)
   )
   agg <- whep::aggregate_grass_to_polity(grass, cp)
-  expect_equal(agg$grass_avail_dm_t[agg$area_code == 1L], 70)
-  expect_equal(agg$grass_avail_dm_t[agg$area_code == 2L], 30)
+  expect_equal(agg$grass_avail_dm_t[agg$polity_code == "ARM-1991-2025"], 70)
+  expect_equal(agg$grass_avail_dm_t[agg$polity_code == "AFG-1919-2025"], 30)
 })
 
 # ---- C0 characterisation baseline (polycell consumer migration) --------
@@ -264,13 +264,13 @@ test_that("aggregate_grass_to_polity splits a border cell by polity_frac", {
 
 .grass_c0_cell_polity <- function() {
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~polity_frac,
-    -0.25, -0.25, 1L, 0.5,
-    -0.25, -0.25, 2L, 0.3,
-    -0.25, -0.25, 3L, 0.2,
-    0.25, 59.75, 4L, 0.6,
-    0.25, 59.75, 5L, 0.4,
-    0.75, 0.25, 6L, 1.0
+    ~lon, ~lat, ~polity_code, ~polity_frac,
+    -0.25, -0.25, "ARM-1991-2025", 0.5,
+    -0.25, -0.25, "AFG-1919-2025", 0.3,
+    -0.25, -0.25, "ALB-1913-2025", 0.2,
+    0.25, 59.75, "DZA-1962-2025", 0.6,
+    0.25, 59.75, "ASM-1900-2025", 0.4,
+    0.75, 0.25, "AND-1800-2025", 1.0
   )
 }
 
@@ -289,7 +289,10 @@ test_that("C0: grass is conserved across multi-polity cells", {
   )
   expect_equal(sum(agg$grass_avail_dm_t), 1290)
   expect_equal(
-    agg$grass_avail_dm_t[match(c(1L, 2L, 3L), agg$area_code)],
+    agg$grass_avail_dm_t[match(
+      c("ARM-1991-2025", "AFG-1919-2025", "ALB-1913-2025"),
+      agg$polity_code
+    )],
     c(500, 300, 200)
   )
 })
@@ -326,13 +329,16 @@ test_that("C0: a grass cell absent from the crosswalk is dropped silently", {
 
   # 290 of the fixture's 1290 t DM is lost without trace.
   expect_equal(sum(agg$grass_avail_dm_t), 1000)
-  expect_setequal(agg$area_code, c(1L, 2L, 3L))
+  expect_setequal(
+    agg$polity_code,
+    c("ARM-1991-2025", "AFG-1919-2025", "ALB-1913-2025")
+  )
 })
 
 # ---- polity_validity (#675) -------------------------------------------
 
-# Area 277 is South Sudan (SSD-2011-2025); a 2000 grass row on a cell the
-# present-day crosswalk labels 277 names a state that did not exist then.
+# SSD-2011-2025 is South Sudan; a 2000 grass row on a cell the present-day
+# crosswalk labels SSD-2011-2025 names a state that did not exist then.
 .fl_out_of_span_grass <- function() {
   tibble::tibble(
     lon = c(0.25, 0.25),
@@ -343,7 +349,12 @@ test_that("C0: a grass cell absent from the crosswalk is dropped silently", {
 }
 
 .fl_out_of_span_cp <- function() {
-  tibble::tibble(lon = 0.25, lat = 0.25, area_code = 277L, polity_frac = 1)
+  tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "SSD-2011-2025",
+    polity_frac = 1
+  )
 }
 
 test_that("aggregate_grass_to_polity names an anachronistic polity", {
@@ -488,38 +499,24 @@ testthat::test_that(".read_lpjml_pin does not relabel a year wiring error", {
   )
 })
 
-# ---- Policy 11: pure polity_code operation and parity (#1674) --------------
+# ---- Policy 11: pure polity_code operation (#1674) -------------------------
 
-test_that("aggregate_grass_to_polity runs on pure polity_code with exact parity", {
+test_that("aggregate_grass_to_polity emits sole polity_code schema", {
   grass <- .grass_c0_grass()
-  cp_leg <- .grass_c0_cell_polity()
-  pol_map <- c(
-    "1" = "ARM-1991-2025",
-    "2" = "AFG-1919-2025",
-    "3" = "ALB-1913-2025",
-    "4" = "DZA-1962-2025",
-    "5" = "ASM-1900-2025",
-    "6" = "AND-1800-2025"
-  )
-  cp_pol <- cp_leg |>
-    dplyr::mutate(
-      polity_code = unname(pol_map[as.character(.data$area_code)])
-    ) |>
-    dplyr::select(-"area_code")
+  cp_pol <- .grass_c0_cell_polity()
 
-  agg_leg <- whep::aggregate_grass_to_polity(grass, cp_leg) |>
-    dplyr::mutate(
-      polity_code = unname(pol_map[as.character(.data$area_code)])
-    ) |>
-    dplyr::arrange(.data$polity_code, .data$year)
   agg_pol <- whep::aggregate_grass_to_polity(grass, cp_pol) |>
     dplyr::arrange(.data$polity_code, .data$year)
 
   expect_setequal(names(agg_pol), c("polity_code", "year", "grass_avail_dm_t"))
   expect_false("area_code" %in% names(agg_pol))
-  expect_identical(agg_pol$polity_code, agg_leg$polity_code)
-  expect_identical(agg_pol$grass_avail_dm_t, agg_leg$grass_avail_dm_t)
   expect_equal(sum(agg_pol$grass_avail_dm_t), 1290)
+
+  # Boundary-1 reporting_polity_code promotion emits identical polity_code output.
+  cp_rep <- dplyr::rename(cp_pol, reporting_polity_code = "polity_code")
+  agg_rep <- whep::aggregate_grass_to_polity(grass, cp_rep) |>
+    dplyr::arrange(.data$polity_code, .data$year)
+  expect_identical(agg_rep, agg_pol)
 })
 
 test_that("aggregate_grass_to_polity enforces polity_validity on pure polity_code", {

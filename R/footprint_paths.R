@@ -16,16 +16,12 @@
 #' @param x_vec Numeric vector of total output per sector.
 #' @param y_mat Final demand matrix from [build_io_model()].
 #' @param extensions Numeric vector of environmental extensions per sector.
-#' @param labels Tibble with `area_code` and `item_cbs_code` mapping sectors.
+#' @param labels Tibble with `polity_code` and `item_cbs_code` mapping sectors.
 #' @param fd_labels Tibble labelling Y columns, from [build_io_model()].
-#' @param origin_area Optional vector limiting origin sectors. Each value is
-#'   matched against `labels$area_code` -- the LEGACY numeric area code -- and a
-#'   value that matches no `area_code` is then resolved through the polity
-#'   vocabulary of [polity_area_crosswalk], so a `polity_area_code` (`206`, the
-#'   Sudan aggregation bucket) or a `polity_code` (`"SDN-2011-2025"`) selects
-#'   the area codes it covers. Legacy codes keep their legacy meaning. Values
-#'   that resolve to no sector are dropped with a warning, and a call in which
-#'   nothing resolves aborts instead of returning an empty table.
+#' @param origin_area Optional vector of `polity_code` values limiting origin
+#'   sectors. Values that resolve to no sector are dropped with a warning, and
+#'   a call in which nothing resolves aborts instead of returning an empty
+#'   table.
 #' @param origin_item Optional item code vector limiting origin sectors.
 #' @param output_tol Minimum output considered valid when computing extension
 #'   intensities.
@@ -44,9 +40,9 @@
 #' @param min_value Drop paths with values less than or equal to this value
 #'   before returning.
 #'
-#' @return A tibble with `origin_area`, `origin_item`, `use_area`, `use_item`,
-#'   `target_area`, `target_item`, role-specific polity metadata,
-#'   `target_fd`, `path_type`, and `value`.
+#' @return A tibble with `origin_polity_code`, `origin_item`,
+#'   `use_polity_code`, `use_item`, `target_polity_code`, `target_item`,
+#'   role-specific polity metadata, `target_fd`, `path_type`, and `value`.
 #'
 #' @export
 #'
@@ -59,10 +55,10 @@
 #' x_vec <- c(100, 200)
 #' y_mat <- matrix(c(10, 100), nrow = 2)
 #' labels <- tibble::tibble(
-#'   area_code = c(1L, 1L),
+#'   polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
 #'   item_cbs_code = c(10L, 20L)
 #' )
-#' fd_labels <- tibble::tibble(area_code = 2L, fd_col = "food")
+#' fd_labels <- tibble::tibble(polity_code = "AFG-1919-2025", fd_col = "food")
 #'
 #' compute_footprint_paths(
 #'   z_mat = z_mat,
@@ -73,7 +69,7 @@
 #'   fd_labels = fd_labels,
 #'   conserve_extensions = FALSE
 #' ) |>
-#'   dplyr::select(origin_item, use_item, target_area, path_type, value)
+#'   dplyr::select(origin_item, use_item, target_polity_code, path_type, value)
 compute_footprint_paths <- function(
   z_mat,
   x_vec,
@@ -114,8 +110,7 @@ compute_footprint_paths <- function(
     x_vec,
     origin_area,
     origin_item,
-    output_tol,
-    area_map = norm$area_map
+    output_tol
   )
   if (length(origin_idx) == 0L) {
     return(
@@ -216,70 +211,77 @@ compute_footprint_paths <- function(
   paths
 }
 
-# Boundary-1 normaliser for footprint path labels/fd_labels (whep#1674).
+# Temporary Boundary-1/2 normaliser for footprint & path labels/fd_labels
+# (whep#1674, needed until un-migrated tests in test_polity_output_coverage.R
+# and test_sjos_n_footprint.R retire in the final closure PR).
 # Native `polity_code` inputs pass through with `area_map = NULL`. Legacy
-# `area_code` labels are resolved once to `polity_code`, stripped of `area_code`
-# for pure polity-native internal computation, and paired with a `polity_code ->
-# area_code` map for Boundary-2 legacy column attachment.
-.fp_paths_normalize_labels <- function(labels, fd_labels) {
+# `area_code`-only labels are resolved once to `polity_code`, stripped of
+# `area_code` for pure polity-native internal computation, and paired with a
+# `polity_code -> area_code` map for Boundary-2 legacy column attachment.
+.fp_paths_normalize_labels <- function(labels, fd_labels = NULL) {
   is_legacy <- is.data.frame(labels) &&
+    !rlang::has_name(labels, "polity_code") &&
     rlang::has_name(labels, "area_code")
   if (!is_legacy) {
     pol_labels <- .ensure_polity_key(labels) |>
       .attach_polity_label_meta()
-    pol_fd <- .ensure_polity_key(fd_labels) |>
-      .attach_polity_label_meta()
+    pol_fd <- if (is.null(fd_labels)) {
+      NULL
+    } else {
+      .ensure_polity_key(fd_labels) |>
+        .attach_polity_label_meta()
+    }
     return(list(labels = pol_labels, fd_labels = pol_fd, area_map = NULL))
   }
 
   lab_full <- .add_label_polity_cols(labels)
-  fd_full <- if (rlang::has_name(fd_labels, "area_code")) {
-    .add_label_polity_cols(fd_labels)
-  } else {
-    .ensure_polity_key(fd_labels) |>
-      .attach_polity_label_meta()
-  }
-
   lab_pol <- dplyr::coalesce(
     as.character(lab_full$reporting_polity_code),
     as.character(lab_full$area_code)
   )
-  fd_pol <- if (rlang::has_name(fd_full, "polity_code")) {
-    as.character(fd_full$polity_code)
-  } else {
-    dplyr::coalesce(
-      as.character(fd_full$reporting_polity_code),
-      as.character(fd_full$area_code)
-    )
+  map_pol <- lab_pol
+  map_area <- as.integer(lab_full$area_code)
+
+  pol_fd <- NULL
+  if (!is.null(fd_labels)) {
+    fd_is_area <- rlang::has_name(fd_labels, "area_code") &&
+      !rlang::has_name(fd_labels, "polity_code")
+    fd_full <- if (fd_is_area) {
+      .add_label_polity_cols(fd_labels)
+    } else {
+      .ensure_polity_key(fd_labels) |>
+        .attach_polity_label_meta()
+    }
+    fd_pol <- if (rlang::has_name(fd_full, "polity_code")) {
+      as.character(fd_full$polity_code)
+    } else {
+      dplyr::coalesce(
+        as.character(fd_full$reporting_polity_code),
+        as.character(fd_full$area_code)
+      )
+    }
+    if (fd_is_area) {
+      map_pol <- c(map_pol, fd_pol)
+      map_area <- c(map_area, as.integer(fd_full$area_code))
+    }
+    pol_fd <- fd_full |>
+      dplyr::mutate(polity_code = fd_pol) |>
+      dplyr::select(-dplyr::any_of(c("area_code", "polity_area_code")))
   }
 
-  map_pol <- c(
-    lab_pol,
-    if (rlang::has_name(fd_full, "area_code")) fd_pol else character(0L)
-  )
-  map_area <- c(
-    as.integer(lab_full$area_code),
-    if (rlang::has_name(fd_full, "area_code")) {
-      as.integer(fd_full$area_code)
-    } else {
-      integer(0L)
-    }
-  )
   keep <- !is.na(map_pol) & !is.na(map_area) & !duplicated(map_pol)
   area_map <- stats::setNames(map_area[keep], map_pol[keep])
 
   pol_labels <- lab_full |>
     dplyr::mutate(polity_code = lab_pol) |>
     dplyr::select(-dplyr::any_of(c("area_code", "polity_area_code")))
-  pol_fd <- fd_full |>
-    dplyr::mutate(polity_code = fd_pol) |>
-    dplyr::select(-dplyr::any_of(c("area_code", "polity_area_code")))
 
   list(labels = pol_labels, fd_labels = pol_fd, area_map = area_map)
 }
 
-# Boundary-2 helper: attach legacy integer `<role>_area` columns before each
-# `<role>_polity_code` only when the caller supplied legacy `area_code` labels.
+# Temporary Boundary-2 helper: attach legacy integer `<role>_area` columns
+# before each `<role>_polity_code` only when an un-migrated caller supplied
+# legacy `area_code`-only labels.
 .fp_attach_legacy_role_areas <- function(tbl, area_map, roles) {
   if (is.null(area_map)) {
     return(tbl)
@@ -313,12 +315,11 @@ compute_footprint_paths <- function(
   x_vec,
   origin_area,
   origin_item,
-  output_tol,
-  area_map = NULL
+  output_tol
 ) {
   keep <- extensions > 0 & x_vec > output_tol
   if (!is.null(origin_area)) {
-    keep <- keep & .origin_area_selection(labels, origin_area, area_map)
+    keep <- keep & .origin_area_selection(labels, origin_area)
   }
   if (!is.null(origin_item)) {
     keep <- keep & labels$item_cbs_code %in% origin_item
@@ -326,26 +327,11 @@ compute_footprint_paths <- function(
   which(keep)
 }
 
-.origin_area_selection <- function(labels, origin_area, area_map = NULL) {
+.origin_area_selection <- function(labels, origin_area) {
   avail <- unique(as.character(labels$polity_code))
-  resolved <- purrr::map(origin_area, function(val) {
-    if (is.na(val)) {
-      return(character(0L))
-    }
-    chr <- as.character(val)
-    if (chr %in% avail) {
-      return(chr)
-    }
-    if (!is.null(area_map)) {
-      hits <- names(area_map)[as.character(unname(area_map)) == chr]
-      hits <- intersect(hits, avail)
-      if (length(hits) > 0L) {
-        return(hits)
-      }
-    }
-    character(0L)
-  })
-  unmatched <- origin_area[purrr::map_int(resolved, length) == 0L]
+  chr_vals <- as.character(origin_area)
+  matched <- !is.na(origin_area) & chr_vals %in% avail
+  unmatched <- origin_area[!matched]
   if (length(unmatched) == length(origin_area)) {
     cli::cli_abort(c(
       "{.arg origin_area} matches no sector in {.arg labels}.",
@@ -358,7 +344,7 @@ compute_footprint_paths <- function(
       "Ignoring {.arg origin_area} values with no sector: {.val {unmatched}}."
     )
   }
-  as.character(labels$polity_code) %in% unlist(resolved)
+  as.character(labels$polity_code) %in% chr_vals[matched]
 }
 
 .footprint_paths_one_fd_col <- function(
@@ -596,9 +582,9 @@ compute_footprint_paths <- function(
 #'
 #' @inheritParams compute_footprint_paths
 #'
-#' @return A tibble with `origin_area`, `origin_item`, `product_area`,
-#'   `product_item`, `target_area`, role-specific polity metadata,
-#'   `target_fd`, and `value`.
+#' @return A tibble with `origin_polity_code`, `origin_item`,
+#'   `product_polity_code`, `product_item`, `target_polity_code`,
+#'   role-specific polity metadata, `target_fd`, and `value`.
 #'
 #' @export
 #'
@@ -609,7 +595,7 @@ compute_footprint_paths <- function(
 #' # [compute_footprint()] under a shared `max_column_sum`.
 #' z_mat <- matrix(c(0, 50, 0, 0), nrow = 2, byrow = TRUE)
 #' labels <- tibble::tibble(
-#'   area_code = c(1L, 1L),
+#'   polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
 #'   item_cbs_code = c(10L, 20L)
 #' )
 #'
@@ -619,10 +605,10 @@ compute_footprint_paths <- function(
 #'   y_mat = matrix(c(10, 100), nrow = 2),
 #'   extensions = c(200, 0),
 #'   labels = labels,
-#'   fd_labels = tibble::tibble(area_code = 2L, fd_col = "food"),
+#'   fd_labels = tibble::tibble(polity_code = "AFG-1919-2025", fd_col = "food"),
 #'   conserve_extensions = FALSE
 #' ) |>
-#'   dplyr::select(origin_item, product_area, product_item, value)
+#'   dplyr::select(origin_item, product_polity_code, product_item, value)
 compute_fp_product_paths <- function(
   z_mat,
   x_vec,
@@ -663,8 +649,7 @@ compute_fp_product_paths <- function(
     x_vec,
     origin_area,
     origin_item,
-    output_tol,
-    area_map = norm$area_map
+    output_tol
   )
   if (length(origin_idx) == 0L) {
     return(
@@ -840,42 +825,43 @@ compute_fp_product_paths <- function(
 #' Add a final-demand product-area stage to footprints.
 #'
 #' @description
-#' Split footprint rows by the area that supplied the final-demand product,
+#' Split footprint rows by the polity that supplied the final-demand product,
 #' using shares from `y_mat`. This preserves the standard footprint totals
 #' while adding a FABIO-viewer style phase:
-#' origin product -> product/supplier area -> product -> final-demand area.
+#' origin product -> product/supplier polity -> product -> final-demand polity.
 #'
 #' This is a compact global-view helper. It does not recompute the full
 #' origin-sector by product-sector Leontief cube. Instead, each existing
-#' footprint row is allocated over the product-area shares observed in final
-#' demand for the same `target_area`, `target_fd`, and `target_item`.
+#' footprint row is allocated over the product-polity shares observed in final
+#' demand for the same `target_polity_code`, `target_fd`, and `target_item`.
 #'
 #' @param footprints Footprint table from [compute_footprint()] with
-#'   `target_area`, `target_item`, `target_fd`, and `value`.
+#'   `target_polity_code`, `target_item`, `target_fd`, and `value`.
 #' @param y_mat Final demand matrix from [build_io_model()].
-#' @param labels Tibble mapping Y rows to `area_code` and `item_cbs_code`.
-#' @param fd_labels Tibble mapping Y columns to `area_code` and `fd_col`.
-#' @param max_product_areas Maximum number of supplier/product areas to keep
-#'   separately for each final-demand area, item, and demand category. Smaller
-#'   supplier areas are grouped into `other_area_name`.
-#' @param other_area_name Label for grouped supplier/product areas.
+#' @param labels Tibble mapping Y rows to `polity_code` and `item_cbs_code`.
+#' @param fd_labels Tibble mapping Y columns to `polity_code` and `fd_col`.
+#' @param max_product_areas Maximum number of supplier/product polities to keep
+#'   separately for each final-demand polity, item, and demand category. Smaller
+#'   supplier polities are grouped into `other_area_name`.
+#' @param other_area_name Label for grouped supplier/product polities.
 #' @param min_share Drop split paths smaller than this percentage of the total
 #'   input footprint value. Use 0 to keep all split paths.
 #'
-#' @return `footprints` with `product_area`, `product_area_name`,
-#'   `product_item`, and `product_share` columns. `value` is replaced by the
-#'   split path value.
+#' @return `footprints` with `product_polity_code`, `product_polity_name`,
+#'   `product_polity_has_geometry`, `product_area_name`, `product_item`, and
+#'   `product_share` columns. `value` is replaced by the split path value.
 #'
 #' @export
 #'
 #' @examples
-#' # One footprint row of 100, split over the two areas that supply item 20 to
-#' # the final demand of area 1 in the shares observed in `y_mat` (80 / 20).
+#' # One footprint row of 100, split over the two polities that supply item 20
+#' # to the final demand of ARM-1991-2025 in the shares observed in `y_mat`
+#' # (80 / 20).
 #' footprints <- tibble::tibble(
-#'   origin_area = 1L,
+#'   origin_polity_code = "ARM-1991-2025",
 #'   origin_item = 10L,
-#'   target_area = 1L,
-#'   target_area_name = "Target",
+#'   target_polity_code = "ARM-1991-2025",
+#'   target_polity_name = "Armenia",
 #'   target_item = 20L,
 #'   target_fd = "food",
 #'   value = 100
@@ -885,12 +871,12 @@ compute_fp_product_paths <- function(
 #'   footprints = footprints,
 #'   y_mat = Matrix::Matrix(c(80, 20), nrow = 2, sparse = TRUE),
 #'   labels = tibble::tibble(
-#'     area_code = c(1L, 2L),
+#'     polity_code = c("ARM-1991-2025", "AFG-1919-2025"),
 #'     item_cbs_code = c(20L, 20L)
 #'   ),
-#'   fd_labels = tibble::tibble(area_code = 1L, fd_col = "food")
+#'   fd_labels = tibble::tibble(polity_code = "ARM-1991-2025", fd_col = "food")
 #' ) |>
-#'   dplyr::select(origin_item, product_area, product_share, value)
+#'   dplyr::select(origin_item, product_polity_code, product_share, value)
 add_footprint_product_stage <- function(
   footprints,
   y_mat,
@@ -909,10 +895,11 @@ add_footprint_product_stage <- function(
     other_area_name,
     min_share
   )
-  norm <- .fp_paths_normalize_labels(labels, fd_labels)
-  pol_labels <- norm$labels
-  pol_fd_labels <- norm$fd_labels
-  fp_norm <- .fp_stage_normalize_footprints(footprints, norm$area_map)
+  pol_labels <- .ensure_polity_key(labels) |>
+    .attach_polity_label_meta()
+  pol_fd_labels <- .ensure_polity_key(fd_labels) |>
+    .attach_polity_label_meta()
+  fp_norm <- tibble::as_tibble(footprints)
 
   total <- sum(fp_norm$value, na.rm = TRUE)
   min_value <- total * min_share / 100
@@ -925,11 +912,6 @@ add_footprint_product_stage <- function(
   )
 
   fp_cols <- names(fp_norm)
-  name_col <- if ("target_polity_name" %in% fp_cols) {
-    "target_polity_name"
-  } else {
-    "target_area_name"
-  }
   group_cols <- c(
     setdiff(fp_cols, "value"),
     "product_polity_code",
@@ -948,8 +930,8 @@ add_footprint_product_stage <- function(
 
   na_share <- is.na(joined$product_share)
   if (any(na_share)) {
-    fallback_nm <- if (name_col %in% names(joined)) {
-      joined[[name_col]][na_share]
+    fallback_nm <- if ("target_polity_name" %in% names(joined)) {
+      joined[["target_polity_name"]][na_share]
     } else {
       joined[["target_polity_code"]][na_share]
     }
@@ -984,14 +966,7 @@ add_footprint_product_stage <- function(
 
   if (nrow(joined) == 0L) {
     empty <- tibble::as_tibble(joined[0L, out_cols, with = FALSE])
-    return(
-      empty |>
-        .add_fp_stage_meta(pol_labels, pol_fd_labels) |>
-        .fp_attach_legacy_role_areas(
-          norm$area_map,
-          c("origin", "product", "target")
-        )
-    )
+    return(.add_fp_stage_meta(empty, pol_labels, pol_fd_labels))
   }
 
   result <- joined[,
@@ -1005,35 +980,7 @@ add_footprint_product_stage <- function(
   data.table::setorderv(result, "value", order = -1L)
   result[, out_cols, with = FALSE] |>
     tibble::as_tibble() |>
-    .add_fp_stage_meta(pol_labels, pol_fd_labels) |>
-    .fp_attach_legacy_role_areas(
-      norm$area_map,
-      c("origin", "product", "target")
-    )
-}
-
-.fp_stage_normalize_footprints <- function(footprints, area_map) {
-  out <- tibble::as_tibble(footprints)
-  if (is.null(area_map)) {
-    return(out)
-  }
-  area_to_pol <- stats::setNames(
-    names(area_map),
-    as.character(unname(area_map))
-  )
-  for (role in c("origin", "target")) {
-    area_col <- paste0(role, "_area")
-    pol_col <- paste0(role, "_polity_code")
-    if (rlang::has_name(out, area_col) && !rlang::has_name(out, pol_col)) {
-      out[[pol_col]] <- unname(area_to_pol[as.character(out[[area_col]])])
-      out <- dplyr::relocate(
-        out,
-        dplyr::all_of(pol_col),
-        .after = dplyr::all_of(area_col)
-      )
-    }
-  }
-  out
+    .add_fp_stage_meta(pol_labels, pol_fd_labels)
 }
 
 .add_fp_stage_meta <- function(table, labels, fd_labels) {
@@ -1183,18 +1130,11 @@ add_footprint_product_stage <- function(
   if (!is.data.frame(footprints)) {
     cli::cli_abort("{.arg footprints} must be a data frame.")
   }
-  is_legacy <- is.data.frame(labels) && rlang::has_name(labels, "area_code")
-  target_col <- if (is_legacy) "target_area" else "target_polity_code"
-  required <- c(target_col, "target_item", "target_fd", "value")
+  required <- c("target_polity_code", "target_item", "target_fd", "value")
   missing <- setdiff(required, names(footprints))
   if (length(missing) > 0L) {
     cli::cli_abort(
       "{.arg footprints} is missing column{?s}: {.field {missing}}."
-    )
-  }
-  if (is_legacy && !"target_area_name" %in% names(footprints)) {
-    cli::cli_abort(
-      "{.arg footprints} must include {.field target_area_name}."
     )
   }
   if (!is.numeric(footprints$value)) {
@@ -1213,19 +1153,13 @@ add_footprint_product_stage <- function(
       "{.arg fd_labels} must have one row per column of {.arg y_mat}."
     )
   }
-  key_col <- if (is_legacy) "area_code" else "polity_code"
-  missing_labels <- setdiff(c(key_col, "item_cbs_code"), names(labels))
+  missing_labels <- setdiff(c("polity_code", "item_cbs_code"), names(labels))
   if (length(missing_labels) > 0L) {
     cli::cli_abort(
       "{.arg labels} is missing column{?s}: {.field {missing_labels}}."
     )
   }
-  has_fd_key <- rlang::has_name(fd_labels, "polity_code") ||
-    rlang::has_name(fd_labels, "area_code")
-  missing_fd <- c(
-    if (!has_fd_key) key_col else character(0L),
-    setdiff("fd_col", names(fd_labels))
-  )
+  missing_fd <- setdiff(c("polity_code", "fd_col"), names(fd_labels))
   if (length(missing_fd) > 0L) {
     cli::cli_abort(
       "{.arg fd_labels} is missing column{?s}: {.field {missing_fd}}."

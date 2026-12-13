@@ -26,7 +26,7 @@ x_vec <- c(100, 200)
 y_mat <- matrix(c(85, 195), ncol = 1)
 extensions <- c(50, 30)
 labels <- tibble::tibble(
-  area_code = c(1L, 1L),
+  polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
   item_cbs_code = c(1L, 2L)
 )
 compute_footprint(

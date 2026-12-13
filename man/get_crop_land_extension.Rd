@@ -37,16 +37,16 @@ country's cropland, so their land is not silently dropped.}
 remote/large data. Defaults to \code{FALSE}.}
 }
 \value{
-A tibble with columns \code{year}, \code{area_code}, \code{item_cbs_code},
-\code{impact_u} (physical land in hectares), and \code{method_land}, plus the polity
-columns below.
+A tibble with columns \code{year}, \code{polity_code}, \code{item_cbs_code},
+\code{impact_u} (physical land in hectares), and \code{method_land}, plus reporting
+polity metadata columns.
 }
 \description{
 Convenience wrapper that loads the gridded land-use inputs, spatializes crop
 harvested area with \code{\link[=build_gridded_landuse]{build_gridded_landuse()}} (crop-level, no CFT
 aggregation), and converts it to a per-crop physical land extension with
 \code{\link[=build_crop_land_extension]{build_crop_land_extension()}}. The result is keyed by
-\verb{(year, area_code, item_cbs_code)} and ready to use as \code{extensions} in
+\verb{(year, polity_code, item_cbs_code)} and ready to use as \code{extensions} in
 \code{\link[=compute_footprint]{compute_footprint()}}.
 }
 \section{Polity columns}{

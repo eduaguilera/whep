@@ -9,10 +9,9 @@
 # rather than one lumped polity (the Global sjos_n.R USSR bind_rows).
 #
 # Integration note: ussr_shares (the ussr_polity_code -> successor_polity_code
-# population-share lookup; legacy ussr_area_code / successor_area_code resolved
-# at Boundary 1) is injected as a small package-data / integration input;
-# deriving it from a 1992 population table is a wiring step out of scope for
-# this fixture-tested function.
+# population-share lookup) is injected as a small package-data / integration
+# input; deriving it from a 1992 population table is a wiring step out of scope
+# for this fixture-tested function.
 
 #' Between-country population-weighted Gini of per-capita food supply.
 #'
@@ -74,18 +73,15 @@ calculate_food_gini <- function(
 #' and scaling its population by the successor's 1992 population share, so the
 #' split conserves the aggregate population and each successor carries the
 #' aggregate per-capita supply. Rows at or after `cutoff_year`, and all non-USSR
-#' rows, pass through unchanged. Legacy `area_code` inputs and
-#' `ussr_area_code` / `successor_area_code` lookups are resolved once at
-#' Boundary 1 via `.ensure_polity_key()`.
+#' rows, pass through unchanged.
 #'
-#' @param x A tibble with `year`, `polity_code` (or legacy `area_code`), and
-#'   `population` columns (plus any per-capita supply columns to inherit), for
-#'   example a [build_food_supply()] output.
+#' @param x A tibble with `year`, `polity_code`, and `population` columns (plus
+#'   any per-capita supply columns to inherit), for example a
+#'   [build_food_supply()] output.
 #' @param ussr_shares A lookup tibble with `ussr_polity_code` (the aggregate
 #'   USSR polity code), `successor_polity_code` (a successor state's polity
 #'   code), and `pop_share` (the successor's 1992 population share, summing to
-#'   one per aggregate). Legacy `ussr_area_code` / `successor_area_code` tables
-#'   are also accepted and resolved at Boundary 1.
+#'   one per aggregate).
 #' @param cutoff_year The first year for which successor states report
 #'   separately; the split applies to years strictly before it. Defaults to
 #'   `1992L`.
@@ -107,11 +103,8 @@ calculate_food_gini <- function(
 #' )
 disaggregate_ussr <- function(x, ussr_shares, cutoff_year = 1992L) {
   .check_columns(x, c("year", "population"), "x")
-  legacy_area <- !.has_populated_polity_key(x, "polity_code") &&
-    !.has_populated_polity_key(x, "reporting_polity_code") &&
-    rlang::has_name(x, "area_code")
   x_pol <- .ensure_polity_key(x)
-  shares <- .ussr_norm_shares(ussr_shares, cutoff_year)
+  shares <- .ussr_norm_shares(ussr_shares)
   ussr_codes <- unique(shares$ussr_polity_code)
   to_split <- dplyr::filter(
     x_pol,
@@ -122,7 +115,7 @@ disaggregate_ussr <- function(x, ussr_shares, cutoff_year = 1992L) {
     x_pol,
     !(.data$year < cutoff_year & .data$polity_code %in% ussr_codes)
   )
-  dplyr::bind_rows(kept, .ussr_split_rows(to_split, shares, legacy_area))
+  dplyr::bind_rows(kept, .ussr_split_rows(to_split, shares))
 }
 
 # ---- Private helpers -------------------------------------------------------
@@ -140,56 +133,20 @@ disaggregate_ussr <- function(x, ussr_shares, cutoff_year = 1992L) {
   value_frac * (pop_frac + 2 * richer_frac)
 }
 
-# Boundary-1 normaliser for `ussr_shares`: accepts native
-# `(ussr_polity_code, successor_polity_code, pop_share)` directly or resolves
-# legacy `(ussr_area_code, successor_area_code, pop_share)` once at entry.
-.ussr_norm_shares <- function(ussr_shares, cutoff_year) {
-  if (
-    all(rlang::has_name(
-      ussr_shares,
-      c("ussr_polity_code", "successor_polity_code", "pop_share")
-    ))
-  ) {
-    return(dplyr::select(
-      ussr_shares,
-      "ussr_polity_code",
-      "successor_polity_code",
-      "pop_share"
-    ))
-  }
-  .check_columns(
-    ussr_shares,
-    c("ussr_area_code", "successor_area_code", "pop_share"),
-    "ussr_shares"
-  )
-  pre_yr <- as.integer(cutoff_year) - 1L
-  post_yr <- as.integer(cutoff_year)
-  ussr_pol <- .ensure_polity_key(
-    tibble::tibble(
-      area_code = ussr_shares$ussr_area_code,
-      year = rep(pre_yr, nrow(ussr_shares))
-    )
-  )$polity_code
-  succ_pol <- .ensure_polity_key(
-    tibble::tibble(
-      area_code = ussr_shares$successor_area_code,
-      year = rep(post_yr, nrow(ussr_shares))
-    )
-  )$polity_code
-  tibble::tibble(
-    ussr_polity_code = ussr_pol,
-    successor_polity_code = succ_pol,
-    successor_area_code = ussr_shares$successor_area_code,
-    pop_share = ussr_shares$pop_share
-  )
+# Validate and select the native `(ussr_polity_code, successor_polity_code,
+# pop_share)` lookup columns.
+.ussr_norm_shares <- function(ussr_shares) {
+  cols <- c("ussr_polity_code", "successor_polity_code", "pop_share")
+  .check_columns(ussr_shares, cols, "ussr_shares")
+  dplyr::select(ussr_shares, dplyr::all_of(cols))
 }
 
 # Expand the aggregate USSR rows into successor-state rows: match each aggregate
 # polity to its successors, adopt the successor polity code, scale the
 # population by the successor share (per-capita supply columns are inherited
 # unchanged), and drop the lookup helper columns.
-.ussr_split_rows <- function(to_split, ussr_shares, legacy_area = FALSE) {
-  out <- to_split |>
+.ussr_split_rows <- function(to_split, ussr_shares) {
+  to_split |>
     dplyr::rename(ussr_polity_code = "polity_code") |>
     dplyr::inner_join(
       ussr_shares,
@@ -199,20 +156,12 @@ disaggregate_ussr <- function(x, ussr_shares, cutoff_year = 1992L) {
     dplyr::mutate(
       polity_code = .data$successor_polity_code,
       population = .data$population * .data$pop_share
+    ) |>
+    dplyr::select(
+      -dplyr::any_of(c(
+        "ussr_polity_code",
+        "successor_polity_code",
+        "pop_share"
+      ))
     )
-  if (
-    isTRUE(legacy_area) &&
-      rlang::has_name(out, "successor_area_code")
-  ) {
-    out$area_code <- out$successor_area_code
-  }
-  dplyr::select(
-    out,
-    -dplyr::any_of(c(
-      "ussr_polity_code",
-      "successor_polity_code",
-      "successor_area_code",
-      "pop_share"
-    ))
-  )
 }

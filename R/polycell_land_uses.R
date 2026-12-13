@@ -31,7 +31,7 @@
 #'    spread over the LUH2 **grassland** pattern but still emitted as
 #'    `cropland`, because FAO's class definition is the one being anchored.
 #' 3. Each agricultural class is rescaled so its polycells sum to the
-#'    statistical national total for that `(area_code, year)`.
+#'    statistical national total for that `(polity_code, year)`.
 #' 4. Where the anchored area exceeds a polycell's land, it is reconciled by
 #'    `overfull_method`, never renormalised in silence.
 #' 5. `natural` takes the remainder of `land_area_ha`.
@@ -110,7 +110,7 @@
 #'   data. Defaults to `FALSE`.
 #'
 #' @return A tibble with one row per polycell-year-class: `polycell_id`, `lon`,
-#'   `lat`, `polity_code`, `area_code`, `year`, `land_use`, `area_ha`,
+#'   `lat`, `polity_code`, `year`, `land_use`, `area_ha`,
 #'   `area_source` (`anchored`, `pattern_only`, `residual` or `unclassified`),
 #'   `level_source`, `pattern_source`, `allocation_status`,
 #'   `statistical_pattern_disagreement_ha` (`NA` where no statistical level
@@ -173,7 +173,6 @@ build_polycell_land_uses <- function(
     "lon",
     "lat",
     "polity_code",
-    "area_code",
     "year",
     "land_area_ha",
     intersect(.plu_polity_cols(), names(support))
@@ -451,36 +450,7 @@ build_polycell_land_uses <- function(
   if (is.null(luh2)) {
     return(grassland)
   }
-  if (rlang::has_name(grassland, "polity_code")) {
-    return(.plu_backcast_polity(grassland, luh2, anchor_year))
-  }
-  anchor <- grassland |>
-    dplyr::filter(.data$year == anchor_year, .data$level_ha > 0) |>
-    dplyr::select("area_code", fao_1961 = "level_ha")
-
-  # The LUH2 anchor is the same table's own 1961 row, so it is a grouped lookup
-  # rather than a second join.
-  pre <- luh2 |>
-    dplyr::mutate(
-      luh2_1961 = .data$luh2_ha[match(anchor_year, .data$year)],
-      .by = "area_code"
-    ) |>
-    dplyr::filter(
-      .data$year < anchor_year,
-      !is.na(.data$luh2_1961),
-      .data$luh2_1961 > 0
-    ) |>
-    dplyr::inner_join(anchor, by = "area_code") |>
-    dplyr::transmute(
-      .data$area_code,
-      .data$year,
-      land_use = "grassland",
-      level_ha = .data$fao_1961 * .data$luh2_ha / .data$luh2_1961,
-      level_source = "luh2_backcast_pasture"
-    ) |>
-    dplyr::filter(is.finite(.data$level_ha), .data$level_ha > 0)
-
-  dplyr::bind_rows(grassland, pre)
+  .plu_backcast_polity(grassland, luh2, anchor_year)
 }
 
 .plu_backcast_polity <- function(grassland, luh2, anchor_year) {
@@ -533,7 +503,7 @@ build_polycell_land_uses <- function(
   dplyr::bind_rows(grassland, pre)
 }
 
-# National LUH2 grassland (pastr + range) per area_code and year, from the same
+# National LUH2 grassland (pastr + range) per polity_code and year, from the same
 # `luh2-areas` input the cropland backcast reads. A read that fails yields no
 # trend and so no backcast; a pin whose state labels moved is a broken
 # contract rather than a failed read, and is re-raised (whep#1034).
@@ -609,7 +579,6 @@ build_polycell_land_uses <- function(
       "lon",
       "lat",
       "polity_code",
-      "area_code",
       "year",
       "land_use",
       "area_source",
@@ -775,7 +744,6 @@ build_polycell_land_uses <- function(
     "lon",
     "lat",
     "polity_code",
-    "area_code",
     "year",
     "land_use",
     "area_ha",
@@ -1281,12 +1249,9 @@ build_polycell_land_uses <- function(
 
 # ---- Private helpers: shared -------------------------------------------------
 
-# The reporting tail PR A resolves on the support. Carrying it through is what
-# lets a consumer see that one `area_code` bucket can hold several polities
-# (Sudan and South Sudan share 206), which a bare `area_code` hides.
+# The reporting tail resolved on the support, keyed natively on polity_code.
 .plu_polity_cols <- function() {
   c(
-    "polity_area_code",
     "reporting_polity_code",
     "reporting_polity_name",
     "reporting_polity_has_geometry"

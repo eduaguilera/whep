@@ -166,8 +166,9 @@ already carries a \code{region} column, and the \code{region == "Global"} split
 otherwise. Tier 1 resolves a region for the (sourced) per-head
 N-excretion table and so takes the region-specific split; Tier 2 carries
 no region and so takes the Global one.
-\item \code{"resolve"}: the IPCC region is resolved from \code{iso3}, \code{area_code} or
-\code{polity_area_code} where it is missing, which makes the table's
+\item \code{"resolve"}: the IPCC region is resolved from \code{polity_code},
+\code{reporting_polity_code}, or \code{iso3} (with legacy \code{area_code} resolved at
+Boundary 1) where it is missing, which makes the table's
 region-specific rows live on the Tier 2 path too. Opt-in because it
 changes which rows of the table apply, not because the rows are
 doubtful: since whep#958 they are the GLEAM 2.0 ingest.
@@ -268,7 +269,7 @@ into an hours-long build. Supply it, or choose
 data. Defaults to \code{FALSE}.}
 }
 \value{
-A tibble with columns \code{year}, \code{area_code}, \code{item_cbs_code},
+A tibble with columns \code{year}, \code{polity_code}, \code{item_cbs_code},
 \code{impact_u} (livestock emissions in kilograms CO2e), \code{method_ghg} (the
 chosen tier and GWP standard, e.g. \code{"IPCC_2019_Tier1_AR6"}), \code{method_mms}
 and \code{method_manure_ch4} (the manure-engine choices the summed rows took,
@@ -277,7 +278,7 @@ below.
 }
 \description{
 Aggregate per-animal IPCC livestock emissions into a footprint extension
-keyed by \verb{(year, area_code, item_cbs_code)}, expressed in kilograms of
+keyed by \verb{(year, polity_code, item_cbs_code)}, expressed in kilograms of
 carbon-dioxide equivalent (CO2e). This bridges the cohort-level emissions
 pipeline (\code{\link[=calculate_livestock_emissions]{calculate_livestock_emissions()}}) to the input-output grain used
 by \code{\link[=build_io_model]{build_io_model()}} and \code{\link[=compute_footprint]{compute_footprint()}}, exactly like

@@ -301,8 +301,8 @@ LUH2-proportional allocation.
 \examples{
 # Minimal example with toy data
 country_areas <- tibble::tribble(
-  ~year, ~area_code, ~item_prod_code, ~harvested_area_ha,
-  2000L, 1L, 15L, 1000
+  ~year, ~polity_code, ~item_prod_code, ~harvested_area_ha,
+  2000L, "ARM-1991-2025", 15L, 1000
 )
 crop_patterns <- tibble::tribble(
   ~lon, ~lat, ~item_prod_code, ~harvest_fraction,
@@ -315,9 +315,9 @@ gridded_cropland <- tibble::tribble(
   0.75, 50.25, 2000L, 500
 )
 country_grid <- tibble::tribble(
-  ~lon, ~lat, ~area_code, ~cell_area_frac,
-  0.25, 50.25, 1L, 1,
-  0.75, 50.25, 1L, 1
+  ~lon, ~lat, ~polity_code, ~cell_area_frac,
+  0.25, 50.25, "ARM-1991-2025", 1,
+  0.75, 50.25, "ARM-1991-2025", 1
 )
 build_gridded_landuse(
   country_areas, crop_patterns, gridded_cropland, country_grid,

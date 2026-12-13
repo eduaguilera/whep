@@ -60,28 +60,24 @@
   out
 }
 
-# Resolve active territorial key for CBS source helpers: prefer native
-# `polity_code` whenever populated across rows (Policy 11, whep#1674), falling
-# back to the legacy numeric key only when an unmigrated caller supplies it
-# without a complete `polity_code` column.
-.cbs_src_geo_col <- function(df) {
-  legacy_col <- .cbs_legacy_geo_col()
+# Active territorial key for CBS sub-modules (Policy 11, whep#1674): prefers
+# native `polity_code` whenever populated, retaining a single Boundary-1
+# fallback for unmigrated external callers supplying `area_code`-only frames.
+.cbs_active_geo_col <- function(df) {
   nms <- names(df)
   has_pol <- "polity_code" %in% nms
-  has_leg <- legacy_col %in% nms
+  has_leg <- "area_code" %in% nms
   if (has_pol) {
     if (!has_leg || nrow(df) == 0L) {
       return("polity_code")
     }
-    pol_ok <- !is.na(df[["polity_code"]])
-    leg_ok <- !is.na(df[[legacy_col]])
-    if (!any(leg_ok & !pol_ok)) {
+    if (!any(!is.na(df[["area_code"]]) & is.na(df[["polity_code"]]))) {
       return("polity_code")
     }
-    return(legacy_col)
+    return("area_code")
   }
   if (has_leg) {
-    return(legacy_col)
+    return("area_code")
   }
   if ("reporting_polity_code" %in% nms) {
     return("reporting_polity_code")
@@ -125,7 +121,7 @@
     ) |>
     dplyr::select("item_code_trade", "item_cbs", "item_cbs_code")
 
-  geo_col <- .cbs_src_geo_col(fao_trade)
+  geo_col <- .cbs_active_geo_col(fao_trade)
   has_area <- "area" %in% names(fao_trade)
   yr <- fao_trade[["year"]]
   ict <- fao_trade[["item_code_trade"]]
@@ -212,7 +208,7 @@
 .get_fiber_tobacco <- function(cbs_new, cbs_trade, items) {
   .abort_if_units_mixed(cbs_new, "faostat-cbs-new")
 
-  geo_col <- .cbs_src_geo_col(cbs_new)
+  geo_col <- .cbs_active_geo_col(cbs_new)
   has_area <- "area" %in% names(cbs_new)
   yr <- cbs_new[["year"]]
   el <- cbs_new[["element"]]
@@ -393,6 +389,23 @@
   if (length(all_parts) == 0L) {
     return(data.table::data.table())
   }
+  # When a polity-native part (e.g., palm kernels) binds alongside an unmigrated
+  # legacy part, resolve the legacy part once at Boundary 1 so every row shares
+  # one populated `polity_code` key.
+  non_empty <- vapply(all_parts, function(x) nrow(x) > 0L, logical(1L))
+  has_pol <- vapply(
+    all_parts,
+    function(x) "polity_code" %in% names(x),
+    logical(1L)
+  )
+  if (any(non_empty & has_pol) && any(non_empty & !has_pol)) {
+    all_parts <- lapply(all_parts, function(p) {
+      if (nrow(p) == 0L || "polity_code" %in% names(p)) {
+        return(p)
+      }
+      data.table::as.data.table(.ensure_polity_key(p))
+    })
+  }
   data.table::rbindlist(
     all_parts,
     use.names = TRUE,
@@ -427,7 +440,7 @@
   }
   nms <- names(part)
   has_area <- "area" %in% nms
-  geo_col <- .cbs_src_geo_col(part)
+  geo_col <- .cbs_active_geo_col(part)
   has_geo <- geo_col %in% nms
   if (!all(c("year", "element") %in% nms) || (!has_geo && !has_area)) {
     return(part[0L])
@@ -521,7 +534,7 @@
   )
   is_precision <- identical(combine_mode, "precision")
   dt_raw <- data.table::as.data.table(cbs_raw_all)
-  geo_col <- .cbs_src_geo_col(dt_raw)
+  geo_col <- .cbs_active_geo_col(dt_raw)
   has_area <- "area" %in% names(dt_raw)
 
   # Key on the canonical territorial code (`polity_code`, or the legacy numeric
@@ -699,24 +712,13 @@
 
   area_lut <- NULL
   if (has_area) {
-    area_lut_raw <- .cbs_area_labels_encoded(
+    area_lut <- .cbs_area_labels_encoded(
       geo_id,
       n_geo,
       v_area,
       v_yr,
       v_src
     )
-    if (identical(geo_col, .cbs_legacy_geo_col())) {
-      area_lookup <- data.table::data.table(
-        area_code = geo_vocab,
-        area = area_lut_raw
-      )
-      ac_dt <- data.table::data.table(area_code = geo_vocab)
-      ac_dt[area_lookup, area := i.area, on = "area_code"]
-      area_lut <- ac_dt[["area"]]
-    } else {
-      area_lut <- area_lut_raw
-    }
   }
   if (is_precision) {
     src_enc <- .cbs_encode_chr_known(v_src, primary_sources)
@@ -1028,7 +1030,7 @@
 
 .cbs_empty_selected <- function(
   dt_raw,
-  geo_col = .cbs_src_geo_col(dt_raw),
+  geo_col = .cbs_active_geo_col(dt_raw),
   has_area = "area" %in% names(dt_raw),
   combine_mode = "priority",
   include_uncertainty = FALSE
@@ -1995,7 +1997,7 @@
     dt[, source := NA_character_]
   }
 
-  geo_col <- .cbs_src_geo_col(dt)
+  geo_col <- .cbs_active_geo_col(dt)
   has_area <- "area" %in% names(dt)
   # A row with no label cannot name its code, and `setorderv()` sorts NA first,
   # so an unlabelled row would otherwise win the lookup for a code that has a
@@ -2062,13 +2064,9 @@
   if ("area" %in% names(dt)) {
     dt[, area := NULL]
   }
-  geo_col <- .cbs_src_geo_col(area_lookup)
-  if (identical(geo_col, .cbs_legacy_geo_col())) {
-    dt[area_lookup, on = "area_code", area := i.area]
-  } else {
-    idx <- match(dt[[geo_col]], area_lookup[[geo_col]])
-    data.table::set(dt, j = "area", value = area_lookup[["area"]][idx])
-  }
+  geo_col <- .cbs_active_geo_col(area_lookup)
+  idx <- match(dt[[geo_col]], area_lookup[[geo_col]])
+  data.table::set(dt, j = "area", value = area_lookup[["area"]][idx])
   data.table::setcolorder(
     dt,
     intersect(c("year", "area", geo_col), names(dt))
@@ -2113,7 +2111,7 @@
 #
 # Deterministic total order (whep#580): highest-priority source in
 # `.cbs_area_label_source_order()`, earliest year, then label alphabetically.
-.cbs_area_labels <- function(dt_raw, geo_col = .cbs_src_geo_col(dt_raw)) {
+.cbs_area_labels <- function(dt_raw, geo_col = .cbs_active_geo_col(dt_raw)) {
   if (nrow(dt_raw) == 0L) {
     empty <- list()
     empty[[geo_col]] <- dt_raw[[geo_col]][0L]
@@ -2219,7 +2217,7 @@
 # key claim FBS_New's provenance for an FBS_Old number.
 .extract_source_lookup <- function(df) {
   dt <- if (data.table::is.data.table(df)) df else data.table::as.data.table(df)
-  geo_col <- .cbs_src_geo_col(dt)
+  geo_col <- .cbs_active_geo_col(dt)
   by_cols <- c("year", geo_col, "item_cbs_code", "element")
   cols <- c(by_cols, "source", intersect("fao_flag", names(dt)))
   unique(dt[, cols, with = FALSE], by = by_cols)

@@ -618,14 +618,16 @@ get_primary_residues <- function(
 }
 
 # Boundary-1 ingest for the frozen 2025 `crop_residues` pin: resolves legacy
-# text `area` labels to `(polity_code, year)` once and drops the numeric code
-# so all internal recovery, ratio, anchor, and grouping steps run natively.
+# text `area` labels to `(polity_code, year)` once -- canonical names via
+# `add_area_code()` + `.ensure_polity_key()`, then remaining short-form labels
+# directly via `resolve_polity_label()` -- and drops `area_code` so all
+# internal recovery, ratio, anchor, and grouping steps run natively.
 .resolve_pin_polity <- function(dt) {
   dt |>
     add_area_code(name_column = "area") |>
-    .residue_area_from_polity() |>
-    .ensure_polity_key() |>
-    dplyr::select(-"area_code")
+    .ensure_polity_key(year_col = "year") |>
+    dplyr::select(-"area_code") |>
+    .residue_polity_from_label()
 }
 
 # Boundary-2 legacy code attachment for `source = "pin"` callers on main.
@@ -637,101 +639,51 @@ get_primary_residues <- function(
   df
 }
 
-# Resolve a residue area label the NAME join could not, through the polity the
-# label names.
+# Resolve a residue area label the canonical name lookup could not match,
+# directly onto `polity_code` per `(area, year)` via `resolve_polity_label()`.
 #
-# `add_area_code()` matches the crosswalk's canonical area names exactly, and
-# this pin -- the only source resolved by name -- spells 14 of its 185 labels in
-# the common short form: "Tanzania" against "United Republic of Tanzania",
-# "Turkey" against "Turkiye", "Netherlands" against "Netherlands (Kingdom of
-# the)". Measured on the current pin, those 14 labels are 44,985 of 475,688 rows
-# (9.5%) and 16,651,046,476 t of residue fresh matter (5.08%), and every one of
-# them then took a missing-value path through the rest of the package:
-# `.read_crop_residues()` drops a row that reaches no polity, and
-# `calculate_residue_destinies()` gives a row with no `region_krausmann` a
-# recovery rate of 0, so the whole residue is booked to soil with nothing
-# recovered, nothing fed and nothing burned (whep#1175, whep#684).
-#
-# NOTHING IS INVENTED HERE. The label goes through `resolve_polity_label()` --
-# WHEP's curated alias table, regenerated together with `polities` from one
-# upstream revision -- and the polity it names is mapped back to the single area
-# that reports it. All 14 resolve, and none of the 14 target codes is already
-# carried by another label in the pin, so no country is counted twice.
-#
-# It is asked per (label, year) because a label's referent moves. "Tanzania" is
-# TZA-1964-2025 from 1964 on but the pre-union TZA-1961-1964 before it, and no
-# FAOSTAT area reports Tanganyika: those 150 rows (23,413,534 t, 0.14% of the
-# gap) keep `NA` rather than being booked to the United Republic, and
-# `.warn_residues_no_area()` below names what is left.
-#
-# Only rows the name join left `NA` are touched, so the 171 labels that already
-# resolve keep exactly the code they had.
-.residue_area_from_polity <- function(dt) {
-  if (!all(c("area", "area_code", "year") %in% names(dt))) {
+# The frozen pin spells 14 of its 185 labels in common short form ("Tanzania",
+# "Turkey", "Netherlands", etc., whep#1175 / whep#684). Resolving per
+# `(label, year)` gives each period its historical polity directly (e.g.
+# "Tanzania" -> TZA-1961-1964 before union and TZA-1964-2025 from 1964 on).
+# Only rows still NA after canonical lookup are touched.
+.residue_polity_from_label <- function(dt) {
+  if (!all(c("area", "polity_code", "year") %in% names(dt))) {
     return(dt)
   }
-  unresolved <- is.na(dt$area_code)
+  unresolved <- is.na(dt$polity_code) & !is.na(dt$area)
   if (!any(unresolved)) {
     return(dt)
   }
   keys <- tibble::tibble(
-    .residue_label = as.character(dt$area[unresolved]),
-    .residue_year = as.integer(dt$year[unresolved])
+    area = as.character(dt$area[unresolved]),
+    year = as.integer(dt$year[unresolved])
   ) |>
-    dplyr::distinct() |>
-    dplyr::mutate(
-      polity_code = resolve_polity_label(
-        .data$.residue_label,
-        year = .data$.residue_year
-      )
-    ) |>
-    dplyr::left_join(.unique_polity_area(), by = "polity_code") |>
-    dplyr::filter(!is.na(.data$area_code_from_polity)) |>
-    dplyr::select(-"polity_code")
-  if (nrow(keys) == 0L) {
-    return(dt)
-  }
-  out <- dt |>
-    dplyr::mutate(
-      .residue_label = as.character(.data$area),
-      .residue_year = as.integer(.data$year)
-    ) |>
-    dplyr::left_join(keys, by = c(".residue_label", ".residue_year")) |>
-    dplyr::mutate(
-      area_code = dplyr::coalesce(
-        .data$area_code,
-        .data$area_code_from_polity
-      )
-    )
+    dplyr::distinct()
+  keys$polity_from_label <- resolve_polity_label(
+    keys$area,
+    year = keys$year
+  )
+  idx <- match(
+    paste(
+      as.character(dt$area[unresolved]),
+      as.integer(dt$year[unresolved]),
+      sep = "\r"
+    ),
+    paste(keys$area, keys$year, sep = "\r")
+  )
+  out <- dt
+  out$polity_code[unresolved] <- keys$polity_from_label[idx]
   .inform_residue_area_route(
     dt$area[unresolved],
-    out$area_code[unresolved]
+    out$polity_code[unresolved]
   )
-  dplyr::select(
-    out,
-    -".residue_label",
-    -".residue_year",
-    -"area_code_from_polity"
-  )
+  out
 }
 
-# The one area that reports each polity. A polity several areas map to resolves
-# to none: in the shipped crosswalk that is only the Rest-of-World bucket
-# ROW-1850-2025, which 15 areas share, and picking one of them would be a guess.
-.unique_polity_area <- function() {
-  .current_area_lookup(include_unmapped = TRUE) |>
-    tibble::as_tibble() |>
-    dplyr::filter(!is.na(.data$polity_code), !is.na(.data$area_code)) |>
-    dplyr::distinct(.data$polity_code, .data$area_code) |>
-    dplyr::filter(dplyr::n() == 1L, .by = "polity_code") |>
-    dplyr::transmute(
-      polity_code = .data$polity_code,
-      area_code_from_polity = as.integer(.data$area_code)
-    )
-}
-
-# Changing where a row's area comes from is a change of attribution, so say it.
-# No cli pluralisation markers, for the reason `.warn_residues_no_area()` gives.
+# Changing where a row's polity comes from is a change of attribution, so say
+# it. No cli pluralisation markers, for the reason `.warn_residues_no_area()`
+# gives.
 .inform_residue_area_route <- function(labels, codes) {
   gained <- !is.na(codes)
   if (!any(gained)) {
@@ -741,41 +693,24 @@ get_primary_residues <- function(
   named <- sort(unique(as.character(labels[gained])))
   n_labels <- length(named)
   cli::cli_inform(c(
-    "v" = "{n_rows} crop-residue rows took their area code from the polity
-       their label names, because no canonical area name matched it.",
+    "v" = "{n_rows} crop-residue rows resolved their polity from alias lookup,
+       because no canonical area name matched their label.",
     "i" = "{n_labels} labels resolved this way: {.val {named}}"
   ))
   invisible(NULL)
 }
 
-# Say when a residue row cannot be attributed to any area, instead of emitting
-# it silently.
-#
-# `add_area_code()` resolves this source by NAME -- it is the only builder that
-# does -- and leaves `area_code` as NA where no name matches.
-# `.residue_area_from_polity()` above now recovers the 14 short-form labels that
-# caused nearly all of it; what reaches here is what neither route resolves.
-# Those rows travel all the way to the output with NA polity columns and reach
-# `build_supply_use()` from there, so the gap stays named rather than silent.
-#
-# Nothing said so before whep#684. Every other unattributable-row path in this
-# package names itself; this was the exception, and it is the origin of the gap,
-# so tracing it from downstream took a full-range run instead of reading a
-# warning.
+# Say when a residue row cannot be attributed to any polity, instead of
+# emitting it silently.
 #
 # Reports rather than drops. The rows stay in the output, because whether an
 # unattributable residue row should be dropped is a modelling question and this
 # is a diagnostic.
 .warn_residues_no_area <- function(dt) {
-  key_col <- if (rlang::has_name(dt, "polity_code")) {
-    "polity_code"
-  } else {
-    "area_code"
-  }
-  if (!all(c("area", key_col, "year") %in% names(dt))) {
+  if (!all(c("area", "polity_code", "year") %in% names(dt))) {
     return(dt)
   }
-  missing <- is.na(dt[[key_col]])
+  missing <- is.na(dt$polity_code)
   if (!any(missing)) {
     return(dt)
   }
@@ -835,36 +770,15 @@ get_primary_residues <- function(
       class = "whep_residue_pin_recovery"
     )
   }
-  if (rlang::has_name(dt, "polity_code")) {
-    rated <- dplyr::mutate(
-      dt,
-      pin_recovery_rate = .residue_pin_recovery_polity(dt)
-    )
-    .check_pin_recovery(rated)
-    return(
-      rated |>
-        dplyr::mutate(
-          prod_ygpit_mg = dplyr::case_when(
-            is.na(.data$polity_code) ~ .data$prod_ygpit_mg,
-            .data$pin_recovery_rate > 0 ~ .data$prod_ygpit_mg /
-              .data$pin_recovery_rate,
-            .default = .data$prod_ygpit_mg
-          )
-        ) |>
-        dplyr::select(-"pin_recovery_rate")
-    )
-  }
-  rated <- dplyr::left_join(
+  rated <- dplyr::mutate(
     dt,
-    .residue_pin_recovery_rates(dt),
-    by = c("item_prod", "area_code"),
-    relationship = "many-to-one"
+    pin_recovery_rate = .residue_pin_recovery_polity(dt)
   )
   .check_pin_recovery(rated)
   rated |>
     dplyr::mutate(
       prod_ygpit_mg = dplyr::case_when(
-        is.na(.data$area_code) ~ .data$prod_ygpit_mg,
+        is.na(.data$polity_code) ~ .data$prod_ygpit_mg,
         .data$pin_recovery_rate > 0 ~ .data$prod_ygpit_mg /
           .data$pin_recovery_rate,
         .default = .data$prod_ygpit_mg
@@ -896,53 +810,12 @@ get_primary_residues <- function(
   dplyr::if_else(is.na(cat_k) | is.na(reg_h), NA_real_, matched)
 }
 
-# The legacy recovery rate behind each (item_prod, area_code) pair the pin
-# carries. The pin names its crops, so the production item is resolved through
-# `add_item_prod_code()` and everything after it joins on codes.
-#
-# Keyed on `regions_full$region_HANPP` ON PURPOSE, and it must stay so. That
-# membership files Southeast Asia, Russia and the Caucasus under the wrong
-# Wirsenius region (whep#1430), but it is the membership the predecessor
-# WROTE the pin with, so it is the only one that inverts it exactly. Correcting
-# the membership belongs to the forward recovery rate and residue ratio, never
-# to this undo.
-.residue_pin_recovery_rates <- function(dt) {
-  categories <- whep::items_prod_full |>
-    dplyr::distinct(
-      item_prod_code = as.character(.data$item_prod_code),
-      cat_krausmann = .data$Cat_Krausmann
-    )
-  regions <- .area_region_attributes("region_hanpp") |>
-    dplyr::rename(region_krausmann = "region_hanpp")
-  dt |>
-    dplyr::filter(!is.na(.data$area_code)) |>
-    dplyr::distinct(.data$item_prod, .data$area_code) |>
-    add_item_prod_code(name_column = "item_prod") |>
-    dplyr::mutate(item_prod_code = as.character(.data$item_prod_code)) |>
-    dplyr::left_join(categories, by = "item_prod_code") |>
-    dplyr::left_join(regions, by = "area_code") |>
-    dplyr::left_join(
-      .residue_recovery_rates("legacy"),
-      by = c("cat_krausmann", "region_krausmann")
-    ) |>
-    dplyr::select(
-      "item_prod",
-      "area_code",
-      pin_recovery_rate = "recovery_rates"
-    )
-}
-
 # No cli pluralisation markers, for the reason `.warn_residues_no_area()`
 # gives.
 .check_pin_recovery <- function(rated) {
-  key_col <- if (rlang::has_name(rated, "polity_code")) {
-    "polity_code"
-  } else {
-    "area_code"
-  }
-  has_area <- !is.na(rated[[key_col]])
-  no_rate <- has_area & is.na(rated$pin_recovery_rate)
-  zero_rate_mass <- has_area &
+  has_polity <- !is.na(rated$polity_code)
+  no_rate <- has_polity & is.na(rated$pin_recovery_rate)
+  zero_rate_mass <- has_polity &
     !no_rate &
     rated$pin_recovery_rate == 0 &
     !is.na(rated$prod_ygpit_mg) &

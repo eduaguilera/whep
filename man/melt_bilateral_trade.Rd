@@ -12,13 +12,13 @@ melt_bilateral_trade(bilateral_trade)
 list-column.}
 }
 \value{
-A tibble with \code{year}, \code{from_code}, \code{to_code},
+A tibble with \code{year}, \code{polity_code}, \code{partner_polity_code},
 \code{item_cbs_code} and \code{value}.
 }
 \description{
 Convert the \code{bilateral_trade} list-column of \code{\link[=get_bilateral_trade]{get_bilateral_trade()}}
 (one square origin-by-destination matrix per year and item) into
-the tidy \code{from_code}/\code{to_code} long form consumed by
+the tidy \code{polity_code}/\code{partner_polity_code} long form consumed by
 \code{\link[=compute_footprint_balance]{compute_footprint_balance()}}. Self-trade (diagonal) entries are
 dropped.
 }
@@ -26,7 +26,10 @@ dropped.
 m <- matrix(
   c(0, 40, 0, 0),
   nrow = 2,
-  dimnames = list(c("1", "2"), c("1", "2"))
+  dimnames = list(
+    c("ESP-1800-2025", "FRA-1919-2025"),
+    c("ESP-1800-2025", "FRA-1919-2025")
+  )
 )
 bt <- tibble::tibble(
   year = 2010L, item_cbs_code = 10L, bilateral_trade = list(m)

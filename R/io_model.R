@@ -13,19 +13,20 @@
 #'
 #' @param supply_use Tibble from [build_supply_use()]. By default,
 #'   this function calls [build_supply_use()] internally. Must have
-#'   columns: `year`, `area_code`, `proc_group`, `proc_cbs_code`,
+#'   columns: `year`, `polity_code`, `proc_group`, `proc_cbs_code`,
 #'   `item_cbs_code`, `type`, `value`.
 #' @param bilateral_trade Tibble from [get_bilateral_trade()]. By
 #'   default, this function calls [get_bilateral_trade()]
 #'   internally. Must have columns: `year`, `item_cbs_code`,
-#'   `bilateral_trade` (list-column of matrices).
+#'   `bilateral_trade` (list-column of matrices) or long-format
+#'   `year`, `polity_code`, `partner_polity_code`, `item_cbs_code`, `value`.
 #' @param cbs Tibble from [get_wide_cbs()]. By default, this
 #'   function calls [get_wide_cbs()] internally. Must have
-#'   columns: `year`, `area_code`, `item_cbs_code`, `production`,
+#'   columns: `year`, `polity_code`, `item_cbs_code`, `production`,
 #'   `export`, `stock_withdrawal`, `stock_addition`,
 #'   plus final demand columns (`food`, `other_uses`). `import` is read
 #'   only when `bilateral_trade` is `NULL`, by [get_bilateral_trade()],
-#'   which balances the trade matrices against it. `year`, `area_code`
+#'   which balances the trade matrices against it. `year`, `polity_code`
 #'   and `item_cbs_code` must hold no `NA`, here and in `supply_use`: a row
 #'   with a missing code cannot be placed in the model.
 #' @param years Numeric vector of years to compute, or NULL.
@@ -70,9 +71,9 @@
 #'   - `X`: Total output vector.
 #'   - `method_stock_coverage`: the `stock_coverage` choice.
 #'   - `labels`: Tibble mapping row/column indices to
-#'     `area_code`, `item_cbs_code`, and reporting polity metadata.
+#'     `polity_code`, `item_cbs_code`, and reporting polity metadata.
 #'   - `fd_labels`: Tibble mapping each Y column to its
-#'     `area_code` (consuming polity), `fd_col` (demand
+#'     `polity_code` (consuming polity), `fd_col` (demand
 #'     category, e.g. `"food"`), and reporting polity metadata. Pass to
 #'     [compute_footprint()] as `fd_labels` to get a
 #'     `target_fd` column in the footprint output.
@@ -429,10 +430,11 @@ build_io_model <- function(
 
 # --- Boundary-1 input normalisation and validation ---
 
-# Normalise IO inputs once at Boundary 1 so internal MRIO computation runs 100%
-# on `polity_code`. Legacy `area_code` inputs are converted via
-# `.ensure_polity_key()` and paired with a `(year, polity_code) -> area_code`
-# map for Boundary-2 label attachment.
+# Temporary Boundary-1/2 shim for un-migrated callers (test_fabio_fixes.R,
+# test_polity_output_coverage.R, toy_examples.R). Internal MRIO computation runs
+# 100% on `polity_code`; legacy `area_code`-only inputs are converted once at
+# entry via `.ensure_polity_key()` and paired with a `(year, polity_code) ->
+# area_code` map for Boundary-2 label attachment.
 .io_prepare_inputs <- function(su, btd, cbs) {
   has_pol <- is.data.frame(su) &&
     is.data.frame(cbs) &&
@@ -442,7 +444,7 @@ build_io_model <- function(
     is.data.frame(cbs) &&
     rlang::has_name(su, "area_code") &&
     rlang::has_name(cbs, "area_code")
-  is_legacy <- has_area && (!has_pol || !.btd_is_polity(btd, su$polity_code))
+  is_legacy <- !has_pol && has_area
 
   if (!is_legacy) {
     btd <- .io_normalize_btd(btd)
@@ -461,23 +463,6 @@ build_io_model <- function(
     cbs = dplyr::select(cbs_pol, -dplyr::any_of(drop_cols)),
     area_map = area_map
   )
-}
-
-.btd_is_polity <- function(btd, polity_codes) {
-  if (!is.data.frame(btd)) {
-    return(FALSE)
-  }
-  if (rlang::has_name(btd, "partner_polity_code")) {
-    return(TRUE)
-  }
-  if (!rlang::has_name(btd, "bilateral_trade") || nrow(btd) == 0L) {
-    return(FALSE)
-  }
-  first_mat <- btd$bilateral_trade[[1L]]
-  if (!is.matrix(first_mat) || is.null(rownames(first_mat))) {
-    return(FALSE)
-  }
-  any(rownames(first_mat) %in% as.character(polity_codes))
 }
 
 .validate_io_legacy_keys <- function(su, cbs) {

@@ -11,7 +11,7 @@ build_n_exceedance_extension(
 }
 \arguments{
 \item{exceedance}{A \code{\link[=build_n_boundary_exceedance]{build_n_boundary_exceedance()}} output at
-\code{resolution = "country"}, keyed by \code{year}, \code{area_code}, \code{item_cbs_code}
+\code{resolution = "country"}, keyed by \code{year}, \code{polity_code}, \code{item_cbs_code}
 with the mass terms \code{exceedance_n_t}, \code{within_boundary_n_t}, \code{actual_n_t}
 and, for \code{category = "production"}, \code{production_n_t}.}
 
@@ -21,7 +21,7 @@ and, for \code{category = "production"}, \code{production_n_t}.}
 }
 \value{
 A tibble with the \code{\link[=build_footprint]{build_footprint()}} extension contract columns
-\code{year}, \code{area_code}, \code{item_cbs_code}, \code{impact_u} (tonnes N) and
+\code{year}, \code{polity_code}, \code{item_cbs_code}, \code{impact_u} (tonnes N) and
 \code{method_n_exceedance} (the chosen category).
 }
 \description{
@@ -52,13 +52,13 @@ consume trade.
 build_n_exceedance_extension(
   tibble::tribble(
     ~year,
-    ~area_code,
+    ~polity_code,
     ~item_cbs_code,
     ~exceedance_n_t,
     ~within_boundary_n_t,
     ~actual_n_t,
-    2010L, 10L, 2511L, 5, 3, 8,
-    2010L, 10L, 2513L, 0, 4, 4
+    2010L, "AUS-1901-2025", 2511L, 5, 3, 8,
+    2010L, "AUS-1901-2025", 2513L, 0, 4, 4
   ),
   category = "exceedance"
 )

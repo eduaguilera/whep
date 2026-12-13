@@ -236,8 +236,8 @@
 #' @examples
 #' # Minimal example with toy data
 #' livestock_data <- tibble::tribble(
-#'   ~year, ~area_code, ~species_group, ~heads,
-#'   2000L,         1L,       "cattle",   5000
+#'   ~year, ~polity_code, ~species_group, ~heads,
+#'   2000L, "ARM-1991-2025", "cattle", 5000
 #' )
 #' gridded_pasture <- tibble::tribble(
 #'   ~lon,  ~lat,  ~year, ~pasture_ha, ~rangeland_ha,
@@ -250,9 +250,9 @@
 #'    0.75, 50.25, 2000L,          500
 #' )
 #' country_grid <- tibble::tribble(
-#'   ~lon,  ~lat, ~area_code, ~cell_area_frac,
-#'    0.25, 50.25,         1L,               1,
-#'    0.75, 50.25,         1L,               1
+#'   ~lon,  ~lat, ~polity_code, ~cell_area_frac,
+#'    0.25, 50.25, "ARM-1991-2025", 1,
+#'    0.75, 50.25, "ARM-1991-2025", 1
 #' )
 #' build_gridded_livestock(
 #'   livestock_data, gridded_pasture, gridded_cropland, country_grid

@@ -67,9 +67,9 @@
 # definition would remove a second time.
 .luh2_country_grid_fixture <- function() {
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~cell_area_frac, ~cell_area_ha, ~land_area_ha,
-    -3.25, 40.25, 203L, 1, whep:::.cell_area_ha_lat(40.25), 200000,
-    35.25, -1.25, 79L, 1, whep:::.cell_area_ha_lat(-1.25), 250000
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_frac, ~cell_area_ha, ~land_area_ha,
+    -3.25, 40.25, "ESP-1800-2025", 1,               whep:::.cell_area_ha_lat(40.25), 200000,
+    35.25, -1.25, "DEU-1990-2025", 1,               whep:::.cell_area_ha_lat(-1.25), 250000
   )
 }
 
@@ -177,8 +177,8 @@ test_that("area_ha is the class share of LUH2 land times the polycell's land", {
       .by = c(lon, lat, year)
     ) |>
     dplyr::left_join(
-      dplyr::select(cg, lon, lat, area_code, land_area_ha),
-      by = c("lon", "lat", "area_code")
+      dplyr::select(cg, lon, lat, polity_code, land_area_ha),
+      by = c("lon", "lat", "polity_code")
     ) |>
     dplyr::mutate(expected = class_share * land_area_ha)
   testthat::expect_equal(chk$area_ha, chk$expected, tolerance = 1e-6)
@@ -199,11 +199,11 @@ test_that("the four classes tile the polycell's own measured land", {
   tiled <- out |>
     dplyr::summarise(
       total_ha = sum(area_ha),
-      .by = c(lon, lat, area_code, year)
+      .by = c(lon, lat, polity_code, year)
     ) |>
     dplyr::left_join(
-      dplyr::select(cg, lon, lat, area_code, land_area_ha),
-      by = c("lon", "lat", "area_code")
+      dplyr::select(cg, lon, lat, polity_code, land_area_ha),
+      by = c("lon", "lat", "polity_code")
     )
   testthat::expect_equal(tiled$total_ha, tiled$land_area_ha, tolerance = 1e-9)
 })
@@ -259,16 +259,16 @@ test_that("the chosen area basis is recorded on the output", {
 })
 
 test_that("polycell_land refuses a support with no measured land", {
-  # A legacy country grid carries no land_area_ha. Falling back to LUH2's own
-  # area would be a silent downgrade of the caller's explicit default.
-  legacy <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~cell_area_frac,
-    -3.25, 40.25, 203L, 1
+  # A country grid carrying no land_area_ha must abort rather than silently
+  # downgrading the caller's explicit default.
+  bare <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_frac,
+    -3.25, 40.25, "ESP-1800-2025", 1
   )
   testthat::expect_error(
     whep::read_luh2_landuse(
       resolution = "grid",
-      data = list(states = .luh2_raw_fixture(), country_grid = legacy)
+      data = list(states = .luh2_raw_fixture(), country_grid = bare)
     ),
     "land_area_ha"
   )
@@ -283,27 +283,27 @@ test_that("a border cell's land is partitioned, never duplicated", {
     fraction = c(0.4, 0.2)
   )
   support <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~cell_area_ha, ~land_area_ha, ~cell_area_frac,
-    0.25, 40.25, 1L, 100000, 20000, 0.25,
-    0.25, 40.25, 2L, 100000, 60000, 0.75
+    ~lon, ~lat,  ~polity_code,    ~cell_area_ha, ~land_area_ha, ~cell_area_frac,
+    0.25, 40.25, "AAA-1900-2025", 100000,        20000,         0.25,
+    0.25, 40.25, "BBB-1900-2025", 100000,        60000,         0.75
   )
   out <- whep::read_luh2_landuse(
     resolution = "grid",
     data = list(states = states, country_grid = support)
   ) |>
-    dplyr::arrange(area_code, land_use)
+    dplyr::arrange(polity_code, land_use)
   # each polycell's classes tile ITS land, and the two together tile the cell's
   testthat::expect_equal(
     out |>
-      dplyr::summarise(t = sum(area_ha), .by = area_code) |>
+      dplyr::summarise(t = sum(area_ha), .by = polity_code) |>
       dplyr::pull(t),
     c(20000, 60000)
   )
   testthat::expect_equal(sum(out$area_ha), 80000)
   # composition identical in both polities (S-A3: no quantity crosses over)
   testthat::expect_equal(
-    out$area_ha[out$area_code == 1L] / 20000,
-    out$area_ha[out$area_code == 2L] / 60000
+    out$area_ha[out$polity_code == "AAA-1900-2025"] / 20000,
+    out$area_ha[out$polity_code == "BBB-1900-2025"] / 60000
   )
 })
 
@@ -316,8 +316,8 @@ test_that("land LUH2 gives no composition for is reported, not invented", {
     fraction = 0
   )
   support <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~cell_area_ha, ~land_area_ha, ~cell_area_frac,
-    0.25, 40.25, 1L, 100000, 30000, 1
+    ~lon, ~lat,  ~polity_code,    ~cell_area_ha, ~land_area_ha, ~cell_area_frac,
+    0.25, 40.25, "AAA-1900-2025", 100000,        30000,         1
   )
   testthat::expect_warning(
     out <- whep::read_luh2_landuse(
@@ -329,11 +329,11 @@ test_that("land LUH2 gives no composition for is reported, not invented", {
   testthat::expect_equal(sum(out$area_ha), 0)
 })
 
-test_that("read_luh2_landuse refuses a support that folds two polities", {
+test_that("read_luh2_landuse refuses a support that duplicates a polity cell", {
   support <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~cell_area_ha, ~land_area_ha, ~cell_area_frac,
-    0.25, 40.25, 206L, 100000, 20000, 0.25,
-    0.25, 40.25, 206L, 100000, 60000, 0.75
+    ~lon, ~lat,  ~polity_code,    ~cell_area_ha, ~land_area_ha, ~cell_area_frac,
+    0.25, 40.25, "SDN-2011-2025", 100000,        20000,         0.25,
+    0.25, 40.25, "SDN-2011-2025", 100000,        60000,         0.75
   )
   testthat::expect_error(
     whep::read_luh2_landuse(
@@ -344,7 +344,7 @@ test_that("read_luh2_landuse refuses a support that folds two polities", {
   )
 })
 
-test_that("build_cell_polity-shaped fractions split LUH2 border cells", {
+test_that("polity_frac-shaped fractions split LUH2 border cells", {
   states <- tibble::tibble(
     lon = 0.25,
     lat = 40.25,
@@ -352,14 +352,10 @@ test_that("build_cell_polity-shaped fractions split LUH2 border cells", {
     land_use = "c3ann",
     fraction = 1
   )
-  # build_cell_polity() calls this column polity_frac; it has the same
-  # physical-cell compartment meaning as cell_area_frac. Under the transitional
-  # basis LUH2's own land total is preserved and only the split changes, which
-  # is what makes it the control for the crosswalk half of the migration.
   cell_polity <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~polity_frac, ~cell_area_ha,
-    0.25, 40.25, 1L, 0.25, 100,
-    0.25, 40.25, 2L, 0.75, 100
+    ~lon, ~lat,  ~polity_code,    ~polity_frac, ~cell_area_ha,
+    0.25, 40.25, "AAA-1900-2025", 0.25,         100,
+    0.25, 40.25, "BBB-1900-2025", 0.75,         100
   )
 
   out <- whep::read_luh2_landuse(
@@ -367,7 +363,7 @@ test_that("build_cell_polity-shaped fractions split LUH2 border cells", {
     area_basis = "luh2_fraction",
     data = list(states = states, country_grid = cell_polity)
   ) |>
-    dplyr::arrange(.data$area_code)
+    dplyr::arrange(.data$polity_code)
   physical_area <- whep:::.cell_area_ha_lat(40.25)
 
   testthat::expect_equal(
@@ -388,7 +384,7 @@ test_that("1750 is retrievable when the source covers it", {
   testthat::expect_true(nrow(out) > 0L)
 })
 
-test_that("polity resolution sums area_ha to (area_code, year, land_use)", {
+test_that("polity resolution sums area_ha to (polity_code, year, land_use)", {
   testthat::skip_if_not_installed("pointblank")
   raw <- .luh2_raw_fixture()
   out <- whep::read_luh2_landuse(
@@ -397,10 +393,13 @@ test_that("polity resolution sums area_ha to (area_code, year, land_use)", {
   )
   pointblank::expect_col_exists(
     out,
-    c("area_code", "year", "land_use", "area_ha")
+    c("polity_code", "year", "land_use", "area_ha")
   )
-  testthat::expect_false(any(c("lon", "lat") %in% names(out)))
-  testthat::expect_setequal(unique(out$area_code), c(203L, 79L))
+  testthat::expect_false(any(c("lon", "lat", "area_code") %in% names(out)))
+  testthat::expect_setequal(
+    unique(out$polity_code),
+    c("ESP-1800-2025", "DEU-1990-2025")
+  )
 })
 
 test_that(".luh2_nc_years defaults to calendar years 850..end, not indices", {
@@ -776,7 +775,7 @@ test_that("read_luh2_landuse carries the vintage through to its output", {
       tibble::tibble(
         lon = -179.75,
         lat = 89.75,
-        area_code = 1L,
+        polity_code = "ESP-1800-2025",
         cell_area_frac = 1,
         cell_area_ha = whep:::.cell_area_ha_lat(89.75),
         land_area_ha = 1000
@@ -843,28 +842,15 @@ test_that("real Zenodo cache smoke test (skipped when not populated)", {
 # itself stays covered instead of the whole block skipping. Which basis ran is
 # printed, never left implicit.
 .luh2_test_read_args <- function() {
-  support <- try(whep:::.carbon_cell_support(), silent = TRUE)
+  support <- try(
+    whep:::.carbon_cell_support(geographic_key = "polity"),
+    silent = TRUE
+  )
   if (!inherits(support, "try-error")) {
     cat("[real-states read on the polycell support]\n")
     return(list(basis = "polycell_land", grid = support))
   }
-  cat(
-    "[no polycell support: real-states read on the centroid grid,",
-    "area_basis = 'luh2_fraction', cell_area_frac DECLARED = 1]\n"
-  )
-  # C8/S-A5: `.normalize_country_grid()` no longer defaults a missing share to
-  # 1, so the centroid pin (`lon`, `lat`, `area_code` only) is refused. The
-  # whole-cell convention it implies is DECLARED here instead of inferred
-  # inside the normaliser -- same values, but the fallback can no longer be
-  # mistaken for a polity-resolved split. It is a smoke check on the reader,
-  # not a production path; the production path has no fallback (AM-38).
-  list(
-    basis = "luh2_fraction",
-    grid = dplyr::mutate(
-      whep::whep_read_file("spatialize-country-grid"),
-      cell_area_frac = 1
-    )
-  )
+  testthat::skip("polycell support unavailable")
 }
 
 test_that("the real states.nc reads at 0.5 deg with plausible year-2000 land use", {
@@ -907,7 +893,7 @@ test_that("the real states.nc reads at 0.5 deg with plausible year-2000 land use
   # The grouping was equivalent while the centroid grid gave every cell exactly
   # one row, which is why it survived until the polycell basis first ran.
   totals <- out |>
-    dplyr::summarise(tot = sum(fraction), .by = c(lon, lat, area_code))
+    dplyr::summarise(tot = sum(fraction), .by = c(lon, lat, polity_code))
   testthat::expect_true(all(totals$tot < 1.02))
   # a fully-inland central-Europe cell tiles to ~1, whichever polity holds it
   ce_tot <- totals |>
@@ -1051,81 +1037,19 @@ test_that("a year inside the record resolves without warning", {
 
 # ---- Policy 11: pure polity_code-only execution and numerical parity --------
 
-test_that("read_luh2_landuse runs on pure polity_code with exact parity", {
+test_that("read_luh2_landuse refuses area_code-only support without polity_code", {
   raw <- .luh2_raw_fixture()
-  cg_legacy <- .luh2_country_grid_fixture()
-  cg_polity <- cg_legacy |>
-    dplyr::mutate(
-      polity_code = dplyr::if_else(
-        area_code == 203L,
-        "ESP-1800-2025",
-        "DEU-1990-2025"
-      )
-    ) |>
-    dplyr::select(-area_code)
-
-  for (basis in c("polycell_land", "luh2_fraction")) {
-    for (res in c("grid", "polity")) {
-      out_legacy <- whep::read_luh2_landuse(
-        resolution = res,
-        area_basis = basis,
-        data = list(states = raw, country_grid = cg_legacy)
-      )
-      out_polity <- whep::read_luh2_landuse(
-        resolution = res,
-        area_basis = basis,
-        data = list(states = raw, country_grid = cg_polity)
-      )
-
-      testthat::expect_false("area_code" %in% names(out_polity))
-      testthat::expect_true("polity_code" %in% names(out_polity))
-      testthat::expect_true("reporting_polity_code" %in% names(out_polity))
-      testthat::expect_equal(
-        out_polity$reporting_polity_code,
-        out_polity$polity_code
-      )
-
-      cmp_legacy <- out_legacy |>
-        dplyr::mutate(
-          polity_code = dplyr::if_else(
-            area_code == 203L,
-            "ESP-1800-2025",
-            "DEU-1990-2025"
-          )
-        ) |>
-        dplyr::arrange(dplyr::pick(dplyr::any_of(c(
-          "lon",
-          "lat",
-          "polity_code",
-          "year",
-          "land_use"
-        ))))
-      cmp_polity <- out_polity |>
-        dplyr::arrange(dplyr::pick(dplyr::any_of(c(
-          "lon",
-          "lat",
-          "polity_code",
-          "year",
-          "land_use"
-        ))))
-      testthat::expect_equal(
-        cmp_polity$area_ha,
-        cmp_legacy$area_ha,
-        tolerance = 1e-12
-      )
-      testthat::expect_equal(
-        cmp_polity$method_land_area,
-        cmp_legacy$method_land_area
-      )
-      if (res == "grid") {
-        testthat::expect_equal(
-          cmp_polity$fraction,
-          cmp_legacy$fraction,
-          tolerance = 1e-12
-        )
-      }
-    }
-  }
+  cg_legacy <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~cell_area_frac, ~cell_area_ha, ~land_area_ha,
+    -3.25, 40.25, 203L,       1,               whep:::.cell_area_ha_lat(40.25), 200000
+  )
+  testthat::expect_error(
+    whep::read_luh2_landuse(
+      resolution = "grid",
+      data = list(states = raw, country_grid = cg_legacy)
+    ),
+    "polity_code"
+  )
 })
 
 test_that("read_luh2_landuse promotes reporting_polity_code and enforces polity invariants", {

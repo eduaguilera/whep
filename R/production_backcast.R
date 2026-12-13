@@ -66,13 +66,14 @@
   federation_land = "none"
 ) {
   dt <- data.table::as.data.table(pop_raw)
-  req <- c("Year", "area_code", "pop")
+  legacy_col <- .prod_legacy_geo_col()
+  req <- c("Year", legacy_col, "pop")
   if (!all(req %in% names(dt))) {
     return(NULL)
   }
   has_gdppc <- "GDPpc" %in% names(dt)
   yr_vec <- as.integer(dt[["Year"]])
-  iso_vec <- as.character(dt[["area_code"]])
+  iso_vec <- as.character(dt[[legacy_col]])
   pop_vec <- as.numeric(dt[["pop"]])
   gdp_vec <- if (has_gdppc) {
     as.numeric(dt[["GDPpc"]])
@@ -101,33 +102,42 @@
   direct_out <- .aggregate_pop_by_bridge(dt_iso, direct_bridge)
 
   # Policy 10: prefer native BLX/CSK/SUN/YUG rows present in `gdp-population`;
-  # fall back to successor-union aggregation only for (year, area_code) pairs
+  # fall back to successor-union aggregation only for (year, polity_code) pairs
   # lacking a native row.
   fed_out <- NULL
-  if (
-    identical(federation_land, "successor_union") &&
-      !is.null(land_areas) &&
-      all(c("iso3c", "area_code") %in% names(land_areas))
-  ) {
+  has_land_geo <- !is.null(land_areas) &&
+    "iso3c" %in% names(land_areas) &&
+    ("polity_code" %in% names(land_areas) || legacy_col %in% names(land_areas))
+  if (identical(federation_land, "successor_union") && has_land_geo) {
     fed <- .federation_land_bridge(data.table::as.data.table(land_areas))
     if (nrow(fed) > 0L) {
       n_fed <- nrow(fed)
+      fed_yr <- rep(years, each = n_fed)
+      fed_base_pol <- rep(
+        as.character(fed[["polity_code"]]),
+        times = length(years)
+      )
+      fed_yr_pol <- .prod_resolve_polity_vec(
+        rep(as.integer(fed[[legacy_col]]), times = length(years)),
+        fed_yr,
+        fallback_retired = TRUE
+      )
       fed_bridge <- data.table::data.table(
         iso3c = rep(as.character(fed[["iso3c"]]), times = length(years)),
-        year = rep(years, each = n_fed),
-        area_code = rep(as.integer(fed[["area_code"]]), times = length(years))
+        year = fed_yr,
+        polity_code = data.table::fcoalesce(fed_yr_pol, fed_base_pol)
       )
-      fed_bridge <- unique(fed_bridge)
+      fed_bridge <- unique(fed_bridge[!is.na(polity_code)])
       fed_out <- .aggregate_pop_by_bridge(dt_iso, fed_bridge)
       if (!is.null(fed_out) && !is.null(direct_out) && nrow(direct_out) > 0L) {
         direct_keys <- paste(
           direct_out[["year"]],
-          direct_out[["area_code"]],
+          direct_out[["polity_code"]],
           sep = "\x1f"
         )
         fed_keys <- paste(
           fed_out[["year"]],
-          fed_out[["area_code"]],
+          fed_out[["polity_code"]],
           sep = "\x1f"
         )
         fed_out <- fed_out[!(fed_keys %in% direct_keys)]
@@ -142,19 +152,24 @@
     return(NULL)
   }
   out <- data.table::rbindlist(parts, use.names = TRUE)
+  out <- .prod_attach_legacy_col(out)
   out[]
 }
 
 .backcast_direct_bridge <- function(years, land_areas = NULL) {
   parts <- list()
+  legacy_col <- .prod_legacy_geo_col()
   if (
     !is.null(land_areas) &&
-      all(c("iso3c", "area_code") %in% names(land_areas))
+      "iso3c" %in% names(land_areas) &&
+      ("polity_code" %in%
+        names(land_areas) ||
+        legacy_col %in% names(land_areas))
   ) {
-    la <- data.table::as.data.table(land_areas)
+    la <- .prod_ensure_polity(data.table::as.data.table(land_areas))
     iso <- as.character(la[["iso3c"]])
-    ac <- as.integer(la[["area_code"]])
-    ok <- !is.na(iso) & nzchar(iso) & !is.na(ac)
+    pc <- as.character(la[["polity_code"]])
+    ok <- !is.na(iso) & nzchar(iso) & !is.na(pc) & nzchar(pc)
     if (any(ok)) {
       if ("year" %in% names(la)) {
         la_yr <- as.integer(la[["year"]])
@@ -163,36 +178,36 @@
           parts[[length(parts) + 1L]] <- unique(data.table::data.table(
             iso3c = iso[ok],
             year = la_yr[ok],
-            area_code = ac[ok]
+            polity_code = pc[ok]
           ))
         }
       } else {
         pairs <- unique(data.table::data.table(
           iso3c = iso[ok],
-          area_code = ac[ok]
+          polity_code = pc[ok]
         ))
         parts[[length(parts) + 1L]] <- data.table::data.table(
           iso3c = rep(pairs[["iso3c"]], times = length(years)),
           year = rep(years, each = nrow(pairs)),
-          area_code = rep(pairs[["area_code"]], times = length(years))
+          polity_code = rep(pairs[["polity_code"]], times = length(years))
         )
       }
     }
   }
 
-  # Policy 11 / #1718: year-aware ISO3 -> area_code bridge from
+  # Policy 11 / #1718: year-aware ISO3 -> polity_code bridge from
   # `whep::polity_area_crosswalk`.
-  cw_bridge <- data.table::as.data.table(.iso3_year_area_bridge(
+  cw_bridge <- .iso3_year_polity_bridge(
     years = years,
-    code_col = "polity_area_code",
     include_unmapped = TRUE,
     collapse_pre_split = TRUE
-  ))
+  )
+  cw_bridge <- cw_bridge[!is.na(polity_code)]
   if (nrow(cw_bridge) > 0L) {
     cw_bridge <- unique(data.table::data.table(
       iso3c = as.character(cw_bridge[["iso3c"]]),
       year = as.integer(cw_bridge[["year"]]),
-      area_code = as.integer(cw_bridge[["area_code"]])
+      polity_code = as.character(cw_bridge[["polity_code"]])
     ))
     if (length(parts) > 0L) {
       covered <- paste(
@@ -212,7 +227,7 @@
     return(data.table::data.table(
       iso3c = character(0),
       year = integer(0),
-      area_code = integer(0)
+      polity_code = character(0)
     ))
   }
   unique(data.table::rbindlist(parts, use.names = TRUE))
@@ -255,7 +270,7 @@
       ..gdp_num = sum(.SD[["..gdp_num"]], na.rm = TRUE),
       ..gdp_den = sum(.SD[["..gdp_den"]], na.rm = TRUE)
     ),
-    by = c("year", "area_code")
+    by = c("year", "polity_code")
   ]
   pop_sum <- out[["pop"]]
   pop_sum[pop_sum <= 0] <- NA_real_
@@ -265,7 +280,7 @@
 
   data.table::data.table(
     year = as.integer(out[["year"]]),
-    area_code = as.integer(out[["area_code"]]),
+    polity_code = as.character(out[["polity_code"]]),
     pop = pop_sum,
     gdppc = gdp_w
   )
@@ -290,7 +305,7 @@
   if (!("fao_flag" %in% names(df))) {
     return(NULL)
   }
-  dt <- data.table::as.data.table(df)
+  dt <- .prod_ensure_polity(data.table::as.data.table(df))
   flg <- as.character(dt[["fao_flag"]])
   unt <- as.character(dt[["unit"]])
   keep <- (unt %in% c("tonnes", "t")) & !is.na(flg) & nzchar(flg)
@@ -299,7 +314,7 @@
   }
   sub <- data.table::data.table(
     year = as.integer(dt[["year"]][keep]),
-    area_code = as.integer(dt[["area_code"]][keep]),
+    polity_code = as.character(dt[["polity_code"]][keep]),
     item_prod_code = dt[["item_prod_code"]][keep],
     fao_flag = flg[keep]
   )
@@ -311,7 +326,7 @@
         NA_character_
       }
     ),
-    by = c("year", "area_code", "item_prod_code")
+    by = c("year", "polity_code", "item_prod_code")
   ]
   out[!is.na(out[["fao_flag"]])]
 }
@@ -423,11 +438,20 @@
   df,
   land_wide,
   pop_wide = NULL,
-  join_keys = c("year", "area"),
+  join_keys = c("year", "polity_code"),
   land_label = "LUH2"
 ) {
+  ctx <- .prod_enter_polity(df, drop_legacy = TRUE)
+  legacy_col <- .prod_legacy_geo_col()
+  if (legacy_col %in% join_keys) {
+    join_keys[join_keys == legacy_col] <- "polity_code"
+  }
+  if ("polity_code" %in% join_keys) {
+    land_wide <- .prod_enter_polity(land_wide, drop_legacy = TRUE)$dt
+  }
+
   id_cols <- c(
-    "area_code",
+    "polity_code",
     "item_prod",
     "item_prod_code",
     "item_cbs",
@@ -440,18 +464,19 @@
   livestock_units <- c("t_head", "t_LU")
   fill_cols <- setdiff(id_cols, c("live_anim", "live_anim_code"))
 
-  pre_years <- df |>
+  df_pol <- tibble::as_tibble(ctx$dt)
+  pre_years <- df_pol |>
     dplyr::filter(.data$year < 1962) |>
     dplyr::pull(.data$year) |>
     unique() |>
     sort()
 
   anchor_end <- 1975L
-  base_rows <- df |>
+  base_rows <- df_pol |>
     dplyr::filter(
       .data$year <= anchor_end,
       !is.na(.data$area),
-      !is.na(.data$area_code),
+      !is.na(.data$polity_code),
       !is.na(.data$item_prod),
       !is.na(.data$item_prod_code),
       !is.na(.data$unit)
@@ -465,11 +490,11 @@
     )
 
   if (nrow(pre_base) == 0L || length(pre_years) == 0L) {
-    out <- df
+    out <- df_pol
     if (!rlang::has_name(out, ".backcast_sd_log")) {
       out$.backcast_sd_log <- NA_real_
     }
-    return(out)
+    return(.prod_exit_polity(out, ctx, keep_polity = TRUE))
   }
 
   pre <- .complete_year_nesting_dt(
@@ -519,27 +544,25 @@
     livestock_units
   )
 
-  if (!is.null(pop_wide) && "area_code" %in% join_keys) {
-    pw <- data.table::as.data.table(pop_wide)
-    data.table::set(
-      panel,
-      j = "area_code_int",
-      value = as.integer(panel[["area_code"]])
-    )
+  if (!is.null(pop_wide) && "polity_code" %in% join_keys) {
+    pw <- .prod_ensure_polity(data.table::as.data.table(pop_wide))
     pw_join <- data.table::data.table(
       year = as.integer(pw[["year"]]),
-      area_code_int = as.integer(pw[["area_code"]]),
+      polity_code = as.character(pw[["polity_code"]]),
       pop = as.numeric(pw[["pop"]]),
       gdppc = as.numeric(pw[["gdppc"]])
+    )
+    pw_join <- unique(
+      pw_join[!is.na(polity_code)],
+      by = c("year", "polity_code")
     )
     panel <- merge(
       panel,
       pw_join,
-      by = c("year", "area_code_int"),
+      by = c("year", "polity_code"),
       all.x = TRUE,
       sort = FALSE
     )
-    data.table::set(panel, j = "area_code_int", value = NULL)
   } else {
     data.table::set(panel, j = "pop", value = NA_real_)
     data.table::set(panel, j = "gdppc", value = NA_real_)
@@ -722,10 +745,11 @@
     data.table::set(pre_out, j = drop_cols, value = NULL)
   }
 
-  post <- data.table::as.data.table(df |> dplyr::filter(.data$year > 1961))
+  post <- data.table::as.data.table(df_pol |> dplyr::filter(.data$year > 1961))
   data.table::set(post, j = ".backcast_sd_log", value = NA_real_)
 
-  dplyr::bind_rows(tibble::as_tibble(pre_out), tibble::as_tibble(post))
+  out <- dplyr::bind_rows(tibble::as_tibble(pre_out), tibble::as_tibble(post))
+  .prod_exit_polity(out, ctx, keep_polity = TRUE)
 }
 
 .assign_ssm_backcast_proxies <- function(
@@ -857,10 +881,9 @@
   pop_wide = NULL,
   flag_lookup = NULL
 ) {
-  if (!data.table::is.data.table(wide)) {
-    data.table::setDT(wide)
-  }
-  by_cols <- c("area_code", "item_prod_code")
+  ctx <- .prod_enter_polity(wide, drop_legacy = FALSE)
+  wide <- ctx$dt
+  by_cols <- c("polity_code", "item_prod_code")
 
   data.table::set(wide, j = ".sd_log_t_ha", value = NA_real_)
   w_key <- .bc_composite_key(wide, by_cols)
@@ -870,22 +893,26 @@
     wide[["ha"]] > 0
   need_keys <- unique(w_key[need_mask])
   if (length(need_keys) == 0L) {
-    return(wide)
+    return(.prod_exit_polity(wide, ctx, keep_polity = ctx$had_polity))
   }
 
   sub <- wide[(w_key %in% need_keys) & wide[["year"]] <= 1975L]
 
   if (!is.null(pop_wide)) {
-    pw <- data.table::as.data.table(pop_wide)
+    pw <- .prod_ensure_polity(data.table::as.data.table(pop_wide))
     pw_join <- data.table::data.table(
       year = as.integer(pw[["year"]]),
-      area_code = as.integer(pw[["area_code"]]),
+      polity_code = as.character(pw[["polity_code"]]),
       ..pop_y = as.numeric(pw[["pop"]])
+    )
+    pw_join <- unique(
+      pw_join[!is.na(polity_code)],
+      by = c("year", "polity_code")
     )
     sub <- merge(
       sub,
       pw_join,
-      by = c("year", "area_code"),
+      by = c("year", "polity_code"),
       all.x = TRUE,
       sort = FALSE
     )
@@ -932,7 +959,7 @@
       ..y_proxy = mean(.SD[["..y_proxy"]], na.rm = TRUE),
       ..y_beta = .SD[["..y_beta"]][1L]
     ),
-    by = c("area_code", "item_prod_code", "year")
+    by = c("polity_code", "item_prod_code", "year")
   ]
   tha_v <- sub_agg[["t_ha"]]
   tha_v[is.nan(tha_v)] <- NA_real_
@@ -942,22 +969,27 @@
   data.table::set(sub_agg, j = "..y_proxy", value = yp_v)
 
   flag_nm <- NULL
-  if (
-    !is.null(flag_lookup) &&
-      nrow(flag_lookup) > 0L &&
+  if (!is.null(flag_lookup) && nrow(flag_lookup) > 0L) {
+    fl_dt <- .prod_ensure_polity(data.table::as.data.table(flag_lookup))
+    if (
       all(
-        c("year", "area_code", "item_prod_code", "fao_flag") %in%
-          names(flag_lookup)
+        c("year", "polity_code", "item_prod_code", "fao_flag") %in%
+          names(fl_dt)
       )
-  ) {
-    sub_agg <- merge(
-      sub_agg,
-      flag_lookup,
-      by = c("year", "area_code", "item_prod_code"),
-      all.x = TRUE,
-      sort = FALSE
-    )
-    flag_nm <- "fao_flag"
+    ) {
+      fl_dt <- fl_dt[,
+        c("year", "polity_code", "item_prod_code", "fao_flag"),
+        with = FALSE
+      ]
+      sub_agg <- merge(
+        sub_agg,
+        fl_dt,
+        by = c("year", "polity_code", "item_prod_code"),
+        all.x = TRUE,
+        sort = FALSE
+      )
+      flag_nm <- "fao_flag"
+    }
   }
 
   data.table::set(
@@ -994,7 +1026,7 @@
   imp_dt <- imp_dt[ok_imp]
 
   if (nrow(imp_dt) > 0L) {
-    join_cols <- c("area_code", "item_prod_code", "year")
+    join_cols <- c("polity_code", "item_prod_code", "year")
     w_jkey <- .bc_composite_key(wide, join_cols)
     i_jkey <- .bc_composite_key(imp_dt, join_cols)
     idx <- match(w_jkey, i_jkey)
@@ -1008,12 +1040,12 @@
       data.table::set(wide, j = ".sd_log_t_ha", value = s_vec)
     }
   }
-  wide
+  .prod_exit_polity(wide, ctx, keep_polity = ctx$had_polity)
 }
 
 .production_uncertainty_lookup <- function(prod_long, wide_with_y_sd = NULL) {
   by_cols <- .production_flag_key()
-  dt <- data.table::as.data.table(prod_long)
+  dt <- .prod_ensure_polity(data.table::as.data.table(prod_long))
   if (!(".backcast_sd_log" %in% names(dt))) {
     return(data.table::data.table())
   }
@@ -1032,7 +1064,7 @@
     return(base_sd)
   }
 
-  w <- data.table::as.data.table(wide_with_y_sd)
+  w <- .prod_ensure_polity(data.table::as.data.table(wide_with_y_sd))
   y_sd_v <- w[[".sd_log_t_ha"]]
   w_y <- w[is.finite(y_sd_v) & y_sd_v >= 0]
   key_meta <- setdiff(by_cols, "unit")
@@ -1043,11 +1075,11 @@
   ha_sub <- base_sd[base_sd[["unit"]] == "ha"]
   ha_sd <- ha_sub[,
     list(.sd_ha = mean(.SD[[".sd_log"]], na.rm = TRUE)),
-    by = c("year", "area_code", "item_prod_code")
+    by = c("year", "polity_code", "item_prod_code")
   ]
   y_sd_key <- y_rows[,
     list(.sd_y = mean(.SD[[".sd_log"]], na.rm = TRUE)),
-    by = c("year", "area_code", "item_prod_code")
+    by = c("year", "polity_code", "item_prod_code")
   ]
 
   w_t <- w[
@@ -1058,14 +1090,14 @@
   prop_dt <- merge(
     w_t,
     ha_sd,
-    by = c("year", "area_code", "item_prod_code"),
+    by = c("year", "polity_code", "item_prod_code"),
     all.x = TRUE,
     sort = FALSE
   )
   prop_dt <- merge(
     prop_dt,
     y_sd_key,
-    by = c("year", "area_code", "item_prod_code"),
+    by = c("year", "polity_code", "item_prod_code"),
     all.x = TRUE,
     sort = FALSE
   )
@@ -1082,7 +1114,10 @@
   data.table::set(t_rows, j = ".sd_log", value = sd_t_v[ok_t])
 
   all_sd <- data.table::rbindlist(
-    list(base_sd[base_sd[["unit"]] != "t_ha"], y_rows),
+    list(
+      base_sd[!(base_sd[["unit"]] == "t_ha" & base_sd[["year"]] < 1961L)],
+      y_rows
+    ),
     use.names = TRUE,
     fill = TRUE
   )
@@ -1101,22 +1136,24 @@
 }
 
 .attach_production_uncertainty <- function(df, unc_lookup) {
-  dt <- data.table::as.data.table(df)
+  ctx <- .prod_enter_polity(df, drop_legacy = FALSE)
+  dt <- ctx$dt
   data.table::set(dt, j = ".backcast_sd_log", value = NA_real_)
   if (is.null(unc_lookup) || nrow(unc_lookup) == 0L) {
-    return(dt)
+    return(.prod_exit_polity(dt, ctx, keep_polity = ctx$had_polity))
   }
+  ul <- .prod_ensure_polity(data.table::as.data.table(unc_lookup))
   join_cols <- .production_flag_key()
   dt_key <- .bc_composite_key(dt, join_cols)
-  ul_key <- .bc_composite_key(unc_lookup, join_cols)
+  ul_key <- .bc_composite_key(ul, join_cols)
   idx <- match(dt_key, ul_key)
   hit <- !is.na(idx)
   if (any(hit)) {
     sd_vec <- dt[[".backcast_sd_log"]]
-    sd_vec[hit] <- unc_lookup[[".sd_log"]][idx[hit]]
+    sd_vec[hit] <- ul[[".sd_log"]][idx[hit]]
     data.table::set(dt, j = ".backcast_sd_log", value = sd_vec)
   }
-  dt
+  .prod_exit_polity(dt, ctx, keep_polity = ctx$had_polity)
 }
 
 .finalise_prod_uncertainty <- function(df, level = 0.90) {
@@ -1190,4 +1227,251 @@
   out$value_upper <- upper
   out$.backcast_sd_log <- NULL
   out
+}
+
+# Post-1961 state-space panel gapfilling (Policies 7 & 8) ---------------------
+#
+# Replaces post-1961 linear interpolation and flat carry-forward in fodder
+# area, livestock stocks, and country yields when the caller selects
+# `gapfill_method %in% c("ssm_peer", "ssm_proxy", "ssm_local")`.
+#
+# Observed values are never overwritten (`denoise_observed = FALSE`, Policy 8).
+# Regional peer groups come natively from `whep::polity_regions$region` keyed
+# on `polity_code` (Policy 3). Returns the input data.table updated in place
+# (or copied when `.copy = TRUE`) with `source_<value_col>` and optional
+# `.backcast_sd_log` uncertainty populated on imputed rows.
+.prod_gapfill_panel_dt <- function(
+  dt,
+  value_col,
+  by_cols,
+  item_col,
+  gapfill_method = c("ssm_peer", "ssm_proxy", "ssm_local"),
+  proxy_col = NULL
+) {
+  gapfill_method <- rlang::arg_match(gapfill_method)
+  src_col <- paste0("source_", value_col)
+  work <- data.table::copy(data.table::as.data.table(dt))
+  n <- nrow(work)
+  if (n == 0L) {
+    data.table::set(work, j = src_col, value = character(0L))
+    return(work)
+  }
+
+  orig_val <- as.numeric(work[[value_col]])
+  obs_mask <- !is.na(orig_val)
+  data.table::set(
+    work,
+    j = src_col,
+    value = ifelse(obs_mask, "Original", NA_character_)
+  )
+  if (!(".backcast_sd_log" %in% names(work))) {
+    data.table::set(work, j = ".backcast_sd_log", value = NA_real_)
+  }
+  if (all(obs_mask) || !any(is.finite(orig_val) & orig_val > 0)) {
+    return(work)
+  }
+
+  pr <- whep::polity_regions
+  pol_vec <- as.character(work[["polity_code"]])
+  reg_vec <- as.character(pr[["region"]][match(pol_vec, pr[["polity_code"]])])
+  reg_vec[is.na(reg_vec) | !nzchar(reg_vec)] <- "Other"
+  data.table::set(work, j = "..gf_region", value = reg_vec)
+  data.table::set(work, j = "..gf_row_id", value = seq_len(n))
+
+  use_proxy <- identical(gapfill_method, "ssm_proxy") &&
+    !is.null(proxy_col) &&
+    proxy_col %in% names(work) &&
+    any(
+      is.finite(as.numeric(work[[proxy_col]])) &
+        as.numeric(work[[proxy_col]]) > 0
+    )
+
+  eff_method <- if (identical(gapfill_method, "ssm_proxy") && !use_proxy) {
+    "ssm_peer"
+  } else {
+    gapfill_method
+  }
+  peer_cols <- unique(c("..gf_region", item_col))
+  opts <- list(denoise_observed = FALSE)
+  if (identical(eff_method, "ssm_peer")) {
+    opts$peer_by <- peer_cols
+  } else if (identical(eff_method, "ssm_proxy")) {
+    opts$proxy_col <- proxy_col
+    opts$proxy_beta <- "eb"
+    opts$peer_by <- peer_cols
+  }
+
+  # Only pass rows with finite year and non-NA polity_code belonging to series
+  # that have at least one positive anchor and at least one missing value.
+  yr_num <- suppressWarnings(as.numeric(work[["year"]]))
+  valid_row <- is.finite(yr_num) & !is.na(work[["polity_code"]])
+  skey <- .bc_composite_key(work, by_cols)
+  has_pos <- unique(skey[valid_row & is.finite(orig_val) & orig_val > 0])
+  has_na <- unique(skey[valid_row & !obs_mask])
+  elig_keys <- intersect(has_pos, has_na)
+  if (length(elig_keys) == 0L) {
+    data.table::set(work, j = c("..gf_region", "..gf_row_id"), value = NULL)
+    return(work)
+  }
+
+  if (identical(eff_method, "ssm_local")) {
+    elig_idx <- which(valid_row & skey %in% elig_keys)
+  } else {
+    # Include complete peer series in the same `(region, item)` peer group so
+    # `ssm_peer` and `ssm_proxy` learn the full regional trajectory from peers
+    # that have no gaps of their own (Policy 8 still keeps their values fixed).
+    pkey <- .bc_composite_key(work, peer_cols)
+    elig_pgroups <- unique(pkey[valid_row & skey %in% elig_keys])
+    elig_idx <- which(valid_row & skey %in% has_pos & pkey %in% elig_pgroups)
+  }
+  sub_cols <- unique(c(
+    "..gf_row_id",
+    "year",
+    by_cols,
+    peer_cols,
+    value_col,
+    if (use_proxy) proxy_col else character(0L)
+  ))
+  sub_dt <- work[elig_idx, sub_cols, with = FALSE]
+  data.table::set(sub_dt, j = "year", value = yr_num[elig_idx])
+  val_sym <- rlang::sym(value_col)
+  imp <- rlang::eval_tidy(rlang::expr(impute_whep_panel(
+    sub_dt,
+    value_col = !!val_sym,
+    time_col = year,
+    .by = by_cols,
+    method = eff_method,
+    options = opts
+  )))
+  imp_dt <- data.table::as.data.table(imp)
+  row_ids <- as.integer(imp_dt[["..gf_row_id"]])
+  imp_val <- as.numeric(imp_dt[[value_col]])
+  imp_sd <- as.numeric(imp_dt[["sd_log"]])
+
+  fill_hit <- !obs_mask[row_ids] & is.finite(imp_val) & imp_val >= 0
+  if (any(fill_hit)) {
+    target_rows <- row_ids[fill_hit]
+    new_vals <- orig_val
+    new_vals[target_rows] <- imp_val[fill_hit]
+    data.table::set(work, j = value_col, value = new_vals)
+
+    src_label <- paste0("SSM_", sub("^ssm_", "", eff_method))
+    new_src <- work[[src_col]]
+    new_src[target_rows] <- src_label
+    data.table::set(work, j = src_col, value = new_src)
+
+    sd_out <- as.numeric(work[[".backcast_sd_log"]])
+    sd_out[target_rows] <- dplyr::coalesce(
+      imp_sd[fill_hit],
+      sd_out[target_rows]
+    )
+    data.table::set(work, j = ".backcast_sd_log", value = sd_out)
+  }
+
+  data.table::set(work, j = c("..gf_region", "..gf_row_id"), value = NULL)
+  work
+}
+
+# Collect post-1961 state-space `sd_log` from fodder/livestock (`primary_raw`)
+# and yield (`yield_all`) stages and attach it onto `prod_long` before
+# `.production_uncertainty_lookup()` runs. Never overwrites pre-existing
+# `.backcast_sd_log` or attaches imputed uncertainty onto observed rows.
+.merge_post1961_uncertainty <- function(prod_long, primary_raw, yield_all) {
+  ctx <- .prod_enter_polity(prod_long, drop_legacy = FALSE)
+  dt <- ctx$dt
+  if (!(".backcast_sd_log" %in% names(dt))) {
+    data.table::set(dt, j = ".backcast_sd_log", value = NA_real_)
+  }
+  pieces <- list()
+
+  if (!is.null(primary_raw) && ".backcast_sd_log" %in% names(primary_raw)) {
+    pr <- .prod_ensure_polity(data.table::as.data.table(primary_raw))
+    sd_p <- as.numeric(pr[[".backcast_sd_log"]])
+    ok_p <- is.finite(sd_p) & sd_p >= 0
+    if (any(ok_p)) {
+      sub_p <- pr[
+        ok_p,
+        c("year", "polity_code", "item_prod_code", "unit", ".backcast_sd_log"),
+        with = FALSE
+      ]
+      u_p <- as.character(sub_p[["unit"]])
+      u_p[u_p == "t"] <- "tonnes"
+      data.table::set(sub_p, j = "unit", value = u_p)
+      data.table::set(
+        sub_p,
+        j = ".sd_log",
+        value = as.numeric(sub_p[[".backcast_sd_log"]])
+      )
+      data.table::set(sub_p, j = ".backcast_sd_log", value = NULL)
+      pieces[[length(pieces) + 1L]] <- sub_p
+    }
+  }
+
+  if (!is.null(yield_all) && ".backcast_sd_log" %in% names(yield_all)) {
+    ya <- .prod_ensure_polity(data.table::as.data.table(yield_all))
+    sd_y <- as.numeric(ya[[".backcast_sd_log"]])
+    ok_y <- is.finite(sd_y) & sd_y >= 0
+    if (any(ok_y)) {
+      ya_ok <- ya[ok_y]
+      key_y <- c("year", "polity_code", "item_prod_code")
+      y_dt <- ya_ok[, c(key_y, "unit"), with = FALSE]
+      data.table::set(y_dt, j = "unit", value = as.character(y_dt[["unit"]]))
+      data.table::set(
+        y_dt,
+        j = ".sd_log",
+        value = as.numeric(ya_ok[[".backcast_sd_log"]])
+      )
+      pieces[[length(pieces) + 1L]] <- y_dt
+
+      imp_t <- is.na(ya_ok[["t"]]) & !is.na(ya_ok[["fu"]])
+      if (any(imp_t)) {
+        t_dt <- ya_ok[imp_t, key_y, with = FALSE]
+        data.table::set(t_dt, j = "unit", value = "tonnes")
+        data.table::set(
+          t_dt,
+          j = ".sd_log",
+          value = as.numeric(ya_ok[[".backcast_sd_log"]][imp_t])
+        )
+        pieces[[length(pieces) + 1L]] <- t_dt
+      }
+
+      imp_ha <- as.character(ya_ok[["unit"]]) == "t_ha" &
+        is.na(ya_ok[["fu"]]) &
+        !is.na(ya_ok[["t"]])
+      if (any(imp_ha)) {
+        h_dt <- ya_ok[imp_ha, key_y, with = FALSE]
+        data.table::set(h_dt, j = "unit", value = "ha")
+        data.table::set(
+          h_dt,
+          j = ".sd_log",
+          value = as.numeric(ya_ok[[".backcast_sd_log"]][imp_ha])
+        )
+        pieces[[length(pieces) + 1L]] <- h_dt
+      }
+    }
+  }
+
+  if (length(pieces) == 0L) {
+    return(.prod_exit_polity(dt, ctx, keep_polity = ctx$had_polity))
+  }
+  key_cols <- c("year", "polity_code", "item_prod_code", "unit")
+  lut <- data.table::rbindlist(pieces, use.names = TRUE, fill = TRUE)
+  lut <- lut[,
+    list(.sd_log = mean(.SD[[".sd_log"]], na.rm = TRUE)),
+    by = key_cols
+  ]
+  dt_key <- .bc_composite_key(dt, key_cols)
+  lut_key <- .bc_composite_key(lut, key_cols)
+  idx <- match(dt_key, lut_key)
+  src <- as.character(dt[["source"]])
+  is_obs_only <- !is.na(src) &
+    src %in% c("FAOSTAT_prod", "EuropeAgriDB") &
+    !(as.character(dt[["unit"]]) %in% c("t_ha", "t_LU", "t_head"))
+  fill_row <- !is.na(idx) & is.na(dt[[".backcast_sd_log"]]) & !is_obs_only
+  if (any(fill_row)) {
+    sd_vec <- as.numeric(dt[[".backcast_sd_log"]])
+    sd_vec[fill_row] <- lut[[".sd_log"]][idx[fill_row]]
+    data.table::set(dt, j = ".backcast_sd_log", value = sd_vec)
+  }
+  .prod_exit_polity(dt, ctx, keep_polity = ctx$had_polity)
 }

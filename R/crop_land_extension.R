@@ -31,8 +31,8 @@
 #'
 #' @param gridded_crops Tibble of gridded crop harvested area, the crop-level
 #'   output of [build_gridded_landuse()] (built without CFT aggregation). Must
-#'   have columns `lon`, `lat`, `year`, `polity_code` (or Boundary-1
-#'   `area_code`), `item_prod_code`, `rainfed_ha`, `irrigated_ha`.
+#'   have columns `lon`, `lat`, `year`, `polity_code`, `item_prod_code`,
+#'   `rainfed_ha`, `irrigated_ha`.
 #' @param gridded_cropland Tibble of physical cropland per cell. Must have
 #'   columns `lon`, `lat`, `year`, `cropland_ha`.
 #' @param items_prod_full Crosswalk from production items to commodity-balance
@@ -54,10 +54,10 @@
 #'
 #' @examples
 #' gridded_crops <- tibble::tribble(
-#'   ~lon, ~lat, ~year, ~area_code, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
-#'   0.25, 50.25, 2000L, 1L, 15L, 600, 0,
-#'   0.25, 50.25, 2000L, 1L, 27L, 200, 0,
-#'   0.75, 50.25, 2000L, 1L, 15L, 400, 0
+#'   ~lon, ~lat, ~year, ~polity_code, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+#'   0.25, 50.25, 2000L, "ARM-1991-2025", 15L, 600, 0,
+#'   0.25, 50.25, 2000L, "ARM-1991-2025", 27L, 200, 0,
+#'   0.75, 50.25, 2000L, "ARM-1991-2025", 15L, 400, 0
 #' )
 #' gridded_cropland <- tibble::tribble(
 #'   ~lon, ~lat, ~year, ~cropland_ha,
@@ -102,13 +102,6 @@ build_crop_land_extension <- function(
   .aggregate_crop_land_to_cbs(physical, items_prod_full) |>
     dplyr::mutate(method_land = method) |>
     .attach_polity_label_meta()
-}
-
-.ext_key_col <- function(df) {
-  if (is.data.frame(df) && rlang::has_name(df, "area_code")) {
-    return("area_code")
-  }
-  "polity_code"
 }
 
 #' Get the per-crop physical cropland extension from spatialization inputs.
@@ -208,14 +201,14 @@ get_crop_land_extension <- function(
 #' @description
 #' Convert FAOSTAT harvested area into per-crop *physical* cropland using
 #' CROPGRIDS, then return a land extension keyed by
-#' `(year, area_code, item_cbs_code)` for the FABIO footprint model.
+#' `(year, polity_code, item_cbs_code)` for the footprint model.
 #'
 #' CROPGRIDS (Tang et al. 2024) reports, per crop and country, both **harvested**
 #' area and **crop (physical) area** for 2020. Their ratio is a genuinely
 #' per-crop multi-cropping correction — e.g. rice ~0.81 (heavily double-cropped),
 #' most other crops ~0.95-1.0 (single-cropped) — which a single country-level
 #' cropping-intensity factor, or a cell-level apportionment by harvested share,
-#' cannot reproduce. This function applies that per-(area, item) physical /
+#' cannot reproduce. This function applies that per-(polity, item) physical /
 #' harvested ratio to WHEP harvested area in each year:
 #' \eqn{physical = harvested \times (physical_{cg} / harvested_{cg})}.
 #'
@@ -228,16 +221,13 @@ get_crop_land_extension <- function(
 #' 1 (physical = harvested, no multi-cropping correction). The share of
 #' harvested area hitting this fallback is reported via a warning.
 #'
-#' @param harvested Tibble of harvested area with columns `year`, `area_code`,
+#' @param harvested Tibble of harvested area with columns `year`, `polity_code`,
 #'   `item_cbs_code`, `harvested_ha`. If `NULL`, built from
 #'   [get_primary_production()] (`unit == "ha"`).
-#' @param cropgrids Tibble of national crop areas with columns `area_code`,
-#'   `item_cbs_code`, `physical_ha`, `harvested_ha`, where `area_code` is a
-#'   `polity_area_code` (the basis `harvested` is keyed on). If `NULL`, the
-#'   remote pin selected by `source` is read via [whep_read_file()] and re-keyed
-#'   from its source-native raw FAOSTAT area codes to `polity_area_code`, so
-#'   areas that FABIO merges (Sudan and South Sudan into 206) get one combined
-#'   CROPGRIDS ratio instead of falling through to the global per-item ratio.
+#' @param cropgrids Tibble of national crop areas with columns `polity_code`
+#'   (or raw Boundary-1 FAOSTAT `area_code`), `item_cbs_code`, `physical_ha`,
+#'   `harvested_ha`. If `NULL`, the remote pin selected by `source` is read via
+#'   [whep_read_file()].
 #' @param source Which CROPGRIDS pin to read when `cropgrids` is `NULL`:
 #'   `"cropgrids"` (`cropgrids-land`: physical crop area, excludes fallow) or
 #'   `"cropgrids_fallow"` (`cropgrids-fallow-land`: physical area with rotational
@@ -254,21 +244,21 @@ get_crop_land_extension <- function(
 #'   ratio is unreliable; below this floor the crop falls through to the global
 #'   per-item ratio instead.
 #'
-#' @return A tibble with columns `year`, `area_code`, `item_cbs_code`,
+#' @return A tibble with columns `year`, `polity_code`, `item_cbs_code`,
 #'   `impact_u` (physical land area in hectares), and `method_land`.
 #'
 #' @export
 #'
 #' @examples
 #' harvested <- tibble::tribble(
-#'   ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
-#'   2000L, 33L, 2511L, 1000,
-#'   2000L, 33L, 2807L, 500
+#'   ~year, ~polity_code, ~item_cbs_code, ~harvested_ha,
+#'   2000L, "CAN-1949-2025", 2511L, 1000,
+#'   2000L, "CAN-1949-2025", 2807L, 500
 #' )
 #' cropgrids <- tibble::tribble(
-#'   ~area_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
-#'   33L, 2511L, 990, 1000,
-#'   33L, 2807L, 400, 500
+#'   ~polity_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
+#'   "CAN-1949-2025", 2511L, 990, 1000,
+#'   "CAN-1949-2025", 2807L, 400, 500
 #' )
 #' build_cropgrids_land_extension(harvested, cropgrids)
 build_cropgrids_land_extension <- function(
@@ -285,93 +275,13 @@ build_cropgrids_land_extension <- function(
   if (is.null(cropgrids)) {
     cropgrids <- .read_cropgrids_land(source)
   }
-  if (identical(.ext_key_col(harvested), "polity_code")) {
-    return(.build_cropgrids_polity(
-      harvested,
-      cropgrids,
-      source,
-      max_ratio,
-      min_cropgrids_ha
-    ))
-  }
-  .check_required_cols(
-    harvested,
-    c("year", "area_code", "item_cbs_code", "harvested_ha"),
-    "harvested"
-  )
-  .check_required_cols(
-    cropgrids,
-    c("area_code", "item_cbs_code", "physical_ha", "harvested_ha"),
-    "cropgrids"
-  )
-  # Keep the crop land extension crop-only even when `harvested` is supplied by
-  # a caller (grassland is the separate grass extension; see .grass_item_cbs()).
-  harvested <- harvested |>
-    dplyr::filter(!as.integer(.data$item_cbs_code) %in% .grass_item_cbs())
-
-  # Require a minimum CROPGRIDS harvested area before trusting the per-area
-  # ratio: a few-hectare rounding stub yields an unreliable physical/harvested
-  # ratio (and so a spurious cropping intensity), so such crops fall through to
-  # the global per-item ratio instead.
-  area_ratio <- cropgrids |>
-    dplyr::filter(.data$harvested_ha >= min_cropgrids_ha) |>
-    dplyr::transmute(
-      area_code = as.integer(.data$area_code),
-      item_cbs_code = as.integer(.data$item_cbs_code),
-      ratio = .data$physical_ha / .data$harvested_ha
-    )
-  global_ratio <- cropgrids |>
-    dplyr::summarise(
-      ratio_global = sum(.data$physical_ha, na.rm = TRUE) /
-        sum(.data$harvested_ha, na.rm = TRUE),
-      .by = item_cbs_code
-    ) |>
-    dplyr::mutate(item_cbs_code = as.integer(.data$item_cbs_code))
-
-  joined <- harvested |>
-    dplyr::mutate(
-      area_code = as.integer(.data$area_code),
-      item_cbs_code = as.integer(.data$item_cbs_code)
-    ) |>
-    dplyr::left_join(area_ratio, by = c("area_code", "item_cbs_code")) |>
-    dplyr::left_join(global_ratio, by = "item_cbs_code")
-  .warn_ratio_fallback(joined)
-
-  joined |>
-    dplyr::mutate(
-      # Cap the ratio: CROPGRIDS occasionally records a normal physical area
-      # against a near-zero harvested area for minor/aggregate crops, giving a
-      # spurious ratio in the hundreds. Physical area cannot realistically
-      # exceed harvested by more than the fallow share, so clamp to max_ratio.
-      ratio = pmin(
-        dplyr::coalesce(.data$ratio, .data$ratio_global, 1),
-        max_ratio
-      ),
-      impact_u = .data$harvested_ha * .data$ratio,
-      method_land = source
-    ) |>
-    dplyr::filter(.data$impact_u > 0) |>
-    dplyr::transmute(
-      year = as.integer(.data$year),
-      area_code = .data$area_code,
-      item_cbs_code = .data$item_cbs_code,
-      impact_u = .data$impact_u,
-      method_land = .data$method_land
-    )
-}
-
-.build_cropgrids_polity <- function(
-  harvested,
-  cropgrids,
-  source,
-  max_ratio,
-  min_cropgrids_ha
-) {
   .check_required_cols(
     harvested,
     c("year", "item_cbs_code", "harvested_ha"),
     "harvested"
   )
+  # Keep the crop land extension crop-only even when `harvested` is supplied by
+  # a caller (grassland is the separate grass extension; see .grass_item_cbs()).
   harvested <- .ensure_polity_key(harvested) |>
     dplyr::filter(!as.integer(.data$item_cbs_code) %in% .grass_item_cbs()) |>
     dplyr::mutate(
@@ -380,17 +290,28 @@ build_cropgrids_land_extension <- function(
       item_cbs_code = as.integer(.data$item_cbs_code)
     )
 
-  cg_is_polity <- identical(.ext_key_col(cropgrids), "polity_code")
-  if (cg_is_polity) {
+  cg_is_polity <- !is.data.frame(cropgrids) ||
+    rlang::has_name(cropgrids, "polity_code") ||
+    rlang::has_name(cropgrids, "reporting_polity_code") ||
+    !rlang::has_name(cropgrids, "area_code")
+  cg_key <- if (cg_is_polity) "polity_code" else "area_code"
+  if (
+    cg_is_polity &&
+      is.data.frame(cropgrids) &&
+      (rlang::has_name(cropgrids, "polity_code") ||
+        rlang::has_name(cropgrids, "reporting_polity_code"))
+  ) {
     cropgrids <- .ensure_polity_key(cropgrids, year_col = NULL)
   }
-  cg_key <- if (cg_is_polity) "polity_code" else "area_code"
   .check_required_cols(
     cropgrids,
     c(cg_key, "item_cbs_code", "physical_ha", "harvested_ha"),
     "cropgrids"
   )
 
+  # Require a minimum CROPGRIDS harvested area before trusting the per-polity
+  # ratio: a few-hectare rounding stub yields an unreliable physical/harvested
+  # ratio, so such crops fall through to the global per-item ratio instead.
   cg_ok <- dplyr::filter(cropgrids, .data$harvested_ha >= min_cropgrids_ha)
   cg_ratio <- cg_ok$physical_ha / cg_ok$harvested_ha
   cg_keys <- paste(
@@ -402,15 +323,9 @@ build_cropgrids_land_extension <- function(
   harv_lookup_key <- if (cg_is_polity) {
     paste(harvested$polity_code, harvested$item_cbs_code, sep = "\r")
   } else {
-    # Boundary-1 reporting-code match onto unfolded CROPGRIDS pins (never
-    # Boundary-2 FABIO bucketing, which would fold SDN/SSD -> 206 and RoW -> 999
-    # and miss unfolded pin rows).
+    # Boundary-1 reporting-code match onto unfolded raw CROPGRIDS pins.
     rep_area <- .polity_reporting_area_code(harvested$polity_code)
-    paste(
-      as.character(rep_area),
-      harvested$item_cbs_code,
-      sep = "\r"
-    )
+    paste(as.character(rep_area), harvested$item_cbs_code, sep = "\r")
   }
 
   g_items <- sort(unique(as.integer(cropgrids$item_cbs_code)))
@@ -524,9 +439,9 @@ build_cropgrids_land_extension <- function(
 #'
 #' @examples
 #' harvested <- tibble::tribble(
-#'   ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
-#'   2000L, 1L, 2807L, 200, # rice, double-cropped (two harvests per field)
-#'   2000L, 1L, 2511L, 100 # wheat, single-cropped
+#'   ~year, ~polity_code, ~item_cbs_code, ~harvested_ha,
+#'   2000L, "ARM-1991-2025", 2807L, 200, # rice, double-cropped
+#'   2000L, "ARM-1991-2025", 2511L, 100 # wheat, single-cropped
 #' )
 #' season <- tibble::tribble(
 #'   ~item_cbs_code, ~season_months,
@@ -534,8 +449,8 @@ build_cropgrids_land_extension <- function(
 #'   2511L, 8
 #' )
 #' fallow <- tibble::tribble(
-#'   ~year, ~area_code, ~item_cbs_code, ~fallow_ha,
-#'   2000L, 1L, 2511L, 20
+#'   ~year, ~polity_code, ~item_cbs_code, ~fallow_ha,
+#'   2000L, "ARM-1991-2025", 2511L, 20
 #' )
 #' build_hayr_land_extension(harvested, fallow, season)
 build_hayr_land_extension <- function(
@@ -710,95 +625,33 @@ build_hayr_land_extension <- function(
 #' fallow", item 6640) — reported separately from temporary meadows/pastures, so
 #' it isolates real fallow from fodder.
 #'
-#' @param cropgrids Tibble of national crop areas with columns `area_code`,
+#' @param cropgrids Tibble of national crop areas with columns `polity_code`,
 #'   `item_cbs_code`, `physical_ha` (cropped physical area), `harvested_ha`.
-#' @param fallow_total Tibble of reported fallow area with columns `area_code`
+#' @param fallow_total Tibble of reported fallow area with columns `polity_code`
 #'   and `fallow_ha`.
-#' @param alloc_weight Tibble of `area_code`, `item_cbs_code`, `weight` giving
-#'   the within-country allocation weight, e.g. from [gridded_fallow_weights()].
+#' @param alloc_weight Tibble of `polity_code`, `item_cbs_code`, `weight` giving
+#'   the within-polity allocation weight, e.g. from [gridded_fallow_weights()].
 #'
-#' @return A tibble with `area_code`, `item_cbs_code`, `physical_ha` (cropped
+#' @return A tibble with `polity_code`, `item_cbs_code`, `physical_ha` (cropped
 #'   physical area plus attributed fallow), and `harvested_ha`.
 #'
 #' @export
 #'
 #' @examples
 #' cropgrids <- tibble::tribble(
-#'   ~area_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
-#'   1L, 2511L, 500, 500,
-#'   1L, 2807L, 400, 400
+#'   ~polity_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
+#'   "ARM-1991-2025", 2511L, 500, 500,
+#'   "ARM-1991-2025", 2807L, 400, 400
 #' )
-#' fallow_total <- tibble::tribble(~area_code, ~fallow_ha, 1L, 200)
+#' fallow_total <- tibble::tribble(~polity_code, ~fallow_ha, "ARM-1991-2025", 200)
 #' # all weight on wheat -> the 200 ha reported fallow goes to wheat
 #' alloc_weight <- tibble::tribble(
-#'   ~area_code, ~item_cbs_code, ~weight,
-#'   1L, 2511L, 1,
-#'   1L, 2807L, 0
+#'   ~polity_code, ~item_cbs_code, ~weight,
+#'   "ARM-1991-2025", 2511L, 1,
+#'   "ARM-1991-2025", 2807L, 0
 #' )
 #' attribute_fallow_to_crops(cropgrids, fallow_total, alloc_weight)
 attribute_fallow_to_crops <- function(cropgrids, fallow_total, alloc_weight) {
-  if (identical(.ext_key_col(cropgrids), "polity_code")) {
-    return(.attribute_fallow_polity(cropgrids, fallow_total, alloc_weight))
-  }
-  .check_required_cols(
-    cropgrids,
-    c("area_code", "item_cbs_code", "physical_ha", "harvested_ha"),
-    "cropgrids"
-  )
-  .check_required_cols(
-    fallow_total,
-    c("area_code", "fallow_ha"),
-    "fallow_total"
-  )
-  .check_required_cols(
-    alloc_weight,
-    c("area_code", "item_cbs_code", "weight"),
-    "alloc_weight"
-  )
-
-  fallow <- fallow_total |>
-    dplyr::transmute(
-      area_code = as.integer(.data$area_code),
-      fallow_ha = as.numeric(.data$fallow_ha)
-    )
-  weights <- alloc_weight |>
-    dplyr::transmute(
-      area_code = as.integer(.data$area_code),
-      item_cbs_code = as.integer(.data$item_cbs_code),
-      weight = .data$weight
-    )
-
-  cropgrids |>
-    dplyr::mutate(
-      area_code = as.integer(.data$area_code),
-      item_cbs_code = as.integer(.data$item_cbs_code)
-    ) |>
-    dplyr::left_join(weights, by = c("area_code", "item_cbs_code")) |>
-    dplyr::left_join(fallow, by = "area_code") |>
-    dplyr::mutate(
-      weight = tidyr::replace_na(.data$weight, 0),
-      fallow_ha = tidyr::replace_na(.data$fallow_ha, 0)
-    ) |>
-    dplyr::mutate(
-      weight_sum = sum(.data$weight, na.rm = TRUE),
-      physical_ha = .data$physical_ha +
-        dplyr::if_else(
-          .data$weight_sum > 0,
-          .data$fallow_ha * .data$weight / .data$weight_sum,
-          0
-        ),
-      .by = area_code
-    ) |>
-    dplyr::transmute(
-      area_code = .data$area_code,
-      item_cbs_code = .data$item_cbs_code,
-      physical_ha = .data$physical_ha,
-      harvested_ha = .data$harvested_ha
-    ) |>
-    dplyr::arrange(.data$area_code, .data$item_cbs_code)
-}
-
-.attribute_fallow_polity <- function(cropgrids, fallow_total, alloc_weight) {
   cropgrids <- .ensure_polity_key(cropgrids, year_col = NULL)
   fallow_total <- .ensure_polity_key(fallow_total, year_col = NULL)
   alloc_weight <- .ensure_polity_key(alloc_weight, year_col = NULL)
@@ -862,21 +715,21 @@ attribute_fallow_to_crops <- function(cropgrids, fallow_total, alloc_weight) {
 #' (rice-fallow); perennials and the irrigated share score ~zero.
 #'
 #' @param gridded_crops Tibble keyed by grid cell and `item_cbs_code` with
-#'   columns `lon`, `lat`, `area_code`, `rainfed_ha`.
+#'   columns `lon`, `lat`, `polity_code`, `rainfed_ha`.
 #' @param grid_aez Tibble of `lon`, `lat`, `lgp` (length of growing period in
 #'   days), `thermal` (GAEZ thermal-climate class). If `NULL`, the `grid-aez`
 #'   pin is read via [whep_read_file()] (built by `data-raw/grid_aez.R`).
 #' @param propensity Tibble of `item_cbs_code`, `zone`, `fallow_propensity`. If
 #'   `NULL`, the packaged `fallow_propensity.csv` is used.
 #'
-#' @return A tibble with `area_code`, `item_cbs_code`, `weight`.
+#' @return A tibble with `polity_code`, `item_cbs_code`, `weight`.
 #'
 #' @export
 #'
 #' @examples
 #' gridded_crops <- tibble::tribble(
-#'   ~lon, ~lat, ~area_code, ~item_cbs_code, ~rainfed_ha,
-#'   0.25, 50.25, 1L, 2511L, 500
+#'   ~lon, ~lat, ~polity_code, ~item_cbs_code, ~rainfed_ha,
+#'   0.25, 50.25, "ARM-1991-2025", 2511L, 500
 #' )
 #' grid_aez <- tibble::tribble(~lon, ~lat, ~lgp, ~thermal, 0.25, 50.25, 100, 7L)
 #' propensity <- tibble::tribble(
@@ -895,54 +748,6 @@ gridded_fallow_weights <- function(
   if (is.null(propensity)) {
     propensity <- .read_fallow_propensity()
   }
-  if (identical(.ext_key_col(gridded_crops), "polity_code")) {
-    return(.gridded_fallow_wt_polity(gridded_crops, grid_aez, propensity))
-  }
-  .check_required_cols(
-    gridded_crops,
-    c("lon", "lat", "area_code", "item_cbs_code", "rainfed_ha"),
-    "gridded_crops"
-  )
-  .check_required_cols(grid_aez, c("lon", "lat", "lgp", "thermal"), "grid_aez")
-  .check_required_cols(
-    propensity,
-    c("item_cbs_code", "zone", "fallow_propensity"),
-    "propensity"
-  )
-
-  aez <- grid_aez |>
-    dplyr::transmute(
-      lon = .data$lon,
-      lat = .data$lat,
-      zone = .aez_zone(.data$lgp, .data$thermal)
-    )
-  prop <- propensity |>
-    dplyr::transmute(
-      item_cbs_code = as.integer(.data$item_cbs_code),
-      zone = .data$zone,
-      p = .data$fallow_propensity
-    )
-
-  # Weighting area is rainfed crop area (irrigated land is continuously cropped,
-  # so it does not contribute to rotational fallow).
-  gridded_crops |>
-    dplyr::mutate(
-      area_code = as.integer(.data$area_code),
-      item_cbs_code = as.integer(.data$item_cbs_code)
-    ) |>
-    dplyr::left_join(aez, by = c("lon", "lat")) |>
-    .check_aez_joined() |>
-    .assume_aez_zone() |>
-    dplyr::left_join(prop, by = c("item_cbs_code", "zone")) |>
-    dplyr::mutate(p = tidyr::replace_na(.data$p, 0)) |>
-    dplyr::summarise(
-      weight = sum(.ext_na0(.data$rainfed_ha) * .data$p, na.rm = TRUE),
-      .by = c(area_code, item_cbs_code)
-    ) |>
-    dplyr::filter(.data$weight > 0)
-}
-
-.gridded_fallow_wt_polity <- function(gridded_crops, grid_aez, propensity) {
   gridded_crops <- .ensure_polity_key(gridded_crops, year_col = NULL)
   .check_required_cols(
     gridded_crops,
@@ -969,6 +774,8 @@ gridded_fallow_weights <- function(
       p = .data$fallow_propensity
     )
 
+  # Weighting area is rainfed crop area (irrigated land is continuously cropped,
+  # so it does not contribute to rotational fallow).
   scored <- gridded_crops |>
     dplyr::mutate(
       polity_code = as.character(.data$polity_code),
@@ -1112,10 +919,7 @@ gridded_fallow_weights <- function(
            {.fn get_primary_production}."
     )
   )
-  key_col <- .ext_key_col(primary_prod)
-  if (identical(key_col, "polity_code")) {
-    primary_prod <- .ensure_polity_key(primary_prod)
-  }
+  primary_prod <- .ensure_polity_key(primary_prod)
   primary_prod |>
     dplyr::filter(
       .data$unit == "ha",
@@ -1124,7 +928,7 @@ gridded_fallow_weights <- function(
     ) |>
     dplyr::summarise(
       harvested_ha = sum(.data$value, na.rm = TRUE),
-      .by = dplyr::all_of(c("year", key_col, "item_cbs_code"))
+      .by = c("year", "polity_code", "item_cbs_code")
     )
 }
 
@@ -1137,67 +941,44 @@ gridded_fallow_weights <- function(
   .cropgrids_to_polity_area(whep_read_file(alias))
 }
 
-# Re-key CROPGRIDS from raw FAOSTAT reporting areas to WHEP polity_area_code.
-# The pins are built at CROPGRIDS' own national grain, which is the raw FAOSTAT
-# `code` in regions_full, but `harvested` comes from production and is keyed on
-# polity_area_code. Any area whose two codes differ therefore never matched and
-# fell silently through to the global per-item ratio. MEASURED on the shipped
-# cropgrids-land pin: 7 areas, 276 of 6269 rows, 1.71% of pin harvested area.
-# Sudan 276 and South Sudan 277 both collapse to polity_area_code 206, which the
-# pin never carries at all, so every Sudanese crop lost its CROPGRIDS
-# multi-cropping ratio.
-#
-# Summing physical and harvested area BEFORE the ratio is taken is what makes
-# the merged ratio right: it is the area-weighted ratio of the parts, not a mean
-# of their ratios. The mapping is idempotent, since every polity_area_code maps
-# to itself, so a pin rebuilt directly on polity_area_code passes through
-# unchanged; unmapped areas keep their own code rather than being dropped.
+# Normalise and aggregate CROPGRIDS pin rows by (polity_code, item_cbs_code) for
+# polity-native pins, or by (area_code, item_cbs_code) for frozen Boundary-1
+# FAOSTAT pins. Under Policy 2 unfolded buckets, every raw FAOSTAT area keeps
+# its own code and stays separate (e.g. Sudan 276 and South Sudan 277).
 .cropgrids_to_polity_area <- function(cropgrids) {
-  if (identical(.ext_key_col(cropgrids), "polity_code")) {
-    cg <- .ensure_polity_key(cropgrids, year_col = NULL)
-    .check_required_cols(
-      cg,
-      c("polity_code", "item_cbs_code", "physical_ha", "harvested_ha"),
-      "cropgrids"
-    )
-    dt <- data.table::data.table(
-      polity_code = as.character(cg$polity_code),
-      item_cbs_code = as.integer(cg$item_cbs_code),
-      physical_ha = as.numeric(cg$physical_ha),
-      harvested_ha = as.numeric(cg$harvested_ha)
-    )
-    grp_cols <- c("polity_code", "item_cbs_code")
-    out <- dt[,
-      .(
-        physical_ha = sum(physical_ha, na.rm = TRUE),
-        harvested_ha = sum(harvested_ha, na.rm = TRUE)
-      ),
-      by = grp_cols
-    ]
-    data.table::setorderv(out, grp_cols)
-    return(tibble::as_tibble(out))
+  is_pol <- is.data.frame(cropgrids) &&
+    (rlang::has_name(cropgrids, "polity_code") ||
+      rlang::has_name(cropgrids, "reporting_polity_code"))
+  if (is_pol) {
+    cropgrids <- .ensure_polity_key(cropgrids, year_col = NULL)
   }
+  key_col <- if (is_pol) "polity_code" else "area_code"
   .check_required_cols(
     cropgrids,
-    c("area_code", "item_cbs_code", "physical_ha", "harvested_ha"),
+    c(key_col, "item_cbs_code", "physical_ha", "harvested_ha"),
     "cropgrids"
   )
-  cropgrids |>
-    tibble::as_tibble() |>
-    add_polity_code(code_column = "area_code", year_column = NULL) |>
-    dplyr::mutate(
-      area_code = dplyr::coalesce(
-        as.integer(.data$polity_area_code),
-        as.integer(.data$area_code)
-      ),
-      item_cbs_code = as.integer(.data$item_cbs_code)
-    ) |>
-    dplyr::summarise(
-      physical_ha = sum(.data$physical_ha, na.rm = TRUE),
-      harvested_ha = sum(.data$harvested_ha, na.rm = TRUE),
-      .by = c(area_code, item_cbs_code)
-    ) |>
-    dplyr::arrange(.data$area_code, .data$item_cbs_code)
+  key_vals <- if (is_pol) {
+    as.character(cropgrids[[key_col]])
+  } else {
+    as.integer(cropgrids[[key_col]])
+  }
+  dt <- data.table::data.table(
+    item_cbs_code = as.integer(cropgrids$item_cbs_code),
+    physical_ha = as.numeric(cropgrids$physical_ha),
+    harvested_ha = as.numeric(cropgrids$harvested_ha)
+  )
+  dt[, (key_col) := key_vals]
+  grp_cols <- c(key_col, "item_cbs_code")
+  out <- dt[,
+    .(
+      physical_ha = sum(physical_ha, na.rm = TRUE),
+      harvested_ha = sum(harvested_ha, na.rm = TRUE)
+    ),
+    by = grp_cols
+  ]
+  data.table::setorderv(out, grp_cols)
+  tibble::as_tibble(out)
 }
 
 .read_hayr_table <- function(file) {
@@ -1398,23 +1179,12 @@ gridded_fallow_weights <- function(
   method,
   multicropping
 ) {
-  key_col <- if (
-    is.data.frame(gridded_crops) &&
-      rlang::has_name(gridded_crops, "reporting_polity_code") &&
-      !rlang::has_name(gridded_crops, "polity_code") &&
-      !rlang::has_name(gridded_crops, "area_code")
-  ) {
-    "reporting_polity_code"
-  } else {
-    .ext_key_col(gridded_crops)
-  }
   .check_required_cols(
     gridded_crops,
     c(
       "lon",
       "lat",
       "year",
-      key_col,
       "item_prod_code",
       "rainfed_ha",
       "irrigated_ha"

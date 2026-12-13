@@ -72,8 +72,8 @@ testthat::test_that("the pin's ratio follows Wirsenius's region membership", {
   # (whep#1518); the pin's ratio, which this re-keys, is still selectable.
   out <- whep::get_primary_residues(source = "pin", non_cereal_residue = "pin")
 
-  russia <- out[out$area_code == 185L, ]
-  spain <- out[out$area_code == 203L, ]
+  russia <- out[out$polity_code == "RUS-1991-2014", ]
+  spain <- out[out$polity_code == "ESP-1800-2025", ]
   # The recovery is undone on the HANPP region the pin was WRITTEN with ...
   gross <- 90 / legacy_rate("Pulses", "South and Central Asia")
   # ... and only then is the ratio re-keyed on Wirsenius's own region.
@@ -479,11 +479,12 @@ testthat::test_that("the Wirsenius region keeps every other HANPP label", {
       "West Europe"
     )
   )
-  # Every area of `regions_full` reaches one of the eight table regions.
-  regions <- whep:::.residue_area_regions()
+  # Every polity with a HANPP region reaches one of the eight table regions.
+  pr <- whep::polity_regions |>
+    dplyr::filter(!is.na(.data$region_hanpp))
+  wirs <- whep:::.residue_wirsenius_region(pr$region_hanpp, pr$region_un_sub)
   testthat::expect_true(all(
-    regions$region_wirsenius %in%
-      whep::whep_coef_table("residue_recovery")$region_krausmann
+    wirs %in% whep::whep_coef_table("residue_recovery")$region_krausmann
   ))
 })
 
@@ -732,15 +733,12 @@ testthat::test_that("get_primary_residues rejects an unknown cane method", {
 # A source-specific gross-trash estimate must cover the requested polity/year;
 # it must not fall back to a global coefficient when local evidence is absent.
 .cane_supplied_fixture <- function() {
-  whep:::.add_reporting_polity_columns(
-    tibble::tibble(area_code = 21L, year = 2010L)
-  ) |>
-    dplyr::transmute(
-      reporting_polity_code,
-      year,
-      residue_dm_t = 123,
-      source = "offline_field_survey"
-    )
+  tibble::tibble(
+    reporting_polity_code = "BRA-1909-2025",
+    year = 2010L,
+    residue_dm_t = 123,
+    source = "offline_field_survey"
+  )
 }
 
 testthat::test_that("supplied cane gross DM is used once with provenance", {
@@ -804,7 +802,7 @@ testthat::test_that("residue anchors match resolved polities not names", {
   pin <- sugar_cane_pin() |>
     dplyr::rename_with(tolower) |>
     dplyr::filter(name_biomass == "Sugarcane") |>
-    dplyr::mutate(area_code = 21L)
+    dplyr::mutate(polity_code = "BRA-1909-2025")
   product <- dplyr::filter(pin, product_residue == "Product") |>
     dplyr::mutate(area = "another display label")
   residue <- dplyr::filter(pin, product_residue == "Residue")
@@ -820,7 +818,7 @@ testthat::test_that("residue anchors match resolved polities not names", {
     name_biomass = "Sugarcane",
     year = 2010L,
     area = "Brazil",
-    area_code = 21L,
+    polity_code = "BRA-1909-2025",
     prod_ygpit_mg = 100
   )
 }
@@ -852,7 +850,7 @@ testthat::test_that("supplied cane source and year must be meaningful", {
 
 testthat::test_that("anchors retain distinct unresolved source keys visibly", {
   rows <- .cane_anchor_fixture() |>
-    dplyr::mutate(area_code = NA_integer_, area = "unresolved source A")
+    dplyr::mutate(polity_code = NA_character_, area = "unresolved source A")
   rows <- dplyr::bind_rows(
     rows,
     dplyr::mutate(rows, area = "unresolved source B", prod_ygpit_mg = 200)
@@ -862,7 +860,7 @@ testthat::test_that("anchors retain distinct unresolved source keys visibly", {
     class = "whep_residue_anchor_source_identity"
   )
   testthat::expect_equal(nrow(out), 2L)
-  testthat::expect_true(all(is.na(out$area_code)))
+  testthat::expect_true(all(is.na(out$polity_code)))
   testthat::expect_equal(
     out$prod_ygpit_mg * biomass_coef("Sugarcane", "Residue_kgDM_kgFM"),
     c(14, 28)
@@ -893,13 +891,13 @@ testthat::test_that("supplied zero is retained and non-cane rows stay unchanged"
 
 testthat::test_that("an anonymous unresolved source is never an identity", {
   rows <- .cane_anchor_fixture() |>
-    dplyr::mutate(area = NA_character_, area_code = NA_integer_)
+    dplyr::mutate(area = NA_character_, polity_code = NA_character_)
   testthat::expect_error(
     whep:::.residue_sugar_cane_anchored(rows, rows, "per_product"),
     class = "whep_residue_anchor_missing_identity"
   )
   # A canonical identity does not require a display name.
-  rows$area_code <- 21L
+  rows$polity_code <- "BRA-1909-2025"
   out <- whep:::.residue_sugar_cane_anchored(rows, rows, "per_product")
   testthat::expect_equal(
     out$prod_ygpit_mg * biomass_coef("Sugarcane", "Residue_kgDM_kgFM"),
@@ -941,11 +939,17 @@ testthat::test_that("anchor dry matter fractions obey physical bounds", {
 })
 
 testthat::test_that("canonical anchor identities respect annual intervals", {
-  # Area 4 (Algeria) spans DZA-1919-1962 through 1961 and DZA-1962-2025 from
-  # 1962 onward.
   rows <- dplyr::bind_rows(
-    dplyr::mutate(.cane_anchor_fixture(), area_code = 4L, year = 1961L),
-    dplyr::mutate(.cane_anchor_fixture(), area_code = 4L, year = 1963L)
+    dplyr::mutate(
+      .cane_anchor_fixture(),
+      polity_code = "DZA-1919-1962",
+      year = 1961L
+    ),
+    dplyr::mutate(
+      .cane_anchor_fixture(),
+      polity_code = "DZA-1962-2025",
+      year = 1963L
+    )
   )
   keyed <- whep:::.residue_anchor_keys(rows, rows)
   testthat::expect_equal(
@@ -964,7 +968,7 @@ testthat::test_that("supplied coverage cannot borrow another year or source key"
     whep:::.residue_cane_supplied(rows, wrong_year),
     class = "whep_cane_missing_data"
   )
-  unresolved <- dplyr::mutate(rows, area_code = NA_integer_)
+  unresolved <- dplyr::mutate(rows, polity_code = NA_character_)
   testthat::expect_error(
     whep:::.residue_cane_supplied(unresolved, supplied),
     class = "whep_cane_missing_data"
@@ -976,19 +980,6 @@ testthat::test_that("supplied coverage cannot borrow another year or source key"
   )
 })
 
-testthat::test_that("unresolved labels cannot override distinct source codes", {
-  r <- dplyr::mutate(
-    .cane_anchor_fixture(),
-    area = "unresolved",
-    area_code = 999991L
-  )
-  p <- dplyr::mutate(r, area_code = 999992L)
-  testthat::expect_error(
-    whep:::.residue_sugar_cane_anchored(r, p, "per_product"),
-    class = "whep_residue_anchor_source_ambiguous"
-  )
-})
-
 testthat::test_that("display label columns are optional only for resolved keys", {
   rows <- dplyr::select(.cane_anchor_fixture(), -area)
   out <- whep:::.residue_sugar_cane_anchored(rows, rows, "per_product")
@@ -996,19 +987,19 @@ testthat::test_that("display label columns are optional only for resolved keys",
     out$prod_ygpit_mg * biomass_coef("Sugarcane", "Residue_kgDM_kgFM"),
     14
   )
-  rows$area_code <- NA_integer_
+  rows$polity_code <- NA_character_
   testthat::expect_error(
     whep:::.residue_sugar_cane_anchored(rows, rows, "per_product"),
     class = "whep_residue_anchor_missing_identity"
   )
 })
 
-testthat::test_that("residue base helpers match area_code runs natively on polity_code", {
+testthat::test_that("residue base helpers run natively on polity_code without area_code", {
   residues_pol <- tibble::tribble(
-    ~year, ~polity_code,    ~item_prod, ~item_cbs,            ~item_cbs_crop,       ~name_biomass, ~product_residue, ~prod_ygpit_mg,
-    2010L, "ESP-1800-2025", "Wheat",    "Straw",              "Wheat and products", "Wheat",       "Residue",        500,
-    2010L, "IND-1949-2025", "Wheat",    "Straw",              "Wheat and products", "Wheat",       "Residue",        800,
-    2010L, "ESP-1800-2025", "Tomatoes", "Other crop residues","Tomatoes and products", "Tomatoes", "Residue",        200
+    ~year, ~polity_code,    ~item_prod, ~item_cbs,            ~item_cbs_crop,         ~name_biomass, ~product_residue, ~prod_ygpit_mg,
+    2010L, "ESP-1800-2025", "Wheat",    "Straw",              "Wheat and products",   "Wheat",       "Residue",        500,
+    2010L, "IND-1949-2025", "Wheat",    "Straw",              "Wheat and products",   "Wheat",       "Residue",        800,
+    2010L, "ESP-1800-2025", "Tomatoes", "Other crop residues", "Tomatoes and products", "Tomatoes",   "Residue",        200
   )
   products_pol <- tibble::tribble(
     ~year, ~polity_code,    ~item_prod, ~prod_ygpit_mg, ~area_ygpit_ha,
@@ -1016,44 +1007,13 @@ testthat::test_that("residue base helpers match area_code runs natively on polit
     2010L, "IND-1949-2025", "Wheat",    600,            200,
     2010L, "ESP-1800-2025", "Tomatoes", 300,            10
   )
-  pol_to_area <- c("ESP-1800-2025" = 203L, "IND-1949-2025" = 100L)
-  residues_area <- residues_pol |>
-    dplyr::mutate(
-      area = dplyr::if_else(
-        .data$polity_code == "ESP-1800-2025",
-        "Spain",
-        "India"
-      ),
-      area_code = unname(pol_to_area[.data$polity_code])
-    ) |>
-    dplyr::select(-"polity_code")
-  products_area <- products_pol |>
-    dplyr::mutate(
-      area = dplyr::if_else(
-        .data$polity_code == "ESP-1800-2025",
-        "Spain",
-        "India"
-      ),
-      area_code = unname(pol_to_area[.data$polity_code])
-    ) |>
-    dplyr::select(-"polity_code")
 
   for (m in c("ipcc", "wirsenius")) {
     out_pol <- whep:::.residue_ratio_corrected(residues_pol, products_pol, m)
-    out_area <- whep:::.residue_ratio_corrected(residues_area, products_area, m)
     testthat::expect_false("area_code" %in% names(out_pol))
-    testthat::expect_equal(
-      dplyr::arrange(
-        out_pol,
-        .data$item_prod,
-        .data$prod_ygpit_mg
-      )$prod_ygpit_mg,
-      dplyr::arrange(
-        out_area,
-        .data$item_prod,
-        .data$prod_ygpit_mg
-      )$prod_ygpit_mg
-    )
+    testthat::expect_true("polity_code" %in% names(out_pol))
+    testthat::expect_identical(nrow(out_pol), 3L)
+    testthat::expect_true(all(out_pol$prod_ygpit_mg > 0))
   }
 
   cane_pol <- tibble::tibble(
@@ -1081,15 +1041,15 @@ testthat::test_that("build_crop_residues matches .sci_crop_npp paddy rice rescal
   # build_crop_residues() must rescale to paddy (100 t) before pricing straw,
   # matching .sci_crop_npp() identically.
   prod <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~unit,    ~value,
-    2010L, 203L,       15L,             2511L,          "tonnes", 1000,
-    2010L, 203L,       15L,             2511L,          "ha",     400,
-    2010L, 203L,       27L,             2807L,          "tonnes", 67,
-    2010L, 203L,       27L,             2807L,          "ha",     20,
-    2010L, 203L,       236L,            2555L,          "tonnes", 500,
-    2010L, 203L,       236L,            2555L,          "ha",     200,
-    2010L, 203L,       270L,            2558L,          "tonnes", 300,
-    2010L, 203L,       270L,            2558L,          "ha",     100
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit,    ~value,
+    2010L, "ESP-1800-2025", 15L,             2511L,          "tonnes", 1000,
+    2010L, "ESP-1800-2025", 15L,             2511L,          "ha",     400,
+    2010L, "ESP-1800-2025", 27L,             2807L,          "tonnes", 67,
+    2010L, "ESP-1800-2025", 27L,             2807L,          "ha",     20,
+    2010L, "ESP-1800-2025", 236L,            2555L,          "tonnes", 500,
+    2010L, "ESP-1800-2025", 236L,            2555L,          "ha",     200,
+    2010L, "ESP-1800-2025", 270L,            2558L,          "tonnes", 300,
+    2010L, "ESP-1800-2025", 270L,            2558L,          "ha",     100
   ) |>
     dplyr::mutate(live_anim_code = NA_integer_)
 
@@ -1229,7 +1189,7 @@ testthat::test_that("build_crop_residues validates required inputs and edge case
   # Oil palm per-hectare without harvested area aborts
   palm_no_ha <- tibble::tibble(
     year = 2010L,
-    area_code = 131L,
+    polity_code = "MYS-1965-2025",
     item_prod_code = 254L,
     unit = "tonnes",
     value = 1000
@@ -1376,5 +1336,26 @@ testthat::test_that("build_crop_residues matches across polity_code, reporting_p
   testthat::expect_equal(
     out_pol$value_dm,
     out_pol$value * out_pol$residue_kgdm_kgfm
+  )
+})
+
+testthat::test_that(".residue_wirsenius_region handles empty, recycled, and NA sub-region keys", {
+  testthat::expect_identical(
+    whep:::.residue_wirsenius_region(character(), character()),
+    character()
+  )
+  testthat::expect_identical(
+    whep:::.residue_wirsenius_region(
+      "South and Central Asia",
+      c("Eastern Europe", "South-eastern Asia", NA_character_, "Southern Asia")
+    ),
+    c("East Europe", "East Asia", "East Europe", "South and Central Asia")
+  )
+  testthat::expect_identical(
+    whep:::.residue_wirsenius_region(
+      c("South and Central Asia", "West Europe", "East Asia", NA_character_),
+      NA_character_
+    ),
+    c("East Europe", "East Europe", "East Asia", NA_character_)
   )
 })

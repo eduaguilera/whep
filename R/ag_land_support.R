@@ -288,12 +288,26 @@ build_ag_land_support <- function(
   if (!is.null(years)) {
     raw <- dplyr::filter(raw, .data$year %in% years)
   }
-  raw |>
-    dplyr::summarise(
-      type_ha = sum(.data$type_ha, na.rm = TRUE),
-      .by = c("lon", "lat", "year")
-    ) |>
-    dplyr::filter(is.finite(.data$type_ha), .data$type_ha > 0)
+  if (nrow(raw) == 0L) {
+    return(tibble::tibble(
+      lon = raw$lon[0L],
+      lat = raw$lat[0L],
+      year = raw$year[0L],
+      type_ha = double()
+    ))
+  }
+  dt <- data.table::setDT(list(
+    lon = raw$lon,
+    lat = raw$lat,
+    year = raw$year,
+    type_ha = raw$type_ha
+  ))
+  dt <- dt[,
+    .(type_ha = sum(type_ha, na.rm = TRUE)),
+    by = c("lon", "lat", "year")
+  ]
+  dt <- dt[is.finite(type_ha) & type_ha > 0]
+  .als_dt_to_tibble(dt)
 }
 
 # Each polycell's crop composition as shares summing to 1 per year: the
@@ -357,25 +371,52 @@ build_ag_land_support <- function(
       year = .data$year,
       harvested_ha = .data$cropland_weight * .data$faostat_area_ha
     )
-  dplyr::bind_rows(placed, moved) |>
-    dplyr::inner_join(.als_crop_item_codes(), by = "item_prod_code") |>
-    dplyr::summarise(
-      harvested_ha = sum(.data$harvested_ha),
-      .by = c("lon", "lat", "polity_code", "year", "item_cbs_code")
-    ) |>
-    dplyr::filter(is.finite(.data$harvested_ha), .data$harvested_ha > 0) |>
-    dplyr::mutate(
-      crop_frac = .data$harvested_ha / sum(.data$harvested_ha),
-      .by = c("lon", "lat", "polity_code", "year")
-    ) |>
-    dplyr::select(
-      "lon",
-      "lat",
-      "polity_code",
-      "year",
-      "item_cbs_code",
-      "crop_frac"
-    )
+  combined <- dplyr::bind_rows(placed, moved) |>
+    dplyr::inner_join(.als_crop_item_codes(), by = "item_prod_code")
+  if (nrow(combined) == 0L) {
+    return(tibble::tibble(
+      lon = double(),
+      lat = double(),
+      polity_code = character(),
+      year = integer(),
+      item_cbs_code = integer(),
+      crop_frac = double()
+    ))
+  }
+  dt <- data.table::setDT(list(
+    lon = combined$lon,
+    lat = combined$lat,
+    polity_code = combined$polity_code,
+    year = combined$year,
+    item_cbs_code = combined$item_cbs_code,
+    harvested_ha = combined$harvested_ha
+  ))
+  dt <- dt[,
+    .(harvested_ha = sum(harvested_ha)),
+    by = c("lon", "lat", "polity_code", "year", "item_cbs_code")
+  ]
+  dt <- dt[is.finite(harvested_ha) & harvested_ha > 0]
+  if (nrow(dt) == 0L) {
+    return(tibble::tibble(
+      lon = double(),
+      lat = double(),
+      polity_code = character(),
+      year = integer(),
+      item_cbs_code = integer(),
+      crop_frac = double()
+    ))
+  }
+  tot <- dt[,
+    .(area_ha = sum(harvested_ha)),
+    by = c("lon", "lat", "polity_code", "year")
+  ]
+  dt[
+    tot,
+    on = c("lon", "lat", "polity_code", "year"),
+    c("crop_frac") := harvested_ha / area_ha
+  ]
+  dt[, harvested_ha := NULL]
+  .als_dt_to_tibble(dt)
 }
 
 # The national harvested area per polity, production item and year, the area
@@ -621,26 +662,33 @@ build_ag_land_support <- function(
 
 # ---- Shared -----------------------------------------------------------------
 
+.als_dt_to_tibble <- function(dt) {
+  data.table::setDF(dt)
+  attr(dt, ".internal.selfref") <- NULL
+  tibble::as_tibble(dt)
+}
+
 # Sum the two sides onto the support key and drop non-positive area, the
 # contract .ni_land_support() (R/n_balance_inputs.R) validates.
 .als_finalise <- function(cropland, grassland) {
-  dplyr::bind_rows(cropland, grassland) |>
-    dplyr::filter(
-      !is.na(.data$polity_code),
-      is.finite(.data$area_ha),
-      .data$area_ha > 0
-    ) |>
-    dplyr::summarise(
-      area_ha = sum(.data$area_ha),
-      .by = c("lon", "lat", "polity_code", "item_cbs_code", "year", "land_use")
-    ) |>
-    dplyr::arrange(
-      .data$year,
-      .data$polity_code,
-      .data$lon,
-      .data$lat,
-      .data$item_cbs_code
-    )
+  dt <- data.table::rbindlist(list(cropland, grassland), use.names = TRUE)
+  if (nrow(dt) == 0L) {
+    return(.als_empty())
+  }
+  dt <- dt[!is.na(polity_code) & is.finite(area_ha) & area_ha > 0]
+  if (nrow(dt) == 0L) {
+    return(.als_empty())
+  }
+  dt <- dt[,
+    .(area_ha = sum(area_ha)),
+    by = c("lon", "lat", "polity_code", "item_cbs_code", "year", "land_use")
+  ]
+  data.table::setorderv(
+    dt,
+    c("year", "polity_code", "lon", "lat", "item_cbs_code"),
+    na.last = TRUE
+  )
+  .als_dt_to_tibble(dt)
 }
 
 .als_legacy_boundary_out <- function(out, area_map, polity_validity) {

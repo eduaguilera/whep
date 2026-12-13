@@ -39,7 +39,7 @@ removal (\code{gleam_fracremove}) is a future refinement.}
 data. Defaults to \code{FALSE}.}
 }
 \value{
-A tibble with columns \code{year}, \code{area_code}, \code{item_cbs_code},
+A tibble with columns \code{year}, \code{polity_code}, \code{item_cbs_code},
 \code{impact_u} (soil N2O in kilograms CO2e) and \code{method_soil_n2o}, plus
 \code{method_synthetic}, \code{method_residue_n} (which residue-N source fed the
 row: \code{ipcc_2019_table_11_1a}, or \code{generic_default_0.008} for crops the
@@ -47,14 +47,14 @@ table does not list) and the polity columns below.
 }
 \description{
 Estimate IPCC 2019 Tier 1 nitrous-oxide emissions from nitrogen applied to
-managed soils, as a footprint extension keyed by \verb{(year, area_code, item_cbs_code)} in kilograms of carbon-dioxide equivalent (CO2e). This is the
+managed soils, as a footprint extension keyed by \verb{(year, polity_code, item_cbs_code)} in kilograms of carbon-dioxide equivalent (CO2e). This is the
 soil-N2O analogue of \code{\link[=build_livestock_ghg_extension]{build_livestock_ghg_extension()}} and feeds
 \code{\link[=build_footprint]{build_footprint()}} / \code{\link[=compute_footprint]{compute_footprint()}} the same way.
 
 Three nitrogen inputs to soil are included:
 \itemize{
 \item \strong{Synthetic fertiliser} (F_SN): FAOSTAT reports it only as a country total
-(tonnes N per \code{area_code} per year), so it is allocated to crops by the
+(tonnes N per polity per year), so it is allocated to crops by the
 Coello 2025 rate-weighted, FAOSTAT-conserving crop share (default; the
 national total is preserved), or by harvested-area share when
 \code{synthetic_method = "area_share"}.

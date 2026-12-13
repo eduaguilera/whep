@@ -978,3 +978,80 @@ testthat::test_that(".pivot_cbs_wide handles empty, NA stock_variation, and trip
     "found 1 duplicate"
   )
 })
+
+testthat::test_that("get_wide_cbs forwards cbs_options and rejects conflicting trade_recovery", {
+  seen <- list()
+  testthat::local_mocked_bindings(
+    .cached_cbs_built = function(years, trade_recovery, options = NULL) {
+      seen <<- list(
+        years = years,
+        trade_recovery = trade_recovery,
+        options = options
+      )
+      rlang::abort("chain reached", class = "whep_chain_probe")
+    },
+    .package = "whep"
+  )
+
+  opts <- whep::cbs_options(
+    trade_recovery = "net_import",
+    method_balance = "stone_byron_discrepancy"
+  )
+  testthat::expect_error(
+    whep::get_wide_cbs(years = 2010L, options = opts),
+    class = "whep_chain_probe"
+  )
+  testthat::expect_identical(seen$trade_recovery, "net_import")
+  testthat::expect_identical(
+    seen$options$method_balance,
+    "stone_byron_discrepancy"
+  )
+
+  testthat::expect_error(
+    whep::get_wide_cbs(
+      years = 2010L,
+      trade_recovery = "none",
+      options = opts
+    ),
+    "conflicts"
+  )
+})
+
+testthat::test_that(".cbs_wide_core propagates method_balance and zeroes livestock account columns", {
+  long_sb <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,              ~value, ~method_balance,
+    2000L, "ESP-1800-2025", 2511L,          "production",          1000,   "stone_byron_discrepancy",
+    2000L, "ESP-1800-2025", 2511L,          "food",                940,    "stone_byron_discrepancy",
+    2000L, "ESP-1800-2025", 2511L,          "losses",              40,     "stone_byron_discrepancy",
+    2000L, "ESP-1800-2025", 2511L,          "domestic_supply",     980,    "stone_byron_discrepancy",
+    2000L, "ESP-1800-2025", 2511L,          "balance_discrepancy", 20,     "stone_byron_discrepancy"
+  )
+  prim <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~unit,              ~value,
+    2000L, "ESP-1800-2025", 2731L,          961L,            "tonnes",           500,
+    2000L, "ESP-1800-2025", 961L,           NA_integer_,     "slaughtered_heads", 100
+  )
+  testthat::local_mocked_bindings(
+    .get_livestock_trade_totals = function(livestock_items, ..., geo_col) {
+      tibble::tibble(
+        year = integer(),
+        polity_code = character(),
+        item_cbs_code = integer(),
+        import = numeric(),
+        export = numeric()
+      )
+    },
+    .package = "whep"
+  )
+
+  wide <- suppressMessages(whep:::.cbs_wide_core(long_sb, prim, 2000L))
+  crop_row <- wide[wide$unit == "tonnes", ]
+  live_row <- wide[wide$unit == "heads", ]
+  testthat::expect_identical(crop_row$method_balance, "stone_byron_discrepancy")
+  testthat::expect_true(is.na(live_row$method_balance))
+  testthat::expect_equal(live_row$balance_discrepancy, 0)
+  testthat::expect_equal(live_row$losses, 0)
+
+  bal <- whep::check_supply_use_balance(wide)
+  testthat::expect_true(all(bal$accounting_balanced))
+})

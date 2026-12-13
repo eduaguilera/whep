@@ -19,11 +19,12 @@ build_gridded_livestock_emissions(
 \item{gridded_livestock}{A tibble of gridded head counts (required unless
 \code{example = TRUE}), for example from
 \code{\link[=build_gridded_livestock]{build_gridded_livestock()}}, with columns \code{lon}, \code{lat}, \code{year},
-\code{area_code}, \code{heads}, and either \code{species} (an IPCC species label such as
-\code{"Cattle, dairy"}) or \code{species_group} (a spatializer group label). Groups
-that name more than one IPCC species (\code{"sheep_goats"}, \code{"equines"},
-\code{"poultry"}, \code{"other"}) are split as \code{method_species} says. Polity
-columns and cell identifiers are preserved when present.}
+\code{polity_code}, \code{heads}, and either \code{species} (an
+IPCC species label such as \code{"Cattle, dairy"}) or \code{species_group} (a
+spatializer group label). Groups that name more than one IPCC species
+(\code{"sheep_goats"}, \code{"equines"}, \code{"poultry"}, \code{"other"}) are split as
+\code{method_species} says. Polity columns and cell identifiers are preserved
+when present.}
 
 \item{method_diet}{How each row's \code{diet_quality} is resolved, in decreasing
 rigour:
@@ -55,11 +56,9 @@ mix equals its reported one, and the group's gridded head total is
 conserved exactly. It assumes the species mix is the
 same in every cell of a country, which is also what the spatializer
 assumed, because it gave all members of a group one spatial proxy.
-Countries are matched on \code{area_code}; a cell whose \code{area_code} the head
-table does not carry is matched on \code{polity_area_code} instead (for
-example Sudan and South Sudan, reported together as polity 206), and
-\code{method_species} says which. A cell matched by neither is returned with
-\code{NA} emissions and a warning, never split on an invented ratio.
+Polities are matched natively on \verb{(polity_code, year)}. A cell whose
+polity-year has no member in the head table is returned with \code{NA}
+emissions and a warning, never split on an invented ratio.
 \item \code{"refuse"}: abort on any aggregate group, the behaviour before whep#1126.
 }
 
@@ -225,8 +224,9 @@ already carries a \code{region} column, and the \code{region == "Global"} split
 otherwise. Tier 1 resolves a region for the (sourced) per-head
 N-excretion table and so takes the region-specific split; Tier 2 carries
 no region and so takes the Global one.
-\item \code{"resolve"}: the IPCC region is resolved from \code{iso3}, \code{area_code} or
-\code{polity_area_code} where it is missing, which makes the table's
+\item \code{"resolve"}: the IPCC region is resolved from \code{polity_code},
+\code{reporting_polity_code}, or \code{iso3} (with legacy \code{area_code} resolved at
+Boundary 1) where it is missing, which makes the table's
 region-specific rows live on the Tier 2 path too. Opt-in because it
 changes which rows of the table apply, not because the rows are
 doubtful: since whep#958 they are the GLEAM 2.0 ingest.
@@ -317,8 +317,8 @@ figure stays reproducible.
 \item{data}{Optional named list of pre-loaded inputs: \code{cell_climate} (a
 \code{\link[=build_cell_climate_zone]{build_cell_climate_zone()}} output), \code{feed_intake} (a feed-intake table)
 and \code{species_heads} (national head counts by live-animal item, with
-\code{year}, \code{area_code}, \code{item_cbs_code} and \code{value} or \code{heads}, optionally
-\code{polity_area_code} and \code{unit}; rows with a \code{unit} other than \code{"heads"}
+\code{year}, \code{polity_code}, \code{item_cbs_code} and \code{value}
+or \code{heads}, optionally \code{unit}; rows with a \code{unit} other than \code{"heads"}
 are ignored, except \code{"t_head"} rows, which give the milk yield, see
 section "Milk yield"). \code{cell_climate} falls back to \code{\link[=build_cell_climate_zone]{build_cell_climate_zone()}},
 which reads CRU from \code{WHEP_CRU_DIR}. \code{species_heads} falls back to
@@ -332,7 +332,7 @@ whole feed allocation, so it is supplied or the diet method is
 data. Defaults to \code{FALSE}.}
 }
 \value{
-A tibble with one row per \code{year}, \code{area_code}, \code{lon}, \code{lat} and
+A tibble with one row per \code{year}, \code{polity_code}, \code{lon}, \code{lat} and
 \code{species}:
 \itemize{
 \item \code{heads}: Head count in the cell.
@@ -348,9 +348,8 @@ national-grain total. \code{1} means the two grains agree.
 per-cell drivers.
 \item \code{species_group}: The spatializer group, when the input carried one.
 \item \code{method_species}: How the row's \code{species} was resolved: \code{"supplied"},
-\code{"one_to_one"} (the group is a single species), \code{"national_head_share"},
-\code{"polity_bucket_head_share"} or \code{"unsplit_no_national_mix"} (emissions
-\code{NA}, see \code{method_species}).
+\code{"one_to_one"} (the group is a single species), \code{"national_head_share"} or
+\code{"unsplit_no_national_mix"} (emissions \code{NA}, see \code{method_species}).
 \item \code{method_climate_zone}: How the cell's climate zone was resolved, from
 \code{\link[=build_cell_climate_zone]{build_cell_climate_zone()}}, prefixed \code{"nearest_cell; "} when it was
 taken from the nearest climate cell (see \code{method_climate_gap}).
