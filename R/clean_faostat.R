@@ -19,111 +19,20 @@
 
 # -- Public QC helpers ---------------------------------------------------------
 
-#' Flag constant-value streaks at the end of a time series
-#'
-#' Detects series where the value is identical for `min_run` or more
-#' consecutive years ending at `max(year)`.
-#' These are almost certainly FAOSTAT carry-forwards (imputed data that
-#' just repeats the last observed value).
-#'
-#' @param df A tibble in long format with at least `year`, `value`, and
-#'   the id columns listed in `by`.
-#' @param by Character vector of grouping columns (everything except
-#'   `year` and `value`).
-#' @param min_run Minimum number of identical consecutive final years to
-#'   flag (default 3).
-#' @param value_col Name of the value column (default `"value"`).
-#' @param time_col Name of the time column (default `"year"`).
-#'
-#' @returns The input tibble with a logical column `qc_carry_forward`
-#'   (`TRUE` for flagged rows, `FALSE` otherwise).
-#' @keywords internal
-#' @noRd
-.flag_carry_forward <- function(
-  df,
-  by,
-  min_run = 3L,
-  value_col = "value",
-  time_col = "year"
-) {
-  force(df)
-  cli::cli_progress_step("Flagging carry-forwards")
-  if (!data.table::is.data.table(df)) {
-    data.table::setDT(df)
-  } else {
-    data.table::setalloccol(df)
-  }
-  data.table::setkeyv(df, c(by, time_col))
-  df[,
-    qc_carry_forward := {
-      val <- get(value_col)
-      last_val <- val[.N]
-      from_end <- rev(cumsum(rev(val != last_val)))
-      run_length <- sum(from_end == 0)
-      from_end == 0 & run_length >= min_run & val != 0 & !is.na(val)
-    },
-    by = by
-  ]
-  df
-}
-
-#' Flag year-on-year spikes
-#'
-#' Detects year-on-year changes exceeding `spike_ratio` (e.g. 10 means
-#' a 10x jump or a 10x drop). Both the current and the previous value
-#' must exceed `min_value` to qualify.
-#'
-#' @param df A tibble with at least `year`, `value`, and id columns.
-#' @param by Character vector of grouping columns.
-#' @param spike_ratio Threshold for |log(current/previous)| (default 10).
-#' @param min_value Both values must exceed this to flag (default 1000).
-#' @param value_col Name of the value column.
-#' @param time_col Name of the time column.
-#'
-#' @returns The input tibble with a logical column `qc_spike`.
-#' @keywords internal
-#' @noRd
-.flag_spikes <- function(
-  df,
-  by,
-  spike_ratio = 10,
-  min_value = 1000,
-  value_col = "value",
-  time_col = "year"
-) {
-  force(df)
-  cli::cli_progress_step("Flagging spikes")
-  if (!data.table::is.data.table(df)) {
-    data.table::setDT(df)
-  }
-  sort_cols <- c(by, time_col)
-  if (!identical(data.table::key(df), sort_cols)) {
-    data.table::setorderv(df, sort_cols)
-  }
-  df[,
-    qc_spike := {
-      val <- get(value_col)
-      prev <- data.table::shift(val, 1L, type = "lag")
-      ratio <- val / prev
-      !is.na(ratio) &
-        is.finite(ratio) &
-        (abs(ratio) > spike_ratio | abs(ratio) < 1 / spike_ratio) &
-        val > min_value &
-        prev > min_value
-    },
-    by = by
-  ]
-  df
-}
-
 #' Flag carry-forwards and spikes in a single grouped pass
 #'
-#' Combines the logic of `.flag_carry_forward` and `.flag_spikes`
-#' into one `by=` expression, halving the grouped-dispatch overhead
-#' (one sort + one pass instead of two).
+#' Detects constant-value streaks of `min_run` or more consecutive final years
+#' ending at `max(year)` and year-on-year jumps exceeding `spike_ratio` where
+#' both adjacent values exceed `spike_min`, in a single sort and pass.
 #'
-#' @inheritParams .flag_carry_forward
-#' @inheritParams .flag_spikes
+#' @param df A tibble or data.table with `time_col`, `value_col`, and `by`.
+#' @param by Character vector of grouping columns.
+#' @param min_run Minimum number of identical consecutive final years to flag
+#'   (default 3).
+#' @param spike_ratio Threshold ratio for year-on-year spikes (default 10).
+#' @param spike_min Both adjacent values must exceed this to flag (default 1000).
+#' @param value_col Name of the value column (default `"value"`).
+#' @param time_col Name of the time column (default `"year"`).
 #' @noRd
 .flag_cf_and_spikes <- function(
   df,
