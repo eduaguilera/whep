@@ -38,6 +38,25 @@ reference:
   - build_primary_prices
   - build_cbs_prices
 
+- title: Panel imputation and balance reconciliation
+  desc: >
+    Empirical observation reliability, precision-weighted multi-source pooling,
+    Step 0 missingness classification, 1D hierarchical state-space panel
+    imputation, source splicing, masking benchmarks, conformal uncertainty
+    calibration, and exact bounded Stone-Byron balance reconciliation.
+  contents:
+  - default_flag_reliability
+  - estimate_source_reliability
+  - pool_sources_precision
+  - classify_panel_cells
+  - impute_whep_panel
+  - splice_panel_sources
+  - benchmark_panel_model
+  - calibrate_panel_sd
+  - reconcile_balance_block
+  - reconcile_balance_multi
+  - reconcile_cbs_balances
+
 - title: Spatialization
   desc: >
     Disaggregate country-level agricultural data to a 0.5-degree
