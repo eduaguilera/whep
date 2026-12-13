@@ -16,7 +16,7 @@ testthat::test_that("the FAO land identity holds on a vacuous read", {
   # satisfied perfectly by a table with no rows, which is what a moved label
   # produces. That is the state the guard has to catch instead.
   empty <- tibble::tibble(
-    area_code = integer(),
+    polity_code = character(),
     year = integer(),
     item_code = integer(),
     ha = numeric()
@@ -104,7 +104,7 @@ testthat::test_that("a logical Note in the landuse pin does not move the result"
 
 # Country 10 reports fodder mix to 2019 and none after, the shape the FAOSTAT
 # fodder items take in the real panel. Country 20 never reports fodder, and
-# country 30 has only a perennial, so no arable base row at all.
+# country 127 (Marshall Islands) has only a perennial, so no arable base row.
 .fodder_break_base <- function() {
   tibble::tribble(
     ~year, ~area_code, ~item_cbs_code, ~impact_u,
@@ -115,7 +115,7 @@ testthat::test_that("a logical Note in the landuse pin does not move the result"
     2020L, 10L,        2511L,          900,
     2021L, 10L,        2511L,          900,
     2020L, 20L,        2511L,          500,
-    2020L, 30L,        2560L,          50
+    2020L, 127L,       2560L,          50
   )
 }
 
@@ -127,7 +127,7 @@ testthat::test_that("a logical Note in the landuse pin does not move the result"
     10L,        2020L, 1200,       0,
     10L,        2021L, 1200,       0,
     20L,        2020L, 600,        0,
-    30L,        2020L, 0,          50
+    127L,       2020L, 0,          50
   )
 }
 
@@ -186,7 +186,7 @@ testthat::test_that("fodder_coverage marks the years after fodder stops", {
   )
   # A perennial-only country-year has no fodder input either.
   testthat::expect_equal(
-    .coverage_by_year(res, 30L)$fodder_coverage,
+    .coverage_by_year(res, 127L)$fodder_coverage,
     "not_reported"
   )
 })
@@ -406,5 +406,201 @@ testthat::test_that(".luh2_bridge_iso3c is year-aware and conserves pre-split SS
   testthat::expect_equal(
     res_live$area_code[match(c("SDN", "SSD"), res_live$iso3c)],
     c(276L, 277L)
+  )
+})
+
+# ---- Native polity_code-only path & parity (Policy 11, whep#1674) -----------
+
+testthat::test_that("get_arable_permanent_land runs natively on polity_code with zero area_code and exact parity", {
+  fao_pol <- tibble::tribble(
+    ~polity_code,    ~item_code, ~element, ~unit,     ~year, ~value,
+    "TUN-1881-2025", 6620L,      "Area",   "1000 ha", 1961L, 4000,
+    "TUN-1881-2025", 6621L,      "Area",   "1000 ha", 1961L, 3000,
+    "TUN-1881-2025", 6620L,      "Area",   "1000 ha", 2020L, 4950.5,
+    "TUN-1881-2025", 6621L,      "Area",   "1000 ha", 2020L, 2831.3,
+    "TUN-1881-2025", 6650L,      "Area",   "1000 ha", 2020L, 2119.2
+  )
+  luh2_pol <- tibble::tribble(
+    ~polity_code,    ~year, ~Land_Use, ~Area_Mha,
+    "TUN-1881-2025", 1959L, "c3ann",   0.75,
+    "TUN-1881-2025", 1959L, "c3per",   0.25,
+    "TUN-1881-2025", 1960L, "c3ann",   0.78,
+    "TUN-1881-2025", 1960L, "c3per",   0.26,
+    "TUN-1881-2025", 1961L, "c3ann",   0.80,
+    "TUN-1881-2025", 1961L, "c3per",   0.27
+  )
+  fao_leg <- tibble::tribble(
+    ~"Area Code", ~"Item Code", ~Element, ~Unit,     ~Year, ~Value,
+    222L,         6620L,        "Area",   "1000 ha", 1961L, 4000,
+    222L,         6621L,        "Area",   "1000 ha", 1961L, 3000,
+    222L,         6620L,        "Area",   "1000 ha", 2020L, 4950.5,
+    222L,         6621L,        "Area",   "1000 ha", 2020L, 2831.3,
+    222L,         6650L,        "Area",   "1000 ha", 2020L, 2119.2
+  )
+  luh2_leg <- tibble::tribble(
+    ~ISO3, ~Year, ~Land_Use, ~Area_Mha,
+    "TUN", 1959L, "c3ann",   0.75,
+    "TUN", 1959L, "c3per",   0.25,
+    "TUN", 1960L, "c3ann",   0.78,
+    "TUN", 1960L, "c3per",   0.26,
+    "TUN", 1961L, "c3ann",   0.80,
+    "TUN", 1961L, "c3per",   0.27
+  )
+
+  out_pol <- whep::get_arable_permanent_land(
+    years = c(1959L, 1960L, 1961L, 2020L),
+    data = fao_pol,
+    luh2_data = luh2_pol
+  )
+  out_leg <- whep::get_arable_permanent_land(
+    years = c(1959L, 1960L, 1961L, 2020L),
+    data = fao_leg,
+    luh2_data = luh2_leg
+  )
+
+  testthat::expect_false("area_code" %in% names(out_pol))
+  pointblank::expect_col_exists(
+    out_pol,
+    c(
+      "year",
+      "polity_code",
+      "reporting_polity_code",
+      "reporting_polity_name",
+      "reporting_polity_has_geometry",
+      "arable_ha",
+      "permanent_ha",
+      "cropland_ha",
+      "source"
+    )
+  )
+  testthat::expect_equal(
+    out_pol$arable_ha + out_pol$permanent_ha,
+    out_pol$cropland_ha
+  )
+  cols <- c(
+    "year",
+    "polity_code",
+    "arable_ha",
+    "permanent_ha",
+    "cropland_ha",
+    "source"
+  )
+  testthat::expect_equal(
+    dplyr::select(out_pol, dplyr::all_of(cols)),
+    dplyr::select(out_leg, dplyr::all_of(cols))
+  )
+})
+
+testthat::test_that("build_fao_arable_fallow_extension and diagnostics run natively on polity_code with zero area_code and exact parity", {
+  base_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~impact_u,
+    2019L, "AUS-1901-2025", 2003L,          100,
+    2019L, "AUS-1901-2025", 2511L,          900,
+    2020L, "AUS-1901-2025", 2511L,          900,
+    2020L, "BWA-1966-2025", 2511L,          500,
+    2020L, "MHL-1874-2025", 2560L,          50
+  )
+  ap_pol <- tibble::tribble(
+    ~polity_code,    ~year, ~arable_ha, ~permanent_ha,
+    "AUS-1901-2025", 2019L, 1200,       0,
+    "AUS-1901-2025", 2020L, 1200,       0,
+    "BWA-1966-2025", 2020L, 600,        0,
+    "MHL-1874-2025", 2020L, 0,          50
+  )
+  tg_pol <- tibble::tribble(
+    ~polity_code,    ~year, ~item_cbs_code, ~impact_u,
+    "AUS-1901-2025", 2019L, 3002L,          200
+  )
+  wt_pol <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~weight,
+    "AUS-1901-2025", 2511L,          1,
+    "AUS-1901-2025", 2003L,          0
+  )
+
+  base_leg <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~impact_u,
+    2019L, 10L,        2003L,          100,
+    2019L, 10L,        2511L,          900,
+    2020L, 10L,        2511L,          900,
+    2020L, 20L,        2511L,          500,
+    2020L, 127L,       2560L,          50
+  )
+  ap_leg <- tibble::tribble(
+    ~area_code, ~year, ~arable_ha, ~permanent_ha,
+    10L,        2019L, 1200,       0,
+    10L,        2020L, 1200,       0,
+    20L,        2020L, 600,        0,
+    127L,       2020L, 0,          50
+  )
+  tg_leg <- tibble::tribble(
+    ~area_code, ~year, ~item_cbs_code, ~impact_u,
+    10L,        2019L, 3002L,          200
+  )
+  wt_leg <- tibble::tribble(
+    ~area_code, ~item_cbs_code, ~weight,
+    10L,        2511L,          1,
+    10L,        2003L,          0
+  )
+
+  res_pol <- suppressWarnings(whep::build_fao_arable_fallow_extension(
+    base_extension = base_pol,
+    arable_permanent = ap_pol,
+    fallow_weights = wt_pol,
+    temporary_grassland = tg_pol,
+    items_prod_full = .fodder_break_items()
+  ))
+  res_leg <- suppressWarnings(whep::build_fao_arable_fallow_extension(
+    base_extension = base_leg,
+    arable_permanent = ap_leg,
+    fallow_weights = wt_leg,
+    temporary_grassland = tg_leg,
+    items_prod_full = .fodder_break_items()
+  ))
+
+  testthat::expect_false("area_code" %in% names(res_pol))
+  testthat::expect_true("polity_code" %in% names(res_pol))
+  testthat::expect_equal(res_pol, dplyr::select(res_leg, -"area_code"))
+
+  # Mass-balance invariant: ordinary arable + CBS 3002 == FAO arable.
+  aus_2019 <- dplyr::filter(
+    res_pol,
+    .data$polity_code == "AUS-1901-2025",
+    .data$year == 2019L
+  )
+  testthat::expect_equal(sum(aus_2019$impact_u) + 200, 1200)
+
+  # Diagnostics run natively on polity_code-only output without area_code.
+  share_pol <- whep::check_fodder_land_share(
+    res_pol,
+    items_prod_full = .fodder_break_items()
+  )
+  testthat::expect_false("area_code" %in% names(share_pol))
+  testthat::expect_true("polity_code" %in% names(share_pol))
+  testthat::expect_equal(
+    share_pol$fodder_share[
+      share_pol$polity_code == "AUS-1901-2025" & share_pol$year == 2019L
+    ],
+    0.1
+  )
+
+  comp_pol <- whep::check_arable_composition(
+    res_pol,
+    items_prod_full = .fodder_break_items()
+  )
+  testthat::expect_false("area_code" %in% names(comp_pol))
+  testthat::expect_true("polity_code" %in% names(comp_pol))
+  aus_breaks <- dplyr::filter(comp_pol, .data$polity_code == "AUS-1901-2025")
+  testthat::expect_true(all(aus_breaks$broken))
+  testthat::expect_equal(unique(aus_breaks$break_year), 2020L)
+
+  # Missing territorial key aborts with whep_missing_polity_key.
+  testthat::expect_error(
+    whep::build_fao_arable_fallow_extension(
+      base_extension = dplyr::select(base_pol, -"polity_code"),
+      arable_permanent = ap_pol,
+      temporary_grassland = tg_pol,
+      items_prod_full = .fodder_break_items()
+    ),
+    class = "whep_missing_polity_key"
   )
 })

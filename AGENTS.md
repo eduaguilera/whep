@@ -95,12 +95,15 @@ itself** — what the alternatives are and what changes numerically between them
 — independent of how small the diff is. When in doubt, treat it as a science
 decision.
 
-**Standing methodological policies** (single `whep-polities` truth, no
-artificial post-split buckets, native `polity_code` computation with
-boundary-only FABIO projection, clean pre-CRAN breaks, rigorous live
-calculations over stale pins, and autonomous merge rules for policy-compliant
-changes) are recorded in `agent-reference/methodological-policies.md`. Read it
-before asking the maintainer about any of those recurring choices.
+**Standing methodological policies** (Policies 1–11: single `whep-polities`
+truth, no artificial post-split buckets, native `polity_code` computation and
+sole `polity_code` output schemas with boundary-only `area_code`/FABIO
+projection, clean pre-CRAN breaks, rigorous live calculations and empirically
+validated statistical gapfilling/backcasting defaults, opt-in uncertainty with
+robust backcast anchors, variance-weighted soft mass-balance reconciliation,
+maximal pre-1961 completeness, and autonomous merge rules) are recorded in
+`agent-reference/methodological-policies.md`. Read it before asking the
+maintainer about any of those recurring choices.
 
 ### Never invent a result-affecting value
 

@@ -482,11 +482,12 @@ testthat::test_that("get_primary_residues defaults to live production with zero 
   out_pol <- whep::get_primary_residues(production = prod_pol)
 
   testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_false("area_code" %in% names(out_area))
   testthat::expect_true("polity_code" %in% names(out_pol))
   testthat::expect_true(all(
     c(
       "year",
-      "area_code",
+      "polity_code",
       "reporting_polity_code",
       "item_cbs_code_crop",
       "item_cbs_code_residue",
@@ -506,20 +507,18 @@ testthat::test_that("get_primary_residues defaults to live production with zero 
     out_pol$value_dm,
     out_pol$value * out_pol$residue_kgdm_kgfm
   )
-  # Native polity_code run matches area_code run identically
+  # Native polity_code run matches Boundary-1 area_code run identically
   a_ord <- dplyr::arrange(
     out_area,
-    .data$reporting_polity_code,
+    .data$polity_code,
     .data$item_cbs_code_crop
   )
   p_ord <- dplyr::arrange(
     out_pol,
-    .data$reporting_polity_code,
+    .data$polity_code,
     .data$item_cbs_code_crop
   )
-  testthat::expect_equal(p_ord$value, a_ord$value)
-  testthat::expect_equal(p_ord$value_dm, a_ord$value_dm)
-  testthat::expect_identical(p_ord$method_residue, a_ord$method_residue)
+  testthat::expect_equal(p_ord, a_ord)
   # Zero-area co-product (2562 Palm kernels) and grassland (3000) excluded
   testthat::expect_false(any(out_area$item_cbs_code_crop %in% c(2562L, 3000L)))
   # CBS destiny split conserves production == feed + other_uses
@@ -577,5 +576,58 @@ testthat::test_that("get_primary_residues rejects invalid source and conflicting
       sugar_cane_residue = "pin"
     ),
     class = "whep_residue_source_conflict"
+  )
+})
+
+testthat::test_that("pin recovery and no-area warning run natively on polity_code", {
+  pol_dt <- tibble::tribble(
+    ~year, ~area,         ~polity_code,    ~item_prod,  ~prod_ygpit_mg,
+    2000L, "Spain",       "ESP-1800-2025", "Peas, dry", 70,
+    2000L, "Tanzania",    "TZA-1964-2025", "Peas, dry", 9,
+    2000L, "Russia",      "RUS-1991-2014", "Peas, dry", 90,
+    2000L, "Nowhereland", NA_character_,   "Peas, dry", 7
+  )
+  area_dt <- tibble::tribble(
+    ~year, ~area,         ~area_code,  ~item_prod,  ~prod_ygpit_mg,
+    2000L, "Spain",       203L,        "Peas, dry", 70,
+    2000L, "Tanzania",    215L,        "Peas, dry", 9,
+    2000L, "Russia",      185L,        "Peas, dry", 90,
+    2000L, "Nowhereland", NA_integer_, "Peas, dry", 7
+  )
+
+  testthat::expect_warning(
+    warned <- whep:::.warn_residues_no_area(pol_dt),
+    "resolved to no area"
+  )
+  testthat::expect_identical(warned, pol_dt)
+  testthat::expect_no_warning(
+    whep:::.warn_residues_no_area(pol_dt[!is.na(pol_dt$polity_code), ])
+  )
+
+  out_pol <- whep:::.residue_gross_from_recovered(pol_dt)
+  out_area <- whep:::.residue_gross_from_recovered(area_dt)
+
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_equal(out_pol$prod_ygpit_mg, out_area$prod_ygpit_mg)
+
+  bad_crop <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    item_prod = "Unobtainium",
+    prod_ygpit_mg = 10
+  )
+  testthat::expect_error(
+    whep:::.residue_gross_from_recovered(bad_crop),
+    class = "whep_residue_pin_recovery"
+  )
+  zero_rate <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    item_prod = "Potatoes",
+    prod_ygpit_mg = 10
+  )
+  testthat::expect_error(
+    whep:::.residue_gross_from_recovered(zero_rate),
+    class = "whep_residue_pin_recovery"
   )
 })

@@ -189,7 +189,6 @@ pcs_output_cols <- function() {
     "lon",
     "lat",
     "polity_code",
-    "area_code",
     "year",
     "cell_area_ha",
     "polity_area_ha",
@@ -3879,4 +3878,130 @@ testthat::test_that("crosswalk_year alone is never read as a crosswalk (#1214)",
   )
   testthat::expect_null(attr(out, "footprints"))
   testthat::expect_null(attr(out, "footprint_diff"))
+})
+
+# Policy 11 (#1674): pure polity_code execution and numerical parity -----------
+
+testthat::test_that("build_polycell_support runs pure polity_code with zero area_code", {
+  testthat::skip_if_not_installed("sf")
+  testthat::local_mocked_bindings(
+    .polity_reporting_area_code = function(...) {
+      cli::cli_abort("area_code lookup must not run for polity_code geometries")
+    },
+    .package = "whep"
+  )
+
+  ex_geom <- whep::polycell_example_geometries()
+  testthat::expect_false("area_code" %in% names(ex_geom))
+
+  native_geom <- pcs_polities(
+    tibble::tibble(
+      polity_code = c("AUS-1901-2025", "BWA-1966-2025"),
+      start_year = 2000L,
+      end_year = 2020L
+    ),
+    list(pcs_inset(10.0, 10.35), pcs_inset(10.35, 10.5))
+  )
+  water <- tibble::tibble(lon = 10.25, lat = 45.25, water_frac = 0.1)
+  ice <- sf::st_sf(
+    geometry = sf::st_sfc(pcs_rect(10.05, 10.15, 45.05, 45.15), crs = 4326)
+  )
+
+  native_intervals <- whep::build_polycell_support(
+    geometries = native_geom,
+    water = water,
+    ice = ice
+  )
+  testthat::expect_false("area_code" %in% names(native_intervals))
+
+  native_yearly <- whep::expand_polycell_years(native_intervals, 2015L)
+  testthat::expect_false("area_code" %in% names(native_yearly))
+  testthat::expect_identical(
+    names(native_yearly)[which(names(native_yearly) == "polity_code") + 1L],
+    "year"
+  )
+
+  # Exact numerical parity against geometries annotated with legacy area_code.
+  annotated_geom <- dplyr::mutate(native_geom, area_code = c(10L, 20L))
+  annotated_yearly <- whep::build_polycell_support(
+    years = 2015L,
+    geometries = annotated_geom,
+    water = water,
+    ice = ice
+  )
+  num_cols <- c(
+    "cell_area_ha",
+    "polity_area_ha",
+    "land_area_ha",
+    "inland_water_ha",
+    "ice_area_ha"
+  )
+  testthat::expect_identical(
+    dplyr::select(
+      native_yearly,
+      "polycell_id",
+      "year",
+      dplyr::all_of(num_cols)
+    ),
+    dplyr::select(
+      annotated_yearly,
+      "polycell_id",
+      "year",
+      dplyr::all_of(num_cols)
+    )
+  )
+
+  # Native polity_code crosswalk reconciliation runs with zero area_code.
+  cw_polity <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac,
+    10.25, 45.25, "AUS-1901-2025", 0.7,
+    10.25, 45.25, "BWA-1966-2025", 0.3,
+    99.75, 45.25, "CAN-1949-2025", 1.0
+  )
+  reconciled <- whep::build_polycell_support(
+    years = 2015L,
+    geometries = native_geom,
+    water = water,
+    ice = ice,
+    data = list(crosswalk = cw_polity)
+  )
+  fp <- attr(reconciled, "footprints")
+  diff <- attr(reconciled, "footprint_diff")
+  testthat::expect_false("area_code" %in% names(reconciled))
+  testthat::expect_true("polities" %in% names(fp))
+  testthat::expect_false("area_codes" %in% names(fp))
+  testthat::expect_equal(fp$polities[fp$footprint == "polycell"], 2L)
+  testthat::expect_identical(
+    dplyr::filter(diff, !.data$polycell)$polity_code,
+    "CAN-1949-2025"
+  )
+})
+
+testthat::test_that("legacy crosswalk footprint resolves area_code on pure support", {
+  testthat::skip_if_not_installed("sf")
+
+  native_geom <- pcs_polities(
+    tibble::tibble(
+      polity_code = "AUS-1901-2025",
+      start_year = 2000L,
+      end_year = 2020L
+    ),
+    list(pcs_inset(10.0, 10.5))
+  )
+  cw_legacy <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~polity_frac,
+    10.25, 45.25, 10L,        1.0,
+    99.75, 45.25, 20L,        1.0
+  )
+  reconciled <- suppressWarnings(whep::build_polycell_support(
+    years = 2015L,
+    geometries = native_geom,
+    data = list(crosswalk = cw_legacy)
+  ))
+  testthat::expect_false("area_code" %in% names(reconciled))
+  diff <- attr(reconciled, "footprint_diff")
+  testthat::expect_identical(
+    dplyr::filter(diff, !.data$polycell)$area_code,
+    20L
+  )
 })

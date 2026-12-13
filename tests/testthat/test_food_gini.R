@@ -119,3 +119,60 @@ testthat::test_that("non-USSR pre-cutoff rows pass through untouched", {
   testthat::expect_equal(other$population, 30)
   testthat::expect_equal(other$protein_g_cap_day, 40)
 })
+
+testthat::test_that("calculate_food_gini and disaggregate_ussr run on polity_code-only inputs", {
+  gini_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~protein_g_cap_day, ~population,
+    2000L, "AUS-1901-2025", 40,                 100,
+    2000L, "BWA-1966-2025", 40,                 100,
+    2000L, "ESP-1800-2025", 40,                 100,
+    2001L, "AUS-1901-2025", 10,                 1,
+    2001L, "BWA-1966-2025", 20,                 1,
+    2001L, "ESP-1800-2025", 90,                 1
+  )
+  testthat::expect_equal(
+    whep::calculate_food_gini(gini_pol),
+    whep::calculate_food_gini(.gini_fixture())
+  )
+
+  ussr_pol <- tibble::tribble(
+    ~year, ~polity_code,     ~protein_g_cap_day, ~population,
+    1990L, "F228-1945-1991", 50,                 100,
+    1995L, "F228-1945-1991", 55,                 120,
+    1990L, "ROW-1850-2025",  40,                 30
+  )
+  shares_pol <- tibble::tribble(
+    ~ussr_polity_code, ~successor_polity_code, ~pop_share,
+    "F228-1945-1991",  "ARM-1991-2025",        0.5,
+    "F228-1945-1991",  "AFG-1919-2025",        0.3,
+    "F228-1945-1991",  "ALB-1913-2025",        0.2
+  )
+  out_pol <- whep::disaggregate_ussr(ussr_pol, shares_pol)
+  out_area <- whep::disaggregate_ussr(
+    .ussr_supply_fixture(),
+    .ussr_shares_fixture()
+  )
+
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_equal(
+    dplyr::arrange(out_pol, .data$year, .data$polity_code)$population,
+    dplyr::arrange(out_area, .data$year, .data$polity_code)$population
+  )
+  testthat::expect_equal(
+    dplyr::arrange(out_pol, .data$year, .data$polity_code)$protein_g_cap_day,
+    dplyr::arrange(out_area, .data$year, .data$polity_code)$protein_g_cap_day
+  )
+  testthat::expect_equal(
+    dplyr::arrange(out_pol, .data$year, .data$polity_code)$polity_code,
+    dplyr::arrange(out_area, .data$year, .data$polity_code)$polity_code
+  )
+
+  # Missing territorial key aborts at Boundary 1.
+  testthat::expect_error(
+    whep::disaggregate_ussr(
+      dplyr::select(ussr_pol, -"polity_code"),
+      shares_pol
+    ),
+    class = "whep_missing_polity_key"
+  )
+})

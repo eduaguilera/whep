@@ -1,7 +1,7 @@
 # Gridded nitrogen INPUT assembly (Module C, Task C6, final phase).
 #
 # Combines every N-input source already built elsewhere in the package into
-# one long-format tibble keyed by (lon, lat, area_code, item_cbs_code, year,
+# one long-format tibble keyed by (lon, lat, polity_code, item_cbs_code, year,
 # fert_type). Each fert_type's heavy upstream computation (BNF, crop NPP,
 # livestock nutrient flows, atmospheric deposition, human N, the SOC/SON
 # balance) is run by its own dedicated function elsewhere in the package;
@@ -120,7 +120,7 @@
 #'   with a warning. Recorded in `method_manure`. When `NULL` (default),
 #'   uses `data$manure_method %||% "livestock_intake"`.
 #' @param resolution `"grid"` (default, per cell/crop/year/fert_type) or
-#'   `"polity"` (summed to `area_code`/`item_cbs_code`/`year`/`fert_type`).
+#'   `"polity"` (summed to `polity_code`/`item_cbs_code`/`year`/`fert_type`).
 #' @inheritParams build_water_balance
 #' @param data Named list of pre-loaded, caller-supplied upstream inputs.
 #'   Each of the following is required for its corresponding `fert_type` to
@@ -134,12 +134,12 @@
 #'   stream keeps only `son_change_kgn_ha > 0`, so contributing nothing is an
 #'   observation there as well as a symptom.
 #'   * `bnf_input`: [calculate_bnf()]'s required input tibble (`lon`, `lat`,
-#'     `area_code`, `year`, `item_prod_code`, `crop_npp_n_t`, `product_n_t`,
+#'     `polity_code`, `year`, `item_prod_code`, `crop_npp_n_t`, `product_n_t`,
 #'     `weed_npp_n_t`, `land_use`, `legumes_seeded`,
 #'     `seeded_cover_crop_share`, `area_ha`). The `"bnf"` term's
 #'     `n_input_t` is the `bnf_t` column of [calculate_bnf()]'s output.
 #'   * `npp_n_input`: [calculate_npp_carbon_nitrogen()]'s required input
-#'     tibble (`lon`, `lat`, `area_code`, `year`, `item_prod_code`,
+#'     tibble (`lon`, `lat`, `polity_code`, `year`, `item_prod_code`,
 #'     `item_cbs_code`, `product_dm_t`, `residue_dm_t`, `root_dm_t`,
 #'     optionally `residue_soil_dm_t`). The `"recycling"` term's
 #'     `n_input_t` is `root_n_t` plus `residue_soil_n_t`, the residue N left
@@ -149,7 +149,7 @@
 #'     `residue_destiny_method`, `residue_destiny_recovery` and
 #'     `residue_bedding_fraction` (see [build_nitrogen_balance()]; the same
 #'     arguments split the residue removal outputs there) and the polity's
-#'     `region_krausmann` and `region_un_sub` taken from `area_code` when the
+#'     `region_krausmann` and `region_un_sub` taken from `polity_code` when the
 #'     input does not carry them. An input that already carries
 #'     `residue_soil_dm_t` is recycled on the caller's destinies, while
 #'     [build_nitrogen_balance()] books its residue removals from
@@ -193,7 +193,7 @@
 #'     for it without them aborts rather than silently returning the whole
 #'     territory. Recorded in `method_deposition_scope`.
 #'   * `ag_land_support`: agricultural physical land support keyed by `lon`,
-#'     `lat`, `area_code`, `year`, `item_cbs_code`, with `land_use`
+#'     `lat`, `polity_code`, `year`, `item_cbs_code`, with `land_use`
 #'     (`"cropland"` or `"grassland"`) and positive `area_ha`. Optional: when
 #'     absent it is derived natively by [build_ag_land_support()] from
 #'     `cell_polity`, `type_cropland`, the crop allocation and
@@ -226,7 +226,7 @@
 #'     residual a source cell WITH cropland gets back: capped at the cell's own
 #'     room, the excess placed by `human_n_method_residual`, or kept whole.
 #'   * `carbon_balance`: [build_carbon_balance()]'s `"grid"`-resolution
-#'     output (`lon`, `lat`, `area_code`, `land_use`, `year`, `area_ha`,
+#'     output (`lon`, `lat`, `polity_code`, `land_use`, `year`, `area_ha`,
 #'     `son_change_kgn_ha`); this driver requires it supplied directly, it
 #'     is never computed here. The `"som_mineralization"` term keeps the
 #'     cropland rows with `son_change_kgn_ha > 0` and takes
@@ -256,9 +256,9 @@
 #'     warns and retains the former mixture when a CBS group has an absent
 #'     production component; it does not establish that mixture as correct.
 #'   * `coello_rates`: crop-specific synthetic-N rate table shaped like
-#'     [coello_synthetic_n] (`year`, `area_code`, `item_cbs_code`,
-#'     `kg_n_ha`); defaults to `whep::coello_synthetic_n`. Used only when
-#'     `synthetic_method = "coello"`.
+#'     [coello_synthetic_n] (`year`, `polity_code` or legacy `area_code`,
+#'     `item_cbs_code`, `kg_n_ha`); defaults to `whep::coello_synthetic_n`.
+#'     Used only when `synthetic_method = "coello"`.
 #'   * `method_unsupported`: the `method_unsupported` argument, supplied on
 #'     `data` instead, so that [build_nitrogen_balance()] can select it by
 #'     forwarding its own `data` list.
@@ -298,13 +298,13 @@
 #'   which is how [build_nitrogen_balance()] forwards it.
 #' @param example If `TRUE`, return a small fixture instead of assembling
 #'   real data. Defaults to `FALSE`.
-#' @return A tibble. At `resolution = "grid"`: `lon`, `lat`, `area_code`,
+#' @return A tibble. At `resolution = "grid"`: `lon`, `lat`, `polity_code`,
 #'   `item_cbs_code`, `year`, `fert_type`, `n_input_t`,
 #'   `method_recycling_n`, `method_synthetic`, `method_deposition`,
 #'   `method_deposition_scope`, `method_human_population`,
 #'   `method_human_kgn_cap`, `method_unsupported`, `method_manure`,
 #'   `excreta_cpp_share`, `method_excreta_species`, `method_unattributed`. At
-#'   `resolution = "polity"`: `area_code`, `item_cbs_code`, `year`,
+#'   `resolution = "polity"`: `polity_code`, `item_cbs_code`, `year`,
 #'   `fert_type`, `method_recycling_n`, `method_synthetic`,
 #'   `method_deposition`, `method_deposition_scope`,
 #'   `method_human_population`, `method_human_kgn_cap`, `method_unsupported`,
@@ -401,20 +401,7 @@ build_n_inputs <- function(
   .crop_alloc_refuse_patterns(data, "build_n_inputs")
   data$.n_input_resolution <- resolution
   data$.polity_validity <- polity_validity
-  data$.geo_key <- .balance_geo_key(
-    data$bnf_input,
-    data$npp_n_input,
-    data$.npp_cache,
-    data$ag_land_support,
-    data$cell_polity,
-    data$carbon_balance,
-    data$primary_prod,
-    data$fertilizer,
-    data$cropland_ha,
-    data[["total_population"]],
-    data$residue_destiny_input,
-    data$livestock_intake
-  )
+  data$.geo_key <- .ni_detect_geo_key(data)
   data$resolution <- .ni_manure_resolution(data, resolution)
   data$crop_allocation <- .ni_resolve_allocation(data, years, resolution)
   data$ag_land_support <- .ni_resolve_land_support(data, years)
@@ -560,7 +547,7 @@ build_n_inputs <- function(
 # fert_type by design: only urine and dung deposited by grazing animals has a
 # species-specific emission factor.
 # All are per-source, so they live here rather than on the assembled schema.
-.ni_source_schema <- function(geo_key = "area_code") {
+.ni_source_schema <- function(geo_key = "polity_code") {
   c(
     "lon",
     "lat",
@@ -604,8 +591,73 @@ build_n_inputs <- function(
 # The assembled schema: the per-source columns plus the assembly-wide
 # `method_unattributed` stamp, which is added once by
 # .ni_allocate_unattributed() rather than by each source helper.
-.ni_schema <- function(geo_key = "area_code") {
+.ni_schema <- function(geo_key = "polity_code") {
   c(.ni_source_schema(geo_key), "method_unattributed")
+}
+
+.ni_detect_geo_key <- function(data) {
+  tables <- list(
+    data$bnf_input,
+    data$npp_n_input,
+    data$.npp_cache,
+    data$ag_land_support,
+    data$cell_polity,
+    data$carbon_balance,
+    data$primary_prod,
+    data$fertilizer,
+    data$coello_rates,
+    data$cropland_ha,
+    data[["total_population"]],
+    data[["urban_population"]],
+    data$residue_destiny_input,
+    data$livestock_intake
+  )
+  has_polity <- any(purrr::map_lgl(tables, \(tbl) {
+    is.data.frame(tbl) && .spatial_geo_key(tbl) == "polity_code"
+  }))
+  if (has_polity) {
+    return("polity_code")
+  }
+  if (
+    is.data.frame(data$livestock_intake) &&
+      .ni_is_polity_territory(data$livestock_intake$territory)
+  ) {
+    return("polity_code")
+  }
+  has_legacy <- any(purrr::map_lgl(tables, \(tbl) {
+    is.data.frame(tbl) &&
+      (rlang::has_name(tbl, "area_code") ||
+        rlang::has_name(tbl, "Area Code") ||
+        rlang::has_name(tbl, "territory"))
+  }))
+  if (has_legacy) "area_code" else "polity_code"
+}
+
+.ni_is_polity_territory <- function(territory) {
+  if (is.null(territory) || !is.character(territory)) {
+    return(FALSE)
+  }
+  vals <- unique(territory[!is.na(territory) & nzchar(trimws(territory))])
+  if (length(vals) == 0L) {
+    return(FALSE)
+  }
+  all(
+    grepl("^[A-Za-z0-9]+-[0-9]{4}-[0-9]{4}$", vals) |
+      vals %in% whep::polities$polity_code
+  )
+}
+
+# Boundary-1 normaliser: resolve legacy keyed inputs once via
+# .ensure_polity_key() and keep polity_code as the sole territorial key.
+.ni_ensure_polity <- function(df, geo_key) {
+  if (geo_key != "polity_code" || is.null(df)) {
+    return(df)
+  }
+  if (.spatial_geo_key(df) == "polity_code") {
+    return(df)
+  }
+  .ensure_polity_key(df, year_col = "year", polity_col = "polity_code") |>
+    dplyr::select(-dplyr::any_of("area_code"))
 }
 
 .ni_filter_years <- function(x, years) {
@@ -679,6 +731,9 @@ build_n_inputs <- function(
   if (!is.null(data$ag_land_support) || is.null(data$cell_polity)) {
     return(data$ag_land_support)
   }
+  if (identical(data$.geo_key, "polity_code")) {
+    return(NULL)
+  }
   build_ag_land_support(
     years = years,
     grassland = data$grassland_source %||% "gridded_pasture",
@@ -710,6 +765,9 @@ build_n_inputs <- function(
       is.null(years)
   ) {
     return(data$crop_allocation)
+  }
+  if (identical(data$.geo_key, "polity_code")) {
+    return(NULL)
   }
   .crop_allocation(
     years,
@@ -788,7 +846,7 @@ build_n_inputs <- function(
   if (is.null(data$bnf_input)) {
     return(.ni_empty(geo_key))
   }
-  data$bnf_input |>
+  .ni_ensure_polity(data$bnf_input, geo_key) |>
     calculate_bnf() |>
     dplyr::transmute(
       lon = .data$lon,
@@ -806,7 +864,10 @@ build_n_inputs <- function(
 .n_inputs_recycling <- function(data) {
   geo_key <- data$.geo_key %||%
     .balance_geo_key(data$npp_n_input, data$.npp_cache)
-  npp <- .n_balance_npp(data)
+  if (geo_key == "polity_code" && !is.null(data$npp_n_input)) {
+    data$npp_n_input <- .ni_ensure_polity(data$npp_n_input, geo_key)
+  }
+  npp <- .ni_ensure_polity(.n_balance_npp(data), geo_key)
   if (is.null(npp)) {
     return(.ni_empty(geo_key))
   }
@@ -912,7 +973,7 @@ build_n_inputs <- function(
 # ---- 3. Manure (solid / liquid / excreta) ---------------------------------
 
 .n_inputs_manure <- function(data) {
-  geo_key <- data$.geo_key %||% .balance_geo_key(data$livestock_intake)
+  geo_key <- data$.geo_key %||% .ni_detect_geo_key(data)
   if (.ni_manure_method(data) == "faostat") {
     return(.n_inputs_manure_faostat(data))
   }
@@ -920,10 +981,7 @@ build_n_inputs <- function(
     return(.ni_empty(geo_key))
   }
   flows <- .ni_manure_flows(data)
-  if (geo_key == "polity_code") {
-    return(.manure_to_n_inputs(flows$applied, geo_key = geo_key))
-  }
-  .manure_to_n_inputs(flows$applied)
+  .manure_to_n_inputs(flows$applied, geo_key = geo_key)
 }
 
 # One engine run, shared by the default manure terms and by the solid:liquid
@@ -970,7 +1028,8 @@ build_n_inputs <- function(
   if (!any(destiny$residue_bedding_dm_t > 0, na.rm = TRUE)) {
     return(NULL)
   }
-  geo_key <- .spatial_geo_key(destiny)
+  geo_key <- data$.geo_key %||% .spatial_geo_key(destiny)
+  destiny <- .ni_ensure_polity(destiny, geo_key)
   destiny |>
     dplyr::transmute(
       year = as.integer(.data$year),
@@ -1017,10 +1076,20 @@ build_n_inputs <- function(
 # overwritten by its own summary. Excreta labelled only as the fallback of a
 # manure-type split is collected manure, so it folds into a row of its own
 # beside the grazing excreta of its key: a key can carry two excreta rows.
-.manure_to_n_inputs <- function(applied, geo_key = "area_code") {
+.manure_to_n_inputs <- function(applied, geo_key = NULL) {
+  if (is.null(geo_key)) {
+    geo_key <- if (
+      rlang::has_name(applied, "polity_code") ||
+        .ni_is_polity_territory(applied$territory)
+    ) {
+      "polity_code"
+    } else {
+      "area_code"
+    }
+  }
   coords <- .ni_manure_coords(applied$sub_territory)
   geo_val <- if (geo_key == "polity_code") {
-    as.character(applied$territory)
+    .ni_manure_territory_polity(applied)
   } else {
     .manure_territory_to_area_code(applied$territory)
   }
@@ -1063,30 +1132,33 @@ build_n_inputs <- function(
     dplyr::mutate(method_manure = "livestock_intake")
 }
 
-# build_livestock_nutrient_flows()'s $applied$territory carries a stringified
-# area_code -- the one vocabulary the pipeline itself produces, e.g.
-# feed_intake_redistribute.R:805 territory = as.character(area_code). An ISO3
-# literal is still resolved, but only as a compatibility bridge for fixtures
-# written before the manure chain's own @examples used area codes: try integer
-# parsing first, then fall back to an iso3c -> area_code lookup via
-# .iso3c_to_area_code() (R/polities.R); abort on anything that resolves to
-# neither, rather than propagating NA into area_code.
-#
-# That helper matches on polity_area_code and so returns exactly one row per
-# ISO3. The previous inline lookup joined on regions_full$code, where ETH and
-# SDN each carry a historical predecessor as a second row, so a left_join grew
-# the result and shifted every LATER territory onto the wrong country: given
-# c("ESP", "ETH", "DEU") it returned 203, 238, 62 -- Germany silently became
-# Ethiopia PDR -- with only a "number of items to replace" warning.
-#
-# Uniqueness is not identity, though: polity_area_code is a FABIO aggregation
-# bucket, so the bridge answers with a code that is NOT the territory's own for
-# 62 of the 257 ISO3 codes it knows (measured). 61 of those land on 999, Rest
-# of World (AND, LIE, GRL, REU, ...), and SSD lands on 206, Sudan (former) --
-# where the numeric vocabulary "277" would have kept South Sudan. The bridge
-# therefore warns: a caller passing ISO3 cannot see which of the two answers it
-# got, and a silent one-in-four chance of another territory's code is exactly
-# the identity loss the polity migration is closing.
+# Resolve manure engine `$applied$territory` to `polity_code`: trust native
+# polity-code strings directly, and convert legacy stringified integer codes
+# once at Boundary 1 via `.ensure_polity_key()`.
+.ni_manure_territory_polity <- function(applied) {
+  if (.has_populated_polity_key(applied, "polity_code")) {
+    .validate_polity_key_vec(applied$polity_code, "polity_code")
+    return(as.character(applied$polity_code))
+  }
+  terr <- as.character(applied$territory)
+  is_num <- !is.na(terr) & grepl("^[0-9]+$", terr)
+  if (any(is_num)) {
+    resolved <- .ensure_polity_key(
+      tibble::tibble(
+        area_code = as.integer(terr[is_num]),
+        year = as.integer(applied$year[is_num])
+      ),
+      year_col = "year",
+      polity_col = "polity_code"
+    )
+    terr[is_num] <- resolved$polity_code
+  }
+  .validate_polity_key_vec(terr, "polity_code")
+  terr
+}
+
+# Legacy bridge retained while unowned manure/carbon callers still resolve
+# stringified numeric or ISO3 `territory` keys onto integer `area_code`.
 .manure_territory_to_area_code <- function(territory) {
   as_int <- suppressWarnings(as.integer(territory))
   still_missing <- is.na(as_int) & !is.na(territory)
@@ -1260,11 +1332,19 @@ build_n_inputs <- function(
   }
   scope <- .ni_deposition_scope(data)
   support <- .ni_land_support(data)
-  deposition <- build_n_deposition(
-    polity_validity = .ni_polity_validity(data),
-    data = list(nhx = data$nhx, noy = data$noy, cell_polity = data$cell_polity)
-  ) |>
-    .ni_deposition_in_scope(scope)
+  deposition <- if (geo_key == "polity_code") {
+    .ni_deposition_polity(data, scope)
+  } else {
+    build_n_deposition(
+      polity_validity = .ni_polity_validity(data),
+      data = list(
+        nhx = data$nhx,
+        noy = data$noy,
+        cell_polity = data$cell_polity
+      )
+    ) |>
+      .ni_deposition_in_scope(scope)
+  }
   dep_key <- .spatial_geo_key(deposition)
   dplyr::inner_join(
     support,
@@ -1291,6 +1371,138 @@ build_n_inputs <- function(
       method_deposition = .data$method_deposition,
       method_deposition_scope = scope
     )
+}
+
+# Native polity_code deposition assembly: computes whole-cell deposition rate
+# and scope fraction directly on polity_code without an area_code round-trip.
+.ni_deposition_polity <- function(data, scope) {
+  polity <- data$cell_polity
+  .check_columns(
+    polity,
+    c("lon", "lat", "polity_code", "cell_area_ha"),
+    "cell_polity"
+  )
+  .validate_polity_key_vec(polity$polity_code, "polity_code")
+  key_cols <- c("lon", "lat", "polity_code", intersect("year", names(polity)))
+  if (anyNA(polity$polity_code) || anyDuplicated(polity[key_cols]) > 0L) {
+    cli::cli_abort(
+      "{.arg cell_polity} must hold one row per cell and {.field polity_code}.",
+      class = "whep_polity_grid_duplicate"
+    )
+  }
+  polity <- .ni_dep_polity_scope_frac(polity, scope)
+  nhx <- data$nhx %||% read_n_deposition("nhx")
+  noy <- data$noy %||% read_n_deposition("noy")
+  total <- .ni_dep_combine_species(nhx, noy)
+  is_dynamic <- rlang::has_name(polity, "year") &&
+    (anyDuplicated(polity[c("lon", "lat", "polity_code")]) > 0L ||
+      all(unique(total$year) %in% unique(polity$year)))
+  join_by <- if (is_dynamic) c("lon", "lat", "year") else c("lon", "lat")
+  if (!is_dynamic) {
+    polity <- dplyr::select(polity, -dplyr::any_of("year"))
+  }
+  placed <- dplyr::inner_join(
+    total,
+    polity,
+    by = join_by,
+    relationship = "many-to-many"
+  )
+  check_inputs_supplied(
+    placed,
+    c(nhx = "value_g_nhx", noy = "value_g_noy"),
+    details = c(
+      i = "{.field nhx} and {.field noy} are summed into one deposition total."
+    )
+  )
+  placed |>
+    dplyr::transmute(
+      lon = .data$lon,
+      lat = .data$lat,
+      polity_code = .data$polity_code,
+      year = as.integer(.data$year),
+      deposition_kgn_ha = .data$value_g_total / 1000 / .data$cell_area_ha,
+      scope_frac = dplyr::if_else(
+        .data$value_g_total != 0,
+        .data$scope_frac,
+        0
+      ),
+      method_deposition = .data$method_deposition
+    )
+}
+
+.ni_dep_polity_scope_frac <- function(polity, scope) {
+  cat_cols <- c("land_area_ha", "inland_water_ha", "ice_area_ha")
+  if (!all(rlang::has_name(polity, cat_cols))) {
+    if (scope == "land") {
+      cli::cli_abort(c(
+        "Scope {.val land} needs a decomposed territory.",
+        i = "Pass a {.arg cell_polity} carrying {.field land_area_ha},
+             {.field inland_water_ha} and {.field ice_area_ha}, or use scope
+             {.val territory}."
+      ))
+    }
+    return(dplyr::mutate(polity, scope_frac = 1))
+  }
+  .check_columns(polity, c(cat_cols, "polity_area_ha"), "cell_polity")
+  total_cat <- polity$land_area_ha +
+    polity$inland_water_ha +
+    polity$ice_area_ha
+  gap <- abs(total_cat - polity$polity_area_ha) /
+    pmax(polity$polity_area_ha, .Machine$double.xmin)
+  if (anyNA(gap) || max(gap, 0) > 1e-9) {
+    cli::cli_abort(
+      "{.arg cell_polity} area categories must sum to {.field polity_area_ha}."
+    )
+  }
+  frac <- if (scope == "land") {
+    dplyr::if_else(
+      polity$polity_area_ha > 0,
+      polity$land_area_ha / polity$polity_area_ha,
+      0
+    )
+  } else {
+    rep(1, nrow(polity))
+  }
+  dplyr::mutate(polity, scope_frac = .env$frac)
+}
+
+.ni_dep_combine_species <- function(nhx, noy) {
+  joined <- dplyr::full_join(
+    .ni_dep_tag_source(nhx),
+    .ni_dep_tag_source(noy),
+    by = c("lon", "lat", "year"),
+    suffix = c("_nhx", "_noy")
+  )
+  clash <- !is.na(joined$method_deposition_nhx) &
+    !is.na(joined$method_deposition_noy) &
+    joined$method_deposition_nhx != joined$method_deposition_noy
+  if (any(clash)) {
+    cli::cli_abort(
+      "{.field nhx} and {.field noy} disagree on {.field method_deposition}."
+    )
+  }
+  dplyr::mutate(
+    joined,
+    value_g_total = dplyr::coalesce(.data$value_g_nhx, 0) +
+      dplyr::coalesce(.data$value_g_noy, 0),
+    method_deposition = dplyr::coalesce(
+      .data$method_deposition_nhx,
+      .data$method_deposition_noy
+    )
+  )
+}
+
+.ni_dep_tag_source <- function(x) {
+  if (!rlang::has_name(x, "method_deposition")) {
+    return(dplyr::mutate(x, method_deposition = "supplied"))
+  }
+  if (!is.character(x$method_deposition) || anyNA(x$method_deposition)) {
+    cli::cli_abort(
+      "{.field method_deposition} must be a character column with no
+       {.val NA}."
+    )
+  }
+  x
 }
 
 # DA-14, decided 2026-08-06 on the measurement in
@@ -1416,7 +1628,8 @@ build_n_inputs <- function(
     .balance_geo_key(
       data$cell_polity,
       data$cropland_ha,
-      data[["total_population"]]
+      data[["total_population"]],
+      data[["urban_population"]]
     )
   # Exact-name reads throughout, so no population slot can partially match
   # another `data` entry and hand a string on as a population.
@@ -1482,8 +1695,9 @@ build_n_inputs <- function(
   if (is.null(data$carbon_balance)) {
     return(.ni_empty(geo_key))
   }
-  cb_key <- .spatial_geo_key(data$carbon_balance)
-  data$carbon_balance |>
+  cb <- .ni_ensure_polity(data$carbon_balance, geo_key)
+  cb_key <- .spatial_geo_key(cb)
+  cb |>
     dplyr::filter(
       .soc_is_cropland(.data$land_use),
       .data$son_change_kgn_ha > 0
@@ -1515,6 +1729,8 @@ build_n_inputs <- function(
            needs to derive it."
     ))
   }
+  geo_key <- data$.geo_key %||% .spatial_geo_key(support)
+  support <- .ni_ensure_polity(support, geo_key)
   geo_key <- .spatial_geo_key(support)
   .check_columns(
     support,
@@ -1936,7 +2152,8 @@ build_n_inputs <- function(
     country_totals <- .ni_synthetic_totals_polity(data$fertilizer)
     crop_shares <- .ni_synthetic_shares_polity(
       data$primary_prod,
-      data$synthetic_method %||% "area_share"
+      data$synthetic_method %||% "coello",
+      data$coello_rates
     )
   } else {
     country_totals <- .synthetic_n_country(data$fertilizer) |>
@@ -1964,27 +2181,69 @@ build_n_inputs <- function(
     )
   }
   year_col <- if (rlang::has_name(fertilizer, "year")) "year" else "Year"
-  out <- fertilizer
-  if (rlang::has_name(out, "Element")) {
-    out <- dplyr::filter(out, .data$Element == "Agricultural Use")
+  out <- .ni_filter_fertilizer_rows(fertilizer)
+  if (rlang::has_name(out, "Area Code") && !rlang::has_name(out, "area_code")) {
+    out <- dplyr::mutate(out, area_code = as.integer(.data[["Area Code"]]))
   }
-  if (rlang::has_name(out, "Item")) {
-    out <- dplyr::filter(out, .data$Item == "Nutrient nitrogen N (total)")
+  out <- dplyr::mutate(out, year = as.integer(.data[[year_col]]))
+  if (!.has_populated_polity_key(out, "polity_code")) {
+    out <- .ensure_polity_key(
+      out,
+      year_col = "year",
+      polity_col = "polity_code"
+    )
   }
   out |>
     dplyr::transmute(
-      year = as.integer(.data[[year_col]]),
+      year = .data$year,
       polity_code = as.character(.data$polity_code),
       n_t = as.numeric(.data[[val_col[[1L]]]])
     ) |>
-    dplyr::filter(!is.na(.data$n_t), .data$n_t >= 0) |>
+    dplyr::filter(
+      !is.na(.data$polity_code),
+      !is.na(.data$n_t),
+      .data$n_t >= 0
+    ) |>
     dplyr::summarise(
       n_t = sum(.data$n_t, na.rm = TRUE),
       .by = c("year", "polity_code")
     )
 }
 
-.ni_synthetic_shares_polity <- function(primary_prod, method) {
+.ni_filter_fertilizer_rows <- function(fertilizer) {
+  out <- fertilizer
+  if (rlang::has_name(out, "Element")) {
+    check_labels_supplied(
+      out,
+      "Element",
+      "Agricultural Use",
+      details = c(i = "Source: the {.val faostat-fertilizer-nutrients} pin.")
+    )
+    out <- dplyr::filter(out, .data$Element == "Agricultural Use")
+  }
+  if (rlang::has_name(out, "Item")) {
+    check_labels_supplied(
+      out,
+      "Item",
+      "Nutrient nitrogen N (total)",
+      details = c(i = "Source: the {.val faostat-fertilizer-nutrients} pin.")
+    )
+    out <- dplyr::filter(out, .data$Item == "Nutrient nitrogen N (total)")
+  }
+  out
+}
+
+.ni_synthetic_shares_polity <- function(
+  primary_prod,
+  method = "coello",
+  coello_rates = NULL
+) {
+  method <- rlang::arg_match0(
+    method,
+    c("coello", "area_share"),
+    "synthetic_method"
+  )
+  primary_prod <- .ni_ensure_polity(primary_prod, "polity_code")
   if (rlang::has_name(primary_prod, "area_share")) {
     return(
       primary_prod |>
@@ -2003,6 +2262,39 @@ build_n_inputs <- function(
         )
     )
   }
+  ha <- .ni_crop_area_polity(primary_prod)
+  if (method == "area_share") {
+    return(
+      ha |>
+        dplyr::mutate(
+          area_share = .data$area_ha / sum(.data$area_ha),
+          method_synthetic = "area_share",
+          .by = c("year", "polity_code")
+        ) |>
+        dplyr::select(
+          "year",
+          "polity_code",
+          "item_cbs_code",
+          "area_share",
+          "method_synthetic"
+        )
+    )
+  }
+  rates <- .ni_coello_rates_polity(
+    coello_rates %||% whep::coello_synthetic_n,
+    unique(ha$year)
+  )
+  ha |>
+    dplyr::left_join(
+      rates,
+      by = c("year", "polity_code", "item_cbs_code"),
+      relationship = "many-to-one"
+    ) |>
+    .ni_rate_shares_polity()
+}
+
+.ni_crop_area_polity <- function(primary_prod) {
+  grass <- c(3000L, 3002L, 3003L)
   ha <- primary_prod
   if (rlang::has_name(ha, "unit")) {
     ha <- dplyr::filter(ha, .data$unit == "ha")
@@ -2015,19 +2307,62 @@ build_n_inputs <- function(
   }
   area_col <- if (rlang::has_name(ha, "value")) "value" else "area_ha"
   ha |>
+    dplyr::mutate(
+      year = as.integer(.data$year),
+      polity_code = as.character(.data$polity_code),
+      item_cbs_code = as.integer(.data$item_cbs_code)
+    ) |>
     dplyr::filter(
+      !is.na(.data$polity_code),
       !is.na(.data$item_cbs_code),
+      !.data$item_cbs_code %in% grass,
       !is.na(.data[[area_col]]),
       .data[[area_col]] > 0
     ) |>
     dplyr::summarise(
-      area = sum(.data[[area_col]], na.rm = TRUE),
+      area_ha = sum(.data[[area_col]], na.rm = TRUE),
       .by = c("year", "polity_code", "item_cbs_code")
+    )
+}
+
+.ni_coello_rates_polity <- function(rates, years) {
+  rates |>
+    dplyr::mutate(year = as.integer(.data$year)) |>
+    dplyr::filter(.data$year %in% years) |>
+    .ni_ensure_polity("polity_code") |>
+    dplyr::transmute(
+      year = as.integer(.data$year),
+      polity_code = as.character(.data$polity_code),
+      item_cbs_code = as.integer(.data$item_cbs_code),
+      kg_n_ha = as.numeric(.data$kg_n_ha)
+    ) |>
+    dplyr::filter(!is.na(.data$polity_code))
+}
+
+.ni_rate_shares_polity <- function(joined) {
+  joined |>
+    dplyr::mutate(
+      rate_observed = is.finite(.data$kg_n_ha) & .data$kg_n_ha >= 0,
+      covered = any(.data$rate_observed & .data$kg_n_ha > 0),
+      mean_rate = mean(
+        dplyr::if_else(.data$rate_observed, .data$kg_n_ha, NA_real_),
+        na.rm = TRUE
+      ),
+      rate = dplyr::if_else(
+        .data$rate_observed,
+        .data$kg_n_ha,
+        .data$mean_rate
+      ),
+      .by = c("year", "polity_code")
     ) |>
     dplyr::mutate(
-      year = as.integer(.data$year),
-      area_share = .data$area / sum(.data$area),
-      method_synthetic = .env$method,
+      weight = dplyr::if_else(
+        .data$covered,
+        .data$rate * .data$area_ha,
+        .data$area_ha
+      ),
+      area_share = .data$weight / sum(.data$weight),
+      method_synthetic = dplyr::if_else(.data$covered, "coello", "area_share"),
       .by = c("year", "polity_code")
     ) |>
     dplyr::select(
@@ -2097,11 +2432,11 @@ build_n_inputs <- function(
 
 # ---- Shared helpers --------------------------------------------------------
 
-.ni_empty <- function(geo_key = "area_code") {
+.ni_empty <- function(geo_key = "polity_code") {
   out <- tibble::tibble(
     lon = double(),
     lat = double(),
-    area_code = integer(),
+    polity_code = character(),
     item_cbs_code = integer(),
     year = integer(),
     fert_type = character(),
@@ -2118,9 +2453,9 @@ build_n_inputs <- function(
     excreta_cpp_share = double(),
     method_excreta_species = character()
   )
-  if (geo_key == "polity_code") {
-    out <- dplyr::mutate(out, polity_code = character(), .after = "lat") |>
-      dplyr::select(-"area_code")
+  if (geo_key == "area_code") {
+    out <- dplyr::mutate(out, area_code = integer(), .after = "lat") |>
+      dplyr::select(-"polity_code")
   }
   out
 }

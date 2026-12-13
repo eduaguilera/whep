@@ -1592,3 +1592,328 @@ testthat::test_that("spatialize_country_n_to_crops conserves N natively on polit
     class = "whep_crop_allocation_identity"
   )
 })
+
+testthat::test_that("crop-share helpers run purely on polity_code with exact parity", {
+  prod_legacy <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~unit, ~value,
+    2010L, 10L,        2511L,          "ha",  100,
+    2010L, 10L,        2514L,          "ha",  100,
+    2010L, 10L,        3000L,          "ha",  500,
+    2010L, 20L,        2511L,          "ha",   60,
+    2010L, 20L,        2514L,          "ha",   40
+  )
+  code_to_polity <- c("10" = "AUS-1901-2025", "20" = "BWA-1966-2025")
+  prod_polity <- prod_legacy |>
+    dplyr::mutate(
+      polity_code = unname(code_to_polity[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  rates_legacy <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~kg_n_ha,
+    2010L, 10L,        2511L,          150,
+    2010L, 10L,        2514L,           50,
+    2010L, 20L,        2511L,            0
+  )
+  rates_polity <- rates_legacy |>
+    dplyr::mutate(
+      polity_code = unname(code_to_polity[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+
+  # 1. Harvested-area shares: pure polity_code, conservation, exact parity
+  area_pol <- whep:::.n_crop_area_shares(prod_polity)
+  area_leg <- whep:::.n_crop_area_shares(prod_legacy)
+  testthat::expect_false("area_code" %in% names(area_pol))
+  testthat::expect_false("polity_code" %in% names(area_leg))
+  area_sums <- dplyr::summarise(
+    area_pol,
+    total = sum(.data$area_share),
+    .by = c("year", "polity_code")
+  )
+  testthat::expect_equal(area_sums$total, c(1, 1))
+  testthat::expect_equal(
+    dplyr::arrange(area_pol, .data$polity_code, .data$item_cbs_code)$area_share,
+    dplyr::arrange(area_leg, .data$area_code, .data$item_cbs_code)$area_share
+  )
+
+  # 2. Coello rate shares: pure polity_code rates AND legacy coello_rates parity
+  rate_pol <- whep:::.n_synthetic_crop_shares(
+    prod_polity,
+    "coello",
+    rates_polity
+  )
+  rate_mixed <- whep:::.n_synthetic_crop_shares(
+    prod_polity,
+    "coello",
+    rates_legacy
+  )
+  rate_leg <- whep:::.n_synthetic_crop_shares(
+    prod_legacy,
+    "coello",
+    rates_legacy
+  )
+  testthat::expect_false("area_code" %in% names(rate_pol))
+  testthat::expect_false("area_code" %in% names(rate_mixed))
+  testthat::expect_identical(rate_pol, rate_mixed)
+  rate_sums <- dplyr::summarise(
+    rate_pol,
+    total = sum(.data$area_share),
+    .by = c("year", "polity_code")
+  )
+  testthat::expect_equal(rate_sums$total, c(1, 1))
+  testthat::expect_equal(
+    dplyr::arrange(rate_pol, .data$polity_code, .data$item_cbs_code)$area_share,
+    dplyr::arrange(rate_leg, .data$area_code, .data$item_cbs_code)$area_share
+  )
+  testthat::expect_identical(
+    dplyr::arrange(
+      rate_pol,
+      .data$polity_code,
+      .data$item_cbs_code
+    )$method_synthetic,
+    dplyr::arrange(
+      rate_leg,
+      .data$area_code,
+      .data$item_cbs_code
+    )$method_synthetic
+  )
+
+  # 3. method = "area_share" dispatcher on pure polity_code
+  disp_pol <- whep:::.n_synthetic_crop_shares(prod_polity, "area_share")
+  testthat::expect_false("area_code" %in% names(disp_pol))
+  testthat::expect_true(all(disp_pol$method_synthetic == "area_share"))
+  testthat::expect_equal(disp_pol$area_share, area_pol$area_share)
+})
+
+testthat::test_that("spatialize_country_n_to_crops matches legacy area_code exactly", {
+  code_to_polity <- c("10" = "AUS-1901-2025", "20" = "BWA-1966-2025")
+  to_polity <- function(df) {
+    df |>
+      dplyr::mutate(
+        polity_code = unname(code_to_polity[as.character(.data$area_code)])
+      ) |>
+      dplyr::select(-"area_code")
+  }
+  totals_leg <- tibble::tribble(
+    ~year, ~area_code, ~n_t,
+    2010L, 10L,        100,
+    2010L, 20L,         40
+  )
+  shares_leg <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~area_share,
+    2010L, 10L,        2511L,          0.7,
+    2010L, 10L,        2513L,          0.3,
+    2010L, 20L,        2511L,          1.0
+  )
+  cell_leg <- .nbs_support()
+  alloc_leg <- list(
+    weights = tibble::tribble(
+      ~lon,  ~lat,  ~area_code, ~item_prod_code, ~year, ~crop_area_ha, ~area_weight,
+      0.25, 50.25,        10L,             15L, 2010L,           300,          0.3,
+      0.75, 50.25,        10L,             15L, 2010L,           700,          0.7,
+      0.25, 50.25,        20L,             15L, 2010L,           200,          1.0
+    ),
+    fallback = tibble::tribble(
+      ~lon,  ~lat,  ~area_code, ~year, ~cropland_weight,
+      0.25, 50.25,        10L, 2010L,              0.4,
+      0.75, 50.25,        10L, 2010L,              0.6,
+      0.25, 50.25,        20L, 2010L,              1.0
+    ),
+    share = "land_area_ha"
+  )
+  alloc_pol <- list(
+    weights = to_polity(alloc_leg$weights),
+    fallback = to_polity(alloc_leg$fallback),
+    share = "land_area_ha"
+  )
+
+  # polity_crop parity
+  pc_leg <- whep::spatialize_country_n_to_crops(
+    totals_leg,
+    shares_leg,
+    cell_polity = NULL,
+    resolution = "polity_crop"
+  )
+  pc_pol <- whep::spatialize_country_n_to_crops(
+    to_polity(totals_leg),
+    to_polity(shares_leg),
+    cell_polity = NULL,
+    resolution = "polity_crop"
+  )
+  testthat::expect_false("area_code" %in% names(pc_pol))
+  testthat::expect_equal(
+    dplyr::arrange(pc_pol, .data$polity_code, .data$item_cbs_code)$n_t,
+    dplyr::arrange(pc_leg, .data$area_code, .data$item_cbs_code)$n_t
+  )
+
+  # grid parity (matched + unmatched cropland fallback)
+  grid_leg <- suppressWarnings(whep::spatialize_country_n_to_crops(
+    totals_leg,
+    shares_leg,
+    cell_leg,
+    resolution = "grid",
+    data = list(crop_allocation = alloc_leg)
+  ))
+  grid_pol <- suppressWarnings(whep::spatialize_country_n_to_crops(
+    to_polity(totals_leg),
+    to_polity(shares_leg),
+    to_polity(cell_leg),
+    resolution = "grid",
+    data = list(crop_allocation = alloc_pol)
+  ))
+  testthat::expect_false("area_code" %in% names(grid_pol))
+  testthat::expect_equal(sum(grid_pol$n_t), sum(totals_leg$n_t))
+  ord_pol <- dplyr::arrange(
+    grid_pol,
+    .data$polity_code,
+    .data$item_cbs_code,
+    .data$lon,
+    .data$lat
+  )
+  ord_leg <- dplyr::arrange(
+    grid_leg,
+    .data$area_code,
+    .data$item_cbs_code,
+    .data$lon,
+    .data$lat
+  )
+  testthat::expect_equal(ord_pol$n_t, ord_leg$n_t)
+  testthat::expect_identical(ord_pol$lon, ord_leg$lon)
+  testthat::expect_identical(
+    ord_pol$method_polity_split,
+    ord_leg$method_polity_split
+  )
+
+  # Component coverage audit on pure polity_code primary_prod
+  primary_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit, ~value,
+    2010L, "AUS-1901-2025",             15L,          2511L,  "ha",    500,
+    2010L, "AUS-1901-2025",             44L,          2513L,  "ha",    200,
+    2010L, "BWA-1966-2025",             15L,          2511L,  "ha",    200
+  )
+  audited <- suppressWarnings(whep::spatialize_country_n_to_crops(
+    to_polity(totals_leg),
+    to_polity(shares_leg),
+    to_polity(cell_leg),
+    resolution = "grid",
+    data = list(crop_allocation = alloc_pol, primary_prod = primary_pol)
+  ))
+  testthat::expect_true(all(
+    audited$method_crop_components == "checked_with_fallback"
+  ))
+  testthat::expect_equal(sum(audited$n_t), sum(totals_leg$n_t))
+})
+
+testthat::test_that(".n_cropland_cell_weights runs purely on polity_code with parity", {
+  code_to_polity <- c("10" = "AUS-1901-2025", "20" = "BWA-1966-2025")
+  cropland_ha <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~type_ha,
+    0.25, 50.25, 2010L,     1200,
+    0.75, 50.25, 2010L,     1000
+  )
+  cell_leg <- whep:::.n_cell_frac(.nbs_support(), "land_area_ha")
+  cell_pol <- cell_leg |>
+    dplyr::mutate(
+      polity_code = unname(code_to_polity[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+
+  w_pol <- whep:::.n_cropland_cell_weights(cropland_ha, cell_pol)
+  w_leg <- whep:::.n_cropland_cell_weights(cropland_ha, cell_leg)
+  testthat::expect_false("area_code" %in% names(w_pol))
+  sums <- dplyr::summarise(
+    w_pol,
+    total = sum(.data$cropland_share),
+    .by = c("year", "polity_code")
+  )
+  testthat::expect_equal(sums$total, c(1, 1))
+  testthat::expect_equal(
+    dplyr::arrange(w_pol, .data$polity_code, .data$lon)$cropland_share,
+    dplyr::arrange(w_leg, .data$area_code, .data$lon)$cropland_share
+  )
+})
+
+testthat::test_that(".n_drop_uncelled_fertilizer runs purely on polity_code with parity", {
+  fert_pol <- tibble::tribble(
+    ~Element,           ~Item,                          ~Year, ~polity_code,    ~Value,
+    "Agricultural Use", "Nutrient nitrogen N (total)",  1990L, "F228-1945-1991",  800,
+    "Agricultural Use", "Nutrient phosphate P2O5 (total)", 1990L, "F228-1945-1991", 50,
+    "Agricultural Use", "Nutrient nitrogen N (total)",  1990L, "AUS-1901-2025",   200,
+    "Agricultural Use", "Nutrient nitrogen N (total)",  2015L, "SDN-2011-2025",    90,
+    "Agricultural Use", "Nutrient nitrogen N (total)",  2015L, "SSD-2011-2025",    10,
+    "Agricultural Use", "Nutrient nitrogen N (total)",  2015L, "AUS-1901-2025",   900,
+    "Agricultural Use", "Nutrient nitrogen N (total)",  2015L, "ABW-1986-2025",     0
+  )
+  sup_pol <- tibble::tribble(
+    ~year, ~polity_code,
+    1990L, "AUS-1901-2025",
+    2015L, "AUS-1901-2025"
+  )
+
+  out_pol <- whep:::.n_drop_uncelled_fertilizer(fert_pol, sup_pol)
+  out_leg <- whep:::.n_drop_uncelled_fertilizer(
+    .uncelled_fixture(),
+    .uncelled_supported()
+  )
+  testthat::expect_false("area_code" %in% names(out_pol$removed))
+  testthat::expect_false("area_code" %in% names(out_pol$fertilizer))
+  testthat::expect_equal(out_pol$removed$year, out_leg$removed$year)
+  testthat::expect_equal(
+    out_pol$removed$synthetic_n_t,
+    out_leg$removed$synthetic_n_t
+  )
+  testthat::expect_equal(
+    out_pol$removed$share_of_global,
+    out_leg$removed$share_of_global
+  )
+  testthat::expect_setequal(
+    unique(out_pol$fertilizer$polity_code),
+    c("AUS-1901-2025", "ABW-1986-2025")
+  )
+  kept <- whep:::.synthetic_n_polity(out_pol$fertilizer)
+  testthat::expect_equal(
+    sum(kept$synthetic_n_t) + sum(out_pol$removed$synthetic_n_t),
+    sum(whep:::.synthetic_n_polity(fert_pol)$synthetic_n_t)
+  )
+
+  # Raw FAOSTAT fertilizer paired with polity_code-keyed supported
+  out_mixed <- whep:::.n_drop_uncelled_fertilizer(.uncelled_fixture(), sup_pol)
+  testthat::expect_false("area_code" %in% names(out_mixed$removed))
+  testthat::expect_equal(
+    out_mixed$removed$synthetic_n_t,
+    out_leg$removed$synthetic_n_t
+  )
+  testthat::expect_setequal(
+    unique(out_mixed$fertilizer[["Area Code"]]),
+    c(10L, 22L)
+  )
+
+  # Abort branch names Polity codes
+  testthat::expect_error(
+    whep:::.n_drop_uncelled_fertilizer(fert_pol, sup_pol, action = "abort"),
+    class = "whep_uncelled_fertilizer"
+  )
+  testthat::expect_error(
+    whep:::.n_drop_uncelled_fertilizer(fert_pol, sup_pol, action = "abort"),
+    "Polity codes"
+  )
+})
+
+testthat::test_that(".n_cell_frac and .n_allocation_support run purely on polity_code", {
+  sup_pol <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~land_area_ha, ~cell_area_ha,
+    0.25, 50.25, "AUS-1901-2025",          1800,          3000,
+    0.25, 50.25, "BWA-1966-2025",           600,          3000,
+    0.75, 50.25, "AUS-1901-2025",          2000,          3000
+  )
+  frac <- whep:::.n_cell_frac(sup_pol, "land_area_ha")
+  alloc_sup <- whep:::.n_allocation_support(frac)
+  testthat::expect_false("area_code" %in% names(alloc_sup))
+  testthat::expect_equal(alloc_sup$cell_area_frac, c(0.75, 0.25, 1))
+
+  dup <- dplyr::mutate(sup_pol, polity_code = "AUS-1901-2025")
+  testthat::expect_error(
+    whep:::.n_cell_frac(dup, "land_area_ha"),
+    class = "whep_crop_allocation_identity"
+  )
+})

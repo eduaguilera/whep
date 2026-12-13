@@ -421,3 +421,152 @@ testthat::test_that("mixed zero from imputed source does not crush official posi
   testthat::expect_gt(out$value, 90)
   testthat::expect_true(out$conflict)
 })
+
+testthat::test_that("pool_sources_precision does not mutate caller inputs", {
+  base_df <- tibble::tribble(
+    ~polity_code,    ~year, ~source, ~flag, ~sd,  ~value,
+    "FRA-1870-1940", 2021L, "s2",    "E",   0.15, 220,
+    "ESP-1846-1914", 2020L, "s1",    "A",   0.03, 100,
+    "FRA-1870-1940", 2020L, "s1",    "A",   0.05, 200,
+    "ESP-1846-1914", 2021L, "s2",    "E",   0.12, 110
+  )
+  empty_df <- base_df[0L, ]
+
+  converters <- list(
+    tbl = tibble::as_tibble,
+    df = as.data.frame,
+    dt = data.table::as.data.table
+  )
+
+  ref_flag <- NULL
+  for (nm in names(converters)) {
+    conv <- converters[[nm]]
+    x_flag <- conv(unserialize(serialize(base_df, NULL)))
+    snap_flag <- serialize(x_flag, NULL)
+    orig_val <- c(220, 100, 200, 110)
+    orig_src <- c("s2", "s1", "s1", "s2")
+    orig_polity <- c(
+      "FRA-1870-1940",
+      "ESP-1846-1914",
+      "FRA-1870-1940",
+      "ESP-1846-1914"
+    )
+
+    res_flag <- pool_sources_precision(
+      x_flag,
+      value,
+      source,
+      .by = "polity_code",
+      options = list(flag_col = "flag")
+    )
+    testthat::expect_identical(serialize(x_flag, NULL), snap_flag)
+    testthat::expect_identical(x_flag$polity_code, orig_polity)
+    testthat::expect_identical(x_flag$value, orig_val)
+    testthat::expect_identical(x_flag$source, orig_src)
+    testthat::expect_s3_class(res_flag, "tbl_df")
+    testthat::expect_equal(
+      res_flag$polity_code,
+      c("ESP-1846-1914", "ESP-1846-1914", "FRA-1870-1940", "FRA-1870-1940")
+    )
+    if (is.null(ref_flag)) {
+      ref_flag <- res_flag
+    } else {
+      testthat::expect_identical(res_flag, ref_flag)
+    }
+
+    x_sd <- conv(unserialize(serialize(base_df, NULL)))
+    snap_sd <- serialize(x_sd, NULL)
+    pool_sources_precision(
+      x_sd,
+      value,
+      source,
+      .by = "polity_code",
+      options = list(sd_col = "sd", scale = "linear")
+    )
+    testthat::expect_identical(serialize(x_sd, NULL), snap_sd)
+
+    x_emp <- conv(unserialize(serialize(empty_df, NULL)))
+    snap_emp <- serialize(x_emp, NULL)
+    res_emp <- pool_sources_precision(
+      x_emp,
+      value,
+      source,
+      .by = "polity_code"
+    )
+    testthat::expect_identical(serialize(x_emp, NULL), snap_emp)
+    testthat::expect_equal(nrow(res_emp), 0L)
+    testthat::expect_true("polity_code" %in% names(res_emp))
+  }
+})
+
+testthat::test_that("estimate_source_reliability does not mutate caller inputs", {
+  base_a <- tibble::tribble(
+    ~polity_code,    ~year, ~flag, ~value,
+    "FRA-1870-1940", 2021L, "E",   220,
+    "ESP-1846-1914", 2020L, "A",   100,
+    "FRA-1870-1940", 2020L, "A",   200,
+    "ESP-1846-1914", 2021L, "E",   110
+  )
+  base_b <- tibble::tribble(
+    ~polity_code,    ~year, ~value,
+    "ESP-1846-1914", 2021L, 115,
+    "FRA-1870-1940", 2020L, 195,
+    "ESP-1846-1914", 2020L, 102,
+    "FRA-1870-1940", 2021L, 225
+  )
+  zero_a <- tibble::tibble(
+    polity_code = "ESP-1846-1914",
+    year = 2020L,
+    flag = "A",
+    value = 0
+  )
+  zero_b <- tibble::tibble(
+    polity_code = "ESP-1846-1914",
+    year = 2020L,
+    value = 0
+  )
+
+  converters <- list(
+    tbl = tibble::as_tibble,
+    df = as.data.frame,
+    dt = data.table::as.data.table
+  )
+
+  ref_res <- NULL
+  for (nm in names(converters)) {
+    conv <- converters[[nm]]
+    a_in <- conv(unserialize(serialize(base_a, NULL)))
+    b_in <- conv(unserialize(serialize(base_b, NULL)))
+    snap_a <- serialize(a_in, NULL)
+    snap_b <- serialize(b_in, NULL)
+
+    res <- estimate_source_reliability(
+      a_in,
+      b_in,
+      value,
+      by = c("polity_code", "year"),
+      stratum = "flag"
+    )
+    testthat::expect_identical(serialize(a_in, NULL), snap_a)
+    testthat::expect_identical(serialize(b_in, NULL), snap_b)
+    if (is.null(ref_res)) {
+      ref_res <- res
+    } else {
+      testthat::expect_identical(res, ref_res)
+    }
+
+    za <- conv(unserialize(serialize(zero_a, NULL)))
+    zb <- conv(unserialize(serialize(zero_b, NULL)))
+    snap_za <- serialize(za, NULL)
+    res_empty <- estimate_source_reliability(
+      za,
+      zb,
+      value,
+      by = c("polity_code", "year"),
+      stratum = "flag"
+    )
+    testthat::expect_identical(serialize(za, NULL), snap_za)
+    testthat::expect_equal(nrow(res_empty), 0L)
+    testthat::expect_true("flag" %in% names(res_empty))
+  }
+})

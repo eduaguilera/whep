@@ -412,3 +412,67 @@ testthat::test_that("the fodder layer also fills the spatialized weights", {
     "60 Mg C.*fodder layer"
   )
 })
+
+# ---- Policy 11: pure polity_code operation and parity (#1674) --------------
+
+testthat::test_that("fodder weights, merge, and placed run on pure polity_code with parity", {
+  d <- .fod_data()
+  grid_leg <- d$country_grid
+  grid_pol <- grid_leg |>
+    dplyr::mutate(polity_code = "ARM-1991-2025") |>
+    dplyr::select(-"area_code")
+
+  w_leg <- whep:::.sci_grid_weights(grid_leg, d$crop_patterns)
+  w_pol <- w_leg |>
+    dplyr::mutate(polity_code = "ARM-1991-2025") |>
+    dplyr::select(-"area_code")
+
+  m_leg <- whep:::.sci_fodder_merge(w_leg, grid_leg, d$fodder_patterns)
+  m_pol <- whep:::.sci_fodder_merge(w_pol, grid_pol, d$fodder_patterns)
+
+  testthat::expect_false("area_code" %in% names(m_pol$weights))
+  testthat::expect_false("area_code" %in% names(m_pol$added))
+  testthat::expect_true("polity_code" %in% names(m_pol$weights))
+  testthat::expect_identical(m_pol$added$polity_code, "ARM-1991-2025")
+  testthat::expect_identical(
+    m_pol$added$item_prod_code,
+    m_leg$added$item_prod_code
+  )
+  testthat::expect_identical(
+    dplyr::arrange(
+      dplyr::select(m_pol$weights, -"polity_code"),
+      .data$item_prod_code,
+      .data$lon
+    ),
+    dplyr::arrange(
+      dplyr::select(m_leg$weights, -"area_code"),
+      .data$item_prod_code,
+      .data$lon
+    )
+  )
+
+  # .sci_fodder_placed() matches on native polity_code with exact mass parity.
+  chunk_leg <- tibble::tibble(
+    area_code = 1L,
+    item_prod_code = c("15", "641"),
+    c_mass_mg = c(100, 60)
+  )
+  chunk_pol <- chunk_leg |>
+    dplyr::mutate(polity_code = "ARM-1991-2025") |>
+    dplyr::select(-"area_code")
+  p_leg <- whep:::.sci_fodder_placed(chunk_leg, m_leg$added)
+  p_pol <- whep:::.sci_fodder_placed(chunk_pol, m_pol$added)
+  testthat::expect_false("area_code" %in% names(p_pol))
+  testthat::expect_identical(p_pol$polity_code, "ARM-1991-2025")
+  testthat::expect_identical(p_pol$item_prod_code, p_leg$item_prod_code)
+  testthat::expect_identical(p_pol$c_mass_mg, p_leg$c_mass_mg)
+
+  # When crop weights already cover every fodder crop, added is empty with polity_code.
+  full_pol <- whep:::.sci_fodder_merge(
+    m_pol$weights,
+    grid_pol,
+    d$fodder_patterns
+  )
+  testthat::expect_identical(nrow(full_pol$added), 0L)
+  testthat::expect_named(full_pol$added, c("polity_code", "item_prod_code"))
+})

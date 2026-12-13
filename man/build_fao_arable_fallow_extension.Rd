@@ -18,36 +18,40 @@ build_fao_arable_fallow_extension(
 )
 }
 \arguments{
-\item{harvested}{Tibble of harvested area with columns \code{year}, \code{area_code},
-\code{item_cbs_code}, \code{harvested_ha}. If \code{NULL}, built from
-\code{\link[=get_primary_production]{get_primary_production()}} (\code{unit == "ha"}); passing a cached harvested
-table avoids that rebuild.}
+\item{harvested}{Tibble of harvested area with columns \code{year}, \code{polity_code}
+(or transitional \code{area_code}), \code{item_cbs_code}, \code{harvested_ha}. If \code{NULL},
+built from \code{\link[=get_primary_production]{get_primary_production()}} (\code{unit == "ha"}); passing a cached
+harvested table avoids that rebuild.}
 
 \item{arable_permanent}{Tibble of FAO physical land base with columns
-\code{area_code}, \code{year}, \code{arable_ha}, \code{permanent_ha}. If \code{NULL},
-\code{\link[=get_arable_permanent_land]{get_arable_permanent_land()}} is called for the years present in
-\code{base_extension}.}
+\code{polity_code} (or transitional \code{area_code}), \code{year}, \code{arable_ha},
+\code{permanent_ha}. If \code{NULL}, \code{\link[=get_arable_permanent_land]{get_arable_permanent_land()}} is called for the
+years present in \code{base_extension}.}
 
 \item{base_extension}{Tibble of cropped (fallow-excluding) per-crop physical
-area with columns \code{year}, \code{area_code}, \code{item_cbs_code}, \code{impact_u}. If
-\code{NULL}, built with \code{\link[=build_cropgrids_land_extension]{build_cropgrids_land_extension()}}\code{(source = "cropgrids")}
-from \code{harvested}.}
+area with columns \code{year}, \code{polity_code} (or transitional \code{area_code}),
+\code{item_cbs_code}, \code{impact_u}. If \code{NULL}, built with
+\code{\link[=build_cropgrids_land_extension]{build_cropgrids_land_extension()}}\code{(source = "cropgrids")} from
+\code{harvested}.}
 
-\item{fallow_weights}{Tibble of \code{area_code}, \code{item_cbs_code}, \code{weight} giving
-the within-country fallow allocation weight, e.g. from
-\code{\link[=gridded_fallow_weights]{gridded_fallow_weights()}} (the recommended agro-climatic, rainfed-gated
-weight). If \code{NULL}, fallow is distributed in proportion to each arable
-crop's cropped physical area (perennials always excluded). The cropped-area
-fallback is used independently for an area when it has no usable supplied
-weights, a non-finite or negative supplied weight, or a non-positive total.}
+\item{fallow_weights}{Tibble of \code{polity_code} (or transitional \code{area_code}),
+\code{item_cbs_code}, \code{weight} giving the within-polity fallow allocation
+weight, e.g. from \code{\link[=gridded_fallow_weights]{gridded_fallow_weights()}} (the recommended agro-climatic,
+rainfed-gated weight). If \code{NULL}, fallow is distributed in proportion to
+each arable crop's cropped physical area (perennials always excluded). The
+cropped-area fallback is used independently for a polity when it has no
+usable supplied weights, a non-finite or negative supplied weight, or a
+non-positive total.}
 
 \item{temporary_grassland}{Tibble of grassland occupation in the
-\code{\link[=build_grassland_land_extension]{build_grassland_land_extension()}} schema (\code{area_code}, \code{year},
-\code{item_cbs_code}, \code{impact_u}); its CBS 3002 rows are the temporary grassland
-netted out of the arable target so ordinary crops plus CBS 3002 reconcile to
-FAO Arable land (see the temporary-grassland section). If \code{NULL} (default)
-it is built with \code{\link[=build_grassland_land_extension]{build_grassland_land_extension()}}\code{(grassland_metric = "occupation")} so netting still applies (correct but slow); supply the table
-to skip that rebuild, or pass one with no CBS 3002 rows to opt out.}
+\code{\link[=build_grassland_land_extension]{build_grassland_land_extension()}} schema (\code{polity_code} or transitional
+\code{area_code}, \code{year}, \code{item_cbs_code}, \code{impact_u}); its CBS 3002 rows are
+the temporary grassland netted out of the arable target so ordinary crops
+plus CBS 3002 reconcile to FAO Arable land (see the temporary-grassland
+section). If \code{NULL} (default) it is built with
+\code{\link[=build_grassland_land_extension]{build_grassland_land_extension()}}\code{(grassland_metric = "occupation")} so
+netting still applies (correct but slow); supply the table to skip that
+rebuild, or pass one with no CBS 3002 rows to opt out.}
 
 \item{items_prod_full}{Crosswalk used to classify \code{item_cbs_code} as arable or
 perennial via \code{Herb_Woody}. Defaults to \link{items_prod_full}.}
@@ -65,43 +69,42 @@ before whep#349. See the netting-basis section.}
 treated where their sources have run out. \code{"as_reported"} (default) is the
 published behaviour: no fodder from 2020, so ordinary crops absorb its
 land. \code{"carry_forward"} extends each fodder series' last observed physical
-area over the rest of that country's panel. \code{"drop"} removes fodder from
+area over the rest of that polity's panel. \code{"drop"} removes fodder from
 the whole panel. See the fodder-gap section.}
 
-\item{unsupported_target}{What happens to a country-year whose positive FAO
+\item{unsupported_target}{What happens to a polity-year whose positive FAO
 land target has no crop row of the matching kind to carry it.
 \code{"unallocated"} (default) keeps the hectares as an \code{item_cbs_code} \code{NA}
 row, \code{"zero"} lets the unreconcilable target contribute no land, \code{"drop"}
-removes the whole affected country-year, and \code{"abort"} refuses to continue
+removes the whole affected polity-year, and \code{"abort"} refuses to continue
 (the behaviour before whep#1026). See the unsupported-target section.}
 }
 \value{
-A tibble with columns \code{year}, \code{area_code}, \code{item_cbs_code},
+A tibble with columns \code{year}, \code{polity_code} (plus transitional
+\code{area_code} when \code{base_extension} carried \code{area_code}), \code{item_cbs_code},
 \code{impact_u} (fallow-inclusive physical land in hectares), \code{method_land}
 (\code{"fao_arable_fallow"}), \code{temp_grassland_netted_ha} (hectares netted out of
-that country-year's arable target, \code{0} where the netting term is
+that polity-year's arable target, \code{0} where the netting term is
 structurally absent), \code{temp_grassland_source} (the source that supplied
 that netted term: \code{"modelled_cbs_3002"}, \code{"fao_6633_official"},
 \code{"fao_6633_all"}, \code{"absent"} where the basis has no value for that
-country-year, or \code{"not_netted"} under \code{"none"}),
-\code{method_temp_grassland} (the \code{temp_grassland_basis}
-in force), \code{method_fodder} (the \code{fodder_gap} in force) and
-\code{method_unsupported_target} (the \code{unsupported_target} in force), and
-\code{fodder_coverage}, which says per country-year whether the fodder input
-was there before any \code{fodder_gap} treatment: \code{"reported"} (the base
-carries fodder area that year), \code{"lapsed"} (it carries none, but did in an
-earlier year of that country's panel -- the 2020 break of whep#938, whose
-land the other arable crops absorb under \code{"as_reported"}, or which
-\code{"carry_forward"} fills) or \code{"not_reported"} (none that year or before).
-Under
-\code{unsupported_target = "unallocated"} a row with \code{item_cbs_code} \code{NA} carries
-the FAO land no crop can be named for.
+polity-year, or \code{"not_netted"} under \code{"none"}), \code{method_temp_grassland}
+(the \code{temp_grassland_basis} in force), \code{method_fodder} (the \code{fodder_gap}
+in force) and \code{method_unsupported_target} (the \code{unsupported_target} in
+force), and \code{fodder_coverage}, which says per polity-year whether the
+fodder input was there before any \code{fodder_gap} treatment: \code{"reported"}
+(the base carries fodder area that year), \code{"lapsed"} (it carries none, but
+did in an earlier year of that polity's panel -- the 2020 break of
+whep#938, whose land the other arable crops absorb under \code{"as_reported"},
+or which \code{"carry_forward"} fills) or \code{"not_reported"} (none that year or
+before). Under \code{unsupported_target = "unallocated"} a row with
+\code{item_cbs_code} \code{NA} carries the FAO land no crop can be named for.
 }
 \description{
 Turn per-crop harvested-derived physical area into a fallow-inclusive physical
 land extension whose arable-crop total reconciles to FAO's physical
 \strong{Arable land} and whose perennial-crop total reconciles to FAO's physical
-\strong{Permanent crops} (\code{\link[=get_arable_permanent_land]{get_arable_permanent_land()}}), per \verb{(area_code, year)}.
+\strong{Permanent crops} (\code{\link[=get_arable_permanent_land]{get_arable_permanent_land()}}), per \verb{(polity_code, year)} (Policy 11, whep#1674).
 
 This is the FAO-land-base analogue of \code{\link[=build_cropgrids_land_extension]{build_cropgrids_land_extension()}}\code{(source = "cropgrids_fallow")}. The existing method takes the fallow \emph{magnitude} from
 FAOSTAT "Temporary fallow" (item 6640, a sparse and, for many rain-fed
@@ -112,7 +115,7 @@ drought year's resting cropland is charged to the crops whose rotation it
 supports and the arable-crop footprint totals match FAO's land survey in every
 year (see the Tunisia/Portugal motivation in \code{\link[=get_arable_permanent_land]{get_arable_permanent_land()}}).
 
-Reconciliation, per \verb{(area_code, year)}:
+Reconciliation, per \verb{(polity_code, year)}:
 \itemize{
 \item \strong{Arable crops} (\code{items_prod_full$Herb_Woody != "Woody"}): rotational
 fallow \code{max(0, arable_ha - S)} (with \code{S} the cropped arable physical total)
@@ -142,7 +145,7 @@ reported separately as CBS 3002 (\verb{Temporary grassland}) by
 \code{\link[=build_grassland_land_extension]{build_grassland_land_extension()}}, so summing both extensions naively would
 count it twice. Pass that grassland occupation as \code{temporary_grassland} and
 its CBS 3002 is netted out of the arable target before reconciling ordinary
-crops, enforcing the invariant per \verb{(area_code, year)}
+crops, enforcing the invariant per \verb{(polity_code, year)}
 \verb{ordinary crop occupation (incl. fallow) + CBS 3002 = FAO Arable land}. The
 land-balance footprint (\code{\link[=build_land_balance_footprint]{build_land_balance_footprint()}}) does exactly this,
 passing the grassland occupation it has already built. When
@@ -223,7 +226,7 @@ nothing of the matching kind to carry it, so the reconciliation has no crop
 to attribute the land to. Over the full 1850-2023 span on the real default
 inputs there are 923 such country-years (whep#1026):
 \itemize{
-\item \strong{arable}: 33 country-years, all Marshall Islands (\code{area_code} 127),
+\item \strong{arable}: 33 polity-years, all Marshall Islands (\code{MHL-1874-2025}),
 1991-2023, 500 ha of FAO Arable land each (16,500 ha in total) with no
 arable crop row at all -- its only crop area is perennial.
 \item \strong{permanent crops}: 890 country-years in 8 areas whose perennial base
@@ -242,45 +245,45 @@ span unreachable and blocked \code{\link[=build_land_balance_footprint]{build_la
 crop allocation:
 \itemize{
 \item \code{"unallocated"} (default) keeps the hectares in the ledger as one row per
-affected country-year with \code{item_cbs_code} \code{NA} -- real reported land that
+affected polity-year with \code{item_cbs_code} \code{NA} -- real reported land that
 no crop can be named for. Nothing is lost and the gap is visible.
 \item \code{"zero"} treats the FAO total as the error: the unreconcilable target
-contributes no land, the rest of the country-year reconciles unchanged.
-\item \code{"drop"} removes the whole affected \verb{(area_code, year)}, including the
+contributes no land, the rest of the polity-year reconciles unchanged.
+\item \code{"drop"} removes the whole affected \verb{(polity_code, year)}, including the
 crop rows that \emph{were} supported. For Poland that deletes 115 years of
 Polish arable land, so it is the most destructive option.
 \item \code{"abort"} is the pre-whep#1026 behaviour and refuses to continue.
 }
 
 Only the \code{NA}-item rows separate \code{"unallocated"} from \code{"zero"}; every other
-country-year is identical under all three continuing treatments. Restricted
+polity-year is identical under all three continuing treatments. Restricted
 to 2001-2023 the whole difference from \code{"abort"}'s (unreachable) output is
 the 23 Marshall Islands rows, 11,500 ha.
 }
 
 \examples{
 harvested <- tibble::tribble(
-  ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
-  2020L, 1L, 2511L, 300, # wheat (arable)
-  2020L, 1L, 2560L, 100 # coconuts (perennial)
+  ~year, ~polity_code,    ~item_cbs_code, ~harvested_ha,
+  2020L, "ARM-1991-2025", 2511L,          300, # wheat (arable)
+  2020L, "ARM-1991-2025", 2560L,          100 # coconuts (perennial)
 )
 base_extension <- tibble::tribble(
-  ~year, ~area_code, ~item_cbs_code, ~impact_u,
-  2020L, 1L, 2511L, 300,
-  2020L, 1L, 2560L, 100
+  ~year, ~polity_code,    ~item_cbs_code, ~impact_u,
+  2020L, "ARM-1991-2025", 2511L,          300,
+  2020L, "ARM-1991-2025", 2560L,          100
 )
 arable_permanent <- tibble::tribble(
-  ~area_code, ~year, ~arable_ha, ~permanent_ha,
-  1L, 2020L, 500, 100
+  ~polity_code,    ~year, ~arable_ha, ~permanent_ha,
+  "ARM-1991-2025", 2020L, 500,        100
 )
 items <- tibble::tribble(
   ~item_cbs_code, ~Herb_Woody,
-  2511L, "Herbaceous",
-  2560L, "Woody"
+  2511L,          "Herbaceous",
+  2560L,          "Woody"
 )
 temporary_grassland <- tibble::tribble(
-  ~area_code, ~year, ~item_cbs_code, ~impact_u,
-  1L, 2020L, 3002L, 100 # temporary grassland netted out of arable
+  ~polity_code,    ~year, ~item_cbs_code, ~impact_u,
+  "ARM-1991-2025", 2020L, 3002L,          100 # temporary grassland netted out
 )
 build_fao_arable_fallow_extension(
   harvested, arable_permanent, base_extension,

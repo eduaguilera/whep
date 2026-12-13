@@ -340,8 +340,7 @@ get_soc_climate_drivers <- function(
   rm(pin)
   .socd_collect_garbage()
   clay <- .wb_require_input(data$clay, "clay", c("clay_pct"))
-  geo_key <- .balance_geo_key(data$cell_polity)
-  polity <- .wb_require_input(data$cell_polity, "cell_polity", c(geo_key))
+  polity <- .wb_normalize_cell_polity(data$cell_polity)
   hydraulic <- .socd_soil_hydraulic(data)
   soil_temp <- .socd_soil_temp(data, run_dir, years)
   .assemble_soc_drivers(swc, monthly, clay, polity, hydraulic, soil_temp) |>
@@ -1054,19 +1053,43 @@ get_soc_climate_drivers <- function(
   )
 }
 
-# Attach area_code, polity_frac and cell_area_ha from the cell-polity crosswalk.
+# Attach polity key, polity_frac and cell_area_ha from the cell-polity crosswalk.
 .wb_attach_polity <- function(terms, data) {
   crosswalk <- data$cell_polity
   if (is.null(crosswalk)) {
     cli::cli_abort(c(
       "No {.field cell_polity} crosswalk supplied.",
       i = "Pass {.code data$cell_polity} with {.field lon}, {.field lat},
-           {.field area_code}, {.field polity_frac}, {.field cell_area_ha}."
+           {.field polity_code}, {.field polity_frac}, {.field cell_area_ha}."
     ))
   }
+  crosswalk <- .wb_normalize_cell_polity(
+    crosswalk,
+    c("polity_frac", "cell_area_ha")
+  )
   .wb_warn_uncovered_cells(terms, crosswalk)
   dplyr::inner_join(terms, crosswalk, by = c("lon", "lat")) |>
     .wb_drop_unsimulated()
+}
+
+.wb_normalize_cell_polity <- function(cell_polity, extra_cols = character()) {
+  if (is.null(cell_polity)) {
+    return(.wb_require_input(
+      cell_polity,
+      "cell_polity",
+      c("polity_code", extra_cols)
+    ))
+  }
+  has_legacy <- rlang::has_name(cell_polity, "area_code")
+  if (
+    !has_legacy &&
+      !rlang::has_name(cell_polity, "polity_code") &&
+      .has_populated_polity_key(cell_polity, "reporting_polity_code")
+  ) {
+    cell_polity <- .ensure_polity_key(cell_polity, year_col = NULL)
+  }
+  geo_key <- if (has_legacy) "area_code" else "polity_code"
+  .wb_require_input(cell_polity, "cell_polity", c(geo_key, extra_cols))
 }
 
 # Warn when simulated cells have no polity in the crosswalk (they are dropped by

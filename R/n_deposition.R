@@ -255,17 +255,13 @@ build_n_deposition <- function(
   noy <- data$noy %||% read_n_deposition("noy", years = years)
   nhx <- .nd_filter_years(nhx, years)
   noy <- .nd_filter_years(noy, years)
-  polity <- .wb_require_input(
-    data$cell_polity,
-    "cell_polity",
-    c("area_code", "cell_area_ha")
-  )
+  polity <- .wb_normalize_cell_polity(data$cell_polity, "cell_area_ha")
+  geo_key <- .spatial_geo_key(polity)
   key <- .nd_resolve_split(polity, split)
   categories <- .nd_resolve_categories(polity, categories)
   share <- .nd_category_shares(.nd_polity_share(polity, key), categories)
-  .nd_assemble(nhx, noy, share, key, categories) |>
-    .add_reporting_polity_columns() |>
-    .resolve_polity_validity(polity_validity)
+  .nd_assemble(nhx, noy, share, key, categories, geo_key) |>
+    .balance_polity_tail(polity_validity)
 }
 
 # ---- Private helpers --------------------------------------------------
@@ -422,19 +418,28 @@ build_n_deposition <- function(
 # an unjoinable `NA` bucket. The conversion belongs at the caller's boundary
 # (DA-23), so it is refused rather than performed.
 .nd_check_area_key <- function(support) {
-  dup <- support |>
-    dplyr::count(.data$lon, .data$lat, .data$area_code, name = "n_rows") |>
-    dplyr::filter(.data$n_rows > 1L | is.na(.data$area_code))
+  geo_key <- .spatial_geo_key(support)
+  dup <- if (geo_key == "area_code") {
+    support |>
+      dplyr::count(.data$lon, .data$lat, .data$area_code, name = "n_rows") |>
+      dplyr::filter(.data$n_rows > 1L | is.na(.data$area_code))
+  } else {
+    key_cols <- c("lon", "lat", geo_key)
+    val <- support[[geo_key]]
+    bad_id <- !is.character(val) | is.na(val) | !nzchar(trimws(val))
+    dup_row <- duplicated(support[key_cols]) |
+      duplicated(support[key_cols], fromLast = TRUE)
+    support[bad_id | dup_row, key_cols, drop = FALSE]
+  }
   if (nrow(dup) == 0L) {
     return(invisible(NULL))
   }
   cli::cli_abort(c(
-    "{.arg cell_polity} must hold one row per cell and {.field area_code}.",
-    x = "{nrow(dup)} cell-{.field area_code} group{?s} {?is/are} duplicated
+    "{.arg cell_polity} must hold one row per cell and {.field {geo_key}}.",
+    x = "{nrow(dup)} cell-{.field {geo_key}} group{?s} {?is/are} duplicated
          or {.val NA}.",
-    i = "Convert {.field polity_code} to {.field area_code} before calling;
-         deposition rows are keyed on {.field area_code} and will not fold
-         two polities into one silently."
+    i = "Each cell-{.field {geo_key}} pair must be unique and non-missing;
+         deposition rows will not fold two polities into one silently."
   ))
 }
 
@@ -668,7 +673,14 @@ build_n_deposition <- function(
 
 # Combine NHx + NOy mass, convert to a per-hectare rate using the true cell
 # area, and split that mass across the cell's polities by `polity_share`.
-.nd_assemble <- function(nhx, noy, polity, key, categories) {
+.nd_assemble <- function(
+  nhx,
+  noy,
+  polity,
+  key,
+  categories,
+  geo_key = .spatial_geo_key(polity)
+) {
   total <- dplyr::full_join(
     .nd_tag_source(nhx),
     .nd_tag_source(noy),
@@ -703,7 +715,7 @@ build_n_deposition <- function(
     dplyr::select(
       "lon",
       "lat",
-      "area_code",
+      dplyr::all_of(geo_key),
       "year",
       "area_category",
       "deposition_kgn_ha",

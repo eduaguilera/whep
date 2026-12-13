@@ -1,5 +1,18 @@
 # -- Fill destiny gaps ---------------------------------------------------------
 
+.cbs_bal_key <- function(df) {
+  if (rlang::has_name(df, "polity_code")) {
+    return("polity_code")
+  }
+  if (rlang::has_name(df, "area_code")) {
+    return("area_code")
+  }
+  if (rlang::has_name(df, "reporting_polity_code")) {
+    return("reporting_polity_code")
+  }
+  "polity_code"
+}
+
 .cbs_fill_destinies <- function(cbs_raw4) {
   destiny_list <- c(
     "food",
@@ -10,45 +23,78 @@
     "processing_primary"
   )
 
+  key_col <- .cbs_bal_key(cbs_raw4)
   cli::cli_progress_step("Computing destiny shares")
-  balance <- dplyr::filter(cbs_raw4, !element %in% destiny_list) |>
-    dplyr::mutate(elem_cat = "balance")
+  # Shallow list wrapper avoids copying cbs_raw4 before splitting, and
+  # subsetting allocates fresh independent tables so cbs_raw4 is never mutated.
+  dt_in <- data.table::setDT(as.list(cbs_raw4))
+  elem_vec <- dt_in[["element"]]
+  is_dest <- if (is.character(elem_vec)) {
+    data.table::chmatch(elem_vec, destiny_list, nomatch = 0L) > 0L
+  } else {
+    elem_vec %in% destiny_list
+  }
 
-  destiny <- dplyr::filter(cbs_raw4, element %in% destiny_list) |>
-    dplyr::mutate(elem_cat = "destiny") |>
-    .compute_destiny_shares()
+  balance <- dt_in[!is_dest]
+  balance[, elem_cat := "balance"]
+
+  destiny <- dt_in[is_dest]
+  destiny[, elem_cat := "destiny"]
+  rm(dt_in, elem_vec, is_dest)
+
+  destiny <- .compute_destiny_shares(destiny, .copy = FALSE, key_col = key_col)
 
   cli::cli_progress_step("Interpolating destiny shares")
-  destiny_filled <- .interpolate_destiny_shares(balance, destiny)
+  destiny_filled <- .interpolate_destiny_shares(
+    balance,
+    destiny,
+    .copy = FALSE,
+    key_col = key_col
+  )
+  rm(destiny)
 
   cli::cli_progress_step("Assembling destiny output")
-  .assemble_cbs_destinies(balance, destiny_filled)
+  .assemble_cbs_destinies(balance, destiny_filled, key_col = key_col)
 }
 
-# Compute each destiny element's share of total destinies per (year, area, item).
-# "Other processing residues" items are special-cased: feed = 1, all others = 0.
-.compute_destiny_shares <- function(destiny) {
-  items <- data.table::as.data.table(whep::items_full)[,
-    .(item_cbs, comm_group)
-  ]
-  items <- unique(items, by = "item_cbs")
+# Compute each destiny element's share of total destinies per (year, polity,
+# item). "Other processing residues" items assign 1 to feed and 0 to all other
+# destinies.
+.compute_destiny_shares <- function(
+  destiny,
+  .copy = TRUE,
+  key_col = .cbs_bal_key(destiny)
+) {
+  dt <- if (data.table::is.data.table(destiny)) {
+    if (.copy) data.table::copy(destiny) else destiny
+  } else {
+    data.table::as.data.table(destiny)
+  }
 
-  dt <- data.table::as.data.table(destiny)
-  dt <- merge(dt, items, by = "item_cbs", all.x = TRUE, sort = FALSE)
+  if (nrow(dt) == 0L) {
+    dt[, dest_share := numeric(0)]
+    return(dt)
+  }
 
-  grp <- c("year", "area_code", "item_cbs", "item_cbs_code")
+  items <- unique(
+    data.table::as.data.table(whep::items_full)[, .(item_cbs, comm_group)],
+    by = "item_cbs"
+  )
+  opr_flag <- items$comm_group == "Other processing residues"
+  is_opr <- opr_flag[match(dt$item_cbs, items$item_cbs)]
+
+  grp <- c("year", key_col, "item_cbs", "item_cbs_code")
   dt[, sum_dests := sum(value, na.rm = TRUE), by = grp]
-  dt[sum_dests == 0, sum_dests := NA_real_]
 
   dt[,
     dest_share := data.table::fifelse(
-      comm_group == "Other processing residues",
+      is_opr,
       as.numeric(element == "feed"),
-      value / sum_dests
+      data.table::fifelse(sum_dests == 0, NA_real_, value / sum_dests)
     )
   ]
 
-  dt[, c("sum_dests", "comm_group") := NULL]
+  dt[, sum_dests := NULL]
   dt
 }
 
@@ -60,74 +106,282 @@
 # is the caller's invariant, not this function's, and an unmatched key here is a
 # dropped row rather than an error. The label is detached and re-attached once
 # from the code at the end, the pattern `.select_best_source()` already uses.
-.interpolate_destiny_shares <- function(balance, destiny) {
+.interpolate_destiny_shares <- function(
+  balance,
+  destiny,
+  .copy = TRUE,
+  key_col = .cbs_bal_key(destiny)
+) {
   by_cols <- c(
-    "area_code",
+    key_col,
     "item_cbs",
     "item_cbs_code",
     "element",
     "elem_cat"
   )
+  join_keys <- c(
+    "year",
+    key_col,
+    "item_cbs",
+    "item_cbs_code",
+    "element"
+  )
 
-  if (!data.table::is.data.table(balance)) {
-    data.table::setDT(balance)
+  dt_bal <- if (data.table::is.data.table(balance)) {
+    balance
+  } else {
+    data.table::setDT(as.list(balance))
   }
-  if (!data.table::is.data.table(destiny)) {
-    data.table::setDT(destiny)
+  dt_dest <- if (data.table::is.data.table(destiny)) {
+    if (.copy) data.table::copy(destiny) else destiny
+  } else {
+    data.table::as.data.table(destiny)
   }
-  dt_bal <- balance
-  dt_dest <- destiny
 
-  area_lookup <- .cbs_area_labels(dt_dest[!is.na(area)])
+  area_lookup <- .cbs_destiny_area_lookup(dt_dest, key_col)
+  skel <- .prep_destiny_skeleton(dt_bal, dt_dest, by_cols, join_keys, key_col)
 
-  # Target years: where domestic_supply exists (shares needed here).
+  if (skel$status == "complete") {
+    out <- skel$dt
+    reused_grp <- skel$grp
+  } else {
+    target_rows <- if (key_col == "area_code") {
+      skel$sub_ds[
+        skel$sub_el,
+        on = c("area_code", "item_cbs", "item_cbs_code"),
+        nomatch = 0L,
+        allow.cartesian = TRUE
+      ]
+    } else {
+      skel$sub_ds[
+        skel$sub_el,
+        on = skel$grp_cols,
+        nomatch = 0L,
+        allow.cartesian = TRUE
+      ]
+    }
+    out <- .finish_destiny_skeleton(skel, target_rows, by_cols, join_keys)
+    reused_grp <- NULL
+  }
+
+  # Unbounded along the year axis on purpose: one observed split anywhere in
+  # the series is carried to every year that has none. What the frame does not
+  # contain, it cannot carry -- a key with no anchor at all keeps `dest_share`
+  # NA and falls back to the world average split in `.assemble_cbs_destinies()`,
+  # which is the other half of whep#833. The fallback hands the key a
+  # `processing` share it never reported, and `.cbs_second_processed_round()`
+  # then MANUFACTURES the oil and cake rows that crush implies. Measured at
+  # 2010, that is 30 keys a scoped build has and the full-range build does not
+  # (Qatar barley: all feed in the full build, 22% processing in the scoped
+  # one, whence beer, brans and DDGS). Their nearest anchors are 7 to 43 years
+  # away, so this is not a margin the window can be widened by.
+  fill_by <- if (
+    nrow(out) > 0L &&
+      !anyNA(out$elem_cat) &&
+      all(out$elem_cat == out$elem_cat[1L])
+  ) {
+    setdiff(by_cols, "elem_cat")
+  } else {
+    by_cols
+  }
+  out <- .fill_dest_share_linear(out, fill_by, grp = reused_grp)
+  .set_cbs_area_label(out, area_lookup, key_col)
+}
+
+# Attach the display area label in-place via match() instead of
+# `.attach_cbs_area_label()`, which calls `as.data.table()` and deep-copies.
+.set_cbs_area_label <- function(dt, area_lookup, key_col) {
+  if (is.null(area_lookup)) {
+    data.table::setcolorder(dt, c("year", key_col))
+    return(dt)
+  }
+  area_vals <- area_lookup$area[match(dt[[key_col]], area_lookup[[key_col]])]
+  data.table::set(dt, j = "area", value = area_vals)
+  data.table::setcolorder(dt, c("year", "area", key_col))
+  dt
+}
+
+# Resolve one display label per territorial key without copying all columns of
+# dt_dest; only keys with multiple distinct labels need source/year ranking.
+.cbs_destiny_area_lookup <- function(dt_dest, key_col) {
+  if (!"area" %in% names(dt_dest)) {
+    return(NULL)
+  }
+  ua <- unique(dt_dest, by = c(key_col, "area"))[
+    !is.na(area),
+    c(key_col, "area"),
+    with = FALSE
+  ]
+  key_vals <- ua[[key_col]]
+  if (nrow(ua) == 0L || anyDuplicated(key_vals) == 0L) {
+    return(ua)
+  }
+  multi <- unique(key_vals[duplicated(key_vals)])
+  cols <- intersect(c(key_col, "year", "area", "source"), names(dt_dest))
+  keep_multi <- !is.na(dt_dest$area) & dt_dest[[key_col]] %in% multi
+  labels <- unique(dt_dest[keep_multi, cols, with = FALSE])
+  order_vec <- .cbs_area_label_source_order()
+  if ("source" %in% names(labels)) {
+    rk <- match(labels$source, order_vec)
+    rk[is.na(rk)] <- length(order_vec) + 1L
+    labels[, label_source_rank := rk]
+  } else {
+    labels[, label_source_rank := 1L]
+  }
+  data.table::setorderv(
+    labels,
+    intersect(c(key_col, "label_source_rank", "year", "area"), names(labels))
+  )
+  resolved <- unique(labels, by = key_col)[, c(key_col, "area"), with = FALSE]
+  data.table::rbindlist(list(ua[!key_vals %in% multi], resolved))
+}
+
+# Sort dt_dest once on (key_col, item_cbs, item_cbs_code, element, year) so
+# duplicate detection, distinct element extraction, and linear interpolation
+# share one sort and one rleidv() pass. Returns status = "complete" when every
+# target key is already present, or the minimal subset needing cartesian join.
+.prep_destiny_skeleton <- function(
+  dt_bal,
+  dt_dest,
+  by_cols,
+  join_keys,
+  key_col = by_cols[[1L]]
+) {
+  grp_cols <- c(key_col, "item_cbs", "item_cbs_code")
+  ds_key_cols <- c("year", grp_cols)
+  key_ec <- c(grp_cols, "element")
+  keep_cols <- c("year", by_cols, "dest_share", "value", "source")
+
+  if (nrow(dt_dest) == 0L) {
+    empty <- dt_dest[, intersect(keep_cols, names(dt_dest)), with = FALSE]
+    return(list(status = "complete", dt = empty, grp = NULL))
+  }
+
+  # Stable radix sort preserves tie order for data.table::first(source).
+  data.table::setorderv(dt_dest, c(key_ec, "year"))
+  nn <- nrow(dt_dest)
+  grp <- data.table::rleidv(dt_dest, cols = key_ec)
+
+  has_dups <- if (nn <= 1L) {
+    FALSE
+  } else {
+    yr <- dt_dest$year
+    same_grp <- grp[-1L] == grp[-nn]
+    same_yr <- (yr[-1L] == yr[-nn]) | (is.na(yr[-1L]) & is.na(yr[-nn]))
+    any(same_grp & same_yr, na.rm = TRUE)
+  }
+
+  one_const_ec <- !anyNA(dt_dest$elem_cat) &&
+    all(dt_dest$elem_cat == dt_dest$elem_cat[1L])
+  if (one_const_ec) {
+    first_pos <- if (nn == 1L) {
+      1L
+    } else {
+      c(1L, which(grp[-1L] != grp[-nn]) + 1L)
+    }
+    dest_elem <- dt_dest[first_pos, by_cols, with = FALSE]
+    one_elem_cat <- TRUE
+  } else {
+    dest_elem <- unique(dt_dest[, by_cols, with = FALSE])
+    one_elem_cat <- anyDuplicated(dest_elem, by = key_ec) == 0L
+  }
+
   ds_keys <- unique(dt_bal[
     element == "domestic_supply",
-    .(year, area_code, item_cbs, item_cbs_code)
+    ds_key_cols,
+    with = FALSE
   ])
 
-  dest_elem <- unique(dt_dest[,
-    .(area_code, item_cbs, item_cbs_code, element, elem_cat)
-  ])
+  if (!one_elem_cat) {
+    return(list(
+      status = "full",
+      grp_cols = grp_cols,
+      sub_ds = ds_keys,
+      sub_el = dest_elem,
+      dt_dest = dt_dest
+    ))
+  }
 
-  target_rows <- ds_keys[
+  dest_work <- .dedup_destiny_shares(
+    dt_dest,
     dest_elem,
-    on = c("area_code", "item_cbs", "item_cbs_code"),
-    nomatch = 0,
-    allow.cartesian = TRUE
-  ]
+    by_cols,
+    join_keys,
+    has_dups = has_dups
+  )
 
-  # Anchor years: known shares outside the target set.
+  in_ds <- rep(FALSE, nrow(dest_work))
+  if (nrow(ds_keys) > 0L && nrow(dest_work) > 0L) {
+    hit <- dest_work[
+      ds_keys,
+      on = ds_key_cols,
+      which = TRUE,
+      nomatch = 0L,
+      allow.cartesian = TRUE
+    ]
+    in_ds[hit] <- TRUE
+  }
+
+  ds_cnt <- ds_keys[, .N, by = grp_cols]
+  el_cnt <- dest_elem[, .N, by = grp_cols]
+  exp_cnt <- merge(ds_cnt, el_cnt, by = grp_cols, sort = FALSE)
+  n_exp <- as.numeric(exp_cnt[["N.x"]]) * as.numeric(exp_cnt[["N.y"]])
+  n_target_exp <- sum(n_exp)
+  n_in_ds <- sum(in_ds)
+
+  keep_mask <- in_ds | !is.na(dest_work$dest_share)
+  all_kept <- all(keep_mask)
+  kept <- if (all_kept) dest_work else dest_work[keep_mask]
+
+  if (n_in_ds == n_target_exp) {
+    reused_grp <- if (!has_dups && all_kept && one_const_ec) grp else NULL
+    return(list(status = "complete", dt = kept, grp = reused_grp))
+  }
+
+  pres_cnt <- dest_work[in_ds, .N, by = grp_cols]
+  exp_cnt <- merge(exp_cnt, pres_cnt, by = grp_cols, all.x = TRUE, sort = FALSE)
+  n_pres <- data.table::fcoalesce(as.numeric(exp_cnt[["N"]]), 0)
+  incomplete <- exp_cnt[n_pres < n_exp, grp_cols, with = FALSE]
+
+  list(
+    status = "partial",
+    grp_cols = grp_cols,
+    kept = kept,
+    sub_ds = ds_keys[incomplete, on = grp_cols, nomatch = 0L],
+    sub_el = dest_elem[incomplete, on = grp_cols, nomatch = 0L],
+    sub_exist = dest_work[incomplete, on = grp_cols, nomatch = 0L][,
+      join_keys,
+      with = FALSE
+    ]
+  )
+}
+
+.finish_destiny_skeleton <- function(skel, target_rows, by_cols, join_keys) {
+  if (skel$status == "partial") {
+    missing_rows <- target_rows[!skel$sub_exist, on = join_keys][,
+      c("year", by_cols),
+      with = FALSE
+    ]
+    return(data.table::rbindlist(
+      list(skel$kept, missing_rows),
+      use.names = TRUE,
+      fill = TRUE
+    ))
+  }
+
+  dt_dest <- skel$dt_dest
   anchor_rows <- unique(dt_dest[
     !is.na(dest_share),
     c("year", by_cols),
     with = FALSE
   ])
-
-  anti_keys <- c(
-    "year",
-    "area_code",
-    "item_cbs",
-    "item_cbs_code",
-    "element"
-  )
-  anchor_rows <- anchor_rows[!target_rows, on = anti_keys]
-
-  # Deduplicate destiny: multiple rows per key can exist when
-  # different sources contribute to one key.
-  join_keys <- c(
-    "year",
-    "area_code",
-    "item_cbs",
-    "item_cbs_code",
-    "element"
-  )
+  anchor_rows <- anchor_rows[!target_rows, on = join_keys]
 
   destiny_dedup <- dt_dest[,
     .(
       dest_share = mean(dest_share, na.rm = TRUE),
       value = sum(value, na.rm = TRUE),
-      source = source[1L]
+      source = data.table::first(source)
     ),
     by = join_keys
   ]
@@ -141,51 +395,280 @@
     use.names = TRUE,
     fill = TRUE
   )
+  merge(skeleton, destiny_dedup, by = join_keys, all.x = TRUE, sort = FALSE)
+}
 
-  out <- merge(
-    skeleton,
-    destiny_dedup,
-    by = join_keys,
-    all.x = TRUE,
-    sort = FALSE
-  )
-  # Unbounded along the year axis on purpose: one observed split anywhere in
-  # the series is carried to every year that has none. What the frame does not
-  # contain, it cannot carry -- a key with no anchor at all keeps `dest_share`
-  # NA and falls back to the world average split in `.assemble_cbs_destinies()`,
-  # which is the other half of whep#833. The fallback hands the key a
-  # `processing` share it never reported, and `.cbs_second_processed_round()`
-  # then MANUFACTURES the oil and cake rows that crush implies. Measured at
-  # 2010, that is 30 keys a scoped build has and the full-range build does not
-  # (Qatar barley: all feed in the full build, 22% processing in the scoped
-  # one, whence beer, brans and DDGS). Their nearest anchors are 7 to 43 years
-  # away, so this is not a margin the window can be widened by.
-  out <- .fill_linear_dt(
-    out,
-    dest_share,
-    time_col = year,
-    .by = by_cols,
-    .copy = FALSE
-  )
-  .attach_cbs_area_label(out, area_lookup)
+.dedup_destiny_shares <- function(
+  dt_dest,
+  dest_elem,
+  by_cols,
+  join_keys,
+  has_dups
+) {
+  keep_cols <- c("year", by_cols, "dest_share", "value", "source")
+
+  if (!has_dups) {
+    extra <- setdiff(names(dt_dest), keep_cols)
+    if (length(extra) > 0L) {
+      data.table::set(dt_dest, j = extra, value = NULL)
+    }
+    data.table::setcolorder(dt_dest, keep_cols)
+    if (!is.double(dt_dest$value) || anyNA(dt_dest$value)) {
+      data.table::set(
+        dt_dest,
+        j = "value",
+        value = data.table::fcoalesce(as.double(dt_dest$value), 0)
+      )
+    }
+    if (!is.double(dt_dest$dest_share)) {
+      data.table::set(
+        dt_dest,
+        j = "dest_share",
+        value = as.double(dt_dest$dest_share)
+      )
+    }
+    if (any(is.nan(dt_dest$dest_share))) {
+      dt_dest[is.nan(dest_share), dest_share := NA_real_]
+    }
+    return(dt_dest)
+  }
+
+  dedup <- dt_dest[,
+    .(
+      dest_share = mean(dest_share, na.rm = TRUE),
+      value = sum(value, na.rm = TRUE),
+      source = data.table::first(source)
+    ),
+    by = join_keys
+  ]
+  dedup[is.nan(dest_share), dest_share := NA_real_]
+
+  elem_cats <- unique(dest_elem$elem_cat)
+  if (length(elem_cats) == 1L) {
+    dedup[, elem_cat := elem_cats[1L]]
+  } else {
+    key_ec <- setdiff(join_keys, "year")
+    dedup <- merge(dedup, dest_elem, by = key_ec, all.x = TRUE, sort = FALSE)
+  }
+  data.table::setcolorder(dedup, keep_cols)
+  dedup
+}
+
+# Vectorized linear interpolation + LOCF/NOCB on dest_share in-place.
+# Uses anchor row indices (2 integer nafills) instead of 6 double nafills and
+# computes interpolation arithmetic only on NA rows, skipping unused source tags.
+.fill_dest_share_linear <- function(dt, by_cols, grp = NULL) {
+  if (nrow(dt) == 0L || !anyNA(dt$dest_share)) {
+    return(dt)
+  }
+
+  if (is.null(grp)) {
+    data.table::setorderv(dt, c(by_cols, "year"))
+    grp <- data.table::rleidv(dt, cols = by_cols)
+  }
+
+  val <- dt$dest_share
+  is_na <- is.na(val)
+  na_pos <- which(is_na)
+  nn <- length(val)
+
+  valid_idx <- data.table::fifelse(is_na, NA_integer_, seq_len(nn))
+  locf_idx <- data.table::nafill(valid_idx, "locf")
+  nocb_idx <- data.table::nafill(valid_idx, "nocb")
+
+  g_na <- grp[na_pos]
+  li <- locf_idx[na_pos]
+  ni <- nocb_idx[na_pos]
+  l_ok <- !is.na(li) & grp[li] == g_na
+  n_ok <- !is.na(ni) & grp[ni] == g_na
+
+  both <- which(l_ok & n_ok)
+  if (length(both) > 0L) {
+    tm <- as.numeric(dt$year)
+    p <- na_pos[both]
+    l <- li[both]
+    r <- ni[both]
+    tl <- tm[l]
+    denom <- tm[r] - tl
+    frac <- data.table::fifelse(
+      !is.na(denom) & denom != 0,
+      (tm[p] - tl) / denom,
+      NA_real_
+    )
+    interp <- val[l] + (val[r] - val[l]) * frac
+    ok <- !is.na(interp)
+    if (any(ok)) {
+      val[p[ok]] <- interp[ok]
+    }
+  }
+
+  bwd <- which(!l_ok & n_ok)
+  if (length(bwd) > 0L) {
+    val[na_pos[bwd]] <- val[ni[bwd]]
+  }
+
+  fwd <- which(l_ok & !n_ok)
+  if (length(fwd) > 0L) {
+    val[na_pos[fwd]] <- val[li[fwd]]
+  }
+
+  data.table::set(dt, j = "dest_share", value = val)
+  dt
 }
 
 # Apply filled destiny shares to domestic supply and return final CBS rows.
-.assemble_cbs_destinies <- function(balance, destiny_filled) {
+.assemble_cbs_destinies <- function(
+  balance,
+  destiny_filled,
+  key_col = .cbs_bal_key(balance)
+) {
   if (!data.table::is.data.table(balance)) {
     data.table::setDT(balance)
   }
   if (!data.table::is.data.table(destiny_filled)) {
     data.table::setDT(destiny_filled)
   }
+
+  bal_pure <- nrow(balance) == 0L ||
+    all(!is.na(balance$elem_cat) & balance$elem_cat != "destiny")
+  dest_pure <- nrow(destiny_filled) == 0L ||
+    all(!is.na(destiny_filled$elem_cat) & destiny_filled$elem_cat == "destiny")
+
+  if (!bal_pure || !dest_pure) {
+    return(.assemble_cbs_destinies_mixed(
+      balance,
+      destiny_filled,
+      key_col = key_col
+    ))
+  }
+
+  has_area <- "area" %in% names(balance) && "area" %in% names(destiny_filled)
+  out_cols <- c(
+    "year",
+    if (has_area) "area",
+    key_col,
+    "item_cbs",
+    "item_cbs_code",
+    "element",
+    "source",
+    "value"
+  )
+  ds_cols <- c("year", key_col, "item_cbs", "item_cbs_code")
+
+  ds <- balance[
+    element == "domestic_supply",
+    c(ds_cols, "value"),
+    with = FALSE
+  ]
+  data.table::setnames(ds, "value", "domestic_supply")
+
+  bal_keep <- !is.na(balance$value) & balance$value != 0
+  if (has_area) {
+    bal_keep <- bal_keep & !is.na(balance$area) & balance$area != ""
+  }
+  bal_out <- balance[bal_keep, out_cols, with = FALSE]
+  if (!is.double(bal_out$value)) {
+    bal_out[, value := as.double(value)]
+  }
+
+  na_share <- which(is.na(destiny_filled$dest_share))
+  if (length(na_share) > 0L) {
+    global_shares <- .compute_global_dest_shares(destiny_filled)
+    if (nrow(global_shares) > 0L) {
+      na_dt <- destiny_filled[
+        na_share,
+        .(year, item_cbs, item_cbs_code, element)
+      ]
+      na_dt[
+        global_shares,
+        dest_share_global := i.dest_share_global,
+        on = c("year", "item_cbs", "item_cbs_code", "element")
+      ]
+      data.table::set(
+        destiny_filled,
+        i = na_share,
+        j = "dest_share",
+        value = na_dt$dest_share_global
+      )
+    }
+  }
+
+  dest_ok <- !is.na(destiny_filled$dest_share) & destiny_filled$dest_share != 0
+  if (has_area) {
+    dest_ok <- dest_ok &
+      !is.na(destiny_filled$area) &
+      destiny_filled$area != ""
+  }
+  keep_dest <- which(dest_ok)
+
+  if (length(keep_dest) > 0L && nrow(ds) > 0L) {
+    dest_cols <- c(
+      "year",
+      if (has_area) "area",
+      key_col,
+      "item_cbs",
+      "item_cbs_code",
+      "element",
+      "source",
+      "dest_share"
+    )
+    dest_out <- destiny_filled[keep_dest, dest_cols, with = FALSE]
+    dest_out[
+      ds,
+      domestic_supply := i.domestic_supply,
+      on = ds_cols
+    ]
+    dest_out[, value := domestic_supply * dest_share]
+    dest_out <- dest_out[
+      !is.na(value) & value != 0,
+      out_cols,
+      with = FALSE
+    ]
+  } else {
+    dest_out <- bal_out[0L]
+  }
+
+  data.table::rbindlist(list(bal_out, dest_out), use.names = TRUE)
+}
+
+.compute_global_dest_shares <- function(dt_dest) {
+  nz <- dt_dest[
+    !is.na(value) & value != 0,
+    .(year, item_cbs, item_cbs_code, element, value)
+  ]
+  if (nrow(nz) == 0L) {
+    return(data.table::data.table(
+      year = dt_dest$year[0L],
+      item_cbs = character(0),
+      item_cbs_code = dt_dest$item_cbs_code[0L],
+      element = character(0),
+      dest_share_global = numeric(0)
+    ))
+  }
+  gs <- nz[,
+    .(value = sum(value, na.rm = TRUE)),
+    by = c("year", "item_cbs", "item_cbs_code", "element")
+  ]
+  gs[,
+    dest_share_global := value / sum(value, na.rm = TRUE),
+    by = c("year", "item_cbs", "item_cbs_code")
+  ]
+  gs[, value := NULL]
+  gs
+}
+
+.assemble_cbs_destinies_mixed <- function(
+  balance,
+  destiny_filled,
+  key_col = .cbs_bal_key(balance)
+) {
+  has_area <- "area" %in% names(balance) && "area" %in% names(destiny_filled)
   dt <- data.table::rbindlist(
     list(balance, destiny_filled),
     use.names = TRUE,
     fill = TRUE
   )
-
-  dt <- .add_global_destiny_shares(dt)
-
+  dt <- .add_global_destiny_shares(dt, key_col = key_col)
   dt[,
     value := data.table::fifelse(
       elem_cat == "destiny",
@@ -197,16 +680,24 @@
     )
   ]
   dt[, value := data.table::fcoalesce(value, 0)]
-
-  dt <- dt[
-    value != 0 & area != "",
-    .(year, area, area_code, item_cbs, item_cbs_code, element, source, value)
-  ]
-
-  dt
+  out_cols <- c(
+    "year",
+    if (has_area) "area",
+    key_col,
+    "item_cbs",
+    "item_cbs_code",
+    "element",
+    "source",
+    "value"
+  )
+  keep <- dt$value != 0
+  if (has_area) {
+    keep <- keep & !is.na(dt$area) & dt$area != ""
+  }
+  dt[keep, out_cols, with = FALSE]
 }
 
-.add_global_destiny_shares <- function(df) {
+.add_global_destiny_shares <- function(df, key_col = .cbs_bal_key(df)) {
   if (!data.table::is.data.table(df)) {
     data.table::setDT(df)
   }
@@ -222,12 +713,14 @@
   ]
   global_shares[, value := NULL]
 
+  ds_cols <- c("year", key_col, "item_cbs", "item_cbs_code")
   ds <- dt[
     element == "domestic_supply",
-    .(year, area_code, item_cbs, item_cbs_code, domestic_supply = value)
+    c(ds_cols, "value"),
+    with = FALSE
   ]
+  data.table::setnames(ds, "value", "domestic_supply")
 
-  # Update-join: add columns in-place instead of merge+copy
   dt[
     global_shares,
     dest_share_global := i.dest_share_global,
@@ -236,7 +729,7 @@
   dt[
     ds,
     domestic_supply := i.domestic_supply,
-    on = c("year", "area_code", "item_cbs", "item_cbs_code")
+    on = ds_cols
   ]
   dt
 }
@@ -245,10 +738,22 @@
 
 .cbs_final_balance <- function(cbs_raw7, years, src_lookup = NULL) {
   items <- whep::items_full
+  key_col <- .cbs_bal_key(cbs_raw7)
+  merge_cols <- c("year", key_col, "item_cbs_code", "element")
 
   # Save source provenance before test_cbs pivot cycles
   if (is.null(src_lookup)) {
-    src_lookup <- .extract_source_lookup(cbs_raw7)
+    dt_src <- if (data.table::is.data.table(cbs_raw7)) {
+      cbs_raw7
+    } else {
+      data.table::as.data.table(cbs_raw7)
+    }
+    src_cols <- c(merge_cols, "source", intersect("fao_flag", names(dt_src)))
+    src_lookup <- unique(dt_src[, src_cols, with = FALSE], by = merge_cols)
+  } else if (
+    key_col == "polity_code" && !rlang::has_name(src_lookup, "polity_code")
+  ) {
+    src_lookup <- .ensure_polity_key(src_lookup)
   }
 
   items_dd <- data.table::as.data.table(items)[,
@@ -295,7 +800,7 @@
   merge(
     cbs_out,
     src_lookup,
-    by = c("year", "area_code", "item_cbs_code", "element"),
+    by = merge_cols,
     all.x = TRUE,
     sort = FALSE
   )
@@ -397,15 +902,19 @@
   )
 
   has_flag <- "fao_flag" %in% names(df)
+  key_col <- .cbs_bal_key(df)
+  if (key_col == "reporting_polity_code") {
+    df <- .ensure_polity_key(df)
+    key_col <- "polity_code"
+  }
   # `sel_cols` and the grouped sum below keep only the key, so the identity the
-  # input carries is lifted out first and written back after the sum, never
-  # added to `by_cols` (whep#707). It is a function of `(area_code, year)`,
-  # both of which the sum keeps.
+  # legacy input carries is lifted out first and written back after the sum,
+  # never added to `by_cols` (whep#707).
   polity_identity <- .park_polity_identity(list(df))
 
   sel_cols <- c(
     "year",
-    "area_code",
+    key_col,
     "item_cbs_code",
     "element",
     "value",
@@ -424,7 +933,7 @@
     data.table::setDT(dt)
   }
 
-  by_cols <- c("year", "area_code", "item_cbs_code", "element")
+  by_cols <- c("year", key_col, "item_cbs_code", "element")
   # Dedup by key + value only (not source/flag). Fewer sort columns
   # than unique(dt) on all columns. source[1L] in the aggregation
   # below handles differing sources for the same key+value.

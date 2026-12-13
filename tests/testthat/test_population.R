@@ -65,6 +65,7 @@ testthat::test_that("the example fixture matches the documented contract", {
     out,
     c(
       "year",
+      "polity_code",
       "area_code",
       "polity_area_code",
       "reporting_polity_code",
@@ -75,18 +76,20 @@ testthat::test_that("the example fixture matches the documented contract", {
     )
   )
   testthat::expect_true(all(out$population > 0))
+  testthat::expect_type(out$polity_code, "character")
   testthat::expect_type(out$area_code, "integer")
   # Populated, not merely present.
+  testthat::expect_false(anyNA(out$polity_code))
   testthat::expect_false(anyNA(out$reporting_polity_code))
 })
 
-testthat::test_that("ISO3 becomes a numeric area code and thousands persons", {
+testthat::test_that("ISO3 becomes a polity code and thousands persons", {
   testthat::expect_message(
     whep::read_population(
       population_source = "pin",
       data = list(gdp_population = .popf_raw())
     ),
-    "no numeric"
+    "no .*polity_code"
   )
   out <- suppressMessages(
     whep::read_population(
@@ -683,7 +686,7 @@ testthat::test_that("the overlap is named, not resolved in silence", {
       population_source = "pin",
       data = list(gdp_population = .popf_overlap())
     ),
-    "Czechoslovakia \\(51, 1961-1961\\) over 167"
+    "Czechoslovakia.*F51-1947-1993, 1961-1961\\) over CZE-1993-2025"
   )
   testthat::expect_message(
     whep::read_population(
@@ -970,4 +973,162 @@ testthat::test_that("read_population conserves pre-1961 ETH+ERI -> 62 when bucke
   testthat::expect_equal(y1993$area_code, c(178L, 238L))
   testthat::expect_equal(y1993$population, c(3200, 52000) * 1000)
   testthat::expect_equal(sum(out$population), sum(raw$pop) * 1000)
+})
+
+# ---- Native polity_code-only path & parity (Policy 11, whep#1674) -----------
+
+testthat::test_that("read_population runs natively on polity_code with zero area_code and exact parity", {
+  pin_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2010L, "ESP-1800-2025", 46600,
+    2010L, "DEU-1990-2025", 81800,
+    2010L, "ETH-1993-2025", 87600,
+    2010L, "SUD-1956-2011", 35000,
+    2011L, "ESP-1800-2025", 46700
+  )
+  wpp_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2010L, "ESP-1800-2025", 46000000,
+    2010L, "BTN-1800-2025", 701633,
+    2010L, "COM-1975-2025", 654839
+  )
+  fbs_pol <- tibble::tribble(
+    ~year, ~polity_code,       ~population,
+    2000L, "SCG-XK-1999-2006", 10801000,
+    2010L, "ESP-1800-2025",    46840470,
+    2010L, "ANT-1961-2010",    201000
+  )
+
+  out_pol <- suppressMessages(whep::read_population(
+    data = list(
+      gdp_population = pin_pol,
+      wpp_population = wpp_pol,
+      fbs_population = fbs_pol
+    ),
+    population_source = "pin_wpp_fbs_fallback"
+  ))
+  out_legacy <- suppressMessages(whep::read_population(
+    data = list(
+      gdp_population = .popf_raw(),
+      wpp_population = .popf_wpp(),
+      fbs_population = .popf_fbs()
+    ),
+    population_source = "pin_wpp_fbs_fallback"
+  ))
+
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_false("polity_area_code" %in% names(out_pol))
+  pointblank::expect_col_exists(
+    out_pol,
+    c(
+      "year",
+      "polity_code",
+      "reporting_polity_code",
+      "reporting_polity_name",
+      "reporting_polity_has_geometry",
+      "population",
+      "source_pop",
+      "method_territory_overlap"
+    )
+  )
+  testthat::expect_equal(
+    dplyr::select(
+      out_pol,
+      "year",
+      "polity_code",
+      "population",
+      "source_pop",
+      "method_territory_overlap"
+    ),
+    dplyr::select(
+      out_legacy,
+      "year",
+      "polity_code",
+      "population",
+      "source_pop",
+      "method_territory_overlap"
+    )
+  )
+
+  # Overlap resolution works natively on polity_code with zero area_code.
+  ov_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~pop,
+    1961L, "F51-1947-1993", 13755.489,
+    1961L, "CZE-1993-2025", 9570.406,
+    1961L, "F228-1945-1991", 214456.648,
+    1961L, "ESP-1800-2025", 30711.868
+  )
+  ov_wpp <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    1961L, "RUS-1991-2014", 121604302
+  )
+  res_ov_pol <- suppressMessages(whep::read_population(
+    data = list(gdp_population = ov_pol, wpp_population = ov_wpp),
+    population_source = "pin_wpp_fallback"
+  ))
+  res_ov_leg <- suppressMessages(whep::read_population(
+    data = list(
+      gdp_population = .popf_overlap(),
+      wpp_population = .popf_wpp_successor()
+    ),
+    population_source = "pin_wpp_fallback"
+  ))
+  testthat::expect_false("area_code" %in% names(res_ov_pol))
+  testthat::expect_equal(
+    dplyr::select(res_ov_pol, "year", "polity_code", "population"),
+    dplyr::select(res_ov_leg, "year", "polity_code", "population")
+  )
+
+  # Native validation aborts cleanly when year or population columns are absent.
+  testthat::expect_error(
+    whep::read_population(
+      population_source = "pin",
+      data = list(
+        gdp_population = tibble::tibble(polity_code = "ESP-1800-2025")
+      )
+    ),
+    "year"
+  )
+  testthat::expect_error(
+    whep::read_population(
+      population_source = "pin",
+      data = list(
+        gdp_population = tibble::tibble(
+          year = 2010L,
+          polity_code = "ESP-1800-2025"
+        )
+      )
+    ),
+    "population"
+  )
+})
+
+testthat::test_that(".warn_missing_population defaults to polity_code with zero area_code", {
+  agg_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~protein_t,
+    2010L, "BTN-1800-2025", 30,
+    2010L, "COM-1975-2025", 20,
+    2010L, "ESP-1800-2025", 950,
+    2011L, "BTN-1800-2025", 10
+  )
+  pop_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2010L, "ESP-1800-2025", 46431344
+  )
+  testthat::expect_warning(
+    dropped <- whep:::.warn_missing_population(
+      agg_pol,
+      pop_pol,
+      "protein_t",
+      "food protein"
+    ),
+    "BTN-1800-2025, 2 polity-years"
+  )
+  testthat::expect_false("area_code" %in% names(dropped))
+  testthat::expect_equal(
+    dropped$polity_code,
+    c("BTN-1800-2025", "COM-1975-2025")
+  )
+  testthat::expect_equal(dropped$mass, c(40, 20))
+  testthat::expect_equal(dropped$area_years, c(2L, 1L))
 })

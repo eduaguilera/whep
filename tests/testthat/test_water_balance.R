@@ -2158,3 +2158,50 @@ testthat::test_that("get_soc_climate_drivers runs natively on polity_code withou
   testthat::expect_equal(pol_out$theta, area_out$theta)
   testthat::expect_equal(pol_out$water_balance_mm, area_out$water_balance_mm)
 })
+
+testthat::test_that("water balance and SOC drivers promote reporting_polity_code at Boundary 1", {
+  syn <- .socd_synthetic()
+  code_map <- c("11" = "AUT-1919-2025", "203" = "ESP-1800-2025")
+  pol_data <- syn
+  pol_data$cell_polity <- pol_data$cell_polity |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  rep_data <- pol_data
+  rep_data$cell_polity <- dplyr::rename(
+    pol_data$cell_polity,
+    reporting_polity_code = "polity_code"
+  )
+
+  out_pol <- whep::get_soc_climate_drivers(data = pol_data)
+  out_rep <- whep::get_soc_climate_drivers(data = rep_data)
+  testthat::expect_false("area_code" %in% names(out_rep))
+  testthat::expect_identical(out_rep, out_pol)
+
+  wb_inputs <- .wb_two_cell_diff_depths()
+  wb_inputs$cell_polity$area_code <- c(11L, 203L)
+  wb_pol_in <- wb_inputs
+  wb_pol_in$cell_polity <- wb_inputs$cell_polity |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  wb_rep_in <- wb_pol_in
+  wb_rep_in$cell_polity <- dplyr::rename(
+    wb_pol_in$cell_polity,
+    reporting_polity_code = "polity_code"
+  )
+  wb_pol <- whep::build_water_balance(
+    data = wb_pol_in,
+    method = list(blue_green = "irrig_share"),
+    resolution = "polity"
+  )
+  wb_rep <- whep::build_water_balance(
+    data = wb_rep_in,
+    method = list(blue_green = "irrig_share"),
+    resolution = "polity"
+  )
+  testthat::expect_false("area_code" %in% names(wb_rep))
+  testthat::expect_identical(wb_rep, wb_pol)
+})

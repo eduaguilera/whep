@@ -1407,3 +1407,104 @@ testthat::test_that("both species supplied passes the guard untouched", {
 
   testthat::expect_equal(out$deposition_kgn_ha, 10)
 })
+
+# ---- Native polity_code execution (#1674) ------------------------------
+
+testthat::test_that("build_n_deposition runs natively on polity_code with parity", {
+  cp_area <- .nd_c3b_cell_polity()
+  code_map <- c(
+    "1" = "ARM-1991-2025",
+    "2" = "AFG-1919-2025",
+    "3" = "ALB-1913-2025",
+    "4" = "DZA-1962-2025",
+    "5" = "ASM-1900-2025",
+    "6" = "AND-1800-2025"
+  )
+  cp_pol <- cp_area |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  testthat::expect_false("area_code" %in% names(cp_pol))
+
+  out_area <- .nd_c3b_build(cp_area)
+  out_pol <- .nd_c3b_build(cp_pol)
+
+  testthat::expect_true("polity_code" %in% names(out_pol))
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_identical(nrow(out_pol), nrow(out_area))
+
+  source_g <- sum(.nd_c0_nhx()$value_g) + sum(.nd_c0_noy()$value_g)
+  testthat::expect_equal(
+    sum(out_pol$deposition_n_t) * 1e6,
+    source_g,
+    tolerance = 1e-12
+  )
+
+  cmp_area <- out_area |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$polity_code, .data$area_category)
+  cmp_pol <- dplyr::arrange(
+    out_pol,
+    .data$lon,
+    .data$lat,
+    .data$polity_code,
+    .data$area_category
+  )
+  testthat::expect_equal(
+    cmp_pol$deposition_kgn_ha,
+    cmp_area$deposition_kgn_ha,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    cmp_pol$deposition_n_t,
+    cmp_area$deposition_n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    cmp_pol$method_polity_split,
+    cmp_area$method_polity_split
+  )
+  testthat::expect_identical(
+    cmp_pol$method_area_split,
+    cmp_area$method_area_split
+  )
+
+  # Transitional polity_frac split + polity_validity = "flag" without area_code
+  frac_pol <- .nd_c3b_build(
+    cp_pol,
+    split = "polity_frac",
+    categories = "none",
+    polity_validity = "flag"
+  )
+  testthat::expect_false("area_code" %in% names(frac_pol))
+  testthat::expect_true("reporting_polity_out_of_span" %in% names(frac_pol))
+  testthat::expect_equal(sum(frac_pol$deposition_n_t) * 1e6, source_g)
+
+  # Boundary-1 promotion from reporting_polity_code
+  cp_rep <- dplyr::rename(cp_pol, reporting_polity_code = "polity_code")
+  out_rep <- .nd_c3b_build(cp_rep)
+  testthat::expect_identical(out_rep, out_pol)
+
+  # Failure branches: duplicated or missing polity_code
+  dup_pol <- dplyr::mutate(
+    cp_pol,
+    polity_code = dplyr::if_else(
+      .data$polity_code == "ALB-1913-2025",
+      "ARM-1991-2025",
+      .data$polity_code
+    )
+  )
+  na_pol <- dplyr::mutate(
+    cp_pol,
+    polity_code = dplyr::if_else(
+      .data$polity_code == "ALB-1913-2025",
+      NA_character_,
+      .data$polity_code
+    )
+  )
+  testthat::expect_error(.nd_c3b_build(dup_pol), "duplicated")
+  testthat::expect_error(.nd_c3b_build(na_pol), "duplicated|NA")
+})

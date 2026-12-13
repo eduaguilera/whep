@@ -280,3 +280,58 @@ testthat::test_that("native preparation retains independent reporting domain", {
   testthat::expect_equal(out$country_areas$irrigated_area_ha, c(3, 7))
   testthat::expect_equal(out$country_areas$harvested_area_ha, c(30, 70))
 })
+
+testthat::test_that("pure polity_code preparation matches Boundary-1 faostat numerically", {
+  native_data <- .polity_preparation_data()
+  faostat_data <- native_data
+  faostat_data$production <- tibble::tribble(
+    ~`Area Code`, ~Year, ~`Item Code`, ~Element,         ~Unit, ~Value, ~Flag,
+    203L,         1900L, 15L,          "Area harvested", "ha",  30,     "A",
+    203L,         1900L, 56L,          "Area harvested", "ha",  70,     "A"
+  )
+  faostat_data$mapping <- tibble::tribble(
+    ~area_code, ~year_start, ~year_end, ~polity_code,
+    203L,       1800L,       1949L,     "AAA-1800-1950"
+  )
+
+  for (m in c("luh2", "mirca")) {
+    out_native <- whep::prepare_polity_crop_inputs(
+      native_data,
+      method = m,
+      source_format = "source_records"
+    )
+    out_fao <- whep::prepare_polity_crop_inputs(
+      faostat_data,
+      method = m,
+      source_format = "faostat"
+    )
+    tables <- c(
+      "country_areas",
+      "country_grid",
+      "crop_patterns",
+      "gridded_cropland",
+      "type_cropland"
+    )
+    for (nm in tables) {
+      testthat::expect_false(
+        any(c("area_code", "polity_area_code") %in% names(out_native[[nm]]))
+      )
+      testthat::expect_false(
+        any(c("area_code", "polity_area_code") %in% names(out_fao[[nm]]))
+      )
+    }
+    testthat::expect_equal(
+      out_native$country_areas$harvested_area_ha,
+      out_fao$country_areas$harvested_area_ha
+    )
+    testthat::expect_equal(
+      out_native$country_areas$irrigated_area_ha,
+      out_fao$country_areas$irrigated_area_ha
+    )
+    testthat::expect_equal(out_native$country_grid, out_fao$country_grid)
+    testthat::expect_equal(
+      out_native$gridded_cropland,
+      out_fao$gridded_cropland
+    )
+  }
+})

@@ -9,17 +9,22 @@
   }
 
   missing <- setdiff(c("year", "value"), names(raw))
-  has_area_code <- "area_code" %in%
-    names(raw) ||
-    "polity_area_code" %in% names(raw)
-  has_item_code <- "item_cbs_code" %in%
-    names(raw) ||
-    "item_prod_code" %in% names(raw)
-  if (length(missing) > 0L || !has_area_code || !has_item_code) {
+  has_polity <- any(c("polity_code", "reporting_polity_code") %in% names(raw))
+  has_legacy <- any(c("area_code", "polity_area_code") %in% names(raw))
+  has_item_code <- any(c("item_cbs_code", "item_prod_code") %in% names(raw))
+  if (
+    length(missing) > 0L ||
+      (!has_polity && !has_legacy) ||
+      !has_item_code
+  ) {
     cli::cli_abort(
       c(
         "{.arg historical_data} is missing required CBS columns.",
-        "x" = "Required columns: {.field year}, {.field value}, one of {.field area_code} or {.field polity_area_code}, and one of {.field item_cbs_code} or {.field item_prod_code}.",
+        "x" = paste0(
+          "Required columns: {.field year}, {.field value}, a polity or ",
+          "legacy area code column, and one of {.field item_cbs_code} or ",
+          "{.field item_prod_code}."
+        ),
         if (length(missing) > 0L) {
           c("x" = "Missing: {.field {missing}}.")
         }
@@ -41,9 +46,9 @@
     paste0("historical_", source)
   )
 
-  area_code <- .coalesce_historical_cols(
+  polity_code <- .coalesce_historical_cols(
     raw,
-    c("area_code", "polity_area_code")
+    c("polity_code", "reporting_polity_code")
   )
   item_cbs_code <- if ("item_cbs_code" %in% names(raw)) {
     suppressWarnings(as.integer(as.numeric(raw$item_cbs_code)))
@@ -72,11 +77,11 @@
 
   dt <- data.table::data.table(
     year = suppressWarnings(as.integer(raw$year)),
+    polity_code = as.character(polity_code),
     area = .coalesce_historical_cols(
       raw,
       c("area", "area_name", "reporting_polity_name", "raw_country")
     ),
-    area_code = suppressWarnings(as.integer(as.numeric(area_code))),
     item_cbs = .coalesce_historical_cols(
       raw,
       c("item_cbs", "item_cbs_name")
@@ -88,7 +93,15 @@
     value = suppressWarnings(as.numeric(raw$value)) * value_multiplier,
     source = source
   )
-  .report_historical_no_area(raw, dt$area_code, dt$year, years)
+  legacy_col <- .cbs_legacy_geo_col()
+  if (has_legacy) {
+    legacy_vals <- .coalesce_historical_cols(
+      raw,
+      c(legacy_col, "polity_area_code")
+    )
+    dt[, (legacy_col) := suppressWarnings(as.integer(as.numeric(legacy_vals)))]
+    .report_historical_no_area(raw, dt[[legacy_col]], dt$year, years)
+  }
   dt <- .harmonize_element_names(dt)
 
   valid_elements <- c(
@@ -107,27 +120,51 @@
   dt <- dt[
     year %in%
       years &
-      !is.na(area_code) &
       element %in% valid_elements &
       (is.na(unit) | unit == "" | unit == "tonnes") &
       !is.na(value) &
       is.finite(value)
   ]
+  if (has_legacy) {
+    dt <- dt[!is.na(dt[[legacy_col]])]
+  } else {
+    dt <- dt[!is.na(polity_code) & nzchar(trimws(polity_code))]
+  }
   if (nrow(dt) == 0L) {
-    return(.empty_historical_cbs())
+    return(.empty_historical_cbs(include_legacy = has_legacy))
   }
 
-  area_lookup <- .current_area_lookup(include_unmapped = TRUE)[
-    !is.na(area_code),
-    .(
-      area_code = as.integer(area_code),
-      area_lookup = area_name
+  if (has_legacy) {
+    area_lookup <- .current_area_lookup(include_unmapped = TRUE)
+    area_lookup <- unique(
+      area_lookup[
+        !is.na(area_lookup[[legacy_col]]),
+        .(
+          area_code = as.integer(get(legacy_col)),
+          area_lookup = area_name
+        )
+      ],
+      by = legacy_col
     )
-  ]
-  area_lookup <- unique(area_lookup, by = "area_code")
-  dt <- merge(dt, area_lookup, by = "area_code", all.x = TRUE, sort = FALSE)
-  dt[, area := data.table::fcoalesce(area_lookup, area)]
-  dt[, area_lookup := NULL]
+    dt <- merge(dt, area_lookup, by = "area_code", all.x = TRUE, sort = FALSE)
+    dt[, area := data.table::fcoalesce(dt[["area_lookup"]], area)]
+    dt[, area_lookup := NULL]
+    need_polity <- is.na(dt$polity_code) | !nzchar(trimws(dt$polity_code))
+    if (any(need_polity)) {
+      dt[
+        need_polity,
+        polity_code := .resolve_area_year_polity(
+          dt[[legacy_col]][need_polity],
+          year
+        )
+      ]
+    }
+  } else {
+    need_label <- is.na(dt$area) | !nzchar(trimws(dt$area))
+    if (any(need_label)) {
+      dt[need_label, area := .polity_display_name(polity_code)]
+    }
+  }
 
   cbs_lookup <- data.table::as.data.table(whep::items_full)[
     !is.na(item_cbs_code),
@@ -175,9 +212,14 @@
       "item_cbs_from_prod"
     ) := NULL
   ]
-  dt <- dt[!is.na(area) & !is.na(item_cbs) & !is.na(item_cbs_code)]
+  dt <- dt[
+    !is.na(polity_code) &
+      !is.na(area) &
+      !is.na(item_cbs) &
+      !is.na(item_cbs_code)
+  ]
   if (nrow(dt) == 0L) {
-    return(.empty_historical_cbs())
+    return(.empty_historical_cbs(include_legacy = has_legacy))
   }
 
   # #778: `items_full` above has just overwritten every 2807 label with the
@@ -188,8 +230,7 @@
   dt <- .fix_item_codes(dt, paddy_by_source = TRUE)
   key_cols <- c(
     "year",
-    "area",
-    "area_code",
+    "polity_code",
     "item_cbs",
     "item_cbs_code",
     "element"
@@ -201,7 +242,22 @@
   # groups, exactly as the per-group call returned.
   dt[, .src_rank := .cbs_source_rank(source, year)]
   dt[is.na(.src_rank), .src_rank := .Machine$integer.max]
-  val <- dt[, .(value = mean(value, na.rm = TRUE)), by = key_cols]
+  val <- dt[,
+    .(area = area[1L], value = mean(value, na.rm = TRUE)),
+    by = key_cols
+  ]
+  if (has_legacy) {
+    leg_map <- unique(
+      dt[, c("polity_code", legacy_col), with = FALSE],
+      by = "polity_code"
+    )
+    val[,
+      (legacy_col) := leg_map[[legacy_col]][match(
+        polity_code,
+        leg_map$polity_code
+      )]
+    ]
+  }
   src <- dt[!is.na(source)]
   data.table::setorderv(src, c(key_cols, ".src_rank", "source"))
   src <- src[
@@ -217,33 +273,303 @@
     )
   }
 
-  tibble::as_tibble(out[, .historical_cbs_cols(), with = FALSE])
+  out_cols <- .historical_cbs_cols(include_legacy = has_legacy)
+  tibble::as_tibble(out[, out_cols, with = FALSE])
 }
 
-.empty_historical_cbs <- function() {
-  tibble::tibble(
+.cbs_legacy_geo_col <- function() {
+  "area_code"
+}
+
+.empty_historical_cbs <- function(include_legacy = TRUE) {
+  out <- tibble::tibble(
     year = integer(),
+    polity_code = character(),
     area = character(),
-    area_code = integer(),
     item_cbs = character(),
     item_cbs_code = integer(),
     element = character(),
     source = character(),
     value = double()
   )
+  if (isTRUE(include_legacy)) {
+    out[[.cbs_legacy_geo_col()]] <- integer()
+    out <- dplyr::relocate(
+      out,
+      dplyr::all_of(.cbs_legacy_geo_col()),
+      .after = "area"
+    )
+  }
+  out
 }
 
-.historical_cbs_cols <- function() {
+.historical_cbs_cols <- function(include_legacy = TRUE) {
+  legacy <- if (isTRUE(include_legacy)) .cbs_legacy_geo_col() else character()
   c(
     "year",
+    "polity_code",
     "area",
-    "area_code",
+    legacy,
     "item_cbs",
     "item_cbs_code",
     "element",
     "source",
     "value"
   )
+}
+
+# Boundary-1 resolution from legacy `(area_code, year)` to `polity_code` using
+# the reporting-era backcast anchor (Policy 1 & PR #1724: never invents
+# pre-1961 polities).
+.resolve_area_year_polity <- function(codes, years) {
+  n <- length(codes)
+  if (n == 0L) {
+    return(character(0L))
+  }
+  ac <- suppressWarnings(as.integer(codes))
+  yr <- suppressWarnings(as.integer(years))
+  valid <- !is.na(ac) & !is.na(yr)
+  out <- rep(NA_character_, n)
+  if (!any(valid)) {
+    return(out)
+  }
+  ac_v <- ac[valid]
+  yr_v <- yr[valid]
+  key <- .pack_area_year(ac_v, yr_v) %||% paste(ac_v, yr_v, sep = "_")
+  keep <- !duplicated(key)
+  legacy_col <- .cbs_legacy_geo_col()
+  u_keys <- data.table::data.table(year = yr_v[keep])
+  u_keys[, (legacy_col) := ac_v[keep]]
+  res <- .add_polity_columns_dt(
+    u_keys,
+    code_col = legacy_col,
+    year_col = "year",
+    include_unmapped = TRUE,
+    backcast_anchor = 1961L
+  )
+  out[valid] <- as.character(res[["polity_code"]])[match(key, key[keep])]
+  out
+}
+
+.ensure_cbs_hist_polity <- function(dt) {
+  out <- if (data.table::is.data.table(dt)) {
+    data.table::copy(dt)
+  } else {
+    data.table::setDT(as.list(dt))
+  }
+  legacy_col <- .cbs_legacy_geo_col()
+  has_legacy <- legacy_col %in% names(out) && "year" %in% names(out)
+  if (
+    "polity_code" %in%
+      names(out) &&
+      (nrow(out) == 0L || !all(is.na(out$polity_code)))
+  ) {
+    out[, polity_code := as.character(polity_code)]
+    need <- is.na(out$polity_code) | !nzchar(trimws(out$polity_code))
+    if (any(need) && has_legacy) {
+      out[
+        need,
+        polity_code := .resolve_area_year_polity(out[[legacy_col]][need], year)
+      ]
+    }
+    return(out)
+  }
+  if (
+    "reporting_polity_code" %in%
+      names(out) &&
+      (nrow(out) == 0L || !all(is.na(out$reporting_polity_code)))
+  ) {
+    out[, polity_code := as.character(reporting_polity_code)]
+    return(out)
+  }
+  if (has_legacy) {
+    out[, polity_code := .resolve_area_year_polity(out[[legacy_col]], year)]
+    return(out)
+  }
+  out[, polity_code := NA_character_]
+  out
+}
+
+# Boundary-1 enter/exit adapter: converts legacy numeric key to `polity_code`
+# once on entry so every internal operation runs strictly on `(polity_code,
+# year)`, and restores the legacy column on exit only for legacy callers.
+.enter_cbs_hist_polity <- function(df, drop_legacy = TRUE) {
+  legacy_col <- .cbs_legacy_geo_col()
+  has_legacy <- legacy_col %in% names(df)
+  had_polity <- "polity_code" %in% names(df)
+  dt <- .ensure_cbs_hist_polity(df)
+  leg_map <- if (has_legacy) {
+    unique(
+      dt[
+        !is.na(polity_code) & !is.na(dt[[legacy_col]]),
+        c("polity_code", legacy_col),
+        with = FALSE
+      ],
+      by = "polity_code"
+    )
+  } else {
+    NULL
+  }
+  if (isTRUE(drop_legacy) && has_legacy) {
+    dt[, (legacy_col) := NULL]
+  }
+  list(dt = dt, has_legacy = has_legacy, had_polity = had_polity, map = leg_map)
+}
+
+.exit_cbs_hist_polity <- function(df, ctx, reorder = FALSE) {
+  if (!isTRUE(ctx$has_legacy)) {
+    return(df)
+  }
+  legacy_col <- .cbs_legacy_geo_col()
+  is_dt <- data.table::is.data.table(df)
+  out <- if (is_dt) df else tibble::as_tibble(df)
+  if (!is.null(ctx$map) && !(legacy_col %in% names(out))) {
+    idx <- match(out$polity_code, ctx$map$polity_code)
+    vals <- ctx$map[[legacy_col]][idx]
+    if (is_dt) {
+      out[, (legacy_col) := vals]
+    } else {
+      out[[legacy_col]] <- vals
+    }
+  }
+  if (!isTRUE(ctx$had_polity) && "polity_code" %in% names(out)) {
+    if (is_dt) {
+      out[, polity_code := NULL]
+    } else {
+      out$polity_code <- NULL
+    }
+  }
+  if (isTRUE(reorder) && !is_dt) {
+    lead <- intersect(c("year", "area", "polity_code", legacy_col), names(out))
+    out <- dplyr::select(out, dplyr::all_of(lead), dplyr::everything())
+  }
+  out
+}
+
+.drop_cbs_legacy_geo <- function(dt) {
+  legacy_col <- .cbs_legacy_geo_col()
+  if (legacy_col %in% names(dt)) {
+    dt[, (legacy_col) := NULL]
+  }
+  dt
+}
+
+.hist_geo_cols <- function(df) {
+  intersect(c("polity_code", .cbs_legacy_geo_col()), names(df))
+}
+
+.hist_worst_geo <- function(worst) {
+  if ("polity_code" %in% names(worst)) {
+    return(worst$polity_code)
+  }
+  paste("area", worst[[.cbs_legacy_geo_col()]])
+}
+
+.polity_display_name <- function(polity_codes) {
+  codes <- as.character(polity_codes)
+  pr <- whep::polity_regions
+  p <- whep::polities
+  idx_pr <- match(codes, as.character(pr[["polity_code"]]))
+  idx_p <- match(codes, as.character(p[["polity_code"]]))
+  dplyr::coalesce(
+    as.character(pr[["polity_name"]])[idx_pr],
+    as.character(p[["polity_name"]])[idx_p],
+    codes
+  )
+}
+
+.cbs_polity_labels <- function(dt_raw) {
+  cols <- intersect(c("polity_code", "year", "area", "source"), names(dt_raw))
+  labels <- unique(dt_raw[, cols, with = FALSE])
+  if (nrow(labels) == 0L) {
+    return(labels[, .(polity_code, area)])
+  }
+  order_vec <- .cbs_area_label_source_order()
+  if (rlang::has_name(labels, "source")) {
+    labels[, label_source_rank := match(source, order_vec)]
+    labels[
+      is.na(label_source_rank),
+      label_source_rank := length(order_vec) + 1L
+    ]
+  } else {
+    labels[, label_source_rank := 1L]
+  }
+  data.table::setorderv(
+    labels,
+    intersect(
+      c("polity_code", "label_source_rank", "year", "area"),
+      names(labels)
+    )
+  )
+  unique(labels, by = "polity_code")[, .(polity_code, area)]
+}
+
+.attach_cbs_polity_label <- function(df, label_lookup) {
+  dt <- data.table::as.data.table(df)
+  if ("area" %in% names(dt)) {
+    dt[, area := NULL]
+  }
+  idx <- match(dt$polity_code, label_lookup$polity_code)
+  dt[, area := label_lookup$area[idx]]
+  lead <- intersect(c("year", "polity_code", "area"), names(dt))
+  data.table::setcolorder(dt, lead)
+  dt[]
+}
+
+.collapse_cbs_hist_polity <- function(df) {
+  dt <- data.table::as.data.table(df)
+  if (!"source" %in% names(dt)) {
+    dt[, source := NA_character_]
+  }
+  has_area <- "area" %in% names(dt)
+  label_lookup <- if (has_area) {
+    .cbs_polity_labels(dt[!is.na(area)])
+  } else {
+    NULL
+  }
+  key_cols <- c(
+    "year",
+    "polity_code",
+    "item_cbs",
+    "item_cbs_code",
+    "element"
+  )
+  if ("fao_flag" %in% names(dt)) {
+    enc <- .dt_encode_flag(dt$fao_flag)
+    if (length(enc$vocab) == 0L) {
+      dt <- dt[,
+        .(value = mean(value, na.rm = TRUE)),
+        by = c(key_cols, "source")
+      ]
+      dt[, fao_flag := NA_character_]
+    } else {
+      dt[, `:=`(.f_lo = enc$lo, .f_hi = enc$hi)]
+      dt <- dt[,
+        .(
+          value = mean(value, na.rm = TRUE),
+          .f_lo = min(.f_lo),
+          .f_hi = max(.f_hi)
+        ),
+        by = c(key_cols, "source")
+      ]
+      dt[, fao_flag := .dt_decode_flag(.f_lo, .f_hi, enc$vocab)]
+      dt[, c(".f_lo", ".f_hi") := NULL]
+    }
+  } else {
+    dt <- dt[,
+      .(value = mean(value, na.rm = TRUE)),
+      by = c(key_cols, "source")
+    ]
+  }
+  dt <- dt[!is.nan(value)]
+  dt[, .source_rank := .cbs_source_rank(source, year)]
+  data.table::setorderv(dt, c(key_cols, ".source_rank", "source"))
+  out <- dt[dt[, .I[1L], by = key_cols]$V1]
+  out[, .source_rank := NULL]
+  if (has_area) {
+    out <- .attach_cbs_polity_label(out, label_lookup)
+  }
+  tibble::as_tibble(out)
 }
 
 .normalise_historical_unit <- function(unit) {
@@ -274,29 +600,35 @@
     cbs_raw0 <- dplyr::bind_rows(cbs_raw0, inputs$residue_backcast)
   }
 
-  cbs_hist <- cbs_raw0 |>
-    dplyr::filter(
-      year %in% years,
-      year < 1962,
-      !is.na(area),
-      !is.na(area_code),
-      !is.na(item_cbs),
-      !is.na(item_cbs_code),
+  ctx <- .enter_cbs_hist_polity(cbs_raw0, drop_legacy = TRUE)
+  raw_dt <- ctx$dt
+  has_area <- "area" %in% names(raw_dt)
+  hist_dt <- raw_dt[
+    year %in%
+      years &
+      year < 1962L &
+      !is.na(polity_code) &
+      !is.na(item_cbs) &
+      !is.na(item_cbs_code) &
       !is.na(element)
-    ) |>
-    .collapse_cbs_observations()
+  ]
+  if (has_area) {
+    hist_dt <- hist_dt[!is.na(area)]
+  }
 
-  # Every key below is the CODE, never the `area` label. The label is one
-  # display name per code (`.cbs_area_labels()`, whep#580) and it is detached
-  # here and put back once the skeleton exists, because this is where a second
-  # label for one code stops being cosmetic: the skeleton is CROSSED with the
-  # year axis, so two labels give a code two full year skeletons, and the
-  # observed-source join then matches only the half whose label agrees. That is
-  # the whep#563 shape, and whep#382 measured a 702,166-row drop from it.
-  # whep#709.
-  area_lookup <- .cbs_area_labels(
-    data.table::as.data.table(cbs_hist)[!is.na(area)]
-  )
+  cbs_hist <- .collapse_cbs_hist_polity(hist_dt)
+
+  # Every key below is `polity_code`, never the `area` label. The label is one
+  # display name per polity (`.cbs_polity_labels()`, whep#580) and it is
+  # detached here and put back once the skeleton exists, because this is where a
+  # second label for one polity stops being cosmetic: the skeleton is CROSSED
+  # with the year axis, so two labels give a polity two full year skeletons, and
+  # the observed-source join then matches only the half whose label agrees.
+  area_lookup <- if (has_area) {
+    .cbs_polity_labels(data.table::as.data.table(cbs_hist)[!is.na(area)])
+  } else {
+    NULL
+  }
 
   # Vectorised equivalent of the per-group .best_cbs_source() call: rank once,
   # sort NA/unrecognised sources last, then take the first (best) source per
@@ -304,7 +636,7 @@
   # observed_source = NA, matching the per-group call.
   obs_keys <- c(
     "year",
-    "area_code",
+    "polity_code",
     "item_cbs",
     "item_cbs_code",
     "element"
@@ -371,6 +703,7 @@
   if (length(drop_pre) > 0L) {
     pre_dt[, (drop_pre) := NULL]
   }
+  pre_dt <- .exit_cbs_hist_polity(pre_dt, ctx)
   post_dt <- data.table::setDT(as.list(cbs_raw0))[year > 1960]
   out_dt <- data.table::rbindlist(
     list(pre_dt, post_dt),
@@ -421,10 +754,20 @@
     "stock_variation"
   )
 
+  # Resolve legacy numeric key once at Boundary 1 so every internal pivot,
+  # join, share interpolation, and proxy fill runs on `(polity_code, year)`.
+  ctx <- .enter_cbs_hist_polity(df, drop_legacy = TRUE)
+  dt_in <- ctx$dt
+
+  pa_dt <- .drop_cbs_legacy_geo(.ensure_cbs_hist_polity(primary_area))
+  if ("area" %in% names(pa_dt)) {
+    pa_dt[, area := NULL]
+  }
+  primary_area_pol <- tibble::as_tibble(pa_dt)
+
   # Pivot observed rows wide BEFORE completing the year skeleton when
   # `complete_years` is supplied: avoids expanding a 10x larger long skeleton
   # just to collapse it back wide on the very next line.
-  dt_in <- data.table::setDT(as.list(df))
   id_vars <- setdiff(names(dt_in), c("element", "value"))
   if (nrow(dt_in) > 0L) {
     lhs <- paste(id_vars, collapse = " + ")
@@ -439,11 +782,15 @@
   if (!is.null(complete_years)) {
     wide_dt <- .complete_year_nesting_dt(
       wide_dt,
-      id_cols = c("area_code", "item_cbs", "item_cbs_code"),
+      id_cols = c("polity_code", "item_cbs", "item_cbs_code"),
       years = complete_years
     )
     if (!is.null(area_lookup)) {
-      wide_dt <- .attach_cbs_area_label(wide_dt, area_lookup)
+      if ("polity_code" %in% names(area_lookup)) {
+        wide_dt <- .attach_cbs_polity_label(wide_dt, area_lookup)
+      } else {
+        wide_dt <- .attach_cbs_area_label(wide_dt, area_lookup)
+      }
     }
   }
   for (col in setdiff(expected_elements, names(wide_dt))) {
@@ -452,7 +799,7 @@
   data.table::setDF(wide_dt)
   attr(wide_dt, ".internal.selfref") <- NULL
 
-  tibble::as_tibble(wide_dt) |>
+  out <- tibble::as_tibble(wide_dt) |>
     .resolve_historical_supply(negative_supply) |>
     dplyr::mutate(
       food_share = .cbs_safe_ratio(food, domestic_supply),
@@ -466,12 +813,8 @@
     ) |>
     .apply_share_overflow(share_overflow) |>
     dplyr::left_join(
-      # The label is dropped from the right-hand side as well as from the key:
-      # it is present on both frames and carries no information the code does
-      # not, so keeping it would only suffix the column the frame is finalised
-      # on (whep#699).
-      primary_area |> dplyr::select(-dplyr::any_of("area")),
-      by = c("year", "area_code", "item_cbs", "item_cbs_code")
+      primary_area_pol,
+      by = c("year", "polity_code", "item_cbs", "item_cbs_code")
     ) |>
     .derive_seed_rate(seed_backcast) |>
     .fill_share_columns() |>
@@ -479,6 +822,8 @@
     .apply_filled_shares(seed_backcast) |>
     .fill_with_proxies(gdp_pop, land_wide, aggregate_proxy) |>
     .finalise_historical(items)
+
+  .exit_cbs_hist_polity(out, ctx, reorder = TRUE)
 }
 
 # -- The pre-1962 seed back-cast ----------------------------------------------
@@ -626,19 +971,21 @@
 }
 
 .one_share_above_one <- function(df, share_col, element) {
-  tibble::as_tibble(df) |>
-    dplyr::filter(!is.na(.data[[share_col]]), .data[[share_col]] > 1) |>
+  out <- tibble::as_tibble(df) |>
+    dplyr::filter(!is.na(.data[[share_col]]), .data[[share_col]] > 1)
+  geo_cols <- .hist_geo_cols(out)
+  out |>
     dplyr::transmute(
       destiny = element,
-      year,
-      area_code,
-      item_cbs,
-      item_cbs_code,
+      year = .data$year,
+      dplyr::across(dplyr::all_of(geo_cols)),
+      item_cbs = .data$item_cbs,
+      item_cbs_code = .data$item_cbs_code,
       value = .data[[element]],
-      domestic_supply,
+      domestic_supply = .data$domestic_supply,
       share = .data[[share_col]],
       structural = element == "processing_primary" &
-        item_cbs %in% .cbs_pp_items()
+        .data$item_cbs %in% .cbs_pp_items()
     )
 }
 
@@ -724,6 +1071,7 @@
     dplyr::arrange(dplyr::desc(n))
   worst <- over |> dplyr::slice_max(share, n = 3L, with_ties = FALSE)
   n_structural <- as.integer(sum(over$structural))
+  worst_geo <- .hist_worst_geo(worst)
   bullets <- c(
     "!" = paste0(
       "{nrow(over)} historical destiny share{?s} exceed{?s/} 1, so that ",
@@ -747,8 +1095,8 @@
       )
     },
     "*" = paste0(
-      "Largest: {.val {paste0(worst$destiny, ' ', worst$year, ' area ', ",
-      "worst$area_code, ' ', worst$item_cbs, ' = ', round(worst$share, 2), ",
+      "Largest: {.val {paste0(worst$destiny, ' ', worst$year, ' ', ",
+      "worst_geo, ' ', worst$item_cbs, ' = ', round(worst$share, 2), ",
       "'x supply')}}."
     ),
     "i" = paste0(
@@ -826,15 +1174,17 @@
 .negative_computed_supply <- function(df, computed) {
   is_computed <- is.na(df$domestic_supply) & !is.na(computed)
   keep <- which(is_computed & computed < 0)
-  tibble::as_tibble(df)[keep, ] |>
+  sub <- tibble::as_tibble(df)[keep, ]
+  geo_cols <- .hist_geo_cols(sub)
+  sub |>
     dplyr::transmute(
-      year,
-      area_code,
-      item_cbs,
-      item_cbs_code,
-      production,
-      import,
-      export,
+      year = .data$year,
+      dplyr::across(dplyr::all_of(geo_cols)),
+      item_cbs = .data$item_cbs,
+      item_cbs_code = .data$item_cbs_code,
+      production = .data$production,
+      import = .data$import,
+      export = .data$export,
       computed_supply = computed[keep]
     )
 }
@@ -933,13 +1283,14 @@
     dplyr::slice_min(computed_supply, n = 3L, with_ties = FALSE)
   # Interpolated outside the cli strings: a `{}` expression starting with a
   # dot is read as a cli style, not as a call.
+  worst_geo <- .hist_worst_geo(worst)
   total_txt <- .cbs_tonnes(sum(negative$computed_supply))
   worst_txt <- paste0(
     worst$item_cbs,
     " ",
     worst$year,
-    " area ",
-    worst$area_code,
+    " ",
+    worst_geo,
     " = ",
     .cbs_tonnes(worst$computed_supply)
   )
@@ -990,10 +1341,10 @@
     "processing_primary_share",
     "seed_rate"
   )
-  # Grouped and ordered on the CODE alone: the label adds nothing to a key the
-  # code already determines, and a second label would split the run-length
-  # groups below without moving a value (whep#709).
-  by_cols <- c("area_code", "item_cbs", "item_cbs_code")
+  # Grouped and ordered on `polity_code` alone: the label adds nothing to a key
+  # the polity already determines, and a second label would split the run-length
+  # groups below without moving a value (whep#709, whep#1674).
+  by_cols <- c("polity_code", "item_cbs", "item_cbs_code")
   dt <- if (data.table::is.data.table(df)) {
     data.table::setalloccol(df)
     df
@@ -1178,11 +1529,16 @@
   dt <- .proxy_area_key(df, iso3_col)[area_code %in% members]
   dt[, area_code := .rest_of_world_code()]
   dt[, polity_area_code := .rest_of_world_code()]
+  dt[, polity_code := .rest_of_world_polity_code()]
   dt
 }
 
 .rest_of_world_code <- function() {
   999L
+}
+
+.rest_of_world_polity_code <- function() {
+  "ROW-1850-2025"
 }
 
 # The area codes of FABIO's Rest-of-World members (see `.rest_of_world_proxy()`).
@@ -1195,8 +1551,90 @@
   unique(cw$area_code[in_bucket])
 }
 
+.row_member_polity_codes <- function() {
+  cw <- whep::polity_area_crosswalk
+  in_bucket <- !is.na(cw$fabio_code) &
+    cw$fabio_code == 999L &
+    !is.na(cw$polity_code) &
+    as.character(cw$polity_code) != .rest_of_world_polity_code()
+  unique(as.character(cw$polity_code[in_bucket]))
+}
+
 .cbs_aggregate_proxy_choices <- function() {
   c("member_sum", "none")
+}
+
+.proxy_pop_polity_dt <- function(gdp_pop, aggregate_proxy) {
+  empty <- data.table::data.table(
+    year = integer(),
+    polity_code = character(),
+    pop = numeric()
+  )
+  if (is.null(gdp_pop) || nrow(gdp_pop) == 0L) {
+    return(empty)
+  }
+  pop_in <- data.table::as.data.table(gdp_pop)
+  has_polity <- "polity_code" %in%
+    names(pop_in) ||
+    "reporting_polity_code" %in% names(pop_in)
+  if (has_polity) {
+    pop_dt <- data.table::copy(pop_in)
+    if (!"polity_code" %in% names(pop_dt)) {
+      pop_dt[, polity_code := as.character(reporting_polity_code)]
+    } else {
+      pop_dt[, polity_code := as.character(polity_code)]
+    }
+    pop_dt <- pop_dt[!is.na(polity_code)]
+    row_code <- .rest_of_world_polity_code()
+    if (
+      aggregate_proxy == "member_sum" &&
+        !(row_code %in% pop_dt$polity_code)
+    ) {
+      members <- .row_member_polity_codes()
+      row_dt <- data.table::copy(pop_dt[polity_code %in% members])
+      if (nrow(row_dt) > 0L) {
+        row_dt[, polity_code := row_code]
+        pop_dt <- rbind(pop_dt, row_dt, fill = TRUE)
+      }
+    }
+  } else {
+    iso_col <- if ("iso3c" %in% names(pop_in)) {
+      "iso3c"
+    } else {
+      .cbs_legacy_geo_col()
+    }
+    pop_dt <- .proxy_polity_key(pop_in, iso3_col = iso_col)
+    if (aggregate_proxy == "member_sum") {
+      pop_dt <- rbind(
+        pop_dt,
+        .rest_of_world_proxy(pop_in, iso3_col = iso_col),
+        fill = TRUE
+      )
+    }
+  }
+  if (aggregate_proxy == "none") {
+    pop_dt <- pop_dt[polity_code != .rest_of_world_polity_code()]
+  }
+  if (nrow(pop_dt) == 0L) {
+    return(empty)
+  }
+  pop_dt[, .(pop = sum(pop, na.rm = TRUE)), by = .(year, polity_code)]
+}
+
+.proxy_land_polity_dt <- function(land_wide, aggregate_proxy) {
+  if (is.null(land_wide) || nrow(land_wide) == 0L) {
+    out <- data.table::as.data.table(land_wide)
+    if (!"polity_code" %in% names(out)) {
+      out[, polity_code := character(0L)]
+    }
+    return(.drop_cbs_legacy_geo(out))
+  }
+  land_dt <- .drop_cbs_legacy_geo(.ensure_cbs_hist_polity(land_wide))
+  land_dt <- land_dt[!is.na(polity_code)]
+  if (aggregate_proxy == "none") {
+    land_dt <- land_dt[polity_code != .rest_of_world_polity_code()]
+  }
+  land_dt
 }
 
 .fill_with_proxies <- function(
@@ -1209,60 +1647,26 @@
     aggregate_proxy,
     .cbs_aggregate_proxy_choices()
   )
-  # The CODE, not the label: `fill_proxy_growth()` carries a value forward
-  # within a group, so a second label for one code would break the series in
-  # two and each half would be filled from its own end (whep#709).
-  by_cols <- c("area_code", "item_cbs", "item_cbs_code")
+  # Grouped on `(polity_code, item_cbs, item_cbs_code)`, never the display
+  # label: `fill_proxy_growth()` carries a value along the year axis within
+  # each group, so a second label would split the series in two (whep#709,
+  # whep#1674).
+  ctx <- .enter_cbs_hist_polity(df, drop_legacy = FALSE)
+  dt <- ctx$dt
+  by_cols <- c("polity_code", "item_cbs", "item_cbs_code")
   sort_cols <- c(by_cols, "year")
 
-  # Both proxies used to be joined on `area`, and three name vocabularies meet
-  # at that join: the frame carries polity_name, the gdp/population pin carries
-  # its own labels and the LUH2 land table the crosswalk's static area_name.
-  # Measured on the pin, 57 of its 196 names (8,263 rows, 27.8%) are names no
-  # builder emits, and 96 LUH2 labels (41.7% of land rows) likewise -- all of
-  # them resolving on the polity key.
-  #
-  # The key is the REPORTING BUCKET, `polity_area_code`, and the frame's own
-  # `area_code` already is one: `.aggregate_to_polities()` groups on it and
-  # renames it. So the frame side needs no resolution at all, which is what
-  # whep#698 asked for -- it used to recover a polity_code by matching the
-  # frame's (`area_code`, `area`) pair against the crosswalk's
-  # (`polity_area_code`, `polity_name`), reading an identity out of a LABEL that
-  # is one per code for the whole build while this side resolves per year.
-  # Measured on a real 1955-1965 build (121,191 frame rows, 1,267
-  # (`area_code`, `area`, `year`) keys): 35 keys resolved to a DIFFERENT polity
-  # than the code, 70 to none at all, and four buckets whose label happened to
-  # be "Rest of World" were joined onto a single `ROW-1850-2025` proxy row
-  # holding the SUM of four promoted members' populations.
-  #
-  # Keying on the bucket removes that sum rather than deciding it: measured on
-  # the pin, no two surviving proxy rows share a (year, `polity_area_code`),
-  # while up to four shared a (year, `polity_code`). The one sum made here is
-  # deliberate and confined to bucket 999, whose rows are FABIO's Rest-of-World
-  # members (see `.rest_of_world_proxy()`, whep#724).
-  dt <- data.table::as.data.table(df)
-  dt[, area_code := as.integer(area_code)]
-  pop_dt <- .proxy_bucket_key(gdp_pop, iso3_col = "area_code")
-  # One row per bucket: this is what collapses Rest of World's members into
-  # its single proxy value, and it keeps any other fold from fanning the frame
-  # out on the merge below.
-  pop_dt <- pop_dt[,
-    .(pop = sum(pop, na.rm = TRUE)),
-    by = .(year, area_code)
-  ]
-  land_dt <- data.table::as.data.table(land_wide)
-  if (aggregate_proxy == "none") {
-    pop_dt <- pop_dt[area_code != .rest_of_world_code()]
-    land_dt <- land_dt[area_code != .rest_of_world_code()]
-  }
-  join_cols <- c("year", "area_code")
+  pop_dt <- .proxy_pop_polity_dt(gdp_pop, aggregate_proxy)
+  land_dt <- .proxy_land_polity_dt(land_wide, aggregate_proxy)
+
+  join_cols <- c("year", "polity_code")
   dt <- merge(dt, pop_dt, by = join_cols, all.x = TRUE, sort = FALSE)
   dt <- merge(dt, land_dt, by = join_cols, all.x = TRUE, sort = FALSE)
   data.table::setorderv(dt, sort_cols)
 
   # Four consecutive fills sharing the sort established above.
   # .is_sorted_by detects sorted state; merge(sort=FALSE) preserves it.
-  as.data.frame(dt) |>
+  out <- as.data.frame(dt) |>
     fill_proxy_growth(
       value_col = food,
       proxy_col = "pop",
@@ -1291,6 +1695,11 @@
       .by = by_cols,
       verbose = FALSE
     )
+
+  if (ctx$has_legacy && !ctx$had_polity && "polity_code" %in% names(out)) {
+    out$polity_code <- NULL
+  }
+  out
 }
 
 .finalise_historical <- function(df, items) {
@@ -1337,8 +1746,7 @@
   )
   id_cols <- c(
     "year",
-    "area",
-    "area_code",
+    intersect(c("polity_code", "area", .cbs_legacy_geo_col()), names(dt)),
     "item_cbs",
     "item_cbs_code",
     intersect("supply_negative", names(dt))

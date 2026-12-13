@@ -287,7 +287,11 @@ get_bilateral_trade <- function(
   if (is.null(cbs)) {
     cbs <- get_wide_cbs()
   }
-  geo_col <- .geo_key_col(cbs)
+  geo_col <- .btd_cbs_key(cbs)
+  if (geo_col == "reporting_polity_code") {
+    cbs <- .ensure_polity_key(cbs)
+    geo_col <- "polity_code"
+  }
   # `unit` is kept when present and checked in `.cbs_margin_units()`, which
   # aborts naming the missing column rather than letting `select()` do it.
   cbs <- cbs |>
@@ -308,6 +312,11 @@ get_bilateral_trade <- function(
   btd <- "bilateral_trade" |>
     whep_read_file() |>
     .clean_bilateral_trade(geo_col = geo_col)
+
+  if (is.character(btd$from_code) && geo_col != "polity_code") {
+    cbs <- .ensure_polity_key(cbs) |>
+      dplyr::select(-dplyr::all_of(geo_col))
+  }
 
   codes <- .get_all_country_codes(btd, cbs)
 
@@ -411,6 +420,9 @@ get_bilateral_trade <- function(
 # `item_cbs_code`, `unit`, `value`).
 .clean_bilateral_trade <- function(btd, geo_col = NULL) {
   cols <- .resolve_btd_geo_cols(btd, geo_col)
+  if (isTRUE(cols$resolve_legacy)) {
+    btd <- .btd_resolve_legacy_polities(btd)
+  }
   btd$unit[btd$unit == "Head"] <- "heads"
   btd$element <- stringr::str_to_lower(btd$element)
   is_export <- btd$element == "export"
@@ -430,12 +442,58 @@ get_bilateral_trade <- function(
   .report_missing_btd_codes(btd$item_cbs_code)
 
   btd <- .prefer_flow_direction(btd, "export")
+  if (isTRUE(cols$resolve_legacy)) {
+    btd <- btd[!is.na(btd$from_code) & !is.na(btd$to_code), ]
+  }
   btd[c("year", "from_code", "to_code", "item_cbs_code", "unit", "value")]
+}
+
+.btd_legacy_geo_cols <- function() {
+  c("area_code", "area_code_partner")
+}
+
+.btd_cbs_key <- function(df) {
+  if (rlang::has_name(df, "polity_code")) {
+    return("polity_code")
+  }
+  legacy_key <- .btd_legacy_geo_cols()[[1L]]
+  if (rlang::has_name(df, legacy_key)) {
+    return(legacy_key)
+  }
+  if (rlang::has_name(df, "reporting_polity_code")) {
+    return("reporting_polity_code")
+  }
+  "polity_code"
+}
+
+.btd_resolve_legacy_polities <- function(btd) {
+  legacy_cols <- .btd_legacy_geo_cols()
+  out <- tibble::as_tibble(btd)
+  if (!rlang::has_name(out, "polity_code")) {
+    out <- .ensure_polity_key(
+      out,
+      polity_col = "polity_code",
+      area_col = legacy_cols[[1L]]
+    )
+  }
+  if (!rlang::has_name(out, "partner_polity_code")) {
+    partner_tbl <- tibble::tibble(
+      year = out$year,
+      ..partner_area = out[[legacy_cols[[2L]]]]
+    ) |>
+      .ensure_polity_key(
+        polity_col = "partner_polity_code",
+        area_col = "..partner_area"
+      )
+    out$partner_polity_code <- partner_tbl$partner_polity_code
+  }
+  out
 }
 
 .resolve_btd_geo_cols <- function(btd, geo_col = NULL) {
   prefer_polity <- identical(geo_col, "polity_code")
-  has_area <- all(c("area_code", "area_code_partner") %in% names(btd))
+  legacy_cols <- .btd_legacy_geo_cols()
+  has_legacy <- all(legacy_cols %in% names(btd))
   pol_rep <- if ("polity_code" %in% names(btd)) {
     "polity_code"
   } else if ("reporting_polity_code" %in% names(btd)) {
@@ -444,25 +502,36 @@ get_bilateral_trade <- function(
     NULL
   }
   has_polity <- !is.null(pol_rep) && "partner_polity_code" %in% names(btd)
-  if ((prefer_polity || !has_area) && has_polity) {
+  if ((prefer_polity || !has_legacy) && has_polity) {
     .check_btd_schema(btd, c(pol_rep, "partner_polity_code"))
     return(list(
       reporter = pol_rep,
       partner = "partner_polity_code",
-      is_polity = TRUE
+      is_polity = TRUE,
+      resolve_legacy = FALSE
     ))
   }
-  .check_btd_schema(btd)
+  if (prefer_polity && has_legacy) {
+    .check_btd_schema(btd, legacy_cols)
+    return(list(
+      reporter = "polity_code",
+      partner = "partner_polity_code",
+      is_polity = TRUE,
+      resolve_legacy = TRUE
+    ))
+  }
+  .check_btd_schema(btd, legacy_cols)
   list(
-    reporter = "area_code",
-    partner = "area_code_partner",
-    is_polity = FALSE
+    reporter = legacy_cols[[1L]],
+    partner = legacy_cols[[2L]],
+    is_polity = FALSE,
+    resolve_legacy = FALSE
   )
 }
 
 .check_btd_schema <- function(
   btd,
-  geo_cols = c("area_code", "area_code_partner")
+  geo_cols = c("polity_code", "partner_polity_code")
 ) {
   required <- c(
     "year",
@@ -565,13 +634,8 @@ get_bilateral_trade <- function(
 }
 
 .trade_targets <- function(total_trade, trade_matrix) {
-  geo_col <- if (rlang::has_name(total_trade, "area_code")) {
-    "area_code"
-  } else if (rlang::has_name(total_trade, "polity_code")) {
-    "polity_code"
-  } else {
-    NULL
-  }
+  candidate <- .btd_cbs_key(total_trade)
+  geo_col <- if (rlang::has_name(total_trade, candidate)) candidate else NULL
   use_names <- !is.null(geo_col) &&
     !is.null(rownames(trade_matrix)) &&
     !is.null(colnames(trade_matrix))
@@ -585,9 +649,9 @@ get_bilateral_trade <- function(
     ))
   }
 
-  area_codes <- as.character(total_trade[[geo_col]])
-  row_idx <- match(rownames(trade_matrix), area_codes)
-  col_idx <- match(colnames(trade_matrix), area_codes)
+  geo_codes <- as.character(total_trade[[geo_col]])
+  row_idx <- match(rownames(trade_matrix), geo_codes)
+  col_idx <- match(colnames(trade_matrix), geo_codes)
 
   list(
     export = .target_by_index(total_trade$export, row_idx),
@@ -629,7 +693,7 @@ get_bilateral_trade <- function(
   seed_method = "target"
 ) {
   margin_units <- .cbs_margin_units(cbs)
-  geo_col <- .geo_key_col(cbs)
+  geo_col <- .btd_cbs_key(cbs)
   cbs <- cbs |>
     dplyr::select(-unit)
   cbs[[geo_col]] <- factor(cbs[[geo_col]], levels = codes)
@@ -743,7 +807,7 @@ get_bilateral_trade <- function(
 # `method = "keep"` those (year, item) groups are kept instead, with margins
 # derived from their own reported flows -- see `.own_margin_totals()`.
 .attach_total_trade <- function(nested, cbs, codes, method) {
-  geo_col <- .geo_key_col(cbs)
+  geo_col <- .btd_cbs_key(cbs)
   nested_cbs <- .get_nested_cbs(cbs, codes)
   anchored <- nested |>
     dplyr::inner_join(nested_cbs, dplyr::join_by(year, item_cbs_code)) |>
@@ -777,7 +841,13 @@ get_bilateral_trade <- function(
 # downstream code path identical to the anchored one. It is *not* a
 # statement that the totals are right; `has_cbs_totals` records that they
 # were self-derived.
-.own_margin_totals <- function(flows, codes, geo_col = "area_code") {
+.own_margin_totals <- function(flows, codes, geo_col = NULL) {
+  geo_col <- geo_col %||%
+    if (is.character(flows$from_code) || is.character(flows$to_code)) {
+      "polity_code"
+    } else {
+      .btd_legacy_geo_cols()[[1L]]
+    }
   exports <- flows |>
     dplyr::summarise(export = sum(value, na.rm = TRUE), .by = from_code)
   imports <- flows |>
@@ -870,7 +940,7 @@ get_bilateral_trade <- function(
 }
 
 .get_nested_cbs <- function(cbs, codes) {
-  geo_col <- .geo_key_col(cbs)
+  geo_col <- .btd_cbs_key(cbs)
   cbs |>
     .complete_total_trade(codes) |>
     dplyr::group_by(year, item_cbs_code) |>
@@ -889,7 +959,7 @@ get_bilateral_trade <- function(
 }
 
 .complete_total_trade <- function(total_trade, codes) {
-  geo_col <- .geo_key_col(total_trade)
+  geo_col <- .btd_cbs_key(total_trade)
   df_codes <- tibble::as_tibble(rlang::set_names(list(codes), geo_col))
   combs <- total_trade |>
     dplyr::distinct(.data$year, .data$item_cbs_code) |>
@@ -1026,7 +1096,7 @@ get_bilateral_trade <- function(
 }
 
 .get_all_country_codes <- function(btd, cbs) {
-  geo_col <- .geo_key_col(cbs)
+  geo_col <- .btd_cbs_key(cbs)
   c(
     dplyr::pull(btd, "from_code"),
     dplyr::pull(btd, "to_code"),

@@ -11,10 +11,12 @@ build_primary_production(
   example = FALSE,
   show_duplicates = FALSE,
   historical_data = NULL,
-  federation_land = c("none", "successor_union"),
+  federation_land = c("auto", "successor_union", "none"),
   land_method = c("present_day", "historical_polity"),
   fodder_split = c("fao_mix", "equal"),
   meat_nes_backcast = c("agriland", "none"),
+  backcast_method = c("ssm_proxy", "legacy"),
+  include_uncertainty = FALSE,
   .raw_data = NULL
 )
 }
@@ -55,8 +57,11 @@ area whose territory is a dissolved federation. LUH2 land use is keyed on
 present-day ISO3, so 15 Belgium-Luxembourg, 51 Czechoslovakia, 228 USSR and
 248 Yugoslav SFR have no land record of their own.
 \itemize{
-\item \code{"none"} (default, current published behaviour) leaves them unmatched;
-their pre-1962 production is not back-cast at all and the build warns.
+\item \code{"auto"} (default) resolves to \code{"successor_union"} under
+\code{backcast_method = "ssm_proxy"} (automatically rescuing dissolved
+federations alongside native \code{BLX}/\code{CSK}/\code{SUN}/\code{YUG} rows in
+\code{gdp-population}) and \code{"none"} under \code{backcast_method = "legacy"}
+(preserving legacy pre-1962 totals bitwise).
 \item \code{"successor_union"} rebuilds each federation's land series as the sum of
 its successor states' LUH2 land, resolved from the \code{successor} relation
 published in \link{polities}. This back-casts 14.3\% more of the 1961-62
@@ -64,6 +69,8 @@ production tonnage and therefore moves published pre-1962 values.
 Under \code{land_method = "historical_polity"} it reaches only the
 federations the historical table has no polygon for, and their rows
 keep the \verb{LUH2_*} source label, not \verb{LUH2_polity_*}.
+\item \code{"none"} leaves them unmatched by LUH2 land; under \code{"legacy"} their
+pre-1962 production is not back-cast at all and the build warns.
 }}
 
 \item{land_method}{Character. Which borders the pre-1962 \code{ha} half of
@@ -113,6 +120,33 @@ value supplied through \code{historical_data} is still kept. This also drops
 the terrestrial "other meat" the item holds elsewhere (France, India,
 Ethiopia), because the two cannot be told apart.
 }}
+
+\item{backcast_method}{Character. Method used for pre-1962 historical
+back-casting.
+\itemize{
+\item \code{"ssm_proxy"} (default) uses the 1D log-space local-level state-space
+proxy model (\code{\link[=impute_whep_panel]{impute_whep_panel()}}) with domain-grounded covariates
+verified on 20- and 40-year FAOSTAT holdouts and pre-1961 historical
+\code{international-yields}: LUH2 \code{Cropland} for crops (population fallback),
+population for granivore livestock (pigs and poultry),
+\code{sqrt(agriland * pop)} for grazers, damped \code{GDPpc^0.25} (or \code{pop^0.25})
+for livestock yields, and \code{international-yields} (with \code{pop^0.50}
+fallback) for crop yields, while conserving \code{tonnes = heads * t_head}
+and \code{tonnes = ha * t_ha}. Pre-1961 anchors use flag-weighted reliability
+and de-trended 1961-1965 single-year shock down-weighting so isolated
+1961 anomalies (e.g., 1961 China famine or 1961 Spain drought) do not
+distort 1850-1960 while all observed values remain untouched.
+\item \code{"legacy"} uses deterministic 1:1 LUH2 \code{Cropland}/\code{agriland} scaling
+(\code{fill_proxy_growth()}), flat livestock yields (\code{fill_linear()}), and
+deterministic \code{international-yields} scaling.
+}}
+
+\item{include_uncertainty}{Logical. If \code{FALSE} (default), return the
+standard column schema. If \code{TRUE}, append \code{imputation_status},
+\code{value_sd_log}, \code{value_lower}, and \code{value_upper} (90\% log-normal
+intervals from FAOSTAT flag reliability on observed rows and calibrated
+state-space variance propagated through \code{ha * t_ha} on \code{"ssm_proxy"}
+back-cast rows).}
 
 \item{.raw_data}{Optional tibble with the same structure as the output
 of the internal \code{.read_production()} step. When supplied, the

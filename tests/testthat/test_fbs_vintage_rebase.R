@@ -551,3 +551,88 @@ test_that("a correction equal to the row's food leaves it as published", {
   expect_equal(after$food, published$food)
   expect_gt(after$food[2], 0)
 })
+
+test_that("FBS vintage rebase runs purely on polity_code with exact parity", {
+  pol_map <- c("1" = "ARM-1991-2025", "2" = "AFG-1919-2025")
+  to_polity_only <- function(df) {
+    df |>
+      dplyr::mutate(
+        polity_code = unname(pol_map[as.character(.data$area_code)])
+      ) |>
+      dplyr::select(-"area_code")
+  }
+
+  for (cfg in list(
+    list(rows = .nut_fbs_rows(), basis = "rebased"),
+    list(rows = .milk_fbs_rows(), basis = "rebased_with_milk")
+  )) {
+    rows_area <- cfg$rows
+    rows_pol <- to_polity_only(rows_area)
+
+    f_area <- .factors_for(rows_area, cfg$basis)
+    f_pol <- whep:::.fbs_rebase_factors(
+      .nut_vintage(rows_pol, "FAOSTAT_FBS_New"),
+      .nut_vintage(rows_pol, "FAOSTAT_FBS_Old"),
+      cfg$basis
+    )
+
+    expect_false("area_code" %in% names(f_pol))
+    expect_true("polity_code" %in% names(f_pol))
+
+    f_area_cmp <- tibble::as_tibble(f_area) |>
+      dplyr::mutate(
+        polity_code = unname(pol_map[as.character(.data$area_code)])
+      ) |>
+      dplyr::arrange(.data$polity_code, .data$item_cbs_code, .data$element)
+    f_pol_cmp <- tibble::as_tibble(f_pol) |>
+      dplyr::arrange(.data$polity_code, .data$item_cbs_code, .data$element)
+    expect_equal(f_pol_cmp$rebase_old_new, f_area_cmp$rebase_old_new)
+    expect_equal(f_pol_cmp$polity_code, f_area_cmp$polity_code)
+
+    # Pure polity_code wide frame (zero area_code) rebased directly.
+    selected_area <- whep:::.select_best_source(rows_area)
+    rebased_area <- whep:::.rebase_selected_fbs(
+      data.table::copy(data.table::as.data.table(selected_area)),
+      f_area
+    )
+    wide_pol <- data.table::as.data.table(to_polity_only(selected_area))
+    rebased_pol <- whep:::.rebase_selected_fbs(
+      data.table::copy(wide_pol),
+      f_pol
+    )
+
+    expect_false("area_code" %in% names(rebased_pol))
+    cmp_area <- tibble::as_tibble(rebased_area) |>
+      dplyr::mutate(
+        polity_code = unname(pol_map[as.character(.data$area_code)])
+      ) |>
+      dplyr::arrange(.data$year, .data$polity_code, .data$element)
+    cmp_pol <- tibble::as_tibble(rebased_pol) |>
+      dplyr::arrange(.data$year, .data$polity_code, .data$element)
+    expect_equal(cmp_pol$value, cmp_area$value)
+    expect_equal(cmp_pol$source, cmp_area$source)
+
+    # Mixed Boundary-1 path: legacy area_code wide + native polity_code factors.
+    rebased_mixed <- whep:::.rebase_selected_fbs(
+      data.table::copy(data.table::as.data.table(selected_area)),
+      f_pol
+    )
+    expect_false("polity_code" %in% names(rebased_mixed))
+    cmp_mixed <- tibble::as_tibble(rebased_mixed) |>
+      dplyr::arrange(.data$year, .data$area_code, .data$element)
+    cmp_area_by_ac <- tibble::as_tibble(rebased_area) |>
+      dplyr::arrange(.data$year, .data$area_code, .data$element)
+    expect_equal(cmp_mixed$value, cmp_area_by_ac$value)
+    expect_equal(cmp_mixed$source, cmp_area_by_ac$source)
+  }
+
+  # Empty polity_code factors stay area_code-free.
+  empty_pol <- whep:::.fbs_rebase_factors(
+    to_polity_only(.nut_vintage(.nut_fbs_rows(), "FAOSTAT_FBS_New")),
+    to_polity_only(.nut_vintage(.nut_fbs_rows(), "FAOSTAT_FBS_Old")),
+    "as_published"
+  )
+  expect_false("area_code" %in% names(empty_pol))
+  expect_true("polity_code" %in% names(empty_pol))
+  expect_equal(nrow(empty_pol), 0L)
+})

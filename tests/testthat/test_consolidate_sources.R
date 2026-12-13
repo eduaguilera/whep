@@ -1330,3 +1330,681 @@ testthat::test_that("method_source is a reserved output column", {
     "reserved output column"
   )
 })
+
+# Precision pooling mode (Policies 7 & 8) --------------------------------------
+
+testthat::test_that("mode = 'priority' preserves bitwise parity with default", {
+  panel <- tibble::tribble(
+    ~year, ~region, ~category, ~source,    ~fao_flag, ~value,
+    1900,  "WLD",   "Coal",    "A",        "A",       10,
+    1901,  "WLD",   "Coal",    "A",        "A",       11,
+    1901,  "WLD",   "Coal",    "B",        "E",       99,
+    1902,  "WLD",   "Coal",    "A",        "A",       12,
+    1900,  "SAU",   "Oil",     "Etemad",   "I",       2.70,
+    1900,  "SAU",   "Oil",     "OWID",     "A",       0.036
+  )
+  prio <- c(B = 1L, Etemad = 1L, A = 4L, OWID = 4L)
+  mb <- tibble::tibble(source = "Etemad", category = "Oil")
+
+  default_res <- whep::consolidate_sources(
+    panel,
+    value_col = value,
+    source_col = source,
+    priority = prio,
+    .by = c("region", "category"),
+    measure = list(basis = mb),
+    verbose = FALSE
+  )
+  explicit_res <- whep::consolidate_sources(
+    panel,
+    value_col = value,
+    source_col = source,
+    priority = prio,
+    .by = c("region", "category"),
+    measure = list(basis = mb),
+    mode = "priority",
+    include_uncertainty = FALSE,
+    verbose = FALSE
+  )
+
+  testthat::expect_identical(explicit_res, default_res)
+  testthat::expect_equal(
+    names(explicit_res),
+    c(
+      "year",
+      "region",
+      "category",
+      "source",
+      "fao_flag",
+      "value",
+      "n_sources",
+      "source_rank",
+      "effective_rank",
+      "measure_demoted",
+      "method_source"
+    )
+  )
+  testthat::expect_false("method_consolidation" %in% names(explicit_res))
+  testthat::expect_false("value_sd_log" %in% names(explicit_res))
+  testthat::expect_false("conflict_flag" %in% names(explicit_res))
+
+  unc_res <- whep::consolidate_sources(
+    panel,
+    value_col = value,
+    source_col = source,
+    priority = prio,
+    .by = c("region", "category"),
+    measure = list(basis = mb),
+    mode = "priority",
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+
+  testthat::expect_identical(
+    unc_res[names(default_res)],
+    default_res
+  )
+  testthat::expect_true(all(
+    c("value_sd_log", "conflict_flag") %in% names(unc_res)
+  ))
+  row_1901 <- unc_res[unc_res$region == "WLD" & unc_res$year == 1901, ]
+  testthat::expect_equal(row_1901$value_sd_log, 0.03)
+  testthat::expect_true(row_1901$conflict_flag)
+  row_oil <- unc_res[unc_res$region == "SAU" & unc_res$year == 1900, ]
+  testthat::expect_equal(row_oil$value_sd_log, 0.03)
+  testthat::expect_false(row_oil$conflict_flag)
+})
+
+testthat::test_that("mode = 'precision' matches analytical inverse-variance pooling", {
+  panel <- tibble::tribble(
+    ~year, ~region, ~source,    ~fao_flag, ~unit, ~value,
+    2020,  "ESP",   "faostat",  "A",       "t",   100,
+    2020,  "ESP",   "estimate", "E",       "t",   110
+  )
+
+  plain <- whep::consolidate_sources(
+    panel,
+    value_col = value,
+    source_col = source,
+    .by = "region",
+    mode = "precision",
+    verbose = FALSE
+  )
+  with_unc <- whep::consolidate_sources(
+    panel,
+    value_col = value,
+    source_col = source,
+    .by = "region",
+    mode = "precision",
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+
+  w_a <- 1 / 0.03^2
+  w_e <- 1 / 0.15^2
+  expected_val <- exp((w_a * log(100) + w_e * log(110)) / (w_a + w_e))
+  expected_sd <- 1 / sqrt(w_a + w_e)
+
+  testthat::expect_equal(nrow(plain), 1L)
+  testthat::expect_equal(plain$value, expected_val)
+  testthat::expect_equal(plain$source, "estimate,faostat")
+  testthat::expect_equal(plain$n_sources, 2L)
+  testthat::expect_equal(plain$unit, "t")
+  testthat::expect_equal(plain$fao_flag, "A")
+  testthat::expect_equal(plain$method_source, "precision_pooled")
+  testthat::expect_equal(plain$method_consolidation, "precision")
+  testthat::expect_true(is.na(plain$source_rank))
+  testthat::expect_true(is.na(plain$effective_rank))
+  testthat::expect_false(plain$measure_demoted)
+  testthat::expect_false("value_sd_log" %in% names(plain))
+  testthat::expect_false("conflict_flag" %in% names(plain))
+
+  testthat::expect_equal(with_unc$value, expected_val)
+  testthat::expect_equal(with_unc$value_sd_log, expected_sd)
+  testthat::expect_false(with_unc$conflict_flag)
+  testthat::expect_lt(abs(with_unc$value - 100), abs(with_unc$value - 110))
+})
+
+testthat::test_that("mode = 'precision' supports custom reliability tables and vectors", {
+  panel_flag <- tibble::tribble(
+    ~year, ~region, ~source, ~flag,      ~value,
+    2020,  "FRA",   "s1",    "high",     100,
+    2020,  "FRA",   "s2",    "low",      120
+  )
+  rel_flag <- tibble::tribble(
+    ~flag,  ~obs_sd_log,
+    "high", 0.05,
+    "low",  0.25
+  )
+
+  res_flag <- whep::consolidate_sources(
+    panel_flag,
+    value_col = value,
+    source_col = source,
+    .by = "region",
+    mode = "precision",
+    reliability = rel_flag,
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+
+  w1 <- 1 / 0.05^2
+  w2 <- 1 / 0.25^2
+  expected_val <- exp((w1 * log(100) + w2 * log(120)) / (w1 + w2))
+  expected_sd <- 1 / sqrt(w1 + w2)
+
+  testthat::expect_equal(res_flag$value, expected_val)
+  testthat::expect_equal(res_flag$value_sd_log, expected_sd)
+
+  # Named numeric vector keyed by source gives identical weights without flags.
+  panel_no_flag <- panel_flag[c("year", "region", "source", "value")]
+  res_vec <- whep::consolidate_sources(
+    panel_no_flag,
+    value_col = value,
+    source_col = source,
+    .by = "region",
+    mode = "precision",
+    reliability = c(s1 = 0.05, s2 = 0.25),
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+  testthat::expect_equal(res_vec$value, expected_val)
+  testthat::expect_equal(res_vec$value_sd_log, expected_sd)
+
+  # Data frame keyed by source_col gives identical weights.
+  rel_src <- tibble::tibble(source = c("s1", "s2"), obs_sd_log = c(0.05, 0.25))
+  res_src <- whep::consolidate_sources(
+    panel_no_flag,
+    value_col = value,
+    source_col = source,
+    .by = "region",
+    mode = "precision",
+    reliability = rel_src,
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+  testthat::expect_identical(res_src, res_vec)
+
+  # Data frame keyed by both source and flag with wildcard fallback.
+  rel_both <- tibble::tribble(
+    ~source,       ~flag,        ~obs_sd_log,
+    "s1",          "high",       0.05,
+    "s2",          NA_character_, 0.25
+  )
+  res_both <- whep::consolidate_sources(
+    panel_flag,
+    value_col = value,
+    source_col = source,
+    .by = "region",
+    mode = "precision",
+    reliability = rel_both,
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+  testthat::expect_equal(res_both$value, expected_val)
+  testthat::expect_equal(res_both$value_sd_log, expected_sd)
+
+  # Per-row obs_sd_log column in data with NA falling back to fao_flag.
+  panel_sd <- tibble::tribble(
+    ~year, ~region, ~source, ~fao_flag, ~obs_sd_log, ~value,
+    2020,  "FRA",   "s1",    "I",       0.05,        100,
+    2020,  "FRA",   "s2",    "I",       NA_real_,    120
+  )
+  res_sd <- whep::consolidate_sources(
+    panel_sd,
+    value_col = value,
+    source_col = source,
+    .by = "region",
+    mode = "precision",
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+  testthat::expect_equal(res_sd$value, expected_val)
+  testthat::expect_equal(res_sd$value_sd_log, expected_sd)
+
+  # No flag column and reliability = NULL uses equal default_sd = 0.20.
+  res_eq <- whep::consolidate_sources(
+    panel_no_flag,
+    value_col = value,
+    source_col = source,
+    .by = "region",
+    mode = "precision",
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+  testthat::expect_equal(res_eq$value, sqrt(100 * 120))
+  testthat::expect_equal(res_eq$value_sd_log, 0.20 / sqrt(2))
+})
+
+testthat::test_that("mode = 'precision' flags inter-source conflicts beyond conflict_z", {
+  panel <- tibble::tribble(
+    ~year, ~region, ~source, ~fao_flag, ~value,
+    2020,  "ESP",   "s1",    "A",       100,
+    2020,  "ESP",   "s2",    "A",       102,
+    2021,  "ESP",   "s1",    "A",       100,
+    2021,  "ESP",   "s2",    "A",       150
+  )
+
+  msgs <- testthat::capture_messages(
+    res <- whep::consolidate_sources(
+      panel,
+      value_col = value,
+      source_col = source,
+      .by = "region",
+      mode = "precision",
+      conflict_z = 3,
+      include_uncertainty = TRUE,
+      verbose = TRUE
+    )
+  )
+
+  testthat::expect_equal(res$conflict_flag, c(FALSE, TRUE))
+  testthat::expect_equal(
+    res$method_source,
+    c("precision_pooled", "precision_conflict")
+  )
+  testthat::expect_true(any(grepl("inter-source conflict.*1 cell", msgs)))
+
+  # Raising conflict_z above the observed |z| (~9.56) clears the conflict.
+  relaxed <- whep::consolidate_sources(
+    panel,
+    value_col = value,
+    source_col = source,
+    .by = "region",
+    mode = "precision",
+    conflict_z = 12,
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+  testthat::expect_equal(relaxed$conflict_flag, c(FALSE, FALSE))
+  testthat::expect_equal(
+    relaxed$method_source,
+    c("precision_pooled", "precision_pooled")
+  )
+})
+
+testthat::test_that("mode = 'precision' passes single-source cells through unchanged", {
+  panel <- tibble::tribble(
+    ~year, ~region, ~source,    ~fao_flag, ~unit, ~value,
+    2019,  "ESP",   "faostat",  "A",       "t",   123.456789,
+    2020,  "ESP",   "estimate", "E",       "t",   50
+  )
+
+  res <- whep::consolidate_sources(
+    panel,
+    value_col = value,
+    source_col = source,
+    .by = "region",
+    mode = "precision",
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+
+  testthat::expect_identical(res$value, c(123.456789, 50))
+  testthat::expect_equal(res$source, c("faostat", "estimate"))
+  testthat::expect_equal(res$fao_flag, c("A", "E"))
+  testthat::expect_equal(res$unit, c("t", "t"))
+  testthat::expect_equal(res$n_sources, c(1L, 1L))
+  testthat::expect_equal(res$method_source, c("sole_source", "sole_source"))
+  testthat::expect_equal(res$method_consolidation, c("precision", "precision"))
+  testthat::expect_equal(res$value_sd_log, c(0.03, 0.15))
+  testthat::expect_equal(res$conflict_flag, c(FALSE, FALSE))
+
+  # Global (.by = NULL) passthrough and pooling works identically.
+  global_res <- whep::consolidate_sources(
+    panel[c("year", "source", "fao_flag", "value")],
+    value_col = value,
+    source_col = source,
+    .by = NULL,
+    mode = "precision",
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+  testthat::expect_identical(global_res$value, c(123.456789, 50))
+  testthat::expect_equal(
+    global_res$method_source,
+    c("sole_source", "sole_source")
+  )
+})
+
+testthat::test_that("mode = 'precision' handles NA, all-zero, and mixed zero cells", {
+  panel <- tibble::tribble(
+    ~year, ~region, ~source, ~fao_flag, ~value,
+    2020,  "A",     "s1",    "A",       NA_real_,
+    2020,  "A",     "s2",    "E",       NA_real_,
+    2021,  "A",     "s1",    "A",       NA_real_,
+    2021,  "A",     "s2",    "E",       50,
+    2020,  "B",     "s1",    "A",       0,
+    2020,  "B",     "s2",    "E",       0,
+    2021,  "B",     "s1",    "A",       0,
+    2020,  "C",     "s1",    "A",       100,
+    2020,  "C",     "s2",    "I",       0
+  )
+
+  res <- whep::consolidate_sources(
+    panel,
+    value_col = value,
+    source_col = source,
+    .by = "region",
+    mode = "precision",
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+
+  r_na <- res[res$region == "A" & res$year == 2020, ]
+  testthat::expect_true(is.na(r_na$value))
+  testthat::expect_true(is.na(r_na$source))
+  testthat::expect_equal(r_na$n_sources, 0L)
+  testthat::expect_equal(r_na$method_source, "all_missing")
+  testthat::expect_true(is.na(r_na$value_sd_log))
+  testthat::expect_false(r_na$conflict_flag)
+
+  r_one <- res[res$region == "A" & res$year == 2021, ]
+  testthat::expect_identical(r_one$value, 50)
+  testthat::expect_equal(r_one$source, "s2")
+  testthat::expect_equal(r_one$fao_flag, "E")
+  testthat::expect_equal(r_one$n_sources, 1L)
+  testthat::expect_equal(r_one$method_source, "nonmissing")
+  testthat::expect_equal(r_one$value_sd_log, 0.15)
+  testthat::expect_false(r_one$conflict_flag)
+
+  r_zero <- res[res$region == "B" & res$year == 2020, ]
+  testthat::expect_equal(r_zero$value, 0)
+  testthat::expect_equal(r_zero$source, "s1,s2")
+  testthat::expect_equal(r_zero$n_sources, 2L)
+  testthat::expect_equal(r_zero$method_source, "precision_pooled")
+  testthat::expect_equal(r_zero$value_sd_log, 0)
+  testthat::expect_false(r_zero$conflict_flag)
+
+  r_single_zero <- res[res$region == "B" & res$year == 2021, ]
+  testthat::expect_equal(r_single_zero$value, 0)
+  testthat::expect_equal(r_single_zero$n_sources, 1L)
+  testthat::expect_equal(r_single_zero$method_source, "sole_source")
+  testthat::expect_equal(r_single_zero$value_sd_log, 0)
+  testthat::expect_false(r_single_zero$conflict_flag)
+
+  r_mix <- res[res$region == "C" & res$year == 2020, ]
+  testthat::expect_gt(r_mix$value, 90)
+  testthat::expect_equal(r_mix$n_sources, 2L)
+  testthat::expect_equal(r_mix$method_source, "precision_conflict")
+  testthat::expect_true(r_mix$conflict_flag)
+  testthat::expect_true(is.finite(r_mix$value_sd_log))
+})
+
+testthat::test_that("mode = 'precision' honours hard drop, measure demotion, variants, and row order", {
+  panel <- tibble::tribble(
+    ~year, ~region, ~category, ~source,  ~fao_flag, ~value,
+    1960,  "SAU",   "Oil",     "Etemad", "A",       2.70,
+    1960,  "SAU",   "Oil",     "OWID",   "E",       0.036,
+    1960,  "SAU",   "Oil",     "Pinned", "A",       999,
+    1900,  "GBR",   "Oil",     "Etemad", "A",       0.5,
+    1960,  "ESP",   "Coal",    "S1",     "A",       100,
+    1960,  "ESP",   "Coal",    "S2",     "E",       108
+  )
+  mb <- tibble::tibble(source = "Etemad", category = "Oil")
+  panel_snapshot <- tibble::as_tibble(lapply(panel, data.table::copy))
+
+  res <- whep::consolidate_sources(
+    panel,
+    value_col = value,
+    source_col = source,
+    priority = c(OWID = 1L, S1 = 1L, S2 = 2L, Etemad = 3L, Pinned = 100L),
+    .by = c("region", "category"),
+    measure = list(basis = mb),
+    mode = "precision",
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+
+  # Caller's input tibble must never be mutated in place.
+  testthat::expect_identical(panel, panel_snapshot)
+
+  # Pinned source is dropped before pooling; Etemad is excluded by measure
+  # demotion so OWID passes through uncorrupted.
+  sau <- res[res$region == "SAU", ]
+  testthat::expect_identical(sau$value, 0.036)
+  testthat::expect_equal(sau$source, "OWID")
+  testthat::expect_equal(sau$n_sources, 1L)
+  testthat::expect_false(sau$measure_demoted)
+  testthat::expect_false(sau$conflict_flag)
+
+  # Lone demoted reporter is preserved.
+  gbr <- res[res$region == "GBR", ]
+  testthat::expect_identical(gbr$value, 0.5)
+  testthat::expect_equal(gbr$source, "Etemad")
+  testthat::expect_true(gbr$measure_demoted)
+
+  # Reversed and scrambled input rows produce bitwise-identical output.
+  n <- nrow(panel)
+  scramble <- c(seq(2L, n, by = 2L), seq(1L, n, by = 2L))
+  res_rev <- whep::consolidate_sources(
+    panel[rev(seq_len(n)), ],
+    value_col = value,
+    source_col = source,
+    priority = c(OWID = 1L, S1 = 1L, S2 = 2L, Etemad = 3L, Pinned = 100L),
+    .by = c("region", "category"),
+    measure = list(basis = mb),
+    mode = "precision",
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+  res_scr <- whep::consolidate_sources(
+    panel[scramble, ],
+    value_col = value,
+    source_col = source,
+    priority = c(OWID = 1L, S1 = 1L, S2 = 2L, Etemad = 3L, Pinned = 100L),
+    .by = c("region", "category"),
+    measure = list(basis = mb),
+    mode = "precision",
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+  testthat::expect_identical(res_rev, res)
+  testthat::expect_identical(res_scr, res)
+
+  # All-dropped input returns a properly typed zero-row tibble.
+  pinned_only <- panel[panel$source == "Pinned", ]
+  empty_res <- whep::consolidate_sources(
+    pinned_only,
+    value_col = value,
+    source_col = source,
+    priority = c(Pinned = 100L),
+    .by = c("region", "category"),
+    mode = "precision",
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+  testthat::expect_equal(nrow(empty_res), 0L)
+  testthat::expect_identical(names(empty_res), names(res))
+})
+
+testthat::test_that("mode = 'precision' resolves quality_variants before pooling", {
+  rel_tier <- tibble::tribble(
+    ~flag,          ~obs_sd_log,
+    "Observed",     0.03,
+    "Estimated",    0.15,
+    "Interpolated", 0.25
+  )
+
+  res <- whep::consolidate_sources(
+    variant_panel,
+    value_col = value,
+    source_col = source,
+    .by = c("region", "category"),
+    tie_break = list(
+      quality_col = "tier",
+      quality_levels = tier_levels,
+      quality_variants = TRUE
+    ),
+    mode = "precision",
+    reliability = rel_tier,
+    include_uncertainty = TRUE,
+    verbose = FALSE
+  )
+
+  # BOKU collapses to Estimated (1.5, sd=0.15) before pooling with IEA (3.0, sd=0.03).
+  w_boku <- 1 / 0.15^2
+  w_iea <- 1 / 0.03^2
+  expected_val <- exp((w_boku * log(1.5) + w_iea * log(3.0)) / (w_boku + w_iea))
+
+  testthat::expect_equal(res$n_sources, 2L)
+  testthat::expect_equal(res$source, "BOKU,IEA")
+  testthat::expect_equal(res$value, expected_val)
+  testthat::expect_true(res$conflict_flag)
+})
+
+testthat::test_that("consolidate_sources validates mode, reliability, conflict_z, and uncertainty args", {
+  panel <- tibble::tribble(
+    ~year, ~region, ~source, ~fao_flag, ~value,
+    2020,  "ESP",   "s1",    "A",       100,
+    2020,  "ESP",   "s2",    "E",       105
+  )
+
+  testthat::expect_error(
+    whep::consolidate_sources(
+      panel,
+      value_col = value,
+      source_col = source,
+      .by = "region",
+      mode = "median",
+      verbose = FALSE
+    ),
+    class = "rlang_error"
+  )
+
+  testthat::expect_error(
+    whep::consolidate_sources(
+      panel,
+      value_col = value,
+      source_col = source,
+      .by = "region",
+      mode = "priority",
+      verbose = FALSE
+    ),
+    "required"
+  )
+
+  testthat::expect_error(
+    whep::consolidate_sources(
+      panel,
+      value_col = value,
+      source_col = source,
+      .by = "region",
+      mode = "precision",
+      conflict_z = 0,
+      verbose = FALSE
+    ),
+    "conflict_z"
+  )
+
+  testthat::expect_error(
+    whep::consolidate_sources(
+      panel,
+      value_col = value,
+      source_col = source,
+      .by = "region",
+      mode = "precision",
+      include_uncertainty = "yes",
+      verbose = FALSE
+    ),
+    "include_uncertainty"
+  )
+
+  testthat::expect_error(
+    whep::consolidate_sources(
+      panel,
+      value_col = value,
+      source_col = source,
+      .by = "region",
+      mode = "precision",
+      reliability = c(0.05, 0.15),
+      verbose = FALSE
+    ),
+    "uniquely named"
+  )
+
+  testthat::expect_error(
+    whep::consolidate_sources(
+      panel,
+      value_col = value,
+      source_col = source,
+      .by = "region",
+      mode = "precision",
+      reliability = tibble::tibble(
+        flag = c("A", "A"),
+        obs_sd_log = c(0.03, 0.05)
+      ),
+      verbose = FALSE
+    ),
+    "duplicate"
+  )
+
+  testthat::expect_error(
+    whep::consolidate_sources(
+      panel,
+      value_col = value,
+      source_col = source,
+      .by = "region",
+      mode = "precision",
+      reliability = c(s1 = -0.05),
+      verbose = FALSE
+    ),
+    "finite and positive"
+  )
+
+  no_flag <- panel[c("year", "region", "source", "value")]
+  testthat::expect_error(
+    whep::consolidate_sources(
+      no_flag,
+      value_col = value,
+      source_col = source,
+      .by = "region",
+      mode = "precision",
+      reliability = tibble::tibble(flag = "A", obs_sd_log = 0.03),
+      verbose = FALSE
+    ),
+    "keyed on flag"
+  )
+
+  neg_panel <- panel
+  neg_panel$value[1] <- -10
+  testthat::expect_error(
+    whep::consolidate_sources(
+      neg_panel,
+      value_col = value,
+      source_col = source,
+      .by = "region",
+      mode = "precision",
+      verbose = FALSE
+    ),
+    "Negative"
+  )
+
+  chr_panel <- panel
+  chr_panel$value <- as.character(chr_panel$value)
+  testthat::expect_error(
+    whep::consolidate_sources(
+      chr_panel,
+      value_col = value,
+      source_col = source,
+      .by = "region",
+      mode = "precision",
+      verbose = FALSE
+    ),
+    "numeric value column"
+  )
+
+  clash_panel <- panel
+  clash_panel$method_consolidation <- "x"
+  testthat::expect_error(
+    whep::consolidate_sources(
+      clash_panel,
+      value_col = value,
+      source_col = source,
+      .by = "region",
+      mode = "precision",
+      verbose = FALSE
+    ),
+    "reserved output column"
+  )
+})

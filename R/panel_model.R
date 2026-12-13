@@ -261,7 +261,7 @@ splice_panel_sources <- function(
 
   if (is.null(.by) || length(.by) == 0L) {
     out_dt <- .pm_splice_one_group(merged, val_nm, time_nm, method, opt)
-    return(tibble::as_tibble(out_dt))
+    return(.panel_as_tibble(out_dt))
   }
 
   grp_key <- .pm_make_composite_key(merged, .by)
@@ -282,7 +282,7 @@ splice_panel_sources <- function(
 
   out_dt <- data.table::rbindlist(res_list)
   data.table::setorderv(out_dt, keys)
-  tibble::as_tibble(out_dt)
+  .panel_as_tibble(out_dt)
 }
 
 .pm_validate_panel_keys <- function(data, val_nm, time_nm, .by, arg_name) {
@@ -706,7 +706,7 @@ splice_panel_sources <- function(
     return(as.integer(findInterval(work$..year, cuts) + 1L))
   }
 
-  brk_sub <- tibble::as_tibble(breaks)[valid_brk, , drop = FALSE]
+  brk_sub <- .panel_as_tibble(breaks)[valid_brk, , drop = FALSE]
   brk_keys <- .pm_make_composite_key(brk_sub, break_by)
   brk_map <- split(as.integer(brk_sub[[time_nm]]), brk_keys)
   row_keys <- .pm_make_composite_key(work, break_by)
@@ -726,7 +726,7 @@ splice_panel_sources <- function(
   ord_list <- lapply(sort_cols, .pm_sort_col, df = data)
   ord <- do.call(order, ord_list)
 
-  sorted <- tibble::as_tibble(data)[ord, , drop = FALSE]
+  sorted <- .panel_as_tibble(data)[ord, , drop = FALSE]
   val_raw <- as.numeric(sorted[[val_nm]])
   status_in <- if (is.null(opt$status_col)) {
     rep(NA_character_, nrow(sorted))
@@ -1475,7 +1475,7 @@ splice_panel_sources <- function(
   idx <- match(work$..row_ord, res_dt$..row_ord)
   res_ord <- res_dt[idx, ]
 
-  out <- tibble::as_tibble(data)[work$..row_ord, , drop = FALSE]
+  out <- .panel_as_tibble(data)[work$..row_ord, , drop = FALSE]
   out[[val_nm]] <- res_ord$..val_out
   out$value_raw <- res_ord$value_raw
   out$value_estimate <- res_ord$value_estimate
@@ -1490,7 +1490,7 @@ splice_panel_sources <- function(
 }
 
 .pm_empty_impute_output <- function(data, val_nm) {
-  out <- tibble::as_tibble(data)
+  out <- .panel_as_tibble(data)
   out[[val_nm]] <- numeric(0)
   out$value_raw <- numeric(0)
   out$value_estimate <- numeric(0)
@@ -1598,7 +1598,7 @@ splice_panel_sources <- function(
 
 .pm_empty_splice_output <- function(proto, val_nm, time_nm, .by) {
   keys <- c(.by, time_nm)
-  out <- tibble::as_tibble(proto)[0L, keys, drop = FALSE]
+  out <- .panel_as_tibble(proto)[0L, keys, drop = FALSE]
   out[[val_nm]] <- numeric(0)
   out$value_old <- numeric(0)
   out$value_new <- numeric(0)

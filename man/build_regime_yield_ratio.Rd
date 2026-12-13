@@ -16,13 +16,12 @@ build_regime_yield_ratio(cells, run_dir = NULL, data = NULL, example = FALSE)
 }
 \arguments{
 \item{cells}{A tibble of the cell-crop-years to build, with \code{lon}, \code{lat}
-(0.5-degree cell centres), \code{area_code} (a WHEP area code; it is resolved
-to its polity bucket for the national inputs), \code{item_prod_code} and
-\code{year}. Other columns are dropped; duplicated keys are collapsed. The
-country's LPJmL 1994-2023 ratio pools the cells of \code{cells} with that
-\code{area_code} (any crop), so pass every cell of a country, as the gridded
-land use holds them, or the spatial part is measured against a partial
-country.}
+(0.5-degree cell centres), \code{polity_code} (or legacy \code{area_code}, resolved
+to \code{polity_code} at Boundary 1), \code{item_prod_code} and \code{year}. Other
+columns are dropped; duplicated keys are collapsed. The country's LPJmL
+1994-2023 ratio pools the cells of \code{cells} with that \code{polity_code} (any
+crop), so pass every cell of a country, as the gridded land use holds
+them, or the spatial part is measured against a partial country.}
 
 \item{run_dir}{LPJmL run directory for the anomaly. \code{NULL} (default) uses
 \code{WHEP_LPJML_RUN_DIR}, as \code{\link[=read_lpjml_regime_yield]{read_lpjml_regime_yield()}} does.}
@@ -31,14 +30,16 @@ country.}
 chiefly for testing and for reusing work across calls:
 \itemize{
 \item \code{spam}: \code{\link[=read_spam_yields]{read_spam_yields()}} output (SPAM2010).
-\item \code{fertilizer}: the \code{faostat-fertilizer-nutrients} table.
-\item \code{cropland}: \code{\link[=get_arable_permanent_land]{get_arable_permanent_land()}} output (\code{area_code}, \code{year},
-\code{cropland_ha}).
+\item \code{fertilizer}: the \code{faostat-fertilizer-nutrients} table, or a
+polity-keyed table (\code{polity_code}, \code{year}, \code{synthetic_n_t}).
+\item \code{cropland}: \code{\link[=get_arable_permanent_land]{get_arable_permanent_land()}} output (\code{polity_code} or
+legacy \code{area_code}, \code{year}, \code{cropland_ha}).
 \item \code{luh2}: the \code{luh2-areas} table (\code{ISO3}, \code{Year}, \code{Land_Use},
 \code{Area_Mha}), for the successors' back-cast cropland.
 \item \code{faostat_production}: the raw \code{faostat-production} table
-(\verb{Area Code}, \verb{Item Code}, \code{Element}, \code{Year}, \code{Value}), for the Linum
-and Hemp dominance.
+(\verb{Area Code}, \verb{Item Code}, \code{Element}, \code{Year}, \code{Value}), or a
+polity-keyed table (\code{polity_code}, \code{item_prod_code}, \code{year}, \code{value}),
+for the Linum and Hemp dominance.
 \item \code{lpjml}: LPJmL crop yields for the years of \code{cells}, at the crop grain
 (\code{lon}, \code{lat}, \code{year}, \code{lpjml_crop}, \code{yield_rainfed}, \code{yield_irrigated},
 \code{method_regime_yield}).
@@ -67,7 +68,8 @@ ratio. Defaults to \code{FALSE}.}
 \value{
 A tibble with one row per cell-crop-year of \code{cells}:
 \itemize{
-\item \code{lon}, \code{lat}, \code{area_code}, \code{item_prod_code}, \code{year}: the key.
+\item \code{lon}, \code{lat}, \code{polity_code} (or \code{area_code} for legacy inputs),
+\code{item_prod_code}, \code{year}: the key.
 \item \code{ratio_spam}: the SPAM2010 ratio as computed, before the floor.
 \item \code{ratio_anchor}: \code{max(1, ratio_spam)}.
 \item \code{ratio_level}: the anchor carried to \code{year} by synthetic N.

@@ -804,3 +804,65 @@ testthat::test_that("build_livestock_ghg_extension supports polity_code without 
   testthat::expect_equal(ext_pol$item_cbs_code, ext_area$item_cbs_code)
   testthat::expect_equal(ext_pol$impact_u, ext_area$impact_u, tolerance = 1e-6)
 })
+
+testthat::test_that("build_livestock_ghg_extension Tier 2 pure polity_code matches area_code with yields", {
+  # Multi-polity heads + milk & meat t_head yields, zero area_code column.
+  pol_prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~value,  ~live_anim_code, ~item_prod_code,
+    2000L, "AUS-1901-2025", 961L,           "heads",  1000000, NA_character_,   "961",
+    2000L, "AUS-1901-2025", 961L,           "t_head", 0.25,    "961",           "867",
+    2000L, "IND-1949-2025", 960L,           "heads",  300000,  NA_character_,   "960",
+    2000L, "IND-1949-2025", 960L,           "t_head", 1.8,     "960",           "882",
+    2000L, "IND-1949-2025", 961L,           "heads",  500000,  NA_character_,   "961",
+    2000L, "IND-1949-2025", 961L,           "t_head", 0.14,    "961",           "867"
+  )
+  area_map <- c("AUS-1901-2025" = 10L, "IND-1949-2025" = 100L)
+  area_prod <- pol_prod |>
+    dplyr::mutate(area_code = unname(area_map[.data$polity_code])) |>
+    dplyr::select(-"polity_code")
+
+  t2_area <- suppressWarnings(
+    whep::build_livestock_ghg_extension(
+      tier = 2,
+      method_diet = "uniform_medium",
+      data = list(primary_prod = area_prod)
+    )
+  ) |>
+    dplyr::mutate(
+      polity_code = ifelse(
+        .data$area_code == 10L,
+        "AUS-1901-2025",
+        "IND-1949-2025"
+      )
+    ) |>
+    dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+
+  t2_pol <- suppressWarnings(
+    whep::build_livestock_ghg_extension(
+      tier = 2,
+      method_diet = "uniform_medium",
+      data = list(primary_prod = pol_prod)
+    )
+  ) |>
+    dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+
+  testthat::expect_false("area_code" %in% names(t2_pol))
+  testthat::expect_equal(t2_pol$polity_code, t2_area$polity_code)
+  testthat::expect_equal(t2_pol$item_cbs_code, t2_area$item_cbs_code)
+  testthat::expect_equal(t2_pol$impact_u, t2_area$impact_u, tolerance = 1e-6)
+
+  # Boundary-1 reporting_polity_code-only input resolves cleanly.
+  rep_prod <- dplyr::rename(pol_prod, reporting_polity_code = "polity_code")
+  t1_rep <- whep::build_livestock_ghg_extension(
+    tier = 1,
+    data = list(primary_prod = rep_prod)
+  ) |>
+    dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+  t1_pol <- whep::build_livestock_ghg_extension(
+    tier = 1,
+    data = list(primary_prod = pol_prod)
+  ) |>
+    dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+  testthat::expect_false("area_code" %in% names(t1_rep))
+  testthat::expect_equal(t1_rep$impact_u, t1_pol$impact_u, tolerance = 1e-12)
+})

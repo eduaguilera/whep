@@ -316,3 +316,70 @@ testthat::test_that("a malformed pattern aborts", {
     "reference pattern"
   )
 })
+
+testthat::test_that("build_protein_score runs purely on polity_code with exact parity", {
+  supply_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 1L,             400 * 13 / 100,
+    2010L, "AUS-1901-2025", 2L,             100 * 22 / 100,
+    2010L, "AUS-1901-2025", 3L,             35 * 34 / 100,
+    2010L, "ESP-1800-2025", 3L,             100
+  )
+  supply_area <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~protein_t,
+    2010L, 10L,        1L,             400 * 13 / 100,
+    2010L, 10L,        2L,             100 * 22 / 100,
+    2010L, 10L,        3L,             35 * 34 / 100,
+    2010L, 203L,       3L,             100
+  )
+  pattern <- .ps_pattern(45, 22, 23, 6.0)
+  out_pol <- whep::build_protein_score(
+    data = list(
+      protein_supply = supply_pol,
+      digestibility = .ps_table6_digestibility(),
+      amino_acids = .ps_table6_amino_acids(),
+      pattern = pattern
+    )
+  )
+  out_area <- whep::build_protein_score(
+    data = list(
+      protein_supply = supply_area,
+      digestibility = .ps_table6_digestibility(),
+      amino_acids = .ps_table6_amino_acids(),
+      pattern = pattern
+    )
+  )
+
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_true("polity_code" %in% names(out_pol))
+  cmp_pol <- dplyr::arrange(out_pol, .data$polity_code)
+  cmp_area <- dplyr::arrange(out_area, .data$polity_code)
+  testthat::expect_equal(cmp_pol$quality, cmp_area$quality)
+  testthat::expect_equal(cmp_pol$amino_acid_score, cmp_area$amino_acid_score)
+  testthat::expect_equal(cmp_pol$digestibility, cmp_area$digestibility)
+  testthat::expect_equal(
+    cmp_pol$limiting_amino_acid,
+    cmp_area$limiting_amino_acid
+  )
+  testthat::expect_equal(
+    cmp_pol$protein_scored_share,
+    cmp_area$protein_scored_share
+  )
+  testthat::expect_equal(
+    cmp_pol$reporting_polity_code,
+    cmp_area$reporting_polity_code
+  )
+
+  # Missing territorial key aborts cleanly at Boundary 1.
+  testthat::expect_error(
+    whep::build_protein_score(
+      data = list(
+        protein_supply = dplyr::select(supply_pol, -"polity_code"),
+        digestibility = .ps_table6_digestibility(),
+        amino_acids = .ps_table6_amino_acids(),
+        pattern = pattern
+      )
+    ),
+    class = "whep_missing_polity_key"
+  )
+})

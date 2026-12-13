@@ -2286,3 +2286,95 @@ testthat::test_that("redistribution respects feasible capacity after restoring t
   testthat::expect_lte(max(result$rainfed_ha - result$rf_capacity), 1e-4)
   testthat::expect_lte(max(result$irrigated_ha - result$ir_capacity), 1e-4)
 })
+
+# Pure polity_code parity and helper coverage (#1674) -------------------------
+
+testthat::test_that("pure polity_code landuse matches legacy area_code bit-for-bit", {
+  # Multi-year, multi-crop, irrigated + capacity-constrained fixture
+  fix <- .t13_level0_fixture()
+  native_areas <- fix$country_areas |>
+    dplyr::mutate(polity_code = "ARM-1991-2025") |>
+    dplyr::select(-"area_code")
+  native_grid <- fix$country_grid |>
+    dplyr::mutate(polity_code = "ARM-1991-2025") |>
+    dplyr::select(-"area_code")
+
+  legacy <- suppressWarnings(do.call(whep::build_gridded_landuse, fix)) |>
+    dplyr::arrange(year, lon, lat, item_prod_code)
+  native <- suppressWarnings(whep::build_gridded_landuse(
+    native_areas,
+    fix$crop_patterns,
+    fix$gridded_cropland,
+    native_grid
+  )) |>
+    dplyr::arrange(year, lon, lat, item_prod_code)
+
+  testthat::expect_false("area_code" %in% names(native))
+  testthat::expect_identical(unique(native$polity_code), "ARM-1991-2025")
+  testthat::expect_equal(
+    native[c(
+      "year",
+      "lon",
+      "lat",
+      "item_prod_code",
+      "rainfed_ha",
+      "irrigated_ha"
+    )],
+    legacy[c(
+      "year",
+      "lon",
+      "lat",
+      "item_prod_code",
+      "rainfed_ha",
+      "irrigated_ha"
+    )],
+    tolerance = 1e-12
+  )
+
+  # reporting_polity_code (no area_code) promotes via .ensure_polity_key()
+  promoted <- suppressWarnings(whep::build_gridded_landuse(
+    dplyr::rename(native_areas, reporting_polity_code = "polity_code"),
+    fix$crop_patterns,
+    fix$gridded_cropland,
+    dplyr::rename(native_grid, reporting_polity_code = "polity_code")
+  )) |>
+    dplyr::arrange(year, lon, lat, item_prod_code)
+  testthat::expect_identical(promoted, native)
+})
+
+testthat::test_that("spatialize helpers operate natively on pure polity_code", {
+  cells <- tibble::tribble(
+    ~polity_code,    ~item_prod_code, ~yield_t_ha, ~harvest_fraction,
+    "ARM-1991-2025", 56L,             2.0,         0.03,
+    "ARM-1991-2025", 56L,             6.0,         0.01,
+    "AFG-1919-2025", 56L,             5.0,         0.20
+  )
+  yields <- whep:::.country_mean_yield(cells)
+  testthat::expect_false("area_code" %in% names(yields))
+  testthat::expect_equal(
+    yields$country_mean[yields$polity_code == "ARM-1991-2025"],
+    (2 * 0.03 + 6 * 0.01) / 0.04
+  )
+
+  rekeyed <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~harvested_area_ha, ~irrigated_area_ha,
+    2000L, "ARM-1991-2025", 15L,             100,                20,
+    2000L, "ARM-1991-2025", 15L,             50,                 10
+  )
+  summed <- whep:::.sum_rekeyed_national(rekeyed)
+  testthat::expect_equal(nrow(summed), 1L)
+  testthat::expect_equal(summed$harvested_area_ha, 150)
+  testthat::expect_equal(summed$irrigated_area_ha, 30)
+
+  bad_irrig <- tibble::tibble(
+    polity_code = "ARM-1991-2025",
+    item_prod_code = 15L,
+    harvested_area_ha = 100,
+    irrigated_area_ha = 150
+  )
+  cnd <- testthat::expect_error(
+    whep:::.check_irrigation_within_area(bad_irrig),
+    class = "whep_spatialize_irrigation_over_area"
+  )
+  testthat::expect_match(conditionMessage(cnd), "ARM-1991-2025")
+})

@@ -21,6 +21,19 @@
 #'
 #' @keywords internal
 #' @noRd
+.qc_cbs_geo_col <- function(df) {
+  if (rlang::has_name(df, "polity_code")) {
+    return("polity_code")
+  }
+  if (rlang::has_name(df, "area_code")) {
+    return("area_code")
+  }
+  if (rlang::has_name(df, "reporting_polity_code")) {
+    return("reporting_polity_code")
+  }
+  "polity_code"
+}
+
 .qc_cbs <- function(
   df,
   smooth = FALSE,
@@ -29,13 +42,14 @@
   spike_min = 1000,
   min_run = 3L
 ) {
-  by_cols <- c(
-    "area",
-    "area_code",
-    "item_cbs",
-    "item_cbs_code",
-    "element"
-  )
+  geo_col <- .qc_cbs_geo_col(df)
+  geo_cols <- if (geo_col %in% c("polity_code", "reporting_polity_code")) {
+    geo_col
+  } else {
+    intersect(c("area", geo_col), names(df))
+  }
+  item_cols <- intersect(c("item_cbs", "item_cbs_code"), names(df))
+  by_cols <- c(geo_cols, item_cols, "element")
 
   df <- df |>
     .flag_cf_and_spikes(
@@ -118,14 +132,20 @@
   )
   worst <- negative |>
     dplyr::slice_min(.data$value, n = 3L, with_ties = FALSE)
+  geo_col <- .qc_cbs_geo_col(worst)
+  geo_label <- if (geo_col %in% c("polity_code", "reporting_polity_code")) {
+    " polity "
+  } else {
+    " area "
+  }
   worst_txt <- paste0(
     worst$element,
     " item ",
     worst$item_cbs_code,
     " ",
     worst$year,
-    " area ",
-    worst$area_code,
+    geo_label,
+    worst[[geo_col]],
     " = ",
     .cbs_tonnes(worst$value)
   )

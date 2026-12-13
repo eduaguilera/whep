@@ -167,3 +167,25 @@ testthat::test_that("a lined non-cereal's regime evaluates the CBS's model", {
     ensemble$residue_dm_t
   )))
 })
+
+# ---- Policy 11: pure polity_code operation and parity (#1674) --------------
+
+testthat::test_that(".rr_part_factors runs on pure polity_code with exact legacy parity", {
+  parts_leg <- .rrs_maize_parts()
+  parts_pol <- parts_leg |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  parts_rpc <- dplyr::rename(parts_pol, reporting_polity_code = "polity_code")
+
+  out_leg <- whep:::.rr_part_factors(parts_leg)
+  out_pol <- whep:::.rr_part_factors(parts_pol)
+  out_rpc <- whep:::.rr_part_factors(parts_rpc)
+
+  testthat::expect_identical(out_pol, out_leg)
+  testthat::expect_identical(out_rpc, out_leg)
+
+  rows_pol <- whep:::.rr_model_rows(parts_pol)
+  rows_leg <- whep:::.rr_model_rows(parts_leg)
+  testthat::expect_false("area_code" %in% names(rows_pol))
+  testthat::expect_identical(rows_pol$region_hanpp, rows_leg$region_hanpp)
+})

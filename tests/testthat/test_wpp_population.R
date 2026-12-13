@@ -165,4 +165,44 @@ testthat::test_that("read_wpp_population maps pre-split SDN+SSD to 206 under un-
     sum(out$population),
     sum(raw$PopMale + raw$PopFemale) * 1000
   )
+  testthat::expect_true(all(pre$polity_code == "SUD-1956-2011"))
+  testthat::expect_equal(
+    post$polity_code[match(c("SDN", "SSD"), post$iso3c)],
+    c("SDN-2011-2025", "SSD-2011-2025")
+  )
+})
+
+testthat::test_that("read_wpp_population emits native polity_code and totals run without area_code", {
+  age_sex <- whep::read_wpp_population(
+    by = "age_sex",
+    years = 2010L,
+    data = .wpp_raw()
+  )
+  total <- whep::read_wpp_population(
+    by = "total",
+    years = 2010L,
+    data = .wpp_raw()
+  )
+  testthat::expect_setequal(
+    unique(age_sex$polity_code),
+    c("ESP-1800-2025", "FRA-1919-2025")
+  )
+  testthat::expect_setequal(
+    total$polity_code,
+    c("ESP-1800-2025", "FRA-1919-2025")
+  )
+
+  # Pure polity_code-only age_sex table (zero area_code) aggregates with exact
+  # numerical parity against the full reader output.
+  pol_only <- dplyr::select(age_sex, -"area_code")
+  tot_pol <- whep:::.wpp_totals(pol_only)
+  testthat::expect_false("area_code" %in% names(tot_pol))
+  testthat::expect_equal(
+    dplyr::arrange(tot_pol, .data$polity_code)$population,
+    dplyr::arrange(total, .data$polity_code)$population
+  )
+  testthat::expect_equal(
+    dplyr::arrange(tot_pol, .data$polity_code)$polity_code,
+    dplyr::arrange(total, .data$polity_code)$polity_code
+  )
 })

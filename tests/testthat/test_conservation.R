@@ -330,3 +330,141 @@ testthat::test_that("supply-use QC is silent below the threshold", {
     whep:::.qc_supply_use_balance(.cbs_balance_fixture())
   )
 })
+
+# Policy 11: pure polity_code operation and parity (#1674) ------------
+
+testthat::test_that("conservation runs natively on pure polity_code with exact parity", {
+  legacy_labels <- .conservation_labels()
+  polity_map <- c(
+    "1" = "ARM-1991-2025",
+    "2" = "AFG-1919-2025"
+  )
+  polity_labels <- tibble::tibble(
+    polity_code = unname(polity_map[as.character(legacy_labels$area_code)]),
+    item_cbs_code = legacy_labels$item_cbs_code
+  )
+  polity_fp <- tibble::tibble(
+    origin_polity_code = unname(
+      polity_map[as.character(.partial_footprint()$origin_area)]
+    ),
+    origin_item = .partial_footprint()$origin_item,
+    value = .partial_footprint()$value
+  )
+  ext <- c(50, 30, 8)
+  x_vec <- c(100, 200, 50)
+
+  rep_legacy <- whep::check_footprint_conservation(
+    .partial_footprint(),
+    extensions = ext,
+    labels = legacy_labels,
+    x_vec = x_vec
+  )
+  rep_polity <- whep::check_footprint_conservation(
+    polity_fp,
+    extensions = ext,
+    labels = polity_labels,
+    x_vec = x_vec
+  )
+
+  testthat::expect_true("origin_polity_code" %in% names(rep_polity))
+  testthat::expect_false("origin_area" %in% names(rep_polity))
+  testthat::expect_identical(
+    dplyr::select(rep_polity, -"origin_polity_code"),
+    dplyr::select(rep_legacy, -"origin_area")
+  )
+  testthat::expect_identical(
+    whep::summarise_conservation(rep_polity),
+    whep::summarise_conservation(rep_legacy)
+  )
+
+  # reporting_polity_code on labels also resolves natively without area_code.
+  rep_rpc <- whep::check_footprint_conservation(
+    polity_fp,
+    extensions = ext,
+    labels = dplyr::rename(
+      polity_labels,
+      reporting_polity_code = "polity_code"
+    ),
+    x_vec = x_vec
+  )
+  testthat::expect_identical(rep_rpc, rep_polity)
+
+  # When both native polity and legacy area columns ride along, polity wins.
+  mixed_fp <- dplyr::mutate(
+    polity_fp,
+    origin_area = .partial_footprint()$origin_area
+  )
+  mixed_labels <- dplyr::mutate(
+    polity_labels,
+    area_code = legacy_labels$area_code
+  )
+  rep_mixed <- whep::check_footprint_conservation(
+    mixed_fp,
+    extensions = ext,
+    labels = mixed_labels,
+    x_vec = x_vec
+  )
+  testthat::expect_identical(rep_mixed, rep_polity)
+})
+
+testthat::test_that("assert_footprint_invariants and supply-use work on pure polity_code", {
+  z_mat <- matrix(c(0, 5, 10, 0), nrow = 2)
+  x_vec <- c(100, 200)
+  y_mat <- matrix(c(85, 195), ncol = 1)
+  extensions <- c(50, 30)
+  pol_labels <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    item_cbs_code = c(1L, 2L)
+  )
+  leg_labels <- tibble::tibble(
+    area_code = c(203L, 203L),
+    item_cbs_code = c(1L, 2L)
+  )
+
+  fp_pol <- whep::compute_footprint(
+    x_vec = x_vec,
+    y_mat = y_mat,
+    extensions = extensions,
+    labels = pol_labels,
+    z_mat = z_mat
+  )
+  fp_leg <- whep::compute_footprint(
+    x_vec = x_vec,
+    y_mat = y_mat,
+    extensions = extensions,
+    labels = leg_labels,
+    z_mat = z_mat
+  )
+  sum_pol <- whep::assert_footprint_invariants(
+    fp_pol,
+    extensions,
+    pol_labels,
+    x_vec
+  )
+  sum_leg <- whep::assert_footprint_invariants(
+    fp_leg,
+    extensions,
+    leg_labels,
+    x_vec
+  )
+  testthat::expect_identical(sum_pol, sum_leg)
+
+  cbs_leg <- .cbs_balance_fixture()
+  cbs_pol <- cbs_leg |>
+    dplyr::mutate(
+      polity_code = ifelse(
+        .data$area_code == 203L,
+        "ESP-1800-2025",
+        "FRA-1871-2025"
+      )
+    ) |>
+    dplyr::select(-"area_code")
+  bal_leg <- whep::check_supply_use_balance(cbs_leg)
+  bal_pol <- whep::check_supply_use_balance(cbs_pol)
+  testthat::expect_true("polity_code" %in% names(bal_pol))
+  testthat::expect_false("area_code" %in% names(bal_pol))
+  testthat::expect_identical(
+    dplyr::select(bal_pol, -"polity_code"),
+    dplyr::select(bal_leg, -"area_code")
+  )
+})
