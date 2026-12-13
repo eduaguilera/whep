@@ -1,6 +1,13 @@
 # -- Source combination --------------------------------------------------------
 
-.cbs_combine_sources <- function(inputs) {
+.cbs_combine_sources <- function(
+  inputs,
+  combine_mode = c("priority", "precision"),
+  reliability = NULL,
+  conflict_z = 3,
+  include_uncertainty = FALSE
+) {
+  combine_mode <- rlang::arg_match(combine_mode)
   inputs <- .cbs_palm_coverage(inputs)
   items <- whep::items_full
   cbs_trade <- whep::cbs_trade_codes
@@ -42,11 +49,44 @@
   out <- .select_best_source(
     cbs_raw_all,
     rebase = inputs$fbs_rebase,
-    exclude_elements = .cbs_account_only_elements()
+    exclude_elements = .cbs_account_only_elements(),
+    combine_mode = combine_mode,
+    reliability = reliability,
+    conflict_z = conflict_z,
+    include_uncertainty = include_uncertainty
   )
   attr(out, "source_accounts") <- source_accounts
   attr(out, "palm_kernel_support") <- attr(inputs, "palm_kernel_support")
   out
+}
+
+# Resolve active territorial key for CBS source helpers: prefer native
+# `polity_code` whenever populated across rows (Policy 11, whep#1674), falling
+# back to the legacy numeric key only when an unmigrated caller supplies it
+# without a complete `polity_code` column.
+.cbs_src_geo_col <- function(df) {
+  legacy_col <- .cbs_legacy_geo_col()
+  nms <- names(df)
+  has_pol <- "polity_code" %in% nms
+  has_leg <- legacy_col %in% nms
+  if (has_pol) {
+    if (!has_leg || nrow(df) == 0L) {
+      return("polity_code")
+    }
+    pol_ok <- !is.na(df[["polity_code"]])
+    leg_ok <- !is.na(df[[legacy_col]])
+    if (!any(leg_ok & !pol_ok)) {
+      return("polity_code")
+    }
+    return(legacy_col)
+  }
+  if (has_leg) {
+    return(legacy_col)
+  }
+  if ("reporting_polity_code" %in% nms) {
+    return("reporting_polity_code")
+  }
+  "polity_code"
 }
 
 # Oil cakes, molasses, fibres, palm kernels and hides taken straight from the
@@ -85,6 +125,8 @@
     ) |>
     dplyr::select("item_code_trade", "item_cbs", "item_cbs_code")
 
+  geo_col <- .cbs_src_geo_col(fao_trade)
+  has_area <- "area" %in% names(fao_trade)
   yr <- fao_trade[["year"]]
   ict <- fao_trade[["item_code_trade"]]
   keep <- which(!is.na(yr) & yr > 2013 & ict %in% lookup[["item_code_trade"]])
@@ -92,8 +134,8 @@
   keep_cols <- intersect(
     c(
       "year",
-      "area",
-      "area_code",
+      if (has_area) "area",
+      geo_col,
       "item_code_trade",
       "element",
       "unit",
@@ -136,8 +178,8 @@
 
   by_cols <- c(
     "year",
-    "area",
-    "area_code",
+    if (has_area) "area",
+    geo_col,
     "item_cbs",
     "item_cbs_code",
     "element"
@@ -170,6 +212,8 @@
 .get_fiber_tobacco <- function(cbs_new, cbs_trade, items) {
   .abort_if_units_mixed(cbs_new, "faostat-cbs-new")
 
+  geo_col <- .cbs_src_geo_col(cbs_new)
+  has_area <- "area" %in% names(cbs_new)
   yr <- cbs_new[["year"]]
   el <- cbs_new[["element"]]
   ic <- cbs_new[["item_cbs_code"]]
@@ -180,32 +224,34 @@
   )
   by_cols <- c(
     "year",
-    "area",
-    "area_code",
+    if (has_area) "area",
+    geo_col,
     "element",
     "item_cbs",
     "item_cbs_code"
   )
   if (length(keep) == 0L) {
-    return(tibble::tibble(
-      year = cbs_new[["year"]][0L],
-      area = cbs_new[["area"]][0L],
-      area_code = cbs_new[["area_code"]][0L],
-      element = cbs_new[["element"]][0L],
-      item_cbs = cbs_trade[["item_cbs"]][0L],
-      item_cbs_code = items[["item_cbs_code"]][0L],
-      value = cbs_new[["value"]][0L]
-    ))
+    empty_cols <- list(year = cbs_new[["year"]][0L])
+    if (has_area) {
+      empty_cols[["area"]] <- cbs_new[["area"]][0L]
+    }
+    empty_cols[[geo_col]] <- cbs_new[[geo_col]][0L]
+    empty_cols[["element"]] <- cbs_new[["element"]][0L]
+    empty_cols[["item_cbs"]] <- cbs_trade[["item_cbs"]][0L]
+    empty_cols[["item_cbs_code"]] <- items[["item_cbs_code"]][0L]
+    empty_cols[["value"]] <- cbs_new[["value"]][0L]
+    return(tibble::as_tibble(empty_cols))
   }
 
-  sub_dt <- data.table::setDT(list(
-    year = yr[keep],
-    area = cbs_new[["area"]][keep],
-    area_code = cbs_new[["area_code"]][keep],
-    element = el[keep],
-    item_code_trade = ic[keep],
-    value = cbs_new[["value"]][keep]
-  ))
+  sub_list <- list(year = yr[keep])
+  if (has_area) {
+    sub_list[["area"]] <- cbs_new[["area"]][keep]
+  }
+  sub_list[[geo_col]] <- cbs_new[[geo_col]][keep]
+  sub_list[["element"]] <- el[keep]
+  sub_list[["item_code_trade"]] <- ic[keep]
+  sub_list[["value"]] <- cbs_new[["value"]][keep]
+  sub_dt <- data.table::setDT(sub_list)
   ct_dt <- data.table::setDT(
     as.list(cbs_trade)[c("item_code_trade", "item_cbs")]
   )
@@ -379,16 +425,26 @@
   if (nrow(part) == 0L) {
     return(part)
   }
-  req <- c("year", "area", "element")
-  if (!all(req %in% names(part))) {
+  nms <- names(part)
+  has_area <- "area" %in% nms
+  geo_col <- .cbs_src_geo_col(part)
+  has_geo <- geo_col %in% nms
+  if (!all(c("year", "element") %in% nms) || (!has_geo && !has_area)) {
     return(part[0L])
   }
-  if (
-    anyNA(part[["year"]]) || anyNA(part[["area"]]) || anyNA(part[["element"]])
-  ) {
+  terr_col <- if (has_area) "area" else geo_col
+  drop_geo <- has_geo && identical(geo_col, "polity_code") && has_area
+  need_filter <- anyNA(part[["year"]]) ||
+    anyNA(part[["element"]]) ||
+    anyNA(part[[terr_col]]) ||
+    (drop_geo && anyNA(part[[geo_col]]))
+  if (need_filter) {
     keep <- !is.na(part[["year"]]) &
-      !is.na(part[["area"]]) &
-      !is.na(part[["element"]])
+      !is.na(part[["element"]]) &
+      !is.na(part[[terr_col]])
+    if (drop_geo) {
+      keep <- keep & !is.na(part[[geo_col]])
+    }
     return(part[keep])
   }
   part
@@ -451,16 +507,29 @@
 .select_best_source <- function(
   cbs_raw_all,
   rebase = NULL,
-  exclude_elements = NULL
+  exclude_elements = NULL,
+  combine_mode = c("priority", "precision"),
+  reliability = NULL,
+  conflict_z = 3,
+  include_uncertainty = FALSE
 ) {
-  # Key on the integer `area_code`, not the `area` name: sources disagree on
-  # the name for the same code (plain name vs periodized polity name, e.g.
-  # code 41 -> "China, mainland" vs "China (PRC)"). Keying on the name would
-  # scatter the sources for one country into separate groups so both survive
-  # selection and get summed downstream (double-counting production). The
-  # human-readable name is re-attached from a per-code lookup at the end.
+  combine_mode <- .cbs_check_combine_args(
+    combine_mode,
+    reliability,
+    conflict_z,
+    include_uncertainty
+  )
+  is_precision <- identical(combine_mode, "precision")
+  dt_raw <- data.table::as.data.table(cbs_raw_all)
+  geo_col <- .cbs_src_geo_col(dt_raw)
+  has_area <- "area" %in% names(dt_raw)
+
+  # Key on the canonical territorial code (`polity_code`, or the legacy numeric
+  # code for unmigrated callers), never on the `area` display name: sources
+  # disagree on the display name for one territory (plain vs periodized polity
+  # name), which would split sources across groups and double-count downstream.
   key_cols <- c(
-    "area_code",
+    geo_col,
     "year",
     "item_cbs",
     "item_cbs_code",
@@ -468,7 +537,6 @@
   )
   primary_sources <- c("FAOSTAT_prod", "FAOSTAT_FBS_New", "FAOSTAT_FBS_Old")
 
-  dt_raw <- data.table::as.data.table(cbs_raw_all)
   excl_idx <- NULL
   if (
     !is.null(exclude_elements) &&
@@ -488,23 +556,22 @@
   # construction (whep#1024).
   .cbs_check_units_filtered(dt_raw, key_cols, excl_idx)
 
-  if (!is.null(excl_idx)) {
-    keep_idx <- excl_idx[!is.na(dt_raw[["area"]][excl_idx])]
-  } else if (anyNA(dt_raw[["area"]])) {
-    keep_idx <- which(!is.na(dt_raw[["area"]]))
-  } else {
-    keep_idx <- NULL
-  }
-
+  keep_idx <- .cbs_keep_territory_idx(dt_raw, geo_col, has_area, excl_idx)
   n_keep <- if (is.null(keep_idx)) nrow(dt_raw) else length(keep_idx)
   if (n_keep == 0L) {
-    return(.cbs_empty_selected(dt_raw))
+    return(.cbs_empty_selected(
+      dt_raw,
+      geo_col = geo_col,
+      has_area = has_area,
+      combine_mode = combine_mode,
+      include_uncertainty = include_uncertainty
+    ))
   }
 
-  v_ac <- if (is.null(keep_idx)) {
-    dt_raw[["area_code"]]
+  v_geo <- if (is.null(keep_idx)) {
+    dt_raw[[geo_col]]
   } else {
-    dt_raw[["area_code"]][keep_idx]
+    dt_raw[[geo_col]][keep_idx]
   }
   v_yr <- if (is.null(keep_idx)) {
     dt_raw[["year"]]
@@ -531,7 +598,9 @@
   } else {
     dt_raw[["source"]][keep_idx]
   }
-  v_area <- if (is.null(keep_idx)) {
+  v_area <- if (!has_area) {
+    NULL
+  } else if (is.null(keep_idx)) {
     dt_raw[["area"]]
   } else {
     dt_raw[["area"]][keep_idx]
@@ -548,10 +617,10 @@
     dt_raw[["fao_flag"]][keep_idx]
   }
 
-  ac_enc <- .cbs_encode_int_dense(v_ac)
-  ac_vocab <- ac_enc$vocab
-  ac_id <- ac_enc$id
-  n_ac <- length(ac_vocab)
+  geo_enc <- .cbs_encode_geo_dense(v_geo)
+  geo_vocab <- geo_enc$vocab
+  geo_id <- geo_enc$id
+  n_geo <- length(geo_vocab)
 
   yr_enc <- .cbs_encode_year_dense(v_yr)
   yr_vocab <- yr_enc$vocab
@@ -596,7 +665,11 @@
       sub_raw,
       key_cols,
       primary_sources,
-      rebase
+      rebase,
+      combine_mode = combine_mode,
+      reliability = reliability,
+      conflict_z = conflict_z,
+      include_uncertainty = include_uncertainty
     ))
   }
   pair_raw <- (item_id - 1L) * n_ic + ic_id
@@ -604,35 +677,60 @@
   pair_vocab <- pair_enc$vocab
   pair_id <- pair_enc$id
   n_pair <- length(pair_vocab)
-  n_grp_space <- as.double(n_ac) * as.double(n_pair) * as.double(n_el)
+  n_grp_space <- as.double(n_geo) * as.double(n_pair) * as.double(n_el)
   if (n_grp_space > 5e7 || n_grp_space * as.double(n_yr) > 2e9) {
     sub_raw <- if (is.null(keep_idx)) dt_raw else dt_raw[keep_idx]
     return(.cbs_select_best_fallback(
       sub_raw,
       key_cols,
       primary_sources,
-      rebase
+      rebase,
+      combine_mode = combine_mode,
+      reliability = reliability,
+      conflict_z = conflict_z,
+      include_uncertainty = include_uncertainty
     ))
   }
 
   pair_item <- item_vocab[((pair_vocab - 1L) %/% n_ic) + 1L]
   pair_ic <- ic_vocab[((pair_vocab - 1L) %% n_ic) + 1L]
-  grp_id <- ((ac_id - 1L) * n_pair + (pair_id - 1L)) * n_el + el_id
+  grp_id <- ((geo_id - 1L) * n_pair + (pair_id - 1L)) * n_el + el_id
   key_id <- (grp_id - 1L) * n_yr + yr_id
 
-  area_lut_raw <- .cbs_area_labels_encoded(ac_id, n_ac, v_area, v_yr, v_src)
-  area_lookup <- data.table::data.table(
-    area_code = ac_vocab,
-    area = area_lut_raw
-  )
-  ac_dt <- data.table::data.table(area_code = ac_vocab)
-  ac_dt[area_lookup, area := i.area, on = "area_code"]
-  area_lut <- ac_dt[["area"]]
-  src_id <- data.table::chmatch(
-    as.character(v_src),
-    primary_sources,
-    nomatch = 4L
-  )
+  area_lut <- NULL
+  if (has_area) {
+    area_lut_raw <- .cbs_area_labels_encoded(
+      geo_id,
+      n_geo,
+      v_area,
+      v_yr,
+      v_src
+    )
+    if (identical(geo_col, .cbs_legacy_geo_col())) {
+      area_lookup <- data.table::data.table(
+        area_code = geo_vocab,
+        area = area_lut_raw
+      )
+      ac_dt <- data.table::data.table(area_code = geo_vocab)
+      ac_dt[area_lookup, area := i.area, on = "area_code"]
+      area_lut <- ac_dt[["area"]]
+    } else {
+      area_lut <- area_lut_raw
+    }
+  }
+  if (is_precision) {
+    src_enc <- .cbs_encode_chr_known(v_src, primary_sources)
+    src_vocab <- src_enc$vocab
+    src_id <- src_enc$id
+    rm(src_enc)
+  } else {
+    src_vocab <- primary_sources
+    src_id <- data.table::chmatch(
+      as.character(v_src),
+      primary_sources,
+      nomatch = 4L
+    )
+  }
   flag_enc <- .cbs_encode_flags(v_flag)
   use_flags <- !is.null(flag_enc$id)
 
@@ -650,7 +748,7 @@
     src_id,
     val_num,
     flag_enc,
-    v_ac,
+    v_geo,
     v_yr,
     v_ic,
     v_item,
@@ -658,13 +756,13 @@
     v_src,
     v_area,
     v_flag,
-    ac_enc,
+    geo_enc,
     yr_enc,
     el_enc,
     item_enc,
     ic_enc,
     pair_enc,
-    ac_id,
+    geo_id,
     yr_id,
     el_id,
     item_id,
@@ -712,7 +810,7 @@
   u_el_id <- ((u_grp_id - 1L) %% n_el) + 1L
   tmp_g <- (u_grp_id - 1L) %/% n_el
   u_pair_id <- (tmp_g %% n_pair) + 1L
-  u_ac_id <- (tmp_g %/% n_pair) + 1L
+  u_geo_id <- (tmp_g %/% n_pair) + 1L
   rm(u_keys, tmp_g)
 
   # Harmonize old and new FBS in the 2010-2013 overlap window and apply the
@@ -730,8 +828,8 @@
   rm(u_grp_id, scaled_res)
 
   # Source selection: Primary (1) > FBS_New (2) > scaled/raw FBS_Old (3) >
-  # mean of non-primary sources (4). Scatter prod (1) and fallback other (4)
-  # directly into val_out without allocating extra n_keys-length vectors.
+  # non-primary combination (4: arithmetic mean in "priority", inverse-variance
+  # pooling in "precision").
   val_out <- v3
   winner <- data.table::fifelse(!is.na(v3), 3L, 4L)
   rm(v3)
@@ -749,14 +847,43 @@
   }
   rm(idx1)
 
-  idx4 <- which(src_o == 4L & !is.na(val_o) & winner[r_ord] == 4L)
-  if (length(idx4) > 0L) {
-    val_out <- .cbs_scatter_sorted_vals(val_out, r_ord, val_o, idx4, TRUE)
+  prec_res <- NULL
+  if (is_precision) {
+    idx4 <- which(src_o >= 4L & is.finite(val_o) & winner[r_ord] == 4L)
+    prec_res <- .cbs_pool_sorted_nonprimary(
+      val_out = val_out,
+      r_ord = r_ord,
+      src_o = src_o,
+      val_o = val_o,
+      flg_o = flg_o,
+      idx4 = idx4,
+      src_vocab = src_vocab,
+      flag_vocab = flag_vocab,
+      n_keys = n_keys,
+      reliability = reliability,
+      conflict_z = conflict_z
+    )
+    val_out <- prec_res$val_out
+    rm(idx4)
+  } else {
+    idx4 <- which(src_o == 4L & !is.na(val_o) & winner[r_ord] == 4L)
+    if (length(idx4) > 0L) {
+      val_out <- .cbs_scatter_sorted_vals(val_out, r_ord, val_o, idx4, TRUE)
+    }
+    rm(idx4)
   }
-  rm(val_o, idx4)
+  rm(val_o)
 
   flg_out <- if (use_flags) {
-    .cbs_select_winner_flags(r_ord, src_o, flg_o, winner, flag_vocab, n_keys)
+    .cbs_select_winner_flags(
+      r_ord,
+      src_o,
+      flg_o,
+      winner,
+      flag_vocab,
+      n_keys,
+      is_precision = is_precision
+    )
   } else {
     rep(NA_character_, n_keys)
   }
@@ -771,7 +898,13 @@
     "FAOSTAT_FBS_Old_scaled"
   )
   src_out <- src_labels[src_code]
-  rm(winner, src_code, was_scaled)
+  if (is_precision) {
+    w4 <- winner == 4L
+    if (any(w4)) {
+      src_out[w4] <- prec_res$src4_out[w4]
+    }
+  }
+  rm(src_code, was_scaled)
 
   clamp_elems <- c(
     "production",
@@ -791,21 +924,85 @@
     val_out[clamp_m] <- 0
   }
 
-  wide <- data.table::setDT(list(
-    area = area_lut[u_ac_id],
-    area_code = ac_vocab[u_ac_id],
-    item_cbs = pair_item[u_pair_id],
-    item_cbs_code = pair_ic[u_pair_id],
-    element = el_vocab[u_el_id],
-    year = yr_vocab[u_yr_id],
-    source = src_out,
-    value = val_out,
-    fao_flag = flg_out
-  ))
+  out_list <- list()
+  if (has_area) {
+    out_list[["area"]] <- area_lut[u_geo_id]
+  }
+  out_list[[geo_col]] <- geo_vocab[u_geo_id]
+  out_list[["item_cbs"]] <- pair_item[u_pair_id]
+  out_list[["item_cbs_code"]] <- pair_ic[u_pair_id]
+  out_list[["element"]] <- el_vocab[u_el_id]
+  out_list[["year"]] <- yr_vocab[u_yr_id]
+  out_list[["source"]] <- src_out
+  out_list[["value"]] <- val_out
+  out_list[["fao_flag"]] <- flg_out
+  wide <- data.table::setDT(out_list)
   if (!is.null(rebase) && nrow(rebase) > 0L) {
     wide <- .rebase_selected_fbs(wide, rebase)
   }
-  wide
+  .cbs_attach_precision_cols(
+    wide = wide,
+    combine_mode = combine_mode,
+    include_uncertainty = include_uncertainty,
+    reliability = reliability,
+    prec_res = prec_res,
+    winner = winner
+  )
+}
+
+.cbs_check_combine_args <- function(
+  combine_mode,
+  reliability,
+  conflict_z,
+  include_uncertainty
+) {
+  combine_mode <- rlang::arg_match(combine_mode, c("priority", "precision"))
+  if (!rlang::is_bool(include_uncertainty)) {
+    cli::cli_abort(
+      "{.arg include_uncertainty} must be {.code TRUE} or {.code FALSE}."
+    )
+  }
+  if (
+    !is.numeric(conflict_z) ||
+      length(conflict_z) != 1L ||
+      !is.finite(conflict_z) ||
+      conflict_z <= 0
+  ) {
+    cli::cli_abort(
+      "{.arg conflict_z} must be a single positive finite number."
+    )
+  }
+  .cs_check_reliability(reliability, "source")
+  combine_mode
+}
+
+.cbs_keep_territory_idx <- function(dt_raw, geo_col, has_area, excl_idx) {
+  drop_geo <- !has_area || identical(geo_col, "polity_code")
+  if (!is.null(excl_idx)) {
+    ok <- rep(TRUE, length(excl_idx))
+    if (has_area) {
+      ok <- ok & !is.na(dt_raw[["area"]][excl_idx])
+    }
+    if (drop_geo && geo_col %in% names(dt_raw)) {
+      ok <- ok & !is.na(dt_raw[[geo_col]][excl_idx])
+    }
+    return(excl_idx[ok])
+  }
+  has_na_area <- has_area && anyNA(dt_raw[["area"]])
+  has_na_geo <- drop_geo &&
+    geo_col %in% names(dt_raw) &&
+    anyNA(dt_raw[[geo_col]])
+  if (!has_na_area && !has_na_geo) {
+    return(NULL)
+  }
+  ok <- rep(TRUE, nrow(dt_raw))
+  if (has_na_area) {
+    ok <- ok & !is.na(dt_raw[["area"]])
+  }
+  if (has_na_geo) {
+    ok <- ok & !is.na(dt_raw[[geo_col]])
+  }
+  which(ok)
 }
 
 .cbs_check_units_filtered <- function(dt_raw, key_cols, keep_idx) {
@@ -829,18 +1026,82 @@
   invisible(NULL)
 }
 
-.cbs_empty_selected <- function(dt_raw) {
-  data.table::data.table(
-    area = character(),
-    area_code = dt_raw[["area_code"]][0L],
-    item_cbs = character(),
-    item_cbs_code = dt_raw[["item_cbs_code"]][0L],
-    element = character(),
-    year = dt_raw[["year"]][0L],
-    source = character(),
-    value = numeric(),
-    fao_flag = character()
-  )
+.cbs_empty_selected <- function(
+  dt_raw,
+  geo_col = .cbs_src_geo_col(dt_raw),
+  has_area = "area" %in% names(dt_raw),
+  combine_mode = "priority",
+  include_uncertainty = FALSE
+) {
+  cols <- list()
+  if (has_area) {
+    cols[["area"]] <- character()
+  }
+  cols[[geo_col]] <- if (geo_col %in% names(dt_raw)) {
+    dt_raw[[geo_col]][0L]
+  } else {
+    character()
+  }
+  cols[["item_cbs"]] <- character()
+  cols[["item_cbs_code"]] <- dt_raw[["item_cbs_code"]][0L]
+  cols[["element"]] <- character()
+  cols[["year"]] <- dt_raw[["year"]][0L]
+  cols[["source"]] <- character()
+  cols[["value"]] <- numeric()
+  cols[["fao_flag"]] <- character()
+  if (identical(combine_mode, "precision")) {
+    cols[["method_consolidation"]] <- character()
+    cols[["conflict_flag"]] <- logical()
+  }
+  if (isTRUE(include_uncertainty)) {
+    cols[["value_sd_log"]] <- numeric()
+    if (!"conflict_flag" %in% names(cols)) {
+      cols[["conflict_flag"]] <- logical()
+    }
+  }
+  data.table::setDT(cols)
+}
+
+.cbs_encode_geo_dense <- function(x) {
+  if (is.integer(x)) {
+    return(.cbs_encode_int_dense(x))
+  }
+  if (is.character(x)) {
+    known <- unique(as.character(whep::polities$polity_code))
+    known <- known[!is.na(known)]
+    return(.cbs_encode_chr_dense(x, known))
+  }
+  .cbs_encode_int_dense(x)
+}
+
+.cbs_encode_chr_dense <- function(x, known = NULL) {
+  if (!is.character(x)) {
+    x <- as.character(x)
+  }
+  if (length(x) == 0L) {
+    return(list(vocab = character(), id = integer()))
+  }
+  if (is.null(known) || length(known) == 0L) {
+    vocab <- unique(x)
+    return(list(vocab = vocab, id = data.table::chmatch(x, vocab)))
+  }
+  raw_id <- data.table::chmatch(x, known)
+  n_known <- length(known)
+  if (!anyNA(raw_id)) {
+    pres <- which(tabulate(raw_id, nbins = n_known) > 0L)
+    lut <- integer(n_known)
+    lut[pres] <- seq_along(pres)
+    return(list(vocab = known[pres], id = lut[raw_id]))
+  }
+  miss <- is.na(raw_id)
+  extra <- unique(x[miss])
+  full_vocab <- c(known, extra)
+  raw_id[miss] <- n_known + data.table::chmatch(x[miss], extra)
+  n_full <- length(full_vocab)
+  pres <- which(tabulate(raw_id, nbins = n_full) > 0L)
+  lut <- integer(n_full)
+  lut[pres] <- seq_along(pres)
+  list(vocab = full_vocab[pres], id = lut[raw_id])
 }
 
 .cbs_encode_int_dense <- function(x, max_span = 50000L) {
@@ -1031,10 +1292,16 @@
   flg_o,
   winner,
   flag_vocab,
-  n_keys
+  n_keys,
+  is_precision = FALSE
 ) {
   flg_out <- rep(NA_character_, n_keys)
-  keep_f <- which(flg_o > 1L & src_o == winner[r_ord])
+  match_src <- if (is_precision) {
+    (src_o == winner[r_ord]) | (winner[r_ord] == 4L & src_o >= 4L)
+  } else {
+    src_o == winner[r_ord]
+  }
+  keep_f <- which(flg_o > 1L & match_src)
   mf <- length(keep_f)
   if (mf == 0L) {
     return(flg_out)
@@ -1063,14 +1330,397 @@
   flg_out
 }
 
+# Policy 7/8 precision-weighted pooling for non-primary CBS cells (FAOSTAT_CBS,
+# FAOSTAT_trade, trade_hist). Single-source cells pass through their exact
+# observation unchanged; multi-source cells delegate to consolidate_sources()
+# / pool_sources_precision() with default_flag_reliability() weights and
+# standardized pairwise conflict flagging.
+.cbs_pool_sorted_nonprimary <- function(
+  val_out,
+  r_ord,
+  src_o,
+  val_o,
+  flg_o,
+  idx4,
+  src_vocab,
+  flag_vocab,
+  n_keys,
+  reliability,
+  conflict_z
+) {
+  src4_out <- rep(NA_character_, n_keys)
+  conflict_flag <- logical(n_keys)
+  sd4_log <- rep(NA_real_, n_keys)
+  m <- length(idx4)
+  if (m == 0L) {
+    return(list(
+      val_out = val_out,
+      src4_out = src4_out,
+      conflict_flag = conflict_flag,
+      sd4_log = sd4_log
+    ))
+  }
+  rs <- r_ord[idx4]
+  vs <- val_o[idx4]
+  ss <- src_o[idx4]
+  val_out[rs] <- vs
+  src4_out[rs] <- src_vocab[ss]
+  flgs_all <- if (is.null(flg_o)) {
+    rep(NA_character_, m)
+  } else {
+    flag_vocab[flg_o[idx4]]
+  }
+  sd4_log[rs] <- data.table::fifelse(
+    vs == 0,
+    0,
+    .cbs_resolve_obs_sd(src_vocab[ss], flgs_all, reliability)
+  )
+  if (m <= 1L) {
+    return(list(
+      val_out = val_out,
+      src4_out = src4_out,
+      conflict_flag = conflict_flag,
+      sd4_log = sd4_log
+    ))
+  }
+  eq_idx <- which(diff(rs) == 0L)
+  if (length(eq_idx) == 0L) {
+    return(list(
+      val_out = val_out,
+      src4_out = src4_out,
+      conflict_flag = conflict_flag,
+      sd4_log = sd4_log
+    ))
+  }
+  dup_pos <- unique(c(eq_idx, eq_idx + 1L))
+  pooled <- .cbs_pool_multi_cells(
+    cell_id = rs[dup_pos],
+    src_chr = src_vocab[ss[dup_pos]],
+    val_num = vs[dup_pos],
+    flg_chr = flgs_all[dup_pos],
+    reliability = reliability,
+    conflict_z = conflict_z
+  )
+  k_hit <- pooled[["key"]]
+  val_out[k_hit] <- pooled[["value"]]
+  src4_out[k_hit] <- pooled[["source"]]
+  conflict_flag[k_hit] <- pooled[["conflict"]]
+  sd4_log[k_hit] <- pooled[["sd_log"]]
+  list(
+    val_out = val_out,
+    src4_out = src4_out,
+    conflict_flag = conflict_flag,
+    sd4_log = sd4_log
+  )
+}
+
+.cbs_pool_multi_cells <- function(
+  cell_id,
+  src_chr,
+  val_num,
+  flg_chr,
+  reliability,
+  conflict_z
+) {
+  row_sd <- .cbs_resolve_obs_sd(src_chr, flg_chr, reliability)
+  neg_ids <- unique(cell_id[val_num < 0])
+  nonneg_mask <- !(cell_id %in% neg_ids)
+  parts <- list()
+  if (any(nonneg_mask)) {
+    parts[[length(parts) + 1L]] <- .cbs_pool_nonneg_cells(
+      cell_id = cell_id[nonneg_mask],
+      src_chr = src_chr[nonneg_mask],
+      val_num = val_num[nonneg_mask],
+      flg_chr = flg_chr[nonneg_mask],
+      row_sd = row_sd[nonneg_mask],
+      conflict_z = conflict_z
+    )
+  }
+  if (length(neg_ids) > 0L) {
+    neg_mask <- !nonneg_mask
+    parts[[length(parts) + 1L]] <- .cbs_pool_neg_cells(
+      cell_id = cell_id[neg_mask],
+      src_chr = src_chr[neg_mask],
+      val_num = val_num[neg_mask],
+      row_sd = row_sd[neg_mask],
+      conflict_z = conflict_z
+    )
+  }
+  dplyr::bind_rows(parts)
+}
+
+.cbs_pool_nonneg_cells <- function(
+  cell_id,
+  src_chr,
+  val_num,
+  flg_chr,
+  row_sd,
+  conflict_z
+) {
+  tbl <- tibble::tibble(
+    .cbs_key = cell_id,
+    source = src_chr,
+    value = val_num,
+    fao_flag = flg_chr,
+    obs_sd_log = row_sd
+  )
+  dup_keys <- unique(tbl[[".cbs_key"]][duplicated(tbl[c(
+    ".cbs_key",
+    "source"
+  )])])
+  uniq_mask <- !(tbl[[".cbs_key"]] %in% dup_keys)
+  parts <- list()
+  if (any(uniq_mask)) {
+    cs <- consolidate_sources(
+      tbl[uniq_mask, , drop = FALSE],
+      value_col = "value",
+      source_col = "source",
+      time_col = ".cbs_key",
+      mode = "precision",
+      reliability = NULL,
+      conflict_z = conflict_z,
+      include_uncertainty = TRUE,
+      verbose = FALSE
+    )
+    parts[[length(parts) + 1L]] <- tibble::tibble(
+      key = cs[[".cbs_key"]],
+      value = cs[["value"]],
+      source = cs[["source"]],
+      sd_log = cs[["value_sd_log"]],
+      conflict = cs[["conflict_flag"]]
+    )
+  }
+  if (length(dup_keys) > 0L) {
+    ps <- pool_sources_precision(
+      tbl[!uniq_mask, , drop = FALSE],
+      value_col = "value",
+      source_col = "source",
+      time_col = ".cbs_key",
+      options = list(
+        sd_col = "obs_sd_log",
+        scale = "log",
+        conflict_z = conflict_z
+      )
+    )
+    parts[[length(parts) + 1L]] <- tibble::tibble(
+      key = ps[[".cbs_key"]],
+      value = ps[["value"]],
+      source = ps[["sources"]],
+      sd_log = ps[["sd_log"]],
+      conflict = ps[["conflict"]]
+    )
+  }
+  dplyr::bind_rows(parts)
+}
+
+# Signed flows (e.g. negative stock_variation) cannot be pooled on log scale;
+# mirror pool_sources_precision()'s scale-adjusted linear pooling fallback.
+.cbs_pool_neg_cells <- function(cell_id, src_chr, val_num, row_sd, conflict_z) {
+  dt_s <- data.table::setDT(list(.k = cell_id, .a = abs(val_num)))
+  j_mx <- quote(list(.m = max(.a)))
+  mx <- dt_s[, eval(j_mx), by = ".k"]
+  cell_scale <- mx[[".m"]][match(cell_id, mx[[".k"]])]
+  lin_sd <- pmax(pmax(abs(val_num), cell_scale) * row_sd, 1e-6)
+  neg_tbl <- tibble::tibble(
+    .cbs_key = cell_id,
+    source = src_chr,
+    value = val_num,
+    .lin_sd = lin_sd
+  )
+  ps <- pool_sources_precision(
+    neg_tbl,
+    value_col = "value",
+    source_col = "source",
+    time_col = ".cbs_key",
+    options = list(
+      sd_col = ".lin_sd",
+      scale = "linear",
+      conflict_z = conflict_z
+    )
+  )
+  tibble::tibble(
+    key = ps[[".cbs_key"]],
+    value = ps[["value"]],
+    source = ps[["sources"]],
+    sd_log = ps[["sd"]] / pmax(abs(ps[["value"]]), 1e-6),
+    conflict = ps[["conflict"]]
+  )
+}
+
+.cbs_resolve_obs_sd <- function(
+  sources,
+  flags,
+  reliability,
+  default_sd = 0.20
+) {
+  src_norm <- data.table::fcase(
+    sources %in% c("FAOSTAT_FBS_Old_scaled", "FAOSTAT_FBS_Old_rebased") ,
+    "FAOSTAT_FBS_Old"                                                   ,
+    sources == "FAOSTAT_FBS_New_rebased"                                ,
+    "FAOSTAT_FBS_New"                                                   ,
+    default = as.character(sources)
+  )
+  if (is.null(reliability)) {
+    return(.cs_lookup_flag_sd(flags, default_flag_reliability(), default_sd))
+  }
+  if (is.numeric(reliability) && !is.data.frame(reliability)) {
+    hit <- match(src_norm, names(reliability))
+    out <- as.numeric(reliability[hit])
+    out[!is.finite(out) | out <= 0] <- default_sd
+    return(out)
+  }
+  has_flag <- "flag" %in% names(reliability)
+  has_src <- "source" %in% names(reliability)
+  if (has_flag && !has_src) {
+    return(.cs_lookup_flag_sd(flags, reliability, default_sd))
+  }
+  if (has_src && !has_flag) {
+    hit <- match(src_norm, as.character(reliability[["source"]]))
+    out <- as.numeric(reliability[["obs_sd_log"]][hit])
+    out[!is.finite(out) | out <= 0] <- default_sd
+    return(out)
+  }
+  .cs_lookup_src_flag_sd(src_norm, flags, reliability, "source", default_sd)
+}
+
+.cbs_attach_precision_cols <- function(
+  wide,
+  combine_mode,
+  include_uncertainty,
+  reliability,
+  prec_res,
+  winner
+) {
+  is_precision <- identical(combine_mode, "precision")
+  if (!is_precision && !isTRUE(include_uncertainty)) {
+    return(wide)
+  }
+  n_rows <- nrow(wide)
+  conflict_vec <- if (!is.null(prec_res)) {
+    prec_res$conflict_flag
+  } else {
+    logical(n_rows)
+  }
+  if (is_precision) {
+    data.table::set(
+      wide,
+      j = "method_consolidation",
+      value = rep("precision", n_rows)
+    )
+    data.table::set(wide, j = "conflict_flag", value = conflict_vec)
+  }
+  if (isTRUE(include_uncertainty)) {
+    val_vec <- wide[["value"]]
+    sd_out <- .cbs_resolve_obs_sd(
+      wide[["source"]],
+      wide[["fao_flag"]],
+      reliability
+    )
+    if (is_precision && !is.null(prec_res)) {
+      has_pooled_sd <- !is.na(prec_res$sd4_log)
+      if (any(has_pooled_sd)) {
+        sd_out[has_pooled_sd] <- prec_res$sd4_log[has_pooled_sd]
+      }
+      w4_zero <- winner == 4L &
+        !is.na(val_vec) &
+        val_vec == 0 &
+        !has_pooled_sd
+      if (any(w4_zero)) {
+        sd_out[w4_zero] <- 0
+      }
+    }
+    sd_out[is.na(val_vec)] <- NA_real_
+    data.table::set(wide, j = "value_sd_log", value = sd_out)
+    if (!"conflict_flag" %in% names(wide)) {
+      data.table::set(wide, j = "conflict_flag", value = conflict_vec)
+    }
+  }
+  wide
+}
+
+.cbs_pool_fallback_nonprimary <- function(
+  wide,
+  dt_raw,
+  key_cols,
+  primary_sources,
+  winner,
+  reliability,
+  conflict_z
+) {
+  n_rows <- nrow(wide)
+  prec_res <- list(
+    val_out = wide[["value"]],
+    src4_out = rep(NA_character_, n_rows),
+    conflict_flag = logical(n_rows),
+    sd4_log = rep(NA_real_, n_rows)
+  )
+  w4_idx <- which(winner == 4L)
+  if (length(w4_idx) == 0L) {
+    return(prec_res)
+  }
+  other_raw <- dt_raw[
+    !source %in% primary_sources & is.finite(as.double(value))
+  ]
+  if (nrow(other_raw) == 0L) {
+    return(prec_res)
+  }
+  w4_keys <- wide[w4_idx, key_cols, with = FALSE]
+  hit_pos <- w4_keys[
+    other_raw[, key_cols, with = FALSE],
+    on = key_cols,
+    which = TRUE
+  ]
+  ok <- which(!is.na(hit_pos))
+  if (length(ok) == 0L) {
+    return(prec_res)
+  }
+  ord <- order(hit_pos[ok])
+  ok_o <- ok[ord]
+  r_ord <- w4_idx[hit_pos[ok_o]]
+  src_enc <- .cbs_encode_chr_known(
+    as.character(other_raw[["source"]][ok_o]),
+    primary_sources
+  )
+  flg_vec <- if ("fao_flag" %in% names(other_raw)) {
+    other_raw[["fao_flag"]][ok_o]
+  } else {
+    NULL
+  }
+  flag_enc <- .cbs_encode_flags(flg_vec)
+  .cbs_pool_sorted_nonprimary(
+    val_out = wide[["value"]],
+    r_ord = r_ord,
+    src_o = src_enc$id,
+    val_o = as.double(other_raw[["value"]][ok_o]),
+    flg_o = flag_enc$id,
+    idx4 = seq_along(ok_o),
+    src_vocab = src_enc$vocab,
+    flag_vocab = flag_enc$vocab,
+    n_keys = n_rows,
+    reliability = reliability,
+    conflict_z = conflict_z
+  )
+}
+
 .cbs_select_best_fallback <- function(
   dt_raw,
   key_cols,
   primary_sources,
-  rebase
+  rebase,
+  combine_mode = "priority",
+  reliability = NULL,
+  conflict_z = 3,
+  include_uncertainty = FALSE
 ) {
-  group_cols <- c("area_code", "item_cbs", "item_cbs_code", "element")
-  area_lookup <- .cbs_area_labels(dt_raw)
+  is_precision <- identical(combine_mode, "precision")
+  geo_col <- key_cols[[1L]]
+  has_area <- "area" %in% names(dt_raw)
+  group_cols <- c(geo_col, "item_cbs", "item_cbs_code", "element")
+  area_lookup <- if (has_area) {
+    .cbs_area_labels(dt_raw, geo_col = geo_col)
+  } else {
+    NULL
+  }
   keep_cols <- c(key_cols, "source", "value")
   if ("fao_flag" %in% names(dt_raw)) {
     keep_cols <- c(keep_cols, "fao_flag")
@@ -1138,12 +1788,21 @@
       FAOSTAT_FBS_Old
     )
   ]
+  winner <- data.table::fcase(
+    !is.na(wide[["FAOSTAT_prod"]])    ,
+    1L                                ,
+    !is.na(wide[["FAOSTAT_FBS_New"]]) ,
+    2L                                ,
+    !is.na(wide[["FBS_Old_scaled"]])  ,
+    3L                                ,
+    default = 4L
+  )
   wide[,
     value := data.table::fcoalesce(
       as.double(FAOSTAT_prod),
       as.double(FAOSTAT_FBS_New),
       as.double(FBS_Old_scaled),
-      as.double(other_mean)
+      if (is_precision) rep(NA_real_, .N) else as.double(other_mean)
     )
   ]
   wide[,
@@ -1159,6 +1818,25 @@
       default = "mean"
     )
   ]
+  prec_res <- NULL
+  if (is_precision) {
+    prec_res <- .cbs_pool_fallback_nonprimary(
+      wide = wide,
+      dt_raw = dt_raw,
+      key_cols = key_cols,
+      primary_sources = primary_sources,
+      winner = winner,
+      reliability = reliability,
+      conflict_z = conflict_z
+    )
+    data.table::set(wide, j = "value", value = prec_res$val_out)
+    w4 <- winner == 4L
+    if (any(w4)) {
+      src_v <- wide[["source"]]
+      src_v[w4] <- prec_res$src4_out[w4]
+      data.table::set(wide, j = "source", value = src_v)
+    }
+  }
   clamp_elems <- c(
     "production",
     "import",
@@ -1175,29 +1853,37 @@
     value := 0
   ]
   wide <- .rebase_selected_fbs(wide, rebase)
-  data.table::set(
-    wide,
-    j = "area",
-    value = area_lookup[["area"]][match(
-      wide[["area_code"]],
-      area_lookup[["area_code"]]
-    )]
-  )
+  if (has_area) {
+    data.table::set(
+      wide,
+      j = "area",
+      value = area_lookup[["area"]][match(
+        wide[[geo_col]],
+        area_lookup[[geo_col]]
+      )]
+    )
+  }
   wide <- .add_best_source_flag(wide, dt_raw, key_cols, primary_sources)
-  wide[,
-    c(
-      "area",
-      "area_code",
-      "item_cbs",
-      "item_cbs_code",
-      "element",
-      "year",
-      "source",
-      "value",
-      "fao_flag"
-    ),
-    with = FALSE
-  ]
+  out_cols <- c(
+    if (has_area) "area",
+    geo_col,
+    "item_cbs",
+    "item_cbs_code",
+    "element",
+    "year",
+    "source",
+    "value",
+    "fao_flag"
+  )
+  wide <- wide[, out_cols, with = FALSE]
+  .cbs_attach_precision_cols(
+    wide = wide,
+    combine_mode = combine_mode,
+    include_uncertainty = include_uncertainty,
+    reliability = reliability,
+    prec_res = prec_res,
+    winner = winner
+  )
 }
 
 # The FAOSTAT observation-status flag of the source the value was TAKEN from.
@@ -1239,7 +1925,9 @@
       "FAOSTAT_FBS_Old"                                                  ,
       source == "FAOSTAT_FBS_New_rebased"                                ,
       "FAOSTAT_FBS_New"                                                  ,
-      default = source
+      source %in% primary_sources                                        ,
+      source                                                             ,
+      default = "mean"
     )
   ]
   wide[flags, fao_flag := i.fao_flag, on = c(key_cols, "source_group")]
@@ -1293,32 +1981,33 @@
 # One observation per (year, territory, item, element), from the best source
 # that reports it.
 #
-# The territory is the `area_code`, NOT the `area` label. `area` is the
-# PERIODIZED polity name, and the frames this collapses speak two vocabularies
-# of it: `.select_best_source()` stamps one periodized name per code
-# ("Algeria (1919-1962)") while `.prepare_historical_cbs()` names its rows from
-# the crosswalk's static `area_name` ("Algeria") -- and for 97 of the 262 codes
-# in that lookup the static name is not ANY of the code's polity names, so the
-# two can never agree. With the label in the key those are two territories:
-# nothing collapses, both rows survive, and downstream they are summed rather
-# than reconciled. whep#709.
+# The territory is the canonical territorial key (`polity_code`, or the legacy
+# numeric key for unmigrated callers), NOT the `area` label. `area` is a
+# periodized display name that varies across sources, so keying on it would
+# split one territory across rows and double-count downstream (whep#709).
 #
-# The label is re-attached from `.cbs_area_labels()` afterwards, which is the
-# same deterministic per-code rule `.select_best_source()` uses (whep#580), so
-# the frame keeps exactly one label per code on the way out.
+# When `area` is present, the label is re-attached from `.cbs_area_labels()`
+# afterwards using the same deterministic per-key rule `.select_best_source()`
+# uses (whep#580), so the frame keeps one label per key on the way out.
 .collapse_cbs_observations <- function(df) {
   dt <- data.table::as.data.table(df)
   if (!"source" %in% names(dt)) {
     dt[, source := NA_character_]
   }
 
+  geo_col <- .cbs_src_geo_col(dt)
+  has_area <- "area" %in% names(dt)
   # A row with no label cannot name its code, and `setorderv()` sorts NA first,
   # so an unlabelled row would otherwise win the lookup for a code that has a
   # perfectly good label elsewhere.
-  area_lookup <- .cbs_area_labels(dt[!is.na(area)])
+  area_lookup <- if (has_area) {
+    .cbs_area_labels(dt[!is.na(area)], geo_col = geo_col)
+  } else {
+    NULL
+  }
   key_cols <- c(
     "year",
-    "area_code",
+    geo_col,
     "item_cbs",
     "item_cbs_code",
     "element"
@@ -1360,17 +2049,30 @@
   data.table::setorderv(dt, c(key_cols, ".source_rank", "source"))
   out <- dt[dt[, .I[1L], by = key_cols]$V1]
   out[, .source_rank := NULL]
-  tibble::as_tibble(.attach_cbs_area_label(out, area_lookup))
+  if (has_area) {
+    return(tibble::as_tibble(.attach_cbs_area_label(out, area_lookup)))
+  }
+  data.table::setcolorder(out, c("year", geo_col))
+  tibble::as_tibble(out)
 }
 
-# Put a code's one display label back on a frame that is keyed on the code.
+# Put a key's one display label back on a frame that is keyed on the code.
 .attach_cbs_area_label <- function(df, area_lookup) {
   dt <- data.table::as.data.table(df)
   if ("area" %in% names(dt)) {
     dt[, area := NULL]
   }
-  dt[area_lookup, on = "area_code", area := i.area]
-  data.table::setcolorder(dt, c("year", "area", "area_code"))
+  geo_col <- .cbs_src_geo_col(area_lookup)
+  if (identical(geo_col, .cbs_legacy_geo_col())) {
+    dt[area_lookup, on = "area_code", area := i.area]
+  } else {
+    idx <- match(dt[[geo_col]], area_lookup[[geo_col]])
+    data.table::set(dt, j = "area", value = area_lookup[["area"]][idx])
+  }
+  data.table::setcolorder(
+    dt,
+    intersect(c("year", "area", geo_col), names(dt))
+  )
   dt[]
 }
 
@@ -1385,7 +2087,7 @@
     source == "FAOSTAT_CBS" ~ 6L,
     source == "FAOSTAT_trade" ~ 7L,
     stringr::str_starts(source, "historical_") ~ 8L,
-    source == "mean" ~ 9L,
+    source == "mean" | stringr::str_detect(source, ",") ~ 9L,
     source == "historical_fill" ~ 10L,
     TRUE ~ 11L
   )
@@ -1406,68 +2108,33 @@
   )
 }
 
-# The `area` label an `area_code` carries through the rest of the build, one per
-# code.
+# The `area` label a territorial key (`polity_code` or legacy code) carries
+# through the rest of the build, one per key.
 #
-# This used to keep the FIRST row of `dt_raw` for each code, so the label was
-# decided by whatever happened to be sorted first (whep#580). `area` is the
-# periodized polity name and a code legitimately changes it at a period
-# boundary, so one code offers several labels over a multi-year build: measured
-# on a real 1850-2023 `cbs_raw_all`, 75 of 216 codes carry more than one label
-# (up to four), and shuffling the input rows flipped the label for 13 of them.
-# That is the same failure mode as whep#546 -- one period of a code standing in
-# for all of them instead of one member of a bucket standing in for all of them
-# -- and it matters because `area` is a join key: whep#382 measured a
-# 702,166-row drop when one bucket grew a second `area` vocabulary.
-#
-# The pick is now a stated total order rather than a row position: the source
-# that reports the code earliest in `.cbs_area_label_source_order()`, its
-# earliest year, then the label alphabetically. On the real 1850-2023
-# `cbs_raw_all` that reproduces all 216 of today's labels exactly, so it removes
-# the order dependence WITHOUT moving a published value. That mattered most
-# because `area` used to be the key `.polity_code_from_labels()` read the
-# pre-1962 frame's polity out of, so which period named a code decided which
-# countries found a population and land proxy. **whep#698 removed that read**:
-# `.fill_with_proxies()` keys on the reporting bucket now, and no label decides
-# an identity here any more. The two alternative rules measured at the time
-# still say what the label is worth -- labelling from the code's most recent
-# reporting year cost area 248 (Yugoslavia) its entire pre-1961 proxy fill,
-# 32,677 keys, and labelling from the 1961 back-cast anchor moved the resolved
-# polity of 40 codes -- but the second of those is now moot and the first is a
-# question about `area` as a GROUPING key, which is what it still is.
-#
-# It stays ONE label per code on purpose. Labelling per `(area_code, year)` is
-# more faithful still, and whep#709 has taken the historical extension off the
-# label -- the year skeleton, the observed-source join, the share fills and the
-# proxy fills are all keyed on the code now, so a second label no longer
-# multiplies rows there. whep#691 has since taken the destiny-share skeleton off
-# it too -- `.interpolate_destiny_shares()` keys on the code and calls
-# `.attach_cbs_area_label()` at the end, so this lookup now feeds the label back
-# on in three places instead of being read as a key. whep#699 has taken the
-# last of them -- the `primary_area` seed join keys on the code now -- so no
-# join inside the historical extension reads this label any more; it is a
-# display name that `.finalise_historical()` carries out. It stays one label
-# per code because that is what a display name is, and because whep#731 is the
-# issue that decides whether the CBS should carry the column at all.
-.cbs_area_labels <- function(dt_raw) {
+# Deterministic total order (whep#580): highest-priority source in
+# `.cbs_area_label_source_order()`, earliest year, then label alphabetically.
+.cbs_area_labels <- function(dt_raw, geo_col = .cbs_src_geo_col(dt_raw)) {
   if (nrow(dt_raw) == 0L) {
-    return(data.table::data.table(
-      area_code = dt_raw[["area_code"]][0L],
-      area = dt_raw[["area"]][0L]
-    ))
+    empty <- list()
+    empty[[geo_col]] <- dt_raw[[geo_col]][0L]
+    empty[["area"]] <- dt_raw[["area"]][0L]
+    return(data.table::setDT(empty))
   }
-  ac_enc <- .cbs_encode_int_dense(dt_raw[["area_code"]])
+  geo_enc <- .cbs_encode_geo_dense(dt_raw[[geo_col]])
   v_yr <- if ("year" %in% names(dt_raw)) dt_raw[["year"]] else NULL
   v_src <- if ("source" %in% names(dt_raw)) dt_raw[["source"]] else NULL
   out_area <- .cbs_area_labels_encoded(
-    ac_enc$id,
-    length(ac_enc$vocab),
+    geo_enc$id,
+    length(geo_enc$vocab),
     dt_raw[["area"]],
     v_yr,
     v_src
   )
-  res <- data.table::data.table(area_code = ac_enc$vocab, area = out_area)
-  data.table::setorderv(res, "area_code")
+  out_list <- list()
+  out_list[[geo_col]] <- geo_enc$vocab
+  out_list[["area"]] <- out_area
+  res <- data.table::setDT(out_list)
+  data.table::setorderv(res, geo_col)
   res
 }
 
@@ -1552,7 +2219,8 @@
 # key claim FBS_New's provenance for an FBS_Old number.
 .extract_source_lookup <- function(df) {
   dt <- if (data.table::is.data.table(df)) df else data.table::as.data.table(df)
-  by_cols <- c("year", "area_code", "item_cbs_code", "element")
+  geo_col <- .cbs_src_geo_col(dt)
+  by_cols <- c("year", geo_col, "item_cbs_code", "element")
   cols <- c(by_cols, "source", intersect("fao_flag", names(dt)))
   unique(dt[, cols, with = FALSE], by = by_cols)
 }
