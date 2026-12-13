@@ -680,13 +680,24 @@
 # change silently with a failed read.
 .ni_read_livestock_spatial <- function(years) {
   aliases <- .spatial_input_aliases()
-  read <- \(file, alias) .read_spatial_input(NULL, file, aliases[[alias]])
   list(
-    gridded_pasture = read("gridded_pasture.parquet", "gridded_pasture") |>
+    gridded_pasture = .read_spatial_input(
+      NULL,
+      "gridded_pasture.parquet",
+      aliases[["gridded_pasture"]]
+    ) |>
       dplyr::filter(.data$year %in% years),
-    gridded_cropland = read("gridded_cropland.parquet", "gridded_cropland") |>
+    gridded_cropland = .read_spatial_input(
+      NULL,
+      "gridded_cropland.parquet",
+      aliases[["gridded_cropland"]]
+    ) |>
       dplyr::filter(.data$year %in% years),
-    manure_pattern = read("manure_pattern.parquet", "manure_pattern")
+    manure_pattern = .read_spatial_input(
+      NULL,
+      "manure_pattern.parquet",
+      aliases[["manure_pattern"]]
+    )
   )
 }
 

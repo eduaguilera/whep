@@ -1817,14 +1817,12 @@ build_feed_demand <- function(
   ) {
     return(cells)
   }
-  lookup <- .polity_crosswalk() |>
-    as.data.frame() |>
-    tibble::as_tibble() |>
+  cw <- .polity_crosswalk()
+  lookup <- tibble::tibble(
+    area_code = as.integer(cw$area_code),
+    polity_area_code = as.integer(cw$polity_area_code)
+  ) |>
     dplyr::filter(!is.na(.data$area_code), !is.na(.data$polity_area_code)) |>
-    dplyr::transmute(
-      area_code = as.integer(.data$area_code),
-      polity_area_code = as.integer(.data$polity_area_code)
-    ) |>
     dplyr::distinct(area_code, .keep_all = TRUE)
   cells |>
     dplyr::mutate(area_code = as.integer(.data$area_code)) |>
