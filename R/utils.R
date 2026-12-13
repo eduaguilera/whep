@@ -2412,3 +2412,14 @@ utils::globalVariables(
     NULL
   )
 )
+
+utils::globalVariables(
+  c(
+    # cbs_history.R / gapfilling.R — historical CBS extension & vectorized
+    # proxy growth filling
+    "observed_source",
+    "i.observed_source",
+    ".t1",
+    NULL
+  )
+)
