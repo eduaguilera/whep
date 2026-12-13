@@ -231,11 +231,11 @@ shares <- tibble::tibble(
 )
 reconcile_admin_allocation(allocation, shares)$groups
 #> # A tibble: 1 × 18
-#>    year area_code item_prod_code indicator n_indicators national_total admin_sum
-#>   <int>     <int>          <int> <chr>            <int>          <dbl>     <dbl>
-#> 1  2000         1             15 area_har…            1            250       225
-#> # ℹ 11 more variables: n_units_reporting <int>, n_units_valid <int>,
-#> #   coverage <dbl>, coverage_complete <lgl>, basis <chr>,
+#>    year polity_code   item_prod_code indicator      n_indicators national_total
+#>   <int> <chr>                  <int> <chr>                 <int>          <dbl>
+#> 1  2000 ARM-1991-2025             15 area_harvested            1            250
+#> # ℹ 12 more variables: admin_sum <dbl>, n_units_reporting <int>,
+#> #   n_units_valid <int>, coverage <dbl>, coverage_complete <lgl>, basis <chr>,
 #> #   residual_target <dbl>, discrepancy <dbl>, discrepancy_frac <dbl>,
 #> #   beyond_tolerance <lgl>, n_units_production <int>,
 #> #   production_divergence_tvd <dbl>

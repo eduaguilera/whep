@@ -340,9 +340,9 @@ seam_gate(shares, seams)$tier_a
 #> • Tier C NA: 0 container-seam gates, 0 passing, 0 with the regime axis
 #>   unchecked.
 #> # A tibble: 1 × 13
-#>   area_code level item_prod_code    t0 n_units n_observed share_sum max_rel_diff
-#>       <int> <int>          <int> <int>   <int>      <int>     <dbl>        <dbl>
-#> 1       900     1             15  1900       2          2         1           NA
-#> # ℹ 5 more variables: basis <chr>, seam_start_year <int>,
+#>   polity_code level item_prod_code    t0 n_units n_observed share_sum
+#>   <chr>       <int>          <int> <int>   <int>      <int>     <dbl>
+#> 1 AREA-900        1             15  1900       2          2         1
+#> # ℹ 6 more variables: max_rel_diff <dbl>, basis <chr>, seam_start_year <int>,
 #> #   matches_seam_start <lgl>, pass <lgl>, reason <chr>
 ```

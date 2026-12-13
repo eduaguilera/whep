@@ -58,8 +58,8 @@ cropland <- tibble::tibble(
 )
 unit_cropland_extent(layer, cropland)
 #> # A tibble: 2 × 5
-#>    year area_code level_polity_code cropland_ha n_cells
-#>   <int>     <int> <chr>                   <dbl>   <int>
-#> 1  2000         1 A1                        200       2
-#> 2  2000         1 A2                        300       1
+#>    year polity_code   level_polity_code cropland_ha n_cells
+#>   <int> <chr>         <chr>                   <dbl>   <int>
+#> 1  2000 ARM-1991-2025 A1                        200       2
+#> 2  2000 ARM-1991-2025 A2                        300       1
 ```
