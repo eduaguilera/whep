@@ -2175,23 +2175,6 @@ calculate_indirect_n2o_nh3 <- function(
   )
 }
 
-# The image_gnm drivers a nitrogen balance does not hold, supplied in its
-# leaching driver table.
-.gnm_external_cols <- function() {
-  c(
-    "runoff_mm",
-    "surface_runoff_fraction",
-    "slope_m_per_km",
-    "land_use",
-    "temp_c_annual_mean",
-    "soil_field_capacity",
-    "soil_wilting_point",
-    "soil_texture_class",
-    "soil_drainage_class",
-    "soil_organic_carbon_pct"
-  )
-}
-
 # An absent or missing driver has no defensible value, so it aborts here
 # rather than becoming a zero factor; then every value must be physical.
 .gnm_check_drivers <- function(x) {
@@ -2213,7 +2196,16 @@ calculate_indirect_n2o_nh3 <- function(
     "n_input_std_t",
     "nh3_n_t",
     "area_ha",
-    .gnm_external_cols()
+    "runoff_mm",
+    "surface_runoff_fraction",
+    "slope_m_per_km",
+    "land_use",
+    "temp_c_annual_mean",
+    "soil_field_capacity",
+    "soil_wilting_point",
+    "soil_texture_class",
+    "soil_drainage_class",
+    "soil_organic_carbon_pct"
   )
   present <- needed[rlang::has_name(x, needed)]
   with_na <- present[purrr::map_lgl(present, \(col) anyNA(x[[col]]))]

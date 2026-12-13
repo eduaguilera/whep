@@ -311,8 +311,22 @@ consolidate_sources <- function(
   )
   priority_scope <- rlang::arg_match(priority_scope)
   mode <- rlang::arg_match(mode)
-  measure <- .cs_measure_opts(measure)
-  tie_break <- .cs_tie_break_opts(tie_break)
+  measure <- .cs_merge_opts(
+    measure,
+    list(basis = NULL, penalty = 1000L, exempt = NULL),
+    "measure"
+  )
+  tie_break <- .cs_merge_opts(
+    tie_break,
+    list(
+      coverage = TRUE,
+      coverage_by = NULL,
+      quality_col = NULL,
+      quality_levels = NULL,
+      quality_variants = FALSE
+    ),
+    "tie_break"
+  )
   continuity <- .cs_continuity_opts(continuity_override)
   .cs_check_mode_args(
     cols = cols,
@@ -373,22 +387,6 @@ consolidate_sources <- function(
 }
 
 # --- Options ------------------------------------------------------------------
-
-.cs_measure_opts <- function(measure) {
-  defaults <- list(basis = NULL, penalty = 1000L, exempt = NULL)
-  .cs_merge_opts(measure, defaults, "measure")
-}
-
-.cs_tie_break_opts <- function(tie_break) {
-  defaults <- list(
-    coverage = TRUE,
-    coverage_by = NULL,
-    quality_col = NULL,
-    quality_levels = NULL,
-    quality_variants = FALSE
-  )
-  .cs_merge_opts(tie_break, defaults, "tie_break")
-}
 
 # `continuity_override` is a switch that may also carry options, the way
 # `tie_break$coverage` is a switch that may also carry a mode. A list turns the
@@ -689,7 +687,7 @@ consolidate_sources <- function(
     cli::cli_abort("`priority` key column{?s} not in `data`: {.val {extra}}.")
   }
   if (identical(scope, "source") && length(keys) > 0L) {
-    tbl <- tbl[!.cs_scoped_rows(tbl, keys), c(source_name, ".rank")]
+    tbl <- tbl[!(rowSums(!is.na(tbl[keys])) > 0L), c(source_name, ".rank")]
     keys <- character(0)
   }
   .cs_check_priority_dups(tbl, c(source_name, keys))
@@ -741,13 +739,6 @@ consolidate_sources <- function(
   invisible(NULL)
 }
 
-.cs_scoped_rows <- function(tbl, keys) {
-  if (length(keys) == 0L) {
-    return(rep(FALSE, nrow(tbl)))
-  }
-  rowSums(!is.na(tbl[keys])) > 0L
-}
-
 .cs_check_priority_dups <- function(tbl, key_cols) {
   if (anyDuplicated(tbl[key_cols]) == 0L) {
     return(invisible(NULL))
@@ -770,17 +761,13 @@ consolidate_sources <- function(
       "Dropped {sum(!keep)} row{?s} from sources ranked >= {drop_at} before consolidation."
     )
   }
-  .cs_log_scoped_ranks(sum(work$.rank_scoped[keep]), verbose)
-  work[keep, , drop = FALSE]
-}
-
-.cs_log_scoped_ranks <- function(n_scoped, verbose) {
+  n_scoped <- sum(work$.rank_scoped[keep])
   if (verbose && n_scoped > 0L) {
     cli::cli_alert_info(
       "{n_scoped} row{?s} took a scope-specific priority rank."
     )
   }
-  invisible(NULL)
+  work[keep, , drop = FALSE]
 }
 
 .cs_assign_ranks <- function(work, spec, source_name) {
@@ -815,18 +802,17 @@ consolidate_sources <- function(
     out$.specificity <- 0L
     return(out[c(".cs_row", ".rank", ".specificity")])
   }
-  patterns <- split(seq_len(nrow(tbl)), .cs_key_pattern(tbl, spec$keys))
+  # Group priority rows by stated (non-NA) key pattern so each joins once.
+  key_pattern <- do.call(
+    paste0,
+    lapply(spec$keys, \(k) as.integer(is.na(tbl[[k]])))
+  )
+  patterns <- split(seq_len(nrow(tbl)), key_pattern)
   matched <- purrr::map(
     patterns,
     \(idx) .cs_pattern_match(probe, tbl[idx, ], spec$keys, source_name)
   )
   .cs_resolve_specificity(dplyr::bind_rows(matched))
-}
-
-# Priority rows sharing a pattern of stated (non-`NA`) keys join in one pass,
-# so the match costs one join per distinct pattern rather than one per entry.
-.cs_key_pattern <- function(tbl, keys) {
-  do.call(paste0, lapply(keys, \(k) as.integer(is.na(tbl[[k]]))))
 }
 
 .cs_pattern_match <- function(probe, rows, keys, source_name) {
@@ -925,7 +911,12 @@ consolidate_sources <- function(
     .cs_quality_rank(work[[quality_col]], tie_break$quality_levels)
   )
   .cs_check_variant_tie(work[best, keys, drop = FALSE])
-  .cs_log_variants(sum(!best), verbose)
+  n_dropped <- sum(!best)
+  if (verbose && n_dropped > 0L) {
+    cli::cli_alert_info(
+      "Resolved {n_dropped} per-source cell variant{?s} to the best quality level."
+    )
+  }
   work[best, , drop = FALSE]
 }
 
@@ -953,15 +944,6 @@ consolidate_sources <- function(
   invisible(NULL)
 }
 
-.cs_log_variants <- function(n_dropped, verbose) {
-  if (verbose && n_dropped > 0L) {
-    cli::cli_alert_info(
-      "Resolved {n_dropped} per-source cell variant{?s} to the best quality level."
-    )
-  }
-  invisible(NULL)
-}
-
 # --- Effective rank (measure demotion) ----------------------------------------
 
 .cs_add_effective_rank <- function(work, measure) {
@@ -969,7 +951,7 @@ consolidate_sources <- function(
   exempt <- if (is.null(measure$exempt)) {
     rep(FALSE, nrow(work))
   } else {
-    .cs_eval_exempt(work, measure$exempt)
+    .cs_eval_mask(work, measure$exempt, "measure$exempt")
   }
   work$.measure_demoted <- flag & !exempt
   work$.effective_rank <- work$.base_rank +
@@ -987,10 +969,6 @@ consolidate_sources <- function(
   probe$.cs_row <- seq_len(nrow(work))
   hit <- dplyr::semi_join(probe, mb, by = keys)
   seq_len(nrow(work)) %in% hit$.cs_row
-}
-
-.cs_eval_exempt <- function(work, exempt) {
-  .cs_eval_mask(work, exempt, "measure$exempt")
 }
 
 .cs_eval_mask <- function(work, exempt, arg_name) {
@@ -1037,7 +1015,12 @@ consolidate_sources <- function(
   cover_grp <- if (is.null(coverage_by)) cols$by else coverage_by
   grp <- c(cover_grp, cols$source)
   cell_keys <- c(cols$by, cols$time)
-  counted <- .cs_coverage_keep(work[[cols$value]], mode)
+  vals <- work[[cols$value]]
+  counted <- if (identical(mode, "positive")) {
+    !is.na(vals) & vals > 0
+  } else {
+    !is.na(vals)
+  }
   cov <- work[counted, union(grp, cell_keys), drop = FALSE]
   cov <- dplyr::distinct(cov)
   cov <- dplyr::count(
@@ -1048,16 +1031,6 @@ consolidate_sources <- function(
   out <- dplyr::left_join(work, cov, by = grp)
   out$.coverage <- dplyr::coalesce(out$.coverage, 0L)
   out
-}
-
-# Which cells count towards a source's coverage. "positive" exists for panels
-# where an exact zero reads as "not reported" as often as "measured zero", so
-# counting it would inflate the coverage of a series that is mostly zeros.
-.cs_coverage_keep <- function(x, mode) {
-  if (identical(mode, "positive")) {
-    return(!is.na(x) & x > 0)
-  }
-  !is.na(x)
 }
 
 .cs_add_n_sources <- function(work, cell_keys, source_name) {
@@ -1163,7 +1136,16 @@ consolidate_sources <- function(
 .cs_apply_continuity <- function(won, work, cols, continuity, verbose) {
   cell_keys <- c(cols$by, cols$time)
   flagged <- .cs_flag_isolated(won, cols, continuity)
-  clean <- .cs_drop_iso_cols(flagged)
+  iso_cols <- c(
+    ".cs_exempt",
+    ".prev_source",
+    ".next_source",
+    ".prev_time",
+    ".next_time",
+    ".neighbor",
+    ".isolated"
+  )
+  clean <- flagged[setdiff(names(flagged), iso_cols)]
   iso <- flagged[flagged$.isolated, , drop = FALSE]
   if (nrow(iso) == 0L) {
     return(clean)
@@ -1205,7 +1187,11 @@ consolidate_sources <- function(
 .cs_flag_isolated <- function(won, cols, continuity) {
   time_name <- cols$time
   source_name <- cols$source
-  won$.cs_exempt <- .cs_continuity_exempt(won, continuity$exempt)
+  won$.cs_exempt <- if (is.null(continuity$exempt)) {
+    rep(FALSE, nrow(won))
+  } else {
+    .cs_eval_mask(won, continuity$exempt, "continuity_override$exempt")
+  }
   won |>
     dplyr::group_by(dplyr::across(dplyr::all_of(cols$by))) |>
     dplyr::arrange(.data[[time_name]], .by_group = TRUE) |>
@@ -1232,17 +1218,6 @@ consolidate_sources <- function(
     dplyr::ungroup()
 }
 
-# A source whose observations are deliberately sparse -- a milestone grid meant
-# to be interpolated between -- is a run of isolated flips inside another
-# source's annual run, and the override would strip every one of its anchors.
-# The exemption keeps those cells with the source that reported them.
-.cs_continuity_exempt <- function(won, exempt) {
-  if (is.null(exempt)) {
-    return(rep(FALSE, nrow(won)))
-  }
-  .cs_eval_mask(won, exempt, "continuity_override$exempt")
-}
-
 # "step": both flanking periods sit exactly one time step away, so only a true
 # single-period tooth is reverted -- the conservative reading, and the default.
 # "within": at most one step, which also reverts a flip flanked at a finer
@@ -1252,19 +1227,6 @@ consolidate_sources <- function(
     return(!is.na(gap) & gap <= 1)
   }
   !is.na(gap) & gap == 1
-}
-
-.cs_drop_iso_cols <- function(flagged) {
-  iso_cols <- c(
-    ".cs_exempt",
-    ".prev_source",
-    ".next_source",
-    ".prev_time",
-    ".next_time",
-    ".neighbor",
-    ".isolated"
-  )
-  flagged[setdiff(names(flagged), iso_cols)]
 }
 
 # --- Precision pooling (Policy 7 & 8) -----------------------------------------
@@ -1301,7 +1263,12 @@ consolidate_sources <- function(
     dplyr::left_join(pool_tbl, by = cell_keys)
 
   won <- .cs_apply_pool_results(won, cols, include_uncertainty)
-  .cs_log_conflicts(sum(won$.pool_conflict, na.rm = TRUE), conflict_z, verbose)
+  n_conflict <- sum(won$.pool_conflict, na.rm = TRUE)
+  if (verbose && n_conflict > 0L) {
+    cli::cli_alert_warning(
+      "Precision pooling detected inter-source conflict (|z| > {conflict_z}) in {n_conflict} cell{?s}."
+    )
+  }
   won
 }
 
@@ -1312,15 +1279,6 @@ consolidate_sources <- function(
   clean_cells <- unique(cell_id[has_clean])
   drop <- work$.measure_demoted & (cell_id %in% clean_cells)
   work[!drop, , drop = FALSE]
-}
-
-.cs_detect_flag_col <- function(data, tie_break) {
-  candidates <- c("fao_flag", "flag", tie_break$quality_col)
-  hits <- intersect(candidates, names(data))
-  if (length(hits) == 0L) {
-    return(NULL)
-  }
-  hits[[1L]]
 }
 
 .cs_lookup_flag_sd <- function(flags, rel_tbl, default_sd = 0.20) {
@@ -1375,7 +1333,11 @@ consolidate_sources <- function(
   conflict_z
 ) {
   default_sd <- 0.20
-  flag_col <- .cs_detect_flag_col(work, tie_break)
+  flag_hits <- intersect(
+    c("fao_flag", "flag", tie_break$quality_col),
+    names(work)
+  )
+  flag_col <- if (length(flag_hits) > 0L) flag_hits[[1L]] else NULL
 
   if (is.null(reliability)) {
     return(.cs_resolve_default_sd(work, flag_col, conflict_z, default_sd))
@@ -1574,15 +1536,6 @@ consolidate_sources <- function(
     conflict ~ "precision_conflict",
     .default = "precision_pooled"
   )
-}
-
-.cs_log_conflicts <- function(n_conflict, conflict_z, verbose) {
-  if (verbose && n_conflict > 0L) {
-    cli::cli_alert_warning(
-      "Precision pooling detected inter-source conflict (|z| > {conflict_z}) in {n_conflict} cell{?s}."
-    )
-  }
-  invisible(NULL)
 }
 
 .cs_call_pool_precision <- function(pool_in, cols, options) {

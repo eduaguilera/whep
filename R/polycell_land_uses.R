@@ -1134,7 +1134,9 @@ build_polycell_land_uses <- function(
 
 # Same country, Chebyshev distance `ring` on the 0.5-degree grid.
 .plu_ring_pairs <- function(left, free, ring, pool, slots) {
-  offsets <- .plu_ring_offsets(ring)
+  span <- seq.int(-ring, ring)
+  offsets <- tidyr::expand_grid(d_lon = span, d_lat = span) |>
+    dplyr::filter(pmax(abs(.data$d_lon), abs(.data$d_lat)) == ring)
   left |>
     dplyr::mutate(k = 1L) |>
     dplyr::inner_join(
@@ -1172,12 +1174,6 @@ build_polycell_land_uses <- function(
       "r_polycell_id",
       "capacity"
     )
-}
-
-.plu_ring_offsets <- function(ring) {
-  span <- seq.int(-ring, ring)
-  tidyr::expand_grid(d_lon = span, d_lat = span) |>
-    dplyr::filter(pmax(abs(.data$d_lon), abs(.data$d_lat)) == ring)
 }
 
 .plu_debit_donors <- function(left, granted) {

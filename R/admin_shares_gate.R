@@ -865,23 +865,19 @@ seam_gate <- function(
         .default = FALSE
       )
     ) |>
-    dplyr::select(dplyr::all_of(.sg_tier_a_cols()))
-}
-
-.sg_tier_a_cols <- function() {
-  c(
-    .sg_series_key(),
-    "t0",
-    "n_units",
-    "n_observed",
-    "share_sum",
-    "max_rel_diff",
-    "basis",
-    "seam_start_year",
-    "matches_seam_start",
-    "pass",
-    "reason"
-  )
+    dplyr::select(dplyr::all_of(c(
+      .sg_series_key(),
+      "t0",
+      "n_units",
+      "n_observed",
+      "share_sum",
+      "max_rel_diff",
+      "basis",
+      "seam_start_year",
+      "matches_seam_start",
+      "pass",
+      "reason"
+    )))
 }
 
 .sg_tier_a_prototype <- function() {
@@ -1161,7 +1157,14 @@ seam_gate <- function(
     ) |>
     dplyr::inner_join(starts, by = .sg_series_key()) |>
     dplyr::inner_join(.sg_anchor_years(shares), by = .sg_series_key()) |>
-    dplyr::left_join(.sg_series_first_year(shares), by = .sg_series_key()) |>
+    dplyr::left_join(
+      dplyr::summarise(
+        shares,
+        first_year = min(year),
+        .by = dplyr::all_of(.sg_series_key())
+      ),
+      by = .sg_series_key()
+    ) |>
     dplyr::mutate(
       holdout_k = as.integer(tol$holdout_k),
       n_backcast_years = as.integer(t0 - first_year)
@@ -1174,14 +1177,6 @@ seam_gate <- function(
       "n_observed_years",
       "n_backcast_years"
     )))
-}
-
-.sg_series_first_year <- function(shares) {
-  dplyr::summarise(
-    shares,
-    first_year = min(year),
-    .by = dplyr::all_of(.sg_series_key())
-  )
 }
 
 .sg_nth_year <- function(years, n) {
@@ -1517,9 +1512,12 @@ seam_gate <- function(
 
 # One `check_series_jumps()` call, on this pair's two years only.
 .sg_scan_one_pair <- function(scored, from, to, codes, keys, tol) {
-  pair <- scored |>
-    dplyr::filter(year %in% c(from, to), polity_code %in% codes) |>
-    .sg_apply_ha_floor(keys, tol$cell_min_ha)
+  pair <- dplyr::filter(scored, year %in% c(from, to), polity_code %in% codes)
+  # Hectare floor `check_series_jumps()` cannot express (its floor sees shares).
+  keep <- pair |>
+    dplyr::summarise(max_ha = max(harvested_ha), .by = dplyr::all_of(keys)) |>
+    dplyr::filter(max_ha >= tol$cell_min_ha)
+  pair <- dplyr::semi_join(pair, keep, by = keys)
   both <- pair |>
     dplyr::summarise(n = dplyr::n_distinct(year), .by = dplyr::all_of(keys)) |>
     dplyr::filter(n == 2L)
@@ -1538,15 +1536,6 @@ seam_gate <- function(
       n_flag = dplyr::coalesce(n_flag, 0L),
       flag_rate = dplyr::if_else(n_series > 0L, n_flag / n_series, NA_real_)
     )
-}
-
-# The hectare floor `check_series_jumps()` cannot express: `min_value`
-# applies to the scanned column, and the scanned column is a share.
-.sg_apply_ha_floor <- function(pair, keys, min_ha) {
-  keep <- pair |>
-    dplyr::summarise(max_ha = max(harvested_ha), .by = dplyr::all_of(keys)) |>
-    dplyr::filter(max_ha >= min_ha)
-  dplyr::semi_join(pair, keep, by = keys)
 }
 
 .sg_scan_jumps <- function(pair, keys, tol) {
