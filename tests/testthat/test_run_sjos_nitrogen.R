@@ -1162,7 +1162,7 @@ testthat::test_that("an area-year whose balance carries no imports has no food",
   testthat::expect_equal(sum(food$food_t), 27)
   testthat::expect_warning(
     whep:::.sjr_cbs_food(2010L, cbs),
-    "Guadeloupe \\(87, 1 area-year\\)"
+    "Guadeloupe \\(GLP-1816-2025, 1 polity-year\\)"
   )
 })
 

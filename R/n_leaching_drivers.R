@@ -489,8 +489,7 @@
 # takes the mean stock of the same land use over the cell's other polities,
 # stamped: the soil of a cell is one soil.
 .nld_carbon_stock <- function(rows, data) {
-  geo_key <- .nld_geo_key(rows)
-  cb <- .nld_carbon_balance(data, geo_key) |>
+  cb <- .nld_carbon_balance(data) |>
     dplyr::filter(!is.na(.data$land_use))
   stock <- dplyr::summarise(
     cb,
@@ -605,7 +604,7 @@
 # The carbon balance in the drivers' join form, its land use mapped to the
 # drivers' Cropland/Grassland (crop groups are cropland too); other classes
 # (natural, urban) carry no balance row and map to NA.
-.nld_carbon_balance <- function(data, geo_key = "polity_code") {
+.nld_carbon_balance <- function(data) {
   cb <- data$carbon_balance
   if (is.null(cb)) {
     cli::cli_abort(
@@ -630,7 +629,7 @@
     "area_ha"
   )
   .check_columns(cb, cols, "carbon_balance")
-  geo_val <- .nld_geo_values(cb, geo_key, "carbon_balance")
+  geo_val <- .nld_polity_values(cb, "carbon_balance")
   check_inputs_supplied(cb, c("soil organic carbon stock" = "stock_mgc_ha"))
   lower <- stringr::str_to_lower(cb$land_use)
   tibble::as_tibble(cb) |>
@@ -701,9 +700,8 @@
 # rows of an item take the item's whole C: the balance divides it by the
 # item's whole non-SOM N, so both carry the crop's C:N.
 .nld_join_c_input <- function(rows, data, years) {
-  geo_key <- .nld_geo_key(rows)
-  crop <- .nld_crop_carbon(data, years, geo_key)
-  cb_grass <- .nld_carbon_balance(data, geo_key) |>
+  crop <- .nld_crop_carbon(data, years)
+  cb_grass <- .nld_carbon_balance(data) |>
     dplyr::filter(.data$land_use %in% "Grassland", .data$.year %in% years)
   grass <- dplyr::summarise(
     cb_grass,
@@ -815,7 +813,7 @@
 
 # build_soil_carbon_inputs()' per-crop carbon mass, pooled to the commodity
 # balance item.
-.nld_crop_carbon <- function(data, years, geo_key = "polity_code") {
+.nld_crop_carbon <- function(data, years) {
   inputs <- data$carbon_inputs %||%
     build_soil_carbon_inputs(
       resolution = "grid",
@@ -831,7 +829,7 @@
     "crop_area_ha"
   )
   .check_columns(inputs, cols, "carbon_inputs")
-  geo_val <- .nld_geo_values(inputs, geo_key, "carbon_inputs")
+  geo_val <- .nld_polity_values(inputs, "carbon_inputs")
   check_inputs_supplied(
     inputs,
     c("soil carbon input" = "total_c_input_mgc_ha_yr")
@@ -886,12 +884,11 @@
       method_root_depth = paste0("fixed_", .env$point)
     ))
   }
-  geo_key <- .nld_geo_key(rows)
   prod <- .nld_prod_root_depth(point)
   topsoil <- .n_constant("root_depth_topsoil_cm")
   rows |>
     dplyr::left_join(
-      .nld_pooled_root_depth(prod, data, years, geo_key),
+      .nld_pooled_root_depth(prod, data, years),
       by = c(".lon", ".lat", ".polity", ".item", ".year", "water_regime"),
       relationship = "many-to-one"
     ) |>
@@ -968,25 +965,16 @@
 
 # The depth of each cell's commodity balance item and water regime, pooled
 # over its production items by WHEP's hectares of each in that regime.
-.nld_pooled_root_depth <- function(
-  prod,
-  data,
-  years,
-  geo_key = "polity_code"
-) {
+.nld_pooled_root_depth <- function(prod, data, years) {
   areas <- data$regime_areas %||%
     .sci_engine_crops(
       years,
-      data$country_grid %||% .sci_read_country_grid()
+      data$country_grid %||% .sci_read_country_grid(geographic_key = "polity")
     )
-  if (
-    identical(geo_key, "polity_code") &&
-      !rlang::has_name(areas, "polity_code")
-  ) {
-    areas <- .ensure_polity_key(areas)
+  if (!rlang::has_name(areas, "polity_code")) {
+    areas <- .nb_enter_polity(areas)$data
   }
   checked <- .lid_check_areas(areas)
-  area_key <- .lid_geo_key(checked)
   checked |>
     dplyr::filter(.data$year %in% years) |>
     tidyr::pivot_longer(
@@ -1007,17 +995,17 @@
       .pooled_cm = sum(.data$depth_cm * .data$weight_ha) /
         sum(.data$weight_ha),
       .pooled_proxy = any(.data$proxy),
-      .by = dplyr::all_of(c(
+      .by = c(
         "lon",
         "lat",
-        area_key,
+        "polity_code",
         "item_cbs_code",
         "year",
         "water_regime"
-      ))
+      )
     ) |>
-    dplyr::mutate(.polity = as.character(.data[[area_key]])) |>
-    dplyr::select(-dplyr::all_of(area_key)) |>
+    dplyr::mutate(.polity = as.character(.data$polity_code)) |>
+    dplyr::select(-"polity_code") |>
     dplyr::rename(
       .lon = "lon",
       .lat = "lat",

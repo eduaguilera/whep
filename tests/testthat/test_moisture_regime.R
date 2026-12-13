@@ -870,50 +870,41 @@ testthat::test_that("classifier supports pure polity_code across shared cells wi
       prec_mm = 400,
       pet_mm = 1000
     )
-  area_map <- c("DEU-1990-2025" = 79L, "CHE-1800-2025" = 211L)
-  area_base <- pol_base |>
-    dplyr::mutate(area_code = unname(area_map[.data$polity_code])) |>
-    dplyr::select(-"polity_code")
-
   out_pol <- .mr_classify_irrig(pol_base, window = "annual") |>
-    dplyr::arrange(.data$polity_code, .data$water_regime)
-  out_area <- .mr_classify_irrig(area_base, window = "annual") |>
-    dplyr::mutate(
-      polity_code = ifelse(
-        .data$area_code == 79L,
-        "DEU-1990-2025",
-        "CHE-1800-2025"
-      )
-    ) |>
     dplyr::arrange(.data$polity_code, .data$water_regime)
 
   testthat::expect_false("area_code" %in% names(out_pol))
   testthat::expect_equal(nrow(out_pol), 4L)
-  testthat::expect_equal(out_pol$water_mm, out_area$water_mm, tolerance = 1e-12)
-  testthat::expect_identical(out_pol$moisture_regime, out_area$moisture_regime)
+  testthat::expect_equal(
+    out_pol$water_mm,
+    c(600, 400, 1100, 400),
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    out_pol$moisture_regime,
+    c("dry", "dry", "wet", "dry")
+  )
 
-  # Separate irrigation record + reporting_polity_code promotion without area_code.
-  rep_climate <- pol_base |>
-    dplyr::select(-"irrig_mm") |>
-    dplyr::rename(reporting_polity_code = "polity_code")
-  rep_irrig <- pol_base |>
-    dplyr::select(
-      "lon",
-      "lat",
-      reporting_polity_code = "polity_code",
-      "item_cbs_code",
-      "water_regime",
-      "year",
-      "irrig_mm"
-    )
-  out_rep <- .mr_classify(
-    rep_climate,
+  # Separate irrigation record on native polity_code without area_code.
+  pol_climate <- dplyr::select(pol_base, -"irrig_mm")
+  pol_irrig <- dplyr::select(
+    pol_base,
+    "lon",
+    "lat",
+    "polity_code",
+    "item_cbs_code",
+    "water_regime",
+    "year",
+    "irrig_mm"
+  )
+  out_sep <- .mr_classify(
+    pol_climate,
     years = 2010L,
     window = "annual",
     water = "precip_irrig",
-    irrigation = rep_irrig
+    irrigation = pol_irrig
   ) |>
     dplyr::arrange(.data$polity_code, .data$water_regime)
-  testthat::expect_false("area_code" %in% names(out_rep))
-  testthat::expect_equal(out_rep$water_mm, out_pol$water_mm, tolerance = 1e-12)
+  testthat::expect_false("area_code" %in% names(out_sep))
+  testthat::expect_equal(out_sep$water_mm, out_pol$water_mm, tolerance = 1e-12)
 })

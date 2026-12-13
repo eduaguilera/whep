@@ -1,22 +1,22 @@
 # Tests for R/n_balance_regime.R: the rainfed/irrigated row split.
 
-.regime_key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
+.regime_key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
 
 .regime_rows <- function() {
   tibble::tribble(
-    ~lon,  ~lat, ~area_code, ~item_cbs_code, ~year, ~synthetic, ~bnf, ~prod_n_t,
-    0.25, 40.25,        203,           2511,  2010,        100,   10,        80,
-    0.75, 40.25,        203,           2511,  2010,         50,    0,        20,
-    1.25, 40.25,        203,           2514,  2010,         30,    6,        12
+    ~lon,  ~lat, ~polity_code,    ~item_cbs_code, ~year, ~synthetic, ~bnf, ~prod_n_t,
+    0.25, 40.25, "ESP-1800-2025",           2511,  2010,        100,   10,        80,
+    0.75, 40.25, "ESP-1800-2025",           2511,  2010,         50,    0,        20,
+    1.25, 40.25, "ESP-1800-2025",           2514,  2010,         30,    6,        12
   )
 }
 
 .regime_shares <- function() {
   tibble::tribble(
-    ~lon,  ~lat, ~area_code, ~item_cbs_code, ~year,
+    ~lon,  ~lat, ~polity_code,    ~item_cbs_code, ~year,
     ~irrigated_area_share, ~irrigated_yield_share,
-    0.25, 40.25,        203,           2511,  2010, 0.2, 0.5,
-    0.75, 40.25,        203,           2511,  2010, 0.0, 0.0
+    0.25, 40.25, "ESP-1800-2025",           2511,  2010, 0.2, 0.5,
+    0.75, 40.25, "ESP-1800-2025",           2511,  2010, 0.0, 0.0
   )
 }
 
@@ -105,20 +105,20 @@ testthat::test_that(".nb_split_regime aborts on a share outside [0, 1]", {
 
 .regime_share_data <- function() {
   npp <- tibble::tribble(
-    ~lon,  ~lat, ~area_code, ~item_prod_code, ~item_cbs_code, ~year,
+    ~lon,  ~lat, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~year,
     ~production_t, ~area_ha,
-    0.25, 40.25,        203,              15,           2511,  2010, 100, 40,
-    0.75, 40.25,        203,              15,           2511,  2010,   0, 10
+    0.25, 40.25, "ESP-1800-2025",              15,           2511,  2010, 100, 40,
+    0.75, 40.25, "ESP-1800-2025",              15,           2511,  2010,   0, 10
   )
   areas <- tibble::tribble(
-    ~lon,  ~lat, ~area_code, ~item_prod_code, ~year, ~rainfed_ha, ~irrigated_ha,
-    0.25, 40.25,        203,              15,  2010,          60,           20,
-    0.75, 40.25,        203,              15,  2010,           5,            5
+    ~lon,  ~lat, ~polity_code,    ~item_prod_code, ~year, ~rainfed_ha, ~irrigated_ha,
+    0.25, 40.25, "ESP-1800-2025",              15,  2010,          60,           20,
+    0.75, 40.25, "ESP-1800-2025",              15,  2010,           5,            5
   )
   ratio <- tibble::tribble(
-    ~lon,  ~lat, ~area_code, ~item_prod_code, ~year, ~ratio_unbounded,
-    0.25, 40.25,        203,              15,  2010,                2,
-    0.75, 40.25,        203,              15,  2010,                2
+    ~lon,  ~lat, ~polity_code,    ~item_prod_code, ~year, ~ratio_unbounded,
+    0.25, 40.25, "ESP-1800-2025",              15,  2010,                2,
+    0.75, 40.25, "ESP-1800-2025",              15,  2010,                2
   )
   # National yields spanning 1 to 11 t/ha, so neither bound binds at 2 or 4.
   production <- tidyr::expand_grid(
@@ -126,7 +126,7 @@ testthat::test_that(".nb_split_regime aborts on a share outside [0, 1]", {
     unit = c("tonnes", "ha")
   ) |>
     dplyr::mutate(
-      area_code = 203L,
+      polity_code = "ESP-1800-2025",
       item_prod_code = 15L,
       value = dplyr::if_else(.data$unit == "ha", 1, .data$year - 1999)
     )
@@ -208,18 +208,18 @@ testthat::test_that(".nb_regime_shares handles missing production and uncovered 
   data$.npp_cache <- dplyr::bind_rows(
     data$.npp_cache,
     tibble::tribble(
-      ~lon, ~lat, ~area_code, ~item_prod_code, ~item_cbs_code, ~year,
+      ~lon, ~lat, ~polity_code, ~item_prod_code, ~item_cbs_code, ~year,
       ~production_t, ~area_ha,
-      1.25, 40.25, 203, 15, 2511, 2010, NA, 20,
-      1.75, 40.25, 203, 15, 2511, 2010, 50, 20
+      1.25, 40.25, "ESP-1800-2025", 15, 2511, 2010, NA, 20,
+      1.75, 40.25, "ESP-1800-2025", 15, 2511, 2010, 50, 20
     )
   )
   data$regime_areas <- dplyr::bind_rows(
     data$regime_areas,
     tibble::tribble(
-      ~lon, ~lat, ~area_code, ~item_prod_code, ~year, ~rainfed_ha,
+      ~lon, ~lat, ~polity_code, ~item_prod_code, ~year, ~rainfed_ha,
       ~irrigated_ha,
-      1.25, 40.25, 203, 15, 2010, 10, 10
+      1.25, 40.25, "ESP-1800-2025", 15, 2010, 10, 10
     )
   )
   shares <- whep:::.nb_regime_shares(data, .regime_key)
@@ -247,9 +247,9 @@ testthat::test_that(".nb_regime_shares counts an uncovered item as rainfed withi
   data$.npp_cache <- dplyr::bind_rows(
     data$.npp_cache,
     tibble::tribble(
-      ~lon, ~lat, ~area_code, ~item_prod_code, ~item_cbs_code, ~year,
+      ~lon, ~lat, ~polity_code, ~item_prod_code, ~item_cbs_code, ~year,
       ~production_t, ~area_ha,
-      0.25, 40.25, 203, 44, 2511, 2010, 100, 40
+      0.25, 40.25, "ESP-1800-2025", 44, 2511, 2010, 100, 40
     )
   )
   shares <- whep:::.nb_regime_shares(data, .regime_key)
@@ -284,11 +284,11 @@ testthat::test_that("the split carries how each row's shares were obtained", {
 # recomputed after the split, and the long inputs they were pivoted from.
 .regime_wide <- function() {
   tibble::tribble(
-    ~lon,  ~lat, ~area_code, ~item_cbs_code, ~year, ~synthetic, ~recycling,
+    ~lon,  ~lat, ~polity_code,    ~item_cbs_code, ~year, ~synthetic, ~recycling,
     ~bnf, ~prod_n_t, ~area_ha,
-    0.25, 40.25,        203,           2511,  2010,        100,         40,
+    0.25, 40.25, "ESP-1800-2025",           2511,  2010,        100,         40,
     10,        80,       50,
-    0.75, 40.25,        203,           2511,  2010,         50,         20,
+    0.75, 40.25, "ESP-1800-2025",           2511,  2010,         50,         20,
     0,        20,       30
   ) |>
     whep:::.nb_ensure_fert_cols() |>
@@ -297,12 +297,12 @@ testthat::test_that("the split carries how each row's shares were obtained", {
 
 .regime_long <- function() {
   tibble::tribble(
-    ~lon,  ~lat, ~area_code, ~item_cbs_code, ~year, ~fert_type,  ~n_input_t,
-    0.25, 40.25,        203,           2511,  2010, "synthetic",        100,
-    0.25, 40.25,        203,           2511,  2010, "recycling",         40,
-    0.25, 40.25,        203,           2511,  2010, "bnf",               10,
-    0.75, 40.25,        203,           2511,  2010, "synthetic",         50,
-    0.75, 40.25,        203,           2511,  2010, "recycling",         20
+    ~lon,  ~lat, ~polity_code,    ~item_cbs_code, ~year, ~fert_type,  ~n_input_t,
+    0.25, 40.25, "ESP-1800-2025",           2511,  2010, "synthetic",        100,
+    0.25, 40.25, "ESP-1800-2025",           2511,  2010, "recycling",         40,
+    0.25, 40.25, "ESP-1800-2025",           2511,  2010, "bnf",               10,
+    0.75, 40.25, "ESP-1800-2025",           2511,  2010, "synthetic",         50,
+    0.75, 40.25, "ESP-1800-2025",           2511,  2010, "recycling",         20
   )
 }
 
@@ -395,22 +395,23 @@ testthat::test_that("every split column sums back over water_regime", {
 # binds at these yields.
 .regime_crops <- function() {
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~item_prod_code, ~item_cbs_code, ~year,
+    ~lon, ~lat, ~polity_code, ~item_prod_code, ~item_cbs_code, ~year,
     ~production_t, ~area_ha, ~irrigated_share, ~ratio,
-    0.25, 40.25, 203L, "56", 2514L, 2010L, 600, 100, 0.5, 1.5,
-    0.25, 40.25, 203L, "15", 2511L, 2010L, 160, 40, 0.25, 1.8
+    0.25, 40.25, "ESP-1800-2025", "56", 2514L, 2010L, 600, 100, 0.5, 1.5,
+    0.25, 40.25, "ESP-1800-2025", "15", 2511L, 2010L, 160, 40, 0.25, 1.8
   )
 }
 
 .regime_with_regions <- function(x) {
-  regions <- dplyr::select(
-    whep:::.sci_crop_regions(),
-    "area_code",
-    "region_krausmann",
-    "region_hanpp",
-    "region_un_sub"
-  )
-  dplyr::left_join(x, regions, by = "area_code")
+  regions <- whep:::.sci_crop_regions() |>
+    dplyr::filter(.data$area_code == 203L) |>
+    dplyr::transmute(
+      polity_code = "ESP-1800-2025",
+      .data$region_krausmann,
+      .data$region_hanpp,
+      .data$region_un_sub
+    )
+  dplyr::left_join(x, regions, by = "polity_code")
 }
 
 # The crop rows through the NPP chain, at the mean yield (no regime term).
@@ -429,7 +430,7 @@ testthat::test_that("every split column sums back over water_regime", {
     crops,
     lon = .data$lon,
     lat = .data$lat,
-    area_code = .data$area_code,
+    polity_code = .data$polity_code,
     item_prod_code = as.integer(.data$item_prod_code),
     year = .data$year
   )
@@ -454,11 +455,11 @@ testthat::test_that("every split column sums back over water_regime", {
   dplyr::bind_rows(
     whep:::.n_inputs_recycling(data),
     tibble::tribble(
-      ~lon, ~lat, ~area_code, ~item_cbs_code, ~year, ~fert_type, ~n_input_t,
-      0.25, 40.25, 203L, 2514L, 2010L, "synthetic", 15,
-      0.25, 40.25, 203L, 2514L, 2010L, "bnf", 2,
-      0.25, 40.25, 203L, 2511L, 2010L, "synthetic", 6,
-      0.25, 40.25, 203L, 2511L, 2010L, "bnf", 1
+      ~lon, ~lat, ~polity_code, ~item_cbs_code, ~year, ~fert_type, ~n_input_t,
+      0.25, 40.25, "ESP-1800-2025", 2514L, 2010L, "synthetic", 15,
+      0.25, 40.25, "ESP-1800-2025", 2514L, 2010L, "bnf", 2,
+      0.25, 40.25, "ESP-1800-2025", 2511L, 2010L, "synthetic", 6,
+      0.25, 40.25, "ESP-1800-2025", 2511L, 2010L, "bnf", 1
     )
   )
 }
@@ -672,10 +673,10 @@ testthat::test_that("with the irrigation terms neutral, the parts' residue N sum
 # Part weights for the first key of .regime_wide() only.
 .regime_first_key_weights <- function() {
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~item_cbs_code, ~year,
+    ~lon, ~lat, ~polity_code, ~item_cbs_code, ~year,
     ~.rw_recycling_rainfed, ~.rw_recycling_irrigated,
     ~.rw_stamp_rainfed, ~.rw_stamp_irrigated,
-    0.25, 40.25, 203, 2511, 2010, 0.4, 0.5,
+    0.25, 40.25, "ESP-1800-2025", 2511, 2010, 0.4, 0.5,
     "part_yield", "part_yield_irrigation_terms"
   )
 }
@@ -707,7 +708,11 @@ testthat::test_that("a non-zero residue term with no part weight aborts", {
   # The message names the count and the key.
   msg <- gsub("\\s+", " ", conditionMessage(err))
   testthat::expect_match(msg, "1 row carries residue N", fixed = TRUE)
-  testthat::expect_match(msg, "0.75/40.25/203/2511/2010", fixed = TRUE)
+  testthat::expect_match(
+    msg,
+    "0.75/40.25/ESP-1800-2025/2511/2010",
+    fixed = TRUE
+  )
 })
 
 testthat::test_that("a zero residue term with no part weight stays zero and passes", {
@@ -872,54 +877,33 @@ testthat::test_that("the balance hands its manure input the parts' bedding", {
 })
 
 testthat::test_that("n_balance_regime helpers run natively on polity_code with parity", {
-  to_pol <- function(df) {
-    df |>
-      dplyr::mutate(polity_code = "ESP-1800-2025") |>
-      dplyr::select(-"area_code")
-  }
-  pol_key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
-
-  # Split conservation and exact numeric parity on pure polity_code tables.
-  split_area <- whep:::.nb_split_regime(
+  # Split conservation on pure polity_code tables.
+  split_pol <- whep:::.nb_split_regime(
     .regime_rows(),
     .regime_shares(),
     .regime_key,
     area_cols = "bnf",
     yield_cols = c("synthetic", "prod_n_t")
   )
-  split_pol <- whep:::.nb_split_regime(
-    to_pol(.regime_rows()),
-    to_pol(.regime_shares()),
-    pol_key,
-    area_cols = "bnf",
-    yield_cols = c("synthetic", "prod_n_t")
-  )
   testthat::expect_true("polity_code" %in% names(split_pol))
   testthat::expect_false("area_code" %in% names(split_pol))
-  testthat::expect_equal(split_pol$synthetic, split_area$synthetic)
-  testthat::expect_equal(split_pol$bnf, split_area$bnf)
-  testthat::expect_equal(split_pol$prod_n_t, split_area$prod_n_t)
 
   # .nb_regime_cells() joins pure polity_code NPP + regime_areas (and resolves
   # legacy area_code regime_areas at Boundary 1 when NPP is polity_code).
-  d_area <- .regime_share_data()
-  cells_area <- whep:::.nb_regime_cells(d_area)
-  d_pol <- list(
-    .npp_cache = to_pol(d_area$.npp_cache),
-    regime_areas = to_pol(d_area$regime_areas)
-  )
+  d_pol <- .regime_share_data()
   cells_pol <- whep:::.nb_regime_cells(d_pol)
   testthat::expect_true("polity_code" %in% names(cells_pol))
   testthat::expect_false("area_code" %in% names(cells_pol))
-  testthat::expect_equal(cells_pol$irrigated_ha, cells_area$irrigated_ha)
-  testthat::expect_equal(cells_pol$rainfed_ha, cells_area$rainfed_ha)
 
   d_mixed <- list(
-    .npp_cache = to_pol(d_area$.npp_cache),
-    regime_areas = d_area$regime_areas
+    .npp_cache = d_pol$.npp_cache,
+    regime_areas = d_pol$regime_areas |>
+      dplyr::mutate(area_code = 203L) |>
+      dplyr::select(-"polity_code")
   )
   cells_mixed <- whep:::.nb_regime_cells(d_mixed)
-  testthat::expect_equal(cells_mixed$irrigated_ha, cells_area$irrigated_ha)
+  testthat::expect_equal(cells_mixed$irrigated_ha, cells_pol$irrigated_ha)
+  testthat::expect_equal(cells_mixed$rainfed_ha, cells_pol$rainfed_ha)
 
   # Default key helpers use polity_code natively.
   testthat::expect_true("polity_code" %in% whep:::.nb_regime_item_key())

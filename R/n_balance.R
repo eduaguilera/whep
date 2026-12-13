@@ -410,23 +410,6 @@ build_nitrogen_balance <- function(
     "data$n_balance_drivers"
   )
   .nb_check_driver_sources(data, m, resolution)
-  geo_key <- .balance_geo_key(
-    data$n_inputs,
-    data$bnf_input,
-    data$npp_n_input,
-    data$ag_land_support,
-    data$cell_polity,
-    data$carbon_balance,
-    data$primary_prod,
-    data$fertilizer,
-    data$cropland_ha,
-    data[["total_population"]],
-    data$residue_destiny_input,
-    data$n_balance_drivers,
-    data$n_balance_leaching_drivers
-  )
-  key <- .nb_key(resolution, geo_key)
-
   # Compute calculate_npp_carbon_nitrogen() once and cache it on data, so
   # build_n_inputs()'s "recycling" term and this function's own prod_n_t
   # term (both calling .n_balance_npp()) share one result instead of each
@@ -437,8 +420,9 @@ build_nitrogen_balance <- function(
   # table: derived twice they could disagree, and area_ha would silently fall
   # back to harvested area even though physical support was available.
   data$.polity_validity <- polity_validity
-  data$.geo_key <- geo_key
+  data$.geo_key <- .ni_detect_geo_key(data)
   data$ag_land_support <- .ni_resolve_land_support(data, years = NULL)
+  key <- .nb_key(resolution)
   data <- .nb_attach_regime_layer(data, key, resolution, m$regime)
   n_inputs <- (data$n_inputs %||%
     build_n_inputs(
@@ -447,6 +431,9 @@ build_nitrogen_balance <- function(
       data = data
     )) |>
     .human_upgrade_legacy_inputs()
+  entered <- .nb_enter_balance_data(n_inputs, data)
+  n_inputs <- entered$n_inputs
+  data <- entered$data
   data <- .human_upgrade_legacy_drivers(data)
   .nb_validate_input_grain(n_inputs, resolution)
 
@@ -460,7 +447,88 @@ build_nitrogen_balance <- function(
     .nb_indicators_pass2(m, data, split$key, gwp) |>
     dplyr::mutate(method_drivers = drivers$stamp) |>
     .nb_finalise() |>
+    .nb_exit_polity(entered) |>
     .balance_polity_tail(polity_validity)
+}
+
+# Boundary-1 entry normaliser for build_nitrogen_balance(): converts `n_inputs`
+# and all year-keyed tables in `data` onto `polity_code` once at entry, while
+# recording the `(year, polity_code) -> area_code` boundary map for legacy
+# callers so the balance pipeline runs strictly on `polity_code`.
+.nb_has_geo_key <- function(df) {
+  is.data.frame(df) &&
+    rlang::has_name(df, "year") &&
+    any(rlang::has_name(
+      df,
+      c("polity_code", "reporting_polity_code", "area_code")
+    ))
+}
+
+.nb_enter_balance_data <- function(n_inputs, data) {
+  inp <- if (.nb_has_geo_key(n_inputs)) {
+    .nb_enter_polity(n_inputs)
+  } else {
+    list(data = n_inputs, legacy = FALSE, map = NULL)
+  }
+  slots <- c(
+    "ag_land_support",
+    ".npp_cache",
+    "npp_n_input",
+    "regime_areas",
+    "regime_shares",
+    "carbon_balance",
+    "residue_destiny_input",
+    "n_balance_drivers",
+    "n_balance_leaching_drivers",
+    "soil_moisture",
+    "moisture_regime",
+    "carbon_inputs",
+    "crop_production",
+    "primary_prod"
+  )
+  entered_slots <- purrr::map(
+    rlang::set_names(slots),
+    \(nm) if (.nb_has_geo_key(data[[nm]])) .nb_enter_polity(data[[nm]])
+  ) |>
+    purrr::compact()
+  data[names(entered_slots)] <- purrr::map(entered_slots, "data")
+  slot_maps <- if (isTRUE(inp$legacy)) {
+    purrr::map(entered_slots, "map")
+  } else {
+    list()
+  }
+  intake_map <- if (isTRUE(inp$legacy)) {
+    .nb_intake_legacy_map(data$livestock_intake)
+  }
+  list(
+    n_inputs = inp$data,
+    data = data,
+    legacy = isTRUE(inp$legacy),
+    map = do.call(
+      .nb_merge_polity_maps,
+      c(list(inp$map, intake_map), slot_maps)
+    )
+  )
+}
+
+.nb_intake_legacy_map <- function(intake) {
+  if (
+    !is.data.frame(intake) || !all(c("territory", "year") %in% names(intake))
+  ) {
+    return(NULL)
+  }
+  terr <- as.character(intake$territory)
+  is_num <- !is.na(terr) & grepl("^[0-9]+$", trimws(terr))
+  if (!any(is_num)) {
+    return(NULL)
+  }
+  tibble::tibble(
+    year = as.integer(intake$year[is_num]),
+    area_code = as.integer(terr[is_num])
+  ) |>
+    dplyr::distinct(.data$year, .data$area_code) |>
+    .nb_enter_polity(legacy = TRUE) |>
+    purrr::pluck("map")
 }
 
 # ---- Private helpers: loss drivers ----------------------------------------
@@ -644,11 +712,11 @@ build_nitrogen_balance <- function(
   )
 }
 
-.nb_key <- function(resolution, geo_key = "polity_code") {
+.nb_key <- function(resolution) {
   if (resolution == "grid") {
-    c("lon", "lat", geo_key, "item_cbs_code", "year")
+    c("lon", "lat", "polity_code", "item_cbs_code", "year")
   } else {
-    c(geo_key, "item_cbs_code", "year")
+    c("polity_code", "item_cbs_code", "year")
   }
 }
 
@@ -721,8 +789,7 @@ build_nitrogen_balance <- function(
   if (resolution != "grid") {
     return(invisible(n_inputs))
   }
-  geo_key <- .spatial_geo_key(n_inputs)
-  key <- c("lon", "lat", geo_key, "item_cbs_code", "year")
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
   .check_columns(n_inputs, key, "n_inputs")
   incomplete <- !stats::complete.cases(n_inputs[, key, drop = FALSE])
   if (any(incomplete)) {
@@ -993,7 +1060,7 @@ build_nitrogen_balance <- function(
       intake_dm_t = sum(.data$intake_dm_t, na.rm = TRUE),
       .by = c("year", "territory", "sub_territory")
     ) |>
-    .nb_grazed_coords(geo_key = .spatial_geo_key(x)) |>
+    .nb_grazed_coords() |>
     dplyr::summarise(
       grazed_weeds_n_t = sum(.data$intake_dm_t * weed_n_kgdm, na.rm = TRUE),
       .by = dplyr::all_of(key)
@@ -1049,18 +1116,13 @@ build_nitrogen_balance <- function(
 # grassland rows (.ni_manure_item_cbs()): this keys grazed weeds onto the
 # grass N rows they belong with instead of the NA "no specific item" code
 # (which never matches the 3000L grass input rows).
-.nb_grazed_coords <- function(x, geo_key = "polity_code") {
+.nb_grazed_coords <- function(x) {
   coords <- .ni_manure_coords(x$sub_territory)
-  geo_val <- if (geo_key == "polity_code") {
-    .nb_territory_to_polity(x$territory, x$year)
-  } else {
-    .manure_territory_to_area_code(x$territory)
-  }
   x |>
     dplyr::mutate(
       lon = coords$lon,
       lat = coords$lat,
-      "{geo_key}" := geo_val,
+      polity_code = .nb_territory_to_polity(.data$territory, .data$year),
       item_cbs_code = 3000L
     )
 }
@@ -1487,11 +1549,10 @@ build_nitrogen_balance <- function(
       .data$c_input_t,
       .data$.item_n_t
     )
-  geo_key <- .spatial_geo_key(rows)
   polity <- dplyr::summarise(
     own,
     .polity_cn = sum(.data$c_input_t) / sum(.data$.item_n_t),
-    .by = dplyr::all_of(c(geo_key, "item_cbs_code", "year"))
+    .by = c("polity_code", "item_cbs_code", "year")
   )
   global <- dplyr::summarise(
     own,
@@ -1501,7 +1562,7 @@ build_nitrogen_balance <- function(
   out <- rows |>
     dplyr::left_join(
       polity,
-      by = c(geo_key, "item_cbs_code", "year"),
+      by = c("polity_code", "item_cbs_code", "year"),
       relationship = "many-to-one"
     ) |>
     dplyr::left_join(
@@ -1867,9 +1928,8 @@ build_nitrogen_balance <- function(
 }
 
 .nb_present_key <- function(x) {
-  geo_key <- .spatial_geo_key(x)
   intersect(
-    c("lon", "lat", geo_key, "item_cbs_code", "water_regime", "year"),
+    c("lon", "lat", "polity_code", "item_cbs_code", "water_regime", "year"),
     names(x)
   )
 }

@@ -255,16 +255,63 @@ build_n_deposition <- function(
   noy <- data$noy %||% read_n_deposition("noy", years = years)
   nhx <- .nd_filter_years(nhx, years)
   noy <- .nd_filter_years(noy, years)
-  polity <- .wb_normalize_cell_polity(data$cell_polity, "cell_area_ha")
-  geo_key <- .spatial_geo_key(polity)
+  polity_raw <- .wb_normalize_cell_polity(data$cell_polity, "cell_area_ha")
+  entered <- .nd_enter_polity(polity_raw)
+  polity <- entered$data
   key <- .nd_resolve_split(polity, split)
   categories <- .nd_resolve_categories(polity, categories)
   share <- .nd_category_shares(.nd_polity_share(polity, key), categories)
-  .nd_assemble(nhx, noy, share, key, categories, geo_key) |>
+  .nd_assemble(nhx, noy, share, key, categories) |>
+    .nd_exit_polity(entered) |>
     .balance_polity_tail(polity_validity)
 }
 
 # ---- Private helpers --------------------------------------------------
+
+.nd_enter_polity <- function(polity) {
+  if (
+    rlang::has_name(polity, "polity_code") ||
+      !rlang::has_name(polity, "area_code")
+  ) {
+    return(list(data = polity, legacy = FALSE, map = NULL))
+  }
+  raw_area <- polity$area_code
+  u_ac <- unique(raw_area[!is.na(raw_area)])
+  resolved <- if (length(u_ac) == 0L) {
+    character(0L)
+  } else {
+    add_polity_code(
+      tibble::tibble(..whep_area = u_ac),
+      code_column = "..whep_area",
+      year_column = NULL,
+      polity_code_column = "polity_code"
+    )$polity_code
+  }
+  pol_code <- resolved[match(raw_area, u_ac)]
+  miss <- is.na(pol_code) & !is.na(raw_area)
+  if (any(miss)) {
+    pol_code[miss] <- paste0(".whep_unmapped_area_", raw_area[miss])
+  }
+  keep <- !duplicated(pol_code)
+  map <- tibble::tibble(
+    polity_code = pol_code[keep],
+    area_code = raw_area[keep]
+  )
+  out <- dplyr::mutate(polity, polity_code = pol_code) |>
+    dplyr::select(-"area_code")
+  list(data = out, legacy = TRUE, map = map)
+}
+
+.nd_exit_polity <- function(df, entered) {
+  if (!isTRUE(entered$legacy)) {
+    return(df)
+  }
+  pos <- match("polity_code", names(df))
+  idx <- match(df$polity_code, entered$map$polity_code)
+  df$area_code <- entered$map$area_code[idx]
+  df <- dplyr::select(df, -"polity_code")
+  .nb_relocate_pos(df, "area_code", pos)
+}
 
 .nd_filter_years <- function(x, years) {
   if (is.null(years)) {
@@ -418,27 +465,20 @@ build_n_deposition <- function(
 # an unjoinable `NA` bucket. The conversion belongs at the caller's boundary
 # (DA-23), so it is refused rather than performed.
 .nd_check_area_key <- function(support) {
-  geo_key <- .spatial_geo_key(support)
-  dup <- if (geo_key == "area_code") {
-    support |>
-      dplyr::count(.data$lon, .data$lat, .data$area_code, name = "n_rows") |>
-      dplyr::filter(.data$n_rows > 1L | is.na(.data$area_code))
-  } else {
-    key_cols <- c("lon", "lat", geo_key)
-    val <- support[[geo_key]]
-    bad_id <- !is.character(val) | is.na(val) | !nzchar(trimws(val))
-    dup_row <- duplicated(support[key_cols]) |
-      duplicated(support[key_cols], fromLast = TRUE)
-    support[bad_id | dup_row, key_cols, drop = FALSE]
-  }
+  key_cols <- c("lon", "lat", "polity_code")
+  val <- support$polity_code
+  bad_id <- !is.character(val) | is.na(val) | !nzchar(trimws(val))
+  dup_row <- duplicated(support[key_cols]) |
+    duplicated(support[key_cols], fromLast = TRUE)
+  dup <- support[bad_id | dup_row, key_cols, drop = FALSE]
   if (nrow(dup) == 0L) {
     return(invisible(NULL))
   }
   cli::cli_abort(c(
-    "{.arg cell_polity} must hold one row per cell and {.field {geo_key}}.",
-    x = "{nrow(dup)} cell-{.field {geo_key}} group{?s} {?is/are} duplicated
+    "{.arg cell_polity} must hold one row per cell and {.field polity_code}.",
+    x = "{nrow(dup)} cell-{.field polity_code} group{?s} {?is/are} duplicated
          or {.val NA}.",
-    i = "Each cell-{.field {geo_key}} pair must be unique and non-missing;
+    i = "Each cell-{.field polity_code} pair must be unique and non-missing;
          deposition rows will not fold two polities into one silently."
   ))
 }
@@ -678,8 +718,7 @@ build_n_deposition <- function(
   noy,
   polity,
   key,
-  categories,
-  geo_key = .spatial_geo_key(polity)
+  categories
 ) {
   total <- dplyr::full_join(
     .nd_tag_source(nhx),
@@ -715,7 +754,7 @@ build_n_deposition <- function(
     dplyr::select(
       "lon",
       "lat",
-      dplyr::all_of(geo_key),
+      "polity_code",
       "year",
       "area_category",
       "deposition_kgn_ha",

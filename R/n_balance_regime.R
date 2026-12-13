@@ -103,10 +103,7 @@
   if (method != "yield_split" || is.null(shares)) {
     return(list(shares = shares, residue = NULL, bedding = NULL))
   }
-  parts <- .nb_item_part_factors(
-    items,
-    .nb_residue_item_key(.spatial_geo_key(items))
-  )
+  parts <- .nb_item_part_factors(items, .nb_residue_item_key())
   list(
     shares = shares,
     residue = .nb_residue_weights(parts, data, key),
@@ -135,8 +132,11 @@
   if (!re_evaluated || !beds) {
     return(data)
   }
-  data$.regime_layer <- .nb_regime_layer(data, key, method)
-  data$.regime_bedding_factors <- data$.regime_layer$bedding
+  dest_in <- .nb_enter_polity(data$residue_destiny_input)
+  pol_key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
+  layer <- .nb_regime_layer(data, pol_key, method)
+  data$.regime_layer <- layer
+  data$.regime_bedding_factors <- .nb_exit_polity(layer$bedding, dest_in)
   data
 }
 
@@ -302,20 +302,15 @@
   if (is.null(npp)) {
     return(NULL)
   }
-  areas <- data$regime_areas %||%
+  npp <- .nb_enter_polity(npp, legacy = FALSE)$data
+  areas <- (data$regime_areas %||%
     .sci_engine_crops(
       sort(unique(npp$year)),
       data$country_grid %||% .sci_read_country_grid()
-    )
-  geo_key <- .spatial_geo_key(npp)
-  if (
-    identical(geo_key, "polity_code") &&
-      !rlang::has_name(areas, "polity_code") &&
-      rlang::has_name(areas, "area_code")
-  ) {
-    areas <- .ensure_polity_key(areas)
-  }
-  item_key <- .nb_regime_item_key(geo_key)
+    )) |>
+    .nb_enter_polity(legacy = FALSE) |>
+    purrr::pluck("data")
+  item_key <- .nb_regime_item_key()
   npp |>
     .nb_fresh_production() |>
     dplyr::summarise(
@@ -381,8 +376,7 @@
       lat = round(as.numeric(.data$lat), 2),
       item_prod_code = as.integer(.data$item_prod_code),
       year = as.integer(.data$year),
-      dplyr::across(dplyr::any_of("polity_code"), as.character),
-      dplyr::across(dplyr::any_of("area_code"), as.integer)
+      dplyr::across(dplyr::any_of("polity_code"), as.character)
     )
 }
 
@@ -698,7 +692,7 @@
 # fraction times its residue (root) N per hectare times the part's residue
 # (root) factor. `parts` is .nb_item_part_factors()' result.
 .nb_residue_weights <- function(parts, data, key) {
-  item_key <- .nb_residue_item_key(.spatial_geo_key(parts))
+  item_key <- .nb_residue_item_key()
   values <- .nb_item_residue_n(data, item_key)
   unsplit_items <- dplyr::anti_join(values, parts, by = item_key)
   parts <- dplyr::bind_rows(parts, .nb_rainfed_parts(unsplit_items, item_key))
@@ -744,7 +738,7 @@
   parts |>
     dplyr::summarise(
       bedding_factor = sum(.data$area_frac * .data$residue_factor),
-      .by = dplyr::all_of(.nb_residue_item_key(.spatial_geo_key(parts)))
+      .by = dplyr::all_of(.nb_residue_item_key())
     )
 }
 
@@ -783,7 +777,7 @@
 # picks) and the used, bedding and burnt residue N of the residue-destiny
 # input, zero where an item is in one table and not the other.
 .nb_item_residue_n <- function(data, item_key) {
-  npp <- .n_balance_npp(data)
+  npp <- .nb_enter_polity(.n_balance_npp(data), legacy = FALSE)$data
   basis <- .ni_recycling_basis(npp, data)
   removal_cols <- setdiff(.nb_regime_residue_cols(), "recycling")
   recycled <- npp |>
@@ -797,6 +791,10 @@
     recycled[removal_cols] <- 0
     return(recycled)
   }
+  data$residue_destiny_input <- .nb_enter_polity(
+    data$residue_destiny_input,
+    legacy = FALSE
+  )$data
   removed <- .nb_residue_destiny_n(data, item_key) |>
     .nb_round_cell_coords()
   dplyr::full_join(

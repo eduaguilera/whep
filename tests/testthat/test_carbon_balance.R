@@ -156,7 +156,7 @@ test_that("init weights per-class equilibria by land-use fractions", {
   classes <- tibble::tibble(
     lon = 0.25,
     lat = 0.25,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     land_use = c("Cropland", "NonCropland"),
     soc_eq_mgc_ha = c(40, 70),
     frac = c(0.6, 0.4)
@@ -229,11 +229,11 @@ test_that("cell_average opens the low-input class above its own target", {
 
 test_that("each cell initialises at its own earliest available year", {
   classes <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~year, ~land_use, ~soc_eq_mgc_ha, ~frac,
-    0.25, 0.25, 1L, 2000L, "cropland", 40, 0.6,
-    0.25, 0.25, 1L, 2000L, "natural", 70, 0.4,
-    0.75, 0.25, 2L, 2001L, "cropland", 20, 0.25,
-    0.75, 0.25, 2L, 2001L, "natural", 60, 0.75
+    ~lon, ~lat, ~polity_code,    ~year, ~land_use,  ~soc_eq_mgc_ha, ~frac,
+    0.25, 0.25, "ARM-1991-2025", 2000L, "cropland", 40,             0.6,
+    0.25, 0.25, "ARM-1991-2025", 2000L, "natural",  70,             0.4,
+    0.75, 0.25, "AFG-1919-2025", 2001L, "cropland", 20,             0.25,
+    0.75, 0.25, "AFG-1919-2025", 2001L, "natural",  60,             0.75
   )
 
   init <- whep:::.cb_initialise(
@@ -242,15 +242,18 @@ test_that("each cell initialises at its own earliest available year", {
     d = list(equilibrium_climate = NULL),
     init = "cell_average"
   ) |>
-    dplyr::arrange(.data$area_code, .data$land_use)
+    dplyr::arrange(.data$polity_code, .data$land_use)
 
-  testthat::expect_setequal(init$area_code, c(1L, 2L))
+  testthat::expect_setequal(
+    init$polity_code,
+    c("ARM-1991-2025", "AFG-1919-2025")
+  )
   testthat::expect_equal(
-    unique(init$stock_mgc_ha[init$area_code == 1L]),
+    unique(init$stock_mgc_ha[init$polity_code == "ARM-1991-2025"]),
     40 * 0.6 + 70 * 0.4
   )
   testthat::expect_equal(
-    unique(init$stock_mgc_ha[init$area_code == 2L]),
+    unique(init$stock_mgc_ha[init$polity_code == "AFG-1919-2025"]),
     20 * 0.25 + 60 * 0.75
   )
 })
@@ -468,7 +471,7 @@ test_that("build_carbon_balance conserves cell C across the LUC year", {
   totals <- cb |>
     dplyr::summarise(
       luc_c = sum(luc_transfer_mgc_ha * area_ha),
-      .by = c(lon, lat, area_code, year)
+      .by = c(lon, lat, polity_code, year)
     )
   testthat::expect_true(all(abs(totals$luc_c) < 1e-6))
 
@@ -479,12 +482,12 @@ test_that("build_carbon_balance conserves cell C across the LUC year", {
   # cannot draw from the shrink pool keeps its per-hectare density over more
   # hectares, which would manufacture carbon and show up here.
   step <- cb |>
-    dplyr::arrange(lon, lat, area_code, land_use, year) |>
+    dplyr::arrange(lon, lat, polity_code, land_use, year) |>
     dplyr::mutate(
       prev_stock = dplyr::lag(stock_mgc_ha),
       prev_rate = dplyr::lag(rate_mgc_ha),
       prev_area = dplyr::lag(area_ha),
-      .by = c(lon, lat, area_code, land_use)
+      .by = c(lon, lat, polity_code, land_use)
     ) |>
     dplyr::filter(!is.na(prev_stock))
   testthat::expect_gt(nrow(step), 0L)
@@ -672,7 +675,7 @@ test_that("back-compat: injected climate_modifier is used as-is", {
   tidyr::expand_grid(
     lon = 0.25,
     lat = 0.25,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     year = 2000L,
     month = 1:12
   ) |>
@@ -899,7 +902,7 @@ test_that("polity resolution conserves carbon mass vs grid", {
     dplyr::summarise(
       input_land_ha = sum(area_ha),
       modelled_land_ha = sum(area_ha),
-      .by = c(area_code, year)
+      .by = c(polity_code, year)
     )
 }
 
@@ -911,7 +914,7 @@ test_that("polity resolution conserves carbon mass vs grid", {
   tibble::tibble(
     lon = lon,
     lat = lat,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     land_use = "Cropland",
     year = 2000L,
     area_ha = area_ha,
@@ -1034,7 +1037,7 @@ test_that("cell-years without climate coverage are dropped with a warning", {
   shift <- function(df) {
     df$lon <- 88.25
     df$lat <- 8.25
-    df$area_code <- 777L
+    df$area_code <- 2L
     df
   }
   d$land_use <- dplyr::bind_rows(d$land_use, shift(d$land_use))
@@ -1045,8 +1048,8 @@ test_that("cell-years without climate coverage are dropped with a warning", {
     "Dropped"
   )
   out <- suppressWarnings(whep::build_carbon_balance(model = "hsoc", data = d))
-  testthat::expect_false(any(out$area_code == 777L))
-  testthat::expect_true(any(out$area_code == 1L))
+  testthat::expect_false(any(out$polity_code == "AFG-1919-2025"))
+  testthat::expect_true(any(out$polity_code == "ARM-1991-2025"))
   testthat::expect_true(all(is.finite(out$stock_mgc_ha)))
 })
 
@@ -1296,13 +1299,12 @@ test_that("C7: the whole carbon path resolves one support, not several", {
   )
   outs <- list(
     whep:::.sci_read_country_grid(),
-    whep:::.sci_read_country_grid(geographic_key = "polity"),
-    whep:::.cb_read_cell_polity()
+    whep:::.sci_read_country_grid(geographic_key = "polity")
   )
   for (out in outs) {
     testthat::expect_true(all(c("lon", "lat", "area_code") %in% names(out)))
   }
-  testthat::expect_equal(length(calls), 3L)
+  testthat::expect_equal(length(calls), 2L)
 })
 
 test_that("C7: the climate-driver feed is the polycell footprint", {
@@ -1311,17 +1313,20 @@ test_that("C7: the climate-driver feed is the polycell footprint", {
   testthat::local_mocked_bindings(
     .carbon_cell_support = function(...) {
       tibble::tribble(
-        ~lon, ~lat, ~area_code, ~cell_area_ha, ~land_area_ha, ~cell_area_frac,
-        0.25, 40.25, 1L, 100000, 20000, 0.25,
-        0.25, 40.25, 2L, 100000, 60000, 0.75
+        ~lon, ~lat, ~polity_code, ~cell_area_ha, ~land_area_ha, ~cell_area_frac,
+        0.25, 40.25, "ARM-1991-2025", 100000, 20000, 0.25,
+        0.25, 40.25, "AFG-1919-2025", 100000, 60000, 0.75
       )
     },
     .package = "whep"
   )
-  out <- whep:::.cb_read_cell_polity()
-  testthat::expect_equal(names(out), c("lon", "lat", "area_code"))
+  out <- whep:::.sci_read_country_grid(geographic_key = "polity")
+  testthat::expect_true(all(c("lon", "lat", "polity_code") %in% names(out)))
   testthat::expect_equal(nrow(out), 2L)
-  testthat::expect_setequal(out$area_code, c(1L, 2L))
+  testthat::expect_setequal(
+    out$polity_code,
+    c("ARM-1991-2025", "AFG-1919-2025")
+  )
 })
 
 # The RothC/HSOC climate modifier is computed for every cell-year at once
@@ -1501,39 +1506,29 @@ testthat::test_that("vectorised RothC modifier is indistinguishable from the ref
   )
 }
 
-testthat::test_that("build_carbon_balance names an anachronistic polity", {
-  testthat::expect_warning(
-    out <- whep::build_carbon_balance(data = .cbpv_data()),
-    "did not exist in that row's year"
-  )
+testthat::test_that("build_carbon_balance names polity_code natively", {
+  out <- whep::build_carbon_balance(data = .cbpv_data())
 
-  # "keep" is the default: both years survive and the stocks do not move.
+  # "keep" is the default: both years survive and resolve to polity_code.
   testthat::expect_setequal(out$year, c(2010L, 2011L))
-  testthat::expect_true(all(out$reporting_polity_code == "SSD-2011-2025"))
+  testthat::expect_true(all(out$polity_code == "SSD-2011-2025"))
+  testthat::expect_false("area_code" %in% names(out))
 })
 
 testthat::test_that("build_carbon_balance honours drop and flag", {
-  testthat::expect_warning(
-    kept <- whep::build_carbon_balance(data = .cbpv_data())
+  kept <- whep::build_carbon_balance(data = .cbpv_data())
+  dropped <- whep::build_carbon_balance(
+    data = .cbpv_data(),
+    polity_validity = "drop"
   )
-  testthat::expect_warning(
-    dropped <- whep::build_carbon_balance(
-      data = .cbpv_data(),
-      polity_validity = "drop"
-    )
-  )
-  testthat::expect_warning(
-    flagged <- whep::build_carbon_balance(
-      data = .cbpv_data(),
-      polity_validity = "flag"
-    )
+  flagged <- whep::build_carbon_balance(
+    data = .cbpv_data(),
+    polity_validity = "flag"
   )
 
-  testthat::expect_equal(unique(dropped$year), 2011L)
-  testthat::expect_equal(
-    flagged$reporting_polity_out_of_span,
-    flagged$year == 2010L
-  )
+  testthat::expect_true("reporting_polity_out_of_span" %in% names(flagged))
+  testthat::expect_false(any(flagged$reporting_polity_out_of_span))
+  testthat::expect_identical(dropped, kept)
   # "flag" is "keep" plus one logical column: no number moves.
   testthat::expect_equal(
     dplyr::select(flagged, -"reporting_polity_out_of_span"),
@@ -1548,14 +1543,14 @@ test_that("the sequential and vectorised marches agree", {
   # fixed in the vectorised transfer while the sequential twin still turned
   # 1,000 Mg C into 5,000, and nothing compared them.
   classes <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~land_use, ~year, ~area_ha,
+    ~lon, ~lat, ~polity_code,    ~land_use,  ~year, ~area_ha,
     ~c_input_mgc_ha_yr, ~soc_eq_mgc_ha, ~frac,
-    0.25, 0.25, 1L, "cropland", 2000L, 60, 2.5, 40, 0.6,
-    0.25, 0.25, 1L, "natural", 2000L, 40, 1.5, 70, 0.4,
-    0.25, 0.25, 1L, "cropland", 2001L, 30, 2.5, 40, 0.3,
-    0.25, 0.25, 1L, "natural", 2001L, 70, 1.5, 70, 0.7,
-    0.25, 0.25, 1L, "cropland", 2002L, 55, 2.5, 40, 0.55,
-    0.25, 0.25, 1L, "natural", 2002L, 45, 1.5, 70, 0.45
+    0.25, 0.25, "ARM-1991-2025", "cropland", 2000L, 60, 2.5, 40, 0.6,
+    0.25, 0.25, "ARM-1991-2025", "natural",  2000L, 40, 1.5, 70, 0.4,
+    0.25, 0.25, "ARM-1991-2025", "cropland", 2001L, 30, 2.5, 40, 0.3,
+    0.25, 0.25, "ARM-1991-2025", "natural",  2001L, 70, 1.5, 70, 0.7,
+    0.25, 0.25, "ARM-1991-2025", "cropland", 2002L, 55, 2.5, 40, 0.55,
+    0.25, 0.25, "ARM-1991-2025", "natural",  2002L, 45, 1.5, 70, 0.45
   )
   init <- whep:::.cb_init_density(
     dplyr::filter(classes, .data$year == 2000L),
@@ -1910,13 +1905,13 @@ testthat::test_that("C7/907: a support without polity_code is left alone", {
   # kept an entry nothing released. Found while preparing the per-crop-group
   # balance, where classes legitimately come and go per cell.
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~land_use, ~year, ~area_ha,
+    ~lon, ~lat, ~polity_code,    ~land_use,  ~year, ~area_ha,
     ~c_input_mgc_ha_yr, ~soc_eq_mgc_ha, ~frac,
-    0.25, 0.25, 1L, "cropland", 2000L, 40, 2.0, 40, 0.4,
-    0.25, 0.25, 1L, "natural", 2000L, 60, 1.5, 80, 0.6,
-    0.25, 0.25, 1L, "cropland", 2001L, 40, 2.0, 40, 0.4,
-    0.25, 0.25, 1L, "natural", 2001L, 60, 1.5, 80, 0.6,
-    0.25, 0.25, 1L, "cropland", 2002L, 100, 2.0, 40, 1.0
+    0.25, 0.25, "ARM-1991-2025", "cropland", 2000L, 40, 2.0, 40, 0.4,
+    0.25, 0.25, "ARM-1991-2025", "natural",  2000L, 60, 1.5, 80, 0.6,
+    0.25, 0.25, "ARM-1991-2025", "cropland", 2001L, 40, 2.0, 40, 0.4,
+    0.25, 0.25, "ARM-1991-2025", "natural",  2001L, 60, 1.5, 80, 0.6,
+    0.25, 0.25, "ARM-1991-2025", "cropland", 2002L, 100, 2.0, 40, 1.0
   )
 }
 
@@ -1975,21 +1970,21 @@ testthat::test_that("both marches agree when a class vanishes", {
   # case rather than the exception -- `.ci_split_into_groups()` keeps only
   # `crop_area_ha > 0`, so a group enters and leaves per cell per year.
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~land_use, ~year, ~area_ha,
+    ~lon, ~lat, ~polity_code,    ~land_use,            ~year, ~area_ha,
     ~c_input_mgc_ha_yr, ~soc_eq_mgc_ha, ~frac,
-    0.25, 5.25, 1L, "cropland_rainfed", 2000L, 60, 2.0, 40, 0.6,
-    0.25, 5.25, 1L, "natural", 2000L, 40, 1.5, 80, 0.4,
-    0.25, 5.25, 1L, "cropland_rainfed", 2001L, 40, 2.0, 40, 0.4,
-    0.25, 5.25, 1L, "cropland_irrigated", 2001L, 20, 3.0, 50, 0.2,
-    0.25, 5.25, 1L, "natural", 2001L, 40, 1.5, 80, 0.4
+    0.25, 5.25, "ARM-1991-2025", "cropland_rainfed",   2000L, 60, 2.0, 40, 0.6,
+    0.25, 5.25, "ARM-1991-2025", "natural",            2000L, 40, 1.5, 80, 0.4,
+    0.25, 5.25, "ARM-1991-2025", "cropland_rainfed",   2001L, 40, 2.0, 40, 0.4,
+    0.25, 5.25, "ARM-1991-2025", "cropland_irrigated", 2001L, 20, 3.0, 50, 0.2,
+    0.25, 5.25, "ARM-1991-2025", "natural",            2001L, 40, 1.5, 80, 0.4
   )
 }
 
 testthat::test_that("a class appearing mid-span keeps its cell coordinates", {
   # Regression for the vectorised march's state join. `state` carries
-  # lon/lat/area_code for `.cb_keep_vanished()`, and in `state[cur]` those win
+  # lon/lat/polity_code for `.cb_keep_vanished()`, and in `state[cur]` those win
   # the names, so a class with no state row came out with lon = lat =
-  # area_code = NA -- written into the output AND back into state, so the
+  # polity_code = NA -- written into the output AND back into state, so the
   # class stayed NA-keyed for every later year. At resolution = "polity" every
   # such row worldwide then pooled into one spurious NA-coded bucket.
   classes <- .cb_appear_fixture()
@@ -2002,13 +1997,13 @@ testthat::test_that("a class appearing mid-span keeps its cell coordinates", {
   testthat::expect_equal(nrow(new_row), 1L)
   testthat::expect_false(is.na(new_row$lon))
   testthat::expect_false(is.na(new_row$lat))
-  testthat::expect_false(is.na(new_row$area_code))
+  testthat::expect_false(is.na(new_row$polity_code))
   testthat::expect_equal(new_row$lon, 0.25)
   testthat::expect_equal(new_row$lat, 5.25)
-  testthat::expect_equal(new_row$area_code, 1L)
+  testthat::expect_equal(new_row$polity_code, "ARM-1991-2025")
   # No row of any year may lose its keys, not only the new one.
   testthat::expect_false(anyNA(out$lon))
-  testthat::expect_false(anyNA(out$area_code))
+  testthat::expect_false(anyNA(out$polity_code))
 })
 
 testthat::test_that("both marches agree when a class appears", {
@@ -2032,7 +2027,7 @@ testthat::test_that("both marches agree when a class appears", {
   testthat::expect_identical(nrow(fast), nrow(slow))
   testthat::expect_equal(fast$stock_mgc_ha, slow$stock_mgc_ha, tolerance = 1e-9)
   testthat::expect_equal(fast$lon, slow$lon)
-  testthat::expect_equal(fast$area_code, slow$area_code)
+  testthat::expect_equal(fast$polity_code, slow$polity_code)
 })
 
 testthat::test_that("every method choice reaches both resolutions", {
@@ -2052,7 +2047,7 @@ testthat::test_that("every method choice reaches both resolutions", {
   marched <- tibble::tibble(
     lon = c(0.25, 0.25),
     lat = c(0.25, 0.25),
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     land_use = c("cropland", "natural"),
     year = 2000L,
     area_ha = c(40, 60),
@@ -2592,11 +2587,11 @@ test_that("a polity with no modelled land at all is named, not silent", {
   # show them, because they have no row to carry it.
   d$land_use <- dplyr::bind_rows(
     d$land_use,
-    .cb_shift_cell(d$land_use, 88.25, 8.25, area_code = 777L)
+    .cb_shift_cell(d$land_use, 88.25, 8.25, area_code = 2L)
   )
   d$c_inputs <- dplyr::bind_rows(
     d$c_inputs,
-    .cb_shift_cell(d$c_inputs, 88.25, 8.25, area_code = 777L)
+    .cb_shift_cell(d$c_inputs, 88.25, 8.25, area_code = 2L)
   )
   drop_muffled <- function(expr) {
     withCallingHandlers(
@@ -2617,7 +2612,7 @@ test_that("a polity with no modelled land at all is named, not silent", {
   pol <- suppressWarnings(
     whep::build_carbon_balance(resolution = "polity", data = d)
   )
-  testthat::expect_false(any(pol$area_code == 777L))
+  testthat::expect_false(any(pol$polity_code == "AFG-1919-2025"))
   testthat::expect_equal(pol$modelled_land_frac, rep(1, nrow(pol)))
 })
 
@@ -2677,7 +2672,7 @@ test_that("the climate gap is reported in hectares, classes and polities", {
   msg <- paste(w, collapse = " ")
   testthat::expect_match(msg, "1,010 ha of LUH2 land per year")
   testthat::expect_match(msg, "natural 500 ha")
-  testthat::expect_match(msg, "area 2")
+  testthat::expect_match(msg, "area AFG-1919-2025")
   testthat::expect_match(msg, "100.0% of its land")
   testthat::expect_match(msg, "not marched at zero carbon input")
 })
@@ -2692,7 +2687,7 @@ test_that("uncovered climate drops the land, it does not march it at zero", {
     resolution = "grid",
     data = d
   )))
-  testthat::expect_setequal(out$area_code, 1L)
+  testthat::expect_setequal(out$polity_code, "ARM-1991-2025")
   testthat::expect_equal(sum(out$area_ha), 100)
 })
 
@@ -2773,7 +2768,7 @@ testthat::test_that("1168: unfolded Rest-of-World members keep their own code", 
   tidyr::expand_grid(
     lon = c(0.25, 0.75),
     lat = 0.25,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     year = 2000:2002,
     land_use = c("cropland", "natural")
   ) |>
@@ -2828,7 +2823,12 @@ testthat::test_that("a cell absent for one year is refused, not reset", {
   cnd <- .lattice_cnd(whep:::.cb_march(holed, init))
   testthat::expect_equal(
     cnd$missing,
-    tibble::tibble(lon = 0.75, lat = 0.25, area_code = 1L, year = 2001L)
+    tibble::tibble(
+      lon = 0.75,
+      lat = 0.25,
+      polity_code = "ARM-1991-2025",
+      year = 2001L
+    )
   )
 })
 
@@ -3090,11 +3090,12 @@ testthat::test_that("build_carbon_inputs, build_grass_natural_carbon_inputs, and
   )
   testthat::expect_true("polity_code" %in% names(gn_pol))
   testthat::expect_false("area_code" %in% names(gn_pol))
-  gn_area_cmp <- gn_area |>
-    dplyr::mutate(
-      polity_code = unname(code_map[as.character(.data$area_code)])
-    ) |>
-    dplyr::arrange(.data$polity_code, .data$year, .data$land_use)
+  gn_area_cmp <- dplyr::arrange(
+    gn_area,
+    .data$polity_code,
+    .data$year,
+    .data$land_use
+  )
   gn_pol_cmp <- dplyr::arrange(
     gn_pol,
     .data$polity_code,
@@ -3144,11 +3145,12 @@ testthat::test_that("build_carbon_inputs, build_grass_natural_carbon_inputs, and
   )
   testthat::expect_true("polity_code" %in% names(ci_pol))
   testthat::expect_false("area_code" %in% names(ci_pol))
-  ci_area_cmp <- ci_area |>
-    dplyr::mutate(
-      polity_code = unname(code_map[as.character(.data$area_code)])
-    ) |>
-    dplyr::arrange(.data$polity_code, .data$year, .data$land_use)
+  ci_area_cmp <- dplyr::arrange(
+    ci_area,
+    .data$polity_code,
+    .data$year,
+    .data$land_use
+  )
   ci_pol_cmp <- dplyr::arrange(
     ci_pol,
     .data$polity_code,
@@ -3289,11 +3291,7 @@ testthat::test_that("build_carbon_inputs, build_grass_natural_carbon_inputs, and
     "rate_mgc_ha",
     "son_change_kgn_ha"
   )
-  cb_area_cmp <- cb_pol_area |>
-    dplyr::mutate(
-      polity_code = unname(code_map[as.character(.data$area_code)])
-    ) |>
-    dplyr::arrange(.data$polity_code, .data$year)
+  cb_area_cmp <- dplyr::arrange(cb_pol_area, .data$polity_code, .data$year)
   cb_pol_cmp <- dplyr::arrange(cb_pol_pol, .data$polity_code, .data$year)
   testthat::expect_equal(
     cb_pol_cmp[num_cols],

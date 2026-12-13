@@ -73,8 +73,7 @@
   if (!rlang::has_name(actual, "boundary_component")) {
     return(dplyr::mutate(rows, boundary_component = NA_character_))
   }
-  geo_key <- .balance_geo_key(rows, actual)
-  key <- c("cell_id", geo_key, "item_cbs_code", "year")
+  key <- c("cell_id", "polity_code", "item_cbs_code", "year")
   dplyr::left_join(
     rows,
     dplyr::distinct(

@@ -502,7 +502,7 @@ testthat::test_that("bedded straw N is priced as applied manure, not as excreta"
   # EF1 for other N inputs, never with the EF3PRP of grazing deposition. The
   # excreta rows and their species mix must come out untouched. The drivers
   # are set dry, where EF1 (0.005) differs from both EF3PRP factors.
-  key <- whep:::.nb_key("grid", "area_code")
+  key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
   run <- function(fraction) {
     data <- .nb_data_with_drivers()
     data$residue_bedding <- "fraction"
@@ -951,11 +951,11 @@ testthat::test_that("grazed weeds key the grass sentinel (3000L), joining grass 
   # build_n_inputs()'s manure engine keys grass rows to item_cbs_code 3000L;
   # grazed weeds must use the SAME sentinel so they attach to the grass row
   # rather than an NA code that never matches it.
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
   x <- tibble::tibble(
     lon = 0.25,
     lat = 50.25,
-    area_code = 10L,
+    polity_code = "AUS-1901-2025",
     item_cbs_code = 3000L, # grass row from the manure engine; NO NA-item row
     year = 2010L,
     prod_n_t = 0,
@@ -1267,11 +1267,13 @@ testthat::test_that("a grid balance refuses an incomplete input key", {
 }
 
 testthat::test_that("a moved feed_quality label cannot pass as no grazing", {
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
+  bare <- dplyr::mutate(.nb_bare_key_row(), polity_code = "AUS-1901-2025") |>
+    dplyr::select(-"area_code")
   expect_supplied_guard(
     identity = .nb_balance_closes(.nb_zero_removal_row()),
     guard = whep:::.nb_add_grazed_weeds(
-      .nb_bare_key_row(),
+      bare,
       list(livestock_intake = .nb_grass_intake(feed_quality = "Grass")),
       key
     ),
@@ -1280,11 +1282,13 @@ testthat::test_that("a moved feed_quality label cannot pass as no grazing", {
 })
 
 testthat::test_that("grass rows that carry no dry matter are refused", {
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
+  bare <- dplyr::mutate(.nb_bare_key_row(), polity_code = "AUS-1901-2025") |>
+    dplyr::select(-"area_code")
   expect_supplied_guard(
     identity = .nb_balance_closes(.nb_zero_removal_row()),
     guard = whep:::.nb_add_grazed_weeds(
-      .nb_bare_key_row(),
+      bare,
       list(livestock_intake = .nb_grass_intake(intake_dm_t = NA_real_)),
       key
     )
@@ -2646,15 +2650,15 @@ testthat::test_that("a fert_type in the supplied leaching drivers is refused", {
 })
 
 testthat::test_that("the input C:N divides the item's C by its whole non-SOM N", {
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year", "water_regime")
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year", "water_regime")
   x <- tibble::tribble(
-    ~lon, ~lat,  ~area_code, ~item_cbs_code, ~year, ~water_regime,
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~water_regime,
     ~n_input_full_nosom_t, ~c_input_t, ~method_c_input,
-    0.25, 50.25, 10L,        2511L,          2010L, "rainfed",
+    0.25, 50.25, "AUS-1901-2025", 2511L,          2010L, "rainfed",
     6,                     100,        "soil_carbon_inputs_per_crop",
-    0.25, 50.25, 10L,        2511L,          2010L, "irrigated",
+    0.25, 50.25, "AUS-1901-2025", 2511L,          2010L, "irrigated",
     4,                     100,        "soil_carbon_inputs_per_crop",
-    0.25, 50.25, 10L,        2514L,          2010L, "rainfed",
+    0.25, 50.25, "AUS-1901-2025", 2514L,          2010L, "rainfed",
     0,                     50,         "soil_carbon_inputs_per_crop"
   )
   out <- whep:::.nb_derive_cn_input(x, key)
@@ -2677,29 +2681,29 @@ testthat::test_that("the input C:N divides the item's C by its whole non-SOM N",
 # and one without; polity 20 has none with C; polity 30 one with C (C:N 30).
 .nb_cn_fallback_rows <- function() {
   tibble::tribble(
-    ~lon, ~lat,  ~area_code, ~item_cbs_code, ~year, ~water_regime,
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~water_regime,
     ~area_ha, ~n_input_full_nosom_t, ~c_input_t, ~c_input_mgc_ha,
     ~method_c_input,
-    0.25, 50.25, 10L,        2511L,          2010L, "rainfed",
+    0.25, 50.25, "AUS-1901-2025", 2511L,          2010L, "rainfed",
     20,       10,                    100,        NA,
     "soil_carbon_inputs_per_crop",
-    0.75, 50.25, 10L,        2511L,          2010L, "rainfed",
+    0.75, 50.25, "AUS-1901-2025", 2511L,          2010L, "rainfed",
     10,       5,                     NA,         NA,
     "no_carbon_input",
-    1.25, 50.25, 20L,        2511L,          2010L, "rainfed",
+    1.25, 50.25, "BWA-1966-2025", 2511L,          2010L, "rainfed",
     10,       4,                     NA,         NA,
     "no_carbon_input",
-    1.75, 50.25, 30L,        2511L,          2010L, "rainfed",
+    1.75, 50.25, "LBR-1847-2025", 2511L,          2010L, "rainfed",
     10,       2,                     60,         NA,
     "soil_carbon_inputs_per_crop",
-    2.25, 50.25, 30L,        3000L,          2010L, "rainfed",
+    2.25, 50.25, "LBR-1847-2025", 3000L,          2010L, "rainfed",
     50,       6,                     NA,         3,
     "carbon_balance_grassland;nearest_cell_same_land_use=55.6km"
   )
 }
 
 testthat::test_that("a key without C takes its item's polity, else global, C:N", {
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year", "water_regime")
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year", "water_regime")
   out <- whep:::.nb_derive_cn_input(.nb_cn_fallback_rows(), key)
   # Polity 10: its covered key's 100 t C over 10 t N.
   testthat::expect_equal(out$cn_input[2], 10)
@@ -2719,7 +2723,7 @@ testthat::test_that("a key without C takes its item's polity, else global, C:N",
 })
 
 testthat::test_that("a nearest-cell grassland C density is put on the key's area", {
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year", "water_regime")
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year", "water_regime")
   out <- whep:::.nb_derive_cn_input(.nb_cn_fallback_rows(), key)
   # 3 Mg C/ha on 50 ha over 6 t non-SOM N.
   testthat::expect_equal(out$c_input_t[5], 150)
@@ -2731,7 +2735,7 @@ testthat::test_that("a nearest-cell grassland C density is put on the key's area
 })
 
 testthat::test_that("an item with N and no C anywhere is refused", {
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year", "water_regime")
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year", "water_regime")
   x <- .nb_cn_fallback_rows() |>
     dplyr::filter(.data$item_cbs_code == 2511L) |>
     dplyr::mutate(

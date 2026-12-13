@@ -89,8 +89,12 @@ build_n_pathway_exceedance <- function(
   }
   nh3_source <- rlang::arg_match(nh3_source)
   resolution <- rlang::arg_match(resolution)
-  geo_key <- .balance_geo_key(balance, data$manure_mgmt_nh3_n_t)
-  .check_columns(balance, .npb_balance_required(geo_key), "balance")
+  entered <- .nbc_enter_input(balance)
+  balance <- entered$data
+  if (is.data.frame(data$manure_mgmt_nh3_n_t)) {
+    data$manure_mgmt_nh3_n_t <- .nbc_enter_input(data$manure_mgmt_nh3_n_t)$data
+  }
+  .check_columns(balance, .npb_balance_required(), "balance")
   .npb_check_loads(critical_loads)
   balance |>
     .npb_join_critical(critical_loads) |>
@@ -99,6 +103,7 @@ build_n_pathway_exceedance <- function(
     .npb_binding() |>
     .npb_stamp(nh3_source) |>
     .npb_resolve(resolution) |>
+    .nb_exit_polity(entered) |>
     .balance_polity_tail()
 }
 
@@ -106,11 +111,11 @@ build_n_pathway_exceedance <- function(
 
 # Columns the balance input must carry: the full grid key, harvested area and
 # the two loss terms compared to the medium-specific critical loads.
-.npb_balance_required <- function(geo_key = "polity_code") {
+.npb_balance_required <- function() {
   c(
     "lon",
     "lat",
-    geo_key,
+    "polity_code",
     "item_cbs_code",
     "year",
     "area_ha",
@@ -215,15 +220,7 @@ build_n_pathway_exceedance <- function(
              grid, or request {.val soil}."
     ))
   }
-  geo_key <- .spatial_geo_key(x)
-  if (
-    identical(geo_key, "polity_code") &&
-      !rlang::has_name(manure, "polity_code") &&
-      rlang::has_name(manure, "area_code")
-  ) {
-    manure <- .ensure_polity_key(manure)
-  }
-  key <- c("lon", "lat", geo_key, "item_cbs_code", "year")
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
   .check_columns(
     manure,
     c(key, "manure_mgmt_nh3_n_t"),
@@ -360,18 +357,16 @@ build_n_pathway_exceedance <- function(
   if (resolution == "grid") {
     return(.npb_grid_cols(x))
   }
-  geo_key <- .spatial_geo_key(x)
-  .npb_aggregate(x, c(geo_key, "item_cbs_code", "year"))
+  .npb_aggregate(x, c("polity_code", "item_cbs_code", "year"))
 }
 
 # The per-crop grid table Module 4 consumes.
 .npb_grid_cols <- function(x) {
-  geo_key <- .spatial_geo_key(x)
   dplyr::select(
     x,
     "lon",
     "lat",
-    dplyr::all_of(geo_key),
+    "polity_code",
     "item_cbs_code",
     dplyr::any_of("water_regime"),
     "year",

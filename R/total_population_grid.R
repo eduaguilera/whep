@@ -135,7 +135,17 @@ build_total_population_grid <- function(
   coverage <- .tp_coverage(plan, snapshots, placed, interpolated)
   .tp_report(coverage)
   out <- placed$rows |>
-    .tp_restore_legacy_area(polity_prep$legacy_map) |>
+    .nb_exit_polity(polity_prep$entered)
+  if (isTRUE(polity_prep$entered$legacy)) {
+    out <- dplyr::arrange(
+      out,
+      .data$year,
+      .data$lon,
+      .data$lat,
+      .data$area_code
+    )
+  }
+  out <- out |>
     .resolve_polity_validity(polity_validity) |>
     tibble::as_tibble()
   attr(out, "coverage") <- coverage
@@ -167,71 +177,59 @@ build_total_population_grid <- function(
   if (!rlang::has_name(polity, "polity_frac")) {
     polity <- dplyr::mutate(polity, polity_frac = 1)
   }
-  if (!rlang::has_name(polity, "area_code")) {
-    polity <- .ensure_polity_key(polity)
-    if (anyNA(polity$polity_code)) {
+  if (
+    rlang::has_name(polity, "area_code") &&
+      !rlang::has_name(polity, "polity_code")
+  ) {
+    polity <- .human_validate_polity_input(polity, "cell_polity")
+    codes <- polity$area_code
+    if (anyNA(codes)) {
       cli::cli_abort(c(
-        "{.field polity_code} in {.arg data$cell_polity} holds
-         {sum(is.na(polity$polity_code))} missing value{?s}.",
+        "{.field area_code} in {.arg data$cell_polity} holds
+         {sum(is.na(codes))} missing value{?s}.",
         i = "A polycell keyed on NA joins no WPP total."
       ))
+    }
+    yr_ent <- tidyr::expand_grid(area_code = unique(codes), year = years) |>
+      .nb_enter_polity(legacy = TRUE)
+    yr_map <- yr_ent$map
+    ref_idx <- !duplicated(yr_map$area_code)
+    ref_areas <- yr_map$area_code[ref_idx]
+    ref_pols <- yr_map$polity_code[ref_idx]
+    yr_map$ref_polity <- ref_pols[match(yr_map$area_code, ref_areas)]
+    relabel <- if (any(yr_map$polity_code != yr_map$ref_polity, na.rm = TRUE)) {
+      dplyr::select(yr_map, "year", "ref_polity", "polity_code")
     }
     return(list(
       polity = dplyr::transmute(
         polity,
         lon = as.numeric(.data$lon),
         lat = as.numeric(.data$lat),
-        polity_code = as.character(.data$polity_code),
+        polity_code = as.character(ref_pols[match(codes, ref_areas)]),
         polity_frac = as.numeric(.data$polity_frac)
       ),
-      relabel_map = NULL,
-      legacy_map = NULL
+      relabel_map = relabel,
+      entered = yr_ent
     ))
   }
-  .tp_resolve_legacy_polity(polity, years)
-}
-
-# Boundary-1 resolution for legacy year-less `cell_polity` tables carrying
-# numeric `area_code`. Shared with `R/n_human.R`.
-.tp_resolve_legacy_polity <- function(polity, years, allow_na = FALSE) {
-  polity <- .human_resolve_area_code(polity, "cell_polity")
-  codes <- polity[["area_code"]]
-  if (!allow_na && anyNA(codes)) {
+  polity <- .ensure_polity_key(polity)
+  if (anyNA(polity$polity_code)) {
     cli::cli_abort(c(
-      "{.field area_code} in {.arg data$cell_polity} holds
-       {sum(is.na(codes))} missing value{?s}.",
+      "{.field polity_code} in {.arg data$cell_polity} holds
+       {sum(is.na(polity$polity_code))} missing value{?s}.",
       i = "A polycell keyed on NA joins no WPP total."
     ))
   }
-  if (!rlang::has_name(polity, "polity_frac")) {
-    polity <- dplyr::mutate(polity, polity_frac = 1)
-  }
-  yr_map <- tidyr::expand_grid(area_code = unique(codes), year = years) |>
-    .ensure_polity_key()
-  yr_codes <- yr_map[["area_code"]]
-  ref_idx <- !duplicated(yr_codes)
-  ref_areas <- yr_codes[ref_idx]
-  ref_pols <- yr_map$polity_code[ref_idx]
-  yr_map$ref_polity <- ref_pols[match(yr_codes, ref_areas)]
-  has_handover <- any(yr_map$polity_code != yr_map$ref_polity, na.rm = TRUE)
-  relabel_map <- if (has_handover) {
-    dplyr::select(yr_map, "year", "ref_polity", "polity_code")
-  } else {
-    NULL
-  }
-  legacy_map <- yr_map |>
-    dplyr::select("year", "polity_code", "area_code") |>
-    dplyr::distinct(.data$year, .data$polity_code, .keep_all = TRUE)
   list(
     polity = dplyr::transmute(
       polity,
       lon = as.numeric(.data$lon),
       lat = as.numeric(.data$lat),
-      polity_code = as.character(ref_pols[match(codes, ref_areas)]),
+      polity_code = as.character(.data$polity_code),
       polity_frac = as.numeric(.data$polity_frac)
     ),
-    relabel_map = relabel_map,
-    legacy_map = legacy_map
+    relabel_map = NULL,
+    entered = list(legacy = FALSE, map = NULL)
   )
 }
 
@@ -250,22 +248,6 @@ build_total_population_grid <- function(
     dplyr::rename(ref_polity = "polity_code") |>
     dplyr::left_join(relabel_map, by = c("year", "ref_polity")) |>
     dplyr::select(-"ref_polity")
-}
-
-.tp_restore_legacy_area <- function(rows, legacy_map) {
-  if (is.null(legacy_map)) {
-    return(rows)
-  }
-  rows |>
-    dplyr::left_join(legacy_map, by = c("year", "polity_code")) |>
-    dplyr::transmute(
-      .data$lon,
-      .data$lat,
-      .data$area_code,
-      .data$year,
-      .data$population
-    ) |>
-    dplyr::arrange(.data$year, .data$lon, .data$lat, .data$area_code)
 }
 
 # Which snapshots exist is MEASURED, never assumed from HYDE's documented

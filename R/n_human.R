@@ -229,7 +229,7 @@ build_human_n <- function(
   .human_check_population_slot(data, population_basis)
   polity <- .wb_require_input(data$cell_polity, "cell_polity", character(0)) |>
     .human_validate_polity_input("cell_polity")
-  cropland <- .wb_require_input(
+  cropland_in <- .wb_require_input(
     data$cropland_ha,
     "cropland_ha",
     c("year", "cropland_ha")
@@ -241,17 +241,15 @@ build_human_n <- function(
     polity,
     years
   )
-  legacy_map <- .human_legacy_area_map(cropland, population)
-  had_polity <- rlang::has_name(data$cell_polity, "polity_code") ||
-    rlang::has_name(data$cropland_ha, "polity_code")
+  entered <- .human_boundary_exit(data, polity, cropland_in, population)
   generated <- .human_n_generated(population, population_basis)
   source_cells <- .human_source_cells(generated)
-  sink_cells <- .human_sink_cells(cropland)
+  sink_cells <- .human_sink_cells(cropland_in$data)
   flows <- allocate_manure_transport(source_cells, sink_cells) |>
     .human_route_residual(sink_cells, methods$local_residual)
   placed <- .human_place_undelivered(flows, sink_cells, methods$residual)
   out <- .human_finalise(placed, population_basis, methods) |>
-    .human_restore_legacy_area(legacy_map, had_polity) |>
+    .nb_exit_polity(entered) |>
     .balance_polity_tail(polity_validity)
   attr(out, "human_n_undelivered") <- .human_undelivered_summary(
     flows,
@@ -296,94 +294,72 @@ build_urban_n <- function(...) {
 # validated as whole numeric WHEP area codes before one-shot resolution via
 # `.ensure_polity_key()`.
 .human_validate_polity_input <- function(x, input) {
-  if (rlang::has_name(x, "area_code")) {
-    return(.human_resolve_area_code(x, input))
+  if (rlang::has_name(x, "area_code") && !rlang::has_name(x, "polity_code")) {
+    codes <- x$area_code
+    arg <- paste0("data$", input)
+    if (!is.numeric(codes)) {
+      bad <- utils::head(unique(as.character(codes[!is.na(codes)])), 5L)
+      cli::cli_abort(
+        c(
+          "{.field area_code} in {.arg {arg}} must be a numeric WHEP area
+           code.",
+          x = "Got {.cls {class(codes)[1]}} ({.val {bad}})."
+        ),
+        class = .human_key_error_classes()
+      )
+    }
+    if (any(!is.na(codes) & codes != trunc(codes))) {
+      cli::cli_abort(
+        "{.field area_code} in {.arg {arg}} must be a whole number.",
+        class = .human_key_error_classes()
+      )
+    }
+    return(dplyr::mutate(x, area_code = as.integer(codes)))
   }
   .ensure_polity_key(x)
+}
+
+.human_boundary_exit <- function(data, polity, cropland_in, population) {
+  had_polity <- rlang::has_name(data$cell_polity, "polity_code") ||
+    rlang::has_name(data$cropland_ha, "polity_code")
+  if (had_polity) {
+    return(list(legacy = FALSE, map = NULL))
+  }
+  yrs <- sort(unique(as.integer(c(cropland_in$data$year, population$year))))
+  pol_map <- if (rlang::has_name(polity, "area_code") && length(yrs) > 0L) {
+    tidyr::crossing(
+      area_code = unique(polity$area_code),
+      year = yrs
+    ) |>
+      .nb_enter_polity(legacy = TRUE) |>
+      purrr::pluck("map")
+  }
+  tot <- data[["total_population"]]
+  tot_map <- if (
+    is.data.frame(tot) &&
+      rlang::has_name(tot, "area_code") &&
+      !rlang::has_name(tot, "polity_code")
+  ) {
+    .nb_enter_polity(
+      dplyr::distinct(tot, .data$year, .data$area_code),
+      legacy = TRUE
+    )$map
+  }
+  map <- .nb_merge_polity_maps(cropland_in$map, pol_map, tot_map)
+  list(legacy = !is.null(map), map = map)
 }
 
 .human_validate_year_input <- function(x, input, years) {
   x |>
     .human_validate_polity_input(input) |>
     .human_filter_years(years) |>
-    .ensure_polity_key()
-}
-
-.human_legacy_area_map <- function(cropland, population) {
-  key <- "area_code"
-  tables <- purrr::keep(
-    list(cropland, population),
-    \(x) rlang::has_name(x, key)
-  )
-  if (length(tables) == 0L) {
-    return(NULL)
-  }
-  tables |>
-    purrr::map(\(x) {
-      dplyr::select(x, "year", "polity_code", dplyr::all_of(key))
-    }) |>
-    dplyr::bind_rows() |>
-    dplyr::distinct(.data$year, .data$polity_code, .keep_all = TRUE)
-}
-
-.human_restore_legacy_area <- function(out, legacy_map, had_polity) {
-  if (is.null(legacy_map)) {
-    return(out)
-  }
-  out <- out |>
-    dplyr::left_join(legacy_map, by = c("year", "polity_code"))
-  if (!had_polity) {
-    out <- dplyr::select(out, -"polity_code")
-  }
-  out
-}
-
-.human_resolve_area_code <- function(x, input) {
-  codes <- x$area_code
-  arg <- paste0("data$", input)
-  if (!is.numeric(codes)) {
-    shown <- utils::head(unique(stats::na.omit(as.character(codes))), 3)
-    cli::cli_abort(
-      c(
-        "{.field area_code} in {.arg {arg}} must be the numeric WHEP area
-         code.",
-        x = "It is {.cls {class(codes)}}, e.g. {.val {shown}}.",
-        i = "Pass the code itself, never an {.field iso3c} or a name:
-             {.fun build_cell_polity} emits it and
-             {.code whep::polity_area_crosswalk} maps an {.field iso3c} onto
-             it. An {.field iso3c} would resolve to {.field polity_area_code},
-             which is not year-aware."
-      ),
-      class = .human_key_error_classes()
-    )
-  }
-  .human_check_whole_codes(codes, arg)
-  dplyr::mutate(x, area_code = as.integer(codes))
+    .nb_enter_polity()
 }
 
 # The refusal's class, plus the name it carried before the term was renamed,
 # so a handler written against the old name keeps working for one release.
 .human_key_error_classes <- function() {
   c("whep_human_n_area_code_unresolved", "whep_urban_area_code_unresolved")
-}
-
-# A numeric `area_code` that is not a whole number is a real key error -- a
-# share or a fraction landing in the code column -- and as.integer() would
-# truncate it into a DIFFERENT territory's code rather than fail.
-.human_check_whole_codes <- function(codes, arg) {
-  bad <- unique(codes[!is.na(codes) & codes != trunc(codes)])
-  if (length(bad) == 0) {
-    return(invisible(NULL))
-  }
-  cli::cli_abort(
-    c(
-      "{.field area_code} in {.arg {arg}} must be a whole number.",
-      x = "{cli::qty(length(bad))}Fractional value{?s}:
-           {.val {utils::head(bad, 3)}}.",
-      i = "Truncating would silently name a different territory."
-    ),
-    class = .human_key_error_classes()
-  )
 }
 
 .human_filter_years <- function(x, years) {
@@ -448,12 +424,12 @@ build_urban_n <- function(...) {
   # (urban_pop * polity_frac) * rate -- and reproduce main's floating-point
   # result bit for bit rather than a mathematically equal but
   # differently-rounded one.
-  joined <- (data[["urban_population"]] %||%
+  (data[["urban_population"]] %||%
     read_hyde_population(years = years, variable = "urban")) |>
     .human_filter_years(years) |>
     dplyr::inner_join(polity, by = c("lon", "lat")) |>
-    .ensure_polity_key()
-  joined |>
+    .nb_enter_polity() |>
+    purrr::pluck("data") |>
     dplyr::mutate(
       population = .data$urban_pop * .data$polity_frac
     ) |>
@@ -464,8 +440,7 @@ build_urban_n <- function(...) {
       "year",
       "population",
       "urban_pop",
-      "polity_frac",
-      dplyr::any_of("area_code")
+      "polity_frac"
     )
 }
 
@@ -480,23 +455,17 @@ build_urban_n <- function(...) {
     c("lon", "lat", "year", "population"),
     "data$total_population"
   )
-  population <- supplied |>
+  out <- supplied |>
     .human_validate_year_input("total_population", years) |>
+    purrr::pluck("data") |>
     dplyr::mutate(
       lon = as.numeric(.data$lon),
       lat = as.numeric(.data$lat)
     ) |>
-    dplyr::select(
-      "lon",
-      "lat",
-      "polity_code",
-      "year",
-      "population",
-      dplyr::any_of("area_code")
-    )
-  polity_keyed <- .human_polity_for_check(polity, unique(population$year))
-  .human_check_polycells_known(population, polity_keyed)
-  population
+    dplyr::select("lon", "lat", "polity_code", "year", "population")
+  polity_keyed <- .human_polity_for_check(polity, unique(out$year))
+  .human_check_polycells_known(out, polity_keyed)
+  out
 }
 
 # Resolve a legacy year-less `cell_polity` onto `polity_code` for the
@@ -509,17 +478,12 @@ build_urban_n <- function(...) {
   if (length(ref_years) == 0L) {
     return(dplyr::mutate(polity, polity_code = character(nrow(polity))))
   }
-  prep <- .tp_resolve_legacy_polity(polity, ref_years, allow_na = TRUE)
-  if (is.null(prep$relabel_map)) {
-    return(prep$polity)
-  }
-  prep$polity |>
-    dplyr::select("lon", "lat", ref_polity = "polity_code") |>
-    dplyr::inner_join(
-      prep$relabel_map,
-      by = "ref_polity",
-      relationship = "many-to-many"
-    ) |>
+  tidyr::crossing(
+    dplyr::select(polity, "lon", "lat", "area_code"),
+    year = as.integer(unique(ref_years))
+  ) |>
+    .nb_enter_polity() |>
+    purrr::pluck("data") |>
     dplyr::select("lon", "lat", "year", "polity_code")
 }
 

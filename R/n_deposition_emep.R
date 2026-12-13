@@ -210,11 +210,6 @@ correct_n_deposition <- function(
   sort(unique(pr$iso3c[pr$emep_core %in% TRUE & !is.na(pr$iso3c)]))
 }
 
-.emep_core_area_codes <- function() {
-  attrs <- .area_region_attributes("emep_core")
-  unique(attrs$area_code[attrs$emep_core %in% TRUE & !is.na(attrs$area_code)])
-}
-
 .resolve_emep_dir <- function(emep_dir) {
   .resolve_whep_path(
     emep_dir,
@@ -342,7 +337,6 @@ correct_n_deposition <- function(
 # A zero in either is an out-of-domain cell, not a measurement of no
 # deposition: HaNi is zero outside its land mask and EMEP outside its grid.
 .ndc_country_totals <- function(hani, emep, cells) {
-  geo_key <- .spatial_geo_key(cells)
   hani |>
     dplyr::inner_join(cells, by = c("lon", "lat")) |>
     dplyr::inner_join(
@@ -356,76 +350,48 @@ correct_n_deposition <- function(
     dplyr::summarise(
       hani_g = sum(.data$value_g),
       emep_g = sum(.data$emep_g),
-      .by = dplyr::all_of(c(geo_key, "year"))
+      .by = c("polity_code", "year")
     )
 }
 
 .ndc_trend_factors <- function(totals, reference_years) {
-  geo_key <- .spatial_geo_key(totals)
   reference <- .ndc_reference(totals, reference_years)
-  joined <- if (geo_key == "area_code") {
-    dplyr::inner_join(totals, reference, by = "area_code")
-  } else {
-    join_by <- geo_key
-    dplyr::inner_join(totals, reference, by = join_by)
-  }
-  joined |>
+  dplyr::inner_join(totals, reference, by = "polity_code") |>
     dplyr::mutate(
       deposition_correction = (.data$emep_g / .data$emep_ref) /
         (.data$hani_g / .data$hani_ref)
     ) |>
-    dplyr::select(dplyr::all_of(c(geo_key, "year", "deposition_correction")))
+    dplyr::select("polity_code", "year", "deposition_correction")
 }
 
 # Each country's mean mass over the reference years. A country short of any
 # reference year would be anchored on a different period from its neighbours,
 # so that aborts rather than averaging whatever is there.
 .ndc_reference <- function(totals, reference_years) {
-  geo_key <- .spatial_geo_key(totals)
   in_ref <- dplyr::filter(totals, .data$year %in% reference_years)
-  counts <- if (geo_key == "area_code") {
-    dplyr::summarise(in_ref, n_years = dplyr::n(), .by = "area_code")
-  } else {
-    dplyr::summarise(
-      in_ref,
-      n_years = dplyr::n(),
-      .by = dplyr::all_of(geo_key)
-    )
-  }
+  counts <- dplyr::summarise(in_ref, n_years = dplyr::n(), .by = "polity_code")
   short <- dplyr::filter(
     counts,
     .data$n_years < length(unique(reference_years))
   )
-  missing <- setdiff(unique(totals[[geo_key]]), in_ref[[geo_key]])
-  bad <- c(short[[geo_key]], missing)
+  missing <- setdiff(unique(totals$polity_code), in_ref$polity_code)
+  bad <- c(short$polity_code, missing)
   if (nrow(totals) == 0L || length(bad) > 0L) {
-    .ndc_abort_reference(bad, reference_years, geo_key)
-  }
-  if (geo_key == "area_code") {
-    return(dplyr::summarise(
-      in_ref,
-      hani_ref = mean(.data$hani_g),
-      emep_ref = mean(.data$emep_g),
-      .by = "area_code"
-    ))
+    .ndc_abort_reference(bad, reference_years)
   }
   dplyr::summarise(
     in_ref,
     hani_ref = mean(.data$hani_g),
     emep_ref = mean(.data$emep_g),
-    .by = dplyr::all_of(geo_key)
+    .by = "polity_code"
   )
 }
 
-.ndc_abort_reference <- function(
-  bad,
-  reference_years,
-  geo_key = "polity_code"
-) {
+.ndc_abort_reference <- function(bad, reference_years) {
   cli::cli_abort(
     c(
       "HaNi and EMEP do not both cover every reference year.",
-      x = "{cli::qty(length(bad))}{.field {geo_key}} value{?s} short of a
+      x = "{cli::qty(length(bad))}{.field polity_code} value{?s} short of a
            reference year: {.val {bad}}.",
       x = if (length(bad) == 0L) "No country has both products at all.",
       i = "Read both products for {.arg reference_years}
@@ -437,13 +403,12 @@ correct_n_deposition <- function(
 }
 
 .ndc_apply <- function(hani, cells, factors) {
-  geo_key <- .spatial_geo_key(cells)
   hani |>
     dplyr::left_join(
-      dplyr::select(cells, dplyr::all_of(c("lon", "lat", geo_key))),
+      dplyr::select(cells, "lon", "lat", "polity_code"),
       by = c("lon", "lat")
     ) |>
-    dplyr::left_join(factors, by = c(geo_key, "year")) |>
+    dplyr::left_join(factors, by = c("polity_code", "year")) |>
     dplyr::mutate(
       corrected = !is.na(.data$deposition_correction),
       # An uncorrected row is returned as read and keeps its "hani" stamp:
@@ -457,7 +422,7 @@ correct_n_deposition <- function(
         .data$method_deposition
       )
     ) |>
-    dplyr::select(-dplyr::all_of(c(geo_key, "corrected")))
+    dplyr::select(-"polity_code", -"corrected")
 }
 
 # Toy fixture for a runnable example (one cell, one year, one species).

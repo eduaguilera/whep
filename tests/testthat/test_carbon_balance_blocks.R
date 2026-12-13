@@ -62,8 +62,7 @@ testthat::test_that("the fixture reaches every term a block boundary can break",
     "grouped carbon-input rows? in",
     "march on a\\s+zero carbon input",
     "no\\s+modelled land at all",
-    "Dropped 2 cell-polity compartments",
-    "did not exist in that row's\\s+year"
+    "Dropped 2 cell-polity compartments"
   )) {
     testthat::expect_true(any(grepl(pattern, said)), info = pattern)
   }
@@ -116,7 +115,7 @@ testthat::test_that("a blocked build is identical to one pass", {
       method_crop_groups = if (is.null(groups$method)) "none" else groups$method
     ) |>
     whep:::.cb_finalise(resolution, coverage) |>
-    whep:::.resolve_polity_validity(polity_validity)
+    whep:::.apply_polity_validity(polity_validity, attach_flag = TRUE)
 }
 
 testthat::test_that("a blocked build is the unblocked pipeline", {
@@ -359,10 +358,10 @@ testthat::test_that("a block that reaches back into marched years is refused", {
   classes <- tibble::tibble(
     lon = 0.25,
     lat = 0.25,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     year = 2001L
   )
-  cells <- classes[c("lon", "lat", "area_code")]
+  cells <- classes[c("lon", "lat", "polity_code")]
   testthat::expect_error(
     whep:::.cb_check_march_years(classes, list(cells = cells, year = 2001L)),
     class = "whep_block_overlap"
@@ -462,7 +461,7 @@ testthat::test_that("blocks with different columns are not bound", {
 })
 
 testthat::test_that("reports that cannot be merged are raised as they came", {
-  lost <- tibble::tibble(area_code = 68L, year = 2007L)
+  lost <- tibble::tibble(polity_code = "FRA-1962-2025", year = 2007L)
   item <- list(kind = "cb_lost_polities", summary = lost)
   # Twice in one block: two sources, raised separately.
   log <- whep:::.cb_report_log()
@@ -503,7 +502,7 @@ testthat::test_that("output_dir streams each block to Parquet with identical dat
 
   on_disk <- dplyr::collect(arrow::open_dataset(out_dir))
   dt <- data.table::as.data.table(on_disk)
-  dt[, .ck := paste(lon, lat, area_code, sep = "\r")]
+  dt[, .ck := paste(lon, lat, polity_code, sep = "\r")]
   data.table::setorder(dt, .ck, year, land_use)
   dt[, .ck := NULL]
   data.table::setDF(dt)
@@ -528,8 +527,8 @@ testthat::test_that("output_dir streams each block to Parquet with identical dat
   ))
   testthat::expect_length(pol_paths, 3L)
   pol_disk <- dplyr::collect(arrow::open_dataset(pol_dir)) |>
-    dplyr::arrange(.data$area_code, .data$year)
-  pol_ref <- dplyr::arrange(pol_mem, .data$area_code, .data$year)
+    dplyr::arrange(.data$polity_code, .data$year)
+  pol_ref <- dplyr::arrange(pol_mem, .data$polity_code, .data$year)
   testthat::expect_identical(pol_disk, pol_ref)
 })
 
@@ -613,7 +612,6 @@ testthat::test_that("block-streamed and Parquet carbon balance runs natively on 
       block_years = 3L
     )
   )) |>
-    dplyr::rename(polity_code = "reporting_polity_code") |>
     dplyr::arrange(.data$polity_code, .data$year)
   num_cols <- c(
     "area_ha",

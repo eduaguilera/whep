@@ -67,10 +67,17 @@
 # `data$manure` partial-matches `data$manure_method`.
 .n_inputs_manure_faostat <- function(data) {
   .ni_check_faostat_inputs(data)
-  dplyr::bind_rows(
+  out <- dplyr::bind_rows(
     .ni_faostat_applied(data),
     .ni_faostat_pasture(data)
   )
+  if (identical(data$.geo_key, "area_code")) {
+    return(.nb_exit_polity(
+      out,
+      list(legacy = TRUE, map = .ni_faostat_raw_polity_map(data[["manure"]]))
+    ))
+  }
+  out
 }
 
 .ni_check_faostat_inputs <- function(data) {
@@ -97,17 +104,6 @@
 
 # ---- Applied manure (cropland, solid + liquid) -------------------------------
 
-.ni_faostat_geo_key <- function(data) {
-  data$.geo_key %||%
-    .balance_geo_key(
-      data$primary_prod,
-      data$cell_polity,
-      data$ag_land_support,
-      data[["manure"]],
-      data$livestock_intake
-    )
-}
-
 .ni_faostat_applied <- function(data) {
   manure <- .ni_faostat_one_source(data[["manure"]])
   applied_rows <- if (rlang::has_name(manure, "Element")) {
@@ -121,23 +117,16 @@
   .ni_check_faostat_unit(applied_rows, "kg")
   split <- .manure_applied_n_polity(data[["manure"]]) |>
     .ni_split_applied(.ni_engine_solid_share(data))
-  geo_key <- .ni_faostat_geo_key(data)
-  if (geo_key == "polity_code") {
-    shares <- .ni_faostat_crop_shares_polity(data$primary_prod)
-    spread_split <- split
-  } else {
-    shares <- .n_crop_area_shares(data$primary_prod)
-    spread_split <- .ni_faostat_to_legacy_area(split, data)
-  }
-  spread_split |>
+  shares <- .ni_faostat_crop_shares_polity(data$primary_prod)
+  split |>
     dplyr::distinct(.data$fert_type, .data$method_manure) |>
     purrr::pmap(\(fert_type, method_manure) {
-      spread_split |>
+      split |>
         dplyr::filter(
           .data$fert_type == !!fert_type,
           .data$method_manure == !!method_manure
         ) |>
-        dplyr::select("year", dplyr::all_of(geo_key), "n_t") |>
+        dplyr::select("year", "polity_code", "n_t") |>
         .ni_spread_country_to_crops(shares, data) |>
         dplyr::mutate(fert_type = fert_type, method_manure = method_manure)
     }) |>
@@ -183,11 +172,9 @@
 # such polity-year with its tonnage: the mass stays, and the assumption is
 # visible on the row that carries it.
 .ni_split_applied <- function(totals, shares) {
-  tot_in <- .nb_enter_polity(totals)
-  shr_in <- .nb_enter_polity(shares, legacy = FALSE)
-  joined <- tot_in$data |>
+  joined <- totals |>
     dplyr::filter(.data$manure_applied_n_t > 0) |>
-    dplyr::left_join(shr_in$data, by = c("year", "polity_code"))
+    dplyr::left_join(shares, by = c("year", "polity_code"))
   .ni_warn_all_solid(dplyr::filter(joined, is.na(.data$solid_share)))
   solid <- dplyr::transmute(
     joined,
@@ -210,8 +197,7 @@
       n_t = .data$manure_applied_n_t * (1 - .data$solid_share),
       method_manure = "faostat"
     )
-  dplyr::bind_rows(solid, liquid) |>
-    .nb_exit_polity(tot_in)
+  dplyr::bind_rows(solid, liquid)
 }
 
 .ni_warn_all_solid <- function(unsplit) {
@@ -240,12 +226,13 @@
 # spatialize_country_n_to_crops(), called exactly as the synthetic term calls
 # it: to crops only when there are no cells, to cells when there are.
 .ni_spread_country_to_crops <- function(totals, shares, data) {
-  geo_key <- .spatial_geo_key(totals)
+  tot_in <- .nb_enter_polity(totals)
+  shares_pol <- .nb_enter_polity(shares, legacy = FALSE)$data
   if (is.null(data$cell_polity)) {
     return(
       spatialize_country_n_to_crops(
-        totals,
-        shares,
+        tot_in$data,
+        shares_pol,
         cell_polity = NULL,
         resolution = "polity_crop",
         polity_validity = .ni_polity_validity(data)
@@ -253,30 +240,44 @@
         dplyr::transmute(
           lon = NA_real_,
           lat = NA_real_,
-          "{geo_key}" := .data[[geo_key]],
+          .data$polity_code,
           .data$item_cbs_code,
           .data$year,
           n_input_t = .data$n_t
-        )
+        ) |>
+        .nb_exit_polity(tot_in)
+    )
+  }
+  alloc_data <- .ni_allocation_data(data)
+  if (
+    !is.null(alloc_data$crop_allocation) &&
+      !.crop_alloc_has_identity(alloc_data$crop_allocation$weights)
+  ) {
+    alloc_data$crop_allocation <- .n_allocation_to_polity(
+      alloc_data$crop_allocation
     )
   }
   spatialize_country_n_to_crops(
-    totals,
-    shares,
-    cell_polity = data$cell_polity,
+    tot_in$data,
+    shares_pol,
+    cell_polity = .ni_faostat_grid_polity(
+      data$cell_polity,
+      unique(tot_in$data$year)
+    ),
     resolution = "grid",
     polity_validity = .ni_polity_validity(data),
-    data = .ni_allocation_data(data)
+    data = alloc_data
   ) |>
     dplyr::transmute(
       .data$lon,
       .data$lat,
-      "{geo_key}" := .data[[geo_key]],
+      .data$polity_code,
       .data$item_cbs_code,
       .data$year,
       n_input_t = .data$n_t,
       method_crop_components = .data$method_crop_components
-    )
+    ) |>
+    .nb_exit_polity(tot_in)
 }
 
 # ---- Pasture manure (grassland, excreta) -------------------------------------
@@ -288,9 +289,6 @@
     .ni_pasture_polity(species)
   } else {
     .ni_pasture_grid(species, data)
-  }
-  if (.ni_faostat_geo_key(data) != "polity_code") {
-    rows <- .ni_faostat_to_legacy_area(rows, data)
   }
   dplyr::mutate(
     rows,
@@ -529,8 +527,6 @@
 # build_gridded_livestock() over the balance's own cell partition
 # (`cell_polity`), running natively on `(polity_code, year)`.
 .ni_pasture_grid <- function(species, data) {
-  entered <- .nb_enter_polity(species)
-  species <- entered$data
   spatial <- data$livestock_spatial
   proxy <- dplyr::distinct(species, .data$species_group) |>
     dplyr::left_join(
@@ -573,22 +569,23 @@
       cpp_n_t = sum(.data$cpp_n_t),
       .by = c("lon", "lat", "polity_code", "year")
     ) |>
-    .ni_faostat_species_mix() |>
-    .nb_exit_polity(entered)
+    .ni_faostat_species_mix()
 }
 
 .ni_faostat_grid_polity <- function(cell_polity, years) {
   if (rlang::has_name(cell_polity, "polity_code")) {
-    return(dplyr::select(cell_polity, -dplyr::any_of("area_code")))
+    return(.nb_enter_polity(cell_polity, legacy = FALSE)$data)
   }
   with_yr <- if (rlang::has_name(cell_polity, "year")) {
     cell_polity
   } else {
     tidyr::crossing(cell_polity, year = as.integer(years))
   }
-  .ensure_polity_key(with_yr) |>
-    dplyr::filter(!is.na(.data$polity_code)) |>
-    dplyr::select(-dplyr::any_of("area_code"))
+  .nb_enter_polity(with_yr, legacy = FALSE)$data |>
+    dplyr::filter(
+      !is.na(.data$polity_code),
+      !startsWith(.data$polity_code, ".whep_unmapped_area_")
+    )
 }
 
 .ni_pasture_grid_supported <- function(species, grid_pol) {
@@ -627,42 +624,7 @@
   )
 }
 
-# Boundary-2 adapter for legacy `area_code` callers of `build_n_inputs()`
-# (outside this PR's file ownership): resolves `(year, polity_code)` back onto
-# the caller's legacy `area_code` using the caller's own boundary maps.
-.ni_faostat_to_legacy_area <- function(df, data) {
-  years <- sort(unique(as.integer(df$year)))
-  maps <- list()
-  if (
-    is.data.frame(data$primary_prod) &&
-      rlang::has_name(data$primary_prod, "area_code")
-  ) {
-    maps[[length(maps) + 1L]] <- .nb_enter_polity(
-      data$primary_prod,
-      legacy = TRUE
-    )$map
-  }
-  if (
-    is.data.frame(data$cell_polity) &&
-      rlang::has_name(data$cell_polity, "area_code")
-  ) {
-    cp <- if (rlang::has_name(data$cell_polity, "year")) {
-      data$cell_polity
-    } else {
-      tidyr::crossing(data$cell_polity, year = years)
-    }
-    maps[[length(maps) + 1L]] <- .nb_enter_polity(cp, legacy = TRUE)$map
-  }
-  if (
-    is.data.frame(data[["manure"]]) &&
-      rlang::has_name(data[["manure"]], "Area Code")
-  ) {
-    maps[[length(maps) + 1L]] <- .ni_faostat_raw_polity_map(data[["manure"]])
-  }
-  merged <- do.call(.nb_merge_polity_maps, maps)
-  .nb_exit_polity(df, list(legacy = TRUE, map = merged))
-}
-
+# Boundary-1 mapper for raw FAOSTAT `"Area Code"` tables (#1674).
 .ni_faostat_raw_polity_map <- function(manure) {
   yr_col <- if (rlang::has_name(manure, "Year")) "Year" else "year"
   raw <- tibble::tibble(

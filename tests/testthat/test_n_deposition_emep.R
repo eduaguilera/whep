@@ -402,21 +402,16 @@ testthat::test_that("correct_n_deposition example runs", {
 
 testthat::test_that("EMEP core membership derives from polity_regions with full parity", {
   emep_iso <- whep:::.emep_core_iso3()
-  emep_areas <- whep:::.emep_core_area_codes()
   emep_pols <- whep:::.emep_core_polities()
 
   testthat::expect_identical(length(emep_iso), 39L)
-  testthat::expect_identical(length(emep_areas), 39L)
   testthat::expect_gt(length(emep_pols), 300L)
   testthat::expect_true("ESP-1800-2025" %in% emep_pols)
   testthat::expect_false("BRA-1909-2025" %in% emep_pols)
-
-  expected_areas <- whep:::.area_region_attributes("iso3c") |>
-    dplyr::filter(.data$iso3c %in% emep_iso) |>
-    dplyr::pull("area_code") |>
-    unique() |>
-    as.integer()
-  testthat::expect_identical(sort(emep_areas), sort(expected_areas))
+  testthat::expect_true(all(
+    emep_pols %in%
+      whep::polity_regions$polity_code[whep::polity_regions$iso3c %in% emep_iso]
+  ))
 })
 
 testthat::test_that("correct_n_deposition runs natively on polity_code with parity", {

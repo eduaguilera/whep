@@ -285,30 +285,54 @@ build_cell_moisture_regime <- function(
     rlang::arg_match(water),
     config
   )
+  areas_raw <- data$regime_areas %||%
+    .sci_engine_crops(
+      spec$needed,
+      data$country_grid %||% .sci_read_country_grid()
+    )
+  entered <- if (
+    is.data.frame(areas_raw) &&
+      rlang::has_name(areas_raw, "year") &&
+      (rlang::has_name(areas_raw, "area_code") ||
+        rlang::has_name(areas_raw, "reporting_polity_code")) &&
+      !rlang::has_name(areas_raw, "polity_code")
+  ) {
+    .nb_enter_polity(areas_raw)
+  } else {
+    list(data = areas_raw, legacy = FALSE, map = NULL)
+  }
+  data$regime_areas <- entered$data
   areas <- .cmr_regime_areas(data, spec$needed)
-  geo_col <- .cmr_geo_col(areas)
-  rows <- .cmr_regime_keys(
-    dplyr::filter(areas, .data$year %in% spec$years),
-    geo_col
-  )
+  rows <- .cmr_regime_keys(dplyr::filter(areas, .data$year %in% spec$years))
   irrigation <- if (spec$water == "precip_irrig") {
-    .cmr_irrigation(areas, rows, data, spec, geo_col)
+    .cmr_irrigation(areas, rows, data, spec)
   }
   climate <- .cmr_climate(
     data,
     spec,
     dplyr::distinct(rows, .data$lon, .data$lat)
   )
-  .cmr_year_groups(spec$years, irrigation) |>
+  out <- .cmr_year_groups(spec$years, irrigation) |>
     purrr::map(\(group) {
-      .cmr_classify_group(group, rows, climate, irrigation, spec, geo_col)
+      .cmr_classify_group(group, rows, climate, irrigation, spec)
     }) |>
     dplyr::bind_rows() |>
     .cmr_stamp_climate_fill(climate$fills) |>
-    ensure_columns(.cmr_prototype(geo_col), extra = "drop") |>
-    dplyr::arrange(
-      dplyr::pick(dplyr::all_of(c("year", .cmr_row_key(geo_col))))
-    ) |>
+    ensure_columns(.cmr_prototype("polity_code"), extra = "drop") |>
+    dplyr::arrange(dplyr::pick(dplyr::all_of(c("year", .cmr_row_key())))) |>
+    .nb_exit_polity(entered)
+  if (isTRUE(entered$legacy)) {
+    out <- dplyr::arrange(
+      out,
+      .data$year,
+      .data$lon,
+      .data$lat,
+      .data$area_code,
+      .data$item_cbs_code,
+      .data$water_regime
+    )
+  }
+  out |>
     .add_reporting_polity_columns() |>
     tibble::as_tibble() |>
     .cmr_report_unclassified()
@@ -359,10 +383,6 @@ build_cell_moisture_regime <- function(
   window <- rlang::arg_match(window)
   water <- rlang::arg_match(water)
   own <- water == "precip_irrig" && !is.null(irrigation)
-  data <- .cmr_promote_polity(data)
-  if (own) {
-    irrigation <- .cmr_promote_polity(irrigation)
-  }
   inputs <- .check_moisture_inputs(data, if (own) "precip" else water)
   if (own) {
     irrigation <- .check_moisture_irrigation(irrigation, inputs)
@@ -394,27 +414,11 @@ build_cell_moisture_regime <- function(
 # A series is one cell, or one polity, crop and regime within it when those
 # columns are present.
 .moisture_series_key <- function(data) {
-  geo <- if (rlang::has_name(data, "polity_code")) {
-    "polity_code"
-  } else {
-    intersect("area_code", names(data))
-  }
   c(
     "lon",
     "lat",
-    geo,
-    intersect(c("item_cbs_code", "water_regime"), names(data))
+    intersect(c("polity_code", "item_cbs_code", "water_regime"), names(data))
   )
-}
-
-.cmr_promote_polity <- function(df) {
-  if (
-    identical(.cmr_geo_col(df), "polity_code") &&
-      !rlang::has_name(df, "polity_code")
-  ) {
-    return(.ensure_polity_key(df))
-  }
-  df
 }
 
 # The years whose inputs are averaged into `year`'s classification.
@@ -992,26 +996,14 @@ build_cell_moisture_regime <- function(
 #   stamped with their count; its climate over the whole window.
 # Classification is cell-independent, so it runs in blocks of cells.
 
-.cmr_geo_col <- function(df) {
-  if (
-    is.data.frame(df) &&
-      (rlang::has_name(df, "polity_code") ||
-        (rlang::has_name(df, "reporting_polity_code") &&
-          !rlang::has_name(df, "area_code")))
-  ) {
-    return("polity_code")
-  }
-  "area_code"
-}
-
 # The series a row belongs to (one cell, polity and balance item), and the
 # row key that adds the regime.
-.cmr_series_key <- function(geo_col = "area_code") {
-  c("lon", "lat", geo_col, "item_cbs_code")
+.cmr_series_key <- function() {
+  c("lon", "lat", "polity_code", "item_cbs_code")
 }
 
-.cmr_row_key <- function(geo_col = "area_code") {
-  c(.cmr_series_key(geo_col), "water_regime")
+.cmr_row_key <- function() {
+  c(.cmr_series_key(), "water_regime")
 }
 
 # The arguments resolved once, with every year the windows reach.
@@ -1094,11 +1086,7 @@ build_cell_moisture_regime <- function(
       needed,
       data$country_grid %||% .sci_read_country_grid()
     )
-  checked <- if (identical(.cmr_geo_col(areas), "polity_code")) {
-    .cmr_check_polity_areas(areas)
-  } else {
-    .lid_check_areas(areas)
-  }
+  checked <- .lid_check_areas(areas)
   out <- dplyr::filter(checked, .data$year %in% needed)
   absent <- setdiff(needed, out$year)
   if (length(absent) > 0L) {
@@ -1115,58 +1103,8 @@ build_cell_moisture_regime <- function(
   out
 }
 
-.cmr_check_polity_areas <- function(areas) {
-  areas <- .ensure_polity_key(areas)
-  cols <- c(
-    "lon",
-    "lat",
-    "polity_code",
-    "item_prod_code",
-    "year",
-    "rainfed_ha",
-    "irrigated_ha"
-  )
-  .check_columns(areas, cols, "regime_areas")
-  key <- c("lon", "lat", "polity_code", "item_prod_code", "year")
-  out <- tibble::as_tibble(areas) |>
-    dplyr::transmute(
-      lon = round(as.numeric(.data$lon), 2),
-      lat = round(as.numeric(.data$lat), 2),
-      polity_code = as.character(.data$polity_code),
-      item_prod_code = .as_integer_quiet(.data$item_prod_code),
-      year = as.integer(.data$year),
-      rainfed_ha = as.numeric(.data$rainfed_ha),
-      irrigated_ha = as.numeric(.data$irrigated_ha)
-    )
-  bad <- !stats::complete.cases(out) |
-    out$rainfed_ha < 0 |
-    out$irrigated_ha < 0
-  if (any(bad %in% TRUE)) {
-    cli::cli_abort(
-      c(
-        "{sum(bad %in% TRUE)} row{?s} of the regime areas carr{?ies/y} a
-         missing key, a missing hectare or a negative hectare.",
-        i = "Each row needs {.field {cols}}, with non-negative hectares."
-      ),
-      class = "whep_lpjml_irrig_depth_areas"
-    )
-  }
-  out |>
-    dplyr::summarise(
-      rainfed_ha = sum(.data$rainfed_ha),
-      irrigated_ha = sum(.data$irrigated_ha),
-      .by = dplyr::all_of(key)
-    ) |>
-    dplyr::left_join(
-      .lid_prod_cbs(),
-      by = "item_prod_code",
-      relationship = "many-to-one"
-    ) |>
-    .lid_drop_unbalanced()
-}
-
-.cmr_regime_keys <- function(areas, geo_col) {
-  key <- c("lon", "lat", geo_col, "item_cbs_code", "year")
+.cmr_regime_keys <- function(areas) {
+  key <- c(.cmr_series_key(), "year")
   areas |>
     dplyr::summarise(
       irrigated = sum(.data$irrigated_ha),
@@ -1187,13 +1125,13 @@ build_cell_moisture_regime <- function(
 # The irrigation record of the irrigated series: per series and window year,
 # the pooled depth (in-run years) and the irrigated hectares of the years
 # outside the run, which the classification groups fill.
-.cmr_irrigation <- function(areas, rows, data, spec, geo_col) {
+.cmr_irrigation <- function(areas, rows, data, spec) {
   check_inputs_supplied(
     areas,
     "irrigated_ha",
     details = c(i = "The regime areas carry no irrigated hectares at all.")
   )
-  key <- .cmr_series_key(geo_col)
+  key <- .cmr_series_key()
   series <- rows |>
     dplyr::filter(.data$water_regime == "irrigated") |>
     dplyr::distinct(dplyr::pick(dplyr::all_of(key)))
@@ -1207,10 +1145,10 @@ build_cell_moisture_regime <- function(
   # own rows are the ones classified.
   every <- .lid_item_depth(irrigated, lpjml$crop)
   depth <- dplyr::semi_join(every, series, by = key) |>
-    .cmr_fill_stand_gaps(every, lpjml, data, spec$config, geo_col)
+    .cmr_fill_stand_gaps(every, lpjml, data, spec$config)
   in_run <- depth$year %in% lpjml$run_years
   list(
-    cbs = .cmr_cbs_depth(depth[in_run, ], geo_col) |>
+    cbs = .cmr_cbs_depth(depth[in_run, ]) |>
       .cmr_absent_area_years(series, areas, spec$needed),
     outside = dplyr::summarise(
       depth[!in_run, ],
@@ -1249,45 +1187,15 @@ build_cell_moisture_regime <- function(
 
 # The pooled depth with each series-year's irrigated hectares beside it, the
 # weights of a country mean.
-.cmr_cbs_depth <- function(depth, geo_col) {
-  key <- c(.cmr_series_key(geo_col), "year")
+.cmr_cbs_depth <- function(depth) {
+  key <- c(.cmr_series_key(), "year")
   weights <- dplyr::summarise(
     depth,
     irrigated_ha = sum(.data$irrigated_ha),
     .by = dplyr::all_of(key)
   )
-  pooled <- if (identical(geo_col, "polity_code")) {
-    .cmr_cbs_depth_polity(depth, key)
-  } else {
-    .lid_cbs_depth(depth)
-  }
-  pooled |>
+  .lid_cbs_depth(depth) |>
     dplyr::left_join(weights, by = key, relationship = "one-to-one")
-}
-
-.cmr_cbs_depth_polity <- function(items, key) {
-  .lid_check_weights(items)
-  items |>
-    dplyr::filter(.data$irrigated_ha > 0) |>
-    dplyr::mutate(
-      rank = match(.data$method_irrig_depth, .lid_method_rank())
-    ) |>
-    dplyr::arrange(.data$lpjml_crop) |>
-    dplyr::summarise(
-      irrig_mm = sum(.data$irrig_mm * .data$irrigated_ha) /
-        sum(.data$irrigated_ha),
-      rank = max(.data$rank),
-      lpjml_crop = paste(
-        unique(.data$lpjml_crop[!is.na(.data$lpjml_crop)]),
-        collapse = "+"
-      ),
-      .by = dplyr::all_of(key)
-    ) |>
-    dplyr::mutate(
-      method_irrig_depth = .lid_method_rank()[.data$rank],
-      lpjml_crop = dplyr::na_if(.data$lpjml_crop, "")
-    ) |>
-    dplyr::select(-"rank")
 }
 
 # A window year the regime areas hold no rows for at all says nothing about
@@ -1318,7 +1226,7 @@ build_cell_moisture_regime <- function(
 # The series' production item rows with every stand gap in a year the run
 # covers filled (see the section header), after the mapping check. `every`
 # is every irrigated row of the window years, the rows the means average.
-.cmr_fill_stand_gaps <- function(depth, every, lpjml, data, config, geo_col) {
+.cmr_fill_stand_gaps <- function(depth, every, lpjml, data, config) {
   gaps <- .cmr_check_stands(depth, lpjml)
   if (is.null(gaps)) {
     return(depth)
@@ -1326,11 +1234,10 @@ build_cell_moisture_regime <- function(
   diagnosis <- .cmr_stand_diagnosis(
     gaps,
     lpjml$crop,
-    .cmr_lpjml_grid(data, config),
-    geo_col
+    .cmr_lpjml_grid(data, config)
   )
-  filled <- .cmr_apply_stand_means(depth, diagnosis$cases, every, geo_col)
-  .cmr_inform_stand_gaps(diagnosis, filled, geo_col)
+  filled <- .cmr_apply_stand_means(depth, diagnosis$cases, every)
+  .cmr_inform_stand_gaps(diagnosis, filled)
   filled
 }
 
@@ -1350,7 +1257,7 @@ build_cell_moisture_regime <- function(
         .default = "stand_gap"
       )
     )
-  .cmr_abort_mapping(defects, .cmr_geo_col(depth))
+  .cmr_abort_mapping(defects)
   gaps <- dplyr::filter(defects, .data$cause == "stand_gap")
   if (nrow(gaps) == 0L) {
     return(NULL)
@@ -1363,7 +1270,7 @@ build_cell_moisture_regime <- function(
 # whether LPJmL has any crop stand in it and whether it has a rainfed stand
 # of the crop; `fill` is `no_lpjml_cell` off the grid, else
 # `lpjml_landuse_vintage`. `summary` counts rows and hectares by both.
-.cmr_stand_diagnosis <- function(gaps, crop, grid, geo_col) {
+.cmr_stand_diagnosis <- function(gaps, crop, grid) {
   cells <- crop |>
     dplyr::distinct(.data$lon, .data$lat, .data$year) |>
     dplyr::mutate(cell_has_crops = TRUE)
@@ -1398,7 +1305,7 @@ build_cell_moisture_regime <- function(
     dplyr::select(
       "lon",
       "lat",
-      dplyr::all_of(geo_col),
+      "polity_code",
       "item_prod_code",
       "item_cbs_code",
       "year",
@@ -1447,9 +1354,9 @@ build_cell_moisture_regime <- function(
 # production item rows that LPJmL computed a depth for that year, weighted
 # by WHEP's irrigated hectares, else the same over the world. A crop with no
 # irrigated stand anywhere that year has no depth to give: that aborts.
-.cmr_apply_stand_means <- function(depth, cases, every, geo_col) {
-  row_key <- c("lon", "lat", geo_col, "item_prod_code", "year")
-  means <- .cmr_stand_means(every, geo_col)
+.cmr_apply_stand_means <- function(depth, cases, every) {
+  row_key <- c("lon", "lat", "polity_code", "item_prod_code", "year")
+  means <- .cmr_stand_means(every)
   out <- depth |>
     dplyr::left_join(
       dplyr::select(cases, dplyr::all_of(row_key), "fill"),
@@ -1458,7 +1365,7 @@ build_cell_moisture_regime <- function(
     ) |>
     dplyr::left_join(
       means$country,
-      by = c(geo_col, "lpjml_crop", "year"),
+      by = c("polity_code", "lpjml_crop", "year"),
       relationship = "many-to-one"
     ) |>
     dplyr::left_join(
@@ -1482,13 +1389,13 @@ build_cell_moisture_regime <- function(
   dplyr::select(out, -"fill", -"country_mm", -"world_mm")
 }
 
-.cmr_stand_means <- function(every, geo_col) {
+.cmr_stand_means <- function(every) {
   known <- dplyr::filter(
     every,
     .data$method_irrig_depth %in% .lid_lpjml_methods()
   )
   list(
-    country = .cmr_weighted_depth(known, "country_mm", geo_col),
+    country = .cmr_weighted_depth(known, "country_mm", "polity_code"),
     world = .cmr_weighted_depth(known, "world_mm", character())
   )
 }
@@ -1522,8 +1429,8 @@ build_cell_moisture_regime <- function(
 
 # Say how many rows were filled, how many hectares, and why: the condition's
 # `diagnosis` holds every case.
-.cmr_inform_stand_gaps <- function(diagnosis, filled, geo_col) {
-  row_key <- c("lon", "lat", geo_col, "item_prod_code", "year")
+.cmr_inform_stand_gaps <- function(diagnosis, filled) {
+  row_key <- c("lon", "lat", "polity_code", "item_prod_code", "year")
   cases <- diagnosis$cases |>
     dplyr::select(-"fill") |>
     dplyr::left_join(
@@ -1569,7 +1476,7 @@ build_cell_moisture_regime <- function(
   )
 }
 
-.cmr_abort_mapping <- function(defects, geo_col) {
+.cmr_abort_mapping <- function(defects) {
   cases <- defects[defects$cause == "mapping", ]
   if (nrow(cases) == 0L) {
     return(invisible(NULL))
@@ -1581,7 +1488,7 @@ build_cell_moisture_regime <- function(
     cases,
     "lon",
     "lat",
-    dplyr::all_of(geo_col),
+    "polity_code",
     "item_prod_code",
     "item_cbs_code",
     "year",
@@ -1648,8 +1555,7 @@ build_cell_moisture_regime <- function(
   rows,
   climate,
   irrigation,
-  spec,
-  geo_col
+  spec
 ) {
   frame <- .moisture_frame(
     group,
@@ -1659,17 +1565,16 @@ build_cell_moisture_regime <- function(
   )
   ctx <- list(
     group = group,
-    geo_col = geo_col,
     rows = dplyr::filter(rows, .data$year %in% group),
     climate = dplyr::filter(
       climate$table,
       .data$year %in% frame$plan$read_years
     ),
     read_years = frame$plan$read_years,
-    depth = .cmr_group_irrigation(irrigation, group, spec, geo_col),
+    depth = .cmr_group_irrigation(irrigation, group, spec),
     spec = spec
   )
-  .cmr_cell_blocks(ctx$rows, frame, spec$config$max_rows, geo_col) |>
+  .cmr_cell_blocks(ctx$rows, frame, spec$config$max_rows) |>
     purrr::map(\(cells) .cmr_classify_block(cells, ctx)) |>
     dplyr::bind_rows()
 }
@@ -1677,7 +1582,7 @@ build_cell_moisture_regime <- function(
 # The irrigation record the group's windows read, with the years outside the
 # run filled: the mean of the series' own window years with a depth, else the
 # country mean of its balance item over those years, stamped.
-.cmr_group_irrigation <- function(irrigation, group, spec, geo_col) {
+.cmr_group_irrigation <- function(irrigation, group, spec) {
   if (is.null(irrigation)) {
     return(NULL)
   }
@@ -1688,8 +1593,7 @@ build_cell_moisture_regime <- function(
     depth,
     outside,
     span,
-    irrigation$run_years,
-    geo_col
+    irrigation$run_years
   )
   list(
     rows = dplyr::bind_rows(depth, fills$rows),
@@ -1702,13 +1606,12 @@ build_cell_moisture_regime <- function(
   depth,
   outside,
   span,
-  run_years,
-  geo_col = .cmr_geo_col(depth)
+  run_years
 ) {
   if (nrow(outside) == 0L) {
     return(list(rows = NULL, stamps = NULL))
   }
-  key <- .cmr_series_key(geo_col)
+  key <- .cmr_series_key()
   in_run <- intersect(span, run_years)
   known <- dplyr::filter(
     depth,
@@ -1720,24 +1623,19 @@ build_cell_moisture_regime <- function(
     series_fill = mean(.data$irrig_mm),
     .by = dplyr::all_of(key)
   )
-  if (identical(geo_col, "polity_code")) {
-    filled <- .cmr_outside_polity_fill(known, outside, own, key, geo_col)
-  } else {
-    country <- known |>
-      dplyr::summarise(
-        irrig_mm = sum(.data$irrig_mm * .data$irrigated_ha) /
-          sum(.data$irrigated_ha),
-        .by = c("area_code", "item_cbs_code", "year")
-      ) |>
-      dplyr::summarise(
-        country_fill = mean(.data$irrig_mm),
-        .by = c("area_code", "item_cbs_code")
-      )
-    filled <- outside |>
-      dplyr::left_join(own, by = key) |>
-      dplyr::left_join(country, by = c("area_code", "item_cbs_code"))
-  }
-  filled <- filled |>
+  country <- known |>
+    dplyr::summarise(
+      irrig_mm = sum(.data$irrig_mm * .data$irrigated_ha) /
+        sum(.data$irrigated_ha),
+      .by = c("polity_code", "item_cbs_code", "year")
+    ) |>
+    dplyr::summarise(
+      country_fill = mean(.data$irrig_mm),
+      .by = c("polity_code", "item_cbs_code")
+    )
+  filled <- outside |>
+    dplyr::left_join(own, by = key) |>
+    dplyr::left_join(country, by = c("polity_code", "item_cbs_code")) |>
     dplyr::mutate(
       irrig_mm = dplyr::coalesce(.data$series_fill, .data$country_fill),
       fill = dplyr::if_else(
@@ -1760,24 +1658,6 @@ build_cell_moisture_regime <- function(
       .by = dplyr::all_of(key)
     )
   )
-}
-
-.cmr_outside_polity_fill <- function(known, outside, own, key, geo_col) {
-  by_yr <- c(geo_col, "item_cbs_code", "year")
-  by_pol <- c(geo_col, "item_cbs_code")
-  country <- known |>
-    dplyr::summarise(
-      irrig_mm = sum(.data$irrig_mm * .data$irrigated_ha) /
-        sum(.data$irrigated_ha),
-      .by = dplyr::all_of(by_yr)
-    ) |>
-    dplyr::summarise(
-      country_fill = mean(.data$irrig_mm),
-      .by = dplyr::all_of(by_pol)
-    )
-  outside |>
-    dplyr::left_join(own, by = key) |>
-    dplyr::left_join(country, by = by_pol)
 }
 
 # A window wholly outside the run, or one where neither the series nor its
@@ -1805,19 +1685,14 @@ build_cell_moisture_regime <- function(
 # carries one rainfed series and its irrigated series, each with one row per
 # climate year read and, irrigated, one irrigation row per window year. Cells
 # are dealt round-robin, so a block mixes cells from the whole grid.
-.cmr_cell_blocks <- function(
-  rows,
-  frame,
-  max_rows,
-  geo_col = .cmr_geo_col(rows)
-) {
+.cmr_cell_blocks <- function(rows, frame, max_rows) {
   n_read <- length(frame$plan$read_years)
   n_span <- length(frame$needed)
   cells <- rows |>
     dplyr::mutate(irrigated = .data$water_regime == "irrigated") |>
     dplyr::summarise(
       n_irrigated = dplyr::n_distinct(
-        .data[[geo_col]][.data$irrigated],
+        .data$polity_code[.data$irrigated],
         .data$item_cbs_code[.data$irrigated]
       ),
       .by = c("lon", "lat")
@@ -1909,8 +1784,7 @@ build_cell_moisture_regime <- function(
   if (nrow(irrigated) == 0L) {
     return(NULL)
   }
-  geo_col <- ctx$geo_col
-  key <- .cmr_series_key(geo_col)
+  key <- .cmr_series_key()
   series <- dplyr::distinct(irrigated, dplyr::pick(dplyr::all_of(key)))
   depth <- dplyr::semi_join(ctx$depth$rows, series, by = key)
   input <- series |>
@@ -1932,7 +1806,7 @@ build_cell_moisture_regime <- function(
   irrigated |>
     dplyr::left_join(
       classes,
-      by = c(.cmr_row_key(geo_col), "year"),
+      by = c(.cmr_row_key(), "year"),
       relationship = "one-to-one"
     ) |>
     dplyr::left_join(
@@ -1947,8 +1821,7 @@ build_cell_moisture_regime <- function(
 # weather starts with, the fill of years outside the run, the crops behind
 # the year's own depth and the run's vintage.
 .cmr_irrigation_stamps <- function(irrigated, depth, ctx) {
-  geo_col <- ctx$geo_col
-  key <- .cmr_series_key(geo_col)
+  key <- .cmr_series_key()
   spec <- ctx$spec
   windows <- tibble::tibble(year = ctx$group) |>
     dplyr::mutate(
@@ -1981,7 +1854,7 @@ build_cell_moisture_regime <- function(
       n_window = dplyr::n(),
       .by = dplyr::all_of(c(key, "year"))
     ) |>
-    .cmr_stamp_fills(ctx$depth$fills, geo_col) |>
+    .cmr_stamp_fills(ctx$depth$fills) |>
     dplyr::left_join(
       dplyr::select(depth, dplyr::all_of(c(key, "year")), "lpjml_crop"),
       by = c(key, "year"),
@@ -1994,9 +1867,9 @@ build_cell_moisture_regime <- function(
     )
 }
 
-.cmr_stamp_fills <- function(stamps, fills, geo_col) {
-  key <- .cmr_series_key(geo_col)
-  fills <- fills %||% .cmr_empty_fills(geo_col)
+.cmr_stamp_fills <- function(stamps, fills) {
+  key <- .cmr_series_key()
+  fills <- fills %||% .cmr_empty_fills()
   stamps |>
     dplyr::left_join(fills, by = key) |>
     dplyr::mutate(
@@ -2027,20 +1900,15 @@ build_cell_moisture_regime <- function(
     )
 }
 
-.cmr_empty_fills <- function(geo_col) {
-  out <- tibble::tibble(
+.cmr_empty_fills <- function() {
+  tibble::tibble(
     lon = double(),
     lat = double(),
+    polity_code = character(),
     item_cbs_code = integer(),
     n_filled = integer(),
     fill = character()
   )
-  out[[geo_col]] <- if (identical(geo_col, "polity_code")) {
-    character()
-  } else {
-    integer()
-  }
-  dplyr::relocate(out, dplyr::all_of(geo_col), .after = "lat")
 }
 
 # -- Climate ------------------------------------------------------------------

@@ -81,7 +81,8 @@
   allocation = NULL
 ) {
   resolution <- rlang::arg_match0(resolution, c("grid", "polity"))
-  is_polity <- .spatial_geo_key(production) == "polity_code"
+  is_polity <- !rlang::has_name(production, "area_code") ||
+    rlang::has_name(production, "polity_code")
   if (!is_polity) {
     .crop_alloc_legacy_check(production)
     .crop_alloc_require_legacy(allocation$weights)

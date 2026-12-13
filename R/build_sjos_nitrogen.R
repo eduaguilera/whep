@@ -192,6 +192,8 @@ build_sjos_nitrogen <- function(
     )
   }
   data <- if (isTRUE(example)) .sjos_n_example_data() else data
+  entered <- .sjos_enter_data(data)
+  data <- entered$data
   # `[[` not `$`: `data$population` partially matches `data$population_age`
   # when the caller left `population` out, and would divide by the age table.
   method_population <- if (is.null(data[["population"]])) {
@@ -257,24 +259,130 @@ build_sjos_nitrogen <- function(
     band = "nourishment_band"
   )
   out <- out[setdiff(names(out), excluded[setdiff(names(excluded), include)])]
-  if (!opts$country_table) {
-    return(out)
-  }
-  c(
-    out,
-    list(
-      country_table = .sjos_country_table(
-        boundary$grid,
-        surplus,
-        data,
-        nourishment,
-        opts
+  if (opts$country_table) {
+    out <- c(
+      out,
+      list(
+        country_table = .sjos_country_table(
+          boundary$grid,
+          surplus,
+          data,
+          nourishment,
+          opts
+        )
       )
     )
-  )
+  }
+  .sjos_exit_result(out, entered)
 }
 
 # ---- Private helpers -------------------------------------------------------
+
+# Boundary-1 entry/exit normalisers for legacy `area_code` inputs (including
+# `example = TRUE` fixtures in R/toy_examples.R) so all internal SJOS-N
+# helpers operate strictly on `polity_code`.
+.sjos_enter_data <- function(data) {
+  slots <- c(
+    "balance",
+    "cbs_food",
+    "n_inputs",
+    "population",
+    "population_age",
+    "ag_land",
+    "manure_mgmt_nh3_n_t",
+    "pasture_ha",
+    "grassland_ha",
+    "cattle_heads",
+    "ruminant_heads"
+  )
+  entered <- purrr::map(
+    rlang::set_names(slots),
+    \(nm) if (.nb_has_geo_key(data[[nm]])) .nb_enter_polity(data[[nm]])
+  ) |>
+    purrr::compact()
+  data[names(entered)] <- purrr::map(entered, "data")
+  had_polity <- any(purrr::map_lgl(entered, \(e) !isTRUE(e$legacy)))
+  is_legacy <- !had_polity &&
+    any(purrr::map_lgl(entered, \(e) isTRUE(e$legacy)))
+  maps <- purrr::map(entered, "map")
+  list(
+    data = data,
+    legacy = is_legacy,
+    map = do.call(.nb_merge_polity_maps, maps)
+  )
+}
+
+.sjos_exit_tbl <- function(x, entered) {
+  if (!is.data.frame(x) || !rlang::has_name(x, "polity_code")) {
+    return(x)
+  }
+  had_rep <- rlang::has_name(x, "reporting_polity_code") &&
+    !rlang::has_name(x, "polity_area_code")
+  out <- .nb_exit_polity(x, entered)
+  if (had_rep) {
+    out <- out |>
+      dplyr::select(-dplyr::any_of(.reporting_polity_cols())) |>
+      .add_reporting_polity_columns()
+  }
+  out
+}
+
+.sjos_exit_fp_col <- function(fp, pol_col, area_col, entered) {
+  if (!rlang::has_name(fp, pol_col)) {
+    return(fp)
+  }
+  .nb_exit_polity(fp, entered, polity_col = pol_col, area_col = area_col)
+}
+
+.sjos_exit_fp <- function(fp, entered) {
+  if (!is.data.frame(fp)) {
+    return(fp)
+  }
+  fp |>
+    .sjos_exit_fp_col("target_polity_code", "target_area", entered) |>
+    .sjos_exit_fp_col("origin_polity_code", "origin_area", entered)
+}
+
+.sjos_exit_result <- function(out, entered) {
+  if (!isTRUE(entered$legacy)) {
+    return(out)
+  }
+  top <- intersect(
+    c(
+      "surplus",
+      "boundary_pathway",
+      "nourishment",
+      "nourishment_band",
+      "scatter",
+      "sjos_class"
+    ),
+    names(out)
+  )
+  out[top] <- purrr::map(out[top], .sjos_exit_tbl, entered = entered)
+  if (!is.null(out$boundary_surplus)) {
+    out$boundary_surplus$grid <- .sjos_exit_tbl(
+      out$boundary_surplus$grid,
+      entered
+    )
+    out$boundary_surplus$country <- .sjos_exit_tbl(
+      out$boundary_surplus$country,
+      entered
+    )
+  }
+  if (!is.null(out$country_table)) {
+    out$country_table$country <- .sjos_exit_tbl(
+      out$country_table$country,
+      entered
+    ) |>
+      dplyr::arrange(.data$year, .data$area_code)
+    out$country_table$grid <- .sjos_exit_tbl(out$country_table$grid, entered)
+  }
+  if (!is.null(out$footprint)) {
+    out$footprint$fp_all <- .sjos_exit_fp(out$footprint$fp_all, entered)
+    out$footprint$fp_food <- .sjos_exit_fp(out$footprint$fp_food, entered)
+  }
+  out
+}
 
 # The country-year table from the grid boundary of this run. The nourishment
 # class is the same table the classification used, one row per country-year,
@@ -282,7 +390,6 @@ build_sjos_nitrogen <- function(
 # bands. `data$ag_land` is read from the land-support builder only when it is
 # not injected, like the population.
 .sjos_country_table <- function(grid, surplus, data, nourishment, opts) {
-  geo_key <- .spatial_geo_key(nourishment)
   build_n_boundary_country(
     exceedance = grid,
     surplus = surplus,
@@ -290,7 +397,9 @@ build_sjos_nitrogen <- function(
       build_ag_land_support(years = unique(surplus$year)),
     nourishment = dplyr::distinct(
       nourishment,
-      dplyr::pick(dplyr::all_of(c("year", geo_key, "nourish")))
+      .data$year,
+      .data$polity_code,
+      .data$nourish
     ),
     beyond_share_cut = opts$beyond_share_cut
   )
@@ -312,20 +421,9 @@ build_sjos_nitrogen <- function(
 # another injects `data$population`.
 .sjos_read_population <- function(data) {
   years <- sort(unique(c(data$cbs_food$year, data$n_inputs$year)))
-  pop <- read_population(years = years)
-  target_key <- .balance_geo_key(data$balance, data$cbs_food, data$n_inputs)
-  if (
-    identical(target_key, "polity_code") &&
-      !rlang::has_name(pop, "polity_code")
-  ) {
-    pop <- .ensure_polity_key(pop)
-  }
-  geo_key <- if (rlang::has_name(pop, target_key)) {
-    target_key
-  } else {
-    .spatial_geo_key(pop)
-  }
-  dplyr::select(pop, dplyr::all_of(c("year", geo_key, "population")))
+  read_population(years = years) |>
+    .ensure_polity_key() |>
+    dplyr::select("year", "polity_code", "population")
 }
 
 # The surplus-mode boundary at both grid (the per-crop map table Module 4 keys
@@ -605,7 +703,6 @@ build_sjos_nitrogen <- function(
 # the wedge and the quality term are weighted on exactly the supply the band is
 # compared against.
 .sjos_protein_by_item <- function(data) {
-  geo_key <- .spatial_geo_key(data$cbs_food)
   data$cbs_food |>
     .food_join_nutrition(
       .food_nutrition_lookup(
@@ -616,7 +713,7 @@ build_sjos_nitrogen <- function(
     ) |>
     dplyr::summarise(
       protein_t = sum(.data$food_t * .data$protein_frac_kgfm, na.rm = TRUE),
-      .by = dplyr::all_of(c("year", geo_key, "item_cbs_code"))
+      .by = c("year", "polity_code", "item_cbs_code")
     )
 }
 
@@ -644,7 +741,6 @@ build_sjos_nitrogen <- function(
   origin_classes,
   nourishment
 ) {
-  geo_key <- .spatial_geo_key(nourishment)
   build_sjos_n_footprint(
     exceedance = country_exc,
     io = data$io,
@@ -654,7 +750,7 @@ build_sjos_nitrogen <- function(
       data,
       opts,
       origin_classes,
-      dplyr::select(nourishment, dplyr::all_of(c("year", geo_key, "nourish")))
+      dplyr::select(nourishment, "year", "polity_code", "nourish")
     )
   )
 }
@@ -704,13 +800,12 @@ build_sjos_nitrogen <- function(
 # (conservation) and the per-crop item_cbs_code survives into the footprint.
 .sjos_fp_flows_fixture <- function(country_exc, category) {
   ext <- build_n_exceedance_extension(country_exc, category = category)
-  geo_key <- .spatial_geo_key(ext)
   dplyr::transmute(
     ext,
     year = .data$year,
-    origin_area = .data[[geo_key]],
+    origin_polity_code = .data$polity_code,
     origin_item = .data$item_cbs_code,
-    target_area = .data[[geo_key]],
+    target_polity_code = .data$polity_code,
     target_fd = "food",
     target_item = .data$item_cbs_code,
     value = .data$impact_u

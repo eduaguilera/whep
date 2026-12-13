@@ -78,7 +78,7 @@ test_that("year-varying crop areas weight only their matching input year", {
   cropland <- tidyr::expand_grid(
     lon = 0.25,
     lat = 0.25,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     item_prod_code = c("15", "27"),
     year = c(2000L, 2001L)
   ) |>
@@ -91,11 +91,11 @@ test_that("year-varying crop areas weight only their matching input year", {
       humified_fraction = 0.2
     )
   crop_area <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~item_prod_code, ~year, ~crop_area_ha,
-    0.25, 0.25, 1L, "15", 2000L, 90,
-    0.25, 0.25, 1L, "27", 2000L, 10,
-    0.25, 0.25, 1L, "15", 2001L, 10,
-    0.25, 0.25, 1L, "27", 2001L, 90
+    ~lon, ~lat, ~polity_code,    ~item_prod_code, ~year, ~crop_area_ha,
+    0.25, 0.25, "ARM-1991-2025", "15",            2000L, 90,
+    0.25, 0.25, "ARM-1991-2025", "27",            2000L, 10,
+    0.25, 0.25, "ARM-1991-2025", "15",            2001L, 10,
+    0.25, 0.25, "ARM-1991-2025", "27",            2001L, 90
   )
 
   out <- whep:::.ci_cropland_class(cropland, crop_area, basis = "static") |>
@@ -113,7 +113,7 @@ test_that("output carries every class with the balance c_inputs schema", {
     c(
       "lon",
       "lat",
-      "area_code",
+      "polity_code",
       "year",
       "land_use",
       "c_input_mgc_ha_yr",
@@ -287,7 +287,7 @@ test_that("example = TRUE returns the documented schema", {
   x <- tibble::tibble(
     lon = 0.25,
     lat = 0.25,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     item_prod_code = c("15", "27"),
     year = 2010L,
     total_c_input_mgc_ha_yr = c(3.25, 2.75),
@@ -304,7 +304,7 @@ test_that("example = TRUE returns the documented schema", {
   tibble::tibble(
     lon = 0.25,
     lat = 0.25,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     item_prod_code = c("15", "27"),
     crop_area_ha = c(300, 100)
   )
@@ -499,7 +499,7 @@ testthat::test_that("method_input_cn survives the polity resolution", {
 # -- Yield-weighted rainfed/irrigated split (issue #1233) ---------------------
 
 # Fixtures in helper_regime_split.R. The crop rows and their identity key.
-.rs_key <- c("lon", "lat", "area_code", "item_prod_code", "year")
+.rs_key <- c("lon", "lat", "polity_code", "item_prod_code", "year")
 .rs_comp <- c(
   "residue_c_mgc_ha_yr",
   "root_c_mgc_ha_yr",
@@ -508,9 +508,13 @@ testthat::test_that("method_input_cn survives the polity resolution", {
   "total_c_input_mgc_ha_yr"
 )
 
+.rs_pol_data <- function(data = .rs_carbon_data()) {
+  purrr::map(data, \(x) whep:::.cb_to_polity_only(x, allow_static = TRUE))
+}
+
 .rs_context <- function(data = .rs_carbon_data(), regime = "yield_split") {
   whep:::.ci_regime_context(
-    data,
+    .rs_pol_data(data),
     years = NULL,
     whep:::.ci_group_config(list(regime = regime))
   )
@@ -518,6 +522,7 @@ testthat::test_that("method_input_cn survives the polity resolution", {
 
 # The per-crop parts, before the collapse to classes.
 .rs_parts <- function(data = .rs_carbon_data(), regime = "yield_split") {
+  data <- .rs_pol_data(data)
   suppressMessages(whep:::.ci_split_into_groups(
     data$cropland,
     data$crop_regime_share,
@@ -527,7 +532,7 @@ testthat::test_that("method_input_cn survives the polity resolution", {
 }
 
 .rs_unsplit_mass <- function(cropland = .rs_cropland()) {
-  cropland |>
+  whep:::.cb_to_polity_only(cropland) |>
     dplyr::mutate(
       dplyr::across(dplyr::all_of(.rs_comp), \(v) v * .data$crop_area_ha)
     ) |>
@@ -550,7 +555,7 @@ testthat::test_that("method_input_cn survives the polity resolution", {
 }
 
 testthat::test_that("each regime part keeps the cell-crop's production", {
-  data <- .rs_carbon_data()
+  data <- .rs_pol_data(.rs_carbon_data())
   items <- suppressMessages(whep:::.ci_regime_items(
     data$cropland,
     data$crop_regime_share,
@@ -587,7 +592,7 @@ testthat::test_that("with the irrigation terms neutral, residue and root C and N
   }
   back <- mass(parts) |>
     dplyr::inner_join(
-      mass(data$cropland),
+      mass(whep:::.cb_to_polity_only(data$cropland)),
       by = .rs_key,
       suffix = c("", "_unsplit"),
       relationship = "one-to-one"
@@ -610,7 +615,7 @@ testthat::test_that("with the irrigation terms neutral, residue and root C and N
 
 testthat::test_that("the affine residue rule gives the irrigated part less than proportional scaling", {
   .rs_neutral_irrigation()
-  data <- .rs_carbon_data()
+  data <- .rs_pol_data(.rs_carbon_data())
   items <- suppressMessages(whep:::.ci_regime_items(
     data$cropland,
     data$crop_regime_share,
@@ -667,7 +672,7 @@ testthat::test_that("the affine residue rule gives the irrigated part less than 
   data$crop_regime_share <- tibble::tibble(
     lon = 1.25,
     lat = 40.25,
-    area_code = 203L,
+    polity_code = "ESP-1800-2025",
     item_prod_code = 56L,
     year = 2010L,
     irrigated_share = 0.5
@@ -1122,6 +1127,15 @@ testthat::test_that("with the irrigation terms on, the class carbon lost is lost
 }
 
 .rs_expect_golden <- function(out, golden) {
+  golden <- whep:::.cb_to_polity_only(golden) |>
+    dplyr::select(
+      -dplyr::any_of(c(
+        "polity_area_code",
+        "reporting_polity_code",
+        "reporting_polity_name",
+        "reporting_polity_has_geometry"
+      ))
+    )
   testthat::expect_true(all(names(golden) %in% names(out)))
   testthat::expect_identical(out[names(golden)], golden)
 }
@@ -1207,7 +1221,15 @@ testthat::test_that("area_split reproduces the pre-split output", {
     irrigated_ha = .data$area_ha * c(0.25, 0.6, 0.9),
     rainfed_ha = .data$area_ha - .data$irrigated_ha
   ) |>
-    dplyr::select(dplyr::all_of(.rs_key), "rainfed_ha", "irrigated_ha")
+    dplyr::select(
+      "lon",
+      "lat",
+      "area_code",
+      "item_prod_code",
+      "year",
+      "rainfed_ha",
+      "irrigated_ha"
+    )
   list(
     .npp_cache = npp,
     regime_areas = areas,
@@ -1230,9 +1252,10 @@ testthat::test_that("the carbon and nitrogen chains apply the same bounded R", {
     },
     .package = "whep"
   )
-  n_items <- whep:::.nb_regime_items(.rs_n_data(ratio))
+  n_items <- whep:::.nb_regime_items(.rs_n_data(ratio)) |>
+    whep:::.cb_to_polity_only()
   testthat::expect_identical(calls, 1L)
-  data <- .rs_carbon_data(ratio)
+  data <- .rs_pol_data(.rs_carbon_data(ratio))
   c_items <- suppressMessages(whep:::.ci_regime_items(
     data$cropland,
     data$crop_regime_share,
@@ -1411,7 +1434,8 @@ testthat::test_that("the carbon and nitrogen chains apply the same bounded R", {
       crop_area_ha = .data$crop_area_ha * 0.9
     ),
     .rs_cropland()
-  )
+  ) |>
+    whep:::.cb_to_polity_only()
 }
 
 # Counts of the readers of a build, 0 for one never reached.
@@ -1478,24 +1502,24 @@ testthat::test_that("a build reads the ratio's year-invariant inputs once, not o
 
 testthat::test_that(".ci_collapse_class_dt matches .nb_method_stamp across 0..4 rules and zero weights", {
   joined <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~year, ~land_use,
+    ~lon, ~lat, ~polity_code, ~year, ~land_use,
     ~total_c_input_mgc_ha_yr, ~humified_fraction, ~input_cn, ~crop_area_ha,
     ~method_c_input, ~method_unspatialized, ~method_crop_weights,
     ~method_regime, ~method_regime_split, ~method_residue_regime,
     ~method_regime_cn, ~method_manure_placement,
-    0.25, 0.25, 1L, 2000L, "cropland_rainfed_herbaceous",
+    0.25, 0.25, "ARM-1991-2025", 2000L, "cropland_rainfed_herbaceous",
     2, 0.2, 20, 10, "m", "u", "w", "r", NA_character_, "", "a", "p",
-    0.25, 0.25, 1L, 2000L, "cropland_rainfed_herbaceous",
+    0.25, 0.25, "ARM-1991-2025", 2000L, "cropland_rainfed_herbaceous",
     4, 0.3, 40, 30, "m", "u", "w", "r", NA_character_, NA_character_, "a", "p",
-    0.75, 0.25, 1L, 2000L, "cropland_rainfed_herbaceous",
+    0.75, 0.25, "ARM-1991-2025", 2000L, "cropland_rainfed_herbaceous",
     1, 0.1, 10, 10, "m", "u", "w", "r", "yield_ratio", "x", "b", "p",
-    0.75, 0.25, 1L, 2000L, "cropland_rainfed_herbaceous",
+    0.75, 0.25, "ARM-1991-2025", 2000L, "cropland_rainfed_herbaceous",
     3, 0.3, 30, 10, "m", "u", "w", "r", "area_split", "z", "a", "p",
-    0.75, 0.25, 1L, 2000L, "cropland_rainfed_herbaceous",
+    0.75, 0.25, "ARM-1991-2025", 2000L, "cropland_rainfed_herbaceous",
     5, 0.5, 50, 10, "m", "u", "w", "r", "no_ratio", "y", "c", "p",
-    1.25, 0.25, 1L, 2000L, "cropland_rainfed_herbaceous",
+    1.25, 0.25, "ARM-1991-2025", 2000L, "cropland_rainfed_herbaceous",
     2, 0.2, 25, 0, "m", "u", "w", "r", "no_ratio", "y", "a", "p",
-    1.25, 0.25, 1L, 2000L, "cropland_rainfed_herbaceous",
+    1.25, 0.25, "ARM-1991-2025", 2000L, "cropland_rainfed_herbaceous",
     6, 0.4, 35, 0, "m", "u", "w", "r", "yield_ratio", "y", "b", "p"
   )
   out <- whep:::.ci_collapse_class_dt(joined, "renormalised", "known_crops")
@@ -1525,7 +1549,7 @@ testthat::test_that(".ci_regime_items handles integer columns and does not mutat
   joined <- data.table::data.table(
     lon = 0.251,
     lat = 0.251,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     item_prod_code = 15L,
     year = 2000L,
     total_c_input_mgc_ha_yr = 3L,
@@ -1538,7 +1562,7 @@ testthat::test_that(".ci_regime_items handles integer columns and does not mutat
   shares <- tibble::tibble(
     lon = 0.25,
     lat = 0.25,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     item_prod_code = "15",
     year = 2000L,
     irrigated_share = 1L

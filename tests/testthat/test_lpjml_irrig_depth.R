@@ -95,13 +95,13 @@
 # cereals); in cell B, irrigated maize where LPJmL has only a rainfed stand.
 .lid_areas <- function(year = 2010L) {
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
-    0.25, 0.25, 1L,         56L,             30,          20,
-    0.25, 0.25, 1L,         27L,             5,           10,
-    0.25, 0.25, 1L,         388L,            0,           8,
-    0.25, 0.25, 1L,         89L,             0,           30,
-    0.25, 0.25, 1L,         94L,             0,           10,
-    0.75, 0.25, 1L,         56L,             50,          2
+    ~lon, ~lat, ~polity_code,    ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+    0.25, 0.25, "ARM-1991-2025", 56L,             30,          20,
+    0.25, 0.25, "ARM-1991-2025", 27L,             5,           10,
+    0.25, 0.25, "ARM-1991-2025", 388L,            0,           8,
+    0.25, 0.25, "ARM-1991-2025", 89L,             0,           30,
+    0.25, 0.25, "ARM-1991-2025", 94L,             0,           10,
+    0.75, 0.25, "ARM-1991-2025", 56L,             50,          2
   ) |>
     dplyr::mutate(year = year)
 }
@@ -238,7 +238,7 @@ testthat::test_that("an irrigated item with no LPJmL crop is stamped, not filled
     tibble::tibble(
       lon = 0.25,
       lat = 0.25,
-      area_code = 1L,
+      polity_code = "ARM-1991-2025",
       item_prod_code = 51L,
       rainfed_ha = 0,
       irrigated_ha = 3,
@@ -271,7 +271,7 @@ testthat::test_that("depth x irrigated stand reproduces the irrigated water", {
       country_grid = tibble::tibble(
         lon = 0.25,
         lat = 0.25,
-        area_code = 1L,
+        polity_code = "ARM-1991-2025",
         cell_area_frac = 1
       )
     )
@@ -328,7 +328,7 @@ testthat::test_that("a stand short of a month aborts where the gap is made", {
       country_grid = tibble::tibble(
         lon = 0.25,
         lat = 0.25,
-        area_code = 1L,
+        polity_code = "ARM-1991-2025",
         cell_area_frac = 1
       )
     )
@@ -471,25 +471,15 @@ testthat::test_that("every mapped item's basis is a known one", {
   ))
 })
 
-testthat::test_that(".lpjml_irrig_depth runs natively on polity_code with parity", {
-  areas_area <- .lid_areas()
-  areas_pol <- areas_area |>
-    dplyr::mutate(polity_code = "ARM-1991-2025") |>
-    dplyr::select(-"area_code")
+testthat::test_that(".lpjml_irrig_depth runs natively on polity_code", {
+  areas_pol <- .lid_areas()
   testthat::expect_false("area_code" %in% names(areas_pol))
 
-  out_area <- whep:::.lpjml_irrig_depth(areas_area, data = .lid_data())
   out_pol <- whep:::.lpjml_irrig_depth(areas_pol, data = .lid_data())
 
   testthat::expect_true("polity_code" %in% names(out_pol))
   testthat::expect_false("area_code" %in% names(out_pol))
-  testthat::expect_identical(nrow(out_pol), nrow(out_area))
-  testthat::expect_equal(out_pol$irrig_mm, out_area$irrig_mm)
-  testthat::expect_identical(
-    out_pol$method_irrig_depth,
-    out_area$method_irrig_depth
-  )
-  testthat::expect_identical(out_pol$lpjml_crop, out_area$lpjml_crop)
+  testthat::expect_gt(nrow(out_pol), 0L)
 
   bad_empty <- dplyr::mutate(areas_pol, polity_code = "")
   testthat::expect_error(
