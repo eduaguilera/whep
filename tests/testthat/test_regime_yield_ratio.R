@@ -572,7 +572,7 @@ testthat::test_that("the normaliser is a ratio of area-weighted sums", {
   cell_map <- tibble::tibble(
     lon = c(10.25, 10.75),
     lat = 45.25,
-    area_code = 106L
+    polity_code = "ITA-1947-2025"
   )
   out <- whep:::.ryr_lpjml_normal(cell_map, whep:::.ryr_window_sums(window))
   # Irrigated (0.1 * 200 + 0.3 * 600) / 0.4 = 500 over rainfed 100: 5, not
@@ -1176,6 +1176,216 @@ testthat::test_that("the example returns the documented schema", {
   pointblank::expect_col_vals_lte(out, "ratio_long_term", 10, na_pass = TRUE)
   testthat::expect_type(out$item_prod_code, "integer")
   testthat::expect_type(out$area_code, "integer")
+})
+
+# -- Native polity_code inputs and exact parity (Policy 11, #1674) ------------
+
+testthat::test_that("build_regime_yield_ratio() accepts polity_code-only inputs with exact parity", {
+  all_cells <- dplyr::bind_rows(
+    .ryr_all_cells(),
+    .ryr_cell(185, 56, 1961),
+    .ryr_cell(185, 56, 1950),
+    .ryr_cell(228, 56, 1950),
+    .ryr_cell(228, 56, 1961)
+  )
+  legacy <- whep::build_regime_yield_ratio(all_cells, data = .ryr_data())
+
+  pol_cells <- all_cells |>
+    whep::add_polity_code(code_column = "area_code", year_column = "year") |>
+    dplyr::select("lon", "lat", "polity_code", "item_prod_code", "year")
+  pol_cropland <- .ryr_cropland_fixture() |>
+    whep::add_polity_code(code_column = "area_code", year_column = "year") |>
+    dplyr::select("polity_code", "year", "cropland_ha")
+  pol_fert <- .ryr_fert_fixture() |>
+    dplyr::transmute(
+      area_code = as.integer(.data[["Area Code"]]),
+      year = as.integer(.data$Year),
+      synthetic_n_t = as.numeric(.data$Value)
+    ) |>
+    whep::add_polity_code(code_column = "area_code", year_column = "year") |>
+    dplyr::select("polity_code", "year", "synthetic_n_t")
+  pol_prod <- .ryr_production_fixture() |>
+    dplyr::filter(.data$Element == "Production") |>
+    dplyr::transmute(
+      area_code = as.integer(.data[["Area Code"]]),
+      item_prod_code = as.integer(.data[["Item Code"]]),
+      year = as.integer(.data$Year),
+      value = as.numeric(.data$Value)
+    ) |>
+    whep::add_polity_code(code_column = "area_code", year_column = "year") |>
+    dplyr::select("polity_code", "item_prod_code", "year", "value")
+
+  pol_data <- .ryr_data()
+  pol_data$cropland <- pol_cropland
+  pol_data$fertilizer <- pol_fert
+  pol_data$faostat_production <- pol_prod
+
+  native <- whep::build_regime_yield_ratio(pol_cells, data = pol_data)
+
+  testthat::expect_false("area_code" %in% names(native))
+  testthat::expect_true(all(
+    c(
+      "polity_code",
+      "reporting_polity_code",
+      "reporting_polity_name",
+      "reporting_polity_has_geometry"
+    ) %in%
+      names(native)
+  ))
+  testthat::expect_identical(nrow(native), nrow(legacy))
+
+  cmp_cols <- c(
+    "lon",
+    "lat",
+    "reporting_polity_code",
+    "reporting_polity_name",
+    "reporting_polity_has_geometry",
+    "item_prod_code",
+    "year",
+    "ratio_spam",
+    "ratio_anchor",
+    "ratio_level",
+    "ratio_spatial",
+    "ratio_long_term",
+    "ratio_temporal",
+    "ratio_anomaly",
+    "ratio_unbounded",
+    "spam_crop_used",
+    "method_ratio_anchor",
+    "method_ratio_trend",
+    "method_ratio_n_2010",
+    "method_ratio_cropland",
+    "method_dominance",
+    "method_ratio_spatial",
+    "method_ratio_temporal",
+    "method_regime_yield"
+  )
+  sort_key <- c("lon", "lat", "reporting_polity_code", "item_prod_code", "year")
+  lhs <- native[, cmp_cols] |>
+    dplyr::arrange(dplyr::across(dplyr::all_of(sort_key)))
+  rhs <- legacy[, cmp_cols] |>
+    dplyr::arrange(dplyr::across(dplyr::all_of(sort_key)))
+  testthat::expect_equal(lhs, rhs, tolerance = 1e-12)
+})
+
+testthat::test_that("multi-interval polity resolves its own same-family 2010 N intensity", {
+  data <- .ryr_data()
+  data$fertilizer <- dplyr::bind_rows(
+    data$fertilizer,
+    tibble::tibble(
+      `Area Code` = 185L,
+      Year = 2020L,
+      Value = 600,
+      Element = "Agricultural Use",
+      Item = "Nutrient nitrogen N (total)"
+    )
+  )
+  data$cropland <- dplyr::bind_rows(
+    data$cropland,
+    tibble::tibble(area_code = 185L, year = 2020L, cropland_ha = 1000)
+  )
+  cell_2020 <- tibble::tibble(
+    lon = 37.25,
+    lat = 55.75,
+    polity_code = "RUS-2014-2025",
+    item_prod_code = 56L,
+    year = 2020L
+  )
+  out <- whep::build_regime_yield_ratio(cell_2020, data = data)
+  # RUS-2014-2025 (0.6 t/ha in 2020) matches same-family RUS-1991-2014 (0.3 t/ha in 2010)
+  testthat::expect_identical(out$method_ratio_n_2010, "own")
+  testthat::expect_identical(out$method_ratio_trend, "faostat")
+  testthat::expect_equal(out$ratio_level, 1 + (6 - 1) * (0.6 / 0.3))
+})
+
+testthat::test_that("split_regime_yield() and .ryr_item_split() accept polity_code-only inputs with exact parity", {
+  prod_area <- .ryr_bound_production()
+  prod_pol <- prod_area |>
+    whep::add_polity_code(code_column = "area_code", year_column = "year") |>
+    dplyr::select("year", "polity_code", "item_prod_code", "unit", "value")
+
+  cells_area <- .ryr_split_cells()
+  cells_pol <- cells_area |>
+    whep::add_polity_code(code_column = "area_code", year_column = NULL) |>
+    dplyr::select(
+      "polity_code",
+      "item_prod_code",
+      "production_t",
+      "rainfed_ha",
+      "irrigated_ha",
+      "ratio_unbounded"
+    )
+
+  for (b in c("global", "region")) {
+    out_area <- whep::split_regime_yield(cells_area, b, production = prod_area)
+    out_pol <- whep::split_regime_yield(cells_pol, b, production = prod_pol)
+    testthat::expect_false("area_code" %in% names(out_pol))
+    testthat::expect_equal(
+      dplyr::select(out_pol, -"polity_code"),
+      dplyr::select(out_area, -"area_code"),
+      tolerance = 1e-12
+    )
+  }
+
+  # Regional fallback to global for a polity with no regional yields (Mexico).
+  mex_pol <- tibble::tribble(
+    ~polity_code, ~item_prod_code, ~production_t, ~rainfed_ha, ~irrigated_ha,
+    ~ratio_unbounded,
+    "MEX-1848-2025", 15L, 400, 30, 20, 3
+  )
+  mex_out <- whep::split_regime_yield(mex_pol, "region", production = prod_pol)
+  testthat::expect_identical(mex_out$method_bound_source, "own_yields_global")
+  testthat::expect_equal(mex_out$yield_max, .ryr_global_max())
+
+  # .ryr_item_split() parity on polity_code-only vs area_code inputs.
+  item_area <- tibble::tribble(
+    ~lon, ~lat, ~area_code, ~item_prod_code, ~year, ~production_t, ~rainfed_ha, ~irrigated_ha,
+    -3.25, 40.25, 203L, 15L, 2010L, 500, 100, 50
+  )
+  item_pol <- item_area |>
+    whep::add_polity_code(code_column = "area_code", year_column = "year") |>
+    dplyr::select(
+      "lon",
+      "lat",
+      "polity_code",
+      "item_prod_code",
+      "year",
+      "production_t",
+      "rainfed_ha",
+      "irrigated_ha"
+    )
+  sp_area <- whep:::.ryr_item_split(
+    item_area,
+    production = prod_area,
+    data = .ryr_data()
+  )
+  sp_pol <- whep:::.ryr_item_split(
+    item_pol,
+    production = prod_pol,
+    data = .ryr_data()
+  )
+  testthat::expect_false("area_code" %in% names(sp_pol))
+  testthat::expect_equal(
+    dplyr::select(sp_pol, -"polity_code"),
+    dplyr::select(sp_area, -"area_code"),
+    tolerance = 1e-12
+  )
+
+  # Missing territorial key aborts with whep_regime_yield_columns.
+  testthat::expect_error(
+    whep::build_regime_yield_ratio(
+      dplyr::select(item_pol, "lon", "lat", "item_prod_code", "year"),
+      data = .ryr_data()
+    ),
+    class = "whep_regime_yield_columns"
+  )
+  testthat::expect_error(
+    whep::split_regime_yield(
+      dplyr::select(cells_pol, -"polity_code"),
+      production = prod_pol
+    ),
+    class = "whep_regime_yield_columns"
+  )
 })
 
 testthat::test_that("the shared builds and their data were never mutated", {
