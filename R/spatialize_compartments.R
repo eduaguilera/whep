@@ -213,29 +213,36 @@
       quantity
     ))
   }
+  geo_key <- .spatial_geo_key(national)
   codes <- sort(setdiff(
-    unique(as.integer(national$area_code)),
-    unique(as.integer(country_grid$area_code))
+    unique(.coerce_geo_key(national[[geo_key]], geo_key)),
+    unique(.coerce_geo_key(country_grid[[geo_key]], geo_key))
   ))
   if (length(codes) == 0L) {
     return(invisible(NULL))
   }
-  at_stake <- .grid_missing_quantity(national, codes, value_col)
+  at_stake <- .grid_missing_quantity(national, codes, value_col, geo_key)
   stake_msg <- if (is.na(at_stake)) {
     ""
   } else {
     paste0(", carrying ", round(at_stake), " ", quantity)
   }
-  # `codes` is integer, so the plural marker must follow an explicit scalar
+  # `codes` may be integer, so the plural marker must follow an explicit scalar
   # count: cli's make_quantity() errors on a numeric vector of length > 1.
+  entity <- if (geo_key == "polity_code") {
+    "{length(codes)} polit{?y/ies}"
+  } else {
+    "{length(codes)} reporting area{?s}"
+  }
   cli::cli_warn(c(
     paste0(
-      "{length(codes)} reporting area{?s} in the national table have no ",
+      entity,
+      " in the national table have no ",
       "cell in {.arg country_grid} at all",
       stake_msg,
       ":"
     ),
-    "x" = "{length(codes)} area_code{?s}: {.val {codes}}.",
+    "x" = "{length(codes)} {geo_key}{cli::qty(length(codes))}{?s}: {.val {codes}}.",
     "i" = "Their whole national total is dropped. A jump here between two
        {.arg country_grid} tables means the grids disagree about which
        reporting codes exist, not that the allocation improved."
@@ -249,46 +256,51 @@
     all(rlang::has_name(country_grid, c("start_year", "end_year")))
 }
 
-# Per-(area_code, year) version of the guard, for a grid with validity
-# intervals. Uses the same `start <= year < end` convention as
-# `.level0_unmatched_pairs()`.
+# Per-(territory, year) version of the guard, for a grid with validity
+# intervals. Uses `.polity_unmatched_pairs()` for native `polity_code` inputs
+# and `.level0_unmatched_pairs()` for legacy `area_code` grids.
 .warn_grid_missing_pairs <- function(
   national,
   country_grid,
   value_col,
   quantity
 ) {
-  pairs <- .level0_unmatched_pairs(national, country_grid)
+  geo_key <- .spatial_geo_key(national)
+  pairs <- if (geo_key == "polity_code") {
+    .polity_unmatched_pairs(national, country_grid)
+  } else {
+    .level0_unmatched_pairs(national, country_grid)
+  }
   if (nrow(pairs) == 0L) {
     return(invisible(NULL))
   }
   lost <- national |>
     dplyr::mutate(
-      area_code = as.integer(.data$area_code),
+      !!geo_key := .coerce_geo_key(.data[[geo_key]], geo_key),
       year = as.integer(.data$year)
     ) |>
-    dplyr::semi_join(pairs, by = c("area_code", "year"))
+    dplyr::semi_join(pairs, by = c(geo_key, "year"))
   stake <- if (rlang::has_name(lost, value_col)) {
     lost |>
       dplyr::summarise(
         stake = sum(.data[[value_col]], na.rm = TRUE),
-        .by = c("area_code", "year")
+        .by = dplyr::all_of(c(geo_key, "year"))
       )
   } else {
     dplyr::mutate(pairs, stake = NA_real_)
   }
-  stake <- dplyr::arrange(stake, .data$year, .data$area_code)
+  stake <- dplyr::arrange(stake, .data$year, .data[[geo_key]])
   n_pairs <- nrow(stake)
   detail <- paste0(
-    stake$area_code,
+    stake[[geo_key]],
     " in ",
     stake$year,
     ifelse(is.na(stake$stake), "", paste0(" (", round(stake$stake), ")"))
   )
   cli::cli_warn(c(
     paste0(
-      "{n_pairs} (area_code, year) pair{?s} in the national table have no ",
-      "cell in {.arg country_grid} in that year (",
+      "{n_pairs} ({geo_key}, year) {cli::qty(n_pairs)}pair{?s} in the national ",
+      "table have no cell in {.arg country_grid} in that year (",
       quantity,
       "):"
     ),
@@ -298,16 +310,46 @@
   ))
 }
 
-#' National quantity carried by area codes the grid cannot represent.
+.polity_unmatched_pairs <- function(national, country_grid) {
+  years <- sort(unique(as.integer(national$year)))
+  purrr::map(years, \(yr) {
+    wanted <- national |>
+      dplyr::filter(as.integer(.data$year) == yr) |>
+      dplyr::distinct(
+        polity_code = as.character(.data$polity_code),
+        year = yr
+      )
+    available <- .filter_country_grid_year(country_grid, yr) |>
+      dplyr::distinct(
+        polity_code = as.character(.data$polity_code),
+        year = yr
+      )
+    dplyr::anti_join(wanted, available, by = c("polity_code", "year"))
+  }) |>
+    dplyr::bind_rows()
+}
+
+#' National quantity carried by territories the grid cannot represent.
 #' @noRd
-.grid_missing_quantity <- function(national, codes, value_col) {
+.grid_missing_quantity <- function(
+  national,
+  codes,
+  value_col,
+  geo_key = .spatial_geo_key(national)
+) {
   if (!rlang::has_name(national, value_col)) {
     return(NA_real_)
   }
-  national |>
-    dplyr::filter(as.integer(area_code) %in% codes) |>
-    dplyr::pull(dplyr::all_of(value_col)) |>
-    sum(na.rm = TRUE)
+  sum(
+    national[[value_col]][
+      .coerce_geo_key(national[[geo_key]], geo_key) %in% codes
+    ],
+    na.rm = TRUE
+  )
+}
+
+.coerce_geo_key <- function(values, geo_key) {
+  if (geo_key == "area_code") as.integer(values) else as.character(values)
 }
 
 #' Columns that identify a polity compartment within a physical cell.
@@ -647,7 +689,8 @@
 #' so it is an invariant breach, not a coverage gap.
 #' @noRd
 .drop_uncompartmented_cells <- function(base_grid_cp) {
-  unkeyed <- is.na(base_grid_cp[[.spatial_geo_key(base_grid_cp)]])
+  geo_key <- .spatial_geo_key(base_grid_cp)
+  unkeyed <- is.na(base_grid_cp[[geo_key]])
   if (any(is.na(base_grid_cp$cell_area_frac) & !unkeyed)) {
     cli::cli_abort(
       "A keyed compartment has an {.val {NA}} {.field cell_area_frac}."
@@ -661,9 +704,23 @@
     "{n_cells} {.arg crop_patterns} cell{?s} are in no polity compartment and
      carry no allocation.",
     i = "They used to be given a whole-cell share with an {.val {NA}}
-         {.field area_code}."
+         {.field {geo_key}}."
   ))
   base_grid_cp[!unkeyed]
+}
+
+# Promote a pure `reporting_polity_code` table onto canonical `polity_code`
+# via `.ensure_polity_key()`, leaving legacy `area_code` tables untouched.
+.promote_reporting_polity <- function(data) {
+  if (
+    is.data.frame(data) &&
+      !rlang::has_name(data, "polity_code") &&
+      !rlang::has_name(data, "area_code") &&
+      rlang::has_name(data, "reporting_polity_code")
+  ) {
+    return(.ensure_polity_key(data))
+  }
+  data
 }
 
 # Geographic identity is a polity string whenever the caller supplies one.

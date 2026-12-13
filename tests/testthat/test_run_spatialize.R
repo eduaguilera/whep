@@ -1319,3 +1319,26 @@ testthat::test_that("a vacuous tier-A identity is said out loud", {
     dplyr::mutate(share = c(0.25, 0.75), treatment = "observed")
   testthat::expect_silent(fn(gate(reported)))
 })
+
+testthat::test_that("admin gate share helpers work natively on pure polity_code", {
+  gate <- getFromNamespace(".admin_gate_shares", "whep")
+  check_key <- getFromNamespace(".admin_check_gate_key", "whep")
+  legacy <- dplyr::mutate(.rs_depth_shares(), treatment = "observed")
+  native <- legacy |>
+    dplyr::mutate(
+      polity_code = "JPN-1952-2025",
+      level_polity_code = c("JPN-23-1871-2025", "JPN-21-1871-2025")
+    ) |>
+    dplyr::select(-"area_code")
+
+  out_legacy <- gate(legacy)
+  out_native <- gate(native)
+  testthat::expect_false("area_code" %in% names(out_native))
+  testthat::expect_equal(out_native$share, out_legacy$share)
+  testthat::expect_identical(out_native$share_basis, out_legacy$share_basis)
+  testthat::expect_silent(check_key(out_native))
+  testthat::expect_error(
+    check_key(dplyr::bind_rows(out_native, out_native[1, ])),
+    "repeat"
+  )
+})
