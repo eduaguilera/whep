@@ -81,16 +81,17 @@
 #' whole-commodity agronomic nitrogen; `"low"` and `"high"` give the span.
 #'
 #' @param data Named list of injected inputs. `protein_supply` (`year`,
-#'   `area_code`, `item_cbs_code`, `protein_t`) is required;
-#'   `protein_digestibility`, `protein_digestibility_items` and
-#'   `protein_digestibility_trs935` override the packaged tables.
+#'   `polity_code` — or `reporting_polity_code` / legacy `area_code` —
+#'   `item_cbs_code`, `protein_t`) is required; `protein_digestibility`,
+#'   `protein_digestibility_items` and `protein_digestibility_trs935` override
+#'   the packaged tables.
 #' @param method `"trs935_item"` (default), `"digestibility_share"` or
 #'   `"none"`.
 #' @param variant Which Table 5 row each item takes, for `"trs935_item"`:
 #'   `"default"` (the least-processed form the report names for the commodity),
 #'   or `"low"` / `"high"`, the plausible bracket. Ignored by the other methods.
-#' @return A tibble keyed by `year`, `area_code` with `quality`,
-#'   `animal_protein_share`, `protein_classified_share`,
+#' @return A tibble keyed by `year`, `polity_code` (or `area_code` for legacy
+#'   inputs) with `quality`, `animal_protein_share`, `protein_classified_share`,
 #'   `protein_measured_share` (the share carrying a measured Table 5 value
 #'   rather than the class rate) and `method_quality`, plus the polity columns
 #'   below.
@@ -100,9 +101,9 @@
 #' build_protein_quality(
 #'   data = list(
 #'     protein_supply = tibble::tribble(
-#'       ~year, ~area_code, ~item_cbs_code, ~protein_t,
-#'       2010L, 10L,        2731L,          40,
-#'       2010L, 10L,        2511L,          60
+#'       ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+#'       2010L, "AUS-1901-2025", 2731L,          40,
+#'       2010L, "AUS-1901-2025", 2511L,          60
 #'     )
 #'   )
 #' )
@@ -113,10 +114,9 @@ build_protein_quality <- function(
 ) {
   method <- rlang::arg_match(method)
   variant <- rlang::arg_match(variant)
-  supply <- data$protein_supply
-  .check_columns(
-    supply,
-    c("year", "area_code", "item_cbs_code", "protein_t"),
+  boundary <- .nourish_boundary_enter(
+    data$protein_supply,
+    c("year", "item_cbs_code", "protein_t"),
     "data$protein_supply"
   )
   classes <- data[["protein_digestibility"]] %||%
@@ -132,7 +132,7 @@ build_protein_quality <- function(
   measured <- data$protein_digestibility_trs935 %||%
     whep::whep_coef_table("protein_digestibility_trs935")
 
-  supply |>
+  boundary$data |>
     .pq_diet_digestibility(
       classes,
       method,
@@ -145,7 +145,7 @@ build_protein_quality <- function(
         method
       }
     ) |>
-    .add_reporting_polity_columns()
+    .nourish_boundary_exit(boundary)
 }
 
 # ---- Private helpers -------------------------------------------------------
@@ -248,11 +248,11 @@ build_protein_quality <- function(
         na.rm = TRUE
       ),
       measured_t = sum(.data$protein_t[.data$measured], na.rm = TRUE),
-      .by = c("year", "area_code")
+      .by = c("year", "polity_code")
     ) |>
     dplyr::transmute(
       year = .data$year,
-      area_code = .data$area_code,
+      polity_code = .data$polity_code,
       animal_protein_share = dplyr::if_else(
         .data$classified_t > 0,
         .data$animal_t / .data$classified_t,

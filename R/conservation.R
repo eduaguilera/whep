@@ -21,12 +21,13 @@
 #' with output `<= output_tol`.
 #'
 #' @param footprint Footprint tibble from [compute_footprint()],
-#'   with `origin_area`, `origin_item` and `value` columns.
+#'   with `origin_polity_code` (or legacy `origin_area`), `origin_item` and
+#'   `value` columns.
 #' @param extensions Numeric vector of environmental extensions per
 #'   sector, as passed to [compute_footprint()].
-#' @param labels Tibble with `area_code` and `item_cbs_code`
-#'   mapping each sector to its meaning, as passed to
-#'   [compute_footprint()].
+#' @param labels Tibble with `polity_code` (or `reporting_polity_code`, or
+#'   legacy `area_code`) and `item_cbs_code` mapping each sector to its
+#'   meaning, as passed to [compute_footprint()].
 #' @param x_vec Numeric vector of total output per sector.
 #' @param output_tol Minimum output for a sector to be traceable.
 #'   Sectors with `x_vec <= output_tol` contribute zero direct
@@ -35,7 +36,8 @@
 #'   Discrepancies within `tol` of the direct pressure are `"ok"`.
 #'
 #' @return A tibble with one row per origin sector:
-#'   - `origin_area`: Country where the pressure occurs.
+#'   - `origin_polity_code` (or `origin_area` for legacy inputs): Polity where
+#'     the pressure occurs.
 #'   - `origin_item`: Item causing the pressure.
 #'   - `direct`: Direct (source) extension for the sector.
 #'   - `embodied`: Footprint traced back to the sector.
@@ -55,7 +57,7 @@
 #' y_mat <- matrix(c(85, 195), ncol = 1)
 #' extensions <- c(50, 30)
 #' labels <- tibble::tibble(
-#'   area_code = c(1L, 1L),
+#'   polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
 #'   item_cbs_code = c(1L, 2L)
 #' )
 #' fp <- compute_footprint(
@@ -133,7 +135,7 @@ check_footprint_conservation <- function(
 #' y_mat <- matrix(c(85, 195), ncol = 1)
 #' extensions <- c(50, 30)
 #' labels <- tibble::tibble(
-#'   area_code = c(1L, 1L),
+#'   polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
 #'   item_cbs_code = c(1L, 2L)
 #' )
 #' compute_footprint(
@@ -311,7 +313,7 @@ check_supply_use_balance <- function(cbs, tol = 1e-6) {
 #' y_mat <- matrix(c(85, 195), ncol = 1)
 #' extensions <- c(50, 30)
 #' labels <- tibble::tibble(
-#'   area_code = c(1L, 1L),
+#'   polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
 #'   item_cbs_code = c(1L, 2L)
 #' )
 #' fp <- compute_footprint(
@@ -357,12 +359,30 @@ assert_footprint_invariants <- function(
 # --- Helpers ---
 
 .conservation_is_polity <- function(footprint, labels) {
-  (is.data.frame(labels) &&
-    rlang::has_name(labels, "polity_code") &&
-    !rlang::has_name(labels, "area_code")) ||
-    (is.data.frame(footprint) &&
-      rlang::has_name(footprint, "origin_polity_code") &&
-      !rlang::has_name(footprint, "origin_area"))
+  fp_pol <- is.data.frame(footprint) &&
+    rlang::has_name(footprint, "origin_polity_code")
+  fp_area <- is.data.frame(footprint) &&
+    rlang::has_name(footprint, "origin_area")
+  lab_pol <- !is.null(.conservation_polity_col(labels))
+  lab_area <- is.data.frame(labels) &&
+    rlang::has_name(labels, "area_code")
+  if (fp_pol && lab_pol) {
+    return(TRUE)
+  }
+  (lab_pol && !lab_area) || (fp_pol && !fp_area)
+}
+
+.conservation_polity_col <- function(labels) {
+  if (!is.data.frame(labels)) {
+    return(NULL)
+  }
+  if (rlang::has_name(labels, "polity_code")) {
+    return("polity_code")
+  }
+  if (rlang::has_name(labels, "reporting_polity_code")) {
+    return("reporting_polity_code")
+  }
+  NULL
 }
 
 .footprint_source_totals <- function(
@@ -375,9 +395,10 @@ assert_footprint_invariants <- function(
   direct <- ifelse(x_vec <= output_tol, 0, pmax(extensions, 0))
   direct[is.na(direct)] <- 0
   if (is_polity) {
+    pol_col <- .conservation_polity_col(labels) %||% "polity_code"
     return(
       tibble::tibble(
-        origin_polity_code = as.character(labels$polity_code),
+        origin_polity_code = as.character(labels[[pol_col]]),
         origin_item = as.integer(labels$item_cbs_code),
         direct = direct
       ) |>
@@ -422,7 +443,11 @@ assert_footprint_invariants <- function(
   is_polity = FALSE
 ) {
   origin_col <- if (is_polity) "origin_polity_code" else "origin_area"
-  label_col <- if (is_polity) "polity_code" else "area_code"
+  label_col <- if (is_polity) {
+    .conservation_polity_col(labels) %||% "polity_code"
+  } else {
+    "area_code"
+  }
   .require_cols(
     footprint,
     c(origin_col, "origin_item", "value"),

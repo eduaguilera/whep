@@ -323,7 +323,7 @@ build_cbs_prices <- function(
 }
 
 .clean_value_of_production <- function(vop) {
-  vop <- data.table::as.data.table(vop)
+  vop <- data.table::copy(data.table::as.data.table(vop))
 
   # Handle raw FAOSTAT columns (spaced or dotted) and pre-cleaned names
   data.table::setnames(vop, tolower)
@@ -366,7 +366,19 @@ build_cbs_prices <- function(
   ]
   vop[, `:=`(unit = "kdollars", element = "production")]
 
-  # Aggregate to polity level
+  if (
+    .has_populated_polity_key(vop, "polity_code") ||
+      .has_populated_polity_key(vop, "reporting_polity_code")
+  ) {
+    pol_vop <- data.table::as.data.table(.ensure_polity_key(vop))
+    pol_vop <- pol_vop[!is.na(polity_code)]
+    return(pol_vop[,
+      .(value = sum(value, na.rm = TRUE)),
+      by = c("year", "polity_code", "unit", "element", "item_prod_code")
+    ])
+  }
+
+  # Boundary-1 FAOSTAT ingest: aggregate legacy area_code to polity level
   .aggregate_to_polities(
     vop,
     item_prod_code,

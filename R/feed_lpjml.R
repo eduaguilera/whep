@@ -142,21 +142,22 @@ grass_access_shares <- function(
 #'
 #' @param grass Gridded grass availability from [build_grass_availability()],
 #'   with `lon`, `lat`, `year` and `grass_avail_dm_t`.
-#' @param cell_polity Cell-to-polity mapping with `lon`, `lat`, `area_code` and
-#'   `polity_frac` (the cell's land-area fraction in the polity; pass 1 for a
-#'   majority assignment, e.g. from `country_grid`).
+#' @param cell_polity Cell-to-polity mapping with `lon`, `lat`, `polity_code`
+#'   (or `reporting_polity_code`, or legacy `area_code`) and `polity_frac`
+#'   (the cell's land-area fraction in the polity; pass 1 for a majority
+#'   assignment, e.g. from `country_grid`).
 #' @inheritParams build_water_balance
-#' @return A tibble with `area_code`, `year` and `grass_avail_dm_t`, plus
-#'   `reporting_polity_out_of_span` when `polity_validity = "flag"`. This
-#'   output carries no reporting-polity columns, so the flag is attached
-#'   directly rather than derived from them.
+#' @return A tibble with `polity_code` (or `area_code` for legacy inputs),
+#'   `year` and `grass_avail_dm_t`, plus `reporting_polity_out_of_span` when
+#'   `polity_validity = "flag"`. This output carries no reporting-polity
+#'   columns, so the flag is attached directly rather than derived from them.
 #' @export
 #' @examples
 #' grass <- build_grass_availability(method = "lpjml", example = TRUE)
 #' cp <- tibble::tibble(
 #'   lon = grass$lon,
 #'   lat = grass$lat,
-#'   area_code = 1L,
+#'   polity_code = "ARM-1991-2025",
 #'   polity_frac = 1
 #' )
 #' aggregate_grass_to_polity(grass, cp)
@@ -166,18 +167,27 @@ aggregate_grass_to_polity <- function(
   polity_validity = c("keep", "flag", "drop")
 ) {
   polity_validity <- rlang::arg_match(polity_validity)
-  grass |>
-    dplyr::mutate(lon = round(lon, 2), lat = round(lat, 2)) |>
+  joined <- grass |>
+    dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2)) |>
     dplyr::inner_join(
-      dplyr::mutate(cell_polity, lon = round(lon, 2), lat = round(lat, 2)),
+      dplyr::mutate(
+        cell_polity,
+        lon = round(.data$lon, 2),
+        lat = round(.data$lat, 2)
+      ),
       by = c("lon", "lat"),
       relationship = "many-to-many"
-    ) |>
+    )
+  boundary <- .grass_polity_enter(joined)
+  agg <- boundary$data |>
     dplyr::summarise(
-      grass_avail_dm_t = sum(grass_avail_dm_t * polity_frac, na.rm = TRUE),
-      .by = c("area_code", "year")
-    ) |>
-    .apply_polity_validity(polity_validity, attach_flag = TRUE)
+      grass_avail_dm_t = sum(
+        .data$grass_avail_dm_t * .data$polity_frac,
+        na.rm = TRUE
+      ),
+      .by = c("polity_code", "year")
+    )
+  .grass_polity_exit(agg, boundary, polity_validity)
 }
 
 #' Read natural-grass productivity from an LPJmL run.
@@ -250,6 +260,76 @@ read_lpjml_grass_productivity <- function(
 }
 
 # ---- Private helpers --------------------------------------------------
+
+.grass_polity_enter <- function(joined) {
+  has_area <- rlang::has_name(joined, "area_code")
+  legacy <- has_area &&
+    !.has_populated_polity_key(joined, "polity_code") &&
+    !.has_populated_polity_key(joined, "reporting_polity_code")
+  resolved <- .ensure_polity_key(joined)
+  if (has_area && anyNA(resolved$polity_code)) {
+    codes <- resolved[["area_code"]]
+    missing <- is.na(resolved$polity_code) & !is.na(codes)
+    resolved$polity_code[missing] <- paste0(
+      "UNMAPPED_AREA_",
+      as.integer(codes[missing])
+    )
+  }
+  area_map <- if (legacy) {
+    dplyr::distinct(resolved, .data$year, .data$polity_code, .data$area_code)
+  } else {
+    NULL
+  }
+  list(data = resolved, legacy = legacy, map = area_map)
+}
+
+.grass_polity_exit <- function(agg, boundary, polity_validity) {
+  if (isTRUE(boundary$legacy)) {
+    return(
+      agg |>
+        dplyr::left_join(
+          boundary$map,
+          by = c("year", "polity_code"),
+          relationship = "many-to-one"
+        ) |>
+        dplyr::select("area_code", "year", "grass_avail_dm_t") |>
+        .apply_polity_validity(polity_validity, attach_flag = TRUE)
+    )
+  }
+  .grass_polity_validity(agg, polity_validity)
+}
+
+.grass_polity_validity <- function(agg, polity_validity) {
+  pol <- whep::polities
+  idx <- match(agg$polity_code, pol$polity_code)
+  open <- agg$polity_code %in% .open_polity_codes()
+  end_yr <- .polity_join_end_year(pol$end_year[idx], NA_integer_, open)
+  out_of_span <- !is.na(idx) &
+    (agg$year < pol$start_year[idx] | agg$year >= end_yr)
+  if (any(out_of_span)) {
+    bad <- sort(unique(agg$polity_code[out_of_span]))
+    fate <- c(
+      keep = "kept as-is",
+      flag = "kept and flagged in reporting_polity_out_of_span",
+      drop = "dropped"
+    )[[polity_validity]]
+    cli::cli_warn(
+      c(
+        "!" = "{sum(out_of_span)} row{?s} name a polity that did not exist in
+               that row's year ({fate}).",
+        "i" = "Polity code{cli::qty(length(bad))}{?s}: {.val {bad}}."
+      ),
+      class = "whep_report"
+    )
+  }
+  if (polity_validity == "drop") {
+    return(agg[!out_of_span, , drop = FALSE])
+  }
+  if (polity_validity == "flag") {
+    agg$reporting_polity_out_of_span <- out_of_span
+  }
+  agg
+}
 
 .has_path <- function(path) {
   !is.null(path) && !is.na(path) && nzchar(path)

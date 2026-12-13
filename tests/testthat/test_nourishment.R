@@ -230,3 +230,78 @@ testthat::test_that("two unbanded areas are named, not a cli crash", {
   )
   testthat::expect_equal(sum(is.na(out$nourish)), 2L)
 })
+
+# ---- Policy 11: pure polity_code operation and parity (#1674) --------------
+
+testthat::test_that("normalize_nourishment runs natively on pure polity_code with parity", {
+  supply_leg <- tibble::tribble(
+    ~year, ~area_code, ~protein_g_cap_day,
+    2010L, 10L,        70,
+    2010L, 20L,        70
+  )
+  band_leg <- tibble::tribble(
+    ~year, ~area_code, ~floor_g_cap_day, ~ceiling_g_cap_day,
+    2010L, 10L,        60,               90,
+    2010L, 20L,        75,               95
+  )
+  supply_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~protein_g_cap_day,
+    2010L, "AUS-1901-2025", 70,
+    2010L, "BWA-1966-2025", 70
+  )
+  band_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~floor_g_cap_day, ~ceiling_g_cap_day,
+    2010L, "AUS-1901-2025", 60,               90,
+    2010L, "BWA-1966-2025", 75,               95
+  )
+
+  out_leg <- whep::normalize_nourishment(supply_leg, thresholds = band_leg)
+  out_pol <- whep::normalize_nourishment(supply_pol, thresholds = band_pol)
+
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_identical(out_pol$polity_code, supply_pol$polity_code)
+  testthat::expect_identical(out_pol$value_norm, out_leg$value_norm)
+  testthat::expect_identical(out_pol$nourish, out_leg$nourish)
+
+  # Mixed polity_code supply + legacy area_code band (and vice versa).
+  out_mix1 <- whep::normalize_nourishment(supply_pol, thresholds = band_leg)
+  out_mix2 <- whep::normalize_nourishment(supply_leg, thresholds = band_pol)
+  testthat::expect_identical(out_mix1$value_norm, out_leg$value_norm)
+  testthat::expect_identical(out_mix2$value_norm, out_leg$value_norm)
+
+  # reporting_polity_code-only tables also work without area_code.
+  out_rpc <- whep::normalize_nourishment(
+    dplyr::rename(supply_pol, reporting_polity_code = "polity_code"),
+    thresholds = dplyr::rename(band_pol, reporting_polity_code = "polity_code")
+  )
+  testthat::expect_false("area_code" %in% names(out_rpc))
+  testthat::expect_false("polity_code" %in% names(out_rpc))
+  testthat::expect_identical(out_rpc$value_norm, out_leg$value_norm)
+})
+
+testthat::test_that("pure polity_code unbanded warning and duplicate guard fire cleanly", {
+  supply_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~protein_g_cap_day,
+    2010L, "AUS-1901-2025", 70,
+    2010L, "BWA-1966-2025", 70,
+    2010L, "ESP-1800-2025", 70
+  )
+  band_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~floor, ~ceiling,
+    2010L, "AUS-1901-2025", 60,     90
+  )
+  testthat::expect_warning(
+    out <- whep::normalize_nourishment(supply_pol, thresholds = band_pol),
+    "Polity codes: BWA-1966-2025 and ESP-1800-2025"
+  )
+  testthat::expect_equal(
+    out$nourish,
+    c("Adequate", NA_character_, NA_character_)
+  )
+
+  dup_band <- dplyr::bind_rows(band_pol, band_pol)
+  testthat::expect_error(
+    whep::normalize_nourishment(supply_pol[1, ], thresholds = dup_band),
+    "one row per"
+  )
+})
