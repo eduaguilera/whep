@@ -341,18 +341,222 @@ get_bilateral_trade <- function(
   # mclapply preserves input order, so the output is identical at any
   # worker count -- asserted in test_bilateral_trade.R.
   n_cores <- .parallel_workers()
+  shared_dn <- list(code_vals, code_vals)
+  flows_list <- btd$bilateral_trade
+  totals_list <- btd$total_trade
+  code_int <- suppressWarnings(as.integer(code_vals))
+  if (anyNA(code_int) || !identical(as.character(code_int), code_vals)) {
+    code_int <- NULL
+  }
 
-  btd$bilateral_trade <- parallel::mclapply(
+  expand_in_worker <- n_cores <= 1L
+  results <- parallel::mclapply(
     seq_len(ngroups),
     function(i) {
-      btd$bilateral_trade[[i]] |>
-        .build_trade_matrix(n, code_vals) |>
-        .fill_missing_trade(btd$total_trade[[i]]) |>
-        .balance_matrix(btd$total_trade[[i]])
+      .balance_trade_group(
+        flows_list[[i]],
+        totals_list[[i]],
+        n = n,
+        code_vals = code_vals,
+        code_int = code_int,
+        expand = expand_in_worker,
+        dimnames = shared_dn
+      )
     },
     mc.cores = n_cores
   )
+
+  btd$bilateral_trade <- if (expand_in_worker) {
+    results
+  } else {
+    lapply(results, .expand_trade_matrix, n = n, dimnames = shared_dn)
+  }
   btd
+}
+
+.expand_trade_matrix <- function(compact, n, dimnames) {
+  result <- matrix(0, nrow = n, ncol = n, dimnames = dimnames)
+  if (!is.null(compact) && length(compact$r) > 0L && length(compact$c) > 0L) {
+    result[compact$r, compact$c] <- compact$v
+  }
+  result
+}
+
+.balance_trade_group <- function(
+  flows,
+  total_trade,
+  n,
+  code_vals,
+  code_int = NULL,
+  expand = FALSE,
+  dimnames = NULL
+) {
+  targets <- .trade_targets_fast(total_trade, code_vals, n)
+  b_exports <- targets$balanced_export
+  b_imports <- targets$balanced_import
+
+  if (sum(b_exports) == 0 && sum(b_imports) == 0) {
+    return(
+      if (expand) matrix(0, nrow = n, ncol = n, dimnames = dimnames) else NULL
+    )
+  }
+
+  active <- which(b_exports > 0 | b_imports > 0)
+  m <- length(active)
+  act_pos <- integer(n)
+  act_pos[active] <- seq_len(m)
+
+  sub_info <- .build_active_trade_sub(
+    flows,
+    act_pos,
+    active,
+    n,
+    m,
+    code_vals,
+    code_int
+  )
+  sub <- .fill_active_trade_sub(
+    sub_info$sub,
+    sub_info$obs_row_sum,
+    targets,
+    active
+  )
+  sub[sub == 0] <- 1
+  diag(sub) <- 0
+
+  core <- .ipf_2d_core(sub, b_exports[active], b_imports[active])
+  compact <- list(
+    r = active[core$exp_pos],
+    c = active[core$imp_pos],
+    v = core$sub
+  )
+  if (expand) .expand_trade_matrix(compact, n, dimnames) else compact
+}
+
+.trade_targets_fast <- function(total_trade, code_vals, n) {
+  candidate <- .btd_cbs_key(total_trade)
+  if (!rlang::has_name(total_trade, candidate)) {
+    return(list(
+      export = total_trade$export,
+      import = total_trade$import,
+      balanced_export = total_trade$balanced_export,
+      balanced_import = total_trade$balanced_import
+    ))
+  }
+  geo_vec <- total_trade[[candidate]]
+  if (
+    is.factor(geo_vec) &&
+      length(geo_vec) == n &&
+      identical(levels(geo_vec), code_vals) &&
+      identical(as.integer(geo_vec), seq_len(n))
+  ) {
+    return(list(
+      export = total_trade$export,
+      import = total_trade$import,
+      balanced_export = total_trade$balanced_export,
+      balanced_import = total_trade$balanced_import
+    ))
+  }
+  idx <- data.table::chmatch(code_vals, as.character(geo_vec))
+  list(
+    export = .target_by_index(total_trade$export, idx),
+    import = .target_by_index(total_trade$import, idx),
+    balanced_export = .target_by_index(total_trade$balanced_export, idx),
+    balanced_import = .target_by_index(total_trade$balanced_import, idx)
+  )
+}
+
+.build_active_trade_sub <- function(
+  flows,
+  act_pos,
+  active,
+  n,
+  m,
+  code_vals,
+  code_int
+) {
+  from_vec <- flows$from_code
+  to_vec <- flows$to_code
+  if (is.character(from_vec) || is.null(code_int)) {
+    r_all <- data.table::chmatch(as.character(from_vec), code_vals)
+    c_all <- data.table::chmatch(as.character(to_vec), code_vals)
+  } else {
+    r_all <- match(as.integer(from_vec), code_int)
+    c_all <- match(as.integer(to_vec), code_int)
+  }
+
+  vals <- as.numeric(flows$value)
+  vals[is.na(vals)] <- 0
+  valid_rc <- !is.na(r_all) & !is.na(c_all)
+  ra <- act_pos[r_all]
+  keep_r <- valid_rc & ra > 0L
+
+  if (!any(keep_r)) {
+    return(list(
+      sub = matrix(NA_real_, nrow = m, ncol = m),
+      obs_row_sum = numeric(m)
+    ))
+  }
+
+  ra_k <- ra[keep_r]
+  c_k <- c_all[keep_r]
+  v_k <- vals[keep_r]
+  ca_k <- act_pos[c_k]
+
+  if (all(ca_k > 0L)) {
+    sub <- .fill_matrix_indexed(m, m, ra_k + (ca_k - 1L) * m, v_k)
+    return(list(
+      sub = sub,
+      obs_row_sum = .rowSums(sub, m, m, na.rm = TRUE)
+    ))
+  }
+
+  # Include flows to inactive columns in exact column order 1..n so row sums
+  # match `.rowSums(full_matrix, n, n, na.rm = TRUE)` bit-for-bit.
+  obs_rows <- .fill_matrix_indexed(m, n, ra_k + (c_k - 1L) * m, v_k)
+  list(
+    sub = obs_rows[, active, drop = FALSE],
+    obs_row_sum = .rowSums(obs_rows, m, n, na.rm = TRUE)
+  )
+}
+
+.fill_matrix_indexed <- function(nr, nc, lin, vals) {
+  mat <- matrix(NA_real_, nrow = nr, ncol = nc)
+  if (length(lin) == 0L) {
+    return(mat)
+  }
+  if (!anyDuplicated(lin)) {
+    mat[lin] <- vals
+    return(mat)
+  }
+  u_lin <- unique(lin)
+  agg <- rowsum(vals, match(lin, u_lin), reorder = TRUE)
+  mat[u_lin] <- agg[, 1L]
+  mat
+}
+
+.fill_active_trade_sub <- function(sub, obs_row_sum, targets, active) {
+  na_mask <- is.na(sub)
+  exports <- targets$export
+  imports <- targets$import
+  sum_exp <- sum(exports)
+  sum_imp <- sum(imports)
+
+  if (sum_exp == 0 || sum_imp == 0) {
+    sub[na_mask] <- 0
+    diag(sub) <- 0
+    return(sub)
+  }
+
+  scale_est <- (1 / sum_imp + 1 / sum_exp) / 2
+  estimate <- tcrossprod(exports[active], imports[active] * scale_est)
+  estimate[!na_mask] <- 0
+
+  balances <- pmax(targets$balanced_export[active] - obs_row_sum, 0)
+  estimate <- .downscale_estimate_matrix(estimate, balances)
+  sub[na_mask] <- estimate[na_mask] * 0.1
+  diag(sub) <- 0
+  sub
 }
 
 .balance_matrix <- function(trade_matrix, total_trade) {
@@ -423,29 +627,49 @@ get_bilateral_trade <- function(
   if (isTRUE(cols$resolve_legacy)) {
     btd <- .btd_resolve_legacy_polities(btd)
   }
-  btd$unit[btd$unit == "Head"] <- "heads"
-  btd$element <- stringr::str_to_lower(btd$element)
-  is_export <- btd$element == "export"
+  unit_vec <- btd$unit
+  unit_vec[unit_vec == "Head"] <- "heads"
+  elem_vec <- btd$element
+  u_elem <- unique(elem_vec)
+  u_lower <- stringr::str_to_lower(u_elem)
+  if (!identical(u_elem, u_lower)) {
+    elem_vec <- u_lower[match(elem_vec, u_elem)]
+  }
+  is_export <- elem_vec == "export"
   from <- btd[[cols$partner]]
   from[is_export] <- btd[[cols$reporter]][is_export]
   to <- btd[[cols$reporter]]
   to[is_export] <- btd[[cols$partner]][is_export]
   if (cols$is_polity) {
-    btd$from_code <- as.character(from)
-    btd$to_code <- as.character(to)
+    from_code <- as.character(from)
+    to_code <- as.character(to)
   } else {
-    btd$from_code <- as.integer(from)
-    btd$to_code <- as.integer(to)
+    from_code <- as.integer(from)
+    to_code <- as.integer(to)
   }
-  btd$year <- as.integer(btd$year)
-  btd$item_cbs_code <- as.integer(btd$item_cbs_code)
-  .report_missing_btd_codes(btd$item_cbs_code)
+  year_vec <- as.integer(btd$year)
+  item_vec <- as.integer(btd$item_cbs_code)
+  .report_missing_btd_codes(item_vec)
 
-  btd <- .prefer_flow_direction(btd, "export")
+  slim <- tibble::new_tibble(
+    list(
+      year = year_vec,
+      from_code = from_code,
+      to_code = to_code,
+      item_cbs_code = item_vec,
+      unit = unit_vec,
+      value = btd$value,
+      element = elem_vec
+    ),
+    nrow = length(year_vec)
+  )
+  slim <- .prefer_flow_direction(slim, "export")
   if (isTRUE(cols$resolve_legacy)) {
-    btd <- btd[!is.na(btd$from_code) & !is.na(btd$to_code), ]
+    keep_pol <- !is.na(slim$from_code) & !is.na(slim$to_code)
+    slim <- .slice_btd_rows(slim, keep_pol)
   }
-  btd[c("year", "from_code", "to_code", "item_cbs_code", "unit", "value")]
+  slim$element <- NULL
+  slim
 }
 
 .btd_legacy_geo_cols <- function() {
@@ -576,25 +800,71 @@ get_bilateral_trade <- function(
 # when both of them exist. Otherwise use the one present.
 .prefer_flow_direction <- function(bilateral_trade, direction) {
   is_preferred <- bilateral_trade$element == direction
-  key <- if (
-    is.character(bilateral_trade$from_code) ||
-      is.character(bilateral_trade$to_code)
-  ) {
-    paste(
-      bilateral_trade$from_code,
-      bilateral_trade$to_code,
-      bilateral_trade$year,
-      bilateral_trade$item_cbs_code,
-      sep = "\r"
-    )
-  } else {
-    bilateral_trade$from_code +
-      bilateral_trade$to_code * 1e3 +
-      bilateral_trade$year * 1e6 +
-      bilateral_trade$item_cbs_code * 1e10
+  need_check <- !is_preferred | is.na(is_preferred)
+  if (!any(need_check) || !any(is_preferred, na.rm = TRUE)) {
+    return(bilateral_trade)
   }
-  has_preferred <- key %in% key[is_preferred]
-  bilateral_trade[is_preferred | !has_preferred, ]
+  key <- .flow_direction_key(bilateral_trade)
+  has_preferred <- key[need_check] %in% key[is_preferred]
+  keep <- is_preferred
+  keep[need_check] <- is_preferred[need_check] | !has_preferred
+  .slice_btd_rows(bilateral_trade, keep)
+}
+
+.flow_direction_key <- function(bilateral_trade) {
+  from_vec <- bilateral_trade$from_code
+  to_vec <- bilateral_trade$to_code
+  year_vec <- bilateral_trade$year
+  item_vec <- bilateral_trade$item_cbs_code
+
+  u_from <- unique(from_vec)
+  u_to <- unique(to_vec)
+  u_year <- unique(year_vec)
+  u_item <- unique(item_vec)
+
+  n_from <- as.numeric(length(u_from))
+  n_to <- as.numeric(length(u_to))
+  n_year <- as.numeric(length(u_year))
+  n_item <- as.numeric(length(u_item))
+  card <- n_from * n_to * n_year * n_item
+
+  if (card < 4.5e15) {
+    i_from <- if (is.character(from_vec)) {
+      data.table::chmatch(from_vec, u_from) - 1L
+    } else {
+      match(from_vec, u_from) - 1L
+    }
+    i_to <- if (is.character(to_vec)) {
+      data.table::chmatch(to_vec, u_to) - 1L
+    } else {
+      match(to_vec, u_to) - 1L
+    }
+    i_year <- match(year_vec, u_year) - 1L
+    i_item <- match(item_vec, u_item) - 1L
+    if (card < 2147483647) {
+      return(
+        i_from +
+          length(u_from) *
+            (i_to +
+              length(u_to) * (i_year + length(u_year) * i_item))
+      )
+    }
+    return(i_from + n_from * (i_to + n_to * (i_year + n_year * i_item)))
+  }
+
+  paste(from_vec, to_vec, year_vec, item_vec, sep = "\r")
+}
+
+.slice_btd_rows <- function(df, keep) {
+  if (!tibble::is_tibble(df) || anyNA(keep)) {
+    return(df[keep, ])
+  }
+  if (all(keep)) {
+    return(df)
+  }
+  idx <- which(keep)
+  cols <- lapply(unclass(df), `[`, idx)
+  tibble::new_tibble(cols, nrow = length(idx))
 }
 
 .fill_missing_trade <- function(trade_matrix, total_trade) {
@@ -750,14 +1020,62 @@ get_bilateral_trade <- function(
     return(.mass_only_bilateral_trade(btd))
   }
 
-  seeded <- btd |>
-    dplyr::left_join(margin_units, dplyr::join_by(year, item_cbs_code)) |>
-    dplyr::mutate(margin_unit = dplyr::coalesce(margin_unit, "tonnes"))
-  .warn_off_margin_unit_rows(dplyr::filter(seeded, unit != margin_unit))
+  m_unit <- .lookup_margin_unit(btd, margin_units)
+  if (is.null(m_unit)) {
+    seeded <- btd |>
+      dplyr::left_join(margin_units, dplyr::join_by(year, item_cbs_code)) |>
+      dplyr::mutate(margin_unit = dplyr::coalesce(margin_unit, "tonnes"))
+    .warn_off_margin_unit_rows(dplyr::filter(seeded, unit != margin_unit))
+    return(
+      seeded |>
+        dplyr::filter(unit == margin_unit) |>
+        dplyr::select(-unit, -margin_unit)
+    )
+  }
 
-  seeded |>
-    dplyr::filter(unit == margin_unit) |>
-    dplyr::select(-unit, -margin_unit)
+  unit_vec <- btd$unit
+  is_off <- !is.na(unit_vec) & unit_vec != m_unit
+  if (any(is_off)) {
+    off <- .slice_btd_rows(btd, is_off)
+    off$margin_unit <- m_unit[is_off]
+    .warn_off_margin_unit_rows(off)
+  }
+
+  keep <- !is.na(unit_vec) & unit_vec == m_unit
+  out <- .slice_btd_rows(btd, keep)
+  out$unit <- NULL
+  out
+}
+
+.lookup_margin_unit <- function(btd, margin_units) {
+  if (nrow(margin_units) == 0L) {
+    return(rep.int("tonnes", nrow(btd)))
+  }
+  mu_y <- margin_units$year
+  mu_i <- margin_units$item_cbs_code
+  if (anyNA(mu_y) || anyNA(mu_i)) {
+    return(NULL)
+  }
+  u_y <- unique(mu_y)
+  u_i <- unique(mu_i)
+  ny <- as.numeric(length(u_y))
+  ni <- as.numeric(length(u_i))
+  if (ny * ni >= 4.5e15) {
+    return(NULL)
+  }
+  if (ny * ni < 2147483647) {
+    ny_i <- length(u_y)
+    mu_k <- (match(mu_y, u_y) - 1L) + ny_i * (match(mu_i, u_i) - 1L)
+    btd_k <- (match(btd$year, u_y) - 1L) +
+      ny_i * (match(btd$item_cbs_code, u_i) - 1L)
+  } else {
+    mu_k <- (match(mu_y, u_y) - 1L) + ny * (match(mu_i, u_i) - 1L)
+    btd_k <- (match(btd$year, u_y) - 1L) +
+      ny * (match(btd$item_cbs_code, u_i) - 1L)
+  }
+  m_unit <- margin_units$margin_unit[match(btd_k, mu_k)]
+  m_unit[is.na(m_unit)] <- "tonnes"
+  m_unit
 }
 
 # Say what the `"target"` seed leaves out: rows reported in a unit other than
@@ -1136,10 +1454,11 @@ get_bilateral_trade <- function(
   tcrossprod(exports, imports * scale)
 }
 
-# Iterative proportional fitting of the bilateral trade matrix. This
-# is RAS / biproportional fitting and delegates to the shared core in
-# balance.R; trade matrices are small and dense, so they take the
-# dense scaling path. Returns the best estimate even if not converged.
+# Iterative proportional fitting of the bilateral trade matrix. Uses dense
+# base-R primitives (`.rowSums()`, `.colSums()`, pre-allocated `rep.int()`)
+# and restricts iterations 2..max_iter to the positive-margin subblock, which
+# is bit-for-bit identical to `.ras_iterate()` on dense matrices while
+# avoiding per-iteration S4 dispatch and zero-row/column work.
 .ipf_2d <- function(
   seed,
   target_rows,
@@ -1147,5 +1466,82 @@ get_bilateral_trade <- function(
   max_iter = 1000L,
   tol = 0.1
 ) {
-  .ras_iterate(seed, target_rows, target_cols, max_iter, tol)$m
+  nr <- nrow(seed)
+  nc <- ncol(seed)
+  if (nr == 0L || nc == 0L || max_iter < 1L) {
+    return(seed)
+  }
+  core <- .ipf_2d_core(seed, target_rows, target_cols, max_iter, tol)
+  if (
+    length(core$exp_pos) == nr &&
+      length(core$imp_pos) == nc
+  ) {
+    dimnames(core$sub) <- dimnames(seed)
+    return(core$sub)
+  }
+  out <- matrix(0, nrow = nr, ncol = nc, dimnames = dimnames(seed))
+  if (length(core$exp_pos) > 0L && length(core$imp_pos) > 0L) {
+    out[core$exp_pos, core$imp_pos] <- core$sub
+  }
+  out
+}
+
+.ipf_2d_core <- function(
+  m,
+  target_rows,
+  target_cols,
+  max_iter = 1000L,
+  tol = 0.1
+) {
+  nr <- nrow(m)
+  nc <- ncol(m)
+  rs <- .rowSums(m, nr, nc)
+  r <- target_rows / rs
+  r[rs == 0] <- 1
+  m <- m * r
+  cs <- .colSums(m, nr, nc)
+  s <- target_cols / cs
+  s[cs == 0] <- 1
+  m <- m * rep.int(s, rep.int(nr, nc))
+
+  exp_pos <- which(target_rows > 0)
+  imp_pos <- which(target_cols > 0)
+  if (length(exp_pos) == 0L || length(imp_pos) == 0L) {
+    return(list(exp_pos = integer(0), imp_pos = integer(0), sub = NULL))
+  }
+
+  sub <- if (length(exp_pos) < nr || length(imp_pos) < nc) {
+    m[exp_pos, imp_pos, drop = FALSE]
+  } else {
+    m
+  }
+  if (max_iter == 1L) {
+    return(list(exp_pos = exp_pos, imp_pos = imp_pos, sub = sub))
+  }
+
+  tr <- target_rows[exp_pos]
+  tc <- target_cols[imp_pos]
+  sr <- length(exp_pos)
+  sc <- length(imp_pos)
+  each_sr <- rep.int(sr, sc)
+  rs <- .rowSums(sub, sr, sc)
+
+  for (i in 2L:max_iter) {
+    r <- tr / rs
+    r[rs == 0] <- 1
+    sub <- sub * r
+    cs <- .colSums(sub, sr, sc)
+    s <- tc / cs
+    s[cs == 0] <- 1
+    sub <- sub * rep.int(s, each_sr)
+    rs <- .rowSums(sub, sr, sc)
+    if (
+      (i %% 5L == 0L || i == max_iter) &&
+        max(abs(rs - tr)) < tol &&
+        max(abs(.colSums(sub, sr, sc) - tc)) < tol
+    ) {
+      break
+    }
+  }
+  list(exp_pos = exp_pos, imp_pos = imp_pos, sub = sub)
 }
