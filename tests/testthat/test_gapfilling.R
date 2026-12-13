@@ -2313,3 +2313,66 @@ testthat::test_that("fill_linear always returns a tibble even on data.table inpu
   testthat::expect_false(data.table::is.data.table(empty_res))
   testthat::expect_true("source_value" %in% names(empty_res))
 })
+
+testthat::test_that("fill_proxy_growth isolates Inf growth, handles sorted data.table and non-syntactic names", {
+  # 1. +Inf growth in group A must never poison group B via log-cumsum.
+  inf_df <- tibble::tibble(
+    area = c(rep("A", 5L), rep("B", 5L)),
+    year = rep(1950L:1954L, 2L),
+    val = c(100, NA, NA, NA, NA, 200, NA, NA, NA, NA),
+    pop = c(1e-305, 1e10, 1e10, 1e10, 1e10, 10, 11, 12.1, 13.31, 14.641)
+  )
+  out_inf <- whep::fill_proxy_growth(
+    inf_df,
+    val,
+    "pop",
+    year,
+    .by = "area",
+    verbose = FALSE
+  )
+  b_vals <- out_inf$val[out_inf$area == "B"]
+  testthat::expect_equal(
+    b_vals,
+    c(200, 220, 242, 266.2, 292.82),
+    tolerance = 1e-9
+  )
+
+  # 2. Pre-sorted data.table with no extra columns (bypasses narrow wrapper).
+  dt <- data.table::data.table(
+    area = rep("A", 4L),
+    year = 1950L:1953L,
+    val = c(100, NA, NA, 130),
+    pop = c(10, 11, 12, 13)
+  )
+  out_dt <- whep::fill_proxy_growth(
+    dt,
+    val,
+    "pop",
+    year,
+    .by = "area",
+    verbose = FALSE
+  )
+  testthat::expect_equal(out_dt$val, c(100, 110, 120, 130), tolerance = 1e-9)
+
+  # 3. Non-syntactic column names through the narrow wrapper.
+  ns_df <- tibble::tibble(
+    `area name` = rep("A", 4L),
+    year = 1950L:1953L,
+    `1_val` = c(100, NA, NA, NA),
+    `pop total` = c(10, 11, 12.1, 13.31),
+    extra = 1:4
+  )
+  out_ns <- whep::fill_proxy_growth(
+    ns_df,
+    `1_val`,
+    "pop total",
+    year,
+    .by = "area name",
+    verbose = FALSE
+  )
+  testthat::expect_equal(
+    out_ns[["1_val"]],
+    c(100, 110, 121, 133.1),
+    tolerance = 1e-9
+  )
+})

@@ -920,7 +920,11 @@ fill_proxy_growth <- function(
       .by
     )
     if (!is.null(needed) && length(needed) < ncol(data)) {
-      work_in <- as.data.frame(as.list(data)[needed], stringsAsFactors = FALSE)
+      work_in <- as.data.frame(
+        as.list(data)[needed],
+        stringsAsFactors = FALSE,
+        check.names = FALSE
+      )
       filled <- .fg_run_core(
         work_in,
         value_col_name,
@@ -964,7 +968,9 @@ fill_proxy_growth <- function(
   src_col <- paste0("source_", value_col)
   cols <- c(value_col, time_col, .by, intersect(src_col, dnames))
   for (p in proxy_col) {
-    spec <- .parse_proxy_spec(p, data, value_col, .by, FALSE)
+    spec <- suppressWarnings(
+      .parse_proxy_spec(p, data, value_col, .by, FALSE)
+    )
     cols <- c(cols, spec$source_var, spec$present_group_vars, spec$weight_col)
   }
   cols <- unique(cols[!is.na(cols)])
@@ -989,6 +995,13 @@ fill_proxy_growth <- function(
   output_format,
   verbose
 ) {
+  if (data.table::is.data.table(data)) {
+    data <- as.data.frame(
+      as.list(data),
+      stringsAsFactors = FALSE,
+      check.names = FALSE
+    )
+  }
   # 1. Setup and Validation
   setup <- .fg_setup(
     data,
@@ -1455,12 +1468,8 @@ fill_proxy_growth <- function(
     val_col <- spec$source_var
   }
 
-  # Vectorised contiguous-group lags (data is already sorted by c(by_vars, time_col))
-  dt <- if (data.table::is.data.table(data)) {
-    data.table::setDT(as.list(data))
-  } else {
-    data.table::setDT(as.list(data))
-  }
+  # Vectorised contiguous-group lags (sorted by c(by_vars, time_col)).
+  dt <- data.table::setDT(as.list(data))
   nn <- nrow(dt)
   if (nn == 0L) {
     dt[, ind_growth := numeric()]
@@ -1887,15 +1896,16 @@ fill_proxy_growth <- function(
   data
 }
 
-# Segmented cumprod: O(N) log-cumsum when all non-NA factors are positive
-# (exact fallback to data.table by= when any factor is <= 0).
+# Segmented cumprod: O(N) log-cumsum when all non-NA factors are finite and
+# strictly positive (exact fallback to data.table by= otherwise).
 .seg_cumprod <- function(x, seg_id) {
   n <- length(x)
   if (n == 0L) {
     return(numeric())
   }
   is_na <- is.na(x)
-  if (!any(x[!is_na] <= 0)) {
+  valid_x <- x[!is_na]
+  if (!any(valid_x <= 0 | !is.finite(valid_x))) {
     lx <- data.table::fifelse(is_na, 0, log(x))
     cs <- cumsum(lx)
     seg_start <- if (n == 1L) TRUE else c(TRUE, seg_id[-1L] != seg_id[-n])
