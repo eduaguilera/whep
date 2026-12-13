@@ -151,3 +151,91 @@ testthat::test_that(".ensure_polity_key fills partial NA polity_code from fallba
   out_nf <- whep:::.ensure_polity_key(no_fallback)
   testthat::expect_equal(out_nf$polity_code, c("ESP-1800-2025", NA_character_))
 })
+
+testthat::test_that(".add_role_polity_from_labels maps, relocates, replaces, and handles edge cases", {
+  labels <- tibble::tribble(
+    ~area_code , ~polity_area_code , ~reporting_polity_code , ~reporting_polity_name , ~reporting_polity_has_geometry ,
+          203L ,              203L , "ESP-1800-2025"        , "Spain"                , TRUE                           ,
+          203L ,              203L , "DUP-IGNORED"          , "Duplicate"            , FALSE                          ,
+           10L ,               10L , "AUS-1901-2025"        , "Australia"            , TRUE
+  )
+
+  # Standard lookup, unmatched code, NA code, and replacing stale role columns
+  tbl <- tibble::tribble(
+    ~origin_area , ~origin_polity_code , ~origin_item , ~value ,
+            203L , "STALE"             ,        2511L ,     10 ,
+             10L , "STALE"             ,        2513L ,     20 ,
+            999L , "STALE"             ,        2511L ,     30 ,
+     NA_integer_ , "STALE"             ,        2511L ,     40
+  )
+  out <- whep:::.add_role_polity_from_labels(tbl, labels, "origin")
+
+  testthat::expect_s3_class(out, "tbl_df")
+  testthat::expect_null(attr(out, ".internal.selfref"))
+  testthat::expect_identical(
+    names(out),
+    c(
+      "origin_area",
+      "origin_polity_code",
+      "origin_polity_name",
+      "origin_polity_has_geometry",
+      "origin_item",
+      "value"
+    )
+  )
+  testthat::expect_identical(
+    out$origin_polity_code,
+    c("ESP-1800-2025", "AUS-1901-2025", NA_character_, NA_character_)
+  )
+  testthat::expect_identical(
+    out$origin_polity_name,
+    c("Spain", "Australia", NA_character_, NA_character_)
+  )
+  testthat::expect_identical(
+    out$origin_polity_has_geometry,
+    c(TRUE, TRUE, NA, NA)
+  )
+
+  # code_column as the final column
+  last_col_tbl <- tibble::tibble(value = c(1, 2), target_area = c(10L, 203L))
+  out_last <- whep:::.add_role_polity_from_labels(
+    last_col_tbl,
+    labels,
+    "target"
+  )
+  testthat::expect_identical(
+    names(out_last),
+    c(
+      "value",
+      "target_area",
+      "target_polity_code",
+      "target_polity_name",
+      "target_polity_has_geometry"
+    )
+  )
+  testthat::expect_identical(
+    out_last$target_polity_code,
+    c("AUS-1901-2025", "ESP-1800-2025")
+  )
+
+  # Zero-row input preserves column order and types
+  empty_tbl <- tibble::tibble(origin_area = integer(0L), value = numeric(0L))
+  out_empty <- whep:::.add_role_polity_from_labels(empty_tbl, labels, "origin")
+  testthat::expect_equal(nrow(out_empty), 0L)
+  testthat::expect_identical(out_empty$origin_polity_code, character(0L))
+  testthat::expect_identical(out_empty$origin_polity_name, character(0L))
+  testthat::expect_identical(
+    out_empty$origin_polity_has_geometry,
+    logical(0L)
+  )
+
+  # Missing code_column aborts cleanly
+  testthat::expect_error(
+    whep:::.add_role_polity_from_labels(
+      tibble::tibble(value = 1),
+      labels,
+      "origin"
+    ),
+    "origin_area"
+  )
+})

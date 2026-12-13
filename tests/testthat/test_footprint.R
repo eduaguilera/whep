@@ -983,3 +983,308 @@ testthat::test_that("compute_footprint pure polity_code matches area_code numeri
   testthat::expect_false("origin_area" %in% names(fp_zero))
   testthat::expect_true("origin_polity_code" %in% names(fp_zero))
 })
+
+testthat::test_that("compute_footprint core peeling, dual/primal, and folding match dense L", {
+  # 3-country x 6-item economy containing all three (C, P, S) blocks:
+  # items 1-2: pure primary P (zero cols in A_KK), items 3-4: coupled core C,
+  # items 5-6: sinks S (zero rows in A).
+  set.seed(303)
+  n_a <- 3L
+  n_it <- 6L
+  n <- n_a * n_it
+  n_fd <- 4L
+  areas <- c(10L, 68L, 203L)
+  items <- seq_len(n_it) * 10L
+
+  z <- matrix(0, n, n)
+  for (a in seq_len(n_a)) {
+    for (c_it in 3:6) {
+      col <- (a - 1L) * n_it + c_it
+      for (sa in seq_len(n_a)) {
+        for (sit in 1:4) {
+          if ((sa + sit + col) %% 3L == 0L) {
+            z[(sa - 1L) * n_it + sit, col] <- 1 + ((sa * sit) %% 4L)
+          }
+        }
+      }
+    }
+  }
+
+  # Collinear trade-share FD cols (food/other/losses) + non-collinear stock_addition
+  y <- matrix(0, n, n_a * n_fd)
+  for (a in seq_len(n_a)) {
+    for (it in seq_len(n_it)) {
+      sh <- c(0.5, 0.3, 0.2)
+      rows <- (seq_len(n_a) - 1L) * n_it + it
+      dems <- c(20, 8, 5, 3) + a + it * 0.5
+      for (d in seq_len(n_fd)) {
+        y[rows, (a - 1L) * n_fd + d] <- sh * dems[d]
+      }
+      # Domestic stock_withdrawal breaks collinearity on stock_addition (d = 3)
+      y[(a - 1L) * n_it + it, (a - 1L) * n_fd + 3L] <-
+        y[(a - 1L) * n_it + it, (a - 1L) * n_fd + 3L] - 12
+    }
+  }
+
+  x <- rowSums(z) + rowSums(abs(y)) + 25
+  ext <- seq_len(n) * 3.5
+  ext[c(6L, 12L)] <- 0
+  l_inv <- compute_leontief_inverse(z, x)
+  labels <- tibble::tibble(
+    area_code = rep(areas, each = n_it),
+    item_cbs_code = rep(items, times = n_a)
+  )
+  fd_labels <- tibble::tibble(
+    area_code = rep(areas, each = n_fd),
+    fd_col = rep(c("food", "other_uses", "stock_addition", "losses"), n_a)
+  )
+
+  # Dual path (n_dual = 12 <= n_primal after folding) with fd_labels
+  fp_sparse <- compute_footprint(
+    z_mat = Matrix::Matrix(z, sparse = TRUE),
+    x_vec = x,
+    y_mat = Matrix::Matrix(y, sparse = TRUE),
+    extensions = ext,
+    labels = labels,
+    fd_labels = fd_labels,
+    conserve_extensions = TRUE
+  )
+  fp_dense <- compute_footprint(
+    l_inv = l_inv,
+    x_vec = x,
+    y_mat = y,
+    extensions = ext,
+    labels = labels,
+    fd_labels = fd_labels,
+    conserve_extensions = TRUE
+  )
+
+  keys <- c(
+    "origin_area",
+    "origin_item",
+    "target_area",
+    "target_item",
+    "target_fd"
+  )
+  sp_ord <- dplyr::arrange(fp_sparse, dplyr::across(dplyr::all_of(keys)))
+  dn_ord <- dplyr::arrange(fp_dense, dplyr::across(dplyr::all_of(keys)))
+  testthat::expect_null(attr(fp_sparse, ".internal.selfref"))
+  testthat::expect_equal(
+    dplyr::select(sp_ord, -method_a_denominator),
+    dplyr::select(dn_ord, -method_a_denominator),
+    tolerance = 1e-8
+  )
+
+  # Primal path (direct 1-column Y -> n_primal = 1 < n_dual)
+  y1 <- matrix(rowSums(pmax(y, 0)), ncol = 1L)
+  fp_dir_sp <- compute_footprint(
+    z_mat = Matrix::Matrix(z, sparse = TRUE),
+    x_vec = x,
+    y_mat = y1,
+    extensions = ext,
+    labels = labels,
+    conserve_extensions = FALSE
+  )
+  fp_dir_dn <- compute_footprint(
+    l_inv = l_inv,
+    x_vec = x,
+    y_mat = y1,
+    extensions = ext,
+    labels = labels,
+    conserve_extensions = FALSE
+  )
+  dir_keys <- c("origin_area", "origin_item", "target_area", "target_item")
+  testthat::expect_equal(
+    dplyr::arrange(fp_dir_sp, dplyr::across(dplyr::all_of(dir_keys)))$value,
+    dplyr::arrange(fp_dir_dn, dplyr::across(dplyr::all_of(dir_keys)))$value,
+    tolerance = 1e-8
+  )
+
+  # Balanced economy satisfies conservation invariants cleanly
+  y_pos <- pmax(y, 0)
+  x_bal <- rowSums(z) + rowSums(y_pos)
+  fp_bal <- compute_footprint(
+    z_mat = Matrix::Matrix(z, sparse = TRUE),
+    x_vec = x_bal,
+    y_mat = Matrix::Matrix(y_pos, sparse = TRUE),
+    extensions = ext,
+    labels = labels,
+    fd_labels = fd_labels
+  )
+  inv <- assert_footprint_invariants(
+    fp_bal,
+    ext,
+    labels,
+    x_bal,
+    max_rel_loss = 1e-6
+  )
+  testthat::expect_equal(inv$n_over_traced, 0L)
+  testthat::expect_equal(inv$n_flagged, 0L)
+})
+
+testthat::test_that("compute_footprint handles pure DAG, all-sink, n=1, and sparse-LU fallback", {
+  # Pure 2-layer DAG (C is empty; raw dtCMatrix input)
+  z_dag <- matrix(0, 4, 4)
+  z_dag[1:2, 3:4] <- matrix(c(5, 2, 1, 4), 2, 2)
+  y_dag <- matrix(c(10, 5, 20, 15, 5, 2.5, 10, 7.5), 4, 2)
+  x_dag <- rowSums(z_dag) + rowSums(y_dag)
+  ext_dag <- c(40, 20, 10, 5)
+  lbl_dag <- tibble::tibble(
+    polity_code = rep(c("ESP-1800-2025", "AUS-1901-2025"), each = 2L),
+    item_cbs_code = c(10L, 20L, 10L, 20L)
+  )
+  fd_dag <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    fd_col = c("food", "losses")
+  )
+  l_dag <- compute_leontief_inverse(z_dag, x_dag)
+  fp_dag_sp <- compute_footprint(
+    z_mat = Matrix::Matrix(z_dag, sparse = TRUE),
+    x_vec = x_dag,
+    y_mat = y_dag,
+    extensions = ext_dag,
+    labels = lbl_dag,
+    fd_labels = fd_dag
+  )
+  fp_dag_dn <- compute_footprint(
+    l_inv = l_dag,
+    x_vec = x_dag,
+    y_mat = y_dag,
+    extensions = ext_dag,
+    labels = lbl_dag,
+    fd_labels = fd_dag
+  )
+  k_pol <- c(
+    "origin_polity_code",
+    "origin_item",
+    "target_polity_code",
+    "target_item",
+    "target_fd"
+  )
+  testthat::expect_equal(
+    dplyr::arrange(fp_dag_sp, dplyr::across(dplyr::all_of(k_pol)))$value,
+    dplyr::arrange(fp_dag_dn, dplyr::across(dplyr::all_of(k_pol)))$value,
+    tolerance = 1e-8
+  )
+
+  # All-sink (A == 0, raw ddiMatrix) and n = 1 non-zero A
+  fp_zero_a <- compute_footprint(
+    z_mat = Matrix::Diagonal(n = 4L, x = rep(0, 4L)),
+    x_vec = x_dag,
+    y_mat = y_dag,
+    extensions = ext_dag,
+    labels = lbl_dag,
+    fd_labels = fd_dag
+  )
+  testthat::expect_equal(
+    sum(fp_zero_a$value),
+    sum(ext_dag * rowSums(y_dag) / x_dag),
+    tolerance = 1e-8
+  )
+
+  fp_n1 <- compute_footprint(
+    z_mat = matrix(50, 1L, 1L),
+    x_vec = 100,
+    y_mat = matrix(50, 1L, 1L),
+    extensions = 40,
+    labels = tibble::tibble(area_code = 203L, item_cbs_code = 10L),
+    fd_labels = tibble::tibble(area_code = 203L, fd_col = "food")
+  )
+  testthat::expect_equal(fp_n1$value, 40, tolerance = 1e-8)
+
+  # Sparse-LU fallback (nc = 520 > 512 and nnz(a_cc) = 520 < 2 * nc)
+  n_sp <- 520L
+  z_sp <- Matrix::Diagonal(n = n_sp, x = rep(20, n_sp))
+  x_sp <- rep(100, n_sp)
+  y_sp <- Matrix::sparseMatrix(
+    i = seq_len(n_sp),
+    j = rep(1:4, length.out = n_sp),
+    x = rep(80, n_sp),
+    dims = c(n_sp, 4L)
+  )
+  lbl_sp <- tibble::tibble(
+    area_code = rep(c(203L, 10L), each = n_sp / 2L),
+    item_cbs_code = rep(seq_len(n_sp / 2L), 2L)
+  )
+  fd_sp <- tibble::tibble(
+    area_code = c(203L, 203L, 10L, 10L),
+    fd_col = c("food", "other_uses", "food", "other_uses")
+  )
+  # Dual sparse-LU (n_dual = 10 <= n_primal = 520)
+  ext_few <- c(rep(10, 10L), rep(0, n_sp - 10L))
+  fp_sp_dual <- compute_footprint(
+    z_mat = z_sp,
+    x_vec = x_sp,
+    y_mat = y_sp,
+    extensions = ext_few,
+    labels = lbl_sp,
+    fd_labels = fd_sp,
+    conserve_extensions = FALSE
+  )
+  testthat::expect_equal(sum(fp_sp_dual$value), 100, tolerance = 1e-7)
+
+  # Primal sparse-LU (direct 4-col Y -> n_primal = 4 < n_dual = 520)
+  fp_sp_primal <- compute_footprint(
+    z_mat = z_sp,
+    x_vec = x_sp,
+    y_mat = y_sp,
+    extensions = rep(10, n_sp),
+    labels = lbl_sp,
+    conserve_extensions = FALSE
+  )
+  testthat::expect_equal(sum(fp_sp_primal$value), 5200, tolerance = 1e-6)
+})
+
+testthat::test_that(".conserve_footprint_extensions handles duplicates, unmatched keys, NA, and dt fallback", {
+  # Duplicate origin sector in labels, over-traced key, under-traced key,
+  # unmatched origin, NA value, and polity_code mode.
+  labels <- tibble::tribble(
+    ~polity_code    , ~item_cbs_code ,
+    "ESP-1800-2025" ,            10L ,
+    "ESP-1800-2025" ,            10L ,
+    "AUS-1901-2025" ,            20L
+  )
+  extensions <- c(30, 20, 100) # ESP-10 total = 50, AUS-20 total = 100
+  x_vec <- c(100, 100, 100)
+  res <- tibble::tribble(
+    ~origin_polity_code , ~origin_item , ~value  ,
+    "ESP-1800-2025"     ,          10L ,    60   ,
+    "ESP-1800-2025"     ,          10L ,    40   ,
+    "AUS-1901-2025"     ,          20L ,    25   ,
+    "UNKNOWN-1900-2025" ,          10L ,    15   ,
+    "AUS-1901-2025"     ,          20L , NA_real_
+  )
+
+  conserved <- whep:::.conserve_footprint_extensions(
+    res,
+    labels,
+    extensions,
+    x_vec,
+    output_tol = 1e-8
+  )
+  testthat::expect_s3_class(conserved, "tbl_df")
+  testthat::expect_null(attr(conserved, ".internal.selfref"))
+  testthat::expect_equal(nrow(conserved), 3L)
+  testthat::expect_equal(conserved$value, c(30, 20, 25), tolerance = 1e-12)
+
+  # Direct parity between integer-packed and 2-column data.table scale helpers
+  s_int <- whep:::.fp_conserve_scales_int(
+    c(1L, 1L, 2L),
+    c(1L, 1L, 2L),
+    c(1L, 1L, 2L, NA_integer_, 2L),
+    c(1L, 1L, 2L, 1L, 2L),
+    extensions,
+    c(60, 40, 25, 15, 0),
+    4L,
+    2L
+  )
+  s_dt <- whep:::.fp_conserve_scales_dt(
+    c(1L, 1L, 2L),
+    c(1L, 1L, 2L),
+    c(1L, 1L, 2L, NA_integer_, 2L),
+    c(1L, 1L, 2L, 1L, 2L),
+    extensions,
+    c(60, 40, 25, 15, 0)
+  )
+  testthat::expect_equal(s_dt, s_int, tolerance = 1e-15)
+})
