@@ -1064,8 +1064,7 @@ select_headline <- function(
     if (length(miss_int) == 0L) {
       next
     }
-    fn <- stats::splinefun(t_anc, v_anc, method = "hyman")
-    val_out[idx[miss_int]] <- fn(tt[miss_int])
+    val_out[idx[miss_int]] <- .pm_monotone_cubic(t_anc, v_anc, tt[miss_int])
   }
 
   list(

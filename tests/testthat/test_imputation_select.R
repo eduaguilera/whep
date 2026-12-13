@@ -632,3 +632,182 @@ testthat::test_that("impute_series and select_headline validate failure branches
     )
   )
 })
+
+testthat::test_that("monotone_cubic fills non-monotone gaps without overshoot", {
+  nonmono_cases <- list(
+    peak = tibble::tibble(
+      polity_code = rep("ESP-1800-2025", 5L),
+      year = 2010:2014,
+      value = c(10, 30, NA_real_, 20, 10)
+    ),
+    trough = tibble::tibble(
+      polity_code = rep("ESP-1800-2025", 5L),
+      year = 2010:2014,
+      value = c(30, 10, NA_real_, 25, 30)
+    ),
+    multi_hump = tibble::tibble(
+      polity_code = rep("ESP-1800-2025", 12L),
+      year = 2000:2011,
+      value = c(
+        NA_real_,
+        10,
+        30,
+        NA_real_,
+        NA_real_,
+        20,
+        15,
+        NA_real_,
+        NA_real_,
+        45,
+        40,
+        NA_real_
+      )
+    ),
+    plateau_peak = tibble::tibble(
+      polity_code = rep("ESP-1800-2025", 7L),
+      year = 2010:2016,
+      value = c(10, 30, NA_real_, 30, NA_real_, 10, NA_real_)
+    ),
+    irregular = tibble::tibble(
+      polity_code = rep("ESP-1800-2025", 6L),
+      year = c(1950L, 1960L, 1965L, 1972L, 1980L, 2000L),
+      value = c(10, 50, NA_real_, NA_real_, 20, 40)
+    ),
+    signed = tibble::tibble(
+      polity_code = rep("ESP-1800-2025", 6L),
+      year = 2010:2015,
+      value = c(-20, 10, NA_real_, -5, NA_real_, 25)
+    ),
+    published_zero_trough = tibble::tibble(
+      polity_code = rep("ESP-1800-2025", 6L),
+      year = 2010:2015,
+      value = c(20, 0, NA_real_, 10, NA_real_, 30)
+    ),
+    near_const_jitter = tibble::tibble(
+      polity_code = rep("ESP-1800-2025", 5L),
+      year = 2010:2014,
+      value = c(100, 100 + 1e-13, NA_real_, 100, NA_real_)
+    )
+  )
+
+  for (nm in names(nonmono_cases)) {
+    df <- nonmono_cases[[nm]]
+    res <- impute_series(df, value, methods = "monotone_cubic")
+
+    is_anc <- res$cell_status %in% c("observed", "published_zero")
+    is_int <- res$cell_status == "missing" & res$gap_position == "interior"
+    is_edge <- res$cell_status == "missing" &
+      res$gap_position %in% c("backward", "forward")
+
+    # Observed and published-zero anchors stay exact (Policy 8)
+    testthat::expect_identical(res$value[is_anc], df$value[is_anc])
+
+    # Interior gaps are finite, marked monotone_cubic, and never overshoot
+    testthat::expect_true(all(is.finite(res$value[is_int])))
+    testthat::expect_true(all(res$method_imputed[is_int] == "monotone_cubic"))
+
+    t_anc <- res$year[is_anc]
+    v_anc <- res$value[is_anc]
+    left_idx <- findInterval(res$year[is_int], t_anc)
+    lo <- pmin(v_anc[left_idx], v_anc[left_idx + 1L])
+    hi <- pmax(v_anc[left_idx], v_anc[left_idx + 1L])
+    testthat::expect_true(all(res$value[is_int] >= lo - 1e-12))
+    testthat::expect_true(all(res$value[is_int] <= hi + 1e-12))
+
+    # Leading/trailing edges stay NA (interior-only contract)
+    testthat::expect_true(all(is.na(res$value[is_edge])))
+
+    # Matches impute_whep_panel() identically on interior gaps (non-zero series)
+    if (!identical(nm, "published_zero_trough")) {
+      pm <- impute_whep_panel(
+        df,
+        value,
+        .by = "polity_code",
+        method = "monotone_cubic"
+      )
+      testthat::expect_equal(
+        res$value[is_int],
+        pm$value[is_int],
+        tolerance = 1e-14
+      )
+    }
+  }
+
+  # Order invariance across hostile row orders on non-monotone multi-hump series
+  orders <- .sel_hostile_orders(nonmono_cases$multi_hump)
+  ord_res <- purrr::map(
+    orders,
+    function(df) impute_series(df, value, methods = "monotone_cubic")
+  )
+  testthat::expect_equal(ord_res$as_given, ord_res$reversed)
+  testthat::expect_equal(ord_res$as_given, ord_res$scrambled)
+
+  # select_headline() routes interior to monotone_cubic and edges to linear
+  cands <- impute_series(
+    nonmono_cases$multi_hump,
+    value,
+    methods = c("monotone_cubic", "linear")
+  )
+  hl <- select_headline(cands, value, strategy = "tree")
+  testthat::expect_true(all(
+    hl$method_imputed[hl$gap_position == "interior"] == "monotone_cubic"
+  ))
+  testthat::expect_true(all(
+    hl$method_imputed[hl$gap_position %in% c("backward", "forward")] == "linear"
+  ))
+})
+
+testthat::test_that("monotone_cubic keeps exact Hyman parity on monotone data", {
+  mono_cases <- list(
+    inc = tibble::tibble(
+      polity_code = rep("ESP-1800-2025", 7L),
+      year = 2010:2016,
+      value = c(100, 110, NA_real_, NA_real_, 160, 210, NA_real_)
+    ),
+    dec = tibble::tibble(
+      polity_code = rep("ESP-1800-2025", 6L),
+      year = 2010:2015,
+      value = c(200, 170, NA_real_, 120, NA_real_, 90)
+    ),
+    constant = tibble::tibble(
+      polity_code = rep("ESP-1800-2025", 5L),
+      year = 2010:2014,
+      value = c(100, 100, NA_real_, 100, 100)
+    ),
+    flat_plateau = tibble::tibble(
+      polity_code = rep("ESP-1800-2025", 6L),
+      year = 2010:2015,
+      value = c(10, 10, NA_real_, 20, NA_real_, 20)
+    ),
+    two_anchor = tibble::tibble(
+      polity_code = rep("ESP-1800-2025", 5L),
+      year = 2010:2014,
+      value = c(100, NA_real_, NA_real_, 160, NA_real_)
+    )
+  )
+
+  for (df in mono_cases) {
+    res <- impute_series(df, value, methods = "monotone_cubic")
+    is_anc <- is.finite(df$value)
+    is_int <- is.na(df$value) &
+      df$year > min(df$year[is_anc]) &
+      df$year < max(df$year[is_anc])
+    ref <- stats::splinefun(
+      df$year[is_anc],
+      df$value[is_anc],
+      method = "hyman"
+    )(df$year[is_int])
+    testthat::expect_identical(res$value[is_int], ref)
+  }
+
+  # 0-anchor and 1-anchor segments leave missing cells NA
+  for (vals in list(rep(NA_real_, 4L), c(NA_real_, 50, NA_real_, NA_real_))) {
+    df_short <- tibble::tibble(
+      polity_code = rep("ESP-1800-2025", 4L),
+      year = 2010:2013,
+      value = vals
+    )
+    res_short <- impute_series(df_short, value, methods = "monotone_cubic")
+    testthat::expect_true(all(is.na(res_short$value[is.na(vals)])))
+  }
+})
