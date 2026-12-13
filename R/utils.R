@@ -2450,6 +2450,21 @@ utils::globalVariables(
     ".rf_sh",
     ".rf_df",
     ".rf_mode",
+    # build_production.R — single-pass GForce flag/ratio/stock-share columns
+    ".bp_fid",
+    ".bp_flo",
+    ".bp_fhi",
+    ".bp_sum_t",
+    ".bp_tcbs1",
+    ".bp_sv",
+    ".bp_n",
+    "i..bp_sv",
+    "i..bp_n",
+    "i.item_cbs_code",
+    "i.group",
+    "i.prod_cbs_count",
+    "i.sumprod_cbs_ratio",
+    "fao_flag_folded",
     NULL
   )
 )

@@ -3753,7 +3753,6 @@ test_that("legacy identities and unresolved areas have explicit behavior", {
   expect_equal(whep:::.prepare_historical_production(x, 1950L)$value, x$value)
 })
 
-
 # -- Pre-split SSD -> 206 grassland conservation under un-fold (#680) ----------
 
 test_that(".read_land_areas maps pre-split SSD to 206 under un-fold, conserving grassland", {
@@ -3990,4 +3989,77 @@ test_that(".combine_fodder conserves 100% of forage t and ha across split-year c
     sum(eth_93$value[eth_93$unit == "ha"]),
     sum(eth_92$value[eth_92$unit == "ha"])
   )
+})
+
+test_that(".collapse_yield_rows folds agreeing flags and drops conflicting ones", {
+  df <- tibble::tribble(
+    ~year, ~area_code, ~item_prod, ~item_prod_code, ~live_anim_code, ~unit, ~t, ~fu, ~yield_c, ~source, ~Multi_type, ~live_anim, ~flag_t, ~flag_fu,
+    2010L, 203L, "Wheat", "15", NA_character_, "t_ha", 10, 5, 2, NA_character_, NA_character_, NA_character_, "A", "A",
+    2010L, 203L, "Wheat", "15", NA_character_, "t_ha", 20, 10, 2, "FAOSTAT_prod", "Primary", NA_character_, NA_character_, "E",
+    2010L, 203L, "Barley", "44", NA_character_, "t_ha", 5, 2, 2.5, "FAOSTAT_prod", NA_character_, NA_character_, NA_character_, NA_character_
+  )
+  out <- whep:::.collapse_yield_rows(df)
+  wheat <- out[out$item_prod == "Wheat", ]
+  barley <- out[out$item_prod == "Barley", ]
+
+  expect_equal(wheat$t, 30)
+  expect_equal(wheat$fu, 15)
+  expect_equal(wheat$source, "FAOSTAT_prod")
+  expect_equal(wheat$Multi_type, "Primary")
+  expect_equal(wheat$flag_t, "A")
+  expect_true(is.na(wheat$flag_fu))
+  expect_true(is.na(barley$flag_t))
+  expect_true(is.na(barley$flag_fu))
+  expect_equal(names(out)[[1L]], "year")
+})
+
+test_that(".production_flag_lookup folds agreeing flags and ignores NAs", {
+  df <- tibble::tribble(
+    ~year, ~area, ~area_code, ~item_prod, ~item_prod_code, ~item_cbs, ~item_cbs_code, ~live_anim, ~live_anim_code, ~unit, ~fao_flag,
+    2010L, "Spain", 203L, "Wheat", "15", "Wheat", 2511L, NA_character_, NA_character_, "tonnes", "A",
+    2010L, "Spain", 203L, "Wheat", "15", "Wheat", 2511L, NA_character_, NA_character_, "tonnes", NA_character_,
+    2010L, "Spain", 203L, "Barley", "44", "Barley", 2513L, NA_character_, NA_character_, "tonnes", "A",
+    2010L, "Spain", 203L, "Barley", "44", "Barley", 2513L, NA_character_, NA_character_, "tonnes", "E",
+    2010L, "Spain", 203L, "Oats", "75", "Oats", 2516L, NA_character_, NA_character_, "tonnes", NA_character_
+  )
+  out <- whep:::.production_flag_lookup(df)
+  expect_equal(nrow(out), 1L)
+  expect_equal(out$item_prod, "Wheat")
+  expect_equal(out$fao_flag_folded, "A")
+
+  no_flag <- whep:::.production_flag_lookup(dplyr::select(df, -fao_flag))
+  expect_equal(nrow(no_flag), 0L)
+  expect_true("fao_flag_folded" %in% names(no_flag))
+})
+
+test_that(".build_livestock_stocks carries .fao_stocks for slaughter share reuse", {
+  n_reads <- 0L
+  stub_stocks <- tibble::tibble(
+    year = 2010L,
+    area = "Spain",
+    area_code = 203L,
+    item_cbs_code = 1096L,
+    item_cbs = "Horses",
+    value = 100
+  )
+  testthat::local_mocked_bindings(
+    .read_livestock_stocks = function(years = NULL) {
+      n_reads <<- n_reads + 1L
+      stub_stocks
+    },
+    .combine_livestock = function(...) {
+      tibble::tibble(
+        year = 2010L,
+        area_code = 203L,
+        item_cbs_code = 1096L,
+        item_cbs = "Horses",
+        value = 100,
+        source_value = "Original"
+      )
+    },
+    .package = "whep"
+  )
+  res <- suppressMessages(whep:::.build_livestock_stocks(NULL, years = 2010L))
+  expect_equal(n_reads, 1L)
+  expect_identical(attr(res, ".fao_stocks"), stub_stocks)
 })
