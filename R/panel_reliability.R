@@ -103,11 +103,11 @@ estimate_source_reliability <- function(
   )
 
   left_cols <- unique(c(by, stratum, val_name))
-  left <- dplyr::select(data_a, dplyr::all_of(left_cols))
+  left <- dplyr::select(.panel_as_tibble(data_a), dplyr::all_of(left_cols))
   names(left)[names(left) == val_name] <- ".whep_val_a"
 
   right_cols <- unique(c(by, val_name))
-  right <- dplyr::select(data_b, dplyr::all_of(right_cols))
+  right <- dplyr::select(.panel_as_tibble(data_b), dplyr::all_of(right_cols))
   names(right)[names(right) == val_name] <- ".whep_val_b"
 
   matched <- dplyr::inner_join(left, right, by = by, multiple = "all")
@@ -222,20 +222,20 @@ pool_sources_precision <- function(
     )
   }
 
-  dt <- data.table::as.data.table(data[, cell_keys, drop = FALSE])
-  dt[[".whep_val"]] <- val_num
-  dt[[".whep_src"]] <- as.character(data[[src_name]])
-  dt[[".whep_sd"]] <- obs_sd
-  data.table::setorderv(dt, cell_keys)
+  work <- .panel_as_tibble(data)[, cell_keys, drop = FALSE]
+  work[[".whep_val"]] <- val_num
+  work[[".whep_src"]] <- as.character(data[[src_name]])
+  work[[".whep_sd"]] <- obs_sd
+  work <- dplyr::arrange(work, dplyr::across(dplyr::all_of(cell_keys)))
 
-  grp_id <- data.table::rleidv(dt, cols = cell_keys)
+  grp_id <- data.table::rleidv(work, cols = cell_keys)
   first_rows <- !duplicated(grp_id)
-  keys_out <- tibble::as_tibble(dt[first_rows, cell_keys, with = FALSE])
+  keys_out <- work[first_rows, cell_keys, drop = FALSE]
 
-  idx_list <- unname(split(seq_len(nrow(dt)), grp_id))
-  val_vec <- dt[[".whep_val"]]
-  src_vec <- dt[[".whep_src"]]
-  sd_vec <- dt[[".whep_sd"]]
+  idx_list <- unname(split(seq_len(nrow(work)), grp_id))
+  val_vec <- work[[".whep_val"]]
+  src_vec <- work[[".whep_src"]]
+  sd_vec <- work[[".whep_sd"]]
 
   pooled <- purrr::map(
     idx_list,
@@ -254,6 +254,13 @@ pool_sources_precision <- function(
   res[["conflict"]] <- purrr::map_lgl(pooled, "conflict")
   res[["max_z"]] <- purrr::map_dbl(pooled, "max_z")
   tibble::as_tibble(res)
+}
+
+.panel_as_tibble <- function(x) {
+  if (data.table::is.data.table(x)) {
+    return(tibble::as_tibble(as.data.frame(x)))
+  }
+  tibble::as_tibble(x)
 }
 
 .rel_resolve_col <- function(quo, arg_name) {
@@ -377,7 +384,7 @@ pool_sources_precision <- function(
   if (is.null(stratum)) {
     return(.rel_summarise_diff(numeric(0), 1))
   }
-  proto <- tibble::as_tibble(data_a[0L, stratum, drop = FALSE])
+  proto <- .panel_as_tibble(data_a)[0L, stratum, drop = FALSE]
   metrics <- tibble::tibble(
     n = integer(0),
     pct_changed = numeric(0),
@@ -529,7 +536,7 @@ pool_sources_precision <- function(
 }
 
 .pool_empty_output <- function(data, cell_keys, val_name, sd_out_name) {
-  out <- tibble::as_tibble(data[0L, cell_keys, drop = FALSE])
+  out <- .panel_as_tibble(data)[0L, cell_keys, drop = FALSE]
   out[[val_name]] <- numeric(0)
   out[[sd_out_name]] <- numeric(0)
   out[["n_sources"]] <- integer(0)

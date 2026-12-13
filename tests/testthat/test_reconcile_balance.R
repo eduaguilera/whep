@@ -593,6 +593,12 @@ testthat::test_that("reconcile helpers preserve caller inputs with polity_code",
     testthat::expect_true(
       all(check_supply_use_balance(rec_disc)$accounting_balanced)
     )
+
+    if (nm == "dt") {
+      snap_rec <- serialize(rec_ex, NULL)
+      data.table::setorderv(x_in, "year")
+      testthat::expect_identical(serialize(rec_ex, NULL), snap_rec)
+    }
   }
 
   x0 <- c(120, 30, 80, 50)

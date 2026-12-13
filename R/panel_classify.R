@@ -67,7 +67,7 @@ classify_panel_cells <- function(
 
   sort_cols <- c(by_cols, time_name)
   sorted <- dplyr::arrange(
-    tibble::as_tibble(data),
+    .panel_as_tibble(data),
     dplyr::across(dplyr::all_of(sort_cols))
   )
 
@@ -269,7 +269,7 @@ classify_panel_cells <- function(
 }
 
 .cls_empty_output <- function(data) {
-  out <- tibble::as_tibble(data)
+  out <- .panel_as_tibble(data)
   out[["status"]] <- character(0)
   out[["weak_obs"]] <- logical(0)
   out[["segment_id"]] <- integer(0)
@@ -284,7 +284,7 @@ classify_panel_cells <- function(
     return(rep(FALSE, nrow(data)))
   }
   keys <- names(key_tbl)
-  distinct_keys <- dplyr::distinct(tibble::as_tibble(key_tbl))
+  distinct_keys <- dplyr::distinct(.panel_as_tibble(key_tbl))
   distinct_keys[[".whep_key_hit"]] <- TRUE
   joined <- dplyr::left_join(
     dplyr::select(data, dplyr::all_of(keys)),

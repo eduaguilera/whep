@@ -308,7 +308,7 @@ reconcile_cbs_balances <- function(
   closure <- rlang::arg_match(closure)
   opt <- .rb_cbs_options(options)
   sd_rel_vec <- .rb_resolve_cbs_sd_rel(sd_rel)
-  tbl <- tibble::as_tibble(cbs)
+  tbl <- .panel_as_tibble(cbs)
   schema <- .rb_cbs_schema(names(tbl))
 
   if (nrow(tbl) == 0L) {
