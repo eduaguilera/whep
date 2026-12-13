@@ -984,7 +984,7 @@ add_polity_code <- function(
   role,
   code_column = paste0(role, "_area")
 ) {
-  out <- tibble::as_tibble(table)
+  out <- if (tibble::is_tibble(table)) table else tibble::as_tibble(table)
   if (!code_column %in% names(out)) {
     cli::cli_abort(
       "Column {.field {code_column}} is required for polity mapping."
@@ -995,21 +995,37 @@ add_polity_code <- function(
     role,
     c("_polity_code", "_polity_name", "_polity_has_geometry")
   )
-  out <- dplyr::select(out, -dplyr::any_of(role_cols))
-  lookup <- .label_reporting_polity_lookup(labels) |>
-    dplyr::transmute(
-      "{code_column}" := .data$area_code,
-      "{role_cols[[1]]}" := .data$reporting_polity_code,
-      "{role_cols[[2]]}" := .data$reporting_polity_name,
-      "{role_cols[[3]]}" := .data$reporting_polity_has_geometry
-    )
+  lookup <- .label_reporting_polity_lookup(labels)
+  cols <- as.list(out)
+  existing <- intersect(role_cols, names(cols))
+  if (length(existing) > 0L) {
+    cols[existing] <- NULL
+  }
 
-  out |>
-    dplyr::left_join(lookup, by = code_column) |>
-    dplyr::relocate(
-      dplyr::all_of(role_cols),
-      .after = dplyr::all_of(code_column)
-    )
+  key_vec <- cols[[code_column]]
+  lkp_key <- lookup[["area_code"]]
+  idx <- if (is.character(key_vec) && is.character(lkp_key)) {
+    data.table::chmatch(key_vec, lkp_key)
+  } else {
+    match(key_vec, lkp_key)
+  }
+  added <- stats::setNames(
+    list(
+      lookup[["reporting_polity_code"]][idx],
+      lookup[["reporting_polity_name"]][idx],
+      lookup[["reporting_polity_has_geometry"]][idx]
+    ),
+    role_cols
+  )
+
+  pos <- match(code_column, names(cols))
+  n_cols <- length(cols)
+  new_cols <- c(
+    cols[seq_len(pos)],
+    added,
+    if (pos < n_cols) cols[seq.int(pos + 1L, n_cols)] else list()
+  )
+  tibble::new_tibble(new_cols, nrow = nrow(out))
 }
 
 # Boundary-1 territorial key normaliser (whep#1674).
