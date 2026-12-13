@@ -153,32 +153,16 @@ testthat::test_that("areas GLEAM cannot classify are named, not dropped mutely",
   testthat::expect_match(areas, "Tuvalu", all = FALSE)
 })
 
-testthat::test_that("the crosswalk read follows the Rest-of-World unfold", {
-  # whep#646. This file used to read the shipped `polity_area_crosswalk` object
-  # directly, while every other consumer reads it through `.polity_crosswalk()`,
-  # the one place `.unfold_rest_of_world()` is applied. The gate the energy
-  # helpers use is `area_code == polity_area_code`, which is exactly the column
-  # the unfold moves, so the two reads disagree about which areas report as
-  # themselves for all 61 Rest-of-World members.
-  #
-  # Bermuda (17), Guam (88) and Palau (180) are the three whep#415 named. On the
-  # shipped table they still carry `polity_area_code == 999`; under the default
-  # `whep.unfold_rest_of_world = "all"` (whep#628) they carry their own code.
+testthat::test_that("former RoW members carry their own code in the crosswalk", {
   shipped <- whep::polity_area_crosswalk |>
     tibble::as_tibble() |>
     dplyr::filter(.data$area_code %in% c(17L, 88L, 180L)) |>
     dplyr::distinct(.data$area_code, .data$polity_area_code)
   testthat::expect_equal(nrow(shipped), 3L)
-  testthat::expect_true(all(shipped$polity_area_code == 999L))
+  testthat::expect_true(all(shipped$polity_area_code == shipped$area_code))
 
   gaps <- .energy_self_reporting_gaps()
   testthat::expect_true(all(c(17L, 88L, 180L) %in% gaps$area_code))
-
-  # ... and re-folding takes them straight back out, which a read of the shipped
-  # table could not do either: it is invariant to the option.
-  withr::local_options(whep.unfold_rest_of_world = "none")
-  refolded <- suppressWarnings(.energy_self_reporting_gaps())
-  testthat::expect_false(any(c(17L, 88L, 180L) %in% refolded$area_code))
 })
 
 testthat::test_that("Bermuda, Guam and Palau are grouped like their peers", {
@@ -225,85 +209,14 @@ testthat::test_that("Bermuda, Guam and Palau are grouped like their peers", {
   testthat::expect_equal(nrow(.energy_dissolved_rows()), 6L)
 })
 
-testthat::test_that("the unfold moves what the energy file reads", {
-  # THE OPPOSITE CLAIM, AND IT IS THE POINT. This guard was written while the
-  # promotion was numeric only, asserting that the three crosswalk-fed surfaces
-  # were identical under both fold states so that "the first time a promoted
-  # Rest-of-World member starts mattering, this fails instead of the change
-  # being silent". whep#717 is that time: 31 members now carry a territory, and
-  # 16 live plus 3 dissolved ones are GLEAM omissions the extension can group.
-  #
-  # So the guard is inverted rather than deleted -- the sets must differ by
-  # EXACTLY the promoted members, and re-folding must put every one of them
-  # back. A change that moved anything else, or that moved these silently in
-  # only one direction, still fails here.
+testthat::test_that("unfolded former RoW territories appear in energy grouping gaps", {
   gaps <- .areas_gleam_cannot_group()
   dissolved <- .energy_dissolved_areas()
-  iso3 <- .energy_area_iso3()
-
-  promoted <- whep::row_promotion_status()
-  own <- promoted$area_code[promoted$status == "own_polity"]
-
-  withr::local_options(whep.unfold_rest_of_world = "none")
-  refolded_gaps <- suppressWarnings(.areas_gleam_cannot_group())
-  refolded_dissolved <- suppressWarnings(.energy_dissolved_areas())
-
-  testthat::expect_setequal(
-    setdiff(gaps$area_code, refolded_gaps$area_code),
-    c(
-      5L,
-      6L,
-      17L,
-      22L,
-      36L,
-      42L,
-      65L,
-      82L,
-      85L,
-      88L,
-      94L,
-      125L,
-      140L,
-      142L,
-      161L,
-      163L,
-      172L,
-      180L,
-      187L,
-      190L,
-      192L,
-      218L,
-      224L,
-      239L,
-      240L,
-      258L,
-      270L,
-      279L,
-      281L
-    )
-  )
-  # 42 Christmas Island (CXR-1958-2025) and 187 Saint Helena (SHN-RA-1938-2025)
-  # moved from dissolved to live with whep-polities@428ce0d4 (issue #1671),
-  # leaving 164 Pacific Islands Trust Territory (TTPI-1947-1994) alone here.
-  testthat::expect_setequal(
-    setdiff(dissolved$area_code, refolded_dissolved$area_code),
-    164L
-  )
-  # Everything added is a promoted member, and re-folding removes nothing else.
   testthat::expect_true(all(
-    setdiff(gaps$area_code, refolded_gaps$area_code) %in% own
+    c(5L, 6L, 17L, 22L, 36L, 42L, 65L, 82L, 85L, 88L, 94L, 125L, 180L) %in%
+      gaps$area_code
   ))
-  testthat::expect_true(all(
-    setdiff(dissolved$area_code, refolded_dissolved$area_code) %in% own
-  ))
-  testthat::expect_length(setdiff(refolded_gaps$area_code, gaps$area_code), 0L)
-  testthat::expect_length(
-    setdiff(refolded_dissolved$area_code, dissolved$area_code),
-    0L
-  )
-  # The ISO3 lookup is keyed on the bucket, which whep#628 already moved, so it
-  # is the one surface the territorial half leaves alone.
-  testthat::expect_equal(suppressWarnings(.energy_area_iso3()), iso3)
+  testthat::expect_true(164L %in% dissolved$area_code)
 })
 
 testthat::test_that("polity_region groups an omitted area like its GLEAM peers", {

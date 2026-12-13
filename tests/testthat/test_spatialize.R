@@ -1147,8 +1147,37 @@ off_bucket_fixture <- function() {
   )
 }
 
-testthat::test_that("build_gridded_landuse warns on off-bucket area codes", {
+testthat::test_that("build_gridded_landuse keeps unfolded Sudan codes silent", {
   fix <- off_bucket_fixture()
+
+  testthat::expect_no_warning(
+    result <- whep::build_gridded_landuse(
+      fix$country_areas,
+      fix$crop_patterns,
+      fix$gridded_cropland,
+      fix$country_grid
+    )
+  )
+  # With buckets unfolded (#680), 276 and 277 are their own polity_area_codes.
+  testthat::expect_setequal(result$area_code, c(276L, 277L, 68L))
+  testthat::expect_equal(
+    sum(result$area_code != result$polity_area_code),
+    0L
+  )
+  testthat::expect_false(rlang::has_name(result, "grid_area_code"))
+})
+
+testthat::test_that("build_gridded_landuse warns when a bucket lookup folds", {
+  fix <- off_bucket_fixture()
+  testthat::local_mocked_bindings(
+    .cell_polity_bucket_lookup = function() {
+      tibble::tibble(
+        area_code = c(68L, 276L, 277L),
+        polity_area_code = c(68L, 206L, 206L)
+      )
+    },
+    .package = "whep"
+  )
 
   testthat::expect_warning(
     result <- whep::build_gridded_landuse(
@@ -1159,12 +1188,7 @@ testthat::test_that("build_gridded_landuse warns on off-bucket area codes", {
     ),
     "cannot join"
   )
-  # The default reproduces the engine's own codes, disagreement and all.
   testthat::expect_setequal(result$area_code, c(276L, 277L, 68L))
-  testthat::expect_equal(
-    sum(result$area_code != result$polity_area_code),
-    3L
-  )
   testthat::expect_false(rlang::has_name(result, "grid_area_code"))
 })
 
@@ -1186,6 +1210,15 @@ testthat::test_that("build_gridded_landuse keeps on-bucket grids silent", {
 
 testthat::test_that("area_key = polity_area leaves no disagreeing key", {
   fix <- off_bucket_fixture()
+  testthat::local_mocked_bindings(
+    .cell_polity_bucket_lookup = function() {
+      tibble::tibble(
+        area_code = c(68L, 276L, 277L),
+        polity_area_code = c(68L, 206L, 206L)
+      )
+    },
+    .package = "whep"
+  )
 
   result <- whep::build_gridded_landuse(
     fix$country_areas,
@@ -1219,6 +1252,15 @@ testthat::test_that("area_key = polity_area leaves no disagreeing key", {
 
 testthat::test_that("area_key = polity_area carries the raw code and mass", {
   fix <- off_bucket_fixture()
+  testthat::local_mocked_bindings(
+    .cell_polity_bucket_lookup = function() {
+      tibble::tibble(
+        area_code = c(68L, 276L, 277L),
+        polity_area_code = c(68L, 206L, 206L)
+      )
+    },
+    .package = "whep"
+  )
 
   keyed <- whep::build_gridded_landuse(
     fix$country_areas,

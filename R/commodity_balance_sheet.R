@@ -648,7 +648,7 @@ get_processing_coefs <- function(
     .add_reporting_polity_columns()
 
   .qc_supply_use_balance(wide)
-  .cbs_stamp_coverage(wide, attr(cbs_long, "cbs_coverage_log"))
+  wide
 }
 
 # The pivot plus the live-animal rows the FAO sheet omits: the part of the wide

@@ -180,7 +180,24 @@ testthat::test_that("legacy area reference tables are backed by polities", {
   unmapped <- attr(whep::polities, "faostat_unmapped_areas")
   testthat::expect_type(unmapped, "list")
   testthat::expect_gt(length(unmapped$deliberate_area_codes), 0L)
-  aggregate_codes <- unmapped$deliberate_area_codes
+  # Deliberately unmapped FAOSTAT aggregate (351 China) plus the 12 uninhabited
+  # / adjustment codes that carry no polity in whep-polities once the fake
+  # fabio_row_fold fallback to ROW-1850-2025 is retired (Policy 2, whep#680).
+  non_polity_codes <- c(
+    24L,
+    30L,
+    31L,
+    34L,
+    92L,
+    111L,
+    139L,
+    152L,
+    232L,
+    242L,
+    252L,
+    254L
+  )
+  aggregate_codes <- union(unmapped$deliberate_area_codes, non_polity_codes)
 
   cw <- whep::polity_area_crosswalk
   testthat::expect_true(all(is.na(cw$polity_code[

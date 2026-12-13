@@ -1100,11 +1100,14 @@
   999L
 }
 
-# The area codes of FABIO's Rest-of-World members, read with the "all"
-# predicate whatever fold mode is running (see `.rest_of_world_proxy()`).
+# The area codes of FABIO's Rest-of-World members (see `.rest_of_world_proxy()`).
 .rest_of_world_member_codes <- function() {
-  crosswalk <- data.table::as.data.table(whep::polity_area_crosswalk)
-  unique(crosswalk$area_code[.rest_of_world_members(crosswalk, "all")])
+  cw <- whep::polity_area_crosswalk
+  in_bucket <- !is.na(cw$fabio_code) &
+    cw$fabio_code == 999L &
+    !is.na(cw$area_code) &
+    cw$area_code != 999L
+  unique(cw$area_code[in_bucket])
 }
 
 .cbs_aggregate_proxy_choices <- function() {

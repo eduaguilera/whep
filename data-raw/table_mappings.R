@@ -534,28 +534,11 @@ regions_for_crosswalk <- dplyr::bind_rows(
 # and for a period of a mapped area lying outside every span the map declares,
 # which is what keeps pre-FAOSTAT history resolvable.
 #
-# THE REST-OF-WORLD FOLD USED TO OUTRANK THE MAP, AND NO LONGER DOES.
-# 31 map-covered areas carry `fabio_code == 999` (Syria, North Macedonia,
-# Eswatini, New Caledonia, French Guiana, Palestine and 25 more). The fold sent
-# every one of them down the prefix branch with the literal prefix `ROW`, which
-# DELETED the map's answer for the area: 36 of the map's 281 rows reached no
-# crosswalk row at all. `.unfold_rest_of_world()` then promoted the member's
-# numeric `polity_area_code` and had no territorial identity left to promote
-# with it, so all 62 folded areas published under `ROW-1850-2025` -- an
-# aggregate with `continent` "World" and no geometry (#717).
-#
-# Both answers are emitted now, distinguished by `mapping_source`, and
-# `.unfold_rest_of_world()` picks one according to its mode:
-#
-#   `fabio_row_fold`      the bucket's answer, `ROW-1850-2025` over the whole
-#                         span. Used where the mode re-folds the area, and where
-#                         upstream names no polity for it.
-#   `fabio_row_promoted`  the map's own rows for the area, year-spanned, each
-#                         naming the real polity. Used where the mode promotes.
-#
-# Emitting both is what keeps `whep.unfold_rest_of_world = "none"` able to
-# reproduce a number published under the fold: the fold row is still there,
-# untouched, and dropping the promoted rows restores exactly the old crosswalk.
+# All upstream-mapped areas (including areas FABIO folds into Rest of World,
+# Sudan/South Sudan, and Ethiopia PDR) resolve directly to their real polities
+# with `polity_area_code = area_code` (Policies 2 & 4, whep#680). FABIO's
+# `fabio_code` column is retained strictly for Boundary-2 export projection
+# via `.project_to_fabio_regions()`.
 whep_polities_faostat_map <- Sys.getenv(
   "WHEP_POLITIES_FAOSTAT_MAP",
   unset = path.expand("~/whep-polities/data/final/faostat_area_polity_map.csv")
@@ -674,23 +657,18 @@ reporting_areas <- regions_for_crosswalk |>
       NA_character_
     ),
     reporting_prefix = dplyr::if_else(
-      .data$legacy_polity_prefix %in% known_polity_prefixes,
+      is.na(.data$area_code) &
+        .data$legacy_polity_prefix %in% known_polity_prefixes,
       .data$legacy_polity_prefix,
-      NA_character_
-    ),
-    fabio_row_prefix = dplyr::if_else(
-      !is.na(.data$fabio_code) & .data$fabio_code == 999L,
-      "ROW",
       NA_character_
     ),
     mapping_prefix = dplyr::coalesce(
       .data$manual_polity_prefix,
-      .data$fabio_row_prefix,
       .data$area_iso3c_prefix,
       .data$reporting_prefix,
       # Keep these last so unmatched reporting buckets remain visible.
-      .data$legacy_polity_prefix,
-      .data$area_iso3c
+      .data$area_iso3c,
+      .data$legacy_polity_prefix
     ),
     area_in_map = .data$area_code %in% faostat_area_map$area_code
   )
@@ -717,7 +695,7 @@ if (dropped_noncanonical > 0L) {
 }
 
 mapped_areas <- reporting_areas |>
-  dplyr::filter(.data$area_in_map, is.na(.data$fabio_row_prefix)) |>
+  dplyr::filter(.data$area_in_map) |>
   dplyr::inner_join(
     faostat_area_map,
     by = "area_code",
@@ -729,47 +707,18 @@ mapped_areas <- reporting_areas |>
   ) |>
   dplyr::mutate(mapping_source = "upstream_map")
 
-# THE MAP'S ANSWER FOR A REST-OF-WORLD MEMBER, kept rather than discarded.
-#
-# Same join as `mapped_areas` on the areas that branch excludes, so the two
-# together consume the map exactly once: 245 rows over 197 areas there, 36 rows
-# over 31 areas here, and the map has 281 rows over 228 areas. That identity is
-# asserted in `test_polity_faostat_map.R` -- it is the property that says the
-# fold no longer deletes an upstream statement, and it fails the moment either
-# branch starts shadowing the other.
-#
-# `polity_area_code` still resolves to 999 below, because these rows describe a
-# member of the bucket; `.unfold_rest_of_world()` is what promotes it.
-row_promoted_areas <- reporting_areas |>
-  dplyr::filter(.data$area_in_map, !is.na(.data$fabio_row_prefix)) |>
-  dplyr::inner_join(
-    faostat_area_map,
-    by = "area_code",
-    relationship = "many-to-many"
-  ) |>
-  dplyr::left_join(
-    live_polity_attrs |> dplyr::select(!"polity_prefix"),
-    by = "polity_code"
-  ) |>
-  dplyr::mutate(mapping_source = "fabio_row_promoted")
-
-# The prefix branch for everything the map does not decide: the Rest-of-World
-# fold, the six regional "Other" buckets, the China aggregate that must stay
-# unmapped, and the rows carrying no reporting area at all.
+# The prefix branch for everything the map does not decide: the six regional
+# "Other" buckets, Rest of World (999), areas with a live ISO3 polity outside
+# the FAOSTAT map (43 CCK, 260 SJM), unmapped placeholders (351 China,
+# uninhabited islands/adjustments), and non-reporting territories.
 prefix_areas <- reporting_areas |>
-  dplyr::filter(!.data$area_in_map | !is.na(.data$fabio_row_prefix)) |>
+  dplyr::filter(!.data$area_in_map) |>
   dplyr::left_join(
     canonical_polity_attrs,
     by = c("mapping_prefix" = "polity_prefix"),
     relationship = "many-to-many"
   ) |>
-  dplyr::mutate(
-    mapping_source = dplyr::if_else(
-      is.na(.data$fabio_row_prefix),
-      "prefix_fallback",
-      "fabio_row_fold"
-    )
-  )
+  dplyr::mutate(mapping_source = "prefix_fallback")
 
 # PERIODS OUTSIDE THE MAP'S REACH STAY REACHABLE. The map spans the years FAOSTAT
 # actually reports, which begin in 1961, so taking it as the ONLY route would
@@ -813,7 +762,6 @@ composite_areas <- faostat_area_map |>
 prefix_candidates <- reporting_areas |>
   dplyr::filter(
     .data$area_in_map,
-    is.na(.data$fabio_row_prefix),
     !.data$area_code %in% composite_areas
   ) |>
   dplyr::left_join(
@@ -845,88 +793,16 @@ shadowed_by_map <- prefix_candidates |>
   ) |>
   dplyr::distinct(.data$area_code, .data$polity_code)
 
-# AND A POLITY THE MAP AWARDED OUTSIDE THIS FOLD IS NOT AVAILABLE.
-# `shadowed_by_map` joins `by = "area_code"`, so it only ever asks whether a
-# candidate period overlaps a span of ITS OWN area. Nothing asked the other
-# question -- whether the upstream map has already named that polity somewhere
-# else -- and the two Ethiopia codes are exactly the pair that slips between
-# them (#741). The map is unambiguous, one high-confidence row each:
-#
-#   62  1961-1992  ETH-1952-1993  Ethiopia PDR
-#   238 1993-2024  ETH-1993-2025  Ethiopia
-#
-# Both areas carry the `ETH` prefix, so each is a prefix candidate for the
-# other's polity, and each escapes the same-area overlap test on a boundary
-# year: `ETH-1993-2025` starts in 1993, which is not `<= 1992`, so it is not
-# shadowed for area 62; `ETH-1952-1993` ends (exclusively) in 1993, so
-# `1992 >= 1993` is false and it is not shadowed for area 238. Neither test can
-# see the other area at all. The result was area 62 holding the polity 238 owns
-# and vice versa.
-#
-# THE EXCEPTION IS THE BUCKET THE OWNER FOLDS INTO, and that is the whole
-# subtlety, because it is asymmetric where the defect looks symmetric.
-# `.bucket_area_labels()` resolves a published row's `reporting_polity_code` by
-# handing `.add_polity_columns_dt()` the `polity_area_code` -- the BUCKET code
-# -- not the reporting area's own code. Area 62 folds into bucket 238, so
-# bucket 238 sums Ethiopia PDR's 1961-1992 data, and `(238, ETH-1952-1993)` is
-# the only period bucket 238 has before 1993: it is what attributes those years
-# to the entity that actually reported them. Removing it on the symmetric "a
-# different AREA owns it" reading is not a no-op -- measured over 1850-2025 it
-# sends 176 (area, year) pairs to `ETH-1993-2025` as an out-of-span stand-in,
-# which is a published value moving. The reverse row has no such role: nothing
-# folds into bucket 62, area 238 is its own bucket, and area 62 stopped
-# reporting in 1992, so `(62, ETH-1993-2025)` answers a question no consumer
-# can ask correctly. One row goes, one stays.
-#
-# So a candidate survives only if its area IS the owner (the map's own row,
-# which `shadowed_by_map` already covers) or its area is the bucket the owner
-# folds into. The map is one row per polity -- 281 rows, 281 distinct codes
-# over 228 areas -- so ownership is a statement about upstream rather than a
-# tie-break invented here. Only three areas fold into a bucket that is not
-# their own code (62 into 238, and 276/277 into 206); the ROW fold never
-# reaches this branch because `fabio_row_prefix` routes it to `prefix_areas`.
-#
-# Prefix inference remains the only route to the periods the map does not
-# reach: `ETH-1800-1889` through `ETH-1941-1952` are named by no map row, so
-# both areas keep all seven, which is what `.resolve_hist_trade_polities()`
-# needs.
-#
-# THE ROW THAT STAYS IS NOT A BUCKET-ONLY ROW, and #742 proposed to mark it as
-# one. That issue reads `(238, ETH-1952-1993)` as right for the bucket and
-# wrong for the area -- "reporting area 238 does not exist before 1993" -- and
-# asks for a `key_role` column so the raw-reporting-area lookup stops matching
-# it. Measured before designing anything, that is not what the row does. Area
-# 238 is exactly where `.iso3_area_code_bridge()` sends `ETH` (whep#719), and
-# `.resolve_hist_trade_polities()` resolves genuine historical sources under
-# their own year's borders with the back-cast floor off. On the shipped
-# historical-trade pins that lands 149 published rows on area 238 at 1961, a
-# real period hit inside 1952-1993 -- Ethiopia including Eritrea, which is the
-# territory the 1961 value covers. Taking the row out of the area lookup sends
-# all 149 to `ETH-1993-2025` / `out_of_span`, and because the `area` label is
-# attached from the BUCKET, which would keep the row, a single published row
-# would then read `area = "Ethiopia (1952-1993)"` beside
-# `polity_code = "ETH-1993-2025"` -- the two-vocabulary split of whep#584.
-#
-# So the row answers in both key spaces, no shipped row answers in only one,
-# and a `key_role` column would today be derivable as
-# `area_code %in% polity_area_code` and carry no information. The distinction
-# earns a published column when a bucket-only row first exists, which is what
-# whep#414 would need (bucket 206 wants `F206-2011-2025`, a polity upstream
-# publishes but its per-area map cannot name, because area 206 stops reporting
-# in 2011). test_polity_faostat_map.R pins both halves so the split cannot be
-# implemented on one of them.
+# AND A POLITY THE MAP AWARDED TO ANOTHER AREA IS NOT AVAILABLE.
+# `shadowed_by_map` joins `by = "area_code"`, so it only tests whether a
+# candidate overlaps a span of its own area. Because buckets 206, 238 and 999
+# are permanently unfolded (Policy 2, whep#680), every reporting area answers
+# strictly for its own polities: area 62 owns `ETH-1952-1993` (1961-1992) and
+# area 238 owns `ETH-1993-2025` (1993-2024), so neither steals the other's
+# mapped period. Pre-map historical periods (`ETH-1800-1889`..`ETH-1941-1952`)
+# are owned by no map row and stay reachable via `prefix_outside_map`.
 map_owners <- faostat_area_map |>
-  dplyr::distinct(.data$polity_code, owner_area = .data$area_code) |>
-  dplyr::left_join(
-    reporting_areas |>
-      dplyr::distinct(owner_area = .data$area_code, .data$fabio_code),
-    by = "owner_area"
-  ) |>
-  dplyr::transmute(
-    .data$polity_code,
-    .data$owner_area,
-    owner_bucket = dplyr::coalesce(.data$fabio_code, .data$owner_area)
-  )
+  dplyr::distinct(.data$polity_code, owner_area = .data$area_code)
 
 owned_elsewhere <- prefix_candidates |>
   dplyr::distinct(.data$area_code, .data$polity_code) |>
@@ -935,10 +811,7 @@ owned_elsewhere <- prefix_candidates |>
     by = "polity_code",
     relationship = "many-to-many"
   ) |>
-  dplyr::filter(
-    .data$area_code != .data$owner_area,
-    .data$area_code != .data$owner_bucket
-  ) |>
+  dplyr::filter(.data$area_code != .data$owner_area) |>
   dplyr::distinct(.data$area_code, .data$polity_code)
 
 outside_map_areas <- prefix_candidates |>
@@ -946,262 +819,21 @@ outside_map_areas <- prefix_candidates |>
   dplyr::anti_join(owned_elsewhere, by = c("area_code", "polity_code")) |>
   dplyr::mutate(mapping_source = "prefix_outside_map")
 
-# A BUCKET THAT SUMS TWO TERRITORIES NEEDS A POLITY THAT MEANS BOTH, and the
-# per-area map cannot name one.
-#
-# `polity_area_code` is an aggregation bucket. Every branch above answers per
-# REPORTING AREA, which is the only thing upstream's map is about, and that is
-# enough while a bucket has one reporting member per year. FAOSTAT bucket 206 is
-# the one place it is not: FAOSTAT reports area 206 "Sudan (former)" through
-# 2011 and areas 276 Sudan / 277 South Sudan from 2012, WHEP sums the two
-# successors back into bucket 206, and from 2012 the bucket's value covers both
-# territories while its own code resolves to `SUD-1956-2011` -- a polity that
-# ended at the secession, reported `out_of_span` (whep#414, whep#860).
-#
-# Upstream has since minted the entity that means the sum:
-# `F206-2011-2025` "Sudan and South Sudan (combined reporting)", `aggregate`,
-# with a constructed 2,505,813 km2 polygon, following the same `F<area>` naming
-# it uses for `F237-1954-1975` (Vietnam) and `F249-1918-1990` (Yemen). It has no
-# map row and correctly so: as a statement about the reporting AREA 206 it would
-# be false, because that area stops reporting in 2011. It is a statement about
-# the BUCKET, so this package makes it, which is whep#860's third question.
-#
-# DERIVED, NOT TYPED. The rule is measured off the two upstream tables:
-#
-#   1. a bucket-year is a genuine multi-territory sum when the map names MORE
-#      THAN ONE polity across the areas reporting into that bucket that year;
-#   2. it is dishonestly labelled when the bucket's own code resolves to no
-#      `aggregate` polity in that year;
-#   3. it is answerable when a LIVE `aggregate` polity named `F<bucket>` covers
-#      those years.
-#
-# All three are checked below, so a row appears only while upstream keeps
-# publishing the polity, and buckets 1-2 apply to are reported whether or not
-# rule 3 finds an answer. Measured on this revision the rules select exactly one
-# bucket. Rule 1 alone selects two -- 206 for 2012-2024 and FABIO's
-# Rest-of-World 999 for 1850-2024 -- and rule 2 drops 999, whose own code
-# already resolves to the aggregate `ROW-1850-2025`.
-#
-# THE SHAPE IS UNUSUAL AND DELIBERATE: this aggregate is live at the same time
-# as its own members, because areas 276 and 277 report separately from 2012
-# while the bucket keeps summing them. That is not a defect to design around --
-# `BLX-1850-1999` coexists with `BEL`/`LUX` for 149 years -- and the owner's
-# rule is that a source having data for the combined polygon is what makes the
-# combined polygon a polity. It does mean bucket 206 is the first bucket whose
-# own aggregate polity shares its key space with its members' polities, which is
-# why `test_polity_folds.R` now pins three live polities on that bucket key
-# rather than two.
-bucket_members <- reporting_areas |>
-  dplyr::filter(!is.na(.data$area_code)) |>
-  dplyr::transmute(
-    .data$area_code,
-    bucket = dplyr::coalesce(.data$fabio_code, .data$area_code)
-  )
-
-# One row per (bucket, year, polity) the upstream map reports into the bucket.
-# Spans are inclusive on both ends, as checked further up.
-bucket_reported_years <- faostat_area_map |>
-  dplyr::inner_join(bucket_members, by = "area_code") |>
-  dplyr::mutate(
-    year = purrr::map2(.data$map_year_start, .data$map_year_end, seq.int)
-  ) |>
-  tidyr::unnest("year")
-
-multi_polity_bucket_years <- bucket_reported_years |>
-  dplyr::summarise(
-    n_polities = dplyr::n_distinct(.data$polity_code),
-    .by = c("bucket", "year")
-  ) |>
-  dplyr::filter(.data$n_polities > 1L)
-
-# Rule 2: what the bucket's OWN code resolves to in that year, read off the
-# area-keyed rows built above on the same convention the resolver uses --
-# `polity_end_year` exclusive, extended to the inclusive `map_year_end`. The
-# resolver's other widening, one year at the open end of an unsucceeded period,
-# is deliberately NOT applied: it would need the succession relation here, and
-# the only thing it could change is the terminal year of an aggregate that rule
-# 3 must ALSO find an `F<bucket>` polity for. `ROW-1850-2025` is the one live
-# case and there is no `F999`, so the two readings select the same bucket-years.
-bucket_own_label_years <- dplyr::bind_rows(
+polity_area_crosswalk <- dplyr::bind_rows(
   mapped_areas,
-  row_promoted_areas,
   prefix_areas,
   outside_map_areas
 ) |>
-  dplyr::filter(!is.na(.data$area_code), !is.na(.data$polity_code)) |>
-  dplyr::semi_join(
-    dplyr::distinct(multi_polity_bucket_years, bucket = .data$bucket),
-    by = c("area_code" = "bucket")
-  ) |>
-  dplyr::transmute(
-    bucket = .data$area_code,
-    .data$polity_type,
-    from_year = .data$polity_start_year,
-    to_year = pmax(
-      .data$polity_end_year - 1L,
-      dplyr::coalesce(.data$map_year_end, .data$polity_end_year - 1L)
-    )
-  ) |>
-  # `seq.int()` counts DOWN when its bounds cross, which would turn an empty
-  # period into a reversed range rather than into nothing.
-  dplyr::filter(.data$to_year >= .data$from_year) |>
   dplyr::mutate(
-    year = purrr::map2(.data$from_year, .data$to_year, seq.int)
-  ) |>
-  tidyr::unnest("year")
-
-unlabelled_bucket_years <- multi_polity_bucket_years |>
-  dplyr::anti_join(
-    bucket_own_label_years |>
-      dplyr::filter(.data$polity_type == "aggregate") |>
-      dplyr::distinct(.data$bucket, .data$year),
-    by = c("bucket", "year")
-  )
-
-# Rule 3: upstream's `F<area>` convention names the polity that means what a
-# FAOSTAT reporting code covers, which is what makes this attributable rather
-# than hand-typed. Only `aggregate` polities qualify, and only live ones, since
-# `live_polity_attrs` is already filtered.
-faostat_named_aggregates <- live_polity_attrs |>
-  dplyr::filter(.data$polity_type == "aggregate") |>
-  dplyr::mutate(
-    bucket = as.integer(
-      stringr::str_match(.data$polity_code, "^F([0-9]+)-")[, 2]
-    )
-  ) |>
-  dplyr::filter(!is.na(.data$bucket)) |>
-  dplyr::select(
-    "bucket",
-    "polity_code",
-    "polity_start_year",
-    "polity_end_year"
-  )
-
-bucket_aggregate_candidates <- unlabelled_bucket_years |>
-  dplyr::inner_join(
-    faostat_named_aggregates,
-    by = "bucket",
-    relationship = "many-to-many"
-  ) |>
-  dplyr::filter(
-    .data$year >= .data$polity_start_year,
-    .data$year < .data$polity_end_year
-  )
-
-# One row per (bucket, polity), carrying the first year the row answers for.
-# `applies_from_year` is what stops the row claiming a year the bucket is NOT a
-# multi-member sum: `F206-2011-2025` begins in 2011, the year `SUD-1956-2011`
-# ends, but bucket 206 at 2011 is still area 206 alone and upstream's own map
-# decides it. Without the floor the resolver would see two candidates for 2011
-# and pick by `polity_start_year DESC` -- a tie-break that fires on NOTHING in
-# the shipped crosswalk today (measured: zero `(area, year)` pairs match two
-# rows, in all three Rest-of-World modes), so letting this row be the first to
-# depend on it would be deciding a published label by row-order convention.
-bucket_aggregate_rows <- bucket_aggregate_candidates |>
-  dplyr::summarise(
-    applies_from_year = min(.data$year),
-    .by = c("bucket", "polity_code")
-  ) |>
-  dplyr::inner_join(
-    live_polity_attrs |> dplyr::select(!"polity_prefix"),
-    by = "polity_code"
-  ) |>
-  dplyr::inner_join(
-    reporting_areas |>
-      dplyr::select(
-        "area_code",
-        "area_name",
-        "area_iso3c",
-        "legacy_polity_prefix",
-        "legacy_polity_name",
-        "cbs",
-        "fabio_code",
-        "region"
-      ),
-    by = c("bucket" = "area_code")
-  ) |>
-  dplyr::transmute(
-    area_code = .data$bucket,
-    # TAKEN FROM THE BUCKET'S OWN AREA ROW, never invented: `area_name` is the
-    # label `.add_land_bucket_label()` gives the bucket, and a second value for
-    # one `area_code` re-splits the sum the bucket exists to produce (whep#563).
-    .data$area_name,
-    .data$area_iso3c,
-    .data$legacy_polity_prefix,
-    .data$legacy_polity_name,
-    .data$cbs,
-    .data$fabio_code,
-    .data$region,
-    .data$polity_code,
-    .data$polity_name,
-    .data$polity_start_year,
-    .data$polity_end_year,
-    .data$polity_type,
-    .data$iso3_code,
-    .data$cow_code,
-    .data$continent,
-    .data$wiki_status,
-    .data$polygon_status,
-    .data$has_geometry,
-    .data$applies_from_year,
-    mapping_source = "whep_bucket_aggregate"
-  )
-
-# THE BUCKETS RULES 1-2 SELECT BUT RULE 3 CANNOT ANSWER are the standing ask,
-# exactly like `unnamed_row_areas` below: the list should only ever shrink, and
-# it shrinks by upstream minting the polity, not by this script inventing one.
-unanswered_buckets <- setdiff(
-  unique(unlabelled_bucket_years$bucket),
-  bucket_aggregate_rows$area_code
-)
-if (length(unanswered_buckets) > 0L) {
-  cli::cli_inform(c(
-    "!" = "{length(unanswered_buckets)} reporting bucket{?s} sum{?s/} more than
-           one territory in some year and {?is/are} labelled by no aggregate
-           polity.",
-    "i" = "Buckets: {.val {unanswered_buckets}}. Upstream would name each one
-           {.val {paste0('F', unanswered_buckets, '-<start>-<end>')}}."
-  ))
-}
-if (nrow(bucket_aggregate_rows) > 0L) {
-  cli::cli_inform(c(
-    "Bucket-aggregate rows added for {nrow(bucket_aggregate_rows)}
-     bucket{?s}:",
-    "i" = "{paste0(bucket_aggregate_rows$area_code, ' -> ',
-           bucket_aggregate_rows$polity_code, ' from ',
-           bucket_aggregate_rows$applies_from_year, collapse = ', ')}."
-  ))
-}
-
-polity_area_crosswalk <- dplyr::bind_rows(
-  mapped_areas,
-  row_promoted_areas,
-  prefix_areas,
-  outside_map_areas,
-  bucket_aggregate_rows
-) |>
-  dplyr::mutate(
-    polity_area_code = dplyr::if_else(
-      !is.na(.data$fabio_code),
-      .data$fabio_code,
-      .data$area_code
-    ),
+    # Permanently unfolded: every reporting area keeps its own code
+    # (Policy 2, whep#680). `fabio_code` is preserved solely for Boundary-2
+    # FABIO projection in `.project_to_fabio_regions()`.
+    polity_area_code = .data$area_code,
     # A curatorial decision stays labelled as one whether upstream made it (a
     # `manual-*` route in the published map) or this package did.
     decided_by_hand = !is.na(.data$manual_polity_prefix) |
       (!is.na(.data$map_match_route) &
         startsWith(.data$map_match_route, "manual")),
-    # NO REPORTING AREA IS TESTED FIRST, and that ordering is the whole point.
-    # `not_a_reporting_area` used to sit below `matched`, so it could only fire
-    # for a row that had neither an `area_code` NOR a `polity_code` -- and no
-    # such row exists. The 20 rows the value was written for (Aland, Saint
-    # Barthelemy, Guernsey, Jersey, the Isle of Man and Sint Maarten, which
-    # `regions_full` carries without a FAOSTAT code, plus the six regional
-    # aggregate polities)
-    # all match a polity, so every one of them shipped as `matched` while
-    # `not_a_reporting_area` shipped on nothing. They carry `NA` in BOTH
-    # `area_code` and `polity_area_code`, so no consumer can join reported data
-    # to them; saying so is the honest label.
     mapping_status = dplyr::case_when(
       is.na(.data$area_code) ~ "not_a_reporting_area",
       .data$decided_by_hand & !is.na(.data$polity_code) ~ "manual",
@@ -1210,17 +842,6 @@ polity_area_crosswalk <- dplyr::bind_rows(
     ),
     mapping_note = dplyr::case_when(
       !is.na(.data$manual_note) ~ .data$manual_note,
-      .data$mapping_source == "whep_bucket_aggregate" ~
-        "WHEP's own row for the aggregation bucket, not for the reporting area: from `applies_from_year` the bucket sums several reporting areas and this aggregate polity is what their union means. Upstream's per-area map cannot state it because the bucket's own area stopped reporting.",
-      # Tested on `mapping_source`, not on `fabio_code == 999`, because both
-      # answers for a Rest-of-World member now carry that code and only one of
-      # them is the fold.
-      .data$mapping_source ==
-        "fabio_row_promoted" ~ "Upstream names this polity for the area; it applies when the area is promoted out of the FABIO Rest of World bucket.",
-      !is.na(.data$fabio_code) &
-        .data$fabio_code == 999L &
-        .data$area_code != 999L ~
-        "FABIO collapses this source area into the Rest of World reporting polity.",
       .data$mapping_status == "not_a_reporting_area" ~
         "No FAOSTAT/FABIO reporting area exists for this territory, so nothing can be joined to this row; it records which polity the territory belongs to.",
       .data$mapping_status == "unmapped" ~
@@ -1258,11 +879,23 @@ polity_area_crosswalk <- dplyr::bind_rows(
     map_year_start,
     map_year_end,
     map_match_route,
-    applies_from_year,
     mapping_status,
     mapping_note
   ) |>
   dplyr::arrange(.data$area_code, .data$polity_start_year, .data$polity_code)
+
+# Every reporting area must stay unfolded (`polity_area_code == area_code`).
+folded_rows <- polity_area_crosswalk |>
+  dplyr::filter(
+    !is.na(.data$area_code),
+    .data$area_code != .data$polity_area_code
+  )
+if (nrow(folded_rows) > 0L) {
+  cli::cli_abort(
+    "{nrow(folded_rows)} crosswalk row{?s} fold {.field area_code} into a
+     different {.field polity_area_code}."
+  )
+}
 
 # THE FALLBACK FIRING IS A FINDING, NOT A DETAIL. Every area named here is one
 # upstream has not mapped, so it is resolved by inference; the list should only
@@ -1283,13 +916,11 @@ if (length(fallback_areas) > 0L) {
   ))
 }
 
-# EVERY MAP ROW MUST REACH THE CROSSWALK, and the fold is what used to stop 36
-# of them. Asserted here as well as in the tests, because this is the one place
-# that holds the map and the crosswalk at the same time.
+# EVERY MAP ROW MUST REACH THE CROSSWALK ONCE. Asserted here as well as in the
+# tests, because this is the one place that holds the map and the crosswalk at
+# the same time.
 consumed_map_rows <- polity_area_crosswalk |>
-  dplyr::filter(
-    .data$mapping_source %in% c("upstream_map", "fabio_row_promoted")
-  ) |>
+  dplyr::filter(.data$mapping_source == "upstream_map") |>
   nrow()
 if (consumed_map_rows != nrow(faostat_area_map)) {
   cli::cli_abort(c(
@@ -1297,31 +928,7 @@ if (consumed_map_rows != nrow(faostat_area_map)) {
      {nrow(faostat_area_map)} rows.",
     "x" = "A map row reaching no crosswalk row is an upstream statement this
            package silently discards, which is #717.",
-    "i" = "Every map row must land in {.val upstream_map} or
-           {.val fabio_row_promoted}, exactly once."
-  ))
-}
-
-# THE REST-OF-WORLD MEMBERS UPSTREAM STILL DOES NOT NAME are the remaining ask,
-# and the list should only ever shrink. `row_promotion_status()` reports the
-# same population at run time, split by whether a polity exists for the
-# territory at all.
-unnamed_row_areas <- polity_area_crosswalk |>
-  dplyr::filter(
-    .data$mapping_source == "fabio_row_fold",
-    !is.na(.data$area_code),
-    .data$area_code != 999L,
-    !.data$area_code %in% faostat_area_map$area_code
-  ) |>
-  dplyr::distinct(.data$area_code) |>
-  dplyr::pull(.data$area_code) |>
-  sort()
-if (length(unnamed_row_areas) > 0L) {
-  cli::cli_inform(c(
-    "!" = "{length(unnamed_row_areas)} Rest-of-World member area codes are
-           named by no upstream FAOSTAT map row, so they keep the bucket's
-           polity even when promoted.",
-    "i" = "Areas: {.val {unnamed_row_areas}}."
+    "i" = "Every map row must land in {.val upstream_map}, exactly once."
   ))
 }
 
@@ -1436,13 +1043,8 @@ unique_region_val <- function(x) {
   if (length(vals) == 1L) vals else x[NA_integer_]
 }
 
-row_promoted_codes <- polity_area_crosswalk$area_code[
-  polity_area_crosswalk$mapping_source == "fabio_row_promoted"
-]
 current_polity_by_area <- polity_area_crosswalk |>
   dplyr::filter(
-    !(.data$mapping_source == "fabio_row_fold" &
-      .data$area_code %in% row_promoted_codes),
     !is.na(.data$area_code),
     !is.na(.data$polity_code)
   ) |>

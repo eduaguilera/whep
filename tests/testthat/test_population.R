@@ -162,87 +162,23 @@ testthat::test_that("missing required columns abort", {
 # tests pin the aggregation BY VALUE: it has to read as deliberate, and a change
 # to which ISO3 codes land on 999 or 206 has to fail something (#482).
 
-testthat::test_that("the Rest-of-World fold is reported, not silent", {
-  # Scoped to the explicit fold. WHEP now models the reporting members of
-  # bucket 999 in their own right (#459), so there is no Rest-of-World fold
-  # by default; what this pins is the fold behaviour itself, which still has
-  # to work for anyone reproducing a published-before number.
-  withr::local_options(whep.unfold_rest_of_world = "none")
-  testthat::expect_message(
-    whep::read_population(
-      population_source = "pin",
-      data = list(gdp_population = .popf_folded())
-    ),
-    "aggregate"
-  )
-  testthat::expect_message(
-    whep::read_population(
-      population_source = "pin",
-      data = list(gdp_population = .popf_folded())
-    ),
-    "999 \\(GNQ \\+ MKD \\+ PSE \\+ SWZ \\+ SYR\\)"
-  )
-  # Two buckets, seven ISO3 codes between them: 5 on 999 and SDN + SSD on 206.
-  testthat::expect_message(
-    whep::read_population(
-      population_source = "pin",
-      data = list(gdp_population = .popf_folded())
-    ),
-    "Folded 7 ISO3 codes into 2 aggregate"
-  )
-})
-
-testthat::test_that("the folded rows carry the summed population", {
-  # Scoped to the explicit fold. WHEP now models the reporting members of
-  # bucket 999 in their own right (#459), so there is no Rest-of-World fold
-  # by default; what this pins is the fold behaviour itself, which still has
-  # to work for anyone reproducing a published-before number.
-  withr::local_options(whep.unfold_rest_of_world = "none")
+testthat::test_that("read_population keeps unfolded territories as separate rows", {
   out <- suppressMessages(
     whep::read_population(
       population_source = "pin",
       data = list(gdp_population = .popf_folded())
     )
   )
-  # These are the real 2015 pin values: reading them off the fixture must give
-  # the same numbers a real read_population(years = 2015L) prints.
-  row_of <- function(code) {
-    dplyr::pull(dplyr::filter(out, .data$area_code == code), "population")
-  }
-  testthat::expect_equal(row_of(999L), 28278673)
-  testthat::expect_equal(row_of(206L), 49365472)
-  testthat::expect_equal(row_of(203L), 46431344)
-  # One row per bucket, and no member territory survives as its own row.
-  testthat::expect_equal(nrow(out), 3L)
-  testthat::expect_setequal(out$area_code, c(203L, 206L, 999L))
-  # The output itself says 999 is not a country.
-  testthat::expect_equal(
-    dplyr::pull(
-      dplyr::filter(out, .data$area_code == 999L),
-      "polity_area_code"
-    ),
-    999L
+  testthat::expect_equal(nrow(out), 8L)
+  testthat::expect_setequal(
+    out$area_code,
+    c(61L, 154L, 203L, 209L, 212L, 276L, 277L, 299L)
   )
-})
-
-testthat::test_that("the fold-bucket summary lists members per bucket", {
-  # Scoped to the explicit fold. WHEP now models the reporting members of
-  # bucket 999 in their own right (#459), so there is no Rest-of-World fold
-  # by default; what this pins is the fold behaviour itself, which still has
-  # to work for anyone reproducing a published-before number.
-  withr::local_options(whep.unfold_rest_of_world = "none")
+  testthat::expect_equal(sum(out$population), 28278673 + 49365472 + 46431344)
+  # Zero folded cells when every area is unfolded.
   parsed <- whep:::.pop_parse(.popf_folded(), NULL)
-  folded <- whep:::.pop_folded_buckets(whep:::.pop_folded_cells(parsed))
-  testthat::expect_equal(folded$area_code, c(206L, 999L))
-  testthat::expect_equal(folded$n_iso3, c(2L, 5L))
-  testthat::expect_equal(folded$codes[[1]], "SDN + SSD")
-  # An unfolded pin says nothing.
-  unfolded <- whep:::.pop_parse(
-    tibble::tibble(Year = 2015L, area_code = "ESP", pop = 46431.344),
-    NULL
-  )
-  testthat::expect_equal(nrow(whep:::.pop_folded_cells(unfolded)), 0L)
-  testthat::expect_null(whep:::.pop_report_folded(unfolded))
+  testthat::expect_equal(nrow(whep:::.pop_folded_cells(parsed)), 0L)
+  testthat::expect_null(whep:::.pop_report_folded(parsed))
 })
 
 # ---- The areas the denominator never covers --------------------------------
@@ -378,10 +314,7 @@ testthat::test_that("the coverage warning can be switched off", {
   )
 })
 
-testthat::test_that("a bucket with one member in a year is not a fold", {
-  # 206 carries Sudan alone before South Sudan exists, so that row IS a country
-  # and must not be counted as an aggregate. Counting per bucket instead of per
-  # bucket-year would report every pre-2012 Sudan row as folded.
+testthat::test_that("unfolded Sudan and South Sudan report zero folded cells", {
   pre <- tibble::tribble(
     ~Year, ~area_code, ~pop,
     2005L, "SDN",      33.0,
@@ -391,11 +324,7 @@ testthat::test_that("a bucket with one member in a year is not a fold", {
     2015L, "ESP",      46.0
   )
   cells <- whep:::.pop_folded_cells(whep:::.pop_parse(pre, NULL))
-  testthat::expect_setequal(cells$year, 2015L)
-  testthat::expect_setequal(cells$iso3c, c("SDN", "SSD"))
-  # 49,000 of the 171,000 persons in range, not the 82,000 that counting whole
-  # buckets (SDN 2005 + SDN 2015 + SSD 2015) would claim.
-  testthat::expect_equal(sum(cells$population), 49000)
+  testthat::expect_equal(nrow(cells), 0L)
 })
 
 # ---- population_source: the UN WPP fallback (#644) --------------------------
@@ -477,10 +406,7 @@ testthat::test_that("the pin's own Source_pop vocabulary is carried", {
   testthat::expect_equal(esp$source_pop, "Original")
 })
 
-testthat::test_that("a bucket mixing sources reports both, not one", {
-  # area_code is a bucket: several ISO3 codes are summed into one row, and they
-  # need not share a provenance. Reporting only the first would hide that half
-  # the row is interpolated.
+testthat::test_that("unfolded Sudan and South Sudan each keep their own source_pop", {
   raw <- tibble::tribble(
     ~Year, ~area,         ~area_code, ~pop,  ~Source_pop,
     2015L, "Sudan",       "SDN",      38171, "Original",
@@ -492,9 +418,10 @@ testthat::test_that("a bucket mixing sources reports both, not one", {
       data = list(gdp_population = raw)
     )
   )
+  testthat::expect_equal(out$source_pop[out$area_code == 276L], "Original")
   testthat::expect_equal(
-    out$source_pop,
-    "Linear interpolation + Original"
+    out$source_pop[out$area_code == 277L],
+    "Linear interpolation"
   )
 })
 

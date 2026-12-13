@@ -1101,9 +1101,8 @@ build_n_inputs <- function(
         i = "Bridged as {.field iso3c}: {.val {bridged}}. Pass
              {.code as.character(area_code)} instead, the vocabulary the
              manure pipeline itself produces.",
-        i = "An {.field iso3c} resolves to {.field polity_area_code}, a FABIO
-             aggregation bucket, which for 62 of 257 known codes is not the
-             territory's own: {.val SSD} becomes 206, Sudan (former)."
+        i = "An {.field iso3c} resolves to the latest reporting
+             {.field area_code} without year awareness."
       ))
     }
   }

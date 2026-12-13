@@ -61,13 +61,9 @@ is silently empty on both sides.
 \code{area_key} selects which of the two the output carries. It is not a
 fallback: \code{"grid"} is the default, reproduces the parquet's own codes
 bit-for-bit, and warns naming the codes that cannot resolve;
-\code{"polity_area"} resolves each code to its bucket through
-\link{polity_area_crosswalk} and re-sums \code{polity_frac} within
-\verb{(lon, lat, area_code)}, so a cell straddling two areas of the same bucket
-stays one row per bucket and each cell's fractions still sum to 1. It
-respects \code{options(whep.unfold_rest_of_world = TRUE)} (see
-\code{\link[=folded_reporting_areas]{folded_reporting_areas()}}), so the grid and the national tables agree
-about where a Rest-of-World member's rows belong.
+\code{"polity_area"} resolves each code through \link{polity_area_crosswalk} and
+re-sums \code{polity_frac} within \verb{(lon, lat, area_code)}, keeping each cell's
+fractions summing to 1.
 
 Under \code{"polity_area"} the raw reporting code is \strong{carried, not replaced}:
 the output gains \code{grid_area_code} holding the parquet's own code, joined with

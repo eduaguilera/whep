@@ -68,13 +68,9 @@ fraction) times the crop's residue nitrogen content (IPCC 2019 Table
 }
 
 Both country totals are read under raw FAOSTAT \verb{Area Code} values and
-harmonised to the whep polity \code{area_code} through \link{polity_area_crosswalk}
-before they are split to crops, so reporting units that FABIO folds into one
-bucket are summed rather than dropped (Sudan 276 + South Sudan 277 to 206,
-Ethiopia PDR 62 to 238). The fold state is the one the rest of the pipeline
-resolves through, so under the default
-\code{options(whep.unfold_rest_of_world = "all")} the Rest-of-World members keep
-their own code rather than being summed into bucket 999.
+resolved through \link{polity_area_crosswalk} before they are split to crops,
+keeping every reporting area unfolded at native \code{polity_code} resolution
+(Policies 2 & 3).
 FAOSTAT rows that are not territories carry no polity and are
 dropped: 5000 "World", the continent, region, EU-27, OECD and income-group
 rollups, and the "China" aggregate 351, which overlaps 41/96/128/214. This

@@ -30,10 +30,10 @@
 #'   entities, e.g. area 181 is labelled `SRH-1953-1964` (Southern Rhodesia)
 #'   while its LUH2 movement is Zimbabwe's. The label can then overlap a
 #'   sibling area's own published rows.
-#' - `"interval"`: the same entity in two vintages, e.g. area 238 is labelled
-#'   `ETH-1952-1993`, which includes Eritrea, while its movement is
-#'   `ETH-1993-2025`, which does not. The entity name matches and the polygon
-#'   does not, which is the harder class to notice.
+#' - `"interval"`: the same entity in two vintages, e.g. area 4 (Algeria) is
+#'   labelled `DZA-1919-1962`, while its movement is `DZA-1962-2025`. The
+#'   entity name matches and the polygon does not, which is the harder class
+#'   to notice.
 #' - `"unmapped_reference"`: the area resolves to no polity at
 #'   `reference_year` at all, so what the movement describes cannot be named.
 #'
@@ -87,17 +87,15 @@
 #'   describes the same territory its growth proxy does.
 #'
 #' @seealso [polity_coverage_gaps()] for rows attributed to a polity not live
-#'   in their year, [polity_mapping_provenance()] for which authority a row's
-#'   identity rests on, and [polity_bucket_coverage()] for buckets that sum
-#'   more than one territory.
+#'   in their year, and [polity_mapping_provenance()] for which authority a
+#'   row's identity rests on.
 #' @export
 #' @examples
-#' # Area 238 Ethiopia is the documented case: the 1850 row is labelled
-#' # `ETH-1952-1993`, which includes Eritrea, while its LUH2 growth proxy is
-#' # keyed on present-day `ETH`, which does not.
+#' # Area 4 Algeria has historical periods before its present-day interval, so
+#' # a pre-anchor 1850 row resolves differently at the anchor than at 2023.
 #' polity_anchor_drift(
 #'   tibble::tibble(
-#'     area_code = c(238L, 238L, 11L),
+#'     area_code = c(4L, 4L, 11L),
 #'     year = c(1850L, 2000L, 1850L),
 #'     value = 1
 #'   )

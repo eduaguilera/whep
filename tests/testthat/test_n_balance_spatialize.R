@@ -261,14 +261,12 @@ testthat::test_that("build_cell_polity adds cell_area_ha from latitude", {
   path
 }
 
-testthat::test_that("build_cell_polity warns on off-bucket grid codes", {
+testthat::test_that("build_cell_polity keeps unfolded grid codes silent", {
   path <- .nbs_write_grid(.nbs_off_bucket_grid())
 
-  testthat::expect_warning(
-    result <- whep::build_cell_polity(polity_fraction_path = path),
-    "cannot join"
+  result <- testthat::expect_no_warning(
+    whep::build_cell_polity(polity_fraction_path = path)
   )
-  # The default reproduces the parquet's own codes bit-for-bit.
   testthat::expect_equal(result$area_code, c(212L, 299L, 68L, 276L, 277L))
 })
 
@@ -282,12 +280,7 @@ testthat::test_that("build_cell_polity keeps on-bucket grids silent", {
   )
 })
 
-testthat::test_that("area_key = polity_area re-keys the grid on buckets", {
-  # Scoped to the explicit fold. WHEP now models the reporting members of
-  # bucket 999 in their own right (#459), so there is no Rest-of-World fold
-  # by default; what this pins is the fold behaviour itself, which still has
-  # to work for anyone reproducing a published-before number.
-  withr::local_options(whep.unfold_rest_of_world = "none")
+testthat::test_that("area_key = polity_area preserves unfolded areas", {
   path <- .nbs_write_grid(.nbs_off_bucket_grid())
 
   result <- whep::build_cell_polity(
@@ -295,17 +288,15 @@ testthat::test_that("area_key = polity_area re-keys the grid on buckets", {
     area_key = "polity_area"
   )
 
-  # 212 and 299 resolve to Rest of World, 276 and 277 both to Sudan (former).
   pointblank::expect_col_vals_in_set(
     result,
     columns = "area_code",
-    set = c(68L, 206L, 999L)
+    set = c(68L, 212L, 276L, 277L, 299L)
   )
-  # The Sudan cell held two areas of one bucket: they collapse to one row.
   sudan <- dplyr::filter(result, lon == 1.25)
-  testthat::expect_equal(nrow(sudan), 1L)
-  testthat::expect_equal(sudan$area_code, 206L)
-  testthat::expect_equal(sudan$polity_frac, 1)
+  testthat::expect_equal(nrow(sudan), 2L)
+  testthat::expect_setequal(sudan$area_code, c(276L, 277L))
+  testthat::expect_equal(sum(sudan$polity_frac), 1)
 })
 
 testthat::test_that("area_key = polity_area conserves each cell's fractions", {
@@ -414,11 +405,9 @@ testthat::test_that("a current-vocabulary grid passes the vintage check", {
     30.25, 12.25,      114L,          0.3
   ))
 
-  # 276 is a reporting code and not a bucket, so the pre-existing off-bucket
-  # warning still fires; what this pins is that the vintage check does not.
-  testthat::expect_warning(
-    result <- whep::build_cell_polity(polity_fraction_path = path),
-    "cannot join"
+  # Every code in the current-vocabulary grid is unfolded and on-bucket.
+  result <- testthat::expect_no_warning(
+    whep::build_cell_polity(polity_fraction_path = path)
   )
 
   testthat::expect_equal(sort(unique(result$area_code)), c(114L, 238L, 276L))
@@ -1298,11 +1287,11 @@ testthat::test_that("dropped fertiliser is returned, per year and code", {
   )
   removed <- out$removed
 
-  testthat::expect_equal(removed$year, c(1990L, 2015L))
-  testthat::expect_equal(removed$area_code, c(228L, 206L))
-  testthat::expect_equal(removed$synthetic_n_t, c(800, 100))
-  testthat::expect_equal(removed$global_synthetic_n_t, c(1000, 1000))
-  testthat::expect_equal(removed$share_of_global, c(0.8, 0.1))
+  testthat::expect_equal(removed$year, c(1990L, 2015L, 2015L))
+  testthat::expect_equal(removed$area_code, c(228L, 276L, 277L))
+  testthat::expect_equal(removed$synthetic_n_t, c(800, 90, 10))
+  testthat::expect_equal(removed$global_synthetic_n_t, c(1000, 1000, 1000))
+  testthat::expect_equal(removed$share_of_global, c(0.8, 0.09, 0.01))
   testthat::expect_true(all(removed$method_unsupported_fertilizer == "drop"))
 
   # Every raw row of a dropped polity goes, including the phosphate row and

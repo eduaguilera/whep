@@ -300,8 +300,7 @@
 #'
 #'   `"member_sum"` grows it on the summed population and agricultural land
 #'   of those members, the territory its rows describe, and grows its residue
-#'   along the summed crops of those members (see `residue_backcast`). This
-#'   holds whatever `options(whep.unfold_rest_of_world)` is set to. `"none"`
+#'   along the summed crops of those members (see `residue_backcast`). `"none"`
 #'   gives it no proxy, so its series starts in 1961.
 #'
 #'   **The default moves published values**, for area 999 before 1961 only.
@@ -532,28 +531,6 @@
 #'   their residue keeps the population and land fill, like their crops.
 #'   World `stock_variation` over all items moves from -3,057 / -3,222 Mt to
 #'   -751 / -723 Mt. No 1961-or-later value and no other item moves.
-#' @param bucket_coverage How to handle a balance source reporting only some
-#'   active members of a bucket: `"complete_sources"` (default) excludes that
-#'   source's bucket-year before selection. The existing interpolation of the
-#'   bucket's complete-territory destiny shares, then world-share estimation,
-#'   supplies the balance. `"world_shares"` also excludes partial sources but
-#'   explicitly uses the same-year/item world destiny shares for the affected
-#'   bucket-years instead of their temporal anchors. Affected bucket-years
-#'   are excluded from the donors; this method aborts when no positive
-#'   same-year/item donor profile exists. Both methods retain the structural
-#'   feed allocation for processing residues. The default is provisional:
-#'   FAO (2017), *Guidelines for the Compilation of Food Balance Sheets*
-#'   (140-page UNSIAP edition), sections 3.4.2.1-2, pp. 53-54,
-#'   supports imputation and source flags but does not prescribe this bucket
-#'   policy. Both methods retain production and the published geography.
-#'   `method_cbs_coverage` records the policy on affected bucket-years;
-#'   `"reported_members"` means no partial source was detected. The
-#'   `cbs_coverage_log` attribute records each partial source and member sets.
-#'   `"not_checked"` marks inputs without member metadata, including
-#'   `.fixed_data`. This is a bucket-year coverage check, not an item-level
-#'   completeness guarantee. The world-share estimate clears non-production
-#'   FAOSTAT flags on affected bucket-years: a source status is not an
-#'   observation status for the estimated bucket.
 #' @param method_cbs_account How the published balance books FAOSTAT's
 #'   stock change, losses, residuals and tourist consumption. The
 #'   calibration never sees the last three; they are parked before source
@@ -621,7 +598,6 @@ cbs_options <- function(
   tobacco_leaf_use = .tobacco_leaf_use_choices(),
   fbs_trade_basis = .fbs_trade_basis_choices(),
   residue_backcast = .cbs_residue_backcast_choices(),
-  bucket_coverage = .cbs_coverage_choices(),
   method_cbs_account = c("source", "balance_residual")
 ) {
   structure(
@@ -641,7 +617,6 @@ cbs_options <- function(
       tobacco_leaf_use = rlang::arg_match(tobacco_leaf_use),
       fbs_trade_basis = rlang::arg_match(fbs_trade_basis),
       residue_backcast = rlang::arg_match(residue_backcast),
-      bucket_coverage = rlang::arg_match(bucket_coverage),
       method_cbs_account = rlang::arg_match(method_cbs_account)
     ),
     class = "whep_cbs_options"
@@ -768,7 +743,6 @@ build_commodity_balances <- function(
     ))
   }
   scale_log <- NULL
-  coverage_log <- NULL
   residue_kgdm <- attr(.fixed_data, "residue_feed_kgdm")
   # Supplied balances carry their ledger as an attribute; without one, their
   # own account rows are the observations.
@@ -791,10 +765,8 @@ build_commodity_balances <- function(
       silk_duplicate_use = options$silk_duplicate_use,
       tobacco_leaf_use = options$tobacco_leaf_use,
       fbs_trade_basis = options$fbs_trade_basis,
-      residue_backcast = options$residue_backcast,
-      bucket_coverage = options$bucket_coverage
+      residue_backcast = options$residue_backcast
     )
-    coverage_log <- attr(raw, ".cbs_coverage_log")
     scale_log <- attr(raw, ".hist_trade_scale_log")
     residue_kgdm <- attr(raw, "residue_feed_kgdm")
     source_accounts <- attr(raw, "source_accounts")
@@ -839,7 +811,6 @@ build_commodity_balances <- function(
     source_accounts,
     options$method_cbs_account
   )
-  long <- .cbs_stamp_coverage(long, coverage_log)
   attr(long, "hist_trade_scale_log") <- scale_log
   # Keep the exact crop mix behind the feed rows, including the backcast
   # method selected above, for the downstream feed allocator (whep#1556).
@@ -914,8 +885,7 @@ build_commodity_balances <- function(
   silk_duplicate_use = .silk_duplicate_use_choices(),
   tobacco_leaf_use = .tobacco_leaf_use_choices(),
   fbs_trade_basis = .fbs_trade_basis_choices(),
-  residue_backcast = .cbs_residue_backcast_choices(),
-  bucket_coverage = .cbs_coverage_choices()
+  residue_backcast = .cbs_residue_backcast_choices()
 ) {
   output_years <- start_year:end_year
 
@@ -945,8 +915,7 @@ build_commodity_balances <- function(
 
   # 2. Build first raw CBS (combine sources, select best)
   cli::cli_progress_step("Combining CBS sources")
-  cbs_raw0 <- .cbs_combine_sources(inputs, bucket_coverage)
-  coverage_log <- attr(cbs_raw0, "coverage_log")
+  cbs_raw0 <- .cbs_combine_sources(inputs)
   source_accounts <- data.table::copy(attr(cbs_raw0, "source_accounts"))
   palm_support <- attr(cbs_raw0, "palm_kernel_support")
   historical_rows <- .prepare_historical_cbs(
@@ -982,7 +951,6 @@ build_commodity_balances <- function(
 
   # Trim to requested years and attach context for downstream
   cbs_raw <- .filter_years(cbs_raw, output_years)
-  attr(cbs_raw, ".cbs_coverage_log") <- coverage_log
   attr(cbs_raw, "source_accounts") <- source_accounts
   attr(cbs_raw, "input_accounts") <- dplyr::bind_rows(
     lapply(inputs, attr, which = "source_accounts")
@@ -1064,7 +1032,6 @@ build_commodity_balances <- function(
 ) {
   years <- attr(df, ".years") %||% 1850:2023
   fao_trade_cbs <- attr(df, ".fao_trade")
-  coverage_log <- attr(df, ".cbs_coverage_log")
   cbs_raw <- df
 
   # Strip attributes to avoid carrying large objects downstream
@@ -1126,7 +1093,7 @@ build_commodity_balances <- function(
 
   # 8. Fill destiny gaps
   cli::cli_progress_step("Filling destiny gaps")
-  cbs_raw5 <- .cbs_fill_destinies(cbs_raw4, coverage_log)
+  cbs_raw5 <- .cbs_fill_destinies(cbs_raw4)
 
   # 9. Second round of processed products
   cli::cli_progress_step("Second round of processed products")

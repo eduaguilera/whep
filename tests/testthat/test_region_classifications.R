@@ -246,7 +246,7 @@ test_that("Bhutan and Comoros are modelled individually in regions_full", {
   )
 })
 
-test_that("genuinely folded areas keep their rest-of-region bucket in regions_full", {
+test_that("FABIO ROW areas keep fabio_code 999 and unfolded polity_area_code", {
   folded <- c(5L, 6L, 190L, 258L)
   rows <- whep::regions_full[whep::regions_full$code %in% folded, ]
   rows <- rows[order(rows$code), ]
@@ -257,7 +257,7 @@ test_that("genuinely folded areas keep their rest-of-region bucket in regions_fu
     c("ROCE", "REUR", "RNAM", "RLAM")
   )
   testthat::expect_equal(rows$fabio_code, rep(999, 4))
-  testthat::expect_equal(rows$polity_area_code, rep(999L, 4))
+  testthat::expect_equal(rows$polity_area_code, folded)
   testthat::expect_false(any(rows$cbs))
 })
 

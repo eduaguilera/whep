@@ -1241,13 +1241,15 @@ testthat::test_that("the example fixture carries the output contract", {
   testthat::expect_equal(got$target_share, ranked$target_share)
 })
 
-testthat::test_that("codes folded into a reporting bucket use the bucket", {
-  # From 2012 Sudan (276) and South Sudan (277) report folded into area 206;
-  # in 2010 area 206 is the pre-2011 Sudan both descend from.
+testthat::test_that("unfolded Sudan codes map to predecessor pre-2011 and direct post-2011", {
+  # With buckets unfolded (#680), in 2010 area 206 is the pre-2011 Sudan that
+  # both 276 and 277 descend from; in 2020 each reports directly under its own
+  # area_code (276 and 277).
   grazers <- tibble::tribble(
     ~year, ~area_code, ~item_prod_code, ~unit, ~value,
     2010L, 206L,       961L,            "LU",  10,
-    2020L, 206L,       961L,            "LU",  10
+    2020L, 276L,       961L,            "LU",  7,
+    2020L, 277L,       961L,            "LU",  3
   )
   map <- whep:::.gic_reporting_map(
     c(276L, 277L),
@@ -1257,10 +1259,13 @@ testthat::test_that("codes folded into a reporting bucket use the bucket", {
     dplyr::arrange(.data$year, .data$area_code)
   testthat::expect_equal(
     map$method_polity_lineage,
-    c("predecessor", "predecessor", "bucket_fold", "bucket_fold")
+    c("predecessor", "predecessor", "anchor", "anchor")
   )
   testthat::expect_equal(map$polity_code[1:2], rep("SUD-1956-2011", 2))
-  testthat::expect_true(all(startsWith(map$polity_code[3:4], "F206-")))
+  testthat::expect_equal(
+    map$polity_code[3:4],
+    c("SDN-2011-2025", "SSD-2011-2025")
+  )
 })
 
 testthat::test_that("equidistant donors in a grid row tie to the smaller id", {

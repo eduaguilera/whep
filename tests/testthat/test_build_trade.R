@@ -268,9 +268,7 @@ testthat::test_that("short element names Import/Export are standardised", {
   testthat::expect_setequal(result$element, c("import", "export"))
 })
 
-testthat::test_that("polity-level aggregation sums sub-national codes", {
-  # FAO codes 238 (Ethiopia) and 62 (Ethiopia PDR) both map to
-  # polity ETH with area_code 238
+testthat::test_that("unfolded areas keep distinct reporting codes in trade", {
   raw <- data.table::data.table(
     `Reporter Country Code` = c(238L, 62L),
     `Partner Country Code` = c(9L, 9L),
@@ -283,17 +281,15 @@ testthat::test_that("polity-level aggregation sums sub-national codes", {
 
   result <- build_detailed_trade(raw_trade = raw)
 
-  testthat::expect_equal(nrow(result), 1)
-  testthat::expect_equal(result$area_code, 238)
-  testthat::expect_equal(result$value, 150)
+  testthat::expect_equal(nrow(result), 2L)
+  testthat::expect_setequal(result$area_code, c(62L, 238L))
+  testthat::expect_equal(sum(result$value), 150)
 })
 
 testthat::test_that("polity self-trade is removed after aggregation", {
-  # FAO codes 238 and 62 both map to polity ETH (area_code 238).
-  # A trade flow from 238 -> 62 becomes 238 -> 238 at polity level.
   raw <- data.table::data.table(
     `Reporter Country Code` = c(238L),
-    `Partner Country Code` = c(62L),
+    `Partner Country Code` = c(238L),
     `Item Code` = c(15L),
     Element = c("Import Quantity"),
     Year = c(2020L),
@@ -306,16 +302,7 @@ testthat::test_that("polity self-trade is removed after aggregation", {
   testthat::expect_equal(nrow(result), 0)
 })
 
-testthat::test_that("intra-aggregate distinct-origin trade survives collapse", {
-  # Scoped to the explicit fold. WHEP now models the reporting members of
-  # bucket 999 in their own right (#459), so there is no Rest-of-World fold
-  # by default; what this pins is the fold behaviour itself, which still has
-  # to work for anyone reproducing a published-before number.
-  withr::local_options(whep.unfold_rest_of_world = "none")
-  # American Samoa (5) and Andorra (6) both collapse to the Rest of World
-  # aggregate polity (999). A real flow 5 -> 6 becomes 999 -> 999, which the
-  # naive polity-level self-trade filter would delete. It must survive: these
-  # are two different countries, not genuine self-trade (deepens #152).
+testthat::test_that("former RoW member bilateral trade stays on own codes", {
   raw <- data.table::data.table(
     `Reporter Country Code` = c(5L),
     `Partner Country Code` = c(6L),
@@ -328,9 +315,9 @@ testthat::test_that("intra-aggregate distinct-origin trade survives collapse", {
 
   result <- build_detailed_trade(raw_trade = raw)
 
-  testthat::expect_equal(nrow(result), 1)
-  testthat::expect_equal(result$area_code, 999)
-  testthat::expect_equal(result$area_code_partner, 999)
+  testthat::expect_equal(nrow(result), 1L)
+  testthat::expect_equal(result$area_code, 5L)
+  testthat::expect_equal(result$area_code_partner, 6L)
   testthat::expect_equal(result$value, 100)
 })
 

@@ -15,7 +15,7 @@ test_that("FAO source account components retain units and observation flags", {
     .read_input = function(...) data.table::as.data.table(raw),
     .package = "whep"
   )
-  actual <- whep:::.extract_fao("faostat-fbs-new", keep_members = TRUE)
+  actual <- whep:::.extract_fao("faostat-fbs-new")
   expect_setequal(
     actual$element,
     c("stock_variation", "losses", "residuals", "tourist_consumption")
@@ -125,7 +125,7 @@ test_that("old FAO withdrawal-positive stocks normalize without losing raw sign"
     .read_input = function(...) data.table::as.data.table(raw),
     .package = "whep"
   )
-  actual <- whep:::.extract_fao("faostat-fbs-old", keep_members = TRUE)
+  actual <- whep:::.extract_fao("faostat-fbs-old")
   expect_equal(actual$value, 1157000)
   expect_equal(attr(actual, "source_accounts")$source_value, -1157)
 })
@@ -149,7 +149,7 @@ test_that("public account policies do not mutate supplied data or its ledger", {
     .read_input = function(...) data.table::as.data.table(raw),
     .package = "whep"
   )
-  observations <- whep:::.extract_fao("faostat-fbs-new", keep_members = TRUE) |>
+  observations <- whep:::.extract_fao("faostat-fbs-new") |>
     tibble::as_tibble() |>
     dplyr::mutate(source = "FAOSTAT_FBS_New")
   model <- whep:::.cbs_impute_trade(observations)
@@ -257,7 +257,7 @@ test_that("the published balance keeps the supplied stock and the residual", {
     .read_input = function(...) data.table::as.data.table(raw),
     .package = "whep"
   )
-  observations <- whep:::.extract_fao("faostat-fbs-new", keep_members = TRUE) |>
+  observations <- whep:::.extract_fao("faostat-fbs-new") |>
     tibble::as_tibble() |>
     dplyr::mutate(source = "FAOSTAT_FBS_New")
   model <- whep:::.cbs_impute_trade(observations)

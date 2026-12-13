@@ -427,29 +427,6 @@ test_that(".read_land_areas_wide gives Rest of World its members' land", {
   expect_equal(result$agriland[result$area_code == 212L], 2)
 })
 
-test_that(".read_land_areas_wide sums members into 999 under the fold too", {
-  # Under the explicit fold the members' own rows are held back, because they
-  # report through the bucket; the bucket's proxy is the same member sum, so it
-  # is counted once and only on 999.
-  withr::local_options(whep.unfold_rest_of_world = "none")
-  local_mocked_bindings(
-    .read_land_areas = function(years = NULL) {
-      tibble::tibble(
-        year = rep(1950L, 3),
-        iso3c = c("ESP", "GNQ", "SYR"),
-        area = c("Spain", "Equatorial Guinea", "Syrian Arab Republic"),
-        Land_Use = "c3ann",
-        Area_Mha = c(10, 1, 2)
-      )
-    }
-  )
-
-  result <- suppressWarnings(whep:::.read_land_areas_wide(years = 1950L))
-
-  expect_equal(sort(result$area_code), c(203L, 999L))
-  expect_equal(result$agriland[result$area_code == 999L], 3)
-})
-
 test_that(".fix_palm_kernels tolerates single-year inputs without old palm-kernel anchors", {
   empty_fbs <- tibble::tibble(
     year = integer(),
@@ -3167,18 +3144,10 @@ test_that(".resolve_hist_trade_polities keys on the reported year, not today", {
 })
 
 test_that(".resolve_hist_trade_polities drops pre-range aggregate rows", {
-  # Scoped to the explicit fold. WHEP now models the reporting members of
-  # bucket 999 in their own right (#459), so there is no Rest-of-World fold
-  # by default; what this pins is the fold behaviour itself, which still has
-  # to work for anyone reproducing a published-before number.
-  withr::local_options(whep.unfold_rest_of_world = "none")
-  # Guadeloupe and Martinique are folded into the ROW bucket, whose only polity
-  # ROW-1850-2025 is of type "aggregate". .add_polity_columns_dt refuses to
-  # extend aggregate reporting areas outside their range, so an 1830 figure has
-  # no polity and must be dropped rather than back-filled into ROW. That is the
-  # 64 rows / 1,722,000 t the year-aware lookup removes from the feed.
+  # ROW-1850-2025 (area 999) is an aggregate polity starting in 1850:
+  # .add_polity_columns_dt refuses to extend aggregates outside their range.
   resolved <- whep:::.resolve_hist_trade_polities(data.table::data.table(
-    iso3c = c("GLP", "GLP"),
+    iso3c = c("ROW", "ROW"),
     year = c(1830L, 1900L),
     value = 1
   ))
@@ -3242,23 +3211,14 @@ test_that(".resolve_hist_trade_polities leaves unknown iso3 labels unresolved", 
   expect_false(is.na(resolved$polity_code[2]))
 })
 
-test_that("an ISO3 naming two areas resolves to the canonical one", {
-  # Issue whep#719, the same defect as whep#586 and whep#718. The ISO3 bridge
-  # used to be built here by taking the first row of each ISO3, and the area
-  # lookup orders by `area_code`, so `ETH` entered as the LOWEST code: 62, the
-  # "Ethiopia PDR" entity dissolved in 1993, rather than 238, plain
-  # "Ethiopia". Two things followed. The label came out "Ethiopia PDR" on an
-  # `area_code` whose own name is "Ethiopia", in every year including 2015;
-  # and because the polity resolution is year-aware on the code it is handed,
-  # a 2015 row resolved to `ETH-1952-1993` -- a polity that had ended 22
-  # years earlier.
+test_that("an ISO3 naming two areas resolves year-aware across Ethiopia's split", {
   resolved <- whep:::.resolve_hist_trade_polities(data.table::data.table(
     iso3c = c("ETH", "ETH"),
     year = c(1980L, 2015L),
     value = 1
   ))
 
-  expect_equal(resolved$area_code, c(238L, 238L))
+  expect_equal(resolved$area_code, c(62L, 238L))
   expect_equal(resolved$polity_code, c("ETH-1952-1993", "ETH-1993-2025"))
   expect_false(any(resolved$area == "Ethiopia PDR"))
 })
@@ -6381,7 +6341,7 @@ test_that("the seed back-cast names its method and its blocked rows", {
 test_that("cbs_options returns a validated options object and rejects raw lists", {
   opts <- whep::cbs_options()
   expect_s3_class(opts, "whep_cbs_options")
-  expect_length(opts, 17L)
+  expect_length(opts, 16L)
   expect_equal(opts$trade_recovery, "byproduct_residual")
   expect_equal(opts$method_cbs_account, "source")
 

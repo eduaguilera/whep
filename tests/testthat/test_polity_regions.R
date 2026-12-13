@@ -84,7 +84,6 @@ testthat::test_that("polity_regions matches regions_full on all non-ROW polities
         c(
           "BLX-1850-1999",
           "F51-1947-1993",
-          "F206-2011-2025",
           "F228-1945-1991",
           "F237-1954-1975",
           "F248-1947-1991",
@@ -92,7 +91,7 @@ testthat::test_that("polity_regions matches regions_full on all non-ROW polities
           "SCG-1992-2006"
         )
     )
-  testthat::expect_identical(nrow(feds), 8L)
+  testthat::expect_identical(nrow(feds), 7L)
   testthat::expect_false(anyNA(feds$region))
   testthat::expect_false(anyNA(feds$region_krausmann))
   testthat::expect_false(anyNA(feds$region_hanpp))

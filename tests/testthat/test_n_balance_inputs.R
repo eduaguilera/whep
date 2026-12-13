@@ -1365,39 +1365,32 @@ testthat::test_that("all-zero Coello rates fall back to conserving area shares",
   testthat::expect_false(anyNA(res$n_input_t))
 })
 
-testthat::test_that("build_n_inputs re-keys FAOSTAT synthetic N to polities", {
-  # Regression for issue 464. The country_totals built inside
-  # .n_inputs_synthetic must speak the same vocabulary as crop_shares, which
-  # descends from get_primary_production and is keyed on
-  # polity_area_code. FAOSTAT reports Sudan as 276 and South Sudan as 277 after
-  # the 2011 split, both bucketed to 206; the World rollup 5000 has no polity at
-  # all. Before the crosswalk was applied, none of the three joined and this
-  # build emitted zero synthetic N for Sudan. A fixture is used because whep
-  # ships no fertiliser table -- faostat-fertilizer-nutrients is a remote pin.
+testthat::test_that("build_n_inputs keeps unfolded Sudan/South Sudan synthetic N", {
   res <- whep::build_n_inputs(
     resolution = "polity",
     data = list(
       primary_prod = tibble::tribble(
         ~year, ~area_code, ~item_cbs_code, ~unit, ~value,
-        2015L, 206L, 2511L, "ha", 100,
-        2015L, 206L, 2514L, "ha", 100
+        2015L, 276L,       2511L,          "ha",  100,
+        2015L, 276L,       2514L,          "ha",  100,
+        2015L, 277L,       2511L,          "ha",  100
       ),
       fertilizer = tibble::tribble(
-        ~Element, ~Item, ~Year, ~`Area Code`, ~Value,
-        "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 276L, 700,
-        "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 277L, 300,
-        "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 5000L, 1e6
+        ~Element,           ~Item,                         ~Year, ~`Area Code`, ~Value,
+        "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 276L,         700,
+        "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 277L,         300,
+        "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 5000L,        1e6
       ),
       synthetic_method = "area_share"
     )
   ) |>
     dplyr::filter(.data$fert_type == "synthetic")
 
-  testthat::expect_setequal(res$area_code, 206L)
-  # 700 + 300 summed under the shared bucket, split equally by equal area; the
-  # World rollup contributes nothing.
+  testthat::expect_setequal(res$area_code, c(276L, 277L))
+  # World rollup 5000 contributes nothing; 276 and 277 keep their own totals.
   testthat::expect_equal(sum(res$n_input_t), 1000)
-  testthat::expect_equal(res$n_input_t, c(500, 500))
+  testthat::expect_equal(sum(res$n_input_t[res$area_code == 276L]), 700)
+  testthat::expect_equal(sum(res$n_input_t[res$area_code == 277L]), 300)
 })
 
 testthat::test_that("a duplicate-ISO3 territory no longer shifts later ones", {
@@ -1416,7 +1409,7 @@ testthat::test_that("a duplicate-ISO3 territory no longer shifts later ones", {
     territory_codes(c("ESP", "ETH", "DEU")),
     c(203L, 238L, 79L)
   )
-  testthat::expect_equal(territory_codes(c("SDN", "DEU")), c(206L, 79L))
+  testthat::expect_equal(territory_codes(c("SDN", "DEU")), c(276L, 79L))
   # Stringified area codes still pass straight through, mixed with ISO3.
   testthat::expect_equal(territory_codes(c("203", "ETH")), c(203L, 238L))
 })
@@ -1447,7 +1440,7 @@ testthat::test_that("the ISO3 territory bridge warns and area codes do not", {
   # SDN-2011-2025, 277 is SSD-2011-2025).
   testthat::expect_equal(
     suppressWarnings(whep:::.manure_territory_to_area_code("SSD")),
-    206L
+    277L
   )
   testthat::expect_equal(whep:::.manure_territory_to_area_code("277"), 277L)
   # The pipeline's own vocabulary stays silent: no warning for anyone who

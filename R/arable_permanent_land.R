@@ -61,10 +61,8 @@
 #'   remote data. Defaults to `FALSE`.
 #'
 #' @return A tibble with one row per `(area_code, year)`:
-#' - `area_code`: integer FAOSTAT area code, harmonised onto the
-#'   `polity_area_code` bucket the rest of the pipeline aggregates on, at the
-#'   fold state `options(whep.unfold_rest_of_world)` selects (the FAOSTAT
-#'   "China" aggregate 351 is dropped). See [polity_area_crosswalk].
+#' - `area_code`: integer FAOSTAT area code, resolved through
+#'   [polity_area_crosswalk] (the FAOSTAT "China" aggregate 351 is dropped).
 #' - `year`: integer.
 #' - `arable_ha`, `permanent_ha`, `cropland_ha`: physical land area in hectares.
 #' - `source`: provenance, `"fao"` (>= 1961) or `"luh2"` (pre-1961 backcast).

@@ -600,10 +600,9 @@ testthat::test_that("faostat_fbs population agrees with read_fbs_population", {
   testthat::expect_equal(joined$population, joined$population_ref)
 })
 
-testthat::test_that("faostat_fbs population-weights a shared bucket", {
-  # 276 Sudan and 277 South Sudan both land on bucket 206 in 2015. The
-  # per-capita values are hypothetical; what is asserted is that the bucket
-  # gets the population-weighted mean, not the sum of two per-capita figures.
+testthat::test_that("faostat_fbs keeps unfolded Sudan and South Sudan separate", {
+  # With buckets unfolded (#680), 276 Sudan and 277 South Sudan stay separate
+  # reporting areas in 2015 instead of folding into 206.
   shared <- tibble::tribble(
     ~`Area Code`, ~`Item Code`, ~`Element Code`, ~Year, ~Value,
     276L,         2501L,        511L,            2015L, 30000,
@@ -613,11 +612,12 @@ testthat::test_that("faostat_fbs population-weights a shared bucket", {
     277L,         2901L,        664L,            2015L, 2000,
     277L,         2901L,        674L,            2015L, 50
   )
-  out <- dplyr::filter(.fbs413_build(new = shared), year == 2015L)
-  testthat::expect_equal(out$area_code, 206L)
-  testthat::expect_equal(out$population, 40000 * 1000)
-  testthat::expect_equal(out$protein_g_cap_day, (70 * 3 + 50) / 4)
-  testthat::expect_equal(out$energy_kcal_cap_day, (2400 * 3 + 2000) / 4)
+  out <- dplyr::filter(.fbs413_build(new = shared), year == 2015L) |>
+    dplyr::arrange(.data$area_code)
+  testthat::expect_equal(out$area_code, c(276L, 277L))
+  testthat::expect_equal(out$population, c(30000, 10000) * 1000)
+  testthat::expect_equal(out$protein_g_cap_day, c(70, 50))
+  testthat::expect_equal(out$energy_kcal_cap_day, c(2400, 2000))
 })
 
 testthat::test_that("faostat_fbs aborts on a pin with no Grand Total protein", {

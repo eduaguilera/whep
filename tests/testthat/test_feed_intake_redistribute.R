@@ -1465,32 +1465,15 @@ test_that("reshape reports grass-deficit substitute as residues, not grass", {
   expect_equal(out$intake, 90 / 0.9, tolerance = 1e-6)
 })
 
-test_that(".cells_to_polity_area re-keys cells to the demand's polity_area_code", {
-  # Sudan (276) and South Sudan (277) both collapse to polity_area_code 206
-  # (FABIO's combined Sudan), which is what the demand carries, while
-  # country_grid uses 276/277. Re-keying lets those cells match the demand
-  # instead of being dropped. Codes whose polity_area_code equals their
-  # area_code (e.g. USA 231) are unchanged.
+test_that(".cells_to_polity_area keeps unfolded Sudan, South Sudan, and USA", {
   cells <- tibble::tribble(
-    ~area_code,
-    ~lon,
-    ~lat,
-    ~heads,
-    276L,
-    30,
-    12,
-    100,
-    277L,
-    31,
-    6,
-    50,
-    231L,
-    -100,
-    40,
-    70
+    ~area_code, ~lon, ~lat, ~heads,
+    276L,       30,   12,   100,
+    277L,       31,   6,    50,
+    231L,       -100, 40,   70
   )
   out <- whep:::.cells_to_polity_area(cells)
-  expect_equal(out$area_code, c(206L, 206L, 231L))
+  expect_equal(out$area_code, c(276L, 277L, 231L))
   expect_equal(out$heads, c(100, 50, 70))
 })
 
@@ -1512,15 +1495,6 @@ test_that(".cells_to_polity_area leaves promoted RoW members on their own code",
   expect_equal(out$area_code, expected$area_code_expected)
   expect_false(999L %in% out$area_code)
   expect_equal(nrow(out), nrow(expected))
-})
-
-test_that(".cells_to_polity_area still folds when the fold is asked for", {
-  withr::local_options(whep.unfold_rest_of_world = "none")
-  cells <- tibble::tibble(area_code = c(212L, 85L), lon = 0, lat = 0, heads = 1)
-
-  out <- suppressWarnings(whep:::.cells_to_polity_area(cells))
-
-  expect_equal(out$area_code, c(999L, 999L))
 })
 
 test_that(".grass_to_cells maps grass to per-cell local grass_availability", {

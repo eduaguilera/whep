@@ -72,32 +72,25 @@ testthat::test_that("faostat_pasture drops aggregates via the polity crosswalk",
   testthat::expect_true(all(c(68L, 51L) %in% result$area_code))
 })
 
-testthat::test_that("faostat_pasture collapses ROW territories to a polity key", {
-  # Scoped to the explicit fold. WHEP now models the reporting members of
-  # bucket 999 in their own right (#459), so there is no Rest-of-World fold
-  # by default; what this pins is the fold behaviour itself, which still has
-  # to work for anyone reproducing a published-before number.
-  withr::local_options(whep.unfold_rest_of_world = "none")
-  # Small territories FABIO buckets into Rest of World (e.g. American Samoa 5,
-  # Andorra 6) carry an iso3c, so the old filter kept them under their raw
-  # FAOSTAT codes -- a different key basis than the LUH2 source. The crosswalk
-  # collapses them into the ROW polity_area_code (999), preserving their area but
-  # aligning both sources on polity_area_code.
+testthat::test_that("faostat_pasture keeps small territories under own codes", {
+  # Small territories that FABIO buckets into Rest of World (e.g. American
+  # Samoa 5, Andorra 6) stay under their own reporting codes in WHEP (#680).
   landuse <- tibble::tribble(
     ~`Area Code`, ~`Item Code`, ~Element, ~Year, ~Value,
-    5, 6655, "Area", 2000, 3, # American Samoa, bucketed into ROW
-    6, 6655, "Area", 2000, 7 # Andorra, also bucketed into ROW
+    5, 6655, "Area", 2000, 3, # American Samoa
+    6, 6655, "Area", 2000, 7 # Andorra
   )
 
   result <- whep::build_grassland_land_extension(
     source = "faostat_pasture",
     data = list(landuse = landuse)
-  )
+  ) |>
+    dplyr::arrange(.data$area_code)
 
-  testthat::expect_equal(result$area_code, 999L)
-  # ROW carries both territories: (3 + 7) thousand ha = 10000 ha.
-  testthat::expect_equal(result$impact_u, 1e4)
-  testthat::expect_false(any(c(5L, 6L) %in% result$area_code))
+  testthat::expect_equal(result$area_code, c(5L, 6L))
+  # Each territory keeps its own area: 3 and 7 thousand ha = 3000 and 7000 ha.
+  testthat::expect_equal(result$impact_u, c(3e3, 7e3))
+  testthat::expect_false(999L %in% result$area_code)
 })
 
 testthat::test_that("active_grazing caps area at grazing intake over yield", {

@@ -9,7 +9,6 @@
 # It reads pins and takes several minutes. Run it manually:
 #   Rscript --vanilla inst/scripts/row_feed_region_weights.R
 
-options(whep.unfold_rest_of_world = TRUE, whep.warn_polity_folds = FALSE)
 devtools::load_all(quiet = TRUE)
 
 # Unfolding promotes each Rest-of-World member to its own polity_area_code, so

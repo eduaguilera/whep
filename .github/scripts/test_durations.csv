@@ -15,7 +15,6 @@ carbon_balance,18
 gridded_livestock_emissions,17.2
 exported_polity_columns,15.2
 grafs_plot_df,14
-polity_folds,13.7
 utils,13.5
 typologies_uaa_sensitivity,12.3
 admin_shares_gate,12.1
@@ -154,7 +153,6 @@ fishstat_candidate,1.1
 polity_regions,1.1
 prepare_livestock_emissions,1.1
 build_footprint,1
-cbs_coverage,1
 grassland_land_extension,1
 livestock_bridge,1
 livestock_enteric,1
@@ -299,3 +297,5 @@ select_best_source_aggregates,0
 sources,0
 typologies_spain,0
 zzz,0
+fabio_projection,1.0
+polity_windows,1.0
