@@ -290,7 +290,7 @@
 }
 
 # The production-item grain the regime layer is keyed on.
-.nb_regime_item_key <- function(geo_key = "area_code") {
+.nb_regime_item_key <- function(geo_key = "polity_code") {
   c("lon", "lat", geo_key, "item_prod_code", "year")
 }
 
@@ -307,7 +307,15 @@
       sort(unique(npp$year)),
       data$country_grid %||% .sci_read_country_grid()
     )
-  item_key <- .nb_regime_item_key(.spatial_geo_key(npp))
+  geo_key <- .spatial_geo_key(npp)
+  if (
+    identical(geo_key, "polity_code") &&
+      !rlang::has_name(areas, "polity_code") &&
+      rlang::has_name(areas, "area_code")
+  ) {
+    areas <- .ensure_polity_key(areas)
+  }
+  item_key <- .nb_regime_item_key(geo_key)
   npp |>
     .nb_fresh_production() |>
     dplyr::summarise(
@@ -367,17 +375,15 @@
 # integer codes), so the ratio joins back. Centres sit on .25/.75, which are
 # exact in binary, so the rounding never moves a grid key.
 .nb_round_cell_coords <- function(x) {
-  out <- x |>
+  x |>
     dplyr::mutate(
       lon = round(as.numeric(.data$lon), 2),
       lat = round(as.numeric(.data$lat), 2),
       item_prod_code = as.integer(.data$item_prod_code),
-      year = as.integer(.data$year)
+      year = as.integer(.data$year),
+      dplyr::across(dplyr::any_of("polity_code"), as.character),
+      dplyr::across(dplyr::any_of("area_code"), as.integer)
     )
-  if (rlang::has_name(out, "area_code")) {
-    out <- dplyr::mutate(out, area_code = as.integer(.data$area_code))
-  }
-  out
 }
 
 # The regime layer supplies the irrigated fraction; the N chain supplies the
@@ -726,7 +732,7 @@
 }
 
 # The production-item grain the residue terms are re-evaluated at.
-.nb_residue_item_key <- function(geo_key = "area_code") {
+.nb_residue_item_key <- function(geo_key = "polity_code") {
   c(.nb_regime_item_key(geo_key), "item_cbs_code")
 }
 

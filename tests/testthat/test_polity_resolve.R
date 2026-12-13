@@ -123,3 +123,31 @@ testthat::test_that(".ensure_polity_key aborts cleanly when territorial keys are
     class = "whep_missing_polity_key"
   )
 })
+
+testthat::test_that(".ensure_polity_key fills partial NA polity_code from fallback keys", {
+  mixed <- tibble::tibble(
+    year = c(1955L, 1961L),
+    polity_code = c("ESP-1800-2025", NA_character_),
+    area_code = c(203L, 203L)
+  )
+  out <- whep:::.ensure_polity_key(mixed)
+  testthat::expect_equal(out$polity_code, c("ESP-1800-2025", "ESP-1800-2025"))
+
+  mixed_rep <- tibble::tibble(
+    year = c(1955L, 1961L),
+    polity_code = c("ESP-1800-2025", NA_character_),
+    reporting_polity_code = c(NA_character_, "FRA-1945-2025")
+  )
+  out_rep <- whep:::.ensure_polity_key(mixed_rep)
+  testthat::expect_equal(
+    out_rep$polity_code,
+    c("ESP-1800-2025", "FRA-1945-2025")
+  )
+
+  no_fallback <- tibble::tibble(
+    year = c(1955L, 1961L),
+    polity_code = c("ESP-1800-2025", NA_character_)
+  )
+  out_nf <- whep:::.ensure_polity_key(no_fallback)
+  testthat::expect_equal(out_nf$polity_code, c("ESP-1800-2025", NA_character_))
+})

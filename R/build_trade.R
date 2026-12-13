@@ -1209,18 +1209,6 @@ build_detailed_trade <- function(
 # kept in under `method_time_coverage = "cbs_cells"` (whep#232). A zero is not
 # coverage: a share of a zero total partitions nothing, and a CBS that
 # zero-fills absent flows would otherwise cover every cell.
-.extract_cbs_cells_for_dtm <- function(cbs) {
-  .covered_cbs_cells(.cbs_flow_cells(cbs))
-}
-
-# Years in which CBS reports an import or export flow for anything: the year
-# axis of the extension under either coverage method. Unlike the cells above
-# it counts a zero flow, as it always has, so `"cbs_years"` keeps its
-# historical axis.
-.extract_cbs_years_for_dtm <- function(cbs) {
-  sort(unique(.cbs_flow_cells(cbs)$year))
-}
-
 .covered_cbs_cells <- function(flows) {
   flows <- flows[!is.na(value) & value != 0 & !is.na(polity_code)]
   unique(flows[, c("year", "polity_code", "item_cbs_code", "element")])
