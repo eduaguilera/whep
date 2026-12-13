@@ -217,14 +217,24 @@ testthat::test_that("every declaration list ends in the NULL append sentinel", {
   testthat::expect_true(all(purrr::map_lgl(tails, is.null)))
 })
 
-testthat::test_that("globalVariables() has no duplicates or whitespace prose", {
+testthat::test_that("globalVariables() has no duplicates, blanks, or spaces", {
   calls <- .parsed_globals_calls(.skip_without_utils_source())
-  syms <- unlist(
-    purrr::map(calls, function(cl) {
-      entries <- as.list(rlang::call_args(cl)[[1L]])[-1L]
-      unlist(purrr::keep(entries, is.character), use.names = FALSE)
-    }),
-    use.names = FALSE
+  per_call <- purrr::map(calls, function(cl) {
+    entries <- as.list(rlang::call_args(cl)[[1L]])[-1L]
+    unlist(purrr::keep(entries, is.character), use.names = FALSE)
+  })
+  testthat::expect_true(
+    all(lengths(per_call) > 0L),
+    info = "Every utils::globalVariables() call must declare at least one symbol"
+  )
+
+  syms <- unlist(per_call, use.names = FALSE)
+
+  empty <- syms[!nzchar(syms)]
+  testthat::expect_identical(
+    empty,
+    character(0),
+    info = "Empty string entries in globalVariables()"
   )
 
   dups <- unique(syms[duplicated(syms)])
