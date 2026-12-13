@@ -333,41 +333,53 @@
   cbs_hist <- cbs_hist |>
     dplyr::select(-dplyr::any_of(c("source", "area", "fao_flag")))
 
-  cbs_hist <- .complete_year_nesting_dt(
+  cbs_hist <- .fill_historical_destinies(
     cbs_hist,
-    id_cols = c("area_code", "item_cbs", "item_cbs_code", "element"),
-    years = years[years < 1962]
-  ) |>
-    .attach_cbs_area_label(area_lookup) |>
-    .fill_historical_destinies(
-      inputs$primary_cbs_area,
-      inputs$gdp_pop,
-      inputs$land_areas_wide,
-      items,
-      share_overflow = share_overflow,
-      negative_supply = negative_supply,
-      seed_backcast = seed_backcast,
-      aggregate_proxy = aggregate_proxy
-    )
-
-  cbs_hist_pre <- cbs_hist |>
-    dplyr::filter(year < 1961) |>
-    dplyr::left_join(
-      tibble::as_tibble(observed_sources),
-      by = obs_keys
-    ) |>
-    dplyr::mutate(
-      source = dplyr::coalesce(
-        .data$observed_source,
-        .historical_fill_source(.data$supply_negative, negative_supply)
-      )
-    ) |>
-    dplyr::select(-dplyr::any_of(c("observed_source", "supply_negative")))
-
-  dplyr::bind_rows(
-    cbs_hist_pre,
-    cbs_raw0 |> dplyr::filter(year > 1960)
+    inputs$primary_cbs_area,
+    inputs$gdp_pop,
+    inputs$land_areas_wide,
+    items,
+    share_overflow = share_overflow,
+    negative_supply = negative_supply,
+    seed_backcast = seed_backcast,
+    aggregate_proxy = aggregate_proxy,
+    complete_years = years[years < 1962],
+    area_lookup = area_lookup
   )
+
+  pre_dt <- data.table::setDT(as.list(cbs_hist))[year < 1961]
+  pre_dt[, observed_source := NA_character_]
+  if (nrow(observed_sources) > 0L) {
+    pre_dt[
+      observed_sources,
+      observed_source := i.observed_source,
+      on = obs_keys
+    ]
+  }
+  sup_neg <- if ("supply_negative" %in% names(pre_dt)) {
+    pre_dt$supply_negative
+  } else {
+    rep.int(FALSE, nrow(pre_dt))
+  }
+  pre_dt[,
+    source := data.table::fcoalesce(
+      observed_source,
+      .historical_fill_source(sup_neg, negative_supply)
+    )
+  ]
+  drop_pre <- intersect(c("observed_source", "supply_negative"), names(pre_dt))
+  if (length(drop_pre) > 0L) {
+    pre_dt[, (drop_pre) := NULL]
+  }
+  post_dt <- data.table::setDT(as.list(cbs_raw0))[year > 1960]
+  out_dt <- data.table::rbindlist(
+    list(pre_dt, post_dt),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  data.table::setDF(out_dt)
+  attr(out_dt, ".internal.selfref") <- NULL
+  tibble::as_tibble(out_dt)
 }
 
 .fill_historical_destinies <- function(
@@ -379,7 +391,9 @@
   share_overflow = .cbs_share_overflow_choices(),
   negative_supply = .cbs_negative_supply_choices(),
   seed_backcast = .cbs_seed_backcast_choices(),
-  aggregate_proxy = .cbs_aggregate_proxy_choices()
+  aggregate_proxy = .cbs_aggregate_proxy_choices(),
+  complete_years = NULL,
+  area_lookup = NULL
 ) {
   share_overflow <- rlang::arg_match(
     share_overflow,
@@ -407,17 +421,38 @@
     "stock_variation"
   )
 
-  df |>
-    tidyr::pivot_wider(
-      names_from = element,
-      values_from = value
-    ) |>
-    (\(d) {
-      for (col in setdiff(expected_elements, names(d))) {
-        d[[col]] <- NA_real_
-      }
-      d
-    })() |>
+  # Pivot observed rows wide BEFORE completing the year skeleton when
+  # `complete_years` is supplied: avoids expanding a 10x larger long skeleton
+  # just to collapse it back wide on the very next line.
+  dt_in <- data.table::setDT(as.list(df))
+  id_vars <- setdiff(names(dt_in), c("element", "value"))
+  if (nrow(dt_in) > 0L) {
+    lhs <- paste(id_vars, collapse = " + ")
+    wide_dt <- data.table::dcast(
+      dt_in,
+      stats::as.formula(paste(lhs, "~ element")),
+      value.var = "value"
+    )
+  } else {
+    wide_dt <- dt_in[, id_vars, with = FALSE]
+  }
+  if (!is.null(complete_years)) {
+    wide_dt <- .complete_year_nesting_dt(
+      wide_dt,
+      id_cols = c("area_code", "item_cbs", "item_cbs_code"),
+      years = complete_years
+    )
+    if (!is.null(area_lookup)) {
+      wide_dt <- .attach_cbs_area_label(wide_dt, area_lookup)
+    }
+  }
+  for (col in setdiff(expected_elements, names(wide_dt))) {
+    wide_dt[, (col) := NA_real_]
+  }
+  data.table::setDF(wide_dt)
+  attr(wide_dt, ".internal.selfref") <- NULL
+
+  tibble::as_tibble(wide_dt) |>
     .resolve_historical_supply(negative_supply) |>
     dplyr::mutate(
       food_share = .cbs_safe_ratio(food, domestic_supply),
@@ -959,20 +994,70 @@
   # code already determines, and a second label would split the run-length
   # groups below without moving a value (whep#709).
   by_cols <- c("area_code", "item_cbs", "item_cbs_code")
-  if (!data.table::is.data.table(df)) {
-    data.table::setDT(df)
+  dt <- if (data.table::is.data.table(df)) {
+    data.table::setalloccol(df)
+    df
+  } else {
+    data.table::setDT(as.list(df))
   }
-  data.table::setorderv(df, c(by_cols, "year"))
+  if (nrow(dt) == 0L) {
+    return(dt)
+  }
+  data.table::setorderv(dt, c(by_cols, "year"))
+  grp <- data.table::rleidv(dt, cols = by_cols)
+  tm <- as.numeric(dt$year)
   for (col in cols) {
-    df <- .fill_linear_dt(
-      df,
-      !!rlang::sym(col),
-      year,
-      .by = by_cols,
-      .copy = FALSE
-    )
+    if (col %in% names(dt)) {
+      dt[, (col) := .fill_linear_grouped_vec(as.numeric(dt[[col]]), tm, grp)]
+    }
   }
-  df
+  dt
+}
+
+# Shared grouped linear interpolation + LOCF/NOCB helper reusing precomputed
+# `tm` and `grp` across multiple columns on the same sorted table.
+.fill_linear_grouped_vec <- function(val, tm, grp) {
+  nn <- length(val)
+  is_na <- is.na(val)
+  if (!any(is_na)) {
+    return(val)
+  }
+  locf_raw <- data.table::nafill(val, "locf")
+  nocb_raw <- data.table::nafill(val, "nocb")
+  valid_idx <- data.table::fifelse(!is_na, seq_len(nn), NA_integer_)
+  locf_idx <- data.table::nafill(valid_idx, "locf")
+  nocb_idx <- data.table::nafill(valid_idx, "nocb")
+  locf_ok <- !is.na(locf_idx) & grp[locf_idx] == grp
+  nocb_ok <- !is.na(nocb_idx) & grp[nocb_idx] == grp
+  locf <- data.table::fifelse(locf_ok, locf_raw, NA_real_)
+  nocb <- data.table::fifelse(nocb_ok, nocb_raw, NA_real_)
+  filled <- val
+
+  time_valid <- data.table::fifelse(!is_na, tm, NA_real_)
+  tl <- data.table::fifelse(
+    locf_ok,
+    data.table::nafill(time_valid, "locf"),
+    NA_real_
+  )
+  tn <- data.table::fifelse(
+    nocb_ok,
+    data.table::nafill(time_valid, "nocb"),
+    NA_real_
+  )
+  denom <- tn - tl
+  frac <- data.table::fifelse(
+    !is.na(denom) & denom != 0,
+    (tm - tl) / denom,
+    NA_real_
+  )
+  interp <- locf + (nocb - locf) * frac
+  m_int <- is_na & !is.na(interp) & locf_ok & nocb_ok
+  filled[m_int] <- interp[m_int]
+  m_back <- is_na & !locf_ok & nocb_ok
+  filled[m_back] <- nocb[m_back]
+  m_fwd <- is_na & locf_ok & !nocb_ok
+  filled[m_fwd] <- locf[m_fwd]
+  filled
 }
 
 .apply_filled_shares <- function(
@@ -1206,54 +1291,65 @@
 }
 
 .finalise_historical <- function(df, items) {
-  df |>
-    dplyr::left_join(
-      items |> dplyr::select(item_cbs, group),
-      by = "item_cbs"
-    ) |>
-    dplyr::mutate(
-      production = dplyr::coalesce(
-        production,
-        dplyr::if_else(
-          group == "Crop products",
-          NA_real_,
-          0
-        )
-      ),
-      dplyr::across(
-        c(
-          food,
-          other_uses,
-          feed,
-          processing,
-          processing_primary,
-          seed
-        ),
-        ~ tidyr::replace_na(., 0)
-      )
-    ) |>
-    dplyr::select(
-      year,
-      area,
-      area_code,
-      item_cbs,
-      item_cbs_code,
-      production,
-      domestic_supply,
-      import,
-      export,
-      food,
-      feed,
-      other_uses,
-      processing,
-      processing_primary,
-      seed,
-      dplyr::any_of("supply_negative")
-    ) |>
-    tidyr::pivot_longer(
-      production:seed,
-      names_to = "element",
-      values_to = "value"
-    ) |>
-    dplyr::filter(!is.na(value))
+  dt <- data.table::setDT(as.list(df))
+  it_dt <- data.table::setDT(as.list(items))[, .(item_cbs, group)]
+  dt <- merge(
+    dt,
+    it_dt,
+    by = "item_cbs",
+    all.x = TRUE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  dt[
+    is.na(production) & !is.na(group) & group != "Crop products",
+    production := 0
+  ]
+  zero_cols <- c(
+    "food",
+    "other_uses",
+    "feed",
+    "processing",
+    "processing_primary",
+    "seed"
+  )
+  for (col in zero_cols) {
+    v <- dt[[col]]
+    if (anyNA(v)) {
+      v[is.na(v)] <- 0
+      dt[, (col) := v]
+    }
+  }
+  measure_cols <- c(
+    "production",
+    "domestic_supply",
+    "import",
+    "export",
+    "food",
+    "feed",
+    "other_uses",
+    "processing",
+    "processing_primary",
+    "seed"
+  )
+  id_cols <- c(
+    "year",
+    "area",
+    "area_code",
+    "item_cbs",
+    "item_cbs_code",
+    intersect("supply_negative", names(dt))
+  )
+  long <- data.table::melt(
+    dt[, c(id_cols, measure_cols), with = FALSE],
+    id.vars = id_cols,
+    measure.vars = measure_cols,
+    variable.name = "element",
+    value.name = "value",
+    variable.factor = FALSE,
+    na.rm = TRUE
+  )
+  data.table::setDF(long)
+  attr(long, ".internal.selfref") <- NULL
+  tibble::as_tibble(long)
 }
