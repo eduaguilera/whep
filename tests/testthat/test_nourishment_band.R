@@ -341,3 +341,71 @@ testthat::test_that("requirement_safe is never read as requirement (#1214)", {
     "data\\$requirement"
   )
 })
+
+testthat::test_that("build_nourishment_band runs natively on pure polity_code with exact parity", {
+  pol_map <- c("10" = "AUS-1901-2025", "99" = "ISL-1800-2025")
+  to_polity <- function(df) {
+    df |>
+      dplyr::mutate(
+        polity_code = unname(pol_map[as.character(.data$area_code)])
+      ) |>
+      dplyr::select(-"area_code")
+  }
+
+  q_area <- tibble::tribble(
+    ~year, ~area_code, ~quality, ~method_quality,
+    2010L, 10L,        0.86,     "digestibility_share"
+  )
+  area_data <- c(
+    .nb_inputs(population = 5e7),
+    list(quality = q_area, supply = .nb_supply(60))
+  )
+  pol_data <- purrr::map(area_data, to_polity)
+
+  out_area <- whep::build_nourishment_band(data = area_data)
+  out_pol <- whep::build_nourishment_band(data = pol_data)
+
+  testthat::expect_true("polity_code" %in% names(out_pol))
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_identical(out_pol$polity_code, "AUS-1901-2025")
+  testthat::expect_identical(out_pol$reporting_polity_code, "AUS-1901-2025")
+
+  numeric_cols <- c(
+    "floor_g_cap_day",
+    "ceiling_g_cap_day",
+    "requirement_g_cap_day",
+    "safe_g_cap_day",
+    "sigma_intake",
+    "sigma_deficit",
+    "omega",
+    "quality",
+    "prevalence_protein_deficit",
+    "prevalence_protein_excess",
+    "people_under",
+    "people_over"
+  )
+  for (col in numeric_cols) {
+    testthat::expect_identical(out_pol[[col]], out_area[[col]])
+  }
+
+  # Missing-term rows preserve NA bounds and duplicate keys abort on polity_code
+  partial <- pol_data[c("requirement", "requirement_safe", "loss_wedge")]
+  partial$dispersion <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ISL-1800-2025",
+    sigma = 0.2
+  )
+  out_partial <- whep::build_nourishment_band(data = partial)
+  testthat::expect_setequal(
+    out_partial$polity_code,
+    c("AUS-1901-2025", "ISL-1800-2025")
+  )
+  testthat::expect_true(all(is.na(out_partial$floor_g_cap_day)))
+
+  dup <- pol_data
+  dup$supply <- dplyr::bind_rows(pol_data$supply, pol_data$supply)
+  testthat::expect_error(
+    whep::build_nourishment_band(data = dup),
+    "one row per.*polity_code"
+  )
+})

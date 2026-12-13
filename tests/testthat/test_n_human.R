@@ -1571,7 +1571,7 @@ testthat::test_that("keep is value-identical to the transport step alone", {
         "urban"
       )
     ),
-    whep:::.human_sink_cells(data$cropland_ha)
+    whep:::.human_sink_cells(whep:::.ensure_polity_key(data$cropland_ha))
   )
   xy <- whep:::.parse_cell_id(flows$sub_territory)
   expected <- flows |>
@@ -1805,5 +1805,124 @@ testthat::test_that("build_n_inputs forwards human_n_method_local_residual", {
     sum(capped$n_input_t[capped$lon == 0.25]),
     0.17,
     tolerance = 1e-9
+  )
+})
+
+testthat::test_that("build_human_n runs natively on pure polity_code with exact parity", {
+  pol_map <- c("203" = "ESP-1800-2025", "68" = "FRA-1919-2025")
+  to_polity <- function(df) {
+    df |>
+      dplyr::mutate(
+        polity_code = unname(pol_map[as.character(.data$area_code)])
+      ) |>
+      dplyr::select(-"area_code")
+  }
+
+  # 1. Urban basis with undelivered N relocation + stranding across two polities
+  area_data <- .human_undelivered_data()
+  pol_data <- list(
+    urban_population = area_data$urban_population,
+    cell_polity = to_polity(area_data$cell_polity),
+    cropland_ha = to_polity(area_data$cropland_ha)
+  )
+  out_area <- suppressWarnings(whep::build_human_n(
+    population_basis = "urban",
+    data = area_data
+  )) |>
+    dplyr::arrange(
+      .data$year,
+      .data$lon,
+      .data$lat,
+      .data$reporting_polity_code
+    )
+  out_pol <- suppressWarnings(whep::build_human_n(
+    population_basis = "urban",
+    data = pol_data
+  )) |>
+    dplyr::arrange(.data$year, .data$lon, .data$lat, .data$polity_code)
+
+  testthat::expect_true("polity_code" %in% names(out_pol))
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_identical(
+    out_pol$polity_code,
+    out_area$reporting_polity_code
+  )
+  testthat::expect_equal(
+    out_pol$human_n_t,
+    out_area$human_n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out_pol$human_n_relocated_t,
+    out_area$human_n_relocated_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out_pol$human_n_stranded_t,
+    out_area$human_n_stranded_t,
+    tolerance = 1e-12
+  )
+
+  # 2. Total basis on a shared border cell with pure polity_code inputs
+  cell_pol_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~polity_frac,
+    -0.25, 42.75, 203L,       0.5,
+    -0.25, 42.75, 68L,        0.5
+  )
+  crop_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~year, ~cropland_ha,
+    -0.25, 42.75, 203L,       2016L, 1e9,
+    -0.25, 42.75, 68L,        2016L, 1e9
+  )
+  pop_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~year, ~population,
+    -0.25, 42.75, 203L,       2016L, 9e5,
+    -0.25, 42.75, 68L,        2016L, 1e5
+  )
+  tot_area <- whep::build_human_n(
+    population_basis = "total",
+    data = list(
+      total_population = pop_area,
+      cell_polity = cell_pol_area,
+      cropland_ha = crop_area
+    )
+  ) |>
+    dplyr::arrange(.data$reporting_polity_code)
+  tot_pol <- whep::build_human_n(
+    population_basis = "total",
+    data = list(
+      total_population = to_polity(pop_area),
+      cell_polity = to_polity(cell_pol_area),
+      cropland_ha = to_polity(crop_area)
+    )
+  ) |>
+    dplyr::arrange(.data$polity_code)
+
+  testthat::expect_true("polity_code" %in% names(tot_pol))
+  testthat::expect_false("area_code" %in% names(tot_pol))
+  testthat::expect_identical(
+    tot_pol$polity_code,
+    tot_area$reporting_polity_code
+  )
+  testthat::expect_identical(tot_pol$human_n_t, tot_area$human_n_t)
+
+  # Orphan polycell keyed on unknown polity_code aborts cleanly
+  orphan_pop <- tibble::tibble(
+    lon = -0.25,
+    lat = 42.75,
+    polity_code = "USA-1959-2025",
+    year = 2016L,
+    population = 1e5
+  )
+  testthat::expect_error(
+    whep::build_human_n(
+      population_basis = "total",
+      data = list(
+        total_population = orphan_pop,
+        cell_polity = to_polity(cell_pol_area),
+        cropland_ha = to_polity(crop_area)
+      )
+    ),
+    class = "whep_human_n_area_code_unresolved"
   )
 })

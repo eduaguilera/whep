@@ -514,24 +514,30 @@ testthat::test_that("a split herd equals the same herd supplied by species", {
   )))
 })
 
-testthat::test_that("an area missing from the head table uses its polity", {
-  # Sudan's two successor areas are gridded under their own codes but reported
-  # nationally as the former-Sudan bucket 206.
+testthat::test_that("distinct polities are never folded into a predecessor bucket", {
+  # Policy 2 & Policy 3: aggregate splits match natively on (polity_code, year)
+  # without falling back to retired polity_area_code buckets (such as 206).
   grid <- .sheep_goat_grid() |>
-    dplyr::mutate(area_code = 276L, polity_area_code = 206L)
+    dplyr::mutate(polity_code = "SDN-2011-2025") |>
+    dplyr::select(-"area_code")
   heads <- .species_heads_fixture() |>
-    dplyr::mutate(area_code = 206L, polity_area_code = 206L)
+    dplyr::mutate(polity_code = "SUD-1956-2011") |>
+    dplyr::select(-"area_code", -"polity_area_code")
   climate <- .climate_fixture()
 
-  result <- whep::build_gridded_livestock_emissions(
-    grid,
-    method_diet = "uniform_medium",
-    data = list(cell_climate = climate, species_heads = heads)
+  testthat::expect_warning(
+    result <- whep::build_gridded_livestock_emissions(
+      grid,
+      method_diet = "uniform_medium",
+      data = list(cell_climate = climate, species_heads = heads)
+    ),
+    "SDN-2011-2025"
   )
 
   testthat::expect_true(all(
-    result$method_species == "polity_bucket_head_share"
+    result$method_species == "unsplit_no_national_mix"
   ))
+  testthat::expect_true(all(is.na(result$enteric_ch4_kt)))
   testthat::expect_equal(sum(result$heads), sum(grid$heads))
 })
 
@@ -942,5 +948,89 @@ testthat::test_that("the national grain carries the milk yield too", {
   )
   testthat::expect_true(
     all(result$enteric_ch4_national_kt > zero$enteric_ch4_national_kt)
+  )
+})
+
+testthat::test_that("build_gridded_livestock_emissions runs natively on pure polity_code with exact parity", {
+  to_polity <- function(df) {
+    df |>
+      dplyr::mutate(polity_code = "SLE-1961-2025") |>
+      dplyr::select(-dplyr::any_of(c("area_code", "polity_area_code")))
+  }
+
+  # 1. Per-cell feed diet ladder + national grain + milk yield from species_heads
+  grid_area <- dplyr::select(.grid_fixture(), -"milk_yield_kg_day")
+  out_area <- whep::build_gridded_livestock_emissions(
+    grid_area,
+    method_diet = "per_cell_feed",
+    data = list(
+      cell_climate = .climate_fixture(),
+      feed_intake = .intake_fixture(),
+      species_heads = .milk_heads_fixture()
+    )
+  ) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$species)
+
+  out_pol <- whep::build_gridded_livestock_emissions(
+    to_polity(grid_area),
+    method_diet = "per_cell_feed",
+    data = list(
+      cell_climate = .climate_fixture(),
+      feed_intake = to_polity(.intake_fixture()),
+      species_heads = to_polity(.milk_heads_fixture())
+    )
+  ) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$species)
+
+  testthat::expect_true("polity_code" %in% names(out_pol))
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_identical(
+    out_pol$polity_code,
+    out_area$reporting_polity_code
+  )
+  testthat::expect_identical(
+    out_pol$reporting_polity_code,
+    out_area$reporting_polity_code
+  )
+  testthat::expect_identical(out_pol$diet_quality, out_area$diet_quality)
+  testthat::expect_identical(out_pol$method_diet, out_area$method_diet)
+  for (col in c(
+    "enteric_ch4_kt",
+    "manure_ch4_kt",
+    "manure_n2o_kt",
+    "enteric_ch4_national_kt",
+    "manure_ch4_national_kt",
+    "manure_n2o_national_kt",
+    "divergence_enteric_ch4",
+    "divergence_manure_ch4",
+    "divergence_manure_n2o"
+  )) {
+    testthat::expect_equal(out_pol[[col]], out_area[[col]], tolerance = 1e-12)
+  }
+
+  # 2. Aggregate species group split on pure polity_code inputs
+  split_area <- .run_split(.sheep_goat_grid()) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$species)
+  split_pol <- whep::build_gridded_livestock_emissions(
+    to_polity(.sheep_goat_grid()),
+    method_diet = "uniform_medium",
+    data = list(
+      cell_climate = .climate_fixture(),
+      species_heads = to_polity(.species_heads_fixture())
+    )
+  ) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$species)
+
+  testthat::expect_false("area_code" %in% names(split_pol))
+  testthat::expect_identical(split_pol$species, split_area$species)
+  testthat::expect_equal(
+    split_pol$heads,
+    split_area$heads,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    split_pol$enteric_ch4_kt,
+    split_area$enteric_ch4_kt,
+    tolerance = 1e-12
   )
 })
