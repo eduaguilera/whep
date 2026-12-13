@@ -2549,7 +2549,13 @@ build_primary_production <- function(
   if (!"source" %in% names(fc)) {
     fc[, source := "FAOSTAT_prod"]
   } else {
-    fc[is.na(source), source := "FAOSTAT_prod"]
+    fc[,
+      source := data.table::fifelse(
+        is.na(source),
+        "FAOSTAT_prod",
+        as.character(source)
+      )
+    ]
   }
   fl <- data.table::setDT(as.list(fao_liv_all))
   bound <- data.table::rbindlist(list(fc, fl), use.names = TRUE, fill = TRUE)
@@ -2565,7 +2571,7 @@ build_primary_production <- function(
   }
   has_flag <- "fao_flag" %in% names(bound)
   vocab <- if (has_flag) {
-    unique(bound$fao_flag[!is.na(bound$fao_flag)])
+    as.character(unique(bound$fao_flag[!is.na(bound$fao_flag)]))
   } else {
     character()
   }
@@ -4722,7 +4728,7 @@ build_primary_production <- function(
 
   present_chars <- intersect(char_cols, names(dt))
   char_idx_cols <- character(length(present_chars))
-  if (length(present_chars) > 0L) {
+  if (n > 0L && length(present_chars) > 0L) {
     rows <- seq_len(n)
     sentinel <- n + 1L
     for (k in seq_along(present_chars)) {
@@ -4739,10 +4745,10 @@ build_primary_production <- function(
     col <- flag_cols[[k]]
     if (col %in% names(dt)) {
       v <- dt[[col]]
-      vocab <- unique(v[!is.na(v)])
+      vocab <- as.character(unique(v[!is.na(v)]))
       if (length(vocab) > 0L) {
         flag_vocabs[[k]] <- vocab
-        fid <- match(v, vocab)
+        fid <- match(as.character(v), vocab)
         lo_col <- paste0(".bp_fl", k)
         hi_col <- paste0(".bp_fh", k)
         dt[, (lo_col) := data.table::fcoalesce(fid, length(vocab) + 1L)]
@@ -4758,11 +4764,15 @@ build_primary_production <- function(
 
   for (k in seq_along(present_chars)) {
     col <- present_chars[[k]]
-    ic <- char_idx_cols[[k]]
-    idx <- out[[ic]]
-    idx[idx > n] <- NA_integer_
-    out[, (col) := dt[[col]][idx]]
-    out[, (ic) := NULL]
+    if (n == 0L) {
+      out[, (col) := dt[[col]][integer(0)]]
+    } else {
+      ic <- char_idx_cols[[k]]
+      idx <- out[[ic]]
+      idx[idx > n] <- NA_integer_
+      out[, (col) := dt[[col]][idx]]
+      out[, (ic) := NULL]
+    }
   }
 
   for (k in seq_along(flag_cols)) {
@@ -4914,8 +4924,8 @@ build_primary_production <- function(
   }
   sub <- src[keep, c(by_cols, "fao_flag"), with = FALSE]
   sub[, unit := as.character(unit)]
-  vocab <- unique(sub$fao_flag)
-  sub[, .bp_fid := match(fao_flag, vocab)]
+  vocab <- as.character(unique(sub$fao_flag))
+  sub[, .bp_fid := match(as.character(fao_flag), vocab)]
   agg <- sub[,
     .(
       .bp_flo = min(.bp_fid),

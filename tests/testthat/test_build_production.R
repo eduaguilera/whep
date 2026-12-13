@@ -4063,3 +4063,40 @@ test_that(".build_livestock_stocks carries .fao_stocks for slaughter share reuse
   expect_equal(n_reads, 1L)
   expect_identical(attr(res, ".fao_stocks"), stub_stocks)
 })
+
+test_that(".combine_primary_raw and .collapse_yield_rows handle edge types cleanly", {
+  fc <- tibble::tibble(
+    year = 2010L,
+    area_code = 203L,
+    item_prod = "Wheat",
+    item_prod_code = "15",
+    unit = "t",
+    value = 10,
+    source = NA,
+    fao_flag = factor("A")
+  )
+  fl <- fc[0L, ]
+  res <- suppressMessages(whep:::.combine_primary_raw(fc, fl))
+  expect_identical(res$source, "FAOSTAT_prod")
+  expect_identical(res$fao_flag, "A")
+
+  empty_y <- tibble::tibble(
+    year = integer(),
+    area_code = integer(),
+    item_prod = character(),
+    item_prod_code = character(),
+    live_anim_code = character(),
+    unit = character(),
+    t = numeric(),
+    fu = numeric(),
+    yield_c = numeric(),
+    source = character(),
+    Multi_type = character(),
+    live_anim = character(),
+    flag_t = character(),
+    flag_fu = character()
+  )
+  expect_no_warning(out_empty <- whep:::.collapse_yield_rows(empty_y))
+  expect_equal(nrow(out_empty), 0L)
+  expect_identical(out_empty$source, character())
+})
