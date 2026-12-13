@@ -247,3 +247,36 @@ testthat::test_that("the extent flag fires where the ISO3 is narrower", {
   unreachable <- dplyr::filter(out, .data$reach == "unreachable")
   testthat::expect_false(any(unreachable$extent_exceeds_iso3))
 })
+
+# Policy 11: pure polity_code-only execution and exact parity -----------------
+
+testthat::test_that("population_source_reach runs on pure polity_code with exact parity", {
+  vocab <- union(.live_polity_iso3(), c("CUW", "SXM", "BES", "ABW", "XKX"))
+  legacy <- whep::population_source_reach(vocab)
+
+  polity_only_cw <- whep::polity_area_crosswalk |>
+    dplyr::select(-dplyr::any_of(c("area_code", "polity_area_code")))
+  native <- whep::population_source_reach(vocab, crosswalk = polity_only_cw)
+
+  testthat::expect_false("area_code" %in% names(native))
+  testthat::expect_true("polity_code" %in% names(native))
+  testthat::expect_identical(nrow(native), nrow(legacy))
+  testthat::expect_identical(
+    dplyr::arrange(native, .data$polity_code),
+    legacy |>
+      dplyr::select(-"area_code") |>
+      dplyr::arrange(.data$polity_code)
+  )
+})
+
+testthat::test_that("population_source_reach accepts whep::polities directly", {
+  vocab <- union(.live_polity_iso3(), c("CUW", "SXM", "BES", "ABW", "XKX"))
+  out <- whep::population_source_reach(vocab, crosswalk = whep::polities)
+
+  testthat::expect_false("area_code" %in% names(out))
+  testthat::expect_true("polity_code" %in% names(out))
+  testthat::expect_gt(nrow(out), 300L)
+  csk <- dplyr::filter(out, .data$polity_code == "F51-1947-1993")
+  testthat::expect_identical(csk$reach, "successor")
+  testthat::expect_identical(csk$iso3_reached, "CZE, SVK")
+})

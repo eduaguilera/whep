@@ -487,3 +487,58 @@ test_that("row evidence composes with the dataset-level provenance", {
     scope
   )
 })
+
+test_that("row evidence operates natively on pure (polity_code, year) keys", {
+  polity_rows <- tibble::tribble(
+    ~polity_code,    ~year, ~fao_flag,
+    "ESP-1800-2025", 2020L, "A",
+    "ESP-1800-2025", 2021L, "E",
+    "BRA-1909-2025", 2020L, NA_character_
+  )
+  ev_a <- whep::row_evidence(
+    polity_rows,
+    source_id = "FAOSTAT_prod",
+    key = c("polity_code", "year"),
+    fields = "fao_flag",
+    recorded_at = stamp()
+  )
+  ev_b <- whep::row_evidence(
+    polity_rows[1, ],
+    source_id = "LUH2",
+    key = c("polity_code", "year"),
+    fields = list(fao_flag = "I"),
+    recorded_at = stamp()
+  )
+
+  expect_silent(whep::assert_table_schema(ev_a, whep::row_evidence_schema()))
+  expect_equal(unique(ev_a$key_columns), "polity_code,year")
+  expect_equal(nrow(ev_a), 3L)
+
+  combined <- whep::combine_row_evidence(ev_a, ev_b)
+  conflicts <- whep::evidence_conflicts(combined)
+  expect_equal(nrow(conflicts), 1L)
+  expect_equal(conflicts$values, "A | I")
+
+  esp_only <- whep::evidence_for(
+    dplyr::filter(polity_rows, polity_code == "ESP-1800-2025"),
+    ev_a
+  )
+  expect_equal(nrow(esp_only), 2L)
+  expect_setequal(esp_only$value, c("A", "E"))
+
+  extended <- dplyr::bind_rows(
+    polity_rows,
+    tibble::tibble(polity_code = "ETH-1993-2025", year = 2020L)
+  )
+  expect_warning(
+    carried <- whep::evidence_for(extended, ev_a),
+    class = "whep_warn_evidence_gap"
+  )
+  expect_identical(carried, ev_a)
+
+  # Mixing polity_code and legacy area_code key spaces aborts cleanly.
+  expect_error(
+    whep::combine_row_evidence(ev_a, sample_evidence()),
+    class = "whep_error_evidence_key"
+  )
+})

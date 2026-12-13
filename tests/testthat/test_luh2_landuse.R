@@ -1027,3 +1027,139 @@ test_that("a year inside the record resolves without warning", {
     whep:::.luh2_clamped_time_idx("x.nc", 2022L)
   )
 })
+
+# ---- Policy 11: pure polity_code-only execution and numerical parity --------
+
+test_that("read_luh2_landuse runs on pure polity_code with exact parity", {
+  raw <- .luh2_raw_fixture()
+  cg_legacy <- .luh2_country_grid_fixture()
+  cg_polity <- cg_legacy |>
+    dplyr::mutate(
+      polity_code = dplyr::if_else(
+        area_code == 203L,
+        "ESP-1800-2025",
+        "DEU-1990-2025"
+      )
+    ) |>
+    dplyr::select(-area_code)
+
+  for (basis in c("polycell_land", "luh2_fraction")) {
+    for (res in c("grid", "polity")) {
+      out_legacy <- whep::read_luh2_landuse(
+        resolution = res,
+        area_basis = basis,
+        data = list(states = raw, country_grid = cg_legacy)
+      )
+      out_polity <- whep::read_luh2_landuse(
+        resolution = res,
+        area_basis = basis,
+        data = list(states = raw, country_grid = cg_polity)
+      )
+
+      testthat::expect_false("area_code" %in% names(out_polity))
+      testthat::expect_true("polity_code" %in% names(out_polity))
+      testthat::expect_true("reporting_polity_code" %in% names(out_polity))
+      testthat::expect_equal(
+        out_polity$reporting_polity_code,
+        out_polity$polity_code
+      )
+
+      cmp_legacy <- out_legacy |>
+        dplyr::mutate(
+          polity_code = dplyr::if_else(
+            area_code == 203L,
+            "ESP-1800-2025",
+            "DEU-1990-2025"
+          )
+        ) |>
+        dplyr::arrange(dplyr::pick(dplyr::any_of(c(
+          "lon",
+          "lat",
+          "polity_code",
+          "year",
+          "land_use"
+        ))))
+      cmp_polity <- out_polity |>
+        dplyr::arrange(dplyr::pick(dplyr::any_of(c(
+          "lon",
+          "lat",
+          "polity_code",
+          "year",
+          "land_use"
+        ))))
+      testthat::expect_equal(
+        cmp_polity$area_ha,
+        cmp_legacy$area_ha,
+        tolerance = 1e-12
+      )
+      testthat::expect_equal(
+        cmp_polity$method_land_area,
+        cmp_legacy$method_land_area
+      )
+      if (res == "grid") {
+        testthat::expect_equal(
+          cmp_polity$fraction,
+          cmp_legacy$fraction,
+          tolerance = 1e-12
+        )
+      }
+    }
+  }
+})
+
+test_that("read_luh2_landuse promotes reporting_polity_code and enforces polity invariants", {
+  states <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    year = 2000L,
+    land_use = c("c3ann", "pastr"),
+    fraction = c(0.4, 0.2)
+  )
+  support <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~cell_area_ha, ~land_area_ha, ~cell_area_frac,
+    0.25, 40.25, "ESP-1800-2025", 100000,       20000,         0.25,
+    0.25, 40.25, "DEU-1990-2025", 100000,       60000,         0.75
+  )
+  out <- whep::read_luh2_landuse(
+    resolution = "grid",
+    data = list(states = states, country_grid = support)
+  )
+  testthat::expect_false("area_code" %in% names(out))
+  testthat::expect_equal(sum(out$area_ha), 80000)
+
+  # reporting_polity_code promotes cleanly via Boundary-1 .ensure_polity_key().
+  rep_support <- dplyr::rename(support, reporting_polity_code = polity_code)
+  out_rep <- whep::read_luh2_landuse(
+    resolution = "grid",
+    data = list(states = states, country_grid = rep_support)
+  )
+  testthat::expect_false("area_code" %in% names(out_rep))
+  testthat::expect_equal(out_rep$area_ha, out$area_ha)
+
+  # Composition gap warns on pure polity_code support.
+  zero_states <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    year = 2000L,
+    land_use = "c3ann",
+    fraction = 0
+  )
+  testthat::expect_warning(
+    gap_out <- whep::read_luh2_landuse(
+      resolution = "grid",
+      data = list(states = zero_states, country_grid = support[1, ])
+    ),
+    "no land-use composition"
+  )
+  testthat::expect_equal(sum(gap_out$area_ha), 0)
+
+  # Duplicate (lon, lat, polity_code) is refused.
+  dup <- dplyr::bind_rows(support[1, ], support[1, ])
+  testthat::expect_error(
+    whep::read_luh2_landuse(
+      resolution = "grid",
+      data = list(states = states, country_grid = dup)
+    ),
+    class = "whep_polity_grid_duplicate"
+  )
+})
