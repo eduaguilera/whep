@@ -2472,6 +2472,16 @@ utils::globalVariables(
     "proxy",
     ".rb_prod",
     ".rb_area",
+    # feed_intake_redistribute.R — GForce demand/share/intake aggregation
+    ".fi_geo",
+    ".fi_mid",
+    ".fi_md",
+    ".fi_lo",
+    ".fi_hi",
+    ".fi_x",
+    ".fi_tot",
+    ".fi_n",
+    "loss_share",
     NULL
   )
 )

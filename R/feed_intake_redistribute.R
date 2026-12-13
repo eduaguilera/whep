@@ -865,13 +865,70 @@ build_feed_demand <- function(
     cat_map$live_anim_code,
     "category aggregation"
   )
-  totals |>
-    dplyr::inner_join(cat_map, by = "live_anim_code") |>
-    dplyr::summarise(
-      demand_dm_t = sum(.data$demand_dm_t, na.rm = TRUE),
-      method_demand = .combine_demand_methods(.data$method_demand),
-      .by = dplyr::all_of(c("year", geo_col, "livestock_category"))
-    )
+  joined <- .join_crosswalk_category(totals, cat_map)
+  if (nrow(joined) == 0L) {
+    return(tibble::as_tibble(c(
+      list(year = totals$year[0L]),
+      rlang::set_names(list(totals[[geo_col]][0L]), geo_col),
+      list(
+        livestock_category = character(),
+        demand_dm_t = double(),
+        method_demand = character()
+      )
+    )))
+  }
+  md <- as.character(joined$method_demand)
+  md_lvls <- sort(unique(md[!is.na(md)]))
+  md_id <- match(md, md_lvls)
+  md_id[is.na(md_id)] <- 0L
+  dt <- data.table::data.table(
+    year = joined$year,
+    .fi_geo = joined[[geo_col]],
+    livestock_category = joined$livestock_category,
+    demand_dm_t = as.numeric(joined$demand_dm_t),
+    .fi_mid = md_id,
+    .fi_md = md
+  )
+  data.table::setnames(dt, ".fi_geo", geo_col)
+  by_cols <- c("year", geo_col, "livestock_category")
+  agg <- dt[,
+    .(
+      demand_dm_t = sum(demand_dm_t, na.rm = TRUE),
+      .fi_lo = min(.fi_mid),
+      .fi_hi = max(.fi_mid)
+    ),
+    by = by_cols
+  ]
+  out_md <- rep("", nrow(agg))
+  single <- agg$.fi_lo > 0L & agg$.fi_lo == agg$.fi_hi
+  if (any(single)) {
+    out_md[single] <- md_lvls[agg$.fi_lo[single]]
+  }
+  mixed <- agg$.fi_lo != agg$.fi_hi
+  if (any(mixed)) {
+    mix_keys <- agg[mixed, by_cols, with = FALSE]
+    mix_dt <- dt[mix_keys, on = by_cols, nomatch = NULL]
+    mix_agg <- mix_dt[,
+      .(method_demand = .combine_demand_methods(.fi_md)),
+      by = by_cols
+    ]
+    idx <- mix_agg[mix_keys, on = by_cols, which = TRUE]
+    out_md[mixed] <- mix_agg$method_demand[idx]
+  }
+  agg[, c(".fi_lo", ".fi_hi") := NULL]
+  agg[, method_demand := out_md]
+  tibble::as_tibble(as.list(agg))
+}
+
+.join_crosswalk_category <- function(df, cat_map) {
+  if (anyDuplicated(cat_map$live_anim_code) > 0L) {
+    return(dplyr::inner_join(df, cat_map, by = "live_anim_code"))
+  }
+  idx <- match(df$live_anim_code, cat_map$live_anim_code)
+  keep <- !is.na(idx)
+  out <- df[keep, , drop = FALSE]
+  out$livestock_category <- cat_map$livestock_category[idx[keep]]
+  out
 }
 
 # Method label per (demand_source, demand_tier): energy only for ruminants under
@@ -906,19 +963,39 @@ build_feed_demand <- function(
   codes <- codes |>
     dplyr::mutate(live_anim_code = as.integer(live_anim_code))
   .warn_uncrosswalked_codes(codes, cat_map$live_anim_code, "reverse split")
-  codes |>
-    dplyr::inner_join(cat_map, by = "live_anim_code") |>
-    dplyr::mutate(
-      code_share = .safe_share(.data$demand_dm_t),
-      .by = dplyr::all_of(c("year", geo_col, "livestock_category"))
-    ) |>
-    dplyr::select(
-      "year",
-      dplyr::all_of(geo_col),
-      "livestock_category",
-      "live_anim_code",
-      "code_share"
-    )
+  joined <- .join_crosswalk_category(codes, cat_map)
+  if (nrow(joined) == 0L) {
+    return(tibble::as_tibble(c(
+      list(year = codes$year[0L]),
+      rlang::set_names(list(codes[[geo_col]][0L]), geo_col),
+      list(
+        livestock_category = character(),
+        live_anim_code = integer(),
+        code_share = double()
+      )
+    )))
+  }
+  dt <- data.table::data.table(
+    year = joined$year,
+    .fi_geo = joined[[geo_col]],
+    livestock_category = joined$livestock_category,
+    live_anim_code = joined$live_anim_code,
+    .fi_x = pmax(data.table::fcoalesce(as.numeric(joined$demand_dm_t), 0), 0)
+  )
+  data.table::setnames(dt, ".fi_geo", geo_col)
+  by_cols <- c("year", geo_col, "livestock_category")
+  dt[, `:=`(.fi_tot = sum(.fi_x), .fi_n = .N), by = by_cols]
+  dt[,
+    code_share := data.table::fifelse(.fi_tot > 0, .fi_x / .fi_tot, 1 / .fi_n)
+  ]
+  out_cols <- c(
+    "year",
+    geo_col,
+    "livestock_category",
+    "live_anim_code",
+    "code_share"
+  )
+  tibble::as_tibble(as.list(dt[, out_cols, with = FALSE]))
 }
 
 # Share of x within a group. NA and negative entries are treated as 0 (a missing
@@ -2104,37 +2181,65 @@ build_feed_demand <- function(
   local = FALSE,
   geo_col = "area_code"
 ) {
-  out <- result |>
-    dplyr::filter(
-      !is.na(.data$item_cbs_code) | .data$feed_group %in% "substitute",
-      .data$intake_dm_t > 0
-    ) |>
-    dplyr::summarise(
-      intake = sum(.data$intake, na.rm = TRUE),
-      intake_dry_matter = sum(.data$intake_dry_matter, na.rm = TRUE),
-      .by = dplyr::all_of(c(
-        "year",
-        geo_col,
-        "sub_territory",
-        "live_anim_code",
-        "item_cbs_code",
-        "feed_type"
-      ))
-    ) |>
-    dplyr::mutate(
-      year = as.integer(.data$year),
-      live_anim_code = as.integer(.data$live_anim_code),
-      item_cbs_code = as.integer(.data$item_cbs_code),
-      supply = .data$intake,
-      loss = 0,
-      loss_share = 0
-    )
-  if (identical(geo_col, "polity_code")) {
-    out$polity_code <- as.character(out$polity_code)
-  } else {
-    out$area_code <- as.integer(out$area_code)
+  keep <- (!is.na(result$item_cbs_code) | result$feed_group %in% "substitute") &
+    !is.na(result$intake_dm_t) &
+    result$intake_dm_t > 0
+  if (!any(keep)) {
+    empty_geo <- if (identical(geo_col, "polity_code")) {
+      character()
+    } else {
+      integer()
+    }
+    empty <- tibble::as_tibble(c(
+      list(year = integer()),
+      rlang::set_names(list(empty_geo), geo_col),
+      list(
+        sub_territory = result$sub_territory[0L],
+        live_anim_code = integer(),
+        item_cbs_code = integer(),
+        feed_type = as.character(result$feed_type[0L]),
+        supply = double(),
+        intake = double(),
+        intake_dry_matter = double(),
+        loss = double(),
+        loss_share = double()
+      )
+    ))
+    return(.select_feed_intake_cols(empty, local, geo_col = geo_col))
   }
-  .select_feed_intake_cols(out, local, geo_col = geo_col)
+  geo_vals <- if (identical(geo_col, "polity_code")) {
+    as.character(result[[geo_col]][keep])
+  } else {
+    as.integer(result[[geo_col]][keep])
+  }
+  dt <- data.table::data.table(
+    year = as.integer(result$year[keep]),
+    .fi_geo = geo_vals,
+    sub_territory = result$sub_territory[keep],
+    live_anim_code = as.integer(result$live_anim_code[keep]),
+    item_cbs_code = as.integer(result$item_cbs_code[keep]),
+    feed_type = result$feed_type[keep],
+    intake = as.numeric(result$intake[keep]),
+    intake_dry_matter = as.numeric(result$intake_dry_matter[keep])
+  )
+  data.table::setnames(dt, ".fi_geo", geo_col)
+  by_cols <- c(
+    "year",
+    geo_col,
+    "sub_territory",
+    "live_anim_code",
+    "item_cbs_code",
+    "feed_type"
+  )
+  agg <- dt[,
+    .(
+      intake = sum(intake, na.rm = TRUE),
+      intake_dry_matter = sum(intake_dry_matter, na.rm = TRUE)
+    ),
+    by = by_cols
+  ]
+  agg[, `:=`(supply = intake, loss = 0, loss_share = 0)]
+  .select_feed_intake_cols(agg, local, geo_col = geo_col)
 }
 
 # Emit the contract columns, inserting sub_territory (cell) for the local
@@ -2166,6 +2271,11 @@ build_feed_demand <- function(
     ),
     cols
   )
+  if (data.table::is.data.table(agg)) {
+    out <- agg[, cols, with = FALSE]
+    data.table::setorderv(out, key_cols, na.last = TRUE)
+    return(tibble::as_tibble(as.list(out)))
+  }
   agg |>
     dplyr::select(dplyr::all_of(cols)) |>
     dplyr::arrange(dplyr::across(dplyr::all_of(key_cols)))
