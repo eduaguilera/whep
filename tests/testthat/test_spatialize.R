@@ -77,6 +77,7 @@ multi_crop_fixture <- function() {
 # build_gridded_landuse ---------------------------------------------------------
 
 testthat::test_that("build_gridded_landuse returns one row per crop-cell with correct columns", {
+  testthat::skip_if_not_installed("pointblank")
   fix <- two_country_fixture()
   result <- build_gridded_landuse(
     fix$country_areas,
@@ -372,6 +373,7 @@ testthat::test_that("build_gridded_landuse handles irrigation split", {
 # CFT aggregation ---------------------------------------------------------------
 
 testthat::test_that("build_gridded_landuse aggregates to CFTs when mapping provided", {
+  testthat::skip_if_not_installed("pointblank")
   fix <- multi_crop_fixture()
   cft_map <- tibble::tribble(
     ~item_prod_code, ~cft_name,
@@ -1209,6 +1211,7 @@ testthat::test_that("build_gridded_landuse keeps on-bucket grids silent", {
 })
 
 testthat::test_that("area_key = polity_area leaves no disagreeing key", {
+  testthat::skip_if_not_installed("pointblank")
   fix <- off_bucket_fixture()
   testthat::local_mocked_bindings(
     .cell_polity_bucket_lookup = function() {

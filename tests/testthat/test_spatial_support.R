@@ -19,6 +19,7 @@
 }
 
 testthat::test_that(".carbon_cell_support runs purely on polity_code with exact parity", {
+  testthat::skip_if_not_installed("pointblank")
   out_pol <- whep:::.carbon_cell_support(.ss_polity_support(), year = 2015L)
   out_leg <- whep:::.carbon_cell_support(.ss_legacy_support(), year = 2015L)
 
