@@ -11,7 +11,7 @@ mature cohorts (&quot;Adult Female&quot;, &quot;Adult Male&quot;, &quot;Adult&qu
 the species pregnancy fraction (IPCC 2019 Vol 4 Ch 10, pp. 10.18 and
 10.28). Beef breeding cows (&quot;Adult Female&quot; of non-dairy cattle) take the
 &quot;Pregnant, %&quot; of the IPCC 2019 Table 10A.2 &quot;Mature Females&quot; row for their
-IPCC region, resolved from iso3 or area_code. A cohort of NA or
+IPCC region, resolved from polity_code or iso3. A cohort of NA or
 &quot;All&quot; is a whole-herd row and keeps both species defaults. Any other
 cohort label aborts. Values the caller supplies are kept."><meta property="og:description" content="Calculate gross energy (GE) intake per IPCC 2019 Tier 2 equations
 (Vol 4, Ch 10). Estimates net energy components for maintenance,
@@ -25,7 +25,7 @@ mature cohorts (&quot;Adult Female&quot;, &quot;Adult Male&quot;, &quot;Adult&qu
 the species pregnancy fraction (IPCC 2019 Vol 4 Ch 10, pp. 10.18 and
 10.28). Beef breeding cows (&quot;Adult Female&quot; of non-dairy cattle) take the
 &quot;Pregnant, %&quot; of the IPCC 2019 Table 10A.2 &quot;Mature Females&quot; row for their
-IPCC region, resolved from iso3 or area_code. A cohort of NA or
+IPCC region, resolved from polity_code or iso3. A cohort of NA or
 &quot;All&quot; is a whole-herd row and keeps both species defaults. Any other
 cohort label aborts. Values the caller supplies are kept."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
     <a href="#main" class="visually-hidden-focusable">Skip to contents</a>
@@ -79,7 +79,7 @@ mature cohorts (<code>"Adult Female"</code>, <code>"Adult Male"</code>, <code>"A
 the species pregnancy fraction (IPCC 2019 Vol 4 Ch 10, pp. 10.18 and
 10.28). Beef breeding cows (<code>"Adult Female"</code> of non-dairy cattle) take the
 "Pregnant, %" of the IPCC 2019 Table 10A.2 "Mature Females" row for their
-IPCC region, resolved from <code>iso3</code> or <code>area_code</code>. A cohort of <code>NA</code> or
+IPCC region, resolved from <code>polity_code</code> or <code>iso3</code>. A cohort of <code>NA</code> or
 <code>"All"</code> is a whole-herd row and keeps both species defaults. Any other
 cohort label aborts. Values the caller supplies are kept.</p>
     </div>
@@ -99,7 +99,7 @@ cohort label aborts. Values the caller supplies are kept.</p>
 
 <dl><dt id="arg-data">data<a class="anchor" aria-label="anchor" href="#arg-data"></a></dt>
 <dd><p>A dataframe with columns <code>species</code>, <code>cohort</code>, <code>heads</code>,
-and optionally <code>iso3</code>. Optional production columns: <code>weight</code>,
+and optionally <code>polity_code</code> or <code>iso3</code>. Optional production columns: <code>weight</code>,
 <code>milk_yield_kg_day</code>, <code>fat_percent</code>, <code>weight_gain_kg_day</code>,
 <code>work_hours_day</code>, <code>work_coef</code>, <code>cfi</code>, <code>pregnant_fraction</code>,
 <code>temperature_c</code>, <code>diet_quality</code>, <code>grazing_distance_km</code>, <code>system</code>.

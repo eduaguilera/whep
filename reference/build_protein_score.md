@@ -43,16 +43,17 @@ build_protein_score(data = list())
 
 - data:
 
-  Named list of injected inputs. `protein_supply` (`year`, `area_code`,
-  `item_cbs_code`, `protein_t`), `amino_acids` (`item_cbs_code`,
-  `amino_acid`, `mg_per_g_protein`) and `digestibility`
-  (`item_cbs_code`, `digestibility`) are required; `pattern`
-  (`amino_acid`, `mg_per_g_protein`) overrides the packaged adult
-  reference pattern.
+  Named list of injected inputs. `protein_supply` (`year`,
+  `polity_code`, `item_cbs_code`, `protein_t`; legacy `area_code` is
+  resolved at Boundary 1 via `.ensure_polity_key()`), `amino_acids`
+  (`item_cbs_code`, `amino_acid`, `mg_per_g_protein`) and
+  `digestibility` (`item_cbs_code`, `digestibility`) are required;
+  `pattern` (`amino_acid`, `mg_per_g_protein`) overrides the packaged
+  adult reference pattern.
 
 ## Value
 
-A tibble keyed by `year`, `area_code` with `quality`,
+A tibble keyed by `year`, `polity_code` with `quality`,
 `amino_acid_score`, `digestibility`, `limiting_amino_acid`,
 `protein_scored_share` and `method_quality`, plus the polity columns
 below.
@@ -115,10 +116,10 @@ extra column.
 build_protein_score(
   data = list(
     protein_supply = tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code, ~protein_t,
-      2010L, 10L,        1L,             52.0,
-      2010L, 10L,        2L,             22.0,
-      2010L, 10L,        3L,             11.9
+      ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+      2010L, "AUS-1901-2025", 1L,             52.0,
+      2010L, "AUS-1901-2025", 2L,             22.0,
+      2010L, "AUS-1901-2025", 3L,             11.9
     ),
     digestibility = tibble::tribble(
       ~item_cbs_code, ~digestibility,
@@ -138,11 +139,11 @@ build_protein_score(
     )
   )
 )
-#> # A tibble: 1 × 13
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2010        10               10 AUS-1901-2025         Australia            
-#> # ℹ 8 more variables: reporting_polity_has_geometry <lgl>, polity_code <chr>,
+#> # A tibble: 1 × 11
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2010 AUS-1901-2025 AUS-1901-2025         Australia            
+#> # ℹ 7 more variables: reporting_polity_has_geometry <lgl>,
 #> #   amino_acid_score <dbl>, limiting_amino_acid <chr>, digestibility <dbl>,
 #> #   protein_scored_share <dbl>, quality <dbl>, method_quality <chr>
 ```

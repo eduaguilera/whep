@@ -13,10 +13,10 @@ stage: mature cohorts (`"Adult Female"`, `"Adult Male"`, `"Adult"`,
 cohorts take the species pregnancy fraction (IPCC 2019 Vol 4 Ch 10, pp.
 10.18 and 10.28). Beef breeding cows (`"Adult Female"` of non-dairy
 cattle) take the "Pregnant, %" of the IPCC 2019 Table 10A.2 "Mature
-Females" row for their IPCC region, resolved from `iso3` or `area_code`.
-A cohort of `NA` or `"All"` is a whole-herd row and keeps both species
-defaults. Any other cohort label aborts. Values the caller supplies are
-kept.
+Females" row for their IPCC region, resolved from `polity_code` or
+`iso3`. A cohort of `NA` or `"All"` is a whole-herd row and keeps both
+species defaults. Any other cohort label aborts. Values the caller
+supplies are kept.
 
 ## Usage
 
@@ -33,17 +33,17 @@ estimate_energy_demand(
 - data:
 
   A dataframe with columns `species`, `cohort`, `heads`, and optionally
-  `iso3`. Optional production columns: `weight`, `milk_yield_kg_day`,
-  `fat_percent`, `weight_gain_kg_day`, `work_hours_day`, `work_coef`,
-  `cfi`, `pregnant_fraction`, `temperature_c`, `diet_quality`,
-  `grazing_distance_km`, `system`. `work_coef` overrides the joined IPCC
-  work coefficient (`cw`, 0 by default for every species) for rows that
-  need draught/work energy (IPCC Eq 10.11) without changing the global
-  default. `cfi` overrides the joined maintenance coefficient
-  (`cfi_mj_day_kg075`, IPCC Eq 10.3) for rows whose herd-average
-  maintenance requirement is known from a national inventory (e.g. a
-  housed dairy herd calibrated to a Zootecnicas/NIR Cfi), without
-  changing the global default.
+  `polity_code` or `iso3`. Optional production columns: `weight`,
+  `milk_yield_kg_day`, `fat_percent`, `weight_gain_kg_day`,
+  `work_hours_day`, `work_coef`, `cfi`, `pregnant_fraction`,
+  `temperature_c`, `diet_quality`, `grazing_distance_km`, `system`.
+  `work_coef` overrides the joined IPCC work coefficient (`cw`, 0 by
+  default for every species) for rows that need draught/work energy
+  (IPCC Eq 10.11) without changing the global default. `cfi` overrides
+  the joined maintenance coefficient (`cfi_mj_day_kg075`, IPCC Eq 10.3)
+  for rows whose herd-average maintenance requirement is known from a
+  national inventory (e.g. a housed dairy herd calibrated to a
+  Zootecnicas/NIR Cfi), without changing the global default.
 
 - method:
 

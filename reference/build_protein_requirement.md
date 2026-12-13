@@ -46,9 +46,10 @@ build_protein_requirement(data = list(), requirement = c("average", "safe"))
 - data:
 
   Named list of injected inputs. `population_age` is required: `year`,
-  `area_code`, `age_start`, `age_span`, `sex` (`"m"` / `"f"`) and
-  `population`. `protein_requirement` and `protein_scoring_pattern`
-  override the packaged coefficient tables.
+  `polity_code` (or `reporting_polity_code`, or legacy `area_code`),
+  `age_start`, `age_span`, `sex` (`"m"` / `"f"`) and `population`.
+  `protein_requirement` and `protein_scoring_pattern` override the
+  packaged coefficient tables.
 
 - requirement:
 
@@ -57,10 +58,11 @@ build_protein_requirement(data = list(), requirement = c("average", "safe"))
 
 ## Value
 
-A tibble keyed by `year`, `area_code` with `requirement_g_cap_day`,
-`population`, `method_requirement`, the scoring pattern columns
-`lysine_mg_g`, `saa_mg_g`, `threonine_mg_g` and `tryptophan_mg_g`, plus
-the polity columns below.
+A tibble keyed by `year`, `polity_code` (or `area_code` for legacy
+inputs) with `requirement_g_cap_day`, `population`,
+`method_requirement`, the scoring pattern columns `lysine_mg_g`,
+`saa_mg_g`, `threonine_mg_g` and `tryptophan_mg_g`, plus the polity
+columns below.
 
 ## Polity columns
 
@@ -119,18 +121,18 @@ extra column.
 build_protein_requirement(
   data = list(
     population_age = tibble::tribble(
-      ~year, ~area_code, ~age_start, ~age_span, ~sex, ~population,
-      2010L, 10L,        0L,         5L,        "m",  1000,
-      2010L, 10L,        0L,         5L,        "f",  1000,
-      2010L, 10L,        20L,        5L,        "m",  3000,
-      2010L, 10L,        20L,        5L,        "f",  3000
+      ~year, ~polity_code,    ~age_start, ~age_span, ~sex, ~population,
+      2010L, "AUS-1901-2025", 0L,         5L,        "m",  1000,
+      2010L, "AUS-1901-2025", 0L,         5L,        "f",  1000,
+      2010L, "AUS-1901-2025", 20L,        5L,        "m",  3000,
+      2010L, "AUS-1901-2025", 20L,        5L,        "f",  3000
     )
   )
 )
-#> # A tibble: 1 × 13
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2010        10               10 AUS-1901-2025         Australia            
+#> # A tibble: 1 × 12
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2010 AUS-1901-2025 AUS-1901-2025         Australia            
 #> # ℹ 8 more variables: reporting_polity_has_geometry <lgl>,
 #> #   requirement_g_cap_day <dbl>, lysine_mg_g <dbl>, saa_mg_g <dbl>,
 #> #   threonine_mg_g <dbl>, tryptophan_mg_g <dbl>, population <dbl>,

@@ -94,23 +94,24 @@ parameter, default 0.8, flagged provisional).</p>
 
 
 <dl><dt id="arg-n-percapita">n_percapita<a class="anchor" aria-label="anchor" href="#arg-n-percapita"></a></dt>
-<dd><p>A tibble keyed by <code>year</code>, <code>area_code</code> with
-<code>n_percapita_kg</code>, the country total anthropogenic reactive N per capita
-(kg N/cap/yr, synthetic plus biological fixation), from
-<code><a href="build_n_percapita.html">build_n_percapita()</a></code> or injected directly.</p></dd>
+<dd><p>A tibble keyed by <code>year</code>, <code>polity_code</code> (or legacy
+<code>area_code</code>) with <code>n_percapita_kg</code>, the country total anthropogenic
+reactive N per capita (kg N/cap/yr, synthetic plus biological fixation),
+from <code><a href="build_n_percapita.html">build_n_percapita()</a></code> or injected directly.</p></dd>
 
 
 <dt id="arg-nourishment">nourishment<a class="anchor" aria-label="anchor" href="#arg-nourishment"></a></dt>
-<dd><p>A tibble keyed by <code>year</code>, <code>area_code</code> with <code>value_norm</code>
-(the nourishment normalization, for example a <code><a href="normalize_nourishment.html">normalize_nourishment()</a></code>
-output) and <code>population</code> (absolute persons), whose per-year population sum
-sets the world per-capita boundary.</p></dd>
+<dd><p>A tibble keyed by <code>year</code>, <code>polity_code</code> (or legacy
+<code>area_code</code>) with <code>value_norm</code> (the nourishment normalization, for example
+a <code><a href="normalize_nourishment.html">normalize_nourishment()</a></code> output) and <code>population</code> (absolute persons),
+whose per-year population sum sets the world per-capita boundary.</p></dd>
 
 
 <dt id="arg-population">population<a class="anchor" aria-label="anchor" href="#arg-population"></a></dt>
 <dd><p>Optional complete population tibble keyed by <code>year</code>,
-<code>area_code</code>, with <code>population</code> in persons. Supplying it prevents countries
-missing nourishment data from being omitted from the world denominator.</p></dd>
+<code>polity_code</code> (or legacy <code>area_code</code>), with <code>population</code> in persons.
+Supplying it prevents countries missing nourishment data from being
+omitted from the world denominator.</p></dd>
 
 
 <dt id="arg-params">params<a class="anchor" aria-label="anchor" href="#arg-params"></a></dt>
@@ -125,7 +126,7 @@ to the normalized boundary pressure. Defaults to <code>0.8</code> (provisional).
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble keyed by <code>year</code>, <code>area_code</code> with <code>nourish_norm</code> (the
+    <p>A tibble keyed by <code>year</code>, <code>polity_code</code> with <code>nourish_norm</code> (the
 nourishment normalization), <code>boundary_norm</code> (the afs-scaled per-capita
 boundary normalization) and <code>population</code>.</p>
     </div>
@@ -134,21 +135,21 @@ boundary normalization) and <code>population</code>.</p>
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">build_n_boundary_percapita</span><span class="op">(</span></span></span>
 <span class="r-in"><span>  n_percapita <span class="op">=</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>    <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">area_code</span>, <span class="op">~</span><span class="va">n_percapita_kg</span>,</span></span>
-<span class="r-in"><span>    <span class="fl">2000L</span>, <span class="fl">10L</span>, <span class="fl">5</span>,</span></span>
-<span class="r-in"><span>    <span class="fl">2000L</span>, <span class="fl">20L</span>, <span class="fl">15</span></span></span>
+<span class="r-in"><span>    <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">polity_code</span>, <span class="op">~</span><span class="va">n_percapita_kg</span>,</span></span>
+<span class="r-in"><span>    <span class="fl">2000L</span>, <span class="st">"AUS-1901-2025"</span>, <span class="fl">5</span>,</span></span>
+<span class="r-in"><span>    <span class="fl">2000L</span>, <span class="st">"BWA-1966-2025"</span>, <span class="fl">15</span></span></span>
 <span class="r-in"><span>  <span class="op">)</span>,</span></span>
 <span class="r-in"><span>  nourishment <span class="op">=</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>    <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">area_code</span>, <span class="op">~</span><span class="va">value_norm</span>, <span class="op">~</span><span class="va">population</span>,</span></span>
-<span class="r-in"><span>    <span class="fl">2000L</span>, <span class="fl">10L</span>, <span class="fl">0.8</span>, <span class="fl">3e9</span>,</span></span>
-<span class="r-in"><span>    <span class="fl">2000L</span>, <span class="fl">20L</span>, <span class="fl">1.5</span>, <span class="fl">3e9</span></span></span>
+<span class="r-in"><span>    <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">polity_code</span>, <span class="op">~</span><span class="va">value_norm</span>, <span class="op">~</span><span class="va">population</span>,</span></span>
+<span class="r-in"><span>    <span class="fl">2000L</span>, <span class="st">"AUS-1901-2025"</span>, <span class="fl">0.8</span>, <span class="fl">3e9</span>,</span></span>
+<span class="r-in"><span>    <span class="fl">2000L</span>, <span class="st">"BWA-1966-2025"</span>, <span class="fl">1.5</span>, <span class="fl">3e9</span></span></span>
 <span class="r-in"><span>  <span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 2 × 5</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>    year area_code nourish_norm boundary_norm population</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>        <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>      <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>000        10          0.8          0.4  <span style="text-decoration: underline;">3</span>000<span style="text-decoration: underline;">000</span>000</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  <span style="text-decoration: underline;">2</span>000        20          1.5          1.17 <span style="text-decoration: underline;">3</span>000<span style="text-decoration: underline;">000</span>000</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    year polity_code   nourish_norm boundary_norm population</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>      <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>000 AUS-1901-2025          0.8          0.4  <span style="text-decoration: underline;">3</span>000<span style="text-decoration: underline;">000</span>000</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  <span style="text-decoration: underline;">2</span>000 BWA-1966-2025          1.5          1.17 <span style="text-decoration: underline;">3</span>000<span style="text-decoration: underline;">000</span>000</span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

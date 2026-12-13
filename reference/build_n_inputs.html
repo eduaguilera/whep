@@ -140,7 +140,7 @@ keeps every year the assembled inputs cover.</p></dd>
 
 <dt id="arg-resolution">resolution<a class="anchor" aria-label="anchor" href="#arg-resolution"></a></dt>
 <dd><p><code>"grid"</code> (default, per cell/crop/year/fert_type) or
-<code>"polity"</code> (summed to <code>area_code</code>/<code>item_cbs_code</code>/<code>year</code>/<code>fert_type</code>).</p></dd>
+<code>"polity"</code> (summed to <code>polity_code</code>/<code>item_cbs_code</code>/<code>year</code>/<code>fert_type</code>).</p></dd>
 
 
 <dt id="arg-synthetic-method">synthetic_method<a class="anchor" aria-label="anchor" href="#arg-synthetic-method"></a></dt>
@@ -222,12 +222,12 @@ see – that check compares the assembled rows against themselves
 (#1034). The one exception is <code>carbon_balance</code>, which warns instead: its
 stream keeps only <code>son_change_kgn_ha &gt; 0</code>, so contributing nothing is an
 observation there as well as a symptom.</p><ul><li><p><code>bnf_input</code>: <code><a href="calculate_bnf.html">calculate_bnf()</a></code>'s required input tibble (<code>lon</code>, <code>lat</code>,
-<code>area_code</code>, <code>year</code>, <code>item_prod_code</code>, <code>crop_npp_n_t</code>, <code>product_n_t</code>,
+<code>polity_code</code>, <code>year</code>, <code>item_prod_code</code>, <code>crop_npp_n_t</code>, <code>product_n_t</code>,
 <code>weed_npp_n_t</code>, <code>land_use</code>, <code>legumes_seeded</code>,
 <code>seeded_cover_crop_share</code>, <code>area_ha</code>). The <code>"bnf"</code> term's
 <code>n_input_t</code> is the <code>bnf_t</code> column of <code><a href="calculate_bnf.html">calculate_bnf()</a></code>'s output.</p></li>
 <li><p><code>npp_n_input</code>: <code><a href="calculate_npp_carbon_nitrogen.html">calculate_npp_carbon_nitrogen()</a></code>'s required input
-tibble (<code>lon</code>, <code>lat</code>, <code>area_code</code>, <code>year</code>, <code>item_prod_code</code>,
+tibble (<code>lon</code>, <code>lat</code>, <code>polity_code</code>, <code>year</code>, <code>item_prod_code</code>,
 <code>item_cbs_code</code>, <code>product_dm_t</code>, <code>residue_dm_t</code>, <code>root_dm_t</code>,
 optionally <code>residue_soil_dm_t</code>). The <code>"recycling"</code> term's
 <code>n_input_t</code> is <code>root_n_t</code> plus <code>residue_soil_n_t</code>, the residue N left
@@ -237,7 +237,7 @@ the input does not carry <code>residue_soil_dm_t</code>,
 <code>residue_destiny_method</code>, <code>residue_destiny_recovery</code> and
 <code>residue_bedding_fraction</code> (see <code><a href="build_nitrogen_balance.html">build_nitrogen_balance()</a></code>; the same
 arguments split the residue removal outputs there) and the polity's
-<code>region_krausmann</code> and <code>region_un_sub</code> taken from <code>area_code</code> when the
+<code>region_krausmann</code> and <code>region_un_sub</code> taken from <code>polity_code</code> when the
 input does not carry them. An input that already carries
 <code>residue_soil_dm_t</code> is recycled on the caller's destinies, while
 <code><a href="build_nitrogen_balance.html">build_nitrogen_balance()</a></code> books its residue removals from
@@ -281,7 +281,7 @@ carrying <code>land_area_ha</code>, <code>inland_water_ha</code> and <code>ice_a
 for it without them aborts rather than silently returning the whole
 territory. Recorded in <code>method_deposition_scope</code>.</p></li>
 <li><p><code>ag_land_support</code>: agricultural physical land support keyed by <code>lon</code>,
-<code>lat</code>, <code>area_code</code>, <code>year</code>, <code>item_cbs_code</code>, with <code>land_use</code>
+<code>lat</code>, <code>polity_code</code>, <code>year</code>, <code>item_cbs_code</code>, with <code>land_use</code>
 (<code>"cropland"</code> or <code>"grassland"</code>) and positive <code>area_ha</code>. Optional: when
 absent it is derived natively by <code><a href="build_ag_land_support.html">build_ag_land_support()</a></code> from
 <code>cell_polity</code>, <code>type_cropland</code>, the crop allocation and
@@ -314,7 +314,7 @@ that rule leaves stranded reaches <code>method_unsupported</code>.</p></li>
 residual a source cell WITH cropland gets back: capped at the cell's own
 room, the excess placed by <code>human_n_method_residual</code>, or kept whole.</p></li>
 <li><p><code>carbon_balance</code>: <code><a href="build_carbon_balance.html">build_carbon_balance()</a></code>'s <code>"grid"</code>-resolution
-output (<code>lon</code>, <code>lat</code>, <code>area_code</code>, <code>land_use</code>, <code>year</code>, <code>area_ha</code>,
+output (<code>lon</code>, <code>lat</code>, <code>polity_code</code>, <code>land_use</code>, <code>year</code>, <code>area_ha</code>,
 <code>son_change_kgn_ha</code>); this driver requires it supplied directly, it
 is never computed here. The <code>"som_mineralization"</code> term keeps the
 cropland rows with <code>son_change_kgn_ha &gt; 0</code> and takes
@@ -344,9 +344,9 @@ synthetic and FAOSTAT-manure component-coverage checks. The latter
 warns and retains the former mixture when a CBS group has an absent
 production component; it does not establish that mixture as correct.</p></li>
 <li><p><code>coello_rates</code>: crop-specific synthetic-N rate table shaped like
-<a href="coello_synthetic_n.html">coello_synthetic_n</a> (<code>year</code>, <code>area_code</code>, <code>item_cbs_code</code>,
-<code>kg_n_ha</code>); defaults to <code><a href="coello_synthetic_n.html">whep::coello_synthetic_n</a></code>. Used only when
-<code>synthetic_method = "coello"</code>.</p></li>
+<a href="coello_synthetic_n.html">coello_synthetic_n</a> (<code>year</code>, <code>polity_code</code> or legacy <code>area_code</code>,
+<code>item_cbs_code</code>, <code>kg_n_ha</code>); defaults to <code><a href="coello_synthetic_n.html">whep::coello_synthetic_n</a></code>.
+Used only when <code>synthetic_method = "coello"</code>.</p></li>
 <li><p><code>method_unsupported</code>: the <code>method_unsupported</code> argument, supplied on
 <code>data</code> instead, so that <code><a href="build_nitrogen_balance.html">build_nitrogen_balance()</a></code> can select it by
 forwarding its own <code>data</code> list.</p></li>
@@ -393,13 +393,13 @@ uses <code>data$manure_method %||% "livestock_intake"</code>.</p></dd>
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble. At <code>resolution = "grid"</code>: <code>lon</code>, <code>lat</code>, <code>area_code</code>,
+    <p>A tibble. At <code>resolution = "grid"</code>: <code>lon</code>, <code>lat</code>, <code>polity_code</code>,
 <code>item_cbs_code</code>, <code>year</code>, <code>fert_type</code>, <code>n_input_t</code>,
 <code>method_recycling_n</code>, <code>method_synthetic</code>, <code>method_deposition</code>,
 <code>method_deposition_scope</code>, <code>method_human_population</code>,
 <code>method_human_kgn_cap</code>, <code>method_unsupported</code>, <code>method_manure</code>,
 <code>excreta_cpp_share</code>, <code>method_excreta_species</code>, <code>method_unattributed</code>. At
-<code>resolution = "polity"</code>: <code>area_code</code>, <code>item_cbs_code</code>, <code>year</code>,
+<code>resolution = "polity"</code>: <code>polity_code</code>, <code>item_cbs_code</code>, <code>year</code>,
 <code>fert_type</code>, <code>method_recycling_n</code>, <code>method_synthetic</code>,
 <code>method_deposition</code>, <code>method_deposition_scope</code>,
 <code>method_human_population</code>, <code>method_human_kgn_cap</code>, <code>method_unsupported</code>,
@@ -502,18 +502,18 @@ column.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">build_n_inputs</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 9 × 22</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>    year area_code polity_area_code reporting_polity_code reporting_polity_name</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>020         1                1 ARM-1991-2025         Armenia              </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  <span style="text-decoration: underline;">2</span>020         1                1 ARM-1991-2025         Armenia              </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span>  <span style="text-decoration: underline;">2</span>020         1                1 ARM-1991-2025         Armenia              </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">4</span>  <span style="text-decoration: underline;">2</span>020         1                1 ARM-1991-2025         Armenia              </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">5</span>  <span style="text-decoration: underline;">2</span>020         1                1 ARM-1991-2025         Armenia              </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">6</span>  <span style="text-decoration: underline;">2</span>020         1                1 ARM-1991-2025         Armenia              </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">7</span>  <span style="text-decoration: underline;">2</span>020         1                1 ARM-1991-2025         Armenia              </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">8</span>  <span style="text-decoration: underline;">2</span>020         1                1 ARM-1991-2025         Armenia              </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">9</span>  <span style="text-decoration: underline;">2</span>020         1                1 ARM-1991-2025         Armenia              </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 9 × 21</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    year polity_code   reporting_polity_code reporting_polity_name</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>020 ARM-1991-2025 ARM-1991-2025         Armenia              </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  <span style="text-decoration: underline;">2</span>020 ARM-1991-2025 ARM-1991-2025         Armenia              </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span>  <span style="text-decoration: underline;">2</span>020 ARM-1991-2025 ARM-1991-2025         Armenia              </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">4</span>  <span style="text-decoration: underline;">2</span>020 ARM-1991-2025 ARM-1991-2025         Armenia              </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">5</span>  <span style="text-decoration: underline;">2</span>020 ARM-1991-2025 ARM-1991-2025         Armenia              </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">6</span>  <span style="text-decoration: underline;">2</span>020 ARM-1991-2025 ARM-1991-2025         Armenia              </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">7</span>  <span style="text-decoration: underline;">2</span>020 ARM-1991-2025 ARM-1991-2025         Armenia              </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">8</span>  <span style="text-decoration: underline;">2</span>020 ARM-1991-2025 ARM-1991-2025         Armenia              </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">9</span>  <span style="text-decoration: underline;">2</span>020 ARM-1991-2025 ARM-1991-2025         Armenia              </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 17 more variables: reporting_polity_has_geometry &lt;lgl&gt;, lon &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   lat &lt;dbl&gt;, item_cbs_code &lt;int&gt;, fert_type &lt;chr&gt;, n_input_t &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_recycling_n &lt;chr&gt;, method_synthetic &lt;chr&gt;, method_deposition &lt;chr&gt;,</span></span>

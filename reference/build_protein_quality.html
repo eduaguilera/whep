@@ -159,9 +159,10 @@ whole-commodity agronomic nitrogen; <code>"low"</code> and <code>"high"</code> g
 
 <dl><dt id="arg-data">data<a class="anchor" aria-label="anchor" href="#arg-data"></a></dt>
 <dd><p>Named list of injected inputs. <code>protein_supply</code> (<code>year</code>,
-<code>area_code</code>, <code>item_cbs_code</code>, <code>protein_t</code>) is required;
-<code>protein_digestibility</code>, <code>protein_digestibility_items</code> and
-<code>protein_digestibility_trs935</code> override the packaged tables.</p></dd>
+<code>polity_code</code> — or <code>reporting_polity_code</code> / legacy <code>area_code</code> —
+<code>item_cbs_code</code>, <code>protein_t</code>) is required; <code>protein_digestibility</code>,
+<code>protein_digestibility_items</code> and <code>protein_digestibility_trs935</code> override
+the packaged tables.</p></dd>
 
 
 <dt id="arg-method">method<a class="anchor" aria-label="anchor" href="#arg-method"></a></dt>
@@ -177,8 +178,8 @@ or <code>"low"</code> / <code>"high"</code>, the plausible bracket. Ignored by t
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble keyed by <code>year</code>, <code>area_code</code> with <code>quality</code>,
-<code>animal_protein_share</code>, <code>protein_classified_share</code>,
+    <p>A tibble keyed by <code>year</code>, <code>polity_code</code> (or <code>area_code</code> for legacy
+inputs) with <code>quality</code>, <code>animal_protein_share</code>, <code>protein_classified_share</code>,
 <code>protein_measured_share</code> (the share carrying a measured Table 5 value
 rather than the class rate) and <code>method_quality</code>, plus the polity columns
 below.</p>
@@ -227,16 +228,16 @@ column.</p>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">build_protein_quality</span><span class="op">(</span></span></span>
 <span class="r-in"><span>  data <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span></span></span>
 <span class="r-in"><span>    protein_supply <span class="op">=</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>      <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">area_code</span>, <span class="op">~</span><span class="va">item_cbs_code</span>, <span class="op">~</span><span class="va">protein_t</span>,</span></span>
-<span class="r-in"><span>      <span class="fl">2010L</span>, <span class="fl">10L</span>,        <span class="fl">2731L</span>,          <span class="fl">40</span>,</span></span>
-<span class="r-in"><span>      <span class="fl">2010L</span>, <span class="fl">10L</span>,        <span class="fl">2511L</span>,          <span class="fl">60</span></span></span>
+<span class="r-in"><span>      <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">polity_code</span>,    <span class="op">~</span><span class="va">item_cbs_code</span>, <span class="op">~</span><span class="va">protein_t</span>,</span></span>
+<span class="r-in"><span>      <span class="fl">2010L</span>, <span class="st">"AUS-1901-2025"</span>, <span class="fl">2731L</span>,          <span class="fl">40</span>,</span></span>
+<span class="r-in"><span>      <span class="fl">2010L</span>, <span class="st">"AUS-1901-2025"</span>, <span class="fl">2511L</span>,          <span class="fl">60</span></span></span>
 <span class="r-in"><span>    <span class="op">)</span></span></span>
 <span class="r-in"><span>  <span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 11</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>    year area_code polity_area_code reporting_polity_code reporting_polity_name</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>010        10               10 AUS-1901-2025         Australia            </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 10</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    year polity_code   reporting_polity_code reporting_polity_name</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>010 AUS-1901-2025 AUS-1901-2025         Australia            </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 6 more variables: reporting_polity_has_geometry &lt;lgl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   animal_protein_share &lt;dbl&gt;, protein_classified_share &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   protein_measured_share &lt;dbl&gt;, quality &lt;dbl&gt;, method_quality &lt;chr&gt;</span></span>

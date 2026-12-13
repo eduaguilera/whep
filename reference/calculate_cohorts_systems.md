@@ -48,7 +48,8 @@ calculate_cohorts_systems(
 
 - data:
 
-  Dataframe with `species`, `heads`, and optionally `iso3` or `region`.
+  Dataframe with `species`, `heads`, and optionally `polity_code`,
+  `iso3`, or `region`.
 
 - system_shares:
 

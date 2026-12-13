@@ -301,11 +301,11 @@ extra column.
 ``` r
 build_n_boundary_country(example = TRUE)
 #> $country
-#> # A tibble: 2 × 22
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2010         1                1 ARM-1991-2025         Armenia              
-#> 2  2010         2                2 AFG-1919-2025         Afghanistan          
+#> # A tibble: 2 × 21
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2010 AFG-1919-2025 AFG-1919-2025         Afghanistan          
+#> 2  2010 ARM-1991-2025 ARM-1991-2025         Armenia              
 #> # ℹ 17 more variables: reporting_polity_has_geometry <lgl>,
 #> #   exceedance_n_t <dbl>, input_std_n_t <dbl>, excess_share_of_inputs <dbl>,
 #> #   positive_surplus_n_t <dbl>, exceeding_surplus_n_t <dbl>,

@@ -32,7 +32,7 @@ read_habitual_cv(years = NULL, data = NULL, dir = NULL)
 
 ## Value
 
-A tibble with `year`, `area_code`, `cv`.
+A tibble with `year`, `polity_code`, `cv`.
 
 ## Examples
 

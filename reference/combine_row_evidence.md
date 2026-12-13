@@ -12,7 +12,7 @@ argument position. Find those with
 and decide explicitly.
 
 All inputs must agree on `key_columns`: evidence keyed on
-`(area_code, year)` and evidence keyed on `(area_code)` address
+`(polity_code, year)` and evidence keyed on `(polity_code)` address
 different things, and merging them would change what a `row_key` means.
 That aborts rather than being reconciled.
 
@@ -39,8 +39,11 @@ A tibble of row evidence, in canonical order.
 ## Examples
 
 ``` r
-production <- tibble::tibble(area_code = c(724L, 76L), year = 2020L)
-key <- c("area_code", "year")
+production <- tibble::tibble(
+  polity_code = c("ESP-1800-2025", "BRA-1909-2025"),
+  year = 2020L
+)
+key <- c("polity_code", "year")
 recorded_at <- as.POSIXct("2026-01-01", tz = "UTC")
 
 faostat <- row_evidence(
@@ -61,18 +64,18 @@ luh2 <- row_evidence(
 combined <- combine_row_evidence(faostat, luh2)
 combined
 #> # A tibble: 4 × 7
-#>   row_key         key_columns   source_id source_version recorded_at field value
-#>   <chr>           <chr>         <chr>     <chr>          <chr>       <chr> <chr>
-#> 1 "724\u001f2020" area_code,ye… FAOSTAT_… NA             2026-01-01… meth… repo…
-#> 2 "724\u001f2020" area_code,ye… LUH2      NA             2026-01-01… meth… back…
-#> 3 "76\u001f2020"  area_code,ye… FAOSTAT_… NA             2026-01-01… meth… repo…
-#> 4 "76\u001f2020"  area_code,ye… LUH2      NA             2026-01-01… meth… back…
+#>   row_key           key_columns source_id source_version recorded_at field value
+#>   <chr>             <chr>       <chr>     <chr>          <chr>       <chr> <chr>
+#> 1 "BRA-1909-2025\u… polity_cod… FAOSTAT_… NA             2026-01-01… meth… repo…
+#> 2 "BRA-1909-2025\u… polity_cod… LUH2      NA             2026-01-01… meth… back…
+#> 3 "ESP-1800-2025\u… polity_cod… FAOSTAT_… NA             2026-01-01… meth… repo…
+#> 4 "ESP-1800-2025\u… polity_cod… LUH2      NA             2026-01-01… meth… back…
 
 # Both claims survive, and the disagreement is visible.
 evidence_conflicts(combined)
 #> # A tibble: 2 × 5
-#>   row_key         field       n_values values               source_ids        
-#>   <chr>           <chr>          <int> <chr>                <chr>             
-#> 1 "724\u001f2020" method_land        2 back-cast | reported FAOSTAT_prod, LUH2
-#> 2 "76\u001f2020"  method_land        2 back-cast | reported FAOSTAT_prod, LUH2
+#>   row_key                   field       n_values values               source_ids
+#>   <chr>                     <chr>          <int> <chr>                <chr>     
+#> 1 "BRA-1909-2025\u001f2020" method_land        2 back-cast | reported FAOSTAT_p…
+#> 2 "ESP-1800-2025\u001f2020" method_land        2 back-cast | reported FAOSTAT_p…
 ```

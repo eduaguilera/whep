@@ -23,9 +23,8 @@ following columns:
 
 - `year`: The year in which the recorded event occurred.
 
-- `area_code`: The code of the country where the data is from. For code
-  details see e.g.
-  [`add_area_name()`](https://eduaguilera.github.io/whep/reference/add_area_name.md).
+- `polity_code`: The canonical polity code where the data is from (for
+  example `"ESP-1800-2025"`).
 
 - `proc_group`: The type of process taking place. It can be one of:
 
@@ -105,18 +104,18 @@ following columns:
 
 ``` r
 build_supply_use(example = TRUE)
-#> # A tibble: 9 × 11
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name  
-#>   <int>     <int>            <int> <chr>                 <chr>                  
-#> 1  1967        11               11 AUT-1919-2025         Austria                
-#> 2  1978       130              130 MWI-1964-2025         Malawi                 
-#> 3  1985        26               26 BRN-1888-2025         Brunei Darussalam      
-#> 4  1985       206              206 SUD-1956-2011         Sudan (1956-2011)      
-#> 5  2003       102              102 IRN-1828-2025         Iran                   
-#> 6  2003       156              156 NZL-1840-2025         New Zealand            
-#> 7  2011        72               72 FRS-1977-2025         Djibouti (formerly Fre…
-#> 8  2011       174              174 PRT-1800-2025         Portugal               
-#> 9  2021        96               96 HKG-1898-2025         Hong Kong (1898-2025)  
+#> # A tibble: 9 × 10
+#>    year polity_code   reporting_polity_code reporting_polity_name               
+#>   <int> <chr>         <chr>                 <chr>                               
+#> 1  1967 AUT-1919-2025 AUT-1919-2025         Austria                             
+#> 2  1978 MWI-1964-2025 MWI-1964-2025         Malawi                              
+#> 3  1985 BRN-1888-2025 BRN-1888-2025         Brunei Darussalam                   
+#> 4  1985 SUD-1956-2011 SUD-1956-2011         Sudan (1956-2011)                   
+#> 5  2003 IRN-1828-2025 IRN-1828-2025         Iran                                
+#> 6  2003 NZL-1840-2025 NZL-1840-2025         New Zealand                         
+#> 7  2011 FRS-1977-2025 FRS-1977-2025         Djibouti (formerly French Somalilan…
+#> 8  2011 PRT-1800-2025 PRT-1800-2025         Portugal                            
+#> 9  2021 HKG-1898-2025 HKG-1898-2025         Hong Kong (1898-2025)               
 #> # ℹ 6 more variables: reporting_polity_has_geometry <lgl>, proc_group <chr>,
 #> #   proc_cbs_code <int>, item_cbs_code <int>, type <chr>, value <dbl>
 ```

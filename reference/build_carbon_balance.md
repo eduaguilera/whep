@@ -526,15 +526,15 @@ extra column.
 
 ``` r
 build_carbon_balance(example = TRUE)
-#> # A tibble: 6 × 20
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2000         1                1 ARM-1991-2025         Armenia              
-#> 2  2000         1                1 ARM-1991-2025         Armenia              
-#> 3  2001         1                1 ARM-1991-2025         Armenia              
-#> 4  2001         1                1 ARM-1991-2025         Armenia              
-#> 5  2002         1                1 ARM-1991-2025         Armenia              
-#> 6  2002         1                1 ARM-1991-2025         Armenia              
+#> # A tibble: 6 × 19
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2000 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 2  2000 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 3  2001 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 4  2001 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 5  2002 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 6  2002 ARM-1991-2025 ARM-1991-2025         Armenia              
 #> # ℹ 15 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
 #> #   lat <dbl>, land_use <chr>, area_ha <dbl>, stock_mgc_ha <dbl>,
 #> #   mineralization_mgc_ha <dbl>, c_input_mgc_ha <dbl>,

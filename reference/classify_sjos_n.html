@@ -4,7 +4,7 @@ ordered sjos_levels. Per crop (item_cbs_code), the boundary side is
 &quot;Exceedance&quot; when the crop-country-year's exceedance_n_t is positive and
 &quot;Within_boundary&quot; otherwise (the all-zero and missing cases fall to
 &quot;Within_boundary&quot;). The country's nourishment class (nourish, from
-normalize_nourishment()) is joined by year and area_code and broadcast
+normalize_nourishment()) is joined by year and polity_code and broadcast
 to each of its crops. The classification paste(boundary_side, nourish) is
 one of &quot;Within_boundary Under&quot; ... &quot;Exceedance Over&quot;, returned as a factor
 with all six sjos_levels$level levels. This reproduces Global's 2-way remap
@@ -25,7 +25,7 @@ ordered sjos_levels. Per crop (item_cbs_code), the boundary side is
 &quot;Exceedance&quot; when the crop-country-year's exceedance_n_t is positive and
 &quot;Within_boundary&quot; otherwise (the all-zero and missing cases fall to
 &quot;Within_boundary&quot;). The country's nourishment class (nourish, from
-normalize_nourishment()) is joined by year and area_code and broadcast
+normalize_nourishment()) is joined by year and polity_code and broadcast
 to each of its crops. The classification paste(boundary_side, nourish) is
 one of &quot;Within_boundary Under&quot; ... &quot;Exceedance Over&quot;, returned as a factor
 with all six sjos_levels$level levels. This reproduces Global's 2-way remap
@@ -86,7 +86,7 @@ ordered <a href="sjos_levels.html">sjos_levels</a>. Per crop (<code>item_cbs_cod
 <code>"Exceedance"</code> when the crop-country-year's <code>exceedance_n_t</code> is positive and
 <code>"Within_boundary"</code> otherwise (the all-zero and missing cases fall to
 <code>"Within_boundary"</code>). The country's nourishment class (<code>nourish</code>, from
-<code><a href="normalize_nourishment.html">normalize_nourishment()</a></code>) is joined by <code>year</code> and <code>area_code</code> and broadcast
+<code><a href="normalize_nourishment.html">normalize_nourishment()</a></code>) is joined by <code>year</code> and <code>polity_code</code> and broadcast
 to each of its crops. The classification <code>paste(boundary_side, nourish)</code> is
 one of <code>"Within_boundary Under"</code> ... <code>"Exceedance Over"</code>, returned as a factor
 with all six <code>sjos_levels$level</code> levels. This reproduces Global's 2-way remap
@@ -116,14 +116,15 @@ other cells of the same country outweigh it.</p>
 
 <dl><dt id="arg-exceedance">exceedance<a class="anchor" aria-label="anchor" href="#arg-exceedance"></a></dt>
 <dd><p>A <code><a href="build_n_boundary_exceedance.html">build_n_boundary_exceedance()</a></code> output at
-<code>resolution = "country"</code>, keyed by <code>year</code>, <code>area_code</code>, <code>item_cbs_code</code>
-with the mass terms <code>exceedance_n_t</code>, <code>within_boundary_n_t</code>, <code>actual_n_t</code>.</p></dd>
+<code>resolution = "country"</code>, keyed by <code>year</code>, <code>polity_code</code> (or legacy
+<code>area_code</code>), <code>item_cbs_code</code> with the mass terms <code>exceedance_n_t</code>,
+<code>within_boundary_n_t</code>, <code>actual_n_t</code>.</p></dd>
 
 
 <dt id="arg-nourishment">nourishment<a class="anchor" aria-label="anchor" href="#arg-nourishment"></a></dt>
 <dd><p>A <code><a href="normalize_nourishment.html">normalize_nourishment()</a></code> output carrying <code>year</code>,
-<code>area_code</code> and the <code>nourish</code> class (<code>"Under"</code> / <code>"Adequate"</code> / <code>"Over"</code>),
-one row per country-year.</p></dd>
+<code>polity_code</code> (or legacy <code>area_code</code>) and the <code>nourish</code> class (<code>"Under"</code> /
+<code>"Adequate"</code> / <code>"Over"</code>), one row per country-year.</p></dd>
 
 
 <dt id="arg-level-col">level_col<a class="anchor" aria-label="anchor" href="#arg-level-col"></a></dt>
@@ -133,10 +134,10 @@ one row per country-year.</p></dd>
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble keyed by <code>year</code>, <code>area_code</code>, <code>item_cbs_code</code> with the mass
-terms <code>exceedance_n_t</code>, <code>within_boundary_n_t</code>, <code>actual_n_t</code>, the joined
-<code>nourish</code> class, the <code>boundary_side</code> and the classification column (a factor
-over <code>sjos_levels$level</code>, named by <code>level_col</code>).</p>
+    <p>A tibble keyed by <code>year</code>, <code>polity_code</code>, <code>item_cbs_code</code> with the
+mass terms <code>exceedance_n_t</code>, <code>within_boundary_n_t</code>, <code>actual_n_t</code>, the
+joined <code>nourish</code> class, the <code>boundary_side</code> and the classification column
+(a factor over <code>sjos_levels$level</code>, named by <code>level_col</code>).</p>
     </div>
 
     <div class="section level2">
@@ -144,24 +145,24 @@ over <code>sjos_levels$level</code>, named by <code>level_col</code>).</p>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">classify_sjos_n</span><span class="op">(</span></span></span>
 <span class="r-in"><span>  exceedance <span class="op">=</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
 <span class="r-in"><span>    <span class="op">~</span><span class="va">year</span>,</span></span>
-<span class="r-in"><span>    <span class="op">~</span><span class="va">area_code</span>,</span></span>
+<span class="r-in"><span>    <span class="op">~</span><span class="va">polity_code</span>,</span></span>
 <span class="r-in"><span>    <span class="op">~</span><span class="va">item_cbs_code</span>,</span></span>
 <span class="r-in"><span>    <span class="op">~</span><span class="va">exceedance_n_t</span>,</span></span>
 <span class="r-in"><span>    <span class="op">~</span><span class="va">within_boundary_n_t</span>,</span></span>
 <span class="r-in"><span>    <span class="op">~</span><span class="va">actual_n_t</span>,</span></span>
-<span class="r-in"><span>    <span class="fl">2010L</span>, <span class="fl">10L</span>, <span class="fl">2511L</span>, <span class="fl">5</span>, <span class="fl">3</span>, <span class="fl">8</span>,</span></span>
-<span class="r-in"><span>    <span class="fl">2010L</span>, <span class="fl">10L</span>, <span class="fl">2513L</span>, <span class="fl">0</span>, <span class="fl">4</span>, <span class="fl">4</span></span></span>
+<span class="r-in"><span>    <span class="fl">2010L</span>, <span class="st">"AUS-1901-2025"</span>, <span class="fl">2511L</span>, <span class="fl">5</span>, <span class="fl">3</span>, <span class="fl">8</span>,</span></span>
+<span class="r-in"><span>    <span class="fl">2010L</span>, <span class="st">"AUS-1901-2025"</span>, <span class="fl">2513L</span>, <span class="fl">0</span>, <span class="fl">4</span>, <span class="fl">4</span></span></span>
 <span class="r-in"><span>  <span class="op">)</span>,</span></span>
 <span class="r-in"><span>  nourishment <span class="op">=</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>    <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">area_code</span>, <span class="op">~</span><span class="va">nourish</span>,</span></span>
-<span class="r-in"><span>    <span class="fl">2010L</span>, <span class="fl">10L</span>, <span class="st">"Over"</span></span></span>
+<span class="r-in"><span>    <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">polity_code</span>, <span class="op">~</span><span class="va">nourish</span>,</span></span>
+<span class="r-in"><span>    <span class="fl">2010L</span>, <span class="st">"AUS-1901-2025"</span>, <span class="st">"Over"</span></span></span>
 <span class="r-in"><span>  <span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 2 × 9</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>    year area_code item_cbs_code exceedance_n_t within_boundary_n_t actual_n_t</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>          <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>               <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>      <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>010        10          <span style="text-decoration: underline;">2</span>511              5                   3          8</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  <span style="text-decoration: underline;">2</span>010        10          <span style="text-decoration: underline;">2</span>513              0                   4          4</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    year polity_code  item_cbs_code exceedance_n_t within_boundary_n_t actual_n_t</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>          <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>               <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>      <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>010 AUS-1901-20…          <span style="text-decoration: underline;">2</span>511              5                   3          8</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  <span style="text-decoration: underline;">2</span>010 AUS-1901-20…          <span style="text-decoration: underline;">2</span>513              0                   4          4</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 3 more variables: nourish &lt;chr&gt;, boundary_side &lt;chr&gt;, sjos_class &lt;fct&gt;</span></span>
 </code></pre></div>
     </div>

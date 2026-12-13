@@ -42,8 +42,9 @@ build_intake_dispersion(
 
 - data:
 
-  Named list of injected inputs. `habitual_cv` (`year`, `area_code`,
-  `cv`) overrides the FAOSTAT read.
+  Named list of injected inputs. `habitual_cv` (`year`, `polity_code`,
+  `cv`; legacy `area_code` is resolved at Boundary 1 via
+  `.ensure_polity_key()`) overrides the FAOSTAT read.
 
 - years:
 
@@ -65,7 +66,7 @@ build_intake_dispersion(
 
 ## Value
 
-A tibble keyed by `year`, `area_code` with `cv`, `sigma`,
+A tibble keyed by `year`, `polity_code` with `cv`, `sigma`,
 `method_dispersion` and `method_cv_year`, plus the polity columns below.
 
 ## Polity columns
@@ -125,19 +126,19 @@ extra column.
 build_intake_dispersion(
   data = list(
     habitual_cv = tibble::tribble(
-      ~year, ~area_code, ~cv,
-      2001L, 10L,        0.25,
-      2002L, 10L,        0.24
+      ~year, ~polity_code,    ~cv,
+      2001L, "AUS-1901-2025", 0.25,
+      2002L, "AUS-1901-2025", 0.24
     )
   ),
   years = 2000:2002
 )
-#> # A tibble: 3 × 11
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2000        10               10 AUS-1901-2025         Australia            
-#> 2  2001        10               10 AUS-1901-2025         Australia            
-#> 3  2002        10               10 AUS-1901-2025         Australia            
-#> # ℹ 6 more variables: reporting_polity_has_geometry <lgl>, polity_code <chr>,
-#> #   cv <dbl>, method_cv_year <chr>, sigma <dbl>, method_dispersion <chr>
+#> # A tibble: 3 × 9
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2000 AUS-1901-2025 AUS-1901-2025         Australia            
+#> 2  2001 AUS-1901-2025 AUS-1901-2025         Australia            
+#> 3  2002 AUS-1901-2025 AUS-1901-2025         Australia            
+#> # ℹ 5 more variables: reporting_polity_has_geometry <lgl>, cv <dbl>,
+#> #   method_cv_year <chr>, sigma <dbl>, method_dispersion <chr>
 ```

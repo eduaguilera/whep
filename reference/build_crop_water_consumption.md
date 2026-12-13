@@ -173,16 +173,14 @@ build_crop_water_consumption(example = TRUE)
 #> 6 -3.25  40.2  2000    17 irrigated tempe… cropland_…       0.1               35
 #> # ℹ 2 more variables: green_consump_mm <dbl>, cft_nir_mm <dbl>
 build_crop_water_consumption(resolution = "polity", example = TRUE)
-#> # A tibble: 6 × 13
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2000        79               79 DEU-1990-2025         Germany              
-#> 2  2000        79               79 DEU-1990-2025         Germany              
-#> 3  2000        79               79 DEU-1990-2025         Germany              
-#> 4  2000       203              203 ESP-1800-2025         Spain                
-#> 5  2000       203              203 ESP-1800-2025         Spain                
-#> 6  2000       203              203 ESP-1800-2025         Spain                
-#> # ℹ 8 more variables: reporting_polity_has_geometry <lgl>, band <int>,
-#> #   band_name <chr>, crop_group <chr>, stand_area_ha <dbl>,
-#> #   blue_consump_m3 <dbl>, green_consump_m3 <dbl>, cft_nir_m3 <dbl>
+#> # A tibble: 6 × 9
+#>    year polity_code    band band_name   crop_group stand_area_ha blue_consump_m3
+#>   <int> <chr>         <int> <chr>       <chr>              <dbl>           <dbl>
+#> 1  2000 DEU-1990-2025     1 rainfed te… cropland_…          9030               0
+#> 2  2000 DEU-1990-2025    14 rainfed gr… NA                 12040               0
+#> 3  2000 DEU-1990-2025    17 irrigated … cropland_…          1505         2709000
+#> 4  2000 ESP-1800-2025     1 rainfed te… cropland_…          5500               0
+#> 5  2000 ESP-1800-2025    14 rainfed gr… NA                  6875               0
+#> 6  2000 ESP-1800-2025    17 irrigated … cropland_…          2750         9625000
+#> # ℹ 2 more variables: green_consump_m3 <dbl>, cft_nir_m3 <dbl>
 ```

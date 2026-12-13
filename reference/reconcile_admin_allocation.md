@@ -47,11 +47,12 @@ reconcile_admin_allocation(
 - intensity:
 
   Named list for the cropping-intensity diagnostic, with `unit_cropland`
-  (`year`, `area_code`, `level_polity_code`, `cropland_ha`, as
+  (`year`, `polity_code`, `level_polity_code`, `cropland_ha`, as
   [`unit_cropland_extent()`](https://eduaguilera.github.io/whep/reference/unit_cropland_extent.md)
   returns) and `mc_national` (either a single number or a tibble of
-  `year`, `area_code`, `mc_factor`). Any other name is refused rather
-  than ignored.
+  `year`, `polity_code`, `mc_factor`). Legacy `area_code` inputs are
+  resolved at entry via `.ensure_polity_key()`. Any other name is
+  refused rather than ignored.
 
 - tolerance_relative:
 
@@ -67,7 +68,7 @@ reconcile_admin_allocation(
 
 A list of three tibbles:
 
-- `groups`: one row per `(year, area_code, item_prod_code)` with the
+- `groups`: one row per `(year, polity_code, item_prod_code)` with the
   binding `indicator`, `national_total`, `admin_sum`,
   `n_units_reporting`, `n_units_valid`, `coverage`, `coverage_complete`,
   the allocator's `basis`, `residual_target`, `discrepancy`,
@@ -82,7 +83,7 @@ A list of three tibbles:
   from the denominator for lacking one.
 
 - `units`: one row per
-  `(year, area_code, level_polity_code, item_prod_code)` with
+  `(year, polity_code, level_polity_code, item_prod_code)` with
   `area_share`, `production_share`, `area_share_renorm`,
   `share_divergence`, `implied_yield_ratio`, `production_basis`, the
   irrigation-floor binding and its per-unit-year count, `sown_ha`,
@@ -90,8 +91,8 @@ A list of three tibbles:
   `intensity_exceeds_mc`, and the capacity breach at both multi-cropping
   factors.
 
-- `bridges`: one row per `(area_code, item_prod_code)` that carried any
-  year, with `n_years_observed`, `n_years_carried`, `longest_run`,
+- `bridges`: one row per `(polity_code, item_prod_code)` that carried
+  any year, with `n_years_observed`, `n_years_carried`, `longest_run`,
   `longest_interior_run` and the longest interior run's span and
   treatments.
 
@@ -207,24 +208,24 @@ ceiling does.
 ``` r
 allocation <- list(
   coverage = tibble::tibble(
-    year = 2000L, area_code = 1L, item_prod_code = 15L,
+    year = 2000L, polity_code = "ARM-1991-2025", item_prod_code = 15L,
     n_units = 2L, n_units_reporting = 2L, coverage = 1,
     basis = "admin_sum", national_total_ha = 250, admin_sum = 225
   ),
   targets = tibble::tibble(
-    year = 2000L, area_code = 1L,
+    year = 2000L, polity_code = "ARM-1991-2025",
     level_polity_code = c("A1", "A2"), item_prod_code = 15L,
     share = c(0.6, 0.4), target_ha = c(150, 100),
     irrigation_clipped_ha = 0, method_crop_alloc = "admin_area_shares"
   ),
   breach = tibble::tibble(
-    year = integer(), area_code = integer(),
+    year = integer(), polity_code = character(),
     level_polity_code = character(), item_prod_code = integer(),
     mc_basis = character(), in_force = logical(), over_ha = numeric()
   )
 )
 shares <- tibble::tibble(
-  year = 2000L, area_code = 1L,
+  year = 2000L, polity_code = "ARM-1991-2025",
   level_polity_code = c("A1", "A2"), item_prod_code = 15L,
   indicator_used = "area_harvested", value = c(135, 90),
   treatment = "observed"

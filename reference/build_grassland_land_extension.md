@@ -1,7 +1,7 @@
 # Build the native grassland land extension.
 
 Produce a grassland land extension keyed by
-`(year, area_code, item_cbs_code)`, replacing the grassland rows that
+`(year, polity_code, item_cbs_code)`, replacing the grassland rows that
 used to come from the external `land_fp` pin.
 
 Two area sources are available, selected with `source`:
@@ -74,9 +74,9 @@ build_grassland_land_extension(
 
 ## Value
 
-A tibble with columns `year`, `area_code`, `item_cbs_code`, `impact_u`
+A tibble with columns `year`, `polity_code`, `item_cbs_code`, `impact_u`
 (grassland area in hectares) and `method_grassland` (the chosen metric),
-plus the polity columns below.
+plus the reporting polity metadata columns.
 
 ## Polity columns
 
@@ -133,13 +133,13 @@ extra column.
 
 ``` r
 build_grassland_land_extension(example = TRUE)
-#> # A tibble: 4 × 9
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  1986        10               10 AUS-1901-2025         Australia            
-#> 2  1986       100              100 IND-1949-2025         India                
-#> 3  1987        10               10 AUS-1901-2025         Australia            
-#> 4  1987       100              100 IND-1949-2025         India                
+#> # A tibble: 4 × 8
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  1986 AUS-1901-2025 AUS-1901-2025         Australia            
+#> 2  1986 IND-1949-2025 IND-1949-2025         India                
+#> 3  1987 AUS-1901-2025 AUS-1901-2025         Australia            
+#> 4  1987 IND-1949-2025 IND-1949-2025         India                
 #> # ℹ 4 more variables: reporting_polity_has_geometry <lgl>, item_cbs_code <int>,
 #> #   impact_u <dbl>, method_grassland <chr>
 ```

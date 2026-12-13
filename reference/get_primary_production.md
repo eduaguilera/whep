@@ -105,19 +105,19 @@ columns:
 
 ``` r
 get_primary_production(example = TRUE)
-#> # A tibble: 10 × 11
-#>     year area_code polity_area_code reporting_polity_code reporting_polity_name 
-#>    <dbl>     <dbl>            <int> <chr>                 <chr>                 
-#>  1  1969       216              216 THA-1909-2025         Thailand              
-#>  2  2018       100              100 IND-1949-2025         India                 
-#>  3  1962        16               16 BGD-1947-1971         East Pakistan (1947-1…
-#>  4  1974       101              101 IDN-1963-1976         Indonesia (1963-1976) 
-#>  5  1990       225              225 ARE-1892-2025         United Arab Emirates  
-#>  6  2005         4                4 DZA-1962-2025         Algeria (1962-2025)   
-#>  7  1988       137              137 MUS-1800-2025         Mauritius             
-#>  8  1981       130              130 MWI-1964-2025         Malawi                
-#>  9  1962       171              171 PHL-1800-2025         Philippines           
-#> 10  1964       173              173 POL-1945-2025         Poland (1945-2025)    
+#> # A tibble: 10 × 10
+#>     year polity_code   reporting_polity_code reporting_polity_name    
+#>    <dbl> <chr>         <chr>                 <chr>                    
+#>  1  1969 THA-1909-2025 THA-1909-2025         Thailand                 
+#>  2  2018 IND-1949-2025 IND-1949-2025         India                    
+#>  3  1962 BGD-1947-1971 BGD-1947-1971         East Pakistan (1947-1971)
+#>  4  1974 IDN-1963-1976 IDN-1963-1976         Indonesia (1963-1976)    
+#>  5  1990 ARE-1892-2025 ARE-1892-2025         United Arab Emirates     
+#>  6  2005 DZA-1962-2025 DZA-1962-2025         Algeria (1962-2025)      
+#>  7  1988 MUS-1800-2025 MUS-1800-2025         Mauritius                
+#>  8  1981 MWI-1964-2025 MWI-1964-2025         Malawi                   
+#>  9  1962 PHL-1800-2025 PHL-1800-2025         Philippines              
+#> 10  1964 POL-1945-2025 POL-1945-2025         Poland (1945-2025)       
 #> # ℹ 6 more variables: reporting_polity_has_geometry <lgl>,
 #> #   item_prod_code <dbl>, item_cbs_code <dbl>, live_anim_code <dbl>,
 #> #   unit <chr>, value <dbl>

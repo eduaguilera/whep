@@ -110,17 +110,17 @@ extra column.
 
 ``` r
 calculate_n_surplus(example = TRUE)
-#> # A tibble: 8 × 20
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2010         1                1 ARM-1991-2025         Armenia              
-#> 2  2010         1                1 ARM-1991-2025         Armenia              
-#> 3  2010         1                1 ARM-1991-2025         Armenia              
-#> 4  2010         1                1 ARM-1991-2025         Armenia              
-#> 5  2010         1                1 ARM-1991-2025         Armenia              
-#> 6  2011         1                1 ARM-1991-2025         Armenia              
-#> 7  2010         1                1 ARM-1991-2025         Armenia              
-#> 8  2011         1                1 ARM-1991-2025         Armenia              
+#> # A tibble: 8 × 19
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2010 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 2  2010 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 3  2010 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 4  2010 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 5  2010 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 6  2011 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 7  2010 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 8  2011 ARM-1991-2025 ARM-1991-2025         Armenia              
 #> # ℹ 15 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
 #> #   lat <dbl>, item_cbs_code <int>, area_ha <dbl>, n_input_std_t <dbl>,
 #> #   prod_n_t <dbl>, used_residue_n_t <dbl>, grazed_weeds_n_t <dbl>,

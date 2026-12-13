@@ -390,12 +390,12 @@ extra column.
 
 ``` r
 build_carbon_inputs(example = TRUE)
-#> # A tibble: 3 × 13
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2000         1                1 ARM-1991-2025         Armenia              
-#> 2  2000         1                1 ARM-1991-2025         Armenia              
-#> 3  2000         1                1 ARM-1991-2025         Armenia              
+#> # A tibble: 3 × 12
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2000 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 2  2000 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 3  2000 ARM-1991-2025 ARM-1991-2025         Armenia              
 #> # ℹ 8 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
 #> #   lat <dbl>, land_use <chr>, c_input_mgc_ha_yr <dbl>,
 #> #   humified_fraction <dbl>, method_c_input <chr>, method_unspatialized <chr>

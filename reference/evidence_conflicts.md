@@ -40,8 +40,8 @@ both:
 ## Examples
 
 ``` r
-rows <- tibble::tibble(area_code = 724L, year = 2020L)
-key <- c("area_code", "year")
+rows <- tibble::tibble(polity_code = "ESP-1800-2025", year = 2020L)
+key <- c("polity_code", "year")
 recorded_at <- as.POSIXct("2026-01-01", tz = "UTC")
 agreeing <- combine_row_evidence(
   row_evidence(rows, "A", key, list(flag = "E"), recorded_at = recorded_at),
@@ -58,7 +58,7 @@ disagreeing <- combine_row_evidence(
 )
 evidence_conflicts(disagreeing)
 #> # A tibble: 1 × 5
-#>   row_key         field n_values values source_ids
-#>   <chr>           <chr>    <int> <chr>  <chr>     
-#> 1 "724\u001f2020" flag         2 A | E  A, B, C   
+#>   row_key                   field n_values values source_ids
+#>   <chr>                     <chr>    <int> <chr>  <chr>     
+#> 1 "ESP-1800-2025\u001f2020" flag         2 A | E  A, B, C   
 ```

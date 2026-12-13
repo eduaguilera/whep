@@ -135,12 +135,13 @@ already-built table.</p></dd>
 (<code>lon</code>, <code>lat</code>, <code>year</code>, <code>luh2_type</code>, <code>type_ha</code>), <code>crop_allocation</code> (the
 shared crop allocation: a list of <code>weights</code> and <code>fallback</code>, built from
 the pinned spatialization inputs when absent), <code>harvested_area</code>
-(<code>area_code</code>, <code>item_prod_code</code>, <code>year</code>, <code>faostat_area_ha</code>; from
+(<code>polity_code</code>, <code>item_prod_code</code>, <code>year</code>, <code>faostat_area_ha</code>; from
 <code><a href="get_primary_production.html">get_primary_production()</a></code> when absent), <code>gridded_pasture</code> (<code>lon</code>,
 <code>lat</code>, <code>year</code>, <code>pasture_ha</code>, <code>rangeland_ha</code>), <code>states</code>
 (<code><a href="read_luh2_landuse.html">read_luh2_landuse()</a></code>'s raw LUH2 states) and <code>grassland_ha</code> (<code>lon</code>,
-<code>lat</code>, <code>area_code</code>, <code>year</code>, <code>area_ha</code>, bypassing the grassland read
-entirely). Each falls back to its reader when absent.</p></dd>
+<code>lat</code>, <code>polity_code</code>, <code>year</code>, <code>area_ha</code>, bypassing the grassland read
+entirely). Legacy <code>area_code</code> inputs are resolved once at entry. Each
+falls back to its reader when absent.</p></dd>
 
 
 <dt id="arg-example">example<a class="anchor" aria-label="anchor" href="#arg-example"></a></dt>
@@ -150,21 +151,11 @@ data. Defaults to <code>FALSE</code>.</p></dd>
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble with <code>lon</code>, <code>lat</code>, <code>area_code</code>, <code>item_cbs_code</code>, <code>year</code>,
-<code>land_use</code> (<code>"cropland"</code> or <code>"grassland"</code>) and positive <code>area_ha</code>, plus the
-polity columns below, plus <code>reporting_polity_out_of_span</code> when
+    <p>A tibble with <code>lon</code>, <code>lat</code>, <code>polity_code</code> (or <code>area_code</code> for legacy
+<code>area_code</code>-only callers), <code>item_cbs_code</code>, <code>year</code>, <code>land_use</code>
+(<code>"cropland"</code> or <code>"grassland"</code>) and positive <code>area_ha</code>, plus the polity
+columns below, plus <code>reporting_polity_out_of_span</code> when
 <code>polity_validity = "flag"</code>.</p>
-    </div>
-    <div class="section level2">
-    <h2 id="territorial-compatibility">Territorial compatibility<a class="anchor" aria-label="anchor" href="#territorial-compatibility"></a></h2>
-
-
-<p>This consumer still uses the numeric geography adapter. Distinct supplied
-reporting polities cannot share an area code within the same year; an
-ambiguous mapping aborts instead of pooling their observations. Native
-identity-keyed crop allocations are not yet consumed by this public path.
-Keep identity columns rather than removing them to bypass these checks;
-the remaining consumer migration is tracked in issues #1483 and #458.</p>
     </div>
     <div class="section level2">
     <h2 id="polity-columns">Polity columns<a class="anchor" aria-label="anchor" href="#polity-columns"></a></h2>
@@ -208,16 +199,16 @@ column.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">build_ag_land_support</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 7 × 11</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>    year area_code polity_area_code reporting_polity_code reporting_polity_name</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>010        10               10 AUS-1901-2025         Australia            </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  <span style="text-decoration: underline;">2</span>010        10               10 AUS-1901-2025         Australia            </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span>  <span style="text-decoration: underline;">2</span>010        10               10 AUS-1901-2025         Australia            </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">4</span>  <span style="text-decoration: underline;">2</span>010        10               10 AUS-1901-2025         Australia            </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">5</span>  <span style="text-decoration: underline;">2</span>010        10               10 AUS-1901-2025         Australia            </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">6</span>  <span style="text-decoration: underline;">2</span>010        20               20 BWA-1966-2025         Botswana             </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">7</span>  <span style="text-decoration: underline;">2</span>010        20               20 BWA-1966-2025         Botswana             </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 7 × 10</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    year polity_code   reporting_polity_code reporting_polity_name</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>010 AUS-1901-2025 AUS-1901-2025         Australia            </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  <span style="text-decoration: underline;">2</span>010 AUS-1901-2025 AUS-1901-2025         Australia            </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span>  <span style="text-decoration: underline;">2</span>010 AUS-1901-2025 AUS-1901-2025         Australia            </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">4</span>  <span style="text-decoration: underline;">2</span>010 AUS-1901-2025 AUS-1901-2025         Australia            </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">5</span>  <span style="text-decoration: underline;">2</span>010 AUS-1901-2025 AUS-1901-2025         Australia            </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">6</span>  <span style="text-decoration: underline;">2</span>010 BWA-1966-2025 BWA-1966-2025         Botswana             </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">7</span>  <span style="text-decoration: underline;">2</span>010 BWA-1966-2025 BWA-1966-2025         Botswana             </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 6 more variables: reporting_polity_has_geometry &lt;lgl&gt;, lon &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   lat &lt;dbl&gt;, item_cbs_code &lt;int&gt;, land_use &lt;chr&gt;, area_ha &lt;dbl&gt;</span></span>
 </code></pre></div>

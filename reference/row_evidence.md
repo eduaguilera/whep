@@ -125,7 +125,7 @@ for the dataset-level record.
 
 ``` r
 cbs <- tibble::tibble(
-  area_code = c(724L, 724L, 76L),
+  polity_code = c("ESP-1800-2025", "ESP-1800-2025", "BRA-1909-2025"),
   item_cbs_code = c(2511L, 2513L, 2511L),
   year = 2020L,
   value = c(1.5, 2.5, 3.5),
@@ -136,7 +136,7 @@ cbs <- tibble::tibble(
 evidence <- row_evidence(
   cbs,
   source_id = "FAOSTAT_FBS_New",
-  key = c("area_code", "item_cbs_code", "year"),
+  key = c("polity_code", "item_cbs_code", "year"),
   fields = list(
     fao_flag = cbs$fao_flag,
     imputed = cbs$fao_flag == "E"
@@ -148,12 +148,12 @@ evidence
 #> # A tibble: 6 × 7
 #>   row_key           key_columns source_id source_version recorded_at field value
 #>   <chr>             <chr>       <chr>     <chr>          <chr>       <chr> <chr>
-#> 1 "724\u001f2511\u… area_code,… FAOSTAT_… 2024-03-14     2026-01-01… fao_… A    
-#> 2 "724\u001f2511\u… area_code,… FAOSTAT_… 2024-03-14     2026-01-01… impu… FALSE
-#> 3 "724\u001f2513\u… area_code,… FAOSTAT_… 2024-03-14     2026-01-01… fao_… E    
-#> 4 "724\u001f2513\u… area_code,… FAOSTAT_… 2024-03-14     2026-01-01… impu… TRUE 
-#> 5 "76\u001f2511\u0… area_code,… FAOSTAT_… 2024-03-14     2026-01-01… fao_… A    
-#> 6 "76\u001f2511\u0… area_code,… FAOSTAT_… 2024-03-14     2026-01-01… impu… FALSE
+#> 1 "BRA-1909-2025\u… polity_cod… FAOSTAT_… 2024-03-14     2026-01-01… fao_… A    
+#> 2 "BRA-1909-2025\u… polity_cod… FAOSTAT_… 2024-03-14     2026-01-01… impu… FALSE
+#> 3 "ESP-1800-2025\u… polity_cod… FAOSTAT_… 2024-03-14     2026-01-01… fao_… A    
+#> 4 "ESP-1800-2025\u… polity_cod… FAOSTAT_… 2024-03-14     2026-01-01… impu… FALSE
+#> 5 "ESP-1800-2025\u… polity_cod… FAOSTAT_… 2024-03-14     2026-01-01… fao_… E    
+#> 6 "ESP-1800-2025\u… polity_cod… FAOSTAT_… 2024-03-14     2026-01-01… impu… TRUE 
 
 # It is a documented schema, so it can be proved rather than trusted.
 assert_table_schema(evidence, row_evidence_schema())

@@ -54,8 +54,7 @@ check_arable_composition(extension, items_prod_full = whep::items_prod_full)
 
 ## Value
 
-A tibble with one row per `(term, polity_code)` (or transitional
-`(term, area_code)` for legacy `area_code`-only input):
+A tibble with one row per `(term, polity_code)`:
 
 - `term`: `"fodder"` or `"temp_grassland_netting"`.
 

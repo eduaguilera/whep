@@ -1,12 +1,12 @@
-# Read FAOSTAT Food Balance Sheet population on WHEP area codes.
+# Read FAOSTAT Food Balance Sheet population on WHEP polity codes.
 
 Reads item 2501 "Population", element 511 "Total Population - Both
 sexes", from the `faostat-fbs-old` and `faostat-fbs-new` pins — the same
 two pins
 [`build_commodity_balances()`](https://eduaguilera.github.io/whep/reference/build_commodity_balances.md)
-reads for the food itself — and returns population per area and year on
-the numeric `area_code` the rest of the package uses. FAOSTAT publishes
-it in thousands; it is converted to persons here.
+reads for the food itself — and returns population per polity and year
+on the year-aware `polity_code` key the package uses internally. FAOSTAT
+publishes it in thousands; it is converted to persons here.
 
 This is the one population source WHEP has that is **not** keyed on a
 present-day ISO3 code. It is keyed on the FAOSTAT area code, the same
@@ -26,8 +26,8 @@ The two pins overlap over 2010–2013 and disagree there, sometimes
 sharply: FAOSTAT area 272 Serbia in 2010 is 9,647,000 in
 `faostat-fbs-old` against 7,395,860 in `faostat-fbs-new`, because the
 old vintage's Serbia includes Kosovo and the new one does not.
-`faostat-fbs-new` wins an overlapping `(year, area_code)`, which is the
-order
+`faostat-fbs-new` wins an overlapping `(year, polity_code)`, which is
+the order
 [`build_commodity_balances()`](https://eduaguilera.github.io/whep/reference/build_commodity_balances.md)
 gives the same two pins for the numerator.
 
@@ -42,12 +42,11 @@ bucket-only filter admitted it on top of its four members — 1.46 billion
 persons in 2021 (#939). Every area dropped for having a bucket and no
 polity is named in a message.
 
-`area_code` is `polity_area_code`, a **bucket, not an identity**,
-resolved year by year exactly as the commodity balances resolve it. On
-the real pins no bucket-year receives more than one FAOSTAT area, so no
-row here sums two territories — but note South Sudan (277) has no
-population row in either pin, so bucket 206 from 2012 is Sudan alone,
-where the `gdp-population` pin sums `SDN + SSD` onto it.
+`polity_code` is resolved year by year exactly as the commodity balances
+resolve it. On the real pins no polity-year receives more than one
+FAOSTAT area, so no row here sums two territories — note South Sudan
+(277) has no population row in either pin, so Sudan from 2012 carries
+Sudan alone.
 
 ## Usage
 
@@ -78,10 +77,10 @@ read_fbs_population(years = NULL, data = list(), example = FALSE)
 
 ## Value
 
-A tibble with `year`, `area_code`, `population` (persons) and
+A tibble with `year`, `polity_code`, `population` (persons) and
 `source_pop` (`"FAOSTAT FBS old"` or `"FAOSTAT FBS new"`, naming which
-pin the row came from), one row per area code and year, sorted by year
-then area code, plus the polity columns below.
+pin the row came from), one row per polity and year, sorted by year then
+polity code, plus the reporting polity columns below.
 
 ## Polity columns
 
@@ -138,13 +137,13 @@ extra column.
 
 ``` r
 read_fbs_population(example = TRUE)
-#> # A tibble: 4 × 9
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name  
-#>   <int>     <int>            <int> <chr>                 <chr>                  
-#> 1  1992       186              186 SCG-1992-2006         Serbia and Montenegro  
-#> 2  2000       186              186 SCG-XK-1999-2006      Serbia and Montenegro …
-#> 3  2005       186              186 SCG-XK-1999-2006      Serbia and Montenegro …
-#> 4  2010       203              203 ESP-1800-2025         Spain                  
-#> # ℹ 4 more variables: reporting_polity_has_geometry <lgl>, polity_code <chr>,
-#> #   population <dbl>, source_pop <chr>
+#> # A tibble: 4 × 7
+#>    year polity_code      reporting_polity_code reporting_polity_name            
+#>   <int> <chr>            <chr>                 <chr>                            
+#> 1  1992 SCG-1992-2006    SCG-1992-2006         Serbia and Montenegro            
+#> 2  2000 SCG-XK-1999-2006 SCG-XK-1999-2006      Serbia and Montenegro excluding …
+#> 3  2005 SCG-XK-1999-2006 SCG-XK-1999-2006      Serbia and Montenegro excluding …
+#> 4  2010 ESP-1800-2025    ESP-1800-2025         Spain                            
+#> # ℹ 3 more variables: reporting_polity_has_geometry <lgl>, population <dbl>,
+#> #   source_pop <chr>
 ```

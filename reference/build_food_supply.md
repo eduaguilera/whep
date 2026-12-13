@@ -225,12 +225,12 @@ extra column.
 
 ``` r
 build_food_supply(example = TRUE)
-#> # A tibble: 3 × 12
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2010        10               10 AUS-1901-2025         Australia            
-#> 2  2010        32               32 CMR-1961-2025         Cameroon             
-#> 3  2011        10               10 AUS-1901-2025         Australia            
+#> # A tibble: 3 × 11
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2010 AUS-1901-2025 AUS-1901-2025         Australia            
+#> 2  2010 CMR-1961-2025 CMR-1961-2025         Cameroon             
+#> 3  2011 AUS-1901-2025 AUS-1901-2025         Australia            
 #> # ℹ 7 more variables: reporting_polity_has_geometry <lgl>,
 #> #   protein_g_cap_day <dbl>, energy_kcal_cap_day <dbl>, population <dbl>,
 #> #   method_food_supply <chr>, method_protein_basis <chr>, method_basket <chr>

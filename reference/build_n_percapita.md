@@ -39,13 +39,13 @@ build_n_percapita(
   A
   [`build_n_inputs()`](https://eduaguilera.github.io/whep/reference/build_n_inputs.md)
   long-format output with `fert_type`, `n_input_t` and the `year`,
-  `area_code` keys (finer grid keys such as `lon`/`lat`/`item_cbs_code`
-  are summed away).
+  `polity_code` (or legacy `area_code`) keys (finer grid keys such as
+  `lon`/`lat`/`item_cbs_code` are summed away).
 
 - population:
 
-  A tibble keyed by `year`, `area_code` with `population` (absolute
-  persons). Defaults to `NULL`, which reads
+  A tibble keyed by `year`, `polity_code` (or legacy `area_code`) with
+  `population` (absolute persons). Defaults to `NULL`, which reads
   [`read_population()`](https://eduaguilera.github.io/whep/reference/read_population.md)
   at its own default composition over the years of `n_inputs`; supply a
   table to use any other source (for instance
@@ -71,8 +71,8 @@ build_n_percapita(
 
 ## Value
 
-A tibble keyed by `year`, `area_code` with `n_percapita_kg`, the country
-total anthropogenic reactive nitrogen per capita (kg N/cap/yr),
+A tibble keyed by `year`, `polity_code` with `n_percapita_kg`, the
+country total anthropogenic reactive nitrogen per capita (kg N/cap/yr),
 `framing`, the anthropogenic definition it was computed under, and
 `method_population`, `"read_population"` when the denominator was read
 by default or `"supplied"` when the caller passed it, plus the polity
@@ -133,11 +133,11 @@ extra column.
 
 ``` r
 build_n_percapita(example = TRUE)
-#> # A tibble: 2 × 9
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2000        10               10 AUS-1901-2025         Australia            
-#> 2  2000        20               20 BWA-1966-2025         Botswana             
+#> # A tibble: 2 × 8
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2000 AUS-1901-2025 AUS-1901-2025         Australia            
+#> 2  2000 BWA-1966-2025 BWA-1966-2025         Botswana             
 #> # ℹ 4 more variables: reporting_polity_has_geometry <lgl>,
 #> #   n_percapita_kg <dbl>, framing <chr>, method_population <chr>
 ```

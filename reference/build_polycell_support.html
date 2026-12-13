@@ -124,8 +124,8 @@ convention <code>polities</code> is documented under, and neither bound is ever
 parsed out of <code>polity_code</code>. The intervals of one polity must partition
 time: two that overlap are an error rather than a shape the producer
 reconciles, and abort with class <code>whep_pcs_overlapping_interval</code>. Optional
-<code>wiki_status</code>, <code>polity_type</code>, <code>polygon_status</code> and <code>area_code</code> columns are
-honoured.</p></dd>
+<code>wiki_status</code>, <code>polity_type</code>, and <code>polygon_status</code> columns are honoured;
+an optional caller-supplied <code>area_code</code> column passes through untouched.</p></dd>
 
 
 <dt id="arg-water">water<a class="anchor" aria-label="anchor" href="#arg-water"></a></dt>
@@ -164,7 +164,7 @@ alongside the partition marked <code>support_role == "overlap"</code> – see
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p>A <code>tibble</code> whose columns are a superset of <code>polycell_id</code>, <code>cell_id</code>,
-<code>lon</code>, <code>lat</code>, <code>polity_code</code>, <code>area_code</code>, <code>start_year</code>, <code>end_year</code>,
+<code>lon</code>, <code>lat</code>, <code>polity_code</code>, <code>start_year</code>, <code>end_year</code>,
 <code>cell_area_ha</code>, <code>polity_area_ha</code>, <code>land_area_ha</code>, <code>inland_water_ha</code>,
 <code>ice_area_ha</code>, <code>geometry_source</code>, <code>polygon_status</code>, <code>split_method</code>,
 <code>coverage_status</code>, <code>support_role</code>, <code>area_engine</code>, <code>luh2_vintage</code> and
@@ -201,28 +201,13 @@ output is the land the intersection measured. The DA-13 transition, which
 padded the table with the crosswalk rows the intersection did not
 reproduce and carried <code>polity_frac</code> alongside, ended with C9; the
 footprint diagnostics below are where that disagreement is now reported.</p>
-<p><strong>Identity is <code>polity_code</code>, and only <code>polity_code</code>.</strong> <code>area_code</code> rides
-along as a label and is not a key: a polity can have no reporting area at
-all, and two polities can share one. A table whose whole purpose is
-correct territorial attribution cannot be keyed on a code that merges two
-countries, so this one is not, and no <code>reporting_polity_code</code> or
-<code>polity_area_code</code> is derived here. A consumer joining to a
-reporting-vocabulary output converts at its own boundary, and <strong>that
-conversion is where the lossy fold happens</strong> – deliberately visible at
-the consumer rather than hidden in the support.
-<code><a href="build_n_deposition.html">build_n_deposition()</a></code> refuses an unconverted support instead of
-converting one silently.</p>
-<p>The label is the <strong>reporting</strong> <code>area_code</code>, the code space <code>country_areas</code>
-and the national nutrient tables are keyed on – not the coarser
-<code>polity_area_code</code> bucket the matrix workflows aggregate on. Writing the
-bucket here, which this producer did until whep#907, put 206 (Sudan plus
-South Sudan) and 999 (Rest of World, absorbing Syria, North Macedonia,
-Eswatini, Palestine, Equatorial Guinea and French Guiana among 43
-territories) in a column named <code>area_code</code>, and every <code>area_code</code>-keyed
-consumer dropped those areas' whole national total. A polity with no
-reporting region of its own – Greenland, Western Sahara, most
-dependencies – still carries its bucket, because that is the only home
-the reporting vocabulary gives it.</p>
+<p><strong>Identity is <code>polity_code</code>, and only <code>polity_code</code>.</strong> No <code>area_code</code>,
+<code>reporting_polity_code</code> or <code>polity_area_code</code> is derived here: a polity can
+have no reporting area at all, and two polities can share one. A table
+whose whole purpose is correct territorial attribution stays strictly on
+<code>polity_code</code>; any legacy FAOSTAT conversion happens only at an explicit
+boundary, never hidden inside the support. <code><a href="build_n_deposition.html">build_n_deposition()</a></code> refuses
+an unconverted support instead of converting one silently.</p>
     </div>
     <div class="section level2">
     <h2 id="land-definitions-in-play">Land definitions in play<a class="anchor" aria-label="anchor" href="#land-definitions-in-play"></a></h2>

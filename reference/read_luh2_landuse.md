@@ -174,25 +174,25 @@ extra column.
 
 ``` r
 read_luh2_landuse(example = TRUE)
-#> # A tibble: 16 × 12
-#>     year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>    <int>     <int>            <int> <chr>                 <chr>                
-#>  1  2015       203              203 ESP-1800-2025         Spain                
-#>  2  2015       203              203 ESP-1800-2025         Spain                
-#>  3  2015       203              203 ESP-1800-2025         Spain                
-#>  4  2015       203              203 ESP-1800-2025         Spain                
-#>  5  2015        79               79 DEU-1990-2025         Germany              
-#>  6  2015        79               79 DEU-1990-2025         Germany              
-#>  7  2015        79               79 DEU-1990-2025         Germany              
-#>  8  2015        79               79 DEU-1990-2025         Germany              
-#>  9  2015       211              211 CHE-1800-2025         Switzerland          
-#> 10  2015       211              211 CHE-1800-2025         Switzerland          
-#> 11  2015       211              211 CHE-1800-2025         Switzerland          
-#> 12  2015       211              211 CHE-1800-2025         Switzerland          
-#> 13  2015       114              114 KEN-1963-2025         Kenya                
-#> 14  2015       114              114 KEN-1963-2025         Kenya                
-#> 15  2015       114              114 KEN-1963-2025         Kenya                
-#> 16  2015       114              114 KEN-1963-2025         Kenya                
+#> # A tibble: 16 × 11
+#>     year polity_code   reporting_polity_code reporting_polity_name
+#>    <int> <chr>         <chr>                 <chr>                
+#>  1  2015 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  2  2015 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  3  2015 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  4  2015 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  5  2015 DEU-1990-2025 DEU-1990-2025         Germany              
+#>  6  2015 DEU-1990-2025 DEU-1990-2025         Germany              
+#>  7  2015 DEU-1990-2025 DEU-1990-2025         Germany              
+#>  8  2015 DEU-1990-2025 DEU-1990-2025         Germany              
+#>  9  2015 CHE-1800-2025 CHE-1800-2025         Switzerland          
+#> 10  2015 CHE-1800-2025 CHE-1800-2025         Switzerland          
+#> 11  2015 CHE-1800-2025 CHE-1800-2025         Switzerland          
+#> 12  2015 CHE-1800-2025 CHE-1800-2025         Switzerland          
+#> 13  2015 KEN-1963-2025 KEN-1963-2025         Kenya                
+#> 14  2015 KEN-1963-2025 KEN-1963-2025         Kenya                
+#> 15  2015 KEN-1963-2025 KEN-1963-2025         Kenya                
+#> 16  2015 KEN-1963-2025 KEN-1963-2025         Kenya                
 #> # ℹ 7 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
 #> #   lat <dbl>, land_use <chr>, fraction <dbl>, area_ha <dbl>,
 #> #   method_land_area <chr>

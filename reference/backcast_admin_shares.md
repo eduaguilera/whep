@@ -46,10 +46,10 @@ backcast_admin_shares(
 
   An admin-shares table (see
   [`admin_shares_schema()`](https://eduaguilera.github.io/whep/reference/admin_shares_schema.md)).
-  Minimum columns: `area_code`, `level`, `item_prod_code`,
-  `indicator_used`, `level_polity_code`, `year`, `share`,
-  `treatment_year`. Every other contract column present is carried onto
-  the produced rows from their anchor row.
+  Minimum columns: `polity_code` (or legacy `area_code`), `level`,
+  `item_prod_code`, `indicator_used`, `level_polity_code`, `year`,
+  `share`, `treatment_year`. Every other contract column present is
+  carried onto the produced rows from their anchor row.
 
 - extent:
 
@@ -59,11 +59,11 @@ backcast_admin_shares(
 
 - seam:
 
-  Optional tibble overriding `t0` per series: `area_code`,
-  `item_prod_code`, `t0`, optionally `level`. An override is the
-  temporal hold-out lever: every year below the given `t0` becomes a
-  back-cast year even where an observation exists, and the superseded
-  observations are counted (`seam_supersedes_observed`).
+  Optional tibble overriding `t0` per series: `polity_code` (or legacy
+  `area_code`), `item_prod_code`, `t0`, optionally `level`. An override
+  is the temporal hold-out lever: every year below the given `t0`
+  becomes a back-cast year even where an observation exists, and the
+  superseded observations are counted (`seam_supersedes_observed`).
 
 - binding_indicator:
 
@@ -214,7 +214,7 @@ window.
 
 ``` r
 shares <- tibble::tibble(
-  area_code = 900L,
+  polity_code = "ESP-1800-2025",
   level = 1L,
   item_prod_code = 15L,
   indicator_used = "area_harvested",
@@ -224,7 +224,7 @@ shares <- tibble::tibble(
   treatment_year = "observed"
 )
 extent <- tibble::tibble(
-  area_code = 900L,
+  polity_code = "ESP-1800-2025",
   level_polity_code = rep(c("A1", "A2"), each = 3),
   level = 1L,
   year = rep(1900:1902, times = 2),

@@ -61,10 +61,9 @@ build_total_population_grid(
 - data:
 
   Named list of inputs: `cell_polity` (required; `lon`, `lat`,
-  `area_code`, optional `polity_frac`, as
-  [`build_cell_polity()`](https://eduaguilera.github.io/whep/reference/build_cell_polity.md)
-  emits it, with the numeric WHEP area code), `wpp` (optional; `year`,
-  `area_code`, `population`, bypassing
+  `polity_code` or legacy `area_code`, optional `polity_frac`), `wpp`
+  (optional; `year`, `polity_code` or legacy `area_code`, `population`,
+  bypassing
   [`read_wpp_population()`](https://eduaguilera.github.io/whep/reference/read_wpp_population.md))
   and `hyde` (optional; `lon`, `lat`, `year`, `popc` on the 0.5-degree
   grid, bypassing the HYDE archives; its years are the snapshot years).
@@ -76,19 +75,19 @@ build_total_population_grid(
 
 ## Value
 
-A tibble with `lon`, `lat`, `area_code`, `year` and `population`
-(persons), one row per populated polycell-year, plus the polity columns
-below, and the `coverage` attribute described in Details.
+A tibble with `lon`, `lat`, `polity_code` (or `area_code` for legacy
+callers), `year` and `population` (persons), one row per populated
+polycell-year, plus the polity columns below, and the `coverage`
+attribute described in Details.
 
 ## Details
 
-WPP is keyed on the `polity_area_code` bucket, so shares are taken
-within each bucket (the one
-`build_cell_polity(area_key = "polity_area")` assigns) and the output
-keeps the grid `area_code` of `data$cell_polity`. A bucket with a WPP
-total but no HYDE population, and one with HYDE population but no WPP
-total, are each reported in a warning and in the `coverage` attribute
-rather than dropped silently.
+Shares and WPP totals are matched natively on `(polity_code, year)`.
+Legacy callers passing `area_code`-keyed inputs are resolved once at
+Boundary 1 via `.ensure_polity_key()` and retain their `area_code`
+column on exit. A polity with a WPP total but no HYDE population, and
+one with HYDE population but no WPP total, are each reported in a
+warning and in the `coverage` attribute rather than dropped silently.
 
 The `coverage` attribute is a list recording what the numbers are:
 `population_basis` (`"total"`), `level_source`, `pattern_variable`
@@ -151,10 +150,10 @@ extra column.
 
 ``` r
 build_total_population_grid(example = TRUE)
-#> # A tibble: 1 × 9
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2010       203              203 ESP-1800-2025         Spain                
+#> # A tibble: 1 × 8
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2010 ESP-1800-2025 ESP-1800-2025         Spain                
 #> # ℹ 4 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
 #> #   lat <dbl>, population <dbl>
 ```

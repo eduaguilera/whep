@@ -59,9 +59,8 @@ check_fodder_land_share(
 
 ## Value
 
-A tibble with one row per `(year, polity_code)` (or transitional
-`(year, area_code)` for legacy `area_code`-only input) that has at least
-one arable row in `extension`, ordered by descending `fodder_share`:
+A tibble with one row per `(year, polity_code)` that has at least one
+arable row in `extension`, ordered by descending `fodder_share`:
 
 - `year`, `polity_code`: the polity-year.
 

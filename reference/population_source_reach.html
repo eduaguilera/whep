@@ -169,18 +169,20 @@ population source publishes, e.g. <code>unique(read_wpp_population()$iso3c)</cod
 
 <dt id="arg-crosswalk">crosswalk<a class="anchor" aria-label="anchor" href="#arg-crosswalk"></a></dt>
 <dd><p>Optional crosswalk overriding <a href="polity_area_crosswalk.html">polity_area_crosswalk</a>, for
-testing.</p></dd>
+testing. May be a pure <code>polity_code</code>-keyed table (such as <a href="polities.html">polities</a>)
+without numeric area columns.</p></dd>
 
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble with one row per <code>area_code</code> and <code>polity_code</code> reporting
-period, sorted by area code then first reported year: <code>area_code</code>,
-<code>polity_code</code>, <code>polity_name</code>, <code>map_year_start</code>, <code>map_year_end</code>,
-<code>own_iso3</code> (the period's own ISO3), <code>reach</code> (<code>"direct"</code> / <code>"successor"</code> /
-<code>"unreachable"</code>), <code>n_iso3</code>, <code>iso3_reached</code> (the ISO3 codes standing in
-for the area, <code>NA</code> when unreachable) and <code>extent_exceeds_iso3</code> (<code>TRUE</code>
-where those codes cover less ground than the period's territory).</p>
+    <p>A tibble with one row per <code>polity_code</code> reporting period (plus
+<code>area_code</code> when supplied by <code>crosswalk</code>), sorted by territorial key then
+first reported year: <code>polity_code</code>, <code>polity_name</code>, <code>map_year_start</code>,
+<code>map_year_end</code>, <code>own_iso3</code> (the period's own ISO3), <code>reach</code> (<code>"direct"</code> /
+<code>"successor"</code> / <code>"unreachable"</code>), <code>n_iso3</code>, <code>iso3_reached</code> (the ISO3 codes
+standing in for the territory, <code>NA</code> when unreachable) and
+<code>extent_exceeds_iso3</code> (<code>TRUE</code> where those codes cover less ground than the
+period's territory).</p>
     </div>
 
     <div class="section level2">

@@ -120,19 +120,19 @@ extra column.
 
 ``` r
 get_crop_land_extension(example = TRUE)
-#> # A tibble: 10 × 9
-#>     year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>    <int>     <int>            <int> <chr>                 <chr>                
-#>  1  2000        33               33 CAN-1949-2025         Canada               
-#>  2  2000        33               33 CAN-1949-2025         Canada               
-#>  3  2000        33               33 CAN-1949-2025         Canada               
-#>  4  2000        33               33 CAN-1949-2025         Canada               
-#>  5  2000       100              100 IND-1949-2025         India                
-#>  6  2000       100              100 IND-1949-2025         India                
-#>  7  2000       100              100 IND-1949-2025         India                
-#>  8  2000       100              100 IND-1949-2025         India                
-#>  9  2000       110              110 JPN-1952-2025         Japan                
-#> 10  2000       110              110 JPN-1952-2025         Japan                
+#> # A tibble: 10 × 8
+#>     year polity_code   reporting_polity_code reporting_polity_name
+#>    <int> <chr>         <chr>                 <chr>                
+#>  1  2000 CAN-1949-2025 CAN-1949-2025         Canada               
+#>  2  2000 CAN-1949-2025 CAN-1949-2025         Canada               
+#>  3  2000 CAN-1949-2025 CAN-1949-2025         Canada               
+#>  4  2000 CAN-1949-2025 CAN-1949-2025         Canada               
+#>  5  2000 IND-1949-2025 IND-1949-2025         India                
+#>  6  2000 IND-1949-2025 IND-1949-2025         India                
+#>  7  2000 IND-1949-2025 IND-1949-2025         India                
+#>  8  2000 IND-1949-2025 IND-1949-2025         India                
+#>  9  2000 JPN-1952-2025 JPN-1952-2025         Japan                
+#> 10  2000 JPN-1952-2025 JPN-1952-2025         Japan                
 #> # ℹ 4 more variables: reporting_polity_has_geometry <lgl>, item_cbs_code <int>,
 #> #   impact_u <dbl>, method_land <chr>
 ```

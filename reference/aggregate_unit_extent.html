@@ -100,8 +100,9 @@ the numeric columns named by <code>quantity</code>.</p></dd>
 
 <dt id="arg-country-grid">country_grid<a class="anchor" aria-label="anchor" href="#arg-country-grid"></a></dt>
 <dd><p>A tibble of compartments: <code>lon</code>, <code>lat</code>,
-<code>area_code</code>, <code>level_polity_code</code>, <code>level</code>, <code>cell_area_frac</code>. One row
-per <code>(lon, lat, area_code, level_polity_code)</code>; an interval-grained
+<code>polity_code</code> (or legacy <code>area_code</code>, resolved once at Boundary 1),
+<code>level_polity_code</code>, <code>level</code>, <code>cell_area_frac</code>. One row
+per <code>(lon, lat, polity_code, level_polity_code)</code>; an interval-grained
 layer must be filtered to one geometry first.</p></dd>
 
 
@@ -121,9 +122,10 @@ key), never both.</p></dd>
 
 
 <dt id="arg-container-frac">container_frac<a class="anchor" aria-label="anchor" href="#arg-container-frac"></a></dt>
-<dd><p>Optional tibble <code>lon</code>, <code>lat</code>, <code>area_code</code>,
-<code>cell_area_frac</code> giving the container's own share of each cell on the
-same land basis. Required by <code>residual_code</code>, ignored without it.</p></dd>
+<dd><p>Optional tibble <code>lon</code>, <code>lat</code>, <code>polity_code</code>
+(or legacy <code>area_code</code>), <code>cell_area_frac</code> giving the container's own
+share of each cell on the same land basis. Required by <code>residual_code</code>,
+ignored without it.</p></dd>
 
 
 <dt id="arg-residual-code">residual_code<a class="anchor" aria-label="anchor" href="#arg-residual-code"></a></dt>
@@ -143,7 +145,8 @@ the container's.</p></dd>
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble: <code>area_code</code>, <code>level_polity_code</code>, <code>level</code>, the
+    <p>A tibble: <code>polity_code</code> (or <code>area_code</code> when entered on legacy
+numeric keys), <code>level_polity_code</code>, <code>level</code>, the
 <code>extent_by</code> columns, <code>year</code>, <code>extent_ha</code> and <code>extent_basis</code> (the
 <code>weight * column</code> terms behind the row, <code>+</code>-joined in a stable
 order). One row per unit, key and year for which at least one
@@ -157,7 +160,7 @@ compartment of that unit met a gridded cell.</p>
 <code>cropland_ha = i.cropland_ha * cell_area_frac</code>; a type-aware run
 replaces that with <code>type_ha * cell_area_frac</code> joined on
 <code>(lon, lat, luh2_type)</code>, zeroes cells with no row for the crop's type,
-and restores total cropland for a whole <code>(area_code, item_prod_code)</code>
+and restores total cropland for a whole <code>(polity_code, item_prod_code)</code>
 group whose type potential <code>sum(harvest_fraction * cropland_ha)</code> is not
 positive. <code>R/spatialize_livestock.R:358-405</code> builds the livestock
 weight from <code>pasture_ha + rangeland_ha</code> (<code>pasture</code>), <code>rangeland_ha</code>
@@ -192,7 +195,7 @@ geometry differs from the delivered layer.</p>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="va">grid</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span></span></span>
 <span class="r-in"><span>  lon <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">10.25</span>, <span class="fl">10.75</span>, <span class="fl">10.75</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  lat <span class="op">=</span> <span class="fl">40.25</span>,</span></span>
-<span class="r-in"><span>  area_code <span class="op">=</span> <span class="fl">900L</span>,</span></span>
+<span class="r-in"><span>  polity_code <span class="op">=</span> <span class="st">"ESP-1800-2025"</span>,</span></span>
 <span class="r-in"><span>  level_polity_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"A1"</span>, <span class="st">"A1"</span>, <span class="st">"A2"</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  level <span class="op">=</span> <span class="fl">1L</span>,</span></span>
 <span class="r-in"><span>  cell_area_frac <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1</span>, <span class="fl">0.3</span>, <span class="fl">0.5</span><span class="op">)</span></span></span>
@@ -206,10 +209,10 @@ geometry differs from the delivered layer.</p>
 <span class="r-in"><span><span class="co"># A1 = 1000 * 1 + 1200 * 0.3 = 1360; A2 = 1200 * 0.5 = 600.</span></span></span>
 <span class="r-in"><span><span class="fu">aggregate_unit_extent</span><span class="op">(</span><span class="va">cells</span>, <span class="va">grid</span>, <span class="st">"cropland_ha"</span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 2 × 6</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   area_code level_polity_code level  year extent_ha extent_basis</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>             <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>       </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>       900 A1                    1  <span style="text-decoration: underline;">1</span>900      <span style="text-decoration: underline;">1</span>360 cropland_ha </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>       900 A2                    1  <span style="text-decoration: underline;">1</span>900       600 cropland_ha </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   polity_code   level_polity_code level  year extent_ha extent_basis</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>             <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>       </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> ESP-1800-2025 A1                    1  <span style="text-decoration: underline;">1</span>900      <span style="text-decoration: underline;">1</span>360 cropland_ha </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span> ESP-1800-2025 A2                    1  <span style="text-decoration: underline;">1</span>900       600 cropland_ha </span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

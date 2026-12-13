@@ -335,19 +335,19 @@ extra column.
 
 ``` r
 build_cell_moisture_regime(example = TRUE)
-#> # A tibble: 10 × 26
-#>     year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>    <int>     <int>            <int> <chr>                 <chr>                
-#>  1  2009        79               79 DEU-1990-2025         Germany              
-#>  2  2009        79               79 DEU-1990-2025         Germany              
-#>  3  2009        79               79 DEU-1990-2025         Germany              
-#>  4  2009        79               79 DEU-1990-2025         Germany              
-#>  5  2009       211              211 CHE-1800-2025         Switzerland          
-#>  6  2009        79               79 DEU-1990-2025         Germany              
-#>  7  2010        79               79 DEU-1990-2025         Germany              
-#>  8  2010        79               79 DEU-1990-2025         Germany              
-#>  9  2010        79               79 DEU-1990-2025         Germany              
-#> 10  2010       211              211 CHE-1800-2025         Switzerland          
+#> # A tibble: 10 × 25
+#>     year polity_code   reporting_polity_code reporting_polity_name
+#>    <int> <chr>         <chr>                 <chr>                
+#>  1  2009 CHE-1800-2025 CHE-1800-2025         Switzerland          
+#>  2  2009 DEU-1990-2025 DEU-1990-2025         Germany              
+#>  3  2009 DEU-1990-2025 DEU-1990-2025         Germany              
+#>  4  2009 DEU-1990-2025 DEU-1990-2025         Germany              
+#>  5  2009 DEU-1990-2025 DEU-1990-2025         Germany              
+#>  6  2009 DEU-1990-2025 DEU-1990-2025         Germany              
+#>  7  2010 CHE-1800-2025 CHE-1800-2025         Switzerland          
+#>  8  2010 DEU-1990-2025 DEU-1990-2025         Germany              
+#>  9  2010 DEU-1990-2025 DEU-1990-2025         Germany              
+#> 10  2010 DEU-1990-2025 DEU-1990-2025         Germany              
 #> # ℹ 21 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
 #> #   lat <dbl>, item_cbs_code <int>, water_regime <chr>, mat_c <dbl>,
 #> #   frost_days <dbl>, prec_mm <dbl>, pet_mm <dbl>, irrig_mm <dbl>,

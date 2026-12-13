@@ -83,8 +83,7 @@ remote data. Default is <code>FALSE</code>.</p></dd>
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p>A tibble with the quantities for each processed product.
 It contains the following columns:</p><ul><li><p><code>year</code>: The year in which the recorded event occurred.</p></li>
-<li><p><code>area_code</code>: The code of the country where the data is from. For code
-details see e.g. <code><a href="add_area_name.html">add_area_name()</a></code>.</p></li>
+<li><p><code>polity_code</code>: The canonical polity code where the data is from.</p></li>
 <li><p><code>item_cbs_code_to_process</code>: FAOSTAT internal code for each one of the
 items that are being processed and will give other subproduct items.
 For code details see e.g. <code><a href="add_item_cbs_name.html">add_item_cbs_name()</a></code>.</p></li>
@@ -113,7 +112,7 @@ reconciles with reported subproduct production.</p></li>
 is computed as <code>initial_value_processed * final_conversion_factor</code>.</p></li>
 </ul><p>For the final data obtained, the quantities <code>final_value_processed</code> are
 balanced in the following sense: the total sum of <code>final_value_processed</code>
-for each unique tuple of <code>(year, area_code, item_cbs_code_processed)</code>
+for each unique tuple of <code>(year, polity_code, item_cbs_code_processed)</code>
 matches the quantity reported for that year, country and
 <code>item_cbs_code_processed</code> item in the <code>production</code> column obtained from
 <code><a href="get_wide_cbs.html">get_wide_cbs()</a></code>. This is because they are not primary products, so the
@@ -123,19 +122,19 @@ amount from 'production' is actually the amount of subproduct obtained.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">get_processing_coefs</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 10 × 14</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>     year area_code polity_area_code reporting_polity_code reporting_polity_name </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 1</span>  <span style="text-decoration: underline;">1</span>974       203              203 ESP-1800-2025         Spain                 </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 2</span>  <span style="text-decoration: underline;">1</span>991        28               28 MMR-1885-2025         Myanmar               </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 3</span>  <span style="text-decoration: underline;">1</span>983        68               68 FRA-1919-2025         France                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 4</span>  <span style="text-decoration: underline;">1</span>999        68               68 FRA-1919-2025         France                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 5</span>  <span style="text-decoration: underline;">2</span>020       202              202 ZAF-1910-2025         South Africa (Union a…</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 6</span>  <span style="text-decoration: underline;">2</span>010        20               20 BWA-1966-2025         Botswana              </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 7</span>  <span style="text-decoration: underline;">1</span>972       226              226 UGA-1962-2025         Uganda                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 8</span>  <span style="text-decoration: underline;">1</span>974       103              103 IRQ-1932-2025         Iraq                  </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 9</span>  <span style="text-decoration: underline;">1</span>995       230              230 UKR-1991-2014         Ukraine (1991-2014)   </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">10</span>  <span style="text-decoration: underline;">1</span>970       223              223 TUR-1920-2025         Türkiye (1920-2025)   </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 10 × 13</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>     year polity_code   reporting_polity_code reporting_polity_name            </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                            </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 1</span>  <span style="text-decoration: underline;">1</span>974 ESP-1800-2025 ESP-1800-2025         Spain                            </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 2</span>  <span style="text-decoration: underline;">1</span>991 MMR-1885-2025 MMR-1885-2025         Myanmar                          </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 3</span>  <span style="text-decoration: underline;">1</span>983 FRA-1919-2025 FRA-1919-2025         France                           </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 4</span>  <span style="text-decoration: underline;">1</span>999 FRA-1919-2025 FRA-1919-2025         France                           </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 5</span>  <span style="text-decoration: underline;">2</span>020 ZAF-1910-2025 ZAF-1910-2025         South Africa (Union and Republic)</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 6</span>  <span style="text-decoration: underline;">2</span>010 BWA-1966-2025 BWA-1966-2025         Botswana                         </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 7</span>  <span style="text-decoration: underline;">1</span>972 UGA-1962-2025 UGA-1962-2025         Uganda                           </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 8</span>  <span style="text-decoration: underline;">1</span>974 IRQ-1932-2025 IRQ-1932-2025         Iraq                             </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 9</span>  <span style="text-decoration: underline;">1</span>995 UKR-1991-2014 UKR-1991-2014         Ukraine (1991-2014)              </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">10</span>  <span style="text-decoration: underline;">1</span>970 TUR-1920-2025 TUR-1920-2025         Türkiye (1920-2025)              </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 9 more variables: reporting_polity_has_geometry &lt;lgl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   item_cbs_code_to_process &lt;dbl&gt;, value_to_process &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   item_cbs_code_processed &lt;dbl&gt;, initial_conversion_factor &lt;dbl&gt;,</span></span>

@@ -384,13 +384,13 @@ extra column.
 
 ``` r
 build_grass_natural_carbon_inputs(example = TRUE)
-#> # A tibble: 4 × 14
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2000        84               84 GRC-1947-2025         Greece (1947-2025)   
-#> 2  2000        84               84 GRC-1947-2025         Greece (1947-2025)   
-#> 3  2000         9                9 ARG-1902-2025         Argentina            
-#> 4  2000         9                9 ARG-1902-2025         Argentina            
+#> # A tibble: 4 × 13
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2000 GRC-1947-2025 GRC-1947-2025         Greece (1947-2025)   
+#> 2  2000 GRC-1947-2025 GRC-1947-2025         Greece (1947-2025)   
+#> 3  2000 ARG-1902-2025 ARG-1902-2025         Argentina            
+#> 4  2000 ARG-1902-2025 ARG-1902-2025         Argentina            
 #> # ℹ 9 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
 #> #   lat <dbl>, land_use <chr>, c_input_mgc_ha_yr <dbl>,
 #> #   humified_fraction <dbl>, method_c_input <chr>, method_excreta_area <chr>,

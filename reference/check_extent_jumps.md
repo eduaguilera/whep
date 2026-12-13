@@ -65,7 +65,7 @@ flags tibble: the series key columns, `year`, `prev_value`, `value`,
 
 ``` r
 extent <- tibble::tibble(
-  area_code = 900L,
+  polity_code = "ESP-1800-2025",
   level_polity_code = "A1",
   level = 1L,
   year = 1900:1903,
@@ -74,8 +74,8 @@ extent <- tibble::tibble(
 )
 check_extent_jumps(extent)
 #> # A tibble: 2 × 8
-#>   area_code level_polity_code level  year prev_value value     ratio allowlisted
-#>       <int> <chr>             <int> <int>      <dbl> <dbl>     <dbl> <lgl>      
-#> 1       900 A1                    1  1902       1010     5   0.00495 FALSE      
-#> 2       900 A1                    1  1903          5  1020 204       FALSE      
+#>   polity_code level_polity_code level  year prev_value value   ratio allowlisted
+#>   <chr>       <chr>             <int> <int>      <dbl> <dbl>   <dbl> <lgl>      
+#> 1 ESP-1800-2… A1                    1  1902       1010     5 4.95e-3 FALSE      
+#> 2 ESP-1800-2… A1                    1  1903          5  1020 2.04e+2 FALSE      
 ```

@@ -326,14 +326,14 @@ depend on the choice.
 
 ``` r
 build_n_boundary_exceedance(example = TRUE)
-#> # A tibble: 5 × 90
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2010         1                1 ARM-1991-2025         Armenia              
-#> 2  2010         1                1 ARM-1991-2025         Armenia              
-#> 3  2010         1                1 ARM-1991-2025         Armenia              
-#> 4  2010         1                1 ARM-1991-2025         Armenia              
-#> 5  2010         1                1 ARM-1991-2025         Armenia              
+#> # A tibble: 5 × 89
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2010 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 2  2010 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 3  2010 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 4  2010 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 5  2010 ARM-1991-2025 ARM-1991-2025         Armenia              
 #> # ℹ 85 more variables: reporting_polity_has_geometry <lgl>, cell_id <int>,
 #> #   source_row <int>, source_col <int>, lon <dbl>, lat <dbl>,
 #> #   item_cbs_code <int>, water_regime <chr>, actual_year <int>,

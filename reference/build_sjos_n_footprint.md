@@ -76,26 +76,20 @@ build_sjos_n_footprint(
   [`build_footprint()`](https://eduaguilera.github.io/whep/reference/build_footprint.md))
   directly, bypassing the model build, for testing the split logic in
   isolation. `data$origin_classes` may supply producer classifications
-  keyed by `year`, `area_code`, `item_cbs_code` (for example
+  keyed by `year`, `polity_code` (or legacy `area_code`),
+  `item_cbs_code` (for example
   [`classify_sjos_n()`](https://eduaguilera.github.io/whep/reference/classify_sjos_n.md)
   output). `data$target_classes` may supply consumer classifications,
-  one row per country-year keyed by `year` and `area_code`, carrying
-  `nourish` (for example
+  one row per country-year keyed by `year` and `polity_code` (or legacy
+  `area_code`), carrying `nourish` (for example
   [`normalize_nourishment()`](https://eduaguilera.github.io/whep/reference/normalize_nourishment.md)
   output) and optionally a country-year `boundary_side` and
-  `sjos_class`. They join on `target_area` and `year` as
-  `target_nourish`, `target_boundary_side` and `target_sjos_class`. Its
-  `area_code` must be in the same code space as `target_area`, which is
-  the IO model's `fd_labels$area_code`: the commodity balances'
-  `polity_area_code` bucket (see
-  [`get_wide_cbs()`](https://eduaguilera.github.io/whep/reference/get_wide_cbs.md)),
-  not the source FAOSTAT area. A consumer bucket with no row in the
-  table is reported as unclassified; a table keyed in another code space
-  can match the wrong country wherever the two numberings share a code,
-  so key it on the bucket. This function classifies nothing: a
-  country-year boundary class is the caller's to classify after
-  aggregation, and a table with more than one class per country-year (a
-  crop-level
+  `sjos_class`. They join on `target_polity_code` and `year` as
+  `target_nourish`, `target_boundary_side` and `target_sjos_class`. A
+  consumer polity with no row in the table is reported as unclassified.
+  This function classifies nothing: a country-year boundary class is the
+  caller's to classify after aggregation, and a table with more than one
+  class per country-year (a crop-level
   [`classify_sjos_n()`](https://eduaguilera.github.io/whep/reference/classify_sjos_n.md)
   output, for instance) aborts rather than duplicating flows.
 

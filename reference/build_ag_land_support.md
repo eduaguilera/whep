@@ -73,15 +73,16 @@ build_ag_land_support(
   crosswalk), `type_cropland` (`lon`, `lat`, `year`, `luh2_type`,
   `type_ha`), `crop_allocation` (the shared crop allocation: a list of
   `weights` and `fallback`, built from the pinned spatialization inputs
-  when absent), `harvested_area` (`area_code`, `item_prod_code`, `year`,
-  `faostat_area_ha`; from
+  when absent), `harvested_area` (`polity_code`, `item_prod_code`,
+  `year`, `faostat_area_ha`; from
   [`get_primary_production()`](https://eduaguilera.github.io/whep/reference/get_primary_production.md)
   when absent), `gridded_pasture` (`lon`, `lat`, `year`, `pasture_ha`,
   `rangeland_ha`), `states`
   ([`read_luh2_landuse()`](https://eduaguilera.github.io/whep/reference/read_luh2_landuse.md)'s
-  raw LUH2 states) and `grassland_ha` (`lon`, `lat`, `area_code`,
-  `year`, `area_ha`, bypassing the grassland read entirely). Each falls
-  back to its reader when absent.
+  raw LUH2 states) and `grassland_ha` (`lon`, `lat`, `polity_code`,
+  `year`, `area_ha`, bypassing the grassland read entirely). Legacy
+  `area_code` inputs are resolved once at entry. Each falls back to its
+  reader when absent.
 
 - example:
 
@@ -90,20 +91,11 @@ build_ag_land_support(
 
 ## Value
 
-A tibble with `lon`, `lat`, `area_code`, `item_cbs_code`, `year`,
-`land_use` (`"cropland"` or `"grassland"`) and positive `area_ha`, plus
-the polity columns below, plus `reporting_polity_out_of_span` when
+A tibble with `lon`, `lat`, `polity_code` (or `area_code` for legacy
+`area_code`-only callers), `item_cbs_code`, `year`, `land_use`
+(`"cropland"` or `"grassland"`) and positive `area_ha`, plus the polity
+columns below, plus `reporting_polity_out_of_span` when
 `polity_validity = "flag"`.
-
-## Territorial compatibility
-
-This consumer still uses the numeric geography adapter. Distinct
-supplied reporting polities cannot share an area code within the same
-year; an ambiguous mapping aborts instead of pooling their observations.
-Native identity-keyed crop allocations are not yet consumed by this
-public path. Keep identity columns rather than removing them to bypass
-these checks; the remaining consumer migration is tracked in issues
-\#1483 and \#458.
 
 ## Polity columns
 
@@ -160,16 +152,16 @@ extra column.
 
 ``` r
 build_ag_land_support(example = TRUE)
-#> # A tibble: 7 × 11
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2010        10               10 AUS-1901-2025         Australia            
-#> 2  2010        10               10 AUS-1901-2025         Australia            
-#> 3  2010        10               10 AUS-1901-2025         Australia            
-#> 4  2010        10               10 AUS-1901-2025         Australia            
-#> 5  2010        10               10 AUS-1901-2025         Australia            
-#> 6  2010        20               20 BWA-1966-2025         Botswana             
-#> 7  2010        20               20 BWA-1966-2025         Botswana             
+#> # A tibble: 7 × 10
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2010 AUS-1901-2025 AUS-1901-2025         Australia            
+#> 2  2010 AUS-1901-2025 AUS-1901-2025         Australia            
+#> 3  2010 AUS-1901-2025 AUS-1901-2025         Australia            
+#> 4  2010 AUS-1901-2025 AUS-1901-2025         Australia            
+#> 5  2010 AUS-1901-2025 AUS-1901-2025         Australia            
+#> 6  2010 BWA-1966-2025 BWA-1966-2025         Botswana             
+#> 7  2010 BWA-1966-2025 BWA-1966-2025         Botswana             
 #> # ℹ 6 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
 #> #   lat <dbl>, item_cbs_code <int>, land_use <chr>, area_ha <dbl>
 ```

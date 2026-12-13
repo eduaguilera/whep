@@ -153,18 +153,15 @@ A tibble with columns:
 
 - `year`: Integer year.
 
-- `area_code`: Numeric polity code of the reporter country, the
-  `polity_area_code` its FAOSTAT area resolves to in that year.
+- `polity_code`: Canonical polity code of the reporter country.
 
-- `polity_area_code`, `reporting_polity_code`, `reporting_polity_name`,
-  `reporting_polity_has_geometry`: the reporter's polity columns, see
+- `reporting_polity_code`, `reporting_polity_name`,
+  `reporting_polity_has_geometry`: the reporter's polity metadata, see
   the *Polity columns* section.
 
-- `area_code_partner`: Numeric polity code of the partner country.
-
 - `partner_polity_code`, `partner_polity_name`,
-  `partner_polity_has_geometry`, `partner_polity_area_code`: the same
-  polity columns for the partner.
+  `partner_polity_has_geometry`: the same polity columns for the
+  partner.
 
 - `element`: Either `"import"` or `"export"`.
 
@@ -213,9 +210,9 @@ nothing at all for that item and element (the group's share there is
 are kept:
 
 - `"cbs_cells"` (default) keeps an extended share only in a
-  `(year, area_code, item_cbs_code, element)` cell where `cbs` reports a
-  non-missing, non-zero flow for that element. A share partitions a CBS
-  total among partners; where there is no total there is nothing to
+  `(year, polity_code, item_cbs_code, element)` cell where `cbs` reports
+  a non-missing, non-zero flow for that element. A share partitions a
+  CBS total among partners; where there is no total there is nothing to
   partition, so no share is invented there. Observed trade rows are
   always kept, whether or not CBS reports the cell.
 
@@ -422,23 +419,22 @@ extra column.
 
 ``` r
 build_detailed_trade(example = TRUE)
-#> # A tibble: 10 × 20
-#>     year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>    <int>     <int>            <int> <chr>                 <chr>                
-#>  1  2010         4                4 DZA-1962-2025         Algeria (1962-2025)  
-#>  2  2010         4                4 DZA-1962-2025         Algeria (1962-2025)  
-#>  3  2015       100              100 IND-1949-2025         India                
-#>  4  2015       100              100 IND-1949-2025         India                
-#>  5  2018        79               79 DEU-1990-2025         Germany              
-#>  6  2018        79               79 DEU-1990-2025         Germany              
-#>  7  2005         4                4 DZA-1962-2025         Algeria (1962-2025)  
-#>  8  2005         4                4 DZA-1962-2025         Algeria (1962-2025)  
-#>  9  2012       100              100 IND-1949-2025         India                
-#> 10  2012       100              100 IND-1949-2025         India                
-#> # ℹ 15 more variables: reporting_polity_has_geometry <lgl>,
-#> #   area_code_partner <int>, partner_polity_code <chr>,
-#> #   partner_polity_name <chr>, partner_polity_has_geometry <lgl>,
-#> #   partner_polity_area_code <int>, element <chr>, item_cbs <chr>,
+#> # A tibble: 10 × 17
+#>     year polity_code   reporting_polity_code reporting_polity_name
+#>    <int> <chr>         <chr>                 <chr>                
+#>  1  2010 DZA-1962-2025 DZA-1962-2025         Algeria (1962-2025)  
+#>  2  2010 DZA-1962-2025 DZA-1962-2025         Algeria (1962-2025)  
+#>  3  2015 IND-1949-2025 IND-1949-2025         India                
+#>  4  2015 IND-1949-2025 IND-1949-2025         India                
+#>  5  2018 DEU-1990-2025 DEU-1990-2025         Germany              
+#>  6  2018 DEU-1990-2025 DEU-1990-2025         Germany              
+#>  7  2005 DZA-1962-2025 DZA-1962-2025         Algeria (1962-2025)  
+#>  8  2005 DZA-1962-2025 DZA-1962-2025         Algeria (1962-2025)  
+#>  9  2012 IND-1949-2025 IND-1949-2025         India                
+#> 10  2012 IND-1949-2025 IND-1949-2025         India                
+#> # ℹ 13 more variables: reporting_polity_has_geometry <lgl>,
+#> #   partner_polity_code <chr>, partner_polity_name <chr>,
+#> #   partner_polity_has_geometry <lgl>, element <chr>, item_cbs <chr>,
 #> #   item_cbs_code <dbl>, unit <chr>, value <dbl>, country_share <dbl>,
 #> #   method_unbacked_quantity <chr>, method_head_units <chr>,
 #> #   method_time_coverage <chr>

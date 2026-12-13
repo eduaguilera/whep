@@ -119,10 +119,10 @@ regime says which weight then spread it inside the unit.</p>
 
 <dl><dt id="arg-shares">shares<a class="anchor" aria-label="anchor" href="#arg-shares"></a></dt>
 <dd><p>An admin-shares table (see <code><a href="admin_shares_schema.html">admin_shares_schema()</a></code>).
-Minimum columns: <code>area_code</code>, <code>level</code>, <code>item_prod_code</code>,
-<code>indicator_used</code>, <code>level_polity_code</code>, <code>year</code>, <code>share</code>,
-<code>treatment_year</code>. Every other contract column present is carried onto
-the produced rows from their anchor row.</p></dd>
+Minimum columns: <code>polity_code</code> (or legacy <code>area_code</code>), <code>level</code>,
+<code>item_prod_code</code>, <code>indicator_used</code>, <code>level_polity_code</code>, <code>year</code>,
+<code>share</code>, <code>treatment_year</code>. Every other contract column present is
+carried onto the produced rows from their anchor row.</p></dd>
 
 
 <dt id="arg-extent">extent<a class="anchor" aria-label="anchor" href="#arg-extent"></a></dt>
@@ -131,8 +131,8 @@ Its year range is the range the shares are completed to.</p></dd>
 
 
 <dt id="arg-seam">seam<a class="anchor" aria-label="anchor" href="#arg-seam"></a></dt>
-<dd><p>Optional tibble overriding <code>t0</code> per series: <code>area_code</code>,
-<code>item_prod_code</code>, <code>t0</code>, optionally <code>level</code>. An override is the
+<dd><p>Optional tibble overriding <code>t0</code> per series: <code>polity_code</code>
+(or legacy <code>area_code</code>), <code>item_prod_code</code>, <code>t0</code>, optionally <code>level</code>. An override is the
 temporal hold-out lever: every year below the given <code>t0</code> becomes a
 back-cast year even where an observation exists, and the superseded
 observations are counted (<code>seam_supersedes_observed</code>).</p></dd>
@@ -264,7 +264,7 @@ cannot bite, there being no interior run inside the window.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="va">shares</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  area_code <span class="op">=</span> <span class="fl">900L</span>,</span></span>
+<span class="r-in"><span>  polity_code <span class="op">=</span> <span class="st">"ESP-1800-2025"</span>,</span></span>
 <span class="r-in"><span>  level <span class="op">=</span> <span class="fl">1L</span>,</span></span>
 <span class="r-in"><span>  item_prod_code <span class="op">=</span> <span class="fl">15L</span>,</span></span>
 <span class="r-in"><span>  indicator_used <span class="op">=</span> <span class="st">"area_harvested"</span>,</span></span>
@@ -274,7 +274,7 @@ cannot bite, there being no interior run inside the window.</p>
 <span class="r-in"><span>  treatment_year <span class="op">=</span> <span class="st">"observed"</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">extent</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  area_code <span class="op">=</span> <span class="fl">900L</span>,</span></span>
+<span class="r-in"><span>  polity_code <span class="op">=</span> <span class="st">"ESP-1800-2025"</span>,</span></span>
 <span class="r-in"><span>  level_polity_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/rep.html" class="external-link">rep</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"A1"</span>, <span class="st">"A2"</span><span class="op">)</span>, each <span class="op">=</span> <span class="fl">3</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  level <span class="op">=</span> <span class="fl">1L</span>,</span></span>
 <span class="r-in"><span>  year <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/rep.html" class="external-link">rep</a></span><span class="op">(</span><span class="fl">1900</span><span class="op">:</span><span class="fl">1902</span>, times <span class="op">=</span> <span class="fl">2</span><span class="op">)</span>,</span></span>

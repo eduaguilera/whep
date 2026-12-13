@@ -226,39 +226,39 @@ extra column.
 
 ``` r
 get_feed_intake(example = TRUE)
-#> # A tibble: 10 × 20
-#>     year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>    <int>     <int>            <int> <chr>                 <chr>                
-#>  1  2010       203              203 ESP-1800-2025         Spain                
-#>  2  2010       203              203 ESP-1800-2025         Spain                
-#>  3  2010       203              203 ESP-1800-2025         Spain                
-#>  4  2010       203              203 ESP-1800-2025         Spain                
-#>  5  2010       203              203 ESP-1800-2025         Spain                
-#>  6  2010       203              203 ESP-1800-2025         Spain                
-#>  7  2010       203              203 ESP-1800-2025         Spain                
-#>  8  2010       203              203 ESP-1800-2025         Spain                
-#>  9  2010       203              203 ESP-1800-2025         Spain                
-#> 10  2010        79               79 DEU-1990-2025         Germany              
+#> # A tibble: 10 × 19
+#>     year polity_code   reporting_polity_code reporting_polity_name
+#>    <int> <chr>         <chr>                 <chr>                
+#>  1  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  2  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  3  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  4  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  5  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  6  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  7  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  8  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  9  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#> 10  2010 DEU-1990-2025 DEU-1990-2025         Germany              
 #> # ℹ 15 more variables: reporting_polity_has_geometry <lgl>, territory <chr>,
 #> #   sub_territory <chr>, livestock_category <chr>, item_cbs_code <int>,
 #> #   feed_group <chr>, feed_quality <chr>, demand_dm_t <dbl>, intake_dm_t <dbl>,
 #> #   scaling_factor <dbl>, hierarchy_level <chr>, requested_item <int>,
 #> #   source_compartment <chr>, fixed_demand <lgl>, method_feed_eligibility <chr>
 get_feed_intake(example = TRUE, format = "cbs")
-#> # A tibble: 11 × 14
-#>     year area_code polity_area_code reporting_polity_code reporting_polity_name 
-#>    <int>     <int>            <int> <chr>                 <chr>                 
-#>  1  1967        96               96 HKG-1898-2025         Hong Kong (1898-2025) 
-#>  2  1978        33               33 CAN-1949-2025         Canada                
-#>  3  1978       226              226 UGA-1962-2025         Uganda                
-#>  4  1978       234              234 URY-1828-2025         Uruguay               
-#>  5  1985        72               72 FRS-1977-2025         Djibouti (formerly Fr…
-#>  6  1996        10               10 AUS-1901-2025         Australia             
-#>  7  1996       244              244 WSM-1900-2025         Samoa                 
-#>  8  2003       191              191 VCT-1833-2025         Saint Vincent and the…
-#>  9  2010       170              170 PER-1942-2025         Peru                  
-#> 10  2010       235              235 UZB-1991-2025         Uzbekistan            
-#> 11  2021        59               59 EGY-1979-2025         Egypt                 
+#> # A tibble: 11 × 13
+#>     year polity_code   reporting_polity_code reporting_polity_name              
+#>    <int> <chr>         <chr>                 <chr>                              
+#>  1  1967 HKG-1898-2025 HKG-1898-2025         Hong Kong (1898-2025)              
+#>  2  1978 CAN-1949-2025 CAN-1949-2025         Canada                             
+#>  3  1978 UGA-1962-2025 UGA-1962-2025         Uganda                             
+#>  4  1978 URY-1828-2025 URY-1828-2025         Uruguay                            
+#>  5  1985 FRS-1977-2025 FRS-1977-2025         Djibouti (formerly French Somalila…
+#>  6  1996 AUS-1901-2025 AUS-1901-2025         Australia                          
+#>  7  1996 WSM-1900-2025 WSM-1900-2025         Samoa                              
+#>  8  2003 VCT-1833-2025 VCT-1833-2025         Saint Vincent and the Grenadines   
+#>  9  2010 PER-1942-2025 PER-1942-2025         Peru                               
+#> 10  2010 UZB-1991-2025 UZB-1991-2025         Uzbekistan                         
+#> 11  2021 EGY-1979-2025 EGY-1979-2025         Egypt                              
 #> # ℹ 9 more variables: reporting_polity_has_geometry <lgl>,
 #> #   live_anim_code <int>, item_cbs_code <int>, feed_type <chr>, supply <dbl>,
 #> #   intake <dbl>, intake_dry_matter <dbl>, loss <dbl>, loss_share <dbl>

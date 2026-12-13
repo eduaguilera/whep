@@ -45,9 +45,9 @@ Development*, 11, 1343-1375.
 
 - resolution:
 
-  `"grid"` (default, per cell) or `"polity"` (aggregated to `area_code`,
-  `airrig_stand_mm` area-weighted by stand area, `airrig_cell_mm` by
-  cell area).
+  `"grid"` (default, per cell) or `"polity"` (aggregated to
+  `polity_code`, `airrig_stand_mm` area-weighted by stand area,
+  `airrig_cell_mm` by cell area).
 
 - years:
 
@@ -79,10 +79,10 @@ Development*, 11, 1343-1375.
 
 ## Value
 
-A tibble with `lon`, `lat`, `area_code`, `cell_area_frac`, `year`,
+A tibble with `lon`, `lat`, `polity_code`, `cell_area_frac`, `year`,
 `month`, `band`, `band_name`, `crop_group`, `stand_frac`,
 `airrig_stand_mm` and `airrig_cell_mm` at `"grid"` resolution
-(aggregated over cells at `"polity"`), plus the polity columns below.
+(aggregated over cells at `"polity"`).
 
 `crop_group` is the soil-carbon crop group the band's water belongs to,
 in the vocabulary of
@@ -155,21 +155,21 @@ extra column.
 
 ``` r
 build_crop_water_use(example = TRUE)
-#> # A tibble: 12 × 16
-#>     year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>    <int>     <int>            <int> <chr>                 <chr>                
-#>  1  2010       203              203 ESP-1800-2025         Spain                
-#>  2  2010       203              203 ESP-1800-2025         Spain                
-#>  3  2010       203              203 ESP-1800-2025         Spain                
-#>  4  2010       203              203 ESP-1800-2025         Spain                
-#>  5  2010       203              203 ESP-1800-2025         Spain                
-#>  6  2010       203              203 ESP-1800-2025         Spain                
-#>  7  2010       203              203 ESP-1800-2025         Spain                
-#>  8  2010       203              203 ESP-1800-2025         Spain                
-#>  9  2010       203              203 ESP-1800-2025         Spain                
-#> 10  2010       203              203 ESP-1800-2025         Spain                
-#> 11  2010       203              203 ESP-1800-2025         Spain                
-#> 12  2010       203              203 ESP-1800-2025         Spain                
+#> # A tibble: 12 × 15
+#>     year polity_code   reporting_polity_code reporting_polity_name
+#>    <int> <chr>         <chr>                 <chr>                
+#>  1  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  2  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  3  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  4  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  5  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  6  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  7  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  8  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  9  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#> 10  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#> 11  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#> 12  2010 ESP-1800-2025 ESP-1800-2025         Spain                
 #> # ℹ 11 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
 #> #   lat <dbl>, month <int>, band <int>, band_name <chr>, crop_group <chr>,
 #> #   cell_area_frac <dbl>, stand_frac <dbl>, airrig_stand_mm <dbl>,

@@ -1,11 +1,12 @@
 # Resolve one source per container from the admin-shares table
 
-Choose, for every `(area_code, level, item_prod_code, year)` the
+Choose, for every `(polity_code, level, item_prod_code, year)` the
 admin-shares table covers, the single source whose reported units set
 the within-country shape, and record why it won. Operates on
 **observed** rows only: gap filling is a separate step that runs after
 resolution, so an `interpolated` or `carried` row here is an error, not
-an input.
+an input. Legacy `area_code` inputs are resolved once at Boundary 1 via
+`.ensure_polity_key()`.
 
 The result is a list of five tibbles rather than one table with
 attributes, because every piece is itself evidence a later task reads,
@@ -28,24 +29,28 @@ resolve_admin_shares(
 
   Admin-shares table, conforming to
   [`admin_shares_schema()`](https://eduaguilera.github.io/whep/reference/admin_shares_schema.md)
-  except that `source` joins the key: a multi-source union is exactly
-  what resolution consumes, and the contract's key holds within one
-  source. Every row must have `treatment_year == "observed"` and must
-  carry `value`, `share` or both; a row with neither aborts with class
+  (keyed on `polity_code`, or legacy `area_code` resolved at entry via
+  `.ensure_polity_key()`) except that `source` joins the key: a
+  multi-source union is exactly what resolution consumes, and the
+  contract's key holds within one source. Every row must have
+  `treatment_year == "observed"` and must carry `value`, `share` or
+  both; a row with neither aborts with class
   `whep_error_admin_no_measure`, and a non-finite `value` or `share`
   with class `whep_error_admin_nonfinite`.
 
 - overrides:
 
-  Optional tibble of forced choices, with columns `area_code`, `source`
-  and optionally `item_prod_code` (`NA`, or the column absent, means
-  every item of that container). An item-specific row beats a
-  container-wide one. A row that never forces a winner warns.
+  Optional tibble of forced choices, with columns `polity_code` (or
+  legacy `area_code`), `source` and optionally `item_prod_code` (`NA`,
+  or the column absent, means every item of that container). An
+  item-specific row beats a container-wide one. A row that never forces
+  a winner warns.
 
 - constraint_exclude:
 
-  Optional named list of years to withhold, keyed by `area_code` as a
-  character name, such as `list("840" = 1961:1989)`. Those
+  Optional named list of years to withhold, keyed by `polity_code` (such
+  as `list("USA-1959-2025" = 1961:1989)`) or legacy `area_code` as a
+  character name (such as `list("840" = 1961:1989)`). Those
   container-years leave the constraint set and are returned in
   `excluded`, never silently dropped. This is the leave-years-out
   validation switch.
@@ -82,8 +87,8 @@ Every input row appears in exactly one of `shares`, `excluded` and
 ## Precedence
 
 Within one candidate group –
-`(area_code, level, item_prod_code, indicator_used, year)` – each source
-is one candidate. Candidates are ranked, best first, by:
+`(polity_code, level, item_prod_code, indicator_used, year)` – each
+source is one candidate. Candidates are ranked, best first, by:
 
 1.  **Override**: a source named for this container in `overrides` wins
     wherever it is a candidate, and every group it reaches is recorded
@@ -121,7 +126,7 @@ shipping absolute areas. Its rows arrive in `shares` still carrying
 `value = NA`; nothing here fills that in, and nothing downstream may.
 
 Before any of that, the indicator in force is chosen per
-`(area_code, level, item_prod_code, year)` by decision 8's order of
+`(polity_code, level, item_prod_code, year)` by decision 8's order of
 acceptance – `"area_harvested"`, `"area_planted_or_sown"`,
 `"area_main"`, `"area_cultivated"`, then `"production"` only where no
 area exists. Rows of a losing indicator go to `dropped` with
@@ -134,7 +139,7 @@ share), so a `"yield"` row is dropped as `"indicator_never_binds"`.
 The run length of source `s` at year `y` is the number of years in the
 maximal block of **consecutive** years containing `y` in which `s`
 supplies at least one row for the same
-`(area_code, level, item_prod_code, indicator_used)` – the candidate
+`(polity_code, level, item_prod_code, indicator_used)` – the candidate
 group's columns except `year`. So a source present in 1990:2000 has run
 length 11 at every one of those years; if it is absent in 1997, its run
 length is 7 at 1996 and 3 at 1998. The run is measured on the rows that
@@ -145,7 +150,7 @@ evidence of coverage.
 
 ## Seams
 
-One row per `(area_code, level, item_prod_code)` series, seam year and
+One row per `(polity_code, level, item_prod_code)` series, seam year and
 `seam_kind`:
 
 - `"start"`: the series' first resolved year. `value_to` is the source
@@ -164,7 +169,7 @@ do not.
 
 ## Coverage report
 
-One row per `(area_code, level, item_prod_code, year)`, carrying the
+One row per `(polity_code, level, item_prod_code, year)`, carrying the
 resolved source, tier, grain, indicator, NUTS version and rule, the
 number of reporting units, the units themselves as a `"|"`-joined string
 of `level_polity_code` sorted in the C locale (a string, not a
@@ -179,7 +184,7 @@ source family is withheld from the pin board (T23).
 # Spain 2010: Eurostat NUTS-2 (tier 1, admin1) against the in-house
 # NUTS-3 provinces (tier 2, admin2). Grain beats tier, so tier 2 wins.
 rows <- tibble::tibble(
-  area_code = 724L,
+  polity_code = "ESP-1800-2025",
   level_polity_code = c("ES-N2-A", "ES-N2-B", "ES-N3-1", "ES-N3-2"),
   level = 1L,
   item_prod_code = 15L,
@@ -203,22 +208,23 @@ rows <- tibble::tibble(
 resolved <- resolve_admin_shares(rows)
 resolved$coverage
 #> # A tibble: 1 × 15
-#>   area_code level item_prod_code species_group  year resolved_source
-#>       <int> <int>          <int> <chr>         <int> <chr>          
-#> 1       724     1             15 NA             2010 ES_provinces   
+#>   polity_code   level item_prod_code species_group  year resolved_source
+#>   <chr>         <int>          <int> <chr>         <int> <chr>          
+#> 1 ESP-1800-2025     1             15 NA             2010 ES_provinces   
 #> # ℹ 9 more variables: resolved_tier <int>, resolved_grain <chr>,
 #> #   resolved_indicator <chr>, resolved_nuts_version <chr>,
 #> #   resolution_rule <chr>, n_units_reporting <int>, reporting_units <chr>,
 #> #   not_shipped <lgl>, coverage_change <lgl>
 resolved$dropped
 #> # A tibble: 2 × 23
-#>   area_code level_polity_code level item_prod_code species_group indicator_used
-#>       <int> <chr>             <int>          <int> <chr>         <chr>         
-#> 1       724 ES-N2-A               1             15 NA            area_harvested
-#> 2       724 ES-N2-B               1             15 NA            area_harvested
-#> # ℹ 17 more variables: year <int>, value <dbl>, share <dbl>, source <chr>,
-#> #   tier <int>, grain <chr>, concept_break <lgl>, nuts_version <chr>,
-#> #   source_native_id <chr>, source_native_name <chr>, source_id <chr>,
-#> #   source_version <chr>, recorded_at <chr>, treatment_year <chr>,
-#> #   treatment_value <chr>, value_flag <chr>, drop_reason <chr>
+#>   polity_code   level_polity_code level item_prod_code species_group
+#>   <chr>         <chr>             <int>          <int> <chr>        
+#> 1 ESP-1800-2025 ES-N2-A               1             15 NA           
+#> 2 ESP-1800-2025 ES-N2-B               1             15 NA           
+#> # ℹ 18 more variables: indicator_used <chr>, year <int>, value <dbl>,
+#> #   share <dbl>, source <chr>, tier <int>, grain <chr>, concept_break <lgl>,
+#> #   nuts_version <chr>, source_native_id <chr>, source_native_name <chr>,
+#> #   source_id <chr>, source_version <chr>, recorded_at <chr>,
+#> #   treatment_year <chr>, treatment_value <chr>, value_flag <chr>,
+#> #   drop_reason <chr>
 ```

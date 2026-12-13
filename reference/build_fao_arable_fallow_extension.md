@@ -191,9 +191,8 @@ build_fao_arable_fallow_extension(
 
 ## Value
 
-A tibble with columns `year`, `polity_code` (plus transitional
-`area_code` when `base_extension` carried `area_code`), `item_cbs_code`,
-`impact_u` (fallow-inclusive physical land in hectares), `method_land`
+A tibble with columns `year`, `polity_code`, `item_cbs_code`, `impact_u`
+(fallow-inclusive physical land in hectares), `method_land`
 (`"fao_arable_fallow"`), `temp_grassland_netted_ha` (hectares netted out
 of that polity-year's arable target, `0` where the netting term is
 structurally absent), `temp_grassland_source` (the source that supplied

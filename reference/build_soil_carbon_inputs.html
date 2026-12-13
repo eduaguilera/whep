@@ -20,8 +20,8 @@ every crop, polity and year unless data$npp is supplied from a chain that
 includes it. Whether to wire it into the default path is open (whep#806);
 until then the zero is reported rather than passed off as computed.
 At &quot;polity&quot; resolution the component carbon masses are summed back to
-(area_code, item_prod_code, year) and the per-hectare values and humified
-fraction re-derived from the polity totals."><meta property="og:description" content="Builds the carbon returned to soil from crop residues, crop roots, weeds and
+(polity_code, item_prod_code, year) (or legacy area_code) and the
+per-hectare values and humified fraction re-derived from the polity totals."><meta property="og:description" content="Builds the carbon returned to soil from crop residues, crop roots, weeds and
 applied manure, as the carbon-input layer the soil-organic-carbon turnover
 models (calculate_soc_dynamics()) consume. Soil-returned residue carbon
 (residue net of the fraction removed for feed, fuel and burning), root carbon
@@ -42,8 +42,8 @@ every crop, polity and year unless data$npp is supplied from a chain that
 includes it. Whether to wire it into the default path is open (whep#806);
 until then the zero is reported rather than passed off as computed.
 At &quot;polity&quot; resolution the component carbon masses are summed back to
-(area_code, item_prod_code, year) and the per-hectare values and humified
-fraction re-derived from the polity totals."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
+(polity_code, item_prod_code, year) (or legacy area_code) and the
+per-hectare values and humified fraction re-derived from the polity totals."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
     <a href="#main" class="visually-hidden-focusable">Skip to contents</a>
 
 
@@ -104,8 +104,8 @@ every crop, polity and year unless <code>data$npp</code> is supplied from a chai
 includes it. Whether to wire it into the default path is open (whep#806);
 until then the zero is reported rather than passed off as computed.</p>
 <p>At <code>"polity"</code> resolution the component carbon masses are summed back to
-<code>(area_code, item_prod_code, year)</code> and the per-hectare values and humified
-fraction re-derived from the polity totals.</p>
+<code>(polity_code, item_prod_code, year)</code> (or legacy <code>area_code</code>) and the
+per-hectare values and humified fraction re-derived from the polity totals.</p>
     </div>
 
     <div class="section level2">
@@ -127,30 +127,30 @@ fraction re-derived from the polity totals.</p>
 
 <dl><dt id="arg-resolution">resolution<a class="anchor" aria-label="anchor" href="#arg-resolution"></a></dt>
 <dd><p><code>"grid"</code> (default, per cell) or <code>"polity"</code> (aggregated to
-<code>area_code</code>).</p></dd>
+the polity key).</p></dd>
 
 
 <dt id="arg-data">data<a class="anchor" aria-label="anchor" href="#arg-data"></a></dt>
 <dd><p>Optional named list of pre-loaded inputs, each falling back to
 its reader when absent: <code>npp</code> (soil-returned residue, root and weed carbon
-per <code>area_code</code>, <code>item_prod_code</code>, <code>year</code>, columns <code>residue_soil_c_t</code>,
-<code>root_c_t</code> and <code>weed_npp_c_t</code>, tonnes C); <code>manure</code> (the <code>applied</code> tibble of
-<code><a href="build_livestock_nutrient_flows.html">build_livestock_nutrient_flows()</a></code>, with <code>crop</code> either an existing
-<code>item_prod_code</code> or an <code>item_prod</code> name from <a href="items_prod_full.html">items_prod_full</a> (matched
-case-insensitively), and <code>territory</code> a stringified <code>area_code</code> – an
-<code>iso3c</code> literal is still resolved but deprecated, see
-<code><a href="estimate_n_excretion.html">estimate_n_excretion()</a></code>);
+per <code>polity_code</code> (or Boundary-1 <code>area_code</code>), <code>item_prod_code</code>, <code>year</code>,
+columns <code>residue_soil_c_t</code>, <code>root_c_t</code> and <code>weed_npp_c_t</code>, tonnes C);
+<code>manure</code> (the <code>applied</code> tibble of <code><a href="build_livestock_nutrient_flows.html">build_livestock_nutrient_flows()</a></code>, with
+<code>crop</code> either an existing <code>item_prod_code</code> or an <code>item_prod</code> name from
+<a href="items_prod_full.html">items_prod_full</a> (matched case-insensitively), and <code>territory</code> a
+<code>polity_code</code> or legacy stringified <code>area_code</code> – an <code>iso3c</code> literal is
+still resolved but deprecated, see <code><a href="estimate_n_excretion.html">estimate_n_excretion()</a></code>);
 <code>country_grid</code>, the polycell support resolved to one row per cell and
-<code>area_code</code> (<code>lon</code>, <code>lat</code>, <code>area_code</code>, <code>cell_area_frac</code>, the polycell's
-share of the cell's land), refused when a cell-<code>area_code</code> group is
-duplicated or <code>NA</code> (DA-23);
+polity (<code>lon</code>, <code>lat</code>, <code>polity_code</code> or legacy <code>area_code</code>,
+<code>cell_area_frac</code>, the polycell's share of the cell's land), refused when a
+cell-polity group is duplicated or <code>NA</code> (DA-23);
 <code>crop_patterns</code> (the static per-cell <code>crop_area_ha</code> layer, read only
 under <code>method_crop_weights = "static"</code>); <code>gridded_crops</code> (the crop-level
 <code><a href="build_gridded_landuse.html">build_gridded_landuse()</a></code> output on the same <code>country_grid</code> support,
-<code>lon</code>, <code>lat</code>, <code>area_code</code>, <code>item_prod_code</code>, <code>year</code>, <code>rainfed_ha</code>,
-<code>irrigated_ha</code>, read only under <code>"spatialized"</code> and built from the pinned
-spatialization inputs when absent); <code>harvested_area</code> (the
-FAOSTAT national harvested area per <code>area_code</code>, <code>item_prod_code</code>, <code>year</code>
+<code>lon</code>, <code>lat</code>, <code>polity_code</code> or legacy <code>area_code</code>, <code>item_prod_code</code>,
+<code>year</code>, <code>rainfed_ha</code>, <code>irrigated_ha</code>, read only under <code>"spatialized"</code> and
+built from the pinned spatialization inputs when absent); <code>harvested_area</code>
+(the FAOSTAT national harvested area per polity, <code>item_prod_code</code>, <code>year</code>
 in a <code>faostat_area_ha</code> column, used to renormalize each polity-crop-year's
 spatialized cell area to the national total so per-hectare densities are
 the national density and carbon mass is conserved; defaults to the same
@@ -269,9 +269,10 @@ data. Defaults to <code>FALSE</code>.</p></dd>
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble keyed by <code>(lon, lat, area_code, item_prod_code, year)</code> at
-<code>"grid"</code> resolution (or <code>(area_code, item_prod_code, year)</code> at
-<code>"polity"</code>), with <code>residue_c_mgc_ha_yr</code>, <code>root_c_mgc_ha_yr</code>,
+    <p>A tibble keyed by <code>(lon, lat, polity_code, item_prod_code, year)</code>
+at <code>"grid"</code> resolution (or <code>(polity_code, item_prod_code, year)</code> at
+<code>"polity"</code>, or legacy <code>area_code</code> when legacy inputs are supplied), with
+<code>residue_c_mgc_ha_yr</code>, <code>root_c_mgc_ha_yr</code>,
 <code>weed_c_mgc_ha_yr</code>, <code>manure_c_mgc_ha_yr</code>, <code>total_c_input_mgc_ha_yr</code>,
 <code>input_cn</code> (the C:N of the components whose nitrogen is known),
 <code>input_n_mgn_ha_yr</code> (their nitrogen, Mg N per hectare per year, so
@@ -328,13 +329,13 @@ column.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">build_soil_carbon_inputs</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 4 × 20</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>    year area_code polity_area_code reporting_polity_code reporting_polity_name</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>020         1                1 ARM-1991-2025         Armenia              </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  <span style="text-decoration: underline;">2</span>020         1                1 ARM-1991-2025         Armenia              </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span>  <span style="text-decoration: underline;">2</span>020         1                1 ARM-1991-2025         Armenia              </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">4</span>  <span style="text-decoration: underline;">2</span>020         1                1 ARM-1991-2025         Armenia              </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 4 × 19</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    year polity_code   reporting_polity_code reporting_polity_name</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>020 ARM-1991-2025 ARM-1991-2025         Armenia              </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  <span style="text-decoration: underline;">2</span>020 ARM-1991-2025 ARM-1991-2025         Armenia              </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span>  <span style="text-decoration: underline;">2</span>020 ARM-1991-2025 ARM-1991-2025         Armenia              </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">4</span>  <span style="text-decoration: underline;">2</span>020 ARM-1991-2025 ARM-1991-2025         Armenia              </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 15 more variables: reporting_polity_has_geometry &lt;lgl&gt;, lon &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   lat &lt;dbl&gt;, item_prod_code &lt;chr&gt;, crop_area_ha &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   residue_c_mgc_ha_yr &lt;dbl&gt;, root_c_mgc_ha_yr &lt;dbl&gt;, weed_c_mgc_ha_yr &lt;dbl&gt;,</span></span>

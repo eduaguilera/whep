@@ -451,15 +451,15 @@ extra column.
 
 ``` r
 build_livestock_ghg_extension(example = TRUE)
-#> # A tibble: 6 × 11
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  1986        10               10 AUS-1901-2025         Australia            
-#> 2  1986        10               10 AUS-1901-2025         Australia            
-#> 3  1986        10               10 AUS-1901-2025         Australia            
-#> 4  1986       100              100 IND-1949-2025         India                
-#> 5  1987        10               10 AUS-1901-2025         Australia            
-#> 6  1987       100              100 IND-1949-2025         India                
+#> # A tibble: 6 × 10
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  1986 AUS-1901-2025 AUS-1901-2025         Australia            
+#> 2  1986 AUS-1901-2025 AUS-1901-2025         Australia            
+#> 3  1986 AUS-1901-2025 AUS-1901-2025         Australia            
+#> 4  1986 IND-1949-2025 IND-1949-2025         India                
+#> 5  1987 AUS-1901-2025 AUS-1901-2025         Australia            
+#> 6  1987 IND-1949-2025 IND-1949-2025         India                
 #> # ℹ 6 more variables: reporting_polity_has_geometry <lgl>, item_cbs_code <int>,
 #> #   impact_u <dbl>, method_ghg <chr>, method_mms <chr>, method_manure_ch4 <chr>
 ```

@@ -41,10 +41,11 @@ aggregate_unit_extent(
 
 - country_grid:
 
-  A tibble of compartments: `lon`, `lat`, `area_code`,
-  `level_polity_code`, `level`, `cell_area_frac`. One row per
-  `(lon, lat, area_code, level_polity_code)`; an interval-grained layer
-  must be filtered to one geometry first.
+  A tibble of compartments: `lon`, `lat`, `polity_code` (or legacy
+  `area_code`, resolved once at Boundary 1), `level_polity_code`,
+  `level`, `cell_area_frac`. One row per
+  `(lon, lat, polity_code, level_polity_code)`; an interval-grained
+  layer must be filtered to one geometry first.
 
 - quantity:
 
@@ -62,9 +63,9 @@ aggregate_unit_extent(
 
 - container_frac:
 
-  Optional tibble `lon`, `lat`, `area_code`, `cell_area_frac` giving the
-  container's own share of each cell on the same land basis. Required by
-  `residual_code`, ignored without it.
+  Optional tibble `lon`, `lat`, `polity_code` (or legacy `area_code`),
+  `cell_area_frac` giving the container's own share of each cell on the
+  same land basis. Required by `residual_code`, ignored without it.
 
 - residual_code:
 
@@ -81,11 +82,11 @@ aggregate_unit_extent(
 
 ## Value
 
-A tibble: `area_code`, `level_polity_code`, `level`, the `extent_by`
-columns, `year`, `extent_ha` and `extent_basis` (the `weight * column`
-terms behind the row, `+`-joined in a stable order). One row per unit,
-key and year for which at least one compartment of that unit met a
-gridded cell.
+A tibble: `polity_code` (or `area_code` when entered on legacy numeric
+keys), `level_polity_code`, `level`, the `extent_by` columns, `year`,
+`extent_ha` and `extent_basis` (the `weight * column` terms behind the
+row, `+`-joined in a stable order). One row per unit, key and year for
+which at least one compartment of that unit met a gridded cell.
 
 ## Mirroring the engine's land quantity
 
@@ -93,7 +94,7 @@ gridded cell.
 `cropland_ha = i.cropland_ha * cell_area_frac`; a type-aware run
 replaces that with `type_ha * cell_area_frac` joined on
 `(lon, lat, luh2_type)`, zeroes cells with no row for the crop's type,
-and restores total cropland for a whole `(area_code, item_prod_code)`
+and restores total cropland for a whole `(polity_code, item_prod_code)`
 group whose type potential `sum(harvest_fraction * cropland_ha)` is not
 positive. `R/spatialize_livestock.R:358-405` builds the livestock weight
 from `pasture_ha + rangeland_ha` (`pasture`), `rangeland_ha`
@@ -127,7 +128,7 @@ geometry differs from the delivered layer.
 grid <- tibble::tibble(
   lon = c(10.25, 10.75, 10.75),
   lat = 40.25,
-  area_code = 900L,
+  polity_code = "ESP-1800-2025",
   level_polity_code = c("A1", "A1", "A2"),
   level = 1L,
   cell_area_frac = c(1, 0.3, 0.5)
@@ -141,8 +142,8 @@ cells <- tibble::tibble(
 # A1 = 1000 * 1 + 1200 * 0.3 = 1360; A2 = 1200 * 0.5 = 600.
 aggregate_unit_extent(cells, grid, "cropland_ha")
 #> # A tibble: 2 × 6
-#>   area_code level_polity_code level  year extent_ha extent_basis
-#>       <int> <chr>             <int> <int>     <dbl> <chr>       
-#> 1       900 A1                    1  1900      1360 cropland_ha 
-#> 2       900 A2                    1  1900       600 cropland_ha 
+#>   polity_code   level_polity_code level  year extent_ha extent_basis
+#>   <chr>         <chr>             <int> <int>     <dbl> <chr>       
+#> 1 ESP-1800-2025 A1                    1  1900      1360 cropland_ha 
+#> 2 ESP-1800-2025 A2                    1  1900       600 cropland_ha 
 ```

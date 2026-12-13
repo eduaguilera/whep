@@ -361,19 +361,19 @@ extra column.
 
 ``` r
 build_regime_yield_ratio(example = TRUE)
-#> # A tibble: 10 × 26
-#>     year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>    <int>     <int>            <int> <chr>                 <chr>                
-#>  1  2010         1                1 ARM-1991-2025         Armenia              
-#>  2  2010       110              110 JPN-1952-2025         Japan                
-#>  3  2010        41               41 CHN-1950-2025         China (PRC)          
-#>  4  2010       203              203 ESP-1800-2025         Spain                
-#>  5  2010        41               41 CHN-1950-2025         China (PRC)          
-#>  6  2010       138              138 MEX-1848-2025         Mexico               
-#>  7  2010       216              216 THA-1909-2025         Thailand             
-#>  8  2010       201              201 SOM-1960-2025         Somalia              
-#>  9  2010        41               41 CHN-1950-2025         China (PRC)          
-#> 10  2010       159              159 NGA-1961-2025         Nigeria              
+#> # A tibble: 10 × 25
+#>     year polity_code   reporting_polity_code reporting_polity_name
+#>    <int> <chr>         <chr>                 <chr>                
+#>  1  2010 ARM-1991-2025 ARM-1991-2025         Armenia              
+#>  2  2010 JPN-1952-2025 JPN-1952-2025         Japan                
+#>  3  2010 CHN-1950-2025 CHN-1950-2025         China (PRC)          
+#>  4  2010 ESP-1800-2025 ESP-1800-2025         Spain                
+#>  5  2010 CHN-1950-2025 CHN-1950-2025         China (PRC)          
+#>  6  2010 MEX-1848-2025 MEX-1848-2025         Mexico               
+#>  7  2010 THA-1909-2025 THA-1909-2025         Thailand             
+#>  8  2010 SOM-1960-2025 SOM-1960-2025         Somalia              
+#>  9  2010 CHN-1950-2025 CHN-1950-2025         China (PRC)          
+#> 10  2010 NGA-1961-2025 NGA-1961-2025         Nigeria              
 #> # ℹ 21 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
 #> #   lat <dbl>, item_prod_code <int>, ratio_spam <dbl>, ratio_anchor <dbl>,
 #> #   ratio_level <dbl>, ratio_spatial <dbl>, ratio_long_term <dbl>,

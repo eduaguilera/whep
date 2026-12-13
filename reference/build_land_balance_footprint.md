@@ -83,16 +83,16 @@ A tibble as returned by
 ``` r
 build_land_balance_footprint(example = TRUE)
 #> # A tibble: 10 × 4
-#>    area_code item_cbs_code        value method      
-#>        <int>         <int>        <dbl> <chr>       
-#>  1        10          3000 328899491    land_balance
-#>  2        41          3000 391524410    land_balance
-#>  3       101          2615    109730    land_balance
-#>  4       114           772       962    land_balance
-#>  5       122          2520      3865    land_balance
-#>  6       126          2617      6491    land_balance
-#>  7       137          2613        40.6  land_balance
-#>  8       179          2514      5009    land_balance
-#>  9       188          2535         1.83 land_balance
-#> 10       236          2537      1304    land_balance
+#>    polity_code   item_cbs_code        value method      
+#>    <chr>                 <int>        <dbl> <chr>       
+#>  1 AUS-1901-2025          3000 328899491    land_balance
+#>  2 CHN-1950-2025          3000 391524410    land_balance
+#>  3 IDN-2002-2025          2615    109730    land_balance
+#>  4 KEN-1963-2025           772       962    land_balance
+#>  5 LSO-1966-2025          2520      3865    land_balance
+#>  6 LTU-1991-2025          2617      6491    land_balance
+#>  7 MUS-1800-2025          2613        40.6  land_balance
+#>  8 QAT-1800-2025          2514      5009    land_balance
+#>  9 KNA-1800-2025          2535         1.83 land_balance
+#> 10 VEN-1830-2025          2537      1304    land_balance
 ```

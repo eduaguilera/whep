@@ -88,7 +88,8 @@ build_urban_n(...)
 - data:
 
   Optional named list of pre-loaded inputs: `total_population` (`lon`,
-  `lat`, `area_code`, `year`, `population`, one row per polycell as
+  `lat`, `polity_code` or legacy `area_code`, `year`, `population`, one
+  row per polycell as
   [`build_total_population_grid()`](https://eduaguilera.github.io/whep/reference/build_total_population_grid.md)
   returns it; read under `population_basis = "total"`, falling back to
   that builder when absent; taken per polycell, not re-split by
@@ -96,30 +97,21 @@ build_urban_n(...)
   `urban_population` (`lon`, `lat`, `year`, `urban_pop`; read under
   `population_basis = "urban"`, falling back to
   `read_hyde_population(variable = "urban")` when absent), `cell_polity`
-  (`lon`, `lat`, `area_code`, plus optional `polity_frac`; a missing
-  `polity_frac` is treated as 1 for backwards compatibility) and
-  `cropland_ha` (`lon`, `lat`, `area_code`, `year`, `cropland_ha`,
-  required: the gridded cropland area used as the simple room proxy,
-  `cropland_ha * 0.170` t N/ha, the same EU-Nitrates fixed ceiling used
-  by
+  (`lon`, `lat`, `polity_code` or legacy `area_code`, plus optional
+  `polity_frac`; a missing `polity_frac` is treated as 1) and
+  `cropland_ha` (`lon`, `lat`, `polity_code` or legacy `area_code`,
+  `year`, `cropland_ha`, required: the gridded cropland area used as the
+  simple room proxy, `cropland_ha * 0.170` t N/ha, the same EU-Nitrates
+  fixed ceiling used by
   [`allocate_manure_to_land()`](https://eduaguilera.github.io/whep/reference/allocate_manure_to_land.md)'s
   `fixed_ceiling_kg_ha` default). Supplying only the other basis's
   population aborts with class `whep_human_n_population_basis_mismatch`
-  rather than silently reading a default. Both frames' `area_code` must
-  be the numeric WHEP area code, whole-numbered, as
-  [`build_cell_polity()`](https://eduaguilera.github.io/whep/reference/build_cell_polity.md)
-  emits it. Anything else – an ISO3 literal, an area name, a fractional
-  value – aborts with class `whep_human_n_area_code_unresolved` (also
-  `whep_urban_area_code_unresolved`, its former name), naming the frame
-  that carries it. It is not bridged: the two frames key the same
-  transport partition, so one written in a different vocabulary from the
-  other would silently strand a cell's load on a cell with no room
-  instead of placing it, and an ISO3 resolves to a `polity_area_code`
-  aggregation bucket that is not every territory's own code (`"SSD"`
-  would become 206, Sudan (former)). Map to the code first, via
-  [`add_area_code()`](https://eduaguilera.github.io/whep/reference/add_area_code.md)
-  or
-  [polity_area_crosswalk](https://eduaguilera.github.io/whep/reference/polity_area_crosswalk.md).
+  rather than silently reading a default. Legacy `area_code` inputs are
+  validated as whole numeric WHEP area codes at Boundary 1 (non-numeric
+  or fractional values abort with class
+  `whep_human_n_area_code_unresolved`, also
+  `whep_urban_area_code_unresolved`) and resolved once via
+  `.ensure_polity_key()`.
 
 - example:
 
@@ -219,12 +211,12 @@ build_urban_n(...)
 
 ## Value
 
-A tibble with `lon`, `lat`, `area_code`, `year`, `human_n_t`,
-`human_n_relocated_t` (the part of `human_n_t` placed on the cell by
-`method_residual`), `human_n_stranded_t` (the undelivered part no rule
-could place: on a cell with no cropland, which no downstream cropland
-allocation can place, or above the room of the cell's own cropland,
-which
+A tibble with `lon`, `lat`, `polity_code` (or `area_code` for legacy
+callers), `year`, `human_n_t`, `human_n_relocated_t` (the part of
+`human_n_t` placed on the cell by `method_residual`),
+`human_n_stranded_t` (the undelivered part no rule could place: on a
+cell with no cropland, which no downstream cropland allocation can
+place, or above the room of the cell's own cropland, which
 [`build_n_inputs()`](https://eduaguilera.github.io/whep/reference/build_n_inputs.md)
 then applies there, over the ceiling), `method_human`,
 `method_human_population` (`"total_population"` or
@@ -306,10 +298,10 @@ extra column.
 
 ``` r
 build_human_n(example = TRUE)
-#> # A tibble: 1 × 16
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2020       203              203 ESP-1800-2025         Spain                
+#> # A tibble: 1 × 15
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2020 ESP-1800-2025 ESP-1800-2025         Spain                
 #> # ℹ 11 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
 #> #   lat <dbl>, human_n_t <dbl>, human_n_relocated_t <dbl>,
 #> #   human_n_stranded_t <dbl>, method_human <chr>,

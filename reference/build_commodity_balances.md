@@ -141,19 +141,19 @@ without it retain the residue reader and warn on uncovered feed rows.
 
 ``` r
 build_commodity_balances(example = TRUE)
-#> # A tibble: 10 × 11
-#>     year area_code polity_area_code reporting_polity_code reporting_polity_name 
-#>    <dbl>     <dbl>            <int> <chr>                 <chr>                 
-#>  1  2010       120              120 LAO-1954-2025         Laos                  
-#>  2  1981       222              222 TUN-1881-2025         Tunisia               
-#>  3  1906       203              203 ESP-1800-2025         Spain                 
-#>  4  1899       175              175 GNB-1886-1974         Guinea-Bissau (1886-1…
-#>  5  2018        48               48 CRI-1800-2025         Costa Rica            
-#>  6  1871        10               10 AUS-1901-2025         Australia             
-#>  7  1938       226              226 UGA-1926-1962         Uganda (1926-1962)    
-#>  8  1924        11               11 AUT-1919-2025         Austria               
-#>  9  1928        96               96 HKG-1898-2025         Hong Kong (1898-2025) 
-#> 10  1879       236              236 VEN-1830-2025         Venezuela             
+#> # A tibble: 10 × 10
+#>     year polity_code   reporting_polity_code reporting_polity_name    
+#>    <dbl> <chr>         <chr>                 <chr>                    
+#>  1  2010 LAO-1954-2025 LAO-1954-2025         Laos                     
+#>  2  1981 TUN-1881-2025 TUN-1881-2025         Tunisia                  
+#>  3  1906 ESP-1800-2025 ESP-1800-2025         Spain                    
+#>  4  1899 GNB-1886-1974 GNB-1886-1974         Guinea-Bissau (1886-1974)
+#>  5  2018 CRI-1800-2025 CRI-1800-2025         Costa Rica               
+#>  6  1871 AUS-1901-2025 AUS-1901-2025         Australia                
+#>  7  1938 UGA-1926-1962 UGA-1926-1962         Uganda (1926-1962)       
+#>  8  1924 AUT-1919-2025 AUT-1919-2025         Austria                  
+#>  9  1928 HKG-1898-2025 HKG-1898-2025         Hong Kong (1898-2025)    
+#> 10  1879 VEN-1830-2025 VEN-1830-2025         Venezuela                
 #> # ℹ 6 more variables: reporting_polity_has_geometry <lgl>, item_cbs_code <dbl>,
 #> #   element <chr>, value <dbl>, source <chr>, fao_flag <chr>
 ```

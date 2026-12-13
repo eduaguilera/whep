@@ -26,8 +26,8 @@ unit_cropland_extent(allocation_layer, gridded_cropland)
 
   The country grid the allocation ran on, from
   [`build_allocation_layer()`](https://eduaguilera.github.io/whep/reference/build_allocation_layer.md):
-  `lon`, `lat`, `area_code`, `cell_area_frac` and, where a depth is
-  granted, `level_polity_code`.
+  `lon`, `lat`, `polity_code` (or legacy `area_code`), `cell_area_frac`
+  and, where a depth is granted, `level_polity_code`.
 
 - gridded_cropland:
 
@@ -37,8 +37,8 @@ unit_cropland_extent(allocation_layer, gridded_cropland)
 
 ## Value
 
-A tibble of `year`, `area_code`, `level_polity_code`, `cropland_ha` and
-`n_cells`.
+A tibble of `year`, `polity_code`, `level_polity_code`, `cropland_ha`
+and `n_cells`.
 
 ## See also
 
@@ -48,7 +48,7 @@ A tibble of `year`, `area_code`, `level_polity_code`, `cropland_ha` and
 
 ``` r
 layer <- tibble::tibble(
-  lon = c(0.25, 0.75, 0.75), lat = 50.25, area_code = 1L,
+  lon = c(0.25, 0.75, 0.75), lat = 50.25, polity_code = "ARM-1991-2025",
   level_polity_code = c("A1", "A1", "A2"), level = 1L,
   cell_area_frac = c(1, 0.25, 0.75)
 )

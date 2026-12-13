@@ -12,10 +12,7 @@ Regional residual aggregates in the pin (`RAFR`, `RASI`, `REUR`, `RLAM`,
 reported rather than silently discarded, since their omission is what
 makes the result a countries-only total rather than a world total.
 
-Every reporting polity keeps its own `polity_code` (Policy 2); when
-reading external pin inputs, a transitional `area_code` boundary column
-is attached at exit for un-flipped downstream consumers until all
-callers migrate to `polity_code`.
+Every reporting polity keeps its own `polity_code` (Policy 2).
 
 The pin does not cover every area WHEP models, and that is a bigger gap
 than the fold. On the real pin 190 of the 256 area codes the crosswalk
@@ -199,9 +196,8 @@ read_population(
 A tibble with `year`, `polity_code`, `population` (persons),
 `source_pop` and `method_territory_overlap`, one row per polity and
 year, sorted by year then `polity_code`, plus the reporting polity
-metadata columns below (and a transitional `area_code` boundary column
-when reading external pin inputs). `source_pop` carries the pin's own
-vocabulary (`"Original"`, `"Linear interpolation"`,
+metadata columns below. `source_pop` carries the pin's own vocabulary
+(`"Original"`, `"Linear interpolation"`,
 `"First value carried backwards"`), joined with `" + "` when pre-split
 ISO3 codes collapse into one predecessor polity, or `"UN WPP 2024"` /
 `"FAOSTAT FBS"` for fallback- filled rows.
@@ -261,15 +257,14 @@ extra column.
 
 ``` r
 read_population(example = TRUE)
-#> # A tibble: 5 × 9
-#>    year polity_code   area_code polity_area_code reporting_polity_code
-#>   <int> <chr>             <int>            <int> <chr>                
-#> 1  2010 CHN-1950-2025        41               41 CHN-1950-2025        
-#> 2  2010 IND-1949-2025       100              100 IND-1949-2025        
-#> 3  2010 USA-1959-2025       231              231 USA-1959-2025        
-#> 4  2010 IDN-2002-2025       101              101 IDN-2002-2025        
-#> 5  2010 BRA-1909-2025        21               21 BRA-1909-2025        
-#> # ℹ 4 more variables: reporting_polity_name <chr>,
-#> #   reporting_polity_has_geometry <lgl>, population <dbl>,
+#> # A tibble: 5 × 7
+#>    year polity_code   reporting_polity_code reporting_polity_name   
+#>   <int> <chr>         <chr>                 <chr>                   
+#> 1  2010 CHN-1950-2025 CHN-1950-2025         China (PRC)             
+#> 2  2010 IND-1949-2025 IND-1949-2025         India                   
+#> 3  2010 USA-1959-2025 USA-1959-2025         United States of America
+#> 4  2010 IDN-2002-2025 IDN-2002-2025         Indonesia               
+#> 5  2010 BRA-1909-2025 BRA-1909-2025         Brazil                  
+#> # ℹ 3 more variables: reporting_polity_has_geometry <lgl>, population <dbl>,
 #> #   method_territory_overlap <chr>
 ```

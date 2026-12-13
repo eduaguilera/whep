@@ -9,10 +9,7 @@ Regional residual aggregates in the pin (RAFR, RASI, REUR, RLAM,
 ROCE) are not countries and resolve to no polity. They are dropped and
 reported rather than silently discarded, since their omission is what makes
 the result a countries-only total rather than a world total.
-Every reporting polity keeps its own polity_code (Policy 2); when reading
-external pin inputs, a transitional area_code boundary column is attached
-at exit for un-flipped downstream consumers until all callers migrate to
-polity_code.
+Every reporting polity keeps its own polity_code (Policy 2).
 The pin does not cover every area WHEP models, and that is a bigger gap than
 the fold. On the real pin 190 of the 256 area codes the crosswalk resolves
 get a population row; the 66 that do not include Bhutan, Comoros, New
@@ -91,10 +88,7 @@ Regional residual aggregates in the pin (RAFR, RASI, REUR, RLAM,
 ROCE) are not countries and resolve to no polity. They are dropped and
 reported rather than silently discarded, since their omission is what makes
 the result a countries-only total rather than a world total.
-Every reporting polity keeps its own polity_code (Policy 2); when reading
-external pin inputs, a transitional area_code boundary column is attached
-at exit for un-flipped downstream consumers until all callers migrate to
-polity_code.
+Every reporting polity keeps its own polity_code (Policy 2).
 The pin does not cover every area WHEP models, and that is a bigger gap than
 the fold. On the real pin 190 of the 256 area codes the crosswalk resolves
 get a population row; the 66 that do not include Bhutan, Comoros, New
@@ -213,10 +207,7 @@ and native <code>polity_code</code>-only tables are also accepted directly witho
 <code>ROCE</code>) are not countries and resolve to no polity. They are dropped and
 reported rather than silently discarded, since their omission is what makes
 the result a countries-only total rather than a world total.</p>
-<p>Every reporting polity keeps its own <code>polity_code</code> (Policy 2); when reading
-external pin inputs, a transitional <code>area_code</code> boundary column is attached
-at exit for un-flipped downstream consumers until all callers migrate to
-<code>polity_code</code>.</p>
+<p>Every reporting polity keeps its own <code>polity_code</code> (Policy 2).</p>
 <p>The pin does not cover every area WHEP models, and that is a bigger gap than
 the fold. On the real pin 190 of the 256 area codes the crosswalk resolves
 get a population row; the 66 that do not include Bhutan, Comoros, New
@@ -371,8 +362,7 @@ data. Defaults to <code>FALSE</code>.</p></dd>
     <p>A tibble with <code>year</code>, <code>polity_code</code>, <code>population</code> (persons),
 <code>source_pop</code> and <code>method_territory_overlap</code>, one row per polity and year,
 sorted by year then <code>polity_code</code>, plus the reporting polity metadata
-columns below (and a transitional <code>area_code</code> boundary column when reading
-external pin inputs). <code>source_pop</code> carries the pin's own vocabulary
+columns below. <code>source_pop</code> carries the pin's own vocabulary
 (<code>"Original"</code>, <code>"Linear interpolation"</code>, <code>"First value carried backwards"</code>), joined with <code>" + "</code> when pre-split ISO3 codes collapse into
 one predecessor polity, or <code>"UN WPP 2024"</code> / <code>"FAOSTAT FBS"</code> for fallback-
 filled rows.</p>
@@ -419,16 +409,15 @@ column.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">read_population</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 5 × 9</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>    year polity_code   area_code polity_area_code reporting_polity_code</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>             <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>010 CHN-1950-2025        41               41 CHN-1950-2025        </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  <span style="text-decoration: underline;">2</span>010 IND-1949-2025       100              100 IND-1949-2025        </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span>  <span style="text-decoration: underline;">2</span>010 USA-1959-2025       231              231 USA-1959-2025        </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">4</span>  <span style="text-decoration: underline;">2</span>010 IDN-2002-2025       101              101 IDN-2002-2025        </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">5</span>  <span style="text-decoration: underline;">2</span>010 BRA-1909-2025        21               21 BRA-1909-2025        </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 4 more variables: reporting_polity_name &lt;chr&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   reporting_polity_has_geometry &lt;lgl&gt;, population &lt;dbl&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 5 × 7</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    year polity_code   reporting_polity_code reporting_polity_name   </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                   </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>010 CHN-1950-2025 CHN-1950-2025         China (PRC)             </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  <span style="text-decoration: underline;">2</span>010 IND-1949-2025 IND-1949-2025         India                   </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span>  <span style="text-decoration: underline;">2</span>010 USA-1959-2025 USA-1959-2025         United States of America</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">4</span>  <span style="text-decoration: underline;">2</span>010 IDN-2002-2025 IDN-2002-2025         Indonesia               </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">5</span>  <span style="text-decoration: underline;">2</span>010 BRA-1909-2025 BRA-1909-2025         Brazil                  </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 3 more variables: reporting_polity_has_geometry &lt;lgl&gt;, population &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_territory_overlap &lt;chr&gt;</span></span>
 </code></pre></div>
     </div>

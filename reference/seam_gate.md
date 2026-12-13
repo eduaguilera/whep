@@ -29,30 +29,32 @@ seam_gate(
 
   A back-cast share table, the `shares` element of
   [`backcast_admin_shares()`](https://eduaguilera.github.io/whep/reference/backcast_admin_shares.md).
-  Columns: `area_code`, `level`, `item_prod_code`, `level_polity_code`,
-  `year`, `share`, `treatment`, optionally `value`. One row per unit and
-  year.
+  Columns: `polity_code` (or legacy `area_code`, resolved at entry via
+  `.ensure_polity_key()`), `level`, `item_prod_code`,
+  `level_polity_code`, `year`, `share`, `treatment`, optionally `value`.
+  One row per unit and year.
 
 - seams:
 
   A seam list, the `seams` element of
   [`resolve_admin_shares()`](https://eduaguilera.github.io/whep/reference/resolve_admin_shares.md):
-  `area_code`, `level`, `item_prod_code`, `seam_year`, `seam_kind`.
-  Every seam must name a series `shares_backcast` carries, or the gate
-  aborts (`whep_seam_gate_seams_unmatched`): such a seam is gated by
-  nothing and leaves no row in any tier, so it can be reported nowhere
-  else. The resolver emits one `"start"` seam per series, so a matched
-  pair satisfies this by construction and a breach means the two tables
-  come from different runs, or one of them was filtered. A zero-row
+  `polity_code` (or legacy `area_code`), `level`, `item_prod_code`,
+  `seam_year`, `seam_kind`. Every seam must name a series
+  `shares_backcast` carries, or the gate aborts
+  (`whep_seam_gate_seams_unmatched`): such a seam is gated by nothing
+  and leaves no row in any tier, so it can be reported nowhere else. The
+  resolver emits one `"start"` seam per series, so a matched pair
+  satisfies this by construction and a breach means the two tables come
+  from different runs, or one of them was filtered. A zero-row
   `shares_backcast` – the tier-C-only call – is exempt.
 
 - cells:
 
   Optional crop-level engine output for tier C: `lon`, `lat`, `year`,
-  `area_code`, `crop_name`, and either `harvested_ha` or `rainfed_ha`
-  plus `irrigated_ha`. `polycell_id`, `cell_id`, `level_polity_code` and
-  `regime` are used when present. `NULL` (default) leaves tier C
-  unevaluated.
+  `polity_code` (or legacy `area_code`), `crop_name`, and either
+  `harvested_ha` or `rainfed_ha` plus `irrigated_ha`. `polycell_id`,
+  `cell_id`, `level_polity_code` and `regime` are used when present.
+  `NULL` (default) leaves tier C unevaluated.
 
 - holdout:
 
@@ -100,7 +102,7 @@ A list:
   (`status` beginning `"not_applicable"`). Zero rows when no series has
   a `"start"` seam.
 
-- `tier_c`: one row per gated `(area_code, seam_year)`, with the three
+- `tier_c`: one row per gated `(polity_code, seam_year)`, with the three
   pairs' scanned series counts and flag rates, `neighbour_rate`,
   `excess`, `n_regime_mismatch`, `pass` and `reason`. Zero rows when
   `cells` is `NULL`.
@@ -310,7 +312,7 @@ no regime flipped.
 # Two units back-cast to 1898 from an anchor at 1900, with the seam
 # list the resolver would have emitted for that series.
 shares <- tibble::tibble(
-  area_code = 900L,
+  polity_code = "ESP-1800-2025",
   level = 1L,
   item_prod_code = 15L,
   level_polity_code = rep(c("A1", "A2"), each = 3),
@@ -322,7 +324,7 @@ shares <- tibble::tibble(
   )
 )
 seams <- tibble::tibble(
-  area_code = 900L,
+  polity_code = "ESP-1800-2025",
   level = 1L,
   item_prod_code = 15L,
   seam_year = 1900L,
@@ -340,9 +342,9 @@ seam_gate(shares, seams)$tier_a
 #> • Tier C NA: 0 container-seam gates, 0 passing, 0 with the regime axis
 #>   unchecked.
 #> # A tibble: 1 × 13
-#>   polity_code level item_prod_code    t0 n_units n_observed share_sum
-#>   <chr>       <int>          <int> <int>   <int>      <int>     <dbl>
-#> 1 AREA-900        1             15  1900       2          2         1
+#>   polity_code   level item_prod_code    t0 n_units n_observed share_sum
+#>   <chr>         <int>          <int> <int>   <int>      <int>     <dbl>
+#> 1 ESP-1800-2025     1             15  1900       2          2         1
 #> # ℹ 6 more variables: max_rel_diff <dbl>, basis <chr>, seam_start_year <int>,
 #> #   matches_seam_start <lgl>, pass <lgl>, reason <chr>
 ```

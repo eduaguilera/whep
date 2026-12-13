@@ -31,7 +31,7 @@ expand_polycell_years(support, years)
 ## Value
 
 A `tibble` with one row per polycell-year, `year` placed after
-`area_code`.
+`polity_code`.
 
 ## Examples
 

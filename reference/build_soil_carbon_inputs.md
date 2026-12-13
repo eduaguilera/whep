@@ -33,8 +33,9 @@ that includes it. Whether to wire it into the default path is open
 computed.
 
 At `"polity"` resolution the component carbon masses are summed back to
-`(area_code, item_prod_code, year)` and the per-hectare values and
-humified fraction re-derived from the polity totals.
+`(polity_code, item_prod_code, year)` (or legacy `area_code`) and the
+per-hectare values and humified fraction re-derived from the polity
+totals.
 
 ## Usage
 
@@ -54,38 +55,41 @@ build_soil_carbon_inputs(
 
 - resolution:
 
-  `"grid"` (default, per cell) or `"polity"` (aggregated to
-  `area_code`).
+  `"grid"` (default, per cell) or `"polity"` (aggregated to the polity
+  key).
 
 - data:
 
   Optional named list of pre-loaded inputs, each falling back to its
   reader when absent: `npp` (soil-returned residue, root and weed carbon
-  per `area_code`, `item_prod_code`, `year`, columns `residue_soil_c_t`,
-  `root_c_t` and `weed_npp_c_t`, tonnes C); `manure` (the `applied`
-  tibble of
+  per `polity_code` (or Boundary-1 `area_code`), `item_prod_code`,
+  `year`, columns `residue_soil_c_t`, `root_c_t` and `weed_npp_c_t`,
+  tonnes C); `manure` (the `applied` tibble of
   [`build_livestock_nutrient_flows()`](https://eduaguilera.github.io/whep/reference/build_livestock_nutrient_flows.md),
   with `crop` either an existing `item_prod_code` or an `item_prod` name
   from
   [items_prod_full](https://eduaguilera.github.io/whep/reference/items_prod_full.md)
-  (matched case-insensitively), and `territory` a stringified
-  `area_code` – an `iso3c` literal is still resolved but deprecated, see
+  (matched case-insensitively), and `territory` a `polity_code` or
+  legacy stringified `area_code` – an `iso3c` literal is still resolved
+  but deprecated, see
   [`estimate_n_excretion()`](https://eduaguilera.github.io/whep/reference/estimate_n_excretion.md));
   `country_grid`, the polycell support resolved to one row per cell and
-  `area_code` (`lon`, `lat`, `area_code`, `cell_area_frac`, the
-  polycell's share of the cell's land), refused when a cell-`area_code`
-  group is duplicated or `NA` (DA-23); `crop_patterns` (the static
-  per-cell `crop_area_ha` layer, read only under
-  `method_crop_weights = "static"`); `gridded_crops` (the crop-level
+  polity (`lon`, `lat`, `polity_code` or legacy `area_code`,
+  `cell_area_frac`, the polycell's share of the cell's land), refused
+  when a cell-polity group is duplicated or `NA` (DA-23);
+  `crop_patterns` (the static per-cell `crop_area_ha` layer, read only
+  under `method_crop_weights = "static"`); `gridded_crops` (the
+  crop-level
   [`build_gridded_landuse()`](https://eduaguilera.github.io/whep/reference/build_gridded_landuse.md)
-  output on the same `country_grid` support, `lon`, `lat`, `area_code`,
-  `item_prod_code`, `year`, `rainfed_ha`, `irrigated_ha`, read only
-  under `"spatialized"` and built from the pinned spatialization inputs
-  when absent); `harvested_area` (the FAOSTAT national harvested area
-  per `area_code`, `item_prod_code`, `year` in a `faostat_area_ha`
-  column, used to renormalize each polity-crop-year's spatialized cell
-  area to the national total so per-hectare densities are the national
-  density and carbon mass is conserved; defaults to the same
+  output on the same `country_grid` support, `lon`, `lat`, `polity_code`
+  or legacy `area_code`, `item_prod_code`, `year`, `rainfed_ha`,
+  `irrigated_ha`, read only under `"spatialized"` and built from the
+  pinned spatialization inputs when absent); `harvested_area` (the
+  FAOSTAT national harvested area per polity, `item_prod_code`, `year`
+  in a `faostat_area_ha` column, used to renormalize each
+  polity-crop-year's spatialized cell area to the national total so
+  per-hectare densities are the national density and carbon mass is
+  conserved; defaults to the same
   [`get_primary_production()`](https://eduaguilera.github.io/whep/reference/get_primary_production.md)
   table the NPP reader uses, and is skipped when a hand-supplied `npp`
   keeps the pipeline offline unless supplied here);
@@ -207,21 +211,21 @@ build_soil_carbon_inputs(
 
 ## Value
 
-A tibble keyed by `(lon, lat, area_code, item_prod_code, year)` at
-`"grid"` resolution (or `(area_code, item_prod_code, year)` at
-`"polity"`), with `residue_c_mgc_ha_yr`, `root_c_mgc_ha_yr`,
-`weed_c_mgc_ha_yr`, `manure_c_mgc_ha_yr`, `total_c_input_mgc_ha_yr`,
-`input_cn` (the C:N of the components whose nitrogen is known),
-`input_n_mgn_ha_yr` (their nitrogen, Mg N per hectare per year, so
-`input_cn` times it is their carbon), `residue_n_mgn_ha_yr` and
-`root_n_mgn_ha_yr` (the soil-returned residue and root nitrogen within
-it, `NA` where unknown), `humified_fraction`, `method_c_input`,
-`method_unspatialized`, `method_crop_weights`, `method_manure_placement`
-and `crop_area_ha` – the crop's area at that grain on the basis the
-densities are computed on: the FAOSTAT-renormalised cell area where a
-national harvested area was supplied, the spatialized area otherwise, so
-a consumer can recover the carbon mass without re-deriving it – plus the
-polity columns below.
+A tibble keyed by `(lon, lat, polity_code, item_prod_code, year)` at
+`"grid"` resolution (or `(polity_code, item_prod_code, year)` at
+`"polity"`, or legacy `area_code` when legacy inputs are supplied), with
+`residue_c_mgc_ha_yr`, `root_c_mgc_ha_yr`, `weed_c_mgc_ha_yr`,
+`manure_c_mgc_ha_yr`, `total_c_input_mgc_ha_yr`, `input_cn` (the C:N of
+the components whose nitrogen is known), `input_n_mgn_ha_yr` (their
+nitrogen, Mg N per hectare per year, so `input_cn` times it is their
+carbon), `residue_n_mgn_ha_yr` and `root_n_mgn_ha_yr` (the soil-returned
+residue and root nitrogen within it, `NA` where unknown),
+`humified_fraction`, `method_c_input`, `method_unspatialized`,
+`method_crop_weights`, `method_manure_placement` and `crop_area_ha` –
+the crop's area at that grain on the basis the densities are computed
+on: the FAOSTAT-renormalised cell area where a national harvested area
+was supplied, the spatialized area otherwise, so a consumer can recover
+the carbon mass without re-deriving it – plus the polity columns below.
 
 ## Polity columns
 
@@ -278,13 +282,13 @@ extra column.
 
 ``` r
 build_soil_carbon_inputs(example = TRUE)
-#> # A tibble: 4 × 20
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2020         1                1 ARM-1991-2025         Armenia              
-#> 2  2020         1                1 ARM-1991-2025         Armenia              
-#> 3  2020         1                1 ARM-1991-2025         Armenia              
-#> 4  2020         1                1 ARM-1991-2025         Armenia              
+#> # A tibble: 4 × 19
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 2  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 3  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 4  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
 #> # ℹ 15 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
 #> #   lat <dbl>, item_prod_code <chr>, crop_area_ha <dbl>,
 #> #   residue_c_mgc_ha_yr <dbl>, root_c_mgc_ha_yr <dbl>, weed_c_mgc_ha_yr <dbl>,

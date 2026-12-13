@@ -176,33 +176,26 @@ already-built table.</p></dd>
 
 <dt id="arg-data">data<a class="anchor" aria-label="anchor" href="#arg-data"></a></dt>
 <dd><p>Optional named list of pre-loaded inputs: <code>total_population</code>
-(<code>lon</code>, <code>lat</code>, <code>area_code</code>, <code>year</code>, <code>population</code>, one row per polycell as
-<code><a href="build_total_population_grid.html">build_total_population_grid()</a></code> returns it; read under
-<code>population_basis = "total"</code>, falling back to that builder when absent;
-taken per polycell, not re-split by <code>polity_frac</code>, and every polycell
-must exist in <code>cell_polity</code>), <code>urban_population</code> (<code>lon</code>, <code>lat</code>, <code>year</code>,
-<code>urban_pop</code>; read under <code>population_basis = "urban"</code>, falling back to
-<code>read_hyde_population(variable = "urban")</code> when absent), <code>cell_polity</code>
-(<code>lon</code>, <code>lat</code>, <code>area_code</code>, plus optional <code>polity_frac</code>; a missing
-<code>polity_frac</code> is treated as 1 for backwards compatibility) and
-<code>cropland_ha</code> (<code>lon</code>, <code>lat</code>, <code>area_code</code>, <code>year</code>, <code>cropland_ha</code>,
+(<code>lon</code>, <code>lat</code>, <code>polity_code</code> or legacy <code>area_code</code>, <code>year</code>, <code>population</code>,
+one row per polycell as <code><a href="build_total_population_grid.html">build_total_population_grid()</a></code> returns it; read
+under <code>population_basis = "total"</code>, falling back to that builder when
+absent; taken per polycell, not re-split by <code>polity_frac</code>, and every
+polycell must exist in <code>cell_polity</code>), <code>urban_population</code> (<code>lon</code>, <code>lat</code>,
+<code>year</code>, <code>urban_pop</code>; read under <code>population_basis = "urban"</code>, falling back
+to <code>read_hyde_population(variable = "urban")</code> when absent), <code>cell_polity</code>
+(<code>lon</code>, <code>lat</code>, <code>polity_code</code> or legacy <code>area_code</code>, plus optional
+<code>polity_frac</code>; a missing <code>polity_frac</code> is treated as 1) and <code>cropland_ha</code>
+(<code>lon</code>, <code>lat</code>, <code>polity_code</code> or legacy <code>area_code</code>, <code>year</code>, <code>cropland_ha</code>,
 required: the gridded cropland area used as the simple room proxy,
 <code>cropland_ha * 0.170</code> t N/ha, the same EU-Nitrates fixed ceiling used by
 <code><a href="allocate_manure_to_land.html">allocate_manure_to_land()</a></code>'s <code>fixed_ceiling_kg_ha</code> default). Supplying
 only the other basis's population aborts with class
 <code>whep_human_n_population_basis_mismatch</code> rather than silently reading a
-default. Both frames' <code>area_code</code> must be the numeric WHEP area code,
-whole-numbered, as <code><a href="build_cell_polity.html">build_cell_polity()</a></code> emits it. Anything else – an
-ISO3 literal, an area name, a fractional value – aborts with class
-<code>whep_human_n_area_code_unresolved</code> (also
-<code>whep_urban_area_code_unresolved</code>, its former name), naming the frame
-that carries it. It is not bridged: the two frames key the same transport
-partition, so one written in a different vocabulary from the other would
-silently strand a cell's load on a cell with no room instead of placing
-it, and an ISO3 resolves to a <code>polity_area_code</code> aggregation bucket that
-is not every territory's own code (<code>"SSD"</code> would become 206, Sudan
-(former)). Map to the code first, via <code><a href="add_area_code.html">add_area_code()</a></code> or
-<a href="polity_area_crosswalk.html">polity_area_crosswalk</a>.</p></dd>
+default. Legacy <code>area_code</code> inputs are validated as whole numeric WHEP
+area codes at Boundary 1 (non-numeric or fractional values abort with class
+<code>whep_human_n_area_code_unresolved</code>, also
+<code>whep_urban_area_code_unresolved</code>) and resolved once via
+<code>.ensure_polity_key()</code>.</p></dd>
 
 
 <dt id="arg-example">example<a class="anchor" aria-label="anchor" href="#arg-example"></a></dt>
@@ -287,7 +280,8 @@ function's historical behaviour, unlike <code>build_human_n()</code>'s own
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble with <code>lon</code>, <code>lat</code>, <code>area_code</code>, <code>year</code>, <code>human_n_t</code>,
+    <p>A tibble with <code>lon</code>, <code>lat</code>, <code>polity_code</code> (or <code>area_code</code> for legacy
+callers), <code>year</code>, <code>human_n_t</code>,
 <code>human_n_relocated_t</code> (the part of <code>human_n_t</code> placed on the cell by
 <code>method_residual</code>), <code>human_n_stranded_t</code> (the undelivered part no rule
 could place: on a cell with no cropland, which no downstream cropland
@@ -360,10 +354,10 @@ column.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">build_human_n</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 16</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>    year area_code polity_area_code reporting_polity_code reporting_polity_name</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>020       203              203 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 15</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    year polity_code   reporting_polity_code reporting_polity_name</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>020 ESP-1800-2025 ESP-1800-2025         Spain                </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 11 more variables: reporting_polity_has_geometry &lt;lgl&gt;, lon &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   lat &lt;dbl&gt;, human_n_t &lt;dbl&gt;, human_n_relocated_t &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   human_n_stranded_t &lt;dbl&gt;, method_human &lt;chr&gt;,</span></span>

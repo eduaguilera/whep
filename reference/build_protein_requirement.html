@@ -134,9 +134,10 @@ not as standard practice.</p>
 
 <dl><dt id="arg-data">data<a class="anchor" aria-label="anchor" href="#arg-data"></a></dt>
 <dd><p>Named list of injected inputs. <code>population_age</code> is required:
-<code>year</code>, <code>area_code</code>, <code>age_start</code>, <code>age_span</code>, <code>sex</code> (<code>"m"</code> / <code>"f"</code>) and
-<code>population</code>. <code>protein_requirement</code> and <code>protein_scoring_pattern</code> override
-the packaged coefficient tables.</p></dd>
+<code>year</code>, <code>polity_code</code> (or <code>reporting_polity_code</code>, or legacy <code>area_code</code>),
+<code>age_start</code>, <code>age_span</code>, <code>sex</code> (<code>"m"</code> / <code>"f"</code>) and <code>population</code>.
+<code>protein_requirement</code> and <code>protein_scoring_pattern</code> override the packaged
+coefficient tables.</p></dd>
 
 
 <dt id="arg-requirement">requirement<a class="anchor" aria-label="anchor" href="#arg-requirement"></a></dt>
@@ -146,10 +147,10 @@ class average requirement) or <code>"safe"</code> (the class safe level).</p></d
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble keyed by <code>year</code>, <code>area_code</code> with <code>requirement_g_cap_day</code>,
-<code>population</code>, <code>method_requirement</code>, the scoring pattern columns
-<code>lysine_mg_g</code>, <code>saa_mg_g</code>, <code>threonine_mg_g</code> and <code>tryptophan_mg_g</code>, plus the
-polity columns below.</p>
+    <p>A tibble keyed by <code>year</code>, <code>polity_code</code> (or <code>area_code</code> for legacy
+inputs) with <code>requirement_g_cap_day</code>, <code>population</code>, <code>method_requirement</code>,
+the scoring pattern columns <code>lysine_mg_g</code>, <code>saa_mg_g</code>, <code>threonine_mg_g</code>
+and <code>tryptophan_mg_g</code>, plus the polity columns below.</p>
     </div>
     <div class="section level2">
     <h2 id="polity-columns">Polity columns<a class="anchor" aria-label="anchor" href="#polity-columns"></a></h2>
@@ -195,18 +196,18 @@ column.</p>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">build_protein_requirement</span><span class="op">(</span></span></span>
 <span class="r-in"><span>  data <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span></span></span>
 <span class="r-in"><span>    population_age <span class="op">=</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>      <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">area_code</span>, <span class="op">~</span><span class="va">age_start</span>, <span class="op">~</span><span class="va">age_span</span>, <span class="op">~</span><span class="va">sex</span>, <span class="op">~</span><span class="va">population</span>,</span></span>
-<span class="r-in"><span>      <span class="fl">2010L</span>, <span class="fl">10L</span>,        <span class="fl">0L</span>,         <span class="fl">5L</span>,        <span class="st">"m"</span>,  <span class="fl">1000</span>,</span></span>
-<span class="r-in"><span>      <span class="fl">2010L</span>, <span class="fl">10L</span>,        <span class="fl">0L</span>,         <span class="fl">5L</span>,        <span class="st">"f"</span>,  <span class="fl">1000</span>,</span></span>
-<span class="r-in"><span>      <span class="fl">2010L</span>, <span class="fl">10L</span>,        <span class="fl">20L</span>,        <span class="fl">5L</span>,        <span class="st">"m"</span>,  <span class="fl">3000</span>,</span></span>
-<span class="r-in"><span>      <span class="fl">2010L</span>, <span class="fl">10L</span>,        <span class="fl">20L</span>,        <span class="fl">5L</span>,        <span class="st">"f"</span>,  <span class="fl">3000</span></span></span>
+<span class="r-in"><span>      <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">polity_code</span>,    <span class="op">~</span><span class="va">age_start</span>, <span class="op">~</span><span class="va">age_span</span>, <span class="op">~</span><span class="va">sex</span>, <span class="op">~</span><span class="va">population</span>,</span></span>
+<span class="r-in"><span>      <span class="fl">2010L</span>, <span class="st">"AUS-1901-2025"</span>, <span class="fl">0L</span>,         <span class="fl">5L</span>,        <span class="st">"m"</span>,  <span class="fl">1000</span>,</span></span>
+<span class="r-in"><span>      <span class="fl">2010L</span>, <span class="st">"AUS-1901-2025"</span>, <span class="fl">0L</span>,         <span class="fl">5L</span>,        <span class="st">"f"</span>,  <span class="fl">1000</span>,</span></span>
+<span class="r-in"><span>      <span class="fl">2010L</span>, <span class="st">"AUS-1901-2025"</span>, <span class="fl">20L</span>,        <span class="fl">5L</span>,        <span class="st">"m"</span>,  <span class="fl">3000</span>,</span></span>
+<span class="r-in"><span>      <span class="fl">2010L</span>, <span class="st">"AUS-1901-2025"</span>, <span class="fl">20L</span>,        <span class="fl">5L</span>,        <span class="st">"f"</span>,  <span class="fl">3000</span></span></span>
 <span class="r-in"><span>    <span class="op">)</span></span></span>
 <span class="r-in"><span>  <span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 13</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>    year area_code polity_area_code reporting_polity_code reporting_polity_name</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>010        10               10 AUS-1901-2025         Australia            </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 12</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    year polity_code   reporting_polity_code reporting_polity_name</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>010 AUS-1901-2025 AUS-1901-2025         Australia            </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 8 more variables: reporting_polity_has_geometry &lt;lgl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   requirement_g_cap_day &lt;dbl&gt;, lysine_mg_g &lt;dbl&gt;, saa_mg_g &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   threonine_mg_g &lt;dbl&gt;, tryptophan_mg_g &lt;dbl&gt;, population &lt;dbl&gt;,</span></span>

@@ -176,15 +176,12 @@ without downloading remote data. Default <code>FALSE</code>.</p></dd>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p>A tibble with columns:</p><ul><li><p><code>year</code>: Integer year.</p></li>
-<li><p><code>area_code</code>: Numeric polity code of the reporter country, the
-<code>polity_area_code</code> its FAOSTAT area resolves to in that year.</p></li>
-<li><p><code>polity_area_code</code>, <code>reporting_polity_code</code>, <code>reporting_polity_name</code>,
-<code>reporting_polity_has_geometry</code>: the reporter's polity columns, see
+<li><p><code>polity_code</code>: Canonical polity code of the reporter country.</p></li>
+<li><p><code>reporting_polity_code</code>, <code>reporting_polity_name</code>,
+<code>reporting_polity_has_geometry</code>: the reporter's polity metadata, see
 the <em>Polity columns</em> section.</p></li>
-<li><p><code>area_code_partner</code>: Numeric polity code of the partner country.</p></li>
 <li><p><code>partner_polity_code</code>, <code>partner_polity_name</code>,
-<code>partner_polity_has_geometry</code>, <code>partner_polity_area_code</code>: the same
-polity columns for the partner.</p></li>
+<code>partner_polity_has_geometry</code>: the same polity columns for the partner.</p></li>
 <li><p><code>element</code>: Either <code>"import"</code> or <code>"export"</code>.</p></li>
 <li><p><code>item_cbs</code>: CBS item name.</p></li>
 <li><p><code>item_cbs_code</code>: Numeric CBS item code.</p></li>
@@ -217,7 +214,7 @@ fills two kinds of row: years outside the trade record, and trade years
 in which the reporter reported nothing at all for that item and element
 (the group's share there is 0/0). <code>method_time_coverage</code> then decides
 which of those filled shares are kept:</p><ul><li><p><code>"cbs_cells"</code> (default) keeps an extended share only in a
-<code>(year, area_code, item_cbs_code, element)</code> cell where <code>cbs</code> reports a
+<code>(year, polity_code, item_cbs_code, element)</code> cell where <code>cbs</code> reports a
 non-missing, non-zero flow for that element. A share partitions a CBS
 total among partners; where there is no total there is nothing to
 partition, so no share is invented there. Observed trade rows are
@@ -392,23 +389,22 @@ column.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">build_detailed_trade</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 10 × 20</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>     year area_code polity_area_code reporting_polity_code reporting_polity_name</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 1</span>  <span style="text-decoration: underline;">2</span>010         4                4 DZA-1962-2025         Algeria (1962-2025)  </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 2</span>  <span style="text-decoration: underline;">2</span>010         4                4 DZA-1962-2025         Algeria (1962-2025)  </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 3</span>  <span style="text-decoration: underline;">2</span>015       100              100 IND-1949-2025         India                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 4</span>  <span style="text-decoration: underline;">2</span>015       100              100 IND-1949-2025         India                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 5</span>  <span style="text-decoration: underline;">2</span>018        79               79 DEU-1990-2025         Germany              </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 6</span>  <span style="text-decoration: underline;">2</span>018        79               79 DEU-1990-2025         Germany              </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 7</span>  <span style="text-decoration: underline;">2</span>005         4                4 DZA-1962-2025         Algeria (1962-2025)  </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 8</span>  <span style="text-decoration: underline;">2</span>005         4                4 DZA-1962-2025         Algeria (1962-2025)  </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 9</span>  <span style="text-decoration: underline;">2</span>012       100              100 IND-1949-2025         India                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">10</span>  <span style="text-decoration: underline;">2</span>012       100              100 IND-1949-2025         India                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 15 more variables: reporting_polity_has_geometry &lt;lgl&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   area_code_partner &lt;int&gt;, partner_polity_code &lt;chr&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   partner_polity_name &lt;chr&gt;, partner_polity_has_geometry &lt;lgl&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   partner_polity_area_code &lt;int&gt;, element &lt;chr&gt;, item_cbs &lt;chr&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 10 × 17</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>     year polity_code   reporting_polity_code reporting_polity_name</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 1</span>  <span style="text-decoration: underline;">2</span>010 DZA-1962-2025 DZA-1962-2025         Algeria (1962-2025)  </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 2</span>  <span style="text-decoration: underline;">2</span>010 DZA-1962-2025 DZA-1962-2025         Algeria (1962-2025)  </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 3</span>  <span style="text-decoration: underline;">2</span>015 IND-1949-2025 IND-1949-2025         India                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 4</span>  <span style="text-decoration: underline;">2</span>015 IND-1949-2025 IND-1949-2025         India                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 5</span>  <span style="text-decoration: underline;">2</span>018 DEU-1990-2025 DEU-1990-2025         Germany              </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 6</span>  <span style="text-decoration: underline;">2</span>018 DEU-1990-2025 DEU-1990-2025         Germany              </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 7</span>  <span style="text-decoration: underline;">2</span>005 DZA-1962-2025 DZA-1962-2025         Algeria (1962-2025)  </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 8</span>  <span style="text-decoration: underline;">2</span>005 DZA-1962-2025 DZA-1962-2025         Algeria (1962-2025)  </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 9</span>  <span style="text-decoration: underline;">2</span>012 IND-1949-2025 IND-1949-2025         India                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">10</span>  <span style="text-decoration: underline;">2</span>012 IND-1949-2025 IND-1949-2025         India                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 13 more variables: reporting_polity_has_geometry &lt;lgl&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   partner_polity_code &lt;chr&gt;, partner_polity_name &lt;chr&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   partner_polity_has_geometry &lt;lgl&gt;, element &lt;chr&gt;, item_cbs &lt;chr&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   item_cbs_code &lt;dbl&gt;, unit &lt;chr&gt;, value &lt;dbl&gt;, country_share &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_unbacked_quantity &lt;chr&gt;, method_head_units &lt;chr&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_time_coverage &lt;chr&gt;</span></span>

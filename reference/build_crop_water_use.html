@@ -109,7 +109,7 @@ Development</em>, 11, 1343-1375. <a href="https://doi.org/10.5194/gmd-11-1343-20
 
 <dl><dt id="arg-resolution">resolution<a class="anchor" aria-label="anchor" href="#arg-resolution"></a></dt>
 <dd><p><code>"grid"</code> (default, per cell) or <code>"polity"</code> (aggregated
-to <code>area_code</code>, <code>airrig_stand_mm</code> area-weighted by stand area,
+to <code>polity_code</code>, <code>airrig_stand_mm</code> area-weighted by stand area,
 <code>airrig_cell_mm</code> by cell area).</p></dd>
 
 
@@ -141,10 +141,10 @@ Defaults to <code>FALSE</code>.</p></dd>
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble with <code>lon</code>, <code>lat</code>, <code>area_code</code>, <code>cell_area_frac</code>, <code>year</code>,
-<code>month</code>, <code>band</code>, <code>band_name</code>, <code>crop_group</code>, <code>stand_frac</code>,
+    <p>A tibble with <code>lon</code>, <code>lat</code>, <code>polity_code</code>, <code>cell_area_frac</code>,
+<code>year</code>, <code>month</code>, <code>band</code>, <code>band_name</code>, <code>crop_group</code>, <code>stand_frac</code>,
 <code>airrig_stand_mm</code> and <code>airrig_cell_mm</code> at <code>"grid"</code> resolution
-(aggregated over cells at <code>"polity"</code>), plus the polity columns below.</p>
+(aggregated over cells at <code>"polity"</code>).</p>
 <p><code>crop_group</code> is the soil-carbon crop group the band's water belongs to,
 in the vocabulary of <code><a href="soc_crop_group.html">soc_crop_group()</a></code> so the water and carbon ledgers
 share it: LPJmL's twelve named crops are all herbaceous, so a band is
@@ -200,21 +200,21 @@ column.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">build_crop_water_use</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 12 × 16</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>     year area_code polity_area_code reporting_polity_code reporting_polity_name</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 1</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 2</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 3</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 4</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 5</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 6</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 7</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 8</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 9</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">10</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">11</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">12</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 12 × 15</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>     year polity_code   reporting_polity_code reporting_polity_name</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 1</span>  <span style="text-decoration: underline;">2</span>010 ESP-1800-2025 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 2</span>  <span style="text-decoration: underline;">2</span>010 ESP-1800-2025 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 3</span>  <span style="text-decoration: underline;">2</span>010 ESP-1800-2025 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 4</span>  <span style="text-decoration: underline;">2</span>010 ESP-1800-2025 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 5</span>  <span style="text-decoration: underline;">2</span>010 ESP-1800-2025 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 6</span>  <span style="text-decoration: underline;">2</span>010 ESP-1800-2025 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 7</span>  <span style="text-decoration: underline;">2</span>010 ESP-1800-2025 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 8</span>  <span style="text-decoration: underline;">2</span>010 ESP-1800-2025 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 9</span>  <span style="text-decoration: underline;">2</span>010 ESP-1800-2025 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">10</span>  <span style="text-decoration: underline;">2</span>010 ESP-1800-2025 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">11</span>  <span style="text-decoration: underline;">2</span>010 ESP-1800-2025 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">12</span>  <span style="text-decoration: underline;">2</span>010 ESP-1800-2025 ESP-1800-2025         Spain                </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 11 more variables: reporting_polity_has_geometry &lt;lgl&gt;, lon &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   lat &lt;dbl&gt;, month &lt;int&gt;, band &lt;int&gt;, band_name &lt;chr&gt;, crop_group &lt;chr&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   cell_area_frac &lt;dbl&gt;, stand_frac &lt;dbl&gt;, airrig_stand_mm &lt;dbl&gt;,</span></span>

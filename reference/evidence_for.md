@@ -40,31 +40,34 @@ A tibble of row evidence, in canonical order, containing the rows of
 ## Examples
 
 ``` r
-rows <- tibble::tibble(area_code = c(724L, 76L), year = 2020L)
+rows <- tibble::tibble(
+  polity_code = c("ESP-1800-2025", "BRA-1909-2025"),
+  year = 2020L
+)
 evidence <- row_evidence(
   rows,
   source_id = "FAOSTAT_prod",
-  key = c("area_code", "year"),
+  key = c("polity_code", "year"),
   fields = list(fao_flag = c("A", "E")),
   recorded_at = as.POSIXct("2026-01-01", tz = "UTC")
 )
 
 # A filter narrows the evidence to the rows that survive.
-evidence_for(dplyr::filter(rows, area_code == 724L), evidence)
+evidence_for(dplyr::filter(rows, polity_code == "ESP-1800-2025"), evidence)
 #> # A tibble: 1 × 7
-#>   row_key         key_columns   source_id source_version recorded_at field value
-#>   <chr>           <chr>         <chr>     <chr>          <chr>       <chr> <chr>
-#> 1 "724\u001f2020" area_code,ye… FAOSTAT_… NA             2026-01-01… fao_… A    
+#>   row_key           key_columns source_id source_version recorded_at field value
+#>   <chr>             <chr>       <chr>     <chr>          <chr>       <chr> <chr>
+#> 1 "ESP-1800-2025\u… polity_cod… FAOSTAT_… NA             2026-01-01… fao_… A    
 
 # A row with no evidence is reported rather than passed over.
 extended <- dplyr::bind_rows(rows, tibble::tibble(
-  area_code = 231L,
+  polity_code = "ETH-1993-2025",
   year = 2020L
 ))
 suppressWarnings(evidence_for(extended, evidence))
 #> # A tibble: 2 × 7
-#>   row_key         key_columns   source_id source_version recorded_at field value
-#>   <chr>           <chr>         <chr>     <chr>          <chr>       <chr> <chr>
-#> 1 "724\u001f2020" area_code,ye… FAOSTAT_… NA             2026-01-01… fao_… A    
-#> 2 "76\u001f2020"  area_code,ye… FAOSTAT_… NA             2026-01-01… fao_… E    
+#>   row_key           key_columns source_id source_version recorded_at field value
+#>   <chr>             <chr>       <chr>     <chr>          <chr>       <chr> <chr>
+#> 1 "BRA-1909-2025\u… polity_cod… FAOSTAT_… NA             2026-01-01… fao_… E    
+#> 2 "ESP-1800-2025\u… polity_cod… FAOSTAT_… NA             2026-01-01… fao_… A    
 ```

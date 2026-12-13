@@ -306,25 +306,25 @@ leaches nothing.
 build_n_loss_drivers(example = TRUE)
 #> $n_balance_drivers
 #> # A tibble: 5 × 13
-#>     lon   lat area_code item_cbs_code  year water_regime fert_type
-#>   <dbl> <dbl>     <int>         <int> <int> <chr>        <chr>    
-#> 1  9.25  47.8        79          2514  2010 irrigated    Synthetic
-#> 2  9.25  47.8        79            NA  2010 rainfed      Synthetic
-#> 3  9.75  47.8        79          3000  2010 rainfed      Synthetic
-#> 4  9.75  47.8        79          2807  2010 irrigated    Synthetic
-#> 5 10.2   47.8        79          2514  2010 rainfed      Synthetic
+#>     lon   lat polity_code   item_cbs_code  year water_regime fert_type
+#>   <dbl> <dbl> <chr>                 <int> <int> <chr>        <chr>    
+#> 1  9.25  47.8 DEU-1990-2025          2514  2010 irrigated    Synthetic
+#> 2  9.25  47.8 DEU-1990-2025            NA  2010 rainfed      Synthetic
+#> 3  9.75  47.8 DEU-1990-2025          3000  2010 rainfed      Synthetic
+#> 4  9.75  47.8 DEU-1990-2025          2807  2010 irrigated    Synthetic
+#> 5 10.2   47.8 DEU-1990-2025          2514  2010 rainfed      Synthetic
 #> # ℹ 6 more variables: moisture_regime <chr>, climate <chr>, irrig_type <chr>,
 #> #   method_moisture_regime <chr>, method_climate <chr>, climate_fill_km <dbl>
 #> 
 #> $n_balance_leaching_drivers
 #> # A tibble: 5 × 9
-#>     lon   lat area_code item_cbs_code  year water_regime moisture_regime
-#>   <dbl> <dbl>     <int>         <int> <int> <chr>        <chr>          
-#> 1  9.25  47.8        79          2514  2010 irrigated    dry            
-#> 2  9.25  47.8        79            NA  2010 rainfed      dry            
-#> 3  9.75  47.8        79          3000  2010 rainfed      wet            
-#> 4  9.75  47.8        79          2807  2010 irrigated    wet            
-#> 5 10.2   47.8        79          2514  2010 rainfed      wet            
+#>     lon   lat polity_code   item_cbs_code  year water_regime moisture_regime
+#>   <dbl> <dbl> <chr>                 <int> <int> <chr>        <chr>          
+#> 1  9.25  47.8 DEU-1990-2025          2514  2010 irrigated    dry            
+#> 2  9.25  47.8 DEU-1990-2025            NA  2010 rainfed      dry            
+#> 3  9.75  47.8 DEU-1990-2025          3000  2010 rainfed      wet            
+#> 4  9.75  47.8 DEU-1990-2025          2807  2010 irrigated    wet            
+#> 5 10.2   47.8 DEU-1990-2025          2514  2010 rainfed      wet            
 #> # ℹ 2 more variables: method_moisture_regime <chr>, climate_fill_km <dbl>
 #> 
 ```

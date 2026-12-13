@@ -67,17 +67,20 @@ population_source_reach(iso3_codes, crosswalk = NULL)
 
   Optional crosswalk overriding
   [polity_area_crosswalk](https://eduaguilera.github.io/whep/reference/polity_area_crosswalk.md),
-  for testing.
+  for testing. May be a pure `polity_code`-keyed table (such as
+  [polities](https://eduaguilera.github.io/whep/reference/polities.md))
+  without numeric area columns.
 
 ## Value
 
-A tibble with one row per `area_code` and `polity_code` reporting
-period, sorted by area code then first reported year: `area_code`,
-`polity_code`, `polity_name`, `map_year_start`, `map_year_end`,
-`own_iso3` (the period's own ISO3), `reach` (`"direct"` / `"successor"`
-/ `"unreachable"`), `n_iso3`, `iso3_reached` (the ISO3 codes standing in
-for the area, `NA` when unreachable) and `extent_exceeds_iso3` (`TRUE`
-where those codes cover less ground than the period's territory).
+A tibble with one row per `polity_code` reporting period (plus
+`area_code` when supplied by `crosswalk`), sorted by territorial key
+then first reported year: `polity_code`, `polity_name`,
+`map_year_start`, `map_year_end`, `own_iso3` (the period's own ISO3),
+`reach` (`"direct"` / `"successor"` / `"unreachable"`), `n_iso3`,
+`iso3_reached` (the ISO3 codes standing in for the territory, `NA` when
+unreachable) and `extent_exceeds_iso3` (`TRUE` where those codes cover
+less ground than the period's territory).
 
 ## Examples
 

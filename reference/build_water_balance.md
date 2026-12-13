@@ -244,17 +244,17 @@ extra column.
 
 ``` r
 build_water_balance(example = TRUE)
-#> # A tibble: 8 × 22
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2000        79               79 DEU-1990-2025         Germany              
-#> 2  2000        79               79 DEU-1990-2025         Germany              
-#> 3  2000        21               21 BRA-1909-2025         Brazil               
-#> 4  2000        21               21 BRA-1909-2025         Brazil               
-#> 5  2000       114              114 KEN-1963-2025         Kenya                
-#> 6  2000       114              114 KEN-1963-2025         Kenya                
-#> 7  2000       203              203 ESP-1800-2025         Spain                
-#> 8  2000       203              203 ESP-1800-2025         Spain                
+#> # A tibble: 8 × 21
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2000 DEU-1990-2025 DEU-1990-2025         Germany              
+#> 2  2000 DEU-1990-2025 DEU-1990-2025         Germany              
+#> 3  2000 BRA-1909-2025 BRA-1909-2025         Brazil               
+#> 4  2000 BRA-1909-2025 BRA-1909-2025         Brazil               
+#> 5  2000 KEN-1963-2025 KEN-1963-2025         Kenya                
+#> 6  2000 KEN-1963-2025 KEN-1963-2025         Kenya                
+#> 7  2000 ESP-1800-2025 ESP-1800-2025         Spain                
+#> 8  2000 ESP-1800-2025 ESP-1800-2025         Spain                
 #> # ℹ 17 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
 #> #   lat <dbl>, water_input_mm <dbl>, prec_mm <dbl>, irrig_mm <dbl>,
 #> #   pet_mm <lgl>, aet_mm <dbl>, aet_blue_mm <dbl>, aet_green_mm <dbl>,

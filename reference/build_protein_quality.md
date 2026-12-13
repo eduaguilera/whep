@@ -58,8 +58,9 @@ build_protein_quality(
 
 - data:
 
-  Named list of injected inputs. `protein_supply` (`year`, `area_code`,
-  `item_cbs_code`, `protein_t`) is required; `protein_digestibility`,
+  Named list of injected inputs. `protein_supply` (`year`, `polity_code`
+  — or `reporting_polity_code` / legacy `area_code` — `item_cbs_code`,
+  `protein_t`) is required; `protein_digestibility`,
   `protein_digestibility_items` and `protein_digestibility_trs935`
   override the packaged tables.
 
@@ -76,11 +77,11 @@ build_protein_quality(
 
 ## Value
 
-A tibble keyed by `year`, `area_code` with `quality`,
-`animal_protein_share`, `protein_classified_share`,
-`protein_measured_share` (the share carrying a measured Table 5 value
-rather than the class rate) and `method_quality`, plus the polity
-columns below.
+A tibble keyed by `year`, `polity_code` (or `area_code` for legacy
+inputs) with `quality`, `animal_protein_share`,
+`protein_classified_share`, `protein_measured_share` (the share carrying
+a measured Table 5 value rather than the class rate) and
+`method_quality`, plus the polity columns below.
 
 ## Polity columns
 
@@ -139,16 +140,16 @@ extra column.
 build_protein_quality(
   data = list(
     protein_supply = tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code, ~protein_t,
-      2010L, 10L,        2731L,          40,
-      2010L, 10L,        2511L,          60
+      ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+      2010L, "AUS-1901-2025", 2731L,          40,
+      2010L, "AUS-1901-2025", 2511L,          60
     )
   )
 )
-#> # A tibble: 1 × 11
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2010        10               10 AUS-1901-2025         Australia            
+#> # A tibble: 1 × 10
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2010 AUS-1901-2025 AUS-1901-2025         Australia            
 #> # ℹ 6 more variables: reporting_polity_has_geometry <lgl>,
 #> #   animal_protein_share <dbl>, protein_classified_share <dbl>,
 #> #   protein_measured_share <dbl>, quality <dbl>, method_quality <chr>

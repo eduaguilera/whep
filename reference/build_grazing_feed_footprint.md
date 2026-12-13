@@ -81,16 +81,16 @@ milk item), `value` (embodied grazing land) and `method`
 ``` r
 build_grazing_feed_footprint(example = TRUE)
 #> # A tibble: 10 × 4
-#>    area_code item_cbs_code     value method                 
-#>        <int>         <int>     <dbl> <chr>                  
-#>  1        10          2848 184625300 grazing_feed_allocation
-#>  2        10          2731  71204900 grazing_feed_allocation
-#>  3        41          2731  38950100 grazing_feed_allocation
-#>  4        33          2848  24310700 grazing_feed_allocation
-#>  5        33          2732   9875400 grazing_feed_allocation
-#>  6       100          2731   6420300 grazing_feed_allocation
-#>  7        79          2848   3155800 grazing_feed_allocation
-#>  8       179          2735    812600 grazing_feed_allocation
-#>  9       122          2740     49120 grazing_feed_allocation
-#> 10       137          2732     18430 grazing_feed_allocation
+#>    polity_code   item_cbs_code     value method                 
+#>    <chr>                 <int>     <dbl> <chr>                  
+#>  1 AUS-1901-2025          2848 184625300 grazing_feed_allocation
+#>  2 AUS-1901-2025          2731  71204900 grazing_feed_allocation
+#>  3 CHN-1950-2025          2731  38950100 grazing_feed_allocation
+#>  4 CAN-1949-2025          2848  24310700 grazing_feed_allocation
+#>  5 CAN-1949-2025          2732   9875400 grazing_feed_allocation
+#>  6 IND-1949-2025          2731   6420300 grazing_feed_allocation
+#>  7 DEU-1990-2025          2848   3155800 grazing_feed_allocation
+#>  8 QAT-1800-2025          2735    812600 grazing_feed_allocation
+#>  9 LSO-1966-2025          2740     49120 grazing_feed_allocation
+#> 10 MUS-1800-2025          2732     18430 grazing_feed_allocation
 ```

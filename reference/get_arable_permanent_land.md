@@ -139,9 +139,7 @@ A tibble with one row per `(polity_code, year)`:
   `value_sd_log`, `value_lower`, and `value_upper` (90% log-scale
   interval for `cropland_ha`).
 
-Plus the polity metadata columns below (and a transitional `area_code`
-boundary column when reading external FAOSTAT inputs until downstream
-callers flip to `polity_code`).
+Plus the reporting polity metadata columns below.
 
 ## Details
 
@@ -218,11 +216,11 @@ extra column.
 
 ``` r
 get_arable_permanent_land(example = TRUE)
-#> # A tibble: 2 × 10
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2020       222              222 TUN-1881-2025         Tunisia              
-#> 2  1960       222              222 TUN-1881-2025         Tunisia              
+#> # A tibble: 2 × 9
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2020 TUN-1881-2025 TUN-1881-2025         Tunisia              
+#> 2  1960 TUN-1881-2025 TUN-1881-2025         Tunisia              
 #> # ℹ 5 more variables: reporting_polity_has_geometry <lgl>, arable_ha <dbl>,
 #> #   permanent_ha <dbl>, cropland_ha <dbl>, source <chr>
 ```

@@ -146,7 +146,7 @@ carries.</p></li>
 <li><p><code>residue_destiny_input</code>: <code><a href="calculate_residue_destinies.html">calculate_residue_destinies()</a></code>'s required
 input (<code>item_prod_code</code>, <code>residue_dm_t</code>, plus whatever the chosen
 <code>residue_destiny_method</code> needs; the polity's <code>region_krausmann</code> and
-<code>region_un_sub</code> are taken from <code>area_code</code> when absent), for
+<code>region_un_sub</code> are resolved from <code>polity_code</code> when absent), for
 <code>used_residue_n_t</code>/<code>bedding_residue_n_t</code>/<code>burnt_residue_n_t</code>.
 <code>residue_destiny_method</code> selects the method (default
 <code>"recovery_regional"</code>), <code>residue_destiny_recovery</code> its recovery-rate
@@ -173,13 +173,13 @@ The bedded straw also comes back as a manure input, through
 <li><p><code>regime_areas</code>, <code>regime_ratio</code>, <code>regime_production</code>, <code>regime_shares</code>:
 the rainfed/irrigated split's inputs (see Details), each read or built
 when absent: the rainfed and irrigated hectares per cell and
-production item (<code>lon</code>, <code>lat</code>, <code>area_code</code>, <code>item_prod_code</code>, <code>year</code>,
+production item (<code>lon</code>, <code>lat</code>, <code>polity_code</code>, <code>item_prod_code</code>, <code>year</code>,
 <code>rainfed_ha</code>, <code>irrigated_ha</code>; built with <code><a href="build_gridded_landuse.html">build_gridded_landuse()</a></code>),
 the <code><a href="build_regime_yield_ratio.html">build_regime_yield_ratio()</a></code> table (built on the NPP rows; pass
 the table <code><a href="build_carbon_inputs.html">build_carbon_inputs()</a></code> reads to make both chains apply one
 ratio), and the <code><a href="get_primary_production.html">get_primary_production()</a></code> table the yield bounds of
 <code><a href="split_regime_yield.html">split_regime_yield()</a></code> are pooled from. <code>regime_shares</code> replaces all
-three with pre-built shares per grid key (<code>lon</code>, <code>lat</code>, <code>area_code</code>,
+three with pre-built shares per grid key (<code>lon</code>, <code>lat</code>, <code>polity_code</code>,
 <code>item_cbs_code</code>, <code>year</code>, <code>irrigated_area_share</code>,
 <code>irrigated_yield_share</code>), which carry no production item: the residue
 terms then follow the production share.</p></li>
@@ -256,7 +256,7 @@ real data. Defaults to <code>FALSE</code>.</p></dd>
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble keyed by <code>year</code>/<code>area_code</code>/<code>item_cbs_code</code> (plus
+    <p>A tibble keyed by <code>year</code>/<code>polity_code</code>/<code>item_cbs_code</code> (plus
 <code>lon</code>/<code>lat</code> at <code>resolution = "grid"</code>, and <code>water_regime</code>, <code>"rainfed"</code> or
 <code>"irrigated"</code>, at grid resolution unless <code>methods$regime = "none"</code>) with
 <code>area_ha</code> (each crop's harvested hectares in the cell, summed over cells
@@ -457,10 +457,10 @@ column.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">build_nitrogen_balance</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 46</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>    year area_code polity_area_code reporting_polity_code reporting_polity_name</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>020        10               10 AUS-1901-2025         Australia            </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 45</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    year polity_code   reporting_polity_code reporting_polity_name</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>020 AUS-1901-2025 AUS-1901-2025         Australia            </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 41 more variables: reporting_polity_has_geometry &lt;lgl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   item_cbs_code &lt;int&gt;, area_ha &lt;dbl&gt;, n_input_full_t &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   n_input_full_nosom_t &lt;dbl&gt;, n_input_std_t &lt;dbl&gt;, n_input_som_t &lt;dbl&gt;,</span></span>

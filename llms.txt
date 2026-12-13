@@ -751,7 +751,7 @@ balance.
 - [`read_wpp_population()`](https://eduaguilera.github.io/whep/reference/read_wpp_population.md)
   : Read UN World Population Prospects population.
 - [`read_fbs_population()`](https://eduaguilera.github.io/whep/reference/read_fbs_population.md)
-  : Read FAOSTAT Food Balance Sheet population on WHEP area codes.
+  : Read FAOSTAT Food Balance Sheet population on WHEP polity codes.
 - [`population_source_reach()`](https://eduaguilera.github.io/whep/reference/population_source_reach.md)
   : Report which areas a present-day-ISO3 population source can reach.
 - [`build_human_n()`](https://eduaguilera.github.io/whep/reference/build_human_n.md)

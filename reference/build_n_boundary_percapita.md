@@ -32,25 +32,26 @@ build_n_boundary_percapita(
 
 - n_percapita:
 
-  A tibble keyed by `year`, `area_code` with `n_percapita_kg`, the
-  country total anthropogenic reactive N per capita (kg N/cap/yr,
-  synthetic plus biological fixation), from
+  A tibble keyed by `year`, `polity_code` (or legacy `area_code`) with
+  `n_percapita_kg`, the country total anthropogenic reactive N per
+  capita (kg N/cap/yr, synthetic plus biological fixation), from
   [`build_n_percapita()`](https://eduaguilera.github.io/whep/reference/build_n_percapita.md)
   or injected directly.
 
 - nourishment:
 
-  A tibble keyed by `year`, `area_code` with `value_norm` (the
-  nourishment normalization, for example a
+  A tibble keyed by `year`, `polity_code` (or legacy `area_code`) with
+  `value_norm` (the nourishment normalization, for example a
   [`normalize_nourishment()`](https://eduaguilera.github.io/whep/reference/normalize_nourishment.md)
   output) and `population` (absolute persons), whose per-year population
   sum sets the world per-capita boundary.
 
 - population:
 
-  Optional complete population tibble keyed by `year`, `area_code`, with
-  `population` in persons. Supplying it prevents countries missing
-  nourishment data from being omitted from the world denominator.
+  Optional complete population tibble keyed by `year`, `polity_code` (or
+  legacy `area_code`), with `population` in persons. Supplying it
+  prevents countries missing nourishment data from being omitted from
+  the world denominator.
 
 - params:
 
@@ -65,7 +66,7 @@ build_n_boundary_percapita(
 
 ## Value
 
-A tibble keyed by `year`, `area_code` with `nourish_norm` (the
+A tibble keyed by `year`, `polity_code` with `nourish_norm` (the
 nourishment normalization), `boundary_norm` (the afs-scaled per-capita
 boundary normalization) and `population`.
 
@@ -74,19 +75,19 @@ boundary normalization) and `population`.
 ``` r
 build_n_boundary_percapita(
   n_percapita = tibble::tribble(
-    ~year, ~area_code, ~n_percapita_kg,
-    2000L, 10L, 5,
-    2000L, 20L, 15
+    ~year, ~polity_code, ~n_percapita_kg,
+    2000L, "AUS-1901-2025", 5,
+    2000L, "BWA-1966-2025", 15
   ),
   nourishment = tibble::tribble(
-    ~year, ~area_code, ~value_norm, ~population,
-    2000L, 10L, 0.8, 3e9,
-    2000L, 20L, 1.5, 3e9
+    ~year, ~polity_code, ~value_norm, ~population,
+    2000L, "AUS-1901-2025", 0.8, 3e9,
+    2000L, "BWA-1966-2025", 1.5, 3e9
   )
 )
 #> # A tibble: 2 × 5
-#>    year area_code nourish_norm boundary_norm population
-#>   <int>     <int>        <dbl>         <dbl>      <dbl>
-#> 1  2000        10          0.8          0.4  3000000000
-#> 2  2000        20          1.5          1.17 3000000000
+#>    year polity_code   nourish_norm boundary_norm population
+#>   <int> <chr>                <dbl>         <dbl>      <dbl>
+#> 1  2000 AUS-1901-2025          0.8          0.4  3000000000
+#> 2  2000 BWA-1966-2025          1.5          1.17 3000000000
 ```

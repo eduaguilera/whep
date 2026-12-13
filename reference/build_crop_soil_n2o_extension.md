@@ -176,11 +176,11 @@ extra column.
 
 ``` r
 build_crop_soil_n2o_extension(example = TRUE)
-#> # A tibble: 2 × 11
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2010        10               10 AUS-1901-2025         Australia            
-#> 2  2010        10               10 AUS-1901-2025         Australia            
+#> # A tibble: 2 × 10
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2010 AUS-1901-2025 AUS-1901-2025         Australia            
+#> 2  2010 AUS-1901-2025 AUS-1901-2025         Australia            
 #> # ℹ 6 more variables: reporting_polity_has_geometry <lgl>, item_cbs_code <int>,
 #> #   impact_u <dbl>, method_soil_n2o <chr>, method_synthetic <chr>,
 #> #   method_residue_n <chr>

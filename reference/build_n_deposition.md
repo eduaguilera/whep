@@ -221,12 +221,12 @@ extra column.
 
 ``` r
 build_n_deposition(example = TRUE)
-#> # A tibble: 3 × 14
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2020         1                1 ARM-1991-2025         Armenia              
-#> 2  2020         1                1 ARM-1991-2025         Armenia              
-#> 3  2020         1                1 ARM-1991-2025         Armenia              
+#> # A tibble: 3 × 13
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 2  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 3  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
 #> # ℹ 9 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
 #> #   lat <dbl>, area_category <chr>, deposition_kgn_ha <dbl>,
 #> #   deposition_n_t <dbl>, method_deposition <chr>, method_polity_split <chr>,

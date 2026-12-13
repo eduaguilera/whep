@@ -173,19 +173,19 @@ extra column.
 
 ``` r
 build_crop_residues(example = TRUE)
-#> # A tibble: 10 × 12
-#>     year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>    <dbl>     <dbl>            <int> <chr>                 <chr>                
-#>  1  1986       138              138 MEX-1848-2025         Mexico               
-#>  2  1979       170              170 PER-1942-2025         Peru                 
-#>  3  1963        84               84 GRC-1947-2025         Greece (1947-2025)   
-#>  4  2002       138              138 MEX-1848-2025         Mexico               
-#>  5  2020       143              143 MAR-1979-2025         Morocco              
-#>  6  1991       183              183 ROU-1947-2025         Romania (1947-2025)  
-#>  7  2006       131              131 MYS-1965-2025         Malaysia             
-#>  8  2002        28               28 MMR-1885-2025         Myanmar              
-#>  9  1965        29               29 BDI-1962-2025         Burundi              
-#> 10  1966       156              156 NZL-1840-2025         New Zealand          
+#> # A tibble: 10 × 11
+#>     year polity_code   reporting_polity_code reporting_polity_name
+#>    <dbl> <chr>         <chr>                 <chr>                
+#>  1  1986 MEX-1848-2025 MEX-1848-2025         Mexico               
+#>  2  1979 PER-1942-2025 PER-1942-2025         Peru                 
+#>  3  1963 GRC-1947-2025 GRC-1947-2025         Greece (1947-2025)   
+#>  4  2002 MEX-1848-2025 MEX-1848-2025         Mexico               
+#>  5  2020 MAR-1979-2025 MAR-1979-2025         Morocco              
+#>  6  1991 ROU-1947-2025 ROU-1947-2025         Romania (1947-2025)  
+#>  7  2006 MYS-1965-2025 MYS-1965-2025         Malaysia             
+#>  8  2002 MMR-1885-2025 MMR-1885-2025         Myanmar              
+#>  9  1965 BDI-1962-2025 BDI-1962-2025         Burundi              
+#> 10  1966 NZL-1840-2025 NZL-1840-2025         New Zealand          
 #> # ℹ 7 more variables: reporting_polity_has_geometry <lgl>,
 #> #   item_cbs_code_crop <dbl>, item_cbs_code_residue <dbl>, value <dbl>,
 #> #   value_dm <dbl>, method_residue <chr>, residue_kgdm_kgfm <dbl>

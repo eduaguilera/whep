@@ -4,7 +4,7 @@ Estimate the dry-matter feed demand of each livestock category: the
 first stage of
 [`get_feed_intake()`](https://eduaguilera.github.io/whep/reference/get_feed_intake.md),
 exposed on its own. Demand is national, per
-`(year, area_code, livestock_category)`, and is computed before any
+`(year, polity_code, livestock_category)`, and is computed before any
 matching against feed supply, so it can be audited or reused (for
 example in land or nitrogen footprints) independently of the allocation.
 
@@ -43,12 +43,12 @@ build_feed_demand(
 
   How to give a Bouwman feed region to a reporting bucket the crosswalk
   leaves without one. `"member_mix"` (default) splits Rest of World
-  (`area_code` 999) across the Bouwman regions of the 62 reporting areas
-  folded into it, weighted by the livestock those members carry.
-  `"none"` leaves the bucket unmapped, which drops its whole feed demand
-  from the feed-type mix; that was the behaviour before whep#467 and is
-  kept selectable for comparison. Neither value affects any bucket the
-  crosswalk already resolves.
+  (`ROW-1850-2025` / legacy bucket 999) across the Bouwman regions of
+  the 62 reporting areas folded into it, weighted by the livestock those
+  members carry. `"none"` leaves the bucket unmapped, which drops its
+  whole feed demand from the feed-type mix; that was the behaviour
+  before whep#467 and is kept selectable for comparison. Neither value
+  affects any bucket the crosswalk already resolves.
 
 - example:
 
@@ -58,12 +58,13 @@ build_feed_demand(
 ## Value
 
 With `by = "category"`, a tibble with one row per
-`(year, area_code, livestock_category)`:
+`(year, polity_code, livestock_category)` (or legacy numeric key):
 
 - `year`: The year of the demand.
 
-- `area_code`: The country code. For code details see e.g.
-  [`add_area_name()`](https://eduaguilera.github.io/whep/reference/add_area_name.md).
+- `polity_code`: The historical polity identifier (legacy callers keyed
+  by FAOSTAT country code receive that key alongside reporting polity
+  columns).
 
 - `livestock_category`: The feed-demand grouping of livestock (e.g.
   `Cattle_milk`, `Cattle_meat`, `Pigs`, `Poultry`).
@@ -80,8 +81,8 @@ With `by = "feed_type"`, the demand split across feed types as the
 [`redistribute_feed()`](https://eduaguilera.github.io/whep/reference/redistribute_feed.md)
 `feed_demand` contract: `year`, `territory`, `sub_territory`,
 `livestock_category`, `item_cbs_code`, `feed_group`, `feed_quality`,
-`demand_dm_t`, `fixed_demand`. That grain is keyed by `territory`, not
-`area_code`, so it carries no polity columns.
+`demand_dm_t`, `fixed_demand`. That grain is keyed by `territory` alone,
+so it carries no separate polity metadata columns.
 
 ## Polity columns
 
@@ -138,27 +139,27 @@ extra column.
 
 ``` r
 build_feed_demand(example = TRUE)
-#> # A tibble: 8 × 9
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2000        79               79 DEU-1990-2025         Germany              
-#> 2  2000        79               79 DEU-1990-2025         Germany              
-#> 3  2000        79               79 DEU-1990-2025         Germany              
-#> 4  2000        79               79 DEU-1990-2025         Germany              
-#> 5  2000        79               79 DEU-1990-2025         Germany              
-#> 6  2000        79               79 DEU-1990-2025         Germany              
-#> 7  2000        79               79 DEU-1990-2025         Germany              
-#> 8  2000        79               79 DEU-1990-2025         Germany              
+#> # A tibble: 8 × 8
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2000 DEU-1990-2025 DEU-1990-2025         Germany              
+#> 2  2000 DEU-1990-2025 DEU-1990-2025         Germany              
+#> 3  2000 DEU-1990-2025 DEU-1990-2025         Germany              
+#> 4  2000 DEU-1990-2025 DEU-1990-2025         Germany              
+#> 5  2000 DEU-1990-2025 DEU-1990-2025         Germany              
+#> 6  2000 DEU-1990-2025 DEU-1990-2025         Germany              
+#> 7  2000 DEU-1990-2025 DEU-1990-2025         Germany              
+#> 8  2000 DEU-1990-2025 DEU-1990-2025         Germany              
 #> # ℹ 4 more variables: reporting_polity_has_geometry <lgl>,
 #> #   livestock_category <chr>, demand_dm_t <dbl>, method_demand <chr>
 build_feed_demand(example = TRUE, by = "feed_type")
 #> # A tibble: 5 × 9
-#>    year territory sub_territory livestock_category item_cbs_code feed_group
-#>   <int> <chr>     <chr>         <chr>                      <int> <chr>     
-#> 1  2000 79        NA            Cattle_milk                   NA NA        
-#> 2  2000 79        NA            Cattle_milk                   NA NA        
-#> 3  2000 79        NA            Cattle_milk                   NA NA        
-#> 4  2000 79        NA            Pigs                          NA NA        
-#> 5  2000 79        NA            Pigs                          NA NA        
+#>    year territory     sub_territory livestock_category item_cbs_code feed_group
+#>   <int> <chr>         <chr>         <chr>                      <int> <chr>     
+#> 1  2000 DEU-1990-2025 NA            Cattle_milk                   NA NA        
+#> 2  2000 DEU-1990-2025 NA            Cattle_milk                   NA NA        
+#> 3  2000 DEU-1990-2025 NA            Cattle_milk                   NA NA        
+#> 4  2000 DEU-1990-2025 NA            Pigs                          NA NA        
+#> 5  2000 DEU-1990-2025 NA            Pigs                          NA NA        
 #> # ℹ 3 more variables: feed_quality <chr>, demand_dm_t <dbl>, fixed_demand <lgl>
 ```

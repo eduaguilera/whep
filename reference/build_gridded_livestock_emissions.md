@@ -514,12 +514,12 @@ extra column.
 
 ``` r
 build_gridded_livestock_emissions(example = TRUE)
-#> # A tibble: 3 × 29
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  1961       114              114 KEN-1926-1963         Kenya (1926-1963)    
-#> 2  1961       114              114 KEN-1926-1963         Kenya (1926-1963)    
-#> 3  1961       114              114 KEN-1926-1963         Kenya (1926-1963)    
+#> # A tibble: 3 × 28
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  1961 KEN-1926-1963 KEN-1926-1963         Kenya (1926-1963)    
+#> 2  1961 KEN-1926-1963 KEN-1926-1963         Kenya (1926-1963)    
+#> 3  1961 KEN-1926-1963 KEN-1926-1963         Kenya (1926-1963)    
 #> # ℹ 24 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
 #> #   lat <dbl>, species <chr>, heads <dbl>, mean_annual_temp_c <dbl>,
 #> #   climate_zone <chr>, diet_quality <chr>, enteric_ch4_kt <dbl>,

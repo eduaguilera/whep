@@ -164,17 +164,17 @@ extra column.
 
 ``` r
 build_energy_co2_extension(example = TRUE)
-#> # A tibble: 8 × 9
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name  
-#>   <int>     <int>            <int> <chr>                 <chr>                  
-#> 1  2010        21               21 BRA-1909-2025         Brazil                 
-#> 2  2010        21               21 BRA-1909-2025         Brazil                 
-#> 3  2010       231              231 USA-1959-2025         United States of Ameri…
-#> 4  2010       231              231 USA-1959-2025         United States of Ameri…
-#> 5  2010       231              231 USA-1959-2025         United States of Ameri…
-#> 6  2010       231              231 USA-1959-2025         United States of Ameri…
-#> 7  2010       231              231 USA-1959-2025         United States of Ameri…
-#> 8  2010       231              231 USA-1959-2025         United States of Ameri…
+#> # A tibble: 8 × 8
+#>    year polity_code   reporting_polity_code reporting_polity_name   
+#>   <int> <chr>         <chr>                 <chr>                   
+#> 1  2010 BRA-1909-2025 BRA-1909-2025         Brazil                  
+#> 2  2010 BRA-1909-2025 BRA-1909-2025         Brazil                  
+#> 3  2010 USA-1959-2025 USA-1959-2025         United States of America
+#> 4  2010 USA-1959-2025 USA-1959-2025         United States of America
+#> 5  2010 USA-1959-2025 USA-1959-2025         United States of America
+#> 6  2010 USA-1959-2025 USA-1959-2025         United States of America
+#> 7  2010 USA-1959-2025 USA-1959-2025         United States of America
+#> 8  2010 USA-1959-2025 USA-1959-2025         United States of America
 #> # ℹ 4 more variables: reporting_polity_has_geometry <lgl>, item_cbs_code <int>,
 #> #   impact_u <dbl>, method_energy <chr>
 ```

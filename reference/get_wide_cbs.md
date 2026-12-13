@@ -59,9 +59,7 @@ contains the following columns:
 
 - `year`: The year in which the recorded event occurred.
 
-- `area_code`: The code of the country where the data is from. For code
-  details see e.g.
-  [`add_area_name()`](https://eduaguilera.github.io/whep/reference/add_area_name.md).
+- `polity_code`: The canonical polity code where the data is from.
 
 - `item_cbs_code`: FAOSTAT internal code for each item. For code details
   see e.g.
@@ -121,19 +119,19 @@ it is `NA` on the tonnes rows.
 
 ``` r
 get_wide_cbs(example = TRUE)
-#> # A tibble: 10 × 19
-#>     year area_code polity_area_code reporting_polity_code reporting_polity_name 
-#>    <int>     <int>            <int> <chr>                 <chr>                 
-#>  1  1987       250              250 COD-1960-2025         Democratic Republic o…
-#>  2  2012        41               41 CHN-1950-2025         China (PRC)           
-#>  3  1984       123              123 LBR-1847-2025         Liberia               
-#>  4  1982       165              165 PAK-1971-2025         Pakistan              
-#>  5  1977       159              159 NGA-1961-2025         Nigeria               
-#>  6  1995       234              234 URY-1828-2025         Uruguay               
-#>  7  1975        10               10 AUS-1901-2025         Australia             
-#>  8  1961       156              156 NZL-1840-2025         New Zealand           
-#>  9  1961       236              236 VEN-1830-2025         Venezuela             
-#> 10  1995        49               49 CUB-1800-2025         Cuba                  
+#> # A tibble: 10 × 18
+#>     year polity_code   reporting_polity_code reporting_polity_name           
+#>    <int> <chr>         <chr>                 <chr>                           
+#>  1  1987 COD-1960-2025 COD-1960-2025         Democratic Republic of the Congo
+#>  2  2012 CHN-1950-2025 CHN-1950-2025         China (PRC)                     
+#>  3  1984 LBR-1847-2025 LBR-1847-2025         Liberia                         
+#>  4  1982 PAK-1971-2025 PAK-1971-2025         Pakistan                        
+#>  5  1977 NGA-1961-2025 NGA-1961-2025         Nigeria                         
+#>  6  1995 URY-1828-2025 URY-1828-2025         Uruguay                         
+#>  7  1975 AUS-1901-2025 AUS-1901-2025         Australia                       
+#>  8  1961 NZL-1840-2025 NZL-1840-2025         New Zealand                     
+#>  9  1961 VEN-1830-2025 VEN-1830-2025         Venezuela                       
+#> 10  1995 CUB-1800-2025 CUB-1800-2025         Cuba                            
 #> # ℹ 14 more variables: reporting_polity_has_geometry <lgl>,
 #> #   item_cbs_code <dbl>, unit <chr>, domestic_supply <dbl>, food <dbl>,
 #> #   production <dbl>, feed <dbl>, seed <dbl>, import <dbl>, export <dbl>,

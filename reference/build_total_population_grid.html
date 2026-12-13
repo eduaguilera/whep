@@ -117,11 +117,11 @@ whose file names set the available snapshot years. Defaults to
 
 <dt id="arg-data">data<a class="anchor" aria-label="anchor" href="#arg-data"></a></dt>
 <dd><p>Named list of inputs: <code>cell_polity</code> (required; <code>lon</code>, <code>lat</code>,
-<code>area_code</code>, optional <code>polity_frac</code>, as <code><a href="build_cell_polity.html">build_cell_polity()</a></code> emits it,
-with the numeric WHEP area code), <code>wpp</code> (optional; <code>year</code>, <code>area_code</code>,
-<code>population</code>, bypassing <code><a href="read_wpp_population.html">read_wpp_population()</a></code>) and <code>hyde</code> (optional;
-<code>lon</code>, <code>lat</code>, <code>year</code>, <code>popc</code> on the 0.5-degree grid, bypassing the HYDE
-archives; its years are the snapshot years).</p></dd>
+<code>polity_code</code> or legacy <code>area_code</code>, optional <code>polity_frac</code>), <code>wpp</code>
+(optional; <code>year</code>, <code>polity_code</code> or legacy <code>area_code</code>, <code>population</code>,
+bypassing <code><a href="read_wpp_population.html">read_wpp_population()</a></code>) and <code>hyde</code> (optional; <code>lon</code>, <code>lat</code>,
+<code>year</code>, <code>popc</code> on the 0.5-degree grid, bypassing the HYDE archives; its
+years are the snapshot years).</p></dd>
 
 
 <dt id="arg-example">example<a class="anchor" aria-label="anchor" href="#arg-example"></a></dt>
@@ -131,15 +131,16 @@ Defaults to <code>FALSE</code>.</p></dd>
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A tibble with <code>lon</code>, <code>lat</code>, <code>area_code</code>, <code>year</code> and <code>population</code>
-(persons), one row per populated polycell-year, plus the polity columns
-below, and the <code>coverage</code> attribute described in Details.</p>
+    <p>A tibble with <code>lon</code>, <code>lat</code>, <code>polity_code</code> (or <code>area_code</code> for legacy
+callers), <code>year</code> and <code>population</code> (persons), one row per populated
+polycell-year, plus the polity columns below, and the <code>coverage</code> attribute
+described in Details.</p>
     </div>
     <div class="section level2">
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
-    <p>WPP is keyed on the <code>polity_area_code</code> bucket, so shares are taken within
-each bucket (the one <code>build_cell_polity(area_key = "polity_area")</code> assigns)
-and the output keeps the grid <code>area_code</code> of <code>data$cell_polity</code>. A bucket
+    <p>Shares and WPP totals are matched natively on <code>(polity_code, year)</code>. Legacy
+callers passing <code>area_code</code>-keyed inputs are resolved once at Boundary 1 via
+<code>.ensure_polity_key()</code> and retain their <code>area_code</code> column on exit. A polity
 with a WPP total but no HYDE population, and one with HYDE population but no
 WPP total, are each reported in a warning and in the <code>coverage</code> attribute
 rather than dropped silently.</p>
@@ -191,10 +192,10 @@ column.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">build_total_population_grid</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 9</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>    year area_code polity_area_code reporting_polity_code reporting_polity_name</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>010       203              203 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 8</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    year polity_code   reporting_polity_code reporting_polity_name</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>010 ESP-1800-2025 ESP-1800-2025         Spain                </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 4 more variables: reporting_polity_has_geometry &lt;lgl&gt;, lon &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   lat &lt;dbl&gt;, population &lt;dbl&gt;</span></span>
 </code></pre></div>

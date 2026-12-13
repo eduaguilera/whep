@@ -30,32 +30,32 @@ redistribute_feed(feed_demand, feed_avail, options = list())
   A named list of allocation options. See `.redistribute_feed_options()`
   for the available entries and their defaults. Supply
   `grass_availability` (a tibble with `year`, `territory` or
-  `area_code`, and `grass_avail_dm_t`) to bound the otherwise-unlimited
-  pasture grass at that supply per polity-year. The grass deficit then
-  cascades: pasture grass is capped at the ceiling, the deficit is
-  redistributed to leftover non-grass availability in the polity (added
-  as `7_grass_deficit_substitute` intake, limited by that leftover), and
-  the residual stays as biologically-feasible underfeeding
-  (`scaling_factor < 1`). Supply `maintenance_share` (a scalar fraction
-  or a tibble with `livestock_category` and `maintenance_share`) to also
-  diagnose polities pushed below maintenance; the over-stocked demand
-  rows are attached to the result as the `grass_deficit_diagnosis`
-  attribute. Set `distribute_surplus = FALSE` to suppress the
-  surplus-distribution pass that pushes leftover CBS availability onto
-  variable-demand livestock (correct for historical analyses where the
-  CBS feed element is the realised consumption; keep `TRUE`, the
-  default, for unconstrained scenario projections). Supply
-  `feed_exclusions` (a tibble with `livestock_category` and
-  `item_cbs_code`) to bar those items from those categories at every
-  allocation level, including the substitute pool, the surplus pass, the
-  grass-deficit substitute and the `max_intake_share` reroute. A barred
-  item is offered first to the categories allowed to eat it, then the
-  unrestricted items are shared among everyone. Demand that no allowed
-  item can fill stays unmet (`scaling_factor < 1`) rather than being
-  filled with a barred item. `feed_eligibility` names the rule the
-  exclusions come from and is recorded in the `method_feed_eligibility`
-  column (default `"custom"` when `feed_exclusions` is supplied,
-  `"none"` otherwise).
+  `polity_code`, and `grass_avail_dm_t`) to bound the
+  otherwise-unlimited pasture grass at that supply per polity-year. The
+  grass deficit then cascades: pasture grass is capped at the ceiling,
+  the deficit is redistributed to leftover non-grass availability in the
+  polity (added as `7_grass_deficit_substitute` intake, limited by that
+  leftover), and the residual stays as biologically-feasible
+  underfeeding (`scaling_factor < 1`). Supply `maintenance_share` (a
+  scalar fraction or a tibble with `livestock_category` and
+  `maintenance_share`) to also diagnose polities pushed below
+  maintenance; the over-stocked demand rows are attached to the result
+  as the `grass_deficit_diagnosis` attribute. Set
+  `distribute_surplus = FALSE` to suppress the surplus-distribution pass
+  that pushes leftover CBS availability onto variable-demand livestock
+  (correct for historical analyses where the CBS feed element is the
+  realised consumption; keep `TRUE`, the default, for unconstrained
+  scenario projections). Supply `feed_exclusions` (a tibble with
+  `livestock_category` and `item_cbs_code`) to bar those items from
+  those categories at every allocation level, including the substitute
+  pool, the surplus pass, the grass-deficit substitute and the
+  `max_intake_share` reroute. A barred item is offered first to the
+  categories allowed to eat it, then the unrestricted items are shared
+  among everyone. Demand that no allowed item can fill stays unmet
+  (`scaling_factor < 1`) rather than being filled with a barred item.
+  `feed_eligibility` names the rule the exclusions come from and is
+  recorded in the `method_feed_eligibility` column (default `"custom"`
+  when `feed_exclusions` is supplied, `"none"` otherwise).
 
 ## Value
 

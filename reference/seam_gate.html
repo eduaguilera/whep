@@ -86,15 +86,16 @@ years.</p>
 
 <dl><dt id="arg-shares-backcast">shares_backcast<a class="anchor" aria-label="anchor" href="#arg-shares-backcast"></a></dt>
 <dd><p>A back-cast share table, the <code>shares</code> element
-of <code><a href="backcast_admin_shares.html">backcast_admin_shares()</a></code>. Columns: <code>area_code</code>, <code>level</code>,
+of <code><a href="backcast_admin_shares.html">backcast_admin_shares()</a></code>. Columns: <code>polity_code</code> (or legacy
+<code>area_code</code>, resolved at entry via <code>.ensure_polity_key()</code>), <code>level</code>,
 <code>item_prod_code</code>, <code>level_polity_code</code>, <code>year</code>, <code>share</code>, <code>treatment</code>,
 optionally <code>value</code>. One row per unit and year.</p></dd>
 
 
 <dt id="arg-seams">seams<a class="anchor" aria-label="anchor" href="#arg-seams"></a></dt>
 <dd><p>A seam list, the <code>seams</code> element of
-<code><a href="resolve_admin_shares.html">resolve_admin_shares()</a></code>: <code>area_code</code>, <code>level</code>, <code>item_prod_code</code>,
-<code>seam_year</code>, <code>seam_kind</code>. Every seam must name a series
+<code><a href="resolve_admin_shares.html">resolve_admin_shares()</a></code>: <code>polity_code</code> (or legacy <code>area_code</code>), <code>level</code>,
+<code>item_prod_code</code>, <code>seam_year</code>, <code>seam_kind</code>. Every seam must name a series
 <code>shares_backcast</code> carries, or the gate aborts
 (<code>whep_seam_gate_seams_unmatched</code>): such a seam is gated by nothing
 and leaves no row in any tier, so it can be reported nowhere else.
@@ -106,9 +107,9 @@ come from different runs, or one of them was filtered. A zero-row
 
 <dt id="arg-cells">cells<a class="anchor" aria-label="anchor" href="#arg-cells"></a></dt>
 <dd><p>Optional crop-level engine output for tier C: <code>lon</code>,
-<code>lat</code>, <code>year</code>, <code>area_code</code>, <code>crop_name</code>, and either <code>harvested_ha</code>
-or <code>rainfed_ha</code> plus <code>irrigated_ha</code>. <code>polycell_id</code>, <code>cell_id</code>,
-<code>level_polity_code</code> and <code>regime</code> are used when present. <code>NULL</code>
+<code>lat</code>, <code>year</code>, <code>polity_code</code> (or legacy <code>area_code</code>), <code>crop_name</code>, and
+either <code>harvested_ha</code> or <code>rainfed_ha</code> plus <code>irrigated_ha</code>. <code>polycell_id</code>,
+<code>cell_id</code>, <code>level_polity_code</code> and <code>regime</code> are used when present. <code>NULL</code>
 (default) leaves tier C unevaluated.</p></dd>
 
 
@@ -151,7 +152,7 @@ every row of that container and <code>basis</code>.</p></li>
 keyed on the series alone, for every start-seam series the leg
 could not run (<code>status</code> beginning <code>"not_applicable"</code>). Zero rows
 when no series has a <code>"start"</code> seam.</p></li>
-<li><p><code>tier_c</code>: one row per gated <code>(area_code, seam_year)</code>, with the
+<li><p><code>tier_c</code>: one row per gated <code>(polity_code, seam_year)</code>, with the
 three pairs' scanned series counts and flag rates,
 <code>neighbour_rate</code>, <code>excess</code>, <code>n_regime_mismatch</code>, <code>pass</code> and
 <code>reason</code>. Zero rows when <code>cells</code> is <code>NULL</code>.</p></li>
@@ -337,7 +338,7 @@ that state, so a pass is not read as evidence that no regime flipped.</p>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="co"># Two units back-cast to 1898 from an anchor at 1900, with the seam</span></span></span>
 <span class="r-in"><span><span class="co"># list the resolver would have emitted for that series.</span></span></span>
 <span class="r-in"><span><span class="va">shares</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  area_code <span class="op">=</span> <span class="fl">900L</span>,</span></span>
+<span class="r-in"><span>  polity_code <span class="op">=</span> <span class="st">"ESP-1800-2025"</span>,</span></span>
 <span class="r-in"><span>  level <span class="op">=</span> <span class="fl">1L</span>,</span></span>
 <span class="r-in"><span>  item_prod_code <span class="op">=</span> <span class="fl">15L</span>,</span></span>
 <span class="r-in"><span>  level_polity_code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/rep.html" class="external-link">rep</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"A1"</span>, <span class="st">"A2"</span><span class="op">)</span>, each <span class="op">=</span> <span class="fl">3</span><span class="op">)</span>,</span></span>
@@ -349,7 +350,7 @@ that state, so a pass is not read as evidence that no regime flipped.</p>
 <span class="r-in"><span>  <span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">seams</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  area_code <span class="op">=</span> <span class="fl">900L</span>,</span></span>
+<span class="r-in"><span>  polity_code <span class="op">=</span> <span class="st">"ESP-1800-2025"</span>,</span></span>
 <span class="r-in"><span>  level <span class="op">=</span> <span class="fl">1L</span>,</span></span>
 <span class="r-in"><span>  item_prod_code <span class="op">=</span> <span class="fl">15L</span>,</span></span>
 <span class="r-in"><span>  seam_year <span class="op">=</span> <span class="fl">1900L</span>,</span></span>
@@ -367,9 +368,9 @@ that state, so a pass is not read as evidence that no regime flipped.</p>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BBBB;">•</span> Tier C <span style="color: #0000BB;">NA</span>: 0 container-seam gates, 0 passing, 0 with the regime axis</span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span>   unchecked.</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 13</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   polity_code level item_prod_code    t0 n_units n_observed share_sum</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>          <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>      <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> AREA-900        1             15  <span style="text-decoration: underline;">1</span>900       2          2         1</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   polity_code   level item_prod_code    t0 n_units n_observed share_sum</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>          <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>      <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> ESP-1800-2025     1             15  <span style="text-decoration: underline;">1</span>900       2          2         1</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 6 more variables: max_rel_diff &lt;dbl&gt;, basis &lt;chr&gt;, seam_start_year &lt;int&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   matches_seam_start &lt;lgl&gt;, pass &lt;lgl&gt;, reason &lt;chr&gt;</span></span>
 </code></pre></div>

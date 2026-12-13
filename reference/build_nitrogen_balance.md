@@ -110,8 +110,8 @@ build_nitrogen_balance(
     [`calculate_residue_destinies()`](https://eduaguilera.github.io/whep/reference/calculate_residue_destinies.md)'s
     required input (`item_prod_code`, `residue_dm_t`, plus whatever the
     chosen `residue_destiny_method` needs; the polity's
-    `region_krausmann` and `region_un_sub` are taken from `area_code`
-    when absent), for
+    `region_krausmann` and `region_un_sub` are resolved from
+    `polity_code` when absent), for
     `used_residue_n_t`/`bedding_residue_n_t`/`burnt_residue_n_t`.
     `residue_destiny_method` selects the method (default
     `"recovery_regional"`), `residue_destiny_recovery` its recovery-rate
@@ -141,7 +141,7 @@ build_nitrogen_balance(
   - `regime_areas`, `regime_ratio`, `regime_production`,
     `regime_shares`: the rainfed/irrigated split's inputs (see Details),
     each read or built when absent: the rainfed and irrigated hectares
-    per cell and production item (`lon`, `lat`, `area_code`,
+    per cell and production item (`lon`, `lat`, `polity_code`,
     `item_prod_code`, `year`, `rainfed_ha`, `irrigated_ha`; built with
     [`build_gridded_landuse()`](https://eduaguilera.github.io/whep/reference/build_gridded_landuse.md)),
     the
@@ -153,7 +153,7 @@ build_nitrogen_balance(
     table the yield bounds of
     [`split_regime_yield()`](https://eduaguilera.github.io/whep/reference/split_regime_yield.md)
     are pooled from. `regime_shares` replaces all three with pre-built
-    shares per grid key (`lon`, `lat`, `area_code`, `item_cbs_code`,
+    shares per grid key (`lon`, `lat`, `polity_code`, `item_cbs_code`,
     `year`, `irrigated_area_share`, `irrigated_yield_share`), which
     carry no production item: the residue terms then follow the
     production share.
@@ -248,7 +248,7 @@ build_nitrogen_balance(
 
 ## Value
 
-A tibble keyed by `year`/`area_code`/`item_cbs_code` (plus `lon`/`lat`
+A tibble keyed by `year`/`polity_code`/`item_cbs_code` (plus `lon`/`lat`
 at `resolution = "grid"`, and `water_regime`, `"rainfed"` or
 `"irrigated"`, at grid resolution unless `methods$regime = "none"`) with
 `area_ha` (each crop's harvested hectares in the cell, summed over cells
@@ -499,10 +499,10 @@ extra column.
 
 ``` r
 build_nitrogen_balance(example = TRUE)
-#> # A tibble: 1 × 46
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2020        10               10 AUS-1901-2025         Australia            
+#> # A tibble: 1 × 45
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2020 AUS-1901-2025 AUS-1901-2025         Australia            
 #> # ℹ 41 more variables: reporting_polity_has_geometry <lgl>,
 #> #   item_cbs_code <int>, area_ha <dbl>, n_input_full_t <dbl>,
 #> #   n_input_full_nosom_t <dbl>, n_input_std_t <dbl>, n_input_som_t <dbl>,

@@ -17,8 +17,8 @@ polycell_example_geometries()
 ## Value
 
 An `sf` table with `polity_code`, `polity_type`, `wiki_status`,
-`polygon_status`, `start_year`, `end_year`, `area_code` and a `geom`
-multipolygon in WGS84.
+`polygon_status`, `start_year`, `end_year` and a `geom` multipolygon in
+WGS84.
 
 ## Examples
 

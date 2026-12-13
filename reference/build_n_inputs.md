@@ -63,7 +63,7 @@ build_n_inputs(
 - resolution:
 
   `"grid"` (default, per cell/crop/year/fert_type) or `"polity"` (summed
-  to `area_code`/`item_cbs_code`/`year`/`fert_type`).
+  to `polity_code`/`item_cbs_code`/`year`/`fert_type`).
 
 - synthetic_method:
 
@@ -153,7 +153,7 @@ build_n_inputs(
 
   - `bnf_input`:
     [`calculate_bnf()`](https://eduaguilera.github.io/whep/reference/calculate_bnf.md)'s
-    required input tibble (`lon`, `lat`, `area_code`, `year`,
+    required input tibble (`lon`, `lat`, `polity_code`, `year`,
     `item_prod_code`, `crop_npp_n_t`, `product_n_t`, `weed_npp_n_t`,
     `land_use`, `legumes_seeded`, `seeded_cover_crop_share`, `area_ha`).
     The `"bnf"` term's `n_input_t` is the `bnf_t` column of
@@ -162,7 +162,7 @@ build_n_inputs(
 
   - `npp_n_input`:
     [`calculate_npp_carbon_nitrogen()`](https://eduaguilera.github.io/whep/reference/calculate_npp_carbon_nitrogen.md)'s
-    required input tibble (`lon`, `lat`, `area_code`, `year`,
+    required input tibble (`lon`, `lat`, `polity_code`, `year`,
     `item_prod_code`, `item_cbs_code`, `product_dm_t`, `residue_dm_t`,
     `root_dm_t`, optionally `residue_soil_dm_t`). The `"recycling"`
     term's `n_input_t` is `root_n_t` plus `residue_soil_n_t`, the
@@ -175,7 +175,7 @@ build_n_inputs(
     [`build_nitrogen_balance()`](https://eduaguilera.github.io/whep/reference/build_nitrogen_balance.md);
     the same arguments split the residue removal outputs there) and the
     polity's `region_krausmann` and `region_un_sub` taken from
-    `area_code` when the input does not carry them. An input that
+    `polity_code` when the input does not carry them. An input that
     already carries `residue_soil_dm_t` is recycled on the caller's
     destinies, while
     [`build_nitrogen_balance()`](https://eduaguilera.github.io/whep/reference/build_nitrogen_balance.md)
@@ -234,9 +234,9 @@ build_n_inputs(
     in `method_deposition_scope`.
 
   - `ag_land_support`: agricultural physical land support keyed by
-    `lon`, `lat`, `area_code`, `year`, `item_cbs_code`, with `land_use`
-    (`"cropland"` or `"grassland"`) and positive `area_ha`. Optional:
-    when absent it is derived natively by
+    `lon`, `lat`, `polity_code`, `year`, `item_cbs_code`, with
+    `land_use` (`"cropland"` or `"grassland"`) and positive `area_ha`.
+    Optional: when absent it is derived natively by
     [`build_ag_land_support()`](https://eduaguilera.github.io/whep/reference/build_ag_land_support.md)
     from `cell_polity`, `type_cropland`, the crop allocation and
     `harvested_area` (plus `states` or `grassland_ha` for the grassland
@@ -285,7 +285,7 @@ build_n_inputs(
 
   - `carbon_balance`:
     [`build_carbon_balance()`](https://eduaguilera.github.io/whep/reference/build_carbon_balance.md)'s
-    `"grid"`-resolution output (`lon`, `lat`, `area_code`, `land_use`,
+    `"grid"`-resolution output (`lon`, `lat`, `polity_code`, `land_use`,
     `year`, `area_ha`, `son_change_kgn_ha`); this driver requires it
     supplied directly, it is never computed here. The
     `"som_mineralization"` term keeps the cropland rows with
@@ -327,7 +327,8 @@ build_n_inputs(
 
   - `coello_rates`: crop-specific synthetic-N rate table shaped like
     [coello_synthetic_n](https://eduaguilera.github.io/whep/reference/coello_synthetic_n.md)
-    (`year`, `area_code`, `item_cbs_code`, `kg_n_ha`); defaults to
+    (`year`, `polity_code` or legacy `area_code`, `item_cbs_code`,
+    `kg_n_ha`); defaults to
     [`whep::coello_synthetic_n`](https://eduaguilera.github.io/whep/reference/coello_synthetic_n.md).
     Used only when `synthetic_method = "coello"`.
 
@@ -386,12 +387,12 @@ build_n_inputs(
 
 ## Value
 
-A tibble. At `resolution = "grid"`: `lon`, `lat`, `area_code`,
+A tibble. At `resolution = "grid"`: `lon`, `lat`, `polity_code`,
 `item_cbs_code`, `year`, `fert_type`, `n_input_t`, `method_recycling_n`,
 `method_synthetic`, `method_deposition`, `method_deposition_scope`,
 `method_human_population`, `method_human_kgn_cap`, `method_unsupported`,
 `method_manure`, `excreta_cpp_share`, `method_excreta_species`,
-`method_unattributed`. At `resolution = "polity"`: `area_code`,
+`method_unattributed`. At `resolution = "polity"`: `polity_code`,
 `item_cbs_code`, `year`, `fert_type`, `method_recycling_n`,
 `method_synthetic`, `method_deposition`, `method_deposition_scope`,
 `method_human_population`, `method_human_kgn_cap`, `method_unsupported`,
@@ -514,18 +515,18 @@ extra column.
 
 ``` r
 build_n_inputs(example = TRUE)
-#> # A tibble: 9 × 22
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2020         1                1 ARM-1991-2025         Armenia              
-#> 2  2020         1                1 ARM-1991-2025         Armenia              
-#> 3  2020         1                1 ARM-1991-2025         Armenia              
-#> 4  2020         1                1 ARM-1991-2025         Armenia              
-#> 5  2020         1                1 ARM-1991-2025         Armenia              
-#> 6  2020         1                1 ARM-1991-2025         Armenia              
-#> 7  2020         1                1 ARM-1991-2025         Armenia              
-#> 8  2020         1                1 ARM-1991-2025         Armenia              
-#> 9  2020         1                1 ARM-1991-2025         Armenia              
+#> # A tibble: 9 × 21
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 2  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 3  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 4  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 5  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 6  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 7  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 8  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
+#> 9  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
 #> # ℹ 17 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
 #> #   lat <dbl>, item_cbs_code <int>, fert_type <chr>, n_input_t <dbl>,
 #> #   method_recycling_n <chr>, method_synthetic <chr>, method_deposition <chr>,
