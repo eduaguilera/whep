@@ -114,11 +114,10 @@
 #'   year past the territorial span.
 #' - `mapping_source`: How the area-to-polity decision was reached.
 #'   `"upstream_map"` for the published `whep-polities` FAOSTAT area map, which
-#'   is the authority for the years FAOSTAT reports; `"prefix_outside_map"` for a
-#'   period of a mapped area lying outside every span the map declares, kept so
-#'   sources reported under their own historical borders still resolve; and
-#'   `"prefix_fallback"` where the map covers the area not at all and the
-#'   mapping is inferred from the polity-code prefix.
+#'   is the authority for all FAOSTAT reporting areas; and `"prefix_fallback"`
+#'   only for statistical buckets (`901-906`, `999`), unmapped placeholders, and
+#'   non-reporting territories (`area_code` is `NA`) absent from the upstream
+#'   map. Pre-1961 periods of mapped areas are never inferred by ISO3 prefix.
 #' - `map_year_start`, `map_year_end`: Inclusive reporting years the upstream map
 #'   assigns to this area-polity pair, `NA` unless `mapping_source` is
 #'   `"upstream_map"`.
@@ -150,11 +149,10 @@
 #' dplyr::count(polity_area_crosswalk, mapping_status, mapping_source)
 #' ```
 #'
-#' Curated rows are `mapping_source == "upstream_map"`; everything a prefix
-#' decided is `"prefix_outside_map"` or `"prefix_fallback"`. Prefix inference
-#' never overrides the map where the map speaks: a prefix-derived period whose
-#' years overlap any span the map declares for that area is dropped at build
-#' time, so the two branches cannot disagree about a reported year.
+#' Curated rows are `mapping_source == "upstream_map"`; synthetic buckets and
+#' non-reporting territories absent from the upstream map carry
+#' `"prefix_fallback"`. No reporting area covered by the upstream map carries a
+#' prefix-inferred row.
 #'
 #' @section The row space is reporting areas, not polities:
 #' This table is **not an index of [polities]**: the builder starts from the

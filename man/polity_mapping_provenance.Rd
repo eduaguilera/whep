@@ -24,9 +24,9 @@ it absent from \code{table}, to use the current/default mapping.}
 
 \item{backcast_anchor}{First year of reported (non-back-cast) FAOSTAT data;
 passed to the same resolution \code{\link[=add_polity_code]{add_polity_code()}} documents. Set to \code{-Inf}
-to resolve strictly by data year, which is what makes the manufactured
-pre-1961 periods live. The territory a pre-anchor row is resolved to
-follows \code{options(whep.backcast_polity = )}, as the builds' labels do.}
+to resolve strictly by data year against the upstream map spans. The
+territory a pre-anchor row is resolved to follows
+\code{options(whep.backcast_polity = )}, as the builds' labels do.}
 }
 \value{
 A tibble with one row per resolved \verb{(area_code, year)}, ordered by
@@ -41,8 +41,9 @@ prefix-matched rows for periods or areas the map does not declare, and its
 \itemize{
 \item \code{"upstream_map"}: a row of \code{faostat_area_polity_map.csv} in
 \code{eduaguilera/whep-polities}. Upstream's statement about the territory.
-\item \code{"prefix_outside_map"} and \code{"prefix_fallback"}: WHEP's own ISO3-prefix
-match, built in \code{data-raw/table_mappings.R}. No upstream authority.
+\item \code{"prefix_fallback"}: WHEP's own ISO3-prefix match for statistical buckets
+and non-reporting territories absent from the upstream map (\code{901-906},
+\code{999}, and \code{area_code = NA} rows). No real reporting country falls here.
 }
 
 Counting crosswalk rows overstates exposure, because most manufactured
@@ -56,7 +57,7 @@ on.
 \code{authority} collapses \code{mapping_source} to the question "who said so":
 \itemize{
 \item \code{"upstream"}: \code{"upstream_map"}.
-\item \code{"whep_prefix"}: \code{"prefix_outside_map"} or \code{"prefix_fallback"}.
+\item \code{"whep_prefix"}: \code{"prefix_fallback"}.
 \item \code{"unresolved"}: the area resolves to no polity, so nothing was said.
 }
 
@@ -65,16 +66,15 @@ these, so a new class of manufactured row cannot arrive already classified.
 }
 
 \examples{
-# Area 238 Ethiopia is the one reporting area whose published identity rests
-# on a manufactured row: its pre-1993 years resolve to `ETH-1952-1993`, a
-# period no upstream map row declares.
+# Reporting areas resolve through the upstream FAOSTAT map; only synthetic
+# regional/ROW buckets (e.g. 999) use `"whep_prefix"`.
 polity_mapping_provenance(
-  tibble::tibble(area_code = 238L, year = c(1900L, 2000L), value = 1)
+  tibble::tibble(area_code = c(238L, 999L), year = 2000L, value = 1)
 )
 
 # The headline is one summarise away.
 polity_mapping_provenance(
-  tibble::tibble(area_code = c(11L, 238L), year = 1990L)
+  tibble::tibble(area_code = c(11L, 999L), year = 1990L)
 ) |>
   dplyr::summarise(n_rows = sum(n_rows), .by = authority)
 }
