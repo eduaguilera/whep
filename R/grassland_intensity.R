@@ -909,17 +909,16 @@ build_grassland_intensity_classes <- function(
   tibble::as_tibble(layers)
 }
 
-.gic_require_geo_col <- function(data, name) {
-  if (
-    any(
-      c("polity_code", "reporting_polity_code", "area_code") %in% names(data)
-    )
-  ) {
-    return(invisible(data))
-  }
-  cli::cli_abort(
-    "{.arg {name}} is missing territorial key column {.field polity_code}.",
-    class = "whep_grassland_input"
+.gic_ensure_polity <- function(data, name, year_col = "year") {
+  tryCatch(
+    .ensure_polity_key(data, year_col = year_col),
+    whep_missing_polity_key = function(cnd) {
+      cli::cli_abort(
+        "{.arg {name}} is missing territorial key column {.field polity_code}.",
+        class = "whep_grassland_input",
+        parent = cnd
+      )
+    }
   )
 }
 
@@ -934,7 +933,6 @@ build_grassland_intensity_classes <- function(
     c("year", "item_prod_code", "unit", "value"),
     "data$stock_lu"
   )
-  .gic_require_geo_col(stock_lu, "data$stock_lu")
   check_labels_supplied(stock_lu, "unit", "LU")
   grazers <- stock_lu |>
     dplyr::filter(
@@ -943,7 +941,7 @@ build_grassland_intensity_classes <- function(
       .data$year >= min(base_years)
     ) |>
     dplyr::mutate(year = as.integer(.data$year)) |>
-    .ensure_polity_key(year_col = "year") |>
+    .gic_ensure_polity("data$stock_lu", year_col = "year") |>
     dplyr::transmute(
       year = .data$year,
       polity_code = as.character(.data$polity_code),
@@ -974,8 +972,6 @@ build_grassland_intensity_classes <- function(
     c("lon", "lat", "polity_frac"),
     "data$cell_polity"
   )
-  .gic_require_geo_col(cell_polity, "data$cell_polity")
-  check_inputs_supplied(cell_polity, c(polity_share = "polity_frac"))
   cp <- tibble::as_tibble(cell_polity)
   if (
     !.has_populated_polity_key(cp, "polity_code") &&
@@ -983,10 +979,11 @@ build_grassland_intensity_classes <- function(
   ) {
     cp <- cp |>
       dplyr::mutate(year = .gic_present_year()) |>
-      .ensure_polity_key(year_col = "year")
+      .gic_ensure_polity("data$cell_polity", year_col = "year")
   } else {
-    cp <- .ensure_polity_key(cp, year_col = NULL)
+    cp <- .gic_ensure_polity(cp, "data$cell_polity", year_col = NULL)
   }
+  check_inputs_supplied(cp, c(polity_share = "polity_frac"))
   cp |>
     dplyr::select("lon", "lat", "polity_code", "polity_frac") |>
     .nbx_add_cell_key("cell-polity crosswalk") |>

@@ -188,13 +188,13 @@ build_food_supply <- function(
   if (is.null(data$fbs_supply)) {
     return(.read_fbs_supply(data))
   }
-  norm <- .food_norm_polity(
+  .check_columns(
     data$fbs_supply,
     c("year", "protein_g_cap_day", "energy_kcal_cap_day", "population"),
     "data$fbs_supply"
   )
-  dplyr::select(norm$df, dplyr::all_of(.food_supply_cols())) |>
-    .food_attach_legacy_area(norm$area_map)
+  .ensure_polity_key(data$fbs_supply) |>
+    dplyr::select(dplyr::all_of(.food_supply_cols()))
 }
 
 .food_supply_cols <- function() {
@@ -379,11 +379,12 @@ build_food_supply <- function(
     c("year", "item_cbs_code", "food_t"),
     "data$cbs_food"
   )
-  pop_norm <- .food_norm_polity(
+  .check_columns(
     data[["population"]],
     c("year", "population"),
     "data$population"
   )
+  pop <- .ensure_polity_key(data[["population"]])
   coefs <- data$biomass_coefs %||% whep::biomass_coefs
   items <- data$items_full %||% whep::items_full
   cbs_norm$df |>
@@ -391,7 +392,7 @@ build_food_supply <- function(
       .food_nutrition_lookup(items, coefs, protein_basis, basket)
     ) |>
     .food_aggregate() |>
-    .food_per_capita(pop_norm$df) |>
+    .food_per_capita(pop) |>
     .food_attach_legacy_area(cbs_norm$area_map)
 }
 

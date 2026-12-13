@@ -101,14 +101,20 @@ test_that("split_manure_management guards bad input", {
 test_that("region_specific reaches the North America and Latin America mixes", {
   # Regression for #466: .mms_shares() filtered regional_mms_distribution to
   # region == "Global" unconditionally, so the region-specific rows were
-  # unreachable and every territory got the Global split. area_code 231 is the
-  # USA (GLEAM "North America"), 21 Brazil (GLEAM "Central & South America",
-  # IPCC "Latin America"). The values are the GLEAM 2.0 ingest (whep#958):
-  # the mean of Tab. 4.2 (dairy) and Tab. 4.3 (beef) for each region, with
-  # drylot folded into solid storage.
+  # unreachable and every territory got the Global split. USA-1959-2025 is the
+  # USA (GLEAM "North America"), BRA-1909-2025 Brazil (GLEAM "Central & South
+  # America", IPCC "Latin America"). The values are the GLEAM 2.0 ingest
+  # (whep#958): the mean of Tab. 4.2 (dairy) and Tab. 4.3 (beef) for each
+  # region, with drylot folded into solid storage.
   opt <- list(mms_source = "region_specific")
-  usa <- whep::split_manure_management(.cattle_in("231"), options = opt)
-  bra <- whep::split_manure_management(.cattle_in("21"), options = opt)
+  usa <- whep::split_manure_management(
+    .cattle_in("USA-1959-2025"),
+    options = opt
+  )
+  bra <- whep::split_manure_management(
+    .cattle_in("BRA-1909-2025"),
+    options = opt
+  )
 
   expect_equal(
     .mms_fracs(usa),
@@ -145,9 +151,9 @@ test_that("mms_shares selects the table half, and rejects anything else", {
   # kept the placeholder selectable. The default must be the sourced half, the
   # placeholder must still reproduce the exact pre-whep#958 split, and an
   # unknown name must abort rather than silently pick one.
-  gleam <- whep::split_manure_management(.cattle_in("231"))
+  gleam <- whep::split_manure_management(.cattle_in("USA-1959-2025"))
   old <- whep::split_manure_management(
-    .cattle_in("231"),
+    .cattle_in("USA-1959-2025"),
     options = list(mms_shares = "placeholder")
   )
   expect_equal(
@@ -175,7 +181,7 @@ test_that("mms_shares selects the table half, and rejects anything else", {
   expect_equal(sum(old$n_stream), 100)
   expect_error(
     whep::split_manure_management(
-      .cattle_in("231"),
+      .cattle_in("USA-1959-2025"),
       options = list(mms_shares = "gleam_3_0")
     ),
     "mms_shares"
@@ -185,7 +191,7 @@ test_that("mms_shares selects the table half, and rejects anything else", {
 test_that("region_specific leaves the default split untouched", {
   # The default is the status quo: every territory keeps the Global rows even
   # where a region-specific row exists.
-  usa <- whep::split_manure_management(.cattle_in("231"))
+  usa <- whep::split_manure_management(.cattle_in("USA-1959-2025"))
   expect_equal(
     .mms_fracs(usa),
     c(
@@ -201,13 +207,13 @@ test_that("region_specific leaves the default split untouched", {
 
 test_that("region_specific falls back to Global and conserves mass", {
   opt <- list(mms_source = "region_specific")
-  # 231 = USA and 114 = Kenya (IPCC "Africa") both resolve to a region the
-  # GLEAM 2.0 ingest has rows for. "ES" is neither an area code nor an ISO3:
+  # USA-1959-2025 and KEN-1963-2025 (IPCC "Africa") both resolve to a region the
+  # GLEAM 2.0 ingest has rows for. "ES" is neither a polity_code nor an ISO3:
   # it must resolve to no region instead of aborting, and fall back to the
   # Global rows, which is the branch under test.
   excretion <- dplyr::bind_rows(
-    .cattle_in("114"),
-    dplyr::mutate(.cattle_in("231"), livestock_category = "Sheep"),
+    .cattle_in("KEN-1963-2025"),
+    dplyr::mutate(.cattle_in("USA-1959-2025"), livestock_category = "Sheep"),
     dplyr::mutate(.cattle_in("ES"), livestock_category = "Cattle_milk")
   )
   res <- whep::split_manure_management(excretion, options = opt)
@@ -239,10 +245,10 @@ test_that("region_specific falls back to Global and conserves mass", {
 test_that("region_specific adds and drops no rows", {
   opt <- list(mms_source = "region_specific")
   excretion <- dplyr::bind_rows(
-    .cattle_in("231"),
-    .cattle_in("21"),
-    .cattle_in("114"),
-    dplyr::mutate(.cattle_in("231"), livestock_category = "Pigs")
+    .cattle_in("USA-1959-2025"),
+    .cattle_in("BRA-1909-2025"),
+    .cattle_in("KEN-1963-2025"),
+    dplyr::mutate(.cattle_in("USA-1959-2025"), livestock_category = "Pigs")
   )
   a <- whep::split_manure_management(excretion)
   b <- whep::split_manure_management(excretion, options = opt)
@@ -265,7 +271,10 @@ test_that("the loss stage handles the lagoon MMS under either half", {
   # Global swine split too, so both paths now reach it.
   # apply_management_losses() aborts on a missing EF3, loss fraction or
   # post-storage C:N, so reaching it at all is the assertion.
-  swine <- dplyr::mutate(.cattle_in("231"), livestock_category = "Pigs")
+  swine <- dplyr::mutate(
+    .cattle_in("USA-1959-2025"),
+    livestock_category = "Pigs"
+  )
   split <- whep::split_manure_management(
     swine,
     options = list(mms_source = "region_specific")
@@ -299,14 +308,16 @@ test_that("the loss stage handles the lagoon MMS under either half", {
   )
 })
 
-test_that(".mms_region_of resolves an area-code territory to an IPCC region", {
-  # Before #678, the shared GLEAM-region resolver given `area_code` alone
-  # resolved only the areas its dissolved-federation override table lists, 8 of
-  # 266, so this helper had to attach the ISO3 itself. Since #678 it derives
-  # the ISO3 from `area_code`, and the expected regions below are unchanged --
-  # MEASURED as bit-identical over every reporting area plus an ISO3 literal.
+test_that(".mms_region_of resolves polity_code territories to IPCC regions", {
   expect_equal(
-    whep:::.mms_region_of(c("231", "21", "79", "114", "ES", NA)),
+    whep:::.mms_region_of(c(
+      "USA-1959-2025",
+      "BRA-1909-2025",
+      "DEU-1990-2025",
+      "KEN-1963-2025",
+      "ES",
+      NA
+    )),
     c(
       "North America",
       "Latin America",
@@ -316,7 +327,7 @@ test_that(".mms_region_of resolves an area-code territory to an IPCC region", {
       NA
     )
   )
-  # An ISO3 literal is the deprecated-but-accepted territory form.
+  # An ISO3 literal is also resolved via polity_regions.
   expect_equal(whep:::.mms_region_of("ESP"), "Western Europe")
 })
 
@@ -527,16 +538,16 @@ test_that(".resolve_mms_shares keeps every input row, matched or not", {
 })
 
 test_that("both engines see the same MMS mix for one territory", {
-  # Cross-engine agreement, the point of the dedup: Brazil (area_code 21,
+  # Cross-engine agreement, the point of the dedup: Brazil (BRA-1909-2025,
   # IPCC "Latin America") must get the same MMS fractions through the methane
   # engine's region column as through split_manure_management().
   split <- whep::split_manure_management(
-    .cattle_in("21"),
+    .cattle_in("BRA-1909-2025"),
     options = list(mms_source = "region_specific")
   )
   engine <- tibble::tibble(
     species_gen = "Cattle",
-    region = whep:::.mms_region_of("21")
+    region = whep:::.mms_region_of("BRA-1909-2025")
   ) |>
     whep:::.resolve_mms_shares("region")
 
@@ -655,7 +666,7 @@ test_that("apply_management_losses reads the 2019 EF3 unless told not to", {
   # the as-shipped table held 0.005 -- and records which in
   # `method_direct_n2o`. The grazing stream carries no management N2O either
   # way, and the N balance still closes.
-  split <- whep::split_manure_management(.cattle_in("203"))
+  split <- whep::split_manure_management(.cattle_in("ESP-1800-2025"))
   new <- whep::apply_management_losses(split)
   old <- whep::apply_management_losses(
     split,
@@ -721,8 +732,7 @@ test_that("zero-row split and losses preserve exact character/numeric column typ
 
 # Policy 11: pure polity_code operation and parity (#1674) -------------------
 
-test_that(".mms_region_of resolves native polity_code strings with legacy parity", {
-  legacy_codes <- c("231", "21", "79", "114", "228")
+test_that(".mms_region_of resolves native polity_code strings and dissolved polities", {
   polity_codes <- c(
     "USA-1959-2025",
     "BRA-1909-2025",
@@ -732,40 +742,50 @@ test_that(".mms_region_of resolves native polity_code strings with legacy parity
   )
   expect_identical(
     whep:::.mms_region_of(polity_codes),
-    whep:::.mms_region_of(legacy_codes)
+    c(
+      "North America",
+      "Latin America",
+      "Western Europe",
+      "Africa",
+      "Eastern Europe"
+    )
   )
   expect_identical(
-    whep:::.mms_region_of(c("USA-1959-2025", "21", "ESP", "ES", NA)),
-    c("North America", "Latin America", "Western Europe", NA, NA)
+    whep:::.mms_region_of(c("USA-1959-2025", "ESP", "ES", NA)),
+    c("North America", "Western Europe", NA, NA)
   )
 })
 
-test_that("split_manure_management and losses run on pure polity_code with parity", {
+test_that("split_manure_management and losses run on pure polity_code", {
   opt <- list(mms_source = "region_specific")
-  ex_leg <- dplyr::bind_rows(.cattle_in("231"), .cattle_in("21"))
   ex_pol_terr <- dplyr::bind_rows(
     .cattle_in("USA-1959-2025"),
     .cattle_in("BRA-1909-2025")
   )
   ex_pol_col <- ex_pol_terr |>
     dplyr::rename(polity_code = "territory")
+  ex_rep_col <- ex_pol_terr |>
+    dplyr::rename(reporting_polity_code = "territory")
 
-  sp_leg <- whep::split_manure_management(ex_leg, options = opt)
   sp_terr <- whep::split_manure_management(ex_pol_terr, options = opt)
   sp_col <- whep::split_manure_management(ex_pol_col, options = opt)
+  sp_rep <- whep::split_manure_management(ex_rep_col, options = opt)
 
   expect_false("area_code" %in% names(sp_terr))
   expect_identical(sp_col, sp_terr)
-  expect_identical(
-    dplyr::select(sp_terr, -"territory"),
-    dplyr::select(sp_leg, -"territory")
-  )
+  expect_identical(sp_rep, sp_terr)
 
-  lo_leg <- whep::apply_management_losses(sp_leg)
   lo_pol <- whep::apply_management_losses(sp_terr)
   expect_false("area_code" %in% names(lo_pol))
-  expect_identical(
-    dplyr::select(lo_pol, -"territory"),
-    dplyr::select(lo_leg, -"territory")
+  expect_equal(
+    sum(
+      lo_pol$applied_n +
+        lo_pol$n_volatilized +
+        lo_pol$n_leached +
+        lo_pol$n2o_direct_n +
+        lo_pol$n2_n
+    ),
+    sum(ex_pol_terr$n_excretion),
+    tolerance = 1e-8
   )
 })

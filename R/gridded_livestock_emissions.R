@@ -49,7 +49,7 @@
 #' @param gridded_livestock A tibble of gridded head counts (required unless
 #'   `example = TRUE`), for example from
 #'   [build_gridded_livestock()], with columns `lon`, `lat`, `year`,
-#'   `polity_code` (or legacy `area_code`), `heads`, and either `species` (an
+#'   `polity_code`, `heads`, and either `species` (an
 #'   IPCC species label such as `"Cattle, dairy"`) or `species_group` (a
 #'   spatializer group label). Groups that name more than one IPCC species
 #'   (`"sheep_goats"`, `"equines"`, `"poultry"`, `"other"`) are split as
@@ -111,7 +111,7 @@
 #' @param data Optional named list of pre-loaded inputs: `cell_climate` (a
 #'   [build_cell_climate_zone()] output), `feed_intake` (a feed-intake table)
 #'   and `species_heads` (national head counts by live-animal item, with
-#'   `year`, `polity_code` or legacy `area_code`, `item_cbs_code` and `value`
+#'   `year`, `polity_code`, `item_cbs_code` and `value`
 #'   or `heads`, optionally `unit`; rows with a `unit` other than `"heads"`
 #'   are ignored, except `"t_head"` rows, which give the milk yield, see
 #'   section "Milk yield"). `cell_climate` falls back to [build_cell_climate_zone()],
@@ -133,8 +133,8 @@
 #' that neither supplies aborts: the yield is never filled with zero, which
 #' would book every dairy cow as giving no milk.
 #'
-#' @return A tibble with one row per `year`, `polity_code` (or `area_code` for
-#'   legacy callers), `lon`, `lat` and `species`:
+#' @return A tibble with one row per `year`, `polity_code`, `lon`, `lat` and
+#'   `species`:
 #' - `heads`: Head count in the cell.
 #' - `enteric_ch4_kt`, `manure_ch4_kt`, `manure_n2o_kt`: Gridded emissions
 #'   (kilotonnes), the primary output.
@@ -184,10 +184,6 @@ build_gridded_livestock_emissions <- function(
   # Validated here so an unknown option aborts before the climate join, not
   # minutes later inside the manure engine.
   .manure_options(options)
-  has_legacy_area <- is.data.frame(gridded_livestock) &&
-    rlang::has_name(gridded_livestock, "area_code")
-  had_polity <- is.data.frame(gridded_livestock) &&
-    rlang::has_name(gridded_livestock, "polity_code")
   gridded_livestock <- .check_gridded_livestock(gridded_livestock)
   species_heads <- data$species_heads
   if (is.null(species_heads) && .needs_national_heads(gridded_livestock)) {
@@ -218,9 +214,6 @@ build_gridded_livestock_emissions <- function(
 
   out <- .attach_national_grain(gridded, national) |>
     .bind_unsplit_rows(dplyr::filter(herd, is.na(species)))
-  if (has_legacy_area && !had_polity) {
-    out <- dplyr::select(out, -"polity_code")
-  }
   .add_reporting_polity_columns(out)
 }
 
@@ -530,9 +523,9 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
   if (length(missing) > 0L || is.null(.species_heads_value_col(heads))) {
     cli::cli_abort(c(
       "{.code data$species_heads} cannot split an aggregate species group.",
-      i = "It needs {.field year}, {.field polity_code} (or legacy
-           {.field area_code}), {.field item_cbs_code} and a {.field value} or
-           {.field heads} column, as {.fun get_primary_production} returns."
+      i = "It needs {.field year}, {.field polity_code}, {.field item_cbs_code}
+           and a {.field value} or {.field heads} column, as
+           {.fun get_primary_production} returns."
     ))
   }
   .ensure_polity_key(heads)
@@ -814,7 +807,6 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
     "species",
     intersect(
       c(
-        "area_code",
         "species_group",
         "method_species",
         "item_cbs_code",

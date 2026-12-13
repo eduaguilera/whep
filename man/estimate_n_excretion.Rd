@@ -8,17 +8,16 @@ estimate_n_excretion(intake, options = list())
 }
 \arguments{
 \item{intake}{A tibble of realised feed intake with at least \code{year},
-\code{territory}, \code{sub_territory}, \code{livestock_category}, \code{item_cbs_code},
-\code{feed_quality} and \code{intake_dm_t} (the default \code{format = "redistribute"}
-output of \code{\link[=get_feed_intake]{get_feed_intake()}} or \code{\link[=redistribute_feed]{redistribute_feed()}}). The reshaped CBS
-view (\code{get_feed_intake(format = "cbs")}) does not fit: it is keyed by
-\code{area_code} and \code{live_anim_code} and carries no \code{intake_dm_t}, and it is
+\code{territory} (or \code{polity_code} / \code{reporting_polity_code}), \code{sub_territory},
+\code{livestock_category}, \code{item_cbs_code}, \code{feed_quality} and \code{intake_dm_t}
+(the default \code{format = "redistribute"} output of \code{\link[=get_feed_intake]{get_feed_intake()}} or
+\code{\link[=redistribute_feed]{redistribute_feed()}}). The reshaped CBS view
+(\code{get_feed_intake(format = "cbs")}) does not fit: it carries
+\code{live_anim_code} and \code{intake_dry_matter} instead of \code{intake_dm_t}, and is
 refused with a pointer to \code{\link[=get_feed_intake]{get_feed_intake()}} / \code{\link[=redistribute_feed]{redistribute_feed()}}.
-\code{territory} is a stringified \code{area_code} (\code{as.character(area_code)}, what
-\code{\link[=redistribute_feed]{redistribute_feed()}} emits and what the whole manure chain carries
-through to the nitrogen inputs); an \code{iso3c} literal is still resolved
-there but is deprecated, since it can only answer with an aggregation
-bucket and so loses the territory for 62 of the 257 codes it knows.}
+\code{territory} carries the row's \code{polity_code} (e.g. \code{"ESP-1800-2025"}),
+populated automatically when \code{intake} supplies \code{polity_code} or
+\code{reporting_polity_code} without a \code{territory} column.}
 
 \item{options}{A named list of method options:
 \itemize{
@@ -121,10 +120,12 @@ straw 49 and crop tops 52, the same as the ruminant straws.
 }
 \examples{
 intake <- tibble::tribble(
-  ~year, ~territory, ~sub_territory, ~livestock_category,
-  ~item_cbs_code, ~feed_quality, ~intake_dm_t,
-  2020L, "203", NA, "Cattle_milk", 2513L, "high_quality", 100,
-  2020L, "203", NA, "Cattle_milk", NA, "grass", 500
+  ~year, ~territory,      ~sub_territory, ~livestock_category,
+  ~item_cbs_code, ~feed_quality,  ~intake_dm_t,
+  2020L, "ESP-1800-2025", NA,             "Cattle_milk",
+  2513L,          "high_quality", 100,
+  2020L, "ESP-1800-2025", NA,             "Cattle_milk",
+  NA,             "grass",        500
 )
 estimate_n_excretion(intake)
 }

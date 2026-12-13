@@ -63,9 +63,8 @@
 #'   `live_anim_code` and `intake_dry_matter` instead of `intake_dm_t`, and is
 #'   refused with a pointer to [get_feed_intake()] / [redistribute_feed()].
 #'   `territory` carries the row's `polity_code` (e.g. `"ESP-1800-2025"`),
-#'   populated automatically at Boundary 1 when `intake` supplies `polity_code`,
-#'   `reporting_polity_code`, or legacy `(area_code, year)` without a
-#'   `territory` column.
+#'   populated automatically when `intake` supplies `polity_code` or
+#'   `reporting_polity_code` without a `territory` column.
 #' @param options A named list of method options:
 #'   * `method`: `"intake_minus_retention"` (default,
 #'     `n_intake * (1 - n_retention_frac)`) or `"intake_minus_product_n"`
@@ -215,17 +214,13 @@ estimate_n_excretion <- function(intake, options = list()) {
   )
 }
 
-# Boundary-1 territorial key normaliser for excretion tables (#1674).
-# Preserves an existing `territory` column untouched; otherwise promotes
-# `polity_code` / `reporting_polity_code` or resolves legacy `(area_code, year)`
-# once via `.ensure_polity_key()` so `area_code` never enters internal joins.
+# Promote `polity_code` or `reporting_polity_code` to `territory` when absent.
 .ensure_excretion_territory <- function(df) {
   if (!is.data.frame(df) || rlang::has_name(df, "territory")) {
     return(df)
   }
   has_key <- .has_populated_polity_key(df, "polity_code") ||
-    .has_populated_polity_key(df, "reporting_polity_code") ||
-    (rlang::has_name(df, "area_code") && rlang::has_name(df, "year"))
+    .has_populated_polity_key(df, "reporting_polity_code")
   if (!has_key) {
     return(df)
   }

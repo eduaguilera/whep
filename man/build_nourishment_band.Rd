@@ -13,14 +13,14 @@ build_nourishment_band(
 }
 \arguments{
 \item{data}{Named list of injected inputs. \code{requirement} (\code{year},
-\code{area_code}, \code{requirement_g_cap_day}, optionally \code{population}),
-\code{requirement_safe} (the same from \code{\link[=build_protein_requirement]{build_protein_requirement()}} with
-\code{requirement = "safe"}), \code{dispersion} (\code{year}, \code{area_code}, \code{sigma}) and
-\code{loss_wedge} (\code{year}, \code{area_code}, \code{omega}) are required; optional \code{supply}
-(\code{year}, \code{area_code}, \code{protein_g_cap_day}, optionally \code{population}) adds
-the prevalence and headcount columns, and optional \code{quality} (\code{year},
-\code{area_code}, \code{quality}) from \code{\link[=build_protein_quality]{build_protein_quality()}} divides both
-bounds.}
+\code{polity_code} or legacy \code{area_code}, \code{requirement_g_cap_day}, optionally
+\code{population}), \code{requirement_safe} (the same from
+\code{\link[=build_protein_requirement]{build_protein_requirement()}} with \code{requirement = "safe"}), \code{dispersion}
+(\code{year}, \code{polity_code}, \code{sigma}) and \code{loss_wedge} (\code{year}, \code{polity_code},
+\code{omega}) are required; optional \code{supply} (\code{year}, \code{polity_code},
+\code{protein_g_cap_day}, optionally \code{population}) adds the prevalence and
+headcount columns, and optional \code{quality} (\code{year}, \code{polity_code},
+\code{quality}) from \code{\link[=build_protein_quality]{build_protein_quality()}} divides both bounds.}
 
 \item{shortfall}{Tolerated prevalence of inadequacy, in \verb{(0, 1)}. Defaults to
 \code{0.025}.}
@@ -35,9 +35,10 @@ this captures only about a fifth of observed between-individual variance,
 so it is exposed for sensitivity rather than fixed.}
 }
 \value{
-A tibble keyed by \code{year}, \code{area_code} with \code{floor_g_cap_day},
-\code{ceiling_g_cap_day}, \code{requirement_g_cap_day}, \code{safe_g_cap_day},
-\code{sigma_intake}, \code{sigma_deficit}, \code{omega}, \code{quality}, \code{method_quality},
+A tibble keyed by \code{year}, \code{polity_code} (or \code{area_code} for legacy
+callers) with \code{floor_g_cap_day}, \code{ceiling_g_cap_day},
+\code{requirement_g_cap_day}, \code{safe_g_cap_day}, \code{sigma_intake},
+\code{sigma_deficit}, \code{omega}, \code{quality}, \code{method_quality},
 \code{method_shortfall} and \code{method_ceiling}; plus
 \code{prevalence_protein_deficit}, \code{prevalence_protein_excess}, \code{people_under}
 and \code{people_over} when \code{data$supply} is given; plus the polity columns
@@ -157,20 +158,20 @@ column.
 build_nourishment_band(
   data = list(
     requirement = tibble::tribble(
-      ~year, ~area_code, ~requirement_g_cap_day,
-      2010L, 10L,        32
+      ~year, ~polity_code,    ~requirement_g_cap_day,
+      2010L, "AUS-1901-2025", 32
     ),
     requirement_safe = tibble::tribble(
-      ~year, ~area_code, ~requirement_g_cap_day,
-      2010L, 10L,        40
+      ~year, ~polity_code,    ~requirement_g_cap_day,
+      2010L, "AUS-1901-2025", 40
     ),
     dispersion = tibble::tribble(
-      ~year, ~area_code, ~sigma,
-      2010L, 10L,        0.26
+      ~year, ~polity_code,    ~sigma,
+      2010L, "AUS-1901-2025", 0.26
     ),
     loss_wedge = tibble::tribble(
-      ~year, ~area_code, ~omega,
-      2010L, 10L,        0.025
+      ~year, ~polity_code,    ~omega,
+      2010L, "AUS-1901-2025", 0.025
     )
   )
 )

@@ -14,7 +14,7 @@ prepare_livestock_emissions(
 \arguments{
 \item{data}{A tibble from \code{build_primary_production()} with
 columns \code{item_cbs_code}, \code{unit}, \code{value}, and optionally
-\code{year}, \code{area_code}, \code{live_anim_code}.}
+\code{year}, \code{polity_code}, \code{live_anim_code}.}
 
 \item{expand_cohorts}{Logical. If \code{TRUE}, distributes herds
 across GLEAM cohorts and production systems via
@@ -37,7 +37,7 @@ sensitivity analysis.
 }
 \value{
 A tibble with columns \code{species}, \code{heads}, \code{iso3}
-(if \code{area_code} present), and optionally
+(if \code{polity_code} present), and optionally
 \code{milk_yield_kg_day}, \code{method_milk_yield}, \code{weight_gain_kg_day}, cohort
 columns, plus all extra columns from the input. Milk is read for every
 milked species FAOSTAT reports (cattle, buffalo, sheep, goats, camels),
@@ -47,7 +47,7 @@ not only for an animal's designated product, and with \code{expand_cohorts = TRU
 \description{
 Bridge between \code{build_primary_production()} output and the
 livestock emission functions. Maps species codes to names,
-converts area codes to ISO3, extracts milk and meat yields,
+derives ISO3 codes from \code{polity_code}, extracts milk and meat yields,
 and optionally expands herds into GLEAM cohorts.
 
 Any extra columns present in the input (e.g., \code{weight},
@@ -59,7 +59,7 @@ tibble::tibble(
   item_cbs_code = 961,
   unit = "heads",
   value = 5000,
-  area_code = 79L
+  polity_code = "DEU-1990-2025"
 ) |>
   prepare_livestock_emissions()
 }

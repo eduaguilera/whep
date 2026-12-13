@@ -140,20 +140,20 @@
 #' build_nourishment_band(
 #'   data = list(
 #'     requirement = tibble::tribble(
-#'       ~year, ~area_code, ~requirement_g_cap_day,
-#'       2010L, 10L,        32
+#'       ~year, ~polity_code,    ~requirement_g_cap_day,
+#'       2010L, "AUS-1901-2025", 32
 #'     ),
 #'     requirement_safe = tibble::tribble(
-#'       ~year, ~area_code, ~requirement_g_cap_day,
-#'       2010L, 10L,        40
+#'       ~year, ~polity_code,    ~requirement_g_cap_day,
+#'       2010L, "AUS-1901-2025", 40
 #'     ),
 #'     dispersion = tibble::tribble(
-#'       ~year, ~area_code, ~sigma,
-#'       2010L, 10L,        0.26
+#'       ~year, ~polity_code,    ~sigma,
+#'       2010L, "AUS-1901-2025", 0.26
 #'     ),
 #'     loss_wedge = tibble::tribble(
-#'       ~year, ~area_code, ~omega,
-#'       2010L, 10L,        0.025
+#'       ~year, ~polity_code,    ~omega,
+#'       2010L, "AUS-1901-2025", 0.025
 #'     )
 #'   )
 #' )
@@ -354,18 +354,13 @@ build_nourishment_band <- function(
 # would think to look for. Found doing exactly that with FAOSTAT element 674,
 # which is published per item.
 .nb_check_unique <- function(table, arg) {
-  key_col <- if (rlang::has_name(table, "polity_code")) {
-    "polity_code"
-  } else {
-    "area_code"
-  }
-  keys <- dplyr::select(table, "year", dplyr::all_of(key_col))
+  keys <- dplyr::select(table, "year", "polity_code")
   extra <- nrow(keys) - nrow(dplyr::distinct(keys))
   if (extra == 0L) {
     return(invisible())
   }
   cli::cli_abort(c(
-    "{.field {arg}} must be one row per {.field year} and {.field {key_col}}.",
+    "{.field {arg}} must be one row per {.field year} and {.field polity_code}.",
     "x" = "Found {extra} duplicate key{?s} in {nrow(keys)} row{?s}.",
     "i" = "An item or element dimension left in the table multiplies every
            per-capita figure it joins to."
