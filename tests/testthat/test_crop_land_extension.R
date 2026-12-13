@@ -1931,3 +1931,198 @@ test_that("crop land extensions support polity_code natively without area_code",
     1050
   )
 })
+
+test_that("crop land and hayr extensions match exactly between polity_code and Boundary-1 area_code", {
+  gc_pol <- tibble::tribble(
+    ~lon, ~lat, ~year, ~polity_code,    ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+    0.25, 50.25, 2015L, "ESP-1800-2025", 15L,             600,         100,
+    0.25, 50.25, 2015L, "ESP-1800-2025", 27L,             200,         50,
+    0.75, 50.25, 2015L, "SDN-2011-2025", 15L,             400,         0,
+    0.75, 50.75, 2015L, "SSD-2011-2025", 15L,             300,         0
+  )
+  gc_area <- tibble::tribble(
+    ~lon, ~lat, ~year, ~area_code, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+    0.25, 50.25, 2015L, 203L,       15L,             600,         100,
+    0.25, 50.25, 2015L, 203L,       27L,             200,         50,
+    0.75, 50.25, 2015L, 276L,       15L,             400,         0,
+    0.75, 50.75, 2015L, 277L,       15L,             300,         0
+  )
+  cropland <- tibble::tribble(
+    ~lon, ~lat, ~year, ~cropland_ha,
+    0.25, 50.25, 2015L, 1000,
+    0.75, 50.25, 2015L, 500,
+    0.75, 50.75, 2015L, 400
+  )
+  mc <- tibble::tribble(
+    ~lon, ~lat, ~mc_rainfed, ~mc_irrigated,
+    0.25, 50.25, 1.5,         2.0,
+    0.75, 50.25, 1.2,         1.0,
+    0.75, 50.75, 1.0,         1.0
+  )
+  items <- tibble::tribble(
+    ~item_prod_code, ~item_cbs_code,
+    15L, 2511L,
+    27L, 2805L
+  )
+
+  for (m in c("cropland_apportion", "intensity_divide")) {
+    out_pol <- whep::build_crop_land_extension(
+      gc_pol,
+      cropland,
+      items_prod_full = items,
+      method = m,
+      multicropping = mc
+    )
+    out_area <- whep::build_crop_land_extension(
+      gc_area,
+      cropland,
+      items_prod_full = items,
+      method = m,
+      multicropping = mc
+    )
+    expect_equal(out_pol, out_area)
+    expect_false("area_code" %in% names(out_pol))
+    expect_setequal(
+      unique(out_pol$polity_code),
+      c("ESP-1800-2025", "SDN-2011-2025", "SSD-2011-2025")
+    )
+  }
+
+  harv_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~harvested_ha,
+    2015L, "ESP-1800-2025", 2511L,          1000,
+    2015L, "SDN-2011-2025", 2807L,          500,
+    2015L, "SSD-2011-2025", 2807L,          300
+  )
+  harv_area <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
+    2015L, 203L,       2511L,          1000,
+    2015L, 276L,       2807L,          500,
+    2015L, 277L,       2807L,          300
+  )
+  fal_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~fallow_ha,
+    2015L, "ESP-1800-2025", 2511L,          50,
+    2015L, "SDN-2011-2025", 2807L,          20,
+    2015L, "SSD-2011-2025", 2807L,          15
+  )
+  fal_area <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~fallow_ha,
+    2015L, 203L,       2511L,          50,
+    2015L, 276L,       2807L,          20,
+    2015L, 277L,       2807L,          15
+  )
+  hayr_pol <- whep::build_hayr_land_extension(
+    harv_pol,
+    fal_pol,
+    .hayr_season_fixture()
+  )
+  hayr_area <- whep::build_hayr_land_extension(
+    harv_area,
+    fal_area,
+    .hayr_season_fixture()
+  )
+  expect_equal(hayr_pol, hayr_area)
+  expect_false("area_code" %in% names(hayr_area))
+})
+
+test_that(".build_cropgrids_polity matches unfolded SDN, SSD and RoW pin ratios without FABIO folding", {
+  # Regression guard: previously `.build_cropgrids_polity()` projected
+  # `polity_code` via `.project_to_fabio_regions()`, turning SDN/SSD into 206
+  # and Andorra into 999 so none of them matched unfolded CROPGRIDS pin rows
+  # (276, 277, 6) and all fell through to the global item ratio.
+  harvested <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~harvested_ha,
+    2020L, "SDN-2011-2025", 2518L,          1000,
+    2020L, "SSD-2011-2025", 2518L,          300,
+    2020L, "AND-1800-2025", 2518L,          200
+  )
+  unfolded_pin <- tibble::tribble(
+    ~area_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
+    276L,       2518L,          990,          1000, # ratio 0.99
+    277L,       2518L,          240,          300, # ratio 0.80
+    6L,         2518L,          120,          200, # ratio 0.60
+    33L,        2518L,          500,          1000 # pulls global ratio to 0.74
+  )
+  out <- whep::build_cropgrids_land_extension(
+    harvested,
+    whep:::.cropgrids_to_polity_area(unfolded_pin)
+  ) |>
+    dplyr::arrange(.data$polity_code)
+
+  expect_false("area_code" %in% names(out))
+  expect_equal(
+    out$polity_code,
+    c("AND-1800-2025", "SDN-2011-2025", "SSD-2011-2025")
+  )
+  expect_equal(out$impact_u, c(120, 990, 240))
+})
+
+test_that(".harvested_area_by_cbs and .cropgrids_to_polity_area support native polity_code", {
+  prod_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2020L, "ESP-1800-2025", 2511L,          "ha",  400,
+    2020L, "ESP-1800-2025", 2511L,          "ha",  100,
+    2020L, "ESP-1800-2025", 3000L,          "ha",  999,
+    2020L, "SDN-2011-2025", 2807L,          "ha",  250
+  )
+  harv <- whep:::.harvested_area_by_cbs(prod_pol)
+  expect_false("area_code" %in% names(harv))
+  expect_setequal(harv$polity_code, c("ESP-1800-2025", "SDN-2011-2025"))
+  expect_equal(harv$harvested_ha[harv$polity_code == "ESP-1800-2025"], 500)
+
+  cg_pol <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~physical_ha, ~harvested_ha,
+    "SDN-2011-2025", 2518L,          600,          600,
+    "SDN-2011-2025", 2518L,          390,          400
+  )
+  cg_norm <- whep:::.cropgrids_to_polity_area(cg_pol)
+  expect_false("area_code" %in% names(cg_norm))
+  expect_equal(nrow(cg_norm), 1L)
+  expect_equal(cg_norm$physical_ha, 990)
+  expect_equal(cg_norm$harvested_ha, 1000)
+})
+
+test_that("polity-native crop land extension conserves footprint totals", {
+  gridded_crops <- tibble::tribble(
+    ~lon, ~lat, ~year, ~polity_code,    ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+    0.25, 50.25, 2015L, "ESP-1800-2025", 15L,             600,         0,
+    0.75, 50.25, 2015L, "SDN-2011-2025", 15L,             400,         0
+  )
+  cropland <- tibble::tribble(
+    ~lon, ~lat, ~year, ~cropland_ha,
+    0.25, 50.25, 2015L, 800,
+    0.75, 50.25, 2015L, 500
+  )
+  items <- tibble::tribble(~item_prod_code, ~item_cbs_code, 15L, 2511L)
+  ext <- whep::build_crop_land_extension(
+    gridded_crops,
+    cropland,
+    items_prod_full = items
+  )
+  io <- tibble::tibble(
+    year = 2015L,
+    Z = list(matrix(c(0, 15, 5, 0), nrow = 2)),
+    X = list(c(100, 80)),
+    Y = list(matrix(c(95, 0, 0, 65), nrow = 2)),
+    labels = list(tibble::tibble(
+      index = 1:2,
+      polity_code = c("ESP-1800-2025", "SDN-2011-2025"),
+      item_cbs_code = c(2511L, 2511L)
+    )),
+    fd_labels = list(tibble::tibble(
+      polity_code = c("ESP-1800-2025", "SDN-2011-2025"),
+      fd_col = c("food", "food")
+    ))
+  )
+  fp <- whep::build_footprint(ext, io = io)
+  cons <- whep::check_footprint_conservation(
+    fp,
+    whep::align_extension(ext, io$labels[[1]], 2015L),
+    io$labels[[1]],
+    io$X[[1]]
+  )
+  expect_true(all(cons$status == "ok"))
+  expect_equal(cons$embodied, cons$direct, tolerance = 1e-6)
+  expect_equal(sum(fp$value), 1300, tolerance = 1e-6)
+})
