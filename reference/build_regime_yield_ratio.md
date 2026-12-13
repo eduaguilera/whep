@@ -62,13 +62,13 @@ products. Smil, V. (2001) *Enriching the Earth*, MIT Press.
 - cells:
 
   A tibble of the cell-crop-years to build, with `lon`, `lat`
-  (0.5-degree cell centres), `area_code` (a WHEP area code; it is
-  resolved to its polity bucket for the national inputs),
-  `item_prod_code` and `year`. Other columns are dropped; duplicated
-  keys are collapsed. The country's LPJmL 1994-2023 ratio pools the
-  cells of `cells` with that `area_code` (any crop), so pass every cell
-  of a country, as the gridded land use holds them, or the spatial part
-  is measured against a partial country.
+  (0.5-degree cell centres), `polity_code` (or legacy `area_code`,
+  resolved to `polity_code` at Boundary 1), `item_prod_code` and `year`.
+  Other columns are dropped; duplicated keys are collapsed. The
+  country's LPJmL 1994-2023 ratio pools the cells of `cells` with that
+  `polity_code` (any crop), so pass every cell of a country, as the
+  gridded land use holds them, or the spatial part is measured against a
+  partial country.
 
 - run_dir:
 
@@ -86,18 +86,20 @@ products. Smil, V. (2001) *Enriching the Earth*, MIT Press.
     [`read_spam_yields()`](https://eduaguilera.github.io/whep/reference/read_spam_yields.md)
     output (SPAM2010).
 
-  - `fertilizer`: the `faostat-fertilizer-nutrients` table.
+  - `fertilizer`: the `faostat-fertilizer-nutrients` table, or a
+    polity-keyed table (`polity_code`, `year`, `synthetic_n_t`).
 
   - `cropland`:
     [`get_arable_permanent_land()`](https://eduaguilera.github.io/whep/reference/get_arable_permanent_land.md)
-    output (`area_code`, `year`, `cropland_ha`).
+    output (`polity_code` or legacy `area_code`, `year`, `cropland_ha`).
 
   - `luh2`: the `luh2-areas` table (`ISO3`, `Year`, `Land_Use`,
     `Area_Mha`), for the successors' back-cast cropland.
 
   - `faostat_production`: the raw `faostat-production` table
-    (`Area Code`, `Item Code`, `Element`, `Year`, `Value`), for the
-    Linum and Hemp dominance.
+    (`Area Code`, `Item Code`, `Element`, `Year`, `Value`), or a
+    polity-keyed table (`polity_code`, `item_prod_code`, `year`,
+    `value`), for the Linum and Hemp dominance.
 
   - `lpjml`: LPJmL crop yields for the years of `cells`, at the crop
     grain (`lon`, `lat`, `year`, `lpjml_crop`, `yield_rainfed`,
@@ -135,7 +137,8 @@ products. Smil, V. (2001) *Enriching the Earth*, MIT Press.
 
 A tibble with one row per cell-crop-year of `cells`:
 
-- `lon`, `lat`, `area_code`, `item_prod_code`, `year`: the key.
+- `lon`, `lat`, `polity_code` (or `area_code` for legacy inputs),
+  `item_prod_code`, `year`: the key.
 
 - `ratio_spam`: the SPAM2010 ratio as computed, before the floor.
 

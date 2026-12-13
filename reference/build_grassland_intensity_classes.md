@@ -7,42 +7,40 @@ and year. It is the class table the `land_use = "all"` comparison of
 [`build_n_boundary_exceedance()`](https://eduaguilera.github.io/whep/reference/build_n_boundary_exceedance.md)
 consumes (issue \#1285).
 
-Each cell belongs to its 2010 country: the crosswalk area code holding
-the largest share of the cell (ties to the smallest code). The national
-grazing density of a polity in a year is the livestock units of grazer
-species it reported that year per hectare of WHEP grassland (pasture
-plus rangeland) inside its territory. A cell's `density_ratio` is the
-density of the polity its 2010 country belonged to in the year, over the
-density of that country in 2010. Each 2010 country's intensive share of
-IMAGE grassland is scaled by the area-weighted mean ratio of its cells
-and clamped to `[0, 1]`; cells are then switched by rank of 2010 manure
-N per hectare until the intensive area is nearest the target (demotion
-from the lowest-manure intensive cell up, promotion from the
-highest-manure extensive cell down). At 2010 the ratio is 1 and the
-classes equal the IMAGE map.
+Each cell belongs to its 2010 polity: the cell-polity support entry
+holding the largest share of the cell (ties to the smallest polity
+code). The national grazing density of a polity in a year is the
+livestock units of grazer species it reported that year per hectare of
+WHEP grassland (pasture plus rangeland) inside its territory. A cell's
+`density_ratio` is the density of the polity its 2010 polity belonged to
+in the year, over the density of that polity in 2010. Each 2010 polity's
+intensive share of IMAGE grassland is scaled by the area-weighted mean
+ratio of its cells and clamped to `[0, 1]`; cells are then switched by
+rank of 2010 manure N per hectare until the intensive area is nearest
+the target (demotion from the lowest-manure intensive cell up, promotion
+from the highest-manure extensive cell down). At 2010 the ratio is 1 and
+the classes equal the IMAGE map.
 
 Livestock units are reported under the polity that existed in the year –
-the USSR, not Russia, in 1961 – while the crosswalk knows present-day
-area codes only. Each present-day code is resolved to its reporting
-polity in the year with
-[`resolve_polity_lineage()`](https://eduaguilera.github.io/whep/reference/resolve_polity_lineage.md),
+the USSR, not Russia, in 1961 – while the present-day cell support
+carries present-day polities. Each present-day polity is resolved to its
+reporting polity in the year by walking `predecessor` and aggregate
+edges of
+[polities](https://eduaguilera.github.io/whep/reference/polities.md)
 against the polities the livestock units are actually reported under
 that year. A lineage answer that is a different interval of a polity
-another present-day code reports under itself is refused (it would book,
-say, Belgium on the Netherlands). A code still unresolved is placed on a
-reporting polity whose published successors reach it (the Baltic states
-and Belgium-Luxembourg), when exactly one does, after WHEP's own
-`polity_area_code` fold has had its chance (Sudan and South Sudan are
-reported folded into area 206 from 2012). Grassland of a code that
-resolves to no reporting polity enters no denominator, and its cells
-keep their IMAGE class.
+another present-day polity reports under itself is refused (it would
+book, say, Belgium on the Netherlands). A polity still unresolved is
+placed on a reporting polity whose published successors reach it (the
+Baltic states and Belgium-Luxembourg), when exactly one does. Grassland
+of a polity that resolves to no reporting polity enters no denominator,
+and its cells keep their IMAGE class.
 
 A country's density is its own reporting polity's density in the years
 it reports on its own (`density_basis = "own"`), and the shared bucket's
-density in the years it is reported folded into one after a split
-(`"bucket"`, Sudan and South Sudan in area 206 from 2012). For the years
-before it reported on its own, the country keeps its own level and
-borrows only the trend of the polity its cells reported under
+density if a caller supplies a folded bucket lineage (`"bucket"`). For
+the years before it reported on its own, the country keeps its own level
+and borrows only the trend of the polity its cells reported under
 (`"chained_predecessor_trend"`): with `t0` the first later year the
 country has a positive density and `t0_pred` the last year up to
 `t0 - 1` the predecessor has one,
@@ -111,17 +109,19 @@ build_grassland_intensity_classes(
 
   - `stock_lu`:
     [`get_primary_production()`](https://eduaguilera.github.io/whep/reference/get_primary_production.md)-shaped
-    rows with `year`, `area_code`, `item_prod_code`, `unit` and `value`.
-    Default: that function from the earliest requested year (or 2010) to
-    the last year of the grassland surface.
+    rows with `year`, `polity_code` (or legacy `area_code`, resolved at
+    Boundary 1), `item_prod_code`, `unit` and `value`. Default: that
+    function from the earliest requested year (or 2010) to the last year
+    of the grassland surface.
 
   - `gridded_pasture`: `lon`, `lat`, `year`, `pasture_ha`,
     `rangeland_ha`. Default: the parquet at `WHEP_GRIDDED_PASTURE_PATH`
     when set, else the `spatialize-gridded-pasture` pin.
 
-  - `cell_polity`: `lon`, `lat`, `area_code`, `polity_frac`. Default:
-    the support `cell_support` selects. An injected table replaces it
-    and is stamped `"supplied"`.
+  - `cell_polity`: `lon`, `lat`, `polity_code` (or legacy `area_code`,
+    resolved at Boundary 1), `polity_frac`. Default: the support
+    `cell_support` selects. An injected table replaces it and is stamped
+    `"supplied"`.
 
   - `grassland_layers`: one row per IMAGE cell with `cell_id`, `lon`,
     `lat`, `a_crop_ha`, `a_gr_int_ha`, `a_gr_ext_ha`, `manure_int_n_kg`,

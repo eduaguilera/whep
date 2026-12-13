@@ -86,8 +86,8 @@ fallow <- tibble::tribble(
 )
 build_hayr_land_extension(harvested, fallow, season)
 #> # A tibble: 2 × 5
-#>    year area_code item_cbs_code impact_u method_land          
-#>   <int>     <int>         <int>    <dbl> <chr>                
-#> 1  2000         1          2807     83.3 cropgrids_fallow_hayr
-#> 2  2000         1          2511     86.7 cropgrids_fallow_hayr
+#>    year polity_code   item_cbs_code impact_u method_land          
+#>   <int> <chr>                 <int>    <dbl> <chr>                
+#> 1  2000 ARM-1991-2025          2807     83.3 cropgrids_fallow_hayr
+#> 2  2000 ARM-1991-2025          2511     86.7 cropgrids_fallow_hayr
 ```

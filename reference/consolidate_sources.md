@@ -14,7 +14,7 @@ consolidate_sources(
   data,
   value_col,
   source_col,
-  priority,
+  priority = NULL,
   .by = NULL,
   time_col = year,
   drop_at = 100L,
@@ -22,7 +22,11 @@ consolidate_sources(
   tie_break = NULL,
   continuity_override = TRUE,
   verbose = TRUE,
-  priority_scope = c("specific", "source")
+  priority_scope = c("specific", "source"),
+  mode = c("priority", "precision"),
+  reliability = NULL,
+  conflict_z = 3,
+  include_uncertainty = FALSE
 )
 ```
 
@@ -53,7 +57,9 @@ consolidate_sources(
   sources absent here take the fallback rank `drop_at - 1L`. A data
   frame with more than two columns must name them: which column carries
   the rank cannot be guessed, and guessing wrong would publish another
-  source's number.
+  source's number. Required when `mode = "priority"`; optional (`NULL`
+  default) when `mode = "precision"`, where it applies hard-drop
+  filtering (`drop_at`) and tie-breaks representative metadata columns.
 
 - .by:
 
@@ -141,8 +147,9 @@ consolidate_sources(
 - verbose:
 
   Logical. Report the drop count, how many rows took a scope-specific
-  priority rank, any resolved quality variants, name-order ties, and
-  continuity reversions. Default: `TRUE`.
+  priority rank, any resolved quality variants, name-order ties,
+  continuity reversions, and inter-source pooling conflicts. Default:
+  `TRUE`.
 
 - priority_scope:
 
@@ -154,26 +161,85 @@ consolidate_sources(
   that says what the scope is worth. No effect on an unscoped
   `priority`.
 
+- mode:
+
+  Consolidation mode: `"priority"` (default) selects a single winning
+  source row per cell by rank and tie-breaks; `"precision"` pools
+  multiple finite sources per cell via
+  [`pool_sources_precision()`](https://eduaguilera.github.io/whep/reference/pool_sources_precision.md)
+  using inverse-variance weights on the log scale and records
+  `method_consolidation = "precision"`.
+
+- reliability:
+
+  Optional observation reliability specification used when
+  `mode = "precision"` or `include_uncertainty = TRUE`. May be `NULL`
+  (default, using an `obs_sd_log` column in `data` if present, else
+  [`default_flag_reliability()`](https://eduaguilera.github.io/whep/reference/default_flag_reliability.md)
+  matched against `fao_flag`, `flag`, or `tie_break$quality_col`, else
+  equal observation SD `0.20`), a data frame containing `obs_sd_log`
+  keyed by `flag` and/or `source_col`, or a named numeric vector mapping
+  source labels to positive log-scale observation SDs.
+
+- conflict_z:
+
+  Positive numeric z-score threshold flagging inter-source disagreement
+  (`|z| > conflict_z`) during precision pooling or uncertainty
+  reporting. Default: `3`.
+
+- include_uncertainty:
+
+  Logical. When `TRUE`, attach `value_sd_log` (log-scale pooled or
+  winning observation SD) and `conflict_flag` (logical indicator of
+  inter-source disagreement exceeding `conflict_z`). Default: `FALSE`.
+
 ## Value
 
-A tibble with the winning row per (`.by`, `time_col`) cell, the original
-columns of `data`, and five added provenance columns: `n_sources`
-(distinct sources contesting the cell after the hard drop),
-`source_rank` (the winner's base priority rank), `effective_rank` (base
-rank plus any measure penalty applied), `measure_demoted` (whether the
-winner carried the measure penalty; a flagged source only wins a cell
-that no measure-consistent source reports), and `method_source`, naming
-the stage that decided the cell: `"sole_source"` (no rival contested
-it), `"nonmissing"` (the rival reported no value), `"priority"` or
-`"priority_scoped"` (a lower effective rank, from a source-keyed or a
-scope-keyed `priority` entry), `"coverage"`, `"quality"`, `"name_order"`
-(ascending source name settled a full tie), or `"continuity"` (the
-continuity override handed the cell back). Rows are ordered by `.by`
-then `time_col`.
+A tibble with one consolidated row per (`.by`, `time_col`) cell, the
+original columns of `data`, and added provenance columns: `n_sources`
+(distinct sources contesting the cell after hard drop under
+`"priority"`, or finite observations pooled under `"precision"`),
+`source_rank` (the winner's or highest-precision representative's base
+priority rank, or `NA` when `priority` is `NULL`), `effective_rank`
+(base rank plus any measure penalty applied), `measure_demoted` (whether
+the consolidated cell used a measure-demoted source), and
+`method_source`, naming the stage that decided the cell:
+`"sole_source"`, `"nonmissing"`, `"priority"`, `"priority_scoped"`,
+`"coverage"`, `"quality"`, `"name_order"`, or `"continuity"` under
+`mode = "priority"`; `"sole_source"`, `"nonmissing"`,
+`"precision_pooled"`, `"precision_conflict"`, or `"all_missing"` under
+`mode = "precision"`. Under `mode = "precision"`, `method_consolidation`
+(`"precision"`) is also attached. When `include_uncertainty = TRUE`,
+`value_sd_log` and `conflict_flag` are attached. Rows are ordered by
+`.by` then `time_col`.
 
 ## Details
 
-Selection proceeds in four stages.
+`consolidate_sources()` supports two explicit consolidation modes
+selected by `mode`:
+
+- `mode = "priority"` (default) picks one winning row per cell across
+  four stages (hard drop, measure-aware demotion, winner selection, and
+  continuity override).
+
+- `mode = "precision"` implements Policy 7 & 8 precision-weighted source
+  pooling by delegating per-cell pooling to
+  [`pool_sources_precision()`](https://eduaguilera.github.io/whep/reference/pool_sources_precision.md)
+  on the log scale using inverse-variance weights (`1 / obs_sd_log^2`)
+  from `reliability` (default
+  [`default_flag_reliability()`](https://eduaguilera.github.io/whep/reference/default_flag_reliability.md)),
+  flagging inter-source conflicts whenever the maximum standardized
+  pairwise discrepancy exceeds `conflict_z`, and recording
+  `method_consolidation = "precision"`. Single-source cells pass through
+  their exact value unchanged. When `priority` is supplied, hard drop
+  (`rank >= drop_at`) still removes excluded sources before pooling;
+  when `measure$basis` is supplied, measure-demoted rows are excluded
+  from a cell's pool whenever at least one finite measure-consistent
+  observation exists (while lone demoted reporters are preserved).
+  `continuity_override` and coverage tie-breaks apply only to
+  `mode = "priority"`.
+
+Under `mode = "priority"`, selection proceeds in four stages.
 
 1.  **Hard drop.** Every row whose source ranks at or above `drop_at` is
     removed before any cell is contested, so a pinned source can never
@@ -311,4 +377,28 @@ consolidate_sources(
 #> 2  1901 WLD    Coal     Malanima    21         1           0              0
 #> 3  1902 WLD    Coal     Malanima    22         1           0              0
 #> # ℹ 2 more variables: measure_demoted <lgl>, method_source <chr>
+
+# Precision-weighted pooling using FAOSTAT observation flags and uncertainty
+# propagation:
+flagged <- tibble::tribble(
+  ~year, ~region, ~source,    ~fao_flag, ~value,
+  2020,  "ESP",   "official", "A",       100,
+  2020,  "ESP",   "estimate", "E",       108
+)
+
+consolidate_sources(
+  flagged,
+  value_col = value,
+  source_col = source,
+  .by = "region",
+  mode = "precision",
+  include_uncertainty = TRUE,
+  verbose = FALSE
+)
+#> # A tibble: 1 × 13
+#>    year region source        fao_flag value n_sources source_rank effective_rank
+#>   <dbl> <chr>  <chr>         <chr>    <dbl>     <int>       <int>          <int>
+#> 1  2020 ESP    estimate,off… A         100.         2          NA             NA
+#> # ℹ 5 more variables: measure_demoted <lgl>, method_source <chr>,
+#> #   method_consolidation <chr>, value_sd_log <dbl>, conflict_flag <lgl>
 ```

@@ -67,9 +67,9 @@ read_wpp_population(
     1170.5,    1103.2
   )
 )
-#> # A tibble: 2 × 7
-#>    year area_code iso3c age_start age_span sex   population
-#>   <int>     <int> <chr>     <int>    <int> <chr>      <dbl>
-#> 1  2010       203 ESP           0        5 m        1170500
-#> 2  2010       203 ESP           0        5 f        1103200
+#> # A tibble: 2 × 8
+#>    year polity_code   area_code iso3c age_start age_span sex   population
+#>   <int> <chr>             <int> <chr>     <int>    <int> <chr>      <dbl>
+#> 1  2010 ESP-1800-2025       203 ESP           0        5 m        1170500
+#> 2  2010 ESP-1800-2025       203 ESP           0        5 f        1103200
 ```

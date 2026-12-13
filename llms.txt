@@ -330,9 +330,9 @@ reading, gap-filling, historical extension, and balance validation.
 
 Empirical observation reliability, precision-weighted multi-source
 pooling, Step 0 missingness classification, 1D hierarchical state-space
-panel imputation, source splicing, masking benchmarks, conformal
-uncertainty calibration, and exact bounded Stone-Byron balance
-reconciliation.
+panel imputation, hierarchical donor-share imputation, multi-source
+overlap splicing, masking benchmarks, conformal uncertainty calibration,
+and exact bounded Stone-Byron balance reconciliation.
 
 - [`default_flag_reliability()`](https://eduaguilera.github.io/whep/reference/default_flag_reliability.md)
   : Return default log-scale observation reliability by data flag
@@ -345,9 +345,13 @@ reconciliation.
   : Classify panel cells before temporal imputation
 - [`impute_whep_panel()`](https://eduaguilera.github.io/whep/reference/impute_whep_panel.md)
   : Impute missing values in a WHEP panel dataset
+- [`fill_donor_share()`](https://eduaguilera.github.io/whep/reference/fill_donor_share.md)
+  : Impute missing panel cells from hierarchical L1-L5 donor pools
 - [`splice_panel_sources()`](https://eduaguilera.github.io/whep/reference/splice_panel_sources.md)
   : Splice historical and modern panel data sources across an overlap
   window
+- [`splice_panel_series()`](https://eduaguilera.github.io/whep/reference/splice_panel_series.md)
+  : Splice historical and modern panel series across an overlap window
 - [`benchmark_panel_model()`](https://eduaguilera.github.io/whep/reference/benchmark_panel_model.md)
   : Benchmark panel imputation methods via real-data masking
 - [`calibrate_panel_sd()`](https://eduaguilera.github.io/whep/reference/calibrate_panel_sd.md)

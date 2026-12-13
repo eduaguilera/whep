@@ -58,10 +58,10 @@ disaggregate_ussr(
     228L, 2L, 0.4
   )
 )
-#> # A tibble: 3 × 4
-#>    year area_code protein_g_cap_day population
-#>   <int>     <int>             <dbl>      <dbl>
-#> 1  1995       228                55        120
-#> 2  1990         1                50         60
-#> 3  1990         2                50         40
+#> # A tibble: 3 × 5
+#>    year area_code protein_g_cap_day population polity_code   
+#>   <int>     <int>             <dbl>      <dbl> <chr>         
+#> 1  1995       228                55        120 F228-1945-1991
+#> 2  1990         1                50         60 ARM-1991-2025 
+#> 3  1990         2                50         40 AFG-1919-2025 
 ```

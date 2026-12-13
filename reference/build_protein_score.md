@@ -138,11 +138,11 @@ build_protein_score(
     )
   )
 )
-#> # A tibble: 1 × 12
+#> # A tibble: 1 × 13
 #>    year area_code polity_area_code reporting_polity_code reporting_polity_name
 #>   <int>     <int>            <int> <chr>                 <chr>                
 #> 1  2010        10               10 AUS-1901-2025         Australia            
-#> # ℹ 7 more variables: reporting_polity_has_geometry <lgl>,
+#> # ℹ 8 more variables: reporting_polity_has_geometry <lgl>, polity_code <chr>,
 #> #   amino_acid_score <dbl>, limiting_amino_acid <chr>, digestibility <dbl>,
 #> #   protein_scored_share <dbl>, quality <dbl>, method_quality <chr>
 ```

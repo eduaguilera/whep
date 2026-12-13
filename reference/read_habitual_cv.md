@@ -44,7 +44,7 @@ read_habitual_cv(
   )
 )
 #> # A tibble: 1 × 3
-#>    year area_code    cv
-#>   <int>     <int> <dbl>
-#> 1  2010         2  0.25
+#>    year polity_code      cv
+#>   <int> <chr>         <dbl>
+#> 1  2010 AFG-1919-2025  0.25
 ```

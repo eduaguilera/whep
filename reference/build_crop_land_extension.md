@@ -155,11 +155,11 @@ items <- tibble::tribble(
   27L, 2805L
 )
 build_crop_land_extension(gridded_crops, gridded_cropland, items_prod_full = items)
-#> # A tibble: 2 × 9
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2000         1                1 ARM-1991-2025         Armenia              
-#> 2  2000         1                1 ARM-1991-2025         Armenia              
-#> # ℹ 4 more variables: reporting_polity_has_geometry <lgl>, item_cbs_code <int>,
-#> #   impact_u <dbl>, method_land <chr>
+#> # A tibble: 2 × 8
+#>    year polity_code   item_cbs_code impact_u method_land   reporting_polity_code
+#>   <int> <chr>                 <int>    <dbl> <chr>         <chr>                
+#> 1  2000 ARM-1991-2025          2511     1250 cropland_app… ARM-1991-2025        
+#> 2  2000 ARM-1991-2025          2805      250 cropland_app… ARM-1991-2025        
+#> # ℹ 2 more variables: reporting_polity_name <chr>,
+#> #   reporting_polity_has_geometry <lgl>
 ```

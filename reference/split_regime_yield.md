@@ -45,8 +45,8 @@ split_regime_yield(cells, bound = c("global", "region"), production = NULL)
 
 - cells:
 
-  A tibble with `area_code`, `item_prod_code`, `production_t`
-  (production in the units of
+  A tibble with `polity_code` (or legacy `area_code`), `item_prod_code`,
+  `production_t` (production in the units of
   [`get_primary_production()`](https://eduaguilera.github.io/whep/reference/get_primary_production.md)'s
   `"tonnes"` rows), `rainfed_ha`, `irrigated_ha` and `ratio_unbounded`
   (as
@@ -66,8 +66,8 @@ split_regime_yield(cells, bound = c("global", "region"), production = NULL)
 
   Optional
   [`get_primary_production()`](https://eduaguilera.github.io/whep/reference/get_primary_production.md)
-  output (`year`, `area_code`, `item_prod_code`, `unit`, `value`) used
-  instead of building it.
+  output (`year`, `polity_code` or legacy `area_code`, `item_prod_code`,
+  `unit`, `value`) used instead of building it.
 
 ## Value
 
@@ -105,22 +105,23 @@ split_regime_yield(cells, bound = c("global", "region"), production = NULL)
 
 ``` r
 cells <- tibble::tribble(
-  ~area_code, ~item_prod_code, ~production_t, ~rainfed_ha, ~irrigated_ha,
+  ~polity_code, ~item_prod_code, ~production_t, ~rainfed_ha, ~irrigated_ha,
   ~ratio_unbounded,
-  203L, 15L, 500, 100, 50, 1.8
+  "ESP-1800-2025", 15L, 500, 100, 50, 1.8
 )
 production <- tibble::tribble(
-  ~year, ~area_code, ~item_prod_code, ~unit, ~value,
-  2010L, 203L, 15L, "tonnes", 3000,
-  2010L, 203L, 15L, "ha", 1000
+  ~year, ~polity_code, ~item_prod_code, ~unit, ~value,
+  2010L, "ESP-1800-2025", 15L, "tonnes", 3000,
+  2010L, "ESP-1800-2025", 15L, "ha", 1000
 )
 split_regime_yield(cells, production = production)
 #> # A tibble: 1 × 16
-#>   area_code item_prod_code production_t rainfed_ha irrigated_ha ratio_unbounded
-#>       <int>          <int>        <dbl>      <dbl>        <dbl>           <dbl>
-#> 1       203             15          500        100           50             1.8
-#> # ℹ 10 more variables: ratio <dbl>, yield_rainfed <dbl>, yield_irrigated <dbl>,
-#> #   yield_max <dbl>, yield_min <dbl>, method_regime_split <chr>,
-#> #   method_regime_bound <chr>, method_rainfed_floor <chr>,
-#> #   method_bound_source <chr>, method_yield_bound <chr>
+#>   polity_code   item_prod_code production_t rainfed_ha irrigated_ha
+#>   <chr>                  <int>        <dbl>      <dbl>        <dbl>
+#> 1 ESP-1800-2025             15          500        100           50
+#> # ℹ 11 more variables: ratio_unbounded <dbl>, ratio <dbl>, yield_rainfed <dbl>,
+#> #   yield_irrigated <dbl>, yield_max <dbl>, yield_min <dbl>,
+#> #   method_regime_split <chr>, method_regime_bound <chr>,
+#> #   method_rainfed_floor <chr>, method_bound_source <chr>,
+#> #   method_yield_bound <chr>
 ```

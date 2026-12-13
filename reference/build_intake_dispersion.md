@@ -132,12 +132,12 @@ build_intake_dispersion(
   ),
   years = 2000:2002
 )
-#> # A tibble: 3 × 10
+#> # A tibble: 3 × 11
 #>    year area_code polity_area_code reporting_polity_code reporting_polity_name
 #>   <int>     <int>            <int> <chr>                 <chr>                
 #> 1  2000        10               10 AUS-1901-2025         Australia            
 #> 2  2001        10               10 AUS-1901-2025         Australia            
 #> 3  2002        10               10 AUS-1901-2025         Australia            
-#> # ℹ 5 more variables: reporting_polity_has_geometry <lgl>, cv <dbl>,
-#> #   method_cv_year <chr>, sigma <dbl>, method_dispersion <chr>
+#> # ℹ 6 more variables: reporting_polity_has_geometry <lgl>, polity_code <chr>,
+#> #   cv <dbl>, method_cv_year <chr>, sigma <dbl>, method_dispersion <chr>
 ```

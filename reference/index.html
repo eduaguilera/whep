@@ -148,7 +148,7 @@
       </dl></div><div class="section level2">
       <h2 id="panel-imputation-and-balance-reconciliation">Panel imputation and balance reconciliation<a class="anchor" aria-label="anchor" href="#panel-imputation-and-balance-reconciliation"></a></h2>
 
-      <div class="section-desc"><p>Empirical observation reliability, precision-weighted multi-source pooling, Step 0 missingness classification, 1D hierarchical state-space panel imputation, source splicing, masking benchmarks, conformal uncertainty calibration, and exact bounded Stone-Byron balance reconciliation.</p></div>
+      <div class="section-desc"><p>Empirical observation reliability, precision-weighted multi-source pooling, Step 0 missingness classification, 1D hierarchical state-space panel imputation, hierarchical donor-share imputation, multi-source overlap splicing, masking benchmarks, conformal uncertainty calibration, and exact bounded Stone-Byron balance reconciliation.</p></div>
 
       <dl></dl></div><div class="section level2">
 
@@ -192,10 +192,24 @@
 
         <dt>
 
+          <code><a href="fill_donor_share.html">fill_donor_share()</a></code>
+
+        </dt>
+        <dd>Impute missing panel cells from hierarchical L1-L5 donor pools</dd>
+
+        <dt>
+
           <code><a href="splice_panel_sources.html">splice_panel_sources()</a></code>
 
         </dt>
         <dd>Splice historical and modern panel data sources across an overlap window</dd>
+
+        <dt>
+
+          <code><a href="splice_panel_series.html">splice_panel_series()</a></code>
+
+        </dt>
+        <dd>Splice historical and modern panel series across an overlap window</dd>
 
         <dt>
 
