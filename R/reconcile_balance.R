@@ -71,16 +71,6 @@ reconcile_balance_block <- function(
 
   core <- .rb_solve_block_aug(x0_num, sd_num, g_num, rhs_num, opt)
 
-  elements <- tibble::tibble(
-    index = seq_len(p),
-    x0 = x0_num,
-    value = core$value,
-    adjustment = core$value - x0_num,
-    sd_prior = sd_num,
-    sd_post = core$sd_post,
-    bound_active = core$bound_active
-  )
-
   if (opt$mc_draws > 0L) {
     mc <- .rb_block_mc_dispatch(
       x0_num,
@@ -90,9 +80,34 @@ reconcile_balance_block <- function(
       opt,
       core$feasible
     )
-    elements$sd_mc <- mc$sd_mc
-    elements$q05 <- mc$q05
-    elements$q95 <- mc$q95
+    elements <- tibble::new_tibble(
+      list(
+        index = seq_len(p),
+        x0 = x0_num,
+        value = core$value,
+        adjustment = core$value - x0_num,
+        sd_prior = sd_num,
+        sd_post = core$sd_post,
+        bound_active = core$bound_active,
+        sd_mc = mc$sd_mc,
+        q05 = mc$q05,
+        q95 = mc$q95
+      ),
+      nrow = p
+    )
+  } else {
+    elements <- tibble::new_tibble(
+      list(
+        index = seq_len(p),
+        x0 = x0_num,
+        value = core$value,
+        adjustment = core$value - x0_num,
+        sd_prior = sd_num,
+        sd_post = core$sd_post,
+        bound_active = core$bound_active
+      ),
+      nrow = p
+    )
   }
 
   structure(
@@ -206,13 +221,14 @@ reconcile_balance_multi <- function(
 
   while (max_res > opt$tol && iter < opt$max_iter) {
     iter <- iter + 1L
-    free_idx <- which(!fixed & !proj$bound_active)
-    h_mat <- .rb_gram_matrix(g_mat, ifelse(seq_len(p) %in% free_idx, v, 0))
+    free_mask <- !fixed & !proj$bound_active
+    h_mat <- .rb_gram_matrix(g_mat, ifelse(free_mask, v, 0))
     step <- .rb_multi_direction(h_mat, r)
     ls <- .rb_multi_linesearch(
       lambda = lambda,
       step = step,
       r = r,
+      proj0 = proj,
       x0 = x0_num,
       v = v,
       g_mat = g_mat,
@@ -391,6 +407,15 @@ reconcile_cbs_balances <- function(
 }
 
 .rb_block_options <- function(options, p) {
+  if (is.list(options) && length(options) == 0L) {
+    return(list(
+      lower = rep(0, p),
+      upper = rep(Inf, p),
+      discrepancy_sd = NULL,
+      mc_draws = 0L,
+      seed = NULL
+    ))
+  }
   defaults <- list(
     lower = 0,
     upper = Inf,
@@ -469,6 +494,14 @@ reconcile_cbs_balances <- function(
 }
 
 .rb_multi_options <- function(options, p) {
+  if (is.list(options) && length(options) == 0L) {
+    return(list(
+      lower = rep(0, p),
+      upper = rep(Inf, p),
+      max_iter = 50L,
+      tol = 1e-9
+    ))
+  }
   defaults <- list(
     lower = 0,
     upper = Inf,
@@ -884,25 +917,105 @@ reconcile_cbs_balances <- function(
     NULL
   }
 
-  draws <- vapply(
-    seq_len(n_draws),
-    .rb_block_mc_one,
-    numeric(p),
-    x_mat = x_mat,
-    d0_draws = d0_draws,
-    sd = sd,
-    g = g,
-    rhs = rhs,
-    opt = opt
-  )
-  if (p == 1L) {
-    draws <- matrix(draws, nrow = 1L)
-  }
+  draws <- .rb_block_mc_vec(x0, x_mat, d0_draws, sd, g, rhs, opt)
 
   sd_mc <- apply(draws, 1L, stats::sd)
   q05 <- apply(draws, 1L, stats::quantile, probs = 0.05, names = FALSE)
   q95 <- apply(draws, 1L, stats::quantile, probs = 0.95, names = FALSE)
   list(sd_mc = unname(sd_mc), q05 = unname(q05), q95 = unname(q95))
+}
+
+.rb_block_mc_vec <- function(x0, x_mat, d0_draws, sd, g, rhs, opt) {
+  p <- length(x0)
+  n_draws <- ncol(x_mat)
+  has_disc <- !is.null(d0_draws)
+  sd_aug <- if (has_disc) c(sd, opt$discrepancy_sd) else sd
+  g_aug <- if (has_disc) c(g, -1) else g
+  lo_aug <- if (has_disc) c(opt$lower, -Inf) else opt$lower
+  hi_aug <- if (has_disc) c(opt$upper, Inf) else opt$upper
+  x0_aug <- if (has_disc) c(x0, 0) else x0
+  v_aug <- sd_aug^2
+  free_cap <- (sd_aug > 0) & (g_aug != 0) & (lo_aug < hi_aug)
+
+  can_vec <- any(free_cap) &&
+    !any(lo_aug > hi_aug | lo_aug == Inf | hi_aug == -Inf) &&
+    !any((sd_aug == 0) & (x0_aug < lo_aug | x0_aug > hi_aug))
+
+  if (can_vec) {
+    fix_nz <- !free_cap & (g_aug != 0)
+    x_fix <- ifelse(sd_aug == 0, x0_aug, pmin(pmax(x0_aug, lo_aug), hi_aug))
+    h_fix <- if (any(fix_nz)) sum(g_aug[fix_nz] * x_fix[fix_nz]) else 0
+    gl <- g_aug[free_cap] * lo_aug[free_cap]
+    gu <- g_aug[free_cap] * hi_aug[free_cap]
+    h_min <- h_fix + sum(pmin(gl, gu))
+    h_max <- h_fix + sum(pmax(gl, gu))
+    denom_all <- sum(g_aug[free_cap]^2 * v_aug[free_cap])
+    can_vec <- (rhs >= h_min) && (rhs <= h_max) && (denom_all > 0)
+  }
+
+  if (!can_vec) {
+    draws <- vapply(
+      seq_len(n_draws),
+      .rb_block_mc_one,
+      numeric(p),
+      x_mat = x_mat,
+      d0_draws = d0_draws,
+      sd = sd,
+      g = g,
+      rhs = rhs,
+      opt = opt
+    )
+    if (p == 1L) {
+      draws <- matrix(draws, nrow = 1L)
+    }
+    return(draws)
+  }
+
+  fc <- which(free_cap)
+  x_aug <- if (has_disc) rbind(x_mat, d0_draws) else x_mat
+  x_fc <- x_aug[fc, , drop = FALSE]
+  g_fc <- g_aug[fc]
+  vg_fc <- v_aug[fc] * g_fc
+  lam_vec <- (rhs - h_fix - as.numeric(crossprod(g_fc, x_fc))) / denom_all
+  x_gls <- x_fc + outer(vg_fc, lam_vec)
+  in_box <- is.finite(lam_vec) &
+    (colSums((x_gls < lo_aug[fc]) | (x_gls > hi_aug[fc])) == 0L)
+
+  draws <- matrix(0, nrow = p, ncol = n_draws)
+  if (any(in_box)) {
+    in_idx <- which(in_box)
+    non_fc_p <- which(!free_cap[seq_len(p)])
+    for (j in non_fc_p) {
+      draws[j, in_idx] <- if (sd[j] == 0) {
+        x0[j]
+      } else {
+        pmin(pmax(x_mat[j, in_idx], opt$lower[j]), opt$upper[j])
+      }
+    }
+    fc_p_pos <- which(fc <= p)
+    if (length(fc_p_pos) > 0L) {
+      draws[fc[fc_p_pos], in_idx] <- x_gls[fc_p_pos, in_idx, drop = FALSE]
+    }
+  }
+  if (any(!in_box)) {
+    out_idx <- which(!in_box)
+    fb <- vapply(
+      out_idx,
+      .rb_block_mc_one,
+      numeric(p),
+      x_mat = x_mat,
+      d0_draws = d0_draws,
+      sd = sd,
+      g = g,
+      rhs = rhs,
+      opt = opt
+    )
+    if (p == 1L) {
+      fb <- matrix(fb, nrow = 1L)
+    }
+    draws[, out_idx] <- fb
+  }
+  draws
 }
 
 .rb_block_mc_one <- function(m, x_mat, d0_draws, sd, g, rhs, opt) {
@@ -1010,6 +1123,7 @@ reconcile_cbs_balances <- function(
   lambda,
   step,
   r,
+  proj0,
   x0,
   v,
   g_mat,
@@ -1019,7 +1133,6 @@ reconcile_cbs_balances <- function(
   fixed,
   x_fix
 ) {
-  proj0 <- .rb_multi_project(x0, v, g_mat, lambda, lower, upper, fixed, x_fix)
   psi0 <- .rb_multi_dual_obj(proj0$x, x0, v, lambda, r)
   dir_deriv <- sum(r * step)
   alpha <- 1
@@ -1213,6 +1326,8 @@ reconcile_cbs_balances <- function(
   n_rows <- nrow(tbl)
   cols <- schema$cols
   p <- length(cols)
+  has_disc <- closure == "discrepancy"
+
   x_mat <- do.call(cbind, lapply(cols, .rb_extract_col, tbl = tbl))
   sd_mat <- do.call(
     cbind,
@@ -1224,59 +1339,35 @@ reconcile_cbs_balances <- function(
       sd_floor = opt$sd_floor
     )
   )
-
   rhs_vec <- if (rlang::has_name(tbl, "residuals")) {
     rv <- as.numeric(tbl[["residuals"]])
-    ifelse(is.na(rv), 0, rv)
+    if (anyNA(rv)) {
+      rv[is.na(rv)] <- 0
+    }
+    rv
   } else {
     rep(0, n_rows)
   }
 
-  row_fits <- lapply(
-    seq_len(n_rows),
-    .rb_reconcile_cbs_row,
-    x_mat = x_mat,
-    sd_mat = sd_mat,
-    rhs_vec = rhs_vec,
-    schema = schema,
-    closure = closure,
-    opt = opt
-  )
-
-  out_x <- do.call(rbind, lapply(row_fits, .rb_pluck_field, name = "value"))
-  for (j in seq_len(p)) {
-    tbl[[cols[j]]] <- out_x[, j]
+  prep <- .rb_cbs_prep(x_mat, sd_mat, rhs_vec, schema, has_disc, opt)
+  sol <- .rb_cbs_solve_vec(prep, schema, has_disc)
+  if (any(sol$fallback)) {
+    sol <- .rb_cbs_solve_fallback(sol, prep, schema, has_disc)
   }
-  tbl$balance_discrepancy <- vapply(
-    row_fits,
-    .rb_pluck_num,
-    double(1L),
-    name = "discrepancy"
-  )
-  tbl$balance_residual <- vapply(
-    row_fits,
-    .rb_pluck_num,
-    double(1L),
-    name = "residual"
-  )
-  tbl$balance_bound_active <- vapply(
-    row_fits,
-    .rb_pluck_lgl,
-    logical(1L),
-    name = "bound_active"
-  )
-  tbl$balance_feasible <- vapply(
-    row_fits,
-    .rb_pluck_lgl,
-    logical(1L),
-    name = "feasible"
-  )
+
+  for (j in seq_len(p)) {
+    tbl[[cols[j]]] <- sol$out_x[, j]
+  }
+  tbl$balance_discrepancy <- sol$disc
+  tbl$balance_residual <- sol$res
+  tbl$balance_bound_active <- sol$bound_active
+  tbl$balance_feasible <- sol$feasible
   tbl$method_balance <- rep(paste0("stone_byron_", closure), n_rows)
 
   if (opt$mc_draws > 0L) {
-    out_mc <- do.call(rbind, lapply(row_fits, .rb_pluck_field, name = "sd_mc"))
+    mc_mat <- .rb_cbs_mc_mat(prep, sol$feasible, schema, has_disc, opt)
     for (j in seq_len(p)) {
-      tbl[[paste0(cols[j], "_sd_mc")]] <- out_mc[, j]
+      tbl[[paste0(cols[j], "_sd_mc")]] <- mc_mat[, j]
     }
   }
   tbl
@@ -1298,82 +1389,484 @@ reconcile_cbs_balances <- function(
   ifelse(is.na(explicit), derived, explicit)
 }
 
-.rb_pluck_field <- function(x, name) {
-  x[[name]]
-}
+.rb_cbs_prep <- function(x_mat, sd_mat, rhs_vec, schema, has_disc, opt) {
+  n_rows <- nrow(x_mat)
+  g <- schema$g
+  bounded <- is.finite(schema$lower)
+  all_bounded <- all(bounded)
 
-.rb_pluck_num <- function(x, name) {
-  as.numeric(x[[name]])
-}
+  any_na <- anyNA(x_mat)
+  if (any_na) {
+    pres_mat <- !is.na(x_mat)
+    x_zero <- x_mat
+    x_zero[!pres_mat] <- 0
+    any_present <- rowSums(pres_mat) > 0L
+  } else {
+    pres_mat <- NULL
+    x_zero <- x_mat
+    any_present <- rep(TRUE, n_rows)
+  }
 
-.rb_pluck_lgl <- function(x, name) {
-  isTRUE(x[[name]])
-}
+  if (any(!is.finite(rhs_vec[any_present]))) {
+    cli::cli_abort("{.arg rhs} must be a single finite numeric value.")
+  }
 
-.rb_reconcile_cbs_row <- function(
-  i,
-  x_mat,
-  sd_mat,
-  rhs_vec,
-  schema,
-  closure,
-  opt
-) {
-  x_row <- x_mat[i, ]
-  sd_row <- sd_mat[i, ]
-  p <- length(x_row)
-  present <- !is.na(x_row)
+  v_mat <- sd_mat * sd_mat
+  if (any_na) {
+    v_mat[!pres_mat] <- 0
+  }
 
-  if (!any(present)) {
-    return(list(
-      value = x_row,
-      sd_mc = rep(NA_real_, p),
-      discrepancy = NA_real_,
-      residual = NA_real_,
-      bound_active = FALSE,
-      feasible = FALSE
-    ))
+  all_free <- !any_na && (min(sd_mat) > 0)
+  if (all_free) {
+    any_fix <- FALSE
+    fix_mat <- NULL
+    free_mat <- NULL
+    h_fix <- double(n_rows)
+    x_free <- x_zero
+    has_v_zero <- if (min(v_mat) > 0) {
+      logical(n_rows)
+    } else {
+      rowSums(v_mat == 0) > 0L
+    }
+  } else {
+    free_mat <- if (any_na) pres_mat & (sd_mat > 0) else sd_mat > 0
+    fix_mat <- if (any_na) pres_mat & (sd_mat == 0) else sd_mat == 0
+    any_fix <- any(fix_mat)
+    if (any_fix) {
+      x_fix_only <- x_zero
+      x_fix_only[!fix_mat] <- 0
+      h_fix <- rowSums(x_fix_only * rep(g, each = n_rows))
+      x_free <- x_zero
+      x_free[fix_mat] <- 0
+    } else {
+      h_fix <- double(n_rows)
+      x_free <- x_zero
+    }
+    v_zero_m <- free_mat & (v_mat == 0)
+    has_v_zero <- if (any(v_zero_m)) rowSums(v_zero_m) > 0L else logical(n_rows)
+  }
+
+  gx_free <- rowSums(x_free * rep(g, each = n_rows))
+
+  has_neg <- if (all_bounded) {
+    if (min(x_zero) >= 0) logical(n_rows) else rowSums(x_zero < 0) > 0L
+  } else if (any(bounded)) {
+    xb <- x_zero[, bounded, drop = FALSE]
+    if (min(xb) >= 0) logical(n_rows) else rowSums(xb < 0) > 0L
+  } else {
+    logical(n_rows)
   }
 
   disc_sd <- NULL
-  if (closure == "discrepancy") {
-    sup_mask <- present & schema$is_supply
-    sup_sum <- if (any(sup_mask)) sum(x_row[sup_mask]) else 0
-    scale_ref <- if (sup_sum > 0) {
-      sup_sum
-    } else {
-      max(sum(abs(x_row[present])), opt$sd_floor, 1e-6)
+  v_disc <- NULL
+  if (has_disc) {
+    sup_sum <- rowSums(x_zero[, schema$is_supply, drop = FALSE])
+    scale_ref <- sup_sum
+    need_abs <- sup_sum <= 0
+    if (any(need_abs)) {
+      na_idx <- which(need_abs)
+      abs_sub <- rowSums(abs(x_zero[na_idx, , drop = FALSE]))
+      scale_ref[na_idx] <- pmax(abs_sub, opt$sd_floor, 1e-6)
     }
     disc_sd <- opt$discrepancy_rel_sd * scale_ref
+    v_disc <- disc_sd * disc_sd
   }
 
-  fit <- reconcile_balance_block(
-    x0 = x_row[present],
-    sd = sd_row[present],
-    g = schema$g[present],
-    rhs = rhs_vec[[i]],
-    options = list(
-      lower = schema$lower[present],
-      upper = Inf,
-      discrepancy_sd = disc_sd,
+  fallback <- .rb_cbs_init_fallback(
+    any_present = any_present,
+    all_free = all_free,
+    has_neg = has_neg,
+    has_v_zero = has_v_zero,
+    free_mat = free_mat,
+    h_fix = h_fix,
+    rhs_vec = rhs_vec,
+    x_zero = x_zero,
+    g = g,
+    bounded = bounded,
+    has_disc = has_disc
+  )
+
+  list(
+    n_rows = n_rows,
+    x_mat = x_mat,
+    sd_mat = sd_mat,
+    x_zero = x_zero,
+    x_free = x_free,
+    v_mat = v_mat,
+    all_free = all_free,
+    all_bounded = all_bounded,
+    any_na = any_na,
+    pres_mat = pres_mat,
+    any_fix = any_fix,
+    fix_mat = fix_mat,
+    any_present = any_present,
+    rhs_vec = rhs_vec,
+    h_fix = h_fix,
+    gx_free = gx_free,
+    disc_sd = disc_sd,
+    v_disc = v_disc,
+    fallback = fallback
+  )
+}
+
+.rb_cbs_init_fallback <- function(
+  any_present,
+  all_free,
+  has_neg,
+  has_v_zero,
+  free_mat,
+  h_fix,
+  rhs_vec,
+  x_zero,
+  g,
+  bounded,
+  has_disc
+) {
+  fallback <- any_present & (has_neg | has_v_zero)
+  if (has_disc || all_free) {
+    return(fallback)
+  }
+  has_free <- rowSums(free_mat) > 0L
+  fallback <- fallback | (any_present & !has_free)
+  sup_or_unb <- (g > 0) | !bounded
+  use_cols <- g < 0
+  has_free_sup <- rowSums(free_mat[, sup_or_unb, drop = FALSE]) > 0L
+  has_free_use <- rowSums(free_mat[, use_cols, drop = FALSE]) > 0L
+  edge <- any_present & has_free & (!has_free_sup | !has_free_use)
+  if (any(edge)) {
+    ef <- which(edge)
+    abs_ef <- rowSums(abs(x_zero[ef, , drop = FALSE]))
+    ftol <- 1e-12 * pmax(1, abs(rhs_vec[ef]), abs_ef)
+    bad_hi <- !has_free_sup[ef] & (rhs_vec[ef] > h_fix[ef] + ftol)
+    bad_lo <- !has_free_use[ef] & (rhs_vec[ef] < h_fix[ef] - ftol)
+    fallback[ef[bad_hi | bad_lo]] <- TRUE
+  }
+  fallback
+}
+
+.rb_cbs_preclamp_zeros <- function(
+  x_act,
+  v_act,
+  rhs_diff,
+  g,
+  bounded,
+  all_free
+) {
+  n_act <- length(rhs_diff)
+  if (all(bounded) && min(x_act) > 0) {
+    return(list(v_act = v_act, row_clamped = logical(n_act)))
+  }
+  g_bnd <- ifelse(bounded, g, 0)
+  cm <- (x_act == 0) & ((rhs_diff * rep(g_bnd, each = n_act)) < 0)
+  if (!all_free) {
+    cm <- cm & (v_act > 0)
+  }
+  if (!any(cm)) {
+    return(list(v_act = v_act, row_clamped = logical(n_act)))
+  }
+  v_act[cm] <- 0
+  list(v_act = v_act, row_clamped = rowSums(cm) > 0L)
+}
+
+.rb_cbs_solve_vec <- function(prep, schema, has_disc) {
+  n_rows <- prep$n_rows
+  g <- schema$g
+  bounded <- is.finite(schema$lower)
+  all_bounded <- prep$all_bounded
+
+  sol <- list(
+    out_x = prep$x_mat,
+    disc = rep(0, n_rows),
+    res = double(n_rows),
+    bound_active = logical(n_rows),
+    feasible = logical(n_rows),
+    fallback = prep$fallback
+  )
+
+  all_na <- !prep$any_present
+  if (any(all_na)) {
+    sol$disc[all_na] <- NA_real_
+    sol$res[all_na] <- NA_real_
+  }
+
+  fast_idx <- which(prep$any_present & !prep$fallback)
+  if (length(fast_idx) == 0L) {
+    return(sol)
+  }
+
+  if (length(fast_idx) == n_rows) {
+    st <- list(
+      act = fast_idx,
+      x_act = prep$x_free,
+      v_act = prep$v_mat,
+      rhs_act = prep$rhs_vec,
+      h_fix_act = prep$h_fix,
+      gx_free_act = prep$gx_free,
+      v_disc_act = prep$v_disc,
+      row_clamped = logical(n_rows)
+    )
+  } else {
+    st <- list(
+      act = fast_idx,
+      x_act = prep$x_free[fast_idx, , drop = FALSE],
+      v_act = prep$v_mat[fast_idx, , drop = FALSE],
+      rhs_act = prep$rhs_vec[fast_idx],
+      h_fix_act = prep$h_fix[fast_idx],
+      gx_free_act = prep$gx_free[fast_idx],
+      v_disc_act = if (has_disc) prep$v_disc[fast_idx] else NULL,
+      row_clamped = logical(length(fast_idx))
+    )
+  }
+
+  rhs_diff0 <- st$rhs_act - st$h_fix_act - st$gx_free_act
+  pre <- .rb_cbs_preclamp_zeros(
+    st$x_act,
+    st$v_act,
+    rhs_diff0,
+    g,
+    bounded,
+    prep$all_free
+  )
+  st$v_act <- pre$v_act
+  st$row_clamped <- pre$row_clamped
+  first_iter <- TRUE
+
+  while (length(st$act) > 0L) {
+    n_act <- length(st$act)
+    g_act <- rep(g, each = n_act)
+    denom <- if (has_disc) {
+      rowSums(cbind(st$v_act, st$v_disc_act))
+    } else {
+      rowSums(st$v_act)
+    }
+    gx_cur <- if (first_iter) st$gx_free_act else rowSums(st$x_act * g_act)
+    first_iter <- FALSE
+
+    lam <- (st$rhs_act - st$h_fix_act - gx_cur) / denom
+    bad <- !(denom > 0) | !is.finite(lam)
+    disc_cand <- if (has_disc) -lam * st$v_disc_act else NULL
+    if (has_disc && !all(is.finite(range(disc_cand)))) {
+      bad <- bad | !is.finite(disc_cand)
+    }
+
+    x_cand <- st$x_act + (lam * g_act) * st$v_act
+    rng_xc <- range(x_cand)
+    if (!all(is.finite(rng_xc))) {
+      bad <- bad | (rowSums(!is.finite(x_cand)) > 0L)
+    }
+    any_bad <- any(bad)
+
+    if (all_bounded) {
+      if (!any_bad && rng_xc[1L] >= 0) {
+        viol_b <- NULL
+        row_viol <- logical(n_act)
+      } else {
+        viol_b <- if (any_bad) !bad & (x_cand < 0) else x_cand < 0
+        row_viol <- rowSums(viol_b) > 0L
+      }
+    } else if (any(bounded)) {
+      xc_b <- x_cand[, bounded, drop = FALSE]
+      viol_b <- if (any_bad) !bad & (xc_b < 0) else xc_b < 0
+      row_viol <- rowSums(viol_b) > 0L
+    } else {
+      viol_b <- NULL
+      row_viol <- logical(n_act)
+    }
+
+    if (any_bad) {
+      sol$fallback[st$act[bad]] <- TRUE
+    }
+
+    done <- if (any_bad) !bad & !row_viol else !row_viol
+    if (any(done)) {
+      sol <- .rb_cbs_commit_rows(
+        sol = sol,
+        st = st,
+        done = done,
+        x_cand = x_cand,
+        disc_cand = disc_cand,
+        prep = prep,
+        g = g,
+        g_act = g_act,
+        has_disc = has_disc
+      )
+    }
+
+    keep <- if (any_bad) !bad & row_viol else row_viol
+    if (!any(keep)) {
+      break
+    }
+    st <- .rb_cbs_subset_state(st, keep, viol_b, bounded, all_bounded, has_disc)
+  }
+
+  sol
+}
+
+.rb_cbs_commit_rows <- function(
+  sol,
+  st,
+  done,
+  x_cand,
+  disc_cand,
+  prep,
+  g,
+  g_act,
+  has_disc
+) {
+  n_act <- length(st$act)
+  idx_done <- which(done)
+  full_batch <- length(idx_done) == n_act
+  orig_done <- if (full_batch) st$act else st$act[idx_done]
+  full_table <- full_batch && (n_act == prep$n_rows)
+
+  val_d <- if (full_batch) x_cand else x_cand[idx_done, , drop = FALSE]
+  if (prep$any_fix) {
+    fix_d <- if (full_table) {
+      prep$fix_mat
+    } else {
+      prep$fix_mat[orig_done, , drop = FALSE]
+    }
+    if (any(fix_d)) {
+      x0_d <- if (full_table) {
+        prep$x_zero
+      } else {
+        prep$x_zero[orig_done, , drop = FALSE]
+      }
+      val_d[fix_d] <- x0_d[fix_d]
+    }
+  }
+
+  g_d <- if (full_batch) g_act else rep(g, each = length(orig_done))
+  sum_gv <- rowSums(val_d * g_d)
+
+  if (prep$any_na) {
+    na_d <- if (full_table) {
+      !prep$pres_mat
+    } else {
+      !prep$pres_mat[orig_done, , drop = FALSE]
+    }
+    if (any(na_d)) {
+      val_d[na_d] <- NA_real_
+    }
+  }
+
+  rhs_d <- if (full_batch) st$rhs_act else st$rhs_act[idx_done]
+  clamped_d <- if (full_batch) st$row_clamped else st$row_clamped[idx_done]
+  if (has_disc) {
+    disc_d <- if (full_batch) disc_cand else disc_cand[idx_done]
+    res_d <- sum_gv - disc_d - rhs_d
+  } else {
+    disc_d <- NULL
+    res_d <- sum_gv - rhs_d
+  }
+
+  if (full_table) {
+    sol$out_x <- val_d
+    if (has_disc) {
+      sol$disc <- disc_d
+    }
+    sol$res <- res_d
+    sol$bound_active <- clamped_d
+    sol$feasible <- rep(TRUE, prep$n_rows)
+  } else {
+    sol$out_x[orig_done, ] <- val_d
+    if (has_disc) {
+      sol$disc[orig_done] <- disc_d
+    }
+    sol$res[orig_done] <- res_d
+    sol$bound_active[orig_done] <- clamped_d
+    sol$feasible[orig_done] <- TRUE
+  }
+  sol
+}
+
+.rb_cbs_subset_state <- function(
+  st,
+  keep,
+  viol_b,
+  bounded,
+  all_bounded,
+  has_disc
+) {
+  k_idx <- which(keep)
+  x_next <- st$x_act[k_idx, , drop = FALSE]
+  v_next <- st$v_act[k_idx, , drop = FALSE]
+  vk <- viol_b[k_idx, , drop = FALSE]
+  if (all_bounded) {
+    x_next[vk] <- 0
+    v_next[vk] <- 0
+  } else if (any(bounded)) {
+    xb <- x_next[, bounded, drop = FALSE]
+    vb <- v_next[, bounded, drop = FALSE]
+    xb[vk] <- 0
+    vb[vk] <- 0
+    x_next[, bounded] <- xb
+    v_next[, bounded] <- vb
+  }
+  list(
+    act = st$act[k_idx],
+    x_act = x_next,
+    v_act = v_next,
+    rhs_act = st$rhs_act[k_idx],
+    h_fix_act = st$h_fix_act[k_idx],
+    gx_free_act = NULL,
+    v_disc_act = if (has_disc) st$v_disc_act[k_idx] else NULL,
+    row_clamped = rep(TRUE, length(k_idx))
+  )
+}
+
+.rb_cbs_solve_fallback <- function(sol, prep, schema, has_disc) {
+  fb_idx <- which(sol$fallback)
+  for (i in fb_idx) {
+    x_row <- prep$x_mat[i, ]
+    sd_row <- prep$sd_mat[i, ]
+    pres <- !is.na(x_row)
+    opt_row <- list(
+      lower = schema$lower[pres],
+      upper = rep(Inf, sum(pres)),
+      discrepancy_sd = if (has_disc) prep$disc_sd[i] else NULL
+    )
+    core <- .rb_solve_block_aug(
+      x0 = x_row[pres],
+      sd = sd_row[pres],
+      g = schema$g[pres],
+      rhs = prep$rhs_vec[i],
+      opt = opt_row
+    )
+    x_row[pres] <- core$value
+    sol$out_x[i, ] <- x_row
+    sol$disc[i] <- core$discrepancy
+    sol$res[i] <- core$residual
+    sol$bound_active[i] <- any(core$bound_active)
+    sol$feasible[i] <- core$feasible
+  }
+  sol
+}
+
+.rb_cbs_mc_mat <- function(prep, feasible, schema, has_disc, opt) {
+  n_rows <- length(feasible)
+  p <- length(schema$cols)
+  mc_mat <- matrix(NA_real_, nrow = n_rows, ncol = p)
+  feas_idx <- which(feasible)
+  for (i in feas_idx) {
+    x_row <- prep$x_mat[i, ]
+    sd_row <- prep$sd_mat[i, ]
+    pres <- !is.na(x_row)
+    opt_row <- list(
+      lower = schema$lower[pres],
+      upper = rep(Inf, sum(pres)),
+      discrepancy_sd = if (has_disc) prep$disc_sd[i] else NULL,
       mc_draws = opt$mc_draws,
       seed = NULL
     )
-  )
-
-  val_out <- x_row
-  val_out[present] <- fit$elements$value
-  sd_mc_out <- rep(NA_real_, p)
-  if (opt$mc_draws > 0L) {
-    sd_mc_out[present] <- fit$elements$sd_mc
+    mc <- .rb_block_mc_run(
+      x0 = x_row[pres],
+      sd = sd_row[pres],
+      g = schema$g[pres],
+      rhs = prep$rhs_vec[i],
+      opt = opt_row
+    )
+    mc_mat[i, pres] <- mc$sd_mc
   }
-
-  list(
-    value = val_out,
-    sd_mc = sd_mc_out,
-    discrepancy = fit$discrepancy,
-    residual = fit$residual,
-    bound_active = any(fit$elements$bound_active),
-    feasible = fit$feasible
-  )
+  mc_mat
 }
