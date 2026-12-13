@@ -1066,3 +1066,264 @@ testthat::test_that(".build_use_crop_production handles zero/NA supply fallback,
     dplyr::select(expected, -"area_code")
   )
 })
+
+testthat::test_that(".sum_by_dt matches grouped sum semantics on edge cases and strips selfref", {
+  df <- tibble::tibble(
+    year = c(2001L, 2000L, 2001L, 2000L, NA_integer_, NA_integer_),
+    polity_code = c(
+      "ESP-1800-2025",
+      "FRA-1800-2025",
+      "ESP-1800-2025",
+      "FRA-1800-2025",
+      NA_character_,
+      NA_character_
+    ),
+    value = c(1.5, NA_real_, 2.5, NA_real_, 10, NaN)
+  )
+  df_before <- df
+
+  actual <- whep:::.sum_by_dt(
+    df,
+    by_cols = c("year", "polity_code"),
+    value_col = "value",
+    out_col = "supply_value"
+  )
+  expected <- tibble::tibble(
+    year = c(2001L, 2000L, NA_integer_),
+    polity_code = c("ESP-1800-2025", "FRA-1800-2025", NA_character_),
+    supply_value = c(4, 0, 10)
+  )
+
+  testthat::expect_identical(actual, expected)
+  testthat::expect_identical(df, df_before)
+  testthat::expect_null(attr(actual, ".internal.selfref"))
+
+  # Row subsetting preserves first-appearance order and empty types
+  sub_actual <- whep:::.sum_by_dt(
+    df,
+    by_cols = c("year", "polity_code"),
+    value_col = "value",
+    out_col = "supply_value",
+    rows = c(1L, 3L)
+  )
+  testthat::expect_identical(
+    sub_actual,
+    tibble::tibble(
+      year = 2001L,
+      polity_code = "ESP-1800-2025",
+      supply_value = 4
+    )
+  )
+
+  empty_dbl <- whep:::.sum_by_dt(
+    df,
+    by_cols = c("year", "polity_code"),
+    value_col = "value",
+    out_col = "supply_value",
+    rows = integer()
+  )
+  testthat::expect_identical(
+    empty_dbl,
+    tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      supply_value = double()
+    )
+  )
+  testthat::expect_null(attr(empty_dbl, ".internal.selfref"))
+
+  int_df <- tibble::tibble(
+    year = c(2000L, 2000L),
+    area_code = c(1L, 1L),
+    value = c(3L, NA_integer_)
+  )
+  int_res <- whep:::.sum_by_dt(
+    int_df,
+    by_cols = c("year", "area_code"),
+    value_col = "value",
+    out_col = "value"
+  )
+  testthat::expect_identical(
+    int_res,
+    tibble::tibble(year = 2000L, area_code = 1L, value = 3L)
+  )
+
+  empty_int <- whep:::.sum_by_dt(
+    int_df[0L, ],
+    by_cols = c("year", "area_code"),
+    value_col = "value",
+    out_col = "value"
+  )
+  testthat::expect_identical(typeof(empty_int$value), "integer")
+})
+
+testthat::test_that(".build_crop_production handles zero-seed fast path, draught, duplicate item keys, and polity_code", {
+  .with_full_recovery({
+    crop_prod_items <- tibble::tibble(item_prod_code = c(15L, 329L, 767L))
+    draft_items <- tibble::tibble(live_anim_code = 1096L, work_hours_day = 4)
+    primary_prod <- tibble::tribble(
+      ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+      2000L, 203L,       15L,             2511L,          NA_integer_,     "tonnes", 60,
+      2000L, 203L,       15L,             2511L,          NA_integer_,     "tonnes", 40,
+      2000L, 203L,       15L,             2511L,          NA_integer_,     "ha",     30,
+      2000L, 203L,       15L,             2511L,          NA_integer_,     "ha",     10,
+      2000L, 203L,       328L,            328L,           NA_integer_,     "ha",     60,
+      2000L, 203L,       329L,            2559L,          NA_integer_,     "tonnes", 70,
+      2000L, 203L,       767L,            2661L,          NA_integer_,     "tonnes", 30,
+      2000L, 203L,       1096L,           1096L,          NA_integer_,     "LU",     10
+    )
+    crop_residues <- tibble::tribble(
+      ~year, ~area_code, ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
+      2000L, 203L,       2511L,               2105L,                  25,
+      2000L, 203L,       328L,                2106L,                  15
+    )
+    cbs_zero_seed <- tibble::tribble(
+      ~year, ~area_code, ~item_cbs_code, ~seed,
+      2000L, 203L,       2511L,          0,
+      2000L, 203L,       2559L,          NA_real_
+    )
+
+    # Zero/NA seed fast path drops seed use while keeping supply and draught use
+    res_no_seed <- whep:::.build_crop_production(
+      crop_prod_items,
+      cbs_zero_seed,
+      primary_prod,
+      crop_residues,
+      draft_items,
+      4000L
+    )
+    testthat::expect_null(attr(res_no_seed, ".internal.selfref"))
+    seed_rows <- dplyr::filter(
+      res_no_seed,
+      type == "use",
+      item_cbs_code != 4000L
+    )
+    testthat::expect_identical(nrow(seed_rows), 0L)
+    draught_rows <- dplyr::filter(
+      res_no_seed,
+      type == "use",
+      item_cbs_code == 4000L
+    )
+    total_draught <- 10 * 4 * whep:::.animal_draught_tj_per_lu_hour() * 365
+    testthat::expect_equal(
+      dplyr::arrange(draught_rows, proc_cbs_code)$value,
+      total_draught * c(0.6, 0.4)
+    )
+
+    # Duplicate crop_prod_items hits the fallback join branch with exact semantics
+    dup_items <- tibble::tibble(item_prod_code = c(15L, 15L))
+    testthat::expect_warning(
+      dup_prod <- whep:::.build_supply_crop_product(dup_items, primary_prod),
+      class = "dplyr_warning_join_relationship_many_to_many"
+    )
+    testthat::expect_equal(dup_prod$value, 200)
+    testthat::expect_null(attr(dup_prod, ".internal.selfref"))
+
+    testthat::expect_warning(
+      dup_area <- whep:::.build_crop_area_processes(dup_items, primary_prod),
+      class = "dplyr_warning_join_relationship_many_to_many"
+    )
+    testthat::expect_equal(dup_area$crop_area, 80)
+    testthat::expect_null(attr(dup_area, ".internal.selfref"))
+
+    # Native polity_code parity with positive seed
+    cbs_pos <- tibble::tribble(
+      ~year, ~area_code, ~item_cbs_code, ~seed,
+      2000L, 203L,       2511L,          12,
+      2000L, 203L,       2559L,          5
+    )
+    to_pol <- function(df) {
+      df |>
+        dplyr::mutate(polity_code = "ESP-1800-2025") |>
+        dplyr::select(-"area_code")
+    }
+    res_area <- whep:::.build_crop_production(
+      crop_prod_items,
+      cbs_pos,
+      primary_prod,
+      crop_residues,
+      draft_items,
+      4000L
+    )
+    res_pol <- whep:::.build_crop_production(
+      crop_prod_items,
+      to_pol(cbs_pos),
+      to_pol(primary_prod),
+      to_pol(crop_residues),
+      draft_items,
+      4000L
+    )
+    testthat::expect_null(attr(res_pol, ".internal.selfref"))
+    .expect_equal_unordered(
+      dplyr::select(res_pol, -"polity_code"),
+      dplyr::select(res_area, -"area_code")
+    )
+  })
+})
+
+testthat::test_that(".build_slaughtering aggregates multiple products, NA values, duplicate keys, and polity_code", {
+  slaughter_items <- tibble::tibble(live_anim_code = c(866L, 1034L))
+  slaughter_product_items <- tibble::tibble(item_cbs_code = c(2731L, 2736L))
+  cbs <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~processing,
+    2000L, 203L,       866L,           15,
+    2000L, 203L,       1034L,          0
+  )
+  primary_prod <- tibble::tribble(
+    ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    2000L, 203L,       867L,            2731L,          866L,            "tonnes", 80,
+    2000L, 203L,       868L,            2731L,          866L,            "tonnes", 20,
+    2000L, 203L,       869L,            2736L,          866L,            "tonnes", NA_real_,
+    2000L, 203L,       1035L,           2731L,          1034L,           "tonnes", 50
+  )
+
+  actual <- whep:::.build_slaughtering(
+    slaughter_items,
+    slaughter_product_items,
+    cbs,
+    primary_prod
+  )
+  expected <- tibble::tribble(
+    ~year, ~area_code, ~proc_group,    ~proc_cbs_code, ~item_cbs_code, ~value, ~type,
+    2000L, 203L,       "slaughtering", 866L,           866L,           15,     "use",
+    2000L, 203L,       "slaughtering", 866L,           2731L,          100,    "supply",
+    2000L, 203L,       "slaughtering", 866L,           2736L,          0,      "supply",
+    2000L, 203L,       "slaughtering", 1034L,          2731L,          50,     "supply"
+  )
+  .expect_equal_unordered(actual, expected)
+  testthat::expect_null(attr(actual, ".internal.selfref"))
+
+  # Duplicate slaughter_items hits the fallback join branch
+  testthat::expect_warning(
+    dup_sl <- whep:::.build_slaughtering(
+      tibble::tibble(live_anim_code = c(866L, 866L)),
+      slaughter_product_items,
+      cbs,
+      primary_prod
+    ),
+    class = "dplyr_warning_join_relationship_many_to_many"
+  )
+  testthat::expect_equal(
+    dplyr::filter(dup_sl, type == "supply", item_cbs_code == 2731L)$value,
+    200
+  )
+  testthat::expect_null(attr(dup_sl, ".internal.selfref"))
+
+  # Native polity_code key support
+  to_pol <- function(df) {
+    df |>
+      dplyr::mutate(polity_code = "ESP-1800-2025") |>
+      dplyr::select(-"area_code")
+  }
+  actual_pol <- whep:::.build_slaughtering(
+    slaughter_items,
+    slaughter_product_items,
+    to_pol(cbs),
+    to_pol(primary_prod)
+  )
+  testthat::expect_null(attr(actual_pol, ".internal.selfref"))
+  .expect_equal_unordered(
+    dplyr::select(actual_pol, -"polity_code"),
+    dplyr::select(expected, -"area_code")
+  )
+})
