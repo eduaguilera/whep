@@ -6,10 +6,6 @@
 # and its `pop` column is in THOUSANDS. Both conversions happen at Boundary 1
 # right on ingest so all internal composition, overlap resolution, and
 # reporting run natively on `(polity_code, year)` (Policy 11, whep#1674).
-# A transitional `area_code` column is attached strictly at the exit boundary
-# for un-flipped callers (`R/build_sjos_nitrogen.R`, `R/n_percapita.R`) when
-# reading external pin inputs, and omitted when native `polity_code`-only
-# inputs are supplied.
 #
 # The pin also carries five regional residual aggregates (RAFR "Africa Other",
 # RASI, REUR, RLAM, ROCE). They are not countries and resolve to no polity, so
@@ -97,10 +93,7 @@
 #' reported rather than silently discarded, since their omission is what makes
 #' the result a countries-only total rather than a world total.
 #'
-#' Every reporting polity keeps its own `polity_code` (Policy 2); when reading
-#' external pin inputs, a transitional `area_code` boundary column is attached
-#' at exit for un-flipped downstream consumers until all callers migrate to
-#' `polity_code`.
+#' Every reporting polity keeps its own `polity_code` (Policy 2).
 #'
 #' The pin does not cover every area WHEP models, and that is a bigger gap than
 #' the fold. On the real pin 190 of the 256 area codes the crosswalk resolves
@@ -234,8 +227,7 @@
 #' @return A tibble with `year`, `polity_code`, `population` (persons),
 #'   `source_pop` and `method_territory_overlap`, one row per polity and year,
 #'   sorted by year then `polity_code`, plus the reporting polity metadata
-#'   columns below (and a transitional `area_code` boundary column when reading
-#'   external pin inputs). `source_pop` carries the pin's own vocabulary
+#'   columns below. `source_pop` carries the pin's own vocabulary
 #'   (`"Original"`, `"Linear interpolation"`, `"First value carried
 #'   backwards"`), joined with `" + "` when pre-split ISO3 codes collapse into
 #'   one predecessor polity, or `"UN WPP 2024"` / `"FAOSTAT FBS"` for fallback-
@@ -262,7 +254,6 @@ read_population <- function(
   population_source <- rlang::arg_match(population_source)
   territory_overlap <- rlang::arg_match(territory_overlap)
   raw <- data$gdp_population %||% whep_read_file("gdp-population")
-  native_only <- .pop_is_native_input(raw)
   parsed <- .pop_parse(raw, years)
   .pop_report_unmapped(parsed)
   .pop_report_folded(parsed)
@@ -277,7 +268,7 @@ read_population <- function(
     .pop_fill_from_fbs(population_source, data$fbs_population, years) |>
     dplyr::arrange(.data$year, .data$polity_code) |>
     .pop_resolve_overlaps(territory_overlap) |>
-    .pop_attach_boundary_cols(include_area_code = !native_only)
+    .attach_polity_code_metadata(role = "reporting")
 }
 
 # ---- Private helpers -------------------------------------------------------
@@ -397,35 +388,6 @@ read_population <- function(
     polity_code_column = "polity_code"
   )
   as.character(resolved$polity_code)
-}
-
-# Attach reporting polity metadata and, for external pin reads only, a
-# transitional `area_code` boundary column derived 1:1 from `polity_code` via
-# `whep::polity_area_crosswalk`.
-# Transitional Policy-11 boundary column: drop `include_area_code` once
-# `R/build_sjos_nitrogen.R` and `R/n_percapita.R` flip to `polity_code`.
-.pop_attach_boundary_cols <- function(out, include_area_code = TRUE) {
-  res <- .attach_polity_code_metadata(out, role = "reporting")
-  if (!isTRUE(include_area_code)) {
-    return(res)
-  }
-  cw <- whep::polity_area_crosswalk
-  cw_ok <- cw[!is.na(cw$polity_code), c("polity_code", "area_code")]
-  ac <- as.integer(cw_ok$area_code[match(res$polity_code, cw_ok$polity_code)])
-  res <- dplyr::mutate(res, area_code = ac, polity_area_code = ac)
-  leading <- intersect(
-    c(
-      "year",
-      "polity_code",
-      "area_code",
-      "polity_area_code",
-      "reporting_polity_code",
-      "reporting_polity_name",
-      "reporting_polity_has_geometry"
-    ),
-    names(res)
-  )
-  dplyr::select(res, dplyr::all_of(leading), dplyr::everything())
 }
 
 # A predecessor polity row can sum several ISO3 codes whose provenance differs,
@@ -802,35 +764,16 @@ read_population <- function(
 # table, so an uncovered territory is not understated -- it is absent, and the
 # output looks complete. Until this warned, the only diagnostics were the two
 # messages above, and neither can see the omission (#543).
-#
-# Transitional `geo_col = "area_code"` support stays active while
-# `R/food_supply.R` and `R/n_percapita.R` still pass `area_code`-keyed frames;
-# drop once those callers migrate completely to `polity_code`.
 .warn_missing_population <- function(
   agg,
   population,
   mass_col,
-  quantity,
-  geo_col = NULL
+  quantity
 ) {
   if (!isTRUE(getOption("whep.warn_missing_population", TRUE))) {
     return(invisible(NULL))
   }
-  geo_col <- geo_col %||%
-    if (
-      rlang::has_name(agg, "polity_code") &&
-        rlang::has_name(population, "polity_code")
-    ) {
-      "polity_code"
-    } else if (
-      rlang::has_name(agg, "area_code") &&
-        rlang::has_name(population, "area_code")
-    ) {
-      "area_code"
-    } else {
-      "polity_code"
-    }
-  dropped <- .missing_denominator_rows(agg, population, mass_col, geo_col)
+  dropped <- .missing_denominator_rows(agg, population, mass_col)
   if (nrow(dropped) == 0L) {
     return(invisible(dropped))
   }
@@ -853,29 +796,22 @@ read_population <- function(
   invisible(dropped)
 }
 
-# Territories in `agg` with no `(year, geo_col)` match in `population`, heaviest
-# first. Runs natively on `polity_code` (and supports transitional `area_code`
-# for un-flipped callers) using base aggregation so year-free reporting does not
-# add a territorial grouping to `join_audit`.
-.missing_denominator_rows <- function(agg, population, mass_col, geo_col) {
-  pop_keys <- paste(population$year, population[[geo_col]], sep = "\r")
-  agg_keys <- paste(agg$year, agg[[geo_col]], sep = "\r")
+# Polities in `agg` with no `(year, polity_code)` match in `population`,
+# heaviest first. Uses base aggregation so year-free reporting does not add a
+# territorial grouping to `join_audit`.
+.missing_denominator_rows <- function(agg, population, mass_col) {
+  pop_keys <- paste(population$year, population$polity_code, sep = "\r")
+  agg_keys <- paste(agg$year, agg$polity_code, sep = "\r")
   miss <- agg[!agg_keys %in% pop_keys, , drop = FALSE]
-  is_area <- identical(geo_col, "area_code")
   if (nrow(miss) == 0L) {
-    empty <- if (is_area) {
-      tibble::tibble(area_code = integer())
-    } else {
-      tibble::tibble(polity_code = character())
-    }
-    return(dplyr::mutate(
-      empty,
+    return(tibble::tibble(
+      polity_code = character(),
       mass = numeric(),
       area_years = integer(),
       label = character()
     ))
   }
-  groups <- split(miss[[mass_col]], as.character(miss[[geo_col]]))
+  groups <- split(miss[[mass_col]], as.character(miss$polity_code))
   codes <- names(groups)
   mass <- vapply(groups, function(v) sum(v, na.rm = TRUE), numeric(1L))
   counts <- lengths(groups)
@@ -883,16 +819,6 @@ read_population <- function(
   codes <- unname(codes[ord])
   mass <- unname(mass[ord])
   counts <- unname(counts[ord])
-  if (is_area) {
-    return(
-      tibble::tibble(
-        area_code = as.integer(codes),
-        mass = mass,
-        area_years = as.integer(counts)
-      ) |>
-        .missing_denominator_labels()
-    )
-  }
   pr <- whep::polity_regions
   pnames <- pr$polity_name[match(codes, pr$polity_code)]
   labels <- paste0(
@@ -913,28 +839,6 @@ read_population <- function(
   )
 }
 
-# One "Name (code, n area-years)" bullet per dropped area. Kept for the
-# transitional `geo_col = "area_code"` path and un-flipped `R/sjos_n_run.R`.
-.missing_denominator_labels <- function(dropped) {
-  if (nrow(dropped) == 0L) {
-    return(dplyr::mutate(dropped, label = character(0)))
-  }
-  dropped |>
-    add_area_name() |>
-    dplyr::mutate(
-      label = paste0(
-        dplyr::coalesce(.data$area_name, "unnamed area"),
-        " (",
-        .data$area_code,
-        ", ",
-        .data$area_years,
-        " area-year",
-        dplyr::if_else(.data$area_years == 1L, "", "s"),
-        ")"
-      )
-    )
-}
-
 # A real read_population() slice: the five largest polities in 2010, with the
 # pin's thousands already converted to persons.
 .example_population <- function() {
@@ -947,5 +851,5 @@ read_population <- function(
     2010L, "BRA-1909-2025", 196353500
   ) |>
     dplyr::mutate(method_territory_overlap = "federation") |>
-    .pop_attach_boundary_cols(include_area_code = TRUE)
+    .attach_polity_code_metadata(role = "reporting")
 }

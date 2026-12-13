@@ -15,7 +15,7 @@ testthat::test_that("build_livestock_ghg_extension example has expected structur
     result,
     c(
       "year",
-      "area_code",
+      "polity_code",
       "item_cbs_code",
       "impact_u",
       "method_ghg",

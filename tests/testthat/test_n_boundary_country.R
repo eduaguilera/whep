@@ -861,11 +861,16 @@ testthat::test_that("the country table refuses inputs it cannot read faithfully"
 testthat::test_that("the country table example runs and is coherent", {
   out <- whep::build_n_boundary_country(example = TRUE)
   testthat::expect_named(out, c("country", "diagnostics"))
+  # Ordered by polity_code: AFG-1919-2025 then ARM-1991-2025.
+  testthat::expect_equal(
+    out$country$polity_code,
+    c("AFG-1919-2025", "ARM-1991-2025")
+  )
   testthat::expect_equal(
     out$country$boundary_side,
-    c("Exceedance", "Within_boundary")
+    c("Within_boundary", "Exceedance")
   )
-  testthat::expect_equal(out$country$exceedance_n_t, c(6, 4))
+  testthat::expect_equal(out$country$exceedance_n_t, c(4, 6))
   testthat::expect_equal(out$diagnostics$exceedance_gap_n_t, 0)
 })
 

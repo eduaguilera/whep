@@ -42,7 +42,7 @@ testthat::test_that("get_feed_intake builds internally instead of reading feed_i
   testthat::expect_s3_class(out, "tbl_df")
   redist_cols <- c(
     "year",
-    "area_code",
+    "polity_code",
     "territory",
     "sub_territory",
     "livestock_category",
@@ -64,7 +64,7 @@ testthat::test_that("get_feed_intake builds internally instead of reading feed_i
   testthat::expect_s3_class(cbs_out, "tbl_df")
   cbs_cols <- c(
     "year",
-    "area_code",
+    "polity_code",
     "live_anim_code",
     "item_cbs_code",
     "feed_type",

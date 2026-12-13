@@ -168,8 +168,7 @@ build_n_percapita <- function(
     anth_in$data,
     pop_in$data,
     "anthropogenic_n_t",
-    "anthropogenic nitrogen",
-    geo_col = "polity_code"
+    "anthropogenic nitrogen"
   )
   out <- anth_in$data |>
     dplyr::inner_join(
@@ -194,21 +193,9 @@ build_n_percapita <- function(
 # carrying the same framing stamp the computed path emits.
 .example_n_percapita <- function() {
   tibble::tribble(
-    ~year,
-    ~area_code,
-    ~n_percapita_kg,
-    ~framing,
-    ~method_population,
-    2000L,
-    10L,
-    8.5,
-    "synthetic_bnf",
-    "supplied",
-    2000L,
-    20L,
-    22,
-    "synthetic_bnf",
-    "supplied"
+    ~year, ~polity_code,    ~n_percapita_kg, ~framing,        ~method_population,
+    2000L, "AUS-1901-2025", 8.5,             "synthetic_bnf", "supplied",
+    2000L, "BWA-1966-2025", 22,              "synthetic_bnf", "supplied"
   ) |>
     .add_reporting_polity_columns()
 }

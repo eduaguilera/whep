@@ -53,7 +53,7 @@ testthat::test_that("build_water_balance closes the water budget exactly", {
     c(
       "lon",
       "lat",
-      "area_code",
+      "polity_code",
       "year",
       "drainage_mm",
       "aet_mm",
@@ -112,7 +112,7 @@ testthat::test_that("get_soc_climate_drivers returns monthly climate drivers", {
     c(
       "lon",
       "lat",
-      "area_code",
+      "polity_code",
       "year",
       "month",
       "temp_c",
@@ -422,16 +422,16 @@ testthat::test_that("get_soc_climate_drivers reads real CRU for a few cells", {
   testthat::expect_true(all(pet_sel$value >= 0 & pet_sel$value < 20))
 })
 
-testthat::test_that("polity resolution aggregates by year and area_code", {
+testthat::test_that("polity resolution aggregates by year and polity_code", {
   testthat::skip_if_not_installed("pointblank")
   grid <- whep::build_water_balance(resolution = "grid", example = TRUE)
   pol <- whep::build_water_balance(resolution = "polity", example = TRUE)
 
-  pointblank::expect_col_exists(pol, c("year", "area_code"))
+  pointblank::expect_col_exists(pol, c("year", "polity_code"))
   testthat::expect_false(rlang::has_name(pol, "lon"))
   testthat::expect_equal(
     nrow(pol),
-    nrow(dplyr::distinct(grid, year, area_code))
+    nrow(dplyr::distinct(grid, year, polity_code))
   )
 })
 

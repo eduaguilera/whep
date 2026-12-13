@@ -1176,8 +1176,8 @@ build_urban_n <- function(...) {
   methods = list(residual = "nearest", local_residual = "room_cap")
 ) {
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~year, ~human_n_t, ~method_human,
-    -0.25, -0.25, 203L, 2020L, 4.5, "calibration_rate|room_weighted"
+    ~lon,  ~lat,  ~polity_code,    ~year, ~human_n_t, ~method_human,
+    -0.25, -0.25, "ESP-1800-2025", 2020L, 4.5,        "calibration_rate|room_weighted"
   ) |>
     dplyr::mutate(
       human_n_relocated_t = 0,

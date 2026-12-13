@@ -172,10 +172,18 @@ testthat::test_that("build_sjos_nitrogen(example = TRUE) returns every table", {
 testthat::test_that("the footprint carries the consumer's nourishment class", {
   out <- .sjos_example()
   expected <- out$nourishment |>
-    dplyr::select("year", target_area = "area_code", expected = "nourish")
+    dplyr::select(
+      "year",
+      target_polity_code = "polity_code",
+      expected = "nourish"
+    )
   for (tbl in c("fp_all", "fp_food")) {
     fp <- out$footprint[[tbl]]
-    checked <- dplyr::left_join(fp, expected, by = c("year", "target_area"))
+    checked <- dplyr::left_join(
+      fp,
+      expected,
+      by = c("year", "target_polity_code")
+    )
     testthat::expect_equal(nrow(checked), nrow(fp))
     testthat::expect_identical(checked$target_nourish, checked$expected)
     testthat::expect_false(anyNA(fp$target_nourish))
@@ -681,24 +689,28 @@ testthat::test_that("country_table adds the country-year table and nothing else"
   testthat::expect_identical(out[names(base)], base)
   testthat::expect_named(out$country_table, c("country", "diagnostics"))
 
-  # Two countries of the fixture: agricultural land from data$ag_land, the
-  # boundary side after aggregation and the class from the driver's own band.
+  # Two countries of the fixture (AFG-1919-2025, ARM-1991-2025): agricultural
+  # land from data$ag_land, the boundary side after aggregation and the class
+  # from the driver's own band.
   country <- out$country_table$country
-  testthat::expect_equal(country$area_code, 1:2)
-  testthat::expect_equal(country$ag_area_ha, c(390, 160))
+  testthat::expect_equal(
+    country$polity_code,
+    c("AFG-1919-2025", "ARM-1991-2025")
+  )
+  testthat::expect_equal(country$ag_area_ha, c(160, 390))
   testthat::expect_equal(
     country$exceedance_n_t,
     dplyr::summarise(
       out$boundary_surplus$country,
       x = sum(.data$exceedance_n_t),
-      .by = "area_code"
+      .by = "polity_code"
     ) |>
-      dplyr::arrange(.data$area_code) |>
+      dplyr::arrange(.data$polity_code) |>
       dplyr::pull("x")
   )
   testthat::expect_equal(
     country$nourish,
-    dplyr::arrange(out$nourishment, .data$area_code)$nourish
+    dplyr::arrange(out$nourishment, .data$polity_code)$nourish
   )
   testthat::expect_equal(
     as.character(country$sjos_class),
@@ -710,7 +722,7 @@ testthat::test_that("country_table adds the country-year table and nothing else"
   low <- quiet(example = TRUE, country_table = TRUE, beyond_share_cut = 0.2)
   testthat::expect_equal(
     low$country_table$country$boundary_side,
-    c("Exceedance", "Within_boundary")
+    c("Within_boundary", "Exceedance")
   )
   testthat::expect_equal(
     low$country_table$country$beyond_share_cut,

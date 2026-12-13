@@ -2,7 +2,7 @@
 % Please edit documentation in R/fbs_population.R
 \name{read_fbs_population}
 \alias{read_fbs_population}
-\title{Read FAOSTAT Food Balance Sheet population on WHEP area codes.}
+\title{Read FAOSTAT Food Balance Sheet population on WHEP polity codes.}
 \usage{
 read_fbs_population(years = NULL, data = list(), example = FALSE)
 }
@@ -19,18 +19,18 @@ read_fbs_population(years = NULL, data = list(), example = FALSE)
 data. Defaults to \code{FALSE}.}
 }
 \value{
-A tibble with \code{year}, \code{area_code}, \code{population} (persons) and
+A tibble with \code{year}, \code{polity_code}, \code{population} (persons) and
 \code{source_pop} (\code{"FAOSTAT FBS old"} or \code{"FAOSTAT FBS new"}, naming which pin
-the row came from), one row per area code and year, sorted by year then
-area code, plus the polity columns below.
+the row came from), one row per polity and year, sorted by year then
+polity code, plus the reporting polity columns below.
 }
 \description{
 Reads item 2501 "Population", element 511 "Total Population - Both sexes",
 from the \code{faostat-fbs-old} and \code{faostat-fbs-new} pins — the same two pins
 \code{\link[=build_commodity_balances]{build_commodity_balances()}} reads for the food itself — and returns
-population per area and year on the numeric \code{area_code} the rest of the
-package uses. FAOSTAT publishes it in thousands; it is converted to persons
-here.
+population per polity and year on the year-aware \code{polity_code} key the
+package uses internally. FAOSTAT publishes it in thousands; it is converted
+to persons here.
 
 This is the one population source WHEP has that is \strong{not} keyed on a
 present-day ISO3 code. It is keyed on the FAOSTAT area code, the same key
@@ -45,7 +45,7 @@ The two pins overlap over 2010–2013 and disagree there, sometimes sharply:
 FAOSTAT area 272 Serbia in 2010 is 9,647,000 in \code{faostat-fbs-old} against
 7,395,860 in \code{faostat-fbs-new}, because the old vintage's Serbia includes
 Kosovo and the new one does not. \code{faostat-fbs-new} wins an overlapping
-\verb{(year, area_code)}, which is the order \code{build_commodity_balances()} gives
+\verb{(year, polity_code)}, which is the order \code{build_commodity_balances()} gives
 the same two pins for the numerator.
 
 FAOSTAT's regional and grouping aggregates (\code{World}, \code{Africa},
@@ -58,12 +58,10 @@ does land on a bucket of its own, so a bucket-only filter admitted it on top
 of its four members — 1.46 billion persons in 2021 (#939). Every area
 dropped for having a bucket and no polity is named in a message.
 
-\code{area_code} is \code{polity_area_code}, a \strong{bucket, not an identity}, resolved
-year by year exactly as the commodity balances resolve it. On the real pins no
-bucket-year receives more than one FAOSTAT area, so no row here sums two
-territories — but note South Sudan (277) has no population row in either pin,
-so bucket 206 from 2012 is Sudan alone, where the \code{gdp-population} pin sums
-\code{SDN + SSD} onto it.
+\code{polity_code} is resolved year by year exactly as the commodity balances
+resolve it. On the real pins no polity-year receives more than one FAOSTAT
+area, so no row here sums two territories — note South Sudan (277) has no
+population row in either pin, so Sudan from 2012 carries Sudan alone.
 }
 \section{Polity columns}{
 

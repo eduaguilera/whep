@@ -20,8 +20,7 @@ alone, only when it is positive.}
 perennial via \code{Herb_Woody}. Defaults to \link{items_prod_full}.}
 }
 \value{
-A tibble with one row per \verb{(term, polity_code)} (or transitional
-\verb{(term, area_code)} for legacy \code{area_code}-only input):
+A tibble with one row per \verb{(term, polity_code)}:
 \itemize{
 \item \code{term}: \code{"fodder"} or \code{"temp_grassland_netting"}.
 \item \code{polity_code}: the polity.

@@ -125,7 +125,7 @@ test_that("missing input columns abort", {
 test_that("get_crop_land_extension(example = TRUE) returns the expected shape", {
   res <- whep::get_crop_land_extension(example = TRUE)
   expect_true(all(
-    c("year", "area_code", "item_cbs_code", "impact_u", "method_land") %in%
+    c("year", "polity_code", "item_cbs_code", "impact_u", "method_land") %in%
       names(res)
   ))
   expect_true(all(res$impact_u > 0))
@@ -687,10 +687,10 @@ test_that("get_arable_permanent_land reconstructs FAO cropland = arable + perman
   # arable + permanent == cropland exactly (all fixture rows have arable<=cropland)
   expect_equal(ap$arable_ha + ap$permanent_ha, ap$cropland_ha)
   # missing-permanent country: permanent filled from cropland - arable
-  alb <- ap[ap$area_code == 3L, ]
+  alb <- ap[ap$polity_code == "ALB-1913-2025", ]
   expect_equal(alb$permanent_ha, 300000) # inferred remainder, converted to ha
   # missing-arable country: arable filled from cropland - permanent
-  dza <- ap[ap$area_code == 4L, ]
+  dza <- ap[ap$polity_code == "DZA-1962-2025", ]
   expect_equal(dza$arable_ha, 380000) # inferred remainder, converted to ha
   expect_true(all(ap$source == "fao"))
 })
@@ -708,8 +708,8 @@ test_that("reported zero land components remain distinct from missing reports", 
     data = zero_components,
     years = 2020L
   )
-  all_permanent <- ap[ap$area_code == 3L, ]
-  all_arable <- ap[ap$area_code == 4L, ]
+  all_permanent <- ap[ap$polity_code == "ALB-1913-2025", ]
+  all_arable <- ap[ap$polity_code == "DZA-1962-2025", ]
 
   expect_equal(all_permanent$arable_ha, 0)
   expect_equal(all_permanent$permanent_ha, 10000)
@@ -717,13 +717,15 @@ test_that("reported zero land components remain distinct from missing reports", 
   expect_equal(all_arable$permanent_ha, 0)
 })
 
-# whep#716: both land legs aggregate onto `polity_area_code`, and must read the
-# crosswalk the pipeline resolves through (`.polity_crosswalk()`). On the shipped
-# `polity_area_crosswalk` the Rest-of-World members promoted by whep#628 still
-# carry 999, so their land area would be summed into a bucket that
-# get_primary_production() no longer keys on.
-test_that("get_arable_permanent_land keys FAO land on the pipeline's bucket", {
+# whep#716: both land legs resolve onto native `polity_code` via the live
+# crosswalk so former Rest-of-World members promoted by whep#628 stay on their
+# own polity codes instead of collapsing into `ROW-1850-2025`.
+test_that("get_arable_permanent_land keys FAO land on native polity_code", {
   expected <- .promoted_row_members()
+  expected_pol <- whep::add_polity_code(tibble::tibble(
+    area_code = expected$area_code_expected,
+    year = 2020L
+  ))$polity_code
   fao <- tibble::tibble(
     `Area Code` = rep(expected$area_code, each = 2L),
     `Item Code` = rep(c(6620, 6621), times = nrow(expected)),
@@ -735,14 +737,19 @@ test_that("get_arable_permanent_land keys FAO land on the pipeline's bucket", {
 
   ap <- whep::get_arable_permanent_land(data = fao, years = 2020)
 
-  expect_setequal(ap$area_code, expected$area_code_expected)
-  expect_false(999L %in% ap$area_code)
+  expect_setequal(ap$polity_code, expected_pol)
+  expect_false("ROW-1850-2025" %in% ap$polity_code)
+  expect_false("area_code" %in% names(ap))
   # Syria (212) files its own FAOSTAT returns and is not a residual territory.
-  expect_equal(ap$cropland_ha[ap$area_code == 212L], 10000)
+  expect_equal(ap$cropland_ha[ap$polity_code == "SYR-1967-2025"], 10000)
 })
 
-test_that("get_arable_permanent_land keys the LUH2 backcast on the same bucket", {
+test_that("get_arable_permanent_land keys the LUH2 backcast on native polity_code", {
   expected <- .promoted_row_members_iso3()
+  expected_pol <- whep::add_polity_code(tibble::tibble(
+    area_code = expected$area_code_expected,
+    year = 1960L
+  ))$polity_code
   fao <- tibble::tibble(
     `Area Code` = rep(expected$area_code_expected, each = 2L),
     `Item Code` = rep(c(6620, 6621), times = nrow(expected)),
@@ -765,20 +772,21 @@ test_that("get_arable_permanent_land keys the LUH2 backcast on the same bucket",
   )
   pre <- ap[ap$year == 1960L, ]
 
-  expect_setequal(pre$area_code, expected$area_code_expected)
-  expect_false(999L %in% pre$area_code)
-  expect_true(212L %in% pre$area_code)
+  expect_setequal(pre$polity_code, expected_pol)
+  expect_false("ROW-1850-2025" %in% pre$polity_code)
+  expect_true("SYR-1946-1967" %in% pre$polity_code)
 })
 
 test_that("get_arable_permanent_land drops the FAOSTAT China aggregate 351", {
   ap <- whep::get_arable_permanent_land(data = .rl_fixture(), years = 2020)
-  expect_false(351L %in% ap$area_code)
+  expect_false(anyNA(ap$polity_code))
+  expect_equal(nrow(ap), 4L)
 })
 
 test_that("get_arable_permanent_land gives TUN/PRT the physical permanent share (~0.43/0.47, not 0.73)", {
   ap <- whep::get_arable_permanent_land(data = .rl_fixture(), years = 2020)
-  tun <- ap[ap$area_code == 222L, ]
-  prt <- ap[ap$area_code == 174L, ]
+  tun <- ap[ap$polity_code == "TUN-1881-2025", ]
+  prt <- ap[ap$polity_code == "PRT-1800-2025", ]
   tun_share <- tun$permanent_ha / tun$cropland_ha
   prt_share <- prt$permanent_ha / prt$cropland_ha
   # Tunisia physical permanent share is ~0.43, NOT the ~0.73 of harvested-area
@@ -846,7 +854,7 @@ test_that("land-base readers accept snake case without mutating supplied data ta
   )
   luh2_names <- names(luh2)
   cft <- whep:::.read_luh2_cft(luh2)
-  tun <- cft[cft$area_code == 222L, ]
+  tun <- cft[cft$polity_code == "TUN-1881-2025", ]
 
   expect_named(luh2, luh2_names)
   expect_equal(tun$annual, 1e6)
@@ -1003,11 +1011,15 @@ test_that("fallow weights fall back independently for unsupported areas", {
   )
 
   totals <- res |>
-    dplyr::summarise(impact_u = sum(.data$impact_u), .by = area_code)
-  expect_equal(totals$impact_u[match(1:3, totals$area_code)], c(600, 500, 500))
-  expect_equal(res$impact_u[res$area_code == 1L], c(400, 200))
-  expect_equal(res$impact_u[res$area_code == 2L], c(125, 375))
-  expect_equal(res$impact_u[res$area_code == 3L], c(250, 250))
+    dplyr::summarise(impact_u = sum(.data$impact_u), .by = polity_code)
+  pol_ord <- c("ARM-1991-2025", "AFG-1919-2025", "ALB-1913-2025")
+  expect_equal(
+    totals$impact_u[match(pol_ord, totals$polity_code)],
+    c(600, 500, 500)
+  )
+  expect_equal(res$impact_u[res$polity_code == "ARM-1991-2025"], c(400, 200))
+  expect_equal(res$impact_u[res$polity_code == "AFG-1919-2025"], c(125, 375))
+  expect_equal(res$impact_u[res$polity_code == "ALB-1913-2025"], c(250, 250))
 })
 
 test_that("impossible arable reconciliation fails explicitly", {
@@ -1150,7 +1162,7 @@ test_that("area 127's 500 ha of arable land with no crop rows is carried", {
   unallocated <- out[is.na(out$item_cbs_code), ]
   expect_equal(nrow(unallocated), 1L)
   expect_equal(unallocated$impact_u, 500)
-  expect_equal(unallocated$area_code, 127L)
+  expect_equal(unallocated$polity_code, "MHL-1874-2025")
   # The perennial half of the same country-year still reconciles to FAO.
   peren <- out[!is.na(out$item_cbs_code), ]
   expect_equal(sum(peren$impact_u), 900)
@@ -1348,24 +1360,31 @@ test_that("check_fodder_land_share reports the fodder share of arable land", {
   )
   expect_setequal(
     names(res),
-    c("year", "area_code", "fodder_ha", "arable_ha", "fodder_share", "flagged")
+    c(
+      "year",
+      "polity_code",
+      "fodder_ha",
+      "arable_ha",
+      "fodder_share",
+      "flagged"
+    )
   )
-  au <- res[res$area_code == 10L, ]
+  au <- res[res$polity_code == "AUS-1901-2025", ]
   expect_equal(au$fodder_ha, 700)
   expect_equal(au$arable_ha, 1000) # perennial 2560 excluded
   expect_equal(au$fodder_share, 0.7)
   expect_true(au$flagged)
-  ok <- res[res$area_code == 20L, ]
+  ok <- res[res$polity_code == "BWA-1966-2025", ]
   expect_equal(ok$fodder_share, 0.1)
   expect_false(ok$flagged)
 })
 
 test_that("check_fodder_land_share honours threshold and perennial-only years", {
   extension <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~impact_u,
-    2020L, 10L, 2003L, 700,
-    2020L, 10L, 2511L, 300,
-    2020L, 30L, 2560L, 400 # perennial only: no arable land to attribute
+    ~year, ~polity_code,    ~item_cbs_code, ~impact_u,
+    2020L, "AUS-1901-2025", 2003L,          700,
+    2020L, "AUS-1901-2025", 2511L,          300,
+    2020L, "FRA-1919-2025", 2560L,          400 # perennial only: no arable land
   )
   lenient <- whep::check_fodder_land_share(
     extension,
@@ -1373,8 +1392,8 @@ test_that("check_fodder_land_share honours threshold and perennial-only years", 
     items_prod_full = .fao_fodder_items()
   )
   expect_false(any(lenient$flagged))
-  # a country-year with no arable row has no arable attribution to check
-  expect_equal(nrow(lenient[lenient$area_code == 30L, ]), 0L)
+  # a polity-year with no arable row has no arable attribution to check
+  expect_equal(nrow(lenient[lenient$polity_code == "FRA-1919-2025", ]), 0L)
 })
 
 test_that("check_fodder_land_share rejects a missing column and a bad threshold", {

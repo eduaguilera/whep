@@ -27,22 +27,22 @@
 
 testthat::test_that(".build_processing works for processed items", {
   coeffs <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code_to_process, ~value_to_process, ~item_cbs_code_processed, ~final_value_processed,
-    2000, 1, 1, 10, 2, 20,
-    2000, 1, 1, 10, 3, 30,
-    2000, 1, 4, 20, 2, 40,
-    2000, 2, 5, 30, 6, 20
+    ~year, ~polity_code,    ~item_cbs_code_to_process, ~value_to_process, ~item_cbs_code_processed, ~final_value_processed,
+    2000,  "ESP-1800-2025", 1,                         10,                2,                        20,
+    2000,  "ESP-1800-2025", 1,                         10,                3,                        30,
+    2000,  "ESP-1800-2025", 4,                         20,                2,                        40,
+    2000,  "FRA-1919-2025", 5,                         30,                6,                        20
   )
 
   expected <- tibble::tribble(
-    ~year, ~area_code, ~proc_group, ~proc_cbs_code, ~item_cbs_code, ~value, ~type,
-    2000, 1, "processing", 1, 2, 20, "supply",
-    2000, 1, "processing", 1, 3, 30, "supply",
-    2000, 1, "processing", 1, 1, 10, "use",
-    2000, 1, "processing", 4, 2, 40, "supply",
-    2000, 1, "processing", 4, 4, 20, "use",
-    2000, 2, "processing", 5, 6, 20, "supply",
-    2000, 2, "processing", 5, 5, 30, "use"
+    ~year, ~polity_code,    ~proc_group,  ~proc_cbs_code, ~item_cbs_code, ~value, ~type,
+    2000,  "ESP-1800-2025", "processing", 1,              2,              20,     "supply",
+    2000,  "ESP-1800-2025", "processing", 1,              3,              30,     "supply",
+    2000,  "ESP-1800-2025", "processing", 1,              1,              10,     "use",
+    2000,  "ESP-1800-2025", "processing", 4,              2,              40,     "supply",
+    2000,  "ESP-1800-2025", "processing", 4,              4,              20,     "use",
+    2000,  "FRA-1919-2025", "processing", 5,              6,              20,     "supply",
+    2000,  "FRA-1919-2025", "processing", 5,              5,              30,     "use"
   )
 
   coeffs |>
@@ -52,21 +52,21 @@ testthat::test_that(".build_processing works for processed items", {
 
 testthat::test_that(".build_use_husbandry gives feed intake needs for animal husbandry", {
   feed_intake <- tibble::tribble(
-    ~year, ~area_code, ~live_anim_code, ~item_cbs_code, ~supply,
-    2000, 1, 1, 2, 20,
-    2000, 1, 1, 3, 40,
-    2000, 2, 4, 6, 40,
-    2000, 2, 5, 6, 20,
-    2001, 2, 5, 7, 20
+    ~year, ~polity_code,    ~live_anim_code, ~item_cbs_code, ~supply,
+    2000,  "ESP-1800-2025", 1,               2,              20,
+    2000,  "ESP-1800-2025", 1,               3,              40,
+    2000,  "FRA-1919-2025", 4,               6,              40,
+    2000,  "FRA-1919-2025", 5,               6,              20,
+    2001,  "FRA-1919-2025", 5,               7,              20
   )
 
   expected <- tibble::tribble(
-    ~year, ~area_code, ~proc_cbs_code, ~item_cbs_code, ~value, ~type,
-    2000, 1, 1, 2, 20, "use",
-    2000, 1, 1, 3, 40, "use",
-    2000, 2, 4, 6, 40, "use",
-    2000, 2, 5, 6, 20, "use",
-    2001, 2, 5, 7, 20, "use"
+    ~year, ~polity_code,    ~proc_cbs_code, ~item_cbs_code, ~value, ~type,
+    2000,  "ESP-1800-2025", 1,              2,              20,     "use",
+    2000,  "ESP-1800-2025", 1,              3,              40,     "use",
+    2000,  "FRA-1919-2025", 4,              6,              40,     "use",
+    2000,  "FRA-1919-2025", 5,              6,              20,     "use",
+    2001,  "FRA-1919-2025", 5,              7,              20,     "use"
   )
 
   feed_intake |>
@@ -78,15 +78,15 @@ testthat::test_that(".build_supply_husbandry gives livestock and non-slaughter p
   husbandry_items <- tibble::tibble(live_anim_code = c(1, 2))
 
   primary_prod <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
-    2000, 1, 1, 1, NA, "heads", 100,
-    2000, 1, 2, 2, NA, "heads", 200,
-    2000, 1, 5, 6, 1, "tonnes", 40,
-    2000, 1, 7, 8, 1, "tonnes", 45,
-    2001, 1, 1, 1, NA, "heads", 150,
-    2001, 1, 7, 8, 1, "tonnes", 50,
-    2001, 1, 7, 9, NA, "tonnes", 50,
-    2002, 1, 7, 2, 3, "tonnes", 50
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    2000,  "ESP-1800-2025", 1,               1,              NA,              "heads",  100,
+    2000,  "ESP-1800-2025", 2,               2,              NA,              "heads",  200,
+    2000,  "ESP-1800-2025", 5,               6,              1,               "tonnes", 40,
+    2000,  "ESP-1800-2025", 7,               8,              1,               "tonnes", 45,
+    2001,  "ESP-1800-2025", 1,               1,              NA,              "heads",  150,
+    2001,  "ESP-1800-2025", 7,               8,              1,               "tonnes", 50,
+    2001,  "ESP-1800-2025", 7,               9,              NA,              "tonnes", 50,
+    2002,  "ESP-1800-2025", 7,               2,              3,               "tonnes", 50
   )
 
   slaughter_product_items <- tibble::tibble(
@@ -94,12 +94,12 @@ testthat::test_that(".build_supply_husbandry gives livestock and non-slaughter p
   )
 
   expected <- tibble::tribble(
-    ~year, ~area_code, ~proc_cbs_code, ~item_cbs_code, ~value, ~type,
-    2000, 1, 1, 1, 100, "supply",
-    2000, 1, 2, 2, 200, "supply",
-    2000, 1, 1, 8, 45, "supply",
-    2001, 1, 1, 1, 150, "supply",
-    2001, 1, 1, 8, 50, "supply"
+    ~year, ~polity_code,    ~proc_cbs_code, ~item_cbs_code, ~value, ~type,
+    2000,  "ESP-1800-2025", 1,              1,              100,    "supply",
+    2000,  "ESP-1800-2025", 2,              2,              200,    "supply",
+    2000,  "ESP-1800-2025", 1,              8,              45,     "supply",
+    2001,  "ESP-1800-2025", 1,              1,              150,    "supply",
+    2001,  "ESP-1800-2025", 1,              8,              50,     "supply"
   )
 
   .build_supply_husbandry(
@@ -114,11 +114,11 @@ testthat::test_that(".build_animal_draught_supply estimates annual work energy",
   draft_items <- tibble::tibble(live_anim_code = c(1096, 1107))
 
   primary_prod <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
-    2000, 1, 1, 1096, NA, "LU", 30,
-    2000, 1, 2, 1107, NA, "LU", 40,
-    2000, 1, 3, 1, NA, "LU", 50,
-    2000, 1, 4, 6, 1, "tonnes", 70
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    2000,  "ESP-1800-2025", 1,               1096,           NA,              "LU",     30,
+    2000,  "ESP-1800-2025", 2,               1107,           NA,              "LU",     40,
+    2000,  "ESP-1800-2025", 3,               1,              NA,              "LU",     50,
+    2000,  "ESP-1800-2025", 4,               6,              1,               "tonnes", 70
   )
 
   result <- .build_animal_draught_supply(
@@ -128,9 +128,9 @@ testthat::test_that(".build_animal_draught_supply estimates annual work energy",
   )
 
   expected <- tibble::tribble(
-    ~year, ~area_code, ~proc_cbs_code, ~item_cbs_code, ~value,
-    2000, 1, 1096, 4000, 30 * 4 * .animal_draught_tj_per_lu_hour() * 365,
-    2000, 1, 1107, 4000, 40 * 6 * .animal_draught_tj_per_lu_hour() * 365
+    ~year, ~polity_code,    ~proc_cbs_code, ~item_cbs_code, ~value,
+    2000,  "ESP-1800-2025", 1096,           4000,           30 * 4 * .animal_draught_tj_per_lu_hour() * 365,
+    2000,  "ESP-1800-2025", 1107,           4000,           40 * 6 * .animal_draught_tj_per_lu_hour() * 365
   )
 
   result |>
@@ -141,18 +141,18 @@ testthat::test_that(".build_use_crop_production gives seed use for crop producti
   cbs_items <- tibble::tibble(item_cbs_code = c(1, 3, 8))
 
   cbs <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~seed,
-    2000, 1, 1, 20,
-    2000, 1, 3, 25,
-    2001, 1, 8, 30,
-    2001, 1, 9, 30
+    ~year, ~polity_code,    ~item_cbs_code, ~seed,
+    2000,  "ESP-1800-2025", 1,              20,
+    2000,  "ESP-1800-2025", 3,              25,
+    2001,  "ESP-1800-2025", 8,              30,
+    2001,  "ESP-1800-2025", 9,              30
   )
 
   expected <- tibble::tribble(
-    ~year, ~area_code, ~proc_cbs_code, ~item_cbs_code, ~value, ~type,
-    2000, 1, 1, 1, 20, "use",
-    2000, 1, 3, 3, 25, "use",
-    2001, 1, 8, 8, 30, "use"
+    ~year, ~polity_code,    ~proc_cbs_code, ~item_cbs_code, ~value, ~type,
+    2000,  "ESP-1800-2025", 1,              1,              20,     "use",
+    2000,  "ESP-1800-2025", 3,              3,              25,     "use",
+    2001,  "ESP-1800-2025", 8,              8,              30,     "use"
   )
 
   cbs_items |>
@@ -162,20 +162,20 @@ testthat::test_that(".build_use_crop_production gives seed use for crop producti
 
 testthat::test_that(".build_use_crop_production allocates aggregate seed across processes", {
   cbs_items <- tibble::tribble(
-    ~year, ~area_code, ~proc_cbs_code, ~item_cbs_code, ~supply_value,
-    2000, 1, 2570, 2570, 90,
-    2000, 1, 310, 2570, 10
+    ~year, ~polity_code,    ~proc_cbs_code, ~item_cbs_code, ~supply_value,
+    2000,  "ESP-1800-2025", 2570,           2570,           90,
+    2000,  "ESP-1800-2025", 310,            2570,           10
   )
 
   cbs <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~seed,
-    2000, 1, 2570, 100
+    ~year, ~polity_code,    ~item_cbs_code, ~seed,
+    2000,  "ESP-1800-2025", 2570,           100
   )
 
   expected <- tibble::tribble(
-    ~year, ~area_code, ~proc_cbs_code, ~item_cbs_code, ~value,
-    2000, 1, 2570, 2570, 90,
-    2000, 1, 310, 2570, 10
+    ~year, ~polity_code,    ~proc_cbs_code, ~item_cbs_code, ~value,
+    2000,  "ESP-1800-2025", 2570,           2570,           90,
+    2000,  "ESP-1800-2025", 310,            2570,           10
   )
 
   cbs_items |>
@@ -188,17 +188,17 @@ testthat::test_that(".build_use_crop_draught allocates draught to crops by area"
   draft_items <- tibble::tibble(live_anim_code = c(10), work_hours_day = 5)
 
   primary_prod <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
-    2000, 1, 1, 100, NA, "ha", 40,
-    2000, 1, 2, 200, NA, "ha", 60,
-    2000, 1, 3, 300, NA, "ha", 80,
-    2000, 1, 4, 10, NA, "LU", 20
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
+    2000,  "ESP-1800-2025", 1,               100,            NA,              "ha",  40,
+    2000,  "ESP-1800-2025", 2,               200,            NA,              "ha",  60,
+    2000,  "ESP-1800-2025", 3,               300,            NA,              "ha",  80,
+    2000,  "ESP-1800-2025", 4,               10,             NA,              "LU",  20
   )
 
   expected <- tibble::tribble(
-    ~year, ~area_code, ~proc_cbs_code, ~item_cbs_code, ~value,
-    2000, 1, 100, 4000, 20 * 5 * .animal_draught_tj_per_lu_hour() * 365 * 0.4,
-    2000, 1, 200, 4000, 20 * 5 * .animal_draught_tj_per_lu_hour() * 365 * 0.6
+    ~year, ~polity_code,    ~proc_cbs_code, ~item_cbs_code, ~value,
+    2000,  "ESP-1800-2025", 100,            4000,           20 * 5 * .animal_draught_tj_per_lu_hour() * 365 * 0.4,
+    2000,  "ESP-1800-2025", 200,            4000,           20 * 5 * .animal_draught_tj_per_lu_hour() * 365 * 0.6
   )
 
   .build_use_crop_draught(
@@ -215,16 +215,16 @@ testthat::test_that(".build_use_crop_draught uses field area for crop coproducts
   draft_items <- tibble::tibble(live_anim_code = c(10), work_hours_day = 5)
 
   primary_prod <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
-    2000, 1, 328, 328, NA, "ha", 100,
-    2000, 1, 329, 2559, NA, "tonnes", 60,
-    2000, 1, 767, 2661, NA, "tonnes", 40,
-    2000, 1, 4, 10, NA, "LU", 20
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    2000,  "ESP-1800-2025", 328,             328,            NA,              "ha",     100,
+    2000,  "ESP-1800-2025", 329,             2559,           NA,              "tonnes", 60,
+    2000,  "ESP-1800-2025", 767,             2661,           NA,              "tonnes", 40,
+    2000,  "ESP-1800-2025", 4,               10,             NA,              "LU",     20
   )
 
   expected <- tibble::tribble(
-    ~year, ~area_code, ~proc_cbs_code, ~item_cbs_code, ~value,
-    2000, 1, 328, 4000, 20 * 5 * .animal_draught_tj_per_lu_hour() * 365
+    ~year, ~polity_code,    ~proc_cbs_code, ~item_cbs_code, ~value,
+    2000,  "ESP-1800-2025", 328,            4000,           20 * 5 * .animal_draught_tj_per_lu_hour() * 365
   )
 
   .build_use_crop_draught(
@@ -241,30 +241,30 @@ testthat::test_that(".build_supply_crop_production gives crops and their residue
     crop_prod_items <- tibble::tibble(item_prod_code = c(1, 2, 4))
 
     primary_prod <- tibble::tribble(
-      ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
-      2000, 1, 1, 3, NA, "tonnes", 40,
-      2000, 1, 2, 3, NA, "tonnes", 45,
-      2000, 1, 4, 5, NA, "tonnes", 50,
-      2001, 1, 4, 5, NA, "tonnes", 60,
-      2001, 1, 6, 3, NA, "tonnes", 60
+      ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+      2000,  "ESP-1800-2025", 1,               3,              NA,              "tonnes", 40,
+      2000,  "ESP-1800-2025", 2,               3,              NA,              "tonnes", 45,
+      2000,  "ESP-1800-2025", 4,               5,              NA,              "tonnes", 50,
+      2001,  "ESP-1800-2025", 4,               5,              NA,              "tonnes", 60,
+      2001,  "ESP-1800-2025", 6,               3,              NA,              "tonnes", 60
     )
 
     crop_residues <- tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
-      2000, 1, 3, 10, 40,
-      2000, 1, 5, 11, 45,
-      2001, 1, 5, 12, 60,
-      2001, 1, 4, 10, 80
+      ~year, ~polity_code,    ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
+      2000,  "ESP-1800-2025", 3,                   10,                     40,
+      2000,  "ESP-1800-2025", 5,                   11,                     45,
+      2001,  "ESP-1800-2025", 5,                   12,                     60,
+      2001,  "ESP-1800-2025", 4,                   10,                     80
     )
 
     expected <- tibble::tribble(
-      ~year, ~area_code, ~proc_cbs_code, ~item_cbs_code, ~value, ~type,
-      2000, 1, 3, 3, 85, "supply",
-      2000, 1, 5, 5, 50, "supply",
-      2001, 1, 5, 5, 60, "supply",
-      2000, 1, 3, 10, 40, "supply",
-      2000, 1, 5, 11, 45, "supply",
-      2001, 1, 5, 12, 60, "supply"
+      ~year, ~polity_code,    ~proc_cbs_code, ~item_cbs_code, ~value, ~type,
+      2000,  "ESP-1800-2025", 3,              3,              85,     "supply",
+      2000,  "ESP-1800-2025", 5,              5,              50,     "supply",
+      2001,  "ESP-1800-2025", 5,              5,              60,     "supply",
+      2000,  "ESP-1800-2025", 3,              10,             40,     "supply",
+      2000,  "ESP-1800-2025", 5,              11,             45,     "supply",
+      2001,  "ESP-1800-2025", 5,              12,             60,     "supply"
     )
 
     crop_prod_items |>
@@ -278,11 +278,11 @@ testthat::test_that(".build_supply_crop_product summarises crop production", {
     item_prod_code = c(1, 2)
   )
   primary_prod <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
-    2000, 1, 1, 10, NA, "tonnes", 50,
-    2000, 1, 2, 10, NA, "tonnes", 30,
-    2000, 1, 1, 20, NA, "tonnes", 40,
-    2000, 1, 3, 10, NA, "ha", 100
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    2000,  "ESP-1800-2025", 1,               10,             NA,              "tonnes", 50,
+    2000,  "ESP-1800-2025", 2,               10,             NA,              "tonnes", 30,
+    2000,  "ESP-1800-2025", 1,               20,             NA,              "tonnes", 40,
+    2000,  "ESP-1800-2025", 3,               10,             NA,              "ha",     100
   )
 
   result <- .build_supply_crop_product(
@@ -305,10 +305,10 @@ testthat::test_that(".build_supply_crop_product ignores NA production", {
     item_prod_code = c(1, 2)
   )
   primary_prod <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
-    2000, 1, 1, 10, NA, "tonnes", 50,
-    2000, 1, 2, 10, NA, "tonnes", NA,
-    2000, 1, 1, 20, NA, "tonnes", NA
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    2000,  "ESP-1800-2025", 1,               10,             NA,              "tonnes", 50,
+    2000,  "ESP-1800-2025", 2,               10,             NA,              "tonnes", NA,
+    2000,  "ESP-1800-2025", 1,               20,             NA,              "tonnes", NA
   )
 
   result <- .build_supply_crop_product(
@@ -331,10 +331,10 @@ testthat::test_that(".build_supply_crop_product keeps field coproducts in one pr
     item_prod_code = c(329L, 767L)
   )
   primary_prod <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
-    2000, 1, 328, 328, NA, "ha", 100,
-    2000, 1, 329, 2559, NA, "tonnes", 60,
-    2000, 1, 767, 2661, NA, "tonnes", 40
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    2000,  "ESP-1800-2025", 328,             328,            NA,              "ha",     100,
+    2000,  "ESP-1800-2025", 329,             2559,           NA,              "tonnes", 60,
+    2000,  "ESP-1800-2025", 767,             2661,           NA,              "tonnes", 40
   )
 
   result <- .build_supply_crop_product(
@@ -343,9 +343,9 @@ testthat::test_that(".build_supply_crop_product keeps field coproducts in one pr
   )
 
   expected <- tibble::tribble(
-    ~year, ~area_code, ~proc_cbs_code, ~item_cbs_code, ~value,
-    2000, 1, 328, 2559, 60,
-    2000, 1, 328, 2661, 40
+    ~year, ~polity_code,    ~proc_cbs_code, ~item_cbs_code, ~value,
+    2000,  "ESP-1800-2025", 328,            2559,           60,
+    2000,  "ESP-1800-2025", 328,            2661,           40
   )
 
   result |>
@@ -358,9 +358,9 @@ testthat::test_that(".build_supply_crop_residue joins residues correctly", {
       item_cbs_code_crop = c(10, 20)
     )
     crop_residues <- tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
-      2000, 1, 10, 100, 50,
-      2000, 1, 30, 101, 25
+      ~year, ~polity_code,    ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
+      2000,  "ESP-1800-2025", 10,                  100,                    50,
+      2000,  "ESP-1800-2025", 30,                  101,                    25
     )
 
     result <- .build_supply_crop_residue(
@@ -381,19 +381,19 @@ testthat::test_that(".build_crop_production attaches seed and residues to field 
       item_prod_code = c(329L, 767L)
     )
     cbs <- tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code, ~seed,
-      2000, 1, 2559, 5,
-      2000, 1, 2661, 0
+      ~year, ~polity_code,    ~item_cbs_code, ~seed,
+      2000,  "ESP-1800-2025", 2559,           5,
+      2000,  "ESP-1800-2025", 2661,           0
     )
     primary_prod <- tibble::tribble(
-      ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
-      2000, 1, 328, 328, NA, "ha", 100,
-      2000, 1, 329, 2559, NA, "tonnes", 60,
-      2000, 1, 767, 2661, NA, "tonnes", 40
+      ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+      2000,  "ESP-1800-2025", 328,             328,            NA,              "ha",     100,
+      2000,  "ESP-1800-2025", 329,             2559,           NA,              "tonnes", 60,
+      2000,  "ESP-1800-2025", 767,             2661,           NA,              "tonnes", 40
     )
     crop_residues <- tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
-      2000, 1, 328, 2106, 20
+      ~year, ~polity_code,    ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
+      2000,  "ESP-1800-2025", 328,                 2106,                   20
     )
 
     result <- .build_crop_production(
@@ -404,11 +404,11 @@ testthat::test_that(".build_crop_production attaches seed and residues to field 
     )
 
     expected <- tibble::tribble(
-      ~year, ~area_code, ~proc_group, ~proc_cbs_code, ~item_cbs_code, ~type, ~value,
-      2000, 1, "crop_production", 328, 2559, "supply", 60,
-      2000, 1, "crop_production", 328, 2661, "supply", 40,
-      2000, 1, "crop_production", 328, 2106, "supply", 20,
-      2000, 1, "crop_production", 328, 2559, "use", 5
+      ~year, ~polity_code,    ~proc_group,       ~proc_cbs_code, ~item_cbs_code, ~type,    ~value,
+      2000,  "ESP-1800-2025", "crop_production", 328,            2559,           "supply", 60,
+      2000,  "ESP-1800-2025", "crop_production", 328,            2661,           "supply", 40,
+      2000,  "ESP-1800-2025", "crop_production", 328,            2106,           "supply", 20,
+      2000,  "ESP-1800-2025", "crop_production", 328,            2559,           "use",    5
     )
 
     result |>
@@ -421,11 +421,11 @@ testthat::test_that(".build_livestock_supply uses heads when CBS is unavailable"
     live_anim_code = c(1, 2)
   )
   primary_prod <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
-    2000, 1, 10, 1, NA, "heads", 100,
-    2000, 1, 11, 2, NA, "heads", 200,
-    2000, 1, 12, 3, NA, "heads", 300,
-    2000, 1, 13, 1, NA, "tonnes", 50
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    2000,  "ESP-1800-2025", 10,              1,              NA,              "heads",  100,
+    2000,  "ESP-1800-2025", 11,              2,              NA,              "heads",  200,
+    2000,  "ESP-1800-2025", 12,              3,              NA,              "heads",  300,
+    2000,  "ESP-1800-2025", 13,              1,              NA,              "tonnes", 50
   )
 
   result <- .build_livestock_supply(
@@ -445,10 +445,10 @@ testthat::test_that(".build_livestock_supply ignores non-heads rows", {
     live_anim_code = c(1, 2)
   )
   primary_prod <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
-    2000, 1, 10, 1, NA, "heads", 100,
-    2000, 1, 11, 2, NA, "heads", 200,
-    2000, 1, 12, 1, NA, "tonnes", 50
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    2000,  "ESP-1800-2025", 10,              1,              NA,              "heads",  100,
+    2000,  "ESP-1800-2025", 11,              2,              NA,              "heads",  200,
+    2000,  "ESP-1800-2025", 12,              1,              NA,              "tonnes", 50
   )
 
   result <- .build_livestock_supply(
@@ -457,9 +457,9 @@ testthat::test_that(".build_livestock_supply ignores non-heads rows", {
   )
 
   expected <- tibble::tribble(
-    ~year, ~area_code, ~proc_cbs_code, ~item_cbs_code, ~value,
-    2000, 1, 1, 1, 100,
-    2000, 1, 2, 2, 200
+    ~year, ~polity_code,    ~proc_cbs_code, ~item_cbs_code, ~value,
+    2000,  "ESP-1800-2025", 1,              1,              100,
+    2000,  "ESP-1800-2025", 2,              2,              200
   )
 
   result |>
@@ -471,10 +471,10 @@ testthat::test_that(".build_livestock_supply keeps live animals in head units", 
     live_anim_code = 1L
   )
   primary_prod <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
-    2000, 1, 9, 1, NA, "heads", 1000,
-    2000, 1, 10, 50, 1, "tonnes", 80,
-    2000, 1, 11, 51, 1, "tonnes", 20
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    2000,  "ESP-1800-2025", 9,               1,              NA,              "heads",  1000,
+    2000,  "ESP-1800-2025", 10,              50,             1,               "tonnes", 80,
+    2000,  "ESP-1800-2025", 11,              51,             1,               "tonnes", 20
   )
   result <- .build_livestock_supply(
     primary_prod,
@@ -482,8 +482,8 @@ testthat::test_that(".build_livestock_supply keeps live animals in head units", 
   )
 
   expected <- tibble::tribble(
-    ~year, ~area_code, ~proc_cbs_code, ~item_cbs_code, ~value,
-    2000, 1, 1, 1, 1000
+    ~year, ~polity_code,    ~proc_cbs_code, ~item_cbs_code, ~value,
+    2000,  "ESP-1800-2025", 1,              1,              1000
   )
 
   result |>
@@ -495,11 +495,11 @@ testthat::test_that(".build_livestock_prods_supply filters tonnes items", {
     live_anim_code = c(1, 2)
   )
   primary_prod <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
-    2000, 1, 10, 50, 1, "tonnes", 100,
-    2000, 1, 11, 51, 1, "tonnes", 200,
-    2000, 1, 12, 52, 3, "tonnes", 300,
-    2000, 1, 12, 1, NA, "LU", 300
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    2000,  "ESP-1800-2025", 10,              50,             1,               "tonnes", 100,
+    2000,  "ESP-1800-2025", 11,              51,             1,               "tonnes", 200,
+    2000,  "ESP-1800-2025", 12,              52,             3,               "tonnes", 300,
+    2000,  "ESP-1800-2025", 12,              1,              NA,              "LU",     300
   )
   slaughter_product_items <- tibble::tibble(item_cbs_code = 50L)
 
@@ -519,22 +519,22 @@ testthat::test_that(".build_slaughtering consumes live animals and supplies slau
   slaughter_items <- tibble::tibble(live_anim_code = 1L)
   slaughter_product_items <- tibble::tibble(item_cbs_code = c(50L, 51L))
   cbs <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~processing,
-    2000, 1, 1, 10,
-    2000, 1, 2, 20
+    ~year, ~polity_code,    ~item_cbs_code, ~processing,
+    2000,  "ESP-1800-2025", 1,              10,
+    2000,  "ESP-1800-2025", 2,              20
   )
   primary_prod <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
-    2000, 1, 10, 50, 1, "tonnes", 100,
-    2000, 1, 11, 51, 1, "tonnes", 25,
-    2000, 1, 12, 52, 1, "tonnes", 30
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    2000,  "ESP-1800-2025", 10,              50,             1,               "tonnes", 100,
+    2000,  "ESP-1800-2025", 11,              51,             1,               "tonnes", 25,
+    2000,  "ESP-1800-2025", 12,              52,             1,               "tonnes", 30
   )
 
   expected <- tibble::tribble(
-    ~year, ~area_code, ~proc_group, ~proc_cbs_code, ~item_cbs_code, ~value, ~type,
-    2000, 1, "slaughtering", 1, 1, 10, "use",
-    2000, 1, "slaughtering", 1, 50, 100, "supply",
-    2000, 1, "slaughtering", 1, 51, 25, "supply"
+    ~year, ~polity_code,    ~proc_group,    ~proc_cbs_code, ~item_cbs_code, ~value, ~type,
+    2000,  "ESP-1800-2025", "slaughtering", 1,              1,              10,     "use",
+    2000,  "ESP-1800-2025", "slaughtering", 1,              50,             100,    "supply",
+    2000,  "ESP-1800-2025", "slaughtering", 1,              51,             25,     "supply"
   )
 
   .build_slaughtering(
@@ -551,16 +551,16 @@ testthat::test_that(".build_crop_production combines supply and use", {
     item_prod_code = c(1)
   )
   cbs <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~seed,
-    2000, 1, 10, 5
+    ~year, ~polity_code,    ~item_cbs_code, ~seed,
+    2000,  "ESP-1800-2025", 10,             5
   )
   primary_prod <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
-    2000, 1, 1, 10, NA, "tonnes", 100
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    2000,  "ESP-1800-2025", 1,               10,             NA,              "tonnes", 100
   )
   crop_residues <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
-    2000, 1, 10, 200, 30
+    ~year, ~polity_code,    ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
+    2000,  "ESP-1800-2025", 10,                  200,                    30
   )
 
   result <- .build_crop_production(
@@ -594,13 +594,13 @@ testthat::test_that(".build_husbandry combines feed use and livestock supply", {
     live_anim_code = c(1)
   )
   feed_intake <- tibble::tribble(
-    ~year, ~area_code, ~live_anim_code, ~item_cbs_code, ~supply,
-    2000, 1, 1, 50, 20
+    ~year, ~polity_code,    ~live_anim_code, ~item_cbs_code, ~supply,
+    2000,  "ESP-1800-2025", 1,               50,             20
   )
   primary_prod <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
-    2000, 1, 10, 1, NA, "heads", 100,
-    2000, 1, 11, 60, 1, "tonnes", 40
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    2000,  "ESP-1800-2025", 10,              1,              NA,              "heads",  100,
+    2000,  "ESP-1800-2025", 11,              60,             1,               "tonnes", 40
   )
 
   result <- .build_husbandry(
@@ -624,19 +624,19 @@ testthat::test_that(".build_husbandry combines feed use and livestock supply", {
 
 testthat::test_that(".build_supply_use_from_inputs includes all livestock item types", {
   items_cbs <- tibble::tribble(
-      ~item_cbs_code, ~item_type,
-      1, "livestock",
-      2, "livestock_meat",
-      3, "livestock_draft",
-      4, "other"
-    )
+    ~item_cbs_code, ~item_type,
+    1,              "livestock",
+    2,              "livestock_meat",
+    3,              "livestock_draft",
+    4,              "other"
+  )
   items_prod <- tibble::tibble(
     item_prod_code = integer(),
     item_type = character()
   )
   coeffs <- tibble::tibble(
     year = integer(),
-    area_code = integer(),
+    polity_code = character(),
     item_cbs_code_to_process = integer(),
     value_to_process = double(),
     item_cbs_code_processed = integer(),
@@ -644,32 +644,36 @@ testthat::test_that(".build_supply_use_from_inputs includes all livestock item t
   )
   cbs <- tibble::tibble(
     year = integer(),
-    area_code = integer(),
+    polity_code = character(),
     item_cbs_code = integer(),
     seed = double(),
     processing = double()
   )
   crop_residues <- tibble::tibble(
     year = integer(),
-    area_code = integer(),
+    polity_code = character(),
     item_cbs_code_crop = integer(),
     item_cbs_code_residue = integer(),
     value = double()
   )
   primary_prod <- tibble::tribble(
-      ~year, ~area_code, ~item_prod_code, ~item_cbs_code,
-      ~live_anim_code, ~unit, ~value,
-      2000, 1, 10, 1, NA, "heads", 10,
-      2000, 1, 11, 2, NA, "heads", 20,
-      2000, 1, 12, 3, NA, "heads", 30,
-      2000, 1, 13, 4, NA, "heads", 40
-    )
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code,
+    ~live_anim_code, ~unit,   ~value,
+    2000,  "ESP-1800-2025", 10,              1,
+    NA,              "heads", 10,
+    2000,  "ESP-1800-2025", 11,              2,
+    NA,              "heads", 20,
+    2000,  "ESP-1800-2025", 12,              3,
+    NA,              "heads", 30,
+    2000,  "ESP-1800-2025", 13,              4,
+    NA,              "heads", 40
+  )
   feed_intake <- tibble::tribble(
-      ~year, ~area_code, ~live_anim_code, ~item_cbs_code, ~supply,
-      2000, 1, 1, 50, 10,
-      2000, 1, 2, 50, 20,
-      2000, 1, 3, 50, 30
-    )
+    ~year, ~polity_code,    ~live_anim_code, ~item_cbs_code, ~supply,
+    2000,  "ESP-1800-2025", 1,               50,             10,
+    2000,  "ESP-1800-2025", 2,               50,             20,
+    2000,  "ESP-1800-2025", 3,               50,             30
+  )
 
   result <- .build_supply_use_from_inputs(
     items_prod,
@@ -699,8 +703,8 @@ testthat::test_that(".build_supply_use_from_inputs includes all livestock item t
 testthat::test_that(".build_supply_use_from_inputs connects animal draught to crops", {
   items_cbs <- tibble::tribble(
     ~item_cbs_code, ~item_type,
-    1096, "livestock_draft",
-    4000, "other"
+    1096,           "livestock_draft",
+    4000,           "other"
   )
   items_prod <- tibble::tibble(
     item_prod_code = 10L,
@@ -708,7 +712,7 @@ testthat::test_that(".build_supply_use_from_inputs connects animal draught to cr
   )
   coeffs <- tibble::tibble(
     year = integer(),
-    area_code = integer(),
+    polity_code = character(),
     item_cbs_code_to_process = integer(),
     value_to_process = double(),
     item_cbs_code_processed = integer(),
@@ -716,28 +720,31 @@ testthat::test_that(".build_supply_use_from_inputs connects animal draught to cr
   )
   cbs <- tibble::tibble(
     year = 2000L,
-    area_code = 1L,
+    polity_code = "ESP-1800-2025",
     item_cbs_code = 20L,
     seed = 0,
     processing = 0
   )
   crop_residues <- tibble::tibble(
     year = integer(),
-    area_code = integer(),
+    polity_code = character(),
     item_cbs_code_crop = integer(),
     item_cbs_code_residue = integer(),
     value = double()
   )
   primary_prod <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~item_cbs_code,
-    ~live_anim_code, ~unit, ~value,
-    2000, 1, 1, 1096, NA, "LU", 10,
-    2000, 1, 10, 20, NA, "ha", 100,
-    2000, 1, 10, 20, NA, "tonnes", 200
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code,
+    ~live_anim_code, ~unit,    ~value,
+    2000,  "ESP-1800-2025", 1,               1096,
+    NA,              "LU",     10,
+    2000,  "ESP-1800-2025", 10,              20,
+    NA,              "ha",     100,
+    2000,  "ESP-1800-2025", 10,              20,
+    NA,              "tonnes", 200
   )
   feed_intake <- tibble::tribble(
-    ~year, ~area_code, ~live_anim_code, ~item_cbs_code, ~supply,
-    2000, 1, 1096, 50, 10
+    ~year, ~polity_code,    ~live_anim_code, ~item_cbs_code, ~supply,
+    2000,  "ESP-1800-2025", 1096,            50,             10
   )
 
   result <- .build_supply_use_from_inputs(
@@ -841,7 +848,7 @@ testthat::test_that("supply-use supplies the recovered residue, not the whole cr
   cbs_items <- tibble::tibble(item_cbs_code_crop = 15L)
   residues <- tibble::tibble(
     year = 2020L,
-    area_code = 203L,
+    polity_code = "ESP-1800-2025",
     item_cbs_code_crop = 15L,
     item_cbs_code_residue = 2105L,
     value = 1000
@@ -864,12 +871,12 @@ testthat::test_that("supply-use supplies the recovered residue, not the whole cr
 supply_use_seam_inputs <- function() {
   list(
     cbs = tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code, ~seed, ~processing,
-      2000L, 1L,         1L,             0,     10
+      ~year, ~polity_code,    ~item_cbs_code, ~seed, ~processing,
+      2000L, "ESP-1800-2025", 1L,             0,     10
     ),
     feed_intake = tibble::tribble(
-      ~year, ~area_code, ~live_anim_code, ~item_cbs_code, ~supply,
-      2000L, 1L,         1L,              50L,            10
+      ~year, ~polity_code,    ~live_anim_code, ~item_cbs_code, ~supply,
+      2000L, "ESP-1800-2025", 1L,              50L,            10
     )
   )
 }
@@ -890,8 +897,8 @@ testthat::test_that("a cbs without processing is refused, not unslaughtered", {
     tibble::tibble(item_cbs_code = 50L),
     cbs,
     tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
-      2000L, 1L,         50L,            1L,              "tonnes", 100
+      ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+      2000L, "ESP-1800-2025", 50L,            1L,              "tonnes", 100
     )
   )
   testthat::expect_equal(nrow(slaughtered), 0L)
@@ -931,7 +938,7 @@ testthat::test_that("the supply-use assembly applies the seam contract", {
   )
 })
 
-testthat::test_that("supply-use and balance check work natively on polity_code", {
+testthat::test_that("supply-use emits zero NA polity_code rows and refuses mixed keys (#1674)", {
   items_prod <- tibble::tribble(
     ~item_prod_code, ~item_type,
     15L,             "crop_product"
@@ -967,73 +974,84 @@ testthat::test_that("supply-use and balance check work natively on polity_code",
     2020L, "ESP-1800-2025", 2511L,                     200,               2515L,                    150
   )
 
-  to_area <- function(df) {
-    dplyr::mutate(dplyr::select(df, -"polity_code"), area_code = 203L)
-  }
-
+  # Even when primary_prod also carries an auxiliary area_code column,
+  # crop_production binds crop products and crop residues strictly on
+  # polity_code with zero NA rows (regression for the W55 dual-key residue bug).
+  primary_with_aux_area <- dplyr::mutate(primary_pol, area_code = 203L)
   su_pol <- whep:::.build_supply_use_from_inputs(
     items_prod = items_prod,
     items_cbs = items_cbs,
     coeffs = coeffs_pol,
     cbs = cbs_pol,
     crop_residues = residues_pol,
-    primary_prod = primary_pol,
+    primary_prod = primary_with_aux_area,
     feed_intake = feed_pol
-  )
-  su_area <- whep:::.build_supply_use_from_inputs(
-    items_prod = items_prod,
-    items_cbs = items_cbs,
-    coeffs = to_area(coeffs_pol),
-    cbs = to_area(cbs_pol),
-    crop_residues = to_area(residues_pol),
-    primary_prod = to_area(primary_pol),
-    feed_intake = to_area(feed_pol)
   )
 
   testthat::expect_false("area_code" %in% names(su_pol))
   testthat::expect_true("polity_code" %in% names(su_pol))
+  testthat::expect_false(anyNA(su_pol$polity_code))
+  testthat::expect_true(all(su_pol$polity_code == "ESP-1800-2025"))
+  residue_rows <- dplyr::filter(
+    su_pol,
+    proc_group == "crop_production",
+    item_cbs_code == 2105L,
+    type == "supply"
+  )
+  testthat::expect_equal(nrow(residue_rows), 1L)
+  testthat::expect_equal(residue_rows$polity_code, "ESP-1800-2025")
   testthat::expect_true(all(whep::check_supply_use_balance(cbs_pol)$balanced))
 
-  key_cols <- c("year", "proc_group", "proc_cbs_code", "item_cbs_code", "type")
-  pol_cmp <- su_pol |>
-    dplyr::select(-"polity_code") |>
-    dplyr::arrange(dplyr::across(dplyr::all_of(key_cols)))
-  area_cmp <- su_area |>
-    dplyr::select(-"area_code") |>
-    dplyr::arrange(dplyr::across(dplyr::all_of(key_cols)))
-  testthat::expect_equal(pol_cmp, area_cmp)
+  # Mismatched legacy area_code-only input is refused loudly at the seam
+  # instead of silently binding NA territory rows.
+  primary_area_only <- dplyr::mutate(
+    dplyr::select(primary_pol, -"polity_code"),
+    area_code = 203L
+  )
+  testthat::expect_error(
+    whep:::.build_supply_use_from_inputs(
+      items_prod = items_prod,
+      items_cbs = items_cbs,
+      coeffs = coeffs_pol,
+      cbs = cbs_pol,
+      crop_residues = residues_pol,
+      primary_prod = primary_area_only,
+      feed_intake = feed_pol
+    ),
+    class = "whep_error_schema_violation"
+  )
 })
 
 testthat::test_that(".build_use_crop_production handles zero/NA supply fallback, duplicates, empty, and polity_code", {
   # Multi-process with all-zero/NA supply_value splits equally (1 / process_count);
-  # single-process keeps full seed; duplicate (year, area, proc, item) rows sum;
+  # single-process keeps full seed; duplicate (year, polity, proc, item) rows sum;
   # zero and NA seed rows are dropped; integer/double join keys align cleanly.
   cbs_items <- tibble::tribble(
-    ~year, ~area_code, ~proc_cbs_code, ~item_cbs_code, ~supply_value,
-    2000L, 1L,         100L,           2570,           0,
-    2000L, 1L,         200L,           2570,           NA_real_,
-    2000L, 1L,         2511L,          2511,           NA_real_,
-    2000L, 1L,         300L,           2571,           75,
-    2000L, 1L,         300L,           2571,           25,
-    2000L, 1L,         301L,           2571,           100
+    ~year, ~polity_code,    ~proc_cbs_code, ~item_cbs_code, ~supply_value,
+    2000L, "ESP-1800-2025", 100L,           2570,           0,
+    2000L, "ESP-1800-2025", 200L,           2570,           NA_real_,
+    2000L, "ESP-1800-2025", 2511L,          2511,           NA_real_,
+    2000L, "ESP-1800-2025", 300L,           2571,           75,
+    2000L, "ESP-1800-2025", 300L,           2571,           25,
+    2000L, "ESP-1800-2025", 301L,           2571,           100
   )
   cbs <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~seed,
-    2000L, 1L,         2570L,          60,
-    2000L, 1L,         2511L,          40,
-    2000L, 1L,         2571L,          200,
-    2000L, 1L,         2572L,          0,
-    2000L, 1L,         2573L,          NA_real_
+    ~year, ~polity_code,    ~item_cbs_code, ~seed,
+    2000L, "ESP-1800-2025", 2570L,          60,
+    2000L, "ESP-1800-2025", 2511L,          40,
+    2000L, "ESP-1800-2025", 2571L,          200,
+    2000L, "ESP-1800-2025", 2572L,          0,
+    2000L, "ESP-1800-2025", 2573L,          NA_real_
   )
 
   actual <- whep:::.build_use_crop_production(cbs_items, cbs)
   expected <- tibble::tribble(
-    ~year, ~area_code, ~proc_cbs_code, ~item_cbs_code, ~value,
-    2000L, 1L,         100L,           2570,           30,
-    2000L, 1L,         200L,           2570,           30,
-    2000L, 1L,         2511L,          2511,           40,
-    2000L, 1L,         300L,           2571,           100,
-    2000L, 1L,         301L,           2571,           100
+    ~year, ~polity_code,    ~proc_cbs_code, ~item_cbs_code, ~value,
+    2000L, "ESP-1800-2025", 100L,           2570,           30,
+    2000L, "ESP-1800-2025", 200L,           2570,           30,
+    2000L, "ESP-1800-2025", 2511L,          2511,           40,
+    2000L, "ESP-1800-2025", 300L,           2571,           100,
+    2000L, "ESP-1800-2025", 301L,           2571,           100
   )
   .expect_equal_unordered(actual, expected)
   testthat::expect_null(attr(actual, ".internal.selfref"))
@@ -1046,24 +1064,7 @@ testthat::test_that(".build_use_crop_production handles zero/NA supply fallback,
   testthat::expect_identical(nrow(empty_res), 0L)
   testthat::expect_identical(
     names(empty_res),
-    c("year", "area_code", "proc_cbs_code", "item_cbs_code", "value")
-  )
-
-  # Native polity_code key support
-  cbs_items_pol <- cbs_items |>
-    dplyr::mutate(polity_code = "ESP-1800-2025") |>
-    dplyr::select(-"area_code")
-  cbs_pol <- cbs |>
-    dplyr::mutate(polity_code = "ESP-1800-2025") |>
-    dplyr::select(-"area_code")
-  actual_pol <- whep:::.build_use_crop_production(cbs_items_pol, cbs_pol)
-  testthat::expect_identical(
-    names(actual_pol),
     c("year", "polity_code", "proc_cbs_code", "item_cbs_code", "value")
-  )
-  .expect_equal_unordered(
-    dplyr::select(actual_pol, -"polity_code"),
-    dplyr::select(expected, -"area_code")
   )
 })
 
@@ -1162,25 +1163,25 @@ testthat::test_that(".build_crop_production handles zero-seed fast path, draught
     crop_prod_items <- tibble::tibble(item_prod_code = c(15L, 329L, 767L))
     draft_items <- tibble::tibble(live_anim_code = 1096L, work_hours_day = 4)
     primary_prod <- tibble::tribble(
-      ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
-      2000L, 203L,       15L,             2511L,          NA_integer_,     "tonnes", 60,
-      2000L, 203L,       15L,             2511L,          NA_integer_,     "tonnes", 40,
-      2000L, 203L,       15L,             2511L,          NA_integer_,     "ha",     30,
-      2000L, 203L,       15L,             2511L,          NA_integer_,     "ha",     10,
-      2000L, 203L,       328L,            328L,           NA_integer_,     "ha",     60,
-      2000L, 203L,       329L,            2559L,          NA_integer_,     "tonnes", 70,
-      2000L, 203L,       767L,            2661L,          NA_integer_,     "tonnes", 30,
-      2000L, 203L,       1096L,           1096L,          NA_integer_,     "LU",     10
+      ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+      2000L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "tonnes", 60,
+      2000L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "tonnes", 40,
+      2000L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "ha",     30,
+      2000L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "ha",     10,
+      2000L, "ESP-1800-2025", 328L,            328L,           NA_integer_,     "ha",     60,
+      2000L, "ESP-1800-2025", 329L,            2559L,          NA_integer_,     "tonnes", 70,
+      2000L, "ESP-1800-2025", 767L,            2661L,          NA_integer_,     "tonnes", 30,
+      2000L, "ESP-1800-2025", 1096L,           1096L,          NA_integer_,     "LU",     10
     )
     crop_residues <- tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
-      2000L, 203L,       2511L,               2105L,                  25,
-      2000L, 203L,       328L,                2106L,                  15
+      ~year, ~polity_code,    ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
+      2000L, "ESP-1800-2025", 2511L,               2105L,                  25,
+      2000L, "ESP-1800-2025", 328L,                2106L,                  15
     )
     cbs_zero_seed <- tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code, ~seed,
-      2000L, 203L,       2511L,          0,
-      2000L, 203L,       2559L,          NA_real_
+      ~year, ~polity_code,    ~item_cbs_code, ~seed,
+      2000L, "ESP-1800-2025", 2511L,          0,
+      2000L, "ESP-1800-2025", 2559L,          NA_real_
     )
 
     # Zero/NA seed fast path drops seed use while keeping supply and draught use
@@ -1226,18 +1227,13 @@ testthat::test_that(".build_crop_production handles zero-seed fast path, draught
     testthat::expect_equal(dup_area$crop_area, 80)
     testthat::expect_null(attr(dup_area, ".internal.selfref"))
 
-    # Native polity_code parity with positive seed
+    # Positive seed rows attach cleanly on polity_code
     cbs_pos <- tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code, ~seed,
-      2000L, 203L,       2511L,          12,
-      2000L, 203L,       2559L,          5
+      ~year, ~polity_code,    ~item_cbs_code, ~seed,
+      2000L, "ESP-1800-2025", 2511L,          12,
+      2000L, "ESP-1800-2025", 2559L,          5
     )
-    to_pol <- function(df) {
-      df |>
-        dplyr::mutate(polity_code = "ESP-1800-2025") |>
-        dplyr::select(-"area_code")
-    }
-    res_area <- whep:::.build_crop_production(
+    res_pol <- whep:::.build_crop_production(
       crop_prod_items,
       cbs_pos,
       primary_prod,
@@ -1245,18 +1241,11 @@ testthat::test_that(".build_crop_production handles zero-seed fast path, draught
       draft_items,
       4000L
     )
-    res_pol <- whep:::.build_crop_production(
-      crop_prod_items,
-      to_pol(cbs_pos),
-      to_pol(primary_prod),
-      to_pol(crop_residues),
-      draft_items,
-      4000L
-    )
     testthat::expect_null(attr(res_pol, ".internal.selfref"))
-    .expect_equal_unordered(
-      dplyr::select(res_pol, -"polity_code"),
-      dplyr::select(res_area, -"area_code")
+    seed_pos <- dplyr::filter(res_pol, type == "use", item_cbs_code != 4000L)
+    testthat::expect_equal(
+      dplyr::arrange(seed_pos, item_cbs_code)$value,
+      c(12, 5)
     )
   })
 })
@@ -1265,16 +1254,16 @@ testthat::test_that(".build_slaughtering aggregates multiple products, NA values
   slaughter_items <- tibble::tibble(live_anim_code = c(866L, 1034L))
   slaughter_product_items <- tibble::tibble(item_cbs_code = c(2731L, 2736L))
   cbs <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~processing,
-    2000L, 203L,       866L,           15,
-    2000L, 203L,       1034L,          0
+    ~year, ~polity_code,    ~item_cbs_code, ~processing,
+    2000L, "ESP-1800-2025", 866L,           15,
+    2000L, "ESP-1800-2025", 1034L,          0
   )
   primary_prod <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
-    2000L, 203L,       867L,            2731L,          866L,            "tonnes", 80,
-    2000L, 203L,       868L,            2731L,          866L,            "tonnes", 20,
-    2000L, 203L,       869L,            2736L,          866L,            "tonnes", NA_real_,
-    2000L, 203L,       1035L,           2731L,          1034L,           "tonnes", 50
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    2000L, "ESP-1800-2025", 867L,            2731L,          866L,            "tonnes", 80,
+    2000L, "ESP-1800-2025", 868L,            2731L,          866L,            "tonnes", 20,
+    2000L, "ESP-1800-2025", 869L,            2736L,          866L,            "tonnes", NA_real_,
+    2000L, "ESP-1800-2025", 1035L,           2731L,          1034L,           "tonnes", 50
   )
 
   actual <- whep:::.build_slaughtering(
@@ -1284,11 +1273,11 @@ testthat::test_that(".build_slaughtering aggregates multiple products, NA values
     primary_prod
   )
   expected <- tibble::tribble(
-    ~year, ~area_code, ~proc_group,    ~proc_cbs_code, ~item_cbs_code, ~value, ~type,
-    2000L, 203L,       "slaughtering", 866L,           866L,           15,     "use",
-    2000L, 203L,       "slaughtering", 866L,           2731L,          100,    "supply",
-    2000L, 203L,       "slaughtering", 866L,           2736L,          0,      "supply",
-    2000L, 203L,       "slaughtering", 1034L,          2731L,          50,     "supply"
+    ~year, ~polity_code,    ~proc_group,    ~proc_cbs_code, ~item_cbs_code, ~value, ~type,
+    2000L, "ESP-1800-2025", "slaughtering", 866L,           866L,           15,     "use",
+    2000L, "ESP-1800-2025", "slaughtering", 866L,           2731L,          100,    "supply",
+    2000L, "ESP-1800-2025", "slaughtering", 866L,           2736L,          0,      "supply",
+    2000L, "ESP-1800-2025", "slaughtering", 1034L,          2731L,          50,     "supply"
   )
   .expect_equal_unordered(actual, expected)
   testthat::expect_null(attr(actual, ".internal.selfref"))
@@ -1308,22 +1297,4 @@ testthat::test_that(".build_slaughtering aggregates multiple products, NA values
     200
   )
   testthat::expect_null(attr(dup_sl, ".internal.selfref"))
-
-  # Native polity_code key support
-  to_pol <- function(df) {
-    df |>
-      dplyr::mutate(polity_code = "ESP-1800-2025") |>
-      dplyr::select(-"area_code")
-  }
-  actual_pol <- whep:::.build_slaughtering(
-    slaughter_items,
-    slaughter_product_items,
-    to_pol(cbs),
-    to_pol(primary_prod)
-  )
-  testthat::expect_null(attr(actual_pol, ".internal.selfref"))
-  .expect_equal_unordered(
-    dplyr::select(actual_pol, -"polity_code"),
-    dplyr::select(expected, -"area_code")
-  )
 })

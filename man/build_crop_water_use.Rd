@@ -20,7 +20,7 @@ build_crop_water_use(
 }
 \arguments{
 \item{resolution}{\code{"grid"} (default, per cell) or \code{"polity"} (aggregated
-to \code{area_code}, \code{airrig_stand_mm} area-weighted by stand area,
+to \code{polity_code}, \code{airrig_stand_mm} area-weighted by stand area,
 \code{airrig_cell_mm} by cell area).}
 
 \item{years}{Integer vector of calendar years to keep. Required when the
@@ -42,10 +42,10 @@ cell, band and year, \code{read_lpjml_hydrology("stand_frac", monthly = FALSE)} 
 Defaults to \code{FALSE}.}
 }
 \value{
-A tibble with \code{lon}, \code{lat}, \code{area_code}, \code{cell_area_frac}, \code{year},
-\code{month}, \code{band}, \code{band_name}, \code{crop_group}, \code{stand_frac},
+A tibble with \code{lon}, \code{lat}, \code{polity_code}, \code{cell_area_frac},
+\code{year}, \code{month}, \code{band}, \code{band_name}, \code{crop_group}, \code{stand_frac},
 \code{airrig_stand_mm} and \code{airrig_cell_mm} at \code{"grid"} resolution
-(aggregated over cells at \code{"polity"}), plus the polity columns below.
+(aggregated over cells at \code{"polity"}).
 
 \code{crop_group} is the soil-carbon crop group the band's water belongs to,
 in the vocabulary of \code{\link[=soc_crop_group]{soc_crop_group()}} so the water and carbon ledgers

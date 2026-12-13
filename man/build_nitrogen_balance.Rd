@@ -70,7 +70,7 @@ carries.
 \item \code{residue_destiny_input}: \code{\link[=calculate_residue_destinies]{calculate_residue_destinies()}}'s required
 input (\code{item_prod_code}, \code{residue_dm_t}, plus whatever the chosen
 \code{residue_destiny_method} needs; the polity's \code{region_krausmann} and
-\code{region_un_sub} are taken from \code{area_code} when absent), for
+\code{region_un_sub} are resolved from \code{polity_code} when absent), for
 \code{used_residue_n_t}/\code{bedding_residue_n_t}/\code{burnt_residue_n_t}.
 \code{residue_destiny_method} selects the method (default
 \code{"recovery_regional"}), \code{residue_destiny_recovery} its recovery-rate
@@ -97,13 +97,13 @@ The bedded straw also comes back as a manure input, through
 \item \code{regime_areas}, \code{regime_ratio}, \code{regime_production}, \code{regime_shares}:
 the rainfed/irrigated split's inputs (see Details), each read or built
 when absent: the rainfed and irrigated hectares per cell and
-production item (\code{lon}, \code{lat}, \code{area_code}, \code{item_prod_code}, \code{year},
+production item (\code{lon}, \code{lat}, \code{polity_code}, \code{item_prod_code}, \code{year},
 \code{rainfed_ha}, \code{irrigated_ha}; built with \code{\link[=build_gridded_landuse]{build_gridded_landuse()}}),
 the \code{\link[=build_regime_yield_ratio]{build_regime_yield_ratio()}} table (built on the NPP rows; pass
 the table \code{\link[=build_carbon_inputs]{build_carbon_inputs()}} reads to make both chains apply one
 ratio), and the \code{\link[=get_primary_production]{get_primary_production()}} table the yield bounds of
 \code{\link[=split_regime_yield]{split_regime_yield()}} are pooled from. \code{regime_shares} replaces all
-three with pre-built shares per grid key (\code{lon}, \code{lat}, \code{area_code},
+three with pre-built shares per grid key (\code{lon}, \code{lat}, \code{polity_code},
 \code{item_cbs_code}, \code{year}, \code{irrigated_area_share},
 \code{irrigated_yield_share}), which carry no production item: the residue
 terms then follow the production share.
@@ -174,7 +174,7 @@ drainage as a column of \code{n_balance_leaching_drivers}.
 real data. Defaults to \code{FALSE}.}
 }
 \value{
-A tibble keyed by \code{year}/\code{area_code}/\code{item_cbs_code} (plus
+A tibble keyed by \code{year}/\code{polity_code}/\code{item_cbs_code} (plus
 \code{lon}/\code{lat} at \code{resolution = "grid"}, and \code{water_regime}, \code{"rainfed"} or
 \code{"irrigated"}, at grid resolution unless \code{methods$regime = "none"}) with
 \code{area_ha} (each crop's harvested hectares in the cell, summed over cells

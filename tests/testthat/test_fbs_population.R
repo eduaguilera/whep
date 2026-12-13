@@ -58,14 +58,19 @@ testthat::test_that("the example fixture matches the documented contract", {
   testthat::expect_s3_class(out, "tbl_df")
   testthat::expect_true(
     all(
-      c("year", "area_code", "population", "source_pop") %in% names(out)
+      c("year", "polity_code", "population", "source_pop") %in% names(out)
     )
   )
-  # The polity columns are part of the contract for any area-keyed export with
-  # a year (#424), exactly as for read_population().
+  testthat::expect_false("area_code" %in% names(out))
+  # The reporting polity metadata columns are part of the contract (#424, #1674).
   testthat::expect_true(
     all(
-      c("polity_area_code", "reporting_polity_code") %in% names(out)
+      c(
+        "reporting_polity_code",
+        "reporting_polity_name",
+        "reporting_polity_has_geometry"
+      ) %in%
+        names(out)
     )
   )
 })
@@ -74,7 +79,11 @@ testthat::test_that("thousands become persons", {
   # The single conversion the whole reader exists to get right: both pins
   # publish item 2501 in thousands.
   out <- .fbsp_read()
-  scg <- dplyr::filter(out, .data$area_code == 186L, .data$year == 2000L)
+  scg <- dplyr::filter(
+    out,
+    .data$polity_code == "SCG-XK-1999-2006",
+    .data$year == 2000L
+  )
   testthat::expect_equal(scg$population, 10801000)
 })
 
@@ -83,7 +92,10 @@ testthat::test_that("area 186 is covered for exactly its reporting years", {
   # SRB/MNE at 2006, and UN WPP has no SCG record ever, so 1992-2005 has no
   # denominator at all. FAOSTAT is keyed on the reporting area, so it does.
   out <- .fbsp_read()
-  scg <- dplyr::filter(out, .data$area_code == 186L)
+  scg <- dplyr::filter(
+    out,
+    .data$polity_code %in% c("SCG-1992-2006", "SCG-XK-1999-2006")
+  )
   testthat::expect_setequal(scg$year, c(1992L, 2000L, 2005L))
   testthat::expect_equal(unique(scg$source_pop), "FAOSTAT FBS old")
 })
@@ -92,7 +104,11 @@ testthat::test_that("only the population item and element are read", {
   # Item 2901 element 664 is kcal/capita/day in the same pin. Reading it as a
   # population would put a three-digit denominator under a country's food.
   out <- .fbsp_read()
-  esp <- dplyr::filter(out, .data$area_code == 203L, .data$year == 2000L)
+  esp <- dplyr::filter(
+    out,
+    .data$polity_code == "ESP-1800-2025",
+    .data$year == 2000L
+  )
   testthat::expect_equal(nrow(esp), 1L)
   testthat::expect_equal(esp$population, 40283000)
 })
@@ -101,7 +117,7 @@ testthat::test_that("FAOSTAT's own aggregates are dropped", {
   # `World` (5000) resolves to no polity. Summed into a denominator it would
   # double count every country in the file.
   out <- .fbsp_read()
-  testthat::expect_false(any(out$area_code >= 5000L))
+  testthat::expect_false(anyNA(out$polity_code))
   testthat::expect_false(any(out$population > 1e9))
 })
 
@@ -110,7 +126,11 @@ testthat::test_that("the newer pin wins an overlapping year", {
   # `faostat-fbs-new` has to win, matching the order the same two pins get on
   # the food side, or a per-capita ratio mixes two vintages of one year.
   out <- .fbsp_read()
-  esp <- dplyr::filter(out, .data$area_code == 203L, .data$year == 2010L)
+  esp <- dplyr::filter(
+    out,
+    .data$polity_code == "ESP-1800-2025",
+    .data$year == 2010L
+  )
   testthat::expect_equal(nrow(esp), 1L)
   testthat::expect_equal(esp$population, 46840470)
   testthat::expect_equal(esp$source_pop, "FAOSTAT FBS new")
@@ -147,10 +167,10 @@ testthat::test_that("an aggregate with a bucket but no polity is dropped", {
       data = list(fbs_old = .fbsp_china(), fbs_new = .fbsp_new())
     )
   )
-  testthat::expect_false(any(out$area_code == 351L))
+  testthat::expect_false("area_code" %in% names(out))
   testthat::expect_setequal(
-    dplyr::filter(out, .data$year == 2000L)$area_code,
-    c(41L, 96L, 128L, 214L)
+    dplyr::filter(out, .data$year == 2000L)$polity_code,
+    c("CHN-1950-2025", "HKG-1898-2025", "MAC-1800-2025", "TWN-1945-2025")
   )
   # The invariant, not a hand-picked equality: what is left sums to EXACTLY the
   # aggregate the dropped row carried, so dropping it removes a duplicate
@@ -206,8 +226,13 @@ testthat::test_that("an input with no population rows returns no rows", {
 testthat::test_that("read_fbs_population resolves native polity_code and prefers new per polity", {
   out <- .fbsp_read()
   testthat::expect_true("polity_code" %in% names(out))
+  testthat::expect_false("area_code" %in% names(out))
   testthat::expect_setequal(
-    dplyr::filter(out, .data$area_code == 186L)$polity_code,
+    dplyr::filter(
+      out,
+      .data$source_pop == "FAOSTAT FBS old",
+      .data$year != 2000L
+    )$polity_code,
     c("SCG-1992-2006", "SCG-XK-1999-2006")
   )
   testthat::expect_equal(

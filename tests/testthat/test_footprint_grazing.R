@@ -249,7 +249,7 @@ testthat::test_that("example output is a tidy tibble", {
   ex <- whep::build_grazing_feed_footprint(example = TRUE)
   ex |>
     pointblank::expect_col_exists(
-      c("area_code", "item_cbs_code", "value", "method")
+      c("polity_code", "item_cbs_code", "value", "method")
     )
   testthat::expect_true(all(ex$method == "grazing_feed_allocation"))
   testthat::expect_true(all(ex$value > 0))

@@ -33,7 +33,7 @@ testthat::test_that("get_primary_production(example = TRUE) needs no remote", {
   testthat::expect_true(nrow(out) > 0)
   testthat::expect_true(
     all(
-      c("year", "area_code", "item_prod_code", "unit", "value") %in%
+      c("year", "polity_code", "item_prod_code", "unit", "value") %in%
         names(out)
     )
   )
@@ -397,7 +397,7 @@ testthat::test_that("get_primary_residues(example = TRUE) needs no remote", {
     all(
       c(
         "year",
-        "area_code",
+        "polity_code",
         "item_cbs_code_crop",
         "item_cbs_code_residue",
         "value",

@@ -583,8 +583,7 @@ build_food_supply <- function(
     agg,
     pop_keyed,
     "protein_t",
-    "food protein",
-    geo_col = "polity_code"
+    "food protein"
   )
   agg |>
     dplyr::inner_join(pop_keyed, by = c("year", "polity_code")) |>

@@ -15,8 +15,8 @@
 #' A tibble with the supply and use data for processes.
 #' It contains the following columns:
 #' - `year`: The year in which the recorded event occurred.
-#' - `area_code`: The code of the country where the data is from. For code
-#'    details see e.g. `add_area_name()`.
+#' - `polity_code`: The canonical polity code where the data is from (for
+#'    example `"ESP-1800-2025"`).
 #' - `proc_group`: The type of process taking place. It can be one of:
 #'    - `crop_production`: Production of crops and their residues, e.g. rice
 #'    production, coconut production, etc.
@@ -109,7 +109,13 @@ build_supply_use <- function(example = FALSE) {
   primary_prod,
   feed_intake
 ) {
-  .check_supply_use_inputs(cbs, feed_intake)
+  .check_supply_use_inputs(
+    cbs,
+    feed_intake,
+    primary_prod = primary_prod,
+    crop_residues = crop_residues,
+    coeffs = coeffs
+  )
   husbandry_items <- items_cbs |>
     dplyr::filter(
       item_type %in% c("livestock", "livestock_meat", "livestock_draft")
@@ -135,7 +141,6 @@ build_supply_use <- function(example = FALSE) {
     dplyr::filter(item_type == "crop_product") |>
     dplyr::select(item_prod_code)
 
-  geo_col <- .geo_key_col(cbs)
   dplyr::bind_rows(
     .build_crop_production(
       crop_prod_items,
@@ -166,7 +171,7 @@ build_supply_use <- function(example = FALSE) {
   ) |>
     dplyr::select(
       "year",
-      dplyr::all_of(geo_col),
+      "polity_code",
       "proc_group",
       "proc_cbs_code",
       "item_cbs_code",
@@ -175,18 +180,24 @@ build_supply_use <- function(example = FALSE) {
     )
 }
 
-# Boundary contract for the two tables the supply-use assembly reads by column
-# (whep#181). `.build_slaughtering()` returns no rows at all when `cbs` lacks
-# `processing`, so without this a CBS missing that one column built a
-# supply-use table with no slaughtering process, and no message. A
+# Boundary contract for the tables the supply-use assembly reads by column
+# (whep#181, whep#1674). `.build_slaughtering()` returns no rows at all when
+# `cbs` lacks `processing`, so without this a CBS missing that one column built
+# a supply-use table with no slaughtering process, and no message. A
 # `feed_intake` row with a NA `item_cbs_code` (the allocator's grass-deficit
 # substitute rows carry one) would become a husbandry use that
-# `build_io_model()` cannot place and drops.
-.check_supply_use_inputs <- function(cbs, feed_intake) {
-  cbs_geo <- .geo_key_col(cbs)
-  feed_geo <- .geo_key_col(feed_intake)
-  cbs_cols <- c("year", cbs_geo, "item_cbs_code", "seed", "processing")
-  feed_keys <- c("year", feed_geo, "item_cbs_code", "live_anim_code")
+# `build_io_model()` cannot place and drops. Requiring `polity_code` on every
+# input prevents a mixed `area_code`/`polity_code` bind from silently turning
+# residue or product rows into `NA` territories.
+.check_supply_use_inputs <- function(
+  cbs,
+  feed_intake,
+  primary_prod = NULL,
+  crop_residues = NULL,
+  coeffs = NULL
+) {
+  cbs_cols <- c("year", "polity_code", "item_cbs_code", "seed", "processing")
+  feed_keys <- c("year", "polity_code", "item_cbs_code", "live_anim_code")
   cbs |>
     assert_table_schema(.seam_schema(cbs, cbs_cols), "cbs")
   feed_intake |>
@@ -194,6 +205,27 @@ build_supply_use <- function(example = FALSE) {
       .seam_schema(feed_intake, c(feed_keys, "supply"), feed_keys),
       "feed_intake"
     )
+  if (!is.null(primary_prod)) {
+    primary_prod |>
+      assert_table_schema(
+        .seam_schema(primary_prod, c("year", "polity_code")),
+        "primary_prod"
+      )
+  }
+  if (!is.null(crop_residues)) {
+    crop_residues |>
+      assert_table_schema(
+        .seam_schema(crop_residues, c("year", "polity_code")),
+        "crop_residues"
+      )
+  }
+  if (!is.null(coeffs)) {
+    coeffs |>
+      assert_table_schema(
+        .seam_schema(coeffs, c("year", "polity_code")),
+        "coeffs"
+      )
+  }
   invisible(NULL)
 }
 
@@ -212,7 +244,6 @@ build_supply_use <- function(example = FALSE) {
   ) |>
     dplyr::mutate(type = "supply")
 
-  geo_col <- .geo_key_col(supply_crop_production)
   seed_vec <- cbs[["seed"]]
   pos_seed <- which(!is.na(seed_vec) & seed_vec > 0)
   seed_rows <- if (length(pos_seed) == 0L) {
@@ -225,7 +256,7 @@ build_supply_use <- function(example = FALSE) {
   }
   cbs_items <- .sum_by_dt(
     supply_crop_production,
-    by_cols = c("year", geo_col, "proc_cbs_code", "item_cbs_code"),
+    by_cols = c("year", "polity_code", "proc_cbs_code", "item_cbs_code"),
     value_col = "value",
     out_col = "supply_value",
     rows = seed_rows
@@ -266,22 +297,27 @@ build_supply_use <- function(example = FALSE) {
 
 .build_use_crop_production <- function(cbs_items, cbs) {
   cbs_items <- .ensure_process_column(cbs_items, "item_cbs_code")
-  geo_col <- .geo_key_col(cbs)
   has_supply <- "supply_value" %in% names(cbs_items)
 
   by <- "item_cbs_code"
-  if (all(c("year", geo_col) %in% names(cbs_items))) {
-    by <- c("year", geo_col, "item_cbs_code")
+  if (all(c("year", "polity_code") %in% names(cbs_items))) {
+    by <- c("year", "polity_code", "item_cbs_code")
   }
 
-  out_cols <- c("year", geo_col, "proc_cbs_code", "item_cbs_code", "value")
+  out_cols <- c(
+    "year",
+    "polity_code",
+    "proc_cbs_code",
+    "item_cbs_code",
+    "value"
+  )
   seed_vec <- cbs[["seed"]]
   pos_idx <- which(!is.na(seed_vec) & seed_vec > 0)
   if (length(pos_idx) == 0L || nrow(cbs_items) == 0L) {
-    return(.empty_use_crop_production(cbs, cbs_items, geo_col, by, has_supply))
+    return(.empty_use_crop_production(cbs, cbs_items, by, has_supply))
   }
 
-  cbs_cols <- c("year", geo_col, "item_cbs_code", "seed")
+  cbs_cols <- c("year", "polity_code", "item_cbs_code", "seed")
   cbs_dt <- data.table::setDT(as.list(cbs)[cbs_cols])[pos_idx]
   ci_cols <- unique(c(by, "proc_cbs_code", if (has_supply) "supply_value"))
   ci_dt <- data.table::setDT(as.list(cbs_items)[ci_cols])
@@ -298,11 +334,11 @@ build_supply_use <- function(example = FALSE) {
 
   use <- cbs_dt[ci_dt, on = by, nomatch = NULL, allow.cartesian = TRUE]
   if (nrow(use) == 0L) {
-    return(.empty_use_crop_production(cbs, cbs_items, geo_col, by, has_supply))
+    return(.empty_use_crop_production(cbs, cbs_items, by, has_supply))
   }
 
-  alloc_cols <- c("year", geo_col, "item_cbs_code")
-  out_keys <- c("year", geo_col, "proc_cbs_code", "item_cbs_code")
+  alloc_cols <- c("year", "polity_code", "item_cbs_code")
+  out_keys <- c("year", "polity_code", "proc_cbs_code", "item_cbs_code")
 
   if (has_supply) {
     sv <- as.double(use[["supply_value"]])
@@ -345,8 +381,7 @@ build_supply_use <- function(example = FALSE) {
 
 .build_supply_crop_product <- function(crop_prod_items, primary_prod) {
   double_process_map <- .double_crop_process_map()
-  geo_col <- .geo_key_col(primary_prod)
-  by_cols <- c("year", geo_col, "proc_cbs_code", "item_cbs_code")
+  by_cols <- c("year", "polity_code", "proc_cbs_code", "item_cbs_code")
 
   # Drop NA production before aggregating, matching the feed-intake guard in
   # .build_redistribute_intake(). A single NA would otherwise poison the whole
@@ -391,14 +426,12 @@ build_supply_use <- function(example = FALSE) {
   }
 
   .sum_by_dt(
-    c(
-      list(year = primary_prod[["year"]][keep]),
-      stats::setNames(list(primary_prod[[geo_col]][keep]), geo_col),
-      list(
-        proc_cbs_code = proc,
-        item_cbs_code = ic,
-        value = primary_prod[["value"]][keep]
-      )
+    list(
+      year = primary_prod[["year"]][keep],
+      polity_code = primary_prod[["polity_code"]][keep],
+      proc_cbs_code = proc,
+      item_cbs_code = ic,
+      value = primary_prod[["value"]][keep]
     ),
     by_cols = by_cols,
     value_col = "value",
@@ -567,7 +600,6 @@ build_supply_use <- function(example = FALSE) {
 # output is 0, and inflates the residue column of A by 1 / recovery elsewhere.
 .build_supply_crop_residue <- function(cbs_items, crop_residues) {
   cbs_items <- .ensure_process_column(cbs_items, "item_cbs_code_crop")
-  geo_col <- .geo_key_col(crop_residues)
   processes <- cbs_items |>
     dplyr::distinct(proc_cbs_code)
 
@@ -586,7 +618,7 @@ build_supply_use <- function(example = FALSE) {
     ) |>
     dplyr::select(
       "year",
-      dplyr::all_of(geo_col),
+      "polity_code",
       "proc_cbs_code",
       item_cbs_code = "item_cbs_code_residue",
       "value"
@@ -599,12 +631,11 @@ build_supply_use <- function(example = FALSE) {
   draft_items = tibble::tibble(live_anim_code = integer()),
   animal_draught_item_code = integer()
 ) {
-  geo_col <- .geo_key_col(primary_prod)
   if (
     length(animal_draught_item_code) == 0L ||
       nrow(draft_items) == 0L
   ) {
-    return(.empty_supply_use_rows(geo_col))
+    return(.empty_supply_use_rows())
   }
 
   draught_supply <- .build_animal_draught_supply(
@@ -613,40 +644,40 @@ build_supply_use <- function(example = FALSE) {
     animal_draught_item_code
   ) |>
     .sum_by_dt(
-      by_cols = c("year", geo_col),
+      by_cols = c("year", "polity_code"),
       value_col = "value",
       out_col = "value"
     )
   if (nrow(draught_supply) == 0L) {
-    return(.empty_supply_use_rows(geo_col))
+    return(.empty_supply_use_rows())
   }
 
   crop_area <- .build_crop_area_processes(crop_prod_items, primary_prod)
   if (nrow(crop_area) == 0L) {
-    return(.empty_supply_use_rows(geo_col))
+    return(.empty_supply_use_rows())
   }
 
   area_totals <- crop_area |>
     .sum_by_dt(
-      by_cols = c("year", geo_col),
+      by_cols = c("year", "polity_code"),
       value_col = "crop_area",
       out_col = "total_crop_area"
     ) |>
     dplyr::filter(.data$total_crop_area > 0)
   if (nrow(area_totals) == 0L) {
-    return(.empty_supply_use_rows(geo_col))
+    return(.empty_supply_use_rows())
   }
 
   crop_area |>
-    dplyr::inner_join(area_totals, by = c("year", geo_col)) |>
-    dplyr::inner_join(draught_supply, by = c("year", geo_col)) |>
+    dplyr::inner_join(area_totals, by = c("year", "polity_code")) |>
+    dplyr::inner_join(draught_supply, by = c("year", "polity_code")) |>
     dplyr::mutate(
       item_cbs_code = animal_draught_item_code,
       value = .data$value * .data$crop_area / .data$total_crop_area
     ) |>
     dplyr::select(
       "year",
-      dplyr::all_of(geo_col),
+      "polity_code",
       "proc_cbs_code",
       "item_cbs_code",
       "value"
@@ -656,8 +687,7 @@ build_supply_use <- function(example = FALSE) {
 .build_crop_area_processes <- function(crop_prod_items, primary_prod) {
   double_product_map <- .double_crop_process_map()
   double_area_map <- .double_crop_area_process_map(crop_prod_items)
-  geo_col <- .geo_key_col(primary_prod)
-  by_cols <- c("year", geo_col, "proc_cbs_code")
+  by_cols <- c("year", "polity_code", "proc_cbs_code")
 
   if (
     anyDuplicated(crop_prod_items[["item_prod_code"]]) > 0L ||
@@ -678,7 +708,7 @@ build_supply_use <- function(example = FALSE) {
       ) |>
       dplyr::select(
         "year",
-        dplyr::all_of(geo_col),
+        "polity_code",
         "proc_cbs_code",
         "crop_area"
       )
@@ -691,7 +721,7 @@ build_supply_use <- function(example = FALSE) {
       dplyr::mutate(crop_area = .data$value) |>
       dplyr::select(
         "year",
-        dplyr::all_of(geo_col),
+        "polity_code",
         "proc_cbs_code",
         "crop_area"
       )
@@ -736,13 +766,11 @@ build_supply_use <- function(example = FALSE) {
 
   all_idx <- c(reg_idx, dbl_idx)
   res <- .sum_by_dt(
-    c(
-      list(year = primary_prod[["year"]][all_idx]),
-      stats::setNames(list(primary_prod[[geo_col]][all_idx]), geo_col),
-      list(
-        proc_cbs_code = c(reg_proc, dbl_proc),
-        crop_area = primary_prod[["value"]][all_idx]
-      )
+    list(
+      year = primary_prod[["year"]][all_idx],
+      polity_code = primary_prod[["polity_code"]][all_idx],
+      proc_cbs_code = c(reg_proc, dbl_proc),
+      crop_area = primary_prod[["value"]][all_idx]
     ),
     by_cols = by_cols,
     value_col = "crop_area",
@@ -769,11 +797,10 @@ build_supply_use <- function(example = FALSE) {
 }
 
 .build_use_husbandry <- function(feed_intake) {
-  geo_col <- .geo_key_col(feed_intake)
   feed_intake |>
     dplyr::select(
       "year",
-      dplyr::all_of(geo_col),
+      "polity_code",
       proc_cbs_code = "live_anim_code",
       "item_cbs_code",
       value = "supply"
@@ -809,7 +836,6 @@ build_supply_use <- function(example = FALSE) {
   primary_prod,
   husbandry_items
 ) {
-  geo_col <- .geo_key_col(primary_prod)
   primary_prod |>
     dplyr::filter(unit == "heads") |>
     dplyr::inner_join(
@@ -819,7 +845,7 @@ build_supply_use <- function(example = FALSE) {
     dplyr::mutate(proc_cbs_code = .data$item_cbs_code) |>
     dplyr::select(
       "year",
-      dplyr::all_of(geo_col),
+      "polity_code",
       "proc_cbs_code",
       "item_cbs_code",
       "value"
@@ -831,12 +857,11 @@ build_supply_use <- function(example = FALSE) {
   draft_items = tibble::tibble(live_anim_code = integer()),
   animal_draught_item_code = integer()
 ) {
-  geo_col <- .geo_key_col(primary_prod)
   if (
     length(animal_draught_item_code) == 0L ||
       nrow(draft_items) == 0L
   ) {
-    return(.empty_supply_use_rows(geo_col))
+    return(.empty_supply_use_rows())
   }
 
   draft_items <- .add_animal_draught_work_hours(draft_items)
@@ -858,7 +883,7 @@ build_supply_use <- function(example = FALSE) {
     ) |>
     dplyr::select(
       "year",
-      dplyr::all_of(geo_col),
+      "polity_code",
       "proc_cbs_code",
       "item_cbs_code",
       "value"
@@ -887,7 +912,6 @@ build_supply_use <- function(example = FALSE) {
   exclude_product_items = tibble::tibble(item_cbs_code = integer())
 ) {
   excluded_items <- exclude_product_items$item_cbs_code %||% integer()
-  geo_col <- .geo_key_col(primary_prod)
 
   primary_prod |>
     dplyr::filter(
@@ -897,7 +921,7 @@ build_supply_use <- function(example = FALSE) {
     dplyr::inner_join(husbandry_items, "live_anim_code") |>
     dplyr::select(
       "year",
-      dplyr::all_of(geo_col),
+      "polity_code",
       proc_cbs_code = "live_anim_code",
       "item_cbs_code",
       "value"
@@ -910,14 +934,9 @@ build_supply_use <- function(example = FALSE) {
   cbs,
   primary_prod
 ) {
-  geo_col <- if (!is.null(cbs)) {
-    .geo_key_col(cbs)
-  } else {
-    .geo_key_col(primary_prod)
-  }
   required_cbs <- c(
     "year",
-    geo_col,
+    "polity_code",
     "item_cbs_code",
     "processing"
   )
@@ -927,10 +946,10 @@ build_supply_use <- function(example = FALSE) {
       is.null(cbs) ||
       !all(required_cbs %in% names(cbs))
   ) {
-    return(.empty_supply_use_rows(geo_col))
+    return(.empty_supply_use_rows())
   }
 
-  sl_by <- c("year", geo_col, "live_anim_code", "item_cbs_code")
+  sl_by <- c("year", "polity_code", "live_anim_code", "item_cbs_code")
   if (
     anyDuplicated(slaughter_items[["live_anim_code"]]) > 0L ||
       anyDuplicated(slaughter_product_items[["item_cbs_code"]]) > 0L
@@ -968,7 +987,7 @@ build_supply_use <- function(example = FALSE) {
     ) |>
     dplyr::select(
       "year",
-      dplyr::all_of(geo_col),
+      "polity_code",
       "proc_cbs_code",
       "item_cbs_code",
       "value",
@@ -978,7 +997,7 @@ build_supply_use <- function(example = FALSE) {
   slaughter_keys <- slaughter_supply |>
     dplyr::select(
       "year",
-      dplyr::all_of(geo_col),
+      "polity_code",
       live_anim_code = "proc_cbs_code"
     ) |>
     dplyr::distinct()
@@ -994,7 +1013,7 @@ build_supply_use <- function(example = FALSE) {
       cbs_slaughter,
       by = c(
         "year",
-        geo_col,
+        "polity_code",
         "live_anim_code" = "item_cbs_code"
       )
     ) |>
@@ -1005,7 +1024,7 @@ build_supply_use <- function(example = FALSE) {
     ) |>
     dplyr::select(
       "year",
-      dplyr::all_of(geo_col),
+      "polity_code",
       "proc_cbs_code",
       "item_cbs_code",
       "value"
@@ -1018,18 +1037,17 @@ build_supply_use <- function(example = FALSE) {
 }
 
 .build_processing <- function(coeffs) {
-  geo_col <- .geo_key_col(coeffs)
   processing_use <- coeffs |>
     dplyr::select(
       "year",
-      dplyr::all_of(geo_col),
+      "polity_code",
       proc_cbs_code = "item_cbs_code_to_process",
       value = "value_to_process"
     ) |>
     dplyr::mutate(item_cbs_code = .data$proc_cbs_code) |>
     dplyr::select(
       "year",
-      dplyr::all_of(geo_col),
+      "polity_code",
       "proc_cbs_code",
       "item_cbs_code",
       "value"
@@ -1040,7 +1058,7 @@ build_supply_use <- function(example = FALSE) {
   processing_supply <- coeffs |>
     dplyr::select(
       "year",
-      dplyr::all_of(geo_col),
+      "polity_code",
       proc_cbs_code = "item_cbs_code_to_process",
       item_cbs_code = "item_cbs_code_processed",
       value = "final_value_processed"
@@ -1107,43 +1125,30 @@ build_supply_use <- function(example = FALSE) {
   0.5 * 3.6 / 1e6
 }
 
-.empty_supply_use_rows <- function(geo_col = "area_code") {
-  empty_geo <- if (identical(geo_col, "polity_code")) {
-    character()
-  } else {
-    integer()
-  }
-  tibble::as_tibble(c(
-    list(year = integer()),
-    rlang::set_names(list(empty_geo), geo_col),
-    list(
-      proc_cbs_code = integer(),
-      item_cbs_code = integer(),
-      value = numeric()
-    )
-  ))
+.empty_supply_use_rows <- function() {
+  tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    proc_cbs_code = integer(),
+    item_cbs_code = integer(),
+    value = numeric()
+  )
 }
 
 .empty_use_crop_production <- function(
   cbs,
   cbs_items,
-  geo_col,
   by,
   has_supply
 ) {
   empty_val <- if (has_supply) double() else cbs[["seed"]][0L]
-  tibble::as_tibble(c(
-    list(year = .empty_joined_col(cbs, cbs_items, "year", by)),
-    rlang::set_names(
-      list(.empty_joined_col(cbs, cbs_items, geo_col, by)),
-      geo_col
-    ),
-    list(
-      proc_cbs_code = cbs_items[["proc_cbs_code"]][0L],
-      item_cbs_code = .empty_joined_col(cbs, cbs_items, "item_cbs_code", by),
-      value = empty_val
-    )
-  ))
+  tibble::tibble(
+    year = .empty_joined_col(cbs, cbs_items, "year", by),
+    polity_code = .empty_joined_col(cbs, cbs_items, "polity_code", by),
+    proc_cbs_code = cbs_items[["proc_cbs_code"]][0L],
+    item_cbs_code = .empty_joined_col(cbs, cbs_items, "item_cbs_code", by),
+    value = empty_val
+  )
 }
 
 .empty_joined_col <- function(cbs, cbs_items, col, by) {

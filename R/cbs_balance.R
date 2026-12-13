@@ -1795,10 +1795,6 @@
     df <- .ensure_polity_key(df)
     key_col <- "polity_code"
   }
-  # `sel_cols` and the grouped sum below keep only the key, so the identity the
-  # legacy input carries is lifted out first and written back after the sum,
-  # never added to `by_cols` (whep#707).
-  polity_identity <- .park_polity_identity(list(df))
 
   sel_cols <- c(
     "year",
@@ -1883,7 +1879,6 @@
   # value-keyed dedup.
   tibble::as_tibble(as.data.frame(dt)) |>
     dplyr::mutate(value = .round_reproducible(.data$value, 7)) |>
-    .attach_polity_identity(polity_identity) |>
     .add_reporting_polity_columns()
 }
 

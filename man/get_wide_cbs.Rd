@@ -41,8 +41,7 @@ A tibble with the commodity balance sheet data in wide format.
 It contains the following columns:
 \itemize{
 \item \code{year}: The year in which the recorded event occurred.
-\item \code{area_code}: The code of the country where the data is from.
-For code details see e.g. \code{add_area_name()}.
+\item \code{polity_code}: The canonical polity code where the data is from.
 \item \code{item_cbs_code}: FAOSTAT internal code for each item. For
 code details see e.g. \code{add_item_cbs_name()}.
 \item \code{unit}: The denomination of every quantity in the row. \code{"tonnes"} for

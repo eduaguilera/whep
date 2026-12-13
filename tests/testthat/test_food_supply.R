@@ -466,7 +466,7 @@ testthat::test_that("build_food_supply(example = TRUE) has the contract shape", 
     out,
     c(
       "year",
-      "area_code",
+      "polity_code",
       "protein_g_cap_day",
       "energy_kcal_cap_day",
       "population",

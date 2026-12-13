@@ -4,7 +4,7 @@ testthat::test_that("build_grassland_land_extension example has expected structu
 
   pointblank::expect_col_exists(
     result,
-    c("year", "area_code", "item_cbs_code", "impact_u", "method_grassland")
+    c("year", "polity_code", "item_cbs_code", "impact_u", "method_grassland")
   )
   pointblank::expect_col_vals_gt(result, "impact_u", 0)
 })

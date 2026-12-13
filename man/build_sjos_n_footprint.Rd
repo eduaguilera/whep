@@ -33,22 +33,18 @@ ignored when \code{io} is supplied.}
 pre-traced tidy footprint flows (as from \code{\link[=build_footprint]{build_footprint()}}) directly,
 bypassing the model build, for testing the split logic in isolation.
 \code{data$origin_classes} may supply producer classifications keyed by \code{year},
-\code{area_code}, \code{item_cbs_code} (for example \code{\link[=classify_sjos_n]{classify_sjos_n()}} output).
-\code{data$target_classes} may supply consumer classifications, one row per
-country-year keyed by \code{year} and \code{area_code}, carrying \code{nourish} (for
-example \code{\link[=normalize_nourishment]{normalize_nourishment()}} output) and optionally a country-year
-\code{boundary_side} and \code{sjos_class}. They join on \code{target_area} and \code{year} as
-\code{target_nourish}, \code{target_boundary_side} and \code{target_sjos_class}. Its
-\code{area_code} must be in the same code space as \code{target_area}, which is the
-IO model's \code{fd_labels$area_code}: the commodity balances'
-\code{polity_area_code} bucket (see \code{\link[=get_wide_cbs]{get_wide_cbs()}}), not the source FAOSTAT
-area. A consumer bucket with no row in the table is reported as
-unclassified; a table keyed in another code space can match the wrong
-country wherever the two numberings share a code, so key it on the
-bucket. This function classifies nothing: a country-year boundary class is
-the caller's to classify after aggregation, and a table with more than one
-class per country-year (a crop-level \code{\link[=classify_sjos_n]{classify_sjos_n()}} output, for
-instance) aborts rather than duplicating flows.}
+\code{polity_code} (or legacy \code{area_code}), \code{item_cbs_code} (for example
+\code{\link[=classify_sjos_n]{classify_sjos_n()}} output). \code{data$target_classes} may supply consumer
+classifications, one row per country-year keyed by \code{year} and
+\code{polity_code} (or legacy \code{area_code}), carrying \code{nourish} (for example
+\code{\link[=normalize_nourishment]{normalize_nourishment()}} output) and optionally a country-year
+\code{boundary_side} and \code{sjos_class}. They join on \code{target_polity_code} and
+\code{year} as \code{target_nourish}, \code{target_boundary_side} and
+\code{target_sjos_class}. A consumer polity with no row in the table is
+reported as unclassified. This function classifies nothing: a country-year
+boundary class is the caller's to classify after aggregation, and a table
+with more than one class per country-year (a crop-level \code{\link[=classify_sjos_n]{classify_sjos_n()}}
+output, for instance) aborts rather than duplicating flows.}
 
 \item{example}{If \code{TRUE}, return a small hardcoded fixture instead of running
 the pipeline. Defaults to \code{FALSE}.}

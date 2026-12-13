@@ -26,13 +26,16 @@ argument position. Find those with \code{\link[=evidence_conflicts]{evidence_con
 explicitly.
 
 All inputs must agree on \code{key_columns}: evidence keyed on
-\verb{(area_code, year)} and evidence keyed on \code{(area_code)} address
+\verb{(polity_code, year)} and evidence keyed on \code{(polity_code)} address
 different things, and merging them would change what a \code{row_key}
 means. That aborts rather than being reconciled.
 }
 \examples{
-production <- tibble::tibble(area_code = c(724L, 76L), year = 2020L)
-key <- c("area_code", "year")
+production <- tibble::tibble(
+  polity_code = c("ESP-1800-2025", "BRA-1909-2025"),
+  year = 2020L
+)
+key <- c("polity_code", "year")
 recorded_at <- as.POSIXct("2026-01-01", tz = "UTC")
 
 faostat <- row_evidence(

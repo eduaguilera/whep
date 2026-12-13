@@ -39,20 +39,22 @@ already-built table.}
 (\code{lon}, \code{lat}, \code{year}, \code{luh2_type}, \code{type_ha}), \code{crop_allocation} (the
 shared crop allocation: a list of \code{weights} and \code{fallback}, built from
 the pinned spatialization inputs when absent), \code{harvested_area}
-(\code{area_code}, \code{item_prod_code}, \code{year}, \code{faostat_area_ha}; from
+(\code{polity_code}, \code{item_prod_code}, \code{year}, \code{faostat_area_ha}; from
 \code{\link[=get_primary_production]{get_primary_production()}} when absent), \code{gridded_pasture} (\code{lon},
 \code{lat}, \code{year}, \code{pasture_ha}, \code{rangeland_ha}), \code{states}
 (\code{\link[=read_luh2_landuse]{read_luh2_landuse()}}'s raw LUH2 states) and \code{grassland_ha} (\code{lon},
-\code{lat}, \code{area_code}, \code{year}, \code{area_ha}, bypassing the grassland read
-entirely). Each falls back to its reader when absent.}
+\code{lat}, \code{polity_code}, \code{year}, \code{area_ha}, bypassing the grassland read
+entirely). Legacy \code{area_code} inputs are resolved once at entry. Each
+falls back to its reader when absent.}
 
 \item{example}{If \code{TRUE}, return a small fixture instead of reading remote
 data. Defaults to \code{FALSE}.}
 }
 \value{
-A tibble with \code{lon}, \code{lat}, \code{area_code}, \code{item_cbs_code}, \code{year},
-\code{land_use} (\code{"cropland"} or \code{"grassland"}) and positive \code{area_ha}, plus the
-polity columns below, plus \code{reporting_polity_out_of_span} when
+A tibble with \code{lon}, \code{lat}, \code{polity_code} (or \code{area_code} for legacy
+\code{area_code}-only callers), \code{item_cbs_code}, \code{year}, \code{land_use}
+(\code{"cropland"} or \code{"grassland"}) and positive \code{area_ha}, plus the polity
+columns below, plus \code{reporting_polity_out_of_span} when
 \code{polity_validity = "flag"}.
 }
 \description{
@@ -74,16 +76,6 @@ short of the cropland surface, as \code{"luh2"} does after 2015) keep their
 cropland support and raise a warning naming the affected years; supply
 \code{data$grassland_ha} to cover them.
 }
-\section{Territorial compatibility}{
-
-This consumer still uses the numeric geography adapter. Distinct supplied
-reporting polities cannot share an area code within the same year; an
-ambiguous mapping aborts instead of pooling their observations. Native
-identity-keyed crop allocations are not yet consumed by this public path.
-Keep identity columns rather than removing them to bypass these checks;
-the remaining consumer migration is tracked in issues #1483 and #458.
-}
-
 \section{Polity columns}{
 
 Every area-keyed output carries the polity its \code{area_code} resolves to in

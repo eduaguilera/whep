@@ -364,7 +364,7 @@ test_that("example = TRUE returns the documented schema", {
   expected <- c(
     "lon",
     "lat",
-    "area_code",
+    "polity_code",
     "item_prod_code",
     "year",
     "residue_c_mgc_ha_yr",

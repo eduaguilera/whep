@@ -85,9 +85,7 @@ pre-1961 backcast), \code{"luh2_<method>"} (panel-model pre-1961 backcast), or
 \code{cropland_ha}).
 }
 
-Plus the polity metadata columns below (and a transitional \code{area_code}
-boundary column when reading external FAOSTAT inputs until downstream
-callers flip to \code{polity_code}).
+Plus the reporting polity metadata columns below.
 }
 \description{
 Return FAO's physical land-use split of cropland into \strong{arable land}

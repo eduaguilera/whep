@@ -242,7 +242,6 @@ test_that("the example fixture has the seam's shape", {
   expect_true(all(
     c(
       "year",
-      "area_code",
       "polity_code",
       "Cropland",
       "Pasture",

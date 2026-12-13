@@ -14,13 +14,14 @@ seam_gate(
 }
 \arguments{
 \item{shares_backcast}{A back-cast share table, the \code{shares} element
-of \code{\link[=backcast_admin_shares]{backcast_admin_shares()}}. Columns: \code{area_code}, \code{level},
+of \code{\link[=backcast_admin_shares]{backcast_admin_shares()}}. Columns: \code{polity_code} (or legacy
+\code{area_code}, resolved at entry via \code{.ensure_polity_key()}), \code{level},
 \code{item_prod_code}, \code{level_polity_code}, \code{year}, \code{share}, \code{treatment},
 optionally \code{value}. One row per unit and year.}
 
 \item{seams}{A seam list, the \code{seams} element of
-\code{\link[=resolve_admin_shares]{resolve_admin_shares()}}: \code{area_code}, \code{level}, \code{item_prod_code},
-\code{seam_year}, \code{seam_kind}. Every seam must name a series
+\code{\link[=resolve_admin_shares]{resolve_admin_shares()}}: \code{polity_code} (or legacy \code{area_code}), \code{level},
+\code{item_prod_code}, \code{seam_year}, \code{seam_kind}. Every seam must name a series
 \code{shares_backcast} carries, or the gate aborts
 (\code{whep_seam_gate_seams_unmatched}): such a seam is gated by nothing
 and leaves no row in any tier, so it can be reported nowhere else.
@@ -30,9 +31,9 @@ come from different runs, or one of them was filtered. A zero-row
 \code{shares_backcast} -- the tier-C-only call -- is exempt.}
 
 \item{cells}{Optional crop-level engine output for tier C: \code{lon},
-\code{lat}, \code{year}, \code{area_code}, \code{crop_name}, and either \code{harvested_ha}
-or \code{rainfed_ha} plus \code{irrigated_ha}. \code{polycell_id}, \code{cell_id},
-\code{level_polity_code} and \code{regime} are used when present. \code{NULL}
+\code{lat}, \code{year}, \code{polity_code} (or legacy \code{area_code}), \code{crop_name}, and
+either \code{harvested_ha} or \code{rainfed_ha} plus \code{irrigated_ha}. \code{polycell_id},
+\code{cell_id}, \code{level_polity_code} and \code{regime} are used when present. \code{NULL}
 (default) leaves tier C unevaluated.}
 
 \item{holdout}{What the tier-B hold-out needs, or \code{NULL} (default),
@@ -71,7 +72,7 @@ every row of that container and \code{basis}.
 keyed on the series alone, for every start-seam series the leg
 could not run (\code{status} beginning \code{"not_applicable"}). Zero rows
 when no series has a \code{"start"} seam.
-\item \code{tier_c}: one row per gated \verb{(area_code, seam_year)}, with the
+\item \code{tier_c}: one row per gated \verb{(polity_code, seam_year)}, with the
 three pairs' scanned series counts and flag rates,
 \code{neighbour_rate}, \code{excess}, \code{n_regime_mismatch}, \code{pass} and
 \code{reason}. Zero rows when \code{cells} is \code{NULL}.
@@ -289,7 +290,7 @@ that state, so a pass is not read as evidence that no regime flipped.
 # Two units back-cast to 1898 from an anchor at 1900, with the seam
 # list the resolver would have emitted for that series.
 shares <- tibble::tibble(
-  area_code = 900L,
+  polity_code = "ESP-1800-2025",
   level = 1L,
   item_prod_code = 15L,
   level_polity_code = rep(c("A1", "A2"), each = 3),
@@ -301,7 +302,7 @@ shares <- tibble::tibble(
   )
 )
 seams <- tibble::tibble(
-  area_code = 900L,
+  polity_code = "ESP-1800-2025",
   level = 1L,
   item_prod_code = 15L,
   seam_year = 1900L,

@@ -33,12 +33,12 @@ pin, for \code{source = "faostat_pasture"}) and \code{feed_intake} (for
 data. Defaults to \code{FALSE}.}
 }
 \value{
-A tibble with columns \code{year}, \code{area_code}, \code{item_cbs_code},
+A tibble with columns \code{year}, \code{polity_code}, \code{item_cbs_code},
 \code{impact_u} (grassland area in hectares) and \code{method_grassland} (the chosen
-metric), plus the polity columns below.
+metric), plus the reporting polity metadata columns.
 }
 \description{
-Produce a grassland land extension keyed by \verb{(year, area_code, item_cbs_code)}, replacing the grassland rows that used to come from the
+Produce a grassland land extension keyed by \verb{(year, polity_code, item_cbs_code)}, replacing the grassland rows that used to come from the
 external \code{land_fp} pin.
 
 Two area sources are available, selected with \code{source}:

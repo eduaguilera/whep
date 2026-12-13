@@ -23,8 +23,7 @@ expected; half a country's arable land is not.}
 perennial via \code{Herb_Woody}. Defaults to \link{items_prod_full}.}
 }
 \value{
-A tibble with one row per \verb{(year, polity_code)} (or transitional
-\verb{(year, area_code)} for legacy \code{area_code}-only input) that has at least
+A tibble with one row per \verb{(year, polity_code)} that has at least
 one arable row in \code{extension}, ordered by descending \code{fodder_share}:
 \itemize{
 \item \code{year}, \code{polity_code}: the polity-year.

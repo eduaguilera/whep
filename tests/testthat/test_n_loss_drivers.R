@@ -373,7 +373,18 @@ testthat::test_that("an absent precipitation layer aborts though every row class
 
 testthat::test_that("the example returns both tables with the built columns", {
   example <- whep::build_n_loss_drivers(example = TRUE)
-  built <- .nld_build()
+  rows_pol <- .nld_rows() |>
+    dplyr::mutate(polity_code = "DEU-1990-2025") |>
+    dplyr::select(-"area_code")
+  data_pol <- .nld_inputs(2010L)
+  data_pol$regime_areas <- data_pol$regime_areas |>
+    dplyr::mutate(polity_code = "DEU-1990-2025") |>
+    dplyr::select(-"area_code")
+  built <- suppressMessages(whep::build_n_loss_drivers(
+    rows_pol,
+    window = "annual",
+    data = data_pol
+  ))
   testthat::expect_named(example, names(built))
   for (nm in names(built)) {
     testthat::expect_setequal(names(example[[nm]]), names(built[[nm]]))

@@ -74,8 +74,7 @@ data. Defaults to \code{FALSE}.}
 A tibble with \code{year}, \code{polity_code}, \code{population} (persons),
 \code{source_pop} and \code{method_territory_overlap}, one row per polity and year,
 sorted by year then \code{polity_code}, plus the reporting polity metadata
-columns below (and a transitional \code{area_code} boundary column when reading
-external pin inputs). \code{source_pop} carries the pin's own vocabulary
+columns below. \code{source_pop} carries the pin's own vocabulary
 (\code{"Original"}, \code{"Linear interpolation"}, \code{"First value carried backwards"}), joined with \code{" + "} when pre-split ISO3 codes collapse into
 one predecessor polity, or \code{"UN WPP 2024"} / \code{"FAOSTAT FBS"} for fallback-
 filled rows.
@@ -93,10 +92,7 @@ Regional residual aggregates in the pin (\code{RAFR}, \code{RASI}, \code{REUR}, 
 reported rather than silently discarded, since their omission is what makes
 the result a countries-only total rather than a world total.
 
-Every reporting polity keeps its own \code{polity_code} (Policy 2); when reading
-external pin inputs, a transitional \code{area_code} boundary column is attached
-at exit for un-flipped downstream consumers until all callers migrate to
-\code{polity_code}.
+Every reporting polity keeps its own \code{polity_code} (Policy 2).
 
 The pin does not cover every area WHEP models, and that is a bigger gap than
 the fold. On the real pin 190 of the 256 area codes the crosswalk resolves

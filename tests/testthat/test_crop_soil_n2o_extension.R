@@ -42,7 +42,7 @@ testthat::test_that("crop/soil N2O example has expected structure", {
     result,
     c(
       "year",
-      "area_code",
+      "polity_code",
       "item_cbs_code",
       "impact_u",
       "method_soil_n2o",

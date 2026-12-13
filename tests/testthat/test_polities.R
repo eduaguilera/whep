@@ -1376,17 +1376,9 @@ testthat::test_that("a mistyped mapping-status option aborts", {
   )
 })
 
-# Keeping a carried identity instead of resolving it twice (whep#670) ---------
-#
-# `.aggregate_to_polities()` now emits the reporting identity, so the tail
-# helper keeps it rather than re-deriving it over the whole frame. What has to
-# be true for that to be safe is tested here: it only keeps an identity that
-# still describes the frame's key, and it checks that claim rather than
-# trusting it.
+# Re-resolving stale or partial reporting polity columns ----------------------
 
 .carried_frame <- function(n_rows = 500L) {
-  # What the fold emits: one identity per (area_code, year), repeated across the
-  # many item rows that share it.
   # 40 is a plain area, 206 is the fold, and 51 is an area whose only polity has
   # ended -- so the frame carries a `matched`, a bucket-aggregate and an
   # `out_of_span` identity, which is what the status test below needs.
@@ -1399,37 +1391,6 @@ testthat::test_that("a mistyped mapping-status option aborts", {
     dplyr::mutate(value = seq_len(n_rows))
 }
 
-testthat::test_that("a carried identity is kept, not resolved row by row", {
-  carried <- .carried_frame(500L)
-  seen <- integer(0)
-  # Held before mocking, because the mock replaces the namespace binding the
-  # real helper would otherwise be reached through.
-  resolve <- whep:::.add_polity_columns_dt
-  testthat::local_mocked_bindings(
-    .add_polity_columns_dt = function(data, ...) {
-      seen <<- c(seen, nrow(data))
-      resolve(data, ...)
-    }
-  )
-
-  out <- whep:::.add_reporting_polity_columns(carried)
-  testthat::expect_equal(as.data.frame(out), as.data.frame(carried))
-  # The only resolution left is the check, over the 3 distinct keys rather than
-  # the 500 rows. Dropping the carried columns puts the full resolution back.
-  testthat::expect_equal(seen, 3L)
-
-  seen <- integer(0)
-  stripped <- dplyr::select(
-    carried,
-    -dplyr::all_of(
-      whep:::.reporting_polity_cols()
-    )
-  )
-  again <- whep:::.add_reporting_polity_columns(stripped)
-  testthat::expect_equal(seen, 500L)
-  testthat::expect_equal(as.data.frame(again), as.data.frame(carried))
-})
-
 testthat::test_that("a re-keyed frame is resolved again, not kept", {
   # Bucket codes are fixed points, so an identity that no longer matches the
   # key it sits next to is one someone re-keyed: 40 (Chile) relabelled 231.
@@ -1441,14 +1402,11 @@ testthat::test_that("a re-keyed frame is resolved again, not kept", {
   testthat::expect_equal(unique(out$polity_area_code), 231L)
 })
 
-testthat::test_that("a contradicting carried identity warns and re-resolves", {
+testthat::test_that("stale reporting polity columns are overwritten cleanly", {
   carried <- .carried_frame(4L)
   carried$reporting_polity_code <- "XXX-1900-2000"
 
-  testthat::expect_warning(
-    out <- whep:::.add_reporting_polity_columns(carried),
-    "contradicts"
-  )
+  out <- whep:::.add_reporting_polity_columns(carried)
   testthat::expect_equal(
     sort(unique(out$reporting_polity_code)),
     c("CHL-1902-2025", "F51-1947-1993", "SUD-1956-2011")

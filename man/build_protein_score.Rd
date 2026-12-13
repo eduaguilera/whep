@@ -8,13 +8,14 @@ build_protein_score(data = list())
 }
 \arguments{
 \item{data}{Named list of injected inputs. \code{protein_supply} (\code{year},
-\code{area_code}, \code{item_cbs_code}, \code{protein_t}), \code{amino_acids}
+\code{polity_code}, \code{item_cbs_code}, \code{protein_t}; legacy \code{area_code} is resolved
+at Boundary 1 via \code{.ensure_polity_key()}), \code{amino_acids}
 (\code{item_cbs_code}, \code{amino_acid}, \code{mg_per_g_protein}) and \code{digestibility}
 (\code{item_cbs_code}, \code{digestibility}) are required; \code{pattern} (\code{amino_acid},
 \code{mg_per_g_protein}) overrides the packaged adult reference pattern.}
 }
 \value{
-A tibble keyed by \code{year}, \code{area_code} with \code{quality},
+A tibble keyed by \code{year}, \code{polity_code} with \code{quality},
 \code{amino_acid_score}, \code{digestibility}, \code{limiting_amino_acid},
 \code{protein_scored_share} and \code{method_quality}, plus the polity columns below.
 }
@@ -98,10 +99,10 @@ column.
 build_protein_score(
   data = list(
     protein_supply = tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code, ~protein_t,
-      2010L, 10L,        1L,             52.0,
-      2010L, 10L,        2L,             22.0,
-      2010L, 10L,        3L,             11.9
+      ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+      2010L, "AUS-1901-2025", 1L,             52.0,
+      2010L, "AUS-1901-2025", 2L,             22.0,
+      2010L, "AUS-1901-2025", 3L,             11.9
     ),
     digestibility = tibble::tribble(
       ~item_cbs_code, ~digestibility,

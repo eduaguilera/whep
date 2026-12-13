@@ -268,7 +268,7 @@ test_that("example = TRUE returns the documented schema", {
     c(
       "lon",
       "lat",
-      "area_code",
+      "polity_code",
       "year",
       "land_use",
       "c_input_mgc_ha_yr",
