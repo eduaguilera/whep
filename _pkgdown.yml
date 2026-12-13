@@ -59,6 +59,7 @@ reference:
   - reconcile_balance_block
   - reconcile_balance_multi
   - reconcile_cbs_balances
+  - reconcile_trade_matrix
 
 - title: Spatialization
   desc: >
