@@ -274,26 +274,27 @@
     bedding = bedding,
     bedding_fraction = bedding_fraction
   )
-  base <- dplyr::select(split, -"value", -"recovered", -"feed_dm_t")
+  rec <- split$recovered
+  feed_dm <- split$feed_dm_t
   is_feed_item <- as.integer(split$item_cbs_code_residue) %in% feed_items
-  dplyr::bind_rows(
-    dplyr::mutate(base, element = "production", value = split$recovered),
-    dplyr::mutate(
-      base,
-      element = "feed",
-      value = dplyr::if_else(is_feed_item, split$feed_dm_t, 0)
-    ),
-    dplyr::mutate(
-      base,
-      element = "other_uses",
-      value = dplyr::if_else(
-        is_feed_item,
-        split$recovered - split$feed_dm_t,
-        split$recovered
-      )
-    )
-  ) |>
-    dplyr::filter(.data$value > 0)
+  feed_val <- rep.int(0, length(rec))
+  feed_val[is_feed_item] <- feed_dm[is_feed_item]
+  other_val <- rec
+  other_val[is_feed_item] <- rec[is_feed_item] - feed_dm[is_feed_item]
+
+  prod_idx <- which(!is.na(rec) & rec > 0)
+  feed_idx <- which(!is.na(feed_val) & feed_val > 0)
+  other_idx <- which(!is.na(other_val) & other_val > 0)
+  keep_cols <- setdiff(names(split), c("value", "recovered", "feed_dm_t"))
+  idx <- c(prod_idx, feed_idx, other_idx)
+  out <- split[idx, keep_cols, drop = FALSE]
+  out$element <- c(
+    rep.int("production", length(prod_idx)),
+    rep.int("feed", length(feed_idx)),
+    rep.int("other_uses", length(other_idx))
+  )
+  out$value <- c(rec[prod_idx], feed_val[feed_idx], other_val[other_idx])
+  out
 }
 
 # Recovered residue and its feed share, per row of `get_primary_residues()`.
@@ -303,8 +304,8 @@
 # item, so each row is bridged to the category (or categories) its CBS code
 # covers. The bridge is 1:1 for 72 of the 73 CBS codes that carry a category;
 # only 2570 spans two (Castor Beans and Rapeseed), and its mass is split
-# evenly between them rather than being assigned to whichever came first.
-# The representative `item_prod_code` per category is exact, not an
+# weighted by production-item counts rather than assigned to whichever came
+# first. The representative `item_prod_code` per category is exact, not an
 # approximation: the destiny function reads nothing else from it.
 #
 # Units: `value` is FRESH matter (whep#1215), and so is everything derived from
@@ -319,9 +320,9 @@
   bedding_fraction = 0
 ) {
   res <- tibble::as_tibble(res)
-  res$item_cbs_code_crop <- as.integer(res$item_cbs_code_crop)
+  crop_code <- as.integer(res$item_cbs_code_crop)
+  res$item_cbs_code_crop <- crop_code
   n_res <- nrow(res)
-  res$.residue_row <- seq_len(n_res)
   bridge <- .residue_krausmann_bridge()
   if (nrow(bridge) > 0L) {
     w <- as.numeric(bridge$category_weight)
@@ -330,49 +331,90 @@
   } else {
     bridge$category_share <- double()
   }
-  dest <- dplyr::left_join(
-    res,
-    bridge,
-    by = "item_cbs_code_crop",
-    relationship = "many-to-many"
-  )
+
+  has_pol <- rlang::has_name(res, "polity_code")
+  has_rep <- rlang::has_name(res, "reporting_polity_code")
+  has_leg <- .cbs_has_legacy_geo(res)
+  has_rk <- rlang::has_name(res, "region_krausmann")
+  has_ru <- rlang::has_name(res, "region_un_sub")
+
+  pair_info <- NULL
+  if (n_res > 0L && !(has_rk && has_ru)) {
+    if (has_pol || has_rep) {
+      pol_vec <- as.character(
+        if (has_pol) res$polity_code else res$reporting_polity_code
+      )
+      if (!anyNA(pol_vec) || !has_leg) {
+        pair_info <- .residue_polity_pairs(pol_vec)
+      }
+    } else if (rlang::has_name(res, "year") && has_leg) {
+      dt_ay <- data.table::data.table(
+        area_code = res$area_code,
+        year = res$year
+      )
+      u_ay <- unique(dt_ay)
+      u_keyed <- .ensure_polity_key(tibble::as_tibble(u_ay))
+      if (!anyNA(u_keyed$polity_code)) {
+        u_pairs <- .residue_polity_pairs(as.character(u_keyed$polity_code))
+        u_dt <- data.table::data.table(
+          area_code = u_ay$area_code,
+          year = u_ay$year,
+          .pair_id = u_pairs$pair_id
+        )
+        pair_info <- list(
+          pair_id = u_dt[
+            dt_ay,
+            on = c("area_code", "year"),
+            ".pair_id",
+            with = FALSE
+          ][[1L]],
+          pair_rk = u_pairs$pair_rk,
+          pair_ru = u_pairs$pair_ru
+        )
+      }
+    }
+    if (is.null(pair_info) && has_leg) {
+      u_areas <- unique(res$area_code)
+      area_lut <- tibble::tibble(area_code = u_areas) |>
+        dplyr::left_join(.residue_destiny_regions(), by = "area_code")
+      pair_info <- .residue_region_pairs(
+        match(res$area_code, area_lut$area_code),
+        area_lut$region_krausmann,
+        area_lut$region_un_sub
+      )
+    }
+  }
+
+  collapsed <- NULL
   if (
-    !rlang::has_name(dest, "polity_code") &&
-      !rlang::has_name(dest, "reporting_polity_code") &&
-      rlang::has_name(dest, "year") &&
-      .cbs_has_legacy_geo(dest)
+    n_res > 0L &&
+      identical(method_destiny, "recovery_regional") &&
+      !has_rk &&
+      !has_ru &&
+      !is.null(pair_info) &&
+      !anyNA(bridge$item_cbs_code_crop)
   ) {
-    dest <- .ensure_polity_key(dest)
+    collapsed <- .residue_split_grid(
+      crop_code = crop_code,
+      val_num = as.numeric(res$value),
+      pair_info = pair_info,
+      bridge = bridge,
+      bedding = bedding,
+      bedding_fraction = bedding_fraction
+    )
   }
-  pol_col <- if (rlang::has_name(dest, "polity_code")) {
-    "polity_code"
-  } else if (rlang::has_name(dest, "reporting_polity_code")) {
-    "reporting_polity_code"
-  } else {
-    NULL
+  if (is.null(collapsed)) {
+    collapsed <- .residue_split_rowwise(
+      res = res,
+      bridge = bridge,
+      pair_info = pair_info,
+      method_destiny = method_destiny,
+      bedding = bedding,
+      bedding_fraction = bedding_fraction
+    )
   }
-  use_polity <- !is.null(pol_col) &&
-    (nrow(dest) == 0L || !anyNA(dest[[pol_col]]))
-  dest <- if (use_polity || !.cbs_has_legacy_geo(dest)) {
-    .attach_polity_residue_regions(dest)
-  } else {
-    dplyr::left_join(dest, .residue_destiny_regions(), by = "area_code")
-  }
-  # Split a multi-category CBS crop by how many PRODUCTION ITEMS each of its
-  # categories covers, not evenly. Only item 2570 ("Oilcrops, Other") spans
-  # two, and its twelve production items are not one-and-eleven: an even
-  # split silently gives the minority category half the mass, which is an
-  # unweighted mean of two recovery rates rather than the crop's own.
-  dest$residue_dm_t <- as.numeric(dest$value) * dest$category_share
-  dest <- calculate_residue_destinies(
-    dest,
-    method = method_destiny,
-    bedding = bedding,
-    bedding_fraction = bedding_fraction
-  )
-  collapsed <- .collapse_residue_destiny(dest, n_res)
+
   out <- res
-  out$.residue_row <- NULL
   out$recovered <- collapsed$recovered
   out$feed_dm_t <- collapsed$feed_dm_t
   out$method_residue_destiny <- collapsed$method_residue_destiny
@@ -383,9 +425,313 @@
   out
 }
 
+# Compress a territory -> (region_krausmann, region_un_sub) lookup table into
+# compact unique region pairs (at most ~32 pairs globally).
+.residue_region_pairs <- function(terr_id, u_rk, u_ru) {
+  rk_chr <- as.character(u_rk)
+  ru_chr <- as.character(u_ru)
+  pair_key <- paste(
+    ifelse(is.na(rk_chr), "<NA>", rk_chr),
+    ifelse(is.na(ru_chr), "<NA>", ru_chr),
+    sep = "\r"
+  )
+  u_keys <- unique(pair_key)
+  first_p <- data.table::chmatch(u_keys, pair_key)
+  terr_to_pair <- data.table::chmatch(pair_key, u_keys)
+  list(
+    pair_id = terr_to_pair[terr_id],
+    pair_rk = rk_chr[first_p],
+    pair_ru = ru_chr[first_p]
+  )
+}
+
+.residue_polity_pairs <- function(pol_vec) {
+  pr <- whep::polity_regions
+  p_idx <- data.table::chmatch(pol_vec, pr$polity_code)
+  p_idx[is.na(p_idx)] <- nrow(pr) + 1L
+  .residue_region_pairs(
+    p_idx,
+    c(pr$region_krausmann, NA_character_),
+    c(pr$region_un_sub, NA_character_)
+  )
+}
+
+# Evaluate recovery_regional destinies once per active (region pair, CBS crop)
+# cell (~1,800 cells vs millions of rows) and scale by `res$value`. Falls back
+# to `.residue_split_rowwise()` (returning NULL) if any active cell caps
+# bedding or any row carries a negative value.
+.residue_split_grid <- function(
+  crop_code,
+  val_num,
+  pair_info,
+  bridge,
+  bedding,
+  bedding_fraction
+) {
+  n_res <- length(crop_code)
+  u_bc <- unique(as.integer(bridge$item_cbs_code_crop))
+  n_crops <- length(u_bc) + 1L
+  u_crops <- c(u_bc, NA_integer_)
+  crop_id <- match(crop_code, u_bc, nomatch = n_crops)
+
+  n_pairs <- length(pair_info$pair_rk)
+  cell_id <- (pair_info$pair_id - 1L) * n_crops + crop_id
+  n_grid <- n_pairs * n_crops
+  cell_counts <- tabulate(cell_id, nbins = n_grid)
+  active_cells <- which(cell_counts > 0L)
+  n_active <- length(active_cells)
+
+  act_pair <- ((active_cells - 1L) %/% n_crops) + 1L
+  act_crop <- ((active_cells - 1L) %% n_crops) + 1L
+  g_dest <- .residue_expand_bridge(
+    crop_code = u_crops[act_crop],
+    val_num = rep.int(1, n_active),
+    reg_k = pair_info$pair_rk[act_pair],
+    reg_u = pair_info$pair_ru[act_pair],
+    bridge = bridge
+  )
+  g_dest <- withCallingHandlers(
+    calculate_residue_destinies(
+      g_dest,
+      method = "recovery_regional",
+      bedding = bedding,
+      bedding_fraction = bedding_fraction
+    ),
+    whep_unmatched_recovery = function(w) invokeRestart("muffleWarning"),
+    whep_bedding_capped = function(w) invokeRestart("muffleWarning")
+  )
+
+  g_burn_pre <- g_dest$residue_bedding_dm_t + g_dest$residue_burn_dm_t
+  g_wanted <- (g_dest$residue_feed_dm_t + g_burn_pre) *
+    g_dest$residue_bedding_fraction
+  any_capped <- any(
+    !is.na(g_wanted) & !is.na(g_burn_pre) & g_wanted > g_burn_pre
+  )
+  if (any_capped || any(is.infinite(val_num) | val_num < 0, na.rm = TRUE)) {
+    return(NULL)
+  }
+
+  g_unm <- !g_dest$residue_recovery_matched
+  if (any(g_unm)) {
+    .residue_grid_unmatched(
+      g_dest = g_dest,
+      g_unm = g_unm,
+      active_cells = active_cells,
+      n_grid = n_grid,
+      cell_id = cell_id,
+      cell_counts = cell_counts,
+      val_num = val_num
+    )
+  }
+
+  g_col <- .collapse_residue_destiny(g_dest, n_active)
+  rec_grid <- numeric(n_grid)
+  feed_grid <- numeric(n_grid)
+  rec_grid[active_cells] <- g_col$recovered
+  feed_grid[active_cells] <- g_col$feed_dm_t
+
+  rec_out <- val_num * rec_grid[cell_id]
+  feed_out <- val_num * feed_grid[cell_id]
+  if (anyNA(val_num)) {
+    rec_out[is.na(rec_out)] <- 0
+    feed_out[is.na(feed_out)] <- 0
+  }
+  list(
+    recovered = rec_out,
+    feed_dm_t = feed_out,
+    method_residue_destiny = rep.int("recovery_regional", n_res),
+    method_residue_recovery = rep.int("wirsenius", n_res)
+  )
+}
+
+.residue_grid_unmatched <- function(
+  g_dest,
+  g_unm,
+  active_cells,
+  n_grid,
+  cell_id,
+  cell_counts,
+  val_num
+) {
+  n_active <- length(active_cells)
+  unm_row <- g_dest$.residue_row[g_unm]
+  unm_n_act <- tabulate(unm_row, nbins = n_active)
+  n_rows <- sum(as.numeric(cell_counts[active_cells]) * unm_n_act)
+
+  unm_sh <- g_dest$residue_dm_t[g_unm]
+  ok_sh <- !is.na(unm_sh)
+  mass_mt <- 0
+  if (any(ok_sh)) {
+    sh_act <- numeric(n_active)
+    sh_sum <- stats::aggregate(
+      unm_sh[ok_sh],
+      by = list(row = unm_row[ok_sh]),
+      FUN = sum
+    )
+    sh_act[sh_sum$row] <- sh_sum$x
+    sh_grid <- numeric(n_grid)
+    sh_grid[active_cells] <- sh_act
+    row_sh <- sh_grid[cell_id]
+    hit <- row_sh > 0
+    if (any(hit)) {
+      mass_mt <- round(sum(val_num[hit] * row_sh[hit], na.rm = TRUE) / 1e6)
+    }
+  }
+  regions <- sort(unique(dplyr::coalesce(
+    as.character(g_dest$region_krausmann[g_unm]),
+    "<no region>"
+  )))
+  .emit_unmatched_recovery(n_rows, mass_mt, regions, "report")
+}
+
+# Row-wise fallback for empty inputs, `method_destiny = "shares"`,
+# caller-supplied region columns, missing geo keys, negative values, or capped
+# bedding.
+.residue_split_rowwise <- function(
+  res,
+  bridge,
+  pair_info,
+  method_destiny,
+  bedding,
+  bedding_fraction
+) {
+  n_res <- nrow(res)
+  reg_k <- if (rlang::has_name(res, "region_krausmann")) {
+    as.character(res$region_krausmann)
+  } else if (!is.null(pair_info)) {
+    pair_info$pair_rk[pair_info$pair_id]
+  } else {
+    NULL
+  }
+  reg_u <- if (rlang::has_name(res, "region_un_sub")) {
+    as.character(res$region_un_sub)
+  } else if (!is.null(pair_info)) {
+    pair_info$pair_ru[pair_info$pair_id]
+  } else {
+    NULL
+  }
+  if (is.null(reg_k) || is.null(reg_u)) {
+    has_geo <- rlang::has_name(res, "polity_code") ||
+      rlang::has_name(res, "reporting_polity_code") ||
+      .cbs_has_legacy_geo(res)
+    if (n_res == 0L && has_geo) {
+      if (is.null(reg_k)) {
+        reg_k <- character()
+      }
+      if (is.null(reg_u)) {
+        reg_u <- character()
+      }
+    } else {
+      attached <- .attach_polity_residue_regions(res)
+      if (is.null(reg_k) && rlang::has_name(attached, "region_krausmann")) {
+        reg_k <- as.character(attached$region_krausmann)
+      }
+      if (is.null(reg_u) && rlang::has_name(attached, "region_un_sub")) {
+        reg_u <- as.character(attached$region_un_sub)
+      }
+    }
+  }
+  yr <- if (rlang::has_name(res, "year")) res$year else NULL
+  dest <- .residue_expand_bridge(
+    crop_code = res$item_cbs_code_crop,
+    val_num = as.numeric(res$value),
+    reg_k = reg_k,
+    reg_u = reg_u,
+    bridge = bridge,
+    year = yr
+  )
+  dest <- calculate_residue_destinies(
+    dest,
+    method = method_destiny,
+    bedding = bedding,
+    bedding_fraction = bedding_fraction
+  )
+  .collapse_residue_destiny(dest, n_res)
+}
+
+# Vectorized bridge expansion onto only the minimal columns
+# `calculate_residue_destinies()` consumes.
+.residue_expand_bridge <- function(
+  crop_code,
+  val_num,
+  reg_k,
+  reg_u,
+  bridge,
+  year = NULL
+) {
+  n_res <- length(crop_code)
+  b_crop <- as.integer(bridge$item_cbs_code_crop)
+  b_prod <- as.character(bridge$item_prod_code)
+  b_share <- as.numeric(bridge$category_share)
+
+  if (n_res == 0L) {
+    row_id <- integer()
+    d_prod <- character()
+    d_dm <- double()
+    d_rk <- if (!is.null(reg_k)) character() else NULL
+    d_ru <- if (!is.null(reg_u)) character() else NULL
+    d_yr <- if (!is.null(year)) year[0L] else NULL
+  } else if (length(b_crop) == 0L || !anyDuplicated(b_crop)) {
+    row_id <- seq_len(n_res)
+    b_idx <- match(crop_code, b_crop)
+    d_prod <- b_prod[b_idx]
+    d_dm <- val_num * b_share[b_idx]
+    d_rk <- reg_k
+    d_ru <- reg_u
+    d_yr <- year
+  } else {
+    ord_b <- order(b_crop, na.last = TRUE)
+    b_crop <- b_crop[ord_b]
+    b_prod <- b_prod[ord_b]
+    b_share <- b_share[ord_b]
+    u_bc <- unique(b_crop)
+    start_bc <- match(u_bc, b_crop)
+    len_bc <- tabulate(match(b_crop, u_bc), nbins = length(u_bc))
+
+    m <- match(crop_code, u_bc)
+    cnt <- rep.int(1L, n_res)
+    hit <- !is.na(m)
+    cnt[hit] <- len_bc[m[hit]]
+
+    if (all(cnt == 1L)) {
+      row_id <- seq_len(n_res)
+      b_idx <- start_bc[m]
+      d_prod <- b_prod[b_idx]
+      d_dm <- val_num * b_share[b_idx]
+      d_rk <- reg_k
+      d_ru <- reg_u
+      d_yr <- year
+    } else {
+      row_id <- rep.int(seq_len(n_res), cnt)
+      b_idx <- start_bc[m[row_id]] + sequence(cnt) - 1L
+      d_prod <- b_prod[b_idx]
+      d_dm <- val_num[row_id] * b_share[b_idx]
+      d_rk <- if (!is.null(reg_k)) reg_k[row_id] else NULL
+      d_ru <- if (!is.null(reg_u)) reg_u[row_id] else NULL
+      d_yr <- if (!is.null(year)) year[row_id] else NULL
+    }
+  }
+
+  cols <- list(
+    .residue_row = row_id,
+    item_prod_code = d_prod,
+    residue_dm_t = d_dm
+  )
+  if (!is.null(d_rk)) {
+    cols$region_krausmann <- d_rk
+  }
+  if (!is.null(d_ru)) {
+    cols$region_un_sub <- d_ru
+  }
+  if (!is.null(d_yr)) {
+    cols$year <- d_yr
+  }
+  tibble::new_tibble(cols, nrow = length(row_id))
+}
+
 # Collapse calculate_residue_destinies() back to one row per input residue row.
-# Fast-paths the ~99% of rows with a unique .residue_row and runs C GForce sum()
-# only over duplicated multi-category rows (e.g. CBS item 2570).
+# Fast-paths unique `.residue_row` entries via `tabulate()` (zero full-vector
+# hashing) and aggregates only duplicated multi-category rows (e.g. CBS 2570).
 #
 # EVERY removed destiny enters `recovered` (feed + bedding + burn). Bedding is
 # carved out of burn by calculate_residue_destinies(), so summing all three
@@ -409,7 +755,9 @@
   md <- as.character(dest$method_residue_destiny)
   mr <- as.character(dest$method_residue_recovery)
 
-  if (!anyDuplicated(row_id) && length(row_id) == n_res) {
+  cnt <- tabulate(row_id, nbins = n_res)
+  has_dup <- any(cnt > 1L)
+  if (!has_dup && length(row_id) == n_res) {
     rec[is.na(rec)] <- 0
     feed[is.na(feed)] <- 0
     if (identical(row_id, seq_len(n_res))) {
@@ -420,12 +768,19 @@
         method_residue_recovery = mr
       ))
     }
-    ord <- order(row_id)
+    out_rec <- rep(NA_real_, n_res)
+    out_feed <- rep(NA_real_, n_res)
+    out_md <- rep(NA_character_, n_res)
+    out_mr <- rep(NA_character_, n_res)
+    out_rec[row_id] <- rec
+    out_feed[row_id] <- feed
+    out_md[row_id] <- md
+    out_mr[row_id] <- mr
     return(list(
-      recovered = rec[ord],
-      feed_dm_t = feed[ord],
-      method_residue_destiny = md[ord],
-      method_residue_recovery = mr[ord]
+      recovered = out_rec,
+      feed_dm_t = out_feed,
+      method_residue_destiny = out_md,
+      method_residue_recovery = out_mr
     ))
   }
 
@@ -434,24 +789,26 @@
   out_md <- rep(NA_character_, n_res)
   out_mr <- rep(NA_character_, n_res)
 
-  dup_ids <- unique(row_id[duplicated(row_id)])
-  is_dup <- row_id %in% dup_ids
-  if (any(!is_dup)) {
-    u_id <- row_id[!is_dup]
-    rec_u <- rec[!is_dup]
+  is_dup <- cnt[row_id] > 1L
+  u_mask <- !is_dup
+  if (any(u_mask)) {
+    u_id <- row_id[u_mask]
+    rec_u <- rec[u_mask]
     rec_u[is.na(rec_u)] <- 0
-    feed_u <- feed[!is_dup]
+    feed_u <- feed[u_mask]
     feed_u[is.na(feed_u)] <- 0
     out_rec[u_id] <- rec_u
     out_feed[u_id] <- feed_u
-    out_md[u_id] <- md[!is_dup]
-    out_mr[u_id] <- mr[!is_dup]
+    out_md[u_id] <- md[u_mask]
+    out_mr[u_id] <- mr[u_mask]
   }
-  if (length(dup_ids) > 0L) {
+  if (has_dup) {
+    d_pos <- which(is_dup)
+    d_row <- row_id[d_pos]
     dt_dup <- data.table::data.table(
-      .residue_row = row_id[is_dup],
-      .rc_rec = rec[is_dup],
-      .rc_feed = feed[is_dup]
+      .residue_row = d_row,
+      .rc_rec = rec[d_pos],
+      .rc_feed = feed[d_pos]
     )
     agg <- dt_dup[,
       .(
@@ -461,11 +818,11 @@
       by = .residue_row
     ]
     d_id <- agg$.residue_row
-    first_idx <- match(d_id, row_id)
+    first_pos <- d_pos[match(d_id, d_row)]
     out_rec[d_id] <- agg$recovered
     out_feed[d_id] <- agg$feed_dm_t
-    out_md[d_id] <- md[first_idx]
-    out_mr[d_id] <- mr[first_idx]
+    out_md[d_id] <- md[first_pos]
+    out_mr[d_id] <- mr[first_pos]
   }
   list(
     recovered = out_rec,
@@ -480,27 +837,30 @@
 # category covers for this CBS code, so a crop spanning two categories can be
 # split by how much of it each really is.
 .residue_krausmann_bridge <- function(items = whep::items_prod_full) {
-  keyed <- items |>
-    dplyr::filter(!is.na(.data$Cat_Krausmann)) |>
-    dplyr::mutate(item_cbs_code_crop = as.integer(.data$item_cbs_code))
-  weights <- keyed |>
-    dplyr::summarise(
-      category_weight = dplyr::n(),
-      .by = c("item_cbs_code_crop", "Cat_Krausmann")
-    )
-  keyed |>
-    dplyr::distinct(
-      .data$item_cbs_code_crop,
-      .data$Cat_Krausmann,
-      .keep_all = TRUE
-    ) |>
-    dplyr::transmute(
-      item_cbs_code_crop = .data$item_cbs_code_crop,
-      Cat_Krausmann = .data$Cat_Krausmann,
-      item_prod_code = as.character(.data$item_prod_code)
-    ) |>
-    dplyr::left_join(weights, by = c("item_cbs_code_crop", "Cat_Krausmann")) |>
-    dplyr::select(-"Cat_Krausmann")
+  cat_k <- items$Cat_Krausmann
+  keep <- !is.na(cat_k)
+  if (!any(keep)) {
+    return(tibble::tibble(
+      item_cbs_code_crop = integer(),
+      item_prod_code = character(),
+      category_weight = integer()
+    ))
+  }
+  cbs <- as.integer(items$item_cbs_code[keep])
+  prod <- as.character(items$item_prod_code[keep])
+  key <- paste(
+    ifelse(is.na(cbs), "<NA>", as.character(cbs)),
+    as.character(cat_k[keep]),
+    sep = "\r"
+  )
+  u_key <- unique(key)
+  first <- data.table::chmatch(u_key, key)
+  wt <- tabulate(data.table::chmatch(key, u_key), nbins = length(u_key))
+  tibble::tibble(
+    item_cbs_code_crop = cbs[first],
+    item_prod_code = prod[first],
+    category_weight = wt
+  )
 }
 
 # The two regional vocabularies the destiny split needs per territory:
@@ -512,7 +872,7 @@
 }
 
 # Attach `region_krausmann` and `region_un_sub` directly from
-# `whep::polity_regions` via `match()` when a residue table is keyed on
+# `whep::polity_regions` via `chmatch()` when a residue table is keyed on
 # `polity_code` (or `reporting_polity_code`).
 .attach_polity_residue_regions <- function(df) {
   pol_col <- if (rlang::has_name(df, "polity_code")) {
@@ -526,7 +886,7 @@
     return(df)
   }
   pr <- whep::polity_regions
-  idx <- match(as.character(df[[pol_col]]), pr$polity_code)
+  idx <- data.table::chmatch(as.character(df[[pol_col]]), pr$polity_code)
   if (!rlang::has_name(df, "region_krausmann")) {
     df$region_krausmann <- pr$region_krausmann[idx]
   }
@@ -548,10 +908,11 @@
 # `calculate_residue_destinies()` separates the last two from the first, and
 # warns about them itself, through `residue_recovery_matched`.
 .warn_unrecovered_residue <- function(out) {
-  gone <- out[!is.na(out$recovered) & out$recovered == 0 & out$value > 0, ]
-  if (nrow(gone) == 0) {
+  mask <- !is.na(out$recovered) & out$recovered == 0 & out$value > 0
+  if (!any(mask, na.rm = TRUE) && !anyNA(mask)) {
     return(invisible(NULL))
   }
+  gone <- out[mask, ]
   items <- sort(unique(gone$item_cbs_code_crop))
   cli::cli_warn(c(
     "{nrow(gone)} crop-residue row{?s} recover nothing, so they carry no CBS

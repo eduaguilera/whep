@@ -1378,3 +1378,24 @@ testthat::test_that("build_crop_residues matches across polity_code, reporting_p
     out_pol$value * out_pol$residue_kgdm_kgfm
   )
 })
+
+testthat::test_that(".residue_wirsenius_region handles empty, recycled, and NA sub-region keys", {
+  testthat::expect_identical(
+    whep:::.residue_wirsenius_region(character(), character()),
+    character()
+  )
+  testthat::expect_identical(
+    whep:::.residue_wirsenius_region(
+      "South and Central Asia",
+      c("Eastern Europe", "South-eastern Asia", NA_character_, "Southern Asia")
+    ),
+    c("East Europe", "East Asia", "East Europe", "South and Central Asia")
+  )
+  testthat::expect_identical(
+    whep:::.residue_wirsenius_region(
+      c("South and Central Asia", "West Europe", "East Asia", NA_character_),
+      NA_character_
+    ),
+    c("East Europe", "East Europe", "East Asia", NA_character_)
+  )
+})
