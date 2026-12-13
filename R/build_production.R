@@ -435,16 +435,26 @@ build_primary_production <- function(
   # of the chain, one per bucket-year (whep#981).
   area_labels <- .area_label_lookup(fao_combined)
 
-  # 5. Livestock stocks
+  # 5. Livestock stocks (carries `.fao_stocks` attribute so slaughter shares
+  # below reuse the 6.65M-row emissions-livestock read instead of re-reading)
   fao_liv_all <- .build_livestock_stocks(
     fao_combined,
     years = chain_years
   )
+  fao_stocks_cache <- attr(fao_liv_all, ".fao_stocks")
+  attr(fao_liv_all, ".fao_stocks") <- NULL
 
   # 5b. Livestock slaughter counts (read counts, no year-axis fill: scoped)
-  fao_slaughter <- .build_livestock_slaughter(
-    .trim_yield_chain(fao_combined, chain_years, years)
-  )
+  fao_slaughter <- if (is.null(fao_stocks_cache)) {
+    .build_livestock_slaughter(
+      .trim_yield_chain(fao_combined, chain_years, years)
+    )
+  } else {
+    .build_livestock_slaughter(
+      .trim_yield_chain(fao_combined, chain_years, years),
+      fao_stocks = fao_stocks_cache
+    )
+  }
 
   # 6. Primary dataset (crops + livestock + the synthetic Game herd)
   primary_raw <- .combine_primary_raw(fao_combined, fao_liv_all)
@@ -2011,8 +2021,10 @@ build_primary_production <- function(
   ) |>
     .drop_unreported_stock_tail()
 
-  .finalise_livestock(fao_liv_raw, animals, liv_lu) |>
+  out <- .finalise_livestock(fao_liv_raw, animals, liv_lu) |>
     .filter_years(years)
+  attr(out, ".fao_stocks") <- fao_stocks
+  out
 }
 
 .read_livestock_stocks <- function(years = NULL) {
@@ -2051,93 +2063,98 @@ build_primary_production <- function(
   fao_stocks,
   animals
 ) {
-  fao_combined |>
-    dplyr::filter(element == "Stocks") |>
-    dplyr::mutate(
-      value = dplyr::if_else(
-        unit == "1000 An",
-        value * 1000,
-        value
-      )
-    ) |>
-    dplyr::select(
+  fc_dt <- data.table::setDT(as.list(fao_combined))[
+    element == "Stocks",
+    .(
       year,
       area_code,
       item_prod_code,
-      value
-    ) |>
-    dplyr::inner_join(
-      animals |>
-        dplyr::select(
-          item_cbs_code,
-          item_cbs,
-          Item_Code,
-          Livestock_name
-        ) |>
-        dplyr::mutate(item_prod_code = as.character(Item_Code)) |>
-        dplyr::select(-Item_Code),
-      by = "item_prod_code"
-    ) |>
-    dplyr::full_join(
-      fao_stocks |>
-        dplyr::rename(
-          value_st = value,
-          item_st = item_cbs
-        ) |>
-        dplyr::select(
-          year,
-          area_code,
-          item_cbs_code,
-          item_st,
-          value_st
-        ),
-      by = c("year", "area_code", "item_cbs_code")
-    ) |>
-    # Carry value_st forward (and back) in time per (area, item_cbs_code)
-    # so years that fall outside the faostat-emissions-livestock pin's
-    # coverage (typically the last 1-2 years; FAO emissions data lags
-    # QCL) inherit the latest known sub-item stock. Without this,
-    # fill_linear() cannot interpolate those years and .split_stock_share()
-    # below would treat them the same as an entirely-missing sub-item
-    # series (see its own comment for how that case is handled without
-    # double-counting).
-    fill_linear(
-      value_st,
-      time_col = year,
-      .by = c("area_code", "item_cbs_code")
-    ) |>
-    .split_stock_share() |>
-    dplyr::filter(!is.na(area_code)) |>
-    dplyr::mutate(
-      n = dplyr::n(),
-      .by = c(area_code, item_cbs, item_cbs_code)
-    ) |>
-    tidyr::complete(
-      year,
-      tidyr::nesting(
-        area_code,
-        item_cbs,
-        item_cbs_code,
-        Livestock_name
-      )
-    ) |>
-    fill_linear(
-      n,
-      time_col = year,
-      .by = c("area_code", "item_cbs", "item_cbs_code", "Livestock_name")
-    ) |>
-    dplyr::mutate(
-      value = dplyr::if_else(
-        !is.na(value_comb),
-        value_comb,
-        dplyr::if_else(n > 40, NA_real_, 0)
-      )
-    ) |>
-    fill_linear(
-      value,
-      time_col = year,
-      .by = c("area_code", "item_cbs", "item_cbs_code", "Livestock_name")
+      value = data.table::fifelse(unit == "1000 An", value * 1000, value)
     )
+  ]
+  an_dt <- data.table::setDT(as.list(animals))[, .(
+    item_cbs_code,
+    item_cbs,
+    item_prod_code = as.character(Item_Code),
+    Livestock_name
+  )]
+  dt <- merge(
+    fc_dt,
+    an_dt,
+    by = "item_prod_code",
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  st_dt <- data.table::setDT(as.list(fao_stocks))[, .(
+    year,
+    area_code,
+    item_cbs_code,
+    item_st = item_cbs,
+    value_st = as.numeric(value)
+  )]
+  join_cols <- c("year", "area_code", "item_cbs_code")
+  for (col in join_cols) {
+    if (
+      is.numeric(dt[[col]]) &&
+        is.numeric(st_dt[[col]]) &&
+        typeof(dt[[col]]) != typeof(st_dt[[col]])
+    ) {
+      dt[, (col) := as.numeric(dt[[col]])]
+      st_dt[, (col) := as.numeric(st_dt[[col]])]
+    }
+  }
+  dt <- merge(
+    dt,
+    st_dt,
+    by = join_cols,
+    all = TRUE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  # Carry value_st forward (and back) in time per (area, item_cbs_code)
+  # so years that fall outside the faostat-emissions-livestock pin's
+  # coverage (typically the last 1-2 years; FAO emissions data lags
+  # QCL) inherit the latest known sub-item stock. Without this,
+  # fill_linear() cannot interpolate those years and .split_stock_share()
+  # below would treat them the same as an entirely-missing sub-item
+  # series (see its own comment for how that case is handled without
+  # double-counting).
+  dt <- .fill_linear_dt(
+    dt,
+    value_st,
+    time_col = year,
+    .by = c("area_code", "item_cbs_code"),
+    .copy = FALSE
+  )
+  dt <- .split_stock_share(dt)
+  dt <- dt[!is.na(area_code)]
+  dt[, n := as.numeric(.N), by = c("area_code", "item_cbs", "item_cbs_code")]
+  nest_cols <- c("area_code", "item_cbs", "item_cbs_code", "Livestock_name")
+  dt <- .dt_complete_years(dt, nest_cols)
+  dt <- .fill_linear_dt(
+    dt,
+    n,
+    time_col = year,
+    .by = nest_cols,
+    .copy = FALSE
+  )
+  dt[,
+    value := data.table::fifelse(
+      !is.na(value_comb),
+      value_comb,
+      data.table::fifelse(n > 40, NA_real_, 0)
+    )
+  ]
+  dt <- .fill_linear_dt(
+    dt,
+    value,
+    time_col = year,
+    .by = nest_cols,
+    .copy = FALSE
+  )
+  data.table::setDF(dt)
+  attr(dt, ".internal.selfref") <- NULL
+  tibble::as_tibble(dt)
 }
 
 # Drop the stock rows of an area after the last year any reporting area
@@ -2230,18 +2247,41 @@ build_primary_production <- function(
 # group has no data (sum is 0), split equally across the n sub-items instead
 # of giving each the full amount, so the total is still conserved.
 .split_stock_share <- function(data) {
-  data |>
-    dplyr::mutate(
-      sum_value_st = sum(value_st, na.rm = TRUE),
-      share = dplyr::if_else(
-        sum_value_st > 0,
-        dplyr::coalesce(value_st, 0) / sum_value_st,
-        1 / dplyr::n()
-      ),
-      value_comb = value * share,
-      .by = c(year, area_code, item_prod_code)
-    ) |>
-    dplyr::select(-sum_value_st, -share)
+  was_dt <- data.table::is.data.table(data)
+  dt <- data.table::setDT(as.list(data))
+  if (nrow(dt) == 0L) {
+    dt[, value_comb := numeric()]
+    if (was_dt) {
+      return(dt)
+    }
+    data.table::setDF(dt)
+    attr(dt, ".internal.selfref") <- NULL
+    return(tibble::as_tibble(dt))
+  }
+  by_cols <- c("year", "area_code", "item_prod_code")
+  agg <- dt[,
+    .(
+      .bp_sv = sum(value_st, na.rm = TRUE),
+      .bp_n = .N
+    ),
+    by = by_cols
+  ]
+  dt[agg, `:=`(.bp_sv = i..bp_sv, .bp_n = i..bp_n), on = by_cols]
+  dt[,
+    value_comb := value *
+      data.table::fifelse(
+        .bp_sv > 0,
+        data.table::fcoalesce(as.numeric(value_st), 0) / .bp_sv,
+        1 / .bp_n
+      )
+  ]
+  dt[, c(".bp_sv", ".bp_n") := NULL]
+  if (was_dt) {
+    return(dt)
+  }
+  data.table::setDF(dt)
+  attr(dt, ".internal.selfref") <- NULL
+  tibble::as_tibble(dt)
 }
 
 .finalise_livestock <- function(fao_liv_raw, animals, liv_lu) {
@@ -2353,7 +2393,7 @@ build_primary_production <- function(
     dplyr::filter(value > 0)
 }
 
-.split_slaughter_by_shares <- function(slaughter_raw) {
+.split_slaughter_by_shares <- function(slaughter_raw, fao_stocks = NULL) {
   split_parents <- whep::animals_codes |>
     dplyr::count(Item_Code) |>
     dplyr::filter(n > 1) |>
@@ -2376,7 +2416,7 @@ build_primary_production <- function(
   # QCL's most recent years, mirroring the value_st fill in
   # .combine_livestock(). Without this the inner_join drops those years and
   # cattle/swine/chicken slaughtered_heads silently vanish.
-  shares <- .compute_stock_shares() |>
+  shares <- .compute_stock_shares(fao_stocks = fao_stocks) |>
     .carry_forward_shares(sort(unique(needs_split$year)))
   split_result <- needs_split |>
     dplyr::select(-item_cbs_code) |>
@@ -2407,7 +2447,7 @@ build_primary_production <- function(
     dplyr::select(year, area_code, Item_Code, item_cbs_code, share)
 }
 
-.compute_stock_shares <- function() {
+.compute_stock_shares <- function(fao_stocks = NULL) {
   # Read the stock series over its full span rather than the caller's window.
   # `.carry_forward_shares()` fills these shares along the year axis precisely
   # because the pin lags QCL slaughter, so it needs the years either side of the
@@ -2416,7 +2456,9 @@ build_primary_production <- function(
   # This is safe because a share is a within-year ratio: extra years add rows
   # without changing any existing year's value, and that join restricts the
   # result to the requested years anyway.
-  fao_stocks <- .read_livestock_stocks(years = NULL)
+  if (is.null(fao_stocks)) {
+    fao_stocks <- .read_livestock_stocks(years = NULL)
+  }
   split_parents <- whep::animals_codes |>
     dplyr::count(Item_Code) |>
     dplyr::filter(n > 1) |>
@@ -2443,12 +2485,12 @@ build_primary_production <- function(
     dplyr::select(year, area_code, Item_Code, item_cbs_code, share)
 }
 
-.build_livestock_slaughter <- function(fao_combined) {
+.build_livestock_slaughter <- function(fao_combined, fao_stocks = NULL) {
   cli::cli_progress_step("Building livestock slaughter counts")
   items <- .slaughter_item_names()
   smap <- .build_slaughter_map()
   raw <- .read_slaughter_raw(fao_combined, smap)
-  result <- .split_slaughter_by_shares(raw)
+  result <- .split_slaughter_by_shares(raw, fao_stocks = fao_stocks)
 
   result |>
     dplyr::left_join(items, by = "item_cbs_code") |>
@@ -2495,18 +2537,20 @@ build_primary_production <- function(
 
 .combine_primary_raw <- function(fao_combined, fao_liv_all) {
   cli::cli_progress_step("Combining primary raw dataset")
-  bound <- dplyr::bind_rows(
-    fao_combined |>
-      dplyr::filter(unit %in% c("ha", "t")) |>
-      dplyr::mutate(
-        source = dplyr::if_else(
-          is.na(source),
-          "FAOSTAT_prod",
-          source
-        )
-      ),
-    fao_liv_all
-  )
+  fc <- data.table::setDT(as.list(fao_combined))[unit %in% c("ha", "t")]
+  if (!"source" %in% names(fc)) {
+    fc[, source := "FAOSTAT_prod"]
+  } else {
+    fc[,
+      source := data.table::fifelse(
+        is.na(source),
+        "FAOSTAT_prod",
+        as.character(source)
+      )
+    ]
+  }
+  fl <- data.table::setDT(as.list(fao_liv_all))
+  bound <- data.table::rbindlist(list(fc, fl), use.names = TRUE, fill = TRUE)
   by_cols <- c(
     "year",
     "area_code",
@@ -2514,20 +2558,45 @@ build_primary_production <- function(
     "item_prod_code",
     "unit"
   )
-  out <- bound |>
-    dplyr::summarise(
-      value = sum(value),
-      source = source[1L],
-      .by = dplyr::all_of(by_cols)
+  if (!"source" %in% names(bound)) {
+    bound[, source := NA_character_]
+  }
+  has_flag <- "fao_flag" %in% names(bound)
+  vocab <- if (has_flag) {
+    as.character(unique(bound$fao_flag[!is.na(bound$fao_flag)]))
+  } else {
+    character()
+  }
+  if (length(vocab) == 0L) {
+    out <- bound[,
+      .(value = sum(value), source = data.table::first(source)),
+      by = by_cols
+    ]
+    out[, fao_flag := NA_character_]
+  } else {
+    f_id <- match(bound$fao_flag, vocab)
+    f_id[is.na(f_id)] <- 0L
+    bound[, .bp_fid := f_id]
+    out <- bound[,
+      .(
+        value = sum(value),
+        source = data.table::first(source),
+        .bp_flo = min(.bp_fid),
+        .bp_fhi = max(.bp_fid)
+      ),
+      by = by_cols
+    ]
+    idx <- data.table::fifelse(
+      out$.bp_flo == out$.bp_fhi & out$.bp_flo > 0L,
+      out$.bp_flo,
+      NA_integer_
     )
-  # `source[1L]` above is an arbitrary pick and always was. The FAOSTAT
-  # observation-status flag must not be, because it is a claim about the summed
-  # value rather than a label for one of its parts -- a FAOSTAT tonnage bound to
-  # a reconstructed fodder tonnage on the same key is not "official" because one
-  # half of it was. Kept when every part agrees, `NA` when they disagree
-  # (whep#581). An unflagged part blocks it as well (whep#1044).
-  .add_folded_fao_flags(out, bound, by_cols, unflagged = "blocks") |>
-    tibble::as_tibble() |>
+    out[, fao_flag := vocab[idx]]
+    out[, c(".bp_flo", ".bp_fhi") := NULL]
+  }
+  data.table::setDF(out)
+  attr(out, ".internal.selfref") <- NULL
+  tibble::as_tibble(out) |>
     .add_game_meat()
 }
 
@@ -2587,24 +2656,44 @@ build_primary_production <- function(
     .fill_yields(items_prod, cbs_prod_raw)
 }
 
+.dt_complete_years <- function(dt, nest_cols) {
+  if (nrow(dt) == 0L) {
+    return(dt)
+  }
+  u_years <- sort(unique(dt$year), na.last = TRUE)
+  u_nest <- unique(dt[, nest_cols, with = FALSE])
+  n_y <- length(u_years)
+  n_k <- nrow(u_nest)
+  if (n_y == 0L || n_k == 0L) {
+    return(dt)
+  }
+  grid <- u_nest[rep.int(seq_len(n_k), n_y)]
+  grid[, year := rep(u_years, each = n_k)]
+  by_cols <- c("year", nest_cols)
+  out <- dt[grid, on = by_cols, allow.cartesian = TRUE]
+  rest <- setdiff(names(dt), by_cols)
+  data.table::setcolorder(out, c(by_cols, rest))
+  out
+}
+
 .calculate_raw_yields <- function(primary_raw, items_prod) {
   primary_raw <- .ensure_fao_flag(primary_raw)
-  crop_dt <- data.table::as.data.table(primary_raw)[unit %in% c("ha", "t")]
+  pr_dt <- data.table::setDT(as.list(primary_raw))
+  crop_dt <- pr_dt[unit %in% c("ha", "t")]
   crop_yield <- data.table::dcast(
     crop_dt,
     year + area_code + item_prod + item_prod_code ~ unit,
     value.var = "value"
   )
+  if (!"ha" %in% names(crop_yield)) {
+    crop_yield[, ha := NA_real_]
+  }
+  if (!"t" %in% names(crop_yield)) {
+    crop_yield[, t := NA_real_]
+  }
   crop_yield[, `:=`(yield_c = t / ha, unit = "t_ha")]
   data.table::setnames(crop_yield, "ha", "fu")
-  # The dcast pivots units into columns and carries no `source`, so the
-  # provenance `.combine_primary_raw()` had already resolved was dropped here
-  # and `.impute_missing_values()` re-derived it from the mere presence of a
-  # tonnage -- labelling every row with a `t` "FAOSTAT_prod". For reconstructed
-  # fodder that is a false claim: CBS 3002 (production item 996) is in neither
-  # FAOSTAT production pin, its hectares come from EU AgriDB and its tonnage
-  # from the EU AgriDB nitrogen yield or the dry-matter estimate, yet all 494
-  # rows read as FAOSTAT (whep#937). Carry the source instead of guessing it.
+  # Carry resolved provenance instead of guessing it downstream (whep#937).
   crop_yield <- merge(
     crop_yield,
     .best_source_by_key(crop_dt),
@@ -2613,101 +2702,74 @@ build_primary_production <- function(
     sort = FALSE
   )
   crop_yield <- .add_crop_yield_flags(crop_yield, crop_dt)
-  crop_yield <- tibble::as_tibble(crop_yield)
 
-  liv_yield <- primary_raw |>
-    dplyr::filter(unit == "t") |>
-    dplyr::select(-unit) |>
-    dplyr::rename(flag_t = fao_flag) |>
-    dplyr::mutate(flag_fu = NA_character_) |>
-    dplyr::right_join(
-      items_prod |>
-        dplyr::filter(!is.na(live_anim)) |>
-        dplyr::select(
-          live_anim,
-          live_anim_code,
-          item_prod_code
-        ) |>
-        dplyr::mutate(live_anim_code = as.character(live_anim_code)),
-      by = "item_prod_code"
-    ) |>
-    dplyr::rename(t = value) |>
-    tidyr::complete(
-      year,
-      tidyr::nesting(
-        area_code,
-        item_prod,
-        item_prod_code,
-        live_anim,
-        live_anim_code
-      )
-    ) |>
-    dplyr::left_join(
-      dplyr::bind_rows(
-        primary_raw |>
-          dplyr::filter(unit == "LU") |>
-          dplyr::rename(live_anim_code = item_prod_code) |>
-          dplyr::select(
-            year,
-            area_code,
-            live_anim_code,
-            unit,
-            value
-          ),
-        primary_raw |>
-          dplyr::filter(unit == "heads") |>
-          dplyr::rename(live_anim_code = item_prod_code) |>
-          dplyr::select(
-            year,
-            area_code,
-            live_anim_code,
-            unit,
-            value
-          )
-      ) |>
-        dplyr::summarise(
-          value = sum(value, na.rm = TRUE),
-          .by = c(year, area_code, live_anim_code, unit)
-        ),
-      by = c("year", "area_code", "live_anim_code")
-    ) |>
-    dplyr::rename(fu = value) |>
-    dplyr::mutate(
-      yield_c = t / fu,
-      unit = dplyr::if_else(
-        unit == "LU",
-        "t_LU",
-        "t_head"
-      )
+  la_map <- data.table::setDT(as.list(items_prod))[
+    !is.na(live_anim),
+    .(
+      live_anim,
+      live_anim_code = as.character(live_anim_code),
+      item_prod_code
     )
+  ]
+  liv_t <- pr_dt[unit == "t"]
+  liv_t[, unit := NULL]
+  data.table::setnames(liv_t, c("fao_flag", "value"), c("flag_t", "t"))
+  liv_t[, flag_fu := NA_character_]
+  liv_yield <- liv_t[la_map, on = "item_prod_code", allow.cartesian = TRUE]
+  liv_yield <- .dt_complete_years(
+    liv_yield,
+    c("area_code", "item_prod", "item_prod_code", "live_anim", "live_anim_code")
+  )
+  stocks_agg <- pr_dt[
+    unit %in% c("LU", "heads"),
+    .(fu = sum(value, na.rm = TRUE)),
+    by = .(year, area_code, live_anim_code = item_prod_code, unit)
+  ]
+  liv_yield <- merge(
+    liv_yield,
+    stocks_agg,
+    by = c("year", "area_code", "live_anim_code"),
+    all.x = TRUE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  liv_yield[, `:=`(
+    yield_c = t / fu,
+    unit = data.table::fifelse(unit == "LU", "t_LU", "t_head")
+  )]
 
-  dplyr::bind_rows(crop_yield, liv_yield) |>
-    dplyr::mutate(
-      t = dplyr::if_else(t == 0, NA_real_, t),
-      fu = dplyr::if_else(fu == 0, NA_real_, fu),
-      yield_c = dplyr::if_else(
-        yield_c == 0 | is.infinite(yield_c) | is.nan(yield_c),
-        NA_real_,
-        yield_c
-      ),
-      # A flag describes the number it arrived with, so it goes wherever that
-      # number goes -- including to NA. A reported zero is discarded here and
-      # `.impute_missing_values()` replaces it, so keeping its flag would put a
-      # FAOSTAT observation status on WHEP's own estimate (whep#1044).
-      flag_t = dplyr::if_else(is.na(t), NA_character_, flag_t),
-      flag_fu = dplyr::if_else(is.na(fu), NA_character_, flag_fu)
-    ) |>
-    tidyr::complete(
-      year,
-      tidyr::nesting(
-        area_code,
-        item_prod,
-        item_prod_code,
-        live_anim,
-        live_anim_code,
-        unit
-      )
+  all_dt <- data.table::rbindlist(
+    list(crop_yield, liv_yield),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  all_dt[, `:=`(
+    t = data.table::fifelse(t == 0, NA_real_, as.double(t)),
+    fu = data.table::fifelse(fu == 0, NA_real_, as.double(fu)),
+    yield_c = data.table::fifelse(
+      yield_c == 0 | is.infinite(yield_c) | is.nan(yield_c),
+      NA_real_,
+      as.double(yield_c)
     )
+  )]
+  # A flag describes the number it arrived with, so it goes wherever that
+  # number goes -- including to NA (whep#1044).
+  all_dt[is.na(t), flag_t := NA_character_]
+  all_dt[is.na(fu), flag_fu := NA_character_]
+  all_dt <- .dt_complete_years(
+    all_dt,
+    c(
+      "area_code",
+      "item_prod",
+      "item_prod_code",
+      "live_anim",
+      "live_anim_code",
+      "unit"
+    )
+  )
+  data.table::setDF(all_dt)
+  attr(all_dt, ".internal.selfref") <- NULL
+  tibble::as_tibble(all_dt)
 }
 
 # Best-ranked source per production key, for the rows the yield dcast folds into
@@ -2888,86 +2950,77 @@ build_primary_production <- function(
 }
 
 .fill_yields <- function(yield_all, items_prod, cbs_prod_raw) {
-  yield_all |>
-    .collapse_yield_rows() |>
-    fill_linear(
-      yield_c,
-      time_col = year,
-      .by = c(
-        "area_code",
-        "item_prod",
-        "item_prod_code",
-        "live_anim_code",
-        "unit"
-      )
-    ) |>
-    .add_global_yields() |>
-    dplyr::left_join(
-      items_prod |>
-        dplyr::select(item_prod_code, item_cbs_code, group) |>
-        dplyr::distinct(item_prod_code, .keep_all = TRUE),
-      by = "item_prod_code"
-    ) |>
-    dplyr::left_join(
-      cbs_prod_raw,
-      by = c("year", "area_code", "item_cbs_code")
-    ) |>
-    .compute_cbs_ratios() |>
-    .impute_missing_values()
+  dt <- .collapse_yield_rows(yield_all)
+  dt <- .fill_linear_dt(
+    dt,
+    yield_c,
+    time_col = year,
+    .by = c(
+      "area_code",
+      "item_prod",
+      "item_prod_code",
+      "live_anim_code",
+      "unit"
+    ),
+    .copy = FALSE
+  )
+  dt <- .add_global_yields(dt)
+  ip_dt <- unique(
+    data.table::setDT(as.list(items_prod))[,
+      .(item_prod_code, item_cbs_code, group)
+    ],
+    by = "item_prod_code"
+  )
+  dt[
+    ip_dt,
+    `:=`(item_cbs_code = i.item_cbs_code, group = i.group),
+    on = "item_prod_code"
+  ]
+  cbs_dt <- data.table::setDT(as.list(cbs_prod_raw))
+  dt <- merge(
+    dt,
+    cbs_dt,
+    by = c("year", "area_code", "item_cbs_code"),
+    all.x = TRUE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  dt <- .compute_cbs_ratios(dt)
+  .impute_missing_values(dt)
 }
 
 .collapse_yield_rows <- function(df) {
-  if (!data.table::is.data.table(df)) {
-    data.table::setDT(df)
-  }
+  dt <- data.table::setDT(as.list(df))
+  dt[, `:=`(.t_ok = as.double(!is.na(t)), .fu_ok = as.double(!is.na(fu)))]
 
-  df[, `:=`(.t_ok = as.double(!is.na(t)), .fu_ok = as.double(!is.na(fu)))]
-
+  # Key with `year` last so the immediate `.fill_linear_dt()` reuses the sort.
   by_cols <- c(
-    "year",
     "area_code",
     "item_prod",
     "item_prod_code",
     "live_anim_code",
-    "unit"
+    "unit",
+    "year"
   )
 
-  # GForce-optimized numeric aggregation
-  out <- df[,
-    .(
-      t = sum(t, na.rm = TRUE),
-      .t_n = sum(.t_ok),
-      fu = sum(fu, na.rm = TRUE),
-      .fu_n = sum(.fu_ok),
-      yield_c = mean(yield_c, na.rm = TRUE)
+  out <- .bp_gforce_collapse(
+    dt,
+    by_cols = by_cols,
+    num_exprs = list(
+      t = quote(sum(t, na.rm = TRUE)),
+      .t_n = quote(sum(.t_ok)),
+      fu = quote(sum(fu, na.rm = TRUE)),
+      .fu_n = quote(sum(.fu_ok)),
+      yield_c = quote(mean(yield_c, na.rm = TRUE))
     ),
-    keyby = by_cols
-  ]
+    char_cols = c("source", "Multi_type", "live_anim"),
+    flag_cols = c("flag_t", "flag_fu")
+  )
 
   out[.t_n == 0, t := NA_real_]
   out[.fu_n == 0, fu := NA_real_]
   out[is.nan(yield_c), yield_c := NA_real_]
   out[, c(".t_n", ".fu_n") := NULL]
-
-  # Character columns: vectorised first-non-NA via unique()
-  # (avoids per-group R expression evaluation)
-  chars <- .first_non_na_chars(
-    df,
-    by_cols,
-    c(
-      "source",
-      "Multi_type",
-      "live_anim"
-    )
-  )
-
-  out <- out[chars]
-  # Not folded through `.first_non_na_chars()` with `source`: that helper keeps
-  # whichever row's value is non-NA first, which is the arbitrary pick whep#581
-  # ruled out for a flag. `t` and `fu` are summed over the group above, so the
-  # flag of the sum is only defined when every part agrees.
-  out <- .add_folded_fao_flags(out, df, by_cols, c("flag_t", "flag_fu"))
-  df[, c(".t_ok", ".fu_ok") := NULL]
   out
 }
 
@@ -3018,51 +3071,61 @@ build_primary_production <- function(
   } else {
     data.table::setalloccol(df)
   }
-  df[,
-    `:=`(
-      prod_cbs_ratio = t / t_cbs,
+  df[, prod_cbs_ratio := t / t_cbs]
+  by_cbs <- c("year", "area_code", "item_cbs_code")
+  agg <- df[,
+    .(
       prod_cbs_count = .N,
-      sumprod_cbs_ratio = sum(t, na.rm = TRUE) / t_cbs[1L]
+      .bp_sum_t = sum(t, na.rm = TRUE),
+      .bp_tcbs1 = data.table::first(t_cbs)
     ),
-    by = c("year", "area_code", "item_cbs_code")
+    by = by_cbs
+  ]
+  agg[, sumprod_cbs_ratio := .bp_sum_t / .bp_tcbs1]
+  df[
+    agg,
+    `:=`(
+      prod_cbs_count = i.prod_cbs_count,
+      sumprod_cbs_ratio = i.sumprod_cbs_ratio
+    ),
+    on = by_cbs
   ]
 
-  df |>
-    .collapse_cbs_ratio_rows() |>
-    fill_linear(
-      prod_cbs_ratio,
-      time_col = year,
-      .by = c(
-        "area_code",
-        "item_prod",
-        "item_prod_code",
-        "item_cbs",
-        "item_cbs_code",
-        "live_anim",
-        "live_anim_code",
-        "unit",
-        "group"
-      )
-    )
+  dt <- .collapse_cbs_ratio_rows(df)
+  .fill_linear_dt(
+    dt,
+    prod_cbs_ratio,
+    time_col = year,
+    .by = c(
+      "area_code",
+      "item_prod",
+      "item_prod_code",
+      "item_cbs",
+      "item_cbs_code",
+      "live_anim",
+      "live_anim_code",
+      "unit",
+      "group"
+    ),
+    .copy = FALSE
+  )
 }
 
 .collapse_cbs_ratio_rows <- function(df) {
-  if (!data.table::is.data.table(df)) {
-    data.table::setDT(df)
-  }
+  dt <- data.table::setDT(as.list(df))
 
   # `t` and `fu` keep a missing value missing, as in `.collapse_yield_rows()`:
   # `.impute_missing_values()` keys every imputation on `is.na(t)` and
   # `is.na(fu)`, so a bare `sum(na.rm = TRUE)` turning an all-NA group into 0
   # disabled it and dropped the row as `t2 == 0` (whep#1436).
-  df[, `:=`(
+  dt[, `:=`(
     .t_ok = as.double(!is.na(t)),
     .fu_ok = as.double(!is.na(fu)),
     .tcbs_ok = as.double(!is.na(t_cbs))
   )]
 
+  # Key with `year` last so the immediate `.fill_linear_dt()` reuses the sort.
   by_cols <- c(
-    "year",
     "area_code",
     "item_prod",
     "item_prod_code",
@@ -3071,26 +3134,29 @@ build_primary_production <- function(
     "live_anim",
     "live_anim_code",
     "unit",
-    "group"
+    "group",
+    "year"
   )
 
-  # GForce-optimized numeric aggregation
-  out <- df[,
-    .(
-      t = sum(t, na.rm = TRUE),
-      .t_n = sum(.t_ok),
-      fu = sum(fu, na.rm = TRUE),
-      .fu_n = sum(.fu_ok),
-      yield_c = mean(yield_c, na.rm = TRUE),
-      yield_glo = mean(yield_glo, na.rm = TRUE),
-      t_cbs = sum(t_cbs, na.rm = TRUE),
-      .tcbs_n = sum(.tcbs_ok),
-      prod_cbs_ratio = mean(prod_cbs_ratio, na.rm = TRUE),
-      prod_cbs_count = mean(prod_cbs_count, na.rm = TRUE),
-      sumprod_cbs_ratio = mean(sumprod_cbs_ratio, na.rm = TRUE)
+  out <- .bp_gforce_collapse(
+    dt,
+    by_cols = by_cols,
+    num_exprs = list(
+      t = quote(sum(t, na.rm = TRUE)),
+      .t_n = quote(sum(.t_ok)),
+      fu = quote(sum(fu, na.rm = TRUE)),
+      .fu_n = quote(sum(.fu_ok)),
+      yield_c = quote(mean(yield_c, na.rm = TRUE)),
+      yield_glo = quote(mean(yield_glo, na.rm = TRUE)),
+      t_cbs = quote(sum(t_cbs, na.rm = TRUE)),
+      .tcbs_n = quote(sum(.tcbs_ok)),
+      prod_cbs_ratio = quote(mean(prod_cbs_ratio, na.rm = TRUE)),
+      prod_cbs_count = quote(mean(prod_cbs_count, na.rm = TRUE)),
+      sumprod_cbs_ratio = quote(mean(sumprod_cbs_ratio, na.rm = TRUE))
     ),
-    keyby = by_cols
-  ]
+    char_cols = c("source", "Multi_type", "source_yield_c"),
+    flag_cols = c("flag_t", "flag_fu")
+  )
 
   out[.t_n == 0, t := NA_real_]
   out[.fu_n == 0, fu := NA_real_]
@@ -3100,90 +3166,73 @@ build_primary_production <- function(
   out[is.nan(prod_cbs_ratio), prod_cbs_ratio := NA_real_]
   out[is.nan(sumprod_cbs_ratio), sumprod_cbs_ratio := NA_real_]
   out[, c(".t_n", ".fu_n", ".tcbs_n") := NULL]
-
-  # Character columns: vectorised first-non-NA via unique()
-  chars <- .first_non_na_chars(
-    df,
-    by_cols,
-    c(
-      "source",
-      "Multi_type",
-      "source_yield_c"
-    )
-  )
-
-  out <- out[chars]
-  out <- .add_folded_fao_flags(out, df, by_cols, c("flag_t", "flag_fu"))
-  df[, c(".t_ok", ".fu_ok", ".tcbs_ok") := NULL]
   out
 }
 
 .impute_missing_values <- function(df) {
-  df |>
-    .ensure_fao_flag("flag_t") |>
-    .ensure_fao_flag("flag_fu") |>
-    dplyr::mutate(
-      yield = dplyr::if_else(
-        !is.na(yield_c),
-        yield_c,
-        yield_glo
-      ),
-      t2 = dplyr::if_else(
-        is.na(t),
-        dplyr::if_else(
-          is.na(fu * yield) &
-            sumprod_cbs_ratio < 0.9 &
-            is.na(Multi_type),
-          t_cbs * prod_cbs_ratio,
-          fu * yield
-        ),
-        t
-      ),
-      fu2 = dplyr::if_else(
-        is.na(fu),
-        t2 / yield,
-        fu
-      ),
-      # `source` is resolved per key, so on a row whose tonnage is imputed
-      # here it arrives from the hectarage. A `FAOSTAT_prod` label would then
-      # credit WHEP's estimate to FAOSTAT (whep#1436), so it yields to the
-      # imputation label. Reconstruction labels (`EuropeAgriDB`, the
-      # `DM_yield_estimate*` family) already say the row is WHEP's own and
-      # stay as they are.
-      source = dplyr::case_when(
-        !is.na(source) & (!is.na(t) | source != "FAOSTAT_prod") ~ source,
-        !is.na(t) ~ "FAOSTAT_prod",
-        !is.na(fu * yield) &
-          !is.na(source_yield_c) &
-          source_yield_c != "Original" ~
-          paste0("imputed_yield:", source_yield_c),
-        !is.na(fu * yield) ~ "imputed_yield",
-        sumprod_cbs_ratio < 0.9 &
-          is.na(Multi_type) ~
-          "imputed_cbs_ratio",
-        TRUE ~ "imputed_yield"
-      )
-    ) |>
-    # The load-bearing guarantee behind `fao_flag` on the production output:
-    # `t2` is `t` exactly when `t` is present and an imputation otherwise, and
-    # `fu2` is `fu` on the same terms. So each flag is valid on precisely the
-    # rows where its own number survived, and NA is asserted rather than
-    # assumed everywhere else (whep#1044).
-    dplyr::mutate(
-      flag_t = dplyr::if_else(is.na(t), NA_character_, flag_t),
-      flag_fu = dplyr::if_else(is.na(fu), NA_character_, flag_fu)
-    ) |>
-    dplyr::mutate(
-      remove = dplyr::if_else(
-        (is.na(group) | group == "Crop products") |
-          (group == "Livestock products" & unit == "t_ha") |
-          is.na(t2) |
-          t2 == 0,
-        "remove",
-        NA_character_
-      )
-    ) |>
-    dplyr::filter(is.na(remove))
+  dt <- if (data.table::is.data.table(df)) {
+    data.table::copy(df)
+  } else {
+    data.table::as.data.table(df)
+  }
+  if (!"flag_t" %in% names(dt)) {
+    dt[, flag_t := NA_character_]
+  }
+  if (!"flag_fu" %in% names(dt)) {
+    dt[, flag_fu := NA_character_]
+  }
+  yc <- as.numeric(dt$yield_c)
+  yg <- as.numeric(dt$yield_glo)
+  t_val <- as.numeric(dt$t)
+  fu_val <- as.numeric(dt$fu)
+  tcbs_val <- as.numeric(dt$t_cbs)
+  ratio_val <- as.numeric(dt$prod_cbs_ratio)
+  sum_ratio <- as.numeric(dt$sumprod_cbs_ratio)
+  yield_val <- data.table::fifelse(!is.na(yc), yc, yg)
+  dt[, yield := yield_val]
+  fu_y <- fu_val * yield_val
+  use_cbs <- is.na(fu_y) &
+    !is.na(sum_ratio) &
+    sum_ratio < 0.9 &
+    is.na(dt$Multi_type)
+  t2_val <- data.table::fifelse(
+    is.na(t_val),
+    data.table::fifelse(use_cbs, tcbs_val * ratio_val, fu_y),
+    t_val
+  )
+  dt[, `:=`(
+    t2 = t2_val,
+    fu2 = data.table::fifelse(is.na(fu_val), t2_val / yield_val, fu_val)
+  )]
+  # Keep FAOSTAT_prod only when tonnage was observed (whep#1436).
+  src_yc <- dt$source_yield_c
+  dt[,
+    source := data.table::fcase(
+      !is.na(source) & (!is.na(t_val) | source != "FAOSTAT_prod") ,
+      as.character(source)                                        ,
+      !is.na(t_val)                                               ,
+      "FAOSTAT_prod"                                              ,
+      !is.na(fu_y) & !is.na(src_yc) & src_yc != "Original"        ,
+      paste0("imputed_yield:", src_yc)                            ,
+      !is.na(fu_y)                                                ,
+      "imputed_yield"                                             ,
+      !is.na(sum_ratio) & sum_ratio < 0.9 & is.na(Multi_type)     ,
+      "imputed_cbs_ratio"                                         ,
+      default = "imputed_yield"
+    )
+  ]
+  dt[is.na(t_val), flag_t := NA_character_]
+  dt[is.na(fu_val), flag_fu := NA_character_]
+  keep <- !(is.na(dt$group) |
+    dt$group == "Crop products" |
+    (dt$group == "Livestock products" & !is.na(dt$unit) & dt$unit == "t_ha") |
+    is.na(dt$t2) |
+    dt$t2 == 0)
+  dt <- dt[keep]
+  dt[, remove := NA_character_]
+  data.table::setDF(dt)
+  attr(dt, ".internal.selfref") <- NULL
+  tibble::as_tibble(dt)
 }
 
 # -- Assembly ------------------------------------------------------------------
@@ -3207,16 +3256,10 @@ build_primary_production <- function(
     )
   }
 
-  # Each output row takes the flag of the quantity it is: the `ha` row gets
-  # "Area harvested"'s flag, the `t` row gets "Production"'s. The yield rows get
-  # neither. WHEP computes its own yield as t/fu, so FAOSTAT's Yield flag is not
-  # a statement about this number and the two input flags describe different
-  # quantities -- a ratio of an official area and an estimated tonnage is not
-  # "official" (whep#1044).
-  ha_df <- yield_all |>
-    dplyr::filter(unit == "t_ha") |>
-    dplyr::mutate(unit = "ha") |>
-    dplyr::select(
+  ya <- data.table::setDT(as.list(yield_all))
+  ha_dt <- ya[
+    unit == "t_ha",
+    .(
       year,
       area,
       area_code,
@@ -3224,16 +3267,15 @@ build_primary_production <- function(
       item_prod_code,
       live_anim,
       live_anim_code,
-      unit,
+      unit = "ha",
       source,
       value = fu2,
       fao_flag = flag_fu
     )
-
-  tonnes_df <- yield_all |>
-    dplyr::filter(unit %in% c("t_ha", "t_head")) |>
-    dplyr::mutate(unit = "t") |>
-    dplyr::select(
+  ]
+  tonnes_dt <- ya[
+    unit %in% c("t_ha", "t_head"),
+    .(
       year,
       area,
       area_code,
@@ -3241,90 +3283,76 @@ build_primary_production <- function(
       item_prod_code,
       live_anim,
       live_anim_code,
-      unit,
+      unit = "t",
       source,
       value = t2,
       fao_flag = flag_t
     )
+  ]
+  herdless_dt <- data.table::setDT(as.list(.herdless_tonnes(yield_all)))
+  yield_dt <- ya[, .(
+    year,
+    area,
+    area_code,
+    item_prod,
+    item_prod_code,
+    live_anim,
+    live_anim_code,
+    unit,
+    source,
+    value = yield,
+    fao_flag = NA_character_
+  )]
 
-  herdless_df <- .herdless_tonnes(yield_all)
-
-  yield_df <- yield_all |>
-    dplyr::mutate(fao_flag = NA_character_) |>
-    dplyr::select(
-      year,
-      area,
-      area_code,
-      item_prod,
-      item_prod_code,
-      live_anim,
-      live_anim_code,
-      unit,
-      source,
-      value = yield,
-      fao_flag
-    )
-
-  # No flag: the stock these rows report is `.finalise_livestock()`'s LU/head
-  # conversion averaged over every product of the animal, so it is not a figure
-  # FAOSTAT published for any one of them.
-  #
-  # Only products whose tonnage was reported speak for the stock. A product
-  # whose tonnage `.impute_missing_values()` filled carries the imputation's
-  # label, which says nothing about the head count, and its `fu` can be another
-  # label's copy of the herd (whep#1436). An animal with no reported product
-  # tonnage at all is `.restore_unproduced_stocks()`'s case, read from the
-  # stocks themselves.
-  live_anim_df <- yield_all |>
-    dplyr::filter(unit %in% c("t_LU", "t_head"), !is.na(t)) |>
-    dplyr::summarise(
+  live_anim_dt <- ya[
+    unit %in% c("t_LU", "t_head") & !is.na(t),
+    .(
       value = mean(fu2, na.rm = TRUE),
-      source = source[1L],
-      fao_flag = NA_character_,
-      .by = c(
-        year,
-        area,
-        area_code,
-        live_anim_code,
-        unit
-      )
-    ) |>
-    dplyr::mutate(
-      unit = dplyr::case_when(
-        unit == "t_LU" ~ "LU",
-        unit == "t_head" ~ "heads"
-      )
-    ) |>
-    dplyr::rename(item_prod_code = live_anim_code) |>
-    .name_live_anim(items)
+      source = data.table::first(source)
+    ),
+    by = c("year", "area", "area_code", "live_anim_code", "unit")
+  ]
+  live_anim_dt[, `:=`(
+    fao_flag = NA_character_,
+    unit = data.table::fifelse(unit == "t_LU", "LU", "heads")
+  )]
+  data.table::setnames(live_anim_dt, "live_anim_code", "item_prod_code")
+  data.table::setDF(live_anim_dt)
+  attr(live_anim_dt, ".internal.selfref") <- NULL
+  live_anim_df <- tibble::as_tibble(live_anim_dt) |>
+    .name_live_anim(items) |>
+    .restore_unproduced_stocks(stocks, items)
 
-  live_anim_df <- .restore_unproduced_stocks(live_anim_df, stocks, items)
+  main_dt <- data.table::rbindlist(
+    list(ha_dt, tonnes_dt, herdless_dt, yield_dt),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  main_dt[, item_prod := NULL]
+  ip_dt <- data.table::setDT(as.list(whep::items_prim))[,
+    .(item_prod, item_prod_code, item_cbs, item_cbs_code)
+  ]
+  main_dt <- merge(
+    main_dt,
+    ip_dt,
+    by = "item_prod_code",
+    all.x = TRUE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  main_dt <- main_dt[!is.na(value) & !is.infinite(value) & value != 0]
 
-  dplyr::bind_rows(ha_df, tonnes_df, herdless_df, yield_df) |>
-    dplyr::select(-item_prod) |>
-    dplyr::left_join(
-      whep::items_prim |>
-        dplyr::select(
-          item_prod,
-          item_prod_code,
-          item_cbs,
-          item_cbs_code
-        ),
-      by = "item_prod_code"
-    ) |>
-    dplyr::filter(
-      !is.na(value),
-      !is.infinite(value),
-      value != 0
-    ) |>
-    dplyr::bind_rows(live_anim_df) |>
-    dplyr::mutate(
-      unit = dplyr::if_else(
-        unit == "t",
-        "tonnes",
-        as.character(unit)
-      )
-    )
+  out <- data.table::rbindlist(
+    list(main_dt, data.table::setDT(as.list(live_anim_df))),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  out[,
+    unit := data.table::fifelse(unit == "t", "tonnes", as.character(unit))
+  ]
+  data.table::setDF(out)
+  attr(out, ".internal.selfref") <- NULL
+  tibble::as_tibble(out)
 }
 
 # Reported livestock tonnes the yield branch emits nothing for, as reported.
@@ -4676,22 +4704,88 @@ build_primary_production <- function(
   source[order(.prod_source_rank(source), source)][[1L]]
 }
 
-# Vectorised first-non-NA for character columns.
-# Uses unique() (C-level) instead of per-group R evaluation.
-.first_non_na_chars <- function(df, by_cols, char_cols) {
-  data.table::setkeyv(df, by_cols)
-  present_cols <- intersect(char_cols, names(df))
-  # Start from full set of group keys
-  result <- unique(df[, by_cols, with = FALSE], by = by_cols)
-  for (col in present_cols) {
-    cols <- c(by_cols, col)
-    part <- unique(
-      df[!is.na(df[[col]]), cols, with = FALSE],
-      by = by_cols
-    )
-    result <- merge(result, part, by = by_cols, all.x = TRUE, sort = FALSE)
+# Single-pass C GForce collapse for numeric aggregates, first-non-NA character
+# columns, and agreement-folded FAO flags (`unflagged = "ignore"`).
+# Folding everything in one `keyby` pass avoids separate radix sorts and merges
+# for each character column and flag column.
+.bp_gforce_collapse <- function(
+  dt,
+  by_cols,
+  num_exprs,
+  char_cols = character(),
+  flag_cols = character()
+) {
+  n <- nrow(dt)
+  j_exprs <- num_exprs
+
+  present_chars <- intersect(char_cols, names(dt))
+  char_idx_cols <- character(length(present_chars))
+  if (n > 0L && length(present_chars) > 0L) {
+    rows <- seq_len(n)
+    sentinel <- n + 1L
+    for (k in seq_along(present_chars)) {
+      col <- present_chars[[k]]
+      ic <- paste0(".bp_ci", k)
+      char_idx_cols[[k]] <- ic
+      dt[, (ic) := data.table::fifelse(is.na(dt[[col]]), sentinel, rows)]
+      j_exprs[[ic]] <- call("min", as.name(ic))
+    }
   }
-  result
+
+  flag_vocabs <- vector("list", length(flag_cols))
+  for (k in seq_along(flag_cols)) {
+    col <- flag_cols[[k]]
+    if (col %in% names(dt)) {
+      v <- dt[[col]]
+      vocab <- as.character(unique(v[!is.na(v)]))
+      if (length(vocab) > 0L) {
+        flag_vocabs[[k]] <- vocab
+        fid <- match(as.character(v), vocab)
+        lo_col <- paste0(".bp_fl", k)
+        hi_col <- paste0(".bp_fh", k)
+        dt[, (lo_col) := data.table::fcoalesce(fid, length(vocab) + 1L)]
+        dt[, (hi_col) := data.table::fcoalesce(fid, 0L)]
+        j_exprs[[lo_col]] <- call("min", as.name(lo_col))
+        j_exprs[[hi_col]] <- call("max", as.name(hi_col))
+      }
+    }
+  }
+
+  j_call <- as.call(c(quote(list), j_exprs))
+  out <- dt[, eval(j_call), keyby = by_cols]
+
+  for (k in seq_along(present_chars)) {
+    col <- present_chars[[k]]
+    if (n == 0L) {
+      out[, (col) := dt[[col]][integer(0)]]
+    } else {
+      ic <- char_idx_cols[[k]]
+      idx <- out[[ic]]
+      idx[idx > n] <- NA_integer_
+      out[, (col) := dt[[col]][idx]]
+      out[, (ic) := NULL]
+    }
+  }
+
+  for (k in seq_along(flag_cols)) {
+    col <- flag_cols[[k]]
+    vocab <- flag_vocabs[[k]]
+    if (is.null(vocab)) {
+      out[, (col) := NA_character_]
+    } else {
+      lo_col <- paste0(".bp_fl", k)
+      hi_col <- paste0(".bp_fh", k)
+      lo <- out[[lo_col]]
+      hi <- out[[hi_col]]
+      out[, (col) := vocab[data.table::fifelse(lo == hi, lo, NA_integer_)]]
+      out[, c(lo_col, hi_col) := NULL]
+    }
+  }
+
+  if ("year" %in% names(out)) {
+    data.table::setcolorder(out, "year")
+  }
+  out
 }
 
 .sum_if_any <- function(x) {
@@ -4751,7 +4845,7 @@ build_primary_production <- function(
   out <- long[,
     .(
       value = mean(value, na.rm = TRUE),
-      source = source[1L]
+      source = data.table::first(source)
     ),
     by = c(
       "year",
@@ -4806,10 +4900,35 @@ build_primary_production <- function(
 # rather than joining twice.
 .production_flag_lookup <- function(df) {
   by_cols <- .production_flag_key()
-  src <- .ensure_fao_flag(data.table::as.data.table(df))
-  src <- data.table::copy(src[, c(by_cols, "fao_flag"), with = FALSE])
-  src[, unit := as.character(unit)]
-  .fold_fao_flag_by(src, by_cols)
+  src <- data.table::setDT(as.list(df))
+  if (!"fao_flag" %in% names(src)) {
+    empty <- src[0L, by_cols, with = FALSE]
+    empty[, unit := as.character(unit)]
+    empty[, fao_flag_folded := character()]
+    return(empty)
+  }
+  keep <- !is.na(src$fao_flag)
+  if (!any(keep)) {
+    empty <- src[0L, by_cols, with = FALSE]
+    empty[, unit := as.character(unit)]
+    empty[, fao_flag_folded := character()]
+    return(empty)
+  }
+  sub <- src[keep, c(by_cols, "fao_flag"), with = FALSE]
+  sub[, unit := as.character(unit)]
+  vocab <- as.character(unique(sub$fao_flag))
+  sub[, .bp_fid := match(as.character(fao_flag), vocab)]
+  agg <- sub[,
+    .(
+      .bp_flo = min(.bp_fid),
+      .bp_fhi = max(.bp_fid)
+    ),
+    by = by_cols
+  ]
+  agg <- agg[.bp_flo == .bp_fhi]
+  agg[, fao_flag_folded := vocab[.bp_flo]]
+  agg[, c(".bp_flo", ".bp_fhi") := NULL]
+  agg
 }
 
 .attach_production_flags <- function(df, flags) {
