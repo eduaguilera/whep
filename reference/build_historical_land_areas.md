@@ -1,10 +1,9 @@
 # Build a pre-1962 land series measured on each year's own borders
 
 Emit the land table the pre-1962 production back-cast consumes – `year`,
-`area_code`, `Cropland`, `Pasture` and `agriland`, all in Mha – with the
-hectares summed from gridded LUH2 inside the polygon of the polity that
-`area_code` resolved to in that year, instead of inside present-day
-borders.
+`polity_code`, `Cropland`, `Pasture` and `agriland`, all in Mha – with
+the hectares summed from gridded LUH2 inside each polity's own polygon
+in that year, instead of inside present-day borders.
 
 The cell-by-polity intersection is not measured here: it is read from
 the polycell support table
@@ -91,7 +90,7 @@ build_historical_land_areas(
 - data:
 
   Named list of pre-loaded inputs bypassing the readers, for tests:
-  `polity_areas` (`year`, `area_code`, `polity_code`), `support` (a
+  `polity_areas` (`year`, `polity_code`), `support` (a
   [`read_polycell_support()`](https://eduaguilera.github.io/whep/reference/read_polycell_support.md)
   table), `cover` (`polity_code`, `lon`, `lat`, `frac`, which is
   `support` already reduced to one weight per cell) and `cell_areas`
@@ -105,12 +104,8 @@ build_historical_land_areas(
 
 ## Value
 
-A tibble with columns `year`, `area_code`, `polity_code`, `Cropland`,
-`Pasture` and `agriland`. `area_code` is the `polity_area_code`
-aggregation bucket, the same key `.read_land_areas()` emits, so the
-result is a drop-in for it at the back-cast seam. `polity_code` names
-the territory each year was measured on, and is semicolon-separated
-where a bucket holds more than one polity in a year.
+A tibble with columns `year`, `polity_code`, `Cropland`, `Pasture` and
+`agriland`, measured natively on each polity's polygon in each year.
 
 ## Examples
 

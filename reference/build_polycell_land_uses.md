@@ -77,9 +77,9 @@ build_polycell_land_uses(
 ## Value
 
 A tibble with one row per polycell-year-class: `polycell_id`, `lon`,
-`lat`, `polity_code`, `area_code`, `year`, `land_use`, `area_ha`,
-`area_source` (`anchored`, `pattern_only`, `residual` or
-`unclassified`), `level_source`, `pattern_source`, `allocation_status`,
+`lat`, `polity_code`, `year`, `land_use`, `area_ha`, `area_source`
+(`anchored`, `pattern_only`, `residual` or `unclassified`),
+`level_source`, `pattern_source`, `allocation_status`,
 `statistical_pattern_disagreement_ha` (`NA` where no statistical level
 applies), `unplaceable_statistical_ha`, `method_overfull`,
 `spillover_max_ring`, `coverage_status`, and the polity reporting
@@ -102,7 +102,7 @@ Per polycell-year:
     being anchored.
 
 3.  Each agricultural class is rescaled so its polycells sum to the
-    statistical national total for that `(area_code, year)`.
+    statistical national total for that `(polity_code, year)`.
 
 4.  Where the anchored area exceeds a polycell's land, it is reconciled
     by `overfull_method`, never renormalised in silence.
@@ -219,25 +219,24 @@ extra column.
 
 ``` r
 build_polycell_land_uses(example = TRUE)
-#> # A tibble: 11 × 21
-#>    polycell_id   lon   lat polity_code area_code  year land_use  area_ha
-#>    <chr>       <dbl> <dbl> <chr>           <int> <int> <chr>       <dbl>
-#>  1 A-X          0.25  0.25 X-1900-2025        10  2000 cropland       36
-#>  2 A-X          0.25  0.25 X-1900-2025        10  2000 grassland       6
-#>  3 A-X          0.25  0.25 X-1900-2025        10  2000 natural        15
-#>  4 A-X          0.25  0.25 X-1900-2025        10  2000 urban           3
-#>  5 A-Y          0.25  0.25 Y-1900-2025        20  2000 cropland       10
-#>  6 A-Y          0.25  0.25 Y-1900-2025        20  2000 grassland       4
-#>  7 A-Y          0.25  0.25 Y-1900-2025        20  2000 natural        24
-#>  8 A-Y          0.25  0.25 Y-1900-2025        20  2000 urban           2
-#>  9 B-X          0.75  0.25 X-1900-2025        10  2000 cropland       24
-#> 10 B-X          0.75  0.25 X-1900-2025        10  2000 grassland      20
-#> 11 B-X          0.75  0.25 X-1900-2025        10  2000 natural        56
-#> # ℹ 13 more variables: area_source <chr>, level_source <chr>,
-#> #   pattern_source <chr>, allocation_status <chr>,
-#> #   statistical_pattern_disagreement_ha <dbl>,
+#> # A tibble: 11 × 19
+#>    polycell_id   lon   lat polity_code  year land_use  area_ha area_source 
+#>    <chr>       <dbl> <dbl> <chr>       <int> <chr>       <dbl> <chr>       
+#>  1 A-X          0.25  0.25 X-1900-2025  2000 cropland       36 anchored    
+#>  2 A-X          0.25  0.25 X-1900-2025  2000 grassland       6 anchored    
+#>  3 A-X          0.25  0.25 X-1900-2025  2000 natural        15 residual    
+#>  4 A-X          0.25  0.25 X-1900-2025  2000 urban           3 pattern_only
+#>  5 A-Y          0.25  0.25 Y-1900-2025  2000 cropland       10 anchored    
+#>  6 A-Y          0.25  0.25 Y-1900-2025  2000 grassland       4 anchored    
+#>  7 A-Y          0.25  0.25 Y-1900-2025  2000 natural        24 residual    
+#>  8 A-Y          0.25  0.25 Y-1900-2025  2000 urban           2 pattern_only
+#>  9 B-X          0.75  0.25 X-1900-2025  2000 cropland       24 anchored    
+#> 10 B-X          0.75  0.25 X-1900-2025  2000 grassland      20 anchored    
+#> 11 B-X          0.75  0.25 X-1900-2025  2000 natural        56 residual    
+#> # ℹ 11 more variables: level_source <chr>, pattern_source <chr>,
+#> #   allocation_status <chr>, statistical_pattern_disagreement_ha <dbl>,
 #> #   unplaceable_statistical_ha <dbl>, method_overfull <chr>,
-#> #   spillover_max_ring <int>, coverage_status <chr>, polity_area_code <int>,
+#> #   spillover_max_ring <int>, coverage_status <chr>,
 #> #   reporting_polity_code <chr>, reporting_polity_name <chr>,
 #> #   reporting_polity_has_geometry <lgl>
 ```

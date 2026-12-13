@@ -441,8 +441,8 @@ the shape <code><a href="build_cell_polity.html">build_cell_polity()</a></code> 
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="co"># Minimal example with toy data</span></span></span>
 <span class="r-in"><span><span class="va">livestock_data</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">area_code</span>, <span class="op">~</span><span class="va">species_group</span>, <span class="op">~</span><span class="va">heads</span>,</span></span>
-<span class="r-in"><span>  <span class="fl">2000L</span>,         <span class="fl">1L</span>,       <span class="st">"cattle"</span>,   <span class="fl">5000</span></span></span>
+<span class="r-in"><span>  <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">polity_code</span>, <span class="op">~</span><span class="va">species_group</span>, <span class="op">~</span><span class="va">heads</span>,</span></span>
+<span class="r-in"><span>  <span class="fl">2000L</span>, <span class="st">"ARM-1991-2025"</span>, <span class="st">"cattle"</span>, <span class="fl">5000</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">gridded_pasture</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
 <span class="r-in"><span>  <span class="op">~</span><span class="va">lon</span>,  <span class="op">~</span><span class="va">lat</span>,  <span class="op">~</span><span class="va">year</span>, <span class="op">~</span><span class="va">pasture_ha</span>, <span class="op">~</span><span class="va">rangeland_ha</span>,</span></span>
@@ -455,21 +455,19 @@ the shape <code><a href="build_cell_polity.html">build_cell_polity()</a></code> 
 <span class="r-in"><span>   <span class="fl">0.75</span>, <span class="fl">50.25</span>, <span class="fl">2000L</span>,          <span class="fl">500</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">country_grid</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  <span class="op">~</span><span class="va">lon</span>,  <span class="op">~</span><span class="va">lat</span>, <span class="op">~</span><span class="va">area_code</span>, <span class="op">~</span><span class="va">cell_area_frac</span>,</span></span>
-<span class="r-in"><span>   <span class="fl">0.25</span>, <span class="fl">50.25</span>,         <span class="fl">1L</span>,               <span class="fl">1</span>,</span></span>
-<span class="r-in"><span>   <span class="fl">0.75</span>, <span class="fl">50.25</span>,         <span class="fl">1L</span>,               <span class="fl">1</span></span></span>
+<span class="r-in"><span>  <span class="op">~</span><span class="va">lon</span>,  <span class="op">~</span><span class="va">lat</span>, <span class="op">~</span><span class="va">polity_code</span>, <span class="op">~</span><span class="va">cell_area_frac</span>,</span></span>
+<span class="r-in"><span>   <span class="fl">0.25</span>, <span class="fl">50.25</span>, <span class="st">"ARM-1991-2025"</span>, <span class="fl">1</span>,</span></span>
+<span class="r-in"><span>   <span class="fl">0.75</span>, <span class="fl">50.25</span>, <span class="st">"ARM-1991-2025"</span>, <span class="fl">1</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="fu">build_gridded_livestock</span><span class="op">(</span></span></span>
 <span class="r-in"><span>  <span class="va">livestock_data</span>, <span class="va">gridded_pasture</span>, <span class="va">gridded_cropland</span>, <span class="va">country_grid</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BBBB;">ℹ</span> Spatializing 1 groups over 1 years</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 2 × 11</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>    year area_code polity_area_code reporting_polity_code reporting_polity_name</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>000         1                1 ARM-1991-2025         Armenia              </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  <span style="text-decoration: underline;">2</span>000         1                1 ARM-1991-2025         Armenia              </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 6 more variables: reporting_polity_has_geometry &lt;lgl&gt;, species_group &lt;chr&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   lon &lt;dbl&gt;, lat &lt;dbl&gt;, heads &lt;dbl&gt;, method_livestock_proxy &lt;chr&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 2 × 7</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    year species_group polity_code     lon   lat heads method_livestock_proxy</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>000 cattle        ARM-1991-2025  0.25  50.2 <span style="text-decoration: underline;">3</span>077. luh2_area             </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  <span style="text-decoration: underline;">2</span>000 cattle        ARM-1991-2025  0.75  50.2 <span style="text-decoration: underline;">1</span>923. luh2_area             </span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

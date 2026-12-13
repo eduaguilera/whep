@@ -137,7 +137,7 @@ data. Defaults to <code>FALSE</code>.</p></dd>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p>A tibble with one row per polycell-year-class: <code>polycell_id</code>, <code>lon</code>,
-<code>lat</code>, <code>polity_code</code>, <code>area_code</code>, <code>year</code>, <code>land_use</code>, <code>area_ha</code>,
+<code>lat</code>, <code>polity_code</code>, <code>year</code>, <code>land_use</code>, <code>area_ha</code>,
 <code>area_source</code> (<code>anchored</code>, <code>pattern_only</code>, <code>residual</code> or <code>unclassified</code>),
 <code>level_source</code>, <code>pattern_source</code>, <code>allocation_status</code>,
 <code>statistical_pattern_disagreement_ha</code> (<code>NA</code> where no statistical level
@@ -157,7 +157,7 @@ while LUH2 books that ground as grassland. That component is therefore
 spread over the LUH2 <strong>grassland</strong> pattern but still emitted as
 <code>cropland</code>, because FAO's class definition is the one being anchored.</p></li>
 <li><p>Each agricultural class is rescaled so its polycells sum to the
-statistical national total for that <code>(area_code, year)</code>.</p></li>
+statistical national total for that <code>(polity_code, year)</code>.</p></li>
 <li><p>Where the anchored area exceeds a polycell's land, it is reconciled by
 <code>overfull_method</code>, never renormalised in silence.</p></li>
 <li><p><code>natural</code> takes the remainder of <code>land_area_ha</code>.</p></li>
@@ -248,25 +248,24 @@ column.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">build_polycell_land_uses</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 11 × 21</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>    polycell_id   lon   lat polity_code area_code  year land_use  area_ha</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>           <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 1</span> A-X          0.25  0.25 X-1900-2025        10  <span style="text-decoration: underline;">2</span>000 cropland       36</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 2</span> A-X          0.25  0.25 X-1900-2025        10  <span style="text-decoration: underline;">2</span>000 grassland       6</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 3</span> A-X          0.25  0.25 X-1900-2025        10  <span style="text-decoration: underline;">2</span>000 natural        15</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 4</span> A-X          0.25  0.25 X-1900-2025        10  <span style="text-decoration: underline;">2</span>000 urban           3</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 5</span> A-Y          0.25  0.25 Y-1900-2025        20  <span style="text-decoration: underline;">2</span>000 cropland       10</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 6</span> A-Y          0.25  0.25 Y-1900-2025        20  <span style="text-decoration: underline;">2</span>000 grassland       4</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 7</span> A-Y          0.25  0.25 Y-1900-2025        20  <span style="text-decoration: underline;">2</span>000 natural        24</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 8</span> A-Y          0.25  0.25 Y-1900-2025        20  <span style="text-decoration: underline;">2</span>000 urban           2</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 9</span> B-X          0.75  0.25 X-1900-2025        10  <span style="text-decoration: underline;">2</span>000 cropland       24</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">10</span> B-X          0.75  0.25 X-1900-2025        10  <span style="text-decoration: underline;">2</span>000 grassland      20</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">11</span> B-X          0.75  0.25 X-1900-2025        10  <span style="text-decoration: underline;">2</span>000 natural        56</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 13 more variables: area_source &lt;chr&gt;, level_source &lt;chr&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   pattern_source &lt;chr&gt;, allocation_status &lt;chr&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   statistical_pattern_disagreement_ha &lt;dbl&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 11 × 19</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    polycell_id   lon   lat polity_code  year land_use  area_ha area_source </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>       </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 1</span> A-X          0.25  0.25 X-1900-2025  <span style="text-decoration: underline;">2</span>000 cropland       36 anchored    </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 2</span> A-X          0.25  0.25 X-1900-2025  <span style="text-decoration: underline;">2</span>000 grassland       6 anchored    </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 3</span> A-X          0.25  0.25 X-1900-2025  <span style="text-decoration: underline;">2</span>000 natural        15 residual    </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 4</span> A-X          0.25  0.25 X-1900-2025  <span style="text-decoration: underline;">2</span>000 urban           3 pattern_only</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 5</span> A-Y          0.25  0.25 Y-1900-2025  <span style="text-decoration: underline;">2</span>000 cropland       10 anchored    </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 6</span> A-Y          0.25  0.25 Y-1900-2025  <span style="text-decoration: underline;">2</span>000 grassland       4 anchored    </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 7</span> A-Y          0.25  0.25 Y-1900-2025  <span style="text-decoration: underline;">2</span>000 natural        24 residual    </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 8</span> A-Y          0.25  0.25 Y-1900-2025  <span style="text-decoration: underline;">2</span>000 urban           2 pattern_only</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 9</span> B-X          0.75  0.25 X-1900-2025  <span style="text-decoration: underline;">2</span>000 cropland       24 anchored    </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">10</span> B-X          0.75  0.25 X-1900-2025  <span style="text-decoration: underline;">2</span>000 grassland      20 anchored    </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">11</span> B-X          0.75  0.25 X-1900-2025  <span style="text-decoration: underline;">2</span>000 natural        56 residual    </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 11 more variables: level_source &lt;chr&gt;, pattern_source &lt;chr&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   allocation_status &lt;chr&gt;, statistical_pattern_disagreement_ha &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   unplaceable_statistical_ha &lt;dbl&gt;, method_overfull &lt;chr&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   spillover_max_ring &lt;int&gt;, coverage_status &lt;chr&gt;, polity_area_code &lt;int&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   spillover_max_ring &lt;int&gt;, coverage_status &lt;chr&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   reporting_polity_code &lt;chr&gt;, reporting_polity_name &lt;chr&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   reporting_polity_has_geometry &lt;lgl&gt;</span></span>
 </code></pre></div>

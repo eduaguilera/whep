@@ -59,7 +59,7 @@ annual global carbon budgets. Earth System Science Data 13, 4175-4189.
 - resolution:
 
   `"grid"` (default, per cell and class) or `"polity"` (aggregated to
-  `area_code` per year and class).
+  `polity_code` per year and class).
 
 - years:
 
@@ -91,11 +91,11 @@ annual global carbon budgets. Earth System Science Data 13, 4175-4189.
   Named list of pre-loaded inputs bypassing the readers: `states` (raw
   per-cell-year-state fractions with `lon`, `lat`, `year`, `land_use`,
   `fraction`) and `country_grid`, the polycell support resolved to one
-  row per cell and `area_code` (`lon`, `lat`, `area_code`,
+  row per cell and `polity_code` (columns `lon`, `lat`, `polity_code`,
   `cell_area_frac` and, for `area_basis = "polycell_land"`,
   `land_area_ha`). Each falls back to its reader when absent. A support
-  carrying more than one row per cell and `area_code`, or an `NA` one,
-  is refused rather than folded (DA-23).
+  carrying more than one row per cell and territory, or an `NA` key, is
+  refused rather than folded (DA-23).
 
 - example:
 
@@ -104,18 +104,19 @@ annual global carbon budgets. Earth System Science Data 13, 4175-4189.
 
 ## Value
 
-A tibble with columns `lon`, `lat`, `area_code`, `year`, `land_use`,
+A tibble with columns `lon`, `lat`, `polity_code`, `year`, `land_use`,
 `fraction`, `area_ha` and `method_land_area` at `"grid"` resolution; at
 `"polity"` resolution `lon` and `lat` are dropped and `area_ha` is
-summed per `(area_code, year, land_use)`. `fraction` stays LUH2's share
-of the whole cell and is repeated on every polycell of that cell, so
-under `"polycell_land"` it is a source datum rather than a factor
+summed per `(polity_code, year, land_use)`. `fraction` stays LUH2's
+share of the whole cell and is repeated on every polycell of that cell,
+so under `"polycell_land"` it is a source datum rather than a factor
 `area_ha` can be recovered from. Both resolutions carry the polity
-columns below, resolved from the `area_code` the support assigns and the
-row's `year`; the cell-to-area assignment itself is a static snapshot,
-which is what LUH2 has, so a pre-modern year is the snapshot cell's area
-read at that year. When the states grid was read from a NetCDF, a
-provenance record naming the vintage is attached; read it back with
+columns below, resolved from the territorial key the support assigns and
+the row's `year`; the cell-to-area assignment itself is a static
+snapshot, which is what LUH2 has, so a pre-modern year is the snapshot
+cell's area read at that year. When the states grid was read from a
+NetCDF, a provenance record naming the vintage is attached; read it back
+with
 [`get_provenance()`](https://eduaguilera.github.io/whep/reference/get_provenance.md).
 
 ## Polity columns

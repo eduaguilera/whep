@@ -363,8 +363,8 @@ adopted for the same reason (whep#579).
 ``` r
 # Minimal example with toy data
 livestock_data <- tibble::tribble(
-  ~year, ~area_code, ~species_group, ~heads,
-  2000L,         1L,       "cattle",   5000
+  ~year, ~polity_code, ~species_group, ~heads,
+  2000L, "ARM-1991-2025", "cattle", 5000
 )
 gridded_pasture <- tibble::tribble(
   ~lon,  ~lat,  ~year, ~pasture_ha, ~rangeland_ha,
@@ -377,19 +377,17 @@ gridded_cropland <- tibble::tribble(
    0.75, 50.25, 2000L,          500
 )
 country_grid <- tibble::tribble(
-  ~lon,  ~lat, ~area_code, ~cell_area_frac,
-   0.25, 50.25,         1L,               1,
-   0.75, 50.25,         1L,               1
+  ~lon,  ~lat, ~polity_code, ~cell_area_frac,
+   0.25, 50.25, "ARM-1991-2025", 1,
+   0.75, 50.25, "ARM-1991-2025", 1
 )
 build_gridded_livestock(
   livestock_data, gridded_pasture, gridded_cropland, country_grid
 )
 #> ℹ Spatializing 1 groups over 1 years
-#> # A tibble: 2 × 11
-#>    year area_code polity_area_code reporting_polity_code reporting_polity_name
-#>   <int>     <int>            <int> <chr>                 <chr>                
-#> 1  2000         1                1 ARM-1991-2025         Armenia              
-#> 2  2000         1                1 ARM-1991-2025         Armenia              
-#> # ℹ 6 more variables: reporting_polity_has_geometry <lgl>, species_group <chr>,
-#> #   lon <dbl>, lat <dbl>, heads <dbl>, method_livestock_proxy <chr>
+#> # A tibble: 2 × 7
+#>    year species_group polity_code     lon   lat heads method_livestock_proxy
+#>   <int> <chr>         <chr>         <dbl> <dbl> <dbl> <chr>                 
+#> 1  2000 cattle        ARM-1991-2025  0.25  50.2 3077. luh2_area             
+#> 2  2000 cattle        ARM-1991-2025  0.75  50.2 1923. luh2_area             
 ```
