@@ -43,39 +43,15 @@ testthat::test_that("polity_regions has exact 1:1 key with polities and clean va
   }
 })
 
-testthat::test_that("polity_regions matches regions_full on all non-ROW polities", {
+testthat::test_that("polity_regions covers ROW-1850-2025 and historical federations", {
   pr <- whep::polity_regions
-  rf <- whep::regions_full |>
-    dplyr::filter(
-      !is.na(.data$reporting_polity_code),
-      .data$reporting_polity_code != "ROW-1850-2025"
-    )
 
-  joined <- dplyr::left_join(
-    rf,
-    pr,
-    by = c("reporting_polity_code" = "polity_code"),
-    suffix = c("_rf", "_pr")
-  )
-  testthat::expect_gt(nrow(joined), 200L)
-  testthat::expect_identical(joined$region_pr, joined$region_rf)
-  testthat::expect_identical(
-    joined$region_krausmann_pr,
-    joined$region_krausmann_rf
-  )
-  testthat::expect_identical(joined$region_hanpp, joined$region_HANPP)
-  testthat::expect_identical(joined$region_un_sub, joined$region_UN_sub)
-  testthat::expect_identical(joined$adb_region, joined$ADB_Region)
-  testthat::expect_identical(joined$eu27, joined$EU27)
-
-  # Canonical ROW-1850-2025 takes code == 999L row.
-  row_rf <- whep::regions_full |> dplyr::filter(.data$code == 999L)
+  # Canonical ROW-1850-2025 carries non-NA regional labels and eu27 = FALSE.
   row_pr <- pr |> dplyr::filter(.data$polity_code == "ROW-1850-2025")
   testthat::expect_identical(nrow(row_pr), 1L)
-  testthat::expect_identical(row_pr$region_un_sub, row_rf$region_UN_sub)
-  testthat::expect_identical(row_pr$region_krausmann, row_rf$region_krausmann)
-  testthat::expect_identical(row_pr$region_hanpp, row_rf$region_HANPP)
-  testthat::expect_identical(row_pr$eu27, row_rf$EU27)
+  testthat::expect_false(is.na(row_pr$region_krausmann))
+  testthat::expect_false(is.na(row_pr$region_hanpp))
+  testthat::expect_identical(row_pr$eu27, FALSE)
 
   # Historical federations carry regional labels directly on polity_code.
   feds <- pr |>

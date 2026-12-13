@@ -478,93 +478,6 @@ polity_coverage_gaps <- function(
     unique()
 }
 
-# Resolve an (ISO3 area label, data year) pair to the polity code active in that
-# year, against the polity's own span in `polity_area_crosswalk`.
-#
-# This is what `data-raw/balance_coefficients.R` stamps `human_n_reference` with.
-# It lives here rather than in the builder because the year predicate IS the
-# package-wide `polity_end_year` convention, and that convention had four
-# independent re-implementations, three of which read the bound inclusively
-# (#550, #577). The builder's copy was the fourth and the only silent one: on a
-# boundary year it answered with the interval that had ENDED on it, so a
-# coefficient was attributed to a polity that no longer existed, with no error
-# and no warning (#565). Here it is one definition with one test.
-#
-# Deliberately NOT `add_polity_code()`: a vendored national series reports each
-# benchmark year under the borders that year actually had, while WHEP's pre-1961
-# FAOSTAT series are back-cast onto the 1961 anchor territory and need that
-# resolver's floor. Deliberately not `resolve_polity_label()` either -- that
-# answers `NA` on ambiguity, and a builder writing packaged data must stop rather
-# than ship a row whose territory it could not decide.
-.iso3_year_to_polity_code <- function(
-  iso3,
-  year,
-  crosswalk = polity_area_crosswalk,
-  open_codes = .open_polity_codes()
-) {
-  spans <- .iso3_polity_spans(crosswalk, open_codes, iso3)
-  found <- purrr::map2(
-    iso3,
-    year,
-    function(one_iso3, one_year) {
-      spans$polity_code[
-        spans$area_iso3c == one_iso3 &
-          spans$from_year <= one_year &
-          spans$to_year > one_year
-      ]
-    }
-  )
-  .abort_polity_year_misses(found, paste(iso3, year))
-  unlist(found, use.names = FALSE)
-}
-
-# The candidate periods of the named ISO3 areas, with the half-open year bounds
-# the containment test above uses.
-.iso3_polity_spans <- function(crosswalk, open_codes, iso3) {
-  crosswalk |>
-    dplyr::filter(.data$area_iso3c %in% iso3, !is.na(.data$polity_code)) |>
-    dplyr::distinct(
-      .data$area_iso3c,
-      .data$polity_code,
-      .data$polity_start_year,
-      .data$polity_end_year
-    ) |>
-    dplyr::mutate(
-      # A missing start bound is unbounded below. The upper bound is EXCLUSIVE at
-      # a succession and INCLUSIVE at an open end, which is exactly what
-      # `.polity_join_end_year()` encodes for the main resolver; no `map_year_end`
-      # is passed because this series is keyed to its real historical borders,
-      # not to a FAOSTAT reporting area's declared years.
-      from_year = dplyr::coalesce(as.numeric(.data$polity_start_year), -Inf),
-      to_year = .polity_join_end_year(
-        .data$polity_end_year,
-        NA_integer_,
-        .data$polity_code %in% open_codes
-      )
-    )
-}
-
-# A build error, not a fallback: a re-dated or split territory has to be looked
-# at rather than resolved by whichever candidate sorted first.
-.abort_polity_year_misses <- function(found, labels) {
-  unresolved <- labels[lengths(found) == 0]
-  if (length(unresolved) > 0) {
-    cli::cli_abort(c(
-      "Cannot resolve an ISO3 area label and year to a polity code.",
-      "x" = "No polity active in polity_area_crosswalk: {.val {unresolved}}."
-    ))
-  }
-  ambiguous <- labels[lengths(found) > 1]
-  if (length(ambiguous) > 0) {
-    cli::cli_abort(c(
-      "An ISO3 area label and year map to more than one polity.",
-      "x" = "Ambiguous: {.val {ambiguous}}.",
-      "i" = "Label the source rows with the polity they cover."
-    ))
-  }
-  invisible(NULL)
-}
-
 # The two resolutions that attribute a row to a polity not live in its year:
 # the nearest-period stand-in, and the back-cast anchor. Named once, because
 # `.polity_validity_gaps()` selects on the classes and a literal there would
@@ -1097,284 +1010,26 @@ polity_coverage_gaps <- function(
   bridge$area_code[match(key_in, key_br)]
 }
 
-#' Find FAOSTAT areas whose polity resolution is ambiguous
-#'
-#' A FAOSTAT area maps to a sequence of polities that is meant to partition time,
-#' so `(area_code, year)` has exactly one answer. Where two live polities cover the
-#' same year the answer depends on row order rather than on the data, and
-#' [add_polity_code()] silently returns whichever the ordering surfaces.
-#'
-#' This detects that. It is separate from the upstream check that no two periods of
-#' one polity *family* overlap: two different families can both map to one FAOSTAT
-#' area, which is the case this finds and that one does not.
-#'
-#' @param crosswalk A crosswalk frame; defaults to [polity_area_crosswalk].
-#' @return A data frame with one row per ambiguous `(area_code, year)`, carrying
-#'   `area_code`, `year`, `n` and `polity_codes` (comma-separated). Zero rows when
-#'   resolution is unique, which is the intended state.
-#' @keywords internal
-#' @noRd
-.area_year_polity_conflicts <- function(crosswalk = NULL) {
-  # THE RESOLVED CROSSWALK, NOT THE SHIPPED TABLE, and since whep#717 those are
-  # different questions. The shipped table carries BOTH answers for a
-  # Rest-of-World member -- the bucket's `ROW-1850-2025` over 1850-2025 and, for
-  # the 31 upstream names, that member's own periods -- and
-  # `.unfold_rest_of_world()` keeps exactly one per area. Read raw, every one of
-  # those pairs looks like an overlap; read as `add_polity_code()` reads it,
-  # which is what a published value rests on, it is a partition again. This
-  # matches `.polity_join_conflicts()`, which has always read the resolved
-  # table.
-  cw <- crosswalk %||% .polity_crosswalk(include_unmapped = TRUE)
-  cw <- tibble::as_tibble(cw)
-  keep <- !is.na(cw$area_code) &
-    !is.na(cw$polity_code) &
-    !is.na(cw$polity_start_year) &
-    !is.na(cw$polity_end_year)
-  cw <- cw[keep, ]
-  # DA-24's other half -- that an interval nothing succeeds also covers
-  # its terminal year -- is deliberately NOT applied here: this detector's
-  # remit is the crosswalk's DECLARED succession boundaries. The reading
-  # the resolver actually joins on is `.polity_join_conflicts()`, which
-  # widens the open end. On polities 751 / `0e52f1ff` (596 crosswalk rows,
-  # 262 widened by that rule) the two readings DISAGREE: declared spans
-  # report 0 ambiguous `(area_code, year)` pairs and the widened spans
-  # report 1 -- area 7 at 1975, `AGO-1975-2025` against `ANG-1905-1975`,
-  # which is #683. An earlier note here claimed the two agreed; that was
-  # measured on a snapshot since superseded.
-  handover <- if (
-    all(rlang::has_name(cw, c("map_year_start", "map_year_end")))
-  ) {
-    .polity_map_handover(cw$area_code, cw$map_year_start, cw$map_year_end)
-  } else {
-    Inf
-  }
-  .area_year_span_conflicts(tibble::tibble(
-    area_code = cw$area_code,
-    polity_code = cw$polity_code,
-    span_start = cw$polity_start_year,
-    span_end = pmin(cw$polity_end_year, handover)
-  ))
-}
-
-# The years the contract is asserted over: FAOSTAT's first reported year to the
-# vintage's horizon.
-#
-# Both ends are derived, not written down. The lower end is
-# `add_polity_code()`'s `backcast_anchor`, which floors every lookup, so nothing
-# resolves under a pre-anchor year at all. The upper end is the largest
-# `polity_end_year` the crosswalk carries, the same open-period sentinel
-# `.current_area_lookup()` reads -- a literal would silently stop covering the
-# newest year the next time the snapshot moves, and it has moved twice in this
-# epic (#530, #551).
-.reporting_era_years <- function(crosswalk) {
-  seq.int(
-    eval(formals(add_polity_code)$backcast_anchor),
-    max(as.integer(crosswalk$polity_end_year), na.rm = TRUE)
-  )
-}
-
-# The same detection over the spans `add_polity_code()` ACTUALLY JOINS ON, which
-# are not the spans the crosswalk declares.
-#
-# `.area_year_polity_conflicts()` reads `polity_start_year`/`polity_end_year` as
-# written. The resolver reads the end through `.polity_join_end_year()`, which
-# widens an OPEN period by one year (exclusive at a succession, inclusive at an
-# open end, #577) and to the inclusive `map_year_end` where the upstream map
-# declares a reported year past the territorial span. 263 of the shipped
-# crosswalk's area-polity rows are widened that way today -- 264 before #683
-# closed `ANG-1905-1975`, whose successor upstream records only in the inverse
-# direction.
-#
-# AND IT READS THE START THROUGH `.polity_join_start_year()`, which NARROWS a
-# bucket-aggregate row to the first year the bucket really is a multi-member
-# sum. Reading the declared start here instead reports a phantom conflict at
-# exactly one pair -- area 206 at 2011, `SUD-1956-2011` widened to its last
-# reported year against `F206-2011-2025` starting at its polity's own 2011 --
-# for a year the resolver has only ever one candidate for (#860). A detector
-# that does not apply the same bounds as the thing it audits is measuring a
-# different function.
-#
-# So the declared-period check can be clean while the resolution is still
-# ambiguous: give an area an open period ending 2025 and a successor starting
-# 2025 and the declared spans [.,2025) and [2025,.) do not touch, while the
-# joined spans [.,2026) and [2025,.) both cover 2025. `add_polity_code()` would
-# then pick by row order -- `unique(matches, by = rowid)` after a
-# `polity_start_year DESC` sort keeps exactly one candidate, so the ambiguity
-# never shows up as a duplicated output row and cannot be seen downstream.
-# This is what makes the contract a property of the resolution rather than of
-# the table.
-.polity_join_conflicts <- function(crosswalk = NULL, years = NULL) {
-  cw <- if (is.null(crosswalk)) {
-    .polity_crosswalk(include_unmapped = TRUE)
-  } else {
-    crosswalk
-  }
-  cw <- tibble::as_tibble(cw)
-  years <- years %||% .reporting_era_years(cw)
-  if (!rlang::has_name(cw, "map_year_end")) {
-    cw$map_year_end <- NA_integer_
-  }
-  if (!rlang::has_name(cw, "map_year_start")) {
-    cw$map_year_start <- NA_integer_
-  }
-  if (!rlang::has_name(cw, "applies_from_year")) {
-    cw$applies_from_year <- NA_integer_
-  }
-  cw <- cw[!is.na(cw$area_code) & !is.na(cw$polity_code), ]
-  span_end <- pmin(
-    .polity_join_end_year(
-      cw$polity_end_year,
-      cw$map_year_end,
-      cw$polity_code %in% .open_polity_codes()
-    ),
-    .polity_map_handover(cw$area_code, cw$map_year_start, cw$map_year_end)
-  )
-  span_start <- .polity_join_start_year(
-    cw$polity_start_year,
-    cw$applies_from_year
-  )
-  # Clamp to the window rather than filtering, so a period that merely starts
-  # before it still competes for the years inside it.
-  .area_year_span_conflicts(tibble::tibble(
-    area_code = cw$area_code,
-    polity_code = cw$polity_code,
-    span_start = pmax(span_start, min(years)),
-    span_end = pmin(span_end, max(years) + 1)
-  ))
-}
-
-# Which `(polity_area_code, year)` pairs do NOT recover a single polity.
-#
-# The bucket is a key rows are aggregated on, not an identity: several
-# `area_code` values can share one, and then the bucket answers with as many
-# polities as its members resolve to. Measured over the reporting era this is
-# bucket 206 alone (Sudan (former) 206, Sudan 276 and South Sudan 277 share
-# it), which is #414. The bucket's OWN answer is truthful since #860 --
-# `F206-2011-2025` from 2012, an aggregate meaning both -- but the members still
-# resolve to their own polities, so the bucket key still does not RECOVER one.
-#
-# Driven through `add_polity_code()` rather than through the spans, because
-# what a consumer keying on the bucket gets is the resolution, including the
-# nearest-period stand-ins: 206 is ambiguous in every reported year, not only
-# in the years its three periods overlap.
-.bucket_year_polity_conflicts <- function(years = NULL) {
-  cw <- .polity_crosswalk(include_unmapped = TRUE)
-  years <- years %||% .reporting_era_years(cw)
-  areas <- sort(unique(stats::na.omit(cw$area_code)))
-  grid <- tibble::tibble(
-    area_code = rep(as.integer(areas), each = length(years)),
-    year = rep(as.integer(years), times = length(areas))
-  )
-  resolved <- tibble::as_tibble(add_polity_code(grid))
-  resolved <- resolved[
-    !is.na(resolved$polity_code) & !is.na(resolved$polity_area_code),
-  ]
-  out <- .summarise_conflicts(tibble::tibble(
-    area_code = resolved$polity_area_code,
-    year = resolved$year,
-    polity_code = resolved$polity_code
-  ))
-  names(out)[names(out) == "area_code"] <- "polity_area_code"
-  out
-}
-
-# One row per (area, year) a period covers, then the conflict summary.
-# `span_end` is EXCLUSIVE at a succession, so [1920, 1947) covers 1920:1946 --
-# getting that wrong would report a spurious conflict at every boundary. DA-24's
-# other half, that an interval nothing succeeds also covers its terminal year,
-# is deliberately NOT applied here: this is an overlap detector, and its remit
-# is the shipped crosswalk's succession boundaries. Measured on that crosswalk,
-# adding the open end would change nothing -- 190 intervals are open and 0 areas
-# resolve to more than one polity on the open end -- so the two readings agree
-# today.
-.area_year_span_conflicts <- function(spans) {
-  spans <- unique(spans[!is.na(spans$span_start) & !is.na(spans$span_end), ])
-  if (nrow(spans) == 0L) {
-    return(.empty_conflict_frame())
-  }
-  long <- Map(
-    function(a, p, s, e) {
-      if (e <= s) {
-        return(NULL)
-      }
-      tibble::tibble(
-        area_code = a,
-        year = seq.int(s, e - 1L),
-        polity_code = p
-      )
-    },
-    spans$area_code,
-    spans$polity_code,
-    as.integer(spans$span_start),
-    as.integer(spans$span_end)
-  )
-  long <- long[!vapply(long, is.null, logical(1))]
-  if (length(long) == 0L) {
-    return(.empty_conflict_frame())
-  }
-  .summarise_conflicts(dplyr::bind_rows(long))
-}
-
-# `long` carries one row per (area_code, year, polity_code) candidate.
-#
-# Deduplicated first: an ambiguity is TWO POLITIES answering for one key, not
-# two rows. Several areas sharing a bucket and agreeing on the polity is what
-# the Rest-of-World fold does to every one of its members, and counting rows
-# would report that agreement as a conflict.
-.summarise_conflicts <- function(long) {
-  long <- unique(long)
-  key <- paste(long$area_code, long$year, sep = ":")
-  counts <- table(key)
-  dup <- names(counts)[counts > 1L]
-  if (length(dup) == 0L) {
-    return(.empty_conflict_frame())
-  }
-
-  hit <- long[key %in% dup, ]
-  hit <- hit[order(hit$area_code, hit$year, hit$polity_code), ]
-  agg <- stats::aggregate(
-    polity_code ~ area_code + year,
-    data = hit,
-    FUN = function(x) paste(sort(unique(x)), collapse = ", ")
-  )
-  names(agg)[names(agg) == "polity_code"] <- "polity_codes"
-  agg$n <- lengths(strsplit(agg$polity_codes, ", ", fixed = TRUE))
-  agg <- agg[order(-agg$n, agg$area_code, agg$year), ]
-  tibble::as_tibble(agg[, c("area_code", "year", "n", "polity_codes")])
-}
-
-.empty_conflict_frame <- function() {
-  tibble::tibble(
-    area_code = integer(0),
-    year = integer(0),
-    n = integer(0),
-    polity_codes = character(0)
-  )
-}
-
 # Canonical region-attribute lookup (whep#1674) -------------------------------
 
-# Canonical snake_case regional attributes shipped in `whep::polity_regions`,
-# mapped to their legacy column names in custom `regions_full`-shaped test
-# fixtures.
-.region_attribute_map <- function() {
+.region_attribute_cols <- function() {
   c(
-    iso3c = "iso3c",
-    continent = "continent",
-    region = "region",
-    region_krausmann = "region_krausmann",
-    region_hanpp = "region_HANPP",
-    region_un_sub = "region_UN_sub",
-    adb_region = "ADB_Region",
-    eu27 = "EU27",
-    food_loss_region = "food_loss_region",
-    gleam_region = "gleam_region",
-    emep_core = "emep_core"
+    "iso3c",
+    "continent",
+    "region",
+    "region_krausmann",
+    "region_hanpp",
+    "region_un_sub",
+    "adb_region",
+    "eu27",
+    "food_loss_region",
+    "gleam_region",
+    "emep_core"
   )
 }
 
 .validate_region_cols <- function(cols) {
-  valid <- names(.region_attribute_map())
+  valid <- .region_attribute_cols()
   if (is.null(cols)) {
     return(valid)
   }
@@ -1384,171 +1039,30 @@ polity_coverage_gaps <- function(
   unique(rlang::arg_match(cols, valid, multiple = TRUE))
 }
 
-.clean_region_label <- function(x) {
-  out <- as.character(x)
-  sentinel <- !is.na(out) &
-    stringr::str_trim(out) %in% c("", "#N/A", "N/A", "NA")
-  out[sentinel] <- NA_character_
-  out
-}
-
-.coerce_region_col <- function(col, raw_val) {
-  if (col %in% c("eu27", "emep_core")) {
-    as.logical(raw_val)
-  } else {
-    .clean_region_label(raw_val)
-  }
-}
-
-# Abort loudly if two rows for the same territory key disagree on any non-NA
-# attribute value, rather than silently dropping one via `distinct()`.
-.assert_unique_region_rows <- function(tbl, key_col, attr_cols) {
-  keys <- tbl[[key_col]]
-  dup_keys <- unique(keys[duplicated(keys)])
-  if (length(dup_keys) == 0L) {
-    return(invisible(tbl))
-  }
-  sub_tbl <- tbl[keys %in% dup_keys, , drop = FALSE]
-  sub_keys <- sub_tbl[[key_col]]
-  purrr::walk(attr_cols, function(col) {
-    vals <- sub_tbl[[col]]
-    keep <- !is.na(vals)
-    if (!any(keep)) {
-      return(invisible(NULL))
-    }
-    pairs <- unique(tibble::tibble(k = sub_keys[keep], v = vals[keep]))
-    clashing <- unique(pairs$k[duplicated(pairs$k)])
-    if (length(clashing) > 0L) {
-      cli::cli_abort(c(
-        "Region attribute {.field {col}} has conflicting values for the same
-         {.field {key_col}}.",
-        x = "Conflicting key{?s}: {.val {clashing}}."
-      ))
-    }
-  })
-  invisible(tbl)
-}
-
-# Collapse validated duplicate keys to one row per key, carrying the single
-# non-NA value whenever one sibling row has NA and another carries a label.
-.dedup_region_rows <- function(tbl, key_col, attr_cols) {
-  .assert_unique_region_rows(tbl, key_col, attr_cols)
-  keys <- tbl[[key_col]]
-  if (!anyDuplicated(keys)) {
-    return(tbl)
-  }
-  unique_keys <- unique(keys)
-  cols_list <- purrr::map(
-    rlang::set_names(attr_cols),
-    function(col) {
-      vals <- tbl[[col]]
-      non_na <- !is.na(vals)
-      idx <- match(unique_keys, keys[non_na])
-      vals[non_na][idx]
-    }
-  )
-  tibble::as_tibble(c(
-    rlang::set_names(list(unique_keys), key_col),
-    cols_list
-  ))
-}
-
-# Canonical latest polity per FAOSTAT `area_code`, mirroring the rule in
-# `data-raw/table_mappings.R` (preferring open 2025 polities, then latest
-# `polity_end_year` / `polity_start_year`).
-.latest_polity_by_area <- function(crosswalk = whep::polity_area_crosswalk) {
-  cw <- tibble::as_tibble(crosswalk)
-  keep <- !is.na(cw$area_code) & !is.na(cw$polity_code)
-  cw <- cw[keep, , drop = FALSE]
-
-  end_yr <- as.integer(cw$polity_end_year)
-  start_yr <- as.integer(cw$polity_start_year)
-  is_current <- !is.na(end_yr) & end_yr >= 2025L
-  ord <- order(
-    as.integer(cw$area_code),
-    !is_current,
-    -ifelse(is.na(end_yr), -Inf, end_yr),
-    -ifelse(is.na(start_yr), -Inf, start_yr)
-  )
-  cw <- cw[ord, , drop = FALSE]
-  first <- !duplicated(as.integer(cw$area_code))
-  cw <- cw[first, , drop = FALSE]
-
-  tibble::tibble(
-    area_code = as.integer(cw$area_code),
-    polity_code = as.character(cw$polity_code),
-    area_iso3c = as.character(cw$area_iso3c)
-  )
-}
-
-# Extract and validate regional attributes from a caller-supplied custom table
-# (supporting both `polity_regions`-style snake_case and legacy
-# `regions_full`-style column names).
-.extract_custom_region_attrs <- function(src, cols, key_col, out_key) {
-  col_map <- .region_attribute_map()
-  resolved_names <- vapply(
-    cols,
-    function(col) {
-      if (col %in% names(src)) col else col_map[[col]]
-    },
-    character(1)
-  )
-  missing <- setdiff(c(key_col, unname(resolved_names)), names(src))
-  if (length(missing) > 0L) {
-    cli::cli_abort(c(
-      "Region attribute source is missing required
-       column{cli::qty(length(missing))}{?s}.",
-      x = "Missing: {.field {missing}}."
-    ))
-  }
-
-  attr_list <- purrr::map(
-    rlang::set_names(cols),
-    function(col) .coerce_region_col(col, src[[resolved_names[[col]]]])
-  )
-  key_vals <- if (identical(out_key, "area_code")) {
-    as.integer(src[[key_col]])
-  } else {
-    as.character(src[[key_col]])
-  }
-  out <- tibble::as_tibble(c(
-    rlang::set_names(list(key_vals), out_key),
-    attr_list
-  ))
-  out <- out[!is.na(out[[out_key]]), , drop = FALSE]
-  .dedup_region_rows(out, out_key, cols)
-}
-
-# Validated, deduplicated region-attribute lookup keyed on integer `area_code`,
-# backed by `whep::polity_regions` via `whep::polity_area_crosswalk`.
+# Region-attribute lookup keyed on integer `area_code`, backed directly by
+# `whep::polity_regions` via `.current_area_lookup()`.
 #
 # FAOSTAT area 351 (China aggregate: Mainland + Hong Kong + Macao + Taiwan) has
 # no single polygon in `polities` (`mapping_status == "unmapped"` in the
 # crosswalk), so it inherits its regional groupings from China
 # (`CHN-1950-2025`) while keeping `iso3c = NA` and `region_un_sub = NA` as a
 # multi-territory aggregate.
-.area_region_attributes <- function(cols = NULL, regions = NULL) {
+.area_region_attributes <- function(cols = NULL) {
   cols <- .validate_region_cols(cols)
-  if (!is.null(regions)) {
-    return(.extract_custom_region_attrs(
-      regions,
-      cols = cols,
-      key_col = "code",
-      out_key = "area_code"
-    ))
-  }
-
   pr <- whep::polity_regions
-  latest <- .latest_polity_by_area()
+  latest <- .current_area_lookup(include_unmapped = FALSE)
   idx <- match(latest$polity_code, pr$polity_code)
   chn_idx <- match("CHN-1950-2025", pr$polity_code)
 
-  area_codes <- c(latest$area_code, 351L)
+  area_codes <- c(as.integer(latest$area_code), 351L)
   attr_list <- purrr::map(
     rlang::set_names(cols),
     function(col) {
       if (identical(col, "iso3c")) {
-        c(dplyr::coalesce(latest$area_iso3c, pr$iso3c[idx]), NA_character_)
+        c(
+          dplyr::coalesce(as.character(latest$area_iso3c), pr$iso3c[idx]),
+          NA_character_
+        )
       } else if (identical(col, "region_un_sub")) {
         c(pr[[col]][idx], NA_character_)
       } else {
@@ -1559,87 +1073,15 @@ polity_coverage_gaps <- function(
   tibble::as_tibble(c(list(area_code = area_codes), attr_list))
 }
 
-# Validated, deduplicated region-attribute lookup keyed on `polity_code` (or
-# `reporting_polity_code`). Reads directly from `whep::polity_regions` by
-# default, and preserves custom `regions` / `crosswalk` override paths for
-# tests.
+# Region-attribute lookup keyed on `polity_code` (or `reporting_polity_code`),
+# backed directly by `whep::polity_regions`.
 .polity_region_attributes <- function(
   cols = NULL,
-  key = c("reporting_polity_code", "polity_code"),
-  regions = NULL,
-  crosswalk = NULL
+  key = c("reporting_polity_code", "polity_code")
 ) {
   key <- rlang::arg_match(key)
   cols <- .validate_region_cols(cols)
-
-  if (is.null(regions) && is.null(crosswalk)) {
-    pr <- whep::polity_regions
-    out <- pr[, c("polity_code", cols), drop = FALSE]
-    names(out)[[1L]] <- key
-    return(out)
-  }
-
-  if (
-    !is.null(regions) &&
-      is.null(crosswalk) &&
-      "polity_code" %in% names(regions)
-  ) {
-    out <- .extract_custom_region_attrs(
-      regions,
-      cols = cols,
-      key_col = "polity_code",
-      out_key = "polity_code"
-    )
-    names(out)[[1L]] <- key
-    return(out)
-  }
-
-  cw <- crosswalk %||% whep::polity_area_crosswalk
-  missing <- setdiff(c("polity_code", "area_code"), names(cw))
-  if (length(missing) > 0L) {
-    cli::cli_abort(c(
-      "Crosswalk source is missing required
-       column{cli::qty(length(missing))}{?s}.",
-      x = "Missing: {.field {missing}}."
-    ))
-  }
-
-  cw_area <- as.integer(cw$area_code)
-  keep <- !is.na(cw$polity_code) &
-    !is.na(cw_area) &
-    !(cw$polity_code == "ROW-1850-2025" & cw_area != 999L)
-  pairs <- tibble::tibble(
-    polity_code = as.character(cw$polity_code[keep]),
-    area_code = cw_area[keep]
-  )
-  pairs <- pairs[!duplicated(pairs), , drop = FALSE]
-
-  if (is.null(regions)) {
-    pr <- whep::polity_regions
-    unique_pol <- unique(pairs$polity_code)
-    idx <- match(unique_pol, pr$polity_code)
-    attr_list <- purrr::map(
-      rlang::set_names(cols),
-      function(col) pr[[col]][idx]
-    )
-    out <- tibble::as_tibble(c(
-      rlang::set_names(list(unique_pol), key),
-      attr_list
-    ))
-    return(out)
-  }
-
-  attrs <- .area_region_attributes(cols = cols, regions = regions)
-  idx <- match(pairs$area_code, attrs$area_code)
-  attr_list <- purrr::map(
-    rlang::set_names(cols),
-    function(col) attrs[[col]][idx]
-  )
-  out <- tibble::as_tibble(c(
-    list(polity_code = pairs$polity_code),
-    attr_list
-  ))
-  out <- .dedup_region_rows(out, "polity_code", cols)
+  out <- whep::polity_regions[, c("polity_code", cols), drop = FALSE]
   names(out)[[1L]] <- key
   out
 }

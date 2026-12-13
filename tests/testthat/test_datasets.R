@@ -178,22 +178,15 @@ test_that("CBS and FABIO area codes map to polity database rows", {
 # 999 otherwise -- which is what makes its seven exceptions readable, and what
 # makes four of them a contradiction rather than a convention.
 
-test_that("regions_full sets fabio_code from cbs, with seven exceptions", {
-  regions <- whep::regions_full |>
-    dplyr::filter(!is.na(.data$code))
+test_that("polity_area_crosswalk sets fabio_code from cbs, with seven exceptions", {
+  regions <- whep::polity_area_crosswalk |>
+    dplyr::filter(!is.na(.data$area_code), !(.data$area_code %in% 901L:906L)) |>
+    dplyr::distinct(
+      code = as.integer(.data$area_code),
+      .data$cbs,
+      fabio_code = as.integer(.data$fabio_code)
+    )
 
-  # 62 into 238 and 276/277 into 206 are successor-state folds: territorial
-  # identities, not a FABIO convention.
-  #
-  # 153, 154, 209 and 212 are the #556 contradiction. They are flagged as
-  # reporting a balance sheet of their own AND folded into Rest of World, and
-  # FABIO does NOT fold them: `io_codes.csv` of the FABIO v1.1 release (Zenodo
-  # record 2577067) gives each of the four its own 125-commodity block among 192
-  # areas, and the FABIO source repository (fineprint-global/fabio) marks all
-  # four `current == TRUE` in `inst/regions_full.csv`, which is exactly the flag
-  # its `replace_RoW()` keeps out of bucket 999. Lifting the fold moves
-  # published values, so the four are pinned here rather than corrected; when
-  # the decision is made they leave this table.
   exceptions <- tibble::tribble(
     ~code, ~fabio_code,
     62L,   238L,
@@ -220,9 +213,6 @@ test_that("regions_full sets fabio_code from cbs, with seven exceptions", {
 
   expect_equal(mismatched, exceptions)
 
-  # The converse, which is what makes `cbs` an exact discriminator: no
-  # non-reporter keeps its own code, so `cbs` alone separates the 57 folds
-  # FABIO also makes from the 4 it does not.
   kept <- regions |>
     dplyr::filter(
       !.data$cbs %in% TRUE,
@@ -256,7 +246,7 @@ test_that("regions_full sets fabio_code from cbs, with seven exceptions", {
 # silence.
 test_that("published area tables carry no mojibake in any label", {
   tables <- c(
-    "regions_full",
+    "polity_regions",
     "polity_area_crosswalk",
     "polities"
   )
@@ -284,7 +274,7 @@ test_that("published area tables carry no mojibake in any label", {
     }
   }
   # Non-vacuous: zero character columns would make the loop prove nothing.
-  expect_gt(checked, 40L)
+  expect_gt(checked, 20L)
   expect_equal(
     length(offenders),
     0L,
@@ -293,12 +283,13 @@ test_that("published area tables carry no mojibake in any label", {
 
   # And the repaired names read correctly, so a repair that silently stopped
   # working fails here instead of reverting to a corrupt string nobody reads.
-  regions <- whep::regions_full
-  expect_true("Cura\u00e7ao" %in% regions$name)
-  expect_true("C\u00f4te d'Ivoire" %in% regions$iea)
   crosswalk <- whep::polity_area_crosswalk
   expect_true(
     "Cura\u00e7ao" %in% crosswalk$area_name[which(crosswalk$area_code == 279L)]
+  )
+  expect_true(
+    "C\u00f4te d'Ivoire" %in%
+      crosswalk$area_name[which(crosswalk$area_code == 107L)]
   )
 })
 
@@ -2134,7 +2125,7 @@ assert_unique_key <- function(obj, name, key) {
 test_that("mapping tables have unique keys and no duplicate rows", {
   assert_unique_key(whep::items_prod_full, "items_prod_full", "item_prod_code")
   assert_unique_key(whep::items_full, "items_full", "item_cbs_code")
-  assert_unique_key(whep::regions_full, "regions_full", "code")
+  assert_unique_key(whep::polity_regions, "polity_regions", "polity_code")
   assert_unique_key(whep::cbs_trade_codes, "cbs_trade_codes", "item_code_trade")
   assert_unique_key(whep::animals_codes, "animals_codes", "item_cbs_code")
 })

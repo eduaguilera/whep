@@ -594,7 +594,7 @@ calculate_npp_carbon_nitrogen <- function(x) {
 
 # A region label the adoption table does not carry joins no row, and the fill
 # above reads it as full adoption: the correction is silently off for that
-# whole region. The HANPP labels come from `regions_full`, so a label outside
+# whole region. The HANPP labels come from `polity_regions`, so a label outside
 # the table's eight is a moved vocabulary, not an absent quantity.
 .check_variety_regions <- function(adoption, x) {
   regions <- unique(x$region_hanpp[!is.na(x$region_hanpp)])
@@ -606,7 +606,7 @@ calculate_npp_carbon_nitrogen <- function(x) {
     "region_hanpp",
     regions,
     details = c(
-      i = "{.field region_hanpp} must use the {.code regions_full} labels."
+      i = "{.field region_hanpp} must use the {.code polity_regions} labels."
     )
   )
 }

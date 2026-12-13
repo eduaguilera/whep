@@ -317,7 +317,7 @@ build_regime_yield_ratio <- function(
 #'   [build_regime_yield_ratio()] returns it). Other columns are kept.
 #' @param bound Which pool of national yields sets `Y_max` and `Y_min`:
 #'   `"global"` (default, all countries) or `"region"` (the countries of the
-#'   cell's WHEP region, the `region` column of [regions_full]; where the
+#'   cell's WHEP region, the `region` column of [polity_regions]; where the
 #'   region has no yields for the item, the world's pool, stamped `_global`).
 #' @param production Optional [get_primary_production()] output (`year`,
 #'   `area_code`, `item_prod_code`, `unit`, `value`) used instead of building

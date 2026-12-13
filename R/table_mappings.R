@@ -98,7 +98,7 @@
 #'   the pair shipped as `reporting_polity_code`/`reporting_polity_name`, the
 #'   package's own names for a real periodized polity (see
 #'   [whep_polity_columns]), which is exactly the trap #687 removed from
-#'   [regions_full].
+#'   `regions_full`.
 #' - `polity_area_code`: Numeric area code, permanently equal to `area_code`
 #'   for every reporting area (Policies 2 & 4, whep#680). `fabio_code` is
 #'   retained strictly for Boundary-2 FABIO export projection.

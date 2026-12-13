@@ -19,7 +19,7 @@ empty. Read \code{polity_code} for the polity this row resolves to. Until #711
 the pair shipped as \code{reporting_polity_code}/\code{reporting_polity_name}, the
 package's own names for a real periodized polity (see
 \link{whep_polity_columns}), which is exactly the trap #687 removed from
-\link{regions_full}.
+\code{regions_full}.
 \item \code{polity_area_code}: Numeric area code, permanently equal to \code{area_code}
 for every reporting area (Policies 2 & 4, whep#680). \code{fabio_code} is
 retained strictly for Boundary-2 FABIO export projection.

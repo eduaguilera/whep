@@ -733,7 +733,9 @@ testthat::test_that("the human-N area_code check is the identity on the numeric 
   # check that folded or truncated a NUMERIC code would move published
   # nitrogen silently, so pin it on the whole vocabulary rather than on a
   # handful of countries.
-  codes <- sort(unique(stats::na.omit(as.integer(whep::regions_full$code))))
+  codes <- sort(unique(stats::na.omit(as.integer(
+    whep::polity_area_crosswalk$area_code
+  ))))
   testthat::expect_gt(length(codes), 200)
   resolved <- whep:::.human_resolve_area_code(
     tibble::tibble(area_code = codes),

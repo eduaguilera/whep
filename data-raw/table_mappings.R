@@ -45,8 +45,8 @@ live_polity_attrs <- polity_attrs
 
 excel_na <- c("", "NA", "#N/A", "#DIV/0!", "#REF!")
 
-# repair_table_labels(): shared with harmonization_tables.R, which reads the same
-# vendored regions_full.csv to build regions_full and polities_cats.
+# repair_table_labels(): cleans vendored regions_full.csv labels before
+# building the crosswalk and polity_regions.
 source("data-raw/_labels.R")
 # The source-label -> polity map published by whep-polities
 # (data/final/label_alias_map.csv, gated there by write_label_alias_map.py
@@ -472,29 +472,19 @@ regions_full_raw <- here::here(
   readr::read_csv(show_col_types = FALSE, na = excel_na) |>
   repair_table_labels()
 
-regions_compact <- here::here("inst", "extdata", "regions.csv") |>
-  readr::read_csv(show_col_types = FALSE, na = excel_na)
+regional_residual_areas <- tibble::tribble(
+  ~legacy_polity_prefix, ~polity_name,          ~code, ~iso3c, ~FAOSTAT_name,         ~name,                 ~cbs,  ~fabio_code, ~region,
+  "RAFR",                "Africa Other",        901L,  "RAFR", "Africa Other",        "Africa Other",        FALSE, 901L,        NA_character_,
+  "RASI",                "Asia Other",          902L,  "RASI", "Asia Other",          "Asia Other",          FALSE, 902L,        NA_character_,
+  "REUR",                "Europe Other",        903L,  "REUR", "Europe Other",        "Europe Other",        FALSE, 903L,        NA_character_,
+  "RLAM",                "Latin America Other", 904L,  "RLAM", "Latin America Other", "Latin America Other", FALSE, 904L,        NA_character_,
+  "RNAM",                "North America Other", 905L,  "RNAM", "North America Other", "North America Other", FALSE, 905L,        NA_character_,
+  "ROCE",                "Oceania Other",       906L,  "ROCE", "Oceania Other",       "Oceania Other",       FALSE, 906L,        "Oceania"
+)
 
 regions_for_crosswalk <- dplyr::bind_rows(
   regions_full_raw,
-  regions_compact |>
-    dplyr::anti_join(
-      regions_full_raw |>
-        dplyr::filter(!is.na(.data$code)) |>
-        dplyr::transmute(area_code = as.integer(.data$code)),
-      by = "area_code"
-    ) |>
-    dplyr::transmute(
-      legacy_polity_prefix = .data$iso3c,
-      polity_name = .data$area_name,
-      code = as.integer(.data$area_code),
-      iso3c = .data$iso3c,
-      FAOSTAT_name = .data$area_name,
-      name = .data$area_name,
-      cbs = FALSE,
-      fabio_code = as.integer(.data$area_code),
-      region = .data$region
-    )
+  regional_residual_areas
 )
 
 # UPSTREAM PUBLISHES THE AREA-TO-POLITY MAP. WE USED TO RE-DERIVE IT.

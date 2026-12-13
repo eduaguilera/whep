@@ -226,15 +226,9 @@ testthat::test_that("legacy area reference tables are backed by polities", {
     known_status_defects
   )
 
-  for (data in list(whep::regions_full)) {
-    data <- data[!data$code %in% aggregate_codes, ]
-    expect_polity_match(data, "code", "reporting_polity_code", FALSE)
-    # `[[` rather than `$`: a partial-matching `$` on a renamed column returns
-    # NULL, and `any(is.na(NULL))` is FALSE, so this assertion would pass
-    # vacuously instead of failing (which is what it did through whep#687's
-    # rename until it was noticed).
-    testthat::expect_false(any(is.na(data[["legacy_polity_prefix"]])))
-    coded_rows <- !is.na(data$code)
-    testthat::expect_true(all(data$reporting_polity_has_geometry[coded_rows]))
-  }
+  # Every current area lookup row has a live polity with a polygon.
+  current <- whep:::.current_area_lookup(include_unmapped = FALSE)
+  current <- current[!current$area_code %in% aggregate_codes, ]
+  expect_polity_match(current, "area_code", "polity_code", FALSE)
+  testthat::expect_true(all(current$has_geometry))
 })

@@ -14,7 +14,7 @@ rows), \code{rainfed_ha}, \code{irrigated_ha} and \code{ratio_unbounded} (as
 
 \item{bound}{Which pool of national yields sets \code{Y_max} and \code{Y_min}:
 \code{"global"} (default, all countries) or \code{"region"} (the countries of the
-cell's WHEP region, the \code{region} column of \link{regions_full}; where the
+cell's WHEP region, the \code{region} column of \link{polity_regions}; where the
 region has no yields for the item, the world's pool, stamped \verb{_global}).}
 
 \item{production}{Optional \code{\link[=get_primary_production]{get_primary_production()}} output (\code{year},

@@ -84,21 +84,15 @@ why a bare \code{code} is not one of them: \code{biomass_coefs$Code} is a crop.
 }
 
 \section{The trap this register exists to make visible}{
-\link{regions_full} carries a column of ISO3-like stems
-(\code{"AFG"}, \code{"ROW"}, \code{"RAFR"}) kept for older callers, of which \strong{not one value
-is a \link{polities} code}. Until whep#687 that column was literally named
-\code{polity_code}, so a join from \code{regions_full} to \link{polities} or
-\link{polity_area_crosswalk} on the one column whose name promised identity came
-back empty and nothing warned. It is now \code{legacy_polity_prefix}, which claims
-nothing. Its real carrier is \code{reporting_polity_code}, a \link{polities} code on
-all 259 of \code{regions_full}'s non-\code{NA} rows.
-
-\link{polity_area_crosswalk} vendors the same stems, and shipped them under
-\code{reporting_polity_code} — the name that means the opposite — until whep#711
-renamed them \code{legacy_polity_prefix}/\code{legacy_polity_name} to match. The
-register does not reach that table, because it enumerates year-\emph{less}
-objects and the crosswalk carries a year; the guard for it lives in
-\code{tests/testthat/test_territorial_identity.R} alongside #687's.
+\link{polity_area_crosswalk} vendors a column of ISO3-like stems
+(\code{"AFG"}, \code{"ROW"}, \code{"RAFR"}) kept from \code{regions_full.csv} for older callers,
+of which \strong{not one value is a \link{polities} code}. Until whep#711 those stems
+shipped under \code{reporting_polity_code} -- the name that means the opposite --
+before being renamed \code{legacy_polity_prefix}/\code{legacy_polity_name} (the same
+trap whep#687 removed from the now-retired \code{regions_full} table). The
+register does not reach \code{polity_area_crosswalk}, because it enumerates
+year-\emph{less} objects and the crosswalk carries a year; the guard for it lives
+in \code{tests/testthat/test_territorial_identity.R}.
 }
 
 \examples{

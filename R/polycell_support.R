@@ -547,9 +547,8 @@ expand_polycell_years <- function(support, years) {
 }
 
 .polity_area_code_lookup <- function() {
-  live <- .regions_csv_area_codes()
   whep::polity_area_crosswalk |>
-    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::filter(!is.na(.data$area_code), !is.na(.data$polity_code)) |>
     dplyr::distinct(
       .data$polity_code,
       .data$area_code,
@@ -558,7 +557,7 @@ expand_polycell_years <- function(support, years) {
     dplyr::mutate(n_areas = dplyr::n(), .by = "polity_code") |>
     dplyr::mutate(
       area_code = dplyr::if_else(
-        .data$n_areas == 1L & as.integer(.data$area_code) %in% live,
+        .data$n_areas == 1L,
         as.integer(.data$area_code),
         as.integer(.data$polity_area_code)
       )

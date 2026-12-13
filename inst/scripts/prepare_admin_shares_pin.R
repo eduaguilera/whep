@@ -372,14 +372,17 @@ ADMIN_SHARES_LEVEL <- 1L
 # ---- Containers -------------------------------------------------------
 
 # ISO3 to the FAOSTAT-style area code of the container. An ISO3 resolving
-# to more than one code aborts rather than picking one: `regions_full`
+# to more than one code aborts rather than picking one: `polity_area_crosswalk`
 # carries two codes for ETH and SDN (the former and the current polity),
 # and silently choosing either would misattribute a whole country.
 .shares_area_codes <- function(iso3) {
   wanted <- unique(iso3[!is.na(iso3)])
-  lookup <- whep::regions_full |>
-    dplyr::filter(.data$iso3c %in% wanted) |>
-    dplyr::distinct(.data$iso3c, .data$code)
+  lookup <- whep::polity_area_crosswalk |>
+    dplyr::filter(.data$area_iso3c %in% wanted, !is.na(.data$area_code)) |>
+    dplyr::distinct(
+      iso3c = .data$area_iso3c,
+      code = as.integer(.data$area_code)
+    )
   ambiguous <- lookup |>
     dplyr::count(.data$iso3c) |>
     dplyr::filter(.data$n > 1L)

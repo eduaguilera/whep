@@ -1003,17 +1003,13 @@ testthat::test_that(".wb_attach_polity drops unsimulated cells and warns (#381)"
   testthat::expect_true(all(is.finite(out$drainage_mm)))
 })
 
-testthat::test_that("regions.csv carries the iso3c->area_code crosswalk (#381 guard)", {
+testthat::test_that("polity_area_crosswalk carries the iso3c->area_code crosswalk (#381 guard)", {
   # inst/scripts/prepare_spatialize_all.R maps iso3c -> area_code via
-  # inst/extdata/regions.csv for both the country grid and the cell x polity
-  # crosswalk. Guard the columns it needs so a future schema drift (like the
-  # polities restructure that removed area_code, which silently broke both
-  # rasterisation sections) fails loudly here instead.
-  path <- system.file("extdata", "regions.csv", package = "whep")
-  testthat::expect_true(nzchar(path))
-  regions <- utils::read.csv(path, stringsAsFactors = FALSE)
-  testthat::expect_true(all(c("iso3c", "area_code") %in% names(regions)))
-  testthat::expect_true(any(!is.na(regions$area_code)))
+  # whep::polity_area_crosswalk for both the country grid and the cell x polity
+  # crosswalk. Guard the columns it needs so a future schema drift fails loudly.
+  cw <- whep::polity_area_crosswalk
+  testthat::expect_true(all(c("area_iso3c", "area_code") %in% names(cw)))
+  testthat::expect_true(any(!is.na(cw$area_code) & !is.na(cw$area_iso3c)))
 })
 
 # ---- The LPJmL hydrology pin seam ------------------------------------------

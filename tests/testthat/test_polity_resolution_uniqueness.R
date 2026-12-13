@@ -52,7 +52,7 @@ testthat::test_that("the conflict detector finds an overlap the filter cannot", 
     polity_end_year = c(1950L, 1950L, 1950L),
     stringsAsFactors = FALSE
   )
-  out <- whep:::.area_year_polity_conflicts(overlapping)
+  out <- .area_year_polity_conflicts(overlapping)
 
   testthat::expect_gt(nrow(out), 0L)
   testthat::expect_setequal(unique(out$area_code), 15L)
@@ -74,7 +74,7 @@ testthat::test_that("adjacent periods are not a conflict", {
     polity_end_year = c(1950L, 2000L),
     stringsAsFactors = FALSE
   )
-  testthat::expect_equal(nrow(whep:::.area_year_polity_conflicts(adjacent)), 0L)
+  testthat::expect_equal(nrow(.area_year_polity_conflicts(adjacent)), 0L)
 })
 
 testthat::test_that("a mapped hand-over ends a period that is still alive", {
@@ -100,9 +100,9 @@ testthat::test_that("a mapped hand-over ends a period that is still alive", {
     ),
     c(1975, Inf)
   )
-  testthat::expect_equal(nrow(whep:::.area_year_polity_conflicts(cw)), 0L)
+  testthat::expect_equal(nrow(.area_year_polity_conflicts(cw)), 0L)
   testthat::expect_equal(
-    nrow(whep:::.polity_join_conflicts(cw, years = 1961:2024)),
+    nrow(.polity_join_conflicts(cw, years = 1961:2024)),
     0L
   )
 
@@ -120,7 +120,7 @@ testthat::test_that("a mapped hand-over ends a period that is still alive", {
 
 testthat::test_that("the shipped crosswalk resolves every area-year uniquely", {
   cw <- as.data.frame(whep::polity_area_crosswalk)
-  out <- whep:::.area_year_polity_conflicts(cw)
+  out <- .area_year_polity_conflicts(cw)
   testthat::expect_equal(unique(out$polity_codes), character(0))
   testthat::expect_equal(nrow(out), 0L)
 })
@@ -163,9 +163,9 @@ testthat::test_that("the joined spans see an overlap the declared spans hide", {
     stringsAsFactors = FALSE
   )
 
-  testthat::expect_equal(nrow(whep:::.area_year_polity_conflicts(fixture)), 0L)
+  testthat::expect_equal(nrow(.area_year_polity_conflicts(fixture)), 0L)
 
-  joined <- whep:::.polity_join_conflicts(fixture, years = 1990:2010)
+  joined <- .polity_join_conflicts(fixture, years = 1990:2010)
   testthat::expect_equal(nrow(joined), 1L)
   testthat::expect_equal(joined$year, 2000L)
   testthat::expect_equal(joined$polity_codes, "AAA-1900-2000, BBB-2000-2050")
@@ -194,11 +194,11 @@ testthat::test_that("a bucket-aggregate row is bounded by applies_from_year", {
     stringsAsFactors = FALSE
   )
 
-  bounded <- whep:::.polity_join_conflicts(fixture, years = 2005:2020)
+  bounded <- .polity_join_conflicts(fixture, years = 2005:2020)
   testthat::expect_equal(nrow(bounded), 0L)
 
   fixture$applies_from_year <- NA_integer_
-  unbounded <- whep:::.polity_join_conflicts(fixture, years = 2005:2020)
+  unbounded <- .polity_join_conflicts(fixture, years = 2005:2020)
   testthat::expect_equal(nrow(unbounded), 1L)
   testthat::expect_equal(unbounded$year, 2011L)
   testthat::expect_equal(
@@ -220,7 +220,7 @@ testthat::test_that("every area-year has exactly one joined candidate", {
   # directions: `AGO-1975-2025` names `ANG-1905-1975` as its predecessor, so
   # colonial Angola is not open. The exception is gone, not tolerated, and a
   # new one fails here with the offending pair named.
-  out <- whep:::.polity_join_conflicts()
+  out <- .polity_join_conflicts()
 
   testthat::expect_equal(out$polity_codes, character(0))
   testthat::expect_equal(nrow(out), 0L)
@@ -282,6 +282,6 @@ testthat::test_that("the shipped snapshot's hand-overs include Angola", {
 testthat::test_that("every unfolded polity_area_code recovers a unique polity per year", {
   # Permanently unfolded (Policy 2, whep#680): `polity_area_code == area_code`
   # for every reporting area, so zero bucket-year conflicts remain.
-  out <- whep:::.bucket_year_polity_conflicts()
+  out <- .bucket_year_polity_conflicts()
   testthat::expect_equal(nrow(out), 0L)
 })

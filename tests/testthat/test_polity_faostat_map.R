@@ -27,7 +27,6 @@ testthat::test_that("only the expected areas fall back to prefix inference", {
       30L,
       31L,
       34L,
-      43L,
       92L,
       111L,
       139L,
@@ -36,7 +35,6 @@ testthat::test_that("only the expected areas fall back to prefix inference", {
       242L,
       252L,
       254L,
-      260L,
       351L,
       901L,
       902L,
@@ -73,9 +71,9 @@ testthat::test_that("mapping_source accounts for every crosswalk row", {
       "manual-territory"
     )
   )
-  # All 303 upstream map rows (248 + 55 former fabio_row_promoted) land in
-  # `upstream_map` with whep-polities@428ce0d4.
-  testthat::expect_equal(sum(cw$mapping_source == "upstream_map"), 303L)
+  # All 305 upstream map rows (including areas 43 and 260 in
+  # whep-polities@58c198e9) land in `upstream_map`.
+  testthat::expect_equal(sum(cw$mapping_source == "upstream_map"), 305L)
 })
 
 testthat::test_that("every upstream map row reaches the crosswalk once", {
@@ -235,9 +233,9 @@ testthat::test_that("mapping_status and mapping_source are read as a pair", {
   )
 
   pair <- table(cw$mapping_status, cw$mapping_source)
-  testthat::expect_equal(pair["matched", "upstream_map"], 283L)
+  testthat::expect_equal(pair["matched", "upstream_map"], 285L)
   testthat::expect_equal(pair["matched", "prefix_outside_map"], 263L)
-  testthat::expect_equal(pair["matched", "prefix_fallback"], 9L)
+  testthat::expect_equal(pair["matched", "prefix_fallback"], 7L)
   testthat::expect_equal(sum(cw$mapping_status == "manual"), 35L)
   testthat::expect_equal(pair["manual", "upstream_map"], 20L)
   testthat::expect_setequal(

@@ -390,10 +390,7 @@ test_that(".spatialize_label_area_code returns NA for unknown labels", {
 # The full regions.csv, not `.spatialize_area_lookup()`: the grassland reader's
 # status-quo route joins on `area_name`, which the two-column lookup drops.
 .regions_full_for_spatialize <- function() {
-  utils::read.csv(
-    system.file("extdata", "regions.csv", package = "whep"),
-    stringsAsFactors = FALSE
-  )
+  .spatialize_regions_table()
 }
 
 
@@ -500,8 +497,12 @@ test_that("the grassland area_name route reproduces the name join", {
     route = "area_name"
   )
   # Row-for-row over all 6,909 rows, not a matching total.
+  # Under polity_area_crosswalk's canonical FAOSTAT area_name vocabulary
+  # ("Netherlands (Kingdom of the)", "Türkiye", "United Kingdom of Great Britain
+  # and Northern Ireland"), the bare name join drops 3 x 49 = 147 rows vs the
+  # retired regions.csv spellings (6370 -> 6223).
   expect_equal(after, before)
-  expect_equal(sum(!is.na(after)), 6370L)
+  expect_equal(sum(!is.na(after)), 6223L)
   expect_equal(nrow(lass), 6909L)
 })
 
@@ -517,12 +518,11 @@ test_that("the grassland alias route gains and loses the labels #576 named", {
     area_lookup = regions,
     route = "alias_map"
   )
-  expect_equal(sum(!is.na(after)), 6713L)
-  # "FSU" joined the list in the #835 upstream re-sync. Its alias row is
-  # unchanged (`FSU` -> `F228-1945-1991`, 1961-1991); what changed is that
-  # upstream filled that polity's `iso3_code` with `SUN`, so the
-  # polity -> iso3 -> area bridge that `.spatialize_label_area_code()` uses now
-  # completes where it used to dead-end on `NA`.
+  # Unfolding Réunion (area 182, 49 rows) in polity_area_crosswalk raises
+  # alias_map coverage from 6713 to 6762 rows; the 4 extra labels gained over
+  # the canonical FAOSTAT area_name join are Netherlands, Reunion, Turkey and
+  # United Kingdom (445 + 196 = 641 rows).
+  expect_equal(sum(!is.na(after)), 6762L)
   expect_setequal(
     unique(lass$Country[is.na(before) & !is.na(after)]),
     c(
@@ -535,7 +535,11 @@ test_that("the grassland alias route gains and loses the labels #576 named", {
       "Ethiopia PDR",
       "Belgium-Luxemburg",
       "FSU",
-      "Occupied Palestinian Territory"
+      "Occupied Palestinian Territory",
+      "Netherlands",
+      "Reunion",
+      "Turkey",
+      "United Kingdom"
     )
   )
   expect_setequal(
@@ -548,7 +552,7 @@ test_that("the grassland alias route gains and loses the labels #576 named", {
       "Botswana"
     )
   )
-  expect_equal(sum(is.na(before) & !is.na(after)), 445L)
+  expect_equal(sum(is.na(before) & !is.na(after)), 641L)
   expect_equal(sum(!is.na(before) & is.na(after)), 102L)
 })
 

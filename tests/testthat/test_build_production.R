@@ -758,7 +758,7 @@ test_that("fodder_split chooses between the FAO item mix and an even split", {
 # the check stays offline; a region the pin adds later is caught at runtime by
 # `.warn_unmapped_adb_regions()` instead.
 
-test_that("regions_full keys every EU AgriDB region, incl. AT and GB", {
+test_that("polity_regions keys every EU AgriDB region, incl. AT and GB", {
   euadb_regions <- c(
     "AT",
     "BE",
@@ -789,19 +789,16 @@ test_that("regions_full keys every EU AgriDB region, incl. AT and GB", {
     "SI",
     "SK"
   )
-  keys <- whep::regions_full$ADB_Region
+  keys <- whep::polity_regions$adb_region
 
   expect_equal(setdiff(euadb_regions, keys), character(0))
 
-  austria <- whep::regions_full |>
-    dplyr::filter(.data$ADB_Region == "AT")
-  expect_equal(austria$legacy_polity_prefix, "AUT")
-  expect_equal(austria$code, 11L)
+  lut <- whep:::.adb_region_area_lookup()
+  austria <- lut |> dplyr::filter(.data$adb_region == "AT")
+  expect_equal(austria$area_code, 11L)
 
-  uk <- whep::regions_full |>
-    dplyr::filter(.data$ADB_Region == "GB")
-  expect_equal(uk$legacy_polity_prefix, "GBR")
-  expect_equal(uk$code, 229L)
+  uk <- lut |> dplyr::filter(.data$adb_region == "GB")
+  expect_equal(uk$area_code, 229L)
 })
 
 test_that("an ADB region resolving to no area warns and is named", {
@@ -850,23 +847,12 @@ test_that("a fully mapped ADB table passes through without a warning", {
 
 test_that(".adb_region_area_lookup derives all 28 EU AgriDB regions from polity_regions", {
   lut <- whep:::.adb_region_area_lookup()
-  legacy <- whep::regions_full |>
-    dplyr::filter(!is.na(.data$ADB_Region)) |>
-    dplyr::distinct(
-      adb_region = .data$ADB_Region,
-      area_code = as.integer(.data$polity_area_code)
-    )
+  pr_adb <- sort(unique(stats::na.omit(whep::polity_regions$adb_region)))
 
   expect_identical(nrow(lut), 28L)
   expect_false(anyDuplicated(lut$adb_region) > 0L)
-  cmp <- dplyr::inner_join(
-    legacy,
-    lut,
-    by = "adb_region",
-    suffix = c("_legacy", "_new")
-  )
-  expect_identical(nrow(cmp), nrow(legacy))
-  expect_identical(cmp$area_code_new, cmp$area_code_legacy)
+  expect_setequal(lut$adb_region, pr_adb)
+  expect_false(anyNA(lut$area_code))
 })
 
 

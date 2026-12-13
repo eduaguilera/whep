@@ -130,7 +130,7 @@ test_that("only the recorded areas resolve through a WHEP prefix guess", {
   # raise it to admit one.
   expect_equal(
     guessed,
-    c(43L, 63L, 119L, 126L, 260L, 901L, 902L, 903L, 904L, 905L, 906L, 999L)
+    c(63L, 119L, 126L, 901L, 902L, 903L, 904L, 905L, 906L, 999L)
   )
 
   # The narrower population whep#740 proposes deleting outright.

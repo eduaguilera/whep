@@ -101,8 +101,10 @@ testthat::test_that("own_method grows cereal residue along its estimator", {
       item_prod_code = "15",
       production_t = tonnes,
       area_ha = ha,
-      region_hanpp = whep::regions_full$region_HANPP[
-        whep::regions_full$code %in% 203L
+      region_hanpp = whep:::.area_region_attributes(
+        "region_hanpp"
+      )$region_hanpp[
+        whep:::.area_region_attributes("region_hanpp")$area_code %in% 203L
       ][[1]]
     )
   est <- whep::calculate_crop_residues(crops, method = "ipcc")$residue_dm_t

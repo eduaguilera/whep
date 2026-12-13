@@ -120,7 +120,7 @@
 #'   it, and an ISO3 resolves to a `polity_area_code` aggregation bucket that
 #'   is not every territory's own code (`"SSD"` would become 206, Sudan
 #'   (former)). Map to the code first, via [add_area_code()] or
-#'   [regions_full].
+#'   [polity_area_crosswalk].
 #' @param example If `TRUE`, return a small fixture instead of reading data.
 #'   Defaults to `FALSE`.
 #' @param method_residual What happens to human N that the transport step
@@ -328,7 +328,7 @@ build_urban_n <- function(...) {
 #    silent coercion of a label.
 #
 # The gridded pin build_cell_polity() emits is integer-keyed, so this is the
-# identity on real input (asserted over the whole regions_full vocabulary in
+# identity on real input (asserted over the whole crosswalk vocabulary in
 # test_n_human.R) and published values do not move.
 .human_resolve_geo_key <- function(x, input, geo_key) {
   if (geo_key == "area_code") {
@@ -349,10 +349,10 @@ build_urban_n <- function(...) {
          code.",
         x = "It is {.cls {class(codes)}}, e.g. {.val {shown}}.",
         i = "Pass the code itself, never an {.field iso3c} or a name:
-             {.fun build_cell_polity} emits it and {.code whep::regions_full}
-             maps an {.field iso3c} onto it. An {.field iso3c} would resolve
-             to {.field polity_area_code}, an aggregation bucket that is not
-             every territory's own code."
+             {.fun build_cell_polity} emits it and
+             {.code whep::polity_area_crosswalk} maps an {.field iso3c} onto
+             it. An {.field iso3c} would resolve to {.field polity_area_code},
+             which is not year-aware."
       ),
       class = .human_area_code_classes()
     )

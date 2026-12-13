@@ -71,14 +71,13 @@ fao_agg <- fao_trade[,
   by = .(year, area_code, item_cbs_code, element)
 ]
 
-# Also map area_code to polity (aggregate sub-regions)
-polity_bridge <- data.table::as.data.table(whep::regions_full)[,
-  .(area_code = code, polity_code)
-]
-pol_codes <- data.table::as.data.table(whep::polities)[,
-  .(polity_code = iso3c, polity_area_code = area_code)
-]
-bridge <- merge(polity_bridge, pol_codes, by = "polity_code", all.x = TRUE)
+# Also map area_code to polity_area_code
+bridge <- unique(
+  data.table::as.data.table(whep::polity_area_crosswalk)[
+    !is.na(area_code),
+    .(area_code = as.integer(area_code), polity_area_code)
+  ]
+)
 
 fao_agg <- merge(
   fao_agg,

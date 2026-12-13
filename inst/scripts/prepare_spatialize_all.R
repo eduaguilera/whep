@@ -994,21 +994,43 @@ cft_to_pft <- c(
 #
 # Rasterize NaturalEarth to a 0.5-degree grid with WHEP area_code.
 
-# iso3c -> area_code from inst/extdata/regions.csv. whep::polities dropped its
-# area_code column in the polity restructure, which silently broke both
-# rasterisation sections against the current schema (#381); this is the
-# canonical replacement, shared so the country grid and the cell x polity
-# crosswalk stay consistent. Verified to reproduce the 58,795-cell
-# country_grid pin cell-for-cell with identical codes before the Natural Earth
-# aliases of `.natural_earth_iso3c_aliases()` were added (whep#1297).
+# Present-day iso3c -> area_code from whep::polity_area_crosswalk.
+# Shared by prepare_country_grid() and build_cell_polity_fraction() so the
+# country grid and the cell x polity crosswalk stay consistent.
 .spatialize_area_lookup <- function() {
-  path <- system.file("extdata", "regions.csv", package = "whep")
-  regions <- utils::read.csv(path, stringsAsFactors = FALSE)
-  lookup <- regions[
-    !is.na(regions$iso3c) & !is.na(regions$area_code),
+  tbl <- .spatialize_regions_table()
+  lookup <- tbl[
+    !is.na(tbl$iso3c) & !is.na(tbl$area_code),
     c("iso3c", "area_code")
   ]
-  lookup[!duplicated(lookup$iso3c), ]
+  lookup[!duplicated(lookup$iso3c), , drop = FALSE]
+}
+
+.spatialize_regions_table <- function() {
+  cw <- whep::polity_area_crosswalk
+  open_end_year <- max(cw$polity_end_year, na.rm = TRUE)
+  is_current <- !is.na(cw$polity_end_year) & cw$polity_end_year >= open_end_year
+  keep <- !is.na(cw$area_code) &
+    !is.na(cw$polity_code) &
+    (is_current | cw$area_code %in% c(15L, 51L, 151L, 186L, 228L, 248L))
+  cw <- cw[keep, , drop = FALSE]
+  ord <- order(
+    as.integer(cw$area_code),
+    !is_current[keep],
+    -ifelse(is.na(cw$polity_end_year), -Inf, cw$polity_end_year)
+  )
+  cw <- cw[ord, , drop = FALSE]
+  cw <- cw[!duplicated(as.integer(cw$area_code)), , drop = FALSE]
+  pr <- whep::polity_regions
+  idx <- match(cw$polity_code, pr$polity_code)
+  tibble::tibble(
+    iso3c = as.character(cw$area_iso3c),
+    area_code = as.integer(cw$area_code),
+    area_name = as.character(cw$area_name),
+    continent = pr$continent[idx],
+    region = pr$region[idx],
+    EU27 = pr$eu27[idx]
+  )
 }
 
 # The iso3c a Natural Earth admin-0 feature is looked up under: ISO_A3, then
@@ -2620,10 +2642,7 @@ prepare_nitrogen_inputs <- function(
     "Lassaletta grassland share keyed by {.val {grass_share_route}}."
   )
 
-  regions <- readr::read_csv(
-    system.file("extdata", "regions.csv", package = "whep"),
-    show_col_types = FALSE
-  )
+  regions <- .spatialize_regions_table()
   items_prod <- readr::read_csv(
     system.file("extdata", "items_prod.csv", package = "whep"),
     show_col_types = FALSE
@@ -3846,9 +3865,7 @@ prepare_multicropping <- function(l_files_dir, output_dir) {
   species_to_ipcc <- .species_to_ipcc_2019_category()
   krausmann_to_ipcc <- .krausmann_to_ipcc_nex_region()
 
-  area_to_region <- whep::regions_full |>
-    dplyr::select(area_code = code, region_krausmann) |>
-    dplyr::distinct() |>
+  area_to_region <- whep:::.area_region_attributes("region_krausmann") |>
     dplyr::left_join(krausmann_to_ipcc, by = "region_krausmann") |>
     dplyr::select(area_code, ipcc_region)
 

@@ -245,10 +245,7 @@ test_that("residue C uses residue_soil_c_t, not gross residue_c_t", {
 })
 
 test_that("manure territory as an iso3c resolves instead of dropping to NA", {
-  esp_code <- whep::regions_full |>
-    dplyr::filter(.data$iso3c == "ESP") |>
-    dplyr::distinct(.data$code) |>
-    dplyr::pull(.data$code)
+  esp_code <- whep:::.iso3c_to_area_code("ESP")
   npp <- tibble::tribble(
     ~area_code, ~item_prod_code, ~year,
     ~residue_c_t, ~residue_soil_c_t, ~root_c_t, ~weed_npp_c_t,

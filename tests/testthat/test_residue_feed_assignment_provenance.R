@@ -150,16 +150,16 @@ test_that("a category with no Table 3.20 row carries no value and says so", {
   )))
 })
 
-test_that("every regions_full pair resolves to one of Wirsenius's regions", {
-  pairs <- whep::regions_full |>
+test_that("every polity_regions pair resolves to one of Wirsenius's regions", {
+  pairs <- whep::polity_regions |>
     dplyr::filter(!is.na(.data$region_krausmann)) |>
-    dplyr::distinct(.data$region_krausmann, .data$region_UN_sub) |>
+    dplyr::distinct(.data$region_krausmann, .data$region_un_sub) |>
     dplyr::mutate(
       region_hanpp = whep:::.residue_recovery_region(.data$region_krausmann)
     )
   resolved <- whep:::.residue_wirsenius_region(
     pairs$region_hanpp,
-    pairs$region_UN_sub
+    pairs$region_un_sub
   )
   testthat::expect_length(resolved, nrow(pairs))
   testthat::expect_true(all(resolved %in% wirsenius_regions))
@@ -191,13 +191,19 @@ test_that("areas Table 3.1 places away from their HANPP label are moved", {
     "France" = "West Europe",
     "Kenya" = "Sub-saharan Africa"
   )
-  regions <- whep::regions_full |>
-    dplyr::filter(.data$name %in% names(areas)) |>
-    dplyr::distinct(.data$name, .keep_all = TRUE)
-  testthat::expect_setequal(regions$name, names(areas))
+  area_names <- whep::polity_area_crosswalk |>
+    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::distinct(area_code = as.integer(.data$area_code), .data$area_name)
+  regions <- whep:::.area_region_attributes(
+    c("region_krausmann", "region_un_sub")
+  ) |>
+    dplyr::inner_join(area_names, by = "area_code") |>
+    dplyr::filter(.data$area_name %in% names(areas)) |>
+    dplyr::distinct(.data$area_name, .keep_all = TRUE)
+  testthat::expect_setequal(regions$area_name, names(areas))
   resolved <- whep:::.residue_wirsenius_region(
     whep:::.residue_recovery_region(regions$region_krausmann),
-    regions$region_UN_sub
+    regions$region_un_sub
   )
-  testthat::expect_equal(resolved, unname(areas[regions$name]))
+  testthat::expect_equal(resolved, unname(areas[regions$area_name]))
 })

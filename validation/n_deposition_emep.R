@@ -335,7 +335,7 @@ matched <- .vd_hani(years) |>
 by_country <- matched |>
   .vd_weighted(c("area_code", "area_name", "year")) |>
   dplyr::left_join(
-    dplyr::distinct(whep::regions_full, area_code = .data$code, .data$iso3c),
+    whep:::.area_region_attributes("iso3c"),
     by = "area_code"
   ) |>
   dplyr::mutate(emep_core = .data$iso3c %in% emep_core_iso3) |>

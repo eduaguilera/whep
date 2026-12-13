@@ -380,7 +380,7 @@ testthat::test_that("the refusal names every retired code, and only those", {
 
   testthat::expect_equal(
     whep:::.cell_polity_retired_codes(raw),
-    c(6L, 62L, 206L)
+    c(62L, 206L)
   )
 })
 
@@ -413,18 +413,20 @@ testthat::test_that("a current-vocabulary grid passes the vintage check", {
   testthat::expect_equal(sort(unique(result$area_code)), c(114L, 238L, 276L))
 })
 
-testthat::test_that("the vintage domain is regions.csv's own area codes", {
-  regions <- utils::read.csv(
-    system.file("extdata", "regions.csv", package = "whep"),
-    stringsAsFactors = FALSE
-  )
+testthat::test_that("the vintage domain is present-day polity_area_crosswalk codes", {
+  cw <- whep::polity_area_crosswalk
+  open_end_year <- max(cw$polity_end_year, na.rm = TRUE)
+  expected <- sort(unique(as.integer(cw$area_code[
+    !is.na(cw$area_code) &
+      !is.na(cw$polity_code) &
+      !is.na(cw$polity_end_year) &
+      cw$polity_end_year >= open_end_year
+  ])))
 
-  testthat::expect_equal(
-    whep:::.regions_csv_area_codes(),
-    sort(unique(as.integer(regions$area_code)))
-  )
-  testthat::expect_false(any(c(6L, 62L, 206L) %in% regions$area_code))
-  testthat::expect_true(all(c(238L, 276L) %in% regions$area_code))
+  codes <- whep:::.current_grid_area_codes()
+  testthat::expect_equal(codes, expected)
+  testthat::expect_false(any(c(62L, 206L) %in% codes))
+  testthat::expect_true(all(c(6L, 238L, 276L) %in% codes))
 })
 
 testthat::test_that("build_cell_polity rejects an unknown area_key", {
