@@ -258,10 +258,11 @@ figure stays reproducible.
 \item{data}{Optional named list of pre-loaded inputs to avoid remote reads:
 \code{primary_prod} (the \code{\link[=get_primary_production]{get_primary_production()}} output) and, for Tier 2
 with either feed-derived diet, \code{feed_intake} (the
-\code{\link[=get_feed_intake]{get_feed_intake()}} output). \code{primary_prod} falls back to its reader when
-absent; \code{feed_intake} does not, because \code{\link[=get_feed_intake]{get_feed_intake()}} rebuilds the
-whole feed allocation and would silently turn this extension into an
-hours-long build. Supply it, or choose \code{method_diet = "uniform_medium"}.}
+\code{get_feed_intake(format = "cbs")} output). \code{primary_prod} falls back to its
+reader when absent; \code{feed_intake} does not, because \code{\link[=get_feed_intake]{get_feed_intake()}}
+rebuilds the whole feed allocation and would silently turn this extension
+into an hours-long build. Supply it, or choose
+\code{method_diet = "uniform_medium"}.}
 
 \item{example}{If \code{TRUE}, return a small fixture instead of reading remote
 data. Defaults to \code{FALSE}.}

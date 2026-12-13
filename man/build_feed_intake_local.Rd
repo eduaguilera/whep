@@ -78,9 +78,9 @@ sink and scavenging are not Commodity Balance Sheet items and carry no
 loss under any method.}
 }
 \value{
-When \code{out_dir} is \code{NULL}, a tibble in the \code{get_feed_intake()} contract plus a
-\code{sub_territory} (0.5-degree cell) column. Otherwise, invisibly, the written
-file paths.
+When \code{out_dir} is \code{NULL}, a tibble in the \code{get_feed_intake(format = "cbs")}
+contract plus a \code{sub_territory} (0.5-degree cell) column. Otherwise,
+invisibly, the written file paths.
 }
 \description{
 Runs the \code{redistribute_feed} local path (0.5-degree cell grain) one year

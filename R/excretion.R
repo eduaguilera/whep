@@ -56,10 +56,11 @@
 #'
 #' @param intake A tibble of realised feed intake with at least `year`,
 #'   `territory`, `sub_territory`, `livestock_category`, `item_cbs_code`,
-#'   `feed_quality` and `intake_dm_t` (the [redistribute_feed()] result).
-#'   The output of [get_feed_intake()] does not fit: it is keyed by
+#'   `feed_quality` and `intake_dm_t` (the default `format = "redistribute"`
+#'   output of [get_feed_intake()] or [redistribute_feed()]). The reshaped CBS
+#'   view (`get_feed_intake(format = "cbs")`) does not fit: it is keyed by
 #'   `area_code` and `live_anim_code` and carries no `intake_dm_t`, and it is
-#'   refused with a pointer to [redistribute_feed()].
+#'   refused with a pointer to [get_feed_intake()] / [redistribute_feed()].
 #'   `territory` is a stringified `area_code` (`as.character(area_code)`, what
 #'   [redistribute_feed()] emits and what the whole manure chain carries
 #'   through to the nitrogen inputs); an `iso3c` literal is still resolved
@@ -208,12 +209,11 @@ estimate_n_excretion <- function(intake, options = list()) {
     "feed_quality",
     "intake_dm_t"
   )
-  # `get_feed_intake()` is the documented feed-intake accessor, but it returns
-  # the CBS-shaped allocation (`area_code`, `live_anim_code`, `supply`,
-  # `intake_dry_matter`), not the `redistribute_feed()` rows read here. The two
-  # vocabularies share only `year` and `item_cbs_code`, and no mapping between
-  # them is lossless (whep#181), so name the right source instead of only
-  # listing columns.
+  # `get_feed_intake(format = "cbs")` returns the reshaped CBS allocation
+  # (`area_code`, `live_anim_code`, `supply`, `intake_dry_matter`), not the
+  # canonical `redistribute_feed()` rows read here. The two vocabularies share
+  # only `year` and `item_cbs_code`, and no mapping between them is lossless
+  # (whep#181), so name the right source instead of only listing columns.
   cbs_shaped <- c("live_anim_code", "intake_dry_matter")
   if (
     !all(rlang::has_name(intake, req)) &&
@@ -221,10 +221,10 @@ estimate_n_excretion <- function(intake, options = list()) {
   ) {
     cli::cli_abort(
       c(
-        "{.arg intake} looks like {.fn get_feed_intake} output, which
-         {.fn estimate_n_excretion} cannot read.",
-        i = "Pass the realised intake from {.fn redistribute_feed}, with
-             columns {.field {req}}."
+        "{.arg intake} looks like {.code get_feed_intake(format = \"cbs\")}
+         output, which {.fn estimate_n_excretion} cannot read.",
+        i = "Pass {.fn get_feed_intake} (default {.code format = \"redistribute\"})
+             or {.fn redistribute_feed} output, with columns {.field {req}}."
       ),
       class = c("whep_error_schema_violation", "whep_error_table_schema")
     )

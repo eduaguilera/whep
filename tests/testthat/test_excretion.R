@@ -239,16 +239,29 @@ test_that("the single-method carbon guard names what it accepts", {
   )
 })
 
-# whep#181: get_feed_intake is the documented feed-intake accessor, but its
-# columns are not the ones estimate_n_excretion reads. The mismatch used to
-# surface as a bare list of missing columns; it now names the right source.
-test_that("get_feed_intake() output is refused with a pointer to the source", {
+# whep#1676: default get_feed_intake output uses the canonical redistribute_feed
+# schema and pipes directly into estimate_n_excretion; the reshaped CBS view
+# (format = "cbs") is still refused with a pointer to the right source.
+test_that("get_feed_intake() default schema pipes directly into estimate_n_excretion()", {
   feed <- whep::get_feed_intake(example = TRUE)
+  out <- whep::estimate_n_excretion(feed)
+
+  expect_s3_class(out, "tbl_df")
+  expect_gt(nrow(out), 0L)
+  expect_true(all(out$n_intake > 0))
+  expect_true(all(out$n_excretion > 0))
+  expect_true(all(out$c_excretion > 0))
+  expect_true(all(out$vs_excretion > 0))
+})
+
+test_that("get_feed_intake(format = 'cbs') is refused with a pointer to the source", {
+  feed <- whep::get_feed_intake(example = TRUE, format = "cbs")
   cnd <- expect_error(
     whep::estimate_n_excretion(feed),
     class = "whep_error_schema_violation"
   )
   expect_match(conditionMessage(cnd), "redistribute_feed")
+  expect_match(conditionMessage(cnd), "get_feed_intake")
 })
 
 test_that("an intake with a missing column aborts with the schema class", {

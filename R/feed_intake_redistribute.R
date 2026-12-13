@@ -33,8 +33,10 @@
   years = NULL,
   feed_eligibility = "feed_table",
   residues = NULL,
-  feed_loss = "wirsenius"
+  feed_loss = "wirsenius",
+  format = c("redistribute", "cbs")
 ) {
+  format <- rlang::arg_match(format)
   if (grain == "local") {
     cli::cli_abort(c(
       "Run the {.val local} grain with {.fn build_feed_intake_local}.",
@@ -43,8 +45,11 @@
         to disk, or a small {.arg years} subset to return it in memory."
     ))
   }
-  production <- .filter_years(production %||% get_primary_production(), years)
-  cbs <- .filter_years(cbs %||% get_wide_cbs(), years)
+  production <- .filter_years(
+    production %||% get_primary_production(years = years),
+    years
+  )
+  cbs <- .filter_years(cbs %||% get_wide_cbs(years = years), years)
   # The CBS residue feed is fresh matter of a crop mix; convert it with that
   # mix's own dry-matter content, not the item's single one (whep#1215).
   data <- .with_residue_kgdm(
@@ -61,11 +66,31 @@
     options = list(distribute_surplus = feed_mode == "scenario"),
     feed_eligibility = feed_eligibility
   )
+  if (format == "redistribute") {
+    geo_col <- .geo_key_col(engine$code_shares)
+    return(.attach_redistribute_geo_col(engine$result, geo_col = geo_col))
+  }
   .reshape_redistribute_intake(
     engine$result,
     engine$code_shares,
     data = .reshape_data(data$residue_kgdm)
   )
+}
+
+# Attach the numeric area_code (or polity_code) key onto a canonical
+# redistribute_feed() result so reporting-polity metadata can be attached while
+# keeping every redistribute_feed() column intact for estimate_n_excretion().
+.attach_redistribute_geo_col <- function(result, geo_col = "area_code") {
+  out <- tibble::as_tibble(result)
+  if (nrow(out) == 0L && !rlang::has_name(out, "territory")) {
+    out <- .empty_redistribute_result()
+  }
+  if (identical(geo_col, "polity_code")) {
+    out$polity_code <- as.character(out$territory)
+  } else {
+    out$area_code <- as.integer(out$territory)
+  }
+  out
 }
 
 #' Build local (per-cell) feed intake, chunked by year.
@@ -114,9 +139,9 @@
 #' @inheritParams get_feed_intake
 #'
 #' @returns
-#' When `out_dir` is `NULL`, a tibble in the `get_feed_intake()` contract plus a
-#' `sub_territory` (0.5-degree cell) column. Otherwise, invisibly, the written
-#' file paths.
+#' When `out_dir` is `NULL`, a tibble in the `get_feed_intake(format = "cbs")`
+#' contract plus a `sub_territory` (0.5-degree cell) column. Otherwise,
+#' invisibly, the written file paths.
 #'
 #' @inheritSection whep_polity_columns Polity columns
 #'

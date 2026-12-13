@@ -45,13 +45,42 @@ testthat::test_that("build_supply_use example returns valid tibble", {
   pointblank::expect_col_vals_not_null(result, "value")
 })
 
-testthat::test_that("get_feed_intake example returns valid tibble", {
+testthat::test_that("get_feed_intake example returns valid tibbles for both formats", {
   result <- get_feed_intake(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
-  testthat::expect_equal(nrow(result), 11)
+  testthat::expect_equal(nrow(result), 10)
   pointblank::expect_col_exists(
     result,
+    columns = c(
+      "year",
+      "area_code",
+      "territory",
+      "sub_territory",
+      "livestock_category",
+      "item_cbs_code",
+      "feed_group",
+      "feed_quality",
+      "demand_dm_t",
+      "intake_dm_t",
+      "scaling_factor",
+      "hierarchy_level",
+      "requested_item",
+      "source_compartment",
+      "fixed_demand",
+      "method_feed_eligibility"
+    )
+  )
+  testthat::expect_true("grass" %in% result$feed_quality)
+  pointblank::expect_col_vals_not_null(result, "year")
+  pointblank::expect_col_vals_not_null(result, "area_code")
+  pointblank::expect_col_vals_not_null(result, "intake_dm_t")
+
+  cbs_result <- get_feed_intake(example = TRUE, format = "cbs")
+  testthat::expect_s3_class(cbs_result, "tbl_df")
+  testthat::expect_equal(nrow(cbs_result), 11)
+  pointblank::expect_col_exists(
+    cbs_result,
     columns = c(
       "year",
       "area_code",
@@ -65,11 +94,11 @@ testthat::test_that("get_feed_intake example returns valid tibble", {
       "loss_share"
     )
   )
-  testthat::expect_true("grass" %in% result$feed_type)
-  pointblank::expect_col_vals_not_null(result, "year")
+  testthat::expect_true("grass" %in% cbs_result$feed_type)
+  pointblank::expect_col_vals_not_null(cbs_result, "year")
   # whep#417: the fixture used to carry two rows with no `area_code` at all.
-  pointblank::expect_col_vals_not_null(result, "area_code")
-  pointblank::expect_col_vals_not_null(result, "supply")
+  pointblank::expect_col_vals_not_null(cbs_result, "area_code")
+  pointblank::expect_col_vals_not_null(cbs_result, "supply")
 })
 
 testthat::test_that("get_primary_production example returns valid tibble", {

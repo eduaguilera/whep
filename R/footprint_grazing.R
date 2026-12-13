@@ -27,7 +27,8 @@
 #'   example one per grass item) are pooled.
 #' @param grazer_intake Tibble with `year`, `area_code`,
 #'   `live_anim_code` and `value` (the intake by which to split the
-#'   land across animals), as from [get_feed_intake()]. Using grazer
+#'   land across animals), as from `get_feed_intake(format = "cbs")`. Using
+#'   grazer
 #'   forage intake (grass plus roughage residues) rather than the
 #'   `"grass"` feed type alone keeps extensive-grazing countries, whose
 #'   forage the feed model classes as residues, from dropping out.
@@ -124,7 +125,7 @@ allocate_grazing_to_products <- function(
 #' traded.
 #'
 #' The inputs are assembled from [build_grassland_land_extension()],
-#' [get_feed_intake()], [get_primary_production()] and
+#' `get_feed_intake(format = "cbs")`, [get_primary_production()] and
 #' [get_bilateral_trade()]. Supply any of them through `data` to reuse
 #' cached inputs or to test without remote reads.
 #'
@@ -358,7 +359,7 @@ build_grazing_feed_footprint <- function(
 # grazing classes; `"grass"` keeps the narrower grass feed type.
 .grazing_forage_intake <- function(year, basis = "grazer_forage") {
   feed_types <- if (basis == "grass") "grass" else .forage_feed_types()
-  intake <- get_feed_intake(years = as.integer(year)) |>
+  intake <- get_feed_intake(years = as.integer(year), format = "cbs") |>
     .check_forage_feed_types(feed_types) |>
     dplyr::filter(.data$feed_type %in% feed_types)
   if (basis == "grazer_forage") {

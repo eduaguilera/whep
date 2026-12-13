@@ -794,12 +794,14 @@ testthat::test_that("build_supply_use() calls .build_redistribute_intake() with 
       feed_mode,
       production = NULL,
       cbs = NULL,
-      years = NULL
+      years = NULL,
+      format = c("redistribute", "cbs")
     ) {
       captured <<- list(
         grain = grain,
         demand_tier = demand_tier,
-        feed_mode = feed_mode
+        feed_mode = feed_mode,
+        format = rlang::arg_match(format)
       )
       "feed_intake_stub"
     },
@@ -825,6 +827,7 @@ testthat::test_that("build_supply_use() calls .build_redistribute_intake() with 
 
   testthat::expect_equal(result, "supply_use_stub")
   testthat::expect_equal(captured$feed_mode, "historical")
+  testthat::expect_equal(captured$format, "cbs")
 })
 
 testthat::test_that("supply-use supplies the recovered residue, not the whole crop", {

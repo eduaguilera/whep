@@ -11,7 +11,8 @@ get_feed_intake(
   feed_mode = c("historical", "scenario"),
   years = NULL,
   feed_eligibility = c("feed_table", "none"),
-  feed_loss = c("wirsenius", "flat", "none")
+  feed_loss = c("wirsenius", "flat", "none"),
+  format = c("redistribute", "cbs")
 )
 }
 \arguments{
@@ -61,10 +62,51 @@ applies 10\% to every item, the unsourced factor used before whep#1420.
 \code{"none"} takes the \code{feed} element as intake. Grass from the grassland
 sink and scavenging are not Commodity Balance Sheet items and carry no
 loss under any method.}
+
+\item{format}{Output schema to return:
+\itemize{
+\item \code{"redistribute"} (default): the canonical \code{\link[=redistribute_feed]{redistribute_feed()}}
+per-livestock-category schema (\code{year}, \code{territory}, \code{sub_territory},
+\code{livestock_category}, \code{item_cbs_code}, \code{feed_group}, \code{feed_quality},
+\code{demand_dm_t}, \code{intake_dm_t}, \code{scaling_factor}, \code{hierarchy_level},
+\code{requested_item}, \code{source_compartment}, \code{fixed_demand},
+\code{method_feed_eligibility}), plus \code{area_code} and reporting polity
+columns. This passes directly into \code{\link[=estimate_n_excretion]{estimate_n_excretion()}} and
+\code{\link[=build_livestock_nutrient_flows]{build_livestock_nutrient_flows()}}.
+\item \code{"cbs"}: the reshaped per-animal Commodity Balance Sheet view
+(\code{year}, \code{area_code}, \code{live_anim_code}, \code{item_cbs_code}, \code{feed_type},
+\code{supply}, \code{intake}, \code{intake_dry_matter}, \code{loss}, \code{loss_share}), plus
+reporting polity columns, used by supply-use, grazing footprint, and
+diet-quality consumers. Dry-matter intake is conserved identically
+between the two formats (\code{sum(intake_dm_t) == sum(intake_dry_matter)}).
+}}
 }
 \value{
-A tibble with the feed intake data.
-It contains the following columns:
+A tibble with realised livestock feed intake.
+
+With \code{format = "redistribute"} (default), one row per allocated
+\verb{year x territory x livestock_category x item} in the canonical
+\code{\link[=redistribute_feed]{redistribute_feed()}} contract:
+\itemize{
+\item \code{year}: Calendar year.
+\item \code{area_code}: Numeric area code corresponding to \code{territory}, alongside
+the reporting polity columns below.
+\item \code{territory}: Character territory identifier (\code{as.character(area_code)}).
+\item \code{sub_territory}: Sub-territory identifier (\code{NA} at national grain).
+\item \code{livestock_category}: Livestock category (e.g. \code{Cattle_milk}, \code{Pigs}).
+\item \code{item_cbs_code}: Allocated CBS feed item code (\code{NA} for unlimited
+grassland sink).
+\item \code{feed_group}: Feed group from \code{feed_taxonomy} (e.g. \code{Cereals}, \code{grass}).
+\item \code{feed_quality}: Feed quality class (e.g. \code{high_quality}, \code{grass},
+\code{residues}, \code{scavenging}).
+\item \code{demand_dm_t}, \code{intake_dm_t}: Demanded and realised intake in dry-matter
+tonnes.
+\item \code{scaling_factor}, \code{hierarchy_level}, \code{requested_item},
+\code{source_compartment}, \code{fixed_demand}, \code{method_feed_eligibility}:
+Allocation diagnostics from \code{\link[=redistribute_feed]{redistribute_feed()}}.
+}
+
+With \code{format = "cbs"}, the reshaped per-animal table with columns:
 \itemize{
 \item \code{year}: The year in which the recorded event occurred.
 \item \code{area_code}: The code of the country where the data is from. For code
@@ -73,33 +115,61 @@ details see e.g. \code{add_area_name()}.
 that is fed. For code details see e.g. \code{add_item_cbs_name()}.
 \item \code{item_cbs_code}: The code of the item that is used for feeding the animal.
 For code details see e.g. \code{add_item_cbs_name()}.
-\item \code{feed_type}: The type of item that is being fed. It can be one of:
-\itemize{
-\item \code{animals}: Livestock product, e.g. \verb{Bovine Meat}, \verb{Butter, Ghee}, etc.
-\item \code{crops}: Crop product, e.g. \verb{Vegetables, Other}, \code{Oats}, etc.
-\item \code{residues}: Crop residue, e.g. \code{Straw}, \verb{Fodder legumes}, etc.
-\item \code{grass}: Grass, e.g. \code{Grassland}, \verb{Temporary grassland}, etc.
-\item \code{scavenging}: Other residues. Single \code{Scavenging} item.
+\item \code{feed_type}: The type of item that is being fed (\code{animals}, \code{crops},
+\code{residues}, \code{grass}, or \code{scavenging}).
+\item \code{supply}, \code{intake}: Fresh-matter feed supply and intake in tonnes.
+\item \code{intake_dry_matter}: Realised intake in dry-matter tonnes.
+\item \code{loss}, \code{loss_share}: Distribution loss and share (zero under the
+demand-pull allocator).
 }
-\item \code{supply}: The computed amount in tonnes of this item that should be fed to
-this animal, when sharing the total item \code{feed} use from the Commodity
-Balance Sheet among all livestock.
-\item \code{intake}: The actual amount in tonnes that the animal needs, which can be
-less than the theoretical used amount from \code{supply}.
-\item \code{intake_dry_matter}: The amount specified by \code{intake} but only considering
-dry matter, so it should be less than \code{intake}.
-\item \code{loss}: The amount that is not used for feed. This is \code{supply - intake}.
-\item \code{loss_share}: The percent that is lost. This is \code{loss / supply}.
-}
-
-This is not the input \code{\link[=estimate_n_excretion]{estimate_n_excretion()}} reads: that function takes
-the per-livestock-category rows of \code{\link[=redistribute_feed]{redistribute_feed()}} (\code{territory},
-\code{livestock_category}, \code{feed_quality}, \code{intake_dm_t}), and refuses this
-table.
 }
 \description{
 Get amount of items used for feeding livestock.
 }
+\section{Polity columns}{
+
+Every area-keyed output carries the polity its \code{area_code} resolves to in
+that row's year:
+\itemize{
+\item \code{polity_area_code}: The numeric key rows are AGGREGATED on, for the matrix
+workflows. It is a bucket, not an identity: use \code{reporting_polity_code} to
+say which territory a row belongs to.
+\item \code{reporting_polity_code}: The polity itself, e.g. \code{ESP-1846-1914}. It is
+year-aware, so the same \code{area_code} resolves to different polities in
+different years, which is the point of the crosswalk.
+\item \code{reporting_polity_name}: Its name. It can differ from the area's own name
+where the area folds into an aggregate.
+\item \code{reporting_polity_has_geometry}: Whether the polity has a polygon in the
+WHEP polity database, for callers that need to map or intersect it. \code{FALSE}
+is a documented gap upstream, not an error.
+}
+
+Rows whose \code{area_code} resolves to no polity keep the columns with \code{NA}
+rather than being dropped, so a gap is visible instead of silent.
+
+Rows before the back-cast anchor year resolve to the polity live in that
+anchor year rather than to the polity live in the row's own year, because
+WHEP's pre-anchor series are back-cast onto the anchor-year territory. See
+\code{\link[=add_polity_code]{add_polity_code()}} for the reasoning. Where that polity is not live in the
+row's own year -- 41.5\% of the pre-1961 \verb{(area, year)} cells --
+\code{\link[=add_polity_code]{add_polity_code()}} says so as \code{mapping_status == "backcast_anchor"}, and
+\code{\link[=polity_coverage_gaps]{polity_coverage_gaps()}} reports it as \code{gap_kind == "backcast_anchor"}.
+These columns do not say so either way.
+
+A row whose year no mapped period covers is resolved to the NEAREST period of
+the same area instead, so \code{reporting_polity_code} can name a polity that did
+not exist in that row's year -- FAOSTAT bucket 206 "Sudan (former)" keeps
+reporting after \code{SUD-1956-2011} ends, and its post-2011 rows carry that code.
+These columns do not say so: \code{\link[=add_polity_code]{add_polity_code()}} reports such a row as
+\code{mapping_status == "out_of_span"}, and that column is dropped here so that
+adding it does not change the schema of every area-keyed output at once.
+\code{\link[=polity_coverage_gaps]{polity_coverage_gaps()}} reports the stand-in rows of a built table, and
+\code{options(whep.polity_mapping_status = "flag")} (or \code{"status"}) carries the
+signal on the outputs themselves. Both are opt-in; the default is no extra
+column.
+}
+
 \examples{
 get_feed_intake(example = TRUE)
+get_feed_intake(example = TRUE, format = "cbs")
 }

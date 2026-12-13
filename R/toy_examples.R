@@ -57,16 +57,36 @@
     )
 }
 
-# Eleven rows sampled from a real get_feed_intake() run (national grain, IPCC
-# demand tier, historical feed mode) over 1967, 1978, 1985, 1996, 2003, 2010,
-# 2011 and 2021, covering all five feed types. `loss` and `loss_share` are zero
-# because the redistribute-feed allocator is demand-pull: every allocated tonne
-# is eaten, so supply == intake and underfeeding is carried by redistribute's
-# scaling factor. They are zero in all 291,916 rows of that run. The fixture
-# this replaced predated that migration and carried a 10% loss plus two rows
-# with no `area_code` at all (whep#417); the roxygen block still describes a
-# loss the allocator cannot produce, which is whep#689.
-.example_get_feed_intake <- function() {
+# Example outputs for get_feed_intake():
+# - format = "redistribute" (default): ten rows in the canonical
+#   redistribute_feed() schema (national grain, IPCC demand tier, historical
+#   feed mode) covering grass, high_quality, residues and scavenging across
+#   Spain (203) and Germany (79) in 2010, passing directly into
+#   estimate_n_excretion().
+# - format = "cbs": eleven rows sampled from a real get_feed_intake() run
+#   (national grain, IPCC demand tier, historical feed mode) over 1967-2021,
+#   covering all five feed types. `loss` and `loss_share` are zero because the
+#   redistribute-feed allocator is demand-pull: every allocated tonne is eaten.
+.example_get_feed_intake <- function(format = c("redistribute", "cbs")) {
+  format <- rlang::arg_match(format)
+  if (format == "redistribute") {
+    return(
+      tibble::tribble(
+        ~year, ~area_code, ~territory, ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group,  ~feed_quality, ~demand_dm_t, ~intake_dm_t, ~scaling_factor, ~hierarchy_level,        ~requested_item, ~source_compartment, ~fixed_demand, ~method_feed_eligibility,
+        2010L, 203L,       "203",      NA_character_,  "Cattle_meat",       2105L,          "Straw",      "residues",    6032744,      2419836,      0.401117,        "3_feed_quality_sub",    NA_integer_,     NA_character_,       FALSE,         "feed_table",
+        2010L, 203L,       "203",      NA_character_,  "Cattle_meat",       2514L,          "Cereals",    "high_quality", 1978102,     559134,       0.548682,        "3_feed_quality_sub",    NA_integer_,     NA_character_,       FALSE,         "feed_table",
+        2010L, 203L,       "203",      NA_character_,  "Cattle_meat",       NA_integer_,    "grass",      "grass",       8010847,      8010847,      1.0,             "6_grassland_unlimited", NA_integer_,     NA_character_,       TRUE,          "feed_table",
+        2010L, 203L,       "203",      NA_character_,  "Cattle_milk",       2513L,          "Cereals",    "high_quality", 453500,      120640,       0.548682,        "3_feed_quality_sub",    NA_integer_,     NA_character_,       FALSE,         "feed_table",
+        2010L, 203L,       "203",      NA_character_,  "Cattle_milk",       NA_integer_,    "grass",      "grass",       1224377,      1224377,      1.0,             "6_grassland_unlimited", NA_integer_,     NA_character_,       TRUE,          "feed_table",
+        2010L, 203L,       "203",      NA_character_,  "Pigs",              2514L,          "Cereals",    "high_quality", 12688800,    3586636,      0.548682,        "3_feed_quality_sub",    NA_integer_,     NA_character_,       FALSE,         "feed_table",
+        2010L, 203L,       "203",      NA_character_,  "Pigs",              3500L,          "scavenging", "scavenging",  50000,        50000,        1.0,             "3_feed_quality_sub",    NA_integer_,     NA_character_,       FALSE,         "feed_table",
+        2010L, 203L,       "203",      NA_character_,  "Poultry",           2513L,          "Cereals",    "high_quality", 3032250,     806639,       0.548682,        "3_feed_quality_sub",    NA_integer_,     NA_character_,       FALSE,         "feed_table",
+        2010L, 203L,       "203",      NA_character_,  "Sheep",             NA_integer_,    "grass",      "grass",       5279340,      5279340,      1.0,             "6_grassland_unlimited", NA_integer_,     NA_character_,       TRUE,          "feed_table",
+        2010L, 79L,        "79",       NA_character_,  "Cattle_milk",       2511L,          "Cereals",    "high_quality", 2240822,     615701,       0.274766,        "3_feed_quality_sub",    NA_integer_,     NA_character_,       FALSE,         "feed_table"
+      ) |>
+        .add_reporting_polity_columns()
+    )
+  }
   tibble::tribble(
     ~year, ~area_code, ~live_anim_code, ~item_cbs_code, ~feed_type, ~supply, ~intake, ~intake_dry_matter, ~loss, ~loss_share,
     1967L, 96L, 976L, 3500L, "scavenging", 2.83572, 2.83572, 0.567144, 0, 0,
