@@ -10,7 +10,8 @@ the FABIO methodology.
 get_wide_cbs(
   years = NULL,
   trade_recovery = .cbs_trade_recovery_choices(),
-  example = FALSE
+  example = FALSE,
+  options = NULL
 )
 ```
 
@@ -41,6 +42,15 @@ get_wide_cbs(
   If `TRUE`, return a small example output without downloading remote
   data. Default is `FALSE`. The example is the same fixture under either
   `trade_recovery`.
+
+- options:
+
+  Optional policy and methodology options created by
+  [`cbs_options()`](https://eduaguilera.github.io/whep/reference/cbs_options.md).
+  When `NULL` (default), uses
+  `cbs_options(trade_recovery = trade_recovery)` and keeps the default
+  cache slot names unchanged. Non-default options get their own cache
+  slots.
 
 ## Value
 

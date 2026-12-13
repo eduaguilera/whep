@@ -53,7 +53,8 @@ columns following the FABIO methodology.</p>
     <div class="sourceCode"><pre class="sourceCode r"><code><span><span class="fu">get_wide_cbs</span><span class="op">(</span></span>
 <span>  years <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  trade_recovery <span class="op">=</span> <span class="fu">.cbs_trade_recovery_choices</span><span class="op">(</span><span class="op">)</span>,</span>
-<span>  example <span class="op">=</span> <span class="cn">FALSE</span></span>
+<span>  example <span class="op">=</span> <span class="cn">FALSE</span>,</span>
+<span>  options <span class="op">=</span> <span class="cn">NULL</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -84,6 +85,13 @@ so asking for one never serves the other's result.</p></dd>
 <dd><p>If <code>TRUE</code>, return a small example output without
 downloading remote data. Default is <code>FALSE</code>. The example is the same
 fixture under either <code>trade_recovery</code>.</p></dd>
+
+
+<dt id="arg-options">options<a class="anchor" aria-label="anchor" href="#arg-options"></a></dt>
+<dd><p>Optional policy and methodology options created by
+<code><a href="cbs_options.html">cbs_options()</a></code>. When <code>NULL</code> (default), uses
+<code>cbs_options(trade_recovery = trade_recovery)</code> and keeps the default cache
+slot names unchanged. Non-default options get their own cache slots.</p></dd>
 
 </dl></div>
     <div class="section level2">

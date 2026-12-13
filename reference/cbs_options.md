@@ -3,7 +3,7 @@
 Groups the policy and methodology switches for
 [`build_commodity_balances()`](https://eduaguilera.github.io/whep/reference/build_commodity_balances.md)
 into a validated options object so callers pass one structured argument
-instead of 17 individual flags.
+instead of 21 individual flags.
 
 ## Usage
 
@@ -24,7 +24,12 @@ cbs_options(
   tobacco_leaf_use = .tobacco_leaf_use_choices(),
   fbs_trade_basis = .fbs_trade_basis_choices(),
   residue_backcast = .cbs_residue_backcast_choices(),
-  method_cbs_account = c("source", "balance_residual")
+  method_cbs_account = c("source", "balance_residual"),
+  method_balance = .cbs_method_balance_choices(),
+  backcast_method = .cbs_backcast_method_choices(),
+  combine_mode = .cbs_combine_mode_choices(),
+  reconcile_mirror = FALSE,
+  include_uncertainty = FALSE
 )
 ```
 
@@ -674,6 +679,68 @@ cbs_options(
   2015 wheat goes from 1,984 kt to none, and Malaysia's 2020 palm kernel
   oil from 760 kt to 2,178 kt.
 
+- method_balance:
+
+  Final supply-use balancing method. One of `"legacy"` (default),
+  `"stone_byron_discrepancy"`, or `"stone_byron_exact"`.
+
+  - `"legacy"` keeps the existing sequential balancing in
+    `.cbs_final_balance()` (`0.00e+00` change to default outputs).
+
+  - `"stone_byron_discrepancy"` reconciles each `(year, polity, item)`
+    row with
+    [`reconcile_cbs_balances()`](https://eduaguilera.github.io/whep/reference/reconcile_cbs_balances.md)
+    (`closure = "discrepancy"`), weighting adjustments by observation
+    reliability (flag/source provenance and any propagated
+    `value_sd_log`) and recording an explicit signed
+    `balance_discrepancy` element alongside `method_balance`.
+
+  - `"stone_byron_exact"` runs the same bounded variance-weighted GLS
+    reconciliation with `closure = "exact"`
+    (`balance_discrepancy == 0`).
+
+  Measured on a real 2010-2013 build (80,617 keys,
+  `method_cbs_account = "source"`): `abs(balance_discrepancy)` falls
+  from 998.12 Mt (`"legacy"`) to 133.96 Mt (`"stone_byron_discrepancy"`,
+  -86.6%) and 0.00 Mt (`"stone_byron_exact"`), with 100% accounting
+  closure under all three; official `"A"` cells move by a median 0.004%
+  (12.82 Mt total under `"stone_byron_discrepancy"`, 25.19 Mt under
+  `"stone_byron_exact"`).
+
+- backcast_method:
+
+  Pre-1961 historical destiny backcasting method passed to
+  `.cbs_extend_historical()`. One of `"legacy"` (default) or
+  `"ssm_proxy"` (state-space proxy backcasting with income-adjusted
+  population drivers and robust 1961-1965 anchoring). Measured on a real
+  1955-1965 build, `"ssm_proxy"` adds 17,828 pre-1961 rows (2,805 keys)
+  and leaves 1961-1965 totals unchanged.
+
+- combine_mode:
+
+  Multi-source consolidation mode passed to `.cbs_combine_sources()`.
+  One of `"priority"` (default, vintage hierarchy with `0.00e+00`
+  change) or `"precision"` (inverse-variance log-scale pooling with
+  `method_consolidation` and `conflict_flag`).
+
+- reconcile_mirror:
+
+  Logical scalar. If `FALSE` (default), trade imputation uses unilateral
+  reporter totals (`faostat-trade-totals` plus `fishstat-trade`). If
+  `TRUE`, reconciles bilateral trade mirrors through
+  [`reconcile_trade_matrix()`](https://eduaguilera.github.io/whep/reference/reconcile_trade_matrix.md)
+  (`.cbs_reconcile_bilateral_trade()`) before trade recovery and
+  imputation, attaching `trade_mirror_summary` and
+  `trade_mirror_residuals` attributes.
+
+- include_uncertainty:
+
+  Logical scalar. If `FALSE` (default), returns the lean standard CBS
+  schema. If `TRUE`, propagates opt-in per-row uncertainty columns
+  (`imputation_status`, `value_sd_log`, `value_lower`, and
+  `value_upper`, 90% log-normal intervals) from source consolidation,
+  historical backcasting, and flag/source provenance.
+
 ## Value
 
 A validated list of class `"whep_cbs_options"`.
@@ -729,6 +796,21 @@ cbs_options()
 #> 
 #> $method_cbs_account
 #> [1] "source"
+#> 
+#> $method_balance
+#> [1] "legacy"
+#> 
+#> $backcast_method
+#> [1] "legacy"
+#> 
+#> $combine_mode
+#> [1] "priority"
+#> 
+#> $reconcile_mirror
+#> [1] FALSE
+#> 
+#> $include_uncertainty
+#> [1] FALSE
 #> 
 #> attr(,"class")
 #> [1] "whep_cbs_options"
