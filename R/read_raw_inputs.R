@@ -243,8 +243,17 @@
       class = "whep_unit_label_coerced"
     )
   }
-  blank <- is.na(unit) | !nzchar(stringr::str_squish(as.character(unit)))
-  n_blank <- sum(blank)
+  if (length(unit) == 0L) {
+    return(invisible(unit))
+  }
+  u_chr <- as.character(unit)
+  u_vals <- unique(u_chr)
+  bad_vals <- u_vals[is.na(u_vals) | !nzchar(stringr::str_squish(u_vals))]
+  n_blank <- if (length(bad_vals) == 0L) {
+    0L
+  } else {
+    sum(is.na(u_chr) | u_chr %in% bad_vals[!is.na(bad_vals)])
+  }
   if (n_blank > 0L) {
     cli::cli_abort(
       c(
@@ -506,10 +515,23 @@
 
   has_flag <- "fao_flag" %in% names(dt)
   if (has_flag) {
-    dt <- dt[,
-      .(value = sum(value, na.rm = TRUE), fao_flag = .fold_fao_flag(fao_flag)),
-      by = by_cols
-    ]
+    enc <- .dt_encode_flag(dt$fao_flag)
+    if (length(enc$vocab) == 0L) {
+      dt <- dt[, .(value = sum(value, na.rm = TRUE)), by = by_cols]
+      dt[, fao_flag := NA_character_]
+    } else {
+      dt[, `:=`(.f_lo = enc$lo, .f_hi = enc$hi)]
+      dt <- dt[,
+        .(
+          value = sum(value, na.rm = TRUE),
+          .f_lo = min(.f_lo),
+          .f_hi = max(.f_hi)
+        ),
+        by = by_cols
+      ]
+      dt[, fao_flag := .dt_decode_flag(.f_lo, .f_hi, enc$vocab)]
+      dt[, c(".f_lo", ".f_hi") := NULL]
+    }
   } else {
     dt <- dt[, .(value = sum(value, na.rm = TRUE)), by = by_cols]
   }
@@ -543,6 +565,31 @@
 .fold_fao_flag <- function(fao_flag) {
   distinct_flags <- unique(fao_flag[!is.na(fao_flag)])
   if (length(distinct_flags) == 1L) distinct_flags else NA_character_
+}
+
+# Encode character flags into integer (lo, hi) columns so a single C GForce
+# pass (`min(.f_lo)`, `max(.f_hi)`) reproduces `.fold_fao_flag()` with zero
+# per-group R calls: a group agrees iff `min(.f_lo) == max(.f_hi)`.
+.dt_encode_flag <- function(fao_flag) {
+  vocab <- unique(fao_flag[!is.na(fao_flag)])
+  if (length(vocab) == 0L) {
+    return(list(vocab = character(), lo = integer(), hi = integer()))
+  }
+  id <- match(fao_flag, vocab)
+  na_id <- is.na(id)
+  list(
+    vocab = vocab,
+    lo = data.table::fifelse(na_id, .Machine$integer.max, id),
+    hi = data.table::fifelse(na_id, 0L, id)
+  )
+}
+
+.dt_decode_flag <- function(f_lo, f_hi, vocab) {
+  if (length(vocab) == 0L) {
+    return(rep(NA_character_, length(f_lo)))
+  }
+  idx <- data.table::fifelse(f_lo == f_hi, f_lo, NA_integer_)
+  vocab[idx]
 }
 
 # `.fold_fao_flag()`'s rule applied per group, without calling it once per
@@ -650,7 +697,8 @@
   years = NULL,
   keep_elements = character(),
   elements = NULL,
-  keep_members = FALSE
+  keep_members = FALSE,
+  sort = TRUE
 ) {
   cb_elements <- c(
     "production",
@@ -748,13 +796,15 @@
   # pins at 1950-1965, `.read_fao_trade()` came back in a different order in
   # every one of three sessions (339,220 rows, same rows, same values,
   # whep#420). The key is the aggregation key, so the order is total.
-  data.table::setorderv(
-    out,
-    intersect(
-      c("year", "area_code", "item_cbs_code", "item_cbs", "element", "unit"),
-      names(out)
+  if (isTRUE(sort)) {
+    data.table::setorderv(
+      out,
+      intersect(
+        c("year", "area_code", "item_cbs_code", "item_cbs", "element", "unit"),
+        names(out)
+      )
     )
-  )
+  }
   data.table::setattr(out, "source_accounts", source_accounts)
   data.table::setattr(out, "stock_convention", "addition_positive")
   out
@@ -770,7 +820,8 @@
     pin_alias,
     years = years,
     elements = elements,
-    keep_members = keep_members
+    keep_members = keep_members,
+    sort = FALSE
   )
   items <- .items_cbs_bridge()
   # Keyed on the code alone, and the label replaced by the `items_full` one.

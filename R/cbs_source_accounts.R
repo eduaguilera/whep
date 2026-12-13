@@ -13,54 +13,81 @@
     "Tourist consumption",
     "Domestic supply quantity"
   )
-  records <- tibble::as_tibble(dt) |>
-    dplyr::filter(element %in% elements) |>
-    ensure_columns(tibble::tibble(fao_flag = character())) |>
-    dplyr::select(
-      year,
-      area_code,
-      item_cbs_code,
-      element,
-      unit,
-      value,
-      fao_flag
-    ) |>
-    .add_polity_columns_dt(
-      include_unmapped = TRUE,
-      backcast_anchor = 1850L
-    ) |>
-    tibble::as_tibble() |>
-    dplyr::transmute(
-      year,
-      source_area_code = area_code,
-      source_item_code = item_cbs_code,
-      source_element = element,
-      source_unit = as.character(unit),
-      source_value = value,
-      fao_flag,
-      reporting_polity_code = polity_code,
-      source_alias = pin_alias,
-      source_stock_convention = dplyr::if_else(
-        source_element == "Stock Variation",
-        .fao_stock_convention(pin_alias),
-        NA_character_
-      )
-    )
-  versions <- whep::whep_inputs |>
-    dplyr::select(source_alias = alias, source_version = version)
-  records |>
-    dplyr::left_join(
-      versions,
-      by = "source_alias",
-      relationship = "many-to-one"
-    ) |>
-    dplyr::arrange(
-      year,
-      source_area_code,
-      source_item_code,
-      source_element,
-      source_unit
-    )
+  src <- if (data.table::is.data.table(dt)) {
+    dt
+  } else {
+    data.table::setDT(as.list(dt))
+  }
+  sub <- src[element %in% elements]
+  if (nrow(sub) == 0L) {
+    return(tibble::tibble(
+      year = src$year[0L],
+      source_area_code = src$area_code[0L],
+      source_item_code = src$item_cbs_code[0L],
+      source_element = character(),
+      source_unit = character(),
+      source_value = numeric(),
+      fao_flag = character(),
+      reporting_polity_code = character(),
+      source_alias = character(),
+      source_stock_convention = character(),
+      source_version = character()
+    ))
+  }
+  keep <- c("year", "area_code", "item_cbs_code", "element", "unit", "value")
+  has_flag <- "fao_flag" %in% names(sub)
+  if (has_flag) {
+    keep <- c(keep, "fao_flag")
+  }
+  sub <- sub[, keep, with = FALSE]
+  if (!has_flag) {
+    sub[, fao_flag := NA_character_]
+  }
+  sub <- .add_polity_columns_dt(
+    sub,
+    include_unmapped = TRUE,
+    backcast_anchor = 1850L
+  )
+  versions <- whep::whep_inputs
+  v_idx <- match(pin_alias, versions$alias)
+  src_ver <- if (is.na(v_idx)) {
+    NA_character_
+  } else {
+    as.character(versions$version[v_idx])
+  }
+  stock_conv <- .fao_stock_convention(pin_alias)
+  n_rows <- nrow(sub)
+  out_dt <- data.table::setDT(list(
+    year = sub$year,
+    source_area_code = sub$area_code,
+    source_item_code = sub$item_cbs_code,
+    source_element = sub$element,
+    source_unit = as.character(sub$unit),
+    source_value = sub$value,
+    fao_flag = sub$fao_flag,
+    reporting_polity_code = sub$polity_code,
+    source_alias = rep(pin_alias, n_rows),
+    source_stock_convention = data.table::fifelse(
+      sub$element == "Stock Variation",
+      stock_conv,
+      NA_character_
+    ),
+    source_version = rep(src_ver, n_rows)
+  ))
+  data.table::setorderv(
+    out_dt,
+    c(
+      "year",
+      "source_area_code",
+      "source_item_code",
+      "source_element",
+      "source_unit"
+    ),
+    na.last = TRUE
+  )
+  data.table::setDF(out_dt)
+  attr(out_dt, ".internal.selfref") <- NULL
+  tibble::as_tibble(out_dt)
 }
 
 # Statistical residuals retain their source meaning. The model discrepancy
