@@ -737,65 +737,301 @@
 # -- Final balance -------------------------------------------------------------
 
 .cbs_final_balance <- function(cbs_raw7, years, src_lookup = NULL) {
-  items <- whep::items_full
   key_col <- .cbs_bal_key(cbs_raw7)
   merge_cols <- c("year", key_col, "item_cbs_code", "element")
+  dt_in <- data.table::setDT(as.list(cbs_raw7))
+  yr_keep <- dt_in[["year"]] %in% years
+  all_years <- all(yr_keep)
 
-  # Save source provenance before test_cbs pivot cycles
-  if (is.null(src_lookup)) {
-    dt_src <- if (data.table::is.data.table(cbs_raw7)) {
-      cbs_raw7
+  # Save source provenance before test_cbs pivot cycle
+  dedup_src <- is.null(src_lookup)
+  if (dedup_src) {
+    src_cols <- c(merge_cols, "source", intersect("fao_flag", names(dt_in)))
+    src_lookup <- if (all_years) {
+      data.table::setDT(as.list(dt_in)[src_cols])
     } else {
-      data.table::as.data.table(cbs_raw7)
+      dt_in[yr_keep, src_cols, with = FALSE]
     }
-    src_cols <- c(merge_cols, "source", intersect("fao_flag", names(dt_src)))
-    src_lookup <- unique(dt_src[, src_cols, with = FALSE], by = merge_cols)
-  } else if (
-    key_col == "polity_code" && !rlang::has_name(src_lookup, "polity_code")
+  } else {
+    if (
+      key_col == "polity_code" && !rlang::has_name(src_lookup, "polity_code")
+    ) {
+      src_lookup <- .ensure_polity_key(src_lookup)
+    }
+    if (!data.table::is.data.table(src_lookup)) {
+      src_lookup <- data.table::setDT(as.list(src_lookup))
+    }
+  }
+
+  keep_in <- setdiff(names(dt_in), c("source", "fao_flag"))
+  cbs_in <- if (all_years) {
+    data.table::setDT(as.list(dt_in)[keep_in])
+  } else {
+    dt_in[yr_keep, keep_in, with = FALSE]
+  }
+
+  cbs_wide <- .test_cbs(cbs_in)
+  cbs_wide <- .cbs_fix_final_balance(cbs_wide)
+  cbs_wide <- .test_cbs_score(cbs_wide, update_multi_type = FALSE)
+  cbs_wide <- .cbs_apply_default_destiny(cbs_wide)
+
+  .cbs_final_melt_src(
+    cbs_wide,
+    src_lookup,
+    merge_cols,
+    key_col,
+    dedup_src = dedup_src
+  )
+}
+
+.cbs_apply_default_destiny <- function(cbs_wide) {
+  dp_mask <- cbs_wide[["check"]] == FALSE &
+    cbs_wide[["destiny_replacement"]] == "default_prone"
+  if (!any(dp_mask, na.rm = TRUE)) {
+    return(cbs_wide)
+  }
+  items_dd <- unique(
+    data.table::as.data.table(whep::items_full)[, .(
+      item_cbs,
+      default_destiny
+    )],
+    by = "item_cbs"
+  )
+  dd <- items_dd[["default_destiny"]][data.table::chmatch(
+    cbs_wide[["item_cbs"]],
+    items_dd[["item_cbs"]]
+  )]
+  data.table::set(cbs_wide, j = "default_destiny", value = dd)
+  cbs_wide <- .fill_default_destiny(cbs_wide, dp_mask)
+  data.table::set(cbs_wide, j = "default_destiny", value = NULL)
+  cbs_wide
+}
+
+.cbs_encode_key_pair <- function(x, y) {
+  if (is.character(y)) {
+    u <- unique(y)
+    return(list(
+      x = data.table::chmatch(as.character(x), u) - 1L,
+      y = data.table::chmatch(y, u) - 1L,
+      k = length(u)
+    ))
+  }
+  if (is.numeric(y) && is.numeric(x)) {
+    rg <- range(y)
+    if (all(is.finite(rg)) && max(abs(rg)) < 2e9) {
+      span <- as.double(rg[2L]) - as.double(rg[1L]) + 1
+      if (span >= 1 && span <= 65536) {
+        yi <- if (is.integer(y)) y else as.integer(y)
+        if (is.integer(y) || all(yi == y)) {
+          min_y <- as.integer(rg[1L])
+          n_span <- as.integer(span)
+          y_off <- yi - min_y + 1L
+          present <- logical(n_span)
+          present[y_off] <- TRUE
+          k <- sum(present)
+          lut <- integer(n_span)
+          lut[present] <- seq_len(k)
+          xi <- if (is.integer(x)) x else suppressWarnings(as.integer(x))
+          in_rg <- !is.na(x) &
+            !is.na(xi) &
+            (is.integer(x) | xi == x) &
+            xi >= min_y &
+            xi <= (min_y + n_span - 1L)
+          x_id <- rep(NA_integer_, length(x))
+          if (any(in_rg)) {
+            mapped <- lut[xi[in_rg] - min_y + 1L]
+            mapped[mapped == 0L] <- NA_integer_
+            x_id[in_rg] <- mapped - 1L
+          }
+          return(list(x = x_id, y = lut[y_off] - 1L, k = k))
+        }
+      }
+    }
+  }
+  u <- unique(y)
+  list(x = match(x, u) - 1L, y = match(y, u) - 1L, k = length(u))
+}
+
+.cbs_dense_src_idx <- function(
+  cbs_wide,
+  nz_list,
+  measure_cols,
+  src_lookup,
+  key_col,
+  dedup_src = FALSE
+) {
+  if (
+    anyNA(src_lookup[["year"]]) ||
+      anyNA(src_lookup[[key_col]]) ||
+      anyNA(src_lookup[["item_cbs_code"]]) ||
+      anyNA(src_lookup[["element"]])
   ) {
-    src_lookup <- .ensure_polity_key(src_lookup)
+    return(NULL)
   }
 
-  items_dd <- data.table::as.data.table(items)[,
-    .(item_cbs, default_destiny)
-  ]
-  items_dd <- unique(items_dd, by = "item_cbs")
-
-  cbs_raw8 <- cbs_raw7 |>
-    dplyr::filter(year %in% years) |>
-    .drop_cbs_provenance() |>
-    .test_cbs()
-  cbs_raw8 <- merge(
-    cbs_raw8,
-    items_dd,
-    by = "item_cbs",
-    all.x = TRUE,
-    sort = FALSE
+  ye <- .cbs_encode_key_pair(cbs_wide[["year"]], src_lookup[["year"]])
+  pe <- .cbs_encode_key_pair(cbs_wide[[key_col]], src_lookup[[key_col]])
+  ie <- .cbs_encode_key_pair(
+    cbs_wide[["item_cbs_code"]],
+    src_lookup[["item_cbs_code"]]
   )
-  cbs_raw8 <- .cbs_fix_final_balance(cbs_raw8)
-  cbs_raw8[, default_destiny := NULL]
-  cbs_raw8 <- .untest_cbs(cbs_raw8)
+  dom <- as.double(ye$k) * as.double(pe$k) * as.double(ie$k)
+  if (dom <= 0 || dom > 15000000) {
+    return(NULL)
+  }
 
-  cbs_out <- .test_cbs(cbs_raw8)
-  cbs_out <- merge(
+  wide_slot <- (ye$x * pe$k + pe$x) * ie$k + ie$x + 1L
+  rhs_slot <- (ye$y * pe$k + pe$y) * ie$k + ie$y + 1L
+
+  re_raw <- src_lookup[["element"]]
+  re_chr <- if (is.factor(re_raw)) as.character(re_raw) else re_raw
+  re_id <- data.table::chmatch(re_chr, measure_cols, nomatch = 0L)
+  keep_r <- which(re_id > 0L)
+  f_r <- structure(
+    re_id[keep_r],
+    levels = as.character(seq_along(measure_cols)),
+    class = "factor"
+  )
+  r_by_el <- split.default(keep_r, f_r)
+
+  lut <- integer(as.integer(dom))
+  idx_list <- vector("list", length(measure_cols))
+  for (k in seq_along(measure_cols)) {
+    nz <- nz_list[[k]]
+    if (length(nz) == 0L) {
+      idx_list[[k]] <- integer(0L)
+      next
+    }
+    r_rows <- r_by_el[[k]]
+    if (length(r_rows) == 0L) {
+      idx_list[[k]] <- rep(NA_integer_, length(nz))
+      next
+    }
+    rs <- rhs_slot[r_rows]
+    if (dedup_src) {
+      lut[rev(rs)] <- rev(r_rows)
+    } else {
+      lut[rs] <- r_rows
+      if (!all(lut[rs] == r_rows)) {
+        return(NULL)
+      }
+    }
+    ws <- wide_slot[nz]
+    hit <- rep(NA_integer_, length(nz))
+    ok <- !is.na(ws)
+    if (any(ok)) {
+      h <- lut[ws[ok]]
+      h[h == 0L] <- NA_integer_
+      hit[ok] <- h
+    }
+    idx_list[[k]] <- hit
+    lut[rs] <- 0L
+  }
+  unlist(idx_list, use.names = FALSE)
+}
+
+.cbs_final_melt_src <- function(
+  cbs_wide,
+  src_lookup,
+  merge_cols,
+  key_col,
+  dedup_src = FALSE
+) {
+  drop_cols <- intersect(
+    c(
+      "ds_destinies",
+      "balance",
+      "balance2",
+      "multi_type",
+      "default_destiny",
+      "destiny_replacement",
+      "check"
+    ),
+    names(cbs_wide)
+  )
+  for (col in drop_cols) {
+    data.table::set(cbs_wide, j = col, value = NULL)
+  }
+
+  element_cols <- c(
+    "domestic_supply",
+    "export",
+    "feed",
+    "food",
+    "import",
+    "other_uses",
+    "processing",
+    "processing_primary",
+    "production",
+    "seed",
+    "stock_variation"
+  )
+  measure_cols <- intersect(element_cols, names(cbs_wide))
+  id_cols <- setdiff(names(cbs_wide), measure_cols)
+
+  nz_list <- vector("list", length(measure_cols))
+  val_list <- vector("list", length(measure_cols))
+  for (k in seq_along(measure_cols)) {
+    v <- cbs_wide[[measure_cols[k]]]
+    nz <- which(!is.na(v) & v != 0)
+    nz_list[[k]] <- nz
+    val_list[[k]] <- v[nz]
+  }
+
+  row_idx <- unlist(nz_list, use.names = FALSE)
+  counts <- lengths(nz_list)
+  cbs_out <- cbs_wide[row_idx, id_cols, with = FALSE]
+  data.table::set(cbs_out, j = "element", value = rep(measure_cols, counts))
+  data.table::set(
     cbs_out,
-    items_dd,
-    by = "item_cbs",
-    all.x = TRUE,
-    sort = FALSE
+    j = "value",
+    value = unlist(val_list, use.names = FALSE)
   )
-  dp_mask <- cbs_out$check == FALSE &
-    cbs_out$destiny_replacement == "default_prone"
-  cbs_out <- .fill_default_destiny(cbs_out, dp_mask)
-  cbs_out[, default_destiny := NULL]
-  cbs_out <- .untest_cbs(cbs_out)
 
-  if (!data.table::is.data.table(cbs_out)) {
-    data.table::setDT(cbs_out)
+  extra_src <- setdiff(names(src_lookup), merge_cols)
+  out_order <- c(merge_cols, setdiff(id_cols, merge_cols), "value", extra_src)
+  if (length(extra_src) == 0L) {
+    data.table::setcolorder(cbs_out, out_order)
+    return(cbs_out)
   }
-  cbs_out <- cbs_out[value != 0]
-  if (!data.table::is.data.table(src_lookup)) {
-    data.table::setDT(src_lookup)
+
+  has_collision <- any(extra_src %in% names(cbs_out))
+  if (!has_collision && nrow(cbs_out) == 0L) {
+    for (col in extra_src) {
+      data.table::set(cbs_out, j = col, value = src_lookup[[col]][0L])
+    }
+    data.table::setcolorder(cbs_out, out_order)
+    return(cbs_out)
+  }
+  if (!has_collision && nrow(src_lookup) == 0L) {
+    na_idx <- rep(NA_integer_, nrow(cbs_out))
+    for (col in extra_src) {
+      data.table::set(cbs_out, j = col, value = src_lookup[[col]][na_idx])
+    }
+    data.table::setcolorder(cbs_out, out_order)
+    return(cbs_out)
+  }
+
+  if (!has_collision) {
+    idx <- .cbs_dense_src_idx(
+      cbs_wide,
+      nz_list,
+      measure_cols,
+      src_lookup,
+      key_col,
+      dedup_src = dedup_src
+    )
+    if (!is.null(idx)) {
+      for (col in extra_src) {
+        data.table::set(cbs_out, j = col, value = src_lookup[[col]][idx])
+      }
+      data.table::setcolorder(cbs_out, out_order)
+      return(cbs_out)
+    }
+  }
+
+  if (dedup_src) {
+    src_lookup <- unique(src_lookup, by = merge_cols)
   }
   merge(
     cbs_out,
@@ -867,14 +1103,36 @@
 # recompute export from the clamped supply so the export fix cannot read a
 # negative supply, and clamp export at 0 so no negative exports survive.
 .cbs_fix_final_balance <- function(cbs_dt) {
-  cbs_dt[, domestic_supply := pmax(domestic_supply, 0)]
-  cbs_dt[,
-    export := data.table::fifelse(
-      balance < 0,
-      pmax(production + import - stock_variation - domestic_supply, 0),
-      export
-    )
-  ]
+  if (!data.table::is.data.table(cbs_dt)) {
+    data.table::setDT(cbs_dt)
+  }
+  ds <- pmax(cbs_dt[["domestic_supply"]], 0)
+  data.table::set(cbs_dt, j = "domestic_supply", value = ds)
+  bal <- cbs_dt[["balance"]]
+  neg <- which(bal < 0)
+  na_bal <- which(is.na(bal))
+  if (length(neg) > 0L || length(na_bal) > 0L) {
+    if (!is.double(cbs_dt[["export"]])) {
+      data.table::set(
+        cbs_dt,
+        j = "export",
+        value = as.double(cbs_dt[["export"]])
+      )
+    }
+    if (length(neg) > 0L) {
+      new_exp <- pmax(
+        cbs_dt[["production"]][neg] +
+          cbs_dt[["import"]][neg] -
+          cbs_dt[["stock_variation"]][neg] -
+          ds[neg],
+        0
+      )
+      data.table::set(cbs_dt, i = neg, j = "export", value = new_exp)
+    }
+    if (length(na_bal) > 0L) {
+      data.table::set(cbs_dt, i = na_bal, j = "export", value = NA_real_)
+    }
+  }
   cbs_dt[]
 }
 

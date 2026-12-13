@@ -891,3 +891,112 @@ testthat::test_that("polity boundary helpers abort cleanly when territorial keys
     class = "whep_missing_polity_key"
   )
 })
+
+testthat::test_that(".cbs_reclassify_processing conserves mass and handles edge cases", {
+  cb_glo <- tibble::tribble(
+    ~year, ~ProcessedItem, ~item_cbs,        ~Product_fraction, ~Value_fraction,
+    2015L, "Groundnuts",   "Groundnut Oil",  0.30,              0.60,
+    2015L, "Groundnuts",   "Groundnut Cake", 0.50,              0.40
+  )
+  # ESP has low oil/cake output -> shortfall reclassification, NO existing other_uses
+  # FRA has low oil/cake output -> shortfall reclassification, EXISTING other_uses
+  # DEU has full oil/cake output -> value_scaling >= 1, untouched
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs,        ~item_cbs_code, ~element,     ~value, ~source,           ~fao_flag,
+    2015L, "ESP-1800-2025", "Groundnuts",     2552,           "processing", 1000,   "FAOSTAT_FBS_New", "A",
+    2015L, "ESP-1800-2025", "Groundnut Oil",  2572,           "production", 30,     "Processed",       "E",
+    2015L, "ESP-1800-2025", "Groundnut Cake", 2591,           "production", 50,     "Processed",       "E",
+    2015L, "FRA-1919-2025", "Groundnuts",     2552,           "processing", 500,    "FAOSTAT_FBS_New", "A",
+    2015L, "FRA-1919-2025", "Groundnuts",     2552,           "other_uses", 40,     "FAOSTAT_FBS_New", "I",
+    2015L, "FRA-1919-2025", "Groundnut Oil",  2572,           "production", 15,     "Processed",       "E",
+    2015L, "FRA-1919-2025", "Groundnut Cake", 2591,           "production", 25,     "Processed",       "E",
+    2015L, "DEU-1990-2025", "Groundnuts",     2552,           "processing", 200,    "FAOSTAT_FBS_New", "A",
+    2015L, "DEU-1990-2025", "Groundnut Oil",  2572,           "production", 60,     "Processed",       "E",
+    2015L, "DEU-1990-2025", "Groundnut Cake", 2591,           "production", 100,    "Processed",       "E"
+  )
+
+  # Total processed output / raw = 0.10 -> value_scaling = 0.10 / 0.30 = 1/3
+  # Reclassified fraction = 2/3 -> ESP moves 2000/3, FRA moves 1000/3, DEU moves 0.
+  res <- whep:::.cbs_reclassify_processing(cbs, cb_glo)
+  testthat::expect_s3_class(res, "tbl_df")
+
+  # Mass conservation invariant: processing + other_uses is preserved per polity
+  before_mass <- cbs |>
+    dplyr::filter(.data$item_cbs_code == 2552) |>
+    dplyr::summarise(total = sum(.data$value), .by = "polity_code") |>
+    dplyr::arrange(.data$polity_code)
+  after_mass <- res |>
+    dplyr::filter(.data$item_cbs_code == 2552) |>
+    dplyr::summarise(total = sum(.data$value), .by = "polity_code") |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_equal(after_mass$total, before_mass$total, tolerance = 1e-12)
+
+  # ESP gained a new other_uses row (2000/3) with NA provenance
+  esp_oth <- dplyr::filter(
+    res,
+    .data$polity_code == "ESP-1800-2025",
+    .data$item_cbs_code == 2552,
+    .data$element == "other_uses"
+  )
+  testthat::expect_equal(nrow(esp_oth), 1L)
+  testthat::expect_equal(esp_oth$value, 1000 * (2 / 3), tolerance = 1e-12)
+  testthat::expect_true(is.na(esp_oth$source))
+
+  # FRA incremented its existing other_uses row and kept original provenance
+  fra_oth <- dplyr::filter(
+    res,
+    .data$polity_code == "FRA-1919-2025",
+    .data$item_cbs_code == 2552,
+    .data$element == "other_uses"
+  )
+  testthat::expect_equal(fra_oth$value, 40 + 500 * (2 / 3), tolerance = 1e-12)
+  testthat::expect_equal(fra_oth$source, "FAOSTAT_FBS_New")
+  testthat::expect_equal(fra_oth$fao_flag, "I")
+
+  # DEU untouched (no other_uses created)
+  deu_proc <- dplyr::filter(
+    res,
+    .data$polity_code == "DEU-1990-2025",
+    .data$item_cbs_code == 2552
+  )
+  testthat::expect_equal(deu_proc$element, "processing")
+  testthat::expect_equal(deu_proc$value, 200)
+
+  # Empty input and no-processing input return clean schemas
+  res_empty <- whep:::.cbs_reclassify_processing(cbs[0L, ], cb_glo)
+  testthat::expect_equal(nrow(res_empty), 0L)
+  testthat::expect_true(all(
+    c("year", "polity_code", "source", "fao_flag", "value") %in%
+      names(res_empty)
+  ))
+
+  no_proc <- dplyr::filter(cbs, .data$element != "processing")
+  res_np <- whep:::.cbs_reclassify_processing(no_proc, cb_glo)
+  testthat::expect_equal(nrow(res_np), nrow(no_proc))
+
+  # Invalid polity_code still aborts with Policy 11 error class
+  bad_blank <- dplyr::mutate(cbs, polity_code = "  ")
+  testthat::expect_error(
+    whep:::.cbs_reclassify_processing(bad_blank, cb_glo),
+    class = "whep_invalid_polity_key"
+  )
+  bad_num <- dplyr::mutate(cbs, polity_code = 203L)
+  testthat::expect_error(
+    whep:::.cbs_reclassify_processing(bad_num, cb_glo),
+    class = "whep_invalid_polity_key"
+  )
+
+  # Explicit src_lookup with NA key exercises merge fallback cleanly
+  src_na <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~source,      ~fao_flag,
+    2015L, "DEU-1990-2025", 2552,           "processing", "CUSTOM_SRC", "Z",
+    2015L, NA_character_,   2552,           "processing", "NA_SRC",     "A"
+  )
+  res_fb <- whep:::.cbs_reclassify_processing(cbs, cb_glo, src_lookup = src_na)
+  testthat::expect_equal(
+    res_fb$source[
+      res_fb$polity_code == "DEU-1990-2025" & res_fb$item_cbs_code == 2552
+    ],
+    "CUSTOM_SRC"
+  )
+})
