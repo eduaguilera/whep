@@ -615,3 +615,348 @@ testthat::test_that("reconcile helpers preserve caller inputs with polity_code",
   reconcile_balance_multi(x0_m, sd_m, g_m)
   testthat::expect_identical(serialize(list(x0_m, sd_m, g_m), NULL), snap_mlt)
 })
+
+.rb_ref_cbs_row_by_row <- function(
+  cbs,
+  closure = "exact",
+  sd_rel = NULL,
+  options = list()
+) {
+  defaults <- c(
+    production = 0.03,
+    import = 0.05,
+    export = 0.05,
+    seed = 0.08,
+    food = 0.08,
+    stock_withdrawal = 0.15,
+    stock_addition = 0.15,
+    stock_variation = 0.15,
+    other_uses = 0.20,
+    feed = 0.20,
+    losses = 0.25,
+    processing = 0.25,
+    processing_primary = 0.25,
+    tourist_consumption = 0.25
+  )
+  if (!is.null(sd_rel)) {
+    defaults[names(sd_rel)] <- unname(as.numeric(sd_rel))
+  }
+  disc_rel <- if (is.null(options$discrepancy_rel_sd)) {
+    0.05
+  } else {
+    options$discrepancy_rel_sd
+  }
+  sd_floor <- if (is.null(options$sd_floor)) 1e-3 else options$sd_floor
+  mc_draws <- if (is.null(options$mc_draws)) {
+    0L
+  } else {
+    as.integer(options$mc_draws)
+  }
+
+  sup_all <- c("production", "import", "stock_withdrawal")
+  use_all <- c(
+    "export",
+    "food",
+    "feed",
+    "seed",
+    "processing",
+    "processing_primary",
+    "other_uses",
+    "losses",
+    "tourist_consumption",
+    "stock_addition"
+  )
+  sup_cols <- intersect(sup_all, names(cbs))
+  use_cols <- intersect(use_all, names(cbs))
+  has_sv <- ("stock_variation" %in% names(cbs)) &&
+    !any(c("stock_withdrawal", "stock_addition") %in% names(cbs))
+  cols <- c(sup_cols, use_cols, if (has_sv) "stock_variation")
+  g <- c(
+    rep(1, length(sup_cols)),
+    rep(-1, length(use_cols)),
+    if (has_sv) -1
+  )
+  lower <- c(
+    rep(0, length(sup_cols) + length(use_cols)),
+    if (has_sv) -Inf
+  )
+  is_sup <- c(
+    rep(TRUE, length(sup_cols)),
+    rep(FALSE, length(use_cols) + if (has_sv) 1L else 0L)
+  )
+
+  out <- tibble::as_tibble(cbs)
+  n <- nrow(out)
+  disc <- double(n)
+  res <- double(n)
+  b_act <- logical(n)
+  feas <- logical(n)
+  mc_mat <- if (mc_draws > 0L) matrix(NA_real_, n, length(cols)) else NULL
+
+  for (i in seq_len(n)) {
+    x_row <- vapply(cols, function(cl) as.numeric(out[[cl]][i]), double(1L))
+    sd_row <- vapply(
+      cols,
+      function(cl) {
+        xv <- as.numeric(out[[cl]][i])
+        drv <- pmax(abs(xv) * defaults[[cl]], sd_floor)
+        sd_cl <- paste0(cl, "_sd")
+        if (sd_cl %in% names(out) && !is.na(out[[sd_cl]][i])) {
+          as.numeric(out[[sd_cl]][i])
+        } else {
+          drv
+        }
+      },
+      double(1L)
+    )
+    pres <- !is.na(x_row)
+    if (!any(pres)) {
+      disc[i] <- NA_real_
+      res[i] <- NA_real_
+      b_act[i] <- FALSE
+      feas[i] <- FALSE
+      next
+    }
+    rhs <- if ("residuals" %in% names(out) && !is.na(out$residuals[i])) {
+      as.numeric(out$residuals[i])
+    } else {
+      0
+    }
+    disc_sd <- NULL
+    if (closure == "discrepancy") {
+      sm <- pres & is_sup
+      ss <- if (any(sm)) sum(x_row[sm]) else 0
+      sref <- if (ss > 0) ss else max(sum(abs(x_row[pres])), sd_floor, 1e-6)
+      disc_sd <- disc_rel * sref
+    }
+    fit <- reconcile_balance_block(
+      x0 = x_row[pres],
+      sd = sd_row[pres],
+      g = g[pres],
+      rhs = rhs,
+      options = list(
+        lower = lower[pres],
+        upper = Inf,
+        discrepancy_sd = disc_sd,
+        mc_draws = mc_draws,
+        seed = NULL
+      )
+    )
+    x_row[pres] <- fit$elements$value
+    for (j in seq_along(cols)) {
+      out[[cols[j]]][i] <- x_row[j]
+    }
+    disc[i] <- fit$discrepancy
+    res[i] <- fit$residual
+    b_act[i] <- any(fit$elements$bound_active)
+    feas[i] <- fit$feasible
+    if (mc_draws > 0L) {
+      mc_mat[i, pres] <- fit$elements$sd_mc
+    }
+  }
+  out$balance_discrepancy <- disc
+  out$balance_residual <- res
+  out$balance_bound_active <- b_act
+  out$balance_feasible <- feas
+  out$method_balance <- rep(paste0("stone_byron_", closure), n)
+  if (mc_draws > 0L) {
+    for (j in seq_along(cols)) {
+      out[[paste0(cols[j], "_sd_mc")]] <- mc_mat[, j]
+    }
+  }
+  out
+}
+
+testthat::test_that("reconcile_cbs_balances matches block solver across edge cases", {
+  cbs_edge <- tibble::tribble(
+    ~production, ~import, ~stock_withdrawal, ~export, ~food, ~feed,
+    ~production_sd, ~import_sd, ~food_sd, ~residuals,
+    # Interior positive row (no bounds active)
+    500, 100, 20, 80, 400, 100, NA_real_, NA_real_, NA_real_, 0,
+    # Already balanced with zero columns (bound_active must stay FALSE)
+    300, 50, 0, 50, 250, 50, NA_real_, NA_real_, NA_real_, 0,
+    # Imbalanced with zero supply & use columns (zero pre-clamping)
+    300, 50, 0, 50, 200, 0, NA_real_, NA_real_, NA_real_, 0,
+    # Multi-step positive cascade clamping
+    1000, 5, 2, 1, 100, 2, 10, 50, 50, 0,
+    # Explicit fixed supply (feasible)
+    100, 0, NA_real_, 10, 80, 5, 0, 0, NA_real_, 0,
+    # Explicit fixed supply (infeasible under exact, feasible under disc)
+    100, 0, NA_real_, 10, 80, 5, 0, 0, NA_real_, 120,
+    # All elements fixed and balanced
+    100, NA_real_, NA_real_, NA_real_, 100, NA_real_, 0, NA_real_, 0, 0,
+    # All elements fixed and imbalanced
+    100, NA_real_, NA_real_, NA_real_, 80, NA_real_, 0, NA_real_, 0, 0,
+    # Negative input with positive sd (fallback path)
+    -10, 100, 0, 5, 80, 5, NA_real_, NA_real_, NA_real_, 0,
+    # Negative input with sd = 0 (infeasible)
+    -10, 100, 0, 5, 80, 5, 0, NA_real_, NA_real_, 0,
+    # Huge explicit sd on zero column (cancellation guard)
+    100, 0, 0, 10, 50, 10, 1, 1e6, 1, 0,
+    # All-zero row with non-zero residual
+    0, 0, 0, 0, 0, 0, NA_real_, NA_real_, NA_real_, 5,
+    # All-NA row
+    NA_real_, NA_real_, NA_real_, NA_real_, NA_real_, NA_real_,
+    NA_real_, NA_real_, NA_real_, NA_real_,
+    # Only use columns present (all clamp to zero)
+    NA_real_, NA_real_, NA_real_, 40, 80, 10, NA_real_, NA_real_, NA_real_, 0
+  )
+
+  for (cl in c("exact", "discrepancy")) {
+    got <- reconcile_cbs_balances(cbs_edge, closure = cl)
+    ref <- .rb_ref_cbs_row_by_row(cbs_edge, closure = cl)
+
+    testthat::expect_identical(names(got), names(ref))
+    testthat::expect_identical(got$balance_feasible, ref$balance_feasible)
+    testthat::expect_identical(
+      got$balance_bound_active,
+      ref$balance_bound_active
+    )
+    testthat::expect_identical(got$method_balance, ref$method_balance)
+
+    num_cols <- c(
+      "production",
+      "import",
+      "stock_withdrawal",
+      "export",
+      "food",
+      "feed",
+      "balance_discrepancy",
+      "balance_residual"
+    )
+    for (nm in num_cols) {
+      testthat::expect_identical(is.na(got[[nm]]), is.na(ref[[nm]]))
+      ok <- !is.na(ref[[nm]])
+      testthat::expect_equal(got[[nm]][ok], ref[[nm]][ok], tolerance = 1e-12)
+    }
+  }
+
+  # sd_floor = 0 treats zero elements without explicit *_sd as fixed
+  got_f0 <- reconcile_cbs_balances(
+    cbs_edge,
+    closure = "exact",
+    options = list(sd_floor = 0)
+  )
+  ref_f0 <- .rb_ref_cbs_row_by_row(
+    cbs_edge,
+    closure = "exact",
+    options = list(sd_floor = 0)
+  )
+  testthat::expect_identical(got_f0$balance_feasible, ref_f0$balance_feasible)
+  testthat::expect_identical(
+    got_f0$balance_bound_active,
+    ref_f0$balance_bound_active
+  )
+  testthat::expect_equal(
+    got_f0$production[!is.na(ref_f0$production)],
+    ref_f0$production[!is.na(ref_f0$production)],
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("reconcile_cbs_balances matches block solver on batch + stock_variation + MC", {
+  withr::with_seed(2026L, {
+    n <- 120L
+    cbs_mix <- tibble::tibble(
+      year = rep(2000L, n),
+      production = stats::rlnorm(n, 6, 1.8),
+      import = ifelse(stats::runif(n) < 0.7, stats::rlnorm(n, 4, 1.5), 0),
+      stock_withdrawal = ifelse(
+        stats::runif(n) < 0.2,
+        stats::rlnorm(n, 3, 1),
+        0
+      ),
+      export = ifelse(stats::runif(n) < 0.6, stats::rlnorm(n, 4, 1.5), 0),
+      food = stats::rlnorm(n, 5.5, 1.8),
+      feed = ifelse(stats::runif(n) < 0.5, stats::rlnorm(n, 4.5, 1.5), 0),
+      stock_addition = ifelse(stats::runif(n) < 0.2, stats::rlnorm(n, 3, 1), 0)
+    )
+    cbs_sv <- tibble::tibble(
+      production = stats::rlnorm(40L, 5, 1.2),
+      import = ifelse(stats::runif(40L) < 0.5, stats::rlnorm(40L, 3, 1), 0),
+      export = ifelse(stats::runif(40L) < 0.5, stats::rlnorm(40L, 3, 1), 0),
+      food = stats::rlnorm(40L, 4.8, 1.2),
+      stock_variation = stats::rnorm(40L, 0, 40)
+    )
+  })
+
+  for (cl in c("exact", "discrepancy")) {
+    got_m <- reconcile_cbs_balances(cbs_mix, closure = cl)
+    ref_m <- .rb_ref_cbs_row_by_row(cbs_mix, closure = cl)
+    testthat::expect_identical(
+      got_m$balance_bound_active,
+      ref_m$balance_bound_active
+    )
+    testthat::expect_equal(
+      got_m$production,
+      ref_m$production,
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(got_m$food, ref_m$food, tolerance = 1e-12)
+    testthat::expect_equal(
+      got_m$balance_discrepancy,
+      ref_m$balance_discrepancy,
+      tolerance = 1e-12
+    )
+    testthat::expect_lt(max(abs(got_m$balance_residual)), 1e-9)
+
+    got_sv <- reconcile_cbs_balances(cbs_sv, closure = cl)
+    ref_sv <- .rb_ref_cbs_row_by_row(cbs_sv, closure = cl)
+    testthat::expect_equal(
+      got_sv$stock_variation,
+      ref_sv$stock_variation,
+      tolerance = 1e-12
+    )
+    testthat::expect_identical(
+      got_sv$balance_bound_active,
+      ref_sv$balance_bound_active
+    )
+  }
+
+  # Seeded MC uncertainty matches block-by-block solver on mixed rows
+  cbs_mc <- tibble::tribble(
+    ~production, ~import, ~food, ~feed, ~production_sd, ~food_sd,
+    200, 50, 180, 40, NA_real_, NA_real_,
+    100, 0, 80, 0, 0, 0,
+    NA_real_, NA_real_, NA_real_, NA_real_, NA_real_, NA_real_,
+    150, 10, 170, 5, NA_real_, NA_real_
+  )
+  got_mc <- reconcile_cbs_balances(
+    cbs_mc,
+    closure = "discrepancy",
+    options = list(mc_draws = 40L, seed = 99L)
+  )
+  ref_mc <- withr::with_seed(
+    99L,
+    .rb_ref_cbs_row_by_row(
+      cbs_mc,
+      closure = "discrepancy",
+      options = list(mc_draws = 40L)
+    )
+  )
+  for (col in c(
+    "production_sd_mc",
+    "import_sd_mc",
+    "food_sd_mc",
+    "feed_sd_mc"
+  )) {
+    testthat::expect_identical(is.na(got_mc[[col]]), is.na(ref_mc[[col]]))
+    ok <- !is.na(ref_mc[[col]])
+    testthat::expect_equal(
+      got_mc[[col]][ok],
+      ref_mc[[col]][ok],
+      tolerance = 1e-12
+    )
+  }
+
+  # Non-finite residual aborts cleanly
+  cbs_bad_rhs <- tibble::tibble(
+    production = 100,
+    food = 90,
+    residuals = Inf
+  )
+  testthat::expect_error(
+    reconcile_cbs_balances(cbs_bad_rhs),
+    "finite"
+  )
+})
