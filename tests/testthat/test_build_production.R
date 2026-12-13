@@ -2196,7 +2196,7 @@ test_that("build_primary_production output has no duplicate keys", {
   keys <- dplyr::select(
     result,
     year,
-    area_code,
+    polity_code,
     item_prod_code,
     unit
   )

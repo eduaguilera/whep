@@ -285,7 +285,7 @@ testthat::test_that("build_human_n example fixture is schema-complete", {
   out <- whep::build_human_n(example = TRUE)
   pointblank::expect_col_exists(
     out,
-    c("lon", "lat", "area_code", "year", "human_n_t", "method_human")
+    c("lon", "lat", "polity_code", "year", "human_n_t", "method_human")
   )
   pointblank::expect_col_vals_gte(out, "human_n_t", 0)
 })

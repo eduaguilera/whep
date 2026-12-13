@@ -4,8 +4,7 @@
 .feed_demand_contract <- function() {
   c(
     "year",
-    "area_code",
-    "polity_area_code",
+    "polity_code",
     "reporting_polity_code",
     "reporting_polity_name",
     "reporting_polity_has_geometry",
@@ -35,8 +34,7 @@ test_that("build_feed_intake_local(example = TRUE) returns the contract", {
     names(out),
     c(
       "year",
-      "area_code",
-      "polity_area_code",
+      "polity_code",
       "reporting_polity_code",
       "reporting_polity_name",
       "reporting_polity_has_geometry",

@@ -2105,7 +2105,7 @@ build_nitrogen_balance <- function(
 # different denominators.
 .example_nitrogen_balance <- function() {
   tibble::tribble(
-    ~area_code,
+    ~polity_code,
     ~item_cbs_code,
     ~year,
     ~area_ha,
@@ -2147,7 +2147,7 @@ build_nitrogen_balance <- function(
     ~method_n2o_indirect_nh3,
     ~method_leaching,
     ~method_drivers,
-    10L,
+    "AUS-1901-2025",
     2511L,
     2020L,
     120,

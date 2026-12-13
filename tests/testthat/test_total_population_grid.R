@@ -321,7 +321,14 @@ testthat::test_that("build_total_population_grid example fixture is schema-compl
   out <- whep::build_total_population_grid(example = TRUE)
   pointblank::expect_col_exists(
     out,
-    c("lon", "lat", "area_code", "year", "population", "reporting_polity_code")
+    c(
+      "lon",
+      "lat",
+      "polity_code",
+      "year",
+      "population",
+      "reporting_polity_code"
+    )
   )
   pointblank::expect_col_vals_gt(out, "population", 0)
 })

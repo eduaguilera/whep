@@ -66,8 +66,6 @@ testthat::test_that("the example fixture matches the documented contract", {
     c(
       "year",
       "polity_code",
-      "area_code",
-      "polity_area_code",
       "reporting_polity_code",
       "reporting_polity_name",
       "reporting_polity_has_geometry",
@@ -77,7 +75,7 @@ testthat::test_that("the example fixture matches the documented contract", {
   )
   testthat::expect_true(all(out$population > 0))
   testthat::expect_type(out$polity_code, "character")
-  testthat::expect_type(out$area_code, "integer")
+  testthat::expect_false("area_code" %in% names(out))
   # Populated, not merely present.
   testthat::expect_false(anyNA(out$polity_code))
   testthat::expect_false(anyNA(out$reporting_polity_code))
@@ -97,25 +95,38 @@ testthat::test_that("ISO3 becomes a polity code and thousands persons", {
       data = list(gdp_population = .popf_raw())
     )
   )
-  esp <- dplyr::filter(out, .data$year == 2010L, .data$area_code == 203L)
+  esp <- dplyr::filter(
+    out,
+    .data$year == 2010L,
+    .data$polity_code == "ESP-1800-2025"
+  )
   testthat::expect_equal(esp$population, 46600)
-  deu <- dplyr::filter(out, .data$year == 2010L, .data$area_code == 79L)
+  deu <- dplyr::filter(
+    out,
+    .data$year == 2010L,
+    .data$polity_code == "DEU-1990-2025"
+  )
   testthat::expect_equal(deu$population, 81800)
 })
 
-testthat::test_that("historical twin ISO3 codes resolve to one area code each", {
-  # ETH is both 238 (Ethiopia) and 62 (Ethiopia PDR) in regions_full$code, and
-  # SDN both 276 and 206. Mapping through polity_area_code collapses each pair,
-  # so neither country is duplicated nor lands on its predecessor.
+testthat::test_that("historical twin ISO3 codes resolve to one polity each", {
   out <- suppressMessages(
     whep::read_population(
       population_source = "pin",
       data = list(gdp_population = .popf_raw())
     )
   )
-  testthat::expect_equal(sum(out$area_code == 238L & out$year == 2010L), 1L)
-  testthat::expect_equal(sum(out$area_code == 206L & out$year == 2010L), 1L)
-  testthat::expect_false(any(out$area_code %in% c(62L, 276L)))
+  testthat::expect_equal(
+    sum(out$polity_code == "ETH-1993-2025" & out$year == 2010L),
+    1L
+  )
+  testthat::expect_equal(
+    sum(out$polity_code == "SUD-1956-2011" & out$year == 2010L),
+    1L
+  )
+  testthat::expect_false(any(
+    out$polity_code %in% c("ETH-1952-1993", "SDN-2011-2025")
+  ))
 })
 
 testthat::test_that("regional residual aggregates are dropped and reported", {
@@ -132,7 +143,7 @@ testthat::test_that("regional residual aggregates are dropped and reported", {
       data = list(gdp_population = .popf_raw())
     )
   )
-  testthat::expect_false(any(is.na(out$area_code)))
+  testthat::expect_false(anyNA(out$polity_code))
   # The residual's 200 people are gone, so the total is countries-only.
   testthat::expect_equal(sum(out$population[out$year == 2010L]), 251000)
 })
@@ -174,8 +185,17 @@ testthat::test_that("read_population keeps unfolded territories as separate rows
   )
   testthat::expect_equal(nrow(out), 8L)
   testthat::expect_setequal(
-    out$area_code,
-    c(61L, 154L, 203L, 209L, 212L, 276L, 277L, 299L)
+    out$polity_code,
+    c(
+      "GNQ-1968-2025",
+      "MKD-1991-2025",
+      "ESP-1800-2025",
+      "SWZ-1894-2025",
+      "SYR-1967-2025",
+      "SDN-2011-2025",
+      "SSD-2011-2025",
+      "PSE-1948-2025"
+    )
   )
   testthat::expect_equal(sum(out$population), 28278673 + 49365472 + 46431344)
   # Zero folded cells when every area is unfolded.
@@ -191,23 +211,23 @@ testthat::test_that("read_population keeps unfolded territories as separate rows
 # consumers inner-join this table, so an uncovered area is missing from their
 # output rather than wrong in it. These pin the report that says so.
 
-# Two areas the real pin does not cover (Bhutan 18, Comoros 45), one it does
-# (Spain 203), and Bhutan appearing in two years so the area-year count cannot
-# be confused with the area count.
+# Two polities the real pin does not cover (Bhutan, Comoros), one it does
+# (Spain), and Bhutan appearing in two years so the polity-year count cannot
+# be confused with the polity count.
 .popf_agg <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~protein_t,
-    2010L, 18L,        30,
-    2010L, 45L,        20,
-    2010L, 203L,       950,
-    2011L, 18L,        10
+    ~year, ~polity_code,    ~protein_t,
+    2010L, "BTN-1800-2025", 30,
+    2010L, "COM-1975-2025", 20,
+    2010L, "ESP-1800-2025", 950,
+    2011L, "BTN-1800-2025", 10
   )
 }
 
 .popf_denominator <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~population,
-    2010L, 203L,       46431344
+    ~year, ~polity_code,    ~population,
+    2010L, "ESP-1800-2025", 46431344
   )
 }
 
@@ -219,7 +239,7 @@ testthat::test_that("areas with no denominator are named, not dropped silently",
       "protein_t",
       "food protein"
     ),
-    "Bhutan \\(18, 2 area-years\\)"
+    "Bhutan \\(BTN-1800-2025, 2 polity-years\\)"
   )
   testthat::expect_warning(
     whep:::.warn_missing_population(
@@ -228,7 +248,7 @@ testthat::test_that("areas with no denominator are named, not dropped silently",
       "protein_t",
       "food protein"
     ),
-    "Comoros \\(45, 1 area-year\\)"
+    "Comoros \\(COM-1975-2025, 1 polity-year\\)"
   )
   # Three area-years over two areas: counting areas alone would say 2, and the
   # 2011 Bhutan row is a separate loss.
@@ -252,8 +272,11 @@ testthat::test_that("the share is of the quantity in range, not of the world", {
       "food protein"
     )
   )
-  # Heaviest first, one row per area, keyed on area_code and never on a label.
-  testthat::expect_equal(dropped$area_code, c(18L, 45L))
+  # Heaviest first, one row per polity, keyed on polity_code and never on a label.
+  testthat::expect_equal(
+    dropped$polity_code,
+    c("BTN-1800-2025", "COM-1975-2025")
+  )
   testthat::expect_equal(dropped$mass, c(40, 20))
   testthat::expect_equal(dropped$area_years, c(2L, 1L))
   # 60 of the 1010 protein tonnes in range = 5.94%, the number the message
@@ -288,11 +311,11 @@ testthat::test_that("the coverage warning names the source that reaches more", {
 
 testthat::test_that("a fully covered denominator says nothing", {
   covered <- tibble::tribble(
-    ~year, ~area_code, ~population,
-    2010L, 18L,        750000,
-    2010L, 45L,        700000,
-    2010L, 203L,       46431344,
-    2011L, 18L,        755000
+    ~year, ~polity_code,    ~population,
+    2010L, "BTN-1800-2025", 750000,
+    2010L, "COM-1975-2025", 700000,
+    2010L, "ESP-1800-2025", 46431344,
+    2011L, "BTN-1800-2025", 755000
   )
   testthat::expect_silent(
     out <- whep:::.warn_missing_population(
@@ -354,7 +377,9 @@ testthat::test_that("population_source = 'pin' reaches neither fill", {
       population_source = "pin"
     )
   )
-  testthat::expect_false(any(out$area_code %in% c(18L, 45L)))
+  testthat::expect_false(any(
+    out$polity_code %in% c("BTN-1800-2025", "COM-1975-2025")
+  ))
   testthat::expect_equal(unique(out$source_pop), "pin")
 })
 
@@ -365,11 +390,17 @@ testthat::test_that("the fallback fills areas the pin never covers", {
       population_source = "pin_wpp_fallback"
     )
   )
-  filled <- dplyr::filter(out, .data$area_code %in% c(18L, 45L))
-  testthat::expect_setequal(filled$area_code, c(18L, 45L))
+  filled <- dplyr::filter(
+    out,
+    .data$polity_code %in% c("BTN-1800-2025", "COM-1975-2025")
+  )
+  testthat::expect_setequal(
+    filled$polity_code,
+    c("BTN-1800-2025", "COM-1975-2025")
+  )
   testthat::expect_equal(unique(filled$source_pop), "UN WPP 2024")
   testthat::expect_equal(
-    dplyr::filter(filled, .data$area_code == 18L)$population,
+    dplyr::filter(filled, .data$polity_code == "BTN-1800-2025")$population,
     701633
   )
 })
@@ -383,7 +414,11 @@ testthat::test_that("the fallback never overwrites a pin row", {
       population_source = "pin_wpp_fallback"
     )
   )
-  esp <- dplyr::filter(out, .data$year == 2010L, .data$area_code == 203L)
+  esp <- dplyr::filter(
+    out,
+    .data$year == 2010L,
+    .data$polity_code == "ESP-1800-2025"
+  )
   testthat::expect_equal(nrow(esp), 1L)
   testthat::expect_equal(esp$population, 46600)
   testthat::expect_equal(esp$source_pop, "pin")
@@ -405,7 +440,11 @@ testthat::test_that("the pin's own Source_pop vocabulary is carried", {
       data = list(gdp_population = raw)
     )
   )
-  esp <- dplyr::filter(out, .data$year == 2010L, .data$area_code == 203L)
+  esp <- dplyr::filter(
+    out,
+    .data$year == 2010L,
+    .data$polity_code == "ESP-1800-2025"
+  )
   testthat::expect_equal(esp$source_pop, "Original")
 })
 
@@ -421,9 +460,12 @@ testthat::test_that("unfolded Sudan and South Sudan each keep their own source_p
       data = list(gdp_population = raw)
     )
   )
-  testthat::expect_equal(out$source_pop[out$area_code == 276L], "Original")
   testthat::expect_equal(
-    out$source_pop[out$area_code == 277L],
+    out$source_pop[out$polity_code == "SDN-2011-2025"],
+    "Original"
+  )
+  testthat::expect_equal(
+    out$source_pop[out$polity_code == "SSD-2011-2025"],
     "Linear interpolation"
   )
 })
@@ -465,7 +507,9 @@ testthat::test_that("the FBS fill is not reached unless it is asked for", {
       population_source = "pin_wpp_fallback"
     )
   )
-  testthat::expect_false(any(out$area_code %in% c(186L, 151L)))
+  testthat::expect_false(any(
+    out$polity_code %in% c("SCG-XK-1999-2006", "ANT-1961-2010")
+  ))
 })
 
 testthat::test_that("the FBS fill closes the dissolved-federation areas", {
@@ -482,11 +526,17 @@ testthat::test_that("the FBS fill closes the dissolved-federation areas", {
       population_source = "pin_wpp_fbs_fallback"
     )
   )
-  filled <- dplyr::filter(out, .data$area_code %in% c(186L, 151L))
-  testthat::expect_setequal(filled$area_code, c(186L, 151L))
+  filled <- dplyr::filter(
+    out,
+    .data$polity_code %in% c("SCG-XK-1999-2006", "ANT-1961-2010")
+  )
+  testthat::expect_setequal(
+    filled$polity_code,
+    c("SCG-XK-1999-2006", "ANT-1961-2010")
+  )
   testthat::expect_equal(unique(filled$source_pop), "FAOSTAT FBS")
   testthat::expect_equal(
-    dplyr::filter(filled, .data$area_code == 186L)$population,
+    dplyr::filter(filled, .data$polity_code == "SCG-XK-1999-2006")$population,
     10801000
   )
 })
@@ -513,10 +563,18 @@ testthat::test_that("the FBS fill never overwrites a pin or WPP row", {
       population_source = "pin_wpp_fbs_fallback"
     )
   )
-  esp <- dplyr::filter(out, .data$year == 2010L, .data$area_code == 203L)
+  esp <- dplyr::filter(
+    out,
+    .data$year == 2010L,
+    .data$polity_code == "ESP-1800-2025"
+  )
   testthat::expect_equal(esp$population, 46600)
   testthat::expect_equal(esp$source_pop, "pin")
-  btn <- dplyr::filter(out, .data$year == 2010L, .data$area_code == 18L)
+  btn <- dplyr::filter(
+    out,
+    .data$year == 2010L,
+    .data$polity_code == "BTN-1800-2025"
+  )
   testthat::expect_equal(btn$population, 701633)
   testthat::expect_equal(btn$source_pop, "UN WPP 2024")
 })
@@ -537,8 +595,20 @@ testthat::test_that("the default composes the pin, then WPP, then FBS", {
     unique(out$source_pop),
     c("pin", "UN WPP 2024", "FAOSTAT FBS")
   )
-  testthat::expect_true(all(c(18L, 45L, 186L, 151L) %in% out$area_code))
-  esp <- dplyr::filter(out, .data$year == 2010L, .data$area_code == 203L)
+  testthat::expect_true(all(
+    c(
+      "BTN-1800-2025",
+      "COM-1975-2025",
+      "SCG-XK-1999-2006",
+      "ANT-1961-2010"
+    ) %in%
+      out$polity_code
+  ))
+  esp <- dplyr::filter(
+    out,
+    .data$year == 2010L,
+    .data$polity_code == "ESP-1800-2025"
+  )
   testthat::expect_equal(esp$population, 46600)
   testthat::expect_equal(esp$source_pop, "pin")
 })
@@ -564,7 +634,7 @@ testthat::test_that("the WPP fill stops at WPP's last estimate year", {
       population_source = "pin_wpp_fallback"
     )
   )
-  btn <- dplyr::filter(out, .data$area_code == 18L)
+  btn <- dplyr::filter(out, .data$polity_code == "BTN-1800-2025")
   testthat::expect_setequal(btn$year, c(2010L, 2023L))
   testthat::expect_lte(max(out$year), 2023L)
   testthat::expect_message(
@@ -588,11 +658,23 @@ testthat::test_that("pin_fbs_fallback fills from FAOSTAT and never reads WPP", {
       population_source = "pin_fbs_fallback"
     )
   )
-  filled <- dplyr::filter(out, .data$area_code %in% c(186L, 151L))
-  testthat::expect_setequal(filled$area_code, c(186L, 151L))
+  filled <- dplyr::filter(
+    out,
+    .data$polity_code %in% c("SCG-XK-1999-2006", "ANT-1961-2010")
+  )
+  testthat::expect_setequal(
+    filled$polity_code,
+    c("SCG-XK-1999-2006", "ANT-1961-2010")
+  )
   testthat::expect_equal(unique(filled$source_pop), "FAOSTAT FBS")
-  testthat::expect_false(any(out$area_code %in% c(18L, 45L)))
-  esp <- dplyr::filter(out, .data$year == 2010L, .data$area_code == 203L)
+  testthat::expect_false(any(
+    out$polity_code %in% c("BTN-1800-2025", "COM-1975-2025")
+  ))
+  esp <- dplyr::filter(
+    out,
+    .data$year == 2010L,
+    .data$polity_code == "ESP-1800-2025"
+  )
   testthat::expect_equal(esp$population, 46600)
   testthat::expect_equal(esp$source_pop, "pin")
 })
@@ -642,15 +724,21 @@ testthat::test_that("pin_fbs_fallback fills from FAOSTAT and never reads WPP", {
 }
 
 testthat::test_that("the pin's own federation-inside-federation row goes", {
-  # 51 Czechoslovakia and 167 Czechia are both `Original` rows of the same pin
+  # F51 Czechoslovakia and CZE Czechia are both `Original` rows of the same pin
   # in the same year, so this half of the defect is in the DEFAULT source and no
   # fill has to be switched on to reach it.
   out <- .popf_overlap_read()
-  testthat::expect_false(any(out$area_code == 167L))
-  testthat::expect_setequal(out$area_code, c(51L, 203L, 228L))
+  testthat::expect_false(any(out$polity_code == "CZE-1993-2025"))
+  testthat::expect_setequal(
+    out$polity_code,
+    c("F51-1947-1993", "ESP-1800-2025", "F228-1945-1991")
+  )
   # The federation's own value is untouched; only the duplicate row went.
   testthat::expect_equal(
-    dplyr::pull(dplyr::filter(out, .data$area_code == 51L), "population"),
+    dplyr::pull(
+      dplyr::filter(out, .data$polity_code == "F51-1947-1993"),
+      "population"
+    ),
     13755489
   )
 })
@@ -660,7 +748,9 @@ testthat::test_that("keeping both is what double counts, and it is measured", {
   # in the year is 3.56%, which is what the warning has to quote: the guard is
   # only worth having if the number it removes is the number it reports.
   out <- suppressWarnings(.popf_overlap_read(territory_overlap = "none"))
-  testthat::expect_true(all(c(51L, 167L) %in% out$area_code))
+  testthat::expect_true(all(
+    c("F51-1947-1993", "CZE-1993-2025") %in% out$polity_code
+  ))
   testthat::expect_equal(sum(out$population), 268494411)
   testthat::expect_warning(
     whep::read_population(
@@ -699,18 +789,18 @@ testthat::test_that("the overlap is named, not resolved in silence", {
 
 testthat::test_that("the successors branch drops the federation instead", {
   # The alternative the maintainer may prefer, and the reason it is not the
-  # default: 51 covers Slovakia as well as Czechia, so keeping 167 and dropping
-  # 51 removes Slovakia's people from the year rather than de-duplicating
+  # default: F51 covers Slovakia as well as Czechia, so keeping CZE and dropping
+  # F51 removes Slovakia's people from the year rather than de-duplicating
   # anything -- 13,755,489 persons out instead of 9,570,406.
   out <- .popf_overlap_read(territory_overlap = "successors")
-  testthat::expect_false(any(out$area_code == 51L))
-  testthat::expect_true(any(out$area_code == 167L))
+  testthat::expect_false(any(out$polity_code == "F51-1947-1993"))
+  testthat::expect_true(any(out$polity_code == "CZE-1993-2025"))
   testthat::expect_equal(sum(out$population), 254738922)
 })
 
 testthat::test_that("the WPP fill cannot add a successor beside its federation", {
-  # 185 Russia has no pin row in 1961 at all, so the anti-join lets it in beside
-  # the pin's 228 USSR: same ground, two codes, both summed. This is the half of
+  # Russia has no pin row in 1961 at all, so the anti-join lets it in beside
+  # the pin's USSR: same ground, two codes, both summed. This is the half of
   # the defect that made the real 1961 world sum 8.2% high.
   out <- suppressMessages(
     whep::read_population(
@@ -721,9 +811,12 @@ testthat::test_that("the WPP fill cannot add a successor beside its federation",
       population_source = "pin_wpp_fallback"
     )
   )
-  testthat::expect_false(any(out$area_code == 185L))
+  testthat::expect_false(any(out$polity_code == "RUS-1991-2014"))
   testthat::expect_equal(
-    dplyr::pull(dplyr::filter(out, .data$area_code == 228L), "population"),
+    dplyr::pull(
+      dplyr::filter(out, .data$polity_code == "F228-1945-1991"),
+      "population"
+    ),
     214456648
   )
 })
@@ -750,7 +843,7 @@ testthat::test_that("a FAOSTAT-routed part stands in for its parent (#1306)", {
       population_source = "pin_wpp_fallback"
     )
   )
-  testthat::expect_setequal(out$area_code, 248L)
+  testthat::expect_setequal(out$polity_code, "F248-1947-1991")
   testthat::expect_equal(sum(out$population), 20371302)
   testthat::expect_equal(
     whep:::.routed_part_container(
@@ -767,10 +860,10 @@ testthat::test_that("a FAOSTAT-routed part stands in for its parent (#1306)", {
 })
 
 testthat::test_that("the FBS fill cannot stack a federation on WPP's parts", {
-  # 1992-2005 is where the two fills meet: the FBS fill supplies 186 Serbia and
-  # Montenegro (the row #862 wants) while the WPP fill has already supplied 272
-  # Serbia and 273 Montenegro for the same years. All three describe the same
-  # ground.
+  # 1992-2005 is where the two fills meet: the FBS fill supplies Serbia and
+  # Montenegro (the row #862 wants) while the WPP fill has already supplied
+  # Serbia and Montenegro separately for the same years. All three describe
+  # the same ground.
   out <- suppressMessages(
     whep::read_population(
       data = list(
@@ -791,9 +884,15 @@ testthat::test_that("the FBS fill cannot stack a federation on WPP's parts", {
       population_source = "pin_wpp_fbs_fallback"
     )
   )
-  testthat::expect_setequal(out$area_code, c(186L, 203L))
+  testthat::expect_setequal(
+    out$polity_code,
+    c("SCG-XK-1999-2006", "ESP-1800-2025")
+  )
   testthat::expect_equal(
-    dplyr::pull(dplyr::filter(out, .data$area_code == 186L), "population"),
+    dplyr::pull(
+      dplyr::filter(out, .data$polity_code == "SCG-XK-1999-2006"),
+      "population"
+    ),
     10801000
   )
 })
@@ -877,24 +976,24 @@ testthat::test_that("read_population conserves pre-1961 and pre-split SDN+SSD ->
     )
   ))
 
-  # Pre-split (1950 and 2011): SDN + SSD sum identically into 206.
+  # Pre-split (1950 and 2011): SDN + SSD sum identically into SUD-1956-2011.
   y1950 <- dplyr::filter(out, .data$year == 1950L)
-  testthat::expect_equal(y1950$area_code, 206L)
+  testthat::expect_equal(y1950$polity_code, "SUD-1956-2011")
   testthat::expect_equal(y1950$population, (6000 + 2500) * 1000)
 
   y2011 <- dplyr::filter(out, .data$year == 2011L)
-  testthat::expect_equal(y2011$area_code, 206L)
+  testthat::expect_equal(y2011$polity_code, "SUD-1956-2011")
   testthat::expect_equal(y2011$population, (34000 + 10000) * 1000)
 
-  # Post-split (2012): separate 276 and 277 with exact total conservation.
+  # Post-split (2012): separate SDN and SSD with exact total conservation.
   y2012 <- dplyr::filter(out, .data$year == 2012L) |>
-    dplyr::arrange(.data$area_code)
-  testthat::expect_equal(y2012$area_code, c(276L, 277L))
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_equal(y2012$polity_code, c("SDN-2011-2025", "SSD-2011-2025"))
   testthat::expect_equal(y2012$population, c(35000, 10500) * 1000)
   testthat::expect_equal(sum(out$population), sum(raw$pop) * 1000)
 })
 
-testthat::test_that("read_population sums WPP pre-split SDN+SSD -> 206 without duplicate rows", {
+testthat::test_that("read_population sums WPP pre-split SDN+SSD -> SUD-1956-2011 without duplicate rows", {
   skip_if_not_installed("withr")
   withr::local_options(whep.unfold_predecessor_bucket = "all")
 
@@ -918,17 +1017,24 @@ testthat::test_that("read_population sums WPP pre-split SDN+SSD -> 206 without d
     )
   ))
 
-  sud_1955 <- dplyr::filter(out, .data$year == 1955L, .data$area_code == 206L)
+  sud_1955 <- dplyr::filter(
+    out,
+    .data$year == 1955L,
+    .data$polity_code == "SUD-1956-2011"
+  )
   testthat::expect_equal(nrow(sud_1955), 1L)
   testthat::expect_equal(sud_1955$population, (7000 + 3000) * 1000)
 
   sud_2012 <- dplyr::filter(out, .data$year == 2012L) |>
-    dplyr::arrange(.data$area_code)
-  testthat::expect_equal(sud_2012$area_code, c(276L, 277L))
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_equal(
+    sud_2012$polity_code,
+    c("SDN-2011-2025", "SSD-2011-2025")
+  )
   testthat::expect_equal(sud_2012$population, c(35000, 10500) * 1000)
 })
 
-testthat::test_that("read_population conserves pre-1961 ETH+ERI -> 62 when bucket 238 is unfolded", {
+testthat::test_that("read_population conserves pre-1961 ETH+ERI -> ETH-1952-1993 when bucket 238 is unfolded", {
   unfolded_cw <- data.table::copy(data.table::as.data.table(
     whep::polity_area_crosswalk
   ))
@@ -961,16 +1067,16 @@ testthat::test_that("read_population conserves pre-1961 ETH+ERI -> 62 when bucke
   )
 
   y1950 <- dplyr::filter(out, .data$year == 1950L)
-  testthat::expect_equal(y1950$area_code, 62L)
+  testthat::expect_equal(y1950$polity_code, "ETH-1952-1993")
   testthat::expect_equal(y1950$population, (18000 + 1100) * 1000)
 
   y1992 <- dplyr::filter(out, .data$year == 1992L)
-  testthat::expect_equal(y1992$area_code, 62L)
+  testthat::expect_equal(y1992$polity_code, "ETH-1952-1993")
   testthat::expect_equal(y1992$population, (50000 + 3100) * 1000)
 
   y1993 <- dplyr::filter(out, .data$year == 1993L) |>
-    dplyr::arrange(.data$area_code)
-  testthat::expect_equal(y1993$area_code, c(178L, 238L))
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_equal(y1993$polity_code, c("ERI-1993-2025", "ETH-1993-2025"))
   testthat::expect_equal(y1993$population, c(3200, 52000) * 1000)
   testthat::expect_equal(sum(out$population), sum(raw$pop) * 1000)
 })

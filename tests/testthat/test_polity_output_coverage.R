@@ -18,7 +18,7 @@ expect_polity_match <- function(
   testthat::expect_false(any(is.na(data[[polity_col]][has_code])))
 }
 
-testthat::test_that("public area-code example outputs carry reporting polities", {
+testthat::test_that("public polity-code example outputs carry reporting polities", {
   outputs <- list(
     get_primary_production = get_primary_production(example = TRUE),
     build_primary_production = build_primary_production(example = TRUE),
@@ -36,7 +36,7 @@ testthat::test_that("public area-code example outputs carry reporting polities",
     \(output) {
       expect_polity_match(
         output,
-        "area_code",
+        "polity_code",
         "reporting_polity_code"
       )
     }
@@ -46,8 +46,10 @@ testthat::test_that("public area-code example outputs carry reporting polities",
 testthat::test_that("public trade example output carries reporter and partner polities", {
   output <- build_detailed_trade(example = TRUE)
 
-  expect_polity_match(output, "area_code", "reporting_polity_code")
-  expect_polity_match(output, "area_code_partner", "partner_polity_code")
+  expect_polity_match(output, "polity_code", "reporting_polity_code")
+  expect_polity_match(output, "partner_polity_code", "partner_polity_name")
+  testthat::expect_false("area_code" %in% names(output))
+  testthat::expect_false("area_code_partner" %in% names(output))
 })
 
 testthat::test_that("IO and footprint role outputs carry role polities", {

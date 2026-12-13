@@ -45,7 +45,7 @@ The scan covers whatever years \code{extent} carries.
 }
 \examples{
 extent <- tibble::tibble(
-  area_code = 900L,
+  polity_code = "ESP-1800-2025",
   level_polity_code = "A1",
   level = 1L,
   year = 1900:1903,

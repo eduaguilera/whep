@@ -777,14 +777,17 @@ build_n_deposition <- function(
 # territory 90% land / 8% inland water / 2% ice).
 .example_n_deposition <- function() {
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~year, ~area_category, ~deposition_kgn_ha,
+    ~lon,  ~lat,  ~polity_code,    ~year, ~area_category, ~deposition_kgn_ha,
     ~deposition_n_t, ~method_deposition, ~method_polity_split,
     ~method_area_split,
-    -0.25, -0.25, 1L, 2020L, "land", 15, 41.58, "hani", "polity_area_ha",
+    -0.25, -0.25, "ARM-1991-2025", 2020L, "land",         15,
+    41.58,           "hani",             "polity_area_ha",
     "land_water_ice",
-    -0.25, -0.25, 1L, 2020L, "inland_water", 15, 3.696, "hani",
-    "polity_area_ha", "land_water_ice",
-    -0.25, -0.25, 1L, 2020L, "ice", 15, 0.924, "hani", "polity_area_ha",
+    -0.25, -0.25, "ARM-1991-2025", 2020L, "inland_water", 15,
+    3.696,           "hani",             "polity_area_ha",
+    "land_water_ice",
+    -0.25, -0.25, "ARM-1991-2025", 2020L, "ice",          15,
+    0.924,           "hani",             "polity_area_ha",
     "land_water_ice"
   ) |>
     .add_reporting_polity_columns()

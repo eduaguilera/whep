@@ -94,9 +94,7 @@
 #'   `value_lower`, and `value_upper` (90% log-scale interval for
 #'   `cropland_ha`).
 #'
-#' Plus the polity metadata columns below (and a transitional `area_code`
-#' boundary column when reading external FAOSTAT inputs until downstream
-#' callers flip to `polity_code`).
+#' Plus the reporting polity metadata columns below.
 #'
 #' @inheritSection whep_polity_columns Polity columns
 #'
@@ -140,10 +138,6 @@ get_arable_permanent_land <- function(
     include_uncertainty = include_uncertainty
   )
   years <- if (is.null(years)) NULL else as.integer(years)
-  native_input <- !is.null(data) &&
-    is.data.frame(data) &&
-    rlang::has_name(data, "polity_code") &&
-    !any(c("Area Code", "area_code", "area_fao_code") %in% names(data))
 
   rl_long <- .read_fao_rl(data = data, input_dir = input_dir)
   fao <- .fao_rl_to_wide(rl_long)
@@ -174,16 +168,7 @@ get_arable_permanent_land <- function(
   out <- out[order(out$polity_code, out$year), , drop = FALSE]
   res <- .apl_finalise_unc(tibble::as_tibble(out), opts$include_uncertainty)
   attr(res, ".internal.selfref") <- NULL
-  if (native_input) {
-    return(.attach_polity_code_metadata(res, role = "reporting"))
-  }
-  # Transitional Policy-11 boundary column: attach 1:1 `area_code` from
-  # `polity_code` for un-flipped callers (`R/polycell_land_uses.R`,
-  # `R/regime_yield_ratio.R`). Drop once those callers flip to `polity_code`.
-  res |>
-    dplyr::mutate(area_code = .apl_polity_to_area_code(.data$polity_code)) |>
-    .add_reporting_polity_columns() |>
-    dplyr::relocate("year", "polity_code", "area_code")
+  .attach_polity_code_metadata(res, role = "reporting")
 }
 
 # -- Policy-11 boundary helpers ------------------------------------------------
@@ -204,22 +189,6 @@ get_arable_permanent_land <- function(
     polity_code_column = "polity_code"
   )
   as.character(resolved$polity_code)
-}
-
-# Transitional Boundary-2 helper: map `polity_code` -> `area_code` 1:1 via
-# `whep::polity_area_crosswalk` for un-flipped callers (`R/polycell_land_uses.R`,
-# `R/regime_yield_ratio.R`, `R/footprint_balance.R`). Drop once those callers
-# flip to `polity_code`.
-.apl_polity_to_area_code <- function(polity_code) {
-  if (length(polity_code) == 0L) {
-    return(integer(0L))
-  }
-  cw <- whep::polity_area_crosswalk
-  cw_ok <- cw[!is.na(cw$polity_code), c("polity_code", "area_code")]
-  as.integer(cw_ok$area_code[match(
-    as.character(polity_code),
-    cw_ok$polity_code
-  )])
 }
 
 # -- FAO RL land-use ingestion -------------------------------------------------
@@ -468,43 +437,14 @@ get_arable_permanent_land <- function(
   merge(dt, bridge, by = c("iso3c", "year"), sort = FALSE)
 }
 
-# Transitional Policy-11 helper: ISO3 -> `area_code` bridge retained solely for
-# un-flipped `R/regime_yield_ratio.R` (SPAM undated `by_iso`). Drop once
-# `R/regime_yield_ratio.R` flips to `polity_code`.
-.luh2_bridge_iso3c <- function(dt) {
-  dt <- data.table::as.data.table(dt)
-  if ("year" %in% names(dt)) {
-    if (!is.integer(dt$year)) {
-      dt <- data.table::copy(dt)
-      dt[, year := as.integer(year)]
-    }
-    bridge <- data.table::as.data.table(.iso3_year_area_bridge(
-      years = unique(dt$year),
-      code_col = "polity_area_code",
-      include_unmapped = TRUE,
-      collapse_pre_split = TRUE
-    ))
-    return(merge(dt, bridge, by = c("iso3c", "year"), sort = FALSE))
-  }
-  bridge <- data.table::as.data.table(.iso3_year_area_bridge(
-    years = NULL,
-    code_col = "polity_area_code",
-    include_unmapped = TRUE
-  ))
-  merge(dt, bridge, by = "iso3c", sort = FALSE)
-}
-
 # National LUH2 area (ha) per (polity_code, year) for an arbitrary set of
 # states, from the same `luh2-areas` input the cropland back-cast reads.
-# Attaches transitional `area_code` at exit for un-flipped
-# `R/polycell_land_uses.R`.
 .luh2_national_states <- function(states, luh2_data = NULL) {
   dt <- .luh2_states_table(states, luh2_data = luh2_data)
   out <- dt[,
     .(luh2_ha = sum(Area_Mha, na.rm = TRUE) * 1e6),
     by = .(polity_code, year = as.integer(year))
   ]
-  out[, area_code := .apl_polity_to_area_code(polity_code)]
   res <- tibble::as_tibble(out)
   attr(res, ".internal.selfref") <- NULL
   res
@@ -585,9 +525,8 @@ get_arable_permanent_land <- function(
 }
 
 # Per (polity_code, year) LUH2 annual vs perennial cropland (Mha -> ha), mapped
-# to `polity_code` at Boundary 1. annual = c3ann+c4ann+c3nfx,
-# perennial = c3per+c4per. Attaches transitional `area_code` at exit for
-# un-flipped `R/regime_yield_ratio.R`.
+# to `polity_code` at Boundary 1: annual sums c3ann/c4ann/c3nfx and perennial
+# sums c3per/c4per.
 .read_luh2_cft <- function(luh2_data = NULL) {
   annual <- c("c3ann", "c4ann", "c3nfx")
   perennial <- c("c3per", "c4per")
@@ -614,8 +553,6 @@ get_arable_permanent_land <- function(
     w[, perennial := 0]
   }
   w[, luh2_cropland := annual + perennial]
-  # Transitional Policy-11 boundary column for un-flipped `R/regime_yield_ratio.R`.
-  w[, area_code := .apl_polity_to_area_code(polity_code)]
   w
 }
 
@@ -1347,11 +1284,11 @@ get_arable_permanent_land <- function(
 
 .example_arable_permanent_land <- function() {
   tibble::tribble(
-    ~area_code, ~year, ~arable_ha, ~permanent_ha, ~cropland_ha, ~source,
-    222L, 2020L, 2831300, 2119200, 4950500, "fao",
-    222L, 1960L, 2600000, 1500000, 4100000, "luh2"
+    ~polity_code,    ~year, ~arable_ha, ~permanent_ha, ~cropland_ha, ~source,
+    "TUN-1881-2025", 2020L, 2831300,    2119200,       4950500,      "fao",
+    "TUN-1881-2025", 1960L, 2600000,    1500000,       4100000,      "luh2"
   ) |>
-    .add_reporting_polity_columns()
+    .attach_polity_code_metadata(role = "reporting")
 }
 
 #' Build a per-crop physical land extension with FAO fallow-inclusive arable land.
@@ -1576,8 +1513,7 @@ get_arable_permanent_land <- function(
 #'   standard lean schema. If `TRUE`, append Policy 8 metadata columns
 #'   (`imputation_status`, `value_sd_log`, `value_lower`, `value_upper`).
 #'
-#' @return A tibble with columns `year`, `polity_code` (plus transitional
-#'   `area_code` when `base_extension` carried `area_code`), `item_cbs_code`,
+#' @return A tibble with columns `year`, `polity_code`, `item_cbs_code`,
 #'   `impact_u` (fallow-inclusive physical land in hectares), `method_land`
 #'   (`"fao_arable_fallow"`), `temp_grassland_netted_ha` (hectares netted out of
 #'   that polity-year's arable target, `0` where the netting term is
@@ -1674,7 +1610,6 @@ build_fao_arable_fallow_extension <- function(
       source = "cropgrids"
     )
   }
-  emit_area_code <- rlang::has_name(base_extension, "area_code")
   .check_required_cols(
     base_extension,
     c("year", "item_cbs_code", "impact_u"),
@@ -1785,15 +1720,7 @@ build_fao_arable_fallow_extension <- function(
   )
   .warn_fodder_land_share(out, items_prod_full)
   .warn_arable_composition(out, items_prod_full)
-  out <- .apl_attach_fodder_unc(out, gap_res$unc, gap_opts$include_uncertainty)
-  if (emit_area_code) {
-    # Transitional Policy-11 boundary column: attach 1:1 `area_code` for
-    # un-flipped callers (`R/footprint_balance.R`). Drop once callers flip.
-    out <- out |>
-      dplyr::mutate(area_code = .apl_polity_to_area_code(.data$polity_code)) |>
-      dplyr::relocate("year", "polity_code", "area_code")
-  }
-  out
+  .apl_attach_fodder_unc(out, gap_res$unc, gap_opts$include_uncertainty)
 }
 # nolint end
 
@@ -1917,8 +1844,7 @@ build_fao_arable_fallow_extension <- function(
 #' @param items_prod_full Crosswalk used to classify `item_cbs_code` as
 #'   perennial via `Herb_Woody`. Defaults to [items_prod_full].
 #'
-#' @return A tibble with one row per `(year, polity_code)` (or transitional
-#'   `(year, area_code)` for legacy `area_code`-only input) that has at least
+#' @return A tibble with one row per `(year, polity_code)` that has at least
 #'   one arable row in `extension`, ordered by descending `fodder_share`:
 #'   - `year`, `polity_code`: the polity-year.
 #'   - `fodder_ha`: arable land attributed to fodder items.
@@ -1950,8 +1876,6 @@ check_fodder_land_share <- function(
   ) {
     cli::cli_abort("{.arg threshold} must be a single number.")
   }
-  legacy_area_only <- rlang::has_name(extension, "area_code") &&
-    !rlang::has_name(extension, "polity_code")
   perennial_codes <- .item_cbs_perennial(items_prod_full)
   fodder_codes <- .item_cbs_fodder()
 
@@ -1968,7 +1892,7 @@ check_fodder_land_share <- function(
     )
   arable <- .ensure_polity_key(arable)
 
-  res <- arable |>
+  arable |>
     dplyr::filter(!is.na(.data$polity_code)) |>
     dplyr::summarise(
       fodder_ha = sum(
@@ -1987,19 +1911,6 @@ check_fodder_land_share <- function(
       flagged = !is.na(.data$fodder_share) & .data$fodder_share > threshold
     ) |>
     dplyr::arrange(dplyr::desc(.data$fodder_share))
-  if (legacy_area_only) {
-    res <- res |>
-      dplyr::mutate(area_code = .apl_polity_to_area_code(.data$polity_code)) |>
-      dplyr::select(
-        "year",
-        "area_code",
-        "fodder_ha",
-        "arable_ha",
-        "fodder_share",
-        "flagged"
-      )
-  }
-  res
 }
 
 #' Check where the arable-land extension changes composition mid-panel.
@@ -2049,8 +1960,7 @@ check_fodder_land_share <- function(
 #' @param items_prod_full Crosswalk used to classify `item_cbs_code` as
 #'   perennial via `Herb_Woody`. Defaults to [items_prod_full].
 #'
-#' @return A tibble with one row per `(term, polity_code)` (or transitional
-#'   `(term, area_code)` for legacy `area_code`-only input):
+#' @return A tibble with one row per `(term, polity_code)`:
 #'   - `term`: `"fodder"` or `"temp_grassland_netting"`.
 #'   - `polity_code`: the polity.
 #'   - `panel_first_year`, `panel_last_year`: the years that polity has arable
@@ -2083,8 +1993,6 @@ check_arable_composition <- function(
     c("year", "item_cbs_code", "impact_u"),
     "extension"
   )
-  legacy_area_only <- rlang::has_name(extension, "area_code") &&
-    !rlang::has_name(extension, "polity_code")
   perennial_codes <- .item_cbs_perennial(items_prod_full)
   arable <- extension |>
     dplyr::mutate(
@@ -2102,7 +2010,7 @@ check_arable_composition <- function(
   panel <- arable |>
     dplyr::distinct(.data$year, .data$polity_code)
   if (nrow(panel) == 0L) {
-    return(.arable_composition_proto(legacy_area_only = legacy_area_only))
+    return(.arable_composition_proto())
   }
 
   terms <- list(
@@ -2131,40 +2039,19 @@ check_arable_composition <- function(
       )
   }
 
-  res <- purrr::imap(terms, \(present, nm) {
+  purrr::imap(terms, \(present, nm) {
     .term_coverage(panel, present, nm)
   }) |>
     purrr::list_rbind() |>
     dplyr::arrange(.data$term, .data$polity_code)
-  if (legacy_area_only) {
-    res <- res |>
-      dplyr::mutate(area_code = .apl_polity_to_area_code(.data$polity_code)) |>
-      dplyr::select(
-        "term",
-        "area_code",
-        "panel_first_year",
-        "panel_last_year",
-        "term_first_year",
-        "term_last_year",
-        "n_years_absent",
-        "break_year",
-        "broken",
-        "never_present"
-      )
-  }
-  res
 }
 
 # Zero-row prototype of the report, for an extension with no arable rows at all
 # (every arable target clamped to 0, so nothing survives the positivity filter).
-.arable_composition_proto <- function(legacy_area_only = FALSE) {
-  base <- if (isTRUE(legacy_area_only)) {
-    tibble::tibble(term = character(0), area_code = integer(0))
-  } else {
-    tibble::tibble(term = character(0), polity_code = character(0))
-  }
-  dplyr::mutate(
-    base,
+.arable_composition_proto <- function() {
+  tibble::tibble(
+    term = character(0),
+    polity_code = character(0),
     panel_first_year = integer(0),
     panel_last_year = integer(0),
     term_first_year = integer(0),

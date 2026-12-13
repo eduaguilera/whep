@@ -858,8 +858,7 @@ build_commodity_balances <- function(
         reconcile_mirror = options$reconcile_mirror &&
           is.null(mirror_summary),
         include_uncertainty = options$include_uncertainty
-      ) |>
-      .attach_polity_identity(attr(raw, ".polity_identity"))
+      )
     if (is.null(mirror_summary)) {
       mirror_summary <- attr(fixed, "trade_mirror_summary")
       mirror_residuals <- attr(fixed, "trade_mirror_residuals")
@@ -1154,20 +1153,6 @@ build_commodity_balances <- function(
   if (!is.null(unc_lookup)) {
     attr(cbs_raw, ".cbs_unc_lookup") <- unc_lookup
   }
-  # The reporting identity the folds emitted, parked for the tail: none of the
-  # balancing steps carries it (whep#707). `primary_all` holds the one the
-  # production build published, the extracts the one their folds emitted.
-  # Historical trade is left out on purpose: it is resolved under its own
-  # year's borders, not the 1961 back-cast anchor the tail resolves at.
-  attr(cbs_raw, ".polity_identity") <- .park_polity_identity(list(
-    primary_all,
-    inputs$fbs_new,
-    inputs$fbs_old,
-    inputs$cbs_crops,
-    inputs$cbs_animals,
-    inputs$cbs_new,
-    inputs$fao_trade
-  ))
 
   # Aggregate FAOSTAT + FishStat trade to CBS item level for imputation
   # Both aggregates are reduced to their mass rows first: this attribute is the
@@ -1266,7 +1251,6 @@ build_commodity_balances <- function(
   # Strip attributes to avoid carrying large objects downstream
   attr(cbs_raw, ".years") <- NULL
   attr(cbs_raw, ".fao_trade") <- NULL
-  attr(cbs_raw, ".polity_identity") <- NULL
   attr(cbs_raw, ".cbs_unc_lookup") <- NULL
 
   # 4. Processing coefficients (global calibration)

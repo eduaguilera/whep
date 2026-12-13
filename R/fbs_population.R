@@ -54,15 +54,15 @@
 # `territory_overlap = "federation"` keeps this FAOSTAT row, the one on the
 # same territory as the FAOSTAT food it divides. See `read_population()`.
 
-#' Read FAOSTAT Food Balance Sheet population on WHEP area codes.
+#' Read FAOSTAT Food Balance Sheet population on WHEP polity codes.
 #'
 #' @description
 #' Reads item 2501 "Population", element 511 "Total Population - Both sexes",
 #' from the `faostat-fbs-old` and `faostat-fbs-new` pins — the same two pins
 #' [build_commodity_balances()] reads for the food itself — and returns
-#' population per area and year on the numeric `area_code` the rest of the
-#' package uses. FAOSTAT publishes it in thousands; it is converted to persons
-#' here.
+#' population per polity and year on the year-aware `polity_code` key the
+#' package uses internally. FAOSTAT publishes it in thousands; it is converted
+#' to persons here.
 #'
 #' This is the one population source WHEP has that is **not** keyed on a
 #' present-day ISO3 code. It is keyed on the FAOSTAT area code, the same key
@@ -77,7 +77,7 @@
 #' FAOSTAT area 272 Serbia in 2010 is 9,647,000 in `faostat-fbs-old` against
 #' 7,395,860 in `faostat-fbs-new`, because the old vintage's Serbia includes
 #' Kosovo and the new one does not. `faostat-fbs-new` wins an overlapping
-#' `(year, area_code)`, which is the order `build_commodity_balances()` gives
+#' `(year, polity_code)`, which is the order `build_commodity_balances()` gives
 #' the same two pins for the numerator.
 #'
 #' FAOSTAT's regional and grouping aggregates (`World`, `Africa`,
@@ -90,12 +90,10 @@
 #' of its four members — 1.46 billion persons in 2021 (#939). Every area
 #' dropped for having a bucket and no polity is named in a message.
 #'
-#' `area_code` is `polity_area_code`, a **bucket, not an identity**, resolved
-#' year by year exactly as the commodity balances resolve it. On the real pins no
-#' bucket-year receives more than one FAOSTAT area, so no row here sums two
-#' territories — but note South Sudan (277) has no population row in either pin,
-#' so bucket 206 from 2012 is Sudan alone, where the `gdp-population` pin sums
-#' `SDN + SSD` onto it.
+#' `polity_code` is resolved year by year exactly as the commodity balances
+#' resolve it. On the real pins no polity-year receives more than one FAOSTAT
+#' area, so no row here sums two territories — note South Sudan (277) has no
+#' population row in either pin, so Sudan from 2012 carries Sudan alone.
 #'
 #' @param years Optional integer vector of calendar years to keep. `NULL`
 #'   (default) keeps every year the pins cover.
@@ -109,8 +107,7 @@
 #' @return A tibble with `year`, `polity_code`, `population` (persons) and
 #'   `source_pop` (`"FAOSTAT FBS old"` or `"FAOSTAT FBS new"`, naming which pin
 #'   the row came from), one row per polity and year, sorted by year then
-#'   polity code, plus the reporting polity columns below (and Boundary-1
-#'   `area_code` while unmigrated population callers still read it).
+#'   polity code, plus the reporting polity columns below.
 #' @inheritSection whep_polity_columns Polity columns
 #' @export
 #' @examples
@@ -188,7 +185,6 @@ read_fbs_population <- function(years = NULL, data = list(), example = FALSE) {
   resolved |>
     dplyr::filter(!is.na(.data$polity_code)) |>
     dplyr::summarise(
-      area_code = as.integer(dplyr::first(.data$polity_area_code)),
       population = sum(.data$population),
       .by = c("year", "polity_code", "source_pop", "source_rank")
     )
@@ -245,11 +241,11 @@ read_fbs_population <- function(years = NULL, data = list(), example = FALSE) {
 # control.
 .example_fbs_population <- function() {
   tibble::tribble(
-    ~year, ~polity_code,       ~area_code, ~population, ~source_pop,
-    1992L, "SCG-1992-2006",    186L,       10429000,    "FAOSTAT FBS old",
-    2000L, "SCG-XK-1999-2006", 186L,       10801000,    "FAOSTAT FBS old",
-    2005L, "SCG-XK-1999-2006", 186L,       10471000,    "FAOSTAT FBS old",
-    2010L, "ESP-1800-2025",    203L,       46840470,    "FAOSTAT FBS new"
+    ~year, ~polity_code,       ~population, ~source_pop,
+    1992L, "SCG-1992-2006",    10429000,    "FAOSTAT FBS old",
+    2000L, "SCG-XK-1999-2006", 10801000,    "FAOSTAT FBS old",
+    2005L, "SCG-XK-1999-2006", 10471000,    "FAOSTAT FBS old",
+    2010L, "ESP-1800-2025",    46840470,    "FAOSTAT FBS new"
   ) |>
-    .add_reporting_polity_columns()
+    .attach_polity_code_metadata(role = "reporting")
 }

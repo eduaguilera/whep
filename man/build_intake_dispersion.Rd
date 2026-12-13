@@ -14,7 +14,8 @@ build_intake_dispersion(
 }
 \arguments{
 \item{data}{Named list of injected inputs. \code{habitual_cv} (\code{year},
-\code{area_code}, \code{cv}) overrides the FAOSTAT read.}
+\code{polity_code}, \code{cv}; legacy \code{area_code} is resolved at Boundary 1 via
+\code{.ensure_polity_key()}) overrides the FAOSTAT read.}
 
 \item{years}{Optional integer vector of years to return. Years before the
 series begins are filled per \code{temporal}.}
@@ -27,7 +28,7 @@ series begins are filled per \code{temporal}.}
 returns nothing before the series begins rather than carrying it back.}
 }
 \value{
-A tibble keyed by \code{year}, \code{area_code} with \code{cv}, \code{sigma},
+A tibble keyed by \code{year}, \code{polity_code} with \code{cv}, \code{sigma},
 \code{method_dispersion} and \code{method_cv_year}, plus the polity columns below.
 }
 \description{
@@ -102,9 +103,9 @@ column.
 build_intake_dispersion(
   data = list(
     habitual_cv = tibble::tribble(
-      ~year, ~area_code, ~cv,
-      2001L, 10L,        0.25,
-      2002L, 10L,        0.24
+      ~year, ~polity_code,    ~cv,
+      2001L, "AUS-1901-2025", 0.25,
+      2002L, "AUS-1901-2025", 0.24
     )
   ),
   years = 2000:2002

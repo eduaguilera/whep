@@ -11,16 +11,18 @@ population_source_reach(iso3_codes, crosswalk = NULL)
 population source publishes, e.g. \code{unique(read_wpp_population()$iso3c)}.}
 
 \item{crosswalk}{Optional crosswalk overriding \link{polity_area_crosswalk}, for
-testing.}
+testing. May be a pure \code{polity_code}-keyed table (such as \link{polities})
+without numeric area columns.}
 }
 \value{
-A tibble with one row per \code{area_code} and \code{polity_code} reporting
-period, sorted by area code then first reported year: \code{area_code},
-\code{polity_code}, \code{polity_name}, \code{map_year_start}, \code{map_year_end},
-\code{own_iso3} (the period's own ISO3), \code{reach} (\code{"direct"} / \code{"successor"} /
-\code{"unreachable"}), \code{n_iso3}, \code{iso3_reached} (the ISO3 codes standing in
-for the area, \code{NA} when unreachable) and \code{extent_exceeds_iso3} (\code{TRUE}
-where those codes cover less ground than the period's territory).
+A tibble with one row per \code{polity_code} reporting period (plus
+\code{area_code} when supplied by \code{crosswalk}), sorted by territorial key then
+first reported year: \code{polity_code}, \code{polity_name}, \code{map_year_start},
+\code{map_year_end}, \code{own_iso3} (the period's own ISO3), \code{reach} (\code{"direct"} /
+\code{"successor"} / \code{"unreachable"}), \code{n_iso3}, \code{iso3_reached} (the ISO3 codes
+standing in for the territory, \code{NA} when unreachable) and
+\code{extent_exceeds_iso3} (\code{TRUE} where those codes cover less ground than the
+period's territory).
 }
 \description{
 Every population source WHEP reads is keyed on a present-day ISO3 code: the

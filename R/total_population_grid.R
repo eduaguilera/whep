@@ -535,8 +535,8 @@ build_total_population_grid <- function(
 # human-N fixtures use).
 .example_total_population_grid <- function() {
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~year, ~population,
-    -0.25, -0.25, 203L, 2010L, 46.6e6
+    ~lon,  ~lat,  ~polity_code,    ~year, ~population,
+    -0.25, -0.25, "ESP-1800-2025", 2010L, 46.6e6
   ) |>
     .add_reporting_polity_columns()
 }

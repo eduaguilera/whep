@@ -851,9 +851,6 @@ build_primary_production <- function(
 
   # 2. Read and process FAOSTAT crop/livestock production
   fao_crop_liv <- .read_fao_crop_liv(years = chain_years)
-  # The reporting identity emitted at ingest, parked before the reductions
-  # below drop it and written back at the end (whep#707).
-  polity_identity <- .park_polity_identity(c(list(fao_crop_liv), cb_extracts))
 
   # 3. Fodder crops (year 2013 excluded — known bad data in old source)
   fodder <- if (identical(gapfill_method, "legacy")) {
@@ -1008,8 +1005,7 @@ build_primary_production <- function(
   result <- result |>
     dplyr::bind_rows(fao_slaughter) |>
     .filter_years(output_years) |>
-    .prod_attach_legacy_col() |>
-    .attach_polity_identity(polity_identity)
+    .prod_attach_legacy_col()
 
   attr(result, ".cb_extracts") <- cb_extracts
   result

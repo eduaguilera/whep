@@ -309,7 +309,7 @@ testthat::test_that("build_n_deposition example fixture is schema-complete", {
     c(
       "lon",
       "lat",
-      "area_code",
+      "polity_code",
       "year",
       "deposition_kgn_ha",
       "deposition_n_t",

@@ -31,8 +31,7 @@ A tibble with the quantities for each processed product.
 It contains the following columns:
 \itemize{
 \item \code{year}: The year in which the recorded event occurred.
-\item \code{area_code}: The code of the country where the data is from. For code
-details see e.g. \code{add_area_name()}.
+\item \code{polity_code}: The canonical polity code where the data is from.
 \item \code{item_cbs_code_to_process}: FAOSTAT internal code for each one of the
 items that are being processed and will give other subproduct items.
 For code details see e.g. \code{add_item_cbs_name()}.
@@ -63,7 +62,7 @@ is computed as \code{initial_value_processed * final_conversion_factor}.
 
 For the final data obtained, the quantities \code{final_value_processed} are
 balanced in the following sense: the total sum of \code{final_value_processed}
-for each unique tuple of \verb{(year, area_code, item_cbs_code_processed)}
+for each unique tuple of \verb{(year, polity_code, item_cbs_code_processed)}
 matches the quantity reported for that year, country and
 \code{item_cbs_code_processed} item in the \code{production} column obtained from
 \code{get_wide_cbs()}. This is because they are not primary products, so the

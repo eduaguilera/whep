@@ -30,8 +30,7 @@
 #' A tibble with the commodity balance sheet data in wide format.
 #' It contains the following columns:
 #' - `year`: The year in which the recorded event occurred.
-#' - `area_code`: The code of the country where the data is from.
-#'    For code details see e.g. `add_area_name()`.
+#' - `polity_code`: The canonical polity code where the data is from.
 #' - `item_cbs_code`: FAOSTAT internal code for each item. For
 #'   code details see e.g. `add_item_cbs_name()`.
 #' - `unit`: The denomination of every quantity in the row. `"tonnes"` for
@@ -167,7 +166,7 @@ get_livestock_cbs <- function(
 ) {
   head_method <- rlang::arg_match(method_head_units)
   method_cull <- rlang::arg_match(method_cull)
-  geo_col <- .geo_key_col(primary_prod)
+  primary_prod <- .ensure_polity_key(primary_prod)
   slaughter_livestock <- .slaughter_livestock_items(primary_prod) |>
     dplyr::rename(item_cbs_code = live_anim_code)
 
@@ -180,16 +179,15 @@ get_livestock_cbs <- function(
     ) |>
     dplyr::summarise(
       slaughtered = sum(.data$value, na.rm = TRUE),
-      .by = dplyr::all_of(c("year", geo_col, "item_cbs_code"))
+      .by = c("year", "polity_code", "item_cbs_code")
     )
 
   live_trade <- .get_livestock_trade_totals(
     slaughter_livestock$item_cbs_code,
-    head_method,
-    geo_col = geo_col
+    head_method
   )
 
-  # A left_join here would drop any (year, area_code, item_cbs_code) that
+  # A left_join here would drop any (year, polity_code, item_cbs_code) that
   # trades live animals but has no `slaughtered_heads` row of its own (e.g.
   # a pure importer that never slaughters that species itself) -- its whole
   # trade volume would vanish from the CBS/IO model instead of entering it
@@ -197,7 +195,7 @@ get_livestock_cbs <- function(
   live_prod_raw <- dplyr::full_join(
     slaughtered,
     live_trade,
-    by = c("year", geo_col, "item_cbs_code")
+    by = c("year", "polity_code", "item_cbs_code")
   )
   .warn_trade_only_livestock(live_prod_raw)
 
@@ -233,7 +231,7 @@ get_livestock_cbs <- function(
     ) |>
     dplyr::select(
       "year",
-      dplyr::all_of(geo_col),
+      "polity_code",
       "item_cbs_code",
       "unit",
       "production",
@@ -389,8 +387,7 @@ get_livestock_cbs <- function(
 # 1,544,369,485 in 2010.
 .get_livestock_trade_totals <- function(
   livestock_items,
-  method_head_units = "convert",
-  geo_col = "area_code"
+  method_head_units = "convert"
 ) {
   btd <- tryCatch(
     "bilateral_trade" |>
@@ -401,7 +398,7 @@ get_livestock_cbs <- function(
         unit == "heads",
         item_cbs_code %in% livestock_items
       ) |>
-      .map_livestock_trade_polities(geo_col = geo_col),
+      .map_livestock_trade_polities(),
     error = function(e) {
       # A refused unit is a deliberate stop, not a failed read: re-signal it
       # directly so callers matching `whep_unhandled_trade_unit` still catch it.
@@ -417,20 +414,13 @@ get_livestock_cbs <- function(
   )
 
   if (nrow(btd) == 0) {
-    empty_geo <- if (identical(geo_col, "polity_code")) {
-      character()
-    } else {
-      integer()
-    }
-    return(tibble::as_tibble(c(
-      list(year = integer()),
-      rlang::set_names(list(empty_geo), geo_col),
-      list(
-        item_cbs_code = integer(),
-        import = numeric(),
-        export = numeric()
-      )
-    )))
+    return(tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_cbs_code = integer(),
+      import = numeric(),
+      export = numeric()
+    ))
   }
 
   imports <- btd |>
@@ -438,35 +428,30 @@ get_livestock_cbs <- function(
       import = sum(.data$value, na.rm = TRUE),
       .by = c("year", "to_code", "item_cbs_code")
     ) |>
-    dplyr::rename(!!geo_col := "to_code")
+    dplyr::rename(polity_code = "to_code")
 
   exports <- btd |>
     dplyr::summarise(
       export = sum(.data$value, na.rm = TRUE),
       .by = c("year", "from_code", "item_cbs_code")
     ) |>
-    dplyr::rename(!!geo_col := "from_code")
+    dplyr::rename(polity_code = "from_code")
 
   dplyr::full_join(
     imports,
     exports,
-    by = c("year", geo_col, "item_cbs_code")
+    by = c("year", "polity_code", "item_cbs_code")
   )
 }
 
-# Map the raw FAOSTAT reporter/partner codes of the bilateral trade data
-# onto the same year-aware polity area-code space used by the polity-coded
-# slaughter counts (see `.aggregate_to_polities()` in the production build),
-# so live-animal trade and slaughter reconcile on a consistent join key.
-# Rows whose reporter or partner code does not map to a polity are dropped,
-# mirroring the slaughter side, and codes are re-aggregated at polity level.
-.map_livestock_trade_polities <- function(btd, geo_col = "area_code") {
+# Map raw FAOSTAT reporter/partner codes of the bilateral trade data onto
+# canonical year-aware `polity_code`, so live-animal trade and slaughter
+# reconcile on a consistent join key. Rows whose reporter or partner code does
+# not map to a polity are dropped, mirroring the slaughter side, and flows are
+# re-aggregated at polity level.
+.map_livestock_trade_polities <- function(btd) {
   dt <- data.table::as.data.table(btd)
-  if (
-    identical(geo_col, "polity_code") &&
-      is.character(dt$from_code) &&
-      is.character(dt$to_code)
-  ) {
+  if (is.character(dt$from_code) && is.character(dt$to_code)) {
     dt <- dt[!is.na(from_code) & !is.na(to_code)]
     return(
       dt[,
@@ -492,13 +477,8 @@ get_livestock_cbs <- function(
     )
 
   dt <- dt[!is.na(from_polity_code) & !is.na(to_polity_code)]
-  if (identical(geo_col, "polity_code")) {
-    dt[, from_code := as.character(from_polity_code)]
-    dt[, to_code := as.character(to_polity_code)]
-  } else {
-    dt[, from_code := from_polity_area_code]
-    dt[, to_code := to_polity_area_code]
-  }
+  dt[, from_code := as.character(from_polity_code)]
+  dt[, to_code := as.character(to_polity_code)]
 
   dt[,
     .(value = sum(value, na.rm = TRUE)),
@@ -530,8 +510,7 @@ get_livestock_cbs <- function(
 #' A tibble with the quantities for each processed product.
 #' It contains the following columns:
 #' - `year`: The year in which the recorded event occurred.
-#' - `area_code`: The code of the country where the data is from. For code
-#'    details see e.g. `add_area_name()`.
+#' - `polity_code`: The canonical polity code where the data is from.
 #' - `item_cbs_code_to_process`: FAOSTAT internal code for each one of the
 #'    items that are being processed and will give other subproduct items.
 #'    For code details see e.g. `add_item_cbs_name()`.
@@ -561,7 +540,7 @@ get_livestock_cbs <- function(
 #'
 #' For the final data obtained, the quantities `final_value_processed` are
 #' balanced in the following sense: the total sum of `final_value_processed`
-#' for each unique tuple of `(year, area_code, item_cbs_code_processed)`
+#' for each unique tuple of `(year, polity_code, item_cbs_code_processed)`
 #' matches the quantity reported for that year, country and
 #' `item_cbs_code_processed` item in the `production` column obtained from
 #' `get_wide_cbs()`. This is because they are not primary products, so the
@@ -598,8 +577,8 @@ get_processing_coefs <- function(
 # row at all would otherwise crash the mutate() below with "object
 # 'stock_variation' not found".
 .pivot_cbs_wide <- function(cbs_long) {
-  geo_col <- .geo_key_col(cbs_long)
-  id_cols <- c("year", geo_col, "item_cbs_code")
+  cbs_long <- .ensure_polity_key(cbs_long)
+  id_cols <- c("year", "polity_code", "item_cbs_code")
   key_cols <- c(id_cols, "element")
   dt <- data.table::as.data.table(as.list(cbs_long)[c(key_cols, "value")])
 
@@ -610,7 +589,7 @@ get_processing_coefs <- function(
     )
     cli::cli_abort(c(
       "{.fn .pivot_cbs_wide} found {n_dups} duplicate
-       {.val year}/{.val {geo_col}}/{.val item_cbs_code}/{.val element}
+       {.val year}/{.val polity_code}/{.val item_cbs_code}/{.val element}
        key{?s} in {.arg cbs_long}.",
       "i" = "Each combination must have exactly one {.arg value}."
     ))
@@ -651,12 +630,7 @@ get_processing_coefs <- function(
 # The wide CBS dataset as users consume it. It lives beside the long build so
 # the two formats of one dataset cannot drift apart.
 .cbs_long_to_wide <- function(cbs_long, primary_all, years) {
-  # The pivot keeps only its key, so the identity the long CBS and production
-  # already publish is parked around it rather than resolved a third time
-  # (whep#707).
-  polity_identity <- .park_polity_identity(list(cbs_long, primary_all))
   wide <- .cbs_wide_core(cbs_long, primary_all, years) |>
-    .attach_polity_identity(polity_identity) |>
     .add_reporting_polity_columns()
 
   .qc_supply_use_balance(wide)
@@ -754,7 +728,6 @@ get_processing_coefs <- function(
     ) |>
     dplyr::relocate(dplyr::any_of(c(
       "year",
-      "area_code",
       "polity_code",
       "item_cbs_code"
     )))

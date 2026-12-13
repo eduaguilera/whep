@@ -407,7 +407,7 @@ testthat::test_that("example fixture is schema-complete", {
     c(
       "lon",
       "lat",
-      "area_code",
+      "polity_code",
       "item_cbs_code",
       "year",
       "fert_type",

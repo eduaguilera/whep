@@ -176,7 +176,19 @@ testthat::test_that("build_n_percapita aborts on a missing input column", {
 
 testthat::test_that("the example fixture matches the output contract", {
   out <- whep::build_n_percapita(example = TRUE)
-  testthat::expect_named(out, .npc_contract())
+  testthat::expect_named(
+    out,
+    c(
+      "year",
+      "polity_code",
+      "reporting_polity_code",
+      "reporting_polity_name",
+      "reporting_polity_has_geometry",
+      "n_percapita_kg",
+      "framing",
+      "method_population"
+    )
+  )
   testthat::expect_true(all(out$n_percapita_kg > 0))
   testthat::expect_true(all(out$framing == "synthetic_bnf"))
 })

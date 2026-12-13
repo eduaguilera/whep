@@ -81,7 +81,7 @@ test_that("example returns the documented schema", {
     c(
       "lon",
       "lat",
-      "area_code",
+      "polity_code",
       "year",
       "land_use",
       "fraction",
@@ -96,7 +96,10 @@ test_that("example returns the documented schema", {
   # the fixture carries a real border cell, so the schema example itself shows
   # one `fraction` shared by two polycells with different `area_ha`
   border <- ex |> dplyr::filter(lon == 9.25, lat == 47.75)
-  testthat::expect_setequal(border$area_code, c(79L, 211L))
+  testthat::expect_setequal(
+    border$polity_code,
+    c("DEU-1990-2025", "CHE-1800-2025")
+  )
   testthat::expect_equal(
     dplyr::n_distinct(round(border$fraction[border$land_use == "cropland"], 7)),
     1L

@@ -280,7 +280,7 @@ testthat::test_that("build_land_balance_footprint example has output schema", {
 
   ex |>
     pointblank::expect_col_exists(
-      c("area_code", "item_cbs_code", "value", "method")
+      c("polity_code", "item_cbs_code", "value", "method")
     )
   testthat::expect_true(all(ex$method == "land_balance"))
 })

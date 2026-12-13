@@ -22,16 +22,13 @@ testthat::test_that("build_detailed_trade works with raw_trade input", {
     result,
     c(
       "year",
-      "area_code",
-      "polity_area_code",
+      "polity_code",
       "reporting_polity_code",
       "reporting_polity_name",
       "reporting_polity_has_geometry",
-      "area_code_partner",
       "partner_polity_code",
       "partner_polity_name",
       "partner_polity_has_geometry",
-      "partner_polity_area_code",
       "element",
       "item_cbs",
       "item_cbs_code",
@@ -47,12 +44,16 @@ testthat::test_that("build_detailed_trade works with raw_trade input", {
   # Wheat (trade code 15) maps to CBS code 2511
   testthat::expect_true(all(result$item_cbs_code == 2511))
 
-  # AFG (code 2) and ARG (code 9) both map to themselves as polities
-  testthat::expect_true(all(result$area_code %in% c(2, 9)))
-  testthat::expect_true(all(result$area_code_partner %in% c(2, 9)))
+  # AFG (code 2) and ARG (code 9) both map to their native polities
+  testthat::expect_true(all(
+    result$polity_code %in% c("AFG-1919-2025", "ARG-1902-2025")
+  ))
+  testthat::expect_true(all(
+    result$partner_polity_code %in% c("AFG-1919-2025", "ARG-1902-2025")
+  ))
 
   # No self-trade
-  testthat::expect_true(all(result$area_code != result$area_code_partner))
+  testthat::expect_true(all(result$polity_code != result$partner_polity_code))
 
   # Country shares sum to 1 within each group (only one partner each)
   testthat::expect_true(all(result$country_share == 1))
@@ -86,9 +87,9 @@ testthat::test_that("build_detailed_trade computes correct shares", {
 
   imports <- result |>
     dplyr::filter(element == "import", year == 2020) |>
-    dplyr::arrange(area_code_partner)
+    dplyr::arrange(partner_polity_code)
 
-  # AGO (code 7) -> polity area_code 7, ARG (code 9) -> polity area_code 9
+  # AGO-1975-2025 sorts before ARG-1902-2025
   testthat::expect_equal(imports$value, c(700, 300))
   testthat::expect_equal(imports$country_share, c(0.7, 0.3))
 })
@@ -107,7 +108,7 @@ testthat::test_that("self-trade rows are removed", {
   result <- build_detailed_trade(raw_trade = raw)
 
   testthat::expect_equal(nrow(result), 1)
-  testthat::expect_true(all(result$area_code != result$area_code_partner))
+  testthat::expect_true(all(result$polity_code != result$partner_polity_code))
 })
 
 testthat::test_that("multiple trade items mapping to same CBS item are summed", {
@@ -193,7 +194,7 @@ testthat::test_that("unmapped reporter codes warn and are dropped", {
   )
 
   testthat::expect_equal(nrow(result), 1)
-  testthat::expect_equal(result$area_code, 2)
+  testthat::expect_equal(result$polity_code, "AFG-1919-2025")
 })
 
 testthat::test_that("unmapped partner codes warn and are dropped", {
@@ -213,7 +214,7 @@ testthat::test_that("unmapped partner codes warn and are dropped", {
   )
 
   testthat::expect_equal(nrow(result), 1)
-  testthat::expect_equal(result$area_code_partner, 9)
+  testthat::expect_equal(result$partner_polity_code, "ARG-1902-2025")
 })
 
 testthat::test_that("non-quantity units are excluded", {
@@ -282,7 +283,10 @@ testthat::test_that("unfolded areas keep distinct reporting codes in trade", {
   result <- build_detailed_trade(raw_trade = raw)
 
   testthat::expect_equal(nrow(result), 2L)
-  testthat::expect_setequal(result$area_code, c(62L, 238L))
+  testthat::expect_setequal(
+    result$polity_code,
+    c("ETH-1952-1993", "ETH-1993-2025")
+  )
   testthat::expect_equal(sum(result$value), 150)
 })
 
@@ -316,8 +320,8 @@ testthat::test_that("former RoW member bilateral trade stays on own codes", {
   result <- build_detailed_trade(raw_trade = raw)
 
   testthat::expect_equal(nrow(result), 1L)
-  testthat::expect_equal(result$area_code, 5L)
-  testthat::expect_equal(result$area_code_partner, 6L)
+  testthat::expect_equal(result$polity_code, "ASM-1900-2025")
+  testthat::expect_equal(result$partner_polity_code, "AND-1800-2025")
   testthat::expect_equal(result$value, 100)
 })
 
@@ -434,7 +438,7 @@ testthat::test_that("extend_time fills country shares with CBS years", {
   # Shares should be preserved (0.6 and 0.4) in extended year
   extended <- result |>
     dplyr::filter(year == 2020) |>
-    dplyr::arrange(area_code_partner)
+    dplyr::arrange(partner_polity_code)
 
   testthat::expect_equal(extended$country_share, c(0.4, 0.6))
 })
@@ -465,8 +469,8 @@ testthat::test_that("extend_time min_share drops small partners", {
     extend_time = TRUE
   )
 
-  # Only AGO (area_code 7) should survive, ARG (area_code 9) is too small
-  testthat::expect_true(all(result$area_code_partner == 7))
+  # Only AGO should survive, ARG is too small
+  testthat::expect_true(all(result$partner_polity_code == "AGO-1975-2025"))
 })
 
 testthat::test_that("extend_time interpolates shares between known years", {
@@ -497,7 +501,7 @@ testthat::test_that("extend_time interpolates shares between known years", {
   # 2019 shares should be interpolated: midpoint of (0.4, 0.6) and (0.6, 0.4)
   mid <- result |>
     dplyr::filter(year == 2019) |>
-    dplyr::arrange(area_code_partner)
+    dplyr::arrange(partner_polity_code)
 
   testthat::expect_equal(mid$country_share, c(0.5, 0.5), tolerance = 1e-6)
 })
@@ -559,7 +563,13 @@ testthat::test_that("extend_time produces no duplicate year+group rows", {
 
   # No duplicate rows per year+group
   dupes <- result |>
-    dplyr::count(year, area_code, area_code_partner, element, item_cbs_code) |>
+    dplyr::count(
+      year,
+      polity_code,
+      partner_polity_code,
+      element,
+      item_cbs_code
+    ) |>
     dplyr::filter(n > 1)
   testthat::expect_equal(nrow(dupes), 0)
 
@@ -659,16 +669,16 @@ testthat::test_that("extend_time scopes shares to CBS-reported cells", {
 
   # Reporter 7 has no CBS import in 2020, so no 2020 share is invented.
   testthat::expect_equal(
-    nrow(dplyr::filter(result, year == 2020, area_code == 7)),
+    nrow(dplyr::filter(result, year == 2020, polity_code == "AGO-1975-2025")),
     0L
   )
   # Reporter 2 is reported in 2020 and is still extended into it.
-  covered <- dplyr::filter(result, year == 2020, area_code == 2)
+  covered <- dplyr::filter(result, year == 2020, polity_code == "AFG-1919-2025")
   testthat::expect_equal(covered$country_share, 1)
   # Observed 2019 rows are kept for both reporters.
   testthat::expect_setequal(
-    dplyr::filter(result, year == 2019)$area_code,
-    c(2, 7)
+    dplyr::filter(result, year == 2019)$polity_code,
+    c("AFG-1919-2025", "AGO-1975-2025")
   )
   testthat::expect_equal(unique(result$method_time_coverage), "cbs_cells")
 })
@@ -683,7 +693,11 @@ testthat::test_that("extend_time 'cbs_years' keeps the uniform extension", {
     method_time_coverage = "cbs_years"
   )
 
-  uncovered <- dplyr::filter(result, year == 2020, area_code == 7)
+  uncovered <- dplyr::filter(
+    result,
+    year == 2020,
+    polity_code == "AGO-1975-2025"
+  )
   testthat::expect_equal(nrow(uncovered), 1L)
   testthat::expect_equal(uncovered$country_share, 1)
   testthat::expect_equal(unique(result$method_time_coverage), "cbs_years")
@@ -701,7 +715,7 @@ testthat::test_that("the two coverage methods agree on every kept share", {
     extend_time = TRUE,
     method_time_coverage = "cbs_years"
   )
-  keys <- c("year", "area_code", "area_code_partner", "element")
+  keys <- c("year", "polity_code", "partner_polity_code", "element")
 
   both <- dplyr::inner_join(cells, years, by = keys, suffix = c("_c", "_y"))
   # Scoping only removes rows; it never changes a surviving share.
@@ -777,7 +791,7 @@ testthat::test_that("an observed trade row is kept outside CBS coverage", {
     extend_time = TRUE
   )
 
-  kept <- dplyr::filter(result, area_code == 7)
+  kept <- dplyr::filter(result, polity_code == "AGO-1975-2025")
   testthat::expect_equal(kept$year, 2019L)
 })
 
@@ -797,8 +811,8 @@ testthat::test_that("coverage is read from long-format CBS too", {
   )
 
   testthat::expect_equal(
-    dplyr::filter(result, year == 2020)$area_code,
-    2
+    dplyr::filter(result, year == 2020)$polity_code,
+    "AFG-1919-2025"
   )
 })
 
@@ -864,16 +878,13 @@ testthat::test_that("build_detailed_trade example returns expected structure", {
     result,
     c(
       "year",
-      "area_code",
-      "polity_area_code",
+      "polity_code",
       "reporting_polity_code",
       "reporting_polity_name",
       "reporting_polity_has_geometry",
-      "area_code_partner",
       "partner_polity_code",
       "partner_polity_name",
       "partner_polity_has_geometry",
-      "partner_polity_area_code",
       "element",
       "item_cbs",
       "item_cbs_code",
@@ -900,7 +911,7 @@ testthat::test_that("build_detailed_trade example has valid content", {
     result$country_share > 0 & result$country_share <= 1
   ))
   testthat::expect_true(all(
-    result$area_code != result$area_code_partner
+    result$polity_code != result$partner_polity_code
   ))
 })
 
@@ -1228,8 +1239,8 @@ testthat::test_that("self-trade with unhandled unit and NA codes are dropped", {
   result <- testthat::expect_no_warning(build_detailed_trade(raw_trade = raw))
 
   testthat::expect_equal(nrow(result), 1L)
-  testthat::expect_equal(result$area_code, 2L)
-  testthat::expect_equal(result$area_code_partner, 9L)
+  testthat::expect_equal(result$polity_code, "AFG-1919-2025")
+  testthat::expect_equal(result$partner_polity_code, "ARG-1902-2025")
   testthat::expect_equal(result$value, 100)
 })
 
@@ -1505,16 +1516,17 @@ testthat::test_that("unpacked area codes and all-unmapped inputs degrade cleanly
   testthat::expect_equal(res_large$reporting_polity_code, "AFG-1919-2025")
   testthat::expect_equal(res_large$value, 200)
 
-  # All rows unmapped returns a typed 0-row tibble with the full 20-col schema.
+  # All rows unmapped returns a typed 0-row tibble with the native 17-col schema.
   raw_unmapped <- raw_large[1L]
   testthat::expect_warning(
     res_empty <- build_detailed_trade(raw_trade = raw_unmapped),
     "Reporter.*not mapped to a polity"
   )
   testthat::expect_equal(nrow(res_empty), 0L)
-  testthat::expect_equal(ncol(res_empty), 20L)
+  testthat::expect_equal(ncol(res_empty), 17L)
+  testthat::expect_type(res_empty$polity_code, "character")
   testthat::expect_type(res_empty$reporting_polity_code, "character")
-  testthat::expect_type(res_empty$area_code, "integer")
+  testthat::expect_false("area_code" %in% names(res_empty))
 })
 
 testthat::test_that("empty polity_code input returns clean 0-row polity schema", {

@@ -90,7 +90,7 @@ duplication is not an error. Disagreement is, and that is what
 
 \examples{
 cbs <- tibble::tibble(
-  area_code = c(724L, 724L, 76L),
+  polity_code = c("ESP-1800-2025", "ESP-1800-2025", "BRA-1909-2025"),
   item_cbs_code = c(2511L, 2513L, 2511L),
   year = 2020L,
   value = c(1.5, 2.5, 3.5),
@@ -101,7 +101,7 @@ cbs <- tibble::tibble(
 evidence <- row_evidence(
   cbs,
   source_id = "FAOSTAT_FBS_New",
-  key = c("area_code", "item_cbs_code", "year"),
+  key = c("polity_code", "item_cbs_code", "year"),
   fields = list(
     fao_flag = cbs$fao_flag,
     imputed = cbs$fao_flag == "E"

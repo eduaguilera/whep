@@ -6,27 +6,27 @@
 # the identity rather than on the zero that satisfies it either way.
 .make_cbs_long_fixture <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~element,         ~value,
-    2000L,       203L,          2511L, "production",       6000,
-    2000L,       203L,          2511L, "import",           1000,
-    2000L,       203L,          2511L, "export",            500,
-    2000L,       203L,          2511L, "food",             3000,
-    2000L,       203L,          2511L, "feed",             1500,
-    2000L,       203L,          2511L, "seed",              200,
-    2000L,       203L,          2511L, "processing",        500,
-    2000L,       203L,          2511L, "other_uses",        300,
-    2000L,       203L,          2511L, "stock_variation",  1000,
-    2000L,       203L,          2511L, "domestic_supply",  5500,
-    2000L,        68L,          2513L, "production",       3000,
-    2000L,        68L,          2513L, "import",            500,
-    2000L,        68L,          2513L, "export",            200,
-    2000L,        68L,          2513L, "food",             3000,
-    2000L,        68L,          2513L, "feed",              800,
-    2000L,        68L,          2513L, "seed",              100,
-    2000L,        68L,          2513L, "processing",        200,
-    2000L,        68L,          2513L, "other_uses",        200,
-    2000L,        68L,          2513L, "stock_variation", -1000,
-    2000L,        68L,          2513L, "domestic_supply",  4300
+    ~year, ~polity_code,    ~item_cbs_code, ~element,         ~value,
+    2000L, "ESP-1800-2025",          2511L, "production",       6000,
+    2000L, "ESP-1800-2025",          2511L, "import",           1000,
+    2000L, "ESP-1800-2025",          2511L, "export",            500,
+    2000L, "ESP-1800-2025",          2511L, "food",             3000,
+    2000L, "ESP-1800-2025",          2511L, "feed",             1500,
+    2000L, "ESP-1800-2025",          2511L, "seed",              200,
+    2000L, "ESP-1800-2025",          2511L, "processing",        500,
+    2000L, "ESP-1800-2025",          2511L, "other_uses",        300,
+    2000L, "ESP-1800-2025",          2511L, "stock_variation",  1000,
+    2000L, "ESP-1800-2025",          2511L, "domestic_supply",  5500,
+    2000L, "FRA-1919-2025",          2513L, "production",       3000,
+    2000L, "FRA-1919-2025",          2513L, "import",            500,
+    2000L, "FRA-1919-2025",          2513L, "export",            200,
+    2000L, "FRA-1919-2025",          2513L, "food",             3000,
+    2000L, "FRA-1919-2025",          2513L, "feed",              800,
+    2000L, "FRA-1919-2025",          2513L, "seed",              100,
+    2000L, "FRA-1919-2025",          2513L, "processing",        200,
+    2000L, "FRA-1919-2025",          2513L, "other_uses",        200,
+    2000L, "FRA-1919-2025",          2513L, "stock_variation", -1000,
+    2000L, "FRA-1919-2025",          2513L, "domestic_supply",  4300
   )
 }
 
@@ -34,13 +34,13 @@
 # `.cbs_wide_core()` has livestock rows to append.
 .make_livestock_fixture <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~live_anim_code,
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code,
     ~unit,               ~value,
-    2000L,       203L,          1096L,              NA,
+    2000L, "ESP-1800-2025",          1096L,              NA,
     "heads",                100,
-    2000L,       203L,          1096L,              NA,
+    2000L, "ESP-1800-2025",          1096L,              NA,
     "slaughtered_heads",     10,
-    2000L,       203L,          2735L,           1096L,
+    2000L, "ESP-1800-2025",          2735L,           1096L,
     "tonnes",                  2
   )
 }
@@ -50,18 +50,18 @@
 # `build_processing_coefs()` calibrates its conversion factors against.
 .make_proc_cbs_fixture <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~element,      ~value,
-    2000L,       203L,          2511L, "processing",    1000,
-    2000L,       203L,          2659L, "production",     200,
-    2000L,        68L,          2511L, "processing",     400,
-    2000L,        68L,          2659L, "production",      50
+    ~year, ~polity_code,    ~item_cbs_code, ~element,      ~value,
+    2000L, "ESP-1800-2025",          2511L, "processing",    1000,
+    2000L, "ESP-1800-2025",          2659L, "production",     200,
+    2000L, "FRA-1919-2025",          2511L, "processing",     400,
+    2000L, "FRA-1919-2025",          2659L, "production",      50
   )
 }
 
 .empty_livestock_trade <- function(livestock_items, ...) {
   tibble::tibble(
     year = integer(),
-    area_code = integer(),
+    polity_code = character(),
     item_cbs_code = integer(),
     import = numeric(),
     export = numeric()
@@ -110,15 +110,15 @@ testthat::test_that(".cbs_wide_core balances and keeps its livestock rows", {
 
 testthat::test_that(".pivot_cbs_wide splits stock variation by balance sign", {
   cbs_long <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~element, ~value,
-    2000L, 1L, 10L, "production", 100,
-    2000L, 1L, 10L, "stock_variation", 30,
-    2000L, 2L, 10L, "production", 100,
-    2000L, 2L, 10L, "stock_variation", -20
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2000L, "ESP-1800-2025", 10L, "production", 100,
+    2000L, "ESP-1800-2025", 10L, "stock_variation", 30,
+    2000L, "FRA-1919-2025", 10L, "production", 100,
+    2000L, "FRA-1919-2025", 10L, "stock_variation", -20
   )
 
   result <- .pivot_cbs_wide(cbs_long) |>
-    dplyr::arrange(.data$area_code)
+    dplyr::arrange(.data$polity_code)
 
   testthat::expect_equal(result$stock_addition, c(30, 0))
   testthat::expect_equal(result$stock_withdrawal, c(0, 20))
@@ -126,9 +126,9 @@ testthat::test_that(".pivot_cbs_wide splits stock variation by balance sign", {
 
 testthat::test_that(".pivot_cbs_wide fills stock_variation as 0 when absent (#219)", {
   cbs_long <- tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code, ~element, ~value,
-      2010L, 1L, 100L, "production", 50,
-      2010L, 1L, 100L, "import", 5
+      ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+      2010L, "ESP-1800-2025", 100L, "production", 50,
+      2010L, "ESP-1800-2025", 100L, "import", 5
     )
 
   result <- .pivot_cbs_wide(cbs_long)
@@ -139,10 +139,10 @@ testthat::test_that(".pivot_cbs_wide fills stock_variation as 0 when absent (#21
 
 testthat::test_that(".pivot_cbs_wide aborts on a duplicate element key (#219)", {
   cbs_long <- tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code, ~element, ~value,
-      2010L, 1L, 100L, "production", 50,
-      2010L, 1L, 100L, "production", 20,
-      2010L, 1L, 100L, "stock_variation", 5
+      ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+      2010L, "ESP-1800-2025", 100L, "production", 50,
+      2010L, "ESP-1800-2025", 100L, "production", 20,
+      2010L, "ESP-1800-2025", 100L, "stock_variation", 5
     )
 
   testthat::expect_error(.pivot_cbs_wide(cbs_long))
@@ -163,9 +163,12 @@ testthat::test_that("build_processing_coefs returns consistent coefficients", {
     end_year = 2000
   )
 
-  # Both areas must survive the calibration joins; an absent row balances
+  # Both polities must survive the calibration joins; an absent row balances
   # vacuously.
-  testthat::expect_setequal(coefs$area_code, c(203L, 68L))
+  testthat::expect_setequal(
+    coefs$polity_code,
+    c("ESP-1800-2025", "FRA-1919-2025")
+  )
   testthat::expect_equal(nrow(coefs), 2L)
 
   pointblank::expect_col_vals_expr(
@@ -209,47 +212,39 @@ testthat::test_that("build_processing_coefs returns consistent coefficients", {
   # 0.70).
   observed <- .make_proc_cbs_fixture() |>
     dplyr::filter(element == "production") |>
-    dplyr::select(year, area_code, item_cbs_code, observed = value)
+    dplyr::select(year, polity_code, item_cbs_code, observed = value)
 
   testthat::expect_equal(
     coefs |>
       dplyr::select(
         year,
-        area_code,
+        polity_code,
         item_cbs_code = item_cbs_code_processed,
         final_value_processed
       ) |>
       dplyr::inner_join(
         observed,
-        by = c("year", "area_code", "item_cbs_code")
+        by = c("year", "polity_code", "item_cbs_code")
       ) |>
-      dplyr::arrange(area_code) |>
+      dplyr::arrange(polity_code) |>
       dplyr::pull(final_value_processed),
-    dplyr::arrange(observed, area_code)$observed
+    dplyr::arrange(observed, polity_code)$observed
   )
 })
 
 testthat::test_that("livestock CBS routes slaughter animals to processing", {
   local_mocked_bindings(
-    .get_livestock_trade_totals = function(livestock_items, ...) {
-      tibble::tibble(
-        year = integer(),
-        area_code = integer(),
-        item_cbs_code = integer(),
-        import = numeric(),
-        export = numeric()
-      )
-    }
+    .get_livestock_trade_totals = .empty_livestock_trade
   )
 
   primary <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
-    2000L, 1L, 1096L, NA, "heads", 100,
-    2000L, 1L, 1096L, NA, "slaughtered_heads", 10,
-    2000L, 1L, 2735L, 1096L, "tonnes", 2,
-    2000L, 1L, 946L, NA, "heads", 200,
-    2000L, 1L, 946L, NA, "slaughtered_heads", 20,
-    2000L, 1L, 2731L, 946L, "tonnes", 5
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~unit, ~value,
+    2000L, "ESP-1800-2025", 1096L, NA, "heads", 100,
+    2000L, "ESP-1800-2025", 1096L, NA, "slaughtered_heads", 10,
+    2000L, "ESP-1800-2025", 2735L, 1096L, "tonnes", 2,
+    2000L, "ESP-1800-2025", 946L, NA, "heads", 200,
+    2000L, "ESP-1800-2025", 946L, NA, "slaughtered_heads", 20,
+    2000L, "ESP-1800-2025", 2731L, 946L, "tonnes", 5
   )
 
   result <- get_livestock_cbs(primary)
@@ -267,9 +262,10 @@ testthat::test_that("livestock CBS routes slaughter animals to processing", {
   testthat::expect_equal(buffalo$other_uses, 0)
 })
 
-testthat::test_that(".map_livestock_trade_polities preserves unfolded FAO codes", {
-  # With buckets unfolded (#680), raw FAOSTAT area_code 62 (Ethiopia PDR) and
-  # 238 (Ethiopia) each stay on their own code alongside 231 (United States).
+testthat::test_that(".map_livestock_trade_polities resolves FAO codes to canonical polities", {
+  # With buckets unfolded (#680) and Policy 11 (#1674), raw FAOSTAT area_code
+  # 62 (Ethiopia PDR in 1990) resolves to ETH-1952-1993 alongside USA-1959-2025,
+  # never collapsing onto post-1993 ETH-1993-2025.
   btd <- tibble::tribble(
     ~year, ~from_code, ~to_code, ~item_cbs_code, ~unit, ~value,
     1990L, 62L, 231L, 1096L, "heads", 30,
@@ -278,15 +274,21 @@ testthat::test_that(".map_livestock_trade_polities preserves unfolded FAO codes"
 
   mapped <- .map_livestock_trade_polities(btd)
 
-  testthat::expect_setequal(mapped$from_code, c(62L, 231L))
-  testthat::expect_setequal(mapped$to_code, c(231L, 62L))
-  testthat::expect_false(any(mapped$from_code == 238L))
-  testthat::expect_false(any(mapped$to_code == 238L))
+  testthat::expect_setequal(
+    mapped$from_code,
+    c("ETH-1952-1993", "USA-1959-2025")
+  )
+  testthat::expect_setequal(
+    mapped$to_code,
+    c("USA-1959-2025", "ETH-1952-1993")
+  )
+  testthat::expect_false(any(mapped$from_code == "ETH-1993-2025"))
+  testthat::expect_false(any(mapped$to_code == "ETH-1993-2025"))
 })
 
 testthat::test_that("livestock trade reconciles with polity-coded slaughter (Ethiopia)", {
-  # In 2000 both bilateral trade and slaughter report Ethiopia under its own
-  # unfolded FAOSTAT area code 238 (#680).
+  # In 2000 both bilateral trade and slaughter report Ethiopia under its
+  # canonical polity_code ETH-1993-2025 (#680, #1674).
   local_mocked_bindings(
     whep_read_file = function(...) NULL,
     .clean_bilateral_trade = function(...) {
@@ -299,22 +301,22 @@ testthat::test_that("livestock trade reconciles with polity-coded slaughter (Eth
   )
 
   primary <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
-    2000L, 238L, 2735L, 1096L, "tonnes", 2,
-    2000L, 238L, 1096L, NA, "slaughtered_heads", 100
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~unit, ~value,
+    2000L, "ETH-1993-2025", 2735L, 1096L, "tonnes", 2,
+    2000L, "ETH-1993-2025", 1096L, NA, "slaughtered_heads", 100
   )
 
-  # USA (area 231) trades this item but has no slaughtered_heads row of its
-  # own, so building the CBS warns about it (whep#168).
+  # USA trades this item but has no slaughtered_heads row of its own, so
+  # building the CBS warns about it (whep#168).
   testthat::expect_warning(result <- get_livestock_cbs(primary))
   ethiopia <- dplyr::filter(
     result,
     item_cbs_code == 1096L,
-    area_code == 238L
+    polity_code == "ETH-1993-2025"
   )
 
   # Live-animal trade now matches the polity-coded slaughter row.
-  testthat::expect_equal(ethiopia$area_code, 238L)
+  testthat::expect_equal(ethiopia$polity_code, "ETH-1993-2025")
   testthat::expect_equal(ethiopia$import, 10)
   testthat::expect_equal(ethiopia$export, 30)
   # Production is slaughtered plus export less import, so 100 plus 30 less 10.
@@ -322,10 +324,14 @@ testthat::test_that("livestock trade reconciles with polity-coded slaughter (Eth
   # Domestic supply is production plus import less export, so 120 plus 10 less 30.
   testthat::expect_equal(ethiopia$domestic_supply, 100)
 
-  # The USA side of the trade (area 231) has no slaughter row of its own for
-  # this item -- it must still survive as a trade-only row (whep#168) instead
-  # of being dropped by the join, with slaughtered treated as 0.
-  usa <- dplyr::filter(result, item_cbs_code == 1096L, area_code == 231L)
+  # The USA side of the trade has no slaughter row of its own for this item --
+  # it must still survive as a trade-only row (whep#168) instead of being
+  # dropped by the join, with slaughtered treated as 0.
+  usa <- dplyr::filter(
+    result,
+    item_cbs_code == 1096L,
+    polity_code == "USA-1959-2025"
+  )
   testthat::expect_equal(nrow(usa), 1L)
   testthat::expect_equal(usa$import, 30)
   testthat::expect_equal(usa$export, 10)
@@ -337,39 +343,35 @@ testthat::test_that("livestock trade reconciles with polity-coded slaughter (Eth
 })
 
 testthat::test_that("livestock trade survives when the importer has no slaughter row (#168)", {
-  # Country 2 imports live horses (item 1096) and never slaughters any
-  # itself for that item -- it has no `slaughtered_heads` row at all, only
-  # a trade row. Country 1 slaughters and exports. Country 2's import
-  # volume must still enter the CBS instead of vanishing because it has no
-  # matching `slaughtered` row to left_join onto.
+  # FRA imports live horses (item 1096) and never slaughters any itself for
+  # that item -- it has no `slaughtered_heads` row at all, only a trade row.
+  # ESP slaughters and exports. FRA's import volume must still enter the CBS
+  # instead of vanishing because it has no matching `slaughtered` row.
   local_mocked_bindings(
     .get_livestock_trade_totals = function(livestock_items, ...) {
       tibble::tribble(
-          ~year, ~area_code, ~item_cbs_code, ~import, ~export,
-          2000L, 1L, 1096L, 0, 30,
-          2000L, 2L, 1096L, 30, 0
-        )
+        ~year, ~polity_code,    ~item_cbs_code, ~import, ~export,
+        2000L, "ESP-1800-2025", 1096L,          0,       30,
+        2000L, "FRA-1919-2025", 1096L,          30,      0
+      )
     }
   )
 
   primary <- tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
-      2000L, 1L, 1096L, NA, "slaughtered_heads", 100,
-      2000L, 1L, 2735L, 1096L, "tonnes", 2
-    )
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~unit, ~value,
+    2000L, "ESP-1800-2025", 1096L,          NA,              "slaughtered_heads", 100,
+    2000L, "ESP-1800-2025", 2735L,          1096L,           "tonnes",            2
+  )
 
   testthat::expect_warning(result <- get_livestock_cbs(primary))
   importer <- dplyr::filter(
     result,
-    area_code == 2L,
+    polity_code == "FRA-1919-2025",
     item_cbs_code == 1096L
   )
 
   testthat::expect_equal(nrow(importer), 1L)
   testthat::expect_equal(importer$import, 30)
-  # No slaughter row for country 2, so production (animals raised in
-  # country) is clamped to 0 and the import sits entirely as domestic
-  # supply instead of vanishing.
   testthat::expect_equal(importer$production, 0)
   testthat::expect_equal(importer$domestic_supply, 30)
 })
@@ -543,7 +545,7 @@ testthat::test_that("get_livestock_cbs rejects an unknown head method", {
     get_livestock_cbs(
       tibble::tibble(
         year = integer(),
-        area_code = integer(),
+        polity_code = character(),
         item_cbs_code = integer(),
         live_anim_code = integer(),
         unit = character(),
@@ -638,19 +640,19 @@ testthat::test_that("breeding-swine slaughter counts toward live pigs (#1149)", 
   local_mocked_bindings(
     .get_livestock_trade_totals = function(livestock_items, ...) {
       tibble::tribble(
-        ~year, ~area_code, ~item_cbs_code, ~import, ~export,
-        2000L,         1L,          1049L,      5,      15
+        ~year, ~polity_code,    ~item_cbs_code, ~import, ~export,
+        2000L, "ESP-1800-2025",          1049L,      5,      15
       )
     }
   )
 
   primary <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~live_anim_code,               ~unit, ~value,
-    2000L,         1L,          1049L,              NA, "slaughtered_heads",     90,
-    2000L,         1L,          1051L,              NA, "slaughtered_heads",     10,
-    2000L,         1L,          1049L,              NA,             "heads",     60,
-    2000L,         1L,          1051L,              NA,             "heads",      6,
-    2000L,         1L,          2733L,           1049L,            "tonnes",      8
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code,               ~unit, ~value,
+    2000L, "ESP-1800-2025",          1049L,              NA, "slaughtered_heads",     90,
+    2000L, "ESP-1800-2025",          1051L,              NA, "slaughtered_heads",     10,
+    2000L, "ESP-1800-2025",          1049L,              NA,             "heads",     60,
+    2000L, "ESP-1800-2025",          1051L,              NA,             "heads",      6,
+    2000L, "ESP-1800-2025",          2733L,           1049L,            "tonnes",      8
   )
 
   result <- get_livestock_cbs(primary)
@@ -678,20 +680,20 @@ testthat::test_that("breeding-swine slaughter counts toward live pigs (#1149)", 
 # layer share of slaughter must not vanish from the live-animal balance.
 .make_cull_fixture <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~live_anim_code,               ~unit, ~value,
-    2000L,         1L,           961L,              NA, "slaughtered_heads",     80,
-    2000L,         1L,           960L,              NA, "slaughtered_heads",     20,
-    2000L,         1L,          1053L,              NA, "slaughtered_heads",    700,
-    2000L,         1L,          1052L,              NA, "slaughtered_heads",    300,
-    2000L,         1L,          2731L,            961L,            "tonnes",     30,
-    2000L,         1L,          2734L,           1053L,            "tonnes",      2
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code,               ~unit, ~value,
+    2000L, "ESP-1800-2025",           961L,              NA, "slaughtered_heads",     80,
+    2000L, "ESP-1800-2025",           960L,              NA, "slaughtered_heads",     20,
+    2000L, "ESP-1800-2025",          1053L,              NA, "slaughtered_heads",    700,
+    2000L, "ESP-1800-2025",          1052L,              NA, "slaughtered_heads",    300,
+    2000L, "ESP-1800-2025",          2731L,            961L,            "tonnes",     30,
+    2000L, "ESP-1800-2025",          2734L,           1053L,            "tonnes",      2
   )
 }
 
 .mock_cattle_trade <- function(livestock_items, ...) {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~import, ~export,
-    2000L,         1L,           961L,      5,      15
+    ~year, ~polity_code,    ~item_cbs_code, ~import, ~export,
+    2000L, "ESP-1800-2025",           961L,      5,      15
   )
 }
 
@@ -744,10 +746,10 @@ testthat::test_that("method_cull = 'separate' keeps the cull on 960/1052 (#1237)
 testthat::test_that("the swine fold does not depend on method_cull (#1237)", {
   local_mocked_bindings(.get_livestock_trade_totals = .empty_livestock_trade)
   primary <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~live_anim_code,               ~unit, ~value,
-    2000L,         1L,          1049L,              NA, "slaughtered_heads",     90,
-    2000L,         1L,          1051L,              NA, "slaughtered_heads",     10,
-    2000L,         1L,          2733L,           1049L,            "tonnes",      8
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code,               ~unit, ~value,
+    2000L, "ESP-1800-2025",          1049L,              NA, "slaughtered_heads",     90,
+    2000L, "ESP-1800-2025",          1051L,              NA, "slaughtered_heads",     10,
+    2000L, "ESP-1800-2025",          2733L,           1049L,            "tonnes",      8
   )
 
   separate <- get_livestock_cbs(primary, method_cull = "separate")
@@ -818,7 +820,7 @@ testthat::test_that("CBS readers carry the historical mix into scoped intake", {
     get_livestock_cbs = function(...) {
       tibble::tibble(
         year = integer(),
-        area_code = integer(),
+        polity_code = character(),
         item_cbs_code = integer(),
         unit = character(),
         feed = double()
@@ -866,12 +868,6 @@ testthat::test_that("wide CBS and supply-use balance run natively on polity_code
       2000L, "ESP-1800-2025",  961L,           5,       15
     )
   }
-  area_trade <- function(livestock_items, method_head_units = "convert", ...) {
-    tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code, ~import, ~export,
-      2000L, 203L,       961L,           5,       15
-    )
-  }
 
   cbs_long_pol <- tibble::tribble(
     ~year, ~polity_code,    ~item_cbs_code, ~element,          ~value,
@@ -902,11 +898,7 @@ testthat::test_that("wide CBS and supply-use balance run natively on polity_code
     .get_livestock_trade_totals = polity_trade
   )
   wide_pol <- whep:::.cbs_long_to_wide(cbs_long_pol, primary_pol, 2000L)
-
-  testthat::local_mocked_bindings(
-    .get_livestock_trade_totals = area_trade
-  )
-  wide_area <- whep:::.cbs_long_to_wide(cbs_long_area, primary_area, 2000L)
+  wide_from_area <- whep:::.cbs_long_to_wide(cbs_long_area, primary_area, 2000L)
 
   testthat::expect_false("area_code" %in% names(wide_pol))
   testthat::expect_true("polity_code" %in% names(wide_pol))
@@ -920,17 +912,16 @@ testthat::test_that("wide CBS and supply-use balance run natively on polity_code
   testthat::expect_true(all(bal_pol$balanced))
   testthat::expect_equal(unique(bal_pol$reporting_polity_code), "ESP-1800-2025")
 
-  num_cols <- c("production", "import", "export", "food", "seed", "processing")
   testthat::expect_equal(
-    dplyr::arrange(wide_pol, .data$item_cbs_code)[num_cols],
-    dplyr::arrange(wide_area, .data$item_cbs_code)[num_cols]
+    dplyr::arrange(wide_pol, .data$item_cbs_code),
+    dplyr::arrange(wide_from_area, .data$item_cbs_code)
   )
 })
 
 testthat::test_that(".pivot_cbs_wide handles empty, NA stock_variation, and triple duplicates", {
   empty <- tibble::tibble(
     year = integer(),
-    area_code = integer(),
+    polity_code = character(),
     item_cbs_code = integer(),
     element = character(),
     value = numeric()
@@ -941,7 +932,7 @@ testthat::test_that(".pivot_cbs_wide handles empty, NA stock_variation, and trip
     names(out_empty),
     c(
       "year",
-      "area_code",
+      "polity_code",
       "item_cbs_code",
       "stock_addition",
       "stock_withdrawal"
@@ -950,11 +941,11 @@ testthat::test_that(".pivot_cbs_wide handles empty, NA stock_variation, and trip
   testthat::expect_null(attr(out_empty, ".internal.selfref"))
 
   with_na <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~element,          ~value,
-    2000L, 1L,         2511L,          "production",      10,
-    2000L, 1L,         2511L,          "stock_variation", NA_real_,
-    2000L, 1L,         2513L,          "production",      20,
-    2000L, 1L,         2513L,          "stock_variation", -5
+    ~year, ~polity_code,    ~item_cbs_code, ~element,          ~value,
+    2000L, "ESP-1800-2025", 2511L,          "production",      10,
+    2000L, "ESP-1800-2025", 2511L,          "stock_variation", NA_real_,
+    2000L, "ESP-1800-2025", 2513L,          "production",      20,
+    2000L, "ESP-1800-2025", 2513L,          "stock_variation", -5
   )
   out_na <- whep:::.pivot_cbs_wide(with_na)
   testthat::expect_true(is.na(out_na$stock_addition[
@@ -968,7 +959,7 @@ testthat::test_that(".pivot_cbs_wide handles empty, NA stock_variation, and trip
 
   triple <- tibble::tibble(
     year = c(2000L, 2000L, 2000L),
-    area_code = c(1L, 1L, 1L),
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025", "ESP-1800-2025"),
     item_cbs_code = c(2511L, 2511L, 2511L),
     element = c("production", "production", "production"),
     value = c(1, 2, 3)
@@ -1032,7 +1023,7 @@ testthat::test_that(".cbs_wide_core propagates method_balance and zeroes livesto
     2000L, "ESP-1800-2025", 961L,           NA_integer_,     "slaughtered_heads", 100
   )
   testthat::local_mocked_bindings(
-    .get_livestock_trade_totals = function(livestock_items, ..., geo_col) {
+    .get_livestock_trade_totals = function(livestock_items, ...) {
       tibble::tibble(
         year = integer(),
         polity_code = character(),

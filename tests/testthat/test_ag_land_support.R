@@ -146,8 +146,7 @@ testthat::test_that("the example fixture matches the documented contract", {
     out,
     c(
       "year",
-      "area_code",
-      "polity_area_code",
+      "polity_code",
       "reporting_polity_code",
       "reporting_polity_name",
       "reporting_polity_has_geometry",

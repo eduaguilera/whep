@@ -370,7 +370,7 @@ testthat::test_that("the written tables are the build_sjos_nitrogen() tables", {
   testthat::expect_true(all(
     c(
       "year",
-      "area_code",
+      "polity_code",
       "item_cbs_code",
       "exceedance_n_t",
       "critical_reference_year"
@@ -487,9 +487,9 @@ testthat::test_that("the country table carries the chain's own population", {
   country <- .sjr_read(run$out, "whep_sjos_n_country", 2015L)
   nourishment <- .sjr_read(run$out, "whep_sjos_n_nourishment", 2015L)
   joined <- dplyr::left_join(
-    dplyr::select(country, "area_code", "population"),
-    dplyr::select(nourishment, "area_code", expected = "population"),
-    by = "area_code"
+    dplyr::select(country, "polity_code", "population"),
+    dplyr::select(nourishment, "polity_code", expected = "population"),
+    by = "polity_code"
   )
   testthat::expect_equal(joined$population, joined$expected)
   testthat::expect_equal(
@@ -1361,7 +1361,6 @@ testthat::test_that("the band table carries the chain's band and headcounts", {
     c(
       "year",
       "polity_code",
-      "polity_area_code",
       "reporting_polity_code",
       "reporting_polity_name",
       "reporting_polity_has_geometry",

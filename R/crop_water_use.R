@@ -316,7 +316,7 @@ build_crop_water_use <- function(
   tibble::tibble(
     lon = -3.75,
     lat = 40.25,
-    area_code = 203L,
+    polity_code = "ESP-1800-2025",
     year = 2010L,
     month = 1:12,
     band = 19L,

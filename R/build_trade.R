@@ -20,7 +20,7 @@
 #' which of those filled shares are kept:
 #'
 #' - `"cbs_cells"` (default) keeps an extended share only in a
-#'   `(year, area_code, item_cbs_code, element)` cell where `cbs` reports a
+#'   `(year, polity_code, item_cbs_code, element)` cell where `cbs` reports a
 #'   non-missing, non-zero flow for that element. A share partitions a CBS
 #'   total among partners; where there is no total there is nothing to
 #'   partition, so no share is invented there. Observed trade rows are
@@ -231,15 +231,12 @@
 #'
 #' @returns A tibble with columns:
 #'   - `year`: Integer year.
-#'   - `area_code`: Numeric polity code of the reporter country, the
-#'     `polity_area_code` its FAOSTAT area resolves to in that year.
-#'   - `polity_area_code`, `reporting_polity_code`, `reporting_polity_name`,
-#'     `reporting_polity_has_geometry`: the reporter's polity columns, see
+#'   - `polity_code`: Canonical polity code of the reporter country.
+#'   - `reporting_polity_code`, `reporting_polity_name`,
+#'     `reporting_polity_has_geometry`: the reporter's polity metadata, see
 #'     the *Polity columns* section.
-#'   - `area_code_partner`: Numeric polity code of the partner country.
 #'   - `partner_polity_code`, `partner_polity_name`,
-#'     `partner_polity_has_geometry`, `partner_polity_area_code`: the same
-#'     polity columns for the partner.
+#'     `partner_polity_has_geometry`: the same polity columns for the partner.
 #'   - `element`: Either `"import"` or `"export"`.
 #'   - `item_cbs`: CBS item name.
 #'   - `item_cbs_code`: Numeric CBS item code.
@@ -298,7 +295,6 @@ build_detailed_trade <- function(
     head_method,
     keep_flag = reconcile_mirror
   )
-  from_faostat <- "area_code" %in% names(dtm)
   dtm <- .screen_unbacked_quantities(dtm, method)
   dtm <- .map_dtm_to_cbs_items(dtm)
   dtm <- .aggregate_dtm_to_polities(dtm)
@@ -319,7 +315,7 @@ build_detailed_trade <- function(
     coverage_method <- NA_character_
   }
 
-  dtm <- .add_trade_polity_columns(dtm, include_area_codes = from_faostat)
+  dtm <- .add_trade_polity_columns(dtm)
 
   dtm |>
     tibble::as_tibble() |>
@@ -1281,44 +1277,30 @@ build_detailed_trade <- function(
 
 .trade_polity_lookup <- function() {
   pr <- whep::polity_regions
-  cw <- data.table::as.data.table(whep::polity_area_crosswalk)[
-    !is.na(
-      polity_code
-    )
-  ]
-  data.table::setorderv(
-    cw,
-    c("polity_code", "polity_area_code"),
-    na.last = TRUE
-  )
-  cw <- unique(cw, by = "polity_code")
+  pol <- whep::polities
   codes <- as.character(pr[["polity_code"]])
-  cw_idx <- data.table::chmatch(codes, as.character(cw[["polity_code"]]))
+  pol_idx <- data.table::chmatch(codes, as.character(pol[["polity_code"]]))
   list(
     polity_code = codes,
     polity_name = as.character(pr[["polity_name"]]),
-    has_geometry = as.logical(cw[["has_geometry"]][cw_idx]),
-    polity_area_code = as.integer(cw[["polity_area_code"]][cw_idx])
+    has_geometry = as.logical(pol[["has_geometry"]][pol_idx])
   )
 }
 
 .trade_polity_export_cols <- function() {
   c(
     "year",
-    "area_code",
-    "polity_area_code",
+    "polity_code",
     "reporting_polity_code",
     "reporting_polity_name",
     "reporting_polity_has_geometry",
-    "area_code_partner",
     "partner_polity_code",
     "partner_polity_name",
-    "partner_polity_has_geometry",
-    "partner_polity_area_code"
+    "partner_polity_has_geometry"
   )
 }
 
-.add_trade_polity_columns <- function(dt, include_area_codes = FALSE) {
+.add_trade_polity_columns <- function(dt) {
   if (!all(c("polity_code", "partner_polity_code") %in% names(dt))) {
     return(
       dt |>
@@ -1361,28 +1343,7 @@ build_detailed_trade <- function(
     value = lut$has_geometry[par_idx]
   )
 
-  if (include_area_codes) {
-    rep_pac <- lut$polity_area_code[rep_idx]
-    par_pac <- lut$polity_area_code[par_idx]
-    data.table::set(out, j = "area_code", value = rep_pac)
-    data.table::set(out, j = "polity_area_code", value = rep_pac)
-    data.table::set(out, j = "area_code_partner", value = par_pac)
-    data.table::set(out, j = "partner_polity_area_code", value = par_pac)
-    out[, polity_code := NULL]
-    leading <- .trade_polity_export_cols()
-  } else {
-    leading <- c(
-      "year",
-      "polity_code",
-      "reporting_polity_code",
-      "reporting_polity_name",
-      "reporting_polity_has_geometry",
-      "partner_polity_code",
-      "partner_polity_name",
-      "partner_polity_has_geometry"
-    )
-  }
-
+  leading <- .trade_polity_export_cols()
   data.table::setcolorder(
     out,
     c(intersect(leading, names(out)), setdiff(names(out), leading))

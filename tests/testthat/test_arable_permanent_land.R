@@ -78,8 +78,9 @@ testthat::test_that("an intact table is read unchanged", {
 
   pointblank::expect_col_exists(
     out,
-    c("area_code", "year", "arable_ha", "permanent_ha", "cropland_ha")
+    c("polity_code", "year", "arable_ha", "permanent_ha", "cropland_ha")
   )
+  testthat::expect_false("area_code" %in% names(out))
   testthat::expect_equal(out$cropland_ha, 1e6)
   testthat::expect_equal(out$arable_ha, 7e5)
   testthat::expect_equal(out$permanent_ha, 3e5)
@@ -155,9 +156,9 @@ testthat::test_that("a logical Note in the landuse pin does not move the result"
   ))
 }
 
-.coverage_by_year <- function(res, area) {
+.coverage_by_year <- function(res, polity) {
   res |>
-    dplyr::filter(area_code == area) |>
+    dplyr::filter(polity_code == polity) |>
     dplyr::distinct(year, fodder_coverage) |>
     dplyr::arrange(year)
 }
@@ -172,21 +173,21 @@ testthat::test_that("fodder_coverage marks the years after fodder stops", {
   )
   pointblank::expect_col_vals_not_null(res, fodder_coverage)
   testthat::expect_equal(
-    .coverage_by_year(res, 10L)$fodder_coverage,
+    .coverage_by_year(res, "AUS-1901-2025")$fodder_coverage,
     c("reported", "reported", "lapsed", "lapsed")
   )
-  # One label per country-year: every row of a country-year agrees.
+  # One label per polity-year: every row of a polity-year agrees.
   testthat::expect_equal(
-    nrow(dplyr::distinct(res, area_code, year, fodder_coverage)),
-    nrow(dplyr::distinct(res, area_code, year))
+    nrow(dplyr::distinct(res, polity_code, year, fodder_coverage)),
+    nrow(dplyr::distinct(res, polity_code, year))
   )
   testthat::expect_equal(
-    .coverage_by_year(res, 20L)$fodder_coverage,
+    .coverage_by_year(res, "BWA-1966-2025")$fodder_coverage,
     "not_reported"
   )
-  # A perennial-only country-year has no fodder input either.
+  # A perennial-only polity-year has no fodder input either.
   testthat::expect_equal(
-    .coverage_by_year(res, 127L)$fodder_coverage,
+    .coverage_by_year(res, "MHL-1874-2025")$fodder_coverage,
     "not_reported"
   )
 })
@@ -199,13 +200,13 @@ testthat::test_that("fodder_coverage describes the input, not the treatment", {
     carried$item_cbs_code == 2003L & carried$year == 2021L
   ))
   testthat::expect_equal(
-    .coverage_by_year(carried, 10L)$fodder_coverage,
+    .coverage_by_year(carried, "AUS-1901-2025")$fodder_coverage,
     c("reported", "reported", "lapsed", "lapsed")
   )
   dropped <- .fodder_break_extension(fodder_gap = "drop")
   testthat::expect_false(any(dropped$item_cbs_code == 2003L))
   testthat::expect_equal(
-    .coverage_by_year(dropped, 10L)$fodder_coverage,
+    .coverage_by_year(dropped, "AUS-1901-2025")$fodder_coverage,
     c("reported", "reported", "lapsed", "lapsed")
   )
 })
@@ -214,7 +215,8 @@ testthat::test_that("the default leaves the reconciled numbers unchanged", {
   res <- .fodder_break_extension()
   # 2020: fodder gone, wheat alone reconciles to the whole 1200 ha -- the
   # break itself, which this PR announces and does not move.
-  wheat <- res |> dplyr::filter(area_code == 10L, item_cbs_code == 2511L)
+  wheat <- res |>
+    dplyr::filter(polity_code == "AUS-1901-2025", item_cbs_code == 2511L)
   testthat::expect_equal(wheat$impact_u, c(1080, 1080, 1200, 1200))
 })
 
@@ -224,7 +226,7 @@ testthat::test_that("check_series_jumps sees the fodder break with dropouts", {
   quiet <- whep::check_series_jumps(
     res,
     impact_u,
-    .by = c("area_code", "item_cbs_code"),
+    .by = c("polity_code", "item_cbs_code"),
     verbose = FALSE
   )
   testthat::expect_equal(nrow(quiet), 0L)
@@ -232,13 +234,13 @@ testthat::test_that("check_series_jumps sees the fodder break with dropouts", {
   flags <- whep::check_series_jumps(
     res,
     impact_u,
-    .by = c("area_code", "item_cbs_code"),
-    dropouts = "area_code",
+    .by = c("polity_code", "item_cbs_code"),
+    dropouts = "polity_code",
     verbose = FALSE
   )
-  # Only the fodder series: countries 20 and 30 end with the panel of their
+  # Only the fodder series: polities 20 and 30 end with the panel of their
   # own, which is not a composition change.
-  testthat::expect_equal(flags$area_code, 10L)
+  testthat::expect_equal(flags$polity_code, "AUS-1901-2025")
   testthat::expect_equal(flags$item_cbs_code, 2003L)
   testthat::expect_identical(flags$year, 2020L)
   testthat::expect_equal(flags$ratio, 0)
@@ -272,11 +274,8 @@ testthat::test_that("check_series_jumps sees the fodder break with dropouts", {
 }
 
 .luh2_fao_anchor <- function() {
-  code <- whep:::.luh2_bridge_iso3c(
-    data.table::data.table(iso3c = "ESP")
-  )$area_code
   tibble::tibble(
-    area_code = code,
+    polity_code = "ESP-1800-2025",
     year = 1961L,
     arable_ha = 6e6,
     permanent_ha = 4e6,
@@ -385,27 +384,22 @@ testthat::test_that("a renamed grassland state is refused, not emptied", {
 })
 
 
-testthat::test_that(".luh2_bridge_iso3c is year-aware and conserves pre-split SSD under un-fold (#680)", {
+testthat::test_that(".luh2_bridge_iso3c_polity is year-aware and conserves pre-split SSD under un-fold (#680)", {
   skip_if_not_installed("withr")
   withr::local_options(whep.unfold_predecessor_bucket = "all")
 
-  # With a year column: SDN and SSD both land on 206 through 2011, then split
-  # onto 276 and 277 from 2012 onward.
+  # SDN and SSD both land on SUD-1956-2011 through 2011, then split onto
+  # SDN-2011-2025 and SSD-2011-2025 from 2012 onward.
   dated <- data.table::data.table(
     iso3c = c("SDN", "SSD", "SDN", "SSD"),
     year = c(2011L, 2011L, 2012L, 2012L),
     Area_Mha = c(20, 5, 20, 5)
   )
-  res <- suppressWarnings(whep:::.luh2_bridge_iso3c(dated))
+  res <- suppressWarnings(whep:::.luh2_bridge_iso3c_polity(dated))
   res <- res[order(res$year, res$iso3c), ]
-  testthat::expect_equal(res$area_code, c(206L, 206L, 276L, 277L))
-
-  # Without a year column (e.g. SPAM in .ryr_spam_totals): maps to live areas.
-  undated <- data.table::data.table(iso3c = c("SDN", "SSD"))
-  res_live <- suppressWarnings(whep:::.luh2_bridge_iso3c(undated))
   testthat::expect_equal(
-    res_live$area_code[match(c("SDN", "SSD"), res_live$iso3c)],
-    c(276L, 277L)
+    res$polity_code,
+    c("SUD-1956-2011", "SUD-1956-2011", "SDN-2011-2025", "SSD-2011-2025")
   )
 })
 
@@ -558,8 +552,9 @@ testthat::test_that("build_fao_arable_fallow_extension and diagnostics run nativ
   ))
 
   testthat::expect_false("area_code" %in% names(res_pol))
+  testthat::expect_false("area_code" %in% names(res_leg))
   testthat::expect_true("polity_code" %in% names(res_pol))
-  testthat::expect_equal(res_pol, dplyr::select(res_leg, -"area_code"))
+  testthat::expect_equal(res_pol, res_leg)
 
   # Mass-balance invariant: ordinary arable + CBS 3002 == FAO arable.
   aus_2019 <- dplyr::filter(

@@ -16,28 +16,28 @@ build_soil_carbon_inputs(
 }
 \arguments{
 \item{resolution}{\code{"grid"} (default, per cell) or \code{"polity"} (aggregated to
-\code{area_code}).}
+the polity key).}
 
 \item{data}{Optional named list of pre-loaded inputs, each falling back to
 its reader when absent: \code{npp} (soil-returned residue, root and weed carbon
-per \code{area_code}, \code{item_prod_code}, \code{year}, columns \code{residue_soil_c_t},
-\code{root_c_t} and \code{weed_npp_c_t}, tonnes C); \code{manure} (the \code{applied} tibble of
-\code{\link[=build_livestock_nutrient_flows]{build_livestock_nutrient_flows()}}, with \code{crop} either an existing
-\code{item_prod_code} or an \code{item_prod} name from \link{items_prod_full} (matched
-case-insensitively), and \code{territory} a stringified \code{area_code} -- an
-\code{iso3c} literal is still resolved but deprecated, see
-\code{\link[=estimate_n_excretion]{estimate_n_excretion()}});
+per \code{polity_code} (or Boundary-1 \code{area_code}), \code{item_prod_code}, \code{year},
+columns \code{residue_soil_c_t}, \code{root_c_t} and \code{weed_npp_c_t}, tonnes C);
+\code{manure} (the \code{applied} tibble of \code{\link[=build_livestock_nutrient_flows]{build_livestock_nutrient_flows()}}, with
+\code{crop} either an existing \code{item_prod_code} or an \code{item_prod} name from
+\link{items_prod_full} (matched case-insensitively), and \code{territory} a
+\code{polity_code} or legacy stringified \code{area_code} -- an \code{iso3c} literal is
+still resolved but deprecated, see \code{\link[=estimate_n_excretion]{estimate_n_excretion()}});
 \code{country_grid}, the polycell support resolved to one row per cell and
-\code{area_code} (\code{lon}, \code{lat}, \code{area_code}, \code{cell_area_frac}, the polycell's
-share of the cell's land), refused when a cell-\code{area_code} group is
-duplicated or \code{NA} (DA-23);
+polity (\code{lon}, \code{lat}, \code{polity_code} or legacy \code{area_code},
+\code{cell_area_frac}, the polycell's share of the cell's land), refused when a
+cell-polity group is duplicated or \code{NA} (DA-23);
 \code{crop_patterns} (the static per-cell \code{crop_area_ha} layer, read only
 under \code{method_crop_weights = "static"}); \code{gridded_crops} (the crop-level
 \code{\link[=build_gridded_landuse]{build_gridded_landuse()}} output on the same \code{country_grid} support,
-\code{lon}, \code{lat}, \code{area_code}, \code{item_prod_code}, \code{year}, \code{rainfed_ha},
-\code{irrigated_ha}, read only under \code{"spatialized"} and built from the pinned
-spatialization inputs when absent); \code{harvested_area} (the
-FAOSTAT national harvested area per \code{area_code}, \code{item_prod_code}, \code{year}
+\code{lon}, \code{lat}, \code{polity_code} or legacy \code{area_code}, \code{item_prod_code},
+\code{year}, \code{rainfed_ha}, \code{irrigated_ha}, read only under \code{"spatialized"} and
+built from the pinned spatialization inputs when absent); \code{harvested_area}
+(the FAOSTAT national harvested area per polity, \code{item_prod_code}, \code{year}
 in a \code{faostat_area_ha} column, used to renormalize each polity-crop-year's
 spatialized cell area to the national total so per-hectare densities are
 the national density and carbon mass is conserved; defaults to the same
@@ -143,9 +143,10 @@ id) under \code{"livestock"}; a national stream aborts. Recorded in
 data. Defaults to \code{FALSE}.}
 }
 \value{
-A tibble keyed by \verb{(lon, lat, area_code, item_prod_code, year)} at
-\code{"grid"} resolution (or \verb{(area_code, item_prod_code, year)} at
-\code{"polity"}), with \code{residue_c_mgc_ha_yr}, \code{root_c_mgc_ha_yr},
+A tibble keyed by \verb{(lon, lat, polity_code, item_prod_code, year)}
+at \code{"grid"} resolution (or \verb{(polity_code, item_prod_code, year)} at
+\code{"polity"}, or legacy \code{area_code} when legacy inputs are supplied), with
+\code{residue_c_mgc_ha_yr}, \code{root_c_mgc_ha_yr},
 \code{weed_c_mgc_ha_yr}, \code{manure_c_mgc_ha_yr}, \code{total_c_input_mgc_ha_yr},
 \code{input_cn} (the C:N of the components whose nitrogen is known),
 \code{input_n_mgn_ha_yr} (their nitrogen, Mg N per hectare per year, so
@@ -184,8 +185,8 @@ includes it. Whether to wire it into the default path is open (whep#806);
 until then the zero is reported rather than passed off as computed.
 
 At \code{"polity"} resolution the component carbon masses are summed back to
-\verb{(area_code, item_prod_code, year)} and the per-hectare values and humified
-fraction re-derived from the polity totals.
+\verb{(polity_code, item_prod_code, year)} (or legacy \code{area_code}) and the
+per-hectare values and humified fraction re-derived from the polity totals.
 }
 \section{Polity columns}{
 

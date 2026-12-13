@@ -42,8 +42,7 @@
 #'   `WPP2024_PopulationByAge5GroupSex_Medium.csv.gz`.
 #' @return A tibble with `year`, `polity_code`, `iso3c`, `population` (persons)
 #'   and, for `by = "age_sex"`, `age_start`, `age_span` and `sex` (`"m"` /
-#'   `"f"`), plus Boundary-1 `area_code` while unmigrated population callers
-#'   still read it. ISO3 codes the crosswalk does not resolve to a polity are
+#'   `"f"`). ISO3 codes the crosswalk does not resolve to a polity are
 #'   dropped and named.
 #' @export
 #' @examples
@@ -199,7 +198,6 @@ read_wpp_population <- function(
     dplyr::select(
       "year",
       "polity_code",
-      "area_code",
       "iso3c",
       "age_start",
       "age_span",
@@ -211,14 +209,12 @@ read_wpp_population <- function(
 
 # Boundary-1 WPP `(iso3c, year)` -> `polity_code` resolution (#1674).
 # Resolves once per unique `(iso3c, year)` pair via the pre-split bridge and
-# `.ensure_polity_key()`, retaining `area_code` solely for unmigrated
-# downstream readers (`read_population()`, `build_protein_requirement()`).
+# `.ensure_polity_key()`.
 .wpp_resolve_polity <- function(parsed) {
   if (nrow(parsed) == 0L) {
     return(dplyr::mutate(
       parsed,
-      polity_code = character(),
-      area_code = integer()
+      polity_code = character()
     ))
   }
   pairs <- dplyr::distinct(parsed, .data$iso3c, .data$year) |>
@@ -236,8 +232,7 @@ read_wpp_population <- function(
   )
   dplyr::mutate(
     parsed,
-    polity_code = pairs$polity_code[idx],
-    area_code = pairs$area_code[idx]
+    polity_code = pairs$polity_code[idx]
   )
 }
 
@@ -262,14 +257,6 @@ read_wpp_population <- function(
 
 .wpp_totals <- function(parsed) {
   keyed <- .ensure_polity_key(parsed)
-  if (rlang::has_name(keyed, "area_code")) {
-    return(dplyr::summarise(
-      keyed,
-      area_code = as.integer(dplyr::first(.data$area_code)),
-      population = sum(.data$population),
-      .by = c("year", "polity_code", "iso3c")
-    ))
-  }
   dplyr::summarise(
     keyed,
     population = sum(.data$population),

@@ -132,12 +132,13 @@ testthat::test_that("an unresolved ISO3 is dropped and named, not kept as NA", {
   out <- suppressMessages(
     whep::read_wpp_population(data = raw, by = "age_sex")
   )
-  testthat::expect_false(any(is.na(out$area_code)))
+  testthat::expect_false(any(is.na(out$polity_code)))
+  testthat::expect_false("area_code" %in% names(out))
   testthat::expect_setequal(out$iso3c, "ESP")
 })
 
 
-testthat::test_that("read_wpp_population maps pre-split SDN+SSD to 206 under un-fold (#680)", {
+testthat::test_that("read_wpp_population maps pre-split SDN+SSD to SUD-1956-2011 under un-fold (#680)", {
   skip_if_not_installed("withr")
   withr::local_options(whep.unfold_predecessor_bucket = "all")
 
@@ -155,11 +156,7 @@ testthat::test_that("read_wpp_population maps pre-split SDN+SSD to 206 under un-
   pre <- dplyr::filter(out, .data$year <= 2011L)
   post <- dplyr::filter(out, .data$year >= 2012L)
 
-  testthat::expect_true(all(pre$area_code == 206L))
-  testthat::expect_equal(
-    post$area_code[match(c("SDN", "SSD"), post$iso3c)],
-    c(276L, 277L)
-  )
+  testthat::expect_false("area_code" %in% names(out))
   # Total persons conserved across every year.
   testthat::expect_equal(
     sum(out$population),
@@ -183,6 +180,8 @@ testthat::test_that("read_wpp_population emits native polity_code and totals run
     years = 2010L,
     data = .wpp_raw()
   )
+  testthat::expect_false("area_code" %in% names(age_sex))
+  testthat::expect_false("area_code" %in% names(total))
   testthat::expect_setequal(
     unique(age_sex$polity_code),
     c("ESP-1800-2025", "FRA-1919-2025")
@@ -192,10 +191,7 @@ testthat::test_that("read_wpp_population emits native polity_code and totals run
     c("ESP-1800-2025", "FRA-1919-2025")
   )
 
-  # Pure polity_code-only age_sex table (zero area_code) aggregates with exact
-  # numerical parity against the full reader output.
-  pol_only <- dplyr::select(age_sex, -"area_code")
-  tot_pol <- whep:::.wpp_totals(pol_only)
+  tot_pol <- whep:::.wpp_totals(age_sex)
   testthat::expect_false("area_code" %in% names(tot_pol))
   testthat::expect_equal(
     dplyr::arrange(tot_pol, .data$polity_code)$population,

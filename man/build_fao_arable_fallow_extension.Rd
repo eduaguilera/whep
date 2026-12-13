@@ -108,8 +108,7 @@ standard lean schema. If \code{TRUE}, append Policy 8 metadata columns
 (\code{imputation_status}, \code{value_sd_log}, \code{value_lower}, \code{value_upper}).}
 }
 \value{
-A tibble with columns \code{year}, \code{polity_code} (plus transitional
-\code{area_code} when \code{base_extension} carried \code{area_code}), \code{item_cbs_code},
+A tibble with columns \code{year}, \code{polity_code}, \code{item_cbs_code},
 \code{impact_u} (fallow-inclusive physical land in hectares), \code{method_land}
 (\code{"fao_arable_fallow"}), \code{temp_grassland_netted_ha} (hectares netted out of
 that polity-year's arable target, \code{0} where the netting term is

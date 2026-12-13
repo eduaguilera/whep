@@ -21,7 +21,7 @@ build_n_inputs(
 keeps every year the assembled inputs cover.}
 
 \item{resolution}{\code{"grid"} (default, per cell/crop/year/fert_type) or
-\code{"polity"} (summed to \code{area_code}/\code{item_cbs_code}/\code{year}/\code{fert_type}).}
+\code{"polity"} (summed to \code{polity_code}/\code{item_cbs_code}/\code{year}/\code{fert_type}).}
 
 \item{synthetic_method}{Synthetic-N crop allocation method, \code{"coello"} or
 \code{"area_share"}. When \code{NULL} (default), uses
@@ -96,12 +96,12 @@ stream keeps only \code{son_change_kgn_ha > 0}, so contributing nothing is an
 observation there as well as a symptom.
 \itemize{
 \item \code{bnf_input}: \code{\link[=calculate_bnf]{calculate_bnf()}}'s required input tibble (\code{lon}, \code{lat},
-\code{area_code}, \code{year}, \code{item_prod_code}, \code{crop_npp_n_t}, \code{product_n_t},
+\code{polity_code}, \code{year}, \code{item_prod_code}, \code{crop_npp_n_t}, \code{product_n_t},
 \code{weed_npp_n_t}, \code{land_use}, \code{legumes_seeded},
 \code{seeded_cover_crop_share}, \code{area_ha}). The \code{"bnf"} term's
 \code{n_input_t} is the \code{bnf_t} column of \code{\link[=calculate_bnf]{calculate_bnf()}}'s output.
 \item \code{npp_n_input}: \code{\link[=calculate_npp_carbon_nitrogen]{calculate_npp_carbon_nitrogen()}}'s required input
-tibble (\code{lon}, \code{lat}, \code{area_code}, \code{year}, \code{item_prod_code},
+tibble (\code{lon}, \code{lat}, \code{polity_code}, \code{year}, \code{item_prod_code},
 \code{item_cbs_code}, \code{product_dm_t}, \code{residue_dm_t}, \code{root_dm_t},
 optionally \code{residue_soil_dm_t}). The \code{"recycling"} term's
 \code{n_input_t} is \code{root_n_t} plus \code{residue_soil_n_t}, the residue N left
@@ -111,7 +111,7 @@ the input does not carry \code{residue_soil_dm_t},
 \code{residue_destiny_method}, \code{residue_destiny_recovery} and
 \code{residue_bedding_fraction} (see \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}}; the same
 arguments split the residue removal outputs there) and the polity's
-\code{region_krausmann} and \code{region_un_sub} taken from \code{area_code} when the
+\code{region_krausmann} and \code{region_un_sub} taken from \code{polity_code} when the
 input does not carry them. An input that already carries
 \code{residue_soil_dm_t} is recycled on the caller's destinies, while
 \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} books its residue removals from
@@ -155,7 +155,7 @@ carrying \code{land_area_ha}, \code{inland_water_ha} and \code{ice_area_ha}; ask
 for it without them aborts rather than silently returning the whole
 territory. Recorded in \code{method_deposition_scope}.
 \item \code{ag_land_support}: agricultural physical land support keyed by \code{lon},
-\code{lat}, \code{area_code}, \code{year}, \code{item_cbs_code}, with \code{land_use}
+\code{lat}, \code{polity_code}, \code{year}, \code{item_cbs_code}, with \code{land_use}
 (\code{"cropland"} or \code{"grassland"}) and positive \code{area_ha}. Optional: when
 absent it is derived natively by \code{\link[=build_ag_land_support]{build_ag_land_support()}} from
 \code{cell_polity}, \code{type_cropland}, the crop allocation and
@@ -188,7 +188,7 @@ that rule leaves stranded reaches \code{method_unsupported}.
 residual a source cell WITH cropland gets back: capped at the cell's own
 room, the excess placed by \code{human_n_method_residual}, or kept whole.
 \item \code{carbon_balance}: \code{\link[=build_carbon_balance]{build_carbon_balance()}}'s \code{"grid"}-resolution
-output (\code{lon}, \code{lat}, \code{area_code}, \code{land_use}, \code{year}, \code{area_ha},
+output (\code{lon}, \code{lat}, \code{polity_code}, \code{land_use}, \code{year}, \code{area_ha},
 \code{son_change_kgn_ha}); this driver requires it supplied directly, it
 is never computed here. The \code{"som_mineralization"} term keeps the
 cropland rows with \code{son_change_kgn_ha > 0} and takes
@@ -218,9 +218,9 @@ synthetic and FAOSTAT-manure component-coverage checks. The latter
 warns and retains the former mixture when a CBS group has an absent
 production component; it does not establish that mixture as correct.
 \item \code{coello_rates}: crop-specific synthetic-N rate table shaped like
-\link{coello_synthetic_n} (\code{year}, \code{area_code}, \code{item_cbs_code},
-\code{kg_n_ha}); defaults to \code{whep::coello_synthetic_n}. Used only when
-\code{synthetic_method = "coello"}.
+\link{coello_synthetic_n} (\code{year}, \code{polity_code} or legacy \code{area_code},
+\code{item_cbs_code}, \code{kg_n_ha}); defaults to \code{whep::coello_synthetic_n}.
+Used only when \code{synthetic_method = "coello"}.
 \item \code{method_unsupported}: the \code{method_unsupported} argument, supplied on
 \code{data} instead, so that \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} can select it by
 forwarding its own \code{data} list.
@@ -261,13 +261,13 @@ with a warning. Recorded in \code{method_manure}. When \code{NULL} (default),
 uses \code{data$manure_method \%||\% "livestock_intake"}.}
 }
 \value{
-A tibble. At \code{resolution = "grid"}: \code{lon}, \code{lat}, \code{area_code},
+A tibble. At \code{resolution = "grid"}: \code{lon}, \code{lat}, \code{polity_code},
 \code{item_cbs_code}, \code{year}, \code{fert_type}, \code{n_input_t},
 \code{method_recycling_n}, \code{method_synthetic}, \code{method_deposition},
 \code{method_deposition_scope}, \code{method_human_population},
 \code{method_human_kgn_cap}, \code{method_unsupported}, \code{method_manure},
 \code{excreta_cpp_share}, \code{method_excreta_species}, \code{method_unattributed}. At
-\code{resolution = "polity"}: \code{area_code}, \code{item_cbs_code}, \code{year},
+\code{resolution = "polity"}: \code{polity_code}, \code{item_cbs_code}, \code{year},
 \code{fert_type}, \code{method_recycling_n}, \code{method_synthetic},
 \code{method_deposition}, \code{method_deposition_scope},
 \code{method_human_population}, \code{method_human_kgn_cap}, \code{method_unsupported},

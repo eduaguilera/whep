@@ -26,8 +26,8 @@ convention \code{polities} is documented under, and neither bound is ever
 parsed out of \code{polity_code}. The intervals of one polity must partition
 time: two that overlap are an error rather than a shape the producer
 reconciles, and abort with class \code{whep_pcs_overlapping_interval}. Optional
-\code{wiki_status}, \code{polity_type}, \code{polygon_status} and \code{area_code} columns are
-honoured.}
+\code{wiki_status}, \code{polity_type}, and \code{polygon_status} columns are honoured;
+an optional caller-supplied \code{area_code} column passes through untouched.}
 
 \item{water}{Optional per-cell \code{tibble} of inland water with \code{lon}, \code{lat}
 and \code{water_frac}, a fraction of the \strong{whole} cell, as
@@ -56,7 +56,7 @@ alongside the partition marked \code{support_role == "overlap"} -- see
 }
 \value{
 A \code{tibble} whose columns are a superset of \code{polycell_id}, \code{cell_id},
-\code{lon}, \code{lat}, \code{polity_code}, \code{area_code}, \code{start_year}, \code{end_year},
+\code{lon}, \code{lat}, \code{polity_code}, \code{start_year}, \code{end_year},
 \code{cell_area_ha}, \code{polity_area_ha}, \code{land_area_ha}, \code{inland_water_ha},
 \code{ice_area_ha}, \code{geometry_source}, \code{polygon_status}, \code{split_method},
 \code{coverage_status}, \code{support_role}, \code{area_engine}, \code{luh2_vintage} and
@@ -96,29 +96,13 @@ padded the table with the crosswalk rows the intersection did not
 reproduce and carried \code{polity_frac} alongside, ended with C9; the
 footprint diagnostics below are where that disagreement is now reported.
 
-\strong{Identity is \code{polity_code}, and only \code{polity_code}.} \code{area_code} rides
-along as a label and is not a key: a polity can have no reporting area at
-all, and two polities can share one. A table whose whole purpose is
-correct territorial attribution cannot be keyed on a code that merges two
-countries, so this one is not, and no \code{reporting_polity_code} or
-\code{polity_area_code} is derived here. A consumer joining to a
-reporting-vocabulary output converts at its own boundary, and \strong{that
-conversion is where the lossy fold happens} -- deliberately visible at
-the consumer rather than hidden in the support.
-\code{\link[=build_n_deposition]{build_n_deposition()}} refuses an unconverted support instead of
-converting one silently.
-
-The label is the \strong{reporting} \code{area_code}, the code space \code{country_areas}
-and the national nutrient tables are keyed on -- not the coarser
-\code{polity_area_code} bucket the matrix workflows aggregate on. Writing the
-bucket here, which this producer did until whep#907, put 206 (Sudan plus
-South Sudan) and 999 (Rest of World, absorbing Syria, North Macedonia,
-Eswatini, Palestine, Equatorial Guinea and French Guiana among 43
-territories) in a column named \code{area_code}, and every \code{area_code}-keyed
-consumer dropped those areas' whole national total. A polity with no
-reporting region of its own -- Greenland, Western Sahara, most
-dependencies -- still carries its bucket, because that is the only home
-the reporting vocabulary gives it.
+\strong{Identity is \code{polity_code}, and only \code{polity_code}.} No \code{area_code},
+\code{reporting_polity_code} or \code{polity_area_code} is derived here: a polity can
+have no reporting area at all, and two polities can share one. A table
+whose whole purpose is correct territorial attribution stays strictly on
+\code{polity_code}; any legacy FAOSTAT conversion happens only at an explicit
+boundary, never hidden inside the support. \code{\link[=build_n_deposition]{build_n_deposition()}} refuses
+an unconverted support instead of converting one silently.
 }
 \description{
 Produce WHEP's canonical spatial support unit, the \strong{polycell}: a

@@ -12,9 +12,10 @@ build_protein_quality(
 }
 \arguments{
 \item{data}{Named list of injected inputs. \code{protein_supply} (\code{year},
-\code{area_code}, \code{item_cbs_code}, \code{protein_t}) is required;
-\code{protein_digestibility}, \code{protein_digestibility_items} and
-\code{protein_digestibility_trs935} override the packaged tables.}
+\code{polity_code} — or \code{reporting_polity_code} / legacy \code{area_code} —
+\code{item_cbs_code}, \code{protein_t}) is required; \code{protein_digestibility},
+\code{protein_digestibility_items} and \code{protein_digestibility_trs935} override
+the packaged tables.}
 
 \item{method}{\code{"trs935_item"} (default), \code{"digestibility_share"} or
 \code{"none"}.}
@@ -24,8 +25,8 @@ build_protein_quality(
 or \code{"low"} / \code{"high"}, the plausible bracket. Ignored by the other methods.}
 }
 \value{
-A tibble keyed by \code{year}, \code{area_code} with \code{quality},
-\code{animal_protein_share}, \code{protein_classified_share},
+A tibble keyed by \code{year}, \code{polity_code} (or \code{area_code} for legacy
+inputs) with \code{quality}, \code{animal_protein_share}, \code{protein_classified_share},
 \code{protein_measured_share} (the share carrying a measured Table 5 value
 rather than the class rate) and \code{method_quality}, plus the polity columns
 below.
@@ -118,9 +119,9 @@ column.
 build_protein_quality(
   data = list(
     protein_supply = tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code, ~protein_t,
-      2010L, 10L,        2731L,          40,
-      2010L, 10L,        2511L,          60
+      ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+      2010L, "AUS-1901-2025", 2731L,          40,
+      2010L, "AUS-1901-2025", 2511L,          60
     )
   )
 )

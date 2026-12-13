@@ -16,7 +16,7 @@ without them the open end cannot be told from a succession.}
 }
 \value{
 A \code{tibble} with one row per polycell-year, \code{year} placed after
-\code{area_code}.
+\code{polity_code}.
 }
 \description{
 Repeats every polycell interval over the calendar years it covers, adding a

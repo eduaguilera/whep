@@ -8,18 +8,19 @@ build_protein_requirement(data = list(), requirement = c("average", "safe"))
 }
 \arguments{
 \item{data}{Named list of injected inputs. \code{population_age} is required:
-\code{year}, \code{area_code}, \code{age_start}, \code{age_span}, \code{sex} (\code{"m"} / \code{"f"}) and
-\code{population}. \code{protein_requirement} and \code{protein_scoring_pattern} override
-the packaged coefficient tables.}
+\code{year}, \code{polity_code} (or \code{reporting_polity_code}, or legacy \code{area_code}),
+\code{age_start}, \code{age_span}, \code{sex} (\code{"m"} / \code{"f"}) and \code{population}.
+\code{protein_requirement} and \code{protein_scoring_pattern} override the packaged
+coefficient tables.}
 
 \item{requirement}{Which TRS 935 column to weight: \code{"average"} (default, the
 class average requirement) or \code{"safe"} (the class safe level).}
 }
 \value{
-A tibble keyed by \code{year}, \code{area_code} with \code{requirement_g_cap_day},
-\code{population}, \code{method_requirement}, the scoring pattern columns
-\code{lysine_mg_g}, \code{saa_mg_g}, \code{threonine_mg_g} and \code{tryptophan_mg_g}, plus the
-polity columns below.
+A tibble keyed by \code{year}, \code{polity_code} (or \code{area_code} for legacy
+inputs) with \code{requirement_g_cap_day}, \code{population}, \code{method_requirement},
+the scoring pattern columns \code{lysine_mg_g}, \code{saa_mg_g}, \code{threonine_mg_g}
+and \code{tryptophan_mg_g}, plus the polity columns below.
 }
 \description{
 Weights the WHO/FAO/UNU TRS 935 per-class protein requirements by a
@@ -102,11 +103,11 @@ column.
 build_protein_requirement(
   data = list(
     population_age = tibble::tribble(
-      ~year, ~area_code, ~age_start, ~age_span, ~sex, ~population,
-      2010L, 10L,        0L,         5L,        "m",  1000,
-      2010L, 10L,        0L,         5L,        "f",  1000,
-      2010L, 10L,        20L,        5L,        "m",  3000,
-      2010L, 10L,        20L,        5L,        "f",  3000
+      ~year, ~polity_code,    ~age_start, ~age_span, ~sex, ~population,
+      2010L, "AUS-1901-2025", 0L,         5L,        "m",  1000,
+      2010L, "AUS-1901-2025", 0L,         5L,        "f",  1000,
+      2010L, "AUS-1901-2025", 20L,        5L,        "m",  3000,
+      2010L, "AUS-1901-2025", 20L,        5L,        "f",  3000
     )
   )
 )

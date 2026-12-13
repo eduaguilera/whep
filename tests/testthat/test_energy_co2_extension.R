@@ -24,7 +24,7 @@ testthat::test_that("example has the expected structure", {
 
   pointblank::expect_col_exists(
     result,
-    c("year", "area_code", "item_cbs_code", "impact_u", "method_energy")
+    c("year", "polity_code", "item_cbs_code", "impact_u", "method_energy")
   )
   pointblank::expect_col_vals_gt(result, "impact_u", 0)
   testthat::expect_true(all(result$method_energy == "GLEAM_3.0_energy_meat"))

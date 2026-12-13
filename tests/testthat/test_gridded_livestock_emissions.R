@@ -94,7 +94,7 @@ testthat::test_that("the example fixture matches the documented contract", {
     pointblank::expect_col_exists(
       c(
         "year",
-        "area_code",
+        "polity_code",
         "lon",
         "lat",
         "species",

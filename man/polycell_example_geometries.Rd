@@ -8,7 +8,7 @@ polycell_example_geometries()
 }
 \value{
 An \code{sf} table with \code{polity_code}, \code{polity_type}, \code{wiki_status},
-\code{polygon_status}, \code{start_year}, \code{end_year}, \code{area_code} and a \code{geom}
+\code{polygon_status}, \code{start_year}, \code{end_year} and a \code{geom}
 multipolygon in WGS84.
 }
 \description{

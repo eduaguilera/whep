@@ -151,8 +151,9 @@ already carries a \code{region} column, and the \code{region == "Global"} split
 otherwise. Tier 1 resolves a region for the (sourced) per-head
 N-excretion table and so takes the region-specific split; Tier 2 carries
 no region and so takes the Global one.
-\item \code{"resolve"}: the IPCC region is resolved from \code{iso3}, \code{area_code} or
-\code{polity_area_code} where it is missing, which makes the table's
+\item \code{"resolve"}: the IPCC region is resolved from \code{polity_code},
+\code{reporting_polity_code}, or \code{iso3} (with legacy \code{area_code} resolved at
+Boundary 1) where it is missing, which makes the table's
 region-specific rows live on the Tier 2 path too. Opt-in because it
 changes which rows of the table apply, not because the rows are
 doubtful: since whep#958 they are the GLEAM 2.0 ingest.

@@ -12,7 +12,7 @@ testthat::test_that("build_supply_use example returns valid tibble", {
     result,
     columns = c(
       "year",
-      "area_code",
+      "polity_code",
       "proc_group",
       "proc_cbs_code",
       "item_cbs_code",
@@ -41,8 +41,8 @@ testthat::test_that("build_supply_use example returns valid tibble", {
   )
   testthat::expect_setequal(unique(result$proc_group), groups)
   pointblank::expect_col_vals_not_null(result, "year")
-  # whep#417: the fixture used to carry a row with no `area_code` at all.
-  pointblank::expect_col_vals_not_null(result, "area_code")
+  # whep#417: the fixture used to carry a row with no territorial key at all.
+  pointblank::expect_col_vals_not_null(result, "polity_code")
   pointblank::expect_col_vals_not_null(result, "value")
 })
 
@@ -56,7 +56,7 @@ testthat::test_that("get_feed_intake example returns valid tibbles for both form
     result,
     columns = c(
       "year",
-      "area_code",
+      "polity_code",
       "territory",
       "sub_territory",
       "livestock_category",
@@ -75,7 +75,7 @@ testthat::test_that("get_feed_intake example returns valid tibbles for both form
   )
   testthat::expect_true("grass" %in% result$feed_quality)
   pointblank::expect_col_vals_not_null(result, "year")
-  pointblank::expect_col_vals_not_null(result, "area_code")
+  pointblank::expect_col_vals_not_null(result, "polity_code")
   pointblank::expect_col_vals_not_null(result, "intake_dm_t")
 
   cbs_result <- get_feed_intake(example = TRUE, format = "cbs")
@@ -85,7 +85,7 @@ testthat::test_that("get_feed_intake example returns valid tibbles for both form
     cbs_result,
     columns = c(
       "year",
-      "area_code",
+      "polity_code",
       "live_anim_code",
       "item_cbs_code",
       "feed_type",
@@ -98,8 +98,8 @@ testthat::test_that("get_feed_intake example returns valid tibbles for both form
   )
   testthat::expect_true("grass" %in% cbs_result$feed_type)
   pointblank::expect_col_vals_not_null(cbs_result, "year")
-  # whep#417: the fixture used to carry two rows with no `area_code` at all.
-  pointblank::expect_col_vals_not_null(cbs_result, "area_code")
+  # whep#417: the fixture used to carry two rows with no territorial key at all.
+  pointblank::expect_col_vals_not_null(cbs_result, "polity_code")
   pointblank::expect_col_vals_not_null(cbs_result, "supply")
 })
 
@@ -113,7 +113,7 @@ testthat::test_that("get_primary_production example returns valid tibble", {
     result,
     columns = c(
       "year",
-      "area_code",
+      "polity_code",
       "item_prod_code",
       "item_cbs_code",
       "live_anim_code",
@@ -147,7 +147,7 @@ testthat::test_that("get_primary_residues example returns valid tibble", {
     result,
     columns = c(
       "year",
-      "area_code",
+      "polity_code",
       "item_cbs_code_crop",
       "item_cbs_code_residue",
       "value",
@@ -167,7 +167,7 @@ testthat::test_that("get_processing_coefs example returns valid tibble", {
     result,
     columns = c(
       "year",
-      "area_code",
+      "polity_code",
       "item_cbs_code_to_process",
       "value_to_process",
       "item_cbs_code_processed",
@@ -194,7 +194,7 @@ testthat::test_that("get_wide_cbs example returns valid tibble", {
     result,
     columns = c(
       "year",
-      "area_code",
+      "polity_code",
       "item_cbs_code",
       "domestic_supply",
       "food",

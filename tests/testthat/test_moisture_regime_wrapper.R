@@ -994,17 +994,36 @@ testthat::test_that("years and config are checked", {
 testthat::test_that("the example runs and matches the output schema", {
   out <- whep::build_cell_moisture_regime(example = TRUE)
   testthat::expect_gt(nrow(out), 0L)
-  # The fixture is the real function's output on the test fixture.
+  # The fixture is the real function's native polity_code output on the test
+  # fixture.
+  pol_map <- c(
+    "79" = "DEU-1990-2025",
+    "211" = "CHE-1800-2025",
+    "68" = "FRA-1919-2025"
+  )
+  d_pol <- .cmw_data(1980:2010)
+  d_pol$regime_areas <- d_pol$regime_areas |>
+    dplyr::mutate(
+      polity_code = unname(pol_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
   real <- whep::build_cell_moisture_regime(
     years = 2009:2010,
-    data = .cmw_data(1980:2010)
+    data = d_pol
   )
   testthat::expect_identical(names(out), names(real))
   testthat::expect_equal(
     dplyr::semi_join(
       real,
       out,
-      by = c("lon", "lat", "area_code", "item_cbs_code", "water_regime", "year")
+      by = c(
+        "lon",
+        "lat",
+        "polity_code",
+        "item_cbs_code",
+        "water_regime",
+        "year"
+      )
     ),
     out
   )

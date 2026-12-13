@@ -114,15 +114,12 @@ without downloading remote data. Default \code{FALSE}.}
 A tibble with columns:
 \itemize{
 \item \code{year}: Integer year.
-\item \code{area_code}: Numeric polity code of the reporter country, the
-\code{polity_area_code} its FAOSTAT area resolves to in that year.
-\item \code{polity_area_code}, \code{reporting_polity_code}, \code{reporting_polity_name},
-\code{reporting_polity_has_geometry}: the reporter's polity columns, see
+\item \code{polity_code}: Canonical polity code of the reporter country.
+\item \code{reporting_polity_code}, \code{reporting_polity_name},
+\code{reporting_polity_has_geometry}: the reporter's polity metadata, see
 the \emph{Polity columns} section.
-\item \code{area_code_partner}: Numeric polity code of the partner country.
 \item \code{partner_polity_code}, \code{partner_polity_name},
-\code{partner_polity_has_geometry}, \code{partner_polity_area_code}: the same
-polity columns for the partner.
+\code{partner_polity_has_geometry}: the same polity columns for the partner.
 \item \code{element}: Either \code{"import"} or \code{"export"}.
 \item \code{item_cbs}: CBS item name.
 \item \code{item_cbs_code}: Numeric CBS item code.
@@ -165,7 +162,7 @@ in which the reporter reported nothing at all for that item and element
 which of those filled shares are kept:
 \itemize{
 \item \code{"cbs_cells"} (default) keeps an extended share only in a
-\verb{(year, area_code, item_cbs_code, element)} cell where \code{cbs} reports a
+\verb{(year, polity_code, item_cbs_code, element)} cell where \code{cbs} reports a
 non-missing, non-zero flow for that element. A share partitions a CBS
 total among partners; where there is no total there is nothing to
 partition, so no share is invented there. Observed trade rows are

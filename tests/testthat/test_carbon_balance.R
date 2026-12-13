@@ -868,7 +868,7 @@ test_that("example = TRUE returns the documented grid schema", {
     c(
       "lon",
       "lat",
-      "area_code",
+      "polity_code",
       "year",
       "stock_mgc_ha",
       "mineralization_mgc_ha",
