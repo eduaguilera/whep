@@ -16,6 +16,7 @@ build_primary_production(
   fodder_split = c("fao_mix", "equal"),
   meat_nes_backcast = c("agriland", "none"),
   backcast_method = c("ssm_proxy", "legacy"),
+  gapfill_method = c("legacy", "ssm_peer", "ssm_proxy", "ssm_local"),
   include_uncertainty = FALSE,
   .raw_data = NULL
 )
@@ -141,12 +142,43 @@ distort 1850-1960 while all observed values remain untouched.
 deterministic \code{international-yields} scaling.
 }}
 
+\item{gapfill_method}{Character. Method used for post-1961 gap-filling of
+green fodder area (\code{ha}), livestock stocks (\code{heads}/\code{LU}), and national
+crop/livestock yields (\code{yield_c}). Observed values are never overwritten
+under any method (Policy 8).
+\itemize{
+\item \code{"legacy"} (default) uses per-series linear interpolation and flat
+end-value carry-forward (\code{fill_linear()}). Kept as the default per Policy
+7 because empirical staggered 5-fold country holdouts on real WHEP pins
+show mixed regime trade-offs across surfaces (below).
+\item \code{"ssm_peer"} uses the 1D log-space state-space model with
+region-by-item peer trajectories (\code{impute_whep_panel(method = "ssm_peer")}). On real-data staggered 5-fold country holdouts, relative
+to \code{"legacy"}, \code{"ssm_peer"} reduces RMSE by 7.6\% on fodder 5-year
+interior gaps (0.4610 vs 0.4989; n = 1,524), 0.6\% on fodder 10-year
+forward tails (0.6617 vs 0.6659; n = 3,314), 7.4\% on livestock stock
+5-year interior gaps (0.1598 vs 0.1725; bias -73\%; n = 9,438), and 0.9\%
+on crop yield 5-year forward tails (0.2847 vs 0.2874; n = 4,172), while
+slightly trailing \code{"legacy"} on livestock 5-year forward tails (0.2057
+vs 0.2026; n = 9,263) and crop yield 5-year interior gaps (0.2151 vs
+0.2141; n = 4,191), and delivers calibrated 90\% intervals (78-87\%
+empirical coverage when \code{include_uncertainty = TRUE}).
+\item \code{"ssm_proxy"} adds national harvested cropland area (\code{dm_yield$ha}) with
+empirical-Bayes shrinkage alongside region-by-item peers for fodder area
+(reducing fodder 10-year forward RMSE by 1.8\%, 0.6538 vs 0.6659, and
+5-year interior RMSE by 4.3\%, 0.4776 vs 0.4989), falling back cleanly to
+\code{"ssm_peer"} for livestock stocks and yields where no external post-1961
+proxy column is attached.
+\item \code{"ssm_local"} uses the per-series local-level log-space state-space
+smoother without cross-country pooling, providing calibrated uncertainty
+intervals on isolated series.
+}}
+
 \item{include_uncertainty}{Logical. If \code{FALSE} (default), return the
 standard column schema. If \code{TRUE}, append \code{imputation_status},
 \code{value_sd_log}, \code{value_lower}, and \code{value_upper} (90\% log-normal
 intervals from FAOSTAT flag reliability on observed rows and calibrated
-state-space variance propagated through \code{ha * t_ha} on \code{"ssm_proxy"}
-back-cast rows).}
+state-space variance on \code{"ssm_proxy"} back-cast and non-\code{"legacy"}
+post-1961 gap-filled rows).}
 
 \item{.raw_data}{Optional tibble with the same structure as the output
 of the internal \code{.read_production()} step. When supplied, the
@@ -159,10 +191,11 @@ Default \code{NULL}.}
 }
 \value{
 A tibble with the columns of \code{\link[=get_primary_production]{get_primary_production()}} plus
-\code{fao_flag}: \code{year}, legacy numeric \code{area_code}, numeric
-\code{polity_area_code}, \code{reporting_polity_code}, \code{reporting_polity_name},
-\code{reporting_polity_has_geometry}, \code{item_prod_code}, \code{item_cbs_code},
-\code{live_anim_code}, \code{unit}, \code{value}, \code{source}, and \code{fao_flag}.
+\code{polity_code} and \code{fao_flag}: \code{year}, canonical \code{polity_code}, legacy
+numeric \code{area_code}, numeric \code{polity_area_code}, \code{reporting_polity_code},
+\code{reporting_polity_name}, \code{reporting_polity_has_geometry},
+\code{item_prod_code}, \code{item_cbs_code}, \code{live_anim_code}, \code{unit}, \code{value},
+\code{source}, and \code{fao_flag}.
 Item names can be recovered via \code{\link[=add_item_prod_name]{add_item_prod_name()}} and related helpers.
 When \code{show_duplicates = TRUE}, returns a wide tibble with one
 column per source showing the competing values.
