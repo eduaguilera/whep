@@ -16,7 +16,7 @@
 # - "research once, pin forever". judge_probes() canonicalises units and
 # assigns a verdict per probe.
 #
-# Sourced by run_validation.R. Depends on whep datasets regions_full,
+# Sourced by run_validation.R. Depends on whep datasets polity_area_crosswalk,
 # items_prod_full, items_cbs for code lookups.
 
 # --- Helpers -----------------------------------------------------------------
@@ -49,7 +49,13 @@ harness_build_or_cache <- function(cache_path, build_fn, refresh = FALSE) {
 
 whep_validation_lookups <- function() {
   list(
-    regions = whep::regions_full,
+    regions = whep::polity_area_crosswalk |>
+      dplyr::filter(!is.na(.data$area_code)) |>
+      dplyr::distinct(
+        iso3c = .data$area_iso3c,
+        code = as.integer(.data$area_code),
+        polity_area_code = as.integer(.data$polity_area_code)
+      ),
     items_prod = whep::items_prod_full,
     items_cbs = whep::items_cbs
   )

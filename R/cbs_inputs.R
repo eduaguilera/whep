@@ -395,11 +395,8 @@
 # region_krausmann for the recovery rate, UN M49 sub-region for the feed-use
 # fraction. They are different vocabularies on purpose (see
 # .residue_destiny_recovery): region_UN_sub -> region_HANPP is not 1:1.
-.residue_destiny_regions <- function(regions = NULL) {
-  .area_region_attributes(
-    cols = c("region_krausmann", "region_un_sub"),
-    regions = regions
-  )
+.residue_destiny_regions <- function() {
+  .area_region_attributes(c("region_krausmann", "region_un_sub"))
 }
 
 # Attach `region_krausmann` and `region_un_sub` directly from

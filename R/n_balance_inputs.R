@@ -1112,7 +1112,7 @@ build_n_inputs <- function(
       "Could not resolve {.field territory} to an {.field area_code}.",
       i = "Unrecognised value{?s}: {.val {unresolved}}. Expected a
            stringified area_code or a known {.field iso3c} in
-           {.code whep::regions_full}."
+           {.code whep::polity_area_crosswalk}."
     ))
   }
   as_int

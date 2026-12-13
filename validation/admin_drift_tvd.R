@@ -365,12 +365,18 @@ adt_read_national <- function(path) {
 # join is unavoidable, so it is explicit and its misses are counted rather than
 # silently dropped.
 adt_country_codes <- function(country_names) {
-  regions <- whep::regions_full
+  regions <- whep::polity_area_crosswalk |>
+    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::distinct(
+      code = as.integer(.data$area_code),
+      area_name = .data$area_name,
+      legacy_polity_name = .data$legacy_polity_name
+    )
   tibble::tibble(country_clean = unique(country_names)) |>
     dplyr::mutate(
       area_code = dplyr::coalesce(
-        regions$code[match(.data$country_clean, regions$FAOSTAT_name)],
-        regions$code[match(.data$country_clean, regions$name)]
+        regions$code[match(.data$country_clean, regions$area_name)],
+        regions$code[match(.data$country_clean, regions$legacy_polity_name)]
       )
     )
 }

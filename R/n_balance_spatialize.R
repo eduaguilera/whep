@@ -37,7 +37,7 @@
 #'
 #' @section Which area code the grid is keyed on:
 #' The parquet is rasterized from present-day polygons through
-#' `inst/extdata/regions.csv`, so its `area_code` is a raw reporting-area code
+#' [polity_area_crosswalk], so its `area_code` is a raw reporting-area code
 #' and **not** necessarily a [polity_area_crosswalk] `polity_area_code`: the
 #' bucket every polity-keyed national table in whep is aggregated on. Grid
 #' codes that are not a bucket cannot join to national data at all: the join
@@ -68,7 +68,7 @@
 #' @section Where the table comes from:
 #' WHEP produces this crosswalk itself, in section 1b of
 #' `inst/scripts/prepare_spatialize_all.R`, from Natural Earth polygons and
-#' `inst/extdata/regions.csv`. It is therefore published as the
+#' [polity_area_crosswalk]. It is therefore published as the
 #' `spatialize-cell-polity-fraction` pin alongside the nine other artefacts of
 #' that script, and the pin is what this function reads by default: no user has
 #' to run the producer, or hold the Natural Earth shapefile, to get the table
@@ -77,8 +77,8 @@
 #' [read_polycell_support()] already uses.
 #'
 #' @section Vintage of the area vocabulary:
-#' The table's `area_code` values must all exist in the `regions.csv` the
-#' installed package carries, because that is the table its producer
+#' The table's `area_code` values must all exist among the present-day reporting
+#' areas of [polity_area_crosswalk], because that is the vocabulary its producer
 #' rasterizes through. A copy built through an older vintage keyed Ethiopia
 #' `62` and Sudan (former) `206` where today's lookup uses `238` and `276`, so
 #' adopting it deleted both countries from every consumer (whep#694). Such a
@@ -582,32 +582,36 @@ spatialize_country_n_to_crops <- function(
 
 # Reporting-area codes the producer can emit. `build_cell_polity_fraction()`
 # (inst/scripts/prepare_spatialize_all.R, section 1b) rasterizes NaturalEarth
-# polygons through the `iso3c -> area_code` table in `inst/extdata/regions.csv`
-# and drops every feature that does not match, so a freshly produced crosswalk
-# carries a SUBSET of this domain by construction. Anything outside it is a
-# code the current regions.csv no longer knows.
-.regions_csv_area_codes <- function() {
-  path <- system.file("extdata", "regions.csv", package = "whep")
-  regions <- utils::read.csv(path, stringsAsFactors = FALSE)
-  sort(unique(as.integer(regions$area_code[!is.na(regions$area_code)])))
+# polygons through the present-day `iso3c -> area_code` table from
+# `whep::polity_area_crosswalk` and drops every feature that does not match, so
+# a freshly produced crosswalk carries a SUBSET of this domain by construction.
+# Anything outside it is a dissolved/retired area code (such as Ethiopia PDR 62
+# or Sudan former 206).
+.current_grid_area_codes <- function() {
+  cw <- whep::polity_area_crosswalk
+  open_end_year <- max(cw$polity_end_year, na.rm = TRUE)
+  keep <- !is.na(cw$area_code) &
+    !is.na(cw$polity_code) &
+    !is.na(cw$polity_end_year) &
+    cw$polity_end_year >= open_end_year
+  sort(unique(as.integer(cw$area_code[keep])))
 }
 
-# Codes the crosswalk carries that today's regions.csv retired.
+# Codes the crosswalk carries that are retired (dissolved historical areas).
 .cell_polity_retired_codes <- function(raw) {
   sort(setdiff(
     unique(as.integer(raw$area_code)),
-    .regions_csv_area_codes()
+    .current_grid_area_codes()
   ))
 }
 
-# ABORT, DO NOT WARN, ON A CROSSWALK FROM AN OLDER regions.csv VINTAGE.
+# ABORT, DO NOT WARN, ON A CROSSWALK FROM AN OLDER AREA VOCABULARY VINTAGE.
 #
 # The deployed parquet was rasterized through a lookup that still keyed
-# Ethiopia `62` and Sudan (former) `206`, where today's regions.csv uses `238`
+# Ethiopia `62` and Sudan (former) `206`, where today's crosswalk uses `238`
 # and `276` (whep#694). Those codes join to nothing downstream, so adopting
 # such a copy deletes both countries outright -- measured at 2015, 27.10 Mha of
-# harvested area (2.0 % of global) and 332.0 M head (1.16 %). It also carried
-# `6`, `125`, `192` and `205`, which upstream now folds into `REUR` / `RAFR`.
+# harvested area (2.0 % of global) and 332.0 M head (1.16 %).
 #
 # `.warn_grid_missing_reporters()` (whep#461) already made the loss visible,
 # and a warning was not enough: the deletion sits in the artefact, so every
@@ -625,9 +629,9 @@ spatialize_country_n_to_crops <- function(
   cli::cli_abort(
     c(
       "The cell-polity crosswalk from {source} was rasterized through a
-       retired {.file regions.csv} vintage.",
+       retired area vocabulary vintage.",
       x = "{length(codes)} area code{?s} covering {n_cells} cell{?s},
-        absent from today's {.file regions.csv}: {.val {codes}}.",
+        absent from today's {.code polity_area_crosswalk}: {.val {codes}}.",
       i = "Their whole national total is deleted by any consumer that adopts
         this file.",
       i = "Re-run sections 1 and 1b of

@@ -3,10 +3,6 @@ harmonization_dir <- here::here("inst", "extdata", "harmonization")
 # Excel exports use #N/A, #DIV/0!, and #REF! for missing/error cells
 excel_na <- c("", "NA", "#N/A", "#DIV/0!", "#REF!")
 
-# repair_table_labels(): shared with table_mappings.R, which re-reads the same
-# vendored regions_full.csv to build the crosswalk.
-source("data-raw/_labels.R")
-
 # Guard against non-unique join keys and duplicate rows in mapping tables.
 # A non-unique key silently fans out downstream joins; duplicate rows
 # double-count. Fail loudly at build time so bad data never ships.
@@ -36,10 +32,6 @@ source("data-raw/_labels.R")
 
 # Direct reads ----------------------------------------------------------------
 
-regions_full <- file.path(harmonization_dir, "regions_full.csv") |>
-  readr::read_csv(show_col_types = FALSE, na = excel_na) |>
-  repair_table_labels()
-
 items_full <- file.path(harmonization_dir, "items_full.csv") |>
   readr::read_csv(show_col_types = FALSE, na = excel_na)
 
@@ -51,68 +43,6 @@ primary_double <- file.path(harmonization_dir, "primary_double.csv") |>
 
 cbs_trade_codes <- file.path(harmonization_dir, "cbs_trade_codes.csv") |>
   readr::read_csv(show_col_types = FALSE, na = excel_na)
-
-if (!exists("polity_area_crosswalk")) {
-  load(here::here("data", "polity_area_crosswalk.rda"))
-}
-
-current_area_polities <- polity_area_crosswalk |>
-  dplyr::filter(!is.na(.data$area_code), !is.na(.data$polity_code)) |>
-  dplyr::mutate(
-    current_or_latest = !is.na(.data$polity_end_year) &
-      .data$polity_end_year >= 2025
-  ) |>
-  dplyr::arrange(
-    .data$area_code,
-    dplyr::desc(.data$current_or_latest),
-    dplyr::desc(.data$polity_end_year),
-    dplyr::desc(.data$polity_start_year)
-  ) |>
-  dplyr::distinct(.data$area_code, .keep_all = TRUE) |>
-  dplyr::transmute(
-    code = as.integer(.data$area_code),
-    polity_area_code = .data$polity_area_code,
-    reporting_polity_code = .data$polity_code,
-    reporting_polity_name = .data$polity_name,
-    reporting_polity_has_geometry = .data$has_geometry,
-    crosswalk_polity_prefix = sub("-.*", "", .data$polity_code)
-  )
-
-# `legacy_polity_prefix` is the ISO3-LIKE STEM the vendored table has always
-# carried ("AFG", "ROW", "RAFR"), and it is not a polity code: not one of its
-# values is in `polities$polity_code`. It was named `polity_code` until #687,
-# where the name promising an identity the column does not hold made every join
-# from these tables to `polities` or `polity_area_crosswalk` come back empty
-# with nothing warning. The real carrier is `reporting_polity_code`, resolved
-# just above. The stem is still filled from the crosswalk where the vendored
-# table leaves it NA, so the coalesce below is the only place the two meet.
-add_current_area_polities <- function(table) {
-  table |>
-    dplyr::select(
-      -dplyr::any_of(c(
-        "polity_area_code",
-        "reporting_polity_code",
-        "reporting_polity_name",
-        "reporting_polity_has_geometry",
-        "crosswalk_polity_prefix"
-      ))
-    ) |>
-    dplyr::mutate(code = as.integer(.data$code)) |>
-    dplyr::left_join(current_area_polities, by = "code") |>
-    dplyr::mutate(
-      legacy_polity_prefix = dplyr::coalesce(
-        .data$legacy_polity_prefix,
-        .data$crosswalk_polity_prefix
-      ),
-      polity_name = dplyr::coalesce(
-        .data$polity_name,
-        .data$reporting_polity_name
-      )
-    ) |>
-    dplyr::select(-"crosswalk_polity_prefix")
-}
-
-regions_full <- add_current_area_polities(regions_full)
 
 animals_codes <- file.path(harmonization_dir, "animals_codes.csv") |>
   readr::read_csv(show_col_types = FALSE, na = excel_na)
@@ -363,7 +293,6 @@ items_prim <- dplyr::bind_rows(
 
 .assert_unique_key(items_prod_full, "item_prod_code", "items_prod_full")
 .assert_unique_key(items_full, "item_cbs_code", "items_full")
-.assert_unique_key(regions_full, "code", "regions_full")
 .assert_unique_key(cbs_trade_codes, "item_code_trade", "cbs_trade_codes")
 .assert_unique_key(animals_codes, "item_cbs_code", "animals_codes")
 
@@ -412,7 +341,6 @@ whep_species_groups <- here::here(
 
 # Save as package data --------------------------------------------------------
 
-usethis::use_data(regions_full, overwrite = TRUE)
 usethis::use_data(items_full, overwrite = TRUE)
 usethis::use_data(cb_processing, overwrite = TRUE)
 usethis::use_data(primary_double, overwrite = TRUE)

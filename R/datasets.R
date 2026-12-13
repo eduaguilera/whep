@@ -1101,118 +1101,6 @@
 #' head(primary_double)
 "primary_double"
 
-#' Full polity and region reference table
-#'
-#' Extended reference table covering all polities and aggregate regions,
-#' including countries, territories, and statistical composites that appear
-#' in international databases but may lack standard ISO codes.
-#'
-#' @format
-#' A tibble where each row corresponds to one polity or aggregate region. It
-#' contains the following columns:
-#' - `legacy_polity_prefix`: Legacy current polity prefix, kept for
-#'   compatibility with older code that expected ISO3-like values. **Not a
-#'   [polities] code**: it was called `polity_code` until whep#687, where the
-#'   name promised an identity none of its 271 non-`NA` values holds, so a join
-#'   to [polities] or [polity_area_crosswalk] on it returned nothing. Read
-#'   `reporting_polity_code` for the polity.
-#' - `polity_name`: Current polity, country, territory, or aggregate name.
-#' - `V1`: Internal row index.
-#' - `code`: Numeric FAOSTAT country/region code.
-#' - `polity_area_code`: Numeric WHEP reporting area code used in matrix
-#'   workflows.
-#' - `reporting_polity_code`: Current periodized WHEP polity code for `code`.
-#' - `reporting_polity_name`: Current WHEP polity name for `code`.
-#' - `reporting_polity_has_geometry`: Logical flag indicating whether the
-#'   current reporting polity has a polygon.
-#' - `iso3c`: ISO 3166-1 alpha-3 code (`NA` for aggregates).
-#' - `FAOSTAT_name`: Name used in FAOSTAT (may be `"#N/A"` for aggregates).
-#' - `EU27`: Logical EU27 membership flag.
-#' - `name`: Name used in external databases.
-#' - `eia`: EIA country identifier.
-#' - `iea`: IEA country identifier.
-#' - `water_code`: Water statistics numeric code.
-#' - `water_area`: Name used in water statistics.
-#' - `baci`: BACI trade database country code.
-#' - `fish`: Fisheries dataset numeric code.
-#' - `region_code`: Numeric regional code.
-#' - `cbs`: Logical CBS dataset membership flag; `TRUE` if the area has a
-#'   commodity balance sheet of its own. 202 areas.
-#' - `fabio_code`: FABIO database numeric code, retained strictly for Boundary-2
-#'   FABIO export projection (Policies 2 & 3). Internal computation keeps every
-#'   reporting area unfolded (`polity_area_code == code`).
-#' - `ADB_Region`: Asian Development Bank region.
-#' - `region`: General world region.
-#' - `uISO3c`: UN M49 numeric code.
-#' - `Lassaletta`: Lassaletta et al. nitrogen study grouping.
-#' - `region_krausmann`: Krausmann regional grouping.
-#' - `region_HANPP`: HANPP study regional grouping.
-#' - `region_krausmann2`: Alternative Krausmann grouping.
-#' - `region_UN_sub`: UN M49 sub-region.
-#' - `region_UN`: UN M49 macro-region.
-#' - `region_ILO1`: ILO primary region.
-#' - `region_ILO2`: ILO secondary region.
-#' - `region_ILO3`: ILO tertiary region.
-#' - `region_IEA`: IEA region.
-#' - `region_IPCC`: IPCC region.
-#' - `region_labour`: Labour-focused region.
-#' - `region_labour_agg`: Aggregated labour region, one of `"SAA"`, `"LACA"`,
-#'   `"Europe"`, `"AUS"`, `"SE-Asia"`, `"MENA"`, `"FSU"`, `"NAME"` or `"RoW"`.
-#' - `region_labour_mech`: Labour mechanisation region, `"mech"` or
-#'   `"no_mech"`. Three cells held the row's UN M49 region name instead of
-#'   a class, in the source spreadsheet too: Angola (code 7)
-#'   `region_labour_mech` `"Middle Africa"`, and Northern Mariana Islands
-#'   (163) `"Micronesia"` in both `region_labour_agg` and
-#'   `region_labour_mech`. They were filled with the class every other member
-#'   of that region carries: Angola `"no_mech"` (the other eight Middle
-#'   Africa countries), Northern Mariana Islands `"mech"` and `"AUS"` (the
-#'   other Micronesia rows, all `"mech"` and all `"AUS"` except the US Minor
-#'   Outlying Islands, `"NAME"`). The column is not strictly a function of
-#'   region -- `"Pacific"`, `"FSU"` and `"South America - South Cone"` each
-#'   split across both classes -- so this is a region-analogy fill, not a
-#'   recovered source value (whep#855). Nothing in the package reads either
-#'   column.
-#' @section Which regional groupings WHEP reads:
-#' The grouping columns are not all inputs to this package. Six have a consumer
-#' in the tree, measured over `R/`, `data-raw/`, `tests/`, `vignettes/` and
-#' `inst/`: `region` (carried into [polity_area_crosswalk] at build time),
-#' `region_krausmann` (the residue recovery rate, and the IPCC excreta regions
-#' of `prepare_spatialize_all.R`), `region_HANPP` (the modern-variety adoption
-#' share), `region_UN_sub` (the residue feed-use fraction, since whep#405),
-#' `ADB_Region` ([build_primary_production] area keys) and `EU27` (the EU
-#' aggregate of the FABIO comparison). `region_code` carries no information
-#' `region` does not -- the two are a 1:1 relabelling -- so it needs no
-#' consumer of its own.
-#'
-#' The rest -- `Lassaletta`, `region_krausmann2`, `region_UN`, `region_ILO1`,
-#' `region_ILO2`, `region_ILO3`, `region_IEA`, `region_IPCC`, `region_labour`,
-#' `region_labour_agg`, `region_labour_mech` -- are published third-party
-#' taxonomies shipped for downstream analysis and read by nothing in the
-#' package. They are shipped as reference, and carry no promise of being
-#' re-validated against their upstream taxonomy on release, so a consumer should
-#' check the gap it inherits before keying anything by one (whep#386).
-#'
-#' The gap the present-day taxonomies share is dissolved states. Over the 202
-#' `cbs` reporters, `region_ILO1`, `region_ILO2`, `region_ILO3`, `region_IEA`
-#' and `region_IPCC` are each `NA` for exactly the four federations WHEP still
-#' books commodity balances for -- Czechoslovakia (51), Serbia and Montenegro
-#' (186), the USSR (228) and the Yugoslav SFR (248) -- and complete everywhere
-#' else; `region_UN` labels three of the four and leaves only Czechoslovakia
-#' `NA`. `ROW` (999) carries an explicit `"RoW"` value in all of them rather
-#' than `NA`. Grouping by one of these without deciding what to do with the
-#' federations silently drops the pre-succession record. `region_UN_sub`, which
-#' shares the gap and does have a consumer, is pinned against it in
-#' `test_region_classifications.R`.
-#'
-#' A `region_test` column with two values (`"Europe"`, `"Other"`) and no
-#' consumer was dropped in whep#386.
-#' @source Compiled from [FAOSTAT](https://www.fao.org/faostat/), UN M49,
-#'   ILO, IEA, and other international statistical sources.
-#'
-#' @examples
-#' head(regions_full)
-"regions_full"
-
 #' Polity-keyed regional and supranational groupings
 #'
 #' @description
@@ -1222,9 +1110,9 @@
 #' need to bounce through FAOSTAT `area_code` or `iso3c` when grouping
 #' polity-keyed outputs.
 #'
-#' For the six groupings inherited from [regions_full] (`region`,
-#' `region_krausmann`, `region_hanpp`, `region_un_sub`, `adb_region`, `eu27`),
-#' each polity is resolved by row-level precedence: (1) direct match on
+#' For the six groupings built from `inst/extdata/harmonization/regions_full.csv`
+#' (`region`, `region_krausmann`, `region_hanpp`, `region_un_sub`, `adb_region`,
+#' `eu27`), each polity is resolved by row-level precedence: (1) direct match on
 #' `reporting_polity_code` (using canonical `code == 999` for `ROW-1850-2025`),
 #' (2) unambiguous match via [polity_area_crosswalk], and (3) unambiguous match
 #' via `iso3c` so historical epochs carry their territory's regional group.
@@ -1239,12 +1127,12 @@
 #' - `polity_name`: Canonical WHEP polity name from [polities].
 #' - `iso3c`: ISO 3166-1 alpha-3 (or legacy) code from [polities].
 #' - `continent`: Continent label from [polities].
-#' - `region`: General world region from [regions_full].
-#' - `region_krausmann`: Krausmann regional grouping from [regions_full].
-#' - `region_hanpp`: HANPP study regional grouping from [regions_full].
-#' - `region_un_sub`: UN M49 sub-region from [regions_full].
-#' - `adb_region`: Asian Development Bank region from [regions_full].
-#' - `eu27`: Logical EU27 membership flag from [regions_full].
+#' - `region`: General world region.
+#' - `region_krausmann`: Krausmann regional grouping.
+#' - `region_hanpp`: HANPP study regional grouping.
+#' - `region_un_sub`: UN M49 sub-region.
+#' - `adb_region`: Asian Development Bank region.
+#' - `eu27`: Logical EU27 membership flag.
 #' - `food_loss_region`: FAO (2011) food-loss region from
 #'   `inst/extdata/coefs/food_loss_regions.csv`.
 #' - `gleam_region`: GLEAM geographic region from
@@ -1260,7 +1148,7 @@
 #'   [correct_n_deposition()].
 #'
 #' @seealso [polities], [add_polity_region()], [add_polity_name()],
-#'   [regions_full], [iso3_successor_map].
+#'   [iso3_successor_map].
 #'
 #' @examples
 #' head(polity_regions)

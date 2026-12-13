@@ -311,9 +311,7 @@ testthat::test_that("ISO3 excreta territory resolves to area_code, not NA", {
   # An `applied` stream keyed by ISO3 (not a stringified area_code) must
   # resolve through the canonical territory helper; a bare as.integer() cast
   # would NA the ISO3 and silently drop all grazing-excreta carbon.
-  esp_code <- whep::regions_full$code[
-    whep::regions_full$iso3c == "ESP" & !is.na(whep::regions_full$iso3c)
-  ][1]
+  esp_code <- whep:::.iso3c_to_area_code("ESP")
   d <- .gn_fixture_data(excreta = FALSE, intake = TRUE)
   d$country_grid <- tibble::tribble(
     ~lon, ~lat, ~area_code, ~cell_area_frac,

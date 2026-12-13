@@ -136,16 +136,9 @@ testthat::test_that("no reporting area outside bucket 999 is stranded", {
   # is the whole subject of whep#787; it is a thing to go and fix upstream, not
   # a reason to widen the filter.
   #
-  # Two came back with the whep-polities d45990a3 re-sync (#1306). Upstream now
-  # routes 186 to `SCG-XK-1999-2006` from 1999 and 215 to `F215-1961-1964`
-  # over 1961-1963, and publishes both with no successor, so no present-day
-  # ISO3 is reachable from either (asked of upstream in whep-polities#740). The population DEFAULT is unaffected (its pin
-  # carries both rows), and `read_population()`'s overlap check reads a routed
-  # part through its container (`.routed_part_container()`).
-  testthat::expect_setequal(
-    stranded$polity_code,
-    c("SCG-XK-1999-2006", "F215-1961-1964")
-  )
+  # whep-polities@58c198e9 (whep-polities#740) added successor/lineage edges
+  # for `SCG-XK-1999-2006` and `F215-1961-1964`, emptying the stranded set.
+  testthat::expect_identical(stranded$polity_code, character(0))
 })
 
 testthat::test_that("the other dissolved federations do read through successors", {

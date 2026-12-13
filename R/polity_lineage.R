@@ -306,11 +306,11 @@ resolve_polity_lineage <- function(
     dplyr::distinct(polity_code, start_year, end_year) |>
     dplyr::mutate(
       live_code = polity_code,
-      family = .lineage_family(polity_code)
+      family = .polity_family(polity_code)
     )
   self <- .lineage_match(candidates, live, "polity_code", "code")
   sibling <- .lineage_match(
-    dplyr::mutate(candidates, family = .lineage_family(code)),
+    dplyr::mutate(candidates, family = .polity_family(code)),
     live,
     "family",
     "family",
@@ -320,14 +320,6 @@ resolve_polity_lineage <- function(
     code = dplyr::coalesce(self, sibling),
     is_sibling = is.na(self) & !is.na(sibling)
   )
-}
-
-# The polity family a code belongs to: its identity with the `-start-end`
-# interval suffix removed. `polities` keys one entity's successive periods on
-# the same stem, which is what makes the sibling lookup a code join rather than
-# a name one.
-.lineage_family <- function(code) {
-  stringr::str_remove(code, "-[0-9]+-[0-9]+$")
 }
 
 # The lowest-sorting live polity code matching `candidates` on `key`, per

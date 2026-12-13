@@ -18,8 +18,8 @@ calculate_residue_destinies(
 \item{x}{A tibble with \code{item_prod_code} and \code{residue_dm_t}. The
 \code{recovery_regional} method also needs \code{region_krausmann} (for the recovery
 rate) and \code{region_un_sub} (for the feed-use fraction, the UN M49
-sub-regions of \code{regions_full$region_UN_sub}). \code{region_krausmann} can use
-the recovery-table labels or the matching \code{regions_full} labels. The
+sub-regions of \code{polity_regions$region_un_sub}). \code{region_krausmann} can use
+the recovery-table labels or the matching \code{polity_regions} labels. The
 \code{shares} method needs \code{year}.}
 
 \item{method}{Destiny method: \code{"recovery_regional"} (default, the regional

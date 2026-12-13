@@ -1391,7 +1391,7 @@ build_grassland_intensity_classes <- function(
 # (.gic_chain_code()). Returns `area_code`, `year`, `code_density`,
 # `density_basis`.
 .gic_code_density <- function(map, density) {
-  family <- .lineage_family(.gic_present_polity(unique(map$area_code)))
+  family <- .polity_family(.gic_present_polity(unique(map$area_code)))
   density <- dplyr::select(density, "polity_code", "year", "grazing_density")
   rows <- map |>
     dplyr::left_join(
@@ -1401,7 +1401,7 @@ build_grassland_intensity_classes <- function(
     ) |>
     dplyr::mutate(
       own_family = dplyr::coalesce(
-        .lineage_family(.data$polity_code) ==
+        .polity_family(.data$polity_code) ==
           unname(family[as.character(.data$area_code)]),
         FALSE
       ),

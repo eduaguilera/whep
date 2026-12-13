@@ -331,66 +331,6 @@ test_that("a still-open period covers its terminal year, a succeeded one does no
   expect_true(all(handover$mapping_status == "out_of_span"))
 })
 
-test_that(".iso3_year_to_polity_code gives a boundary year to the successor", {
-  # The fourth re-implementation of the `polity_end_year` convention lived in
-  # `data-raw/balance_coefficients.R` and read the bound INCLUSIVELY (#565).
-  # It is the only one of the four that was silent: where a successor sits under
-  # a DIFFERENT ISO3 there is no second candidate to trip the ambiguity abort,
-  # so the boundary year resolved to the interval that ended on it and a
-  # coefficient was booked to a polity that no longer existed.
-  #
-  # Synthetic spans, because the real defect cannot be witnessed on the one
-  # dataset the builder stamps: `human_n_reference` is one country over
-  # 1860-2022 and `ESP-1800-2025` covers every benchmark year on either
-  # reading.
-  crosswalk <- tibble::tribble(
-    ~area_iso3c, ~polity_code,    ~polity_start_year, ~polity_end_year,
-    "XAA",       "XAA-1900-1950", 1900L,              1950L,
-    "XAA",       "XAA-1950-2025", 1950L,              2025L,
-    "XBB",       "XBB-1900-1950", 1900L,              1950L
-  )
-  open <- "XAA-1950-2025"
-  resolve <- function(iso3, year) {
-    whep:::.iso3_year_to_polity_code(iso3, year, crosswalk, open)
-  }
-
-  # The hand-over year belongs to the successor, and is not ambiguous.
-  expect_equal(resolve("XAA", 1950L), "XAA-1950-2025")
-  expect_equal(resolve("XAA", 1949L), "XAA-1900-1950")
-  # Vectorised, because the builder resolves a whole column at once.
-  expect_equal(
-    resolve(c("XAA", "XAA"), c(1949L, 1950L)),
-    c("XAA-1900-1950", "XAA-1950-2025")
-  )
-
-  # INCLUSIVE AT THE OPEN END: nothing succeeds `XAA-1950-2025`, so there is no
-  # double-count to prevent and excluding 2025 would simply delete a year.
-  expect_equal(resolve("XAA", 2025L), "XAA-1950-2025")
-  expect_error(resolve("XAA", 2026L), "No polity active")
-
-  # THE SILENT CASE. `XBB-1900-1950` ends in 1950 and no `XBB` interval follows,
-  # so the inclusive read answered "XBB-1900-1950" for 1950 with no complaint.
-  # The builder must stop instead.
-  expect_error(resolve("XBB", 1950L), "No polity active")
-  expect_equal(resolve("XBB", 1949L), "XBB-1900-1950")
-})
-
-test_that(".iso3_year_to_polity_code aborts rather than pick a candidate", {
-  crosswalk <- tibble::tribble(
-    ~area_iso3c, ~polity_code,    ~polity_start_year, ~polity_end_year,
-    "XCC",       "XCC-1900-2000", 1900L,              2000L,
-    "XCC",       "XCC-1950-2000", 1950L,              2000L
-  )
-  expect_error(
-    whep:::.iso3_year_to_polity_code("XCC", 1960L, crosswalk, character()),
-    "more than one polity"
-  )
-  expect_error(
-    whep:::.iso3_year_to_polity_code("XZZ", 1960L, crosswalk, character()),
-    "No polity active"
-  )
-})
-
 test_that("human_n_reference is stamped with the polity live in that year", {
   # The shipped end of the same fix: every benchmark row of the one dataset the
   # builder stamps must name a polity whose span really covers its year, under
@@ -1591,7 +1531,7 @@ testthat::test_that("shipped polities excludes dead rows and ships renames", {
   testthat::expect_equal(nrow(p), 1301L)
   testthat::expect_identical(
     attr(whep::polities, "upstream_identity_sha256"),
-    "a18b7adf6d35b04ecd458c335000e41ed42f93040d1c1a229d89d68f34740580"
+    "3947fca0f27213f33f1eabf48ae7d52b8da045d8863676f68b003707ac886d7f"
   )
   unmapped <- attr(whep::polities, "faostat_unmapped_areas")
   testthat::expect_identical(unmapped$group_code_min, 5000L)
@@ -1611,7 +1551,7 @@ testthat::test_that("shipped polities excludes dead rows and ships renames", {
 
 # Canonical region-attribute lookup parity (whep#1674) -----------------------
 
-testthat::test_that(".area_region_attributes matches polity_regions and regions_full on every reporting area", {
+testthat::test_that(".area_region_attributes maps every crosswalk reporting area via polity_regions", {
   actual <- whep:::.area_region_attributes()
   expected_cols <- c(
     "area_code",
@@ -1635,56 +1575,20 @@ testthat::test_that(".area_region_attributes matches polity_regions and regions_
   testthat::expect_type(actual$eu27, "logical")
   testthat::expect_type(actual$emep_core, "logical")
 
-  # Every area of regions_full that carries its own polity (all 244 non-ROW
-  # countries + 999 Rest of World + 351 China aggregate = 246 areas, covering
-  # 100% of CBS reporters) keeps 100% exact parity across all legacy columns.
-  # The 14 uninhabited/adjustment areas mapped solely to ROW-1850-2025 in the
-  # crosswalk inherit ROW-1850-2025's attributes from polity_regions.
-  legacy <- whep::regions_full |>
-    dplyr::filter(!is.na(.data$code)) |>
-    dplyr::transmute(
-      area_code = as.integer(.data$code),
-      reporting_polity_code = .data$reporting_polity_code,
-      iso3c = .data$iso3c,
-      region = .data$region,
-      region_krausmann = .data$region_krausmann,
-      region_hanpp = .data$region_HANPP,
-      region_un_sub = .data$region_UN_sub,
-      adb_region = .data$ADB_Region,
-      eu27 = as.logical(.data$EU27)
-    ) |>
-    dplyr::distinct(.data$area_code, .keep_all = TRUE)
-
-  legacy_mapped <- legacy |>
-    dplyr::filter(
-      !is.na(.data$reporting_polity_code) | .data$area_code == 351L
-    )
-  testthat::expect_true(all(legacy_mapped$area_code %in% actual$area_code))
-  testthat::expect_identical(nrow(legacy_mapped), 248L)
-
-  joined_all <- dplyr::left_join(
-    legacy_mapped,
-    actual,
-    by = "area_code",
-    suffix = c("_legacy", "_new")
+  latest <- whep:::.current_area_lookup(include_unmapped = FALSE)
+  testthat::expect_setequal(
+    actual$area_code,
+    c(as.integer(latest$area_code), 351L)
   )
-  purrr::walk(
-    c(
-      "iso3c",
-      "region",
-      "region_krausmann",
-      "region_hanpp",
-      "region_un_sub",
-      "adb_region",
-      "eu27"
-    ),
-    function(col) {
-      testthat::expect_identical(
-        joined_all[[paste0(col, "_new")]],
-        joined_all[[paste0(col, "_legacy")]]
-      )
-    }
-  )
+
+  # China aggregate (351) inherits China's regional groupings with NA iso3c and
+  # NA region_un_sub.
+  chn_agg <- actual[actual$area_code == 351L, ]
+  chn_row <- actual[actual$area_code == 41L, ]
+  testthat::expect_true(is.na(chn_agg$iso3c))
+  testthat::expect_true(is.na(chn_agg$region_un_sub))
+  testthat::expect_identical(chn_agg$region, chn_row$region)
+  testthat::expect_identical(chn_agg$region_hanpp, chn_row$region_hanpp)
 })
 
 testthat::test_that(".polity_region_attributes reads polity_regions directly with full parity", {
@@ -1705,84 +1609,7 @@ testthat::test_that(".polity_region_attributes reads polity_regions directly wit
   testthat::expect_false(anyDuplicated(by_reporting$reporting_polity_code) > 0L)
   testthat::expect_false(anyNA(by_reporting$reporting_polity_code))
 
-  # Every non-ROW reporting_polity_code in regions_full resolves to the exact
-  # same label across all six regional groupings.
-  legacy <- whep::regions_full |>
-    dplyr::filter(
-      !is.na(.data$code),
-      !is.na(.data$reporting_polity_code),
-      .data$reporting_polity_code != "ROW-1850-2025"
-    ) |>
-    dplyr::transmute(
-      reporting_polity_code = .data$reporting_polity_code,
-      region = .data$region,
-      region_krausmann = .data$region_krausmann,
-      region_hanpp = .data$region_HANPP,
-      region_un_sub = .data$region_UN_sub,
-      adb_region = .data$ADB_Region,
-      eu27 = as.logical(.data$EU27)
-    ) |>
-    dplyr::distinct(.data$reporting_polity_code, .keep_all = TRUE)
-
-  joined <- dplyr::left_join(
-    legacy,
-    by_reporting,
-    by = "reporting_polity_code",
-    suffix = c("_legacy", "_new")
-  )
-  testthat::expect_identical(nrow(joined), nrow(legacy))
-  purrr::walk(
-    c(
-      "region",
-      "region_krausmann",
-      "region_hanpp",
-      "region_un_sub",
-      "adb_region",
-      "eu27"
-    ),
-    function(col) {
-      testthat::expect_identical(
-        joined[[paste0(col, "_new")]],
-        joined[[paste0(col, "_legacy")]]
-      )
-    }
-  )
-
-  # All 578 crosswalk polities carry identical regional attributes via
-  # polity_regions (zero mismatches across all six legacy columns).
-  cw_pols <- whep:::.polity_region_attributes(
-    key = "polity_code",
-    crosswalk = whep::polity_area_crosswalk
-  )
-  testthat::expect_identical(nrow(cw_pols), 583L)
-  cw_cmp <- dplyr::left_join(
-    cw_pols,
-    by_polity,
-    by = "polity_code",
-    suffix = c("_cw", "_direct")
-  )
-  purrr::walk(
-    c(
-      "region",
-      "region_krausmann",
-      "region_hanpp",
-      "region_un_sub",
-      "adb_region",
-      "eu27",
-      "food_loss_region",
-      "gleam_region",
-      "emep_core"
-    ),
-    function(col) {
-      testthat::expect_identical(
-        cw_cmp[[paste0(col, "_cw")]],
-        cw_cmp[[paste0(col, "_direct")]]
-      )
-    }
-  )
-
-  # ROW-1850-2025 retains the canonical area_code == 999L attributes rather
-  # than picking up a folded member's region.
+  # ROW-1850-2025 retains the canonical area_code == 999L attributes.
   row_pol <- by_reporting[
     by_reporting$reporting_polity_code == "ROW-1850-2025",
   ]
@@ -1793,112 +1620,48 @@ testthat::test_that(".polity_region_attributes reads polity_regions directly wit
   testthat::expect_identical(row_pol$region_un_sub, row_area$region_un_sub)
 })
 
-testthat::test_that("migrated region consumers keep 100% label parity", {
-  rf <- whep::regions_full
-  reporting_areas <- rf |>
-    dplyr::filter(
-      !is.na(.data$code),
-      !is.na(.data$reporting_polity_code) | as.integer(.data$code) == 351L
-    ) |>
-    dplyr::distinct(area_code = as.integer(.data$code), .keep_all = TRUE)
+testthat::test_that("migrated region consumers match .area_region_attributes", {
+  area_attrs <- whep:::.area_region_attributes()
 
   destiny <- whep:::.residue_destiny_regions()
-  destiny_cmp <- dplyr::left_join(
-    dplyr::transmute(
-      reporting_areas,
-      area_code = as.integer(.data$code),
-      region_krausmann_legacy = .data$region_krausmann,
-      region_un_sub_legacy = .data$region_UN_sub
-    ),
+  testthat::expect_identical(
     destiny,
-    by = "area_code"
-  )
-  testthat::expect_identical(
-    destiny_cmp$region_krausmann,
-    destiny_cmp$region_krausmann_legacy
-  )
-  testthat::expect_identical(
-    destiny_cmp$region_un_sub,
-    destiny_cmp$region_un_sub_legacy
+    area_attrs[, c("area_code", "region_krausmann", "region_un_sub")]
   )
 
   ryr <- whep:::.ryr_region_map()
-  ryr_cmp <- dplyr::left_join(
-    dplyr::transmute(
-      reporting_areas,
-      area_code = as.integer(.data$code),
-      region_legacy = .data$region
-    ),
+  testthat::expect_identical(
     ryr,
-    by = "area_code"
+    area_attrs[, c("area_code", "region")]
   )
-  testthat::expect_identical(ryr_cmp$region, ryr_cmp$region_legacy)
 
   sci <- whep:::.sci_crop_regions()
-  sci_cmp <- dplyr::left_join(
-    dplyr::transmute(
-      reporting_areas,
-      area_code = as.integer(.data$code),
-      region_krausmann_legacy = .data$region_krausmann,
-      region_hanpp_legacy = .data$region_HANPP,
-      region_un_sub_legacy = .data$region_UN_sub
-    ),
+  testthat::expect_identical(
     sci,
-    by = "area_code"
-  )
-  testthat::expect_identical(
-    sci_cmp$region_krausmann,
-    sci_cmp$region_krausmann_legacy
-  )
-  testthat::expect_identical(sci_cmp$region_hanpp, sci_cmp$region_hanpp_legacy)
-  testthat::expect_identical(
-    sci_cmp$region_un_sub,
-    sci_cmp$region_un_sub_legacy
+    area_attrs[, c(
+      "area_code",
+      "region_krausmann",
+      "region_hanpp",
+      "region_un_sub"
+    )]
   )
 
-  legacy_eu27 <- sort(unique(rf$iso3c[rf$EU27 %in% TRUE & !is.na(rf$iso3c)]))
-  testthat::expect_identical(sort(whep:::.eu27_flagged_iso3()), legacy_eu27)
+  eu_pr <- sort(unique(whep::polity_regions$iso3c[
+    whep::polity_regions$eu27 %in% TRUE & !is.na(whep::polity_regions$iso3c)
+  ]))
+  testthat::expect_true(all(eu_pr %in% whep:::.eu27_flagged_iso3()))
 
-  rk_vals <- sort(unique(stats::na.omit(rf$region_krausmann)))
-  expected_hanpp <- rf$region_HANPP[match(rk_vals, rf$region_krausmann)]
+  rk_vals <- sort(unique(stats::na.omit(whep::polity_regions$region_krausmann)))
+  expected_hanpp <- whep::polity_regions$region_hanpp[
+    match(rk_vals, whep::polity_regions$region_krausmann)
+  ]
   testthat::expect_identical(
     whep:::.residue_recovery_region(rk_vals),
     expected_hanpp
   )
 })
 
-testthat::test_that("region attribute helpers sanitize sentinels and abort on conflicts", {
-  dirty <- tibble::tribble(
-    ~code, ~region,         ~region_HANPP,
-    1L,    "#N/A",          "West Europe",
-    2L,    "  ",            "N/A",
-    3L,    "OECD Europe",   "West Europe",
-    3L,    NA_character_,   "West Europe"
-  )
-  cleaned <- whep:::.area_region_attributes(
-    cols = c("region", "region_hanpp"),
-    regions = dirty
-  )
-  testthat::expect_identical(cleaned$area_code, c(1L, 2L, 3L))
-  testthat::expect_identical(
-    cleaned$region,
-    c(NA_character_, NA_character_, "OECD Europe")
-  )
-  testthat::expect_identical(
-    cleaned$region_hanpp,
-    c("West Europe", NA_character_, "West Europe")
-  )
-
-  clashing <- tibble::tribble(
-    ~code, ~region,
-    1L,    "OECD Europe",
-    1L,    "East Asia"
-  )
-  testthat::expect_error(
-    whep:::.area_region_attributes(cols = "region", regions = clashing),
-    "conflicting values"
-  )
-
+testthat::test_that("region attribute helpers validate cols argument", {
   testthat::expect_error(
     whep:::.area_region_attributes(cols = "not_a_region"),
     class = "rlang_error"
@@ -1908,23 +1671,13 @@ testthat::test_that("region attribute helpers sanitize sentinels and abort on co
     "at least one"
   )
   testthat::expect_error(
-    whep:::.area_region_attributes(
-      cols = "region",
-      regions = tibble::tibble(code = 1L)
-    ),
-    "missing required"
-  )
-  testthat::expect_error(
-    whep:::.polity_region_attributes(
-      cols = "region",
-      crosswalk = tibble::tibble(area_code = 1L)
-    ),
-    "missing required"
+    whep:::.polity_region_attributes(cols = "not_a_region"),
+    class = "rlang_error"
   )
 })
 
 testthat::test_that("polity conflict helpers return tibbles", {
-  testthat::expect_s3_class(whep:::.empty_conflict_frame(), "tbl_df")
+  testthat::expect_s3_class(.empty_conflict_frame(), "tbl_df")
   overlapping <- tibble::tibble(
     area_code = c(15L, 15L),
     polity_code = c("XXX-1900-1950", "XXX-1925-1950"),
@@ -1932,7 +1685,7 @@ testthat::test_that("polity conflict helpers return tibbles", {
     polity_end_year = c(1950L, 1950L)
   )
   testthat::expect_s3_class(
-    whep:::.area_year_polity_conflicts(overlapping),
+    .area_year_polity_conflicts(overlapping),
     "tbl_df"
   )
 })

@@ -81,8 +81,8 @@ test_that("the EU27 bases differ from the EU28 ones by exactly GBR", {
 })
 
 test_that("the EU27 territory basis is the published flag verbatim", {
-  flagged <- whep::regions_full |>
-    dplyr::filter(.data$EU27 %in% TRUE, !is.na(.data$iso3c)) |>
+  flagged <- whep:::.area_region_attributes(c("iso3c", "eu27")) |>
+    dplyr::filter(.data$eu27 %in% TRUE, !is.na(.data$iso3c)) |>
     dplyr::pull(.data$iso3c) |>
     unique()
 

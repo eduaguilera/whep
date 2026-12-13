@@ -147,8 +147,8 @@ polity_anchor_drift <- function(
     dplyr::mutate(
       drift_kind = dplyr::case_when(
         is.na(.data$reference_polity_code) ~ "unmapped_reference",
-        .lineage_family(.data$anchor_polity_code) ==
-          .lineage_family(.data$reference_polity_code) ~ "interval",
+        .polity_family(.data$anchor_polity_code) ==
+          .polity_family(.data$reference_polity_code) ~ "interval",
         .default = "entity"
       ),
       .before = "n_rows"

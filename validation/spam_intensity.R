@@ -84,8 +84,8 @@ ci <- merge(phys, harv, by = c("iso3", "item_cbs_code", "crop"))
 ci <- ci[physical_ha > 0]
 ci[, intensity := harvested_ha / physical_ha]
 
-iso <- as.data.table(whep::regions_full)[,
-  .(iso3 = toupper(iso3c), area_code = suppressWarnings(as.integer(code)))
+iso <- as.data.table(whep:::.area_region_attributes("iso3c"))[,
+  .(iso3 = toupper(iso3c), area_code = as.integer(area_code))
 ]
 iso <- iso[!is.na(area_code)][!duplicated(iso3)]
 ci[, iso3 := toupper(iso3)]

@@ -73,7 +73,7 @@
     polities = polities,
     polity_area_crosswalk = polity_area_crosswalk,
     polity_containment = polity_containment,
-    regions_full = regions_full,
+    polity_regions = polity_regions,
     resolved_crosswalk = .polity_crosswalk()
   )
   namespace <- asNamespace("whep")

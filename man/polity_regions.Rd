@@ -13,12 +13,12 @@ non-\code{NA}).
 \item \code{polity_name}: Canonical WHEP polity name from \link{polities}.
 \item \code{iso3c}: ISO 3166-1 alpha-3 (or legacy) code from \link{polities}.
 \item \code{continent}: Continent label from \link{polities}.
-\item \code{region}: General world region from \link{regions_full}.
-\item \code{region_krausmann}: Krausmann regional grouping from \link{regions_full}.
-\item \code{region_hanpp}: HANPP study regional grouping from \link{regions_full}.
-\item \code{region_un_sub}: UN M49 sub-region from \link{regions_full}.
-\item \code{adb_region}: Asian Development Bank region from \link{regions_full}.
-\item \code{eu27}: Logical EU27 membership flag from \link{regions_full}.
+\item \code{region}: General world region.
+\item \code{region_krausmann}: Krausmann regional grouping.
+\item \code{region_hanpp}: HANPP study regional grouping.
+\item \code{region_un_sub}: UN M49 sub-region.
+\item \code{adb_region}: Asian Development Bank region.
+\item \code{eu27}: Logical EU27 membership flag.
 \item \code{food_loss_region}: FAO (2011) food-loss region from
 \code{inst/extdata/coefs/food_loss_regions.csv}.
 \item \code{gleam_region}: GLEAM geographic region from
@@ -45,9 +45,9 @@ one row per live polity in the same row order as \link{polities}. This removes t
 need to bounce through FAOSTAT \code{area_code} or \code{iso3c} when grouping
 polity-keyed outputs.
 
-For the six groupings inherited from \link{regions_full} (\code{region},
-\code{region_krausmann}, \code{region_hanpp}, \code{region_un_sub}, \code{adb_region}, \code{eu27}),
-each polity is resolved by row-level precedence: (1) direct match on
+For the six groupings built from \code{inst/extdata/harmonization/regions_full.csv}
+(\code{region}, \code{region_krausmann}, \code{region_hanpp}, \code{region_un_sub}, \code{adb_region},
+\code{eu27}), each polity is resolved by row-level precedence: (1) direct match on
 \code{reporting_polity_code} (using canonical \code{code == 999} for \code{ROW-1850-2025}),
 (2) unambiguous match via \link{polity_area_crosswalk}, and (3) unambiguous match
 via \code{iso3c} so historical epochs carry their territory's regional group.
@@ -59,6 +59,6 @@ head(polity_regions)
 }
 \seealso{
 \link{polities}, \code{\link[=add_polity_region]{add_polity_region()}}, \code{\link[=add_polity_name]{add_polity_name()}},
-\link{regions_full}, \link{iso3_successor_map}.
+\link{iso3_successor_map}.
 }
 \keyword{datasets}

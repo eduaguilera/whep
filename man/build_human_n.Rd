@@ -65,7 +65,7 @@ silently strand a cell's load on a cell with no room instead of placing
 it, and an ISO3 resolves to a \code{polity_area_code} aggregation bucket that
 is not every territory's own code (\code{"SSD"} would become 206, Sudan
 (former)). Map to the code first, via \code{\link[=add_area_code]{add_area_code()}} or
-\link{regions_full}.}
+\link{polity_area_crosswalk}.}
 
 \item{example}{If \code{TRUE}, return a small fixture instead of reading data.
 Defaults to \code{FALSE}.}

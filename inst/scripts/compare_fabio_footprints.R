@@ -247,9 +247,9 @@ whep_item_groups <- whep::items_full |>
   distinct(.data$item_cbs_code, .data$group)
 
 whep_area_codes <- function(target_iso) {
-  whep::regions_full |>
-    filter(.data$iso3c %in% target_iso, !is.na(.data$code)) |>
-    pull(.data$code) |>
+  whep::polity_area_crosswalk |>
+    filter(.data$area_iso3c %in% target_iso, !is.na(.data$area_code)) |>
+    pull(.data$area_code) |>
     unique()
 }
 
