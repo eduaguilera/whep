@@ -11,7 +11,7 @@ footprint_2sector_fixture <- function() {
   y <- matrix(c(82, 43), ncol = 1)
   extensions <- c(50, 20)
   labels <- tibble::tibble(
-    area_code = c(1L, 1L),
+    polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
     item_cbs_code = c(10L, 20L)
   )
   list(
@@ -40,12 +40,10 @@ testthat::test_that("compute_footprint returns tidy tibble", {
   pointblank::expect_col_exists(
     result,
     c(
-      "origin_area",
       "origin_polity_code",
       "origin_polity_name",
       "origin_polity_has_geometry",
       "origin_item",
-      "target_area",
       "target_polity_code",
       "target_polity_name",
       "target_polity_has_geometry",
@@ -53,6 +51,8 @@ testthat::test_that("compute_footprint returns tidy tibble", {
       "value"
     )
   )
+  testthat::expect_false("origin_area" %in% names(result))
+  testthat::expect_false("target_area" %in% names(result))
   testthat::expect_true(nrow(result) > 0)
 })
 
@@ -67,7 +67,7 @@ testthat::test_that("footprint sums match total extensions", {
   l_inv <- compute_leontief_inverse(z, x)
   extensions <- c(30, 10)
   labels <- tibble::tibble(
-    area_code = c(1L, 1L),
+    polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
     item_cbs_code = c(10L, 20L)
   )
 
@@ -93,7 +93,7 @@ testthat::test_that("footprint zeros yield no rows", {
   y <- matrix(c(100, 200), ncol = 1)
   extensions <- c(0, 0)
   labels <- tibble::tibble(
-    area_code = c(1L, 1L),
+    polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
     item_cbs_code = c(10L, 20L)
   )
 
@@ -113,7 +113,7 @@ testthat::test_that("extension conservation does not inflate partial demand", {
   y <- matrix(50, ncol = 1)
   extensions <- 100
   labels <- tibble::tibble(
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     item_cbs_code = 10L
   )
 
@@ -134,7 +134,7 @@ testthat::test_that("near-zero output sectors have zero intensity", {
   y <- matrix(c(1, 100), ncol = 1)
   extensions <- c(50, 20)
   labels <- tibble::tibble(
-    area_code = c(1L, 1L),
+    polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
     item_cbs_code = c(10L, 20L)
   )
 
@@ -159,7 +159,7 @@ testthat::test_that("compute_footprint validates inputs", {
   y <- matrix(1, 2, 1)
   ext <- c(1, 2)
   labels <- tibble::tibble(
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     item_cbs_code = 10L
   )
 
@@ -183,7 +183,7 @@ testthat::test_that("compute_footprint validates inputs", {
       y,
       ext,
       tibble::tibble(
-        area_code = c(1L, 1L),
+        polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
         item_cbs_code = c(10L, 20L)
       ),
       conserve_extensions = NA
@@ -203,7 +203,12 @@ testthat::test_that("2-country footprint traces origin correctly", {
   l_inv <- compute_leontief_inverse(z, x)
   extensions <- c(10, 5, 8, 3)
   labels <- tibble::tibble(
-    area_code = c(1L, 1L, 2L, 2L),
+    polity_code = c(
+      "ARM-1991-2025",
+      "ARM-1991-2025",
+      "AFG-1919-2025",
+      "AFG-1919-2025"
+    ),
     item_cbs_code = c(10L, 20L, 10L, 20L)
   )
 
@@ -270,7 +275,12 @@ testthat::test_that("sparse and dense paths agree when A stays productive", {
     )
   )
 
-  key <- c("origin_area", "origin_item", "target_area", "target_item")
+  key <- c(
+    "origin_polity_code",
+    "origin_item",
+    "target_polity_code",
+    "target_item"
+  )
   dense <- dplyr::arrange(dense, dplyr::across(dplyr::all_of(key)))
   sparse <- dplyr::arrange(sparse, dplyr::across(dplyr::all_of(key)))
 
@@ -289,7 +299,7 @@ testthat::test_that("sparse path warns when A column sum reaches 1", {
   y <- matrix(c(40, 50), ncol = 1)
   extensions <- c(20, 10)
   labels <- tibble::tibble(
-    area_code = c(1L, 1L),
+    polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
     item_cbs_code = c(10L, 20L)
   )
 
@@ -320,12 +330,17 @@ testthat::test_that("fd_labels length must match ncol(y_mat)", {
   l_inv <- compute_leontief_inverse(z, x)
   extensions <- c(10, 5, 8, 3)
   labels <- tibble::tibble(
-    area_code = c(1L, 1L, 2L, 2L),
+    polity_code = c(
+      "ARM-1991-2025",
+      "ARM-1991-2025",
+      "AFG-1919-2025",
+      "AFG-1919-2025"
+    ),
     item_cbs_code = c(10L, 20L, 10L, 20L)
   )
   # Only 2 rows for 4 Y columns: stale/wrong-year fd_labels.
   fd_labels <- tibble::tibble(
-    area_code = c(1L, 2L),
+    polity_code = c("ARM-1991-2025", "AFG-1919-2025"),
     fd_col = c("food", "food")
   )
 
@@ -353,7 +368,7 @@ testthat::test_that("sparse path caps closed sectors with value_added_floor", {
   y <- matrix(c(1, 0), ncol = 1)
   extensions <- c(10, 0)
   labels <- tibble::tibble(
-    area_code = c(1L, 1L),
+    polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
     item_cbs_code = c(10L, 20L)
   )
 
@@ -390,7 +405,7 @@ testthat::test_that("sparse path caps closed sectors with value_added_floor", {
   testthat::expect_gt(sum(raw$value), sum(result$value))
 })
 
-testthat::test_that("fd_labels populates target_area and target_item", {
+testthat::test_that("fd_labels populates target_polity_code and target_item", {
   z <- matrix(
     c(5, 2, 1, 0, 3, 1, 0, 2, 0, 1, 4, 0, 1, 0, 1, 3),
     nrow = 4,
@@ -405,11 +420,21 @@ testthat::test_that("fd_labels populates target_area and target_item", {
   l_inv <- compute_leontief_inverse(z, x)
   extensions <- c(10, 5, 8, 3)
   labels <- tibble::tibble(
-    area_code = c(1L, 1L, 2L, 2L),
+    polity_code = c(
+      "ARM-1991-2025",
+      "ARM-1991-2025",
+      "AFG-1919-2025",
+      "AFG-1919-2025"
+    ),
     item_cbs_code = c(10L, 20L, 10L, 20L)
   )
   fd_labels <- tibble::tibble(
-    area_code = c(1L, 1L, 2L, 2L),
+    polity_code = c(
+      "ARM-1991-2025",
+      "ARM-1991-2025",
+      "AFG-1919-2025",
+      "AFG-1919-2025"
+    ),
     fd_col = c("food", "other", "food", "other")
   )
 
@@ -424,7 +449,7 @@ testthat::test_that("fd_labels populates target_area and target_item", {
 
   pointblank::expect_col_vals_not_null(
     result,
-    target_area
+    target_polity_code
   )
   pointblank::expect_col_vals_not_null(
     result,
@@ -432,8 +457,8 @@ testthat::test_that("fd_labels populates target_area and target_item", {
   )
   pointblank::expect_col_vals_in_set(
     result,
-    target_area,
-    set = c(1L, 2L)
+    target_polity_code,
+    set = c("ARM-1991-2025", "AFG-1919-2025")
   )
   pointblank::expect_col_vals_in_set(
     result,
@@ -443,22 +468,25 @@ testthat::test_that("fd_labels populates target_area and target_item", {
 })
 
 testthat::test_that("fd_labels yields target_fd and target_item columns", {
+  pols <- c("AFG-1919-2025", "ARM-1991-2025")
   su <- tibble::tribble(
-    ~year, ~area_code, ~proc_group, ~proc_cbs_code, ~item_cbs_code, ~type, ~value,
-    2000, 1L, "crop", 10, 10, "supply", 100,
-    2000, 1L, "crop", 10, 10, "use", 10,
-    2000, 2L, "crop", 10, 10, "supply", 80,
-    2000, 2L, "crop", 10, 10, "use", 8,
+    ~year, ~polity_code, ~proc_group, ~proc_cbs_code, ~item_cbs_code, ~type, ~value,
+    2000L, "AFG-1919-2025", "crop", 10L, 10L, "supply", 100,
+    2000L, "AFG-1919-2025", "crop", 10L, 10L, "use", 10,
+    2000L, "ARM-1991-2025", "crop", 10L, 10L, "supply", 80,
+    2000L, "ARM-1991-2025", "crop", 10L, 10L, "use", 8,
   )
   btd <- tibble::tibble(
     year = 2000L,
-    item_cbs_code = 10,
-    bilateral_trade = list(matrix(c(0, 5, 3, 0), 2))
+    item_cbs_code = 10L,
+    bilateral_trade = list(
+      matrix(c(0, 5, 3, 0), 2, dimnames = list(pols, pols))
+    )
   )
   cbs <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~production, ~import, ~export, ~food, ~other_uses, ~stock_withdrawal, ~stock_addition,
-    2000, 1L, 10, 100, 3, 5, 50, 20, 0, 0,
-    2000, 2L, 10, 80, 5, 3, 40, 15, 0, 0,
+    ~year, ~polity_code, ~item_cbs_code, ~production, ~import, ~export, ~food, ~other_uses, ~stock_withdrawal, ~stock_addition,
+    2000L, "AFG-1919-2025", 10L, 100, 3, 5, 50, 20, 0, 0,
+    2000L, "ARM-1991-2025", 10L, 80, 5, 3, 40, 15, 0, 0,
   )
 
   io <- build_io_model(su, btd, cbs)
@@ -469,8 +497,7 @@ testthat::test_that("fd_labels yields target_fd and target_item columns", {
   pointblank::expect_col_exists(
     fd_labs,
     c(
-      "area_code",
-      "polity_area_code",
+      "polity_code",
       "reporting_polity_code",
       "reporting_polity_name",
       "reporting_polity_has_geometry",
@@ -504,7 +531,7 @@ testthat::test_that("fd_labels yields target_fd and target_item columns", {
       "target_polity_has_geometry"
     )
   )
-  pointblank::expect_col_vals_not_null(result, target_area)
+  pointblank::expect_col_vals_not_null(result, target_polity_code)
   pointblank::expect_col_vals_not_null(result, target_item)
   pointblank::expect_col_vals_in_set(
     result,
@@ -524,11 +551,11 @@ testthat::test_that("fd_labels zero footprint keeps output schema", {
   y <- matrix(0, nrow = 2, ncol = 2)
   extensions <- c(0, 0)
   labels <- tibble::tibble(
-    area_code = c(1L, 1L),
+    polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
     item_cbs_code = c(10L, 20L)
   )
   fd_labels <- tibble::tibble(
-    area_code = c(1L, 2L),
+    polity_code = c("ARM-1991-2025", "AFG-1919-2025"),
     fd_col = c("food", "food")
   )
 
@@ -545,12 +572,10 @@ testthat::test_that("fd_labels zero footprint keeps output schema", {
   testthat::expect_equal(
     names(result),
     c(
-      "origin_area",
       "origin_polity_code",
       "origin_polity_name",
       "origin_polity_has_geometry",
       "origin_item",
-      "target_area",
       "target_polity_code",
       "target_polity_name",
       "target_polity_has_geometry",
@@ -574,10 +599,10 @@ testthat::test_that("fd_labels zero footprint keeps output schema", {
     y_mat = matrix(c(95, 5), ncol = 1),
     extensions = c(10, 0),
     labels = tibble::tibble(
-      area_code = c(1L, 1L),
+      polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
       item_cbs_code = c(10L, 20L)
     ),
-    fd_labels = tibble::tibble(area_code = 1L, fd_col = "food")
+    fd_labels = tibble::tibble(polity_code = "ARM-1991-2025", fd_col = "food")
   )
 }
 
@@ -686,7 +711,10 @@ testthat::test_that("a precomputed l_inv is recorded as such", {
     c(100, 100),
     matrix(c(1, 1), ncol = 1),
     c(1, 1),
-    tibble::tibble(area_code = c(1L, 1L), item_cbs_code = c(10L, 20L))
+    tibble::tibble(
+      polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
+      item_cbs_code = c(10L, 20L)
+    )
   )
   testthat::expect_equal(
     unique(result$method_a_denominator),
@@ -993,7 +1021,7 @@ testthat::test_that("compute_footprint core peeling, dual/primal, and folding ma
   n_it <- 6L
   n <- n_a * n_it
   n_fd <- 4L
-  areas <- c(10L, 68L, 203L)
+  polities <- c("AUS-1901-2025", "FRA-1919-2025", "ESP-1800-2025")
   items <- seq_len(n_it) * 10L
 
   z <- matrix(0, n, n)
@@ -1031,11 +1059,11 @@ testthat::test_that("compute_footprint core peeling, dual/primal, and folding ma
   ext[c(6L, 12L)] <- 0
   l_inv <- compute_leontief_inverse(z, x)
   labels <- tibble::tibble(
-    area_code = rep(areas, each = n_it),
+    polity_code = rep(polities, each = n_it),
     item_cbs_code = rep(items, times = n_a)
   )
   fd_labels <- tibble::tibble(
-    area_code = rep(areas, each = n_fd),
+    polity_code = rep(polities, each = n_fd),
     fd_col = rep(c("food", "other_uses", "stock_addition", "losses"), n_a)
   )
 
@@ -1060,9 +1088,9 @@ testthat::test_that("compute_footprint core peeling, dual/primal, and folding ma
   )
 
   keys <- c(
-    "origin_area",
+    "origin_polity_code",
     "origin_item",
-    "target_area",
+    "target_polity_code",
     "target_item",
     "target_fd"
   )
@@ -1093,7 +1121,12 @@ testthat::test_that("compute_footprint core peeling, dual/primal, and folding ma
     labels = labels,
     conserve_extensions = FALSE
   )
-  dir_keys <- c("origin_area", "origin_item", "target_area", "target_item")
+  dir_keys <- c(
+    "origin_polity_code",
+    "origin_item",
+    "target_polity_code",
+    "target_item"
+  )
   testthat::expect_equal(
     dplyr::arrange(fp_dir_sp, dplyr::across(dplyr::all_of(dir_keys)))$value,
     dplyr::arrange(fp_dir_dn, dplyr::across(dplyr::all_of(dir_keys)))$value,
@@ -1187,8 +1220,14 @@ testthat::test_that("compute_footprint handles pure DAG, all-sink, n=1, and spar
     x_vec = 100,
     y_mat = matrix(50, 1L, 1L),
     extensions = 40,
-    labels = tibble::tibble(area_code = 203L, item_cbs_code = 10L),
-    fd_labels = tibble::tibble(area_code = 203L, fd_col = "food")
+    labels = tibble::tibble(
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 10L
+    ),
+    fd_labels = tibble::tibble(
+      polity_code = "ESP-1800-2025",
+      fd_col = "food"
+    )
   )
   testthat::expect_equal(fp_n1$value, 40, tolerance = 1e-8)
 
@@ -1203,11 +1242,16 @@ testthat::test_that("compute_footprint handles pure DAG, all-sink, n=1, and spar
     dims = c(n_sp, 4L)
   )
   lbl_sp <- tibble::tibble(
-    area_code = rep(c(203L, 10L), each = n_sp / 2L),
+    polity_code = rep(c("ESP-1800-2025", "AUS-1901-2025"), each = n_sp / 2L),
     item_cbs_code = rep(seq_len(n_sp / 2L), 2L)
   )
   fd_sp <- tibble::tibble(
-    area_code = c(203L, 203L, 10L, 10L),
+    polity_code = c(
+      "ESP-1800-2025",
+      "ESP-1800-2025",
+      "AUS-1901-2025",
+      "AUS-1901-2025"
+    ),
     fd_col = c("food", "other_uses", "food", "other_uses")
   )
   # Dual sparse-LU (n_dual = 10 <= n_primal = 520)

@@ -16,12 +16,12 @@ build_land_balance_footprint(
 \item{year}{Year to build the footprint for.}
 
 \item{production}{Optional production tibble
-(\code{area_code}, \code{item_cbs_code}, \code{value}); built when \code{NULL}.}
+(\code{polity_code}, \code{item_cbs_code}, \code{value}); built when \code{NULL}.}
 
-\item{trade}{Optional trade tibble (\code{from_code}, \code{to_code},
+\item{trade}{Optional trade tibble (\code{polity_code}, \code{partner_polity_code},
 \code{item_cbs_code}, \code{value}); built when \code{NULL}.}
 
-\item{extension}{Optional direct-land tibble (\code{area_code},
+\item{extension}{Optional direct-land tibble (\code{polity_code},
 \code{item_cbs_code}, \code{value}); built when \code{NULL}.}
 
 \item{example}{If \code{TRUE}, return a small example output without

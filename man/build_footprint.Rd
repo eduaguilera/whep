@@ -16,8 +16,7 @@ build_footprint(
 }
 \arguments{
 \item{extension}{Long-format extension tibble with columns \code{year},
-\code{area_code} (or \code{polity_code}), \code{item_cbs_code} and the column named by
-\code{value_col}.}
+\code{polity_code}, \code{item_cbs_code} and the column named by \code{value_col}.}
 
 \item{years}{Years to compute. Defaults to the distinct years present in
 \code{extension}. Ignored when \code{io} is supplied.}
@@ -54,7 +53,7 @@ to each year's sector labels with \code{\link[=align_extension]{align_extension(
 
 The \code{extension} table is the output of any \verb{build_*_extension()} builder,
 such as \code{\link[=build_grassland_land_extension]{build_grassland_land_extension()}} or
-\code{\link[=build_livestock_ghg_extension]{build_livestock_ghg_extension()}}: rows keyed by \code{year}, \code{area_code} and
+\code{\link[=build_livestock_ghg_extension]{build_livestock_ghg_extension()}}: rows keyed by \code{year}, \code{polity_code} and
 \code{item_cbs_code}, with the pressure magnitude in \code{value_col}.
 }
 \examples{
@@ -65,14 +64,17 @@ io <- tibble::tibble(
   Y = list(matrix(c(85, 195), ncol = 1)),
   labels = list(tibble::tibble(
     index = 1:2,
-    area_code = c(1L, 1L),
+    polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
     item_cbs_code = c(1L, 2L)
   )),
-  fd_labels = list(tibble::tibble(area_code = 1L, fd_col = "food"))
+  fd_labels = list(tibble::tibble(
+    polity_code = "ARM-1991-2025",
+    fd_col = "food"
+  ))
 )
 extension <- tibble::tibble(
   year = 2000L,
-  area_code = 1L,
+  polity_code = "ARM-1991-2025",
   item_cbs_code = c(1L, 2L),
   impact_u = c(50, 30)
 )

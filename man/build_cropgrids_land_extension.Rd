@@ -13,17 +13,14 @@ build_cropgrids_land_extension(
 )
 }
 \arguments{
-\item{harvested}{Tibble of harvested area with columns \code{year}, \code{area_code},
+\item{harvested}{Tibble of harvested area with columns \code{year}, \code{polity_code},
 \code{item_cbs_code}, \code{harvested_ha}. If \code{NULL}, built from
 \code{\link[=get_primary_production]{get_primary_production()}} (\code{unit == "ha"}).}
 
-\item{cropgrids}{Tibble of national crop areas with columns \code{area_code},
-\code{item_cbs_code}, \code{physical_ha}, \code{harvested_ha}, where \code{area_code} is a
-\code{polity_area_code} (the basis \code{harvested} is keyed on). If \code{NULL}, the
-remote pin selected by \code{source} is read via \code{\link[=whep_read_file]{whep_read_file()}} and re-keyed
-from its source-native raw FAOSTAT area codes to \code{polity_area_code}, so
-areas that FABIO merges (Sudan and South Sudan into 206) get one combined
-CROPGRIDS ratio instead of falling through to the global per-item ratio.}
+\item{cropgrids}{Tibble of national crop areas with columns \code{polity_code}
+(or raw Boundary-1 FAOSTAT \code{area_code}), \code{item_cbs_code}, \code{physical_ha},
+\code{harvested_ha}. If \code{NULL}, the remote pin selected by \code{source} is read via
+\code{\link[=whep_read_file]{whep_read_file()}}.}
 
 \item{source}{Which CROPGRIDS pin to read when \code{cropgrids} is \code{NULL}:
 \code{"cropgrids"} (\code{cropgrids-land}: physical crop area, excludes fallow) or
@@ -44,20 +41,20 @@ ratio is unreliable; below this floor the crop falls through to the global
 per-item ratio instead.}
 }
 \value{
-A tibble with columns \code{year}, \code{area_code}, \code{item_cbs_code},
+A tibble with columns \code{year}, \code{polity_code}, \code{item_cbs_code},
 \code{impact_u} (physical land area in hectares), and \code{method_land}.
 }
 \description{
 Convert FAOSTAT harvested area into per-crop \emph{physical} cropland using
 CROPGRIDS, then return a land extension keyed by
-\verb{(year, area_code, item_cbs_code)} for the FABIO footprint model.
+\verb{(year, polity_code, item_cbs_code)} for the footprint model.
 
 CROPGRIDS (Tang et al. 2024) reports, per crop and country, both \strong{harvested}
 area and \strong{crop (physical) area} for 2020. Their ratio is a genuinely
 per-crop multi-cropping correction — e.g. rice ~0.81 (heavily double-cropped),
 most other crops ~0.95-1.0 (single-cropped) — which a single country-level
 cropping-intensity factor, or a cell-level apportionment by harvested share,
-cannot reproduce. This function applies that per-(area, item) physical /
+cannot reproduce. This function applies that per-(polity, item) physical /
 harvested ratio to WHEP harvested area in each year:
 \eqn{physical = harvested \times (physical_{cg} / harvested_{cg})}.
 
@@ -72,14 +69,14 @@ harvested area hitting this fallback is reported via a warning.
 }
 \examples{
 harvested <- tibble::tribble(
-  ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
-  2000L, 33L, 2511L, 1000,
-  2000L, 33L, 2807L, 500
+  ~year, ~polity_code, ~item_cbs_code, ~harvested_ha,
+  2000L, "CAN-1949-2025", 2511L, 1000,
+  2000L, "CAN-1949-2025", 2807L, 500
 )
 cropgrids <- tibble::tribble(
-  ~area_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
-  33L, 2511L, 990, 1000,
-  33L, 2807L, 400, 500
+  ~polity_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
+  "CAN-1949-2025", 2511L, 990, 1000,
+  "CAN-1949-2025", 2807L, 400, 500
 )
 build_cropgrids_land_extension(harvested, cropgrids)
 }

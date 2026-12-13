@@ -33,7 +33,7 @@ provided.}
 (e.g. hectares of land use) per sector. Must have the same
 length as \code{x_vec}.}
 
-\item{labels}{Tibble with \code{area_code} and \code{item_cbs_code}
+\item{labels}{Tibble with \code{polity_code} and \code{item_cbs_code}
 mapping row/column indices to their meaning. From
 \code{\link[=build_io_model]{build_io_model()}}.}
 
@@ -93,11 +93,11 @@ opt-in but never silent when requested.}
 \value{
 A tibble with footprint results containing:
 \itemize{
-\item \code{origin_area}: Country where the pressure occurs.
-\item \code{origin_polity_code}: WHEP polity for \code{origin_area}.
+\item \code{origin_polity_code}: WHEP polity where the pressure occurs.
+\item \code{origin_polity_name}, \code{origin_polity_has_geometry}: Polity metadata.
 \item \code{origin_item}: Item causing the pressure.
-\item \code{target_area}: Country consuming the product.
-\item \code{target_polity_code}: WHEP polity for \code{target_area}.
+\item \code{target_polity_code}: WHEP polity consuming the product.
+\item \code{target_polity_name}, \code{target_polity_has_geometry}: Polity metadata.
 \item \code{target_item}: Item consumed.
 \item \code{target_fd}: Demand category (e.g. \code{"food"}). Only
 present when \code{fd_labels} is provided.
@@ -144,7 +144,7 @@ l_inv <- compute_leontief_inverse(z_mat, x_vec)
 y_mat <- matrix(c(85, 195), ncol = 1)
 extensions <- c(50, 30)
 labels <- tibble::tibble(
-  area_code = c(1L, 1L),
+  polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
   item_cbs_code = c(1L, 2L)
 )
 

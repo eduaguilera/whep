@@ -7,11 +7,11 @@
 compare_footprint_methods(method_a, method_b)
 }
 \arguments{
-\item{method_a, method_b}{Tibbles with \code{area_code},
+\item{method_a, method_b}{Tibbles with \code{polity_code},
 \code{item_cbs_code} and \code{value} (consumption footprint).}
 }
 \value{
-A tibble with \code{area_code}, \code{item_cbs_code}, \code{value_a},
+A tibble with \code{polity_code}, \code{item_cbs_code}, \code{value_a},
 \code{value_b}, \code{abs_diff} and \code{rel_diff} (relative to the larger
 of the two), ordered by descending \code{abs_diff}. A cell missing
 from one method counts as zero there; a cell present with an
@@ -19,12 +19,20 @@ from one method counts as zero there; a cell present with an
 }
 \description{
 Align two consumption-based footprint estimates (for example the
-Leontief and land-balance methods) by consuming country and item
+Leontief and land-balance methods) by consuming polity and item
 and report their difference. Disagreement is diagnostic: it
 localises where a method's assumptions matter most.
 }
 \examples{
-a <- tibble::tibble(area_code = 1L, item_cbs_code = 10L, value = 30)
-b <- tibble::tibble(area_code = 1L, item_cbs_code = 10L, value = 25)
+a <- tibble::tibble(
+  polity_code = "ESP-1800-2025",
+  item_cbs_code = 10L,
+  value = 30
+)
+b <- tibble::tibble(
+  polity_code = "ESP-1800-2025",
+  item_cbs_code = 10L,
+  value = 25
+)
 compare_footprint_methods(a, b)
 }

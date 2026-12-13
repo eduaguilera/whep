@@ -8,7 +8,7 @@ gridded_fallow_weights(gridded_crops, grid_aez = NULL, propensity = NULL)
 }
 \arguments{
 \item{gridded_crops}{Tibble keyed by grid cell and \code{item_cbs_code} with
-columns \code{lon}, \code{lat}, \code{area_code}, \code{rainfed_ha}.}
+columns \code{lon}, \code{lat}, \code{polity_code}, \code{rainfed_ha}.}
 
 \item{grid_aez}{Tibble of \code{lon}, \code{lat}, \code{lgp} (length of growing period in
 days), \code{thermal} (GAEZ thermal-climate class). If \code{NULL}, the \code{grid-aez}
@@ -18,7 +18,7 @@ pin is read via \code{\link[=whep_read_file]{whep_read_file()}} (built by \code{
 \code{NULL}, the packaged \code{fallow_propensity.csv} is used.}
 }
 \value{
-A tibble with \code{area_code}, \code{item_cbs_code}, \code{weight}.
+A tibble with \code{polity_code}, \code{item_cbs_code}, \code{weight}.
 }
 \description{
 Compute a per-(area, item) weight for distributing reported fallow to crops,
@@ -31,8 +31,8 @@ high in arid/semi-arid zones, rainfed rice high in the humid tropics
 }
 \examples{
 gridded_crops <- tibble::tribble(
-  ~lon, ~lat, ~area_code, ~item_cbs_code, ~rainfed_ha,
-  0.25, 50.25, 1L, 2511L, 500
+  ~lon, ~lat, ~polity_code, ~item_cbs_code, ~rainfed_ha,
+  0.25, 50.25, "ARM-1991-2025", 2511L, 500
 )
 grid_aez <- tibble::tribble(~lon, ~lat, ~lgp, ~thermal, 0.25, 50.25, 100, 7L)
 propensity <- tibble::tribble(
