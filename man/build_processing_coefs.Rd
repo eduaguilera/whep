@@ -25,11 +25,12 @@ wide format, one column per element as returned by
 for illustration without downloading data. Default \code{FALSE}.}
 }
 \value{
-A tibble with columns: \code{year}, \code{area_code},
+A tibble with columns: \code{year}, \code{polity_code},
 \code{item_cbs_code_to_process}, \code{value_to_process},
 \code{item_cbs_code_processed}, \code{initial_conversion_factor},
 \code{initial_value_processed}, \code{conversion_factor_scaling},
-\code{final_conversion_factor}, \code{final_value_processed}.
+\code{final_conversion_factor}, \code{final_value_processed}, plus
+\verb{reporting_polity_*} columns.
 }
 \description{
 Extract the final calibrated processing coefficients from the CBS

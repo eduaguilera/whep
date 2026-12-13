@@ -1,10 +1,3 @@
-# Active territorial key for CBS trade steps (Polities Policy 11). Prefers
-# native `polity_code`, falling back to legacy `area_code` only for unmigrated
-# callers or `reporting_polity_code` when supplied alone.
-.cbs_trade_geo_col <- function(df) {
-  .cbs_trade_keys(df)[[2L]]
-}
-
 # Align a companion trade or lookup frame onto the active territorial key at
 # Boundary 1. Zero-copy no-op when `df` already carries `geo_col`.
 .cbs_trade_align_geo <- function(df, geo_col) {
@@ -20,18 +13,17 @@
   df
 }
 
-# Resolve a mixed-key boundary where CBS carries legacy `area_code` only while
-# the trade record is natively keyed on `polity_code`.
+# Resolve a mixed-key boundary where an unmigrated caller supplies an
+# `area_code`-only CBS alongside a native `polity_code` trade record.
 .cbs_trade_resolve_boundary <- function(cbs, trade, src_lookup = NULL) {
-  geo_col <- .cbs_trade_geo_col(cbs)
-  legacy_col <- .cbs_legacy_geo_col()
+  geo_col <- .cbs_active_geo_col(cbs)
   drop_temp_polity <- FALSE
 
   if (
-    geo_col == legacy_col &&
+    geo_col == "area_code" &&
       !is.null(trade) &&
       nrow(trade) > 0L &&
-      !rlang::has_name(trade, legacy_col) &&
+      !rlang::has_name(trade, "area_code") &&
       any(c("polity_code", "reporting_polity_code") %in% names(trade))
   ) {
     cbs <- .ensure_polity_key(cbs)
@@ -167,7 +159,7 @@
     return(df)
   }
   legacy_partner <- intersect(
-    paste0(.cbs_legacy_geo_col(), c("_partner", "_p")),
+    c("area_code_partner", "area_code_p"),
     names(df)
   )
   if (length(legacy_partner) == 0L) {
@@ -746,7 +738,14 @@
     )
   ]
   out[, unit := "tonnes"]
-  out <- .cbs_carry_legacy_geo(out, dt)
+  # Carry Boundary-1 reporting bucket `area_code` from `.resolve_hist_trade_polities()`
+  # for unmigrated historical-trade callers until the final core sweep.
+  if ("area_code" %in% names(dt)) {
+    k_src <- paste(dt[["year"]], dt[["polity_code"]], sep = "\r")
+    k_out <- paste(out[["year"]], out[["polity_code"]], sep = "\r")
+    idx <- data.table::chmatch(k_out, k_src)
+    data.table::set(out, j = "area_code", value = dt[["area_code"]][idx])
+  }
   # Pin the row order, for the reason `.extract_fao()` does: the two pins are
   # read through arrow's multi-threaded scanner and the `by=` aggregation above
   # emits groups in order of first appearance, so this table came back in a
@@ -763,12 +762,11 @@
       "element"
     )
   )
-  legacy_col <- .cbs_legacy_geo_col()
   col_ord <- intersect(
     c(
       "year",
       "area",
-      legacy_col,
+      "area_code",
       "polity_code",
       "item_cbs",
       "item_cbs_code",
@@ -885,7 +883,7 @@
   if (is.null(fao_trade) || nrow(fao_trade) == 0L) {
     return(empty)
   }
-  geo_col <- .cbs_trade_geo_col(fao_trade)
+  geo_col <- .cbs_active_geo_col(fao_trade)
   dt <- .hist_trade_mass_rows(fao_trade, geo_col)
   if (nrow(dt) == 0L) {
     return(empty)
@@ -910,9 +908,8 @@
 # `whep::polities$iso3_code`.
 .hist_trade_polity_iso3 <- function(dt, geo_col) {
   cw <- whep::polity_area_crosswalk
-  legacy_col <- .cbs_legacy_geo_col()
   cw_ok <- !is.na(cw$polity_code) &
-    !is.na(cw[[legacy_col]]) &
+    cw$mapping_status != "not_a_reporting_area" &
     !is.na(cw$area_iso3c) &
     nchar(as.character(cw$area_iso3c)) == 3L
   cw_pol <- as.character(cw$polity_code)[cw_ok]
@@ -950,9 +947,8 @@
 
 # Legacy Boundary-1 ISO3 bridge for unmigrated `area_code`-only trade tables.
 .hist_trade_legacy_iso3 <- function(dt) {
-  legacy_col <- .cbs_legacy_geo_col()
   dt <- dt[,
-    c(legacy_col, "year", "item_code_trade", "element", "value"),
+    c("area_code", "year", "item_code_trade", "element", "value"),
     with = FALSE
   ]
   if (!is.integer(dt$year)) {
@@ -964,11 +960,11 @@
     include_unmapped = FALSE
   ))
   # Folded polity buckets (e.g., 206 -> SDN + SSD) expand intentionally to each
-  # member ISO3 code, so allow the many-to-many join on (legacy_col, year).
+  # member ISO3 code, so allow the many-to-many join on (area_code, year).
   merge(
     dt,
     bridge,
-    by = c(legacy_col, "year"),
+    by = c("area_code", "year"),
     sort = FALSE,
     allow.cartesian = TRUE
   )
@@ -1280,22 +1276,22 @@
   cbs_in <- bnd$cbs
   trade_in <- bnd$trade
   geo_col <- bnd$geo_col
-  legacy_col <- .cbs_legacy_geo_col()
   has_area <- rlang::has_name(cbs_in, "area")
-  carry_legacy <- geo_col != legacy_col && rlang::has_name(cbs_in, legacy_col)
+  carry_col <- if (bnd$drop_temp_polity) "area_code" else NULL
 
   candidates <- .cbs_trade_only_candidates(
     cbs_in,
     trade_in,
     years,
-    geo_col = geo_col
+    geo_col = geo_col,
+    carry_col = carry_col
   ) |>
     .cbs_recovery_net_exports(method)
 
   out_cols <- c(
     "year",
     if (!bnd$drop_temp_polity) geo_col,
-    if (carry_legacy) legacy_col,
+    carry_col,
     "item_cbs_code",
     "element",
     if (has_area) "area",
@@ -1335,7 +1331,7 @@
 .cbs_recovery_provenance <- function(
   rows,
   fao_trade_cbs,
-  geo_col = .cbs_trade_geo_col(rows)
+  geo_col = .cbs_active_geo_col(rows)
 ) {
   if (nrow(rows) == 0L) {
     return(dplyr::mutate(rows, source = character(), fao_flag = character()))
@@ -1390,19 +1386,16 @@
   )
 }
 
-.cbs_trade_empty_candidates <- function(cbs, geo_col) {
-  legacy_col <- .cbs_legacy_geo_col()
+.cbs_trade_empty_candidates <- function(cbs, geo_col, carry_col = NULL) {
   geo_proto <- if (rlang::has_name(cbs, geo_col)) {
     .subset2(cbs, geo_col)[0L]
-  } else if (geo_col == legacy_col) {
-    integer()
   } else {
     character()
   }
   cols <- list(year = numeric())
   cols[[geo_col]] <- geo_proto
-  if (geo_col != legacy_col && rlang::has_name(cbs, legacy_col)) {
-    cols[[legacy_col]] <- .subset2(cbs, legacy_col)[0L]
+  if (!is.null(carry_col) && rlang::has_name(cbs, carry_col)) {
+    cols[[carry_col]] <- .subset2(cbs, carry_col)[0L]
   }
   cols[["item_cbs_code"]] <- numeric()
   if (rlang::has_name(cbs, "area")) {
@@ -1420,9 +1413,10 @@
   cbs,
   fao_trade_cbs,
   years,
-  geo_col = .cbs_trade_geo_col(cbs)
+  geo_col = .cbs_active_geo_col(cbs),
+  carry_col = NULL
 ) {
-  empty <- .cbs_trade_empty_candidates(cbs, geo_col)
+  empty <- .cbs_trade_empty_candidates(cbs, geo_col, carry_col = carry_col)
   if (is.null(fao_trade_cbs) || nrow(fao_trade_cbs) == 0L) {
     return(empty)
   }
@@ -1468,7 +1462,7 @@
       empty[, c("import", "export")],
       defaults = list(import = 0, export = 0)
     ) |>
-    .label_recovered_rows(cbs, geo_col = geo_col)
+    .label_recovered_rows(cbs, geo_col = geo_col, carry_col = carry_col)
 }
 
 # What a candidate whose export is not below its import becomes, by method.
@@ -1559,14 +1553,13 @@
   if (nrow(keys) == 0L) {
     return(trade)
   }
-  legacy_col <- .cbs_legacy_geo_col()
-  key_cols <- c(legacy_col, "year")
+  key_cols <- c("area_code", "year")
   keep <- trade[!keys[, key_cols, with = FALSE], on = key_cols]
   dropped <- nrow(trade) - nrow(keep)
   tonnes <- round(
     sum(trade$value, na.rm = TRUE) - sum(keep$value, na.rm = TRUE)
   )
-  areas <- sort(unique(.subset2(keys, legacy_col)))
+  areas <- sort(unique(.subset2(keys, "area_code")))
   area_list <- paste(areas, collapse = ", ")
   cli::cli_alert_info(
     "Not recovering {dropped} trade row{?s} ({tonnes} t) in \\
@@ -1584,7 +1577,7 @@
 # and whep#240, and the reason this is an abort and not a warning.
 .abort_if_trade_key_duplicated <- function(
   trade,
-  geo_col = .cbs_trade_geo_col(trade)
+  geo_col = .cbs_active_geo_col(trade)
 ) {
   key <- c("year", geo_col, "item_cbs_code", "element")
   duplicated_rows <- sum(duplicated(trade, by = key))
@@ -1606,22 +1599,22 @@
 .label_recovered_rows <- function(
   candidates,
   cbs,
-  geo_col = .cbs_trade_geo_col(cbs)
+  geo_col = .cbs_active_geo_col(cbs),
+  carry_col = NULL
 ) {
-  legacy_col <- .cbs_legacy_geo_col()
   has_area <- rlang::has_name(cbs, "area")
-  carry_legacy <- geo_col != legacy_col && rlang::has_name(cbs, legacy_col)
+  has_carry <- !is.null(carry_col) && rlang::has_name(cbs, carry_col)
   cols <- c(
     "year",
     geo_col,
-    if (carry_legacy) legacy_col,
+    if (has_carry) carry_col,
     if (has_area) "area"
   )
   areas <- unique(data.table::setDT(as.list(cbs)[cols]))
   if (has_area) {
     .abort_if_area_label_ambiguous(areas, geo_col = geo_col)
   }
-  if (carry_legacy && anyDuplicated(areas, by = c("year", geo_col)) > 0L) {
+  if (has_carry && anyDuplicated(areas, by = c("year", geo_col)) > 0L) {
     areas <- unique(areas, by = c("year", geo_col))
   }
 
@@ -1636,7 +1629,7 @@
 # One territorial bucket must carry one `area` label in a given year (whep#563).
 .abort_if_area_label_ambiguous <- function(
   areas,
-  geo_col = .cbs_trade_geo_col(areas)
+  geo_col = .cbs_active_geo_col(areas)
 ) {
   areas_dt <- if (data.table::is.data.table(areas)) {
     areas
@@ -1677,7 +1670,7 @@
   # area-year the vocabulary does not report is a duplicated territory in the
   # published CBS, which no downstream check would flag as one (whep#884).
   .abort_if_off_window_areas(recovered, what = "CBS row")
-  geo_col <- .cbs_trade_geo_col(recovered)
+  geo_col <- .cbs_active_geo_col(recovered)
   areas <- length(unique(.subset2(recovered, geo_col)))
   items <- length(unique(recovered$item_cbs_code))
   cli::cli_alert_info(
@@ -1739,7 +1732,7 @@
   if (nrow(recovered) == 0L) {
     return(src_lookup)
   }
-  geo_col <- .cbs_trade_geo_col(src_lookup)
+  geo_col <- .cbs_active_geo_col(src_lookup)
   by_cols <- c("year", geo_col, "item_cbs_code", "element")
   rec_aligned <- .cbs_trade_align_geo(recovered, geo_col)
   # The lookup carries `fao_flag` whenever the CBS does (whep#1037), so the
@@ -1923,9 +1916,14 @@
   sl_in <- bnd$src_lookup
   geo_col <- bnd$geo_col
   drop_temp_polity <- bnd$drop_temp_polity
+  carry_col <- if (drop_temp_polity) "area_code" else NULL
   rm(bnd)
 
-  idx <- .cbs_impute_index_keys(cbs_in, geo_col = geo_col)
+  idx <- .cbs_impute_index_keys(
+    cbs_in,
+    geo_col = geo_col,
+    carry_col = carry_col
+  )
   wk <- idx$wk
   n_keys <- idx$n_keys
   wide <- .cbs_scatter_wide(cbs_in, idx$k_cbs, n_keys)
@@ -2003,7 +2001,6 @@
   )
   rm(idx, wide, tr, imp_before, exp_before, hit_imp, hit_exp, filled)
 
-  legacy_col <- .cbs_legacy_geo_col()
   out_cols <- list(year = rep(wk$year, 11L))
   if (rlang::has_name(wk, "area")) {
     out_cols[["area"]] <- rep(wk$area, 11L)
@@ -2011,8 +2008,8 @@
   if (!drop_temp_polity) {
     out_cols[[geo_col]] <- rep(.subset2(wk, geo_col), 11L)
   }
-  if (geo_col != legacy_col && rlang::has_name(wk, legacy_col)) {
-    out_cols[[legacy_col]] <- rep(.subset2(wk, legacy_col), 11L)
+  if (!is.null(carry_col) && rlang::has_name(wk, carry_col)) {
+    out_cols[[carry_col]] <- rep(.subset2(wk, carry_col), 11L)
   }
   if (rlang::has_name(wk, "item_cbs")) {
     out_cols[["item_cbs"]] <- rep(wk$item_cbs, 11L)
@@ -2032,16 +2029,12 @@
 }
 
 .cbs_impute_empty <- function(cbs_raw3) {
-  geo_col <- .cbs_trade_geo_col(cbs_raw3)
-  legacy_col <- .cbs_legacy_geo_col()
+  geo_col <- .cbs_active_geo_col(cbs_raw3)
   cols <- list(year = .subset2(cbs_raw3, "year")[0L])
   if (rlang::has_name(cbs_raw3, "area")) {
     cols[["area"]] <- .subset2(cbs_raw3, "area")[0L]
   }
   cols[[geo_col]] <- .subset2(cbs_raw3, geo_col)[0L]
-  if (geo_col != legacy_col && rlang::has_name(cbs_raw3, legacy_col)) {
-    cols[[legacy_col]] <- .subset2(cbs_raw3, legacy_col)[0L]
-  }
   if (rlang::has_name(cbs_raw3, "item_cbs")) {
     cols[["item_cbs"]] <- .subset2(cbs_raw3, "item_cbs")[0L]
   }
@@ -2055,7 +2048,8 @@
 
 .cbs_impute_index_keys <- function(
   cbs_raw3,
-  geo_col = .cbs_trade_geo_col(cbs_raw3)
+  geo_col = .cbs_active_geo_col(cbs_raw3),
+  carry_col = NULL
 ) {
   key3 <- c("year", geo_col, "item_cbs_code")
   dt_keys <- data.table::setDT(stats::setNames(
@@ -2075,9 +2069,8 @@
     ),
     key3
   )
-  legacy_col <- .cbs_legacy_geo_col()
-  if (geo_col != legacy_col && rlang::has_name(cbs_raw3, legacy_col)) {
-    wk_cols[[legacy_col]] <- .subset2(cbs_raw3, legacy_col)[u_loc]
+  if (!is.null(carry_col) && rlang::has_name(cbs_raw3, carry_col)) {
+    wk_cols[[carry_col]] <- .subset2(cbs_raw3, carry_col)[u_loc]
   }
   if (rlang::has_name(cbs_raw3, "area")) {
     wk_cols[["area"]] <- .subset2(cbs_raw3, "area")[u_loc]
@@ -2147,7 +2140,7 @@
 .cbs_join_trade_records <- function(
   wk,
   fao_trade_cbs,
-  geo_col = .cbs_trade_geo_col(wk)
+  geo_col = .cbs_active_geo_col(wk)
 ) {
   if (is.null(fao_trade_cbs) || nrow(fao_trade_cbs) == 0L) {
     return(NULL)
@@ -2391,7 +2384,7 @@
   out_elems,
   trade_state,
   trade_zero,
-  geo_col = .cbs_trade_geo_col(wk)
+  geo_col = .cbs_active_geo_col(wk)
 ) {
   n_keys <- nrow(wk)
   n_out <- length(out_elems) * n_keys

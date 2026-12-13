@@ -1,18 +1,18 @@
 .cbs_trade_fixture <- function() {
   tibble::tribble(
-    ~year, ~area, ~area_code, ~item_cbs, ~item_cbs_code, ~element, ~value, ~source, ~fao_flag,
-    2010L, "Spain", 203L, "Wheat", 2511L, "production", 100, "FAOSTAT_prod", "A",
-    2010L, "Spain", 203L, "Wheat", 2511L, "food", 150, "FAOSTAT_FBS_New", "I",
-    2010L, "Spain", 203L, "Wheat", 2511L, "import", 0, "FAOSTAT_FBS_New", "I",
-    2010L, "Spain", 203L, "Barley", 2513L, "production", 100, "FAOSTAT_prod", "A",
-    2010L, "Spain", 203L, "Barley", 2513L, "food", 160, "FAOSTAT_FBS_New", "I",
-    2010L, "Spain", 203L, "Sugar cane", 2536L, "production", 100, "FAOSTAT_prod", "A",
-    2010L, "Spain", 203L, "Sugar cane", 2536L, "food", 140, "FAOSTAT_FBS_New", "I",
-    2010L, "Spain", 203L, "Ethanol", 2659L, "production", 100, "FAOSTAT_prod", "A",
-    2010L, "Spain", 203L, "Ethanol", 2659L, "food", 130, "FAOSTAT_FBS_New", "I",
-    2010L, "Spain", 203L, "Tea", 2635L, "production", 40, "FAOSTAT_prod", "A",
-    2010L, "Spain", 203L, "Tea", 2635L, "food", 10, "FAOSTAT_FBS_New", "I",
-    2010L, "Spain", 203L, "Tea", 2635L, "feed", 25, "FAOSTAT_FBS_New", "I"
+    ~year, ~area,   ~polity_code,    ~item_cbs,    ~item_cbs_code, ~element,     ~value, ~source,           ~fao_flag,
+    2010L, "Spain", "ESP-1800-2025", "Wheat",      2511L,          "production", 100,    "FAOSTAT_prod",    "A",
+    2010L, "Spain", "ESP-1800-2025", "Wheat",      2511L,          "food",       150,    "FAOSTAT_FBS_New", "I",
+    2010L, "Spain", "ESP-1800-2025", "Wheat",      2511L,          "import",     0,      "FAOSTAT_FBS_New", "I",
+    2010L, "Spain", "ESP-1800-2025", "Barley",     2513L,          "production", 100,    "FAOSTAT_prod",    "A",
+    2010L, "Spain", "ESP-1800-2025", "Barley",     2513L,          "food",       160,    "FAOSTAT_FBS_New", "I",
+    2010L, "Spain", "ESP-1800-2025", "Sugar cane", 2536L,          "production", 100,    "FAOSTAT_prod",    "A",
+    2010L, "Spain", "ESP-1800-2025", "Sugar cane", 2536L,          "food",       140,    "FAOSTAT_FBS_New", "I",
+    2010L, "Spain", "ESP-1800-2025", "Ethanol",    2659L,          "production", 100,    "FAOSTAT_prod",    "A",
+    2010L, "Spain", "ESP-1800-2025", "Ethanol",    2659L,          "food",       130,    "FAOSTAT_FBS_New", "I",
+    2010L, "Spain", "ESP-1800-2025", "Tea",        2635L,          "production", 40,     "FAOSTAT_prod",    "A",
+    2010L, "Spain", "ESP-1800-2025", "Tea",        2635L,          "food",       10,     "FAOSTAT_FBS_New", "I",
+    2010L, "Spain", "ESP-1800-2025", "Tea",        2635L,          "feed",       25,     "FAOSTAT_FBS_New", "I"
   )
 }
 
@@ -23,12 +23,12 @@
 test_that(".cbs_impute_trade closes supply-use identity and schema invariants", {
   cbs <- .cbs_trade_fixture()
   trade <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~element, ~value, ~source, ~fao_flag,
-    2010L, 203L, 2511L, "import", 60, "FAOSTAT_trade", "A",
-    2010L, 203L, 2511L, "export", 10, "FishStat_trade", NA_character_,
-    2010L, 1L, 2513L, "import", 10, "FAOSTAT_trade", "A",
-    2010L, 1L, 2536L, "import", 10, "FAOSTAT_trade", "A",
-    2010L, 1L, 2659L, "import", 10, "FAOSTAT_trade", "A"
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~source,          ~fao_flag,
+    2010L, "ESP-1800-2025", 2511L,          "import", 60,     "FAOSTAT_trade",  "A",
+    2010L, "ESP-1800-2025", 2511L,          "export", 10,     "FishStat_trade", NA_character_,
+    2010L, "ARM-1991-2025", 2513L,          "import", 10,     "FAOSTAT_trade",  "A",
+    2010L, "ARM-1991-2025", 2536L,          "import", 10,     "FAOSTAT_trade",  "A",
+    2010L, "ARM-1991-2025", 2659L,          "import", 10,     "FAOSTAT_trade",  "A"
   )
 
   for (mode in whep:::.cbs_trade_zero_choices()) {
@@ -46,7 +46,7 @@ test_that(".cbs_impute_trade closes supply-use identity and schema invariants", 
       c(
         "year",
         "area",
-        "area_code",
+        "polity_code",
         "item_cbs",
         "item_cbs_code",
         "element",
@@ -59,7 +59,7 @@ test_that(".cbs_impute_trade closes supply-use identity and schema invariants", 
     expect_false(anyNA(out$value))
 
     wide <- out |>
-      dplyr::select(year, area_code, item_cbs_code, element, value) |>
+      dplyr::select(year, polity_code, item_cbs_code, element, value) |>
       tidyr::pivot_wider(names_from = "element", values_from = "value")
     expect_equal(
       wide$production + wide$import - wide$export - wide$stock_variation,
@@ -71,11 +71,11 @@ test_that(".cbs_impute_trade closes supply-use identity and schema invariants", 
 test_that(".cbs_impute_trade enforces tier 1, tier 2 exclusions, and tea rule", {
   cbs <- .cbs_trade_fixture()
   trade <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~element, ~value, ~source, ~fao_flag,
-    2010L, 203L, 2511L, "import", 60, "FAOSTAT_trade", "A",
-    2010L, 1L, 2513L, "import", 10, "FAOSTAT_trade", "A",
-    2010L, 1L, 2536L, "import", 10, "FAOSTAT_trade", "A",
-    2010L, 1L, 2659L, "import", 10, "FAOSTAT_trade", "A"
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~source,         ~fao_flag,
+    2010L, "ESP-1800-2025", 2511L,          "import", 60,     "FAOSTAT_trade", "A",
+    2010L, "ARM-1991-2025", 2513L,          "import", 10,     "FAOSTAT_trade", "A",
+    2010L, "ARM-1991-2025", 2536L,          "import", 10,     "FAOSTAT_trade", "A",
+    2010L, "ARM-1991-2025", 2659L,          "import", 10,     "FAOSTAT_trade", "A"
   )
 
   expect_message(
@@ -118,20 +118,20 @@ test_that(".cbs_impute_trade enforces tier 1, tier 2 exclusions, and tea rule", 
 
 test_that(".cbs_impute_trade handles missing trade, zero DS, and trade-only", {
   cbs <- tibble::tribble(
-    ~year, ~area, ~area_code, ~item_cbs, ~item_cbs_code, ~element, ~value, ~source,
+    ~year, ~area,       ~polity_code,    ~item_cbs, ~item_cbs_code, ~element,     ~value, ~source,
     # Zero domestic supply with positive production: tier 2 must not fire.
-    2010L, "Spain", 203L, "Wheat", 2511L, "production", 100, "FAOSTAT_prod",
-    2010L, "Spain", 203L, "Wheat", 2511L, "food", 0, "FAOSTAT_FBS_New",
+    2010L, "Spain",     "ESP-1800-2025", "Wheat",   2511L,          "production", 100,    "FAOSTAT_prod",
+    2010L, "Spain",     "ESP-1800-2025", "Wheat",   2511L,          "food",       0,      "FAOSTAT_FBS_New",
     # Trade-only net importer (no production, no destinies).
-    2010L, "Singapore", 200L, "Rice", 2807L, "import", 500, "FAOSTAT_trade",
-    2010L, "Singapore", 200L, "Rice", 2807L, "export", 200, "FAOSTAT_trade",
+    2010L, "Singapore", "SGP-1965-2025", "Rice",    2807L,          "import",     500,    "FAOSTAT_trade",
+    2010L, "Singapore", "SGP-1965-2025", "Rice",    2807L,          "export",     200,    "FAOSTAT_trade",
     # Trade-only net exporter (no production, no destinies).
-    2010L, "Singapore", 200L, "Barley", 2513L, "import", 50, "FAOSTAT_trade",
-    2010L, "Singapore", 200L, "Barley", 2513L, "export", 80, "FAOSTAT_trade"
+    2010L, "Singapore", "SGP-1965-2025", "Barley",  2513L,          "import",     50,     "FAOSTAT_trade",
+    2010L, "Singapore", "SGP-1965-2025", "Barley",  2513L,          "export",     80,     "FAOSTAT_trade"
   )
   trade_other <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~element, ~value,
-    2010L, 1L, 2511L, "import", 50
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2010L, "ARM-1991-2025", 2511L,          "import", 50
   )
 
   # Zero DS blocks tier-2 anchor even when item is tradeable.
@@ -159,21 +159,21 @@ test_that(".cbs_impute_trade handles missing trade, zero DS, and trade-only", {
 
 test_that(".cbs_impute_trade handles empty, extra cols, mixed keys, dups", {
   cbs <- tibble::tribble(
-    ~year, ~area, ~area_code, ~item_cbs, ~item_cbs_code, ~element, ~value, ~source, ~unit,
-    2010, "Spain", 203L, "Wheat", 2511, "production", 100, "FAOSTAT_prod", "tonnes",
-    2010, "Spain", 203L, "Wheat", 2511, "food", 80, "FAOSTAT_FBS_New", "tonnes",
-    2010, "Spain", 203L, "Wheat", 2511, "losses", 5, "FAOSTAT_FBS_New", "tonnes",
-    2010, "Spain", 203L, "Oats", 2516, "losses", 12, "FAOSTAT_FBS_New", "tonnes"
+    ~year, ~area,   ~polity_code,    ~item_cbs, ~item_cbs_code, ~element,     ~value, ~source,           ~unit,
+    2010,  "Spain", "ESP-1800-2025", "Wheat",   2511,           "production", 100,    "FAOSTAT_prod",    "tonnes",
+    2010,  "Spain", "ESP-1800-2025", "Wheat",   2511,           "food",       80,     "FAOSTAT_FBS_New", "tonnes",
+    2010,  "Spain", "ESP-1800-2025", "Wheat",   2511,           "losses",     5,      "FAOSTAT_FBS_New", "tonnes",
+    2010,  "Spain", "ESP-1800-2025", "Oats",    2516,           "losses",     12,     "FAOSTAT_FBS_New", "tonnes"
   )
   # Trade uses integer year and item_cbs_code while CBS uses double.
   trade <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~element, ~value, ~source, ~fao_flag,
-    2010L, 203L, 2511L, "import", 25, "FAOSTAT_trade", "A"
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~source,         ~fao_flag,
+    2010L, "ESP-1800-2025", 2511L,          "import", 25,     "FAOSTAT_trade", "A"
   )
   src_lookup <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~element, ~source,
-    2010L, 203L, 2511L, "domestic_supply", "FAOSTAT_FBS_New",
-    2010L, 203L, 2511L, "production", "FAOSTAT_prod"
+    ~year, ~polity_code,    ~item_cbs_code, ~element,          ~source,
+    2010L, "ESP-1800-2025", 2511L,          "domestic_supply", "FAOSTAT_FBS_New",
+    2010L, "ESP-1800-2025", 2511L,          "production",      "FAOSTAT_prod"
   )
 
   out <- whep:::.cbs_impute_trade(cbs, trade, src_lookup = src_lookup)
@@ -196,7 +196,7 @@ test_that(".cbs_impute_trade handles empty, extra cols, mixed keys, dups", {
   expect_s3_class(empty, "tbl_df")
   expect_equal(nrow(empty), 0L)
   expect_identical(typeof(empty$year), "double")
-  expect_identical(typeof(empty$area_code), "integer")
+  expect_identical(typeof(empty$polity_code), "character")
   expect_identical(names(empty), names(out))
 
   # Duplicate trade keys abort instead of silently overwriting.
@@ -211,7 +211,7 @@ test_that("trade recovery helpers preserve schema, provenance, and immutability"
   cbs <- data.table::data.table(
     year = 2010L,
     area = "Singapore",
-    area_code = 200L,
+    polity_code = "SGP-1965-2025",
     item_cbs = "Wheat and products",
     item_cbs_code = 2511L,
     element = "production",
@@ -221,7 +221,7 @@ test_that("trade recovery helpers preserve schema, provenance, and immutability"
   cbs_orig <- data.table::copy(cbs)
   trade <- data.table::data.table(
     year = c(2010L, 2010L, 2010L, 2010L),
-    area_code = c(200L, 200L, 200L, 200L),
+    polity_code = rep("SGP-1965-2025", 4L),
     item_cbs_code = c(2656L, 2656L, 2112L, 2807L),
     element = c("import", "export", "export", "import"),
     value = c(100, 500, 700, 300),
@@ -268,14 +268,14 @@ test_that("trade recovery helpers preserve schema, provenance, and immutability"
   ))
   expect_error(
     whep:::.cbs_trade_recovery_rows(split_cbs, trade, years = 2010L),
-    "1 \\(year, area_code\\) bucket"
+    "1 \\(year, polity_code\\) bucket"
   )
 })
 
 test_that(".aggregate_fao_trade_to_cbs and .drop_non_mass_rows stay exact", {
   fao_trade <- data.table::data.table(
     year = c(2010L, 2010L, 2010L),
-    area_code = c(203L, 203L, 203L),
+    polity_code = rep("ESP-1800-2025", 3L),
     item_code_trade = c(15L, 15L, 1057L),
     element = c("import", "import_value", "import"),
     unit = c("t", "1000 US$", "1000 An"),
@@ -341,13 +341,17 @@ test_that(".resolve_hist_trade_polities preserves PR #1724 polity resolution", {
 })
 
 .cbs_trade_polity_fixture <- function(include_area = TRUE) {
-  df <- .cbs_trade_fixture() |>
-    dplyr::mutate(polity_code = "ESP-1800-2025") |>
-    dplyr::select(-"area_code")
+  df <- .cbs_trade_fixture()
   if (!include_area) {
     df <- dplyr::select(df, -"area")
   }
   df
+}
+
+.cbs_trade_legacy_fixture <- function() {
+  .cbs_trade_fixture() |>
+    dplyr::mutate(area_code = 203L) |>
+    dplyr::select(-"polity_code")
 }
 
 .cbs_trade_polity_record <- function() {
@@ -362,7 +366,7 @@ test_that(".resolve_hist_trade_polities preserves PR #1724 polity resolution", {
 }
 
 test_that(".cbs_impute_trade runs natively on polity_code with 0-diff parity", {
-  cbs_leg <- .cbs_trade_fixture()
+  cbs_leg <- .cbs_trade_legacy_fixture()
   trade_leg <- tibble::tribble(
     ~year, ~area_code, ~item_cbs_code, ~element, ~value, ~source,          ~fao_flag,
     2010L, 203L,       2511L,          "import", 60,     "FAOSTAT_trade",  "A",
@@ -450,7 +454,7 @@ test_that(".cbs_impute_trade runs natively on polity_code with 0-diff parity", {
 })
 
 test_that(".cbs_impute_trade handles mixed polity/legacy boundaries cleanly", {
-  cbs_leg <- .cbs_trade_fixture()
+  cbs_leg <- .cbs_trade_legacy_fixture()
   cbs_pol <- .cbs_trade_polity_fixture()
   cbs_hyb <- dplyr::mutate(cbs_leg, polity_code = "ESP-1800-2025")
   trade_leg <- tibble::tribble(
@@ -474,10 +478,11 @@ test_that(".cbs_impute_trade handles mixed polity/legacy boundaries cleanly", {
   expect_false("area_code" %in% names(mix_pol))
   expect_identical(mix_pol, ref_pol)
 
-  # Hybrid CBS keys on polity_code and carries area_code passenger.
+  # Hybrid CBS keys natively on polity_code and drops legacy area_code passenger.
   out_hyb <- suppressMessages(whep:::.cbs_impute_trade(cbs_hyb, trade_leg)) |>
     dplyr::arrange(.data$item_cbs_code, .data$element)
-  expect_true(all(c("polity_code", "area_code") %in% names(out_hyb)))
+  expect_true("polity_code" %in% names(out_hyb))
+  expect_false("area_code" %in% names(out_hyb))
   expect_equal(max(abs(out_hyb$value - ref_pol$value)), 0)
 
   # Legacy CBS + native polity_code trade preserves legacy schema with 0 diff.

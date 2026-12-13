@@ -218,10 +218,10 @@ testthat::test_that(".fill_missing_trade only fills NA entries of matrix", {
     ncol = 3
   )
   total_trade <- tibble::tribble(
-    ~area_code, ~export, ~import,
-    4, 250, 200,
-    6, 200, 250,
-    7, 100, 80
+    ~polity_code,    ~export, ~import,
+    "DEU-1990-2025", 250,     200,
+    "ESP-1800-2025", 200,     250,
+    "FRA-1919-2025", 100,     80
   ) |>
     .balance_total_trade()
 
@@ -254,10 +254,10 @@ testthat::test_that(".fill_missing_trade zeroes the diagonal even when the rest 
     ncol = 3
   )
   total_trade <- tibble::tribble(
-    ~area_code, ~export, ~import,
-    4, 250, 250,
-    6, 300, 550,
-    7, 450, 150
+    ~polity_code,    ~export, ~import,
+    "DEU-1990-2025", 250,     250,
+    "ESP-1800-2025", 300,     550,
+    "FRA-1919-2025", 450,     150
   ) |>
     .balance_total_trade()
 
@@ -288,9 +288,9 @@ testthat::test_that(".fill_missing_trade fills with 0s if row sum is already pas
     ncol = 2
   )
   total_trade <- tibble::tribble(
-    ~area_code, ~export, ~import,
-    4, 130, 200,
-    6, 90, 100,
+    ~polity_code,    ~export, ~import,
+    "DEU-1990-2025", 130,     200,
+    "ESP-1800-2025", 90,      100
   ) |>
     .balance_total_trade()
 
@@ -300,8 +300,16 @@ testthat::test_that(".fill_missing_trade fills with 0s if row sum is already pas
 })
 
 testthat::test_that(".balance_matrix makes rows and columns have target sum", {
+  pols <- c(
+    "DEU-1990-2025",
+    "ESP-1800-2025",
+    "FRA-1919-2025",
+    "ITA-1946-2025",
+    "PRT-1910-2025",
+    "USA-1959-2025"
+  )
   total_trade <- tibble::tibble(
-    area_code = c(4, 6, 7, 9, 10, 75),
+    polity_code = pols,
     export = c(500, 300, 100, 0, 0, 0),
     import = c(200, 150, 120, 200, 190, 30)
   ) |>
@@ -320,10 +328,7 @@ testthat::test_that(".balance_matrix makes rows and columns have target sum", {
     byrow = TRUE,
     ncol = 6
   )
-  dimnames(trade_matrix) <- list(
-    as.character(total_trade$area_code),
-    as.character(total_trade$area_code)
-  )
+  dimnames(trade_matrix) <- list(pols, pols)
 
   # Rescaling exports to match total sum of 890 imports
   balanced_total_exports <- c(494.44, 296.67, 98.89, 0, 0, 0)
@@ -344,8 +349,9 @@ testthat::test_that(".balance_matrix makes rows and columns have target sum", {
 })
 
 testthat::test_that(".balance_matrix aligns targets by country code", {
+  pols <- c("DEU-1990-2025", "ESP-1800-2025", "FRA-1919-2025")
   total_trade <- tibble::tibble(
-    area_code = factor(c(2, 3, 1)),
+    polity_code = factor(c(pols[2], pols[3], pols[1])),
     export = c(0, 0, 10),
     import = c(10, 0, 0)
   ) |>
@@ -355,7 +361,7 @@ testthat::test_that(".balance_matrix aligns targets by country code", {
     1,
     nrow = 3,
     ncol = 3,
-    dimnames = list(c("1", "2", "3"), c("1", "2", "3"))
+    dimnames = list(pols, pols)
   )
 
   result <- .balance_matrix(trade_matrix, total_trade)
@@ -372,26 +378,26 @@ testthat::test_that(".balance_matrix never allocates self-trade on the diagonal"
   # stealing mass from its real trading partners. Uses a matrix that
   # reproduces the exact reported failure mode: country 1 is the largest
   # trader (1000 export / 900 import) with a mostly-unobserved (NA) row.
-  n <- 4
-  code_int <- c(10L, 20L, 30L, 40L)
+  pols <- c("DEU-1990-2025", "ESP-1800-2025", "FRA-1919-2025", "ITA-1946-2025")
+  n <- length(pols)
   btd <- tibble::tribble(
-    ~from_code, ~to_code, ~value,
-    10L, 20L, 500,
-    10L, 30L, 300,
-    20L, 10L, 400,
-    30L, 10L, 200,
-    40L, 20L, 50
+    ~from_code,      ~to_code,        ~value,
+    "DEU-1990-2025", "ESP-1800-2025", 500,
+    "DEU-1990-2025", "FRA-1919-2025", 300,
+    "ESP-1800-2025", "DEU-1990-2025", 400,
+    "FRA-1919-2025", "DEU-1990-2025", 200,
+    "ITA-1946-2025", "ESP-1800-2025", 50
   )
   total_trade <- tibble::tribble(
-    ~area_code, ~export, ~import, ~balanced_export, ~balanced_import,
-    10L, 1000, 900, 1000, 900,
-    20L, 200, 700, 200, 700,
-    30L, 150, 350, 150, 350,
-    40L, 80, 100, 80, 100
+    ~polity_code,    ~export, ~import, ~balanced_export, ~balanced_import,
+    "DEU-1990-2025", 1000,    900,     1000,             900,
+    "ESP-1800-2025", 200,     700,     200,              700,
+    "FRA-1919-2025", 150,     350,     150,              350,
+    "ITA-1946-2025", 80,      100,     80,               100
   )
 
   result <- btd |>
-    .build_trade_matrix(n, code_int) |>
+    .build_trade_matrix(n, pols) |>
     .fill_missing_trade(total_trade) |>
     .balance_matrix(total_trade)
 
@@ -507,9 +513,9 @@ testthat::test_that(".ipf_2d handles zero rows gracefully", {
 })
 
 testthat::test_that(".complete_total_trade fills missing codes", {
-  codes <- factor(c(10, 20, 30))
+  codes <- factor(c("DEU-1990-2025", "ESP-1800-2025", "FRA-1919-2025"))
   total_trade <- tibble::tribble(
-    ~year, ~item_cbs_code, ~area_code, ~export, ~import,
+    ~year, ~item_cbs_code, ~polity_code, ~export, ~import,
     2000, 1, codes[1], 5, 3,
     2000, 1, codes[2], 2, 4
   )
@@ -517,22 +523,16 @@ testthat::test_that(".complete_total_trade fills missing codes", {
   result <- .complete_total_trade(total_trade, codes)
 
   testthat::expect_equal(nrow(result), 3)
-  result_30 <- result |>
-    dplyr::filter(area_code == 30)
-  testthat::expect_equal(
-    result_30$export,
-    0
-  )
-  testthat::expect_equal(
-    result_30$import,
-    0
-  )
+  result_fra <- result |>
+    dplyr::filter(polity_code == "FRA-1919-2025")
+  testthat::expect_equal(result_fra$export, 0)
+  testthat::expect_equal(result_fra$import, 0)
 })
 
 testthat::test_that(".complete_total_trade handles multiple year-item combos", {
-  codes <- factor(c(10, 20))
+  codes <- factor(c("DEU-1990-2025", "ESP-1800-2025"))
   total_trade <- tibble::tribble(
-    ~year, ~item_cbs_code, ~area_code, ~export, ~import,
+    ~year, ~item_cbs_code, ~polity_code, ~export, ~import,
     2000, 1, codes[1], 5, 3,
     2001, 2, codes[1], 8, 1
   )
@@ -543,15 +543,22 @@ testthat::test_that(".complete_total_trade handles multiple year-item combos", {
 
 testthat::test_that(".get_all_country_codes returns unique sorted", {
   btd <- tibble::tibble(
-    from_code = c(1, 2, 3),
-    to_code = c(2, 4, 5)
+    from_code = c("AUS-1901-2025", "BRA-1909-2025", "DEU-1990-2025"),
+    to_code = c("BRA-1909-2025", "ESP-1800-2025", "FRA-1919-2025")
   )
-  cbs <- tibble::tibble(area_code = c(1, 6))
+  cbs <- tibble::tibble(polity_code = c("AUS-1901-2025", "ITA-1946-2025"))
   result <- .get_all_country_codes(btd, cbs)
 
   testthat::expect_equal(
-    as.integer(result),
-    c(1, 2, 3, 4, 5, 6)
+    as.character(result),
+    c(
+      "AUS-1901-2025",
+      "BRA-1909-2025",
+      "DEU-1990-2025",
+      "ESP-1800-2025",
+      "FRA-1919-2025",
+      "ITA-1946-2025"
+    )
   )
   testthat::expect_s3_class(result, "factor")
 })
@@ -776,17 +783,20 @@ testthat::test_that("get_bilateral_trade rejects an unknown method", {
 })
 
 testthat::test_that(".own_margin_totals uses the item's own reported flows", {
-  codes <- factor(c(10, 20, 30))
+  codes <- factor(c("DEU-1990-2025", "ESP-1800-2025", "FRA-1919-2025"))
   flows <- tibble::tribble(
-    ~from_code, ~to_code, ~value,
-    10L, 20L, 40,
-    10L, 30L, 60,
-    20L, 30L, 25
+    ~from_code,      ~to_code,        ~value,
+    "DEU-1990-2025", "ESP-1800-2025", 40,
+    "DEU-1990-2025", "FRA-1919-2025", 60,
+    "ESP-1800-2025", "FRA-1919-2025", 25
   )
 
   result <- .own_margin_totals(flows, codes)
 
-  testthat::expect_equal(as.character(result$area_code), c("10", "20", "30"))
+  testthat::expect_equal(
+    as.character(result$polity_code),
+    c("DEU-1990-2025", "ESP-1800-2025", "FRA-1919-2025")
+  )
   testthat::expect_equal(result$export, c(100, 25, 0))
   testthat::expect_equal(result$import, c(0, 40, 85))
   # Self-derived margins agree by construction, so balancing is the identity.
@@ -797,16 +807,16 @@ testthat::test_that(".own_margin_totals uses the item's own reported flows", {
 testthat::test_that(".attach_total_trade drops unanchored groups by default", {
   nested <- tibble::tribble(
     ~year, ~item_cbs_code, ~bilateral_trade,
-    2010, 2511, tibble::tibble(from_code = 10L, to_code = 20L, value = 100),
-    2010, 5001, tibble::tibble(from_code = 10L, to_code = 20L, value = 750)
+    2010, 2511, tibble::tibble(from_code = "DEU-1990-2025", to_code = "ESP-1800-2025", value = 100),
+    2010, 5001, tibble::tibble(from_code = "DEU-1990-2025", to_code = "ESP-1800-2025", value = 750)
   )
-  codes <- factor(c(10, 20))
+  codes <- factor(c("DEU-1990-2025", "ESP-1800-2025"))
   cbs <- tibble::tribble(
-    ~year, ~item_cbs_code, ~area_code, ~export, ~import,
-    2010, 2511, 10, 100, 0,
-    2010, 2511, 20, 0, 100
+    ~year, ~item_cbs_code, ~polity_code,    ~export, ~import,
+    2010,  2511,           "DEU-1990-2025", 100,     0,
+    2010,  2511,           "ESP-1800-2025", 0,       100
   ) |>
-    dplyr::mutate(area_code = factor(area_code, levels = codes))
+    dplyr::mutate(polity_code = factor(polity_code, levels = codes))
 
   result <- .attach_total_trade(nested, cbs, codes, "drop")
 
@@ -817,16 +827,16 @@ testthat::test_that(".attach_total_trade drops unanchored groups by default", {
 testthat::test_that(".attach_total_trade flags self-derived margins on 'keep'", {
   nested <- tibble::tribble(
     ~year, ~item_cbs_code, ~bilateral_trade,
-    2010, 2511, tibble::tibble(from_code = 10L, to_code = 20L, value = 100),
-    2010, 5001, tibble::tibble(from_code = 10L, to_code = 20L, value = 750)
+    2010, 2511, tibble::tibble(from_code = "DEU-1990-2025", to_code = "ESP-1800-2025", value = 100),
+    2010, 5001, tibble::tibble(from_code = "DEU-1990-2025", to_code = "ESP-1800-2025", value = 750)
   )
-  codes <- factor(c(10, 20))
+  codes <- factor(c("DEU-1990-2025", "ESP-1800-2025"))
   cbs <- tibble::tribble(
-    ~year, ~item_cbs_code, ~area_code, ~export, ~import,
-    2010, 2511, 10, 100, 0,
-    2010, 2511, 20, 0, 100
+    ~year, ~item_cbs_code, ~polity_code,    ~export, ~import,
+    2010,  2511,           "DEU-1990-2025", 100,     0,
+    2010,  2511,           "ESP-1800-2025", 0,       100
   ) |>
-    dplyr::mutate(area_code = factor(area_code, levels = codes))
+    dplyr::mutate(polity_code = factor(polity_code, levels = codes))
 
   result <- .attach_total_trade(nested, cbs, codes, "keep")
 
@@ -845,17 +855,17 @@ testthat::test_that("'keep' carries the unanchored tonnage into the matrix", {
   # 750 stands in for an unanchored item whose tonnes really are masses;
   # item 5001's do not, and `"keep"` refuses it (whep#1023).
   btd <- tibble::tribble(
-    ~year, ~item_cbs_code, ~from_code, ~to_code, ~unit, ~value,
-    2010, 2511, 10L, 20L, "tonnes", 100,
-    2010, 750, 10L, 20L, "tonnes", 750,
-    2010, 750, 20L, 10L, "tonnes", 250
+    ~year, ~item_cbs_code, ~from_code,      ~to_code,        ~unit,    ~value,
+    2010,  2511,           "DEU-1990-2025", "ESP-1800-2025", "tonnes", 100,
+    2010,  750,            "DEU-1990-2025", "ESP-1800-2025", "tonnes", 750,
+    2010,  750,            "ESP-1800-2025", "DEU-1990-2025", "tonnes", 250
   )
   cbs <- tibble::tribble(
-    ~year, ~item_cbs_code, ~area_code, ~unit, ~export, ~import,
-    2010, 2511, 10L, "tonnes", 100, 0,
-    2010, 2511, 20L, "tonnes", 0, 100
+    ~year, ~item_cbs_code, ~polity_code,    ~unit,    ~export, ~import,
+    2010,  2511,           "DEU-1990-2025", "tonnes", 100,     0,
+    2010,  2511,           "ESP-1800-2025", "tonnes", 0,       100
   )
-  codes <- factor(c(10L, 20L))
+  codes <- factor(c("DEU-1990-2025", "ESP-1800-2025"))
 
   testthat::expect_warning(
     nested_drop <- .nest_by_year_item_code(btd, cbs, codes, "drop"),
@@ -873,14 +883,20 @@ testthat::test_that("'keep' carries the unanchored tonnage into the matrix", {
   testthat::expect_equal(kept$item_cbs_code, c(750, 2511))
   other <- kept$bilateral_trade[[1]]
   testthat::expect_equal(sum(other), 1000)
-  testthat::expect_equal(other["10", "20"], 750)
-  testthat::expect_equal(other["20", "10"], 250)
+  testthat::expect_equal(other["DEU-1990-2025", "ESP-1800-2025"], 750)
+  testthat::expect_equal(other["ESP-1800-2025", "DEU-1990-2025"], 250)
 })
 
 # Fixture with several year-item groups: enough to be split across workers,
 # and unbalanced enough that `.balance_matrix()` does real work on each.
 .worker_invariance_fixture <- function() {
-  countries <- c(10L, 20L, 30L, 40L)
+  countries <- c(
+    "DEU-1990-2025",
+    "ESP-1800-2025",
+    "FRA-1919-2025",
+    "ITA-1946-2025"
+  )
+  country_idx <- stats::setNames(c(10L, 20L, 30L, 40L), countries)
   keys <- tidyr::expand_grid(
     year = 2010:2012,
     item_cbs_code = c(2511L, 2531L)
@@ -892,14 +908,21 @@ testthat::test_that("'keep' carries the unanchored tonnage into the matrix", {
       unit = "tonnes",
       # Deterministic, asymmetric, and zero for some pairs so the
       # missing-flow estimator is exercised too.
-      value = ((from_code * 7L + to_code * 3L + year + item_cbs_code) %% 11L) *
+      value = ((unname(country_idx[from_code]) *
+        7L +
+        unname(country_idx[to_code]) * 3L +
+        year +
+        item_cbs_code) %%
+        11L) *
         10
     )
-  cbs <- tidyr::expand_grid(keys, area_code = countries) |>
+  cbs <- tidyr::expand_grid(keys, polity_code = countries) |>
     dplyr::mutate(
       unit = "tonnes",
-      export = ((area_code + year) %% 5L) * 100 + 50,
-      import = ((area_code * 3L + item_cbs_code) %% 7L) * 100 + 50
+      export = ((unname(country_idx[polity_code]) + year) %% 5L) * 100 + 50,
+      import = ((unname(country_idx[polity_code]) * 3L + item_cbs_code) %% 7L) *
+        100 +
+        50
     )
   list(btd = btd, cbs = cbs, codes = factor(countries))
 }
@@ -1050,7 +1073,7 @@ testthat::test_that(".ipf_2d converges on larger matrix", {
 
 testthat::test_that(".balance_matrix returns zero matrix when all trade is zero", {
   total_trade <- tibble::tibble(
-    area_code = c(1, 2, 3),
+    polity_code = c("DEU-1990-2025", "ESP-1800-2025", "FRA-1919-2025"),
     export = c(0, 0, 0),
     import = c(0, 0, 0)
   ) |>
@@ -1065,9 +1088,9 @@ testthat::test_that(".balance_matrix returns zero matrix when all trade is zero"
 testthat::test_that(".balance_matrix keeps dimnames when all trade is zero", {
   # Regression for #235: the all-zero short circuit used to return a matrix
   # with no dimnames, so name indexing (the documented contract) failed.
-  codes <- c("1", "2", "3")
+  codes <- c("DEU-1990-2025", "ESP-1800-2025", "FRA-1919-2025")
   total_trade <- tibble::tibble(
-    area_code = factor(codes),
+    polity_code = factor(codes),
     export = c(0, 0, 0),
     import = c(0, 0, 0)
   ) |>
@@ -1083,12 +1106,12 @@ testthat::test_that(".balance_matrix keeps dimnames when all trade is zero", {
   result <- .balance_matrix(trade_matrix, total_trade)
 
   testthat::expect_equal(dimnames(result), list(codes, codes))
-  testthat::expect_equal(result["1", "2"], 0)
+  testthat::expect_equal(result["DEU-1990-2025", "ESP-1800-2025"], 0)
 })
 
 testthat::test_that(".balance_matrix handles single active country", {
   total_trade <- tibble::tibble(
-    area_code = c(1, 2, 3),
+    polity_code = c("DEU-1990-2025", "ESP-1800-2025", "FRA-1919-2025"),
     export = c(10, 0, 0),
     import = c(0, 10, 0)
   ) |>
@@ -1120,10 +1143,10 @@ testthat::test_that(".estimate_bilateral_trade uses tcrossprod correctly", {
 testthat::test_that(".fill_missing_trade handles all-NA matrix", {
   original <- matrix(NA_real_, nrow = 3, ncol = 3)
   total_trade <- tibble::tribble(
-    ~area_code, ~export, ~import,
-    1, 100, 80,
-    2, 50, 120,
-    3, 50, 0
+    ~polity_code,    ~export, ~import,
+    "DEU-1990-2025", 100,     80,
+    "ESP-1800-2025", 50,      120,
+    "FRA-1919-2025", 50,      0
   ) |>
     .balance_total_trade()
 
@@ -1137,9 +1160,9 @@ testthat::test_that(".fill_missing_trade handles all-NA matrix", {
 testthat::test_that(".balance_total_trade rescales larger side", {
   testthat::skip_if_not_installed("pointblank")
   total_trade <- tibble::tribble(
-    ~area_code, ~export, ~import,
-    1, 100, 50,
-    2, 200, 100
+    ~polity_code,    ~export, ~import,
+    "DEU-1990-2025", 100,     50,
+    "ESP-1800-2025", 200,     100
   )
   result <- .balance_total_trade(total_trade)
 
@@ -1164,11 +1187,11 @@ testthat::test_that(".balance_total_trade rescales larger side", {
 # head counts, as `get_livestock_cbs()` emits them.
 .head_margin_cbs_fixture <- function() {
   tibble::tribble(
-    ~year, ~item_cbs_code, ~area_code, ~unit,    ~export, ~import,
-    2010,  2511,           10L,        "tonnes", 100,     0,
-    2010,  2511,           20L,        "tonnes", 0,       100,
-    2010,  1049,           10L,        "heads",  5000000, 0,
-    2010,  1049,           20L,        "heads",  0,       5000000,
+    ~year, ~item_cbs_code, ~polity_code,    ~unit,    ~export, ~import,
+    2010,  2511,           "DEU-1990-2025", "tonnes", 100,     0,
+    2010,  2511,           "ESP-1800-2025", "tonnes", 0,       100,
+    2010,  1049,           "DEU-1990-2025", "heads",  5000000, 0,
+    2010,  1049,           "ESP-1800-2025", "heads",  0,       5000000,
   )
 }
 
@@ -1212,16 +1235,16 @@ testthat::test_that(
     # unit dimension, so a head-denominated row used to be added straight
     # into the tonnes-denominated bilateral trade matrix.
     btd <- tibble::tribble(
-      ~year, ~item_cbs_code, ~from_code, ~to_code, ~unit, ~value,
-      2010,  1,              10L,        20L,      "tonnes", 100,
-      2010,  1,              10L,        20L,      "heads",  5000000,
+      ~year, ~item_cbs_code, ~from_code,      ~to_code,        ~unit,    ~value,
+      2010,  1,              "DEU-1990-2025", "ESP-1800-2025", "tonnes", 100,
+      2010,  1,              "DEU-1990-2025", "ESP-1800-2025", "heads",  5000000,
     )
     cbs <- tibble::tribble(
-      ~year, ~item_cbs_code, ~area_code, ~unit,    ~export, ~import,
-      2010,  1,              10L,        "tonnes", 100,     0,
-      2010,  1,              20L,        "tonnes", 0,       100,
+      ~year, ~item_cbs_code, ~polity_code,    ~unit,    ~export, ~import,
+      2010,  1,              "DEU-1990-2025", "tonnes", 100,     0,
+      2010,  1,              "ESP-1800-2025", "tonnes", 0,       100,
     )
-    codes <- factor(c(10L, 20L))
+    codes <- factor(c("DEU-1990-2025", "ESP-1800-2025"))
 
     testthat::expect_warning(
       result <- .nest_by_year_item_code(btd, cbs, codes, "drop", "tonnes"),
@@ -1245,12 +1268,12 @@ testthat::test_that(
     # targets from the same rows, so what goes is real partner structure and
     # not a unit mixup -- it must at least be visible.
     btd <- tibble::tribble(
-      ~year, ~item_cbs_code, ~from_code, ~to_code, ~unit,    ~value,
-      2010,  2511,           10L,        20L,      "tonnes", 100,
-      2010,  1049,           10L,        20L,      "heads",  5000000,
+      ~year, ~item_cbs_code, ~from_code,      ~to_code,        ~unit,    ~value,
+      2010,  2511,           "DEU-1990-2025", "ESP-1800-2025", "tonnes", 100,
+      2010,  1049,           "DEU-1990-2025", "ESP-1800-2025", "heads",  5000000,
     )
     cbs <- .head_margin_cbs_fixture()
-    codes <- factor(c(10L, 20L))
+    codes <- factor(c("DEU-1990-2025", "ESP-1800-2025"))
 
     testthat::expect_warning(
       testthat::expect_warning(
@@ -1271,11 +1294,11 @@ testthat::test_that("the 'target' seed keeps a head-only matrix and labels it in
   # The 283 head-only groups of the 20250714 pin: seed and margins are both
   # head counts, so the observed partner structure must survive.
   btd <- tibble::tribble(
-      ~year, ~item_cbs_code, ~from_code, ~to_code, ~unit,    ~value,
-      2010,  2511,           10L,        20L,      "tonnes", 100,
-      2010,  1049,           10L,        20L,      "heads",  5000000,
+      ~year, ~item_cbs_code, ~from_code,      ~to_code,        ~unit,    ~value,
+      2010,  2511,           "DEU-1990-2025", "ESP-1800-2025", "tonnes", 100,
+      2010,  1049,           "DEU-1990-2025", "ESP-1800-2025", "heads",  5000000,
     )
-  codes <- factor(c(10L, 20L))
+  codes <- factor(c("DEU-1990-2025", "ESP-1800-2025"))
 
   result <- testthat::expect_no_warning(
     .nest_by_year_item_code(btd, .head_margin_cbs_fixture(), codes)
@@ -1292,12 +1315,12 @@ testthat::test_that("the 'target' seed drops rows in the other unit, loudly", {
   # a head-count matrix is the one that goes, and the head count, not the
   # sum of the two, is what seeds it.
   btd <- tibble::tribble(
-      ~year, ~item_cbs_code, ~from_code, ~to_code, ~unit,    ~value,
-      2010,  2511,           10L,        20L,      "tonnes", 100,
-      2010,  1049,           10L,        20L,      "heads",  5000000,
-      2010,  1049,           10L,        20L,      "tonnes", 2500,
+      ~year, ~item_cbs_code, ~from_code,      ~to_code,        ~unit,    ~value,
+      2010,  2511,           "DEU-1990-2025", "ESP-1800-2025", "tonnes", 100,
+      2010,  1049,           "DEU-1990-2025", "ESP-1800-2025", "heads",  5000000,
+      2010,  1049,           "DEU-1990-2025", "ESP-1800-2025", "tonnes", 2500,
     )
-  codes <- factor(c(10L, 20L))
+  codes <- factor(c("DEU-1990-2025", "ESP-1800-2025"))
 
   testthat::expect_warning(
     result <- .nest_by_year_item_code(btd, .head_margin_cbs_fixture(), codes),
@@ -1313,11 +1336,11 @@ testthat::test_that("a 'tonnes'-seeded matrix balanced onto head counts is label
   # IPF imposes the margins' level, so whatever seeds it, a matrix
   # balanced onto head counts holds head counts.
   btd <- tibble::tribble(
-      ~year, ~item_cbs_code, ~from_code, ~to_code, ~unit,    ~value,
-      2010,  1049,           10L,        20L,      "heads",  5000000,
-      2010,  1049,           10L,        20L,      "tonnes", 2500,
+      ~year, ~item_cbs_code, ~from_code,      ~to_code,        ~unit,    ~value,
+      2010,  1049,           "DEU-1990-2025", "ESP-1800-2025", "heads",  5000000,
+      2010,  1049,           "DEU-1990-2025", "ESP-1800-2025", "tonnes", 2500,
     )
-  codes <- factor(c(10L, 20L))
+  codes <- factor(c("DEU-1990-2025", "ESP-1800-2025"))
 
   testthat::expect_warning(
     nested <- .nest_by_year_item_code(
@@ -1356,12 +1379,12 @@ testthat::test_that("the two seed methods agree on every tonnes matrix", {
 
 testthat::test_that("an unanchored 'keep' matrix is seeded and labelled tonnes", {
   btd <- tibble::tribble(
-    ~year, ~item_cbs_code, ~from_code, ~to_code, ~unit,    ~value,
-    2010,  2511,           10L,        20L,      "tonnes", 100,
-    2010,  750,            10L,        20L,      "tonnes", 750,
-    2010,  750,            20L,        10L,      "heads",  9e6,
+    ~year, ~item_cbs_code, ~from_code,      ~to_code,        ~unit,    ~value,
+    2010,  2511,           "DEU-1990-2025", "ESP-1800-2025", "tonnes", 100,
+    2010,  750,            "DEU-1990-2025", "ESP-1800-2025", "tonnes", 750,
+    2010,  750,            "ESP-1800-2025", "DEU-1990-2025", "heads",  9e6,
   )
-  codes <- factor(c(10L, 20L))
+  codes <- factor(c("DEU-1990-2025", "ESP-1800-2025"))
 
   testthat::expect_warning(
     testthat::expect_warning(
@@ -1384,10 +1407,10 @@ testthat::test_that("an unanchored 'keep' matrix is seeded and labelled tonnes",
 
 testthat::test_that("the seed refuses CBS margins it cannot read a unit from", {
   btd <- tibble::tribble(
-    ~year, ~item_cbs_code, ~from_code, ~to_code, ~unit,    ~value,
-    2010,  2511,           10L,        20L,      "tonnes", 100,
+    ~year, ~item_cbs_code, ~from_code,      ~to_code,        ~unit,    ~value,
+    2010,  2511,           "DEU-1990-2025", "ESP-1800-2025", "tonnes", 100,
   )
-  codes <- factor(c(10L, 20L))
+  codes <- factor(c("DEU-1990-2025", "ESP-1800-2025"))
   unlabelled <- dplyr::select(.head_margin_cbs_fixture(), -unit)
   mixed <- .head_margin_cbs_fixture() |>
     dplyr::mutate(unit = c("tonnes", "heads", "heads", "heads"))
@@ -1410,10 +1433,10 @@ testthat::test_that("get_bilateral_trade rejects an unknown seed method", {
 
 testthat::test_that(".clean_bilateral_trade cleans build_detailed_trade schema", {
   producer <- tibble::tribble(
-    ~year, ~area_code, ~area_code_partner, ~element, ~item_cbs,            ~item_cbs_code, ~unit,    ~value,
-    2010,  68,         203,                "export", "Wheat and products",  2511,          "tonnes", 5,
-    2010,  203,        68,                 "import", "Barley and products", 2513,          "tonnes", 7,
-    2010,  68,         203,                "export", "Sheep",                976,          "Head",   3
+    ~year, ~polity_code,    ~partner_polity_code, ~element, ~item_cbs,            ~item_cbs_code, ~unit,    ~value,
+    2010,  "FRA-1919-2025", "ESP-1800-2025",      "export", "Wheat and products",  2511,          "tonnes", 5,
+    2010,  "ESP-1800-2025", "FRA-1919-2025",      "import", "Barley and products", 2513,          "tonnes", 7,
+    2010,  "FRA-1919-2025", "ESP-1800-2025",      "export", "Sheep",                976,          "Head",   3
   )
 
   result <- testthat::expect_no_warning(.clean_bilateral_trade(producer))
@@ -1422,8 +1445,8 @@ testthat::test_that(".clean_bilateral_trade cleans build_detailed_trade schema",
     result,
     c("year", "from_code", "to_code", "item_cbs_code", "unit", "value")
   )
-  testthat::expect_equal(result$from_code, c(68L, 68L, 68L))
-  testthat::expect_equal(result$to_code, c(203L, 203L, 203L))
+  testthat::expect_equal(result$from_code, rep("FRA-1919-2025", 3L))
+  testthat::expect_equal(result$to_code, rep("ESP-1800-2025", 3L))
   testthat::expect_equal(result$item_cbs_code, c(2511L, 2513L, 976L))
   testthat::expect_equal(result$unit, c("tonnes", "tonnes", "heads"))
   testthat::expect_equal(result$value, c(5, 7, 3))
@@ -1431,25 +1454,25 @@ testthat::test_that(".clean_bilateral_trade cleans build_detailed_trade schema",
 
 testthat::test_that(".clean_bilateral_trade prefers exports in either case", {
   producer <- tibble::tribble(
-    ~year, ~area_code, ~area_code_partner, ~element, ~item_cbs_code, ~unit,    ~value,
-    2010,  68,         203,                "export", 2511,           "tonnes", 5,
-    2010,  203,        68,                 "Import", 2511,           "tonnes", 9
+    ~year, ~polity_code,    ~partner_polity_code, ~element, ~item_cbs_code, ~unit,    ~value,
+    2010,  "FRA-1919-2025", "ESP-1800-2025",      "export", 2511,           "tonnes", 5,
+    2010,  "ESP-1800-2025", "FRA-1919-2025",      "Import", 2511,           "tonnes", 9
   )
 
   result <- .clean_bilateral_trade(producer)
 
   testthat::expect_equal(nrow(result), 1)
   testthat::expect_equal(result$value, 5)
-  testthat::expect_equal(result$from_code, 68L)
-  testthat::expect_equal(result$to_code, 203L)
+  testthat::expect_equal(result$from_code, "FRA-1919-2025")
+  testthat::expect_equal(result$to_code, "ESP-1800-2025")
 })
 
 testthat::test_that(".clean_bilateral_trade reports a missing item code", {
   # An `NA` code is dropped by the CBS inner join later on, so report it.
   producer <- tibble::tribble(
-    ~year, ~area_code, ~area_code_partner, ~element, ~item_cbs_code, ~unit,    ~value,
-    2010,  68,         203,                "export", 2511,           "tonnes", 5,
-    2010,  68,         203,                "export", NA,             "tonnes", 7
+    ~year, ~polity_code,    ~partner_polity_code, ~element, ~item_cbs_code, ~unit,    ~value,
+    2010,  "FRA-1919-2025", "ESP-1800-2025",      "export", 2511,           "tonnes", 5,
+    2010,  "FRA-1919-2025", "ESP-1800-2025",      "export", NA,             "tonnes", 7
   )
 
   testthat::expect_warning(
@@ -1460,12 +1483,12 @@ testthat::test_that(".clean_bilateral_trade reports a missing item code", {
 
 testthat::test_that(".clean_bilateral_trade refuses retired or unknown schemas", {
   no_partner <- tibble::tribble(
-    ~year, ~area_code, ~element, ~item_cbs_code, ~unit,    ~value,
-    2010,  68,         "export", 2511,           "tonnes", 5
+    ~year, ~polity_code,    ~element, ~item_cbs_code, ~unit,    ~value,
+    2010,  "FRA-1919-2025", "export", 2511,           "tonnes", 5
   )
   no_item <- tibble::tribble(
-    ~year, ~area_code, ~area_code_partner, ~element, ~unit,    ~value,
-    2010,  68,         203,                "export", "tonnes", 5
+    ~year, ~polity_code,    ~partner_polity_code, ~element, ~unit,    ~value,
+    2010,  "FRA-1919-2025", "ESP-1800-2025",      "export", "tonnes", 5
   )
   retired_pin <- tibble::tribble(
     ~Year, ~area_code, ~area_code_p, ~Element, ~item,                ~Unit,    ~Value,
@@ -1556,22 +1579,13 @@ testthat::test_that("detailed and bilateral trade run natively on polity_code", 
   bt_area <- whep::get_bilateral_trade(cbs = cbs_area)
 
   m_pol <- bt_pol$bilateral_trade[[1L]]
-  m_area <- bt_area$bilateral_trade[[1L]]
+  m_from_area <- bt_area$bilateral_trade[[1L]]
   pol_names <- c("DEU-1990-2025", "ESP-1800-2025", "FRA-1919-2025")
   testthat::expect_equal(rownames(m_pol), pol_names)
   testthat::expect_equal(colnames(m_pol), pol_names)
   testthat::expect_equal(unname(rowSums(m_pol)), c(60, 40, 0), tolerance = 0.2)
   testthat::expect_equal(unname(colSums(m_pol)), c(0, 60, 40), tolerance = 0.2)
-  testthat::expect_equal(
-    m_pol["DEU-1990-2025", "ESP-1800-2025"],
-    m_area["79", "203"],
-    tolerance = 1e-6
-  )
-  testthat::expect_equal(
-    m_pol["ESP-1800-2025", "FRA-1919-2025"],
-    m_area["203", "68"],
-    tolerance = 1e-6
-  )
+  testthat::expect_identical(m_from_area, m_pol)
 })
 
 testthat::test_that("get_bilateral_trade resolves legacy pin onto polity_code CBS cleanly", {

@@ -11,7 +11,7 @@
     dplyr::mutate(
       year = 2017L,
       area = "Peru",
-      area_code = 170L,
+      polity_code = "PER-1942-2025",
       item_cbs = "Marine Fish, Other",
       item_cbs_code = 2764L,
       source = "FAOSTAT_FBS_New",
@@ -21,8 +21,8 @@
 
 .trade_provenance_record <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~element, ~value, ~source, ~fao_flag,
-    2017L, 170L, 2764L, "export", 1253.75, "FishStat_trade", NA_character_
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,  ~source,          ~fao_flag,
+    2017L, "PER-1942-2025", 2764L,          "export", 1253.75, "FishStat_trade", NA_character_
   )
 }
 
@@ -92,7 +92,7 @@ test_that("derived trade cannot masquerade as a reported quantity", {
   cbs <- .trade_provenance_cbs() |>
     dplyr::filter(!.data$element %in% c("import", "export"))
   record <- .trade_provenance_record() |>
-    dplyr::mutate(area_code = 1L)
+    dplyr::mutate(polity_code = "ARM-1991-2025")
   out <- whep:::.cbs_impute_trade(cbs, record)
   import <- .trade_provenance_row(out, "import")
   export <- .trade_provenance_row(out)
@@ -106,9 +106,9 @@ test_that("derived trade cannot masquerade as a reported quantity", {
 
 test_that("FAOSTAT trade aggregation retains agreeing observation flags", {
   trade <- tibble::tribble(
-    ~year, ~area_code, ~unit, ~element, ~item_code_trade, ~value, ~fao_flag,
-    2017L, 170L, "t", "import", 15, 10, "A",
-    2017L, 170L, "t", "import", 16, 20, "A"
+    ~year, ~polity_code,    ~unit, ~element, ~item_code_trade, ~value, ~fao_flag,
+    2017L, "PER-1942-2025", "t",   "import", 15,               10,     "A",
+    2017L, "PER-1942-2025", "t",   "import", 16,               20,     "A"
   ) |>
     data.table::as.data.table()
   out <- whep:::.aggregate_fao_trade_to_cbs(trade)
@@ -127,9 +127,9 @@ test_that("FAOSTAT trade aggregation retains agreeing observation flags", {
 
 test_that("mass aggregation retains the source composition without inventing flags", {
   trade <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~element, ~unit, ~value, ~source, ~fao_flag,
-    2017L, 170L, 2764L, "export", "t", 10, "FAOSTAT_trade", "A",
-    2017L, 170L, 2764L, "export", "tonnes", 20, "FishStat_trade", NA_character_
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~unit,    ~value, ~source,          ~fao_flag,
+    2017L, "PER-1942-2025", 2764L,          "export", "t",      10,     "FAOSTAT_trade",  "A",
+    2017L, "PER-1942-2025", 2764L,          "export", "tonnes", 20,     "FishStat_trade", NA_character_
   ) |>
     data.table::as.data.table()
   original <- data.table::copy(trade)
@@ -142,8 +142,8 @@ test_that("mass aggregation retains the source composition without inventing fla
 
 test_that("CBS input combination preserves both trade datasets", {
   fao <- tibble::tribble(
-    ~year, ~area_code, ~unit, ~element, ~item_code_trade, ~value, ~fao_flag,
-    2017L, 170L, "t", "import", 15, 30, "A"
+    ~year, ~polity_code,    ~unit, ~element, ~item_code_trade, ~value, ~fao_flag,
+    2017L, "PER-1942-2025", "t",   "import", 15,               30,     "A"
   ) |>
     data.table::as.data.table()
   fish <- .trade_provenance_record() |>
@@ -181,17 +181,17 @@ test_that("empty and unknown-source aggregates keep an honest schema", {
 
 test_that("vectorised source labels match the scalar rule per key", {
   trade <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~element, ~value, ~source, ~fao_flag,
-    2017L, 1L, 10L, "import", 1, "b_trade", "A",
-    2017L, 1L, 10L, "import", 2, "a_trade", "A",
-    2017L, 1L, 10L, "import", 3, "b_trade", "A",
-    2017L, 2L, 10L, "import", 4, "a_trade", "E",
-    2017L, 3L, 10L, "export", 5, NA_character_, "A",
-    2017L, 3L, 10L, "export", 6, "a_trade", "A",
-    2017L, 4L, 10L, "export", 7, "", "A",
-    2017L, NA, 10L, "export", 8, "c_trade", NA_character_,
-    2017L, NA, 10L, "export", 9, "a_trade", NA_character_,
-    2017L, 5L, 10L, "export", NA, "c_trade", "I"
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~source,      ~fao_flag,
+    2017L, "ARM-1991-2025", 10L,            "import", 1,      "b_trade",    "A",
+    2017L, "ARM-1991-2025", 10L,            "import", 2,      "a_trade",    "A",
+    2017L, "ARM-1991-2025", 10L,            "import", 3,      "b_trade",    "A",
+    2017L, "ESP-1800-2025", 10L,            "import", 4,      "a_trade",    "E",
+    2017L, "FRA-1919-2025", 10L,            "export", 5,      NA_character_, "A",
+    2017L, "FRA-1919-2025", 10L,            "export", 6,      "a_trade",    "A",
+    2017L, "DEU-1990-2025", 10L,            "export", 7,      "",           "A",
+    2017L, NA_character_,   10L,            "export", 8,      "c_trade",    NA_character_,
+    2017L, NA_character_,   10L,            "export", 9,      "a_trade",    NA_character_,
+    2017L, "ITA-1946-2025", 10L,            "export", NA,     "c_trade",    "I"
   )
   expected <- trade |>
     dplyr::summarise(
@@ -216,7 +216,7 @@ test_that("vectorised source labels match the scalar rule per key", {
 test_that("source labels past the 52-bit mask match the scalar rule", {
   trade <- tibble::tibble(
     year = 2017L,
-    area_code = rep(1:2, c(53L, 1L)),
+    polity_code = rep(c("ARM-1991-2025", "ESP-1800-2025"), c(53L, 1L)),
     item_cbs_code = 10L,
     element = "import",
     value = 1,
@@ -236,42 +236,34 @@ test_that("source labels past the 52-bit mask match the scalar rule", {
 })
 
 test_that("trade provenance aggregation and sources run natively on polity_code", {
-  fao_area <- tibble::tribble(
-    ~year, ~area_code, ~unit, ~element, ~item_code_trade, ~value, ~fao_flag,
-    2017L, 170L,       "t",   "import", 15L,              30,     "A"
+  fao_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~unit, ~element, ~item_code_trade, ~value, ~fao_flag,
+    2017L, "PER-1942-2025", "t",   "import", 15L,              30,     "A"
   ) |>
     data.table::as.data.table()
-  fish_area <- .trade_provenance_record() |>
+  fish_pol <- .trade_provenance_record() |>
     dplyr::select(-"source", -"fao_flag") |>
     dplyr::mutate(unit = "tonnes") |>
     data.table::as.data.table()
 
-  fao_pol <- tibble::as_tibble(fao_area) |>
-    dplyr::mutate(polity_code = "PER-1942-2025") |>
-    dplyr::select(-"area_code") |>
-    data.table::as.data.table()
-  fish_pol <- tibble::as_tibble(fish_area) |>
-    dplyr::mutate(polity_code = "PER-1942-2025") |>
-    dplyr::select(-"area_code") |>
-    data.table::as.data.table()
-
+  expect_identical(
+    whep:::.cbs_trade_keys(),
+    c("year", "polity_code", "item_cbs_code", "element")
+  )
   expect_identical(
     whep:::.cbs_trade_keys(fao_pol),
     c("year", "polity_code", "item_cbs_code", "element")
   )
 
-  all_area <- whep:::.cbs_all_trade(fao_area, fish_area) |>
-    tibble::as_tibble() |>
-    dplyr::arrange(.data$item_cbs_code, .data$element)
   all_pol <- whep:::.cbs_all_trade(fao_pol, fish_pol) |>
     tibble::as_tibble() |>
     dplyr::arrange(.data$item_cbs_code, .data$element)
 
   expect_false("area_code" %in% names(all_pol))
   expect_true("polity_code" %in% names(all_pol))
-  expect_equal(all_pol$value, all_area$value)
-  expect_identical(all_pol$source, all_area$source)
-  expect_identical(all_pol$fao_flag, all_area$fao_flag)
+  expect_equal(all_pol$value, c(30, 1253.75))
+  expect_identical(all_pol$source, c("FAOSTAT_trade", "FishStat_trade"))
+  expect_identical(all_pol$fao_flag, c("A", NA_character_))
 
   # .cbs_trade_sources() on pure polity_code frames and mixed legacy trade
   before_pol <- tibble::tribble(
@@ -289,9 +281,10 @@ test_that("trade provenance aggregation and sources run natively on polity_code"
     2017L, "PER-1942-2025", 2764L,          "import", "FAOSTAT_FBS_New", "I",
     2017L, "PER-1942-2025", 2764L,          "export", "FAOSTAT_FBS_New", "I"
   )
-  trade_pol <- tibble::tribble(
-    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,  ~source,          ~fao_flag,
-    2017L, "PER-1942-2025", 2764L,          "export", 1253.75, "FishStat_trade", NA_character_
+  trade_pol <- .trade_provenance_record()
+  trade_leg <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~element, ~value,  ~source,          ~fao_flag,
+    2017L, 170L,       2764L,          "export", 1253.75, "FishStat_trade", NA_character_
   )
 
   res_pol <- whep:::.cbs_trade_sources(
@@ -315,7 +308,7 @@ test_that("trade provenance aggregation and sources run natively on polity_code"
   res_mixed <- whep:::.cbs_trade_sources(
     out_pol,
     before_pol,
-    .trade_provenance_record(),
+    trade_leg,
     lookup_pol,
     trade_zero = "prefer_record"
   )
