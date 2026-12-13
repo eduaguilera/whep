@@ -31,39 +31,37 @@
 #' year. It is the class table the `land_use = "all"` comparison of
 #' [build_n_boundary_exceedance()] consumes (issue #1285).
 #'
-#' Each cell belongs to its 2010 country: the crosswalk area code holding the
-#' largest share of the cell (ties to the smallest code). The national grazing
-#' density of a polity in a year is the livestock units of grazer species it
-#' reported that year per hectare of WHEP grassland (pasture plus rangeland)
-#' inside its territory. A cell's `density_ratio` is the density of the polity
-#' its 2010 country belonged to in the year, over the density of that country
-#' in 2010. Each 2010 country's intensive share of IMAGE grassland is scaled by
-#' the area-weighted mean ratio of its cells and clamped to `[0, 1]`; cells are
-#' then switched by rank of 2010 manure N per hectare until the intensive area
-#' is nearest the target (demotion from the lowest-manure intensive cell up,
-#' promotion from the highest-manure extensive cell down). At 2010 the ratio
-#' is 1 and the classes equal the IMAGE map.
+#' Each cell belongs to its 2010 polity: the cell-polity support entry holding
+#' the largest share of the cell (ties to the smallest polity code). The
+#' national grazing density of a polity in a year is the livestock units of
+#' grazer species it reported that year per hectare of WHEP grassland (pasture
+#' plus rangeland) inside its territory. A cell's `density_ratio` is the
+#' density of the polity its 2010 polity belonged to in the year, over the
+#' density of that polity in 2010. Each 2010 polity's intensive share of IMAGE
+#' grassland is scaled by the area-weighted mean ratio of its cells and clamped
+#' to `[0, 1]`; cells are then switched by rank of 2010 manure N per hectare
+#' until the intensive area is nearest the target (demotion from the
+#' lowest-manure intensive cell up, promotion from the highest-manure extensive
+#' cell down). At 2010 the ratio is 1 and the classes equal the IMAGE map.
 #'
 #' Livestock units are reported under the polity that existed in the year --
-#' the USSR, not Russia, in 1961 -- while the crosswalk knows present-day area
-#' codes only. Each present-day code is resolved to its reporting polity in the
-#' year with [resolve_polity_lineage()], against the polities the livestock
-#' units are actually reported under that year. A lineage answer that is a
-#' different interval of a polity another present-day code reports under
-#' itself is refused (it would book, say, Belgium on the Netherlands). A code
-#' still unresolved is placed on a reporting polity whose published successors
-#' reach it (the Baltic states and Belgium-Luxembourg), when exactly one does,
-#' after WHEP's own `polity_area_code` fold has had its chance (Sudan and South
-#' Sudan are reported folded into area 206 from 2012).
-#' Grassland of a code that resolves to no reporting polity enters no
+#' the USSR, not Russia, in 1961 -- while the present-day cell support carries
+#' present-day polities. Each present-day polity is resolved to its reporting
+#' polity in the year by walking `predecessor` and aggregate edges of
+#' [polities] against the polities the livestock units are actually reported
+#' under that year. A lineage answer that is a different interval of a polity
+#' another present-day polity reports under itself is refused (it would book,
+#' say, Belgium on the Netherlands). A polity still unresolved is placed on a
+#' reporting polity whose published successors reach it (the Baltic states and
+#' Belgium-Luxembourg), when exactly one does.
+#' Grassland of a polity that resolves to no reporting polity enters no
 #' denominator, and its cells keep their IMAGE class.
 #'
 #' A country's density is its own reporting polity's density in the years it
 #' reports on its own (`density_basis = "own"`), and the shared bucket's
-#' density in the years it is reported folded into one after a split
-#' (`"bucket"`, Sudan and South Sudan in area 206 from 2012). For the years
-#' before it reported on its own, the country keeps its own level and borrows
-#' only the trend of the polity its cells reported under
+#' density if a caller supplies a folded bucket lineage (`"bucket"`). For the
+#' years before it reported on its own, the country keeps its own level and
+#' borrows only the trend of the polity its cells reported under
 #' (`"chained_predecessor_trend"`): with `t0` the first later year the country
 #' has a positive density and `t0_pred` the last year up to `t0 - 1` the
 #' predecessor has one, `D_k(t) = D_k(t0) * D_pred(t) / D_pred(t0_pred)`.
@@ -104,15 +102,17 @@
 #' @param data Optional named list of injected inputs, each replacing its real
 #'   read:
 #'   * `stock_lu`: [get_primary_production()]-shaped rows with `year`,
-#'     `area_code`, `item_prod_code`, `unit` and `value`. Default: that
-#'     function from the earliest requested year (or 2010) to the last year
-#'     of the grassland surface.
+#'     `polity_code` (or legacy `area_code`, resolved at Boundary 1),
+#'     `item_prod_code`, `unit` and `value`. Default: that function from the
+#'     earliest requested year (or 2010) to the last year of the grassland
+#'     surface.
 #'   * `gridded_pasture`: `lon`, `lat`, `year`, `pasture_ha`, `rangeland_ha`.
 #'     Default: the parquet at `WHEP_GRIDDED_PASTURE_PATH` when set, else the
 #'     `spatialize-gridded-pasture` pin.
-#'   * `cell_polity`: `lon`, `lat`, `area_code`, `polity_frac`. Default: the
-#'     support `cell_support` selects. An injected table replaces it and is
-#'     stamped `"supplied"`.
+#'   * `cell_polity`: `lon`, `lat`, `polity_code` (or legacy `area_code`,
+#'     resolved at Boundary 1), `polity_frac`. Default: the support
+#'     `cell_support` selects. An injected table replaces it and is stamped
+#'     `"supplied"`.
 #'   * `grassland_layers`: one row per IMAGE cell with `cell_id`, `lon`, `lat`,
 #'     `a_crop_ha`, `a_gr_int_ha`, `a_gr_ext_ha`, `manure_int_n_kg`,
 #'     `manure_ext_n_kg`, `image_class_2010` and `image_region`. Default: the
@@ -175,7 +175,7 @@ build_grassland_intensity_classes <- function(
   inputs <- .gic_inputs(data, base_years, cell_support)
   cells <- .gic_cells(inputs, years)
   lineage <- .gic_reporting_map(
-    sort(unique(inputs$cell_polity$area_code)),
+    sort(unique(inputs$cell_polity$polity_code)),
     .gic_span_years(inputs),
     inputs$grazers
   )
@@ -495,34 +495,34 @@ build_grassland_intensity_classes <- function(
 #' National grazing density, LU of grazers per ha of grassland.
 #'
 #' Sums livestock units (`unit == "LU"`) of the grazer item codes (see
-#' `.grazer_item_codes()`) by `area_code` and `year`, then divides by
-#' national grassland area. A country-year missing from one input carries
+#' `.grazer_item_codes()`) by `polity_code` and `year`, then divides by
+#' national grassland area. A polity-year missing from one input carries
 #' `NA` for that input's own quantity, and `grazing_density` is `NA`
 #' wherever `grassland_ha` is missing or not positive, or `grazing_lu` is
-#' `NA`. `sum()` is never given `na.rm = TRUE`: a country-year whose grazer
+#' `NA`. `sum()` is never given `na.rm = TRUE`: a polity-year whose grazer
 #' rows are all missing stays `NA` rather than becoming a false zero, and a
-#' country-year with no grazer rows at all is `NA` because it contributes
+#' polity-year with no grazer rows at all is `NA` because it contributes
 #' no group to sum over.
 #'
 #' @param stock_lu A [get_primary_production()]-shaped tibble: `year`,
-#'   `area_code`, `item_prod_code`, `unit`, `value`. These are the `"LU"`
+#'   `polity_code`, `item_prod_code`, `unit`, `value`. These are the `"LU"`
 #'   rows `build_primary_production()` derives from `animals_codes` and
 #'   `liv_lu_coefs` (`R/build_production.R:1502-1530`).
-#' @param grassland_ha One row per `area_code` and `year`: `area_code`,
-#'   `year`, `grassland_ha`. No duplicated `(area_code, year)` key.
-#' @return A tibble, one row per `(area_code, year)` present in either
-#'   input, sorted by `area_code`, `year`: `area_code`, `year`,
+#' @param grassland_ha One row per `polity_code` and `year`: `polity_code`,
+#'   `year`, `grassland_ha`. No duplicated `(polity_code, year)` key.
+#' @return A tibble, one row per `(polity_code, year)` present in either
+#'   input, sorted by `polity_code`, `year`: `polity_code`, `year`,
 #'   `grazing_lu`, `grassland_ha`, `grazing_density`.
 #' @noRd
 .grazing_density <- function(stock_lu, grassland_ha) {
   .check_columns(
     stock_lu,
-    c("year", "area_code", "item_prod_code", "unit", "value"),
+    c("year", "polity_code", "item_prod_code", "unit", "value"),
     "stock_lu"
   )
   .check_columns(
     grassland_ha,
-    c("area_code", "year", "grassland_ha"),
+    c("polity_code", "year", "grassland_ha"),
     "grassland_ha"
   )
   .check_grazing_density_keys(grassland_ha)
@@ -534,15 +534,15 @@ build_grassland_intensity_classes <- function(
     ) |>
     dplyr::summarise(
       grazing_lu = sum(.data$value),
-      .by = c("area_code", "year")
+      .by = c("polity_code", "year")
     )
 
   grazer_lu |>
-    dplyr::full_join(grassland_ha, by = c("area_code", "year")) |>
+    dplyr::full_join(grassland_ha, by = c("polity_code", "year")) |>
     dplyr::mutate(
       # Zero grazer LU is undefined, not a density of 0 (spec, issue
       # #1285): a ratio of 0 would demote every intensive cell of the
-      # country, and a zero is far likelier a reporting gap than a herd.
+      # polity, and a zero is far likelier a reporting gap than a herd.
       grazing_density = dplyr::if_else(
         !is.na(.data$grassland_ha) &
           .data$grassland_ha > 0 &
@@ -552,9 +552,9 @@ build_grassland_intensity_classes <- function(
         NA_real_
       )
     ) |>
-    dplyr::arrange(.data$area_code, .data$year) |>
+    dplyr::arrange(.data$polity_code, .data$year) |>
     dplyr::select(
-      "area_code",
+      "polity_code",
       "year",
       "grazing_lu",
       "grassland_ha",
@@ -570,14 +570,14 @@ build_grassland_intensity_classes <- function(
   .grazer_animal_codes()
 }
 
-# Abort when grassland_ha has a duplicated (area_code, year) key.
+# Abort when grassland_ha has a duplicated (polity_code, year) key.
 .check_grazing_density_keys <- function(grassland_ha) {
-  dup <- sum(duplicated(grassland_ha[c("area_code", "year")]))
+  dup <- sum(duplicated(grassland_ha[c("polity_code", "year")]))
   if (dup == 0) {
     return(invisible(NULL))
   }
   cli::cli_abort(
-    "{dup} duplicated {.field area_code}/{.field year} key{?s} in
+    "{dup} duplicated {.field polity_code}/{.field year} key{?s} in
      {.arg grassland_ha}.",
     class = "whep_grazing_density_input"
   )
@@ -841,10 +841,11 @@ build_grassland_intensity_classes <- function(
   if (cell_support == "constant") {
     return(.read_cell_polity_fraction(NULL))
   }
-  reporting <- grazers$area_code[is.finite(grazers$value) & grazers$value > 0]
+  active <- grazers$polity_code[is.finite(grazers$value) & grazers$value > 0]
+  reporting <- sort(unique(stats::na.omit(.polity_reporting_area_code(active))))
   build_cell_polity(
     year = .gic_present_year(),
-    reporting_areas = sort(unique(reporting))
+    reporting_areas = reporting
   )
 }
 
@@ -908,6 +909,20 @@ build_grassland_intensity_classes <- function(
   tibble::as_tibble(layers)
 }
 
+.gic_require_geo_col <- function(data, name) {
+  if (
+    any(
+      c("polity_code", "reporting_polity_code", "area_code") %in% names(data)
+    )
+  ) {
+    return(invisible(data))
+  }
+  cli::cli_abort(
+    "{.arg {name}} is missing territorial key column {.field polity_code}.",
+    class = "whep_grassland_input"
+  )
+}
+
 # Grazer livestock-unit rows from the earliest base year on: the chained
 # densities need the years between the requested ones. A filter that
 # matched nothing is judged as an absent input here, not passed as an
@@ -916,9 +931,10 @@ build_grassland_intensity_classes <- function(
 .gic_grazer_lu <- function(stock_lu, base_years) {
   .check_columns(
     stock_lu,
-    c("year", "area_code", "item_prod_code", "unit", "value"),
+    c("year", "item_prod_code", "unit", "value"),
     "data$stock_lu"
   )
+  .gic_require_geo_col(stock_lu, "data$stock_lu")
   check_labels_supplied(stock_lu, "unit", "LU")
   grazers <- stock_lu |>
     dplyr::filter(
@@ -926,9 +942,11 @@ build_grassland_intensity_classes <- function(
       .data$item_prod_code %in% .grazer_item_codes(),
       .data$year >= min(base_years)
     ) |>
+    dplyr::mutate(year = as.integer(.data$year)) |>
+    .ensure_polity_key(year_col = "year") |>
     dplyr::transmute(
-      year = as.integer(.data$year),
-      area_code = as.integer(.data$area_code),
+      year = .data$year,
+      polity_code = as.character(.data$polity_code),
       item_prod_code = .data$item_prod_code,
       unit = .data$unit,
       value = .data$value
@@ -953,16 +971,28 @@ build_grassland_intensity_classes <- function(
 .gic_key_cell_polity <- function(cell_polity) {
   .check_columns(
     cell_polity,
-    c("lon", "lat", "area_code", "polity_frac"),
+    c("lon", "lat", "polity_frac"),
     "data$cell_polity"
   )
+  .gic_require_geo_col(cell_polity, "data$cell_polity")
   check_inputs_supplied(cell_polity, c(polity_share = "polity_frac"))
-  tibble::as_tibble(cell_polity) |>
-    dplyr::select("lon", "lat", "area_code", "polity_frac") |>
+  cp <- tibble::as_tibble(cell_polity)
+  if (
+    !.has_populated_polity_key(cp, "polity_code") &&
+      !.has_populated_polity_key(cp, "reporting_polity_code")
+  ) {
+    cp <- cp |>
+      dplyr::mutate(year = .gic_present_year()) |>
+      .ensure_polity_key(year_col = "year")
+  } else {
+    cp <- .ensure_polity_key(cp, year_col = NULL)
+  }
+  cp |>
+    dplyr::select("lon", "lat", "polity_code", "polity_frac") |>
     .nbx_add_cell_key("cell-polity crosswalk") |>
     dplyr::transmute(
       cell_id = .data$cell_id,
-      area_code = as.integer(.data$area_code),
+      polity_code = as.character(.data$polity_code),
       polity_frac = .data$polity_frac
     )
 }
@@ -1078,106 +1108,50 @@ build_grassland_intensity_classes <- function(
     )
 }
 
-# Each cell's 2010 country: the crosswalk code with the largest share of the
-# cell, ties to the smallest code.
+# Each cell's 2010 polity: the cell-polity support entry with the largest share
+# of the cell, ties to the smallest polity code.
 .gic_country_2010 <- function(cell_polity) {
   cell_polity |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
     dplyr::arrange(
       .data$cell_id,
       dplyr::desc(.data$polity_frac),
-      .data$area_code
+      .data$polity_code
     ) |>
     dplyr::distinct(.data$cell_id, .keep_all = TRUE) |>
-    dplyr::transmute(cell_id = .data$cell_id, country_2010 = .data$area_code)
+    dplyr::transmute(cell_id = .data$cell_id, polity_2010 = .data$polity_code)
 }
 
-# ---- Present-day code -> reporting polity of the year ----------------------
+# ---- Present-day polity -> reporting polity of the year --------------------
 
-# Map every present-day crosswalk code, in every base year, to the polity the
+# Map every present-day polity, in every base year, to the polity the
 # grazer livestock units are reported under that year. Returns `map`
-# (`area_code`, `year`, `polity_code`, `method_polity_lineage`) and
-# `reporters` (`area_code`, `year`, `polity_code` of the livestock rows).
-.gic_reporting_map <- function(codes, years, grazers) {
+# (`present_polity`, `year`, `polity_code`, `method_polity_lineage`) and
+# `reporters` (`polity_code`, `year` of the livestock rows).
+.gic_reporting_map <- function(present_polities, years, grazers) {
   reporters <- .gic_reporters(grazers)
-  map <- .gic_lineage(codes, years, reporters) |>
+  map <- .gic_lineage(present_polities, years, reporters) |>
     .gic_drop_sibling_collisions() |>
-    .gic_bucket_fold(reporters) |>
     .gic_successor_fallback(reporters)
   list(map = map, reporters = reporters)
 }
 
-# WHEP's own aggregation fold for codes still open: a present-day code whose
-# `polity_area_code` bucket is another area that reports livestock that year
-# is placed on that area's polity. The livestock series is built on that
-# bucket, so this is the grain the numerator already has: from 2012 Sudan
-# (276) and South Sudan (277) are reported folded into area 206, whose 2011+
-# polity is an aggregate no predecessor or successor edge reaches.
-.gic_bucket_fold <- function(map, reporters) {
-  open <- dplyr::filter(map, is.na(.data$polity_code))
-  if (nrow(open) == 0L) {
-    return(map)
-  }
-  folded <- open |>
-    dplyr::select("area_code", "year") |>
-    .add_reporting_polity_columns() |>
-    tibble::as_tibble() |>
-    dplyr::transmute(
-      area_code = as.integer(.data$area_code),
-      year = as.integer(.data$year),
-      bucket_code = as.integer(.data$polity_area_code)
-    ) |>
-    dplyr::filter(
-      !is.na(.data$bucket_code),
-      .data$bucket_code != .data$area_code
-    ) |>
-    dplyr::inner_join(
-      dplyr::rename(reporters, bucket_code = "area_code"),
-      by = c("bucket_code", "year"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::transmute(
-      area_code = .data$area_code,
-      year = .data$year,
-      fold_code = .data$polity_code
-    )
-  map |>
-    dplyr::left_join(
-      folded,
-      by = c("area_code", "year"),
-      relationship = "one-to-one"
-    ) |>
-    dplyr::mutate(
-      method_polity_lineage = dplyr::if_else(
-        is.na(.data$polity_code) & !is.na(.data$fold_code),
-        "bucket_fold",
-        .data$method_polity_lineage
-      ),
-      polity_code = dplyr::coalesce(.data$polity_code, .data$fold_code)
-    ) |>
-    dplyr::select(-"fold_code")
-}
-
-# The reporting polity of every (area_code, year) the livestock units carry,
-# resolved by the same year-aware helper the production build uses. A pair
-# resolving to no polity cannot be placed on any territory.
+# The distinct reporting (polity_code, year) pairs the livestock units carry.
+# A row without a polity cannot be placed on any territory.
 .gic_reporters <- function(grazers) {
   grazers |>
-    dplyr::distinct(.data$area_code, .data$year) |>
-    .add_reporting_polity_columns() |>
-    tibble::as_tibble() |>
+    dplyr::distinct(.data$polity_code, .data$year) |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
     dplyr::transmute(
-      area_code = as.integer(.data$area_code),
-      year = as.integer(.data$year),
-      polity_code = .data$reporting_polity_code
-    ) |>
-    dplyr::filter(!is.na(.data$polity_code))
+      polity_code = as.character(.data$polity_code),
+      year = as.integer(.data$year)
+    )
 }
 
-# resolve_polity_lineage() walks each present-day code's predecessor edges
-# back to a polity the livestock units are reported under in the year. Its
-# unresolved warning is muffled because the fallback below still gets a
-# chance, and what stays unresolved is reported once, after it.
-.gic_lineage <- function(codes, years, reporters) {
+# Walk each present-day polity's predecessor and aggregate edges in
+# `whep::polities` back to a polity the livestock units are reported under in
+# the year.
+.gic_lineage <- function(present_polities, years, reporters) {
   support <- reporters |>
     dplyr::distinct(.data$polity_code, .data$year) |>
     dplyr::transmute(
@@ -1185,20 +1159,32 @@ build_grassland_intensity_classes <- function(
       start_year = .data$year,
       end_year = .data$year + 1L
     )
-  national <- tidyr::expand_grid(area_code = codes, year = years)
-  withCallingHandlers(
-    resolve_polity_lineage(national, support),
-    whep_lineage_unresolved = function(w) invokeRestart("muffleWarning")
-  ) |>
+  pairs <- tidyr::expand_grid(
+    polity_code = as.character(present_polities[!is.na(present_polities)]),
+    year = as.integer(years)
+  )
+  .ryr_walk_polity_lineage(pairs, support) |>
     dplyr::transmute(
-      area_code = as.integer(.data$area_code),
-      year = as.integer(.data$year),
+      present_polity = .data$polity_code,
+      year = .data$year,
       polity_code = .data$lineage_polity_code,
       method_polity_lineage = .data$method_polity_lineage
     )
 }
 
-# Refuse a "sibling_interval" answer that another present-day code holds as
+# Rows where a present-day polity anchors its own reporting polity (direct
+# anchor or a sibling interval of its own polity family, e.g. RUS-2014-2025 ->
+# RUS-1991-2014).
+.gic_is_own_anchor <- function(map) {
+  own_fam <- dplyr::coalesce(
+    .polity_family(map$polity_code) == .polity_family(map$present_polity),
+    FALSE
+  )
+  map$method_polity_lineage == "anchor" |
+    (map$method_polity_lineage == "sibling_interval" & own_fam)
+}
+
+# Refuse a "sibling_interval" answer that another present-day polity holds as
 # its own anchor that year. The sibling rule matches any interval of the same
 # polity family, and a family that lost territory lives on as another
 # country: present-day Belgium walks to NLD-1815-1830 and from there to
@@ -1206,12 +1192,11 @@ build_grassland_intensity_classes <- function(
 # either on that country's density puts its grassland under livestock it
 # never reported.
 .gic_drop_sibling_collisions <- function(map) {
-  anchors <- map |>
-    dplyr::filter(.data$method_polity_lineage == "anchor") |>
+  anchors <- map[.gic_is_own_anchor(map), , drop = FALSE] |>
     dplyr::transmute(
       polity_code = .data$polity_code,
       year = .data$year,
-      anchor_code = .data$area_code
+      anchor_polity = .data$present_polity
     )
   collide <- map |>
     dplyr::filter(.data$method_polity_lineage == "sibling_interval") |>
@@ -1220,13 +1205,13 @@ build_grassland_intensity_classes <- function(
       by = c("polity_code", "year"),
       relationship = "many-to-many"
     ) |>
-    dplyr::filter(.data$anchor_code != .data$area_code) |>
-    dplyr::distinct(.data$area_code, .data$year) |>
+    dplyr::filter(.data$anchor_polity != .data$present_polity) |>
+    dplyr::distinct(.data$present_polity, .data$year) |>
     dplyr::mutate(collides = TRUE)
   map |>
     dplyr::left_join(
       collide,
-      by = c("area_code", "year"),
+      by = c("present_polity", "year"),
       relationship = "one-to-one"
     ) |>
     dplyr::mutate(
@@ -1241,23 +1226,23 @@ build_grassland_intensity_classes <- function(
     dplyr::select(-"collides")
 }
 
-# The other direction for codes the predecessor walk leaves open: a reporting
-# polity no present-day code anchors (a dissolved federation, an aggregate
-# reporting bucket) is walked down its published successor edges with
+# The other direction for polities the predecessor walk leaves open: a
+# reporting polity no present-day polity anchors (a dissolved federation, an
+# aggregate reporting union) is walked down its published successor edges with
 # .successor_stop_map(), the walk the production build uses to bridge
-# dissolved federations to their successors' land. An open code is placed on
-# a source whose walk stops on the code's ISO3, when exactly one source does.
-# It is what reaches the Baltic states from the USSR (their predecessor chain
-# runs through their own pre-1940 polities, not the USSR) and Belgium and
-# Luxembourg from Belgium-Luxembourg (an aggregate no predecessor edge names).
+# dissolved federations to their successors' land. An open polity is placed on
+# a source whose walk stops on the polity's ISO3, when exactly one source does.
 .gic_successor_fallback <- function(map, reporters) {
   open <- dplyr::filter(map, is.na(.data$polity_code))
   if (nrow(open) == 0L) {
     return(map)
   }
-  present_iso3 <- .gic_present_iso3(unique(map$area_code))
-  anchored <- map |>
-    dplyr::filter(.data$method_polity_lineage == "anchor") |>
+  present_pols <- unique(map$present_polity)
+  present_iso3 <- rlang::set_names(
+    .polity_iso3_vec(present_pols),
+    present_pols
+  )
+  anchored <- map[.gic_is_own_anchor(map), , drop = FALSE] |>
     dplyr::distinct(.data$polity_code, .data$year)
   sources <- reporters |>
     dplyr::distinct(.data$polity_code, .data$year) |>
@@ -1266,7 +1251,7 @@ build_grassland_intensity_classes <- function(
   map |>
     dplyr::left_join(
       found,
-      by = c("area_code", "year"),
+      by = c("present_polity", "year"),
       relationship = "one-to-one"
     ) |>
     dplyr::mutate(
@@ -1280,7 +1265,7 @@ build_grassland_intensity_classes <- function(
     dplyr::select(-"fallback_code")
 }
 
-# The open (area_code, year) pairs reached by exactly one source polity's
+# The open (present_polity, year) pairs reached by exactly one source polity's
 # successor walk, with that source as `fallback_code`.
 .gic_successor_hits <- function(open, sources, present_iso3) {
   stops <- .successor_stop_map(
@@ -1297,70 +1282,38 @@ build_grassland_intensity_classes <- function(
     dplyr::distinct(.data$polity_code, .data$year, .data$iso3)
   open |>
     dplyr::transmute(
-      area_code = .data$area_code,
+      present_polity = .data$present_polity,
       year = .data$year,
-      iso3 = unname(present_iso3[as.character(.data$area_code)])
+      iso3 = unname(present_iso3[.data$present_polity])
     ) |>
     dplyr::inner_join(
       reach,
       by = c("iso3", "year"),
       relationship = "many-to-many"
     ) |>
-    dplyr::filter(dplyr::n() == 1L, .by = c("area_code", "year")) |>
+    dplyr::filter(dplyr::n() == 1L, .by = c("present_polity", "year")) |>
     dplyr::transmute(
-      area_code = .data$area_code,
+      present_polity = .data$present_polity,
       year = .data$year,
       fallback_code = .data$polity_code
     )
 }
 
-# Present-day ISO3 of each crosswalk code, named by the code.
-.gic_present_iso3 <- function(codes) {
-  present <- .gic_present_polity(codes)
-  rlang::set_names(unname(.polity_iso3_lookup()[present]), names(present))
-}
-
-# The polity each crosswalk code reports under in .gic_present_year(), named
-# by the code.
-.gic_present_polity <- function(codes) {
-  present <- tibble::tibble(
-    area_code = as.integer(codes),
-    year = .gic_present_year()
-  ) |>
-    .add_reporting_polity_columns() |>
-    tibble::as_tibble()
-  rlang::set_names(present$reporting_polity_code, present$area_code)
-}
-
 # ---- Densities and ratios ---------------------------------------------------
 
 # Grazing density per reporting polity and year: the polity's grazer
-# livestock units over the WHEP grassland of every present-day code mapped to
-# it that year, each crosswalk cell weighted by its polity share. The polity
-# code stands in the `area_code` slot of .grazing_density(), which only groups
-# and joins on it.
+# livestock units over the WHEP grassland of every present-day polity mapped
+# to it that year, each cell weighted by its polity share.
 .gic_polity_density <- function(inputs, lineage) {
-  lu <- inputs$grazers |>
-    dplyr::inner_join(
-      lineage$reporters,
-      by = c("area_code", "year"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::transmute(
-      year = .data$year,
-      area_code = .data$polity_code,
-      item_prod_code = .data$item_prod_code,
-      unit = .data$unit,
-      value = .data$value
-    )
-  .grazing_density(lu, .gic_polity_grassland(inputs, lineage$map)) |>
-    dplyr::rename(polity_code = "area_code")
+  lu <- dplyr::filter(inputs$grazers, !is.na(.data$polity_code))
+  .grazing_density(lu, .gic_polity_grassland(inputs, lineage$map))
 }
 
-# WHEP grassland per reporting polity and year, in the `area_code` slot
-# .grazing_density() reads. A code mapped to no polity adds to none.
+# WHEP grassland per reporting polity and year. A present-day polity mapped to
+# no reporting polity adds to none.
 .gic_polity_grassland <- function(inputs, map) {
   inputs$cell_polity |>
+    dplyr::rename(present_polity = "polity_code") |>
     dplyr::inner_join(
       dplyr::select(inputs$pasture, "cell_id", "year", "whep_grass_ha"),
       by = "cell_id",
@@ -1368,30 +1321,27 @@ build_grassland_intensity_classes <- function(
     ) |>
     dplyr::summarise(
       grassland_ha = sum(.data$whep_grass_ha * .data$polity_frac),
-      .by = c("area_code", "year")
+      .by = c("present_polity", "year")
     ) |>
     dplyr::inner_join(
-      dplyr::select(map, "area_code", "year", "polity_code"),
-      by = c("area_code", "year"),
+      dplyr::select(map, "present_polity", "year", "polity_code"),
+      by = c("present_polity", "year"),
       relationship = "one-to-one"
     ) |>
     dplyr::filter(!is.na(.data$polity_code)) |>
     dplyr::summarise(
       grassland_ha = sum(.data$grassland_ha),
       .by = c("polity_code", "year")
-    ) |>
-    dplyr::rename(area_code = "polity_code")
+    )
 }
 
-# Grazing density per present-day code and year, and its basis. Years the
-# code reports under its own polity (an anchor, or a sibling interval of its
-# own present-day polity family) carry that polity's density; years folded
-# into a shared bucket carry the bucket's; every other resolved year borrows
-# its predecessor's trend onto the code's own later level
-# (.gic_chain_code()). Returns `area_code`, `year`, `code_density`,
-# `density_basis`.
+# Grazing density per present-day polity and year, and its basis. Years the
+# polity reports under its own polity (an anchor, or a sibling interval of its
+# own present-day polity family) carry that polity's density; years stamped
+# `bucket_fold` carry the bucket's; every other resolved year borrows its
+# predecessor's trend onto the polity's own later level (.gic_chain_code()).
+# Returns `present_polity`, `year`, `code_density`, `density_basis`.
 .gic_code_density <- function(map, density) {
-  family <- .polity_family(.gic_present_polity(unique(map$area_code)))
   density <- dplyr::select(density, "polity_code", "year", "grazing_density")
   rows <- map |>
     dplyr::left_join(
@@ -1402,24 +1352,24 @@ build_grassland_intensity_classes <- function(
     dplyr::mutate(
       own_family = dplyr::coalesce(
         .polity_family(.data$polity_code) ==
-          unname(family[as.character(.data$area_code)]),
+          .polity_family(.data$present_polity),
         FALSE
       ),
       level = .data$method_polity_lineage %in%
         c("anchor", "bucket_fold") |
         (.data$method_polity_lineage == "sibling_interval" & .data$own_family)
     )
-  # One series per code with the year as its axis, the shape of the fill_*()
-  # helpers: the walk runs along the years of one code, so the split is on
-  # the code alone.
-  split(rows, rows$area_code) |>
+  # One series per present-day polity with the year as its axis, the shape of
+  # the fill_*() helpers: the walk runs along the years of one polity, so the
+  # split is on `present_polity` alone.
+  split(rows, rows$present_polity) |>
     purrr::map(\(code_rows) .gic_chain_code(code_rows, density)) |>
     dplyr::bind_rows()
 }
 
-# One code's series. Level-bearing years keep their own (or bucket) density.
+# One polity's series. Level-bearing years keep their own (or bucket) density.
 # The other resolved years form runs of one predecessor polity each, and each
-# run is linked, latest first, to the code's first later year with a positive
+# run is linked, latest first, to the polity's first later year with a positive
 # density: D(t) = D(t0) * D_pred(t) / D_pred(t0_pred), with t0_pred the last
 # year up to t0 - 1 the predecessor has a positive density. Linking latest
 # first lets an older run chain onto a newer run's chained values.
@@ -1447,14 +1397,14 @@ build_grassland_intensity_classes <- function(
     .init = start
   )
   tibble::tibble(
-    area_code = rows$area_code,
+    present_polity = rows$present_polity,
     year = rows$year,
     code_density = out$value,
     density_basis = out$basis
   )
 }
 
-# Link one predecessor run onto the code's first later positive density.
+# Link one predecessor run onto the polity's first later positive density.
 # Without such a year, or without a positive predecessor density up to the
 # year before it, the run's densities stay NA.
 .gic_chain_run <- function(acc, rows, run, density) {
@@ -1480,20 +1430,20 @@ build_grassland_intensity_classes <- function(
 }
 
 # One density ratio per cell and requested year: the density of the cell's
-# 2010 country in the year over its density in 2010, both from
+# 2010 polity in the year over its density in 2010, both from
 # .gic_code_density(). NA where either is missing or the 2010 density is not
-# positive; a cell with no 2010 country has none. `density_basis` is the
+# positive; a cell with no 2010 polity has none. `density_basis` is the
 # basis of the year's density.
 .gic_cell_ratios <- function(cells, code_density, years) {
   base <- code_density |>
     dplyr::filter(.data$year == .gic_base_year()) |>
-    dplyr::select("area_code", base_density = "code_density") |>
+    dplyr::select("present_polity", base_density = "code_density") |>
     tidyr::expand_grid(year = years)
   code_ratio <- code_density |>
     dplyr::filter(.data$year %in% years) |>
     dplyr::inner_join(
       base,
-      by = c("area_code", "year"),
+      by = c("present_polity", "year"),
       relationship = "one-to-one"
     ) |>
     dplyr::mutate(
@@ -1506,42 +1456,42 @@ build_grassland_intensity_classes <- function(
       )
     )
   tidyr::expand_grid(
-    dplyr::select(cells, "cell_id", "country_2010"),
+    dplyr::select(cells, "cell_id", "polity_2010"),
     year = years
   ) |>
     dplyr::left_join(
       dplyr::select(
         code_ratio,
-        "area_code",
+        "present_polity",
         "year",
         "density_ratio",
         "density_basis"
       ),
-      by = c(country_2010 = "area_code", "year"),
+      by = c(polity_2010 = "present_polity", "year"),
       relationship = "many-to-one"
     ) |>
     dplyr::select("cell_id", "year", "density_ratio", "density_basis")
 }
 
-# Report the 2010 countries of in-scope cells whose code resolves to no
-# reporting polity in some year: their grassland enters no density, and
-# their cells keep the IMAGE class through the undefined-ratio path.
+# Report the 2010 polities of in-scope cells resolving to no reporting polity
+# in some year: their grassland enters no density, and their cells keep the
+# IMAGE class through the undefined-ratio path.
 .gic_inform_unresolved <- function(map, cells) {
   open <- map |>
     dplyr::filter(
       is.na(.data$polity_code),
-      .data$area_code %in% cells$country_2010
+      .data$present_polity %in% cells$polity_2010
     )
   if (nrow(open) == 0L) {
     return(invisible(NULL))
   }
-  codes <- sort(unique(open$area_code))
+  codes <- sort(unique(open$present_polity))
   n_code <- length(codes)
   cli::cli_inform(
     c(
-      "{n_code} present-day area code{?s} resolve{?s/} to no reporting
-       polity in {nrow(open)} code-year{?s}.",
-      "i" = "{cli::qty(n_code)}Code{?s}: {.val {codes}}.",
+      "{n_code} present-day polit{?y/ies} resolve{?s/} to no reporting
+       polity in {nrow(open)} polity-year{?s}.",
+      "i" = "{cli::qty(n_code)}Polity code{?s}: {.val {codes}}.",
       "i" = "Their grassland enters no grazing density that year."
     ),
     class = "whep_grassland_lineage_unresolved"
@@ -1550,14 +1500,14 @@ build_grassland_intensity_classes <- function(
 
 # ---- Classification and output ---------------------------------------------
 
-# IMAGE grassland cells with a 2010 country go through the ranked engine;
-# IMAGE grassland cells the crosswalk assigns to no country keep their IMAGE
+# IMAGE grassland cells with a 2010 polity go through the ranked engine;
+# IMAGE grassland cells the support assigns to no polity keep their IMAGE
 # class (no density can be defined for them); WHEP grassland in a cell with
 # no IMAGE grassland is extensive.
 .gic_classify <- function(cells, ratios, pasture, years) {
   image <- dplyr::filter(cells, .data$grass_ha_image > 0)
-  ranked <- dplyr::filter(image, !is.na(.data$country_2010))
-  stateless <- dplyr::filter(image, is.na(.data$country_2010))
+  ranked <- dplyr::filter(image, !is.na(.data$polity_2010))
+  stateless <- dplyr::filter(image, is.na(.data$polity_2010))
   no_image <- dplyr::filter(cells, .data$grass_ha_image == 0)
   .gic_inform_stateless(stateless)
 
@@ -1589,7 +1539,7 @@ build_grassland_intensity_classes <- function(
     dplyr::transmute(
       ranked,
       cell_id = .data$cell_id,
-      country_2010 = .data$country_2010,
+      country_2010 = .data$polity_2010,
       grass_ha = .data$grass_ha_image,
       image_class_2010 = .data$image_class_2010,
       manure_n_kg_ha = .data$manure_n_kg_ha
@@ -1649,7 +1599,10 @@ build_grassland_intensity_classes <- function(
       by = c("cell_id", "year"),
       relationship = "one-to-one"
     ) |>
-    dplyr::mutate(whep_grass_ha = dplyr::coalesce(.data$whep_grass_ha, 0)) |>
+    dplyr::mutate(
+      country_2010 = as.integer(.polity_reporting_area_code(.data$polity_2010)),
+      whep_grass_ha = dplyr::coalesce(.data$whep_grass_ha, 0)
+    ) |>
     dplyr::arrange(.data$cell_id, .data$year) |>
     dplyr::select(
       "cell_id",
