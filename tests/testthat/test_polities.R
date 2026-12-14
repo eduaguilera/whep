@@ -1542,10 +1542,10 @@ testthat::test_that("shipped polities excludes dead rows and ships renames", {
   testthat::skip_if_not_installed("sf")
   p <- sf::st_drop_geometry(whep::polities)
   testthat::expect_false(any(p$wiki_status %in% c("retired", "superseded")))
-  testthat::expect_equal(nrow(p), 1392L)
+  testthat::expect_equal(nrow(p), 1393L)
   testthat::expect_identical(
     attr(whep::polities, "upstream_identity_sha256"),
-    "80db6a0cccabb442a0b995b3af9eac1a9497f79761cabc60c30e56af9c2c01be"
+    "c961dfa19506ad90b6bc1c786e2da0ddbb74cc8bcc8219624ac86302ba47089b"
   )
   # Schema v3 geodesic WGS84 polygon area contract (whep-polities #600 / #755).
   has_geom <- p$has_geometry

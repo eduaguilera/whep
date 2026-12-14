@@ -139,14 +139,18 @@ test_that("a year-scoped alias is silent outside its span, not contradicted", {
 })
 
 test_that("ambiguous identifiers return NA instead of picking by row order", {
-  # Panama in 1970 is the live case: `PAN-1903-1979` and `CZN-1903-1979`, the
-  # Canal Zone, both carry ISO3 `PAN` and both cover that year. They are a real
-  # territorial overlap rather than a data defect -- the Zone was administered
-  # separately inside Panama's borders -- so no re-sync will remove it, which is
-  # what makes it the right case to pin the guard on. Resolving by row order
-  # would invent an answer; NA says the label needs an alias.
-  expect_true(is.na(resolve_polity_label("PAN", year = 1970L)))
-  # And unambiguous once the Zone ends: exactly one live polity carries `PAN`.
+  # Malaysia in 1950 is a live non-nested ambiguity: `BNB-1881-1963` (North
+  # Borneo), `BSW-1841-1963` (Sarawak), and `MASG-1946-1963` (Malaya &
+  # Singapore) all carry ISO3 `MYS` and are territorially disjoint. Resolving
+  # by row order would invent an answer; NA says the label needs an alias.
+  expect_true(is.na(resolve_polity_label("MYS", year = 1950L)))
+  expect_equal(resolve_polity_label("MYS", year = 1970L), "MYS-1965-2025")
+
+  # Panama in 1970 used to be ambiguous before whep-polities@3c8f9007 declared
+  # `CZN-1903-1979` (Panama Canal Zone) contained inside `PAN-1903-1979`. With
+  # that edge shipped, `.drop_contained_candidates()` drops the contained Zone
+  # and resolves `"PAN"` cleanly to Panama in both eras.
+  expect_equal(resolve_polity_label("PAN", year = 1970L), "PAN-1903-1979")
   expect_equal(resolve_polity_label("PAN", year = 2000L), "PAN-1979-2025")
 
   # Montenegro USED to be this test's case, on `MNE-1913-1915` overlapping

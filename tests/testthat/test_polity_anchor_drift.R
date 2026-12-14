@@ -148,8 +148,11 @@ test_that("the crosswalk's own back-cast grid drifts for 47 areas", {
       areas = dplyr::n_distinct(.data$area_code),
       .by = "drift_kind"
     )
-  expect_equal(by_kind$areas[by_kind$drift_kind == "entity"], 12L)
-  expect_equal(by_kind$areas[by_kind$drift_kind == "interval"], 33L)
+  # Morocco (area 143) moved from interval drift (MAR-1958-1975 -> MAR-1979-2025)
+  # to entity drift (MAR-1958-1975 -> MAR-XESH-1975-2025) in
+  # whep-polities@3c8f9007.
+  expect_equal(by_kind$areas[by_kind$drift_kind == "entity"], 13L)
+  expect_equal(by_kind$areas[by_kind$drift_kind == "interval"], 32L)
   expect_equal(by_kind$areas[by_kind$drift_kind == "unmapped_reference"], 2L)
 })
 

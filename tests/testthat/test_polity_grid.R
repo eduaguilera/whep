@@ -333,3 +333,70 @@ testthat::test_that("active_polities validates input and reads default support",
   testthat::expect_equal(nrow(grid), 2L)
   testthat::expect_equal(grid$cell_area_frac, c(1, 1))
 })
+
+testthat::test_that("shipped containment catches federations and MAR/ESH while MAR-XESH passes", {
+  # Direct default whep::polity_containment (whep-polities@3c8f9007):
+  # umbrella/federation and disputed-territory edges fire with no custom table.
+  testthat::expect_error(
+    whep:::.assert_no_containment_overlap(
+      c("DEU-1949-1990", "F78-1949-1990"),
+      year = 1970L
+    ),
+    class = "whep_error_containment_overlap"
+  )
+  testthat::expect_error(
+    whep:::.assert_no_containment_overlap(
+      c("MAR-1979-2025", "ESH-1975-2025"),
+      year = 2000L
+    ),
+    class = "whep_error_containment_overlap"
+  )
+  testthat::expect_error(
+    whep:::.assert_no_containment_overlap(
+      c("ISR-1979-2025", "PSE-1948-2025"),
+      year = 2000L
+    ),
+    class = "whep_error_containment_overlap"
+  )
+  testthat::expect_error(
+    whep:::.assert_no_containment_overlap(
+      c("AOF-1895-1960", "MLI-1944-1960"),
+      year = 1950L
+    ),
+    class = "whep_error_containment_overlap"
+  )
+  testthat::expect_error(
+    whep:::.assert_no_containment_overlap(
+      c("AUS-1800-1901", "NSW-1800-1901"),
+      year = 1890L
+    ),
+    class = "whep_error_containment_overlap"
+  )
+
+  # MAR-XESH-1975-2025 (Morocco excluding Western Sahara) + ESH-1975-2025 are
+  # disjoint siblings inside MAR-1979-2025 and pass with zero conflict.
+  testthat::expect_no_error(
+    whep:::.assert_no_containment_overlap(
+      c("MAR-XESH-1975-2025", "ESH-1975-2025"),
+      year = 2000L
+    )
+  )
+
+  # FAOSTAT Morocco (143) + Western Sahara (205) resolve cleanly with no clash.
+  fao_mar <- whep::add_polity_code(
+    tibble::tibble(
+      area_code = c(143L, 143L, 205L),
+      year = c(1970L, 2000L, 2000L)
+    )
+  )
+  testthat::expect_identical(
+    fao_mar$polity_code,
+    c("MAR-1958-1975", "MAR-XESH-1975-2025", "ESH-1975-2025")
+  )
+  testthat::expect_no_error(
+    whep:::.assert_no_containment_overlap(
+      fao_mar$polity_code[fao_mar$year == 2000L],
+      year = 2000L
+    )
+  )
+})
