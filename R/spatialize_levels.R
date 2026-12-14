@@ -1374,6 +1374,7 @@ admin_coverage_prototype <- function() {
       end_year = as.integer(end_year)
     ) |>
     dplyr::filter(!is.na(member_code), !is.na(container_code))
+  edges <- .level_drop_aggregates(edges)
   depth <- .level_edge_depth(edges)
   edges <- edges |>
     dplyr::mutate(level = depth[match(member_code, names(depth))]) |>
@@ -1388,6 +1389,35 @@ admin_coverage_prototype <- function() {
     )
   }
   .level_resolve_containers(edges, geographic_key = geographic_key)
+}
+
+# Drop aggregate reporting containers (Policy 2, e.g. CANUSA-1886-1949 or
+# ROW-1850-2025) BEFORE computing containment depth so an unadmitted aggregate
+# umbrella cannot shift a real country's depth-1 units (such as USA-1867-1959's
+# states) to depth 2.
+.level_drop_aggregates <- function(edges) {
+  types <- .level_polity_types()
+  polity_type <- types$polity_type[match(
+    edges$container_code,
+    types$polity_code
+  )]
+  drop_agg <- polity_type %in% "aggregate"
+  if (any(drop_agg)) {
+    .level_warn_dropped_edges(
+      edges,
+      drop_type = drop_agg,
+      drop_code = rep(FALSE, nrow(edges)),
+      reporting = FALSE
+    )
+    edges <- edges[!drop_agg, , drop = FALSE]
+  }
+  if (nrow(edges) == 0L) {
+    cli::cli_abort(
+      "No containment edge has an admitted non-aggregate container.",
+      class = "whep_level_no_edges"
+    )
+  }
+  edges
 }
 
 # Depth by walking the edge set: a member whose container is itself a member is
@@ -1545,9 +1575,14 @@ admin_coverage_prototype <- function() {
   unnamed <- unique(edges$container_code[drop_code & !drop_type])
   bullets <- c(
     "!" = "{sum(drop_type | drop_code)} containment edge{?s} {?is/are} not
-           admitted at this depth.",
-    "*" = "{length(aggregates)} aggregate container{?s}: {.val {aggregates}}."
+           admitted at this depth."
   )
+  if (length(aggregates) > 0L) {
+    bullets <- c(
+      bullets,
+      "*" = "{length(aggregates)} aggregate container{?s}: {.val {aggregates}}."
+    )
+  }
   if (isTRUE(reporting)) {
     bullets <- c(
       bullets,

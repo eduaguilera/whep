@@ -4753,6 +4753,30 @@ testthat::test_that("scoping is not suppressing: a granted clash aborts", {
   )
 })
 
+testthat::test_that("aggregate containers do not shift national units past depth 1", {
+  # Policy 2: aggregate reporting buckets (such as CANUSA-1886-1949 wrapping
+  # USA-1867-1959) are never admitted as containers, so they must be dropped
+  # before computing containment depth; otherwise USA-1867-1959's subnational
+  # units (e.g. ALK-1867-1959) would be shifted to depth 2.
+  edges <- tibble::tribble(
+    ~member_code,      ~container_code,    ~start_year, ~end_year, ~basis,
+    "USA-1867-1959",   "CANUSA-1886-1949",       1886L,     1949L, "agg",
+    "ALK-1867-1959",   "USA-1867-1959",          1867L,     1959L, "unit"
+  )
+  admitted <- NULL
+  testthat::expect_warning(
+    admitted <- whep:::.level_admit_edges(
+      edges,
+      level = 1L,
+      geographic_key = "polity"
+    ),
+    "aggregate container"
+  )
+  testthat::expect_identical(admitted$member_code, "ALK-1867-1959")
+  testthat::expect_identical(admitted$container_code, "USA-1867-1959")
+  testthat::expect_identical(unname(admitted$level), 1L)
+})
+
 testthat::test_that("a container with no edge at this depth is refused", {
   testthat::expect_error(
     whep::read_level_country_grid(

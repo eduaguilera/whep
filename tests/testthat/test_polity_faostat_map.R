@@ -75,9 +75,9 @@ testthat::test_that("mapping_source accounts for every crosswalk row", {
       "manual-territory"
     )
   )
-  # All 305 upstream map rows (including areas 43 and 260 in
-  # whep-polities@58c198e9) land in `upstream_map`.
-  testthat::expect_equal(sum(cw$mapping_source == "upstream_map"), 305L)
+  # All 304 upstream map rows (whep-polities@3c8f9007: Morocco area 143
+  # 1975-2024 consolidated onto MAR-XESH-1975-2025) land in `upstream_map`.
+  testthat::expect_equal(sum(cw$mapping_source == "upstream_map"), 304L)
 })
 
 testthat::test_that("every upstream map row reaches the crosswalk once", {
@@ -129,15 +129,16 @@ testthat::test_that("prefix inference cannot reach a non-canonical code", {
   codes <- unique(cw$polity_code[!is.na(cw$polity_code)])
   non_canonical <- codes[!grepl("^[^-]+-[0-9]{4}-[0-9]{4}$", codes)]
 
-  # Seven with whep-polities@428ce0d4 (SHN-RA-1938-2025 added via
-  # fabio_row_promoted), all named by the upstream map and never by prefix
-  # inference.
+  # Eight with whep-polities@3c8f9007 (MAR-XESH-1975-2025 added via
+  # manual-territory for Morocco excluding Western Sahara), all named by the
+  # upstream map and never by prefix inference.
   testthat::expect_setequal(
     non_canonical,
     c(
       "CYP-RA-1975-2025",
       "IDN-XTL-1976-2002",
       "ISR-RA-1967-2025",
+      "MAR-XESH-1975-2025",
       "PAK-WP-1949-1971",
       "SCG-XK-1999-2006",
       "SHN-RA-1938-2025",
@@ -167,6 +168,7 @@ testthat::test_that("prefix inference cannot reach a non-canonical code", {
       "CYP-RA-1975-2025",
       "IDN-XTL-1976-2002",
       "ISR-RA-1967-2025",
+      "MAR-XESH-1975-2025",
       "PAK-WP-1949-1971",
       "SCG-XK-1999-2006",
       "SRB-XK-2006-2008"
@@ -237,10 +239,10 @@ testthat::test_that("mapping_status and mapping_source are read as a pair", {
   )
 
   pair <- table(cw$mapping_status, cw$mapping_source)
-  testthat::expect_equal(pair["matched", "upstream_map"], 285L)
+  testthat::expect_equal(pair["matched", "upstream_map"], 283L)
   testthat::expect_equal(pair["matched", "prefix_fallback"], 7L)
-  testthat::expect_equal(sum(cw$mapping_status == "manual"), 20L)
-  testthat::expect_equal(pair["manual", "upstream_map"], 20L)
+  testthat::expect_equal(sum(cw$mapping_status == "manual"), 21L)
+  testthat::expect_equal(pair["manual", "upstream_map"], 21L)
   testthat::expect_setequal(
     cw$area_code[cw$mapping_status == "unmapped"],
     c(24L, 30L, 31L, 34L, 92L, 111L, 139L, 152L, 232L, 242L, 252L, 254L, 351L)
