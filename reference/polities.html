@@ -82,11 +82,23 @@ so live consumers never accidentally match dead codes; see
 <a href="polity_code_renames.html">polity_code_renames</a> for mapping renamed historical codes to current
 codes.</p></li>
 <li><p><code>polygon_status</code>: Polygon status in <code>whep-polities</code> (<code>"assigned"</code>,
-<code>"proxy"</code>, <code>"missing"</code>, or <code>"excluded"</code>).</p></li>
+<code>"proxy"</code>, <code>"estimate"</code>, <code>"polygon_vintage_drift"</code>, or <code>"unassigned"</code>).</p></li>
 <li><p><code>polygon_feature_year</code>, <code>polygon_feature_date</code>: The vintage of the source
 feature the polygon was taken from. <code>polygon_feature_date</code> arrived with the
-#835 upstream re-sync and is populated on 3 rows, where upstream recorded a
+#835 upstream re-sync and is populated on rows where upstream recorded a
 day rather than only a year.</p></li>
+<li><p><code>polygon_area_km2</code>, <code>computed_polygon_area_km2</code>: Deterministic WGS84
+ellipsoidal geodesic area of the shipped geometry in square kilometres
+rounded to 0.01 (<code>whep-polities</code> schema v3); <code>polygon_area_km2</code> is
+character as exported from the upstream CSV and <code>computed_polygon_area_km2</code>
+is its numeric (<code>double</code>) mirror from the GeoPackage. Both are <code>NA</code> when
+<code>has_geometry</code> is <code>FALSE</code>.</p></li>
+<li><p><code>polygon_area_source</code>: <code>"geodesic_wgs84"</code> on every row with polygonal
+geometry (<code>has_geometry</code> is <code>TRUE</code>), and <code>NA</code> on rows without geometry
+(<code>whep-polities</code> schema v3).</p></li>
+<li><p><code>stated_area_km2</code>: Independent published or source-stated territory area in
+square kilometres (character), kept separate from <code>polygon_area_km2</code>, or
+<code>NA</code> when none is recorded.</p></li>
 <li><p><code>has_geometry</code>: Logical flag indicating whether the geometry is non-empty.</p></li>
 <li><p><code>geom</code>: Multipolygon geometry.</p></li>
 </ul></div>

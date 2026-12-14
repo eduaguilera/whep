@@ -29,7 +29,7 @@ polity_regions
 
 A tibble with one row per live polity in
 [polities](https://eduaguilera.github.io/whep/reference/polities.md)
-(1,301 rows) and 13 columns:
+(1,392 rows) and 13 columns:
 
 - `polity_code`: Canonical periodized WHEP polity code (primary key,
   unique, non-`NA`).
@@ -92,10 +92,10 @@ head(polity_regions)
 #>   <chr>         <chr>       <chr> <chr>     <chr>  <chr>            <chr>       
 #> 1 ABW-1800-2025 Aruba       ABW   North Am… Centr… Latin America a… Latin Ameri…
 #> 2 ADC-1937-1967 Aden Colon… NA    Asia      NA     NA               NA          
-#> 3 ADE-1839-1967 Aden Prote… NA    Asia      NA     NA               NA          
-#> 4 ADS-1839-1937 Aden Settl… NA    Asia      NA     NA               NA          
-#> 5 AEF-1910-1960 French Equ… AEF   Africa    NA     NA               NA          
-#> 6 AFG-1800-1893 Afghanista… AFG   Asia      South… Southern Asia    South and C…
+#> 3 ADCSOC-1886-… Aden and S… NA    Asia      NA     NA               NA          
+#> 4 ADE-1839-1967 Aden Prote… NA    Asia      NA     NA               NA          
+#> 5 ADS-1839-1937 Aden Settl… NA    Asia      NA     NA               NA          
+#> 6 AEF-1910-1960 French Equ… AEF   Africa    NA     NA               NA          
 #> # ℹ 6 more variables: region_un_sub <chr>, adb_region <chr>, eu27 <lgl>,
 #> #   food_loss_region <chr>, gleam_region <chr>, emep_core <lgl>
 ```
