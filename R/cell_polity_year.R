@@ -487,9 +487,11 @@
 .cell_polity_support_polity <- function(
   support,
   year,
-  reporting_polities = NULL
+  reporting_polities = NULL,
+  active_polities = NULL
 ) {
   .cpy_check_polity_args(year, reporting_polities)
+  active <- .check_active_polities(active_polities)
   .check_columns(
     support,
     c(
@@ -505,11 +507,20 @@
     "polycell_support"
   )
   yr <- as.integer(year)
+  if (!is.null(reporting_polities)) {
+    .assert_no_containment_overlap(reporting_polities, year = yr)
+  }
+  if (!is.null(active)) {
+    .assert_no_containment_overlap(active, year = yr)
+  }
   map <- .cpy_active_map(.cell_polity_support_map(), yr)
   rows <- support |>
     .cpy_rows_at_year(map, yr) |>
-    .cpy_key_polity(map, yr) |>
-    .cpy_mark_removed_polity(reporting_polities)
+    .cpy_key_polity(map, yr)
+  if (!is.null(active)) {
+    rows <- rows[rows$polity_code %in% active, , drop = FALSE]
+  }
+  rows <- .cpy_mark_removed_polity(rows, reporting_polities %||% active)
   out <- .cpy_shares_polity(rows)
   attr(out, "deduplicated") <- .cpy_removed_polity(rows)
   attr(out, "overlap_kept") <- .cpy_overlap_kept_polity(rows)

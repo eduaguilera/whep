@@ -29,13 +29,16 @@
 .carbon_cell_support <- function(
   support = NULL,
   year = .carbon_support_year(),
-  geographic_key = NULL
+  geographic_key = NULL,
+  active_polities = NULL
 ) {
+  active_polities <- .check_active_polities(active_polities)
   if (is.null(geographic_key)) {
     geographic_key <- if (
-      !is.null(support) &&
-        .carbon_support_geo_key(support) %in%
-          c("polity_code", "reporting_polity_code")
+      !is.null(active_polities) ||
+        (!is.null(support) &&
+          .carbon_support_geo_key(support) %in%
+            c("polity_code", "reporting_polity_code"))
     ) {
       "polity"
     } else {
@@ -54,11 +57,12 @@
       raw |>
         .carbon_support_at_year(year) |>
         .carbon_support_ensure_polity(year) |>
-        .carbon_support_to_polity(year)
+        .carbon_support_to_polity(year, active_polities = active_polities)
     )
   }
   raw |>
     .carbon_support_at_year(year) |>
+    .filter_active_support(active_polities, year = year) |>
     .carbon_key_recorded(year) |>
     .carbon_support_to_area_code()
 }
@@ -102,7 +106,7 @@
 
 # Polity-native single-year carbon support: keeps `polity_code` directly
 # without folding through numeric buckets.
-.carbon_support_to_polity <- function(support, year) {
+.carbon_support_to_polity <- function(support, year, active_polities = NULL) {
   .check_columns(
     support,
     c("lon", "lat", "polity_code", "cell_area_ha", "land_area_ha"),
@@ -116,6 +120,7 @@
       class = "whep_polity_grid_area"
     )
   }
+  support <- .filter_active_support(support, active_polities, year = year)
   cell_land <- support |>
     dplyr::summarise(
       cell_land_ha = sum(.data$land_area_ha),
