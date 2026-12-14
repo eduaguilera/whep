@@ -5,7 +5,7 @@
 \alias{polity_regions}
 \title{Polity-keyed regional and supranational groupings}
 \format{
-A tibble with one row per live polity in \link{polities} (1,301 rows) and 13
+A tibble with one row per live polity in \link{polities} (1,392 rows) and 13
 columns:
 \itemize{
 \item \code{polity_code}: Canonical periodized WHEP polity code (primary key, unique,

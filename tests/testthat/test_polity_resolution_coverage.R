@@ -128,11 +128,11 @@ testthat::test_that("an absent polity is one no reporting area names", {
   # until whep#860 gave `F206-2011-2025` a row keyed on the aggregation bucket.
   testthat::expect_gt(nrow(absent), 100L)
   #
-  # 7 -> 21 with the whep-polities d45990a3 re-sync (#1306): upstream minted
-  # fourteen more combined reporting units for the pre-FAOSTAT label sources
-  # (the Cameroons, French North Africa, Gilbert and Ellice, ...). None is a
-  # FAOSTAT area, so none has a crosswalk row to be absent from.
-  testthat::expect_equal(sum(absent$polity_type == "aggregate"), 21L)
+  # 7 -> 21 with whep-polities d45990a3 (#1306), and 21 -> 62 with
+  # whep-polities@f480240b (#1671), which added 41 combined pre-FAOSTAT /
+  # whep-normalize reporting aggregates. None is a FAOSTAT area, so none has a
+  # crosswalk row to be absent from.
+  testthat::expect_equal(sum(absent$polity_type == "aggregate"), 62L)
 
   # The invariant that makes absence structural: no absent AGGREGATE carries a
   # prefix that any reporting area carries, so the row space has no slot to put
@@ -146,7 +146,7 @@ testthat::test_that("an absent polity is one no reporting area names", {
   )
 })
 
-testthat::test_that("absent aggregates are label-reachable but for two", {
+testthat::test_that("absent aggregates are label-reachable but for three", {
   testthat::skip_if_not_installed("sf")
 
   absent <- .absent_from_crosswalk()
@@ -154,32 +154,72 @@ testthat::test_that("absent aggregates are label-reachable but for two", {
   reachable <- aggregates$polity_code %in%
     whep::polity_label_aliases$polity_code
 
-  # Five resolve by the LABEL route instead of by an area code, which is the
-  # route a pre-FAOSTAT combined reporting unit is supposed to take: it never
-  # had an area code to be absent from.
-  # Nineteen since the whep-polities d45990a3 re-sync (#1306), which brought
-  # the labels for fourteen new combined units and one for `CODRU-1922-1960`.
+  # Combined pre-FAOSTAT reporting units resolve by the LABEL route instead of
+  # by a FAOSTAT area code: they never had a reporting area code to be absent
+  # from. All 41 newly minted aggregates in whep-polities@f480240b are
+  # label-reachable (59 of 62).
   testthat::expect_setequal(
     aggregates$polity_code[reachable],
     c(
+      "ADCSOC-1886-1967",
+      "AEFXG-1919-1960",
       "AOI-1936-1941",
+      "ATGKNA-1937-1960",
+      "AUS-XVIC-1901-2025",
       "BFCM-1920-1960",
+      "CANUSA-1886-1949",
+      "CCKCXR-1888-1958",
+      "CHNT-1947-1949",
       "CHT-1949-1950",
       "CHT-1950-2025",
       "CODRU-1922-1960",
+      "COKTKL-1926-1965",
+      "EGYSYR-1925-1961",
+      "ESP-PEN-1833-2025",
+      "ESP-PENC-1833-2025",
+      "ESP-XPL-1833-2025",
       "FNA-1912-1956",
+      "FWI-1816-2025",
+      "GABCOG-1912-1919",
+      "GABCOG-1919-1960",
       "GCT-1919-1956",
       "GEI-1892-1916",
       "GEI-1916-1976",
+      "GKMT-1884-1912",
+      "GKMT-1912-1916",
+      "GKMT-1916-1917",
+      "HIM4-1913-2025",
+      "INDPAK-1947-1949",
+      "INDPAK-1949-1971",
+      "JAMCYM-1863-1962",
+      "JAMLCA-1937-1962",
+      "JAMTCA-1873-1962",
+      "JAMVCT-1937-1962",
+      "KEUG-1907-1924",
+      "KEUG-1924-1962",
       "KORP-1948-1953",
+      "KORP-1953-2025",
+      "LBY-CF-1943-1963",
       "MASG-1946-1963",
+      "MDGCOM-1886-1960",
+      "MSRKNA-1937-1960",
       "NGBC-1916-1960",
+      "NRUBAN-1900-1952",
       "NZI-1926-1965",
       "PAPNG-1920-1949",
+      "RHOD-1911-1953",
+      "RPM-1934-1952",
+      "SOMBI-1908-1960",
       "SSM-1914-1945",
       "SYL-1920-1944",
       "SYL-1944-1953",
-      "USA-FLLA-1845-2025"
+      "SYL-1953-1967",
+      "TCDCAF-1906-1912",
+      "TCDCAF-1912-1919",
+      "TCDCAF-1919-1960",
+      "UKCD-1800-2025",
+      "USA-FLLA-1845-2025",
+      "WIF-1958-1962"
     )
   )
 
