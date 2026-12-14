@@ -7,12 +7,16 @@ The cell-by-polity intersection is not measured here: it is read from the
 polycell support table (read_polycell_support()), which is that
 intersection measured geodesically on s2 and keyed on each polity's validity
 interval.
-A cell's land is shared among the polities whose territory covers it, in
-proportion to that territory renormalised to one per cell, which is the rule
-build_cell_polity_fraction() already uses. Renormalising matters: LUH2's
-state fractions are fractions of the whole cell and already discount open
-water, so weighting them by a raw coastal cell's land share would discount it
-twice and lose 12-15% of the land of an island or heavily coastal country.
+A cell's land is shared among the polities whose territory covers it in
+proportion to their polity_area_ha, capped at the cell's terrestrial area
+(terrestrial_ha from read_luh2_terrestrial(), falling back to
+cell_area_ha from support). When polities partition a cell disjointly
+(including coastal cells where total polygon area is below the cap), the
+denominator equals the sum of polity areas so coastal land is never double-
+discounted. When an overlapping historical umbrella and its constituent
+polities coexist in the same cell (sum(frac) &amp;gt; cap), capping the
+denominator at the cell's terrestrial/cell area prevents umbrellas and their
+constituents from being halved.
 fill_proxy_growth() consumes only this series' year-on-year ratios, so a
 change of territory can only reach the back-cast as a ratio. What that ratio
 should be is a real choice, and boundary_step makes it:
@@ -40,12 +44,16 @@ The cell-by-polity intersection is not measured here: it is read from the
 polycell support table (read_polycell_support()), which is that
 intersection measured geodesically on s2 and keyed on each polity's validity
 interval.
-A cell's land is shared among the polities whose territory covers it, in
-proportion to that territory renormalised to one per cell, which is the rule
-build_cell_polity_fraction() already uses. Renormalising matters: LUH2's
-state fractions are fractions of the whole cell and already discount open
-water, so weighting them by a raw coastal cell's land share would discount it
-twice and lose 12-15% of the land of an island or heavily coastal country.
+A cell's land is shared among the polities whose territory covers it in
+proportion to their polity_area_ha, capped at the cell's terrestrial area
+(terrestrial_ha from read_luh2_terrestrial(), falling back to
+cell_area_ha from support). When polities partition a cell disjointly
+(including coastal cells where total polygon area is below the cap), the
+denominator equals the sum of polity areas so coastal land is never double-
+discounted. When an overlapping historical umbrella and its constituent
+polities coexist in the same cell (sum(frac) &amp;gt; cap), capping the
+denominator at the cell's terrestrial/cell area prevents umbrellas and their
+constituents from being halved.
 fill_proxy_growth() consumes only this series' year-on-year ratios, so a
 change of territory can only reach the back-cast as a ratio. What that ratio
 should be is a real choice, and boundary_step makes it:
@@ -113,12 +121,16 @@ year, instead of inside present-day borders.</p>
 polycell support table (<code><a href="read_polycell_support.html">read_polycell_support()</a></code>), which is that
 intersection measured geodesically on s2 and keyed on each polity's validity
 interval.</p>
-<p>A cell's land is shared among the polities whose territory covers it, in
-proportion to that territory renormalised to one per cell, which is the rule
-<code>build_cell_polity_fraction()</code> already uses. Renormalising matters: LUH2's
-state fractions are fractions of the whole cell and already discount open
-water, so weighting them by a raw coastal cell's land share would discount it
-twice and lose 12-15% of the land of an island or heavily coastal country.</p>
+<p>A cell's land is shared among the polities whose territory covers it in
+proportion to their <code>polity_area_ha</code>, capped at the cell's terrestrial area
+(<code>terrestrial_ha</code> from <code><a href="read_luh2_terrestrial.html">read_luh2_terrestrial()</a></code>, falling back to
+<code>cell_area_ha</code> from <code>support</code>). When polities partition a cell disjointly
+(including coastal cells where total polygon area is below the cap), the
+denominator equals the sum of polity areas so coastal land is never double-
+discounted. When an overlapping historical umbrella and its constituent
+polities coexist in the same cell (<code>sum(frac) &gt; cap</code>), capping the
+denominator at the cell's terrestrial/cell area prevents umbrellas and their
+constituents from being halved.</p>
 <p><code><a href="fill_proxy_growth.html">fill_proxy_growth()</a></code> consumes only this series' year-on-year ratios, so a
 change of territory can only reach the back-cast as a ratio. What that ratio
 should be is a real choice, and <code>boundary_step</code> makes it:</p><ul><li><p><code>"relink"</code> re-measures the previous year inside the <strong>incoming</strong>
@@ -180,9 +192,11 @@ figure this method exists to replace (whep#761).</p></dd>
 <dd><p>Named list of pre-loaded inputs bypassing the readers, for tests:
 <code>polity_areas</code> (<code>year</code>, <code>polity_code</code>), <code>support</code> (a
 <code><a href="read_polycell_support.html">read_polycell_support()</a></code> table), <code>cover</code> (<code>polity_code</code>, <code>lon</code>, <code>lat</code>,
-<code>frac</code>, which is <code>support</code> already reduced to one weight per cell) and
-<code>cell_areas</code> (<code>year</code>, <code>lon</code>, <code>lat</code>, <code>land_use</code>, <code>area_ha</code>). Each falls back
-to its reader when absent.</p></dd>
+<code>frac</code>, optionally <code>cell_area_ha</code>, which is <code>support</code> already reduced to
+one weight per cell), <code>cell_areas</code> (<code>year</code>, <code>lon</code>, <code>lat</code>, <code>land_use</code>,
+<code>area_ha</code>), and <code>cell_land</code> (<code>lon</code>, <code>lat</code>, <code>terrestrial_ha</code>, as
+<code><a href="read_luh2_terrestrial.html">read_luh2_terrestrial()</a></code> returns it). Each falls back to its reader when
+absent.</p></dd>
 
 
 <dt id="arg-example">example<a class="anchor" aria-label="anchor" href="#arg-example"></a></dt>

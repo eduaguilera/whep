@@ -125,7 +125,11 @@ parsed out of <code>polity_code</code>. The intervals of one polity must partiti
 time: two that overlap are an error rather than a shape the producer
 reconciles, and abort with class <code>whep_pcs_overlapping_interval</code>. Optional
 <code>wiki_status</code>, <code>polity_type</code>, and <code>polygon_status</code> columns are honoured;
-an optional caller-supplied <code>area_code</code> column passes through untouched.</p></dd>
+an optional caller-supplied <code>area_code</code> column passes through untouched.
+When <code>geometries</code> is <code>NULL</code> (the default world support), rows with
+<code>polity_type == "subnational"</code> are excluded because provinces belong in
+<code>polycell_support_subnational</code>; when <code>geometries</code> is explicitly supplied,
+subnational rows are retained.</p></dd>
 
 
 <dt id="arg-water">water<a class="anchor" aria-label="anchor" href="#arg-water"></a></dt>

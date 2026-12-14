@@ -60,7 +60,10 @@ build_polycell_support(
   and abort with class `whep_pcs_overlapping_interval`. Optional
   `wiki_status`, `polity_type`, and `polygon_status` columns are
   honoured; an optional caller-supplied `area_code` column passes
-  through untouched.
+  through untouched. When `geometries` is `NULL` (the default world
+  support), rows with `polity_type == "subnational"` are excluded
+  because provinces belong in `polycell_support_subnational`; when
+  `geometries` is explicitly supplied, subnational rows are retained.
 
 - water:
 

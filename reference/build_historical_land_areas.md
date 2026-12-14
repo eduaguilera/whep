@@ -11,13 +11,18 @@ the polycell support table
 which is that intersection measured geodesically on s2 and keyed on each
 polity's validity interval.
 
-A cell's land is shared among the polities whose territory covers it, in
-proportion to that territory renormalised to one per cell, which is the
-rule `build_cell_polity_fraction()` already uses. Renormalising matters:
-LUH2's state fractions are fractions of the whole cell and already
-discount open water, so weighting them by a raw coastal cell's land
-share would discount it twice and lose 12-15% of the land of an island
-or heavily coastal country.
+A cell's land is shared among the polities whose territory covers it in
+proportion to their `polity_area_ha`, capped at the cell's terrestrial
+area (`terrestrial_ha` from
+[`read_luh2_terrestrial()`](https://eduaguilera.github.io/whep/reference/read_luh2_terrestrial.md),
+falling back to `cell_area_ha` from `support`). When polities partition
+a cell disjointly (including coastal cells where total polygon area is
+below the cap), the denominator equals the sum of polity areas so
+coastal land is never double- discounted. When an overlapping historical
+umbrella and its constituent polities coexist in the same cell
+(`sum(frac) > cap`), capping the denominator at the cell's
+terrestrial/cell area prevents umbrellas and their constituents from
+being halved.
 
 [`fill_proxy_growth()`](https://eduaguilera.github.io/whep/reference/fill_proxy_growth.md)
 consumes only this series' year-on-year ratios, so a change of territory
@@ -92,10 +97,12 @@ build_historical_land_areas(
   Named list of pre-loaded inputs bypassing the readers, for tests:
   `polity_areas` (`year`, `polity_code`), `support` (a
   [`read_polycell_support()`](https://eduaguilera.github.io/whep/reference/read_polycell_support.md)
-  table), `cover` (`polity_code`, `lon`, `lat`, `frac`, which is
-  `support` already reduced to one weight per cell) and `cell_areas`
-  (`year`, `lon`, `lat`, `land_use`, `area_ha`). Each falls back to its
-  reader when absent.
+  table), `cover` (`polity_code`, `lon`, `lat`, `frac`, optionally
+  `cell_area_ha`, which is `support` already reduced to one weight per
+  cell), `cell_areas` (`year`, `lon`, `lat`, `land_use`, `area_ha`), and
+  `cell_land` (`lon`, `lat`, `terrestrial_ha`, as
+  [`read_luh2_terrestrial()`](https://eduaguilera.github.io/whep/reference/read_luh2_terrestrial.md)
+  returns it). Each falls back to its reader when absent.
 
 - example:
 
