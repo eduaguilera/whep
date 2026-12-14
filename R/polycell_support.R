@@ -41,6 +41,10 @@
 #'   reconciles, and abort with class `whep_pcs_overlapping_interval`. Optional
 #'   `wiki_status`, `polity_type`, and `polygon_status` columns are honoured;
 #'   an optional caller-supplied `area_code` column passes through untouched.
+#'   When `geometries` is `NULL` (the default world support), rows with
+#'   `polity_type == "subnational"` are excluded because provinces belong in
+#'   `polycell_support_subnational`; when `geometries` is explicitly supplied,
+#'   subnational rows are retained.
 #' @param water Optional per-cell `tibble` of inland water with `lon`, `lat`
 #'   and `water_frac`, a fraction of the **whole** cell, as
 #'   [read_glwd_water()] returns it.
@@ -256,8 +260,13 @@ build_polycell_support <- function(
   withr::defer(suppressMessages(sf::sf_use_s2(old_s2)))
   suppressMessages(sf::sf_use_s2(TRUE))
 
+  default_geoms <- is.null(geometries)
   geometries <- geometries %||% get_polity_geometries()
-  polities <- .pcs_prepare_polities(geometries, aggregates)
+  polities <- .pcs_prepare_polities(
+    geometries,
+    aggregates,
+    exclude_subnational = default_geoms
+  )
   ice_union <- .pcs_prepare_ice(ice)
   layers <- .pcs_layers_supplied(water, ice_union)
   support <- polities |>
@@ -399,7 +408,8 @@ expand_polycell_years <- function(support, years) {
 # whose whole contract is that it double-counts.
 .pcs_prepare_polities <- function(
   geometries,
-  aggregates = c("exclude", "overlap_layer")
+  aggregates = c("exclude", "overlap_layer"),
+  exclude_subnational = FALSE
 ) {
   aggregates <- rlang::arg_match(aggregates)
   if (!inherits(geometries, "sf")) {
@@ -411,8 +421,18 @@ expand_polycell_years <- function(support, years) {
     "geometries"
   )
   attrs <- sf::st_drop_geometry(geometries)
+  polity_type <- .pcs_col(attrs, "polity_type", NA_character_)
+  is_aggregate <- polity_type %in% "aggregate"
+  is_subnational <- polity_type %in% "subnational"
+  # `.polity_is_live()` is the package's one reading of which rows are dead, so
+  # the producer's filter and `.active_polities()`'s tie-break cannot drift.
+  live <- .polity_is_live(.pcs_col(attrs, "wiki_status", NA_character_)) &
+    (identical(aggregates, "overlap_layer") | !is_aggregate) &
+    (!isTRUE(exclude_subnational) | !is_subnational)
+  geometries <- geometries[live, ]
+  attrs <- attrs[live, , drop = FALSE]
+  is_aggregate <- is_aggregate[live]
   usable <- .pcs_usable_geometry(sf::st_geometry(geometries))
-  is_aggregate <- .pcs_col(attrs, "polity_type", NA_character_) %in% "aggregate"
   start_year <- as.integer(attrs$start_year)
   end_year <- as.integer(attrs$end_year)
   # An empty or NA-bounded validity interval matches no year, so the interval
@@ -434,11 +454,7 @@ expand_polycell_years <- function(support, years) {
   if (rlang::has_name(attrs, "area_code")) {
     out$area_code <- as.integer(attrs$area_code)
   }
-  # `.polity_is_live()` is the package's one reading of which rows are dead, so
-  # the producer's filter and `.active_polities()`'s tie-break cannot drift.
-  live <- .polity_is_live(.pcs_col(attrs, "wiki_status", NA_character_)) &
-    (identical(aggregates, "overlap_layer") | !is_aggregate)
-  out[live, ]
+  out
 }
 
 # How usable each polity polygon is, recorded on every polycell it produces and

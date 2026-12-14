@@ -37,9 +37,11 @@ figure this method exists to replace (whep#761).}
 \item{data}{Named list of pre-loaded inputs bypassing the readers, for tests:
 \code{polity_areas} (\code{year}, \code{polity_code}), \code{support} (a
 \code{\link[=read_polycell_support]{read_polycell_support()}} table), \code{cover} (\code{polity_code}, \code{lon}, \code{lat},
-\code{frac}, which is \code{support} already reduced to one weight per cell) and
-\code{cell_areas} (\code{year}, \code{lon}, \code{lat}, \code{land_use}, \code{area_ha}). Each falls back
-to its reader when absent.}
+\code{frac}, optionally \code{cell_area_ha}, which is \code{support} already reduced to
+one weight per cell), \code{cell_areas} (\code{year}, \code{lon}, \code{lat}, \code{land_use},
+\code{area_ha}), and \code{cell_land} (\code{lon}, \code{lat}, \code{terrestrial_ha}, as
+\code{\link[=read_luh2_terrestrial]{read_luh2_terrestrial()}} returns it). Each falls back to its reader when
+absent.}
 
 \item{example}{If \code{TRUE}, return a small fixture instead of reading remote
 data. Defaults to \code{FALSE}.}
@@ -59,12 +61,16 @@ polycell support table (\code{\link[=read_polycell_support]{read_polycell_suppor
 intersection measured geodesically on s2 and keyed on each polity's validity
 interval.
 
-A cell's land is shared among the polities whose territory covers it, in
-proportion to that territory renormalised to one per cell, which is the rule
-\code{build_cell_polity_fraction()} already uses. Renormalising matters: LUH2's
-state fractions are fractions of the whole cell and already discount open
-water, so weighting them by a raw coastal cell's land share would discount it
-twice and lose 12-15\% of the land of an island or heavily coastal country.
+A cell's land is shared among the polities whose territory covers it in
+proportion to their \code{polity_area_ha}, capped at the cell's terrestrial area
+(\code{terrestrial_ha} from \code{\link[=read_luh2_terrestrial]{read_luh2_terrestrial()}}, falling back to
+\code{cell_area_ha} from \code{support}). When polities partition a cell disjointly
+(including coastal cells where total polygon area is below the cap), the
+denominator equals the sum of polity areas so coastal land is never double-
+discounted. When an overlapping historical umbrella and its constituent
+polities coexist in the same cell (\code{sum(frac) > cap}), capping the
+denominator at the cell's terrestrial/cell area prevents umbrellas and their
+constituents from being halved.
 
 \code{fill_proxy_growth()} consumes only this series' year-on-year ratios, so a
 change of territory can only reach the back-cast as a ratio. What that ratio

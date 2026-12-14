@@ -390,4 +390,164 @@ test_that(".polities_by_year reads real validity spans without fabricating pre-1
 
   p1920 <- whep:::.polities_by_year(1920L)
   expect_false("PAK-1937-1947" %in% p1920$polity_code)
+
+  # Subnational provinces belong to the subnational support, not national land.
+  pol <- sf::st_drop_geometry(whep::polities)
+  sub_1900 <- pol$polity_code[
+    whep:::.polity_is_live(pol$wiki_status) &
+      pol$polity_type %in% "subnational" &
+      pol$start_year <= 1900L &
+      pol$end_year > 1900L
+  ]
+  expect_gt(length(sub_1900), 0L)
+  expect_false(any(sub_1900 %in% p1900$polity_code))
+})
+
+test_that("overlapping umbrella and constituents are never halved", {
+  # Cell 1 (interior): U = 100 covers A = 40 + B = 60, cap 100 ha.
+  # Cell 2 (coastal):  U = 30 covers A = 30, cap 30 ha.
+  # Cell 3 (border):   U = 40 covers A = 40 alongside neighbor N = 60,
+  #                    cap 100 ha.
+  support <- tibble::tribble(
+    ~polity_code, ~lon, ~lat, ~polity_area_ha, ~cell_area_ha,
+    "U",          0.25, 0.25, 100,             100,
+    "A",          0.25, 0.25,  40,             100,
+    "B",          0.25, 0.25,  60,             100,
+    "U",          0.75, 0.25,  30,             100,
+    "A",          0.75, 0.25,  30,             100,
+    "U",          1.25, 0.25,  40,             100,
+    "A",          1.25, 0.25,  40,             100,
+    "N",          1.25, 0.25,  60,             100
+  )
+  cell_land <- tibble::tribble(
+    ~lon, ~lat, ~terrestrial_ha,
+    0.25, 0.25, 100,
+    0.75, 0.25,  30,
+    1.25, 0.25, 100
+  )
+  cell_areas <- tidyr::expand_grid(
+    year = 1900L,
+    lon = c(0.25, 0.75, 1.25),
+    land_use = c("cropland", "grassland")
+  ) |>
+    dplyr::mutate(lat = 0.25, area_ha = 1e6)
+  polity_areas <- tibble::tibble(
+    year = 1900L,
+    polity_code = c("U", "A", "B", "N")
+  )
+
+  res <- whep::build_historical_land_areas(
+    years = 1900L,
+    data = list(
+      polity_areas = polity_areas,
+      support = support,
+      cell_areas = cell_areas,
+      cell_land = cell_land
+    )
+  )
+  vals <- stats::setNames(res$Cropland, res$polity_code)
+  # Cell 1: U = 1.0, A = 0.4, B = 0.6.
+  # Cell 2: U = 1.0, A = 1.0 (coastal overlap, zero halving).
+  # Cell 3: U = 0.4, A = 0.4, N = 0.6 (neighbor un-squeezed).
+  expect_equal(vals[["U"]], 2.4, tolerance = 1e-9)
+  expect_equal(vals[["A"]], 1.8, tolerance = 1e-9)
+  expect_equal(vals[["B"]], 0.6, tolerance = 1e-9)
+  expect_equal(vals[["N"]], 0.6, tolerance = 1e-9)
+  expect_equal(vals[["U"]], vals[["A"]] + vals[["B"]], tolerance = 1e-9)
+})
+
+test_that("disjoint coastal single-polity and border cells conserve 100% land", {
+  # Cell 1: single island covering 30% of cell (terrestrial_ha = 30) -> share 1.
+  # Cell 2: two coastal neighbors (10% each, terrestrial_ha = 30) -> 0.5 each.
+  support <- tibble::tribble(
+    ~polity_code, ~lon, ~lat, ~polity_area_ha, ~cell_area_ha,
+    "ISL",        0.25, 0.25,  30,             100,
+    "C1",         0.75, 0.25,  10,             100,
+    "C2",         0.75, 0.25,  10,             100
+  )
+  cell_land <- tibble::tribble(
+    ~lon, ~lat, ~terrestrial_ha,
+    0.25, 0.25,  30,
+    0.75, 0.25,  30
+  )
+  cell_areas <- tidyr::expand_grid(
+    year = 1900L,
+    lon = c(0.25, 0.75),
+    land_use = c("cropland", "grassland")
+  ) |>
+    dplyr::mutate(lat = 0.25, area_ha = 1e6)
+  polity_areas <- tibble::tibble(
+    year = 1900L,
+    polity_code = c("ISL", "C1", "C2")
+  )
+
+  res <- whep::build_historical_land_areas(
+    years = 1900L,
+    data = list(
+      polity_areas = polity_areas,
+      support = support,
+      cell_areas = cell_areas,
+      cell_land = cell_land
+    )
+  )
+  vals <- stats::setNames(res$Cropland, res$polity_code)
+  expect_equal(vals[["ISL"]], 1.0, tolerance = 1e-9)
+  expect_equal(vals[["C1"]], 0.5, tolerance = 1e-9)
+  expect_equal(vals[["C2"]], 0.5, tolerance = 1e-9)
+
+  # Without `cell_land`, `cell_area_ha` fallback still conserves coastal land.
+  res_fallback <- whep::build_historical_land_areas(
+    years = 1900L,
+    data = list(
+      polity_areas = polity_areas,
+      support = support,
+      cell_areas = cell_areas
+    )
+  )
+  vals_fb <- stats::setNames(res_fallback$Cropland, res_fallback$polity_code)
+  expect_equal(vals_fb[["ISL"]], 1.0, tolerance = 1e-9)
+  expect_equal(vals_fb[["C1"]], 0.5, tolerance = 1e-9)
+  expect_equal(vals_fb[["C2"]], 0.5, tolerance = 1e-9)
+})
+
+test_that("cell_area_ha passes through .polity_cell_cover and cell_land guards work", {
+  sup <- dplyr::mutate(.two_cell_support(), cell_area_ha = 250)
+  cover <- whep:::.polity_cell_cover(c("OLD", "NEW"), sup) |>
+    tibble::as_tibble()
+  expect_equal(
+    names(cover),
+    c("polity_code", "lon", "lat", "frac", "cell_area_ha")
+  )
+  expect_true(all(cover$cell_area_ha == 250))
+
+  # Missing required column in data$cell_land aborts loudly.
+  expect_error(
+    whep::build_historical_land_areas(
+      years = 1L,
+      data = list(
+        polity_areas = .two_cell_polity_areas()[year == 1L],
+        cover = .two_cell_cover(),
+        cell_areas = .two_cell_areas()[year == 1L],
+        cell_land = tibble::tibble(lon = 0.25, lat = 0.25)
+      )
+    ),
+    "terrestrial_ha"
+  )
+
+  # When cell_land misses a cell and cover has no cell_area_ha, cap falls back
+  # cleanly to sum(frac) rather than inflating disjoint neighbors.
+  shares <- whep:::.share_cell_weights(
+    data.table::data.table(
+      polity_code = c("C1", "C2"),
+      lon = c(0.25, 0.25),
+      lat = c(0.25, 0.25),
+      frac = c(40, 60)
+    ),
+    cell_land = tibble::tibble(lon = 9.75, lat = 9.75, terrestrial_ha = 100)
+  )
+  expect_equal(shares$share, c(0.4, 0.6), tolerance = 1e-9)
+
+  # Unset LUH2 env vars return NULL cleanly without aborting.
+  withr::local_envvar(WHEP_LUH2_DIR = "", WHEP_LUH2_V2H_DIR = "")
+  expect_null(whep:::.hist_land_cell_terrestrial(NULL))
 })
