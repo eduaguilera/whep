@@ -1440,11 +1440,12 @@ test_that("GRAFS support joins resolve province aliases to period-valid codes", 
   expect_equal(out$share, 1)
   expect_equal(out$Province_name, "Araba")
   keys <- .grafs_province_keys(tibble::tibble(
-    Province_name = c("Tenerife", "Tenerife"),
-    Year = c(1926, 1927)
+    Province_name = c("Tenerife", "Tenerife", "Tenerife"),
+    Year = c(1859, 1926, 1927)
   ))
   expect_true(is.na(keys$reporting_polity_code[1]))
   expect_identical(keys$reporting_polity_code[2], "ESP-38-1927-2025")
+  expect_identical(keys$reporting_polity_code[3], "ESP-38-1927-2025")
 })
 
 test_that("GRAFS rejects duplicate territorial support and invalid years", {

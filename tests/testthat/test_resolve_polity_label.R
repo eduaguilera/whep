@@ -504,3 +504,52 @@ testthat::test_that(".drop_contained_candidates() only drops members of a presen
   out_early <- whep:::.drop_contained_candidates(cand, 1900L)
   testthat::expect_equal(sort(out_early$polity_code), sort(cand$polity_code))
 })
+
+testthat::test_that(".drop_contained_candidates() walks multi-hop containment transitively", {
+  # FRA-67/68 -> FRA-ALS-1919-2025 (iso3 NA) -> FRA-1919-2025: without
+  # transitive traversal, FRA-67 and FRA-68 survive beside FRA-1919-2025 when
+  # the intermediate union is absent from `cand`.
+  fra_cand <- tibble::tibble(
+    polity_code = c(
+      "FRA-1919-2025",
+      "FRA-67-1919-2025",
+      "FRA-68-1919-2025"
+    )
+  )
+  testthat::expect_equal(
+    whep:::.drop_contained_candidates(fra_cand, 2000L)$polity_code,
+    "FRA-1919-2025"
+  )
+  testthat::expect_equal(
+    whep::resolve_polity_label("FRA", year = 2000L),
+    "FRA-1919-2025"
+  )
+
+  # Chile 2-hop union: CHL-BI-1976-2025 -> CHL-BINB-1976-2025 -> CHL-1902-2025.
+  chl_cand <- tibble::tibble(
+    polity_code = c("CHL-1902-2025", "CHL-BI-1976-2025")
+  )
+  testthat::expect_equal(
+    whep:::.drop_contained_candidates(chl_cand, 2000L)$polity_code,
+    "CHL-1902-2025"
+  )
+  testthat::expect_equal(
+    whep::resolve_polity_label("CHL", year = 2000L),
+    "CHL-1902-2025"
+  )
+
+  # Libya 2-hop union: CYR-1951-1963 -> LBY-CT-1934-1963 -> LBY-1951-2025.
+  lby_cand <- tibble::tibble(
+    polity_code = c("LBY-1951-2025", "CYR-1951-1963")
+  )
+  testthat::expect_equal(
+    whep:::.drop_contained_candidates(lby_cand, 1955L)$polity_code,
+    "LBY-1951-2025"
+  )
+  # Outside the 2-hop edge interval (1970 > 1963), neither is dropped.
+  lby_late <- whep:::.drop_contained_candidates(lby_cand, 1970L)
+  testthat::expect_equal(
+    sort(lby_late$polity_code),
+    sort(lby_cand$polity_code)
+  )
+})

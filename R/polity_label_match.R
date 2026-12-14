@@ -737,16 +737,16 @@ resolve_polity_label <- function(
 #'
 #' `cand` holds the live polities a label matched; `year` is the year asked
 #' for, or `NA`. A candidate that the published containment edge places inside
-#' another candidate -- over an edge whose interval covers `year`, or any edge
-#' when no year was given -- is removed, so the container answers for the
-#' identity the members merely share. Edge intervals follow the polity
-#' convention: start inclusive, end exclusive at a succession, inclusive at
-#' the open end; a member on its succession year steps aside either way,
-#' which can only hand the answer to its container.
+#' another candidate (directly or transitively through intermediate union
+#' polities) -- over edges whose intervals cover `year`, or any edge when no
+#' year was given -- is removed, so the container answers for the identity the
+#' members merely share. Edge intervals follow the polity convention: start
+#' inclusive, end exclusive at a succession, inclusive at the open end; a
+#' member on its succession year steps aside either way, which can only hand
+#' the answer to its container.
 #' @noRd
 .drop_contained_candidates <- function(cand, year) {
   edge <- polity_containment
-  edge <- edge[edge$container_code %in% cand$polity_code, , drop = FALSE]
   if (!is.na(year)) {
     edge <- edge[
       edge$start_year <= year & year <= edge$end_year,
@@ -754,7 +754,17 @@ resolve_polity_label <- function(
       drop = FALSE
     ]
   }
-  contained <- unique(edge$member_code)
+  contained <- character(0)
+  frontier <- unique(cand$polity_code)
+  while (length(frontier) > 0L) {
+    next_members <- unique(edge$member_code[edge$container_code %in% frontier])
+    next_members <- setdiff(next_members, contained)
+    if (length(next_members) == 0L) {
+      break
+    }
+    contained <- c(contained, next_members)
+    frontier <- next_members
+  }
   cand[!cand$polity_code %in% contained, , drop = FALSE]
 }
 

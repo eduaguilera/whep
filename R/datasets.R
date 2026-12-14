@@ -1120,7 +1120,7 @@
 #' normalized to `NA`.
 #'
 #' @format
-#' A tibble with one row per live polity in [polities] (1,301 rows) and 13
+#' A tibble with one row per live polity in [polities] (1,392 rows) and 13
 #' columns:
 #' - `polity_code`: Canonical periodized WHEP polity code (primary key, unique,
 #'   non-`NA`).

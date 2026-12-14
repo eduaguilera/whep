@@ -1542,11 +1542,26 @@ testthat::test_that("shipped polities excludes dead rows and ships renames", {
   testthat::skip_if_not_installed("sf")
   p <- sf::st_drop_geometry(whep::polities)
   testthat::expect_false(any(p$wiki_status %in% c("retired", "superseded")))
-  testthat::expect_equal(nrow(p), 1301L)
+  testthat::expect_equal(nrow(p), 1392L)
   testthat::expect_identical(
     attr(whep::polities, "upstream_identity_sha256"),
-    "3947fca0f27213f33f1eabf48ae7d52b8da045d8863676f68b003707ac886d7f"
+    "80db6a0cccabb442a0b995b3af9eac1a9497f79761cabc60c30e56af9c2c01be"
   )
+  # Schema v3 geodesic WGS84 polygon area contract (whep-polities #600 / #755).
+  has_geom <- p$has_geometry
+  testthat::expect_true(all(
+    p$polygon_area_source[has_geom] == "geodesic_wgs84"
+  ))
+  testthat::expect_true(all(is.na(p$polygon_area_source[!has_geom])))
+  testthat::expect_false(anyNA(p$polygon_area_km2[has_geom]))
+  testthat::expect_false(anyNA(p$computed_polygon_area_km2[has_geom]))
+  testthat::expect_true(all(is.na(p$polygon_area_km2[!has_geom])))
+  testthat::expect_true(all(is.na(p$computed_polygon_area_km2[!has_geom])))
+  testthat::expect_equal(
+    as.numeric(p$polygon_area_km2[has_geom]),
+    p$computed_polygon_area_km2[has_geom]
+  )
+
   unmapped <- attr(whep::polities, "faostat_unmapped_areas")
   testthat::expect_identical(unmapped$group_code_min, 5000L)
   testthat::expect_identical(unmapped$deliberate_area_codes, 351L)
@@ -1557,7 +1572,7 @@ testthat::test_that("shipped polities excludes dead rows and ships renames", {
 
   ren <- whep::polity_code_renames
   testthat::expect_s3_class(ren, "tbl_df")
-  testthat::expect_equal(nrow(ren), 307L)
+  testthat::expect_equal(nrow(ren), 309L)
   testthat::expect_true(all(c("old_code", "new_code") %in% names(ren)))
   testthat::expect_false(anyNA(ren$old_code))
   testthat::expect_false(anyNA(ren$new_code))
