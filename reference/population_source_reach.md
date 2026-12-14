@@ -86,7 +86,7 @@ less ground than the period's territory).
 
 ``` r
 population_source_reach(c("BEL", "LUX", "CZE", "SVK", "CUW"))
-#> # A tibble: 305 × 10
+#> # A tibble: 304 × 10
 #>    area_code polity_code  polity_name own_iso3 map_year_start map_year_end reach
 #>        <int> <chr>        <chr>       <chr>             <int>        <int> <chr>
 #>  1         1 ARM-1991-20… Armenia     ARM                1992         2024 unre…
@@ -99,7 +99,7 @@ population_source_reach(c("BEL", "LUX", "CZE", "SVK", "CUW"))
 #>  8         7 ANG-1905-19… Angola (19… AGO                1961         1974 unre…
 #>  9         7 AGO-1975-20… Angola (in… AGO                1975         2024 unre…
 #> 10         8 ATG-1800-20… Antigua an… ATG                1961         2024 unre…
-#> # ℹ 295 more rows
+#> # ℹ 294 more rows
 #> # ℹ 3 more variables: n_iso3 <int>, iso3_reached <chr>,
 #> #   extent_exceeds_iso3 <lgl>
 ```
