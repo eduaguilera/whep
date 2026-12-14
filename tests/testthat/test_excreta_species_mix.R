@@ -405,7 +405,7 @@ testthat::test_that("fallback excreta pools apart from grazing excreta", {
 testthat::test_that("the engine rows price grazing and fallback N apart", {
   out <- whep:::.manure_to_n_inputs(.esm_grazing_and_fallback())
   testthat::expect_equal(sum(out$n_input_t), 5)
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
   for (regime in c("wet", "dry")) {
     .esm_expect_priced_apart(.esm_price_excreta(out, key, regime), regime)
   }

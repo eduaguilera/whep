@@ -387,7 +387,7 @@ testthat::test_that("the bedding supply is national, keyed on the territory", {
     supply,
     c("year", "territory", "bedding_dm_t", "bedding_c_t", "bedding_n_t")
   )
-  testthat::expect_identical(supply$territory, "10")
+  testthat::expect_identical(supply$territory, "AUS-1901-2025")
 })
 
 testthat::test_that("recycling and the residue removals read one destiny argument set", {

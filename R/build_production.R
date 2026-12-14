@@ -308,7 +308,7 @@ build_primary_production <- function(
     dplyr::select(
       year,
       polity_code,
-      dplyr::all_of(.prod_legacy_geo_col()),
+      area_code,
       item_prod_code,
       item_cbs_code,
       live_anim_code,
@@ -423,18 +423,13 @@ build_primary_production <- function(
 
 # -- Policy 11 Boundary-1 / Boundary-2 polity helpers --------------------------
 
-.prod_legacy_geo_col <- function() {
-  "area_code"
-}
-
 .prod_polity_legacy_map <- function() {
   cw <- whep::polity_area_crosswalk
-  legacy_col <- .prod_legacy_geo_col()
-  ok <- !is.na(cw[["polity_code"]]) & !is.na(cw[[legacy_col]])
-  sub <- cw[ok, c("polity_code", legacy_col), drop = FALSE]
+  ok <- !is.na(cw[["polity_code"]]) & !is.na(cw[["area_code"]])
+  sub <- cw[ok, c("polity_code", "area_code"), drop = FALSE]
   sub <- sub[!duplicated(sub[["polity_code"]]), , drop = FALSE]
   stats::setNames(
-    as.integer(sub[[legacy_col]]),
+    as.integer(sub[["area_code"]]),
     as.character(sub[["polity_code"]])
   )
 }
@@ -482,12 +477,10 @@ build_primary_production <- function(
   yr_v <- yr[valid]
   key <- .pack_area_year(ac_v, yr_v) %||% paste(ac_v, yr_v, sep = "_")
   keep <- !duplicated(key)
-  legacy_col <- .prod_legacy_geo_col()
-  u_keys <- data.table::data.table(year = yr_v[keep])
-  u_keys[, (legacy_col) := ac_v[keep]]
+  u_keys <- data.table::data.table(year = yr_v[keep], area_code = ac_v[keep])
   res <- .add_polity_columns_dt(
     u_keys,
-    code_col = legacy_col,
+    code_col = "area_code",
     year_col = "year",
     include_unmapped = TRUE,
     backcast_anchor = 1961L
@@ -495,16 +488,16 @@ build_primary_production <- function(
   resolved <- as.character(res[["polity_code"]])
   if (isTRUE(fallback_retired) && anyNA(resolved)) {
     cw <- whep::polity_area_crosswalk
-    cw_ok <- !is.na(cw[[legacy_col]]) & !is.na(cw[["polity_code"]])
+    cw_ok <- !is.na(cw[["area_code"]]) & !is.na(cw[["polity_code"]])
     cw_sub <- cw[cw_ok, , drop = FALSE]
     ord <- order(
-      as.integer(cw_sub[[legacy_col]]),
+      as.integer(cw_sub[["area_code"]]),
       -as.integer(cw_sub[["polity_end_year"]])
     )
     cw_sub <- cw_sub[ord, , drop = FALSE]
-    cw_sub <- cw_sub[!duplicated(cw_sub[[legacy_col]]), , drop = FALSE]
+    cw_sub <- cw_sub[!duplicated(cw_sub[["area_code"]]), , drop = FALSE]
     miss_u <- is.na(resolved)
-    idx <- match(ac_v[keep][miss_u], as.integer(cw_sub[[legacy_col]]))
+    idx <- match(ac_v[keep][miss_u], as.integer(cw_sub[["area_code"]]))
     resolved[miss_u] <- as.character(cw_sub[["polity_code"]][idx])
   }
   out[valid] <- resolved[match(key, key[keep])]
@@ -518,8 +511,7 @@ build_primary_production <- function(
   } else {
     data.table::setDT(as.list(df))
   }
-  legacy_col <- .prod_legacy_geo_col()
-  has_legacy <- legacy_col %in% names(out) && "year" %in% names(out)
+  has_legacy <- "area_code" %in% names(out) && "year" %in% names(out)
   if (!"polity_code" %in% names(out)) {
     out[, polity_code := NA_character_]
   } else {
@@ -542,7 +534,7 @@ build_primary_production <- function(
   }
   if (any(need) && has_legacy) {
     resolved <- .prod_resolve_polity_vec(
-      out[[legacy_col]][need],
+      out[["area_code"]][need],
       out[["year"]][need],
       fallback_retired = fallback_retired
     )
@@ -561,9 +553,8 @@ build_primary_production <- function(
   drop_legacy = TRUE,
   fallback_retired = FALSE
 ) {
-  legacy_col <- .prod_legacy_geo_col()
   was_dt <- data.table::is.data.table(df)
-  has_legacy <- legacy_col %in% names(df)
+  has_legacy <- "area_code" %in% names(df)
   had_polity <- "polity_code" %in% names(df)
   dt <- .prod_ensure_polity(
     if (was_dt) df else data.table::setDT(as.list(df)),
@@ -571,16 +562,16 @@ build_primary_production <- function(
   )
   leg_map <- NULL
   if (has_legacy && nrow(dt) > 0L) {
-    ok <- !is.na(dt[["polity_code"]]) & !is.na(dt[[legacy_col]])
+    ok <- !is.na(dt[["polity_code"]]) & !is.na(dt[["area_code"]])
     if (any(ok)) {
       pc <- as.character(dt[["polity_code"]][ok])
-      lc <- as.integer(dt[[legacy_col]][ok])
+      lc <- as.integer(dt[["area_code"]][ok])
       keep <- !duplicated(pc)
       leg_map <- stats::setNames(lc[keep], pc[keep])
     }
   }
   if (isTRUE(drop_legacy) && has_legacy) {
-    dt[, (legacy_col) := NULL]
+    dt[, area_code := NULL]
   }
   list(
     dt = dt,
@@ -593,31 +584,29 @@ build_primary_production <- function(
 }
 
 .prod_attach_legacy_col <- function(df, map = NULL) {
-  legacy_col <- .prod_legacy_geo_col()
-  if (legacy_col %in% names(df) || !"polity_code" %in% names(df)) {
+  if ("area_code" %in% names(df) || !"polity_code" %in% names(df)) {
     return(df)
   }
   vals <- .prod_polity_to_legacy(df[["polity_code"]], map = map)
   if (data.table::is.data.table(df)) {
     out <- data.table::copy(df)
-    data.table::set(out, j = legacy_col, value = vals)
+    data.table::set(out, j = "area_code", value = vals)
     return(out)
   }
   out <- tibble::as_tibble(df)
-  out[[legacy_col]] <- vals
+  out[["area_code"]] <- vals
   out
 }
 
 .prod_exit_polity <- function(df, ctx, keep_polity = FALSE) {
-  legacy_col <- .prod_legacy_geo_col()
   is_dt <- data.table::is.data.table(df)
   out <- if (is_dt) data.table::copy(df) else tibble::as_tibble(df)
-  if (isTRUE(ctx$has_legacy) && !(legacy_col %in% names(out))) {
+  if (isTRUE(ctx$has_legacy) && !("area_code" %in% names(out))) {
     vals <- .prod_polity_to_legacy(out[["polity_code"]], map = ctx$map)
     if (is_dt) {
-      data.table::set(out, j = legacy_col, value = vals)
+      data.table::set(out, j = "area_code", value = vals)
     } else {
-      out[[legacy_col]] <- vals
+      out[["area_code"]] <- vals
     }
   }
   if (
@@ -655,14 +644,13 @@ build_primary_production <- function(
 # DEU-1990-2025, EGY-1925-1967 vs EGY-1967-1979 vs EGY-1979-2025).
 .prod_multi_polity_spans <- function() {
   cw <- whep::polity_area_crosswalk
-  legacy_col <- .prod_legacy_geo_col()
-  ok <- !is.na(cw[[legacy_col]]) &
+  ok <- !is.na(cw[["area_code"]]) &
     !is.na(cw[["polity_code"]]) &
     !is.na(cw[["polity_start_year"]]) &
     !is.na(cw[["polity_end_year"]])
   sub <- unique(
     data.table::data.table(
-      .leg = as.integer(cw[[legacy_col]][ok]),
+      .leg = as.integer(cw[["area_code"]][ok]),
       polity_code = as.character(cw[["polity_code"]][ok]),
       .p_start = as.integer(cw[["polity_start_year"]][ok]),
       .p_end = as.integer(cw[["polity_end_year"]][ok])
@@ -730,7 +718,6 @@ build_primary_production <- function(
     include_unmapped = include_unmapped,
     collapse_pre_split = collapse_pre_split
   ))
-  legacy_col <- .prod_legacy_geo_col()
   if (nrow(br) == 0L) {
     br[, polity_code := character(0L)]
     return(br)
@@ -740,7 +727,7 @@ build_primary_production <- function(
   } else {
     rep(2020L, nrow(br))
   }
-  br[, polity_code := .prod_resolve_polity_vec(br[[legacy_col]], yr_vec)]
+  br[, polity_code := .prod_resolve_polity_vec(br[["area_code"]], yr_vec)]
   br
 }
 
@@ -1165,14 +1152,13 @@ build_primary_production <- function(
 .read_fao_crop_liv <- function(years = NULL) {
   cli::cli_progress_step("Reading FAO crops/livestock")
   dt <- .read_input("faostat-production", years = years, year_col = "Year")
-  legacy_col <- .prod_legacy_geo_col()
   data.table::setnames(
     dt,
     c("Item Code", "Item", "Area Code", "Unit", "Element", "Year", "Value"),
     c(
       "item_prod_code",
       "item_prod",
-      legacy_col,
+      "area_code",
       "unit",
       "element",
       "year",
@@ -1395,9 +1381,7 @@ build_primary_production <- function(
   min_neighbor_mha = 0.001
 ) {
   crop_vars <- c("c3ann", "c3per", "c4ann", "c4per", "c3nfx")
-  has_geo <- "polity_code" %in%
-    names(land_areas) ||
-    .prod_legacy_geo_col() %in% names(land_areas)
+  has_geo <- any(c("polity_code", "area_code") %in% names(land_areas))
   if (
     !has_geo ||
       !all(c("area", "year", "Land_Use", "Area_Mha") %in% names(land_areas))
@@ -1481,9 +1465,8 @@ build_primary_production <- function(
     years = read_years,
     year_col = "year"
   )
-  legacy_col <- .prod_legacy_geo_col()
   dt[, item_prod_code := as.character(item_code)]
-  dt[, (legacy_col) := as.integer(dt[[legacy_col]])]
+  dt[, area_code := as.integer(area_code)]
   dt[, item_code := NULL]
   dt <- .prod_ensure_polity(dt)
 
@@ -1779,13 +1762,12 @@ build_primary_production <- function(
 .read_fodder_old <- function(years = NULL) {
   items_prod <- data.table::as.data.table(whep::items_prod_full)
   items <- data.table::as.data.table(whep::items_full)
-  legacy_col <- .prod_legacy_geo_col()
 
   dt <- .read_input("faostat-production-old", years = years, year_col = "Year")
   data.table::setnames(
     dt,
     c("AreaCode", "ItemCode", "ItemName", "Year", "Value"),
-    c(legacy_col, "item_prod_code", "item_prod", "year", "value")
+    c("area_code", "item_prod_code", "item_prod", "year", "value")
   )
   dt[, `:=`(
     element = "production",
@@ -1847,7 +1829,6 @@ build_primary_production <- function(
 .read_fodder_euadb <- function(years = NULL) {
   crops_eu <- whep::crops_eurostat
   adb_lookup <- .adb_region_area_lookup()
-  legacy_col <- .prod_legacy_geo_col()
 
   .read_input("eu-agridb-fodder", years = years, year_col = "Year") |>
     dplyr::rename(year = Year) |>
@@ -1860,7 +1841,7 @@ build_primary_production <- function(
       year,
       polity_code,
       area,
-      dplyr::all_of(legacy_col),
+      area_code,
       Name_Eurostat,
       Label,
       Unit,
@@ -1874,11 +1855,7 @@ build_primary_production <- function(
 # source -- with nothing in the output saying so. That is how Austria and the
 # United Kingdom lost 2030 rows, 8.8% of the input (#585). Name the gap.
 .warn_unmapped_adb_regions <- function(euadb) {
-  key_col <- if ("polity_code" %in% names(euadb)) {
-    "polity_code"
-  } else {
-    .prod_legacy_geo_col()
-  }
+  key_col <- if ("polity_code" %in% names(euadb)) "polity_code" else "area_code"
   unmapped <- euadb |>
     dplyr::filter(is.na(.data[[key_col]])) |>
     dplyr::count(.data$adb_region)
@@ -2652,14 +2629,13 @@ build_primary_production <- function(
     years = years,
     year_col = "Year"
   )
-  legacy_col <- .prod_legacy_geo_col()
   data.table::setnames(
     dt,
     c("Item Code", "Item", "Area Code", "Unit", "Element", "Year", "Value"),
     c(
       "item_cbs_code",
       "item_cbs",
-      legacy_col,
+      "area_code",
       "unit",
       "element",
       "year",
@@ -4187,11 +4163,10 @@ build_primary_production <- function(
     return(.empty_historical_production())
   }
 
-  legacy_col <- .prod_legacy_geo_col()
   required <- c("year", "item_prod_code", "unit", "value")
   missing <- setdiff(required, names(raw))
   has_polity <- any(c("polity_code", "reporting_polity_code") %in% names(raw))
-  has_legacy <- any(c(legacy_col, "polity_area_code") %in% names(raw))
+  has_legacy <- any(c("area_code", "polity_area_code") %in% names(raw))
   if (length(missing) > 0L || (!has_polity && !has_legacy)) {
     cli::cli_abort(
       c(
@@ -4211,7 +4186,7 @@ build_primary_production <- function(
   raw <- tibble::as_tibble(raw)
   n_in <- nrow(raw)
   legacy_vals <- if (has_legacy) {
-    .coalesce_historical_cols(raw, c(legacy_col, "polity_area_code"))
+    .coalesce_historical_cols(raw, c("area_code", "polity_area_code"))
   } else {
     rep(NA_character_, nrow(raw))
   }
@@ -4267,8 +4242,8 @@ build_primary_production <- function(
     source = source
   )
   if (has_legacy) {
-    dt[, (legacy_col) := suppressWarnings(as.integer(as.numeric(legacy_vals)))]
-    .report_historical_no_area(raw, dt[[legacy_col]], dt$year, years)
+    dt[, area_code := suppressWarnings(as.integer(as.numeric(legacy_vals)))]
+    .report_historical_no_area(raw, dt[["area_code"]], dt$year, years)
   }
   dt <- dt[
     year %in%
@@ -4281,7 +4256,7 @@ build_primary_production <- function(
       is.finite(value)
   ]
   if (has_legacy) {
-    dt <- dt[!is.na(dt[[legacy_col]])]
+    dt <- dt[!is.na(area_code)]
   } else {
     dt <- dt[!is.na(polity_code) & nzchar(trimws(polity_code))]
   }
@@ -4293,13 +4268,13 @@ build_primary_production <- function(
     area_lookup <- .current_area_lookup(include_unmapped = TRUE)
     area_lookup <- unique(
       area_lookup[
-        !is.na(area_lookup[[legacy_col]]),
+        !is.na(area_code),
         .(
-          area_code = as.integer(get(legacy_col)),
+          area_code = as.integer(area_code),
           area_lookup = area_name
         )
       ],
-      by = legacy_col
+      by = "area_code"
     )
     dt <- merge(dt, area_lookup, by = "area_code", all.x = TRUE, sort = FALSE)
     dt[, area := data.table::fcoalesce(area_lookup, area)]
@@ -4309,7 +4284,7 @@ build_primary_production <- function(
       dt[
         need_pol,
         polity_code := .prod_resolve_polity_vec(
-          dt[[legacy_col]][need_pol],
+          area_code,
           year
         )
       ]
@@ -4422,11 +4397,11 @@ build_primary_production <- function(
   ]
   if (has_legacy) {
     leg_map <- unique(
-      dt[, c("polity_code", legacy_col), with = FALSE],
+      dt[, .(polity_code, area_code)],
       by = "polity_code"
     )
     out[,
-      (legacy_col) := leg_map[[legacy_col]][match(
+      area_code := leg_map$area_code[match(
         polity_code,
         leg_map$polity_code
       )]
@@ -4546,15 +4521,14 @@ build_primary_production <- function(
     source = character()
   )
   if (isTRUE(include_legacy)) {
-    legacy_col <- .prod_legacy_geo_col()
-    out[[legacy_col]] <- integer()
-    out <- dplyr::relocate(out, dplyr::all_of(legacy_col), .after = "area")
+    out[["area_code"]] <- integer()
+    out <- dplyr::relocate(out, "area_code", .after = "area")
   }
   out
 }
 
 .historical_production_cols <- function(include_legacy = TRUE) {
-  legacy <- if (isTRUE(include_legacy)) .prod_legacy_geo_col() else character()
+  legacy <- if (isTRUE(include_legacy)) "area_code" else character()
   c(
     "year",
     "polity_code",
@@ -4729,10 +4703,7 @@ build_primary_production <- function(
   cli::cli_progress_step("Extending historical series")
 
   ctx_p <- .prod_enter_polity(primary_raw2, drop_legacy = TRUE)
-  legacy_col <- .prod_legacy_geo_col()
-  land_has_key <- "polity_code" %in%
-    names(land_areas) ||
-    legacy_col %in% names(land_areas)
+  land_has_key <- any(c("polity_code", "area_code") %in% names(land_areas))
   area_key <- if (land_has_key) "polity_code" else "area"
   if (land_has_key) {
     land_areas <- .prod_ensure_polity(land_areas)
@@ -4872,9 +4843,8 @@ build_primary_production <- function(
     ))
   }
   .warn_stale_hist_land(land, back_cast)
-  legacy_col <- .prod_legacy_geo_col()
-  if (legacy_col %in% names(land)) {
-    land$polity_code <- .prod_resolve_polity_vec(land[[legacy_col]], land$year)
+  if ("area_code" %in% names(land)) {
+    land$polity_code <- .prod_resolve_polity_vec(land[["area_code"]], land$year)
   }
   land |>
     dplyr::select("year", "polity_code", "Cropland", "Pasture", "agriland")
@@ -4948,13 +4918,10 @@ build_primary_production <- function(
   if (federation_land == "none") {
     return(land_areas)
   }
-  legacy_col <- .prod_legacy_geo_col()
-  has_geo <- "polity_code" %in%
-    names(land_areas) ||
-    legacy_col %in% names(land_areas)
+  has_geo <- any(c("polity_code", "area_code") %in% names(land_areas))
   needed <- c("iso3c", "area", "year", "Land_Use", "Area_Mha")
   if (
-    !(area_key %in% c("polity_code", legacy_col)) ||
+    !(area_key %in% c("polity_code", "area_code")) ||
       !has_geo ||
       !all(rlang::has_name(land_areas, needed))
   ) {
@@ -4979,17 +4946,17 @@ build_primary_production <- function(
     allow.cartesian = TRUE
   )
   yr_pol <- .prod_resolve_polity_vec(
-    extra[[legacy_col]],
+    extra[["area_code"]],
     extra[["year"]],
     fallback_retired = TRUE
   )
   extra[, polity_code := data.table::fcoalesce(yr_pol, polity_code)]
   extra <- extra[,
     .(Area_Mha = sum(Area_Mha, na.rm = TRUE), iso3c = NA_character_),
-    by = c("polity_code", legacy_col, "area", "year", "Land_Use")
+    by = c("polity_code", "area_code", "area", "year", "Land_Use")
   ]
-  if (!(legacy_col %in% names(land_areas))) {
-    extra[, (legacy_col) := NULL]
+  if (!("area_code" %in% names(land_areas))) {
+    extra[, area_code := NULL]
   }
   if (!("polity_code" %in% names(land_areas))) {
     dt[, polity_code := NULL]
@@ -5012,9 +4979,12 @@ build_primary_production <- function(
   dt <- .prod_ensure_polity(data.table::as.data.table(land_areas_dt))
   available <- unique(dt$iso3c[!is.na(dt$iso3c)])
   reachable_pol <- unique(dt$polity_code[!is.na(dt$polity_code)])
-  legacy_col <- .prod_legacy_geo_col()
   reachable_areas <- unique(stats::na.omit(c(
-    if (legacy_col %in% names(dt)) as.integer(dt[[legacy_col]]) else integer(0),
+    if ("area_code" %in% names(dt)) {
+      as.integer(dt[["area_code"]])
+    } else {
+      integer(0)
+    },
     .prod_polity_to_legacy(reachable_pol)
   )))
   lookup <- .current_area_lookup(include_unmapped = FALSE)[
@@ -5047,9 +5017,8 @@ build_primary_production <- function(
   land_label = "LUH2"
 ) {
   ctx <- .prod_enter_polity(df, drop_legacy = TRUE)
-  legacy_col <- .prod_legacy_geo_col()
-  if (legacy_col %in% join_keys) {
-    join_keys[join_keys == legacy_col] <- "polity_code"
+  if ("area_code" %in% join_keys) {
+    join_keys[join_keys == "area_code"] <- "polity_code"
   }
   if ("polity_code" %in% join_keys) {
     land_wide <- .prod_enter_polity(land_wide, drop_legacy = TRUE)$dt
@@ -5852,7 +5821,7 @@ build_primary_production <- function(
   if (nrow(collided) == 0L) {
     return(collided)
   }
-  geo_col <- intersect(c("polity_code", .prod_legacy_geo_col()), by_cols)[[1L]]
+  geo_col <- intersect(c("polity_code", "area_code"), by_cols)[[1L]]
   collided[,
     label := paste0(
       "year ",

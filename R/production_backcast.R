@@ -66,14 +66,13 @@
   federation_land = "none"
 ) {
   dt <- data.table::as.data.table(pop_raw)
-  legacy_col <- .prod_legacy_geo_col()
-  req <- c("Year", legacy_col, "pop")
+  req <- c("Year", "area_code", "pop")
   if (!all(req %in% names(dt))) {
     return(NULL)
   }
   has_gdppc <- "GDPpc" %in% names(dt)
   yr_vec <- as.integer(dt[["Year"]])
-  iso_vec <- as.character(dt[[legacy_col]])
+  iso_vec <- as.character(dt[["area_code"]])
   pop_vec <- as.numeric(dt[["pop"]])
   gdp_vec <- if (has_gdppc) {
     as.numeric(dt[["GDPpc"]])
@@ -107,7 +106,7 @@
   fed_out <- NULL
   has_land_geo <- !is.null(land_areas) &&
     "iso3c" %in% names(land_areas) &&
-    ("polity_code" %in% names(land_areas) || legacy_col %in% names(land_areas))
+    any(c("polity_code", "area_code") %in% names(land_areas))
   if (identical(federation_land, "successor_union") && has_land_geo) {
     fed <- .federation_land_bridge(data.table::as.data.table(land_areas))
     if (nrow(fed) > 0L) {
@@ -118,7 +117,7 @@
         times = length(years)
       )
       fed_yr_pol <- .prod_resolve_polity_vec(
-        rep(as.integer(fed[[legacy_col]]), times = length(years)),
+        rep(as.integer(fed[["area_code"]]), times = length(years)),
         fed_yr,
         fallback_retired = TRUE
       )
@@ -158,13 +157,10 @@
 
 .backcast_direct_bridge <- function(years, land_areas = NULL) {
   parts <- list()
-  legacy_col <- .prod_legacy_geo_col()
   if (
     !is.null(land_areas) &&
       "iso3c" %in% names(land_areas) &&
-      ("polity_code" %in%
-        names(land_areas) ||
-        legacy_col %in% names(land_areas))
+      any(c("polity_code", "area_code") %in% names(land_areas))
   ) {
     la <- .prod_ensure_polity(data.table::as.data.table(land_areas))
     iso <- as.character(la[["iso3c"]])
@@ -442,9 +438,8 @@
   land_label = "LUH2"
 ) {
   ctx <- .prod_enter_polity(df, drop_legacy = TRUE)
-  legacy_col <- .prod_legacy_geo_col()
-  if (legacy_col %in% join_keys) {
-    join_keys[join_keys == legacy_col] <- "polity_code"
+  if ("area_code" %in% join_keys) {
+    join_keys[join_keys == "area_code"] <- "polity_code"
   }
   if ("polity_code" %in% join_keys) {
     land_wide <- .prod_enter_polity(land_wide, drop_legacy = TRUE)$dt
