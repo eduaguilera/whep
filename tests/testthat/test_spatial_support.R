@@ -225,3 +225,69 @@ testthat::test_that(".carbon_discount_duplicates matches .carbon_duplicate_frac 
   testthat::expect_null(attr(out, ".internal.selfref"))
   testthat::expect_equal(out, ref, tolerance = 1e-12)
 })
+
+# Policy 13: active-set cell shares and containment guard (#1310) --------------
+
+testthat::test_that(".carbon_cell_support active_polities unhalves DEU and guards containment", {
+  sup <- tibble::tribble(
+    ~lon,  ~lat, ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    10.25, 51.25, "DEU-1949-1990",      1949L,     1990L,        100000,         90000,
+    10.25, 51.25, "F78-1949-1990",      1949L,     1990L,        100000,         60000,
+    10.25, 51.25, "F77-1949-1990",      1949L,     1990L,        100000,         30000,
+    98.25, 24.25, "CHN-1950-2025",      1950L,     2025L,        100000,         60000,
+    98.25, 24.25, "MMR-1885-2025",      1885L,     2025L,        100000,         45000
+  )
+  # Without active_polities, DEU is halved to 0.500 by unused F77/F78
+  halved <- whep:::.carbon_cell_support(sup, year = 1970L)
+  deu_halved <- dplyr::filter(halved, .data$polity_code == "DEU-1949-1990")
+  testthat::expect_equal(deu_halved$cell_area_frac, 0.5)
+
+  # With active_polities, DEU gets 1.000 and CHN/MMR border sliver sums to 1.0
+  active <- whep:::.carbon_cell_support(
+    sup,
+    year = 1970L,
+    active_polities = c("DEU-1949-1990", "CHN-1950-2025", "MMR-1885-2025")
+  )
+  deu_fixed <- dplyr::filter(active, .data$polity_code == "DEU-1949-1990")
+  testthat::expect_equal(deu_fixed$cell_area_frac, 1)
+  sliver <- dplyr::filter(
+    active,
+    .data$polity_code %in% c("CHN-1950-2025", "MMR-1885-2025")
+  )
+  testthat::expect_equal(sum(sliver$cell_area_frac), 1, tolerance = 1e-12)
+  testthat::expect_equal(
+    sliver$cell_area_frac,
+    c(60000, 45000) / 105000,
+    tolerance = 1e-12
+  )
+
+  # Containment overlap (1-hop and 2-hop) aborts loudly
+  testthat::expect_error(
+    whep:::.carbon_cell_support(
+      sup,
+      year = 1970L,
+      active_polities = c("FRA-1919-2025", "FRA-67-1919-2025")
+    ),
+    class = "whep_error_containment_overlap"
+  )
+  testthat::expect_error(
+    whep:::.carbon_cell_support(
+      sup,
+      year = 2000L,
+      active_polities = c("CHL-1902-2025", "CHL-BI-1976-2025")
+    ),
+    class = "whep_error_containment_overlap"
+  )
+
+  # Default support = NULL with active_polities auto-selects polity mode
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(...) sup,
+    .package = "whep"
+  )
+  auto_pol <- whep:::.carbon_cell_support(
+    year = 1970L,
+    active_polities = "DEU-1949-1990"
+  )
+  testthat::expect_identical(auto_pol$polity_code, "DEU-1949-1990")
+  testthat::expect_equal(auto_pol$cell_area_frac, 1)
+})

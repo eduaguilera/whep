@@ -12,7 +12,8 @@ read_level_country_grid(
   grid_vintage = c("year_aware", "snapshot_2015"),
   containers = NULL,
   double_claim = c("co_presence", "measured"),
-  geographic_key = c("polity", "reporting_area")
+  geographic_key = c("polity", "reporting_area"),
+  active_polities = NULL
 )
 }
 \arguments{
@@ -60,6 +61,15 @@ and a partition without duplicate or measured excess claims. It cannot
 establish absence of geometric overlap from area totals alone; validate
 the source partition before supplying it. Use its result with polity-keyed
 inputs to \code{\link[=build_gridded_landuse]{build_gridded_landuse()}}.}
+
+\item{active_polities}{Optional character vector of \code{polity_code}s active in
+the calling run or dataset. When supplied, \code{support} is filtered to those
+polities before computing \code{cell_land_ha = sum(land_area_ha)} so unused
+overlapping polities (for example \code{F77}/\code{F78} beside \code{DEU-1949-1990}) do
+not halve active polities' cell shares, and the active set is checked
+against \link{polity_containment} (transitive closure) so simultaneous
+container and descendant rows abort with class
+\code{whep_error_containment_overlap}. \code{NULL} (default) keeps the full support.}
 }
 \value{
 With \code{geographic_key = "polity"}, a \code{tibble} with \code{polity_code},

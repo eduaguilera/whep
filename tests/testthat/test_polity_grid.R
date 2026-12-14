@@ -167,3 +167,169 @@ testthat::test_that("native mode validates arguments before dispatch", {
     )
   )
 })
+
+# --- Policy 12 & 13: active-set shares and containment conflict guard (#1310) -
+
+.polity_umbrella_fixture <- function() {
+  tibble::tribble(
+    ~lon,  ~lat, ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha, ~support_role,
+    10.25, 51.25, "DEU-1949-1990",      1949L,     1990L,        100000,         90000,   "partition",
+    10.25, 51.25, "F78-1949-1990",      1949L,     1990L,        100000,         60000,   "partition",
+    10.25, 51.25, "F77-1949-1990",      1949L,     1990L,        100000,         30000,   "partition",
+     8.25, 54.25, "DEU-1949-1990",      1949L,     1990L,        100000,         30000,   "partition",
+     8.25, 54.25, "F78-1949-1990",      1949L,     1990L,        100000,         30000,   "partition",
+    -4.25, 14.25, "MLI-1895-1958",      1895L,     1958L,        100000,         80000,   "partition",
+    -4.25, 14.25, "AOF-1895-1958",      1895L,     1958L,        100000,         80000,   "partition",
+     4.25, 50.75, "BLX-1850-1999",      1850L,     1999L,        100000,        100000,     "overlap",
+     4.25, 50.75, "BEL-1831-2025",      1831L,     2025L,        100000,         70000,   "partition",
+     4.25, 50.75, "LUX-1839-2025",      1839L,     2025L,        100000,         30000,   "partition"
+  )
+}
+
+testthat::test_that("active_polities unhalves umbrellas and aggregates (#1310)", {
+  sup <- .polity_umbrella_fixture()
+  # FAOSTAT 1970: DEU-1949-1990 active, F77/F78 absent -> 1.000 in both
+  # interior and coastal cells, plus BLX-1850-1999 active without BEL/LUX.
+  grid_1970 <- whep::read_level_country_grid(
+    support = sup,
+    reference_year = 1970L,
+    active_polities = c("DEU-1949-1990", "BLX-1850-1999")
+  )
+  deu <- dplyr::filter(grid_1970, .data$polity_code == "DEU-1949-1990")
+  testthat::expect_equal(nrow(deu), 2L)
+  testthat::expect_equal(deu$cell_area_frac, c(1, 1))
+  blx <- dplyr::filter(grid_1970, .data$polity_code == "BLX-1850-1999")
+  testthat::expect_equal(nrow(blx), 1L)
+  testthat::expect_equal(blx$cell_area_frac, 1)
+
+  # Historical 1950: MLI active without AOF -> 1.000 instead of 0.500.
+  grid_1950 <- whep::read_level_country_grid(
+    support = sup,
+    reference_year = 1950L,
+    active_polities = "MLI-1895-1958"
+  )
+  testthat::expect_identical(grid_1950$polity_code, "MLI-1895-1958")
+  testthat::expect_equal(grid_1950$cell_area_frac, 1)
+})
+
+testthat::test_that("active_polities splits non-nested neighbor border slivers", {
+  sliver <- tibble::tribble(
+    ~lon,  ~lat, ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    98.25, 24.25, "CHN-1950-2025",      1950L,     2025L,        100000,         60000,
+    98.25, 24.25, "MMR-1885-2025",      1885L,     2025L,        100000,         45000
+  )
+  grid <- whep::read_level_country_grid(
+    support = sliver,
+    reference_year = 2015L,
+    active_polities = c("CHN-1950-2025", "MMR-1885-2025")
+  )
+  testthat::expect_equal(
+    grid$cell_area_frac,
+    c(60000, 45000) / 105000,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(sum(grid$cell_area_frac), 1, tolerance = 1e-12)
+})
+
+testthat::test_that("containment guard aborts on 1-hop and 2-hop overlaps", {
+  # 1-hop direct containment (FRA-1919-2025 contains FRA-67-1919-2025)
+  fra_sup <- tibble::tribble(
+    ~lon,  ~lat, ~polity_code,      ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    7.75, 48.75, "FRA-1919-2025",         1919L,     2025L,        100000,         50000,
+    7.75, 48.75, "FRA-67-1919-2025",      1919L,     2025L,        100000,         50000
+  )
+  testthat::expect_error(
+    whep::read_level_country_grid(
+      support = fra_sup,
+      reference_year = 1970L,
+      active_polities = c("FRA-1919-2025", "FRA-67-1919-2025")
+    ),
+    class = "whep_error_containment_overlap"
+  )
+
+  # 2-hop transitive containment (CHL-1902-2025 -> CHL-BINB-1976-2025 ->
+  # CHL-BI-1976-2025), without the intermediate node in active_polities
+  chl_sup <- tibble::tribble(
+    ~lon,   ~lat, ~polity_code,       ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    -72.75, -36.75, "CHL-1902-2025",        1902L,     2025L,        100000,         50000,
+    -72.75, -36.75, "CHL-BI-1976-2025",     1976L,     2025L,        100000,         50000
+  )
+  testthat::expect_error(
+    whep::read_level_country_grid(
+      support = chl_sup,
+      reference_year = 2000L,
+      active_polities = c("CHL-1902-2025", "CHL-BI-1976-2025")
+    ),
+    class = "whep_error_containment_overlap"
+  )
+
+  # Disjoint epochs (swapped container before 1976, descendant from 1976) pass
+  swapped <- tibble::tribble(
+    ~lon,   ~lat, ~polity_code,       ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    -72.75, -36.75, "CHL-1902-2025",        1902L,     1976L,        100000,         50000,
+    -72.75, -36.75, "CHL-BI-1976-2025",     1976L,     2025L,        100000,         50000
+  )
+  ok_grid <- whep::read_level_country_grid(
+    support = swapped,
+    active_polities = c("CHL-1902-2025", "CHL-BI-1976-2025")
+  )
+  testthat::expect_equal(ok_grid$cell_area_frac, c(1, 1))
+
+  # Year-aware edge validity: BGD-1947-1971 inside PAK-1949-1971 in 1970, not 1971
+  testthat::expect_error(
+    whep:::.assert_no_containment_overlap(
+      c("PAK-1949-1971", "BGD-1947-1971"),
+      year = 1970L
+    ),
+    class = "whep_error_containment_overlap"
+  )
+  testthat::expect_no_error(
+    whep:::.assert_no_containment_overlap(
+      c("PAK-1949-1971", "BGD-1947-1971"),
+      year = 1971L
+    )
+  )
+
+  # Custom containment table (e.g. DEU-1949-1990 containing F78-1949-1990)
+  deu_edge <- tibble::tibble(
+    member_code = "F78-1949-1990",
+    container_code = "DEU-1949-1990",
+    start_year = 1949L,
+    end_year = 1990L
+  )
+  testthat::expect_error(
+    whep:::.assert_no_containment_overlap(
+      c("DEU-1949-1990", "F78-1949-1990"),
+      year = 1970L,
+      containment = deu_edge
+    ),
+    class = "whep_error_containment_overlap"
+  )
+})
+
+testthat::test_that("active_polities validates input and reads default support", {
+  testthat::expect_error(
+    whep::read_level_country_grid(
+      support = .polity_grid_fixture(),
+      active_polities = character()
+    ),
+    class = "whep_polity_grid_active"
+  )
+  testthat::expect_error(
+    whep::read_level_country_grid(
+      support = .polity_grid_fixture(),
+      active_polities = c("AAA-1900-1950", NA_character_)
+    ),
+    class = "whep_polity_grid_active"
+  )
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(...) .polity_umbrella_fixture(),
+    .package = "whep"
+  )
+  grid <- whep::read_level_country_grid(
+    reference_year = 1970L,
+    active_polities = "DEU-1949-1990"
+  )
+  testthat::expect_equal(nrow(grid), 2L)
+  testthat::expect_equal(grid$cell_area_frac, c(1, 1))
+})

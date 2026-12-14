@@ -1,6 +1,7 @@
-# Polity-native level-0 support (Refs #458 and #1483). Source-system codes
-# are deliberately absent from the matching key. Existing area-code readers
-# remain explicit compatibility paths while their consumers are migrated.
+# Polity-native level-0 support (Refs #458, #1310 and #1483). Source-system
+# codes are deliberately absent from the matching key. Existing area-code
+# readers remain explicit compatibility paths while their consumers are
+# migrated.
 .read_polity_grid <- function(support, reference_year, options) {
   if (
     !identical(as.integer(options$level), 0L) ||
@@ -13,21 +14,24 @@
       class = "whep_polity_grid_mode"
     )
   }
+  active <- .check_active_polities(options$active_polities)
   if (is.null(support)) {
     support <- read_polycell_support()
     if (
-      !all(rlang::has_name(
-        support,
-        c("partition_method", "domain_land_area_ha")
-      )) ||
-        anyNA(support$partition_method) ||
-        any(support$partition_method != "explicit_reporting_inventory")
+      is.null(active) &&
+        (!all(rlang::has_name(
+          support,
+          c("partition_method", "domain_land_area_ha")
+        )) ||
+          anyNA(support$partition_method) ||
+          any(support$partition_method != "explicit_reporting_inventory"))
     ) {
       cli::cli_abort(
         c(
           "The default support has no native reporting-partition provenance.",
-          i = "Supply a bundle from {.fn build_reporting_support}; legacy source-code
-             selection does not certify native geographic identity."
+          i = "Supply a bundle from {.fn build_reporting_support} or pass
+             {.arg active_polities}; legacy source-code selection does not
+             certify native geographic identity."
         ),
         class = "whep_reporting_uncertified"
       )
@@ -36,38 +40,91 @@
   if (inherits(support, "whep_reporting_support")) {
     support <- read_reporting_support(support)
   }
-  grid <- .polity_grid_year_aware(support)
-  if (!is.null(reference_year)) {
-    grid <- .filter_country_grid_year(grid, reference_year)
-  }
-  grid
+  .polity_grid_year_aware(
+    support,
+    active_polities = active,
+    reference_year = reference_year
+  )
 }
 
-.polity_grid_year_aware <- function(support) {
+.polity_grid_year_aware <- function(
+  support,
+  active_polities = NULL,
+  reference_year = NULL
+) {
   support <- tibble::as_tibble(support)
-  .check_polity_grid_input(support)
-  .level0_check_epochs(support)
-  .check_polity_grid_claims(support)
+  active <- .check_active_polities(active_polities)
+  .check_polity_grid_input(support, allow_overlap_role = !is.null(active))
+  if (!is.null(reference_year)) {
+    ref_yr <- as.integer(reference_year)
+    if (!is.null(active)) {
+      .assert_no_containment_overlap(active, year = ref_yr)
+    }
+    support <- .filter_country_grid_year(support, ref_yr)
+    if (!is.null(active)) {
+      support <- support[support$polity_code %in% active, , drop = FALSE]
+    }
+    if (nrow(support) == 0L) {
+      return(.polity_grid_empty())
+    }
+    by_cols <- c("lon", "lat")
+    .check_polity_grid_claims(
+      support,
+      by = by_cols,
+      allow_slivers = !is.null(active)
+    )
+  } else {
+    if (!is.null(active)) {
+      support <- .filter_active_support(support, active, year = NULL)
+      if (nrow(support) == 0L) {
+        return(.polity_grid_empty())
+      }
+    }
+    .level0_check_epochs(support)
+    by_cols <- c("lon", "lat", "start_year", "end_year")
+    .check_polity_grid_claims(
+      support,
+      by = by_cols,
+      allow_slivers = !is.null(active)
+    )
+  }
   support |>
     dplyr::mutate(
       cell_land_ha = .reporting_domain_area(dplyr::pick(dplyr::everything())),
-      .by = c("lon", "lat", "start_year", "end_year")
+      .by = dplyr::all_of(by_cols)
     ) |>
     dplyr::filter(.data$cell_land_ha > 0) |>
     dplyr::mutate(cell_area_frac = .data$land_area_ha / .data$cell_land_ha) |>
-    dplyr::select(dplyr::all_of(c(
-      "lon",
-      "lat",
-      "polity_code",
-      "start_year",
-      "end_year",
-      "cell_area_ha",
-      "land_area_ha",
-      "cell_area_frac"
-    )))
+    dplyr::select(dplyr::all_of(.polity_grid_cols()))
 }
 
-.check_polity_grid_input <- function(support) {
+.polity_grid_cols <- function() {
+  c(
+    "lon",
+    "lat",
+    "polity_code",
+    "start_year",
+    "end_year",
+    "cell_area_ha",
+    "land_area_ha",
+    "cell_area_frac"
+  )
+}
+
+.polity_grid_empty <- function() {
+  tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    polity_code = character(),
+    start_year = integer(),
+    end_year = integer(),
+    cell_area_ha = numeric(),
+    land_area_ha = numeric(),
+    cell_area_frac = numeric()
+  )
+}
+
+.check_polity_grid_input <- function(support, allow_overlap_role = FALSE) {
   .check_columns(
     support,
     c(
@@ -88,7 +145,7 @@
       class = "whep_polity_grid_identity"
     )
   }
-  .check_polity_grid_values(support)
+  .check_polity_grid_values(support, allow_overlap_role = allow_overlap_role)
   key <- c("lon", "lat", "polity_code", "start_year", "end_year")
   if (anyDuplicated(support[key])) {
     cli::cli_abort(
@@ -98,7 +155,7 @@
   }
 }
 
-.check_polity_grid_values <- function(support) {
+.check_polity_grid_values <- function(support, allow_overlap_role = FALSE) {
   cols <- c(
     "lon",
     "lat",
@@ -126,8 +183,13 @@
     )
   }
   if (rlang::has_name(support, "support_role")) {
+    allowed <- if (isTRUE(allow_overlap_role)) {
+      c("partition", "overlap")
+    } else {
+      "partition"
+    }
     if (
-      anyNA(support$support_role) || any(support$support_role != "partition")
+      anyNA(support$support_role) || any(!(support$support_role %in% allowed))
     ) {
       cli::cli_abort(
         "Polity-keyed allocation requires partition support, not overlaps.",
@@ -137,17 +199,27 @@
   }
 }
 
-.check_polity_grid_claims <- function(support) {
-  # Exact measured excess is refused: no new tolerance or geometric repair
-  # policy is introduced here. This one-sided test cannot certify a partition.
+.check_polity_grid_claims <- function(
+  support,
+  by = c("lon", "lat", "start_year", "end_year"),
+  allow_slivers = FALSE
+) {
+  # Exact measured excess is refused unless an active polity set has already
+  # passed the transitive containment guard (Policy 13), in which case small
+  # non-nested neighbor border slivers split proportionally by land_area_ha.
   claims <- support |>
     dplyr::summarise(
       capacity = min(.data$cell_area_ha),
       same_capacity = dplyr::n_distinct(.data$cell_area_ha) == 1L,
       claimed = sum(.data$land_area_ha),
-      .by = c("lon", "lat", "start_year", "end_year")
+      .by = dplyr::all_of(by)
     )
-  if (any(!claims$same_capacity | claims$claimed > claims$capacity)) {
+  over <- if (isTRUE(allow_slivers)) {
+    !claims$same_capacity
+  } else {
+    !claims$same_capacity | claims$claimed > claims$capacity
+  }
+  if (any(over)) {
     cli::cli_abort(
       "Support has inconsistent cell areas or claims more land than a cell.",
       class = "whep_polity_grid_overclaim"
@@ -174,4 +246,198 @@
     )
   }
   area
+}
+
+# --- Policy 12 & 13: active-set filtering and containment conflict guard -----
+
+.containment_edges <- function() {
+  whep::polity_containment
+}
+
+.check_active_polities <- function(active_polities, arg = "active_polities") {
+  if (is.null(active_polities)) {
+    return(NULL)
+  }
+  ok <- is.character(active_polities) &&
+    length(active_polities) > 0L &&
+    !anyNA(active_polities) &&
+    all(nzchar(trimws(active_polities)))
+  if (!ok) {
+    cli::cli_abort(
+      "{.arg {arg}} must be a non-empty character vector of polity codes, or
+       {.val {NULL}}.",
+      class = "whep_polity_grid_active"
+    )
+  }
+  unique(active_polities)
+}
+
+# Transitive directed containment guard (Policies 12 & 13): aborts loudly when
+# an active polity set simultaneously contains both a container and any direct
+# or transitive descendant in `year` according to `whep::polity_containment`.
+.assert_no_containment_overlap <- function(
+  polity_codes,
+  year = NULL,
+  containment = .containment_edges()
+) {
+  active <- unique(polity_codes[!is.na(polity_codes)])
+  if (length(active) < 2L) {
+    return(invisible(NULL))
+  }
+  edges <- tibble::as_tibble(containment)
+  if (
+    nrow(edges) == 0L ||
+      !all(c("member_code", "container_code") %in% names(edges))
+  ) {
+    return(invisible(NULL))
+  }
+  edges <- edges[
+    !is.na(edges$member_code) & !is.na(edges$container_code),
+    ,
+    drop = FALSE
+  ]
+  if (!is.null(year) && all(c("start_year", "end_year") %in% names(edges))) {
+    yr <- as.integer(year)
+    edges <- edges[edges$start_year <= yr & yr < edges$end_year, , drop = FALSE]
+  }
+  if (nrow(edges) == 0L) {
+    return(invisible(NULL))
+  }
+  clashes <- .containment_overlap_pairs(active, edges)
+  if (nrow(clashes) == 0L) {
+    return(invisible(NULL))
+  }
+  pairs <- paste0(clashes$container_code, " > ", clashes$member_code)
+  shown <- utils::head(pairs, 10L)
+  when <- if (is.null(year)) "" else paste0(" in ", as.integer(year))
+  cli::cli_abort(
+    c(
+      "Active polity set contains both a container and a contained
+       descendant{when}.",
+      x = "Overlapping pair{?s}: {.val {shown}}.",
+      i = "Simultaneous container and descendant rows double-count ground in
+           cell land shares; drop either the container or its contained
+           descendants from the active set."
+    ),
+    class = "whep_error_containment_overlap",
+    overlaps = clashes
+  )
+}
+
+.containment_overlap_pairs <- function(active, edges) {
+  roots <- intersect(active, edges$container_code)
+  if (length(roots) == 0L) {
+    return(tibble::tibble(
+      container_code = character(),
+      member_code = character()
+    ))
+  }
+  children <- split(edges$member_code, edges$container_code)
+  children <- lapply(children, unique)
+  out_c <- character()
+  out_m <- character()
+  for (root in roots) {
+    visited <- character()
+    frontier <- root
+    while (length(frontier) > 0L) {
+      nxt <- unique(unlist(children[frontier], use.names = FALSE))
+      nxt <- setdiff(nxt, c(visited, root))
+      if (length(nxt) == 0L) {
+        break
+      }
+      visited <- c(visited, nxt)
+      frontier <- nxt
+    }
+    hits <- intersect(visited, active)
+    if (length(hits) > 0L) {
+      out_c <- c(out_c, rep(root, length(hits)))
+      out_m <- c(out_m, sort(hits))
+    }
+  }
+  tibble::tibble(container_code = out_c, member_code = out_m)
+}
+
+.assert_support_containment <- function(
+  support,
+  year = NULL,
+  containment = .containment_edges()
+) {
+  if (nrow(support) == 0L || !rlang::has_name(support, "polity_code")) {
+    return(invisible(NULL))
+  }
+  if (!is.null(year)) {
+    return(.assert_no_containment_overlap(
+      support$polity_code,
+      year = year,
+      containment = containment
+    ))
+  }
+  if (rlang::has_name(support, "year")) {
+    for (yr in sort(unique(support$year))) {
+      .assert_no_containment_overlap(
+        support$polity_code[support$year == yr],
+        year = yr,
+        containment = containment
+      )
+    }
+    return(invisible(NULL))
+  }
+  if (all(c("start_year", "end_year") %in% names(support))) {
+    edges <- tibble::as_tibble(containment)
+    pols <- unique(support$polity_code[!is.na(support$polity_code)])
+    if (length(pols) < 2L || !any(pols %in% edges$container_code)) {
+      return(invisible(NULL))
+    }
+    lo <- min(support$start_year, na.rm = TRUE)
+    hi <- max(support$end_year, na.rm = TRUE)
+    edge_starts <- if (rlang::has_name(edges, "start_year")) {
+      edges$start_year[
+        edges$container_code %in% pols | edges$member_code %in% pols
+      ]
+    } else {
+      integer()
+    }
+    yrs <- sort(unique(c(support$start_year, edge_starts)))
+    yrs <- yrs[!is.na(yrs) & yrs >= lo & yrs < hi]
+    for (yr in yrs) {
+      act <- support$polity_code[
+        support$start_year <= yr & yr < support$end_year
+      ]
+      .assert_no_containment_overlap(act, year = yr, containment = edges)
+    }
+    return(invisible(NULL))
+  }
+  .assert_no_containment_overlap(
+    support$polity_code,
+    year = NULL,
+    containment = containment
+  )
+}
+
+.filter_active_support <- function(
+  support,
+  active_polities,
+  year = NULL,
+  containment = .containment_edges()
+) {
+  active <- .check_active_polities(active_polities)
+  if (is.null(active)) {
+    return(support)
+  }
+  if (!is.null(year)) {
+    for (yr in sort(unique(as.integer(year)))) {
+      .assert_no_containment_overlap(
+        active,
+        year = yr,
+        containment = containment
+      )
+    }
+  }
+  if (rlang::has_name(support, "polity_code")) {
+    support <- support[support$polity_code %in% active, , drop = FALSE]
+  }
+  if (is.null(year)) {
+    .assert_support_containment(support, year = NULL, containment = containment)
+  }
+  support
 }

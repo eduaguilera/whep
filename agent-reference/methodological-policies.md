@@ -4,11 +4,12 @@ Read before pausing to ask the maintainer about territorial keys, country
 splits, model resolution, pre-CRAN breaking refactors, stale frozen pins,
 statistical gapfilling/backcasting defaults, uncertainty handling, mass-balance
 reconciliation, pre-1961 covariate completeness, sole `polity_code` output
-schemas, or autonomous merging of policy-compliant changes.
+schemas, graph-driven territorial nesting, active-set spatialization cell
+shares, or autonomous merging of policy-compliant changes.
 
-These eleven project-wide policies were locked by the maintainer on 2026-12-13
-so agents can resolve recurring methodological forks consistently without
-blocking on repeated questions.
+Policies 1 through 11 were locked by the maintainer on 2026-12-13 and Policies
+12 through 13 on 2026-12-14 so agents can resolve recurring methodological
+forks consistently without blocking on repeated questions.
 
 ---
 
@@ -78,14 +79,14 @@ blocking on repeated questions.
 
 ## 6. Autonomy on policy-compliant changes
 
-- If a change strictly follows Policies 1 through 11, passes mass-balance and
+- If a change strictly follows Policies 1 through 13, passes mass-balance and
   domain invariants, and passes CI, agents may **implement, measure before and
   after numeric diffs, merge once green, and report the numeric deltas
   afterward** without blocking on maintainer pre-approval.
 - Still pause and ask for:
   - **Irreversible external writes**: publishing or overwriting pins on a
     remote board, force-pushing shared branches, deleting external data.
-  - **Novel science choices not settled by Policies 1 through 11**: new
+  - **Novel science choices not settled by Policies 1 through 13**: new
     biophysical coefficients, emission factors, or competing estimation
     formulas where two rigorous scientific methods disagree without empirical
     holdout proof.
@@ -149,3 +150,33 @@ blocking on repeated questions.
   `R/polity_identity_carry.R`).
 - Attach numeric `area_code` / `fabio_code` **only at external FAOSTAT / FABIO
   ingest and export boundaries** via explicit boundary helpers.
+
+## 12. Graph-driven nesting; `polity_type` descriptive only
+
+- Territorial nesting and containment are read **exclusively from
+  `whep::polity_containment`** (a transitive, valid-time directed acyclic
+  graph with half-open `[start_year, end_year)` intervals), never inferred from
+  `polity_type`.
+- `polity_type` values (`colonial`, `territory`, `city-territory`, `disputed`,
+  etc.) are descriptive metadata only and carry zero functional meaning for
+  containment, allocation precedence, or overlap resolution.
+
+## 13. Active-set spatialization and containment conflict guard (`#1310`)
+
+- When computing `cell_area_frac` from `polycell_support` for a given year `y`,
+  compute `cell_land_ha = sum(land_area_ha)` over **only the active polities
+  present in that run or dataset** when an active polity set is passed or
+  known, never over every polity in the entire `polycell_support` pin.
+- For example, in 1970 a FAOSTAT run carrying `DEU-1949-1990` and zero rows for
+  `F77-1949-1990` or `F78-1949-1990` produces `cell_area_frac = 1.000` inside
+  `DEU-1949-1990` rather than halving it to `0.500`.
+- **Containment conflict guard**: validate active polities against
+  `whep::polity_containment` (transitive closure of edges active in year `y`).
+  If the active set simultaneously contains both a container and any of its
+  direct or transitive descendants in year `y` (which would double-count
+  ground), **abort loudly** (`whep_error_containment_overlap`) rather than
+  silently halving both.
+- **Non-nested neighbor border slivers**: two disjoint neighbors whose polygons
+  overlap slightly along a shared border (for example China and Myanmar) split
+  proportionally (`land_area_ha / sum(land_area_ha)`) so cell shares cleanly
+  sum to `1.0`.

@@ -213,6 +213,14 @@
 #'   establish absence of geometric overlap from area totals alone; validate
 #'   the source partition before supplying it. Use its result with polity-keyed
 #'   inputs to [build_gridded_landuse()].
+#' @param active_polities Optional character vector of `polity_code`s active in
+#'   the calling run or dataset. When supplied, `support` is filtered to those
+#'   polities before computing `cell_land_ha = sum(land_area_ha)` so unused
+#'   overlapping polities (for example `F77`/`F78` beside `DEU-1949-1990`) do
+#'   not halve active polities' cell shares, and the active set is checked
+#'   against [polity_containment] (transitive closure) so simultaneous
+#'   container and descendant rows abort with class
+#'   `whep_error_containment_overlap`. `NULL` (default) keeps the full support.
 #' @seealso [build_allocation_layer()], [read_polycell_support()].
 #' @export
 #'
@@ -271,7 +279,8 @@ read_level_country_grid <- function(
   grid_vintage = c("year_aware", "snapshot_2015"),
   containers = NULL,
   double_claim = c("co_presence", "measured"),
-  geographic_key = c("polity", "reporting_area")
+  geographic_key = c("polity", "reporting_area"),
+  active_polities = NULL
 ) {
   level <- .check_grid_level(level)
   double_claim <- rlang::arg_match(double_claim)
@@ -297,7 +306,8 @@ read_level_country_grid <- function(
         level = level,
         vintage = grid_vintage[[1L]],
         containment = containment,
-        containers = containers
+        containers = containers,
+        active_polities = active_polities
       )
     ))
   }
@@ -307,7 +317,8 @@ read_level_country_grid <- function(
       support,
       containment,
       reference_year,
-      grid_vintage
+      grid_vintage,
+      active_polities = active_polities
     ))
   }
   .read_deep_country_grid(
@@ -318,7 +329,8 @@ read_level_country_grid <- function(
     vintage_given = vintage_given,
     containers = containers,
     double_claim = double_claim,
-    geographic_key = geographic_key
+    geographic_key = geographic_key,
+    active_polities = active_polities
   )
 }
 
@@ -330,7 +342,8 @@ read_level_country_grid <- function(
   vintage_given,
   containers,
   double_claim,
-  geographic_key
+  geographic_key,
+  active_polities = NULL
 ) {
   .inform_deep_vintage(level, vintage_given)
   containment <- tibble::as_tibble(containment %||% whep::polity_containment)
@@ -346,6 +359,24 @@ read_level_country_grid <- function(
   )
   support <- support %||% .level_default_support(edges)
   support <- .level_support_intervals(tibble::as_tibble(support))
+  if (!is.null(active_polities)) {
+    is_nested <- length(intersect(
+      .level_container_frac_cols(),
+      names(support)
+    )) >
+      0L
+    if (is_nested) {
+      active <- .check_active_polities(active_polities)
+      support <- support[support$polity_code %in% active, , drop = FALSE]
+    } else {
+      support <- .filter_active_support(
+        support,
+        active_polities,
+        year = reference_year,
+        containment = containment
+      )
+    }
+  }
   units <- .level_support_units(support, edges, level)
   grid <- .level_attach_cell_share(
     units,
@@ -762,14 +793,24 @@ admin_coverage_prototype <- function() {
   support,
   containment,
   reference_year,
-  grid_vintage
+  grid_vintage,
+  active_polities = NULL
 ) {
   if (grid_vintage == "snapshot_2015") {
-    .refuse_level0_arguments(support, containment, reference_year)
+    .refuse_level0_arguments(
+      support,
+      containment,
+      reference_year,
+      active_polities = active_polities
+    )
     return(.read_polycell_country_grid())
   }
   .refuse_level0_containment(containment)
-  grid <- .polycell_grid_year_aware(support)
+  grid <- .polycell_grid_year_aware(
+    support,
+    active_polities = active_polities,
+    reference_year = reference_year
+  )
   if (!is.null(reference_year)) {
     grid <- .filter_country_grid_year(grid, as.integer(reference_year))
   }
@@ -787,11 +828,17 @@ admin_coverage_prototype <- function() {
 # support, an edge table or a year here and then ignoring them is how a run
 # ends up believing it read one thing while it read another, so they are
 # refused rather than dropped.
-.refuse_level0_arguments <- function(support, containment, reference_year) {
+.refuse_level0_arguments <- function(
+  support,
+  containment,
+  reference_year,
+  active_polities = NULL
+) {
   given <- c(
     support = !is.null(support),
     containment = !is.null(containment),
-    reference_year = !is.null(reference_year)
+    reference_year = !is.null(reference_year),
+    active_polities = !is.null(active_polities)
   )
   if (!any(given)) {
     return(invisible(NULL))
@@ -996,7 +1043,11 @@ admin_coverage_prototype <- function() {
 # Taking one denominator across the whole interval-grain table would instead
 # count each cell once per epoch, which is the trap `.level_cell_land()` was
 # written for; this reuses that helper rather than restating the rule.
-.polycell_grid_year_aware <- function(support = NULL) {
+.polycell_grid_year_aware <- function(
+  support = NULL,
+  active_polities = NULL,
+  reference_year = NULL
+) {
   support <- (support %||% read_polycell_support()) |>
     tibble::as_tibble() |>
     .level_support_intervals()
@@ -1004,6 +1055,11 @@ admin_coverage_prototype <- function() {
     support,
     c("lon", "lat", "area_code", "cell_area_ha", "land_area_ha"),
     "support"
+  )
+  support <- .filter_active_support(
+    support,
+    active_polities,
+    year = reference_year
   )
   support <- .carbon_rekey_area_code(support)
   .level0_check_epochs(support)
@@ -1695,10 +1751,18 @@ admin_coverage_prototype <- function() {
 # unit set uses. `.carbon_attach_land_share()` takes the same denominator at one
 # reference year; in interval grain it has to be taken per epoch, because
 # summing an interval-grain table whole counts each cell once per epoch.
-.level_cell_land <- function(support, years, target_cells = NULL) {
+.level_cell_land <- function(
+  support,
+  years,
+  target_cells = NULL,
+  active_polities = NULL
+) {
   yrs <- sort(unique(years))
   if (length(yrs) == 0L) {
     return(tibble::tibble())
+  }
+  if (!is.null(active_polities)) {
+    support <- .filter_active_support(support, active_polities, year = yrs)
   }
   if (nrow(support) == 0L) {
     return(.level_cell_land_empty(support, yrs))

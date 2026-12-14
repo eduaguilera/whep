@@ -6060,3 +6060,71 @@ testthat::test_that(".level_cell_land matches interval, overlapping, year, stati
   )
   testthat::expect_identical(nrow(whep:::.level_cell_land(sup[0L, ], yrs)), 0L)
 })
+
+testthat::test_that(".level_cell_land and level-1 read honour active_polities (#1310)", {
+  sup <- tibble::tribble(
+    ~lon,  ~lat, ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    10.25, 51.25, "DEU-1949-1990",      1949L,     1990L,        100000,         90000,
+    10.25, 51.25, "F78-1949-1990",      1949L,     1990L,        100000,         60000,
+    10.25, 51.25, "F77-1949-1990",      1949L,     1990L,        100000,         30000
+  )
+  # Without active_polities: denominator sums DEU + F78 + F77 = 180000
+  all_land <- whep:::.level_cell_land(sup, 1970L)
+  testthat::expect_equal(all_land$cell_land_ha, 180000)
+
+  # With active_polities: only DEU enters denominator = 90000
+  act_land <- whep:::.level_cell_land(
+    sup,
+    1970L,
+    active_polities = "DEU-1949-1990"
+  )
+  testthat::expect_equal(act_land$cell_land_ha, 90000)
+
+  # Containment conflict in .level_cell_land aborts loudly
+  testthat::expect_error(
+    whep:::.level_cell_land(
+      sup,
+      2000L,
+      active_polities = c("CHL-1902-2025", "CHL-BI-1976-2025")
+    ),
+    class = "whep_error_containment_overlap"
+  )
+
+  # Depth-1 swapped support passes active_polities with zero false positives,
+  # while coexisting container + descendant aborts loudly.
+  swapped_sup <- tibble::tribble(
+    ~polycell_id, ~cell_id, ~lon,   ~lat,  ~polity_code,      ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    "CHL@1",            1L, -72.75, -38.75, "CHL-1902-2025",       1902L,     1976L,        100000,         80000,
+    "CHLAR@1",          1L, -72.75, -38.75, "CHL-AR-1976-2025",    1976L,     2025L,        100000,         80000
+  )
+  chl_edges <- tibble::tibble(
+    member_code = "CHL-AR-1976-2025",
+    container_code = "CHL-1902-2025",
+    start_year = 1976L,
+    end_year = 2025L
+  )
+  ok_deep <- suppressMessages(whep::read_level_country_grid(
+    level = 1L,
+    support = swapped_sup,
+    containment = chl_edges,
+    geographic_key = "polity",
+    active_polities = c("CHL-1902-2025", "CHL-AR-1976-2025")
+  ))
+  testthat::expect_equal(ok_deep$cell_area_frac, 1)
+
+  # Same-year coexistence aborts with whep_error_containment_overlap
+  coexist_sup <- dplyr::mutate(
+    swapped_sup,
+    end_year = c(2025L, 2025L)
+  )
+  testthat::expect_error(
+    whep::read_level_country_grid(
+      level = 1L,
+      support = coexist_sup,
+      containment = chl_edges,
+      geographic_key = "polity",
+      active_polities = c("CHL-1902-2025", "CHL-AR-1976-2025")
+    ),
+    class = "whep_error_containment_overlap"
+  )
+})

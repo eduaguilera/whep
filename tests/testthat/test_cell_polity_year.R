@@ -651,3 +651,43 @@ testthat::test_that("polity-native support matches legacy area_code shares ident
   testthat::expect_false("area_code" %in% names(polity_map))
   testthat::expect_identical(whep:::.cpy_check_map(polity_map), polity_map)
 })
+
+testthat::test_that(".cell_polity_support_polity enforces active-set and containment guard", {
+  # Coastal cell where DEU + F78 sum to 60 <= 100 (below cell_area_ha) plus
+  # interior cell where DEU + F78 sum to 180 > 100.
+  sup <- dplyr::bind_rows(
+    .cpy_row(10.25, 51.25, "DEU-1949-1990", 1949, 1990, 90, terr = 100),
+    .cpy_row(10.25, 51.25, "F78-1949-1990", 1949, 1990, 90, terr = 100),
+    .cpy_row(8.25, 54.25, "DEU-1949-1990", 1949, 1990, 30, terr = 30),
+    .cpy_row(8.25, 54.25, "F78-1949-1990", 1949, 1990, 30, terr = 30)
+  ) |>
+    dplyr::select(-"area_code")
+
+  out <- suppressMessages(whep:::.cell_polity_support_polity(
+    sup,
+    1970L,
+    active_polities = "DEU-1949-1990"
+  ))
+  testthat::expect_identical(unique(out$polity_code), "DEU-1949-1990")
+  testthat::expect_equal(nrow(out), 2L)
+  testthat::expect_equal(out$cell_area_frac, c(1, 1))
+
+  # Containment conflicts abort loudly on both reporting_polities and
+  # active_polities (1-hop and 2-hop transitive).
+  testthat::expect_error(
+    whep:::.cell_polity_support_polity(
+      sup,
+      1970L,
+      reporting_polities = c("FRA-1919-2025", "FRA-67-1919-2025")
+    ),
+    class = "whep_error_containment_overlap"
+  )
+  testthat::expect_error(
+    whep:::.cell_polity_support_polity(
+      sup,
+      2000L,
+      active_polities = c("CHL-1902-2025", "CHL-BI-1976-2025")
+    ),
+    class = "whep_error_containment_overlap"
+  )
+})
