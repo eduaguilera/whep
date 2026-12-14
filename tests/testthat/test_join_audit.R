@@ -69,7 +69,7 @@ test_that("the enumerated baseline can only shrink", {
   baseline <- whep:::.territorial_join_baseline()
   # Strict non-growth ratchet on `inst/extdata/join_audit_joins.csv`.
   # Lower this cap whenever a year-free territorial join is retired.
-  expect_lte(sum(baseline$n), 73L)
+  expect_lte(sum(baseline$n), 70L)
   expect_equal(
     baseline,
     dplyr::arrange(baseline, .data$owner, .data$join_fn, .data$key)
@@ -133,7 +133,7 @@ test_that("every year-free territorial grouping is classified", {
   full <- whep:::.territorial_grouping_baseline()
   # Strict non-growth ratchet on `inst/extdata/join_audit_groupings.csv`.
   # Lower this cap whenever a year-free territorial grouping is retired.
-  expect_lte(sum(full$n), 99L)
+  expect_lte(sum(full$n), 96L)
   expect_equal(
     full,
     dplyr::arrange(full, .data$owner, .data$group_fn, .data$key)
@@ -296,28 +296,23 @@ test_that("the allocation key is audited in both the grains it can take", {
   # (`on = alloc_cols`) resolved to `<dynamic>` and took the engine's core
   # allocation join -- the most important territorial join in the
   # spatialization -- out of this audit altogether. Both grains are therefore
-  # written out at each call site, and this is what keeps those spellings
-  # equal to what `.alloc_target_cols()` actually returns.
+  # written out at each call site on native `polity_code`, and this is what
+  # keeps those spellings equal to what `.alloc_target_cols()` actually returns.
   container <- whep:::.alloc_target_cols(
-    tibble::tibble(area_code = 1L, item_prod_code = 15L),
-    tibble::tibble(area_code = 1L)
-  )
-  unit <- whep:::.alloc_target_cols(
-    tibble::tibble(
-      area_code = 1L,
-      level_polity_code = "U1",
-      item_prod_code = 15L
-    ),
-    tibble::tibble(area_code = 1L, level_polity_code = "U1")
-  )
-  polity <- whep:::.alloc_target_cols(
     tibble::tibble(polity_code = "AAA-1900-2000", item_prod_code = 15L),
     tibble::tibble(polity_code = "AAA-1900-2000")
   )
+  unit <- whep:::.alloc_target_cols(
+    tibble::tibble(
+      polity_code = "AAA-1900-2000",
+      level_polity_code = "U1",
+      item_prod_code = 15L
+    ),
+    tibble::tibble(polity_code = "AAA-1900-2000", level_polity_code = "U1")
+  )
   want <- sort(c(
     paste(container, collapse = ", "),
-    paste(unit, collapse = ", "),
-    paste(polity, collapse = ", ")
+    paste(unit, collapse = ", ")
   ))
 
   joins <- .ja_joins()

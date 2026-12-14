@@ -449,12 +449,12 @@ resolve_polity_lineage <- function(
     dplyr::filter(!is.na(predecessor), predecessor != "")
 }
 
-# A part of a country that upstream routes a FAOSTAT area to (Serbia without
-# Kosovo `SRB-XK-2006-2008`, West Pakistan `PAK-WP-1949-1971`) is published
-# with no predecessor, so the walk from area 272 in 1961 stopped on it and
-# never reached the Yugoslav SFR. Its container is the polity whose lineage it
-# shares, so the walk steps to it, after any edge the part lists itself
-# (#1306). The support check picks the container carried in the row's year.
+# A part of a country that upstream routes a FAOSTAT area to (e.g. West
+# Pakistan `PAK-WP-1949-1971`, or Serbia without Kosovo `SRB-XK-2006-2008` when
+# a support carries only national `SRB-2006-2008`) shares its container's
+# lineage, so the walk can step to its container after any predecessor edge the
+# part lists itself (#1306, #1570). The support check picks the container
+# carried in the row's year.
 .lineage_routed_part_edges <- function(own) {
   .routed_part_edges() |>
     dplyr::distinct(

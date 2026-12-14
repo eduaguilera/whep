@@ -431,3 +431,98 @@ test_that("a co-successor reached through a successor edge is refused", {
   )
   expect_true(is.na(out$lineage_polity_code))
 })
+
+test_that("excluding-Kosovo polities carry upstream edges and walk cleanly (#1570)", {
+  cols <- as.list(whep::polities)
+  is_geom <- purrr::map_lgl(cols, \(col) inherits(col, "sfc")) |
+    names(cols) %in% attr(whep::polities, "sf_column")
+  pol <- tibble::as_tibble(cols[!is_geom])
+
+  scg_xk <- dplyr::filter(pol, .data$polity_code == "SCG-XK-1999-2006")
+  srb_xk <- dplyr::filter(pol, .data$polity_code == "SRB-XK-2006-2008")
+  expect_equal(scg_xk$predecessor, "SCG-1992-2006")
+  expect_equal(scg_xk$successor, "SRB-XK-2006-2008; MNE-2006-2025")
+  expect_equal(srb_xk$predecessor, "SCG-XK-1999-2006")
+  expect_equal(srb_xk$successor, "SRB-2008-2025")
+
+  national <- tibble::tribble(
+    ~area_code, ~year,
+          186L, 1995L,
+          186L, 2002L,
+          272L, 2002L,
+          272L, 2007L,
+          272L, 2010L,
+          273L, 2002L,
+          273L, 2007L
+  )
+
+  # When the support carries the -XK polities, the walk resolves the full chain
+  # from SRB-XK-2006-2008 and MNE-2006-2025 through SCG-XK-1999-2006 to
+  # SCG-1992-2006.
+  support_xk <- tibble::tribble(
+    ~polity_code,        ~start_year, ~end_year,
+    "SCG-1992-2006",           1992L,     1999L,
+    "SCG-XK-1999-2006",        1999L,     2006L,
+    "SRB-XK-2006-2008",        2006L,     2008L,
+    "SRB-2008-2025",           2008L,     2025L,
+    "MNE-2006-2025",           2006L,     2025L
+  )
+  out_xk <- whep::resolve_polity_lineage(national, support_xk)
+  expect_equal(
+    out_xk$lineage_polity_code,
+    c(
+      "SCG-1992-2006",
+      "SCG-XK-1999-2006",
+      "SCG-XK-1999-2006",
+      "SRB-XK-2006-2008",
+      "SRB-2008-2025",
+      "SCG-XK-1999-2006",
+      "MNE-2006-2025"
+    )
+  )
+  expect_equal(
+    out_xk$method_polity_lineage,
+    c(
+      "anchor",
+      "anchor",
+      "predecessor",
+      "anchor",
+      "anchor",
+      "predecessor",
+      "anchor"
+    )
+  )
+
+  # Walking backward directly from SRB-2008-2025 reaches SRB-XK-2006-2008,
+  # SCG-XK-1999-2006, SCG-1992-2006, and Yugoslav SFR without dropping rows.
+  support_chain <- dplyr::bind_rows(
+    tibble::tibble(
+      polity_code = "F248-1947-1991",
+      start_year = 1947L,
+      end_year = 1991L
+    ),
+    support_xk
+  )
+  testthat::local_mocked_bindings(
+    .lineage_anchor_pairs = function(national) {
+      tibble::tibble(
+        pair_id = seq_len(nrow(national)),
+        area_code = as.integer(national$area_code),
+        year = as.integer(national$year),
+        code = "SRB-2008-2025"
+      )
+    }
+  )
+  walk_out <- whep::resolve_polity_lineage(
+    tibble::tibble(area_code = 272L, year = c(2007L, 2002L, 1995L, 1961L)),
+    support_chain
+  )
+  expect_equal(
+    walk_out$lineage_polity_code,
+    c("SRB-XK-2006-2008", "SCG-XK-1999-2006", "SCG-1992-2006", "F248-1947-1991")
+  )
+  expect_equal(
+    walk_out$method_polity_lineage,
+    c("predecessor", "predecessor", "predecessor", "sibling_interval")
+  )
+})

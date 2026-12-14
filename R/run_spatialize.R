@@ -1793,17 +1793,18 @@ run_spatialize <- function(
 }
 
 .admin_gate_shares <- function(shares) {
-  geo_key <- .spatial_geo_key(shares)
-  dplyr::mutate(
-    shares,
-    share_basis = .admin_share_basis(share, value),
-    share = dplyr::if_else(
-      .data$share_basis == "value_normalised",
-      value / sum(value, na.rm = TRUE),
-      share
-    ),
-    .by = dplyr::all_of(c(geo_key, "level", "item_prod_code", "year"))
-  )
+  entered <- .nb_enter_polity(shares)
+  entered$data |>
+    dplyr::mutate(
+      share_basis = .admin_share_basis(share, value),
+      share = dplyr::if_else(
+        .data$share_basis == "value_normalised",
+        value / sum(value, na.rm = TRUE),
+        share
+      ),
+      .by = c("polity_code", "level", "item_prod_code", "year")
+    ) |>
+    .nb_exit_polity(entered)
 }
 
 # One basis per group, never per row: mixing a reported share with a
@@ -1825,8 +1826,14 @@ run_spatialize <- function(
 }
 
 .admin_check_gate_key <- function(shares) {
-  geo_key <- .spatial_geo_key(shares)
-  key <- c(geo_key, "level", "item_prod_code", "level_polity_code", "year")
+  shares <- .nb_enter_polity(shares, legacy = FALSE)$data
+  key <- c(
+    "polity_code",
+    "level",
+    "item_prod_code",
+    "level_polity_code",
+    "year"
+  )
   dup <- sum(duplicated(shares[key]))
   if (dup == 0L) {
     return(invisible(NULL))

@@ -420,7 +420,6 @@ build_nitrogen_balance <- function(
   # table: derived twice they could disagree, and area_ha would silently fall
   # back to harvested area even though physical support was available.
   data$.polity_validity <- polity_validity
-  data$.geo_key <- .ni_detect_geo_key(data)
   data$ag_land_support <- .ni_resolve_land_support(data, years = NULL)
   key <- .nb_key(resolution)
   data <- .nb_attach_regime_layer(data, key, resolution, m$regime)
@@ -2066,18 +2065,6 @@ build_nitrogen_balance <- function(
   ))
   out[to_resolve] <- resolved$polity_code
   out
-}
-
-# Returns "polity_code" when any supplied data frame carries `polity_code`
-# without `area_code`, otherwise "area_code" (preserving legacy callers).
-.balance_geo_key <- function(...) {
-  tables <- list(...)
-  for (tbl in tables) {
-    if (is.data.frame(tbl) && .spatial_geo_key(tbl) == "polity_code") {
-      return("polity_code")
-    }
-  }
-  "area_code"
 }
 
 # Finalise reporting-polity metadata and validity on a balance output.
