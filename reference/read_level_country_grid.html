@@ -82,7 +82,8 @@ province.</p>
 <span>  grid_vintage <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"year_aware"</span>, <span class="st">"snapshot_2015"</span><span class="op">)</span>,</span>
 <span>  containers <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  double_claim <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"co_presence"</span>, <span class="st">"measured"</span><span class="op">)</span>,</span>
-<span>  geographic_key <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"polity"</span>, <span class="st">"reporting_area"</span><span class="op">)</span></span>
+<span>  geographic_key <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"polity"</span>, <span class="st">"reporting_area"</span><span class="op">)</span>,</span>
+<span>  active_polities <span class="op">=</span> <span class="cn">NULL</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -149,6 +150,17 @@ and a partition without duplicate or measured excess claims. It cannot
 establish absence of geometric overlap from area totals alone; validate
 the source partition before supplying it. Use its result with polity-keyed
 inputs to <code><a href="build_gridded_landuse.html">build_gridded_landuse()</a></code>.</p></dd>
+
+
+<dt id="arg-active-polities">active_polities<a class="anchor" aria-label="anchor" href="#arg-active-polities"></a></dt>
+<dd><p>Optional character vector of <code>polity_code</code>s active in
+the calling run or dataset. When supplied, <code>support</code> is filtered to those
+polities before computing <code>cell_land_ha = sum(land_area_ha)</code> so unused
+overlapping polities (for example <code>F77</code>/<code>F78</code> beside <code>DEU-1949-1990</code>) do
+not halve active polities' cell shares, and the active set is checked
+against <a href="polity_containment.html">polity_containment</a> (transitive closure) so simultaneous
+container and descendant rows abort with class
+<code>whep_error_containment_overlap</code>. <code>NULL</code> (default) keeps the full support.</p></dd>
 
 </dl></div>
     <div class="section level2">

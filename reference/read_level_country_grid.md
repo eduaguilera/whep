@@ -25,7 +25,8 @@ read_level_country_grid(
   grid_vintage = c("year_aware", "snapshot_2015"),
   containers = NULL,
   double_claim = c("co_presence", "measured"),
-  geographic_key = c("polity", "reporting_area")
+  geographic_key = c("polity", "reporting_area"),
+  active_polities = NULL
 )
 ```
 
@@ -98,6 +99,19 @@ read_level_country_grid(
   alone; validate the source partition before supplying it. Use its
   result with polity-keyed inputs to
   [`build_gridded_landuse()`](https://eduaguilera.github.io/whep/reference/build_gridded_landuse.md).
+
+- active_polities:
+
+  Optional character vector of `polity_code`s active in the calling run
+  or dataset. When supplied, `support` is filtered to those polities
+  before computing `cell_land_ha = sum(land_area_ha)` so unused
+  overlapping polities (for example `F77`/`F78` beside `DEU-1949-1990`)
+  do not halve active polities' cell shares, and the active set is
+  checked against
+  [polity_containment](https://eduaguilera.github.io/whep/reference/polity_containment.md)
+  (transitive closure) so simultaneous container and descendant rows
+  abort with class `whep_error_containment_overlap`. `NULL` (default)
+  keeps the full support.
 
 ## Value
 
