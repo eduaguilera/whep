@@ -39,7 +39,7 @@ out_path <- if (length(args) > 0L) {
 land <- whep::build_historical_land_areas(years = 1850:1961)
 
 cli::cli_alert_info(
-  "{nrow(land)} row{?s}, {dplyr::n_distinct(land$area_code)} bucket{?s},
+  "{nrow(land)} row{?s}, {dplyr::n_distinct(land$polity_code)} polit{?y/ies},
    {min(land$year)}-{max(land$year)}."
 )
 

@@ -564,7 +564,7 @@ read_polycell_support <- function(
 # make every downstream reader fail on a data refresh nobody has run yet.
 .warn_polycell_vintage <- function(support) {
   prepared <- tryCatch(
-    .pcs_prepare_polities(whep::polities),
+    .pcs_prepare_polities(whep::polities, exclude_subnational = TRUE),
     error = function(e) NULL
   )
   if (is.null(prepared) || !rlang::has_name(support, "polity_code")) {

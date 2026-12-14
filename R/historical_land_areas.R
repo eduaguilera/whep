@@ -40,12 +40,16 @@
 #' intersection measured geodesically on s2 and keyed on each polity's validity
 #' interval.
 #'
-#' A cell's land is shared among the polities whose territory covers it, in
-#' proportion to that territory renormalised to one per cell, which is the rule
-#' `build_cell_polity_fraction()` already uses. Renormalising matters: LUH2's
-#' state fractions are fractions of the whole cell and already discount open
-#' water, so weighting them by a raw coastal cell's land share would discount it
-#' twice and lose 12-15% of the land of an island or heavily coastal country.
+#' A cell's land is shared among the polities whose territory covers it in
+#' proportion to their `polity_area_ha`, capped at the cell's terrestrial area
+#' (`terrestrial_ha` from [read_luh2_terrestrial()], falling back to
+#' `cell_area_ha` from `support`). When polities partition a cell disjointly
+#' (including coastal cells where total polygon area is below the cap), the
+#' denominator equals the sum of polity areas so coastal land is never double-
+#' discounted. When an overlapping historical umbrella and its constituent
+#' polities coexist in the same cell (`sum(frac) > cap`), capping the
+#' denominator at the cell's terrestrial/cell area prevents umbrellas and their
+#' constituents from being halved.
 #'
 #' `fill_proxy_growth()` consumes only this series' year-on-year ratios, so a
 #' change of territory can only reach the back-cast as a ratio. What that ratio
@@ -92,9 +96,11 @@
 #' @param data Named list of pre-loaded inputs bypassing the readers, for tests:
 #'   `polity_areas` (`year`, `polity_code`), `support` (a
 #'   [read_polycell_support()] table), `cover` (`polity_code`, `lon`, `lat`,
-#'   `frac`, which is `support` already reduced to one weight per cell) and
-#'   `cell_areas` (`year`, `lon`, `lat`, `land_use`, `area_ha`). Each falls back
-#'   to its reader when absent.
+#'   `frac`, optionally `cell_area_ha`, which is `support` already reduced to
+#'   one weight per cell), `cell_areas` (`year`, `lon`, `lat`, `land_use`,
+#'   `area_ha`), and `cell_land` (`lon`, `lat`, `terrestrial_ha`, as
+#'   [read_luh2_terrestrial()] returns it). Each falls back to its reader when
+#'   absent.
 #' @param example If `TRUE`, return a small fixture instead of reading remote
 #'   data. Defaults to `FALSE`.
 #'
@@ -121,11 +127,21 @@ build_historical_land_areas <- function(
   .check_columns(polity_areas, c("year", "polity_code"), "data$polity_areas")
   cover <- data$cover %||%
     .polity_cell_cover(unique(polity_areas$polity_code), data$support)
+  cell_land <- data$cell_land %||% .hist_land_cell_terrestrial(data$cell_areas)
+  if (!is.null(cell_land)) {
+    .check_columns(
+      cell_land,
+      c("lon", "lat", "terrestrial_ha"),
+      "data$cell_land"
+    )
+  }
   .warn_land_without_polycell(polity_areas, cover)
 
   purrr::map(
     years,
-    \(yr) .measure_land_year(yr, polity_areas, cover, data$cell_areas)
+    \(yr) {
+      .measure_land_year(yr, polity_areas, cover, data$cell_areas, cell_land)
+    }
   ) |>
     data.table::rbindlist(use.names = TRUE) |>
     .check_land_classes() |>
@@ -176,7 +192,7 @@ build_historical_land_areas <- function(
     !is.na(pstart) &
     !is.na(jend) &
     !is.na(ptype) &
-    ptype != "aggregate"
+    !(ptype %in% c("aggregate", "subnational"))
   codes <- codes[keep]
   pstart <- pstart[keep]
   jend <- jend[keep]
@@ -257,7 +273,39 @@ build_historical_land_areas <- function(
   # `max()`, not `unique()`: successive intervals of one polycell repeat the
   # same geometry, and reducing them cannot be allowed to emit the polity twice
   # in one cell, which would double its weight there.
-  held[, .(frac = max(polity_area_ha)), by = .(polity_code, lon, lat)]
+  has_cell_area <- rlang::has_name(held, "cell_area_ha")
+  if (!has_cell_area) {
+    held[, cell_area_ha := NA_real_]
+  }
+  out <- held[,
+    .(frac = max(polity_area_ha), cell_area_ha = max(cell_area_ha)),
+    by = .(polity_code, lon, lat)
+  ]
+  if (!has_cell_area) {
+    out[, cell_area_ha := NULL]
+  }
+  out
+}
+
+# Read LUH2 static terrestrial area when running on real LUH2 (`cell_areas` is
+# NULL) and a local `staticData_quarterdeg.nc` exists. Never aborts when unset,
+# falling back cleanly to `cell_area_ha` from `support`.
+.hist_land_cell_terrestrial <- function(cell_areas) {
+  if (!is.null(cell_areas) || !rlang::is_installed("ncdf4")) {
+    return(NULL)
+  }
+  .hist_land_try_terrestrial("GCB2022") %||%
+    .hist_land_try_terrestrial("v2h")
+}
+
+.hist_land_try_terrestrial <- function(vintage) {
+  dir <- .resolve_whep_path(NULL, .luh2_vintage_var(vintage), required = FALSE)
+  if (
+    is.null(dir) || !file.exists(file.path(dir, "staticData_quarterdeg.nc"))
+  ) {
+    return(NULL)
+  }
+  read_luh2_terrestrial(vintage = vintage, dir = dir)
 }
 
 # Land measured for one year, twice: `land_now` inside the polygons live THAT
@@ -270,18 +318,24 @@ build_historical_land_areas <- function(
 # shadowed by the column, so `polity_areas[year == year]` silently keeps every
 # row. That defect made the polity set never change, which made every boundary
 # step disappear -- `test_historical_land_areas.R` is what caught it.
-.measure_land_year <- function(yr, polity_areas, cover, cell_areas = NULL) {
+.measure_land_year <- function(
+  yr,
+  polity_areas,
+  cover,
+  cell_areas = NULL,
+  cell_land = NULL
+) {
   areas <- .luh2_year_cell_areas(yr, cell_areas)
   pa_dt <- data.table::as.data.table(polity_areas)
   live <- pa_dt[year == yr]
-  now <- .land_in_polygons(areas, live, cover)
+  now <- .land_in_polygons(areas, live, cover, cell_land)
   data.table::setnames(now, "land_mha", "land_now")
   now[, year := yr]
   ahead <- pa_dt[year == yr + 1L]
   if (nrow(ahead) == 0L) {
     return(now[, land_next := land_now][])
   }
-  nxt <- .land_in_polygons(areas, ahead, cover)
+  nxt <- .land_in_polygons(areas, ahead, cover, cell_land)
   data.table::setnames(nxt, "land_mha", "land_next")
   nxt[, year := yr]
   # Left-join `nxt` onto `now` so a polity that only comes into existence in
@@ -290,9 +344,10 @@ build_historical_land_areas <- function(
 }
 
 # Sum gridded land into each polity, sharing every cell among the polygons
-# that cover it in proportion to the covered fraction, renormalised to one per
-# cell.
-.land_in_polygons <- function(cell_areas, live, cover) {
+# that cover it in proportion to `frac`, capped by the cell's terrestrial area
+# (or `cell_area_ha`) so overlapping historical umbrellas and their constituents
+# are never halved while disjoint coastal cells still sum to 1.
+.land_in_polygons <- function(cell_areas, live, cover, cell_land = NULL) {
   live_dt <- data.table::as.data.table(live)
   shares <- merge(
     unique(live_dt[, .(polity_code)]),
@@ -301,7 +356,7 @@ build_historical_land_areas <- function(
     allow.cartesian = TRUE
   )
   shares <- unique(shares, by = c("polity_code", "lon", "lat"))
-  shares[, share := frac / sum(frac), by = .(lon, lat)]
+  shares <- .share_cell_weights(shares, cell_land)
   joined <- merge(
     cell_areas,
     shares[, .(polity_code, lon, lat, share)],
@@ -312,6 +367,44 @@ build_historical_land_areas <- function(
     .(land_mha = sum(area_ha * share) / 1e6),
     by = .(polity_code, land_use)
   ]
+}
+
+.share_cell_weights <- function(shares, cell_land = NULL) {
+  if (nrow(shares) == 0L) {
+    shares[, share := numeric()]
+    return(shares)
+  }
+  if (!is.null(cell_land)) {
+    cl <- unique(
+      data.table::as.data.table(cell_land)[, .(lon, lat, terrestrial_ha)],
+      by = c("lon", "lat")
+    )
+    shares <- merge(shares, cl, by = c("lon", "lat"), all.x = TRUE)
+  }
+  has_terr <- rlang::has_name(shares, "terrestrial_ha")
+  has_cell <- rlang::has_name(shares, "cell_area_ha")
+  shares[, `:=`(sum_p = sum(frac), max_p = max(frac)), by = .(lon, lat)]
+  if (!has_terr && !has_cell) {
+    shares[, share := frac / sum_p]
+    return(shares)
+  }
+  cap <- if (has_terr && has_cell) {
+    data.table::fcoalesce(
+      as.numeric(shares$terrestrial_ha),
+      as.numeric(shares$cell_area_ha)
+    )
+  } else if (has_terr) {
+    as.numeric(shares$terrestrial_ha)
+  } else {
+    as.numeric(shares$cell_area_ha)
+  }
+  shares[, cap_ha := cap]
+  shares[,
+    cap_eff := data.table::fifelse(is.na(cap_ha), sum_p, pmax(cap_ha, max_p))
+  ]
+  shares[, denom := pmin(sum_p, cap_eff)]
+  shares[, share := pmin(1, frac / denom)]
+  shares
 }
 
 # Per-cell LUH2 class areas for one year, UNCLIPPED by the present-day country

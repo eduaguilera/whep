@@ -27,7 +27,11 @@ parsed out of \code{polity_code}. The intervals of one polity must partition
 time: two that overlap are an error rather than a shape the producer
 reconciles, and abort with class \code{whep_pcs_overlapping_interval}. Optional
 \code{wiki_status}, \code{polity_type}, and \code{polygon_status} columns are honoured;
-an optional caller-supplied \code{area_code} column passes through untouched.}
+an optional caller-supplied \code{area_code} column passes through untouched.
+When \code{geometries} is \code{NULL} (the default world support), rows with
+\code{polity_type == "subnational"} are excluded because provinces belong in
+\code{polycell_support_subnational}; when \code{geometries} is explicitly supplied,
+subnational rows are retained.}
 
 \item{water}{Optional per-cell \code{tibble} of inland water with \code{lon}, \code{lat}
 and \code{water_frac}, a fraction of the \strong{whole} cell, as

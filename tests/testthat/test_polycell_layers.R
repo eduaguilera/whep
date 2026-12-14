@@ -567,6 +567,35 @@ testthat::test_that("reading a pin behind the vocabulary names the missing polit
   )
 })
 
+testthat::test_that(".warn_polycell_vintage ignores subnational polities", {
+  testthat::skip_if_not_installed("sf")
+
+  pol <- sf::st_drop_geometry(whep::polities)
+  no_poly <- whep:::.polities_without_polygon()
+  is_live <- whep:::.polity_is_live(pol$wiki_status)
+  world_codes <- unique(pol$polity_code[
+    is_live &
+      !(pol$polity_type %in% c("aggregate", "subnational")) &
+      !(pol$polity_code %in% no_poly)
+  ])
+  sub_codes <- unique(pol$polity_code[
+    is_live &
+      pol$polity_type %in% "subnational" &
+      !(pol$polity_code %in% no_poly)
+  ])
+  testthat::expect_gt(length(sub_codes), 0L)
+
+  support <- tibble::tibble(polity_code = world_codes)
+  testthat::expect_silent(whep:::.warn_polycell_vintage(support))
+
+  missing_one <- world_codes[[1L]]
+  trimmed <- support[support$polity_code != missing_one, , drop = FALSE]
+  testthat::expect_warning(
+    whep:::.warn_polycell_vintage(trimmed),
+    paste0("1 polity.*", missing_one)
+  )
+})
+
 testthat::test_that(".half_degree_centre snaps positive, negative, and jittered coords", {
   # Canonical half-degree centres with terra::xyFromCell() float drift
   testthat::expect_identical(

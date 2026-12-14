@@ -4001,3 +4001,35 @@ testthat::test_that("footprint crosswalk without polity_code aborts loudly", {
     "polity_code"
   )
 })
+
+testthat::test_that("default world build excludes subnational polities while explicit geometries keep them", {
+  testthat::skip_if_not_installed("sf")
+
+  both <- pcs_polities(
+    tibble::tribble(
+      ~polity_code,    ~polity_type,  ~start_year, ~end_year,
+      "NAT-2000-2020", "national",    2000L,       2020L,
+      "SUB-2000-2020", "subnational", 2000L,       2020L
+    ),
+    list(
+      pcs_inset(10.05, 10.45, lat = 45.25),
+      pcs_inset(11.05, 11.45, lat = 45.25)
+    )
+  )
+
+  world <- suppressWarnings(testthat::with_mocked_bindings(
+    whep::build_polycell_support(years = 2015L),
+    get_polity_geometries = function() both,
+    .package = "whep"
+  ))
+  testthat::expect_setequal(unique(world$polity_code), "NAT-2000-2020")
+
+  explicit <- suppressWarnings(whep::build_polycell_support(
+    years = 2015L,
+    geometries = both
+  ))
+  testthat::expect_setequal(
+    unique(explicit$polity_code),
+    c("NAT-2000-2020", "SUB-2000-2020")
+  )
+})

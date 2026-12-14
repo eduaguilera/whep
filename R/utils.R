@@ -2290,6 +2290,14 @@ utils::globalVariables(
     "residuals",
     "str",
     "var",
+    # historical_land_areas.R — capped cell-share weights for overlapping
+    # historical umbrellas
+    "sum_p",
+    "max_p",
+    "cap_ha",
+    "cap_eff",
+    "denom",
+    "terrestrial_ha",
     NULL
   )
 )
