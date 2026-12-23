@@ -104,6 +104,7 @@ which says the row is undecomposed rather than claiming it is land.</p>
 <span>  split <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"auto"</span>, <span class="st">"polity_area_ha"</span>, <span class="st">"polity_frac"</span><span class="op">)</span>,</span>
 <span>  categories <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"auto"</span>, <span class="st">"land_water_ice"</span>, <span class="st">"none"</span><span class="op">)</span>,</span>
 <span>  polity_validity <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"keep"</span>, <span class="st">"flag"</span>, <span class="st">"drop"</span><span class="op">)</span>,</span>
+<span>  beyond_horizon <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"error"</span>, <span class="st">"hold_last"</span><span class="op">)</span>,</span>
 <span>  example <span class="op">=</span> <span class="cn">FALSE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
@@ -160,6 +161,14 @@ See <code><a href="polity_coverage_gaps.html">polity_coverage_gaps()</a></code>,
 already-built table.</p></dd>
 
 
+<dt id="arg-beyond-horizon">beyond_horizon<a class="anchor" aria-label="anchor" href="#arg-beyond-horizon"></a></dt>
+<dd><p>Policy when <code>years</code> requests calendar years past the
+last year present in the deposition inputs (<code>2020</code> for HaNi): <code>"error"</code>
+(default) aborts with a <code>whep_deposition_horizon</code> error; <code>"hold_last"</code>
+reuses the last available year's field with a warning and stamps held rows
+with <code>"_held"</code> (e.g. <code>"hani_ssp585_held"</code> for post-2020 HaNi).</p></dd>
+
+
 <dt id="arg-example">example<a class="anchor" aria-label="anchor" href="#arg-example"></a></dt>
 <dd><p>If <code>TRUE</code>, return a small fixture instead of reading data.
 Defaults to <code>FALSE</code>.</p></dd>
@@ -171,7 +180,9 @@ Defaults to <code>FALSE</code>.</p></dd>
 <code>deposition_kgn_ha</code>, <code>deposition_n_t</code>, <code>method_deposition</code>,
 <code>method_polity_split</code> and <code>method_area_split</code>, plus the polity columns
 below, plus <code>reporting_polity_out_of_span</code> when
-<code>polity_validity = "flag"</code>.</p>
+<code>polity_validity = "flag"</code>. Any years held under
+<code>beyond_horizon = "hold_last"</code> are also recorded on
+<code>attr(result, "held_years")</code>.</p>
 <p><code>area_category</code> is <code>"land"</code>, <code>"inland_water"</code> or <code>"ice"</code> under
 <code>"land_water_ice"</code>, and <code>"territory"</code> under <code>"none"</code>. Summing
 <code>deposition_n_t</code> over the categories of a polycell recovers that
@@ -183,12 +194,13 @@ every category row and the rate is <strong>not</strong> conserved on re-aggregat
 Only <code>deposition_n_t</code> is a mass.</p>
 <p><code>method_deposition</code> names the product the cell's deposition came from,
 <strong>per cell</strong>, and it is read off the supplied field rather than
-asserted: <code><a href="read_n_deposition.html">read_n_deposition()</a></code> tags its own rows <code>"hani"</code>, a field
-injected through <code>data</code> keeps whatever tag it carries, and an injected
-field carrying no tag is recorded as <code>"supplied"</code>. A corrected or
-substituted deposition field is therefore visible in the output instead
-of inheriting HaNi's name (#1097): <code><a href="correct_n_deposition.html">correct_n_deposition()</a></code> stamps the
-rows it rescales <code>"hani_emep_trend"</code>.</p>
+asserted: <code><a href="read_n_deposition.html">read_n_deposition()</a></code> tags historical <code>1850-2014</code> rows <code>"hani"</code>,
+SSP5-8.5 <code>2015-2020</code> rows <code>"hani_ssp585"</code>, and held post-2020 rows
+<code>"hani_ssp585_held"</code>; a field injected through <code>data</code> keeps whatever tag
+it carries, and an injected field carrying no tag is recorded as
+<code>"supplied"</code>. A corrected or substituted deposition field is therefore
+visible in the output instead of inheriting HaNi's name (#1097):
+<code><a href="correct_n_deposition.html">correct_n_deposition()</a></code> stamps the rows it rescales <code>"hani_emep_trend"</code>.</p>
 <p>Rows are keyed on <code>area_code</code>. <code><a href="build_polycell_support.html">build_polycell_support()</a></code> keys on
 <code>polity_code</code> and does not derive the reporting vocabulary (DA-23), and
 <code>polity_area_crosswalk</code> folds distinct polities into one <code>area_code</code>, so a

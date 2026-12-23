@@ -4,12 +4,26 @@ grams N deposited per native cell per year) and aggregates it to WHEP's
 0.5-degree grid by summing the 6x6 fine cells inside each 0.5-degree
 block, since the source quantity is an extensive mass. Returns the summed
 mass per 0.5-degree cell; converting to a per-hectare rate needs the true
-cell area and is done downstream by build_n_deposition()."><meta property="og:description" content="Reads one HaNi NHx or NOy deposition NetCDF (native 5-arcmin grid, total
+cell area and is done downstream by build_n_deposition().
+The published HaNi NetCDF files (ndep_nhx.nc and ndep_noy.nc) carry 171
+annual steps covering 1850-2020 (despite the paper title's 1860-2019).
+Per Tian et al. (2022, Earth System Science Data 14(10), 4551-4568,
+section 2.5), years 1850-2014 come from historical CCMI model simulations
+and are tagged method_deposition = &quot;hani&quot;, whereas years 2015-2020 come
+from the SSP5-8.5 high-emissions scenario and are tagged
+method_deposition = &quot;hani_ssp585&quot;."><meta property="og:description" content="Reads one HaNi NHx or NOy deposition NetCDF (native 5-arcmin grid, total
 grams N deposited per native cell per year) and aggregates it to WHEP's
 0.5-degree grid by summing the 6x6 fine cells inside each 0.5-degree
 block, since the source quantity is an extensive mass. Returns the summed
 mass per 0.5-degree cell; converting to a per-hectare rate needs the true
-cell area and is done downstream by build_n_deposition()."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
+cell area and is done downstream by build_n_deposition().
+The published HaNi NetCDF files (ndep_nhx.nc and ndep_noy.nc) carry 171
+annual steps covering 1850-2020 (despite the paper title's 1860-2019).
+Per Tian et al. (2022, Earth System Science Data 14(10), 4551-4568,
+section 2.5), years 1850-2014 come from historical CCMI model simulations
+and are tagged method_deposition = &quot;hani&quot;, whereas years 2015-2020 come
+from the SSP5-8.5 high-emissions scenario and are tagged
+method_deposition = &quot;hani_ssp585&quot;."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
     <a href="#main" class="visually-hidden-focusable">Skip to contents</a>
 
 
@@ -55,6 +69,13 @@ grams N deposited per native cell per year) and aggregates it to WHEP's
 block, since the source quantity is an extensive mass. Returns the summed
 mass per 0.5-degree cell; converting to a per-hectare rate needs the true
 cell area and is done downstream by <code><a href="build_n_deposition.html">build_n_deposition()</a></code>.</p>
+<p>The published HaNi NetCDF files (<code>ndep_nhx.nc</code> and <code>ndep_noy.nc</code>) carry 171
+annual steps covering <code>1850-2020</code> (despite the paper title's <code>1860-2019</code>).
+Per Tian et al. (2022, <em>Earth System Science Data</em> 14(10), 4551-4568,
+section 2.5), years <code>1850-2014</code> come from historical CCMI model simulations
+and are tagged <code>method_deposition = "hani"</code>, whereas years <code>2015-2020</code> come
+from the SSP5-8.5 high-emissions scenario and are tagged
+<code>method_deposition = "hani_ssp585"</code>.</p>
     </div>
 
     <div class="section level2">
@@ -63,6 +84,7 @@ cell area and is done downstream by <code><a href="build_n_deposition.html">buil
 <span>  species <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"nhx"</span>, <span class="st">"noy"</span><span class="op">)</span>,</span>
 <span>  hani_dir <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  years <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  beyond_horizon <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"error"</span>, <span class="st">"hold_last"</span><span class="op">)</span>,</span>
 <span>  example <span class="op">=</span> <span class="cn">FALSE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
@@ -94,6 +116,17 @@ Science Data</em> 14(10), 4551-4568. <a href="https://doi.org/10.5194/essd-14-45
 reads every year present in the file.</p></dd>
 
 
+<dt id="arg-beyond-horizon">beyond_horizon<a class="anchor" aria-label="anchor" href="#arg-beyond-horizon"></a></dt>
+<dd><p>Policy when <code>years</code> requests calendar years past the
+last year present in the HaNi archive (<code>2020</code> for standard HaNi):
+<code>"error"</code> (default) aborts with a <code>whep_deposition_horizon</code> error naming
+the requested years and archive range; <code>"hold_last"</code> reuses the last
+available year's field, emits a <code>whep_deposition_horizon_held</code> warning
+naming the held years, and stamps held rows <code>"hani_ssp585_held"</code> (or
+<code>"hani_held"</code> if a custom archive ends before 2015). Years before <code>1850</code>
+always abort.</p></dd>
+
+
 <dt id="arg-example">example<a class="anchor" aria-label="anchor" href="#arg-example"></a></dt>
 <dd><p>If <code>TRUE</code>, return a small fixture instead of reading data.
 Defaults to <code>FALSE</code>.</p></dd>
@@ -102,10 +135,14 @@ Defaults to <code>FALSE</code>.</p></dd>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p>A tibble with <code>lon</code>, <code>lat</code>, <code>year</code>, <code>value_g</code> (total grams N
-deposited in the 0.5-degree cell that year) and <code>method_deposition</code>,
-the constant <code>"hani"</code>. The provenance tag travels with the field so
-that <code><a href="build_n_deposition.html">build_n_deposition()</a></code> can record where its deposition came from
-instead of asserting it; see that function's <code>method_deposition</code> note.</p>
+deposited in the 0.5-degree cell that year) and <code>method_deposition</code>:
+<code>"hani"</code> for historical CCMI years (<code>1850-2014</code>), <code>"hani_ssp585"</code> for
+SSP5-8.5 scenario years (<code>2015-2020</code>), and <code>"hani_ssp585_held"</code> for
+post-2020 years held under <code>beyond_horizon = "hold_last"</code>. Held years are
+also recorded on <code>attr(result, "held_years")</code> (<code>integer(0)</code> when none were
+held). The provenance tag travels with the field so that
+<code><a href="build_n_deposition.html">build_n_deposition()</a></code> can record where its deposition came from instead
+of asserting it; see that function's <code>method_deposition</code> note.</p>
     </div>
     <div class="section level2">
     <h2 id="measured-european-bias-growing-backwards-in-time">Measured European bias, growing backwards in time<a class="anchor" aria-label="anchor" href="#measured-european-bias-growing-backwards-in-time"></a></h2>
@@ -125,7 +162,10 @@ over cells under half land). The <strong>trend</strong> does not depend on it.
 Restricted to the cells whose territory in <code><a href="build_polycell_support.html">build_polycell_support()</a></code> is at
 least 98% of the cell (2605 cells):</p><table class="table table"><tr><td>year</td><td>HaNi</td><td>EMEP</td><td>HaNi / EMEP</td></tr><tr><td>1990</td><td>10.6</td><td>14.6</td><td>0.727</td></tr><tr><td>2000</td><td>10.4</td><td>11.5</td><td>0.901</td></tr><tr><td>2010</td><td>9.71</td><td>9.88</td><td>0.982</td></tr><tr><td>2019</td><td>8.61</td><td>8.28</td><td>1.04</td></tr></table><p>HaNi falls 19% and EMEP 43%. The error is therefore a <strong>function of time</strong>,
 largest exactly when European deposition was largest, and it compounds
-backwards into the pre-1990 period where EMEP offers no check at all.</p>
+backwards into the pre-1990 period where EMEP offers no check at all. Note
+also that the <code>2015-2019</code> rows in the tables above compare EMEP against
+HaNi's SSP5-8.5 scenario years (<code>method_deposition = "hani_ssp585"</code>) rather
+than its historical CCMI simulations (<code>1850-2014</code>).</p>
 <p>This reader returns HaNi as published. <code><a href="correct_n_deposition.html">correct_n_deposition()</a></code> applies an
 opt-in, year-resolved correction of the European trend toward EMEP
 (<code><a href="read_emep_deposition.html">read_emep_deposition()</a></code>), stamped <code>method_deposition = "hani_emep_trend"</code>

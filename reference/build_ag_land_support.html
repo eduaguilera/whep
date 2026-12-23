@@ -11,10 +11,13 @@ inflated by multicropping. Grassland hectares come
 from read_luh2_landuse()'s gridded grassland class and are all carried on
 CBS 3000, with no intensive/extensive split inferred. Both sides are split
 across border polities by the same cell_polity crosswalk.
-Years with cropland but no grassland coverage (a grassland source that runs
-short of the cropland surface, as &quot;luh2&quot; does after 2015) keep their
-cropland support and raise a warning naming the affected years; supply
-data$grassland_ha to cover them."><meta property="og:description" content="Assembles the physical agricultural land support that build_n_inputs()
+Years with cropland but no grassland coverage (for example an injected
+data$grassland_ha covering fewer years than cropland) keep their cropland
+support and raise a warning naming the affected years. For
+grassland = &quot;luh2&quot;, years past the LUH2 archive end (2022 for reference
+LUH2-GCB2022) follow the unified beyond_horizon policy shared with
+read_luh2_landuse(): abort by default (&quot;error&quot;), or reuse the last
+available slice with a warning and provenance (&quot;hold_last&quot;)."><meta property="og:description" content="Assembles the physical agricultural land support that build_n_inputs()
 allocates its non-crop-specific nitrogen terms over: per grid cell, polity,
 year and CBS item, the hectares of agricultural land available to receive
 nitrogen. Cropland hectares come from the LUH2-derived type_cropland
@@ -26,10 +29,13 @@ inflated by multicropping. Grassland hectares come
 from read_luh2_landuse()'s gridded grassland class and are all carried on
 CBS 3000, with no intensive/extensive split inferred. Both sides are split
 across border polities by the same cell_polity crosswalk.
-Years with cropland but no grassland coverage (a grassland source that runs
-short of the cropland surface, as &quot;luh2&quot; does after 2015) keep their
-cropland support and raise a warning naming the affected years; supply
-data$grassland_ha to cover them."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
+Years with cropland but no grassland coverage (for example an injected
+data$grassland_ha covering fewer years than cropland) keep their cropland
+support and raise a warning naming the affected years. For
+grassland = &quot;luh2&quot;, years past the LUH2 archive end (2022 for reference
+LUH2-GCB2022) follow the unified beyond_horizon policy shared with
+read_luh2_landuse(): abort by default (&quot;error&quot;), or reuse the last
+available slice with a warning and provenance (&quot;hold_last&quot;)."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
     <a href="#main" class="visually-hidden-focusable">Skip to contents</a>
 
 
@@ -81,10 +87,13 @@ inflated by multicropping. Grassland hectares come
 from <code><a href="read_luh2_landuse.html">read_luh2_landuse()</a></code>'s gridded grassland class and are all carried on
 CBS 3000, with no intensive/extensive split inferred. Both sides are split
 across border polities by the same <code>cell_polity</code> crosswalk.</p>
-<p>Years with cropland but no grassland coverage (a grassland source that runs
-short of the cropland surface, as <code>"luh2"</code> does after 2015) keep their
-cropland support and raise a warning naming the affected years; supply
-<code>data$grassland_ha</code> to cover them.</p>
+<p>Years with cropland but no grassland coverage (for example an injected
+<code>data$grassland_ha</code> covering fewer years than cropland) keep their cropland
+support and raise a warning naming the affected years. For
+<code>grassland = "luh2"</code>, years past the LUH2 archive end (<code>2022</code> for reference
+LUH2-GCB2022) follow the unified <code>beyond_horizon</code> policy shared with
+<code><a href="read_luh2_landuse.html">read_luh2_landuse()</a></code>: abort by default (<code>"error"</code>), or reuse the last
+available slice with a warning and provenance (<code>"hold_last"</code>).</p>
     </div>
 
     <div class="section level2">
@@ -93,6 +102,7 @@ cropland support and raise a warning naming the affected years; supply
 <span>  years <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  grassland <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"gridded_pasture"</span>, <span class="st">"luh2"</span>, <span class="st">"none"</span><span class="op">)</span>,</span>
 <span>  polity_validity <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"keep"</span>, <span class="st">"flag"</span>, <span class="st">"drop"</span><span class="op">)</span>,</span>
+<span>  beyond_horizon <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"error"</span>, <span class="st">"hold_last"</span><span class="op">)</span>,</span>
 <span>  data <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="op">)</span>,</span>
 <span>  example <span class="op">=</span> <span class="cn">FALSE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
@@ -112,8 +122,8 @@ cropland support and raise a warning naming the affected years; supply
 the prepared per-cell <code>pasture_ha</code> + <code>rangeland_ha</code> surface, which shares
 the cropland surface's grid and 1851-2023 span. <code>"luh2"</code> reads the same
 LUH2 classes through <code><a href="read_luh2_landuse.html">read_luh2_landuse()</a></code> and agrees with it where they
-overlap, but stops at 2015. <code>"none"</code> returns cropland-only support, an
-explicit choice rather than a silent gap.</p></dd>
+overlap, ending in 2022 under LUH2-GCB2022 (see <code>beyond_horizon</code>). <code>"none"</code>
+returns cropland-only support, an explicit choice rather than a silent gap.</p></dd>
 
 
 <dt id="arg-polity-validity">polity_validity<a class="anchor" aria-label="anchor" href="#arg-polity-validity"></a></dt>
@@ -127,6 +137,15 @@ codes involved. <code>"flag"</code> keeps them and adds the per-row logical
 <code>"drop"</code> removes them. All three warn; only <code>"drop"</code> changes the numbers.
 See <code><a href="polity_coverage_gaps.html">polity_coverage_gaps()</a></code>, which reports the same rows for an
 already-built table.</p></dd>
+
+
+<dt id="arg-beyond-horizon">beyond_horizon<a class="anchor" aria-label="anchor" href="#arg-beyond-horizon"></a></dt>
+<dd><p>Policy when <code>grassland = "luh2"</code> requests calendar
+years past the last year present in LUH2 (<code>2022</code> for LUH2-GCB2022):
+<code>"error"</code> (default) aborts with a <code>whep_luh2_horizon</code> error; <code>"hold_last"</code>
+reuses the last available LUH2 slice with a <code>whep_luh2_horizon_held</code>
+warning and records the held years on <code>attr(result, "held_years")</code> and
+(for NetCDF reads) in <code><a href="get_provenance.html">get_provenance()</a></code>.</p></dd>
 
 
 <dt id="arg-data">data<a class="anchor" aria-label="anchor" href="#arg-data"></a></dt>
@@ -155,7 +174,10 @@ data. Defaults to <code>FALSE</code>.</p></dd>
 <code>area_code</code>-only callers), <code>item_cbs_code</code>, <code>year</code>, <code>land_use</code>
 (<code>"cropland"</code> or <code>"grassland"</code>) and positive <code>area_ha</code>, plus the polity
 columns below, plus <code>reporting_polity_out_of_span</code> when
-<code>polity_validity = "flag"</code>.</p>
+<code>polity_validity = "flag"</code>. Any LUH2 grassland years held under
+<code>beyond_horizon = "hold_last"</code> are recorded on
+<code>attr(result, "held_years")</code> (<code>integer(0)</code> when none were held), and
+NetCDF provenance is attached when LUH2 states were read from disk.</p>
     </div>
     <div class="section level2">
     <h2 id="polity-columns">Polity columns<a class="anchor" aria-label="anchor" href="#polity-columns"></a></h2>

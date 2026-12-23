@@ -8,6 +8,14 @@ summed mass per 0.5-degree cell; converting to a per-hectare rate needs
 the true cell area and is done downstream by
 [`build_n_deposition()`](https://eduaguilera.github.io/whep/reference/build_n_deposition.md).
 
+The published HaNi NetCDF files (`ndep_nhx.nc` and `ndep_noy.nc`) carry
+171 annual steps covering `1850-2020` (despite the paper title's
+`1860-2019`). Per Tian et al. (2022, *Earth System Science Data* 14(10),
+4551-4568, section 2.5), years `1850-2014` come from historical CCMI
+model simulations and are tagged `method_deposition = "hani"`, whereas
+years `2015-2020` come from the SSP5-8.5 high-emissions scenario and are
+tagged `method_deposition = "hani_ssp585"`.
+
 ## Usage
 
 ``` r
@@ -15,6 +23,7 @@ read_n_deposition(
   species = c("nhx", "noy"),
   hani_dir = NULL,
   years = NULL,
+  beyond_horizon = c("error", "hold_last"),
   example = FALSE
 )
 ```
@@ -45,6 +54,17 @@ Science Data* 14(10), 4551-4568.
   Optional integer vector of calendar years to keep. `NULL` reads every
   year present in the file.
 
+- beyond_horizon:
+
+  Policy when `years` requests calendar years past the last year present
+  in the HaNi archive (`2020` for standard HaNi): `"error"` (default)
+  aborts with a `whep_deposition_horizon` error naming the requested
+  years and archive range; `"hold_last"` reuses the last available
+  year's field, emits a `whep_deposition_horizon_held` warning naming
+  the held years, and stamps held rows `"hani_ssp585_held"` (or
+  `"hani_held"` if a custom archive ends before 2015). Years before
+  `1850` always abort.
+
 - example:
 
   If `TRUE`, return a small fixture instead of reading data. Defaults to
@@ -53,8 +73,12 @@ Science Data* 14(10), 4551-4568.
 ## Value
 
 A tibble with `lon`, `lat`, `year`, `value_g` (total grams N deposited
-in the 0.5-degree cell that year) and `method_deposition`, the constant
-`"hani"`. The provenance tag travels with the field so that
+in the 0.5-degree cell that year) and `method_deposition`: `"hani"` for
+historical CCMI years (`1850-2014`), `"hani_ssp585"` for SSP5-8.5
+scenario years (`2015-2020`), and `"hani_ssp585_held"` for post-2020
+years held under `beyond_horizon = "hold_last"`. Held years are also
+recorded on `attr(result, "held_years")` (`integer(0)` when none were
+held). The provenance tag travels with the field so that
 [`build_n_deposition()`](https://eduaguilera.github.io/whep/reference/build_n_deposition.md)
 can record where its deposition came from instead of asserting it; see
 that function's `method_deposition` note.
@@ -98,7 +122,10 @@ is at least 98% of the cell (2605 cells):
 HaNi falls 19% and EMEP 43%. The error is therefore a **function of
 time**, largest exactly when European deposition was largest, and it
 compounds backwards into the pre-1990 period where EMEP offers no check
-at all.
+at all. Note also that the `2015-2019` rows in the tables above compare
+EMEP against HaNi's SSP5-8.5 scenario years
+(`method_deposition = "hani_ssp585"`) rather than its historical CCMI
+simulations (`1850-2014`).
 
 This reader returns HaNi as published.
 [`correct_n_deposition()`](https://eduaguilera.github.io/whep/reference/correct_n_deposition.md)

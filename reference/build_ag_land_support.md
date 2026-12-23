@@ -16,10 +16,15 @@ gridded grassland class and are all carried on CBS 3000, with no
 intensive/extensive split inferred. Both sides are split across border
 polities by the same `cell_polity` crosswalk.
 
-Years with cropland but no grassland coverage (a grassland source that
-runs short of the cropland surface, as `"luh2"` does after 2015) keep
-their cropland support and raise a warning naming the affected years;
-supply `data$grassland_ha` to cover them.
+Years with cropland but no grassland coverage (for example an injected
+`data$grassland_ha` covering fewer years than cropland) keep their
+cropland support and raise a warning naming the affected years. For
+`grassland = "luh2"`, years past the LUH2 archive end (`2022` for
+reference LUH2-GCB2022) follow the unified `beyond_horizon` policy
+shared with
+[`read_luh2_landuse()`](https://eduaguilera.github.io/whep/reference/read_luh2_landuse.md):
+abort by default (`"error"`), or reuse the last available slice with a
+warning and provenance (`"hold_last"`).
 
 ## Usage
 
@@ -28,6 +33,7 @@ build_ag_land_support(
   years = NULL,
   grassland = c("gridded_pasture", "luh2", "none"),
   polity_validity = c("keep", "flag", "drop"),
+  beyond_horizon = c("error", "hold_last"),
   data = list(),
   example = FALSE
 )
@@ -47,9 +53,9 @@ build_ag_land_support(
   the cropland surface's grid and 1851-2023 span. `"luh2"` reads the
   same LUH2 classes through
   [`read_luh2_landuse()`](https://eduaguilera.github.io/whep/reference/read_luh2_landuse.md)
-  and agrees with it where they overlap, but stops at 2015. `"none"`
-  returns cropland-only support, an explicit choice rather than a silent
-  gap.
+  and agrees with it where they overlap, ending in 2022 under
+  LUH2-GCB2022 (see `beyond_horizon`). `"none"` returns cropland-only
+  support, an explicit choice rather than a silent gap.
 
 - polity_validity:
 
@@ -64,6 +70,16 @@ build_ag_land_support(
   changes the numbers. See
   [`polity_coverage_gaps()`](https://eduaguilera.github.io/whep/reference/polity_coverage_gaps.md),
   which reports the same rows for an already-built table.
+
+- beyond_horizon:
+
+  Policy when `grassland = "luh2"` requests calendar years past the last
+  year present in LUH2 (`2022` for LUH2-GCB2022): `"error"` (default)
+  aborts with a `whep_luh2_horizon` error; `"hold_last"` reuses the last
+  available LUH2 slice with a `whep_luh2_horizon_held` warning and
+  records the held years on `attr(result, "held_years")` and (for NetCDF
+  reads) in
+  [`get_provenance()`](https://eduaguilera.github.io/whep/reference/get_provenance.md).
 
 - data:
 
@@ -95,7 +111,10 @@ A tibble with `lon`, `lat`, `polity_code` (or `area_code` for legacy
 `area_code`-only callers), `item_cbs_code`, `year`, `land_use`
 (`"cropland"` or `"grassland"`) and positive `area_ha`, plus the polity
 columns below, plus `reporting_polity_out_of_span` when
-`polity_validity = "flag"`.
+`polity_validity = "flag"`. Any LUH2 grassland years held under
+`beyond_horizon = "hold_last"` are recorded on
+`attr(result, "held_years")` (`integer(0)` when none were held), and
+NetCDF provenance is attached when LUH2 states were read from disk.
 
 ## Polity columns
 

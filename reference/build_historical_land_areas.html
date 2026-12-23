@@ -6,7 +6,14 @@ year, instead of inside present-day borders.
 The cell-by-polity intersection is not measured here: it is read from the
 polycell support table (read_polycell_support()), which is that
 intersection measured geodesically on s2 and keyed on each polity's validity
-interval.
+interval. By default (overlap = &quot;include&quot;), both the partitioning layer
+(support_role == &quot;partition&quot;) and the non-partitioning overlap layer
+(support_role == &quot;overlap&quot;, covering aggregate reporting buckets such as
+BLX-1850-1999, F249-1918-1990, F237-1954-1975, ANT-1961-2010,
+regional residuals, and crosswalk reporting-area subnationals such as
+PAK-WP-1949-1971) are measured. Overlap-layer polities are evaluated
+independently against the partition's own cell denominator so neither
+partition polities nor nested overlap polities dilute one another.
 A cell's land is shared among the polities whose territory covers it in
 proportion to their polity_area_ha, capped at the cell's terrestrial area
 (terrestrial_ha from read_luh2_terrestrial(), falling back to
@@ -43,7 +50,14 @@ year, instead of inside present-day borders.
 The cell-by-polity intersection is not measured here: it is read from the
 polycell support table (read_polycell_support()), which is that
 intersection measured geodesically on s2 and keyed on each polity's validity
-interval.
+interval. By default (overlap = &quot;include&quot;), both the partitioning layer
+(support_role == &quot;partition&quot;) and the non-partitioning overlap layer
+(support_role == &quot;overlap&quot;, covering aggregate reporting buckets such as
+BLX-1850-1999, F249-1918-1990, F237-1954-1975, ANT-1961-2010,
+regional residuals, and crosswalk reporting-area subnationals such as
+PAK-WP-1949-1971) are measured. Overlap-layer polities are evaluated
+independently against the partition's own cell denominator so neither
+partition polities nor nested overlap polities dilute one another.
 A cell's land is shared among the polities whose territory covers it in
 proportion to their polity_area_ha, capped at the cell's terrestrial area
 (terrestrial_ha from read_luh2_terrestrial(), falling back to
@@ -120,7 +134,14 @@ year, instead of inside present-day borders.</p>
 <p>The cell-by-polity intersection is not measured here: it is read from the
 polycell support table (<code><a href="read_polycell_support.html">read_polycell_support()</a></code>), which is that
 intersection measured geodesically on s2 and keyed on each polity's validity
-interval.</p>
+interval. By default (<code>overlap = "include"</code>), both the partitioning layer
+(<code>support_role == "partition"</code>) and the non-partitioning overlap layer
+(<code>support_role == "overlap"</code>, covering aggregate reporting buckets such as
+<code>BLX-1850-1999</code>, <code>F249-1918-1990</code>, <code>F237-1954-1975</code>, <code>ANT-1961-2010</code>,
+regional residuals, and crosswalk reporting-area subnationals such as
+<code>PAK-WP-1949-1971</code>) are measured. Overlap-layer polities are evaluated
+independently against the partition's own cell denominator so neither
+partition polities nor nested overlap polities dilute one another.</p>
 <p>A cell's land is shared among the polities whose territory covers it in
 proportion to their <code>polity_area_ha</code>, capped at the cell's terrestrial area
 (<code>terrestrial_ha</code> from <code><a href="read_luh2_terrestrial.html">read_luh2_terrestrial()</a></code>, falling back to
@@ -156,6 +177,7 @@ a test or an example.</p>
 <span>  years <span class="op">=</span> <span class="fl">1850</span><span class="op">:</span><span class="fl">1961</span>,</span>
 <span>  boundary_step <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"level_step"</span>, <span class="st">"relink"</span><span class="op">)</span>,</span>
 <span>  data <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  overlap <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"include"</span>, <span class="st">"exclude"</span><span class="op">)</span>,</span>
 <span>  example <span class="op">=</span> <span class="cn">FALSE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
@@ -192,11 +214,20 @@ figure this method exists to replace (whep#761).</p></dd>
 <dd><p>Named list of pre-loaded inputs bypassing the readers, for tests:
 <code>polity_areas</code> (<code>year</code>, <code>polity_code</code>), <code>support</code> (a
 <code><a href="read_polycell_support.html">read_polycell_support()</a></code> table), <code>cover</code> (<code>polity_code</code>, <code>lon</code>, <code>lat</code>,
-<code>frac</code>, optionally <code>cell_area_ha</code>, which is <code>support</code> already reduced to
-one weight per cell), <code>cell_areas</code> (<code>year</code>, <code>lon</code>, <code>lat</code>, <code>land_use</code>,
-<code>area_ha</code>), and <code>cell_land</code> (<code>lon</code>, <code>lat</code>, <code>terrestrial_ha</code>, as
-<code><a href="read_luh2_terrestrial.html">read_luh2_terrestrial()</a></code> returns it). Each falls back to its reader when
-absent.</p></dd>
+<code>frac</code>, optionally <code>cell_area_ha</code> and <code>support_role</code>, which is <code>support</code>
+already reduced to one weight per cell), <code>cell_areas</code> (<code>year</code>, <code>lon</code>,
+<code>lat</code>, <code>land_use</code>, <code>area_ha</code>), and <code>cell_land</code> (<code>lon</code>, <code>lat</code>,
+<code>terrestrial_ha</code>, as <code><a href="read_luh2_terrestrial.html">read_luh2_terrestrial()</a></code> returns it). Each falls back
+to its reader when absent.</p></dd>
+
+
+<dt id="arg-overlap">overlap<a class="anchor" aria-label="anchor" href="#arg-overlap"></a></dt>
+<dd><p>Whether to measure <code>support_role == "overlap"</code> polities
+(aggregates such as <code>BLX-1850-1999</code> and crosswalk reporting-area
+subnationals) alongside the partition: <code>"include"</code> (default) reads
+<code>read_polycell_support(role = "all")</code> and measures each overlap polity
+independently against the partition cell denominator without altering any
+partition polity; <code>"exclude"</code> reads only <code>role = "partition"</code>.</p></dd>
 
 
 <dt id="arg-example">example<a class="anchor" aria-label="anchor" href="#arg-example"></a></dt>

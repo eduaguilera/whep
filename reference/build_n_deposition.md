@@ -36,6 +36,7 @@ build_n_deposition(
   split = c("auto", "polity_area_ha", "polity_frac"),
   categories = c("auto", "land_water_ice", "none"),
   polity_validity = c("keep", "flag", "drop"),
+  beyond_horizon = c("error", "hold_last"),
   example = FALSE
 )
 ```
@@ -92,6 +93,14 @@ build_n_deposition(
   [`polity_coverage_gaps()`](https://eduaguilera.github.io/whep/reference/polity_coverage_gaps.md),
   which reports the same rows for an already-built table.
 
+- beyond_horizon:
+
+  Policy when `years` requests calendar years past the last year present
+  in the deposition inputs (`2020` for HaNi): `"error"` (default) aborts
+  with a `whep_deposition_horizon` error; `"hold_last"` reuses the last
+  available year's field with a warning and stamps held rows with
+  `"_held"` (e.g. `"hani_ssp585_held"` for post-2020 HaNi).
+
 - example:
 
   If `TRUE`, return a small fixture instead of reading data. Defaults to
@@ -103,7 +112,9 @@ A tibble with `lon`, `lat`, `area_code`, `year`, `area_category`,
 `deposition_kgn_ha`, `deposition_n_t`, `method_deposition`,
 `method_polity_split` and `method_area_split`, plus the polity columns
 below, plus `reporting_polity_out_of_span` when
-`polity_validity = "flag"`.
+`polity_validity = "flag"`. Any years held under
+`beyond_horizon = "hold_last"` are also recorded on
+`attr(result, "held_years")`.
 
 `area_category` is `"land"`, `"inland_water"` or `"ice"` under
 `"land_water_ice"`, and `"territory"` under `"none"`. Summing
@@ -120,11 +131,12 @@ Only `deposition_n_t` is a mass.
 **per cell**, and it is read off the supplied field rather than
 asserted:
 [`read_n_deposition()`](https://eduaguilera.github.io/whep/reference/read_n_deposition.md)
-tags its own rows `"hani"`, a field injected through `data` keeps
-whatever tag it carries, and an injected field carrying no tag is
-recorded as `"supplied"`. A corrected or substituted deposition field is
-therefore visible in the output instead of inheriting HaNi's name
-(#1097):
+tags historical `1850-2014` rows `"hani"`, SSP5-8.5 `2015-2020` rows
+`"hani_ssp585"`, and held post-2020 rows `"hani_ssp585_held"`; a field
+injected through `data` keeps whatever tag it carries, and an injected
+field carrying no tag is recorded as `"supplied"`. A corrected or
+substituted deposition field is therefore visible in the output instead
+of inheriting HaNi's name (#1097):
 [`correct_n_deposition()`](https://eduaguilera.github.io/whep/reference/correct_n_deposition.md)
 stamps the rows it rescales `"hani_emep_trend"`.
 

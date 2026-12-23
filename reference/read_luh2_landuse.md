@@ -35,6 +35,7 @@ read_luh2_landuse(
   years = NULL,
   states_source = c("auto", "local", "zenodo"),
   area_basis = c("polycell_land", "luh2_fraction"),
+  beyond_horizon = c("error", "hold_last"),
   data = NULL,
   example = FALSE
 )
@@ -86,6 +87,18 @@ annual global carbon budgets. Earth System Science Data 13, 4175-4189.
   globally). The choice is recorded in the `method_land_area` output
   column.
 
+- beyond_horizon:
+
+  Policy when `years` requests calendar years past the last year present
+  in the LUH2 archive (`2022` for reference LUH2-GCB2022): `"error"`
+  (default) aborts with a `whep_luh2_horizon` error naming the requested
+  years and archive range; `"hold_last"` reuses the last available
+  slice, emits a `whep_luh2_horizon_held` warning naming the held years,
+  stamps `method_luh2 = "luh2_held"` on held rows, and records the held
+  years in `attr(result, "held_years")` and (for NetCDF reads) in
+  [`get_provenance()`](https://eduaguilera.github.io/whep/reference/get_provenance.md).
+  Years preceding the archive start (`850`) always abort.
+
 - data:
 
   Named list of pre-loaded inputs bypassing the readers: `states` (raw
@@ -105,7 +118,9 @@ annual global carbon budgets. Earth System Science Data 13, 4175-4189.
 ## Value
 
 A tibble with columns `lon`, `lat`, `polity_code`, `year`, `land_use`,
-`fraction`, `area_ha` and `method_land_area` at `"grid"` resolution; at
+`fraction`, `area_ha`, `method_land_area` and `method_luh2` (`"luh2"`
+for in-horizon years, `"luh2_held"` for years held past the archive end
+under `beyond_horizon = "hold_last"`) at `"grid"` resolution; at
 `"polity"` resolution `lon` and `lat` are dropped and `area_ha` is
 summed per `(polity_code, year, land_use)`. `fraction` stays LUH2's
 share of the whole cell and is repeated on every polycell of that cell,
@@ -114,9 +129,10 @@ so under `"polycell_land"` it is a source datum rather than a factor
 columns below, resolved from the territorial key the support assigns and
 the row's `year`; the cell-to-area assignment itself is a static
 snapshot, which is what LUH2 has, so a pre-modern year is the snapshot
-cell's area read at that year. When the states grid was read from a
-NetCDF, a provenance record naming the vintage is attached; read it back
-with
+cell's area read at that year. Any held years are recorded on
+`attr(result, "held_years")` (`integer(0)` when none were held). When
+the states grid was read from a NetCDF, a provenance record naming the
+vintage and held years is attached; read it back with
 [`get_provenance()`](https://eduaguilera.github.io/whep/reference/get_provenance.md).
 
 ## Polity columns
@@ -174,7 +190,7 @@ extra column.
 
 ``` r
 read_luh2_landuse(example = TRUE)
-#> # A tibble: 16 × 11
+#> # A tibble: 16 × 12
 #>     year polity_code   reporting_polity_code reporting_polity_name
 #>    <int> <chr>         <chr>                 <chr>                
 #>  1  2015 ESP-1800-2025 ESP-1800-2025         Spain                
@@ -193,7 +209,7 @@ read_luh2_landuse(example = TRUE)
 #> 14  2015 KEN-1963-2025 KEN-1963-2025         Kenya                
 #> 15  2015 KEN-1963-2025 KEN-1963-2025         Kenya                
 #> 16  2015 KEN-1963-2025 KEN-1963-2025         Kenya                
-#> # ℹ 7 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
+#> # ℹ 8 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
 #> #   lat <dbl>, land_use <chr>, fraction <dbl>, area_ha <dbl>,
-#> #   method_land_area <chr>
+#> #   method_land_area <chr>, method_luh2 <chr>
 ```

@@ -49,7 +49,8 @@ build_n_inputs(
   polity_validity = c("keep", "flag", "drop"),
   data = list(),
   example = FALSE,
-  manure_method = NULL
+  manure_method = NULL,
+  disposal_method = NULL
 )
 ```
 
@@ -337,12 +338,17 @@ build_n_inputs(
     [`build_nitrogen_balance()`](https://eduaguilera.github.io/whep/reference/build_nitrogen_balance.md)
     can select it by forwarding its own `data` list.
 
-  - `gridded`, `resolution`, `methods`: forwarded to
+  - `gridded`, `resolution`, `methods`, `disposal_method`: forwarded to
     [`build_livestock_nutrient_flows()`](https://eduaguilera.github.io/whep/reference/build_livestock_nutrient_flows.md).
     `resolution` is the manure engine's own axis, not this function's:
     it defaults to `"subnational"` at `resolution = "grid"` (cell-level
     nitrogen needs cell-level manure) and to `"national"` otherwise. A
-    value supplied here is always honoured.
+    value supplied here is always honoured. `disposal_method` sets
+    `methods$allocation$disposal_method` (default `"polity_room"`,
+    matching soil carbon `#1703`; `"over_apply_local"` remains
+    selectable) and is also how
+    [`build_nitrogen_balance()`](https://eduaguilera.github.io/whep/reference/build_nitrogen_balance.md)
+    forwards that choice.
 
   - `residue_destiny_input`, `residue_destiny_method`,
     `residue_bedding_fraction`: the residue-destiny split
@@ -385,23 +391,43 @@ build_n_inputs(
   When `NULL` (default), uses
   `data$manure_method %||% "livestock_intake"`.
 
+- disposal_method:
+
+  How post-transport residual manure above the cropland ceiling is
+  placed when `manure_method = "livestock_intake"` (whep#1704).
+  `"polity_room"` (default) matches
+  [`build_soil_carbon_inputs()`](https://eduaguilera.github.io/whep/reference/build_soil_carbon_inputs.md)
+  (#1703) cell-for-cell: residual fills remaining cropland room under
+  the ceiling elsewhere in the same polity before any polity-wide
+  surplus spreads proportionally by cropland area, conserving 100% of
+  polity N mass while eliminating trace-cropland density blow-ups.
+  `"over_apply_local"` retains the legacy local over-application on the
+  source cell for sensitivity comparison. When `NULL` (default), uses
+  `data$disposal_method %||% data$methods$allocation$disposal_method %||% "polity_room"`.
+  Recorded in `method_manure_disposal`.
+
 ## Value
 
 A tibble. At `resolution = "grid"`: `lon`, `lat`, `polity_code`,
 `item_cbs_code`, `year`, `fert_type`, `n_input_t`, `method_recycling_n`,
 `method_synthetic`, `method_deposition`, `method_deposition_scope`,
 `method_human_population`, `method_human_kgn_cap`, `method_unsupported`,
-`method_manure`, `excreta_cpp_share`, `method_excreta_species`,
-`method_unattributed`. At `resolution = "polity"`: `polity_code`,
-`item_cbs_code`, `year`, `fert_type`, `method_recycling_n`,
-`method_synthetic`, `method_deposition`, `method_deposition_scope`,
+`method_manure`, `method_manure_disposal`, `excreta_cpp_share`,
+`method_excreta_species`, `method_unattributed`. At
+`resolution = "polity"`: `polity_code`, `item_cbs_code`, `year`,
+`fert_type`, `method_recycling_n`, `method_synthetic`,
+`method_deposition`, `method_deposition_scope`,
 `method_human_population`, `method_human_kgn_cap`, `method_unsupported`,
-`method_manure`, `method_unattributed`, `n_input_t` (summed over cells),
-`excreta_cpp_share` (N-weighted over cells), `method_excreta_species`.
-`method_manure` records the source of the three manure terms
-(`"livestock_intake"`, `"faostat"`, or `"faostat_all_solid"` on applied
-manure booked as solid for want of an engine split) and is `NA` for
-every other `fert_type`. `method_crop_components` records the gridded
+`method_manure`, `method_manure_disposal`, `method_unattributed`,
+`n_input_t` (summed over cells), `excreta_cpp_share` (N-weighted over
+cells), `method_excreta_species`. `method_manure` records the source of
+the three manure terms (`"livestock_intake"`, `"faostat"`, or
+`"faostat_all_solid"` on applied manure booked as solid for want of an
+engine split) and is `NA` for every other `fert_type`.
+`method_manure_disposal` records the manure allocation disposal rule
+(`"polity_room"` or `"over_apply_local"`, or an explicit engine
+override) on `livestock_intake` manure rows and is `NA` for every other
+row. `method_crop_components` records the gridded
 synthetic/FAOSTAT-manure component-coverage treatment; other input
 streams carry `NA`. `excreta_cpp_share` is the share of an `"excreta"`
 row's N deposited by cattle, poultry and pigs, the animals of the IPCC
@@ -515,7 +541,7 @@ extra column.
 
 ``` r
 build_n_inputs(example = TRUE)
-#> # A tibble: 9 × 21
+#> # A tibble: 9 × 22
 #>    year polity_code   reporting_polity_code reporting_polity_name
 #>   <int> <chr>         <chr>                 <chr>                
 #> 1  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
@@ -527,11 +553,11 @@ build_n_inputs(example = TRUE)
 #> 7  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
 #> 8  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
 #> 9  2020 ARM-1991-2025 ARM-1991-2025         Armenia              
-#> # ℹ 17 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
+#> # ℹ 18 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
 #> #   lat <dbl>, item_cbs_code <int>, fert_type <chr>, n_input_t <dbl>,
 #> #   method_recycling_n <chr>, method_synthetic <chr>, method_deposition <chr>,
 #> #   method_deposition_scope <chr>, method_human_population <chr>,
 #> #   method_human_kgn_cap <chr>, method_unsupported <chr>, method_manure <chr>,
-#> #   excreta_cpp_share <dbl>, method_excreta_species <chr>,
-#> #   method_unattributed <chr>
+#> #   method_manure_disposal <chr>, excreta_cpp_share <dbl>,
+#> #   method_excreta_species <chr>, method_unattributed <chr>
 ```

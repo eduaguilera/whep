@@ -9,7 +9,15 @@ The cell-by-polity intersection is not measured here: it is read from
 the polycell support table
 ([`read_polycell_support()`](https://eduaguilera.github.io/whep/reference/read_polycell_support.md)),
 which is that intersection measured geodesically on s2 and keyed on each
-polity's validity interval.
+polity's validity interval. By default (`overlap = "include"`), both the
+partitioning layer (`support_role == "partition"`) and the
+non-partitioning overlap layer (`support_role == "overlap"`, covering
+aggregate reporting buckets such as `BLX-1850-1999`, `F249-1918-1990`,
+`F237-1954-1975`, `ANT-1961-2010`, regional residuals, and crosswalk
+reporting-area subnationals such as `PAK-WP-1949-1971`) are measured.
+Overlap-layer polities are evaluated independently against the
+partition's own cell denominator so neither partition polities nor
+nested overlap polities dilute one another.
 
 A cell's land is shared among the polities whose territory covers it in
 proportion to their `polity_area_ha`, capped at the cell's terrestrial
@@ -58,6 +66,7 @@ build_historical_land_areas(
   years = 1850:1961,
   boundary_step = c("level_step", "relink"),
   data = NULL,
+  overlap = c("include", "exclude"),
   example = FALSE
 )
 ```
@@ -98,11 +107,21 @@ build_historical_land_areas(
   `polity_areas` (`year`, `polity_code`), `support` (a
   [`read_polycell_support()`](https://eduaguilera.github.io/whep/reference/read_polycell_support.md)
   table), `cover` (`polity_code`, `lon`, `lat`, `frac`, optionally
-  `cell_area_ha`, which is `support` already reduced to one weight per
-  cell), `cell_areas` (`year`, `lon`, `lat`, `land_use`, `area_ha`), and
-  `cell_land` (`lon`, `lat`, `terrestrial_ha`, as
+  `cell_area_ha` and `support_role`, which is `support` already reduced
+  to one weight per cell), `cell_areas` (`year`, `lon`, `lat`,
+  `land_use`, `area_ha`), and `cell_land` (`lon`, `lat`,
+  `terrestrial_ha`, as
   [`read_luh2_terrestrial()`](https://eduaguilera.github.io/whep/reference/read_luh2_terrestrial.md)
   returns it). Each falls back to its reader when absent.
+
+- overlap:
+
+  Whether to measure `support_role == "overlap"` polities (aggregates
+  such as `BLX-1850-1999` and crosswalk reporting-area subnationals)
+  alongside the partition: `"include"` (default) reads
+  `read_polycell_support(role = "all")` and measures each overlap polity
+  independently against the partition cell denominator without altering
+  any partition polity; `"exclude"` reads only `role = "partition"`.
 
 - example:
 

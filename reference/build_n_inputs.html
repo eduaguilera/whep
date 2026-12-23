@@ -125,7 +125,8 @@ therefore outside the agricultural balance. Grassland is represented by CBS
 <span>  polity_validity <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"keep"</span>, <span class="st">"flag"</span>, <span class="st">"drop"</span><span class="op">)</span>,</span>
 <span>  data <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="op">)</span>,</span>
 <span>  example <span class="op">=</span> <span class="cn">FALSE</span>,</span>
-<span>  manure_method <span class="op">=</span> <span class="cn">NULL</span></span>
+<span>  manure_method <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  disposal_method <span class="op">=</span> <span class="cn">NULL</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -350,11 +351,15 @@ Used only when <code>synthetic_method = "coello"</code>.</p></li>
 <li><p><code>method_unsupported</code>: the <code>method_unsupported</code> argument, supplied on
 <code>data</code> instead, so that <code><a href="build_nitrogen_balance.html">build_nitrogen_balance()</a></code> can select it by
 forwarding its own <code>data</code> list.</p></li>
-<li><p><code>gridded</code>, <code>resolution</code>, <code>methods</code>: forwarded to
+<li><p><code>gridded</code>, <code>resolution</code>, <code>methods</code>, <code>disposal_method</code>: forwarded to
 <code><a href="build_livestock_nutrient_flows.html">build_livestock_nutrient_flows()</a></code>. <code>resolution</code> is the manure engine's
 own axis, not this function's: it defaults to <code>"subnational"</code> at
 <code>resolution = "grid"</code> (cell-level nitrogen needs cell-level manure) and
-to <code>"national"</code> otherwise. A value supplied here is always honoured.</p></li>
+to <code>"national"</code> otherwise. A value supplied here is always honoured.
+<code>disposal_method</code> sets <code>methods$allocation$disposal_method</code> (default
+<code>"polity_room"</code>, matching soil carbon <code>#1703</code>; <code>"over_apply_local"</code>
+remains selectable) and is also how <code><a href="build_nitrogen_balance.html">build_nitrogen_balance()</a></code> forwards
+that choice.</p></li>
 <li><p><code>residue_destiny_input</code>, <code>residue_destiny_method</code>,
 <code>residue_bedding_fraction</code>: the residue-destiny split
 <code><a href="build_nitrogen_balance.html">build_nitrogen_balance()</a></code> documents. The straw it beds is passed to
@@ -390,6 +395,20 @@ engine gives no solid:liquid split for is booked wholly as solid,
 with a warning. Recorded in <code>method_manure</code>. When <code>NULL</code> (default),
 uses <code>data$manure_method %||% "livestock_intake"</code>.</p></dd>
 
+
+<dt id="arg-disposal-method">disposal_method<a class="anchor" aria-label="anchor" href="#arg-disposal-method"></a></dt>
+<dd><p>How post-transport residual manure above the
+cropland ceiling is placed when <code>manure_method = "livestock_intake"</code>
+(whep#1704). <code>"polity_room"</code> (default) matches
+<code><a href="build_soil_carbon_inputs.html">build_soil_carbon_inputs()</a></code> (#1703) cell-for-cell: residual fills
+remaining cropland room under the ceiling elsewhere in the same polity
+before any polity-wide surplus spreads proportionally by cropland area,
+conserving 100% of polity N mass while eliminating trace-cropland
+density blow-ups. <code>"over_apply_local"</code> retains the legacy local
+over-application on the source cell for sensitivity comparison. When
+<code>NULL</code> (default), uses
+<code>data$disposal_method %||% data$methods$allocation$disposal_method %||% "polity_room"</code>. Recorded in <code>method_manure_disposal</code>.</p></dd>
+
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
@@ -398,17 +417,22 @@ uses <code>data$manure_method %||% "livestock_intake"</code>.</p></dd>
 <code>method_recycling_n</code>, <code>method_synthetic</code>, <code>method_deposition</code>,
 <code>method_deposition_scope</code>, <code>method_human_population</code>,
 <code>method_human_kgn_cap</code>, <code>method_unsupported</code>, <code>method_manure</code>,
-<code>excreta_cpp_share</code>, <code>method_excreta_species</code>, <code>method_unattributed</code>. At
+<code>method_manure_disposal</code>, <code>excreta_cpp_share</code>, <code>method_excreta_species</code>,
+<code>method_unattributed</code>. At
 <code>resolution = "polity"</code>: <code>polity_code</code>, <code>item_cbs_code</code>, <code>year</code>,
 <code>fert_type</code>, <code>method_recycling_n</code>, <code>method_synthetic</code>,
 <code>method_deposition</code>, <code>method_deposition_scope</code>,
 <code>method_human_population</code>, <code>method_human_kgn_cap</code>, <code>method_unsupported</code>,
-<code>method_manure</code>, <code>method_unattributed</code>, <code>n_input_t</code> (summed over cells),
+<code>method_manure</code>, <code>method_manure_disposal</code>, <code>method_unattributed</code>,
+<code>n_input_t</code> (summed over cells),
 <code>excreta_cpp_share</code> (N-weighted over cells), <code>method_excreta_species</code>.
 <code>method_manure</code> records the source of the three manure terms
 (<code>"livestock_intake"</code>, <code>"faostat"</code>, or <code>"faostat_all_solid"</code> on applied
 manure booked as solid for want of an engine split) and is <code>NA</code> for every
 other <code>fert_type</code>.
+<code>method_manure_disposal</code> records the manure allocation disposal rule
+(<code>"polity_room"</code> or <code>"over_apply_local"</code>, or an explicit engine override)
+on <code>livestock_intake</code> manure rows and is <code>NA</code> for every other row.
 <code>method_crop_components</code> records the gridded synthetic/FAOSTAT-manure
 component-coverage treatment; other input streams carry <code>NA</code>.
 <code>excreta_cpp_share</code> is the share of an <code>"excreta"</code> row's N deposited by
@@ -502,7 +526,7 @@ column.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">build_n_inputs</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 9 × 21</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 9 × 22</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>    year polity_code   reporting_polity_code reporting_polity_name</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>020 ARM-1991-2025 ARM-1991-2025         Armenia              </span>
@@ -514,13 +538,13 @@ column.</p>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">7</span>  <span style="text-decoration: underline;">2</span>020 ARM-1991-2025 ARM-1991-2025         Armenia              </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">8</span>  <span style="text-decoration: underline;">2</span>020 ARM-1991-2025 ARM-1991-2025         Armenia              </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">9</span>  <span style="text-decoration: underline;">2</span>020 ARM-1991-2025 ARM-1991-2025         Armenia              </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 17 more variables: reporting_polity_has_geometry &lt;lgl&gt;, lon &lt;dbl&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 18 more variables: reporting_polity_has_geometry &lt;lgl&gt;, lon &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   lat &lt;dbl&gt;, item_cbs_code &lt;int&gt;, fert_type &lt;chr&gt;, n_input_t &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_recycling_n &lt;chr&gt;, method_synthetic &lt;chr&gt;, method_deposition &lt;chr&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_deposition_scope &lt;chr&gt;, method_human_population &lt;chr&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_human_kgn_cap &lt;chr&gt;, method_unsupported &lt;chr&gt;, method_manure &lt;chr&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   excreta_cpp_share &lt;dbl&gt;, method_excreta_species &lt;chr&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_unattributed &lt;chr&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_manure_disposal &lt;chr&gt;, excreta_cpp_share &lt;dbl&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_excreta_species &lt;chr&gt;, method_unattributed &lt;chr&gt;</span></span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

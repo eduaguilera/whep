@@ -109,6 +109,7 @@ different years and do not agree.</p>
 <span>  years <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  states_source <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"auto"</span>, <span class="st">"local"</span>, <span class="st">"zenodo"</span><span class="op">)</span>,</span>
 <span>  area_basis <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"polycell_land"</span>, <span class="st">"luh2_fraction"</span><span class="op">)</span>,</span>
+<span>  beyond_horizon <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"error"</span>, <span class="st">"hold_last"</span><span class="op">)</span>,</span>
 <span>  data <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  example <span class="op">=</span> <span class="cn">FALSE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
@@ -161,6 +162,17 @@ partition the cell identically and differ only in the total spread
 <code>method_land_area</code> output column.</p></dd>
 
 
+<dt id="arg-beyond-horizon">beyond_horizon<a class="anchor" aria-label="anchor" href="#arg-beyond-horizon"></a></dt>
+<dd><p>Policy when <code>years</code> requests calendar years past the
+last year present in the LUH2 archive (<code>2022</code> for reference LUH2-GCB2022):
+<code>"error"</code> (default) aborts with a <code>whep_luh2_horizon</code> error naming the
+requested years and archive range; <code>"hold_last"</code> reuses the last available
+slice, emits a <code>whep_luh2_horizon_held</code> warning naming the held years,
+stamps <code>method_luh2 = "luh2_held"</code> on held rows, and records the held
+years in <code>attr(result, "held_years")</code> and (for NetCDF reads) in
+<code><a href="get_provenance.html">get_provenance()</a></code>. Years preceding the archive start (<code>850</code>) always abort.</p></dd>
+
+
 <dt id="arg-data">data<a class="anchor" aria-label="anchor" href="#arg-data"></a></dt>
 <dd><p>Named list of pre-loaded inputs bypassing the readers: <code>states</code>
 (raw per-cell-year-state fractions with <code>lon</code>, <code>lat</code>, <code>year</code>, <code>land_use</code>,
@@ -180,17 +192,21 @@ data. Defaults to <code>FALSE</code>.</p></dd>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p>A tibble with columns <code>lon</code>, <code>lat</code>, <code>polity_code</code>, <code>year</code>,
-<code>land_use</code>, <code>fraction</code>, <code>area_ha</code> and <code>method_land_area</code> at <code>"grid"</code>
-resolution; at <code>"polity"</code> resolution <code>lon</code> and <code>lat</code> are dropped and
-<code>area_ha</code> is summed per <code>(polity_code, year, land_use)</code>. <code>fraction</code> stays
-LUH2's share of the whole cell and is repeated on every polycell of that
-cell, so under <code>"polycell_land"</code> it is a source datum rather than a factor
-<code>area_ha</code> can be recovered from. Both resolutions carry the polity columns
-below, resolved from the territorial key the support assigns and the row's
+<code>land_use</code>, <code>fraction</code>, <code>area_ha</code>, <code>method_land_area</code> and <code>method_luh2</code>
+(<code>"luh2"</code> for in-horizon years, <code>"luh2_held"</code> for years held past the
+archive end under <code>beyond_horizon = "hold_last"</code>) at <code>"grid"</code> resolution;
+at <code>"polity"</code> resolution <code>lon</code> and <code>lat</code> are dropped and <code>area_ha</code> is
+summed per <code>(polity_code, year, land_use)</code>. <code>fraction</code> stays LUH2's share
+of the whole cell and is repeated on every polycell of that cell, so under
+<code>"polycell_land"</code> it is a source datum rather than a factor <code>area_ha</code> can
+be recovered from. Both resolutions carry the polity columns below,
+resolved from the territorial key the support assigns and the row's
 <code>year</code>; the cell-to-area assignment itself is a static snapshot, which is
 what LUH2 has, so a pre-modern year is the snapshot cell's area read at
-that year. When the states grid was read from a NetCDF, a provenance record
-naming the vintage is attached; read it back with <code><a href="get_provenance.html">get_provenance()</a></code>.</p>
+that year. Any held years are recorded on <code>attr(result, "held_years")</code>
+(<code>integer(0)</code> when none were held). When the states grid was read from a
+NetCDF, a provenance record naming the vintage and held years is attached;
+read it back with <code><a href="get_provenance.html">get_provenance()</a></code>.</p>
     </div>
     <div class="section level2">
     <h2 id="polity-columns">Polity columns<a class="anchor" aria-label="anchor" href="#polity-columns"></a></h2>
@@ -234,7 +250,7 @@ column.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">read_luh2_landuse</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 16 × 11</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 16 × 12</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>     year polity_code   reporting_polity_code reporting_polity_name</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 1</span>  <span style="text-decoration: underline;">2</span>015 ESP-1800-2025 ESP-1800-2025         Spain                </span>
@@ -253,9 +269,9 @@ column.</p>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">14</span>  <span style="text-decoration: underline;">2</span>015 KEN-1963-2025 KEN-1963-2025         Kenya                </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">15</span>  <span style="text-decoration: underline;">2</span>015 KEN-1963-2025 KEN-1963-2025         Kenya                </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">16</span>  <span style="text-decoration: underline;">2</span>015 KEN-1963-2025 KEN-1963-2025         Kenya                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 7 more variables: reporting_polity_has_geometry &lt;lgl&gt;, lon &lt;dbl&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 8 more variables: reporting_polity_has_geometry &lt;lgl&gt;, lon &lt;dbl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   lat &lt;dbl&gt;, land_use &lt;chr&gt;, fraction &lt;dbl&gt;, area_ha &lt;dbl&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_land_area &lt;chr&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_land_area &lt;chr&gt;, method_luh2 &lt;chr&gt;</span></span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>
