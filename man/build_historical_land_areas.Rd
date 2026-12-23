@@ -8,6 +8,7 @@ build_historical_land_areas(
   years = 1850:1961,
   boundary_step = c("level_step", "relink"),
   data = NULL,
+  overlap = c("include", "exclude"),
   example = FALSE
 )
 }
@@ -37,11 +38,18 @@ figure this method exists to replace (whep#761).}
 \item{data}{Named list of pre-loaded inputs bypassing the readers, for tests:
 \code{polity_areas} (\code{year}, \code{polity_code}), \code{support} (a
 \code{\link[=read_polycell_support]{read_polycell_support()}} table), \code{cover} (\code{polity_code}, \code{lon}, \code{lat},
-\code{frac}, optionally \code{cell_area_ha}, which is \code{support} already reduced to
-one weight per cell), \code{cell_areas} (\code{year}, \code{lon}, \code{lat}, \code{land_use},
-\code{area_ha}), and \code{cell_land} (\code{lon}, \code{lat}, \code{terrestrial_ha}, as
-\code{\link[=read_luh2_terrestrial]{read_luh2_terrestrial()}} returns it). Each falls back to its reader when
-absent.}
+\code{frac}, optionally \code{cell_area_ha} and \code{support_role}, which is \code{support}
+already reduced to one weight per cell), \code{cell_areas} (\code{year}, \code{lon},
+\code{lat}, \code{land_use}, \code{area_ha}), and \code{cell_land} (\code{lon}, \code{lat},
+\code{terrestrial_ha}, as \code{\link[=read_luh2_terrestrial]{read_luh2_terrestrial()}} returns it). Each falls back
+to its reader when absent.}
+
+\item{overlap}{Whether to measure \code{support_role == "overlap"} polities
+(aggregates such as \code{BLX-1850-1999} and crosswalk reporting-area
+subnationals) alongside the partition: \code{"include"} (default) reads
+\code{read_polycell_support(role = "all")} and measures each overlap polity
+independently against the partition cell denominator without altering any
+partition polity; \code{"exclude"} reads only \code{role = "partition"}.}
 
 \item{example}{If \code{TRUE}, return a small fixture instead of reading remote
 data. Defaults to \code{FALSE}.}
@@ -59,7 +67,14 @@ year, instead of inside present-day borders.
 The cell-by-polity intersection is not measured here: it is read from the
 polycell support table (\code{\link[=read_polycell_support]{read_polycell_support()}}), which is that
 intersection measured geodesically on s2 and keyed on each polity's validity
-interval.
+interval. By default (\code{overlap = "include"}), both the partitioning layer
+(\code{support_role == "partition"}) and the non-partitioning overlap layer
+(\code{support_role == "overlap"}, covering aggregate reporting buckets such as
+\code{BLX-1850-1999}, \code{F249-1918-1990}, \code{F237-1954-1975}, \code{ANT-1961-2010},
+regional residuals, and crosswalk reporting-area subnationals such as
+\code{PAK-WP-1949-1971}) are measured. Overlap-layer polities are evaluated
+independently against the partition's own cell denominator so neither
+partition polities nor nested overlap polities dilute one another.
 
 A cell's land is shared among the polities whose territory covers it in
 proportion to their \code{polity_area_ha}, capped at the cell's terrestrial area

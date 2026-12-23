@@ -1239,3 +1239,164 @@ testthat::test_that(".warn_missing_population defaults to polity_code with zero 
   testthat::expect_equal(dropped$mass, c(40, 20))
   testthat::expect_equal(dropped$area_years, c(2L, 1L))
 })
+
+# ---- Regression guard: Serbia & Montenegro 1992-2005 (#862) ----------------
+
+testthat::test_that("Serbia and Montenegro 1992-2005 carries continuous FBS denominators across both SCG polities without WPP double-count (#862)", {
+  # Mirrors the real pin gap: gdp-population stops YUG at 1991 and starts
+  # SRB/MNE at 2006; UN WPP reports SRB and MNE throughout 1991-2006 with no
+  # SCG; FAOSTAT FBS supplies area 186 over all 14 years (1992-1998 resolving
+  # to SCG-1992-2006, 1999-2005 to SCG-XK-1999-2006).
+  yrs_all <- 1991L:2006L
+  yrs_scg <- 1992L:2005L
+  scg_pops_k <- c(
+    10429,
+    10584,
+    10720,
+    10819,
+    10875,
+    10895,
+    10883,
+    10849,
+    10801,
+    10738,
+    10662,
+    10584,
+    10517,
+    10471
+  )
+
+  gdp_pin <- dplyr::bind_rows(
+    tibble::tibble(
+      Year = yrs_all,
+      area = "Spain",
+      area_code = "ESP",
+      pop = 40000
+    ),
+    tibble::tribble(
+      ~Year, ~area,        ~area_code, ~pop,
+      1991L, "Yugoslavia", "YUG",      26453.750,
+      2006L, "Serbia",     "SRB",       7794.792,
+      2006L, "Montenegro", "MNE",        632.551
+    )
+  )
+  wpp_raw <- dplyr::bind_rows(
+    tibble::tibble(
+      year = yrs_all,
+      area_code = 272L,
+      iso3c = "SRB",
+      population = 7694604
+    ),
+    tibble::tibble(
+      year = yrs_all,
+      area_code = 273L,
+      iso3c = "MNE",
+      population = 634195
+    )
+  )
+  fbs_old <- tibble::tibble(
+    `Area Code` = 186L,
+    Area = "Serbia and Montenegro",
+    `Item Code` = 2501L,
+    `Element Code` = 511L,
+    Year = yrs_scg,
+    Value = scg_pops_k
+  )
+  fbs_new <- tibble::tibble(
+    `Area Code` = integer(),
+    Area = character(),
+    `Item Code` = integer(),
+    `Element Code` = integer(),
+    Year = integer(),
+    Value = numeric()
+  )
+  fbs_parsed <- suppressMessages(whep::read_fbs_population(
+    years = yrs_all,
+    data = list(fbs_old = fbs_old, fbs_new = fbs_new)
+  ))
+
+  out <- suppressMessages(whep::read_population(
+    years = yrs_all,
+    data = list(
+      gdp_population = gdp_pin,
+      wpp_population = wpp_raw,
+      fbs_population = fbs_parsed
+    )
+  ))
+
+  # 1991 keeps Yugoslavia (pin) and drops WPP SRB/MNE.
+  y91 <- dplyr::filter(out, .data$year == 1991L)
+  testthat::expect_setequal(
+    y91$polity_code,
+    c("ESP-1800-2025", "F248-1991-1992")
+  )
+
+  # 1992-1998: SCG-1992-2006 (7 rows), 1999-2005: SCG-XK-1999-2006 (7 rows),
+  # zero WPP SRB/MNE leakage in any of the 14 years.
+  scg_win <- dplyr::filter(
+    out,
+    .data$year %in% yrs_scg,
+    .data$polity_code != "ESP-1800-2025"
+  ) |>
+    dplyr::arrange(.data$year)
+  testthat::expect_equal(nrow(scg_win), 14L)
+  testthat::expect_equal(scg_win$year, yrs_scg)
+  testthat::expect_equal(
+    scg_win$polity_code,
+    c(rep("SCG-1992-2006", 7L), rep("SCG-XK-1999-2006", 7L))
+  )
+  testthat::expect_equal(scg_win$population, scg_pops_k * 1000)
+  testthat::expect_equal(unique(scg_win$source_pop), "FAOSTAT FBS")
+
+  # 2006 transitions cleanly to independent MNE and SRB (pin) with zero SCG.
+  y06 <- dplyr::filter(out, .data$year == 2006L)
+  testthat::expect_setequal(
+    y06$polity_code,
+    c("ESP-1800-2025", "MNE-2006-2025", "SRB-XK-2006-2008")
+  )
+  testthat::expect_equal(
+    sum(dplyr::filter(out, .data$year == 2000L)$population),
+    40000 * 1000 + 10801 * 1000
+  )
+
+  # End-to-end per-capita consumers (build_food_supply & build_n_percapita)
+  # cover all 14 SCG polity-years with zero missing-denominator warnings.
+  scg_pol_by_yr <- c(rep("SCG-1992-2006", 7L), rep("SCG-XK-1999-2006", 7L))
+  cbs_food <- tibble::tibble(
+    year = yrs_scg,
+    polity_code = scg_pol_by_yr,
+    item_cbs_code = 2511L,
+    food_t = 1e6
+  )
+  testthat::expect_no_warning(
+    fs <- whep::build_food_supply(
+      method = "whep_native",
+      data = list(cbs_food = cbs_food, population = out)
+    )
+  )
+  testthat::expect_equal(nrow(fs), 14L)
+  testthat::expect_equal(
+    dplyr::arrange(fs, .data$year)$polity_code,
+    scg_pol_by_yr
+  )
+  testthat::expect_equal(
+    dplyr::arrange(fs, .data$year)$population,
+    scg_pops_k * 1000
+  )
+
+  n_inputs <- tibble::tibble(
+    year = yrs_scg,
+    polity_code = scg_pol_by_yr,
+    fert_type = "bnf",
+    n_input_t = 1e5
+  )
+  testthat::expect_no_warning(
+    npc <- whep::build_n_percapita(n_inputs = n_inputs, population = out)
+  )
+  testthat::expect_equal(nrow(npc), 14L)
+  testthat::expect_equal(
+    dplyr::arrange(npc, .data$year)$n_percapita_kg,
+    1e5 * 1000 / (scg_pops_k * 1000),
+    tolerance = 1e-12
+  )
+})

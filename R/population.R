@@ -61,10 +61,10 @@
 #   pin's `F228-1945-1991` USSR; Belgium and Luxembourg for 1950-1999 beside
 #   Belgium-Luxembourg; the Yugoslav successors beside `F248-1947-1991`;
 #   Slovakia beside `F51-1947-1993`. 1961 came out 8.2% high on that alone.
-# * The FBS fill adds `SCG-XK-1999-2006` Serbia and Montenegro for 1992-2005
-#   while the WPP fill has already added `SRB-XK-2006-2008` Serbia and
-#   `MNE-2006-2025` Montenegro for the same years, and `ANT-1961-2010`
-#   Netherlands Antilles beside WPP's Curacao.
+# * The FBS fill adds `SCG-1992-2006` (1992-1998) and `SCG-XK-1999-2006`
+#   (1999-2005) Serbia and Montenegro while the WPP fill has already added
+#   `SRB-XK-2006-2008` Serbia and `MNE-2006-2025` Montenegro for the same
+#   years, and `ANT-1961-2010` Netherlands Antilles beside WPP's Curacao.
 #
 # `.pop_overlap_pairs()` finds these from the polities database's own
 # `successor` relation rather than from a hardcoded list, and
