@@ -1093,6 +1093,56 @@ impute_whep_panel <- function(
   )
 }
 
+.pm_try_structts_trend <- function(y_ts, init = NULL) {
+  suppressWarnings(tryCatch(
+    if (is.null(init)) {
+      stats::StructTS(y_ts, type = "trend")
+    } else {
+      stats::StructTS(y_ts, type = "trend", init = init)
+    },
+    error = function(e) NULL
+  ))
+}
+
+.pm_structts_valid <- function(fit) {
+  !is.null(fit) &&
+    all(is.finite(fit$coef)) &&
+    sum(fit$coef) > 1e-14 &&
+    isTRUE(is.finite(fit$loglik))
+}
+
+.pm_fit_structts_trend <- function(y_span, v_y) {
+  y_ts <- stats::ts(y_span)
+  vx <- v_y / 100
+  # L-BFGS-B from StructTS's default init = rep(vx, 3) can step onto a
+  # non-finite trial point on smooth series depending on platform rounding;
+  # retry the same likelihood from smaller starting scales before falling
+  # back to fixed observation noise (#1823).
+  inits <- list(
+    NULL,
+    rep(0.1 * vx, 3L),
+    rep(0.01 * vx, 3L),
+    rep(1e-3 * vx, 3L)
+  )
+  purrr::reduce(
+    inits,
+    function(best, ini) {
+      cand <- .pm_try_structts_trend(y_ts, ini)
+      if (!.pm_structts_valid(cand)) {
+        return(best)
+      }
+      if (is.null(best) || cand$loglik > best$loglik) {
+        best <- cand
+      }
+      if (identical(as.integer(cand$code), 0L)) {
+        return(purrr::done(best))
+      }
+      best
+    },
+    .init = NULL
+  )
+}
+
 .pm_llt_estimate_vars <- function(y_grid, obs_idx, r_med) {
   n_obs <- length(obs_idx)
   y_obs <- y_grid[obs_idx]
@@ -1101,11 +1151,8 @@ impute_whep_panel <- function(
 
   fit <- NULL
   if (n_obs >= 3L && is.finite(v_y) && v_y > 1e-12) {
-    fit <- suppressWarnings(tryCatch(
-      stats::StructTS(stats::ts(y_span), type = "trend"),
-      error = function(e) NULL
-    ))
-    if (is.null(fit) || !all(is.finite(fit$coef)) || sum(fit$coef) <= 1e-14) {
+    fit <- .pm_fit_structts_trend(y_span, v_y)
+    if (is.null(fit)) {
       fit <- suppressWarnings(tryCatch(
         stats::StructTS(
           stats::ts(y_span),

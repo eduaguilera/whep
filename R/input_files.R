@@ -516,6 +516,40 @@ whep_registry <- function(path) {
   attr(whep::polities, "upstream_identity_sha256")
 }
 
+.create_pin_version <- function(data, board, name, ..., metadata = list()) {
+  # Restricted inputs must never be republished as a public pin (#1386).
+  whep_assert_publishable(data)
+
+  if (
+    name %in% .polity_keyed_pin_aliases() && is.null(metadata$polities_sha256)
+  ) {
+    sha <- .current_polities_sha256()
+    if (rlang::is_string(sha) && nzchar(sha)) {
+      metadata$polities_sha256 <- sha
+    }
+  }
+
+  tmp_dir <- withr::local_tempdir()
+  paths <- file.path(
+    tmp_dir,
+    c(
+      stringr::str_glue("{name}.csv"),
+      stringr::str_glue("{name}.parquet")
+    )
+  )
+
+  readr::write_csv(data, paths[[1L]])
+  nanoparquet::write_parquet(data, paths[[2L]])
+
+  board |>
+    pins::pin_upload(paths, name, metadata = metadata, ...)
+
+  board |>
+    pins::pin_versions(name) |>
+    utils::tail(1L) |>
+    dplyr::pull("version")
+}
+
 .read_pin_polities_sha256 <- function(paths) {
   if (length(paths) == 0L || !rlang::is_character(paths)) {
     return(NULL)

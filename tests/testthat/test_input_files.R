@@ -1159,25 +1159,63 @@ testthat::test_that(".check_pin_polities_sha256 warns on missing or mismatched S
   testthat::expect_false(ok_mismatch)
 })
 
-testthat::test_that("prepare_upload.R stamps polities_sha256 on polity-keyed pins only", {
-  script <- system.file("scripts", "prepare_upload.R", package = "whep")
-  testthat::expect_true(nzchar(script) && file.exists(script))
-  env <- new.env(parent = globalenv())
-  source(script, local = env)
-
+testthat::test_that(".create_pin_version stamps polities_sha256 on polity-keyed pins only", {
   board <- pins::board_temp(versioned = TRUE)
   sample_df <- tibble::tibble(polity_code = "ESP-1975-2025", value = 1)
 
+  ver <- whep:::.create_pin_version(sample_df, board, "admin-shares")
+  testthat::expect_true(rlang::is_string(ver) && nzchar(ver))
+  meta_polity <- pins::pin_meta(board, "admin-shares")
+  testthat::expect_identical(
+    meta_polity$user$polities_sha256,
+    attr(whep::polities, "upstream_identity_sha256")
+  )
+  polity_paths <- pins::pin_download(board, "admin-shares")
+  testthat::expect_no_warning(
+    ok_stamped <- whep:::.check_pin_polities_sha256(
+      "admin-shares",
+      polity_paths
+    )
+  )
+  testthat::expect_true(ok_stamped)
+
+  # Caller-supplied polities_sha256 metadata is preserved.
+  whep:::.create_pin_version(
+    sample_df,
+    board,
+    "polycell_support",
+    metadata = list(polities_sha256 = "explicit-sha")
+  )
+  meta_custom <- pins::pin_meta(board, "polycell_support")
+  testthat::expect_identical(meta_custom$user$polities_sha256, "explicit-sha")
+
+  whep:::.create_pin_version(sample_df, board, "unrelated-pin")
+  meta_other <- pins::pin_meta(board, "unrelated-pin")
+  testthat::expect_null(meta_other$user$polities_sha256)
+})
+
+testthat::test_that("prepare_upload.R delegates pin metadata stamping", {
+  script <- system.file("scripts", "prepare_upload.R", package = "whep")
+  testthat::skip_if_not(
+    nzchar(script) && file.exists(script),
+    "inst/scripts is not in this build (^inst/scripts$ is .Rbuildignore'd)."
+  )
+  env <- new.env(parent = globalenv())
+  source(script, local = env)
+
+  testthat::expect_identical(
+    env$polity_keyed_pin_names(),
+    whep:::.polity_keyed_pin_aliases()
+  )
+
+  board <- pins::board_temp(versioned = TRUE)
+  sample_df <- tibble::tibble(polity_code = "ESP-1975-2025", value = 1)
   env$create_version(sample_df, board, "admin-shares")
   meta_polity <- pins::pin_meta(board, "admin-shares")
   testthat::expect_identical(
     meta_polity$user$polities_sha256,
     attr(whep::polities, "upstream_identity_sha256")
   )
-
-  env$create_version(sample_df, board, "unrelated-pin")
-  meta_other <- pins::pin_meta(board, "unrelated-pin")
-  testthat::expect_null(meta_other$user$polities_sha256)
 })
 
 testthat::test_that(".resolve_whep_path honours explicit path over env var", {

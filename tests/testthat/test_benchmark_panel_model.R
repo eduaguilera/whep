@@ -559,6 +559,18 @@ testthat::test_that("monotone_cubic and kalman_llt beat linear on smooth nonline
     mae_kl <- s_sub$mean_mae_log[s_sub$method == "kalman_llt"]
     testthat::expect_lt(mae_mc, mae_lin * 0.5)
     testthat::expect_lt(mae_kl, mae_lin * 0.5)
+
+    # All six series differ only by a constant multiplicative factor, so
+    # log-scale kalman_llt must achieve identical MAE across every series
+    # (regression guard for StructTS L-BFGS-B crashing on default init, #1823).
+    kl_by_series <- bench$cell_errors |>
+      dplyr::filter(.data$scenario == sc, .data$method == "kalman_llt") |>
+      dplyr::summarise(
+        mae = mean(.data$abs_log_err),
+        .by = "polity_code"
+      ) |>
+      dplyr::pull("mae")
+    testthat::expect_lt(max(kl_by_series) - min(kl_by_series), 1e-4)
   }
 
   # Backcast: kalman_llt beats linear with valid probabilistic coverage
