@@ -119,9 +119,13 @@ whose file names set the available snapshot years. Defaults to
 <dd><p>Named list of inputs: <code>cell_polity</code> (required; <code>lon</code>, <code>lat</code>,
 <code>polity_code</code> or legacy <code>area_code</code>, optional <code>polity_frac</code>), <code>wpp</code>
 (optional; <code>year</code>, <code>polity_code</code> or legacy <code>area_code</code>, <code>population</code>,
-bypassing <code><a href="read_wpp_population.html">read_wpp_population()</a></code>) and <code>hyde</code> (optional; <code>lon</code>, <code>lat</code>,
+bypassing <code><a href="read_wpp_population.html">read_wpp_population()</a></code>), <code>hyde</code> (optional; <code>lon</code>, <code>lat</code>,
 <code>year</code>, <code>popc</code> on the 0.5-degree grid, bypassing the HYDE archives; its
-years are the snapshot years).</p></dd>
+years are the snapshot years) and <code>modern_cell_polity</code> (optional; modern
+polycell support – either flat <code>lon</code>, <code>lat</code>, <code>polity_code</code>/<code>area_code</code>,
+optional <code>polity_frac</code>, or an interval <code><a href="read_polycell_support.html">read_polycell_support()</a></code> table –
+used to place present-day WPP successors inside their own cells before
+relabelling onto historical unions in <code>cell_polity</code>).</p></dd>
 
 
 <dt id="arg-example">example<a class="anchor" aria-label="anchor" href="#arg-example"></a></dt>
@@ -140,7 +144,16 @@ described in Details.</p>
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
     <p>Shares and WPP totals are matched natively on <code>(polity_code, year)</code>. Legacy
 callers passing <code>area_code</code>-keyed inputs are resolved once at Boundary 1 via
-<code>.ensure_polity_key()</code> and retain their <code>area_code</code> column on exit. A polity
+<code>.ensure_polity_key()</code> and retain their <code>area_code</code> column on exit. When a
+year-aware <code>cell_polity</code> carries a historical union (such as the USSR,
+Czechoslovakia, Yugoslavia, or Belgium-Luxembourg) while UN WPP reports its
+present-day successor countries separately, each unmatched WPP polity whose
+lineage resolves to an active container in <code>cell_polity</code> is first downscaled
+over its own present-day territory cells (from <code>data$modern_cell_polity</code> or
+<code><a href="read_polycell_support.html">read_polycell_support()</a></code>, falling back to union-level HYDE shares when no
+modern support is available) and then relabelled onto the target year's
+<code>cell_polity</code> code. This conserves every successor's WPP total inside its own
+territory while keeping the output keyed strictly on <code>cell_polity</code>. A polity
 with a WPP total but no HYDE population, and one with HYDE population but no
 WPP total, are each reported in a warning and in the <code>coverage</code> attribute
 rather than dropped silently.</p>
@@ -148,7 +161,7 @@ rather than dropped silently.</p>
 <code>population_basis</code> (<code>"total"</code>), <code>level_source</code>, <code>pattern_variable</code>
 (<code>"popc"</code>), the <code>exact</code>, <code>interpolated</code> and <code>held</code> years with <code>held_at</code>,
 the snapshots used, the per-year <code>plan</code>, and the <code>unplaced</code>,
-<code>unmatched_hyde</code> and <code>share_gaps</code> tables.</p>
+<code>unmatched_hyde</code>, <code>share_gaps</code> and <code>lineage_placed</code> tables.</p>
     </div>
     <div class="section level2">
     <h2 id="polity-columns">Polity columns<a class="anchor" aria-label="anchor" href="#polity-columns"></a></h2>

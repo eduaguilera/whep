@@ -64,9 +64,15 @@ build_total_population_grid(
   `polity_code` or legacy `area_code`, optional `polity_frac`), `wpp`
   (optional; `year`, `polity_code` or legacy `area_code`, `population`,
   bypassing
-  [`read_wpp_population()`](https://eduaguilera.github.io/whep/reference/read_wpp_population.md))
-  and `hyde` (optional; `lon`, `lat`, `year`, `popc` on the 0.5-degree
-  grid, bypassing the HYDE archives; its years are the snapshot years).
+  [`read_wpp_population()`](https://eduaguilera.github.io/whep/reference/read_wpp_population.md)),
+  `hyde` (optional; `lon`, `lat`, `year`, `popc` on the 0.5-degree grid,
+  bypassing the HYDE archives; its years are the snapshot years) and
+  `modern_cell_polity` (optional; modern polycell support – either flat
+  `lon`, `lat`, `polity_code`/`area_code`, optional `polity_frac`, or an
+  interval
+  [`read_polycell_support()`](https://eduaguilera.github.io/whep/reference/read_polycell_support.md)
+  table – used to place present-day WPP successors inside their own
+  cells before relabelling onto historical unions in `cell_polity`).
 
 - example:
 
@@ -85,15 +91,26 @@ attribute described in Details.
 Shares and WPP totals are matched natively on `(polity_code, year)`.
 Legacy callers passing `area_code`-keyed inputs are resolved once at
 Boundary 1 via `.ensure_polity_key()` and retain their `area_code`
-column on exit. A polity with a WPP total but no HYDE population, and
-one with HYDE population but no WPP total, are each reported in a
-warning and in the `coverage` attribute rather than dropped silently.
+column on exit. When a year-aware `cell_polity` carries a historical
+union (such as the USSR, Czechoslovakia, Yugoslavia, or
+Belgium-Luxembourg) while UN WPP reports its present-day successor
+countries separately, each unmatched WPP polity whose lineage resolves
+to an active container in `cell_polity` is first downscaled over its own
+present-day territory cells (from `data$modern_cell_polity` or
+[`read_polycell_support()`](https://eduaguilera.github.io/whep/reference/read_polycell_support.md),
+falling back to union-level HYDE shares when no modern support is
+available) and then relabelled onto the target year's `cell_polity`
+code. This conserves every successor's WPP total inside its own
+territory while keeping the output keyed strictly on `cell_polity`. A
+polity with a WPP total but no HYDE population, and one with HYDE
+population but no WPP total, are each reported in a warning and in the
+`coverage` attribute rather than dropped silently.
 
 The `coverage` attribute is a list recording what the numbers are:
 `population_basis` (`"total"`), `level_source`, `pattern_variable`
 (`"popc"`), the `exact`, `interpolated` and `held` years with `held_at`,
 the snapshots used, the per-year `plan`, and the `unplaced`,
-`unmatched_hyde` and `share_gaps` tables.
+`unmatched_hyde`, `share_gaps` and `lineage_placed` tables.
 
 ## Polity columns
 

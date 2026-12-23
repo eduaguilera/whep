@@ -164,9 +164,10 @@ if (requireNamespace("sf", quietly = TRUE)) {
 #> 
 #> $geometry_checks
 #> $geometry_checks$containment
+#> # A tibble: 1 × 2
 #>   area_engine polity_area_ha
-#> 1          s2   0.000000e+00
-#> 2          s2   9.380766e-24
+#>   <chr>                <dbl>
+#> 1 s2                8.84e-24
 #> 
 #> 
 #> $audit
