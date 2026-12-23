@@ -6152,3 +6152,111 @@ testthat::test_that(".level_cell_land and level-1 read honour active_polities (#
     class = "whep_error_containment_overlap"
   )
 })
+
+testthat::test_that("year-aware level-0 reporting_area accepts polity_code-only polycell_support", {
+  # Real polycell_support schema (20261214T143717Z-c5003): carries polity_code
+  # and support_role, with NO area_code column.
+  poly_only <- tibble::tribble(
+    ~lon,   ~lat,  ~polity_code,       ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha, ~support_role,
+    -3.75,  40.25, "ESP-1800-2025",          1800L,     2025L,          1000,           600, "partition",
+    -3.75,  40.25, "UNKEYED-1800-2025",      1800L,     2025L,          1000,           400, "partition",
+    137.25, 35.25, "JPN-1952-2025",          1952L,     2025L,          3000,          2400, "partition",
+    20.75,  42.75, "SRB-2008-2025",          2008L,     2025L,          1000,           400, "partition",
+    20.75,  42.75, "KOS-2008-2025",          2008L,     2025L,          1000,           600, "partition"
+  )
+
+  # Direct support= read derives area_code via polity_code, preserves whole-cell
+  # land denominator on unkeyed claims, and applies recorded map folds (KOS->272).
+  got <- suppressWarnings(suppressMessages(
+    whep::read_level_country_grid(
+      level = 0L,
+      support = poly_only,
+      grid_vintage = "year_aware",
+      geographic_key = "reporting_area"
+    )
+  ))
+
+  testthat::expect_true("area_code" %in% names(got))
+  testthat::expect_setequal(got$area_code, c(110L, 203L, 272L))
+
+  esp <- dplyr::filter(got, .data$area_code == 203L)
+  testthat::expect_equal(esp$cell_area_frac, 0.6, tolerance = 1e-12)
+
+  jpn <- dplyr::filter(got, .data$area_code == 110L)
+  testthat::expect_equal(jpn$cell_area_frac, 1, tolerance = 1e-12)
+
+  srb <- dplyr::filter(got, .data$area_code == 272L)
+  testthat::expect_identical(nrow(srb), 1L)
+  testthat::expect_equal(srb$land_area_ha, 1000)
+  testthat::expect_equal(srb$cell_area_frac, 1, tolerance = 1e-12)
+
+  # Exact parity against the same table carrying an explicit NA area_code column.
+  with_na_area <- dplyr::mutate(poly_only, area_code = NA_integer_)
+  expected <- suppressWarnings(suppressMessages(
+    whep::read_level_country_grid(
+      level = 0L,
+      support = with_na_area,
+      grid_vintage = "year_aware",
+      geographic_key = "reporting_area"
+    )
+  ))
+  testthat::expect_equal(got, expected, tolerance = 1e-12)
+
+  # Default support = NULL reads read_polycell_support() cleanly.
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(...) poly_only,
+    .package = "whep"
+  )
+  from_default <- suppressWarnings(suppressMessages(
+    whep::read_level_country_grid(
+      level = 0L,
+      grid_vintage = "year_aware",
+      geographic_key = "reporting_area"
+    )
+  ))
+  testthat::expect_equal(from_default, got, tolerance = 1e-12)
+
+  # Active-polities and reference_year still work on polity_code-only support.
+  active_2015 <- suppressMessages(
+    whep::read_level_country_grid(
+      level = 0L,
+      support = poly_only,
+      reference_year = 2015L,
+      active_polities = "ESP-1800-2025",
+      grid_vintage = "year_aware",
+      geographic_key = "reporting_area"
+    )
+  )
+  testthat::expect_identical(active_2015$area_code, 203L)
+  testthat::expect_equal(active_2015$cell_area_frac, 1, tolerance = 1e-12)
+})
+
+testthat::test_that("year-aware level-0 reporting_area aborts when key or area columns are absent", {
+  no_key <- tibble::tribble(
+    ~lon,   ~lat, ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    -3.75, 40.25,       1800L,     2025L,          1000,           600
+  )
+  testthat::expect_error(
+    whep::read_level_country_grid(
+      level = 0L,
+      support = no_key,
+      grid_vintage = "year_aware",
+      geographic_key = "reporting_area"
+    ),
+    "area_code"
+  )
+
+  no_land <- tibble::tribble(
+    ~lon,   ~lat, ~polity_code,    ~start_year, ~end_year, ~cell_area_ha,
+    -3.75, 40.25, "ESP-1800-2025",       1800L,     2025L,          1000
+  )
+  testthat::expect_error(
+    whep::read_level_country_grid(
+      level = 0L,
+      support = no_land,
+      grid_vintage = "year_aware",
+      geographic_key = "reporting_area"
+    ),
+    "land_area_ha"
+  )
+})

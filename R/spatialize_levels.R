@@ -1053,7 +1053,7 @@ admin_coverage_prototype <- function() {
     .level_support_intervals()
   .check_columns(
     support,
-    c("lon", "lat", "area_code", "cell_area_ha", "land_area_ha"),
+    c("lon", "lat", "cell_area_ha", "land_area_ha"),
     "support"
   )
   support <- .filter_active_support(
@@ -1061,7 +1061,14 @@ admin_coverage_prototype <- function() {
     active_polities,
     year = reference_year
   )
+  if (
+    !rlang::has_name(support, "area_code") &&
+      rlang::has_name(support, "polity_code")
+  ) {
+    support$area_code <- NA_integer_
+  }
   support <- .carbon_rekey_area_code(support)
+  .check_columns(support, "area_code", "support")
   .level0_check_epochs(support)
   support <- support |>
     .level0_constant_territory() |>
