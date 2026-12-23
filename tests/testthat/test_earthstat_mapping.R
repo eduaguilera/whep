@@ -35,7 +35,6 @@
     378L, "Cassava leaves -- EarthStat maps the root, not the leaf",
     407L, "Leeks and other alliaceous vegetables -- no EarthStat crop",
     542L, "Other pome fruits -- no EarthStat crop",
-    689L, "Chillies and peppers, dry -- no EarthStat crop",
     839L, "Balata, gutta-percha and similar natural gums -- no EarthStat crop"
   )
 }
@@ -634,6 +633,17 @@ testthat::test_that("legumenes is forage legumes, not a fresh vegetable", {
   testthat::expect_equal(
     earthstat$earthstat_name[earthstat$item_prod_code %in% 463],
     "vegetablenes"
+  )
+})
+
+testthat::test_that("pimento is dry chillies (689), leaving spicenes on 723", {
+  earthstat <- .read_extdata_csv("earthstat_mapping.csv")
+
+  pimento <- earthstat[earthstat$earthstat_name == "pimento", ]
+  testthat::expect_equal(as.integer(pimento$item_prod_code), 689L)
+  testthat::expect_equal(
+    earthstat$earthstat_name[earthstat$item_prod_code %in% 723],
+    "spicenes"
   )
 })
 
