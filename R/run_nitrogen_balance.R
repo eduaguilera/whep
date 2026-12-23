@@ -33,7 +33,8 @@
     "whep_polity_support",
     "whep_crop_allocation_identity",
     "whep_crop_component_coverage",
-    "whep_crop_allocation_year"
+    "whep_crop_allocation_year",
+    "whep_nbd_prebuilt_carbon"
   )
 }
 
@@ -284,6 +285,11 @@
       "Missing driver march-identity option{?s}: {.val {missing}}."
     )
   }
+  carbon_source <- rlang::arg_match0(
+    config$carbon_source %||% "built",
+    c("built", "prebuilt"),
+    arg_nm = "carbon_source"
+  )
   .nbd_march_identity(
     whep_state,
     list(
@@ -295,7 +301,316 @@
       manure_method = config$manure_method,
       cell_support = config$cell_support,
       component_policy = config$component_policy,
-      skip_heavy = config$skip_heavy
+      skip_heavy = config$skip_heavy,
+      carbon_source = carbon_source
     )
   )
+}
+
+# Read and validate a pre-built carbon balance table for one year (Option 2 of
+# #1826). Accepts a single .rds or .parquet file, or a directory of per-year or
+# block-partitioned .parquet / .rds files (including Hive year=<Y>/ layouts).
+.nbd_read_prebuilt_carbon <- function(path, year, resolution = "grid") {
+  resolution <- rlang::arg_match0(resolution, c("grid", "polity"))
+  year <- .nbd_prebuilt_year(year)
+  .nbd_prebuilt_check_path(path)
+  required <- .nbd_prebuilt_required_cols(resolution)
+  tbl <- if (dir.exists(path)) {
+    .nbd_prebuilt_read_dir(path, year, required)
+  } else if (grepl("\\.parquet$", path, ignore.case = TRUE)) {
+    .nbd_prebuilt_read_parquet(path, year, required)
+  } else if (grepl("\\.rds$", path, ignore.case = TRUE)) {
+    .nbd_prebuilt_read_rds(path, year, required)
+  } else {
+    .nbd_prebuilt_abort(
+      "Unsupported pre-built carbon balance format: {.file {path}}. Expected a
+       {.val .rds} file, a {.val .parquet} file, or a directory."
+    )
+  }
+  if (nrow(tbl) == 0L) {
+    .nbd_prebuilt_abort(
+      "Pre-built carbon balance at {.file {path}} contains no rows for year
+       {.val {year}}."
+    )
+  }
+  tibble::as_tibble(tbl)
+}
+
+.nbd_prebuilt_abort <- function(
+  message,
+  ...,
+  .envir = rlang::caller_env(),
+  call = rlang::caller_env()
+) {
+  cli::cli_abort(
+    message,
+    ...,
+    class = "whep_nbd_prebuilt_carbon",
+    .envir = .envir,
+    call = call
+  )
+}
+
+.nbd_prebuilt_year <- function(year) {
+  yr <- suppressWarnings(as.integer(year))
+  if (length(yr) != 1L || is.na(yr)) {
+    .nbd_prebuilt_abort(
+      "{.arg year} must be a single valid integer, not {.val {year}}."
+    )
+  }
+  yr
+}
+
+.nbd_prebuilt_check_path <- function(path) {
+  if (
+    !is.character(path) || length(path) != 1L || is.na(path) || !nzchar(path)
+  ) {
+    .nbd_prebuilt_abort(
+      "Pre-built carbon balance path must be a non-empty string."
+    )
+  }
+  if (!file.exists(path) && !dir.exists(path)) {
+    .nbd_prebuilt_abort(
+      "Pre-built carbon balance path does not exist: {.file {path}}."
+    )
+  }
+  invisible(path)
+}
+
+.nbd_prebuilt_required_cols <- function(resolution) {
+  base <- c("polity_code", "year", "land_use", "son_change_kgn_ha", "area_ha")
+  if (resolution == "grid") {
+    c("lon", "lat", base)
+  } else {
+    base
+  }
+}
+
+.nbd_prebuilt_check_cols <- function(cols, required, path) {
+  missing <- setdiff(required, cols)
+  if (length(missing) > 0L) {
+    .nbd_prebuilt_abort(
+      "Pre-built carbon balance at {.file {path}} is missing required
+       column{?s}: {.val {missing}}."
+    )
+  }
+  invisible(cols)
+}
+
+.nbd_prebuilt_read_parquet <- function(
+  files,
+  year,
+  required,
+  path = files[[1L]],
+  hive_year = NULL
+) {
+  ds <- arrow::open_dataset(files, format = "parquet")
+  cols <- names(ds)
+  if (!is.null(hive_year) && !("year" %in% cols)) {
+    .nbd_prebuilt_check_cols(c(cols, "year"), required, path)
+    return(
+      ds |>
+        dplyr::collect() |>
+        tibble::as_tibble() |>
+        dplyr::mutate(year = as.integer(hive_year))
+    )
+  }
+  .nbd_prebuilt_check_cols(cols, required, path)
+  ds |>
+    dplyr::filter(.data$year == !!year) |>
+    dplyr::collect() |>
+    tibble::as_tibble()
+}
+
+.nbd_prebuilt_read_rds <- function(path, year, required) {
+  obj <- readRDS(path)
+  if (!is.data.frame(obj)) {
+    .nbd_prebuilt_abort(
+      "Pre-built carbon balance at {.file {path}} must be a data frame, not
+       {.obj_type_friendly {obj}}."
+    )
+  }
+  .nbd_prebuilt_check_cols(names(obj), required, path)
+  tibble::as_tibble(obj) |>
+    dplyr::filter(.data$year == !!year)
+}
+
+.nbd_prebuilt_read_dir <- function(path, year, required) {
+  pq_rel <- list.files(
+    path,
+    pattern = "\\.parquet$",
+    recursive = TRUE,
+    full.names = FALSE,
+    ignore.case = TRUE
+  )
+  if (length(pq_rel) > 0L) {
+    return(.nbd_prebuilt_read_pq_dir(path, pq_rel, year, required))
+  }
+  rds_rel <- list.files(
+    path,
+    pattern = "\\.rds$",
+    recursive = TRUE,
+    full.names = FALSE,
+    ignore.case = TRUE
+  )
+  if (length(rds_rel) > 0L) {
+    return(.nbd_prebuilt_read_rds_dir(path, rds_rel, year, required))
+  }
+  .nbd_prebuilt_abort(
+    "Pre-built carbon balance directory {.file {path}} contains no
+     {.val .parquet} or {.val .rds} files."
+  )
+}
+
+.nbd_prebuilt_read_pq_dir <- function(path, pq_rel, year, required) {
+  hive_any <- grepl("(^|/)year=[0-9]{4}(/|$)", pq_rel)
+  if (all(hive_any)) {
+    hive_pat <- paste0("(^|/)year=", year, "(/|$)")
+    picked <- pq_rel[grepl(hive_pat, pq_rel)]
+    if (length(picked) == 0L) {
+      .nbd_prebuilt_abort(
+        "Pre-built carbon balance at {.file {path}} contains no rows for year
+         {.val {year}}."
+      )
+    }
+    return(.nbd_prebuilt_read_parquet(
+      file.path(path, picked),
+      year,
+      required,
+      path = path,
+      hive_year = year
+    ))
+  }
+  .nbd_prebuilt_read_parquet(
+    file.path(path, pq_rel),
+    year,
+    required,
+    path = path
+  )
+}
+
+.nbd_prebuilt_read_rds_dir <- function(path, rds_rel, year, required) {
+  year_pat <- paste0("(^|[^0-9])", year, "([^0-9]|$)")
+  matched <- rds_rel[grepl(year_pat, rds_rel)]
+  picked <- if (length(matched) > 0L) matched else rds_rel
+  parts <- purrr::map(
+    file.path(path, picked),
+    \(f) .nbd_prebuilt_read_rds(f, year, required)
+  )
+  dplyr::bind_rows(parts)
+}
+
+# Run `fn` with `args` in-process (`isolate = FALSE`) or in a fresh callr
+# subprocess (`isolate = TRUE`) so transient allocator pools (~19 GB from
+# primary production / wide CBS builds, #777) return to the OS when the child
+# exits.
+.nbd_run_isolated <- function(fn, args = list(), isolate = FALSE) {
+  if (!is.function(fn)) {
+    cli::cli_abort("{.arg fn} must be a function.")
+  }
+  if (!is.list(args)) {
+    cli::cli_abort("{.arg args} must be a list.")
+  }
+  if (!is.logical(isolate) || length(isolate) != 1L || is.na(isolate)) {
+    cli::cli_abort("{.arg isolate} must be {.code TRUE} or {.code FALSE}.")
+  }
+  if (!isolate) {
+    return(do.call(fn, args))
+  }
+  if (!.nbd_has_callr()) {
+    cli::cli_abort(
+      c(
+        "Package {.pkg callr} is required when {.arg isolate} is {.code TRUE}.",
+        i = "Install {.pkg callr} or unset {.envvar WHEP_NBD_ISOLATE_BUILD} to
+             run in-process."
+      ),
+      class = "whep_nbd_callr_required"
+    )
+  }
+  payload_path <- tempfile(pattern = "whep_nbd_", fileext = ".rds")
+  on.exit(unlink(payload_path), add = TRUE)
+  saveRDS(list(fn = fn, args = args), payload_path)
+  dev_path <- if (.nbd_needs_whep_dev(fn)) .nbd_whep_dev_path() else NULL
+  tryCatch(
+    callr::r(
+      .nbd_run_isolated_child,
+      args = list(payload_path = payload_path, dev_path = dev_path),
+      libpath = .libPaths()
+    ),
+    callr_error = .nbd_rethrow_callr
+  )
+}
+
+.nbd_has_callr <- function() {
+  rlang::is_installed("callr")
+}
+
+.nbd_needs_whep_dev <- function(fn) {
+  ns <- tryCatch(asNamespace("whep"), error = function(e) NULL)
+  !is.null(ns) && identical(environment(fn), ns)
+}
+
+.nbd_whep_dev_path <- function() {
+  ns <- tryCatch(asNamespace("whep"), error = function(e) NULL)
+  if (is.null(ns)) {
+    return(NULL)
+  }
+  path <- tryCatch(getNamespaceInfo(ns, "path"), error = function(e) NULL)
+  if (
+    is.character(path) &&
+      length(path) == 1L &&
+      nzchar(path) &&
+      !file.exists(file.path(path, "Meta", "package.rds")) &&
+      file.exists(file.path(path, "DESCRIPTION"))
+  ) {
+    return(path)
+  }
+  NULL
+}
+
+.nbd_run_isolated_child <- function(payload_path, dev_path = NULL) {
+  if (!is.null(dev_path) && rlang::is_installed("pkgload")) {
+    load_all <- getExportedValue("pkgload", "load_all")
+    suppressMessages(load_all(dev_path, quiet = TRUE))
+  }
+  payload <- readRDS(payload_path)
+  do.call(payload$fn, payload$args)
+}
+
+.nbd_rethrow_callr <- function(cnd) {
+  if (inherits(cnd$parent, "error")) {
+    rlang::cnd_signal(cnd$parent)
+  }
+  rlang::cnd_signal(cnd)
+}
+
+# Parse a boolean environment flag (default FALSE; "1"/"true" enables,
+# "0"/"false"/"" disables, anything else aborts).
+.nbd_parse_flag <- function(value, name) {
+  raw <- tolower(trimws(as.character(value %||% "")))
+  if (length(raw) != 1L || is.na(raw) || raw %in% c("", "0", "false")) {
+    return(FALSE)
+  }
+  if (raw %in% c("1", "true")) {
+    return(TRUE)
+  }
+  cli::cli_abort(
+    "{.envvar {name}} must be {.val 1}, {.val true}, {.val 0}, {.val false}, or
+     empty, not {.val {value}}."
+  )
+}
+
+# Strip the ~1.5 GB `.cb_extracts` CBS-only attribute from primary production
+# so it is neither retained in memory nor serialised across subprocesses
+# (#777, #1832).
+.nbd_strip_cb_extracts <- function(x) {
+  if (!is.null(x)) {
+    attr(x, ".cb_extracts") <- NULL
+  }
+  x
+}
+
+.nbd_primary_prod <- function(year) {
+  get_primary_production(years = year) |>
+    .nbd_strip_cb_extracts()
 }

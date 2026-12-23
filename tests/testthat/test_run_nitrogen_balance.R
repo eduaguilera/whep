@@ -421,4 +421,331 @@ testthat::test_that("fatal input-contract errors in carbon_balance block the run
   )
   testthat::expect_equal(nrow(whep:::.nbd_blocking_failures(soft)), 0L)
   testthat::expect_equal(whep:::.nbd_carried_gaps(soft)$input, "carbon_balance")
+
+  # A prebuilt-carbon contract error in carbon_balance must block the run.
+  prebuilt_bad <- tibble::tribble(
+    ~input,           ~status, ~error_class,
+    "cell_polity",    "ok",    NA_character_,
+    "carbon_balance", "FAIL",  "whep_nbd_prebuilt_carbon|rlang_error|error|condition"
+  )
+  testthat::expect_equal(
+    whep:::.nbd_blocking_failures(prebuilt_bad)$input,
+    "carbon_balance"
+  )
+  testthat::expect_equal(nrow(whep:::.nbd_carried_gaps(prebuilt_bad)), 0L)
+})
+
+testthat::test_that(".nbd_driver_march_identity records carbon_source (#1826)", {
+  whep_state <- list(
+    sha = strrep("a", 40L),
+    clean = TRUE,
+    diff_sha256 = NA_character_
+  )
+  config <- list(
+    resolution = "grid",
+    loss_methods = list(
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      leaching = "ipcc_fracleach",
+      regime = "yield_split"
+    ),
+    unsupported_fertilizer = "drop",
+    human_n_basis = "total",
+    manure_method = "livestock_intake",
+    cell_support = "year_aware",
+    component_policy = "pool_missing",
+    skip_heavy = FALSE
+  )
+  id_default <- whep:::.nbd_driver_march_identity(
+    config,
+    whep_state = whep_state
+  )
+  testthat::expect_identical(id_default$options$carbon_source, "built")
+
+  id_prebuilt <- whep:::.nbd_driver_march_identity(
+    utils::modifyList(config, list(carbon_source = "prebuilt")),
+    whep_state = whep_state
+  )
+  testthat::expect_identical(id_prebuilt$options$carbon_source, "prebuilt")
+
+  testthat::expect_error(
+    whep:::.nbd_driver_march_identity(
+      utils::modifyList(config, list(carbon_source = "cached")),
+      whep_state = whep_state
+    ),
+    "carbon_source"
+  )
+})
+
+testthat::test_that(".nbd_read_prebuilt_carbon loads rds and parquet at grid and polity (#1826)", {
+  dir <- withr::local_tempdir()
+  grid_tbl <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~year, ~land_use,   ~son_change_kgn_ha, ~area_ha,
+    0.25, 40.25, "ESP-1800-2025", 2009L, "cropland",  1.5,                100,
+    0.25, 40.25, "ESP-1800-2025", 2010L, "cropland",  2.5,                120,
+    0.75, 40.25, "ESP-1800-2025", 2010L, "grassland", -0.5,               80
+  )
+  polity_tbl <- dplyr::select(grid_tbl, -"lon", -"lat")
+
+  rds_grid <- file.path(dir, "carbon_grid.rds")
+  pq_grid <- file.path(dir, "carbon_grid.parquet")
+  rds_pol <- file.path(dir, "carbon_polity.rds")
+  pq_pol <- file.path(dir, "carbon_polity.parquet")
+  saveRDS(grid_tbl, rds_grid)
+  arrow::write_parquet(grid_tbl, pq_grid)
+  saveRDS(polity_tbl, rds_pol)
+  arrow::write_parquet(polity_tbl, pq_pol)
+
+  expected_grid <- dplyr::filter(grid_tbl, .data$year == 2010L)
+  expected_pol <- dplyr::filter(polity_tbl, .data$year == 2010L)
+
+  testthat::expect_equal(
+    whep:::.nbd_read_prebuilt_carbon(rds_grid, 2010L, "grid"),
+    expected_grid
+  )
+  testthat::expect_equal(
+    whep:::.nbd_read_prebuilt_carbon(pq_grid, 2010L, "grid"),
+    expected_grid
+  )
+  testthat::expect_equal(
+    whep:::.nbd_read_prebuilt_carbon(rds_pol, 2010L, "polity"),
+    expected_pol
+  )
+  testthat::expect_equal(
+    whep:::.nbd_read_prebuilt_carbon(pq_pol, 2010L, "polity"),
+    expected_pol
+  )
+})
+
+testthat::test_that(".nbd_read_prebuilt_carbon reads per-year and Hive directories (#1826)", {
+  root <- withr::local_tempdir()
+  grid_tbl <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~year, ~land_use,  ~son_change_kgn_ha, ~area_ha,
+    0.25, 40.25, "ESP-1800-2025", 2009L, "cropland", 1.5,                100,
+    0.25, 40.25, "ESP-1800-2025", 2010L, "cropland", 2.5,                120
+  )
+
+  # Flat block parquet directory (build_carbon_balance(output_dir = ...) layout).
+  pq_dir <- file.path(root, "pq_blocks")
+  dir.create(pq_dir)
+  arrow::write_parquet(
+    dplyr::filter(grid_tbl, .data$year == 2009L),
+    file.path(pq_dir, "part_001.parquet")
+  )
+  arrow::write_parquet(
+    dplyr::filter(grid_tbl, .data$year == 2010L),
+    file.path(pq_dir, "part_002.parquet")
+  )
+  writeLines("{}", file.path(pq_dir, "manifest.json"))
+  out_pq <- whep:::.nbd_read_prebuilt_carbon(pq_dir, 2010L, "grid")
+  testthat::expect_equal(out_pq, dplyr::filter(grid_tbl, .data$year == 2010L))
+
+  # Hive-partitioned parquet directory with year stripped from file schema.
+  hive_dir <- file.path(root, "pq_hive")
+  dir.create(file.path(hive_dir, "year=2009"), recursive = TRUE)
+  dir.create(file.path(hive_dir, "year=2010"), recursive = TRUE)
+  arrow::write_parquet(
+    dplyr::select(dplyr::filter(grid_tbl, .data$year == 2009L), -"year"),
+    file.path(hive_dir, "year=2009", "part.parquet")
+  )
+  arrow::write_parquet(
+    dplyr::select(dplyr::filter(grid_tbl, .data$year == 2010L), -"year"),
+    file.path(hive_dir, "year=2010", "part.parquet")
+  )
+  writeLines("{}", file.path(hive_dir, "manifest.json"))
+  out_hive <- whep:::.nbd_read_prebuilt_carbon(hive_dir, 2010L, "grid")
+  testthat::expect_identical(unique(out_hive$year), 2010L)
+  testthat::expect_equal(out_hive$son_change_kgn_ha, 2.5)
+  testthat::expect_error(
+    whep:::.nbd_read_prebuilt_carbon(hive_dir, 2011L, "grid"),
+    class = "whep_nbd_prebuilt_carbon"
+  )
+
+  # Per-year RDS directory.
+  rds_dir <- file.path(root, "rds_years")
+  dir.create(rds_dir)
+  saveRDS(
+    dplyr::filter(grid_tbl, .data$year == 2009L),
+    file.path(rds_dir, "carbon_2009.rds")
+  )
+  saveRDS(
+    dplyr::filter(grid_tbl, .data$year == 2010L),
+    file.path(rds_dir, "carbon_2010.rds")
+  )
+  out_rds <- whep:::.nbd_read_prebuilt_carbon(rds_dir, 2010L, "grid")
+  testthat::expect_equal(out_rds, dplyr::filter(grid_tbl, .data$year == 2010L))
+})
+
+testthat::test_that(".nbd_read_prebuilt_carbon aborts loudly on missing file, year, or columns (#1826)", {
+  dir <- withr::local_tempdir()
+  polity_tbl <- tibble::tribble(
+    ~polity_code,    ~year, ~land_use,  ~son_change_kgn_ha, ~area_ha,
+    "ESP-1800-2025", 2010L, "cropland", 2.5,                120
+  )
+  pol_rds <- file.path(dir, "polity.rds")
+  pol_pq <- file.path(dir, "polity.parquet")
+  saveRDS(polity_tbl, pol_rds)
+  arrow::write_parquet(polity_tbl, pol_pq)
+
+  # Missing file.
+  testthat::expect_error(
+    whep:::.nbd_read_prebuilt_carbon(file.path(dir, "nope.rds"), 2010L, "grid"),
+    class = "whep_nbd_prebuilt_carbon"
+  )
+
+  # Missing year (nrow == 0 after filtering).
+  testthat::expect_error(
+    whep:::.nbd_read_prebuilt_carbon(pol_rds, 2011L, "polity"),
+    class = "whep_nbd_prebuilt_carbon"
+  )
+  testthat::expect_error(
+    whep:::.nbd_read_prebuilt_carbon(pol_pq, 2011L, "polity"),
+    class = "whep_nbd_prebuilt_carbon"
+  )
+
+  # Missing lon/lat at grid resolution.
+  testthat::expect_error(
+    whep:::.nbd_read_prebuilt_carbon(pol_rds, 2010L, "grid"),
+    class = "whep_nbd_prebuilt_carbon"
+  )
+  testthat::expect_error(
+    whep:::.nbd_read_prebuilt_carbon(pol_pq, 2010L, "grid"),
+    class = "whep_nbd_prebuilt_carbon"
+  )
+
+  # Missing required core column.
+  no_son <- file.path(dir, "no_son.rds")
+  saveRDS(dplyr::select(polity_tbl, -"son_change_kgn_ha"), no_son)
+  testthat::expect_error(
+    whep:::.nbd_read_prebuilt_carbon(no_son, 2010L, "polity"),
+    class = "whep_nbd_prebuilt_carbon"
+  )
+
+  # Unsupported format, empty directory, and non-data-frame RDS.
+  csv_path <- file.path(dir, "carbon.csv")
+  writeLines("year,area_ha\n2010,10", csv_path)
+  testthat::expect_error(
+    whep:::.nbd_read_prebuilt_carbon(csv_path, 2010L, "polity"),
+    class = "whep_nbd_prebuilt_carbon"
+  )
+  empty_dir <- file.path(dir, "empty")
+  dir.create(empty_dir)
+  testthat::expect_error(
+    whep:::.nbd_read_prebuilt_carbon(empty_dir, 2010L, "grid"),
+    class = "whep_nbd_prebuilt_carbon"
+  )
+  bad_rds <- file.path(dir, "not_df.rds")
+  saveRDS(list(a = 1L), bad_rds)
+  testthat::expect_error(
+    whep:::.nbd_read_prebuilt_carbon(bad_rds, 2010L, "polity"),
+    class = "whep_nbd_prebuilt_carbon"
+  )
+})
+
+testthat::test_that(".nbd_run_isolated matches in-process and subprocess, and propagates errors (#777)", {
+  add_tbl <- function(x, y) {
+    tibble::tibble(sum = x + y, pid = Sys.getpid())
+  }
+
+  in_proc <- whep:::.nbd_run_isolated(
+    add_tbl,
+    args = list(x = 10L, y = 5L),
+    isolate = FALSE
+  )
+  testthat::expect_identical(in_proc$sum, 15L)
+  testthat::expect_identical(in_proc$pid, Sys.getpid())
+
+  # In-process error propagation.
+  testthat::expect_error(
+    whep:::.nbd_run_isolated(
+      function() cli::cli_abort("in-proc boom", class = "whep_test_iso_err"),
+      isolate = FALSE
+    ),
+    class = "whep_test_iso_err"
+  )
+
+  # Input validation and missing-callr abort branch.
+  testthat::expect_error(whep:::.nbd_run_isolated("not_a_fn"), "function")
+  testthat::expect_error(
+    whep:::.nbd_run_isolated(add_tbl, args = "not_a_list"),
+    "list"
+  )
+  testthat::expect_error(
+    whep:::.nbd_run_isolated(add_tbl, isolate = NA),
+    "TRUE"
+  )
+  testthat::with_mocked_bindings(
+    .nbd_has_callr = function() FALSE,
+    .package = "whep",
+    {
+      testthat::expect_error(
+        whep:::.nbd_run_isolated(
+          add_tbl,
+          args = list(x = 1L, y = 2L),
+          isolate = TRUE
+        ),
+        class = "whep_nbd_callr_required"
+      )
+    }
+  )
+
+  # Subprocess parity, PID separation, whep namespace access, and error propagation.
+  testthat::skip_if_not_installed("callr")
+  sub_proc <- whep:::.nbd_run_isolated(
+    add_tbl,
+    args = list(x = 10L, y = 5L),
+    isolate = TRUE
+  )
+  testthat::expect_identical(sub_proc$sum, in_proc$sum)
+  testthat::expect_false(identical(sub_proc$pid, Sys.getpid()))
+
+  testthat::expect_identical(
+    whep:::.nbd_run_isolated(whep:::.nbd_tolerated_stages, isolate = TRUE),
+    whep:::.nbd_tolerated_stages()
+  )
+
+  testthat::expect_error(
+    whep:::.nbd_run_isolated(
+      function() cli::cli_abort("subproc boom", class = "whep_test_iso_err"),
+      isolate = TRUE
+    ),
+    class = "whep_test_iso_err"
+  )
+  testthat::expect_error(
+    whep:::.nbd_run_isolated(
+      function() stop("plain subproc boom"),
+      isolate = TRUE
+    ),
+    "plain subproc boom"
+  )
+})
+
+testthat::test_that(".nbd_parse_flag and .nbd_strip_cb_extracts handle driver options (#777, #1832)", {
+  testthat::expect_false(whep:::.nbd_parse_flag("", "WHEP_NBD_ISOLATE_BUILD"))
+  testthat::expect_false(whep:::.nbd_parse_flag("0", "WHEP_NBD_ISOLATE_BUILD"))
+  testthat::expect_false(
+    whep:::.nbd_parse_flag("FALSE", "WHEP_NBD_ISOLATE_BUILD")
+  )
+  testthat::expect_true(whep:::.nbd_parse_flag("1", "WHEP_NBD_ISOLATE_BUILD"))
+  testthat::expect_true(whep:::.nbd_parse_flag(
+    "true",
+    "WHEP_NBD_ISOLATE_BUILD"
+  ))
+  testthat::expect_true(whep:::.nbd_parse_flag(
+    "TRUE",
+    "WHEP_NBD_ISOLATE_BUILD"
+  ))
+  testthat::expect_error(
+    whep:::.nbd_parse_flag("maybe", "WHEP_NBD_ISOLATE_BUILD"),
+    "WHEP_NBD_ISOLATE_BUILD"
+  )
+
+  tbl <- tibble::tibble(year = 2010L, value = 1)
+  attr(tbl, ".cb_extracts") <- list(huge = 1:10)
+  attr(tbl, "keep_me") <- "yes"
+  stripped <- whep:::.nbd_strip_cb_extracts(tbl)
+  testthat::expect_null(attr(stripped, ".cb_extracts"))
+  testthat::expect_identical(attr(stripped, "keep_me"), "yes")
+  testthat::expect_equal(stripped$value, 1)
+  testthat::expect_null(whep:::.nbd_strip_cb_extracts(NULL))
 })

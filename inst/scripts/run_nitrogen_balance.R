@@ -84,6 +84,19 @@
 #                           `missing_component` spatial gaps with a warning
 #                           while still aborting on mapping and target faults;
 #                           see whep#1833).
+#   WHEP_NBD_CARBON_BALANCE_PATH=<path>
+#                           optional path to a pre-built carbon balance (.rds,
+#                           .parquet, or directory of per-year/block files) to
+#                           reuse instead of running the 31-year SOC spin-up
+#                           (Option 2 of whep#1826). Validated for year and
+#                           required columns; aborts on mismatch and records
+#                           `carbon_source = "prebuilt"` in the march identity
+#                           and stage log.
+#   WHEP_NBD_ISOLATE_BUILD=1|true
+#                           run the heavy `primary_prod` and `cbs` builds in
+#                           fresh callr subprocesses so their transient
+#                           allocator pools (~19 GB, whep#777) return to the OS
+#                           on exit (default `FALSE`, in-process).
 #
 # Requires the local surfaces (AGENTS.md, "Where input data comes from"):
 #   WHEP_TYPE_CROPLAND_PATH   WHEP_GRIDDED_PASTURE_PATH
@@ -128,6 +141,12 @@ component_policy <- rlang::arg_match0(
   whep:::.crop_component_policies(),
   arg_nm = "WHEP_NBD_COMPONENT_POLICY"
 )
+carbon_balance_path <- trimws(Sys.getenv("WHEP_NBD_CARBON_BALANCE_PATH"))
+carbon_source <- if (nzchar(carbon_balance_path)) "prebuilt" else "built"
+isolate_build <- whep:::.nbd_parse_flag(
+  Sys.getenv("WHEP_NBD_ISOLATE_BUILD"),
+  "WHEP_NBD_ISOLATE_BUILD"
+)
 
 # ---- staging ----------------------------------------------------------------
 
@@ -140,7 +159,7 @@ component_policy <- rlang::arg_match0(
 # (.nbd_capture_conditions(), R/nbd_stage.R) so a noisy input cannot drown the
 # coverage table below without also losing what it said -- see
 # .nbd_print_conditions() (whep#1288).
-nbd_stage <- function(label, expr, heavy = FALSE) {
+nbd_stage <- function(label, expr, heavy = FALSE, detail = NA_character_) {
   if (heavy && skip_heavy) {
     .nbd_record(label, "skip", 0, NA_integer_, "WHEP_NBD_SKIP_HEAVY set")
     cli::cli_inform("skip {label}")
@@ -169,7 +188,7 @@ nbd_stage <- function(label, expr, heavy = FALSE) {
     "ok",
     elapsed,
     .nbd_size(captured$value),
-    NA_character_,
+    detail,
     captured$conditions,
     counts
   )
@@ -537,7 +556,8 @@ if (nzchar(march_root)) {
       manure_method = manure_method,
       cell_support = cell_support_mode,
       component_policy = component_policy,
-      skip_heavy = skip_heavy
+      skip_heavy = skip_heavy,
+      carbon_source = carbon_source
     )
   )
   if (
@@ -560,7 +580,15 @@ cli::cli_h2("1. Country statistics")
 # has no `years` argument -- it covers whatever span its inputs do -- so an
 # unscoped production table made it compare 2010 crop shares against country
 # totals for 2002-2023 and abort on every year that did not line up.
-primary_prod <- nbd_stage("primary_prod", get_primary_production(years = year))
+primary_prod <- nbd_stage(
+  "primary_prod",
+  whep:::.nbd_run_isolated(
+    whep:::.nbd_primary_prod,
+    args = list(year = year),
+    isolate = isolate_build
+  )
+)
+primary_prod <- whep:::.nbd_strip_cb_extracts(primary_prod)
 # Same reason: the raw pin carries every year, and the synthetic-N country
 # totals derived from it must cover the same span as the crop shares.
 fertilizer <- nbd_stage(
@@ -756,32 +784,70 @@ NBD_SPINUP_YEARS <- 30L
 # it. "lpjml" needs neither input -- LPJmL's own livestock module supplies
 # the grassland offtake instead -- and is recorded in the output's
 # method_grazing column, so a balance built this way says so.
-carbon_balance <- nbd_stage(
-  "carbon_balance",
-  build_carbon_balance(
-    resolution = "grid",
-    years = (year - NBD_SPINUP_YEARS):year,
-    method_grazing = "lpjml"
-  ) |>
-    dplyr::filter(.data$year == !!year),
+carbon_balance <- if (carbon_source == "prebuilt") {
+  nbd_stage(
+    "carbon_balance",
+    {
+      cb <- whep:::.nbd_read_prebuilt_carbon(
+        carbon_balance_path,
+        year = year,
+        resolution = resolution
+      )
+      cli::cli_inform(
+        "carbon_source = prebuilt: loaded {nrow(cb)} row{?s} for {year} from
+         {.file {carbon_balance_path}}."
+      )
+      cb
+    },
+    heavy = FALSE,
+    detail = paste0("carbon_source = prebuilt (", carbon_balance_path, ")")
+  )
+} else {
+  nbd_stage(
+    "carbon_balance",
+    build_carbon_balance(
+      resolution = "grid",
+      years = (year - NBD_SPINUP_YEARS):year,
+      method_grazing = "lpjml"
+    ) |>
+      dplyr::filter(.data$year == !!year),
+    heavy = TRUE
+  )
+}
+# Wide CBS built separately so WHEP_NBD_ISOLATE_BUILD can isolate its ~19 GB
+# transient allocator footprint in a child process (whep#777). `.cb_extracts`
+# is stripped from `primary_prod` here too (and already stripped at load time)
+# whether CBS ran or was skipped.
+cbs <- nbd_stage(
+  "cbs",
+  whep:::.nbd_run_isolated(
+    whep::get_wide_cbs,
+    args = list(years = year),
+    isolate = isolate_build
+  ),
   heavy = TRUE
 )
+primary_prod <- whep:::.nbd_strip_cb_extracts(primary_prod)
 # The realised feed intake behind the manure and grazed-forage terms, at the
 # grain the resolution needs (.n_livestock_intake(), R/n_balance_grid_manure.R).
 # At "grid" it is the local grain: national demand spread to cells by the
 # gridded heads on `cell_support`, so the manure lands on cells. National intake
 # carries no cell, and build_n_inputs(resolution = "grid") aborts on it with
 # "missing spatial keys" (whep#1300). At "polity" it is the national grain.
-livestock_intake <- nbd_stage(
-  "livestock_intake",
-  whep:::.n_livestock_intake(
-    resolution,
-    production = primary_prod,
-    cbs = get_wide_cbs(years = year),
-    country_grid = cell_support
-  ),
-  heavy = TRUE
-)
+livestock_intake <- if (!skip_heavy && is.null(cbs)) {
+  NULL
+} else {
+  nbd_stage(
+    "livestock_intake",
+    whep:::.n_livestock_intake(
+      resolution,
+      production = primary_prod,
+      cbs = cbs,
+      country_grid = cell_support
+    ),
+    heavy = TRUE
+  )
+}
 # The crop layer that manure is spread over, on the same grain and support.
 manure_crops <- nbd_stage(
   "manure_crops",
@@ -1102,6 +1168,7 @@ if (nrow(blockers) > 0L) {
   result <- list(
     year = year,
     resolution = resolution,
+    carbon_source = carbon_source,
     human_n_population_basis = human_n_basis,
     total_population_coverage = total_population_coverage,
     report = final_report,
