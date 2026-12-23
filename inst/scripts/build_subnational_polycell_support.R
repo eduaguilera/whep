@@ -30,7 +30,7 @@
 #                          REQUIRED.
 #   WHEP_SUBNATIONAL_OUT   output parquet path. REQUIRED.
 #   WHEP_SUBNATIONAL_ISO3  optional comma-separated ISO3 list; defaults to the
-#                          ten countries with admin statistics below.
+#                          thirteen countries below (10 pilot + ITA, PRT, USA).
 #
 # Upload with `upload_files(<parquet>, "polycell_support_subnational")` from
 # ~/whep_inputs, then freeze the version in inst/extdata/whep_inputs.csv and
@@ -53,7 +53,21 @@
   if (nzchar(given)) {
     return(stringr::str_trim(stringr::str_split_1(given, ",")))
   }
-  c("ARG", "AUS", "BOL", "BRA", "CHL", "COL", "ESP", "FRA", "JPN", "MEX")
+  c(
+    "ARG",
+    "AUS",
+    "BOL",
+    "BRA",
+    "CHL",
+    "COL",
+    "ESP",
+    "FRA",
+    "ITA",
+    "JPN",
+    "MEX",
+    "PRT",
+    "USA"
+  )
 }
 
 # Select depth-1 live subnational polities with geometry inside the target
@@ -61,7 +75,8 @@
 # rather than `attrs$iso3_code %in% iso3` both includes provinces whose
 # `iso3_code` is NA (e.g. `FRA-ALS-1919-2025`) and excludes depth-2 units
 # nested under subnational union containers (`CHL-BINB`, `CHL-LLLR`, `CHL-OTR`,
-# `FRA-20R`, `FRA-ALS`, `FRA-SSO`).
+# `FRA-20R`, `FRA-ALS`, `FRA-SSO`, `ITA-32`, `ITA-ABM`, `ITA-PVA`, `PRT-AZM`,
+# `PRT-PT11..PT18`).
 # RYU-1937-1945 (Okinawa, 1937-1945) is left out: no admin source has a unit
 # for it, and it splits every Japanese interval it touches.
 .sps_provinces <- function(
@@ -81,6 +96,21 @@
   direct <- edges$member_code[edges$container_code %in% national_containers]
   depth2 <- edges$member_code[edges$container_code %in% subnational]
   sort(setdiff(intersect(direct, subnational), c(depth2, "RYU-1937-1945")))
+}
+
+# Live national containers swapped out for the selected provinces; excludes
+# aggregate reporting unions such as `USA-FLLA-1845-2025`.
+.sps_containers <- function(
+  attrs,
+  live,
+  provinces,
+  edges = whep::polity_containment
+) {
+  national <- attrs$polity_code[live & attrs$polity_type %in% "national"]
+  sort(intersect(
+    unique(edges$container_code[edges$member_code %in% provinces]),
+    national
+  ))
 }
 
 .sps_neighbours <- function(polities, attrs, live, excluded, containers) {
@@ -107,7 +137,7 @@
     attrs$has_geometry
   edges <- whep::polity_containment
   provinces <- .sps_provinces(attrs, live, .sps_iso3(), edges)
-  containers <- unique(edges$container_code[edges$member_code %in% provinces])
+  containers <- .sps_containers(attrs, live, provinces, edges)
   neighbours <- .sps_neighbours(
     polities,
     attrs,
