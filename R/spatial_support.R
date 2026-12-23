@@ -827,7 +827,7 @@
     )
   }
   yr <- as.integer(year)
-  raw <- support %||% read_polycell_support()
+  raw <- support %||% read_polycell_support(role = "all")
   if (!all(c("start_year", "end_year") %in% names(raw))) {
     return(.carbon_cell_support(
       raw,
@@ -850,20 +850,50 @@
     ),
     "polycell_support"
   )
-  map <- .cpy_active_map(.cell_polity_support_map(), yr)
-  rows <- raw |>
-    .cpy_rows_at_year(map, yr) |>
-    .cpy_key_polity(map, yr)
   active <- if (!is.null(active_polities)) {
     unique(as.character(
       active_polities[!is.na(active_polities) & nzchar(trimws(active_polities))]
     ))
   }
+  map <- .cpy_active_map(.cell_polity_support_map(), yr)
+  rows <- raw |>
+    .cpy_rows_at_year(map, yr, reporting = active, mode = "polity") |>
+    .carbon_year_restore_active(raw, map, yr, active) |>
+    .cpy_key_polity(map, yr)
   if (!is.null(active) && length(active) > 0L) {
     rows <- .carbon_year_align_active(rows, yr, active)
   }
   rows <- .carbon_year_dedup(rows, active)
   .carbon_year_shares(rows, yr)
+}
+
+# Restore an active partition polity dropped as an overlap ancestor/descendant
+# when both report in the same year (e.g. MYS-1963-1965 alongside SGP-1963-1965
+# in 1963-1964), skipping any polity whose recorded map target is already held.
+.carbon_year_restore_active <- function(rows, raw, map, yr, active) {
+  if (is.null(active) || length(active) == 0L) {
+    return(rows)
+  }
+  have <- unique(rows$polity_code)
+  mapped_already <- map$polity_code[map$target_polity_code %in% have]
+  need <- setdiff(active, c(have, mapped_already))
+  if (length(need) == 0L) {
+    return(rows)
+  }
+  roles <- raw[["support_role"]] %||% rep("partition", nrow(raw))
+  cand <- raw[
+    !(roles %in% "overlap") & raw$polity_code %in% need,
+    ,
+    drop = FALSE
+  ]
+  if (nrow(cand) == 0L) {
+    return(rows)
+  }
+  restore <- .filter_country_grid_year(cand, yr)
+  if (nrow(restore) == 0L) {
+    return(rows)
+  }
+  dplyr::bind_rows(rows, restore)
 }
 
 # Align year-`yr` support labels to active reporting polities absent from the

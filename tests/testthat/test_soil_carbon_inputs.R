@@ -2188,3 +2188,76 @@ testthat::test_that("build_soil_carbon_inputs handles non-2015 year with 2015-st
     tolerance = 1e-10
   )
 })
+
+testthat::test_that("turnkey build_soil_carbon_inputs reads overlap support so MAR-XESH excludes Western Sahara (#1812, #1816)", {
+  sup <- tibble::tribble(
+    ~lon,   ~lat,  ~polity_code,         ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~land_area_ha, ~support_role,
+    -5.25,  33.75, "MAR-1979-2025",            1979L,     2025L,        100000,          100000,        100000, "partition",
+    -5.25,  33.75, "MAR-XESH-1975-2025",       1975L,     2025L,        100000,          100000,        100000, "overlap",
+    -13.25, 24.25, "MAR-1979-2025",            1979L,     2025L,        100000,          100000,        100000, "partition",
+    -13.25, 24.25, "ESH-1975-2025",            1975L,     2025L,        100000,          100000,        100000, "partition"
+  )
+  seen_role <- NULL
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(..., role = "partition") {
+      seen_role <<- role
+      if (identical(role, "all")) {
+        sup
+      } else {
+        dplyr::filter(sup, .data$support_role != "overlap")
+      }
+    },
+    .package = "whep"
+  )
+
+  data <- list(
+    npp = tibble::tribble(
+      ~polity_code,         ~item_prod_code, ~year, ~residue_soil_c_t, ~root_c_t, ~weed_npp_c_t, ~residue_soil_n_t, ~root_n_t,
+      "MAR-XESH-1975-2025", "15",            2020L, 60,                40,        0,             1.2,               0.8,
+      "ESH-1975-2025",      "15",            2020L, 30,                20,        0,             0.6,               0.4
+    ),
+    manure = tibble::tribble(
+      ~year, ~territory,           ~sub_territory, ~land_use, ~crop, ~applied_c, ~applied_n,
+      2020L, "MAR-XESH-1975-2025", NA,             "Cropland", "15", 10,         0.5,
+      2020L, "ESH-1975-2025",      NA,             "Cropland", "15", 5,          0.25
+    ),
+    harvested_area = tibble::tribble(
+      ~polity_code,         ~item_prod_code, ~year, ~faostat_area_ha,
+      "MAR-XESH-1975-2025", "15",            2020L, 100,
+      "ESH-1975-2025",      "15",            2020L, 50
+    ),
+    crop_patterns = tibble::tribble(
+      ~lon,   ~lat,  ~item_prod_code, ~crop_area_ha,
+      -5.25,  33.75, "15",            100,
+      -13.25, 24.25, "15",            50
+    ),
+    residue_humification = whep::residue_humification
+  )
+
+  out <- suppressWarnings(suppressMessages(
+    whep::build_soil_carbon_inputs(
+      resolution = "grid",
+      years = 2020L,
+      data = data,
+      method_crop_weights = "static",
+      method_unspatialized = "reallocate",
+      method_manure_placement = "crop_area"
+    )
+  ))
+  testthat::expect_identical(seen_role, "all")
+  mar_rows <- dplyr::filter(out, .data$polity_code == "MAR-XESH-1975-2025")
+  esh_rows <- dplyr::filter(out, .data$polity_code == "ESH-1975-2025")
+  # Morocco carbon lands ONLY on (-5.25, 33.75), never on Western Sahara (-13.25)
+  testthat::expect_equal(mar_rows$lon, -5.25)
+  testthat::expect_equal(esh_rows$lon, -13.25)
+  testthat::expect_equal(
+    mar_rows$total_c_input_mgc_ha_yr * mar_rows$crop_area_ha,
+    110,
+    tolerance = 1e-10
+  )
+  testthat::expect_equal(
+    esh_rows$total_c_input_mgc_ha_yr * esh_rows$crop_area_ha,
+    55,
+    tolerance = 1e-10
+  )
+})
