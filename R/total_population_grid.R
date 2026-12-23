@@ -617,34 +617,44 @@ build_total_population_grid <- function(
     dplyr::filter(!is.na(.data$support_code))
 }
 
+.tp_expand_code_map <- function(key_vec, from_codes, to_codes) {
+  by_code <- split(seq_along(key_vec), as.character(key_vec))
+  row_idx <- by_code[as.character(from_codes)]
+  list(
+    idx = unlist(row_idx, use.names = FALSE) %||% integer(0L),
+    code = rep(as.character(to_codes), lengths(row_idx))
+  )
+}
+
 .tp_modern_from_intervals <- function(raw, wpp_codes, pol_tbl) {
-  ps_end <- raw |>
-    dplyr::summarise(
-      ref_yr = as.integer(max(.data$end_year)) - 1L,
-      .by = "polity_code"
-    )
-  lut <- .tp_map_modern_codes(
-    wpp_codes,
-    ps_end$polity_code,
-    ps_end$ref_yr,
-    pol_tbl
-  ) |>
-    dplyr::left_join(ps_end, by = c("support_code" = "polity_code"))
+  end_by_pol <- tapply(
+    as.integer(raw$end_year),
+    as.character(raw$polity_code),
+    max
+  )
+  if (length(end_by_pol) == 0L) {
+    return(NULL)
+  }
+  avail <- names(end_by_pol)
+  ref_yrs <- as.integer(end_by_pol) - 1L
+  lut <- .tp_map_modern_codes(wpp_codes, avail, ref_yrs, pol_tbl)
   if (nrow(lut) == 0L) {
     return(NULL)
   }
-  unique(lut$ref_yr) |>
+  lut$year <- ref_yrs[match(lut$support_code, avail)]
+  unique(lut$year) |>
     purrr::map(\(ry) .tp_modern_slice_year(raw, lut, ry)) |>
     dplyr::bind_rows()
 }
 
-.tp_modern_slice_year <- function(raw, lut, ref_yr) {
-  grp <- dplyr::filter(lut, .data$ref_yr == ref_yr)
-  ps_yr <- dplyr::filter(
-    raw,
-    .data$start_year <= ref_yr,
-    .data$end_year > ref_yr
-  )
+.tp_modern_slice_year <- function(raw, lut, slice_year) {
+  grp <- dplyr::filter(lut, .data$year == !!slice_year)
+  ps_yr <- raw |>
+    dplyr::filter(
+      .data$start_year <= !!slice_year,
+      .data$end_year > !!slice_year
+    ) |>
+    dplyr::mutate(year = as.integer(!!slice_year))
   touched <- ps_yr |>
     dplyr::filter(
       .data$polity_code %in% grp$support_code,
@@ -658,9 +668,12 @@ build_total_population_grid <- function(
     dplyr::semi_join(touched, by = c("lon", "lat")) |>
     dplyr::summarise(
       land_area_ha = sum(.data$land_area_ha),
-      .by = c("lon", "lat", "polity_code")
+      .by = c("lon", "lat", "polity_code", "year")
     ) |>
-    dplyr::mutate(denom = sum(.data$land_area_ha), .by = c("lon", "lat")) |>
+    dplyr::mutate(
+      denom = sum(.data$land_area_ha),
+      .by = c("lon", "lat", "year")
+    ) |>
     dplyr::filter(
       .data$polity_code %in% grp$support_code,
       .data$land_area_ha > 0,
@@ -668,8 +681,8 @@ build_total_population_grid <- function(
     ) |>
     dplyr::mutate(polity_frac = .data$land_area_ha / .data$denom) |>
     dplyr::inner_join(
-      dplyr::select(grp, "wpp_polity_code", "support_code"),
-      by = c("polity_code" = "support_code"),
+      dplyr::select(grp, "year", "wpp_polity_code", "support_code"),
+      by = c("year", "polity_code" = "support_code"),
       relationship = "many-to-many"
     ) |>
     dplyr::transmute(
@@ -689,14 +702,15 @@ build_total_population_grid <- function(
     rlang::has_name(flat, "area_code") &&
       !rlang::has_name(flat, "polity_code")
   ) {
-    area_lut <- dplyr::distinct(flat, .data$area_code) |>
-      dplyr::mutate(year = as.integer(max(years))) |>
+    area_lut <- tibble::tibble(
+      area_code = unique(flat$area_code),
+      year = as.integer(max(years))
+    ) |>
       .ensure_polity_key()
-    flat <- dplyr::left_join(
-      flat,
-      dplyr::select(area_lut, "area_code", "polity_code"),
-      by = "area_code"
-    )
+    flat$polity_code <- area_lut$polity_code[match(
+      flat$area_code,
+      area_lut$area_code
+    )]
   } else {
     flat <- .ensure_polity_key(flat)
   }
@@ -710,18 +724,18 @@ build_total_population_grid <- function(
   if (nrow(lut) == 0L) {
     return(NULL)
   }
-  flat |>
-    dplyr::inner_join(
-      lut,
-      by = c("polity_code" = "support_code"),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::transmute(
-      lon = as.numeric(.data$lon),
-      lat = as.numeric(.data$lat),
-      wpp_polity_code = as.character(.data$wpp_polity_code),
-      polity_frac = as.numeric(.data$polity_frac)
-    )
+  flat <- flat[flat$polity_code %in% lut$support_code, , drop = FALSE]
+  expanded <- .tp_expand_code_map(
+    flat$polity_code,
+    lut$support_code,
+    lut$wpp_polity_code
+  )
+  tibble::tibble(
+    lon = as.numeric(flat$lon[expanded$idx]),
+    lat = as.numeric(flat$lat[expanded$idx]),
+    wpp_polity_code = expanded$code,
+    polity_frac = as.numeric(flat$polity_frac[expanded$idx])
+  )
 }
 
 .tp_modern_cells <- function(union_map, data, years) {
@@ -742,27 +756,49 @@ build_total_population_grid <- function(
 }
 
 .tp_target_cells <- function(polity_prep, union_map) {
-  targets <- unique(union_map$target_polity_code)
   if (is.null(polity_prep$relabel_map)) {
+    targets <- unique(union_map$target_polity_code)
+    sub <- polity_prep$polity[
+      polity_prep$polity$polity_code %in% targets,
+      ,
+      drop = FALSE
+    ]
     return(
-      polity_prep$polity |>
-        dplyr::filter(.data$polity_code %in% targets) |>
-        dplyr::distinct(
-          .data$lon,
-          .data$lat,
-          target_polity_code = .data$polity_code
-        )
+      tibble::tibble(
+        lon = sub$lon,
+        lat = sub$lat,
+        target_polity_code = sub$polity_code
+      ) |>
+        dplyr::distinct(.data$lon, .data$lat, .data$target_polity_code)
     )
   }
+  target_years <- dplyr::distinct(
+    union_map,
+    .data$year,
+    polity_code = .data$target_polity_code
+  )
   rel <- polity_prep$relabel_map |>
-    dplyr::filter(.data$polity_code %in% targets) |>
-    dplyr::distinct(.data$ref_polity, target_polity_code = .data$polity_code)
-  polity_prep$polity |>
-    dplyr::inner_join(
-      rel,
-      by = c("polity_code" = "ref_polity"),
-      relationship = "many-to-many"
-    ) |>
+    dplyr::semi_join(target_years, by = c("year", "polity_code"))
+  rel_pairs <- tibble::tibble(
+    ref_polity = rel$ref_polity,
+    target_polity_code = rel$polity_code
+  ) |>
+    dplyr::distinct(.data$ref_polity, .data$target_polity_code)
+  sub <- polity_prep$polity[
+    polity_prep$polity$polity_code %in% rel_pairs$ref_polity,
+    ,
+    drop = FALSE
+  ]
+  expanded <- .tp_expand_code_map(
+    sub$polity_code,
+    rel_pairs$ref_polity,
+    rel_pairs$target_polity_code
+  )
+  tibble::tibble(
+    lon = sub$lon[expanded$idx],
+    lat = sub$lat[expanded$idx],
+    target_polity_code = expanded$code
+  ) |>
     dplyr::distinct(.data$lon, .data$lat, .data$target_polity_code)
 }
 
@@ -776,9 +812,21 @@ build_total_population_grid <- function(
   if (is.null(modern_cells) || nrow(modern_cells) == 0L) {
     return(.tp_empty_union_result())
   }
-  pairs <- union_map |>
-    dplyr::distinct(.data$wpp_polity_code, .data$target_polity_code) |>
-    dplyr::mutate(pair_key = as.character(dplyr::row_number()))
+  pair_id <- paste(
+    union_map$wpp_polity_code,
+    union_map$target_polity_code,
+    sep = "\x1f"
+  )
+  pair_years <- dplyr::mutate(
+    union_map,
+    pair_key = as.character(match(pair_id, unique(pair_id)))
+  )
+  pairs <- dplyr::distinct(
+    pair_years,
+    .data$wpp_polity_code,
+    .data$target_polity_code,
+    .data$pair_key
+  )
   target_cells <- .tp_target_cells(polity_prep, union_map)
   restricted <- modern_cells |>
     dplyr::inner_join(
@@ -800,10 +848,9 @@ build_total_population_grid <- function(
   mod_interp <- .tp_shares_from_grids(grids, mod_polity) |>
     .tp_interpolate_shares(plan, shares = _)
   joined <- mod_interp$shares |>
-    dplyr::inner_join(pairs, by = c("polity_code" = "pair_key")) |>
     dplyr::inner_join(
-      union_map,
-      by = c("year", "wpp_polity_code", "target_polity_code")
+      pair_years,
+      by = c("year", "polity_code" = "pair_key")
     ) |>
     dplyr::mutate(population = .data$wpp_population * .data$share) |>
     dplyr::filter(.data$population > 0)
@@ -824,7 +871,10 @@ build_total_population_grid <- function(
     ) |>
     dplyr::mutate(placement_method = "modern_territory")
   gaps <- mod_interp$gaps |>
-    dplyr::inner_join(pairs, by = c("polity_code" = "pair_key")) |>
+    dplyr::inner_join(
+      pair_years,
+      by = c("year", "polity_code" = "pair_key")
+    ) |>
     dplyr::semi_join(
       lineage_placed,
       by = c("year", "wpp_polity_code", "target_polity_code")
