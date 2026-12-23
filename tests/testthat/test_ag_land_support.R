@@ -537,3 +537,188 @@ testthat::test_that(".als_finalise returns a clean tibble without .internal.self
   testthat::expect_s3_class(fin_empty, "tbl_df")
   testthat::expect_equal(nrow(fin_empty), 0L)
 })
+
+# ---- Unified LUH2 beyond_horizon policy (#1822) -----------------------------
+
+.alsf_2022_2023_data <- function() {
+  years <- c(2022L, 2023L)
+  type_cropland <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~luh2_type, ~type_ha,
+    0.25, 50.25, 2022L, "c3ann",    600,
+    0.25, 50.25, 2022L, "c3nfx",    400,
+    0.75, 50.25, 2022L, "c3ann",    500,
+    0.25, 50.25, 2023L, "c3ann",    700,
+    0.25, 50.25, 2023L, "c3nfx",    400,
+    0.75, 50.25, 2023L, "c3ann",    550
+  )
+  states <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~land_use, ~fraction,
+    0.25, 50.25, 2022L, "pastr",   0.01,
+    0.75, 50.25, 2022L, "range",   0.02
+  )
+  list(
+    cell_polity = .alsf_cell_polity(),
+    type_cropland = type_cropland,
+    crop_allocation = .alsf_allocation(years = years),
+    harvested_area = .alsf_harvested_area(years = years),
+    states = states
+  )
+}
+
+testthat::test_that("build_ag_land_support aborts on 2023 LUH2 grassland by default (#1822)", {
+  data <- .alsf_2022_2023_data()
+
+  err <- testthat::expect_error(
+    whep::build_ag_land_support(
+      years = 2023L,
+      grassland = "luh2",
+      data = data
+    ),
+    class = "whep_luh2_horizon"
+  )
+  testthat::expect_match(conditionMessage(err), "2023")
+  testthat::expect_match(conditionMessage(err), "2022")
+
+  # Mixed 2022:2023 also aborts instead of leaving 2023 cropland-only.
+  testthat::expect_error(
+    whep::build_ag_land_support(
+      years = 2022:2023,
+      grassland = "luh2",
+      data = data
+    ),
+    class = "whep_luh2_horizon"
+  )
+})
+
+testthat::test_that("build_ag_land_support holds 2022 LUH2 grassland under hold_last (#1822)", {
+  data <- .alsf_2022_2023_data()
+
+  warns <- character()
+  out <- withCallingHandlers(
+    whep::build_ag_land_support(
+      years = 2022:2023,
+      grassland = "luh2",
+      beyond_horizon = "hold_last",
+      data = data
+    ),
+    warning = function(w) {
+      warns <<- c(warns, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+
+  # Emits the LUH2 horizon warning naming 2023 and 2022, and NO grassland-gap warning.
+  testthat::expect_true(any(grepl("2023", warns) & grepl("2022", warns)))
+  testthat::expect_false(any(grepl("No gridded grassland support", warns)))
+
+  grass22 <- dplyr::filter(
+    out,
+    .data$year == 2022L,
+    .data$land_use == "grassland"
+  ) |>
+    dplyr::arrange(.data$lon, .data$polity_code)
+  grass23 <- dplyr::filter(
+    out,
+    .data$year == 2023L,
+    .data$land_use == "grassland"
+  ) |>
+    dplyr::arrange(.data$lon, .data$polity_code)
+  crop23 <- dplyr::filter(
+    out,
+    .data$year == 2023L,
+    .data$land_use == "cropland"
+  )
+
+  testthat::expect_gt(nrow(grass23), 0L)
+  testthat::expect_equal(grass23$area_ha, grass22$area_ha, tolerance = 1e-12)
+  # Cropland in 2023 uses 2023's own type_cropland (700 + 400 + 550 = 1650 ha).
+  testthat::expect_equal(sum(crop23$area_ha), 1650)
+  testthat::expect_equal(attr(out, "held_years"), 2023L)
+
+  # In-horizon year stays silent and records empty held_years.
+  in_range <- testthat::expect_no_warning(
+    whep::build_ag_land_support(
+      years = 2022L,
+      grassland = "luh2",
+      data = data
+    )
+  )
+  testthat::expect_equal(attr(in_range, "held_years"), integer(0L))
+})
+
+testthat::test_that("build_ag_land_support NetCDF LUH2 path forwards beyond_horizon and provenance (#1822)", {
+  testthat::skip_if_not_installed("ncdf4")
+  dir <- withr::local_tempdir()
+  lon <- c(0.125, 0.375, 0.625, 0.875)
+  lat <- c(50.375, 50.125)
+  states_names <- c(
+    "c3ann",
+    "c4ann",
+    "c3per",
+    "c4per",
+    "c3nfx",
+    "pastr",
+    "range",
+    "primf",
+    "secdf",
+    "primn",
+    "secdn",
+    "urban"
+  )
+  dim_lon <- ncdf4::ncdim_def("lon", "degrees_east", lon)
+  dim_lat <- ncdf4::ncdim_def("lat", "degrees_north", lat)
+  dim_time <- ncdf4::ncdim_def("time", "years since 850-1-1", 0)
+  vars <- lapply(states_names, \(s) {
+    ncdf4::ncvar_def(s, "1", list(dim_lon, dim_lat, dim_time), missval = 1e20)
+  })
+  nc_path <- file.path(dir, "states.nc")
+  nc <- ncdf4::nc_create(nc_path, vars)
+  for (s in states_names) {
+    val <- if (s == "pastr") 0.05 else 0.01
+    ncdf4::ncvar_put(nc, s, array(val, dim = c(length(lon), length(lat), 1L)))
+  }
+  ncdf4::ncatt_put(nc, 0, "source_id", "UofMD-landState-LUH2-GCB2022")
+  ncdf4::nc_close(nc)
+
+  data <- list(
+    cell_polity = .alsf_cell_polity(),
+    type_cropland = tibble::tribble(
+      ~lon, ~lat,  ~year, ~luh2_type, ~type_ha,
+      0.25, 50.25, 850L,  "c3ann",    500,
+      0.25, 50.25, 851L,  "c3ann",    600
+    ),
+    crop_allocation = .alsf_allocation(years = c(850L, 851L)),
+    harvested_area = .alsf_harvested_area(years = c(850L, 851L))
+  )
+
+  testthat::local_mocked_bindings(
+    .luh2_local_states_nc = function() nc_path,
+    .package = "whep"
+  )
+
+  testthat::expect_error(
+    whep::build_ag_land_support(
+      years = c(850L, 851L),
+      grassland = "luh2",
+      polity_validity = "keep",
+      data = data
+    ),
+    class = "whep_luh2_horizon"
+  )
+
+  out <- suppressWarnings(
+    whep::build_ag_land_support(
+      years = c(850L, 851L),
+      grassland = "luh2",
+      polity_validity = "keep",
+      beyond_horizon = "hold_last",
+      data = data
+    )
+  )
+  g850 <- dplyr::filter(out, .data$year == 850L, .data$land_use == "grassland")
+  g851 <- dplyr::filter(out, .data$year == 851L, .data$land_use == "grassland")
+  testthat::expect_gt(nrow(g851), 0L)
+  testthat::expect_equal(g851$area_ha, g850$area_ha, tolerance = 1e-12)
+  testthat::expect_equal(attr(out, "held_years"), 851L)
+  testthat::expect_equal(whep::get_provenance(out)$held_years[[1L]], 851L)
+})

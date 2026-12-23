@@ -420,8 +420,18 @@ test_that(".luh2_nc_years defaults to calendar years 850..end, not indices", {
 # Record which nc path each source dispatch resolved to, without reading it.
 .luh2_mock_nc_reader <- function() {
   testthat::local_mocked_bindings(
-    .luh2_read_states_nc = function(nc_path, years = NULL, origin = "local") {
-      tibble::tibble(nc_path = nc_path, origin = origin, year = years)
+    .luh2_read_states_nc = function(
+      nc_path,
+      years = NULL,
+      origin = "local",
+      beyond_horizon = "error"
+    ) {
+      tibble::tibble(
+        nc_path = nc_path,
+        origin = origin,
+        year = years,
+        beyond_horizon = beyond_horizon
+      )
     },
     .package = "whep",
     .env = parent.frame()
@@ -1006,18 +1016,39 @@ test_that(".luh2_clamped_time_idx maps calendar years to 1-based indices", {
   testthat::expect_equal(whep:::.luh2_clamped_time_idx("x.nc", 2022L), 1173L)
 })
 
-test_that(".luh2_clamped_time_idx clamps past the record and says so", {
+test_that(".luh2_clamped_time_idx aborts past the record by default and clamps under hold_last (#1822)", {
   testthat::local_mocked_bindings(.luh2_time_len_nc = function(nc_path) 1173L)
+  err <- testthat::expect_error(
+    whep:::.luh2_clamped_time_idx("x.nc", 2023L),
+    class = "whep_luh2_horizon"
+  )
+  testthat::expect_match(conditionMessage(err), "2023")
+  testthat::expect_match(conditionMessage(err), "2022")
+
   testthat::expect_warning(
-    idx <- whep:::.luh2_clamped_time_idx("x.nc", 2023L),
-    "reusing the 2022 slice"
+    idx <- whep:::.luh2_clamped_time_idx(
+      "x.nc",
+      2023L,
+      beyond_horizon = "hold_last"
+    ),
+    "reusing the 2022 slice",
+    class = "whep_luh2_horizon_held"
   )
   testthat::expect_equal(idx, 1173L)
   # The base v2h release stops at 2015, so the same call clamps 7 years there.
   testthat::local_mocked_bindings(.luh2_time_len_nc = function(nc_path) 1166L)
+  testthat::expect_error(
+    whep:::.luh2_clamped_time_idx("x.nc", 2022L),
+    class = "whep_luh2_horizon"
+  )
   testthat::expect_warning(
-    idx <- whep:::.luh2_clamped_time_idx("x.nc", 2022L),
-    "reusing the 2015 slice"
+    idx <- whep:::.luh2_clamped_time_idx(
+      "x.nc",
+      2022L,
+      beyond_horizon = "hold_last"
+    ),
+    "reusing the 2015 slice",
+    class = "whep_luh2_horizon_held"
   )
   testthat::expect_equal(idx, 1166L)
 })
@@ -1025,10 +1056,13 @@ test_that(".luh2_clamped_time_idx clamps past the record and says so", {
 test_that(".luh2_clamped_time_idx aborts before the record starts", {
   testthat::local_mocked_bindings(.luh2_time_len_nc = function(nc_path) 1173L)
   # No slice exists to reuse below 850 CE, so clamping would invent data.
-  testthat::expect_error(
-    whep:::.luh2_clamped_time_idx("x.nc", 849L),
-    "precedes the LUH2 v2h record"
-  )
+  for (pol in c("error", "hold_last")) {
+    testthat::expect_error(
+      whep:::.luh2_clamped_time_idx("x.nc", 849L, beyond_horizon = pol),
+      "precedes the LUH2 v2h record",
+      class = "whep_luh2_horizon"
+    )
+  }
 })
 
 test_that("a year inside the record resolves without warning", {
@@ -1110,4 +1144,147 @@ test_that("read_luh2_landuse promotes reporting_polity_code and enforces polity 
     ),
     class = "whep_polity_grid_duplicate"
   )
+})
+
+# ---- Unified beyond_horizon policy (#1822) ----------------------------------
+
+.luh2_states_2022_fixture <- function() {
+  tibble::tribble(
+    ~lon,  ~lat,  ~year, ~land_use, ~fraction,
+    -3.25, 40.25, 2021L, "c3ann",   0.20,
+    -3.25, 40.25, 2021L, "pastr",   0.30,
+    -3.25, 40.25, 2021L, "primf",   0.50,
+    -3.25, 40.25, 2022L, "c3ann",   0.35,
+    -3.25, 40.25, 2022L, "pastr",   0.25,
+    -3.25, 40.25, 2022L, "primf",   0.40
+  )
+}
+
+test_that("read_luh2_landuse aborts on 2023 by default and holds 2022 under hold_last (#1822)", {
+  states <- .luh2_states_2022_fixture()
+  cg <- .luh2_country_grid_fixture()
+
+  err <- testthat::expect_error(
+    whep::read_luh2_landuse(
+      resolution = "grid",
+      years = 2023L,
+      data = list(states = states, country_grid = cg)
+    ),
+    class = "whep_luh2_horizon"
+  )
+  testthat::expect_match(conditionMessage(err), "2023")
+  testthat::expect_match(conditionMessage(err), "2022")
+
+  # Mixed in-horizon + 2023 also aborts under default "error".
+  testthat::expect_error(
+    whep::read_luh2_landuse(
+      resolution = "grid",
+      years = c(2022L, 2023L),
+      data = list(states = states, country_grid = cg)
+    ),
+    class = "whep_luh2_horizon"
+  )
+
+  # Opt-in hold_last reuses 2022 slice, warns, stamps method_luh2 and held_years.
+  for (res in c("grid", "polity")) {
+    testthat::expect_warning(
+      out <- whep::read_luh2_landuse(
+        resolution = res,
+        years = c(2022L, 2023L),
+        beyond_horizon = "hold_last",
+        data = list(states = states, country_grid = cg)
+      ),
+      "2023",
+      class = "whep_luh2_horizon_held"
+    )
+    y22 <- dplyr::filter(out, .data$year == 2022L) |>
+      dplyr::arrange(.data$land_use)
+    y23 <- dplyr::filter(out, .data$year == 2023L) |>
+      dplyr::arrange(.data$land_use)
+
+    testthat::expect_equal(nrow(y23), nrow(y22))
+    testthat::expect_equal(y23$area_ha, y22$area_ha, tolerance = 1e-12)
+    testthat::expect_true(all(y22$method_luh2 == "luh2"))
+    testthat::expect_true(all(y23$method_luh2 == "luh2_held"))
+    testthat::expect_equal(attr(out, "held_years"), 2023L)
+  }
+
+  # In-horizon reads stay silent and stamp "luh2" with empty held_years.
+  in_range <- testthat::expect_no_warning(
+    whep::read_luh2_landuse(
+      resolution = "grid",
+      years = 2022L,
+      data = list(states = states, country_grid = cg)
+    )
+  )
+  testthat::expect_true(all(in_range$method_luh2 == "luh2"))
+  testthat::expect_equal(attr(in_range, "held_years"), integer(0L))
+})
+
+test_that("read_luh2_landuse NetCDF path enforces beyond_horizon and records provenance (#1822)", {
+  fx <- .luh2_fixture_states_nc()
+  cg <- tibble::tibble(
+    lon = -179.75,
+    lat = 89.75,
+    polity_code = "ESP-1800-2025",
+    cell_area_frac = 1,
+    cell_area_ha = whep:::.cell_area_ha_lat(89.75),
+    land_area_ha = 1000
+  )
+  testthat::local_mocked_bindings(
+    .luh2_local_states_nc = function() fx$path,
+    .package = "whep"
+  )
+
+  # Archive ends in 850; requesting 851 aborts by default.
+  err <- testthat::expect_error(
+    whep::read_luh2_landuse(
+      resolution = "grid",
+      years = 851L,
+      states_source = "local",
+      data = list(country_grid = cg)
+    ),
+    class = "whep_luh2_horizon"
+  )
+  testthat::expect_match(conditionMessage(err), "851")
+  testthat::expect_match(conditionMessage(err), "850")
+
+  # Direct .luh2_read_states_nc_year follows the same unified rule.
+  testthat::expect_error(
+    whep:::.luh2_read_states_nc_year(fx$path, 851L),
+    class = "whep_luh2_horizon"
+  )
+  testthat::expect_warning(
+    held_yr <- whep:::.luh2_read_states_nc_year(
+      fx$path,
+      851L,
+      beyond_horizon = "hold_last"
+    ),
+    class = "whep_luh2_horizon_held"
+  )
+  testthat::expect_true(all(held_yr$year == 851L))
+
+  # Opt-in hold_last via read_luh2_landuse warns, reuses 850 slice, and records
+  # held_years in both attr() and get_provenance().
+  testthat::expect_warning(
+    out <- whep::read_luh2_landuse(
+      resolution = "grid",
+      years = c(850L, 851L),
+      states_source = "local",
+      beyond_horizon = "hold_last",
+      data = list(country_grid = cg)
+    ),
+    "851",
+    class = "whep_luh2_horizon_held"
+  )
+  y50 <- dplyr::filter(out, .data$year == 850L) |>
+    dplyr::arrange(.data$land_use)
+  y51 <- dplyr::filter(out, .data$year == 851L) |>
+    dplyr::arrange(.data$land_use)
+  testthat::expect_equal(y51$fraction, y50$fraction, tolerance = 1e-12)
+  testthat::expect_equal(y51$area_ha, y50$area_ha, tolerance = 1e-12)
+  testthat::expect_true(all(y50$method_luh2 == "luh2"))
+  testthat::expect_true(all(y51$method_luh2 == "luh2_held"))
+  testthat::expect_equal(attr(out, "held_years"), 851L)
+  testthat::expect_equal(whep::get_provenance(out)$held_years[[1L]], 851L)
 })

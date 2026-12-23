@@ -97,12 +97,12 @@ testthat::test_that("read_n_deposition maps time index to calendar year", {
   testthat::expect_setequal(result$year, c(1850L, 1852L))
 })
 
-testthat::test_that("read_n_deposition returns its schema when requested years are absent", {
+testthat::test_that("read_n_deposition returns its schema when years is empty", {
   cube <- .hani_fixture_cube(n_years = 1L)
   result <- whep::read_n_deposition(
     species = "nhx",
     hani_dir = cube$dir,
-    years = 1900L
+    years = integer(0L)
   )
 
   testthat::expect_equal(nrow(result), 0L)
@@ -1624,4 +1624,228 @@ testthat::test_that("build_n_deposition runs natively on polity_code with parity
   )
   testthat::expect_error(.nd_c3b_build(dup_pol), "duplicated")
   testthat::expect_error(.nd_c3b_build(na_pol), "duplicated|NA")
+})
+
+# ---- HaNi 2015-2020 SSP5-8.5 provenance & beyond_horizon (#1815) -------
+
+# Full 1850-2020 (171-step) tiny 1x1 block HaNi NetCDF with year-distinct cell
+# values so historical (1850-2014), SSP5-8.5 (2015-2020), and held post-2020
+# slices are distinguishable numerically as well as by provenance tag.
+.hani_full_span_dir <- function(species = "nhx") {
+  testthat::skip_if_not_installed("ncdf4")
+  dir <- withr::local_tempdir(.local_envir = parent.frame())
+  fine_step <- 0.5 / 6
+  fine_lon <- -0.5 + fine_step / 2 + (seq_len(6L) - 1) * fine_step
+  fine_lat <- -0.5 + fine_step / 2 + (seq_len(6L) - 1) * fine_step
+  n_years <- 171L
+  time <- seq_len(n_years) - 1L
+  years <- 1850L + time
+  dim_lon <- ncdf4::ncdim_def("lon", "degrees_east", fine_lon)
+  dim_lat <- ncdf4::ncdim_def("lat", "degrees_north", fine_lat)
+  dim_time <- ncdf4::ncdim_def(
+    "time",
+    "years since 1850-01-01 00:00:00",
+    time,
+    calendar = "noleap"
+  )
+  for (sp in species) {
+    mult <- if (sp == "nhx") 1e6 else 5e5
+    var_name <- paste0("ndep_", sp)
+    var <- ncdf4::ncvar_def(
+      var_name,
+      "g N",
+      list(dim_lon, dim_lat, dim_time),
+      missval = -9999
+    )
+    path <- file.path(dir, paste0(var_name, ".nc"))
+    nc <- ncdf4::nc_create(path, list(var))
+    vals <- array(
+      rep(years * mult, each = 36L),
+      dim = c(6L, 6L, n_years)
+    )
+    ncdf4::ncvar_put(nc, var, vals)
+    ncdf4::nc_close(nc)
+  }
+  dir
+}
+
+testthat::test_that("read_n_deposition tags 1850-2014 as hani and 2015-2020 as hani_ssp585 (#1815)", {
+  dir <- .hani_full_span_dir("nhx")
+  out <- testthat::expect_no_warning(
+    whep::read_n_deposition(
+      species = "nhx",
+      hani_dir = dir,
+      years = 2014:2020
+    )
+  ) |>
+    dplyr::arrange(.data$year)
+
+  testthat::expect_equal(out$year, 2014:2020)
+  testthat::expect_equal(
+    out$method_deposition[out$year == 2014L],
+    "hani"
+  )
+  testthat::expect_true(all(
+    out$method_deposition[out$year >= 2015L] == "hani_ssp585"
+  ))
+  testthat::expect_equal(attr(out, "held_years"), integer(0L))
+})
+
+testthat::test_that("read_n_deposition aborts on post-2020 years by default (#1815)", {
+  dir <- .hani_full_span_dir("nhx")
+  err <- testthat::expect_error(
+    whep::read_n_deposition(
+      species = "nhx",
+      hani_dir = dir,
+      years = 2021:2023
+    ),
+    class = "whep_deposition_horizon"
+  )
+  msg <- conditionMessage(err)
+  testthat::expect_match(msg, "2021")
+  testthat::expect_match(msg, "2023")
+  testthat::expect_match(msg, "2020")
+  testthat::expect_match(msg, "hold_last")
+
+  # Mixed in-horizon + beyond-horizon must also abort, never silently drop.
+  testthat::expect_error(
+    whep::read_n_deposition(
+      species = "nhx",
+      hani_dir = dir,
+      years = c(2020L, 2021L)
+    ),
+    class = "whep_deposition_horizon"
+  )
+
+  # Pre-record years precede 1850 and abort under both policies.
+  for (pol in c("error", "hold_last")) {
+    testthat::expect_error(
+      whep::read_n_deposition(
+        species = "nhx",
+        hani_dir = dir,
+        years = 1849L,
+        beyond_horizon = pol
+      ),
+      class = "whep_deposition_horizon"
+    )
+  }
+})
+
+testthat::test_that("read_n_deposition holds 2020 with warning and hani_ssp585_held tag (#1815)", {
+  dir <- .hani_full_span_dir("nhx")
+  testthat::expect_warning(
+    out <- whep::read_n_deposition(
+      species = "nhx",
+      hani_dir = dir,
+      years = c(2014L, 2015L, 2020L, 2021L, 2022L, 2023L),
+      beyond_horizon = "hold_last"
+    ),
+    class = "whep_deposition_horizon_held"
+  )
+  out <- dplyr::arrange(out, .data$year)
+
+  testthat::expect_equal(out$year, c(2014L, 2015L, 2020L, 2021L, 2022L, 2023L))
+  testthat::expect_equal(
+    out$method_deposition,
+    c(
+      "hani",
+      "hani_ssp585",
+      "hani_ssp585",
+      "hani_ssp585_held",
+      "hani_ssp585_held",
+      "hani_ssp585_held"
+    )
+  )
+  val_2020 <- out$value_g[out$year == 2020L]
+  testthat::expect_equal(val_2020, 36 * 2020 * 1e6)
+  testthat::expect_equal(
+    out$value_g[out$year %in% 2021:2023],
+    rep(val_2020, 3L)
+  )
+  testthat::expect_false(out$value_g[out$year == 2014L] == val_2020)
+  testthat::expect_equal(attr(out, "held_years"), 2021:2023)
+})
+
+testthat::test_that("build_n_deposition forwards beyond_horizon and stamps provenance (#1815)", {
+  dir <- .hani_full_span_dir(c("nhx", "noy"))
+  withr::local_envvar(WHEP_HANI_DIR = dir)
+  cp <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac, ~cell_area_ha,
+    -0.25, -0.25, "ARM-1991-2025", 1,            300000
+  )
+
+  # Default beyond_horizon = "error" aborts on 2021-2023.
+  testthat::expect_error(
+    whep::build_n_deposition(
+      years = 2021:2023,
+      data = list(cell_polity = cp)
+    ),
+    class = "whep_deposition_horizon"
+  )
+
+  # Opt-in beyond_horizon = "hold_last" warns and reuses 2020 with tag.
+  warns <- character()
+  out <- withCallingHandlers(
+    whep::build_n_deposition(
+      years = c(2014L, 2015L, 2020L, 2021L, 2023L),
+      data = list(cell_polity = cp),
+      beyond_horizon = "hold_last"
+    ),
+    warning = function(w) {
+      warns <<- c(warns, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }
+  ) |>
+    dplyr::arrange(.data$year)
+
+  testthat::expect_true(any(grepl("2021", warns) & grepl("2023", warns)))
+  testthat::expect_equal(
+    out$method_deposition,
+    c(
+      "hani",
+      "hani_ssp585",
+      "hani_ssp585",
+      "hani_ssp585_held",
+      "hani_ssp585_held"
+    )
+  )
+  rate_2020 <- out$deposition_kgn_ha[out$year == 2020L]
+  mass_2020 <- out$deposition_n_t[out$year == 2020L]
+  testthat::expect_equal(
+    out$deposition_kgn_ha[out$year %in% c(2021L, 2023L)],
+    rep(rate_2020, 2L)
+  )
+  testthat::expect_equal(
+    out$deposition_n_t[out$year %in% c(2021L, 2023L)],
+    rep(mass_2020, 2L)
+  )
+  testthat::expect_equal(attr(out, "held_years"), c(2021L, 2023L))
+
+  # Preloaded HaNi tables ending in 2020 follow the exact same rule.
+  nhx <- whep::read_n_deposition("nhx", hani_dir = dir, years = c(2014L, 2020L))
+  noy <- whep::read_n_deposition("noy", hani_dir = dir, years = c(2014L, 2020L))
+  testthat::expect_error(
+    whep::build_n_deposition(
+      years = c(2020L, 2022L),
+      data = list(nhx = nhx, noy = noy, cell_polity = cp)
+    ),
+    class = "whep_deposition_horizon"
+  )
+  held_pre <- suppressWarnings(
+    whep::build_n_deposition(
+      years = c(2014L, 2020L, 2022L),
+      data = list(nhx = nhx, noy = noy, cell_polity = cp),
+      beyond_horizon = "hold_last"
+    )
+  ) |>
+    dplyr::arrange(.data$year)
+  testthat::expect_equal(
+    held_pre$method_deposition,
+    c("hani", "hani_ssp585", "hani_ssp585_held")
+  )
+  testthat::expect_equal(
+    held_pre$deposition_n_t[held_pre$year == 2022L],
+    held_pre$deposition_n_t[held_pre$year == 2020L]
+  )
+  testthat::expect_equal(attr(held_pre, "held_years"), 2022L)
 })

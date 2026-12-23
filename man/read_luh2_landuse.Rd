@@ -19,6 +19,7 @@ read_luh2_landuse(
   years = NULL,
   states_source = c("auto", "local", "zenodo"),
   area_basis = c("polycell_land", "luh2_fraction"),
+  beyond_horizon = c("error", "hold_last"),
   data = NULL,
   example = FALSE
 )
@@ -45,6 +46,15 @@ partition the cell identically and differ only in the total spread
 (~12.78 Gha against ~12.99 Gha globally). The choice is recorded in the
 \code{method_land_area} output column.}
 
+\item{beyond_horizon}{Policy when \code{years} requests calendar years past the
+last year present in the LUH2 archive (\code{2022} for reference LUH2-GCB2022):
+\code{"error"} (default) aborts with a \code{whep_luh2_horizon} error naming the
+requested years and archive range; \code{"hold_last"} reuses the last available
+slice, emits a \code{whep_luh2_horizon_held} warning naming the held years,
+stamps \code{method_luh2 = "luh2_held"} on held rows, and records the held
+years in \code{attr(result, "held_years")} and (for NetCDF reads) in
+\code{\link[=get_provenance]{get_provenance()}}. Years preceding the archive start (\code{850}) always abort.}
+
 \item{data}{Named list of pre-loaded inputs bypassing the readers: \code{states}
 (raw per-cell-year-state fractions with \code{lon}, \code{lat}, \code{year}, \code{land_use},
 \code{fraction}) and \code{country_grid}, the polycell support resolved to one row
@@ -59,17 +69,21 @@ data. Defaults to \code{FALSE}.}
 }
 \value{
 A tibble with columns \code{lon}, \code{lat}, \code{polity_code}, \code{year},
-\code{land_use}, \code{fraction}, \code{area_ha} and \code{method_land_area} at \code{"grid"}
-resolution; at \code{"polity"} resolution \code{lon} and \code{lat} are dropped and
-\code{area_ha} is summed per \verb{(polity_code, year, land_use)}. \code{fraction} stays
-LUH2's share of the whole cell and is repeated on every polycell of that
-cell, so under \code{"polycell_land"} it is a source datum rather than a factor
-\code{area_ha} can be recovered from. Both resolutions carry the polity columns
-below, resolved from the territorial key the support assigns and the row's
+\code{land_use}, \code{fraction}, \code{area_ha}, \code{method_land_area} and \code{method_luh2}
+(\code{"luh2"} for in-horizon years, \code{"luh2_held"} for years held past the
+archive end under \code{beyond_horizon = "hold_last"}) at \code{"grid"} resolution;
+at \code{"polity"} resolution \code{lon} and \code{lat} are dropped and \code{area_ha} is
+summed per \verb{(polity_code, year, land_use)}. \code{fraction} stays LUH2's share
+of the whole cell and is repeated on every polycell of that cell, so under
+\code{"polycell_land"} it is a source datum rather than a factor \code{area_ha} can
+be recovered from. Both resolutions carry the polity columns below,
+resolved from the territorial key the support assigns and the row's
 \code{year}; the cell-to-area assignment itself is a static snapshot, which is
 what LUH2 has, so a pre-modern year is the snapshot cell's area read at
-that year. When the states grid was read from a NetCDF, a provenance record
-naming the vintage is attached; read it back with \code{\link[=get_provenance]{get_provenance()}}.
+that year. Any held years are recorded on \code{attr(result, "held_years")}
+(\code{integer(0)} when none were held). When the states grid was read from a
+NetCDF, a provenance record naming the vintage and held years is attached;
+read it back with \code{\link[=get_provenance]{get_provenance()}}.
 }
 \description{
 Read the LUH2 v2h gridded land-use "states" product and aggregate its 12
