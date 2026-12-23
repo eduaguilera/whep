@@ -387,16 +387,17 @@ read_spam_yields <- function(
   crop_cols,
   suffix,
   value_col,
+  year,
   iso3_vec = NULL
 ) {
-  wide <- if (is.null(iso3_vec)) {
-    dt[, lapply(.SD, sum), by = "iso3", .SDcols = crop_cols]
-  } else {
-    dt[, lapply(.SD, sum), by = list(iso3 = iso3_vec), .SDcols = crop_cols]
+  if (!is.null(iso3_vec)) {
+    data.table::set(dt, j = "iso3", value = iso3_vec)
   }
+  data.table::set(dt, j = "year", value = rep.int(as.integer(year), nrow(dt)))
+  wide <- dt[, lapply(.SD, sum), by = c("iso3", "year"), .SDcols = crop_cols]
   long <- data.table::melt(
     wide,
-    id.vars = "iso3",
+    id.vars = c("iso3", "year"),
     measure.vars = crop_cols,
     variable.name = "spam_crop",
     value.name = value_col,
@@ -414,12 +415,14 @@ read_spam_yields <- function(
   p_path,
   keep_p,
   suffix,
+  year,
   ha_cell5m,
   ha_iso3
 ) {
   if (length(keep_p) == 0L) {
     return(tibble::tibble(
       iso3 = character(),
+      year = integer(),
       spam_crop = character(),
       production_t = double()
     ))
@@ -438,11 +441,13 @@ read_spam_yields <- function(
     keep_p,
     suffix,
     "production_t",
+    year = year,
     iso3_vec = ha_iso3
   )
 }
 
 .spam_tech_country_totals <- function(resolved, vintage, tech, download) {
+  year <- as.integer(vintage)
   suffix <- .spam_tech_suffix(tech)
   h_path <- .spam_locate_member(
     resolved,
@@ -460,7 +465,13 @@ read_spam_yields <- function(
   .spam_check_unique_cells(h_dt$cell5m, h_path)
   ha_cell5m <- h_dt$cell5m
   ha_iso3 <- h_dt$iso3
-  h_long <- .spam_aggregate_long(h_dt, h_cols, suffix, "harvested_area_ha")
+  h_long <- .spam_aggregate_long(
+    h_dt,
+    h_cols,
+    suffix,
+    "harvested_area_ha",
+    year = year
+  )
   rm(h_dt)
 
   p_path <- .spam_locate_member(resolved, vintage, "production", tech, download)
@@ -471,15 +482,16 @@ read_spam_yields <- function(
     p_path,
     keep_p,
     suffix,
-    ha_cell5m,
-    ha_iso3
+    year = year,
+    ha_cell5m = ha_cell5m,
+    ha_iso3 = ha_iso3
   )
   rm(ha_cell5m, ha_iso3)
 
   dplyr::left_join(
     h_long,
     p_long,
-    by = c("iso3", "spam_crop"),
+    by = c("iso3", "spam_crop", "year"),
     relationship = "one-to-one"
   ) |>
     dplyr::mutate(technology = tech)
