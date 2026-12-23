@@ -59,12 +59,17 @@ build_reporting_support <- function(
     canonical$polity_code %in%
       inventory$reporting_polity_code[inventory$use == "reporting"],
   ]
-  physical <- .rs_domain(domain, inventory$year[[1]])
+  domain_inputs <- .rs_domain_inputs(domain, inventory$year[[1]])
+  physical <- .rs_domain(domain, inventory$year[[1]], input = domain_inputs)
   attr(physical, "geometry_source") <- paste(
     unique(domain$domain_source),
     collapse = ";"
   )
-  containment_check <- .rs_check_domain(canonical, physical)
+  containment_check <- .rs_check_domain(
+    canonical,
+    physical,
+    domain_inputs = domain_inputs$geom
+  )
   .rs_check_footprints(selected)
   denominator <- build_polycell_support(
     geometries = physical,
@@ -285,9 +290,13 @@ read_reporting_support <- function(
   invisible(domain)
 }
 
-.rs_domain <- function(domain, year) {
+.rs_domain_inputs <- function(domain, year) {
   .rs_check_domain_input(domain, year)
-  input <- .rs_valid_geometry(sf::st_geometry(sf::st_transform(domain, 4326)))
+  .rs_valid_geometry(sf::st_geometry(sf::st_transform(domain, 4326)))
+}
+
+.rs_domain <- function(domain, year, input = NULL) {
+  input <- input %||% .rs_domain_inputs(domain, year)
   united <- .rs_valid_geometry(sf::st_union(input$geom))
   sf::st_sf(
     polity_code = "__physical_domain__",
@@ -313,22 +322,68 @@ read_reporting_support <- function(
   fixed
 }
 
-.rs_check_domain <- function(x, domain) {
+.rs_check_domain <- function(x, domain, domain_inputs = NULL) {
   # Match the existing polycell support's declared 1e-6 ha clipping floor,
   # rather than introducing a larger sliver allowance or changing geometry.
-  outside <- suppressWarnings(sf::st_difference(
-    sf::st_geometry(x),
-    sf::st_geometry(domain)
-  ))
-  measured <- .pcs_measure_pieces(sf::st_sf(geometry = outside))
+  x_geom <- sf::st_geometry(x)
+  dom_geom <- sf::st_geometry(domain)
+  use_s2 <- sf::sf_use_s2() &&
+    isTRUE(sf::st_is_longlat(x_geom)) &&
+    sf::st_crs(x_geom) == sf::st_crs(dom_geom) &&
+    rlang::is_installed("s2")
+  measured <- if (use_s2) {
+    .rs_outside_s2(x_geom, dom_geom, domain_inputs)
+  } else {
+    outside <- suppressWarnings(sf::st_difference(x_geom, dom_geom))
+    sf::st_drop_geometry(.pcs_measure_pieces(sf::st_sf(geometry = outside)))
+  }
   if (any(measured$polity_area_ha > .pcs_area_floor_ha())) {
     cli::cli_abort(
       "Reporting footprints extend outside the physical domain.",
       class = "whep_reporting_outside",
-      outside = sf::st_drop_geometry(measured)
+      outside = measured
     )
   }
-  sf::st_drop_geometry(measured)
+  measured
+}
+
+.rs_geom_in_wkb <- function(x_geom, ref_geom) {
+  x_wkb <- unclass(sf::st_as_binary(x_geom))
+  ref_wkb <- unclass(sf::st_as_binary(ref_geom))
+  purrr::map_lgl(
+    x_wkb,
+    \(xi) any(purrr::map_lgl(ref_wkb, identical, xi))
+  )
+}
+
+.rs_outside_s2 <- function(x_geom, dom_geom, domain_inputs = NULL) {
+  # Evaluate containment directly in s2 on polygonal output without WKB
+  # round-trips of the union or difference, which otherwise create degenerate
+  # 1-ULP slivers that trigger planar/terra fallbacks (#1823).
+  ref_geom <- domain_inputs %||% dom_geom
+  x_rem <- x_geom[!.rs_geom_in_wkb(x_geom, ref_geom)]
+  if (length(x_rem) == 0L) {
+    return(tibble::tibble(
+      area_engine = character(),
+      polity_area_ha = double()
+    ))
+  }
+  dom_s2 <- if (is.null(domain_inputs)) {
+    s2::as_s2_geography(dom_geom)
+  } else {
+    s2::s2_union_agg(s2::as_s2_geography(domain_inputs))
+  }
+  opts <- s2::s2_options(model = "semi-open", dimensions = "polygon")
+  outside_s2 <- s2::s2_difference(
+    s2::as_s2_geography(x_rem),
+    dom_s2,
+    options = opts
+  )
+  keep <- !s2::s2_is_empty(outside_s2)
+  tibble::tibble(
+    area_engine = rep("s2", sum(keep)),
+    polity_area_ha = as.numeric(s2::s2_area(outside_s2[keep])) / 1e4
+  )
 }
 
 .rs_check_footprints <- function(x) {
