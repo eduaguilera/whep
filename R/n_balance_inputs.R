@@ -119,6 +119,18 @@
 #'   engine gives no solid:liquid split for is booked wholly as solid,
 #'   with a warning. Recorded in `method_manure`. When `NULL` (default),
 #'   uses `data$manure_method %||% "livestock_intake"`.
+#' @param disposal_method How post-transport residual manure above the
+#'   cropland ceiling is placed when `manure_method = "livestock_intake"`
+#'   (whep#1704). `"polity_room"` (default) matches
+#'   [build_soil_carbon_inputs()] (#1703) cell-for-cell: residual fills
+#'   remaining cropland room under the ceiling elsewhere in the same polity
+#'   before any polity-wide surplus spreads proportionally by cropland area,
+#'   conserving 100% of polity N mass while eliminating trace-cropland
+#'   density blow-ups. `"over_apply_local"` retains the legacy local
+#'   over-application on the source cell for sensitivity comparison. When
+#'   `NULL` (default), uses
+#'   `data$disposal_method %||% data$methods$allocation$disposal_method %||%
+#'   "polity_room"`. Recorded in `method_manure_disposal`.
 #' @param resolution `"grid"` (default, per cell/crop/year/fert_type) or
 #'   `"polity"` (summed to `polity_code`/`item_cbs_code`/`year`/`fert_type`).
 #' @inheritParams build_water_balance
@@ -262,11 +274,15 @@
 #'   * `method_unsupported`: the `method_unsupported` argument, supplied on
 #'     `data` instead, so that [build_nitrogen_balance()] can select it by
 #'     forwarding its own `data` list.
-#'   * `gridded`, `resolution`, `methods`: forwarded to
+#'   * `gridded`, `resolution`, `methods`, `disposal_method`: forwarded to
 #'     [build_livestock_nutrient_flows()]. `resolution` is the manure engine's
 #'     own axis, not this function's: it defaults to `"subnational"` at
 #'     `resolution = "grid"` (cell-level nitrogen needs cell-level manure) and
 #'     to `"national"` otherwise. A value supplied here is always honoured.
+#'     `disposal_method` sets `methods$allocation$disposal_method` (default
+#'     `"polity_room"`, matching soil carbon `#1703`; `"over_apply_local"`
+#'     remains selectable) and is also how [build_nitrogen_balance()] forwards
+#'     that choice.
 #'   * `residue_destiny_input`, `residue_destiny_method`,
 #'     `residue_bedding_fraction`: the residue-destiny split
 #'     [build_nitrogen_balance()] documents. The straw it beds is passed to
@@ -303,17 +319,22 @@
 #'   `method_recycling_n`, `method_synthetic`, `method_deposition`,
 #'   `method_deposition_scope`, `method_human_population`,
 #'   `method_human_kgn_cap`, `method_unsupported`, `method_manure`,
-#'   `excreta_cpp_share`, `method_excreta_species`, `method_unattributed`. At
+#'   `method_manure_disposal`, `excreta_cpp_share`, `method_excreta_species`,
+#'   `method_unattributed`. At
 #'   `resolution = "polity"`: `polity_code`, `item_cbs_code`, `year`,
 #'   `fert_type`, `method_recycling_n`, `method_synthetic`,
 #'   `method_deposition`, `method_deposition_scope`,
 #'   `method_human_population`, `method_human_kgn_cap`, `method_unsupported`,
-#'   `method_manure`, `method_unattributed`, `n_input_t` (summed over cells),
+#'   `method_manure`, `method_manure_disposal`, `method_unattributed`,
+#'   `n_input_t` (summed over cells),
 #'   `excreta_cpp_share` (N-weighted over cells), `method_excreta_species`.
 #'   `method_manure` records the source of the three manure terms
 #'   (`"livestock_intake"`, `"faostat"`, or `"faostat_all_solid"` on applied
 #'   manure booked as solid for want of an engine split) and is `NA` for every
 #'   other `fert_type`.
+#'   `method_manure_disposal` records the manure allocation disposal rule
+#'   (`"polity_room"` or `"over_apply_local"`, or an explicit engine override)
+#'   on `livestock_intake` manure rows and is `NA` for every other row.
 #'   `method_crop_components` records the gridded synthetic/FAOSTAT-manure
 #'   component-coverage treatment; other input streams carry `NA`.
 #'   `excreta_cpp_share` is the share of an `"excreta"` row's N deposited by
@@ -365,7 +386,8 @@ build_n_inputs <- function(
   polity_validity = c("keep", "flag", "drop"),
   data = list(),
   example = FALSE,
-  manure_method = NULL
+  manure_method = NULL,
+  disposal_method = NULL
 ) {
   resolution <- rlang::arg_match(resolution)
   polity_validity <- rlang::arg_match(polity_validity)
@@ -396,6 +418,11 @@ build_n_inputs <- function(
       .ni_manure_methods()
     )
   }
+  if (!is.null(disposal_method)) {
+    data$disposal_method <- .n_manure_disposal_method(disposal_method)
+  } else if (!is.null(data$disposal_method)) {
+    data$disposal_method <- .n_manure_disposal_method(data$disposal_method)
+  }
   .crop_alloc_check_years(years)
   data <- .ni_as_tibble_inputs(data)
   .crop_alloc_table_years(data$primary_prod)
@@ -409,6 +436,7 @@ build_n_inputs <- function(
   data <- entered$data
   data$ag_land_support <- .ni_resolve_land_support(data, years)
   assembled <- dplyr::bind_rows(
+    .ni_empty(),
     .n_inputs_bnf(data),
     .n_inputs_recycling(data),
     .n_inputs_manure(data),
@@ -569,6 +597,7 @@ build_n_inputs <- function(
     "method_human_kgn_cap",
     "method_unsupported",
     "method_manure",
+    "method_manure_disposal",
     "excreta_cpp_share",
     "method_excreta_species"
   )
@@ -1049,6 +1078,7 @@ build_n_inputs <- function(
         "method_human_kgn_cap",
         "method_unsupported",
         "method_manure",
+        "method_manure_disposal",
         "method_unattributed",
         ".fallback"
       )
@@ -1210,7 +1240,7 @@ build_n_inputs <- function(
   build_livestock_nutrient_flows(
     intake,
     resolution = data$resolution %||% "national",
-    methods = data$methods %||% list(),
+    methods = .n_manure_methods(data),
     gridded = gridded,
     bedding = .ni_manure_bedding(data)
   )
@@ -1322,6 +1352,11 @@ build_n_inputs <- function(
 .manure_to_n_inputs <- function(applied) {
   coords <- .ni_manure_coords(applied$sub_territory)
   pol_val <- .ni_manure_territory_polity(applied)
+  disposal_val <- if (rlang::has_name(applied, "disposal_method")) {
+    as.character(applied$disposal_method)
+  } else {
+    rep(NA_character_, nrow(applied))
+  }
   applied |>
     .ni_excreta_species_cols() |>
     dplyr::mutate(
@@ -1330,6 +1365,7 @@ build_n_inputs <- function(
       polity_code = pol_val,
       item_cbs_code = .ni_manure_item_cbs(.data$crop, .data$land_use),
       fert_type = .ni_manure_fert_type(.data$manure_type),
+      method_manure_disposal = disposal_val,
       .fallback = .excreta_is_fallback(.data$method_excreta_species)
     ) |>
     dplyr::filter(
@@ -1353,12 +1389,14 @@ build_n_inputs <- function(
         "item_cbs_code",
         "year",
         "fert_type",
+        "method_manure_disposal",
         ".fallback"
       )
     ) |>
     dplyr::select(-".fallback") |>
     dplyr::relocate("excreta_cpp_share", .before = "method_excreta_species") |>
-    dplyr::mutate(method_manure = "livestock_intake")
+    dplyr::mutate(method_manure = "livestock_intake") |>
+    dplyr::relocate("method_manure_disposal", .after = "method_manure")
 }
 
 # Resolve manure engine `$applied$territory` to `polity_code`: trust native
@@ -2129,6 +2167,7 @@ build_n_inputs <- function(
     "method_human_population",
     "method_human_kgn_cap",
     "method_manure",
+    "method_manure_disposal",
     "method_excreta_species"
   )
   offset <- max(c(0L, stranded$.source_row), na.rm = TRUE)
@@ -2564,6 +2603,7 @@ build_n_inputs <- function(
     method_human_kgn_cap = character(),
     method_unsupported = character(),
     method_manure = character(),
+    method_manure_disposal = character(),
     excreta_cpp_share = double(),
     method_excreta_species = character()
   )
@@ -2618,6 +2658,11 @@ build_n_inputs <- function(
       method_manure = dplyr::if_else(
         .data$fert_type %in% c("excreta", "manure_solid", "manure_liquid"),
         "livestock_intake",
+        NA_character_
+      ),
+      method_manure_disposal = dplyr::if_else(
+        .data$fert_type %in% c("excreta", "manure_solid", "manure_liquid"),
+        "polity_room",
         NA_character_
       ),
       excreta_cpp_share = dplyr::if_else(

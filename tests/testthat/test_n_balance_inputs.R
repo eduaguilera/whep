@@ -2220,6 +2220,7 @@ testthat::test_that("the default manure source reproduces the pre-option output"
   # the golden pins must stay identical.
   added <- c(
     "method_manure",
+    "method_manure_disposal",
     "excreta_cpp_share",
     "method_excreta_species",
     "method_crop_components"
@@ -2237,6 +2238,12 @@ testthat::test_that("the default manure source reproduces the pre-option output"
     ))
     testthat::expect_true(all(
       is.na(out$method_manure[!out$fert_type %in% manure])
+    ))
+    testthat::expect_true(all(
+      out$method_manure_disposal[out$fert_type %in% manure] == "polity_room"
+    ))
+    testthat::expect_true(all(
+      is.na(out$method_manure_disposal[!out$fert_type %in% manure])
     ))
   }
 })
