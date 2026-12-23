@@ -13,7 +13,8 @@ build_n_inputs(
   polity_validity = c("keep", "flag", "drop"),
   data = list(),
   example = FALSE,
-  manure_method = NULL
+  manure_method = NULL,
+  disposal_method = NULL
 )
 }
 \arguments{
@@ -224,11 +225,15 @@ Used only when \code{synthetic_method = "coello"}.
 \item \code{method_unsupported}: the \code{method_unsupported} argument, supplied on
 \code{data} instead, so that \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} can select it by
 forwarding its own \code{data} list.
-\item \code{gridded}, \code{resolution}, \code{methods}: forwarded to
+\item \code{gridded}, \code{resolution}, \code{methods}, \code{disposal_method}: forwarded to
 \code{\link[=build_livestock_nutrient_flows]{build_livestock_nutrient_flows()}}. \code{resolution} is the manure engine's
 own axis, not this function's: it defaults to \code{"subnational"} at
 \code{resolution = "grid"} (cell-level nitrogen needs cell-level manure) and
 to \code{"national"} otherwise. A value supplied here is always honoured.
+\code{disposal_method} sets \code{methods$allocation$disposal_method} (default
+\code{"polity_room"}, matching soil carbon \verb{#1703}; \code{"over_apply_local"}
+remains selectable) and is also how \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} forwards
+that choice.
 \item \code{residue_destiny_input}, \code{residue_destiny_method},
 \code{residue_bedding_fraction}: the residue-destiny split
 \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} documents. The straw it beds is passed to
@@ -259,6 +264,18 @@ cross-check on the engine rather than the default. A country-year the
 engine gives no solid:liquid split for is booked wholly as solid,
 with a warning. Recorded in \code{method_manure}. When \code{NULL} (default),
 uses \code{data$manure_method \%||\% "livestock_intake"}.}
+
+\item{disposal_method}{How post-transport residual manure above the
+cropland ceiling is placed when \code{manure_method = "livestock_intake"}
+(whep#1704). \code{"polity_room"} (default) matches
+\code{\link[=build_soil_carbon_inputs]{build_soil_carbon_inputs()}} (#1703) cell-for-cell: residual fills
+remaining cropland room under the ceiling elsewhere in the same polity
+before any polity-wide surplus spreads proportionally by cropland area,
+conserving 100\% of polity N mass while eliminating trace-cropland
+density blow-ups. \code{"over_apply_local"} retains the legacy local
+over-application on the source cell for sensitivity comparison. When
+\code{NULL} (default), uses
+\code{data$disposal_method \%||\% data$methods$allocation$disposal_method \%||\% "polity_room"}. Recorded in \code{method_manure_disposal}.}
 }
 \value{
 A tibble. At \code{resolution = "grid"}: \code{lon}, \code{lat}, \code{polity_code},
@@ -266,17 +283,22 @@ A tibble. At \code{resolution = "grid"}: \code{lon}, \code{lat}, \code{polity_co
 \code{method_recycling_n}, \code{method_synthetic}, \code{method_deposition},
 \code{method_deposition_scope}, \code{method_human_population},
 \code{method_human_kgn_cap}, \code{method_unsupported}, \code{method_manure},
-\code{excreta_cpp_share}, \code{method_excreta_species}, \code{method_unattributed}. At
+\code{method_manure_disposal}, \code{excreta_cpp_share}, \code{method_excreta_species},
+\code{method_unattributed}. At
 \code{resolution = "polity"}: \code{polity_code}, \code{item_cbs_code}, \code{year},
 \code{fert_type}, \code{method_recycling_n}, \code{method_synthetic},
 \code{method_deposition}, \code{method_deposition_scope},
 \code{method_human_population}, \code{method_human_kgn_cap}, \code{method_unsupported},
-\code{method_manure}, \code{method_unattributed}, \code{n_input_t} (summed over cells),
+\code{method_manure}, \code{method_manure_disposal}, \code{method_unattributed},
+\code{n_input_t} (summed over cells),
 \code{excreta_cpp_share} (N-weighted over cells), \code{method_excreta_species}.
 \code{method_manure} records the source of the three manure terms
 (\code{"livestock_intake"}, \code{"faostat"}, or \code{"faostat_all_solid"} on applied
 manure booked as solid for want of an engine split) and is \code{NA} for every
 other \code{fert_type}.
+\code{method_manure_disposal} records the manure allocation disposal rule
+(\code{"polity_room"} or \code{"over_apply_local"}, or an explicit engine override)
+on \code{livestock_intake} manure rows and is \code{NA} for every other row.
 \code{method_crop_components} records the gridded synthetic/FAOSTAT-manure
 component-coverage treatment; other input streams carry \code{NA}.
 \code{excreta_cpp_share} is the share of an \code{"excreta"} row's N deposited by

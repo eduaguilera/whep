@@ -165,3 +165,47 @@
   )
   invisible(NULL)
 }
+
+# Valid disposal policies for gridded nitrogen manure allocation (whep#1704).
+.n_manure_disposal_methods <- function() {
+  c("polity_room", "over_apply_local")
+}
+
+.n_manure_disposal_method <- function(
+  disposal_method = c("polity_room", "over_apply_local"),
+  error_call = rlang::caller_env()
+) {
+  rlang::arg_match(
+    disposal_method,
+    values = .n_manure_disposal_methods(),
+    error_arg = "disposal_method",
+    error_call = error_call
+  )
+}
+
+# Build the manure-engine `methods` list for build_n_inputs() (whep#1704).
+# Defaults `methods$allocation$disposal_method` to `"polity_room"`, matching
+# soil carbon (#1703) cell-for-cell and eliminating trace-cropland density
+# blow-ups while conserving 100% of polity N mass. Explicit `disposal_method`
+# or `data$disposal_method` overrides; an explicit
+# `data$methods$allocation$disposal_method` is preserved when `disposal_method`
+# is unset.
+.n_manure_methods <- function(
+  data = list(),
+  disposal_method = NULL,
+  error_call = rlang::caller_env()
+) {
+  methods <- data$methods %||% list()
+  alloc <- methods$allocation %||% list()
+  explicit <- disposal_method %||% data$disposal_method
+  if (!is.null(explicit)) {
+    alloc$disposal_method <- .n_manure_disposal_method(
+      explicit,
+      error_call = error_call
+    )
+  } else if (is.null(alloc$disposal_method)) {
+    alloc$disposal_method <- .n_manure_disposal_method("polity_room")
+  }
+  methods$allocation <- alloc
+  methods
+}
