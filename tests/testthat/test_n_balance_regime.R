@@ -1115,3 +1115,116 @@ testthat::test_that(".nb_regime_cells works on polity-only polycell_support and 
   )
   testthat::expect_identical(nrow(empty_areas), 0L)
 })
+
+testthat::test_that("build_nitrogen_balance avoids get_primary_production rebuild when production is supplied (#1832)", {
+  base_data <- .regime_residue_data()
+  n_inputs <- .regime_residue_inputs(base_data)
+  keys <- dplyr::distinct(
+    n_inputs,
+    .data$lon,
+    .data$lat,
+    .data$polity_code,
+    .data$item_cbs_code,
+    .data$year
+  )
+  drivers <- tidyr::crossing(keys, fert_type = c("Synthetic", "Recycling")) |>
+    dplyr::mutate(moisture_regime = "wet")
+  leach_drivers <- dplyr::mutate(keys, moisture_regime = "wet")
+  methods <- list(
+    nh3 = "ipcc",
+    n2o = "ipcc2019",
+    n2o_indirect = "ipcc2019",
+    leaching = "ipcc_fracleach",
+    regime = "yield_split"
+  )
+
+  full_prod <- tidyr::expand_grid(
+    year = 1961:2023,
+    item_prod_code = c(15L, 56L),
+    tibble::tribble(
+      ~polity_code,    ~factor,
+      "ESP-1800-2025", 1,
+      "FRA-1945-2025", 3,
+      "PRT-1975-2025", 0.2
+    )
+  ) |>
+    dplyr::mutate(
+      tonnes = 1000 *
+        dplyr::if_else(.data$item_prod_code == 15L, 4, 6) *
+        .data$factor,
+      ha = 1000
+    ) |>
+    tidyr::pivot_longer(
+      c("tonnes", "ha"),
+      names_to = "unit",
+      values_to = "value"
+    ) |>
+    dplyr::mutate(extra_col = "drop_me")
+  attr(full_prod, ".cb_extracts") <- list(blob = seq_len(50L))
+  single_year_prod <- dplyr::filter(full_prod, .data$year == 2010L)
+
+  make_data <- function(regime_production = NULL, primary_prod = NULL) {
+    d <- base_data
+    d$.npp_cache <- NULL
+    d$n_inputs <- n_inputs
+    d$n_balance_drivers <- drivers
+    d$n_balance_leaching_drivers <- leach_drivers
+    d$regime_production <- regime_production
+    d$primary_prod <- primary_prod
+    d
+  }
+
+  # 1. Explicit data$regime_production alongside single-year data$primary_prod
+  #    (the driver's layout) must call get_primary_production() 0 times.
+  calls <- 0L
+  testthat::local_mocked_bindings(
+    get_primary_production = function(years = NULL, example = FALSE) {
+      calls <<- calls + 1L
+      dplyr::filter(full_prod, .data$year %in% years)
+    },
+    .package = "whep"
+  )
+  out_reg <- whep::build_nitrogen_balance(
+    methods = methods,
+    resolution = "grid",
+    data = make_data(
+      regime_production = whep:::.ryr_trim_production(full_prod),
+      primary_prod = single_year_prod
+    )
+  )
+  testthat::expect_identical(calls, 0L)
+  testthat::expect_setequal(
+    unique(out_reg$water_regime),
+    c("rainfed", "irrigated")
+  )
+
+  # 2. Full-window data$primary_prod (1961:2023) with regime_production = NULL
+  #    is reused directly with 0 calls to get_primary_production().
+  out_full_pp <- whep::build_nitrogen_balance(
+    methods = methods,
+    resolution = "grid",
+    data = make_data(regime_production = NULL, primary_prod = full_prod)
+  )
+  testthat::expect_identical(calls, 0L)
+  testthat::expect_equal(out_full_pp, out_reg, tolerance = 1e-12)
+
+  # 3. Single-year data$primary_prod alone must NOT silently truncate yield
+  #    bounds; it falls back to get_primary_production(years = 1961:2023).
+  seen_years <- NULL
+  testthat::local_mocked_bindings(
+    get_primary_production = function(years = NULL, example = FALSE) {
+      calls <<- calls + 1L
+      seen_years <<- years
+      dplyr::filter(full_prod, .data$year %in% years)
+    },
+    .package = "whep"
+  )
+  out_fallback <- whep::build_nitrogen_balance(
+    methods = methods,
+    resolution = "grid",
+    data = make_data(regime_production = NULL, primary_prod = single_year_prod)
+  )
+  testthat::expect_identical(calls, 1L)
+  testthat::expect_identical(seen_years, 1961:2023)
+  testthat::expect_equal(out_fallback, out_reg, tolerance = 1e-12)
+})

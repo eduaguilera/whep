@@ -749,3 +749,213 @@ testthat::test_that(".nbd_parse_flag and .nbd_strip_cb_extracts handle driver op
   testthat::expect_equal(stripped$value, 1)
   testthat::expect_null(whep:::.nbd_strip_cb_extracts(NULL))
 })
+
+testthat::test_that(".nbd_balance_data forwards regime_production and strips .cb_extracts (#1832)", {
+  prod <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = 15L,
+    unit = "tonnes",
+    value = 100
+  )
+  attr(prod, ".cb_extracts") <- list(huge = 1:5)
+  n_inputs <- tibble::tibble(year = 2010L)
+  out <- whep:::.nbd_balance_data(
+    list(cell_polity = "cp"),
+    n_inputs = n_inputs,
+    regime_production = prod
+  )
+  testthat::expect_null(attr(out$regime_production, ".cb_extracts"))
+  testthat::expect_equal(out$regime_production$value, 100)
+})
+
+testthat::test_that(".nbd_cbs_with_regime_prod and .nbd_regime_prod trim 1961-2023 production (#1832)", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~value, ~extra_col,
+    1950L, "ESP-1800-2025", 15L,             "tonnes", 50,     "old",
+    2010L, "ESP-1800-2025", 15L,             "tonnes", 400,    "drop",
+    2010L, "ESP-1800-2025", 15L,             "ha",     100,    "drop",
+    2010L, "ESP-1800-2025", 15L,             "heads",  99,     "drop"
+  )
+  attr(prod, ".cb_extracts") <- list(blob = 1:10)
+  cbs_tbl <- tibble::tibble(
+    year = 2010L,
+    item_cbs_code = 2511L,
+    production = 400
+  )
+
+  pp_calls <- 0L
+  testthat::local_mocked_bindings(
+    get_wide_cbs = function(years = NULL, ...) {
+      testthat::expect_identical(years, 2010L)
+      cbs_tbl
+    },
+    .cached_cbs_primary_prod = function() prod,
+    get_primary_production = function(years = NULL, ...) {
+      pp_calls <<- pp_calls + 1L
+      dplyr::filter(prod, .data$year %in% years)
+    },
+    .package = "whep"
+  )
+
+  bundle <- whep:::.nbd_cbs_with_regime_prod(2010L, include_regime = TRUE)
+  testthat::expect_identical(pp_calls, 0L)
+  testthat::expect_identical(bundle$cbs, cbs_tbl)
+  testthat::expect_null(attr(bundle$regime_production, ".cb_extracts"))
+  testthat::expect_true(all(bundle$regime_production$year %in% 1961:2023))
+  testthat::expect_setequal(bundle$regime_production$unit, c("tonnes", "ha"))
+  testthat::expect_false("extra_col" %in% names(bundle$regime_production))
+
+  no_reg <- whep:::.nbd_cbs_with_regime_prod(2010L, include_regime = FALSE)
+  testthat::expect_identical(no_reg$cbs, cbs_tbl)
+  testthat::expect_null(no_reg$regime_production)
+
+  standalone <- whep:::.nbd_regime_prod()
+  testthat::expect_identical(pp_calls, 1L)
+  testthat::expect_null(attr(standalone, ".cb_extracts"))
+  testthat::expect_equal(standalone, bundle$regime_production)
+})
+
+testthat::test_that(".nbd_whep_state detects staged and unstaged changes in code and package data", {
+  testthat::skip_if(Sys.which("git") == "", "git is not available")
+  repo <- withr::local_tempdir()
+  git <- \(...) {
+    system2("git", c("-C", shQuote(repo), ...), stdout = TRUE, stderr = TRUE)
+  }
+  git("init", "-q")
+  git("config", "user.email", "t@example.org")
+  git("config", "user.name", "t")
+  dir.create(file.path(repo, "R"))
+  dir.create(file.path(repo, "data"))
+  dir.create(file.path(repo, "inst", "extdata"), recursive = TRUE)
+  dir.create(file.path(repo, "inst", "scripts"), recursive = TRUE)
+  writeLines("x <- 1", file.path(repo, "R", "a.R"))
+  writeLines("y <- 1", file.path(repo, "inst", "scripts", "s.R"))
+  writeLines(
+    "pin,ver\na,1",
+    file.path(repo, "inst", "extdata", "whep_inputs.csv")
+  )
+  saveRDS(tibble::tibble(a = 1L), file.path(repo, "data", "whep_inputs.rda"))
+  writeLines("notes", file.path(repo, "NEWS.md"))
+  git("add", "-A")
+  git("commit", "-q", "-m", "init")
+
+  clean <- whep:::.nbd_whep_state(repo)
+  testthat::expect_match(clean$sha, "^[0-9a-f]{40}$")
+  testthat::expect_true(clean$clean)
+  testthat::expect_true(is.na(clean$diff_sha256))
+
+  # Docs and untracked files leave the tree clean.
+  writeLines("changed", file.path(repo, "NEWS.md"))
+  writeLines("z <- 1", file.path(repo, "R", "untracked.R"))
+  testthat::expect_true(whep:::.nbd_whep_state(repo)$clean)
+
+  # Staged-only change to data/ and inst/extdata/ (the #1820 cherry-pick case)
+  # must report whep_tree_clean == FALSE.
+  writeLines(
+    "pin,ver\na,2",
+    file.path(repo, "inst", "extdata", "whep_inputs.csv")
+  )
+  saveRDS(tibble::tibble(a = 2L), file.path(repo, "data", "whep_inputs.rda"))
+  git("add", "data/whep_inputs.rda", "inst/extdata/whep_inputs.csv")
+  staged_data <- whep:::.nbd_whep_state(repo)
+  testthat::expect_false(staged_data$clean)
+  testthat::expect_setequal(
+    staged_data$dirty_paths,
+    c("data/whep_inputs.rda", "inst/extdata/whep_inputs.csv")
+  )
+  testthat::expect_match(staged_data$diff_sha256, "^[0-9a-f]{64}$")
+
+  # Changing the binary .rda payload to a different staged value changes the hash.
+  saveRDS(tibble::tibble(a = 3L), file.path(repo, "data", "whep_inputs.rda"))
+  git("add", "data/whep_inputs.rda")
+  staged_data_2 <- whep:::.nbd_whep_state(repo)
+  testthat::expect_false(identical(
+    staged_data$diff_sha256,
+    staged_data_2$diff_sha256
+  ))
+
+  # Staged-only change to R/ marks whep_tree_clean == FALSE in march identity.
+  git(
+    "reset",
+    "-q",
+    "HEAD",
+    "--",
+    "data/whep_inputs.rda",
+    "inst/extdata/whep_inputs.csv"
+  )
+  git("checkout", "--", "data/whep_inputs.rda", "inst/extdata/whep_inputs.csv")
+  writeLines("x <- 2", file.path(repo, "R", "a.R"))
+  git("add", "R/a.R")
+  staged_r <- whep:::.nbd_whep_state(repo)
+  testthat::expect_false(staged_r$clean)
+  testthat::expect_identical(staged_r$dirty_paths, "R/a.R")
+  cfg <- list(
+    resolution = "grid",
+    loss_methods = list(
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      leaching = "ipcc_fracleach",
+      regime = "yield_split"
+    ),
+    unsupported_fertilizer = "drop",
+    human_n_basis = "total",
+    manure_method = "livestock_intake",
+    cell_support = "year_aware",
+    component_policy = "pool_missing",
+    skip_heavy = FALSE
+  )
+  id <- withr::with_dir(repo, whep:::.nbd_driver_march_identity(cfg))
+  testthat::expect_false(id$whep_tree_clean)
+  testthat::expect_identical(id$whep_dirty_diff_sha256, staged_r$diff_sha256)
+
+  # Unstaged change to R/ also marks clean == FALSE.
+  git("reset", "-q", "HEAD", "--", "R/a.R")
+  unstaged_r <- whep:::.nbd_whep_state(repo)
+  testthat::expect_false(unstaged_r$clean)
+  testthat::expect_identical(unstaged_r$dirty_paths, "R/a.R")
+
+  testthat::expect_error(
+    whep:::.nbd_whep_state(file.path(repo, "nowhere")),
+    class = "whep_sjr_no_sha"
+  )
+})
+
+testthat::test_that(".nbd_exceedance_totals summarises cell and crop exceedance columns in Tg N/yr", {
+  cell_exc <- tibble::tribble(
+    ~cell_id, ~cell_actual_n_t, ~cell_critical_n_t, ~cell_signed_margin_n_t, ~cell_positive_overshoot_n_t,
+    1L,       NA_real_,         NA_real_,           NA_real_,                NA_real_,
+    2L,       2.5e6,            1.0e6,              1.5e6,                   1.5e6,
+    3L,       0.5e6,            1.0e6,             -0.5e6,                   0.0
+  )
+  cell_totals <- whep:::.nbd_exceedance_totals(cell_exc)
+  testthat::expect_identical(nrow(cell_totals), 1L)
+  testthat::expect_identical(
+    names(cell_totals),
+    c(
+      "cell_actual_n_t",
+      "cell_critical_n_t",
+      "cell_signed_margin_n_t",
+      "cell_positive_overshoot_n_t"
+    )
+  )
+  testthat::expect_equal(cell_totals$cell_actual_n_t, 3.0)
+  testthat::expect_equal(cell_totals$cell_critical_n_t, 2.0)
+  testthat::expect_equal(cell_totals$cell_signed_margin_n_t, 1.0)
+  testthat::expect_equal(cell_totals$cell_positive_overshoot_n_t, 1.5)
+
+  # At crop/grid resolution both crop-attributed and repeated cell_* columns
+  # exist; summarise only crop-attributed columns to avoid double counting.
+  grid_exc <- tibble::tribble(
+    ~cell_id, ~item_cbs_code, ~actual_n_t, ~critical_n_t, ~exceedance_n_t, ~within_boundary_n_t, ~cell_actual_n_t,
+    2L,       2511L,          1.5e6,       0.6e6,         0.9e6,           0.6e6,                2.5e6,
+    2L,       2514L,          1.0e6,       0.4e6,         0.6e6,           0.4e6,                2.5e6
+  )
+  grid_totals <- whep:::.nbd_exceedance_totals(grid_exc)
+  testthat::expect_identical(
+    names(grid_totals),
+    c("actual_n_t", "critical_n_t", "exceedance_n_t", "within_boundary_n_t")
+  )
+  testthat::expect_equal(grid_totals$actual_n_t, 2.5)
+  testthat::expect_equal(grid_totals$exceedance_n_t, 1.5)
+})

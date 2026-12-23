@@ -249,9 +249,15 @@
 }
 
 # Assemble the `data` list passed to build_nitrogen_balance(), forwarding the
-# already-built `regime_areas` to both the regime split and the loss drivers so
-# neither reruns .sci_engine_crops() (#1832).
-.nbd_balance_data <- function(nbd_data, n_inputs, regime_areas = NULL) {
+# already-built `regime_areas` (to both the regime split and the loss drivers)
+# and `regime_production` (to the regime split) so neither reruns upstream
+# builders (#1832).
+.nbd_balance_data <- function(
+  nbd_data,
+  n_inputs,
+  regime_areas = NULL,
+  regime_production = NULL
+) {
   out <- nbd_data
   out$n_inputs <- n_inputs
   if (!is.null(regime_areas)) {
@@ -260,14 +266,72 @@
     driver_inputs$regime_areas <- regime_areas
     out$n_loss_driver_inputs <- driver_inputs
   }
+  if (!is.null(regime_production)) {
+    out$regime_production <- .nbd_strip_cb_extracts(regime_production)
+  }
   out
+}
+
+# Runtime paths pkgload::load_all(".") and inst/scripts/run_nitrogen_balance.R
+# execute or load: R code, driver scripts, packaged datasets (`data/`), and
+# bundled tables/manifests (`inst/extdata/`).
+.nbd_whep_paths <- function() {
+  c("R", "inst/scripts", "data", "inst/extdata")
+}
+
+# Commit and working-tree cleanliness of the WHEP checkout for the nitrogen
+# balance march manifest. Uses `git status --porcelain --untracked-files=no`
+# across `.nbd_whep_paths()` so both staged (`git add`) and unstaged
+# modifications to code or package data mark `clean = FALSE`, and hashes both
+# staged and unstaged diffs (including binary `.rda` files via `--binary`).
+.nbd_whep_state <- function(repo = ".") {
+  sha <- .sjr_git(repo, c("rev-parse", "HEAD"))
+  if (
+    !is.null(attr(sha, "status")) ||
+      length(sha) != 1L ||
+      !grepl("^[0-9a-f]{40}$", sha)
+  ) {
+    cli::cli_abort(
+      "Cannot read the WHEP commit of {.file {repo}}; run from a git
+       checkout.",
+      class = "whep_sjr_no_sha"
+    )
+  }
+  scope <- .nbd_whep_paths()
+  status <- .sjr_git(
+    repo,
+    c("status", "--porcelain", "--untracked-files=no", "--", scope)
+  )
+  diff_cached <- .sjr_git(repo, c("diff", "--binary", "--cached", "--", scope))
+  diff_work <- .sjr_git(repo, c("diff", "--binary", "--", scope))
+  if (
+    !is.null(attr(status, "status")) ||
+      !is.null(attr(diff_cached, "status")) ||
+      !is.null(attr(diff_work, "status"))
+  ) {
+    cli::cli_abort(
+      "Cannot read the state of the WHEP tree at {.file {repo}}.",
+      class = "whep_sjr_no_sha"
+    )
+  }
+  clean <- length(status) == 0L
+  list(
+    sha = sha,
+    clean = clean,
+    dirty_paths = substring(status, 4L),
+    diff_sha256 = if (clean) {
+      NA_character_
+    } else {
+      .sjr_text_sha256(c(diff_cached, diff_work))
+    }
+  )
 }
 
 # Build the march identity for inst/scripts/run_nitrogen_balance.R from the
 # driver's option set, without the retired placeholder_climate flag (#1813).
 .nbd_driver_march_identity <- function(
   config,
-  whep_state = .sjr_whep_state()
+  whep_state = .nbd_whep_state()
 ) {
   required <- c(
     "resolution",
@@ -613,4 +677,62 @@
 .nbd_primary_prod <- function(year) {
   get_primary_production(years = year) |>
     .nbd_strip_cb_extracts()
+}
+
+# Build the wide CBS for `year` and, when the run needs a rainfed/irrigated
+# split, trim the 1961-2023 yield-bound production slice from the full
+# primary-production build CBS already populated in `.build_cache`, so an
+# isolated subprocess returns both and build_nitrogen_balance() never rebuilds
+# primary production in-process (#1832).
+.nbd_cbs_with_regime_prod <- function(year, include_regime = TRUE) {
+  cbs <- get_wide_cbs(years = year)
+  regime_prod <- if (isTRUE(include_regime)) {
+    .cached_cbs_primary_prod() |>
+      .ryr_trim_production()
+  } else {
+    NULL
+  }
+  list(cbs = cbs, regime_production = regime_prod)
+}
+
+# Build and trim the 1961-2023 yield-bound production slice alone (used when
+# CBS was skipped via WHEP_NBD_SKIP_HEAVY and a regime split runs) (#1832).
+.nbd_regime_prod <- function() {
+  get_primary_production(years = .ryr_bound_years()) |>
+    .ryr_trim_production()
+}
+
+# Summarise boundary exceedance mass columns in Tg N/yr for Section 8 of the
+# driver. Prefers crop-attributed columns when present (avoiding double
+# counting repeated cell totals on "grid" rows), and otherwise sums the
+# cell-resolution totals (`cell_*_n_t`).
+.nbd_exceedance_totals <- function(exceedance) {
+  crop_cols <- intersect(
+    c(
+      "actual_n_t",
+      "critical_n_t",
+      "signed_margin_n_t",
+      "positive_overshoot_n_t",
+      "exceedance_n_t",
+      "within_boundary_n_t"
+    ),
+    names(exceedance)
+  )
+  cols <- if (length(crop_cols) > 0L) {
+    crop_cols
+  } else {
+    intersect(
+      c(
+        "cell_actual_n_t",
+        "cell_critical_n_t",
+        "cell_signed_margin_n_t",
+        "cell_positive_overshoot_n_t"
+      ),
+      names(exceedance)
+    )
+  }
+  dplyr::summarise(
+    exceedance,
+    dplyr::across(dplyr::all_of(cols), \(v) sum(v, na.rm = TRUE) / 1e6)
+  )
 }
