@@ -316,7 +316,8 @@ build_gridded_landuse <- function(
   country_areas <- .promote_reporting_polity(country_areas)
   country_grid <- .promote_reporting_polity(country_grid)
   .check_crop_polity_keys(country_areas, country_grid)
-  native <- rlang::has_name(country_areas, "polity_code")
+  native <- rlang::has_name(country_areas, "polity_code") &&
+    rlang::has_name(country_grid, "polity_code")
   if (native) {
     country_areas <- dplyr::select(country_areas, -dplyr::any_of("area_code"))
     country_grid <- dplyr::select(country_grid, -dplyr::any_of("area_code"))

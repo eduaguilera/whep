@@ -69,7 +69,7 @@ test_that("the enumerated baseline can only shrink", {
   baseline <- whep:::.territorial_join_baseline()
   # Strict non-growth ratchet on `inst/extdata/join_audit_joins.csv`.
   # Lower this cap whenever a year-free territorial join is retired.
-  expect_lte(sum(baseline$n), 70L)
+  expect_lte(sum(baseline$n), 69L)
   expect_equal(
     baseline,
     dplyr::arrange(baseline, .data$owner, .data$join_fn, .data$key)
@@ -133,7 +133,7 @@ test_that("every year-free territorial grouping is classified", {
   full <- whep:::.territorial_grouping_baseline()
   # Strict non-growth ratchet on `inst/extdata/join_audit_groupings.csv`.
   # Lower this cap whenever a year-free territorial grouping is retired.
-  expect_lte(sum(full$n), 96L)
+  expect_lte(sum(full$n), 95L)
   expect_equal(
     full,
     dplyr::arrange(full, .data$owner, .data$group_fn, .data$key)
