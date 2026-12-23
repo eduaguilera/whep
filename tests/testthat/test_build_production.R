@@ -4767,3 +4767,114 @@ test_that(".warn_unmapped_adb_regions distinguishes out-of-span mapped keys from
   )
   expect_identical(res_unm, unmapped)
 })
+
+test_that(".historical_land_wide and .extend_historical back-cast overlap-layer polities cleanly (#874)", {
+  support <- tibble::tribble(
+    ~polity_code,      ~lon, ~lat, ~polity_area_ha, ~cell_area_ha, ~support_role,
+    "BEL-1831-2025",   0.25, 0.25,  70,             100,           "partition",
+    "LUX-1839-2025",   0.25, 0.25,  30,             100,           "partition",
+    "BLX-1850-1999",   0.25, 0.25, 100,             100,           "overlap",
+    "PAK-1949-1971",   0.75, 0.25, 100,             100,           "partition",
+    "PAK-WP-1949-1971", 0.75, 0.25,  75,             100,           "overlap",
+    "MKY-1918-1962",   1.25, 0.25,  60,             100,           "partition",
+    "ADE-1839-1967",   1.25, 0.25,  40,             100,           "partition",
+    "F249-1918-1990",  1.25, 0.25, 100,             100,           "overlap"
+  )
+  cell_areas <- tidyr::expand_grid(
+    year = 1959L:1961L,
+    lon = c(0.25, 0.75, 1.25),
+    land_use = c("cropland", "grassland")
+  ) |>
+    dplyr::mutate(
+      lat = 0.25,
+      area_ha = dplyr::case_when(
+        .data$year == 1959L ~ 8e5,
+        .data$year == 1960L ~ 9e5,
+        TRUE ~ 1e6
+      )
+    )
+  pa <- tidyr::expand_grid(
+    year = 1959L:1961L,
+    polity_code = c(
+      "BEL-1831-2025",
+      "LUX-1839-2025",
+      "BLX-1850-1999",
+      "PAK-1949-1971",
+      "PAK-WP-1949-1971",
+      "MKY-1918-1962",
+      "ADE-1839-1967",
+      "F249-1918-1990"
+    )
+  )
+  hist_land <- whep::build_historical_land_areas(
+    years = 1959L:1961L,
+    data = list(polity_areas = pa, support = support, cell_areas = cell_areas)
+  )
+
+  # .historical_land_wide() validates overlap polities with zero drift warnings.
+  testthat::local_mocked_bindings(
+    .read_input = function(...) hist_land,
+    .package = "whep"
+  )
+  expect_no_warning(
+    lw <- whep:::.historical_land_wide("historical_polity", 1959L:1961L)
+  )
+  expect_true(all(
+    c("BLX-1850-1999", "PAK-WP-1949-1971", "F249-1918-1990") %in% lw$polity_code
+  ))
+
+  primary_1961 <- tibble::tribble(
+    ~year, ~polity_code,       ~area,                ~item_prod, ~item_prod_code,
+    ~item_cbs,          ~item_cbs_code, ~live_anim,    ~live_anim_code,
+    ~unit, ~value, ~source,
+    1961L, "BLX-1850-1999",    "Belgium-Luxembourg", "Wheat",    15L,
+    "Wheat and products", 2511L,        NA_character_, NA_integer_,
+    "ha",  1000,   "FAOSTAT_prod",
+    1961L, "PAK-WP-1949-1971", "Pakistan",           "Wheat",    15L,
+    "Wheat and products", 2511L,        NA_character_, NA_integer_,
+    "ha",  2000,   "FAOSTAT_prod",
+    1961L, "F249-1918-1990",   "Yemen",              "Wheat",    15L,
+    "Wheat and products", 2511L,        NA_character_, NA_integer_,
+    "ha",  500,    "FAOSTAT_prod"
+  )
+  dummy_land_areas <- tibble::tibble(
+    year = 1959L:1961L,
+    polity_code = "ESP-1800-2025",
+    iso3c = "ESP",
+    area = "Spain",
+    Land_Use = "c3ann",
+    Area_Mha = 1
+  )
+  expect_no_warning(
+    ext <- whep:::.extend_historical(
+      primary_raw2 = primary_1961,
+      years_df = tibble::tibble(year = 1959L:1961L),
+      land_areas = dummy_land_areas,
+      federation_land = "none",
+      land_wide = lw,
+      backcast_method = "legacy"
+    )
+  )
+  blx_59 <- dplyr::filter(
+    ext,
+    .data$polity_code == "BLX-1850-1999",
+    .data$year == 1959L
+  )
+  pak_59 <- dplyr::filter(
+    ext,
+    .data$polity_code == "PAK-WP-1949-1971",
+    .data$year == 1959L
+  )
+  yem_59 <- dplyr::filter(
+    ext,
+    .data$polity_code == "F249-1918-1990",
+    .data$year == 1959L
+  )
+  expect_equal(blx_59$value, 800, tolerance = 1e-9)
+  expect_equal(pak_59$value, 1600, tolerance = 1e-9)
+  expect_equal(yem_59$value, 400, tolerance = 1e-9)
+  expect_equal(
+    c(blx_59$source, pak_59$source, yem_59$source),
+    rep("LUH2_polity_cropland", 3L)
+  )
+})
