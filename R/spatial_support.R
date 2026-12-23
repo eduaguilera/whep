@@ -993,6 +993,7 @@
     lon = as.numeric(rows$lon),
     lat = as.numeric(rows$lat),
     polity_code = as.character(rows$polity_code),
+    year = rep.int(as.integer(yr), nrow(rows)),
     cell_area_ha = as.numeric(rows$cell_area_ha),
     land_area_ha = as.numeric(rows$land_area_ha)
   )
@@ -1006,7 +1007,7 @@
       cell_area_ha = data.table::first(cell_area_ha),
       land_area_ha = sum(land_area_ha)
     ),
-    by = c("lon", "lat", "polity_code")
+    by = c("lon", "lat", "polity_code", "year")
   ]
   agg <- cell_land[agg, on = c("lon", "lat")]
   agg <- agg[cell_land_ha > 0]
@@ -1015,7 +1016,6 @@
     j = "cell_area_frac",
     value = agg$land_area_ha / agg$cell_land_ha
   )
-  data.table::set(agg, j = "year", value = rep(as.integer(yr), nrow(agg)))
   cols <- c(
     "lon",
     "lat",
