@@ -164,28 +164,42 @@
   ) |>
     .nb_input_totals() |>
     dplyr::mutate(method_regime = method)
-  synthetic <- n_inputs$fert_type == "synthetic"
-  recycling <- n_inputs$fert_type == "recycling"
+  # Downstream drivers and losses read only the key, fert_type, n_input_t and
+  # optional excreta species columns; wide method/metadata columns already
+  # live on `wide` via .nb_inputs() and need not be duplicated across regimes
+  # (whep#1832).
+  long_cols <- c(
+    key,
+    "fert_type",
+    "n_input_t",
+    intersect(c("excreta_cpp_share", "method_excreta_species"), names(n_inputs))
+  )
+  long_in <- dplyr::select(n_inputs, dplyr::all_of(long_cols))
+  synthetic <- long_in$fert_type == "synthetic"
+  recycling <- long_in$fert_type == "recycling"
   long <- dplyr::bind_rows(
     .nb_split_regime(
-      n_inputs[synthetic, ],
+      long_in[synthetic, ],
       shares,
       key,
       area_cols = character(),
-      yield_cols = "n_input_t"
+      yield_cols = "n_input_t",
+      include_stamp = FALSE
     ),
     .nb_split_regime(
-      n_inputs[recycling, ],
+      long_in[recycling, ],
       shares,
       key,
       area_cols = character(),
-      residue = list(cols = c(n_input_t = "recycling"), weights = residue)
+      residue = list(cols = c(n_input_t = "recycling"), weights = residue),
+      include_stamp = FALSE
     ),
     .nb_split_regime(
-      n_inputs[!synthetic & !recycling, ],
+      long_in[!synthetic & !recycling, ],
       shares,
       key,
-      area_cols = "n_input_t"
+      area_cols = "n_input_t",
+      include_stamp = FALSE
     )
   ) |>
     dplyr::select(-dplyr::any_of("method_residue_regime"))
@@ -275,7 +289,7 @@
   split <- .ryr_item_split(
     covered[with_production, ],
     data$regime_ratio,
-    data$regime_production
+    .nb_regime_production(data)
   )
   dplyr::bind_rows(
     dplyr::mutate(split, covered_row = TRUE),
@@ -303,11 +317,7 @@
     return(NULL)
   }
   npp <- .nb_enter_polity(npp, legacy = FALSE)$data
-  areas <- (data$regime_areas %||%
-    .sci_engine_crops(
-      sort(unique(npp$year)),
-      data$country_grid %||% .sci_read_country_grid()
-    )) |>
+  areas <- .nb_regime_areas(data, sort(unique(npp$year))) |>
     .nb_enter_polity(legacy = FALSE) |>
     purrr::pluck("data")
   item_key <- .nb_regime_item_key()
@@ -330,6 +340,123 @@
       relationship = "many-to-one"
     ) |>
     .nb_rescale_regime_area()
+}
+
+# Strip the 1.5 GB `.cb_extracts` attribute and narrow primary production to
+# the 1961-2023 yield-bound window and columns `.ryr_national_yields()` reads
+# (whep#1832).
+.nb_regime_production <- function(data) {
+  prod <- data$regime_production %||%
+    get_primary_production(years = .ryr_bound_years())
+  .nb_slim_regime_prod(prod)
+}
+
+.nb_slim_regime_prod <- function(prod) {
+  attr(prod, ".cb_extracts") <- NULL
+  if (!is.data.frame(prod)) {
+    return(prod)
+  }
+  out <- prod
+  if (rlang::has_name(out, "year")) {
+    out <- dplyr::filter(out, .data$year %in% .ryr_bound_years())
+  }
+  if (rlang::has_name(out, "unit")) {
+    out <- dplyr::filter(out, .data$unit %in% c("tonnes", "ha"))
+  }
+  keep <- intersect(
+    c(
+      "year",
+      "item_prod_code",
+      "unit",
+      "value",
+      "polity_code",
+      "reporting_polity_code",
+      "area_code",
+      "polity_area_code"
+    ),
+    names(out)
+  )
+  out <- dplyr::select(out, dplyr::all_of(keep))
+  attr(out, ".cb_extracts") <- NULL
+  out
+}
+
+# Resolve regime areas from a supplied table, or via .sci_engine_crops() on
+# the caller's country_grid / year-aware cell_polity, falling back to the
+# polity-native polycell support (whep#1811).
+.nb_regime_areas <- function(data, years) {
+  if (!is.null(data$regime_areas)) {
+    return(data$regime_areas)
+  }
+  grid <- data$country_grid %||%
+    .nb_cell_polity_grid(data$cell_polity) %||%
+    .sci_read_country_grid(geographic_key = "polity")
+  .nb_engine_crops_grid(years, grid, data$engine_inputs)
+}
+
+.nb_cell_polity_grid <- function(cell_polity) {
+  if (
+    is.data.frame(cell_polity) &&
+      any(.polity_share_cols() %in% names(cell_polity))
+  ) {
+    return(cell_polity)
+  }
+  NULL
+}
+
+.nb_grid_is_multiyear <- function(grid) {
+  interval_cols <- c(
+    "valid_from",
+    "start_year",
+    "from_year",
+    "valid_to",
+    "end_year",
+    "to_year"
+  )
+  if (any(interval_cols %in% names(grid))) {
+    return(TRUE)
+  }
+  rlang::has_name(grid, "year") && dplyr::n_distinct(grid$year) > 1L
+}
+
+.nb_engine_crops_one <- function(years, grid, engine_inputs = NULL) {
+  if (
+    rlang::has_name(grid, "polity_code") &&
+      rlang::has_name(grid, "area_code")
+  ) {
+    grid <- dplyr::select(grid, -"area_code")
+  }
+  if (is.null(engine_inputs)) {
+    .sci_engine_crops(years, grid)
+  } else {
+    .sci_engine_crops(years, grid, engine_inputs)
+  }
+}
+
+.nb_engine_crops_grid <- function(years, grid, engine_inputs = NULL) {
+  if (!.nb_grid_is_multiyear(grid)) {
+    return(.nb_engine_crops_one(years, grid, engine_inputs))
+  }
+  parts <- purrr::map(years, \(yr) {
+    grid_yr <- .filter_country_grid_year(grid, yr)
+    if (nrow(grid_yr) == 0L) {
+      return(NULL)
+    }
+    .nb_engine_crops_one(yr, grid_yr, engine_inputs)
+  }) |>
+    purrr::compact()
+  if (length(parts) == 0L) {
+    return(tibble::tibble(
+      lon = double(),
+      lat = double(),
+      polity_code = character(),
+      item_prod_code = integer(),
+      year = integer(),
+      rainfed_ha = double(),
+      irrigated_ha = double()
+    ))
+  }
+  dplyr::bind_rows(parts)
 }
 
 # The NPP chain carries the harvested product as dry matter; the yield bounds
@@ -476,7 +603,8 @@
   key,
   area_cols,
   yield_cols = NULL,
-  residue = NULL
+  residue = NULL,
+  include_stamp = TRUE
 ) {
   .check_columns(
     shares,
@@ -484,17 +612,23 @@
     "shares"
   )
   .check_columns(x, c(key, area_cols, yield_cols, names(residue$cols)), "x")
-  joined <- dplyr::left_join(
-    x,
+  share_cols <- c(key, "irrigated_area_share", "irrigated_yield_share")
+  share_tbl <- if (isTRUE(include_stamp)) {
     dplyr::select(
       shares,
-      dplyr::all_of(c(key, "irrigated_area_share", "irrigated_yield_share")),
+      dplyr::all_of(share_cols),
       dplyr::any_of("method_regime_share")
-    ),
+    )
+  } else {
+    dplyr::select(shares, dplyr::all_of(share_cols))
+  }
+  joined <- dplyr::left_join(
+    x,
+    share_tbl,
     by = key,
     relationship = "many-to-one"
   ) |>
-    .nb_fill_missing_share() |>
+    .nb_fill_missing_share(include_stamp = include_stamp) |>
     .nb_join_residue_weights(residue$weights, key) |>
     .nb_check_residue_weights(residue, key)
   dplyr::bind_rows(
@@ -519,7 +653,7 @@
 
 # A row with no share is booked wholly rainfed and says so. Shares outside
 # [0, 1] are a contract violation, not a quantity, so they abort.
-.nb_fill_missing_share <- function(joined) {
+.nb_fill_missing_share <- function(joined, include_stamp = TRUE) {
   bad <- (joined$irrigated_area_share < 0 |
     joined$irrigated_area_share > 1 |
     joined$irrigated_yield_share < 0 |
@@ -541,22 +675,8 @@
   }
   missing <- is.na(joined$irrigated_area_share) |
     is.na(joined$irrigated_yield_share)
-  stamp <- if (rlang::has_name(joined, "method_regime_share")) {
-    joined$method_regime_share
-  } else {
-    NA_character_
-  }
-  dplyr::mutate(
+  out <- dplyr::mutate(
     joined,
-    # How each row's shares were obtained: "yield_ratio" or
-    # "area_no_production" from .nb_regime_shares(), "regime_shares" for
-    # shares supplied without that stamp, "no_regime_share" for a row booked
-    # wholly rainfed.
-    method_regime_split = dplyr::if_else(
-      missing,
-      "no_regime_share",
-      dplyr::coalesce(.env$stamp, "regime_shares")
-    ),
     irrigated_area_share = dplyr::if_else(
       missing,
       0,
@@ -566,6 +686,26 @@
       missing,
       0,
       .data$irrigated_yield_share
+    )
+  )
+  if (!isTRUE(include_stamp)) {
+    return(out)
+  }
+  stamp <- if (rlang::has_name(joined, "method_regime_share")) {
+    joined$method_regime_share
+  } else {
+    NA_character_
+  }
+  dplyr::mutate(
+    out,
+    # How each row's shares were obtained: "yield_ratio" or
+    # "area_no_production" from .nb_regime_shares(), "regime_shares" for
+    # shares supplied without that stamp, "no_regime_share" for a row booked
+    # wholly rainfed.
+    method_regime_split = dplyr::if_else(
+      missing,
+      "no_regime_share",
+      dplyr::coalesce(.env$stamp, "regime_shares")
     )
   )
 }

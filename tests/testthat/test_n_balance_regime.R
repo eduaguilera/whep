@@ -911,3 +911,207 @@ testthat::test_that("n_balance_regime helpers run natively on polity_code with p
   testthat::expect_true("polity_code" %in% whep:::.nb_residue_item_key())
   testthat::expect_false("area_code" %in% whep:::.nb_residue_item_key())
 })
+
+testthat::test_that(".nb_split_tables splits only downstream loss columns on n_inputs (whep#1832)", {
+  wide <- .regime_wide() |>
+    dplyr::mutate(
+      method_synthetic = "coello",
+      method_deposition = "hani"
+    )
+  long <- .regime_long() |>
+    dplyr::mutate(
+      method_recycling_n = "residue_soil_returned",
+      method_synthetic = "coello",
+      method_deposition = "hani",
+      method_human_population = "total_population",
+      method_unsupported = "abort",
+      method_unattributed = "cropland_area",
+      reporting_polity_name = "Spain",
+      excreta_cpp_share = dplyr::if_else(
+        .data$fert_type == "bnf",
+        0.8,
+        NA_real_
+      ),
+      method_excreta_species = dplyr::if_else(
+        .data$fert_type == "bnf",
+        "engine_livestock_category",
+        NA_character_
+      )
+    )
+
+  out <- whep:::.nb_split_tables(
+    wide,
+    long,
+    .regime_shares(),
+    .regime_key,
+    "yield_split"
+  )
+
+  # Wide balance output keeps its provenance/method columns.
+  testthat::expect_true(all(
+    c("method_synthetic", "method_deposition", "method_regime_split") %in%
+      names(out$x)
+  ))
+  # Long inputs handed to drivers/losses keep only the columns they read.
+  expected_cols <- c(
+    .regime_key,
+    "fert_type",
+    "n_input_t",
+    "excreta_cpp_share",
+    "method_excreta_species",
+    "water_regime"
+  )
+  testthat::expect_setequal(names(out$n_inputs), expected_cols)
+  testthat::expect_false("method_synthetic" %in% names(out$n_inputs))
+  testthat::expect_false("method_regime_split" %in% names(out$n_inputs))
+  testthat::expect_false("reporting_polity_name" %in% names(out$n_inputs))
+  testthat::expect_equal(
+    sum(out$n_inputs$n_input_t),
+    sum(long$n_input_t),
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that(".nb_regime_items strips .cb_extracts and scopes regime_production (whep#1832)", {
+  d <- .regime_share_data()
+  prod <- dplyr::bind_rows(
+    dplyr::mutate(.rs_production(), year = 1950L),
+    .rs_production(),
+    dplyr::mutate(.rs_production(), unit = "heads")
+  ) |>
+    dplyr::mutate(extra_meta = "unused_wide_text")
+  attr(prod, ".cb_extracts") <- list(blob = seq_len(100L))
+  d$regime_production <- prod
+
+  seen <- NULL
+  real_split <- whep::split_regime_yield
+  testthat::local_mocked_bindings(
+    split_regime_yield = function(cells, bound = "global", production = NULL) {
+      seen <<- production
+      real_split(cells, bound = bound, production = production)
+    },
+    .package = "whep"
+  )
+
+  out <- whep:::.nb_regime_items(d)
+  testthat::expect_gt(nrow(out), 0L)
+  testthat::expect_null(attr(seen, ".cb_extracts"))
+  testthat::expect_true(all(seen$year %in% 1961:2023))
+  testthat::expect_true(all(seen$unit %in% c("tonnes", "ha")))
+  testthat::expect_false("extra_meta" %in% names(seen))
+
+  # Same when data$regime_production is NULL (default get_primary_production).
+  seen <- NULL
+  d$regime_production <- NULL
+  testthat::local_mocked_bindings(
+    get_primary_production = function(years = NULL, example = FALSE) {
+      res <- dplyr::filter(prod, .data$year %in% years)
+      attr(res, ".cb_extracts") <- list(blob = seq_len(100L))
+      res
+    },
+    .package = "whep"
+  )
+  out_default <- whep:::.nb_regime_items(d)
+  testthat::expect_equal(out_default$ratio, out$ratio, tolerance = 1e-12)
+  testthat::expect_null(attr(seen, ".cb_extracts"))
+  testthat::expect_true(all(seen$year %in% 1961:2023))
+  testthat::expect_true(all(seen$unit %in% c("tonnes", "ha")))
+  testthat::expect_false("extra_meta" %in% names(seen))
+})
+
+testthat::test_that(".nb_regime_cells works on polity-only polycell_support and prefers cell_polity (whep#1811)", {
+  d <- .regime_share_data()
+  d$regime_areas <- NULL
+  d$country_grid <- NULL
+
+  poly_support <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    0.25, 40.25, "ESP-1800-2025", 1800L,       2025L,     3000,          3000,
+    0.75, 40.25, "ESP-1800-2025", 1800L,       2025L,     3000,          3000
+  )
+  seen_grid <- NULL
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(...) poly_support,
+    .sci_engine_crops = function(years, country_grid, inputs = NULL) {
+      seen_grid <<- country_grid
+      .regime_share_data()$regime_areas
+    },
+    .package = "whep"
+  )
+
+  cells <- whep:::.nb_regime_cells(d)
+  testthat::expect_true("polity_code" %in% names(seen_grid))
+  testthat::expect_false("area_code" %in% names(seen_grid))
+  testthat::expect_gt(nrow(cells), 0L)
+  testthat::expect_equal(
+    cells$irrigated_ha,
+    whep:::.nb_regime_cells(.regime_share_data())$irrigated_ha,
+    tolerance = 1e-12
+  )
+
+  # When a year-aware cell_polity for a historical polity (not in 2015) is
+  # supplied, .nb_regime_cells() passes it instead of static 2015 support.
+  seen_hist <- NULL
+  hist_npp <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~item_prod_code, ~item_cbs_code, ~year, ~production_t, ~area_ha,
+    37.25, 55.75, "F228-1945-1991", 15L,            2511L,          1961L, 200,           100
+  )
+  hist_cp <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,     ~year, ~polity_frac,
+    37.25, 55.75, "F228-1945-1991", 1961L, 1
+  )
+  testthat::local_mocked_bindings(
+    .sci_engine_crops = function(years, country_grid, inputs = NULL) {
+      seen_hist <<- country_grid
+      tibble::tribble(
+        ~lon,  ~lat,  ~polity_code,     ~item_prod_code, ~year, ~rainfed_ha, ~irrigated_ha,
+        37.25, 55.75, "F228-1945-1991", 15L,             1961L, 60,          40
+      )
+    },
+    .package = "whep"
+  )
+  hist_cells <- whep:::.nb_regime_cells(list(
+    .npp_cache = hist_npp,
+    cell_polity = hist_cp
+  ))
+  testthat::expect_identical(seen_hist$polity_code, "F228-1945-1991")
+  testthat::expect_equal(hist_cells$irrigated_ha, 40, tolerance = 1e-12)
+
+  # Multi-year dynamic grid slices per year without leaking area_code.
+  epoch_grid <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,     ~area_code, ~start_year, ~end_year, ~polity_frac,
+    37.25, 55.75, "F228-1945-1991", 228L,       1945L,       1991L,     1,
+    37.25, 55.75, "RUS-1991-2014",  185L,       1991L,       2014L,     1
+  )
+  seen_calls <- list()
+  testthat::local_mocked_bindings(
+    .sci_engine_crops = function(years, country_grid, inputs = NULL) {
+      seen_calls[[as.character(years)]] <<- country_grid
+      tibble::tibble(
+        lon = country_grid$lon,
+        lat = country_grid$lat,
+        polity_code = country_grid$polity_code,
+        item_prod_code = 15L,
+        year = as.integer(years),
+        rainfed_ha = 60,
+        irrigated_ha = 40
+      )
+    },
+    .package = "whep"
+  )
+  multi_areas <- whep:::.nb_regime_areas(
+    list(country_grid = epoch_grid),
+    years = c(1961L, 2010L, 2020L)
+  )
+  testthat::expect_identical(seen_calls[["1961"]]$polity_code, "F228-1945-1991")
+  testthat::expect_identical(seen_calls[["2010"]]$polity_code, "RUS-1991-2014")
+  testthat::expect_false("area_code" %in% names(seen_calls[["1961"]]))
+  testthat::expect_false("2020" %in% names(seen_calls))
+  testthat::expect_identical(sort(unique(multi_areas$year)), c(1961L, 2010L))
+
+  empty_areas <- whep:::.nb_regime_areas(
+    list(country_grid = epoch_grid),
+    years = 2020L
+  )
+  testthat::expect_identical(nrow(empty_areas), 0L)
+})

@@ -908,3 +908,54 @@ testthat::test_that("classifier supports pure polity_code across shared cells wi
   testthat::expect_false("area_code" %in% names(out_sep))
   testthat::expect_equal(out_sep$water_mm, out_pol$water_mm, tolerance = 1e-12)
 })
+
+testthat::test_that("build_cell_moisture_regime succeeds when polycell_support has only polity_code (whep#1811)", {
+  poly_support <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    9.25, 47.75, "DEU-1990-2025", 1990L,       2025L,     3000,          3000
+  )
+  engine_inputs <- list(
+    country_areas = tibble::tribble(
+      ~year, ~polity_code,    ~item_prod_code, ~harvested_area_ha, ~irrigated_area_ha,
+      2010L, "DEU-1990-2025", 56L,             100,                40
+    ),
+    crop_patterns = tibble::tribble(
+      ~lon, ~lat,  ~item_prod_code, ~harvest_fraction,
+      9.25, 47.75, 56L,             1
+    ),
+    gridded_cropland = tibble::tribble(
+      ~lon, ~lat,  ~year, ~cropland_ha, ~irrigated_ha,
+      9.25, 47.75, 2010L, 200,          100
+    )
+  )
+  climate <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~mean_annual_temp_c, ~annual_precip_mm, ~annual_pet_mm, ~annual_frost_days,
+    9.25, 47.75, 2010L, 12,                  400,               1000,           30
+  )
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(...) poly_support,
+    .sci_read_engine_inputs = function() engine_inputs,
+    .package = "whep"
+  )
+
+  # Direct fallback in .cmr_regime_areas() (lines 1083-1088).
+  areas <- suppressMessages(
+    whep:::.cmr_regime_areas(list(), needed = 2010L)
+  )
+  testthat::expect_true("polity_code" %in% names(areas))
+  testthat::expect_false("area_code" %in% names(areas))
+  testthat::expect_equal(areas$irrigated_ha, 40, tolerance = 1e-12)
+
+  # Full wrapper fallback in build_cell_moisture_regime() (lines 288-292).
+  out <- suppressMessages(whep::build_cell_moisture_regime(
+    years = 2010L,
+    window = "annual",
+    water = "precip",
+    data = list(climate = climate)
+  ))
+  testthat::expect_identical(nrow(out), 2L)
+  testthat::expect_true("polity_code" %in% names(out))
+  testthat::expect_false("area_code" %in% names(out))
+  testthat::expect_setequal(out$water_regime, c("rainfed", "irrigated"))
+  testthat::expect_true(all(out$moisture_regime == "dry"))
+})

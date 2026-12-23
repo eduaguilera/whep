@@ -2563,6 +2563,98 @@ testthat::test_that("build_n_inputs accepts data.table inputs when livestock_int
   testthat::expect_equal(nrow(empty_ls), 0L)
 })
 
+testthat::test_that(".n_inputs_som aggregates crop groups before spreading (whep#1832)", {
+  # 4 positive cropland groups + 1 negative sequestration group + 1 grassland
+  # row across 2 cells and 3 cropland items. Summing positive cropland release
+  # per (lon, lat, polity_code, year) before allocation keeps cell-crop totals
+  # identical while dropping SOM row count from O(n_groups * n_crops) to
+  # O(n_crops).
+  cb <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code, ~land_use,                  ~year, ~area_ha, ~son_change_kgn_ha,
+    0.25, 50.25, .nbi_pol,     "cropland_rainfed_cereals", 2010L, 40,       12,
+    0.25, 50.25, .nbi_pol,     "cropland_irrigated_wheat", 2010L, 25,       8,
+    0.25, 50.25, .nbi_pol,     "cropland_rainfed_pulses",  2010L, 15,       20,
+    0.25, 50.25, .nbi_pol,     "cropland_rainfed_roots",   2010L, 30,       -6,
+    0.25, 50.25, .nbi_pol,     "grassland",                2010L, 50,       9,
+    0.75, 50.25, .nbi_pol,     "cropland_rainfed_cereals", 2010L, 60,       5,
+    0.75, 50.25, .nbi_pol,     "cropland_rainfed_oilcrop", 2010L, 20,       15
+  )
+  support <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code, ~item_cbs_code, ~year, ~land_use,   ~area_ha,
+    0.25, 50.25, .nbi_pol,     2511L,          2010L, "cropland",  500,
+    0.25, 50.25, .nbi_pol,     2807L,          2010L, "cropland",  300,
+    0.25, 50.25, .nbi_pol,     2514L,          2010L, "cropland",  200,
+    0.25, 50.25, .nbi_pol,     3000L,          2010L, "grassland", 400,
+    0.75, 50.25, .nbi_pol,     2511L,          2010L, "cropland",  750,
+    0.75, 50.25, .nbi_pol,     2807L,          2010L, "cropland",  250
+  )
+
+  raw_som <- whep:::.n_inputs_som(list(carbon_balance = cb))
+  # One row per (lon, lat, polity_code, year) instead of one per crop group.
+  testthat::expect_identical(nrow(raw_som), 2L)
+
+  alloc <- suppressMessages(whep:::.ni_allocate_unattributed(
+    raw_som,
+    list(ag_land_support = support)
+  ))
+  # O(n_crops): 3 crops in cell 1 + 2 crops in cell 2 = 5 rows (not 3*3 + 2*2).
+  testthat::expect_identical(nrow(alloc), 5L)
+
+  # Exact cell totals (negative crop group -6 and grassland +9 excluded).
+  cell1_t <- (40 * 12 + 25 * 8 + 15 * 20) / 1000
+  cell2_t <- (60 * 5 + 20 * 15) / 1000
+  expected <- tibble::tribble(
+    ~lon, ~lat,  ~item_cbs_code, ~expected_t,
+    0.25, 50.25, 2511L,          cell1_t * 0.5,
+    0.25, 50.25, 2807L,          cell1_t * 0.3,
+    0.25, 50.25, 2514L,          cell1_t * 0.2,
+    0.75, 50.25, 2511L,          cell2_t * 0.75,
+    0.75, 50.25, 2807L,          cell2_t * 0.25
+  )
+  cmp <- dplyr::inner_join(
+    alloc,
+    expected,
+    by = c("lon", "lat", "item_cbs_code")
+  )
+  testthat::expect_identical(nrow(cmp), 5L)
+  testthat::expect_equal(cmp$n_input_t, cmp$expected_t, tolerance = 1e-12)
+})
+
+testthat::test_that("build_n_inputs strips .cb_extracts and scopes primary_prod years (whep#1832)", {
+  prod <- dplyr::bind_rows(
+    dplyr::mutate(.nbi_primary_prod(), year = 1950L),
+    .nbi_primary_prod(),
+    dplyr::mutate(.nbi_primary_prod(), year = 2020L)
+  )
+  attr(prod, ".cb_extracts") <- list(heavy = seq_len(100L))
+
+  stripped <- whep:::.ni_as_tibble(prod)
+  testthat::expect_null(attr(stripped, ".cb_extracts"))
+
+  scoped <- whep:::.ni_scope_primary_prod(prod, years = 2010L)
+  testthat::expect_null(attr(scoped, ".cb_extracts"))
+  testthat::expect_identical(sort(unique(scoped$year)), 2010L)
+
+  seen <- NULL
+  testthat::local_mocked_bindings(
+    .ni_synthetic_shares_polity = function(primary_prod, ...) {
+      seen <<- primary_prod
+      tibble::tribble(
+        ~year, ~polity_code, ~item_cbs_code, ~area_share, ~method_synthetic,
+        2010L, .nbi_pol,     2511L,          0.7,         "area_share",
+        2010L, .nbi_pol,     2807L,          0.3,         "area_share"
+      )
+    },
+    .package = "whep"
+  )
+  d <- .nbi_full_data()
+  d$primary_prod <- prod
+  out <- suppressMessages(whep::build_n_inputs(years = 2010L, data = d))
+  testthat::expect_true("synthetic" %in% out$fert_type)
+  testthat::expect_null(attr(seen, ".cb_extracts"))
+  testthat::expect_identical(sort(unique(seen$year)), 2010L)
+})
+
 # Runs last: every fixture the tests above shared must still be exactly what
 # a fresh build produces, so no test's edits leaked into another's input.
 testthat::test_that("the shared input fixtures were never mutated", {

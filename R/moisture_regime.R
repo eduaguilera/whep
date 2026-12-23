@@ -285,11 +285,7 @@ build_cell_moisture_regime <- function(
     rlang::arg_match(water),
     config
   )
-  areas_raw <- data$regime_areas %||%
-    .sci_engine_crops(
-      spec$needed,
-      data$country_grid %||% .sci_read_country_grid()
-    )
+  areas_raw <- .nb_regime_areas(data, spec$needed)
   entered <- if (
     is.data.frame(areas_raw) &&
       rlang::has_name(areas_raw, "year") &&
@@ -1081,11 +1077,7 @@ build_cell_moisture_regime <- function(
 # do not cover leaves its irrigated rows without a depth there, which the
 # classifier reports as missing; it is said here once.
 .cmr_regime_areas <- function(data, needed) {
-  areas <- data$regime_areas %||%
-    .sci_engine_crops(
-      needed,
-      data$country_grid %||% .sci_read_country_grid()
-    )
+  areas <- .nb_regime_areas(data, needed)
   checked <- .lid_check_areas(areas)
   out <- dplyr::filter(checked, .data$year %in% needed)
   absent <- setdiff(needed, out$year)

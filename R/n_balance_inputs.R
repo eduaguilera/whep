@@ -399,6 +399,7 @@ build_n_inputs <- function(
   .crop_alloc_check_years(years)
   data <- .ni_as_tibble_inputs(data)
   .crop_alloc_table_years(data$primary_prod)
+  data$primary_prod <- .ni_scope_primary_prod(data$primary_prod, years)
   .crop_alloc_refuse_patterns(data, "build_n_inputs")
   data$.n_input_resolution <- resolution
   data$.polity_validity <- polity_validity
@@ -960,7 +961,11 @@ build_n_inputs <- function(
 }
 
 .ni_as_tibble <- function(x) {
-  if (tibble::is_tibble(x) && is.null(attr(x, ".internal.selfref"))) {
+  if (
+    tibble::is_tibble(x) &&
+      is.null(attr(x, ".internal.selfref")) &&
+      is.null(attr(x, ".cb_extracts"))
+  ) {
     return(x)
   }
   out <- if (data.table::is.data.table(x)) {
@@ -969,6 +974,23 @@ build_n_inputs <- function(
     tibble::as_tibble(x)
   }
   attr(out, ".internal.selfref") <- NULL
+  attr(out, ".cb_extracts") <- NULL
+  out
+}
+
+# Drop the 1.5 GB `.cb_extracts` attribute (CBS-only) and, when `years` is
+# given, filter primary production to the requested years before downstream
+# polity normalisation and share computation (whep#1832).
+.ni_scope_primary_prod <- function(primary_prod, years = NULL) {
+  if (!is.data.frame(primary_prod)) {
+    return(primary_prod)
+  }
+  out <- primary_prod
+  attr(out, ".cb_extracts") <- NULL
+  if (!is.null(years) && rlang::has_name(out, "year")) {
+    out <- dplyr::filter(out, .data$year %in% years)
+    attr(out, ".cb_extracts") <- NULL
+  }
   out
 }
 
@@ -1747,27 +1769,40 @@ build_n_inputs <- function(
 # per-land-use flux, not per-crop, in build_carbon_balance() itself, so it
 # is assigned the same NA_integer_ "not crop-specific" code as deposition
 # and human N rather than area-weight-split across the cell's actual crops.
-# A crop-level split via spatialize_country_n_to_crops()'s crop-pattern
-# weights is a defensible future refinement, not required by this task.
+# Positive cropland mineralization is summed across crop groups per
+# (lon, lat, polity_code, year) before .ni_allocate_unattributed() spreads
+# it over every crop of the cell, keeping cell-crop N identical while
+# avoiding O(n_groups * n_crops) row explosion (whep#1832).
 .n_inputs_som <- function(data) {
   if (is.null(data$carbon_balance)) {
     return(.ni_empty())
   }
   cb <- .ni_ensure_polity(data$carbon_balance)
-  cb |>
-    dplyr::filter(
-      .soc_is_cropland(.data$land_use),
-      .data$son_change_kgn_ha > 0
-    ) |>
-    dplyr::transmute(
-      lon = .data$lon,
-      lat = .data$lat,
-      polity_code = .data$polity_code,
+  keep <- (.soc_is_cropland(cb$land_use) %in% TRUE) &
+    !is.na(cb$son_change_kgn_ha) &
+    cb$son_change_kgn_ha > 0
+  if (!any(keep)) {
+    return(.ni_empty())
+  }
+  idx <- which(keep)
+  dt <- data.table::setDT(list(
+    lon = cb$lon[idx],
+    lat = cb$lat[idx],
+    polity_code = cb$polity_code[idx],
+    year = cb$year[idx],
+    value = cb$son_change_kgn_ha[idx] * cb$area_ha[idx] / 1000
+  ))
+  agg <- dt[,
+    .(n_input_t = sum(value, na.rm = TRUE)),
+    by = c("lon", "lat", "polity_code", "year")
+  ]
+  .ni_dt_to_tibble(agg) |>
+    dplyr::mutate(
       item_cbs_code = NA_integer_,
-      year = .data$year,
-      fert_type = "som_mineralization",
-      n_input_t = .data$son_change_kgn_ha * .data$area_ha / 1000
-    )
+      fert_type = "som_mineralization"
+    ) |>
+    dplyr::relocate("item_cbs_code", .after = "polity_code") |>
+    dplyr::relocate("fert_type", .after = "year")
 }
 
 # ---- Allocate non-item agricultural inputs over explicit support ------------
@@ -2322,6 +2357,7 @@ build_n_inputs <- function(
     c("coello", "area_share"),
     "synthetic_method"
   )
+  attr(primary_prod, ".cb_extracts") <- NULL
   primary_prod <- .ni_ensure_polity(primary_prod)
   if (rlang::has_name(primary_prod, "area_share")) {
     return(

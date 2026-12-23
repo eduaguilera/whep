@@ -1160,8 +1160,8 @@ run_spatialize <- function(
 # the spatialization parquets, so there is no per-directory copy of it to mix
 # in -- and `read_polycell_support()` already names the environment variable to
 # point at a local build.
-.read_polycell_country_grid <- function() {
-  grid <- .carbon_cell_support()
+.read_polycell_country_grid <- function(geographic_key = "polity") {
+  grid <- .carbon_cell_support(geographic_key = geographic_key)
   cli::cli_alert_info(
     "country_grid: polycell support, {nrow(grid)} compartment{?s} over \\
      {dplyr::n_distinct(paste(grid$lon, grid$lat))} cell{?s}"
