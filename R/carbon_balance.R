@@ -563,6 +563,10 @@ build_carbon_balance <- function(
   data$c_inputs <- c_inputs
   data <- .cb_normalize_span_data(data)
   data$c_inputs <- .cb_trim_c_inputs(data$c_inputs)
+  if (is.null(data$land_use) || is.null(data$climate)) {
+    data$.march_overlap <- .cb_overlap_polities(data$c_inputs)
+    data$.march_cache <- new.env(parent = emptyenv())
+  }
   if (is.null(data$clay) && !is.null(data$climate)) {
     data$clay <- .cb_clay_from_climate(data$climate) %||% .cb_read_clay()
   }
@@ -1101,8 +1105,29 @@ build_carbon_balance <- function(
 ) {
   c_inputs <- data$c_inputs %||%
     .cb_read_c_inputs(data, years, crop_groups, methods)
-  land_use <- data$land_use %||% .cb_read_land_use(years)
-  climate <- data$climate %||% .cb_read_climate(years)
+  c_inputs <- .cb_to_polity_only(c_inputs)
+  need_lu <- is.null(data$land_use)
+  need_cl <- is.null(data$climate)
+  lu_has_cg <- need_lu && "country_grid" %in% names(formals(.cb_read_land_use))
+  cl_has_cg <- need_cl && "country_grid" %in% names(formals(.cb_read_climate))
+  overlap <- if (lu_has_cg || cl_has_cg) {
+    data$.march_overlap %||% .cb_overlap_polities(c_inputs)
+  }
+  march_cg <- if (!is.null(overlap)) {
+    .cb_march_country_grid(overlap, cache = data$.march_cache)
+  }
+  land_use <- data$land_use %||%
+    if (!is.null(march_cg) && lu_has_cg) {
+      .cb_read_land_use(years, country_grid = march_cg)
+    } else {
+      .cb_read_land_use(years)
+    }
+  climate <- data$climate %||%
+    if (!is.null(march_cg) && cl_has_cg) {
+      .cb_read_climate(years, country_grid = march_cg)
+    } else {
+      .cb_read_climate(years)
+    }
   # get_soc_climate_drivers() carries clay_pct in its own output, so a
   # turnkey (or clay_pct-bearing) climate table supplies the per-cell clay
   # directly; only fall back to the standalone HWSD clay reader when the
@@ -1112,7 +1137,7 @@ build_carbon_balance <- function(
     .cb_to_polity_only(data$equilibrium_climate, allow_static = TRUE)
   }
   list(
-    c_inputs = .cb_to_polity_only(c_inputs),
+    c_inputs = c_inputs,
     land_use = .cb_to_polity_only(land_use),
     climate = .cb_to_polity_only(climate),
     clay = clay,
@@ -1327,10 +1352,150 @@ build_carbon_balance <- function(
   ))
   ci_out <- dplyr::bind_rows(aligned_parts)
   ci_out <- ci_out[names(c_inputs)]
-  rekey_map <- .cb_build_rekey_map(dplyr::bind_rows(purrr::compact(
-    rekey_parts
-  )))
+  rekey_raw <- dplyr::bind_rows(purrr::compact(rekey_parts)) |>
+    .cb_prune_noncrop_rekey(ci_matched)
+  rekey_map <- .cb_build_rekey_map(rekey_raw)
   list(c_inputs = tibble::as_tibble(ci_out), rekey_map = rekey_map)
+}
+
+# Resolve which overlap-layer polities (e.g. MAR-XESH, ISR-RA, CYP-RA) are
+# active in `c_inputs` at the fixed march reference year, including pre-split
+# historical predecessors of contained subnational footprints.
+.cb_overlap_polities <- function(c_inputs, ref_year = .carbon_support_year()) {
+  if (
+    !is.data.frame(c_inputs) ||
+      nrow(c_inputs) == 0L ||
+      !rlang::has_name(c_inputs, "polity_code")
+  ) {
+    return(NULL)
+  }
+  codes <- unique(as.character(c_inputs$polity_code))
+  codes <- codes[!is.na(codes) & nzchar(trimws(codes))]
+  if (length(codes) == 0L) {
+    return(NULL)
+  }
+  ref_yr <- as.integer(ref_year)
+  pol <- .polities_attr_table()
+  ov_pol <- pol[
+    pol$polity_type %in%
+      c("aggregate", "subnational") &
+      !is.na(pol$start_year) &
+      !is.na(pol$end_year) &
+      pol$start_year <= ref_yr &
+      (ref_yr < pol$end_year |
+        (ref_yr == pol$end_year & pol$end_year == 2025L)),
+    c("polity_code", "predecessor"),
+    drop = FALSE
+  ]
+  if (nrow(ov_pol) == 0L) {
+    return(NULL)
+  }
+  direct <- intersect(codes, ov_pol$polity_code)
+  pc <- whep::polity_containment
+  mem_ref <- unique(pc$member_code[
+    pc$start_year <= ref_yr & ref_yr < pc$end_year
+  ])
+  ended <- pol$polity_code[
+    pol$polity_code %in% codes & !is.na(pol$end_year) & pol$end_year <= ref_yr
+  ]
+  bridged <- character(0L)
+  if (length(ended) > 0L) {
+    sub_ov <- ov_pol[
+      ov_pol$polity_code %in%
+        mem_ref &
+        !is.na(ov_pol$predecessor) &
+        nzchar(ov_pol$predecessor),
+      ,
+      drop = FALSE
+    ]
+    if (nrow(sub_ov) > 0L) {
+      preds <- stringr::str_split(sub_ov$predecessor, ";")
+      hit <- vapply(
+        preds,
+        function(p) any(stringr::str_trim(p) %in% ended),
+        logical(1L)
+      )
+      bridged <- unique(as.character(sub_ov$polity_code[hit]))
+    }
+  }
+  out <- unique(c(direct, bridged))
+  if (length(out) == 0L) NULL else out
+}
+
+# Build and cache the fixed-snapshot march support with active overlap polities
+# replacing their gross partition containers.
+.cb_march_country_grid <- function(overlap_polities, cache = NULL) {
+  if (
+    !is.null(cache) && exists("country_grid", envir = cache, inherits = FALSE)
+  ) {
+    return(cache$country_grid)
+  }
+  cg <- .carbon_cell_support(
+    geographic_key = "polity",
+    overlap_polities = overlap_polities
+  ) |>
+    dplyr::select(-dplyr::any_of("year"))
+  if (!is.null(cache)) {
+    cache$country_grid <- cg
+  }
+  cg
+}
+
+# Drop non-cropland rekey rows (e.g. static-snapshot grass/natural MAR-1979 ->
+# MAR-XESH) whenever (march_polity_code, year) already has a single unambiguous
+# cropland polity, so static container labels never revert an active footprint.
+.cb_prune_noncrop_rekey <- function(rekey_raw, ci_matched) {
+  if (!is.data.frame(rekey_raw) || nrow(rekey_raw) == 0L) {
+    return(rekey_raw)
+  }
+  is_crop_rk <- rekey_raw$class_key == "cropland"
+  if (all(is_crop_rk)) {
+    return(rekey_raw)
+  }
+  matched_crop <- if (is.data.frame(ci_matched) && nrow(ci_matched) > 0L) {
+    ck <- .cb_lu_class_key(ci_matched$land_use)
+    mc <- ci_matched[ck == "cropland", c("polity_code", "year"), drop = FALSE]
+    if (nrow(mc) > 0L) {
+      dplyr::distinct(
+        tibble::tibble(
+          march_polity_code = as.character(mc$polity_code),
+          year = as.integer(mc$year),
+          crop_polity = as.character(mc$polity_code)
+        )
+      )
+    }
+  }
+  aligned_crop <- if (any(is_crop_rk)) {
+    dplyr::distinct(
+      rekey_raw[
+        is_crop_rk,
+        c("march_polity_code", "year", "year_polity_code"),
+        drop = FALSE
+      ]
+    ) |>
+      dplyr::rename(crop_polity = "year_polity_code")
+  }
+  crop_pols <- dplyr::bind_rows(purrr::compact(list(
+    matched_crop,
+    aligned_crop
+  ))) |>
+    dplyr::distinct()
+  if (nrow(crop_pols) == 0L) {
+    return(rekey_raw)
+  }
+  unique_crop <- crop_pols |>
+    dplyr::mutate(.n = dplyr::n(), .by = c("march_polity_code", "year")) |>
+    dplyr::filter(.data$.n == 1L) |>
+    dplyr::select("march_polity_code", "year", "crop_polity")
+  if (nrow(unique_crop) == 0L) {
+    return(rekey_raw)
+  }
+  chk <- rekey_raw |>
+    dplyr::left_join(unique_crop, by = c("march_polity_code", "year"))
+  drop <- !is_crop_rk &
+    !is.na(chk$crop_polity) &
+    chk$year_polity_code != chk$crop_polity
+  rekey_raw[!drop, , drop = FALSE]
 }
 
 .cb_align_family_stage <- function(ci_unmatched, targets) {
@@ -1707,6 +1872,7 @@ build_carbon_balance <- function(
           rekey_map$polities,
           by = c("polity_code" = "march_polity_code", "year" = "year")
         ) |>
+        .cb_guard_sibling_fallback(tbl, rekey_map$polities) |>
         dplyr::mutate(
           polity_code = dplyr::coalesce(
             .data$year_polity_code,
@@ -1719,6 +1885,74 @@ build_carbon_balance <- function(
     rem
   }
   dplyr::bind_rows(purrr::compact(list(part_cell, part_other)))
+}
+
+# Do not apply a polity-level fallback from a gross container (e.g. MAR-1979)
+# to a contained sub-footprint (MAR-XESH) on cells that already hold a sibling
+# member of that container (ESH), preventing bleed across partition inputs.
+.cb_guard_sibling_fallback <- function(rem, tbl, polities) {
+  if (nrow(rem) == 0L || nrow(polities) == 0L) {
+    return(rem)
+  }
+  pc <- whep::polity_containment
+  cand <- polities |>
+    dplyr::inner_join(
+      pc,
+      by = c(
+        "march_polity_code" = "container_code",
+        "year_polity_code" = "member_code"
+      ),
+      relationship = "many-to-many"
+    ) |>
+    dplyr::filter(
+      .data$start_year <= .data$year,
+      .data$year < .data$end_year
+    ) |>
+    dplyr::distinct(.data$march_polity_code, .data$year, .data$year_polity_code)
+  if (nrow(cand) == 0L) {
+    return(rem)
+  }
+  sibs <- cand |>
+    dplyr::inner_join(
+      pc,
+      by = c("march_polity_code" = "container_code"),
+      relationship = "many-to-many"
+    ) |>
+    dplyr::filter(
+      .data$start_year <= .data$year,
+      .data$year < .data$end_year,
+      .data$member_code != .data$year_polity_code
+    ) |>
+    dplyr::distinct(
+      .data$march_polity_code,
+      .data$year,
+      sibling = .data$member_code
+    )
+  if (nrow(sibs) == 0L) {
+    return(rem)
+  }
+  blocked <- tbl |>
+    dplyr::distinct(.data$lon, .data$lat, .data$polity_code, .data$year) |>
+    dplyr::inner_join(
+      sibs,
+      by = c("polity_code" = "sibling", "year" = "year"),
+      relationship = "many-to-many"
+    ) |>
+    dplyr::distinct(.data$lon, .data$lat, .data$march_polity_code, .data$year)
+  if (nrow(blocked) == 0L) {
+    return(rem)
+  }
+  is_blocked <- vctrs::vec_in(
+    tibble::tibble(
+      lon = rem$lon,
+      lat = rem$lat,
+      march_polity_code = as.character(rem$polity_code),
+      year = as.integer(rem$year)
+    ),
+    blocked
+  )
+  rem$year_polity_code[is_blocked] <- NA_character_
+  rem
 }
 
 # Restore year-aware `polity_code` onto marched output rows after the
@@ -1740,62 +1974,14 @@ build_carbon_balance <- function(
   mapped$share <- NULL
 
   grp <- c("lon", "lat", "polity_code", "land_use", "year")
-  if (anyDuplicated(mapped[grp]) > 0L) {
-    density_cols <- intersect(
-      c(
-        "stock_mgc_ha",
-        "mineralization_mgc_ha",
-        "c_input_mgc_ha",
-        "luc_transfer_mgc_ha",
-        "rate_mgc_ha",
-        "son_change_kgn_ha"
-      ),
-      names(mapped)
+  dt <- .cb_shallow_dt(mapped)
+  if (anyDuplicated(dt, by = grp) > 0L) {
+    mapped <- .cb_collapse_dup_polity(
+      dt,
+      grp = grp,
+      has_cn = has_cn,
+      keep_order = !has_ck
     )
-    sum_cols <- intersect(c("area_ha", "luc_transfer_mgc"), names(mapped))
-    meta_cols <- setdiff(
-      names(mapped),
-      c(grp, density_cols, sum_cols, "input_cn", ".cell_key")
-    )
-    collapsed <- mapped |>
-      dplyr::summarise(
-        dplyr::across(
-          dplyr::all_of(density_cols),
-          ~ .cb_wmean(.x, .data$area_ha)
-        ),
-        dplyr::across(dplyr::all_of(sum_cols), sum),
-        dplyr::across(dplyr::all_of(meta_cols), dplyr::first),
-        .by = dplyr::all_of(grp)
-      )
-    if (has_cn) {
-      cn_agg <- mapped |>
-        dplyr::mutate(
-          .ok = .soc_cn_input_usable(.data$input_cn) &
-            is.finite(.data$c_input_mgc_ha) &
-            .data$c_input_mgc_ha > 0 &
-            .data$area_ha > 0,
-          .c_n = dplyr::if_else(
-            .data$.ok,
-            .data$c_input_mgc_ha * .data$area_ha,
-            0
-          ),
-          .n_m = dplyr::if_else(
-            .data$.ok,
-            .data$c_input_mgc_ha * .data$area_ha / .data$input_cn,
-            0
-          )
-        ) |>
-        dplyr::summarise(
-          input_cn = dplyr::if_else(
-            sum(.data$.n_m) > 0,
-            sum(.data$.c_n) / sum(.data$.n_m),
-            NA_real_
-          ),
-          .by = dplyr::all_of(grp)
-        )
-      collapsed <- dplyr::left_join(collapsed, cn_agg, by = grp)
-    }
-    mapped <- collapsed
   }
   if (has_ck) {
     mapped$.cell_key <- paste(
@@ -1813,6 +1999,116 @@ build_carbon_balance <- function(
     mapped <- mapped[ord, , drop = FALSE]
   }
   tibble::as_tibble(mapped[orig_cols])
+}
+
+# Collapse only duplicated `(lon, lat, polity_code, land_use, year)` groups via
+# data.table weighted means and harmonic C:N, leaving unique rows untouched.
+.cb_collapse_dup_polity <- function(dt, grp, has_cn, keep_order = FALSE) {
+  n_rows <- nrow(dt)
+  d1 <- duplicated(dt, by = grp)
+  dup_keys <- unique(dt[d1, grp, with = FALSE])
+  dup_idx <- dt[dup_keys, on = grp, which = TRUE]
+  is_dup <- logical(n_rows)
+  is_dup[dup_idx] <- TRUE
+
+  uniq_dt <- dt[!is_dup]
+  work <- dt[is_dup]
+  if (keep_order) {
+    uniq_ord <- which(!is_dup)
+    dup_ord <- which(is_dup)
+  }
+
+  density_cols <- intersect(
+    c(
+      "stock_mgc_ha",
+      "mineralization_mgc_ha",
+      "c_input_mgc_ha",
+      "luc_transfer_mgc_ha",
+      "rate_mgc_ha",
+      "son_change_kgn_ha"
+    ),
+    names(work)
+  )
+  sum_cols <- intersect(c("area_ha", "luc_transfer_mgc"), names(work))
+  meta_cols <- setdiff(
+    names(work),
+    c(grp, density_cols, sum_cols, "input_cn", ".cell_key")
+  )
+
+  w_area <- work[["area_ha"]]
+  w_names <- paste0(".w_", density_cols)
+  for (i in seq_along(density_cols)) {
+    data.table::set(
+      work,
+      j = w_names[[i]],
+      value = work[[density_cols[[i]]]] * w_area
+    )
+  }
+  if (has_cn) {
+    cn_val <- work[["input_cn"]]
+    ci_val <- work[["c_input_mgc_ha"]]
+    ok <- .soc_cn_input_usable(cn_val) &
+      is.finite(ci_val) &
+      ci_val > 0 &
+      is.finite(w_area) &
+      w_area > 0
+    data.table::set(
+      work,
+      j = ".c_n",
+      value = data.table::fifelse(ok, ci_val * w_area, 0)
+    )
+    data.table::set(
+      work,
+      j = ".n_m",
+      value = data.table::fifelse(ok, ci_val * w_area / cn_val, 0)
+    )
+  }
+
+  sum_targets <- c(w_names, sum_cols, if (has_cn) c(".c_n", ".n_m"))
+  agg_sum <- work[, lapply(.SD, sum), by = grp, .SDcols = sum_targets]
+
+  w_tot <- agg_sum[["area_ha"]]
+  for (i in seq_along(density_cols)) {
+    num <- agg_sum[[w_names[[i]]]]
+    data.table::set(
+      agg_sum,
+      j = density_cols[[i]],
+      value = data.table::fifelse(w_tot == 0, 0, num / w_tot)
+    )
+    data.table::set(agg_sum, j = w_names[[i]], value = NULL)
+  }
+  if (has_cn) {
+    c_n_sum <- agg_sum[[".c_n"]]
+    n_m_sum <- agg_sum[[".n_m"]]
+    data.table::set(
+      agg_sum,
+      j = "input_cn",
+      value = data.table::fifelse(n_m_sum > 0, c_n_sum / n_m_sum, NA_real_)
+    )
+    data.table::set(agg_sum, j = ".c_n", value = NULL)
+    data.table::set(agg_sum, j = ".n_m", value = NULL)
+  }
+
+  first_mask <- !duplicated(work, by = grp)
+  for (col in meta_cols) {
+    data.table::set(agg_sum, j = col, value = work[[col]][first_mask])
+  }
+  if (rlang::has_name(work, ".cell_key")) {
+    data.table::set(agg_sum, j = ".cell_key", value = NA_character_)
+  }
+
+  cols <- names(dt)
+  agg_sum <- agg_sum[, cols, with = FALSE]
+  if (nrow(uniq_dt) == 0L) {
+    out_dt <- agg_sum
+  } else {
+    out_dt <- data.table::rbindlist(list(uniq_dt, agg_sum), use.names = TRUE)
+    if (keep_order) {
+      ord <- order(c(uniq_ord, dup_ord[first_mask]), method = "radix")
+      out_dt <- out_dt[ord]
+    }
+  }
+  .ma_dt_to_tibble(out_dt)
 }
 
 .cb_attach_land_coverage <- function(kept, full, rekey_map = NULL) {
@@ -5153,8 +5449,12 @@ build_carbon_balance <- function(
 # Yearly per-cell per-class land-use areas from LUH2 v2h (read_luh2_landuse()
 # emits lowercase cropland/grassland/natural/urban classes, matching the
 # carbon-input builders).
-.cb_read_land_use <- function(years = NULL) {
-  read_luh2_landuse(resolution = "grid", years = years)
+.cb_read_land_use <- function(years = NULL, country_grid = NULL) {
+  read_luh2_landuse(
+    resolution = "grid",
+    years = years,
+    data = if (!is.null(country_grid)) list(country_grid = country_grid)
+  )
 }
 
 # The per cell-year monthly climate drivers get_soc_climate_drivers() produces
@@ -5162,8 +5462,8 @@ build_carbon_balance <- function(
 # .cb_climate_modifier_table() derives the selected model's native modifier.
 # get_soc_climate_drivers() requires the per-cell clay and cell-polity
 # crosswalk, supplied here from HWSD and the spatialization country grid.
-.cb_read_climate <- function(years = NULL) {
-  sup <- .carbon_cell_support(geographic_key = "polity")
+.cb_read_climate <- function(years = NULL, country_grid = NULL) {
+  sup <- country_grid %||% .carbon_cell_support(geographic_key = "polity")
   cols <- c("lon", "lat", "polity_code")
   cell_polity <- sup[!duplicated(sup[cols]), cols, drop = FALSE]
   # .socd_build() rather than get_soc_climate_drivers(): the reporting polity

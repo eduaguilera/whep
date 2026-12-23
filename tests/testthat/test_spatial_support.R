@@ -458,3 +458,113 @@ testthat::test_that(".carbon_year_support uses overlap layer for exact reporting
     c("MAR-XESH-1975-2025", "AUS-XVIC-1901-2025") %in% out_null$polity_code
   ))
 })
+
+testthat::test_that(".carbon_cell_support resolves requested overlap polities without dropping neighbours (#1812, #1816)", {
+  sup <- tibble::tribble(
+    ~lon,   ~lat,   ~polity_code,         ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~land_area_ha, ~support_role,
+    -5.25,  33.75,  "MAR-1979-2025",            1979L,     2025L,        100000,          100000,        100000, "partition",
+    -5.25,  33.75,  "MAR-XESH-1975-2025",       1975L,     2025L,        100000,          100000,        100000, "overlap",
+    -11.25, 27.75,  "MAR-1979-2025",            1979L,     2025L,        100000,          100000,        100000, "partition",
+    -11.25, 27.75,  "MAR-XESH-1975-2025",       1975L,     2025L,        100000,           60000,         60000, "overlap",
+    -11.25, 27.75,  "ESH-1975-2025",            1975L,     2025L,        100000,           40000,         40000, "partition",
+    -13.25, 24.25,  "MAR-1979-2025",            1979L,     2025L,        100000,          100000,        100000, "partition",
+    -13.25, 24.25,  "ESH-1975-2025",            1975L,     2025L,        100000,          100000,        100000, "partition",
+    34.75,  31.75,  "ISR-1979-2025",            1979L,     2025L,        100000,          100000,        100000, "partition",
+    34.75,  31.75,  "ISR-RA-1967-2025",         1967L,     2025L,        100000,           70000,         70000, "overlap",
+    34.75,  31.75,  "PSE-1948-2025",            1948L,     2025L,        100000,           30000,         30000, "partition",
+    33.25,  34.75,  "CYP-1879-2025",            1879L,     2025L,        100000,           80000,         80000, "partition",
+    33.25,  34.75,  "CYP-RA-1975-2025",         1975L,     2025L,        100000,           60000,         60000, "overlap",
+    33.75,  35.25,  "CYP-1879-2025",            1879L,     2025L,        100000,           50000,         50000, "partition",
+    135.25, -25.25, "AUS-1901-2025",            1901L,     2025L,        100000,          100000,        100000, "partition",
+    135.25, -25.25, "AUS-XVIC-1901-2025",       1901L,     2025L,        100000,           90000,         90000, "overlap"
+  )
+
+  out <- whep:::.carbon_cell_support(
+    sup,
+    year = 2015L,
+    geographic_key = "polity",
+    overlap_polities = c(
+      "MAR-XESH-1975-2025",
+      "ISR-RA-1967-2025",
+      "CYP-RA-1975-2025"
+    )
+  )
+  testthat::expect_false(any(
+    c(
+      "MAR-1979-2025",
+      "ISR-1979-2025",
+      "CYP-1879-2025",
+      "AUS-XVIC-1901-2025"
+    ) %in%
+      out$polity_code
+  ))
+  mar <- dplyr::filter(out, .data$polity_code == "MAR-XESH-1975-2025") |>
+    dplyr::arrange(.data$lon)
+  testthat::expect_equal(mar$lon, c(-11.25, -5.25))
+  testthat::expect_equal(mar$land_area_ha, c(60000, 100000))
+  testthat::expect_equal(mar$cell_area_frac, c(0.6, 1), tolerance = 1e-12)
+
+  # Unmentioned partition neighbours stay intact
+  esh <- dplyr::filter(out, .data$polity_code == "ESH-1975-2025") |>
+    dplyr::arrange(.data$lon)
+  testthat::expect_equal(esh$lon, c(-13.25, -11.25))
+  testthat::expect_equal(esh$land_area_ha, c(100000, 40000))
+  testthat::expect_equal(esh$cell_area_frac, c(1, 0.4), tolerance = 1e-12)
+  testthat::expect_true(all(
+    c("PSE-1948-2025", "AUS-1901-2025") %in% out$polity_code
+  ))
+
+  isr_cell <- dplyr::filter(out, .data$lon == 34.75) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_identical(
+    isr_cell$polity_code,
+    c("ISR-RA-1967-2025", "PSE-1948-2025")
+  )
+  testthat::expect_equal(
+    isr_cell$cell_area_frac,
+    c(0.7, 0.3),
+    tolerance = 1e-12
+  )
+
+  cyp <- dplyr::filter(out, .data$polity_code == "CYP-RA-1975-2025")
+  testthat::expect_equal(nrow(cyp), 1L)
+  testthat::expect_equal(cyp$lon, 33.25)
+  testthat::expect_equal(cyp$land_area_ha, 60000)
+
+  per_cell <- dplyr::summarise(
+    out,
+    total = sum(.data$cell_area_frac),
+    .by = c("lon", "lat")
+  )
+  testthat::expect_equal(
+    per_cell$total,
+    rep(1, nrow(per_cell)),
+    tolerance = 1e-12
+  )
+
+  # Default support = NULL reads role = "all" when overlap_polities is supplied
+  seen_roles <- character()
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(..., role = "partition") {
+      seen_roles <<- c(seen_roles, role)
+      if (identical(role, "all")) {
+        sup
+      } else {
+        dplyr::filter(sup, .data$support_role != "overlap")
+      }
+    },
+    .package = "whep"
+  )
+  out_all <- whep:::.carbon_cell_support(
+    year = 2015L,
+    geographic_key = "polity",
+    overlap_polities = "MAR-XESH-1975-2025"
+  )
+  out_part <- whep:::.carbon_cell_support(
+    year = 2015L,
+    geographic_key = "polity"
+  )
+  testthat::expect_identical(seen_roles, c("all", "partition"))
+  testthat::expect_true("MAR-XESH-1975-2025" %in% out_all$polity_code)
+  testthat::expect_false("MAR-XESH-1975-2025" %in% out_part$polity_code)
+})
