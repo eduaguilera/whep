@@ -1364,9 +1364,9 @@ testthat::test_that("the carbon and nitrogen chains apply the same bounded R", {
     assign(name, (calls[[name]] %||% 0L) + 1L, envir = calls)
   }
   testthat::local_mocked_bindings(
-    read_spam_yields = function(...) {
+    .read_spam_country_totals = function(...) {
       count("spam")
-      .rs_world_spam()
+      whep:::.ryr_spam_totals(.rs_world_spam())
     },
     whep_read_file = function(file_alias, ...) {
       count(file_alias)
