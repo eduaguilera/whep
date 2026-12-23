@@ -23,32 +23,82 @@
   c("carbon_balance")
 }
 
-# The report rows that stop the run: a FAILED stage that is not tolerated.
+# Input-contract error classes that indicate a schema or territorial-key defect
+# rather than a missing optional local surface (#1812). A stage failing with
+# one of these classes blocks the run even when listed in
+# .nbd_tolerated_stages().
+.nbd_fatal_error_classes <- function() {
+  c(
+    "whep_polity_key",
+    "whep_polity_support",
+    "whep_crop_allocation_identity",
+    "whep_crop_component_coverage",
+    "whep_crop_allocation_year"
+  )
+}
+
+.nbd_is_fatal_failure <- function(
+  report,
+  fatal_classes = .nbd_fatal_error_classes()
+) {
+  if (nrow(report) == 0L || !rlang::has_name(report, "error_class")) {
+    return(rep(FALSE, nrow(report)))
+  }
+  cls <- as.character(report$error_class)
+  is_fail <- !is.na(report$status) & report$status == "FAIL"
+  vapply(
+    seq_len(nrow(report)),
+    function(i) {
+      if (!is_fail[[i]] || is.na(cls[[i]]) || !nzchar(cls[[i]])) {
+        return(FALSE)
+      }
+      tokens <- strsplit(cls[[i]], "|", fixed = TRUE)[[1L]]
+      any(tokens %in% fatal_classes)
+    },
+    logical(1L)
+  )
+}
+
+# The report rows that stop the run: a FAILED stage that is not tolerated, or a
+# tolerated stage that failed with a fatal input-contract error class (#1812).
 # The single source of truth behind the driver's "5b. Terms this run does
 # NOT carry" / blocker split, so a change to the policy is made once and is
 # provable by a test rather than only by reading the script.
 .nbd_blocking_failures <- function(
   report,
-  tolerated = .nbd_tolerated_stages()
+  tolerated = .nbd_tolerated_stages(),
+  fatal_classes = .nbd_fatal_error_classes()
 ) {
-  dplyr::filter(
-    report,
-    .data$status == "FAIL",
-    !.data$input %in% tolerated
-  )
+  fatal <- .nbd_is_fatal_failure(report, fatal_classes)
+  report[
+    !is.na(report$status) &
+      report$status == "FAIL" &
+      (!(report$input %in% tolerated) | fatal),
+    ,
+    drop = FALSE
+  ]
 }
 
 # The report rows the balance runs WITHOUT: a tolerated stage that did not
-# succeed, or any stage skipped on request (WHEP_NBD_SKIP_HEAVY). A skip is not
-# a failure, so it does not block, but it is not an absence to hide either:
-# a skipped livestock_intake empties the manure and intake terms exactly as a
-# failed one would, and the "5b" section must say so.
-.nbd_carried_gaps <- function(report, tolerated = .nbd_tolerated_stages()) {
-  dplyr::filter(
-    report,
-    .data$status != "ok",
-    .data$input %in% tolerated | .data$status == "skip"
-  )
+# succeed (excluding fatal input-contract failures, which block), or any stage
+# skipped on request (WHEP_NBD_SKIP_HEAVY). A skip is not a failure, so it does
+# not block, but it is not an absence to hide either: a skipped
+# livestock_intake empties the manure and intake terms exactly as a failed one
+# would, and the "5b" section must say so.
+.nbd_carried_gaps <- function(
+  report,
+  tolerated = .nbd_tolerated_stages(),
+  fatal_classes = .nbd_fatal_error_classes()
+) {
+  fatal <- .nbd_is_fatal_failure(report, fatal_classes)
+  report[
+    !is.na(report$status) &
+      report$status != "ok" &
+      !fatal &
+      (report$input %in% tolerated | report$status == "skip"),
+    ,
+    drop = FALSE
+  ]
 }
 
 # The balance terms that are zero when a given stage is missing, for the
@@ -85,4 +135,167 @@
     return(cell_polity)
   }
   fixed()
+}
+
+# Per-polycell cropland hectares from build_ag_land_support(), keyed on
+# polity_code (#1811).
+.nbd_cropland_ha <- function(ag_land_support) {
+  .check_columns(
+    ag_land_support,
+    c("lon", "lat", "polity_code", "year", "land_use", "area_ha"),
+    "ag_land_support"
+  )
+  ag_land_support |>
+    dplyr::filter(.data$land_use == "cropland") |>
+    dplyr::summarise(
+      cropland_ha = sum(.data$area_ha),
+      .by = c("lon", "lat", "polity_code", "year")
+    )
+}
+
+# The crops table the NPP -> BNF -> residue chain descends from, keyed on
+# polity_code (#1811).
+.nbd_crops_table <- function(primary_prod, year) {
+  .sci_crop_prod_wide(primary_prod) |>
+    dplyr::filter(.data$year == !!as.integer(year)) |>
+    dplyr::mutate(sub_territory = as.character(.data$polity_code))
+}
+
+# Spread national per-crop NPP onto cells via the crop allocation. When `npp`
+# is keyed on polity_code and `allocation` comes from a legacy area_code
+# cell_polity, resolve the allocation onto polity_code at the boundary so
+# .n_grid_npp() pairs both tables in polity_code space (#1811).
+.nbd_grid_npp <- function(npp, allocation) {
+  if (
+    .crop_alloc_has_identity(npp) &&
+      !.crop_alloc_has_identity(allocation$weights)
+  ) {
+    allocation <- .n_allocation_to_polity(allocation)
+  }
+  .n_grid_npp(npp, allocation)
+}
+
+# Drop synthetic fertiliser for polities that lack crop shares or a positive
+# cropland cell, keyed on (year, polity_code) (#1811).
+.nbd_drop_uncelled_fert <- function(
+  fertilizer,
+  primary_prod,
+  cropland_ha = NULL,
+  action = "drop",
+  coello_rates = NULL
+) {
+  if (is.null(fertilizer) || is.null(primary_prod)) {
+    return(list(fertilizer = fertilizer, removed = NULL))
+  }
+  shares <- .n_synthetic_crop_shares(primary_prod, "coello", coello_rates)
+  supported <- dplyr::distinct(shares, .data$year, .data$polity_code)
+  if (!is.null(cropland_ha)) {
+    supported <- dplyr::semi_join(
+      supported,
+      dplyr::distinct(cropland_ha, .data$year, .data$polity_code),
+      by = c("year", "polity_code")
+    )
+  }
+  .n_drop_uncelled_fertilizer(fertilizer, supported, action)
+}
+
+# Drop FAOSTAT applied manure for polities that lack crop shares or a positive
+# cropland cell, keyed on (year, polity_code) (#1811).
+.nbd_drop_uncelled_manure <- function(
+  manure,
+  primary_prod,
+  cropland_ha,
+  action = "drop"
+) {
+  if (is.null(manure) || is.null(primary_prod) || is.null(cropland_ha)) {
+    return(list(manure = manure, removed = NULL))
+  }
+  supported <- .n_crop_area_shares(primary_prod) |>
+    dplyr::distinct(.data$year, .data$polity_code) |>
+    dplyr::semi_join(
+      dplyr::distinct(cropland_ha, .data$year, .data$polity_code),
+      by = c("year", "polity_code")
+    )
+  .n_drop_uncelled_manure(manure, supported, action)
+}
+
+# Build the crop allocation from an already-built gridded crop layer
+# (regime_areas from .sci_engine_crops()) so the driver runs the crop engine
+# once instead of three times (#1832).
+.nbd_alloc_from_layer <- function(
+  years,
+  cell_polity,
+  regime_areas,
+  fodder_patterns = NULL
+) {
+  .crop_alloc_check_years(years)
+  if (is.null(regime_areas)) {
+    cli::cli_abort(
+      "{.arg regime_areas} is required to build the crop allocation."
+    )
+  }
+  support <- .normalize_carbon_support(cell_polity, "cell_polity")
+  fodder <- fodder_patterns %||% .sci_read_fodder_patterns()
+  parts <- purrr::map(sort(unique(as.integer(years))), \(yr) {
+    .crop_allocation_year(yr, support, NULL, fodder, regime_areas)
+  })
+  list(
+    weights = dplyr::bind_rows(purrr::map(parts, "weights")),
+    fallback = dplyr::bind_rows(purrr::map(parts, "fallback")),
+    share = .crop_allocation_share(support)
+  ) |>
+    .crop_allocation_check(years, supplied = FALSE)
+}
+
+# Assemble the `data` list passed to build_nitrogen_balance(), forwarding the
+# already-built `regime_areas` to both the regime split and the loss drivers so
+# neither reruns .sci_engine_crops() (#1832).
+.nbd_balance_data <- function(nbd_data, n_inputs, regime_areas = NULL) {
+  out <- nbd_data
+  out$n_inputs <- n_inputs
+  if (!is.null(regime_areas)) {
+    out$regime_areas <- regime_areas
+    driver_inputs <- out$n_loss_driver_inputs %||% list()
+    driver_inputs$regime_areas <- regime_areas
+    out$n_loss_driver_inputs <- driver_inputs
+  }
+  out
+}
+
+# Build the march identity for inst/scripts/run_nitrogen_balance.R from the
+# driver's option set, without the retired placeholder_climate flag (#1813).
+.nbd_driver_march_identity <- function(
+  config,
+  whep_state = .sjr_whep_state()
+) {
+  required <- c(
+    "resolution",
+    "loss_methods",
+    "unsupported_fertilizer",
+    "human_n_basis",
+    "manure_method",
+    "cell_support",
+    "component_policy",
+    "skip_heavy"
+  )
+  missing <- setdiff(required, names(config))
+  if (length(missing) > 0L) {
+    cli::cli_abort(
+      "Missing driver march-identity option{?s}: {.val {missing}}."
+    )
+  }
+  .nbd_march_identity(
+    whep_state,
+    list(
+      resolution = config$resolution,
+      regime = config$loss_methods$regime,
+      loss_methods = config$loss_methods[c("nh3", "n2o", "leaching")],
+      unsupported_fertilizer = config$unsupported_fertilizer,
+      human_n_basis = config$human_n_basis,
+      manure_method = config$manure_method,
+      cell_support = config$cell_support,
+      component_policy = config$component_policy,
+      skip_heavy = config$skip_heavy
+    )
+  )
 }

@@ -1923,3 +1923,85 @@ testthat::test_that(".n_cell_frac and .n_allocation_support run purely on polity
     class = "whep_crop_allocation_identity"
   )
 })
+
+testthat::test_that("spatialize_country_n_to_crops supports polity_code pool_missing (#1833)", {
+  totals <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    n_t = 100
+  )
+  shares <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = 2625L,
+    area_share = 1
+  )
+  cells <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    polity_code = "AUS-1901-2025",
+    polity_frac = 1,
+    cell_area_ha = 1000
+  )
+  alloc <- list(
+    weights = tibble::tibble(
+      lon = c(0.25, 0.75),
+      lat = 50.25,
+      polity_code = "AUS-1901-2025",
+      item_prod_code = 536L,
+      year = 2010L,
+      crop_area_ha = c(75, 25),
+      area_weight = c(0.75, 0.25)
+    ),
+    fallback = tibble::tibble(
+      lon = c(0.25, 0.75),
+      lat = 50.25,
+      polity_code = "AUS-1901-2025",
+      year = 2010L,
+      cropland_weight = c(0.5, 0.5)
+    ),
+    share = "polity_frac"
+  )
+  primary <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit, ~value,
+    2010L, "AUS-1901-2025", 536L,            2625L,          "ha",  100,
+    2010L, "AUS-1901-2025", 550L,            2625L,          "ha",  20
+  )
+  testthat::expect_warning(
+    out <- whep::spatialize_country_n_to_crops(
+      totals,
+      shares,
+      cells,
+      resolution = "grid",
+      data = list(
+        crop_allocation = alloc,
+        primary_prod = primary,
+        component_policy = "pool_missing"
+      )
+    ),
+    class = "whep_crop_component_coverage"
+  )
+  testthat::expect_equal(sum(out$n_t), 100)
+  testthat::expect_true(all(out$method_crop_components == "pool_missing"))
+  testthat::expect_false("area_code" %in% names(out))
+
+  # Structural fault still aborts on pure polity_code path.
+  bad_primary <- dplyr::mutate(
+    primary,
+    value = dplyr::if_else(.data$item_prod_code == 550L, NA_real_, .data$value)
+  )
+  testthat::expect_error(
+    whep::spatialize_country_n_to_crops(
+      totals,
+      shares,
+      cells,
+      resolution = "grid",
+      data = list(
+        crop_allocation = alloc,
+        primary_prod = bad_primary,
+        component_policy = "pool_missing"
+      )
+    ),
+    class = "whep_crop_component_coverage"
+  )
+})

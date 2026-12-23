@@ -2196,7 +2196,7 @@ build_feed_demand <- function(
 # default names its share `cell_area_frac`, so each polity of a border cell was
 # given the whole cell's grass (whep#1300).
 .grass_to_cells <- function(grass, cell_polity) {
-  cp <- .normalize_country_grid(.feed_ensure_polity(cell_polity), "cell_polity")
+  cp <- .normalize_country_grid(cell_polity, "cell_polity")
   grass_norm <- grass |>
     dplyr::mutate(
       year = as.integer(.data$year),
@@ -2204,6 +2204,13 @@ build_feed_demand <- function(
       lat = round(.data$lat, 2)
     )
   if (nrow(grass_norm) == 0L) {
+    if (
+      rlang::has_name(cp, "polity_code") ||
+        rlang::has_name(cp, "reporting_polity_code") ||
+        rlang::has_name(cp, "year")
+    ) {
+      .feed_ensure_polity(cp)
+    }
     return(tibble::tibble(
       year = integer(),
       territory = character(),
@@ -2211,6 +2218,7 @@ build_feed_demand <- function(
       grass_avail_dm_t = numeric()
     ))
   }
+  cp <- .grass_cell_polity_key(cp, sort(unique(grass_norm$year)))
   time_cols <- intersect(
     c(
       "year",
@@ -2255,6 +2263,45 @@ build_feed_demand <- function(
     ),
     nrow = nrow(joined)
   )
+}
+
+# Resolve a cell_polity table to polity_code. Supports that already carry
+# polity_code, reporting_polity_code, or year go straight through
+# .feed_ensure_polity(); yearless area_code supports (such as
+# build_cell_polity(area_key = "polity_area", year = yr, ...)) resolve each
+# grass year so historical area codes map to that year's polity (#1811).
+.grass_cell_polity_key <- function(cp, yrs) {
+  if (
+    rlang::has_name(cp, "polity_code") ||
+      rlang::has_name(cp, "reporting_polity_code") ||
+      rlang::has_name(cp, "year")
+  ) {
+    return(.feed_ensure_polity(cp))
+  }
+  has_validity <- any(
+    c(
+      "valid_from",
+      "valid_to",
+      "start_year",
+      "end_year",
+      "from_year",
+      "to_year"
+    ) %in%
+      names(cp)
+  )
+  purrr::map(yrs, function(yr) {
+    cp_yr <- if (has_validity) .filter_country_grid_year(cp, yr) else cp
+    codes <- unique(cp_yr$area_code)
+    lookup <- .feed_ensure_polity(tibble::tibble(
+      area_code = codes,
+      year = as.integer(yr)
+    ))
+    cp_yr$polity_code <- lookup$polity_code[match(cp_yr$area_code, codes)]
+    cp_yr$year <- as.integer(yr)
+    cp_yr$area_code <- NULL
+    cp_yr
+  }) |>
+    dplyr::bind_rows()
 }
 
 .join_grass_cells_by_year <- function(grass_norm, cp) {

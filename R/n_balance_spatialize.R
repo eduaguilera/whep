@@ -274,8 +274,14 @@ build_cell_polity <- function(
 #'   `component_policy = "error"` (default) rejects missing/conflicting
 #'   component mappings, invalid or missing targets, or a
 #'   positive crop component absent from a partly represented CBS group.
-#'   `"legacy_pool"` explicitly retains placed-hectare pooling despite those
-#'   gaps and warns with class `whep_crop_component_coverage`; its
+#'   `"pool_missing"` pools only `missing_component` spatial-support gaps onto
+#'   placed components of the same CBS group with a warning of class
+#'   `whep_crop_component_coverage` and `method_crop_components =
+#'   "pool_missing"`, while still aborting on the four structural faults
+#'   (`missing_mapping`, `conflicting_mapping`, `missing_target`,
+#'   `invalid_target`).
+#'   `"legacy_pool"` explicitly retains placed-hectare pooling despite any of
+#'   those gaps and warns with class `whep_crop_component_coverage`; its
 #'   `missing_components` field identifies the affected source rows.
 #'   Whole-CBS cropland fallback remains separately reported. Neither policy
 #'   invents crop-specific support or fills a missing source area with zero.

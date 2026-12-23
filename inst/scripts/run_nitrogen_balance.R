@@ -77,6 +77,13 @@
 #                           which cell support every country-keyed input is
 #                           placed on (default `year_aware`; see
 #                           .nbd_cell_polity() below).
+#   WHEP_NBD_COMPONENT_POLICY=pool_missing|error|legacy_pool
+#                           how spatialize_country_n_to_crops() handles crops
+#                           lacking spatial support in partly represented CBS
+#                           groups (default `pool_missing`: pools only
+#                           `missing_component` spatial gaps with a warning
+#                           while still aborting on mapping and target faults;
+#                           see whep#1833).
 #
 # Requires the local surfaces (AGENTS.md, "Where input data comes from"):
 #   WHEP_TYPE_CROPLAND_PATH   WHEP_GRIDDED_PASTURE_PATH
@@ -116,6 +123,11 @@ cell_support_mode <- rlang::arg_match0(
   c("year_aware", "constant"),
   arg_nm = "WHEP_NBD_CELL_SUPPORT"
 )
+component_policy <- rlang::arg_match0(
+  Sys.getenv("WHEP_NBD_COMPONENT_POLICY", "pool_missing"),
+  whep:::.crop_component_policies(),
+  arg_nm = "WHEP_NBD_COMPONENT_POLICY"
+)
 
 # ---- staging ----------------------------------------------------------------
 
@@ -146,7 +158,8 @@ nbd_stage <- function(label, expr, heavy = FALSE) {
       NA_integer_,
       conditionMessage(captured$value),
       captured$conditions,
-      counts
+      counts,
+      error_class = paste(class(captured$value), collapse = "|")
     )
     cli::cli_inform("{cli::col_red('FAIL')} {label} ({elapsed}s)")
     return(NULL)
@@ -171,9 +184,10 @@ nbd_stage <- function(label, expr, heavy = FALSE) {
   rows,
   detail,
   conditions = NULL,
-  counts = NULL
+  counts = NULL,
+  error_class = NA_character_
 ) {
-  .nbd_log$rows[[length(.nbd_log$rows) + 1L]] <- whep:::.nbd_stage_row(
+  row <- whep:::.nbd_stage_row(
     label,
     status,
     seconds,
@@ -182,6 +196,8 @@ nbd_stage <- function(label, expr, heavy = FALSE) {
     conditions,
     counts
   )
+  row$error_class <- as.character(error_class)
+  .nbd_log$rows[[length(.nbd_log$rows) + 1L]] <- row
 }
 
 # Printed after the coverage table (never before or inside a stage), so a
@@ -231,9 +247,7 @@ nbd_stage <- function(label, expr, heavy = FALSE) {
 # production into exactly the columns calculate_crop_npp() wants, plus the
 # Krausmann/HANPP regions, so it is reused rather than reimplemented.
 .nbd_crops_table <- function(primary_prod, year) {
-  whep:::.sci_crop_prod_wide(primary_prod) |>
-    dplyr::filter(.data$year == !!year) |>
-    dplyr::mutate(sub_territory = as.character(.data$area_code))
+  whep:::.nbd_crops_table(primary_prod, year)
 }
 
 # Spread the national per-crop NPP chain onto cells.
@@ -262,7 +276,7 @@ nbd_stage <- function(label, expr, heavy = FALSE) {
 # cells that carry 228 in 1961. Under `constant` it is the carbon path's 2015
 # snapshot, which has no cell for any dissolved union.
 .nbd_grid_npp <- function(npp, allocation) {
-  whep:::.n_grid_npp(npp, allocation)
+  whep:::.nbd_grid_npp(npp, allocation)
 }
 
 # What the gridding could not place, as a share of the national total. A silent
@@ -315,33 +329,15 @@ nbd_stage <- function(label, expr, heavy = FALSE) {
 # Drop fertiliser for polities that have no cropland cell to spread it on.
 #
 # spatialize_country_n_to_crops() aborts rather than lose that nitrogen
-# silently, which is right. This driver instead removes it BEFORE the balance,
-# and the removal is recorded -- per year and area_code, tonnes N and share of
-# global synthetic N -- in the result's `unsupported_fertilizer` table and as
-# an `unsupported_fertilizer` row of `report`, both saved by WHEP_NBD_OUT.
+# silently, which is right. This driver instead removes it before the balance,
+# and records each dropped polity (per year and polity_code, tonnes N and share
+# of global synthetic N) in the run's `unsupported_fertilizer` output table and
+# in the `unsupported_fertilizer` row of `report`, both saved by WHEP_NBD_OUT.
 # WHEP_NBD_UNSUPPORTED_FERTILIZER=abort refuses the run instead (whep#1196).
 #
-# What it removes depends on the cell support (WHEP_NBD_CELL_SUPPORT, see
-# .nbd_cell_polity()). Measured on the pins over this driver's chain, as a
-# share of that year's global synthetic N (the .synthetic_n_country() total):
-#
-#             constant (year-invariant)          year_aware (default)
-#   1961      1.27 Mt, 11.07%                     14.3 kt, 0.124%
-#   1974      7.84 Mt, 20.31%                     25.6 kt, 0.066%
-#   1990      10.07 Mt, 13.06%                    29.0 kt, 0.038%
-#   1992      627 kt, 0.84%                       29.1 kt, 0.039%
-#   2000      224 kt, 0.28%                       25.4 kt, 0.031%
-#   2010      149 kt, 0.15%                       10.8 kt, 0.011%
-#
-# On the year-invariant map the loss is the USSR (228), Czechoslovakia (51),
-# the Yugoslav SFR (248), Belgium-Luxembourg (15), Serbia and Montenegro (186)
-# and the Sudan bucket (206): FAOSTAT reports them under codes that map has no
-# cell for. The year-aware support gives every one of them cells. What it
-# still removes is territory with no cropland cell of its own: Iceland (99),
-# Qatar (179) and French Polynesia (70) have cells but no LUH2 cropland, and
-# Martinique (135), Reunion (182), Guadeloupe (87) and smaller islands have no
-# cell of their own code, because the polycell support folds them into Rest of
-# World (999) while FAOSTAT keeps their own codes.
+# What is removed depends on the cell support (WHEP_NBD_CELL_SUPPORT) and the
+# current polycell support vintage, so read the live `unsupported_fertilizer`
+# table of the run rather than a static snapshot (#1834).
 .nbd_drop_unsupported_fertilizer <- function(
   fertilizer,
   primary_prod,
@@ -349,32 +345,22 @@ nbd_stage <- function(label, expr, heavy = FALSE) {
   cropland_ha = NULL,
   action = "drop"
 ) {
-  if (is.null(fertilizer) || is.null(primary_prod)) {
-    return(list(fertilizer = fertilizer, removed = NULL))
-  }
-  shares <- whep:::.n_synthetic_crop_shares(primary_prod, "coello", NULL)
-  supported <- dplyr::distinct(shares, .data$year, .data$area_code)
-  # Crop shares are not enough: a polity can have crop production and still no
-  # positive cropland CELL at 0.5 degrees, which is where the grid step then
-  # aborts. cropland_ha is the driver's own gridded cropland, so require both.
-  if (!is.null(cropland_ha)) {
-    supported <- dplyr::semi_join(
-      supported,
-      dplyr::distinct(cropland_ha, .data$year, .data$area_code),
-      by = c("year", "area_code")
-    )
-  }
-  # The selection, the drop and the per-code record live in the package
-  # (R/n_balance_spatialize.R), where they are tested; this script is
-  # .Rbuildignored and no test can source it.
-  out <- whep:::.n_drop_uncelled_fertilizer(fertilizer, supported, action)
+  out <- whep:::.nbd_drop_uncelled_fert(
+    fertilizer,
+    primary_prod,
+    cropland_ha = cropland_ha,
+    action = action
+  )
   removed <- out$removed
+  if (is.null(removed)) {
+    return(out)
+  }
   if (nrow(removed) > 0L) {
     cli::cli_inform(c(
       "!" = "Dropping {nrow(removed)} polit{?y/ies} with fertiliser but no
              cropland cell: {signif(sum(removed$synthetic_n_t), 4)} t,
              {signif(100 * sum(removed$share_of_global), 3)}% of {year}
-             synthetic N. Codes: {removed$area_code}.",
+             synthetic N. Codes: {removed$polity_code}.",
       i = "Recorded per code in the result's {.field unsupported_fertilizer}."
     ))
   }
@@ -388,8 +374,8 @@ nbd_stage <- function(label, expr, heavy = FALSE) {
         signif(sum(removed$synthetic_n_t), 4),
         " t synthetic N removed (",
         signif(100 * sum(removed$share_of_global), 3),
-        "% of global); area codes ",
-        paste(removed$area_code, collapse = ", ")
+        "% of global); polity codes ",
+        paste(removed$polity_code, collapse = ", ")
       )
     } else {
       NA_character_
@@ -402,27 +388,23 @@ nbd_stage <- function(label, expr, heavy = FALSE) {
 # (WHEP_NBD_MANURE_METHOD=faostat): polities with no crop share or no cropland
 # cell cannot take it, spatialize_country_n_to_crops() would abort, and the
 # removal is recorded as an `unsupported_manure` row of `report` under the
-# same WHEP_NBD_UNSUPPORTED_FERTILIZER action. See .n_drop_uncelled_manure()
-# for the measured shares (2010: 0.52%; 1990: 25.2%, mostly the USSR). Those
-# were measured on the constant support; the year-aware one (whep#1196) gives
-# the USSR its 1990 cells, so its share there should now be far smaller.
+# same WHEP_NBD_UNSUPPORTED_FERTILIZER action.
 .nbd_drop_unsupported_manure <- function(
   manure,
   primary_prod,
   cropland_ha,
   action = "drop"
 ) {
-  if (is.null(manure) || is.null(primary_prod) || is.null(cropland_ha)) {
-    return(manure)
-  }
-  supported <- whep:::.n_crop_area_shares(primary_prod) |>
-    dplyr::distinct(.data$year, .data$area_code) |>
-    dplyr::semi_join(
-      dplyr::distinct(cropland_ha, .data$year, .data$area_code),
-      by = c("year", "area_code")
-    )
-  out <- whep:::.n_drop_uncelled_manure(manure, supported, action)
+  out <- whep:::.nbd_drop_uncelled_manure(
+    manure,
+    primary_prod,
+    cropland_ha,
+    action = action
+  )
   removed <- out$removed
+  if (is.null(removed)) {
+    return(out$manure)
+  }
   .nbd_record(
     "unsupported_manure",
     if (nrow(removed) > 0L) "drop" else "ok",
@@ -433,8 +415,8 @@ nbd_stage <- function(label, expr, heavy = FALSE) {
         signif(sum(removed$manure_applied_n_t), 4),
         " t applied manure N removed (",
         signif(100 * sum(removed$share_of_global), 3),
-        "% of global); area codes ",
-        paste(removed$area_code, collapse = ", ")
+        "% of global); polity codes ",
+        paste(removed$polity_code, collapse = ", ")
       )
     } else {
       NA_character_
@@ -546,17 +528,15 @@ NBD_LOSS_METHODS <- list(
 # a year the root already holds is skipped (whep#1411).
 march_identity <- NULL
 if (nzchar(march_root)) {
-  march_identity <- whep:::.nbd_march_identity(
-    whep:::.sjr_whep_state(),
+  march_identity <- whep:::.nbd_driver_march_identity(
     list(
       resolution = resolution,
-      regime = NBD_LOSS_METHODS$regime,
-      loss_methods = NBD_LOSS_METHODS[c("nh3", "n2o", "leaching")],
-      placeholder_climate = NBD_PLACEHOLDER_CLIMATE,
+      loss_methods = NBD_LOSS_METHODS,
       unsupported_fertilizer = unsupported_fertilizer,
       human_n_basis = human_n_basis,
       manure_method = manure_method,
       cell_support = cell_support_mode,
+      component_policy = component_policy,
       skip_heavy = skip_heavy
     )
   )
@@ -612,17 +592,25 @@ cell_support <- nbd_stage(
   "cell_support",
   whep:::.nbd_placement_support(cell_support_mode, cell_polity)
 )
-# The crop allocation every crop term of the run is placed by, built once on
-# the run's cell support (R/crop_allocation.R, whep#1002): the synthetic and
-# FAOSTAT-manure spread, the crop NPP, BNF and recycling, the manure crop
-# layer and the land support's crop composition all read this one table, the
-# one the soil carbon inputs place the same crops by.
-crop_allocation <- nbd_stage(
-  "crop_allocation",
-  whep:::.crop_allocation(
+# The gridded crop layer built once on the run's cell support (#1832):
+# reused by crop_allocation below and passed as data$regime_areas and
+# data$n_loss_driver_inputs$regime_areas so build_nitrogen_balance() does not
+# rerun the spatialization engine.
+regime_areas <- nbd_stage(
+  "regime_areas",
+  whep:::.sci_engine_crops(
     year,
     whep:::.normalize_carbon_support(cell_polity, "cell_polity")
   )
+)
+# The crop allocation every crop term of the run is placed by, derived from
+# regime_areas without rerunning the engine (R/crop_allocation.R, whep#1002):
+# the synthetic and FAOSTAT-manure spread, the crop NPP, BNF and recycling,
+# the manure crop layer and the land support's crop composition all read this
+# one table, the one the soil carbon inputs place the same crops by.
+crop_allocation <- nbd_stage(
+  "crop_allocation",
+  whep:::.nbd_alloc_from_layer(year, cell_polity, regime_areas)
 )
 # The livestock chain and the crop NPP sit on cell_support, which is
 # cell_polity under `year_aware`; under `constant` they need the allocation on
@@ -651,12 +639,7 @@ ag_land_support <- nbd_stage(
 )
 cropland_ha <- nbd_stage(
   "cropland_ha",
-  ag_land_support |>
-    dplyr::filter(.data$land_use == "cropland") |>
-    dplyr::summarise(
-      cropland_ha = sum(.data$area_ha),
-      .by = c("lon", "lat", "area_code", "year")
-    )
+  whep:::.nbd_cropland_ha(ag_land_support)
 )
 
 fertilizer_support <- .nbd_drop_unsupported_fertilizer(
@@ -743,24 +726,13 @@ if (!is.null(total_population_coverage)) {
 }
 nhx <- nbd_stage("nhx", read_n_deposition("nhx", years = year))
 noy <- nbd_stage("noy", read_n_deposition("noy", years = year))
-# Marched, not single-year. A one-year balance initialises every cell at
-# equilibrium and takes one step, so that step absorbs the whole gap between
-# equilibrium and reality -- and .n_inputs_som() reads it as an annual nitrogen
-# input. Measured at 2010, varying only this span:
-#
-#   2010 only     median son_change 1136 kg N/ha   SOM N 1403 Tg
-#   2000-2010      479                              586 Tg
-#   1980-2010      274                              312 Tg
-#   1901-2010      280                              340 Tg
-#
-# It converges by roughly thirty years, so NBD_SPINUP_YEARS defaults to that:
-# long enough that the initialisation transient is spent, short enough that a
-# diagnostic run stays affordable. Longer buys nothing measurable.
-#
-# The converged value is still ~3-5x the physical range, which is NOT this
-# span's doing and is not fixed by lengthening it (#792) -- it is the carbon
-# balance's own calibration. The driver's job is to stop manufacturing the 4x
-# that was its own.
+# Marched, not single-year. build_carbon_balance() defaults to
+# `init = "own_equilibrium"`, which starts each land use at equilibrium with
+# its own inputs, so a single-year run has no history of land-use change or
+# input drift and emits near-zero soil nitrogen release (#1834). Marching for
+# NBD_SPINUP_YEARS before the driven year builds pool history before slicing
+# to the driven year; re-measuring the converged spin-up length and sharing a
+# single carbon march across multi-year series is tracked in #1826.
 NBD_SPINUP_YEARS <- 30L
 #
 # Marched over the spin-up, then SLICED to the driven year, like every other
@@ -987,6 +959,7 @@ if (nrow(blockers) > 0L) {
     # the guard exists to prevent, so the rule is named and the cost printed.
     # Recorded in method_unsupported.
     method_unsupported = "reallocate_drop",
+    component_policy = component_policy,
     human_n_population_basis = human_n_basis,
     urban_population = urban_population,
     total_population = total_population,
@@ -1025,8 +998,9 @@ if (nrow(blockers) > 0L) {
       build_nitrogen_balance(
         methods = NBD_LOSS_METHODS,
         resolution = resolution,
-        # No driver tables: the balance builds them (method_drivers).
-        data = c(nbd_data, list(n_inputs = n_inputs))
+        # No driver tables: the balance builds them (method_drivers), reusing
+        # the already-built regime_areas layer so the crop engine runs once.
+        data = whep:::.nbd_balance_data(nbd_data, n_inputs, regime_areas)
       )
     )
   }
@@ -1077,7 +1051,6 @@ if (nrow(blockers) > 0L) {
         critical = critical,
         land_use = "ara",
         resolution = "cell",
-        cell_polity = cell_polity,
         actual_year = year,
         critical_reference_year = 2010L
       )

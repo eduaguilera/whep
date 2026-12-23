@@ -2905,3 +2905,73 @@ test_that(".apply_residue_kgdm_fast preserves many-to-one, NA, and gap guards", 
     class = "dplyr_error_join_relationship_many_to_one"
   )
 })
+
+test_that(".grass_to_cells resolves yearless area_code cell_polity by grass year (#1811)", {
+  # Exact column contract of build_cell_polity(area_key = "polity_area", year = ):
+  # area_code + polity_frac + cell_area_frac, with no polity_code and no year.
+  grass <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~grass_avail_dm_t,
+    10.25, 50.25, 2010L, 1000,
+    10.75, 50.25, 2010L, 500
+  )
+  cp_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~polity_frac, ~cell_area_ha, ~cell_area_frac,
+    10.25, 50.25, 79L,        0.6,          1000,          0.6,
+    10.25, 50.25, 203L,       0.4,          1000,          0.4,
+    10.75, 50.25, 79L,        1.0,          1000,          1.0
+  )
+  out <- whep:::.grass_to_cells(grass, cp_area)
+  expect_setequal(
+    unique(out$territory),
+    c("DEU-1990-2025", "ESP-1800-2025")
+  )
+  expect_equal(
+    out$grass_avail_dm_t[out$territory == "ESP-1800-2025"],
+    400,
+    tolerance = 1e-12
+  )
+  expect_equal(sum(out$grass_avail_dm_t), 1500, tolerance = 1e-12)
+
+  # Historical union code (USSR = 228) resolves at grass year without a year col.
+  grass_1961 <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~grass_avail_dm_t,
+    30.25, 55.25, 1961L, 800
+  )
+  cp_ussr <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~polity_frac, ~cell_area_ha, ~cell_area_frac,
+    30.25, 55.25, 228L,       1.0,          1000,          1.0
+  )
+  out_1961 <- whep:::.grass_to_cells(grass_1961, cp_ussr)
+  expect_identical(out_1961$territory, "F228-1945-1991")
+  expect_equal(out_1961$grass_avail_dm_t, 800, tolerance = 1e-12)
+
+  # Multi-year grass resolves each year's polity epoch without cross-year fanout.
+  grass_span <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~grass_avail_dm_t,
+    10.75, 50.25, 1970L, 600,
+    10.75, 50.25, 2010L, 400
+  )
+  out_span <- whep:::.grass_to_cells(grass_span, cp_area[3L, ])
+  expect_identical(
+    out_span$territory[order(out_span$year)],
+    c("DEU-1949-1990", "DEU-1990-2025")
+  )
+  expect_equal(sum(out_span$grass_avail_dm_t), 1000, tolerance = 1e-12)
+
+  # Empty grass returns typed empty tibble cleanly.
+  empty <- whep:::.grass_to_cells(grass[0L, ], cp_area)
+  expect_identical(nrow(empty), 0L)
+  expect_identical(
+    names(empty),
+    c("year", "territory", "sub_territory", "grass_avail_dm_t")
+  )
+
+  # Missing polity share on yearless area_code support is still refused.
+  expect_error(
+    whep:::.grass_to_cells(
+      grass,
+      dplyr::select(cp_area, "lon", "lat", "area_code")
+    ),
+    "polity share"
+  )
+})
