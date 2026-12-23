@@ -377,6 +377,120 @@ testthat::test_that("multi-constraint handles trade margins and infeasibility", 
   testthat::expect_false(infeas$converged)
 })
 
+testthat::test_that(
+  "multi-constraint handles scaled, bounded, and inconsistent systems",
+  {
+    g_2x2 <- matrix(
+      c(1, 1, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 0, 1),
+      nrow = 4L,
+      byrow = TRUE
+    )
+    for (sc in c(1e-3, 1, 1e3, 1e6)) {
+      fit_sc <- reconcile_balance_multi(
+        x0 = c(50, 2, 30, 35) * sc,
+        sd = c(5, 10, 6, 8) * sc,
+        g_mat = g_2x2,
+        rhs = c(60, 40, 70, 30) * sc
+      )
+      testthat::expect_true(fit_sc$converged)
+      testthat::expect_lt(fit_sc$max_residual, 1e-9)
+    }
+
+    g_ext <- matrix(c(1, 1, 0, 0, 1, 1, 1, 2, 1), nrow = 3L, byrow = TRUE)
+    fit_ext <- reconcile_balance_multi(
+      x0 = c(100, 100, 100),
+      sd = c(1e6, 1, 1),
+      g_mat = g_ext,
+      rhs = c(210, 205, 415)
+    )
+    testthat::expect_true(fit_ext$converged)
+    testthat::expect_lt(fit_ext$max_residual, 1e-9)
+
+    g_3x3 <- matrix(0, nrow = 6L, ncol = 9L)
+    g_3x3[1L, 1L:3L] <- 1
+    g_3x3[2L, 4L:6L] <- 1
+    g_3x3[3L, 7L:9L] <- 1
+    g_3x3[4L, c(1L, 4L, 7L)] <- 1
+    g_3x3[5L, c(2L, 5L, 8L)] <- 1
+    g_3x3[6L, c(3L, 6L, 9L)] <- 1
+    x_true <- c(30, 0, 20, 10, 25, 0, 0, 15, 40)
+    fit_3x3 <- reconcile_balance_multi(
+      x0 = c(28, -4, 24, 15, 20, -3, -2, 18, 36),
+      sd = c(4, 6, 5, 3, 7, 5, 4, 6, 8),
+      g_mat = g_3x3,
+      rhs = as.numeric(g_3x3 %*% x_true)
+    )
+    testthat::expect_true(fit_3x3$converged)
+    testthat::expect_lt(fit_3x3$max_residual, 1e-9)
+    testthat::expect_true(all(fit_3x3$value >= 0))
+
+    incons <- reconcile_balance_multi(
+      x0 = c(10, 10),
+      sd = c(2, 2),
+      g_mat = matrix(c(1, 1, 2, 2), nrow = 2L, byrow = TRUE),
+      rhs = c(10, 25),
+      options = list(max_iter = 20L)
+    )
+    testthat::expect_false(incons$converged)
+
+    g_big <- Matrix::bdiag(
+      replicate(130L, Matrix::Matrix(g_2x2, sparse = TRUE), simplify = FALSE)
+    )
+    for (sc in c(1, 1e6)) {
+      fit_big <- reconcile_balance_multi(
+        x0 = rep(c(50, 2, 30, 35) * sc, 130L),
+        sd = rep(c(5, 10, 6, 8) * sc, 130L),
+        g_mat = g_big,
+        rhs = rep(c(60, 40, 70, 30) * sc, 130L)
+      )
+      testthat::expect_true(fit_big$converged)
+      testthat::expect_lt(fit_big$max_residual, 1e-9)
+    }
+
+    # Active-bound-induced rank deficiency on non-redundant g3 and redundant g4
+    x0_ab <- c(46.45, 0, 0, 103.98)
+    sd_ab <- c(9328.14, 41.52, 5380.81, 115.12)
+    rhs_ab3 <- c(53.41, 99.52, 51.73)
+    fit_ab3 <- reconcile_balance_multi(
+      x0 = x0_ab,
+      sd = sd_ab,
+      g_mat = g_2x2[1L:3L, ],
+      rhs = rhs_ab3
+    )
+    testthat::expect_true(fit_ab3$converged)
+    testthat::expect_lt(fit_ab3$max_residual, 1e-9)
+
+    rhs_ab4 <- c(rhs_ab3, (rhs_ab3[1L] + rhs_ab3[2L]) - rhs_ab3[3L])
+    fit_ab4 <- reconcile_balance_multi(
+      x0 = x0_ab,
+      sd = sd_ab,
+      g_mat = g_2x2,
+      rhs = rhs_ab4
+    )
+    testthat::expect_true(fit_ab4$converged)
+    testthat::expect_lt(fit_ab4$max_residual, 1e-9)
+
+    # Exact non-integer large-scale redundant trade margins must reduce
+    rhs_lg <- c(258351, 337779.6, 264192.2, 331938.4)
+    reduce_fn <- if ("whep" %in% loadedNamespaces()) {
+      whep:::.rb_reduce_constraints
+    } else {
+      .rb_reduce_constraints
+    }
+    red_lg <- reduce_fn(g_2x2, rhs_lg, 1e-9)
+    testthat::expect_equal(nrow(red_lg$g_mat), 3L)
+    fit_lg <- reconcile_balance_multi(
+      x0 = c(120000, 140000, 150000, 180000),
+      sd = c(1200, 15000, 8000, 22000),
+      g_mat = g_2x2,
+      rhs = rhs_lg
+    )
+    testthat::expect_true(fit_lg$converged)
+    testthat::expect_equal(fit_lg$iterations, 0L)
+    testthat::expect_lt(fit_lg$max_residual, 1e-9)
+  }
+)
+
 testthat::test_that("CBS exact closure satisfies check_supply_use_balance", {
   cbs <- .rb_test_cbs_fixture()
   rec <- reconcile_cbs_balances(cbs, closure = "exact")
