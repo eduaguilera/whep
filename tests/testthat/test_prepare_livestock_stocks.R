@@ -60,10 +60,22 @@ test_that("every equine member is summed, with or without meat", {
 
 test_that("a declared non-livestock item is left out, not an abort", {
   .need_spatialize_helper(".livestock_country_stocks")
-  out <- .livestock_country_stocks(.stock_prod(), .stock_mapping())
-  expect_false(any(out$species_group == "Beehives"))
+  prod <- dplyr::bind_rows(
+    .stock_prod(),
+    tibble::tibble(
+      year = 2020L,
+      area_code = 1L,
+      item_prod_code = "1190",
+      unit = "heads",
+      value = 12
+    )
+  )
+  out <- .livestock_country_stocks(prod, .stock_mapping())
+  expect_false(any(out$species_group %in% c("Beehives", "Game")))
   expect_equal(sum(out$heads), 1000 + 100 + 40)
-  expect_true(1181L %in% .livestock_unspatialized_items()$item_code)
+  expect_true(all(
+    c(1181L, 1190L) %in% .livestock_unspatialized_items()$item_code
+  ))
   expect_false(any(
     .livestock_unspatialized_items()$item_code %in% .stock_mapping()$item_code
   ))
