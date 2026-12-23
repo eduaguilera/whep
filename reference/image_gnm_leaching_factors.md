@@ -14,7 +14,7 @@ drained and somewhat excessively drained, take 0 from the authors' model
 code, which books every well-drained class at 0. The organic-carbon
 classes are half-open, `soc_min_pct <= SOC < soc_max_pct`, as in the
 authors' class code; the table gives no numeric bound for its Organic
-class, which here starts where the 6-50\\
+class, which here starts where the 6-50% class ends, and both take 0.3.
 
 ## Usage
 
@@ -50,7 +50,7 @@ A tibble with columns:
 
 - soc_min_pct, soc_max_pct:
 
-  Bounds of an organic-carbon class, \\ by weight (`NA` on other rows).
+  Bounds of an organic-carbon class, % by weight (`NA` on other rows).
 
 - value:
 
