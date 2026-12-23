@@ -3501,3 +3501,217 @@ testthat::test_that("build_carbon_balance handles equilibrium_climate and report
   )
   testthat::expect_equal(pol[num_cols], ref[num_cols], tolerance = 1e-12)
 })
+
+testthat::test_that("build_carbon_balance conserves mass and marches cleanly across federation dissolution (whep#1812)", {
+  # Fixed march grid (2015 snapshot polities):
+  #   - Cell A (37.75, 55.75): 100% RUS-2014-2025
+  #   - Cell B (30.25, 50.25): 40% RUS-2014-2025, 60% UKR-2014-2025 (internal USSR border)
+  #   - Cell C (29.25, 60.25): 30% FIN-1944-2025, 70% RUS-2014-2025 (external USSR border)
+  # Year-aware c_inputs:
+  #   1990-1991 carry F228-1945-1991 on USSR cells and FIN-1944-2025 on cell C;
+  #   1992 carries RUS-1991-2014, UKR-1991-2014 and FIN-1944-2025.
+  march_cells <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~crop_ha, ~nat_ha,
+    37.75, 55.75, "RUS-2014-2025", 100,      50,
+    30.25, 50.25, "RUS-2014-2025", 40,       20,
+    30.25, 50.25, "UKR-2014-2025", 60,       30,
+    29.25, 60.25, "FIN-1944-2025", 30,       30,
+    29.25, 60.25, "RUS-2014-2025", 70,       70
+  )
+  years <- c(1990L, 1991L, 1992L)
+  land_use <- tidyr::crossing(march_cells, year = years) |>
+    tidyr::pivot_longer(
+      cols = c("crop_ha", "nat_ha"),
+      names_to = "land_use",
+      values_to = "area_ha"
+    ) |>
+    dplyr::mutate(
+      land_use = dplyr::if_else(
+        .data$land_use == "crop_ha",
+        "cropland",
+        "natural"
+      )
+    )
+  climate <- tidyr::crossing(
+    dplyr::distinct(march_cells, .data$lon, .data$lat, .data$polity_code),
+    year = years
+  ) |>
+    dplyr::mutate(climate_modifier = 1)
+  clay <- dplyr::distinct(march_cells, .data$lon, .data$lat) |>
+    dplyr::mutate(clay_pct = 20)
+
+  # Year-aware cropland C inputs + fixed-grid natural C inputs (as turnkey emits)
+  crop_1990_1991 <- tidyr::crossing(
+    tibble::tribble(
+      ~lon,  ~lat,  ~polity_code,     ~c_input_mgc_ha_yr, ~humified_fraction, ~input_cn,
+      37.75, 55.75, "F228-1945-1991", 4.0,                0.30,               30,
+      30.25, 50.25, "F228-1945-1991", 5.0,                0.30,               25,
+      29.25, 60.25, "F228-1945-1991", 3.0,                0.30,               35,
+      29.25, 60.25, "FIN-1944-2025",  6.0,                0.30,               20
+    ),
+    year = c(1990L, 1991L)
+  ) |>
+    dplyr::mutate(land_use = "cropland")
+  crop_1992 <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,  ~c_input_mgc_ha_yr, ~humified_fraction, ~input_cn,
+    37.75, 55.75, "RUS-1991-2014", 1992L, "cropland", 3.5,                0.30,               30,
+    30.25, 50.25, "RUS-1991-2014", 1992L, "cropland", 3.2,                0.30,               28,
+    30.25, 50.25, "UKR-1991-2014", 1992L, "cropland", 5.8,                0.30,               22,
+    29.25, 60.25, "FIN-1944-2025", 1992L, "cropland", 6.0,                0.30,               20,
+    29.25, 60.25, "RUS-1991-2014", 1992L, "cropland", 2.8,                0.30,               35
+  )
+  nat_inputs <- tidyr::crossing(
+    dplyr::distinct(march_cells, .data$lon, .data$lat, .data$polity_code),
+    year = years
+  ) |>
+    dplyr::mutate(
+      land_use = "natural",
+      c_input_mgc_ha_yr = 2.0,
+      humified_fraction = 0.25,
+      input_cn = NA_real_
+    )
+  c_inputs <- dplyr::bind_rows(crop_1990_1991, crop_1992, nat_inputs)
+
+  d <- list(
+    land_use = land_use,
+    c_inputs = c_inputs,
+    climate = climate,
+    clay = clay
+  )
+
+  # Single-block and multi-block runs both succeed with zero missing cell-years.
+  out_grid <- whep::build_carbon_balance(
+    resolution = "grid",
+    polity_validity = "flag",
+    data = d,
+    block_years = Inf
+  )
+  out_blocked <- whep::build_carbon_balance(
+    resolution = "grid",
+    polity_validity = "flag",
+    data = d,
+    block_years = 1L
+  )
+  testthat::expect_equal(out_blocked, out_grid, tolerance = 1e-12)
+
+  # Year-aware polities are preserved in output (F228 in 1990-1991; RUS/UKR in 1992).
+  y90 <- dplyr::filter(
+    out_grid,
+    .data$year == 1990L,
+    .data$land_use == "cropland"
+  )
+  y92 <- dplyr::filter(
+    out_grid,
+    .data$year == 1992L,
+    .data$land_use == "cropland"
+  )
+  testthat::expect_setequal(
+    unique(y90$polity_code),
+    c("F228-1945-1991", "FIN-1944-2025")
+  )
+  testthat::expect_setequal(
+    unique(y92$polity_code),
+    c("RUS-1991-2014", "UKR-1991-2014", "FIN-1944-2025")
+  )
+  # 1990 F228 and 1992 RUS/UKR are valid historical polities (1991 is terminal year of F228).
+  testthat::expect_false(any(y90$reporting_polity_out_of_span))
+  testthat::expect_false(any(y92$reporting_polity_out_of_span))
+
+  # Exact cropland C input mass conservation on EVERY cell and year (0% lost, 0% smeared).
+  # 1990: Cell A 100*4=400, Cell B 100*5=500, Cell C FIN 30*6=180 + USSR 70*3=210 -> total 1290
+  testthat::expect_equal(
+    sum(y90$c_input_mgc_ha * y90$area_ha),
+    1290,
+    tolerance = 1e-10
+  )
+  # Finland on Cell C must keep its exact 6.0 Mg C/ha/yr (never smeared with USSR's 3.0)
+  fin_90 <- dplyr::filter(y90, .data$polity_code == "FIN-1944-2025")
+  testthat::expect_equal(fin_90$c_input_mgc_ha, 6.0, tolerance = 1e-12)
+  # 1992 border Cell B keeps distinct RUS (3.2) and UKR (5.8) densities (no cross-border smearing)
+  b_92 <- dplyr::filter(y92, .data$lon == 30.25, .data$lat == 50.25) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_equal(b_92$c_input_mgc_ha, c(3.2, 5.8), tolerance = 1e-12)
+  # 1992 total cropland C mass: 100*3.5 + 40*3.2 + 60*5.8 + 30*6.0 + 70*2.8 = 1202
+  testthat::expect_equal(
+    sum(y92$c_input_mgc_ha * y92$area_ha),
+    1202,
+    tolerance = 1e-10
+  )
+
+  # LUC conservation invariant holds on restored year-aware polities.
+  luc_net <- out_grid |>
+    dplyr::summarise(
+      net = sum(.data$luc_transfer_mgc),
+      .by = c("lon", "lat", "polity_code", "year")
+    )
+  testthat::expect_equal(luc_net$net, rep(0, nrow(luc_net)), tolerance = 1e-10)
+
+  # Polity resolution rolls up cleanly onto year-aware polities with conserved mass.
+  out_pol <- whep::build_carbon_balance(
+    resolution = "polity",
+    data = d,
+    block_years = Inf
+  )
+  testthat::expect_true(all(is.finite(out_pol$modelled_land_frac)))
+  testthat::expect_equal(
+    out_pol$modelled_land_frac,
+    rep(1, nrow(out_pol)),
+    tolerance = 1e-12
+  )
+  grid_mass <- out_grid |>
+    dplyr::summarise(
+      stock = sum(.data$stock_mgc_ha * .data$area_ha),
+      input = sum(.data$c_input_mgc_ha * .data$area_ha),
+      .by = c("polity_code", "year")
+    ) |>
+    dplyr::arrange(.data$polity_code, .data$year)
+  pol_mass <- out_pol |>
+    dplyr::mutate(
+      stock = .data$stock_mgc_ha * .data$area_ha,
+      input = .data$c_input_mgc_ha * .data$area_ha
+    ) |>
+    dplyr::arrange(.data$polity_code, .data$year)
+  testthat::expect_equal(pol_mass$stock, grid_mass$stock, tolerance = 1e-10)
+  testthat::expect_equal(pol_mass$input, grid_mass$input, tolerance = 1e-10)
+
+  # Grouped cropland (group_area_ha) + many-to-1 unification (F77 + F78 -> DEU)
+  # conserves C mass, group_area_ha, and restores both polities proportionally.
+  deu_lu <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,  ~area_ha,
+    10.25, 51.25, "DEU-1990-2025", 1989L, "cropland", 100,
+    10.25, 51.25, "DEU-1990-2025", 1990L, "cropland", 100
+  )
+  deu_ci <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,                     ~c_input_mgc_ha_yr, ~humified_fraction, ~group_area_ha, ~input_cn,
+    10.25, 51.25, "F77-1949-1990", 1989L, "cropland_rainfed_herbaceous", 4.0,                0.30,               30,             30,
+    10.25, 51.25, "F78-1949-1990", 1989L, "cropland_rainfed_herbaceous", 6.0,                0.30,               70,             20,
+    10.25, 51.25, "DEU-1990-2025", 1990L, "cropland_rainfed_herbaceous", 5.0,                0.30,              100,             25
+  )
+  deu_clim <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~climate_modifier,
+    10.25, 51.25, "DEU-1990-2025", 1989L, 1,
+    10.25, 51.25, "DEU-1990-2025", 1990L, 1
+  )
+  deu_clay <- tibble::tribble(~lon, ~lat, ~clay_pct, 10.25, 51.25, 20)
+  out_deu <- whep::build_carbon_balance(
+    resolution = "grid",
+    data = list(
+      land_use = deu_lu,
+      c_inputs = deu_ci,
+      climate = deu_clim,
+      clay = deu_clay
+    )
+  )
+  y89 <- dplyr::filter(out_deu, .data$year == 1989L)
+  testthat::expect_setequal(
+    y89$polity_code,
+    c("F77-1949-1990", "F78-1949-1990")
+  )
+  testthat::expect_equal(sum(y89$area_ha), 100, tolerance = 1e-12)
+  # Pooled 1989 density = (30*4 + 70*6)/100 = 5.4 Mg C/ha -> total mass 540 Mg C
+  testthat::expect_equal(
+    sum(y89$c_input_mgc_ha * y89$area_ha),
+    540,
+    tolerance = 1e-10
+  )
+})

@@ -1569,3 +1569,191 @@ test_that("pure polity_code livestock matches legacy area_code across proxy mode
   ))
   expect_identical(promoted, native)
 })
+
+test_that("area_code-only livestock keys at boundary onto polity_code-only grid (whep#1812)", {
+  # Pre-rebuild pin schema: area_code + year, no polity_code, paired with a
+  # polity_code-only carbon grid.
+  polity_grid <- country_grid |>
+    dplyr::mutate(
+      polity_code = dplyr::if_else(
+        .data$area_code == 1L,
+        "ARM-1991-2025",
+        "AFG-1919-2025"
+      )
+    ) |>
+    dplyr::select(-"area_code")
+  polity_ls <- livestock_data |>
+    dplyr::mutate(
+      polity_code = dplyr::if_else(
+        .data$area_code == 1L,
+        "ARM-1991-2025",
+        "AFG-1919-2025"
+      )
+    ) |>
+    dplyr::select(-"area_code")
+
+  from_pin <- suppressMessages(whep::build_gridded_livestock(
+    livestock_data,
+    gridded_pasture,
+    gridded_cropland,
+    polity_grid
+  ))
+  from_native <- suppressMessages(whep::build_gridded_livestock(
+    polity_ls,
+    gridded_pasture,
+    gridded_cropland,
+    polity_grid
+  ))
+
+  expect_false("area_code" %in% names(from_pin))
+  expect_true("polity_code" %in% names(from_pin))
+  expect_equal(
+    dplyr::arrange(from_pin, year, polity_code, species_group, lon, lat),
+    dplyr::arrange(from_native, year, polity_code, species_group, lon, lat),
+    tolerance = 1e-12
+  )
+  expect_equal(sum(from_pin$heads), sum(livestock_data$heads))
+})
+
+test_that("native livestock reconciles lineage, terminal-year and pre-1961 polities (whep#1812)", {
+  # 1. Routed reporting polities (CYP-RA, ISR-RA, MAR-XESH) resolve onto their
+  #    support polities (CYP-1879-2025, ISR-1979-2025, MAR-1979-2025) in 2015.
+  ls_2015 <- tibble::tribble(
+    ~year, ~polity_code,         ~species_group, ~heads,
+    2015L, "CYP-RA-1975-2025",   "cattle",        1000,
+    2015L, "ISR-RA-1967-2025",   "cattle",        2000,
+    2015L, "MAR-XESH-1975-2025", "cattle",        3000
+  )
+  grid_2015 <- tibble::tribble(
+    ~lon,   ~lat,  ~polity_code,    ~year, ~cell_area_frac,
+    33.25, 35.25, "CYP-1879-2025",  2015L, 1,
+    34.75, 31.75, "ISR-1979-2025",  2015L, 1,
+    -6.75, 33.75, "MAR-1979-2025",  2015L, 1
+  )
+  past_2015 <- tibble::tribble(
+    ~lon,   ~lat,  ~year, ~pasture_ha, ~rangeland_ha,
+    33.25, 35.25, 2015L,  500,         100,
+    34.75, 31.75, 2015L,  500,         100,
+    -6.75, 33.75, 2015L,  500,         100
+  )
+  crop_2015 <- dplyr::transmute(past_2015, lon, lat, year, cropland_ha = 500)
+
+  out_2015 <- suppressMessages(whep::build_gridded_livestock(
+    ls_2015,
+    past_2015,
+    crop_2015,
+    grid_2015
+  ))
+  expect_equal(sum(out_2015$heads), 6000, tolerance = 1e-10)
+
+  # 2. Terminal dissolution year: SUD-1956-2011 in 2011 reclaims SDN + SSD cells.
+  ls_2011 <- tibble::tribble(
+    ~year, ~polity_code,    ~species_group, ~heads,
+    2011L, "SUD-1956-2011", "cattle",        8000
+  )
+  grid_2011 <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~cell_area_frac,
+    30.25, 15.25, "SDN-2011-2025", 2011L, 1,
+    30.25,  7.25, "SSD-2011-2025", 2011L, 1
+  )
+  past_2011 <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~pasture_ha, ~rangeland_ha,
+    30.25, 15.25, 2011L,  600,        0,
+    30.25,  7.25, 2011L,  200,        0
+  )
+  crop_2011 <- dplyr::transmute(past_2011, lon, lat, year, cropland_ha = 400)
+
+  out_2011 <- suppressMessages(whep::build_gridded_livestock(
+    ls_2011,
+    past_2011,
+    crop_2011,
+    grid_2011
+  ))
+  expect_true(all(out_2011$polity_code == "SUD-1956-2011"))
+  expect_equal(sum(out_2011$heads), 8000, tolerance = 1e-10)
+  expect_equal(
+    out_2011$heads[out_2011$lat == 15.25],
+    6000,
+    tolerance = 1e-10
+  )
+
+  # 3. Pre-1961 modern code (USA-1959-2025 in 1931) resolves onto USA-1912-1959.
+  ls_1931 <- tibble::tribble(
+    ~year, ~polity_code,    ~species_group, ~heads,
+    1931L, "USA-1959-2025", "cattle",        4000
+  )
+  grid_1931 <- tibble::tribble(
+    ~lon,   ~lat,  ~polity_code,    ~year, ~cell_area_frac,
+    -95.25, 40.25, "USA-1912-1959", 1931L, 1
+  )
+  past_1931 <- tibble::tribble(
+    ~lon,   ~lat,  ~year, ~pasture_ha, ~rangeland_ha,
+    -95.25, 40.25, 1931L, 1000,        500
+  )
+  crop_1931 <- dplyr::transmute(past_1931, lon, lat, year, cropland_ha = 500)
+
+  out_1931 <- suppressMessages(whep::build_gridded_livestock(
+    ls_1931,
+    past_1931,
+    crop_1931,
+    grid_1931
+  ))
+  expect_equal(sum(out_1931$heads), 4000, tolerance = 1e-10)
+
+  # 4. Policy-12 containment fallback: BDI/RWA -> RWB-1922-1962 in 1961.
+  ls_1961 <- tibble::tribble(
+    ~year, ~polity_code,    ~species_group, ~heads,
+    1961L, "BDI-1922-1962", "cattle",        1200,
+    1961L, "RWA-1922-1962", "cattle",         800
+  )
+  grid_1961 <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~cell_area_frac,
+    29.75, -2.25, "RWB-1922-1962", 1961L, 1
+  )
+  past_1961 <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~pasture_ha, ~rangeland_ha,
+    29.75, -2.25, 1961L, 500,         100
+  )
+  crop_1961 <- dplyr::transmute(past_1961, lon, lat, year, cropland_ha = 300)
+  out_1961 <- suppressMessages(whep::build_gridded_livestock(
+    ls_1961,
+    past_1961,
+    crop_1961,
+    grid_1961
+  ))
+  expect_identical(out_1961$polity_code, "RWB-1922-1962")
+  expect_equal(sum(out_1961$heads), 2000, tolerance = 1e-10)
+
+  # 5. Boundary-keyed legacy pin warns (classed) and drops genuinely uncelled
+  #    polities while conserving heads of all matched polities.
+  ls_subset <- dplyr::bind_rows(
+    livestock_data,
+    tibble::tibble(
+      year = 2000L,
+      area_code = 203L,
+      species_group = "cattle",
+      heads = 500,
+      enteric_ch4_kt = 1,
+      manure_n_mg = 10
+    )
+  )
+  polity_grid <- country_grid |>
+    dplyr::mutate(
+      polity_code = dplyr::if_else(
+        .data$area_code == 1L,
+        "ARM-1991-2025",
+        "AFG-1919-2025"
+      )
+    ) |>
+    dplyr::select(-"area_code")
+  expect_warning(
+    out_sub <- suppressMessages(whep::build_gridded_livestock(
+      ls_subset,
+      gridded_pasture,
+      gridded_cropland,
+      polity_grid
+    )),
+    class = "whep_livestock_unmatched_polity"
+  )
+  expect_equal(sum(out_sub$heads), sum(livestock_data$heads), tolerance = 1e-10)
+})

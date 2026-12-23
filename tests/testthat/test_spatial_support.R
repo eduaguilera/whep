@@ -291,3 +291,57 @@ testthat::test_that(".carbon_cell_support active_polities unhalves DEU and guard
   testthat::expect_identical(auto_pol$polity_code, "DEU-1949-1990")
   testthat::expect_equal(auto_pol$cell_area_frac, 1)
 })
+
+testthat::test_that(".carbon_year_support builds year-aware polity support and .sci_read_country_grid drops snapshot year", {
+  sup <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,     ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~land_area_ha,
+    37.75, 55.75, "F228-1945-1991",       1945L,     1991L,        100000,          100000,         90000,
+    37.75, 55.75, "RUS-1991-2014",        1991L,     2014L,        100000,          100000,         90000,
+    37.75, 55.75, "RUS-2014-2025",        2014L,     2025L,        100000,          100000,         90000,
+    10.25, 51.25, "DEU-1949-1990",        1949L,     1990L,        100000,           90000,         90000,
+    10.25, 51.25, "F78-1949-1990",        1949L,     1990L,        100000,           60000,         60000,
+    10.25, 51.25, "F77-1949-1990",        1949L,     1990L,        100000,           30000,         30000,
+    35.25, -6.25, "TZA-1961-1964",        1961L,     1964L,        100000,           80000,         80000,
+    33.25, 35.25, "CYP-1879-2025",        1879L,     2025L,        100000,           50000,         50000
+  )
+
+  # 1961: USSR active, DEU unhalved (F77/F78 dropped), F215 synthesised from TZA
+  y1961 <- whep:::.carbon_year_support(
+    sup,
+    year = 1961L,
+    active_polities = c(
+      "F228-1945-1991",
+      "DEU-1949-1990",
+      "F215-1961-1964",
+      "CYP-1960-1975"
+    )
+  )
+  testthat::expect_identical(unique(y1961$year), 1961L)
+  testthat::expect_false("area_code" %in% names(y1961))
+  testthat::expect_setequal(
+    y1961$polity_code,
+    c("F228-1945-1991", "DEU-1949-1990", "F215-1961-1964", "CYP-1960-1975")
+  )
+  deu <- dplyr::filter(y1961, .data$polity_code == "DEU-1949-1990")
+  testthat::expect_equal(deu$cell_area_frac, 1, tolerance = 1e-12)
+
+  # 2015: CYP-RA-1975-2025 resolves onto CYP-1879-2025 cells; RUS-2014-2025 active
+  y2015 <- whep:::.carbon_year_support(
+    sup,
+    year = 2015L,
+    active_polities = c("RUS-2014-2025", "CYP-RA-1975-2025")
+  )
+  testthat::expect_setequal(
+    y2015$polity_code,
+    c("RUS-2014-2025", "CYP-RA-1975-2025")
+  )
+
+  # .sci_read_country_grid() is a static snapshot and must not carry year = 2015
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(...) sup,
+    .package = "whep"
+  )
+  snap <- whep:::.sci_read_country_grid(geographic_key = "polity")
+  testthat::expect_false("year" %in% names(snap))
+  testthat::expect_true("polity_code" %in% names(snap))
+})

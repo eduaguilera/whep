@@ -273,19 +273,23 @@ build_soil_carbon_inputs <- function(
   reduce = NULL,
   method = "fodder_pattern"
 ) {
-  static <- if (d$method_crop_weights == "static") {
+  is_dynamic <- isTRUE(d$year_aware_support) ||
+    (!is.null(d$country_grid) && .country_grid_is_dynamic(d$country_grid))
+  static <- if (!is_dynamic && d$method_crop_weights == "static") {
     .sci_support_weights(
       .sci_grid_weights(d$country_grid, d$crop_patterns),
       method,
       d
     )
   }
-  if (is.null(static) && method == "fodder_pattern") {
+  if (!is_dynamic && is.null(static) && method == "fodder_pattern") {
     d$fodder_grid <- .sci_fodder_grid_weights(d$country_grid, d$fodder_patterns)
   }
   faostat <- .sci_faostat_area(d$harvested_area)
   faostat_by_year <- if (!is.null(faostat)) split(faostat, faostat$year)
-  crops_by_year <- if (is.null(static) && !is.null(d$gridded_crops)) {
+  crops_by_year <- if (
+    d$method_crop_weights != "static" && !is.null(d$gridded_crops)
+  ) {
     split(d$gridded_crops, d$gridded_crops$year)
   }
   reduce_takes_layer <- !is.null(reduce) &&
@@ -296,23 +300,41 @@ build_soil_carbon_inputs <- function(
     yr <- as.integer(chunk$year[[1]])
     yr_key <- as.character(yr)
     yr_ha <- if (!is.null(faostat_by_year)) faostat_by_year[[yr_key]]
-    year_layer <- if (is.null(static)) {
+    d_yr <- d
+    if (is_dynamic) {
+      d_yr$country_grid <- .sci_grid_for_year(d, yr, chunk, yr_ha)
+      d_yr$fodder_grid <- NULL
+    }
+    year_layer <- if (d_yr$method_crop_weights != "static") {
       if (!is.null(crops_by_year)) {
-        crops_by_year[[yr_key]] %||% d$gridded_crops[0L, ]
+        crops_by_year[[yr_key]] %||% d_yr$gridded_crops[0L, ]
       } else {
-        .sci_year_layer(d, yr)
+        .sci_year_layer(d_yr, yr)
       }
     }
-    w <- static %||%
-      .sci_support_weights(.sci_year_weights(d, chunk, year_layer), method, d)
-    manure <- .sci_year_cell_manure(yr, d, w$weights)
+    w <- if (!is.null(static)) {
+      static
+    } else if (d_yr$method_crop_weights == "static") {
+      .sci_support_weights(
+        .sci_grid_weights(d_yr$country_grid, d_yr$crop_patterns),
+        method,
+        d_yr
+      )
+    } else {
+      .sci_support_weights(
+        .sci_year_weights(d_yr, chunk, year_layer),
+        method,
+        d_yr
+      )
+    }
+    manure <- .sci_year_cell_manure(yr, d_yr, w$weights)
     gridded <- chunk |>
       .sci_grid_chunk(w$weights, w$fallback, yr_ha) |>
       dplyr::bind_rows(manure$rows) |>
-      .sci_finalise(resolution, d$residue_humification, method) |>
+      .sci_finalise(resolution, d_yr$residue_humification, method) |>
       dplyr::mutate(
-        method_crop_weights = d$method_crop_weights,
-        method_manure_placement = d$manure_placement
+        method_crop_weights = d_yr$method_crop_weights,
+        method_manure_placement = d_yr$manure_placement
       )
     collapsed <- if (is.null(reduce)) {
       gridded
@@ -340,6 +362,44 @@ build_soil_carbon_inputs <- function(
   rm(gridded_parts)
   data.table::setDF(out)
   tibble::as_tibble(out)
+}
+
+# Resolve the cell support for one calendar year `yr`: year-aware polycell
+# support on the turnkey path, interval-filtered on a dynamic caller grid, or
+# stripped of a stale single-year snapshot label (e.g. `year = 2015`) when a
+# static snapshot is handed in for a different year (whep#1812).
+.sci_grid_for_year <- function(d, yr, chunk, yr_ha = NULL) {
+  if (isTRUE(d$year_aware_support)) {
+    prod_pols <- NULL
+    prod_tbl <- d$cell_manure$intake_ctx$production
+    if (
+      is.data.frame(prod_tbl) &&
+        rlang::has_name(prod_tbl, "polity_code") &&
+        rlang::has_name(prod_tbl, "year")
+    ) {
+      prod_pols <- as.character(
+        prod_tbl$polity_code[as.integer(prod_tbl$year) == yr]
+      )
+    }
+    active <- unique(c(
+      as.character(chunk$polity_code),
+      if (!is.null(yr_ha)) as.character(yr_ha$polity_code),
+      prod_pols
+    ))
+    return(.carbon_year_support(
+      d$raw_support,
+      year = yr,
+      active_polities = active
+    ))
+  }
+  grid <- d$country_grid
+  if (rlang::has_name(grid, "year")) {
+    grid_years <- unique(as.integer(grid$year))
+    if (length(grid_years) == 1L && grid_years != yr) {
+      return(dplyr::select(grid, -"year"))
+    }
+  }
+  .filter_country_grid_year(grid, yr)
 }
 
 .sci_support_weights <- function(weights, method, d) {
@@ -470,17 +530,12 @@ build_soil_carbon_inputs <- function(
     !rlang::has_name(support, "area_code") ||
       rlang::has_name(support, "polity_code")
   ) {
-    support <- dplyr::select(
-      support,
-      "lon",
-      "lat",
-      "polity_code",
-      "cell_area_frac"
-    )
+    support <- .sci_engine_support_cols(support, years, "polity_code")
     return(build_gridded_landuse(
       country_areas = .sci_areas_to_polity(
         inputs$country_areas,
-        unique(support$polity_code)
+        support,
+        years = years
       ),
       crop_patterns = inputs$crop_patterns,
       gridded_cropland = inputs$gridded_cropland,
@@ -488,12 +543,10 @@ build_soil_carbon_inputs <- function(
       config = list(years = years)
     ))
   }
-  support <- dplyr::select(support, "lon", "lat", "area_code", "cell_area_frac")
+  support <- .sci_engine_support_cols(support, years, "area_code")
+  folded <- .sci_legacy_lineage_fold(inputs$country_areas, support, years)
   build_gridded_landuse(
-    country_areas = .sci_areas_to_bucket(
-      inputs$country_areas,
-      unique(support$area_code)
-    ),
+    country_areas = .sci_areas_to_bucket(folded, unique(support$area_code)),
     crop_patterns = inputs$crop_patterns,
     gridded_cropland = inputs$gridded_cropland,
     country_grid = support,
@@ -501,16 +554,66 @@ build_soil_carbon_inputs <- function(
   )
 }
 
-.sci_areas_to_polity <- function(country_areas, support_polities = NULL) {
+# Keep only the compartment key, share, and valid temporal metadata covering
+# `years` (dropping a stale single-year snapshot stamp like `year = 2015` when
+# allocating another year, and adding no extra column to static grids).
+.sci_engine_support_cols <- function(support, years, key_col) {
+  yr_req <- if (!is.null(years)) sort(unique(as.integer(years)))
+  time_cols <- character(0L)
+  if (rlang::has_name(support, "year")) {
+    sup_yrs <- unique(as.integer(support$year))
+    if (is.null(yr_req) || all(yr_req %in% sup_yrs)) {
+      time_cols <- "year"
+    }
+  } else {
+    for (pair in list(
+      c("start_year", "end_year"),
+      c("valid_from", "valid_to"),
+      c("from_year", "to_year")
+    )) {
+      if (all(pair %in% names(support))) {
+        time_cols <- pair
+        break
+      }
+    }
+  }
+  dplyr::select(
+    support,
+    dplyr::all_of(c("lon", "lat", key_col, "cell_area_frac", time_cols))
+  )
+}
+
+# Resolve crop harvested areas onto the polities carried by `support_polities`
+# (either a support data frame or a character vector of polity codes). When
+# successor-keyed rows meet a year-aware union support (whep#1817), walks
+# `whep::polities` lineage edges to fold successors onto the active union and
+# sums harvested areas cleanly; warns if any positive area remains unplaced.
+.sci_areas_to_polity <- function(
+  country_areas,
+  support_polities = NULL,
+  years = NULL
+) {
   .crop_alloc_table_years(country_areas)
-  ca <- .ensure_polity_key(country_areas) |>
+  if (nrow(country_areas) == 0L) {
+    return(tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_prod_code = character(),
+      harvested_area_ha = numeric()
+    ))
+  }
+  ca <- country_areas
+  if (!is.null(years)) {
+    ca <- dplyr::filter(ca, as.integer(.data$year) %in% as.integer(years))
+  }
+  ca <- .ensure_polity_key(ca) |>
     dplyr::filter(!is.na(.data$polity_code)) |>
     dplyr::mutate(
       year = as.integer(.data$year),
       polity_code = as.character(.data$polity_code)
     )
-  if (!is.null(support_polities)) {
-    ca <- dplyr::filter(ca, .data$polity_code %in% support_polities)
+  if (!is.null(support_polities) && nrow(ca) > 0L) {
+    ca <- .sci_fold_areas_lineage(ca, support_polities)
   }
   value_cols <- intersect(
     c("harvested_area_ha", "irrigated_area_ha"),
@@ -520,6 +623,155 @@ build_soil_carbon_inputs <- function(
     dplyr::summarise(
       dplyr::across(dplyr::all_of(value_cols), sum),
       .by = c("year", "polity_code", "item_prod_code")
+    )
+}
+
+.sci_fold_areas_lineage <- function(ca, support_polities) {
+  is_grid <- is.data.frame(support_polities)
+  pol_tbl <- NULL
+  unplaced_parts <- list()
+  out_parts <- lapply(sort(unique(ca$year)), function(yr) {
+    sub <- ca[ca$year == yr, , drop = FALSE]
+    sup_pols <- if (is_grid) {
+      unique(as.character(
+        .filter_country_grid_year(support_polities, yr)$polity_code
+      ))
+    } else {
+      unique(as.character(support_polities))
+    }
+    miss <- setdiff(unique(sub$polity_code), sup_pols)
+    if (length(miss) > 0L && length(sup_pols) > 0L) {
+      if (is.null(pol_tbl)) {
+        pol_tbl <<- .polities_attr_table()
+      }
+      walked <- .polity_lineage_walk_codes(miss, yr, sup_pols, pol_tbl)
+      hit <- !is.na(walked)
+      if (any(hit)) {
+        idx <- match(sub$polity_code, names(walked)[hit])
+        sub$polity_code[!is.na(idx)] <- unname(walked[hit])[idx[!is.na(idx)]]
+      }
+    }
+    keep <- sub$polity_code %in% sup_pols
+    if (!all(keep)) {
+      unplaced_parts[[length(unplaced_parts) + 1L]] <<- sub[
+        !keep,
+        ,
+        drop = FALSE
+      ]
+    }
+    sub[keep, , drop = FALSE]
+  })
+  if (length(unplaced_parts) > 0L) {
+    .sci_warn_unplaced_crop_area(dplyr::bind_rows(unplaced_parts), ca)
+  }
+  dplyr::bind_rows(out_parts)
+}
+
+.sci_warn_unplaced_crop_area <- function(unplaced, total_ca) {
+  if (!rlang::has_name(unplaced, "harvested_area_ha")) {
+    return(invisible(NULL))
+  }
+  lost_ha <- sum(unplaced$harvested_area_ha, na.rm = TRUE)
+  if (!is.finite(lost_ha) || lost_ha <= 0) {
+    return(invisible(NULL))
+  }
+  tot_ha <- sum(total_ca$harvested_area_ha, na.rm = TRUE)
+  pct <- if (is.finite(tot_ha) && tot_ha > 0) {
+    round(100 * lost_ha / tot_ha, 2)
+  } else {
+    NA_real_
+  }
+  codes <- sort(unique(unplaced$polity_code))
+  n_codes <- length(codes)
+  cli::cli_warn(
+    c(
+      "!" = "{cli::qty(n_codes)}{n_codes} crop-area polit{?y/ies}
+             ({round(lost_ha / 1e6, 2)} Mha, {pct}% of harvested area) have no
+             matching cell in {.arg country_grid} after lineage resolution and
+             are dropped.",
+      i = "Unplaced {.field polity_code}: {.val {cli::cli_vec(codes, list('vec-trunc' = 12))}}."
+    ),
+    class = "whep_sci_unplaced_crop_area"
+  )
+  invisible(NULL)
+}
+
+# Lineage fold for legacy `area_code`-keyed year-aware supports (whep#1817).
+# Only rekeys via historical predecessor/aggregate edges valid at `yr` in
+# `whep::polities` (or active `polity_cell_support_map.csv`), so artificial
+# post-split buckets such as 206 in 2015 stay untouched and are still refused
+# by `.sci_areas_to_bucket()`.
+.sci_legacy_lineage_fold <- function(country_areas, support, years = NULL) {
+  .crop_alloc_legacy_check(country_areas)
+  ca <- country_areas
+  if (!is.null(years) && nrow(ca) > 0L) {
+    ca <- dplyr::filter(ca, as.integer(.data$year) %in% as.integer(years))
+  }
+  if (nrow(ca) == 0L) {
+    return(ca)
+  }
+  pol_tbl <- NULL
+  map_all <- NULL
+  parts <- lapply(sort(unique(as.integer(ca$year))), function(yr) {
+    sub <- ca[as.integer(ca$year) == yr, , drop = FALSE]
+    sup_yr <- .filter_country_grid_year(support, yr)
+    sup_codes <- unique(as.integer(sup_yr$area_code))
+    miss_ac <- setdiff(unique(as.integer(sub$area_code)), sup_codes)
+    if (length(miss_ac) == 0L || length(sup_codes) == 0L) {
+      return(sub)
+    }
+    sup_map <- suppressWarnings(
+      .ensure_polity_key(tibble::tibble(area_code = sup_codes, year = yr))
+    )
+    sup_map <- sup_map[!is.na(sup_map$polity_code), , drop = FALSE]
+    if (nrow(sup_map) == 0L) {
+      return(sub)
+    }
+    if (is.null(pol_tbl)) {
+      pol_tbl <<- .polities_attr_table()
+      map_all <<- .cell_polity_support_map()
+    }
+    p_idx <- match(sup_map$polity_code, pol_tbl$polity_code)
+    in_span <- !is.na(p_idx) &
+      pol_tbl$start_year[p_idx] <= yr &
+      yr < pol_tbl$end_year[p_idx]
+    in_map <- sup_map$polity_code %in%
+      .cpy_active_map(map_all, yr)$target_polity_code
+    sup_map <- sup_map[in_span | in_map, , drop = FALSE]
+    if (nrow(sup_map) == 0L) {
+      return(sub)
+    }
+    miss_map <- suppressWarnings(
+      .ensure_polity_key(tibble::tibble(area_code = miss_ac, year = yr))
+    )
+    miss_map <- miss_map[!is.na(miss_map$polity_code), , drop = FALSE]
+    if (nrow(miss_map) == 0L) {
+      return(sub)
+    }
+    walked <- .polity_lineage_walk_codes(
+      miss_map$polity_code,
+      yr,
+      sup_map$polity_code,
+      pol_tbl
+    )
+    target_pol <- unname(walked[miss_map$polity_code])
+    target_ac <- sup_map$area_code[match(target_pol, sup_map$polity_code)]
+    hit <- !is.na(target_ac)
+    if (any(hit)) {
+      idx <- match(as.integer(sub$area_code), miss_map$area_code[hit])
+      sub$area_code[!is.na(idx)] <- as.integer(target_ac[hit][idx[!is.na(idx)]])
+    }
+    sub
+  })
+  out <- dplyr::bind_rows(parts)
+  value_cols <- intersect(
+    c("harvested_area_ha", "irrigated_area_ha"),
+    names(out)
+  )
+  out |>
+    dplyr::summarise(
+      dplyr::across(dplyr::all_of(value_cols), sum),
+      .by = c("year", "area_code", "item_prod_code")
     )
 }
 
@@ -662,8 +914,7 @@ build_soil_carbon_inputs <- function(
   npp <- data$npp %||% .sci_read_npp(years)
   harvested_area <- data$harvested_area %||%
     (if (is.null(data$npp)) .sci_read_harvested_area(years) else NULL)
-  country_grid <- data$country_grid %||%
-    .sci_read_country_grid(geographic_key = "polity")
+  sup <- .sci_resolve_support(data$country_grid)
   gridded_crops <- if (weights != "static") data$gridded_crops
   npp <- .cb_to_polity_only(npp)
   if (!is.null(harvested_area)) {
@@ -672,7 +923,6 @@ build_soil_carbon_inputs <- function(
   if (!is.null(gridded_crops)) {
     gridded_crops <- .cb_to_polity_only(gridded_crops)
   }
-  country_grid <- .cb_to_polity_only(country_grid, allow_static = TRUE)
   fodder_patterns <- if (method == "fodder_pattern") {
     data$fodder_patterns %||% .sci_read_fodder_patterns()
   }
@@ -688,7 +938,9 @@ build_soil_carbon_inputs <- function(
       .sci_cell_manure_inputs(data, years)
     },
     manure_placement = manure,
-    country_grid = country_grid,
+    country_grid = sup$country_grid,
+    raw_support = sup$raw_support,
+    year_aware_support = sup$year_aware_support,
     crop_patterns = if (static) {
       data$crop_patterns %||% .sci_read_crop_patterns()
     },
@@ -698,6 +950,48 @@ build_soil_carbon_inputs <- function(
     harvested_area = harvested_area,
     residue_humification = data$residue_humification %||%
       whep::residue_humification
+  )
+}
+
+# Resolve the cell support once per build: default turnkey runs read the
+# unfolded `polycell_support` pin and slice it year-aware per year inside
+# `.sci_grid_and_finalise()`, while caller-supplied grids are preserved as
+# given (whep#1812).
+.sci_resolve_support <- function(country_grid) {
+  if (is.null(country_grid)) {
+    raw <- read_polycell_support()
+    if (all(c("start_year", "end_year") %in% names(raw))) {
+      return(list(
+        country_grid = NULL,
+        raw_support = raw,
+        year_aware_support = TRUE
+      ))
+    }
+    cg <- .carbon_cell_support(raw, geographic_key = "polity") |>
+      .cb_to_polity_only(allow_static = TRUE) |>
+      dplyr::select(-dplyr::any_of("year"))
+    return(list(
+      country_grid = cg,
+      raw_support = NULL,
+      year_aware_support = FALSE
+    ))
+  }
+  is_raw <- all(
+    c("start_year", "end_year", "cell_area_ha", "land_area_ha") %in%
+      names(country_grid)
+  ) &&
+    !rlang::has_name(country_grid, "cell_area_frac")
+  if (is_raw) {
+    return(list(
+      country_grid = NULL,
+      raw_support = .cb_to_polity_only(country_grid, allow_static = TRUE),
+      year_aware_support = TRUE
+    ))
+  }
+  list(
+    country_grid = .cb_to_polity_only(country_grid, allow_static = TRUE),
+    raw_support = NULL,
+    year_aware_support = FALSE
   )
 }
 
@@ -1863,7 +2157,8 @@ build_soil_carbon_inputs <- function(
 # never `land_area_ha / cell_area_ha`, which would remove the water twice from
 # an already land-only quantity.
 .sci_read_country_grid <- function(geographic_key = NULL) {
-  .carbon_cell_support(geographic_key = geographic_key)
+  out <- .carbon_cell_support(geographic_key = geographic_key)
+  dplyr::select(out, -dplyr::any_of("year"))
 }
 
 # Per-cell crop harvested area (ha) used to grid the polity-crop carbon masses.
