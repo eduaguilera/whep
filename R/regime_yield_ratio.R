@@ -382,6 +382,7 @@ split_regime_yield <- function(
     get_primary_production(
       years = .ryr_bound_years()
     )
+  production <- .ryr_trim_production(production)
   bounds <- .ryr_yield_bounds(
     production,
     bound,
@@ -666,7 +667,11 @@ split_regime_yield <- function(
   spam <- .ryr_once(
     data,
     "spam_totals",
-    .ryr_spam_totals(data$spam %||% read_spam_yields("2010"))
+    if (is.null(data$spam)) {
+      .read_spam_country_totals("2010")
+    } else {
+      .ryr_spam_totals(data$spam)
+    }
   )
   pairs <- pairs |>
     dplyr::left_join(
@@ -1934,22 +1939,48 @@ split_regime_yield <- function(
 
 # -- Split and bound ----------------------------------------------------------
 
-# Each item's national yields (production over harvested area) over
-# 1961-2023, one row per polity, item and year, with the polity's WHEP region
-# from `whep::polity_regions`. A duplicated national value would weigh twice,
-# so it is refused.
-.ryr_national_yields <- function(production) {
+# Strip the ~1.5 GB `.cb_extracts` attribute (issue #1832) and keep only the
+# 1961-2023 tonnes/ha rows and columns needed for national yield bounds,
+# without mutating a caller-supplied table.
+.ryr_trim_production <- function(production) {
   .ryr_require_cols(
     production,
     c("year", "item_prod_code", "unit", "value"),
     "production"
   )
-  production <- .ryr_ensure_polity(production, "production", year_col = "year")
+  attr(production, ".cb_extracts") <- NULL
+  keep_cols <- intersect(
+    c(
+      "year",
+      "item_prod_code",
+      "unit",
+      "value",
+      "polity_code",
+      "reporting_polity_code",
+      "area_code"
+    ),
+    names(production)
+  )
+  keep_rows <- production$year %in%
+    .ryr_bound_years() &
+    production$unit %in% c("tonnes", "ha")
+  tibble::new_tibble(
+    rlang::set_names(
+      lapply(keep_cols, \(col) production[[col]][keep_rows]),
+      keep_cols
+    ),
+    nrow = sum(keep_rows)
+  )
+}
+
+# Each item's national yields (production over harvested area) over
+# 1961-2023, one row per polity, item and year, with the polity's WHEP region
+# from `whep::polity_regions`. A duplicated national value would weigh twice,
+# so it is refused.
+.ryr_national_yields <- function(production) {
+  production <- .ryr_trim_production(production) |>
+    .ryr_ensure_polity("production", year_col = "year")
   long <- production |>
-    dplyr::filter(
-      .data$unit %in% c("tonnes", "ha"),
-      .data$year %in% .ryr_bound_years()
-    ) |>
     dplyr::transmute(
       polity_code = as.character(.data$polity_code),
       item_prod_code = as.integer(.data$item_prod_code),
@@ -2300,6 +2331,9 @@ split_regime_yield <- function(
   production = NULL,
   data = NULL
 ) {
+  if (!is.null(production)) {
+    production <- .ryr_trim_production(production)
+  }
   ratio <- ratio %||% build_regime_yield_ratio(cells = cells, data = data)
   key <- c("lon", "lat", ".ryr_polity", "item_prod_code", "year")
   cells_pol <- dplyr::mutate(

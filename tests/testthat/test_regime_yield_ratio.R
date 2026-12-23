@@ -1008,9 +1008,14 @@ testthat::test_that("split inputs are checked", {
   }
   luh2_cft <- whep:::.read_luh2_cft
   testthat::local_mocked_bindings(
-    read_spam_yields = function(...) {
+    .read_spam_country_totals = function(...) {
       count("spam")
-      .ryr_spam_fixture()
+      whep:::.ryr_spam_totals(.ryr_spam_fixture())
+    },
+    read_spam_yields = function(...) {
+      rlang::abort(
+        "build_regime_yield_ratio() must stream SPAM totals, not call read_spam_yields()."
+      )
     },
     whep_read_file = function(file_alias, ...) {
       count(file_alias)
@@ -1340,4 +1345,168 @@ testthat::test_that("split_regime_yield() and .ryr_item_split() run natively on 
 testthat::test_that("the shared builds and their data were never mutated", {
   expect_memo_fixtures_untouched("ryr_")
   testthat::expect_identical(.ryr_shared_data(), .ryr_data())
+})
+
+testthat::test_that("build_regime_yield_ratio() streams SPAM totals identically without yield files (#1825)", {
+  base <- withr::local_tempdir()
+  ext <- file.path(base, "2010", "extracted")
+  dir.create(ext, recursive = TRUE)
+
+  write_member <- function(fname, letter, tech, unit, whea, maiz) {
+    suffix <- if (identical(tech, "I")) "_i" else "_r"
+    df <- data.frame(
+      iso3 = c("ESP", "ESP", "FRA"),
+      alloc_key = c("A1", "A2", "A3"),
+      cell5m = c(10L, 20L, 30L),
+      x = c(-3.25, -3.75, 2.25),
+      y = c(40.25, 40.25, 46.25),
+      rec_type = letter,
+      tech_type = tech,
+      unit = unit,
+      name_cntr = c("Spain", "Spain", "France"),
+      name_adm1 = c("M", "T", "P"),
+      name_adm2 = c("M", "T", "P"),
+      check.names = FALSE,
+      stringsAsFactors = FALSE
+    )
+    df[[paste0("whea", suffix)]] <- whea
+    df[[paste0("maiz", suffix)]] <- maiz
+    utils::write.csv(df, file.path(ext, fname), row.names = FALSE)
+  }
+
+  write_member(
+    "spam_2010_harvested_area_i.csv",
+    "H",
+    "I",
+    "ha",
+    c(40, 60, 0),
+    c(10, 0, 0)
+  )
+  write_member(
+    "spam_2010_harvested_area_r.csv",
+    "H",
+    "R",
+    "ha",
+    c(150, 250, 500),
+    c(5, 5, 0)
+  )
+  write_member(
+    "spam_2010_production_i.csv",
+    "P",
+    "I",
+    "mt",
+    c(200, 300, 0),
+    c(60, 0, 0)
+  )
+  write_member(
+    "spam_2010_production_r.csv",
+    "P",
+    "R",
+    "mt",
+    c(450, 750, 3500),
+    c(5, 5, 0)
+  )
+  write_member(
+    "spam_2010_yield_i.csv",
+    "Y",
+    "I",
+    "kg/ha",
+    c(5000, 5000, 0),
+    c(6000, 0, 0)
+  )
+  write_member(
+    "spam_2010_yield_r.csv",
+    "Y",
+    "R",
+    "kg/ha",
+    c(3000, 3000, 7000),
+    c(1000, 1000, 0)
+  )
+
+  spam_tbl <- whep::read_spam_yields("2010", dir = base)
+  # Remove yield CSVs to prove the default streaming path never reads them.
+  unlink(c(
+    file.path(ext, "spam_2010_yield_i.csv"),
+    file.path(ext, "spam_2010_yield_r.csv")
+  ))
+
+  cells <- dplyr::bind_rows(
+    .ryr_cell(203, 15, 2010),
+    .ryr_cell(68, 15, 2010),
+    .ryr_cell(203, 56, 2010)
+  )
+  data_injected <- .ryr_data()
+  data_injected$spam <- spam_tbl
+  data_streamed <- data_injected
+  data_streamed$spam <- NULL
+
+  withr::local_envvar(WHEP_SPAM_DIR = base)
+  out_injected <- whep::build_regime_yield_ratio(cells, data = data_injected)
+  out_streamed <- whep::build_regime_yield_ratio(cells, data = data_streamed)
+
+  testthat::expect_identical(out_streamed, out_injected)
+})
+
+testthat::test_that("split_regime_yield() strips .cb_extracts and filters bound years before bounds (#1832)", {
+  prod_clean <- .ryr_bound_production()
+  prod_heavy <- dplyr::bind_rows(
+    prod_clean,
+    tibble::tibble(
+      year = c(1850L, 1960L, 2010L),
+      polity_code = c("ESP-1800-2025", "ESP-1800-2025", "ESP-1800-2025"),
+      item_prod_code = c(15L, 15L, 15L),
+      unit = c("tonnes", "ha", "heads"),
+      value = c(9999, 1, 500)
+    )
+  ) |>
+    dplyr::mutate(extra_col = "unused")
+  extracts <- list(fake_extract = seq_len(100L))
+  attr(prod_heavy, ".cb_extracts") <- extracts
+
+  # Works on both tibble and data.table without mutating caller's attribute.
+  for (obj in list(prod_heavy, data.table::as.data.table(prod_heavy))) {
+    attr(obj, ".cb_extracts") <- extracts
+    trimmed <- whep:::.ryr_trim_production(obj)
+    testthat::expect_s3_class(trimmed, "tbl_df")
+    testthat::expect_null(attr(trimmed, ".cb_extracts"))
+    testthat::expect_null(attr(trimmed, ".internal.selfref"))
+    testthat::expect_true(all(trimmed$year %in% 1961:2023))
+    testthat::expect_true(all(trimmed$unit %in% c("tonnes", "ha")))
+    testthat::expect_false("extra_col" %in% names(trimmed))
+    testthat::expect_identical(attr(obj, ".cb_extracts"), extracts)
+  }
+
+  # Spy on .ryr_yield_bounds() to prove split_regime_yield() strips
+  # .cb_extracts and limits years/units before computing bounds, both when
+  # `production` is passed and when fetched from get_primary_production().
+  seen <- list()
+  real_bounds <- whep:::.ryr_yield_bounds
+  testthat::local_mocked_bindings(
+    get_primary_production = function(years = NULL, ...) prod_heavy,
+    .ryr_yield_bounds = function(production, bound, items) {
+      seen[[length(seen) + 1L]] <<- list(
+        has_attr = !is.null(attr(production, ".cb_extracts")),
+        years_ok = all(production$year %in% 1961:2023),
+        units_ok = all(production$unit %in% c("tonnes", "ha")),
+        has_extra = "extra_col" %in% names(production)
+      )
+      real_bounds(production, bound, items)
+    },
+    .package = "whep"
+  )
+
+  cells <- .ryr_split_cells()
+  out_clean <- whep::split_regime_yield(cells, production = prod_clean)
+  out_passed <- whep::split_regime_yield(cells, production = prod_heavy)
+  out_fetched <- whep::split_regime_yield(cells)
+
+  testthat::expect_identical(out_passed, out_clean)
+  testthat::expect_identical(out_fetched, out_clean)
+  testthat::expect_length(seen, 3L)
+  for (obs in seen) {
+    testthat::expect_false(obs$has_attr)
+    testthat::expect_true(obs$years_ok)
+    testthat::expect_true(obs$units_ok)
+    testthat::expect_false(obs$has_extra)
+  }
 })
