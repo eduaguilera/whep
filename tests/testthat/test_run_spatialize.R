@@ -1342,3 +1342,19 @@ testthat::test_that("admin gate share helpers work natively on pure polity_code"
     "repeat"
   )
 })
+
+testthat::test_that(".read_polycell_country_grid succeeds on polity-only polycell_support (whep#1811)", {
+  poly_support <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    0.25, 40.25, "ESP-1800-2025", 1800L,       2025L,     3000,          2400
+  )
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(...) poly_support,
+    .package = "whep"
+  )
+  grid <- suppressMessages(whep:::.read_polycell_country_grid())
+  testthat::expect_true("polity_code" %in% names(grid))
+  testthat::expect_false("area_code" %in% names(grid))
+  testthat::expect_identical(grid$polity_code, "ESP-1800-2025")
+  testthat::expect_equal(grid$cell_area_frac, 1, tolerance = 1e-12)
+})

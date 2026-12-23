@@ -355,15 +355,6 @@ build_gridded_landuse <- function(
   if (rlang::has_name(country_areas, "level_polity_code")) {
     .check_irrigation_within_area(country_areas)
   }
-  if (native && any(country_areas$irrigated_area_ha > 0, na.rm = TRUE)) {
-    .check_polity_prepared_water(list(
-      country_areas = country_areas,
-      gridded_cropland = gridded_cropland,
-      country_grid = country_grid
-    ))
-  }
-  gridded_cropland <- .ensure_gridded_irrigation(gridded_cropland)
-
   if (!is.null(years)) {
     years <- sort(unique(as.integer(years)))
     filtered <- .filter_landuse_years(
@@ -376,6 +367,17 @@ build_gridded_landuse <- function(
     gridded_cropland <- filtered$gridded_cropland
     type_cropland <- filtered$type_cropland
   }
+  if (native && any(country_areas$irrigated_area_ha > 0, na.rm = TRUE)) {
+    .check_polity_prepared_water(
+      list(
+        country_areas = country_areas,
+        gridded_cropland = gridded_cropland,
+        country_grid = country_grid
+      ),
+      years = years
+    )
+  }
+  gridded_cropland <- .ensure_gridded_irrigation(gridded_cropland)
 
   # Reconcile the national table's polity vintage with the grid's before the
   # match is judged. Where the grid is year-aware the two disagree by
