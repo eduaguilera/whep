@@ -3251,3 +3251,200 @@ testthat::test_that("build_nitrogen_balance runs polity_code-only with residues,
     class = "whep_missing_polity_key"
   )
 })
+
+testthat::test_that(".nb_inputs and .nb_input_methods preserve exact sums and method stamps", {
+  # Covers constant method columns, mixed method stamps within a group,
+  # all-NA / empty-string groups, single-row groups, duplicate fert_types,
+  # missing fert_types, NA keys, and grid + polity resolutions.
+  inputs <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~item_cbs_code, ~year, ~fert_type, ~n_input_t,
+    ~method_recycling_n, ~method_synthetic, ~method_deposition,
+    ~method_deposition_scope, ~method_human_population, ~method_manure,
+    ~method_unattributed,
+    0.25, 50.25, "ESP-1846-2025", 2511L, 2010L, "synthetic", 1.5,
+    NA_character_, "zeta", NA_character_, NA_character_, NA_character_,
+    NA_character_, NA_character_,
+    0.25, 50.25, "ESP-1846-2025", 2511L, 2010L, "synthetic", 2.5,
+    NA_character_, "alpha", NA_character_, NA_character_, NA_character_,
+    NA_character_, NA_character_,
+    0.25, 50.25, "ESP-1846-2025", 2511L, 2010L, "deposition", 0.5,
+    NA_character_, "", "hani_raw", "land", NA_character_,
+    NA_character_, "b_rule",
+    0.25, 50.25, "ESP-1846-2025", 2511L, 2010L, "som_mineralization", 2.0,
+    NA_character_, NA_character_, NA_character_, NA_character_, NA_character_,
+    NA_character_, "a_rule",
+    0.75, 50.25, "ESP-1846-2025", 2511L, 2010L, "recycling", 3.0,
+    "residue_soil_returned", NA_character_, NA_character_, NA_character_,
+    NA_character_, NA_character_, NA_character_,
+    1.25, 50.25, "FRA-1945-2025", NA_integer_, 2010L, "deposition", 0.4,
+    NA_character_, NA_character_, "hani_corrected", "land", NA_character_,
+    NA_character_, "c_rule",
+    1.25, 50.25, "FRA-1945-2025", NA_integer_, 2010L, "human", 0.6,
+    NA_character_, NA_character_, NA_character_, NA_character_, NA_character_,
+    NA_character_, "a_rule",
+    2.25, 50.25, "DEU-1990-2025", 3000L, 2010L, "excreta", 5.0,
+    NA_character_, NA_character_, NA_character_, NA_character_, NA_character_,
+    "gleam_manure", NA_character_
+  )
+  snapshot <- inputs
+
+  for (res in c("grid", "polity")) {
+    key <- whep:::.nb_key(res)
+    got <- whep:::.nb_inputs(inputs, key)
+    got_m <- whep:::.nb_input_methods(inputs, key)
+
+    testthat::expect_s3_class(got, "tbl_df")
+    testthat::expect_s3_class(got_m, "tbl_df")
+    testthat::expect_false(inherits(got, "data.table"))
+    testthat::expect_false(inherits(got_m, "data.table"))
+
+    method_cols <- intersect(whep:::.nb_input_method_cols(), names(inputs))
+    ref_m <- dplyr::summarise(
+      inputs,
+      dplyr::across(dplyr::all_of(method_cols), whep:::.nb_method_stamp),
+      .by = dplyr::all_of(key)
+    )
+    ref_wide <- inputs |>
+      dplyr::summarise(
+        n_input_t = sum(.data$n_input_t, na.rm = TRUE),
+        .by = dplyr::all_of(c(key, "fert_type"))
+      ) |>
+      tidyr::pivot_wider(
+        names_from = "fert_type",
+        values_from = "n_input_t",
+        values_fill = 0
+      ) |>
+      whep:::.nb_ensure_fert_cols() |>
+      whep:::.nb_input_totals() |>
+      dplyr::left_join(ref_m, by = key)
+
+    testthat::expect_identical(got_m, ref_m)
+    testthat::expect_equal(got, ref_wide, tolerance = 1e-14)
+    testthat::expect_identical(names(got), names(ref_wide))
+  }
+
+  # Explicit spot checks on grid output: mixed, constant, sparse, all-NA, missing
+  grid_out <- whep:::.nb_inputs(inputs, whep:::.nb_key("grid"))
+  testthat::expect_identical(
+    grid_out$method_synthetic,
+    c("alpha|zeta", NA_character_, NA_character_, NA_character_)
+  )
+  testthat::expect_identical(
+    grid_out$method_deposition_scope,
+    c("land", NA_character_, "land", NA_character_)
+  )
+  testthat::expect_identical(
+    grid_out$method_human_population,
+    rep(NA_character_, 4L)
+  )
+  testthat::expect_identical(
+    grid_out$method_unattributed,
+    c("a_rule|b_rule", NA_character_, "a_rule|c_rule", NA_character_)
+  )
+  testthat::expect_equal(grid_out$synthetic, c(4, 0, 0, 0))
+  testthat::expect_equal(grid_out$bnf, rep(0, 4L))
+  testthat::expect_equal(grid_out$n_input_full_t, c(6.5, 0, 1.0, 5.0))
+  testthat::expect_equal(grid_out$n_input_for_n2o_t, c(6.0, 3.0, 0.6, 5.0))
+  testthat::expect_identical(inputs, snapshot)
+})
+
+testthat::test_that(".nb_inputs handles empty inputs, no method cols, and >30 unique stamps", {
+  key <- whep:::.nb_key("polity")
+  empty <- tibble::tibble(
+    polity_code = character(),
+    item_cbs_code = integer(),
+    year = integer(),
+    fert_type = character(),
+    n_input_t = numeric(),
+    method_synthetic = character()
+  )
+  got_empty <- whep:::.nb_inputs(empty, key)
+  testthat::expect_equal(nrow(got_empty), 0L)
+  testthat::expect_true(all(
+    c(
+      names(whep:::.nb_fert_type_map),
+      "n_input_full_t",
+      "method_synthetic"
+    ) %in%
+      names(got_empty)
+  ))
+  testthat::expect_equal(nrow(whep:::.nb_input_methods(empty, key)), 0L)
+
+  bare <- tibble::tibble(
+    polity_code = "ESP-1846-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    fert_type = "synthetic",
+    n_input_t = 12
+  )
+  testthat::expect_null(whep:::.nb_input_methods(bare, key))
+  got_bare <- whep:::.nb_inputs(bare, key)
+  testthat::expect_equal(got_bare$synthetic, 12)
+  testthat::expect_equal(got_bare$n_input_full_t, 12)
+
+  # >30 distinct values in one group exercises the non-bitmask fallback branch
+  stamps <- paste0("m_", sprintf("%02d", seq_len(35L)))
+  many <- tibble::tibble(
+    polity_code = rep(c("ESP-1846-2025", "FRA-1945-2025"), c(35L, 3L)),
+    item_cbs_code = 2511L,
+    year = 2010L,
+    fert_type = "synthetic",
+    n_input_t = 1,
+    method_synthetic = c(rev(stamps), "m_02", NA_character_, "m_01")
+  )
+  got_many <- whep:::.nb_inputs(many, key)
+  testthat::expect_identical(
+    got_many$method_synthetic,
+    c(paste(sort(stamps), collapse = "|"), "m_01|m_02")
+  )
+  testthat::expect_equal(got_many$synthetic, c(35, 3))
+})
+
+testthat::test_that(".nb_pool_loss_rows matches excreta weighting and fallback separation", {
+  key <- whep:::.nb_key("grid")
+  rows <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~item_cbs_code, ~year, ~fert_type, ~n_input_t,
+    ~excreta_cpp_share, ~method_excreta_species,
+    0.25, 50.25, "ESP-1846-2025", 3000L, 2010L, "excreta", 2, 0.2,
+    "engine_livestock_category",
+    0.25, 50.25, "ESP-1846-2025", 3000L, 2010L, "excreta", 3, 0.7,
+    "faostat_species_group",
+    0.25, 50.25, "ESP-1846-2025", 3000L, 2010L, "excreta", 5, NA_real_,
+    "fallback_label_no_species",
+    0.25, 50.25, "FRA-1945-2025", 3000L, 2010L, "excreta", 4, 0.5,
+    "engine_livestock_category",
+    0.25, 50.25, "FRA-1945-2025", 3000L, 2010L, "excreta", 2, NA_real_,
+    "unknown_src",
+    0.25, 50.25, "DEU-1990-2025", 3000L, 2010L, "excreta", 0, NA_real_,
+    "engine_livestock_category",
+    0.25, 50.25, "ESP-1846-2025", 2511L, 2010L, "synthetic", 1, NA_real_,
+    NA_character_,
+    0.25, 50.25, "ESP-1846-2025", 2511L, 2010L, "synthetic", 2, NA_real_,
+    NA_character_
+  )
+  got <- whep:::.nb_pool_loss_rows(rows, key)
+
+  testthat::expect_equal(nrow(got), 5L)
+  testthat::expect_equal(got$n_input_t, c(5, 5, 6, 0, 3))
+  testthat::expect_equal(
+    got$excreta_cpp_share,
+    c((2 * 0.2 + 3 * 0.7) / 5, NA_real_, NA_real_, NA_real_, NA_real_),
+    tolerance = 1e-14
+  )
+  testthat::expect_identical(
+    got$method_excreta_species,
+    c(
+      "engine_livestock_category|faostat_species_group",
+      "fallback_label_no_species",
+      "unknown_src",
+      "no_excreta_n",
+      NA_character_
+    )
+  )
+
+  # Without excreta_cpp_share column
+  bare <- dplyr::select(rows, -"excreta_cpp_share", -"method_excreta_species")
+  got_bare <- whep:::.nb_pool_loss_rows(bare, key)
+  testthat::expect_equal(nrow(got_bare), 4L)
+  testthat::expect_equal(got_bare$n_input_t, c(10, 6, 0, 3))
+})

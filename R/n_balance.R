@@ -617,16 +617,9 @@ build_nitrogen_balance <- function(
   key <- split$key
   loss <- split$n_inputs |>
     dplyr::filter(.data$fert_type %in% .nb_n2o_fert_types()) |>
-    dplyr::summarise(
-      n_input_t = sum(.data$n_input_t),
-      .by = dplyr::all_of(c(key, "fert_type"))
-    ) |>
+    .nb_sum_by("n_input_t", c(key, "fert_type"), na_rm = FALSE) |>
     dplyr::mutate(fert_type = .nb_loss_fert_type(.data$fert_type))
-  key_n <- dplyr::summarise(
-    split$n_inputs,
-    n_input_t = sum(.data$n_input_t),
-    .by = dplyr::all_of(key)
-  )
+  key_n <- .nb_sum_by(split$n_inputs, "n_input_t", key, na_rm = FALSE)
   # A balance key with no input row in build_n_inputs()' own ledger (one
   # that only an output term opened) received no input N: a structural zero.
   balance <- split$x |>
@@ -726,23 +719,53 @@ build_nitrogen_balance <- function(
 # sum) and n_input_for_n2o_t is a separate sum that DOES include it, as the
 # source's N2O input sum does.
 .nb_inputs <- function(n_inputs, key) {
-  provenance <- .nb_input_methods(n_inputs, key)
-  wide <- n_inputs |>
-    dplyr::summarise(
-      n_input_t = sum(.data$n_input_t, na.rm = TRUE),
-      .by = dplyr::all_of(c(key, "fert_type"))
-    ) |>
-    tidyr::pivot_wider(
-      names_from = "fert_type",
-      values_from = "n_input_t",
-      values_fill = 0
-    ) |>
+  grp <- .nb_group_index(n_inputs, key)
+  wide <- .nb_pivot_inputs(n_inputs, grp) |>
     .nb_ensure_fert_cols()
   out <- .nb_input_totals(wide)
-  if (is.null(provenance)) {
+  method_cols <- intersect(.nb_input_method_cols(), names(n_inputs))
+  if (length(method_cols) == 0L) {
     return(out)
   }
-  dplyr::left_join(out, provenance, by = key)
+  stamps <- .nb_stamp_cols(n_inputs, method_cols, grp)
+  tibble::new_tibble(c(as.list(out), stamps), nrow = grp$n)
+}
+
+.nb_pivot_inputs <- function(n_inputs, grp) {
+  n_groups <- grp$n
+  if (n_groups == 0L) {
+    return(grp$keys)
+  }
+  ft <- as.character(n_inputs$fert_type)
+  if (anyNA(ft)) {
+    ft[is.na(ft)] <- "NA"
+  }
+  ft_levels <- unique(ft)
+  dt <- data.table::setDT(list(
+    .nb_gid = grp$gid,
+    .nb_ft = match(ft, ft_levels),
+    .nb_val = as.double(n_inputs$n_input_t)
+  ))
+  summed <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c(".nb_gid", ".nb_ft"),
+    .SDcols = ".nb_val"
+  ]
+  s_gid <- summed[[".nb_gid"]]
+  s_ft <- summed[[".nb_ft"]]
+  s_val <- summed[[".nb_val"]]
+  by_ft <- split(
+    seq_along(s_ft),
+    factor(s_ft, levels = seq_along(ft_levels))
+  )
+  wide_cols <- lapply(seq_along(ft_levels), \(k) {
+    vec <- numeric(n_groups)
+    idx <- by_ft[[k]]
+    vec[s_gid[idx]] <- s_val[idx]
+    vec
+  }) |>
+    rlang::set_names(ft_levels)
+  tibble::new_tibble(c(as.list(grp$keys), wide_cols), nrow = n_groups)
 }
 
 # The input aggregates, recomputed from the per-fert_type columns wherever
@@ -802,18 +825,142 @@ build_nitrogen_balance <- function(
 }
 
 .nb_input_methods <- function(n_inputs, key) {
-  method_cols <- intersect(
-    .nb_input_method_cols(),
-    names(n_inputs)
-  )
+  method_cols <- intersect(.nb_input_method_cols(), names(n_inputs))
   if (length(method_cols) == 0L) {
     return(NULL)
   }
-  dplyr::summarise(
-    n_inputs,
-    dplyr::across(dplyr::all_of(method_cols), .nb_method_stamp),
-    .by = dplyr::all_of(key)
+  grp <- .nb_group_index(n_inputs, key)
+  stamps <- .nb_stamp_cols(n_inputs, method_cols, grp)
+  tibble::new_tibble(c(as.list(grp$keys), stamps), nrow = grp$n)
+}
+
+.nb_stamp_cols <- function(df, cols, grp) {
+  lapply(cols, \(col) .nb_stamp_by_group(df[[col]], grp$gid, grp$n)) |>
+    rlang::set_names(cols)
+}
+
+.nb_group_index <- function(df, key) {
+  n_rows <- nrow(df)
+  if (n_rows == 0L) {
+    return(list(
+      gid = integer(),
+      keys = tibble::as_tibble(df[0L, key, drop = FALSE]),
+      n = 0L
+    ))
+  }
+  kdt <- data.table::setDT(as.list(df)[key])
+  rank <- data.table::frankv(
+    kdt,
+    cols = key,
+    ties.method = "dense",
+    na.last = TRUE
   )
+  u <- unique(rank)
+  n_groups <- length(u)
+  inv <- integer(n_groups)
+  inv[u] <- seq_len(n_groups)
+  gid <- inv[rank]
+  rep_idx <- integer(n_groups)
+  rep_idx[gid] <- seq_len(n_rows)
+  keys <- lapply(key, \(col) df[[col]][rep_idx]) |>
+    rlang::set_names(key) |>
+    tibble::new_tibble(nrow = n_groups)
+  list(gid = gid, keys = keys, n = n_groups)
+}
+
+.nb_stamp_by_group <- function(x, gid, n_groups, drop_empty = TRUE) {
+  if (n_groups == 0L) {
+    return(character())
+  }
+  if (!is.character(x)) {
+    x <- as.character(x)
+  }
+  valid <- if (drop_empty) !is.na(x) & nzchar(x) else !is.na(x)
+  if (!any(valid)) {
+    return(rep(NA_character_, n_groups))
+  }
+  if (all(valid)) {
+    vx <- x
+    vg <- gid
+  } else {
+    vx <- x[valid]
+    vg <- gid[valid]
+  }
+  u <- sort(unique(vx))
+  k <- length(u)
+  if (k == 1L) {
+    out <- rep(NA_character_, n_groups)
+    out[vg] <- u
+    return(out)
+  }
+  code <- match(vx, u)
+  slot <- integer(n_groups)
+  slot[vg] <- code
+  mixed <- code != slot[vg]
+  out <- rep(NA_character_, n_groups)
+  pos <- slot > 0L
+  out[pos] <- u[slot[pos]]
+  if (!any(mixed)) {
+    return(out)
+  }
+  .nb_stamp_mixed(out, vg, code, mixed, u, n_groups)
+}
+
+.nb_stamp_mixed <- function(out, vg, code, mixed, u, n_groups) {
+  is_mixed <- logical(n_groups)
+  is_mixed[vg[mixed]] <- TRUE
+  in_mixed <- is_mixed[vg]
+  k <- length(u)
+  if (k <= 30L) {
+    bits <- bitwShiftL(1L, seq_len(k) - 1L)
+    pairs <- unique(data.table::setDT(list(
+      g = vg[in_mixed],
+      bit = bits[code[in_mixed]]
+    )))
+    masks <- pairs[, lapply(.SD, sum), by = "g", .SDcols = "bit"]
+    u_masks <- unique(masks[["bit"]])
+    labels <- vapply(
+      u_masks,
+      \(m) paste(u[bitwAnd(as.integer(m), bits) != 0L], collapse = "|"),
+      character(1L)
+    )
+    out[masks[["g"]]] <- labels[match(masks[["bit"]], u_masks)]
+    return(out)
+  }
+  pairs <- unique(data.table::setDT(list(
+    g = vg[in_mixed],
+    code = code[in_mixed]
+  )))
+  data.table::setorderv(pairs, c("g", "code"))
+  agg <- pairs[,
+    list(val = paste(u[.SD[["code"]]], collapse = "|")),
+    by = "g"
+  ]
+  out[agg[["g"]]] <- agg[["val"]]
+  out
+}
+
+.nb_sum_cols_gid <- function(df, cols, gid, n_groups, na_rm = TRUE) {
+  if (n_groups == 0L) {
+    return(lapply(cols, \(col) numeric()) |> rlang::set_names(cols))
+  }
+  dt <- data.table::setDT(c(
+    list(.nb_gid = gid),
+    lapply(cols, \(col) as.double(df[[col]])) |> rlang::set_names(cols)
+  ))
+  agg <- if (na_rm) {
+    dt[, lapply(.SD, sum, na.rm = TRUE), by = ".nb_gid", .SDcols = cols]
+  } else {
+    dt[, lapply(.SD, sum), by = ".nb_gid", .SDcols = cols]
+  }
+  ord <- match(seq_len(n_groups), agg[[".nb_gid"]])
+  lapply(cols, \(col) agg[[col]][ord]) |> rlang::set_names(cols)
+}
+
+.nb_sum_by <- function(df, col, key, na_rm = TRUE) {
+  grp <- .nb_group_index(df, key)
+  sums <- .nb_sum_cols_gid(df, col, grp$gid, grp$n, na_rm = na_rm)
+  tibble::new_tibble(c(as.list(grp$keys), sums), nrow = grp$n)
 }
 
 .nb_method_stamp <- function(x) {
@@ -861,12 +1008,8 @@ build_nitrogen_balance <- function(
     }
     return(.nb_merge_output_term(x, dplyr::mutate(area, prod_n_t = 0), key))
   }
-  prod_n <- npp |>
-    .nb_npp_with_area() |>
-    dplyr::summarise(
-      prod_n_t = sum(.data$product_n_t, na.rm = TRUE),
-      .by = dplyr::all_of(key)
-    )
+  prod_n <- .nb_sum_by(npp, "product_n_t", key, na_rm = TRUE) |>
+    dplyr::rename(prod_n_t = "product_n_t")
   support <- .nb_area_support(data, key)
   prod <- if (is.null(support)) {
     npp |>
@@ -890,11 +1033,7 @@ build_nitrogen_balance <- function(
     return(NULL)
   }
   support <- .ni_land_support(data)
-  support |>
-    dplyr::summarise(
-      area_ha = sum(.data$area_ha),
-      .by = dplyr::all_of(key)
-    )
+  .nb_sum_by(support, "area_ha", key, na_rm = FALSE)
 }
 
 # The NPP result carries each crop's harvested area (area_ha) when the upstream
@@ -1211,17 +1350,7 @@ build_nitrogen_balance <- function(
   losses <- with_nh3 |>
     calculate_soil_n2o(method = m$n2o) |>
     calculate_indirect_n2o_nh3(method = m$n2o_indirect) |>
-    dplyr::summarise(
-      nh3_n_t = sum(.data$nh3_n_t, na.rm = TRUE),
-      n2o_direct_n_t = sum(.data$n2o_direct_n_t, na.rm = TRUE),
-      n2o_indirect_nh3_n_t = sum(.data$n2o_indirect_nh3_n_t, na.rm = TRUE),
-      method_soil_n2o = .nb_method_stamp(.data$method_soil_n2o),
-      method_n2o_indirect_nh3 = .nb_method_stamp(
-        .data$method_n2o_indirect_nh3
-      ),
-      .by = dplyr::all_of(key)
-    ) |>
-    dplyr::mutate(method_nh3 = m$nh3)
+    .nb_summarise_losses(key, m$nh3)
   # A balance row with no loss row (no N2O-relevant input) emits nothing;
   # its zeros are structural, and it is stamped with the method chosen and
   # the reason, apart from the rows that method priced.
@@ -1300,34 +1429,136 @@ build_nitrogen_balance <- function(
 # the grazing excreta of its key rather than erasing their mix: a key can
 # then carry two "Excreta" loss rows. build_n_inputs() already keeps the two
 # apart; this holds the rule for a supplied input table too.
+.nb_summarise_losses <- function(loss_rows, key, method_nh3) {
+  grp <- .nb_group_index(loss_rows, key)
+  num_cols <- c("nh3_n_t", "n2o_direct_n_t", "n2o_indirect_nh3_n_t")
+  sums <- .nb_sum_cols_gid(loss_rows, num_cols, grp$gid, grp$n, na_rm = TRUE)
+  tibble::new_tibble(
+    c(
+      as.list(grp$keys),
+      sums,
+      list(
+        method_soil_n2o = .nb_stamp_by_group(
+          loss_rows$method_soil_n2o,
+          grp$gid,
+          grp$n
+        ),
+        method_n2o_indirect_nh3 = .nb_stamp_by_group(
+          loss_rows$method_n2o_indirect_nh3,
+          grp$gid,
+          grp$n
+        ),
+        method_nh3 = rep(method_nh3, grp$n)
+      )
+    ),
+    nrow = grp$n
+  )
+}
+
 .nb_pool_loss_rows <- function(rows, key) {
   by <- c(key, "fert_type")
   if (!rlang::has_name(rows, "excreta_cpp_share")) {
-    return(dplyr::summarise(
-      rows,
-      n_input_t = sum(.data$n_input_t, na.rm = TRUE),
-      .by = dplyr::all_of(by)
+    return(.nb_sum_by(rows, "n_input_t", by, na_rm = TRUE))
+  }
+  method <- if (rlang::has_name(rows, "method_excreta_species")) {
+    as.character(rows$method_excreta_species)
+  } else {
+    rep(NA_character_, nrow(rows))
+  }
+  rows$.fallback <- .excreta_is_fallback(method)
+  grp <- .nb_group_index(rows, c(by, ".fallback"))
+  n_groups <- grp$n
+  keys_out <- as.list(grp$keys)[by]
+  if (n_groups == 0L) {
+    return(tibble::new_tibble(
+      c(
+        keys_out,
+        list(
+          method_excreta_species = character(),
+          excreta_cpp_share = numeric(),
+          n_input_t = numeric()
+        )
+      ),
+      nrow = 0L
     ))
   }
-  if (!rlang::has_name(rows, "method_excreta_species")) {
-    rows$method_excreta_species <- NA_character_
+  gid <- grp$gid
+  n <- as.double(rows$n_input_t)
+  share <- as.double(rows$excreta_cpp_share)
+  tibble::new_tibble(
+    c(
+      keys_out,
+      list(
+        method_excreta_species = .nb_excreta_method_by_group(
+          method,
+          share,
+          n,
+          gid,
+          n_groups
+        ),
+        excreta_cpp_share = .nb_excreta_share_by_group(
+          share,
+          n,
+          gid,
+          n_groups
+        ),
+        n_input_t = .nb_sum_cols_gid(
+          rows,
+          "n_input_t",
+          gid,
+          n_groups,
+          na_rm = TRUE
+        )[["n_input_t"]]
+      )
+    ),
+    nrow = n_groups
+  )
+}
+
+.nb_excreta_share_by_group <- function(share, n, gid, n_groups) {
+  out <- rep(NA_real_, n_groups)
+  pos <- !is.na(n) & n > 0
+  if (!any(pos)) {
+    return(out)
   }
-  rows$.fallback <- .excreta_is_fallback(rows$method_excreta_species)
-  dplyr::summarise(
-    rows,
-    method_excreta_species = .excreta_method_stamp(
-      .data$method_excreta_species,
-      .data$excreta_cpp_share,
-      .data$n_input_t
-    ),
-    excreta_cpp_share = .excreta_weighted_share(
-      .data$excreta_cpp_share,
-      .data$n_input_t
-    ),
-    n_input_t = sum(.data$n_input_t, na.rm = TRUE),
-    .by = dplyr::all_of(c(by, ".fallback"))
-  ) |>
-    dplyr::select(-".fallback")
+  bad <- logical(n_groups)
+  bad[gid[pos & is.na(share)]] <- TRUE
+  keep <- pos & !bad[gid]
+  if (!any(keep)) {
+    return(out)
+  }
+  dt <- data.table::setDT(list(
+    .nb_gid = gid[keep],
+    num = share[keep] * n[keep],
+    den = n[keep]
+  ))
+  agg <- dt[, lapply(.SD, sum), by = ".nb_gid", .SDcols = c("num", "den")]
+  out[agg[[".nb_gid"]]] <- agg[["num"]] / agg[["den"]]
+  out
+}
+
+.nb_excreta_method_by_group <- function(method, share, n, gid, n_groups) {
+  present <- !is.na(method)
+  if (!any(present)) {
+    return(rep(NA_character_, n_groups))
+  }
+  pos <- present & !is.na(n) & n > 0
+  unk <- pos & is.na(share)
+  has_present <- logical(n_groups)
+  has_present[gid[present]] <- TRUE
+  has_pos <- logical(n_groups)
+  has_pos[gid[pos]] <- TRUE
+  has_unk <- logical(n_groups)
+  has_unk[gid[unk]] <- TRUE
+  pick <- unk | (pos & !has_unk[gid])
+  out <- .nb_stamp_by_group(
+    method[pick],
+    gid[pick],
+    n_groups,
+    drop_empty = FALSE
+  )
+  out[has_present & !has_pos] <- .excreta_species_methods()[["no_n"]]
+  out
 }
 
 # ---- Step 3b/c: balance closure, SOM cap, NUE ------------------------------
@@ -1677,12 +1908,28 @@ build_nitrogen_balance <- function(
     initial_pool = m$leaching_initial_pool,
     carry_over_by = c(stay, "fert_type")
   ) |>
-    dplyr::summarise(
-      dplyr::across(dplyr::all_of(.nb_leaching_flow_cols()), sum),
-      method_leaching = .nb_method_stamp(.data$method_leaching),
-      .by = ".row"
-    )
+    .nb_summarise_part_flows()
   .nb_join_part_flows(joined, flows)
+}
+
+.nb_summarise_part_flows <- function(leached) {
+  flow_cols <- .nb_leaching_flow_cols()
+  grp <- .nb_group_index(leached, ".row")
+  sums <- .nb_sum_cols_gid(leached, flow_cols, grp$gid, grp$n, na_rm = FALSE)
+  tibble::new_tibble(
+    c(
+      list(.row = grp$keys[[".row"]]),
+      sums,
+      list(
+        method_leaching = .nb_stamp_by_group(
+          leached$method_leaching,
+          grp$gid,
+          grp$n
+        )
+      )
+    ),
+    nrow = grp$n
+  )
 }
 
 # The flows a Meisinger part returns, summed to its key.
