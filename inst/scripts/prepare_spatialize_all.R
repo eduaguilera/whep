@@ -2170,18 +2170,22 @@ prepare_mirca_irrigation <- function(
   )
 
   # Process all 26 MIRCA crop classes in parallel
-  Sys.setenv(R_PROFILE_USER = nullfile())
-  on.exit(Sys.unsetenv("R_PROFILE_USER"), add = TRUE)
-  old_plan <- suppressMessages(future::plan(future::multisession))
-  on.exit(future::plan(old_plan), add = TRUE)
-
-  cli::cli_alert_info("Processing 26 MIRCA crops in parallel...")
-  all_crops <- suppressMessages(furrr::future_map(
-    1:26,
-    \(crop_num) .mirca_process_crop(crop_num, mirca_dir, target_res, dims),
-    .options = furrr::furrr_options(seed = NULL)
-  )) |>
-    purrr::compact()
+  n_workers <- .auto_spatialize_workers(26L, worker_mb_default = 2000)
+  cli::cli_alert_info(
+    "Processing 26 MIRCA crops ({n_workers} worker{?s})..."
+  )
+  all_crops <- if (.Platform$OS.type == "windows") {
+    lapply(1:26, \(crop_num) {
+      .mirca_process_crop(crop_num, mirca_dir, target_res, dims)
+    })
+  } else {
+    parallel::mclapply(
+      1:26,
+      \(crop_num) .mirca_process_crop(crop_num, mirca_dir, target_res, dims),
+      mc.cores = n_workers
+    )
+  }
+  all_crops <- purrr::compact(all_crops)
 
   gridded_mirca <- dplyr::bind_rows(all_crops) |>
     dplyr::inner_join(country_grid, by = c("lon", "lat"))
@@ -4323,7 +4327,11 @@ prepare_multicropping <- function(l_files_dir, output_dir) {
     # A beehive is a colony count, not a herd: there is no grazing fraction,
     # no excretion rate and no FAOSTAT emission item for it, and no spatial
     # proxy the livestock engine could place it on.
-    1181L, "Beehives"
+    1181L, "Beehives",
+    # Synthetic yield-scaffold herd for wild game meat (1163 -> 1190,
+    # whep#1487): hunting, not managed livestock; FAOSTAT publishes no stock,
+    # excretion rate or emission item, and no farm spatial proxy applies.
+    1190L, "Game"
   )
 }
 
