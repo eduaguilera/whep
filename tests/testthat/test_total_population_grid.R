@@ -393,3 +393,437 @@ testthat::test_that("build_total_population_grid runs natively on pure polity_co
     tolerance = 1e-12
   )
 })
+
+testthat::test_that("successor WPP polities place on own modern cells before union relabelling", {
+  # 1961 year-aware cells carry the USSR (F228-1945-1991) and Finland; WPP
+  # reports Russia and Ukraine separately with distinct WPP/HYDE ratios.
+  # Option 2 must keep each republic's total on its own cells, sum their
+  # contributions on a shared Russia-Ukraine border cell, and never leak into
+  # neighbouring Finland on a Russia-Finland border cell.
+  cell_polity <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,     ~polity_frac,
+    30.25, 60.25, "F228-1945-1991", 0.5,
+    30.25, 60.25, "FIN-1944-2025",  0.5,
+    37.75, 55.75, "F228-1945-1991", 1.0,
+    36.25, 50.25, "F228-1945-1991", 1.0,
+    30.75, 50.25, "F228-1945-1991", 1.0,
+    25.25, 60.25, "FIN-1944-2025",  1.0
+  )
+  modern_cell_polity <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac,
+    30.25, 60.25, "RUS-1991-2014", 0.5,
+    30.25, 60.25, "FIN-1944-2025", 0.5,
+    37.75, 55.75, "RUS-1991-2014", 1.0,
+    36.25, 50.25, "RUS-1991-2014", 0.6,
+    36.25, 50.25, "UKR-1991-2014", 0.4,
+    30.75, 50.25, "UKR-1991-2014", 1.0,
+    25.25, 60.25, "FIN-1944-2025", 1.0
+  )
+  hyde <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~popc,
+    30.25, 60.25, 1960L, 200,
+    37.75, 55.75, 1960L, 600,
+    36.25, 50.25, 1960L, 500,
+    30.75, 50.25, 1960L, 800,
+    25.25, 60.25, 1960L, 900,
+    30.25, 60.25, 1970L, 200,
+    37.75, 55.75, 1970L, 600,
+    36.25, 50.25, 1970L, 500,
+    30.75, 50.25, 1970L, 800,
+    25.25, 60.25, 1970L, 900
+  )
+  wpp <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    1961L, "RUS-1991-2014", 120e6,
+    1961L, "UKR-1991-2014", 40e6,
+    1961L, "FIN-1944-2025", 4.5e6
+  )
+
+  out <- whep::build_total_population_grid(
+    years = 1961L,
+    data = list(
+      cell_polity = cell_polity,
+      modern_cell_polity = modern_cell_polity,
+      wpp = wpp,
+      hyde = hyde
+    )
+  )
+
+  # Every output polycell exists in cell_polity and is unique per key.
+  testthat::expect_equal(
+    nrow(dplyr::anti_join(
+      out,
+      cell_polity,
+      by = c("lon", "lat", "polity_code")
+    )),
+    0L
+  )
+  testthat::expect_equal(
+    nrow(dplyr::distinct(
+      out,
+      .data$lon,
+      .data$lat,
+      .data$polity_code,
+      .data$year
+    )),
+    nrow(out)
+  )
+
+  # Exact per-cell values prove each republic stays in its own cells (unlike
+  # naive union pooling, which would put 48e6 at 37.75 and 64e6 at 30.75).
+  cell_pop <- function(lon_v, pol_v) {
+    out$population[out$lon == lon_v & out$polity_code == pol_v]
+  }
+  testthat::expect_equal(
+    cell_pop(30.25, "FIN-1944-2025"),
+    0.45e6,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    cell_pop(25.25, "FIN-1944-2025"),
+    4.05e6,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    cell_pop(30.25, "F228-1945-1991"),
+    12e6,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    cell_pop(37.75, "F228-1945-1991"),
+    72e6,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    cell_pop(36.25, "F228-1945-1991"),
+    44e6,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    cell_pop(30.75, "F228-1945-1991"),
+    32e6,
+    tolerance = 1e-12
+  )
+
+  # Union mass conservation: USSR cells sum to exact RUS + UKR WPP total.
+  ussr_total <- sum(out$population[out$polity_code == "F228-1945-1991"])
+  testthat::expect_equal(ussr_total, 160e6, tolerance = 1e-12)
+
+  cov <- attr(out, "coverage")
+  testthat::expect_equal(nrow(cov$unplaced), 0L)
+  testthat::expect_equal(nrow(cov$unmatched_hyde), 0L)
+  testthat::expect_setequal(
+    cov$lineage_placed$wpp_polity_code,
+    c("RUS-1991-2014", "UKR-1991-2014")
+  )
+  testthat::expect_true(all(
+    cov$lineage_placed$placement_method == "modern_territory"
+  ))
+})
+
+testthat::test_that("aggregate union and interval-format modern support conserve mass on legacy area_code", {
+  # Belgium-Luxembourg (area_code 15 -> BLX-1850-1999) with interval-format
+  # modern_cell_polity (like read_polycell_support()) including an extra
+  # coastal cell not in cell_polity that must not produce an orphan row.
+  cell_polity <- tibble::tribble(
+    ~lon, ~lat,  ~area_code, ~polity_frac,
+    4.25, 50.75, 15L,        1.0,
+    6.25, 49.75, 15L,        1.0
+  )
+  modern_support <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~start_year, ~end_year, ~land_area_ha,
+    4.25, 50.75, "BEL-1831-2025", 1831L,       2025L,     1000,
+    3.25, 51.25, "BEL-1831-2025", 1831L,       2025L,     50,
+    6.25, 49.75, "LUX-1839-2025", 1839L,       2025L,     500
+  )
+  hyde <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~popc,
+    4.25, 50.75, 1961L, 900,
+    3.25, 51.25, 1961L, 100,
+    6.25, 49.75, 1961L, 300
+  )
+  wpp <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    1961L, "BEL-1831-2025", 9.2e6,
+    1961L, "LUX-1839-2025", 0.3e6
+  )
+
+  out <- whep::build_total_population_grid(
+    years = 1961L,
+    data = list(
+      cell_polity = cell_polity,
+      modern_cell_polity = modern_support,
+      wpp = wpp,
+      hyde = hyde
+    )
+  )
+
+  testthat::expect_true("area_code" %in% names(out))
+  testthat::expect_true(all(out$area_code == 15L))
+  testthat::expect_true(all(out$reporting_polity_code == "BLX-1850-1999"))
+  testthat::expect_equal(nrow(out), 2L)
+  testthat::expect_equal(
+    out$population[out$lon == 4.25],
+    9.2e6,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out$population[out$lon == 6.25],
+    0.3e6,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(nrow(attr(out, "coverage")$unplaced), 0L)
+})
+
+testthat::test_that("offline synthetic union falls back cleanly to union pooling without pins", {
+  cell_polity <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,     ~polity_frac,
+    37.75, 55.75, "F228-1945-1991", 1.0,
+    30.75, 50.25, "F228-1945-1991", 1.0
+  )
+  hyde <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~popc,
+    37.75, 55.75, 1961L, 300,
+    30.75, 50.25, 1961L, 100
+  )
+  wpp <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    1961L, "RUS-1991-2014", 120e6,
+    1961L, "UKR-1991-2014", 40e6
+  )
+
+  out <- whep::build_total_population_grid(
+    years = 1961L,
+    data = list(cell_polity = cell_polity, wpp = wpp, hyde = hyde)
+  )
+
+  testthat::expect_equal(sum(out$population), 160e6, tolerance = 1e-12)
+  testthat::expect_equal(
+    out$population[out$lon == 37.75],
+    160e6 * 0.75,
+    tolerance = 1e-12
+  )
+  cov <- attr(out, "coverage")
+  testthat::expect_equal(nrow(cov$unplaced), 0L)
+  testthat::expect_equal(nrow(cov$unmatched_hyde), 0L)
+  testthat::expect_true(all(
+    cov$lineage_placed$placement_method == "union_pool"
+  ))
+})
+
+testthat::test_that("routed subnational WPP code resolves modern cells via its successor", {
+  # WPP resolves Serbia in 1961 to SRB-XK-2006-2008; polycell_support holds
+  # its successor SRB-2008-2025 while 1961 cell_polity holds F248-1947-1991.
+  cell_polity <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,     ~polity_frac,
+    20.75, 44.75, "F248-1947-1991", 1.0,
+    16.25, 45.75, "F248-1947-1991", 1.0
+  )
+  modern_support <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~start_year, ~end_year, ~land_area_ha,
+    20.75, 44.75, "SRB-2008-2025", 2008L,       2025L,     1000,
+    16.25, 45.75, "HRV-1992-2025", 1992L,       2025L,     1000
+  )
+  hyde <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~popc,
+    20.75, 44.75, 1961L, 500,
+    16.25, 45.75, 1961L, 500
+  )
+  wpp <- tibble::tribble(
+    ~year, ~polity_code,       ~population,
+    1961L, "SRB-XK-2006-2008", 6.8e6,
+    1961L, "HRV-1992-2025",    4.2e6
+  )
+
+  out <- whep::build_total_population_grid(
+    years = 1961L,
+    data = list(
+      cell_polity = cell_polity,
+      modern_cell_polity = modern_support,
+      wpp = wpp,
+      hyde = hyde
+    )
+  )
+
+  testthat::expect_equal(
+    out$population[out$lon == 20.75],
+    6.8e6,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out$population[out$lon == 16.25],
+    4.2e6,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(nrow(attr(out, "coverage")$unplaced), 0L)
+})
+
+testthat::test_that("modern years keep directly matched polities bitwise identical", {
+  cell_polity <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac,
+    37.75, 55.75, "RUS-1991-2014", 1.0,
+    30.75, 50.25, "UKR-1991-2014", 1.0,
+    -3.75, 40.25, "ESP-1800-2025", 1.0
+  )
+  hyde <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~popc,
+    37.75, 55.75, 2010L, 3000,
+    30.75, 50.25, 2010L, 1000,
+    -3.75, 40.25, 2010L, 2000
+  )
+  wpp <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2010L, "RUS-1991-2014", 143.9e6,
+    2010L, "UKR-1991-2014", 46.5e6,
+    2010L, "ESP-1800-2025", 46.6e6
+  )
+
+  out <- whep::build_total_population_grid(
+    years = 2010L,
+    data = list(cell_polity = cell_polity, wpp = wpp, hyde = hyde)
+  )
+
+  testthat::expect_identical(
+    out$population[match(
+      c("ESP-1800-2025", "RUS-1991-2014", "UKR-1991-2014"),
+      out$polity_code
+    )],
+    c(46.6e6, 143.9e6, 46.5e6)
+  )
+  cov <- attr(out, "coverage")
+  testthat::expect_equal(nrow(cov$unplaced), 0L)
+  testthat::expect_equal(nrow(cov$lineage_placed), 0L)
+})
+
+testthat::test_that("interval modern support slices each polity at its own end year only", {
+  # RUS-1991-2014 ends in 2014 (slice 2013) while BLR-1991-2025 ends in 2025
+  # (slice 2024). Slicing 2013 must not also emit BLR-1991-2025 and blend its
+  # 2013 and 2024 border shares.
+  cell_polity <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,     ~polity_frac,
+    37.75, 55.75, "F228-1945-1991", 1.0,
+    27.75, 53.75, "F228-1945-1991", 0.5,
+    27.75, 53.75, "POL-1945-2025",  0.5,
+    27.25, 53.75, "F228-1945-1991", 1.0
+  )
+  modern_support <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~start_year, ~end_year, ~land_area_ha,
+    37.75, 55.75, "RUS-1991-2014", 1991L,       2014L,     1000,
+    27.75, 53.75, "BLR-1991-2025", 1991L,       2014L,     200,
+    27.75, 53.75, "POL-1945-2025", 1945L,       2014L,     800,
+    27.25, 53.75, "BLR-1991-2025", 1991L,       2014L,     1000,
+    27.75, 53.75, "BLR-1991-2025", 2014L,       2025L,     500,
+    27.75, 53.75, "POL-1945-2025", 2014L,       2025L,     500,
+    27.25, 53.75, "BLR-1991-2025", 2014L,       2025L,     1000
+  )
+  hyde <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~popc,
+    37.75, 55.75, 1961L, 1000,
+    27.75, 53.75, 1961L, 1000,
+    27.25, 53.75, 1961L, 1000
+  )
+  wpp <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    1961L, "RUS-1991-2014", 120e6,
+    1961L, "BLR-1991-2025", 9e6,
+    1961L, "POL-1945-2025", 30e6
+  )
+
+  out <- whep::build_total_population_grid(
+    years = 1961L,
+    data = list(
+      cell_polity = cell_polity,
+      modern_cell_polity = modern_support,
+      wpp = wpp,
+      hyde = hyde
+    )
+  )
+
+  ussr <- dplyr::filter(out, .data$polity_code == "F228-1945-1991")
+  # In 2024 BLR holds 0.5 of (27.75, 53.75) and 1.0 of (27.25, 53.75), giving
+  # shares 1/3 and 2/3 of 9e6 (3e6 and 6e6).
+  testthat::expect_equal(
+    ussr$population[ussr$lon == 27.75],
+    3e6,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    ussr$population[ussr$lon == 27.25],
+    6e6,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    ussr$population[ussr$lon == 37.75],
+    120e6,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("legacy area_code handover with flat area_code modern support places unions", {
+  # Germany (79L) hands over from DEU-1949-1990 (1985) to DEU-1990-2025 (1995),
+  # exercising the relabel_map branch of .tp_target_cells(), while flat
+  # modern_cell_polity keyed on area_code (255L BEL, 256L LUX) exercises the
+  # area_code branch of .tp_modern_from_flat().
+  cell_polity <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~polity_frac,
+    4.25,  50.75, 15L,        1.0,
+    6.25,  49.75, 15L,        1.0,
+    10.25, 51.25, 79L,        1.0
+  )
+  modern_flat <- tibble::tribble(
+    ~lon, ~lat,  ~area_code, ~polity_frac,
+    4.25, 50.75, 255L,       1.0,
+    6.25, 49.75, 256L,       1.0
+  )
+  hyde <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~popc,
+    4.25,  50.75, 1985L, 900,
+    6.25,  49.75, 1985L, 300,
+    10.25, 51.25, 1985L, 2000,
+    4.25,  50.75, 1995L, 900,
+    6.25,  49.75, 1995L, 300,
+    10.25, 51.25, 1995L, 2000
+  )
+  wpp <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    1985L, "BEL-1831-2025", 9.8e6,
+    1985L, "LUX-1839-2025", 0.37e6,
+    1985L, "DEU-1949-1990", 77.7e6,
+    1995L, "BEL-1831-2025", 10.1e6,
+    1995L, "LUX-1839-2025", 0.41e6,
+    1995L, "DEU-1990-2025", 81.6e6
+  )
+
+  out <- whep::build_total_population_grid(
+    years = c(1985L, 1995L),
+    data = list(
+      cell_polity = cell_polity,
+      modern_cell_polity = modern_flat,
+      wpp = wpp,
+      hyde = hyde
+    )
+  )
+
+  testthat::expect_equal(nrow(out), 6L)
+  testthat::expect_equal(
+    out$population[out$year == 1985L & out$lon == 4.25],
+    9.8e6,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out$population[out$year == 1985L & out$lon == 6.25],
+    0.37e6,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out$population[out$year == 1995L & out$lon == 4.25],
+    10.1e6,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out$population[out$year == 1995L & out$lon == 6.25],
+    0.41e6,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(nrow(attr(out, "coverage")$unplaced), 0L)
+})
