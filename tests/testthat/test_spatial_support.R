@@ -345,3 +345,116 @@ testthat::test_that(".carbon_year_support builds year-aware polity support and .
   testthat::expect_false("year" %in% names(snap))
   testthat::expect_true("polity_code" %in% names(snap))
 })
+
+testthat::test_that(".carbon_year_support uses overlap layer for exact reporting footprints (#1812, #1816)", {
+  sup <- tibble::tribble(
+    ~lon,   ~lat,   ~polity_code,         ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~land_area_ha, ~support_role,
+    # Interior Morocco: gross MAR-1979 (partition) vs exact MAR-XESH (overlap)
+    -5.25,  33.75,  "MAR-1979-2025",            1979L,     2025L,        100000,          100000,        100000, "partition",
+    -5.25,  33.75,  "MAR-XESH-1975-2025",       1975L,     2025L,        100000,          100000,        100000, "overlap",
+    # Morocco / Western Sahara border cell: MAR-XESH 60% + ESH 40%
+    -11.25, 27.75,  "MAR-1979-2025",            1979L,     2025L,        100000,          100000,        100000, "partition",
+    -11.25, 27.75,  "MAR-XESH-1975-2025",       1975L,     2025L,        100000,           60000,         60000, "overlap",
+    -11.25, 27.75,  "ESH-1975-2025",            1975L,     2025L,        100000,           40000,         40000, "partition",
+    # Interior Western Sahara: ESH only; MAR-1979 gross claim must be dropped
+    -13.25, 24.25,  "MAR-1979-2025",            1979L,     2025L,        100000,          100000,        100000, "partition",
+    -13.25, 24.25,  "ESH-1975-2025",            1975L,     2025L,        100000,          100000,        100000, "partition",
+    # Unrequested overlap polity must never leak into output
+    135.25, -25.25, "AUS-1901-2025",            1901L,     2025L,        100000,          100000,        100000, "partition",
+    135.25, -25.25, "AUS-XVIC-1901-2025",       1901L,     2025L,        100000,           90000,         90000, "overlap",
+    # 1961 Rwanda + Burundi (overlap) replacing Ruanda-Urundi (partition)
+    29.75,  -2.25,  "RWB-1922-1962",            1922L,     1962L,        100000,          100000,        100000, "partition",
+    29.75,  -2.25,  "RWA-1922-1962",            1922L,     1962L,        100000,           55000,         55000, "overlap",
+    29.75,  -2.25,  "BDI-1922-1962",            1922L,     1962L,        100000,           45000,         45000, "overlap",
+    # 1963 Malaysia (partition) + Singapore (overlap): both active, neither lost
+    102.25,  3.25,  "MYS-1963-1965",            1963L,     1965L,        100000,          100000,        100000, "partition",
+    103.75,  1.25,  "MYS-1963-1965",            1963L,     1965L,        100000,           60000,         60000, "partition",
+    103.75,  1.25,  "SGP-1963-1965",            1963L,     1965L,        100000,           30000,         30000, "overlap"
+  )
+
+  # 2020 Morocco + Western Sahara: MAR-XESH gets ONLY non-ESH cells, zero MAR-1979
+  out_2020 <- whep:::.carbon_year_support(
+    sup,
+    year = 2020L,
+    active_polities = c("MAR-XESH-1975-2025", "ESH-1975-2025", "AUS-1901-2025")
+  )
+  testthat::expect_false(any(
+    c("MAR-1979-2025", "AUS-XVIC-1901-2025") %in% out_2020$polity_code
+  ))
+  mar <- dplyr::filter(out_2020, .data$polity_code == "MAR-XESH-1975-2025") |>
+    dplyr::arrange(.data$lon)
+  testthat::expect_equal(mar$lon, c(-11.25, -5.25))
+  testthat::expect_equal(mar$land_area_ha, c(60000, 100000))
+  testthat::expect_equal(mar$cell_area_frac, c(0.6, 1))
+  # Interior Western Sahara cell belongs 100% to ESH with zero Morocco claim
+  esh_in <- dplyr::filter(out_2020, .data$lon == -13.25)
+  testthat::expect_identical(esh_in$polity_code, "ESH-1975-2025")
+  testthat::expect_equal(esh_in$cell_area_frac, 1)
+  # Every cell sums to 1.0
+  per_cell <- dplyr::summarise(
+    out_2020,
+    total = sum(.data$cell_area_frac),
+    .by = c("lon", "lat")
+  )
+  testthat::expect_equal(max(per_cell$total), 1, tolerance = 1e-12)
+  testthat::expect_equal(min(per_cell$total), 1, tolerance = 1e-12)
+
+  # Default support = NULL reads read_polycell_support(role = "all")
+  seen_role <- NULL
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(..., role = "partition") {
+      seen_role <<- role
+      if (identical(role, "all")) {
+        sup
+      } else {
+        dplyr::filter(sup, .data$support_role != "overlap")
+      }
+    },
+    .package = "whep"
+  )
+  out_default <- whep:::.carbon_year_support(
+    year = 2020L,
+    active_polities = c("MAR-XESH-1975-2025", "ESH-1975-2025")
+  )
+  testthat::expect_identical(seen_role, "all")
+  testthat::expect_identical(
+    dplyr::filter(out_default, .data$lon == -13.25)$polity_code,
+    "ESH-1975-2025"
+  )
+
+  # 1961 Rwanda + Burundi replace RWB-1922-1962 cleanly
+  out_1961 <- whep:::.carbon_year_support(
+    sup,
+    year = 1961L,
+    active_polities = c("RWA-1922-1962", "BDI-1922-1962")
+  )
+  rwb_cell <- dplyr::filter(out_1961, .data$lon == 29.75) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_identical(
+    rwb_cell$polity_code,
+    c("BDI-1922-1962", "RWA-1922-1962")
+  )
+  testthat::expect_equal(rwb_cell$cell_area_frac, c(0.45, 0.55))
+
+  # 1963 Malaysia + Singapore: active partition container MYS is preserved
+  out_1963 <- whep:::.carbon_year_support(
+    sup,
+    year = 1963L,
+    active_polities = c("MYS-1963-1965", "SGP-1963-1965")
+  )
+  mys_cells <- dplyr::filter(out_1963, .data$polity_code == "MYS-1963-1965")
+  testthat::expect_equal(nrow(mys_cells), 2L)
+  sgp_cell <- dplyr::filter(out_1963, .data$lon == 103.75) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_identical(
+    sgp_cell$polity_code,
+    c("MYS-1963-1965", "SGP-1963-1965")
+  )
+  testthat::expect_equal(sum(sgp_cell$cell_area_frac), 1, tolerance = 1e-12)
+
+  # active_polities = NULL keeps partition layer only and never leaks overlap
+  out_null <- whep:::.carbon_year_support(sup, year = 2020L)
+  testthat::expect_false(any(
+    c("MAR-XESH-1975-2025", "AUS-XVIC-1901-2025") %in% out_null$polity_code
+  ))
+})

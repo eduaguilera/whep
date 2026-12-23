@@ -954,12 +954,12 @@ build_soil_carbon_inputs <- function(
 }
 
 # Resolve the cell support once per build: default turnkey runs read the
-# unfolded `polycell_support` pin and slice it year-aware per year inside
-# `.sci_grid_and_finalise()`, while caller-supplied grids are preserved as
-# given (whep#1812).
+# unfolded `polycell_support` pin (including `"overlap"` reporting footprints)
+# and slice it year-aware per year inside `.sci_grid_and_finalise()`, while
+# caller-supplied grids are preserved as given (whep#1812, #1816).
 .sci_resolve_support <- function(country_grid) {
   if (is.null(country_grid)) {
-    raw <- read_polycell_support()
+    raw <- read_polycell_support(role = "all")
     if (all(c("start_year", "end_year") %in% names(raw))) {
       return(list(
         country_grid = NULL,
