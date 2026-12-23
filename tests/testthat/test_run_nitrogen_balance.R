@@ -959,3 +959,583 @@ testthat::test_that(".nbd_exceedance_totals summarises cell and crop exceedance 
   testthat::expect_equal(grid_totals$actual_n_t, 2.5)
   testthat::expect_equal(grid_totals$exceedance_n_t, 1.5)
 })
+
+testthat::test_that(".nbd_parse_years parses singles, ranges, lists, and rejects invalid specs (#1826)", {
+  testthat::expect_identical(whep:::.nbd_parse_years("2010"), 2010L)
+  testthat::expect_identical(whep:::.nbd_parse_years("1961:1963"), 1961L:1963L)
+  testthat::expect_identical(whep:::.nbd_parse_years("1961-1963"), 1961L:1963L)
+  testthat::expect_identical(
+    whep:::.nbd_parse_years("1961,1990,2010"),
+    c(1961L, 1990L, 2010L)
+  )
+  testthat::expect_identical(
+    whep:::.nbd_parse_years(" 2010, 1961:1963, 1962-1964, 1961 "),
+    c(1961L, 1962L, 1963L, 1964L, 2010L)
+  )
+  testthat::expect_identical(
+    whep:::.nbd_parse_years(c(2010, 1961, 2010)),
+    c(1961L, 2010L)
+  )
+
+  bad_specs <- list(
+    NULL,
+    character(0),
+    "",
+    "   ",
+    NA_character_,
+    c("1961", "1962"),
+    "abc",
+    "1961:",
+    ":1963",
+    "1961--1963",
+    "2023:1961",
+    "2023-1961",
+    "1961,",
+    ",1961",
+    "1961,,1990",
+    "2010.5",
+    "-2010",
+    "999",
+    2010.5,
+    c(2010, NA),
+    Inf
+  )
+  for (bad in bad_specs) {
+    testthat::expect_error(
+      whep:::.nbd_parse_years(bad),
+      class = "whep_nbd_invalid_years"
+    )
+  }
+})
+
+testthat::test_that(".nbd_carbon_march_plan plans continuous and rolling_30yr spans (#1826)", {
+  cont <- whep:::.nbd_carbon_march_plan(1961:1963, spinup_years = 30L)
+  testthat::expect_identical(cont$mode, "continuous")
+  testthat::expect_identical(cont$target_years, 1961L:1963L)
+  testthat::expect_identical(cont$spinup_years, 30L)
+  testthat::expect_identical(cont$spinup_start, 1931L)
+  testthat::expect_identical(cont$march_years, 1931L:1963L)
+  testthat::expect_identical(length(cont$runs), 1L)
+  testthat::expect_identical(cont$runs[[1L]]$march_years, 1931L:1963L)
+  testthat::expect_identical(cont$runs[[1L]]$target_years, 1961L:1963L)
+
+  single <- whep:::.nbd_carbon_march_plan("2010", spinup_years = 30L)
+  testthat::expect_identical(single$spinup_start, 1980L)
+  testthat::expect_identical(single$march_years, 1980L:2010L)
+  testthat::expect_identical(single$runs[[1L]]$march_years, 1980L:2010L)
+
+  sparse <- whep:::.nbd_carbon_march_plan(
+    "1961,1990,2010",
+    spinup_years = 30L,
+    mode = "continuous"
+  )
+  testthat::expect_identical(sparse$spinup_start, 1931L)
+  testthat::expect_identical(sparse$march_years, 1931L:2010L)
+  testthat::expect_identical(sparse$target_years, c(1961L, 1990L, 2010L))
+
+  roll <- whep:::.nbd_carbon_march_plan(
+    1961:1963,
+    spinup_years = 30L,
+    mode = "rolling_30yr"
+  )
+  testthat::expect_identical(roll$mode, "rolling_30yr")
+  testthat::expect_true(is.na(roll$spinup_start))
+  testthat::expect_null(roll$march_years)
+  testthat::expect_identical(length(roll$runs), 3L)
+  testthat::expect_identical(roll$runs[[1L]]$march_years, 1931L:1961L)
+  testthat::expect_identical(roll$runs[[2L]]$march_years, 1932L:1962L)
+  testthat::expect_identical(roll$runs[[3L]]$march_years, 1933L:1963L)
+
+  testthat::expect_error(
+    whep:::.nbd_carbon_march_plan(2010L, mode = "unknown"),
+    "mode"
+  )
+  testthat::expect_error(
+    whep:::.nbd_carbon_march_plan(2010L, spinup_years = -1L),
+    "spinup_years"
+  )
+})
+
+testthat::test_that(".nbd_ensure_continuous_carbon builds once, caches per-year parquets, and reuses idempotently (#1826)", {
+  root <- withr::local_tempdir()
+  carbon_dir <- file.path(root, "carbon_march")
+  calls <- list()
+
+  make_cb <- function(yrs) {
+    tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      year = as.integer(yrs),
+      land_use = "cropland",
+      son_change_kgn_ha = seq_along(yrs) * 0.5,
+      area_ha = 100
+    )
+  }
+
+  testthat::local_mocked_bindings(
+    build_carbon_balance = function(
+      resolution = "grid",
+      years = NULL,
+      method_grazing = "lpjml",
+      output_dir = NULL,
+      ...
+    ) {
+      calls[[length(calls) + 1L]] <<- list(
+        resolution = resolution,
+        years = years,
+        method_grazing = method_grazing,
+        output_dir = output_dir
+      )
+      make_cb(years)
+    },
+    .package = "whep"
+  )
+
+  res1 <- whep:::.nbd_ensure_continuous_carbon(
+    years = 1961:1963,
+    carbon_dir = carbon_dir,
+    resolution = "grid",
+    spinup_years = 30L
+  )
+  testthat::expect_identical(length(calls), 1L)
+  testthat::expect_identical(calls[[1L]]$years, 1931L:1963L)
+  testthat::expect_identical(calls[[1L]]$resolution, "grid")
+  testthat::expect_identical(calls[[1L]]$method_grazing, "lpjml")
+  testthat::expect_false(res1$reused)
+
+  expected_files <- file.path(
+    carbon_dir,
+    paste0("year=", 1961:1963, ".parquet")
+  )
+  testthat::expect_true(all(file.exists(expected_files)))
+  testthat::expect_false(file.exists(file.path(
+    carbon_dir,
+    "year=1931.parquet"
+  )))
+
+  slice_1962 <- whep:::.nbd_build_carbon_year(
+    1962L,
+    mode = "continuous",
+    resolution = "grid",
+    carbon_dir = carbon_dir
+  )
+  testthat::expect_identical(unique(slice_1962$year), 1962L)
+  testthat::expect_equal(nrow(slice_1962), 1L)
+  testthat::expect_equal(slice_1962$son_change_kgn_ha, 32 * 0.5)
+
+  # The carbon_march directory is also directly readable by prebuilt loader.
+  via_prebuilt <- whep:::.nbd_read_prebuilt_carbon(carbon_dir, 1963L, "grid")
+  testthat::expect_identical(unique(via_prebuilt$year), 1963L)
+
+  # Second run with the same directory reuses cached slices with 0 builds.
+  res2 <- whep:::.nbd_ensure_continuous_carbon(
+    years = 1961:1963,
+    carbon_dir = carbon_dir,
+    resolution = "grid",
+    spinup_years = 30L
+  )
+  testthat::expect_identical(length(calls), 1L)
+  testthat::expect_true(res2$reused)
+
+  # Different spinup_start into the same cache directory aborts loudly.
+  testthat::expect_error(
+    whep:::.nbd_ensure_continuous_carbon(
+      years = 1965:1967,
+      carbon_dir = carbon_dir,
+      resolution = "grid",
+      spinup_years = 30L
+    ),
+    class = "whep_nbd_carbon_cache_mismatch"
+  )
+  testthat::expect_identical(length(calls), 1L)
+
+  # A missing slice (simulated partial crash) triggers a clean rebuild.
+  unlink(file.path(carbon_dir, "year=1963.parquet"))
+  res3 <- whep:::.nbd_ensure_continuous_carbon(
+    years = 1961:1963,
+    carbon_dir = carbon_dir,
+    resolution = "grid",
+    spinup_years = 30L
+  )
+  testthat::expect_identical(length(calls), 2L)
+  testthat::expect_false(res3$reused)
+  testthat::expect_true(file.exists(file.path(carbon_dir, "year=1963.parquet")))
+
+  # force = TRUE rebuilds even when cached slices exist.
+  res4 <- whep:::.nbd_ensure_continuous_carbon(
+    years = 1961:1963,
+    carbon_dir = carbon_dir,
+    resolution = "grid",
+    spinup_years = 30L,
+    force = TRUE
+  )
+  testthat::expect_identical(length(calls), 3L)
+  testthat::expect_false(res4$reused)
+})
+
+testthat::test_that(".nbd_ensure_continuous_carbon streams block parquet output_dir without holding full span (#1826)", {
+  root <- withr::local_tempdir()
+  carbon_dir <- file.path(root, "carbon_march_blocks")
+  n_calls <- 0L
+
+  testthat::local_mocked_bindings(
+    build_carbon_balance = function(
+      resolution = "grid",
+      years = NULL,
+      method_grazing = "lpjml",
+      output_dir = NULL,
+      ...
+    ) {
+      n_calls <<- n_calls + 1L
+      testthat::expect_true(is.character(output_dir) && nzchar(output_dir))
+      dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+      split_yr <- years[years <= 1961L]
+      split_yr2 <- years[years > 1961L]
+      mk <- function(ys) {
+        tibble::tibble(
+          lon = 0.25,
+          lat = 40.25,
+          polity_code = "ESP-1800-2025",
+          year = as.integer(ys),
+          land_use = "cropland",
+          son_change_kgn_ha = as.numeric(ys) - 1900,
+          area_ha = 100
+        )
+      }
+      f1 <- file.path(output_dir, "part_001.parquet")
+      f2 <- file.path(output_dir, "part_002.parquet")
+      arrow::write_parquet(mk(split_yr), f1)
+      arrow::write_parquet(mk(split_yr2), f2)
+      c(f1, f2)
+    },
+    .package = "whep"
+  )
+
+  res <- whep:::.nbd_ensure_continuous_carbon(
+    years = 1961:1963,
+    carbon_dir = carbon_dir,
+    resolution = "grid",
+    spinup_years = 30L
+  )
+  testthat::expect_identical(n_calls, 1L)
+  testthat::expect_false(res$reused)
+  s1 <- whep:::.nbd_build_carbon_year(
+    1961L,
+    mode = "continuous",
+    resolution = "grid",
+    carbon_dir = carbon_dir
+  )
+  s3 <- whep:::.nbd_build_carbon_year(
+    1963L,
+    mode = "continuous",
+    resolution = "grid",
+    carbon_dir = carbon_dir
+  )
+  testthat::expect_equal(s1$son_change_kgn_ha, 61)
+  testthat::expect_equal(s3$son_change_kgn_ha, 63)
+})
+
+testthat::test_that("rolling_30yr calls build_carbon_balance once per target year (#1826)", {
+  seen_years <- list()
+  testthat::local_mocked_bindings(
+    build_carbon_balance = function(
+      resolution = "grid",
+      years = NULL,
+      method_grazing = "lpjml",
+      ...
+    ) {
+      seen_years[[length(seen_years) + 1L]] <<- years
+      tibble::tibble(
+        lon = 0.25,
+        lat = 40.25,
+        polity_code = "ESP-1800-2025",
+        year = as.integer(years),
+        land_use = "cropland",
+        son_change_kgn_ha = 1.25,
+        area_ha = 100
+      )
+    },
+    .package = "whep"
+  )
+
+  slices <- purrr::map(1961:1963, \(yr) {
+    whep:::.nbd_build_carbon_year(
+      yr,
+      mode = "rolling_30yr",
+      resolution = "grid",
+      spinup_years = 30L
+    )
+  })
+  testthat::expect_identical(length(seen_years), 3L)
+  testthat::expect_identical(seen_years[[1L]], 1931L:1961L)
+  testthat::expect_identical(seen_years[[2L]], 1932L:1962L)
+  testthat::expect_identical(seen_years[[3L]], 1933L:1963L)
+  testthat::expect_identical(
+    purrr::map_int(slices, \(s) unique(s$year)),
+    1961L:1963L
+  )
+})
+
+testthat::test_that(".nbd_resolve_carbon_config and .nbd_driver_march_identity guard carbon_mode and spinup_start (#1826)", {
+  cfg_cont <- whep:::.nbd_resolve_carbon_config(
+    1961:1963,
+    carbon_mode_env = "",
+    carbon_path_env = "",
+    spinup_years = 30L
+  )
+  testthat::expect_identical(cfg_cont$carbon_source, "built")
+  testthat::expect_identical(cfg_cont$carbon_mode, "continuous")
+  testthat::expect_identical(cfg_cont$carbon_spinup_start, 1931L)
+
+  cfg_roll <- whep:::.nbd_resolve_carbon_config(
+    1961:1963,
+    carbon_mode_env = "rolling_30yr",
+    carbon_path_env = "",
+    spinup_years = 30L
+  )
+  testthat::expect_identical(cfg_roll$carbon_source, "built")
+  testthat::expect_identical(cfg_roll$carbon_mode, "rolling_30yr")
+  testthat::expect_true(is.na(cfg_roll$carbon_spinup_start))
+
+  cfg_pre <- whep:::.nbd_resolve_carbon_config(
+    1961:1963,
+    carbon_mode_env = "",
+    carbon_path_env = "/tmp/carbon.parquet",
+    spinup_years = 30L
+  )
+  testthat::expect_identical(cfg_pre$carbon_source, "prebuilt")
+  testthat::expect_identical(cfg_pre$carbon_mode, "prebuilt")
+  testthat::expect_true(is.na(cfg_pre$carbon_spinup_start))
+
+  testthat::expect_error(
+    whep:::.nbd_resolve_carbon_config(
+      1961:1963,
+      carbon_mode_env = "rolling_30yr",
+      carbon_path_env = "/tmp/carbon.parquet"
+    ),
+    "WHEP_NBD_CARBON_BALANCE_PATH"
+  )
+  testthat::expect_error(
+    whep:::.nbd_resolve_carbon_config(
+      1961:1963,
+      carbon_mode_env = "prebuilt",
+      carbon_path_env = ""
+    ),
+    "WHEP_NBD_CARBON_BALANCE_PATH"
+  )
+
+  whep_state <- list(
+    sha = strrep("a", 40L),
+    clean = TRUE,
+    diff_sha256 = NA_character_
+  )
+  base_cfg <- list(
+    resolution = "grid",
+    loss_methods = list(
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      leaching = "ipcc_fracleach",
+      regime = "yield_split"
+    ),
+    unsupported_fertilizer = "drop",
+    human_n_basis = "total",
+    manure_method = "livestock_intake",
+    cell_support = "year_aware",
+    component_policy = "pool_missing",
+    skip_heavy = FALSE
+  )
+
+  id_cont_1931 <- whep:::.nbd_driver_march_identity(
+    utils::modifyList(
+      base_cfg,
+      list(carbon_mode = "continuous", carbon_spinup_start = 1931L)
+    ),
+    whep_state = whep_state
+  )
+  id_cont_1950 <- whep:::.nbd_driver_march_identity(
+    utils::modifyList(
+      base_cfg,
+      list(carbon_mode = "continuous", carbon_spinup_start = 1950L)
+    ),
+    whep_state = whep_state
+  )
+  id_roll <- whep:::.nbd_driver_march_identity(
+    utils::modifyList(base_cfg, list(carbon_mode = "rolling_30yr")),
+    whep_state = whep_state
+  )
+  id_pre <- whep:::.nbd_driver_march_identity(
+    utils::modifyList(base_cfg, list(carbon_mode = "prebuilt")),
+    whep_state = whep_state
+  )
+
+  testthat::expect_identical(id_cont_1931$options$carbon_mode, "continuous")
+  testthat::expect_identical(id_cont_1931$options$carbon_spinup_start, 1931L)
+  testthat::expect_identical(id_roll$options$carbon_mode, "rolling_30yr")
+  testthat::expect_true(is.na(id_roll$options$carbon_spinup_start))
+  testthat::expect_identical(id_pre$options$carbon_mode, "prebuilt")
+  testthat::expect_identical(id_pre$options$carbon_source, "prebuilt")
+
+  # Manifest refuses mixing continuous(1931) with rolling_30yr, continuous(1950),
+  # or prebuilt.
+  march_root <- withr::local_tempdir()
+  bal <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    year = 1961L,
+    n_input_std_t = 10
+  )
+  rep <- whep:::.nbd_stage_row("carbon_balance", "ok", 1, 1L, NA_character_)
+  whep:::.nbd_write_march_year(march_root, 1961L, bal, rep, id_cont_1931)
+
+  testthat::expect_true(
+    whep:::.nbd_march_has_year(march_root, 1961L, id_cont_1931)
+  )
+  testthat::expect_error(
+    whep:::.nbd_march_has_year(march_root, 1962L, id_cont_1950),
+    class = "whep_nbd_march_incompatible"
+  )
+  testthat::expect_error(
+    whep:::.nbd_march_has_year(march_root, 1962L, id_roll),
+    class = "whep_nbd_march_incompatible"
+  )
+  testthat::expect_error(
+    whep:::.nbd_march_has_year(march_root, 1962L, id_pre),
+    class = "whep_nbd_march_incompatible"
+  )
+
+  testthat::expect_error(
+    whep:::.nbd_driver_march_identity(
+      utils::modifyList(
+        base_cfg,
+        list(carbon_source = "prebuilt", carbon_mode = "continuous")
+      ),
+      whep_state = whep_state
+    ),
+    "conflicts"
+  )
+  testthat::expect_error(
+    whep:::.nbd_driver_march_identity(
+      utils::modifyList(base_cfg, list(carbon_mode = "cached")),
+      whep_state = whep_state
+    ),
+    "carbon_mode"
+  )
+  testthat::expect_error(
+    whep:::.nbd_driver_march_identity(
+      utils::modifyList(base_cfg, list(carbon_spinup_start = "bad")),
+      whep_state = whep_state
+    ),
+    "carbon_spinup_start"
+  )
+
+  # Cache mismatch is a fatal input-contract error even for carbon_balance.
+  testthat::expect_true(
+    "whep_nbd_carbon_cache_mismatch" %in% whep:::.nbd_fatal_error_classes()
+  )
+})
+
+testthat::test_that(".nbd_out_path_for_year resolves single-year and multi-year output paths (#1826)", {
+  testthat::expect_identical(
+    whep:::.nbd_out_path_for_year("", 2010L, multi_year = FALSE),
+    ""
+  )
+  testthat::expect_identical(
+    whep:::.nbd_out_path_for_year("/tmp/out.rds", 2010L, multi_year = FALSE),
+    "/tmp/out.rds"
+  )
+  testthat::expect_identical(
+    whep:::.nbd_out_path_for_year("/tmp/out.rds", 1961L, multi_year = TRUE),
+    "/tmp/out_1961.rds"
+  )
+  testthat::expect_identical(
+    whep:::.nbd_out_path_for_year(
+      "/tmp/nbd_{year}.rds",
+      1961L,
+      multi_year = TRUE
+    ),
+    "/tmp/nbd_1961.rds"
+  )
+  testthat::expect_identical(
+    whep:::.nbd_out_path_for_year("/tmp/out_dir", 1961L, multi_year = TRUE),
+    file.path("/tmp/out_dir", "nitrogen_balance_1961.rds")
+  )
+})
+
+testthat::test_that(".nbd_build_carbon_year handles prebuilt dispatch and missing target years (#1826)", {
+  root <- withr::local_tempdir()
+  pq <- file.path(root, "prebuilt.parquet")
+  tbl <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~year, ~land_use,  ~son_change_kgn_ha, ~area_ha,
+    0.25, 40.25, "ESP-1800-2025", 1961L, "cropland", 1.1,                100,
+    0.25, 40.25, "ESP-1800-2025", 1962L, "cropland", 2.2,                100
+  )
+  arrow::write_parquet(tbl, pq)
+
+  pre <- whep:::.nbd_build_carbon_year(
+    1962L,
+    mode = "prebuilt",
+    resolution = "grid",
+    carbon_path = pq
+  )
+  testthat::expect_identical(unique(pre$year), 1962L)
+  testthat::expect_equal(pre$son_change_kgn_ha, 2.2)
+
+  testthat::expect_error(
+    whep:::.nbd_build_carbon_year(
+      1962L,
+      mode = "continuous",
+      carbon_dir = NULL
+    ),
+    "carbon_dir"
+  )
+
+  # Missing target year in build_carbon_balance() aborts loudly.
+  testthat::local_mocked_bindings(
+    build_carbon_balance = function(resolution, years, method_grazing, ...) {
+      dplyr::filter(tbl, .data$year == 1961L)
+    },
+    .package = "whep"
+  )
+  testthat::expect_error(
+    whep:::.nbd_ensure_continuous_carbon(
+      1961:1962,
+      carbon_dir = file.path(root, "missing_yr"),
+      resolution = "grid",
+      spinup_years = 30L
+    ),
+    class = "whep_nbd_carbon_missing_year"
+  )
+})
+
+testthat::test_that(".nbd_primary_prod and .nbd_cbs_with_regime_prod filter sparse multi-year spans (#1826)", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~value,
+    1961L, "ESP-1800-2025", 15L,             "tonnes", 100,
+    1975L, "ESP-1800-2025", 15L,             "tonnes", 200,
+    1990L, "ESP-1800-2025", 15L,             "tonnes", 300
+  )
+  cbs <- tibble::tribble(
+    ~year, ~item_cbs_code, ~production,
+    1961L, 2511L,          100,
+    1975L, 2511L,          200,
+    1990L, 2511L,          300
+  )
+  testthat::local_mocked_bindings(
+    get_primary_production = function(years = NULL, ...) prod,
+    get_wide_cbs = function(years = NULL, ...) cbs,
+    .cached_cbs_primary_prod = function() prod,
+    .package = "whep"
+  )
+
+  pp_sparse <- whep:::.nbd_primary_prod(c(1961L, 1990L))
+  testthat::expect_identical(sort(unique(pp_sparse$year)), c(1961L, 1990L))
+
+  cbs_sparse <- whep:::.nbd_cbs_with_regime_prod(
+    c(1961L, 1990L),
+    include_regime = TRUE
+  )
+  testthat::expect_identical(sort(unique(cbs_sparse$cbs$year)), c(1961L, 1990L))
+  testthat::expect_equal(nrow(cbs_sparse$regime_production), 3L)
+})

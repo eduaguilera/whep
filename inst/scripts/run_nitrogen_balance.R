@@ -12,7 +12,13 @@
 # the blockers.
 #
 # Usage:
-#   Rscript --no-init-file inst/scripts/run_nitrogen_balance.R [year] [resolution]
+#   Rscript --no-init-file inst/scripts/run_nitrogen_balance.R [years] [resolution]
+#
+#   [years] accepts a single year (2010, default), a colon or hyphen range
+#   (1961:2023, 1961-2023), or a comma-separated list (1961,1990,2010).
+#   Multi-year runs share one continuous soil carbon march, one primary
+#   production build, and one CBS / regime_production build across the series
+#   (whep#1826).
 #
 #   NOT `--vanilla`: that implies `--no-environ`, so R never reads
 #   `~/.Renviron` -- which is exactly where
@@ -31,27 +37,32 @@
 #                           for want of a cropland cell, balance, surplus and
 #                           boundary exceedance, so
 #                           `validation/n_balance_gridded.R` can check them
-#                           without re-running the assembly.
+#                           without re-running the assembly. For multi-year
+#                           runs, writes one file per year (<stem>_<year>.rds,
+#                           substituting `{year}` if present, or
+#                           <dir>/nitrogen_balance_<year>.rds for a directory).
 #   WHEP_NBD_MARCH_ROOT=<dir>
-#                           also write the balance as one year of the
+#                           also write each balance year into the
 #                           year-partitioned gridded balance the SJOS-N driver
 #                           reads (inst/scripts/run_sjos_nitrogen.R):
 #                           <dir>/whep_n_balance_grid/year=<Y>/part.parquet
 #                           and <dir>/whep_n_balance_run_manifest.json, with
 #                           every stage's counted warnings and captured
 #                           conditions (R/nbd_march.R, whep#1411). Grid
-#                           resolution only. A year already written is
-#                           skipped, so a span is a loop that resumes where
-#                           it stopped:
-#                             for y in $(seq 1961 2023); do
-#                               WHEP_NBD_MARCH_ROOT=<dir> Rscript \
-#                                 --no-init-file \
-#                                 inst/scripts/run_nitrogen_balance.R $y grid \
-#                                 || break
-#                             done
+#                           resolution only. Under `WHEP_NBD_CARBON_MODE=continuous`
+#                           (default), the shared carbon march writes per-year
+#                           slices to <dir>/carbon_march/year=<Y>.parquet so a
+#                           resumed run reuses both already-written balance
+#                           years and cached carbon slices:
+#                             WHEP_NBD_MARCH_ROOT=<dir> Rscript \
+#                               --no-init-file \
+#                               inst/scripts/run_nitrogen_balance.R \
+#                               1961:2023 grid
 #                           A root written from another commit or option set
-#                           is refused before anything is built.
-#   WHEP_NBD_MARCH_FORCE=1  rebuild and replace a year already written.
+#                           (including carbon_mode or carbon_spinup_start) is
+#                           refused before anything is built.
+#   WHEP_NBD_MARCH_FORCE=1  rebuild and replace years and cached carbon slices
+#                           already written.
 #   WHEP_NBD_REGIME=yield_split|area_split|none
 #                           rainfed/irrigated split of the balance rows
 #                           (default yield_split; see build_nitrogen_balance()).
@@ -84,13 +95,27 @@
 #                           `missing_component` spatial gaps with a warning
 #                           while still aborting on mapping and target faults;
 #                           see whep#1833).
+#   WHEP_NBD_CARBON_MODE=continuous|rolling_30yr
+#                           how the soil carbon balance is marched across
+#                           years (whep#1826). `continuous` (default) runs ONE
+#                           continuous build_carbon_balance() from
+#                           (min(years) - 30) through max(years), caches
+#                           per-year parquet slices under
+#                           <march_root>/carbon_march/year=<Y>.parquet (or a
+#                           temp dir when WHEP_NBD_MARCH_ROOT is unset), and
+#                           reads one year at a time into
+#                           build_nitrogen_balance(). For a single year this
+#                           is identical to (year - 30):year. `rolling_30yr`
+#                           preserves the legacy per-year (y - 30):y spin-up
+#                           for sensitivity comparisons.
 #   WHEP_NBD_CARBON_BALANCE_PATH=<path>
 #                           optional path to a pre-built carbon balance (.rds,
 #                           .parquet, or directory of per-year/block files) to
-#                           reuse instead of running the 31-year SOC spin-up
+#                           reuse instead of running the SOC spin-up
 #                           (Option 2 of whep#1826). Validated for year and
 #                           required columns; aborts on mismatch and records
-#                           `carbon_source = "prebuilt"` in the march identity
+#                           `carbon_source = "prebuilt"` and
+#                           `carbon_mode = "prebuilt"` in the march identity
 #                           and stage log.
 #   WHEP_NBD_ISOLATE_BUILD=1|true
 #                           run the heavy `primary_prod` and `cbs` builds in
@@ -109,8 +134,11 @@
 
 suppressMessages(pkgload::load_all(".", quiet = TRUE))
 
+NBD_SPINUP_YEARS <- 30L
 args <- commandArgs(trailingOnly = TRUE)
-year <- as.integer(if (length(args) >= 1L) args[[1L]] else "2010")
+year_spec <- if (length(args) >= 1L) args[[1L]] else "2010"
+years <- whep:::.nbd_parse_years(year_spec)
+multi_year <- length(years) > 1L
 resolution <- if (length(args) >= 2L) args[[2L]] else "grid"
 skip_heavy <- nzchar(Sys.getenv("WHEP_NBD_SKIP_HEAVY"))
 out_path <- Sys.getenv("WHEP_NBD_OUT")
@@ -141,8 +169,16 @@ component_policy <- rlang::arg_match0(
   whep:::.crop_component_policies(),
   arg_nm = "WHEP_NBD_COMPONENT_POLICY"
 )
-carbon_balance_path <- trimws(Sys.getenv("WHEP_NBD_CARBON_BALANCE_PATH"))
-carbon_source <- if (nzchar(carbon_balance_path)) "prebuilt" else "built"
+carbon_cfg <- whep:::.nbd_resolve_carbon_config(
+  years,
+  carbon_mode_env = Sys.getenv("WHEP_NBD_CARBON_MODE"),
+  carbon_path_env = Sys.getenv("WHEP_NBD_CARBON_BALANCE_PATH"),
+  spinup_years = NBD_SPINUP_YEARS
+)
+carbon_balance_path <- carbon_cfg$carbon_path
+carbon_source <- carbon_cfg$carbon_source
+carbon_mode <- carbon_cfg$carbon_mode
+carbon_spinup_start <- carbon_cfg$carbon_spinup_start
 isolate_build <- whep:::.nbd_parse_flag(
   Sys.getenv("WHEP_NBD_ISOLATE_BUILD"),
   "WHEP_NBD_ISOLATE_BUILD"
@@ -217,6 +253,132 @@ nbd_stage <- function(label, expr, heavy = FALSE, detail = NA_character_) {
   )
   row$error_class <- as.character(error_class)
   .nbd_log$rows[[length(.nbd_log$rows) + 1L]] <- row
+}
+
+# Run a stage once for a whole multi-year series (primary_prod, cbs, or the
+# continuous carbon march) and capture its result, conditions, and any error so
+# every year's coverage table records it consistently without rebuilding.
+.nbd_run_series_stage <- function(
+  label,
+  expr,
+  heavy = FALSE,
+  detail = NA_character_
+) {
+  if (heavy && skip_heavy) {
+    cli::cli_inform("skip {label} (series)")
+    return(list(
+      label = label,
+      status = "skip",
+      seconds = 0,
+      detail = "WHEP_NBD_SKIP_HEAVY set",
+      value = NULL,
+      conditions = NULL,
+      counts = NULL,
+      error_class = NA_character_
+    ))
+  }
+  started <- proc.time()
+  captured <- whep:::.nbd_capture_conditions(expr)
+  elapsed <- round((proc.time() - started)[["elapsed"]], 1)
+  counts <- captured[c("warnings", "messages")]
+  if (inherits(captured$value, "error")) {
+    cli::cli_inform("{cli::col_red('FAIL')} {label} (series, {elapsed}s)")
+    return(list(
+      label = label,
+      status = "FAIL",
+      seconds = elapsed,
+      detail = conditionMessage(captured$value),
+      value = NULL,
+      conditions = captured$conditions,
+      counts = counts,
+      error_class = paste(class(captured$value), collapse = "|")
+    ))
+  }
+  cli::cli_inform("{cli::col_green('ok')}   {label} (series, {elapsed}s)")
+  list(
+    label = label,
+    status = "ok",
+    seconds = elapsed,
+    detail = detail,
+    value = captured$value,
+    conditions = captured$conditions,
+    counts = counts,
+    error_class = NA_character_
+  )
+}
+
+# Record a shared series stage into the current year's .nbd_log. On the first
+# built year, carry the series build's elapsed seconds and captured conditions;
+# on later years, mark it reused so warnings are neither lost nor double-counted.
+.nbd_record_series_stage <- function(
+  stage,
+  value,
+  first_year,
+  reuse_detail,
+  ok_detail = NULL
+) {
+  if (stage$status == "skip") {
+    .nbd_record(stage$label, "skip", 0, NA_integer_, stage$detail)
+    cli::cli_inform("skip {stage$label}")
+    return(invisible(NULL))
+  }
+  if (stage$status == "FAIL") {
+    .nbd_record(
+      stage$label,
+      "FAIL",
+      if (first_year) stage$seconds else 0,
+      NA_integer_,
+      stage$detail,
+      stage$conditions,
+      stage$counts,
+      error_class = stage$error_class
+    )
+    cli::cli_inform("{cli::col_red('FAIL')} {stage$label} (series failed)")
+    return(invisible(NULL))
+  }
+  secs <- if (first_year) stage$seconds else 0
+  det <- if (first_year) {
+    if (!is.null(ok_detail)) ok_detail else stage$detail
+  } else {
+    reuse_detail
+  }
+  .nbd_record(
+    stage$label,
+    "ok",
+    secs,
+    .nbd_size(value),
+    det,
+    if (first_year) stage$conditions else NULL,
+    if (first_year) stage$counts else NULL
+  )
+  cli::cli_inform("{cli::col_green('ok')}   {stage$label} ({secs}s)")
+  invisible(value)
+}
+
+# Merge the upfront continuous carbon march's elapsed time and captured
+# conditions into the first built year's `carbon_balance` stage row so no
+# warning raised by build_carbon_balance() is lost in the manifest.
+.nbd_merge_carbon_stage <- function(series_carbon) {
+  n <- length(.nbd_log$rows)
+  if (n == 0L || is.null(series_carbon) || series_carbon$status != "ok") {
+    return(invisible(NULL))
+  }
+  row <- .nbd_log$rows[[n]]
+  row$seconds <- round(row$seconds + series_carbon$seconds, 1)
+  if (!is.null(series_carbon$counts)) {
+    row$warnings <- as.integer(row$warnings + series_carbon$counts$warnings)
+    row$messages <- as.integer(row$messages + series_carbon$counts$messages)
+  }
+  if (
+    !is.null(series_carbon$conditions) && nrow(series_carbon$conditions) > 0L
+  ) {
+    row$conditions <- list(dplyr::bind_rows(
+      series_carbon$conditions,
+      row$conditions[[1L]]
+    ))
+  }
+  .nbd_log$rows[[n]] <- row
+  invisible(row)
 }
 
 # Printed after the coverage table (never before or inside a stage), so a
@@ -540,12 +702,14 @@ NBD_LOSS_METHODS <- list(
   invisible(gap)
 }
 
-# ---- 0. the balance root ----------------------------------------------------
+# ---- 0. the balance root and shared series inputs ---------------------------
 
 # Checked before anything is built, so a root holding another commit's or
-# option set's years fails in seconds rather than after a two-hour build, and
-# a year the root already holds is skipped (whep#1411).
+# option set's years (including carbon_mode or carbon_spinup_start) fails in
+# seconds rather than after a two-hour build, and years the root already holds
+# are skipped (whep#1411, whep#1826).
 march_identity <- NULL
+pending_years <- years
 if (nzchar(march_root)) {
   march_identity <- whep:::.nbd_driver_march_identity(
     list(
@@ -557,429 +721,536 @@ if (nzchar(march_root)) {
       cell_support = cell_support_mode,
       component_policy = component_policy,
       skip_heavy = skip_heavy,
-      carbon_source = carbon_source
+      carbon_source = carbon_source,
+      carbon_mode = carbon_mode,
+      carbon_spinup_start = carbon_spinup_start
     )
   )
-  if (
-    !march_force &&
-      whep:::.nbd_march_has_year(march_root, year, march_identity)
-  ) {
+  already_written <- vapply(
+    years,
+    \(yr) {
+      !march_force && whep:::.nbd_march_has_year(march_root, yr, march_identity)
+    },
+    logical(1L)
+  )
+  for (yr in years[already_written]) {
     cli::cli_alert_success(
-      "skip {year}: already written to {.file {march_root}}"
+      "skip {yr}: already written to {.file {march_root}}"
     )
+  }
+  pending_years <- years[!already_written]
+  if (length(pending_years) == 0L) {
     quit(save = "no", status = 0L)
   }
 }
 
-# ---- 1. country statistics --------------------------------------------------
+need_regime <- identical(resolution, "grid") &&
+  !identical(NBD_LOSS_METHODS$regime, "none")
 
-cli::cli_h1("Nitrogen balance driver: {year}, resolution = {resolution}")
-cli::cli_h2("1. Country statistics")
+if (multi_year) {
+  cli::cli_h1(
+    "Nitrogen balance driver: {min(years)}-{max(years)} ({length(years)} years,
+     {length(pending_years)} pending), resolution = {resolution},
+     carbon_mode = {carbon_mode}"
+  )
+} else {
+  cli::cli_h1(
+    "Nitrogen balance driver: {years[[1L]]}, resolution = {resolution},
+     carbon_mode = {carbon_mode}"
+  )
+}
 
-# Scoped to the driven year, like every other input. build_nitrogen_balance()
-# has no `years` argument -- it covers whatever span its inputs do -- so an
-# unscoped production table made it compare 2010 crop shares against country
-# totals for 2002-2023 and abort on every year that did not line up.
-primary_prod <- nbd_stage(
+# Build inputs shared across the requested series once: primary_prod, wide CBS
+# + trimmed 1961-2023 regime_production, and (under carbon_mode = "continuous")
+# ONE continuous soil-carbon march from (min(years) - NBD_SPINUP_YEARS) through
+# max(years) persisted as per-year parquet slices so peak memory stays low and
+# resumed runs reuse cached slices without recomputing (#1826, #1832).
+cli::cli_h2("0. Shared series inputs")
+
+series_pp <- .nbd_run_series_stage(
   "primary_prod",
   whep:::.nbd_run_isolated(
     whep:::.nbd_primary_prod,
-    args = list(year = year),
+    args = list(year = pending_years),
     isolate = isolate_build
   )
 )
-primary_prod <- whep:::.nbd_strip_cb_extracts(primary_prod)
-# Same reason: the raw pin carries every year, and the synthetic-N country
-# totals derived from it must cover the same span as the crop shares.
-fertilizer <- nbd_stage(
-  "fertilizer",
-  whep_read_file("faostat-fertilizer-nutrients") |>
-    dplyr::filter(as.integer(.data$Year) == year)
-)
+series_pp$value <- whep:::.nbd_strip_cb_extracts(series_pp$value)
 
-# ---- 2. spatial and land surfaces -------------------------------------------
-
-cli::cli_h2("2. Spatial and land surfaces ({cell_support_mode} cell support)")
-
-# Built after the country statistics because the year-aware support needs the
-# codes that carry national data this year (.nbd_cell_polity()).
-cell_polity <- nbd_stage(
-  "cell_polity",
-  .nbd_cell_polity(cell_support_mode, year, primary_prod, fertilizer)
-)
-cell_support_report <- .nbd_cell_support_report(cell_polity, cell_support_mode)
-# The cell support the crop NPP and the livestock chain are placed on: the
-# heads, the grass ceiling, and the crop layer the manure is spread over
-# (whep#1300). One table for all of them, so a polity with cells for its
-# fertiliser has cells for its animals (the USSR in 1961), and a border cell's
-# animals and the hectares their manure lands on cannot be split between
-# polities differently. Under `year_aware` it is cell_polity above; under
-# `constant`, the carbon path's fixed 2015 polycell snapshot, as before
-# (.nbd_placement_support(), R/run_nitrogen_balance.R; whep#1320).
-cell_support <- nbd_stage(
-  "cell_support",
-  whep:::.nbd_placement_support(cell_support_mode, cell_polity)
-)
-# The gridded crop layer built once on the run's cell support (#1832):
-# reused by crop_allocation below and passed as data$regime_areas and
-# data$n_loss_driver_inputs$regime_areas so build_nitrogen_balance() does not
-# rerun the spatialization engine.
-regime_areas <- nbd_stage(
-  "regime_areas",
-  whep:::.sci_engine_crops(
-    year,
-    whep:::.normalize_carbon_support(cell_polity, "cell_polity")
-  )
-)
-# The crop allocation every crop term of the run is placed by, derived from
-# regime_areas without rerunning the engine (R/crop_allocation.R, whep#1002):
-# the synthetic and FAOSTAT-manure spread, the crop NPP, BNF and recycling,
-# the manure crop layer and the land support's crop composition all read this
-# one table, the one the soil carbon inputs place the same crops by.
-crop_allocation <- nbd_stage(
-  "crop_allocation",
-  whep:::.nbd_alloc_from_layer(year, cell_polity, regime_areas)
-)
-# The livestock chain and the crop NPP sit on cell_support, which is
-# cell_polity under `year_aware`; under `constant` they need the allocation on
-# that support instead.
-placement_allocation <- if (identical(cell_support, cell_polity)) {
-  crop_allocation
-} else {
-  nbd_stage(
-    "placement_allocation",
-    whep:::.crop_allocation(
-      year,
-      whep:::.normalize_carbon_support(cell_support, "cell_support")
-    )
-  )
-}
-ag_land_support <- nbd_stage(
-  "ag_land_support",
-  build_ag_land_support(
-    years = year,
-    data = list(
-      cell_polity = cell_polity,
-      crop_allocation = crop_allocation,
-      primary_prod = primary_prod
-    )
-  )
-)
-cropland_ha <- nbd_stage(
-  "cropland_ha",
-  whep:::.nbd_cropland_ha(ag_land_support)
-)
-
-fertilizer_support <- .nbd_drop_unsupported_fertilizer(
-  fertilizer,
-  primary_prod,
-  year,
-  cropland_ha,
-  action = unsupported_fertilizer
-)
-fertilizer <- fertilizer_support$fertilizer
-unsupported_fertilizer_n <- fertilizer_support$removed
-
-# ---- 3. the crop NPP chain ---------------------------------------------------
-
-cli::cli_h2("3. Crop NPP -> carbon/nitrogen -> BNF -> residue destinies")
-
-crops <- nbd_stage("crops", .nbd_crops_table(primary_prod, year))
-# No residue destinies here: the balance applies them itself, to
-# `npp_n_input` for the recycled residue (only the residue left on the field
-# returns to the soil) and to `residue_destiny_input` for the used, bedding
-# and burnt residue outputs, both with the one argument set given in
-# `nbd_data` below.
-# `.sci_crop_npp()` is the soil carbon chain's crop NPP: cereal straw and the
-# IPCC-lined non-cereals on the commodity balance's residue methods and rice
-# on paddy (whep#1519, whep#1609), so the recycled residue is the residue the
-# CBS books, and the regime split (`.rr_part_factors()`) evaluates the same
-# model.
-npp_national <- nbd_stage(
-  "npp_n_input (national)",
-  crops |> whep:::.sci_crop_npp() |> calculate_npp_carbon_nitrogen()
-)
-npp <- nbd_stage(
-  "npp_n_input",
-  .nbd_grid_npp(npp_national, placement_allocation)
-)
-# Reported here, not inside the stage: this compares npp_national and npp
-# AFTER both stages finish, so it can never be a condition either stage raises
-# for nbd_stage() to capture (whep#1288) -- there is nothing to catch until
-# both values already exist.
-if (!is.null(npp) && !is.null(npp_national)) {
-  .nbd_report_unspatialized(npp_national, npp)
-}
-
-# ---- 4. upstream models ------------------------------------------------------
-
-cli::cli_h2("4. Upstream models")
-
-# The population the human-N term is generated from, on the selected basis.
-# The per-capita rate is chosen with it inside build_human_n(), so the two
-# cannot be mixed here. The total basis is levelled per polycell on the same
-# crosswalk the balance uses, and its coverage (held or interpolated HYDE
-# pattern, unplaced people) is kept for the saved result.
-urban_population <- NULL
-total_population <- NULL
-if (human_n_basis == "urban") {
-  urban_population <- nbd_stage(
-    "urban_population",
-    read_hyde_population(years = year, variable = "urban")
-  )
-} else {
-  total_population <- nbd_stage(
-    "total_population",
-    build_total_population_grid(
-      years = year,
-      data = list(cell_polity = cell_polity)
-    )
-  )
-}
-total_population_coverage <- attr(total_population, "coverage")
-# nbd_stage() suppresses warnings, so say here what the total basis could not
-# place and whether the pattern was held, rather than lose it.
-if (!is.null(total_population_coverage)) {
-  pattern <- if (length(total_population_coverage$held) > 0L) {
-    paste("held at", total_population_coverage$held_at)
-  } else {
-    "exact or interpolated"
-  }
-  unplaced <- total_population_coverage$unplaced
-  cli::cli_inform(c(
-    i = "total population: HYDE pattern {pattern};
-         {signif(sum(unplaced$wpp_population), 4)} persons in
-         {nrow(unplaced)} countr{?y/ies} not placed."
-  ))
-}
-nhx <- nbd_stage("nhx", read_n_deposition("nhx", years = year))
-noy <- nbd_stage("noy", read_n_deposition("noy", years = year))
-# Marched, not single-year. build_carbon_balance() defaults to
-# `init = "own_equilibrium"`, which starts each land use at equilibrium with
-# its own inputs, so a single-year run has no history of land-use change or
-# input drift and emits near-zero soil nitrogen release (#1834). Marching for
-# NBD_SPINUP_YEARS before the driven year builds pool history before slicing
-# to the driven year; re-measuring the converged spin-up length and sharing a
-# single carbon march across multi-year series is tracked in #1826.
-NBD_SPINUP_YEARS <- 30L
-#
-# Marched over the spin-up, then SLICED to the driven year, like every other
-# input. build_nitrogen_balance() has no `years` argument, so a whole marched
-# balance handed to it makes .n_inputs_som() emit thirty-one years of soil
-# mineralization against a land support built for one -- thirty years of it
-# then has no support row at all, is dropped by the allocation join, and takes
-# the mass check down with it. That would have hidden the very factor this
-# spin-up removes: the source mass reaching the guard would be the whole span's
-# nitrogen, not the driven year's.
-#
-# method_grazing: "whep" needs BOTH data$livestock_intake and data$excreta
-# for EVERY year the march covers, and refuses to run without them
-# (whep#1120, .gn_check_grazing_years()). This driver cannot supply that
-# today: the "livestock_intake" stage below builds it for the single driven
-# year only, AFTER this stage runs, not for the whole
-# (year - NBD_SPINUP_YEARS):year span the carbon march needs. Even a driver
-# that built it for every marched year would still be bounded: FAOSTAT's
-# commodity balances, which livestock_intake descends from, begin at 1961
-# (get_wide_cbs()), so "whep" could never serve a spin-up that reaches before
-# it. "lpjml" needs neither input -- LPJmL's own livestock module supplies
-# the grassland offtake instead -- and is recorded in the output's
-# method_grazing column, so a balance built this way says so.
-carbon_balance <- if (carbon_source == "prebuilt") {
-  nbd_stage(
-    "carbon_balance",
-    {
-      cb <- whep:::.nbd_read_prebuilt_carbon(
-        carbon_balance_path,
-        year = year,
-        resolution = resolution
-      )
-      cli::cli_inform(
-        "carbon_source = prebuilt: loaded {nrow(cb)} row{?s} for {year} from
-         {.file {carbon_balance_path}}."
-      )
-      cb
-    },
-    heavy = FALSE,
-    detail = paste0("carbon_source = prebuilt (", carbon_balance_path, ")")
-  )
-} else {
-  nbd_stage(
-    "carbon_balance",
-    build_carbon_balance(
-      resolution = "grid",
-      years = (year - NBD_SPINUP_YEARS):year,
-      method_grazing = "lpjml"
-    ) |>
-      dplyr::filter(.data$year == !!year),
-    heavy = TRUE
-  )
-}
-# Wide CBS built separately so WHEP_NBD_ISOLATE_BUILD can isolate its ~19 GB
-# transient allocator footprint in a child process (whep#777). When a regime
-# split will run, the same child trims the 1961-2023 yield-bound production
-# slice (~50 MB) from the full primary production CBS already built so
-# build_nitrogen_balance() never rebuilds primary production in-process
-# (#1832).
-need_regime <- identical(resolution, "grid") &&
-  !identical(NBD_LOSS_METHODS$regime, "none")
-cbs_state <- new.env(parent = emptyenv())
-cbs <- nbd_stage(
+series_cbs <- .nbd_run_series_stage(
   "cbs",
-  {
-    cbs_out <- whep:::.nbd_run_isolated(
-      whep:::.nbd_cbs_with_regime_prod,
-      args = list(year = year, include_regime = need_regime),
-      isolate = isolate_build
-    )
-    cbs_state$regime_production <- cbs_out$regime_production
-    cbs_out$cbs
-  },
+  whep:::.nbd_run_isolated(
+    whep:::.nbd_cbs_with_regime_prod,
+    args = list(year = pending_years, include_regime = need_regime),
+    isolate = isolate_build
+  ),
   heavy = TRUE
 )
-regime_production <- cbs_state$regime_production
-rm(cbs_state)
-primary_prod <- whep:::.nbd_strip_cb_extracts(primary_prod)
-# The realised feed intake behind the manure and grazed-forage terms, at the
-# grain the resolution needs (.n_livestock_intake(), R/n_balance_grid_manure.R).
-# At "grid" it is the local grain: national demand spread to cells by the
-# gridded heads on `cell_support`, so the manure lands on cells. National intake
-# carries no cell, and build_n_inputs(resolution = "grid") aborts on it with
-# "missing spatial keys" (whep#1300). At "polity" it is the national grain.
-livestock_intake <- if (!skip_heavy && is.null(cbs)) {
+series_cbs_tbl <- if (!is.null(series_cbs$value)) {
+  series_cbs$value$cbs
+} else {
   NULL
+}
+series_cache <- new.env(parent = emptyenv())
+series_cache$regime_production <- if (!is.null(series_cbs$value)) {
+  series_cbs$value$regime_production
 } else {
-  nbd_stage(
-    "livestock_intake",
-    whep:::.n_livestock_intake(
-      resolution,
-      production = primary_prod,
-      cbs = cbs,
-      country_grid = cell_support
-    ),
-    heavy = TRUE
-  )
+  NULL
 }
-# The crop layer that manure is spread over, on the same grain and support.
-manure_crops <- nbd_stage(
-  "manure_crops",
-  whep:::.n_manure_crop_layer(
-    resolution,
-    primary_prod,
-    cell_support,
-    placement_allocation
-  )
-)
-# Outside the stage, which suppresses messages (see the NPP report above).
-if (!is.null(manure_crops) && resolution == "grid") {
-  whep:::.n_report_unplaced_crop_area(
-    whep:::.sci_manure_crop_layer(primary_prod),
-    manure_crops
-  )
-}
+series_cbs$value <- NULL
 
-# The FAOSTAT manure source's own inputs, built only when it is selected: under
-# the default they are neither built nor able to block the balance, and when it
-# is selected a failure in either is a blocker like any other used input.
-manure_stages <- whep:::.ni_manure_stages(manure_method)
-manure_inputs <- list()
-if ("manure" %in% manure_stages) {
-  manure_inputs$manure <- nbd_stage(
-    "manure",
-    whep_read_file("faostat-emissions-livestock") |>
-      dplyr::filter(as.integer(.data$Year) == year)
-  ) |>
-    .nbd_drop_unsupported_manure(
-      primary_prod,
-      cropland_ha,
-      action = unsupported_fertilizer
-    )
-}
-if ("livestock_spatial" %in% manure_stages) {
-  manure_inputs$livestock_spatial <- nbd_stage(
-    "livestock_spatial",
-    whep:::.ni_read_livestock_spatial(year)
-  )
-}
-
-# ---- 5. coverage and blockers -------------------------------------------------
-
-cli::cli_h2("5. Coverage")
-report <- dplyr::bind_rows(.nbd_log$rows)
-print(as.data.frame(report[, c("input", "status", "seconds", "rows")]))
-
-# The NPP chain must be GRIDDED: .n_inputs_bnf() and .n_inputs_recycling()
-# (R/n_balance_inputs.R) both read lon/lat off it. A crops table built from
-# country production has neither, so the balance cannot consume it however
-# complete the rest of the list is. This is checked explicitly because it is
-# the blocker most easily mistaken for a missing input.
-gridded_npp <- !is.null(npp) && all(c("lon", "lat") %in% names(npp))
-if (!is.null(npp) && !gridded_npp) {
-  .nbd_record(
-    "npp_n_input (gridded)",
-    "FAIL",
-    0,
-    NA_integer_,
-    paste(
-      "NPP built from country production has no lon/lat.",
-      ".n_inputs_bnf() and .n_inputs_recycling() require them, so gridded",
-      "per-crop production is needed first (run_spatialize() /",
-      "build_gridded_landuse())."
-    )
-  )
-}
-
-report <- dplyr::bind_rows(.nbd_log$rows)
-# build_n_inputs() answers a NULL carbon_balance with an EMPTY
-# som_mineralization term, not an error (.n_inputs_som()), so a run without
-# it is a partial balance rather than a failed one. carbon_balance stays
-# tolerated for two reasons that hold today, independent of #1025: it is the
-# driver's heaviest stage -- minutes of runtime, a 537 MB LPJmL pin, and
-# every gridded LUH2/HWSD/climate reader build_carbon_balance() touches --
-# and its own stream already treats "nothing to report" as a real
-# observation rather than only a symptom: .n_inputs_som() keeps
-# son_change_kgn_ha > 0 rows only (R/n_balance_inputs.R), so a cell-year with
-# no net mineralization contributes zero whether carbon_balance ran or not.
-# livestock_intake is different and is NO LONGER tolerated: #1025, which made
-# get_wide_cbs() unreachable, was fixed by fdcdf7e2, and the chain has since
-# run to completion (whep#1289), so a failure now is a real defect, not an
-# expected gap, and must block the balance rather than silently zero-filling
-# the manure and intake terms.
-NBD_TOLERATED <- whep:::.nbd_tolerated_stages()
-gaps <- whep:::.nbd_carried_gaps(report, NBD_TOLERATED)
-if (nrow(gaps) > 0L) {
-  cli::cli_h2("5b. Terms this run does NOT carry")
-  for (i in seq_len(nrow(gaps))) {
-    cli::cli_alert_warning("{gaps$input[i]} ({gaps$status[i]})")
-    if (!is.na(gaps$detail[i])) {
-      cli::cli_bullets(c(" " = gaps$detail[i]))
-    }
-  }
-  gap_terms <- whep:::.nbd_gap_terms(gaps$input)
-  cli::cli_alert_info(
-    "The balance runs without them; its {gap_terms} term{?s} {?is/are} then
-     zero, and every total below excludes {?it/them}."
-  )
-}
-blockers <- whep:::.nbd_blocking_failures(report, NBD_TOLERATED)
-if (nrow(blockers) > 0L) {
-  cli::cli_h2("Blockers")
-  for (i in seq_len(nrow(blockers))) {
-    cli::cli_alert_danger("{blockers$input[i]}")
-    cli::cli_bullets(c(" " = blockers$detail[i]))
-  }
-  cli::cli_alert_info(
-    "{nrow(blockers)} blocker{?s}; the balance is not attempted. See #446."
-  )
-  .nbd_print_conditions(report)
+carbon_dir <- NULL
+ephemeral_carbon_dir <- FALSE
+series_carbon <- NULL
+if (carbon_mode == "continuous") {
   if (nzchar(march_root)) {
-    cli::cli_abort(
-      "No {year} balance was built, so nothing was written to
-       {.file {march_root}}.",
-      class = "whep_nbd_march_no_balance"
+    carbon_dir <- file.path(march_root, "carbon_march")
+  } else {
+    carbon_dir <- tempfile("whep_nbd_carbon_march_")
+    ephemeral_carbon_dir <- TRUE
+  }
+}
+
+# ---- per-year balance assembly ----------------------------------------------
+
+.nbd_run_year <- function(year, idx, total) {
+  year_started <- proc.time()
+  .nbd_log$rows <- list()
+  first_year <- idx == 1L
+
+  if (multi_year) {
+    cli::cli_h1(
+      "[{idx}/{total}] Year {year}, resolution = {resolution},
+       carbon_mode = {carbon_mode}"
     )
   }
-  invisible(report)
-} else {
+
+  # ---- 1. country statistics ------------------------------------------------
+
+  cli::cli_h2("1. Country statistics")
+
+  # Scoped to the driven year, like every other input. build_nitrogen_balance()
+  # has no `years` argument -- it covers whatever span its inputs do -- so an
+  # unscoped production table made it compare 2010 crop shares against country
+  # totals for 2002-2023 and abort on every year that did not line up.
+  primary_prod <- if (series_pp$status == "ok" && !is.null(series_pp$value)) {
+    dplyr::filter(series_pp$value, .data$year == !!year)
+  } else {
+    NULL
+  }
+  .nbd_record_series_stage(
+    series_pp,
+    primary_prod,
+    first_year = first_year,
+    reuse_detail = "sliced from shared series primary_prod build"
+  )
+  # Same reason: the raw pin carries every year, and the synthetic-N country
+  # totals derived from it must cover the same span as the crop shares.
+  fertilizer <- nbd_stage(
+    "fertilizer",
+    whep_read_file("faostat-fertilizer-nutrients") |>
+      dplyr::filter(as.integer(.data$Year) == year)
+  )
+
+  # ---- 2. spatial and land surfaces -----------------------------------------
+
+  cli::cli_h2("2. Spatial and land surfaces ({cell_support_mode} cell support)")
+
+  # Built after the country statistics because the year-aware support needs the
+  # codes that carry national data this year (.nbd_cell_polity()).
+  cell_polity <- nbd_stage(
+    "cell_polity",
+    .nbd_cell_polity(cell_support_mode, year, primary_prod, fertilizer)
+  )
+  cell_support_report <- .nbd_cell_support_report(
+    cell_polity,
+    cell_support_mode
+  )
+  # The cell support the crop NPP and the livestock chain are placed on: the
+  # heads, the grass ceiling, and the crop layer the manure is spread over
+  # (whep#1300). One table for all of them, so a polity with cells for its
+  # fertiliser has cells for its animals (the USSR in 1961), and a border cell's
+  # animals and the hectares their manure lands on cannot be split between
+  # polities differently. Under `year_aware` it is cell_polity above; under
+  # `constant`, the carbon path's fixed 2015 polycell snapshot, as before
+  # (.nbd_placement_support(), R/run_nitrogen_balance.R; whep#1320).
+  cell_support <- nbd_stage(
+    "cell_support",
+    whep:::.nbd_placement_support(cell_support_mode, cell_polity)
+  )
+  # The gridded crop layer built once on the run's cell support (#1832):
+  # reused by crop_allocation below and passed as data$regime_areas and
+  # data$n_loss_driver_inputs$regime_areas so build_nitrogen_balance() does not
+  # rerun the spatialization engine.
+  regime_areas <- nbd_stage(
+    "regime_areas",
+    whep:::.sci_engine_crops(
+      year,
+      whep:::.normalize_carbon_support(cell_polity, "cell_polity")
+    )
+  )
+  # The crop allocation every crop term of the run is placed by, derived from
+  # regime_areas without rerunning the engine (R/crop_allocation.R, whep#1002):
+  # the synthetic and FAOSTAT-manure spread, the crop NPP, BNF and recycling,
+  # the manure crop layer and the land support's crop composition all read this
+  # one table, the one the soil carbon inputs place the same crops by.
+  crop_allocation <- nbd_stage(
+    "crop_allocation",
+    whep:::.nbd_alloc_from_layer(year, cell_polity, regime_areas)
+  )
+  # The livestock chain and the crop NPP sit on cell_support, which is
+  # cell_polity under `year_aware`; under `constant` they need the allocation on
+  # that support instead.
+  placement_allocation <- if (identical(cell_support, cell_polity)) {
+    crop_allocation
+  } else {
+    nbd_stage(
+      "placement_allocation",
+      whep:::.crop_allocation(
+        year,
+        whep:::.normalize_carbon_support(cell_support, "cell_support")
+      )
+    )
+  }
+  ag_land_support <- nbd_stage(
+    "ag_land_support",
+    build_ag_land_support(
+      years = year,
+      data = list(
+        cell_polity = cell_polity,
+        crop_allocation = crop_allocation,
+        primary_prod = primary_prod
+      )
+    )
+  )
+  cropland_ha <- nbd_stage(
+    "cropland_ha",
+    whep:::.nbd_cropland_ha(ag_land_support)
+  )
+
+  fertilizer_support <- .nbd_drop_unsupported_fertilizer(
+    fertilizer,
+    primary_prod,
+    year,
+    cropland_ha,
+    action = unsupported_fertilizer
+  )
+  fertilizer <- fertilizer_support$fertilizer
+  unsupported_fertilizer_n <- fertilizer_support$removed
+
+  # ---- 3. the crop NPP chain ------------------------------------------------
+
+  cli::cli_h2("3. Crop NPP -> carbon/nitrogen -> BNF -> residue destinies")
+
+  crops <- nbd_stage("crops", .nbd_crops_table(primary_prod, year))
+  # No residue destinies here: the balance applies them itself, to
+  # `npp_n_input` for the recycled residue (only the residue left on the field
+  # returns to the soil) and to `residue_destiny_input` for the used, bedding
+  # and burnt residue outputs, both with the one argument set given in
+  # `nbd_data` below.
+  # `.sci_crop_npp()` is the soil carbon chain's crop NPP: cereal straw and the
+  # IPCC-lined non-cereals on the commodity balance's residue methods and rice
+  # on paddy (whep#1519, whep#1609), so the recycled residue is the residue the
+  # CBS books, and the regime split (`.rr_part_factors()`) evaluates the same
+  # model.
+  npp_national <- nbd_stage(
+    "npp_n_input (national)",
+    crops |> whep:::.sci_crop_npp() |> calculate_npp_carbon_nitrogen()
+  )
+  npp <- nbd_stage(
+    "npp_n_input",
+    .nbd_grid_npp(npp_national, placement_allocation)
+  )
+  # Reported here, not inside the stage: this compares npp_national and npp
+  # AFTER both stages finish, so it can never be a condition either stage raises
+  # for nbd_stage() to capture (whep#1288) -- there is nothing to catch until
+  # both values already exist.
+  if (!is.null(npp) && !is.null(npp_national)) {
+    .nbd_report_unspatialized(npp_national, npp)
+  }
+
+  # ---- 4. upstream models ---------------------------------------------------
+
+  cli::cli_h2("4. Upstream models")
+
+  # The population the human-N term is generated from, on the selected basis.
+  # The per-capita rate is chosen with it inside build_human_n(), so the two
+  # cannot be mixed here. The total basis is levelled per polycell on the same
+  # crosswalk the balance uses, and its coverage (held or interpolated HYDE
+  # pattern, unplaced people) is kept for the saved result.
+  urban_population <- NULL
+  total_population <- NULL
+  if (human_n_basis == "urban") {
+    urban_population <- nbd_stage(
+      "urban_population",
+      read_hyde_population(years = year, variable = "urban")
+    )
+  } else {
+    total_population <- nbd_stage(
+      "total_population",
+      build_total_population_grid(
+        years = year,
+        data = list(cell_polity = cell_polity)
+      )
+    )
+  }
+  total_population_coverage <- attr(total_population, "coverage")
+  # nbd_stage() suppresses warnings, so say here what the total basis could not
+  # place and whether the pattern was held, rather than lose it.
+  if (!is.null(total_population_coverage)) {
+    pattern <- if (length(total_population_coverage$held) > 0L) {
+      paste("held at", total_population_coverage$held_at)
+    } else {
+      "exact or interpolated"
+    }
+    unplaced <- total_population_coverage$unplaced
+    cli::cli_inform(c(
+      i = "total population: HYDE pattern {pattern};
+           {signif(sum(unplaced$wpp_population), 4)} persons in
+           {nrow(unplaced)} countr{?y/ies} not placed."
+    ))
+  }
+  nhx <- nbd_stage("nhx", read_n_deposition("nhx", years = year))
+  noy <- nbd_stage("noy", read_n_deposition("noy", years = year))
+  # Marched, not single-year. build_carbon_balance() defaults to
+  # `init = "own_equilibrium"`, which starts each land use at equilibrium with
+  # its own inputs, so a single-year run has no history of land-use change or
+  # input drift and emits near-zero soil nitrogen release (#1834).
+  #
+  # Under `carbon_mode = "continuous"` (default, #1826), ONE continuous march
+  # from `(min(years) - NBD_SPINUP_YEARS):max(years)` was built and sliced to
+  # per-year parquet files before the year loop, so every year of a series
+  # shares one spin-up start and one pool history while each year loads only
+  # its own slice. Under `carbon_mode = "rolling_30yr"`, each year runs its
+  # own `(year - NBD_SPINUP_YEARS):year` march for sensitivity comparison.
+  #
+  # method_grazing: "whep" needs BOTH data$livestock_intake and data$excreta
+  # for EVERY year the march covers, and refuses to run without them
+  # (whep#1120, .gn_check_grazing_years()). FAOSTAT CBS begins at 1961, so
+  # "lpjml" supplies grassland offtake across pre-1961 spin-up years and is
+  # recorded in the output's method_grazing column.
+  carbon_balance <- if (carbon_mode == "prebuilt") {
+    nbd_stage(
+      "carbon_balance",
+      {
+        cb <- whep:::.nbd_build_carbon_year(
+          year = year,
+          mode = "prebuilt",
+          resolution = resolution,
+          carbon_path = carbon_balance_path
+        )
+        cli::cli_inform(
+          "carbon_source = prebuilt: loaded {nrow(cb)} row{?s} for {year} from
+           {.file {carbon_balance_path}}."
+        )
+        cb
+      },
+      heavy = FALSE,
+      detail = paste0("carbon_source = prebuilt (", carbon_balance_path, ")")
+    )
+  } else if (carbon_mode == "continuous") {
+    if (series_carbon$status != "ok") {
+      .nbd_record_series_stage(
+        series_carbon,
+        NULL,
+        first_year = first_year,
+        reuse_detail = NA_character_
+      )
+      NULL
+    } else {
+      cb_reused <- isTRUE(series_carbon$value$reused) || !first_year
+      cb_detail <- paste0(
+        "carbon_mode = continuous (spinup_start = ",
+        carbon_spinup_start,
+        if (cb_reused) "; cached slice)" else "; shared march)"
+      )
+      cb <- nbd_stage(
+        "carbon_balance",
+        whep:::.nbd_build_carbon_year(
+          year = year,
+          mode = "continuous",
+          resolution = "grid",
+          carbon_dir = carbon_dir
+        ),
+        heavy = FALSE,
+        detail = cb_detail
+      )
+      if (first_year) {
+        .nbd_merge_carbon_stage(series_carbon)
+      }
+      cb
+    }
+  } else {
+    nbd_stage(
+      "carbon_balance",
+      whep:::.nbd_build_carbon_year(
+        year = year,
+        mode = "rolling_30yr",
+        resolution = "grid",
+        spinup_years = NBD_SPINUP_YEARS,
+        method_grazing = "lpjml"
+      ),
+      heavy = TRUE,
+      detail = paste0(
+        "carbon_mode = rolling_30yr (",
+        year - NBD_SPINUP_YEARS,
+        ":",
+        year,
+        ")"
+      )
+    )
+  }
+  # Wide CBS and trimmed 1961-2023 yield-bound production were built once for
+  # the series above (optionally in an isolated subprocess, #777, #1832);
+  # slice this year's CBS rows here and reuse regime_production unchanged.
+  cbs <- if (series_cbs$status == "ok" && !is.null(series_cbs_tbl)) {
+    dplyr::filter(series_cbs_tbl, .data$year == !!year)
+  } else {
+    NULL
+  }
+  .nbd_record_series_stage(
+    series_cbs,
+    cbs,
+    first_year = first_year,
+    reuse_detail = "sliced from shared series cbs build"
+  )
+  regime_production <- series_cache$regime_production
+  # The realised feed intake behind the manure and grazed-forage terms, at the
+  # grain the resolution needs (.n_livestock_intake(), R/n_balance_grid_manure.R).
+  # At "grid" it is the local grain: national demand spread to cells by the
+  # gridded heads on `cell_support`, so the manure lands on cells. National intake
+  # carries no cell, and build_n_inputs(resolution = "grid") aborts on it with
+  # "missing spatial keys" (whep#1300). At "polity" it is the national grain.
+  livestock_intake <- if (!skip_heavy && is.null(cbs)) {
+    NULL
+  } else {
+    nbd_stage(
+      "livestock_intake",
+      whep:::.n_livestock_intake(
+        resolution,
+        production = primary_prod,
+        cbs = cbs,
+        country_grid = cell_support
+      ),
+      heavy = TRUE
+    )
+  }
+  # The crop layer that manure is spread over, on the same grain and support.
+  manure_crops <- nbd_stage(
+    "manure_crops",
+    whep:::.n_manure_crop_layer(
+      resolution,
+      primary_prod,
+      cell_support,
+      placement_allocation
+    )
+  )
+  # Outside the stage, which suppresses messages (see the NPP report above).
+  if (!is.null(manure_crops) && resolution == "grid") {
+    whep:::.n_report_unplaced_crop_area(
+      whep:::.sci_manure_crop_layer(primary_prod),
+      manure_crops
+    )
+  }
+
+  # The FAOSTAT manure source's own inputs, built only when it is selected: under
+  # the default they are neither built nor able to block the balance, and when it
+  # is selected a failure in either is a blocker like any other used input.
+  manure_stages <- whep:::.ni_manure_stages(manure_method)
+  manure_inputs <- list()
+  if ("manure" %in% manure_stages) {
+    manure_inputs$manure <- nbd_stage(
+      "manure",
+      whep_read_file("faostat-emissions-livestock") |>
+        dplyr::filter(as.integer(.data$Year) == year)
+    ) |>
+      .nbd_drop_unsupported_manure(
+        primary_prod,
+        cropland_ha,
+        action = unsupported_fertilizer
+      )
+  }
+  if ("livestock_spatial" %in% manure_stages) {
+    manure_inputs$livestock_spatial <- nbd_stage(
+      "livestock_spatial",
+      whep:::.ni_read_livestock_spatial(year)
+    )
+  }
+
+  # ---- 5. coverage and blockers ---------------------------------------------
+
+  cli::cli_h2("5. Coverage")
+  report <- dplyr::bind_rows(.nbd_log$rows)
+  print(as.data.frame(report[, c("input", "status", "seconds", "rows")]))
+
+  # The NPP chain must be GRIDDED: .n_inputs_bnf() and .n_inputs_recycling()
+  # (R/n_balance_inputs.R) both read lon/lat off it. A crops table built from
+  # country production has neither, so the balance cannot consume it however
+  # complete the rest of the list is. This is checked explicitly because it is
+  # the blocker most easily mistaken for a missing input.
+  gridded_npp <- !is.null(npp) && all(c("lon", "lat") %in% names(npp))
+  if (!is.null(npp) && !gridded_npp) {
+    .nbd_record(
+      "npp_n_input (gridded)",
+      "FAIL",
+      0,
+      NA_integer_,
+      paste(
+        "NPP built from country production has no lon/lat.",
+        ".n_inputs_bnf() and .n_inputs_recycling() require them, so gridded",
+        "per-crop production is needed first (run_spatialize() /",
+        "build_gridded_landuse())."
+      )
+    )
+  }
+
+  report <- dplyr::bind_rows(.nbd_log$rows)
+  NBD_TOLERATED <- whep:::.nbd_tolerated_stages()
+  gaps <- whep:::.nbd_carried_gaps(report, NBD_TOLERATED)
+  if (nrow(gaps) > 0L) {
+    cli::cli_h2("5b. Terms this run does NOT carry")
+    for (i in seq_len(nrow(gaps))) {
+      cli::cli_alert_warning("{gaps$input[i]} ({gaps$status[i]})")
+      if (!is.na(gaps$detail[i])) {
+        cli::cli_bullets(c(" " = gaps$detail[i]))
+      }
+    }
+    gap_terms <- whep:::.nbd_gap_terms(gaps$input)
+    cli::cli_alert_info(
+      "The balance runs without them; its {gap_terms} term{?s} {?is/are} then
+       zero, and every total below excludes {?it/them}."
+    )
+  }
+  blockers <- whep:::.nbd_blocking_failures(report, NBD_TOLERATED)
+  if (nrow(blockers) > 0L) {
+    cli::cli_h2("Blockers")
+    for (i in seq_len(nrow(blockers))) {
+      cli::cli_alert_danger("{blockers$input[i]}")
+      cli::cli_bullets(c(" " = blockers$detail[i]))
+    }
+    cli::cli_alert_info(
+      "{nrow(blockers)} blocker{?s}; the balance is not attempted. See #446."
+    )
+    .nbd_print_conditions(report)
+    if (nzchar(march_root)) {
+      cli::cli_abort(
+        "No {year} balance was built, so nothing was written to
+         {.file {march_root}}.",
+        class = "whep_nbd_march_no_balance"
+      )
+    }
+    return(list(
+      summary = tibble::tibble(
+        year = year,
+        status = "blocked",
+        input_tg = NA_real_,
+        surplus_tg = NA_real_,
+        seconds = round((proc.time() - year_started)[["elapsed"]], 1)
+      ),
+      result = report
+    ))
+  }
+
   cli::cli_h2("6. Nitrogen balance")
   nbd_data <- list(
     cell_polity = cell_polity,
@@ -1075,6 +1346,9 @@ if (nrow(blockers) > 0L) {
         isolate = isolate_build
       )
     )
+    if (!is.null(regime_production)) {
+      series_cache$regime_production <- regime_production
+    }
   }
   balance <- if (is.null(n_inputs)) {
     NULL
@@ -1106,6 +1380,8 @@ if (nrow(blockers) > 0L) {
   }
   surplus <- NULL
   exceedance <- NULL
+  input_tg <- NA_real_
+  surplus_tg <- NA_real_
   if (!is.null(balance)) {
     cli::cli_h2("7. Surplus and plausibility")
     surplus <- nbd_stage("n_surplus", calculate_n_surplus(balance))
@@ -1155,20 +1431,6 @@ if (nrow(blockers) > 0L) {
     cli::cli_inform("Tg N/yr, summed over cells:")
     print(as.data.frame(totals))
   }
-  # classify_sjos_n() takes a country-resolution exceedance (this driver only
-  # builds "cell", one step finer) and a nourishment axis --
-  # normalize_nourishment() over build_food_supply()'s output, which needs
-  # data$cbs_food, the commodity balances reshaped to food, and this driver
-  # does not build. build_sjos_n_footprint() takes the same
-  # country-resolution exceedance plus either a build_io_model() result or
-  # pre-traced data$fp_flows, and this driver builds neither: an IO model
-  # needs bilateral trade and supply-use tables over every traced year, a
-  # separate, heavier build than the single-year balance above. Neither
-  # function is blocked by #1025 any more -- that was fixed by fdcdf7e2 --
-  # the gap is that this driver's scope (build_nitrogen_balance()'s inputs
-  # for one year) stops short of theirs; the full composition is
-  # build_sjos_nitrogen(), which this script does not call. Say so rather
-  # than leaving the last two steps of #446 silently unattempted.
   cli::cli_h2("9. Not attempted")
   cli::cli_alert_warning(
     "classify_sjos_n() and build_sjos_n_footprint() are no longer blocked by
@@ -1184,6 +1446,8 @@ if (nrow(blockers) > 0L) {
     year = year,
     resolution = resolution,
     carbon_source = carbon_source,
+    carbon_mode = carbon_mode,
+    carbon_spinup_start = carbon_spinup_start,
     human_n_population_basis = human_n_basis,
     total_population_coverage = total_population_coverage,
     report = final_report,
@@ -1193,9 +1457,15 @@ if (nrow(blockers) > 0L) {
     surplus = surplus,
     exceedance = exceedance
   )
-  if (nzchar(out_path)) {
-    saveRDS(result, out_path)
-    cli::cli_alert_success("Saved to {.file {out_path}}.")
+  year_out_path <- whep:::.nbd_out_path_for_year(
+    out_path,
+    year,
+    multi_year = multi_year
+  )
+  if (nzchar(year_out_path)) {
+    dir.create(dirname(year_out_path), recursive = TRUE, showWarnings = FALSE)
+    saveRDS(result, year_out_path)
+    cli::cli_alert_success("Saved to {.file {year_out_path}}.")
   }
   # Aborts when the balance stage failed, so a span loop stops on that year
   # instead of moving past a year it never wrote.
@@ -1209,5 +1479,70 @@ if (nrow(blockers) > 0L) {
     )
     cli::cli_alert_success("Wrote {year} to {.file {march_root}}.")
   }
-  invisible(result)
+  list(
+    summary = tibble::tibble(
+      year = year,
+      status = if (!is.null(balance)) "ok" else "failed",
+      input_tg = round(input_tg, 2),
+      surplus_tg = round(surplus_tg, 2),
+      seconds = round((proc.time() - year_started)[["elapsed"]], 1)
+    ),
+    result = if (multi_year) NULL else result
+  )
+}
+
+series_summaries <- list()
+last_result <- NULL
+tryCatch(
+  {
+    if (carbon_mode == "continuous") {
+      series_carbon <- .nbd_run_series_stage(
+        "carbon_balance",
+        whep:::.nbd_ensure_continuous_carbon(
+          years = years,
+          carbon_dir = carbon_dir,
+          resolution = "grid",
+          spinup_years = NBD_SPINUP_YEARS,
+          method_grazing = "lpjml",
+          force = march_force
+        ),
+        heavy = TRUE
+      )
+      if (series_carbon$status == "ok") {
+        reused <- isTRUE(series_carbon$value$reused)
+        cli::cli_inform(
+          "continuous carbon march ({carbon_spinup_start}:{max(years)}):
+           {if (reused) 'reused cached slices from' else 'wrote per-year slices to'}
+           {.file {carbon_dir}}."
+        )
+      }
+    }
+    n_pending <- length(pending_years)
+    for (idx in seq_len(n_pending)) {
+      yr <- pending_years[[idx]]
+      out_yr <- .nbd_run_year(yr, idx, n_pending)
+      series_summaries[[idx]] <- out_yr$summary
+      if (!multi_year) {
+        last_result <- out_yr$result
+      }
+      rm(out_yr)
+      gc(verbose = FALSE)
+    }
+  },
+  finally = {
+    if (
+      ephemeral_carbon_dir && !is.null(carbon_dir) && dir.exists(carbon_dir)
+    ) {
+      unlink(carbon_dir, recursive = TRUE)
+    }
+  }
+)
+
+if (multi_year) {
+  series_summary <- dplyr::bind_rows(series_summaries)
+  cli::cli_h1("Series summary ({min(years)}-{max(years)}, {carbon_mode})")
+  print(as.data.frame(series_summary))
+  invisible(series_summary)
+} else {
+  invisible(last_result)
 }
