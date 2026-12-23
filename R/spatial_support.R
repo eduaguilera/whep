@@ -30,12 +30,18 @@
   support = NULL,
   year = .carbon_support_year(),
   geographic_key = NULL,
-  active_polities = NULL
+  active_polities = NULL,
+  overlap_polities = NULL
 ) {
   active_polities <- .check_active_polities(active_polities)
+  overlap_polities <- .check_active_polities(
+    overlap_polities,
+    arg = "overlap_polities"
+  )
   if (is.null(geographic_key)) {
     geographic_key <- if (
       !is.null(active_polities) ||
+        !is.null(overlap_polities) ||
         (!is.null(support) &&
           .carbon_support_geo_key(support) %in%
             c("polity_code", "reporting_polity_code"))
@@ -51,12 +57,18 @@
       arg_nm = "geographic_key"
     )
   }
-  raw <- support %||% read_polycell_support()
+  raw <- support %||%
+    if (!is.null(overlap_polities)) {
+      read_polycell_support(role = "all")
+    } else {
+      read_polycell_support()
+    }
   if (geographic_key == "polity") {
     return(
       raw |>
         .carbon_support_at_year(year) |>
         .carbon_support_ensure_polity(year) |>
+        .carbon_resolve_overlap(year, overlap_polities) |>
         .carbon_support_to_polity(year, active_polities = active_polities)
     )
   }
@@ -65,6 +77,21 @@
     .filter_active_support(active_polities, year = year) |>
     .carbon_key_recorded(year) |>
     .carbon_support_to_area_code()
+}
+
+# Admit requested `support_role == "overlap"` footprints at `year` and drop
+# their gross partition containers while keeping unrelated partition polities.
+.carbon_resolve_overlap <- function(support, year, overlap_polities = NULL) {
+  if (!rlang::has_name(support, "support_role")) {
+    return(support)
+  }
+  .cpy_resolve_overlap_rows(
+    support,
+    map = NULL,
+    year = as.integer(year),
+    reporting = overlap_polities,
+    mode = "polity"
+  )
 }
 
 # Active territorial key column for a carbon cell support: prefers native

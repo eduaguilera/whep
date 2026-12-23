@@ -3715,3 +3715,323 @@ testthat::test_that("build_carbon_balance conserves mass and marches cleanly acr
     tolerance = 1e-10
   )
 })
+
+testthat::test_that("build_carbon_balance resolves overlap polities on march grid with zero Western Sahara bleed (#1812, #1816)", {
+  sup <- tibble::tribble(
+    ~lon,   ~lat,  ~polity_code,         ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~land_area_ha, ~support_role,
+    # Interior Morocco: gross MAR-1979 (partition) vs exact MAR-XESH (overlap)
+    -5.25,  33.75, "MAR-1979-2025",            1979L,     2025L,        100000,          100000,        100000, "partition",
+    -5.25,  33.75, "MAR-XESH-1975-2025",       1975L,     2025L,        100000,          100000,        100000, "overlap",
+    # Morocco / Western Sahara border: MAR-XESH 60% + ESH 40%
+    -11.25, 27.75, "MAR-1979-2025",            1979L,     2025L,        100000,          100000,        100000, "partition",
+    -11.25, 27.75, "MAR-XESH-1975-2025",       1975L,     2025L,        100000,           60000,         60000, "overlap",
+    -11.25, 27.75, "ESH-1975-2025",            1975L,     2025L,        100000,           40000,         40000, "partition",
+    # Interior Western Sahara: ESH only; MAR-1979 gross claim must disappear
+    -13.25, 24.25, "MAR-1979-2025",            1979L,     2025L,        100000,          100000,        100000, "partition",
+    -13.25, 24.25, "ESH-1975-2025",            1975L,     2025L,        100000,          100000,        100000, "partition",
+    # Israel / Palestine border: ISR-RA 70% + PSE 30%
+    34.75,  31.75, "ISR-1979-2025",            1979L,     2025L,        100000,          100000,        100000, "partition",
+    34.75,  31.75, "ISR-RA-1967-2025",         1967L,     2025L,        100000,           70000,         70000, "overlap",
+    34.75,  31.75, "PSE-1948-2025",            1948L,     2025L,        100000,           30000,         30000, "partition",
+    # Cyprus: CYP-RA on cell 1 only; Northern Cyprus cell 2 dropped
+    33.25,  34.75, "CYP-1879-2025",            1879L,     2025L,        100000,           80000,         80000, "partition",
+    33.25,  34.75, "CYP-RA-1975-2025",         1975L,     2025L,        100000,           60000,         60000, "overlap",
+    33.75,  35.25, "CYP-1879-2025",            1879L,     2025L,        100000,           50000,         50000, "partition"
+  )
+  years <- c(2009L, 2010L)
+  cells <- dplyr::distinct(sup, .data$lon, .data$lat)
+  states <- tidyr::crossing(
+    cells,
+    year = years,
+    tibble::tribble(
+      ~land_use, ~fraction,
+      "c3ann",   0.30,
+      "pastr",   0.30,
+      "primn",   0.35,
+      "urban",   0.05
+    )
+  )
+
+  # Mixed c_inputs as turnkey build_carbon_inputs() emits: year-aware overlap
+  # cropland + static partition grassland/natural
+  crop_in <- tidyr::crossing(
+    tibble::tribble(
+      ~lon,   ~lat,  ~polity_code,         ~c_input_mgc_ha_yr, ~humified_fraction, ~input_cn,
+      -5.25,  33.75, "MAR-XESH-1975-2025", 4.0,                0.30,               30,
+      -11.25, 27.75, "MAR-XESH-1975-2025", 3.5,                0.30,               28,
+      34.75,  31.75, "ISR-RA-1967-2025",   5.0,                0.30,               25,
+      34.75,  31.75, "PSE-1948-2025",      4.5,                0.30,               26,
+      33.25,  34.75, "CYP-RA-1975-2025",   3.2,                0.30,               32
+    ),
+    year = years
+  ) |>
+    dplyr::mutate(land_use = "cropland")
+  gn_in <- tidyr::crossing(
+    dplyr::filter(sup, .data$support_role == "partition") |>
+      dplyr::select("lon", "lat", "polity_code"),
+    year = years,
+    tibble::tribble(
+      ~land_use,   ~c_input_mgc_ha_yr, ~humified_fraction,
+      "grassland", 1.8,                0.25,
+      "natural",   1.2,                0.25
+    )
+  ) |>
+    dplyr::mutate(input_cn = NA_real_)
+  c_inputs <- dplyr::bind_rows(crop_in, gn_in)
+  clay <- dplyr::mutate(cells, clay_pct = 20)
+
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(..., role = "partition") {
+      if (identical(role, "all")) {
+        sup
+      } else {
+        dplyr::filter(sup, .data$support_role != "overlap")
+      }
+    },
+    .luh2_read_states_source = function(years = NULL, states_source = "auto") {
+      states[states$year %in% years, , drop = FALSE]
+    },
+    .cb_read_climate = function(years = NULL, country_grid = NULL) {
+      cg <- country_grid %||%
+        whep:::.carbon_cell_support(geographic_key = "polity")
+      tidyr::crossing(
+        dplyr::distinct(cg, .data$lon, .data$lat, .data$polity_code),
+        year = as.integer(years)
+      ) |>
+        dplyr::mutate(climate_modifier = 1, clay_pct = 20)
+    },
+    .package = "whep"
+  )
+
+  out <- whep::build_carbon_balance(
+    resolution = "grid",
+    years = years,
+    data = list(c_inputs = c_inputs, clay = clay),
+    block_years = Inf
+  )
+  out_blk <- whep::build_carbon_balance(
+    resolution = "grid",
+    years = years,
+    data = list(c_inputs = c_inputs, clay = clay),
+    block_years = 1L
+  )
+  testthat::expect_equal(out_blk, out, tolerance = 1e-12)
+
+  y10 <- dplyr::filter(out, .data$year == 2010L)
+  # Zero gross partition containers leak into output
+  testthat::expect_false(any(
+    c("MAR-1979-2025", "ISR-1979-2025", "CYP-1879-2025") %in% y10$polity_code
+  ))
+
+  # MAR-XESH stays strictly at lat >= 27.75 (zero interior Western Sahara cells)
+  mar <- dplyr::filter(y10, .data$polity_code == "MAR-XESH-1975-2025")
+  testthat::expect_true(all(mar$lat >= 27.75))
+  testthat::expect_equal(dplyr::n_distinct(mar$lon, mar$lat), 2L)
+  testthat::expect_equal(sum(mar$area_ha), 160000, tolerance = 1e-10)
+  # Grassland and natural C inputs transferred onto MAR-XESH without reverting polity
+  mar_gn <- dplyr::filter(mar, .data$land_use == "grassland")
+  testthat::expect_equal(mar_gn$c_input_mgc_ha, c(1.8, 1.8), tolerance = 1e-12)
+
+  # ESH holds 40k on border + 100k in interior Western Sahara (140k total)
+  esh <- dplyr::filter(y10, .data$polity_code == "ESH-1975-2025")
+  testthat::expect_equal(dplyr::n_distinct(esh$lon, esh$lat), 2L)
+  testthat::expect_equal(sum(esh$area_ha), 140000, tolerance = 1e-10)
+  # Exact area conservation across all 3 Morocco/ESH cells (300k, zero double count)
+  testthat::expect_equal(
+    sum(mar$area_ha) + sum(esh$area_ha),
+    300000,
+    tolerance = 1e-10
+  )
+
+  # Israel/Palestine exact split (70k + 30k = 100k) and Cyprus exact 60k
+  isr <- dplyr::filter(y10, .data$polity_code == "ISR-RA-1967-2025")
+  pse <- dplyr::filter(y10, .data$polity_code == "PSE-1948-2025")
+  cyp <- dplyr::filter(y10, .data$polity_code == "CYP-RA-1975-2025")
+  testthat::expect_equal(sum(isr$area_ha), 70000, tolerance = 1e-10)
+  testthat::expect_equal(sum(pse$area_ha), 30000, tolerance = 1e-10)
+  testthat::expect_equal(sum(cyp$area_ha), 60000, tolerance = 1e-10)
+
+  # Caller-supplied partition land_use must never bleed MAR-XESH onto ESH cells
+  part_lu <- tidyr::crossing(
+    tibble::tribble(
+      ~lon,   ~lat,  ~polity_code,    ~area_ha,
+      -5.25,  33.75, "MAR-1979-2025", 100000,
+      -6.25,  32.25, "MAR-1979-2025", 100000,
+      -13.25, 24.25, "MAR-1979-2025", 100000,
+      -13.25, 24.25, "ESH-1975-2025", 100000
+    ),
+    year = 2010L,
+    land_use = c("cropland", "natural")
+  ) |>
+    dplyr::mutate(
+      area_ha = dplyr::if_else(.data$land_use == "cropland", 0.3, 0.7) *
+        .data$area_ha
+    )
+  part_ci <- tibble::tribble(
+    ~lon,   ~lat,  ~polity_code,         ~year, ~land_use,  ~c_input_mgc_ha_yr, ~humified_fraction, ~input_cn,
+    -5.25,  33.75, "MAR-XESH-1975-2025", 2010L, "cropland", 4.0,                0.30,               30,
+    -13.25, 24.25, "ESH-1975-2025",      2010L, "natural",  1.2,                0.25,               NA_real_
+  )
+  part_clim <- dplyr::distinct(
+    part_lu,
+    .data$lon,
+    .data$lat,
+    .data$polity_code,
+    .data$year
+  ) |>
+    dplyr::mutate(climate_modifier = 1)
+  part_clay <- dplyr::distinct(part_lu, .data$lon, .data$lat) |>
+    dplyr::mutate(clay_pct = 20)
+
+  out_part <- whep::build_carbon_balance(
+    resolution = "grid",
+    data = list(
+      land_use = part_lu,
+      c_inputs = part_ci,
+      climate = part_clim,
+      clay = part_clay
+    )
+  )
+  mar_part <- dplyr::filter(
+    out_part,
+    .data$polity_code == "MAR-XESH-1975-2025"
+  )
+  # Interior Morocco non-cropland cell (-6.25, 32.25) gets MAR-XESH,
+  # while interior Western Sahara (-13.25, 24.25) with ESH never bleeds to MAR-XESH
+  testthat::expect_true(all(mar_part$lat >= 27.75))
+  testthat::expect_setequal(unique(mar_part$lon), c(-5.25, -6.25))
+})
+
+testthat::test_that(".cb_restore_year_polity collapses only duplicated groups with exact numerical parity (#1812)", {
+  out <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~land_use,  ~year, ~area_ha, ~stock_mgc_ha, ~mineralization_mgc_ha, ~c_input_mgc_ha, ~luc_transfer_mgc_ha, ~luc_transfer_mgc, ~rate_mgc_ha, ~son_change_kgn_ha, ~input_cn, ~method_soc, ~method_som_cn,
+    # Unique positive-area row (stays untouched)
+    10.25, 51.25, "DEU-1990-2025", "cropland", 1990L, 120,      45.5,          2.1,                    3.8,             0.15,                 18.0,              1.7,          -14.2,              28.0,      "hsoc",      "justes_2009",
+    # Unique zero-area vanished row (must NOT be wiped by unrelated duplicates)
+    10.25, 51.25, "DEU-1990-2025", "natural",  1990L, 0,        30.0,          1.0,                    2.0,             0.0,                  -50.0,             0.0,          0.0,                35.0,      "hsoc",      "justes_2009",
+    # Duplicated group 1: RUS + UKR -> F228, both positive input_cn
+    30.25, 50.25, "RUS-2014-2025", "cropland", 1990L, 40,       50.0,          2.5,                    3.0,             0.10,                 4.0,               0.6,          -5.0,               30.0,      "hsoc",      "justes_2009",
+    30.25, 50.25, "UKR-2014-2025", "cropland", 1990L, 60,       70.0,          3.5,                    5.0,             -0.20,                -12.0,             1.3,          -11.0,              20.0,      "hsoc",      "justes_2009",
+    # Duplicated group 2: one usable input_cn + one NA input_cn
+    30.25, 50.25, "RUS-2014-2025", "grassland", 1990L, 25,      60.0,          1.8,                    2.4,             0.0,                  0.0,               0.6,          -4.0,               40.0,      "hsoc",      "justes_2009",
+    30.25, 50.25, "UKR-2014-2025", "grassland", 1990L, 75,      80.0,          2.2,                    2.8,             0.0,                  0.0,               0.6,          -6.0,               NA_real_,  "hsoc",      "land_use_default",
+    # Duplicated group 3: zero total area_ha (weighted mean must return 0, input_cn NA)
+    30.25, 50.25, "RUS-2014-2025", "natural",  1990L, 0,        40.0,          1.0,                    1.5,             0.0,                  -10.0,             0.5,          -2.0,               25.0,      "hsoc",      "justes_2009",
+    30.25, 50.25, "UKR-2014-2025", "natural",  1990L, 0,        50.0,          1.2,                    2.0,             0.0,                  -20.0,             0.8,          -3.0,               30.0,      "hsoc",      "justes_2009",
+    # Unique cell rekeyed 1-to-1 via polity fallback (no duplicate)
+    37.75, 55.75, "RUS-2014-2025", "cropland", 1990L, 80,       55.0,          2.0,                    4.0,             0.0,                  0.0,               2.0,          -15.0,              24.0,      "hsoc",      "justes_2009"
+  )
+  rekey_map <- list(
+    cells = tibble::tribble(
+      ~lon,  ~lat,  ~march_polity_code, ~year, ~year_polity_code, ~share,
+      30.25, 50.25, "RUS-2014-2025",    1990L, "F228-1945-1991",  1,
+      30.25, 50.25, "UKR-2014-2025",    1990L, "F228-1945-1991",  1
+    ),
+    polities = tibble::tribble(
+      ~march_polity_code, ~year, ~year_polity_code,
+      "RUS-2014-2025",    1990L, "F228-1945-1991"
+    )
+  )
+
+  # Without .cell_key: preserves first-appearance order and exact values
+  res <- whep:::.cb_restore_year_polity(out, rekey_map)
+  testthat::expect_equal(nrow(res), 6L)
+  testthat::expect_identical(names(res), names(out))
+
+  # Unique zero-area vanished row keeps its own values intact
+  u_zero <- dplyr::filter(
+    res,
+    .data$polity_code == "DEU-1990-2025",
+    .data$land_use == "natural"
+  )
+  testthat::expect_equal(u_zero$c_input_mgc_ha, 2.0, tolerance = 1e-14)
+  testthat::expect_equal(u_zero$input_cn, 35.0, tolerance = 1e-14)
+  testthat::expect_equal(u_zero$luc_transfer_mgc, -50.0, tolerance = 1e-14)
+
+  # Duplicated group 1 exact weighted means & harmonic C:N
+  g1 <- dplyr::filter(
+    res,
+    .data$lon == 30.25,
+    .data$land_use == "cropland"
+  )
+  testthat::expect_identical(g1$polity_code, "F228-1945-1991")
+  testthat::expect_equal(g1$area_ha, 100, tolerance = 1e-14)
+  testthat::expect_equal(
+    g1$stock_mgc_ha,
+    (40 * 50 + 60 * 70) / 100,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    g1$mineralization_mgc_ha,
+    (40 * 2.5 + 60 * 3.5) / 100,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    g1$c_input_mgc_ha,
+    (40 * 3.0 + 60 * 5.0) / 100,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    g1$luc_transfer_mgc_ha,
+    (40 * 0.10 + 60 * -0.20) / 100,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(g1$luc_transfer_mgc, -8.0, tolerance = 1e-14)
+  testthat::expect_equal(
+    g1$rate_mgc_ha,
+    (40 * 0.6 + 60 * 1.3) / 100,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    g1$son_change_kgn_ha,
+    (40 * -5.0 + 60 * -11.0) / 100,
+    tolerance = 1e-14
+  )
+  # C mass = 40*3 + 60*5 = 420; N mass = 120/30 + 300/20 = 4 + 15 = 19 -> C:N = 420/19
+  testthat::expect_equal(g1$input_cn, 420 / 19, tolerance = 1e-14)
+
+  # Duplicated group 2: only the usable row contributes to input_cn (= 40.0)
+  g2 <- dplyr::filter(res, .data$lon == 30.25, .data$land_use == "grassland")
+  testthat::expect_equal(g2$area_ha, 100, tolerance = 1e-14)
+  testthat::expect_equal(
+    g2$stock_mgc_ha,
+    (25 * 60 + 75 * 80) / 100,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    g2$son_change_kgn_ha,
+    (25 * -4 + 75 * -6) / 100,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(g2$input_cn, 40.0, tolerance = 1e-14)
+  testthat::expect_identical(g2$method_som_cn, "justes_2009")
+
+  # Duplicated group 3: zero total area -> densities 0, luc mass summed, input_cn NA
+  g3 <- dplyr::filter(res, .data$lon == 30.25, .data$land_use == "natural")
+  testthat::expect_equal(g3$area_ha, 0, tolerance = 1e-14)
+  testthat::expect_equal(g3$stock_mgc_ha, 0, tolerance = 1e-14)
+  testthat::expect_equal(g3$son_change_kgn_ha, 0, tolerance = 1e-14)
+  testthat::expect_equal(g3$luc_transfer_mgc, -30.0, tolerance = 1e-14)
+  testthat::expect_true(is.na(g3$input_cn))
+
+  # With .cell_key: matches radix-sorted order and identical values
+  out_ck <- dplyr::mutate(
+    out,
+    .cell_key = paste(.data$lon, .data$lat, .data$polity_code, sep = "\r")
+  )
+  res_ck <- whep:::.cb_restore_year_polity(out_ck, rekey_map)
+  testthat::expect_identical(
+    res_ck$.cell_key,
+    paste(res_ck$lon, res_ck$lat, res_ck$polity_code, sep = "\r")
+  )
+  testthat::expect_equal(
+    dplyr::arrange(
+      dplyr::select(res_ck, -".cell_key"),
+      .data$lon,
+      .data$polity_code,
+      .data$land_use
+    ),
+    dplyr::arrange(res, .data$lon, .data$polity_code, .data$land_use),
+    tolerance = 1e-14
+  )
+})
