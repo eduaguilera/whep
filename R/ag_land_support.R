@@ -52,10 +52,13 @@
 #' CBS 3000, with no intensive/extensive split inferred. Both sides are split
 #' across border polities by the same `cell_polity` crosswalk.
 #'
-#' Years with cropland but no grassland coverage (a grassland source that runs
-#' short of the cropland surface, as `"luh2"` does after 2015) keep their
-#' cropland support and raise a warning naming the affected years; supply
-#' `data$grassland_ha` to cover them.
+#' Years with cropland but no grassland coverage (for example an injected
+#' `data$grassland_ha` covering fewer years than cropland) keep their cropland
+#' support and raise a warning naming the affected years. For
+#' `grassland = "luh2"`, years past the LUH2 archive end (`2022` for reference
+#' LUH2-GCB2022) follow the unified `beyond_horizon` policy shared with
+#' [read_luh2_landuse()]: abort by default (`"error"`), or reuse the last
+#' available slice with a warning and provenance (`"hold_last"`).
 #'
 #' @param years Optional integer vector of calendar years to keep. `NULL`
 #'   (default) keeps every year the cropland surface covers.
@@ -63,9 +66,15 @@
 #'   the prepared per-cell `pasture_ha` + `rangeland_ha` surface, which shares
 #'   the cropland surface's grid and 1851-2023 span. `"luh2"` reads the same
 #'   LUH2 classes through [read_luh2_landuse()] and agrees with it where they
-#'   overlap, but stops at 2015. `"none"` returns cropland-only support, an
-#'   explicit choice rather than a silent gap.
+#'   overlap, ending in 2022 under LUH2-GCB2022 (see `beyond_horizon`). `"none"`
+#'   returns cropland-only support, an explicit choice rather than a silent gap.
 #' @inheritParams build_water_balance
+#' @param beyond_horizon Policy when `grassland = "luh2"` requests calendar
+#'   years past the last year present in LUH2 (`2022` for LUH2-GCB2022):
+#'   `"error"` (default) aborts with a `whep_luh2_horizon` error; `"hold_last"`
+#'   reuses the last available LUH2 slice with a `whep_luh2_horizon_held`
+#'   warning and records the held years on `attr(result, "held_years")` and
+#'   (for NetCDF reads) in [get_provenance()].
 #' @param data Optional named list of pre-loaded inputs to avoid remote reads:
 #'   `cell_polity` (the [build_cell_polity()] crosswalk), `type_cropland`
 #'   (`lon`, `lat`, `year`, `luh2_type`, `type_ha`), `crop_allocation` (the
@@ -85,7 +94,10 @@
 #'   `area_code`-only callers), `item_cbs_code`, `year`, `land_use`
 #'   (`"cropland"` or `"grassland"`) and positive `area_ha`, plus the polity
 #'   columns below, plus `reporting_polity_out_of_span` when
-#'   `polity_validity = "flag"`.
+#'   `polity_validity = "flag"`. Any LUH2 grassland years held under
+#'   `beyond_horizon = "hold_last"` are recorded on
+#'   `attr(result, "held_years")` (`integer(0)` when none were held), and
+#'   NetCDF provenance is attached when LUH2 states were read from disk.
 #' @inheritSection whep_polity_columns Polity columns
 #' @export
 #' @examples
@@ -94,11 +106,13 @@ build_ag_land_support <- function(
   years = NULL,
   grassland = c("gridded_pasture", "luh2", "none"),
   polity_validity = c("keep", "flag", "drop"),
+  beyond_horizon = c("error", "hold_last"),
   data = list(),
   example = FALSE
 ) {
   grassland <- rlang::arg_match(grassland)
   polity_validity <- rlang::arg_match(polity_validity)
+  beyond_horizon <- rlang::arg_match(beyond_horizon)
   if (isTRUE(example)) {
     return(.resolve_polity_validity(
       .example_ag_land_support(),
@@ -117,11 +131,22 @@ build_ag_land_support <- function(
     cropland_ha,
     raw_cell_polity
   )
-  out <- .als_finalise(
+  grassland_tbl <- .als_grassland_support(
+    data,
+    cell_polity,
     cropland,
-    .als_grassland_support(data, cell_polity, cropland, grassland)
+    grassland,
+    beyond_horizon
   )
-  .als_resolve_validity_native(out, polity_validity)
+  held_years <- as.integer(attr(grassland_tbl, "held_years") %||% integer(0L))
+  prov <- get_provenance(grassland_tbl)
+  out <- .als_finalise(cropland, grassland_tbl) |>
+    .als_resolve_validity_native(polity_validity)
+  attr(out, "held_years") <- held_years
+  if (!is.null(prov)) {
+    out <- attach_provenance(out, prov)
+  }
+  out
 }
 
 # ---- Boundary-1 territorial key normalization ------------------------------
@@ -475,7 +500,13 @@ build_ag_land_support <- function(
 # LUH2 gridded grassland (pastr + range), all carried on CBS 3000. An injected
 # grassland_ha bypasses the LUH2 read; grassland = "none" is an explicit
 # cropland-only choice.
-.als_grassland_support <- function(data, cell_polity, cropland, grassland) {
+.als_grassland_support <- function(
+  data,
+  cell_polity,
+  cropland,
+  grassland,
+  beyond_horizon = "error"
+) {
   if (grassland == "none") {
     return(.als_empty())
   }
@@ -486,18 +517,25 @@ build_ag_land_support <- function(
     }
     .ensure_polity_key(data$grassland_ha)
   } else {
-    .als_read_grassland(data, cell_polity, years, grassland)
+    .als_read_grassland(data, cell_polity, years, grassland, beyond_horizon)
   }
   if (is.null(raw) || nrow(raw) == 0L) {
     return(.als_empty())
   }
+  held_years <- as.integer(attr(raw, "held_years") %||% integer(0L))
+  prov <- get_provenance(raw)
   .check_columns(
     raw,
     c("lon", "lat", "polity_code", "year", "area_ha"),
     "grassland_ha"
   )
   .als_warn_year_gap(years, sort(unique(raw$year)))
-  .als_grassland_rows(raw, years)
+  out <- .als_grassland_rows(raw, years)
+  attr(out, "held_years") <- held_years
+  if (!is.null(prov)) {
+    out <- attach_provenance(out, prov)
+  }
+  out
 }
 
 # Shape a gridded grassland layer onto the support contract. All pasture and
@@ -516,11 +554,17 @@ build_ag_land_support <- function(
     )
 }
 
-.als_read_grassland <- function(data, cell_polity, years, grassland) {
+.als_read_grassland <- function(
+  data,
+  cell_polity,
+  years,
+  grassland,
+  beyond_horizon = "error"
+) {
   if (grassland == "gridded_pasture") {
     return(.als_read_gridded_pasture(data, cell_polity, years))
   }
-  .als_read_luh2_grassland(data, cell_polity, years)
+  .als_read_luh2_grassland(data, cell_polity, years, beyond_horizon)
 }
 
 # The prepared per-cell pasture + rangeland surface, the same contract
@@ -554,20 +598,35 @@ build_ag_land_support <- function(
     )
 }
 
-# Read the gridded LUH2 grassland class for the years LUH2 actually covers,
+# Read the gridded LUH2 grassland class under the unified beyond_horizon policy
+# shared with read_luh2_landuse() and .luh2_clamped_time_idx() (whep#1822),
 # splitting border cells by the SAME cell_polity crosswalk the cropland side
 # uses. Uses LUH2's own grassland hectares (`fraction * cell_area_ha`), matching
 # `read_luh2_landuse(area_basis = "luh2_fraction")` bit-for-bit natively on
 # `(polity_code, year)`.
-.als_read_luh2_grassland <- function(data, cell_polity, years) {
-  covered <- .als_luh2_years(data, years)
-  if (length(covered) == 0L) {
+.als_read_luh2_grassland <- function(
+  data,
+  cell_polity,
+  years,
+  beyond_horizon = "error"
+) {
+  if (length(years) == 0L) {
     return(NULL)
   }
-  states <- data$states %||% .luh2_read_states_source(years = covered)
+  if (!is.null(data$states)) {
+    states <- .luh2_resolve_states_years(data$states, years, beyond_horizon)
+  } else if (beyond_horizon == "error") {
+    states <- .luh2_read_states_source(years = years)
+  } else {
+    states <- .luh2_read_states_source(
+      years = years,
+      beyond_horizon = beyond_horizon
+    )
+  }
+  held_years <- as.integer(attr(states, "held_years") %||% integer(0L))
+  prov <- get_provenance(states)
   join_cols <- .als_cell_polity_join_cols(cell_polity)
-  tibble::as_tibble(states) |>
-    dplyr::filter(.data$year %in% covered) |>
+  out <- tibble::as_tibble(states) |>
     .luh2_map_classes() |>
     dplyr::filter(.data$land_use == "grassland") |>
     dplyr::mutate(area_ha = .data$fraction * .cell_area_ha_lat(.data$lat)) |>
@@ -586,21 +645,11 @@ build_ag_land_support <- function(
       year = .data$year,
       area_ha = .data$area_ha * .data$polity_frac
     )
-}
-
-# The requested years LUH2 can actually serve, taken from the injected states or
-# from the local states.nc time axis -- never from a hardcoded end year. With
-# neither available the request is passed through so the reader itself reports
-# the missing input.
-.als_luh2_years <- function(data, years) {
-  if (!is.null(data$states)) {
-    return(intersect(years, unique(data$states$year)))
+  attr(out, "held_years") <- held_years
+  if (!is.null(prov)) {
+    out <- attach_provenance(out, prov)
   }
-  nc_path <- file.path(.luh2_states_dir(), "states.nc")
-  if (!file.exists(nc_path)) {
-    return(years)
-  }
-  intersect(years, .luh2_nc_years(nc_path))
+  out
 }
 
 # Years with cropland support but no grassland support (LUH2 v2h ends before the

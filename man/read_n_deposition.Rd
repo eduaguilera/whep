@@ -16,6 +16,7 @@ read_n_deposition(
   species = c("nhx", "noy"),
   hani_dir = NULL,
   years = NULL,
+  beyond_horizon = c("error", "hold_last"),
   example = FALSE
 )
 }
@@ -28,15 +29,28 @@ read_n_deposition(
 \item{years}{Optional integer vector of calendar years to keep. \code{NULL}
 reads every year present in the file.}
 
+\item{beyond_horizon}{Policy when \code{years} requests calendar years past the
+last year present in the HaNi archive (\code{2020} for standard HaNi):
+\code{"error"} (default) aborts with a \code{whep_deposition_horizon} error naming
+the requested years and archive range; \code{"hold_last"} reuses the last
+available year's field, emits a \code{whep_deposition_horizon_held} warning
+naming the held years, and stamps held rows \code{"hani_ssp585_held"} (or
+\code{"hani_held"} if a custom archive ends before 2015). Years before \code{1850}
+always abort.}
+
 \item{example}{If \code{TRUE}, return a small fixture instead of reading data.
 Defaults to \code{FALSE}.}
 }
 \value{
 A tibble with \code{lon}, \code{lat}, \code{year}, \code{value_g} (total grams N
-deposited in the 0.5-degree cell that year) and \code{method_deposition},
-the constant \code{"hani"}. The provenance tag travels with the field so
-that \code{\link[=build_n_deposition]{build_n_deposition()}} can record where its deposition came from
-instead of asserting it; see that function's \code{method_deposition} note.
+deposited in the 0.5-degree cell that year) and \code{method_deposition}:
+\code{"hani"} for historical CCMI years (\code{1850-2014}), \code{"hani_ssp585"} for
+SSP5-8.5 scenario years (\code{2015-2020}), and \code{"hani_ssp585_held"} for
+post-2020 years held under \code{beyond_horizon = "hold_last"}. Held years are
+also recorded on \code{attr(result, "held_years")} (\code{integer(0)} when none were
+held). The provenance tag travels with the field so that
+\code{\link[=build_n_deposition]{build_n_deposition()}} can record where its deposition came from instead
+of asserting it; see that function's \code{method_deposition} note.
 }
 \description{
 Reads one HaNi NHx or NOy deposition NetCDF (native 5-arcmin grid, total
@@ -45,6 +59,14 @@ grams N deposited per native cell per year) and aggregates it to WHEP's
 block, since the source quantity is an extensive mass. Returns the summed
 mass per 0.5-degree cell; converting to a per-hectare rate needs the true
 cell area and is done downstream by \code{\link[=build_n_deposition]{build_n_deposition()}}.
+
+The published HaNi NetCDF files (\code{ndep_nhx.nc} and \code{ndep_noy.nc}) carry 171
+annual steps covering \code{1850-2020} (despite the paper title's \code{1860-2019}).
+Per Tian et al. (2022, \emph{Earth System Science Data} 14(10), 4551-4568,
+section 2.5), years \code{1850-2014} come from historical CCMI model simulations
+and are tagged \code{method_deposition = "hani"}, whereas years \code{2015-2020} come
+from the SSP5-8.5 high-emissions scenario and are tagged
+\code{method_deposition = "hani_ssp585"}.
 }
 \section{Measured European bias, growing backwards in time}{
 
@@ -81,7 +103,10 @@ least 98\% of the cell (2605 cells):\tabular{llll}{
 
 HaNi falls 19\% and EMEP 43\%. The error is therefore a \strong{function of time},
 largest exactly when European deposition was largest, and it compounds
-backwards into the pre-1990 period where EMEP offers no check at all.
+backwards into the pre-1990 period where EMEP offers no check at all. Note
+also that the \code{2015-2019} rows in the tables above compare EMEP against
+HaNi's SSP5-8.5 scenario years (\code{method_deposition = "hani_ssp585"}) rather
+than its historical CCMI simulations (\code{1850-2014}).
 
 This reader returns HaNi as published. \code{\link[=correct_n_deposition]{correct_n_deposition()}} applies an
 opt-in, year-resolved correction of the European trend toward EMEP

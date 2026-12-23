@@ -6,15 +6,16 @@
 # Institute THREDDS server into <dest_dir>/EMEP/, the form
 # read_emep_deposition() reads. Point WHEP_EMEP_DIR at that directory.
 #
-# The default years are 1990-2019, the overlap with HaNi that
-# correct_n_deposition() works on (EMEP rv5.6 starts in 1990; HaNi ends in
-# 2019). Files from 2023 onwards belong to a different naming round.
+# The default years are 1990-2020, the overlap with HaNi that
+# correct_n_deposition() works on (EMEP rv5.6 starts in 1990; HaNi spans
+# 1850-2020, with 2015-2020 from SSP5-8.5). Files from 2023 onwards belong to
+# a different naming round.
 #
 # Reference:
 #   Simpson et al. (2012) doi:10.5194/acp-12-7825-2012
 #   Data: https://www.emep.int/mscw/mscw_moddata.html
 
-download_emep <- function(dest_dir, years = 1990:2019) {
+download_emep <- function(dest_dir, years = 1990:2020) {
   emep_dir <- file.path(dest_dir, "EMEP")
   if (!dir.exists(emep_dir)) {
     dir.create(emep_dir, recursive = TRUE)

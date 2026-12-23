@@ -27,18 +27,38 @@
 #' mass per 0.5-degree cell; converting to a per-hectare rate needs the true
 #' cell area and is done downstream by [build_n_deposition()].
 #'
+#' The published HaNi NetCDF files (`ndep_nhx.nc` and `ndep_noy.nc`) carry 171
+#' annual steps covering `1850-2020` (despite the paper title's `1860-2019`).
+#' Per Tian et al. (2022, *Earth System Science Data* 14(10), 4551-4568,
+#' section 2.5), years `1850-2014` come from historical CCMI model simulations
+#' and are tagged `method_deposition = "hani"`, whereas years `2015-2020` come
+#' from the SSP5-8.5 high-emissions scenario and are tagged
+#' `method_deposition = "hani_ssp585"`.
+#'
 #' @param species Which HaNi species to read, `"nhx"` or `"noy"`.
 #' @param hani_dir Path to the directory holding `ndep_nhx.nc` and
 #'   `ndep_noy.nc`. Defaults to `Sys.getenv("WHEP_HANI_DIR")`.
 #' @param years Optional integer vector of calendar years to keep. `NULL`
 #'   reads every year present in the file.
+#' @param beyond_horizon Policy when `years` requests calendar years past the
+#'   last year present in the HaNi archive (`2020` for standard HaNi):
+#'   `"error"` (default) aborts with a `whep_deposition_horizon` error naming
+#'   the requested years and archive range; `"hold_last"` reuses the last
+#'   available year's field, emits a `whep_deposition_horizon_held` warning
+#'   naming the held years, and stamps held rows `"hani_ssp585_held"` (or
+#'   `"hani_held"` if a custom archive ends before 2015). Years before `1850`
+#'   always abort.
 #' @param example If `TRUE`, return a small fixture instead of reading data.
 #'   Defaults to `FALSE`.
 #' @return A tibble with `lon`, `lat`, `year`, `value_g` (total grams N
-#'   deposited in the 0.5-degree cell that year) and `method_deposition`,
-#'   the constant `"hani"`. The provenance tag travels with the field so
-#'   that [build_n_deposition()] can record where its deposition came from
-#'   instead of asserting it; see that function's `method_deposition` note.
+#'   deposited in the 0.5-degree cell that year) and `method_deposition`:
+#'   `"hani"` for historical CCMI years (`1850-2014`), `"hani_ssp585"` for
+#'   SSP5-8.5 scenario years (`2015-2020`), and `"hani_ssp585_held"` for
+#'   post-2020 years held under `beyond_horizon = "hold_last"`. Held years are
+#'   also recorded on `attr(result, "held_years")` (`integer(0)` when none were
+#'   held). The provenance tag travels with the field so that
+#'   [build_n_deposition()] can record where its deposition came from instead
+#'   of asserting it; see that function's `method_deposition` note.
 #' @export
 #'
 #' @source
@@ -83,7 +103,10 @@
 #'
 #' HaNi falls 19% and EMEP 43%. The error is therefore a **function of time**,
 #' largest exactly when European deposition was largest, and it compounds
-#' backwards into the pre-1990 period where EMEP offers no check at all.
+#' backwards into the pre-1990 period where EMEP offers no check at all. Note
+#' also that the `2015-2019` rows in the tables above compare EMEP against
+#' HaNi's SSP5-8.5 scenario years (`method_deposition = "hani_ssp585"`) rather
+#' than its historical CCMI simulations (`1850-2014`).
 #'
 #' This reader returns HaNi as published. [correct_n_deposition()] applies an
 #' opt-in, year-resolved correction of the European trend toward EMEP
@@ -105,8 +128,10 @@ read_n_deposition <- function(
   species = c("nhx", "noy"),
   hani_dir = NULL,
   years = NULL,
+  beyond_horizon = c("error", "hold_last"),
   example = FALSE
 ) {
+  beyond_horizon <- rlang::arg_match(beyond_horizon)
   if (isTRUE(example)) {
     return(.example_hani_species())
   }
@@ -116,8 +141,13 @@ read_n_deposition <- function(
     .resolve_hani_dir(hani_dir),
     paste0("ndep_", species, ".nc")
   )
-  .read_hani_nc(path, paste0("ndep_", species), years) |>
-    dplyr::mutate(method_deposition = "hani")
+  .read_hani_nc(
+    path,
+    paste0("ndep_", species),
+    years,
+    beyond_horizon = beyond_horizon,
+    species = species
+  )
 }
 
 #' Build gridded atmospheric nitrogen deposition inputs.
@@ -169,13 +199,20 @@ read_n_deposition <- function(
 #'   `"territory"` category otherwise, `"land_water_ice"` demands those columns
 #'   and aborts when they are absent, `"none"` keeps one undecomposed row per
 #'   polycell. The resolved choice is recorded in `method_area_split`.
+#' @param beyond_horizon Policy when `years` requests calendar years past the
+#'   last year present in the deposition inputs (`2020` for HaNi): `"error"`
+#'   (default) aborts with a `whep_deposition_horizon` error; `"hold_last"`
+#'   reuses the last available year's field with a warning and stamps held rows
+#'   with `"_held"` (e.g. `"hani_ssp585_held"` for post-2020 HaNi).
 #' @param example If `TRUE`, return a small fixture instead of reading data.
 #'   Defaults to `FALSE`.
 #' @return A tibble with `lon`, `lat`, `area_code`, `year`, `area_category`,
 #'   `deposition_kgn_ha`, `deposition_n_t`, `method_deposition`,
 #'   `method_polity_split` and `method_area_split`, plus the polity columns
 #'   below, plus `reporting_polity_out_of_span` when
-#'   `polity_validity = "flag"`.
+#'   `polity_validity = "flag"`. Any years held under
+#'   `beyond_horizon = "hold_last"` are also recorded on
+#'   `attr(result, "held_years")`.
 #'
 #'   `area_category` is `"land"`, `"inland_water"` or `"ice"` under
 #'   `"land_water_ice"`, and `"territory"` under `"none"`. Summing
@@ -190,12 +227,13 @@ read_n_deposition <- function(
 #'
 #'   `method_deposition` names the product the cell's deposition came from,
 #'   **per cell**, and it is read off the supplied field rather than
-#'   asserted: [read_n_deposition()] tags its own rows `"hani"`, a field
-#'   injected through `data` keeps whatever tag it carries, and an injected
-#'   field carrying no tag is recorded as `"supplied"`. A corrected or
-#'   substituted deposition field is therefore visible in the output instead
-#'   of inheriting HaNi's name (#1097): [correct_n_deposition()] stamps the
-#'   rows it rescales `"hani_emep_trend"`.
+#'   asserted: [read_n_deposition()] tags historical `1850-2014` rows `"hani"`,
+#'   SSP5-8.5 `2015-2020` rows `"hani_ssp585"`, and held post-2020 rows
+#'   `"hani_ssp585_held"`; a field injected through `data` keeps whatever tag
+#'   it carries, and an injected field carrying no tag is recorded as
+#'   `"supplied"`. A corrected or substituted deposition field is therefore
+#'   visible in the output instead of inheriting HaNi's name (#1097):
+#'   [correct_n_deposition()] stamps the rows it rescales `"hani_emep_trend"`.
 #'
 #'   Rows are keyed on `area_code`. `build_polycell_support()` keys on
 #'   `polity_code` and does not derive the reporting vocabulary (DA-23), and
@@ -240,9 +278,11 @@ build_n_deposition <- function(
   split = c("auto", "polity_area_ha", "polity_frac"),
   categories = c("auto", "land_water_ice", "none"),
   polity_validity = c("keep", "flag", "drop"),
+  beyond_horizon = c("error", "hold_last"),
   example = FALSE
 ) {
   polity_validity <- rlang::arg_match(polity_validity)
+  beyond_horizon <- rlang::arg_match(beyond_horizon)
   if (isTRUE(example)) {
     return(.resolve_polity_validity(
       .example_n_deposition(),
@@ -251,19 +291,27 @@ build_n_deposition <- function(
   }
   split <- rlang::arg_match(split)
   categories <- rlang::arg_match(categories)
-  nhx <- data$nhx %||% read_n_deposition("nhx", years = years)
-  noy <- data$noy %||% read_n_deposition("noy", years = years)
-  nhx <- .nd_filter_years(nhx, years)
-  noy <- .nd_filter_years(noy, years)
+  nhx <- data$nhx %||%
+    read_n_deposition("nhx", years = years, beyond_horizon = beyond_horizon)
+  noy <- data$noy %||%
+    read_n_deposition("noy", years = years, beyond_horizon = beyond_horizon)
+  nhx <- .nd_filter_years(nhx, years, beyond_horizon, species = "nhx")
+  noy <- .nd_filter_years(noy, years, beyond_horizon, species = "noy")
+  held_years <- sort(unique(as.integer(c(
+    attr(nhx, "held_years") %||% integer(0L),
+    attr(noy, "held_years") %||% integer(0L)
+  ))))
   polity_raw <- .wb_normalize_cell_polity(data$cell_polity, "cell_area_ha")
   entered <- .nd_enter_polity(polity_raw)
   polity <- entered$data
   key <- .nd_resolve_split(polity, split)
   categories <- .nd_resolve_categories(polity, categories)
   share <- .nd_category_shares(.nd_polity_share(polity, key), categories)
-  .nd_assemble(nhx, noy, share, key, categories) |>
+  out <- .nd_assemble(nhx, noy, share, key, categories) |>
     .nd_exit_polity(entered) |>
     .balance_polity_tail(polity_validity)
+  attr(out, "held_years") <- held_years
+  out
 }
 
 # ---- Private helpers --------------------------------------------------
@@ -313,11 +361,150 @@ build_n_deposition <- function(
   .nb_relocate_pos(df, "area_code", pos)
 }
 
-.nd_filter_years <- function(x, years) {
+# Tian et al. (2022, Earth Syst. Sci. Data 14, 4551-4568, section 2.5):
+# 1850-2014 come from historical CCMI simulations ("hani"); 2015-2020 come from
+# the SSP5-8.5 scenario ("hani_ssp585").
+.hani_ssp585_start_year <- function() 2015L
+
+.hani_method_tag <- function(source_year, held = FALSE) {
+  base <- ifelse(
+    as.integer(source_year) >= .hani_ssp585_start_year(),
+    "hani_ssp585",
+    "hani"
+  )
+  ifelse(held, paste0(base, "_held"), base)
+}
+
+.nd_held_tag <- function(tag) {
+  ifelse(grepl("_held$", tag), tag, paste0(tag, "_held"))
+}
+
+.hani_plan_years <- function(
+  years,
+  available_years,
+  beyond_horizon,
+  species,
+  held_tag = NULL
+) {
+  first_year <- min(available_years)
+  last_year <- max(available_years)
   if (is.null(years)) {
+    return(list(
+      req_years = as.integer(available_years),
+      src_years = as.integer(available_years),
+      held_years = integer(0L)
+    ))
+  }
+  if (!is.numeric(years) || anyNA(years)) {
+    cli::cli_abort("{.arg years} must be a numeric vector with no {.val NA}.")
+  }
+  req_years <- sort(unique(as.integer(years)))
+  if (length(req_years) == 0L) {
+    return(list(
+      req_years = integer(0L),
+      src_years = integer(0L),
+      held_years = integer(0L)
+    ))
+  }
+  before <- req_years[req_years < first_year]
+  if (length(before) > 0L) {
+    n_before <- length(before)
+    cli::cli_abort(
+      c(
+        "Requested {species} deposition {cli::qty(n_before)}year{?s}
+         {.val {before}} {cli::qty(n_before)}{?precedes/precede} the HaNi
+         record ({first_year}-{last_year}).",
+        i = "No earlier slice exists to reuse before {first_year}."
+      ),
+      class = "whep_deposition_horizon",
+      species = species,
+      requested_years = before,
+      first_year = first_year,
+      last_year = last_year
+    )
+  }
+  beyond <- req_years[req_years > last_year]
+  if (length(beyond) > 0L) {
+    resolved_tag <- held_tag %||% .hani_method_tag(last_year, held = TRUE)
+    n_beyond <- length(beyond)
+    if (beyond_horizon == "error") {
+      cli::cli_abort(
+        c(
+          "Requested {species} deposition {cli::qty(n_beyond)}year{?s}
+           {.val {beyond}} {cli::qty(n_beyond)}{?exceeds/exceed} the HaNi
+           horizon ({first_year}-{last_year}).",
+          i = "HaNi covers {first_year}-{last_year} (1850-2014 historical
+               CCMI; 2015-2020 SSP5-8.5).",
+          i = "Pass {.code beyond_horizon = \"hold_last\"} to reuse the
+               {last_year} field explicitly (tagged {.val {resolved_tag}})."
+        ),
+        class = "whep_deposition_horizon",
+        species = species,
+        requested_years = beyond,
+        first_year = first_year,
+        last_year = last_year
+      )
+    }
+    cli::cli_warn(
+      c(
+        "HaNi {species} deposition ends in {last_year}; holding the
+         {last_year} field for {cli::qty(n_beyond)}year{?s} {.val {beyond}}.",
+        i = "Held rows are stamped {.code method_deposition = \"{resolved_tag}\"}."
+      ),
+      class = "whep_deposition_horizon_held",
+      species = species,
+      held_years = beyond,
+      last_year = last_year
+    )
+  }
+  src_years <- ifelse(req_years > last_year, last_year, req_years)
+  list(
+    req_years = as.integer(req_years),
+    src_years = as.integer(src_years),
+    held_years = as.integer(beyond)
+  )
+}
+
+.nd_filter_years <- function(
+  x,
+  years,
+  beyond_horizon = "error",
+  species = "deposition"
+) {
+  prior_held <- attr(x, "held_years") %||% integer(0L)
+  if (is.null(years) || nrow(x) == 0L) {
+    attr(x, "held_years") <- as.integer(prior_held)
     return(x)
   }
-  dplyr::filter(x, .data$year %in% years)
+  avail_years <- sort(unique(as.integer(x$year)))
+  last_year <- max(avail_years)
+  last_slice <- .nd_tag_source(dplyr::filter(x, .data$year == last_year))
+  held_tag <- unique(.nd_held_tag(last_slice$method_deposition))
+  plan <- .hani_plan_years(
+    years,
+    avail_years,
+    beyond_horizon,
+    species,
+    held_tag = if (length(held_tag) == 1L) held_tag else NULL
+  )
+  in_range <- plan$req_years[plan$req_years <= last_year]
+  out <- dplyr::filter(x, .data$year %in% in_range)
+  if (length(plan$held_years) > 0L) {
+    held_tags <- .nd_held_tag(last_slice$method_deposition)
+    held_rows <- purrr::map(plan$held_years, \(yr) {
+      dplyr::mutate(
+        last_slice,
+        year = as.integer(yr),
+        method_deposition = held_tags
+      )
+    })
+    out <- dplyr::bind_rows(.nd_tag_source(out), held_rows)
+  }
+  attr(out, "held_years") <- sort(unique(as.integer(c(
+    prior_held,
+    plan$held_years
+  ))))
+  out
 }
 
 # Resolve the HaNi data directory from the argument, else the env var.
@@ -335,7 +522,14 @@ build_n_deposition <- function(
 # see the file-header note on why this must be a sum, not a mean). Reads and
 # aggregates one requested year at a time to bound memory on the ~9.3M-cell
 # native grid.
-.read_hani_nc <- function(path, netcdf_var, years) {
+.read_hani_nc <- function(
+  path,
+  netcdf_var,
+  years,
+  beyond_horizon = c("error", "hold_last"),
+  species = sub("^ndep_", "", netcdf_var)
+) {
+  beyond_horizon <- rlang::arg_match(beyond_horizon)
   if (!file.exists(path)) {
     cli::cli_abort("HaNi deposition file not found: {.file {path}}.")
   }
@@ -346,23 +540,39 @@ build_n_deposition <- function(
   first_year <- 1850L
   n_time <- nc$dim[["time"]]$len
   available_years <- first_year + seq_len(n_time) - 1L
-  time_idx <- if (is.null(years)) {
-    seq_len(n_time)
-  } else {
-    which(available_years %in% years)
-  }
-  if (length(time_idx) == 0L) {
-    return(tibble::tibble(
+  plan <- .hani_plan_years(years, available_years, beyond_horizon, species)
+  if (length(plan$req_years) == 0L) {
+    out <- tibble::tibble(
       lon = double(),
       lat = double(),
       year = integer(),
-      value_g = double()
-    ))
+      value_g = double(),
+      method_deposition = character()
+    )
+    attr(out, "held_years") <- integer(0L)
+    return(out)
   }
-  layers <- lapply(time_idx, function(ti) {
-    .read_hani_year(nc, netcdf_var, lon, lat, ti, available_years[ti])
+  unique_src <- unique(plan$src_years)
+  cache <- rlang::set_names(
+    lapply(unique_src, \(src_yr) {
+      ti <- match(src_yr, available_years)
+      .read_hani_year(nc, netcdf_var, lon, lat, ti, src_yr)
+    }),
+    as.character(unique_src)
+  )
+  layers <- purrr::map2(plan$req_years, plan$src_years, \(req_yr, src_yr) {
+    layer <- tibble::as_tibble(cache[[as.character(src_yr)]])
+    held <- req_yr %in% plan$held_years
+    layer$year <- as.integer(req_yr)
+    layer$method_deposition <- rep(
+      .hani_method_tag(src_yr, held = held),
+      nrow(layer)
+    )
+    layer
   })
-  data.table::rbindlist(layers) |> tibble::as_tibble()
+  out <- data.table::rbindlist(layers) |> tibble::as_tibble()
+  attr(out, "held_years") <- plan$held_years
+  out
 }
 
 # Read one native-grid time slab and block-sum it to the 0.5-degree grid.
@@ -835,13 +1045,13 @@ build_n_deposition <- function(
     ~deposition_n_t, ~method_deposition, ~method_polity_split,
     ~method_area_split,
     -0.25, -0.25, "ARM-1991-2025", 2020L, "land",         15,
-    41.58,           "hani",             "polity_area_ha",
+    41.58,           "hani_ssp585",      "polity_area_ha",
     "land_water_ice",
     -0.25, -0.25, "ARM-1991-2025", 2020L, "inland_water", 15,
-    3.696,           "hani",             "polity_area_ha",
+    3.696,           "hani_ssp585",      "polity_area_ha",
     "land_water_ice",
     -0.25, -0.25, "ARM-1991-2025", 2020L, "ice",          15,
-    0.924,           "hani",             "polity_area_ha",
+    0.924,           "hani_ssp585",      "polity_area_ha",
     "land_water_ice"
   ) |>
     .add_reporting_polity_columns()
