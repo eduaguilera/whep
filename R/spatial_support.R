@@ -658,7 +658,19 @@
       class = "whep_polity_grid_identity"
     )
   }
-  key_cols <- c("lon", "lat", "polity_code", intersect("year", names(support)))
+  time_cols <- intersect(
+    c(
+      "year",
+      "start_year",
+      "end_year",
+      "valid_from",
+      "valid_to",
+      "from_year",
+      "to_year"
+    ),
+    names(support)
+  )
+  key_cols <- c("lon", "lat", "polity_code", time_cols)
   if (anyDuplicated(support[key_cols]) > 0L) {
     cli::cli_abort(
       "{.arg {arg}} must hold one row per cell and {.field polity_code}.",
@@ -731,4 +743,289 @@
     value_col = "clay_pct",
     out_col = "clay_pct"
   )
+}
+
+# -- Year-aware polity carbon support and lineage helpers (whep#1812, #1817) --
+
+# Attribute-only view of whep::polities (geometry stripped) for lineage walks.
+.polities_attr_table <- function(polities = whep::polities) {
+  cols <- as.list(polities)
+  is_geom <- vapply(cols, inherits, logical(1), "sfc") |
+    names(cols) %in% attr(polities, "sf_column")
+  tibble::as_tibble(cols[!is_geom])
+}
+
+# Pure polity_code lineage walk (Policy 11): resolves unmatched polity codes in
+# year `yr` onto polities actually carried by `support_polities`, using
+# whep::polities predecessor, sibling-interval and aggregate edges.
+.polity_lineage_walk_codes <- function(
+  codes,
+  yr,
+  support_polities,
+  pol_tbl = .polities_attr_table()
+) {
+  u_codes <- unique(as.character(codes[!is.na(codes) & nzchar(trimws(codes))]))
+  u_sup <- unique(as.character(
+    support_polities[
+      !is.na(support_polities) & nzchar(trimws(support_polities))
+    ]
+  ))
+  if (length(u_codes) == 0L || length(u_sup) == 0L) {
+    return(stats::setNames(rep(NA_character_, length(u_codes)), u_codes))
+  }
+  yr_int <- as.integer(yr)
+  sup_int <- tibble::tibble(
+    polity_code = u_sup,
+    start_year = yr_int,
+    end_year = yr_int + 1L
+  )
+  pairs <- tibble::tibble(
+    pair_id = seq_along(u_codes),
+    area_code = NA_integer_,
+    year = yr_int,
+    code = u_codes
+  )
+  res <- .lineage_walk(pairs, sup_int, pol_tbl)
+  stats::setNames(as.character(res$lineage_polity_code), u_codes)
+}
+
+# Direct successors of `code` from semicolon-separated `polities$predecessor`.
+.polity_direct_successors <- function(code, pol_tbl = .polities_attr_table()) {
+  preds <- pol_tbl$predecessor
+  has_pred <- !is.na(preds) & nzchar(preds)
+  if (!any(has_pred)) {
+    return(character(0L))
+  }
+  tokens <- stringr::str_split(preds[has_pred], ";")
+  hit <- vapply(
+    tokens,
+    function(x) code %in% stringr::str_trim(x),
+    logical(1)
+  )
+  unique(as.character(pol_tbl$polity_code[has_pred][hit]))
+}
+
+# Build the polity-native year-aware carbon cell support for a single calendar
+# year `year` from unfolded `polycell_support` (whep#1812). Applies the
+# recorded `polity_cell_support_map.csv`, Policy-12 containment container
+# synthesis, terminal-year handback, 1-to-1 unclaimed lineage alignment for
+# active reporting polities, and fast data.table overlap deduplication.
+.carbon_year_support <- function(
+  support = NULL,
+  year,
+  active_polities = NULL
+) {
+  if (
+    length(year) != 1L ||
+      !is.numeric(year) ||
+      !is.finite(year) ||
+      year != round(year)
+  ) {
+    cli::cli_abort(
+      "{.arg year} must be a single whole calendar year.",
+      class = "whep_cell_polity_year"
+    )
+  }
+  yr <- as.integer(year)
+  raw <- support %||% read_polycell_support()
+  if (!all(c("start_year", "end_year") %in% names(raw))) {
+    return(.carbon_cell_support(
+      raw,
+      year = yr,
+      geographic_key = "polity",
+      active_polities = active_polities
+    ))
+  }
+  raw <- .carbon_support_ensure_polity(raw, yr)
+  .check_columns(
+    raw,
+    c(
+      "lon",
+      "lat",
+      "polity_code",
+      "start_year",
+      "end_year",
+      "cell_area_ha",
+      "land_area_ha"
+    ),
+    "polycell_support"
+  )
+  map <- .cpy_active_map(.cell_polity_support_map(), yr)
+  rows <- raw |>
+    .cpy_rows_at_year(map, yr) |>
+    .cpy_key_polity(map, yr)
+  active <- if (!is.null(active_polities)) {
+    unique(as.character(
+      active_polities[!is.na(active_polities) & nzchar(trimws(active_polities))]
+    ))
+  }
+  if (!is.null(active) && length(active) > 0L) {
+    rows <- .carbon_year_align_active(rows, yr, active)
+  }
+  rows <- .carbon_year_dedup(rows, active)
+  .carbon_year_shares(rows, yr)
+}
+
+# Align year-`yr` support labels to active reporting polities absent from the
+# raw year slice using Policy 12 containment, terminal-year succession, and
+# unambiguous 1-to-1 unclaimed lineage matches.
+.carbon_year_align_active <- function(rows, yr, active) {
+  have <- unique(rows$polity_code[!is.na(rows$polity_code)])
+  miss <- setdiff(active, have)
+  if (length(miss) == 0L || length(have) == 0L) {
+    return(rows)
+  }
+  # 1. Policy 12 containment: synthesize active container from unclaimed members
+  #    (e.g. F215-1961-1964 from TZA-1961-1964 and ZNZ-1890-1963 in 1961-1963).
+  pc <- whep::polity_containment
+  pc_yr <- pc[
+    pc$start_year <= yr &
+      yr < pc$end_year &
+      pc$container_code %in% miss &
+      pc$member_code %in% have &
+      !pc$member_code %in% active,
+    c("member_code", "container_code"),
+    drop = FALSE
+  ]
+  if (nrow(pc_yr) > 0L) {
+    pc_yr <- dplyr::distinct(pc_yr)
+    unambig <- !duplicated(pc_yr$member_code) &
+      !duplicated(pc_yr$member_code, fromLast = TRUE)
+    pc_yr <- pc_yr[unambig, , drop = FALSE]
+    if (nrow(pc_yr) > 0L) {
+      idx <- match(rows$polity_code, pc_yr$member_code)
+      hit <- !is.na(idx)
+      rows$polity_code[hit] <- pc_yr$container_code[idx[hit]]
+      rows$polity_rule[hit] <- "containment_container"
+      have <- unique(rows$polity_code[!is.na(rows$polity_code)])
+      miss <- setdiff(active, have)
+    }
+  }
+  if (length(miss) == 0L) {
+    return(rows)
+  }
+  pol_tbl <- .polities_attr_table()
+  # 2. Terminal dissolution year handback (e.g. SUD-1956-2011 in 2011 reclaiming
+  #    unclaimed SDN-2011-2025 + SSD-2011-2025 cells).
+  succ_pairs <- purrr::map(miss, function(code) {
+    kids <- setdiff(
+      intersect(.polity_direct_successors(code, pol_tbl), have),
+      active
+    )
+    if (length(kids) == 0L) {
+      return(NULL)
+    }
+    tibble::tibble(from_code = kids, to_code = code)
+  }) |>
+    dplyr::bind_rows()
+  if (nrow(succ_pairs) > 0L) {
+    unambig <- !duplicated(succ_pairs$from_code) &
+      !duplicated(succ_pairs$from_code, fromLast = TRUE)
+    succ_pairs <- succ_pairs[unambig, , drop = FALSE]
+    if (nrow(succ_pairs) > 0L) {
+      idx <- match(rows$polity_code, succ_pairs$from_code)
+      hit <- !is.na(idx)
+      rows$polity_code[hit] <- succ_pairs$to_code[idx[hit]]
+      rows$polity_rule[hit] <- "terminal_year"
+      have <- unique(rows$polity_code[!is.na(rows$polity_code)])
+      miss <- setdiff(active, have)
+    }
+  }
+  if (length(miss) == 0L) {
+    return(rows)
+  }
+  # 3. Unambiguous 1-to-1 lineage match onto an unclaimed support polity
+  #    (e.g. CYP-RA-1975-2025 -> CYP-1879-2025, ISR-RA-1967-2025 -> ISR-1979-2025).
+  walked <- .polity_lineage_walk_codes(miss, yr, have, pol_tbl)
+  ok <- !is.na(walked) & !(walked %in% active)
+  if (any(ok)) {
+    targets <- unname(walked[ok])
+    sources <- names(walked)[ok]
+    uniq_target <- !duplicated(targets) & !duplicated(targets, fromLast = TRUE)
+    if (any(uniq_target)) {
+      idx <- match(rows$polity_code, targets[uniq_target])
+      hit <- !is.na(idx)
+      rows$polity_code[hit] <- sources[uniq_target][idx[hit]]
+      rows$polity_rule[hit] <- "lineage_reporting"
+    }
+  }
+  rows
+}
+
+# Fast data.table deduplication of overlapping double-claimed cells.
+.carbon_year_dedup <- function(rows, active) {
+  if (!rlang::has_name(rows, "polity_area_ha") || nrow(rows) == 0L) {
+    return(rows)
+  }
+  is_fold <- rows$polity_rule == "contained_fold"
+  non_fold_keys <- paste(
+    rows$lon[!is_fold],
+    rows$lat[!is_fold],
+    rows$polity_code[!is_fold],
+    sep = "\r"
+  )
+  row_keys <- paste(rows$lon, rows$lat, rows$polity_code, sep = "\r")
+  dup_container <- is_fold & (row_keys %in% non_fold_keys)
+  inactive <- if (!is.null(active) && length(active) > 0L) {
+    !is.na(rows$polity_code) & !(rows$polity_code %in% active)
+  } else {
+    rep(FALSE, nrow(rows))
+  }
+  removable <- is.na(rows$polity_code) | dup_container | inactive
+  if (!any(removable)) {
+    return(rows)
+  }
+  dup_frac <- .carbon_discount_fracs(rows, by = c("lon", "lat"), removable)
+  keep <- dup_frac < 1
+  out <- rows[keep, , drop = FALSE]
+  adj <- dup_frac[keep]
+  nz <- which(adj > 0)
+  if (length(nz) > 0L) {
+    out$land_area_ha[nz] <- out$land_area_ha[nz] * (1 - adj[nz])
+  }
+  out
+}
+
+# Aggregate year-aware polycells to (lon, lat, polity_code) and compute land
+# shares with full cell denominator taken before dropping unkeyed rows (S-A11).
+.carbon_year_shares <- function(rows, yr) {
+  dt <- data.table::data.table(
+    lon = as.numeric(rows$lon),
+    lat = as.numeric(rows$lat),
+    polity_code = as.character(rows$polity_code),
+    year = rep.int(as.integer(yr), nrow(rows)),
+    cell_area_ha = as.numeric(rows$cell_area_ha),
+    land_area_ha = as.numeric(rows$land_area_ha)
+  )
+  cell_land <- dt[,
+    list(cell_land_ha = sum(land_area_ha, na.rm = TRUE)),
+    by = c("lon", "lat")
+  ]
+  dt <- dt[!is.na(polity_code) & !is.na(land_area_ha)]
+  agg <- dt[,
+    list(
+      cell_area_ha = data.table::first(cell_area_ha),
+      land_area_ha = sum(land_area_ha)
+    ),
+    by = c("lon", "lat", "polity_code", "year")
+  ]
+  agg <- cell_land[agg, on = c("lon", "lat")]
+  agg <- agg[cell_land_ha > 0]
+  data.table::set(
+    agg,
+    j = "cell_area_frac",
+    value = agg$land_area_ha / agg$cell_land_ha
+  )
+  cols <- c(
+    "lon",
+    "lat",
+    "polity_code",
+    "year",
+    "cell_area_ha",
+    "land_area_ha",
+    "cell_area_frac"
+  )
+  out <- agg[, cols, with = FALSE]
+  data.table::setDF(out)
+  tibble::as_tibble(out)
 }

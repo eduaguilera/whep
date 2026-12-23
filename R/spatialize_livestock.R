@@ -275,6 +275,9 @@ build_gridded_livestock <- function(
   area_key <- rlang::arg_match(area_key)
   livestock_data <- .promote_reporting_polity(livestock_data)
   country_grid <- .promote_reporting_polity(country_grid)
+  keyed <- .livestock_key_to_polity(livestock_data, country_grid, years)
+  livestock_data <- keyed$livestock_data
+  from_legacy_key <- keyed$from_legacy_key
   .check_livestock_polity_keys(livestock_data, country_grid, area_key)
   native <- rlang::has_name(livestock_data, "polity_code")
   if (native) {
@@ -302,7 +305,27 @@ build_gridded_livestock <- function(
     gridded_cropland <- filtered$gridded_cropland
   }
 
+  # Identify numeric value columns to distribute (beyond grouping keys)
+  key_cols <- c("year", .spatial_geo_key(livestock_data), "species_group")
+  numeric_cols <- setdiff(
+    names(livestock_data)[
+      vapply(livestock_data, is.numeric, logical(1))
+    ],
+    key_cols
+  )
+  if (length(numeric_cols) == 0L) {
+    cli::cli_abort("No numeric columns found in {.arg livestock_data}.")
+  }
+
   if (native) {
+    reconciled <- .livestock_reconcile_polity(
+      livestock_data,
+      country_grid,
+      numeric_cols,
+      allow_unmatched = from_legacy_key
+    )
+    livestock_data <- reconciled$livestock_data
+    country_grid <- reconciled$country_grid
     .check_livestock_polity_grid(livestock_data, country_grid)
   } else {
     # The livestock table is on a HISTORICAL-POLITY basis where the crop table is
@@ -327,18 +350,6 @@ build_gridded_livestock <- function(
 
   if (is.null(species_proxy)) {
     species_proxy <- .default_species_proxy()
-  }
-
-  # Identify numeric value columns to distribute (beyond grouping keys)
-  key_cols <- c("year", .spatial_geo_key(livestock_data), "species_group")
-  numeric_cols <- setdiff(
-    names(livestock_data)[
-      vapply(livestock_data, is.numeric, logical(1))
-    ],
-    key_cols
-  )
-  if (length(numeric_cols) == 0L) {
-    cli::cli_abort("No numeric columns found in {.arg livestock_data}.")
   }
 
   years <- sort(unique(livestock_data$year))
@@ -1037,6 +1048,286 @@ build_gridded_livestock <- function(
     ),
     "x" = "{length(codes)} {geo_col}{cli::qty(length(codes))}{?s}: {.val {codes}}."
   ))
+}
+
+# Boundary-1 polity keying for legacy `area_code`-only livestock tables (such
+# as the pre-#1820 `spatialize-livestock-country-data` pin) paired with a
+# native `polity_code`-only grid (whep#1812). Leaves native `polity_code`
+# tables and legacy `area_code` grids untouched.
+.livestock_key_to_polity <- function(
+  livestock_data,
+  country_grid,
+  years = NULL
+) {
+  needs_key <- is.data.frame(livestock_data) &&
+    is.data.frame(country_grid) &&
+    !rlang::has_name(livestock_data, "polity_code") &&
+    rlang::has_name(livestock_data, "area_code") &&
+    rlang::has_name(livestock_data, "year") &&
+    rlang::has_name(country_grid, "polity_code") &&
+    !rlang::has_name(country_grid, "area_code")
+  if (!needs_key) {
+    return(list(livestock_data = livestock_data, from_legacy_key = FALSE))
+  }
+  ls_in <- livestock_data
+  if (
+    !is.null(years) &&
+      is.numeric(ls_in$year) &&
+      all(is.finite(ls_in$year)) &&
+      all(ls_in$year == trunc(ls_in$year))
+  ) {
+    ls_in <- dplyr::filter(ls_in, as.integer(.data$year) %in% as.integer(years))
+  }
+  if (nrow(ls_in) == 0L) {
+    ls_in$polity_code <- character(0L)
+    return(list(livestock_data = ls_in, from_legacy_key = TRUE))
+  }
+  u_pairs <- dplyr::distinct(ls_in, .data$area_code, .data$year)
+  resolved <- .ensure_polity_key(u_pairs)
+  idx <- match(
+    paste(ls_in$area_code, ls_in$year, sep = "\r"),
+    paste(resolved$area_code, resolved$year, sep = "\r")
+  )
+  ls_in$polity_code <- as.character(resolved$polity_code[idx])
+  list(livestock_data = ls_in, from_legacy_key = TRUE)
+}
+
+# Reconcile native `polity_code` livestock targets with `country_grid` per year
+# using upstream `whep::polities` and `whep::polity_containment` (whep#1812):
+#   1. Terminal-year handback for dissolving polities (e.g. SUD-1956-2011 in
+#      2011 reclaiming unclaimed SDN/SSD cells).
+#   2. Lineage walk via `.polity_lineage_walk_codes()` (e.g. routed reporting
+#      polities CYP-RA/ISR-RA/MAR-XESH and pre-1961 modern codes).
+#   3. Policy-12 containment fallback for uncelled members onto their active
+#      container in the grid (e.g. BDI/RWA -> RWB in 1961; SGP -> MYS in 1963-64).
+# When `allow_unmatched` is TRUE (boundary-keyed legacy pin), warns and drops
+# any remaining unmatched targets (only when the grid covers that year); native
+# callers keep `.check_livestock_polity_grid()`'s strict abort.
+.livestock_reconcile_polity <- function(
+  livestock_data,
+  country_grid,
+  numeric_cols,
+  allow_unmatched = FALSE
+) {
+  if (nrow(livestock_data) == 0L) {
+    return(list(livestock_data = livestock_data, country_grid = country_grid))
+  }
+  all_years <- sort(unique(as.integer(livestock_data$year)))
+  pol_tbl <- NULL
+  remapped <- FALSE
+  dropped_parts <- list()
+  out_ls <- vector("list", length(all_years))
+
+  for (i in seq_along(all_years)) {
+    yr <- all_years[[i]]
+    sub <- livestock_data[as.integer(livestock_data$year) == yr, , drop = FALSE]
+    avail <- .filter_country_grid_year(country_grid, yr)
+    avail_pols <- unique(as.character(avail$polity_code))
+    if (length(avail_pols) == 0L) {
+      out_ls[[i]] <- sub
+      next
+    }
+    active_pols <- unique(as.character(sub$polity_code))
+    miss <- setdiff(active_pols, avail_pols)
+    if (length(miss) == 0L) {
+      out_ls[[i]] <- sub
+      next
+    }
+    if (is.null(pol_tbl)) {
+      pol_tbl <- .polities_attr_table()
+    }
+    # 1. Terminal-year handback on country_grid
+    reassigned <- .livestock_terminal_handback(
+      miss,
+      active_pols,
+      avail_pols,
+      country_grid,
+      yr,
+      all_years,
+      pol_tbl
+    )
+    if (reassigned$changed) {
+      country_grid <- reassigned$country_grid
+      avail_pols <- unique(as.character(
+        .filter_country_grid_year(country_grid, yr)$polity_code
+      ))
+      miss <- setdiff(active_pols, avail_pols)
+    }
+    # 2. Lineage walk (predecessors, sibling intervals, aggregates)
+    if (length(miss) > 0L) {
+      walked <- .polity_lineage_walk_codes(miss, yr, avail_pols, pol_tbl)
+      hit <- !is.na(walked)
+      if (any(hit)) {
+        idx <- match(sub$polity_code, names(walked)[hit])
+        sub$polity_code[!is.na(idx)] <- unname(walked[hit])[idx[!is.na(idx)]]
+        remapped <- TRUE
+        miss <- setdiff(unique(as.character(sub$polity_code)), avail_pols)
+      }
+    }
+    # 3. Policy-12 containment fallback for uncelled members onto container
+    if (length(miss) > 0L) {
+      pc <- whep::polity_containment
+      pc_yr <- pc[
+        pc$start_year <= yr &
+          yr < pc$end_year &
+          pc$member_code %in% miss &
+          pc$container_code %in% avail_pols,
+        c("member_code", "container_code"),
+        drop = FALSE
+      ]
+      if (nrow(pc_yr) > 0L) {
+        pc_yr <- dplyr::distinct(pc_yr)
+        unambig <- !duplicated(pc_yr$member_code) &
+          !duplicated(pc_yr$member_code, fromLast = TRUE)
+        pc_yr <- pc_yr[unambig, , drop = FALSE]
+        if (nrow(pc_yr) > 0L) {
+          idx <- match(sub$polity_code, pc_yr$member_code)
+          sub$polity_code[!is.na(idx)] <- pc_yr$container_code[idx[!is.na(idx)]]
+          remapped <- TRUE
+          miss <- setdiff(unique(as.character(sub$polity_code)), avail_pols)
+        }
+      }
+    }
+    if (length(miss) > 0L && isTRUE(allow_unmatched)) {
+      dropped_parts[[length(dropped_parts) + 1L]] <- sub[
+        sub$polity_code %in% miss,
+        ,
+        drop = FALSE
+      ]
+      sub <- sub[!(sub$polity_code %in% miss), , drop = FALSE]
+    }
+    out_ls[[i]] <- sub
+  }
+
+  ls_out <- dplyr::bind_rows(out_ls)
+  if (remapped && nrow(ls_out) > 0L) {
+    ls_out <- ls_out |>
+      dplyr::summarise(
+        dplyr::across(dplyr::all_of(numeric_cols), ~ sum(.x, na.rm = TRUE)),
+        .by = c("year", "polity_code", "species_group")
+      )
+  }
+  if (length(dropped_parts) > 0L) {
+    dropped <- dplyr::bind_rows(dropped_parts)
+    codes <- sort(unique(as.character(dropped$polity_code)))
+    lost_heads <- if (rlang::has_name(dropped, "heads")) {
+      sum(dropped$heads, na.rm = TRUE)
+    } else {
+      NA_real_
+    }
+    n_codes <- length(codes)
+    lost_n <- if (is.na(lost_heads)) 0 else round(lost_heads)
+    cli::cli_warn(
+      c(
+        "!" = "{cli::qty(n_codes)}{n_codes} livestock polit{?y/ies}
+               ({cli::qty(lost_n)}{lost_n} head{?s}) have no cell in
+               {.arg country_grid} after lineage resolution and are dropped.",
+        i = "Affected {.field polity_code}: {.val {cli::cli_vec(codes, list('vec-trunc' = 12))}}."
+      ),
+      class = "whep_livestock_unmatched_polity"
+    )
+  }
+  list(livestock_data = ls_out, country_grid = country_grid)
+}
+
+.livestock_terminal_handback <- function(
+  miss,
+  active_pols,
+  avail_pols,
+  country_grid,
+  yr,
+  all_years,
+  pol_tbl
+) {
+  pairs <- purrr::map(miss, function(code) {
+    kids <- setdiff(
+      intersect(.polity_direct_successors(code, pol_tbl), avail_pols),
+      active_pols
+    )
+    if (length(kids) == 0L) {
+      return(NULL)
+    }
+    tibble::tibble(from_code = kids, to_code = code)
+  }) |>
+    dplyr::bind_rows()
+  if (nrow(pairs) == 0L) {
+    return(list(country_grid = country_grid, changed = FALSE))
+  }
+  unambig <- !duplicated(pairs$from_code) &
+    !duplicated(pairs$from_code, fromLast = TRUE)
+  pairs <- pairs[unambig, , drop = FALSE]
+  if (nrow(pairs) == 0L) {
+    return(list(country_grid = country_grid, changed = FALSE))
+  }
+  grid <- country_grid
+  has_year <- rlang::has_name(grid, "year")
+  starts <- intersect(c("start_year", "valid_from", "from_year"), names(grid))
+  ends <- intersect(c("end_year", "valid_to", "to_year"), names(grid))
+  if (!has_year && length(starts) == 0L && length(all_years) > 1L) {
+    grid <- tidyr::crossing(grid, year = all_years)
+    has_year <- TRUE
+  }
+  if (has_year) {
+    hit <- as.integer(grid$year) == yr & grid$polity_code %in% pairs$from_code
+    idx <- match(grid$polity_code[hit], pairs$from_code)
+    grid$polity_code[hit] <- pairs$to_code[idx]
+  } else if (length(starts) == 1L && length(ends) == 1L) {
+    sc <- starts[[1L]]
+    ec <- ends[[1L]]
+    for (k in seq_len(nrow(pairs))) {
+      hit <- grid$polity_code == pairs$from_code[[k]] &
+        grid[[sc]] <= yr &
+        grid[[ec]] > yr
+      if (!any(hit)) {
+        next
+      }
+      rows <- grid[hit, , drop = FALSE]
+      before <- rows[rows[[sc]] < yr, , drop = FALSE]
+      before[[ec]] <- yr
+      after <- rows[rows[[ec]] > yr + 1L, , drop = FALSE]
+      after[[sc]] <- yr + 1L
+      moved <- rows
+      moved$polity_code <- pairs$to_code[[k]]
+      moved[[sc]] <- yr
+      moved[[ec]] <- yr + 1L
+      grid <- dplyr::bind_rows(grid[!hit, , drop = FALSE], before, moved, after)
+    }
+  } else {
+    hit <- grid$polity_code %in% pairs$from_code
+    idx <- match(grid$polity_code[hit], pairs$from_code)
+    grid$polity_code[hit] <- pairs$to_code[idx]
+  }
+  # Collapse border cells shared by two dissolving successors (e.g. SDN + SSD
+  # both relabelled to SUD-1956-2011) by summing their cell shares.
+  grid <- .livestock_collapse_grid(grid)
+  list(country_grid = grid, changed = TRUE)
+}
+
+.livestock_collapse_grid <- function(grid) {
+  time_cols <- intersect(
+    c(
+      "year",
+      "start_year",
+      "end_year",
+      "valid_from",
+      "valid_to",
+      "from_year",
+      "to_year"
+    ),
+    names(grid)
+  )
+  grp <- c("lon", "lat", "polity_code", time_cols)
+  if (anyDuplicated(grid[grp]) == 0L) {
+    return(grid)
+  }
+  sum_cols <- intersect(c("cell_area_frac", "land_area_ha"), names(grid))
+  keep_first <- setdiff(names(grid), c(grp, sum_cols))
+  grid |>
+    dplyr::summarise(
+      dplyr::across(dplyr::all_of(sum_cols), ~ sum(.x, na.rm = TRUE)),
+      dplyr::across(dplyr::all_of(keep_first), dplyr::first),
+      .by = dplyr::all_of(grp)
+    )
 }
 
 .check_livestock_polity_keys <- function(national, grid, area_key) {
