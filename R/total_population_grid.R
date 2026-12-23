@@ -67,7 +67,16 @@
 #' @details
 #' Shares and WPP totals are matched natively on `(polity_code, year)`. Legacy
 #' callers passing `area_code`-keyed inputs are resolved once at Boundary 1 via
-#' `.ensure_polity_key()` and retain their `area_code` column on exit. A polity
+#' `.ensure_polity_key()` and retain their `area_code` column on exit. When a
+#' year-aware `cell_polity` carries a historical union (such as the USSR,
+#' Czechoslovakia, Yugoslavia, or Belgium-Luxembourg) while UN WPP reports its
+#' present-day successor countries separately, each unmatched WPP polity whose
+#' lineage resolves to an active container in `cell_polity` is first downscaled
+#' over its own present-day territory cells (from `data$modern_cell_polity` or
+#' [read_polycell_support()], falling back to union-level HYDE shares when no
+#' modern support is available) and then relabelled onto the target year's
+#' `cell_polity` code. This conserves every successor's WPP total inside its own
+#' territory while keeping the output keyed strictly on `cell_polity`. A polity
 #' with a WPP total but no HYDE population, and one with HYDE population but no
 #' WPP total, are each reported in a warning and in the `coverage` attribute
 #' rather than dropped silently.
@@ -76,7 +85,7 @@
 #' `population_basis` (`"total"`), `level_source`, `pattern_variable`
 #' (`"popc"`), the `exact`, `interpolated` and `held` years with `held_at`,
 #' the snapshots used, the per-year `plan`, and the `unplaced`,
-#' `unmatched_hyde` and `share_gaps` tables.
+#' `unmatched_hyde`, `share_gaps` and `lineage_placed` tables.
 #'
 #' @param years Integer vector of calendar years. Required. A year before the
 #'   first HYDE snapshot, or one the WPP table does not carry (WPP 2024 starts
@@ -88,9 +97,13 @@
 #' @param data Named list of inputs: `cell_polity` (required; `lon`, `lat`,
 #'   `polity_code` or legacy `area_code`, optional `polity_frac`), `wpp`
 #'   (optional; `year`, `polity_code` or legacy `area_code`, `population`,
-#'   bypassing [read_wpp_population()]) and `hyde` (optional; `lon`, `lat`,
+#'   bypassing [read_wpp_population()]), `hyde` (optional; `lon`, `lat`,
 #'   `year`, `popc` on the 0.5-degree grid, bypassing the HYDE archives; its
-#'   years are the snapshot years).
+#'   years are the snapshot years) and `modern_cell_polity` (optional; modern
+#'   polycell support -- either flat `lon`, `lat`, `polity_code`/`area_code`,
+#'   optional `polity_frac`, or an interval [read_polycell_support()] table --
+#'   used to place present-day WPP successors inside their own cells before
+#'   relabelling onto historical unions in `cell_polity`).
 #' @param example If `TRUE`, return a small fixture instead of reading data.
 #'   Defaults to `FALSE`.
 #' @return A tibble with `lon`, `lat`, `polity_code` (or `area_code` for legacy
@@ -123,15 +136,23 @@ build_total_population_grid <- function(
     data$wpp %||% read_wpp_population(years = years, by = "total"),
     years
   )
-  shares <- .tp_all_snapshot_shares(
-    plan,
-    data$hyde,
-    hyde_dir,
-    polity_prep$polity
-  )
+  grids <- .tp_all_snapshot_grids(plan, data$hyde, hyde_dir)
+  shares <- .tp_shares_from_grids(grids, polity_prep$polity)
   interpolated <- .tp_interpolate_shares(plan, shares) |>
     .tp_relabel_handover_polities(polity_prep$relabel_map)
-  placed <- .tp_apply_level(interpolated$shares, wpp)
+  direct <- .tp_apply_level(interpolated$shares, wpp)
+  union_map <- .tp_resolve_union_targets(wpp, polity_prep, years)
+  union_res <- .tp_place_unions(
+    union_map,
+    grids,
+    plan,
+    interpolated,
+    polity_prep,
+    data,
+    years
+  )
+  placed <- .tp_merge_placed(direct, union_res)
+  interpolated$gaps <- .tp_merge_gaps(interpolated$gaps, union_res)
   coverage <- .tp_coverage(plan, snapshots, placed, interpolated)
   .tp_report(coverage)
   out <- placed$rows |>
@@ -340,15 +361,16 @@ build_total_population_grid <- function(
 
 # ---- Private helpers: shares --------------------------------------------
 
-.tp_all_snapshot_shares <- function(plan, hyde, hyde_dir, polity) {
+.tp_all_snapshot_grids <- function(plan, hyde, hyde_dir) {
   needed <- sort(unique(c(plan$lower, plan$upper)))
   dir <- if (is.null(hyde)) .resolve_hyde_dir(hyde_dir) else NULL
   needed |>
-    purrr::map(\(snapshot) {
-      .tp_snapshot_grid(snapshot, hyde, dir) |>
-        .tp_snapshot_shares(polity)
-    }) |>
+    purrr::map(\(snapshot) .tp_snapshot_grid(snapshot, hyde, dir)) |>
     rlang::set_names(needed)
+}
+
+.tp_shares_from_grids <- function(grids, polity) {
+  purrr::map(grids, \(grid) .tp_snapshot_shares(grid, polity))
 }
 
 # One snapshot's `popc` on the 0.5-degree grid, from the injected table or
@@ -438,6 +460,506 @@ build_total_population_grid <- function(
   )
 }
 
+# ---- Private helpers: historical union placement (#1818) ----------------
+
+.tp_polities_table <- function() {
+  cols <- as.list(whep::polities)
+  is_geom <- purrr::map_lgl(cols, \(col) inherits(col, "sfc")) |
+    names(cols) %in% attr(whep::polities, "sf_column")
+  tibble::as_tibble(cols[!is_geom])
+}
+
+.tp_carried_polities <- function(polity_prep, years) {
+  if (!is.null(polity_prep$relabel_map)) {
+    return(dplyr::distinct(
+      polity_prep$relabel_map,
+      .data$year,
+      .data$polity_code
+    ))
+  }
+  tidyr::expand_grid(
+    year = as.integer(years),
+    polity_code = unique(polity_prep$polity$polity_code)
+  )
+}
+
+# Resolve WPP `(year, polity_code)` rows missing from `cell_polity` onto the
+# historical container polity that `cell_polity` carries that year via
+# `.lineage_walk()` (predecessor, aggregate, routed-part, or sibling-interval
+# edges). Returns NULL when no unmatched WPP polity resolves to `cell_polity`.
+.tp_resolve_union_targets <- function(wpp, polity_prep, years) {
+  carried <- .tp_carried_polities(polity_prep, years)
+  missing_wpp <- wpp |>
+    dplyr::filter(.data$wpp_population > 0) |>
+    dplyr::anti_join(carried, by = c("year", "polity_code"))
+  if (nrow(missing_wpp) == 0L || nrow(carried) == 0L) {
+    return(NULL)
+  }
+  support <- carried |>
+    dplyr::transmute(
+      polity_code = .data$polity_code,
+      start_year = as.integer(.data$year),
+      end_year = as.integer(.data$year) + 1L
+    )
+  pairs <- missing_wpp |>
+    dplyr::transmute(
+      pair_id = dplyr::row_number(),
+      area_code = NA_integer_,
+      year = as.integer(.data$year),
+      code = .data$polity_code
+    )
+  walked <- .lineage_walk(pairs, support, .tp_polities_table())
+  resolved <- dplyr::bind_cols(
+    dplyr::transmute(
+      missing_wpp,
+      year = as.integer(.data$year),
+      wpp_polity_code = .data$polity_code,
+      wpp_population = .data$wpp_population
+    ),
+    dplyr::transmute(
+      walked,
+      target_polity_code = .data$lineage_polity_code
+    )
+  ) |>
+    dplyr::filter(!is.na(.data$target_polity_code))
+  if (nrow(resolved) == 0L) {
+    return(NULL)
+  }
+  resolved
+}
+
+.tp_empty_lineage_placed <- function() {
+  tibble::tibble(
+    year = integer(0L),
+    wpp_polity_code = character(0L),
+    target_polity_code = character(0L),
+    wpp_population = numeric(0L),
+    placement_method = character(0L)
+  )
+}
+
+.tp_empty_union_result <- function() {
+  list(
+    rows = tibble::tibble(
+      lon = numeric(0L),
+      lat = numeric(0L),
+      polity_code = character(0L),
+      year = integer(0L),
+      population = numeric(0L)
+    ),
+    lineage_placed = .tp_empty_lineage_placed(),
+    gaps = tibble::tibble(
+      year = integer(0L),
+      polity_code = character(0L),
+      share_sum = numeric(0L)
+    )
+  )
+}
+
+# Resolve modern support for Option 2 placement. Offline synthetic calls that
+# inject both `data$wpp` and `data$hyde` without `data$modern_cell_polity` do
+# not touch pins or the network and fall back cleanly to union-level shares.
+.tp_read_modern_support <- function(data) {
+  if (rlang::has_name(data, "modern_cell_polity")) {
+    return(data$modern_cell_polity)
+  }
+  if (!is.null(data$wpp) && !is.null(data$hyde)) {
+    return(NULL)
+  }
+  tryCatch(read_polycell_support(), error = \(e) NULL)
+}
+
+.tp_single_successor <- function(code, pol_tbl) {
+  succ <- pol_tbl$successor[match(code, pol_tbl$polity_code)]
+  if (is.na(succ) || !nzchar(succ)) {
+    return(NA_character_)
+  }
+  parts <- stringr::str_trim(stringr::str_split(succ, ";")[[1]])
+  parts <- parts[nzchar(parts)]
+  if (length(parts) == 1L) parts else NA_character_
+}
+
+.tp_map_modern_one <- function(pc, avail, end_yrs, pol_tbl, rpe) {
+  if (pc %in% avail) {
+    return(pc)
+  }
+  cur <- pc
+  depth <- 0L
+  while (depth < 4L) {
+    nxt <- .tp_single_successor(cur, pol_tbl)
+    if (is.na(nxt) || nxt == cur) {
+      break
+    }
+    if (nxt %in% avail) {
+      return(nxt)
+    }
+    cur <- nxt
+    depth <- depth + 1L
+  }
+  rp <- rpe$container_code[rpe$member_code == pc]
+  rp <- rp[rp %in% avail]
+  if (length(rp) > 0L) {
+    if (!is.null(end_yrs)) {
+      return(rp[which.max(end_yrs[match(rp, avail)])])
+    }
+    return(rp[[length(rp)]])
+  }
+  NA_character_
+}
+
+.tp_map_modern_codes <- function(wpp_codes, avail, end_yrs, pol_tbl) {
+  rpe <- .routed_part_edges()
+  mapped <- purrr::map_chr(
+    wpp_codes,
+    \(pc) .tp_map_modern_one(pc, avail, end_yrs, pol_tbl, rpe)
+  )
+  tibble::tibble(wpp_polity_code = wpp_codes, support_code = mapped) |>
+    dplyr::filter(!is.na(.data$support_code))
+}
+
+.tp_modern_from_intervals <- function(raw, wpp_codes, pol_tbl) {
+  ps_end <- raw |>
+    dplyr::summarise(
+      ref_yr = as.integer(max(.data$end_year)) - 1L,
+      .by = "polity_code"
+    )
+  lut <- .tp_map_modern_codes(
+    wpp_codes,
+    ps_end$polity_code,
+    ps_end$ref_yr,
+    pol_tbl
+  ) |>
+    dplyr::left_join(ps_end, by = c("support_code" = "polity_code"))
+  if (nrow(lut) == 0L) {
+    return(NULL)
+  }
+  unique(lut$ref_yr) |>
+    purrr::map(\(ry) .tp_modern_slice_year(raw, lut, ry)) |>
+    dplyr::bind_rows()
+}
+
+.tp_modern_slice_year <- function(raw, lut, ref_yr) {
+  grp <- dplyr::filter(lut, .data$ref_yr == ref_yr)
+  ps_yr <- dplyr::filter(
+    raw,
+    .data$start_year <= ref_yr,
+    .data$end_year > ref_yr
+  )
+  touched <- ps_yr |>
+    dplyr::filter(
+      .data$polity_code %in% grp$support_code,
+      .data$land_area_ha > 0
+    ) |>
+    dplyr::distinct(.data$lon, .data$lat)
+  if (nrow(touched) == 0L) {
+    return(NULL)
+  }
+  ps_yr |>
+    dplyr::semi_join(touched, by = c("lon", "lat")) |>
+    dplyr::summarise(
+      land_area_ha = sum(.data$land_area_ha),
+      .by = c("lon", "lat", "polity_code")
+    ) |>
+    dplyr::mutate(denom = sum(.data$land_area_ha), .by = c("lon", "lat")) |>
+    dplyr::filter(
+      .data$polity_code %in% grp$support_code,
+      .data$land_area_ha > 0,
+      .data$denom > 0
+    ) |>
+    dplyr::mutate(polity_frac = .data$land_area_ha / .data$denom) |>
+    dplyr::inner_join(
+      dplyr::select(grp, "wpp_polity_code", "support_code"),
+      by = c("polity_code" = "support_code"),
+      relationship = "many-to-many"
+    ) |>
+    dplyr::transmute(
+      lon = as.numeric(.data$lon),
+      lat = as.numeric(.data$lat),
+      wpp_polity_code = as.character(.data$wpp_polity_code),
+      polity_frac = as.numeric(.data$polity_frac)
+    )
+}
+
+.tp_modern_from_flat <- function(raw, wpp_codes, years, pol_tbl) {
+  flat <- tibble::as_tibble(raw)
+  if (!rlang::has_name(flat, "polity_frac")) {
+    flat <- dplyr::mutate(flat, polity_frac = 1)
+  }
+  if (
+    rlang::has_name(flat, "area_code") &&
+      !rlang::has_name(flat, "polity_code")
+  ) {
+    area_lut <- dplyr::distinct(flat, .data$area_code) |>
+      dplyr::mutate(year = as.integer(max(years))) |>
+      .ensure_polity_key()
+    flat <- dplyr::left_join(
+      flat,
+      dplyr::select(area_lut, "area_code", "polity_code"),
+      by = "area_code"
+    )
+  } else {
+    flat <- .ensure_polity_key(flat)
+  }
+  flat <- dplyr::filter(flat, !is.na(.data$polity_code))
+  lut <- .tp_map_modern_codes(
+    wpp_codes,
+    unique(flat$polity_code),
+    NULL,
+    pol_tbl
+  )
+  if (nrow(lut) == 0L) {
+    return(NULL)
+  }
+  flat |>
+    dplyr::inner_join(
+      lut,
+      by = c("polity_code" = "support_code"),
+      relationship = "many-to-many"
+    ) |>
+    dplyr::transmute(
+      lon = as.numeric(.data$lon),
+      lat = as.numeric(.data$lat),
+      wpp_polity_code = as.character(.data$wpp_polity_code),
+      polity_frac = as.numeric(.data$polity_frac)
+    )
+}
+
+.tp_modern_cells <- function(union_map, data, years) {
+  raw <- .tp_read_modern_support(data)
+  if (is.null(raw) || nrow(raw) == 0L) {
+    return(NULL)
+  }
+  wpp_codes <- unique(union_map$wpp_polity_code)
+  pol_tbl <- .tp_polities_table()
+  is_interval <- all(rlang::has_name(
+    raw,
+    c("start_year", "end_year", "land_area_ha", "polity_code")
+  ))
+  if (is_interval) {
+    return(.tp_modern_from_intervals(raw, wpp_codes, pol_tbl))
+  }
+  .tp_modern_from_flat(raw, wpp_codes, years, pol_tbl)
+}
+
+.tp_target_cells <- function(polity_prep, union_map) {
+  targets <- unique(union_map$target_polity_code)
+  if (is.null(polity_prep$relabel_map)) {
+    return(
+      polity_prep$polity |>
+        dplyr::filter(.data$polity_code %in% targets) |>
+        dplyr::distinct(
+          .data$lon,
+          .data$lat,
+          target_polity_code = .data$polity_code
+        )
+    )
+  }
+  rel <- polity_prep$relabel_map |>
+    dplyr::filter(.data$polity_code %in% targets) |>
+    dplyr::distinct(.data$ref_polity, target_polity_code = .data$polity_code)
+  polity_prep$polity |>
+    dplyr::inner_join(
+      rel,
+      by = c("polity_code" = "ref_polity"),
+      relationship = "many-to-many"
+    ) |>
+    dplyr::distinct(.data$lon, .data$lat, .data$target_polity_code)
+}
+
+.tp_place_modern_unions <- function(
+  union_map,
+  modern_cells,
+  grids,
+  plan,
+  polity_prep
+) {
+  if (is.null(modern_cells) || nrow(modern_cells) == 0L) {
+    return(.tp_empty_union_result())
+  }
+  pairs <- union_map |>
+    dplyr::distinct(.data$wpp_polity_code, .data$target_polity_code) |>
+    dplyr::mutate(pair_key = as.character(dplyr::row_number()))
+  target_cells <- .tp_target_cells(polity_prep, union_map)
+  restricted <- modern_cells |>
+    dplyr::inner_join(
+      pairs,
+      by = "wpp_polity_code",
+      relationship = "many-to-many"
+    ) |>
+    dplyr::semi_join(target_cells, by = c("lon", "lat", "target_polity_code"))
+  if (nrow(restricted) == 0L) {
+    return(.tp_empty_union_result())
+  }
+  mod_polity <- dplyr::transmute(
+    restricted,
+    .data$lon,
+    .data$lat,
+    polity_code = .data$pair_key,
+    .data$polity_frac
+  )
+  mod_interp <- .tp_shares_from_grids(grids, mod_polity) |>
+    .tp_interpolate_shares(plan, shares = _)
+  joined <- mod_interp$shares |>
+    dplyr::inner_join(pairs, by = c("polity_code" = "pair_key")) |>
+    dplyr::inner_join(
+      union_map,
+      by = c("year", "wpp_polity_code", "target_polity_code")
+    ) |>
+    dplyr::mutate(population = .data$wpp_population * .data$share) |>
+    dplyr::filter(.data$population > 0)
+  rows <- dplyr::transmute(
+    joined,
+    .data$lon,
+    .data$lat,
+    polity_code = .data$target_polity_code,
+    .data$year,
+    .data$population
+  )
+  lineage_placed <- joined |>
+    dplyr::distinct(
+      .data$year,
+      .data$wpp_polity_code,
+      .data$target_polity_code,
+      .data$wpp_population
+    ) |>
+    dplyr::mutate(placement_method = "modern_territory")
+  gaps <- mod_interp$gaps |>
+    dplyr::inner_join(pairs, by = c("polity_code" = "pair_key")) |>
+    dplyr::semi_join(
+      lineage_placed,
+      by = c("year", "wpp_polity_code", "target_polity_code")
+    ) |>
+    dplyr::transmute(
+      .data$year,
+      polity_code = .data$wpp_polity_code,
+      .data$share_sum
+    )
+  list(rows = rows, lineage_placed = lineage_placed, gaps = gaps)
+}
+
+.tp_place_union_fallback <- function(remaining, interpolated) {
+  if (nrow(remaining) == 0L) {
+    return(.tp_empty_union_result())
+  }
+  joined <- interpolated$shares |>
+    dplyr::inner_join(
+      remaining,
+      by = c("year", "polity_code" = "target_polity_code"),
+      relationship = "many-to-many"
+    ) |>
+    dplyr::mutate(population = .data$wpp_population * .data$share) |>
+    dplyr::filter(.data$population > 0)
+  rows <- dplyr::transmute(
+    joined,
+    .data$lon,
+    .data$lat,
+    .data$polity_code,
+    .data$year,
+    .data$population
+  )
+  lineage_placed <- joined |>
+    dplyr::distinct(
+      .data$year,
+      .data$wpp_polity_code,
+      target_polity_code = .data$polity_code,
+      .data$wpp_population
+    ) |>
+    dplyr::mutate(placement_method = "union_pool")
+  list(
+    rows = rows,
+    lineage_placed = lineage_placed,
+    gaps = .tp_empty_union_result()$gaps
+  )
+}
+
+.tp_place_unions <- function(
+  union_map,
+  grids,
+  plan,
+  interpolated,
+  polity_prep,
+  data,
+  years
+) {
+  if (is.null(union_map) || nrow(union_map) == 0L) {
+    return(NULL)
+  }
+  modern_cells <- .tp_modern_cells(union_map, data, years)
+  modern_res <- .tp_place_modern_unions(
+    union_map,
+    modern_cells,
+    grids,
+    plan,
+    polity_prep
+  )
+  remaining <- dplyr::anti_join(
+    union_map,
+    modern_res$lineage_placed,
+    by = c("year", "wpp_polity_code")
+  )
+  fallback_res <- .tp_place_union_fallback(remaining, interpolated)
+  list(
+    rows = dplyr::bind_rows(modern_res$rows, fallback_res$rows),
+    lineage_placed = dplyr::bind_rows(
+      modern_res$lineage_placed,
+      fallback_res$lineage_placed
+    ) |>
+      dplyr::arrange(.data$year, .data$wpp_polity_code),
+    gaps = modern_res$gaps
+  )
+}
+
+.tp_merge_placed <- function(direct, union_res) {
+  if (is.null(union_res) || nrow(union_res$rows) == 0L) {
+    direct$lineage_placed <- .tp_empty_lineage_placed()
+    return(direct)
+  }
+  affected <- dplyr::distinct(union_res$rows, .data$year, .data$polity_code)
+  untouched <- dplyr::anti_join(
+    direct$rows,
+    affected,
+    by = c("year", "polity_code")
+  )
+  touched <- dplyr::bind_rows(
+    dplyr::semi_join(direct$rows, affected, by = c("year", "polity_code")),
+    union_res$rows
+  ) |>
+    dplyr::summarise(
+      population = sum(.data$population),
+      .by = c("lon", "lat", "polity_code", "year")
+    ) |>
+    dplyr::filter(.data$population > 0)
+  rows <- dplyr::bind_rows(untouched, touched) |>
+    dplyr::arrange(.data$year, .data$lon, .data$lat, .data$polity_code)
+  placed_wpp <- dplyr::transmute(
+    union_res$lineage_placed,
+    .data$year,
+    polity_code = .data$wpp_polity_code
+  )
+  list(
+    rows = rows,
+    unplaced = dplyr::anti_join(
+      direct$unplaced,
+      placed_wpp,
+      by = c("year", "polity_code")
+    ),
+    unmatched_hyde = dplyr::anti_join(
+      direct$unmatched_hyde,
+      affected,
+      by = c("year", "polity_code")
+    ),
+    lineage_placed = union_res$lineage_placed
+  )
+}
+
+.tp_merge_gaps <- function(direct_gaps, union_res) {
+  if (is.null(union_res) || nrow(union_res$gaps) == 0L) {
+    return(direct_gaps)
+  }
+  dplyr::bind_rows(direct_gaps, union_res$gaps) |>
+    dplyr::distinct(.data$year, .data$polity_code, .keep_all = TRUE)
+}
+
 # ---- Private helpers: level x shape -------------------------------------
 
 .tp_apply_level <- function(shares, wpp) {
@@ -488,7 +1010,8 @@ build_total_population_grid <- function(
     plan = plan,
     unplaced = placed$unplaced,
     unmatched_hyde = placed$unmatched_hyde,
-    share_gaps = interpolated$gaps
+    share_gaps = interpolated$gaps,
+    lineage_placed = placed$lineage_placed
   )
 }
 
