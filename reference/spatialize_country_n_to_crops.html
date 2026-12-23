@@ -235,8 +235,13 @@ Source and flag columns are retained in the coverage diagnostic.
 <code>component_policy = "error"</code> (default) rejects missing/conflicting
 component mappings, invalid or missing targets, or a
 positive crop component absent from a partly represented CBS group.
-<code>"legacy_pool"</code> explicitly retains placed-hectare pooling despite those
-gaps and warns with class <code>whep_crop_component_coverage</code>; its
+<code>"pool_missing"</code> pools only <code>missing_component</code> spatial-support gaps onto
+placed components of the same CBS group with a warning of class
+<code>whep_crop_component_coverage</code> and <code>method_crop_components = "pool_missing"</code>, while still aborting on the four structural faults
+(<code>missing_mapping</code>, <code>conflicting_mapping</code>, <code>missing_target</code>,
+<code>invalid_target</code>).
+<code>"legacy_pool"</code> explicitly retains placed-hectare pooling despite any of
+those gaps and warns with class <code>whep_crop_component_coverage</code>; its
 <code>missing_components</code> field identifies the affected source rows.
 Whole-CBS cropland fallback remains separately reported. Neither policy
 invents crop-specific support or fills a missing source area with zero.
