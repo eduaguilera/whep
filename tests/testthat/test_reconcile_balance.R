@@ -377,6 +377,325 @@ testthat::test_that("multi-constraint handles trade margins and infeasibility", 
   testthat::expect_false(infeas$converged)
 })
 
+testthat::test_that("multi-constraint converges on redundant constraints across scales", {
+  g_mat <- matrix(
+    c(
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1
+    ),
+    nrow = 4L,
+    byrow = TRUE
+  )
+  x0 <- c(50, 2, 30, 35)
+  sd <- c(5, 10, 6, 8)
+  rhs <- c(60, 40, 70, 30)
+
+  ref <- reconcile_balance_multi(x0, sd, g_mat[1L:3L, ], rhs = rhs[1L:3L])
+  fit_tight <- reconcile_balance_multi(
+    x0,
+    sd,
+    g_mat,
+    rhs = rhs,
+    options = list(tol = 1e-10)
+  )
+  testthat::expect_true(fit_tight$converged)
+  testthat::expect_lt(fit_tight$max_residual, 1e-10)
+  testthat::expect_equal(fit_tight$value, ref$value, tolerance = 1e-10)
+  testthat::expect_equal(fit_tight$sd_post, ref$sd_post, tolerance = 1e-10)
+
+  fit_scaled <- reconcile_balance_multi(
+    x0 * 1000,
+    sd * 1000,
+    g_mat,
+    rhs = rhs * 1000
+  )
+  testthat::expect_true(fit_scaled$converged)
+  testthat::expect_lt(fit_scaled$max_residual, 1e-9)
+  testthat::expect_equal(fit_scaled$value, ref$value * 1000, tolerance = 1e-7)
+
+  fit_sparse <- reconcile_balance_multi(
+    x0 * 1000,
+    sd * 1000,
+    Matrix::Matrix(g_mat, sparse = TRUE),
+    rhs = rhs * 1000
+  )
+  testthat::expect_true(fit_sparse$converged)
+  testthat::expect_lt(fit_sparse$max_residual, 1e-9)
+  testthat::expect_equal(fit_sparse$value, fit_scaled$value, tolerance = 1e-7)
+
+  # National balances plus redundant world balance (sum of rows 1 and 2)
+  g_world <- matrix(
+    c(
+      1,
+      -1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      -1,
+      1,
+      -1,
+      1,
+      -1
+    ),
+    nrow = 3L,
+    byrow = TRUE
+  )
+  fit_world <- reconcile_balance_multi(
+    x0 = c(100, 90, 200, 215) * 1000,
+    sd = c(5, 8, 6, 10) * 1000,
+    g_mat = g_world
+  )
+  ref_world <- reconcile_balance_multi(
+    x0 = c(100, 90, 200, 215) * 1000,
+    sd = c(5, 8, 6, 10) * 1000,
+    g_mat = g_world[1L:2L, ]
+  )
+  testthat::expect_true(fit_world$converged)
+  testthat::expect_lt(fit_world$max_residual, 1e-9)
+  testthat::expect_equal(fit_world$value, ref_world$value, tolerance = 1e-7)
+
+  # Fixed-variable-induced redundancy and consistent zero row
+  g_fix <- matrix(c(1, 1, 0, 0, 1, 1, 0, 0, 0), nrow = 3L, byrow = TRUE)
+  fit_fix <- reconcile_balance_multi(
+    x0 = c(10, 5, 20) * 1000,
+    sd = c(0, 5, 0) * 1000,
+    g_mat = g_fix,
+    rhs = c(20, 30, 0) * 1000
+  )
+  testthat::expect_true(fit_fix$converged)
+  testthat::expect_lt(fit_fix$max_residual, 1e-9)
+  testthat::expect_equal(fit_fix$value, c(10, 10, 20) * 1000, tolerance = 1e-9)
+
+  # All-zero consistent constraint and all-fixed consistent/inconsistent inputs
+  fit_z0 <- reconcile_balance_multi(
+    c(5, 5),
+    c(1, 2),
+    matrix(0, nrow = 2L, ncol = 2L),
+    rhs = c(0, 0)
+  )
+  testthat::expect_true(fit_z0$converged)
+  testthat::expect_equal(fit_z0$max_residual, 0)
+  testthat::expect_equal(fit_z0$sd_post, c(1, 2))
+
+  fit_af_ok <- reconcile_balance_multi(
+    c(10, 10),
+    c(0, 0),
+    matrix(c(1, -1), nrow = 1L),
+    rhs = 0
+  )
+  fit_af_bad <- reconcile_balance_multi(
+    c(10, 5),
+    c(0, 0),
+    matrix(c(1, -1), nrow = 1L),
+    rhs = 0
+  )
+  testthat::expect_true(fit_af_ok$converged)
+  testthat::expect_equal(fit_af_ok$max_residual, 0)
+  testthat::expect_false(fit_af_bad$converged)
+  testthat::expect_equal(fit_af_bad$max_residual, 5)
+})
+
+testthat::test_that("multi-constraint converges under active-set and ridge singularity", {
+  # Full-rank G whose active-set Gram becomes rank-deficient when bounds clamp
+  g_act <- matrix(
+    c(
+      1,
+      1,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      1,
+      1
+    ),
+    nrow = 3L,
+    byrow = TRUE
+  )
+  scale_big <- 1e6
+  fit_act <- reconcile_balance_multi(
+    x0 = c(80, 1, 60, 1, 80, 1) * scale_big,
+    sd = c(5, 20, 5, 20, 5, 20) * scale_big,
+    g_mat = g_act,
+    rhs = c(100, 40, 140) * scale_big
+  )
+  testthat::expect_true(fit_act$converged)
+  testthat::expect_lt(fit_act$max_residual, 1e-9)
+  testthat::expect_true(all(fit_act$value >= 0))
+
+  # Forced ridge fallback (simulating Windows LAPACK 3.12.1 singular solve)
+  g_trade <- matrix(
+    c(
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1
+    ),
+    nrow = 4L,
+    byrow = TRUE
+  )
+  x0 <- c(50, 2, 30, 35)
+  sd <- c(5, 10, 6, 8)
+  rhs <- c(60, 40, 70, 30)
+  ref <- reconcile_balance_multi(x0, sd, g_trade[1L:3L, ], rhs = rhs[1L:3L])
+
+  orig_solve <- whep:::.rb_solve_linear_step
+  testthat::local_mocked_bindings(
+    .rb_solve_linear_step = function(h_mat, b, ridges = NULL) {
+      if (is.null(ridges)) {
+        d_scale <- max(1, mean(abs(Matrix::diag(h_mat))))
+        ridges <- c(1e-10, 1e-8, 1e-6, 1e-4, 1e-2) * d_scale
+      }
+      orig_solve(h_mat, b, ridges = ridges)
+    }
+  )
+
+  fit_ridge <- reconcile_balance_multi(
+    x0,
+    sd,
+    g_trade[1L:3L, ],
+    rhs = rhs[1L:3L],
+    options = list(tol = 1e-10)
+  )
+  testthat::expect_true(fit_ridge$converged)
+  testthat::expect_lt(fit_ridge$max_residual, 1e-10)
+  testthat::expect_equal(fit_ridge$value, ref$value, tolerance = 1e-9)
+
+  fit_ridge_scaled <- reconcile_balance_multi(
+    x0 * 1000,
+    sd * 1000,
+    g_trade[1L:3L, ],
+    rhs = rhs[1L:3L] * 1000
+  )
+  testthat::expect_true(fit_ridge_scaled$converged)
+  testthat::expect_lt(fit_ridge_scaled$max_residual, 1e-9)
+  testthat::expect_equal(
+    fit_ridge_scaled$value,
+    ref$value * 1000,
+    tolerance = 1e-7
+  )
+
+  fit_ridge_red <- reconcile_balance_multi(
+    x0 * 1000,
+    sd * 1000,
+    g_trade,
+    rhs = rhs * 1000
+  )
+  testthat::expect_true(fit_ridge_red$converged)
+  testthat::expect_lt(fit_ridge_red$max_residual, 1e-9)
+  testthat::expect_equal(
+    fit_ridge_red$value,
+    ref$value * 1000,
+    tolerance = 1e-7
+  )
+})
+
+testthat::test_that("multi-constraint detects inconsistent redundant constraints", {
+  # Trade margins where row sums (100) != column sums (105)
+  g_trade <- matrix(
+    c(
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1
+    ),
+    nrow = 4L,
+    byrow = TRUE
+  )
+  fit_bad <- reconcile_balance_multi(
+    x0 = c(50, 2, 30, 35),
+    sd = c(5, 10, 6, 8),
+    g_mat = g_trade,
+    rhs = c(60, 40, 70, 35)
+  )
+  testthat::expect_false(fit_bad$converged)
+  testthat::expect_gt(fit_bad$max_residual, 1.2)
+  testthat::expect_true(all(is.finite(fit_bad$value)))
+
+  # Conflicting duplicate rows
+  g_dup <- matrix(c(1, 1, 1, 1), nrow = 2L, byrow = TRUE)
+  fit_dup <- reconcile_balance_multi(c(5, 5), c(1, 1), g_dup, rhs = c(10, 12))
+  testthat::expect_false(fit_dup$converged)
+  testthat::expect_gt(fit_dup$max_residual, 0.9)
+
+  # Inconsistent zero row alongside valid constraint
+  g_zero <- matrix(c(1, 1, 0, 0), nrow = 2L, byrow = TRUE)
+  fit_zero <- reconcile_balance_multi(c(5, 5), c(1, 1), g_zero, rhs = c(10, 5))
+  testthat::expect_false(fit_zero$converged)
+  testthat::expect_gte(fit_zero$max_residual, 5 - 1e-9)
+
+  # Fixed-variable-induced inconsistency (implies x2 = 10 and x2 = 15)
+  g_fix <- matrix(c(1, 1, 0, 0, 1, 1), nrow = 2L, byrow = TRUE)
+  fit_fix_bad <- reconcile_balance_multi(
+    x0 = c(10, 5, 20),
+    sd = c(0, 5, 0),
+    g_mat = g_fix,
+    rhs = c(20, 35)
+  )
+  testthat::expect_false(fit_fix_bad$converged)
+  testthat::expect_gt(fit_fix_bad$max_residual, 2.4)
+
+  # Differently scaled independent rows must not be dropped as redundant
+  g_scale <- matrix(c(1e4, 1e4, 1e-3, -1e-3), nrow = 2L, byrow = TRUE)
+  fit_scale <- reconcile_balance_multi(
+    x0 = c(2, 0.5),
+    sd = c(1, 1),
+    g_mat = g_scale,
+    rhs = c(2e4, 0)
+  )
+  testthat::expect_true(fit_scale$converged)
+  testthat::expect_equal(fit_scale$value, c(1, 1), tolerance = 1e-9)
+})
+
 testthat::test_that("CBS exact closure satisfies check_supply_use_balance", {
   cbs <- .rb_test_cbs_fixture()
   rec <- reconcile_cbs_balances(cbs, closure = "exact")

@@ -201,28 +201,50 @@ reconcile_balance_multi <- function(
   x_init <- ifelse(fixed, x_fix, x0_num)
   v_free <- ifelse(fixed, 0, v)
 
-  r_init <- as.numeric(g_mat %*% x_init) - rhs_num
-  h_init <- .rb_gram_matrix(g_mat, v_free)
+  keep <- .rb_reduce_constraints(g_mat, rhs_num, fixed, x_fix)
+  if (length(keep) == 0L) {
+    return(.rb_multi_unconstrained(
+      x0_num,
+      sd_num,
+      v,
+      g_mat,
+      rhs_num,
+      opt,
+      fixed,
+      x_fix
+    ))
+  }
+
+  reduced <- length(keep) < m
+  g_use <- if (reduced) g_mat[keep, , drop = FALSE] else g_mat
+  rhs_use <- if (reduced) rhs_num[keep] else rhs_num
+
+  r_init <- as.numeric(g_use %*% x_init) - rhs_use
+  h_init <- .rb_gram_matrix(g_use, v_free)
   lambda <- .rb_solve_linear_step(h_init, -r_init)
 
   proj <- .rb_multi_project(
     x0_num,
     v,
-    g_mat,
+    g_use,
     lambda,
     opt$lower,
     opt$upper,
     fixed,
     x_fix
   )
-  r <- as.numeric(g_mat %*% proj$x) - rhs_num
-  max_res <- max(abs(r))
+  r <- as.numeric(g_use %*% proj$x) - rhs_use
+  max_res <- if (reduced) {
+    max(abs(as.numeric(g_mat %*% proj$x) - rhs_num))
+  } else {
+    max(abs(r))
+  }
   iter <- 0L
 
   while (max_res > opt$tol && iter < opt$max_iter) {
     iter <- iter + 1L
     free_mask <- !fixed & !proj$bound_active
-    h_mat <- .rb_gram_matrix(g_mat, ifelse(free_mask, v, 0))
+    h_mat <- .rb_gram_matrix(g_use, ifelse(free_mask, v, 0))
     step <- .rb_multi_direction(h_mat, r)
     ls <- .rb_multi_linesearch(
       lambda = lambda,
@@ -231,8 +253,8 @@ reconcile_balance_multi <- function(
       proj0 = proj,
       x0 = x0_num,
       v = v,
-      g_mat = g_mat,
-      rhs = rhs_num,
+      g_mat = g_use,
+      rhs = rhs_use,
       lower = opt$lower,
       upper = opt$upper,
       fixed = fixed,
@@ -241,14 +263,18 @@ reconcile_balance_multi <- function(
     lambda <- ls$lambda
     proj <- ls$proj
     r <- ls$r
-    max_res <- max(abs(r))
+    max_res <- if (reduced) {
+      max(abs(as.numeric(g_mat %*% proj$x) - rhs_num))
+    } else {
+      max(abs(r))
+    }
     if (!ls$moved) {
       break
     }
   }
 
   free_final <- which(!fixed & !proj$bound_active)
-  sd_post <- .rb_multi_sd_post(g_mat, v, free_final, p)
+  sd_post <- .rb_multi_sd_post(g_use, v, free_final, p)
 
   list(
     value = proj$x,
@@ -1042,6 +1068,114 @@ reconcile_cbs_balances <- function(
   sol$value[seq_len(p)]
 }
 
+.rb_multi_unconstrained <- function(
+  x0,
+  sd,
+  v,
+  g_mat,
+  rhs,
+  opt,
+  fixed,
+  x_fix
+) {
+  proj <- .rb_multi_project(
+    x0,
+    v,
+    g_mat,
+    rep(0, nrow(g_mat)),
+    opt$lower,
+    opt$upper,
+    fixed,
+    x_fix
+  )
+  max_res <- max(abs(as.numeric(g_mat %*% proj$x) - rhs))
+  free_final <- which(!fixed & !proj$bound_active)
+  sd_post <- rep(0, length(x0))
+  sd_post[free_final] <- sd[free_final]
+  list(
+    value = proj$x,
+    adjustment = proj$x - x0,
+    sd_post = sd_post,
+    bound_active = proj$bound_active,
+    converged = is.finite(max_res) && max_res <= opt$tol,
+    iterations = 0L,
+    max_residual = max_res
+  )
+}
+
+.rb_reduce_constraints <- function(g_mat, rhs, fixed, x_fix) {
+  m <- nrow(g_mat)
+  free_cols <- which(!fixed)
+  if (length(free_cols) == 0L) {
+    return(integer())
+  }
+
+  rhs_eff <- if (any(fixed)) {
+    rhs - as.numeric(g_mat[, fixed, drop = FALSE] %*% x_fix[fixed])
+  } else {
+    rhs
+  }
+  cons_tol <- 100 *
+    max(m, length(free_cols)) *
+    .Machine$double.eps *
+    max(1, max(abs(rhs_eff)))
+
+  g_free <- g_mat[, free_cols, drop = FALSE]
+  row_norms <- unname(as.numeric(sqrt(Matrix::rowSums(g_free^2))))
+  if (any(!is.finite(row_norms))) {
+    return(seq_len(m))
+  }
+
+  nz <- which(row_norms > 0)
+  zero_rows <- which(row_norms == 0)
+  if (length(zero_rows) > 0L && any(abs(rhs_eff[zero_rows]) > cons_tol)) {
+    return(seq_len(m))
+  }
+  if (length(nz) <= 1L) {
+    return(nz)
+  }
+
+  s_nz <- row_norms[nz]
+  g_unit <- as.matrix(g_free[nz, , drop = FALSE]) / s_nz
+  ind_loc <- .rb_qr_independent_rows(g_unit, s_nz, rhs_eff[nz], cons_tol)
+  if (is.null(ind_loc)) {
+    return(seq_len(m))
+  }
+  sort(nz[ind_loc])
+}
+
+.rb_qr_independent_rows <- function(g_unit, s_nz, rhs_nz, cons_tol) {
+  m_nz <- nrow(g_unit)
+  qr_t <- qr(t(g_unit), LAPACK = TRUE)
+  r_mat <- qr.R(qr_t)
+  r_diag <- abs(diag(r_mat))
+  rank_tol <- max(dim(g_unit)) * .Machine$double.eps * 100 * r_diag[1L]
+  first_dep <- match(TRUE, r_diag <= rank_tol, nomatch = 0L)
+  rk <- if (first_dep == 0L) length(r_diag) else first_dep - 1L
+  if (rk == 0L) {
+    return(NULL)
+  }
+  if (rk >= m_nz) {
+    return(seq_len(m_nz))
+  }
+
+  piv <- qr_t$pivot
+  ind_loc <- piv[seq_len(rk)]
+  dep_loc <- piv[(rk + 1L):m_nz]
+  r11 <- r_mat[seq_len(rk), seq_len(rk), drop = FALSE]
+  r12 <- r_mat[seq_len(rk), (rk + 1L):m_nz, drop = FALSE]
+  w_mat <- backsolve(r11, r12)
+
+  rhs_unit <- rhs_nz / s_nz
+  implied <- s_nz[dep_loc] * as.numeric(crossprod(w_mat, rhs_unit[ind_loc]))
+  if (
+    !all(is.finite(implied)) || any(abs(rhs_nz[dep_loc] - implied) > cons_tol)
+  ) {
+    return(NULL)
+  }
+  ind_loc
+}
+
 .rb_gram_matrix <- function(g_mat, v_diag) {
   gv <- g_mat %*% Matrix::Diagonal(x = v_diag)
   Matrix::tcrossprod(gv, g_mat)
@@ -1119,6 +1253,27 @@ reconcile_cbs_balances <- function(
   sum(lambda * r) - quad
 }
 
+.rb_ls_accepts <- function(
+  psi_try,
+  psi0,
+  dir_deriv,
+  alpha,
+  max_r_try,
+  max_r0,
+  obj_tol,
+  round_tol
+) {
+  if (!is.finite(psi_try)) {
+    return(FALSE)
+  }
+  if (psi_try < psi0 && psi_try <= psi0 + 1e-4 * alpha * dir_deriv) {
+    return(TRUE)
+  }
+  abs(alpha * dir_deriv) <= 10 * obj_tol &&
+    psi_try <= psi0 + round_tol &&
+    max_r_try < max_r0 * (1 - 1e-12)
+}
+
 .rb_multi_linesearch <- function(
   lambda,
   step,
@@ -1135,11 +1290,17 @@ reconcile_cbs_balances <- function(
 ) {
   psi0 <- .rb_multi_dual_obj(proj0$x, x0, v, lambda, r)
   dir_deriv <- sum(r * step)
+  max_r0 <- max(abs(r))
+  eps_mult <- max(100, length(x0)) * .Machine$double.eps
+  psi_scale <- max(1, abs(psi0), sum(abs(lambda * r)))
+  obj_tol <- eps_mult * psi_scale
   alpha <- 1
-  c1 <- 1e-4
 
   for (k in seq_len(50L)) {
     lam_try <- lambda + alpha * step
+    if (all(lam_try == lambda)) {
+      break
+    }
     proj_try <- .rb_multi_project(
       x0,
       v,
@@ -1152,7 +1313,20 @@ reconcile_cbs_balances <- function(
     )
     r_try <- as.numeric(g_mat %*% proj_try$x) - rhs
     psi_try <- .rb_multi_dual_obj(proj_try$x, x0, v, lam_try, r_try)
-    if (is.finite(psi_try) && psi_try <= psi0 + c1 * alpha * dir_deriv) {
+    psi_try_scale <- max(psi_scale, abs(psi_try), sum(abs(lam_try * r_try)))
+    round_tol <- eps_mult * psi_try_scale
+    if (
+      .rb_ls_accepts(
+        psi_try = psi_try,
+        psi0 = psi0,
+        dir_deriv = dir_deriv,
+        alpha = alpha,
+        max_r_try = max(abs(r_try)),
+        max_r0 = max_r0,
+        obj_tol = obj_tol,
+        round_tol = round_tol
+      )
+    ) {
       return(list(
         lambda = lam_try,
         proj = proj_try,
