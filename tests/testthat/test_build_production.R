@@ -4480,3 +4480,290 @@ test_that(".compute_yields supports ssm_peer with provenance and Policy 8 fideli
   expect_true(is.finite(gap_s$.backcast_sd_log) && gap_s$.backcast_sd_log > 0)
   expect_true(is.finite(gap_s$t2) && gap_s$t2 > 0)
 })
+
+# -- Historical federation grassland (#1821) -----------------------------------
+
+test_that(".build_grassland folds union grassland onto active unions and conserves world totals (#1821)", {
+  yrs <- c(1961L, 1990L, 1991L, 1992L, 1993L, 1999L, 2000L, 2005L, 2006L)
+  iso_mha <- tibble::tribble(
+    ~ISO3, ~pastr, ~range,
+    "RUS", 40.0,   41.0,
+    "KAZ", 20.0,   151.0,
+    "LVA", 0.7,    0.0,
+    "HRV", 1.2,    0.0,
+    "BIH", 0.8,    0.2,
+    "SRB", 1.1,    0.3,
+    "MNE", 0.3,    0.1,
+    "CZE", 1.0,    0.0,
+    "SVK", 0.9,    0.0,
+    "BEL", 0.7,    0.0,
+    "LUX", 0.1,    0.0,
+    "ETH", 10.0,   11.0,
+    "ERI", 1.0,    2.0,
+    "SDN", 15.0,   25.0,
+    "SSD", 5.0,    17.0
+  )
+  fake_luh2 <- tidyr::crossing(year = yrs, iso_mha) |>
+    tidyr::pivot_longer(
+      cols = c("pastr", "range"),
+      names_to = "Land_Use",
+      values_to = "Area_Mha"
+    ) |>
+    dplyr::mutate(C_stock_Tg = 0) |>
+    dplyr::rename(Year = year)
+
+  testthat::local_mocked_bindings(
+    .read_input = function(name, years = NULL, year_col = NULL, ...) {
+      dt <- data.table::as.data.table(fake_luh2)
+      if (!is.null(years)) dt[Year %in% years] else dt
+    }
+  )
+
+  land <- suppressMessages(suppressWarnings(
+    whep:::.read_land_areas(years = yrs)
+  ))
+  land_before <- data.table::copy(land)
+  grass <- suppressMessages(whep:::.build_grassland(land))
+  # Input land_areas must not be mutated by reference.
+  expect_identical(land, land_before)
+
+  # Survives .filter_dissolved_countries() without losing CSK, BLX, Baltics,
+  # or HRV grassland.
+  grass_fix <- suppressMessages(whep:::.filter_dissolved_countries(grass))
+  grass_sum <- tibble::as_tibble(grass_fix) |>
+    dplyr::summarise(
+      mha = sum(.data$value) / 1e6,
+      .by = c("year", "polity_code", "area_code")
+    )
+
+  # Exact world grassland conservation in every year (zero dropped, zero
+  # double-counted).
+  expected_world <- sum(iso_mha$pastr + iso_mha$range)
+  world_by_yr <- grass_sum |>
+    dplyr::summarise(total_mha = sum(.data$mha), .by = "year") |>
+    dplyr::arrange(.data$year)
+  expect_equal(world_by_yr$total_mha, rep(expected_world, length(yrs)))
+
+  val_at <- function(yr, pol) {
+    v <- grass_sum$mha[grass_sum$year == yr & grass_sum$polity_code == pol]
+    if (length(v) == 0L) 0 else sum(v)
+  }
+
+  # USSR (RUS + KAZ + LVA = 252.7 Mha) in 1961, 1990, 1991; split from 1992.
+  for (yr in c(1961L, 1990L, 1991L)) {
+    expect_equal(val_at(yr, "F228-1945-1991"), 252.7)
+    expect_equal(val_at(yr, "RUS-1991-2014"), 0)
+    expect_equal(val_at(yr, "KAZ-1991-2025"), 0)
+    expect_equal(val_at(yr, "LVA-1991-2025"), 0)
+  }
+  expect_equal(val_at(1992L, "F228-1945-1991"), 0)
+  expect_equal(val_at(1992L, "RUS-1991-2014"), 81.0)
+  expect_equal(val_at(1992L, "KAZ-1991-2025"), 171.0)
+  expect_equal(val_at(1992L, "LVA-1991-2025"), 0.7)
+
+  # Yugoslav SFR (HRV + BIH + SRB + MNE = 4.0 Mha):
+  # 1961 and 1990 map to F248-1947-1991; 1991 maps to F248-1991-1992.
+  for (yr in c(1961L, 1990L)) {
+    expect_equal(val_at(yr, "F248-1947-1991"), 4.0)
+    expect_equal(val_at(yr, "HRV-1992-2025"), 0)
+    expect_equal(val_at(yr, "BIH-1992-2025"), 0)
+    expect_equal(val_at(yr, "SRB-XK-2006-2008"), 0)
+    expect_equal(val_at(yr, "MNE-2006-2025"), 0)
+  }
+  expect_equal(val_at(1991L, "F248-1991-1992"), 4.0)
+  expect_equal(val_at(1991L, "F248-1947-1991"), 0)
+
+  # Serbia and Montenegro (SRB + MNE = 1.8 Mha): 1992-1998 -> SCG-1992-2006,
+  # 1999-2005 -> SCG-XK-1999-2006, 2006+ -> SRB + MNE independent.
+  expect_equal(val_at(1992L, "SCG-1992-2006"), 1.8)
+  expect_equal(val_at(1992L, "HRV-1992-2025"), 1.2)
+  expect_equal(val_at(1992L, "BIH-1992-2025"), 1.0)
+  expect_equal(val_at(1992L, "SRB-XK-2006-2008"), 0)
+  expect_equal(val_at(1992L, "MNE-2006-2025"), 0)
+  for (yr in c(1999L, 2000L, 2005L)) {
+    expect_equal(val_at(yr, "SCG-XK-1999-2006"), 1.8)
+    expect_equal(val_at(yr, "SRB-XK-2006-2008"), 0)
+    expect_equal(val_at(yr, "MNE-2006-2025"), 0)
+  }
+  expect_equal(val_at(2006L, "SCG-XK-1999-2006"), 0)
+  expect_equal(val_at(2006L, "SRB-XK-2006-2008"), 1.4)
+  expect_equal(val_at(2006L, "MNE-2006-2025"), 0.4)
+
+  # Czechoslovakia (CZE + SVK = 1.9 Mha) in <=1992, split from 1993.
+  for (yr in c(1961L, 1990L, 1992L)) {
+    expect_equal(val_at(yr, "F51-1947-1993"), 1.9)
+    expect_equal(val_at(yr, "CZE-1993-2025"), 0)
+    expect_equal(val_at(yr, "SVK-1993-2025"), 0)
+  }
+  expect_equal(val_at(1993L, "F51-1947-1993"), 0)
+  expect_equal(val_at(1993L, "CZE-1993-2025"), 1.0)
+  expect_equal(val_at(1993L, "SVK-1993-2025"), 0.9)
+
+  # Belgium-Luxembourg (BEL + LUX = 0.8 Mha) in <=1999, split from 2000.
+  for (yr in c(1961L, 1990L, 1999L)) {
+    expect_equal(val_at(yr, "BLX-1850-1999"), 0.8)
+    expect_equal(val_at(yr, "BEL-1831-2025"), 0)
+    expect_equal(val_at(yr, "LUX-1839-2025"), 0)
+  }
+  expect_equal(val_at(2000L, "BLX-1850-1999"), 0)
+  expect_equal(val_at(2000L, "BEL-1831-2025"), 0.7)
+  expect_equal(val_at(2000L, "LUX-1839-2025"), 0.1)
+
+  # Ethiopia PDR (24.0 Mha <=1992) and Sudan former (62.0 Mha <=2011) preserved.
+  expect_equal(val_at(1992L, "ETH-1952-1993"), 24.0)
+  expect_equal(val_at(1993L, "ETH-1993-2025"), 21.0)
+  expect_equal(val_at(1993L, "ERI-1993-2025"), 3.0)
+  expect_equal(val_at(2005L, "SUD-1956-2011"), 62.0)
+})
+
+test_that(".build_grassland handles pre-1961, single-year, and polity_code-only inputs (#1821)", {
+  fake_luh2 <- tibble::tribble(
+    ~ISO3, ~Year, ~Land_Use, ~Area_Mha, ~C_stock_Tg,
+    "CZE", 1931L, "pastr",   1.0,       0,
+    "SVK", 1931L, "pastr",   0.8,       0,
+    "SRB", 1931L, "pastr",   1.2,       0,
+    "MNE", 1931L, "pastr",   0.3,       0,
+    "ETH", 1931L, "pastr",   10.0,      0,
+    "ERI", 1931L, "pastr",   2.0,       0,
+    "CZE", 2000L, "pastr",   1.0,       0,
+    "SVK", 2000L, "pastr",   0.8,       0,
+    "SRB", 2000L, "pastr",   1.2,       0,
+    "MNE", 2000L, "pastr",   0.3,       0,
+    "ETH", 2000L, "pastr",   10.0,      0,
+    "ERI", 2000L, "pastr",   2.0,       0
+  )
+  testthat::local_mocked_bindings(
+    .read_input = function(name, years = NULL, year_col = NULL, ...) {
+      dt <- data.table::as.data.table(fake_luh2)
+      if (!is.null(years)) dt[Year %in% years] else dt
+    }
+  )
+
+  # Single pre-1961 year: SRB+MNE fold into Yugoslav SFR, never SCG.
+  g_1931 <- suppressMessages(whep:::.build_grassland(
+    suppressMessages(suppressWarnings(whep:::.read_land_areas(years = 1931L)))
+  ))
+  expect_setequal(
+    g_1931$polity_code,
+    c("F51-1947-1993", "F248-1947-1991", "ETH-1952-1993")
+  )
+  expect_equal(g_1931$value[g_1931$polity_code == "F51-1947-1993"], 1.8e6)
+  expect_equal(g_1931$value[g_1931$polity_code == "F248-1947-1991"], 1.5e6)
+  expect_equal(g_1931$value[g_1931$polity_code == "ETH-1952-1993"], 12.0e6)
+
+  # Single year 2000: CSK/ETH stay split; SRB+MNE fold onto SCG-XK-1999-2006.
+  g_2000 <- suppressMessages(whep:::.build_grassland(
+    suppressMessages(suppressWarnings(whep:::.read_land_areas(years = 2000L)))
+  ))
+  expect_setequal(
+    g_2000$polity_code,
+    c(
+      "CZE-1993-2025",
+      "SVK-1993-2025",
+      "SCG-XK-1999-2006",
+      "ETH-1993-2025",
+      "ERI-1993-2025"
+    )
+  )
+  expect_equal(g_2000$value[g_2000$polity_code == "SCG-XK-1999-2006"], 1.5e6)
+
+  # Native polity_code-only fixture (no iso3c, no area_code).
+  land_pol_only <- tibble::tribble(
+    ~year, ~area,      ~polity_code,    ~Land_Use, ~Area_Mha,
+    1961L, "Czechia",  "CZE-1993-2025", "pastr",   1.0,
+    1961L, "Slovakia", "SVK-1993-2025", "pastr",   0.8
+  )
+  g_pol <- suppressMessages(whep:::.build_grassland(land_pol_only))
+  expect_identical(g_pol$polity_code, "F51-1947-1993")
+  expect_equal(g_pol$value, 1.8e6)
+  expect_false("area_code" %in% names(g_pol))
+})
+
+# -- EU AgriDB expired aggregate handling (#1830) ------------------------------
+
+test_that(".read_fodder_euadb silently drops expired aggregates when members report (#1830)", {
+  fake_pin <- tibble::tribble(
+    ~Region, ~Crop,   ~Year, ~Value, ~Label,           ~Unit,
+    "BE_LU", "G3000", 1999L, 0.30,   "Harvested area", "Mha",
+    "BE_LU", "G3000", 2000L, 0.31,   "Harvested area", "Mha",
+    "BE",    "G3000", 2000L, 0.25,   "Harvested area", "Mha",
+    "LU",    "G3000", 2000L, 0.06,   "Harvested area", "Mha",
+    "CZ_SK", "G3000", 1992L, 0.50,   "Harvested area", "Mha",
+    "CZ_SK", "G3000", 1993L, 0.48,   "Harvested area", "Mha",
+    "CZ",    "G3000", 1993L, 0.30,   "Harvested area", "Mha",
+    "SK",    "G3000", 1993L, 0.18,   "Harvested area", "Mha"
+  )
+  testthat::local_mocked_bindings(
+    .read_input = function(...) fake_pin
+  )
+
+  expect_no_warning(res <- whep:::.read_fodder_euadb())
+  expect_false(anyNA(res$polity_code))
+  expect_setequal(
+    paste(res$year, res$polity_code),
+    c(
+      "1999 BLX-1850-1999",
+      "2000 BEL-1831-2025",
+      "2000 LUX-1839-2025",
+      "1992 F51-1947-1993",
+      "1993 CZE-1993-2025",
+      "1993 SVK-1993-2025"
+    )
+  )
+})
+
+test_that(".read_fodder_euadb warns with years when a mapped adb_region has no live polity and members do not report (#1830)", {
+  fake_pin <- tibble::tribble(
+    ~Region, ~Crop,   ~Year, ~Value, ~Label,           ~Unit,
+    "BE_LU", "G3000", 2000L, 0.31,   "Harvested area", "Mha",
+    "BE_LU", "G3000", 2002L, 0.29,   "Harvested area", "Mha",
+    "BE",    "G3000", 2000L, 0.25,   "Harvested area", "Mha"
+  )
+  testthat::local_mocked_bindings(
+    .read_input = function(...) fake_pin
+  )
+
+  msg <- NULL
+  res <- withCallingHandlers(
+    whep:::.read_fodder_euadb(),
+    warning = function(w) {
+      msg <<- c(msg, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  expect_length(msg, 1L)
+  expect_match(msg, "BE_LU")
+  expect_match(msg, "2000")
+  expect_match(msg, "2002")
+  expect_false(grepl("Add the key", msg, fixed = TRUE))
+  expect_equal(sum(is.na(res$polity_code)), 2L)
+})
+
+test_that(".warn_unmapped_adb_regions distinguishes out-of-span mapped keys from unmapped keys (#1830)", {
+  out_of_span <- tibble::tribble(
+    ~adb_region, ~year, ~polity_code,
+    "BE_LU",     2000L, NA_character_,
+    "BE_LU",     2001L, NA_character_,
+    "FR",        2000L, "FRA-1919-2025"
+  )
+  expect_warning(
+    res_oos <- whep:::.warn_unmapped_adb_regions(out_of_span),
+    class = "whep_warn_out_of_span_adb_region"
+  )
+  expect_identical(res_oos, out_of_span)
+
+  unmapped <- tibble::tribble(
+    ~adb_region, ~year, ~polity_code,
+    "ZZ",        2000L, NA_character_,
+    "FR",        2000L, "FRA-1919-2025"
+  )
+  expect_warning(
+    res_unm <- whep:::.warn_unmapped_adb_regions(unmapped),
+    class = "whep_warn_unmapped_adb_region"
+  )
+  expect_warning(
+    whep:::.warn_unmapped_adb_regions(unmapped),
+    "Add the key"
+  )
+  expect_identical(res_unm, unmapped)
+})

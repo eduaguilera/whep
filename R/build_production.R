@@ -1836,7 +1836,8 @@ build_primary_production <- function(
     dplyr::rename(adb_region = Region) |>
     dplyr::left_join(adb_lookup, by = "adb_region") |>
     .prod_ensure_polity() |>
-    .warn_unmapped_adb_regions() |>
+    .drop_superseded_adb_aggs(adb_lookup = adb_lookup) |>
+    .warn_unmapped_adb_regions(adb_lookup = adb_lookup) |>
     dplyr::select(
       year,
       polity_code,
@@ -1849,28 +1850,165 @@ build_primary_production <- function(
     )
 }
 
+# Aggregate -> member EU AgriDB region pairs derived from
+# `.predecessor_successor_areas()` (e.g. BE_LU -> BE + LU after 1999;
+# CZ_SK -> CZ + SK after 1992).
+.adb_aggregate_members <- function(adb_lookup = .adb_region_area_lookup()) {
+  empty <- tibble::tibble(
+    adb_region = character(0),
+    member_region = character(0),
+    pred_last = integer(0)
+  )
+  splits <- .predecessor_successor_areas()
+  if (nrow(splits) == 0L || nrow(adb_lookup) == 0L) {
+    return(empty)
+  }
+  ac_to_adb <- stats::setNames(
+    as.character(adb_lookup[["adb_region"]]),
+    as.character(adb_lookup[["area_code"]])
+  )
+  agg <- unname(ac_to_adb[as.character(splits[["pred_area"]])])
+  mem <- unname(ac_to_adb[as.character(splits[["succ_area"]])])
+  keep <- !is.na(agg) & !is.na(mem) & agg != mem
+  if (!any(keep)) {
+    return(empty)
+  }
+  tibble::tibble(
+    adb_region = agg[keep],
+    member_region = mem[keep],
+    pred_last = as.integer(splits[["pred_last"]][keep])
+  ) |>
+    dplyr::distinct()
+}
+
+# Drop aggregate EU AgriDB rows (e.g. BE_LU in 2000-2019, CZ_SK in 1993-2019)
+# in years after the aggregate polity ended when all member states already
+# report in the table, avoiding both double-counting and spurious unmapped
+# warnings (#1830).
+.drop_superseded_adb_aggs <- function(
+  euadb,
+  adb_lookup = .adb_region_area_lookup()
+) {
+  if (nrow(euadb) == 0L || !all(c("adb_region", "year") %in% names(euadb))) {
+    return(euadb)
+  }
+  agg_map <- .adb_aggregate_members(adb_lookup)
+  if (nrow(agg_map) == 0L) {
+    return(euadb)
+  }
+  reg_vec <- as.character(euadb[["adb_region"]])
+  present_aggs <- intersect(
+    unique(reg_vec),
+    unique(agg_map[["adb_region"]])
+  )
+  if (length(present_aggs) == 0L) {
+    return(euadb)
+  }
+  yr_vec <- as.integer(euadb[["year"]])
+  superseded <- purrr::map(present_aggs, function(agg) {
+    sub <- agg_map[agg_map[["adb_region"]] == agg, , drop = FALSE]
+    members <- unique(sub[["member_region"]])
+    cutoff <- max(sub[["pred_last"]])
+    member_yrs <- Reduce(
+      intersect,
+      lapply(members, function(m) unique(yr_vec[reg_vec == m & !is.na(yr_vec)]))
+    )
+    covered <- member_yrs[member_yrs > cutoff]
+    if (length(covered) == 0L) {
+      return(character(0))
+    }
+    paste(agg, covered, sep = "\r")
+  }) |>
+    unlist(use.names = FALSE)
+  if (length(superseded) == 0L) {
+    return(euadb)
+  }
+  row_key <- paste(reg_vec, yr_vec, sep = "\r")
+  euadb[!(row_key %in% superseded), , drop = FALSE]
+}
+
+.format_adb_region_years <- function(df) {
+  regions <- sort(unique(as.character(df[["adb_region"]])))
+  has_year <- "year" %in% names(df)
+  vapply(
+    regions,
+    function(reg) {
+      if (!has_year) {
+        return(reg)
+      }
+      yrs <- sort(unique(as.integer(
+        df[["year"]][as.character(df[["adb_region"]]) == reg]
+      )))
+      yrs <- yrs[!is.na(yrs)]
+      if (length(yrs) == 0L) {
+        return(reg)
+      }
+      if (length(yrs) == 1L) {
+        return(paste0(reg, " (", yrs, ")"))
+      }
+      if (all(diff(yrs) == 1L)) {
+        return(paste0(reg, " (", yrs[[1L]], "-", yrs[[length(yrs)]], ")"))
+      }
+      paste0(reg, " (", paste(yrs, collapse = ", "), ")")
+    },
+    character(1),
+    USE.NAMES = FALSE
+  )
+}
+
 # EU AgriDB rows that resolve to no WHEP area are dropped without trace by
 # `.fill_fodder_gaps()`'s `dt[!is.na(polity_code)]`, and the affected country
 # then gets its fodder estimated from dry-matter yields while its peers use the
 # source -- with nothing in the output saying so. That is how Austria and the
-# United Kingdom lost 2030 rows, 8.8% of the input (#585). Name the gap.
-.warn_unmapped_adb_regions <- function(euadb) {
+# United Kingdom lost 2030 rows, 8.8% of the input (#585). Name the gap, and
+# distinguish genuinely unmapped keys from mapped keys whose polity does not
+# cover those years (#1830).
+.warn_unmapped_adb_regions <- function(euadb, adb_lookup = NULL) {
   key_col <- if ("polity_code" %in% names(euadb)) "polity_code" else "area_code"
-  unmapped <- euadb |>
-    dplyr::filter(is.na(.data[[key_col]])) |>
-    dplyr::count(.data$adb_region)
-  if (nrow(unmapped) == 0L) {
+  unresolved <- euadb[is.na(euadb[[key_col]]), , drop = FALSE]
+  if (nrow(unresolved) == 0L) {
     return(euadb)
   }
-  regions <- unmapped$adb_region
-  dropped <- sum(unmapped$n)
-  cli::cli_warn(c(
-    "!" = "{length(regions)} EU AgriDB region{?s} resolve{?s/} to no WHEP
-      area, so {dropped} fodder row{?s} will be dropped.",
-    "*" = "Unmapped {.field adb_region}: {.val {regions}}.",
-    "i" = "Add the key in {.code whep::polity_regions} via
-      {.file data-raw/table_mappings.R}."
-  ))
+  known_regions <- if (!is.null(adb_lookup)) {
+    unique(stats::na.omit(as.character(adb_lookup[["adb_region"]])))
+  } else {
+    unique(stats::na.omit(as.character(whep::polity_regions[["adb_region"]])))
+  }
+  is_known <- as.character(unresolved[["adb_region"]]) %in% known_regions
+  unmapped <- unresolved[!is_known, , drop = FALSE]
+  out_of_span <- unresolved[is_known, , drop = FALSE]
+
+  if (nrow(unmapped) > 0L) {
+    regions <- sort(unique(as.character(unmapped[["adb_region"]])))
+    dropped <- nrow(unmapped)
+    cli::cli_warn(
+      c(
+        "!" = "{length(regions)} EU AgriDB region{?s} resolve{?s/} to no WHEP
+          area, so {dropped} fodder row{?s} will be dropped.",
+        "*" = "Unmapped {.field adb_region}: {.val {regions}}.",
+        "i" = "Add the key in {.code whep::polity_regions} via
+          {.file data-raw/table_mappings.R}."
+      ),
+      class = "whep_warn_unmapped_adb_region"
+    )
+  }
+
+  if (nrow(out_of_span) > 0L) {
+    labels <- .format_adb_region_years(out_of_span)
+    dropped <- nrow(out_of_span)
+    cli::cli_warn(
+      c(
+        "!" = "{length(labels)} mapped EU AgriDB region{?s} ha{?s/ve} no
+          active WHEP polity in those years, so {dropped} fodder row{?s} will
+          be dropped.",
+        "*" = "Out-of-span {.field adb_region}: {.val {labels}}.",
+        "i" = "The key already exists in {.code whep::polity_regions}, but its
+          mapped polity does not cover those years."
+      ),
+      class = "whep_warn_out_of_span_adb_region"
+    )
+  }
+
   euadb
 }
 
@@ -5285,17 +5423,18 @@ build_primary_production <- function(
   cli::cli_progress_step("Building grassland")
   varnames_pasture <- c("pastr", "range")
   ctx <- .prod_enter_polity(land_areas, drop_legacy = TRUE)
+  folded <- .fold_federation_grassland(ctx$dt)
 
-  out <- tibble::as_tibble(ctx$dt) |>
-    dplyr::filter(Land_Use %in% varnames_pasture) |>
+  out <- tibble::as_tibble(folded) |>
+    dplyr::filter(.data$Land_Use %in% varnames_pasture) |>
     dplyr::mutate(
       item_prod = dplyr::if_else(
-        Land_Use == "pastr",
+        .data$Land_Use == "pastr",
         "Pasture",
         "range"
       ),
       item_prod_code = dplyr::if_else(
-        Land_Use == "pastr",
+        .data$Land_Use == "pastr",
         "3001",
         "3002"
       ),
@@ -5303,19 +5442,220 @@ build_primary_production <- function(
       item_cbs_code = 3000L
     ) |>
     dplyr::summarise(
-      value = sum(Area_Mha, na.rm = TRUE) * 1e6,
+      value = sum(.data$Area_Mha, na.rm = TRUE) * 1e6,
       .by = c(
-        year,
-        area,
-        polity_code,
-        item_prod,
-        item_prod_code,
-        item_cbs,
-        item_cbs_code
+        "year",
+        "area",
+        "polity_code",
+        "item_prod",
+        "item_prod_code",
+        "item_cbs",
+        "item_cbs_code"
       )
     ) |>
     dplyr::mutate(unit = "ha", source = "LUH2_grassland")
   .prod_exit_polity(out, ctx, keep_polity = TRUE)
+}
+
+# Re-key successor LUH2 grassland rows onto dissolved federations during the
+# years each federation existed so `.build_grassland()` sums them under the
+# active union polity and drops successor rows in union years (#1821). Reuses
+# `.federation_land_bridge()`'s successor relation and leaves code-reuse splits
+# (ETH, SDN) to `.land_bridge_by_year()`.
+.fold_federation_grassland <- function(dt) {
+  if (nrow(dt) == 0L || !all(c("year", "polity_code", "area") %in% names(dt))) {
+    return(dt)
+  }
+  work <- data.table::copy(data.table::as.data.table(dt))
+  added_iso3 <- !("iso3c" %in% names(work))
+  iso_lut <- .polity_iso3_lookup()
+  if (added_iso3) {
+    data.table::set(
+      work,
+      j = "iso3c",
+      value = unname(as.character(iso_lut[work[["polity_code"]]]))
+    )
+  } else {
+    miss_iso <- is.na(work[["iso3c"]]) & !is.na(work[["polity_code"]])
+    if (any(miss_iso)) {
+      data.table::set(
+        work,
+        i = which(miss_iso),
+        j = "iso3c",
+        value = unname(as.character(iso_lut[work[["polity_code"]][miss_iso]]))
+      )
+    }
+  }
+  if (!any(!is.na(work[["iso3c"]]))) {
+    if (added_iso3) {
+      data.table::set(work, j = "iso3c", value = NULL)
+    }
+    return(work)
+  }
+
+  bridge <- .federation_land_bridge(work)
+  rules <- .federation_grassland_rules(bridge)
+  if (nrow(rules) == 0L) {
+    if (added_iso3) {
+      data.table::set(work, j = "iso3c", value = NULL)
+    }
+    return(work)
+  }
+
+  yrs <- sort(unique(as.integer(work[["year"]][!is.na(work[["year"]])])))
+  if (length(yrs) == 0L) {
+    if (added_iso3) {
+      data.table::set(work, j = "iso3c", value = NULL)
+    }
+    return(work)
+  }
+
+  expanded <- lapply(seq_len(nrow(rules)), function(i) {
+    yr_hit <- yrs[
+      yrs >= rules[["active_start"]][[i]] & yrs <= rules[["active_end"]][[i]]
+    ]
+    if (length(yr_hit) == 0L) {
+      return(NULL)
+    }
+    tibble::tibble(
+      iso3c = rep(rules[["iso3c"]][[i]], length(yr_hit)),
+      year = yr_hit,
+      fed_area_code = rep(rules[["area_code"]][[i]], length(yr_hit)),
+      fed_area = rep(rules[["area"]][[i]], length(yr_hit)),
+      active_end = rep(rules[["active_end"]][[i]], length(yr_hit))
+    )
+  })
+  expanded <- expanded[!vapply(expanded, is.null, logical(1))]
+  if (length(expanded) == 0L) {
+    if (added_iso3) {
+      data.table::set(work, j = "iso3c", value = NULL)
+    }
+    return(work)
+  }
+
+  map_tbl <- dplyr::bind_rows(expanded)
+  ord <- order(
+    map_tbl[["iso3c"]],
+    map_tbl[["year"]],
+    map_tbl[["active_end"]],
+    map_tbl[["fed_area_code"]]
+  )
+  map_tbl <- map_tbl[ord, , drop = FALSE]
+  map_key <- paste(map_tbl[["iso3c"]], map_tbl[["year"]], sep = "\r")
+  keep_u <- !duplicated(map_key)
+  map_tbl <- map_tbl[keep_u, , drop = FALSE]
+  map_key <- map_key[keep_u]
+  map_tbl[["fed_polity"]] <- .prod_resolve_polity_vec(
+    map_tbl[["fed_area_code"]],
+    map_tbl[["year"]],
+    fallback_retired = TRUE
+  )
+
+  row_iso <- as.character(work[["iso3c"]])
+  row_yr <- as.integer(work[["year"]])
+  row_key <- ifelse(
+    is.na(row_iso) | is.na(row_yr),
+    NA_character_,
+    paste(row_iso, row_yr, sep = "\r")
+  )
+  idx <- match(row_key, map_key)
+  hit <- !is.na(idx) & !is.na(map_tbl[["fed_polity"]][idx])
+  if (any(hit)) {
+    hit_i <- which(hit)
+    data.table::set(
+      work,
+      i = hit_i,
+      j = "polity_code",
+      value = as.character(map_tbl[["fed_polity"]][idx[hit_i]])
+    )
+    data.table::set(
+      work,
+      i = hit_i,
+      j = "area",
+      value = as.character(map_tbl[["fed_area"]][idx[hit_i]])
+    )
+  }
+  if (added_iso3) {
+    data.table::set(work, j = "iso3c", value = NULL)
+  }
+  work
+}
+
+.federation_grassland_rules <- function(bridge) {
+  empty <- tibble::tibble(
+    iso3c = character(0),
+    area_code = integer(0),
+    area = character(0),
+    active_start = numeric(0),
+    active_end = numeric(0)
+  )
+  if (nrow(bridge) == 0L) {
+    return(empty)
+  }
+  cw <- whep::polity_area_crosswalk
+  ok <- !is.na(cw[["area_code"]]) &
+    !is.na(cw[["map_year_start"]]) &
+    !is.na(cw[["map_year_end"]])
+  if (!any(ok)) {
+    return(empty)
+  }
+  cw_ac <- as.integer(cw[["area_code"]][ok])
+  cw_iso <- as.character(cw[["area_iso3c"]][ok])
+  cw_start <- as.integer(cw[["map_year_start"]][ok])
+  cw_end <- as.integer(cw[["map_year_end"]][ok])
+  horizon <- max(cw_end)
+
+  ac_chr <- as.character(cw_ac)
+  fed_first_lut <- tapply(cw_start, ac_chr, min)
+  fed_last_lut <- tapply(cw_end, ac_chr, max)
+  first_idx <- !duplicated(cw_ac)
+  fed_iso_lut <- stats::setNames(cw_iso[first_idx], ac_chr[first_idx])
+
+  br_ac <- as.integer(bridge[["area_code"]])
+  br_iso <- as.character(bridge[["iso3c"]])
+  br_ac_chr <- as.character(br_ac)
+  fed_first <- as.integer(fed_first_lut[br_ac_chr])
+  fed_last <- as.integer(fed_last_lut[br_ac_chr])
+  fed_iso <- unname(fed_iso_lut[br_ac_chr])
+
+  keep <- !is.na(fed_last) &
+    fed_last < horizon &
+    (is.na(fed_iso) | fed_iso != br_iso)
+  if (!any(keep)) {
+    return(empty)
+  }
+
+  br_ac <- br_ac[keep]
+  br_iso <- br_iso[keep]
+  br_area <- as.character(bridge[["area"]][keep])
+  fed_first <- fed_first[keep]
+  fed_last <- fed_last[keep]
+
+  succ_first <- vapply(
+    seq_along(br_iso),
+    function(i) {
+      hit <- !is.na(cw_iso) & cw_iso == br_iso[[i]] & cw_ac != br_ac[[i]]
+      if (any(hit)) min(cw_start[hit]) else NA_integer_
+    },
+    integer(1)
+  )
+  active_start <- ifelse(fed_first <= 1961L, -Inf, as.numeric(fed_first))
+  active_end <- pmin(
+    as.numeric(fed_last),
+    as.numeric(succ_first - 1L),
+    na.rm = TRUE
+  )
+  valid <- active_start <= active_end
+  if (!any(valid)) {
+    return(empty)
+  }
+  tibble::tibble(
+    iso3c = br_iso[valid],
+    area_code = br_ac[valid],
+    area = br_area[valid],
+    active_start = active_start[valid],
+    active_end = active_end[valid]
+  )
 }
 
 .add_historical_yields <- function(
