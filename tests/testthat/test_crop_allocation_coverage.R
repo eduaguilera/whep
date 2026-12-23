@@ -512,3 +512,103 @@ testthat::test_that(".crop_component_audit narrows and checks pure polity_code t
   )
   testthat::expect_identical(audit_rpc, audit_pol)
 })
+
+testthat::test_that("pool_missing pools missing_component with warning and conserves N (#1833)", {
+  w <- NULL
+  out <- withCallingHandlers(
+    .cc_spread("pool_missing"),
+    warning = function(cnd) {
+      w <<- cnd
+      invokeRestart("muffleWarning")
+    }
+  )
+  testthat::expect_s3_class(w, "whep_crop_component_coverage")
+  testthat::expect_equal(w$missing_components$item_prod_code, 550L)
+  testthat::expect_equal(w$missing_components$fao_flag, "M")
+  testthat::expect_equal(w$missing_components$source, "imputed")
+  testthat::expect_equal(sum(out$n_t), 100)
+  testthat::expect_true(all(out$method_crop_components == "pool_missing"))
+  audit <- attr(out, "crop_component_coverage")
+  testthat::expect_equal(
+    dplyr::filter(audit, .data$coverage_status == "missing_component") |>
+      dplyr::pull("item_prod_code"),
+    550L
+  )
+
+  # No warning when all components are covered.
+  clean <- testthat::expect_no_warning(.cc_spread(
+    "pool_missing",
+    primary = dplyr::filter(.cc_primary(), .data$item_prod_code == 536L)
+  ))
+  testthat::expect_true(all(
+    clean$method_crop_components == "supplied_targets_covered"
+  ))
+})
+
+testthat::test_that("pool_missing still aborts on all four structural faults (#1833)", {
+  # 1. missing_target
+  p_na <- dplyr::mutate(
+    .cc_primary(),
+    value = dplyr::if_else(.data$item_prod_code == 550L, NA_real_, .data$value)
+  )
+  err_na <- tryCatch(
+    .cc_spread("pool_missing", primary = p_na),
+    error = identity
+  )
+  testthat::expect_s3_class(err_na, "whep_crop_component_coverage")
+  testthat::expect_equal(
+    err_na$missing_components$coverage_status,
+    "missing_target"
+  )
+
+  # 2. invalid_target
+  p_neg <- .cc_primary()
+  p_neg$value[2] <- -5
+  err_neg <- tryCatch(
+    .cc_spread("pool_missing", primary = p_neg),
+    error = identity
+  )
+  testthat::expect_s3_class(err_neg, "whep_crop_component_coverage")
+  testthat::expect_equal(
+    err_neg$missing_components$coverage_status,
+    "invalid_target"
+  )
+
+  # 3. missing_mapping
+  p_map <- .cc_primary()
+  p_map$item_prod_code[2] <- NA_integer_
+  err_map <- tryCatch(
+    .cc_spread("pool_missing", primary = p_map),
+    error = identity
+  )
+  testthat::expect_s3_class(err_map, "whep_crop_component_coverage")
+  testthat::expect_equal(
+    err_map$missing_components$coverage_status,
+    "missing_mapping"
+  )
+
+  # 4. conflicting_mapping (plus co-occurring missing_component must still abort)
+  p_conf <- dplyr::bind_rows(
+    .cc_primary(),
+    tibble::tribble(
+      ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~unit, ~value,
+      ~source, ~fao_flag,
+      2010L, 10L,        15L,             2625L,          "ha",  50,
+      "observed", "A"
+    )
+  )
+  mapping <- tibble::tibble(
+    item_prod_code = c(536L, 550L, 15L),
+    item_cbs_code = c(2625L, 2625L, 2511L)
+  )
+  audit <- whep:::.crop_component_audit(.cc_allocation(), p_conf, mapping)
+  err_conf <- tryCatch(
+    whep:::.crop_component_check(audit, "pool_missing"),
+    error = identity
+  )
+  testthat::expect_s3_class(err_conf, "whep_crop_component_coverage")
+  testthat::expect_equal(
+    err_conf$missing_components$coverage_status,
+    "conflicting_mapping"
+  )
+})
