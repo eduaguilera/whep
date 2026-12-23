@@ -815,18 +815,29 @@ carbon_balance <- if (carbon_source == "prebuilt") {
   )
 }
 # Wide CBS built separately so WHEP_NBD_ISOLATE_BUILD can isolate its ~19 GB
-# transient allocator footprint in a child process (whep#777). `.cb_extracts`
-# is stripped from `primary_prod` here too (and already stripped at load time)
-# whether CBS ran or was skipped.
+# transient allocator footprint in a child process (whep#777). When a regime
+# split will run, the same child trims the 1961-2023 yield-bound production
+# slice (~50 MB) from the full primary production CBS already built so
+# build_nitrogen_balance() never rebuilds primary production in-process
+# (#1832).
+need_regime <- identical(resolution, "grid") &&
+  !identical(NBD_LOSS_METHODS$regime, "none")
+cbs_state <- new.env(parent = emptyenv())
 cbs <- nbd_stage(
   "cbs",
-  whep:::.nbd_run_isolated(
-    whep::get_wide_cbs,
-    args = list(years = year),
-    isolate = isolate_build
-  ),
+  {
+    cbs_out <- whep:::.nbd_run_isolated(
+      whep:::.nbd_cbs_with_regime_prod,
+      args = list(year = year, include_regime = need_regime),
+      isolate = isolate_build
+    )
+    cbs_state$regime_production <- cbs_out$regime_production
+    cbs_out$cbs
+  },
   heavy = TRUE
 )
+regime_production <- cbs_state$regime_production
+rm(cbs_state)
 primary_prod <- whep:::.nbd_strip_cb_extracts(primary_prod)
 # The realised feed intake behind the manure and grazed-forage terms, at the
 # grain the resolution needs (.n_livestock_intake(), R/n_balance_grid_manure.R).
@@ -1056,6 +1067,15 @@ if (nrow(blockers) > 0L) {
     cli::cli_h2("6b. Why the balance did not run")
     cli::cli_inform(c(x = "{failure$detail}"))
   }
+  if (!is.null(n_inputs) && need_regime && is.null(regime_production)) {
+    regime_production <- nbd_stage(
+      "regime_production",
+      whep:::.nbd_run_isolated(
+        whep:::.nbd_regime_prod,
+        isolate = isolate_build
+      )
+    )
+  }
   balance <- if (is.null(n_inputs)) {
     NULL
   } else {
@@ -1065,8 +1085,14 @@ if (nrow(blockers) > 0L) {
         methods = NBD_LOSS_METHODS,
         resolution = resolution,
         # No driver tables: the balance builds them (method_drivers), reusing
-        # the already-built regime_areas layer so the crop engine runs once.
-        data = whep:::.nbd_balance_data(nbd_data, n_inputs, regime_areas)
+        # the already-built regime_areas and trimmed regime_production layers so
+        # neither the crop engine nor primary production reruns (#1832).
+        data = whep:::.nbd_balance_data(
+          nbd_data,
+          n_inputs,
+          regime_areas,
+          regime_production = regime_production
+        )
       )
     )
   }
@@ -1125,18 +1151,7 @@ if (nrow(blockers) > 0L) {
   if (!is.null(exceedance)) {
     cli::cli_h2("8. Boundary exceedance")
     print(utils::head(as.data.frame(exceedance), 3))
-    totals <- exceedance |>
-      dplyr::summarise(dplyr::across(
-        dplyr::any_of(c(
-          "actual_n_t",
-          "critical_n_t",
-          "margin_n_t",
-          "overshoot_n_t",
-          "exceedance_n_t",
-          "within_boundary_n_t"
-        )),
-        \(v) sum(v, na.rm = TRUE) / 1e6
-      ))
+    totals <- whep:::.nbd_exceedance_totals(exceedance)
     cli::cli_inform("Tg N/yr, summed over cells:")
     print(as.data.frame(totals))
   }

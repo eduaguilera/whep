@@ -344,17 +344,39 @@
 
 # Strip the 1.5 GB `.cb_extracts` attribute and narrow primary production to
 # the 1961-2023 yield-bound window and columns `.ryr_national_yields()` reads
-# (whep#1832).
+# (whep#1832). Reuses caller-supplied `data$regime_production` first, or
+# `data$primary_prod` when it covers the full 1961-2023 bound window.
 .nb_regime_production <- function(data) {
   prod <- data$regime_production %||%
+    .nb_reusable_primary_prod(data$primary_prod) %||%
     get_primary_production(years = .ryr_bound_years())
   .nb_slim_regime_prod(prod)
+}
+
+.nb_reusable_primary_prod <- function(prod) {
+  required <- c("year", "item_prod_code", "unit", "value")
+  if (!is.data.frame(prod) || !all(rlang::has_name(prod, required))) {
+    return(NULL)
+  }
+  if (!all(c("tonnes", "ha") %in% unique(prod$unit))) {
+    return(NULL)
+  }
+  yield_years <- prod$year[prod$unit %in% c("tonnes", "ha")]
+  if (!all(.ryr_bound_years() %in% yield_years)) {
+    return(NULL)
+  }
+  prod
 }
 
 .nb_slim_regime_prod <- function(prod) {
   attr(prod, ".cb_extracts") <- NULL
   if (!is.data.frame(prod)) {
     return(prod)
+  }
+  if (
+    all(rlang::has_name(prod, c("year", "item_prod_code", "unit", "value")))
+  ) {
+    return(.ryr_trim_production(prod))
   }
   out <- prod
   if (rlang::has_name(out, "year")) {
@@ -371,8 +393,7 @@
       "value",
       "polity_code",
       "reporting_polity_code",
-      "area_code",
-      "polity_area_code"
+      "area_code"
     ),
     names(out)
   )
