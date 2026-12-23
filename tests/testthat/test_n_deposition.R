@@ -1417,6 +1417,114 @@ testthat::test_that("both species supplied passes the guard untouched", {
   testthat::expect_equal(out$deposition_kgn_ha, 10)
 })
 
+testthat::test_that("a species missing in one of two years is refused (#1831)", {
+  nhx <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2019L, 1000000000,
+    -0.25, -0.25, 2020L, 1000000000
+  )
+  noy <- dplyr::filter(nhx, .data$year == 2019L)
+
+  err <- testthat::expect_error(
+    whep::build_n_deposition(
+      data = list(nhx = nhx, noy = noy, cell_polity = .example_cell_polity())
+    ),
+    class = "whep_absent_input"
+  )
+  msg <- conditionMessage(err)
+  testthat::expect_match(msg, "noy")
+  testthat::expect_match(msg, "2020")
+  testthat::expect_no_match(msg, "2019")
+})
+
+testthat::test_that("both species missing in disjoint years are both named (#1831)", {
+  nhx <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2019L, 1000000000
+  )
+  noy <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2020L, 1000000000
+  )
+
+  err <- testthat::expect_error(
+    whep::build_n_deposition(
+      data = list(nhx = nhx, noy = noy, cell_polity = .example_cell_polity())
+    ),
+    class = "whep_absent_input"
+  )
+  msg <- conditionMessage(err)
+  testthat::expect_match(msg, "nhx")
+  testthat::expect_match(msg, "2020")
+  testthat::expect_match(msg, "noy")
+  testthat::expect_match(msg, "2019")
+})
+
+testthat::test_that("a species that is zero in one of two years is refused (#1831)", {
+  nhx <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2019L, 1000000000,
+    -0.25, -0.25, 2020L, 1000000000
+  )
+  noy <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2019L, 1000000000,
+    -0.25, -0.25, 2020L, 0
+  )
+
+  err <- testthat::expect_error(
+    whep::build_n_deposition(
+      data = list(nhx = nhx, noy = noy, cell_polity = .example_cell_polity())
+    ),
+    class = "whep_absent_input"
+  )
+  msg <- conditionMessage(err)
+  testthat::expect_match(msg, "noy")
+  testthat::expect_match(msg, "2020")
+})
+
+testthat::test_that("many missing years truncate cleanly in the error message (#1831)", {
+  nhx <- tibble::tibble(
+    lon = -0.25,
+    lat = -0.25,
+    year = 2013:2020,
+    value_g = 1000000000
+  )
+  noy <- dplyr::filter(nhx, .data$year == 2013L)
+
+  err <- testthat::expect_error(
+    whep::build_n_deposition(
+      data = list(nhx = nhx, noy = noy, cell_polity = .example_cell_polity())
+    ),
+    class = "whep_absent_input"
+  )
+  msg <- conditionMessage(err)
+  testthat::expect_match(msg, "noy")
+  testthat::expect_match(msg, "7 years")
+  testthat::expect_match(msg, "and 1 more")
+})
+
+testthat::test_that("multi-year build passes when both species cover every year", {
+  nhx <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2019L, 1000000000,
+    -0.25, -0.25, 2020L, 2000000000
+  )
+  noy <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2019L, 1000000000,
+    -0.25, -0.25, 2020L, 1000000000
+  )
+
+  out <- whep::build_n_deposition(
+    data = list(nhx = nhx, noy = noy, cell_polity = .example_cell_polity())
+  ) |>
+    dplyr::arrange(.data$year)
+
+  testthat::expect_equal(out$year, c(2019L, 2020L))
+  testthat::expect_equal(out$deposition_n_t, c(2000, 3000))
+})
+
 # ---- Native polity_code execution (#1674) ------------------------------
 
 testthat::test_that("build_n_deposition runs natively on polity_code with parity", {
