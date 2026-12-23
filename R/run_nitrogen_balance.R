@@ -34,7 +34,8 @@
     "whep_crop_allocation_identity",
     "whep_crop_component_coverage",
     "whep_crop_allocation_year",
-    "whep_nbd_prebuilt_carbon"
+    "whep_nbd_prebuilt_carbon",
+    "whep_nbd_carbon_cache_mismatch"
   )
 }
 
@@ -349,11 +350,35 @@
       "Missing driver march-identity option{?s}: {.val {missing}}."
     )
   }
-  carbon_source <- rlang::arg_match0(
-    config$carbon_source %||% "built",
-    c("built", "prebuilt"),
-    arg_nm = "carbon_source"
+  has_source <- !is.null(config$carbon_source)
+  has_mode <- !is.null(config$carbon_mode)
+  carbon_source <- if (has_source) {
+    rlang::arg_match0(
+      config$carbon_source,
+      c("built", "prebuilt"),
+      arg_nm = "carbon_source"
+    )
+  } else if (has_mode && identical(config$carbon_mode, "prebuilt")) {
+    "prebuilt"
+  } else {
+    "built"
+  }
+  carbon_mode <- rlang::arg_match0(
+    config$carbon_mode %||%
+      if (carbon_source == "prebuilt") "prebuilt" else "continuous",
+    c("continuous", "rolling_30yr", "prebuilt"),
+    arg_nm = "carbon_mode"
   )
+  if (
+    (carbon_source == "prebuilt" && carbon_mode != "prebuilt") ||
+      (carbon_source == "built" && carbon_mode == "prebuilt")
+  ) {
+    cli::cli_abort(
+      "{.arg carbon_source} ({.val {carbon_source}}) conflicts with
+       {.arg carbon_mode} ({.val {carbon_mode}})."
+    )
+  }
+  carbon_spinup_start <- .nbd_parse_spinup_start(config$carbon_spinup_start)
   .nbd_march_identity(
     whep_state,
     list(
@@ -366,9 +391,497 @@
       cell_support = config$cell_support,
       component_policy = config$component_policy,
       skip_heavy = config$skip_heavy,
-      carbon_source = carbon_source
+      carbon_source = carbon_source,
+      carbon_mode = carbon_mode,
+      carbon_spinup_start = carbon_spinup_start
     )
   )
+}
+
+.nbd_parse_spinup_start <- function(value) {
+  if (is.null(value) || (length(value) == 1L && is.na(value))) {
+    return(NA_integer_)
+  }
+  ok <- is.numeric(value) &&
+    length(value) == 1L &&
+    is.finite(value) &&
+    value == trunc(value)
+  if (!ok) {
+    cli::cli_abort(
+      "{.arg carbon_spinup_start} must be a single integer or {.code NA}, not
+       {.val {value}}."
+    )
+  }
+  as.integer(value)
+}
+
+# Parse a CLI year specification into sorted unique integer years (#1826).
+# Accepts a single year ("2010"), colon or hyphen ranges ("1961:2023",
+# "1961-2023"), comma-separated lists ("1961,1990,2010"), combinations of
+# those, or a numeric/integer vector of 4-digit calendar years.
+.nbd_parse_years <- function(spec) {
+  if (is.null(spec) || length(spec) == 0L) {
+    .nbd_years_abort("Year specification must not be empty.")
+  }
+  if (is.numeric(spec)) {
+    ok <- !anyNA(spec) &&
+      all(is.finite(spec)) &&
+      all(spec == trunc(spec)) &&
+      all(spec >= 1000 & spec <= 9999)
+    if (!ok) {
+      .nbd_years_abort(
+        "Year specification must contain 4-digit whole years, not
+         {.val {spec}}."
+      )
+    }
+    return(sort(unique(as.integer(spec))))
+  }
+  if (!is.character(spec) || length(spec) != 1L || is.na(spec)) {
+    .nbd_years_abort(
+      "Year specification must be a single string or integer vector."
+    )
+  }
+  raw <- trimws(spec)
+  if (!nzchar(raw)) {
+    .nbd_years_abort("Year specification must not be empty.")
+  }
+  if (grepl("^,|,$|,,", gsub("\\s+", "", raw))) {
+    .nbd_years_abort(
+      "Invalid year specification {.val {spec}}: empty item in list."
+    )
+  }
+  tokens <- trimws(strsplit(raw, ",", fixed = TRUE)[[1L]])
+  parsed <- lapply(tokens, \(tok) .nbd_parse_year_token(tok, spec))
+  sort(unique(as.integer(unlist(parsed, use.names = FALSE))))
+}
+
+.nbd_parse_year_token <- function(token, spec) {
+  if (grepl("^[0-9]{4}$", token)) {
+    return(as.integer(token))
+  }
+  if (grepl("^[0-9]{4}\\s*[:-]\\s*[0-9]{4}$", token)) {
+    bounds <- as.integer(strsplit(token, "\\s*[:-]\\s*")[[1L]])
+    if (bounds[[1L]] > bounds[[2L]]) {
+      .nbd_years_abort(
+        "Invalid year range {.val {token}} in {.val {spec}}: start year
+         {.val {bounds[[1L]]}} is after end year {.val {bounds[[2L]]}}."
+      )
+    }
+    return(seq.int(bounds[[1L]], bounds[[2L]]))
+  }
+  .nbd_years_abort(
+    "Invalid year specification {.val {spec}}: cannot parse {.val {token}}.
+     Expected a year ({.val 2010}), range ({.val 1961:2023} or
+     {.val 1961-2023}), or comma-separated list ({.val 1961,1990,2010})."
+  )
+}
+
+.nbd_years_abort <- function(
+  message,
+  ...,
+  .envir = rlang::caller_env(),
+  call = rlang::caller_env()
+) {
+  cli::cli_abort(
+    message,
+    ...,
+    class = "whep_nbd_invalid_years",
+    .envir = .envir,
+    call = call
+  )
+}
+
+# Plan the soil-carbon march(es) for `years` (#1826). Under "continuous"
+# (default), one continuous march runs from `min(years) - spinup_years` through
+# `max(years)`, matching `(y - spinup_years):y` for single-year runs while
+# eliminating repeated 31-year spin-ups across multi-year series. Under
+# "rolling_30yr", each target year runs its own `(y - spinup_years):y` window.
+.nbd_carbon_march_plan <- function(
+  years,
+  spinup_years = 30L,
+  mode = c("continuous", "rolling_30yr")
+) {
+  target_years <- .nbd_parse_years(years)
+  mode <- rlang::arg_match(mode)
+  ok_spinup <- is.numeric(spinup_years) &&
+    length(spinup_years) == 1L &&
+    !is.na(spinup_years) &&
+    is.finite(spinup_years) &&
+    spinup_years >= 0 &&
+    spinup_years == trunc(spinup_years)
+  if (!ok_spinup) {
+    cli::cli_abort(
+      "{.arg spinup_years} must be a non-negative integer, not
+       {.val {spinup_years}}."
+    )
+  }
+  spinup <- as.integer(spinup_years)
+  if (mode == "continuous") {
+    spinup_start <- min(target_years) - spinup
+    march_years <- seq.int(spinup_start, max(target_years))
+    runs <- list(list(march_years = march_years, target_years = target_years))
+  } else {
+    spinup_start <- NA_integer_
+    march_years <- NULL
+    runs <- purrr::map(target_years, \(yr) {
+      list(march_years = seq.int(yr - spinup, yr), target_years = yr)
+    })
+  }
+  list(
+    mode = mode,
+    target_years = target_years,
+    spinup_years = spinup,
+    spinup_start = spinup_start,
+    march_years = march_years,
+    runs = runs
+  )
+}
+
+# Resolve WHEP_NBD_CARBON_MODE and WHEP_NBD_CARBON_BALANCE_PATH into one
+# consistent configuration (#1826).
+.nbd_resolve_carbon_config <- function(
+  years,
+  carbon_mode_env = "",
+  carbon_path_env = "",
+  spinup_years = 30L
+) {
+  target_years <- .nbd_parse_years(years)
+  carbon_path <- trimws(as.character(carbon_path_env %||% ""))
+  mode_raw <- trimws(as.character(carbon_mode_env %||% ""))
+  if (nzchar(carbon_path)) {
+    if (nzchar(mode_raw) && !identical(mode_raw, "prebuilt")) {
+      cli::cli_abort(
+        "Cannot combine {.envvar WHEP_NBD_CARBON_BALANCE_PATH} with
+         {.envvar WHEP_NBD_CARBON_MODE}={.val {mode_raw}}."
+      )
+    }
+    return(list(
+      carbon_source = "prebuilt",
+      carbon_mode = "prebuilt",
+      carbon_spinup_start = NA_integer_,
+      carbon_path = carbon_path,
+      plan = NULL
+    ))
+  }
+  if (identical(mode_raw, "prebuilt")) {
+    cli::cli_abort(
+      "{.envvar WHEP_NBD_CARBON_MODE}={.val prebuilt} requires
+       {.envvar WHEP_NBD_CARBON_BALANCE_PATH} to be set."
+    )
+  }
+  mode <- rlang::arg_match0(
+    if (nzchar(mode_raw)) mode_raw else "continuous",
+    c("continuous", "rolling_30yr"),
+    arg_nm = "WHEP_NBD_CARBON_MODE"
+  )
+  plan <- .nbd_carbon_march_plan(
+    target_years,
+    spinup_years = spinup_years,
+    mode = mode
+  )
+  list(
+    carbon_source = "built",
+    carbon_mode = mode,
+    carbon_spinup_start = plan$spinup_start,
+    carbon_path = "",
+    plan = plan
+  )
+}
+
+.nbd_carbon_slice_path <- function(carbon_dir, year) {
+  file.path(carbon_dir, paste0("year=", as.integer(year), ".parquet"))
+}
+
+.nbd_carbon_meta_path <- function(carbon_dir) {
+  file.path(carbon_dir, "carbon_march_meta.json")
+}
+
+.nbd_check_carbon_meta <- function(carbon_dir, expected) {
+  meta_path <- .nbd_carbon_meta_path(carbon_dir)
+  if (!file.exists(meta_path)) {
+    return(invisible(NULL))
+  }
+  rlang::check_installed("jsonlite", "to read carbon march cache metadata")
+  stored <- jsonlite::read_json(meta_path, simplifyVector = FALSE)
+  if (
+    !identical(
+      .nbd_march_json(stored[names(expected)]),
+      .nbd_march_json(expected)
+    )
+  ) {
+    cli::cli_abort(
+      c(
+        "Cached carbon march at {.file {carbon_dir}} was built with different
+         parameters (spinup_start, resolution, or grazing method).",
+        i = "Use a separate {.envvar WHEP_NBD_MARCH_ROOT}, remove
+             {.file {carbon_dir}}, or set {.envvar WHEP_NBD_MARCH_FORCE}=1."
+      ),
+      class = "whep_nbd_carbon_cache_mismatch"
+    )
+  }
+  invisible(stored)
+}
+
+.nbd_write_carbon_meta <- function(carbon_dir, meta) {
+  rlang::check_installed("jsonlite", "to write carbon march cache metadata")
+  path <- .nbd_carbon_meta_path(carbon_dir)
+  tmp <- paste0(path, ".tmp")
+  jsonlite::write_json(
+    meta,
+    tmp,
+    auto_unbox = TRUE,
+    pretty = TRUE,
+    digits = NA,
+    null = "null",
+    na = "null"
+  )
+  .nbd_march_install(tmp, path)
+}
+
+.nbd_invoke_carbon_builder <- function(
+  resolution,
+  years,
+  method_grazing,
+  output_dir = NULL
+) {
+  fmls <- names(formals(build_carbon_balance))
+  if (!is.null(output_dir) && ("output_dir" %in% fmls || "..." %in% fmls)) {
+    build_carbon_balance(
+      resolution = resolution,
+      years = years,
+      method_grazing = method_grazing,
+      output_dir = output_dir
+    )
+  } else {
+    build_carbon_balance(
+      resolution = resolution,
+      years = years,
+      method_grazing = method_grazing
+    )
+  }
+}
+
+.nbd_extract_carbon_year <- function(cb_out, year, resolution = "grid") {
+  yr <- .nbd_prebuilt_year(year)
+  required <- .nbd_prebuilt_required_cols(resolution)
+  tbl <- if (is.data.frame(cb_out)) {
+    .nbd_prebuilt_check_cols(names(cb_out), required, "build_carbon_balance()")
+    tibble::as_tibble(cb_out) |>
+      dplyr::filter(.data$year == !!yr)
+  } else if (is.character(cb_out) && length(cb_out) > 0L) {
+    .nbd_prebuilt_read_parquet(
+      cb_out,
+      yr,
+      required,
+      path = dirname(cb_out[[1L]])
+    )
+  } else {
+    cli::cli_abort(
+      "Unexpected return type from {.fn build_carbon_balance}:
+       {.obj_type_friendly {cb_out}}."
+    )
+  }
+  if (nrow(tbl) == 0L) {
+    cli::cli_abort(
+      "Carbon balance contains no rows for target year {.val {yr}}.",
+      class = "whep_nbd_carbon_missing_year"
+    )
+  }
+  tbl
+}
+
+.nbd_write_one_carbon_slice <- function(slice, yr, carbon_dir) {
+  if (nrow(slice) == 0L) {
+    cli::cli_abort(
+      "Carbon balance contains no rows for target year {.val {yr}}.",
+      class = "whep_nbd_carbon_missing_year"
+    )
+  }
+  dest <- .nbd_carbon_slice_path(carbon_dir, yr)
+  tmp <- paste0(dest, ".tmp")
+  arrow::write_parquet(slice, tmp)
+  .nbd_march_install(tmp, dest)
+}
+
+.nbd_write_carbon_slices <- function(
+  cb_out,
+  target_years,
+  carbon_dir,
+  resolution
+) {
+  required <- .nbd_prebuilt_required_cols(resolution)
+  if (is.data.frame(cb_out)) {
+    .nbd_prebuilt_check_cols(names(cb_out), required, "build_carbon_balance()")
+    cb_tbl <- tibble::as_tibble(cb_out)
+    invisible(lapply(target_years, \(yr) {
+      slice <- dplyr::filter(cb_tbl, .data$year == !!yr)
+      .nbd_write_one_carbon_slice(slice, yr, carbon_dir)
+    }))
+    rm(cb_tbl)
+  } else if (is.character(cb_out) && length(cb_out) > 0L) {
+    invisible(lapply(target_years, \(yr) {
+      slice <- .nbd_prebuilt_read_parquet(
+        cb_out,
+        yr,
+        required,
+        path = dirname(cb_out[[1L]])
+      )
+      .nbd_write_one_carbon_slice(slice, yr, carbon_dir)
+    }))
+  } else {
+    cli::cli_abort(
+      "Unexpected return type from {.fn build_carbon_balance}:
+       {.obj_type_friendly {cb_out}}."
+    )
+  }
+  invisible(target_years)
+}
+
+# Run one continuous soil-carbon march across `years` and persist per-year
+# parquet slices in `carbon_dir` (`year=<Y>.parquet`) so resumed or multi-year
+# runs read one year at a time without recomputing or holding all years in RAM
+# (#1826).
+.nbd_ensure_continuous_carbon <- function(
+  years,
+  carbon_dir,
+  resolution = "grid",
+  spinup_years = 30L,
+  method_grazing = "lpjml",
+  force = FALSE
+) {
+  resolution <- rlang::arg_match0(resolution, c("grid", "polity"))
+  if (
+    !is.character(carbon_dir) ||
+      length(carbon_dir) != 1L ||
+      is.na(carbon_dir) ||
+      !nzchar(carbon_dir)
+  ) {
+    cli::cli_abort("{.arg carbon_dir} must be a non-empty directory path.")
+  }
+  if (!is.logical(force) || length(force) != 1L || is.na(force)) {
+    cli::cli_abort("{.arg force} must be {.code TRUE} or {.code FALSE}.")
+  }
+  plan <- .nbd_carbon_march_plan(
+    years,
+    spinup_years = spinup_years,
+    mode = "continuous"
+  )
+  slice_paths <- stats::setNames(
+    .nbd_carbon_slice_path(carbon_dir, plan$target_years),
+    as.character(plan$target_years)
+  )
+  meta <- list(
+    mode = "continuous",
+    resolution = resolution,
+    spinup_start = plan$spinup_start,
+    method_grazing = method_grazing
+  )
+  if (!force) {
+    .nbd_check_carbon_meta(carbon_dir, meta)
+    if (all(file.exists(slice_paths))) {
+      return(list(
+        dir = carbon_dir,
+        files = slice_paths,
+        reused = TRUE,
+        plan = plan
+      ))
+    }
+  }
+  dir.create(carbon_dir, recursive = TRUE, showWarnings = FALSE)
+  blocks_dir <- tempfile("whep_nbd_cb_blocks_")
+  on.exit(unlink(blocks_dir, recursive = TRUE), add = TRUE)
+  cb_out <- .nbd_invoke_carbon_builder(
+    resolution = resolution,
+    years = plan$march_years,
+    method_grazing = method_grazing,
+    output_dir = blocks_dir
+  )
+  .nbd_write_carbon_slices(cb_out, plan$target_years, carbon_dir, resolution)
+  rm(cb_out)
+  gc(verbose = FALSE)
+  .nbd_write_carbon_meta(carbon_dir, meta)
+  list(
+    dir = carbon_dir,
+    files = slice_paths,
+    reused = FALSE,
+    plan = plan
+  )
+}
+
+.nbd_read_carbon_slice <- function(carbon_dir, year, resolution = "grid") {
+  yr <- .nbd_prebuilt_year(year)
+  .nbd_read_prebuilt_carbon(
+    .nbd_carbon_slice_path(carbon_dir, yr),
+    year = yr,
+    resolution = resolution
+  )
+}
+
+# Obtain one target year's carbon balance slice under the chosen mode (#1826).
+.nbd_build_carbon_year <- function(
+  year,
+  mode = c("continuous", "rolling_30yr", "prebuilt"),
+  resolution = "grid",
+  spinup_years = 30L,
+  carbon_dir = NULL,
+  carbon_path = NULL,
+  method_grazing = "lpjml"
+) {
+  mode <- rlang::arg_match(mode)
+  resolution <- rlang::arg_match0(resolution, c("grid", "polity"))
+  yr <- .nbd_prebuilt_year(year)
+  if (mode == "prebuilt") {
+    return(.nbd_read_prebuilt_carbon(
+      carbon_path,
+      year = yr,
+      resolution = resolution
+    ))
+  }
+  if (mode == "continuous") {
+    if (is.null(carbon_dir) || !nzchar(carbon_dir)) {
+      cli::cli_abort(
+        "{.arg carbon_dir} is required when {.arg mode} is {.val continuous}."
+      )
+    }
+    return(.nbd_read_carbon_slice(carbon_dir, yr, resolution = resolution))
+  }
+  plan <- .nbd_carbon_march_plan(
+    yr,
+    spinup_years = spinup_years,
+    mode = "rolling_30yr"
+  )
+  blocks_dir <- tempfile("whep_nbd_cb_roll_")
+  on.exit(unlink(blocks_dir, recursive = TRUE), add = TRUE)
+  cb_out <- .nbd_invoke_carbon_builder(
+    resolution = resolution,
+    years = plan$runs[[1L]]$march_years,
+    method_grazing = method_grazing,
+    output_dir = blocks_dir
+  )
+  .nbd_extract_carbon_year(cb_out, yr, resolution = resolution)
+}
+
+# Resolve per-year WHEP_NBD_OUT path for single-year and multi-year runs.
+.nbd_out_path_for_year <- function(out_path, year, multi_year = FALSE) {
+  if (!is.character(out_path) || length(out_path) != 1L || !nzchar(out_path)) {
+    return("")
+  }
+  if (!isTRUE(multi_year)) {
+    return(out_path)
+  }
+  yr <- as.character(as.integer(year))
+  if (grepl("\\{year\\}", out_path)) {
+    return(gsub("\\{year\\}", yr, out_path))
+  }
+  if (grepl("\\.rds$", out_path, ignore.case = TRUE)) {
+    return(sub(
+      "(\\.rds)$",
+      paste0("_", yr, "\\1"),
+      out_path,
+      ignore.case = TRUE
+    ))
+  }
+  file.path(out_path, paste0("nitrogen_balance_", yr, ".rds"))
 }
 
 # Read and validate a pre-built carbon balance table for one year (Option 2 of
@@ -675,17 +1188,34 @@
 }
 
 .nbd_primary_prod <- function(year) {
-  get_primary_production(years = year) |>
+  yr <- sort(unique(as.integer(year)))
+  out <- get_primary_production(years = yr) |>
     .nbd_strip_cb_extracts()
+  if (
+    is.data.frame(out) &&
+      rlang::has_name(out, "year") &&
+      !all(out$year %in% yr)
+  ) {
+    out <- dplyr::filter(out, .data$year %in% yr)
+  }
+  out
 }
 
-# Build the wide CBS for `year` and, when the run needs a rainfed/irrigated
-# split, trim the 1961-2023 yield-bound production slice from the full
-# primary-production build CBS already populated in `.build_cache`, so an
-# isolated subprocess returns both and build_nitrogen_balance() never rebuilds
-# primary production in-process (#1832).
+# Build the wide CBS for `year` (single year or series) and, when the run needs
+# a rainfed/irrigated split, trim the 1961-2023 yield-bound production slice
+# from the full primary-production build CBS already populated in
+# `.build_cache`, so an isolated subprocess returns both and
+# build_nitrogen_balance() never rebuilds primary production in-process (#1832).
 .nbd_cbs_with_regime_prod <- function(year, include_regime = TRUE) {
-  cbs <- get_wide_cbs(years = year)
+  yr <- sort(unique(as.integer(year)))
+  cbs <- get_wide_cbs(years = yr)
+  if (
+    is.data.frame(cbs) &&
+      rlang::has_name(cbs, "year") &&
+      !all(cbs$year %in% yr)
+  ) {
+    cbs <- dplyr::filter(cbs, .data$year %in% yr)
+  }
   regime_prod <- if (isTRUE(include_regime)) {
     .cached_cbs_primary_prod() |>
       .ryr_trim_production()
