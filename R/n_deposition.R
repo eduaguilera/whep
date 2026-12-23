@@ -695,20 +695,74 @@ build_n_deposition <- function(
 # for one -- so an empty species is a broken contract (a failed read, a moved
 # grid, two year spans that do not meet) rather than an absent quantity, and
 # no region of Earth has zero oxidised or zero reduced deposition.
+# Check per year so a multi-year build does not pass when one species covers
+# only a subset of years and the remaining years silently drop to half the
+# deposition via coalesce(..., 0) (whep#1831).
 .nd_check_species <- function(placed) {
-  check_inputs_supplied(
-    placed,
-    c(nhx = "value_g_nhx", noy = "value_g_noy"),
-    details = c(
-      i = "{.field nhx} and {.field noy} are summed into one deposition
-           total, so a species that arrives empty is subtracted from every
-           cell without changing anything a rate or a mass check can see.",
-      i = "Check that both HaNi fields cover the requested {.arg years}, share
-           the longitude convention of {.field data$cell_polity}, and were
-           read at all: {.fun read_n_deposition} reads
-           {.file ndep_nhx.nc} and {.file ndep_noy.nc} separately."
-    )
+  required <- c(nhx = "value_g_nhx", noy = "value_g_noy")
+  details <- c(
+    i = "{.field nhx} and {.field noy} are summed into one deposition
+         total, so a species that arrives empty is subtracted from every
+         cell without changing anything a rate or a mass check can see.",
+    i = "Check that both HaNi fields cover the requested {.arg years}, share
+         the longitude convention of {.field data$cell_polity}, and were
+         read at all: {.fun read_n_deposition} reads
+         {.file ndep_nhx.nc} and {.file ndep_noy.nc} separately."
   )
+  if (
+    nrow(placed) == 0L ||
+      !all(rlang::has_name(placed, required)) ||
+      !rlang::has_name(placed, "year")
+  ) {
+    return(check_inputs_supplied(placed, required, details = details))
+  }
+  missing <- .nd_missing_species_years(placed, required)
+  if (length(missing) == 0L) {
+    return(invisible(placed))
+  }
+  absent <- names(missing)
+  cli::cli_abort(
+    c(
+      "{cli::qty(length(absent))}Input{?s} {.field {absent}}
+       {cli::qty(length(absent))}{?was/were} not supplied.",
+      .nd_missing_year_bullets(missing),
+      x = "An absent input and a measured zero are the same number downstream,
+           so every total that reconciles will go on reconciling while this is
+           missing.",
+      details
+    ),
+    class = "whep_absent_input",
+    absent = absent,
+    missing_years = missing
+  )
+}
+
+.nd_missing_species_years <- function(placed, required) {
+  years <- placed$year
+  all_years <- sort(unique(years), na.last = TRUE)
+  missing <- purrr::imap(required, function(col, species) {
+    vals <- placed[[col]]
+    present <- !is.na(vals) & vals != 0
+    setdiff(all_years, unique(years[present]))
+  })
+  purrr::keep(missing, ~ length(.x) > 0L)
+}
+
+.nd_missing_year_bullets <- function(missing) {
+  lines <- purrr::imap_chr(missing, function(yrs, species) {
+    shown <- utils::head(yrs, 6L)
+    extra <- length(yrs) - length(shown)
+    tail <- if (extra > 0L) {
+      cli::format_inline(" (and {extra} more)")
+    } else {
+      ""
+    }
+    cli::format_inline(
+      "{.field {species}} is missing in {length(yrs)} year{?s}:
+       {.val {shown}}{tail}."
+    )
+  })
+  rlang::set_names(lines, rep("x", length(lines)))
 }
 
 # Combine NHx + NOy mass, convert to a per-hectare rate using the true cell

@@ -407,6 +407,55 @@ testthat::test_that("example = TRUE returns the documented schema", {
   Sys.getenv("WHEP_LPJML_RUN_DIR")
 }
 
+.gn_real_country_grid <- function(cells) {
+  area_ha <- whep:::.cell_area_ha_lat(cells$lat)
+  tibble::tibble(
+    lon = cells$lon,
+    lat = cells$lat,
+    polity_code = "ESP-1800-2025",
+    cell_area_frac = 1,
+    cell_area_ha = area_ha,
+    land_area_ha = area_ha
+  )
+}
+
+testthat::test_that("real LPJmL test country_grid satisfies read_luh2_landuse contract (#1824)", {
+  npp <- .gn_npp_fixture()
+  harvestc <- .gn_harvest_fixture()
+  stand_frac <- .gn_stand_frac_fixture()
+  cells <- unique(rbind(
+    npp[, c("lon", "lat")],
+    stand_frac[, c("lon", "lat")]
+  ))
+  country_grid <- .gn_real_country_grid(cells)
+  states <- tibble::tribble(
+    ~lon, ~lat, ~year, ~land_use, ~fraction,
+    0.25, 0.25, 2000L, "pastr",   0.4,
+    0.25, 0.25, 2000L, "primf",   0.6,
+    0.75, 0.25, 2000L, "pastr",   0.5,
+    0.75, 0.25, 2000L, "primf",   0.5
+  )
+  land_use <- whep::read_luh2_landuse(
+    "grid",
+    years = 2000L,
+    data = list(states = states, country_grid = country_grid)
+  )
+  land_use <- land_use[land_use$land_use == "grassland", ]
+  out <- .gn_build_npp(
+    resolution = "grid",
+    data = list(
+      npp = npp,
+      harvestc = harvestc,
+      stand_frac = stand_frac,
+      country_grid = country_grid,
+      land_use = land_use,
+      excreta = NULL
+    )
+  )
+  testthat::expect_true("polity_code" %in% names(out))
+  testthat::expect_setequal(out$land_use, c("grassland", "natural"))
+})
+
 .gn_read_cftfrac_grassland <- function(run_dir, year) {
   testthat::skip_if_not_installed("ncdf4")
   path <- file.path(run_dir, "cftfrac.nc")
@@ -456,14 +505,7 @@ testthat::test_that("real LPJmL run gives plausible C-input magnitudes", {
     npp[, c("lon", "lat")],
     stand_frac[, c("lon", "lat")]
   ))
-  country_grid <- tibble::tibble(
-    lon = cells$lon,
-    lat = cells$lat,
-    area_code = 1L,
-    cell_area_frac = 1,
-    cell_area_ha = whep:::.cell_area_ha_lat(cells$lat),
-    land_area_ha = whep:::.cell_area_ha_lat(cells$lat)
-  )
+  country_grid <- .gn_real_country_grid(cells)
   land_use <- whep::read_luh2_landuse(
     "grid",
     years = year,
