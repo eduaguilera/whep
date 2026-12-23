@@ -1757,3 +1757,39 @@ test_that("native livestock reconciles lineage, terminal-year and pre-1961 polit
   )
   expect_equal(sum(out_sub$heads), sum(livestock_data$heads), tolerance = 1e-10)
 })
+
+test_that("dual-key livestock pin runs cleanly on legacy area_code-only grid", {
+  dual_ls <- livestock_data |>
+    dplyr::mutate(
+      polity_code = dplyr::if_else(
+        .data$area_code == 1L,
+        "ARM-1991-2025",
+        "AFG-1919-2025"
+      )
+    )
+  expected <- suppressMessages(whep::build_gridded_livestock(
+    livestock_data,
+    gridded_pasture,
+    gridded_cropland,
+    country_grid
+  ))
+  got <- suppressMessages(whep::build_gridded_livestock(
+    dual_ls,
+    gridded_pasture,
+    gridded_cropland,
+    country_grid
+  ))
+  expect_equal(got, expected, tolerance = 1e-12)
+  expect_true("area_code" %in% names(got))
+
+  # Pure polity_code livestock (no area_code) on area_code-only grid still aborts.
+  expect_error(
+    whep::build_gridded_livestock(
+      dplyr::select(dual_ls, -"area_code"),
+      gridded_pasture,
+      gridded_cropland,
+      country_grid
+    ),
+    class = "whep_polity_key"
+  )
+})

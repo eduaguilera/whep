@@ -340,3 +340,49 @@ testthat::test_that("prepared water check inspects only requested years (whep#18
     class = "whep_polity_input_measure"
   )
 })
+
+testthat::test_that("dual-key national pin runs cleanly on legacy area_code-only grid", {
+  # A national pin carrying BOTH polity_code and area_code paired with a legacy
+  # area_code-only grid gracefully falls back to the grid's area_code key,
+  # while a polity_code-only national table still aborts.
+  legacy <- list(
+    country_areas = tibble::tribble(
+      ~year, ~area_code, ~item_prod_code, ~harvested_area_ha,
+      2000L,         1L,             15L,                 30,
+      2000L,         2L,             15L,                 70
+    ),
+    crop_patterns = tibble::tribble(
+      ~lon, ~lat, ~item_prod_code, ~harvest_fraction,
+      0.25, 0.25,             15L,                 1,
+      0.75, 0.25,             15L,                 1
+    ),
+    gridded_cropland = tibble::tribble(
+      ~lon, ~lat, ~year, ~cropland_ha,
+      0.25, 0.25, 2000L,          100,
+      0.75, 0.25, 2000L,          100
+    ),
+    country_grid = tibble::tribble(
+      ~lon, ~lat, ~area_code, ~cell_area_frac,
+      0.25, 0.25,         1L,               1,
+      0.75, 0.25,         2L,               1
+    )
+  )
+  dual <- legacy
+  dual$country_areas$polity_code <- c("ARM-1991-2025", "AFG-1919-2025")
+
+  expected <- suppressMessages(.run_polity_crop(legacy))
+  got <- suppressMessages(.run_polity_crop(dual))
+  testthat::expect_equal(got, expected, tolerance = 1e-12)
+  testthat::expect_true("area_code" %in% names(got))
+
+  # Pure polity_code national (no area_code) on area_code-only grid still aborts.
+  polity_only <- dual
+  polity_only$country_areas <- dplyr::select(
+    polity_only$country_areas,
+    -"area_code"
+  )
+  testthat::expect_error(
+    .run_polity_crop(polity_only),
+    class = "whep_polity_key"
+  )
+})

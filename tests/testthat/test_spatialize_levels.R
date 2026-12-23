@@ -2892,7 +2892,7 @@ testthat::test_that("a back-cast share sets the shape and records the regime", {
 
 testthat::test_that("a longer bridge reports its longest run", {
   bridged <- tibble::tibble(
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     item_prod_code = 15L,
     year = c(1990:1994, 1996L),
     treatment = "luh2_bridged"
@@ -3226,7 +3226,7 @@ testthat::test_that("the conservation warning states the direction it found", {
   over <- tibble::tibble(
     grain = "container",
     year = 2000L,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     item_prod_code = 15L,
     allocated_ha = 600,
     target_ha = 500,
@@ -4471,7 +4471,7 @@ testthat::test_that("a unit short while its sibling absorbs it warns", {
   # a sibling took the hectares, so only the unit rows can show it.
   allocation <- tibble::tibble(
     year = 2000L,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     level_polity_code = c("A-A1-1900-2100", "A-A2-1900-2100"),
     item_prod_code = 15L,
     rainfed_ha = c(0, 200),
@@ -4479,7 +4479,7 @@ testthat::test_that("a unit short while its sibling absorbs it warns", {
   )
   targets <- tibble::tibble(
     year = 2000L,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     level_polity_code = c("A-A1-1900-2100", "A-A2-1900-2100"),
     item_prod_code = 15L,
     target_ha = c(100, 100),
@@ -4503,7 +4503,7 @@ testthat::test_that("two national totals in one group are refused", {
   # is now checked.
   targets <- tibble::tibble(
     year = 2000L,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     level_polity_code = c("A-A1-1900-2100", "A-A2-1900-2100"),
     item_prod_code = 15L,
     target_ha = c(100, 100),
@@ -4525,7 +4525,7 @@ testthat::test_that("two national totals in one group are refused", {
   testthat::expect_equal(ok$target_ha, 250)
   testthat::expect_named(
     ok,
-    c("year", "area_code", "item_prod_code", "target_ha")
+    c("year", "polity_code", "item_prod_code", "target_ha")
   )
 })
 
@@ -4536,7 +4536,7 @@ testthat::test_that("hectares allocated against no target are warned", {
   # absolute half decides it instead.
   allocation <- tibble::tibble(
     year = 2000L,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     level_polity_code = "A-A1-1900-2100",
     item_prod_code = 15L,
     rainfed_ha = 500,
@@ -4544,7 +4544,7 @@ testthat::test_that("hectares allocated against no target are warned", {
   )
   targets <- tibble::tibble(
     year = 2000L,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     level_polity_code = "A-A1-1900-2100",
     item_prod_code = 15L,
     target_ha = 0,
@@ -6258,5 +6258,134 @@ testthat::test_that("year-aware level-0 reporting_area aborts when key or area c
       geographic_key = "reporting_area"
     ),
     "land_area_ha"
+  )
+})
+
+testthat::test_that("level-0 year-aware polity grid keeps unkeyed historical and overlap polities (#1483)", {
+  # Historical polities without a FAOSTAT area_code (AOF-1895-1960,
+  # AUH-1866-1908, OTT-1800-1886) alongside partition and overlap-layer
+  # polities (BLX-1850-1999 sharing a cell with FRA-1919-2025 across differing
+  # interval bounds).
+  hist_part <- tibble::tribble(
+    ~lon,   ~lat,  ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha, ~support_role,
+    -4.25,  14.25, "AOF-1895-1960",       1895L,     1960L,        100000,         80000,   "partition",
+    16.25,  48.25, "AUH-1866-1908",       1866L,     1908L,        100000,         70000,   "partition",
+    16.25,  48.25, "OTT-1800-1886",       1866L,     1908L,        100000,         30000,   "partition",
+     2.75,  50.75, "FRA-1919-2025",       1919L,     2025L,        100000,         40000,   "partition",
+     2.75,  50.75, "BEL-1831-2025",       1919L,     2025L,        100000,         60000,   "partition"
+  )
+  hist_overlap <- tibble::tribble(
+    ~lon,   ~lat,  ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha, ~support_role,
+     2.75,  50.75, "BLX-1850-1999",       1850L,     1999L,        100000,         60000,     "overlap"
+  )
+  hist_all <- dplyr::bind_rows(hist_part, hist_overlap)
+
+  # Direct partition read under geographic_key = "polity" retains all
+  # FAOSTAT-unkeyed historical polities with exact cell_area_frac conservation.
+  part_grid <- whep::read_level_country_grid(
+    level = 0L,
+    support = hist_part,
+    grid_vintage = "year_aware",
+    geographic_key = "polity"
+  )
+  testthat::expect_false("area_code" %in% names(part_grid))
+  testthat::expect_setequal(
+    part_grid$polity_code,
+    c(
+      "AOF-1895-1960",
+      "AUH-1866-1908",
+      "OTT-1800-1886",
+      "FRA-1919-2025",
+      "BEL-1831-2025"
+    )
+  )
+  part_sums <- part_grid |>
+    dplyr::summarise(
+      total = sum(.data$cell_area_frac),
+      .by = c("lon", "lat", "start_year", "end_year")
+    )
+  testthat::expect_equal(
+    part_sums$total,
+    rep(1, nrow(part_sums)),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    part_grid$cell_area_frac[part_grid$polity_code == "AUH-1866-1908"],
+    0.7,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    part_grid$cell_area_frac[part_grid$polity_code == "OTT-1800-1886"],
+    0.3,
+    tolerance = 1e-12
+  )
+
+  # Legacy geographic_key = "reporting_area" still drops unkeyed polities.
+  ra_grid <- suppressWarnings(suppressMessages(
+    whep::read_level_country_grid(
+      level = 0L,
+      support = hist_part,
+      grid_vintage = "year_aware",
+      geographic_key = "reporting_area"
+    )
+  ))
+  testthat::expect_true("area_code" %in% names(ra_grid))
+  testthat::expect_setequal(ra_grid$area_code, c(68L, 255L))
+
+  # Default support = NULL with active_polities loads role = "all" so overlap
+  # polities (BLX-1850-1999) are retained alongside unkeyed historical polities
+  # (AOF-1895-1960) and partition neighbors (FRA-1919-2025), even across
+  # non-coinciding multi-epoch intervals (reference_year = NULL).
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(..., role = "partition") {
+      if (identical(role, "all")) hist_all else hist_part
+    },
+    .package = "whep"
+  )
+  active_set <- c("AOF-1895-1960", "BLX-1850-1999", "FRA-1919-2025")
+  multi <- whep::read_level_country_grid(
+    level = 0L,
+    grid_vintage = "year_aware",
+    geographic_key = "polity",
+    active_polities = active_set
+  )
+  testthat::expect_setequal(multi$polity_code, active_set)
+  multi_sums <- multi |>
+    dplyr::summarise(
+      total = sum(.data$cell_area_frac),
+      .by = c("lon", "lat", "start_year", "end_year")
+    )
+  testthat::expect_equal(
+    multi_sums$total,
+    rep(1, nrow(multi_sums)),
+    tolerance = 1e-12
+  )
+  # Border cell (2.75, 50.75) splits cleanly into [1850,1919), [1919,1999),
+  # [1999,2025).
+  border <- dplyr::filter(multi, .data$lon == 2.75, .data$lat == 50.75) |>
+    dplyr::arrange(.data$start_year, .data$polity_code)
+  testthat::expect_equal(
+    border$start_year,
+    c(1850L, 1919L, 1919L, 1999L)
+  )
+  testthat::expect_equal(
+    border$end_year,
+    c(1919L, 1999L, 1999L, 2025L)
+  )
+  testthat::expect_equal(
+    border$cell_area_frac,
+    c(1, 0.6, 0.4, 1),
+    tolerance = 1e-12
+  )
+
+  # Policy-13 containment guard still aborts when container + descendant coexist.
+  testthat::expect_error(
+    whep::read_level_country_grid(
+      level = 0L,
+      grid_vintage = "year_aware",
+      geographic_key = "polity",
+      active_polities = c("BLX-1850-1999", "BEL-1831-2025")
+    ),
+    class = "whep_error_containment_overlap"
   )
 })
