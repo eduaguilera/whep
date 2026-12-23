@@ -5,11 +5,15 @@ splits, model resolution, pre-CRAN breaking refactors, stale frozen pins,
 statistical gapfilling/backcasting defaults, uncertainty handling, mass-balance
 reconciliation, pre-1961 covariate completeness, sole `polity_code` output
 schemas, graph-driven territorial nesting, active-set spatialization cell
-shares, or autonomous merging of policy-compliant changes.
+shares, trailing archive cutoffs and scenario provenance, mass-conserving
+spatial pooling, continuous historical soil carbon marches, validation-gated
+science defaults and pin catch-ups, or autonomous merging of policy-compliant
+changes.
 
-Policies 1 through 11 were locked by the maintainer on 2026-12-13 and Policies
-12 through 13 on 2026-12-14 so agents can resolve recurring methodological
-forks consistently without blocking on repeated questions.
+Policies 1 through 11 were locked by the maintainer on 2026-12-13, Policies 12
+through 13 on 2026-12-14, and Policies 14 through 18 on 2026-12-23 so agents
+can resolve recurring methodological forks consistently without blocking on
+repeated questions.
 
 ---
 
@@ -79,17 +83,18 @@ forks consistently without blocking on repeated questions.
 
 ## 6. Autonomy on policy-compliant changes
 
-- If a change strictly follows Policies 1 through 13, passes mass-balance and
+- If a change strictly follows Policies 1 through 18, passes mass-balance and
   domain invariants, and passes CI, agents may **implement, measure before and
   after numeric diffs, merge once green, and report the numeric deltas
   afterward** without blocking on maintainer pre-approval.
 - Still pause and ask for:
   - **Irreversible external writes**: publishing or overwriting pins on a
-    remote board, force-pushing shared branches, deleting external data.
-  - **Novel science choices not settled by Policies 1 through 13**: new
-    biophysical coefficients, emission factors, or competing estimation
-    formulas where two rigorous scientific methods disagree without empirical
-    holdout proof.
+    remote board (except mechanical pin catch-ups explicitly authorized by
+    Policy 18), force-pushing shared branches, deleting external data.
+  - **Novel science choices not settled by Policies 1 through 18**: new
+    biophysical coefficients, emission factors, competing estimation formulas
+    where two rigorous scientific methods disagree without empirical holdout
+    proof, or validation-gated default flips held under Policy 18.
 
 ## 7. Empirical statistical defaults (gapfilling, backcasting, reconciliation)
 
@@ -180,3 +185,57 @@ forks consistently without blocking on repeated questions.
   overlap slightly along a shared border (for example China and Myanmar) split
   proportionally (`land_area_ha / sum(land_area_ha)`) so cell shares cleanly
   sum to `1.0`.
+
+## 14. Polity-code-as-ID priority (`#458`)
+
+- Converge every territorial identity, internal join, and data pin onto
+  `polity_code` (epic `#458`). That work stays top priority alongside
+  end-to-end stability of global gridded nitrogen and carbon runs.
+- Retire remaining legacy `area_code` shims (including `.spatial_geo_key()`
+  call sites and `area_code`-keyed spatialization pins) before lower-priority
+  cleanups.
+
+## 15. Trailing cutoffs and scenario provenance (`#1815`, `#1822`)
+
+- Fail loudly by default when an external archive ends before a requested year.
+  Never silently carry forward an earlier slice or mix scenario projections
+  with historical observations under one label.
+- Tag scenario years explicitly in `method_*` provenance columns, such as
+  `"hani_ssp585"` for the 2015-2020 SSP5-8.5 tail of HaNi nitrogen deposition
+  instead of `"hani"`.
+- Where no historical observation exists past an archive's end year, expose an
+  opt-in `hold_last` carry-forward mode that stamps provenance on every carried
+  row instead of silent clamping.
+- Prefer newer observed releases (such as `LUH2-GCB2026`) over permanent
+  carry-forward once a measured before/after diff passes review.
+
+## 16. Mass-conserving spatial pooling on edge gaps (`#1704`, `#1833`)
+
+- Conserve 100% of national mass by default on trace-cropland and minor-crop
+  spatial gaps rather than creating unphysical per-hectare blow-ups or dropping
+  mass silently.
+- Default gridded nitrogen manure allocation to
+  `disposal_method = "polity_room"` to match the soil carbon path (`#1703`).
+  Keep `disposal_method = "over_apply_local"` selectable for sensitivity runs.
+- Default `inst/scripts/run_nitrogen_balance.R` to
+  `component_policy = "pool_missing"`. Pool only `missing_component` spatial
+  gaps with a warning and provenance stamp, and still abort on structural
+  mapping or target faults.
+
+## 17. Continuous soil carbon march for multi-year gridded N (`#1826`)
+
+- Default multi-year gridded nitrogen series to one continuous historical soil
+  carbon march in `build_carbon_balance()`. One shared equilibrium start gives
+  consistent year-to-year soil carbon changes and runs ~20x faster than
+  per-year spin-ups.
+- Keep independent 30-year rolling spin-ups selectable via an explicit option
+  for sensitivity comparison against earlier single-year builds.
+
+## 18. Validation-gated defaults and mechanical pin catch-ups (`#1773`, `#1588`)
+
+- Keep legacy defaults untouched on shipped science upgrades (`#1773`
+  statistical gapfilling and reconciliation defaults, `#1588` IPCC 2019 Tier 1
+  N excretion) until the maintainer reviews the validation diffs.
+- Close clearly superseded draft PRs and autonomously rebuild and upload pins
+  whose upstream mapping fixes are already merged on `main`.
+- Leave active older science PRs untouched so ongoing domain work stays intact.
