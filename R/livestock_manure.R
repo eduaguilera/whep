@@ -42,9 +42,12 @@
 #'     10.96-10.97, weighted over the row's own manure-management split, the
 #'     same split the direct EF3 is weighted over. Pasture/range/paddock N,
 #'     which Table 10.22 does not cover, is priced at the Ch 11 Table 11.3
-#'     FracGASM and FracLEACH-(H) (Eq. 11.9 and 11.10), as the IPCC prices
-#'     grazing deposition; no other WHEP chain prices it, and the direct path
-#'     prices the same N at EF3, so it is counted once. The managed-system
+#'     FracGASM and FracLEACH-(H) (Eq. 11.9 and 11.10) when
+#'     `pasture_n2o = "include"`. [build_nitrogen_balance()] and
+#'     [calculate_soil_n2o()] also price this grazing N on grassland excreta
+#'     rows (`item_cbs_code == 3000`), whereas [build_crop_soil_n2o_extension()]
+#'     omits `F_PRP` on purpose so WHEP's GHG footprint counts it once
+#'     (whep#1524). The managed-system
 #'     fractions are the 2019 table's under either edition, as in
 #'     [apply_management_losses()]: the 2006 Table 10.22 leaves most pairs
 #'     blank.
@@ -54,6 +57,28 @@
 #'
 #'   `method_manure_n2o` records both choices, e.g.
 #'   `indirect_ipcc_2019_per_mms` or `indirect_ipcc_2006_single`.
+#'
+#'   `pasture_n2o` selects whether direct and indirect N2O from grazing
+#'   deposition (`Pasture/Range/Paddock`) are included in `manure_n2o_direct`,
+#'   `manure_n2o_indirect` and `manure_n2o_total` (whep#1524):
+#'   * `"include"` (default): include the grazing share (priced at IPCC 2019
+#'     Vol 4 Ch 11 Table 11.1 `EF3PRP` for direct N2O and Table 11.3
+#'     `FracGASM` and `FracLEACH-(H)` for indirect N2O) inside the manure N2O
+#'     totals, and also report it apart in `manure_n2o_direct_pasture` and
+#'     `manure_n2o_indirect_pasture`. Keeps [build_livestock_ghg_extension()]
+#'     complete because [build_crop_soil_n2o_extension()] omits `F_PRP`.
+#'   * `"exclude"`: zero the `Pasture/Range/Paddock` share in direct and
+#'     indirect manure N2O (`manure_n2o_direct_pasture = 0`,
+#'     `manure_n2o_indirect_pasture = 0`) and stamp `pasture_n2o_excluded` in
+#'     `method_manure_n2o`. The resulting totals cover managed manure systems
+#'     only (IPCC Vol 4 Ch 10 categories `3A2` direct and `3C6` indirect;
+#'     UNFCCC CRF `3.B.2`). Use this when combining livestock manure N2O with a
+#'     managed-soils chain that prices grazing excreta under IPCC Ch 11
+#'     (`3C4`/`3C5`; UNFCCC CRF `3.D`), such as [build_nitrogen_balance()] or
+#'     [calculate_soil_n2o()], or when comparing against a
+#'     manure-management-only inventory. Manure CH4 is unchanged because IPCC
+#'     Ch 10 includes `Pasture/Range/Paddock` CH4 under Manure Management
+#'     (`3A2`, CRF `3.B.1`).
 #'
 #'   `enteric_ef_source` selects the Tier 1 enteric CH4 emission factors.
 #'   Although it sits among the manure-engine options, it governs the enteric
@@ -1257,13 +1282,15 @@ NULL
       .manure_ef3(opt$ef3_source, opt$slurry_crust),
       livestock_constants$n_to_n2o,
       opt$mms_region,
-      opt$mms_shares
+      opt$mms_shares,
+      opt$pasture_n2o
     ) |>
     .stamp_assumption(
       "method_manure_n2o",
       paste0("ef3_", .ef3_method_tag(opt$ef3_source, opt$slurry_crust)),
       TRUE
-    )
+    ) |>
+    .stamp_pasture_excluded(opt$pasture_n2o)
 }
 
 #' Direct N2O weighted over the row's manure-management distribution.
@@ -1283,8 +1310,10 @@ NULL
   ef3_tbl,
   n2o_to_n,
   mms_region = "as_available",
-  mms_shares = "gleam_2_0"
+  mms_shares = "gleam_2_0",
+  pasture_n2o = "include"
 ) {
+  exclude_pasture <- identical(pasture_n2o, "exclude")
   data <- data |>
     dplyr::mutate(row_id_n2o = dplyr::row_number())
 
@@ -1305,8 +1334,16 @@ NULL
     dplyr::left_join(ef3_tbl, by = c("mms_type", "ef3_class")) |>
     .check_mms_matched("ef3") |>
     dplyr::summarise(
-      weighted_ef3 = sum(fraction * ef3),
-      weighted_ef3_pasture = sum(fraction * ef3 * .is_pasture_mms(mms_type)),
+      weighted_ef3 = if (exclude_pasture) {
+        sum(fraction * ef3 * !.is_pasture_mms(mms_type))
+      } else {
+        sum(fraction * ef3)
+      },
+      weighted_ef3_pasture = if (exclude_pasture) {
+        0
+      } else {
+        sum(fraction * ef3 * .is_pasture_mms(mms_type))
+      },
       mms_basis = dplyr::first(mms_basis),
       .by = row_id_n2o
     )
@@ -1345,6 +1382,25 @@ NULL
 #' @noRd
 .is_pasture_mms <- function(mms_type) {
   mms_type == "Pasture/Range/Paddock"
+}
+
+#' Stamp `pasture_n2o_excluded` once into `method_manure_n2o` when active.
+#' @noRd
+.stamp_pasture_excluded <- function(data, pasture_n2o) {
+  if (!identical(pasture_n2o, "exclude")) {
+    return(data)
+  }
+  already <- if (rlang::has_name(data, "method_manure_n2o")) {
+    grepl("pasture_n2o_excluded", data$method_manure_n2o, fixed = TRUE)
+  } else {
+    rep(FALSE, nrow(data))
+  }
+  .stamp_assumption(
+    data,
+    "method_manure_n2o",
+    "pasture_n2o_excluded",
+    !already
+  )
 }
 
 #' Fail closed on a row that resolved no weighted EF3.
@@ -1414,12 +1470,14 @@ NULL
       "method_manure_n2o",
       paste0("indirect_", edition, "_", opt$indirect_n2o_fractions),
       TRUE
-    )
+    ) |>
+    .stamp_pasture_excluded(opt$pasture_n2o)
 }
 
 #' The volatilised and leached N fractions of each row, in row order.
 #'
-#' `frac_gas` and `frac_leach` price all the row's N; `frac_gas_pasture` and
+#' `frac_gas` and `frac_leach` price all the row's N (or managed manure only
+#' when `pasture_n2o = "exclude"`); `frac_gas_pasture` and
 #' `frac_leach_pasture` are the part of them carried by its
 #' Pasture/Range/Paddock share, so the grazing N2O can be reported apart
 #' (whep#1524).
@@ -1432,9 +1490,13 @@ NULL
 .indirect_n2o_fractions <- function(data, opt) {
   split <- .indirect_mms_split(data, opt)
   if (identical(opt$indirect_n2o_fractions, "single")) {
-    return(.single_indirect_fractions(split, opt$indirect_n2o_source))
+    return(.single_indirect_fractions(
+      split,
+      opt$indirect_n2o_source,
+      opt$pasture_n2o
+    ))
   }
-  .weighted_indirect_fractions(split, opt$indirect_n2o_source)
+  .weighted_indirect_fractions(split, opt$indirect_n2o_source, opt$pasture_n2o)
 }
 
 #' Each row's manure-management split, keyed by `row_id_indirect`.
@@ -1467,26 +1529,46 @@ NULL
 
 #' One fraction on all of a row's N; its pasture part is the pasture share.
 #' @noRd
-.single_indirect_fractions <- function(split, edition) {
+.single_indirect_fractions <- function(
+  split,
+  edition,
+  pasture_n2o = "include"
+) {
+  exclude_pasture <- identical(pasture_n2o, "exclude")
   gas <- .get_indirect_param("frac_gasms", edition)
   leach <- .get_indirect_param("frac_leach", edition)
   split |>
     dplyr::summarise(
       pasture = sum(fraction * .is_pasture_mms(mms_type)),
+      frac_gas = if (exclude_pasture) {
+        gas * sum(fraction * !.is_pasture_mms(mms_type))
+      } else {
+        gas
+      },
+      frac_leach = if (exclude_pasture) {
+        leach * sum(fraction * !.is_pasture_mms(mms_type))
+      } else {
+        leach
+      },
       .by = row_id_indirect
     ) |>
     dplyr::arrange(row_id_indirect) |>
     dplyr::transmute(
-      frac_gas = gas,
-      frac_leach = leach,
-      frac_gas_pasture = gas * pasture,
-      frac_leach_pasture = leach * pasture
+      frac_gas = .data$frac_gas,
+      frac_leach = .data$frac_leach,
+      frac_gas_pasture = if (exclude_pasture) 0 else gas * .data$pasture,
+      frac_leach_pasture = if (exclude_pasture) 0 else leach * .data$pasture
     )
 }
 
 #' Table 10.22 fractions weighted over each row's manure-management split.
 #' @noRd
-.weighted_indirect_fractions <- function(split, edition) {
+.weighted_indirect_fractions <- function(
+  split,
+  edition,
+  pasture_n2o = "include"
+) {
+  exclude_pasture <- identical(pasture_n2o, "exclude")
   split |>
     dplyr::left_join(
       .indirect_mms_fractions(edition),
@@ -1495,10 +1577,26 @@ NULL
     .check_indirect_matched() |>
     dplyr::mutate(pasture = .is_pasture_mms(mms_type)) |>
     dplyr::summarise(
-      frac_gas = sum(fraction * frac_gas_ms),
-      frac_leach = sum(fraction * frac_leach_ms),
-      frac_gas_pasture = sum(fraction * frac_gas_ms * pasture),
-      frac_leach_pasture = sum(fraction * frac_leach_ms * pasture),
+      frac_gas = if (exclude_pasture) {
+        sum(fraction * frac_gas_ms * !pasture)
+      } else {
+        sum(fraction * frac_gas_ms)
+      },
+      frac_leach = if (exclude_pasture) {
+        sum(fraction * frac_leach_ms * !pasture)
+      } else {
+        sum(fraction * frac_leach_ms)
+      },
+      frac_gas_pasture = if (exclude_pasture) {
+        0
+      } else {
+        sum(fraction * frac_gas_ms * pasture)
+      },
+      frac_leach_pasture = if (exclude_pasture) {
+        0
+      } else {
+        sum(fraction * frac_leach_ms * pasture)
+      },
       .by = row_id_indirect
     ) |>
     dplyr::arrange(row_id_indirect) |>
@@ -1543,8 +1641,10 @@ NULL
 #' prices its volatilisation and leaching under managed soils, at FracGASM and
 #' FracLEACH-(H) of Ch 11 Table 11.3 (2019 Refinement Eq. 11.9 and 11.10;
 #' 0.21 and 0.24, or 0.20 and 0.30 in the 2006 Guidelines). The direct path
-#' prices the same N at EF3_PRP, and `build_crop_soil_n2o_extension()` prices
-#' only manure applied to soils, so this is the one place it is counted.
+#' prices the same N at EF3_PRP. `build_crop_soil_n2o_extension()` prices
+#' only manure applied to soils so the GHG footprint counts it once here, while
+#' `build_nitrogen_balance()` also prices grazing excreta on grassland item 3000
+#' (whep#1524; set `options = list(pasture_n2o = "exclude")` to exclude it here).
 #' Like the single form before whep#1365, FracLEACH-(H) is applied in every
 #' climate, though both editions take it as zero in dry ones.
 #' @noRd
@@ -1682,6 +1782,7 @@ NULL
     ef3_source = "ipcc_2019",
     slurry_crust = "half",
     indirect_n2o_fractions = "per_mms",
+    pasture_n2o = "include",
     nex_source = "ipcc_2019",
     nex_missing = "error"
   )
@@ -1707,6 +1808,7 @@ NULL
   ef3_source <- opt$ef3_source
   slurry_crust <- opt$slurry_crust
   indirect_n2o_fractions <- opt$indirect_n2o_fractions
+  pasture_n2o <- opt$pasture_n2o
   nex_source <- opt$nex_source
   nex_missing <- opt$nex_missing
   list(
@@ -1746,6 +1848,7 @@ NULL
       indirect_n2o_fractions,
       c("per_mms", "single")
     ),
+    pasture_n2o = rlang::arg_match(pasture_n2o, c("include", "exclude")),
     nex_source = rlang::arg_match(nex_source, c("ipcc_2019", "as_shipped")),
     nex_missing = rlang::arg_match(nex_missing, c("error", "as_shipped"))
   )
