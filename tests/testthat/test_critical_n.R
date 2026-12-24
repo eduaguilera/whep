@@ -1119,6 +1119,55 @@ testthat::test_that("binding_threshold is a deprecated alias of the exc map", {
   testthat::expect_equal(spec$file, "threshold_exc_all.asc")
 })
 
+testthat::test_that("build_critical_n_binding supports method = 'reproduced' offline", {
+  reproduced <- tibble::tribble(
+    ~cell_id, ~lon, ~lat, ~critical_threshold, ~critical_land_use, ~critical_n_surplus_kgn_ha, ~current_n_surplus_kgn_ha,
+    1L,       0.25, 0.25, "de",                "ara",              10,                         25,
+    1L,       0.25, 0.25, "gw",                "ara",              20,                         25,
+    1L,       0.25, 0.25, "sw",                "ara",              30,                         25,
+    1L,       0.25, 0.25, "mi",                "ara",              10,                         25,
+    2L,       0.75, 0.25, "de",                "ara",              40,                         15,
+    2L,       0.75, 0.25, "gw",                "ara",              40,                         15,
+    2L,       0.75, 0.25, "sw",                "ara",              40,                         15,
+    2L,       0.75, 0.25, "mi",                "ara",              40,                         15
+  )
+  calls <- 0L
+  testthat::local_mocked_bindings(
+    calculate_critical_n = function(...) {
+      calls <<- calls + 1L
+      reproduced
+    }
+  )
+  out <- whep::build_critical_n_binding(
+    land_use = "ara",
+    dir = "archive",
+    method = "reproduced"
+  )
+  # Single calculate_critical_n() evaluation, not seven separate reads.
+  testthat::expect_equal(calls, 1L)
+  testthat::expect_equal(
+    out$binding_threshold,
+    c("deposition", "yield_potential_cap")
+  )
+  testthat::expect_true(all(out$binding_matches_mi))
+  testthat::expect_equal(unique(out$method_critical_n), "reproduced")
+})
+
+testthat::test_that("build_critical_n_binding refuses mixed methods and bad method values", {
+  layers <- .binding_layers(.binding_values())
+  layers$de$method_critical_n <- "reproduced"
+  layers$gw$method_critical_n <- "archive"
+  exceedance <- .binding_exceedance(rep(-1, 7))
+  testthat::expect_error(
+    whep::build_critical_n_binding(layers, exceedance, land_use = "ara"),
+    class = "whep_critn_mixed_method"
+  )
+  testthat::expect_error(
+    whep::build_critical_n_binding(method = "invalid", example = TRUE),
+    "method"
+  )
+})
+
 # ---- real archive: the binding surface --------------------------------------
 
 testthat::test_that("the real binding surface is complete and flags mi gaps", {

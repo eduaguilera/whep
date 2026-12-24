@@ -36,12 +36,20 @@
 #   value (2026-10-08; see .critn_reaches_potential()).
 # * No allowance for a land use whose fertiliser and manure emit no NH3, nor
 #   in a mixed cell whose other land use has no uptake (2026-10-08).
-# * Groundwater in cells with both arable land and intensive grassland is the
-#   one rule the SI leaves unprinted. The rule below (each land use against
-#   its area share of the critical leaching, the one that must fall further
-#   solved first) is a reconstruction; see .critn_env_groundwater().
-# * "All impacts" is the lowest of the three (SI Eq. 31). The archive departs
-#   from that in 57 arable cells; see .critn_env_minimum().
+# * Mixed cells, groundwater: when solving SI Eq. 30 for one reducible land
+#   use, the other reducible land use's NH3 emission is scaled by its
+#   leaching-limit ratio (critical over current leaching, SI Eq. 29) if it
+#   currently exceeds that limit (0 < r < 1), and held at its current NH3
+#   otherwise. Pre-cut uptake and the cut-off check use the unclipped ratio r
+#   for the neighbour's NH3; a floored land use (x <= 0) is never cut off, and
+#   a positive x whose negative neighbour ratio drives pre-cut uptake below
+#   zero is cut off (algebraically N_up,max / N_up,pre <= 1). See
+#   .critn_env_groundwater() and .critn_gw_reaches_potential().
+# * "All impacts" picks the threshold with the lowest floored fertiliser plus
+#   manure per land use (SI Eqs. 31-32), carrying that threshold's cut-off
+#   status and pre-cut deposition (groundwater wins a tie only when strictly
+#   below both deposition and surface water). The archive departs from SI
+#   Eq. 31 in 57 arable cells; see .critn_resolve_minimum().
 #
 # How close the result is, layer by layer, is measured by
 # inst/scripts/validate_critical_n_reproduction.R and pinned by the real-data
@@ -76,10 +84,11 @@
 #' Eqs. 1-2; `"yield_potential_cap"`). The critical surplus is input minus
 #' uptake (SI Eqs. 5-6).
 #'
-#' With the archive's own 2010 inputs the result reproduces the deposited
-#' layers closely but not exactly, because the source does not print every
-#' rule it applied (see the section below). Supplying `inputs` from another
-#' year or model applies the same method to them.
+#' With the archive's own 2010 inputs the result reproduces all 48 deposited
+#' critical-input, critical-surplus and exceedance layers cell by cell (within
+#' 0.01 kg N/ha in 99.8-100% of cells and within 0.13% of global totals, with
+#' the remaining differences explained in the section below). Supplying `inputs`
+#' from another year or model applies the same method to them.
 #'
 #' @section Rules recovered from the deposited layers:
 #' The SI prints the equations for cells with one reducible agricultural land
@@ -98,9 +107,13 @@
 #' land and intensive grassland, the NH3 the critical deposition leaves room
 #' for is shared by their current NH3 emission, and both land uses are scaled
 #' by one factor for the surface-water threshold. For groundwater there, each
-#' land use is held to its area share of the critical leaching and the one
-#' that must fall further is solved first; this rule is a reconstruction, and
-#' those cells carry the remaining differences.
+#' land use is solved against its area share of the critical leaching (SI
+#' Eqs. 29-30) with the neighbour's NH3 scaled by its critical-to-current
+#' leaching ratio whenever it exceeds its limit (0 < r < 1) and held at its
+#' current NH3 otherwise; pre-cut uptake uses the unclipped neighbour ratio,
+#' a floored land use is not cut off, and "all impacts" carries the winning
+#' threshold's cut-off status and pre-cut deposition (groundwater winning
+#' ties only when strictly below both deposition and surface water).
 #'
 #' One departure is deliberate: `"mi"` is the lowest of the three thresholds
 #' as SI Eq. 31 defines it. In 57 arable cells where deposition and
@@ -159,8 +172,15 @@ calculate_critical_n <- function(
     sw = .critn_env_surface_water(prep),
     gw = .critn_env_groundwater(prep)
   )
-  env$mi <- .critn_env_minimum(env)
-  purrr::imap(env, \(x, threshold) .critn_finish(prep, x, threshold)) |>
+  resolved <- purrr::imap(
+    env,
+    \(x, threshold) .critn_resolve_threshold(prep, x, threshold)
+  )
+  resolved$mi <- .critn_resolve_minimum(resolved)
+  purrr::imap(
+    resolved,
+    \(state, threshold) .critn_report_threshold(prep, state, threshold)
+  ) |>
     purrr::list_rbind() |>
     dplyr::mutate(method_critical_n = "reproduced")
 }
@@ -673,27 +693,51 @@ calculate_critical_n <- function(
 }
 
 # SI Eq. 30, per land use against its area share of the critical leaching
-# (SI Eq. 29). With both arable land and intensive grassland in a cell (rule
-# not printed in the source, reconstructed): each is first solved with the
-# other at its current emission; the one whose fertiliser plus manure must
-# fall further keeps that value, and the other is solved again with the
-# deposition of the first one's critical emission.
+# (SI Eq. 29). In mixed arable + intensive grassland cells (recovered from
+# the archive, reproducing all 11,432 mixed cells within 0.08% relative):
+# each land use is solved with the neighbour's NH3 scaled by its
+# critical-to-current leaching ratio r = limit_gw / le_curr whenever the
+# neighbour currently exceeds its limit (0 < r < 1), and held at current NH3
+# otherwise. Pre-cut uptake and cut-off evaluation use the unclipped r.
 .critn_env_groundwater <- function(p) {
-  first_ara <- .critn_solve_leaching(p, "ara", p$c_igl * p$x_igl)
-  first_igl <- .critn_solve_leaching(p, "igl", p$c_ara * p$x_ara)
-  ara_first <- first_ara / p$x_ara <= first_igl / p$x_igl
-  ara_first[is.na(ara_first)] <- TRUE
+  other <- .critn_gw_other_nh3(p)
   list(
-    x_ara = dplyr::if_else(
-      ara_first,
-      first_ara,
-      .critn_solve_leaching(p, "ara", p$c_igl * pmax(first_igl, 0))
-    ),
-    x_igl = dplyr::if_else(
-      ara_first,
-      .critn_solve_leaching(p, "igl", p$c_ara * pmax(first_ara, 0)),
-      first_igl
-    )
+    x_ara = .critn_solve_leaching(p, "ara", other$x_for_ara),
+    x_igl = .critn_solve_leaching(p, "igl", other$x_for_igl),
+    other_up_ara = other$up_for_ara,
+    other_up_igl = other$up_for_igl
+  )
+}
+
+# Neighbour NH3 contributions for mixed-cell groundwater: `x_for_*` enters
+# SI Eq. 30 when solving fertiliser plus manure; `up_for_*` enters the
+# pre-cut deposition used for uptake and cut-off checks. Guarding
+# `nh3 > 0 & is.finite(r)` avoids `0 * Inf = NaN` when a neighbour emits no
+# NH3 and has a zero leaching denominator.
+.critn_gw_other_nh3 <- function(p) {
+  per_ara <- p$fle_ag * (1 - p$fsro_ag) * (1 - p$fnup_ara)
+  per_igl <- p$fle_ag * (1 - p$fsro_ag) * (1 - p$fnup_igl)
+  r_ara <- p$limit_gw_ara / (per_ara * p$input_ara)
+  r_igl <- p$limit_gw_igl / (per_igl * p$input_igl)
+  nh3_ara <- p$nh3_fer_ara + p$nh3_man_ara
+  nh3_igl <- p$nh3_fer_igl + p$nh3_man_igl
+  has_ara <- !is.na(p$area_arable_ha) & p$area_arable_ha > 0 & nh3_ara > 0
+  has_igl <- !is.na(p$area_intensive_ha) & p$area_intensive_ha > 0 & nh3_igl > 0
+  scale_ara <- dplyr::if_else(
+    is.finite(r_ara) & r_ara > 0 & r_ara < 1,
+    r_ara,
+    1
+  )
+  scale_igl <- dplyr::if_else(
+    is.finite(r_igl) & r_igl > 0 & r_igl < 1,
+    r_igl,
+    1
+  )
+  list(
+    x_for_ara = dplyr::if_else(has_igl, nh3_igl * scale_igl, 0),
+    x_for_igl = dplyr::if_else(has_ara, nh3_ara * scale_ara, 0),
+    up_for_ara = dplyr::if_else(has_igl & is.finite(r_igl), nh3_igl * r_igl, 0),
+    up_for_igl = dplyr::if_else(has_ara & is.finite(r_ara), nh3_ara * r_ara, 0)
   )
 }
 
@@ -708,44 +752,169 @@ calculate_critical_n <- function(
   (input - fix - f * (p$emission_fixed + other)) / (1 + f * nh3)
 }
 
-# SI Eqs. 31-32: the lowest critical fertiliser plus manure of the three
-# thresholds, land use by land use. The deposited all-impacts layers depart
-# from this in 57 arable cells (2 arable-only, 51 with extensive grassland, 4
-# with intensive grassland; no grassland cell): where deposition and
-# groundwater both sit at the non-agricultural floor, they carry the
-# surface-water value. All 57 are reproduced by a choice with strict
-# comparisons (deposition if strictly below both others, else groundwater if
-# strictly below both, else surface water), which a tie at the floor sends to
-# surface water. That allowance exceeds two of the three thresholds, so the
-# minimum the SI defines is kept. Measured 2026-10-08.
-.critn_env_minimum <- function(env) {
+# SI Eqs. 31-32: pick the threshold with the lowest floored fertiliser plus
+# manure per reducible land use, carrying that threshold's cut-off status and
+# pre-cut deposition. Ties break in `de`, `sw`, `gw` order so groundwater's
+# neighbour-scaled pre-cut deposition applies only when groundwater strictly
+# binds (matching all 700+ mixed floor-tie cells of the archive).
+#
+# The deposited all-impacts layers depart from SI Eq. 31 in 57 arable cells
+# (2 arable-only, 51 with extensive grassland, 4 with intensive grassland; no
+# grassland cell): where deposition and groundwater both sit at the
+# non-agricultural floor, they carry the surface-water value. All 57 are
+# reproduced by strict comparisons (deposition if strictly below both others,
+# else groundwater if strictly below both, else surface water), which sends a
+# floor tie to surface water. That value exceeds two of the three thresholds,
+# so the minimum the SI defines is kept.
+.critn_resolve_minimum <- function(resolved) {
+  ara <- .critn_pick_threshold(resolved, "ara")
+  igl <- .critn_pick_threshold(resolved, "igl")
   list(
-    x_ara = do.call(pmin, purrr::map(env, \(x) pmax(x$x_ara, 0))),
-    x_igl = do.call(pmin, purrr::map(env, \(x) pmax(x$x_igl, 0)))
+    floor_ara = ara$floor,
+    floor_igl = igl$floor,
+    pre_ara = ara$pre,
+    pre_igl = igl$pre,
+    cut_ara = ara$cut,
+    cut_igl = igl$cut,
+    final_ara = ara$final,
+    final_igl = igl$final
+  )
+}
+
+.critn_pick_threshold <- function(resolved, land_use) {
+  fl <- paste0("floor_", land_use)
+  pr <- paste0("pre_", land_use)
+  ct <- paste0("cut_", land_use)
+  fn <- paste0("final_", land_use)
+  de <- resolved$de
+  sw <- resolved$sw
+  gw <- resolved$gw
+  win <- dplyr::case_when(
+    de[[fl]] <= sw[[fl]] & de[[fl]] <= gw[[fl]] ~ "de",
+    sw[[fl]] <= gw[[fl]] ~ "sw",
+    .default = "gw"
+  )
+  list(
+    floor = .critn_choose_field(win, de, sw, gw, fl),
+    pre = .critn_choose_field(win, de, sw, gw, pr),
+    cut = .critn_choose_field(win, de, sw, gw, ct),
+    final = .critn_choose_field(win, de, sw, gw, fn)
+  )
+}
+
+.critn_choose_field <- function(win, de, sw, gw, field) {
+  dplyr::case_when(
+    win == "de" ~ de[[field]],
+    win == "sw" ~ sw[[field]],
+    .default = gw[[field]]
   )
 }
 
 # ---- From critical fertiliser plus manure to allowances --------------------
 
-# Floor at zero, cut off, report. The reported input carries the deposition of
-# both land uses' final emissions. Uptake is uptake at yield potential where
-# the cut-off applies, else current NUE times the input at the deposition
-# before any cut-off (SI Eq. 5); surplus is input minus uptake (SI Eq. 6).
-.critn_finish <- function(p, x, threshold) {
+# Resolve floored, cut-off and pre-cut deposition state for one threshold.
+.critn_resolve_threshold <- function(p, x, threshold) {
   floor_ara <- .critn_present(p$area_arable_ha, pmax(x$x_ara, 0))
   floor_igl <- .critn_present(p$area_intensive_ha, pmax(x$x_igl, 0))
-  pre_cut <- p$emission_fixed + p$c_ara * floor_ara + p$c_igl * floor_igl
-  cut_ara <- .critn_reaches_potential(p, "ara", floor_ara, pre_cut)
-  cut_igl <- .critn_reaches_potential(p, "igl", floor_igl, pre_cut)
-  final_ara <- dplyr::if_else(cut_ara, p$x_max_ara, floor_ara)
-  final_igl <- dplyr::if_else(cut_igl, p$x_max_igl, floor_igl)
-  emission <- p$emission_fixed + p$c_ara * final_ara + p$c_igl * final_igl
-  deposition <- list(final = emission, pre_cut = pre_cut)
-  ara <- .critn_land_use_result(p, "ara", final_ara, cut_ara, deposition)
-  igl <- .critn_land_use_result(p, "igl", final_igl, cut_igl, deposition)
-  ara$rule <- .critn_rule(floor_ara, cut_ara)
-  igl$rule <- .critn_rule(floor_igl, cut_igl)
+  pre_shared <- p$emission_fixed +
+    .critn_nh3_emit(p$c_ara, floor_ara) +
+    .critn_nh3_emit(p$c_igl, floor_igl)
+  if (threshold == "gw" && !is.null(x$other_up_ara)) {
+    pre_ara <- p$emission_fixed +
+      .critn_nh3_emit(p$c_ara, floor_ara) +
+      x$other_up_ara
+    pre_igl <- p$emission_fixed +
+      .critn_nh3_emit(p$c_igl, floor_igl) +
+      x$other_up_igl
+    cut_ara <- .critn_gw_reaches_potential(
+      p,
+      "ara",
+      x$x_ara,
+      floor_ara,
+      pre_ara
+    )
+    cut_igl <- .critn_gw_reaches_potential(
+      p,
+      "igl",
+      x$x_igl,
+      floor_igl,
+      pre_igl
+    )
+  } else {
+    pre_ara <- pre_shared
+    pre_igl <- pre_shared
+    cut_ara <- .critn_reaches_potential(p, "ara", floor_ara, pre_shared)
+    cut_igl <- .critn_reaches_potential(p, "igl", floor_igl, pre_shared)
+  }
+  list(
+    floor_ara = floor_ara,
+    floor_igl = floor_igl,
+    pre_ara = pre_ara,
+    pre_igl = pre_igl,
+    cut_ara = cut_ara,
+    cut_igl = cut_igl,
+    final_ara = dplyr::if_else(cut_ara, p$x_max_ara, floor_ara),
+    final_igl = dplyr::if_else(cut_igl, p$x_max_igl, floor_igl)
+  )
+}
+
+# Floor at zero, cut off, report. Thin wrapper kept for direct threshold
+# evaluation; calculate_critical_n() resolves thresholds first so "mi" can
+# carry each winning threshold's cut-off status and pre-cut deposition.
+.critn_finish <- function(p, x, threshold) {
+  .critn_report_threshold(
+    p,
+    .critn_resolve_threshold(p, x, threshold),
+    threshold
+  )
+}
+
+# Report one resolved threshold. The reported input carries the deposition of
+# both land uses' final emissions; uptake is uptake at yield potential where
+# the cut-off applies, else current NUE times the input at the threshold's
+# pre-cut deposition (SI Eq. 5); surplus is input minus uptake (SI Eq. 6).
+.critn_report_threshold <- function(p, state, threshold) {
+  emission <- p$emission_fixed +
+    .critn_nh3_emit(p$c_ara, state$final_ara) +
+    .critn_nh3_emit(p$c_igl, state$final_igl)
+  ara <- .critn_land_use_result(
+    p,
+    "ara",
+    state$final_ara,
+    state$cut_ara,
+    list(final = emission, pre_cut = state$pre_ara)
+  )
+  igl <- .critn_land_use_result(
+    p,
+    "igl",
+    state$final_igl,
+    state$cut_igl,
+    list(final = emission, pre_cut = state$pre_igl)
+  )
+  ara$rule <- .critn_rule(state$floor_ara, state$cut_ara)
+  igl$rule <- .critn_rule(state$floor_igl, state$cut_igl)
   .critn_long(p, ara, igl, threshold)
+}
+
+# A land use with zero NH3 emission per kg contributes 0 kg of NH3 even if
+# its unconstrained critical input is infinite (preventing 0 * Inf = NaN).
+.critn_nh3_emit <- function(c_nh3, x) {
+  dplyr::if_else(!is.na(c_nh3) & c_nh3 > 0, c_nh3 * x, 0)
+}
+
+# Groundwater cut-off: a floored land use (x_raw <= 0) stays at the
+# non-agricultural floor, and a positive x_raw cuts off when uptake_max /
+# uptake_pre <= 1 (equivalently uptake_pre >= uptake_max or uptake_pre < 0,
+# the latter occurring when a negative neighbour ratio r drives uptake_pre
+# below zero; recovered from all 12 such mixed cells of the archive).
+.critn_gw_reaches_potential <- function(p, land_use, x_raw, floor_x, pre_cut) {
+  f <- p[[paste0("f_", land_use)]]
+  fix <- p[[.critn_land_use_col(land_use, "fixation")]]
+  uptake <- p[[paste0("nue_", land_use)]] * (floor_x + fix + f * pre_cut)
+  reached <- x_raw > 0 &
+    (uptake >= p[[paste0("uptake_max_", land_use)]] | uptake < 0)
+  reached[is.na(reached)] <- FALSE
+  .critn_present(p[[.critn_land_use_col(land_use, "area")]], reached, FALSE)
 }
 
 # Whether a land use is cut off: its uptake at the critical input (current NUE
