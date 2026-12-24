@@ -648,6 +648,14 @@
   )
 }
 
+# Historical trade reader for the frozen `historical-trade-exports` and
+# `historical-trade-imports` pins (20260325T121518Z-d548c /
+# 20260325T121523Z-72a63). See `?whep_inputs` (section "Historical trade pins")
+# and whep#1329 for the verified multi-source composition, verified upstream
+# compilation defects (Spanish decimal-comma stripping behind whep#1117,
+# stacked with an unverified upstream unit on USA item 831 behind whep#1085,
+# plus pre-1900 USA ASCN/statab + HSCT_1910 double-summing), and the
+# unverified external assembly script.
 .read_historical_trade <- function(
   years = NULL,
   reference = NULL,
@@ -1024,8 +1032,12 @@
 #     including nineteenth-century British flax, cotton, linseed and cheese
 #     imports that are simply larger than modern Britain's.
 #
-# So the pin is wrong at the producer and has to be fixed there, against the
-# source the byte-copied `total_exports.csv` came from. This screen only
+# So the pin is wrong at the producer and has to be fixed there (whep#1329
+# verified that whep#1117 comes from Spanish decimal-comma stripping on 4,316
+# USA FAOdataset rows plus 748 Mitchell rows, and whep#1085 stacks that comma
+# stripping onto an unverified upstream unit in USA "Tobacco." = 11513,6; the
+# original assembly script for `total_exports.csv` / `total_imports.csv`
+# remains unverified external lineage -- see `?whep_inputs`). This screen only
 # refuses to consume it silently, and now reports the reporter-level class
 # as well so the ten-fold block is visible at all.
 #

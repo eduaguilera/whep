@@ -262,3 +262,21 @@ test_that("\"correct\" is the default hist_trade_scale", {
     "correct"
   )
 })
+
+test_that("historical trade pins match documented frozen versions (#1329)", {
+  hist_pins <- whep::whep_inputs |>
+    dplyr::filter(
+      alias %in% c("historical-trade-exports", "historical-trade-imports")
+    ) |>
+    dplyr::arrange(alias)
+
+  expect_identical(
+    hist_pins$alias,
+    c("historical-trade-exports", "historical-trade-imports")
+  )
+  expect_identical(
+    hist_pins$version,
+    c("20260325T121518Z-d548c", "20260325T121523Z-72a63")
+  )
+  expect_identical(hist_pins$access, c("public", "public"))
+})

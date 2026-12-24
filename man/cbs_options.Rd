@@ -228,7 +228,22 @@ FAOSTAT verbatim (all 18,531 overlapping rows agree to machine
 precision), FAOSTAT itself starts in 1961, so no pre-1961 row has a
 per-row anchor, and nineteenth-century Britain genuinely imported more
 flax fibre, cotton lint, linseed and cheese than modern Britain does. A
-÷10 repair is a change to the pin's producer, not to this reader.}
+÷10 repair is a change to the pin's producer, not to this reader.
+
+\strong{Verified upstream lineage and defects (whep#1329):} a forensic audit
+of the frozen \code{20260325} pins (\code{whep_inputs}, section
+\emph{Historical trade pins}) traces 99.84\% of pre-1961 rows to six upstream
+families (Europe Historical Trade, LatAm Historical Trade, IIA yearbooks
+\verb{1909_21}/\verb{1925_26}/\verb{1933_34}, USA Direct Trade, UK 1840--1938
+Statistical Abstracts and Mitchell IHS) plus a 1961 FAOSTAT layer. It
+verifies that whep#1117's interleaved x10 USA block comes from stripping
+Spanish decimal commas on 4,316 of 6,744 comma-decimal rows in
+\verb{USA_DIRECT_TRADE_\{EXPORTS,IMPORTS\}} (\code{"FAOdataset"}), while whep#1085's
+item 831 stacks an upstream unit error (\code{"Tobacco."} = \verb{11513,6} in 1951;
+true upstream unit unverified) with the same comma stripping (\code{115136}).
+The original assembly script that built \code{total_exports.csv} and
+\code{total_imports.csv} remains unverified external lineage (see
+\link{whep_inputs} and whep#1329).}
 
 \item{export_share_overflow}{One of \code{"report"} (default), \code{"drop"} or
 \code{"abort"}, selecting what happens when the global export share the
