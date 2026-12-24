@@ -286,7 +286,13 @@ split_manure_management <- function(excretion, options = list()) {
 #' [split_manure_management()]: `applied_n = n_stream * (1 - FracLossMS)` where
 #' `FracLossMS = FracGasMS + FracLeachMS + EF3 + FracN2MS`. The grazing
 #' (pasture/range/paddock) stream is deposited in situ and keeps its full
-#' nitrogen (its in-situ soil losses belong to the soil stage). Indirect N2O is
+#' nitrogen (its in-situ soil losses belong to the soil stage under IPCC Vol. 4
+#' Ch. 11 `3C4`/`3C5`, UNFCCC CRF `3.D`, rather than Ch. 10 `3A2`/`3C6`, CRF
+#' `3.B.2`). When combining [calculate_livestock_emissions()] or
+#' [calculate_manure_emissions()] with managed-soil N2O from
+#' [build_nitrogen_balance()] / [calculate_soil_n2o()], pass
+#' `options = list(pasture_n2o = "exclude")` on the livestock chain so grazing
+#' N2O is not counted twice (whep#1524). Indirect N2O is
 #' reported as a labelled sub-flux of the already-removed volatilized and leached
 #' nitrogen (the same N is not removed twice). Carbon applied to the field is
 #' `c_stream * (1 - c_loss_fraction)`, the stream's carbon less what its

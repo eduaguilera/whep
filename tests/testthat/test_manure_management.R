@@ -789,3 +789,61 @@ test_that("split_manure_management and losses run on pure polity_code", {
     tolerance = 1e-8
   )
 })
+
+test_that("apply_management_losses matches pasture_n2o = 'exclude' on Ch. 10", {
+  # Both engines price managed manure N2O under IPCC 2019 Vol 4 Ch 10
+  # (Table 10.21 EF3 and Table 10.22 FracGasMS/FracLeachMS) and zero the
+  # grazing (Pasture/Range/Paddock) stream when pasture_n2o = "exclude" is set.
+  ex <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category,
+    ~n_excretion, ~c_excretion, ~vs_excretion,
+    2020L, "USA-1959-2025", NA, "Cattle_milk", 5000, 95000, 3000,
+    2020L, "BRA-1909-2025", NA, "Cattle_meat", 4000, 76000, 2400,
+    2020L, "DEU-1990-2025", NA, "Pigs",        1500, 13500, 1000
+  )
+  split <- whep::split_manure_management(
+    ex,
+    options = list(mms_source = "region_specific")
+  )
+  losses <- whep::apply_management_losses(split)
+
+  grazing_in <- dplyr::filter(split, .data$stream == "grazing")
+  grazing <- dplyr::filter(losses, .data$stream == "grazing")
+  expect_true(all(grazing$n2o_direct_n == 0))
+  expect_true(all(grazing$n2o_indirect_n == 0))
+  expect_equal(grazing$applied_n, grazing_in$n_stream)
+
+  mgmt_sum <- losses |>
+    dplyr::summarise(
+      dir_n2o_kg = sum(.data$n2o_direct_n) * 44 / 28,
+      ind_n2o_kg = sum(.data$n2o_indirect_n) * 44 / 28,
+      .by = c("territory", "livestock_category")
+    ) |>
+    dplyr::arrange(.data$territory, .data$livestock_category)
+
+  lvst_in <- tibble::tribble(
+    ~year, ~polity_code,    ~species,            ~species_gen, ~heads, ~n_excretion,
+    2020L, "USA-1959-2025", "Cattle, dairy",     "Cattle",     1,      5000,
+    2020L, "BRA-1909-2025", "Cattle, non-dairy", "Cattle",     1,      4000,
+    2020L, "DEU-1990-2025", "Pigs",              "Swine",      1,      1500
+  )
+  lvst_excl <- lvst_in |>
+    whep:::.calc_direct_n2o(
+      options = list(mms_region = "resolve", pasture_n2o = "exclude")
+    ) |>
+    whep:::.calc_indirect_n2o(
+      options = list(mms_region = "resolve", pasture_n2o = "exclude")
+    ) |>
+    dplyr::arrange(.data$polity_code, .data$species)
+
+  expect_equal(
+    lvst_excl$manure_n2o_direct,
+    mgmt_sum$dir_n2o_kg,
+    tolerance = 1e-10
+  )
+  expect_equal(
+    lvst_excl$manure_n2o_indirect,
+    mgmt_sum$ind_n2o_kg,
+    tolerance = 1e-10
+  )
+})

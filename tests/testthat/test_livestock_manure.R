@@ -2260,3 +2260,179 @@ testthat::test_that("calculate_manure_emissions achieves exact (polity_code, yea
     class = "whep_no_region_key"
   )
 })
+
+# Opt-in grazing N2O exclusion (whep#1524) ------------------------------------
+
+testthat::test_that("pasture_n2o default is identical to explicit include", {
+  t1_in <- tibble::tribble(
+    ~year, ~polity_code,    ~species,            ~heads,
+    2020L, "DEU-1990-2025", "Cattle, dairy",     1000,
+    2020L, "DEU-1990-2025", "Sheep",             500,
+    2020L, "KEN-1963-2025", "Camels",            200,
+    2020L, "DEU-1990-2025", "Pigs",              1000
+  )
+  t1_def <- whep::calculate_livestock_emissions(t1_in, tier = 1)
+  t1_inc <- whep::calculate_livestock_emissions(
+    t1_in,
+    tier = 1,
+    options = list(pasture_n2o = "include")
+  )
+  testthat::expect_identical(t1_def, t1_inc)
+  testthat::expect_false(any(grepl(
+    "pasture_n2o_excluded",
+    t1_def$method_manure_n2o,
+    fixed = TRUE
+  )))
+
+  t2_in <- dairy_tier2_fixture()
+  t2_def <- whep::calculate_livestock_emissions(t2_in, tier = 2)
+  t2_inc <- whep::calculate_livestock_emissions(
+    t2_in,
+    tier = 2,
+    options = list(pasture_n2o = "include")
+  )
+  testthat::expect_identical(t2_def, t2_inc)
+})
+
+testthat::test_that("pasture_n2o = 'exclude' removes exactly the PRP share", {
+  t1_in <- tibble::tribble(
+    ~year, ~polity_code,    ~species,            ~heads,
+    2020L, "DEU-1990-2025", "Cattle, dairy",     1000,
+    2020L, "BRA-1909-2025", "Cattle, non-dairy", 1000,
+    2020L, "DEU-1990-2025", "Sheep",             500,
+    2020L, "KEN-1963-2025", "Camels",            200,
+    2020L, "DEU-1990-2025", "Pigs",              1000
+  )
+  incl <- whep::calculate_livestock_emissions(t1_in, tier = 1)
+  excl <- whep::calculate_livestock_emissions(
+    t1_in,
+    tier = 1,
+    options = list(pasture_n2o = "exclude")
+  )
+
+  # Pasture columns are zeroed and the exclusion is stamped once per row.
+  testthat::expect_identical(
+    excl$manure_n2o_direct_pasture,
+    rep(0, nrow(t1_in))
+  )
+  testthat::expect_identical(
+    excl$manure_n2o_indirect_pasture,
+    rep(0, nrow(t1_in))
+  )
+  stamp_hits <- stringr::str_count(
+    excl$method_manure_n2o,
+    stringr::fixed("pasture_n2o_excluded")
+  )
+  testthat::expect_identical(stamp_hits, rep(1L, nrow(t1_in)))
+
+  # Managed (excluded) + grazing (pasture) partitions sum exactly to total.
+  testthat::expect_equal(
+    excl$manure_n2o_direct + incl$manure_n2o_direct_pasture,
+    incl$manure_n2o_direct,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    excl$manure_n2o_indirect + incl$manure_n2o_indirect_pasture,
+    incl$manure_n2o_indirect,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    excl$manure_n2o_total +
+      incl$manure_n2o_direct_pasture +
+      incl$manure_n2o_indirect_pasture,
+    incl$manure_n2o_total,
+    tolerance = 1e-12
+  )
+
+  # 100%-pasture species (Camels) reach exact zero with no floating residue.
+  camel_row <- which(excl$species == "Camels")
+  testthat::expect_identical(excl$manure_n2o_direct[camel_row], 0)
+  testthat::expect_identical(excl$manure_n2o_indirect[camel_row], 0)
+  testthat::expect_identical(excl$manure_n2o_total[camel_row], 0)
+
+  # CH4 is unchanged: IPCC Ch. 10 includes Pasture/Range/Paddock CH4 (3A2).
+  testthat::expect_identical(excl$enteric_ch4_tier1, incl$enteric_ch4_tier1)
+  testthat::expect_identical(excl$manure_ch4_tier1, incl$manure_ch4_tier1)
+
+  # Same exact partition at Tier 2 and under indirect_n2o_fractions = "single".
+  t2_incl <- whep::calculate_livestock_emissions(
+    dairy_tier2_fixture(),
+    tier = 2
+  )
+  t2_excl <- whep::calculate_livestock_emissions(
+    dairy_tier2_fixture(),
+    tier = 2,
+    options = list(pasture_n2o = "exclude")
+  )
+  testthat::expect_equal(
+    t2_excl$manure_n2o_total +
+      t2_incl$manure_n2o_direct_pasture +
+      t2_incl$manure_n2o_indirect_pasture,
+    t2_incl$manure_n2o_total,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    t2_excl$manure_ch4_tier2,
+    t2_incl$manure_ch4_tier2
+  )
+
+  single_incl <- whep::calculate_manure_emissions(
+    t1_in,
+    tier = 1,
+    options = list(indirect_n2o_fractions = "single")
+  )
+  single_excl <- whep::calculate_manure_emissions(
+    t1_in,
+    tier = 1,
+    options = list(
+      indirect_n2o_fractions = "single",
+      pasture_n2o = "exclude"
+    )
+  )
+  testthat::expect_equal(
+    single_excl$manure_n2o_indirect + single_incl$manure_n2o_indirect_pasture,
+    single_incl$manure_n2o_indirect,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(single_excl$manure_n2o_indirect[camel_row], 0)
+})
+
+testthat::test_that("pasture_n2o = 'exclude' propagates to GHG extension", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,   ~value,
+    2020L, "DEU-1990-2025", 960L,           "heads", 1000,
+    2020L, "BRA-1909-2025", 961L,           "heads", 1000
+  )
+  ext_incl <- whep::build_livestock_ghg_extension(
+    tier = 1,
+    gwp = "ar6",
+    data = list(primary_prod = prod)
+  )
+  ext_excl <- whep::build_livestock_ghg_extension(
+    tier = 1,
+    gwp = "ar6",
+    options = list(pasture_n2o = "exclude"),
+    data = list(primary_prod = prod)
+  )
+  emis <- whep::prepare_livestock_emissions(prod, expand_cohorts = FALSE) |>
+    whep::calculate_livestock_emissions(tier = 1) |>
+    dplyr::arrange(polity_code, item_cbs_code)
+  ext_incl <- dplyr::arrange(ext_incl, polity_code, item_cbs_code)
+  ext_excl <- dplyr::arrange(ext_excl, polity_code, item_cbs_code)
+
+  pasture_co2e <- (emis$manure_n2o_direct_pasture +
+    emis$manure_n2o_indirect_pasture) *
+    273
+  testthat::expect_equal(
+    ext_incl$impact_u - ext_excl$impact_u,
+    pasture_co2e,
+    tolerance = 1e-9
+  )
+})
+
+testthat::test_that("an unknown pasture_n2o value aborts", {
+  testthat::expect_error(
+    whep:::.manure_options(list(pasture_n2o = "zero")),
+    "pasture_n2o"
+  )
+})

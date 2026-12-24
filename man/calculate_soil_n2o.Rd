@@ -107,6 +107,16 @@ a species-labelled row that contradicts its label
 nothing whatever its mix. A \code{fert_type} with no direct
 factor in Equation 11.1 (\code{"BNF"}, \code{"Deposition"}) aborts
 (\code{whep_soil_n2o_fert_type}).
+
+\strong{IPCC Ch. 11 / Ch. 10 boundary for grazing excreta.} \code{"Excreta"} rows
+price urine and dung deposited by grazing animals under IPCC Vol. 4 Ch. 11
+Managed Soils (\verb{3C4}, UNFCCC CRF \verb{3.D.1.c}, \code{EF3PRP}).
+\code{\link[=calculate_livestock_emissions]{calculate_livestock_emissions()}} and \code{\link[=calculate_manure_emissions]{calculate_manure_emissions()}} also
+include this grazing N2O by default (exposed separately as
+\code{manure_n2o_direct_pasture} and \code{manure_n2o_indirect_pasture}). Never sum
+soil-balance excreta N2O with livestock manure N2O without passing
+\code{options = list(pasture_n2o = "exclude")} to the livestock chain (or
+subtracting its pasture columns; whep#1524).
 }
 \examples{
 calculate_soil_n2o(example = TRUE)

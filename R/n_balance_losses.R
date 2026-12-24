@@ -162,6 +162,16 @@ calculate_nh3 <- function(x, method = "manner", example = FALSE) {
 #' factor in Equation 11.1 (`"BNF"`, `"Deposition"`) aborts
 #' (`whep_soil_n2o_fert_type`).
 #'
+#' **IPCC Ch. 11 / Ch. 10 boundary for grazing excreta.** `"Excreta"` rows
+#' price urine and dung deposited by grazing animals under IPCC Vol. 4 Ch. 11
+#' Managed Soils (`3C4`, UNFCCC CRF `3.D.1.c`, `EF3PRP`).
+#' [calculate_livestock_emissions()] and [calculate_manure_emissions()] also
+#' include this grazing N2O by default (exposed separately as
+#' `manure_n2o_direct_pasture` and `manure_n2o_indirect_pasture`). Never sum
+#' soil-balance excreta N2O with livestock manure N2O without passing
+#' `options = list(pasture_n2o = "exclude")` to the livestock chain (or
+#' subtracting its pasture columns; whep#1524).
+#'
 #' @param x A tibble with `n_input_t`. `method = "ipcc2019"` requires
 #'   `fert_type` (`"Synthetic"`, `"Solid"`, `"Liquid"`, `"Human"`,
 #'   `"Recycling"`, `"SOM"` or an excreta label: `"Excreta"`,
