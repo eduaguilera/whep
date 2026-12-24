@@ -349,16 +349,59 @@ read or access check and never stored in any returned object or message.
 
 ### Republishing restricted data
 
-Data read from the restricted board also carries the attribute
-`whep_access = "restricted"`. Pin upload code calls
+Data read from the restricted board carries the attribute
+`whep_access = "restricted"` and, for tables, the S3 class
+`whep_restricted_tbl` (or `whep_restricted_dt` for `data.table`)
+alongside the `data_access = "restricted"` column. Pin upload code calls
 [`whep_assert_publishable()`](https://eduaguilera.github.io/whep/reference/whep_assert_publishable.md)
-before writing, which refuses data carrying either mark. The marks
-survive
-[`dplyr::filter()`](https://dplyr.tidyverse.org/reference/filter.html)
-and
-[`dplyr::mutate()`](https://dplyr.tidyverse.org/reference/mutate.html),
-but a summary can drop both, so whoever publishes derived data must
-check that no restricted input fed it.
+before writing, which refuses any object carrying restricted provenance.
+
+Restricted provenance propagates automatically through supported
+derived-data operations, even when `data_access` is dropped:
+
+- `dplyr` row/column verbs (`filter`, `mutate`, `transmute`, `select`,
+  `rename`, `rename_with`, `relocate`, `arrange`, `slice*`, `distinct`,
+  `count`, `tally`), grouping (`group_by`, `ungroup`, `rowwise`) and
+  aggregations (`summarise` / `summarize`, `reframe`);
+
+- `dplyr` joins and set operations when the restricted table is on the
+  left-hand side, or on the right-hand side while its `data_access`
+  column is retained;
+
+- [`dplyr::bind_rows()`](https://dplyr.tidyverse.org/reference/bind_rows.html)
+  /
+  [`dplyr::bind_cols()`](https://dplyr.tidyverse.org/reference/bind_cols.html)
+  when the restricted table is first or retains `data_access`, and
+  [`vctrs::vec_rbind()`](https://vctrs.r-lib.org/reference/vec_bind.html)
+  in any order;
+
+- `tidyr` reshaping verbs (`pivot_wider`, `pivot_longer`, `complete`,
+  `expand`, `nest`, `unnest`, `drop_na`, `fill`, `replace_na`,
+  `separate`, `unite`);
+
+- base subsetting and renaming (`[`, `[<-`, `[[<-`, `$<-`, `names<-`),
+  [`as.data.frame()`](https://rdrr.io/r/base/as.data.frame.html),
+  [`tibble::as_tibble()`](https://tibble.tidyverse.org/reference/as_tibble.html),
+  [`data.table::as.data.table()`](https://rdrr.io/pkg/data.table/man/as.data.table.html),
+  `data.table` subsetting/aggregation and RDS round-trips
+  ([`saveRDS()`](https://rdrr.io/r/base/readRDS.html) /
+  [`readRDS()`](https://rdrr.io/r/base/readRDS.html), including through
+  `inst/scripts/prepare_upload.R`).
+
+For operations where R's single-argument S3 dispatch cannot inspect a
+right-hand-side restricted input whose `data_access` column was already
+dropped (such as `dplyr::left_join(public, restricted_summary)`,
+`dplyr::bind_rows(public, restricted_summary)`,
+`dplyr::semi_join(public, restricted)`, `data.table` right-joins,
+non-generic transforms, or reading back plain CSV/Parquet files without
+a `data_access` column), call
+[`whep_carry_access()`](https://eduaguilera.github.io/whep/reference/whep_carry_access.md)
+to carry provenance from the inputs onto the result.
+
+Public inputs are returned unmarked for zero overhead, so absence of a
+restricted mark means provenance is `"unknown"` (see
+[`whep_data_access()`](https://eduaguilera.github.io/whep/reference/whep_data_access.md)),
+not verified public provenance.
 
 ### Offering a restricted option (for package authors)
 

@@ -748,6 +748,10 @@ Fetch large files from external sources and cache them.
   : Check access to restricted input datasets
 - [`whep_assert_publishable()`](https://eduaguilera.github.io/whep/reference/whep_assert_publishable.md)
   : Refuse to publish restricted data
+- [`whep_data_access()`](https://eduaguilera.github.io/whep/reference/whep_data_access.md)
+  : Report the recorded access provenance of an object
+- [`whep_carry_access()`](https://eduaguilera.github.io/whep/reference/whep_carry_access.md)
+  : Carry restricted-input provenance onto a derived object
 
 ## Code namings
 

@@ -32,11 +32,12 @@ Antilles, was the last `"unreachable"` outside that bucket (#787); the
 
 `"successor"` says the ISO3 codes exist, **not** that summing them is a
 safe denominator. In general it is not: a successor sum for the Yugoslav
-SFR falls 17.5% short of the `gdp-population` pin's own figure for the
-same aggregate, of which Kosovo is 42% and a level disagreement between
-the pin and WPP on that series is the rest. Use this to see what a
-source can cover, and read the note at the top of `R/population_reach.R`
-before turning any of it into a population.
+SFR falls 17.5% short of the current `gdp-population` pin (because the
+external pin builder mis-assigned Republic of Moldova to `YUG` instead
+of `SUN`, \#930), and still omits Kosovo (`XKX`, 1.97 million in 1990)
+relative to WPP's full seven-territory sum (#863). Use this to see what
+a source can cover, and read the note at the top of
+`R/population_reach.R` before turning any of it into a population.
 
 `extent_exceeds_iso3` marks the periods where the codes reported are
 **narrower than the territory**, because the walk stopped on a polity

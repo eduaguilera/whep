@@ -137,12 +137,38 @@ stored in any returned object or message.</p>
 <h3 id="republishing-restricted-data">Republishing restricted data<a class="anchor" aria-label="anchor" href="#republishing-restricted-data"></a></h3>
 
 
-<p>Data read from the restricted board also carries the attribute
-<code>whep_access = "restricted"</code>. Pin upload code calls
-<code><a href="whep_assert_publishable.html">whep_assert_publishable()</a></code> before writing, which refuses data carrying
-either mark. The marks survive <code><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">dplyr::filter()</a></code> and <code><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">dplyr::mutate()</a></code>,
-but a summary can drop both, so whoever publishes derived data must check
-that no restricted input fed it.</p>
+<p>Data read from the restricted board carries the attribute
+<code>whep_access = "restricted"</code> and, for tables, the S3 class
+<code>whep_restricted_tbl</code> (or <code>whep_restricted_dt</code> for <code>data.table</code>) alongside
+the <code>data_access = "restricted"</code> column. Pin upload code calls
+<code><a href="whep_assert_publishable.html">whep_assert_publishable()</a></code> before writing, which refuses any object
+carrying restricted provenance.</p>
+<p>Restricted provenance propagates automatically through supported derived-data
+operations, even when <code>data_access</code> is dropped:</p><ul><li><p><code>dplyr</code> row/column verbs (<code>filter</code>, <code>mutate</code>, <code>transmute</code>, <code>select</code>,
+<code>rename</code>, <code>rename_with</code>, <code>relocate</code>, <code>arrange</code>, <code>slice*</code>, <code>distinct</code>,
+<code>count</code>, <code>tally</code>), grouping (<code>group_by</code>, <code>ungroup</code>, <code>rowwise</code>) and
+aggregations (<code>summarise</code> / <code>summarize</code>, <code>reframe</code>);</p></li>
+<li><p><code>dplyr</code> joins and set operations when the restricted table is on the
+left-hand side, or on the right-hand side while its <code>data_access</code> column
+is retained;</p></li>
+<li><p><code><a href="https://dplyr.tidyverse.org/reference/bind_rows.html" class="external-link">dplyr::bind_rows()</a></code> / <code><a href="https://dplyr.tidyverse.org/reference/bind_cols.html" class="external-link">dplyr::bind_cols()</a></code> when the restricted table is
+first or retains <code>data_access</code>, and <code><a href="https://vctrs.r-lib.org/reference/vec_bind.html" class="external-link">vctrs::vec_rbind()</a></code> in any order;</p></li>
+<li><p><code>tidyr</code> reshaping verbs (<code>pivot_wider</code>, <code>pivot_longer</code>, <code>complete</code>,
+<code>expand</code>, <code>nest</code>, <code>unnest</code>, <code>drop_na</code>, <code>fill</code>, <code>replace_na</code>, <code>separate</code>,
+<code>unite</code>);</p></li>
+<li><p>base subsetting and renaming (<code>[</code>, <code>[&lt;-</code>, <code>[[&lt;-</code>, <code>$&lt;-</code>, <code>names&lt;-</code>),
+<code><a href="https://rdrr.io/r/base/as.data.frame.html" class="external-link">as.data.frame()</a></code>, <code><a href="https://tibble.tidyverse.org/reference/as_tibble.html" class="external-link">tibble::as_tibble()</a></code>, <code><a href="https://rdrr.io/pkg/data.table/man/as.data.table.html" class="external-link">data.table::as.data.table()</a></code>,
+<code>data.table</code> subsetting/aggregation and RDS round-trips (<code><a href="https://rdrr.io/r/base/readRDS.html" class="external-link">saveRDS()</a></code> /
+<code><a href="https://rdrr.io/r/base/readRDS.html" class="external-link">readRDS()</a></code>, including through <code>inst/scripts/prepare_upload.R</code>).</p></li>
+</ul><p>For operations where R's single-argument S3 dispatch cannot inspect a
+right-hand-side restricted input whose <code>data_access</code> column was already
+dropped (such as <code>dplyr::left_join(public, restricted_summary)</code>,
+<code>dplyr::bind_rows(public, restricted_summary)</code>, <code>dplyr::semi_join(public, restricted)</code>, <code>data.table</code> right-joins, non-generic transforms, or reading
+back plain CSV/Parquet files without a <code>data_access</code> column), call
+<code><a href="whep_carry_access.html">whep_carry_access()</a></code> to carry provenance from the inputs onto the result.</p>
+<p>Public inputs are returned unmarked for zero overhead, so absence of a
+restricted mark means provenance is <code>"unknown"</code> (see <code><a href="whep_data_access.html">whep_data_access()</a></code>),
+not verified public provenance.</p>
 </div>
 
 <div class="section">

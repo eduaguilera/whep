@@ -1,12 +1,17 @@
 # Refuse to publish restricted data
 
-Abort if `data` was read from the restricted board, so it cannot be
-uploaded as a public pin. Data counts as restricted when it carries the
-attribute `whep_access = "restricted"` or a `data_access` column holding
-`"restricted"`, both of which
-[`whep_read_file()`](https://eduaguilera.github.io/whep/reference/whep_read_file.md)
-sets. Pin upload scripts (`inst/scripts/prepare_upload.R`) call it
-before writing.
+Abort if `data` carries restricted-input provenance, so it cannot be
+uploaded as a public pin. Data counts as restricted when it carries a
+restricted table class (`whep_restricted_tbl` / `whep_restricted_dt`), a
+`whep_access` or `data_access` attribute equal to `"restricted"`, a
+`data_access` (or join-suffixed `data_access.*`) column holding
+`"restricted"`, or a nested/listed element carrying any of those marks.
+Pin upload scripts (`inst/scripts/prepare_upload.R`) call it before
+writing.
+
+Passing this guard means no restricted provenance was detected; it does
+not certify unmarked data as verified public provenance (see
+[`whep_data_access()`](https://eduaguilera.github.io/whep/reference/whep_data_access.md)).
 
 ## Usage
 
@@ -79,15 +84,59 @@ read or access check and never stored in any returned object or message.
 
 ### Republishing restricted data
 
-Data read from the restricted board also carries the attribute
-`whep_access = "restricted"`. Pin upload code calls
-`whep_assert_publishable()` before writing, which refuses data carrying
-either mark. The marks survive
-[`dplyr::filter()`](https://dplyr.tidyverse.org/reference/filter.html)
-and
-[`dplyr::mutate()`](https://dplyr.tidyverse.org/reference/mutate.html),
-but a summary can drop both, so whoever publishes derived data must
-check that no restricted input fed it.
+Data read from the restricted board carries the attribute
+`whep_access = "restricted"` and, for tables, the S3 class
+`whep_restricted_tbl` (or `whep_restricted_dt` for `data.table`)
+alongside the `data_access = "restricted"` column. Pin upload code calls
+`whep_assert_publishable()` before writing, which refuses any object
+carrying restricted provenance.
+
+Restricted provenance propagates automatically through supported
+derived-data operations, even when `data_access` is dropped:
+
+- `dplyr` row/column verbs (`filter`, `mutate`, `transmute`, `select`,
+  `rename`, `rename_with`, `relocate`, `arrange`, `slice*`, `distinct`,
+  `count`, `tally`), grouping (`group_by`, `ungroup`, `rowwise`) and
+  aggregations (`summarise` / `summarize`, `reframe`);
+
+- `dplyr` joins and set operations when the restricted table is on the
+  left-hand side, or on the right-hand side while its `data_access`
+  column is retained;
+
+- [`dplyr::bind_rows()`](https://dplyr.tidyverse.org/reference/bind_rows.html)
+  /
+  [`dplyr::bind_cols()`](https://dplyr.tidyverse.org/reference/bind_cols.html)
+  when the restricted table is first or retains `data_access`, and
+  [`vctrs::vec_rbind()`](https://vctrs.r-lib.org/reference/vec_bind.html)
+  in any order;
+
+- `tidyr` reshaping verbs (`pivot_wider`, `pivot_longer`, `complete`,
+  `expand`, `nest`, `unnest`, `drop_na`, `fill`, `replace_na`,
+  `separate`, `unite`);
+
+- base subsetting and renaming (`[`, `[<-`, `[[<-`, `$<-`, `names<-`),
+  [`as.data.frame()`](https://rdrr.io/r/base/as.data.frame.html),
+  [`tibble::as_tibble()`](https://tibble.tidyverse.org/reference/as_tibble.html),
+  [`data.table::as.data.table()`](https://rdrr.io/pkg/data.table/man/as.data.table.html),
+  `data.table` subsetting/aggregation and RDS round-trips
+  ([`saveRDS()`](https://rdrr.io/r/base/readRDS.html) /
+  [`readRDS()`](https://rdrr.io/r/base/readRDS.html), including through
+  `inst/scripts/prepare_upload.R`).
+
+For operations where R's single-argument S3 dispatch cannot inspect a
+right-hand-side restricted input whose `data_access` column was already
+dropped (such as `dplyr::left_join(public, restricted_summary)`,
+`dplyr::bind_rows(public, restricted_summary)`,
+`dplyr::semi_join(public, restricted)`, `data.table` right-joins,
+non-generic transforms, or reading back plain CSV/Parquet files without
+a `data_access` column), call
+[`whep_carry_access()`](https://eduaguilera.github.io/whep/reference/whep_carry_access.md)
+to carry provenance from the inputs onto the result.
+
+Public inputs are returned unmarked for zero overhead, so absence of a
+restricted mark means provenance is `"unknown"` (see
+[`whep_data_access()`](https://eduaguilera.github.io/whep/reference/whep_data_access.md)),
+not verified public provenance.
 
 ### Offering a restricted option (for package authors)
 
@@ -122,7 +171,7 @@ whep_assert_publishable(public)
 restricted <- tibble::tibble(x = 1:3, data_access = "restricted")
 try(whep_assert_publishable(restricted))
 #> Error in whep_assert_publishable(restricted) : 
-#>   Refusing to publish data read from the restricted board.
+#>   Refusing to publish data derived from restricted input.
 #> ✖ Restricted inputs are licensed or confidential and must not be republished as
 #>   a public pin.
 #> ℹ Publish only data that no restricted input fed.
