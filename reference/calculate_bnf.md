@@ -8,7 +8,7 @@ and
 [`calculate_nonsymbiotic_bnf()`](https://eduaguilera.github.io/whep/reference/calculate_nonsymbiotic_bnf.md).
 When a `climate_type` column is present, the climate-specific parameters
 from `bnf_climate_params` override the relevant defaults per climate
-type.
+type. Rows with a missing or unlisted climate type keep the defaults.
 
 ## Usage
 
