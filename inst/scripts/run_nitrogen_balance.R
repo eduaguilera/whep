@@ -58,11 +58,13 @@
 #                               --no-init-file \
 #                               inst/scripts/run_nitrogen_balance.R \
 #                               1961:2023 grid
-#                           A root written from another commit or option set
-#                           (including carbon_mode or carbon_spinup_start) is
-#                           refused before anything is built.
+#                           A root written from another commit, option set
+#                           (including carbon_mode or carbon_spinup_start), or
+#                           pre-built carbon table checksum is refused before
+#                           anything is built.
 #   WHEP_NBD_MARCH_FORCE=1  rebuild and replace years and cached carbon slices
-#                           already written.
+#                           already written (clearing stale cache metadata and
+#                           slices before rewriting).
 #   WHEP_NBD_REGIME=yield_split|area_split|none
 #                           rainfed/irrigated split of the balance rows
 #                           (default yield_split; see build_nitrogen_balance()).
@@ -114,9 +116,9 @@
 #                           reuse instead of running the SOC spin-up
 #                           (Option 2 of whep#1826). Validated for year and
 #                           required columns; aborts on mismatch and records
-#                           `carbon_source = "prebuilt"` and
-#                           `carbon_mode = "prebuilt"` in the march identity
-#                           and stage log.
+#                           `carbon_source = "prebuilt"`,
+#                           `carbon_mode = "prebuilt"`, and content SHA-256
+#                           checksums in the march identity and stage log.
 #   WHEP_NBD_ISOLATE_BUILD=1|true
 #                           run the heavy `primary_prod` and `cbs` builds in
 #                           fresh callr subprocesses so their transient
@@ -705,12 +707,14 @@ NBD_LOSS_METHODS <- list(
 # ---- 0. the balance root and shared series inputs ---------------------------
 
 # Checked before anything is built, so a root holding another commit's or
-# option set's years (including carbon_mode or carbon_spinup_start) fails in
-# seconds rather than after a two-hour build, and years the root already holds
-# are skipped (whep#1411, whep#1826).
+# option set's years (including carbon_mode, carbon_spinup_start, or prebuilt
+# carbon checksum) fails in seconds rather than after a two-hour build, and
+# years the root already holds are skipped (whep#1411, whep#1826, whep#1863).
+whep_state <- NULL
 march_identity <- NULL
 pending_years <- years
 if (nzchar(march_root)) {
+  whep_state <- whep:::.nbd_whep_state()
   march_identity <- whep:::.nbd_driver_march_identity(
     list(
       resolution = resolution,
@@ -723,13 +727,25 @@ if (nzchar(march_root)) {
       skip_heavy = skip_heavy,
       carbon_source = carbon_source,
       carbon_mode = carbon_mode,
-      carbon_spinup_start = carbon_spinup_start
-    )
+      carbon_spinup_start = carbon_spinup_start,
+      carbon_path = if (nzchar(carbon_balance_path)) {
+        carbon_balance_path
+      } else {
+        NULL
+      }
+    ),
+    whep_state = whep_state
   )
   already_written <- vapply(
     years,
     \(yr) {
-      !march_force && whep:::.nbd_march_has_year(march_root, yr, march_identity)
+      !march_force &&
+        whep:::.nbd_driver_march_has_year(
+          march_root,
+          yr,
+          march_identity,
+          carbon_path = carbon_balance_path
+        )
     },
     logical(1L)
   )
@@ -1046,7 +1062,7 @@ if (carbon_mode == "continuous") {
         cb
       },
       heavy = FALSE,
-      detail = paste0("carbon_source = prebuilt (", carbon_balance_path, ")")
+      detail = whep:::.nbd_prebuilt_carbon_detail(carbon_balance_path, year)
     )
   } else if (carbon_mode == "continuous") {
     if (series_carbon$status != "ok") {
@@ -1504,10 +1520,12 @@ tryCatch(
           resolution = "grid",
           spinup_years = NBD_SPINUP_YEARS,
           method_grazing = "lpjml",
-          force = march_force
+          force = march_force,
+          whep_state = whep_state %||% whep:::.nbd_whep_state()
         ),
         heavy = TRUE
       )
+      whep:::.nbd_check_series_carbon(series_carbon)
       if (series_carbon$status == "ok") {
         reused <- isTRUE(series_carbon$value$reused)
         cli::cli_inform(
