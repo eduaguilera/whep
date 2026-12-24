@@ -411,9 +411,6 @@
     s_id <- g[["series_id"]][1L]
     ac <- g[["area_code"]][1L]
     ic <- g[["item_code"]][1L]
-    side <- g[["side"]][1L]
-    sy <- min(g[["year"]])
-    ey <- max(g[["year"]])
     ser <- by_sid[[as.character(s_id)]]
     rows[[i]] <- .iyd_summarise_stretch(
       g = g,
