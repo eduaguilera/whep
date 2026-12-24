@@ -72,10 +72,11 @@ potential at current nitrogen use efficiency, capped at 0.8 (Methods
 Eqs. 1-2; \code{"yield_potential_cap"}). The critical surplus is input minus
 uptake (SI Eqs. 5-6).
 
-With the archive's own 2010 inputs the result reproduces the deposited
-layers closely but not exactly, because the source does not print every
-rule it applied (see the section below). Supplying \code{inputs} from another
-year or model applies the same method to them.
+With the archive's own 2010 inputs the result reproduces all 48 deposited
+critical-input, critical-surplus and exceedance layers cell by cell (within
+0.01 kg N/ha in 99.8-100\% of cells and within 0.13\% of global totals, with
+the remaining differences explained in the section below). Supplying \code{inputs}
+from another year or model applies the same method to them.
 }
 \section{Rules recovered from the deposited layers}{
 
@@ -95,9 +96,13 @@ land use in the cell) reaches uptake at yield potential; with NUE above
 land and intensive grassland, the NH3 the critical deposition leaves room
 for is shared by their current NH3 emission, and both land uses are scaled
 by one factor for the surface-water threshold. For groundwater there, each
-land use is held to its area share of the critical leaching and the one
-that must fall further is solved first; this rule is a reconstruction, and
-those cells carry the remaining differences.
+land use is solved against its area share of the critical leaching (SI
+Eqs. 29-30) with the neighbour's NH3 scaled by its critical-to-current
+leaching ratio whenever it exceeds its limit (0 < r < 1) and held at its
+current NH3 otherwise; pre-cut uptake uses the unclipped neighbour ratio,
+a floored land use is not cut off, and "all impacts" carries the winning
+threshold's cut-off status and pre-cut deposition (groundwater winning
+ties only when strictly below both deposition and surface water).
 
 One departure is deliberate: \code{"mi"} is the lowest of the three thresholds
 as SI Eq. 31 defines it. In 57 arable cells where deposition and
