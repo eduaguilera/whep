@@ -875,22 +875,26 @@ get_soc_climate_drivers <- function(
 # Refuse (or, on "drop", remove) a cell-year-layer whose January or December
 # soil-water state never arrived.
 #
-# The frame is narrowed to the two boundary months BEFORE the check, and that
-# is load-bearing rather than tidiness: the count fast path applies only while
-# the observed vocabulary lies inside the expected one, so asserting
-# {1, 12} against a frame that also holds months 2-11 would send every call
-# down the enumerating path -- on a full-span layered soil-water read that is
-# 6 x 86.8e6 rows of needless work. Narrowing first restores the scalar path.
+# Narrowing to months 1 and 12 keeps the scalar count fast path alive on
+# complete full-span soil-water tables (6 x 86.8e6 rows), because asserting
+# {1, 12} against months 1..12 defeats Stage 1's vocabulary containment check.
+# That shortcut is sound only while every (lon, lat, year, layer) group retains
+# at least one boundary row; if filtering drops a group altogether (missing
+# both January and December), check the full `swc` frame instead so those
+# groups are caught rather than silently dropped.
 .wb_check_swc_boundary <- function(swc, partial_year) {
   expected <- list(month = c(1L, 12L))
   by_cols <- c("lon", "lat", "year", "layer")
   boundary <- dplyr::filter(swc, month %in% c(1L, 12L))
+  dropped_group <- nrow(boundary) < nrow(swc) &&
+    .lattice_n_distinct(boundary, by_cols) < .lattice_n_distinct(swc, by_cols)
+  target <- if (dropped_group) swc else boundary
   if (identical(partial_year, "drop")) {
-    gaps <- key_lattice_gaps(boundary, expected, .by = by_cols)
+    gaps <- key_lattice_gaps(target, expected, .by = by_cols)
     return(dplyr::anti_join(swc, dplyr::distinct(gaps[by_cols]), by = by_cols))
   }
   check_keys_complete(
-    boundary,
+    target,
     expected,
     .by = by_cols,
     action = partial_year,
