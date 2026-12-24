@@ -1723,7 +1723,7 @@ test_that(".apply_grass_border_grazing tops up only the deficit left after subst
     "grass",
     100,
     30,
-    0.3,
+    0.8,
     "6_grassland_unlimited",
     NA_integer_,
     "10.25_50.25",
@@ -1735,9 +1735,9 @@ test_that(".apply_grass_border_grazing tops up only the deficit left after subst
     NA_integer_,
     "substitute",
     "substitute",
-    0,
+    100,
     50,
-    NA_real_,
+    0.8,
     "7_grass_deficit_substitute",
     NA_integer_,
     "10.25_50.25",
@@ -1837,6 +1837,176 @@ test_that("grass border grazing only flows within a country", {
   # Only territory 1 (same country as the surplus) receives grass.
   expect_setequal(flows$territory, "1")
   expect_true(all(flows$received > 0))
+})
+
+test_that(".apply_grass_border_grazing does not feed cells already met by straw and grass", {
+  # whep#1861: two neighbouring cells with plenty of grass. Cell 1 asks for
+  # 100 t residues (60 t straw + 40 t own grass -> 0 unmet); cell 2 asks for
+  # 10 t grass. Border grazing must add nothing and keep total intake at 110 t.
+  demand <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "A",        "10.25_50.25",  "Cattle_meat",       NA_integer_,    "residues",  "residues",    100,          TRUE,
+    2010L, "A",        "10.75_50.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       10,           TRUE
+  )
+  straw <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code, ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "A",        NA_character_,  2105L,          "residues",  "residues",    60,          "national"
+  )
+  grass <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~grass_avail_dm_t,
+    2010L, "A",        "10.25_50.25",  1000,
+    2010L, "A",        "10.75_50.25",  1000
+  )
+  r <- whep::redistribute_feed(
+    demand,
+    straw,
+    options = list(grass_availability = grass, distribute_surplus = FALSE)
+  )
+  expect_equal(sum(r$intake_dm_t), 110, tolerance = 1e-6)
+
+  b <- whep:::.apply_grass_border_grazing(r, grass, allowance = 0.1)
+  expect_equal(sum(b$intake_dm_t), 110, tolerance = 1e-6)
+  expect_false("8_grass_border_grazing" %in% b$hierarchy_level)
+
+  # Invariant: no cell's total intake may exceed its total demand.
+  cell_intake <- b |>
+    dplyr::summarise(intake = sum(intake_dm_t), .by = sub_territory)
+  cell_demand <- demand |>
+    dplyr::summarise(demand = sum(demand_dm_t), .by = sub_territory)
+  cmp <- dplyr::inner_join(cell_intake, cell_demand, by = "sub_territory")
+  expect_true(all(cmp$intake <= cmp$demand + 1e-6))
+})
+
+test_that(".apply_grass_border_grazing tops up only true unmet demand when grass is short after straw", {
+  # whep#1861: cell 1 asks for 100 t residues; straw covers 60 t and own grass
+  # covers 25 t, leaving 15 t unmet. Border grazing must recover 15 t, not 75 t.
+  demand <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "A",        "10.25_50.25",  "Cattle_meat",       NA_integer_,    "residues",  "residues",    100,          TRUE,
+    2010L, "A",        "10.75_50.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       10,           TRUE
+  )
+  straw <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code, ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "A",        NA_character_,  2105L,          "residues",  "residues",    60,          "national"
+  )
+  grass <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~grass_avail_dm_t,
+    2010L, "A",        "10.25_50.25",  25,
+    2010L, "A",        "10.75_50.25",  1000
+  )
+  r <- whep::redistribute_feed(
+    demand,
+    straw,
+    options = list(grass_availability = grass, distribute_surplus = FALSE)
+  )
+  expect_equal(sum(r$intake_dm_t), 95, tolerance = 1e-6)
+
+  b <- whep:::.apply_grass_border_grazing(r, grass, allowance = 0.1)
+  border <- b[b$hierarchy_level == "8_grass_border_grazing", ]
+  expect_equal(sum(border$intake_dm_t), 15, tolerance = 1e-6)
+  expect_equal(sum(b$intake_dm_t), 110, tolerance = 1e-6)
+
+  cell_a <- b[b$sub_territory == "10.25_50.25", ]
+  expect_equal(sum(cell_a$intake_dm_t), 100, tolerance = 1e-6)
+})
+
+test_that(".apply_grass_border_grazing splits border grass by true row deficit across mixed feeds", {
+  # Cell 1 has two categories and mixed feeds:
+  # - Cattle_meat asks 100 t residues (60 t straw + 20 t capped grass -> 20 t unmet)
+  #   and 40 t concentrates (40 t met -> 0 unmet);
+  # - Sheep asks 40 t grass (20 t capped grass -> 20 t unmet).
+  # Cell 2 asks 10 t grass from a 410 t ceiling (400 t surplus).
+  # Both categories have equal true unmet demand (20 t each), so border grass
+  # must split 50/50 and neither cell nor category intake may exceed demand.
+  demand <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group,    ~feed_quality,  ~demand_dm_t, ~fixed_demand,
+    2010L, "A",        "10.25_50.25",  "Cattle_meat",       NA_integer_,    "residues",     "residues",     100,          TRUE,
+    2010L, "A",        "10.25_50.25",  "Cattle_meat",       NA_integer_,    "concentrates", "high_quality", 40,           TRUE,
+    2010L, "A",        "10.25_50.25",  "Sheep",             NA_integer_,    "grass",        "grass",        40,           TRUE,
+    2010L, "A",        "10.75_50.25",  "Cattle_meat",       NA_integer_,    "grass",        "grass",        10,           TRUE
+  )
+  avail <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code, ~feed_group,    ~feed_quality,  ~avail_dm_t, ~feed_scale,
+    2010L, "A",        NA_character_,  2105L,          "residues",     "residues",     60,          "national",
+    2010L, "A",        NA_character_,  2511L,          "concentrates", "high_quality", 40,          "national"
+  )
+  grass <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~grass_avail_dm_t,
+    2010L, "A",        "10.25_50.25",  40,
+    2010L, "A",        "10.75_50.25",  410
+  )
+  r <- whep::redistribute_feed(
+    demand,
+    avail,
+    options = list(grass_availability = grass, distribute_surplus = FALSE)
+  )
+
+  # Partial recovery: allowance 0.05 -> 0.05 x 400 = 20 t, split 10 / 10.
+  partial <- whep:::.apply_grass_border_grazing(r, grass, allowance = 0.05)
+  p_border <- partial[partial$hierarchy_level == "8_grass_border_grazing", ]
+  expect_equal(sum(p_border$intake_dm_t), 20, tolerance = 1e-6)
+  expect_equal(
+    p_border$intake_dm_t[p_border$livestock_category == "Cattle_meat"],
+    10,
+    tolerance = 1e-6
+  )
+  expect_equal(
+    p_border$intake_dm_t[p_border$livestock_category == "Sheep"],
+    10,
+    tolerance = 1e-6
+  )
+
+  # Full recovery: allowance 0.5 -> 200 t offered, capped at 40 t unmet.
+  full <- whep:::.apply_grass_border_grazing(r, grass, allowance = 0.5)
+  by_cat <- full |>
+    dplyr::summarise(
+      intake = sum(intake_dm_t),
+      .by = c(sub_territory, livestock_category)
+    )
+  dem_cat <- demand |>
+    dplyr::summarise(
+      demand = sum(demand_dm_t),
+      .by = c(sub_territory, livestock_category)
+    )
+  cmp <- dplyr::inner_join(
+    by_cat,
+    dem_cat,
+    by = c("sub_territory", "livestock_category")
+  )
+  expect_true(all(cmp$intake <= cmp$demand + 1e-6))
+  expect_equal(cmp$intake, cmp$demand, tolerance = 1e-6)
+})
+
+test_that(".apply_grass_border_grazing handles scaling_factor above 1 and NA", {
+  # A sink row with scaling_factor > 1 must clamp to 0 (never negative) and an
+  # NA scaling_factor on a zero-demand row must not poison a sibling deficit.
+  result <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~intake_dm_t, ~scaling_factor, ~hierarchy_level,        ~requested_item, ~source_compartment, ~fixed_demand,
+    2000L, "1",        "10.25_50.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       100,          30,           0.3,             "6_grassland_unlimited", NA_integer_,     "10.25_50.25",       TRUE,
+    2000L, "1",        "10.25_50.25",  "Sheep",             NA_integer_,    "grass",     "grass",       100,          120,          1.2,             "6_grassland_unlimited", NA_integer_,     "10.25_50.25",       TRUE,
+    2000L, "1",        "10.25_50.25",  "Goats",             NA_integer_,    "grass",     "grass",       0,            0,            NA_real_,        "6_grassland_unlimited", NA_integer_,     "10.25_50.25",       TRUE,
+    2000L, "1",        "10.75_50.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       20,           20,           1,               "6_grassland_unlimited", NA_integer_,     "10.75_50.25",       TRUE
+  )
+  grass <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~grass_avail_dm_t,
+    2000L, "1",        "10.25_50.25",  150,
+    2000L, "1",        "10.75_50.25",  100
+  )
+  # Neighbour surplus is 80 t; allowance 0.5 offers 40 t, all of which must go
+  # to Cattle_meat (true unmet 70 t), not inflated by Sheep's negative 1 - sf.
+  out <- whep:::.apply_grass_border_grazing(result, grass, allowance = 0.5)
+  border <- out[out$hierarchy_level == "8_grass_border_grazing", ]
+  expect_equal(nrow(border), 1L)
+  expect_equal(border$livestock_category, "Cattle_meat")
+  expect_equal(border$intake_dm_t, 40, tolerance = 1e-6)
+
+  # A cell whose only sink row has scaling_factor > 1 receives no border grass.
+  only_over <- result[
+    result$livestock_category != "Cattle_meat" |
+      result$sub_territory == "10.75_50.25",
+  ]
+  out_over <- whep:::.apply_grass_border_grazing(only_over, grass, 0.5)
+  expect_false("8_grass_border_grazing" %in% out_over$hierarchy_level)
 })
 
 # whep#467 --------------------------------------------------------------------
