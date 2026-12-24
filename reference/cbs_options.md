@@ -256,6 +256,23 @@ cbs_options(
   cheese than modern Britain does. A ÷10 repair is a change to the pin's
   producer, not to this reader.
 
+  **Verified upstream lineage and defects (whep#1329):** a forensic
+  audit of the frozen `20260325` pins (`whep_inputs`, section
+  *Historical trade pins*) traces 99.84% of pre-1961 rows to six
+  upstream families (Europe Historical Trade, LatAm Historical Trade,
+  IIA yearbooks `1909_21`/`1925_26`/`1933_34`, USA Direct Trade, UK
+  1840–1938 Statistical Abstracts and Mitchell IHS) plus a 1961 FAOSTAT
+  layer. It verifies that whep#1117's interleaved x10 USA block comes
+  from stripping Spanish decimal commas on 4,316 of 6,744 comma-decimal
+  rows in `USA_DIRECT_TRADE_{EXPORTS,IMPORTS}` (`"FAOdataset"`), while
+  whep#1085's item 831 stacks an upstream unit error (`"Tobacco."` =
+  `11513,6` in 1951; true upstream unit unverified) with the same comma
+  stripping (`115136`). The original assembly script that built
+  `total_exports.csv` and `total_imports.csv` remains unverified
+  external lineage (see
+  [whep_inputs](https://eduaguilera.github.io/whep/reference/whep_inputs.md)
+  and whep#1329).
+
 - export_share_overflow:
 
   One of `"report"` (default), `"drop"` or `"abort"`, selecting what

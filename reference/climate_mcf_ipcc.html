@@ -8,9 +8,9 @@ Refinement is the current IPCC guidance, and the six cells of
 climate_mcf whose provenance could not be established should not be what
 ships. climate_mcf stays reachable as mcf_source = &quot;as_shipped&quot; so an
 older run can be reproduced.
-Six cells of climate_mcf match no published IPCC value, and three of the
-mms_type labels that carry them – dry lot, the two composting rows and
-the anaerobic digester – are unreachable on the live Tier 2 path, because
+Six cells of climate_mcf match no published IPCC value, and all four
+mms_type labels that carry them (dry lot, both composting rows, and the
+anaerobic digester) are unreachable on the live Tier 2 path, because
 regional_mms_distribution routes manure to only six systems and none of
 them is one of those. The cells that are live and edition-dependent are
 pasture/range/paddock, liquid/slurry and the anaerobic lagoon, and it is
@@ -23,9 +23,9 @@ Refinement is the current IPCC guidance, and the six cells of
 climate_mcf whose provenance could not be established should not be what
 ships. climate_mcf stays reachable as mcf_source = &quot;as_shipped&quot; so an
 older run can be reproduced.
-Six cells of climate_mcf match no published IPCC value, and three of the
-mms_type labels that carry them – dry lot, the two composting rows and
-the anaerobic digester – are unreachable on the live Tier 2 path, because
+Six cells of climate_mcf match no published IPCC value, and all four
+mms_type labels that carry them (dry lot, both composting rows, and the
+anaerobic digester) are unreachable on the live Tier 2 path, because
 regional_mms_distribution routes manure to only six systems and none of
 them is one of those. The cells that are live and edition-dependent are
 pasture/range/paddock, liquid/slurry and the anaerobic lagoon, and it is
@@ -78,9 +78,9 @@ Refinement is the current IPCC guidance, and the six cells of
 <a href="climate_mcf.html">climate_mcf</a> whose provenance could not be established should not be what
 ships. <a href="climate_mcf.html">climate_mcf</a> stays reachable as <code>mcf_source = "as_shipped"</code> so an
 older run can be reproduced.</p>
-<p>Six cells of <a href="climate_mcf.html">climate_mcf</a> match no published IPCC value, and three of the
-<code>mms_type</code> labels that carry them – dry lot, the two composting rows and
-the anaerobic digester – are unreachable on the live Tier 2 path, because
+<p>Six cells of <a href="climate_mcf.html">climate_mcf</a> match no published IPCC value, and all four
+<code>mms_type</code> labels that carry them (dry lot, both composting rows, and the
+anaerobic digester) are unreachable on the live Tier 2 path, because
 <a href="regional_mms_distribution.html">regional_mms_distribution</a> routes manure to only six systems and none of
 them is one of those. The cells that <em>are</em> live and edition-dependent are
 pasture/range/paddock, liquid/slurry and the anaerobic lagoon, and it is
@@ -196,9 +196,13 @@ leakage-and-storage classes spanning 1.00 to 13.17 percent, so no single
 <code>"Anaerobic Digester"</code> MCF exists to ship. They are carried as six
 distinct <code>mms_type</code> values rather than flattened to one number, and no
 shipped MMS vocabulary selects one: which class a country's digesters
-belong to is an inventory input WHEP does not have (whep#1022). The 2006
-digester is <code>NA</code> for the same reason – that edition publishes a 0 to 100
-percent range and requires the compiler to evaluate its Formula 1.</p>
+belong to is an inventory input WHEP does not have (whep#1022). In the
+ingested GLEAM 2.0 Supplement S1 tables (Tables 4.2 to 4.11), non-zero
+anaerobic digester shares appear only for swine, which takes Tier 1 CH4 in
+WHEP and does not read this table, and are zero for cattle, buffalo, sheep,
+goats, and poultry. The 2006 digester is <code>NA</code> for the same reason: that
+edition publishes a 0 to 100 percent range and requires the compiler to
+evaluate its Formula 1.</p>
     </div>
 
     <div class="section level2">

@@ -32,10 +32,12 @@ by the manure-system mix, and this table is reached only with
 - The 2006 edition only: pasture/range/paddock 1.0/1.5/2.0, against a
   single 0.47 percent in the 2019 Refinement.
 
-- Derived from the 2006 per-degree rows, but not at the class bound:
-  liquid/slurry 17/35/80 takes 35 from the 18 degree column rather than
-  the 42 of 20 degrees, and anaerobic lagoon 66/73/80 takes 73 from the
-  14 degree column rather than the 78 of 20 degrees.
+- Derived from the 2006 per-degree rows, but not at the class midpoints
+  (`12`/`20`/`27` C in
+  [climate_mcf_ipcc](https://eduaguilera.github.io/whep/reference/climate_mcf_ipcc.md)):
+  liquid/slurry 17/35/80 uses the `<=10`, `18`, and `>=28` C columns
+  (rather than 20/42/78), and anaerobic lagoon 66/73/80 uses the `<=10`,
+  `14`, and `>=27` C columns (rather than 70/78/80).
 
 - Matching neither edition: dry lot 1.5/2.5/4.0 (both give 1.0/1.5/2.0)
   and the single all-climate values for intensive-windrow composting 0.5
@@ -51,9 +53,9 @@ Only six of the eleven systems here are reachable on the live path:
 routes manure to daily spread, solid storage, liquid/slurry, the
 anaerobic lagoon, pasture/range/paddock and poultry manure, and
 `.calc_weighted_mcf()` aborts on any label outside that set. So the
-dry-lot, composting and anaerobic-digester cells enter no published
-number today, and the four rows keyed `climate_zone` `"All"` are
-unreachable for a second reason: the MCF join is on
+dry-lot, composting, burned-for-fuel, and anaerobic-digester cells enter
+no published number today, and the four rows keyed `climate_zone`
+`"All"` are unreachable for a second reason: the MCF join is on
 `(mms_type, climate_zone)` and never asks for `"All"`. The cells that
 both are live and depend on the edition are pasture/range/paddock,
 liquid/slurry and the anaerobic lagoon.

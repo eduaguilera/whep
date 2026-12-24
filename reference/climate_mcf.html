@@ -68,10 +68,11 @@ Verified against both editions:</p><ul><li><p>Matching both: daily spread 0.1/0.
 poultry manure 1.5 and burned for fuel 10.</p></li>
 <li><p>The 2006 edition only: pasture/range/paddock 1.0/1.5/2.0, against a
 single 0.47 percent in the 2019 Refinement.</p></li>
-<li><p>Derived from the 2006 per-degree rows, but not at the class bound:
-liquid/slurry 17/35/80 takes 35 from the 18 degree column rather than
-the 42 of 20 degrees, and anaerobic lagoon 66/73/80 takes 73 from the
-14 degree column rather than the 78 of 20 degrees.</p></li>
+<li><p>Derived from the 2006 per-degree rows, but not at the class midpoints
+(<code>12</code>/<code>20</code>/<code>27</code> C in <a href="climate_mcf_ipcc.html">climate_mcf_ipcc</a>): liquid/slurry 17/35/80 uses
+the <code>&lt;=10</code>, <code>18</code>, and <code>&gt;=28</code> C columns (rather than 20/42/78), and
+anaerobic lagoon 66/73/80 uses the <code>&lt;=10</code>, <code>14</code>, and <code>&gt;=27</code> C columns
+(rather than 70/78/80).</p></li>
 <li><p>Matching neither edition: dry lot 1.5/2.5/4.0 (both give 1.0/1.5/2.0)
 and the single all-climate values for intensive-windrow composting
 0.5 and passive-windrow composting 1.0, which both editions resolve
@@ -84,9 +85,9 @@ spanning 1.00 to 13.17 percent. <strong>Assumed, unverified.</strong></p></li>
 <a href="regional_mms_distribution.html">regional_mms_distribution</a> routes manure to daily spread, solid storage,
 liquid/slurry, the anaerobic lagoon, pasture/range/paddock and poultry
 manure, and <code>.calc_weighted_mcf()</code> aborts on any label outside that set.
-So the dry-lot, composting and anaerobic-digester cells enter no published
-number today, and the four rows keyed <code>climate_zone</code> <code>"All"</code> are
-unreachable for a second reason: the MCF join is on
+So the dry-lot, composting, burned-for-fuel, and anaerobic-digester cells
+enter no published number today, and the four rows keyed <code>climate_zone</code>
+<code>"All"</code> are unreachable for a second reason: the MCF join is on
 <code>(mms_type, climate_zone)</code> and never asks for <code>"All"</code>. The cells that both
 are live and depend on the edition are pasture/range/paddock,
 liquid/slurry and the anaerobic lagoon. <a href="climate_mcf_ipcc.html">climate_mcf_ipcc</a> carries the

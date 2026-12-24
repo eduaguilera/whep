@@ -187,7 +187,10 @@ LSU/ha reference for use with the <code>glw_density</code> parameter.</p>
 <span>  years <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  proxy_method <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"luh2"</span>, <span class="st">"glw3"</span><span class="op">)</span>,</span>
 <span>  area_key <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"grid"</span>, <span class="st">"polity_area"</span><span class="op">)</span>,</span>
-<span>  polity_support <span class="op">=</span> <span class="cn">NULL</span></span>
+<span>  polity_support <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  admin_shares <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  level <span class="op">=</span> <span class="fl">0L</span>,</span>
+<span>  province_weight <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"species_proxy"</span>, <span class="st">"pasture_only"</span>, <span class="st">"pasture_cropland"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -341,6 +344,42 @@ which is correct for a snapshot grid. It cannot be recovered from
 alone cannot say which polity holds a cell. <code><a href="read_polycell_support.html">read_polycell_support()</a></code>
 returns it, and <code><a href="run_spatialize.html">run_spatialize()</a></code> passes it automatically.</p></dd>
 
+
+<dt id="arg-admin-shares">admin_shares<a class="anchor" aria-label="anchor" href="#arg-admin-shares"></a></dt>
+<dd><p>Optional subnational livestock head-count table in the
+<code><a href="admin_shares_schema.html">admin_shares_schema()</a></code> shape (or the <code>shares</code> element of
+<code><a href="resolve_admin_shares.html">resolve_admin_shares()</a></code>), carrying <code>indicator_used = "head_count"</code> and
+<code>species_group</code>. Used only when <code>level = 1L</code>; supplying <code>admin_shares</code>
+under the default <code>level = 0L</code> aborts with class
+<code>whep_livestock_level_mismatch</code>. When <code>level = 1L</code> and <code>admin_shares</code> is
+<code>NULL</code>, the <code>admin-shares</code> pin is read via <code><a href="read_admin_shares.html">read_admin_shares()</a></code>, unit
+identifiers are resolved with <code><a href="resolve_admin_units.html">resolve_admin_units()</a></code>, and competing
+sources are resolved with <code><a href="resolve_admin_shares.html">resolve_admin_shares()</a></code>.</p></dd>
+
+
+<dt id="arg-level">level<a class="anchor" aria-label="anchor" href="#arg-level"></a></dt>
+<dd><p>Containment depth for livestock allocation: <code>0L</code> (default,
+national-only allocation, bit-for-bit identical to prior releases) or
+<code>1L</code> (opt-in subnational allocation constrained by <code>admin_shares</code> over a
+depth-1 <code>country_grid</code> carrying <code>level_polity_code</code>, as returned by
+<code><a href="read_level_country_grid.html">read_level_country_grid()</a></code> or <code><a href="build_allocation_layer.html">build_allocation_layer()</a></code>).</p></dd>
+
+
+<dt id="arg-province-weight">province_weight<a class="anchor" aria-label="anchor" href="#arg-province-weight"></a></dt>
+<dd><p>Which cell weights distribute each constrained
+province total within its own cells when <code>level = 1L</code>, validated with
+<code><a href="https://rlang.r-lib.org/reference/arg_match.html" class="external-link">rlang::arg_match()</a></code>:</p><ul><li><p><code>"species_proxy"</code> (default): follow each group's <code>spatial_proxy</code> from
+<code>species_proxy</code> / <code>inst/extdata/livestock_mapping.csv</code> (or GLW3 under
+<code>proxy_method = "glw3"</code>).</p></li>
+<li><p><code>"pasture_only"</code>: weight every constrained group's province cells by
+<code>pasture_ha + rangeland_ha</code> (plus optional <code>grass_productivity</code> and
+<code>manure_pattern</code>, or GLW3 masked by pasture + rangeland).</p></li>
+<li><p><code>"pasture_cropland"</code>: weight every constrained group's province cells by
+<code>pasture_ha + rangeland_ha + cropland_ha</code> (plus optional
+<code>manure_pattern</code>, or GLW3 masked by pasture + rangeland + cropland).
+Recorded per row in <code>method_livestock_spatial</code> when <code>level = 1L</code>.</p></li>
+</ul></dd>
+
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
@@ -348,6 +387,9 @@ returns it, and <code><a href="run_spatialize.html">run_spatialize()</a></code> 
 <li><p><code>polity_code</code> (native mode, with no <code>area_code</code> or bucket columns) or
 <code>area_code</code> plus <code>polity_area_code</code>, <code>reporting_polity_code</code>,
 <code>reporting_polity_name</code>, <code>reporting_polity_has_geometry</code> (legacy mode).</p></li>
+<li><p><code>level_polity_code</code>: Subnational unit polity code (<code>NA</code> for level-0
+containers in a mixed allocation layer), preserved when present in
+<code>country_grid</code> under <code>level = 1L</code>.</p></li>
 <li><p><code>grid_area_code</code>: Only under <code>area_key = "polity_area"</code>; the
 reporting code the engine allocated on.</p></li>
 <li><p><code>polycell_id</code>, <code>cell_id</code>: Preserved when supplied in
@@ -360,7 +402,49 @@ reporting code the engine allocated on.</p></li>
 <li><p><code>method_livestock_proxy</code>: Which proxy produced the weights for
 this row, one of <code>"luh2_area"</code>, <code>"luh2_grass"</code>, <code>"glw3_da"</code>,
 <code>"glw3_aw"</code> (or plain <code>"glw3"</code> for a <code>glw_density</code> table carrying
-no <code>glw_variant</code>). Constant within a <code>(year, species_group)</code> block.</p></li>
+no <code>glw_variant</code>). Constant within a <code>(year, species_group)</code> block at
+<code>level = 0L</code>.</p></li>
+<li><p><code>allocation_level</code>: Only when <code>level = 1L</code>; integer <code>1L</code> where
+subnational <code>admin_shares</code> constrained the <code>(polity, year, species_group)</code> total and <code>0L</code> where that group fell back to national
+weighting because no subnational share matched.</p></li>
+<li><p><code>method_livestock_spatial</code>: Only when <code>level = 1L</code>; <code>"national_proxy"</code>
+for <code>allocation_level = 0L</code> rows, or <code>"admin_shares_species_proxy"</code>,
+<code>"admin_shares_pasture_only"</code>, or <code>"admin_shares_pasture_cropland"</code> for
+<code>allocation_level = 1L</code> rows.</p></li>
+</ul></div>
+    <div class="section level2">
+    <h2 id="subnational-depth-allocation">Subnational depth-1 allocation<a class="anchor" aria-label="anchor" href="#subnational-depth-allocation"></a></h2>
+
+
+<p>Subnational allocation is opt-in via <code>level = 1L</code> so that the default
+<code>level = 0L</code> reproduces existing published grids bit-for-bit. When
+<code>level = 1L</code>, each <code>(polity, year, species_group)</code> total in
+<code>livestock_data</code> is split across the subnational units of <code>country_grid</code>
+according to <code>admin_shares</code> (<code>indicator_used == "head_count"</code>), and then
+distributed within each unit's own cells using <code>province_weight</code>:</p><ul><li><p><strong>Conservation</strong>: national totals (<code>heads</code> and every additional numeric
+column) are conserved per <code>(polity, year, species_group)</code> by rescaling
+complete subnational reports to the national total, matching the crop
+path's convention in <code><a href="allocate_level_crops.html">allocate_level_crops()</a></code>.</p></li>
+<li><p><strong>Partial coverage and shares-only sources</strong>: valued reports with partial
+unit coverage allocate reported values against <code>max(admin_sum, heads)</code> and
+distribute any positive residual across non-reporting units by proxy
+weight. Consented shares-only sources (such as <code>admin-stats-latam</code>) apply
+reported unit shares directly and distribute <code>max(0, 1 - raw_share_sum)</code>
+across non-reporting units when the source itself reports less than 100%
+of the country.</p></li>
+<li><p><strong>Containment roll-up</strong>: finer-depth share units absent from a depth-1
+grid (such as French Bas-Rhin and Haut-Rhin beneath <code>FRA-ALS-1919-2025</code>,
+or Chilean sub-regions beneath <code>CHL-OTR-1976-2025</code>) are rolled up one
+edge through <a href="polity_containment.html">polity_containment</a> active in that year before matching.</p></li>
+<li><p><strong>Zero-weight provinces</strong>: if a constrained unit with positive target
+share has zero proxy weight across all of its cells, its share is
+distributed over its own cells proportionally to <code>cell_area_frac</code> with a
+<code>whep_livestock_zero_weight_unit</code> warning so heads never leak across
+province borders or drop out of the national total.</p></li>
+<li><p><strong>Fallback provenance</strong>: any <code>(polity, year, species_group)</code> whose
+container is held at level 0 in <code>country_grid</code> or has no matching
+subnational share row is allocated with national weighting and stamped
+<code>allocation_level = 0L</code> and <code>method_livestock_spatial = "national_proxy"</code>.</p></li>
 </ul></div>
     <div class="section level2">
     <h2 id="which-livestock-proxy-the-weights-come-from">Which livestock proxy the weights come from<a class="anchor" aria-label="anchor" href="#which-livestock-proxy-the-weights-come-from"></a></h2>

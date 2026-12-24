@@ -78,6 +78,76 @@ error messages only; nothing is ever read in its place.</p></li>
     <p>Created by the package authors.</p>
     </div>
     <div class="section level2">
+    <h2 id="historical-trade-pins">Historical trade pins<a class="anchor" aria-label="anchor" href="#historical-trade-pins"></a></h2>
+
+
+<p><code>historical-trade-exports</code> (<code>20260325T121518Z-d548c</code>, 105,688 rows,
+1746–1961) and <code>historical-trade-imports</code> (<code>20260325T121523Z-72a63</code>,
+145,517 rows, 1816–1961; 251,205 rows combined) are the sole pre-1961
+trade inputs read by <code><a href="build_commodity_balances.html">build_commodity_balances()</a></code>. They were uploaded on
+2026-03-25 from <code>total_exports.csv</code> and <code>total_imports.csv</code> (resorted by
+<code>year</code> into CSV and Parquet without a pin <code>description</code>; whep#1329).</p>
+<p>A forensic reconciliation against local project archives (whep#1329) traces
+them to a multi-source pre-FAO compilation combined with a 1961 FAOSTAT
+layer:</p><ul><li><p><strong>1961 layer (54,417 rows):</strong> 54,209 rows (99.62%) match the cached
+<code>faostat-trade</code> pin (<code>Unit == "t"</code>) to <code>&lt; 1e-6</code> with zero discrepancies
+(including <code>BEL</code>, <code>CZH</code> and <code>RUS</code> mapped to FAO areas 15, 51 and 228).
+The remaining 208 rows are all <code>item_code == 631</code> ("Ice and snow"),
+absent from the current <code>faostat-trade</code> pin.</p></li>
+<li><p><strong>Pre-1961 layer (196,788 rows):</strong> 99.84% of rows reconcile to six
+upstream families in the sister <code>data-agriculture_historical</code> archive and
+IIA extraction snapshots:</p><ol><li><p><em>Europe Historical Trade</em> (<code>dataset_europe_juan.xlsx</code>; Infante-Amate,
+Gonzalez de Molina, Aguilera and Vila): 83,105 value matches plus
+1,535 key-only rows (43.01%), truncated via <code>floor(tonnes / 1000)</code>.
+Carries the exact 2,741 <code>BEL-LUX</code> rows, the unresolved placeholder
+reporter rows, and all 108 <code>2790</code> ("Meal, fish") rows.</p></li>
+<li><p><em>LatAm Historical Trade</em> (<code>FAOLatinoamerica.xlsx</code>; Infante-Amate,
+Urrego-Mesa, Badia-Miro and Aguilera; also includes USA and CAN
+1900–1960): 42,048 value matches plus 854 key-only rows (21.80%),
+mostly <code>floor(tonnes / 1000)</code>.</p></li>
+<li><p><em>IIA Yearbooks</em> (<code>iia_1909_21</code>, <code>iia_1925_26</code>, <code>iia_1933_34</code>): 22,018
+value matches, 3,104 key-only rows, and 19,891 additional rows inside
+the 1909–1925 and 1930–1933 IIA windows (22.87%), including
+fertilizer/pesticide codes <code>3001</code>–<code>3032</code> (all stopping in 1933) and
+<code>1000 Heads</code> live-animal rows. The <code>iia_1929_30</code> (1926–1929) and
+<code>iia_1938_39</code> (1934–1938) yearbooks are absent.</p></li>
+<li><p><em>USA Direct Trade</em> (<code>USA_DIRECT_TRADE_{EXPORTS,IMPORTS}_1850_1960</code>,
+comprising <code>ASCN1850</code>–<code>1869</code>, <code>1878</code>/<code>1887</code>/<code>1892</code>/<code>1902</code> Statistical
+Abstracts, <code>HSCT_1910</code>, and a 1900–1960 <code>"FAOdataset"</code> table): all
+7,793 non-empty 1900–1960 rows match pin keys, plus 12,035 remaining
+USA rows (6.12%).</p></li>
+<li><p><em>UK <code>GBR</code> 1840–1938</em> (8,646 remaining rows, 4.39%): item start and
+end years follow the 14-year <em>UK Statistical Abstract</em> volume
+boundaries (1840, 1854, 1868, 1882, 1896, 1910, 1924, 1938) and
+exclusively carry custom SITC-like codes <code>&gt;= 6000</code> plus unmapped fish
+codes <code>2764</code> and <code>2782</code>.</p></li>
+<li><p><em>Mitchell IHS</em> (3,230 waterfall value matches, 1.64%; 6,236 total key
+hits across all items), covering Caribbean and tropical sugar exports
+under <code>item_code == 164</code> (<code>GLP</code>, <code>MTQ</code>, <code>BRA</code>, <code>GUY</code> 1826–1960,
+<code>JAM</code>, <code>BRB</code>, <code>TTO</code>, <code>PER</code>, <code>CUB</code>, <code>DOM</code>, <code>IDN</code>, <code>MUS</code>) plus cotton,
+coffee, butter and cacao series.</p></li>
+</ol></li>
+</ul><p>Three upstream compilation defects are verified in these pins:</p><ul><li><p><strong>Spanish decimal-comma stripping (whep#1117):</strong> 4,316 of 6,744
+comma-decimal rows in the USA <code>"FAOdataset"</code> block (1900–1960) and 748
+Mitchell IHS rows had their decimal separator stripped as a thousands
+separator, inflating one-decimal values by x10 while integer rows and
+1,935 floored <code>FAOLatinoamerica.xlsx</code> USA rows stayed at 1x.</p></li>
+<li><p><strong>USA item 831 ("Tobacco products nes", whep#1085):</strong> stacks an upstream
+unit/quantity error already present in <code>"Tobacco."</code> (<code>11513,6</code> under
+<code>"1000 MT"</code> for 1951) with decimal-comma stripping (<code>115136</code>).</p></li>
+<li><p><strong>Pre-1900 USA double-counting:</strong> where <code>ASCN</code>/<code>statab</code> and <code>HSCT_1910</code>
+overlap in <code>USA_DIRECT_TRADE_EXPORTS</code>, both series were summed into one
+row (x2 on verified 1868 cotton/tobacco and 1875 wheat/tobacco rows).</p></li>
+</ul><p><strong>Unverified external lineage (whep#1329):</strong> no producer script generating
+<code>total_exports.csv</code> or <code>total_imports.csv</code> exists in <code>whep</code>, <code>whep_inputs</code>,
+<code>Global</code>, or <code>data-agriculture_historical</code>. Exact raw file bytes for <code>GBR</code>
+1840–1938, the <code>GUY</code> 1746–1804 sugar prefix (36 rows), <code>CAN</code>/<code>USA</code> forest
+products in <code>"1000 tons"</code> / <code>"1000 million feet"</code> (152 rows), the true
+upstream unit of USA <code>"Tobacco."</code>, 193 residual pre-1961 rows (0.10%), and
+208 1961 <code>Ice and snow</code> rows remain unverified. Rebuilding these pins from
+an audited producer script is tracked in whep#1329.</p>
+    </div>
+    <div class="section level2">
     <h2 id="frozen-predecessor-pipeline-references">Frozen predecessor-pipeline references<a class="anchor" aria-label="anchor" href="#frozen-predecessor-pipeline-references"></a></h2>
 
 

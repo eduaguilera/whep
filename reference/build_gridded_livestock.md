@@ -68,7 +68,10 @@ build_gridded_livestock(
   years = NULL,
   proxy_method = c("luh2", "glw3"),
   area_key = c("grid", "polity_area"),
-  polity_support = NULL
+  polity_support = NULL,
+  admin_shares = NULL,
+  level = 0L,
+  province_weight = c("species_proxy", "pasture_only", "pasture_cropland")
 )
 ```
 
@@ -247,6 +250,52 @@ build_gridded_livestock(
   [`run_spatialize()`](https://eduaguilera.github.io/whep/reference/run_spatialize.md)
   passes it automatically.
 
+- admin_shares:
+
+  Optional subnational livestock head-count table in the
+  [`admin_shares_schema()`](https://eduaguilera.github.io/whep/reference/admin_shares_schema.md)
+  shape (or the `shares` element of
+  [`resolve_admin_shares()`](https://eduaguilera.github.io/whep/reference/resolve_admin_shares.md)),
+  carrying `indicator_used = "head_count"` and `species_group`. Used
+  only when `level = 1L`; supplying `admin_shares` under the default
+  `level = 0L` aborts with class `whep_livestock_level_mismatch`. When
+  `level = 1L` and `admin_shares` is `NULL`, the `admin-shares` pin is
+  read via
+  [`read_admin_shares()`](https://eduaguilera.github.io/whep/reference/read_admin_shares.md),
+  unit identifiers are resolved with
+  [`resolve_admin_units()`](https://eduaguilera.github.io/whep/reference/resolve_admin_units.md),
+  and competing sources are resolved with
+  [`resolve_admin_shares()`](https://eduaguilera.github.io/whep/reference/resolve_admin_shares.md).
+
+- level:
+
+  Containment depth for livestock allocation: `0L` (default,
+  national-only allocation, bit-for-bit identical to prior releases) or
+  `1L` (opt-in subnational allocation constrained by `admin_shares` over
+  a depth-1 `country_grid` carrying `level_polity_code`, as returned by
+  [`read_level_country_grid()`](https://eduaguilera.github.io/whep/reference/read_level_country_grid.md)
+  or
+  [`build_allocation_layer()`](https://eduaguilera.github.io/whep/reference/build_allocation_layer.md)).
+
+- province_weight:
+
+  Which cell weights distribute each constrained province total within
+  its own cells when `level = 1L`, validated with
+  [`rlang::arg_match()`](https://rlang.r-lib.org/reference/arg_match.html):
+
+  - `"species_proxy"` (default): follow each group's `spatial_proxy`
+    from `species_proxy` / `inst/extdata/livestock_mapping.csv` (or GLW3
+    under `proxy_method = "glw3"`).
+
+  - `"pasture_only"`: weight every constrained group's province cells by
+    `pasture_ha + rangeland_ha` (plus optional `grass_productivity` and
+    `manure_pattern`, or GLW3 masked by pasture + rangeland).
+
+  - `"pasture_cropland"`: weight every constrained group's province
+    cells by `pasture_ha + rangeland_ha + cropland_ha` (plus optional
+    `manure_pattern`, or GLW3 masked by pasture + rangeland + cropland).
+    Recorded per row in `method_livestock_spatial` when `level = 1L`.
+
 ## Value
 
 A tibble with gridded livestock data. Columns:
@@ -257,6 +306,10 @@ A tibble with gridded livestock data. Columns:
   `area_code` plus `polity_area_code`, `reporting_polity_code`,
   `reporting_polity_name`, `reporting_polity_has_geometry` (legacy
   mode).
+
+- `level_polity_code`: Subnational unit polity code (`NA` for level-0
+  containers in a mixed allocation layer), preserved when present in
+  `country_grid` under `level = 1L`.
 
 - `grid_area_code`: Only under `area_key = "polity_area"`; the reporting
   code the engine allocated on.
@@ -275,7 +328,60 @@ A tibble with gridded livestock data. Columns:
 - `method_livestock_proxy`: Which proxy produced the weights for this
   row, one of `"luh2_area"`, `"luh2_grass"`, `"glw3_da"`, `"glw3_aw"`
   (or plain `"glw3"` for a `glw_density` table carrying no
-  `glw_variant`). Constant within a `(year, species_group)` block.
+  `glw_variant`). Constant within a `(year, species_group)` block at
+  `level = 0L`.
+
+- `allocation_level`: Only when `level = 1L`; integer `1L` where
+  subnational `admin_shares` constrained the
+  `(polity, year, species_group)` total and `0L` where that group fell
+  back to national weighting because no subnational share matched.
+
+- `method_livestock_spatial`: Only when `level = 1L`; `"national_proxy"`
+  for `allocation_level = 0L` rows, or `"admin_shares_species_proxy"`,
+  `"admin_shares_pasture_only"`, or `"admin_shares_pasture_cropland"`
+  for `allocation_level = 1L` rows.
+
+## Subnational depth-1 allocation
+
+Subnational allocation is opt-in via `level = 1L` so that the default
+`level = 0L` reproduces existing published grids bit-for-bit. When
+`level = 1L`, each `(polity, year, species_group)` total in
+`livestock_data` is split across the subnational units of `country_grid`
+according to `admin_shares` (`indicator_used == "head_count"`), and then
+distributed within each unit's own cells using `province_weight`:
+
+- **Conservation**: national totals (`heads` and every additional
+  numeric column) are conserved per `(polity, year, species_group)` by
+  rescaling complete subnational reports to the national total, matching
+  the crop path's convention in
+  [`allocate_level_crops()`](https://eduaguilera.github.io/whep/reference/allocate_level_crops.md).
+
+- **Partial coverage and shares-only sources**: valued reports with
+  partial unit coverage allocate reported values against
+  `max(admin_sum, heads)` and distribute any positive residual across
+  non-reporting units by proxy weight. Consented shares-only sources
+  (such as `admin-stats-latam`) apply reported unit shares directly and
+  distribute `max(0, 1 - raw_share_sum)` across non-reporting units when
+  the source itself reports less than 100% of the country.
+
+- **Containment roll-up**: finer-depth share units absent from a depth-1
+  grid (such as French Bas-Rhin and Haut-Rhin beneath
+  `FRA-ALS-1919-2025`, or Chilean sub-regions beneath
+  `CHL-OTR-1976-2025`) are rolled up one edge through
+  [polity_containment](https://eduaguilera.github.io/whep/reference/polity_containment.md)
+  active in that year before matching.
+
+- **Zero-weight provinces**: if a constrained unit with positive target
+  share has zero proxy weight across all of its cells, its share is
+  distributed over its own cells proportionally to `cell_area_frac` with
+  a `whep_livestock_zero_weight_unit` warning so heads never leak across
+  province borders or drop out of the national total.
+
+- **Fallback provenance**: any `(polity, year, species_group)` whose
+  container is held at level 0 in `country_grid` or has no matching
+  subnational share row is allocated with national weighting and stamped
+  `allocation_level = 0L` and
+  `method_livestock_spatial = "national_proxy"`.
 
 ## Which livestock proxy the weights come from
 

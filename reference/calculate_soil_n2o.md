@@ -127,6 +127,18 @@ nothing whatever its mix. A `fert_type` with no direct factor in
 Equation 11.1 (`"BNF"`, `"Deposition"`) aborts
 (`whep_soil_n2o_fert_type`).
 
+**IPCC Ch. 11 / Ch. 10 boundary for grazing excreta.** `"Excreta"` rows
+price urine and dung deposited by grazing animals under IPCC Vol. 4 Ch.
+11 Managed Soils (`3C4`, UNFCCC CRF `3.D.1.c`, `EF3PRP`).
+[`calculate_livestock_emissions()`](https://eduaguilera.github.io/whep/reference/calculate_livestock_emissions.md)
+and
+[`calculate_manure_emissions()`](https://eduaguilera.github.io/whep/reference/calculate_manure_emissions.md)
+also include this grazing N2O by default (exposed separately as
+`manure_n2o_direct_pasture` and `manure_n2o_indirect_pasture`). Never
+sum soil-balance excreta N2O with livestock manure N2O without passing
+`options = list(pasture_n2o = "exclude")` to the livestock chain (or
+subtracting its pasture columns; whep#1524).
+
 ## Examples
 
 ``` r

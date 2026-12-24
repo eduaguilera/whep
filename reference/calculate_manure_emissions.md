@@ -1,7 +1,7 @@
 # Calculate manure emissions (CH4 + N2O).
 
-Wrapper that selects Tier 1 or 2 for manure CH4 and computes N2O (Tier 2
-only; skipped for Tier 1).
+Wrapper that selects Tier 1 or 2 for manure CH4 and computes manure N2O
+(both tiers).
 
 ## Usage
 
@@ -69,10 +69,16 @@ calculate_manure_emissions(data, tier = NULL, options = list())
     the same split the direct EF3 is weighted over.
     Pasture/range/paddock N, which Table 10.22 does not cover, is priced
     at the Ch 11 Table 11.3 FracGASM and FracLEACH-(H) (Eq. 11.9 and
-    11.10), as the IPCC prices grazing deposition; no other WHEP chain
-    prices it, and the direct path prices the same N at EF3, so it is
-    counted once. The managed-system fractions are the 2019 table's
-    under either edition, as in
+    11.10) when `pasture_n2o = "include"`.
+    [`build_nitrogen_balance()`](https://eduaguilera.github.io/whep/reference/build_nitrogen_balance.md)
+    and
+    [`calculate_soil_n2o()`](https://eduaguilera.github.io/whep/reference/calculate_soil_n2o.md)
+    also price this grazing N on grassland excreta rows
+    (`item_cbs_code == 3000`), whereas
+    [`build_crop_soil_n2o_extension()`](https://eduaguilera.github.io/whep/reference/build_crop_soil_n2o_extension.md)
+    omits `F_PRP` on purpose so WHEP's GHG footprint counts it once
+    (whep#1524). The managed-system fractions are the 2019 table's under
+    either edition, as in
     [`apply_management_losses()`](https://eduaguilera.github.io/whep/reference/apply_management_losses.md):
     the 2006 Table 10.22 leaves most pairs blank.
 
@@ -82,6 +88,36 @@ calculate_manure_emissions(data, tier = NULL, options = list())
 
   `method_manure_n2o` records both choices, e.g.
   `indirect_ipcc_2019_per_mms` or `indirect_ipcc_2006_single`.
+
+  `pasture_n2o` selects whether direct and indirect N2O from grazing
+  deposition (`Pasture/Range/Paddock`) are included in
+  `manure_n2o_direct`, `manure_n2o_indirect` and `manure_n2o_total`
+  (whep#1524):
+
+  - `"include"` (default): include the grazing share (priced at IPCC
+    2019 Vol 4 Ch 11 Table 11.1 `EF3PRP` for direct N2O and Table 11.3
+    `FracGASM` and `FracLEACH-(H)` for indirect N2O) inside the manure
+    N2O totals, and also report it apart in `manure_n2o_direct_pasture`
+    and `manure_n2o_indirect_pasture`. Keeps
+    [`build_livestock_ghg_extension()`](https://eduaguilera.github.io/whep/reference/build_livestock_ghg_extension.md)
+    complete because
+    [`build_crop_soil_n2o_extension()`](https://eduaguilera.github.io/whep/reference/build_crop_soil_n2o_extension.md)
+    omits `F_PRP`.
+
+  - `"exclude"`: zero the `Pasture/Range/Paddock` share in direct and
+    indirect manure N2O (`manure_n2o_direct_pasture = 0`,
+    `manure_n2o_indirect_pasture = 0`) and stamp `pasture_n2o_excluded`
+    in `method_manure_n2o`. The resulting totals cover managed manure
+    systems only (IPCC Vol 4 Ch 10 categories `3A2` direct and `3C6`
+    indirect; UNFCCC CRF `3.B.2`). Use this when combining livestock
+    manure N2O with a managed-soils chain that prices grazing excreta
+    under IPCC Ch 11 (`3C4`/`3C5`; UNFCCC CRF `3.D`), such as
+    [`build_nitrogen_balance()`](https://eduaguilera.github.io/whep/reference/build_nitrogen_balance.md)
+    or
+    [`calculate_soil_n2o()`](https://eduaguilera.github.io/whep/reference/calculate_soil_n2o.md),
+    or when comparing against a manure-management-only inventory. Manure
+    CH4 is unchanged because IPCC Ch 10 includes `Pasture/Range/Paddock`
+    CH4 under Manure Management (`3A2`, CRF `3.B.1`).
 
   `enteric_ef_source` selects the Tier 1 enteric CH4 emission factors.
   Although it sits among the manure-engine options, it governs the
@@ -314,9 +350,30 @@ Dataframe with all input columns preserved, plus:
   footprint takes it from this chain only
   ([`build_livestock_ghg_extension()`](https://eduaguilera.github.io/whep/reference/build_livestock_ghg_extension.md);
   [`build_crop_soil_n2o_extension()`](https://eduaguilera.github.io/whep/reference/build_crop_soil_n2o_extension.md)
-  leaves F_PRP out), so subtract these columns from `manure_n2o_total`
-  before adding any managed-soils figure that includes grazing N, or for
-  a manure-management-only total comparable to an inventory's.
+  leaves F_PRP out), so either pass
+  `options = list(pasture_n2o = "exclude")` or subtract these columns
+  from `manure_n2o_total` before adding any managed-soils figure that
+  includes grazing N, or for a manure-management-only total comparable
+  to an inventory's.
+
+## Details
+
+**IPCC Ch. 10 / Ch. 11 boundary for grazing N2O.** By default
+(`options = list(pasture_n2o = "include")`), `manure_n2o_direct`,
+`manure_n2o_indirect` and `manure_n2o_total` include
+`Pasture/Range/Paddock` N2O (IPCC Vol. 4 Ch. 11 `3C4`/`3C5`, CRF `3.D`)
+alongside managed manure systems (IPCC Vol. 4 Ch. 10 `3A2`/`3C6`, CRF
+`3.B.2`), and expose the grazing part separately in
+`manure_n2o_direct_pasture` and `manure_n2o_indirect_pasture`. Pass
+`options = list(pasture_n2o = "exclude")` to exclude grazing N2O cleanly
+(leaving managed manure systems only and stamping `pasture_n2o_excluded`
+in `method_manure_n2o`) when summing with
+[`build_nitrogen_balance()`](https://eduaguilera.github.io/whep/reference/build_nitrogen_balance.md)
+/
+[`calculate_soil_n2o()`](https://eduaguilera.github.io/whep/reference/calculate_soil_n2o.md)
+or comparing against a Ch. 10 manure-management-only inventory. Manure
+CH4 is unaffected because IPCC Ch. 10 includes `Pasture/Range/Paddock`
+CH4 under `3A2` (CRF `3.B.1`).
 
 ## Examples
 

@@ -4,7 +4,13 @@ IPCC 2019 management-loss fractions to the collected/housed streams from
 split_manure_management(): applied_n = n_stream * (1 - FracLossMS) where
 FracLossMS = FracGasMS + FracLeachMS + EF3 + FracN2MS. The grazing
 (pasture/range/paddock) stream is deposited in situ and keeps its full
-nitrogen (its in-situ soil losses belong to the soil stage). Indirect N2O is
+nitrogen (its in-situ soil losses belong to the soil stage under IPCC Vol. 4
+Ch. 11 3C4/3C5, UNFCCC CRF 3.D, rather than Ch. 10 3A2/3C6, CRF
+3.B.2). When combining calculate_livestock_emissions() or
+calculate_manure_emissions() with managed-soil N2O from
+build_nitrogen_balance() / calculate_soil_n2o(), pass
+options = list(pasture_n2o = &quot;exclude&quot;) on the livestock chain so grazing
+N2O is not counted twice (whep#1524). Indirect N2O is
 reported as a labelled sub-flux of the already-removed volatilized and leached
 nitrogen (the same N is not removed twice). Carbon applied to the field is
 c_stream * (1 - c_loss_fraction), the stream's carbon less what its
@@ -27,7 +33,13 @@ IPCC 2019 management-loss fractions to the collected/housed streams from
 split_manure_management(): applied_n = n_stream * (1 - FracLossMS) where
 FracLossMS = FracGasMS + FracLeachMS + EF3 + FracN2MS. The grazing
 (pasture/range/paddock) stream is deposited in situ and keeps its full
-nitrogen (its in-situ soil losses belong to the soil stage). Indirect N2O is
+nitrogen (its in-situ soil losses belong to the soil stage under IPCC Vol. 4
+Ch. 11 3C4/3C5, UNFCCC CRF 3.D, rather than Ch. 10 3A2/3C6, CRF
+3.B.2). When combining calculate_livestock_emissions() or
+calculate_manure_emissions() with managed-soil N2O from
+build_nitrogen_balance() / calculate_soil_n2o(), pass
+options = list(pasture_n2o = &quot;exclude&quot;) on the livestock chain so grazing
+N2O is not counted twice (whep#1524). Indirect N2O is
 reported as a labelled sub-flux of the already-removed volatilized and leached
 nitrogen (the same N is not removed twice). Carbon applied to the field is
 c_stream * (1 - c_loss_fraction), the stream's carbon less what its
@@ -90,7 +102,13 @@ IPCC 2019 management-loss fractions to the collected/housed streams from
 <code><a href="split_manure_management.html">split_manure_management()</a></code>: <code>applied_n = n_stream * (1 - FracLossMS)</code> where
 <code>FracLossMS = FracGasMS + FracLeachMS + EF3 + FracN2MS</code>. The grazing
 (pasture/range/paddock) stream is deposited in situ and keeps its full
-nitrogen (its in-situ soil losses belong to the soil stage). Indirect N2O is
+nitrogen (its in-situ soil losses belong to the soil stage under IPCC Vol. 4
+Ch. 11 <code>3C4</code>/<code>3C5</code>, UNFCCC CRF <code>3.D</code>, rather than Ch. 10 <code>3A2</code>/<code>3C6</code>, CRF
+<code>3.B.2</code>). When combining <code><a href="calculate_livestock_emissions.html">calculate_livestock_emissions()</a></code> or
+<code><a href="calculate_manure_emissions.html">calculate_manure_emissions()</a></code> with managed-soil N2O from
+<code><a href="build_nitrogen_balance.html">build_nitrogen_balance()</a></code> / <code><a href="calculate_soil_n2o.html">calculate_soil_n2o()</a></code>, pass
+<code>options = list(pasture_n2o = "exclude")</code> on the livestock chain so grazing
+N2O is not counted twice (whep#1524). Indirect N2O is
 reported as a labelled sub-flux of the already-removed volatilized and leached
 nitrogen (the same N is not removed twice). Carbon applied to the field is
 <code>c_stream * (1 - c_loss_fraction)</code>, the stream's carbon less what its

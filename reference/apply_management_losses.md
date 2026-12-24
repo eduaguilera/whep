@@ -7,14 +7,24 @@ from
 `applied_n = n_stream * (1 - FracLossMS)` where
 `FracLossMS = FracGasMS + FracLeachMS + EF3 + FracN2MS`. The grazing
 (pasture/range/paddock) stream is deposited in situ and keeps its full
-nitrogen (its in-situ soil losses belong to the soil stage). Indirect
-N2O is reported as a labelled sub-flux of the already-removed
-volatilized and leached nitrogen (the same N is not removed twice).
-Carbon applied to the field is `c_stream * (1 - c_loss_fraction)`, the
-stream's carbon less what its management system mineralises in storage,
-and the volatile solids are scaled by the same ratio. The applied C:N is
-therefore a RESULT of that loss rather than an imposed cap. Loss
-fractions and their sources are in
+nitrogen (its in-situ soil losses belong to the soil stage under IPCC
+Vol. 4 Ch. 11 `3C4`/`3C5`, UNFCCC CRF `3.D`, rather than Ch. 10
+`3A2`/`3C6`, CRF `3.B.2`). When combining
+[`calculate_livestock_emissions()`](https://eduaguilera.github.io/whep/reference/calculate_livestock_emissions.md)
+or
+[`calculate_manure_emissions()`](https://eduaguilera.github.io/whep/reference/calculate_manure_emissions.md)
+with managed-soil N2O from
+[`build_nitrogen_balance()`](https://eduaguilera.github.io/whep/reference/build_nitrogen_balance.md)
+/
+[`calculate_soil_n2o()`](https://eduaguilera.github.io/whep/reference/calculate_soil_n2o.md),
+pass `options = list(pasture_n2o = "exclude")` on the livestock chain so
+grazing N2O is not counted twice (whep#1524). Indirect N2O is reported
+as a labelled sub-flux of the already-removed volatilized and leached
+nitrogen (the same N is not removed twice). Carbon applied to the field
+is `c_stream * (1 - c_loss_fraction)`, the stream's carbon less what its
+management system mineralises in storage, and the volatile solids are
+scaled by the same ratio. The applied C:N is therefore a RESULT of that
+loss rather than an imposed cap. Loss fractions and their sources are in
 `inst/extdata/manure/manure_storage_c_loss.csv`: nothing for grazing or
 daily spread, which have no storage stage; 0.420 of initial carbon for
 solid storage and 0.424 for poultry litter (Pardo et al. 2015,

@@ -17,13 +17,17 @@ vocabulary.
 Terms that are fundamentally per-cell or per-land-use rather than per-crop
 are allocated over the agricultural land support, either supplied as
 data$ag_land_support or derived by build_ag_land_support() from the
-gridded inputs already present. Deposition uses both cropland and
-grassland support. &quot;human&quot;, &quot;som_mineralization&quot;, and manure already
-assigned upstream to Cropland but lacking a crop use only local cropland
-support, so manure is not reassigned to grassland after the manure engine's
-capacity allocation. Forest and natural land are outside that support and
-therefore outside the agricultural balance. Grassland is represented by CBS
-3000; no intensive/extensive class is inferred."><meta property="og:description" content="Combines biological nitrogen fixation (calculate_bnf()), residue/root N
+gridded inputs already present. Deposition joins directly onto both cropland
+and grassland support. Under the default
+unattributed_method = &quot;cropland_area&quot;, &quot;human&quot;, &quot;som_mineralization&quot;,
+and manure already assigned upstream to Cropland but lacking a crop use only
+local cropland support, so manure is not reassigned to grassland after the
+manure engine's capacity allocation. Setting
+unattributed_method = &quot;agricultural_area&quot; widens that support to cropland
+and grassland (CBS 3000), and &quot;exclude&quot; drops those rows. Forest and
+natural land are outside that support and therefore outside the agricultural
+balance. Grassland is represented by CBS 3000; no intensive/extensive class
+is inferred."><meta property="og:description" content="Combines biological nitrogen fixation (calculate_bnf()), residue/root N
 recycling (calculate_npp_carbon_nitrogen()), livestock manure
 (build_livestock_nutrient_flows()), atmospheric deposition
 (build_n_deposition()), human-population N (build_human_n()), soil
@@ -41,13 +45,17 @@ vocabulary.
 Terms that are fundamentally per-cell or per-land-use rather than per-crop
 are allocated over the agricultural land support, either supplied as
 data$ag_land_support or derived by build_ag_land_support() from the
-gridded inputs already present. Deposition uses both cropland and
-grassland support. &quot;human&quot;, &quot;som_mineralization&quot;, and manure already
-assigned upstream to Cropland but lacking a crop use only local cropland
-support, so manure is not reassigned to grassland after the manure engine's
-capacity allocation. Forest and natural land are outside that support and
-therefore outside the agricultural balance. Grassland is represented by CBS
-3000; no intensive/extensive class is inferred."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
+gridded inputs already present. Deposition joins directly onto both cropland
+and grassland support. Under the default
+unattributed_method = &quot;cropland_area&quot;, &quot;human&quot;, &quot;som_mineralization&quot;,
+and manure already assigned upstream to Cropland but lacking a crop use only
+local cropland support, so manure is not reassigned to grassland after the
+manure engine's capacity allocation. Setting
+unattributed_method = &quot;agricultural_area&quot; widens that support to cropland
+and grassland (CBS 3000), and &quot;exclude&quot; drops those rows. Forest and
+natural land are outside that support and therefore outside the agricultural
+balance. Grassland is represented by CBS 3000; no intensive/extensive class
+is inferred."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
     <a href="#main" class="visually-hidden-focusable">Skip to contents</a>
 
 
@@ -105,13 +113,17 @@ vocabulary.</p>
 <p>Terms that are fundamentally per-cell or per-land-use rather than per-crop
 are allocated over the agricultural land support, either supplied as
 <code>data$ag_land_support</code> or derived by <code><a href="build_ag_land_support.html">build_ag_land_support()</a></code> from the
-gridded inputs already present. Deposition uses both cropland and
-grassland support. <code>"human"</code>, <code>"som_mineralization"</code>, and manure already
-assigned upstream to Cropland but lacking a crop use only local cropland
-support, so manure is not reassigned to grassland after the manure engine's
-capacity allocation. Forest and natural land are outside that support and
-therefore outside the agricultural balance. Grassland is represented by CBS
-3000; no intensive/extensive class is inferred.</p>
+gridded inputs already present. Deposition joins directly onto both cropland
+and grassland support. Under the default
+<code>unattributed_method = "cropland_area"</code>, <code>"human"</code>, <code>"som_mineralization"</code>,
+and manure already assigned upstream to Cropland but lacking a crop use only
+local cropland support, so manure is not reassigned to grassland after the
+manure engine's capacity allocation. Setting
+<code>unattributed_method = "agricultural_area"</code> widens that support to cropland
+and grassland (CBS 3000), and <code>"exclude"</code> drops those rows. Forest and
+natural land are outside that support and therefore outside the agricultural
+balance. Grassland is represented by CBS 3000; no intensive/extensive class
+is inferred.</p>
     </div>
 
     <div class="section level2">
@@ -151,13 +163,15 @@ keeps every year the assembled inputs cover.</p></dd>
 
 
 <dt id="arg-method-unsupported">method_unsupported<a class="anchor" aria-label="anchor" href="#arg-method-unsupported"></a></dt>
-<dd><p>What happens to non-item nitrogen (deposition,
-human, soil-organic-matter mineralization, unattributed manure) whose own
-cell-year carries no allocation support at all. The support is the one
-<code>unattributed_method</code> selects: cropland under the default
-<code>"cropland_area"</code>, cropland plus grassland under <code>"agricultural_area"</code>,
-so the second argument decides both which rows are stranded and where
-they are rescued to (whep#1191). <code>"abort"</code> (the default, and
+<dd><p>What happens to non-item nitrogen (<code>"human"</code>,
+<code>"som_mineralization"</code>, unattributed manure, and any caller-supplied rows
+with <code>item_cbs_code = NA</code>) whose own cell-year carries no allocation
+support at all. The support is the one <code>unattributed_method</code> selects:
+cropland under the default <code>"cropland_area"</code>, cropland plus grassland
+under <code>"agricultural_area"</code>, so <code>unattributed_method</code> decides both which
+rows are stranded and where they are rescued to (whep#1191; see Details).
+Under <code>unattributed_method = "exclude"</code>, no row reaches this step and
+<code>method_unsupported</code> only stamps its column. <code>"abort"</code> (the default, and
 the behaviour before this argument existed) refuses to continue and names
 the streams and the mass, so a coverage gap cannot be lost silently.
 <code>"reallocate"</code> spreads each such row over its own polity-year's support
@@ -176,26 +190,28 @@ which is how <code><a href="build_nitrogen_balance.html">build_nitrogen_balance(
 
 <dt id="arg-unattributed-method">unattributed_method<a class="anchor" aria-label="anchor" href="#arg-unattributed-method"></a></dt>
 <dd><p>Where nitrogen that reached agricultural land but
-no single crop goes – manure the engine placed on Cropland or landed by
-transport without a crop, plus deposition, human N and SOM mineralization,
-all of which carry <code>item_cbs_code = NA</code>. <code>"cropland_area"</code> (default)
-spreads it over the cell-year's cropland support in proportion to each
-crop's hectares; <code>"agricultural_area"</code> spreads it over cropland <em>and</em>
-grassland support (CBS 3000), which is the land the manure engine's own
-transport sizing already counts as available room; <code>"exclude"</code> drops it,
-the pre-whep#532 behaviour, retained as a measurable sensitivity and not
-as a fallback – it warns with the excluded tonnage by stream. The
+no single crop goes: manure the engine placed on Cropland or landed by
+transport without a crop, plus human N and SOM mineralization, all of
+which carry <code>item_cbs_code = NA</code> (atmospheric deposition joins directly
+onto full agricultural support before this step). <code>"cropland_area"</code>
+(default) spreads it over the cell-year's cropland support in proportion
+to each crop's hectares; <code>"agricultural_area"</code> spreads it over cropland
+<em>and</em> grassland support (CBS 3000), which is the land the manure engine's
+own transport sizing already counts as available room; <code>"exclude"</code> drops
+it, the pre-whep#532 behaviour, retained as a measurable sensitivity and
+not as a fallback (it warns with the excluded tonnage by stream). The
 allocating methods conserve mass or abort; <code>"exclude"</code> does not conserve
 it. When <code>NULL</code> (default), uses
 <code>data$unattributed_method %||% "cropland_area"</code>.</p>
 <p>This choice also governs <code>method_unsupported</code> (whep#1191): both run on
-one allocation support. Under <code>"agricultural_area"</code> a cell holding only
-grassland is no longer a stranded cell – its nitrogen lands on its own
-grassland and <code>method_unsupported</code> never sees it – and a
-<code>"reallocate"</code>/<code>"reallocate_drop"</code> rescue spreads over the polity-year's
-cropland <em>and</em> grassland rather than its cropland alone. Under
-<code>"exclude"</code> nothing reaches the stranded step, so <code>method_unsupported</code>
-is inert apart from its stamp.</p></dd>
+one allocation support. Under <code>"agricultural_area"</code>, a cell holding only
+grassland is no longer stranded (its nitrogen lands on its own grassland
+and <code>method_unsupported</code> never sees it), and a <code>"reallocate"</code> or
+<code>"reallocate_drop"</code> rescue spreads over the polity-year's cropland <em>and</em>
+grassland rather than its cropland alone. Under <code>"exclude"</code>, nothing
+reaches the stranded step, so <code>method_unsupported</code> is inert apart from its
+stamp. See Details for the full interaction with <code>method_unsupported</code> and
+<code>data$human_n_method_residual</code>.</p></dd>
 
 
 <dt id="arg-polity-validity">polity_validity<a class="anchor" aria-label="anchor" href="#arg-polity-validity"></a></dt>
@@ -307,9 +323,13 @@ support).</p></li>
 Supplying only the other basis's population aborts. Recorded in
 <code>method_human_population</code> and <code>method_human_kgn_cap</code>.</p></li>
 <li><p><code>human_n_method_residual</code>: <code><a href="build_human_n.html">build_human_n()</a></code>'s <code>method_residual</code>
-(<code>"nearest"</code> default, <code>"polity"</code>, <code>"keep"</code> or <code>"drop"</code>), for human N
-the transport step leaves on a source cell with no cropland. Only what
-that rule leaves stranded reaches <code>method_unsupported</code>.</p></li>
+(<code>"nearest"</code> default, <code>"polity"</code>, <code>"keep"</code>, or <code>"drop"</code>), for human N
+the transport step leaves on a source cell with no cropland. Runs inside
+<code><a href="build_human_n.html">build_human_n()</a></code> before <code>unattributed_method</code>, so <code>"nearest"</code> and
+<code>"polity"</code> move human N to same-polity cropland before
+<code>unattributed_method = "agricultural_area"</code> can place it on local
+grassland; only what this rule leaves stranded reaches
+<code>method_unsupported</code> (see Details).</p></li>
 <li><p><code>human_n_method_local_residual</code>: <code><a href="build_human_n.html">build_human_n()</a></code>'s
 <code>method_local_residual</code> (<code>"room_cap"</code> default or <code>"uncapped"</code>), for the
 residual a source cell WITH cropland gets back: capped at the cell's own
@@ -474,15 +494,55 @@ Both grains also carry the polity columns below, plus
     </div>
     <div class="section level2">
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
-    <p><code>polity_validity</code> is forwarded to every builder this function calls that
-offers it – <code><a href="build_ag_land_support.html">build_ag_land_support()</a></code>, <code><a href="build_n_deposition.html">build_n_deposition()</a></code>,
-<code><a href="build_human_n.html">build_human_n()</a></code> and <code><a href="spatialize_country_n_to_crops.html">spatialize_country_n_to_crops()</a></code> – and then applied
-to the assembled output, so one choice governs the whole assembly instead of
-each builder deciding on its own key space (whep#727). Under <code>"drop"</code> the
-support table loses those rows too, so a non-item input (deposition, human,
-SOM mineralization) whose own rows were supplied directly and therefore not
-dropped can find no cropland support left to allocate over; that aborts in
+    <p><strong>Polity validity.</strong> <code>polity_validity</code> is forwarded to every builder this
+function calls that offers it (<code><a href="build_ag_land_support.html">build_ag_land_support()</a></code>,
+<code><a href="build_n_deposition.html">build_n_deposition()</a></code>, <code><a href="build_human_n.html">build_human_n()</a></code>, and
+<code><a href="spatialize_country_n_to_crops.html">spatialize_country_n_to_crops()</a></code>) and then applied to the assembled output,
+so one choice governs the whole assembly instead of each builder deciding on
+its own key space (whep#727). Under <code>"drop"</code> the support table loses those
+rows too, so a non-item input (<code>"human"</code>, <code>"som_mineralization"</code>, or
+unattributed manure) whose own rows were supplied directly and therefore not
+dropped can find no allocation support left to allocate over; that aborts in
 the mass check rather than silently losing nitrogen.</p>
+<p><strong>Interaction of <code>unattributed_method</code>, <code>method_unsupported</code>, and
+<code>human_n_method_residual</code>.</strong> Non-item rows (<code>item_cbs_code = NA</code>, emitted by
+<code>"human"</code>, <code>"som_mineralization"</code>, and unattributed manure; deposition joins
+directly onto both cropland and grassland support before this step) are
+placed against a single allocation support constructed from
+<code>ag_land_support</code> according to <code>unattributed_method</code>. Because
+<code>method_unsupported</code> reuses that same support (whep#1191),
+<code>unattributed_method</code> controls both which rows count as stranded and where
+<code>"reallocate"</code> or <code>"reallocate_drop"</code> rescues them:</p><ul><li><p><code>unattributed_method = "cropland_area"</code> (default): support is cropland
+only. A cell with grassland but no cropland is stranded. <code>"abort"</code> stops
+with class <code>whep_n_unallocated_non_item</code>, <code>"reallocate"</code> pools stranded
+rows per polity-year and spreads them over polity cropland (aborting if
+the polity has no cropland anywhere), <code>"reallocate_drop"</code> rescues what it
+can onto polity cropland and drops irreducible polities with a warning,
+and <code>"drop"</code> drops all stranded rows with a warning.</p></li>
+<li><p><code>unattributed_method = "agricultural_area"</code>: support is cropland and
+grassland (CBS 3000). A cell with grassland is no longer stranded: its
+nitrogen lands locally on CBS 3000 and <code>method_unsupported</code> never sees it.
+Only cells with neither cropland nor grassland are stranded.
+<code>"reallocate"</code> and <code>"reallocate_drop"</code> spread those remaining stranded
+rows over the polity-year's cropland and grassland, so a cropland-free
+polity that has grassland is rescued onto CBS 3000 instead of aborting or
+being dropped. Only polities with neither cropland nor grassland stay
+irreducible.</p></li>
+<li><p><code>unattributed_method = "exclude"</code>: all <code>item_cbs_code = NA</code> rows leave the
+assembly with a warning (class <code>whep_n_unattributed_excluded</code>) before
+stranded-row handling runs. Every <code>method_unsupported</code> mode succeeds
+without aborting and only stamps <code>method_unsupported</code>.</p></li>
+</ul><p><code><a href="build_human_n.html">build_human_n()</a></code> runs before this allocation step. Under its default
+<code>data$human_n_method_residual = "nearest"</code> (or <code>"polity"</code>), human N on a
+cropland-free cell is moved to same-polity cropland inside
+<code><a href="build_human_n.html">build_human_n()</a></code> before <code>unattributed_method</code> sees it. Setting
+<code>unattributed_method = "agricultural_area"</code> alone therefore does not keep
+human N on a grassland-only cell when the polity has cropland room
+elsewhere; pass <code>data$human_n_method_residual = "keep"</code> to leave undelivered
+human N on its source cell so <code>unattributed_method</code> and <code>method_unsupported</code>
+govern it directly. Even under <code>"nearest"</code>, human N in polities with no
+cropland anywhere (or no remaining cropland room) stays on its source cell
+and reaches <code>method_unsupported</code>.</p>
     </div>
     <div class="section level2">
     <h2 id="polity-columns">Polity columns<a class="anchor" aria-label="anchor" href="#polity-columns"></a></h2>
