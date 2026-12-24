@@ -1531,8 +1531,7 @@ build_processing_coefs <- function(
   dt <- data.table::as.data.table(as.list(df))
   if (nrow(dt) > 0L) {
     if (!"area" %in% names(dt)) {
-      dt <- add_polity_name(dt, polity_col = "polity_code", name_col = "area")
-      data.table::setDT(dt)
+      data.table::set(dt, j = "area", value = rep(NA_character_, nrow(dt)))
     }
     data.table::set(
       dt,

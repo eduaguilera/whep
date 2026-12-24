@@ -600,7 +600,11 @@
   # below leave it alone: its uses are derived from its production, as after
   # 1961, instead of being grown along population and land (whep#1508).
   if (NROW(inputs$residue_backcast) > 0L) {
-    cbs_raw0 <- dplyr::bind_rows(cbs_raw0, inputs$residue_backcast)
+    rb <- inputs$residue_backcast
+    if (!"area" %in% names(cbs_raw0) && "area" %in% names(rb)) {
+      rb <- dplyr::select(rb, -"area")
+    }
+    cbs_raw0 <- dplyr::bind_rows(cbs_raw0, rb)
   }
 
   ctx <- .enter_cbs_hist_polity(cbs_raw0, drop_legacy = TRUE)
