@@ -563,8 +563,15 @@ read_polycell_support <- function(
 # newly minted polity is usually a small territory -- and because aborting would
 # make every downstream reader fail on a data refresh nobody has run yet.
 .warn_polycell_vintage <- function(support) {
+  has_overlap <- rlang::has_name(support, "support_role") &&
+    any(support$support_role %in% "overlap", na.rm = TRUE)
+  aggregates <- if (has_overlap) "overlap_layer" else "exclude"
   prepared <- tryCatch(
-    .pcs_prepare_polities(whep::polities, exclude_subnational = TRUE),
+    .pcs_prepare_polities(
+      whep::polities,
+      aggregates = aggregates,
+      exclude_subnational = TRUE
+    ),
     error = function(e) NULL
   )
   if (is.null(prepared) || !rlang::has_name(support, "polity_code")) {

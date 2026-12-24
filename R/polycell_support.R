@@ -28,9 +28,14 @@
 #' @param aggregates What to do with `polity_type == "aggregate"` rows, which
 #'   cannot join the partition because an aggregate's polygon covers its
 #'   members'. `"exclude"` (default) drops them, which is what every published
-#'   polycell table holds. `"overlap_layer"` clips them too and emits them
-#'   alongside the partition marked `support_role == "overlap"` -- see
-#'   *The aggregate overlap layer* below.
+#'   partition-only polycell table holds. `"overlap_layer"` clips them too and
+#'   emits them alongside the partition marked `support_role == "overlap"` --
+#'   see *The aggregate overlap layer* below. On default world geometries
+#'   (`geometries = NULL`), `"overlap_layer"` also admits the FAOSTAT crosswalk
+#'   reporting-area subnationals (e.g. `MAR-XESH-1975-2025`,
+#'   `IDN-XTL-1976-2002`) into `support_role == "overlap"` so every crosswalk
+#'   reporting area has continuous year coverage while ordinary provinces remain
+#'   excluded.
 #' @param geometries An `sf` table of polity geometries with at least
 #'   `polity_code`, `start_year` and `end_year`; defaults to
 #'   [get_polity_geometries()]. `start_year` is inclusive; `end_year` is
@@ -43,7 +48,9 @@
 #'   an optional caller-supplied `area_code` column passes through untouched.
 #'   When `geometries` is `NULL` (the default world support), rows with
 #'   `polity_type == "subnational"` are excluded because provinces belong in
-#'   `polycell_support_subnational`; when `geometries` is explicitly supplied,
+#'   `polycell_support_subnational` (except FAOSTAT crosswalk reporting-area
+#'   subnationals admitted to `support_role == "overlap"` when
+#'   `aggregates = "overlap_layer"`); when `geometries` is explicitly supplied,
 #'   subnational rows are retained.
 #' @param water Optional per-cell `tibble` of inland water with `lon`, `lat`
 #'   and `water_frac`, a fraction of the **whole** cell, as
@@ -424,14 +431,23 @@ expand_polycell_years <- function(support, years) {
   polity_type <- .pcs_col(attrs, "polity_type", NA_character_)
   is_aggregate <- polity_type %in% "aggregate"
   is_subnational <- polity_type %in% "subnational"
+  # Under `aggregates = "overlap_layer"` on default world geometries, admit
+  # FAOSTAT crosswalk reporting-area subnationals (e.g. MAR-XESH-1975-2025,
+  # IDN-XTL-1976-2002) into the overlap layer while keeping ordinary provinces
+  # excluded so world builds keep contiguous crosswalk coverage (#1317).
+  is_crosswalk_sub <- isTRUE(exclude_subnational) &
+    identical(aggregates, "overlap_layer") &
+    is_subnational &
+    (as.character(attrs$polity_code) %in% .pcs_crosswalk_overlap_codes())
+  is_overlap <- is_aggregate | is_crosswalk_sub
   # `.polity_is_live()` is the package's one reading of which rows are dead, so
   # the producer's filter and `.active_polities()`'s tie-break cannot drift.
   live <- .polity_is_live(.pcs_col(attrs, "wiki_status", NA_character_)) &
     (identical(aggregates, "overlap_layer") | !is_aggregate) &
-    (!isTRUE(exclude_subnational) | !is_subnational)
+    (!isTRUE(exclude_subnational) | !is_subnational | is_crosswalk_sub)
   geometries <- geometries[live, ]
   attrs <- attrs[live, , drop = FALSE]
-  is_aggregate <- is_aggregate[live]
+  is_overlap <- is_overlap[live]
   usable <- .pcs_usable_geometry(sf::st_geometry(geometries))
   start_year <- as.integer(attrs$start_year)
   end_year <- as.integer(attrs$end_year)
@@ -448,13 +464,18 @@ expand_polycell_years <- function(support, years) {
     end_year = end_year,
     polygon_status = .pcs_col(attrs, "polygon_status", NA_character_),
     coverage_status = coverage_status,
-    support_role = dplyr::if_else(is_aggregate, "overlap", "partition"),
+    support_role = dplyr::if_else(is_overlap, "overlap", "partition"),
     geometry = usable$geom
   )
   if (rlang::has_name(attrs, "area_code")) {
     out$area_code <- as.integer(attrs$area_code)
   }
   out
+}
+
+.pcs_crosswalk_overlap_codes <- function() {
+  codes <- whep::polity_area_crosswalk$polity_code
+  unique(codes[!is.na(codes)])
 }
 
 # How usable each polity polygon is, recorded on every polycell it produces and
