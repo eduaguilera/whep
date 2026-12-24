@@ -511,6 +511,9 @@ reference:
   - resolve_polity_label
   - resolve_polity_lineage
   - polity_identity_conventions
+  - harmonize_polity_keys
+  - polity_aggregate_drop_list
+  - validate_polity_keys
 - subtitle: Commodity balance sheet items
   contents:
   - items_cbs
