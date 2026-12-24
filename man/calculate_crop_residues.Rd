@@ -7,7 +7,8 @@
 calculate_crop_residues(
   x,
   method = c("ensemble", "ipcc", "ratio"),
-  weights = list(w_ipcc = 0.5)
+  weights = list(w_ipcc = 0.5),
+  residue_anchor = c("ensemble", "cbs_anchored")
 )
 }
 \arguments{
@@ -22,10 +23,20 @@ modern-variety adjustment.}
 
 \item{weights}{Named list; \code{w_ipcc} is the IPCC weight in the ensemble (0-1,
 default 0.5), used only when \code{method = "ensemble"}.}
+
+\item{residue_anchor}{How sugar cane (\code{156}) and oil palm fruit (\code{254})
+residues are priced: \code{"ensemble"} (default, keeps \code{method} unchanged for
+all crops) or \code{"cbs_anchored"} (replaces those two crops with the
+commodity-balance field-measurement anchors from \code{\link[=get_primary_residues]{get_primary_residues()}}:
+0.14 t DM per t fresh sugar cane stalk, Hassuani, da Silva & Neves 2005,
+Proc. ISSCT 25, p. 394; and 60 Mt DM / 83.09 Mt fresh oil palm fruit
+bunches, Agensi Inovasi Malaysia 2013, National Biomass Strategy 2020,
+Exhibit 1; whep#1653). Recorded in \code{method_residue_anchor}.}
 }
 \value{
 The input tibble with \code{product_dm_t}, \code{yield_dm_t_ha}, \code{residue_dm_t},
-\code{method_residue} and \code{method_residue_group}. The latter is \code{"ipcc_group"}
+\code{method_residue}, \code{method_residue_anchor} and \code{method_residue_group}. The
+latter is \code{"ipcc_group"}
 for an item with an IPCC crop group, and \code{"unmapped_uncorrected"} for one
 without: that item gets no irrigation or modern-variety residue correction
 (both are keyed on the crop group), which is not the same as a correction

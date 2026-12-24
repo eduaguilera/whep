@@ -11,6 +11,7 @@ build_soil_carbon_inputs(
   method_unspatialized = c("fodder_pattern", "reallocate", "drop"),
   method_crop_weights = c("spatialized", "static"),
   method_manure_placement = c("livestock", "crop_area"),
+  residue_anchor = c("ensemble", "cbs_anchored"),
   example = FALSE
 )
 }
@@ -139,6 +140,20 @@ the over-cap manure the national allocation leaves with no crop
 id) under \code{"livestock"}; a national stream aborts. Recorded in
 \code{method_manure_placement}.}
 
+\item{residue_anchor}{How the turnkey NPP reader prices sugar cane (\code{156})
+and oil palm fruit (\code{254}) residues. \code{"ensemble"} (default) keeps the
+existing \code{calculate_crop_npp()} ensemble unchanged. \code{"cbs_anchored"}
+prices both crops with the commodity-balance field-measurement anchors of
+\code{\link[=get_primary_residues]{get_primary_residues()}} (Hassuani, da Silva & Neves 2005, 0.14 t DM per
+t fresh sugar cane stalk; Agensi Inovasi Malaysia 2013, 60 Mt DM /
+83.09 Mt fresh oil palm fruit bunches; whep#1653), reducing global
+cropland soil-returned residue carbon by 20.1 Tg C (2010) and 31.6 Tg C
+(2020), root carbon by 12.5 Tg C (2010) and 19.8 Tg C (2020), and
+soil-returned residue plus root nitrogen by 0.56 Tg N (2010) and 0.89 Tg N
+(2020). Passing \code{"cbs_anchored"} alongside a pre-computed \code{data$npp}
+aborts rather than silently ignoring the argument. Recorded in
+\code{method_residue_anchor} (\code{"supplied"} when \code{data$npp} is supplied).}
+
 \item{example}{If \code{TRUE}, return a small fixture instead of reading remote
 data. Defaults to \code{FALSE}.}
 }
@@ -153,8 +168,8 @@ at \code{"grid"} resolution (or \verb{(polity_code, item_prod_code, year)} at
 \code{input_cn} times it is their carbon), \code{residue_n_mgn_ha_yr} and
 \code{root_n_mgn_ha_yr} (the soil-returned residue and root nitrogen within
 it, \code{NA} where unknown), \code{humified_fraction}, \code{method_c_input},
-\code{method_unspatialized}, \code{method_crop_weights}, \code{method_manure_placement}
-and
+\code{method_unspatialized}, \code{method_crop_weights}, \code{method_manure_placement},
+\code{method_residue_anchor} and
 \code{crop_area_ha} -- the crop's area at that grain on the basis the
 densities are computed on: the FAOSTAT-renormalised cell area where a
 national harvested area was supplied, the spatialized area otherwise, so
