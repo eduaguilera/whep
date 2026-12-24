@@ -300,6 +300,15 @@ flagged), and why it finds the break at once in the yearly share of
 fodder area whose `source` is a carried one (0.022 to 0.750, a ratio of
 33.5).
 
+Pre-1961 crop yields back-cast from `international-yields` are guarded
+against isolated upward spikes above 5x their own series' centred
+11-year median (`whep#1652`). Where the guard replaces a spiked proxy
+yield with that median, the resulting back-cast `t_ha` and `tonnes` rows
+append `":yield_spike_replaced"` to `source` (for example
+`"LUH2_cropland:yield_spike_replaced"` or
+`"LUH2_SSM_cropland:yield_spike_replaced"`), while `ha` and unreplaced
+rows keep their base `source` label (`whep#1669`).
+
 ## Examples
 
 ``` r

@@ -314,6 +314,14 @@ why <code><a href="check_series_jumps.html">check_series_jumps()</a></code> find
 country (no area of 100 is flagged), and why it finds the break at once
 in the yearly share of fodder area whose <code>source</code> is a carried one (0.022
 to 0.750, a ratio of 33.5).</p>
+<p>Pre-1961 crop yields back-cast from <code>international-yields</code> are guarded
+against isolated upward spikes above 5x their own series' centred 11-year
+median (<code>whep#1652</code>). Where the guard replaces a spiked proxy yield with
+that median, the resulting back-cast <code>t_ha</code> and <code>tonnes</code> rows append
+<code>":yield_spike_replaced"</code> to <code>source</code> (for example
+<code>"LUH2_cropland:yield_spike_replaced"</code> or
+<code>"LUH2_SSM_cropland:yield_spike_replaced"</code>), while <code>ha</code> and unreplaced
+rows keep their base <code>source</code> label (<code>whep#1669</code>).</p>
     </div>
 
     <div class="section level2">

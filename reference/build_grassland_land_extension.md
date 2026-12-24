@@ -37,6 +37,8 @@ build_grassland_land_extension(
   grassland_metric = c("occupation", "active_grazing"),
   usable_grass_yield_dm_t_ha = 2.06,
   data = list(),
+  years = NULL,
+  beyond_horizon = c("warn", "error", "hold_last"),
   example = FALSE
 )
 ```
@@ -67,6 +69,32 @@ build_grassland_land_extension(
   [`whep_read_file()`](https://eduaguilera.github.io/whep/reference/whep_read_file.md),
   `get_feed_intake(format = "cbs")`) when absent.
 
+- years:
+
+  Optional numeric vector of calendar years to keep. When `NULL`
+  (default), all years in the source are returned; for
+  `source = "luh2"`, years present in `primary_prod` past the last year
+  carrying grassland area (2022 under `LUH2-GCB2022`) are still checked
+  against `beyond_horizon`.
+
+- beyond_horizon:
+
+  Policy when requested years (or, under `source = "luh2"` with
+  `years = NULL`, years present in `primary_prod`) extend past the last
+  year carrying grassland area:
+
+  - `"warn"` (default): emit a `whep_luh2_areas_horizon` warning naming
+    the missing years and archive range and return only the in-horizon
+    years (non-breaking for existing 2023 callers while making the
+    cutoff visible).
+
+  - `"error"`: abort with a `whep_luh2_areas_horizon` error.
+
+  - `"hold_last"`: carry the last available grassland year forward to
+    the beyond-horizon years, emit a `whep_luh2_areas_horizon_held`
+    warning, stamp carried rows `luh2_horizon_source = "hold_last"`, and
+    record the held years on `attr(result, "held_years")`.
+
 - example:
 
   If `TRUE`, return a small fixture instead of reading remote data.
@@ -75,8 +103,13 @@ build_grassland_land_extension(
 ## Value
 
 A tibble with columns `year`, `polity_code`, `item_cbs_code`, `impact_u`
-(grassland area in hectares) and `method_grassland` (the chosen metric),
-plus the reporting polity metadata columns.
+(grassland area in hectares), `method_grassland` (the chosen metric),
+and `luh2_horizon_source` (`"observed"` for in-horizon rows,
+`"hold_last"` for rows carried forward under
+`beyond_horizon = "hold_last"` or inherited from `LUH2_grassland_held`
+rows in `primary_prod`), plus the reporting polity metadata columns.
+Carried years are also recorded on `attr(result, "held_years")`
+(`integer(0)` when none were held).
 
 ## Polity columns
 
@@ -133,13 +166,13 @@ extra column.
 
 ``` r
 build_grassland_land_extension(example = TRUE)
-#> # A tibble: 4 × 8
+#> # A tibble: 4 × 9
 #>    year polity_code   reporting_polity_code reporting_polity_name
 #>   <int> <chr>         <chr>                 <chr>                
 #> 1  1986 AUS-1901-2025 AUS-1901-2025         Australia            
 #> 2  1986 IND-1949-2025 IND-1949-2025         India                
 #> 3  1987 AUS-1901-2025 AUS-1901-2025         Australia            
 #> 4  1987 IND-1949-2025 IND-1949-2025         India                
-#> # ℹ 4 more variables: reporting_polity_has_geometry <lgl>, item_cbs_code <int>,
-#> #   impact_u <dbl>, method_grassland <chr>
+#> # ℹ 5 more variables: reporting_polity_has_geometry <lgl>, item_cbs_code <int>,
+#> #   impact_u <dbl>, method_grassland <chr>, luh2_horizon_source <chr>
 ```

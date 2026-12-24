@@ -112,6 +112,8 @@ charged.</p></li>
 <span>  grassland_metric <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"occupation"</span>, <span class="st">"active_grazing"</span><span class="op">)</span>,</span>
 <span>  usable_grass_yield_dm_t_ha <span class="op">=</span> <span class="fl">2.06</span>,</span>
 <span>  data <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="op">)</span>,</span>
+<span>  years <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  beyond_horizon <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"warn"</span>, <span class="st">"error"</span>, <span class="st">"hold_last"</span><span class="op">)</span>,</span>
 <span>  example <span class="op">=</span> <span class="cn">FALSE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
@@ -144,6 +146,26 @@ pin, for <code>source = "faostat_pasture"</code>) and <code>feed_intake</code> (
 <code>get_feed_intake(format = "cbs")</code>) when absent.</p></dd>
 
 
+<dt id="arg-years">years<a class="anchor" aria-label="anchor" href="#arg-years"></a></dt>
+<dd><p>Optional numeric vector of calendar years to keep. When <code>NULL</code>
+(default), all years in the source are returned; for <code>source = "luh2"</code>,
+years present in <code>primary_prod</code> past the last year carrying grassland area
+(2022 under <code>LUH2-GCB2022</code>) are still checked against <code>beyond_horizon</code>.</p></dd>
+
+
+<dt id="arg-beyond-horizon">beyond_horizon<a class="anchor" aria-label="anchor" href="#arg-beyond-horizon"></a></dt>
+<dd><p>Policy when requested years (or, under <code>source = "luh2"</code> with <code>years = NULL</code>, years present in <code>primary_prod</code>) extend past
+the last year carrying grassland area:</p><ul><li><p><code>"warn"</code> (default): emit a <code>whep_luh2_areas_horizon</code> warning naming the
+missing years and archive range and return only the in-horizon years
+(non-breaking for existing 2023 callers while making the cutoff visible).</p></li>
+<li><p><code>"error"</code>: abort with a <code>whep_luh2_areas_horizon</code> error.</p></li>
+<li><p><code>"hold_last"</code>: carry the last available grassland year forward to the
+beyond-horizon years, emit a <code>whep_luh2_areas_horizon_held</code> warning,
+stamp carried rows <code>luh2_horizon_source = "hold_last"</code>, and record the
+held years on <code>attr(result, "held_years")</code>.</p></li>
+</ul></dd>
+
+
 <dt id="arg-example">example<a class="anchor" aria-label="anchor" href="#arg-example"></a></dt>
 <dd><p>If <code>TRUE</code>, return a small fixture instead of reading remote
 data. Defaults to <code>FALSE</code>.</p></dd>
@@ -152,8 +174,12 @@ data. Defaults to <code>FALSE</code>.</p></dd>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p>A tibble with columns <code>year</code>, <code>polity_code</code>, <code>item_cbs_code</code>,
-<code>impact_u</code> (grassland area in hectares) and <code>method_grassland</code> (the chosen
-metric), plus the reporting polity metadata columns.</p>
+<code>impact_u</code> (grassland area in hectares), <code>method_grassland</code> (the chosen
+metric), and <code>luh2_horizon_source</code> (<code>"observed"</code> for in-horizon rows,
+<code>"hold_last"</code> for rows carried forward under <code>beyond_horizon = "hold_last"</code>
+or inherited from <code>LUH2_grassland_held</code> rows in <code>primary_prod</code>), plus the
+reporting polity metadata columns. Carried years are also recorded on
+<code>attr(result, "held_years")</code> (<code>integer(0)</code> when none were held).</p>
     </div>
     <div class="section level2">
     <h2 id="polity-columns">Polity columns<a class="anchor" aria-label="anchor" href="#polity-columns"></a></h2>
@@ -197,15 +223,15 @@ column.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">build_grassland_land_extension</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 4 × 8</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 4 × 9</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>    year polity_code   reporting_polity_code reporting_polity_name</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">1</span>986 AUS-1901-2025 AUS-1901-2025         Australia            </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  <span style="text-decoration: underline;">1</span>986 IND-1949-2025 IND-1949-2025         India                </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span>  <span style="text-decoration: underline;">1</span>987 AUS-1901-2025 AUS-1901-2025         Australia            </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">4</span>  <span style="text-decoration: underline;">1</span>987 IND-1949-2025 IND-1949-2025         India                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 4 more variables: reporting_polity_has_geometry &lt;lgl&gt;, item_cbs_code &lt;int&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   impact_u &lt;dbl&gt;, method_grassland &lt;chr&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 5 more variables: reporting_polity_has_geometry &lt;lgl&gt;, item_cbs_code &lt;int&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   impact_u &lt;dbl&gt;, method_grassland &lt;chr&gt;, luh2_horizon_source &lt;chr&gt;</span></span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>
