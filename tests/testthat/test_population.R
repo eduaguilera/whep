@@ -1400,3 +1400,122 @@ testthat::test_that("Serbia and Montenegro 1992-2005 carries continuous FBS deno
     tolerance = 1e-12
   )
 })
+
+# ---- Pin integrity diagnostic (.check_gdp_population_pin, #930) ------------
+
+testthat::test_that(".check_gdp_population_pin flags Moldova-in-YUG, Maddison 2x, summed GDPpc and CZE/CSK overlap (#930)", {
+  # Mirrors the verified defects in gdp-population 20260325T085548Z-ec5a9
+  # (1990 slice, thousands) alongside FAOSTAT FBS reference totals (persons).
+  corrupt_pin <- tibble::tribble(
+    ~Year, ~area,            ~area_code, ~pop,       ~GDPpc,  ~pop_Madison, ~GD_pc,
+    1990L, "Yugoslav SFR",   "YUG",       26487.416,  81301,   48564.163,    9630.628,
+    1990L, "USSR",           "SUN",      285424.550, 155547,  572328.468,   10998.143,
+    1990L, "Czechoslovakia", "CSK",       15562.500,  40122,   31144.130,   13569.168,
+    1990L, "Czechia",        "CZE",       10301.190,  14178,   10309.514,   14178.000,
+    1990L, "Sudan",          "SDN",       21090.892,   1211,   20469.270,    1211.000,
+    1990L, "Spain",          "ESP",       38889.892,  19660,   38851.000,   19660.000
+  )
+  fbs_ref <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    1990L, "F248-1947-1991",  22817000,
+    1990L, "F228-1945-1991", 289736000,
+    1990L, "F51-1947-1993",   15562000,
+    1990L, "SUD-1956-2011",   26494000,
+    1990L, "ESP-1800-2025",   39203000
+  )
+
+  diag_bad <- whep:::.check_gdp_population_pin(
+    corrupt_pin,
+    reference = fbs_ref,
+    years = 1990L
+  )
+
+  testthat::expect_false(diag_bad$ok)
+  # YUG (+16.1%) and SUD-1956-2011 (-20.4%) breach the 5% reference tolerance;
+  # CSK, SUN (-1.5%) and ESP do not.
+  testthat::expect_setequal(
+    diag_bad$reference_outliers$polity_code,
+    c("F248-1947-1991", "SUD-1956-2011")
+  )
+  yug_row <- dplyr::filter(
+    diag_bad$reference_outliers,
+    .data$polity_code == "F248-1947-1991"
+  )
+  testthat::expect_equal(
+    yug_row$median_ratio,
+    26487416 / 22817000,
+    tolerance = 1e-6
+  )
+  # Maddison ~2x double-count on YUG, SUN and CSK.
+  testthat::expect_setequal(
+    diag_bad$madison_double_count$area_code,
+    c("YUG", "SUN", "CSK")
+  )
+  # Summed per-capita GDPpc corruption on YUG, SUN and CSK.
+  testthat::expect_setequal(
+    diag_bad$gdppc_sum_corruption$area_code,
+    c("YUG", "SUN", "CSK")
+  )
+  # Embedded CZE-inside-CSK territorial overlap.
+  testthat::expect_equal(nrow(diag_bad$territory_overlaps), 1L)
+  testthat::expect_equal(
+    diag_bad$territory_overlaps$federation_polity_code,
+    "F51-1947-1993"
+  )
+  testthat::expect_equal(
+    diag_bad$territory_overlaps$successor_polity_code,
+    "CZE-1993-2025"
+  )
+})
+
+testthat::test_that(".check_gdp_population_pin passes on a repaired pin fixture and handles optional columns (#930)", {
+  # Repaired 1990 slice: Moldova moved from YUG to SUN, SSD included beside SDN
+  # so SUD-1956-2011 sums SDN + SSD, CZE dropped in CSK years, Maddison not
+  # double-counted, and GDPpc equal to population-weighted GD_pc.
+  repaired_pin <- tibble::tribble(
+    ~Year, ~area,            ~area_code, ~pop,       ~GDPpc,   ~pop_Madison, ~GD_pc,
+    1990L, "Yugoslav SFR",   "YUG",       22007.210,  9000.0,   23016.000,    9000.0,
+    1990L, "USSR",           "SUN",      289904.756, 10989.0,  288361.000,   10989.0,
+    1990L, "Czechoslovakia", "CSK",       15562.500, 13570.0,   15572.000,   13570.0,
+    1990L, "Sudan",          "SDN",       21090.892,  1211.0,   20469.270,    1211.0,
+    1990L, "South Sudan",    "SSD",        4750.817,  1211.0,    4750.817,    1211.0,
+    1990L, "Spain",          "ESP",       38889.892, 19660.0,   38851.000,   19660.0
+  )
+  fbs_ref <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    1990L, "F248-1947-1991",  22817000,
+    1990L, "F228-1945-1991", 289736000,
+    1990L, "F51-1947-1993",   15562000,
+    1990L, "SUD-1956-2011",   26494000,
+    1990L, "ESP-1800-2025",   39203000
+  )
+
+  diag_ok <- whep:::.check_gdp_population_pin(
+    repaired_pin,
+    reference = fbs_ref,
+    years = 1990L
+  )
+  testthat::expect_true(diag_ok$ok)
+  testthat::expect_equal(nrow(diag_ok$reference_outliers), 0L)
+  testthat::expect_equal(nrow(diag_ok$madison_double_count), 0L)
+  testthat::expect_equal(nrow(diag_ok$gdppc_sum_corruption), 0L)
+  testthat::expect_equal(nrow(diag_ok$territory_overlaps), 0L)
+
+  # Minimal pin without reference or Maddison/GDPpc columns still runs cleanly.
+  minimal_pin <- dplyr::select(repaired_pin, "Year", "area", "area_code", "pop")
+  diag_min <- whep:::.check_gdp_population_pin(minimal_pin, years = 1990L)
+  testthat::expect_true(diag_min$ok)
+
+  # Missing required columns abort cleanly via .pop_parse() / .check_columns().
+  testthat::expect_error(
+    whep:::.check_gdp_population_pin(tibble::tibble(x = 1)),
+    "gdp_population"
+  )
+  testthat::expect_error(
+    whep:::.check_gdp_population_pin(
+      minimal_pin,
+      reference = tibble::tibble(year = 1990L)
+    ),
+    "reference"
+  )
+})

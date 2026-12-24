@@ -53,9 +53,10 @@ gave it \verb{CUW-2010-2025; SXM-2010-2025; BES-2010-2025}, so it now reads
 
 \code{"successor"} says the ISO3 codes exist, \strong{not} that summing them is a safe
 denominator. In general it is not: a successor sum for the Yugoslav SFR falls
-17.5\% short of the \code{gdp-population} pin's own figure for the same aggregate,
-of which Kosovo is 42\% and a level disagreement between the pin and WPP on
-that series is the rest. Use this to see what a source can cover, and read
+17.5\% short of the current \code{gdp-population} pin (because the external pin
+builder mis-assigned Republic of Moldova to \code{YUG} instead of \code{SUN}, #930),
+and still omits Kosovo (\code{XKX}, 1.97 million in 1990) relative to WPP's full
+seven-territory sum (#863). Use this to see what a source can cover, and read
 the note at the top of \code{R/population_reach.R} before turning any of it into a
 population.
 

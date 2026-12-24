@@ -14,9 +14,11 @@
 # total.
 #
 # A pre-split collapse groups sibling ISO3 codes onto their historical
-# predecessor polity (e.g. `SDN` + `SSD` -> `SUD-1956-2011` through 2011;
-# `ETH` + `ERI` -> `ETH-1952-1993` through 1992). `.pop_report_folded()`
-# names any polity-year that sums more than one ISO3 code (#482).
+# predecessor polity when both appear in the input (e.g. `SDN` + `SSD` ->
+# `SUD-1956-2011` through 2011; `ETH` + `ERI` -> `ETH-1952-1993` through 1992).
+# `.pop_report_folded()` names any polity-year that sums more than one ISO3
+# code (#482). On the current `gdp-population` pin (`20260325T085548Z-ec5a9`),
+# `SSD` starts in 2012 and `ERI` in 1993, so zero rows fold (#930).
 #
 # COVERAGE, which is the other half of the same story (#543). The pin does not
 # reach every territory WHEP models: measured on the real pin, 190 of the 256
@@ -199,9 +201,12 @@
 #'     polities is the territory counted once.
 #'   * `"successors"` keeps the successor states and drops the federation. It
 #'     is the finer grain, and it does not reproduce the federation's own
-#'     figure: on `"pin_wpp_fbs_fallback"` the successor sum falls 1.6% short of
-#'     the USSR at 1961 and runs 2.0% over it at 1991, and falls 14.8% (1961) to
-#'     17.5% (1991) short of the Yugoslav SFR — the Kosovo gap of #863. Before
+#'     figure: on `"pin_wpp_fbs_fallback"` the successor sum runs 1.3% (1961)
+#'     to 2.0% (1991) above the USSR pin and falls 14.8% (1961) to 17.5% (1991)
+#'     below the Yugoslav SFR pin. Both gaps trace to the external
+#'     `gdp-population` builder assigning Republic of Moldova (`MDA`) to `YUG`
+#'     instead of `SUN` while omitting Kosovo (`XKX`) from `YUG` (#930), in
+#'     addition to WPP's own Kosovo omission on the successor walk (#863). Before
 #'     1950 no source has the successors at all, so the federation's population
 #'     is lost rather than redistributed. It also removes three polities from
 #'     the table outright, because they exist only in the overlapping years:
@@ -852,4 +857,173 @@ read_population <- function(
   ) |>
     dplyr::mutate(method_territory_overlap = "federation") |>
     .attach_polity_code_metadata(role = "reporting")
+}
+
+# ---- Pin integrity diagnostic (#930) ---------------------------------------
+
+# Audit a raw `gdp-population` pin table for the four builder defects traced in
+# #930: cross-source divergence against a reference population table (such as
+# `read_fbs_population()`), Maddison ~2x federation double-counting
+# (`pop_Madison / pop`), summed per-capita `GDPpc` diverging from `GD_pc`, and
+# embedded federation/successor overlaps (`CZE` inside `CSK`).
+.check_gdp_population_pin <- function(
+  raw,
+  reference = NULL,
+  years = NULL,
+  pop_tol = 0.05,
+  madison_ratio_max = 1.5,
+  gdppc_tol = 0.05
+) {
+  parsed <- .pop_parse(raw, years)
+  pin_pol <- parsed |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
+    dplyr::summarise(
+      population = sum(.data$population),
+      .by = c("year", "polity_code")
+    )
+  ref_outliers <- .pop_pin_check_reference(pin_pol, reference, pop_tol)
+  mad_dups <- .pop_pin_ratio_summary(
+    raw,
+    num_col = "pop_Madison",
+    den_col = "pop",
+    years = years,
+    flag_fn = function(r) r > madison_ratio_max
+  )
+  gdppc_bad <- .pop_pin_ratio_summary(
+    raw,
+    num_col = "GDPpc",
+    den_col = "GD_pc",
+    years = years,
+    flag_fn = function(r) abs(r - 1) > gdppc_tol
+  )
+  overlaps <- .pop_overlap_pairs(pin_pol)
+  list(
+    ok = nrow(ref_outliers) == 0L &&
+      nrow(mad_dups) == 0L &&
+      nrow(gdppc_bad) == 0L &&
+      nrow(overlaps) == 0L,
+    reference_outliers = ref_outliers,
+    madison_double_count = mad_dups,
+    gdppc_sum_corruption = gdppc_bad,
+    territory_overlaps = overlaps
+  )
+}
+
+# Compare parsed pin totals against a reference population table on
+# `(year, polity_code)` and return polities whose median ratio departs from 1
+# by more than `pop_tol`. Uses base `split()` so year-free reporting does not
+# add a territorial grouping to `join_audit`.
+.pop_pin_check_reference <- function(pin_pol, reference, pop_tol) {
+  empty <- tibble::tibble(
+    polity_code = character(),
+    n_years = integer(),
+    min_year = integer(),
+    max_year = integer(),
+    median_ratio = numeric(),
+    max_rel_diff = numeric()
+  )
+  if (is.null(reference)) {
+    return(empty)
+  }
+  .check_columns(reference, c("year", "population"), "reference")
+  ref_pol <- .ensure_polity_key(reference) |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
+    dplyr::summarise(
+      ref_population = sum(as.numeric(.data$population)),
+      .by = c("year", "polity_code")
+    )
+  joined <- dplyr::inner_join(
+    pin_pol,
+    ref_pol,
+    by = c("year", "polity_code")
+  ) |>
+    dplyr::filter(
+      is.finite(.data$ref_population),
+      .data$ref_population > 0
+    ) |>
+    dplyr::mutate(ratio = .data$population / .data$ref_population)
+  if (nrow(joined) == 0L) {
+    return(empty)
+  }
+  groups <- split(joined, joined$polity_code)
+  pols <- names(groups)
+  med <- unname(vapply(
+    groups,
+    function(g) stats::median(g$ratio),
+    numeric(1L)
+  ))
+  keep <- abs(med - 1) > pop_tol
+  if (!any(keep)) {
+    return(empty)
+  }
+  groups <- groups[keep]
+  pols <- pols[keep]
+  med <- med[keep]
+  out <- tibble::tibble(
+    polity_code = pols,
+    n_years = unname(vapply(groups, nrow, integer(1L))),
+    min_year = unname(vapply(groups, function(g) min(g$year), integer(1L))),
+    max_year = unname(vapply(groups, function(g) max(g$year), integer(1L))),
+    median_ratio = med,
+    max_rel_diff = unname(vapply(
+      groups,
+      function(g) max(abs(g$ratio - 1)),
+      numeric(1L)
+    ))
+  )
+  out[order(abs(out$median_ratio - 1), decreasing = TRUE), , drop = FALSE]
+}
+
+# Flag `area_code` series where `num_col / den_col` fails `flag_fn` (e.g.
+# Maddison 2x double-counting or summed per-capita `GDPpc` vs `GD_pc`).
+.pop_pin_ratio_summary <- function(raw, num_col, den_col, years, flag_fn) {
+  empty <- tibble::tibble(
+    area_code = character(),
+    n_years = integer(),
+    min_year = integer(),
+    max_year = integer(),
+    min_ratio = numeric(),
+    max_ratio = numeric()
+  )
+  needed <- c("Year", "area_code", num_col, den_col)
+  if (!all(needed %in% names(raw))) {
+    return(empty)
+  }
+  yr <- as.integer(raw[["Year"]])
+  code <- as.character(raw[["area_code"]])
+  num <- as.numeric(raw[[num_col]])
+  den <- as.numeric(raw[[den_col]])
+  ok <- !is.na(yr) &
+    !is.na(code) &
+    nzchar(code) &
+    is.finite(num) &
+    is.finite(den) &
+    num > 0 &
+    den > 0
+  if (!is.null(years)) {
+    ok <- ok & (yr %in% years)
+  }
+  if (!any(ok)) {
+    return(empty)
+  }
+  ratio <- num[ok] / den[ok]
+  bad <- flag_fn(ratio)
+  if (!any(bad)) {
+    return(empty)
+  }
+  flagged <- tibble::tibble(
+    area_code = code[ok][bad],
+    year = yr[ok][bad],
+    ratio = ratio[bad]
+  )
+  groups <- split(flagged, flagged$area_code)
+  out <- tibble::tibble(
+    area_code = names(groups),
+    n_years = unname(vapply(groups, nrow, integer(1L))),
+    min_year = unname(vapply(groups, function(g) min(g$year), integer(1L))),
+    max_year = unname(vapply(groups, function(g) max(g$year), integer(1L))),
+    min_ratio = unname(vapply(groups, function(g) min(g$ratio), numeric(1L))),
+    max_ratio = unname(vapply(groups, function(g) max(g$ratio), numeric(1L)))
+  )
+  out[order(out$max_ratio, decreasing = TRUE), , drop = FALSE]
 }
