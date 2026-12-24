@@ -927,3 +927,65 @@ test_that(".iso3_area_code_bridge and .iso3_to_fao_area_code work under un-fold 
   out <- out[order(out$value), ]
   expect_equal(out$area_code, c(206L, 276L, 277L, 203L))
 })
+
+test_that(".raw_fao_elements maps harmonized elements back to raw FAO names", {
+  expect_setequal(
+    whep:::.raw_fao_elements("production"),
+    c("Production", "production")
+  )
+  expect_true(all(
+    c(
+      "Stock Variation",
+      "Losses",
+      "Residuals",
+      "Tourist consumption",
+      "Domestic supply quantity"
+    ) %in%
+      whep:::.raw_fao_elements(c(
+        "stock_variation",
+        "losses",
+        "residuals",
+        "tourist_consumption",
+        "domestic_supply"
+      ))
+  ))
+})
+
+test_that(".with_read_pushdown scopes pushdown spec and restores on error", {
+  seen <- NULL
+  testthat::local_mocked_bindings(
+    .download_input = function(pin_alias) "dummy.parquet",
+    .read_parquet_years = function(
+      path,
+      years = NULL,
+      year_col = "year",
+      col_select = NULL,
+      row_filter = NULL
+    ) {
+      seen <<- list(col_select = col_select, row_filter = row_filter)
+      tibble::tibble(Year = 2010L, Value = 1)
+    }
+  )
+
+  whep:::.with_read_pushdown(
+    suppressMessages(whep:::.read_input(
+      "toy",
+      years = 2010L,
+      year_col = "Year"
+    )),
+    col_select = c("Year", "Value"),
+    row_filter = list(list(Element = "Production"))
+  )
+  expect_equal(seen$col_select, c("Year", "Value"))
+  expect_equal(seen$row_filter, list(list(Element = "Production")))
+  expect_null(whep:::.read_pushdown_env$spec)
+
+  expect_error(
+    whep:::.with_read_pushdown(
+      cli::cli_abort("boom"),
+      col_select = "Year"
+    ),
+    "boom"
+  )
+  expect_null(whep:::.read_pushdown_env$spec)
+})
