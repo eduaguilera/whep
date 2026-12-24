@@ -917,6 +917,72 @@ cft_to_pft <- c(
   dplyr::bind_rows(other_rows, redistributed)
 }
 
+# ---- Dual-key polity attachment (epic #458 / Policy 14) ------------------
+# Attach canonical year-aware `polity_code` alongside legacy `area_code` on
+# `country_areas` and `livestock_country_data`. Dual-key pins work natively on
+# `polity_code` grids and fall back cleanly to legacy `area_code`-only grids
+# (PR #1858). Resolves distinct `(area_code, year)` pairs once via
+# `whep::add_polity_code()` and aborts if any row fails to resolve or collides
+# onto a duplicate native key.
+.attach_spatial_polity_code <- function(df, key_cols, label) {
+  out <- tibble::as_tibble(df)
+  if (nrow(out) == 0L) {
+    out$polity_code <- character(0L)
+    return(dplyr::relocate(out, "polity_code", .after = "area_code"))
+  }
+
+  pairs <- dplyr::distinct(out, .data$area_code, .data$year)
+  resolved <- whep::add_polity_code(
+    pairs,
+    code_column = "area_code",
+    year_column = "year",
+    polity_code_column = "polity_code"
+  ) |>
+    dplyr::select("area_code", "year", "polity_code")
+
+  missing_rows <- resolved |>
+    dplyr::filter(
+      is.na(.data$polity_code) | !nzchar(trimws(.data$polity_code))
+    )
+  if (nrow(missing_rows) > 0L) {
+    bad_areas <- sort(unique(missing_rows$area_code))
+    cli::cli_abort(
+      c(
+        "{label} has {nrow(missing_rows)} {.code (area_code, year)} pair{?s}
+         with no canonical {.field polity_code}.",
+        x = "Unresolved area_code{?s}: {.val {utils::head(bad_areas, 10L)}}.",
+        i = "Every row in dual-key spatialize pins must carry a non-missing
+             {.field polity_code}."
+      ),
+      class = "whep_spatialize_polity_unresolved"
+    )
+  }
+
+  out <- out |>
+    dplyr::select(-dplyr::any_of("polity_code")) |>
+    dplyr::left_join(
+      resolved,
+      by = c("area_code", "year"),
+      relationship = "many-to-one"
+    ) |>
+    dplyr::relocate("polity_code", .after = "area_code")
+
+  dup_mask <- duplicated(out[key_cols])
+  if (any(dup_mask)) {
+    bad_pols <- sort(unique(out$polity_code[dup_mask]))
+    cli::cli_abort(
+      c(
+        "{label} repeats a native {.field polity_code} key after resolution.",
+        x = "Duplicate polity_code{?s}: {.val {utils::head(bad_pols, 10L)}}.",
+        i = "Distinct {.field area_code} rows collided onto the same
+             {.val {key_cols}} key."
+      ),
+      class = "whep_spatialize_polity_duplicate"
+    )
+  }
+  out
+}
+
 # ---- Save parquet helper -------------------------------------------------
 .save_parquet <- function(data, dir, name) {
   path <- file.path(dir, paste0(name, ".parquet"))
@@ -1617,6 +1683,10 @@ prepare_country_areas <- function(
       "item_prod_code",
       "harvested_area_ha",
       "irrigated_area_ha"
+    ) |>
+    .attach_spatial_polity_code(
+      key_cols = c("year", "polity_code", "item_prod_code"),
+      label = "country_areas"
     )
 }
 
@@ -4612,6 +4682,10 @@ prepare_multicropping <- function(l_files_dir, output_dir) {
       manure_ch4_kt,
       manure_n2o_kt,
       manure_n_mg
+    ) |>
+    .attach_spatial_polity_code(
+      key_cols = c("year", "polity_code", "species_group"),
+      label = "livestock_country_data"
     )
   .check_livestock_heads_conserved(livestock_out, prod, livestock_mapping)
   livestock_out

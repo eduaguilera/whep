@@ -1578,6 +1578,48 @@ testthat::test_that("shipped polities excludes dead rows and ships renames", {
   testthat::expect_false(anyNA(ren$new_code))
 })
 
+testthat::test_that("shipped polities carries de76436a small-territory repairs", {
+  testthat::skip_if_not_installed("sf")
+  expected <- tibble::tribble(
+    ~polity_code,     ~polygon_source,            ~polygon_feature_id, ~area_km2,
+    "BMU-1684-1968",  "geoboundaries-6.0-adm0",   "BMU",               51.68,
+    "BMU-1968-2025",  "geoboundaries-6.0-adm0",   "BMU",               51.68,
+    "LIE-1800-2025",  "eurostat-gisco-countries", "LIE",               161.04,
+    "NRU-1888-2025",  "eurostat-gisco-countries", "NRU",               20.93,
+    "SYC-1903-2025",  "eurostat-gisco-countries", "SYC",               463.05,
+    "VGB-1800-2025",  "eurostat-gisco-countries", "VGB",               153.75,
+    "GIB-1800-2025",  "gadm-4.1-adm0",            "GIB",               7.15
+  )
+  got <- whep::polities |>
+    sf::st_drop_geometry() |>
+    dplyr::filter(.data$polity_code %in% expected$polity_code) |>
+    dplyr::select(
+      "polity_code",
+      "polygon_source",
+      "polygon_feature_id",
+      "polygon_area_km2",
+      "computed_polygon_area_km2"
+    )
+  joined <- dplyr::left_join(expected, got, by = "polity_code")
+
+  testthat::expect_equal(nrow(got), nrow(expected))
+  testthat::expect_identical(joined$polygon_source.y, joined$polygon_source.x)
+  testthat::expect_identical(
+    joined$polygon_feature_id.y,
+    joined$polygon_feature_id.x
+  )
+  testthat::expect_equal(
+    as.numeric(joined$polygon_area_km2),
+    joined$area_km2,
+    tolerance = 1e-6
+  )
+  testthat::expect_equal(
+    joined$computed_polygon_area_km2,
+    joined$area_km2,
+    tolerance = 1e-6
+  )
+})
+
 # Canonical region-attribute lookup parity (whep#1674) -----------------------
 
 testthat::test_that(".area_region_attributes maps every crosswalk reporting area via polity_regions", {
