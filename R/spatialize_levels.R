@@ -221,6 +221,32 @@
 #'   against [polity_containment] (transitive closure) so simultaneous
 #'   container and descendant rows abort with class
 #'   `whep_error_containment_overlap`. `NULL` (default) keeps the full support.
+#' @param border_overlap How a depth read handles border cells where composed
+#'   province and national outlines together claim more territory than
+#'   `cell_area_ha`, one of `"dilute"` (default) or `"cap_national"`. See
+#'   *Border-cell overlap at a granted depth*. Only read at `level >= 1L`.
+#'
+#' @section Border-cell overlap at a granted depth:
+#' Composing subnational province outlines with national outlines from the world
+#' pin introduces small border overlaps where the two boundary sources disagree
+#' (whep#1343). Measured on `polycell_support` (`20261214T143717Z-c5003`) plus
+#' the 13-country `polycell_support_subnational` (`20261223T231734Z-da999`),
+#' 631 of 15,632 province cells exceed `cell_area_ha` by more than 0.1% at 2015
+#' (1.11 Mha excess, 0.032% of province land, including 0.68 Mha on
+#' province-vs-national borders).
+#'
+#' \describe{
+#'   \item{`"dilute"`}{The default, unchanged from prior releases. Keeps the
+#'     composed support unmodified: border overlap inflates `cell_land_ha` and
+#'     slightly dilutes each province's `cell_area_frac`, while every cell still
+#'     sums to at most 1.}
+#'   \item{`"cap_national"`}{Opt-in reconciliation that caps non-province
+#'     (national) rows in over-full border cells to the remaining cell territory
+#'     `max(0, cell_area_ha - province_territory_ha)`, scaling their land,
+#'     water, and ice areas proportionally so provinces keep their un-diluted
+#'     share of the cell and `sum(cell_area_frac) <= 1` holds. Unrelated
+#'     interior and non-over-full cells are untouched.}
+#' }
 #' @seealso [build_allocation_layer()], [read_polycell_support()].
 #' @export
 #'
@@ -280,10 +306,15 @@ read_level_country_grid <- function(
   containers = NULL,
   double_claim = c("co_presence", "measured"),
   geographic_key = c("polity", "reporting_area"),
-  active_polities = NULL
+  active_polities = NULL,
+  border_overlap = c("dilute", "cap_national")
 ) {
   level <- .check_grid_level(level)
   double_claim <- rlang::arg_match(double_claim)
+  border_overlap <- rlang::arg_match(border_overlap)
+  if (level == 0L) {
+    .refuse_level0_border_overlap(border_overlap)
+  }
   # Whether the caller SUPPLIED a vintage, which `arg_match()` cannot say once
   # it has resolved one: the unevaluated default is the whole vocabulary, so
   # its length is the question. Only used to decide whether a depth read has
@@ -348,7 +379,8 @@ read_level_country_grid <- function(
     containers = containers,
     double_claim = double_claim,
     geographic_key = geographic_key,
-    active_polities = active_polities
+    active_polities = active_polities,
+    border_overlap = border_overlap
   )
 }
 
@@ -361,7 +393,8 @@ read_level_country_grid <- function(
   containers,
   double_claim,
   geographic_key,
-  active_polities = NULL
+  active_polities = NULL,
+  border_overlap = "dilute"
 ) {
   .inform_deep_vintage(level, vintage_given)
   containment <- tibble::as_tibble(containment %||% whep::polity_containment)
@@ -375,14 +408,20 @@ read_level_country_grid <- function(
     containers,
     geographic_key = geographic_key
   )
-  support <- support %||% .level_default_support(edges)
+  support_given <- !is.null(support)
+  reconcile_at_compose <- !support_given && is.null(active_polities)
+  support <- support %||%
+    .level_default_support(
+      edges,
+      border_overlap = if (reconcile_at_compose) border_overlap else "dilute"
+    )
   support <- .level_support_intervals(tibble::as_tibble(support))
+  is_nested <- length(intersect(
+    .level_container_frac_cols(),
+    names(support)
+  )) >
+    0L
   if (!is.null(active_polities)) {
-    is_nested <- length(intersect(
-      .level_container_frac_cols(),
-      names(support)
-    )) >
-      0L
     if (is_nested) {
       active <- .check_active_polities(active_polities)
       support <- support[support$polity_code %in% active, , drop = FALSE]
@@ -394,6 +433,26 @@ read_level_country_grid <- function(
         containment = containment
       )
     }
+  }
+  if (!identical(border_overlap, "dilute") && !reconcile_at_compose) {
+    if (is_nested) {
+      cli::cli_abort(
+        c(
+          "{.code border_overlap = {.val {border_overlap}}} applies to
+           replacement-shape supports only.",
+          i = "A nested support derives shares from its container's world-pin
+               share and has no border-outline overlap to reconcile."
+        ),
+        class = "whep_level_border_overlap_nested"
+      )
+    }
+    raw_units <- .level_support_units(support, edges, level)
+    .level_check_no_double_claim(raw_units, support, double_claim)
+    support <- .level_reconcile_border(
+      support,
+      unique(edges$member_code),
+      border_overlap = border_overlap
+    )
   }
   units <- .level_support_units(support, edges, level)
   grid <- .level_attach_cell_share(
@@ -735,11 +794,16 @@ admin_coverage_prototype <- function() {
 # the provinces alone hands a province the whole of a cell it shares with the
 # next country. On the nine-country 2015 pilot that was 419 cells in which
 # the neighbour held 57.3 Mha, as much land as the provinces themselves.
-.level_default_support <- function(edges) {
+.level_default_support <- function(
+  edges,
+  border_overlap = .level_border_overlap_modes()
+) {
+  border_overlap <- rlang::arg_match(border_overlap)
   .level_compose_support(
     read_polycell_support(),
     .read_subnational_support(),
-    edges
+    edges,
+    border_overlap = border_overlap
   )
 }
 
@@ -750,7 +814,13 @@ admin_coverage_prototype <- function() {
 # the cell holds. A world row spanning the edge of the covered years is split at
 # it; the other columns are carried unchanged. Members are read off the
 # provinces' own rows, since those are the years that actually get added.
-.level_compose_support <- function(world, provinces, edges) {
+.level_compose_support <- function(
+  world,
+  provinces,
+  edges,
+  border_overlap = .level_border_overlap_modes()
+) {
+  border_overlap <- rlang::arg_match(border_overlap)
   .check_columns(provinces, c("polity_code", "land_area_ha"), "provinces")
   present <- unique(provinces$polity_code)
   swapped <- unique(edges$container_code[edges$member_code %in% present])
@@ -764,7 +834,11 @@ admin_coverage_prototype <- function() {
   clipped <- world |>
     dplyr::filter(.data$polity_code %in% swapped) |>
     .level_clip_to_gaps(covered)
-  dplyr::bind_rows(kept, clipped, tibble::as_tibble(provinces))
+  composed <- dplyr::bind_rows(kept, clipped, tibble::as_tibble(provinces))
+  if (identical(border_overlap, "dilute")) {
+    return(composed)
+  }
+  .level_reconcile_border(composed, present, border_overlap = border_overlap)
 }
 
 # The merged year intervals each container's members cover, from the provinces'
@@ -820,6 +894,443 @@ admin_coverage_prototype <- function() {
     ) |>
     dplyr::filter(.data$start_year <= .data$end_year) |>
     dplyr::select(-"gap_start", -"gap_end")
+}
+
+.level_border_overlap_modes <- function() {
+  c("dilute", "cap_national")
+}
+
+.refuse_level0_border_overlap <- function(border_overlap) {
+  if (identical(border_overlap, "dilute")) {
+    return(invisible(NULL))
+  }
+  cli::cli_abort(
+    c(
+      "{.code border_overlap = {.val {border_overlap}}} is not read at
+       {.code level = 0}.",
+      x = "Border-cell reconciliation applies only when composing subnational
+           and national outlines at a granted depth.",
+      i = "Pass {.code level >= 1}, or leave {.arg border_overlap} at its
+           default {.val dilute}."
+    ),
+    class = "whep_level0_border_overlap"
+  )
+}
+
+# Cut non-coinciding overlapping validity intervals within each cell so rows
+# valid together share exact `(start_year, end_year)` segments. Cells whose
+# intervals already coincide or are disjoint are returned untouched.
+.level_align_cell_epochs <- function(rows) {
+  if (nrow(rows) <= 1L) {
+    return(rows)
+  }
+  clash <- rows |>
+    dplyr::distinct(
+      .data$lon,
+      .data$lat,
+      .data$start_year,
+      .data$end_year
+    ) |>
+    dplyr::arrange(
+      .data$lon,
+      .data$lat,
+      .data$start_year,
+      .data$end_year
+    ) |>
+    dplyr::mutate(
+      prev_end = dplyr::lag(cummax(.data$end_year)),
+      .by = c("lon", "lat")
+    ) |>
+    dplyr::filter(!is.na(.data$prev_end), .data$start_year < .data$prev_end)
+  if (nrow(clash) == 0L) {
+    return(rows)
+  }
+  cell_key <- paste(rows$lon, rows$lat)
+  clash_keys <- unique(paste(clash$lon, clash$lat))
+  touched <- cell_key %in% clash_keys
+  cut_rows <- split(rows[touched, , drop = FALSE], cell_key[touched]) |>
+    purrr::map(\(df) {
+      .level0_cut_intervals(df, c(df$start_year, df$end_year))
+    }) |>
+    purrr::list_rbind()
+  dplyr::bind_rows(rows[!touched, , drop = FALSE], cut_rows)
+}
+
+# Reconcile border cells where composed province and national territory exceeds
+# `cell_area_ha` (whep#1343). `"dilute"` is a bit-for-bit no-op; `"cap_national"`
+# scales non-province (national) area columns in over-full border cells down to
+# `max(0, cell_area_ha - province_territory_ha)` per aligned cell-epoch while
+# leaving all interior and non-over-full cells untouched.
+.level_reconcile_border <- function(
+  support,
+  province_codes,
+  border_overlap = .level_border_overlap_modes(),
+  tol = 1e-8
+) {
+  border_overlap <- rlang::arg_match(border_overlap)
+  if (identical(border_overlap, "dilute")) {
+    return(support)
+  }
+  support <- tibble::as_tibble(support)
+  .check_columns(
+    support,
+    c("lon", "lat", "polity_code", "cell_area_ha", "land_area_ha"),
+    "support"
+  )
+  if (nrow(support) == 0L || length(province_codes) == 0L) {
+    return(support)
+  }
+  is_prov <- support$polity_code %in% province_codes
+  if (!any(is_prov) || all(is_prov)) {
+    return(support)
+  }
+  cell_key <- paste(support$lon, support$lat)
+  border_cells <- intersect(
+    unique(cell_key[is_prov]),
+    unique(cell_key[!is_prov])
+  )
+  if (length(border_cells) == 0L) {
+    return(support)
+  }
+
+  terr_col <- if (rlang::has_name(support, "polity_area_ha")) {
+    "polity_area_ha"
+  } else {
+    "land_area_ha"
+  }
+  area_cols <- intersect(
+    c("polity_area_ha", "land_area_ha", "inland_water_ha", "ice_area_ha"),
+    names(support)
+  )
+  has_intervals <- all(c("start_year", "end_year") %in% names(support))
+  touched <- cell_key %in% border_cells
+  cand <- support[touched, , drop = FALSE]
+  had_na_start <- has_intervals && anyNA(cand$start_year)
+  had_na_end <- has_intervals && anyNA(cand$end_year)
+  if (has_intervals) {
+    cand <- .level_align_cell_epochs(.level_support_intervals(cand))
+  }
+  grp_cols <- if (has_intervals) {
+    c("lon", "lat", "start_year", "end_year")
+  } else {
+    c("lon", "lat")
+  }
+
+  scaled <- cand |>
+    dplyr::mutate(
+      .is_prov = .data$polity_code %in% province_codes,
+      .terr = .data[[terr_col]]
+    ) |>
+    dplyr::mutate(
+      .cell_area = dplyr::first(.data$cell_area_ha),
+      .prov_terr = sum(.data$.terr[.data$.is_prov], na.rm = TRUE),
+      .nat_terr = sum(.data$.terr[!.data$.is_prov], na.rm = TRUE),
+      .over = !is.na(.data$.cell_area) &
+        .data$.cell_area > 0 &
+        .data$.prov_terr > 0 &
+        .data$.nat_terr > 0 &
+        (.data$.prov_terr + .data$.nat_terr) > .data$.cell_area * (1 + tol),
+      .nat_scale = dplyr::if_else(
+        .data$.over,
+        pmin(
+          1,
+          pmax(0, .data$.cell_area - .data$.prov_terr) /
+            dplyr::if_else(.data$.nat_terr > 0, .data$.nat_terr, 1)
+        ),
+        1
+      ),
+      .by = dplyr::all_of(grp_cols)
+    )
+
+  if (!any(scaled$.over)) {
+    return(support)
+  }
+  scaled_key <- paste(scaled$lon, scaled$lat)
+  capped_cells <- unique(scaled_key[scaled$.over])
+  n_seg <- scaled |>
+    dplyr::filter(.data$.over) |>
+    dplyr::distinct(dplyr::pick(dplyr::all_of(grp_cols))) |>
+    nrow()
+  capped_rows <- scaled[scaled_key %in% capped_cells, , drop = FALSE] |>
+    dplyr::mutate(
+      dplyr::across(
+        dplyr::all_of(area_cols),
+        \(x) {
+          dplyr::if_else(!.data$.is_prov & .data$.over, x * .data$.nat_scale, x)
+        }
+      )
+    ) |>
+    dplyr::select(dplyr::all_of(names(support)))
+  if (had_na_start) {
+    capped_rows$start_year <- .level_open_to_na(capped_rows$start_year)
+  }
+  if (had_na_end) {
+    capped_rows$end_year <- .level_open_to_na(capped_rows$end_year)
+  }
+
+  cli::cli_inform(
+    "Border overlap ({.val {border_overlap}}): capped national outlines in
+     {length(capped_cells)} border cell{?s} ({n_seg} cell-epoch{?s})."
+  )
+  dplyr::bind_rows(
+    support[!(cell_key %in% capped_cells), , drop = FALSE],
+    capped_rows
+  )
+}
+
+# Measure over-full province cells (territory > cell_area_ha * (1 + tol)) and
+# quantify the share dilution induced by border-outline overlap (whep#1343).
+# Returns one row per over-full province (cell, year) when `year` is supplied,
+# or per over-full aligned (cell, start_year, end_year) epoch when `year` is
+# `NULL`. Zero-row typed tibble when no cell exceeds the threshold.
+.level_border_overlap_summary <- function(
+  support,
+  province_codes,
+  year = NULL,
+  tol = 1e-3
+) {
+  support <- tibble::as_tibble(support)
+  .check_columns(
+    support,
+    c("lon", "lat", "polity_code", "cell_area_ha", "land_area_ha"),
+    "support"
+  )
+  ok_tol <- is.numeric(tol) &&
+    length(tol) == 1L &&
+    !is.na(tol) &&
+    is.finite(tol) &&
+    tol >= 0
+  if (!ok_tol) {
+    cli::cli_abort(
+      "{.arg tol} must be a single non-negative finite number, not {.val {tol}}."
+    )
+  }
+  terr_col <- if (rlang::has_name(support, "polity_area_ha")) {
+    "polity_area_ha"
+  } else {
+    "land_area_ha"
+  }
+
+  if (!is.null(year)) {
+    ok_yr <- is.numeric(year) &&
+      length(year) > 0L &&
+      !anyNA(year) &&
+      all(year == trunc(year))
+    if (!ok_yr) {
+      cli::cli_abort(
+        "{.arg year} must be a non-empty vector of whole years or {.val {NULL}}."
+      )
+    }
+    yrs <- as.integer(year)
+    out <- purrr::map(yrs, \(yr) {
+      slice <- .filter_country_grid_year(support, yr)
+      stats <- .level_overlap_slice_stats(
+        slice,
+        province_codes,
+        terr_col,
+        tol,
+        grp_cols = c("lon", "lat")
+      )
+      dplyr::mutate(stats, year = yr, .after = "lat")
+    }) |>
+      purrr::list_rbind()
+    if (nrow(out) == 0L) {
+      return(.level_overlap_empty(has_year = TRUE))
+    }
+    return(out)
+  }
+
+  if (nrow(support) == 0L || length(province_codes) == 0L) {
+    return(.level_overlap_empty(has_year = FALSE))
+  }
+  is_prov <- support$polity_code %in% province_codes
+  if (!any(is_prov)) {
+    return(.level_overlap_empty(has_year = FALSE))
+  }
+  cell_key <- paste(support$lon, support$lat)
+  prov_rows <- support[cell_key %in% unique(cell_key[is_prov]), , drop = FALSE]
+  has_intervals <- all(c("start_year", "end_year") %in% names(prov_rows))
+  if (has_intervals) {
+    had_na_start <- anyNA(prov_rows$start_year)
+    had_na_end <- anyNA(prov_rows$end_year)
+    aligned <- .level_align_cell_epochs(.level_support_intervals(prov_rows))
+    out <- .level_overlap_slice_stats(
+      aligned,
+      province_codes,
+      terr_col,
+      tol,
+      grp_cols = c("lon", "lat", "start_year", "end_year")
+    )
+    if (nrow(out) == 0L) {
+      return(.level_overlap_empty(has_year = FALSE))
+    }
+    if (had_na_start) {
+      out$start_year <- .level_open_to_na(out$start_year)
+    }
+    if (had_na_end) {
+      out$end_year <- .level_open_to_na(out$end_year)
+    }
+    return(out)
+  }
+
+  out <- .level_overlap_slice_stats(
+    prov_rows,
+    province_codes,
+    terr_col,
+    tol,
+    grp_cols = c("lon", "lat")
+  )
+  if (nrow(out) == 0L) {
+    return(.level_overlap_empty(has_year = FALSE))
+  }
+  dplyr::mutate(
+    out,
+    start_year = NA_integer_,
+    end_year = NA_integer_,
+    .after = "lat"
+  )
+}
+
+.level_overlap_slice_stats <- function(
+  df,
+  province_codes,
+  terr_col,
+  tol,
+  grp_cols = c("lon", "lat")
+) {
+  empty_cols <- c(
+    grp_cols,
+    setdiff(
+      names(.level_overlap_empty(FALSE)),
+      c("lon", "lat", "start_year", "end_year")
+    )
+  )
+  empty_out <- .level_overlap_empty(has_year = FALSE)[,
+    empty_cols,
+    drop = FALSE
+  ]
+  if (nrow(df) == 0L || length(province_codes) == 0L) {
+    return(empty_out)
+  }
+  is_prov <- df$polity_code %in% province_codes
+  if (!any(is_prov)) {
+    return(empty_out)
+  }
+  cell_key <- paste(df$lon, df$lat)
+  sub <- df[cell_key %in% unique(cell_key[is_prov]), , drop = FALSE]
+  stats <- sub |>
+    dplyr::mutate(
+      .is_prov = .data$polity_code %in% province_codes,
+      .terr = .data[[terr_col]]
+    ) |>
+    dplyr::summarise(
+      cell_area_ha = dplyr::first(.data$cell_area_ha),
+      province_territory_ha = sum(.data$.terr[.data$.is_prov], na.rm = TRUE),
+      national_territory_ha = sum(.data$.terr[!.data$.is_prov], na.rm = TRUE),
+      province_land_ha = sum(.data$land_area_ha[.data$.is_prov], na.rm = TRUE),
+      national_land_ha = sum(.data$land_area_ha[!.data$.is_prov], na.rm = TRUE),
+      n_province_rows = as.integer(sum(.data$.is_prov)),
+      n_national_rows = as.integer(sum(!.data$.is_prov)),
+      .by = dplyr::all_of(grp_cols)
+    ) |>
+    dplyr::mutate(
+      total_territory_ha = .data$province_territory_ha +
+        .data$national_territory_ha
+    ) |>
+    dplyr::filter(
+      !is.na(.data$cell_area_ha),
+      .data$cell_area_ha > 0,
+      .data$n_province_rows > 0L,
+      .data$total_territory_ha > .data$cell_area_ha * (1 + tol)
+    )
+  if (nrow(stats) == 0L) {
+    return(empty_out)
+  }
+  stats |>
+    dplyr::mutate(
+      excess_ha = .data$total_territory_ha - .data$cell_area_ha,
+      excess_frac = .data$excess_ha / .data$cell_area_ha,
+      has_national_neighbor = .data$n_national_rows > 0L,
+      .nat_scale = dplyr::if_else(
+        .data$national_territory_ha > 0,
+        pmin(
+          1,
+          pmax(0, .data$cell_area_ha - .data$province_territory_ha) /
+            dplyr::if_else(
+              .data$national_territory_ha > 0,
+              .data$national_territory_ha,
+              1
+            )
+        ),
+        1
+      ),
+      .tot_land = .data$province_land_ha + .data$national_land_ha,
+      .cap_land = .data$province_land_ha +
+        .data$national_land_ha * .data$.nat_scale,
+      diluted_share = dplyr::if_else(
+        .data$.tot_land > 0,
+        .data$province_land_ha /
+          dplyr::if_else(.data$.tot_land > 0, .data$.tot_land, 1),
+        NA_real_
+      ),
+      capped_share = dplyr::if_else(
+        .data$.cap_land > 0,
+        .data$province_land_ha /
+          dplyr::if_else(.data$.cap_land > 0, .data$.cap_land, 1),
+        NA_real_
+      ),
+      share_dilution = .data$capped_share - .data$diluted_share
+    ) |>
+    dplyr::arrange(dplyr::desc(.data$excess_frac), .data$lon, .data$lat) |>
+    dplyr::select(
+      dplyr::all_of(grp_cols),
+      "cell_area_ha",
+      "province_territory_ha",
+      "national_territory_ha",
+      "total_territory_ha",
+      "excess_ha",
+      "excess_frac",
+      "province_land_ha",
+      "national_land_ha",
+      "has_national_neighbor",
+      "diluted_share",
+      "capped_share",
+      "share_dilution",
+      "n_province_rows",
+      "n_national_rows"
+    )
+}
+
+.level_overlap_empty <- function(has_year = TRUE) {
+  base <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric()
+  )
+  time_cols <- if (isTRUE(has_year)) {
+    tibble::tibble(year = integer())
+  } else {
+    tibble::tibble(start_year = integer(), end_year = integer())
+  }
+  dplyr::bind_cols(
+    base,
+    time_cols,
+    tibble::tibble(
+      cell_area_ha = numeric(),
+      province_territory_ha = numeric(),
+      national_territory_ha = numeric(),
+      total_territory_ha = numeric(),
+      excess_ha = numeric(),
+      excess_frac = numeric(),
+      province_land_ha = numeric(),
+      national_land_ha = numeric(),
+      has_national_neighbor = logical(),
+      diluted_share = numeric(),
+      capped_share = numeric(),
+      share_dilution = numeric(),
+      n_province_rows = integer(),
+      n_national_rows = integer()
+    )
+  )
 }
 
 # --- Level 0, at either vintage ----------------------------------------------
