@@ -568,3 +568,254 @@ testthat::test_that(".carbon_cell_support resolves requested overlap polities wi
   testthat::expect_true("MAR-XESH-1975-2025" %in% out_all$polity_code)
   testthat::expect_false("MAR-XESH-1975-2025" %in% out_part$polity_code)
 })
+
+# Pre-1961 polity cell support alignment and carving (#1860, #1862) ------------
+
+testthat::test_that(".carbon_year_support unites SOM/PNG predecessors and folds pre-1961 Baltic SSRs (#1860)", {
+  sup <- tibble::tribble(
+    ~lon,   ~lat,  ~polity_code,     ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~land_area_ha, ~support_role,
+    # Somalia: British Somaliland (no irrig) + Italian Somaliland (irrigated)
+    45.25,   9.75, "BSS-1884-1960",        1884L,     1960L,        100000,          100000,        100000, "partition",
+    45.25,   2.25, "ITS-1908-1960",        1908L,     1960L,        100000,          100000,        100000, "partition",
+    # PNG: Papua + New Guinea (multi-predecessor union via lineage)
+    147.25, -9.25, "TPAP-1906-1949",       1906L,     1949L,        100000,          100000,        100000, "partition",
+    145.75, -5.25, "TNGU-1920-1949",       1920L,     1949L,        100000,          100000,        100000, "partition",
+    # Singapore must NOT swallow British Malaya (GBM contains SGP)
+    103.75,  1.25, "SGP-1824-1946",        1824L,     1946L,        100000,           40000,         40000, "partition",
+    102.25,  3.25, "GBM-1895-1946",        1895L,     1946L,        100000,          100000,        100000, "partition",
+    103.75,  1.25, "GBM-1895-1946",        1895L,     1946L,        100000,           40000,         40000, "partition",
+    # Estonia 1940 coastal cell (EST + F228 <= cell_area_ha) + interior USSR
+    24.75,  59.25, "F228-1940-1945",       1940L,     1945L,        100000,           40000,         40000, "partition",
+    24.75,  59.25, "EST-1940-1945",        1940L,     1945L,        100000,           40000,         40000, "partition",
+    37.75,  55.75, "F228-1940-1945",       1940L,     1945L,        100000,          100000,        100000, "partition",
+    # Estonia 1955-1960 coastal cell + interior USSR
+    24.75,  59.25, "F228-1945-1991",       1945L,     1991L,        100000,           40000,         40000, "partition",
+    24.75,  59.25, "EST-1945-1991",        1945L,     1991L,        100000,           40000,         40000, "partition",
+    37.75,  55.75, "F228-1945-1991",       1945L,     1991L,        100000,          100000,        100000, "partition"
+  )
+
+  # 1940: SOM gets both BSS + ITS; PNG gets both TPAP + TNGU; SGP keeps only its
+  # cell (never GBM); EST-1940-1945 folds into F228-1945-1991 even on coast.
+  out_1940 <- whep:::.carbon_year_support(
+    sup,
+    year = 1940L,
+    active_polities = c(
+      "SOM-1960-2025",
+      "PNG-1949-1975",
+      "SGP-1946-1963",
+      "F228-1945-1991"
+    )
+  )
+  som <- dplyr::filter(out_1940, .data$polity_code == "SOM-1960-2025")
+  testthat::expect_setequal(som$lat, c(2.25, 9.75))
+  png <- dplyr::filter(out_1940, .data$polity_code == "PNG-1949-1975")
+  testthat::expect_setequal(png$lon, c(145.75, 147.25))
+  sgp <- dplyr::filter(out_1940, .data$polity_code == "SGP-1946-1963")
+  testthat::expect_identical(sgp$lon, 103.75)
+  testthat::expect_false("EST-1940-1945" %in% out_1940$polity_code)
+  ussr_40 <- dplyr::filter(out_1940, .data$polity_code == "F228-1945-1991")
+  testthat::expect_setequal(ussr_40$lon, c(24.75, 37.75))
+
+  # 1960: EST-1945-1991 folds into F228-1945-1991 on coastal cell (no zombie).
+  out_1960 <- whep:::.carbon_year_support(
+    sup,
+    year = 1960L,
+    active_polities = c("F228-1945-1991")
+  )
+  testthat::expect_false("EST-1945-1991" %in% out_1960$polity_code)
+  ussr_60 <- dplyr::filter(out_1960, .data$polity_code == "F228-1945-1991")
+  testthat::expect_setequal(ussr_60$lon, c(24.75, 37.75))
+  testthat::expect_equal(ussr_60$cell_area_frac, c(1, 1), tolerance = 1e-12)
+})
+
+testthat::test_that(".carbon_year_support carves pre-1947 missing polities without double-counting (#1862)", {
+  sup <- tibble::tribble(
+    ~lon,   ~lat,  ~polity_code,       ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~land_area_ha, ~support_role,
+    # 1. Interior Dhaka: British India + overlapping PAK-1937 in 1940; BGD in 1947
+    90.25,  23.75, "IND-1937-1947",          1937L,     1947L,        100000,          100000,        100000, "partition",
+    90.25,  23.75, "PAK-1937-1947",          1937L,     1947L,        100000,          100000,        100000, "partition",
+    90.25,  23.75, "BGD-1947-1971",          1947L,     1971L,        100000,          100000,        100000, "partition",
+    90.25,  23.75, "PAK-1947-1949",          1947L,     1949L,        100000,          100000,        100000, "partition",
+    # 2. India-Bangladesh border: IND 100k in 1940; IND 40k + BGD 60k in 1947
+    88.75,  23.75, "IND-1937-1947",          1937L,     1947L,        100000,          100000,        100000, "partition",
+    88.75,  23.75, "PAK-1937-1947",          1937L,     1947L,        100000,           60000,         60000, "partition",
+    88.75,  23.75, "IND-1947-1949",          1947L,     1949L,        100000,           40000,         40000, "partition",
+    88.75,  23.75, "BGD-1947-1971",          1947L,     1971L,        100000,           60000,         60000, "partition",
+    # 3. Pakistan-Afghanistan border: IND 70k + AFG 30k in 1940; PAK-WP 70k + AFG 30k in 1949
+    69.75,  33.25, "IND-1937-1947",          1937L,     1947L,        100000,           70000,         70000, "partition",
+    69.75,  33.25, "PAK-1937-1947",          1937L,     1947L,        100000,           70000,         70000, "partition",
+    69.75,  33.25, "AFG-1919-2025",          1919L,     2025L,        100000,           30000,         30000, "partition",
+    69.75,  33.25, "PAK-1949-1971",          1949L,     1971L,        100000,           70000,         70000, "partition",
+    69.75,  33.25, "PAK-WP-1949-1971",       1949L,     1971L,        100000,           70000,         70000, "overlap",
+    # 4. Coastal Karachi (40k land < 100k cell): IND + PAK-1937 in 1940; PAK-WP in 1949
+    67.25,  24.75, "IND-1937-1947",          1937L,     1947L,        100000,           40000,         40000, "partition",
+    67.25,  24.75, "PAK-1937-1947",          1937L,     1947L,        100000,           40000,         40000, "partition",
+    67.25,  24.75, "PAK-1949-1971",          1949L,     1971L,        100000,           40000,         40000, "partition",
+    67.25,  24.75, "PAK-WP-1949-1971",       1949L,     1971L,        100000,           40000,         40000, "overlap",
+    # 5a. Interior Pyongyang: KOR + JPN 100k in 1940; PRK 100k in 1948
+    125.75, 39.25, "KOR-1800-1945",          1800L,     1945L,        100000,          100000,        100000, "partition",
+    125.75, 39.25, "JPN-1895-1945",          1895L,     1945L,        100000,          100000,        100000, "partition",
+    125.75, 39.25, "PRK-1948-2025",          1948L,     2025L,        100000,          100000,        100000, "partition",
+    # 5b. DMZ border in 1946 (post-Japan): KOR-1945-1948 100k; PRK 65k + KOR 35k in 1948
+    127.25, 38.25, "KOR-1945-1948",          1945L,     1948L,        100000,          100000,        100000, "partition",
+    127.25, 38.25, "PRK-1948-2025",          1948L,     2025L,        100000,           65000,         65000, "partition",
+    127.25, 38.25, "KOR-1948-2025",          1948L,     2025L,        100000,           35000,         35000, "partition",
+    # 6. Malaya / Cameroon / Togo held by inactive colonies in 1940
+    102.25,  3.25, "GBM-1895-1946",          1895L,     1946L,        100000,           80000,         80000, "partition",
+    102.25,  3.25, "THA-1909-2025",          1909L,     2025L,        100000,           20000,         20000, "partition",
+    102.25,  3.25, "MYS-1957-1963",          1957L,     1963L,        100000,           80000,         80000, "partition",
+    11.75,   4.25, "FCM-1920-1960",          1920L,     1960L,        100000,          100000,        100000, "partition",
+    11.75,   4.25, "CMR-1961-2025",          1961L,     2025L,        100000,          100000,        100000, "partition",
+     1.25,   6.25, "FTO-1920-1960",          1920L,     1960L,        100000,           50000,         50000, "partition",
+     1.25,   6.25, "TGO-1960-2025",          1960L,     2025L,        100000,           50000,         50000, "partition",
+    # 7. Burkina Faso in 1940 must NOT hijack AOF-1895-1960 over active SEN/CIV
+    -15.25, 14.75, "AOF-1895-1960",          1895L,     1960L,        100000,          100000,        100000, "partition",
+    -15.25, 14.75, "SEN-1886-1960",          1886L,     1960L,        100000,          100000,        100000, "partition",
+     -5.25,  6.75, "AOF-1895-1960",          1895L,     1960L,        100000,          100000,        100000, "partition",
+     -5.25,  6.75, "CIV-1932-1947",          1932L,     1947L,        100000,          100000,        100000, "partition",
+     -1.75, 12.25, "AOF-1895-1960",          1895L,     1960L,        100000,          100000,        100000, "partition",
+     -1.75, 12.25, "CIV-1932-1947",          1932L,     1947L,        100000,          100000,        100000, "partition",
+     -1.75, 12.25, "BFA-1960-2025",          1960L,     2025L,        100000,          100000,        100000, "partition"
+  )
+
+  active_40 <- c(
+    "IND-1949-2025",
+    "BGD-1947-1971",
+    "PAK-WP-1949-1971",
+    "AFG-1919-2025",
+    "KOR-1948-2025",
+    "PRK-1948-2025",
+    "JPN-1952-2025",
+    "MYS-1957-1963",
+    "THA-1909-2025",
+    "CMR-1961-2025",
+    "TGO-1960-2025",
+    "SEN-1960-2025",
+    "CIV-1960-2025",
+    "BFA-1960-2025"
+  )
+  out <- whep:::.carbon_year_support(
+    sup,
+    year = 1940L,
+    active_polities = active_40
+  )
+
+  # Every active polity holding land in 1940 is placed; PAK-1937-1947 is gone.
+  testthat::expect_true(all(
+    setdiff(active_40, c("JPN-1952-2025", "KOR-1948-2025")) %in% out$polity_code
+  ))
+  testthat::expect_false("PAK-1937-1947" %in% out$polity_code)
+
+  # Interior Dhaka belongs 100% to BGD (zero India overlap).
+  dhaka <- dplyr::filter(out, .data$lon == 90.25)
+  testthat::expect_identical(dhaka$polity_code, "BGD-1947-1971")
+  testthat::expect_equal(dhaka$cell_area_frac, 1, tolerance = 1e-12)
+
+  # India-Bangladesh border: IND 0.40, BGD 0.60.
+  ib <- dplyr::filter(out, .data$lon == 88.75) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_identical(
+    ib$polity_code,
+    c("BGD-1947-1971", "IND-1949-2025")
+  )
+  testthat::expect_equal(ib$cell_area_frac, c(0.6, 0.4), tolerance = 1e-12)
+
+  # Pakistan-Afghanistan border: AFG untouched (0.30), PAK-WP (0.70), no IND.
+  pa <- dplyr::filter(out, .data$lon == 69.75) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_identical(
+    pa$polity_code,
+    c("AFG-1919-2025", "PAK-WP-1949-1971")
+  )
+  testthat::expect_equal(pa$cell_area_frac, c(0.3, 0.7), tolerance = 1e-12)
+
+  # Coastal Karachi: 100% PAK-WP, zero IND/PAK-1937 remnants.
+  khi <- dplyr::filter(out, .data$lon == 67.25)
+  testthat::expect_identical(khi$polity_code, "PAK-WP-1949-1971")
+  testthat::expect_equal(khi$cell_area_frac, 1, tolerance = 1e-12)
+
+  # Interior Pyongyang in 1940: both KOR-1800 and JPN-1895 carved out.
+  pyg <- dplyr::filter(out, .data$lon == 125.75)
+  testthat::expect_identical(pyg$polity_code, "PRK-1948-2025")
+  testthat::expect_equal(pyg$cell_area_frac, 1, tolerance = 1e-12)
+
+  # DMZ border in 1946: PRK 0.65, KOR 0.35.
+  out_46 <- whep:::.carbon_year_support(
+    sup,
+    year = 1946L,
+    active_polities = c("KOR-1948-2025", "PRK-1948-2025")
+  )
+  dmz <- dplyr::filter(out_46, .data$lon == 127.25) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_identical(
+    dmz$polity_code,
+    c("KOR-1948-2025", "PRK-1948-2025")
+  )
+  testthat::expect_equal(dmz$cell_area_frac, c(0.35, 0.65), tolerance = 1e-12)
+
+  # Malaya + Thailand border: THA untouched (0.20), MYS (0.80).
+  my <- dplyr::filter(out, .data$lon == 102.25) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_identical(
+    my$polity_code,
+    c("MYS-1957-1963", "THA-1909-2025")
+  )
+  testthat::expect_equal(my$cell_area_frac, c(0.8, 0.2), tolerance = 1e-12)
+
+  # Cameroon and coastal Togo: 100% CMR and TGO, zero colonial remnants.
+  testthat::expect_identical(
+    dplyr::filter(out, .data$lon == 11.75)$polity_code,
+    "CMR-1961-2025"
+  )
+  testthat::expect_equal(
+    dplyr::filter(out, .data$lon == 11.75)$cell_area_frac,
+    1,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    dplyr::filter(out, .data$lon == 1.25)$polity_code,
+    "TGO-1960-2025"
+  )
+  testthat::expect_equal(
+    dplyr::filter(out, .data$lon == 1.25)$cell_area_frac,
+    1,
+    tolerance = 1e-12
+  )
+
+  # Burkina Faso keeps only its own cell (-1.75), never Senegal (-15.25).
+  testthat::expect_identical(
+    dplyr::filter(out, .data$lon == -15.25)$polity_code,
+    "SEN-1960-2025"
+  )
+  testthat::expect_identical(
+    dplyr::filter(out, .data$lon == -1.75)$polity_code,
+    "BFA-1960-2025"
+  )
+
+  # Global conservation invariant: every cell sums to <= 1.0 (exact 1.0 here).
+  per_cell <- dplyr::summarise(
+    out,
+    total = sum(.data$cell_area_frac),
+    .by = c("lon", "lat")
+  )
+  testthat::expect_true(all(per_cell$total <= 1 + 1e-12))
+  testthat::expect_equal(
+    per_cell$total,
+    rep(1, nrow(per_cell)),
+    tolerance = 1e-12
+  )
+
+  # Fallback to 2015 successor when missing polity itself has no rows in raw.
+  sup_succ <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~land_area_ha,
+    90.25, 23.75, "IND-1914-1937",       1914L,     1937L,        100000,          100000,        100000,
+    90.25, 23.75, "BGD-1971-2025",       1971L,     2025L,        100000,          100000,        100000
+  )
+  out_succ <- whep:::.carbon_year_support(
+    sup_succ,
+    year = 1931L,
+    active_polities = c("IND-1949-2025", "BGD-1947-1971")
+  )
+  testthat::expect_identical(out_succ$polity_code, "BGD-1947-1971")
+  testthat::expect_equal(out_succ$cell_area_frac, 1, tolerance = 1e-12)
+})

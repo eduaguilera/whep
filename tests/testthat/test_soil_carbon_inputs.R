@@ -2261,3 +2261,182 @@ testthat::test_that("turnkey build_soil_carbon_inputs reads overlap support so M
     tolerance = 1e-10
   )
 })
+
+testthat::test_that("pre-1961 build_soil_carbon_inputs passes irrigated water check and places carved polities (#1860, #1862)", {
+  sup <- tibble::tribble(
+    ~lon,   ~lat,  ~polity_code,       ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~land_area_ha, ~support_role,
+    # Somalia: BSS (0 irrig) + ITS (irrigated)
+    45.25,   9.75, "BSS-1884-1960",          1884L,     1960L,        100000,          100000,        100000, "partition",
+    45.25,   2.25, "ITS-1908-1960",          1908L,     1960L,        100000,          100000,        100000, "partition",
+    # USSR + coastal Estonia (0 irrig) + interior USSR (irrigated) for 1940 & 1960
+    24.75,  59.25, "F228-1940-1945",         1940L,     1945L,        100000,           40000,         40000, "partition",
+    24.75,  59.25, "EST-1940-1945",          1940L,     1945L,        100000,           40000,         40000, "partition",
+    37.75,  55.75, "F228-1940-1945",         1940L,     1945L,        100000,          100000,        100000, "partition",
+    24.75,  59.25, "F228-1945-1991",         1945L,     1991L,        100000,           40000,         40000, "partition",
+    24.75,  59.25, "EST-1945-1991",          1945L,     1991L,        100000,           40000,         40000, "partition",
+    37.75,  55.75, "F228-1945-1991",         1945L,     1991L,        100000,          100000,        100000, "partition",
+    # British India + PAK-1937-1947 in 1940; India, BGD, PAK-WP split after 1947
+    77.25,  28.75, "IND-1937-1947",          1937L,     1947L,        100000,          100000,        100000, "partition",
+    77.25,  28.75, "IND-1947-1949",          1947L,     1949L,        100000,          100000,        100000, "partition",
+    77.25,  28.75, "IND-1949-2025",          1949L,     2025L,        100000,          100000,        100000, "partition",
+    74.25,  31.75, "IND-1937-1947",          1937L,     1947L,        100000,          100000,        100000, "partition",
+    74.25,  31.75, "PAK-1937-1947",          1937L,     1947L,        100000,          100000,        100000, "partition",
+    74.25,  31.75, "PAK-1949-1971",          1949L,     1971L,        100000,          100000,        100000, "partition",
+    74.25,  31.75, "PAK-WP-1949-1971",       1949L,     1971L,        100000,          100000,        100000, "overlap",
+    90.25,  23.75, "IND-1937-1947",          1937L,     1947L,        100000,          100000,        100000, "partition",
+    90.25,  23.75, "PAK-1937-1947",          1937L,     1947L,        100000,          100000,        100000, "partition",
+    90.25,  23.75, "BGD-1947-1971",          1947L,     1971L,        100000,          100000,        100000, "partition",
+    90.25,  23.75, "PAK-1947-1949",          1947L,     1949L,        100000,          100000,        100000, "partition"
+  )
+
+  eng <- list(
+    country_areas = tibble::tribble(
+      ~year, ~polity_code,       ~item_prod_code, ~harvested_area_ha, ~irrigated_area_ha,
+      1940L, "SOM-1960-2025",    15L,             50,                 10,
+      1940L, "EST-1991-2025",    15L,             20,                  2,
+      1940L, "RUS-1991-2014",    15L,             80,                 20,
+      1940L, "IND-1949-2025",    15L,             60,                 15,
+      1940L, "PAK-WP-1949-1971", 15L,             40,                 25,
+      1940L, "BGD-1947-1971",    15L,             30,                  5,
+      1960L, "EST-1991-2025",    15L,             20,                  2,
+      1960L, "RUS-1991-2014",    15L,             80,                 20
+    ),
+    crop_patterns = tibble::tribble(
+      ~lon,  ~lat,  ~item_prod_code, ~harvest_fraction,
+      45.25,  9.75, 15L,             0.5,
+      45.25,  2.25, 15L,             0.5,
+      24.75, 59.25, 15L,             0.5,
+      37.75, 55.75, 15L,             0.5,
+      77.25, 28.75, 15L,             0.5,
+      74.25, 31.75, 15L,             0.5,
+      90.25, 23.75, 15L,             0.5
+    ),
+    gridded_cropland = tibble::tribble(
+      ~lon,  ~lat,  ~year, ~cropland_ha, ~irrigated_ha,
+      45.25,  9.75, 1940L, 100,           0,
+      45.25,  2.25, 1940L, 100,          30,
+      24.75, 59.25, 1940L, 100,           0,
+      37.75, 55.75, 1940L, 200,          50,
+      77.25, 28.75, 1940L, 100,          30,
+      74.25, 31.75, 1940L, 100,          50,
+      90.25, 23.75, 1940L, 100,          20,
+      24.75, 59.25, 1960L, 100,           0,
+      37.75, 55.75, 1960L, 200,          50
+    )
+  )
+
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(...) sup,
+    .sci_read_engine_inputs = function() eng,
+    .package = "whep"
+  )
+
+  data_40 <- list(
+    npp = tibble::tribble(
+      ~polity_code,       ~item_prod_code, ~year, ~residue_soil_c_t, ~root_c_t, ~weed_npp_c_t, ~residue_soil_n_t, ~root_n_t,
+      "SOM-1960-2025",    "15",            1940L, 30,                20,        0,             0.6,               0.4,
+      "F228-1945-1991",   "15",            1940L, 60,                40,        0,             1.2,               0.8,
+      "IND-1949-2025",    "15",            1940L, 45,                30,        0,             0.9,               0.6,
+      "PAK-WP-1949-1971", "15",            1940L, 36,                24,        0,             0.72,              0.48,
+      "BGD-1947-1971",    "15",            1940L, 24,                16,        0,             0.48,              0.32
+    ),
+    harvested_area = tibble::tribble(
+      ~polity_code,       ~item_prod_code, ~year, ~faostat_area_ha,
+      "SOM-1960-2025",    "15",            1940L, 50,
+      "F228-1945-1991",   "15",            1940L, 100,
+      "IND-1949-2025",    "15",            1940L, 60,
+      "PAK-WP-1949-1971", "15",            1940L, 40,
+      "BGD-1947-1971",    "15",            1940L, 30
+    ),
+    manure = tibble::tibble(
+      year = 1940L,
+      territory = "SOM-1960-2025",
+      sub_territory = NA_character_,
+      land_use = "Cropland",
+      crop = "15",
+      applied_c = 0,
+      applied_n = 0
+    ),
+    residue_humification = whep::residue_humification
+  )
+
+  # 1940 succeeds with ZERO whep_polity_input_irrigation errors and places every
+  # active polity (including carved BGD + PAK-WP and united SOM + F228).
+  out_40 <- suppressWarnings(suppressMessages(
+    whep::build_soil_carbon_inputs(
+      resolution = "grid",
+      years = 1940L,
+      data = data_40,
+      method_crop_weights = "spatialized",
+      method_unspatialized = "reallocate",
+      method_manure_placement = "crop_area"
+    )
+  ))
+  testthat::expect_setequal(
+    unique(out_40$polity_code),
+    c(
+      "SOM-1960-2025",
+      "F228-1945-1991",
+      "IND-1949-2025",
+      "PAK-WP-1949-1971",
+      "BGD-1947-1971"
+    )
+  )
+  # India stays strictly on Delhi (77.25), never bleeding into Lahore or Dhaka.
+  testthat::expect_identical(
+    unique(dplyr::filter(out_40, .data$polity_code == "IND-1949-2025")$lon),
+    77.25
+  )
+  testthat::expect_identical(
+    unique(dplyr::filter(out_40, .data$polity_code == "PAK-WP-1949-1971")$lon),
+    74.25
+  )
+  testthat::expect_identical(
+    unique(dplyr::filter(out_40, .data$polity_code == "BGD-1947-1971")$lon),
+    90.25
+  )
+  # Total carbon mass is conserved across all five polities.
+  testthat::expect_equal(
+    sum(out_40$total_c_input_mgc_ha_yr * out_40$crop_area_ha),
+    sum(data_40$npp$residue_soil_c_t + data_40$npp$root_c_t),
+    tolerance = 1e-10
+  )
+
+  # 1960 with EST-1991-2025 in country_areas + F228-1945-1991 active also passes.
+  data_60 <- list(
+    npp = tibble::tribble(
+      ~polity_code,     ~item_prod_code, ~year, ~residue_soil_c_t, ~root_c_t, ~weed_npp_c_t, ~residue_soil_n_t, ~root_n_t,
+      "F228-1945-1991", "15",            1960L, 60,                40,        0,             1.2,               0.8
+    ),
+    harvested_area = tibble::tribble(
+      ~polity_code,     ~item_prod_code, ~year, ~faostat_area_ha,
+      "F228-1945-1991", "15",            1960L, 100
+    ),
+    manure = tibble::tibble(
+      year = 1960L,
+      territory = "F228-1945-1991",
+      sub_territory = NA_character_,
+      land_use = "Cropland",
+      crop = "15",
+      applied_c = 0,
+      applied_n = 0
+    ),
+    residue_humification = whep::residue_humification
+  )
+  out_60 <- suppressWarnings(suppressMessages(
+    whep::build_soil_carbon_inputs(
+      resolution = "grid",
+      years = 1960L,
+      data = data_60,
+      method_crop_weights = "spatialized",
+      method_unspatialized = "reallocate",
+      method_manure_placement = "crop_area"
+    )
+  ))
+  testthat::expect_identical(unique(out_60$polity_code), "F228-1945-1991")
+  testthat::expect_equal(
+    sum(out_60$total_c_input_mgc_ha_yr * out_60$crop_area_ha),
+    100,
+    tolerance = 1e-10
+  )
+})
