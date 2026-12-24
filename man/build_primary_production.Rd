@@ -238,6 +238,15 @@ why \code{\link[=check_series_jumps]{check_series_jumps()}} finds nothing at 201
 country (no area of 100 is flagged), and why it finds the break at once
 in the yearly share of fodder area whose \code{source} is a carried one (0.022
 to 0.750, a ratio of 33.5).
+
+Pre-1961 crop yields back-cast from \code{international-yields} are guarded
+against isolated upward spikes above 5x their own series' centred 11-year
+median (\code{whep#1652}). Where the guard replaces a spiked proxy yield with
+that median, the resulting back-cast \code{t_ha} and \code{tonnes} rows append
+\code{":yield_spike_replaced"} to \code{source} (for example
+\code{"LUH2_cropland:yield_spike_replaced"} or
+\code{"LUH2_SSM_cropland:yield_spike_replaced"}), while \code{ha} and unreplaced
+rows keep their base \code{source} label (\code{whep#1669}).
 }
 \description{
 Construct the full primary production dataset from raw FAOSTAT inputs.

@@ -200,6 +200,15 @@
 #'   in the yearly share of fodder area whose `source` is a carried one (0.022
 #'   to 0.750, a ratio of 33.5).
 #'
+#'   Pre-1961 crop yields back-cast from `international-yields` are guarded
+#'   against isolated upward spikes above 5x their own series' centred 11-year
+#'   median (`whep#1652`). Where the guard replaces a spiked proxy yield with
+#'   that median, the resulting back-cast `t_ha` and `tonnes` rows append
+#'   `":yield_spike_replaced"` to `source` (for example
+#'   `"LUH2_cropland:yield_spike_replaced"` or
+#'   `"LUH2_SSM_cropland:yield_spike_replaced"`), while `ha` and unreplaced
+#'   rows keep their base `source` label (`whep#1669`).
+#'
 #' @export
 #'
 #' @examples
@@ -1498,7 +1507,7 @@ build_primary_production <- function(
   .prod_attach_legacy_col(out)
 }
 
-# -- Yield spikes in the international-yields pin (whep#1652) -----------------
+# -- Yield spikes in the international-yields pin (whep#1652, whep#1669) ------
 
 # The pin holds isolated yields 5-40x the rest of their own series: Turkiye
 # wheat 1940 is 30.38 t/ha among ~0.78, India wheat 1905-1909 runs 6.2-12.1
@@ -1506,14 +1515,19 @@ build_primary_production <- function(
 # turns the yield's growth into the back-cast's growth, so each one became a
 # one-year tonnage spike: 177 Mt of Turkish wheat in 1940 against ~4.5 Mt.
 #
-# A yield above `.int_yield_spike_ratio` times the median of its own (area,
-# item) series over the centred window of +/- `.int_yield_half_window` years
-# is replaced by that median -- the Hampel filter's identify-and-replace, which
-# the AFE data-validation framework names for single-year spikes
-# (afse-wiki/wiki/decisions/afse-data-validation-framework.md, section 5).
-# Replacing rather than dropping matters: a missing proxy year breaks
-# `fill_proxy_growth()`'s chain, which would lose every earlier year of the
-# series instead of one.
+# Any pre-1962 yield above `.int_yield_spike_ratio` times the median of its own
+# (polity, item) series over the centred window of +/- `.int_yield_half_window`
+# years is replaced by that median. This is a one-sided ratio-to-local-median
+# rule rather than a MAD-scaled Hampel filter: it checks `yield > k * median`
+# directly instead of scaling deviations by the MAD. Replacing rather than
+# dropping matters: a missing proxy year breaks `fill_proxy_growth()`'s chain,
+# which would lose every earlier year of the series instead of one.
+#
+# Replaced rows are marked with `yield_spike_replaced = TRUE` here, carried
+# through `.add_historical_yields()` onto back-cast rows that actually consume
+# that proxy yield, and stamped with `.int_yield_spike_tag` on the resulting
+# `t_ha` and `tonnes` rows' `source` label in `.finalise_primary()` (`ha` and
+# unreplaced rows keep their base label; whep#1669).
 #
 # A run of up to `.int_yield_half_window` spiked years is caught (India's is
 # five); a longer one moves the median itself. Nor can the guard see a whole
@@ -1529,17 +1543,40 @@ build_primary_production <- function(
 # own.
 #
 # The ratio is a derived threshold, not a published one ("assumed, unverified"
-# as a literature value): it is the 99.99th percentile of the same ratio over
-# the pin's 1962-2021 rows (4.997, 523,487 yields), the framework's rule for an
-# empirical band. Measured on pin 20260325T112220Z-b6167 it replaces 13
-# pre-1962 yields in 9 series; 3 replaces 18 and 2.5 replaces 30, the extra
-# ones mixing pin errors with plausible alternate-bearing swings.
+# as a literature value): k = 5 matches the 99.99th percentile of the same
+# ratio over the pin's 1962-2021 rows (4.9968 over 523,487 yields on pin
+# 20260325T112220Z-b6167). The percentile choice is the real assumption: the
+# 99.9th percentile gives 2.55 and would flag 30 pre-1962 rows. Measured on
+# pin 20260325T112220Z-b6167, k = 5 replaces 13 pre-1962 yields in 9 series
+# and leaves the 3-5x band untouched (5 rows: Finland barley 1942-1943 and
+# 1945 at 4.1-6.1 t/ha, Canada tobacco 1921 at 5.25 t/ha, and Germany tobacco
+# 1924 at 4.28 t/ha), which look erroneous too and are tracked with the
+# source-scale defects in whep#1657.
 .int_yield_spike_ratio <- 5
 .int_yield_half_window <- 5L
+.int_yield_spike_tag <- ":yield_spike_replaced"
+
+.strip_int_yield_spike_tag <- function(source) {
+  u <- unique(source)
+  stripped <- stringr::str_remove(u, paste0(.int_yield_spike_tag, "$"))
+  if (identical(stripped, u)) {
+    return(source)
+  }
+  stripped[match(source, u)]
+}
 
 # Damp the spikes among `rows` of `dt`, judging each against every row of its
 # series in `dt`: the window reaches past the rows the caller keeps.
 .damp_int_yield_spikes <- function(dt, rows = seq_len(nrow(dt))) {
+  dt <- data.table::copy(data.table::as.data.table(dt))
+  data.table::set(
+    dt,
+    j = "yield_spike_replaced",
+    value = rep(FALSE, nrow(dt))
+  )
+  if (nrow(dt) == 0L || length(rows) == 0L) {
+    return(dt)
+  }
   window_median <- .int_yield_window_median(dt, rows)
   spike <- !is.na(window_median) &
     dt$yield[rows] > .int_yield_spike_ratio * window_median
@@ -1552,9 +1589,106 @@ build_primary_production <- function(
        median of {cli::qty(n_spikes)}{?its/their} own series: each was more
        than {ratio}x that median (whep#1652)."
     )
-    data.table::set(dt, rows[spike], "yield", window_median[spike])
+    hit <- rows[spike]
+    data.table::set(dt, hit, "yield", window_median[spike])
+    data.table::set(dt, hit, "yield_spike_replaced", TRUE)
   }
   dt
+}
+
+.aggregate_int_yields <- function(iy_dt) {
+  if (nrow(iy_dt) == 0L) {
+    out <- iy_dt[,
+      c("year", "polity_code", "item_prod_code", "yield"),
+      with = FALSE
+    ]
+    data.table::set(out, j = "yield_spike_replaced", value = logical(0L))
+    return(out)
+  }
+  has_spike <- "yield_spike_replaced" %in% names(iy_dt)
+  sp_rows <- if (has_spike) iy_dt[["yield_spike_replaced"]] %in% TRUE else NULL
+  out <- iy_dt[,
+    .(yield = mean(yield, na.rm = TRUE)),
+    by = c("year", "polity_code", "item_prod_code")
+  ]
+  data.table::set(
+    out,
+    j = "yield_spike_replaced",
+    value = rep(FALSE, nrow(out))
+  )
+  if (has_spike && any(sp_rows)) {
+    sp_keys <- unique(iy_dt[
+      sp_rows,
+      c("year", "polity_code", "item_prod_code"),
+      with = FALSE
+    ])
+    data.table::set(sp_keys, j = ".sp_hit", value = TRUE)
+    out <- merge(
+      out,
+      sp_keys,
+      by = c("year", "polity_code", "item_prod_code"),
+      all.x = TRUE,
+      sort = FALSE
+    )
+    data.table::set(
+      out,
+      j = "yield_spike_replaced",
+      value = out[[".sp_hit"]] %in% TRUE
+    )
+    data.table::set(out, j = ".sp_hit", value = NULL)
+  }
+  out
+}
+
+.used_int_yield_spike <- function(wide, backcast_method) {
+  n <- nrow(wide)
+  if (n == 0L || !("yield_spike_replaced" %in% names(wide))) {
+    return(rep(FALSE, n))
+  }
+  flagged <- wide[["yield_spike_replaced"]] %in% TRUE
+  if (!any(flagged)) {
+    return(rep(FALSE, n))
+  }
+  filled <- flagged &
+    wide[["year"]] < 1961L &
+    !(wide[[".preserve_historical_tonnes"]] %in% TRUE) &
+    !is.na(wide[["ha"]]) &
+    wide[["ha"]] > 0 &
+    !is.na(wide[["t_ha"]])
+  if (!any(filled)) {
+    return(filled)
+  }
+  if (identical(backcast_method, "ssm_proxy")) {
+    ok_iy <- is.finite(wide[["yield"]]) & wide[["yield"]] > 0
+    w_key <- paste(wide[["polity_code"]], wide[["item_prod_code"]], sep = "\r")
+    iy_anchored <- w_key %in% unique(w_key[ok_iy & wide[["year"]] >= 1961L])
+    return(filled & iy_anchored)
+  }
+  if ("source_t_ha" %in% names(wide)) {
+    return(filled & !(wide[["source_t_ha"]] %in% "Linear interpolation"))
+  }
+  filled
+}
+
+.stamp_yield_spike_source <- function(long) {
+  if (!("yield_spike_replaced" %in% names(long))) {
+    return(long)
+  }
+  idx <- which(
+    (long[["yield_spike_replaced"]] %in% TRUE) &
+      (as.character(long[["unit"]]) %in% c("t_ha", "tonnes"))
+  )
+  if (length(idx) == 0L) {
+    return(long)
+  }
+  src <- as.character(long[["source"]])
+  base <- dplyr::coalesce(src[idx], "LUH2_cropland")
+  already <- stringr::str_ends(base, stringr::fixed(.int_yield_spike_tag))
+  if (any(!already)) {
+    src[idx[!already]] <- paste0(base[!already], .int_yield_spike_tag)
+    data.table::set(long, j = "source", value = src)
+  }
+  long
 }
 
 # The median yield of each of `rows`' own (area, item) series over the years
@@ -5767,14 +5901,7 @@ build_primary_production <- function(
   wide[, source_any := NULL]
 
   iy_dt <- .prod_enter_polity(int_yields, drop_legacy = TRUE)$dt
-  if (nrow(iy_dt) > 0L) {
-    iy_dt <- iy_dt[,
-      .(yield = mean(yield, na.rm = TRUE)),
-      by = c("year", "polity_code", "item_prod_code")
-    ]
-  } else {
-    iy_dt <- iy_dt[, .(year, polity_code, item_prod_code, yield)]
-  }
+  iy_dt <- .aggregate_int_yields(iy_dt)
   wide <- merge(
     wide,
     iy_dt,
@@ -5811,6 +5938,11 @@ build_primary_production <- function(
   if (!data.table::is.data.table(wide)) {
     data.table::setDT(wide)
   }
+  data.table::set(
+    wide,
+    j = "yield_spike_replaced",
+    value = .used_int_yield_spike(wide, backcast_method)
+  )
   wide[, t_ha := data.table::fifelse(!is.na(t_ha), t_ha, t_ha_raw)]
   wide[,
     tonnes := data.table::fifelse(
@@ -5939,27 +6071,28 @@ build_primary_production <- function(
   force(df)
   cli::cli_progress_step("Finalising primary production")
   ctx <- .prod_enter_polity(df, drop_legacy = TRUE)
-  dt <- ctx$dt[,
-    .(
-      year,
-      area,
-      polity_code,
-      item_prod,
-      item_prod_code,
-      item_cbs,
-      item_cbs_code,
-      live_anim,
-      live_anim_code,
-      source,
-      ha,
-      LU,
-      heads,
-      tonnes,
-      t_ha,
-      t_LU,
-      t_head
-    )
-  ]
+  has_spike <- "yield_spike_replaced" %in% names(ctx$dt)
+  keep_cols <- c(
+    "year",
+    "area",
+    "polity_code",
+    "item_prod",
+    "item_prod_code",
+    "item_cbs",
+    "item_cbs_code",
+    "live_anim",
+    "live_anim_code",
+    "source",
+    if (has_spike) "yield_spike_replaced",
+    "ha",
+    "LU",
+    "heads",
+    "tonnes",
+    "t_ha",
+    "t_LU",
+    "t_head"
+  )
+  dt <- ctx$dt[, keep_cols, with = FALSE]
 
   long <- data.table::melt(
     dt,
@@ -5969,6 +6102,7 @@ build_primary_production <- function(
   )
 
   long <- long[value != 0 & !is.na(value)]
+  long <- .stamp_yield_spike_source(long)
 
   out <- long[,
     .(
@@ -6067,6 +6201,7 @@ build_primary_production <- function(
 }
 
 .prod_source_rank <- function(source) {
+  source <- .strip_int_yield_spike_tag(source)
   dplyr::case_when(
     source == "FAOSTAT_prod" ~ 1L,
     source == "EuropeAgriDB" ~ 2L,

@@ -337,6 +337,70 @@ test_that("a scoped international-yields read damps as a full one (#1652)", {
   observed <- scoped[order(year, area_code, item_prod_code)]
   expect_equal(observed[, ..key], expected[, ..key])
   expect_equal(observed$yield, expected$yield)
+  expect_equal(observed$yield_spike_replaced, expected$yield_spike_replaced)
+})
+
+test_that(".read_int_yields flags replaced rows and leaves clean rows FALSE (#1669)", {
+  pin <- .int_yields_spike_pin()
+  testthat::local_mocked_bindings(.read_input = .mock_int_yields_pin(pin))
+
+  result <- suppressMessages(whep:::.read_int_yields()) |>
+    tibble::as_tibble()
+
+  expect_true("yield_spike_replaced" %in% names(result))
+  expect_type(result$yield_spike_replaced, "logical")
+  expect_false(anyNA(result$yield_spike_replaced))
+
+  flagged <- result |>
+    dplyr::filter(.data$yield_spike_replaced) |>
+    dplyr::arrange(.data$area_code, .data$item_prod_code, .data$year)
+  expect_equal(nrow(flagged), 6L)
+  expect_equal(flagged$area_code, c(rep(100L, 5L), 223L))
+  expect_equal(flagged$item_prod_code, rep("15", 6L))
+  expect_equal(flagged$year, c(1905:1909, 1940L))
+
+  olives <- result |>
+    dplyr::filter(.data$item_prod_code == "260")
+  expect_true(all(!olives$yield_spike_replaced))
+})
+
+test_that(".damp_int_yield_spikes handles zero spikes, all spikes, and empty input (#1669)", {
+  pin <- .int_yields_spike_pin()
+
+  # Zero spikes: clean alternate-bearing olives series stays untouched.
+  clean_pin <- pin[item_code == 260]
+  testthat::local_mocked_bindings(.read_input = .mock_int_yields_pin(clean_pin))
+  clean_out <- suppressMessages(whep:::.read_int_yields())
+  expect_true("yield_spike_replaced" %in% names(clean_out))
+  expect_true(all(!clean_out$yield_spike_replaced))
+  expect_equal(nrow(clean_out), nrow(clean_pin[year < 1962]))
+
+  # All spikes: scoping to 1940 on Turkiye wheat evaluates only the spiked row.
+  turkiye_pin <- pin[area_code == 223 & item_code == 15]
+  testthat::local_mocked_bindings(
+    .read_input = .mock_int_yields_pin(turkiye_pin)
+  )
+  all_spiked <- suppressMessages(whep:::.read_int_yields(years = 1940L))
+  expect_equal(nrow(all_spiked), 1L)
+  expect_true(all(all_spiked$yield_spike_replaced))
+  expect_lt(all_spiked$yield, 1)
+
+  # Empty input: 0-row pin and 0-row data.table both keep typed logical flag.
+  empty_pin <- pin[0L]
+  testthat::local_mocked_bindings(.read_input = .mock_int_yields_pin(empty_pin))
+  empty_read <- suppressMessages(whep:::.read_int_yields())
+  expect_equal(nrow(empty_read), 0L)
+  expect_identical(empty_read$yield_spike_replaced, logical(0L))
+
+  empty_dt <- data.table::data.table(
+    year = integer(0L),
+    polity_code = character(0L),
+    item_prod_code = character(0L),
+    yield = numeric(0L)
+  )
+  empty_damped <- whep:::.damp_int_yield_spikes(empty_dt)
+  expect_equal(nrow(empty_damped), 0L)
+  expect_identical(empty_damped$yield_spike_replaced, logical(0L))
 })
 
 test_that("a yield spike no longer becomes a back-cast tonnage spike", {
@@ -363,14 +427,236 @@ test_that("a yield spike no longer becomes a back-cast tonnage spike", {
       source = dplyr::if_else(year == 1961, "FAOSTAT_prod", "LUH2_cropland")
     )
 
-  tonnes <- whep:::.add_historical_yields(df, int_yields) |>
+  wide <- whep:::.add_historical_yields(df, int_yields) |>
     tibble::as_tibble() |>
-    dplyr::arrange(.data$year) |>
+    dplyr::arrange(.data$year)
+  tonnes <- wide |>
     dplyr::pull(tonnes, name = year)
 
   # Without the guard 1940 comes out ~39x its neighbours (177 Mt in the issue).
   expect_lt(tonnes[["1940"]] / tonnes[["1939"]], 1.5)
   expect_lt(tonnes[["1940"]] / tonnes[["1941"]], 1.5)
+  expect_equal(wide$year[wide$yield_spike_replaced], 1940L)
+})
+
+test_that("replaced pre-1961 yields stamp source on t_ha and tonnes only (#1669)", {
+  pin <- .int_yields_spike_pin()
+  testthat::local_mocked_bindings(.read_input = .mock_int_yields_pin(pin))
+  int_yields <- suppressMessages(whep:::.read_int_yields())
+
+  make_df <- function(pre_source) {
+    tidyr::expand_grid(year = 1935:1961, unit = c("tonnes", "ha")) |>
+      dplyr::mutate(
+        area = "Turkiye",
+        area_code = 223L,
+        item_prod = "Wheat",
+        item_prod_code = "15",
+        item_cbs = "Wheat and products",
+        item_cbs_code = 2511L,
+        land_use = "cropland",
+        live_anim = NA_character_,
+        live_anim_code = NA_integer_,
+        value = dplyr::case_when(
+          unit == "ha" ~ 5e6,
+          year == 1961 ~ 4.5e6,
+          .default = 0
+        ),
+        source = dplyr::if_else(year == 1961, "FAOSTAT_prod", pre_source)
+      )
+  }
+
+  finalise_crop <- function(wide_dt) {
+    for (col in c("LU", "heads", "t_LU", "t_head")) {
+      wide_dt[[col]] <- NA_real_
+    }
+    suppressMessages(whep:::.finalise_primary(wide_dt)) |>
+      tibble::as_tibble()
+  }
+
+  # 1. Legacy back-cast path + end-to-end build_primary_production(.raw_data)
+  iy_unflagged <- data.table::copy(int_yields)
+  iy_unflagged[, yield_spike_replaced := NULL]
+
+  wide_legacy <- suppressMessages(
+    whep:::.add_historical_yields(make_df("LUH2_cropland"), int_yields)
+  )
+  wide_legacy_base <- suppressMessages(
+    whep:::.add_historical_yields(make_df("LUH2_cropland"), iy_unflagged)
+  )
+  expect_identical(wide_legacy$t_ha, wide_legacy_base$t_ha)
+  expect_identical(wide_legacy$tonnes, wide_legacy_base$tonnes)
+  long_legacy <- finalise_crop(wide_legacy)
+
+  yr1940 <- long_legacy |> dplyr::filter(.data$year == 1940L)
+  expect_equal(
+    yr1940$source[yr1940$unit == "t_ha"],
+    "LUH2_cropland:yield_spike_replaced"
+  )
+  expect_equal(
+    yr1940$source[yr1940$unit == "tonnes"],
+    "LUH2_cropland:yield_spike_replaced"
+  )
+  expect_equal(yr1940$source[yr1940$unit == "ha"], "LUH2_cropland")
+
+  other_pre <- long_legacy |>
+    dplyr::filter(.data$year < 1961L, .data$year != 1940L)
+  expect_true(all(other_pre$source == "LUH2_cropland"))
+  yr1961 <- long_legacy |> dplyr::filter(.data$year == 1961L)
+  expect_true(all(yr1961$source == "FAOSTAT_prod"))
+
+  # Survives build_primary_production(.raw_data = ...) with unchanged schema
+  built <- suppressMessages(
+    whep::build_primary_production(.raw_data = long_legacy)
+  )
+  built_base <- suppressMessages(
+    whep::build_primary_production(.raw_data = finalise_crop(wide_legacy_base))
+  )
+  expect_identical(built$value, built_base$value)
+  expect_identical(names(built), names(built_base))
+  b1940 <- built |> dplyr::filter(.data$year == 1940L)
+  expect_equal(
+    b1940$source[b1940$unit == "t_ha"],
+    "LUH2_cropland:yield_spike_replaced"
+  )
+  expect_equal(
+    b1940$source[b1940$unit == "tonnes"],
+    "LUH2_cropland:yield_spike_replaced"
+  )
+  expect_equal(b1940$source[b1940$unit == "ha"], "LUH2_cropland")
+
+  # 2. SSM back-cast path stamps LUH2_SSM_cropland and stays classified imputed
+  wide_ssm <- suppressMessages(
+    whep:::.add_historical_yields(
+      make_df("LUH2_SSM_cropland"),
+      int_yields,
+      backcast_method = "ssm_proxy"
+    )
+  )
+  wide_ssm_base <- suppressMessages(
+    whep:::.add_historical_yields(
+      make_df("LUH2_SSM_cropland"),
+      iy_unflagged,
+      backcast_method = "ssm_proxy"
+    )
+  )
+  expect_identical(wide_ssm$t_ha, wide_ssm_base$t_ha)
+  expect_identical(wide_ssm$tonnes, wide_ssm_base$tonnes)
+  long_ssm <- finalise_crop(wide_ssm)
+  s1940 <- long_ssm |> dplyr::filter(.data$year == 1940L)
+  expect_equal(
+    s1940$source[s1940$unit == "t_ha"],
+    "LUH2_SSM_cropland:yield_spike_replaced"
+  )
+  expect_equal(
+    s1940$source[s1940$unit == "tonnes"],
+    "LUH2_SSM_cropland:yield_spike_replaced"
+  )
+  expect_equal(s1940$source[s1940$unit == "ha"], "LUH2_SSM_cropland")
+
+  built_unc <- suppressMessages(
+    whep::build_primary_production(
+      .raw_data = long_ssm,
+      include_uncertainty = TRUE
+    )
+  )
+  u1940 <- built_unc |>
+    dplyr::filter(.data$year == 1940L, .data$unit %in% c("t_ha", "tonnes"))
+  expect_true(all(u1940$imputation_status == "imputed"))
+})
+
+test_that("spike tag is not applied when direct historical tonnes or pop fallback wins (#1669)", {
+  # Direct historical tonnes: .add_historical_yields preserves historical value.
+  hist_df <- tibble::tibble(
+    year = 1940L,
+    area = "Turkiye",
+    area_code = 223L,
+    item_prod = "Wheat",
+    item_prod_code = "15",
+    item_cbs = "Wheat and products",
+    item_cbs_code = 2511L,
+    land_use = "cropland",
+    live_anim = NA_character_,
+    live_anim_code = NA_integer_,
+    unit = c("tonnes", "ha"),
+    value = c(500, 100),
+    source = "historical_test"
+  )
+  spiked_iy <- tibble::tibble(
+    year = c(1940L, 1961L),
+    area_code = c(223L, 223L),
+    item_prod_code = c("15", "15"),
+    yield = c(0.8, 0.9),
+    yield_spike_replaced = c(TRUE, FALSE)
+  )
+  hist_wide <- suppressMessages(
+    whep:::.add_historical_yields(hist_df, spiked_iy)
+  )
+  expect_false(hist_wide$yield_spike_replaced)
+  expect_equal(hist_wide$tonnes, 500)
+
+  # SSM fallback to pop^0.50 when int_yields has no 1961 anchor: do not tag.
+  yrs <- 1958:1962
+  df_pop <- tidyr::expand_grid(year = yrs, unit = c("tonnes", "ha")) |>
+    dplyr::mutate(
+      area = "Turkiye",
+      area_code = 223L,
+      item_prod = "Wheat",
+      item_prod_code = "15",
+      item_cbs = "Wheat and products",
+      item_cbs_code = 2511L,
+      land_use = "cropland",
+      live_anim = NA_character_,
+      live_anim_code = NA_integer_,
+      value = dplyr::case_when(
+        unit == "ha" ~ 100,
+        year >= 1961L ~ 200,
+        .default = 0
+      ),
+      source = dplyr::if_else(
+        year >= 1961L,
+        "FAOSTAT_prod",
+        "LUH2_SSM_cropland"
+      )
+    )
+  iy_no_anchor <- tibble::tibble(
+    year = 1958:1960,
+    area_code = 223L,
+    item_prod_code = "15",
+    yield = c(1.0, 1.1, 1.2),
+    yield_spike_replaced = c(TRUE, FALSE, FALSE)
+  )
+  pop_wide <- tibble::tibble(
+    year = yrs,
+    area_code = 223L,
+    pop = c(25, 26, 27, 28, 29),
+    gdppc = 2000
+  )
+  pop_res <- suppressMessages(
+    whep:::.add_historical_yields(
+      df_pop,
+      iy_no_anchor,
+      backcast_method = "ssm_proxy",
+      pop_wide = pop_wide
+    )
+  )
+  expect_true(all(!pop_res$yield_spike_replaced))
+})
+
+test_that("yield spike tag preserves dedup rank and paddy-rice handling (#1669)", {
+  bases <- c(
+    "LUH2_cropland",
+    "LUH2_SSM_cropland",
+    "LUH2_polity_SSM_cropland",
+    "historical_LUH2_cropland",
+    "SSM_pop"
+  )
+  tagged <- paste0(bases, ":yield_spike_replaced")
+
+  expect_equal(
+    whep:::.prod_source_rank(tagged),
+    whep:::.prod_source_rank(bases)
+  )
+  expect_true(all(whep:::.rice_source_is_paddy(tagged)))
 })
 
 

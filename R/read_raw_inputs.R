@@ -342,6 +342,7 @@
 
 .rice_source_is_paddy <- function(source) {
   src <- tidyr::replace_na(as.character(source), "")
+  src <- .strip_int_yield_spike_tag(src)
   src %in%
     .paddy_rice_sources() |
     stringr::str_starts(src, "imputed_yield") |
