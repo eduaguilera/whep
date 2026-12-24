@@ -803,6 +803,12 @@ Add name columns in dataframes from their codes or viceversa.
   year
 - [`polity_identity_conventions()`](https://eduaguilera.github.io/whep/reference/polity_identity_conventions.md)
   : Which territorial identity WHEP's year-less objects carry
+- [`harmonize_polity_keys()`](https://eduaguilera.github.io/whep/reference/harmonize_polity_keys.md)
+  : Harmonize country and region labels to WHEP polity codes
+- [`polity_aggregate_drop_list()`](https://eduaguilera.github.io/whep/reference/polity_aggregate_drop_list.md)
+  : Return the curated aggregate and non-territory drop-list
+- [`validate_polity_keys()`](https://eduaguilera.github.io/whep/reference/validate_polity_keys.md)
+  : Validate WHEP polity keys against the canonical format and registry
 
 ### Commodity balance sheet items
 
@@ -936,6 +942,24 @@ is the build-time gate over the same schema.
   : Check a table against a declarative schema.
 - [`assert_table_schema()`](https://eduaguilera.github.io/whep/reference/assert_table_schema.md)
   : Assert that a table conforms to a declarative schema.
+
+## Measurement conversions and bounds
+
+Explicit unit conversions and non-mutating numeric-bound diagnostics.
+[`convert_area_to_kha()`](https://eduaguilera.github.io/whep/reference/convert_area_to_kha.md)
+converts canonical area unit codes to thousand hectares;
+[`convert_to_share()`](https://eduaguilera.github.io/whep/reference/convert_to_share.md)
+converts canonical percent or fraction codes to share fractions;
+[`check_numeric_bounds()`](https://eduaguilera.github.io/whep/reference/check_numeric_bounds.md)
+reports lower, upper, missingness, and non-finite violations without
+modifying the input table.
+
+- [`convert_area_to_kha()`](https://eduaguilera.github.io/whep/reference/convert_area_to_kha.md)
+  : Convert area values to thousand hectares.
+- [`convert_to_share()`](https://eduaguilera.github.io/whep/reference/convert_to_share.md)
+  : Convert percentages or fractions to share fractions.
+- [`check_numeric_bounds()`](https://eduaguilera.github.io/whep/reference/check_numeric_bounds.md)
+  : Diagnose numeric-bound, missingness, and finiteness violations.
 
 ## Absent-input guards
 

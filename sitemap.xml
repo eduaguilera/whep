@@ -180,6 +180,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/check_inputs_supplied.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/check_keys_complete.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/check_labels_supplied.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/check_numeric_bounds.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/check_parquet_integrity.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/check_series_jumps.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/check_supply_use_balance.html</loc></url>
@@ -201,6 +202,8 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/consolidate_sources.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/conv_bouwman.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/conv_krausmann.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/convert_area_to_kha.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/convert_to_share.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/correct_n_deposition.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/create_alfredos_typologies.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/create_finn_indicator.html</loc></url>
@@ -285,6 +288,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/grazing_energy_coefs.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/gridded_fallow_weights.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/harmonize_interpolate.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/harmonize_polity_keys.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/harmonize_simple.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/human_kgn_cap_reference.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/human_kgn_cap_total_reference.html</loc></url>
@@ -377,6 +381,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/plot_typology_indicators_panel.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/plot_typology_periods_panel.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/polities.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/polity_aggregate_drop_list.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/polity_anchor_drift.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/polity_area_crosswalk.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/polity_code_renames.html</loc></url>
@@ -485,6 +490,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/validate_imputation_registries.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/validate_national_trade.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/validate_national_trade_raw.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/validate_polity_keys.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/whep-package.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/whep_assert_publishable.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/whep_carry_access.html</loc></url>
