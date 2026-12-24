@@ -227,6 +227,19 @@
 #'
 #'   Plus the polity columns below.
 #'
+#'   The returned tibble also carries an `"lpjml_stand_alignment"` attribute
+#'   (built from the LPJmL stands and cell grid already loaded for the anomaly),
+#'   a list of three tibbles (`summary`, `by_cause`, `by_cft`) counting matched
+#'   and missing irrigated and rainfed LPJmL stands per year, cause
+#'   (`"matched"`, `"lpjml_crop_absent_from_cell"`,
+#'   `"lpjml_crop_other_regime_only"`, `"no_lpjml_crop_stand_in_cell"`,
+#'   `"outside_lpjml_grid"`, `"unmapped_item"`), and LPJmL CFT. When `cells`
+#'   also carries finite non-negative `rainfed_ha` and `irrigated_ha` (for
+#'   example from `.ryr_item_split()`), `summary` records `total_ha`,
+#'   `matched_ha`, `missing_lpjml_stand_ha`, `missing_lpjml_stand_share`,
+#'   `vintage_mismatch_ha`, and `outside_lpjml_grid_ha`; otherwise those area
+#'   columns are `NA_real_` and row counts remain populated.
+#'
 #' @inheritSection whep_polity_columns Polity columns
 #' @source Yu, Q. et al. (2020). A cultivated planet in 2010 -- Part 2: The
 #'   global gridded agricultural-production maps. Earth System Science Data
@@ -248,6 +261,7 @@ build_regime_yield_ratio <- function(
   }
   data <- .ryr_check_data(data)
   keys <- .ryr_check_cells(cells)
+  diag_cells <- .ryr_diag_cells(cells, keys)
   anchor <- .ryr_anchor(
     dplyr::distinct(keys, .data$polity_code, .data$item_prod_code),
     data
@@ -256,8 +270,10 @@ build_regime_yield_ratio <- function(
     dplyr::distinct(keys, .data$polity_code, .data$year),
     data
   )
-  anomaly <- .ryr_anomaly(keys, run_dir, data)
-  keys |>
+  anomaly <- .ryr_anomaly(keys, run_dir, data, diag_cells = diag_cells)
+  alignment <- attr(anomaly, "lpjml_stand_alignment")
+  attr(anomaly, "lpjml_stand_alignment") <- NULL
+  out <- keys |>
     dplyr::left_join(
       anchor,
       by = c("polity_code", "item_prod_code"),
@@ -275,6 +291,8 @@ build_regime_yield_ratio <- function(
     ) |>
     .ryr_combine() |>
     .ryr_finalize_polity_cols()
+  attr(out, "lpjml_stand_alignment") <- alignment
+  out
 }
 
 #' Split a cell-crop's production between its rainfed and irrigated regimes.
@@ -1589,7 +1607,7 @@ split_regime_yield <- function(
 
 # -- Anomaly: LPJmL cell ratio over its crop x polity normaliser --------------
 
-.ryr_anomaly <- function(cells, run_dir, data) {
+.ryr_anomaly <- function(cells, run_dir, data, diag_cells = NULL) {
   items <- dplyr::select(.ryr_mapping(), "item_prod_code", "lpjml_crop")
   lpjml <- data$lpjml %||%
     .lrg_crop_yield(
@@ -1623,7 +1641,7 @@ split_regime_yield <- function(
     "lpjml_grid",
     .ryr_lpjml_grid(data$lpjml_grid %||% .ryr_read_lpjml_grid(run_dir))
   )
-  cells |>
+  out <- cells |>
     dplyr::distinct(
       .data$lon,
       .data$lat,
@@ -1664,6 +1682,14 @@ split_regime_yield <- function(
       "method_ratio_spatial",
       "method_ratio_temporal"
     )
+  if (!is.null(diag_cells)) {
+    attr(out, "lpjml_stand_alignment") <- .diagnose_lpjml_stands(
+      diag_cells,
+      lpjml,
+      lpjml_grid = grid
+    )
+  }
+  out
 }
 
 # The cells the LPJmL run's output covers at all (any band). A WHEP cell
@@ -2345,7 +2371,7 @@ split_regime_yield <- function(
     .ryr_polity = .ensure_polity_key(ratio, year_col = "year")$polity_code
   ) |>
     dplyr::select(dplyr::all_of(c(key, "ratio_unbounded")))
-  cells_pol |>
+  out <- cells_pol |>
     dplyr::left_join(
       ratio_pol,
       by = key,
@@ -2353,4 +2379,430 @@ split_regime_yield <- function(
     ) |>
     dplyr::select(-".ryr_polity") |>
     split_regime_yield(production = production)
+  attr(out, "lpjml_stand_alignment") <- attr(ratio, "lpjml_stand_alignment")
+  out
+}
+
+# -- LPJmL stand-forcing alignment diagnostic (#1523) -------------------------
+
+# Keep optional rainfed_ha / irrigated_ha alongside the validated key for the
+# stand-alignment diagnostic without ever changing build_regime_yield_ratio()'s
+# return columns or aborting on unrelated extra columns.
+.ryr_diag_cells <- function(cells, keys) {
+  if (!all(c("rainfed_ha", "irrigated_ha") %in% names(cells))) {
+    return(keys)
+  }
+  rf <- cells$rainfed_ha
+  ir <- cells$irrigated_ha
+  valid <- is.numeric(rf) &&
+    is.numeric(ir) &&
+    all(is.finite(rf) & rf >= 0) &&
+    all(is.finite(ir) & ir >= 0)
+  if (!valid) {
+    return(keys)
+  }
+  keyed <- .ryr_ensure_polity(cells, "cells", year_col = "year")
+  tibble::tibble(
+    lon = round(as.numeric(keyed$lon), 2),
+    lat = round(as.numeric(keyed$lat), 2),
+    polity_code = as.character(keyed$polity_code),
+    item_prod_code = as.integer(keyed$item_prod_code),
+    year = as.integer(keyed$year),
+    rainfed_ha = as.numeric(rf),
+    irrigated_ha = as.numeric(ir)
+  ) |>
+    dplyr::summarise(
+      rainfed_ha = sum(.data$rainfed_ha),
+      irrigated_ha = sum(.data$irrigated_ha),
+      .by = c("lon", "lat", "polity_code", "item_prod_code", "year")
+    )
+}
+
+# Offline diagnostic auditing alignment between WHEP gridded crop cells and
+# LPJmL crop stands (#1523). Counts matched and missing irrigated and rainfed
+# LPJmL stands by year, cause, and LPJmL CFT, and computes exact missing
+# hectares and shares when `rainfed_ha` and `irrigated_ha` are present on
+# `cells`. Never modifies any regime ratio or balance quantity.
+.diagnose_lpjml_stands <- function(cells, lpjml, lpjml_grid = NULL) {
+  checked <- .ryr_align_check_cells(cells)
+  stands <- .ryr_align_check_lpjml(lpjml)
+  grid <- .ryr_align_check_grid(lpjml_grid, stands)
+  if (nrow(checked$data) == 0L) {
+    return(.ryr_align_empty())
+  }
+  years <- sort(unique(checked$data$year))
+  classified <- .ryr_align_classify(checked$data, stands, grid)
+  list(
+    summary = .ryr_align_summarize(classified, years, checked$has_area),
+    by_cause = .ryr_align_by_cause(classified, checked$has_area),
+    by_cft = .ryr_align_by_cft(classified, checked$has_area)
+  )
+}
+
+.ryr_align_check_cells <- function(cells) {
+  required <- c("lon", "lat", "item_prod_code", "year")
+  missing <- setdiff(required, names(cells))
+  if (length(missing) > 0L) {
+    cli::cli_abort(
+      "{.arg cells} is missing required column{?s} {.field {missing}}.",
+      class = "whep_lpjml_stand_alignment"
+    )
+  }
+  area_cols <- c("rainfed_ha", "irrigated_ha")
+  present_area <- intersect(area_cols, names(cells))
+  if (length(present_area) == 1L) {
+    absent <- setdiff(area_cols, present_area)
+    cli::cli_abort(
+      "{.arg cells} carries {.field {present_area}} without {.field {absent}}.",
+      class = "whep_lpjml_stand_alignment"
+    )
+  }
+  has_area <- length(present_area) == 2L
+  out <- tibble::tibble(
+    lon = round(as.numeric(cells$lon), 2),
+    lat = round(as.numeric(cells$lat), 2),
+    item_prod_code = as.integer(cells$item_prod_code),
+    year = as.integer(cells$year)
+  )
+  if (anyNA(out)) {
+    cli::cli_abort(
+      "{.arg cells} has missing values in {.field {required}}.",
+      class = "whep_lpjml_stand_alignment"
+    )
+  }
+  if (has_area) {
+    rf <- as.numeric(cells$rainfed_ha)
+    ir <- as.numeric(cells$irrigated_ha)
+    if (any(!is.finite(rf) | rf < 0) || any(!is.finite(ir) | ir < 0)) {
+      cli::cli_abort(
+        "{.field rainfed_ha} and {.field irrigated_ha} must be finite and
+         non-negative.",
+        class = "whep_lpjml_stand_alignment"
+      )
+    }
+    out$rainfed_ha <- rf
+    out$irrigated_ha <- ir
+  }
+  list(data = out, has_area = has_area)
+}
+
+.ryr_align_check_lpjml <- function(lpjml) {
+  required <- c("lon", "lat", "year", "lpjml_crop")
+  missing <- setdiff(required, names(lpjml))
+  if (length(missing) > 0L) {
+    cli::cli_abort(
+      "{.arg lpjml} is missing required column{?s} {.field {missing}}.",
+      class = "whep_lpjml_stand_alignment"
+    )
+  }
+  has_sf <- all(
+    c("stand_frac_irrigated", "stand_frac_rainfed") %in% names(lpjml)
+  )
+  has_yld <- all(c("yield_irrigated", "yield_rainfed") %in% names(lpjml))
+  if (!has_sf && !has_yld) {
+    cli::cli_abort(
+      "{.arg lpjml} must carry either {.field stand_frac_irrigated} and
+       {.field stand_frac_rainfed} or {.field yield_irrigated} and
+       {.field yield_rainfed}.",
+      class = "whep_lpjml_stand_alignment"
+    )
+  }
+  has_irr <- if (has_sf) {
+    is.finite(lpjml$stand_frac_irrigated) & lpjml$stand_frac_irrigated > 0
+  } else {
+    !is.na(lpjml$yield_irrigated)
+  }
+  has_rf <- if (has_sf) {
+    is.finite(lpjml$stand_frac_rainfed) & lpjml$stand_frac_rainfed > 0
+  } else {
+    !is.na(lpjml$yield_rainfed)
+  }
+  tibble::tibble(
+    lon = round(as.numeric(lpjml$lon), 2),
+    lat = round(as.numeric(lpjml$lat), 2),
+    year = as.integer(lpjml$year),
+    lpjml_crop = stringr::str_replace_all(
+      as.character(lpjml$lpjml_crop),
+      "_",
+      " "
+    ),
+    has_irr = as.logical(has_irr),
+    has_rf = as.logical(has_rf)
+  ) |>
+    dplyr::filter(.data$has_irr | .data$has_rf) |>
+    dplyr::summarise(
+      has_irr = any(.data$has_irr),
+      has_rf = any(.data$has_rf),
+      .by = c("lon", "lat", "year", "lpjml_crop")
+    )
+}
+
+.ryr_align_check_grid <- function(lpjml_grid, stands) {
+  if (is.null(lpjml_grid)) {
+    return(
+      stands |>
+        dplyr::distinct(.data$lon, .data$lat) |>
+        dplyr::mutate(in_lpjml = TRUE)
+    )
+  }
+  missing <- setdiff(c("lon", "lat"), names(lpjml_grid))
+  if (length(missing) > 0L) {
+    cli::cli_abort(
+      "{.arg lpjml_grid} is missing required column{?s} {.field {missing}}.",
+      class = "whep_lpjml_stand_alignment"
+    )
+  }
+  tibble::tibble(
+    lon = round(as.numeric(lpjml_grid$lon), 2),
+    lat = round(as.numeric(lpjml_grid$lat), 2)
+  ) |>
+    dplyr::distinct(.data$lon, .data$lat) |>
+    dplyr::mutate(in_lpjml = TRUE)
+}
+
+.ryr_align_classify <- function(cells, stands, grid) {
+  items <- dplyr::select(.ryr_mapping(), "item_prod_code", "lpjml_crop")
+  crop_cells <- stands |>
+    dplyr::distinct(.data$lon, .data$lat, .data$year) |>
+    dplyr::mutate(cell_has_crops = TRUE)
+  base <- cells |>
+    dplyr::left_join(
+      items,
+      by = "item_prod_code",
+      relationship = "many-to-one"
+    ) |>
+    dplyr::left_join(
+      grid,
+      by = c("lon", "lat"),
+      relationship = "many-to-one"
+    ) |>
+    dplyr::left_join(
+      crop_cells,
+      by = c("lon", "lat", "year"),
+      relationship = "many-to-one"
+    ) |>
+    dplyr::left_join(
+      stands,
+      by = c("lon", "lat", "year", "lpjml_crop"),
+      relationship = "many-to-one"
+    ) |>
+    dplyr::mutate(
+      in_lpjml = dplyr::coalesce(.data$in_lpjml, FALSE),
+      cell_has_crops = dplyr::coalesce(.data$cell_has_crops, FALSE),
+      has_irr = dplyr::coalesce(.data$has_irr, FALSE),
+      has_rf = dplyr::coalesce(.data$has_rf, FALSE)
+    )
+  dplyr::bind_rows(
+    .ryr_align_regime_rows(base, "irrigated"),
+    .ryr_align_regime_rows(base, "rainfed")
+  )
+}
+
+.ryr_align_regime_rows <- function(base, regime) {
+  is_irr <- identical(regime, "irrigated")
+  area_col <- if (is_irr) "irrigated_ha" else "rainfed_ha"
+  has_area <- rlang::has_name(base, area_col)
+  sub <- if (has_area) {
+    dplyr::filter(base, .data[[area_col]] > 0)
+  } else {
+    base
+  }
+  own <- if (is_irr) sub$has_irr else sub$has_rf
+  other <- if (is_irr) sub$has_rf else sub$has_irr
+  tibble::tibble(
+    year = sub$year,
+    regime = rep(regime, nrow(sub)),
+    lpjml_crop = sub$lpjml_crop,
+    cause = dplyr::case_when(
+      is.na(sub$lpjml_crop) ~ "unmapped_item",
+      own ~ "matched",
+      !sub$in_lpjml ~ "outside_lpjml_grid",
+      !sub$cell_has_crops ~ "no_lpjml_crop_stand_in_cell",
+      other ~ "lpjml_crop_other_regime_only",
+      .default = "lpjml_crop_absent_from_cell"
+    ),
+    ha = if (has_area) sub[[area_col]] else rep(NA_real_, nrow(sub))
+  )
+}
+
+.ryr_align_summarize <- function(classified, years, has_area) {
+  vintage_causes <- c(
+    "lpjml_crop_absent_from_cell",
+    "lpjml_crop_other_regime_only",
+    "no_lpjml_crop_stand_in_cell"
+  )
+  skeleton <- tidyr::expand_grid(
+    year = as.integer(years),
+    regime = c("irrigated", "rainfed")
+  )
+  agg <- classified |>
+    dplyr::summarise(
+      n_rows = dplyr::n(),
+      n_matched = sum(.data$cause == "matched"),
+      n_missing_lpjml_stand = sum(.data$cause != "matched"),
+      total_ha = if (has_area) sum(.data$ha) else NA_real_,
+      matched_ha = if (has_area) {
+        sum(.data$ha[.data$cause == "matched"])
+      } else {
+        NA_real_
+      },
+      missing_lpjml_stand_ha = if (has_area) {
+        sum(.data$ha[.data$cause != "matched"])
+      } else {
+        NA_real_
+      },
+      vintage_mismatch_ha = if (has_area) {
+        sum(.data$ha[.data$cause %in% vintage_causes])
+      } else {
+        NA_real_
+      },
+      outside_lpjml_grid_ha = if (has_area) {
+        sum(.data$ha[.data$cause == "outside_lpjml_grid"])
+      } else {
+        NA_real_
+      },
+      .by = c("year", "regime")
+    )
+  zero_ha <- if (has_area) 0 else NA_real_
+  skeleton |>
+    dplyr::left_join(
+      agg,
+      by = c("year", "regime"),
+      relationship = "one-to-one"
+    ) |>
+    dplyr::mutate(
+      n_rows = dplyr::coalesce(.data$n_rows, 0L),
+      n_matched = dplyr::coalesce(.data$n_matched, 0L),
+      n_missing_lpjml_stand = dplyr::coalesce(.data$n_missing_lpjml_stand, 0L),
+      missing_row_share = dplyr::if_else(
+        .data$n_rows > 0L,
+        .data$n_missing_lpjml_stand / .data$n_rows,
+        NA_real_
+      ),
+      total_ha = dplyr::coalesce(.data$total_ha, zero_ha),
+      matched_ha = dplyr::coalesce(.data$matched_ha, zero_ha),
+      missing_lpjml_stand_ha = dplyr::coalesce(
+        .data$missing_lpjml_stand_ha,
+        zero_ha
+      ),
+      missing_lpjml_stand_share = dplyr::if_else(
+        !is.na(.data$total_ha) & .data$total_ha > 0,
+        .data$missing_lpjml_stand_ha / .data$total_ha,
+        NA_real_
+      ),
+      vintage_mismatch_ha = dplyr::coalesce(.data$vintage_mismatch_ha, zero_ha),
+      outside_lpjml_grid_ha = dplyr::coalesce(
+        .data$outside_lpjml_grid_ha,
+        zero_ha
+      )
+    ) |>
+    dplyr::select(
+      "year",
+      "regime",
+      "n_rows",
+      "n_matched",
+      "n_missing_lpjml_stand",
+      "missing_row_share",
+      "total_ha",
+      "matched_ha",
+      "missing_lpjml_stand_ha",
+      "missing_lpjml_stand_share",
+      "vintage_mismatch_ha",
+      "outside_lpjml_grid_ha"
+    ) |>
+    dplyr::arrange(.data$year, .data$regime)
+}
+
+.ryr_align_by_cause <- function(classified, has_area) {
+  if (nrow(classified) == 0L) {
+    return(.ryr_align_empty()$by_cause)
+  }
+  totals <- classified |>
+    dplyr::summarise(
+      total_ha = if (has_area) sum(.data$ha) else NA_real_,
+      .by = c("year", "regime")
+    )
+  classified |>
+    dplyr::summarise(
+      n_rows = dplyr::n(),
+      ha = if (has_area) sum(.data$ha) else NA_real_,
+      .by = c("year", "regime", "cause")
+    ) |>
+    dplyr::left_join(
+      totals,
+      by = c("year", "regime"),
+      relationship = "many-to-one"
+    ) |>
+    dplyr::mutate(
+      ha_share = dplyr::if_else(
+        !is.na(.data$total_ha) & .data$total_ha > 0,
+        .data$ha / .data$total_ha,
+        NA_real_
+      )
+    ) |>
+    dplyr::select("year", "regime", "cause", "n_rows", "ha", "ha_share") |>
+    dplyr::arrange(.data$year, .data$regime, .data$cause)
+}
+
+.ryr_align_by_cft <- function(classified, has_area) {
+  if (nrow(classified) == 0L) {
+    return(.ryr_align_empty()$by_cft)
+  }
+  classified |>
+    dplyr::summarise(
+      n_rows = dplyr::n(),
+      n_missing_lpjml_stand = sum(.data$cause != "matched"),
+      total_ha = if (has_area) sum(.data$ha) else NA_real_,
+      missing_lpjml_stand_ha = if (has_area) {
+        sum(.data$ha[.data$cause != "matched"])
+      } else {
+        NA_real_
+      },
+      .by = c("year", "regime", "lpjml_crop")
+    ) |>
+    dplyr::mutate(
+      missing_lpjml_stand_share = dplyr::if_else(
+        !is.na(.data$total_ha) & .data$total_ha > 0,
+        .data$missing_lpjml_stand_ha / .data$total_ha,
+        NA_real_
+      )
+    ) |>
+    dplyr::arrange(.data$year, .data$regime, .data$lpjml_crop)
+}
+
+.ryr_align_empty <- function() {
+  list(
+    summary = tibble::tibble(
+      year = integer(),
+      regime = character(),
+      n_rows = integer(),
+      n_matched = integer(),
+      n_missing_lpjml_stand = integer(),
+      missing_row_share = double(),
+      total_ha = double(),
+      matched_ha = double(),
+      missing_lpjml_stand_ha = double(),
+      missing_lpjml_stand_share = double(),
+      vintage_mismatch_ha = double(),
+      outside_lpjml_grid_ha = double()
+    ),
+    by_cause = tibble::tibble(
+      year = integer(),
+      regime = character(),
+      cause = character(),
+      n_rows = integer(),
+      ha = double(),
+      ha_share = double()
+    ),
+    by_cft = tibble::tibble(
+      year = integer(),
+      regime = character(),
+      lpjml_crop = character(),
+      n_rows = integer(),
+      n_missing_lpjml_stand = integer(),
+      total_ha = double(),
+      missing_lpjml_stand_ha = double(),
+      missing_lpjml_stand_share = double()
+    )
+  )
 }

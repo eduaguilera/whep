@@ -111,6 +111,19 @@ above 10 before the cap), or \code{"none"}.
 }
 
 Plus the polity columns below.
+
+The returned tibble also carries an \code{"lpjml_stand_alignment"} attribute
+(built from the LPJmL stands and cell grid already loaded for the anomaly),
+a list of three tibbles (\code{summary}, \code{by_cause}, \code{by_cft}) counting matched
+and missing irrigated and rainfed LPJmL stands per year, cause
+(\code{"matched"}, \code{"lpjml_crop_absent_from_cell"},
+\code{"lpjml_crop_other_regime_only"}, \code{"no_lpjml_crop_stand_in_cell"},
+\code{"outside_lpjml_grid"}, \code{"unmapped_item"}), and LPJmL CFT. When \code{cells}
+also carries finite non-negative \code{rainfed_ha} and \code{irrigated_ha} (for
+example from \code{.ryr_item_split()}), \code{summary} records \code{total_ha},
+\code{matched_ha}, \code{missing_lpjml_stand_ha}, \code{missing_lpjml_stand_share},
+\code{vintage_mismatch_ha}, and \code{outside_lpjml_grid_ha}; otherwise those area
+columns are \code{NA_real_} and row counts remain populated.
 }
 \description{
 Gives each cell-crop-year the ratio \code{R} of its irrigated yield to its

@@ -1510,3 +1510,333 @@ testthat::test_that("split_regime_yield() strips .cb_extracts and filters bound 
     testthat::expect_false(obs$has_extra)
   }
 })
+
+# -- LPJmL stand-forcing alignment diagnostic (#1523) -------------------------
+
+testthat::test_that(".diagnose_lpjml_stands() reports zero gaps on full stand coverage", {
+  cells <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~item_prod_code, ~year, ~rainfed_ha, ~irrigated_ha,
+    -3.25, 40.25, "ESP-1800-2025", 15L,             2010L, 120,         80,
+    -3.25, 40.25, "ESP-1800-2025", 56L,             2010L, 40,          60
+  )
+  lpjml <- dplyr::bind_rows(
+    .ryr_lpjml_row(
+      -3.25,
+      40.25,
+      2010L,
+      "temperate cereals",
+      100,
+      300,
+      0.2,
+      0.1
+    ),
+    .ryr_lpjml_row(-3.25, 40.25, 2010L, "maize", 100, 250, 0.1, 0.1)
+  )
+  diag <- whep:::.diagnose_lpjml_stands(
+    cells,
+    lpjml,
+    lpjml_grid = tibble::tibble(lon = -3.25, lat = 40.25)
+  )
+  irr <- diag$summary[diag$summary$regime == "irrigated", ]
+  rf <- diag$summary[diag$summary$regime == "rainfed", ]
+  testthat::expect_identical(irr$n_rows, 2L)
+  testthat::expect_identical(irr$n_matched, 2L)
+  testthat::expect_identical(irr$n_missing_lpjml_stand, 0L)
+  testthat::expect_equal(irr$missing_row_share, 0)
+  testthat::expect_equal(irr$total_ha, 140)
+  testthat::expect_equal(irr$matched_ha, 140)
+  testthat::expect_equal(irr$missing_lpjml_stand_ha, 0)
+  testthat::expect_equal(irr$missing_lpjml_stand_share, 0)
+  testthat::expect_equal(irr$vintage_mismatch_ha, 0)
+  testthat::expect_equal(irr$outside_lpjml_grid_ha, 0)
+  testthat::expect_equal(rf$total_ha, 160)
+  testthat::expect_equal(rf$missing_lpjml_stand_ha, 0)
+  testthat::expect_equal(rf$missing_lpjml_stand_share, 0)
+  testthat::expect_setequal(unique(diag$by_cause$cause), "matched")
+  testthat::expect_equal(diag$by_cause$ha_share, c(1, 1))
+})
+
+testthat::test_that(".diagnose_lpjml_stands() separates all stand-gap causes and conserves area", {
+  # Five cells exercising every cause for irrigated cropland:
+  # - (-3.25, 40.25): wheat matched (50 ha), cotton (others) absent from cell (20 ha)
+  # - (-3.75, 40.25): maize rainfed-only in LPJmL while irrigated in WHEP (10 ha)
+  # - ( 2.25, 46.25): inside LPJmL grid, no crop stand at all (15 ha)
+  # - (12.25, 42.25): outside LPJmL grid (5 ha)
+  cells <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~item_prod_code, ~year, ~rainfed_ha, ~irrigated_ha,
+    -3.25, 40.25, "ESP-1800-2025", 15L,             2010L, 100,         50,
+    -3.25, 40.25, "ESP-1800-2025", 328L,            2010L, 30,          20,
+    -3.75, 40.25, "ESP-1800-2025", 56L,             2010L, 40,          10,
+    2.25,  46.25, "FRA-1919-2025", 15L,             2010L, 25,          15,
+    12.25, 42.25, "ITA-1947-2025", 15L,             2010L, 5,           5
+  )
+  lpjml <- dplyr::bind_rows(
+    .ryr_lpjml_row(
+      -3.25,
+      40.25,
+      2010L,
+      "temperate cereals",
+      100,
+      300,
+      0.2,
+      0.1
+    ),
+    .ryr_lpjml_row(
+      -3.75,
+      40.25,
+      2010L,
+      "maize",
+      120,
+      NA_real_,
+      0.15,
+      NA_real_
+    )
+  )
+  grid <- tibble::tibble(
+    lon = c(-3.25, -3.75, 2.25),
+    lat = c(40.25, 40.25, 46.25)
+  )
+  diag <- whep:::.diagnose_lpjml_stands(cells, lpjml, lpjml_grid = grid)
+
+  irr <- diag$summary[diag$summary$regime == "irrigated", ]
+  testthat::expect_identical(irr$n_rows, 5L)
+  testthat::expect_identical(irr$n_matched, 1L)
+  testthat::expect_identical(irr$n_missing_lpjml_stand, 4L)
+  testthat::expect_equal(irr$total_ha, 100)
+  testthat::expect_equal(irr$matched_ha, 50)
+  testthat::expect_equal(irr$missing_lpjml_stand_ha, 50)
+  testthat::expect_equal(irr$missing_lpjml_stand_share, 0.5)
+  testthat::expect_equal(irr$vintage_mismatch_ha, 45)
+  testthat::expect_equal(irr$outside_lpjml_grid_ha, 5)
+  # Conservation invariants across summary, by_cause, and by_cft.
+  testthat::expect_equal(
+    irr$matched_ha + irr$missing_lpjml_stand_ha,
+    irr$total_ha
+  )
+  testthat::expect_equal(
+    irr$vintage_mismatch_ha + irr$outside_lpjml_grid_ha,
+    irr$missing_lpjml_stand_ha
+  )
+
+  irr_causes <- diag$by_cause[diag$by_cause$regime == "irrigated", ]
+  by_name <- stats::setNames(irr_causes$ha, irr_causes$cause)
+  testthat::expect_equal(
+    by_name[sort(names(by_name))],
+    c(
+      lpjml_crop_absent_from_cell = 20,
+      lpjml_crop_other_regime_only = 10,
+      matched = 50,
+      no_lpjml_crop_stand_in_cell = 15,
+      outside_lpjml_grid = 5
+    )
+  )
+  testthat::expect_equal(sum(irr_causes$ha), irr$total_ha)
+  testthat::expect_equal(sum(irr_causes$ha_share), 1)
+
+  irr_cft <- diag$by_cft[diag$by_cft$regime == "irrigated", ]
+  testthat::expect_equal(
+    sum(irr_cft$missing_lpjml_stand_ha),
+    irr$missing_lpjml_stand_ha
+  )
+  others_row <- irr_cft[irr_cft$lpjml_crop == "others", ]
+  testthat::expect_equal(others_row$missing_lpjml_stand_ha, 20)
+  testthat::expect_equal(others_row$missing_lpjml_stand_share, 1)
+
+  # Rainfed matches on both wheat (-3.25) and maize (-3.75): 140 of 200 ha.
+  rf <- diag$summary[diag$summary$regime == "rainfed", ]
+  testthat::expect_equal(rf$total_ha, 200)
+  testthat::expect_equal(rf$matched_ha, 140)
+  testthat::expect_equal(rf$missing_lpjml_stand_ha, 60)
+  testthat::expect_equal(rf$missing_lpjml_stand_share, 0.3)
+
+  # Standalone call with an unmapped item flags "unmapped_item" cleanly.
+  unmapped <- dplyr::bind_rows(
+    cells[1, ],
+    tibble::tibble(
+      lon = -3.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      item_prod_code = 99999L,
+      year = 2010L,
+      rainfed_ha = 0,
+      irrigated_ha = 10
+    )
+  )
+  diag_u <- whep:::.diagnose_lpjml_stands(unmapped, lpjml, lpjml_grid = grid)
+  u_cause <- diag_u$by_cause[
+    diag_u$by_cause$regime == "irrigated" &
+      diag_u$by_cause$cause == "unmapped_item",
+  ]
+  testthat::expect_identical(u_cause$n_rows, 1L)
+  testthat::expect_equal(u_cause$ha, 10)
+})
+
+testthat::test_that(".diagnose_lpjml_stands() handles zero-area and empty edge cases without NaN", {
+  lpjml <- .ryr_lpjml_row(
+    -3.25,
+    40.25,
+    2010L,
+    "temperate cereals",
+    100,
+    NA,
+    0.2,
+    NA
+  )
+  grid <- tibble::tibble(lon = -3.25, lat = 40.25)
+
+  # 1. Rainfed-only region: irrigated_ha == 0 on every row.
+  rf_only <- tibble::tibble(
+    lon = -3.25,
+    lat = 40.25,
+    item_prod_code = 15L,
+    year = 2010L,
+    rainfed_ha = 100,
+    irrigated_ha = 0
+  )
+  d_rf <- whep:::.diagnose_lpjml_stands(rf_only, lpjml, lpjml_grid = grid)
+  irr_zero <- d_rf$summary[d_rf$summary$regime == "irrigated", ]
+  testthat::expect_identical(irr_zero$n_rows, 0L)
+  testthat::expect_true(is.na(irr_zero$missing_row_share))
+  testthat::expect_false(is.nan(irr_zero$missing_row_share))
+  testthat::expect_equal(irr_zero$total_ha, 0)
+  testthat::expect_equal(irr_zero$missing_lpjml_stand_ha, 0)
+  testthat::expect_true(is.na(irr_zero$missing_lpjml_stand_share))
+  testthat::expect_false(is.nan(irr_zero$missing_lpjml_stand_share))
+
+  # 2. All-zero hectares on both regimes.
+  both_zero <- dplyr::mutate(rf_only, rainfed_ha = 0, irrigated_ha = 0)
+  d_zero <- whep:::.diagnose_lpjml_stands(both_zero, lpjml, lpjml_grid = grid)
+  testthat::expect_identical(d_zero$summary$n_rows, c(0L, 0L))
+  testthat::expect_equal(d_zero$summary$total_ha, c(0, 0))
+  testthat::expect_true(all(is.na(d_zero$summary$missing_lpjml_stand_share)))
+  testthat::expect_false(any(is.nan(d_zero$summary$missing_lpjml_stand_share)))
+  testthat::expect_identical(nrow(d_zero$by_cause), 0L)
+  testthat::expect_identical(nrow(d_zero$by_cft), 0L)
+
+  # 3. Empty 0-row cells input.
+  d_empty <- whep:::.diagnose_lpjml_stands(
+    rf_only[0, ],
+    lpjml,
+    lpjml_grid = grid
+  )
+  testthat::expect_identical(nrow(d_empty$summary), 0L)
+  testthat::expect_identical(nrow(d_empty$by_cause), 0L)
+  testthat::expect_identical(nrow(d_empty$by_cft), 0L)
+  testthat::expect_true("missing_lpjml_stand_ha" %in% names(d_empty$summary))
+})
+
+testthat::test_that(".diagnose_lpjml_stands() supports key-only cells, yield-only lpjml, and validates inputs", {
+  cells_key <- tibble::tibble(
+    lon = c(-3.25, -3.25),
+    lat = c(40.25, 40.25),
+    item_prod_code = c(15L, 328L),
+    year = 2010L
+  )
+  # Yield-only lpjml (no stand_frac_* columns) with underscored CFT name.
+  lpjml_yld <- tibble::tibble(
+    lon = -3.25,
+    lat = 40.25,
+    year = 2010L,
+    lpjml_crop = "temperate_cereals",
+    yield_rainfed = 100,
+    yield_irrigated = 250
+  )
+  d_key <- whep:::.diagnose_lpjml_stands(cells_key, lpjml_yld)
+  irr <- d_key$summary[d_key$summary$regime == "irrigated", ]
+  testthat::expect_identical(irr$n_rows, 2L)
+  testthat::expect_identical(irr$n_matched, 1L)
+  testthat::expect_identical(irr$n_missing_lpjml_stand, 1L)
+  testthat::expect_equal(irr$missing_row_share, 0.5)
+  testthat::expect_true(is.na(irr$total_ha))
+  testthat::expect_true(is.na(irr$missing_lpjml_stand_ha))
+  testthat::expect_true(is.na(irr$missing_lpjml_stand_share))
+
+  # Failure branches abort with whep_lpjml_stand_alignment.
+  testthat::expect_error(
+    whep:::.diagnose_lpjml_stands(dplyr::select(cells_key, -"lat"), lpjml_yld),
+    class = "whep_lpjml_stand_alignment"
+  )
+  testthat::expect_error(
+    whep:::.diagnose_lpjml_stands(
+      dplyr::mutate(cells_key, irrigated_ha = 10),
+      lpjml_yld
+    ),
+    class = "whep_lpjml_stand_alignment"
+  )
+  testthat::expect_error(
+    whep:::.diagnose_lpjml_stands(
+      dplyr::mutate(cells_key, rainfed_ha = 10, irrigated_ha = -1),
+      lpjml_yld
+    ),
+    class = "whep_lpjml_stand_alignment"
+  )
+  testthat::expect_error(
+    whep:::.diagnose_lpjml_stands(
+      cells_key,
+      dplyr::select(lpjml_yld, -"yield_irrigated", -"yield_rainfed")
+    ),
+    class = "whep_lpjml_stand_alignment"
+  )
+  testthat::expect_error(
+    whep:::.diagnose_lpjml_stands(
+      cells_key,
+      lpjml_yld,
+      lpjml_grid = tibble::tibble(lon = -3.25)
+    ),
+    class = "whep_lpjml_stand_alignment"
+  )
+})
+
+testthat::test_that("build_regime_yield_ratio() attaches stand-alignment provenance with zero numeric change", {
+  cells_keys <- dplyr::bind_rows(
+    .ryr_cell(203, 15, 2010),
+    .ryr_cell(106, 15, 2010)
+  )
+  cells_areas <- dplyr::mutate(
+    cells_keys,
+    rainfed_ha = c(100, 40),
+    irrigated_ha = c(60, 20)
+  )
+  out_keys <- whep::build_regime_yield_ratio(cells_keys, data = .ryr_data())
+  out_areas <- whep::build_regime_yield_ratio(cells_areas, data = .ryr_data())
+
+  # All columns and numeric values are bit-for-bit identical whether area
+  # columns were supplied or not.
+  out_areas_tbl <- out_areas
+  out_keys_tbl <- out_keys
+  attr(out_areas_tbl, "lpjml_stand_alignment") <- NULL
+  attr(out_keys_tbl, "lpjml_stand_alignment") <- NULL
+  testthat::expect_identical(out_areas_tbl, out_keys_tbl)
+  for (col in names(out_keys)) {
+    testthat::expect_identical(out_areas[[col]], out_keys[[col]])
+  }
+
+  # Provenance attribute reports exact missing irrigated ha & share when areas
+  # are present (Italy's 20 ha off-grid out of 80 ha = 25%).
+  align_areas <- attr(out_areas, "lpjml_stand_alignment")
+  testthat::expect_true(is.list(align_areas))
+  irr_a <- align_areas$summary[align_areas$summary$regime == "irrigated", ]
+  testthat::expect_equal(irr_a$total_ha, 80)
+  testthat::expect_equal(irr_a$matched_ha, 60)
+  testthat::expect_equal(irr_a$missing_lpjml_stand_ha, 20)
+  testthat::expect_equal(irr_a$missing_lpjml_stand_share, 0.25)
+  testthat::expect_equal(irr_a$outside_lpjml_grid_ha, 20)
+
+  # Key-only build still reports exact row counts.
+  align_keys <- attr(out_keys, "lpjml_stand_alignment")
+  irr_k <- align_keys$summary[align_keys$summary$regime == "irrigated", ]
+  testthat::expect_identical(irr_k$n_rows, 2L)
+  testthat::expect_identical(irr_k$n_missing_lpjml_stand, 1L)
+  testthat::expect_equal(irr_k$missing_row_share, 0.5)
+  testthat::expect_true(is.na(irr_k$missing_lpjml_stand_ha))
+
+  # .ryr_item_split() forwards the area-weighted attribute from the ratio build.
+  split_in <- dplyr::mutate(cells_areas, production_t = c(500, 120))
+  sp <- whep:::.ryr_item_split(
+    split_in,
+    production = .ryr_bound_production(),
+    data = .ryr_data()
+  )
+  sp_align <- attr(sp, "lpjml_stand_alignment")
+  testthat::expect_identical(sp_align$summary, align_areas$summary)
+})
