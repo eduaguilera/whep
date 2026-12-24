@@ -83,7 +83,8 @@ province.</p>
 <span>  containers <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  double_claim <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"co_presence"</span>, <span class="st">"measured"</span><span class="op">)</span>,</span>
 <span>  geographic_key <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"polity"</span>, <span class="st">"reporting_area"</span><span class="op">)</span>,</span>
-<span>  active_polities <span class="op">=</span> <span class="cn">NULL</span></span>
+<span>  active_polities <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  border_overlap <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"dilute"</span>, <span class="st">"cap_national"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -161,6 +162,13 @@ not halve active polities' cell shares, and the active set is checked
 against <a href="polity_containment.html">polity_containment</a> (transitive closure) so simultaneous
 container and descendant rows abort with class
 <code>whep_error_containment_overlap</code>. <code>NULL</code> (default) keeps the full support.</p></dd>
+
+
+<dt id="arg-border-overlap">border_overlap<a class="anchor" aria-label="anchor" href="#arg-border-overlap"></a></dt>
+<dd><p>How a depth read handles border cells where composed
+province and national outlines together claim more territory than
+<code>cell_area_ha</code>, one of <code>"dilute"</code> (default) or <code>"cap_national"</code>. See
+<em>Border-cell overlap at a granted depth</em>. Only read at <code>level &gt;= 1L</code>.</p></dd>
 
 </dl></div>
     <div class="section level2">
@@ -329,6 +337,33 @@ units aborts exactly as before. A container named here that no edge places
 at this depth aborts with class <code>whep_level_container_not_admitted</code> rather
 than returning a grid that silently lacks it.</p>
     </div>
+    <div class="section level2">
+    <h2 id="border-cell-overlap-at-a-granted-depth">Border-cell overlap at a granted depth<a class="anchor" aria-label="anchor" href="#border-cell-overlap-at-a-granted-depth"></a></h2>
+
+
+<p>Composing subnational province outlines with national outlines from the world
+pin introduces small border overlaps where the two boundary sources disagree
+(whep#1343). Measured on <code>polycell_support</code> (<code>20261214T143717Z-c5003</code>) plus
+the 13-country <code>polycell_support_subnational</code> (<code>20261223T231734Z-da999</code>),
+631 of 15,632 province cells exceed <code>cell_area_ha</code> by more than 0.1% at 2015
+(1.11 Mha excess, 0.032% of province land, including 0.68 Mha on
+province-vs-national borders).</p>
+<dl><dt><code>"dilute"</code></dt>
+<dd><p>The default, unchanged from prior releases. Keeps the
+composed support unmodified: border overlap inflates <code>cell_land_ha</code> and
+slightly dilutes each province's <code>cell_area_frac</code>, while every cell still
+sums to at most 1.</p></dd>
+
+<dt><code>"cap_national"</code></dt>
+<dd><p>Opt-in reconciliation that caps non-province
+(national) rows in over-full border cells to the remaining cell territory
+<code>max(0, cell_area_ha - province_territory_ha)</code>, scaling their land,
+water, and ice areas proportionally so provinces keep their un-diluted
+share of the cell and <code>sum(cell_area_frac) &lt;= 1</code> holds. Unrelated
+interior and non-over-full cells are untouched.</p></dd>
+
+
+</dl></div>
     <div class="section level2">
     <h2 id="see-also">See also<a class="anchor" aria-label="anchor" href="#see-also"></a></h2>
     <div class="dont-index"><p><code><a href="build_allocation_layer.html">build_allocation_layer()</a></code>, <code><a href="read_polycell_support.html">read_polycell_support()</a></code>.</p></div>

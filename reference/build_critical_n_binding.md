@@ -71,7 +71,8 @@ build_critical_n_binding(
   exceedance = NULL,
   land_use = c("all", "ara", "igl"),
   dir = NULL,
-  example = FALSE
+  example = FALSE,
+  method = c("archive", "reproduced")
 )
 ```
 
@@ -114,6 +115,17 @@ build_critical_n_binding(
   If `TRUE`, return a small fixture instead of reading data. Defaults to
   `FALSE`.
 
+- method:
+
+  Where the layers come from when `critical` is `NULL`: `"archive"`
+  (default) reads the deposited rasters via
+  [`read_critical_n()`](https://eduaguilera.github.io/whep/reference/read_critical_n.md);
+  `"reproduced"` computes all four thresholds and their exceedances in a
+  single
+  [`calculate_critical_n()`](https://eduaguilera.github.io/whep/reference/calculate_critical_n.md)
+  pass. Ignored when `critical` is supplied (the method stamp is taken
+  from the supplied layers instead).
+
 ## Value
 
 A tibble with one row per cell: `cell_id`, `lon`, `lat`,
@@ -122,14 +134,15 @@ A tibble with one row per cell: `cell_id`, `lon`, `lat`,
 per hectare per year), their exceedances `exceedance_de_kgn_ha`,
 `exceedance_gw_kgn_ha`, `exceedance_sw_kgn_ha`, the minimum critical
 surplus `binding_critical_kgn_ha`, the `binding_threshold` label, the
-deposited `critical_mi_kgn_ha` and the logical `binding_matches_mi`
-(both `NA` when `mi` is not supplied).
+deposited `critical_mi_kgn_ha`, the logical `binding_matches_mi` (both
+`NA` when `mi` is not supplied) and `method_critical_n` (`"archive"` or
+`"reproduced"`).
 
 ## Examples
 
 ``` r
 build_critical_n_binding(example = TRUE)
-#> # A tibble: 5 × 14
+#> # A tibble: 5 × 15
 #>   cell_id   lon   lat critical_land_use critical_de_kgn_ha critical_gw_kgn_ha
 #>     <int> <dbl> <dbl> <chr>                          <dbl>              <dbl>
 #> 1  128521  0.25  0.75 ara                               50                 45
@@ -137,8 +150,8 @@ build_critical_n_binding(example = TRUE)
 #> 3  128523  1.25  0.75 ara                                4                  4
 #> 4  129241  0.25  0.25 ara                               12                 40
 #> 5  129242  0.75  0.25 ara                               60                 18
-#> # ℹ 8 more variables: critical_sw_kgn_ha <dbl>, exceedance_de_kgn_ha <dbl>,
+#> # ℹ 9 more variables: critical_sw_kgn_ha <dbl>, exceedance_de_kgn_ha <dbl>,
 #> #   exceedance_gw_kgn_ha <dbl>, exceedance_sw_kgn_ha <dbl>,
 #> #   binding_critical_kgn_ha <dbl>, binding_threshold <chr>,
-#> #   critical_mi_kgn_ha <dbl>, binding_matches_mi <lgl>
+#> #   critical_mi_kgn_ha <dbl>, binding_matches_mi <lgl>, method_critical_n <chr>
 ```

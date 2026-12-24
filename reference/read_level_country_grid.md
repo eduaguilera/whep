@@ -26,7 +26,8 @@ read_level_country_grid(
   containers = NULL,
   double_claim = c("co_presence", "measured"),
   geographic_key = c("polity", "reporting_area"),
-  active_polities = NULL
+  active_polities = NULL,
+  border_overlap = c("dilute", "cap_national")
 )
 ```
 
@@ -112,6 +113,13 @@ read_level_country_grid(
   (transitive closure) so simultaneous container and descendant rows
   abort with class `whep_error_containment_overlap`. `NULL` (default)
   keeps the full support.
+
+- border_overlap:
+
+  How a depth read handles border cells where composed province and
+  national outlines together claim more territory than `cell_area_ha`,
+  one of `"dilute"` (default) or `"cap_national"`. See *Border-cell
+  overlap at a granted depth*. Only read at `level >= 1L`.
 
 ## Value
 
@@ -283,6 +291,33 @@ beside its units aborts exactly as before. A container named here that
 no edge places at this depth aborts with class
 `whep_level_container_not_admitted` rather than returning a grid that
 silently lacks it.
+
+## Border-cell overlap at a granted depth
+
+Composing subnational province outlines with national outlines from the
+world pin introduces small border overlaps where the two boundary
+sources disagree (whep#1343). Measured on `polycell_support`
+(`20261214T143717Z-c5003`) plus the 13-country
+`polycell_support_subnational` (`20261223T231734Z-da999`), 631 of 15,632
+province cells exceed `cell_area_ha` by more than 0.1% at 2015 (1.11 Mha
+excess, 0.032% of province land, including 0.68 Mha on
+province-vs-national borders).
+
+- `"dilute"`:
+
+  The default, unchanged from prior releases. Keeps the composed support
+  unmodified: border overlap inflates `cell_land_ha` and slightly
+  dilutes each province's `cell_area_frac`, while every cell still sums
+  to at most 1.
+
+- `"cap_national"`:
+
+  Opt-in reconciliation that caps non-province (national) rows in
+  over-full border cells to the remaining cell territory
+  `max(0, cell_area_ha - province_territory_ha)`, scaling their land,
+  water, and ice areas proportionally so provinces keep their un-diluted
+  share of the cell and `sum(cell_area_frac) <= 1` holds. Unrelated
+  interior and non-over-full cells are untouched.
 
 ## See also
 

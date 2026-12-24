@@ -24,10 +24,11 @@ use, the input is cut off at the input needed for the regional yield
 potential at current nitrogen use efficiency, capped at 0.8 (Methods
 Eqs. 1-2; &quot;yield_potential_cap&quot;). The critical surplus is input minus
 uptake (SI Eqs. 5-6).
-With the archive's own 2010 inputs the result reproduces the deposited
-layers closely but not exactly, because the source does not print every
-rule it applied (see the section below). Supplying inputs from another
-year or model applies the same method to them."><meta property="og:description" content="Computes the critical nitrogen input and surplus of every 0.5-degree cell
+With the archive's own 2010 inputs the result reproduces all 48 deposited
+critical-input, critical-surplus and exceedance layers cell by cell (within
+0.01 kg N/ha in 99.8-100% of cells and within 0.13% of global totals, with
+the remaining differences explained in the section below). Supplying inputs
+from another year or model applies the same method to them."><meta property="og:description" content="Computes the critical nitrogen input and surplus of every 0.5-degree cell
 with the equations of Schulte-Uebbing et al. (2022, Nature 610, 507-512,
 doi:10.1038/s41586-022-05158-2, Supplementary Information Eqs. 1-36),
 instead of reading the fixed 2010 layers of their archive
@@ -52,10 +53,11 @@ use, the input is cut off at the input needed for the regional yield
 potential at current nitrogen use efficiency, capped at 0.8 (Methods
 Eqs. 1-2; &quot;yield_potential_cap&quot;). The critical surplus is input minus
 uptake (SI Eqs. 5-6).
-With the archive's own 2010 inputs the result reproduces the deposited
-layers closely but not exactly, because the source does not print every
-rule it applied (see the section below). Supplying inputs from another
-year or model applies the same method to them."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
+With the archive's own 2010 inputs the result reproduces all 48 deposited
+critical-input, critical-surplus and exceedance layers cell by cell (within
+0.01 kg N/ha in 99.8-100% of cells and within 0.13% of global totals, with
+the remaining differences explained in the section below). Supplying inputs
+from another year or model applies the same method to them."><meta property="og:image" content="https://eduaguilera.github.io/whep/logo.png"></head><body>
     <a href="#main" class="visually-hidden-focusable">Skip to contents</a>
 
 
@@ -117,10 +119,11 @@ use, the input is cut off at the input needed for the regional yield
 potential at current nitrogen use efficiency, capped at 0.8 (Methods
 Eqs. 1-2; <code>"yield_potential_cap"</code>). The critical surplus is input minus
 uptake (SI Eqs. 5-6).</p>
-<p>With the archive's own 2010 inputs the result reproduces the deposited
-layers closely but not exactly, because the source does not print every
-rule it applied (see the section below). Supplying <code>inputs</code> from another
-year or model applies the same method to them.</p>
+<p>With the archive's own 2010 inputs the result reproduces all 48 deposited
+critical-input, critical-surplus and exceedance layers cell by cell (within
+0.01 kg N/ha in 99.8-100% of cells and within 0.13% of global totals, with
+the remaining differences explained in the section below). Supplying <code>inputs</code>
+from another year or model applies the same method to them.</p>
     </div>
 
     <div class="section level2">
@@ -198,9 +201,13 @@ land use in the cell) reaches uptake at yield potential; with NUE above
 land and intensive grassland, the NH3 the critical deposition leaves room
 for is shared by their current NH3 emission, and both land uses are scaled
 by one factor for the surface-water threshold. For groundwater there, each
-land use is held to its area share of the critical leaching and the one
-that must fall further is solved first; this rule is a reconstruction, and
-those cells carry the remaining differences.</p>
+land use is solved against its area share of the critical leaching (SI
+Eqs. 29-30) with the neighbour's NH3 scaled by its critical-to-current
+leaching ratio whenever it exceeds its limit (0 &lt; r &lt; 1) and held at its
+current NH3 otherwise; pre-cut uptake uses the unclipped neighbour ratio,
+a floored land use is not cut off, and "all impacts" carries the winning
+threshold's cut-off status and pre-cut deposition (groundwater winning
+ties only when strictly below both deposition and surface water).</p>
 <p>One departure is deliberate: <code>"mi"</code> is the lowest of the three thresholds
 as SI Eq. 31 defines it. In 57 arable cells where deposition and
 groundwater both sit at the non-agricultural floor, the deposited
