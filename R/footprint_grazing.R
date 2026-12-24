@@ -321,7 +321,8 @@ build_grazing_feed_footprint <- function(
 .grazing_grass_land <- function(year) {
   build_grassland_land_extension(
     source = "luh2",
-    grassland_metric = "occupation"
+    grassland_metric = "occupation",
+    years = as.integer(year)
   ) |>
     dplyr::filter(.data$year == .env$year) |>
     .ensure_polity_key() |>
