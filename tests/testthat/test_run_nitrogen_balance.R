@@ -1,10 +1,11 @@
-testthat::test_that("carbon_balance tolerated, livestock_intake not (#1289)", {
+testthat::test_that("no stage failure is silently tolerated (#1289, #1860)", {
   tolerated <- whep:::.nbd_tolerated_stages()
-  testthat::expect_true("carbon_balance" %in% tolerated)
+  testthat::expect_identical(tolerated, character())
+  testthat::expect_false("carbon_balance" %in% tolerated)
   testthat::expect_false("livestock_intake" %in% tolerated)
 })
 
-testthat::test_that("a failed livestock_intake blocks the run", {
+testthat::test_that("failed carbon_balance and livestock_intake both block", {
   report <- tibble::tribble(
     ~input, ~status,
     "cell_polity", "ok",
@@ -12,10 +13,13 @@ testthat::test_that("a failed livestock_intake blocks the run", {
     "livestock_intake", "FAIL"
   )
   blockers <- whep:::.nbd_blocking_failures(report)
-  testthat::expect_equal(blockers$input, "livestock_intake")
+  testthat::expect_equal(
+    blockers$input,
+    c("carbon_balance", "livestock_intake")
+  )
 })
 
-testthat::test_that("a failed carbon_balance alone blocks nothing", {
+testthat::test_that("a failed carbon_balance alone blocks the run (#1860)", {
   report <- tibble::tribble(
     ~input, ~status,
     "cell_polity", "ok",
@@ -23,7 +27,8 @@ testthat::test_that("a failed carbon_balance alone blocks nothing", {
     "livestock_intake", "ok"
   )
   blockers <- whep:::.nbd_blocking_failures(report)
-  testthat::expect_equal(nrow(blockers), 0L)
+  testthat::expect_equal(blockers$input, "carbon_balance")
+  testthat::expect_equal(nrow(whep:::.nbd_carried_gaps(report)), 0L)
 })
 
 testthat::test_that("a genuine blocker outside the tolerated set still stops", {
@@ -65,16 +70,13 @@ testthat::test_that("a skipped livestock_intake is reported, not hidden", {
   )
 })
 
-testthat::test_that("a failed livestock_intake is a blocker, not a gap", {
+testthat::test_that("failed carbon_balance and livestock_intake are blockers, not gaps (#1860)", {
   report <- tibble::tribble(
     ~input, ~status,
     "carbon_balance", "FAIL",
     "livestock_intake", "FAIL"
   )
-  testthat::expect_equal(
-    whep:::.nbd_carried_gaps(report)$input,
-    "carbon_balance"
-  )
+  testthat::expect_equal(nrow(whep:::.nbd_carried_gaps(report)), 0L)
   testthat::expect_equal(
     whep:::.nbd_gap_terms("carbon_balance"),
     "som_mineralization"
@@ -402,7 +404,7 @@ testthat::test_that(".nbd_balance_data wires regime_areas to balance and loss dr
   testthat::expect_identical(out$n_loss_driver_inputs$cru, "ok")
 })
 
-testthat::test_that("fatal input-contract errors in carbon_balance block the run (#1812)", {
+testthat::test_that("carbon_balance failures block by default and fatal classes override tolerated (#1812, #1860)", {
   report <- tibble::tribble(
     ~input,           ~status, ~error_class,
     "cell_polity",    "ok",    NA_character_,
@@ -413,26 +415,50 @@ testthat::test_that("fatal input-contract errors in carbon_balance block the run
   testthat::expect_equal(blockers$input, "carbon_balance")
   testthat::expect_equal(nrow(gaps), 0L)
 
-  # A missing-surface failure in carbon_balance remains tolerated.
-  soft <- tibble::tribble(
+  # Any generic failure in carbon_balance now blocks by default (#1860).
+  generic <- tibble::tribble(
     ~input,           ~status, ~error_class,
     "cell_polity",    "ok",    NA_character_,
     "carbon_balance", "FAIL",  "rlang_error|error|condition"
   )
-  testthat::expect_equal(nrow(whep:::.nbd_blocking_failures(soft)), 0L)
-  testthat::expect_equal(whep:::.nbd_carried_gaps(soft)$input, "carbon_balance")
-
-  # A prebuilt-carbon contract error in carbon_balance must block the run.
-  prebuilt_bad <- tibble::tribble(
-    ~input,           ~status, ~error_class,
-    "cell_polity",    "ok",    NA_character_,
-    "carbon_balance", "FAIL",  "whep_nbd_prebuilt_carbon|rlang_error|error|condition"
-  )
   testthat::expect_equal(
-    whep:::.nbd_blocking_failures(prebuilt_bad)$input,
+    whep:::.nbd_blocking_failures(generic)$input,
     "carbon_balance"
   )
-  testthat::expect_equal(nrow(whep:::.nbd_carried_gaps(prebuilt_bad)), 0L)
+  testthat::expect_equal(nrow(whep:::.nbd_carried_gaps(generic)), 0L)
+
+  # Explicit WHEP_NBD_SKIP_HEAVY skip still does not block and is reported.
+  skipped <- tibble::tribble(
+    ~input,           ~status, ~error_class,
+    "cell_polity",    "ok",    NA_character_,
+    "carbon_balance", "skip",  NA_character_
+  )
+  testthat::expect_equal(nrow(whep:::.nbd_blocking_failures(skipped)), 0L)
+  testthat::expect_equal(
+    whep:::.nbd_carried_gaps(skipped)$input,
+    "carbon_balance"
+  )
+
+  # Fatal input-contract classes block even under an explicit tolerated override.
+  for (cls in c(
+    "whep_polity_input_irrigation",
+    "whep_luh2_horizon",
+    "whep_nbd_prebuilt_carbon"
+  )) {
+    bad <- tibble::tribble(
+      ~input,           ~status, ~error_class,
+      "cell_polity",    "ok",    NA_character_,
+      "carbon_balance", "FAIL",  paste0(cls, "|rlang_error|error|condition")
+    )
+    testthat::expect_equal(
+      whep:::.nbd_blocking_failures(bad, tolerated = "carbon_balance")$input,
+      "carbon_balance"
+    )
+    testthat::expect_equal(
+      nrow(whep:::.nbd_carried_gaps(bad, tolerated = "carbon_balance")),
+      0L
+    )
+  }
 })
 
 testthat::test_that(".nbd_driver_march_identity records carbon_source (#1826)", {
@@ -440,6 +466,20 @@ testthat::test_that(".nbd_driver_march_identity records carbon_source (#1826)", 
     sha = strrep("a", 40L),
     clean = TRUE,
     diff_sha256 = NA_character_
+  )
+  dir <- withr::local_tempdir()
+  pq <- file.path(dir, "prebuilt.parquet")
+  arrow::write_parquet(
+    tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      year = 2010L,
+      land_use = "cropland",
+      son_change_kgn_ha = 1.5,
+      area_ha = 100
+    ),
+    pq
   )
   config <- list(
     resolution = "grid",
@@ -461,12 +501,20 @@ testthat::test_that(".nbd_driver_march_identity records carbon_source (#1826)", 
     whep_state = whep_state
   )
   testthat::expect_identical(id_default$options$carbon_source, "built")
+  testthat::expect_true(is.na(id_default$options$carbon_prebuilt_sha256))
 
   id_prebuilt <- whep:::.nbd_driver_march_identity(
-    utils::modifyList(config, list(carbon_source = "prebuilt")),
+    utils::modifyList(
+      config,
+      list(carbon_source = "prebuilt", carbon_path = pq)
+    ),
     whep_state = whep_state
   )
   testthat::expect_identical(id_prebuilt$options$carbon_source, "prebuilt")
+  testthat::expect_identical(
+    id_prebuilt$options$carbon_prebuilt_sha256,
+    unname(tools::sha256sum(pq))
+  )
 
   testthat::expect_error(
     whep:::.nbd_driver_march_identity(
@@ -1060,6 +1108,11 @@ testthat::test_that(".nbd_ensure_continuous_carbon builds once, caches per-year 
   root <- withr::local_tempdir()
   carbon_dir <- file.path(root, "carbon_march")
   calls <- list()
+  tree <- list(
+    sha = strrep("a", 40L),
+    clean = TRUE,
+    diff_sha256 = NA_character_
+  )
 
   make_cb <- function(yrs) {
     tibble::tibble(
@@ -1096,7 +1149,8 @@ testthat::test_that(".nbd_ensure_continuous_carbon builds once, caches per-year 
     years = 1961:1963,
     carbon_dir = carbon_dir,
     resolution = "grid",
-    spinup_years = 30L
+    spinup_years = 30L,
+    whep_state = tree
   )
   testthat::expect_identical(length(calls), 1L)
   testthat::expect_identical(calls[[1L]]$years, 1931L:1963L)
@@ -1133,7 +1187,8 @@ testthat::test_that(".nbd_ensure_continuous_carbon builds once, caches per-year 
     years = 1961:1963,
     carbon_dir = carbon_dir,
     resolution = "grid",
-    spinup_years = 30L
+    spinup_years = 30L,
+    whep_state = tree
   )
   testthat::expect_identical(length(calls), 1L)
   testthat::expect_true(res2$reused)
@@ -1144,7 +1199,8 @@ testthat::test_that(".nbd_ensure_continuous_carbon builds once, caches per-year 
       years = 1965:1967,
       carbon_dir = carbon_dir,
       resolution = "grid",
-      spinup_years = 30L
+      spinup_years = 30L,
+      whep_state = tree
     ),
     class = "whep_nbd_carbon_cache_mismatch"
   )
@@ -1156,7 +1212,8 @@ testthat::test_that(".nbd_ensure_continuous_carbon builds once, caches per-year 
     years = 1961:1963,
     carbon_dir = carbon_dir,
     resolution = "grid",
-    spinup_years = 30L
+    spinup_years = 30L,
+    whep_state = tree
   )
   testthat::expect_identical(length(calls), 2L)
   testthat::expect_false(res3$reused)
@@ -1168,7 +1225,8 @@ testthat::test_that(".nbd_ensure_continuous_carbon builds once, caches per-year 
     carbon_dir = carbon_dir,
     resolution = "grid",
     spinup_years = 30L,
-    force = TRUE
+    force = TRUE,
+    whep_state = tree
   )
   testthat::expect_identical(length(calls), 3L)
   testthat::expect_false(res4$reused)
@@ -1178,6 +1236,11 @@ testthat::test_that(".nbd_ensure_continuous_carbon streams block parquet output_
   root <- withr::local_tempdir()
   carbon_dir <- file.path(root, "carbon_march_blocks")
   n_calls <- 0L
+  tree <- list(
+    sha = strrep("a", 40L),
+    clean = TRUE,
+    diff_sha256 = NA_character_
+  )
 
   testthat::local_mocked_bindings(
     build_carbon_balance = function(
@@ -1216,7 +1279,8 @@ testthat::test_that(".nbd_ensure_continuous_carbon streams block parquet output_
     years = 1961:1963,
     carbon_dir = carbon_dir,
     resolution = "grid",
-    spinup_years = 30L
+    spinup_years = 30L,
+    whep_state = tree
   )
   testthat::expect_identical(n_calls, 1L)
   testthat::expect_false(res$reused)
@@ -1364,8 +1428,25 @@ testthat::test_that(".nbd_resolve_carbon_config and .nbd_driver_march_identity g
     utils::modifyList(base_cfg, list(carbon_mode = "rolling_30yr")),
     whep_state = whep_state
   )
+  pre_dir <- withr::local_tempdir()
+  pre_pq <- file.path(pre_dir, "prebuilt.parquet")
+  arrow::write_parquet(
+    tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      year = 1961L,
+      land_use = "cropland",
+      son_change_kgn_ha = 1.5,
+      area_ha = 100
+    ),
+    pre_pq
+  )
   id_pre <- whep:::.nbd_driver_march_identity(
-    utils::modifyList(base_cfg, list(carbon_mode = "prebuilt")),
+    utils::modifyList(
+      base_cfg,
+      list(carbon_mode = "prebuilt", carbon_path = pre_pq)
+    ),
     whep_state = whep_state
   )
 
@@ -1498,12 +1579,18 @@ testthat::test_that(".nbd_build_carbon_year handles prebuilt dispatch and missin
     },
     .package = "whep"
   )
+  tree <- list(
+    sha = strrep("a", 40L),
+    clean = TRUE,
+    diff_sha256 = NA_character_
+  )
   testthat::expect_error(
     whep:::.nbd_ensure_continuous_carbon(
       1961:1962,
       carbon_dir = file.path(root, "missing_yr"),
       resolution = "grid",
-      spinup_years = 30L
+      spinup_years = 30L,
+      whep_state = tree
     ),
     class = "whep_nbd_carbon_missing_year"
   )
@@ -1538,4 +1625,846 @@ testthat::test_that(".nbd_primary_prod and .nbd_cbs_with_regime_prod filter spar
   )
   testthat::expect_identical(sort(unique(cbs_sparse$cbs$year)), c(1961L, 1990L))
   testthat::expect_equal(nrow(cbs_sparse$regime_production), 3L)
+})
+
+testthat::test_that("prebuilt carbon file changes invalidate .nbd_march_has_year (#1863)", {
+  root <- withr::local_tempdir()
+  cb_dir <- withr::local_tempdir()
+  tree <- list(sha = "2330f098", clean = TRUE, diff_sha256 = NULL)
+  base_cfg <- list(
+    resolution = "grid",
+    loss_methods = list(
+      regime = "none",
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      leaching = "ipcc_fracleach"
+    ),
+    unsupported_fertilizer = "drop",
+    human_n_basis = "total",
+    manure_method = "livestock_intake",
+    cell_support = "year_aware",
+    component_policy = "pool_missing",
+    skip_heavy = FALSE,
+    carbon_source = "prebuilt"
+  )
+
+  # Omitting carbon_path and carbon_prebuilt_sha256 aborts loudly.
+  testthat::expect_error(
+    whep:::.nbd_driver_march_identity(base_cfg, whep_state = tree),
+    class = "whep_nbd_prebuilt_carbon"
+  )
+
+  mk_tbl <- function(son) {
+    tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      year = 2010L,
+      land_use = "cropland",
+      son_change_kgn_ha = son,
+      area_ha = 100
+    )
+  }
+  pq1 <- file.path(cb_dir, "cb_v1.parquet")
+  pq2 <- file.path(cb_dir, "cb_v2.parquet")
+  arrow::write_parquet(mk_tbl(2.0), pq1)
+  arrow::write_parquet(mk_tbl(4.0), pq2)
+
+  id1 <- whep:::.nbd_driver_march_identity(
+    utils::modifyList(base_cfg, list(carbon_path = pq1)),
+    whep_state = tree
+  )
+  id2 <- whep:::.nbd_driver_march_identity(
+    utils::modifyList(base_cfg, list(carbon_path = pq2)),
+    whep_state = tree
+  )
+  testthat::expect_identical(
+    id1$options$carbon_prebuilt_sha256,
+    unname(tools::sha256sum(pq1))
+  )
+  testthat::expect_false(identical(
+    id1$options$carbon_prebuilt_sha256,
+    id2$options$carbon_prebuilt_sha256
+  ))
+
+  bal <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    n_input_std_t = 10
+  )
+  rep <- whep:::.nbd_stage_row(
+    "carbon_balance",
+    "ok",
+    1,
+    1L,
+    whep:::.nbd_prebuilt_carbon_detail(pq1, 2010L)
+  )
+  whep:::.nbd_write_march_year(root, 2010L, bal, rep, id1)
+
+  testthat::expect_true(whep:::.nbd_march_has_year(root, 2010L, id1))
+  testthat::expect_true(
+    whep:::.nbd_driver_march_has_year(root, 2010L, id1, carbon_path = pq1)
+  )
+
+  # Pointing to another prebuilt file with the same commit/options refuses reuse.
+  testthat::expect_error(
+    whep:::.nbd_march_has_year(root, 2010L, id2),
+    class = "whep_nbd_march_incompatible"
+  )
+
+  # Rebuilding the same file path in place also refuses reuse.
+  arrow::write_parquet(mk_tbl(6.0), pq1)
+  id1_rebuilt <- whep:::.nbd_driver_march_identity(
+    utils::modifyList(base_cfg, list(carbon_path = pq1)),
+    whep_state = tree
+  )
+  testthat::expect_error(
+    whep:::.nbd_march_has_year(root, 2010L, id1_rebuilt),
+    class = "whep_nbd_march_incompatible"
+  )
+
+  # Flat block parquet directory hashes all files and invalidates on edits.
+  flat_dir <- file.path(cb_dir, "flat_blocks")
+  dir.create(flat_dir)
+  arrow::write_parquet(mk_tbl(2.0), file.path(flat_dir, "part_001.parquet"))
+  arrow::write_parquet(mk_tbl(3.0), file.path(flat_dir, "part_002.parquet"))
+  flat_root <- withr::local_tempdir()
+  id_flat1 <- whep:::.nbd_driver_march_identity(
+    utils::modifyList(base_cfg, list(carbon_path = flat_dir)),
+    whep_state = tree
+  )
+  testthat::expect_match(
+    id_flat1$options$carbon_prebuilt_sha256,
+    "^[0-9a-f]{64}$"
+  )
+  whep:::.nbd_write_march_year(flat_root, 2010L, bal, rep, id_flat1)
+  testthat::expect_true(whep:::.nbd_march_has_year(flat_root, 2010L, id_flat1))
+
+  arrow::write_parquet(mk_tbl(9.0), file.path(flat_dir, "part_002.parquet"))
+  id_flat2 <- whep:::.nbd_driver_march_identity(
+    utils::modifyList(base_cfg, list(carbon_path = flat_dir)),
+    whep_state = tree
+  )
+  testthat::expect_error(
+    whep:::.nbd_march_has_year(flat_root, 2010L, id_flat2),
+    class = "whep_nbd_march_incompatible"
+  )
+})
+
+testthat::test_that("per-year prebuilt carbon directory allows adding years and invalidates changed years (#1863)", {
+  root <- withr::local_tempdir()
+  cb_dir <- withr::local_tempdir()
+  cb_dir2 <- withr::local_tempdir()
+  tree <- list(
+    sha = strrep("b", 40L),
+    clean = TRUE,
+    diff_sha256 = NA_character_
+  )
+  cfg <- list(
+    resolution = "grid",
+    loss_methods = list(
+      regime = "yield_split",
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      leaching = "ipcc_fracleach"
+    ),
+    unsupported_fertilizer = "drop",
+    human_n_basis = "total",
+    manure_method = "livestock_intake",
+    cell_support = "year_aware",
+    component_policy = "pool_missing",
+    skip_heavy = FALSE,
+    carbon_source = "prebuilt",
+    carbon_path = cb_dir
+  )
+
+  mk_yr <- function(yr, son) {
+    tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      year = as.integer(yr),
+      land_use = "cropland",
+      son_change_kgn_ha = son,
+      area_ha = 100
+    )
+  }
+  mk_bal <- function(yr) {
+    tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      year = as.integer(yr),
+      n_input_std_t = 10
+    )
+  }
+
+  arrow::write_parquet(
+    mk_yr(2010L, 2.0),
+    file.path(cb_dir, "year=2010.parquet")
+  )
+  id <- whep:::.nbd_driver_march_identity(cfg, whep_state = tree)
+  testthat::expect_identical(id$options$carbon_prebuilt_sha256, "per_year")
+
+  rep_2010 <- whep:::.nbd_stage_row(
+    "carbon_balance",
+    "ok",
+    1,
+    1L,
+    whep:::.nbd_prebuilt_carbon_detail(cb_dir, 2010L)
+  )
+  whep:::.nbd_write_march_year(root, 2010L, mk_bal(2010L), rep_2010, id)
+
+  testthat::expect_true(
+    whep:::.nbd_driver_march_has_year(root, 2010L, id, carbon_path = cb_dir)
+  )
+
+  # Adding year=2011.parquet to the same directory keeps 2010 reusable and lets
+  # 2011 be written to the same balance root.
+  arrow::write_parquet(
+    mk_yr(2011L, 3.0),
+    file.path(cb_dir, "year=2011.parquet")
+  )
+  id_after_add <- whep:::.nbd_driver_march_identity(cfg, whep_state = tree)
+  testthat::expect_identical(id_after_add, id)
+  testthat::expect_true(
+    whep:::.nbd_driver_march_has_year(
+      root,
+      2010L,
+      id_after_add,
+      carbon_path = cb_dir
+    )
+  )
+  testthat::expect_false(
+    whep:::.nbd_driver_march_has_year(
+      root,
+      2011L,
+      id_after_add,
+      carbon_path = cb_dir
+    )
+  )
+  rep_2011 <- whep:::.nbd_stage_row(
+    "carbon_balance",
+    "ok",
+    1,
+    1L,
+    whep:::.nbd_prebuilt_carbon_detail(cb_dir, 2011L)
+  )
+  whep:::.nbd_write_march_year(
+    root,
+    2011L,
+    mk_bal(2011L),
+    rep_2011,
+    id_after_add
+  )
+  testthat::expect_true(
+    whep:::.nbd_driver_march_has_year(
+      root,
+      2011L,
+      id_after_add,
+      carbon_path = cb_dir
+    )
+  )
+
+  # Changing year=2010.parquet invalidates reuse loudly.
+  arrow::write_parquet(
+    mk_yr(2010L, 4.0),
+    file.path(cb_dir, "year=2010.parquet")
+  )
+  testthat::expect_error(
+    whep:::.nbd_driver_march_has_year(root, 2010L, id, carbon_path = cb_dir),
+    class = "whep_nbd_march_incompatible"
+  )
+  testthat::expect_error(
+    whep:::.nbd_driver_march_has_year(root, 2011L, id, carbon_path = cb_dir),
+    class = "whep_nbd_march_incompatible"
+  )
+
+  # Pointing to another directory with different year=2010.parquet refuses reuse.
+  arrow::write_parquet(
+    mk_yr(2010L, 9.0),
+    file.path(cb_dir2, "year=2010.parquet")
+  )
+  testthat::expect_error(
+    whep:::.nbd_driver_march_has_year(root, 2010L, id, carbon_path = cb_dir2),
+    class = "whep_nbd_march_incompatible"
+  )
+
+  # Hive-partitioned directory supports the same per-year add + invalidate cycle.
+  hive_dir <- withr::local_tempdir()
+  hive_root <- withr::local_tempdir()
+  dir.create(file.path(hive_dir, "year=2010"), recursive = TRUE)
+  arrow::write_parquet(
+    dplyr::select(mk_yr(2010L, 1.5), -"year"),
+    file.path(hive_dir, "year=2010", "part.parquet")
+  )
+  id_hive <- whep:::.nbd_driver_march_identity(
+    utils::modifyList(cfg, list(carbon_path = hive_dir)),
+    whep_state = tree
+  )
+  testthat::expect_identical(id_hive$options$carbon_prebuilt_sha256, "per_year")
+  rep_h10 <- whep:::.nbd_stage_row(
+    "carbon_balance",
+    "ok",
+    1,
+    1L,
+    whep:::.nbd_prebuilt_carbon_detail(hive_dir, 2010L)
+  )
+  whep:::.nbd_write_march_year(
+    hive_root,
+    2010L,
+    mk_bal(2010L),
+    rep_h10,
+    id_hive
+  )
+  dir.create(file.path(hive_dir, "year=2011"), recursive = TRUE)
+  arrow::write_parquet(
+    dplyr::select(mk_yr(2011L, 2.5), -"year"),
+    file.path(hive_dir, "year=2011", "part.parquet")
+  )
+  testthat::expect_true(
+    whep:::.nbd_driver_march_has_year(
+      hive_root,
+      2010L,
+      id_hive,
+      carbon_path = hive_dir
+    )
+  )
+  testthat::expect_false(
+    whep:::.nbd_driver_march_has_year(
+      hive_root,
+      2011L,
+      id_hive,
+      carbon_path = hive_dir
+    )
+  )
+  arrow::write_parquet(
+    dplyr::select(mk_yr(2010L, 7.5), -"year"),
+    file.path(hive_dir, "year=2010", "part.parquet")
+  )
+  testthat::expect_error(
+    whep:::.nbd_driver_march_has_year(
+      hive_root,
+      2010L,
+      id_hive,
+      carbon_path = hive_dir
+    ),
+    class = "whep_nbd_march_incompatible"
+  )
+})
+
+testthat::test_that("carbon_march slices record git state, refuse commit/tree mismatch, and never reuse without metadata (#1863)", {
+  tree_a <- list(
+    sha = strrep("a", 40L),
+    clean = TRUE,
+    diff_sha256 = NA_character_
+  )
+  tree_b <- list(
+    sha = strrep("b", 40L),
+    clean = TRUE,
+    diff_sha256 = NA_character_
+  )
+  tree_dirty1 <- list(
+    sha = strrep("a", 40L),
+    clean = FALSE,
+    diff_sha256 = strrep("1", 64L)
+  )
+  tree_dirty2 <- list(
+    sha = strrep("a", 40L),
+    clean = FALSE,
+    diff_sha256 = strrep("2", 64L)
+  )
+
+  mk_soil <- function(build, yrs) {
+    tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      year = as.integer(yrs),
+      land_use = "cropland",
+      son_change_kgn_ha = as.numeric(build),
+      area_ha = 100
+    )
+  }
+
+  # Legacy 4-field metadata (repro from #1863) aborts with mismatch.
+  legacy_dir <- withr::local_tempdir()
+  arrow::write_parquet(
+    mk_soil(1, 2010L),
+    file.path(legacy_dir, "year=2010.parquet")
+  )
+  arrow::write_parquet(
+    mk_soil(1, 2011L),
+    file.path(legacy_dir, "year=2011.parquet")
+  )
+  whep:::.nbd_write_carbon_meta(
+    legacy_dir,
+    list(
+      mode = "continuous",
+      resolution = "grid",
+      spinup_start = 1980L,
+      method_grazing = "lpjml"
+    )
+  )
+  testthat::expect_error(
+    whep:::.nbd_ensure_continuous_carbon(
+      2010:2011,
+      legacy_dir,
+      whep_state = tree_a
+    ),
+    class = "whep_nbd_carbon_cache_mismatch"
+  )
+
+  # Build under tree_a, verify metadata fields + parquet build_id.
+  dir <- withr::local_tempdir()
+  calls <- 0L
+  testthat::local_mocked_bindings(
+    build_carbon_balance = function(years, ...) {
+      calls <<- calls + 1L
+      mk_soil(calls, years)
+    },
+    .package = "whep"
+  )
+  r1 <- whep:::.nbd_ensure_continuous_carbon(
+    2010:2011,
+    dir,
+    whep_state = tree_a
+  )
+  testthat::expect_false(r1$reused)
+  meta <- jsonlite::read_json(
+    file.path(dir, "carbon_march_meta.json"),
+    simplifyVector = FALSE
+  )
+  testthat::expect_identical(meta$whep_commit, tree_a$sha)
+  testthat::expect_true(meta$whep_tree_clean)
+  testthat::expect_null(meta$whep_diff_sha256)
+  testthat::expect_identical(as.integer(unlist(meta$years)), 2010L:2011L)
+  testthat::expect_match(meta$build_id, "^[0-9a-f]{64}$")
+  testthat::expect_identical(
+    whep:::.nbd_carbon_slice_build_id(file.path(dir, "year=2010.parquet")),
+    meta$build_id
+  )
+
+  # Different commit or dirty tree state aborts loudly.
+  testthat::expect_error(
+    whep:::.nbd_ensure_continuous_carbon(2010:2011, dir, whep_state = tree_b),
+    class = "whep_nbd_carbon_cache_mismatch"
+  )
+  testthat::expect_error(
+    whep:::.nbd_ensure_continuous_carbon(
+      2010:2011,
+      dir,
+      whep_state = tree_dirty1
+    ),
+    class = "whep_nbd_carbon_cache_mismatch"
+  )
+
+  # Missing carbon_march_meta.json must NEVER reuse orphan slices.
+  unlink(file.path(dir, "carbon_march_meta.json"))
+  r2 <- whep:::.nbd_ensure_continuous_carbon(
+    2010:2011,
+    dir,
+    whep_state = tree_a
+  )
+  testthat::expect_false(r2$reused)
+  testthat::expect_identical(calls, 2L)
+  testthat::expect_equal(
+    whep:::.nbd_read_carbon_slice(dir, 2010L)$son_change_kgn_ha,
+    2
+  )
+
+  # Tampering with a slice file on disk prevents reuse and triggers rebuild.
+  arrow::write_parquet(mk_soil(99, 2011L), file.path(dir, "year=2011.parquet"))
+  r3 <- whep:::.nbd_ensure_continuous_carbon(
+    2010:2011,
+    dir,
+    whep_state = tree_a
+  )
+  testthat::expect_false(r3$reused)
+  testthat::expect_identical(calls, 3L)
+  testthat::expect_equal(
+    whep:::.nbd_read_carbon_slice(dir, 2011L)$son_change_kgn_ha,
+    3
+  )
+
+  # Dirty tree diff changes also abort loudly.
+  dirty_dir <- withr::local_tempdir()
+  whep:::.nbd_ensure_continuous_carbon(
+    2010:2011,
+    dirty_dir,
+    whep_state = tree_dirty1
+  )
+  testthat::expect_error(
+    whep:::.nbd_ensure_continuous_carbon(
+      2010:2011,
+      dirty_dir,
+      whep_state = tree_dirty2
+    ),
+    class = "whep_nbd_carbon_cache_mismatch"
+  )
+})
+
+testthat::test_that("forced carbon_march rebuilds cannot mix slices after mid-write crash or shorter span (#1863)", {
+  tree <- list(
+    sha = strrep("c", 40L),
+    clean = TRUE,
+    diff_sha256 = NA_character_
+  )
+  soil <- function(build, yrs) {
+    tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      year = as.integer(yrs),
+      land_use = "cropland",
+      son_change_kgn_ha = as.numeric(build),
+      area_ha = 100
+    )
+  }
+  march <- function(dir, yrs, build, has = yrs, force = FALSE) {
+    testthat::with_mocked_bindings(
+      whep:::.nbd_ensure_continuous_carbon(
+        yrs,
+        dir,
+        force = force,
+        whep_state = tree
+      ),
+      build_carbon_balance = function(...) soil(build, has),
+      .package = "whep"
+    )
+  }
+  builds <- function(dir, yrs) {
+    vapply(
+      yrs,
+      \(y) whep:::.nbd_read_carbon_slice(dir, y)$son_change_kgn_ha[[1L]],
+      numeric(1L)
+    )
+  }
+
+  # Repro 1: forced rebuild crashes mid-write (year 1963 missing).
+  dir1 <- withr::local_tempdir()
+  invisible(march(dir1, 1961:1963, build = 1))
+  testthat::expect_equal(builds(dir1, 1961:1963), c(1, 1, 1))
+  testthat::expect_error(
+    march(dir1, 1961:1963, build = 2, has = 1961:1962, force = TRUE),
+    class = "whep_nbd_carbon_missing_year"
+  )
+  testthat::expect_false(file.exists(file.path(dir1, "carbon_march_meta.json")))
+  again1 <- march(dir1, 1961:1963, build = 3)
+  testthat::expect_false(again1$reused)
+  testthat::expect_equal(builds(dir1, 1961:1963), c(3, 3, 3))
+
+  # Repro 2: shorter forced rebuild (1961:1962 after 1961:1963), no error.
+  dir2 <- withr::local_tempdir()
+  invisible(march(dir2, 1961:1963, build = 1))
+  b1_1963 <- file.path(withr::local_tempdir(), "year=1963.parquet")
+  file.copy(file.path(dir2, "year=1963.parquet"), b1_1963)
+  res_short <- march(dir2, 1961:1962, build = 2, force = TRUE)
+  testthat::expect_false(res_short$reused)
+  testthat::expect_false(file.exists(file.path(dir2, "year=1963.parquet")))
+  again2 <- march(dir2, 1961:1963, build = 3)
+  testthat::expect_false(again2$reused)
+  testthat::expect_equal(builds(dir2, 1961:1963), c(3, 3, 3))
+
+  # Even if an old build-1 slice is manually placed back after a shorter build,
+  # years + build_id verification still refuses reuse.
+  invisible(march(dir2, 1961:1962, build = 4, force = TRUE))
+  file.copy(b1_1963, file.path(dir2, "year=1963.parquet"))
+  again2b <- march(dir2, 1961:1963, build = 5)
+  testthat::expect_false(again2b$reused)
+  testthat::expect_equal(builds(dir2, 1961:1963), c(5, 5, 5))
+
+  # Non-forced subset (1961:1962) of a consistent build (1961:1963) still reuses.
+  sub_ok <- march(dir2, 1961:1962, build = 6, force = FALSE)
+  testthat::expect_true(sub_ok$reused)
+  testthat::expect_equal(builds(dir2, 1961:1962), c(5, 5))
+
+  # Forced rebuild crashing inside build_carbon_balance invalidates old meta.
+  testthat::expect_error(
+    testthat::with_mocked_bindings(
+      whep:::.nbd_ensure_continuous_carbon(
+        1961:1963,
+        dir2,
+        force = TRUE,
+        whep_state = tree
+      ),
+      build_carbon_balance = function(...) cli::cli_abort("soil crash"),
+      .package = "whep"
+    ),
+    "soil crash"
+  )
+  testthat::expect_false(file.exists(file.path(dir2, "carbon_march_meta.json")))
+  recovered <- march(dir2, 1961:1963, build = 7)
+  testthat::expect_false(recovered$reused)
+  testthat::expect_equal(builds(dir2, 1961:1963), c(7, 7, 7))
+})
+
+testthat::test_that(".nbd_check_series_carbon aborts before year 1 on any carbon_balance failure and allows skip (#1860)", {
+  # Exact repro from #1860: irrigation and LUH2 horizon failures block.
+  for (cls in c(
+    "whep_polity_input_irrigation|rlang_error|error|condition",
+    "whep_luh2_horizon|rlang_error|error|condition",
+    "rlang_error|error|condition"
+  )) {
+    rep <- whep:::.nbd_stage_row(
+      "carbon_balance",
+      "FAIL",
+      1,
+      NA_integer_,
+      "soil carbon failed",
+      NULL,
+      NULL
+    )
+    rep$error_class <- cls
+    testthat::expect_identical(nrow(whep:::.nbd_blocking_failures(rep)), 1L)
+    testthat::expect_identical(nrow(whep:::.nbd_carried_gaps(rep)), 0L)
+  }
+
+  testthat::expect_true(
+    "whep_polity_input_irrigation" %in% whep:::.nbd_fatal_error_classes()
+  )
+  testthat::expect_true(
+    "whep_luh2_horizon" %in% whep:::.nbd_fatal_error_classes()
+  )
+
+  # Series guard aborts before year 1 and preserves domain error classes.
+  fail_irr <- list(
+    label = "carbon_balance",
+    status = "FAIL",
+    detail = "Positive irrigation targets require supplied physical irrigation",
+    error_class = "whep_polity_input_irrigation|rlang_error|error|condition"
+  )
+  testthat::expect_error(
+    whep:::.nbd_check_series_carbon(fail_irr),
+    class = "whep_nbd_carbon_failed"
+  )
+  testthat::expect_error(
+    whep:::.nbd_check_series_carbon(fail_irr),
+    class = "whep_polity_input_irrigation"
+  )
+
+  fail_luh2 <- list(
+    label = "carbon_balance",
+    status = "FAIL",
+    detail = "LUH2 ends at 2022",
+    error_class = "whep_luh2_horizon|rlang_error|error|condition"
+  )
+  testthat::expect_error(
+    whep:::.nbd_check_series_carbon(fail_luh2),
+    class = "whep_luh2_horizon"
+  )
+
+  fail_generic <- list(
+    label = "carbon_balance",
+    status = "FAIL",
+    detail = "unexpected error",
+    error_class = "simpleError|error|condition"
+  )
+  testthat::expect_error(
+    whep:::.nbd_check_series_carbon(fail_generic),
+    class = "whep_nbd_carbon_failed"
+  )
+
+  # WHEP_NBD_SKIP_HEAVY=1 produces status == "skip", which passes cleanly.
+  skip_stage <- list(
+    label = "carbon_balance",
+    status = "skip",
+    detail = "WHEP_NBD_SKIP_HEAVY set",
+    error_class = NA_character_
+  )
+  testthat::expect_identical(
+    whep:::.nbd_check_series_carbon(skip_stage),
+    skip_stage
+  )
+  ok_stage <- list(label = "carbon_balance", status = "ok")
+  testthat::expect_identical(
+    whep:::.nbd_check_series_carbon(ok_stage),
+    ok_stage
+  )
+  testthat::expect_null(whep:::.nbd_check_series_carbon(NULL))
+})
+
+testthat::test_that("prebuilt SHA-256 validation, legacy manifest, missing year file, and flat RDS edge cases (#1863)", {
+  tree <- list(
+    sha = strrep("d", 40L),
+    clean = TRUE,
+    diff_sha256 = NA_character_
+  )
+  base_cfg <- list(
+    resolution = "grid",
+    loss_methods = list(
+      regime = "none",
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      leaching = "ipcc_fracleach"
+    ),
+    unsupported_fertilizer = "drop",
+    human_n_basis = "total",
+    manure_method = "livestock_intake",
+    cell_support = "year_aware",
+    component_policy = "pool_missing",
+    skip_heavy = FALSE
+  )
+  dir <- withr::local_tempdir()
+  tbl <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    land_use = "cropland",
+    son_change_kgn_ha = 1.5,
+    area_ha = 100
+  )
+  pq <- file.path(dir, "cb.parquet")
+  arrow::write_parquet(tbl, pq)
+
+  # carbon_source = "built" conflicts with carbon_path or carbon_prebuilt_sha256.
+  testthat::expect_error(
+    whep:::.nbd_driver_march_identity(
+      utils::modifyList(base_cfg, list(carbon_path = pq)),
+      whep_state = tree
+    ),
+    "conflicts"
+  )
+  testthat::expect_error(
+    whep:::.nbd_driver_march_identity(
+      utils::modifyList(
+        base_cfg,
+        list(carbon_prebuilt_sha256 = strrep("a", 64L))
+      ),
+      whep_state = tree
+    ),
+    "conflicts"
+  )
+
+  # Explicit carbon_prebuilt_sha256 validation and mismatch against carbon_path.
+  id_explicit <- whep:::.nbd_driver_march_identity(
+    utils::modifyList(
+      base_cfg,
+      list(
+        carbon_source = "prebuilt",
+        carbon_prebuilt_sha256 = unname(tools::sha256sum(pq))
+      )
+    ),
+    whep_state = tree
+  )
+  testthat::expect_identical(
+    id_explicit$options$carbon_prebuilt_sha256,
+    unname(tools::sha256sum(pq))
+  )
+  testthat::expect_error(
+    whep:::.nbd_driver_march_identity(
+      utils::modifyList(
+        base_cfg,
+        list(carbon_source = "prebuilt", carbon_prebuilt_sha256 = "not-a-sha")
+      ),
+      whep_state = tree
+    ),
+    class = "whep_nbd_prebuilt_carbon"
+  )
+  testthat::expect_error(
+    whep:::.nbd_driver_march_identity(
+      utils::modifyList(
+        base_cfg,
+        list(
+          carbon_source = "prebuilt",
+          carbon_path = pq,
+          carbon_prebuilt_sha256 = strrep("0", 64L)
+        )
+      ),
+      whep_state = tree
+    ),
+    class = "whep_nbd_prebuilt_carbon"
+  )
+
+  # Flat RDS directory with 4-digit part numbers (0001, 0002) is NOT per_year.
+  rds_flat <- file.path(dir, "rds_flat")
+  dir.create(rds_flat)
+  saveRDS(tbl, file.path(rds_flat, "part_0001.rds"))
+  saveRDS(
+    dplyr::mutate(tbl, year = 2011L),
+    file.path(rds_flat, "part_0002.rds")
+  )
+  testthat::expect_match(
+    whep:::.nbd_prebuilt_carbon_sha256(rds_flat),
+    "^[0-9a-f]{64}$"
+  )
+  testthat::expect_equal(
+    nrow(whep:::.nbd_read_prebuilt_carbon(rds_flat, 2010L, "grid")),
+    1L
+  )
+
+  # Legacy per-year manifest missing sha256= in detail, and removed year file.
+  yr_dir <- file.path(dir, "yearly")
+  dir.create(yr_dir)
+  arrow::write_parquet(tbl, file.path(yr_dir, "year=2010.parquet"))
+  id_yr <- whep:::.nbd_driver_march_identity(
+    utils::modifyList(
+      base_cfg,
+      list(carbon_source = "prebuilt", carbon_path = yr_dir)
+    ),
+    whep_state = tree
+  )
+  bal <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    n_input_std_t = 10
+  )
+  legacy_root <- withr::local_tempdir()
+  legacy_rep <- whep:::.nbd_stage_row(
+    "carbon_balance",
+    "ok",
+    1,
+    1L,
+    "carbon_source = prebuilt (no checksum)"
+  )
+  whep:::.nbd_write_march_year(legacy_root, 2010L, bal, legacy_rep, id_yr)
+  testthat::expect_error(
+    whep:::.nbd_driver_march_has_year(
+      legacy_root,
+      2010L,
+      id_yr,
+      carbon_path = yr_dir
+    ),
+    class = "whep_nbd_march_incompatible"
+  )
+
+  # Target year recorded in manifest but removed from per-year directory aborts.
+  good_root <- withr::local_tempdir()
+  good_rep <- whep:::.nbd_stage_row(
+    "carbon_balance",
+    "ok",
+    1,
+    1L,
+    whep:::.nbd_prebuilt_carbon_detail(yr_dir, 2010L)
+  )
+  whep:::.nbd_write_march_year(good_root, 2010L, bal, good_rep, id_yr)
+  arrow::write_parquet(
+    dplyr::mutate(tbl, year = 2011L),
+    file.path(yr_dir, "year=2011.parquet")
+  )
+  unlink(file.path(yr_dir, "year=2010.parquet"))
+  testthat::expect_error(
+    whep:::.nbd_driver_march_has_year(
+      good_root,
+      2010L,
+      id_yr,
+      carbon_path = yr_dir
+    ),
+    class = "whep_nbd_march_incompatible"
+  )
+
+  # Invalid whep_state aborts cleanly.
+  testthat::expect_error(
+    whep:::.nbd_ensure_continuous_carbon(
+      2010L,
+      file.path(dir, "bad_state"),
+      whep_state = list(sha = "", clean = TRUE)
+    ),
+    "whep_state"
+  )
 })

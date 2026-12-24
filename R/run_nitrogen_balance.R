@@ -4,38 +4,72 @@
 # it directly (the same reason .n_drop_uncelled_fertilizer() lives in
 # R/n_balance_spatialize.R rather than in the driver itself).
 
-# Stages the driver tolerates failing: build_n_inputs() answers their
-# absence with an empty term rather than an error, so the balance still
-# builds, just without that term. carbon_balance is the only one: it is the
-# driver's heaviest stage (minutes of runtime, a 537 MB LPJmL pin, and every
-# gridded LUH2/HWSD/climate reader build_carbon_balance() touches), and its
-# own som_mineralization stream already treats "nothing to report" as a real
-# observation rather than only a symptom -- .n_inputs_som() keeps
-# son_change_kgn_ha > 0 rows only (R/n_balance_inputs.R), so a cell-year with
-# no net mineralization contributes zero whether carbon_balance ran or not.
-#
-# livestock_intake used to be tolerated for the same shape of reason
-# (whep#1025 made get_wide_cbs() unreachable), but that was fixed by
-# fdcdf7e2 and the chain has since run to completion (whep#1289): a failure
-# is now a real defect, not an expected gap, and must block the balance
-# rather than silently zero-filling the manure and intake terms.
+# Stages the driver tolerates failing: none (#1860). Both livestock_intake
+# (#1289) and carbon_balance (#1860) are major terms of the balance, so a
+# failure must block writing the balance rather than silently zero-filling
+# manure or soil nitrogen mineralization. WHEP_NBD_SKIP_HEAVY=1 remains the
+# explicit way to skip heavy stages (recorded as "skip", listed in Section 5b).
 .nbd_tolerated_stages <- function() {
-  c("carbon_balance")
+  character()
 }
 
-# Input-contract error classes that indicate a schema or territorial-key defect
-# rather than a missing optional local surface (#1812). A stage failing with
-# one of these classes blocks the run even when listed in
-# .nbd_tolerated_stages().
+# Input-contract error classes that indicate a schema, horizon, or
+# territorial-key defect rather than a missing optional local surface (#1812,
+# #1860). A stage failing with one of these classes blocks the run even when
+# an explicit `tolerated` override lists that stage.
 .nbd_fatal_error_classes <- function() {
   c(
     "whep_polity_key",
     "whep_polity_support",
+    "whep_polity_input_irrigation",
+    "whep_luh2_horizon",
     "whep_crop_allocation_identity",
     "whep_crop_component_coverage",
     "whep_crop_allocation_year",
     "whep_nbd_prebuilt_carbon",
     "whep_nbd_carbon_cache_mismatch"
+  )
+}
+
+# Abort before entering year 1 when the upfront continuous soil-carbon march
+# failed (#1860). Explicit WHEP_NBD_SKIP_HEAVY skips (`status == "skip"`) pass.
+.nbd_check_series_carbon <- function(series_carbon) {
+  if (is.null(series_carbon) || !identical(series_carbon$status, "FAIL")) {
+    return(invisible(series_carbon))
+  }
+  detail <- series_carbon$detail %||% "unknown error"
+  cls <- .nbd_series_error_classes(series_carbon$error_class)
+  cli::cli_abort(
+    c(
+      "Continuous soil carbon march failed; stopping before building any
+       nitrogen balance year.",
+      x = "{detail}",
+      i = "Set {.envvar WHEP_NBD_SKIP_HEAVY}=1 to explicitly skip the soil
+           carbon stage."
+    ),
+    class = c("whep_nbd_carbon_failed", cls)
+  )
+}
+
+.nbd_series_error_classes <- function(error_class) {
+  if (
+    !is.character(error_class) ||
+      length(error_class) != 1L ||
+      is.na(error_class) ||
+      !nzchar(error_class)
+  ) {
+    return(character())
+  }
+  tokens <- strsplit(error_class, "|", fixed = TRUE)[[1L]]
+  setdiff(
+    tokens,
+    c(
+      "rlang_error",
+      "simpleError",
+      "error",
+      "condition",
+      "whep_nbd_carbon_failed"
+    )
   )
 }
 
@@ -379,6 +413,7 @@
     )
   }
   carbon_spinup_start <- .nbd_parse_spinup_start(config$carbon_spinup_start)
+  carbon_prebuilt_sha256 <- .nbd_prebuilt_sha256_option(config, carbon_source)
   .nbd_march_identity(
     whep_state,
     list(
@@ -393,9 +428,160 @@
       skip_heavy = config$skip_heavy,
       carbon_source = carbon_source,
       carbon_mode = carbon_mode,
-      carbon_spinup_start = carbon_spinup_start
+      carbon_spinup_start = carbon_spinup_start,
+      carbon_prebuilt_sha256 = carbon_prebuilt_sha256
     )
   )
+}
+
+.nbd_prebuilt_sha256_option <- function(config, carbon_source) {
+  path_raw <- config$carbon_path
+  has_path <- !is.null(path_raw) &&
+    length(path_raw) == 1L &&
+    !is.na(path_raw) &&
+    nzchar(trimws(as.character(path_raw)))
+  sha_raw <- config$carbon_prebuilt_sha256
+  has_sha <- !is.null(sha_raw) &&
+    !(length(sha_raw) == 1L && is.na(sha_raw))
+  if (carbon_source == "built") {
+    if (has_path || has_sha) {
+      cli::cli_abort(
+        "{.arg carbon_source} = {.val built} conflicts with
+         {.arg carbon_path} or {.arg carbon_prebuilt_sha256}."
+      )
+    }
+    return(NA_character_)
+  }
+  if (!has_path && !has_sha) {
+    .nbd_prebuilt_abort(
+      "{.arg carbon_source} = {.val prebuilt} requires {.arg carbon_path} or
+       {.arg carbon_prebuilt_sha256} in the march identity."
+    )
+  }
+  if (has_sha) {
+    .nbd_validate_prebuilt_sha(sha_raw)
+  }
+  if (has_path) {
+    computed <- .nbd_prebuilt_carbon_sha256(trimws(as.character(path_raw)))
+    if (has_sha && !identical(computed, sha_raw)) {
+      .nbd_prebuilt_abort(
+        "Supplied {.arg carbon_prebuilt_sha256} does not match
+         {.file {path_raw}}."
+      )
+    }
+    return(computed)
+  }
+  sha_raw
+}
+
+.nbd_validate_prebuilt_sha <- function(value) {
+  ok <- is.character(value) &&
+    length(value) == 1L &&
+    !is.na(value) &&
+    grepl("^([0-9a-f]{64}|per_year)$", value)
+  if (!ok) {
+    .nbd_prebuilt_abort(
+      "{.arg carbon_prebuilt_sha256} must be a 64-character hex SHA-256 or
+       {.val per_year}, not {.val {value}}."
+    )
+  }
+  invisible(value)
+}
+
+# Check whether `year` is already written under `root`, including per-year
+# prebuilt carbon content checksums when `carbon_path` is a yearly directory
+# (#1863).
+.nbd_driver_march_has_year <- function(
+  root,
+  year,
+  identity,
+  carbon_path = NULL
+) {
+  yr <- as.integer(year)
+  has <- .nbd_march_has_year(root, yr, identity)
+  if (!identical(identity$options$carbon_prebuilt_sha256, "per_year")) {
+    return(has)
+  }
+  manifest <- .nbd_march_read(root, identity)
+  if (is.null(manifest)) {
+    return(FALSE)
+  }
+  .nbd_check_per_year_carbon(manifest, yr, carbon_path, root)
+  has
+}
+
+.nbd_check_per_year_carbon <- function(manifest, year, carbon_path, root) {
+  .nbd_prebuilt_check_path(carbon_path)
+  written_years <- sort(unique(purrr::map_int(
+    manifest$partitions,
+    \(part) as.integer(part$year)
+  )))
+  purrr::walk(written_years, \(wy) {
+    .nbd_check_written_year_sha(manifest, wy, year, carbon_path, root)
+  })
+  invisible(TRUE)
+}
+
+.nbd_check_written_year_sha <- function(
+  manifest,
+  written_year,
+  target_year,
+  carbon_path,
+  root
+) {
+  rec_sha <- .nbd_manifest_prebuilt_sha(manifest, written_year)
+  resolved <- .nbd_prebuilt_resolve(carbon_path, year = written_year)
+  if (length(resolved$files) == 0L) {
+    if (identical(written_year, target_year)) {
+      cli::cli_abort(
+        c(
+          "Year {written_year} in {.file {root}} has no matching pre-built
+           carbon file in {.file {carbon_path}}.",
+          i = "Choose another balance root, remove the old one, or set
+               {.envvar WHEP_NBD_MARCH_FORCE}=1."
+        ),
+        class = "whep_nbd_march_incompatible"
+      )
+    }
+    return(invisible(NULL))
+  }
+  cur_sha <- .nbd_prebuilt_carbon_sha256(carbon_path, year = written_year)
+  if (is.na(rec_sha) || !identical(rec_sha, cur_sha)) {
+    cli::cli_abort(
+      c(
+        "Year {written_year} in {.file {root}} was built from a different
+         pre-built carbon table.",
+        i = "Choose another balance root, remove the old one, or set
+             {.envvar WHEP_NBD_MARCH_FORCE}=1."
+      ),
+      class = "whep_nbd_march_incompatible"
+    )
+  }
+  invisible(NULL)
+}
+
+.nbd_prebuilt_carbon_detail <- function(path, year) {
+  sha <- .nbd_prebuilt_carbon_sha256(path, year = year)
+  paste0("carbon_source = prebuilt (", path, "; sha256=", sha, ")")
+}
+
+.nbd_manifest_prebuilt_sha <- function(manifest, year) {
+  yr_report <- manifest$driver_report[[as.character(as.integer(year))]]
+  if (is.null(yr_report) || is.null(yr_report$stages)) {
+    return(NA_character_)
+  }
+  stages <- purrr::keep(yr_report$stages, \(st) {
+    identical(st$input, "carbon_balance") && identical(st$status, "ok")
+  })
+  if (length(stages) == 0L) {
+    return(NA_character_)
+  }
+  detail <- stages[[1L]]$detail
+  if (!is.character(detail) || length(detail) != 1L || is.na(detail)) {
+    return(NA_character_)
+  }
+  hit <- stringr::str_match(detail, "sha256=([0-9a-f]{64})")
+  hit[1L, 2L]
 }
 
 .nbd_parse_spinup_start <- function(value) {
@@ -588,6 +774,57 @@
   )
 }
 
+.nbd_build_id_env <- new.env(parent = emptyenv())
+.nbd_build_id_env$seq <- 0L
+
+.nbd_carbon_build_id <- function() {
+  .nbd_build_id_env$seq <- .nbd_build_id_env$seq + 1L
+  stamp <- format(Sys.time(), tz = "UTC", "%Y%m%dT%H%M%OS6Z")
+  .sjr_text_sha256(c(
+    stamp,
+    as.character(Sys.getpid()),
+    as.character(.nbd_build_id_env$seq),
+    tempfile("nbd_cb_")
+  ))
+}
+
+.nbd_check_whep_state <- function(whep_state) {
+  ok_sha <- is.list(whep_state) &&
+    is.character(whep_state$sha) &&
+    length(whep_state$sha) == 1L &&
+    !is.na(whep_state$sha) &&
+    nzchar(whep_state$sha)
+  ok_clean <- is.list(whep_state) &&
+    is.logical(whep_state$clean) &&
+    length(whep_state$clean) == 1L &&
+    !is.na(whep_state$clean)
+  if (!ok_sha || !ok_clean) {
+    cli::cli_abort(
+      "{.arg whep_state} must be a list with non-empty {.field sha} and
+       logical {.field clean}."
+    )
+  }
+  invisible(whep_state)
+}
+
+.nbd_carbon_meta_expected <- function(
+  resolution,
+  spinup_start,
+  method_grazing,
+  whep_state
+) {
+  .nbd_check_whep_state(whep_state)
+  list(
+    mode = "continuous",
+    resolution = resolution,
+    spinup_start = as.integer(spinup_start),
+    method_grazing = method_grazing,
+    whep_commit = whep_state$sha,
+    whep_tree_clean = whep_state$clean,
+    whep_diff_sha256 = whep_state$diff_sha256 %||% NA_character_
+  )
+}
+
 .nbd_carbon_slice_path <- function(carbon_dir, year) {
   file.path(carbon_dir, paste0("year=", as.integer(year), ".parquet"))
 }
@@ -603,16 +840,19 @@
   }
   rlang::check_installed("jsonlite", "to read carbon march cache metadata")
   stored <- jsonlite::read_json(meta_path, simplifyVector = FALSE)
+  missing_keys <- setdiff(names(expected), names(stored))
   if (
-    !identical(
-      .nbd_march_json(stored[names(expected)]),
-      .nbd_march_json(expected)
-    )
+    length(missing_keys) > 0L ||
+      !identical(
+        .nbd_march_json(stored[names(expected)]),
+        .nbd_march_json(expected)
+      )
   ) {
     cli::cli_abort(
       c(
         "Cached carbon march at {.file {carbon_dir}} was built with different
-         parameters (spinup_start, resolution, or grazing method).",
+         parameters or WHEP code state (commit, tree state, spinup_start,
+         resolution, or grazing method).",
         i = "Use a separate {.envvar WHEP_NBD_MARCH_ROOT}, remove
              {.file {carbon_dir}}, or set {.envvar WHEP_NBD_MARCH_FORCE}=1."
       ),
@@ -620,6 +860,80 @@
     )
   }
   invisible(stored)
+}
+
+.nbd_carbon_slice_build_id <- function(path) {
+  tryCatch(
+    {
+      rdr <- arrow::ParquetFileReader$create(path)
+      rdr$GetSchema()$metadata$whep_carbon_build_id
+    },
+    error = function(e) NULL
+  )
+}
+
+.nbd_carbon_slice_valid <- function(carbon_dir, year, stored) {
+  path <- .nbd_carbon_slice_path(carbon_dir, year)
+  if (!file.exists(path)) {
+    return(FALSE)
+  }
+  yr_key <- as.character(as.integer(year))
+  expected_sha <- stored$slice_sha256[[yr_key]]
+  if (
+    !is.character(expected_sha) ||
+      length(expected_sha) != 1L ||
+      !identical(unname(tools::sha256sum(path)), expected_sha)
+  ) {
+    return(FALSE)
+  }
+  identical(.nbd_carbon_slice_build_id(path), stored$build_id)
+}
+
+.nbd_carbon_cache_reusable <- function(stored, carbon_dir, target_years) {
+  if (is.null(stored)) {
+    return(FALSE)
+  }
+  build_id <- stored$build_id
+  ok_bid <- is.character(build_id) &&
+    length(build_id) == 1L &&
+    !is.na(build_id) &&
+    nzchar(build_id)
+  if (!ok_bid) {
+    return(FALSE)
+  }
+  stored_years <- suppressWarnings(as.integer(unlist(stored$years)))
+  if (
+    length(stored_years) == 0L ||
+      anyNA(stored_years) ||
+      !all(as.integer(target_years) %in% stored_years)
+  ) {
+    return(FALSE)
+  }
+  all(vapply(
+    as.integer(target_years),
+    \(yr) .nbd_carbon_slice_valid(carbon_dir, yr, stored),
+    logical(1L)
+  ))
+}
+
+.nbd_clear_carbon_cache <- function(carbon_dir) {
+  if (!dir.exists(carbon_dir)) {
+    return(invisible(NULL))
+  }
+  meta_path <- .nbd_carbon_meta_path(carbon_dir)
+  if (file.exists(meta_path)) {
+    unlink(meta_path)
+  }
+  stale <- list.files(
+    carbon_dir,
+    pattern = "^year=[0-9]{4}\\.parquet(\\.tmp)?$",
+    full.names = TRUE,
+    ignore.case = TRUE
+  )
+  if (length(stale) > 0L) {
+    unlink(stale)
+  }
+  invisible(NULL)
 }
 
 .nbd_write_carbon_meta <- function(carbon_dir, meta) {
@@ -690,7 +1004,12 @@
   tbl
 }
 
-.nbd_write_one_carbon_slice <- function(slice, yr, carbon_dir) {
+.nbd_write_one_carbon_slice <- function(
+  slice,
+  yr,
+  carbon_dir,
+  build_id = NULL
+) {
   if (nrow(slice) == 0L) {
     cli::cli_abort(
       "Carbon balance contains no rows for target year {.val {yr}}.",
@@ -699,68 +1018,87 @@
   }
   dest <- .nbd_carbon_slice_path(carbon_dir, yr)
   tmp <- paste0(dest, ".tmp")
-  arrow::write_parquet(slice, tmp)
+  out <- arrow::arrow_table(slice)
+  if (!is.null(build_id)) {
+    out$metadata <- c(out$metadata, list(whep_carbon_build_id = build_id))
+  }
+  arrow::write_parquet(out, tmp)
   .nbd_march_install(tmp, dest)
+  unname(tools::sha256sum(dest))
 }
 
 .nbd_write_carbon_slices <- function(
   cb_out,
   target_years,
   carbon_dir,
-  resolution
+  resolution,
+  build_id = NULL
 ) {
   required <- .nbd_prebuilt_required_cols(resolution)
   if (is.data.frame(cb_out)) {
     .nbd_prebuilt_check_cols(names(cb_out), required, "build_carbon_balance()")
     cb_tbl <- tibble::as_tibble(cb_out)
-    invisible(lapply(target_years, \(yr) {
-      slice <- dplyr::filter(cb_tbl, .data$year == !!yr)
-      .nbd_write_one_carbon_slice(slice, yr, carbon_dir)
-    }))
+    hashes <- vapply(
+      target_years,
+      \(yr) {
+        slice <- dplyr::filter(cb_tbl, .data$year == !!yr)
+        .nbd_write_one_carbon_slice(slice, yr, carbon_dir, build_id = build_id)
+      },
+      character(1L)
+    )
     rm(cb_tbl)
   } else if (is.character(cb_out) && length(cb_out) > 0L) {
-    invisible(lapply(target_years, \(yr) {
-      slice <- .nbd_prebuilt_read_parquet(
-        cb_out,
-        yr,
-        required,
-        path = dirname(cb_out[[1L]])
-      )
-      .nbd_write_one_carbon_slice(slice, yr, carbon_dir)
-    }))
+    hashes <- vapply(
+      target_years,
+      \(yr) {
+        slice <- .nbd_prebuilt_read_parquet(
+          cb_out,
+          yr,
+          required,
+          path = dirname(cb_out[[1L]])
+        )
+        .nbd_write_one_carbon_slice(slice, yr, carbon_dir, build_id = build_id)
+      },
+      character(1L)
+    )
   } else {
     cli::cli_abort(
       "Unexpected return type from {.fn build_carbon_balance}:
        {.obj_type_friendly {cb_out}}."
     )
   }
-  invisible(target_years)
+  stats::setNames(as.list(hashes), as.character(as.integer(target_years)))
+}
+
+.nbd_check_carbon_dir_args <- function(carbon_dir, force) {
+  ok_dir <- is.character(carbon_dir) &&
+    length(carbon_dir) == 1L &&
+    !is.na(carbon_dir) &&
+    nzchar(carbon_dir)
+  if (!ok_dir) {
+    cli::cli_abort("{.arg carbon_dir} must be a non-empty directory path.")
+  }
+  if (!is.logical(force) || length(force) != 1L || is.na(force)) {
+    cli::cli_abort("{.arg force} must be {.code TRUE} or {.code FALSE}.")
+  }
+  invisible(TRUE)
 }
 
 # Run one continuous soil-carbon march across `years` and persist per-year
 # parquet slices in `carbon_dir` (`year=<Y>.parquet`) so resumed or multi-year
 # runs read one year at a time without recomputing or holding all years in RAM
-# (#1826).
+# (#1826, #1863).
 .nbd_ensure_continuous_carbon <- function(
   years,
   carbon_dir,
   resolution = "grid",
   spinup_years = 30L,
   method_grazing = "lpjml",
-  force = FALSE
+  force = FALSE,
+  whep_state = .nbd_whep_state()
 ) {
   resolution <- rlang::arg_match0(resolution, c("grid", "polity"))
-  if (
-    !is.character(carbon_dir) ||
-      length(carbon_dir) != 1L ||
-      is.na(carbon_dir) ||
-      !nzchar(carbon_dir)
-  ) {
-    cli::cli_abort("{.arg carbon_dir} must be a non-empty directory path.")
-  }
-  if (!is.logical(force) || length(force) != 1L || is.na(force)) {
-    cli::cli_abort("{.arg force} must be {.code TRUE} or {.code FALSE}.")
-  }
+  .nbd_check_carbon_dir_args(carbon_dir, force)
   plan <- .nbd_carbon_march_plan(
     years,
     spinup_years = spinup_years,
@@ -770,15 +1108,15 @@
     .nbd_carbon_slice_path(carbon_dir, plan$target_years),
     as.character(plan$target_years)
   )
-  meta <- list(
-    mode = "continuous",
+  expected <- .nbd_carbon_meta_expected(
     resolution = resolution,
     spinup_start = plan$spinup_start,
-    method_grazing = method_grazing
+    method_grazing = method_grazing,
+    whep_state = whep_state
   )
   if (!force) {
-    .nbd_check_carbon_meta(carbon_dir, meta)
-    if (all(file.exists(slice_paths))) {
+    stored <- .nbd_check_carbon_meta(carbon_dir, expected)
+    if (.nbd_carbon_cache_reusable(stored, carbon_dir, plan$target_years)) {
       return(list(
         dir = carbon_dir,
         files = slice_paths,
@@ -788,6 +1126,9 @@
     }
   }
   dir.create(carbon_dir, recursive = TRUE, showWarnings = FALSE)
+  if (force && file.exists(.nbd_carbon_meta_path(carbon_dir))) {
+    unlink(.nbd_carbon_meta_path(carbon_dir))
+  }
   blocks_dir <- tempfile("whep_nbd_cb_blocks_")
   on.exit(unlink(blocks_dir, recursive = TRUE), add = TRUE)
   cb_out <- .nbd_invoke_carbon_builder(
@@ -796,9 +1137,25 @@
     method_grazing = method_grazing,
     output_dir = blocks_dir
   )
-  .nbd_write_carbon_slices(cb_out, plan$target_years, carbon_dir, resolution)
+  .nbd_clear_carbon_cache(carbon_dir)
+  build_id <- .nbd_carbon_build_id()
+  slice_sha256 <- .nbd_write_carbon_slices(
+    cb_out,
+    plan$target_years,
+    carbon_dir,
+    resolution,
+    build_id = build_id
+  )
   rm(cb_out)
   gc(verbose = FALSE)
+  meta <- c(
+    expected,
+    list(
+      years = I(as.integer(plan$target_years)),
+      build_id = build_id,
+      slice_sha256 = slice_sha256
+    )
+  )
   .nbd_write_carbon_meta(carbon_dir, meta)
   list(
     dir = carbon_dir,
@@ -890,19 +1247,28 @@
 .nbd_read_prebuilt_carbon <- function(path, year, resolution = "grid") {
   resolution <- rlang::arg_match0(resolution, c("grid", "polity"))
   year <- .nbd_prebuilt_year(year)
-  .nbd_prebuilt_check_path(path)
+  resolved <- .nbd_prebuilt_resolve(path, year = year)
   required <- .nbd_prebuilt_required_cols(resolution)
-  tbl <- if (dir.exists(path)) {
-    .nbd_prebuilt_read_dir(path, year, required)
-  } else if (grepl("\\.parquet$", path, ignore.case = TRUE)) {
-    .nbd_prebuilt_read_parquet(path, year, required)
-  } else if (grepl("\\.rds$", path, ignore.case = TRUE)) {
-    .nbd_prebuilt_read_rds(path, year, required)
-  } else {
+  if (length(resolved$files) == 0L) {
     .nbd_prebuilt_abort(
-      "Unsupported pre-built carbon balance format: {.file {path}}. Expected a
-       {.val .rds} file, a {.val .parquet} file, or a directory."
+      "Pre-built carbon balance at {.file {path}} contains no rows for year
+       {.val {year}}."
     )
+  }
+  tbl <- if (resolved$format == "parquet") {
+    .nbd_prebuilt_read_parquet(
+      resolved$files,
+      year,
+      required,
+      path = path,
+      hive_year = if (resolved$hive) year else NULL
+    )
+  } else {
+    parts <- purrr::map(
+      resolved$files,
+      \(f) .nbd_prebuilt_read_rds(f, year, required)
+    )
+    dplyr::bind_rows(parts)
   }
   if (nrow(tbl) == 0L) {
     .nbd_prebuilt_abort(
@@ -911,6 +1277,144 @@
     )
   }
   tibble::as_tibble(tbl)
+}
+
+# Resolve a pre-built carbon path into its file set and layout, shared by both
+# reading and content hashing (#1863).
+.nbd_prebuilt_resolve <- function(path, year = NULL) {
+  .nbd_prebuilt_check_path(path)
+  if (!dir.exists(path)) {
+    fmt <- if (grepl("\\.parquet$", path, ignore.case = TRUE)) {
+      "parquet"
+    } else if (grepl("\\.rds$", path, ignore.case = TRUE)) {
+      "rds"
+    } else {
+      .nbd_prebuilt_abort(
+        "Unsupported pre-built carbon balance format: {.file {path}}. Expected
+         a {.val .rds} file, a {.val .parquet} file, or a directory."
+      )
+    }
+    return(list(
+      kind = "file",
+      format = fmt,
+      per_year = FALSE,
+      hive = FALSE,
+      files = path,
+      rel = basename(path)
+    ))
+  }
+  pq_rel <- sort(list.files(
+    path,
+    pattern = "\\.parquet$",
+    recursive = TRUE,
+    full.names = FALSE,
+    ignore.case = TRUE
+  ))
+  if (length(pq_rel) > 0L) {
+    return(.nbd_prebuilt_resolve_pq(path, pq_rel, year))
+  }
+  rds_rel <- sort(list.files(
+    path,
+    pattern = "\\.rds$",
+    recursive = TRUE,
+    full.names = FALSE,
+    ignore.case = TRUE
+  ))
+  if (length(rds_rel) > 0L) {
+    return(.nbd_prebuilt_resolve_rds(path, rds_rel, year))
+  }
+  .nbd_prebuilt_abort(
+    "Pre-built carbon balance directory {.file {path}} contains no
+     {.val .parquet} or {.val .rds} files."
+  )
+}
+
+.nbd_prebuilt_resolve_pq <- function(path, pq_rel, year = NULL) {
+  if (all(grepl("(^|/)year=[0-9]{4}(/|$)", pq_rel))) {
+    rel <- if (is.null(year)) {
+      pq_rel
+    } else {
+      pq_rel[grepl(paste0("(^|/)year=", year, "(/|$)"), pq_rel)]
+    }
+    return(list(
+      kind = "dir",
+      format = "parquet",
+      per_year = TRUE,
+      hive = TRUE,
+      files = file.path(path, rel),
+      rel = rel
+    ))
+  }
+  if (all(grepl("(^|/)year=[0-9]{4}\\.parquet$", pq_rel, ignore.case = TRUE))) {
+    rel <- if (is.null(year)) {
+      pq_rel
+    } else {
+      pq_rel[grepl(
+        paste0("(^|/)year=", year, "\\.parquet$"),
+        pq_rel,
+        ignore.case = TRUE
+      )]
+    }
+    return(list(
+      kind = "dir",
+      format = "parquet",
+      per_year = TRUE,
+      hive = FALSE,
+      files = file.path(path, rel),
+      rel = rel
+    ))
+  }
+  list(
+    kind = "dir",
+    format = "parquet",
+    per_year = FALSE,
+    hive = FALSE,
+    files = file.path(path, pq_rel),
+    rel = pq_rel
+  )
+}
+
+.nbd_prebuilt_resolve_rds <- function(path, rds_rel, year = NULL) {
+  hits <- regmatches(
+    rds_rel,
+    gregexpr("(?<![0-9])(1[0-9]{3}|2[0-9]{3})(?![0-9])", rds_rel, perl = TRUE)
+  )
+  per_year <- all(lengths(hits) == 1L)
+  rel <- if (per_year && !is.null(year)) {
+    rds_rel[grepl(paste0("(^|[^0-9])", year, "([^0-9]|$)"), rds_rel)]
+  } else {
+    rds_rel
+  }
+  list(
+    kind = "dir",
+    format = "rds",
+    per_year = per_year,
+    hive = FALSE,
+    files = file.path(path, rel),
+    rel = rel
+  )
+}
+
+# Content SHA-256 of a pre-built carbon table. Returns "per_year" for a
+# year-partitioned directory when `year` is NULL so the root manifest stays
+# invariant as new years are added while per-year checks hash each driven year.
+.nbd_prebuilt_carbon_sha256 <- function(path, year = NULL) {
+  yr <- if (is.null(year)) NULL else .nbd_prebuilt_year(year)
+  resolved <- .nbd_prebuilt_resolve(path, year = yr)
+  if (is.null(yr) && isTRUE(resolved$per_year)) {
+    return("per_year")
+  }
+  if (length(resolved$files) == 0L) {
+    .nbd_prebuilt_abort(
+      "Pre-built carbon balance at {.file {path}} contains no files for year
+       {.val {yr}}."
+    )
+  }
+  if (length(resolved$files) == 1L) {
+    return(unname(tools::sha256sum(resolved$files[[1L]])))
+  }
+  hashes <- unname(tools::sha256sum(resolved$files))
+  .sjr_text_sha256(paste(resolved$rel, hashes, sep = ":"))
 }
 
 .nbd_prebuilt_abort <- function(
@@ -1010,71 +1514,6 @@
   .nbd_prebuilt_check_cols(names(obj), required, path)
   tibble::as_tibble(obj) |>
     dplyr::filter(.data$year == !!year)
-}
-
-.nbd_prebuilt_read_dir <- function(path, year, required) {
-  pq_rel <- list.files(
-    path,
-    pattern = "\\.parquet$",
-    recursive = TRUE,
-    full.names = FALSE,
-    ignore.case = TRUE
-  )
-  if (length(pq_rel) > 0L) {
-    return(.nbd_prebuilt_read_pq_dir(path, pq_rel, year, required))
-  }
-  rds_rel <- list.files(
-    path,
-    pattern = "\\.rds$",
-    recursive = TRUE,
-    full.names = FALSE,
-    ignore.case = TRUE
-  )
-  if (length(rds_rel) > 0L) {
-    return(.nbd_prebuilt_read_rds_dir(path, rds_rel, year, required))
-  }
-  .nbd_prebuilt_abort(
-    "Pre-built carbon balance directory {.file {path}} contains no
-     {.val .parquet} or {.val .rds} files."
-  )
-}
-
-.nbd_prebuilt_read_pq_dir <- function(path, pq_rel, year, required) {
-  hive_any <- grepl("(^|/)year=[0-9]{4}(/|$)", pq_rel)
-  if (all(hive_any)) {
-    hive_pat <- paste0("(^|/)year=", year, "(/|$)")
-    picked <- pq_rel[grepl(hive_pat, pq_rel)]
-    if (length(picked) == 0L) {
-      .nbd_prebuilt_abort(
-        "Pre-built carbon balance at {.file {path}} contains no rows for year
-         {.val {year}}."
-      )
-    }
-    return(.nbd_prebuilt_read_parquet(
-      file.path(path, picked),
-      year,
-      required,
-      path = path,
-      hive_year = year
-    ))
-  }
-  .nbd_prebuilt_read_parquet(
-    file.path(path, pq_rel),
-    year,
-    required,
-    path = path
-  )
-}
-
-.nbd_prebuilt_read_rds_dir <- function(path, rds_rel, year, required) {
-  year_pat <- paste0("(^|[^0-9])", year, "([^0-9]|$)")
-  matched <- rds_rel[grepl(year_pat, rds_rel)]
-  picked <- if (length(matched) > 0L) matched else rds_rel
-  parts <- purrr::map(
-    file.path(path, picked),
-    \(f) .nbd_prebuilt_read_rds(f, year, required)
-  )
-  dplyr::bind_rows(parts)
 }
 
 # Run `fn` with `args` in-process (`isolate = FALSE`) or in a fresh callr
