@@ -621,3 +621,43 @@ testthat::test_that(".half_degree_centre snaps positive, negative, and jittered 
     c(-0.25, 0.25, 0.25)
   )
 })
+
+testthat::test_that(".warn_polycell_vintage checks overlap-layer polities when present (#1317)", {
+  testthat::skip_if_not_installed("sf")
+
+  pol <- sf::st_drop_geometry(whep::polities)
+  no_poly <- whep:::.polities_without_polygon()
+  is_live <- whep:::.polity_is_live(pol$wiki_status)
+  xw_codes <- unique(whep::polity_area_crosswalk$polity_code[
+    !is.na(whep::polity_area_crosswalk$polity_code)
+  ])
+  part_codes <- unique(pol$polity_code[
+    is_live &
+      !(pol$polity_type %in% c("aggregate", "subnational")) &
+      !(pol$polity_code %in% no_poly)
+  ])
+  ov_codes <- unique(pol$polity_code[
+    is_live &
+      (pol$polity_type %in%
+        "aggregate" |
+        (pol$polity_type %in% "subnational" & pol$polity_code %in% xw_codes)) &
+      !(pol$polity_code %in% no_poly)
+  ])
+  full_support <- dplyr::bind_rows(
+    tibble::tibble(polity_code = part_codes, support_role = "partition"),
+    tibble::tibble(polity_code = ov_codes, support_role = "overlap")
+  )
+  testthat::expect_silent(whep:::.warn_polycell_vintage(full_support))
+
+  # Dropping Viet Nam's aggregate or Morocco's crosswalk subnational fires a
+  # vintage warning naming both polities.
+  dropped <- full_support[
+    !(full_support$polity_code %in% c("F237-1954-1975", "MAR-XESH-1975-2025")),
+    ,
+    drop = FALSE
+  ]
+  testthat::expect_warning(
+    whep:::.warn_polycell_vintage(dropped),
+    "F237-1954-1975.*MAR-XESH-1975-2025"
+  )
+})

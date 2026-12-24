@@ -6389,3 +6389,112 @@ testthat::test_that("level-0 year-aware polity grid keeps unkeyed historical and
     class = "whep_error_containment_overlap"
   )
 })
+
+testthat::test_that("level-0 polity grid keeps NA area_code polities and legacy fold warns per year (#1318)", {
+  # Representative whep#1318 colonial/historical polities carrying explicit
+  # area_code = NA_integer_, alongside an overlap-layer aggregate (F237) and a
+  # crosswalk reporting-area subnational (MAR-XESH) sharing a cell with ESH.
+  unkeyed_sup <- tibble::tribble(
+    ~lon,   ~lat,   ~polity_code,         ~area_code,  ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha, ~polity_area_ha, ~support_role,
+    -4.25,  14.25,  "AOF-1895-1960",      NA_integer_,       1895L,     1960L,        100000,         90000,           90000,   "partition",
+    16.25,   4.25,  "AEF-1910-1960",      NA_integer_,       1910L,     1960L,        100000,         85000,           85000,   "partition",
+    30.25,  15.25,  "SUD-1899-1934",      NA_integer_,       1899L,     1934L,        100000,         80000,           80000,   "partition",
+    48.75,  40.25,  "AZE-SSR-1920-1991",  NA_integer_,       1920L,     1991L,        100000,         75000,           75000,   "partition",
+    105.75, 21.25,  "F237-1954-1975",     237L,              1954L,     1975L,        100000,         95000,           95000,     "overlap",
+    -11.25, 27.75,  "MAR-XESH-1975-2025", 143L,              1975L,     2025L,        100000,         60000,           60000,     "overlap",
+    -11.25, 27.75,  "ESH-1975-2025",      205L,              1975L,     2025L,        100000,         40000,           40000,   "partition"
+  )
+  part_only <- dplyr::filter(unkeyed_sup, .data$support_role == "partition")
+
+  # Native geographic_key = "polity" keeps every NA area_code polity on both
+  # explicit partition input and default role = "all" + active_polities.
+  part_grid <- whep::read_level_country_grid(
+    level = 0L,
+    support = part_only,
+    grid_vintage = "year_aware",
+    geographic_key = "polity"
+  )
+  testthat::expect_false("area_code" %in% names(part_grid))
+  testthat::expect_setequal(
+    part_grid$polity_code,
+    c(
+      "AOF-1895-1960",
+      "AEF-1910-1960",
+      "SUD-1899-1934",
+      "AZE-SSR-1920-1991",
+      "ESH-1975-2025"
+    )
+  )
+  testthat::expect_equal(
+    part_grid$cell_area_frac,
+    rep(1, nrow(part_grid)),
+    tolerance = 1e-12
+  )
+
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(..., role = "partition") {
+      if (identical(role, "all")) unkeyed_sup else part_only
+    },
+    .package = "whep"
+  )
+  active_1955 <- c(
+    "AOF-1895-1960",
+    "AEF-1910-1960",
+    "AZE-SSR-1920-1991",
+    "F237-1954-1975"
+  )
+  grid_1955 <- whep::read_level_country_grid(
+    level = 0L,
+    reference_year = 1955L,
+    grid_vintage = "year_aware",
+    geographic_key = "polity",
+    active_polities = active_1955
+  )
+  testthat::expect_setequal(grid_1955$polity_code, active_1955)
+  testthat::expect_equal(
+    grid_1955$cell_area_frac,
+    rep(1, length(active_1955)),
+    tolerance = 1e-12
+  )
+
+  # Overlap reporting-area subnational (MAR-XESH) + neighbor (ESH) conserve 1.0.
+  grid_mar <- whep::read_level_country_grid(
+    level = 0L,
+    reference_year = 2000L,
+    grid_vintage = "year_aware",
+    geographic_key = "polity",
+    active_polities = c("MAR-XESH-1975-2025", "ESH-1975-2025")
+  ) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_identical(
+    grid_mar$polity_code,
+    c("ESH-1975-2025", "MAR-XESH-1975-2025")
+  )
+  testthat::expect_equal(
+    grid_mar$cell_area_frac,
+    c(0.4, 0.6),
+    tolerance = 1e-12
+  )
+
+  # Legacy reporting_area fold never drops unkeyed polities silently: it warns
+  # with the per-year Mha range and names the largest unkeyed polity, while
+  # polity_cell_support_map.csv keeps AZE-SSR-1920-1991 under USSR (228) in
+  # 1961-1990.
+  warns <- character()
+  legacy <- suppressMessages(withCallingHandlers(
+    whep::read_level_country_grid(
+      level = 0L,
+      support = part_only,
+      grid_vintage = "year_aware",
+      geographic_key = "reporting_area"
+    ),
+    warning = function(w) {
+      warns <<- c(warns, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }
+  ))
+  testthat::expect_true(any(grepl("Per year, the dropped land ranges", warns)))
+  testthat::expect_true(any(grepl("AOF-1895-1960", warns)))
+  legacy_1961 <- whep:::.filter_country_grid_year(legacy, 1961L)
+  testthat::expect_true(228L %in% legacy_1961$area_code)
+})

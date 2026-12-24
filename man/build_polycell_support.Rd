@@ -30,7 +30,9 @@ reconciles, and abort with class \code{whep_pcs_overlapping_interval}. Optional
 an optional caller-supplied \code{area_code} column passes through untouched.
 When \code{geometries} is \code{NULL} (the default world support), rows with
 \code{polity_type == "subnational"} are excluded because provinces belong in
-\code{polycell_support_subnational}; when \code{geometries} is explicitly supplied,
+\code{polycell_support_subnational} (except FAOSTAT crosswalk reporting-area
+subnationals admitted to \code{support_role == "overlap"} when
+\code{aggregates = "overlap_layer"}); when \code{geometries} is explicitly supplied,
 subnational rows are retained.}
 
 \item{water}{Optional per-cell \code{tibble} of inland water with \code{lon}, \code{lat}
@@ -54,9 +56,14 @@ appended to it.}
 \item{aggregates}{What to do with \code{polity_type == "aggregate"} rows, which
 cannot join the partition because an aggregate's polygon covers its
 members'. \code{"exclude"} (default) drops them, which is what every published
-polycell table holds. \code{"overlap_layer"} clips them too and emits them
-alongside the partition marked \code{support_role == "overlap"} -- see
-\emph{The aggregate overlap layer} below.}
+partition-only polycell table holds. \code{"overlap_layer"} clips them too and
+emits them alongside the partition marked \code{support_role == "overlap"} --
+see \emph{The aggregate overlap layer} below. On default world geometries
+(\code{geometries = NULL}), \code{"overlap_layer"} also admits the FAOSTAT crosswalk
+reporting-area subnationals (e.g. \code{MAR-XESH-1975-2025},
+\code{IDN-XTL-1976-2002}) into \code{support_role == "overlap"} so every crosswalk
+reporting area has continuous year coverage while ordinary provinces remain
+excluded.}
 }
 \value{
 A \code{tibble} whose columns are a superset of \code{polycell_id}, \code{cell_id},
