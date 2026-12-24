@@ -51,9 +51,9 @@ Refinement is the current IPCC guidance, and the six cells of
 ships. \link{climate_mcf} stays reachable as \code{mcf_source = "as_shipped"} so an
 older run can be reproduced.
 
-Six cells of \link{climate_mcf} match no published IPCC value, and three of the
-\code{mms_type} labels that carry them -- dry lot, the two composting rows and
-the anaerobic digester -- are unreachable on the live Tier 2 path, because
+Six cells of \link{climate_mcf} match no published IPCC value, and all four
+\code{mms_type} labels that carry them (dry lot, both composting rows, and the
+anaerobic digester) are unreachable on the live Tier 2 path, because
 \link{regional_mms_distribution} routes manure to only six systems and none of
 them is one of those. The cells that \emph{are} live and edition-dependent are
 pasture/range/paddock, liquid/slurry and the anaerobic lagoon, and it is
@@ -123,9 +123,13 @@ leakage-and-storage classes spanning 1.00 to 13.17 percent, so no single
 \code{"Anaerobic Digester"} MCF exists to ship. They are carried as six
 distinct \code{mms_type} values rather than flattened to one number, and no
 shipped MMS vocabulary selects one: which class a country's digesters
-belong to is an inventory input WHEP does not have (whep#1022). The 2006
-digester is \code{NA} for the same reason -- that edition publishes a 0 to 100
-percent range and requires the compiler to evaluate its Formula 1.
+belong to is an inventory input WHEP does not have (whep#1022). In the
+ingested GLEAM 2.0 Supplement S1 tables (Tables 4.2 to 4.11), non-zero
+anaerobic digester shares appear only for swine, which takes Tier 1 CH4 in
+WHEP and does not read this table, and are zero for cattle, buffalo, sheep,
+goats, and poultry. The 2006 digester is \code{NA} for the same reason: that
+edition publishes a 0 to 100 percent range and requires the compiler to
+evaluate its Formula 1.
 }
 
 \examples{

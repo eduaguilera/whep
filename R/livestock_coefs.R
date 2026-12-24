@@ -1366,10 +1366,11 @@
 #'     poultry manure 1.5 and burned for fuel 10.
 #'   - The 2006 edition only: pasture/range/paddock 1.0/1.5/2.0, against a
 #'     single 0.47 percent in the 2019 Refinement.
-#'   - Derived from the 2006 per-degree rows, but not at the class bound:
-#'     liquid/slurry 17/35/80 takes 35 from the 18 degree column rather than
-#'     the 42 of 20 degrees, and anaerobic lagoon 66/73/80 takes 73 from the
-#'     14 degree column rather than the 78 of 20 degrees.
+#'   - Derived from the 2006 per-degree rows, but not at the class midpoints
+#'     (`12`/`20`/`27` C in [climate_mcf_ipcc]): liquid/slurry 17/35/80 uses
+#'     the `<=10`, `18`, and `>=28` C columns (rather than 20/42/78), and
+#'     anaerobic lagoon 66/73/80 uses the `<=10`, `14`, and `>=27` C columns
+#'     (rather than 70/78/80).
 #'   - Matching neither edition: dry lot 1.5/2.5/4.0 (both give 1.0/1.5/2.0)
 #'     and the single all-climate values for intensive-windrow composting
 #'     0.5 and passive-windrow composting 1.0, which both editions resolve
@@ -1383,9 +1384,9 @@
 #'   [regional_mms_distribution] routes manure to daily spread, solid storage,
 #'   liquid/slurry, the anaerobic lagoon, pasture/range/paddock and poultry
 #'   manure, and `.calc_weighted_mcf()` aborts on any label outside that set.
-#'   So the dry-lot, composting and anaerobic-digester cells enter no published
-#'   number today, and the four rows keyed `climate_zone` `"All"` are
-#'   unreachable for a second reason: the MCF join is on
+#'   So the dry-lot, composting, burned-for-fuel, and anaerobic-digester cells
+#'   enter no published number today, and the four rows keyed `climate_zone`
+#'   `"All"` are unreachable for a second reason: the MCF join is on
 #'   `(mms_type, climate_zone)` and never asks for `"All"`. The cells that both
 #'   are live and depend on the edition are pasture/range/paddock,
 #'   liquid/slurry and the anaerobic lagoon. [climate_mcf_ipcc] carries the
@@ -1410,9 +1411,9 @@
 #' ships. [climate_mcf] stays reachable as `mcf_source = "as_shipped"` so an
 #' older run can be reproduced.
 #'
-#' Six cells of [climate_mcf] match no published IPCC value, and three of the
-#' `mms_type` labels that carry them -- dry lot, the two composting rows and
-#' the anaerobic digester -- are unreachable on the live Tier 2 path, because
+#' Six cells of [climate_mcf] match no published IPCC value, and all four
+#' `mms_type` labels that carry them (dry lot, both composting rows, and the
+#' anaerobic digester) are unreachable on the live Tier 2 path, because
 #' [regional_mms_distribution] routes manure to only six systems and none of
 #' them is one of those. The cells that *are* live and edition-dependent are
 #' pasture/range/paddock, liquid/slurry and the anaerobic lagoon, and it is
@@ -1493,9 +1494,13 @@
 #' `"Anaerobic Digester"` MCF exists to ship. They are carried as six
 #' distinct `mms_type` values rather than flattened to one number, and no
 #' shipped MMS vocabulary selects one: which class a country's digesters
-#' belong to is an inventory input WHEP does not have (whep#1022). The 2006
-#' digester is `NA` for the same reason -- that edition publishes a 0 to 100
-#' percent range and requires the compiler to evaluate its Formula 1.
+#' belong to is an inventory input WHEP does not have (whep#1022). In the
+#' ingested GLEAM 2.0 Supplement S1 tables (Tables 4.2 to 4.11), non-zero
+#' anaerobic digester shares appear only for swine, which takes Tier 1 CH4 in
+#' WHEP and does not read this table, and are zero for cattle, buffalo, sheep,
+#' goats, and poultry. The 2006 digester is `NA` for the same reason: that
+#' edition publishes a 0 to 100 percent range and requires the compiler to
+#' evaluate its Formula 1.
 #'
 #' @source
 #'   IPCC. 2006. *2006 IPCC Guidelines for National Greenhouse Gas
