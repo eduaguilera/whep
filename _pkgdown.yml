@@ -591,6 +591,18 @@ reference:
   - check_table_schema
   - assert_table_schema
 
+- title: Measurement conversions and bounds
+  desc: >
+    Explicit unit conversions and non-mutating numeric-bound diagnostics.
+    `convert_area_to_kha()` converts canonical area unit codes to thousand
+    hectares; `convert_to_share()` converts canonical percent or fraction
+    codes to share fractions; `check_numeric_bounds()` reports lower, upper,
+    missingness, and non-finite violations without modifying the input table.
+  contents:
+  - convert_area_to_kha
+  - convert_to_share
+  - check_numeric_bounds
+
 - title: Absent-input guards
   desc: >
     Assert that an input *arrived*, never that the totals it feeds reconcile.
