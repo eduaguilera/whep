@@ -13,6 +13,9 @@
 #' not maximum grazing yield, animal drinking water or a livestock footprint.
 #' Use [calculate_grazing_water()] to select an attribution basis explicitly.
 #' Native blue ET remains blue; rainfed stand names do not reclassify water.
+#' Runs where rainfed grassland reports more than 10% of its consumptive water
+#' as blue abort (class `whep_lpjml_rainfed_blue_water`), catching the pre-fix
+#' LPJmL 6.x infiltration split defect (lbm364dl/LPJmL#3).
 #' No country codes or present-day territorial assignments are inferred.
 #'
 #' All three cubes must share their recorded model version, commit and run
@@ -238,6 +241,7 @@ build_grazing_water_lpjml <- function(
     dplyr::rename(water_mm = "value") |>
     dplyr::left_join(stands, by = .gwlp_keys(), relationship = "many-to-one") |>
     .gwlp_volumes(vintage) |>
+    .gwlp_check_rainfed_blue() |>
     dplyr::arrange(
       .data$lon,
       .data$lat,
@@ -429,6 +433,54 @@ build_grazing_water_lpjml <- function(
       source_water = "LPJmL_native_grassland_ET"
     ) |>
     .gwlp_provenance(vintage)
+}
+
+# Refuse pre-fix LPJmL 6.x runs (whep#710; upstream LPJmL PR 3, commit
+# bb25d2a4), where infiltrating rain is booked as blue water and rainfed
+# grassland reports ~74% blue. Measured rainfed grassland blue share is
+# <= 1.6e-5 on fixed runs (p71_eq 1901-1905: 2.1e-6 to 3.2e-6;
+# preindustrial_v2 2005: 1.6e-5; 5.9.7: 0.0). tol = 0.10 matches
+# .wb_warn_rainfed_blue() in R/water_balance.R.
+.gwlp_check_rainfed_blue <- function(data, tol = 0.10) {
+  rainfed <- dplyr::filter(
+    data,
+    .data$band_name == "rainfed grassland",
+    .data$stand_frac > 0
+  )
+  if (!nrow(rainfed)) {
+    return(data)
+  }
+  by_year <- dplyr::summarise(
+    rainfed,
+    blue = sum(.data$grass_water_m3[.data$component == "blue"]),
+    green = sum(.data$grass_water_m3[.data$component == "green"]),
+    .by = "year"
+  )
+  total <- by_year$blue + by_year$green
+  active <- total > 0
+  if (!any(active)) {
+    return(data)
+  }
+  shares <- by_year$blue[active] / total[active]
+  if (!any(shares > tol)) {
+    return(data)
+  }
+  worst <- which.max(shares)
+  pct <- round(100 * shares[[worst]], 1)
+  bad_year <- by_year$year[active][[worst]]
+  cli::cli_abort(
+    c(
+      "Rainfed grassland carries {.val {pct}}% of its consumptive water as blue
+       in {.val {bad_year}}.",
+      x = "Band 14 ({.val rainfed grassland}) receives no irrigation, so blue
+           consumptive water must stay within {.val {round(100 * tol)}}%.",
+      i = "This matches the upstream LPJmL 6.x infiltration split defect
+           (lbm364dl/LPJmL#3, whep#710), which books infiltrating rain as blue
+           water.",
+      i = "Use an LPJmL run built with commit {.code bb25d2a4} or later."
+    ),
+    class = c("whep_lpjml_rainfed_blue_water", "whep_grazing_water_input")
+  )
 }
 
 .gwlp_provenance <- function(data, vintage) {
