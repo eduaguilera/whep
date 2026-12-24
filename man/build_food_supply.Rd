@@ -80,7 +80,26 @@ follow their food-composition rows, \code{Maize} and \code{Oats} carry FAOSTAT's
 FBS density, \code{Rice} is unchanged).
 \code{Wheat} was the largest, at 1.27x FAOSTAT FBS world
 protein until #796, and now ships on the \strong{flour basis}, 93 g of protein
-per kg, sourced and measured in \link{biomass_coefs}. Energy per kilogram
+per kg, sourced and measured in \link{biomass_coefs}.
+
+Four additional CBS-reachable food rows still ship the source workbook's
+agronomic \code{Product_kgN_kgDM * Product_kgDM_kgFM} formula in \code{N_kgN_kgFM}
+(#1096): \code{Barley} (item 2513, 103.0 g protein per kg against 75.3 g per kg
+in the 2010 FAOSTAT FBS World row), \code{Millet} (2517, 84.9 against 82.6),
+\verb{Canary grass} (2520 \verb{Cereals, Other}, 100.1 against 98.0), and \code{Rape}
+(2558, 181.9 against 145.7 over countries reporting both food and protein,
+or 57.0 on the World row because India reports food with zero protein).
+Thirty CBS-reachable non-food rows (oilseed cakes, brans, whey, straw,
+grass, wood, wool) have \code{N_kgN_kgFM = NA} and silently coalesce to
+\code{Product_kgN_kgDM * Product_kgDM_kgFM} if ever supplied with positive
+\code{food_t}, and twelve CBS-reachable food rows carry \code{N_kgN_kgFM = 0}
+(refined sugars, vegetable oils, animal fats, alcoholic beverages).
+\code{N_kgN_kgFM} is also read by \code{\link[=create_n_prov_destiny]{create_n_prov_destiny()}}, which protects
+\code{Wheat}, \code{Rye}, \code{Maize}, and \code{Oats} back onto agronomic product nitrogen
+for non-food flows. Full food-versus-harvested-product contracts and
+nutrition-block provenance remain open under #1096.
+
+Energy per kilogram
 fresh matter follows \code{GE_product_edible_portion_MJ_kgFM}, then
 \code{GE_product_MJ_kgFM} (MJ per kg fresh matter), converted to kilocalories via
 \code{MJ / 0.004184}. The energy term is GROSS (combustion) energy, not Atwater
