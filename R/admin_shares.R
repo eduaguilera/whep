@@ -103,9 +103,14 @@
 #'   `"observed"`, `"interpolated"`, `"carried"`. Reserved for the gap
 #'   rule; this contract only names the vocabulary.
 #' - `treatment_value`: how the row's value was obtained, `"observed"`
-#'   (reported by the unit) or `"reconstructed"` (derived by the source,
-#'   e.g. from a national total). `NA` when the source does not say, which is
-#'   every source today; it is never defaulted to `"observed"`.
+#'   (directly reported by the unit or transcribed from official
+#'   statistics) or `"reconstructed"` (derived, balanced, estimated, or
+#'   disaggregated by the source, e.g. the `legacy_balanced` Latin
+#'   American panel, Eurostat rows flagged `"e"` or `"f"`, or JRC rows
+#'   flagged `calculated_value`, `calculated_region`, or
+#'   `calculated_crop`). `NA` only when provenance is genuinely unknown
+#'   (such as legacy pins written before provenance stamping or rows with
+#'   no reported value); never defaulted to `"observed"`.
 #' - `value_flag`: a free-text data-quality flag, `NA` when the row is
 #'   clean.
 #'
@@ -302,10 +307,12 @@ admin_shares_schema <- function() {
       # assembled pin read `treatment_year = "observed"` and a reconstruction
       # was indistinguishable from a reported measurement downstream.
       #
-      # ALLOW-MISSING AND NOT DEFAULTED. `NA` means the source did not say,
-      # which is the honest reading for every source that ships no such
-      # column today. Defaulting it to `"observed"` would restate exactly the
-      # claim this field exists to stop being made by accident.
+      # ALLOW-MISSING AND NEVER SILENTLY DEFAULTED. `NA` means provenance is
+      # genuinely unknown (for example legacy pins produced before stamping,
+      # or rows whose producer does not distinguish observed from
+      # reconstructed values). Known sources stamp `"observed"` or
+      # `"reconstructed"` explicitly via `.admin_source_registry()` and
+      # row-level flags; an unknown source is never defaulted to `"observed"`.
       list(
         name = "treatment_value",
         type = "character",

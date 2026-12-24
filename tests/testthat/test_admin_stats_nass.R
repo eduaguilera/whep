@@ -96,7 +96,8 @@ testthat::test_that("crop rows carry the reader's column contract", {
       "grain",
       "nuts_version",
       "source_version",
-      "recorded_at"
+      "recorded_at",
+      "treatment_value"
     )
   )
   testthat::expect_equal(nrow(out), 60L)
@@ -519,4 +520,16 @@ testthat::test_that("example = TRUE returns the documented shape", {
   )
   testthat::expect_equal(unique(example$source), "USDA_NASS")
   testthat::expect_true("residual" %in% example$value_flag)
+  testthat::expect_true(all(example$treatment_value == "observed"))
+})
+
+testthat::test_that("treatment_value is observed for numbers and NA for codes", {
+  nass_local_dump()
+  out <- nass_crops()
+
+  valued <- dplyr::filter(out, !is.na(.data$value))
+  suppressed <- dplyr::filter(out, is.na(.data$value))
+  testthat::expect_gt(nrow(valued), 0L)
+  testthat::expect_true(all(valued$treatment_value == "observed"))
+  testthat::expect_true(all(is.na(suppressed$treatment_value)))
 })

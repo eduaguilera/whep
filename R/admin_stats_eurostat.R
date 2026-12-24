@@ -145,7 +145,9 @@ read_admin_stats_eurostat <- function(
   example = FALSE
 ) {
   if (isTRUE(example)) {
-    return(.example_admin_stats_eurostat())
+    ex <- .example_admin_stats_eurostat()
+    ex$treatment_value <- .eurostat_treatment_value(ex$value_flag, ex$value)
+    return(ex)
   }
   table <- rlang::arg_match(table)
   .eurostat_check_filters(filters)
@@ -549,6 +551,7 @@ read_admin_stats_eurostat <- function(
     dplyr::mutate(
       value = as.numeric(obs_value) * to_whep,
       value_flag = .eurostat_value_flag(obs_flag, conf_status),
+      treatment_value = .eurostat_treatment_value(obs_flag, value),
       concept_break = table == "apro_cpshr" &
         year >= .eurostat_concept_break_year()
     )
@@ -569,6 +572,20 @@ read_admin_stats_eurostat <- function(
     nzchar(flag) ~ flag,
     nzchar(conf) ~ conf,
     .default = NA_character_
+  )
+}
+
+# Eurostat SDMX OBS_FLAG `"e"` (estimated) and `"f"` (forecast) mark
+# reconstructed values (Eurostat CL_OBS_STATUS). Confidentiality flags are
+# uppercase (`"C"`), so lowercase matching on `obs_flag` separates estimation
+# from suppression without ambiguity. Missing values carry `NA_character_`.
+.eurostat_treatment_value <- function(obs_flag, value) {
+  flag <- dplyr::coalesce(obs_flag, "")
+  reconstructed <- stringr::str_detect(flag, "[ef]")
+  dplyr::case_when(
+    is.na(value) ~ NA_character_,
+    reconstructed ~ "reconstructed",
+    .default = "observed"
   )
 }
 
@@ -721,6 +738,7 @@ read_admin_stats_eurostat <- function(
       "nuts_level",
       "nuts_version",
       "source_version",
-      "recorded_at"
+      "recorded_at",
+      "treatment_value"
     )
 }

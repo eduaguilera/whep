@@ -99,39 +99,44 @@
 #      and dropped here with the offending prefixes named.
 #   6. a row carrying neither `value` nor `share`.
 #
-# `treatment_year` and the estimation lane: OPEN, and not decided here
-# ------------------------------------------------------------------
+# `treatment_year` and `treatment_value` provenance (#1341)
+# ---------------------------------------------------------
 # Every assembled row is written `treatment_year = "observed"`. That
 # column says HOW THE YEAR WAS OBTAINED -- observed, interpolated or
 # carried, the gap rule's vocabulary (`admin_shares_schema()`) -- and no
 # assembled row is gap-filled, so the value is right on its own terms.
 #
-# It says nothing about how the VALUE was estimated, and the contract has
-# no column that does. Measured on the harmonized panel
+# `treatment_value` records HOW THE VALUE WAS OBTAINED: `"observed"` for
+# directly transcribed official statistics, `"reconstructed"` for
+# balanced, estimated, or disaggregated series, and `NA` only when
+# provenance is genuinely unknown (never silently defaulted to
+# `"observed"`). Measured on the harmonized panel
 # (`Sys.getenv("WHEP_SUBNATIONAL")`, the file
 # `inst/scripts/prepare_admin_stats_pins.R` reads; the 2026-08-31
 # snapshot, measured on 2026-09-05):
 #
 #   - Japan, Australia and France are 100% `lane == "observational"`
-#     (32,273 + 18,843 + 21,917 / 13,725 / 157,708 rows), so T24 selecting
-#     them without a lane filter costs nothing.
+#     (32,273 + 18,843 + 21,917 / 13,725 / 157,708 rows) -> `"observed"`.
 #   - Spain WAS filtered to `lane == "observational"` by T24 (717,861 of
-#     1,373,508 rows available).
+#     1,373,508 rows available) -> `"observed"`.
 #   - The Latin American panel was NOT, and every one of its in-scope crop
 #     rows is `lane == "legacy_balanced"`: 667,142 area and 676,623
 #     production rows against ZERO observational ones in all six
 #     countries. Its only observational rows are 9,807 head counts, which
 #     are shares-only and multi-member, so they are dropped (see
-#     `.shares_sum_species()`).
+#     `.shares_sum_species()`). Every surviving `admin-stats-latam` row
+#     is therefore tagged `"reconstructed"` from the registry baseline
+#     (overridden row-by-row if a future pin carries `lane` or
+#     `treatment_value`).
+#   - Tier-1 public sources (`USDA_NASS`, `IBGE_PAM`, Eurostat, JRC) take
+#     their reader-stamped `treatment_value` when present; otherwise
+#     Eurostat `"e"`/`"f"` flags and JRC `calculated_value` /
+#     `calculated_region` / `calculated_crop` flags stamp `"reconstructed"`,
+#     and unflagged official statistics stamp `"observed"`.
 #
-# So the 820,214 Latin American rows in this pin are a balanced
-# reconstruction, not directly transcribed statistics, and filtering that
-# family to `"observational"` would remove it entirely rather than trim
-# it. Whether a `legacy_balanced` series may set the within-country shape
-# is an inclusion decision for the maintainer, not one this script may
-# make; it is recorded here so that it cannot be lost, and the guard below
-# refuses a non-observational lane the moment a family pin starts
-# carrying its `lane` column.
+# Whether downstream depth runs treat `"reconstructed"` shares differently
+# from `"observed"` ones remains the open domain decision in `#1341`;
+# stamping `treatment_value` here changes zero numeric values.
 #
 # The tier-1 vocabulary join
 # --------------------------
@@ -472,6 +477,7 @@ ADMIN_SHARES_LEVEL <- 1L
     source_id = alias,
     source_version = as.character(rows$source_version),
     recorded_at = as.character(rows$recorded_at),
+    treatment_value = .shares_family_treatment(rows, alias),
     value_flag = as.character(rows$value_flag)
   )
   staged$iso3 <- .shares_family_iso3(staged$source_native_id)
@@ -487,11 +493,38 @@ ADMIN_SHARES_LEVEL <- 1L
   )
 }
 
-# Only a directly transcribed statistic is an observation. A family pin
-# carrying a `lane` column is checked against that; one that does not
-# carry it -- which is every family staged on 2026-09-03 -- passes through
-# untouched, and the header above records what was measured on the panel
-# instead. See "`treatment_year` and the estimation lane".
+# Known reconstructed panel lanes; every other non-observational lane is
+# treated as unrecognised (`NA_character_`) and dropped by `.shares_drop_lanes()`.
+.shares_reconstructed_lanes <- function() {
+  c("legacy_balanced", "balanced", "interpolated", "reconstructed")
+}
+
+.shares_lane_treatment <- function(lane) {
+  dplyr::case_when(
+    lane %in% "observational" ~ "observed",
+    lane %in% .shares_reconstructed_lanes() ~ "reconstructed",
+    .default = NA_character_
+  )
+}
+
+# Resolve value provenance for a family table: explicit `treatment_value`
+# wins (preserving explicit `NA`), else map `lane`, else read the source's
+# baseline declaration from `.admin_source_registry()`.
+.shares_family_treatment <- function(rows, alias) {
+  if (rlang::has_name(rows, "treatment_value")) {
+    return(as.character(rows$treatment_value))
+  }
+  if (rlang::has_name(rows, "lane")) {
+    return(.shares_lane_treatment(as.character(rows$lane)))
+  }
+  rep(whep:::.admin_treatment_value_of(alias), nrow(rows))
+}
+
+# Only permitted lanes pass through when a family pin carries a `lane`
+# column: observed-declared families admit `"observational"` only, while a
+# reconstructed-declared family (`admin-stats-latam`) also admits known
+# reconstructed lanes and stamps each row truthfully via
+# `.shares_family_treatment()`. Pins staged without `lane` pass untouched.
 .shares_drop_lanes <- function(rows, alias) {
   if (!"lane" %in% names(rows)) {
     return(list(
@@ -501,13 +534,20 @@ ADMIN_SHARES_LEVEL <- 1L
       lanes = NA_character_
     ))
   }
-  other <- !rows$lane %in% "observational"
+  allowed <- if (
+    identical(whep:::.admin_treatment_value_of(alias), "reconstructed")
+  ) {
+    c("observational", .shares_reconstructed_lanes())
+  } else {
+    "observational"
+  }
+  other <- !rows$lane %in% allowed
   if (any(other)) {
     cli::cli_warn(c(
-      "{sum(other)} row{?s} of {alias} are not
-       {.val observational}: {.val {unique(rows$lane[other])}}.",
-      i = "They are dropped and counted. A balanced or modelled series is
-           not a transcribed statistic."
+      "{sum(other)} row{?s} of {alias} carry an unpermitted lane:
+       {.val {unique(rows$lane[other])}}.",
+      i = "Allowed for {alias}: {.val {allowed}}. Other rows are dropped
+           and counted."
     ))
   }
   list(
@@ -533,6 +573,61 @@ ADMIN_SHARES_LEVEL <- 1L
     return(rep(NA, nrow(rows)))
   }
   rows[[column]]
+}
+
+.shares_jrc_calculated <- function(rows) {
+  n <- nrow(rows)
+  if (n == 0L) {
+    return(logical(0))
+  }
+  cols <- c("calculated_value", "calculated_region", "calculated_crop")
+  by_col <- purrr::reduce(
+    cols,
+    \(acc, col) {
+      if (!rlang::has_name(rows, col)) {
+        return(acc)
+      }
+      vals <- rows[[col]]
+      acc | (!is.na(vals) & as.logical(vals))
+    },
+    .init = rep(FALSE, n)
+  )
+  flags <- as.character(.shares_column(rows, "value_flag"))
+  by_flag <- !is.na(flags) &
+    stringr::str_detect(
+      flags,
+      "(^|\\|)calculated_(value|region|crop)(\\||$)"
+    )
+  by_col | by_flag
+}
+
+.shares_eurostat_estimated <- function(rows) {
+  flags <- as.character(.shares_column(rows, "value_flag"))
+  obs_part <- stringr::str_remove(dplyr::coalesce(flags, ""), "\\|.*$")
+  stringr::str_detect(obs_part, "[ef]")
+}
+
+# Resolve value provenance for a tier-1 source: preserve reader-stamped
+# `treatment_value` when present; otherwise start from the registry
+# baseline, mark JRC calculated rows and Eurostat `"e"`/`"f"` rows as
+# `"reconstructed"`, and leave missing values as `NA_character_`.
+.shares_tier1_treatment <- function(rows, label) {
+  if (rlang::has_name(rows, "treatment_value")) {
+    return(as.character(rows$treatment_value))
+  }
+  n <- nrow(rows)
+  if (n == 0L) {
+    return(character(0))
+  }
+  out <- rep(whep:::.admin_treatment_value_of(label), n)
+  if (label == "JRC_subnational_crops") {
+    out[.shares_jrc_calculated(rows)] <- "reconstructed"
+  } else if (startsWith(label, "Eurostat_")) {
+    out[.shares_eurostat_estimated(rows)] <- "reconstructed"
+  }
+  vals <- suppressWarnings(as.numeric(.shares_column(rows, "value")))
+  out[is.na(vals)] <- NA_character_
+  out
 }
 
 .shares_from_tier1 <- function(rows, label) {
@@ -567,6 +662,7 @@ ADMIN_SHARES_LEVEL <- 1L
   } else {
     .shares_nuts_iso3_of(rows$source_native_unit_id)
   }
+  rows$treatment_value <- .shares_tier1_treatment(rows, label)
   placeless <- is.na(rows$iso3)
   mapped <- .shares_map_vocabulary(rows[!placeless, ], spec)
   kept <- mapped$rows
@@ -589,6 +685,7 @@ ADMIN_SHARES_LEVEL <- 1L
     source_id = label,
     source_version = as.character(.shares_column(kept, "source_version")),
     recorded_at = as.character(.shares_column(kept, "recorded_at")),
+    treatment_value = as.character(.shares_column(kept, "treatment_value")),
     value_flag = as.character(.shares_column(kept, "value_flag"))
   )
   staged$iso3 <- as.character(.shares_column(kept, "iso3"))
@@ -696,6 +793,7 @@ ADMIN_SHARES_LEVEL <- 1L
     dplyr::summarise(
       value = sum(.data$value),
       value_flag = .shares_join_flags(.data$value_flag),
+      treatment_value = .shares_join_treatment(.data$treatment_value),
       n_present = dplyr::n_distinct(.data$class_key),
       n_rows = dplyr::n(),
       .by = dplyr::all_of(keys)
@@ -726,6 +824,29 @@ ADMIN_SHARES_LEVEL <- 1L
   stringr::str_c(sort(kept), collapse = "; ")
 }
 
+# Conservative provenance combination when summing member rows: any
+# `"reconstructed"` member makes the sum `"reconstructed"`; else any `NA`
+# makes it `NA_character_`; only all-`"observed"` sums stay `"observed"`.
+# An out-of-vocabulary value propagates untouched so schema checks catch it.
+.shares_join_treatment <- function(values) {
+  if (length(values) == 0L) {
+    return(NA_character_)
+  }
+  invalid <- values[
+    !is.na(values) & !values %in% c("observed", "reconstructed")
+  ]
+  if (length(invalid) > 0L) {
+    return(invalid[[1L]])
+  }
+  if (any(values %in% "reconstructed")) {
+    return("reconstructed")
+  }
+  if (anyNA(values)) {
+    return(NA_character_)
+  }
+  "observed"
+}
+
 # SEVERAL SOURCE SPECIES CAN BE ONE ENGINE GROUP. `sheep_goats` is sheep plus
 # goats, `poultry` is ducks, turkeys and geese, `equines` is horses, asses and
 # mules -- that is how `livestock_mapping.csv` defines the groups the engine
@@ -748,7 +869,10 @@ ADMIN_SHARES_LEVEL <- 1L
   if (!any(livestock)) {
     return(list(rows = rows, merged = 0L, dropped = 0L))
   }
-  keep <- setdiff(names(rows), c("value", "share", "value_flag"))
+  keep <- setdiff(
+    names(rows),
+    c("value", "share", "value_flag", "treatment_value")
+  )
   lv <- dplyr::mutate(
     rows[livestock, ],
     n_members = dplyr::n(),
@@ -761,6 +885,7 @@ ADMIN_SHARES_LEVEL <- 1L
       value = sum(.data$value),
       share = NA_real_,
       value_flag = .shares_join_flags(.data$value_flag),
+      treatment_value = .shares_join_treatment(.data$treatment_value),
       .by = dplyr::all_of(keep)
     )
   single <- lv[!multi, setdiff(names(lv), "n_members")]
@@ -826,6 +951,11 @@ ADMIN_SHARES_LEVEL <- 1L
   )
   counts$dropped_no_measure <- step$n
   counts$rows_out <- nrow(step$rows)
+  counts$rows_observed <- sum(step$rows$treatment_value %in% "observed")
+  counts$rows_reconstructed <- sum(
+    step$rows$treatment_value %in% "reconstructed"
+  )
+  counts$rows_treatment_na <- sum(is.na(step$rows$treatment_value))
   .shares_check_counts(counts)
   list(rows = .shares_contract(step$rows), counts = counts)
 }
@@ -889,9 +1019,7 @@ ADMIN_SHARES_LEVEL <- 1L
     source_version = rows$source_version,
     recorded_at = rows$recorded_at,
     treatment_year = "observed",
-    # No family pin ships a column saying whether a value was reported or
-    # reconstructed, so none is claimed; see `admin_shares_schema()`.
-    treatment_value = NA_character_,
+    treatment_value = as.character(rows$treatment_value),
     value_flag = rows$value_flag
   )
 }
@@ -1023,6 +1151,9 @@ assemble_admin_shares <- function(
     rows_read = 0L,
     rows_in = 0L,
     rows_out = 0L,
+    rows_observed = 0L,
+    rows_reconstructed = 0L,
+    rows_treatment_na = 0L,
     dropped_lane = 0L,
     dropped_no_country_code = 0L,
     dropped_unmapped_class = 0L,
