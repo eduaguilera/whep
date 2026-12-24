@@ -43,9 +43,12 @@ is the row a per-capita divide can actually use, and the sum over
 polities is the territory counted once.
 \item \code{"successors"} keeps the successor states and drops the federation. It
 is the finer grain, and it does not reproduce the federation's own
-figure: on \code{"pin_wpp_fbs_fallback"} the successor sum falls 1.6\% short of
-the USSR at 1961 and runs 2.0\% over it at 1991, and falls 14.8\% (1961) to
-17.5\% (1991) short of the Yugoslav SFR — the Kosovo gap of #863. Before
+figure: on \code{"pin_wpp_fbs_fallback"} the successor sum runs 1.3\% (1961)
+to 2.0\% (1991) above the USSR pin and falls 14.8\% (1961) to 17.5\% (1991)
+below the Yugoslav SFR pin. Both gaps trace to the external
+\code{gdp-population} builder assigning Republic of Moldova (\code{MDA}) to \code{YUG}
+instead of \code{SUN} while omitting Kosovo (\code{XKX}) from \code{YUG} (#930), in
+addition to WPP's own Kosovo omission on the successor walk (#863). Before
 1950 no source has the successors at all, so the federation's population
 is lost rather than redistributed. It also removes three polities from
 the table outright, because they exist only in the overlapping years:

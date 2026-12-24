@@ -35,9 +35,11 @@
 #   more than one FAOSTAT area, so nothing is double counted: 62 Ethiopia PDR
 #   (to 1992) and 238 Ethiopia (from 1993) both land on 238 but never in the
 #   same year, and 276 Sudan (2012-2013) lands on 206 in years 206 itself does
-#   not report. South Sudan (277) has no population row in either pin at all,
-#   so bucket 206 from 2012 is Sudan-north alone here, unlike the
-#   `gdp-population` pin, which sums `SDN + SSD` onto it.
+#   not report. South Sudan (277) has no population row in either FBS pin at
+#   all, so Sudan from 2012 carries Sudan-north alone here; in the current
+#   `gdp-population` pin (`20260325T085548Z-ec5a9`), `SSD` starts in 2012, so
+#   `SUD-1956-2011` is also Sudan-north alone before 2012 while `SDN-2011-2025`
+#   and `SSD-2011-2025` stay separate from 2012 on (#930).
 # - The two vintages disagree, sometimes by a lot, where they overlap: FAOSTAT
 #   area 272 Serbia in 2010 is 9,647,000 in `faostat-fbs-old` and 7,395,860 in
 #   `faostat-fbs-new`, because the old vintage's Serbia includes Kosovo and the

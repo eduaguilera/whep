@@ -32,13 +32,16 @@
 # `XKX`. So the walk returns a code that is correct as an identifier and 1.8-2.0
 # million people short as a territory.
 #
-# Only part, though, and the split was measured for #863. In 1990 the pin's
+# Only part, though, and the root cause was traced in #930. In 1990 the pin's
 # figure for area 248 is 26,487,416; the six ISO3 codes the walk reaches sum to
-# 21,840,518 (the 17.5%); WPP's own `XKX` row adds 1,973,790, which closes 42%
-# of the gap and no more. The remaining 2,673,108 -- 10.1% of the pin -- is the
-# pin's Yugoslav level disagreeing with WPP's seven territories, and the other
-# four aggregates agree to 1.5%, so it is specific to this series. Attributing
-# the whole 17.5% to Kosovo, as this file used to, overstates it.
+# 21,840,518 in WPP 2024 (the 17.5% gap, 4,646,898). The pin's `YUG` series
+# does NOT include Kosovo (`XKX`) either: the external builder
+# (`Edu/Global/input/new_old_countries.csv:146`) mapped Republic of Moldova
+# (`MDA`, 4,480,206 in OWID/WPP 2022) to `Yugoslav SFR` instead of `USSR`,
+# accounting for 96.4% of the 17.5% gap on `YUG` and the entire -1.5% shortfall
+# on `SUN`. The remaining 166,692 (0.76%) is the WPP 2022 vs WPP 2024 revision
+# on the six Yugoslav republics (`22,007,210` vs `21,840,518`). Kosovo
+# (`1,973,790` in WPP 2024) is omitted from both the pin and the walk.
 #
 # One more hop would not repair the Kosovo half either, for two reasons that
 # stack. `KOS-2008-2025` IS published as a successor of `SRB-2006-2008` -- so
@@ -91,9 +94,10 @@
 #'
 #' `"successor"` says the ISO3 codes exist, **not** that summing them is a safe
 #' denominator. In general it is not: a successor sum for the Yugoslav SFR falls
-#' 17.5% short of the `gdp-population` pin's own figure for the same aggregate,
-#' of which Kosovo is 42% and a level disagreement between the pin and WPP on
-#' that series is the rest. Use this to see what a source can cover, and read
+#' 17.5% short of the current `gdp-population` pin (because the external pin
+#' builder mis-assigned Republic of Moldova to `YUG` instead of `SUN`, #930),
+#' and still omits Kosovo (`XKX`, 1.97 million in 1990) relative to WPP's full
+#' seven-territory sum (#863). Use this to see what a source can cover, and read
 #' the note at the top of `R/population_reach.R` before turning any of it into a
 #' population.
 #'
