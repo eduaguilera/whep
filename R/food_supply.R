@@ -42,7 +42,26 @@
 #' FBS density, `Rice` is unchanged).
 #' `Wheat` was the largest, at 1.27x FAOSTAT FBS world
 #' protein until #796, and now ships on the **flour basis**, 93 g of protein
-#' per kg, sourced and measured in [biomass_coefs]. Energy per kilogram
+#' per kg, sourced and measured in [biomass_coefs].
+#'
+#' Four additional CBS-reachable food rows still ship the source workbook's
+#' agronomic `Product_kgN_kgDM * Product_kgDM_kgFM` formula in `N_kgN_kgFM`
+#' (#1096): `Barley` (item 2513, 103.0 g protein per kg against 75.3 g per kg
+#' in the 2010 FAOSTAT FBS World row), `Millet` (2517, 84.9 against 82.6),
+#' `Canary grass` (2520 `Cereals, Other`, 100.1 against 98.0), and `Rape`
+#' (2558, 181.9 against 145.7 over countries reporting both food and protein,
+#' or 57.0 on the World row because India reports food with zero protein).
+#' Thirty CBS-reachable non-food rows (oilseed cakes, brans, whey, straw,
+#' grass, wood, wool) have `N_kgN_kgFM = NA` and silently coalesce to
+#' `Product_kgN_kgDM * Product_kgDM_kgFM` if ever supplied with positive
+#' `food_t`, and twelve CBS-reachable food rows carry `N_kgN_kgFM = 0`
+#' (refined sugars, vegetable oils, animal fats, alcoholic beverages).
+#' `N_kgN_kgFM` is also read by [create_n_prov_destiny()], which protects
+#' `Wheat`, `Rye`, `Maize`, and `Oats` back onto agronomic product nitrogen
+#' for non-food flows. Full food-versus-harvested-product contracts and
+#' nutrition-block provenance remain open under #1096.
+#'
+#' Energy per kilogram
 #' fresh matter follows `GE_product_edible_portion_MJ_kgFM`, then
 #' `GE_product_MJ_kgFM` (MJ per kg fresh matter), converted to kilocalories via
 #' `MJ / 0.004184`. The energy term is GROSS (combustion) energy, not Atwater
@@ -600,5 +619,71 @@ build_food_supply <- function(
       "protein_g_cap_day",
       "energy_kcal_cap_day",
       "population"
+    )
+}
+
+.food_n_diag_cols <- function() {
+  c(
+    "Name_biomass",
+    "N_kgN_kgFM",
+    "Product_kgN_kgDM",
+    "Product_kgDM_kgFM",
+    "Edible_portion"
+  )
+}
+
+# Offline diagnostic auditing biomass_coefs for missing, zero, or agronomic-
+# equal N_kgN_kgFM rows without modifying any build_food_supply() output
+# (#1096). Flags rows where food-composition N is absent (dropped or silently
+# coalesced to Product_kgN_kgDM * Product_kgDM_kgFM), zero, or numerically
+# equal to Product_kgN_kgDM * Product_kgDM_kgFM within `tol`.
+.diagnose_food_n_fallbacks <- function(
+  coefs = whep::biomass_coefs,
+  items = whep::items_full,
+  tol = 1e-12
+) {
+  .check_columns(coefs, .food_n_diag_cols(), "coefs")
+  .check_columns(items, c("item_cbs_code", "Name_biomass"), "items")
+  if (!is.numeric(tol) || length(tol) != 1L || !is.finite(tol) || tol < 0) {
+    cli::cli_abort(
+      "{.arg tol} must be a single finite non-negative number.",
+      class = "whep_invalid_tolerance"
+    )
+  }
+  reachable <- unique(
+    items$Name_biomass[
+      !is.na(items$item_cbs_code) & !is.na(items$Name_biomass)
+    ]
+  )
+  coefs |>
+    dplyr::filter(.data$Name_biomass != "ANIMAL PRODUCTS") |>
+    dplyr::distinct(.data$Name_biomass, .keep_all = TRUE) |>
+    dplyr::transmute(
+      Name_biomass = .data$Name_biomass,
+      cbs_reachable = .data$Name_biomass %in% .env$reachable,
+      N_kgN_kgFM = .data$N_kgN_kgFM,
+      product_n_kgfm = .data$Product_kgN_kgDM * .data$Product_kgDM_kgFM,
+      edible_portion = .data$Edible_portion,
+      n_status = dplyr::case_when(
+        is.na(.data$N_kgN_kgFM) & is.na(.data$product_n_kgfm) ~ "missing_all_n",
+        is.na(.data$N_kgN_kgFM) ~ "na_fallback_product_n",
+        .data$N_kgN_kgFM <= 0 ~ "zero_food_n",
+        !is.na(.data$product_n_kgfm) &
+          abs(.data$N_kgN_kgFM - .data$product_n_kgfm) <= .env$tol ~
+          "equals_product_n",
+        .default = "distinct_food_n"
+      ),
+      protein_g_kgfm = dplyr::coalesce(
+        .data$N_kgN_kgFM,
+        .data$product_n_kgfm
+      ) *
+        dplyr::coalesce(.data$edible_portion, 1) *
+        6250
+    ) |>
+    dplyr::filter(.data$n_status != "distinct_food_n") |>
+    dplyr::arrange(
+      .data$n_status,
+      dplyr::desc(.data$cbs_reachable),
+      .data$Name_biomass
     )
 }

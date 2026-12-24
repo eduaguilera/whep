@@ -752,3 +752,156 @@ testthat::test_that("build_food_supply preserves exact totals on polity_code-onl
     class = "whep_missing_polity_key"
   )
 })
+
+# ---- Offline food-nitrogen fallback diagnostic (#1096) ----------------------
+
+testthat::test_that(".diagnose_food_n_fallbacks classifies every N_kgN_kgFM branch", {
+  coefs <- tibble::tribble(
+    ~Name_biomass,     ~N_kgN_kgFM, ~Product_kgN_kgDM, ~Product_kgDM_kgFM, ~Edible_portion,
+    "ANIMAL PRODUCTS", 3,           3,                 1,                  4,
+    "Wheat",           0.01488,     0.02156,           0.879,              1.0,
+    "Barley",          0.016,       0.02,              0.8,                1.0,
+    "Honey_zero",      0,           0,                 0.785,              1.0,
+    "Whey_na",         NA_real_,    0.025,             0.9,                1.0,
+    "Spices_empty",    NA_real_,    NA_real_,          NA_real_,           NA_real_,
+    "Unmapped_eq",     0.01,        0.02,              0.5,                0.8
+  )
+  items <- tibble::tribble(
+    ~item_cbs_code, ~Name_biomass,
+    2511L,          "Wheat",
+    2513L,          "Barley",
+    2745L,          "Honey_zero",
+    2110L,          "Whey_na",
+    9999L,          "Spices_empty",
+    NA_integer_,    "Unmapped_eq"
+  )
+
+  diag <- whep:::.diagnose_food_n_fallbacks(coefs = coefs, items = items)
+
+  testthat::expect_false("ANIMAL PRODUCTS" %in% diag$Name_biomass)
+  testthat::expect_false("Wheat" %in% diag$Name_biomass)
+  testthat::expect_setequal(
+    diag$Name_biomass,
+    c("Barley", "Honey_zero", "Whey_na", "Spices_empty", "Unmapped_eq")
+  )
+
+  status_of <- function(nm) {
+    diag$n_status[diag$Name_biomass == nm]
+  }
+  reach_of <- function(nm) {
+    diag$cbs_reachable[diag$Name_biomass == nm]
+  }
+
+  testthat::expect_equal(status_of("Barley"), "equals_product_n")
+  testthat::expect_true(reach_of("Barley"))
+  testthat::expect_equal(status_of("Unmapped_eq"), "equals_product_n")
+  testthat::expect_false(reach_of("Unmapped_eq"))
+  testthat::expect_equal(status_of("Honey_zero"), "zero_food_n")
+  testthat::expect_equal(status_of("Whey_na"), "na_fallback_product_n")
+  testthat::expect_equal(status_of("Spices_empty"), "missing_all_n")
+
+  if (requireNamespace("pointblank", quietly = TRUE)) {
+    pointblank::expect_col_exists(
+      diag,
+      c(
+        "Name_biomass",
+        "cbs_reachable",
+        "N_kgN_kgFM",
+        "product_n_kgfm",
+        "edible_portion",
+        "n_status",
+        "protein_g_kgfm"
+      )
+    )
+    pointblank::expect_col_vals_in_set(
+      diag,
+      "n_status",
+      c(
+        "equals_product_n",
+        "missing_all_n",
+        "na_fallback_product_n",
+        "zero_food_n"
+      )
+    )
+  }
+})
+
+testthat::test_that(".diagnose_food_n_fallbacks validates inputs and tolerance", {
+  testthat::expect_error(
+    whep:::.diagnose_food_n_fallbacks(
+      coefs = dplyr::select(.food_coefs(), -"N_kgN_kgFM"),
+      items = .food_items()
+    ),
+    "N_kgN_kgFM"
+  )
+  testthat::expect_error(
+    whep:::.diagnose_food_n_fallbacks(
+      coefs = .food_coefs(),
+      items = dplyr::select(.food_items(), -"item_cbs_code")
+    ),
+    "item_cbs_code"
+  )
+  for (bad_tol in list(-1e-6, NA_real_, Inf, "1e-12", c(1e-12, 1e-6))) {
+    testthat::expect_error(
+      whep:::.diagnose_food_n_fallbacks(
+        coefs = .food_coefs(),
+        items = .food_items(),
+        tol = bad_tol
+      ),
+      class = "whep_invalid_tolerance"
+    )
+  }
+})
+
+testthat::test_that("packaged biomass_coefs food-N fallback rows are pinned (#1096)", {
+  diag <- whep:::.diagnose_food_n_fallbacks()
+
+  # The six #1096 food rows settled in PRs #1090, #1204, #1594, and #1667 now
+  # carry distinct positive food-composition N and must not appear here.
+  settled <- c("Wheat", "Maize", "Oats", "Rye", "Olive", "Honey")
+  testthat::expect_false(any(settled %in% diag$Name_biomass))
+
+  # No CBS-reachable row lacks both N_kgN_kgFM and agronomic product N.
+  missing_cbs <- diag |>
+    dplyr::filter(.data$cbs_reachable, .data$n_status == "missing_all_n")
+  testthat::expect_equal(nrow(missing_cbs), 0L)
+
+  # The remaining CBS-reachable agronomic-formula food rows and Rice stay
+  # visible as equals_product_n, alongside unreachable Vegetables, other.
+  eq_cbs <- diag |>
+    dplyr::filter(.data$cbs_reachable, .data$n_status == "equals_product_n") |>
+    dplyr::pull(.data$Name_biomass)
+  testthat::expect_true(all(
+    c("Barley", "Millet", "Canary grass", "Rape", "Rice") %in% eq_cbs
+  ))
+
+  veg <- dplyr::filter(diag, .data$Name_biomass == "Vegetables, other")
+  testthat::expect_equal(nrow(veg), 1L)
+  testthat::expect_equal(veg$n_status, "equals_product_n")
+  testthat::expect_false(veg$cbs_reachable)
+
+  # All 30 CBS-reachable NA-fallback rows are non-food items (cakes, brans,
+  # whey, crop residues, grass, wood, wool, fodder).
+  na_cbs <- diag |>
+    dplyr::filter(
+      .data$cbs_reachable,
+      .data$n_status == "na_fallback_product_n"
+    )
+  testthat::expect_equal(nrow(na_cbs), 30L)
+
+  # Honey is no longer zero; the remaining zero-N CBS food rows are the
+  # refined sugars, oils, fats, and alcoholic beverages.
+  zero_cbs <- diag |>
+    dplyr::filter(.data$cbs_reachable, .data$n_status == "zero_food_n") |>
+    dplyr::pull(.data$Name_biomass)
+  testthat::expect_false("Honey" %in% zero_cbs)
+  testthat::expect_true(all(
+    c(
+      "White sugar",
+      "Brown sugar",
+      "Beverages, alcoholic",
+      "Fats, animals, raw"
+    ) %in%
+      zero_cbs
+  ))
+})
