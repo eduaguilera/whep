@@ -578,6 +578,7 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
   dt <- data
   by_cols <- cols$by
   .ensure_sorted_by(dt, c(by_cols, cols$time))
+  .integer_to_double(dt, cols$value)
 
   seg <- if (is.null(opts$breaks)) {
     NULL
@@ -647,6 +648,7 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
       opts$breaks
     )
     if (length(seg) > 0L && seg[length(seg)] > 1L) {
+      .integer_to_double(dt, cols$value)
       dt[,
         c(cols$value, cols$source) := {
           vals <- .SD[[1L]]
@@ -684,6 +686,15 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
     return(vals)
   }
   zoo::rollmean(vals, k = window, fill = NA, align = "center")
+}
+
+# A grouped `:=` writes into the existing column and keeps its type, so values
+# filled into an integer column would lose their decimals.
+.integer_to_double <- function(dt, col) {
+  if (is.integer(dt[[col]])) {
+    data.table::set(dt, j = col, value = as.double(dt[[col]]))
+  }
+  invisible(dt)
 }
 
 # Sort `dt` by `sort_cols` in place unless it verifiably already is in that
@@ -1079,6 +1090,7 @@ fill_sum <- function(
 
   if (length(by_cols) > 0) {
     # Grouped computation
+    data.table::set(dt, j = value_col_name, value = val)
     dt[,
       c(
         value_col_name,
