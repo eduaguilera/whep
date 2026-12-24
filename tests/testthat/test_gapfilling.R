@@ -3226,3 +3226,35 @@ testthat::test_that("fill_linear handles empty inputs and rejects invalid guard 
     "breaks"
   )
 })
+
+testthat::test_that("grouped fills keep the decimals of integer columns", {
+  data <- tibble::tibble(
+    group = "a",
+    year = 2000:2004,
+    value = c(1L, NA, NA, 2L, 5L),
+    change = c(0, 0.4, 0.4, 0, 0)
+  )
+  interpolated <- c(1, 4 / 3, 5 / 3, 2, 5)
+
+  data |>
+    whep::fill_sum(value, change, .by = "group") |>
+    dplyr::pull(value) |>
+    testthat::expect_equal(c(1, 1.4, 1.8, 2, 5))
+
+  data |>
+    whep::fill_linear(value, .by = "group", value_smooth_window = 1) |>
+    dplyr::pull(value) |>
+    testthat::expect_equal(interpolated)
+
+  data |>
+    whep::fill_linear(value, breaks = 2004) |>
+    dplyr::pull(value) |>
+    testthat::expect_equal(interpolated)
+})
+
+testthat::test_that("grouped fill_sum accumulates from an all-NA column", {
+  tibble::tibble(group = "a", year = 2000:2002, value = NA, change = 0.4) |>
+    whep::fill_sum(value, change, .by = "group") |>
+    dplyr::pull(value) |>
+    testthat::expect_equal(c(0.4, 0.8, 1.2))
+})
