@@ -141,7 +141,13 @@ read_admin_stats_sidra <- function(
   example = FALSE
 ) {
   if (example) {
-    return(.example_admin_stats_sidra())
+    ex <- .example_admin_stats_sidra()
+    ex$treatment_value <- dplyr::if_else(
+      is.na(ex$value),
+      NA_character_,
+      "observed"
+    )
+    return(ex)
   }
   table <- rlang::arg_match(table)
   spec <- .sidra_table_spec(table)
@@ -414,6 +420,11 @@ read_admin_stats_sidra <- function(
     nuts_version = rep(NA_character_, nrow(joined)),
     source_version = rep(NA_character_, nrow(joined)),
     recorded_at = rep(recorded_at, nrow(joined)),
+    treatment_value = dplyr::if_else(
+      is.na(parsed$value),
+      NA_character_,
+      "observed"
+    ),
     variable_code = joined$variable_code
   )
 }

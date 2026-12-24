@@ -147,7 +147,13 @@ read_admin_stats_nass <- function(
   example = FALSE
 ) {
   if (example) {
-    return(.example_admin_stats_nass())
+    ex <- .example_admin_stats_nass()
+    ex$treatment_value <- dplyr::if_else(
+      is.na(ex$value),
+      NA_character_,
+      "observed"
+    )
+    return(ex)
   }
   domain <- rlang::arg_match(domain)
   agg_level <- rlang::arg_match(agg_level)
@@ -484,7 +490,12 @@ read_admin_stats_nass <- function(
     grain = rep(.nass_grain(agg_level), n),
     nuts_version = rep(NA_character_, n),
     source_version = rep(source_version, n),
-    recorded_at = rep(.format_evidence_stamp(Sys.time()), n)
+    recorded_at = rep(.format_evidence_stamp(Sys.time()), n),
+    treatment_value = dplyr::if_else(
+      is.na(x$value),
+      NA_character_,
+      "observed"
+    )
   ) |>
     dplyr::arrange(
       .data$year,

@@ -47,7 +47,8 @@ eurostat_output_columns <- c(
   "nuts_level",
   "nuts_version",
   "source_version",
-  "recorded_at"
+  "recorded_at",
+  "treatment_value"
 )
 
 # ---- Parsing ----------------------------------------------------------
@@ -193,6 +194,45 @@ test_that("a clean observation carries no flag", {
     )
 
   expect_true(is.na(clean$value_flag))
+  expect_equal(clean$treatment_value, "observed")
+})
+
+test_that("treatment_value distinguishes observed, estimated and missing", {
+  out <- read_eurostat_fixture("apro_cpshr")
+
+  estimated <- dplyr::filter(out, value_flag == "e")
+  expect_equal(nrow(estimated), 8L)
+  expect_true(all(estimated$treatment_value == "reconstructed"))
+
+  break_rows <- dplyr::filter(out, value_flag == "b")
+  expect_equal(nrow(break_rows), 2L)
+  expect_true(all(break_rows$treatment_value == "observed"))
+
+  clean <- dplyr::filter(out, is.na(value_flag))
+  expect_gt(nrow(clean), 0L)
+  expect_true(all(clean$treatment_value == "observed"))
+
+  suppressed <- read_eurostat_fixture("apro_mt_ls_r") |>
+    dplyr::filter(is.na(value))
+  expect_gt(nrow(suppressed), 0L)
+  expect_true(all(is.na(suppressed$treatment_value)))
+
+  # Forecast flag ("f") is reconstructed; non-estimated flags stay observed.
+  expect_equal(
+    whep:::.eurostat_treatment_value(
+      c(NA_character_, "b", "p", "e", "f", "be", "C"),
+      c(10, 10, 10, 10, 10, 10, NA_real_)
+    ),
+    c(
+      "observed",
+      "observed",
+      "observed",
+      "reconstructed",
+      "reconstructed",
+      "reconstructed",
+      NA_character_
+    )
+  )
 })
 
 # ---- The 2025 concept break -------------------------------------------
