@@ -169,3 +169,163 @@ test_that("each alias agrees with the polity registry's geometry", {
     ignore_attr = TRUE
   )
 })
+
+
+# Offline Natural Earth fixture covering the three small-polity cases from
+# whep#695:
+# - SOM (201): 1x1-degree block with 4 cells on prepare_country_grid();
+# - SGP (200): corner inside SOM's cell (44.25, 7.25) whose centroid is SOM;
+# - MLT (134): off-centroid island in (14.25, 35.75), dropped by centroid grid
+#   yet hit by 0.25-degree subcells (subcells = 2L);
+# - NRU (148): micro-island in (166.75, -0.75) that misses every 0.25-degree
+#   subcell centre too.
+.cg_write_toy_small_polities <- function(dir) {
+  wkt <- c(
+    "POLYGON ((44 7, 45 7, 45 8, 44 8, 44 7))",
+    "POLYGON ((44.00 7.00, 44.20 7.00, 44.20 7.20, 44.00 7.20, 44.00 7.00))",
+    "POLYGON ((14.02 35.52, 14.22 35.52, 14.22 35.72, 14.02 35.72, 14.02 35.52))",
+    "POLYGON ((166.51 -0.99, 166.52 -0.99, 166.52 -0.98, 166.51 -0.98, 166.51 -0.99))"
+  )
+  countries <- terra::vect(wkt, crs = "EPSG:4326")
+  countries$ADMIN <- c("Somalia", "Singapore", "Malta", "Nauru")
+  countries$ISO_A3 <- c("SOM", "SGP", "MLT", "NRU")
+  countries$ISO_A3_EH <- countries$ISO_A3
+  countries$ADM0_A3 <- countries$ISO_A3
+  shp_dir <- file.path(dir, "NaturalEarth", "Countries_shape")
+  dir.create(shp_dir, recursive = TRUE)
+  terra::writeVector(
+    countries,
+    file.path(shp_dir, "ne_10m_admin_0_countries.shp"),
+    filetype = "ESRI Shapefile"
+  )
+  invisible(dir)
+}
+
+
+test_that("build_cell_polity_fraction diagnoses grid-mask and subcell drops", {
+  .need_spatialize_helper("prepare_country_grid")
+  .need_spatialize_helper("build_cell_polity_fraction")
+  testthat::skip_if_not_installed("terra")
+  dir <- .cg_write_toy_small_polities(withr::local_tempdir())
+  grid <- .cg_quietly(prepare_country_grid(dir, 0.5))
+
+  # Centroid grid keeps SOM (201) only; add one ocean sliver cell to test
+  # grid-cell subcell miss accounting as well.
+  expect_identical(sort(unique(grid$area_code)), 201L)
+  grid_plus_sliver <- dplyr::bind_rows(
+    grid,
+    tibble::tibble(lon = 0.25, lat = 0.25, area_code = 201L)
+  )
+
+  warn_classes <- character()
+  res <- withCallingHandlers(
+    .cg_quietly(
+      build_cell_polity_fraction(
+        dir,
+        grid_plus_sliver,
+        target_res = 0.5,
+        subcells = 2L
+      )
+    ),
+    warning = function(w) {
+      warn_classes <<- c(warn_classes, class(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+
+  # SGP (200) shares a simulated SOM cell so it survives restriction; MLT (134)
+  # sits outside the simulated grid and is dropped with a classed warning; NRU
+  # (148) misses every subcell centre with its own classed warning.
+  expect_true("whep_polity_fraction_subcell_dropped" %in% warn_classes)
+  expect_true("whep_polity_fraction_grid_dropped" %in% warn_classes)
+  expect_setequal(unique(res$area_code), c(200L, 201L))
+  expect_false(134L %in% res$area_code)
+  expect_false(148L %in% res$area_code)
+
+  shared <- dplyr::filter(res, .data$lon == 44.25, .data$lat == 7.25)
+  expect_equal(shared$polity_frac[shared$area_code == 200L], 0.25)
+  expect_equal(shared$polity_frac[shared$area_code == 201L], 0.75)
+
+  sums <- dplyr::summarise(res, s = sum(polity_frac), .by = c(lon, lat))
+  expect_equal(nrow(sums), 4L)
+  expect_true(all(abs(sums$s - 1) < 1e-12))
+
+  diag <- attr(res, "coverage_diagnostics")
+  expect_true(is.list(diag))
+  expect_true(isTRUE(diag$restrict_to_grid))
+  expect_identical(diag$dropped_by_subcells, 148L)
+  expect_identical(diag$dropped_by_grid_mask, 134L)
+  expect_identical(diag$grid_cells_missing, 1L)
+  expect_identical(diag$n_cells_before_grid, 5L)
+  expect_identical(diag$n_cells_after_grid, 4L)
+})
+
+
+test_that("restrict_to_grid = FALSE rescues off-centroid islands without grid", {
+  .need_spatialize_helper("build_cell_polity_fraction")
+  testthat::skip_if_not_installed("terra")
+  dir <- .cg_write_toy_small_polities(withr::local_tempdir())
+
+  warn_classes <- character()
+  res <- withCallingHandlers(
+    .cg_quietly(
+      build_cell_polity_fraction(
+        dir,
+        country_grid = NULL,
+        target_res = 0.5,
+        subcells = 2L,
+        restrict_to_grid = FALSE
+      )
+    ),
+    warning = function(w) {
+      warn_classes <<- c(warn_classes, class(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+
+  # MLT (134) is rescued on (14.25, 35.75) with polity_frac = 1; NRU (148)
+  # still misses subcell centres and stays diagnosed.
+  expect_true("whep_polity_fraction_subcell_dropped" %in% warn_classes)
+  expect_false("whep_polity_fraction_grid_dropped" %in% warn_classes)
+  expect_setequal(unique(res$area_code), c(134L, 200L, 201L))
+
+  mlt <- dplyr::filter(res, .data$area_code == 134L)
+  expect_equal(nrow(mlt), 1L)
+  expect_equal(mlt$lon, 14.25)
+  expect_equal(mlt$lat, 35.75)
+  expect_equal(mlt$polity_frac, 1)
+
+  sums <- dplyr::summarise(res, s = sum(polity_frac), .by = c(lon, lat))
+  expect_equal(nrow(sums), 5L)
+  expect_true(all(abs(sums$s - 1) < 1e-12))
+
+  diag <- attr(res, "coverage_diagnostics")
+  expect_false(isTRUE(diag$restrict_to_grid))
+  expect_identical(diag$dropped_by_subcells, 148L)
+  expect_identical(diag$dropped_by_grid_mask, integer(0))
+  expect_identical(diag$grid_cells_missing, 0L)
+})
+
+
+test_that("build_cell_polity_fraction validates restrict_to_grid and grid", {
+  .need_spatialize_helper("build_cell_polity_fraction")
+  testthat::skip_if_not_installed("terra")
+  dir <- .cg_write_toy_small_polities(withr::local_tempdir())
+
+  expect_error(
+    build_cell_polity_fraction(
+      dir,
+      country_grid = NULL,
+      restrict_to_grid = TRUE
+    ),
+    class = "whep_polity_fraction_missing_grid"
+  )
+  expect_error(
+    build_cell_polity_fraction(
+      dir,
+      country_grid = NULL,
+      restrict_to_grid = NA
+    ),
+    class = "whep_polity_fraction_restrict_arg"
+  )
+})
