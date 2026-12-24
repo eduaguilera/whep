@@ -433,6 +433,23 @@ build_primary_production <- function(
   if (tibble::is_tibble(df)) tibble::as_tibble(out) else out
 }
 
+# Back-casting steps backward year by year from the 1961 FAOSTAT anchor, so any
+# pre-1962 request must carry a contiguous bridge through 1961 into
+# `.extend_historical()` and `.add_historical_yields()` before
+# `.read_production()` trims back to `output_years` (whep#1655).
+.historical_bridge_years <- function(years) {
+  y <- as.integer(years)
+  pre <- y[!is.na(y) & y < 1962L]
+  if (length(pre) == 0L) {
+    return(years)
+  }
+  bridge <- seq.int(min(pre), 1961L)
+  if (all(bridge %in% y)) {
+    return(years)
+  }
+  sort(unique(c(y, bridge)))
+}
+
 # -- Policy 11 Boundary-1 / Boundary-2 polity helpers --------------------------
 
 .prod_polity_legacy_map <- function() {
@@ -832,7 +849,8 @@ build_primary_production <- function(
 ) {
   gapfill_method <- rlang::arg_match(gapfill_method)
   output_years <- start_year:end_year
-  years_df <- tibble::tibble(year = output_years)
+  backcast_years <- .historical_bridge_years(output_years)
+  years_df <- tibble::tibble(year = backcast_years)
 
   # FAOSTAT data begins at 1961. When historical extension is needed,
   # we must also read the FAOSTAT anchor years to extrapolate from.
@@ -963,7 +981,7 @@ build_primary_production <- function(
 
   historical_rows <- .prepare_historical_production(
     historical_data,
-    years = output_years
+    years = backcast_years
   )
   if (nrow(historical_rows) > 0L) {
     cli::cli_alert_info(
@@ -5546,6 +5564,9 @@ build_primary_production <- function(
     )
   }
 
+  bridge_years <- tibble::tibble(
+    year = .historical_bridge_years(years_df$year)
+  )
   pre_in <- tibble::as_tibble(ctx_p$dt) |>
     dplyr::mutate(
       land_use = dplyr::if_else(
@@ -5554,7 +5575,7 @@ build_primary_production <- function(
         "Agriland"
       )
     ) |>
-    dplyr::full_join(years_df, by = "year")
+    dplyr::full_join(bridge_years, by = "year")
 
   filled <- if (identical(backcast_method, "ssm_proxy")) {
     .fill_pre_faostat_ssm(
