@@ -1763,6 +1763,65 @@ testthat::test_that("a mid-year swc hole is not a gap for the boundary term", {
   )
 })
 
+testthat::test_that("absent January and December in swc abort and drop", {
+  # Dropping BOTH boundary months removes the cell-year-layer from a naive
+  # `month %in% c(1L, 12L)` filter; without checking whether groups vanished,
+  # .wb_swc_column_state() silently takes February and November instead.
+  syn <- .wb_synthetic_monthly()
+  cells <- dplyr::distinct(syn$inputs$swc, lon, lat)
+  no_bounds <- syn$inputs
+  no_bounds$swc <- dplyr::filter(
+    no_bounds$swc,
+    !(lon == cells$lon[[1L]] & month %in% c(1L, 12L))
+  )
+
+  full <- suppressWarnings(whep::build_water_balance(data = syn$inputs))
+  moved <- suppressWarnings(whep::build_water_balance(
+    method = list(partial_year = "warn"),
+    data = no_bounds
+  ))
+  expect_lattice_guard(
+    well_formed = {
+      !anyNA(moved$soil_water_change_mm) &&
+        !isTRUE(all.equal(
+          moved$soil_water_change_mm[moved$lon == cells$lon[[1L]]],
+          full$soil_water_change_mm[full$lon == cells$lon[[1L]]]
+        ))
+    },
+    guard = suppressWarnings(whep::build_water_balance(data = no_bounds))
+  )
+
+  cnd <- .lattice_cnd(
+    suppressWarnings(whep::build_water_balance(data = no_bounds))
+  )
+  testthat::expect_s3_class(cnd, "whep_incomplete_lattice")
+  testthat::expect_setequal(cnd$missing$month, c(1L, 12L))
+  testthat::expect_identical(unique(cnd$missing$lon), cells$lon[[1L]])
+
+  dropped <- suppressWarnings(suppressMessages(whep::build_water_balance(
+    method = list(partial_year = "drop"),
+    data = no_bounds
+  )))
+  testthat::expect_equal(nrow(dropped), 1L)
+  testthat::expect_equal(dropped$lon, cells$lon[[2L]])
+  testthat::expect_equal(
+    dropped$soil_water_change_mm,
+    full$soil_water_change_mm[full$lon == cells$lon[[2L]]]
+  )
+})
+
+testthat::test_that("complete swc stays on the Stage-1 count fast path", {
+  syn <- .wb_synthetic_monthly()
+  testthat::local_mocked_bindings(
+    .lattice_distinct_keys = function(...) {
+      cli::cli_abort("the enumerating path was reached")
+    }
+  )
+  testthat::expect_no_error(
+    whep:::.wb_check_swc_boundary(syn$inputs$swc, "abort")
+  )
+})
+
 testthat::test_that("drop excludes the short cell-years and stamps itself", {
   syn <- .wb_synthetic_monthly()
   cells <- dplyr::distinct(syn$inputs$prec, lon, lat)
