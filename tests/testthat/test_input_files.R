@@ -547,6 +547,72 @@ testthat::test_that(".filter_years_if_present honours year_col", {
   )
 })
 
+testthat::test_that(".read_parquet_years supports col_select and row_filter pushdown", {
+  path <- withr::local_tempfile(fileext = ".parquet")
+  raw <- tibble::tribble(
+    ~Year, ~Element,         ~Unit,   ~Source,       ~Value, ~Extra,
+    2001L, "Production",     "t",     "FAO TIER 1",  10,     "x",
+    2001L, "Yield",          "kg/ha", "FAO TIER 1",  20,     "x",
+    2002L, "Stocks",         "An",    "FAO TIER 1",  30,     "x",
+    2002L, "Stocks",         "An",    "OTHER",       40,     "x",
+    2003L, "Area harvested", "ha",    "FAO TIER 1",  50,     "x",
+    2004L, "Production",     "t",     "FAO TIER 1",  60,     "x"
+  )
+  nanoparquet::write_parquet(raw, path)
+
+  # AND-clauses + column projection (including year_col absent from col_select).
+  and_out <- whep:::.read_parquet_years(
+    path,
+    years = 2001L:2003L,
+    year_col = "Year",
+    col_select = c("Element", "Value"),
+    row_filter = list(
+      list(Element = "Stocks"),
+      list(Source = "FAO TIER 1")
+    )
+  )
+  testthat::expect_identical(names(and_out), c("Element", "Value"))
+  testthat::expect_equal(and_out$Value, 30)
+
+  # OR-clause inside a clause (Unit in ha/t OR Element == Stocks).
+  or_out <- whep:::.read_parquet_years(
+    path,
+    years = 2001L:2003L,
+    year_col = "Year",
+    col_select = c("Year", "Element", "Unit", "Value"),
+    row_filter = list(list(Unit = c("ha", "t"), Element = "Stocks"))
+  )
+  testthat::expect_equal(sort(or_out$Value), c(10, 30, 40, 50))
+
+  # Clause referencing an absent column is skipped conservatively.
+  skip_out <- whep:::.read_parquet_years(
+    path,
+    years = NULL,
+    col_select = c("Year", "Value"),
+    row_filter = list(
+      list(Element = "Production"),
+      list(MissingCol = "ignored")
+    )
+  )
+  testthat::expect_equal(sort(skip_out$Value), c(10, 60))
+
+  # Text-year fallback honours both row_filter and col_select.
+  path_txt <- withr::local_tempfile(fileext = ".parquet")
+  nanoparquet::write_parquet(
+    dplyr::mutate(raw, Year = as.character(.data$Year)),
+    path_txt
+  )
+  txt_out <- whep:::.read_parquet_years(
+    path_txt,
+    years = 2001L:2003L,
+    year_col = "Year",
+    col_select = c("Element", "Value"),
+    row_filter = list(list(Element = "Production"))
+  )
+  testthat::expect_identical(names(txt_out), c("Element", "Value"))
+  testthat::expect_equal(txt_out$Value, 10)
+})
+
 # Frozen predecessor-pipeline references ------------------------------------
 
 testthat::test_that("reading a predecessor-pipeline pin says so", {

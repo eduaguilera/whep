@@ -698,63 +698,165 @@ whep_registry <- function(path) {
   tibble::as_tibble(nanoparquet::read_parquet(path))
 }
 
-.read_parquet_years <- function(path, years = NULL, year_col = "year") {
-  if (is.null(years)) {
+.read_parquet_years <- function(
+  path,
+  years = NULL,
+  year_col = "year",
+  col_select = NULL,
+  row_filter = NULL
+) {
+  if (is.null(years) && is.null(col_select) && is.null(row_filter)) {
     return(.read_parquet_whole(path))
   }
-  wanted <- as.integer(years)
   dataset <- arrow::open_dataset(path, format = "parquet")
-  # Asking for years from a file with no year column is a wiring mistake, and
-  # the two ways of absorbing it are both worse than stopping: returning the
-  # whole file hands back every year when one was asked for, and silently
-  # dropping the filter reinstates the very read this exists to avoid.
-  if (!year_col %in% names(dataset)) {
-    cli::cli_abort(
-      c(
-        "Cannot filter by {.arg years}: no {.val {year_col}} column.",
-        i = "Column{?s} present: {.val {names(dataset)}}."
-      ),
-      class = "whep_year_filter_error"
+  ds_names <- names(dataset)
+  keep_cols <- if (!is.null(col_select)) {
+    intersect(col_select, ds_names)
+  } else {
+    NULL
+  }
+
+  has_years <- !is.null(years)
+  wanted <- NULL
+  y_min <- NULL
+  y_max <- NULL
+  if (has_years) {
+    wanted <- as.integer(years)
+    # Asking for years from a file with no year column is a wiring mistake, and
+    # the two ways of absorbing it are both worse than stopping: returning the
+    # whole file hands back every year when one was asked for, and silently
+    # dropping the filter reinstates the very read this exists to avoid.
+    if (!year_col %in% ds_names) {
+      cli::cli_abort(
+        c(
+          "Cannot filter by {.arg years}: no {.val {year_col}} column.",
+          i = "Column{?s} present: {.val {ds_names}}."
+        ),
+        class = "whep_year_filter_error"
+      )
+    }
+    # An empty or all-NA request asks for NO rows. Falling through to the
+    # whole-file read below would materialise the entire pin -- about 12 GB for
+    # `lpjml-soc-hydrology` -- only to discard every row of it, which is exactly
+    # the read this function exists to avoid.
+    if (!any(is.finite(wanted))) {
+      empty_q <- if (!is.null(keep_cols)) {
+        dplyr::select(dataset, dplyr::all_of(keep_cols))
+      } else {
+        dataset
+      }
+      return(tibble::as_tibble(dplyr::collect(utils::head(empty_q, 0L))))
+    }
+    # Only push down a NUMERIC year. Arrow does not refuse a text column: asked
+    # for `year >= 2003` against character years it silently coerces and returns
+    # rows, so a column whose text order does not match its numeric order would
+    # quietly drop years that were asked for. `.filter_years_if_present()` below
+    # cannot repair that -- it can only remove surplus rows, never restore
+    # missing ones -- so the whole-file read, which coerces in R, is the correct
+    # path there rather than the fast one.
+    numeric_year <- is.numeric(
+      dplyr::collect(utils::head(dataset, 1L))[[year_col]]
     )
+    if (!numeric_year) {
+      raw_df <- .read_parquet_whole(path) |>
+        .apply_df_row_filter(row_filter) |>
+        .filter_years_if_present(years, year_col)
+      if (!is.null(keep_cols)) {
+        raw_df <- dplyr::select(raw_df, dplyr::all_of(keep_cols))
+      }
+      return(raw_df)
+    }
+    # Both bounds are computed HERE, not inside the filter: arrow translates the
+    # expression rather than evaluating it, so an inline `min()` becomes an
+    # Arrow aggregate and the read aborts with "Expression not supported in
+    # Arrow".
+    y_min <- min(wanted, na.rm = TRUE)
+    y_max <- max(wanted, na.rm = TRUE)
   }
-  # An empty or all-NA request asks for NO rows. Falling through to the
-  # whole-file read below would materialise the entire pin -- about 12 GB for
-  # `lpjml-soc-hydrology` -- only to discard every row of it, which is exactly
-  # the read this function exists to avoid.
-  if (!any(is.finite(wanted))) {
-    return(tibble::as_tibble(dplyr::collect(utils::head(dataset, 0L))))
-  }
-  # Only push down a NUMERIC year. Arrow does not refuse a text column: asked
-  # for `year >= 2003` against character years it silently coerces and returns
-  # rows, so a column whose text order does not match its numeric order would
-  # quietly drop years that were asked for. `.filter_years_if_present()` below
-  # cannot repair that -- it can only remove surplus rows, never restore
-  # missing ones -- so the whole-file read, which coerces in R, is the correct
-  # path there rather than the fast one.
-  numeric_year <- is.numeric(
-    dplyr::collect(utils::head(dataset, 1L))[[year_col]]
-  )
-  if (!numeric_year) {
-    return(.filter_years_if_present(
-      .read_parquet_whole(path),
-      years,
-      year_col
-    ))
-  }
-  # Both bounds are computed HERE, not inside the filter: arrow translates the
-  # expression rather than evaluating it, so an inline `min()` becomes an
-  # Arrow aggregate and the read aborts with "Expression not supported in
-  # Arrow".
-  y_min <- min(wanted, na.rm = TRUE)
-  y_max <- max(wanted, na.rm = TRUE)
-  dataset |>
-    dplyr::filter(
+
+  query <- dataset
+  if (has_years) {
+    query <- dplyr::filter(
+      query,
       .data[[year_col]] >= y_min,
       .data[[year_col]] <= y_max
-    ) |>
-    dplyr::collect() |>
-    tibble::as_tibble() |>
-    .filter_years_if_present(years, year_col)
+    )
+  }
+  query <- .apply_parquet_row_filter(query, ds_names, row_filter)
+  if (!is.null(keep_cols)) {
+    select_cols <- if (has_years && !(year_col %in% keep_cols)) {
+      c(keep_cols, year_col)
+    } else {
+      keep_cols
+    }
+    query <- dplyr::select(query, dplyr::all_of(select_cols))
+  }
+
+  out <- tibble::as_tibble(dplyr::collect(query))
+  if (has_years) {
+    wanted_u <- unique(wanted[!is.na(wanted)])
+    yr_vals <- out[[year_col]]
+    exact_range <- length(wanted_u) == (y_max - y_min + 1L) &&
+      !anyNA(yr_vals) &&
+      (is.integer(yr_vals) || all(yr_vals == trunc(yr_vals)))
+    if (!exact_range) {
+      out <- .filter_years_if_present(out, years, year_col)
+    }
+    if (!is.null(keep_cols) && !(year_col %in% keep_cols)) {
+      out <- dplyr::select(out, dplyr::all_of(keep_cols))
+    }
+  }
+  out
+}
+
+# Apply declarative AND-of-OR column membership filters to an Arrow dataset.
+# Each clause in `row_filter` is a named list `list(col1 = vals1, ...)` whose
+# entries are OR-ed; clauses are AND-ed. Any clause referencing a column absent
+# from the parquet schema is skipped conservatively so schema variants never
+# drop rows silently.
+.apply_parquet_row_filter <- function(query, ds_names, row_filter) {
+  if (is.null(row_filter) || length(row_filter) == 0L) {
+    return(query)
+  }
+  purrr::reduce(
+    row_filter,
+    function(acc, clause) {
+      cols <- names(clause)
+      if (length(cols) == 0L || !all(cols %in% ds_names)) {
+        return(acc)
+      }
+      terms <- lapply(cols, function(col) {
+        rlang::call2("%in%", rlang::sym(col), clause[[col]])
+      })
+      expr <- Reduce(function(a, b) rlang::call2("|", a, b), terms)
+      dplyr::filter(acc, !!expr)
+    },
+    .init = query
+  )
+}
+
+.apply_df_row_filter <- function(df, row_filter) {
+  if (is.null(row_filter) || length(row_filter) == 0L || nrow(df) == 0L) {
+    return(df)
+  }
+  df_names <- names(df)
+  keep <- purrr::reduce(
+    row_filter,
+    function(acc, clause) {
+      cols <- names(clause)
+      if (length(cols) == 0L || !all(cols %in% df_names)) {
+        return(acc)
+      }
+      clause_hit <- purrr::reduce(
+        cols,
+        function(hit, col) hit | (df[[col]] %in% clause[[col]]),
+        .init = rep(FALSE, nrow(df))
+      )
+      acc & clause_hit
+    },
+    .init = rep(TRUE, nrow(df))
+  )
+  df[keep, , drop = FALSE]
 }
 
 .get_remote_board <- function(file_info) {

@@ -403,17 +403,20 @@ build_primary_production <- function(
 # The span the yield chain (steps 1-7 of `.read_production()`) reads: the
 # full-range build's own span, whatever window was requested.
 #
-# The chain cannot be scoped to a window and stay exact (whep#834, #1082).
-# Three `fill_linear()` calls in it -- `yield_c` per country, `yield_glo` per
-# item, `prod_cbs_ratio` per country and CBS item -- interpolate or carry a
-# value from the nearest year that has one, and that year can be decades away:
-# with no anchor inside a 2010 +-3-year window, Singapore duck meat (1091) fell
-# through to the global yield -- itself a ratio of sums over whichever areas the
-# window holds -- and shipped 0.508 t_LU against the full build's 0.107. Shared
-# `t_LU`/`t_head` rows differed by up to 79% at 2010 and 97% at 1995, while the
-# totals agreed to 3e-04. No finite margin is safe, because the
-# look-back is data-dependent and unbounded, so the chain reads the whole span
-# and only its output is trimmed. `max()`/`min()` keep a request outside the
+# The raw inputs cannot be truncated to a fixed finite margin and stay exact
+# (whep#834, #1082):
+# - Three `fill_linear()` calls in `.fill_yields()` (`yield_c`, `yield_glo`,
+#   `prod_cbs_ratio`) and the fodder/stock fills have unbounded look-back
+#   reach across decades (e.g. Singapore duck meat 1091).
+# - `.combine_livestock()` branches on `n > 40`, a full-span observation count
+#   over all reporting years, and `.dt_complete_years()` builds the `(polity,
+#   item)` universe over every year in the series (which also enters
+#   `.add_global_yields()`'s `sum(fu)`).
+#
+# Instead of truncating inputs, scoped builds recover speed with exact parity
+# by pushing column/element filters into Arrow on the full-span reads and
+# scoping `.compute_yields()` to `years` via exact off-window bounding anchors
+# (`.bounding_anchors_dt()`). `max()`/`min()` keep a request outside the
 # default span reading at least what it asks for.
 .yield_chain_years <- function(start_year, end_year) {
   min(start_year, 1850L):max(end_year, 2023L)
@@ -513,6 +516,22 @@ build_primary_production <- function(
   out
 }
 
+.is_blank_chr <- function(x) {
+  if (length(x) == 0L) {
+    return(logical(0L))
+  }
+  u <- unique(x)
+  bad <- u[is.na(u) | !nzchar(trimws(u))]
+  if (length(bad) == 0L) {
+    return(rep(FALSE, length(x)))
+  }
+  bad_chr <- bad[!is.na(bad)]
+  if (length(bad_chr) == 0L) {
+    return(is.na(x))
+  }
+  is.na(x) | data.table::chmatch(x, bad_chr, nomatch = 0L) > 0L
+}
+
 .prod_ensure_polity <- function(df, fallback_retired = FALSE) {
   was_dt <- data.table::is.data.table(df)
   out <- if (was_dt) {
@@ -521,15 +540,20 @@ build_primary_production <- function(
     data.table::setDT(as.list(df))
   }
   has_legacy <- "area_code" %in% names(out) && "year" %in% names(out)
+  has_rep <- "reporting_polity_code" %in% names(out)
   if (!"polity_code" %in% names(out)) {
-    out[, polity_code := NA_character_]
-  } else {
+    if (has_rep) {
+      out[, polity_code := as.character(reporting_polity_code)]
+    } else {
+      out[, polity_code := NA_character_]
+    }
+  } else if (!is.character(out[["polity_code"]])) {
     out[, polity_code := as.character(polity_code)]
   }
-  need <- is.na(out[["polity_code"]]) | !nzchar(trimws(out[["polity_code"]]))
-  if (any(need) && "reporting_polity_code" %in% names(out)) {
+  need <- .is_blank_chr(out[["polity_code"]])
+  if (any(need) && has_rep) {
     rep_v <- as.character(out[["reporting_polity_code"]])
-    fill_rep <- need & !is.na(rep_v) & nzchar(trimws(rep_v))
+    fill_rep <- need & !.is_blank_chr(rep_v)
     if (any(fill_rep)) {
       data.table::set(
         out,
@@ -537,8 +561,7 @@ build_primary_production <- function(
         j = "polity_code",
         value = rep_v[fill_rep]
       )
-      need <- is.na(out[["polity_code"]]) |
-        !nzchar(trimws(out[["polity_code"]]))
+      need <- .is_blank_chr(out[["polity_code"]])
     }
   }
   if (any(need) && has_legacy) {
@@ -903,9 +926,23 @@ build_primary_production <- function(
   # 6. Primary dataset (crops + livestock + the synthetic Game herd)
   primary_raw <- .combine_primary_raw(fao_combined, fao_liv_all)
 
-  # 7. Yield calculation + gap-filling
+  # 7. Yield calculation + gap-filling. When a narrower window is requested
+  # under `"legacy"` gap-filling, `.compute_yields()` restricts the heavy
+  # completion, collapse, CBS ratio and imputation passes to `years` while
+  # pulling exact off-window bounding anchors for `yield_c`, `yield_glo` and
+  # `prod_cbs_ratio` (whep#1082). Full-range builds pass `target_years = NULL`
+  # and take the untouched unscoped path.
+  yield_target <- if (!identical(chain_years, years)) years else NULL
   yield_all <- (if (identical(gapfill_method, "legacy")) {
-    .compute_yields(primary_raw, cbs_prod_raw)
+    if (is.null(yield_target)) {
+      .compute_yields(primary_raw, cbs_prod_raw)
+    } else {
+      .compute_yields(
+        primary_raw,
+        cbs_prod_raw,
+        target_years = yield_target
+      )
+    }
   } else {
     .compute_yields(
       primary_raw,
@@ -1160,7 +1197,29 @@ build_primary_production <- function(
 
 .read_fao_crop_liv <- function(years = NULL) {
   cli::cli_progress_step("Reading FAO crops/livestock")
-  dt <- .read_input("faostat-production", years = years, year_col = "Year")
+  # Push column projection and element/unit membership into Arrow: downstream
+  # stages only consume `ha`/`t` rows (crops, fodder DM yields, livestock
+  # product tonnes), `Stocks` (livestock herds) and `Producing
+  # Animals/Slaughtered` (slaughter counts). Skipping unused FAOSTAT `Yield`,
+  # `Milk Animals`, `Laying` and `1000 No` rows drops ~30% of the pin before
+  # materialising it in R while preserving every `(area_code, year)` label.
+  dt <- .with_read_pushdown(
+    .read_input("faostat-production", years = years, year_col = "Year"),
+    col_select = c(
+      "Item Code",
+      "Item",
+      "Area Code",
+      "Unit",
+      "Element",
+      "Year",
+      "Value",
+      "Flag"
+    ),
+    row_filter = list(list(
+      Unit = c("ha", "t"),
+      Element = c("Stocks", "Producing Animals/Slaughtered")
+    ))
+  )
   data.table::setnames(
     dt,
     c("Item Code", "Item", "Area Code", "Unit", "Element", "Year", "Value"),
@@ -1840,7 +1899,15 @@ build_primary_production <- function(
 # needed for years outside a scoped build's window.
 .read_flax_fibre_old <- function() {
   spans <- .flax_straw_spans()
-  dt <- .read_input("faostat-production-old")
+  dt <- .with_read_pushdown(
+    .read_input("faostat-production-old"),
+    col_select = c("AreaCode", "Year", "Value", "ItemCode", "ElementCode"),
+    row_filter = list(
+      list(ItemCode = 773L),
+      list(ElementCode = 5510L),
+      list(AreaCode = as.integer(spans$area_code))
+    )
+  )
   dt[
     ItemCode == 773 & ElementCode == 5510 & AreaCode %in% spans$area_code,
     .(area_code = AreaCode, year = Year, fibre_t = Value)
@@ -1911,7 +1978,10 @@ build_primary_production <- function(
   items_prod <- data.table::as.data.table(whep::items_prod_full)
   items <- data.table::as.data.table(whep::items_full)
 
-  dt <- .read_input("faostat-production-old", years = years, year_col = "Year")
+  dt <- .with_read_pushdown(
+    .read_input("faostat-production-old", years = years, year_col = "Year"),
+    col_select = c("AreaCode", "ItemCode", "ItemName", "Year", "Value")
+  )
   data.table::setnames(
     dt,
     c("AreaCode", "ItemCode", "ItemName", "Year", "Value"),
@@ -2910,10 +2980,26 @@ build_primary_production <- function(
 }
 
 .read_livestock_stocks <- function(years = NULL) {
-  dt <- .read_input(
-    "faostat-emissions-livestock",
-    years = years,
-    year_col = "Year"
+  dt <- .with_read_pushdown(
+    .read_input(
+      "faostat-emissions-livestock",
+      years = years,
+      year_col = "Year"
+    ),
+    col_select = c(
+      "Item Code",
+      "Item",
+      "Area Code",
+      "Unit",
+      "Element",
+      "Year",
+      "Value",
+      "Source"
+    ),
+    row_filter = list(
+      list(Element = "Stocks"),
+      list(Source = "FAO TIER 1")
+    )
   )
   data.table::setnames(
     dt,
@@ -3539,11 +3625,25 @@ build_primary_production <- function(
 .compute_yields <- function(
   primary_raw,
   cbs_prod_raw,
-  gapfill_method = c("legacy", "ssm_peer", "ssm_proxy", "ssm_local")
+  gapfill_method = c("legacy", "ssm_peer", "ssm_proxy", "ssm_local"),
+  target_years = NULL
 ) {
   gapfill_method <- rlang::arg_match(gapfill_method)
   cli::cli_progress_step("Computing yields")
   items_prod <- whep::items_prod_full
+
+  if (
+    !is.null(target_years) &&
+      identical(gapfill_method, "legacy") &&
+      .is_contiguous_years(target_years)
+  ) {
+    return(.compute_yields_scoped(
+      primary_raw,
+      cbs_prod_raw,
+      items_prod,
+      as.integer(target_years)
+    ))
+  }
 
   yield_raw <- .calculate_raw_yields(primary_raw, items_prod)
   yield_double <- .handle_double_products(
@@ -3565,30 +3665,51 @@ build_primary_production <- function(
     .fill_yields(items_prod, cbs_prod_raw, gapfill_method = gapfill_method)
 }
 
-.dt_complete_years <- function(dt, nest_cols) {
-  if (nrow(dt) == 0L) {
-    return(dt)
+.is_contiguous_years <- function(years) {
+  u <- unique(as.integer(years))
+  u <- u[!is.na(u)]
+  length(u) > 0L && length(u) == (max(u) - min(u) + 1L)
+}
+
+.dt_complete_years_on <- function(dt, nest_cols, target_u_years) {
+  if (nrow(dt) == 0L || length(target_u_years) == 0L) {
+    return(dt[0L])
   }
-  u_years <- sort(unique(dt$year), na.last = TRUE)
   u_nest <- unique(dt[, nest_cols, with = FALSE])
-  n_y <- length(u_years)
+  n_y <- length(target_u_years)
   n_k <- nrow(u_nest)
-  if (n_y == 0L || n_k == 0L) {
-    return(dt)
+  if (n_k == 0L) {
+    return(dt[0L])
   }
   grid <- u_nest[rep.int(seq_len(n_k), n_y)]
-  grid[, year := rep(u_years, each = n_k)]
+  grid[, year := rep(target_u_years, each = n_k)]
   if ("polity_code" %in% nest_cols) {
     grid <- .prod_trim_polity_skeleton(grid)
   }
   by_cols <- c("year", nest_cols)
-  out <- dt[grid, on = by_cols, allow.cartesian = TRUE]
+  sub <- dt[year %in% target_u_years]
+  out <- sub[grid, on = by_cols, allow.cartesian = TRUE]
   rest <- setdiff(names(dt), by_cols)
   data.table::setcolorder(out, c(by_cols, rest))
   out
 }
 
-.calculate_raw_yields <- function(primary_raw, items_prod) {
+.dt_complete_years <- function(dt, nest_cols) {
+  if (nrow(dt) == 0L) {
+    return(dt)
+  }
+  u_years <- sort(unique(dt$year), na.last = TRUE)
+  if (length(u_years) == 0L) {
+    return(dt)
+  }
+  .dt_complete_years_on(dt, nest_cols, u_years)
+}
+
+.calculate_raw_yields_base <- function(
+  primary_raw,
+  items_prod,
+  target_years = NULL
+) {
   primary_raw <- .ensure_fao_flag(primary_raw)
   ctx <- .prod_enter_polity(primary_raw, drop_legacy = TRUE)
   pr_dt <- ctx$dt
@@ -3607,14 +3728,21 @@ build_primary_production <- function(
   crop_yield[, `:=`(yield_c = t / ha, unit = "t_ha")]
   data.table::setnames(crop_yield, "ha", "fu")
   # Carry resolved provenance instead of guessing it downstream (whep#937).
+  # Off-window crop rows only contribute numeric `t`, `fu` and `yield_c`
+  # anchors, so source arbitration and flag dcast can stay on `target_years`.
+  crop_meta_dt <- if (is.null(target_years)) {
+    crop_dt
+  } else {
+    crop_dt[year %in% target_years]
+  }
   crop_yield <- merge(
     crop_yield,
-    .best_source_by_key(crop_dt),
+    .best_source_by_key(crop_meta_dt),
     by = c("year", "polity_code", "item_prod", "item_prod_code"),
     all.x = TRUE,
     sort = FALSE
   )
-  crop_yield <- .add_crop_yield_flags(crop_yield, crop_dt)
+  crop_yield <- .add_crop_yield_flags(crop_yield, crop_meta_dt)
 
   la_map <- data.table::setDT(as.list(items_prod))[
     !is.na(live_anim),
@@ -3675,8 +3803,13 @@ build_primary_production <- function(
   # number goes -- including to NA (whep#1044).
   all_dt[is.na(t), flag_t := NA_character_]
   all_dt[is.na(fu), flag_fu := NA_character_]
+  list(all_dt = all_dt, ctx = ctx)
+}
+
+.calculate_raw_yields <- function(primary_raw, items_prod) {
+  base <- .calculate_raw_yields_base(primary_raw, items_prod)
   all_dt <- .dt_complete_years(
-    all_dt,
+    base$all_dt,
     c(
       "polity_code",
       "item_prod",
@@ -3688,7 +3821,396 @@ build_primary_production <- function(
   )
   data.table::setDF(all_dt)
   attr(all_dt, ".internal.selfref") <- NULL
-  .prod_exit_polity(tibble::as_tibble(all_dt), ctx, keep_polity = TRUE)
+  .prod_exit_polity(tibble::as_tibble(all_dt), base$ctx, keep_polity = TRUE)
+}
+
+# Exact bounding-anchor extraction for `fill_linear()` over a contiguous window
+# `[y_lo, y_hi]`. For every group, at most two off-window rows can influence any
+# filled value inside `[y_lo, y_hi]`: the latest non-NA observation strictly
+# before `y_lo` (LOCF/interpolation left bound) and the earliest non-NA
+# observation strictly after `y_hi` (NOCB/interpolation right bound).
+.bounding_anchors_dt <- function(dt, val_col, by_cols, y_lo, y_hi) {
+  keep_cols <- c(by_cols, "year", val_col)
+  if (nrow(dt) == 0L) {
+    return(dt[0L, keep_cols, with = FALSE])
+  }
+  ok <- !is.na(dt[[val_col]])
+  if (!any(ok)) {
+    return(dt[0L, keep_cols, with = FALSE])
+  }
+  sub <- dt[ok, keep_cols, with = FALSE]
+  prev <- sub[year < y_lo]
+  if (nrow(prev) > 0L) {
+    data.table::setorderv(prev, c(by_cols, "year"))
+    prev <- prev[prev[, .I[.N], by = by_cols]$V1]
+  }
+  nxt <- sub[year > y_hi]
+  if (nrow(nxt) > 0L) {
+    data.table::setorderv(nxt, c(by_cols, "year"))
+    nxt <- nxt[nxt[, .I[1L], by = by_cols]$V1]
+  }
+  data.table::rbindlist(list(prev, nxt), use.names = TRUE)
+}
+
+.off_window_cbs_ratio_anchors <- function(
+  off_raw,
+  cbs_dt,
+  ip_dt,
+  need_ratio,
+  yield_by,
+  ratio_by,
+  target_years,
+  y_lo,
+  y_hi
+) {
+  empty <- need_ratio[0L]
+  data.table::set(empty, j = "year", value = integer(0L))
+  data.table::set(empty, j = "prod_cbs_ratio", value = numeric(0L))
+
+  need_valid <- need_ratio[!is.na(item_cbs_code)]
+  if (nrow(need_valid) == 0L || nrow(off_raw) == 0L || nrow(cbs_dt) == 0L) {
+    return(empty)
+  }
+  need_ykeys <- unique(need_valid[, yield_by, with = FALSE])
+  off_t <- off_raw[!is.na(t)][need_ykeys, on = yield_by, nomatch = NULL]
+  if (nrow(off_t) == 0L) {
+    return(empty)
+  }
+  off_t <- .bp_gforce_collapse(
+    off_t,
+    by_cols = c(yield_by, "year"),
+    num_exprs = list(t = quote(sum(t, na.rm = TRUE))),
+    char_cols = "live_anim"
+  )
+  off_t[
+    ip_dt,
+    `:=`(item_cbs_code = i.item_cbs_code, group = i.group),
+    on = "item_prod_code"
+  ]
+  cbs_off <- cbs_dt[!is.na(t_cbs) & !(year %in% target_years)]
+  if (nrow(cbs_off) == 0L) {
+    return(empty)
+  }
+  off_cbs <- merge(
+    off_t,
+    cbs_off,
+    by = c("year", "polity_code", "item_cbs_code"),
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  if (nrow(off_cbs) == 0L) {
+    return(empty)
+  }
+  off_cbs[, prod_cbs_ratio := t / t_cbs]
+  off_cbs <- off_cbs[!is.na(prod_cbs_ratio)]
+  if (nrow(off_cbs) == 0L) {
+    return(empty)
+  }
+  off_cbs <- off_cbs[,
+    .(prod_cbs_ratio = mean(prod_cbs_ratio, na.rm = TRUE)),
+    by = c(ratio_by, "year")
+  ]
+  anchors <- .bounding_anchors_dt(
+    off_cbs,
+    "prod_cbs_ratio",
+    ratio_by,
+    y_lo,
+    y_hi
+  )
+  if (nrow(anchors) == 0L) {
+    return(empty)
+  }
+  anchors[need_valid, on = ratio_by, nomatch = NULL]
+}
+
+.compute_yields_scoped <- function(
+  primary_raw,
+  cbs_prod_raw,
+  items_prod,
+  target_years
+) {
+  base <- .calculate_raw_yields_base(
+    primary_raw,
+    items_prod,
+    target_years = target_years
+  )
+  all_dt <- base$all_dt
+  ctx_y <- base$ctx
+  ctx_c <- .prod_enter_polity(cbs_prod_raw, drop_legacy = TRUE)
+  cbs_dt <- ctx_c$dt
+
+  if (nrow(all_dt) == 0L) {
+    if (!"Multi_type" %in% names(all_dt)) {
+      data.table::set(all_dt, j = "Multi_type", value = character(0L))
+    }
+    empty_y <- .prod_exit_polity(
+      tibble::as_tibble(all_dt),
+      ctx_y,
+      keep_polity = TRUE
+    )
+    return(.fill_yields(
+      empty_y,
+      items_prod,
+      cbs_prod_raw,
+      gapfill_method = "legacy"
+    ))
+  }
+
+  nest_cols <- c(
+    "polity_code",
+    "item_prod",
+    "item_prod_code",
+    "live_anim",
+    "live_anim_code",
+    "unit"
+  )
+  u_years <- sort(unique(all_dt$year), na.last = TRUE)
+  double_items <- whep::primary_double$item_prod
+  is_dbl <- all_dt[["item_prod"]] %in% double_items
+
+  dbl_raw <- if (any(is_dbl)) {
+    dbl_comp <- .dt_complete_years_on(all_dt[is_dbl], nest_cols, u_years)
+    data.table::setDT(as.list(.handle_double_products(
+      dbl_comp,
+      whep::primary_double
+    )))
+  } else {
+    empty_dbl <- all_dt[0L]
+    if (!"Multi_type" %in% names(empty_dbl)) {
+      data.table::set(empty_dbl, j = "Multi_type", value = character(0L))
+    }
+    empty_dbl
+  }
+
+  nd_dt <- all_dt[!is_dbl]
+  win_years <- u_years[u_years %in% target_years]
+  nd_win <- if (length(win_years) > 0L && nrow(nd_dt) > 0L) {
+    .dt_complete_years_on(nd_dt, nest_cols, win_years)
+  } else {
+    nd_dt[0L]
+  }
+
+  win_raw <- data.table::rbindlist(
+    list(nd_win, dbl_raw[year %in% target_years]),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  off_raw <- data.table::rbindlist(
+    list(nd_dt[!(year %in% target_years)], dbl_raw[!(year %in% target_years)]),
+    use.names = TRUE,
+    fill = TRUE
+  )
+
+  .fill_yields_scoped(
+    win_raw = win_raw,
+    off_raw = off_raw,
+    items_prod = items_prod,
+    cbs_dt = cbs_dt,
+    target_years = target_years,
+    ctx_y = ctx_y,
+    ctx_c = ctx_c
+  )
+}
+
+.fill_yields_scoped <- function(
+  win_raw,
+  off_raw,
+  items_prod,
+  cbs_dt,
+  target_years,
+  ctx_y,
+  ctx_c
+) {
+  y_lo <- min(target_years)
+  y_hi <- max(target_years)
+  yield_by <- c(
+    "polity_code",
+    "item_prod",
+    "item_prod_code",
+    "live_anim_code",
+    "unit"
+  )
+
+  win_dt <- .collapse_yield_rows(win_raw)
+  need_yc <- unique(win_dt[is.na(yield_c), yield_by, with = FALSE])
+  yc_anchors <- if (nrow(need_yc) > 0L && nrow(off_raw) > 0L) {
+    off_yc_sub <- off_raw[!is.na(yield_c)][
+      need_yc,
+      on = yield_by,
+      nomatch = NULL
+    ]
+    off_yc <- off_yc_sub[,
+      .(yield_c = mean(yield_c, na.rm = TRUE)),
+      by = c(yield_by, "year")
+    ]
+    .bounding_anchors_dt(off_yc, "yield_c", yield_by, y_lo, y_hi)
+  } else {
+    win_dt[0L, c(yield_by, "year", "yield_c"), with = FALSE]
+  }
+
+  if (nrow(yc_anchors) > 0L) {
+    data.table::set(win_dt, j = ".in_win", value = TRUE)
+    data.table::set(yc_anchors, j = ".in_win", value = FALSE)
+    dt_yc <- data.table::rbindlist(
+      list(win_dt, yc_anchors),
+      use.names = TRUE,
+      fill = TRUE
+    )
+    dt_yc <- .fill_linear_dt(
+      dt_yc,
+      yield_c,
+      time_col = year,
+      .by = yield_by,
+      .copy = FALSE
+    )
+    win_dt <- dt_yc[dt_yc[[".in_win"]]]
+    data.table::set(win_dt, j = ".in_win", value = NULL)
+  } else {
+    win_dt <- .fill_linear_dt(
+      win_dt,
+      yield_c,
+      time_col = year,
+      .by = yield_by,
+      .copy = FALSE
+    )
+  }
+
+  glob_by <- c("year", "item_prod_code", "live_anim_code", "unit")
+  global_win <- win_dt[,
+    .(t = sum(t, na.rm = TRUE), fu = sum(fu, na.rm = TRUE)),
+    by = glob_by
+  ]
+  global_off <- off_raw[
+    !is.na(t) | !is.na(fu),
+    .(t = sum(t, na.rm = TRUE), fu = sum(fu, na.rm = TRUE)),
+    by = glob_by
+  ]
+  global <- data.table::rbindlist(
+    list(global_win, global_off),
+    use.names = TRUE
+  )
+  global[, yield_glo := t / fu]
+  global[
+    yield_glo == 0 | is.infinite(yield_glo) | is.nan(yield_glo),
+    yield_glo := NA_real_
+  ]
+  global <- .fill_linear_dt(
+    global,
+    yield_glo,
+    time_col = year,
+    .by = c("item_prod_code", "live_anim_code", "unit"),
+    .copy = FALSE
+  )
+  if (!data.table::is.data.table(global)) {
+    data.table::setDT(global)
+  }
+  global <- global[
+    year %in% target_years,
+    .(year, item_prod_code, live_anim_code, unit, yield_glo)
+  ]
+  win_dt <- merge(win_dt, global, by = glob_by, all.x = TRUE, sort = FALSE)
+
+  ip_dt <- unique(
+    data.table::setDT(as.list(items_prod))[,
+      .(item_prod_code, item_cbs_code, group)
+    ],
+    by = "item_prod_code"
+  )
+  win_dt[
+    ip_dt,
+    `:=`(item_cbs_code = i.item_cbs_code, group = i.group),
+    on = "item_prod_code"
+  ]
+  cbs_win <- cbs_dt[year %in% target_years]
+  win_dt <- merge(
+    win_dt,
+    cbs_win,
+    by = c("year", "polity_code", "item_cbs_code"),
+    all.x = TRUE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+
+  data.table::setalloccol(win_dt)
+  win_dt[, prod_cbs_ratio := t / t_cbs]
+  by_cbs <- c("year", "polity_code", "item_cbs_code")
+  agg <- win_dt[,
+    .(
+      prod_cbs_count = .N,
+      .bp_sum_t = sum(t, na.rm = TRUE),
+      .bp_tcbs1 = data.table::first(t_cbs)
+    ),
+    by = by_cbs
+  ]
+  agg[, sumprod_cbs_ratio := .bp_sum_t / .bp_tcbs1]
+  win_dt[
+    agg,
+    `:=`(
+      prod_cbs_count = i.prod_cbs_count,
+      sumprod_cbs_ratio = i.sumprod_cbs_ratio
+    ),
+    on = by_cbs
+  ]
+  win_dt <- .collapse_cbs_ratio_rows(win_dt)
+
+  ratio_by <- c(
+    "polity_code",
+    "item_prod",
+    "item_prod_code",
+    "item_cbs",
+    "item_cbs_code",
+    "live_anim",
+    "live_anim_code",
+    "unit",
+    "group"
+  )
+  need_ratio <- unique(win_dt[is.na(prod_cbs_ratio), ratio_by, with = FALSE])
+  ratio_anchors <- .off_window_cbs_ratio_anchors(
+    off_raw = off_raw,
+    cbs_dt = cbs_dt,
+    ip_dt = ip_dt,
+    need_ratio = need_ratio,
+    yield_by = yield_by,
+    ratio_by = ratio_by,
+    target_years = target_years,
+    y_lo = y_lo,
+    y_hi = y_hi
+  )
+  if (nrow(ratio_anchors) > 0L) {
+    data.table::set(win_dt, j = ".in_win", value = TRUE)
+    data.table::set(ratio_anchors, j = ".in_win", value = FALSE)
+    dt_r <- data.table::rbindlist(
+      list(win_dt, ratio_anchors),
+      use.names = TRUE,
+      fill = TRUE
+    )
+    dt_r <- .fill_linear_dt(
+      dt_r,
+      prod_cbs_ratio,
+      time_col = year,
+      .by = ratio_by,
+      .copy = FALSE
+    )
+    win_dt <- dt_r[dt_r[[".in_win"]]]
+    data.table::set(win_dt, j = ".in_win", value = NULL)
+  } else {
+    win_dt <- .fill_linear_dt(
+      win_dt,
+      prod_cbs_ratio,
+      time_col = year,
+      .by = ratio_by,
+      .copy = FALSE
+    )
+  }
+
+  out <- .impute_missing_values(win_dt)
+  ctx_out <- list(
+    was_dt = FALSE,
+    has_legacy = ctx_y$has_legacy || ctx_c$has_legacy,
+    had_polity = ctx_y$had_polity || ctx_c$had_polity,
+    map = c(ctx_y$map, ctx_c$map)
+  )
+  .prod_exit_polity(out, ctx_out, keep_polity = TRUE)
 }
 
 # Best-ranked source per production key, for the rows the yield dcast folds into
@@ -3734,7 +4256,8 @@ build_primary_production <- function(
 
 .handle_double_products <- function(yield_raw, primary_double) {
   ctx <- .prod_enter_polity(yield_raw, drop_legacy = TRUE)
-  yield_double_all <- tibble::as_tibble(ctx$dt) |>
+  dbl_dt <- ctx$dt[item_prod %in% primary_double$item_prod]
+  yield_double_all <- tibble::as_tibble(dbl_dt) |>
     dplyr::right_join(
       primary_double |> dplyr::select(item_prod, Multi_type),
       by = "item_prod"

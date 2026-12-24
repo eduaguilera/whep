@@ -109,7 +109,12 @@
   y_min <- min(years_unique, na.rm = TRUE)
   y_max <- max(years_unique, na.rm = TRUE)
   if (length(years_unique) == (y_max - y_min + 1L)) {
-    return(dt[dt[[year_col]] >= y_min & dt[[year_col]] <= y_max])
+    yr <- dt[[year_col]]
+    keep <- !is.na(yr) & yr >= y_min & yr <= y_max
+    if (all(keep)) {
+      return(dt)
+    }
+    return(dt[keep])
   }
 
   dt[dt[[year_col]] %in% years_unique]
@@ -151,9 +156,26 @@
 })
 
 
+# Scoped parquet pushdown context so callers can push column projection and
+# declarative row filters into `.read_parquet_years()` without changing the
+# 3-argument `.read_input()` signature that offline test mocks bind against.
+.read_pushdown_env <- new.env(parent = emptyenv())
+.read_pushdown_env$spec <- NULL
+
+.with_read_pushdown <- function(expr, col_select = NULL, row_filter = NULL) {
+  prev <- .read_pushdown_env$spec
+  .read_pushdown_env$spec <- list(
+    col_select = col_select,
+    row_filter = row_filter
+  )
+  on.exit(.read_pushdown_env$spec <- prev, add = TRUE)
+  force(expr)
+}
+
 # Read a pin as a data.table, delegating parquet year pushdown to
 # `.read_parquet_years()` so the arrow/nanoparquet guards live in one place.
 .read_input <- function(pin_alias, years = NULL, year_col = NULL) {
+  spec <- .read_pushdown_env$spec
   cli::cli_alert_info("Fetching files for {pin_alias}...")
   paths <- .download_input(pin_alias)
   parquet_path <- grep("\\.parquet$", paths, value = TRUE)
@@ -169,7 +191,9 @@
   dt <- .read_parquet_years(
     parquet_path,
     years = effective_years,
-    year_col = effective_col
+    year_col = effective_col,
+    col_select = spec$col_select,
+    row_filter = spec$row_filter
   )
   data.table::setDT(dt)
   .mark_access(dt, attr(paths, "data_access"))
@@ -177,8 +201,8 @@
 
 # -- FAOSTAT extraction --------------------------------------------------------
 
-.harmonize_element_names <- function(dt) {
-  lookup <- c(
+.fao_element_lookup <- function() {
+  c(
     "Domestic supply quantity" = "domestic_supply",
     "Stock Variation" = "stock_variation",
     "Other uses (non-food)" = "other_uses",
@@ -197,6 +221,15 @@
     "Residuals" = "residuals",
     "Tourist consumption" = "tourist_consumption"
   )
+}
+
+.raw_fao_elements <- function(elements) {
+  lookup <- .fao_element_lookup()
+  unique(c(names(lookup)[unname(lookup) %in% elements], elements))
+}
+
+.harmonize_element_names <- function(dt) {
+  lookup <- .fao_element_lookup()
   # "Processed" (element 5023, Commodity Balances (non-food) from the
   # 2026-06-15 release) is deliberately left unmapped, so .extract_fao()
   # drops it. It is not a final use: it is the quantity passed to the next
@@ -370,45 +403,57 @@
     names(dt)
   )
   if (length(rice_key_cols) > 0L && "item_cbs" %in% names(dt)) {
-    milled_rice_keys <- unique(
-      dt[
-        item_cbs_code == 2805L &
-          item_cbs == "Rice (Milled Equivalent)",
-        rice_key_cols,
-        with = FALSE
-      ]
+    paddy_idx <- which(
+      dt[["item_cbs_code"]] %in%
+        c(2804L, 2807L) &
+        dt[["item_cbs"]] == "Rice (Paddy Equivalent)"
     )
-    if (nrow(milled_rice_keys) > 0L) {
-      milled_rice_keys[, .has_milled_rice := TRUE]
-      dt[
-        milled_rice_keys,
-        .has_milled_rice := i..has_milled_rice,
-        on = rice_key_cols
-      ]
-      dt <- dt[
-        !(!is.na(.has_milled_rice) &
-          item_cbs_code %in% c(2804L, 2807L) &
-          item_cbs == "Rice (Paddy Equivalent)")
-      ]
-      dt[, .has_milled_rice := NULL]
+    if (length(paddy_idx) > 0L) {
+      milled_rice_keys <- unique(
+        dt[
+          item_cbs_code == 2805L &
+            item_cbs == "Rice (Milled Equivalent)",
+          rice_key_cols,
+          with = FALSE
+        ]
+      )
+      if (nrow(milled_rice_keys) > 0L) {
+        paddy_sub <- dt[paddy_idx, rice_key_cols, with = FALSE]
+        data.table::set(paddy_sub, j = ".row_id", value = paddy_idx)
+        drop_ids <- paddy_sub[
+          milled_rice_keys,
+          on = rice_key_cols,
+          nomatch = NULL
+        ][[".row_id"]]
+        if (length(drop_ids) > 0L) {
+          dt <- dt[-drop_ids]
+        }
+      }
     }
   }
 
   if ("value" %in% names(dt)) {
-    by_name <- if ("item_cbs" %in% names(dt)) {
-      dt[, item_cbs %in% paddy_rice_names]
-    } else {
-      FALSE
-    }
-    by_source <- if (paddy_by_source && "source" %in% names(dt)) {
-      .rice_source_is_paddy(dt$source)
-    } else {
-      FALSE
-    }
-    is_paddy <- dt[, item_cbs_code %in% c(2804L, 2807L)] &
-      (by_name | by_source)
-    if (any(is_paddy)) {
-      dt[which(is_paddy), value := value * .rice_milled_extraction_rate()]
+    rice_idx <- which(dt[["item_cbs_code"]] %in% c(2804L, 2807L))
+    if (length(rice_idx) > 0L) {
+      by_name <- if ("item_cbs" %in% names(dt)) {
+        dt[["item_cbs"]][rice_idx] %in% paddy_rice_names
+      } else {
+        FALSE
+      }
+      by_source <- if (paddy_by_source && "source" %in% names(dt)) {
+        .rice_source_is_paddy(dt[["source"]][rice_idx])
+      } else {
+        FALSE
+      }
+      hit <- rice_idx[by_name | by_source]
+      if (length(hit) > 0L) {
+        data.table::set(
+          dt,
+          i = hit,
+          j = "value",
+          value = dt[["value"]][hit] * .rice_milled_extraction_rate()
+        )
+      }
     }
   }
 
@@ -711,8 +756,30 @@
   # `.read_input()`'s arrow pushdown only narrows to [min(years), max(years)]
   # (a row-group-level range filter, cheap to push down); apply the exact
   # requested set afterwards so non-contiguous or partial requests do not
-  # silently carry the in-between years through (whep#157).
-  dt <- .read_input(pin_alias, years = years, year_col = "Year")
+  # silently carry the in-between years through (whep#157). Push down column
+  # projection and the Element filter into Arrow as well so the yield chain's
+  # `elements = "production"` read skips ~90% of rows and 5 unused columns.
+  push_elements <- if (!is.null(elements)) {
+    .raw_fao_elements(intersect(elements, cb_elements))
+  } else {
+    .raw_fao_elements(cb_elements)
+  }
+  read_cols <- c(
+    "Item Code",
+    "Item",
+    "Area",
+    "Area Code",
+    "Unit",
+    "Element",
+    "Year",
+    "Value",
+    "Flag"
+  )
+  dt <- .with_read_pushdown(
+    .read_input(pin_alias, years = years, year_col = "Year"),
+    col_select = read_cols,
+    row_filter = list(list(Element = push_elements))
+  )
   dt <- .filter_years(dt, years = years)
   data.table::setnames(
     dt,
