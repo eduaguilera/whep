@@ -10,15 +10,18 @@
   )
 }
 
-# A board folder holding `restricted_toy` as csv + parquet, as WHEP pins are.
-.toy_restricted_board <- function(env = parent.frame()) {
+# A board folder holding `alias` as csv + parquet, as WHEP pins are.
+.toy_restricted_board <- function(
+  env = parent.frame(),
+  data = tibble::tibble(year = 2001:2003, value = c(1.5, 2.5, 3.5)),
+  alias = "restricted_toy"
+) {
   dir <- withr::local_tempdir(.local_envir = env)
-  files <- file.path(dir, c("restricted_toy.csv", "restricted_toy.parquet"))
-  data <- tibble::tibble(year = 2001:2003, value = c(1.5, 2.5, 3.5))
+  files <- file.path(dir, paste0(alias, c(".csv", ".parquet")))
   readr::write_csv(data, files[[1]])
   nanoparquet::write_parquet(data, files[[2]])
   board <- pins::board_folder(file.path(dir, "board"), versioned = TRUE)
-  suppressMessages(pins::pin_upload(board, files, "restricted_toy"))
+  suppressMessages(pins::pin_upload(board, files, alias))
   board
 }
 
