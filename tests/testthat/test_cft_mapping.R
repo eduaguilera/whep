@@ -32,12 +32,16 @@
 # an item that loses its row fails here, and one that gains a row has to be
 # removed from the list.
 .cft_excluded_ha_items <- function() {
-  fodder <- "Fodder crop: not gridded as cropland, pending whep#1372"
+  fodder <- "Fodder crop (CBS 2000-2003): not gridded, pending whep#1372"
+  temp_grass <- paste0(
+    "Temporary grassland (CBS 3002): excluded from cropland and crop NPP, ",
+    "pending whep#1372"
+  )
   tibble::tribble(
     ~item_prod_code, ~why,
     3001L, "Permanent pasture: gridded separately, not cropland",
     3002L, "Rangeland: gridded separately, not cropland",
-    996L, fodder,
+    996L, temp_grass,
     636L, fodder,
     637L, fodder,
     638L, fodder,
@@ -209,4 +213,50 @@ testthat::test_that("each whep#1364 crop has its own EarthStat layer", {
     dplyr::arrange(.data$earthstat_name) |>
     dplyr::pull("item_prod_code")
   testthat::expect_equal(as.integer(kept), c(181L, 821L, 780L, 372L))
+})
+
+# Audit guard for whep#1372: the 16 FAOSTAT forage crops (CBS 2000-2003,
+# covered by the pooled EarthStat fodder group) and Temporary grassland (996,
+# CBS 3002, no EarthStat layer) are both deliberately excluded from
+# `cft_mapping`, and they are structurally distinct groups.
+testthat::test_that("excluded fodder and temp grassland differ structurally", {
+  forage_codes <- c(636L:649L, 651L, 655L)
+  mapped <- whep::cft_mapping$item_prod_code
+
+  testthat::expect_equal(intersect(forage_codes, mapped), integer(0))
+  testthat::expect_false(996L %in% mapped)
+
+  items <- whep::items_prod_full |>
+    dplyr::mutate(
+      item_prod_code = suppressWarnings(as.integer(.data$item_prod_code)),
+      item_cbs_code = suppressWarnings(as.integer(.data$item_cbs_code))
+    )
+  forage_cbs <- items |>
+    dplyr::filter(.data$item_prod_code %in% forage_codes) |>
+    dplyr::pull("item_cbs_code")
+  temp_cbs <- items |>
+    dplyr::filter(.data$item_prod_code == 996L) |>
+    dplyr::pull("item_cbs_code")
+  testthat::expect_true(all(forage_cbs %in% 2000L:2003L))
+  testthat::expect_equal(unique(temp_cbs), 3002L)
+
+  path <- system.file("extdata", "earthstat_mapping.csv", package = "whep")
+  testthat::skip_if_not(nzchar(path) && file.exists(path))
+  crosswalk <- readr::read_csv(path, show_col_types = FALSE)
+  es_fodder <- crosswalk |>
+    dplyr::filter(.data$pattern_group == "fodder") |>
+    dplyr::pull("item_prod_code") |>
+    as.integer() |>
+    sort()
+  testthat::expect_equal(es_fodder, sort(forage_codes))
+  testthat::expect_false(996L %in% as.integer(crosswalk$item_prod_code))
+
+  ha_fix <- .production_ha_items()
+  forage_mha <- sum(
+    ha_fix$harvested_area_ha[ha_fix$item_prod_code %in% forage_codes]
+  ) /
+    1e6
+  temp_mha <- sum(ha_fix$harvested_area_ha[ha_fix$item_prod_code == 996L]) / 1e6
+  testthat::expect_equal(forage_mha, 82.91, tolerance = 0.01)
+  testthat::expect_equal(temp_mha, 9.23, tolerance = 0.01)
 })

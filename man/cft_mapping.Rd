@@ -42,6 +42,24 @@ Linum (772), not linseed (333) or flax (773); Hemp (776), not hempseed
 takes linseed's \code{cft_name} and Hemp takes true hemp's, after the product
 with the larger FAOSTAT harvested area (2010: linseed 2.35 Mha against
 flax 0.22 Mha; true hemp 0.051 Mha against hempseed 0.005 Mha).
+
+Three harvested-area groups are deliberately excluded from gridded cropland:
+\itemize{
+\item \strong{16 FAOSTAT forage crops} (\code{636}-\code{649}, \code{651}, \code{655}; commodity-balance
+items \code{2000}-\code{2003}; 83.68 Mha in 2010), excluded pending the science
+decision in \code{whep#1372}. While absent from \code{cft_mapping},
+\code{\link[=build_soil_carbon_inputs]{build_soil_carbon_inputs()}} and \code{\link[=spatialize_country_n_to_crops]{spatialize_country_n_to_crops()}} place
+their carbon and nitrogen fluxes via the static pooled Monfreda et al.
+(2008) \code{spatialize-fodder-patterns} pin instead of
+\code{\link[=build_gridded_landuse]{build_gridded_landuse()}}.
+\item \strong{Temporary grassland} (\code{996}; commodity-balance item \code{3002}; 9.23 Mha in
+2010 across 26 European polities from \code{EuropeAgriDB}), which has no
+EarthStat raster, is excluded from the crop NPP, nitrogen, and soil-carbon
+chains alongside permanent grassland, and is handled on the grassland side
+(\code{whep#342}, \code{whep#1372}).
+\item \strong{Permanent pasture (\code{3001}) and rangeland (\code{3002})}, gridded separately
+via \code{spatialize-gridded-pasture} rather than as cropland.
+}
 }
 \examples{
 head(cft_mapping)
