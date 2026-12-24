@@ -26,6 +26,25 @@ FAOSTAT's FBS density, `Rice` is unchanged). `Wheat` was the largest, at
 1.27x FAOSTAT FBS world protein until \#796, and now ships on the
 **flour basis**, 93 g of protein per kg, sourced and measured in
 [biomass_coefs](https://eduaguilera.github.io/whep/reference/biomass_coefs.md).
+
+Four additional CBS-reachable food rows still ship the source workbook's
+agronomic `Product_kgN_kgDM * Product_kgDM_kgFM` formula in `N_kgN_kgFM`
+(#1096): `Barley` (item 2513, 103.0 g protein per kg against 75.3 g per
+kg in the 2010 FAOSTAT FBS World row), `Millet` (2517, 84.9 against
+82.6), `Canary grass` (2520 `Cereals, Other`, 100.1 against 98.0), and
+`Rape` (2558, 181.9 against 145.7 over countries reporting both food and
+protein, or 57.0 on the World row because India reports food with zero
+protein). Thirty CBS-reachable non-food rows (oilseed cakes, brans,
+whey, straw, grass, wood, wool) have `N_kgN_kgFM = NA` and silently
+coalesce to `Product_kgN_kgDM * Product_kgDM_kgFM` if ever supplied with
+positive `food_t`, and twelve CBS-reachable food rows carry
+`N_kgN_kgFM = 0` (refined sugars, vegetable oils, animal fats, alcoholic
+beverages). `N_kgN_kgFM` is also read by
+[`create_n_prov_destiny()`](https://eduaguilera.github.io/whep/reference/create_n_prov_destiny.md),
+which protects `Wheat`, `Rye`, `Maize`, and `Oats` back onto agronomic
+product nitrogen for non-food flows. Full food-versus-harvested-product
+contracts and nutrition-block provenance remain open under \#1096.
+
 Energy per kilogram fresh matter follows
 `GE_product_edible_portion_MJ_kgFM`, then `GE_product_MJ_kgFM` (MJ per
 kg fresh matter), converted to kilocalories via `MJ / 0.004184`. The
