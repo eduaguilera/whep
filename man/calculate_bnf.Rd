@@ -28,7 +28,8 @@ crops, and non-symbiotic free-living fixation, by running
 \code{\link[=calculate_crop_bnf]{calculate_crop_bnf()}}, \code{\link[=calculate_weed_bnf]{calculate_weed_bnf()}} and
 \code{\link[=calculate_nonsymbiotic_bnf]{calculate_nonsymbiotic_bnf()}}. When a \code{climate_type} column is present, the
 climate-specific parameters from \code{bnf_climate_params} override the relevant
-defaults per climate type.
+defaults per climate type. Rows with a missing or unlisted climate type keep
+the defaults.
 }
 \details{
 The weed component uses the \code{weed_npp_n_t} already present in \code{x}. In the
