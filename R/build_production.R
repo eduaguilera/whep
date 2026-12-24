@@ -1222,11 +1222,23 @@ build_primary_production <- function(
 # strings below.
 .read_land_areas <- function(
   years = NULL,
-  dependency_land = c("drop", "sovereign")
+  dependency_land = c("drop", "sovereign"),
+  beyond_horizon = c("warn", "error", "hold_last")
 ) {
   dependency_land <- match.arg(dependency_land)
+  beyond_horizon <- rlang::arg_match(beyond_horizon)
   cli::cli_progress_step("Reading land areas")
   dt <- .read_input("luh2-areas", years = years, year_col = "Year")
+  horizon <- .luh2_areas_apply_horizon(
+    dt,
+    years = years,
+    beyond_horizon = beyond_horizon,
+    read_all = function() {
+      .read_input("luh2-areas", years = NULL, year_col = "Year")
+    }
+  )
+  dt <- horizon$dt
+  held_years <- horizon$held_years
   data.table::setnames(dt, c("ISO3", "Year"), c("iso3c", "year"))
   area_bridge <- .land_bridge_by_year(years = unique(dt$year))
   area_bridge <- .add_land_bucket_label(area_bridge)
@@ -1280,7 +1292,9 @@ build_primary_production <- function(
   }
   dt <- dt[!is.na(area)]
   dt <- dt[year > 1849]
-  .fix_luh2_crop_collapse(dt)
+  out <- .fix_luh2_crop_collapse(dt)
+  attr(out, "held_years") <- held_years
+  out
 }
 
 # One `area_code` per `(iso3c, year)` via the unified year-aware ISO3 bridge
@@ -5421,6 +5435,7 @@ build_primary_production <- function(
 
 .build_grassland <- function(land_areas) {
   cli::cli_progress_step("Building grassland")
+  held_years <- as.integer(attr(land_areas, "held_years") %||% integer(0L))
   varnames_pasture <- c("pastr", "range")
   ctx <- .prod_enter_polity(land_areas, drop_legacy = TRUE)
   folded <- .fold_federation_grassland(ctx$dt)
@@ -5453,7 +5468,14 @@ build_primary_production <- function(
         "item_cbs_code"
       )
     ) |>
-    dplyr::mutate(unit = "ha", source = "LUH2_grassland")
+    dplyr::mutate(
+      unit = "ha",
+      source = dplyr::if_else(
+        .data$year %in% held_years,
+        "LUH2_grassland_held",
+        "LUH2_grassland"
+      )
+    )
   .prod_exit_polity(out, ctx, keep_polity = TRUE)
 }
 

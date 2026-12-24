@@ -105,14 +105,16 @@
 }
 
 .example_grassland_extension <- function() {
-  tibble::tribble(
-    ~year, ~polity_code,    ~item_cbs_code, ~impact_u, ~method_grassland,
-    1986L, "AUS-1901-2025", 3000L,          2.5e7,     "occupation",
-    1986L, "IND-1949-2025", 3000L,          8.0e6,     "occupation",
-    1987L, "AUS-1901-2025", 3000L,          2.5e7,     "occupation",
-    1987L, "IND-1949-2025", 3000L,          8.1e6,     "occupation"
+  out <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~impact_u, ~method_grassland, ~luh2_horizon_source,
+    1986L, "AUS-1901-2025", 3000L,          2.5e7,     "occupation",      "observed",
+    1986L, "IND-1949-2025", 3000L,          8.0e6,     "occupation",      "observed",
+    1987L, "AUS-1901-2025", 3000L,          2.5e7,     "occupation",      "observed",
+    1987L, "IND-1949-2025", 3000L,          8.1e6,     "occupation",      "observed"
   ) |>
     .add_reporting_polity_columns()
+  attr(out, "held_years") <- integer(0L)
+  out
 }
 
 .example_ghg_extension <- function() {
