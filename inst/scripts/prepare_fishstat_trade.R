@@ -23,6 +23,7 @@ prepare_fishstat_candidate <- function(source_dir, output_dir) {
     data.table::fread(inputs[["CL_FI_COUNTRY_GROUPS.csv"]]),
     data.table::fread(bridge_path)
   )
+  whep:::.warn_fishstat_unresolved(candidate)
   dir.create(output_dir, recursive = TRUE)
   path <- file.path(output_dir, "fishstat-classified-raw.parquet")
   nanoparquet::write_parquet(candidate, path)
@@ -108,7 +109,9 @@ prepare_fishstat_candidate <- function(source_dir, output_dir) {
     output_md5 = unname(tools::md5sum(path)),
     classification = candidate |>
       dplyr::count(.data$`Classification Status`),
-    coverage = candidate |> dplyr::count(.data$`Coverage Status`)
+    coverage = candidate |> dplyr::count(.data$`Coverage Status`),
+    unresolved_reporters = whep:::.fishstat_trade_coverage(candidate) |>
+      dplyr::filter(.data$`Coverage Status` != "adopted")
   )
   jsonlite::write_json(
     metadata,
