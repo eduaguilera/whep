@@ -62,7 +62,9 @@ build_polycell_support(
   honoured; an optional caller-supplied `area_code` column passes
   through untouched. When `geometries` is `NULL` (the default world
   support), rows with `polity_type == "subnational"` are excluded
-  because provinces belong in `polycell_support_subnational`; when
+  because provinces belong in `polycell_support_subnational` (except
+  FAOSTAT crosswalk reporting-area subnationals admitted to
+  `support_role == "overlap"` when `aggregates = "overlap_layer"`); when
   `geometries` is explicitly supplied, subnational rows are retained.
 
 - water:
@@ -98,9 +100,14 @@ build_polycell_support(
   What to do with `polity_type == "aggregate"` rows, which cannot join
   the partition because an aggregate's polygon covers its members'.
   `"exclude"` (default) drops them, which is what every published
-  polycell table holds. `"overlap_layer"` clips them too and emits them
-  alongside the partition marked `support_role == "overlap"` – see *The
-  aggregate overlap layer* below.
+  partition-only polycell table holds. `"overlap_layer"` clips them too
+  and emits them alongside the partition marked
+  `support_role == "overlap"` – see *The aggregate overlap layer* below.
+  On default world geometries (`geometries = NULL`), `"overlap_layer"`
+  also admits the FAOSTAT crosswalk reporting-area subnationals (e.g.
+  `MAR-XESH-1975-2025`, `IDN-XTL-1976-2002`) into
+  `support_role == "overlap"` so every crosswalk reporting area has
+  continuous year coverage while ordinary provinces remain excluded.
 
 ## Value
 

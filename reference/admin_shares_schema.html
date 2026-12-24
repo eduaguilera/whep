@@ -173,9 +173,14 @@ writes.</p></li>
 <code>"observed"</code>, <code>"interpolated"</code>, <code>"carried"</code>. Reserved for the gap
 rule; this contract only names the vocabulary.</p></li>
 <li><p><code>treatment_value</code>: how the row's value was obtained, <code>"observed"</code>
-(reported by the unit) or <code>"reconstructed"</code> (derived by the source,
-e.g. from a national total). <code>NA</code> when the source does not say, which is
-every source today; it is never defaulted to <code>"observed"</code>.</p></li>
+(directly reported by the unit or transcribed from official
+statistics) or <code>"reconstructed"</code> (derived, balanced, estimated, or
+disaggregated by the source, e.g. the <code>legacy_balanced</code> Latin
+American panel, Eurostat rows flagged <code>"e"</code> or <code>"f"</code>, or JRC rows
+flagged <code>calculated_value</code>, <code>calculated_region</code>, or
+<code>calculated_crop</code>). <code>NA</code> only when provenance is genuinely unknown
+(such as legacy pins written before provenance stamping or rows with
+no reported value); never defaulted to <code>"observed"</code>.</p></li>
 <li><p><code>value_flag</code>: a free-text data-quality flag, <code>NA</code> when the row is
 clean.</p></li>
 </ul></div>

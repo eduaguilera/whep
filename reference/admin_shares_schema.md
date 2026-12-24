@@ -147,9 +147,14 @@ One row per
   rule; this contract only names the vocabulary.
 
 - `treatment_value`: how the row's value was obtained, `"observed"`
-  (reported by the unit) or `"reconstructed"` (derived by the source,
-  e.g. from a national total). `NA` when the source does not say, which
-  is every source today; it is never defaulted to `"observed"`.
+  (directly reported by the unit or transcribed from official
+  statistics) or `"reconstructed"` (derived, balanced, estimated, or
+  disaggregated by the source, e.g. the `legacy_balanced` Latin American
+  panel, Eurostat rows flagged `"e"` or `"f"`, or JRC rows flagged
+  `calculated_value`, `calculated_region`, or `calculated_crop`). `NA`
+  only when provenance is genuinely unknown (such as legacy pins written
+  before provenance stamping or rows with no reported value); never
+  defaulted to `"observed"`.
 
 - `value_flag`: a free-text data-quality flag, `NA` when the row is
   clean.

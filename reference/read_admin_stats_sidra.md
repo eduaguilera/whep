@@ -126,7 +126,7 @@ A tibble with one row per unit, item, indicator and year:
 
 ``` r
 read_admin_stats_sidra(example = TRUE)
-#> # A tibble: 10 × 15
+#> # A tibble: 10 × 16
 #>    source   source_native_unit_id source_native_unit_name source_native_item_c…¹
 #>    <chr>    <chr>                 <chr>                   <chr>                 
 #>  1 IBGE_PAM 17                    Tocantins               40122                 
@@ -140,8 +140,8 @@ read_admin_stats_sidra(example = TRUE)
 #>  9 IBGE_PPM 35                    São Paulo               32796                 
 #> 10 IBGE_PPM 35                    São Paulo               NA                    
 #> # ℹ abbreviated name: ¹​source_native_item_code
-#> # ℹ 11 more variables: source_native_item_name <chr>, indicator_used <chr>,
+#> # ℹ 12 more variables: source_native_item_name <chr>, indicator_used <chr>,
 #> #   quantity <chr>, year <int>, value <dbl>, value_unit <chr>,
 #> #   value_flag <chr>, grain <chr>, nuts_version <chr>, source_version <chr>,
-#> #   recorded_at <chr>
+#> #   recorded_at <chr>, treatment_value <chr>
 ```

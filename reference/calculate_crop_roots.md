@@ -1,9 +1,15 @@
 # Estimate crop below-ground (root) biomass.
 
 Estimates root dry matter from above-ground biomass using an ensemble of
-an IPCC root:shoot ratio and a reference below-ground biomass per
-hectare. The nitrogen-input and irrigation adjustments activate only
-when their driver columns are present in `x`.
+a root:shoot ratio (`rs_default`) and a reference below-ground biomass
+per hectare (`bg_ref_dm_t_ha`). Both come from `ipcc_root_coefs`, with
+`bio_coefs` fallbacks. Verified rows in `ipcc_root_coefs` cite IPCC
+(2006) Vol. 4 Ch. 11 Table 11.2 and IPCC (2019) Vol. 4 Ch. 11 Table
+11.1a. Eleven crop rows absent from those tables (permanent crops,
+vegetables, groundnuts, oilseeds, sugar crops, and fiber crops) and all
+`bg_ref_dm_t_ha` values are marked assumed or origin unverified in the
+table's provenance columns. The nitrogen-input and irrigation
+adjustments activate only when their driver columns are present in `x`.
 
 ## Usage
 

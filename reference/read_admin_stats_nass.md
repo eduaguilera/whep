@@ -144,7 +144,7 @@ by name, and `reference_period` selects a different one.
 
 ``` r
 read_admin_stats_nass(example = TRUE)
-#> # A tibble: 10 × 15
+#> # A tibble: 10 × 16
 #>    source    source_native_unit_id source_native_unit_n…¹ source_native_item_c…²
 #>    <chr>     <chr>                 <chr>                  <chr>                 
 #>  1 USDA_NASS 55                    WISCONSIN              NA                    
@@ -158,8 +158,8 @@ read_admin_stats_nass(example = TRUE)
 #>  9 USDA_NASS 45                    SOUTH CAROLINA         NA                    
 #> 10 USDA_NASS 98                    OTHER STATES           NA                    
 #> # ℹ abbreviated names: ¹​source_native_unit_name, ²​source_native_item_code
-#> # ℹ 11 more variables: source_native_item_name <chr>, indicator_used <chr>,
+#> # ℹ 12 more variables: source_native_item_name <chr>, indicator_used <chr>,
 #> #   quantity <chr>, year <int>, value <dbl>, value_unit <chr>,
 #> #   value_flag <chr>, grain <chr>, nuts_version <chr>, source_version <chr>,
-#> #   recorded_at <chr>
+#> #   recorded_at <chr>, treatment_value <chr>
 ```

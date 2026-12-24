@@ -171,7 +171,7 @@ own members (`EL41_42`, served for 2007-2014 alongside `EL41` and
 
 ``` r
 read_admin_stats_eurostat(example = TRUE)
-#> # A tibble: 10 × 17
+#> # A tibble: 10 × 18
 #>    source    source_native_unit_id source_native_unit_n…¹ source_native_item_c…²
 #>    <chr>     <chr>                 <chr>                  <chr>                 
 #>  1 Eurostat… FR21                  Champagne-Ardenne (NU… C1110                 
@@ -185,8 +185,9 @@ read_admin_stats_eurostat(example = TRUE)
 #>  9 Eurostat… FI20                  Åland                  A3100                 
 #> 10 Eurostat… FRF2                  Champagne-Ardenne      A5000                 
 #> # ℹ abbreviated names: ¹​source_native_unit_name, ²​source_native_item_code
-#> # ℹ 13 more variables: source_native_item_name <chr>, quantity <chr>,
+#> # ℹ 14 more variables: source_native_item_name <chr>, quantity <chr>,
 #> #   indicator_used <chr>, year <int>, value <dbl>, value_unit <chr>,
 #> #   value_flag <chr>, concept_break <lgl>, grain <chr>, nuts_level <int>,
-#> #   nuts_version <chr>, source_version <chr>, recorded_at <chr>
+#> #   nuts_version <chr>, source_version <chr>, recorded_at <chr>,
+#> #   treatment_value <chr>
 ```
