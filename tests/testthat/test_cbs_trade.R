@@ -928,3 +928,142 @@ test_that("mirror reconciliation hooks handle empty inputs and abort on invalid 
     "Duplicate bilateral trade keys"
   )
 })
+
+# -- Polity-native #884 off-window guards and union-mismatch diagnostic --------
+
+test_that("polity-native trade recovery drops off-window constituent rows (#884)", {
+  cbs_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs,            ~item_cbs_code, ~element,     ~value, ~source,
+    1990L, "BEL-1831-2025", "Wheat and products", 2511L,          "production", 0,      "FAOSTAT_prod",
+    2010L, "BEL-1831-2025", "Wheat and products", 2511L,          "production", 0,      "FAOSTAT_prod",
+    1992L, "ETH-1993-2025", "Wheat and products", 2511L,          "production", 0,      "FAOSTAT_prod",
+    1993L, "ETH-1993-2025", "Wheat and products", 2511L,          "production", 0,      "FAOSTAT_prod",
+    2010L, "HKG-1898-2025", "Wheat and products", 2511L,          "production", 0,      "FAOSTAT_prod",
+    2010L, "CHN-1950-2025", "Wheat and products", 2511L,          "production", 0,      "FAOSTAT_prod"
+  )
+  trade_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~source,
+    1990L, "BEL-1831-2025", 2761L,          "import", 265281, "FishStat_trade",
+    2010L, "BEL-1831-2025", 2761L,          "import", 300000, "FishStat_trade",
+    1992L, "ETH-1993-2025", 2764L,          "import", 27,     "FishStat_trade",
+    1993L, "ETH-1993-2025", 2764L,          "import", 15,     "FishStat_trade",
+    2010L, "HKG-1898-2025", 2761L,          "import", 50000,  "FishStat_trade"
+  )
+
+  rec <- suppressMessages(whep:::.cbs_trade_recovery_rows(
+    cbs_pol,
+    trade_pol,
+    years = c(1990L, 1992L, 1993L, 2010L)
+  ))
+
+  expect_false("area_code" %in% names(rec))
+  expect_false(any(rec$polity_code == "BEL-1831-2025" & rec$year == 1990L))
+  expect_false(any(rec$polity_code == "ETH-1993-2025" & rec$year == 1992L))
+  expect_true(any(rec$polity_code == "BEL-1831-2025" & rec$year == 2010L))
+  expect_true(any(rec$polity_code == "ETH-1993-2025" & rec$year == 1993L))
+  expect_true(any(rec$polity_code == "HKG-1898-2025" & rec$year == 2010L))
+  expect_equal(nrow(rec), 3L)
+})
+
+test_that("binding a polity-native off-window recovered row aborts (#884)", {
+  cbs_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs,            ~item_cbs_code, ~element,     ~value, ~source,
+    1990L, "BLX-1850-1999", "Wheat and products", 2511L,          "production", 100,    "FAOSTAT_prod",
+    2010L, "BEL-1831-2025", "Wheat and products", 2511L,          "production", 100,    "FAOSTAT_prod"
+  )
+  off_rec <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~item_cbs,         ~value, ~source,
+    1990L, "BEL-1831-2025", 2761L,          "import", "Freshwater Fish", 265281, "FishStat_trade"
+  )
+  on_rec <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~item_cbs,         ~value, ~source,
+    1990L, "BLX-1850-1999", 2761L,          "import", "Freshwater Fish", 12000,  "FAOSTAT_trade",
+    2010L, "BEL-1831-2025", 2761L,          "import", "Freshwater Fish", 300000, "FishStat_trade"
+  )
+
+  expect_error(
+    whep:::.cbs_bind_recovered(cbs_pol, off_rec),
+    class = "whep_error_off_window_area_year"
+  )
+  bound <- suppressMessages(whep:::.cbs_bind_recovered(cbs_pol, on_rec))
+  expect_equal(nrow(bound), 4L)
+})
+
+test_that(".cbs_trade_union_mismatches detects containment splits and boundaries (#884)", {
+  cbs_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value,
+    1990L, "BLX-1850-1999", 2761L,          "import",     20000,
+    1999L, "BLX-1850-1999", 2761L,          "import",     25000,
+    2000L, "BEL-1831-2025", 2761L,          "import",     26000,
+    2010L, "CHN-1950-2025", 2761L,          "import",     50000,
+    2010L, "HKG-1898-2025", 2761L,          "import",     10000
+  )
+  trade_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    1990L, "BEL-1831-2025", 2761L,          "import", 3000,
+    1990L, "BEL-1831-2025", 2761L,          "export", 1000,
+    1999L, "BEL-1831-2025", 2761L,          "import", 4000,
+    2000L, "BEL-1831-2025", 2761L,          "import", 5000,
+    2010L, "HKG-1898-2025", 2761L,          "import", 12000,
+    2010L, "SGP-1965-2025", 2761L,          "import", 9000
+  )
+
+  diag_pol <- whep:::.cbs_trade_union_mismatches(trade_pol, cbs_pol)
+
+  expect_equal(nrow(diag_pol), 2L)
+  expect_true(all(diag_pol$member_polity == "BEL-1831-2025"))
+  expect_true(all(diag_pol$container_polity == "BLX-1850-1999"))
+  expect_setequal(diag_pol$in_half_open, c(TRUE, FALSE))
+
+  ho <- diag_pol[diag_pol$in_half_open, ]
+  expect_equal(ho$year_min, 1990L)
+  expect_equal(ho$year_max, 1990L)
+  expect_equal(ho$n_years, 1L)
+  expect_equal(ho$n_rows, 2L)
+  expect_equal(ho$import_tonnes, 3000)
+  expect_equal(ho$export_tonnes, 1000)
+  expect_equal(ho$total_tonnes, 4000)
+
+  bnd <- diag_pol[!diag_pol$in_half_open, ]
+  expect_equal(bnd$year_min, 1999L)
+  expect_equal(bnd$year_max, 1999L)
+  expect_equal(bnd$import_tonnes, 4000)
+  expect_equal(bnd$export_tonnes, 0)
+
+  # Same result when trade uses reporting_polity_code (e.g. .read_fishstat_trade)
+  trade_rep <- dplyr::rename(trade_pol, reporting_polity_code = "polity_code")
+  expect_equal(
+    whep:::.cbs_trade_union_mismatches(trade_rep, cbs_pol),
+    diag_pol
+  )
+
+  # Same result on legacy area_code frames (area 255 in trade vs area 15 in CBS)
+  cbs_leg <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~element, ~value,
+    1990L, 15L,        2761L,          "import", 20000,
+    1999L, 15L,        2761L,          "import", 25000,
+    2000L, 255L,       2761L,          "import", 26000
+  )
+  trade_leg <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~element, ~value,
+    1990L, 255L,       2761L,          "import", 3000,
+    1990L, 255L,       2761L,          "export", 1000,
+    1999L, 255L,       2761L,          "import", 4000,
+    2000L, 255L,       2761L,          "import", 5000
+  )
+  expect_equal(
+    whep:::.cbs_trade_union_mismatches(trade_leg, cbs_leg),
+    diag_pol
+  )
+
+  # Clean years and empty inputs return a zero-row typed tibble
+  empty_res <- whep:::.cbs_trade_union_mismatches(
+    dplyr::filter(trade_pol, .data$year >= 2000L),
+    cbs_pol
+  )
+  expect_equal(nrow(empty_res), 0L)
+  expect_equal(
+    nrow(whep:::.cbs_trade_union_mismatches(trade_pol[0L, ], cbs_pol)),
+    0L
+  )
+})
