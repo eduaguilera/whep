@@ -617,3 +617,108 @@ test_that("every irrigation_adj label still moves the residue", {
       ]
   )
 })
+
+test_that("ipcc_root_coefs citations are truthful and table-specific (#1541)", {
+  root <- whep::whep_coef_table("ipcc_root_coefs")
+  src_cols <- c("source_rs_default", "source_rs_variants", "source_bg_ref")
+  testthat::expect_true(all(src_cols %in% names(root)))
+  testthat::expect_false("source" %in% names(root))
+  for (col in src_cols) {
+    vals <- root[[col]]
+    testthat::expect_false(any(is.na(vals) | stringr::str_trim(vals) == ""))
+  }
+
+  # All eleven crop categories absent from IPCC (2006) Vol. 4 Ch. 11 Table 11.2
+  # and IPCC (2019) Refinement Vol. 4 Ch. 11 Table 11.1a must be declared
+  # assumed rather than citing a nonexistent IPCC table row.
+  non_ipcc <- c(
+    "Groundnuts",
+    "Rapeseed",
+    "Sunflower",
+    "Sesame",
+    "Other_oilseeds",
+    "Sugar_beet",
+    "Sugarcane",
+    "Cotton",
+    "Other_fiber",
+    "Permanent_crops",
+    "Vegetables"
+  )
+  non_ipcc_rows <- dplyr::filter(root, ipcc_crop %in% non_ipcc)
+  testthat::expect_equal(nrow(non_ipcc_rows), length(non_ipcc))
+  testthat::expect_true(all(stringr::str_starts(
+    non_ipcc_rows$source_rs_default,
+    stringr::fixed("assumed, unverified:")
+  )))
+
+  # Every IPCC-sourced row must name an explicit IPCC table (Tab.11.2 or
+  # Tab.11.1a, lowercase 'a') rather than a bare year or analogy.
+  ipcc_rows <- dplyr::filter(root, !ipcc_crop %in% non_ipcc)
+  testthat::expect_equal(nrow(ipcc_rows), nrow(root) - length(non_ipcc))
+  testthat::expect_true(all(stringr::str_detect(
+    ipcc_rows$source_rs_default,
+    "IPCC (2006 Tab\\.11\\.2|2019 Tab\\.11\\.1a)"
+  )))
+  testthat::expect_false(any(stringr::str_detect(
+    ipcc_rows$source_rs_default,
+    "Tab\\.11\\.1A"
+  )))
+
+  # Proxy rows that diverge from their generic IPCC group must note the group
+  # value explicitly.
+  other_c <- root$source_rs_default[root$ipcc_crop == "Other_cereals"]
+  fodder <- root$source_rs_default[root$ipcc_crop == "Fodder_crops"]
+  testthat::expect_true(stringr::str_detect(other_c, "0\\.22"))
+  testthat::expect_true(stringr::str_detect(fodder, "0\\.54"))
+})
+
+test_that("calculate_crop_roots reads ipcc_root_coefs cleanly for all crops", {
+  root <- whep::whep_coef_table("ipcc_root_coefs")
+  mp <- whep::whep_coef_table("ipcc_crop_mapping") |>
+    dplyr::filter(!is.na(ipcc_crop)) |>
+    dplyr::distinct(ipcc_crop, .keep_all = TRUE)
+  inp <- tibble::tibble(
+    item_prod_code = mp$item_prod_code,
+    product_dm_t = 40,
+    residue_dm_t = 60,
+    area_ha = 1
+  )
+
+  rs <- whep::calculate_crop_roots(inp, method = "root_shoot")
+  ref <- whep::calculate_crop_roots(inp, method = "reference")
+  ens <- whep::calculate_crop_roots(inp, method = "ensemble")
+  idx <- match(mp$ipcc_crop, root$ipcc_crop)
+
+  testthat::expect_false(any(is.na(rs$root_dm_t)))
+  testthat::expect_false(any(is.na(ref$root_dm_t)))
+  testthat::expect_equal(rs$root_dm_t, 100 * root$rs_default[idx])
+  testthat::expect_equal(ref$root_dm_t, root$bg_ref_dm_t_ha[idx])
+  testthat::expect_equal(
+    ens$root_dm_t,
+    0.5 * rs$root_dm_t + 0.5 * ref$root_dm_t
+  )
+
+  # Numeric invariance guard on key non-cereal and proxy rows touched by #1541:
+  # citation updates must never alter live root coefficients.
+  pinned <- tibble::tribble(
+    ~ipcc_crop,        ~rs_default, ~bg_ref_dm_t_ha,
+    "Permanent_crops", 0.15,        2.5,
+    "Sunflower",       0.10,        1.0,
+    "Sugarcane",       0.04,        2.0,
+    "Other_cereals",   0.24,        2.0,
+    "Fodder_crops",    0.80,        4.0,
+    "Groundnuts",      0.20,        1.5
+  )
+  got <- dplyr::left_join(
+    pinned,
+    dplyr::select(
+      root,
+      ipcc_crop,
+      got_rs = rs_default,
+      got_bg = bg_ref_dm_t_ha
+    ),
+    by = "ipcc_crop"
+  )
+  testthat::expect_equal(got$got_rs, got$rs_default)
+  testthat::expect_equal(got$got_bg, got$bg_ref_dm_t_ha)
+})
