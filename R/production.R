@@ -642,11 +642,18 @@ get_primary_residues <- function(
 # Resolve a residue area label the canonical name lookup could not match,
 # directly onto `polity_code` per `(area, year)` via `resolve_polity_label()`.
 #
-# The frozen pin spells 14 of its 185 labels in common short form ("Tanzania",
-# "Turkey", "Netherlands", etc., whep#1175 / whep#684). Resolving per
-# `(label, year)` gives each period its historical polity directly (e.g.
-# "Tanzania" -> TZA-1961-1964 before union and TZA-1964-2025 from 1964 on).
-# Only rows still NA after canonical lookup are touched.
+# The frozen 2025 `crop_residues` pin (version `20250714T123350Z-1d7be`) spells
+# 14 of its 185 FAOSTAT area labels in common short form ("Tanzania", "Turkey",
+# "Netherlands", etc., whep#1175 / whep#684). Measured against
+# `faostat-production` (`20260325T111448Z-4fffe`) and `primary_prod`
+# (`20250714T123350Z-74e7f`), all 300 raw "Tanzania" rows in 1961-1963 (150
+# product and 150 residue across 50 crops; 12 sugarcane/oil-palm anchor rows)
+# match FAOSTAT area 215 ("United Republic of Tanzania") to 0.0 t, including
+# Zanzibar cloves (9,500 / 9,000 / 13,000 t) and coconuts (230,856 / 222,900 /
+# 250,000 t). Routing "Tanzania" through FAOSTAT's canonical label consumes the
+# upstream `whep-polities` mapping (`F215-1961-1964` in 1961-1963,
+# `TZA-1964-2025` from 1964 on; whep#1613) while keeping `area` untouched as
+# provenance. Only rows still NA after canonical lookup are touched.
 .residue_polity_from_label <- function(dt) {
   if (!all(c("area", "polity_code", "year") %in% names(dt))) {
     return(dt)
@@ -661,7 +668,8 @@ get_primary_residues <- function(
   ) |>
     dplyr::distinct()
   keys$polity_from_label <- resolve_polity_label(
-    keys$area,
+    .residue_pin_faostat_label(keys$area),
+    source = "faostat",
     year = keys$year
   )
   idx <- match(
@@ -674,11 +682,67 @@ get_primary_residues <- function(
   )
   out <- dt
   out$polity_code[unresolved] <- keys$polity_from_label[idx]
+  .check_pin_alias_collision(out, unresolved)
   .inform_residue_area_route(
     dt$area[unresolved],
     out$polity_code[unresolved]
   )
   out
+}
+
+# Translate verified FAOSTAT-pin short-form labels whose generic blanket alias
+# in `whep::polity_label_aliases` points to a different historical footprint
+# than FAOSTAT reports ("Tanzania" -> "United Republic of Tanzania", area 215,
+# `F215-1961-1964` in 1961-1963; whep#1613).
+.residue_pin_faostat_label <- function(area) {
+  out <- as.character(area)
+  dplyr::if_else(
+    !is.na(out) & out == "Tanzania",
+    "United Republic of Tanzania",
+    out
+  )
+}
+
+# Refuse alias resolution that would merge two distinct source labels into the
+# same `(polity_code, year)` and double-count their residue totals (whep#1613).
+.check_pin_alias_collision <- function(out, unresolved) {
+  gained <- unresolved & !is.na(out$polity_code)
+  if (!any(gained)) {
+    return(invisible(NULL))
+  }
+  new_keys <- unique(paste(
+    out$polity_code[gained],
+    as.integer(out$year[gained]),
+    sep = "\r"
+  ))
+  resolved <- !is.na(out$polity_code) & !is.na(out$area)
+  dups <- tibble::tibble(
+    area = as.character(out$area[resolved]),
+    year = as.integer(out$year[resolved]),
+    polity_code = as.character(out$polity_code[resolved])
+  ) |>
+    dplyr::distinct() |>
+    dplyr::add_count(.data$polity_code, .data$year) |>
+    dplyr::filter(.data$n > 1L)
+  if (nrow(dups) == 0L) {
+    return(invisible(NULL))
+  }
+  hit <- paste(dups$polity_code, dups$year, sep = "\r") %in% new_keys
+  if (!any(hit)) {
+    return(invisible(NULL))
+  }
+  dups <- dups[hit, ]
+  desc <- sort(unique(paste0(dups$polity_code, " (", dups$year, ")")))
+  labels <- sort(unique(dups$area))
+  cli::cli_abort(
+    c(
+      "Crop-residue alias lookup would double-count an existing polity.",
+      "i" = "Colliding polity/years: {.val {desc}}.",
+      "i" = "Source labels involved: {.val {labels}}."
+    ),
+    class = "whep_residue_pin_duplicate_polity",
+    collisions = dups
+  )
 }
 
 # Changing where a row's polity comes from is a change of attribution, so say
