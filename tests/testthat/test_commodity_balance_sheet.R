@@ -1046,3 +1046,183 @@ testthat::test_that(".cbs_wide_core propagates method_balance and zeroes livesto
   bal <- whep::check_supply_use_balance(wide)
   testthat::expect_true(all(bal$accounting_balanced))
 })
+
+testthat::test_that("CBS source helpers drop area and never split on label (#731)", {
+  primary <- tibble::tribble(
+    ~year, ~polity_code,     ~item_prod_code, ~item_cbs_code, ~unit,    ~value, ~fao_flag,
+    2015L, "ESP-1800-2025",  "15",            2511L,          "tonnes", 100,    "A",
+    2015L, "UNKNOWN-9999",   "15",            2511L,          "tonnes", 50,     "A"
+  )
+  prim_cbs <- whep:::.primary_to_cbs(primary)
+  testthat::expect_false("area" %in% names(prim_cbs))
+  testthat::expect_identical(unique(prim_cbs$polity_code), "ESP-1800-2025")
+  testthat::expect_equal(prim_cbs$value, 100)
+
+  cbs_trade <- tibble::tribble(
+    ~item_code_trade, ~item_cbs,
+    100L,             "Molasses",
+    826L,             "Tobacco"
+  )
+  items <- tibble::tribble(
+    ~item_cbs,  ~item_cbs_code, ~comm_group,
+    "Molasses", 2544L,          "Sweeteners",
+    "Tobacco",  2659L,          "Stimulants"
+  )
+  trade_two_labels <- tibble::tribble(
+    ~year, ~area,        ~polity_code,    ~item_code_trade, ~element, ~unit, ~value,
+    2015L, "Spain",      "ESP-1800-2025", 100L,             "import", "t",   40,
+    2015L, "Spain old",  "ESP-1800-2025", 100L,             "import", "t",   60
+  )
+  res_tr <- whep:::.get_traded_residues(trade_two_labels, cbs_trade, items)
+  testthat::expect_false("area" %in% names(res_tr))
+  testthat::expect_identical(nrow(res_tr), 1L)
+  testthat::expect_equal(res_tr$value, 100)
+
+  cbs_new_two_labels <- tibble::tribble(
+    ~year, ~area,        ~polity_code,    ~item_cbs, ~item_cbs_code, ~element,     ~unit,  ~value,
+    2015L, "Spain",      "ESP-1800-2025", "Tobacco", 826L,           "production", "TRUE", 30,
+    2015L, "Spain old",  "ESP-1800-2025", "Tobacco", 826L,           "production", "TRUE", 50
+  )
+  res_ft <- whep:::.get_fiber_tobacco(cbs_new_two_labels, cbs_trade, items)
+  testthat::expect_false("area" %in% names(res_ft))
+  testthat::expect_identical(nrow(res_ft), 1L)
+  testthat::expect_equal(res_ft$value, 80)
+
+  hist_pin <- data.table::data.table(
+    iso3 = c("ESP", "FRA"),
+    year = c(1950L, 1950L),
+    item_code = c(15, 15),
+    measurement = c("1000 MT", "1000 MT"),
+    value = c(10, 5)
+  )
+  testthat::local_mocked_bindings(
+    .read_input = function(pin_alias, years = NULL, year_col = NULL) {
+      data.table::copy(hist_pin)
+    }
+  )
+  hist_tr <- whep:::.read_historical_trade()
+  testthat::expect_false("area" %in% names(hist_tr))
+  testthat::expect_gt(nrow(hist_tr), 0L)
+})
+
+testthat::test_that("CBS build drops area at source entry and keeps area-free palm kernels (#731)", {
+  empty_src <- tibble::tibble(
+    year = integer(),
+    area = character(),
+    polity_code = character(),
+    item_cbs = character(),
+    item_cbs_code = integer(),
+    element = character(),
+    unit = character(),
+    value = numeric(),
+    fao_flag = character()
+  )
+  fbs_old <- tibble::tribble(
+    ~year, ~area,      ~polity_code,    ~item_cbs,        ~item_cbs_code, ~element,     ~unit,    ~value, ~fao_flag,
+    2013L, "Malaysia", "MYS-1965-2025", "Palm kernels",   2562L,          "processing", "tonnes", 4000,   "A",
+    2013L, "Malaysia", "MYS-1965-2025", "Palmkernel Oil", 2576L,          "production", "tonnes", 2000,   "A",
+    2013L, "Malaysia", "MYS-1965-2025", "Wheat",          2511L,          "food",       "tonnes", 100,    "A"
+  )
+  fbs_new <- tibble::tribble(
+    ~year, ~area,      ~polity_code,    ~item_cbs,        ~item_cbs_code, ~element,     ~unit,    ~value, ~fao_flag,
+    2014L, "Malaysia", "MYS-1965-2025", "Palmkernel Oil", 2576L,          "production", "tonnes", 2200,   "A",
+    2014L, "Malaysia", "MYS-1965-2025", "Wheat",          2511L,          "food",       "tonnes", 120,    "A"
+  )
+  inputs <- list(
+    fbs_new = fbs_new,
+    fbs_old = fbs_old,
+    cbs_animals = empty_src,
+    cbs_crops = empty_src,
+    cbs_new = empty_src,
+    fao_trade = tibble::tibble(
+      year = integer(),
+      area = character(),
+      polity_code = character(),
+      item_code_trade = integer(),
+      element = character(),
+      unit = character(),
+      value = numeric()
+    ),
+    primary_cbs = empty_src,
+    crop_residues = empty_src,
+    trade_hist = empty_src,
+    fbs_rebase = NULL
+  )
+
+  cbs_raw0 <- whep:::.cbs_combine_sources(inputs)
+  testthat::expect_false("area" %in% names(cbs_raw0))
+  pk_2014 <- dplyr::filter(
+    tibble::as_tibble(cbs_raw0),
+    .data$year == 2014L,
+    .data$item_cbs_code == 2562L,
+    .data$element == "processing"
+  )
+  testthat::expect_identical(nrow(pk_2014), 1L)
+  testthat::expect_equal(pk_2014$value, 4400)
+
+  # Binding area-free cbs_raw0 with historical_rows (which carry area) must
+  # keep cbs_raw0 area-free and never drop unlabelled FAOSTAT rows.
+  hist_rows <- tibble::tribble(
+    ~year, ~polity_code,    ~area,   ~item_cbs, ~item_cbs_code, ~element,     ~source,           ~value,
+    1950L, "ESP-1800-2025", "Spain", "Wheat",   2511L,          "production", "historical_test", 500
+  )
+  collapsed <- dplyr::bind_rows(tibble::as_tibble(cbs_raw0), hist_rows) |>
+    whep:::.collapse_cbs_observations()
+  testthat::expect_false("area" %in% names(collapsed))
+  testthat::expect_true("MYS-1965-2025" %in% collapsed$polity_code)
+  testthat::expect_true("ESP-1800-2025" %in% collapsed$polity_code)
+
+  # Binding area-carrying residue_backcast inside .cbs_extend_historical() must
+  # keep the output area-free and preserve all pre-1962 rows.
+  ext_in <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs,           ~item_cbs_code, ~element,     ~source,        ~value,
+    1960L, "ESP-1800-2025", "Wheat and products", 2511L,         "production", "FAOSTAT_prod", 100,
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,         "production", "FAOSTAT_prod", 110,
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,         "food",       "FAOSTAT_FBS_Old", 110
+  )
+  ext_inputs <- list(
+    primary_cbs_area = tibble::tibble(
+      year = 1960:1961,
+      polity_code = "ESP-1800-2025",
+      item_cbs = "Wheat and products",
+      item_cbs_code = 2511L,
+      area_ha = c(50, 55)
+    ),
+    gdp_pop = tibble::tibble(
+      year = 1960:1961,
+      polity_code = "ESP-1800-2025",
+      pop = c(30, 31)
+    ),
+    land_areas_wide = tibble::tibble(
+      year = 1960:1961,
+      polity_code = "ESP-1800-2025",
+      Cropland = c(10, 10),
+      Pasture = c(5, 5),
+      agriland = c(15, 15)
+    ),
+    residue_backcast = tibble::tribble(
+      ~year, ~area,   ~polity_code,    ~item_cbs, ~item_cbs_code, ~element,     ~source,                   ~value,
+      1960L, "Spain", "ESP-1800-2025", "Straw",   2105L,          "production", "residue_backcast_own",    40
+    )
+  )
+  extended <- suppressMessages(whep:::.cbs_extend_historical(
+    ext_in,
+    ext_inputs,
+    1960:1961
+  ))
+  testthat::expect_false("area" %in% names(extended))
+  testthat::expect_true(all(c(2511L, 2105L) %in% extended$item_cbs_code))
+
+  # Formatting attaches year-aware reporting_polity_name at output only.
+  formatted <- whep:::.format_cbs_output(extended)
+  testthat::expect_false("area" %in% names(formatted))
+  testthat::expect_true(all(
+    c("reporting_polity_code", "reporting_polity_name") %in% names(formatted)
+  ))
+  per_key <- formatted |>
+    dplyr::summarise(
+      n_names = dplyr::n_distinct(.data$reporting_polity_name),
+      .by = c("polity_code", "year")
+    )
+  testthat::expect_true(all(per_key$n_names == 1L))
+})

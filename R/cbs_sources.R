@@ -122,7 +122,6 @@
     dplyr::select("item_code_trade", "item_cbs", "item_cbs_code")
 
   geo_col <- .cbs_active_geo_col(fao_trade)
-  has_area <- "area" %in% names(fao_trade)
   yr <- fao_trade[["year"]]
   ict <- fao_trade[["item_code_trade"]]
   keep <- which(!is.na(yr) & yr > 2013 & ict %in% lookup[["item_code_trade"]])
@@ -130,7 +129,6 @@
   keep_cols <- intersect(
     c(
       "year",
-      if (has_area) "area",
       geo_col,
       "item_code_trade",
       "element",
@@ -174,7 +172,6 @@
 
   by_cols <- c(
     "year",
-    if (has_area) "area",
     geo_col,
     "item_cbs",
     "item_cbs_code",
@@ -209,7 +206,6 @@
   .abort_if_units_mixed(cbs_new, "faostat-cbs-new")
 
   geo_col <- .cbs_active_geo_col(cbs_new)
-  has_area <- "area" %in% names(cbs_new)
   yr <- cbs_new[["year"]]
   el <- cbs_new[["element"]]
   ic <- cbs_new[["item_cbs_code"]]
@@ -220,7 +216,6 @@
   )
   by_cols <- c(
     "year",
-    if (has_area) "area",
     geo_col,
     "element",
     "item_cbs",
@@ -228,9 +223,6 @@
   )
   if (length(keep) == 0L) {
     empty_cols <- list(year = cbs_new[["year"]][0L])
-    if (has_area) {
-      empty_cols[["area"]] <- cbs_new[["area"]][0L]
-    }
     empty_cols[[geo_col]] <- cbs_new[[geo_col]][0L]
     empty_cols[["element"]] <- cbs_new[["element"]][0L]
     empty_cols[["item_cbs"]] <- cbs_trade[["item_cbs"]][0L]
@@ -240,9 +232,6 @@
   }
 
   sub_list <- list(year = yr[keep])
-  if (has_area) {
-    sub_list[["area"]] <- cbs_new[["area"]][keep]
-  }
   sub_list[[geo_col]] <- cbs_new[[geo_col]][keep]
   sub_list[["element"]] <- el[keep]
   sub_list[["item_code_trade"]] <- ic[keep]
@@ -425,9 +414,13 @@
   if (is.null(part) || ncol(part) == 0L) {
     return(NULL)
   }
+  # Drop the redundant `area` display label at CBS source entry (whep#731):
+  # every downstream key is the territorial code and `.format_cbs_output()`
+  # attaches year-aware reporting-polity names at the output stage.
   cols <- names(part)
-  if ("source" %in% cols) {
-    cols <- setdiff(cols, "source")
+  drop_cols <- intersect(c("source", "area"), cols)
+  if (length(drop_cols) > 0L) {
+    cols <- setdiff(cols, drop_cols)
     if (length(cols) == 0L) {
       return(NULL)
     }
@@ -439,25 +432,18 @@
     return(part)
   }
   nms <- names(part)
-  has_area <- "area" %in% nms
   geo_col <- .cbs_active_geo_col(part)
   has_geo <- geo_col %in% nms
-  if (!all(c("year", "element") %in% nms) || (!has_geo && !has_area)) {
+  if (!all(c("year", "element") %in% nms) || !has_geo) {
     return(part[0L])
   }
-  terr_col <- if (has_area) "area" else geo_col
-  drop_geo <- has_geo && identical(geo_col, "polity_code") && has_area
   need_filter <- anyNA(part[["year"]]) ||
     anyNA(part[["element"]]) ||
-    anyNA(part[[terr_col]]) ||
-    (drop_geo && anyNA(part[[geo_col]]))
+    anyNA(part[[geo_col]])
   if (need_filter) {
     keep <- !is.na(part[["year"]]) &
       !is.na(part[["element"]]) &
-      !is.na(part[[terr_col]])
-    if (drop_geo) {
-      keep <- keep & !is.na(part[[geo_col]])
-    }
+      !is.na(part[[geo_col]])
     return(part[keep])
   }
   part
@@ -1998,12 +1984,13 @@
   }
 
   geo_col <- .cbs_active_geo_col(dt)
-  has_area <- "area" %in% names(dt)
-  # A row with no label cannot name its code, and `setorderv()` sorts NA first,
-  # so an unlabelled row would otherwise win the lookup for a code that has a
-  # perfectly good label elsewhere.
+  # Only preserve `area` when every input row carries one: binding an
+  # area-free `cbs_raw0` with `historical_rows` leaves `area = NA` on the
+  # FAOSTAT rows, so carrying that partial column forward would re-introduce
+  # `area` with missing values (whep#731).
+  has_area <- "area" %in% names(dt) && !anyNA(dt[["area"]])
   area_lookup <- if (has_area) {
-    .cbs_area_labels(dt[!is.na(area)], geo_col = geo_col)
+    .cbs_area_labels(dt, geo_col = geo_col)
   } else {
     NULL
   }

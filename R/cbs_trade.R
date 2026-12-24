@@ -731,7 +731,6 @@
     by = c(
       "year",
       "polity_code",
-      "area",
       "item_cbs",
       "item_cbs_code",
       "element"
@@ -765,7 +764,6 @@
   col_ord <- intersect(
     c(
       "year",
-      "area",
       "area_code",
       "polity_code",
       "item_cbs",
