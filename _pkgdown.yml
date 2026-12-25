@@ -867,6 +867,8 @@ reference:
   - calculate_manure_emissions
   - manure_engine_options
   - get_typical_animal_mass
+  - animal_mass_table
+  - diagnose_animal_mass_coverage
   - estimate_n_excretion
   - get_ipcc_2019_refinement_coefs
   - diagnose_ipcc_2019_divergence
