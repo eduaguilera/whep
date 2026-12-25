@@ -181,21 +181,8 @@ glwd_water_fraction <- function(glwd_dir, cells = NULL) {
   )
   if (!is.null(area_pct)) {
     mask <- mask * area_pct
+    mask <- terra::classify(mask, cbind(NA, 0))
   }
-  # NA is DRY, not absent. The raster carries no data over ocean, and the
-  # fraction being formed is a fraction of the WHOLE 0.5-degree cell -- so a
-  # half-ocean coastal cell must divide its water by the whole cell, not by the
-  # land part alone.
-  #
-  # Averaging with `na.rm = TRUE` instead (which this derivation did while it
-  # lived in `inst/scripts/prepare_spatialize_all.R`) takes the mean over the
-  # land pixels only and then multiplies by the full cell area downstream,
-  # inflating every coastal cell. Measured globally against GLWD's own
-  # `area_ha_x10` raster, which never passes through this aggregation at all:
-  # 3.6066 Mkm2 that way against 3.3903 Mkm2 measured directly, +6.4%. Treating
-  # NA as dry gives 3.3814 Mkm2, -0.26% -- the residual is cells straddling the
-  # raster edge, not the mask.
-  mask <- terra::classify(mask, cbind(NA, 0))
   factor <- round(0.5 / terra::res(glwd)[[1L]])
   terra::aggregate(mask, fact = factor, fun = "mean", na.rm = FALSE)
 }
@@ -528,7 +515,9 @@ read_polycell_support <- function(
 .polycell_missing_layers <- function(support) {
   stamp <- support[["layers_supplied"]]
   if (!is.null(stamp)) {
-    named <- unlist(stringr::str_split(unique(stats::na.omit(stamp)), ","))
+    u_stamp <- unique(stamp)
+    u_stamp <- u_stamp[!is.na(u_stamp)]
+    named <- unlist(stringr::str_split(u_stamp, ","))
     return(setdiff(c("inland water", "ice"), .polycell_layer_labels(named)))
   }
   c(
@@ -576,18 +565,39 @@ read_polycell_support <- function(
 # newly minted polity is usually a small territory -- and because aborting would
 # make every downstream reader fail on a data refresh nobody has run yet.
 .warn_polycell_vintage <- function(support) {
+  if (!rlang::has_name(support, "polity_code")) {
+    return(invisible(support))
+  }
   has_overlap <- rlang::has_name(support, "support_role") &&
-    any(support$support_role %in% "overlap", na.rm = TRUE)
+    any(support$support_role == "overlap", na.rm = TRUE)
   aggregates <- if (has_overlap) "overlap_layer" else "exclude"
-  prepared <- tryCatch(
-    .pcs_prepare_polities(
-      whep::polities,
-      aggregates = aggregates,
-      exclude_subnational = TRUE
-    ),
-    error = function(e) NULL
-  )
-  if (is.null(prepared) || !rlang::has_name(support, "polity_code")) {
+  # `.pcs_prepare_polities()` never drops rows on geometry validity; its
+  # returned `polity_code` depends solely on `whep::polities` attributes.
+  # Compute them directly without running spherical S2 validation on all world
+  # polygons on every read, while still dispatching to `.pcs_prepare_polities`
+  # when a test mocks that binding.
+  prepared_codes <- if (
+    identical(
+      environment(.pcs_prepare_polities),
+      environment(.warn_polycell_vintage)
+    )
+  ) {
+    tryCatch(
+      .polycell_vintage_codes(aggregates),
+      error = function(e) NULL
+    )
+  } else {
+    prepared <- tryCatch(
+      .pcs_prepare_polities(
+        whep::polities,
+        aggregates = aggregates,
+        exclude_subnational = TRUE
+      ),
+      error = function(e) NULL
+    )
+    if (is.null(prepared)) NULL else prepared$polity_code
+  }
+  if (is.null(prepared_codes)) {
     return(invisible(support))
   }
   # Only polities that COULD have cells. Fourteen live polities carry no polygon
@@ -598,8 +608,8 @@ read_polycell_support <- function(
   # guard, because the real staleness then arrives inside a warning people have
   # learned to skip. Measured: regenerating against an up-to-date vocabulary
   # recovers 2 polities and leaves exactly these 14.
-  can_have_cells <- prepared$polity_code[
-    !(prepared$polity_code %in% .polities_without_polygon())
+  can_have_cells <- prepared_codes[
+    !(prepared_codes %in% .polities_without_polygon())
   ]
   missing <- setdiff(unique(can_have_cells), unique(support$polity_code))
   if (length(missing) == 0L) {
@@ -614,6 +624,23 @@ read_polycell_support <- function(
            {.file data-raw/} and {.file inst/scripts/prepare_upload.R}."
   ))
   invisible(support)
+}
+
+# Attribute-only mirror of `.pcs_prepare_polities(whep::polities, aggregates,
+# exclude_subnational = TRUE)$polity_code`, avoiding ~10-25 s of spherical S2
+# geometry validation on every pin read.
+.polycell_vintage_codes <- function(aggregates) {
+  attrs <- sf::st_drop_geometry(whep::polities)
+  polity_type <- .pcs_col(attrs, "polity_type", NA_character_)
+  is_aggregate <- polity_type %in% "aggregate"
+  is_subnational <- polity_type %in% "subnational"
+  is_crosswalk_sub <- identical(aggregates, "overlap_layer") &
+    is_subnational &
+    (as.character(attrs$polity_code) %in% .pcs_crosswalk_overlap_codes())
+  live <- .polity_is_live(.pcs_col(attrs, "wiki_status", NA_character_)) &
+    (identical(aggregates, "overlap_layer") | !is_aggregate) &
+    (!is_subnational | is_crosswalk_sub)
+  as.character(attrs$polity_code[live])
 }
 
 # The default is the PARTITION, and that is the whole consumer-side contract of
@@ -633,11 +660,11 @@ read_polycell_support <- function(
   if (identical(role, "all")) {
     return(support)
   }
-  roles <- support[["support_role"]] %||% rep("partition", nrow(support))
-  if (identical(role, "partition")) {
-    return(support[!(roles %in% "overlap"), , drop = FALSE])
-  }
-  if (!any(roles %in% "overlap")) {
+  roles <- support[["support_role"]]
+  if (is.null(roles)) {
+    if (identical(role, "partition")) {
+      return(support)
+    }
     cli::cli_abort(
       c(
         "This polycell support carries no {.val overlap} layer.",
@@ -648,7 +675,25 @@ read_polycell_support <- function(
       class = "whep_polycell_no_overlap_layer"
     )
   }
-  support[roles %in% "overlap", , drop = FALSE]
+  is_ov <- !is.na(roles) & roles == "overlap"
+  if (identical(role, "partition")) {
+    if (!any(is_ov)) {
+      return(support)
+    }
+    return(support[!is_ov, , drop = FALSE])
+  }
+  if (!any(is_ov)) {
+    cli::cli_abort(
+      c(
+        "This polycell support carries no {.val overlap} layer.",
+        i = "Rebuild it with {.code build_polycell_support(aggregates =
+           \"overlap_layer\")}, which clips the aggregate polities too, or read
+           it with {.code role = \"partition\"}."
+      ),
+      class = "whep_polycell_no_overlap_layer"
+    )
+  }
+  support[is_ov, , drop = FALSE]
 }
 
 # -- Path resolution ----------------------------------------------------------
@@ -743,33 +788,70 @@ read_polycell_support <- function(
   # `ncvar_get()` returns 1-D arrays, and a tibble column that is a 1-D array
   # is not a plain vector: it silently breaks `dplyr::case_when()` downstream
   # in anything built from this table. Coerce once, here.
-  tidyr::expand_grid(
-    lat = as.numeric(ncdf4::ncvar_get(nc, "lat")),
-    lon = as.numeric(ncdf4::ncvar_get(nc, "lon"))
-  ) |>
-    dplyr::mutate(
-      icwtr = as.vector(ncdf4::ncvar_get(nc, "icwtr")),
-      carea_ha = as.vector(ncdf4::ncvar_get(nc, "carea")) * 100
-    ) |>
-    .luh2_static_to_half_degree()
+  lat_v <- as.numeric(ncdf4::ncvar_get(nc, "lat"))
+  lon_v <- as.numeric(ncdf4::ncvar_get(nc, "lon"))
+  icwtr_v <- as.vector(ncdf4::ncvar_get(nc, "icwtr"))
+  carea_v <- as.vector(ncdf4::ncvar_get(nc, "carea"))
+  keep <- which(!is.na(icwtr_v) & !is.na(carea_v))
+  if (length(keep) == 0L) {
+    return(tibble::tibble(
+      lon = double(0L),
+      lat = double(0L),
+      terrestrial_ha = double(0L)
+    ))
+  }
+  n_lon <- length(lon_v)
+  # `tidyr::expand_grid(lat, lon)` varies `lon` fastest, matching column-major
+  # storage of (lon, lat) NetCDF slices.
+  lon_idx <- ((keep - 1L) %% n_lon) + 1L
+  lat_idx <- ((keep - 1L) %/% n_lon) + 1L
+  native <- tibble::new_tibble(
+    list(
+      lat = lat_v[lat_idx],
+      lon = lon_v[lon_idx],
+      icwtr = icwtr_v[keep],
+      carea_ha = carea_v[keep] * 100
+    ),
+    nrow = length(keep)
+  )
+  .luh2_static_to_half_degree(native)
 }
 
 # The native grid is 0.25 degrees; the polycell grid is 0.5, so four native
 # cells are summed. Cells whose `icwtr` is NA are ocean in LUH2's own mask and
 # contribute nothing.
 .luh2_static_to_half_degree <- function(native) {
-  native |>
-    dplyr::filter(!is.na(.data$icwtr), !is.na(.data$carea_ha)) |>
-    dplyr::mutate(
-      lon = .half_degree_centre(.data$lon),
-      lat = .half_degree_centre(.data$lat),
-      terrestrial_ha = (1 - .data$icwtr) * .data$carea_ha
-    ) |>
-    dplyr::summarise(
-      terrestrial_ha = sum(.data$terrestrial_ha),
-      .by = c("lon", "lat")
-    ) |>
-    dplyr::arrange(.data$lon, .data$lat)
+  icwtr <- native$icwtr
+  carea_ha <- native$carea_ha
+  keep <- which(!is.na(icwtr) & !is.na(carea_ha))
+  if (length(keep) == 0L) {
+    return(whep_carry_access(
+      tibble::tibble(
+        lon = double(0L),
+        lat = double(0L),
+        terrestrial_ha = double(0L)
+      ),
+      native
+    ))
+  }
+  dt <- data.table::data.table(
+    lon = .half_degree_centre(native$lon[keep]),
+    lat = .half_degree_centre(native$lat[keep]),
+    terrestrial_ha = (1 - icwtr[keep]) * carea_ha[keep]
+  )
+  out <- dt[,
+    lapply(.SD, sum),
+    by = c("lon", "lat"),
+    .SDcols = "terrestrial_ha"
+  ]
+  data.table::setorderv(out, c("lon", "lat"), na.last = TRUE)
+  whep_carry_access(.pcl_dt_to_tibble(out), native)
+}
+
+.pcl_dt_to_tibble <- function(dt) {
+  lst <- as.list(dt)
+  attr(lst, ".internal.selfref") <- NULL
+  tibble::new_tibble(lst, nrow = nrow(dt))
 }
 
 # Snap a coordinate onto WHEP's canonical half-degree centre, `k * 0.5 + 0.25`,

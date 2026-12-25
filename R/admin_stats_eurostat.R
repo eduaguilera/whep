@@ -295,14 +295,20 @@ read_admin_stats_eurostat <- function(
   if (!stringr::str_detect(text, "\n")) {
     cli::cli_abort("The SDMX-CSV response is empty or not a CSV document.")
   }
-  readr::read_csv(
-    I(text),
-    col_types = readr::cols(.default = readr::col_character()),
-    progress = FALSE
-  ) |>
-    dplyr::rename_with(
-      \(x) stringr::str_replace_all(stringr::str_to_lower(x), " ", "_")
-    )
+  df <- data.table::fread(
+    text = text,
+    colClasses = "character",
+    na.strings = c("", "NA"),
+    data.table = FALSE,
+    showProgress = FALSE,
+    encoding = "UTF-8"
+  )
+  names(df) <- gsub(" ", "_", tolower(names(df)), fixed = TRUE)
+  if (nrow(df) == 0L) {
+    df <- lapply(df, function(x) character(0L))
+    return(tibble::new_tibble(df, nrow = 0L))
+  }
+  tibble::new_tibble(as.list(df), nrow = nrow(df))
 }
 
 # ---- Codes, labels and versions ---------------------------------------
@@ -389,11 +395,17 @@ read_admin_stats_eurostat <- function(
 }
 
 .eurostat_check_measure_labels <- function(rows) {
-  wrong <- rows |>
-    dplyr::distinct(measure_code, measure_label, label_check) |>
-    dplyr::filter(
-      !stringr::str_detect(measure_label, stringr::fixed(label_check))
-    )
+  if (nrow(rows) == 0L) {
+    return(invisible(rows))
+  }
+  dt <- unique(data.table::data.table(
+    measure_code = rows$measure_code,
+    measure_label = rows$measure_label,
+    label_check = rows$label_check
+  ))
+  bad <- !stringr::str_detect(dt$measure_label, stringr::fixed(dt$label_check))
+  bad[is.na(bad)] <- FALSE
+  wrong <- dt[bad]
   if (nrow(wrong) == 0L) {
     return(invisible(rows))
   }
@@ -451,16 +463,16 @@ read_admin_stats_eurostat <- function(
     .eurostat_apply_measures(table) |>
     .eurostat_filter_years(filters$years)
   .eurostat_report_dropped_geo(rows)
-  units <- rows |>
-    dplyr::filter(geo_class == "nuts", nuts_level %in% levels_wanted) |>
+  keep_u <- !is.na(rows$geo_class) &
+    rows$geo_class == "nuts" &
+    rows$nuts_level %in% levels_wanted
+  units <- rows[keep_u, , drop = FALSE] |>
     .eurostat_dedupe_vintage() |>
-    dplyr::arrange(
-      source_native_unit_id,
-      source_native_item_code,
-      quantity,
-      year
-    )
-  structure(units, national_check = .eurostat_national_check(rows))
+    .eurostat_order_output()
+  nat <- .eurostat_national_check(rows)
+  units <- whep_carry_access(units, raw)
+  nat <- whep_carry_access(nat, raw)
+  structure(units, national_check = nat)
 }
 
 # Eurostat answers a key it serves no data for with the header row alone,
@@ -503,22 +515,13 @@ read_admin_stats_eurostat <- function(
       "The SDMX-CSV response is missing column{?s} {.field {missing}}."
     )
   }
-  out <- raw |>
-    dplyr::mutate(
-      item_raw = raw[[spec$item_dim]],
-      measure_raw = raw[[spec$measure_dim]],
-      source = paste0("Eurostat_", table),
-      source_native_unit_id = .eurostat_label_code(geo),
-      source_native_unit_name = .eurostat_label_name(geo),
-      source_native_item_code = .eurostat_label_code(item_raw),
-      source_native_item_name = .eurostat_label_name(item_raw),
-      measure_code = .eurostat_label_code(measure_raw),
-      measure_label = .eurostat_label_name(measure_raw),
-      year = as.integer(time_period),
-      source_version = last_update,
-      recorded_at = .eurostat_recorded_at()
-    )
-  if (all(is.na(out$source_native_unit_name))) {
+  n <- nrow(raw)
+  geo_raw <- raw$geo
+  u_geo <- unique(geo_raw)
+  g_idx <- match(geo_raw, u_geo)
+  u_unit_id <- .eurostat_label_code(u_geo)
+  u_unit_name <- .eurostat_label_name(u_geo)
+  if (all(is.na(u_unit_name))) {
     cli::cli_abort(c(
       "The response carries no geography labels.",
       i = "Request it with {.code label=both}: the NUTS version is read
@@ -526,53 +529,103 @@ read_admin_stats_eurostat <- function(
            be silently dated to the current nomenclature."
     ))
   }
-  out |>
-    dplyr::mutate(
-      geo_class = .eurostat_geo_class(source_native_unit_id),
-      nuts_level = .eurostat_nuts_level(source_native_unit_id, geo_class),
-      nuts_version = .eurostat_nuts_version(source_native_unit_name),
-      grain = .eurostat_grain(nuts_level)
-    )
+  u_geo_class <- .eurostat_geo_class(u_unit_id)
+  u_nuts_level <- .eurostat_nuts_level(u_unit_id, u_geo_class)
+  u_nuts_version <- .eurostat_nuts_version(u_unit_name)
+  u_grain <- .eurostat_grain(u_nuts_level)
+
+  item_raw <- raw[[spec$item_dim]]
+  u_item <- unique(item_raw)
+  i_idx <- match(item_raw, u_item)
+  u_item_code <- .eurostat_label_code(u_item)
+  u_item_name <- .eurostat_label_name(u_item)
+
+  measure_raw <- raw[[spec$measure_dim]]
+  u_meas <- unique(measure_raw)
+  m_idx <- match(measure_raw, u_meas)
+  u_meas_code <- .eurostat_label_code(u_meas)
+  u_meas_label <- .eurostat_label_name(u_meas)
+
+  cols <- as.list(raw)
+  cols$item_raw <- item_raw
+  cols$measure_raw <- measure_raw
+  cols$source <- rep(paste0("Eurostat_", table), n)
+  cols$source_native_unit_id <- u_unit_id[g_idx]
+  cols$source_native_unit_name <- u_unit_name[g_idx]
+  cols$source_native_item_code <- u_item_code[i_idx]
+  cols$source_native_item_name <- u_item_name[i_idx]
+  cols$measure_code <- u_meas_code[m_idx]
+  cols$measure_label <- u_meas_label[m_idx]
+  cols$year <- as.integer(raw$time_period)
+  cols$source_version <- raw$last_update
+  cols$recorded_at <- rep(.eurostat_recorded_at(), n)
+  cols$geo_class <- u_geo_class[g_idx]
+  cols$nuts_level <- u_nuts_level[g_idx]
+  cols$nuts_version <- u_nuts_version[g_idx]
+  cols$grain <- u_grain[g_idx]
+  whep_carry_access(tibble::new_tibble(cols, nrow = n), raw)
 }
 
 .eurostat_apply_measures <- function(rows, table) {
   known <- .eurostat_measure_map()
-  unknown <- setdiff(unique(rows$measure_code), known$measure_code)
-  if (length(unknown) > 0L) {
-    dropped <- sum(rows$measure_code %in% unknown)
+  m_idx <- match(rows$measure_code, known$measure_code)
+  unknown_mask <- is.na(m_idx)
+  if (any(unknown_mask)) {
+    unknown <- unique(rows$measure_code[unknown_mask])
+    dropped <- sum(unknown_mask)
     cli::cli_inform(
       "Dropped {dropped} row{?s} on measure{?s} {.val {unknown}}, which
        carry no admin-shares quantity."
     )
   }
-  rows |>
-    dplyr::inner_join(known, by = "measure_code") |>
-    .eurostat_check_measure_labels() |>
-    dplyr::mutate(
-      value = as.numeric(obs_value) * to_whep,
-      value_flag = .eurostat_value_flag(obs_flag, conf_status),
-      treatment_value = .eurostat_treatment_value(obs_flag, value),
-      concept_break = table == "apro_cpshr" &
-        year >= .eurostat_concept_break_year()
-    )
+  keep <- which(!unknown_mask)
+  m_keep <- m_idx[keep]
+  sub_cols <- lapply(as.list(rows), `[`, keep)
+  sub_cols$quantity <- known$quantity[m_keep]
+  sub_cols$indicator_used <- known$indicator_used[m_keep]
+  sub_cols$value_unit <- known$value_unit[m_keep]
+  sub_cols$to_whep <- known$to_whep[m_keep]
+  sub_cols$label_check <- known$label_check[m_keep]
+  out <- tibble::new_tibble(sub_cols, nrow = length(keep))
+  .eurostat_check_measure_labels(out)
+  val <- as.numeric(out$obs_value) * out$to_whep
+  obs_flag <- out$obs_flag
+  conf_status <- out$conf_status
+  cols <- as.list(out)
+  cols$value <- val
+  cols$value_flag <- .eurostat_value_flag(obs_flag, conf_status)
+  cols$treatment_value <- .eurostat_treatment_value(obs_flag, val)
+  cols$concept_break <- table == "apro_cpshr" &
+    out$year >= .eurostat_concept_break_year()
+  whep_carry_access(tibble::new_tibble(cols, nrow = length(keep)), rows)
 }
 
 .eurostat_filter_years <- function(rows, years) {
   if (length(years) == 0L) {
     return(rows)
   }
-  dplyr::filter(rows, year %in% as.integer(years))
+  keep <- rows$year %in% as.integer(years)
+  rows[keep, , drop = FALSE]
 }
 
 .eurostat_value_flag <- function(obs_flag, conf_status) {
-  flag <- dplyr::coalesce(obs_flag, "")
-  conf <- dplyr::coalesce(conf_status, "")
-  dplyr::case_when(
-    nzchar(flag) & nzchar(conf) ~ paste(flag, conf, sep = "|"),
-    nzchar(flag) ~ flag,
-    nzchar(conf) ~ conf,
-    .default = NA_character_
-  )
+  n <- length(obs_flag)
+  out <- rep(NA_character_, n)
+  has_f <- !is.na(obs_flag) & nzchar(obs_flag)
+  has_c <- !is.na(conf_status) & nzchar(conf_status)
+  both <- has_f & has_c
+  only_f <- has_f & !has_c
+  only_c <- !has_f & has_c
+  if (any(both)) {
+    out[both] <- paste(obs_flag[both], conf_status[both], sep = "|")
+  }
+  if (any(only_f)) {
+    out[only_f] <- obs_flag[only_f]
+  }
+  if (any(only_c)) {
+    out[only_c] <- conf_status[only_c]
+  }
+  out
 }
 
 # Eurostat SDMX OBS_FLAG `"e"` (estimated) and `"f"` (forecast) mark
@@ -580,13 +633,17 @@ read_admin_stats_eurostat <- function(
 # uppercase (`"C"`), so lowercase matching on `obs_flag` separates estimation
 # from suppression without ambiguity. Missing values carry `NA_character_`.
 .eurostat_treatment_value <- function(obs_flag, value) {
-  flag <- dplyr::coalesce(obs_flag, "")
-  reconstructed <- stringr::str_detect(flag, "[ef]")
-  dplyr::case_when(
-    is.na(value) ~ NA_character_,
-    reconstructed ~ "reconstructed",
-    .default = "observed"
-  )
+  n <- length(value)
+  if (n == 0L) {
+    return(character(0L))
+  }
+  u_flag <- unique(obs_flag)
+  u_rec <- !is.na(u_flag) & grepl("[ef]", u_flag, perl = TRUE)
+  reconstructed <- u_rec[match(obs_flag, u_flag)]
+  out <- rep("observed", n)
+  out[reconstructed] <- "reconstructed"
+  out[is.na(value)] <- NA_character_
+  out
 }
 
 .eurostat_recorded_at <- function() {
@@ -594,13 +651,14 @@ read_admin_stats_eurostat <- function(
 }
 
 .eurostat_report_dropped_geo <- function(rows) {
-  dropped <- dplyr::filter(rows, geo_class != "nuts")
-  if (nrow(dropped) == 0L) {
+  drop_mask <- is.na(rows$geo_class) | rows$geo_class != "nuts"
+  if (!any(drop_mask)) {
     return(invisible(rows))
   }
-  codes <- sort(unique(dropped$source_native_unit_id))
+  codes <- sort(unique(rows$source_native_unit_id[drop_mask]))
+  n_drop <- sum(drop_mask)
   cli::cli_inform(
-    "Dropped {nrow(dropped)} row{?s} on {length(codes)} non-unit
+    "Dropped {n_drop} row{?s} on {length(codes)} non-unit
      geograph{?y/ies} {.val {codes}}: aggregates of units this reader also
      returns."
   )
@@ -610,15 +668,13 @@ read_admin_stats_eurostat <- function(
 # The national totals, kept apart from the units so a caller can check the
 # units against them without either one contaminating a share denominator.
 .eurostat_national_check <- function(rows) {
-  rows |>
-    dplyr::filter(geo_class == "nuts", nuts_level == 0L) |>
+  keep <- !is.na(rows$geo_class) &
+    rows$geo_class == "nuts" &
+    !is.na(rows$nuts_level) &
+    rows$nuts_level == 0L
+  rows[keep, , drop = FALSE] |>
     .eurostat_select_output() |>
-    dplyr::arrange(
-      source_native_unit_id,
-      source_native_item_code,
-      quantity,
-      year
-    )
+    .eurostat_order_output()
 }
 
 # ---- Mixed NUTS vintages ----------------------------------------------
@@ -635,7 +691,8 @@ read_admin_stats_eurostat <- function(
 # vintages produces different labels, so both rows survive for the
 # polity-resolution step to settle on codes.
 .eurostat_dedupe_vintage <- function(rows) {
-  if (nrow(rows) == 0L) {
+  n <- nrow(rows)
+  if (n == 0L) {
     return(.eurostat_select_output(rows))
   }
   # Grouped on the quantity rather than on Eurostat's measure code, so a
@@ -651,44 +708,102 @@ read_admin_stats_eurostat <- function(
     "indicator_used",
     "year"
   )
-  ranked <- rows |>
-    dplyr::mutate(
-      country_code = stringr::str_sub(source_native_unit_id, 1L, 2L),
-      label_key = stringr::str_squish(
-        stringr::str_remove(
-          source_native_unit_name,
-          "\\s*\\(NUTS\\s+\\d{4}\\)\\s*$"
-        )
-      ),
-      vintage_rank = as.integer(nuts_version)
-    ) |>
-    dplyr::mutate(
-      n_codes = dplyr::n_distinct(source_native_unit_id),
-      max_rank = max(vintage_rank),
-      n_at_max = dplyr::n_distinct(
-        source_native_unit_id[vintage_rank == max_rank]
-      ),
-      kept_value = value[which(vintage_rank == max_rank)[1L]],
-      .by = dplyr::all_of(groups)
-    ) |>
-    dplyr::mutate(
-      keep_row = !(n_codes > 1L & n_at_max == 1L & vintage_rank < max_rank)
-    )
+  u_uid <- unique(rows$source_native_unit_id)
+  u_cc <- substr(u_uid, 1L, 2L)
+  country_code <- u_cc[match(rows$source_native_unit_id, u_uid)]
+
+  u_uname <- unique(rows$source_native_unit_name)
+  u_lkey <- stringr::str_squish(
+    stringr::str_remove(u_uname, "\\s*\\(NUTS\\s+\\d{4}\\)\\s*$")
+  )
+  label_key <- u_lkey[match(rows$source_native_unit_name, u_uname)]
+
+  key_dt <- data.table::data.table(
+    country_code = country_code,
+    label_key = label_key,
+    nuts_level = rows$nuts_level,
+    source_native_item_code = rows$source_native_item_code,
+    quantity = rows$quantity,
+    indicator_used = rows$indicator_used,
+    year = rows$year
+  )
+  dup_fwd <- duplicated(key_dt, by = groups)
+  if (!any(dup_fwd)) {
+    return(.eurostat_select_output(rows))
+  }
+  dup_mask <- dup_fwd | duplicated(key_dt, by = groups, fromLast = TRUE)
+  dup_rows <- which(dup_mask)
+  u_ver <- unique(rows$nuts_version[dup_rows])
+  v_rank <- as.integer(u_ver)[match(rows$nuts_version[dup_rows], u_ver)]
+  sub_dt <- key_dt[dup_rows]
+  data.table::set(sub_dt, j = "row_id", value = dup_rows)
+  data.table::set(
+    sub_dt,
+    j = "source_native_unit_id",
+    value = rows$source_native_unit_id[dup_rows]
+  )
+  data.table::set(
+    sub_dt,
+    j = "nuts_version",
+    value = rows$nuts_version[dup_rows]
+  )
+  data.table::set(sub_dt, j = "vintage_rank", value = v_rank)
+  data.table::set(sub_dt, j = "value", value = rows$value[dup_rows])
+
+  ranked <- .eurostat_rank_vintage_dups(sub_dt, groups)
   .eurostat_report_vintage_ties(ranked)
   .eurostat_report_vintage_drops(ranked)
-  ranked |>
-    dplyr::filter(keep_row) |>
-    .eurostat_select_output()
+  drop_ids <- ranked$row_id[!ranked$keep_row]
+  if (length(drop_ids) == 0L) {
+    return(.eurostat_select_output(rows))
+  }
+  keep_mask <- rep(TRUE, n)
+  keep_mask[drop_ids] <- FALSE
+  .eurostat_select_output(rows[keep_mask, , drop = FALSE])
+}
+
+.eurostat_rank_vintage_dups <- function(sub_dt, groups) {
+  data.table::setorderv(sub_dt, c(groups, "row_id"), na.last = TRUE)
+  max_dt <- sub_dt[,
+    lapply(.SD, max),
+    by = groups,
+    .SDcols = "vintage_rank"
+  ]
+  data.table::setnames(max_dt, "vintage_rank", "max_rank")
+  u_codes <- unique(sub_dt, by = c(groups, "source_native_unit_id"))
+  nc_dt <- u_codes[, list(n_codes = .N), by = groups]
+
+  joined <- max_dt[sub_dt, on = groups]
+  joined <- nc_dt[joined, on = groups]
+
+  at_max <- joined[joined$vintage_rank == joined$max_rank]
+  u_at_max <- unique(at_max, by = c(groups, "source_native_unit_id"))
+  nam_dt <- u_at_max[, list(n_at_max = .N), by = groups]
+  first_max <- at_max[
+    !duplicated(at_max, by = groups),
+    c(groups, "value"),
+    with = FALSE
+  ]
+  data.table::setnames(first_max, "value", "kept_value")
+
+  joined <- nam_dt[joined, on = groups]
+  joined <- first_max[joined, on = groups]
+  keep_row <- !(joined$n_codes > 1L &
+    joined$n_at_max == 1L &
+    joined$vintage_rank < joined$max_rank)
+  data.table::set(joined, j = "keep_row", value = keep_row)
+  joined
 }
 
 .eurostat_report_vintage_ties <- function(ranked) {
-  ties <- dplyr::filter(ranked, n_codes > 1L, n_at_max > 1L)
-  if (nrow(ties) == 0L) {
+  tie_mask <- ranked$n_codes > 1L & ranked$n_at_max > 1L
+  if (!any(tie_mask)) {
     return(invisible(ranked))
   }
-  codes <- sort(unique(ties$source_native_unit_id))
+  n_ties <- sum(tie_mask)
+  codes <- sort(unique(ranked$source_native_unit_id[tie_mask]))
   cli::cli_warn(c(
-    "{nrow(ties)} row{?s} share a label at the newest NUTS version.",
+    "{n_ties} row{?s} share a label at the newest NUTS version.",
     i = "Code{?s} {.val {codes}} were all kept: the vintage preference
          cannot separate them."
   ))
@@ -696,49 +811,78 @@ read_admin_stats_eurostat <- function(
 }
 
 .eurostat_report_vintage_drops <- function(ranked) {
-  dropped <- dplyr::filter(ranked, !keep_row)
-  if (nrow(dropped) == 0L) {
+  drop_mask <- !ranked$keep_row
+  if (!any(drop_mask)) {
     return(invisible(ranked))
   }
-  pairs <- dropped |>
-    dplyr::distinct(source_native_unit_id, nuts_version) |>
-    dplyr::mutate(
-      pair = paste0(source_native_unit_id, " (NUTS ", nuts_version, ")")
-    )
+  dropped <- ranked[drop_mask]
+  pairs_dt <- unique(dropped[,
+    c("source_native_unit_id", "nuts_version"),
+    with = FALSE
+  ])
+  pairs_str <- paste0(
+    pairs_dt$source_native_unit_id,
+    " (NUTS ",
+    pairs_dt$nuts_version,
+    ")"
+  )
   disagree <- sum(
     !is.na(dropped$value) &
       !is.na(dropped$kept_value) &
       dropped$value != dropped$kept_value
   )
   cli::cli_inform(c(
-    "Dropped {nrow(dropped)} older-vintage row{?s} for {nrow(pairs)}
-     recoded territor{?y/ies}: {.val {pairs$pair}}.",
+    "Dropped {nrow(dropped)} older-vintage row{?s} for {nrow(pairs_dt)}
+     recoded territor{?y/ies}: {.val {pairs_str}}.",
     i = "{disagree} dropped row{?s} disagreed in value with the newer
          vintage kept in its place."
   ))
   invisible(ranked)
 }
 
-.eurostat_select_output <- function(rows) {
-  rows |>
-    dplyr::select(
-      "source",
+.eurostat_order_output <- function(rows) {
+  if (nrow(rows) <= 1L) {
+    return(rows)
+  }
+  dt <- data.table::as.data.table(as.list(rows))
+  data.table::setorderv(
+    dt,
+    c(
       "source_native_unit_id",
-      "source_native_unit_name",
       "source_native_item_code",
-      "source_native_item_name",
       "quantity",
-      "indicator_used",
-      "year",
-      "value",
-      "value_unit",
-      "value_flag",
-      "concept_break",
-      "grain",
-      "nuts_level",
-      "nuts_version",
-      "source_version",
-      "recorded_at",
-      "treatment_value"
-    )
+      "year"
+    ),
+    na.last = TRUE
+  )
+  lst <- as.list(dt)
+  attr(lst, ".internal.selfref") <- NULL
+  whep_carry_access(tibble::new_tibble(lst, nrow = nrow(dt)), rows)
+}
+
+.eurostat_select_output <- function(rows) {
+  cols <- c(
+    "source",
+    "source_native_unit_id",
+    "source_native_unit_name",
+    "source_native_item_code",
+    "source_native_item_name",
+    "quantity",
+    "indicator_used",
+    "year",
+    "value",
+    "value_unit",
+    "value_flag",
+    "concept_break",
+    "grain",
+    "nuts_level",
+    "nuts_version",
+    "source_version",
+    "recorded_at",
+    "treatment_value"
+  )
+  whep_carry_access(
+    tibble::new_tibble(as.list(rows)[cols], nrow = nrow(rows)),
+    rows
+  )
 }

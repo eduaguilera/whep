@@ -662,3 +662,41 @@ testthat::test_that(".warn_polycell_vintage checks overlap-layer polities when p
     "F237-1954-1975.*MAR-XESH-1975-2025"
   )
 })
+
+testthat::test_that(".polycell_vintage_codes matches .pcs_prepare_polities exactly", {
+  testthat::skip_if_not_installed("sf")
+  attrs <- sf::st_drop_geometry(whep::polities)
+  pol_lite <- sf::st_set_geometry(
+    attrs,
+    sf::st_sfc(rep(list(sf::st_point()), nrow(attrs)), crs = 4326)
+  )
+  for (agg in c("exclude", "overlap_layer")) {
+    fast_codes <- whep:::.polycell_vintage_codes(agg)
+    ref_codes <- whep:::.pcs_prepare_polities(
+      pol_lite,
+      aggregates = agg,
+      exclude_subnational = TRUE
+    )$polity_code
+    testthat::expect_identical(fast_codes, ref_codes)
+  }
+})
+
+testthat::test_that(".luh2_static_to_half_degree preserves restricted provenance and drops selfref", {
+  native <- tibble::tribble(
+    ~lon,   ~lat,   ~icwtr, ~carea_ha, ~data_access,
+    -0.375, -0.375, 0.25,   100,       "restricted",
+    -0.125, -0.125, 0.50,   200,       "restricted",
+     0.125,  0.125, NA,     100,       "restricted"
+  ) |>
+    whep::whep_carry_access()
+  out <- whep:::.luh2_static_to_half_degree(native)
+  testthat::expect_identical(whep::whep_data_access(out), "restricted")
+  testthat::expect_s3_class(out, "whep_restricted_tbl")
+  testthat::expect_null(attr(out, ".internal.selfref"))
+  testthat::expect_equal(nrow(out), 1L)
+  testthat::expect_equal(out$terrestrial_ha, 75 + 100)
+
+  empty_out <- whep:::.luh2_static_to_half_degree(native[3L, ])
+  testthat::expect_identical(whep::whep_data_access(empty_out), "restricted")
+  testthat::expect_equal(nrow(empty_out), 0L)
+})
