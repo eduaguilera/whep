@@ -824,6 +824,8 @@ reference:
   - estimate_n_excretion
   - get_live_animal_nutrients
   - check_live_animal_n_retention
+  - get_reindeer_ipcc_coefs
+  - check_reindeer_item1171_overlap
   - split_manure_management
   - add_manure_bedding
   - apply_management_losses
