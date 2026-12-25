@@ -227,10 +227,10 @@ testthat::test_that("read_polycell_support prefers a local parquet", {
 
   dir <- withr::local_tempdir()
   path <- file.path(dir, "support.parquet")
-  support <- whep::build_polycell_support(
+  support <- suppressWarnings(whep::build_polycell_support(
     years = 2015L,
     geometries = whep::polycell_example_geometries()
-  )
+  ))
   nanoparquet::write_parquet(support, path)
   withr::local_envvar(WHEP_POLYCELL_SUPPORT_PATH = path)
 
@@ -699,4 +699,391 @@ testthat::test_that(".luh2_static_to_half_degree preserves restricted provenance
   empty_out <- whep:::.luh2_static_to_half_degree(native[3L, ])
   testthat::expect_identical(whep::whep_data_access(empty_out), "restricted")
   testthat::expect_equal(nrow(empty_out), 0L)
+})
+
+# ---- Offline invariants & edge cases ----------------------------------------
+
+testthat::test_that("glwd_water_fraction handles v1 classes, v2 precedence, and 50pct exclusion", {
+  testthat::skip_if_not_installed("terra")
+  dir <- withr::local_tempdir()
+  glwd_dir <- file.path(dir, "GLWD")
+  v2_dir <- file.path(glwd_dir, "GLWD_v2")
+  dir.create(v2_dir, recursive = TRUE)
+
+  # Top-left 2x2 has classes 1, 2, 3, 7: under v1 only 1 and 3 count (0.5);
+  # under v2 all four count (1.0).
+  r_v1 <- terra::rast(
+    nrows = 4L,
+    ncols = 4L,
+    xmin = 0,
+    xmax = 1,
+    ymin = 0,
+    ymax = 1,
+    crs = "EPSG:4326",
+    vals = c(1L, 2L, 0L, 0L, 3L, 7L, 0L, 0L, rep(0L, 8L))
+  )
+  terra::writeRaster(r_v1, file.path(glwd_dir, "glwd_3.tif"))
+  # A 50pct file inside GLWD_v2 must be ignored, falling back to v1.
+  terra::writeRaster(
+    terra::setValues(r_v1, rep(1L, 16L)),
+    file.path(v2_dir, "GLWD_v2_0_main_class_50pct.tif")
+  )
+  # area_pct is ignored for v1.
+  terra::writeRaster(
+    terra::setValues(r_v1, rep(10, 16L)),
+    file.path(v2_dir, "GLWD_v2_0_area_pct.tif")
+  )
+
+  w_v1 <- whep::glwd_water_fraction(glwd_dir)
+  testthat::expect_identical(attr(w_v1, "glwd_version"), "v1")
+  testthat::expect_equal(max(w_v1$water_frac), 0.5)
+  testthat::expect_equal(sum(w_v1$water_frac), 0.5)
+
+  # Once a non-50pct v2 raster exists, v2 takes precedence and area_pct applies.
+  terra::writeRaster(r_v1, file.path(v2_dir, "GLWD_v2_0_main_class.tif"))
+  w_v2 <- whep::glwd_water_fraction(glwd_dir)
+  testthat::expect_identical(attr(w_v2, "glwd_version"), "v2")
+  testthat::expect_equal(max(w_v2$water_frac), 0.1)
+
+  # Only a 50pct raster with no v1 aborts cleanly.
+  only_50 <- withr::local_tempdir()
+  only_v2 <- file.path(only_50, "GLWD_v2")
+  dir.create(only_v2, recursive = TRUE)
+  terra::writeRaster(
+    r_v1,
+    file.path(only_v2, "GLWD_v2_0_combined_50pct.tif")
+  )
+  testthat::expect_error(
+    whep::glwd_water_fraction(only_50),
+    "download_hydrology"
+  )
+})
+
+testthat::test_that("glwd_water_fraction enforces [0,1] bounds and edge cell inputs", {
+  testthat::skip_if_not_installed("terra")
+  # Out-of-range area_pct values clamp strictly to [0, 1].
+  dir <- pcl_write_glwd(
+    classes = rep(1L, 16L),
+    area_pct = c(rep(150, 8L), rep(-25, 8L))
+  )
+  w_clamped <- whep::glwd_water_fraction(file.path(dir, "GLWD"))
+  testthat::expect_true(all(w_clamped$water_frac >= 0))
+  testthat::expect_true(all(w_clamped$water_frac <= 1))
+  testthat::expect_setequal(w_clamped$water_frac, c(0, 1))
+
+  # 0-row cells returns typed 0-row tibble.
+  empty_cells <- tibble::tibble(lon = double(), lat = double())
+  w_empty <- whep::glwd_water_fraction(
+    file.path(dir, "GLWD"),
+    cells = empty_cells
+  )
+  testthat::expect_s3_class(w_empty, "tbl_df")
+  testthat::expect_identical(nrow(w_empty), 0L)
+  testthat::expect_named(w_empty, c("lon", "lat", "water_frac"))
+
+  # data.table cells matches tibble cells identically and returns a tibble.
+  c_tbl <- tibble::tibble(lon = c(0.25, 0.75), lat = c(0.75, 0.25))
+  c_dt <- data.table::as.data.table(c_tbl)
+  w_tbl <- whep::glwd_water_fraction(file.path(dir, "GLWD"), cells = c_tbl)
+  w_dt <- whep::glwd_water_fraction(file.path(dir, "GLWD"), cells = c_dt)
+  testthat::expect_identical(w_dt, w_tbl)
+  testthat::expect_false(data.table::is.data.table(w_dt))
+
+  # Out-of-bounds, NA, and Inf cell coordinates coalesce cleanly to 0.
+  odd_cells <- tibble::tibble(
+    lon = c(NA_real_, Inf, -50, 0.25),
+    lat = c(0.25, 0.25, 0.25, NA_real_)
+  )
+  w_odd <- whep::glwd_water_fraction(file.path(dir, "GLWD"), cells = odd_cells)
+  testthat::expect_equal(w_odd$water_frac, rep(0, 4L))
+
+  # Missing required column in cells aborts.
+  testthat::expect_error(
+    whep::glwd_water_fraction(
+      file.path(dir, "GLWD"),
+      cells = tibble::tibble(lon = 0.25)
+    ),
+    "lat"
+  )
+
+  # read_glwd_water works via explicit dir and env var, and aborts on missing dir.
+  w_dir <- whep::read_glwd_water(dir = dir)
+  withr::local_envvar(WHEP_LPJML_INPUT_DIR = dir)
+  w_env <- whep::read_glwd_water()
+  testthat::expect_identical(w_dir, w_env)
+  testthat::expect_error(
+    whep::read_glwd_water(dir = file.path(dir, "no_such_dir")),
+    "missing directory"
+  )
+})
+
+testthat::test_that("read_glaciated_areas reprojects, repairs, and records unrepaired features", {
+  testthat::skip_if_not_installed("sf")
+  testthat::skip_if_not_installed("terra")
+
+  withr::local_envvar(WHEP_NATURALEARTH_DIR = "")
+  testthat::expect_error(
+    whep::read_glaciated_areas(),
+    "WHEP_NATURALEARTH_DIR"
+  )
+
+  empty_dir <- withr::local_tempdir()
+  testthat::expect_error(
+    whep::read_glaciated_areas(dir = empty_dir),
+    "not found"
+  )
+
+  # Write a real shapefile in EPSG:3857 containing one valid + one bow-tie ring.
+  ne_dir <- withr::local_tempdir()
+  shp_dir <- file.path(ne_dir, "ne_10m_glaciated_areas")
+  dir.create(shp_dir, recursive = TRUE)
+  p_ok <- sf::st_polygon(list(cbind(c(0, 1, 1, 0, 0), c(0, 0, 1, 1, 0))))
+  p_bt <- sf::st_polygon(list(cbind(c(2, 3, 2, 3, 2), c(0, 1, 1, 0, 0))))
+  sf_src <- sf::st_sf(
+    name = c("ok", "bt"),
+    geometry = sf::st_sfc(p_ok, p_bt, crs = 4326)
+  ) |>
+    sf::st_transform(3857)
+  sf::write_sf(sf_src, file.path(shp_dir, "ne_10m_glaciated_areas.shp"))
+
+  glac <- whep::read_glaciated_areas(dir = ne_dir)
+  testthat::expect_equal(sf::st_crs(glac)$epsg, 4326L)
+  testthat::expect_identical(nrow(glac), 2L)
+  testthat::expect_identical(glac$s2_repaired, c(FALSE, TRUE))
+  testthat::expect_identical(nrow(attr(glac, "unrepaired")), 0L)
+
+  # 0-row sf input returns 0-row sf with empty unrepaired tibble.
+  sf_zero <- whep:::.repair_s2_polygons(glac[0L, ])
+  testthat::expect_identical(nrow(sf_zero), 0L)
+  testthat::expect_identical(sf_zero$s2_repaired, logical())
+  testthat::expect_identical(nrow(attr(sf_zero, "unrepaired")), 0L)
+
+  # Feature staying s2-invalid warns, is excluded, and reports geodesic area_ha.
+  sf_two <- sf::st_sf(
+    id = c(1L, 2L),
+    geometry = sf::st_sfc(
+      p_ok,
+      sf::st_polygon(list(cbind(c(2, 3, 3, 2, 2), c(0, 0, 1, 1, 0)))),
+      crs = 4326
+    )
+  )
+  testthat::local_mocked_bindings(
+    .s2_repair = function(geom) list(geom = geom, status = c("ok", "invalid")),
+    .package = "whep"
+  )
+  testthat::expect_warning(
+    repaired <- whep:::.repair_s2_polygons(sf_two),
+    "stayed invalid"
+  )
+  testthat::expect_identical(nrow(repaired), 1L)
+  unrep <- attr(repaired, "unrepaired")
+  testthat::expect_identical(unrep$feature, 2L)
+  testthat::expect_gt(unrep$area_ha, 0)
+})
+
+testthat::test_that("read_luh2_terrestrial conserves terrestrial area and handles edge cases", {
+  testthat::skip_if_not_installed("ncdf4")
+
+  # Vintage validation and env-var aborts.
+  testthat::expect_error(
+    whep::read_luh2_terrestrial(vintage = "unknown"),
+    class = "rlang_error"
+  )
+  withr::local_envvar(WHEP_LUH2_DIR = "", WHEP_LUH2_V2H_DIR = "")
+  testthat::expect_error(
+    whep::read_luh2_terrestrial("GCB2022"),
+    "WHEP_LUH2_DIR"
+  )
+  testthat::expect_error(
+    whep::read_luh2_terrestrial("v2h"),
+    "WHEP_LUH2_V2H_DIR"
+  )
+  empty_dir <- withr::local_tempdir()
+  testthat::expect_error(
+    whep::read_luh2_terrestrial("GCB2022", dir = empty_dir),
+    "not found"
+  )
+
+  # Helper to build synthetic staticData_quarterdeg.nc.
+  write_luh2 <- function(dir, ic_mat, ca_mat) {
+    lon_v <- c(-0.375, -0.125, 0.125, 0.375)
+    lat_v <- c(-0.375, -0.125)
+    d_lon <- ncdf4::ncdim_def("lon", "degrees_east", lon_v)
+    d_lat <- ncdf4::ncdim_def("lat", "degrees_north", lat_v)
+    v_ic <- ncdf4::ncvar_def("icwtr", "1", list(d_lon, d_lat), missval = 1e20)
+    v_ca <- ncdf4::ncvar_def("carea", "km2", list(d_lon, d_lat), missval = 1e20)
+    nc <- ncdf4::nc_create(
+      file.path(dir, "staticData_quarterdeg.nc"),
+      list(v_ic, v_ca)
+    )
+    on.exit(ncdf4::nc_close(nc), add = TRUE)
+    ncdf4::ncvar_put(nc, v_ic, ic_mat)
+    ncdf4::ncvar_put(nc, v_ca, ca_mat)
+  }
+
+  luh_dir <- withr::local_tempdir()
+  ic_vals <- c(0, 0.5, 1, NA_real_, 0.25, 0.75, 0, 0)
+  ca_vals <- rep(10, 8L)
+  expected_ha <- sum((1 - ic_vals) * ca_vals * 100, na.rm = TRUE)
+  write_luh2(
+    luh_dir,
+    matrix(ic_vals, nrow = 4L, ncol = 2L),
+    matrix(ca_vals, nrow = 4L, ncol = 2L)
+  )
+
+  out <- whep::read_luh2_terrestrial("v2h", dir = luh_dir)
+  testthat::expect_identical(attr(out, "luh2_vintage"), "v2h")
+  testthat::expect_equal(sum(out$terrestrial_ha), expected_ha)
+  testthat::expect_true(all(out$terrestrial_ha >= 0))
+  testthat::expect_identical(out$lon, c(-0.25, 0.25))
+  testthat::expect_identical(out$lat, c(-0.25, -0.25))
+  testthat::expect_null(dim(out$lon))
+  testthat::expect_null(dim(out$lat))
+  testthat::expect_null(attr(out, ".internal.selfref", exact = TRUE))
+
+  # All-NA static NetCDF returns 0-row typed tibble with vintage attribute.
+  na_dir <- withr::local_tempdir()
+  write_luh2(
+    na_dir,
+    matrix(NA_real_, nrow = 4L, ncol = 2L),
+    matrix(10, nrow = 4L, ncol = 2L)
+  )
+  out_na <- whep::read_luh2_terrestrial("GCB2022", dir = na_dir)
+  testthat::expect_identical(nrow(out_na), 0L)
+  testthat::expect_named(out_na, c("lon", "lat", "terrestrial_ha"))
+  testthat::expect_identical(attr(out_na, "luh2_vintage"), "GCB2022")
+
+  # .luh2_static_to_half_degree handles data.table, single row, 0-row, and NaN.
+  dt_in <- data.table::data.table(
+    lon = c(-0.375, 0.125),
+    lat = c(-0.375, 0.125),
+    icwtr = c(0.4, NaN),
+    carea_ha = c(500, 200)
+  )
+  dt_snap <- data.table::copy(dt_in)
+  dt_out <- whep:::.luh2_static_to_half_degree(dt_in)
+  testthat::expect_identical(dt_in, dt_snap)
+  testthat::expect_s3_class(dt_out, "tbl_df")
+  testthat::expect_null(attr(dt_out, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(dt_out$terrestrial_ha, 300)
+
+  zero_out <- whep:::.luh2_static_to_half_degree(dt_in[0L])
+  testthat::expect_identical(nrow(zero_out), 0L)
+})
+
+testthat::test_that("read_polycell_support handles mocked pin, role edge cases, and subnational reads", {
+  # Table with support_role carrying only partition rows aborts on role = "overlap".
+  dir <- withr::local_tempdir()
+  part_path <- file.path(dir, "part_only.parquet")
+  nanoparquet::write_parquet(
+    tibble::tribble(
+      ~polycell_id, ~polity_code,    ~polity_area_ha, ~support_role, ~layers_supplied,
+      "A@1",        "AAA-1900-2025", 100,             "partition",   "ice,water",
+      "B@1",        "BBB-1900-2025", 50,              NA_character_, "ice,water"
+    ),
+    part_path
+  )
+  part_res <- whep::read_polycell_support(path = part_path, role = "partition")
+  testthat::expect_identical(nrow(part_res), 2L)
+  testthat::expect_error(
+    whep::read_polycell_support(path = part_path, role = "overlap"),
+    class = "whep_polycell_no_overlap_layer"
+  )
+
+  # Mocked pin path exercises vintage check, layer guard, role split, and restricted access.
+  withr::local_envvar(WHEP_POLYCELL_SUPPORT_PATH = "")
+  pin_tbl <- tibble::tribble(
+    ~polycell_id, ~polity_code,    ~polity_area_ha, ~land_area_ha,
+    ~inland_water_ha, ~ice_area_ha, ~support_role, ~layers_supplied,
+    "A@1",        "AAA-1900-2025", 100,             70,
+    20,               10,           "partition",   "ice,water",
+    "B@1",        "BBB-1900-2025", 200,             160,
+    30,               10,           "overlap",     "ice,water"
+  ) |>
+    whep::whep_carry_access(tibble::tibble(data_access = "restricted"))
+
+  testthat::with_mocked_bindings(
+    {
+      out_part <- whep::read_polycell_support(role = "partition")
+      out_ov <- whep::read_polycell_support(role = "overlap")
+      out_all <- whep::read_polycell_support(role = "all")
+      testthat::expect_identical(out_part$polycell_id, "A@1")
+      testthat::expect_identical(out_ov$polycell_id, "B@1")
+      testthat::expect_identical(nrow(out_all), 2L)
+      testthat::expect_identical(whep::whep_data_access(out_part), "restricted")
+      testthat::expect_identical(whep::whep_data_access(out_ov), "restricted")
+      testthat::expect_identical(whep::whep_data_access(out_all), "restricted")
+    },
+    whep_read_file = function(alias, version = NULL, ...) pin_tbl,
+    .pcs_prepare_polities = function(...) {
+      tibble::tibble(polity_code = c("AAA-1900-2025", "BBB-1900-2025"))
+    },
+    .package = "whep"
+  )
+
+  # Zero-filled pin cites the requested version in the absent-layers error.
+  dry_pin <- dplyr::mutate(
+    pin_tbl,
+    inland_water_ha = 0,
+    ice_area_ha = 0,
+    layers_supplied = "none"
+  )
+  testthat::with_mocked_bindings(
+    testthat::expect_error(
+      whep::read_polycell_support(version = "20260101T000000Z-test"),
+      "20260101T000000Z-test",
+      class = "whep_polycell_absent_layers"
+    ),
+    whep_read_file = function(alias, version = NULL, ...) dry_pin,
+    .pcs_prepare_polities = function(...) {
+      tibble::tibble(polity_code = c("AAA-1900-2025", "BBB-1900-2025"))
+    },
+    .package = "whep"
+  )
+
+  # Failing pin read aborts with guidance.
+  testthat::with_mocked_bindings(
+    testthat::expect_error(
+      whep::read_polycell_support(),
+      "WHEP_POLYCELL_SUPPORT_PATH"
+    ),
+    whep_read_file = function(...) stop("pin unavailable"),
+    .package = "whep"
+  )
+
+  # .read_subnational_support: local file, env var, missing file, mocked pin.
+  sub_path <- file.path(dir, "sub.parquet")
+  nanoparquet::write_parquet(
+    dplyr::select(pin_tbl, -"support_role"),
+    sub_path
+  )
+  testthat::expect_identical(
+    nrow(whep:::.read_subnational_support(path = sub_path)),
+    2L
+  )
+  withr::local_envvar(WHEP_POLYCELL_SUBNATIONAL_PATH = sub_path)
+  testthat::expect_identical(nrow(whep:::.read_subnational_support()), 2L)
+  testthat::expect_error(
+    whep:::.read_subnational_support(path = file.path(dir, "absent.parquet")),
+    "not found"
+  )
+
+  withr::local_envvar(WHEP_POLYCELL_SUBNATIONAL_PATH = "")
+  testthat::with_mocked_bindings(
+    {
+      sub_out <- whep:::.read_subnational_support()
+      testthat::expect_s3_class(sub_out, "tbl_df")
+      testthat::expect_identical(whep::whep_data_access(sub_out), "restricted")
+    },
+    whep_read_file = function(alias, ...) pin_tbl,
+    .package = "whep"
+  )
+  testthat::with_mocked_bindings(
+    testthat::expect_error(
+      whep:::.read_subnational_support(),
+      class = "whep_level_subnational_missing"
+    ),
+    whep_read_file = function(...) stop("missing subnational pin"),
+    .package = "whep"
+  )
 })

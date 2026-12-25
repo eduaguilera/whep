@@ -623,3 +623,484 @@ testthat::test_that("correct_n_deposition handles empty helpers, ties/NA fracs, 
   testthat::expect_identical(whep::whep_data_access(res_trend), "restricted")
   testthat::expect_identical(whep::whep_data_access(res_none), "restricted")
 })
+
+# ---- Offline invariants & edge cases ----------------------------------------
+
+testthat::test_that("read_emep_deposition preserves 2D block alignment across negative longitudes and edge files", {
+  testthat::skip_if_not_installed("ncdf4")
+
+  # Invalid species aborts via arg_match.
+  testthat::expect_error(
+    whep::read_emep_deposition(species = "sox"),
+    class = "rlang_error"
+  )
+
+  # Empty directory returns 0-row schema with exact column types.
+  empty_dir <- withr::local_tempdir()
+  out_empty <- whep::read_emep_deposition("nhx", emep_dir = empty_dir)
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_identical(typeof(out_empty$lon), "double")
+  testthat::expect_identical(typeof(out_empty$lat), "double")
+  testthat::expect_identical(typeof(out_empty$year), "integer")
+  testthat::expect_identical(typeof(out_empty$deposition_kgn_ha), "double")
+
+  # 2x2 blocks across negative longitudes (-0.75, -0.25) x (40.25, 40.75) with
+  # four distinct asymmetric means so any lon/lat transpose bug fails loudly.
+  dir_2x2 <- withr::local_tempdir()
+  lon_v <- seq(-0.95, -0.05, by = 0.1)
+  lat_v <- seq(40.05, 40.95, by = 0.1)
+  d_lon <- ncdf4::ncdim_def("lon", "degrees_east", lon_v)
+  d_lat <- ncdf4::ncdim_def("lat", "degrees_north", lat_v)
+  v_dry <- ncdf4::ncvar_def(
+    "DDEP_RDN_m2Grid",
+    "mgN/m2",
+    list(d_lon, d_lat),
+    missval = -1e20
+  )
+  v_wet <- ncdf4::ncvar_def(
+    "WDEP_RDN",
+    "mgN/m2",
+    list(d_lon, d_lat),
+    missval = -1e20
+  )
+  v_wat <- ncdf4::ncvar_def(
+    "DDEP_RDN_m2Water_D",
+    "mgN/m2",
+    list(d_lon, d_lat),
+    missval = -1e20
+  )
+  p_2001 <- file.path(dir_2x2, "EMEP01_rv5.6_year.2001met_2001emis_rep2025.nc")
+  nc <- ncdf4::nc_create(p_2001, list(v_dry, v_wet, v_wat))
+  m_dry <- matrix(0, nrow = 10L, ncol = 10L)
+  m_dry[seq_len(5L), seq_len(5L)] <- 100
+  m_dry[seq.int(6L, 10L), seq_len(5L)] <- 200
+  m_dry[seq_len(5L), seq.int(6L, 10L)] <- 300
+  m_dry[seq.int(6L, 10L), seq.int(6L, 10L)] <- 400
+  m_wet <- matrix(50, nrow = 10L, ncol = 10L)
+  ncdf4::ncvar_put(nc, v_dry, m_dry)
+  ncdf4::ncvar_put(nc, v_wet, m_wet)
+  ncdf4::ncvar_put(nc, v_wat, matrix(8888, nrow = 10L, ncol = 10L))
+  ncdf4::nc_close(nc)
+
+  withr::local_envvar(WHEP_EMEP_DIR = dir_2x2)
+  out_2x2 <- whep::read_emep_deposition("nhx") |>
+    dplyr::arrange(.data$lat, .data$lon)
+  testthat::expect_equal(out_2x2$lon, c(-0.75, -0.25, -0.75, -0.25))
+  testthat::expect_equal(out_2x2$lat, c(40.25, 40.25, 40.75, 40.75))
+  testthat::expect_equal(out_2x2$deposition_kgn_ha, c(1.5, 2.5, 3.5, 4.5))
+  testthat::expect_equal(
+    mean(out_2x2$deposition_kgn_ha),
+    mean(m_dry + m_wet) * 0.01
+  )
+  testthat::expect_null(attr(out_2x2, ".internal.selfref", exact = TRUE))
+
+  # Partial-overlap years filter and empty years vector.
+  out_sub <- whep::read_emep_deposition(
+    "nhx",
+    emep_dir = dir_2x2,
+    years = c(2001L, 2009L)
+  )
+  testthat::expect_identical(unique(out_sub$year), 2001L)
+  out_zero_yr <- whep::read_emep_deposition(
+    "nhx",
+    emep_dir = dir_2x2,
+    years = integer(0)
+  )
+  testthat::expect_identical(nrow(out_zero_yr), 0L)
+
+  # All-NA NetCDF file returns 0-row schema cleanly.
+  na_dir <- withr::local_tempdir()
+  p_na <- file.path(na_dir, "EMEP01_rv5.6_year.2002met_2002emis_rep2025.nc")
+  nc_na <- ncdf4::nc_create(p_na, list(v_dry, v_wet))
+  ncdf4::ncvar_put(nc_na, v_dry, matrix(NA_real_, nrow = 10L, ncol = 10L))
+  ncdf4::ncvar_put(nc_na, v_wet, matrix(NA_real_, nrow = 10L, ncol = 10L))
+  ncdf4::nc_close(nc_na)
+  out_na <- whep::read_emep_deposition("nhx", emep_dir = na_dir)
+  testthat::expect_identical(nrow(out_na), 0L)
+  testthat::expect_named(out_na, c("lon", "lat", "year", "deposition_kgn_ha"))
+
+  # Single 5x5 block NetCDF works cleanly (1x1 rowsum boundary).
+  one_dir <- withr::local_tempdir()
+  d_lon1 <- ncdf4::ncdim_def("lon", "degrees_east", seq(0.05, 0.45, by = 0.1))
+  d_lat1 <- ncdf4::ncdim_def("lat", "degrees_north", seq(0.05, 0.45, by = 0.1))
+  v_d1 <- ncdf4::ncvar_def(
+    "DDEP_RDN_m2Grid",
+    "mgN/m2",
+    list(d_lon1, d_lat1),
+    missval = -1e20
+  )
+  v_w1 <- ncdf4::ncvar_def(
+    "WDEP_RDN",
+    "mgN/m2",
+    list(d_lon1, d_lat1),
+    missval = -1e20
+  )
+  p_one <- file.path(one_dir, "EMEP01_rv5.6_year.2003met_2003emis_rep2025.nc")
+  nc1 <- ncdf4::nc_create(p_one, list(v_d1, v_w1))
+  ncdf4::ncvar_put(nc1, v_d1, matrix(120, nrow = 5L, ncol = 5L))
+  ncdf4::ncvar_put(nc1, v_w1, matrix(80, nrow = 5L, ncol = 5L))
+  ncdf4::nc_close(nc1)
+  out_one <- whep::read_emep_deposition("nhx", emep_dir = one_dir)
+  testthat::expect_identical(nrow(out_one), 1L)
+  testthat::expect_equal(out_one$deposition_kgn_ha, 2)
+})
+
+testthat::test_that("correct_n_deposition satisfies multi-cell conservation, share, scale, and independence invariants", {
+  # Two multi-cell corrected countries (DEU: 2 cells, FRA: 2 cells) + CHN
+  # uncorrected, across 4 years with 2 reference years (1992-1993).
+  cells <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~polity_frac, ~cell_area_ha,
+    0.25, 0.25, "DEU-1990-2025", 1,            100000,
+    0.75, 0.25, "DEU-1990-2025", 1,            200000,
+    2.25, 0.25, "FRA-1919-2025", 1,            150000,
+    2.75, 0.25, "FRA-1919-2025", 1,             50000,
+    9.25, 0.25, "CHN-1949-2025", 1,            100000
+  )
+  hani <- tibble::tribble(
+    ~lon, ~lat, ~year, ~value_g,
+    0.25, 0.25, 1990L, 1.0e7,
+    0.75, 0.25, 1990L, 3.0e7,
+    0.25, 0.25, 1991L, 1.2e7,
+    0.75, 0.25, 1991L, 2.8e7,
+    0.25, 0.25, 1992L, 0.8e7,
+    0.75, 0.25, 1992L, 2.4e7,
+    0.25, 0.25, 1993L, 1.5e7,
+    0.75, 0.25, 1993L, 1.5e7,
+    2.25, 0.25, 1990L, 4.0e7,
+    2.75, 0.25, 1990L, 1.0e7,
+    2.25, 0.25, 1991L, 3.5e7,
+    2.75, 0.25, 1991L, 1.5e7,
+    2.25, 0.25, 1992L, 3.0e7,
+    2.75, 0.25, 1992L, 1.0e7,
+    2.25, 0.25, 1993L, 2.0e7,
+    2.75, 0.25, 1993L, 2.0e7,
+    9.25, 0.25, 1990L, 5.0e7,
+    9.25, 0.25, 1992L, 5.0e7,
+    9.25, 0.25, 1993L, 5.0e7
+  ) |>
+    dplyr::mutate(method_deposition = "hani")
+
+  emep <- tibble::tribble(
+    ~lon, ~lat, ~year, ~deposition_kgn_ha,
+    0.25, 0.25, 1990L, 0.40,
+    0.75, 0.25, 1990L, 0.25,
+    0.25, 0.25, 1991L, 0.30,
+    0.75, 0.25, 1991L, 0.20,
+    0.25, 0.25, 1992L, 0.20,
+    0.75, 0.25, 1992L, 0.15,
+    0.25, 0.25, 1993L, 0.16,
+    0.75, 0.25, 1993L, 0.12,
+    2.25, 0.25, 1990L, 0.50,
+    2.75, 0.25, 1990L, 0.60,
+    2.25, 0.25, 1991L, 0.45,
+    2.75, 0.25, 1991L, 0.55,
+    2.25, 0.25, 1992L, 0.30,
+    2.75, 0.25, 1992L, 0.35,
+    2.25, 0.25, 1993L, 0.25,
+    2.75, 0.25, 1993L, 0.30,
+    9.25, 0.25, 1990L, 0.90,
+    9.25, 0.25, 1992L, 0.10,
+    9.25, 0.25, 1993L, 0.10
+  )
+
+  ref_yrs <- c(1992L, 1993L)
+  out <- whep::correct_n_deposition(
+    hani = hani,
+    emep = emep,
+    cell_polity = cells,
+    reference_years = ref_yrs
+  )
+
+  testthat::expect_true(all(out$value_g > 0))
+  testthat::expect_true(all(out$deposition_correction > 0))
+
+  joined <- out |>
+    dplyr::left_join(cells, by = c("lon", "lat")) |>
+    dplyr::left_join(
+      dplyr::rename(hani, hani_orig = "value_g") |>
+        dplyr::select("lon", "lat", "year", "hani_orig"),
+      by = c("lon", "lat", "year")
+    ) |>
+    dplyr::left_join(emep, by = c("lon", "lat", "year"))
+
+  # 1 & 2: Per-country reference mean conservation & EMEP trajectory fidelity.
+  by_cy <- joined |>
+    dplyr::filter(.data$polity_code %in% c("DEU-1990-2025", "FRA-1919-2025")) |>
+    dplyr::summarise(
+      corr_g = sum(.data$value_g),
+      hani_g = sum(.data$hani_orig),
+      emep_g = sum(.data$deposition_kgn_ha * .data$cell_area_ha * 1000),
+      .by = c("polity_code", "year")
+    )
+  for (pol in c("DEU-1990-2025", "FRA-1919-2025")) {
+    sub <- dplyr::filter(by_cy, .data$polity_code == !!pol)
+    in_ref <- sub$year %in% ref_yrs
+    testthat::expect_equal(mean(sub$corr_g[in_ref]), mean(sub$hani_g[in_ref]))
+    testthat::expect_equal(
+      sub$corr_g / mean(sub$corr_g[in_ref]),
+      sub$emep_g / mean(sub$emep_g[in_ref])
+    )
+  }
+
+  # 3: Within-country cell spatial shares are invariant in every year.
+  shares <- joined |>
+    dplyr::filter(.data$polity_code %in% c("DEU-1990-2025", "FRA-1919-2025")) |>
+    dplyr::mutate(
+      share_before = .data$hani_orig / sum(.data$hani_orig),
+      share_after = .data$value_g / sum(.data$value_g),
+      .by = c("polity_code", "year")
+    )
+  testthat::expect_equal(shares$share_after, shares$share_before)
+
+  # 4: EMEP multiplicative scale invariance.
+  emep_7x <- dplyr::mutate(
+    emep,
+    deposition_kgn_ha = .data$deposition_kgn_ha * 7.3
+  )
+  out_e7 <- whep::correct_n_deposition(
+    hani = hani,
+    emep = emep_7x,
+    cell_polity = cells,
+    reference_years = ref_yrs
+  )
+  testthat::expect_equal(out_e7$value_g, out$value_g)
+  testthat::expect_equal(
+    out_e7$deposition_correction,
+    out$deposition_correction
+  )
+
+  # 5: HaNi multiplicative scale invariance.
+  hani_4x <- dplyr::mutate(hani, value_g = .data$value_g * 4.5)
+  out_h4 <- whep::correct_n_deposition(
+    hani = hani_4x,
+    emep = emep,
+    cell_polity = cells,
+    reference_years = ref_yrs
+  )
+  testthat::expect_equal(out_h4$value_g, out$value_g * 4.5)
+  testthat::expect_equal(
+    out_h4$deposition_correction,
+    out$deposition_correction
+  )
+
+  # 6: Cross-country independence (perturbing DEU EMEP never moves FRA).
+  emep_pert <- dplyr::mutate(
+    emep,
+    deposition_kgn_ha = dplyr::if_else(
+      .data$lon < 1 & .data$year == 1990L,
+      .data$deposition_kgn_ha * 5,
+      .data$deposition_kgn_ha
+    )
+  )
+  out_pert <- whep::correct_n_deposition(
+    hani = hani,
+    emep = emep_pert,
+    cell_polity = cells,
+    reference_years = ref_yrs
+  )
+  fra_orig <- dplyr::filter(out, .data$lon %in% c(2.25, 2.75))
+  fra_pert <- dplyr::filter(out_pert, .data$lon %in% c(2.25, 2.75))
+  testthat::expect_identical(fra_pert, fra_orig)
+})
+
+testthat::test_that("correct_n_deposition handles invalid args, zero/NA cells, provenance, and fallback helpers", {
+  # Invalid method aborts via arg_match.
+  testthat::expect_error(
+    .ndc_run(method = "ratio"),
+    class = "rlang_error"
+  )
+
+  # NA or mixed method_deposition aborts with whep_deposition_not_hani.
+  hani_na_m <- .ndc_hani()
+  hani_na_m$method_deposition[[1L]] <- NA_character_
+  testthat::expect_error(
+    whep::correct_n_deposition(
+      hani = hani_na_m,
+      emep = .ndc_emep(),
+      cell_polity = .ndc_cells(),
+      reference_years = 1992L,
+      area_codes = 79L
+    ),
+    class = "whep_deposition_not_hani"
+  )
+
+  # 0-row EMEP aborts with whep_deposition_reference; all-NA EMEP aborts with
+  # whep_absent_input.
+  testthat::expect_error(
+    whep::correct_n_deposition(
+      hani = .ndc_hani(),
+      emep = .ndc_emep()[0L, ],
+      cell_polity = .ndc_cells(),
+      reference_years = 1992L,
+      area_codes = 79L
+    ),
+    class = "whep_deposition_reference"
+  )
+  testthat::expect_error(
+    whep::correct_n_deposition(
+      hani = .ndc_hani(),
+      emep = dplyr::mutate(.ndc_emep(), deposition_kgn_ha = NA_real_),
+      cell_polity = .ndc_cells(),
+      reference_years = 1992L,
+      area_codes = 79L
+    ),
+    class = "whep_absent_input"
+  )
+
+  # 0-row HaNi under method = "emep_trend" aborts with whep_deposition_reference.
+  testthat::expect_error(
+    whep::correct_n_deposition(
+      hani = .ndc_hani()[0L, ],
+      emep = .ndc_emep(),
+      cell_polity = .ndc_cells(),
+      reference_years = 1992L,
+      area_codes = 79L
+    ),
+    class = "whep_deposition_reference"
+  )
+
+  # Single-row, single-year input returns exact correction == 1.
+  h1 <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    year = 1992L,
+    value_g = 1e7,
+    method_deposition = "hani"
+  )
+  e1 <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    year = 1992L,
+    deposition_kgn_ha = 0.2
+  )
+  c1 <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "DEU-1990-2025",
+    polity_frac = 1,
+    cell_area_ha = 100000
+  )
+  out1 <- whep::correct_n_deposition(
+    hani = h1,
+    emep = e1,
+    cell_polity = c1,
+    reference_years = 1992L,
+    area_codes = c("DEU-1990-2025", NA_character_)
+  )
+  testthat::expect_equal(out1$deposition_correction, 1)
+  testthat::expect_equal(out1$value_g, 1e7)
+  testthat::expect_identical(out1$method_deposition, "hani_emep_trend")
+
+  # Zero and NA HaNi cells inside a corrected country keep 0 and NA after scaling.
+  c2 <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~polity_frac, ~cell_area_ha,
+    0.25, 0.25, "DEU-1990-2025", 1,            100000,
+    0.75, 0.25, "DEU-1990-2025", 1,            100000,
+    1.25, 0.25, "DEU-1990-2025", 1,            100000
+  )
+  h_edge <- tibble::tribble(
+    ~lon, ~lat, ~year, ~value_g,
+    0.25, 0.25, 1990L, 1e7,
+    0.75, 0.25, 1990L, 0,
+    1.25, 0.25, 1990L, NA_real_,
+    0.25, 0.25, 1992L, 1e7,
+    0.75, 0.25, 1992L, 0,
+    1.25, 0.25, 1992L, NA_real_
+  ) |>
+    dplyr::mutate(method_deposition = "hani")
+  e_edge <- tibble::tribble(
+    ~lon, ~lat, ~year, ~deposition_kgn_ha,
+    0.25, 0.25, 1990L, 0.2,
+    0.75, 0.25, 1990L, 0.2,
+    1.25, 0.25, 1990L, 0.2,
+    0.25, 0.25, 1992L, 0.1,
+    0.75, 0.25, 1992L, 0.1,
+    1.25, 0.25, 1992L, 0.1
+  )
+  out_edge <- whep::correct_n_deposition(
+    hani = h_edge,
+    emep = e_edge,
+    cell_polity = c2,
+    reference_years = 1992L
+  )
+  y90 <- dplyr::filter(out_edge, .data$year == 1990L) |>
+    dplyr::arrange(.data$lon)
+  testthat::expect_equal(y90$deposition_correction, c(2, 2, 2))
+  testthat::expect_equal(y90$value_g[[1L]], 2e7)
+  testthat::expect_equal(y90$value_g[[2L]], 0)
+  testthat::expect_true(is.na(y90$value_g[[3L]]))
+
+  # Border cell whose winning polity is outside target list stays untouched.
+  border_out <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~polity_frac, ~cell_area_ha,
+    0.25, 0.25, "CHN-1949-2025", 0.7,          100000,
+    0.25, 0.25, "DEU-1990-2025", 0.3,          100000,
+    0.75, 0.25, "DEU-1990-2025", 1.0,          100000
+  )
+  h_b <- tibble::tribble(
+    ~lon, ~lat, ~year, ~value_g, ~method_deposition,
+    0.25, 0.25, 1990L, 1e7,      "hani",
+    0.75, 0.25, 1990L, 1e7,      "hani",
+    0.25, 0.25, 1992L, 1e7,      "hani",
+    0.75, 0.25, 1992L, 1e7,      "hani"
+  )
+  out_b <- whep::correct_n_deposition(
+    hani = h_b,
+    emep = dplyr::filter(e_edge, .data$lon <= 0.75),
+    cell_polity = border_out,
+    reference_years = 1992L
+  )
+  testthat::expect_identical(
+    out_b$method_deposition[out_b$lon == 0.25],
+    c("hani", "hani")
+  )
+  testthat::expect_equal(
+    out_b$deposition_correction[out_b$lon == 0.25],
+    c(1, 1)
+  )
+
+  # Restricted provenance propagates from emep alone and from cell_polity alone.
+  e1_res <- whep::whep_carry_access(
+    e1,
+    tibble::tibble(data_access = "restricted")
+  )
+  c1_res <- whep::whep_carry_access(
+    c1,
+    tibble::tibble(data_access = "restricted")
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep::correct_n_deposition(h1, e1_res, c1, reference_years = 1992L)
+    ),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep::correct_n_deposition(h1, e1, c1_res, reference_years = 1992L)
+    ),
+    "restricted"
+  )
+
+  # Fallback helper paths return clean tibbles with no .internal.selfref.
+  testthat::expect_null(
+    whep:::.ndc_match_cells(0.25, 0.25, double(), double())
+  )
+  testthat::expect_null(
+    whep:::.ndc_match_cells(0.25, 0.25, c(0.25, 0.25), c(0.25, 0.25))
+  )
+  tot_fb <- whep:::.ndc_country_totals(h1, dplyr::bind_rows(e1_res, e1_res), c1)
+  testthat::expect_identical(whep::whep_data_access(tot_fb), "restricted")
+  testthat::expect_null(attr(tot_fb, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(tot_fb$hani_g, 2e7)
+
+  fac_dup <- tibble::tibble(
+    polity_code = c("DEU-1990-2025", "DEU-1990-2025"),
+    year = c(1992L, 1992L),
+    deposition_correction = c(2, 2)
+  ) |>
+    whep::whep_carry_access(tibble::tibble(data_access = "restricted"))
+  app_fb <- whep:::.ndc_apply(h1, c1, fac_dup)
+  testthat::expect_identical(whep::whep_data_access(app_fb), "restricted")
+  testthat::expect_null(attr(app_fb, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(app_fb$value_g, c(2e7, 2e7))
+})

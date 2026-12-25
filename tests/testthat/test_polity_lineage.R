@@ -560,3 +560,395 @@ test_that("resolve_polity_lineage handles repeated cell support, preserves restr
   expect_null(attr(out_hist, ".internal.selfref"))
   expect_null(attr(out_const, ".internal.selfref"))
 })
+
+# ---- Offline invariants & edge cases ----------------------------------------
+
+testthat::test_that("resolve_polity_lineage enforces half-open [start_year, end_year) boundaries", {
+  support <- tibble::tribble(
+    ~polity_code,     ~start_year, ~end_year,
+    "F228-1945-1991", 1945L,       1991L,
+    "RUS-1991-2014",  1991L,       2014L,
+    "RUS-2014-2025",  2014L,       2025L
+  )
+
+  # Inclusive start_year and end_year - 1 resolve cleanly to each epoch.
+  nat_bounds <- tibble::tribble(
+    ~area_code, ~year,
+    185L,       1945L,
+    185L,       1990L,
+    185L,       1991L,
+    185L,       2013L,
+    185L,       2014L,
+    185L,       2024L
+  )
+  out <- whep::resolve_polity_lineage(nat_bounds, support)
+  testthat::expect_identical(
+    out$lineage_polity_code,
+    c(
+      "F228-1945-1991",
+      "F228-1945-1991",
+      "RUS-1991-2014",
+      "RUS-1991-2014",
+      "RUS-2014-2025",
+      "RUS-2014-2025"
+    )
+  )
+
+  # Exclusive end_year (2025) and year before start_year (1944) are uncovered.
+  testthat::expect_error(
+    whep::resolve_polity_lineage(
+      tibble::tibble(area_code = 185L, year = 2025L),
+      support
+    ),
+    class = "whep_lineage_support_year"
+  )
+  testthat::expect_error(
+    whep::resolve_polity_lineage(
+      tibble::tibble(area_code = 185L, year = 1944L),
+      support
+    ),
+    class = "whep_lineage_support_year"
+  )
+})
+
+testthat::test_that("resolve_polity_lineage obeys BFS shortest path, edge-rank ties, sibling order, and 12-hop cap", {
+  # BFS shortest path beats earlier-listed deeper path:
+  # A lists "B; C". B -> D (depth 2 in support), C is directly in support (depth 1).
+  pol_bfs <- tibble::tribble(
+    ~polity_code,    ~polity_name, ~start_year, ~end_year, ~predecessor,
+    "AAA-1900-2025", "A",          1900L,       2025L,     " BBB-1900-2025 ; ; CCC-1900-2025 ",
+    "BBB-1900-2025", "B",          1900L,       2025L,     "DDD-1900-2025",
+    "CCC-1900-2025", "C",          1900L,       2025L,     NA_character_,
+    "DDD-1900-2025", "D",          1900L,       2025L,     NA_character_
+  )
+  sup_bfs <- tibble::tribble(
+    ~polity_code,    ~start_year, ~end_year,
+    "DDD-1900-2025", 1900L,       2025L,
+    "CCC-1900-2025", 1900L,       2025L
+  )
+  nat_one <- tibble::tibble(area_code = 1L, year = 1961L)
+
+  testthat::with_mocked_bindings(
+    {
+      out_bfs <- whep::resolve_polity_lineage(
+        nat_one,
+        sup_bfs,
+        polities = pol_bfs
+      )
+      testthat::expect_identical(out_bfs$lineage_polity_code, "CCC-1900-2025")
+      testthat::expect_identical(out_bfs$lineage_polity_name, "C")
+      testthat::expect_identical(out_bfs$method_polity_lineage, "predecessor")
+
+      # Same-depth tie-break: earlier listed predecessor ("ZZZ" before "BBB")
+      # wins even when "BBB" sorts alphabetically earlier.
+      pol_tie <- tibble::tribble(
+        ~polity_code,    ~polity_name, ~start_year, ~end_year, ~predecessor,
+        "AAA-1900-2025", "A",          1900L,       2025L,     "ZZZ-1900-2025; BBB-1900-2025",
+        "ZZZ-1900-2025", "Z",          1900L,       2025L,     NA_character_,
+        "BBB-1900-2025", "B",          1900L,       2025L,     NA_character_
+      )
+      sup_tie <- tibble::tribble(
+        ~polity_code,    ~start_year, ~end_year,
+        "BBB-1900-2025", 1900L,       2025L,
+        "ZZZ-1900-2025", 1900L,       2025L
+      )
+      out_tie <- whep::resolve_polity_lineage(
+        nat_one,
+        sup_tie,
+        polities = pol_tie
+      )
+      testthat::expect_identical(out_tie$lineage_polity_code, "ZZZ-1900-2025")
+
+      # Multiple live sibling intervals pick lowest-sorting code regardless of
+      # support row order.
+      sup_sib1 <- tibble::tribble(
+        ~polity_code,    ~start_year, ~end_year,
+        "AAA-1950-2025", 1950L,       2025L,
+        "AAA-1920-2025", 1920L,       2025L
+      )
+      sup_sib2 <- sup_sib1[c(2L, 1L), ]
+      out_s1 <- whep::resolve_polity_lineage(
+        nat_one,
+        sup_sib1,
+        polities = pol_bfs
+      )
+      out_s2 <- whep::resolve_polity_lineage(
+        nat_one,
+        sup_sib2,
+        polities = pol_bfs
+      )
+      testthat::expect_identical(out_s1$lineage_polity_code, "AAA-1920-2025")
+      testthat::expect_identical(
+        out_s1$method_polity_lineage,
+        "sibling_interval"
+      )
+      testthat::expect_identical(out_s1, out_s2)
+    },
+    .lineage_anchor_pairs = function(national) {
+      tibble::tibble(
+        pair_id = 1L,
+        area_code = 1L,
+        year = 1961L,
+        code = "AAA-1900-2025"
+      )
+    },
+    .package = "whep"
+  )
+
+  # Depth cap: 12-hop chain resolves; 13-hop chain terminates as unresolved.
+  chain_codes <- sprintf("P%02d-1900-2025", seq.int(0L, 13L))
+  pol_chain <- tibble::tibble(
+    polity_code = chain_codes,
+    polity_name = chain_codes,
+    start_year = 1900L,
+    end_year = 2025L,
+    predecessor = c(chain_codes[-1L], NA_character_)
+  )
+  sup_12 <- tibble::tibble(
+    polity_code = "P12-1900-2025",
+    start_year = 1900L,
+    end_year = 2025L
+  )
+  sup_13 <- tibble::tibble(
+    polity_code = "P13-1900-2025",
+    start_year = 1900L,
+    end_year = 2025L
+  )
+  testthat::with_mocked_bindings(
+    {
+      out_12 <- whep::resolve_polity_lineage(
+        nat_one,
+        sup_12,
+        polities = pol_chain
+      )
+      testthat::expect_identical(out_12$lineage_polity_code, "P12-1900-2025")
+      testthat::expect_identical(out_12$method_polity_lineage, "predecessor")
+
+      testthat::expect_warning(
+        out_13 <- whep::resolve_polity_lineage(
+          nat_one,
+          sup_13,
+          polities = pol_chain
+        ),
+        class = "whep_lineage_unresolved"
+      )
+      testthat::expect_true(is.na(out_13$lineage_polity_code))
+      testthat::expect_identical(out_13$method_polity_lineage, "unresolved")
+    },
+    .lineage_anchor_pairs = function(national) {
+      tibble::tibble(
+        pair_id = 1L,
+        area_code = 1L,
+        year = 1961L,
+        code = "P00-1900-2025"
+      )
+    },
+    .package = "whep"
+  )
+})
+
+testthat::test_that("resolve_polity_lineage terminates cleanly on cycles and self-loops", {
+  nat_one <- tibble::tibble(area_code = 1L, year = 1961L)
+  sup_other <- tibble::tibble(
+    polity_code = "ESC-1900-2025",
+    start_year = 1900L,
+    end_year = 2025L
+  )
+
+  # Pure 2-cycle terminates as unresolved with warning.
+  pol_2cyc <- tibble::tribble(
+    ~polity_code,    ~polity_name, ~start_year, ~end_year, ~predecessor,
+    "AAA-1900-2025", "A",          1900L,       2025L,     "BBB-1900-2025",
+    "BBB-1900-2025", "B",          1900L,       2025L,     "AAA-1900-2025"
+  )
+  # Self-loop terminates as unresolved with warning.
+  pol_self <- tibble::tribble(
+    ~polity_code,    ~polity_name, ~start_year, ~end_year, ~predecessor,
+    "AAA-1900-2025", "A",          1900L,       2025L,     "AAA-1900-2025"
+  )
+  # Cycle with escape branch resolves to the escape node without looping forever.
+  pol_esc <- tibble::tribble(
+    ~polity_code,    ~polity_name, ~start_year, ~end_year, ~predecessor,
+    "AAA-1900-2025", "A",          1900L,       2025L,     "BBB-1900-2025; ESC-1900-2025",
+    "BBB-1900-2025", "B",          1900L,       2025L,     "AAA-1900-2025",
+    "ESC-1900-2025", "Escape",     1900L,       2025L,     NA_character_
+  )
+
+  testthat::with_mocked_bindings(
+    {
+      testthat::expect_warning(
+        out_2 <- whep::resolve_polity_lineage(
+          nat_one,
+          sup_other,
+          polities = pol_2cyc
+        ),
+        class = "whep_lineage_unresolved"
+      )
+      testthat::expect_true(is.na(out_2$lineage_polity_code))
+      testthat::expect_identical(out_2$method_polity_lineage, "unresolved")
+
+      testthat::expect_warning(
+        out_s <- whep::resolve_polity_lineage(
+          nat_one,
+          sup_other,
+          polities = pol_self
+        ),
+        class = "whep_lineage_unresolved"
+      )
+      testthat::expect_true(is.na(out_s$lineage_polity_code))
+
+      out_e <- whep::resolve_polity_lineage(
+        nat_one,
+        sup_other,
+        polities = pol_esc
+      )
+      testthat::expect_identical(out_e$lineage_polity_code, "ESC-1900-2025")
+      testthat::expect_identical(out_e$lineage_polity_name, "Escape")
+      testthat::expect_identical(out_e$method_polity_lineage, "predecessor")
+    },
+    .lineage_anchor_pairs = function(national) {
+      tibble::tibble(
+        pair_id = 1L,
+        area_code = 1L,
+        year = 1961L,
+        code = "AAA-1900-2025"
+      )
+    },
+    .package = "whep"
+  )
+})
+
+testthat::test_that("resolve_polity_lineage satisfies permutation invariance, 0-row, NA, routed-part, and provenance contracts", {
+  support <- tibble::tribble(
+    ~polity_code,     ~start_year, ~end_year,
+    "F228-1945-1991", 1945L,       1991L,
+    "RUS-2014-2025",  2014L,       2025L,
+    "PAK-1949-1971",  1949L,       1971L
+  )
+
+  # Permutation invariance: shuffling input rows permutes outputs identically.
+  nat_multi <- tibble::tribble(
+    ~row_id, ~area_code, ~year, ~val,
+    1L,      185L,       1961L, 10,
+    2L,      185L,       2015L, 20,
+    3L,      185L,       1961L, 30,
+    4L,      108L,       1961L, 40
+  )
+  perm <- c(3L, 4L, 1L, 2L)
+  out_orig <- whep::resolve_polity_lineage(nat_multi, support)
+  out_perm <- whep::resolve_polity_lineage(nat_multi[perm, ], support)
+  testthat::expect_identical(out_perm, out_orig[perm, ])
+  testthat::expect_equal(sum(out_orig$val), sum(nat_multi$val))
+  testthat::expect_false(anyNA(out_orig$lineage_polity_name))
+
+  # 0-row national succeeds cleanly under both bases with expected schema.
+  nat_empty <- tibble::tibble(area_code = integer(), year = integer())
+  for (b in c("historical_polity", "constant_territory")) {
+    out_0 <- whep::resolve_polity_lineage(nat_empty, support, basis = b)
+    testthat::expect_identical(nrow(out_0), 0L)
+    testthat::expect_true(all(
+      c(
+        "area_code",
+        "year",
+        "lineage_polity_code",
+        "method_polity_lineage",
+        "lineage_polity_name"
+      ) %in%
+        names(out_0)
+    ))
+  }
+
+  # constant_territory permits edgeless polities and warns on unknown/NA areas.
+  edgeless <- dplyr::mutate(whep::polities, predecessor = NA_character_)
+  nat_ct <- tibble::tribble(
+    ~area_code, ~year,
+    185L,       1961L,
+    99999L,     1961L
+  )
+  testthat::expect_warning(
+    out_ct <- whep::resolve_polity_lineage(
+      nat_ct,
+      support,
+      basis = "constant_territory",
+      polities = edgeless
+    ),
+    class = "whep_lineage_unresolved"
+  )
+  testthat::expect_identical(
+    out_ct$method_polity_lineage,
+    c("constant_territory", "unresolved")
+  )
+  testthat::expect_true(is.na(out_ct$lineage_polity_name[[2L]]))
+
+  # NA area_code and NA year stay in output as unresolved with warning.
+  nat_na <- tibble::tribble(
+    ~area_code,  ~year,
+    185L,        1961L,
+    NA_integer_, 1961L,
+    185L,        NA_integer_
+  )
+  testthat::expect_warning(
+    out_na <- whep::resolve_polity_lineage(nat_na, support),
+    class = "whep_lineage_unresolved"
+  )
+  testthat::expect_identical(nrow(out_na), 3L)
+  testthat::expect_identical(
+    out_na$method_polity_lineage,
+    c("predecessor", "unresolved", "unresolved")
+  )
+  testthat::expect_true(all(is.na(out_na$lineage_polity_code[c(2L, 3L)])))
+
+  # Missing required column in polities aborts cleanly.
+  pol_bad <- tibble::tibble(
+    polity_code = "F228-1945-1991",
+    polity_name = "USSR",
+    start_year = 1945L,
+    end_year = 1991L
+  )
+  testthat::expect_error(
+    whep::resolve_polity_lineage(nat_multi[1L, ], support, polities = pol_bad),
+    "predecessor"
+  )
+
+  # Routed part (PAK-WP-1949-1971) walks to its container (PAK-1949-1971).
+  testthat::with_mocked_bindings(
+    {
+      out_pak <- whep::resolve_polity_lineage(
+        tibble::tibble(area_code = 165L, year = 1961L),
+        support
+      )
+      testthat::expect_identical(out_pak$lineage_polity_code, "PAK-1949-1971")
+      testthat::expect_identical(out_pak$method_polity_lineage, "predecessor")
+    },
+    .lineage_anchor_pairs = function(national) {
+      tibble::tibble(
+        pair_id = 1L,
+        area_code = 165L,
+        year = 1961L,
+        code = "PAK-WP-1949-1971"
+      )
+    },
+    .package = "whep"
+  )
+
+  # Restricted provenance on support propagates under both bases; data.table
+  # support is not mutated and leaks no .internal.selfref.
+  sup_res <- whep::whep_carry_access(
+    support,
+    tibble::tibble(data_access = "restricted")
+  )
+  out_sr_h <- whep::resolve_polity_lineage(nat_multi[1L, ], sup_res)
+  out_sr_c <- whep::resolve_polity_lineage(
+    nat_multi[1L, ],
+    sup_res,
+    basis = "constant_territory"
+  )
+  testthat::expect_identical(whep::whep_data_access(out_sr_h), "restricted")
+  testthat::expect_identical(whep::whep_data_access(out_sr_c), "restricted")
+
+  sup_dt <- data.table::as.data.table(support)
+  sup_snap <- data.table::copy(sup_dt)
+  out_dt_sup <- whep::resolve_polity_lineage(nat_multi[1L, ], sup_dt)
+  testthat::expect_identical(sup_dt, sup_snap)
+  testthat::expect_null(attr(out_dt_sup, ".internal.selfref", exact = TRUE))
+})
