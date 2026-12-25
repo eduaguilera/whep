@@ -1898,3 +1898,67 @@ testthat::test_that("build_grass_natural_carbon_inputs resolves pure polity_code
 
   testthat::expect_identical(ref_area, pure_pol)
 })
+
+testthat::test_that("GForce LPJmL aggregation and polity finalise handle edge cases and provenance", {
+  # Include negative NPP, zero-total natural cell (woody_share -> 1), and a
+  # zero-stand-frac grassland cell (falls back to plain mean of stands).
+  npp <- tibble::tribble(
+    ~lon, ~lat, ~year, ~npft, ~name_pft, ~value,
+    0.25, 0.25, 2015L, 1L, "tropical broadleaved evergreen tree", 0,
+    0.25, 0.25, 2015L, 10L, "Temperate C3 grass", -5,
+    0.75, 0.25, 2015L, 1L, "tropical broadleaved evergreen tree", 300,
+    0.75, 0.25, 2015L, 10L, "Temperate C3 grass", 100,
+    0.25, 0.25, 2015L, 25L, "rainfed grassland", 200,
+    0.25, 0.25, 2015L, 41L, "irrigated grassland", 400
+  )
+  harv <- tibble::tribble(
+    ~lon, ~lat, ~year, ~npft, ~name_pft, ~value,
+    0.25, 0.25, 2015L, 14L, "rainfed grassland", 50,
+    0.25, 0.25, 2015L, 30L, "irrigated grassland", 100
+  )
+  sf <- tibble::tribble(
+    ~lon, ~lat, ~year, ~name_pft, ~stand_frac,
+    0.25, 0.25, 2015L, "rainfed grassland", 0,
+    0.25, 0.25, 2015L, "irrigated grassland", 0
+  )
+  npp_r <- whep::whep_carry_access(
+    npp,
+    whep:::.mark_access(tibble::tibble(x = 1), "restricted")
+  )
+  net_c <- whep:::.gn_net_c_from_lpjml(
+    list(npp = npp_r, harvestc = harv, stand_frac = sf),
+    years = 2015L
+  )
+  testthat::expect_identical(whep::whep_data_access(net_c), "restricted")
+  nat0 <- net_c[net_c$land_use == "natural" & net_c$lon == 0.25, , drop = FALSE]
+  nat1 <- net_c[net_c$land_use == "natural" & net_c$lon == 0.75, , drop = FALSE]
+  testthat::expect_equal(nat0$npp_c_mgc_ha_yr, 0)
+  testthat::expect_equal(nat0$woody_share, 1)
+  testthat::expect_equal(nat1$woody_share, 0.75)
+  gr0 <- net_c[net_c$land_use == "grassland", , drop = FALSE]
+  testthat::expect_equal(gr0$npp_c_mgc_ha_yr, mean(c(200, 400)) * 0.01)
+  testthat::expect_equal(gr0$net_c_mgc_ha_yr, mean(c(150, 300)) * 0.01)
+
+  # Polity finalisation with zero-area fallback propagates restricted provenance.
+  cg <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~cell_area_frac,
+    0.25, 0.25, "ESP-1978-2025", 1,
+    0.75, 0.25, "ESP-1978-2025", 1
+  )
+  lu <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~year, ~land_use, ~area_ha,
+    0.25, 0.25, "ESP-1978-2025", 2015L, "grassland", 0,
+    0.75, 0.25, "ESP-1978-2025", 2015L, "natural", 0
+  )
+  pol <- whep::build_grass_natural_carbon_inputs(
+    resolution = "polity",
+    method_grazing = "lpjml",
+    method_natural_c = "npp",
+    data = list(net_c = net_c, country_grid = cg, land_use = lu)
+  )
+  testthat::expect_identical(whep::whep_data_access(pol), "restricted")
+  testthat::expect_equal(
+    pol$c_input_mgc_ha_yr[pol$land_use == "natural"],
+    2.0
+  )
+})

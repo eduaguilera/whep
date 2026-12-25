@@ -214,7 +214,8 @@ build_soil_carbon_inputs <- function(
     manure = method_manure_placement,
     residue_anchor = residue_anchor
   )
-  .attach_polity_label_meta(out)
+  out <- .attach_polity_label_meta(out)
+  .scip_carry_list(out, data)
 }
 
 # The gridded carbon inputs WITHOUT the reporting polity columns.
@@ -238,7 +239,8 @@ build_soil_carbon_inputs <- function(
   .crop_alloc_check_years(years)
   d <- .sci_resolve_inputs(data, years, weights, method, manure, residue_anchor)
   components <- .sci_assemble_components(d$npp, d$manure)
-  .sci_grid_and_finalise(components, d, resolution, reduce, method)
+  out <- .sci_grid_and_finalise(components, d, resolution, reduce, method)
+  .scip_carry_list(out, c(d, list(d$cell_manure$manure)))
 }
 
 # Private helpers ----
@@ -326,18 +328,40 @@ build_soil_carbon_inputs <- function(
   ) {
     split(d$gridded_crops, d$gridded_crops$year)
   }
+  cell_manure_by_year <- if (
+    d$manure_placement == "livestock" && !is.null(d$cell_manure$manure)
+  ) {
+    split(d$cell_manure$manure, as.integer(d$cell_manure$manure$year))
+  }
+  hum_lookup <- .sci_humification_lookup(d$residue_humification)
+  can_polity_shortcut <- identical(resolution, "polity") &&
+    d$manure_placement != "livestock" &&
+    is.null(reduce)
+  static_pol <- if (can_polity_shortcut && !is.null(static)) {
+    .scip_polity_weights(static, 0L)
+  }
   reduce_takes_layer <- !is.null(reduce) &&
     "year_layer" %in% names(formals(reduce))
 
+  wide_all <- .scip_components_wide(components)
+  wide_by_year <- split(wide_all, wide_all$year)
   by_year <- split(components, components$year)
   parts <- lapply(by_year[order(as.integer(names(by_year)))], function(chunk) {
     yr <- as.integer(chunk$year[[1]])
     yr_key <- as.character(yr)
     yr_ha <- if (!is.null(faostat_by_year)) faostat_by_year[[yr_key]]
+    wide_chunk <- wide_by_year[[yr_key]]
     d_yr <- d
     if (is_dynamic) {
       d_yr$country_grid <- .sci_grid_for_year(d, yr, chunk, yr_ha)
       d_yr$fodder_grid <- NULL
+    }
+    if (!is.null(cell_manure_by_year)) {
+      d_yr$cell_manure$manure <- cell_manure_by_year[[yr_key]] %||%
+        d$cell_manure$manure[0L, ]
+    }
+    if (!is.null(yr_ha) && nrow(yr_ha) > 0L) {
+      d_yr$harvested_area <- yr_ha
     }
     year_layer <- if (d_yr$method_crop_weights != "static") {
       if (!is.null(crops_by_year)) {
@@ -362,15 +386,27 @@ build_soil_carbon_inputs <- function(
       )
     }
     manure <- .sci_year_cell_manure(yr, d_yr, w$weights)
-    gridded <- chunk |>
-      .sci_grid_chunk(w$weights, w$fallback, yr_ha) |>
-      dplyr::bind_rows(manure$rows) |>
-      .sci_finalise(resolution, d_yr$residue_humification, method) |>
-      dplyr::mutate(
-        method_crop_weights = d_yr$method_crop_weights,
-        method_manure_placement = d_yr$manure_placement,
-        method_residue_anchor = d_yr$method_residue_anchor
-      )
+    w_grid <- if (can_polity_shortcut) {
+      static_pol %||% .scip_polity_weights(w, yr)
+    } else {
+      w
+    }
+    gridded_base <- .sci_grid_chunk(
+      wide_chunk,
+      w_grid$weights,
+      w_grid$fallback,
+      yr_ha
+    )
+    gridded <- .scip_finalise_wide(
+      gridded_base,
+      manure$rows,
+      resolution,
+      hum_lookup,
+      method,
+      d_yr$method_crop_weights,
+      d_yr$manure_placement,
+      d_yr$method_residue_anchor
+    )
     collapsed <- if (is.null(reduce)) {
       gridded
     } else if (reduce_takes_layer) {
@@ -501,13 +537,13 @@ build_soil_carbon_inputs <- function(
       ),
       "gridded_crops"
     )
-    dt <- data.table::data.table(
+    dt <- data.table::setDT(list(
       lon = round(layer$lon, 2),
       lat = round(layer$lat, 2),
       polity_code = as.character(layer$polity_code),
       item_prod_code = as.character(layer$item_prod_code),
       crop_area_ha = layer$rainfed_ha + layer$irrigated_ha
-    )
+    ))
     cell_cols <- c("lon", "lat", "polity_code", "item_prod_code")
     grp_cols <- c("polity_code", "item_prod_code")
     out <- dt[, .(crop_area_ha = sum(crop_area_ha)), by = cell_cols]
@@ -654,11 +690,23 @@ build_soil_carbon_inputs <- function(
     c("harvested_area_ha", "irrigated_area_ha"),
     names(ca)
   )
-  ca |>
-    dplyr::summarise(
-      dplyr::across(dplyr::all_of(value_cols), sum),
-      .by = c("year", "polity_code", "item_prod_code")
-    )
+  if (nrow(ca) == 0L) {
+    return(ca[,
+      c("year", "polity_code", "item_prod_code", value_cols),
+      drop = FALSE
+    ])
+  }
+  dt <- data.table::setDT(as.list(ca[,
+    c("year", "polity_code", "item_prod_code", value_cols),
+    drop = FALSE
+  ]))
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code", "item_prod_code"),
+    .SDcols = value_cols
+  ]
+  data.table::setDF(agg)
+  tibble::as_tibble(agg)
 }
 
 .sci_fold_areas_lineage <- function(ca, support_polities) {
@@ -889,12 +937,24 @@ build_soil_carbon_inputs <- function(
   if (is.null(fallback)) {
     return(matched)
   }
-  dplyr::bind_rows(
-    matched,
-    .sci_check_gridded_n(
-      .sci_reallocate(chunk, weights, fallback, harvested_area)
-    )
+  reallocated <- .sci_check_gridded_n(
+    .sci_reallocate(chunk, weights, fallback, harvested_area)
   )
+  if (is.null(reallocated) || nrow(reallocated) == 0L) {
+    return(matched)
+  }
+  if (
+    rlang::has_name(matched, "residue_c_mg") &&
+      rlang::has_name(reallocated, "input_type")
+  ) {
+    reallocated <- .sci_sum_components(
+      reallocated,
+      c("lon", "lat", "polity_code", "item_prod_code", "year")
+    )
+  }
+  out <- data.table::rbindlist(list(matched, reallocated), use.names = TRUE)
+  data.table::setDF(out)
+  tibble::as_tibble(out)
 }
 
 # Refuse a gridded branch that lost the component nitrogen.
@@ -908,7 +968,11 @@ build_soil_carbon_inputs <- function(
 # column hides one that does not, which is exactly how the second deletion
 # survived the guard written for the first.
 .sci_check_gridded_n <- function(part) {
-  if (is.null(part) || rlang::has_name(part, "n_mass_mg")) {
+  if (
+    is.null(part) ||
+      rlang::has_name(part, "n_mass_mg") ||
+      rlang::has_name(part, "input_n_mg")
+  ) {
     return(part)
   }
   cli::cli_abort(c(
@@ -1160,37 +1224,49 @@ build_soil_carbon_inputs <- function(
 .sci_manure_components <- function(manure) {
   .crop_alloc_table_years(manure)
   .sci_warn_dropped_manure_c(manure)
-  filtered <- manure |>
-    # Same rule as the crop components: a manure stream with no nitrogen is
-    # missing information, not nitrogen-free, so the column arrives as NA and
-    # the input C:N for it comes out NA rather than infinite.
-    ensure_columns(tibble::tibble(applied_n = numeric())) |>
-    dplyr::filter(
-      .data$land_use == "Cropland",
-      !is.na(.data$crop)
-    ) |>
-    dplyr::mutate(
-      item_prod_code = .sci_manure_crop_prod_code(.data$crop),
-      year = as.integer(.data$year)
-    )
-  filtered$polity_code <- .sci_manure_to_polity(filtered)
-  filtered |>
-    dplyr::summarise(
-      c_mass_mg = sum(.data$applied_c, na.rm = TRUE),
-      # NOT na.rm: summing an all-NA nitrogen with na.rm would give 0, which
-      # reads as "no nitrogen" rather than "nitrogen unknown" and would send
-      # the input C:N to infinity.
-      n_mass_mg = sum(.data$applied_n),
-      .by = c("year", "polity_code", "item_prod_code")
-    ) |>
-    dplyr::transmute(
-      polity_code = as.character(.data$polity_code),
-      item_prod_code = .data$item_prod_code,
-      year = as.integer(.data$year),
-      input_type = "manure",
-      c_mass_mg = .data$c_mass_mg,
-      n_mass_mg = .data$n_mass_mg
-    )
+  keep <- (manure$land_use == "Cropland" & !is.na(manure$crop)) %in% TRUE
+  if (!any(keep)) {
+    return(tibble::tibble(
+      polity_code = character(),
+      item_prod_code = character(),
+      year = integer(),
+      input_type = character(),
+      c_mass_mg = numeric(),
+      n_mass_mg = numeric()
+    ))
+  }
+  sub <- manure[keep, , drop = FALSE]
+  item_code <- .sci_manure_crop_prod_code(sub$crop)
+  yr <- as.integer(sub$year)
+  sub$year <- yr
+  pol <- .sci_manure_to_polity(sub)
+  app_c <- as.numeric(sub$applied_c)
+  app_c[is.na(app_c)] <- 0
+  app_n <- if (rlang::has_name(sub, "applied_n")) {
+    as.numeric(sub$applied_n)
+  } else {
+    rep(NA_real_, nrow(sub))
+  }
+  dt <- data.table::setDT(list(
+    year = yr,
+    polity_code = as.character(pol),
+    item_prod_code = item_code,
+    c_mass_mg = app_c,
+    n_mass_mg = app_n
+  ))
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code", "item_prod_code"),
+    .SDcols = c("c_mass_mg", "n_mass_mg")
+  ]
+  tibble::tibble(
+    polity_code = as.character(agg$polity_code),
+    item_prod_code = agg$item_prod_code,
+    year = as.integer(agg$year),
+    input_type = rep("manure", nrow(agg)),
+    c_mass_mg = agg$c_mass_mg,
+    n_mass_mg = agg$n_mass_mg
+  )
 }
 
 .sci_manure_to_polity <- function(df) {
@@ -1221,37 +1297,33 @@ build_soil_carbon_inputs <- function(
 
 .sci_manure_crop_prod_code <- function(crop) {
   crop <- trimws(as.character(crop))
-  lookup <- whep::items_prod_full |>
-    dplyr::transmute(
-      item_prod_code = trimws(as.character(.data$item_prod_code)),
-      crop_lower = stringr::str_to_lower(trimws(as.character(.data$item_prod)))
-    ) |>
-    dplyr::filter(
-      !is.na(.data$item_prod_code),
-      .data$item_prod_code != ""
-    )
+  ipf <- whep::items_prod_full
+  l_code <- trimws(as.character(ipf$item_prod_code))
+  ok <- !is.na(l_code) & nzchar(l_code)
+  l_code <- l_code[ok]
+  l_name <- stringr::str_to_lower(trimws(as.character(ipf$item_prod[ok])))
 
-  codes <- unique(lookup$item_prod_code)
+  codes <- unique(l_code)
   resolved <- rep(NA_character_, length(crop))
   is_code <- !is.na(crop) & crop %in% codes
   resolved[is_code] <- crop[is_code]
 
-  name_lookup <- lookup |>
-    dplyr::filter(
-      !is.na(.data$crop_lower),
-      .data$crop_lower != ""
-    ) |>
-    dplyr::distinct(.data$crop_lower, .data$item_prod_code)
-  duplicate_name <- duplicated(name_lookup$crop_lower) |
-    duplicated(name_lookup$crop_lower, fromLast = TRUE)
-  unambiguous_names <- name_lookup[!duplicate_name, ]
-
   needs_name <- !is.na(crop) & is.na(resolved)
-  name_match <- match(
-    stringr::str_to_lower(crop[needs_name]),
-    unambiguous_names$crop_lower
-  )
-  resolved[needs_name] <- unambiguous_names$item_prod_code[name_match]
+  if (any(needs_name)) {
+    nm_ok <- !is.na(l_name) & nzchar(l_name)
+    nm_dt <- unique(data.table::setDT(list(
+      crop_lower = l_name[nm_ok],
+      item_prod_code = l_code[nm_ok]
+    )))
+    dup <- duplicated(nm_dt$crop_lower) |
+      duplicated(nm_dt$crop_lower, fromLast = TRUE)
+    unamb <- nm_dt[!dup]
+    name_match <- match(
+      .scip_tolower_fast(crop[needs_name]),
+      unamb$crop_lower
+    )
+    resolved[needs_name] <- unamb$item_prod_code[name_match]
+  }
 
   unresolved <- unique(crop[!is.na(crop) & is.na(resolved)])
   if (length(unresolved) > 0) {
@@ -1278,20 +1350,14 @@ build_soil_carbon_inputs <- function(
 # The per-cell share of each polity-crop's area. Time-invariant, so it is built
 # once and reused for every year (see .sci_grid_and_finalise()).
 .sci_grid_weights <- function(country_grid, crop_patterns) {
-  cell_area <- .sci_cell_crop_area(country_grid, crop_patterns) |>
-    # Zero, missing and non-finite harvested areas provide no spatial support.
-    # Keeping a zero-only group here would divide 0 by 0 and silently turn its
-    # carbon mass into NaN; dropping it lets .sci_warn_unspatialized() report
-    # the unsupported polity-crop group through the existing warning path.
-    dplyr::filter(
-      is.finite(.data$crop_area_ha),
-      .data$crop_area_ha > 0
-    )
+  cell_area <- .sci_cell_crop_area(country_grid, crop_patterns)
+  keep <- is.finite(cell_area$crop_area_ha) & cell_area$crop_area_ha > 0
+  cell_area <- cell_area[keep, , drop = FALSE]
   if (
     !rlang::has_name(cell_area, "area_code") ||
       rlang::has_name(cell_area, "polity_code")
   ) {
-    dt <- data.table::as.data.table(cell_area)
+    dt <- data.table::setDT(as.list(cell_area))
     grp_cols <- c("polity_code", "item_prod_code")
     dt[, area_weight := crop_area_ha / sum(crop_area_ha), by = grp_cols]
     data.table::setDF(dt)
@@ -1306,11 +1372,13 @@ build_soil_carbon_inputs <- function(
 }
 
 .sci_join_weights <- function(components, weights, harvested_area = NULL) {
-  c_dt <- data.table::as.data.table(components)
-  w_dt <- data.table::as.data.table(weights)
+  is_wide <- !rlang::has_name(components, "input_type") &&
+    rlang::has_name(components, "residue_c_mg")
+  c_dt <- data.table::setDT(as.list(components))
+  w_dt <- data.table::setDT(as.list(weights))
   faostat <- .sci_faostat_area(harvested_area)
   if (!is.null(faostat)) {
-    f_dt <- data.table::as.data.table(faostat)
+    f_dt <- data.table::setDT(as.list(faostat))
     c_dt <- f_dt[c_dt, on = c("polity_code", "item_prod_code", "year")]
   }
   out <- w_dt[
@@ -1319,19 +1387,39 @@ build_soil_carbon_inputs <- function(
     nomatch = NULL,
     allow.cartesian = TRUE
   ]
+  aw <- as.numeric(out$area_weight)
   if (!is.null(faostat)) {
-    out[,
-      crop_area_ha := data.table::fifelse(
-        is.finite(faostat_area_ha) & faostat_area_ha > 0,
-        as.numeric(area_weight) * as.numeric(faostat_area_ha),
-        as.numeric(crop_area_ha)
+    fa <- as.numeric(out$faostat_area_ha)
+    data.table::set(
+      out,
+      j = "crop_area_ha",
+      value = data.table::fifelse(
+        is.finite(fa) & fa > 0,
+        aw * fa,
+        as.numeric(out$crop_area_ha)
       )
-    ]
+    )
   }
-  out[, `:=`(
-    c_mass_mg = c_mass_mg * area_weight,
-    n_mass_mg = n_mass_mg * area_weight
-  )]
+  if (is_wide) {
+    mass_cols <- .scip_wide_mass_cols()
+    for (col in mass_cols) {
+      data.table::set(out, j = col, value = out[[col]] * aw)
+    }
+    keep <- c(
+      "lon",
+      "lat",
+      "polity_code",
+      "item_prod_code",
+      "year",
+      "crop_area_ha",
+      mass_cols
+    )
+    out <- out[, keep, with = FALSE]
+    data.table::setDF(out)
+    return(tibble::as_tibble(out))
+  }
+  data.table::set(out, j = "c_mass_mg", value = out$c_mass_mg * aw)
+  data.table::set(out, j = "n_mass_mg", value = out$n_mass_mg * aw)
   keep <- c(
     "lon",
     "lat",
@@ -1376,12 +1464,12 @@ build_soil_carbon_inputs <- function(
     !rlang::has_name(weights, "area_code") ||
       rlang::has_name(weights, "polity_code")
   ) {
-    dt <- data.table::data.table(
+    dt <- data.table::setDT(list(
       lon = weights$lon,
       lat = weights$lat,
       polity_code = as.character(weights$polity_code),
       crop_area_ha = weights$crop_area_ha
-    )
+    ))
     cell_by <- c("lon", "lat", "polity_code")
     pol_by <- "polity_code"
     out <- dt[, .(cropland_area_ha = sum(crop_area_ha)), by = cell_by]
@@ -1436,7 +1524,9 @@ build_soil_carbon_inputs <- function(
   if (is.null(faostat) || nrow(fallback) == 0) {
     return(NULL)
   }
-  chunk |>
+  is_wide <- !rlang::has_name(chunk, "input_type") &&
+    rlang::has_name(chunk, "residue_c_mg")
+  joined <- chunk |>
     dplyr::anti_join(
       dplyr::distinct(weights, .data$polity_code, .data$item_prod_code),
       by = c("polity_code", "item_prod_code")
@@ -1449,18 +1539,34 @@ build_soil_carbon_inputs <- function(
       fallback,
       by = "polity_code",
       relationship = "many-to-many"
-    ) |>
-    dplyr::transmute(
-      lon = .data$lon,
-      lat = .data$lat,
-      polity_code = .data$polity_code,
-      item_prod_code = .data$item_prod_code,
-      year = .data$year,
-      input_type = .data$input_type,
-      c_mass_mg = .data$c_mass_mg * .data$cropland_weight,
-      n_mass_mg = .data$n_mass_mg * .data$cropland_weight,
-      crop_area_ha = .data$cropland_weight * .data$faostat_area_ha
     )
+  cw <- joined$cropland_weight
+  if (is_wide) {
+    mass_cols <- .scip_wide_mass_cols()
+    res <- list(
+      lon = joined$lon,
+      lat = joined$lat,
+      polity_code = joined$polity_code,
+      item_prod_code = joined$item_prod_code,
+      year = joined$year,
+      crop_area_ha = cw * joined$faostat_area_ha
+    )
+    for (col in mass_cols) {
+      res[[col]] <- joined[[col]] * cw
+    }
+    return(tibble::as_tibble(res))
+  }
+  tibble::tibble(
+    lon = joined$lon,
+    lat = joined$lat,
+    polity_code = joined$polity_code,
+    item_prod_code = joined$item_prod_code,
+    year = joined$year,
+    input_type = joined$input_type,
+    c_mass_mg = joined$c_mass_mg * cw,
+    n_mass_mg = joined$n_mass_mg * cw,
+    crop_area_ha = cw * joined$faostat_area_ha
+  )
 }
 
 # The inner_join that spatializes polity-crop carbon to cells silently drops any
@@ -1604,8 +1710,7 @@ build_soil_carbon_inputs <- function(
 # Per-cell harvested area of each crop, split between the cell's polycells by
 # their share of the cell's land.
 .sci_cell_crop_area <- function(country_grid, crop_patterns) {
-  grid <- .normalize_carbon_support(country_grid) |>
-    dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2))
+  grid <- .normalize_carbon_support(country_grid)
   geo_key <- if (
     rlang::has_name(grid, "area_code") && !rlang::has_name(grid, "polity_code")
   ) {
@@ -1613,23 +1718,33 @@ build_soil_carbon_inputs <- function(
   } else {
     "polity_code"
   }
-  crop_patterns |>
-    dplyr::mutate(
-      lon = round(.data$lon, 2),
-      lat = round(.data$lat, 2),
-      item_prod_code = as.character(.data$item_prod_code)
-    ) |>
-    dplyr::inner_join(grid, by = c("lon", "lat")) |>
-    dplyr::mutate(
-      crop_area_ha = .data$crop_area_ha * .data$cell_area_frac
-    ) |>
-    dplyr::select(
-      "lon",
-      "lat",
-      dplyr::all_of(geo_key),
-      "item_prod_code",
-      "crop_area_ha"
-    )
+  g_dt <- data.table::setDT(list(
+    lon = round(grid$lon, 2),
+    lat = round(grid$lat, 2),
+    cell_area_frac = grid$cell_area_frac
+  ))
+  data.table::set(g_dt, j = geo_key, value = grid[[geo_key]])
+  cp_dt <- data.table::setDT(list(
+    lon = round(crop_patterns$lon, 2),
+    lat = round(crop_patterns$lat, 2),
+    item_prod_code = as.character(crop_patterns$item_prod_code),
+    crop_area_ha = crop_patterns$crop_area_ha
+  ))
+  out <- g_dt[
+    cp_dt,
+    on = c("lon", "lat"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  data.table::set(
+    out,
+    j = "crop_area_ha",
+    value = out$crop_area_ha * out$cell_area_frac
+  )
+  keep <- c("lon", "lat", geo_key, "item_prod_code", "crop_area_ha")
+  out <- out[, keep, with = FALSE]
+  data.table::setDF(out)
+  tibble::as_tibble(out)
 }
 
 # Sum component masses to the requested grain, derive per-hectare values and the
@@ -1845,24 +1960,39 @@ build_soil_carbon_inputs <- function(
   .crop_alloc_table_years(primary_prod)
   primary_prod <- .ensure_polity_key(primary_prod)
   grass <- c(3000L, 3002L, 3003L)
-  primary_prod |>
-    dplyr::filter(
-      .data$unit == "ha",
-      !is.na(.data$item_prod_code),
-      is.na(.data$live_anim_code),
-      !.data$item_cbs_code %in% grass
-    ) |>
-    dplyr::summarise(
-      faostat_area_ha = sum(.data$value, na.rm = TRUE),
-      .by = c("polity_code", "item_prod_code", "year")
-    ) |>
-    dplyr::filter(.data$faostat_area_ha > 0) |>
-    dplyr::transmute(
-      polity_code = as.character(.data$polity_code),
-      item_prod_code = as.character(.data$item_prod_code),
-      year = as.integer(.data$year),
-      faostat_area_ha = .data$faostat_area_ha
-    )
+  keep <- (primary_prod$unit == "ha" &
+    !is.na(primary_prod$item_prod_code) &
+    is.na(primary_prod$live_anim_code) &
+    !(primary_prod$item_cbs_code %in% grass)) %in%
+    TRUE
+  if (!any(keep)) {
+    return(tibble::tibble(
+      polity_code = character(),
+      item_prod_code = character(),
+      year = integer(),
+      faostat_area_ha = numeric()
+    ))
+  }
+  val <- as.numeric(primary_prod$value[keep])
+  val[is.na(val)] <- 0
+  dt <- data.table::setDT(list(
+    polity_code = as.character(primary_prod$polity_code[keep]),
+    item_prod_code = as.character(primary_prod$item_prod_code[keep]),
+    year = as.integer(primary_prod$year[keep]),
+    faostat_area_ha = val
+  ))
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("polity_code", "item_prod_code", "year"),
+    .SDcols = "faostat_area_ha"
+  ]
+  pos <- agg$faostat_area_ha > 0
+  tibble::tibble(
+    polity_code = agg$polity_code[pos],
+    item_prod_code = agg$item_prod_code[pos],
+    year = agg$year[pos],
+    faostat_area_ha = agg$faostat_area_ha[pos]
+  )
 }
 
 # Run the crop-NPP carbon chain on a get_primary_production() table and keep the
@@ -1919,35 +2049,38 @@ build_soil_carbon_inputs <- function(
   cereal <- codes %in% .residue_cereal_codes()
   lined <- !cereal & codes %in% .residue_ipcc_line_codes()
   other <- !cereal & !lined
+  use_affine <- .scip_can_affine_npp(wide)
   parts <- list()
   if (any(cereal)) {
-    parts[[length(parts) + 1L]] <- wide[cereal, ] |>
-      .sci_paddy_basis(1 / .rice_milled_extraction_rate()) |>
-      calculate_crop_npp(
-        residue_method = .cbs_cereal_residue_method(),
-        residue_anchor = residue_anchor
-      ) |>
-      .sci_paddy_basis(.rice_milled_extraction_rate()) |>
-      dplyr::mutate(
-        crop_npp_dm_t = .data$product_dm_t +
-          .data$residue_dm_t +
-          .data$root_dm_t
-      )
+    parts[[length(parts) + 1L]] <- .scip_crop_npp_bucket(
+      wide[cereal, , drop = FALSE],
+      "cereal",
+      residue_anchor,
+      use_affine
+    )
   }
   if (any(lined)) {
-    parts[[length(parts) + 1L]] <- calculate_crop_npp(
-      wide[lined, ],
-      residue_method = .sci_residue_method(.cbs_non_cereal_residue_method()),
-      residue_anchor = residue_anchor
+    parts[[length(parts) + 1L]] <- .scip_crop_npp_bucket(
+      wide[lined, , drop = FALSE],
+      "lined",
+      residue_anchor,
+      use_affine
     )
   }
   if (any(other) || length(parts) == 0L) {
-    parts[[length(parts) + 1L]] <- calculate_crop_npp(
-      wide[other, ],
-      residue_anchor = residue_anchor
+    parts[[length(parts) + 1L]] <- .scip_crop_npp_bucket(
+      wide[other, , drop = FALSE],
+      "other",
+      residue_anchor,
+      use_affine
     )
   }
-  dplyr::bind_rows(parts)
+  if (length(parts) == 1L) {
+    return(parts[[1L]])
+  }
+  out <- data.table::rbindlist(parts, use.names = TRUE, fill = TRUE)
+  data.table::setDF(out)
+  tibble::as_tibble(out)
 }
 
 # The cereal residue method the commodity balance prices straw with: the
@@ -2004,17 +2137,20 @@ build_soil_carbon_inputs <- function(
 # Roots retain the existing ensemble, not the complete IPCC root method.
 .sci_paddy_basis <- function(x, factor) {
   rice <- as.character(x$item_prod_code) == "27"
+  if (!any(rice, na.rm = TRUE)) {
+    return(x)
+  }
+  rice[is.na(rice)] <- FALSE
   cols <- intersect(
     c("production_t", "product_dm_t", "yield_dm_t_ha"),
     names(x)
   )
-  dplyr::mutate(
-    x,
-    dplyr::across(
-      dplyr::all_of(cols),
-      ~ dplyr::if_else(rice, .x * factor, .x)
-    )
-  )
+  for (col in cols) {
+    v <- x[[col]]
+    v[rice] <- v[rice] * factor
+    x[[col]] <- v
+  }
+  x
 }
 
 # Reshape the long primary-production table to one crop-polity-year row carrying
@@ -2026,38 +2162,55 @@ build_soil_carbon_inputs <- function(
   .crop_alloc_check_years(years)
   primary_prod <- .ensure_polity_key(primary_prod)
   grass <- c(3000L, 3002L, 3003L)
-  crop_rows <- primary_prod |>
-    dplyr::filter(
-      .data$unit %in% c("tonnes", "ha"),
-      !is.na(.data$item_prod_code),
-      is.na(.data$live_anim_code),
-      !.data$item_cbs_code %in% grass
-    )
-  .check_crop_rows(crop_rows, years)
-  wide <- crop_rows |>
-    dplyr::mutate(
-      unit = dplyr::if_else(.data$unit == "tonnes", "production_t", "area_ha")
-    ) |>
-    dplyr::summarise(
-      value = sum(.data$value, na.rm = TRUE),
-      .by = c("polity_code", "item_prod_code", "year", "unit")
-    ) |>
-    tidyr::pivot_wider(
-      names_from = "unit",
-      values_from = "value",
-      values_fill = 0
-    ) |>
-    dplyr::filter(.data$production_t > 0, .data$area_ha > 0) |>
-    dplyr::mutate(item_prod_code = as.character(.data$item_prod_code))
+  keep <- (primary_prod$unit %in%
+    c("tonnes", "ha") &
+    !is.na(primary_prod$item_prod_code) &
+    is.na(primary_prod$live_anim_code) &
+    !(primary_prod$item_cbs_code %in% grass)) %in%
+    TRUE
+  if (!any(keep)) {
+    .check_crop_rows(primary_prod[0L, , drop = FALSE], years)
+  }
+  u_k <- primary_prod$unit[keep]
+  v_k <- as.numeric(primary_prod$value[keep])
+  v_k[is.na(v_k)] <- 0
+  is_t <- u_k == "tonnes"
+  dt <- data.table::setDT(list(
+    polity_code = primary_prod$polity_code[keep],
+    item_prod_code = as.character(primary_prod$item_prod_code[keep]),
+    year = primary_prod$year[keep],
+    .t = data.table::fifelse(is_t, v_k, 0),
+    .a = data.table::fifelse(is_t, 0, v_k)
+  ))
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("polity_code", "item_prod_code", "year"),
+    .SDcols = c(".t", ".a")
+  ]
+  pos <- agg[[".t"]] > 0 & agg[[".a"]] > 0
+  first_is_tonnes <- identical(u_k[[1L]], "tonnes")
+  pol_out <- agg$polity_code[pos]
   reg <- .polity_region_attributes(
     c("region_krausmann", "region_hanpp", "region_un_sub"),
     key = "polity_code"
   )
-  idx <- match(as.character(wide$polity_code), reg$polity_code)
-  wide$region_krausmann <- reg$region_krausmann[idx]
-  wide$region_hanpp <- reg$region_hanpp[idx]
-  wide$region_un_sub <- reg$region_un_sub[idx]
-  wide
+  idx <- match(as.character(pol_out), reg$polity_code)
+  cols <- list(
+    polity_code = pol_out,
+    item_prod_code = agg$item_prod_code[pos],
+    year = agg$year[pos]
+  )
+  if (first_is_tonnes) {
+    cols$production_t <- agg[[".t"]][pos]
+    cols$area_ha <- agg[[".a"]][pos]
+  } else {
+    cols$area_ha <- agg[[".a"]][pos]
+    cols$production_t <- agg[[".t"]][pos]
+  }
+  cols$region_krausmann <- reg$region_krausmann[idx]
+  cols$region_hanpp <- reg$region_hanpp[idx]
+  cols$region_un_sub <- reg$region_un_sub[idx]
+  tibble::as_tibble(cols)
 }
 
 # Refuse an empty crop-production table: the pivot would create neither a
@@ -2181,26 +2334,44 @@ build_soil_carbon_inputs <- function(
     "area_code"
   }
   grass <- c(3000L, 3002L, 3003L)
-  production |>
-    dplyr::filter(
-      .data$unit == "ha",
-      !is.na(.data$item_prod_code),
-      is.na(.data$live_anim_code),
-      !.data$item_cbs_code %in% grass
-    ) |>
-    dplyr::summarise(
-      crop_area_ha = sum(.data$value, na.rm = TRUE),
-      .by = dplyr::all_of(c(geo_key, "item_prod_code", "year"))
-    ) |>
-    dplyr::filter(.data$crop_area_ha > 0) |>
-    dplyr::transmute(
-      year = as.integer(.data$year),
-      territory = as.character(.data[[geo_key]]),
-      sub_territory = NA_character_,
-      crop = as.character(.data$item_prod_code),
-      manure_n_receptivity = .data$crop_area_ha,
-      crop_area_ha = .data$crop_area_ha
-    )
+  keep <- (production$unit == "ha" &
+    !is.na(production$item_prod_code) &
+    is.na(production$live_anim_code) &
+    !(production$item_cbs_code %in% grass)) %in%
+    TRUE
+  if (!any(keep)) {
+    return(tibble::tibble(
+      year = integer(),
+      territory = character(),
+      sub_territory = character(),
+      crop = character(),
+      manure_n_receptivity = numeric(),
+      crop_area_ha = numeric()
+    ))
+  }
+  val <- as.numeric(production$value[keep])
+  val[is.na(val)] <- 0
+  dt <- data.table::setDT(list(
+    .geo = as.character(production[[geo_key]][keep]),
+    item_prod_code = as.character(production$item_prod_code[keep]),
+    year = as.integer(production$year[keep]),
+    crop_area_ha = val
+  ))
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c(".geo", "item_prod_code", "year"),
+    .SDcols = "crop_area_ha"
+  ]
+  pos <- agg$crop_area_ha > 0
+  area <- agg$crop_area_ha[pos]
+  tibble::tibble(
+    year = agg$year[pos],
+    territory = agg[[".geo"]][pos],
+    sub_territory = rep(NA_character_, length(area)),
+    crop = agg$item_prod_code[pos],
+    manure_n_receptivity = area,
+    crop_area_ha = area
+  )
 }
 
 # The carbon path's shared polycell support (see `.carbon_cell_support()` in
@@ -2232,24 +2403,597 @@ build_soil_carbon_inputs <- function(
 # crop_area_ha = harvest_fraction * mean-over-years cropland_ha. Kept pure so
 # it is testable without the pins.
 .sci_combine_crop_patterns <- function(patterns, cropland) {
-  patterns <- patterns |>
-    dplyr::mutate(
-      lon = round(.data$lon, 2),
-      lat = round(.data$lat, 2),
-      item_prod_code = as.character(.data$item_prod_code)
+  p_dt <- data.table::setDT(list(
+    lon = round(patterns$lon, 2),
+    lat = round(patterns$lat, 2),
+    item_prod_code = as.character(patterns$item_prod_code),
+    harvest_fraction = patterns$harvest_fraction
+  ))
+  c_dt <- data.table::setDT(list(
+    lon = round(cropland$lon, 2),
+    lat = round(cropland$lat, 2),
+    cropland_ha = cropland$cropland_ha
+  ))
+  c_agg <- c_dt[,
+    .(cropland_ha = mean(cropland_ha, na.rm = TRUE)),
+    by = c("lon", "lat")
+  ]
+  out <- c_agg[
+    p_dt,
+    on = c("lon", "lat"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  tibble::tibble(
+    lon = out$lon,
+    lat = out$lat,
+    item_prod_code = out$item_prod_code,
+    crop_area_ha = out$harvest_fraction * out$cropland_ha
+  )
+}
+
+# -- Wide-grain gridding and affine NPP helpers ------------------------------
+
+.scip_wide_mass_cols <- function() {
+  c(
+    "residue_c_mg",
+    "root_c_mg",
+    "weed_c_mg",
+    "manure_c_mg",
+    "input_n_mg",
+    "input_c_with_n_mg",
+    "residue_n_mg",
+    "root_n_mg"
+  )
+}
+
+.scip_components_wide <- function(components) {
+  mass_cols <- .scip_wide_mass_cols()
+  if (nrow(components) == 0L) {
+    res <- list(
+      polity_code = character(),
+      item_prod_code = character(),
+      year = integer()
     )
-  cropland <- cropland |>
-    dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2)) |>
-    dplyr::summarise(
-      cropland_ha = mean(.data$cropland_ha, na.rm = TRUE),
-      .by = c("lon", "lat")
+    for (col in mass_cols) {
+      res[[col]] <- numeric()
+    }
+    return(tibble::as_tibble(res))
+  }
+  it <- components$input_type
+  c_m <- as.numeric(components$c_mass_mg)
+  n_m <- if (rlang::has_name(components, "n_mass_mg")) {
+    as.numeric(components$n_mass_mg)
+  } else {
+    rep(NA_real_, nrow(components))
+  }
+  no_n <- is.na(n_m)
+  dt <- data.table::setDT(list(
+    polity_code = as.character(components$polity_code),
+    item_prod_code = as.character(components$item_prod_code),
+    year = as.integer(components$year),
+    residue_c_mg = data.table::fifelse(it == "crop_residue", c_m, 0),
+    root_c_mg = data.table::fifelse(it == "root", c_m, 0),
+    weed_c_mg = data.table::fifelse(it == "weed", c_m, 0),
+    manure_c_mg = data.table::fifelse(it == "manure", c_m, 0),
+    input_n_mg = data.table::fifelse(no_n, 0, n_m),
+    input_c_with_n_mg = data.table::fifelse(no_n, 0, c_m),
+    residue_n_mg = data.table::fifelse(it == "crop_residue", n_m, 0),
+    root_n_mg = data.table::fifelse(it == "root", n_m, 0)
+  ))
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("polity_code", "item_prod_code", "year"),
+    .SDcols = mass_cols
+  ]
+  data.table::setDF(agg)
+  tibble::as_tibble(agg)
+}
+
+.scip_polity_weights <- function(w, yr) {
+  wt <- w$weights
+  w_pol <- if (nrow(wt) == 0L) {
+    wt
+  } else {
+    dt <- data.table::setDT(list(
+      polity_code = wt$polity_code,
+      item_prod_code = wt$item_prod_code,
+      year = rep(as.integer(yr), nrow(wt)),
+      crop_area_ha = wt$crop_area_ha
+    ))
+    agg <- dt[,
+      lapply(.SD, sum),
+      by = c("polity_code", "item_prod_code", "year"),
+      .SDcols = "crop_area_ha"
+    ]
+    n <- nrow(agg)
+    tibble::tibble(
+      lon = rep(0, n),
+      lat = rep(0, n),
+      polity_code = agg$polity_code,
+      item_prod_code = agg$item_prod_code,
+      crop_area_ha = agg$crop_area_ha,
+      area_weight = rep(1, n)
     )
-  patterns |>
-    dplyr::inner_join(cropland, by = c("lon", "lat")) |>
-    dplyr::transmute(
-      lon = .data$lon,
-      lat = .data$lat,
-      item_prod_code = .data$item_prod_code,
-      crop_area_ha = .data$harvest_fraction * .data$cropland_ha
+  }
+  fb <- w$fallback
+  fb_pol <- if (is.null(fb) || nrow(fb) == 0L) {
+    fb
+  } else {
+    u_pol <- unique(fb$polity_code)
+    n <- length(u_pol)
+    tibble::tibble(
+      lon = rep(0, n),
+      lat = rep(0, n),
+      polity_code = u_pol,
+      cropland_weight = rep(1, n)
     )
+  }
+  list(weights = w_pol, fallback = fb_pol, added = w$added)
+}
+
+.scip_merge_cell_manure_wide <- function(base_dt, manure_rows) {
+  if (is.null(manure_rows) || nrow(manure_rows) == 0L) {
+    return(base_dt)
+  }
+  cell_keys <- c("lon", "lat", "polity_code", "item_prod_code", "year")
+  c_m <- as.numeric(manure_rows$c_mass_mg)
+  n_m <- if (rlang::has_name(manure_rows, "n_mass_mg")) {
+    as.numeric(manure_rows$n_mass_mg)
+  } else {
+    rep(NA_real_, nrow(manure_rows))
+  }
+  no_n <- is.na(n_m)
+  m_dt <- data.table::setDT(list(
+    lon = manure_rows$lon,
+    lat = manure_rows$lat,
+    polity_code = as.character(manure_rows$polity_code),
+    item_prod_code = as.character(manure_rows$item_prod_code),
+    year = as.integer(manure_rows$year),
+    crop_area_ha = as.numeric(manure_rows$crop_area_ha),
+    manure_c_mg = c_m,
+    input_n_mg = data.table::fifelse(no_n, 0, n_m),
+    input_c_with_n_mg = data.table::fifelse(no_n, 0, c_m)
+  ))
+  m_sum <- m_dt[,
+    lapply(.SD, sum),
+    by = cell_keys,
+    .SDcols = c("manure_c_mg", "input_n_mg", "input_c_with_n_mg")
+  ]
+  m_area <- m_dt[,
+    lapply(.SD, `[`, 1L),
+    by = cell_keys,
+    .SDcols = "crop_area_ha"
+  ]
+  data.table::set(m_sum, j = "crop_area_ha", value = m_area$crop_area_ha)
+  if (nrow(base_dt) == 0L) {
+    n <- nrow(m_sum)
+    zero <- numeric(n)
+    return(data.table::setDT(list(
+      lon = m_sum$lon,
+      lat = m_sum$lat,
+      polity_code = m_sum$polity_code,
+      item_prod_code = m_sum$item_prod_code,
+      year = m_sum$year,
+      crop_area_ha = m_sum$crop_area_ha,
+      residue_c_mg = zero,
+      root_c_mg = zero,
+      weed_c_mg = zero,
+      manure_c_mg = m_sum$manure_c_mg,
+      input_n_mg = m_sum$input_n_mg,
+      input_c_with_n_mg = m_sum$input_c_with_n_mg,
+      residue_n_mg = zero,
+      root_n_mg = zero
+    )))
+  }
+  b_idx <- data.table::setDT(list(
+    lon = base_dt$lon,
+    lat = base_dt$lat,
+    polity_code = base_dt$polity_code,
+    item_prod_code = base_dt$item_prod_code,
+    year = base_dt$year,
+    .row_id = seq_len(nrow(base_dt))
+  ))
+  hit <- b_idx[m_sum[, cell_keys, with = FALSE], on = cell_keys]
+  pos <- hit[[".row_id"]]
+  matched <- !is.na(pos)
+  if (any(matched)) {
+    b_pos <- pos[matched]
+    mc <- base_dt$manure_c_mg
+    mc[b_pos] <- mc[b_pos] + m_sum$manure_c_mg[matched]
+    data.table::set(base_dt, j = "manure_c_mg", value = mc)
+    in_v <- base_dt$input_n_mg
+    in_v[b_pos] <- in_v[b_pos] + m_sum$input_n_mg[matched]
+    data.table::set(base_dt, j = "input_n_mg", value = in_v)
+    icn <- base_dt$input_c_with_n_mg
+    icn[b_pos] <- icn[b_pos] + m_sum$input_c_with_n_mg[matched]
+    data.table::set(base_dt, j = "input_c_with_n_mg", value = icn)
+  }
+  unmatched <- !matched
+  if (!any(unmatched)) {
+    return(base_dt)
+  }
+  n_u <- sum(unmatched)
+  zero <- numeric(n_u)
+  extra <- data.table::setDT(list(
+    lon = m_sum$lon[unmatched],
+    lat = m_sum$lat[unmatched],
+    polity_code = m_sum$polity_code[unmatched],
+    item_prod_code = m_sum$item_prod_code[unmatched],
+    year = m_sum$year[unmatched],
+    crop_area_ha = m_sum$crop_area_ha[unmatched],
+    residue_c_mg = zero,
+    root_c_mg = zero,
+    weed_c_mg = zero,
+    manure_c_mg = m_sum$manure_c_mg[unmatched],
+    input_n_mg = m_sum$input_n_mg[unmatched],
+    input_c_with_n_mg = m_sum$input_c_with_n_mg[unmatched],
+    residue_n_mg = zero,
+    root_n_mg = zero
+  ))
+  data.table::rbindlist(list(base_dt, extra), use.names = TRUE)
+}
+
+.scip_finalise_wide <- function(
+  gridded_wide,
+  manure_rows,
+  resolution,
+  h,
+  method,
+  method_crop_weights,
+  manure_placement,
+  method_residue_anchor
+) {
+  dt <- data.table::setDT(as.list(gridded_wide))
+  dt <- .scip_merge_cell_manure_wide(dt, manure_rows)
+  keys <- if (resolution == "polity") {
+    c("polity_code", "item_prod_code", "year")
+  } else {
+    c("lon", "lat", "polity_code", "item_prod_code", "year")
+  }
+  if (resolution == "polity" && nrow(dt) > 0L) {
+    sum_cols <- c("crop_area_ha", .scip_wide_mass_cols())
+    if (anyDuplicated(dt, by = keys) > 0L) {
+      dt <- dt[, lapply(.SD, sum), by = keys, .SDcols = sum_cols]
+    }
+  }
+  area <- dt$crop_area_ha
+  pos_area <- area > 0
+  res_c <- dt$residue_c_mg
+  root_c <- dt$root_c_mg
+  weed_c <- dt$weed_c_mg
+  man_c <- dt$manure_c_mg
+  res_ha <- data.table::fifelse(pos_area, res_c / area, 0)
+  root_ha <- data.table::fifelse(pos_area, root_c / area, 0)
+  weed_ha <- data.table::fifelse(pos_area, weed_c / area, 0)
+  man_ha <- data.table::fifelse(pos_area, man_c / area, 0)
+  total_c <- res_c + root_c + weed_c + man_c
+  hum_num <- res_c *
+    h$crop_residue +
+    root_c * h$root +
+    weed_c * h$weed +
+    man_c * h$manure
+  n_out <- nrow(dt)
+  out_cols <- list()
+  for (k in keys) {
+    out_cols[[k]] <- dt[[k]]
+  }
+  out_cols$crop_area_ha <- area
+  out_cols$residue_c_mgc_ha_yr <- res_ha
+  out_cols$root_c_mgc_ha_yr <- root_ha
+  out_cols$weed_c_mgc_ha_yr <- weed_ha
+  out_cols$manure_c_mgc_ha_yr <- man_ha
+  out_cols$total_c_input_mgc_ha_yr <- res_ha + root_ha + weed_ha + man_ha
+  out_cols$input_cn <- data.table::fifelse(
+    dt$input_n_mg > 0,
+    dt$input_c_with_n_mg / dt$input_n_mg,
+    NA_real_
+  )
+  out_cols$input_n_mgn_ha_yr <- data.table::fifelse(
+    pos_area,
+    dt$input_n_mg / area,
+    0
+  )
+  out_cols$residue_n_mgn_ha_yr <- data.table::fifelse(
+    pos_area,
+    dt$residue_n_mg / area,
+    0
+  )
+  out_cols$root_n_mgn_ha_yr <- data.table::fifelse(
+    pos_area,
+    dt$root_n_mg / area,
+    0
+  )
+  out_cols$humified_fraction <- data.table::fifelse(
+    total_c > 0,
+    hum_num / total_c,
+    0
+  )
+  out_cols$method_c_input <- rep("humified_weighted", n_out)
+  out_cols$method_unspatialized <- rep(method, n_out)
+  out_cols$method_crop_weights <- rep(method_crop_weights, n_out)
+  out_cols$method_manure_placement <- rep(manure_placement, n_out)
+  out_cols$method_residue_anchor <- rep(method_residue_anchor, n_out)
+  tibble::as_tibble(out_cols)
+}
+
+.scip_can_affine_npp <- function(wide) {
+  if (nrow(wide) <= 500L) {
+    return(FALSE)
+  }
+  allowed <- c(
+    "item_prod_code",
+    "year",
+    "region_hanpp",
+    "water_regime",
+    "yield_t_ha",
+    "production_t",
+    "area_ha"
+  )
+  if (!all(names(wide) %in% allowed)) {
+    return(FALSE)
+  }
+  if (!all(c("item_prod_code", "production_t", "area_ha") %in% names(wide))) {
+    return(FALSE)
+  }
+  all(is.finite(wide$area_ha) & wide$area_ha == 1)
+}
+
+.scip_crop_npp_direct <- function(sub, bucket_type, residue_anchor) {
+  if (identical(bucket_type, "cereal")) {
+    out <- sub |>
+      .sci_paddy_basis(1 / .rice_milled_extraction_rate()) |>
+      calculate_crop_npp(
+        residue_method = .cbs_cereal_residue_method(),
+        residue_anchor = residue_anchor
+      ) |>
+      .sci_paddy_basis(.rice_milled_extraction_rate())
+    out$crop_npp_dm_t <- out$product_dm_t + out$residue_dm_t + out$root_dm_t
+    return(out)
+  }
+  if (identical(bucket_type, "lined")) {
+    return(calculate_crop_npp(
+      sub,
+      residue_method = .sci_residue_method(.cbs_non_cereal_residue_method()),
+      residue_anchor = residue_anchor
+    ))
+  }
+  calculate_crop_npp(sub, residue_anchor = residue_anchor)
+}
+
+.scip_crop_npp_bucket <- function(
+  sub,
+  bucket_type,
+  residue_anchor,
+  use_affine
+) {
+  if (!use_affine || nrow(sub) <= 200L) {
+    return(.scip_crop_npp_direct(sub, bucket_type, residue_anchor))
+  }
+  cov_cols <- intersect(
+    c("item_prod_code", "year", "region_hanpp", "water_regime"),
+    names(sub)
+  )
+  if (length(cov_cols) == 0L) {
+    return(.scip_crop_npp_direct(sub, bucket_type, residue_anchor))
+  }
+  y <- as.numeric(sub$production_t)
+  ok_row <- is.finite(y) & y > 0
+  if (sum(ok_row) <= 200L) {
+    return(.scip_crop_npp_direct(sub, bucket_type, residue_anchor))
+  }
+  ok_idx <- which(ok_row)
+  ok_y <- y[ok_idx]
+  dt <- data.table::setDT(c(
+    as.list(sub[ok_idx, cov_cols, drop = FALSE]),
+    list(.y = ok_y)
+  ))
+  j_stats <- as.call(list(
+    quote(list),
+    .lo = call("min", as.name(".y")),
+    .hi = call("max", as.name(".y")),
+    .cnt = quote(.N)
+  ))
+  grp <- eval(call("[", quote(dt), substitute(), j_stats, by = quote(cov_cols)))
+  n_g <- nrow(grp)
+  y_lo <- grp[[".lo"]]
+  y_hi <- grp[[".hi"]]
+  cnt <- grp[[".cnt"]]
+  elig <- cnt >= 4L
+  if (!any(elig)) {
+    return(.scip_crop_npp_direct(sub, bucket_type, residue_anchor))
+  }
+  e_idx <- which(elig)
+  is_const <- y_lo[e_idx] == y_hi[e_idx]
+  const_g <- e_idx[is_const]
+  span_g <- e_idx[!is_const]
+  p_gid <- c(const_g, span_g, span_g, span_g)
+  p_y <- c(
+    y_lo[const_g],
+    y_lo[span_g],
+    0.5 * (y_lo[span_g] + y_hi[span_g]),
+    y_hi[span_g]
+  )
+  probe_in <- grp[p_gid, cov_cols, with = FALSE]
+  data.table::setDF(probe_in)
+  if (rlang::has_name(sub, "yield_t_ha")) {
+    probe_in$yield_t_ha <- p_y
+  }
+  probe_in$production_t <- p_y
+  probe_in$area_ha <- rep(1, length(p_y))
+  probe_in <- probe_in[, names(sub), drop = FALSE]
+  probe_out <- .scip_crop_npp_direct(
+    tibble::as_tibble(probe_in),
+    bucket_type,
+    residue_anchor
+  )
+
+  n_c <- length(const_g)
+  n_s <- length(span_g)
+  proven <- rep(FALSE, n_g)
+  g_p_lo <- rep(NA_real_, n_g)
+  g_p_hi <- rep(NA_real_, n_g)
+  g_r_lo <- rep(NA_real_, n_g)
+  g_r_hi <- rep(NA_real_, n_g)
+  g_rt_lo <- rep(NA_real_, n_g)
+  g_rt_hi <- rep(NA_real_, n_g)
+  g_probe_row <- rep(NA_integer_, n_g)
+
+  if (n_c > 0L) {
+    c_pos <- seq_len(n_c)
+    proven[const_g] <- TRUE
+    g_p_lo[const_g] <- probe_out$product_dm_t[c_pos]
+    g_p_hi[const_g] <- probe_out$product_dm_t[c_pos]
+    g_r_lo[const_g] <- probe_out$residue_dm_t[c_pos]
+    g_r_hi[const_g] <- probe_out$residue_dm_t[c_pos]
+    g_rt_lo[const_g] <- probe_out$root_dm_t[c_pos]
+    g_rt_hi[const_g] <- probe_out$root_dm_t[c_pos]
+    g_probe_row[const_g] <- c_pos
+  }
+  if (n_s > 0L) {
+    i_lo <- seq.int(n_c + 1L, n_c + n_s)
+    i_mid <- seq.int(n_c + n_s + 1L, n_c + 2L * n_s)
+    i_hi <- seq.int(n_c + 2L * n_s + 1L, n_c + 3L * n_s)
+    p0 <- probe_out$product_dm_t[i_lo]
+    pm <- probe_out$product_dm_t[i_mid]
+    p1 <- probe_out$product_dm_t[i_hi]
+    r0 <- probe_out$residue_dm_t[i_lo]
+    rm_v <- probe_out$residue_dm_t[i_mid]
+    r1 <- probe_out$residue_dm_t[i_hi]
+    rt0 <- probe_out$root_dm_t[i_lo]
+    rtm <- probe_out$root_dm_t[i_mid]
+    rt1 <- probe_out$root_dm_t[i_hi]
+    aff <- is.finite(p0) &
+      is.finite(p1) &
+      is.finite(r0) &
+      is.finite(r1) &
+      is.finite(rt0) &
+      is.finite(rt1) &
+      r0 > 0 &
+      r1 > 0 &
+      rt0 > 0 &
+      rt1 > 0 &
+      abs(pm - 0.5 * (p0 + p1)) <= 1e-12 * pmax(1, abs(p1)) &
+      abs(rm_v - 0.5 * (r0 + r1)) <= 1e-12 * pmax(1, abs(r1)) &
+      abs(rtm - 0.5 * (rt0 + rt1)) <= 1e-12 * pmax(1, abs(rt1))
+    aff[is.na(aff)] <- FALSE
+    ok_s <- which(aff)
+    if (length(ok_s) > 0L) {
+      sg <- span_g[ok_s]
+      proven[sg] <- TRUE
+      g_p_lo[sg] <- p0[ok_s]
+      g_p_hi[sg] <- p1[ok_s]
+      g_r_lo[sg] <- r0[ok_s]
+      g_r_hi[sg] <- r1[ok_s]
+      g_rt_lo[sg] <- rt0[ok_s]
+      g_rt_hi[sg] <- rt1[ok_s]
+      g_probe_row[sg] <- i_lo[ok_s]
+    }
+  }
+  if (!any(proven)) {
+    return(.scip_crop_npp_direct(sub, bucket_type, residue_anchor))
+  }
+
+  g_map <- grp[, cov_cols, with = FALSE]
+  data.table::set(g_map, j = ".gid", value = seq_len(n_g))
+  row_gid <- rep(NA_integer_, nrow(sub))
+  row_gid[ok_idx] <- g_map[dt[, cov_cols, with = FALSE], on = cov_cols][[
+    ".gid"
+  ]]
+  use_aff_row <- !is.na(row_gid) & proven[row_gid]
+
+  out_names <- names(probe_out)
+  n_sub <- nrow(sub)
+  fb_rows <- which(!use_aff_row)
+  meta_cols <- setdiff(
+    out_names,
+    c(
+      names(sub),
+      "product_dm_t",
+      "yield_dm_t_ha",
+      "residue_dm_t",
+      "root_dm_t",
+      "crop_npp_dm_t"
+    )
+  )
+  if (length(fb_rows) == 0L) {
+    ag <- row_gid
+    pr <- g_probe_row[ag]
+    span_val <- y_hi[ag] - y_lo[ag]
+    t_val <- data.table::fifelse(span_val > 0, (y - y_lo[ag]) / span_val, 0)
+    p_dm <- g_p_lo[ag] + t_val * (g_p_hi[ag] - g_p_lo[ag])
+    r_dm <- g_r_lo[ag] + t_val * (g_r_hi[ag] - g_r_lo[ag])
+    rt_dm <- g_rt_lo[ag] + t_val * (g_rt_hi[ag] - g_rt_lo[ag])
+    out_list <- vector("list", length(out_names))
+    names(out_list) <- out_names
+    for (col in names(sub)) {
+      if (col %in% out_names) {
+        out_list[[col]] <- sub[[col]]
+      }
+    }
+    for (col in meta_cols) {
+      pv <- probe_out[[col]]
+      chk <- .scip_const_any(pv)
+      out_list[[col]] <- if (chk$const) rep(chk$val, n_sub) else pv[pr]
+    }
+    out_list$product_dm_t <- p_dm
+    out_list$yield_dm_t_ha <- p_dm
+    out_list$residue_dm_t <- r_dm
+    out_list$root_dm_t <- rt_dm
+    out_list$crop_npp_dm_t <- p_dm + r_dm + rt_dm
+    return(tibble::as_tibble(out_list))
+  }
+
+  out_list <- vector("list", length(out_names))
+  names(out_list) <- out_names
+  for (col in out_names) {
+    if (col %in% names(sub)) {
+      out_list[[col]] <- sub[[col]]
+    } else {
+      out_list[[col]] <- probe_out[[col]][rep(1L, n_sub)]
+    }
+  }
+  aff_rows <- which(use_aff_row)
+  ag <- row_gid[aff_rows]
+  pr <- g_probe_row[ag]
+  span_val <- y_hi[ag] - y_lo[ag]
+  t_val <- data.table::fifelse(
+    span_val > 0,
+    (y[aff_rows] - y_lo[ag]) / span_val,
+    0
+  )
+  p_dm <- g_p_lo[ag] + t_val * (g_p_hi[ag] - g_p_lo[ag])
+  r_dm <- g_r_lo[ag] + t_val * (g_r_hi[ag] - g_r_lo[ag])
+  rt_dm <- g_rt_lo[ag] + t_val * (g_rt_hi[ag] - g_rt_lo[ag])
+  for (col in meta_cols) {
+    out_list[[col]][aff_rows] <- probe_out[[col]][pr]
+  }
+  out_list$product_dm_t[aff_rows] <- p_dm
+  out_list$yield_dm_t_ha[aff_rows] <- p_dm
+  out_list$residue_dm_t[aff_rows] <- r_dm
+  out_list$root_dm_t[aff_rows] <- rt_dm
+  out_list$crop_npp_dm_t[aff_rows] <- p_dm + r_dm + rt_dm
+
+  fb_out <- .scip_crop_npp_direct(
+    sub[fb_rows, , drop = FALSE],
+    bucket_type,
+    residue_anchor
+  )
+  for (col in out_names) {
+    out_list[[col]][fb_rows] <- fb_out[[col]]
+  }
+  tibble::as_tibble(out_list)
+}
+
+.scip_const_any <- function(x) {
+  if (length(x) == 0L) {
+    return(list(const = TRUE, val = x[1L]))
+  }
+  u1 <- x[[1L]]
+  is_c <- if (is.na(u1)) {
+    all(is.na(x))
+  } else {
+    !anyNA(x) && all(x == u1)
+  }
+  list(const = is_c, val = u1)
 }
