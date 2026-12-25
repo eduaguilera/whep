@@ -145,16 +145,16 @@ get_typical_animal_mass <- function(
       !is.finite(tbl$tam_kg) |
       tbl$tam_kg <= 0 |
       !is.na(tbl$borrowed_from) |
-      .is_blank_chr(tbl$source) |
-      .is_blank_chr(tbl$source_table) |
-      .is_blank_chr(tbl$source_page) |
-      .is_blank_chr(tbl$source_row))
+      .tam_is_blank_chr(tbl$source) |
+      .tam_is_blank_chr(tbl$source_table) |
+      .tam_is_blank_chr(tbl$source_page) |
+      .tam_is_blank_chr(tbl$source_row))
   bad_borrowed <- is_borrowed &
     (is.na(tbl$tam_kg) |
       !is.finite(tbl$tam_kg) |
       tbl$tam_kg <= 0 |
-      .is_blank_chr(tbl$borrowed_from) |
-      .is_blank_chr(tbl$source))
+      .tam_is_blank_chr(tbl$borrowed_from) |
+      .tam_is_blank_chr(tbl$source))
   bad_unsourced <- is_unsourced &
     (!is.na(tbl$tam_kg) | !is.na(tbl$borrowed_from))
 
@@ -217,6 +217,6 @@ get_typical_animal_mass <- function(
 
 #' TRUE when a character entry is missing or blank.
 #' @noRd
-.is_blank_chr <- function(x) {
+.tam_is_blank_chr <- function(x) {
   is.na(x) | trimws(x) == ""
 }
