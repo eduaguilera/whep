@@ -2298,6 +2298,13 @@ utils::globalVariables(
     "cap_eff",
     "denom",
     "terrestrial_ha",
+    # livestock_bridge.R (#1937) — carcass dressing percentage accessor and
+    # opt-in bridge provenance columns
+    "dressing_pct",
+    "dressing_source_scope",
+    "method_dressing_pct",
+    "source_page_or_table",
+    "n_countries",
     # cbs_bran.R (#1547) — cereal milling bran diagnostic and opt-in carving
     # data.table temporaries and coefficient columns
     "cbs_mass_basis",

@@ -33,8 +33,12 @@ product (harvest index, kg/kg).
 residue, on fresh matter basis.
 \item \code{kg_residue_kg_product_FM}: Ratio of residue to product on fresh matter
 basis.
-\item \code{Carcass_to_LW}: Carcass-to-live-weight ratio (livestock only; logical
-placeholder for crop items).
+\item \code{Carcass_to_LW}: Legacy placeholder column for carcass-to-live-weight
+ratios; currently all \code{NA} (\code{logical}, 0 non-missing rows) in the shipped
+table (\code{whep#1937}). Retained unmodified pending maintainer sign-off on
+populating or retiring the column. Use \code{\link[=get_carcass_dressing_pct]{get_carcass_dressing_pct()}} for
+sourced carcass dressing percentages (combining
+\link{gleam_dressing_percentages} and FAO Technical Conversion Factors).
 \item \code{Edible_portion}: Edible fraction of the product (kg edible / kg fresh
 matter).
 \item \code{N_kgN_kgFM}: Nitrogen content in kg N per kg fresh matter.

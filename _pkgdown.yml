@@ -85,6 +85,9 @@ reference:
   - build_gridded_landuse
   - build_gridded_crop_yield
   - build_gridded_livestock
+  - default_irrig_rf_ratios
+  - map_irrig_rf_ratios
+  - diagnose_irrig_rf_coverage
   - read_glw_density
   - admin_shares_prototype
   - admin_shares_schema
@@ -332,6 +335,7 @@ reference:
   - build_cell_polity
   - spatialize_country_n_to_crops
   - build_ag_land_support
+  - build_synthetic_n_products
   - build_n_inputs
   - build_n_loss_drivers
   - build_nitrogen_balance
@@ -759,6 +763,7 @@ reference:
   - assert_footprint_invariants
   - check_supply_use_balance
   - diagnose_fbs_trade_mechanisms
+  - diagnose_meat_nes_backcast
   - diagnose_zero_stock_effect
   - diagnose_tobacco_manufacturing
   - diagnose_cereal_bran
@@ -817,6 +822,7 @@ reference:
     methods for enteric methane, manure methane, and manure nitrous oxide.
   contents:
   - prepare_livestock_emissions
+  - get_carcass_dressing_pct
   - calculate_livestock_emissions
   - build_gridded_livestock_emissions
   - build_cell_climate_zone
