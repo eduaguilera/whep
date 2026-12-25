@@ -166,10 +166,9 @@ build_loss_wedge <- function(
       c("year", "item_cbs_code", "protein_t"),
       "data$protein_supply"
     )
-    return(
-      .ensure_polity_key(data$protein_supply) |>
-        dplyr::select("year", "polity_code", "item_cbs_code", "protein_t")
-    )
+    out <- .ensure_polity_key(data$protein_supply) |>
+      dplyr::select("year", "polity_code", "item_cbs_code", "protein_t")
+    return(whep_carry_access(out, data$protein_supply))
   }
   if (is.null(data$cbs_food)) {
     cli::cli_abort(
@@ -182,13 +181,11 @@ build_loss_wedge <- function(
     c("year", "item_cbs_code", "food_t"),
     "data$cbs_food"
   )
+  items_in <- data$items_full %||% whep::items_full
+  coefs_in <- data$biomass_coefs %||% whep::biomass_coefs
   joined <- .ensure_polity_key(data$cbs_food) |>
     .food_join_nutrition(
-      .food_nutrition_lookup(
-        data$items_full %||% whep::items_full,
-        data$biomass_coefs %||% whep::biomass_coefs,
-        protein_basis
-      )
+      .food_nutrition_lookup(items_in, coefs_in, protein_basis)
     )
   if (nrow(joined) == 0L) {
     out <- tibble::new_tibble(
@@ -200,7 +197,7 @@ build_loss_wedge <- function(
       ),
       nrow = 0L
     )
-    return(whep_carry_access(out, data$cbs_food, joined))
+    return(whep_carry_access(out, data$cbs_food, joined, items_in, coefs_in))
   }
   dt <- data.table::setDT(list(
     year = .subset2(joined, "year"),
@@ -215,7 +212,7 @@ build_loss_wedge <- function(
     .SDcols = "protein_t"
   ]
   out <- tibble::new_tibble(as.list(agg), nrow = nrow(agg))
-  whep_carry_access(out, data$cbs_food, joined)
+  whep_carry_access(out, data$cbs_food, joined, items_in, coefs_in)
 }
 
 # One wedge per region and commodity group. The three region-invariant methods
@@ -228,13 +225,28 @@ build_loss_wedge <- function(
     c("region", "loss_group", "step", "loss_pct"),
     "data$food_loss_wedge"
   )
+  lp <- as.numeric(.subset2(wedge, "loss_pct"))
+  bad_lp <- !is.finite(lp) | lp < 0 | lp >= 100
+  if (any(bad_lp)) {
+    cli::cli_abort(
+      c(
+        "{.field data$food_loss_wedge} contains {sum(bad_lp)} invalid
+         {.field loss_pct} value{?s}.",
+        "x" = "{.field loss_pct} must be finite and in [0, 100).",
+        "i" = "Values of 100 or above make the floor divisor infinite or
+               negative."
+      ),
+      class = "whep_loss_wedge_invalid_loss_pct"
+    )
+  }
   if (method != "gustavsson_regional_actual") {
-    return(dplyr::mutate(
+    out <- dplyr::mutate(
       .lw_group_wedge(method, wedge),
       region = "region_invariant"
-    ))
+    )
+    return(whep_carry_access(out, wedge))
   }
-  wedge |>
+  out <- wedge |>
     dplyr::summarise(
       loss_pct = mean(.data$loss_pct),
       .by = c("loss_group", "step")
@@ -247,6 +259,7 @@ build_loss_wedge <- function(
       omega_group = 1 - prod(1 - .data$loss_pct / 100),
       .by = c("region", "loss_group")
     )
+  whep_carry_access(out, wedge)
 }
 
 # The region each polity-year's rates come from, and where that region came
@@ -271,7 +284,7 @@ build_loss_wedge <- function(
       ),
       nrow = 0L
     )
-    return(whep_carry_access(out, supply))
+    return(whep_carry_access(out, supply, regions))
   }
   pol_dt <- unique(data.table::setDT(list(year = yr, polity_code = pol)))
   n_p <- nrow(pol_dt)
@@ -285,7 +298,7 @@ build_loss_wedge <- function(
       ),
       nrow = n_p
     )
-    return(whep_carry_access(out, supply))
+    return(whep_carry_access(out, supply, regions))
   }
   p_codes <- pol_dt[["polity_code"]]
   region_vals <- if (is.null(regions)) {
@@ -295,7 +308,7 @@ build_loss_wedge <- function(
     lookup$region[data.table::chmatch(p_codes, lookup$polity_code)]
   }
   na_reg <- is.na(region_vals)
-  method_vals <- ifelse(na_reg, NA_character_, "annex1")
+  method_vals <- dplyr::if_else(na_reg, NA_character_, "annex1")
   if (coverage == "global_mean" && any(na_reg)) {
     method_vals[na_reg] <- "global_mean"
     region_vals[na_reg] <- "global_mean"
@@ -309,7 +322,7 @@ build_loss_wedge <- function(
     ),
     nrow = n_p
   )
-  out <- whep_carry_access(out, supply)
+  out <- whep_carry_access(out, supply, regions)
   .lw_warn_unregioned(out)
   out
 }
@@ -403,6 +416,23 @@ build_loss_wedge <- function(
     )
 }
 
+.lw_check_protein <- function(supply) {
+  prot <- as.numeric(.subset2(supply, "protein_t"))
+  bad <- !is.na(prot) & (!is.finite(prot) | prot < 0)
+  if (any(bad)) {
+    cli::cli_abort(
+      c(
+        "{.field protein_t} contains {sum(bad)} invalid value{?s}.",
+        "x" = "{.field protein_t} weights must be finite and non-negative.",
+        "i" = "Negative or infinite protein weights break loss-wedge [0, 1)
+               bounds."
+      ),
+      class = "whep_loss_wedge_invalid_protein"
+    )
+  }
+  invisible(NULL)
+}
+
 # Protein-weight the group wedges over each polity-year's own basket. Items
 # with no Annex 2 group are excluded from both sides of the ratio rather than
 # counted at zero loss, and their share is reported.
@@ -412,6 +442,7 @@ build_loss_wedge <- function(
     c("item_cbs_code", "loss_group"),
     "data$food_loss_item_groups"
   )
+  .lw_check_protein(supply)
   if (nrow(supply) == 0L) {
     out <- tibble::new_tibble(
       list(
@@ -514,6 +545,7 @@ build_loss_wedge <- function(
 }
 
 .lw_weight_fallback <- function(supply, groups, region_wedge, polities) {
+  .lw_check_protein(supply)
   keyed <- supply |>
     dplyr::left_join(
       dplyr::select(groups, "item_cbs_code", "loss_group"),
@@ -556,6 +588,7 @@ build_loss_wedge <- function(
       ),
       method_region = .data$method_region
     )
+  out <- whep_carry_access(out, supply, groups, region_wedge, polities)
   .lw_warn_ungrouped(out)
   out
 }

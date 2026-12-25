@@ -294,9 +294,10 @@ split_manure_management <- function(excretion, options = list()) {
   shares = "gleam_2_0"
 ) {
   if (nrow(rows) == 0L) {
-    out <- tibble::as_tibble(rows)
-    out$mms_type <- character()
-    out$fraction <- numeric()
+    cols <- stats::setNames(.subset(rows, seq_along(rows)), names(rows))
+    cols$mms_type <- character()
+    cols$fraction <- numeric()
+    out <- tibble::new_tibble(cols, nrow = 0L)
     return(whep_carry_access(out, rows))
   }
   reg_vec <- if (!is.null(region_col) && rlang::has_name(rows, region_col)) {
@@ -611,6 +612,19 @@ apply_management_losses <- function(split, options = list()) {
 
   is_graze <- !is.na(sp_in$stream) & sp_in$stream == "grazing"
   n_st <- as.numeric(sp_in$n_stream)
+  bad_n <- !is.na(n_st) & (!is.finite(n_st) | n_st < 0)
+  if (any(bad_n)) {
+    cli::cli_abort(
+      c(
+        "{.arg split} contains {sum(bad_n)} invalid {.field n_stream}
+         value{?s}.",
+        "x" = "{.field n_stream} values must be finite and non-negative.",
+        "i" = "Negative or infinite nitrogen streams break management mass
+               conservation."
+      ),
+      class = "whep_manure_invalid_stream"
+    )
+  }
   n_st_col <- n_st
   if (any(is_graze)) {
     n_st_col[is_graze] <- 0
@@ -625,7 +639,7 @@ apply_management_losses <- function(split, options = list()) {
   # assumed zero (Ch. 10 p. 10.93). It is zero on every stream that took no
   # bedding, so the grazing branch needs no separate treatment.
   app_n <- n_st - n_vol - n_leach - n2o_dir - n2_n
-  neg_n <- !is_graze & !is.na(app_n) & app_n < 0
+  neg_n <- !is_graze & !is.na(app_n) & n_st > 0 & app_n < 0
   if (any(neg_n)) {
     app_n[neg_n] <- 0
   }
@@ -659,11 +673,7 @@ apply_management_losses <- function(split, options = list()) {
   # matter too, but vs_stream feeds the Tier 2 methane potential, and
   # scaling it by a carbon ratio that now includes straw would move manure
   # methane as a side effect of a soil-carbon change.
-  app_vs <- vs_st * app_c_ex / c_st
-  non_pos_c <- is.na(c_st) | c_st <= 0
-  if (any(non_pos_c)) {
-    app_vs[non_pos_c] <- vs_st[non_pos_c]
-  }
+  app_vs <- vs_st * keep_frac
   vs_dest <- vs_st - app_vs
 
   out <- tibble::new_tibble(
@@ -790,6 +800,10 @@ apply_management_losses <- function(split, options = list()) {
 
 .check_split_cols <- function(split) {
   req <- c(
+    "year",
+    "territory",
+    "sub_territory",
+    "livestock_category",
     "species_gen",
     "mms_type",
     "loss_category",

@@ -78,15 +78,29 @@ calculate_cohorts_systems <- function(
   method_cohorts = c("milk_animals", "uniform")
 ) {
   method_cohorts <- rlang::arg_match(method_cohorts)
+  .check_columns(data, c("species", "heads"), "data")
+  raw_data <- data
+  raw_shares <- system_shares
+  data <- tibble::new_tibble(
+    stats::setNames(.subset(data, seq_along(data)), names(data)),
+    nrow = nrow(data)
+  )
   categories <- gleam_livestock_categories
   use_default <- is.null(system_shares)
   if (use_default) {
     system_shares <- .default_system_shares()
+  } else {
+    .check_columns(
+      system_shares,
+      c("species_gen", "system", "system_share"),
+      "system_shares"
+    )
   }
 
   n <- nrow(data)
   if (n == 0L) {
-    return(.lve_empty_cohorts(data, system_shares, use_default, method_cohorts))
+    out <- .lve_empty_cohorts(data, system_shares, use_default, method_cohorts)
+    return(whep_carry_access(out, raw_data, raw_shares))
   }
 
   u_species <- unique(data$species)
@@ -121,7 +135,8 @@ calculate_cohorts_systems <- function(
     out[[col]] <- bp[[col]][bp_rows]
   }
   out$cohort_heads <- out$heads * out$cohort_fraction
-  .lve_route_milk_blueprint(out, bp, bp_rows)
+  out <- .lve_route_milk_blueprint(out, bp, bp_rows)
+  whep_carry_access(out, raw_data, raw_shares)
 }
 
 # Private helpers ----
@@ -167,7 +182,7 @@ calculate_cohorts_systems <- function(
     dplyr::mutate(
       cohort_fraction = dplyr::if_else(
         .data$species_gen %in% system_shares$species_gen,
-        system_share * cohort_share,
+        .data$system_share * dplyr::coalesce(.data$cohort_share, 1),
         1
       )
     ) |>
@@ -408,7 +423,7 @@ calculate_cohorts_systems <- function(
     .is_dairy(u) ~ "Dairy",
     stringr::str_detect(u, "(?i)non[- ]?dairy") ~ "Non-Dairy",
     is_swine & .is_breeding_swine(u) ~ "Breeding",
-    is_swine ~ "Market",
+    is_swine & stringr::str_detect(u, "(?i)\\bpigs?\\b|market") ~ "Market",
     stringr::str_detect(u, "(?i)chicken.*layer") ~ "Layers",
     stringr::str_detect(u, "(?i)chicken.*broiler") ~ "Broilers",
     TRUE ~ NA_character_

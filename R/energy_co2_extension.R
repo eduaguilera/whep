@@ -707,8 +707,16 @@ build_energy_co2_extension <- function(
 # (2 of 193 rows, Pigs/Industrial/WE and Monaco's 0 placeholder, whep#1572),
 # absorbed today only because sibling rows cover the same (grp, reg). See
 # whep#972.
-.energy_check_coef_mean <- function(x, value_col, key_cols, what) {
-  bad <- dplyr::filter(x, !is.finite(.data[[value_col]]))
+.energy_check_coef_mean <- function(
+  x,
+  value_col,
+  key_cols,
+  what,
+  strictly_positive = FALSE
+) {
+  vals <- .subset2(x, value_col)
+  is_bad <- !is.finite(vals) | if (strictly_positive) vals <= 0 else vals < 0
+  bad <- x[is_bad, , drop = FALSE]
   if (nrow(bad) == 0L) {
     return(x)
   }
@@ -744,6 +752,11 @@ build_energy_co2_extension <- function(
   unclassified = "drop",
   hierarchy = .energy_hierarchy(unclassified)
 ) {
+  .check_columns(
+    primary_prod,
+    c("year", "polity_code", "item_cbs_code", "value"),
+    "primary_prod"
+  )
   groups <- .energy_meat_groups()
   dressing <- .energy_dressing_by_group()
   .energy_check_carcass_unit(primary_prod)
@@ -760,33 +773,53 @@ build_energy_co2_extension <- function(
       ef_scope = character()
     ))
   }
+  vals <- as.numeric(primary_prod[["value"]][keep])
+  bad_v <- is.infinite(vals)
+  if (any(bad_v)) {
+    cli::cli_abort(
+      c(
+        "{.arg primary_prod} contains {sum(bad_v)} non-finite carcass
+         {.val tonnes} value{?s}.",
+        "x" = "Carcass production values must be finite."
+      ),
+      class = "whep_energy_invalid_values"
+    )
+  }
   dt <- data.table::data.table(
     year = primary_prod[["year"]][keep],
     polity_code = primary_prod[["polity_code"]][keep],
     grp = groups[["grp"]][m_idx[keep]],
-    value = primary_prod[["value"]][keep]
+    value = vals
   )
   agg <- dt[,
     .(value = sum(value, na.rm = TRUE)),
     by = c("year", "polity_code", "grp")
   ]
   data.table::setnames(agg, "value", "carcass_t")
+  if (any(is.infinite(agg[["carcass_t"]]))) {
+    cli::cli_abort(
+      c(
+        "Aggregated carcass production contains non-finite values.",
+        "x" = "Carcass production values must remain finite after aggregation."
+      ),
+      class = "whep_energy_invalid_values"
+    )
+  }
   iso3 <- .polity_iso3_vec(agg[["polity_code"]])
-  ok_iso <- !is.na(iso3)
   carcass <- tibble::new_tibble(
     list(
-      year = agg[["year"]][ok_iso],
-      polity_code = agg[["polity_code"]][ok_iso],
-      grp = agg[["grp"]][ok_iso],
-      carcass_t = agg[["carcass_t"]][ok_iso],
-      iso3 = iso3[ok_iso]
+      year = agg[["year"]],
+      polity_code = agg[["polity_code"]],
+      grp = agg[["grp"]],
+      carcass_t = agg[["carcass_t"]],
+      iso3 = iso3
     ),
-    nrow = sum(ok_iso)
+    nrow = nrow(agg)
   )
 
   priced <- carcass |>
     .energy_join_dressing(dressing, hierarchy) |>
-    dplyr::left_join(intensity, by = c("iso3", "grp")) |>
+    dplyr::left_join(intensity, by = c("iso3", "grp"), na_matches = "never") |>
     .energy_price_unclassified(unclassified)
 
   tibble::new_tibble(
@@ -955,8 +988,8 @@ build_energy_co2_extension <- function(
   iso2reg <- hierarchy |>
     dplyr::select("iso3", reg = "gleam_region")
   data |>
-    dplyr::left_join(iso2reg, by = "iso3") |>
-    dplyr::left_join(dressing, by = c("grp", "reg")) |>
+    dplyr::left_join(iso2reg, by = "iso3", na_matches = "never") |>
+    dplyr::left_join(dressing, by = c("grp", "reg"), na_matches = "never") |>
     dplyr::left_join(global, by = "grp") |>
     dplyr::mutate(dressing = dplyr::coalesce(.data$dressing, .data$dressing_g))
 }
@@ -991,7 +1024,12 @@ build_energy_co2_extension <- function(
       dressing = mean(.data$dressing_percent, na.rm = TRUE) / 100,
       .by = c("grp", "reg")
     ) |>
-    .energy_check_coef_mean("dressing", c("grp", "reg"), "dressing-fraction")
+    .energy_check_coef_mean(
+      "dressing",
+      c("grp", "reg"),
+      "dressing-fraction",
+      strictly_positive = TRUE
+    )
 }
 
 # GLEAM region abbreviation -> full name used in `gleam_geographic_hierarchy`.
@@ -1076,17 +1114,34 @@ build_energy_co2_extension <- function(
   ))
   n_g <- attr(gid, "n")
   tot_by_g <- as.numeric(rowsum.default(h0, gid, reorder = FALSE))
+  if (any(!is.finite(tot_by_g))) {
+    cli::cli_abort(
+      c(
+        "Group {.val slaughtered_heads} totals overflowed to non-finite
+         values.",
+        "x" = "{.val slaughtered_heads} totals must remain finite."
+      ),
+      class = "whep_energy_invalid_values"
+    )
+  }
   n_by_g <- tabulate(gid, nbins = n_g)
-  n_miss <- sum(tot_by_g == 0)
+  priced_g <- as.numeric(rowsum.default(
+    as.numeric(!is.na(co2e_exp) & co2e_exp > 0),
+    gid,
+    reorder = FALSE
+  )) >
+    0
+  n_miss <- sum(tot_by_g == 0 & priced_g)
   if (n_miss > 0L) {
     cli::cli_warn(c(
-      "!" = "{n_miss} country-year meat group{?s} lack slaughtered-head counts.",
+      "!" = "{n_miss} country-year meat group{?s} lack{?s/} slaughtered-head
+             counts.",
       "i" = "Their energy CO2e was split equally across the group's sectors."
     ))
   }
 
   tot_exp <- tot_by_g[gid]
-  share_exp <- ifelse(tot_exp > 0, h0 / tot_exp, 1 / n_by_g[gid])
+  share_exp <- dplyr::if_else(tot_exp > 0, h0 / tot_exp, 1 / n_by_g[gid])
   dt <- data.table::data.table(
     year = yr_exp,
     polity_code = pol_exp,
@@ -1117,17 +1172,41 @@ build_energy_co2_extension <- function(
       heads = numeric()
     ))
   }
+  vals <- as.numeric(primary_prod[["value"]][keep])
+  bad_h <- !is.na(vals) & (!is.finite(vals) | vals < 0)
+  if (any(bad_h)) {
+    cli::cli_abort(
+      c(
+        "{.arg primary_prod} contains {sum(bad_h)} invalid
+         {.val slaughtered_heads} value{?s}.",
+        "x" = "{.val slaughtered_heads} values must be finite and
+               non-negative.",
+        "i" = "Negative or infinite head counts break sector share
+               conservation."
+      ),
+      class = "whep_energy_invalid_values"
+    )
+  }
   dt <- data.table::data.table(
     year = primary_prod[["year"]][keep],
     polity_code = primary_prod[["polity_code"]][keep],
     grp = sector_map[["grp"]][m_idx[keep]],
     item_cbs_code = primary_prod[["item_cbs_code"]][keep],
-    value = primary_prod[["value"]][keep]
+    value = vals
   )
   out <- dt[,
     .(heads = sum(value, na.rm = TRUE)),
     by = c("year", "polity_code", "grp", "item_cbs_code")
   ]
+  if (any(!is.finite(out[["heads"]]))) {
+    cli::cli_abort(
+      c(
+        "Aggregated {.val slaughtered_heads} contains non-finite values.",
+        "x" = "{.val slaughtered_heads} values must remain finite."
+      ),
+      class = "whep_energy_invalid_values"
+    )
+  }
   tibble::new_tibble(as.list(out), nrow = nrow(out))
 }
 
@@ -1135,6 +1214,16 @@ build_energy_co2_extension <- function(
 
 .energy_finalise_extension <- function(extension, method) {
   imp <- extension[["impact_u"]]
+  if (any(is.infinite(imp))) {
+    cli::cli_abort(
+      c(
+        "Energy CO2 extension contains {sum(is.infinite(imp))} non-finite
+         {.field impact_u} value{?s}.",
+        "x" = "Check input carcass production and dressing fractions."
+      ),
+      class = "whep_energy_invalid_values"
+    )
+  }
   keep <- !is.na(imp) & imp > 0
   n_out <- sum(keep)
   tibble::new_tibble(
