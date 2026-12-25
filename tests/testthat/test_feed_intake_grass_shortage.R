@@ -790,3 +790,484 @@ test_that("diagnose_grass_shortage collapses mixed methods and preserves whep_re
   expect_null(attr(sh_res, ".internal.selfref"))
   expect_equal(sum(sh_res$intake_dm_t), 100, tolerance = 1e-12)
 })
+
+# --- Hardened offline invariants and edge cases -------------------------------
+
+test_that("grass shortage balances, non-negativity, monotonicity, and row-order invariance hold", {
+  # Multi-year, multi-polity redistribute fixture with border grazing + spare cells.
+  base_res <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~intake_dm_t, ~scaling_factor, ~hierarchy_level,        ~requested_item, ~source_compartment, ~fixed_demand, ~method_feed_eligibility,
+    2005L, "IND-1949-2025", "75.25_25.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       120,          30,           0.25,            "6_grassland_unlimited", NA_integer_,     "75.25_25.25",       TRUE,          "feed_table",
+    2005L, "IND-1949-2025", "75.25_25.25",  "Sheep",             NA_integer_,    "grass",     "grass",       40,           10,           0.25,            "6_grassland_unlimited", NA_integer_,     "75.25_25.25",       TRUE,          "feed_table",
+    2005L, "IND-1949-2025", "75.25_25.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       0,            12,           NA_real_,        "8_grass_border_grazing",NA_integer_,     "75.75_25.25",       TRUE,          "feed_table",
+    2005L, "IND-1949-2025", "75.75_25.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       20,           20,           1.0,             "6_grassland_unlimited", NA_integer_,     "75.75_25.25",       TRUE,          "feed_table",
+    2010L, "IND-1949-2025", "75.25_25.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       100,          40,           0.4,             "6_grassland_unlimited", NA_integer_,     "75.25_25.25",       TRUE,          "feed_table",
+    2010L, "ETH-1993-2025", "38.25_8.25",   "Cattle_meat",       NA_integer_,    "grass",     "grass",       80,           20,           0.25,            "6_grassland_unlimited", NA_integer_,     "38.25_8.25",        TRUE,          "feed_table"
+  )
+  ga <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~grass_avail_dm_t,
+    2005L, "IND-1949-2025", "75.25_25.25",  40,
+    2005L, "IND-1949-2025", "75.75_25.25",  50,
+    2005L, "IND-1949-2025", "80.25_20.25",  30,
+    2010L, "IND-1949-2025", "75.25_25.25",  40,
+    2010L, "IND-1949-2025", "80.25_20.25",  20,
+    2010L, "ETH-1993-2025", "38.25_8.25",   20,
+    2010L, "ETH-1993-2025", "42.25_8.25",   200
+  )
+  bd <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~donated,
+    2005L, "IND-1949-2025", "75.75_25.25",  12
+  )
+  nat <- tibble::tribble(
+    ~year, ~polity_code,    ~intake_dm_t,
+    2005L, "IND-1949-2025", 180,
+    2010L, "IND-1949-2025", 100,
+    2010L, "ETH-1993-2025", 80
+  )
+
+  res_drop <- whep:::.stamp_grass_shortage(
+    whep:::.apply_grass_shortage(base_res, ga, "drop", border_donated = bd),
+    "drop"
+  )
+  res_room <- whep:::.stamp_grass_shortage(
+    whep:::.apply_grass_shortage(
+      base_res,
+      ga,
+      "polity_room",
+      border_donated = bd
+    ),
+    "polity_room"
+  )
+  res_bey <- whep:::.stamp_grass_shortage(
+    whep:::.apply_grass_shortage(
+      base_res,
+      ga,
+      "polity_room_and_beyond",
+      border_donated = bd
+    ),
+    "polity_room_and_beyond"
+  )
+
+  d_drop <- whep::diagnose_grass_shortage(res_drop, nat, ga)
+  d_room <- whep::diagnose_grass_shortage(res_room, nat, ga)
+  d_bey <- whep::diagnose_grass_shortage(res_bey, nat, ga)
+
+  for (d in list(d_drop, d_room, d_bey)) {
+    # Exact grass demand decomposition and total grass intake identities.
+    expect_equal(
+      d$grass_cell_dm_t +
+        d$grass_border_dm_t +
+        d$grass_polity_room_dm_t +
+        d$grass_beyond_estimate_dm_t +
+        d$grass_dropped_dm_t,
+      d$grass_demand_dm_t,
+      tolerance = 1e-9
+    )
+    expect_equal(
+      d$total_grass_intake_dm_t,
+      d$grass_cell_dm_t +
+        d$grass_border_dm_t +
+        d$grass_polity_room_dm_t +
+        d$grass_beyond_estimate_dm_t,
+      tolerance = 1e-9
+    )
+    # Within-estimate grazing plus remaining spare equals grass availability.
+    expect_equal(
+      d$grass_cell_dm_t +
+        d$grass_border_dm_t +
+        d$grass_polity_room_dm_t +
+        d$spare_grass_remaining_dm_t,
+      d$grass_avail_dm_t,
+      tolerance = 1e-9
+    )
+    # Non-negativity of all grass intake, spare, and dropped terms.
+    expect_true(all(d$grass_cell_dm_t >= 0))
+    expect_true(all(d$grass_border_dm_t >= 0))
+    expect_true(all(d$grass_polity_room_dm_t >= 0))
+    expect_true(all(d$grass_beyond_estimate_dm_t >= 0))
+    expect_true(all(d$grass_dropped_dm_t >= 0))
+    expect_true(all(d$spare_grass_remaining_dm_t >= 0))
+  }
+
+  # Mode monotonicity: drop <= polity_room <= polity_room_and_beyond == national.
+  expect_true(all(d_drop$total_intake_dm_t <= d_room$total_intake_dm_t + 1e-9))
+  expect_true(all(d_room$total_intake_dm_t <= d_bey$total_intake_dm_t + 1e-9))
+  expect_equal(
+    d_bey$total_intake_dm_t,
+    d_bey$national_intake_dm_t,
+    tolerance = 1e-9
+  )
+  expect_true(all(
+    d_drop$grass_dropped_dm_t >= d_room$grass_dropped_dm_t - 1e-9
+  ))
+  expect_true(all(d_bey$grass_dropped_dm_t == 0))
+
+  # No donor cell exceeds its grass ceiling under polity_room.
+  used_by_cell <- res_room |>
+    dplyr::filter(
+      .data$hierarchy_level %in%
+        c("6_grassland_unlimited", "9_grass_polity_room")
+    ) |>
+    dplyr::summarise(
+      used = sum(.data$intake_dm_t),
+      .by = c("year", "territory", "sub_territory")
+    ) |>
+    dplyr::left_join(bd, by = c("year", "territory", "sub_territory")) |>
+    dplyr::mutate(
+      total_used = .data$used + dplyr::coalesce(.data$donated, 0)
+    ) |>
+    dplyr::inner_join(ga, by = c("year", "territory", "sub_territory"))
+  expect_true(all(
+    used_by_cell$total_used <= used_by_cell$grass_avail_dm_t + 1e-9
+  ))
+
+  # Row-order invariance and determinism.
+  rev_df <- function(x) x[rev(seq_len(nrow(x))), , drop = FALSE]
+  res_bey_rev <- whep:::.stamp_grass_shortage(
+    whep:::.apply_grass_shortage(
+      rev_df(base_res),
+      rev_df(ga),
+      "polity_room_and_beyond",
+      border_donated = rev_df(bd)
+    ),
+    "polity_room_and_beyond"
+  )
+  d_bey_rev <- whep::diagnose_grass_shortage(
+    res_bey_rev,
+    rev_df(nat),
+    rev_df(ga)
+  )
+  expect_equal(d_bey_rev, d_bey, tolerance = 1e-12)
+})
+
+test_that(".apply_grass_shortage handles 0-row, no-grass, NULL/negative/duplicate availability, and edge types", {
+  # 0-row result returns 0 rows cleanly across all methods.
+  empty_res <- whep:::.empty_redistribute_result()
+  ga <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~grass_avail_dm_t,
+    2010L, "IND-1949-2025", "75.25_25.25",  40,
+    2010L, "IND-1949-2025", "76.25_25.25",  50
+  )
+  for (m in c("drop", "polity_room", "polity_room_and_beyond")) {
+    out_0 <- whep:::.apply_grass_shortage(empty_res, ga, method = m)
+    expect_identical(nrow(out_0), 0L)
+  }
+
+  # .stamp_grass_shortage works on 0-row and non-empty tibbles and aborts on bogus method.
+  st_0 <- whep:::.stamp_grass_shortage(empty_res, "polity_room")
+  expect_identical(nrow(st_0), 0L)
+  expect_true("method_grass_shortage" %in% names(st_0))
+  expect_error(
+    whep:::.stamp_grass_shortage(empty_res, "bad_method"),
+    class = "rlang_error"
+  )
+
+  # Non-grass-only rows are returned untouched.
+  non_grass <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality,  ~demand_dm_t, ~intake_dm_t, ~scaling_factor, ~hierarchy_level,        ~requested_item, ~source_compartment, ~fixed_demand,
+    2010L, "IND-1949-2025", "75.25_25.25",  "Pigs",              2511L,          "crops",     "high_quality", 100,          60,           0.6,             "3_concentrates_capped", 2511L,           "75.25_25.25",       TRUE
+  )
+  expect_identical(
+    whep:::.apply_grass_shortage(non_grass, ga, "polity_room_and_beyond"),
+    non_grass
+  )
+
+  # Border grazing already covering 100% of unmet demand produces zero new rows.
+  full_border <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~intake_dm_t, ~scaling_factor, ~hierarchy_level,         ~requested_item, ~source_compartment, ~fixed_demand,
+    2010L, "IND-1949-2025", "75.25_25.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       100,          40,           0.4,             "6_grassland_unlimited",  NA_integer_,     "75.25_25.25",       TRUE,
+    2010L, "IND-1949-2025", "75.25_25.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       0,            60,           NA_real_,        "8_grass_border_grazing", NA_integer_,     "76.25_25.25",       TRUE
+  )
+  out_fb <- whep:::.apply_grass_shortage(
+    full_border,
+    ga,
+    "polity_room_and_beyond"
+  )
+  expect_identical(nrow(out_fb), nrow(full_border))
+
+  # NULL or 0-row or negative grass_availability: polity_room adds 0 rows,
+  # polity_room_and_beyond books full unmet gap onto animals' own cell.
+  one_short <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~intake_dm_t, ~scaling_factor, ~hierarchy_level,        ~requested_item, ~source_compartment, ~fixed_demand, ~method_feed_eligibility,
+    2010L, "IND-1949-2025", "75.25_25.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       100,          40,           0.4,             "6_grassland_unlimited", NA_integer_,     "75.25_25.25",       TRUE,          NA_character_,
+    2010L, "IND-1949-2025", "76.25_25.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       20,           20,           1.0,             "6_grassland_unlimited", NA_integer_,     "76.25_25.25",       TRUE,          "feed_table"
+  )
+  ga_neg <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~grass_avail_dm_t,
+    2010L, "IND-1949-2025", "75.25_25.25",  -50,
+    2010L, "IND-1949-2025", "76.25_25.25",  -10
+  )
+  for (ga_case in list(NULL, ga[0L, ], ga_neg)) {
+    pr_c <- whep:::.apply_grass_shortage(one_short, ga_case, "polity_room")
+    expect_identical(nrow(pr_c), nrow(one_short))
+    prb_c <- whep:::.apply_grass_shortage(
+      one_short,
+      ga_case,
+      "polity_room_and_beyond"
+    )
+    bey <- prb_c[prb_c$hierarchy_level == "10_grass_beyond_estimate", ]
+    expect_identical(nrow(bey), 1L)
+    expect_equal(bey$intake_dm_t, 60, tolerance = 1e-9)
+    # Leading NA in method_feed_eligibility still picks first non-NA value.
+    expect_identical(bey$method_feed_eligibility, "feed_table")
+  }
+
+  # Duplicate grass_availability rows are summed; NA sub_territory rows dropped;
+  # 0-row border_donated works; double year type is preserved.
+  ga_dup <- tibble::tribble(
+    ~year, ~polity_code,    ~sub_territory, ~grass_avail_dm_t,
+    2010L, "IND-1949-2025", "75.25_25.25",  40,
+    2010L, "IND-1949-2025", "76.25_25.25",  35,
+    2010L, "IND-1949-2025", "76.25_25.25",  15,
+    2010L, "IND-1949-2025", NA_character_,  9999
+  )
+  bd_empty <- tibble::tibble(
+    year = integer(),
+    territory = character(),
+    sub_territory = character(),
+    donated = numeric()
+  )
+  out_dup <- whep:::.apply_grass_shortage(
+    dplyr::mutate(one_short, year = as.double(.data$year)),
+    ga_dup,
+    "polity_room",
+    border_donated = bd_empty
+  )
+  expect_identical(typeof(out_dup$year), "double")
+  room_d <- out_dup[out_dup$hierarchy_level == "9_grass_polity_room", ]
+  expect_equal(sum(room_d$intake_dm_t), 30, tolerance = 1e-9)
+
+  # NA demand_dm_t or NA scaling_factor produces zero unmet without NA corruption.
+  na_dem <- one_short
+  na_dem$demand_dm_t[1L] <- NA_real_
+  expect_identical(
+    nrow(whep:::.apply_grass_shortage(na_dem, ga, "polity_room_and_beyond")),
+    nrow(na_dem)
+  )
+  na_sf <- one_short
+  na_sf$scaling_factor[1L] <- NA_real_
+  expect_identical(
+    nrow(whep:::.apply_grass_shortage(na_sf, ga, "polity_room_and_beyond")),
+    nrow(na_sf)
+  )
+
+  # Schema errors on malformed grass_availability in .apply_grass_shortage.
+  expect_error(
+    whep:::.apply_grass_shortage(
+      one_short,
+      dplyr::select(ga, -"sub_territory"),
+      "polity_room"
+    ),
+    class = "whep_grass_shortage_schema"
+  )
+  expect_error(
+    whep:::.apply_grass_shortage(
+      one_short,
+      dplyr::select(ga, -"grass_avail_dm_t"),
+      "polity_room"
+    ),
+    class = "whep_grass_shortage_schema"
+  )
+  expect_error(
+    whep:::.apply_grass_shortage(one_short, ga, "not_a_method"),
+    class = "rlang_error"
+  )
+
+  # Restricted grass_availability alone propagates restricted provenance across all modes.
+  ga_res <- whep:::.mark_restricted_derived(ga)
+  for (m in c("drop", "polity_room", "polity_room_and_beyond")) {
+    out_r <- whep:::.apply_grass_shortage(one_short, ga_res, method = m)
+    expect_identical(whep::whep_data_access(out_r), "restricted")
+  }
+  expect_identical(
+    whep::whep_data_access(
+      whep:::.apply_grass_shortage(one_short, ga, "polity_room_and_beyond")
+    ),
+    "unknown"
+  )
+})
+
+test_that("diagnose_grass_shortage handles 0-row local + national, polity keys, data.table, and provenance", {
+  # 0-row local_intake (redistribute and cbs) with non-empty national_intake
+  # surfaces the full national shortage.
+  nat <- tibble::tribble(
+    ~year, ~polity_code,    ~intake_dm_t,
+    2010L, "IND-1949-2025", 125
+  )
+  d_0red <- whep::diagnose_grass_shortage(
+    whep:::.empty_redistribute_result(),
+    national_intake = nat
+  )
+  expect_identical(nrow(d_0red), 1L)
+  expect_equal(d_0red$total_intake_dm_t, 0)
+  expect_equal(d_0red$national_intake_dm_t, 125)
+  expect_equal(d_0red$shortage_vs_national_dm_t, 125)
+  expect_true(is.na(d_0red$total_demand_dm_t))
+
+  empty_cbs <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    feed_type = character(),
+    intake_dry_matter = numeric()
+  )
+  d_0cbs <- whep::diagnose_grass_shortage(empty_cbs, national_intake = nat)
+  expect_identical(nrow(d_0cbs), 1L)
+  expect_equal(d_0cbs$shortage_vs_national_dm_t, 125)
+
+  # Non-grass-only inputs (both redistribute and cbs) + 0-row optional tables.
+  red_ng <- tibble::tribble(
+    ~year, ~area_code, ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality,  ~demand_dm_t, ~intake_dm_t, ~scaling_factor, ~hierarchy_level,
+    2010L, 203L,       "-3.75_40.25",  "Pigs",              2511L,          "crops",     "high_quality", 100,          0,            0,               "3_concentrates_capped",
+    2010L, 203L,       "-3.75_40.25",  "Pigs",              2514L,          "crops",     "high_quality", 50,           50,           1.0,             "3_concentrates_capped"
+  )
+  d_ng <- whep::diagnose_grass_shortage(red_ng)
+  expect_identical(d_ng$polity_code, "ESP-1800-2025")
+  expect_equal(d_ng$total_demand_dm_t, 150)
+  expect_equal(d_ng$total_intake_dm_t, 50)
+  expect_equal(d_ng$grass_demand_dm_t, 0)
+  expect_equal(d_ng$total_grass_intake_dm_t, 0)
+  expect_true(is.na(d_ng$method_grass_shortage))
+
+  cbs_ng <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~feed_type, ~intake_dry_matter,
+    2010L, "ESP-1800-2025",        "crops",    75
+  )
+  expect_no_warning(
+    d_cng <- whep::diagnose_grass_shortage(
+      cbs_ng,
+      national_intake = nat[0L, ],
+      grass_availability = tibble::tibble(
+        year = integer(),
+        polity_code = character(),
+        grass_avail_dm_t = numeric()
+      )
+    )
+  )
+  expect_identical(d_cng$polity_code, "ESP-1800-2025")
+  expect_equal(d_cng$total_intake_dm_t, 75)
+  expect_equal(d_cng$total_grass_intake_dm_t, 0)
+  expect_true(is.na(d_cng$national_intake_dm_t))
+  expect_true(is.na(d_cng$grass_avail_dm_t))
+
+  # All-NA polity_code falls back to populated territory; all-missing aborts.
+  fallback_key <- tibble::tribble(
+    ~year, ~polity_code, ~territory,      ~feed_type, ~intake_dry_matter,
+    2010L, NA_character_, "IND-1949-2025", "grass",    45
+  )
+  expect_identical(
+    whep::diagnose_grass_shortage(fallback_key)$polity_code,
+    "IND-1949-2025"
+  )
+
+  # data.table inputs stay immutable and return clean tibbles without selfref.
+  loc_dt <- data.table::data.table(
+    year = 2010L,
+    territory = "IND-1949-2025",
+    sub_territory = "75.25_25.25",
+    livestock_category = "Cattle_meat",
+    item_cbs_code = NA_integer_,
+    feed_group = "grass",
+    feed_quality = "grass",
+    demand_dm_t = 100,
+    intake_dm_t = 40,
+    scaling_factor = 0.4,
+    hierarchy_level = "6_grassland_unlimited",
+    requested_item = NA_integer_,
+    source_compartment = "75.25_25.25",
+    fixed_demand = TRUE,
+    method_grass_shortage = "polity_room"
+  )
+  ga_dt <- data.table::data.table(
+    year = 2010L,
+    territory = "IND-1949-2025",
+    sub_territory = c("75.25_25.25", "76.25_25.25"),
+    grass_avail_dm_t = c(40, 30)
+  )
+  nat_dt <- data.table::as.data.table(nat)
+  loc_snap <- data.table::copy(loc_dt)
+  ga_snap <- data.table::copy(ga_dt)
+  nat_snap <- data.table::copy(nat_dt)
+
+  d_dt <- whep::diagnose_grass_shortage(loc_dt, nat_dt, ga_dt)
+  expect_identical(loc_dt, loc_snap)
+  expect_identical(ga_dt, ga_snap)
+  expect_identical(nat_dt, nat_snap)
+  expect_s3_class(d_dt, "tbl_df")
+  expect_null(attr(d_dt, ".internal.selfref"))
+
+  ap_dt <- whep:::.apply_grass_shortage(
+    loc_dt,
+    ga_dt,
+    "polity_room_and_beyond"
+  )
+  expect_identical(loc_dt, loc_snap)
+  expect_identical(ga_dt, ga_snap)
+  expect_s3_class(ap_dt, "tbl_df")
+  expect_null(attr(ap_dt, ".internal.selfref"))
+
+  # Restricted provenance propagates from national_intake or grass_availability alone
+  # (including 0-row local_intake), while public inputs stay "unknown".
+  nat_r <- whep:::.mark_restricted_derived(nat)
+  ga_r <- whep:::.mark_restricted_derived(tibble::as_tibble(ga_dt))
+  expect_identical(
+    whep::whep_data_access(
+      whep::diagnose_grass_shortage(tibble::as_tibble(loc_dt), nat_r)
+    ),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(
+      whep::diagnose_grass_shortage(
+        tibble::as_tibble(loc_dt),
+        grass_availability = ga_r
+      )
+    ),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(
+      whep::diagnose_grass_shortage(
+        whep:::.empty_redistribute_result(),
+        grass_availability = ga_r
+      )
+    ),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(
+      whep::diagnose_grass_shortage(tibble::as_tibble(loc_dt), nat)
+    ),
+    "unknown"
+  )
+
+  # Additional schema abort paths: non-df optional args, missing polity key on 0-row/non-empty.
+  expect_error(
+    whep::diagnose_grass_shortage(cbs_ng, national_intake = "bad"),
+    class = "whep_grass_shortage_schema"
+  )
+  expect_error(
+    whep::diagnose_grass_shortage(cbs_ng, grass_availability = "bad"),
+    class = "whep_grass_shortage_schema"
+  )
+  expect_error(
+    whep::diagnose_grass_shortage(
+      tibble::tibble(
+        year = integer(),
+        feed_type = character(),
+        intake_dry_matter = numeric()
+      )
+    ),
+    class = "whep_grass_shortage_schema"
+  )
+  expect_error(
+    whep::diagnose_grass_shortage(
+      tibble::tibble(
+        year = 2010L,
+        polity_code = NA_character_,
+        feed_type = "grass",
+        intake_dry_matter = 10
+      )
+    ),
+    class = "whep_grass_shortage_schema"
+  )
+})
