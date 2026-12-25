@@ -504,3 +504,318 @@ testthat::test_that("lpjml regime yield preserves dt immutability, access, multi
   testthat::expect_s3_class(res_out, "whep_restricted_tbl")
   testthat::expect_null(attr(res_out, ".internal.selfref"))
 })
+
+testthat::test_that("scaling, regime independence, harvest conservation, and idempotency hold", {
+  base_data <- .lrg_inputs(
+    harvest = c(
+      "rainfed maize" = 120,
+      "irrigated maize" = 260,
+      "rainfed rice" = 180,
+      "irrigated temperate cereals" = 310
+    ),
+    frac = c(
+      "rainfed maize" = 0.25,
+      "irrigated maize" = 0.10,
+      "rainfed rice" = 0.15,
+      "irrigated temperate cereals" = 0.20
+    ),
+    lon = c(10.25, 10.75),
+    lat = c(45.25, 45.75),
+    year = c(1900L, 2010L)
+  )
+  crop_base <- whep:::.lrg_crop_yield(data = base_data) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$year, .data$lpjml_crop)
+  item_base <- whep::read_lpjml_regime_yield(data = base_data) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$year, .data$item_prod_code)
+
+  # Idempotency on repeated calls.
+  testthat::expect_identical(
+    whep::read_lpjml_regime_yield(data = base_data) |>
+      dplyr::arrange(.data$lon, .data$lat, .data$year, .data$item_prod_code),
+    item_base
+  )
+
+  # Linear scaling of harvestc scales both regime yields by k while keeping
+  # stand fractions invariant.
+  k <- 1.75
+  scaled_h <- base_data
+  scaled_h$harvestc <- dplyr::mutate(
+    base_data$harvestc,
+    value = .data$value * k
+  )
+  crop_k <- whep:::.lrg_crop_yield(data = scaled_h) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$year, .data$lpjml_crop)
+  testthat::expect_equal(
+    crop_k$yield_rainfed,
+    crop_base$yield_rainfed * k,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    crop_k$yield_irrigated,
+    crop_base$yield_irrigated * k,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    crop_k$stand_frac_rainfed,
+    crop_base$stand_frac_rainfed
+  )
+  testthat::expect_identical(
+    crop_k$stand_frac_irrigated,
+    crop_base$stand_frac_irrigated
+  )
+
+  # Scaling positive stand fractions leaves per-stand yields strictly invariant.
+  scaled_sf <- base_data
+  scaled_sf$stand_frac <- dplyr::mutate(
+    base_data$stand_frac,
+    value = .data$value * 0.5
+  )
+  crop_sf <- whep:::.lrg_crop_yield(data = scaled_sf) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$year, .data$lpjml_crop)
+  testthat::expect_identical(crop_sf$yield_rainfed, crop_base$yield_rainfed)
+  testthat::expect_identical(crop_sf$yield_irrigated, crop_base$yield_irrigated)
+  testthat::expect_equal(
+    crop_sf$stand_frac_rainfed,
+    crop_base$stand_frac_rainfed * 0.5,
+    tolerance = 1e-12
+  )
+
+  # Regime independence: changing irrigated maize harvest moves only
+  # yield_irrigated and never yield_rainfed.
+  bump_ir <- base_data
+  bump_ir$harvestc <- dplyr::mutate(
+    base_data$harvestc,
+    value = dplyr::if_else(
+      .data$name_pft == "irrigated maize",
+      .data$value + 50,
+      .data$value
+    )
+  )
+  crop_bump <- whep:::.lrg_crop_yield(data = bump_ir) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$year, .data$lpjml_crop)
+  testthat::expect_identical(crop_bump$yield_rainfed, crop_base$yield_rainfed)
+  maize_rows <- crop_bump$lpjml_crop == "maize"
+  testthat::expect_equal(
+    crop_bump$yield_irrigated[maize_rows],
+    crop_base$yield_irrigated[maize_rows] + 50
+  )
+
+  # Stand-weighted harvest conservation: sum of yield * stand_frac over both
+  # regimes reproduces total crop-band harvest * stand_frac from inputs.
+  out_weighted <- sum(
+    dplyr::coalesce(crop_base$yield_rainfed * crop_base$stand_frac_rainfed, 0) +
+      dplyr::coalesce(
+        crop_base$yield_irrigated * crop_base$stand_frac_irrigated,
+        0
+      )
+  )
+  crop_band_names <- whep:::.lrg_crop_bands(include_others = FALSE)$band_name
+  in_weighted <- base_data$harvestc |>
+    dplyr::filter(.data$name_pft %in% crop_band_names) |>
+    dplyr::inner_join(
+      dplyr::rename(base_data$stand_frac, frac = "value"),
+      by = c("lon", "lat", "year", "name_pft" = "band_name")
+    ) |>
+    dplyr::summarise(total = sum(.data$value * .data$frac)) |>
+    dplyr::pull("total")
+  testthat::expect_equal(out_weighted, in_weighted, tolerance = 1e-12)
+
+  # Item expansion gives every item in a CFT identical yields and exact counts.
+  item_map <- whep:::.lrg_item_bands(include_others = FALSE)
+  counts <- dplyr::count(item_map, .data$lpjml_crop, name = "n_items")
+  expected_rows <- crop_base |>
+    dplyr::left_join(counts, by = "lpjml_crop") |>
+    dplyr::summarise(n = sum(.data$n_items)) |>
+    dplyr::pull("n")
+  testthat::expect_identical(nrow(item_base), expected_rows)
+  joined_back <- item_base |>
+    dplyr::left_join(
+      dplyr::select(
+        crop_base,
+        "lon",
+        "lat",
+        "year",
+        "lpjml_crop",
+        ref_rf = "yield_rainfed",
+        ref_ir = "yield_irrigated"
+      ),
+      by = c("lon", "lat", "year", "lpjml_crop")
+    )
+  testthat::expect_identical(joined_back$yield_rainfed, joined_back$ref_rf)
+  testthat::expect_identical(joined_back$yield_irrigated, joined_back$ref_ir)
+})
+
+testthat::test_that("edge cases: non-finite values, LUT/DT parity, env var, and provenance", {
+  # Missing crop band in stand_frac aborts with whep_lpjml_regime_yield_bands.
+  miss_sf <- .lrg_inputs(
+    harvest = c("rainfed maize" = 90),
+    frac = c("rainfed maize" = 0.4)
+  )
+  miss_sf$stand_frac <- dplyr::filter(
+    miss_sf$stand_frac,
+    .data$band_name != "rainfed maize"
+  )
+  testthat::expect_error(
+    whep:::.lrg_crop_yield(data = miss_sf),
+    class = "whep_lpjml_regime_yield_bands"
+  )
+
+  # Inf, -Inf, and NaN harvest on an active stand abort; non-finite harvest on
+  # a zero-area stand does not abort.
+  for (bad_val in c(Inf, -Inf, NaN)) {
+    bad_h <- .lrg_inputs(
+      harvest = c("rainfed maize" = 100),
+      frac = c("rainfed maize" = 0.2)
+    )
+    bad_h$harvestc$value[bad_h$harvestc$name_pft == "rainfed maize"] <- bad_val
+    testthat::expect_error(
+      whep:::.lrg_crop_yield(data = bad_h),
+      class = "whep_lpjml_regime_yield_gap"
+    )
+  }
+  zero_area_inf <- .lrg_inputs(
+    harvest = c("rainfed maize" = 100, "irrigated maize" = Inf),
+    frac = c("rainfed maize" = 0.2)
+  )
+  out_zi <- whep:::.lrg_crop_yield(data = zero_area_inf)
+  testthat::expect_identical(out_zi$yield_rainfed, 100)
+  testthat::expect_true(is.na(out_zi$yield_irrigated))
+
+  # NA, NaN, Inf, and negative stand_frac rows are excluded as non-active.
+  bad_sf <- .lrg_inputs(
+    harvest = c(
+      "rainfed maize" = 100,
+      "irrigated maize" = 120,
+      "rainfed rice" = 80,
+      "irrigated rice" = 90
+    )
+  )
+  sf_bn <- bad_sf$stand_frac$band_name
+  bad_sf$stand_frac$value[sf_bn == "rainfed maize"] <- NA_real_
+  bad_sf$stand_frac$value[sf_bn == "irrigated maize"] <- NaN
+  bad_sf$stand_frac$value[sf_bn == "rainfed rice"] <- Inf
+  bad_sf$stand_frac$value[sf_bn == "irrigated rice"] <- -0.2
+  testthat::expect_identical(nrow(whep:::.lrg_crop_yield(data = bad_sf)), 0L)
+
+  # Multi-cell, multi-year parity between LUT fast path and data.table
+  # fallback (triggered by a harmless duplicate on an inactive band).
+  multi <- .lrg_inputs(
+    harvest = c(
+      "rainfed maize" = 110,
+      "irrigated maize" = 180,
+      "rainfed pulses" = 45
+    ),
+    frac = c(
+      "rainfed maize" = 0.2,
+      "irrigated maize" = 0.05,
+      "rainfed pulses" = 0.1
+    ),
+    lon = c(10.25, 10.75),
+    lat = c(45.25, 45.75),
+    year = c(1900L, 1901L)
+  )
+  lut_out <- whep:::.lrg_crop_yield(data = multi) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$year, .data$lpjml_crop)
+  fb_data <- multi
+  inactive <- fb_data$harvestc[fb_data$harvestc$name_pft == "rainfed rice", ]
+  fb_data$harvestc <- dplyr::bind_rows(fb_data$harvestc, inactive[1L, ])
+  fb_out <- whep:::.lrg_crop_yield(data = fb_data) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$year, .data$lpjml_crop)
+  testthat::expect_identical(fb_out, lut_out)
+
+  # Missing cftfrac.nc in run_dir aborts with whep_lpjml_regime_yield_no_run.
+  dir_no_sf <- withr::local_tempdir()
+  file.create(file.path(dir_no_sf, "pft_harvestc.nc"))
+  testthat::expect_error(
+    whep::read_lpjml_regime_yield(years = 2010L, run_dir = dir_no_sf),
+    class = "whep_lpjml_regime_yield_no_run"
+  )
+
+  # WHEP_LPJML_RUN_DIR pointing to an absent path aborts rather than falling
+  # back to the pin.
+  withr::with_envvar(
+    c(WHEP_LPJML_RUN_DIR = file.path(withr::local_tempdir(), "missing_run")),
+    testthat::expect_error(
+      whep::read_lpjml_regime_yield(years = 2010L),
+      class = "whep_lpjml_regime_yield_no_run"
+    )
+  )
+
+  # Filtering data to an absent year returns 0 rows and preserves provenance.
+  res_sf <- .lrg_inputs(
+    harvest = c("rainfed maize" = 90),
+    frac = c("rainfed maize" = 0.3)
+  )
+  res_sf$stand_frac <- res_sf$stand_frac |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access()
+  out_sf_res <- whep::read_lpjml_regime_yield(data = res_sf)
+  testthat::expect_identical(whep::whep_data_access(out_sf_res), "restricted")
+  out_miss_yr <- whep::read_lpjml_regime_yield(years = 2050L, data = res_sf)
+  testthat::expect_identical(nrow(out_miss_yr), 0L)
+  testthat::expect_identical(names(out_miss_yr), names(out_sf_res))
+  testthat::expect_identical(whep::whep_data_access(out_miss_yr), "restricted")
+
+  # All-zero stand_frac with restricted provenance still preserves provenance.
+  zero_res <- .lrg_inputs()
+  zero_res$stand_frac <- zero_res$stand_frac |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access()
+  out_zr <- whep::read_lpjml_regime_yield(data = zero_res)
+  testthat::expect_identical(nrow(out_zr), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_zr), "restricted")
+
+  # Pinned read returning whep_restricted_dt propagates provenance cleanly.
+  withr::local_envvar(WHEP_LPJML_RUN_DIR = "")
+  pin_dt <- data.table::as.data.table(tibble::tribble(
+    ~lon, ~lat, ~year, ~lpjml_crop, ~yield_rainfed, ~yield_irrigated,
+    ~stand_frac_rainfed, ~stand_frac_irrigated, ~method_regime_yield,
+    0.25, 40.25, 2010L, "maize", 400, 600, 0.2, 0.1, "lpjml_band_harvest"
+  ))
+  pin_dt <- whep::whep_carry_access(
+    dplyr::mutate(pin_dt, data_access = "restricted")
+  )
+  testthat::local_mocked_bindings(
+    .read_input = function(pin_alias, years = NULL, year_col = NULL) pin_dt,
+    .package = "whep"
+  )
+  pin_out <- whep::read_lpjml_regime_yield(years = 2010L)
+  testthat::expect_identical(whep::whep_data_access(pin_out), "restricted")
+  testthat::expect_s3_class(pin_out, "whep_restricted_tbl")
+  testthat::expect_null(attr(pin_out, ".internal.selfref"))
+
+  # Boundary years in .lrg_method(), including NA.
+  testthat::expect_identical(
+    whep:::.lrg_method(c(1750L, 1900L, 1901L, 2023L, NA_integer_)),
+    c(
+      "lpjml_band_harvest_recycled_climate",
+      "lpjml_band_harvest_recycled_climate",
+      "lpjml_band_harvest",
+      "lpjml_band_harvest",
+      NA_character_
+    )
+  )
+})
+
+testthat::test_that("single-year NetCDF run auto-discovers its single year via env var", {
+  testthat::skip_if_not_installed("ncdf4")
+  dir <- withr::local_tempdir()
+  names_pft <- .lrg_band_names()
+  frac <- array(0, dim = c(2, 1, 32, 1))
+  harv <- array(0, dim = c(2, 1, 32, 1))
+  rm <- match("rainfed maize", names_pft)
+  im <- match("irrigated maize", names_pft)
+  frac[1, 1, rm, 1] <- 0.25
+  frac[1, 1, im, 1] <- 0.10
+  harv[1, 1, rm, 1] <- 145
+  harv[1, 1, im, 1] <- 220
+  .lrg_write_cube(dir, "cftfrac.nc", "CFTfrac", frac, names_pft, 1901L)
+  .lrg_write_cube(dir, "pft_harvestc.nc", "harvestc", harv, names_pft, 1901L)
+
+  withr::local_envvar(WHEP_LPJML_RUN_DIR = dir)
+  out <- whep::read_lpjml_regime_yield()
+  testthat::expect_true(all(out$year == 1901L))
+  testthat::expect_true(all(out$yield_rainfed == 145))
+  testthat::expect_true(all(out$yield_irrigated == 220))
+  testthat::expect_true(all(out$method_regime_yield == "lpjml_band_harvest"))
+})
