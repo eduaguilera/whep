@@ -2149,3 +2149,85 @@ test_that("polity-native crop land extension conserves footprint totals", {
   expect_equal(cons$embodied, cons$direct, tolerance = 1e-6)
   expect_equal(sum(fp$value), 1300, tolerance = 1e-6)
 })
+
+# whep#1034: absent-input guards ----------------------------------------------
+
+test_that("attribute_fallow_to_crops refuses fallow_total or alloc_weight that joins nothing", {
+  cropgrids <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~physical_ha, ~harvested_ha,
+    "ARM-1991-2025", 2511L,          500,          500,
+    "ARM-1991-2025", 2807L,          400,          400
+  )
+  # Case 1: fallow_total keyed on a different polity vocabulary. Unguarded,
+  # fal[is.na(fal)] <- 0 drops all 200 ha of fallow while physical_ha >= cropped
+  # still holds on every row.
+  bad_fallow <- tibble::tribble(
+    ~polity_code, ~fallow_ha,
+    "ARM",        200
+  )
+  good_weight <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~weight,
+    "ARM-1991-2025", 2511L,          1,
+    "ARM-1991-2025", 2807L,          0
+  )
+  unguarded_fal <- testthat::with_mocked_bindings(
+    whep::attribute_fallow_to_crops(cropgrids, bad_fallow, good_weight),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  expect_supplied_guard(
+    identity = all(unguarded_fal$physical_ha >= cropgrids$physical_ha) &&
+      isTRUE(all.equal(
+        sum(unguarded_fal$physical_ha),
+        sum(cropgrids$physical_ha)
+      )),
+    guard = whep::attribute_fallow_to_crops(cropgrids, bad_fallow, good_weight)
+  )
+  cnd_fal <- expect_error(
+    whep::attribute_fallow_to_crops(cropgrids, bad_fallow, good_weight),
+    class = "whep_absent_input"
+  )
+  expect_identical(cnd_fal$absent, "fallow_total")
+
+  # Case 2: fallow_total matches, but alloc_weight uses item_prod_code instead
+  # of item_cbs_code. Unguarded, wt[is.na(wt)] <- 0 zeroes all 200 ha of fallow.
+  good_fallow <- tibble::tribble(
+    ~polity_code,    ~fallow_ha,
+    "ARM-1991-2025", 200
+  )
+  bad_weight <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~weight,
+    "ARM-1991-2025", 15L,            1,
+    "ARM-1991-2025", 27L,            0
+  )
+  unguarded_wt <- testthat::with_mocked_bindings(
+    whep::attribute_fallow_to_crops(cropgrids, good_fallow, bad_weight),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  expect_supplied_guard(
+    identity = all(unguarded_wt$physical_ha >= cropgrids$physical_ha) &&
+      isTRUE(all.equal(
+        sum(unguarded_wt$physical_ha),
+        sum(cropgrids$physical_ha)
+      )),
+    guard = whep::attribute_fallow_to_crops(cropgrids, good_fallow, bad_weight)
+  )
+  cnd_wt <- expect_error(
+    whep::attribute_fallow_to_crops(cropgrids, good_fallow, bad_weight),
+    class = "whep_absent_input"
+  )
+  expect_identical(cnd_wt$absent, "alloc_weight")
+
+  # Legitimate empty cropgrids and empty fallow_total still pass.
+  empty_res <- whep::attribute_fallow_to_crops(
+    cropgrids[0L, ],
+    good_fallow,
+    good_weight
+  )
+  expect_equal(nrow(empty_res), 0L)
+  no_fal_res <- whep::attribute_fallow_to_crops(
+    cropgrids,
+    good_fallow[0L, ],
+    bad_weight
+  )
+  expect_equal(no_fal_res$physical_ha, cropgrids$physical_ha)
+})

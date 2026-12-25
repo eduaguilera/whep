@@ -133,6 +133,7 @@ build_grassland_land_extension <- function(
     primary_prod <- get_primary_production()
   }
   primary_prod <- .ensure_polity_key(primary_prod)
+  .check_luh2_grass_unit(primary_prod)
   prod_years <- sort(unique(as.integer(primary_prod$year[
     !is.na(primary_prod$year)
   ])))
@@ -222,6 +223,22 @@ build_grassland_land_extension <- function(
   )
   check_labels_supplied(landuse, "Element", "Area", details = remedy)
   check_labels_supplied(landuse, "Item Code", 6655, details = remedy)
+}
+
+# LUH2 grassland area is selected by `unit == "ha"`. A production table in
+# another unit vocabulary matches no row and returns an empty grassland
+# extension (with a misleading horizon warning) while downstream footprint
+# conservation passes vacuously at zero (whep#1034).
+.check_luh2_grass_unit <- function(primary_prod) {
+  check_labels_supplied(
+    primary_prod,
+    "unit",
+    "ha",
+    details = c(
+      i = "LUH2 grassland area is read from the {.val ha} rows of
+           {.fn get_primary_production}."
+    )
+  )
 }
 
 # Boundary-1 resolution: map raw FAOSTAT reporting areas onto native

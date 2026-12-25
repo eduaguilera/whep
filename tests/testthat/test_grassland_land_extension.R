@@ -811,3 +811,46 @@ testthat::test_that("build_grazing_feed_footprint warns for 2023 beyond LUH2 gra
   )
   testthat::expect_equal(nrow(fp_2023), 0L)
 })
+
+# whep#1034: moved unit vocabulary on default LUH2 path ----------------------
+
+testthat::test_that("luh2 occupation refuses a moved unit label instead of returning empty", {
+  # primary_prod arrives in a moved unit vocabulary ("hectares" instead of
+  # "ha"). Unguarded, the filter matches zero rows and returns an empty
+  # grassland extension (with a misleading horizon warning) while downstream
+  # totals hold vacuously at zero.
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,      ~value,
+    2020L, "ESP-1800-2025", 3000L,          "hectares", 1000,
+    2020L, "ESP-1800-2025", 3000L,          "tonnes",   2500
+  )
+  unguarded <- suppressWarnings(
+    testthat::with_mocked_bindings(
+      whep::build_grassland_land_extension(
+        source = "luh2",
+        grassland_metric = "occupation",
+        data = list(primary_prod = prod)
+      ),
+      check_labels_supplied = function(data, ...) invisible(data)
+    )
+  )
+  expect_supplied_guard(
+    identity = nrow(unguarded) == 0L && sum(unguarded$impact_u) == 0,
+    guard = whep::build_grassland_land_extension(
+      source = "luh2",
+      grassland_metric = "occupation",
+      data = list(primary_prod = prod)
+    ),
+    class = "whep_absent_label"
+  )
+  cnd <- testthat::expect_error(
+    whep::build_grassland_land_extension(
+      source = "luh2",
+      grassland_metric = "occupation",
+      data = list(primary_prod = prod)
+    ),
+    class = "whep_absent_label"
+  )
+  testthat::expect_identical(cnd$absent, "ha")
+  testthat::expect_true("hectares" %in% cnd$observed)
+})

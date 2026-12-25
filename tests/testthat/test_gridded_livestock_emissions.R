@@ -991,3 +991,38 @@ testthat::test_that("build_gridded_livestock_emissions runs natively on pure pol
   testthat::expect_setequal(split_pol$species, c("Sheep", "Goats"))
   testthat::expect_equal(sum(split_pol$heads), sum(.sheep_goat_grid()$heads))
 })
+
+# whep#1034: moved unit vocabulary on species_heads --------------------------
+
+testthat::test_that("aggregate species split refuses a moved heads unit label", {
+  # species_heads arrives with unit == "head" instead of "heads". Unguarded,
+  # the unit filter empties the head table, every aggregate group becomes
+  # unsplit_no_national_mix with NA emissions, and head counts still conserve
+  # exactly while the warning blames missing species instead of the unit.
+  bad_heads <- dplyr::mutate(
+    .species_heads_fixture(),
+    unit = dplyr::if_else(.data$unit == "heads", "head", .data$unit)
+  )
+  unguarded <- suppressWarnings(
+    testthat::with_mocked_bindings(
+      .run_split(.sheep_goat_grid(), heads = bad_heads),
+      check_labels_supplied = function(data, ...) invisible(data)
+    )
+  )
+  expect_supplied_guard(
+    identity = isTRUE(all.equal(
+      sum(unguarded$heads),
+      sum(.sheep_goat_grid()$heads)
+    )) &&
+      all(unguarded$method_species == "unsplit_no_national_mix") &&
+      all(is.na(unguarded$enteric_ch4_kt)),
+    guard = .run_split(.sheep_goat_grid(), heads = bad_heads),
+    class = "whep_absent_label"
+  )
+  cnd <- testthat::expect_error(
+    .run_split(.sheep_goat_grid(), heads = bad_heads),
+    class = "whep_absent_label"
+  )
+  testthat::expect_identical(cnd$absent, "heads")
+  testthat::expect_true("head" %in% cnd$observed)
+})
