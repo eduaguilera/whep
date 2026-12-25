@@ -320,3 +320,63 @@ testthat::test_that("build_crop_water_consumption runs natively on polity_code w
     tolerance = 1e-12
   )
 })
+
+# ---- whep#1034: vacuous or unmatched cell_polity crosswalk ------------------
+
+testthat::test_that("shifted or vacuous cell_polity cannot zero-fill polity water volumes", {
+  inputs <- .cwc_inputs()
+
+  shifted <- inputs
+  shifted$cell_polity <- dplyr::mutate(inputs$cell_polity, lon = .data$lon + 5)
+  unguarded_shift <- testthat::with_mocked_bindings(
+    whep::build_crop_water_consumption(resolution = "polity", data = shifted),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  expect_supplied_guard(
+    identity = nrow(unguarded_shift) == 0L &&
+      sum(unguarded_shift$blue_consump_m3) == 0,
+    guard = whep::build_crop_water_consumption(
+      resolution = "polity",
+      data = shifted
+    )
+  )
+
+  # All-NA polity_frac turned positive depths into literal 0 m3 through
+  # sum(depth_mm * NA * 10, na.rm = TRUE) in .cwc_volume().
+  na_frac <- inputs
+  na_frac$cell_polity <- dplyr::mutate(
+    inputs$cell_polity,
+    polity_frac = NA_real_
+  )
+  unguarded_na <- testthat::with_mocked_bindings(
+    whep::build_crop_water_consumption(resolution = "polity", data = na_frac),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  expect_supplied_guard(
+    identity = nrow(unguarded_na) > 0L &&
+      all(unguarded_na$blue_consump_m3 == 0) &&
+      all(unguarded_na$green_consump_m3 == 0),
+    guard = whep::build_crop_water_consumption(
+      resolution = "polity",
+      data = na_frac
+    )
+  )
+
+  zero_area <- inputs
+  zero_area$cell_polity <- dplyr::mutate(
+    inputs$cell_polity,
+    cell_area_ha = 0
+  )
+  testthat::expect_error(
+    whep::build_crop_water_consumption(resolution = "polity", data = zero_area),
+    class = "whep_absent_input"
+  )
+
+  # Partial coverage (one cell unmatched) remains valid.
+  partial <- inputs
+  partial$cell_polity <- inputs$cell_polity[1, , drop = FALSE]
+  out_partial <- testthat::expect_no_error(
+    whep::build_crop_water_consumption(resolution = "polity", data = partial)
+  )
+  testthat::expect_true(all(out_partial$green_consump_m3 > 0))
+})

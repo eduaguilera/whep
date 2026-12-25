@@ -2275,3 +2275,139 @@ testthat::test_that("water balance and SOC drivers promote reporting_polity_code
   testthat::expect_false("area_code" %in% names(wb_rep))
   testthat::expect_identical(wb_rep, wb_pol)
 })
+
+# ---- whep#1034: absent SOC texture and vacuous stand fractions ---------------
+
+testthat::test_that("shifted or vacuous clay and soil_hydraulic abort in SOC drivers", {
+  syn <- .socd_synthetic()
+  shifted_clay <- syn
+  shifted_clay$clay <- dplyr::mutate(syn$clay, lon = .data$lon + 10)
+  unguarded_clay <- testthat::with_mocked_bindings(
+    whep::get_soc_climate_drivers(data = shifted_clay),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  # Unguarded, every climate row survives and all 12 months close cleanly while
+  # clay_pct is NA everywhere.
+  expect_supplied_guard(
+    identity = nrow(unguarded_clay) == 24L &&
+      all(is.na(unguarded_clay$clay_pct)),
+    guard = whep::get_soc_climate_drivers(data = shifted_clay)
+  )
+
+  zero_clay <- syn
+  zero_clay$clay <- dplyr::mutate(syn$clay, clay_pct = 0)
+  testthat::expect_error(
+    whep::get_soc_climate_drivers(data = zero_clay),
+    class = "whep_absent_input"
+  )
+
+  shifted_hyd <- syn
+  shifted_hyd$soil_hydraulic <- dplyr::mutate(
+    syn$soil_hydraulic,
+    lon = .data$lon + 10
+  )
+  unguarded_hyd <- testthat::with_mocked_bindings(
+    whep::get_soc_climate_drivers(data = shifted_hyd),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  expect_supplied_guard(
+    identity = nrow(unguarded_hyd) == 24L && all(is.na(unguarded_hyd$theta)),
+    guard = whep::get_soc_climate_drivers(data = shifted_hyd)
+  )
+
+  # Supplied soil_temp that joins no cell-month must abort, whereas a real 0 C
+  # soil temperature stays valid.
+  shifted_st <- syn
+  shifted_st$soil_temp <- dplyr::transmute(
+    syn$temp,
+    lon = .data$lon,
+    lat = .data$lat,
+    year = .data$year + 1L,
+    month = .data$month,
+    temp_soil_c = 8.0
+  )
+  unguarded_st <- testthat::with_mocked_bindings(
+    whep::get_soc_climate_drivers(data = shifted_st),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  expect_supplied_guard(
+    identity = nrow(unguarded_st) == 24L &&
+      all(is.na(unguarded_st$temp_soil_c)),
+    guard = whep::get_soc_climate_drivers(data = shifted_st)
+  )
+
+  freezing_st <- syn
+  freezing_st$soil_temp <- dplyr::transmute(
+    syn$temp,
+    lon = .data$lon,
+    lat = .data$lat,
+    year = .data$year,
+    month = .data$month,
+    temp_soil_c = 0
+  )
+  out_zero_c <- testthat::expect_no_error(
+    whep::get_soc_climate_drivers(data = freezing_st)
+  )
+  testthat::expect_true(all(out_zero_c$temp_soil_c == 0))
+})
+
+testthat::test_that("vacuous or unmatched stand_frac cannot zero-fill water balance", {
+  syn <- .wb_synthetic_monthly()
+  cells <- dplyr::distinct(syn$inputs$prec, lon, lat, year)
+  syn$inputs$cft_consump_water_b <- dplyr::mutate(
+    cells,
+    band = 3L,
+    band_name = "irrigated maize",
+    value = 220
+  )
+  syn$inputs$cft_consump_water_g <- dplyr::mutate(
+    cells,
+    band = 3L,
+    band_name = "irrigated maize",
+    value = 180
+  )
+
+  zero_frac <- syn$inputs
+  zero_frac$stand_frac <- dplyr::mutate(syn$inputs$stand_frac, value = 0)
+  unguarded <- testthat::with_mocked_bindings(
+    whep::build_water_balance(data = zero_frac),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  # Unguarded, zero stand_frac emits no warning, stamps bg:cft_native, closes
+  # the 4-term budget and aet_blue + aet_green == aet, while blue water is 0.
+  expect_supplied_guard(
+    identity = all(unguarded$blue_consump_mm == 0) &&
+      all(unguarded$aet_blue_mm == 0) &&
+      isTRUE(all.equal(
+        unguarded$aet_blue_mm + unguarded$aet_green_mm,
+        unguarded$aet_mm
+      )) &&
+      all(grepl("bg:cft_native", unguarded$method_water, fixed = TRUE)),
+    guard = whep::build_water_balance(data = zero_frac)
+  )
+
+  wrong_year_frac <- syn$inputs
+  wrong_year_frac$stand_frac <- dplyr::mutate(
+    syn$inputs$stand_frac,
+    year = .data$year + 1L
+  )
+  testthat::expect_error(
+    whep::build_water_balance(data = wrong_year_frac),
+    class = "whep_absent_input"
+  )
+
+  # A genuinely all-zero rainfed blue cube carries no positive water to drop.
+  rainfed_zero <- dplyr::mutate(
+    cells,
+    band = 1L,
+    band_name = "rainfed maize",
+    value = 0
+  )
+  testthat::expect_no_error(
+    whep:::.wb_weight_by_stand(
+      rainfed_zero,
+      "consump_blue_mm",
+      zero_frac$stand_frac
+    )
+  )
+})

@@ -486,3 +486,87 @@ testthat::test_that("grazing raw builders run purely on polity_code with parity"
   testthat::expect_equal(fp_mixed$value, fp_pol$value, tolerance = 1e-12)
   testthat::expect_equal(fp_mixed$polity_code, fp_pol$polity_code)
 })
+
+# ---- whep#1034: unmatched or vacuous grazer intake and production ------------
+
+testthat::test_that("unmatched or vacuous grazer_intake cannot yield a silent empty allocation", {
+  inp <- .grazing_inputs()
+
+  # Wrong year on grazer_intake (same polity_code, so even .warn_unattributed_land
+  # stayed silent in build_grazing_feed_footprint).
+  wrong_year <- dplyr::mutate(inp$grazer_intake, year = .data$year + 1L)
+  unguarded_yr <- testthat::with_mocked_bindings(
+    whep::allocate_grazing_to_products(
+      inp$grass_land,
+      wrong_year,
+      inp$livestock_production
+    ),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  expect_supplied_guard(
+    identity = nrow(unguarded_yr) == 0L && sum(unguarded_yr$value) == 0,
+    guard = whep::allocate_grazing_to_products(
+      inp$grass_land,
+      wrong_year,
+      inp$livestock_production
+    )
+  )
+
+  # All-zero intake values.
+  zero_intake <- dplyr::mutate(inp$grazer_intake, value = 0)
+  testthat::expect_error(
+    whep::allocate_grazing_to_products(
+      inp$grass_land,
+      zero_intake,
+      inp$livestock_production
+    ),
+    class = "whep_absent_input"
+  )
+
+  # Empty grazer_intake stays a legitimate empty input (not a key mismatch).
+  testthat::expect_no_error(
+    whep::allocate_grazing_to_products(
+      inp$grass_land,
+      inp$grazer_intake[0, , drop = FALSE],
+      inp$livestock_production
+    )
+  )
+})
+
+testthat::test_that("unmatched eligible livestock_production aborts instead of dropping all grazing land", {
+  inp <- .grazing_inputs()
+  # Eligible production exists, but keyed on mismatched live_anim_code.
+  wrong_anim <- dplyr::mutate(
+    inp$livestock_production,
+    live_anim_code = .data$live_anim_code + 9000L
+  )
+  unguarded <- testthat::with_mocked_bindings(
+    suppressWarnings(
+      whep::allocate_grazing_to_products(
+        inp$grass_land,
+        inp$grazer_intake,
+        wrong_anim
+      )
+    ),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  expect_supplied_guard(
+    identity = nrow(unguarded) == 0L && sum(unguarded$value) == 0,
+    guard = whep::allocate_grazing_to_products(
+      inp$grass_land,
+      inp$grazer_intake,
+      wrong_anim
+    )
+  )
+
+  # Empty livestock_production (no eligible outputs) stays allowed and warns.
+  testthat::expect_warning(
+    out_empty <- whep::allocate_grazing_to_products(
+      inp$grass_land,
+      inp$grazer_intake,
+      inp$livestock_production[0, , drop = FALSE]
+    ),
+    "100% of grazing land"
+  )
+  testthat::expect_equal(nrow(out_empty), 0L)
+})

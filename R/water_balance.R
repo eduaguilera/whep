@@ -726,10 +726,39 @@ get_soc_climate_drivers <- function(
       ),
       by = c("lon", "lat", "year", key)
     ) |>
+    .wb_check_stand_supplied(out_col) |>
     .wb_check_stand_match(out_col, key) |>
     dplyr::mutate(
       weighted = .data$value * dplyr::coalesce(.data$stand_frac, 0)
     )
+}
+
+# Refuse a vacuous or completely unmatched stand_frac on a cube carrying
+# positive water. When every stand fraction is zero, `.wb_check_stand_match()`
+# sees no NA and stays silent while `build_water_balance()` closes the budget
+# with `aet_blue_mm = 0` stamped `bg:cft_native` (whep#1034). Partial
+# mismatches and individual zero-area stands still pass here.
+.wb_check_stand_supplied <- function(joined, out_col) {
+  pos <- joined[which(joined$value > 0), , drop = FALSE]
+  if (nrow(pos) == 0L) {
+    return(joined)
+  }
+  check_inputs_supplied(
+    pos,
+    c(stand_frac = "stand_frac"),
+    details = c(
+      i = paste0(
+        "No positive ",
+        out_col,
+        " row matched a positive {.field stand_frac}, so stand-weighted ",
+        "water would collapse to zero everywhere."
+      ),
+      i = "Check that {.code data$stand_frac} shares the {.field lon},
+           {.field lat}, {.field year} and band vocabulary of the per-CFT
+           cube."
+    )
+  )
+  joined
 }
 
 # An UNMATCHED band is an input defect, never a real zero, so say so before
@@ -1671,6 +1700,7 @@ get_soc_climate_drivers <- function(
       by = c("lon", "lat", "year", "month")
     )
   }
+  .socd_check_assembled(out, soil_temp)
   dplyr::select(
     out,
     lon,
@@ -1693,6 +1723,44 @@ get_soc_climate_drivers <- function(
     method_water_input
   ) |>
     .nb_exit_polity(entered)
+}
+
+# Shifted or vacuous clay, soil_hydraulic or supplied soil_temp left-join to
+# all-NA or all-zero columns while every climate row and month-lattice check
+# still passes (whep#1034). Soil temperature is checked for join presence
+# rather than non-zero values because 0 C is a real temperature.
+.socd_check_assembled <- function(out, soil_temp) {
+  if (nrow(out) == 0L) {
+    return(invisible(NULL))
+  }
+  check_inputs_supplied(
+    out,
+    c(
+      clay = "clay_pct",
+      t_field = "t_field",
+      t_wilt = "t_wilt",
+      porosity = "porosity"
+    ),
+    details = c(
+      i = "Soil texture ({.field clay}) and hydraulic properties
+           ({.field soil_hydraulic}) left-join onto the climate grid on
+           {.field lon} and {.field lat}.",
+      i = "Verify that both inputs use the same grid coordinates and carry
+           positive physical values."
+    )
+  )
+  if (!is.null(soil_temp) && nrow(soil_temp) > 0L) {
+    check_inputs_supplied(
+      tibble::tibble(soil_temp_joined = as.numeric(!is.na(out$temp_soil_c))),
+      c(soil_temp = "soil_temp_joined"),
+      details = c(
+        i = "No supplied {.field soil_temp} row matched the assembled climate
+             grid on {.field lon}, {.field lat}, {.field year} and
+             {.field month}."
+      )
+    )
+  }
+  invisible(NULL)
 }
 
 # Soil temperature for the 0-30 cm carbon pool, depth-weighted across the two
