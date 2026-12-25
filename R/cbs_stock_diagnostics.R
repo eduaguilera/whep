@@ -615,7 +615,10 @@ diagnose_zero_stock_effect <- function(
 
 .cbs_stk_volatility <- function(dt) {
   ord <- data.table::copy(dt)
-  data.table::setorderv(ord, c("polity_code", "item_cbs_code", "year"))
+  data.table::setorderv(
+    ord,
+    c("polity_code", "item_cbs_code", "item_group", "year")
+  )
 
   n <- nrow(ord)
   if (n == 0L) {
@@ -624,6 +627,7 @@ diagnose_zero_stock_effect <- function(
 
   pol <- ord[["polity_code"]]
   itm <- ord[["item_cbs_code"]]
+  grp <- ord[["item_group"]]
   yr <- ord[["year"]]
   ds_o <- ord[["domestic_supply"]]
   ds_z <- ord[["domestic_supply_zero_stock"]]
@@ -632,7 +636,10 @@ diagnose_zero_stock_effect <- function(
   if (n > 1L) {
     same_pol <- (is.na(pol[-1L]) & is.na(pol[-n])) |
       (!is.na(pol[-1L]) & !is.na(pol[-n]) & pol[-1L] == pol[-n])
-    same_ser <- c(FALSE, same_pol & (itm[-1L] == itm[-n]))
+    same_grp <- (is.na(grp[-1L]) & is.na(grp[-n])) |
+      (!is.na(grp[-1L]) & !is.na(grp[-n]) & grp[-1L] == grp[-n])
+    same_ser <- c(FALSE, same_pol & (itm[-1L] == itm[-n]) & same_grp)
+    ser_id <- cumsum(!same_ser)
     consec <- same_ser & c(FALSE, (yr[-1L] - yr[-n]) == 1L)
 
     p_dso <- c(NA_real_, ds_o[-n])
@@ -658,6 +665,8 @@ diagnose_zero_stock_effect <- function(
       dl_prod[ok_lpr] <- log(pr[ok_lpr]) - log(p_pr[ok_lpr])
     }
   } else {
+    same_ser <- FALSE
+    ser_id <- 1L
     consec <- FALSE
     d_obs <- NA_real_
     d_zero <- NA_real_
@@ -668,6 +677,7 @@ diagnose_zero_stock_effect <- function(
   }
 
   ord[, `:=`(
+    .ser_id = ser_id,
     .consec = consec,
     .d_obs = d_obs,
     .d_zero = d_zero,
@@ -692,8 +702,16 @@ diagnose_zero_stock_effect <- function(
       dl_zero = .dl_zero,
       dl_prod = .dl_prod
     ),
-    by = c("polity_code", "item_cbs_code", "item_group")
+    by = ".ser_id"
   ]
+  first_idx <- which(!same_ser)[vol[[".ser_id"]]]
+  vol[, `:=`(
+    polity_code = pol[first_idx],
+    item_cbs_code = itm[first_idx],
+    item_group = grp[first_idx],
+    .ser_id = NULL
+  )]
+  data.table::setcolorder(vol, c("polity_code", "item_cbs_code", "item_group"))
   vol
 }
 
@@ -897,7 +915,12 @@ diagnose_zero_stock_effect <- function(
 .cbs_stk_build_by_polity <- function(panel, vol_dt) {
   sh <- .cbs_stk_agg_shifts(panel, "polity_code")
   vl <- .cbs_stk_agg_vol(vol_dt, "polity_code")
-  out <- merge(sh, vl, by = "polity_code", all.x = TRUE, sort = FALSE)
+  idx <- match(sh[["polity_code"]], vl[["polity_code"]])
+  vol_cols <- setdiff(names(vl), "polity_code")
+  out <- data.table::copy(sh)
+  for (col in vol_cols) {
+    data.table::set(out, j = col, value = vl[[col]][idx])
+  }
   data.table::setorderv(
     out,
     c("total_abs_shift", "polity_code"),

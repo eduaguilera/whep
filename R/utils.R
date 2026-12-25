@@ -2361,6 +2361,7 @@ utils::globalVariables(
     ".rel_shift",
     ".turns_neg",
     ".gt_20pct",
+    ".ser_id",
     ".consec",
     ".d_obs",
     ".d_zero",
