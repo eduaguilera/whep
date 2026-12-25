@@ -529,6 +529,73 @@ read_soil_texture_fao <- function(
   if (bulk_density == "measured") c(base, "t_bulk_density") else base
 }
 
+# Refuse out-of-range HWSD attribute values (such as HWSD2 negative sentinel
+# codes -9..-1 left unrecoded in hwsd_data.csv) instead of letting them enter
+# map-unit means or multiply into bogus positive stocks (whep#1922).
+.check_hwsd_range <- function(
+  attrs,
+  col,
+  min = -Inf,
+  max = Inf,
+  min_inclusive = TRUE,
+  max_inclusive = TRUE
+) {
+  x <- attrs[[col]]
+  low <- if (min_inclusive) x < min else x <= min
+  high <- if (max_inclusive) x > max else x >= max
+  bad <- dplyr::coalesce(low | high | is.infinite(x), FALSE)
+  if (any(bad)) {
+    bounds <- paste0(
+      if (min_inclusive && is.finite(min)) "[" else "(",
+      min,
+      ", ",
+      max,
+      if (max_inclusive && is.finite(max)) "]" else ")"
+    )
+    cli::cli_abort(
+      c(
+        "{sum(bad)} HWSD component{?s} hold{?s/} {.field {col}} outside
+         {bounds}.",
+        i = "Negative values in HWSD2 (such as -9 to -1) are missing-data
+             sentinel codes and must be recoded to NA before derivation."
+      ),
+      class = "whep_hwsd_value"
+    )
+  }
+  attrs
+}
+
+.check_hwsd_soc_values <- function(attrs, bulk_density) {
+  attrs <- attrs |>
+    .check_hwsd_range("share", min = 0, max = 100, min_inclusive = FALSE) |>
+    .check_hwsd_range("t_oc", min = 0, max = 100) |>
+    .check_hwsd_range("t_ref_bulk_density", min = 0, min_inclusive = FALSE) |>
+    .check_hwsd_range("t_gravel", min = 0, max = 100) |>
+    .check_hwsd_range("topsoil_depth_cm", min = 0, min_inclusive = FALSE)
+  if (bulk_density == "measured") {
+    attrs <- .check_hwsd_range(
+      attrs,
+      "t_bulk_density",
+      min = 0,
+      min_inclusive = FALSE
+    )
+  }
+  attrs
+}
+
+# Per-map-unit share-weighted topsoil clay fraction (% weight), used by
+# `.derive_hwsd_clay()` in R/spatial_support.R.
+.derive_map_unit_clay <- function(attrs) {
+  attrs |>
+    .check_hwsd_range("share", min = 0, max = 100, min_inclusive = FALSE) |>
+    .check_hwsd_range("t_clay", min = 0, max = 100) |>
+    dplyr::filter(!is.na(.data$t_clay)) |>
+    dplyr::summarise(
+      clay_pct = stats::weighted.mean(.data$t_clay, .data$share),
+      .by = "mu_global"
+    )
+}
+
 # Per-map-unit topsoil carbon stock (MgC/ha), share-weighted over the map
 # unit's soil components. HWSD 1.2's topsoil is 0-30 cm, so the stock is
 #   t_oc / 100 * bulk [kg/m3] * 0.3 [m] * (1 - gravel)   kg C / m2
@@ -544,13 +611,14 @@ read_soil_texture_fao <- function(
 # instead of dragging it down.
 .derive_map_unit_soc <- function(attrs, bulk_density) {
   attrs |>
+    .check_hwsd_soc_values(bulk_density) |>
     dplyr::mutate(
       bulk = if (bulk_density == "measured") {
         dplyr::coalesce(.data$t_bulk_density, .data$t_ref_bulk_density)
       } else {
         .data$t_ref_bulk_density
       },
-      gravel = dplyr::coalesce(pmin(pmax(.data$t_gravel, 0), 100), 0) / 100
+      gravel = dplyr::coalesce(.data$t_gravel, 0) / 100
     ) |>
     dplyr::filter(!is.na(.data$t_oc), !is.na(.data$bulk)) |>
     dplyr::mutate(
@@ -577,6 +645,7 @@ read_soil_texture_fao <- function(
 # so it leaves the mean; one without carbon is still soil, so it stays in the
 # mass and leaves only the carbon mean.
 .derive_map_unit_soil_mass <- function(attrs, bulk_density) {
+  attrs <- .check_hwsd_soc_values(attrs, bulk_density)
   soils <- attrs |>
     dplyr::mutate(
       bulk = if (bulk_density == "measured") {
@@ -584,7 +653,7 @@ read_soil_texture_fao <- function(
       } else {
         .data$t_ref_bulk_density
       },
-      gravel = dplyr::coalesce(pmin(pmax(.data$t_gravel, 0), 100), 0) / 100
+      gravel = dplyr::coalesce(.data$t_gravel, 0) / 100
     ) |>
     dplyr::filter(!is.na(.data$bulk)) |>
     dplyr::mutate(
@@ -653,6 +722,8 @@ read_soil_texture_fao <- function(
 # class code. Shared by the pH and soil-hydraulic derivations.
 .derive_dominant_texture <- function(hwsd_attr) {
   hwsd_attr |>
+    .check_hwsd_range("share", min = 0, max = 100, min_inclusive = FALSE) |>
+    .check_hwsd_range("t_usda_tex", min = 0, min_inclusive = FALSE) |>
     dplyr::filter(!is.na(.data$t_usda_tex)) |>
     dplyr::summarise(
       tex_share = sum(.data$share, na.rm = TRUE),
@@ -680,6 +751,10 @@ read_soil_texture_fao <- function(
 # its crosswalk cannot reach. On the HWSD2 extract read here every textured
 # row carries a pH (0 of 57,116), so no published grid moves.
 .derive_dominant_soil <- function(hwsd_attr) {
+  hwsd_attr <- hwsd_attr |>
+    .check_hwsd_range("share", min = 0, max = 100, min_inclusive = FALSE) |>
+    .check_hwsd_range("t_usda_tex", min = 0, min_inclusive = FALSE) |>
+    .check_hwsd_range("t_ph_h2o", min = 0, max = 14)
   soils <- hwsd_attr |> dplyr::filter(!is.na(.data$t_usda_tex))
   dom_tex <- .derive_dominant_texture(soils)
   ph_data <- soils |>
@@ -882,6 +957,7 @@ read_soil_texture_fao <- function(
 # listed first in `classes`, so the answer does not depend on row order.
 .derive_dominant_class <- function(components, class_col, classes) {
   components |>
+    .check_hwsd_range("share", min = 0, max = 100, min_inclusive = FALSE) |>
     dplyr::filter(!is.na(.data[[class_col]])) |>
     dplyr::summarise(
       class_share = sum(.data$share, na.rm = TRUE),
@@ -928,6 +1004,7 @@ read_soil_texture_fao <- function(
   units <- .hwsd_histosol_units()
   attrs |>
     .check_hwsd_fractions() |>
+    .check_hwsd_range("t_usda_tex", min = 0, min_inclusive = FALSE) |>
     dplyr::mutate(
       soil_texture_fao = .hwsd_texture_fao_class(
         .data$t_clay,
@@ -1502,7 +1579,7 @@ read_soil_texture_fao <- function(
 # served grids computed by the OLD code indefinitely, with the right schema and
 # plausible values. Same shape as the #384 stale-`.rda` failure.
 .hwsd_cache_algo_version <- function() {
-  "2026-09-08.1"
+  "2026-12-25.1"
 }
 
 .hwsd_cache_key <- function(
