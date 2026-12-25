@@ -136,13 +136,28 @@ diagnose_humified_weighting <- function(
   }
 
   soc_comp <- if (!is.null(checked$climate)) {
-    .chw_compare_soc_march(
+    sc <- .chw_compare_soc_march(
       c_inputs = ci,
       land_use = lu_prep$land_use,
       model = checked$model,
       climate = checked$climate,
       clay = checked$clay
     )
+    sc$summary <- whep_carry_access(
+      sc$summary,
+      c_inputs,
+      cell_polity_march,
+      climate,
+      clay
+    )
+    sc$rows <- whep_carry_access(
+      sc$rows,
+      c_inputs,
+      cell_polity_march,
+      climate,
+      clay
+    )
+    sc
   }
 
   list(
@@ -489,15 +504,21 @@ diagnose_humified_weighting <- function(
 }
 
 .chw_collapse_polities <- function(gid, codes, n_grp) {
-  u_codes <- sort(unique(codes))
-  rk <- data.table::chmatch(codes, u_codes)
-  dt <- unique(data.table::data.table(.g = gid, .r = rk))
+  keep <- !is.na(codes)
+  if (!any(keep)) {
+    return(list(n = integer(n_grp), label = rep(NA_character_, n_grp)))
+  }
+  gid_k <- gid[keep]
+  codes_k <- codes[keep]
+  u_codes <- sort(unique(codes_k))
+  rk <- data.table::chmatch(codes_k, u_codes)
+  dt <- unique(data.table::data.table(.g = gid_k, .r = rk))
   data.table::setorderv(dt, c(".g", ".r"))
 
   dg <- dt[[".g"]]
   dr <- dt[[".r"]]
   counts <- tabulate(dg, nbins = n_grp)
-  res <- rep.int("", n_grp)
+  res <- rep(NA_character_, n_grp)
   non_empty <- which(counts > 0L)
   if (length(non_empty) == 0L) {
     return(list(n = counts, label = res))
@@ -804,6 +825,21 @@ diagnose_humified_weighting <- function(
   area_agg[["area_ha"]][idx]
 }
 
+.chw_safe_max <- function(x) {
+  fin <- x[is.finite(x)]
+  if (length(fin) == 0L) NA_real_ else max(fin)
+}
+
+.chw_safe_mean <- function(x) {
+  fin <- x[is.finite(x)]
+  if (length(fin) == 0L) NA_real_ else mean(fin)
+}
+
+.chw_safe_sum <- function(x) {
+  fin <- x[is.finite(x)]
+  if (length(fin) == 0L) NA_real_ else sum(fin)
+}
+
 .chw_summarise_groups <- function(cells, n_total_cells) {
   if (nrow(cells) == 0L) {
     return(.chw_empty_summary(n_total_cells))
@@ -867,26 +903,18 @@ diagnose_humified_weighting <- function(
       n_affected_groups = as.integer(n_aff),
       n_affected_cells = as.integer(n_aff_cells),
       n_affected_cell_years = as.integer(n_aff_cy),
-      max_abs_hf_diff = max(abs(hf_diff), na.rm = TRUE),
-      mean_abs_hf_diff = mean(abs(hf_diff), na.rm = TRUE),
-      mean_hf_diff = mean(hf_diff, na.rm = TRUE),
-      max_abs_hc_diff_mgc_ha_yr = max(abs(hc_diff), na.rm = TRUE),
-      mean_abs_hc_diff_mgc_ha_yr = mean(abs(hc_diff), na.rm = TRUE),
-      mean_hc_diff_mgc_ha_yr = mean(hc_diff, na.rm = TRUE),
-      total_discrepancy_area_w = sum(disc_a, na.rm = TRUE),
-      max_abs_discrepancy_area_w = max(abs(disc_a), na.rm = TRUE),
-      max_abs_discrepancy_cmass_w = max(abs(disc_c), na.rm = TRUE),
-      net_hc_diff_tgc_yr = if (has_tgc) sum(tgc, na.rm = TRUE) else NA_real_,
-      abs_hc_diff_tgc_yr = if (has_tgc) {
-        sum(abs(tgc), na.rm = TRUE)
-      } else {
-        NA_real_
-      },
-      max_abs_cell_hc_diff_tgc_yr = if (has_tgc) {
-        max(abs(tgc), na.rm = TRUE)
-      } else {
-        NA_real_
-      },
+      max_abs_hf_diff = .chw_safe_max(abs(hf_diff)),
+      mean_abs_hf_diff = .chw_safe_mean(abs(hf_diff)),
+      mean_hf_diff = .chw_safe_mean(hf_diff),
+      max_abs_hc_diff_mgc_ha_yr = .chw_safe_max(abs(hc_diff)),
+      mean_abs_hc_diff_mgc_ha_yr = .chw_safe_mean(abs(hc_diff)),
+      mean_hc_diff_mgc_ha_yr = .chw_safe_mean(hc_diff),
+      total_discrepancy_area_w = .chw_safe_sum(disc_a),
+      max_abs_discrepancy_area_w = .chw_safe_max(abs(disc_a)),
+      max_abs_discrepancy_cmass_w = .chw_safe_max(abs(disc_c)),
+      net_hc_diff_tgc_yr = .chw_safe_sum(tgc),
+      abs_hc_diff_tgc_yr = .chw_safe_sum(abs(tgc)),
+      max_abs_cell_hc_diff_tgc_yr = .chw_safe_max(abs(tgc)),
       mean_annual_net_hc_tgc_yr = mean_ann_net,
       mean_annual_abs_hc_tgc_yr = mean_ann_abs
     ),
@@ -920,7 +948,6 @@ diagnose_humified_weighting <- function(
   disc_a <- cells$discrepancy_area_w
   abs_disc_c <- abs(cells$discrepancy_cmass_w)
   tgc <- cells$humified_c_diff_tgc_yr
-  fin_tgc <- is.finite(tgc)
 
   n_multi <- lengths(idx_list, use.names = FALSE)
   n_aff_g <- vapply(
@@ -931,51 +958,49 @@ diagnose_humified_weighting <- function(
   )
   max_hf <- vapply(
     idx_list,
-    function(i) max(abs_hf[i], na.rm = TRUE),
+    function(i) .chw_safe_max(abs_hf[i]),
     numeric(1L),
     USE.NAMES = FALSE
   )
   mean_hf <- vapply(
     idx_list,
-    function(i) mean(abs_hf[i], na.rm = TRUE),
+    function(i) .chw_safe_mean(abs_hf[i]),
     numeric(1L),
     USE.NAMES = FALSE
   )
   max_hc <- vapply(
     idx_list,
-    function(i) max(abs_hc[i], na.rm = TRUE),
+    function(i) .chw_safe_max(abs_hc[i]),
     numeric(1L),
     USE.NAMES = FALSE
   )
   mean_hc <- vapply(
     idx_list,
-    function(i) mean(abs_hc[i], na.rm = TRUE),
+    function(i) .chw_safe_mean(abs_hc[i]),
     numeric(1L),
     USE.NAMES = FALSE
   )
   tot_da <- vapply(
     idx_list,
-    function(i) sum(disc_a[i], na.rm = TRUE),
+    function(i) .chw_safe_sum(disc_a[i]),
     numeric(1L),
     USE.NAMES = FALSE
   )
   max_dc <- vapply(
     idx_list,
-    function(i) max(abs_disc_c[i], na.rm = TRUE),
+    function(i) .chw_safe_max(abs_disc_c[i]),
     numeric(1L),
     USE.NAMES = FALSE
   )
   net_tgc <- vapply(
     idx_list,
-    function(i) if (any(fin_tgc[i])) sum(tgc[i], na.rm = TRUE) else NA_real_,
+    function(i) .chw_safe_sum(tgc[i]),
     numeric(1L),
     USE.NAMES = FALSE
   )
   abs_tgc <- vapply(
     idx_list,
-    function(i) {
-      if (any(fin_tgc[i])) sum(abs(tgc[i]), na.rm = TRUE) else NA_real_
-    },
+    function(i) .chw_safe_sum(abs(tgc[i])),
     numeric(1L),
     USE.NAMES = FALSE
   )
@@ -1051,29 +1076,30 @@ diagnose_humified_weighting <- function(
   end_rows <- joined[joined$year == end_yr, , drop = FALSE]
   n_aff <- sum(
     abs(joined$stock_diff_mgc_ha) > 1e-12 |
-      abs(joined$rate_diff_mgc_ha) > 1e-12
+      abs(joined$rate_diff_mgc_ha) > 1e-12,
+    na.rm = TRUE
   )
   summary_tbl <- tibble::tibble(
     model = model,
     n_rows = as.integer(nrow(joined)),
     n_affected_rows = as.integer(n_aff),
     max_abs_stock_diff_mgc_ha = if (nrow(joined) > 0L) {
-      max(abs(joined$stock_diff_mgc_ha), na.rm = TRUE)
+      .chw_safe_max(abs(joined$stock_diff_mgc_ha))
     } else {
       0
     },
     mean_abs_stock_diff_mgc_ha = if (nrow(joined) > 0L) {
-      mean(abs(joined$stock_diff_mgc_ha), na.rm = TRUE)
+      .chw_safe_mean(abs(joined$stock_diff_mgc_ha))
     } else {
       0
     },
     max_abs_rate_diff_mgc_ha = if (nrow(joined) > 0L) {
-      max(abs(joined$rate_diff_mgc_ha), na.rm = TRUE)
+      .chw_safe_max(abs(joined$rate_diff_mgc_ha))
     } else {
       0
     },
     max_abs_son_diff_kgn_ha = if (nrow(joined) > 0L) {
-      max(abs(joined$son_diff_kgn_ha), na.rm = TRUE)
+      .chw_safe_max(abs(joined$son_diff_kgn_ha))
     } else {
       0
     },
@@ -1084,7 +1110,11 @@ diagnose_humified_weighting <- function(
       na.rm = TRUE
     )
   )
-  list(model = model, summary = summary_tbl, rows = joined)
+  list(
+    model = model,
+    summary = whep_carry_access(summary_tbl, out_area, out_cmass),
+    rows = whep_carry_access(joined, out_area, out_cmass)
+  )
 }
 
 .chw_empty_cells <- function() {

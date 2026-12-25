@@ -1436,3 +1436,69 @@ testthat::test_that("diagnose_grid_polity_shift rejects malformed coords, geo ke
     class = "whep_grid_diag_invalid_area"
   )
 })
+
+testthat::test_that("diagnose_grid_polity_shift normalizes -0.0 in slow coordinate encoding (S1)", {
+  # Anchor coordinate > 2000 triggers the slow sprintf() path; -1e-9 must match 0
+  area_c <- tibble::tribble(
+    ~lon,   ~lat, ~cropland_ha,
+    2500.0, 50.0, 400,
+    0.0,    0.0,  600
+  )
+  cent <- tibble::tribble(
+    ~lon,   ~lat,  ~polity_code,
+    2500.0, 50.0,  "AAA-1900-2025",
+    -1e-9,  -1e-9, "AAA-1900-2025"
+  )
+  frac <- tibble::tribble(
+    ~lon,   ~lat, ~polity_code,    ~polity_frac,
+    2500.0, 50.0, "AAA-1900-2025", 1.0,
+    0.0,    0.0,  "AAA-1900-2025", 0.5,
+    0.0,    0.0,  "BBB-1900-2025", 0.5
+  )
+
+  d <- whep::diagnose_grid_polity_shift(area_c, cent, frac)
+  sm <- attr(d, "summary")
+  testthat::expect_identical(sm$n_cells_shared, 2L)
+  testthat::expect_identical(sm$n_cells_centroid_only, 0L)
+  testthat::expect_identical(sm$n_cells_fraction_only, 0L)
+  testthat::expect_true(sm$mass_conserved)
+  testthat::expect_equal(sm$total_area_centroid, 1000)
+  testthat::expect_equal(sm$total_area_fraction, 1000)
+  testthat::expect_equal(sm$total_shifted_area, 300)
+})
+
+testthat::test_that("diagnose_grid_polity_shift rejects multi-year centroid_grid and fraction_grid (S2)", {
+  area_c <- tibble::tribble(
+    ~year, ~lon, ~lat,  ~cropland_ha,
+    2010L, 0.25, 50.25, 100,
+    2010L, 0.75, 50.25, 200
+  )
+  cent_1y <- tibble::tribble(
+    ~year, ~lon, ~lat,  ~polity_code,
+    2010L, 0.25, 50.25, "AAA-1900-2025",
+    2010L, 0.75, 50.25, "BBB-1900-2025"
+  )
+  frac_1y <- tibble::tribble(
+    ~year, ~lon, ~lat,  ~polity_code,    ~polity_frac,
+    2010L, 0.25, 50.25, "AAA-1900-2025", 1.0,
+    2010L, 0.75, 50.25, "BBB-1900-2025", 1.0
+  )
+
+  # Single-year grids succeed cleanly
+  d_ok <- whep::diagnose_grid_polity_shift(area_c, cent_1y, frac_1y)
+  testthat::expect_true(attr(d_ok, "summary")$mass_conserved)
+
+  # Multi-year centroid_grid (even with disjoint cells) aborts as multi-year
+  cent_2y <- dplyr::mutate(cent_1y, year = c(2010L, 2011L))
+  testthat::expect_error(
+    whep::diagnose_grid_polity_shift(area_c, cent_2y, frac_1y),
+    class = "whep_grid_diag_multi_year"
+  )
+
+  # Multi-year fraction_grid (even with disjoint cells) aborts as multi-year
+  frac_2y <- dplyr::mutate(frac_1y, year = c(2010L, 2011L))
+  testthat::expect_error(
+    whep::diagnose_grid_polity_shift(area_c, cent_1y, frac_2y),
+    class = "whep_grid_diag_multi_year"
+  )
+})

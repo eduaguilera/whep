@@ -1114,3 +1114,237 @@ testthat::test_that("diagnose_humified_weighting validates climate/clay/march ar
     tolerance = 1e-14
   )
 })
+
+testthat::test_that("diagnose_humified_weighting guards all-NA humified_fraction and Inf C without warnings (C1)", {
+  march <- tibble::tibble(
+    lon = 10.25,
+    lat = 51.25,
+    polity_code = "DEU-1990-2025",
+    year = 1989L,
+    land_use = "cropland",
+    area_ha = 1000
+  )
+
+  # Zero C + all-NA humified_fraction yields NA_real_ (not -Inf or NaN) quietly
+  ci_zero_na <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,  ~c_input_mgc_ha_yr, ~humified_fraction, ~group_area_ha,
+    10.25, 51.25, "F78-1949-1990", 1989L, "cropland", 0,                  NA_real_,           600,
+    10.25, 51.25, "F77-1949-1990", 1989L, "cropland", 0,                  NA_real_,           400
+  )
+  d_zna <- testthat::expect_no_warning(
+    whep::diagnose_humified_weighting(ci_zero_na, march)
+  )
+  is_plain_na <- function(x) is.na(x) && !is.nan(x)
+  testthat::expect_true(is_plain_na(d_zna$summary$max_abs_hf_diff))
+  testthat::expect_true(is_plain_na(d_zna$summary$mean_abs_hf_diff))
+  testthat::expect_true(is_plain_na(d_zna$summary$mean_hf_diff))
+  testthat::expect_true(is_plain_na(d_zna$by_land_use$max_abs_hf_diff))
+  testthat::expect_true(is_plain_na(d_zna$by_land_use$mean_abs_hf_diff))
+
+  # Infinite C makes all diffs/discrepancies non-finite -> NA_real_, 0 warnings
+  ci_inf <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,  ~c_input_mgc_ha_yr, ~humified_fraction, ~group_area_ha,
+    10.25, 51.25, "F78-1949-1990", 1989L, "cropland", Inf,                0.10,               600,
+    10.25, 51.25, "F77-1949-1990", 1989L, "cropland", Inf,                0.35,               400
+  )
+  d_inf <- testthat::expect_no_warning(
+    whep::diagnose_humified_weighting(ci_inf, march)
+  )
+  sum_na_cols <- c(
+    "max_abs_hf_diff",
+    "mean_abs_hf_diff",
+    "mean_hf_diff",
+    "max_abs_hc_diff_mgc_ha_yr",
+    "mean_abs_hc_diff_mgc_ha_yr",
+    "mean_hc_diff_mgc_ha_yr",
+    "total_discrepancy_area_w",
+    "max_abs_discrepancy_area_w",
+    "max_abs_discrepancy_cmass_w",
+    "net_hc_diff_tgc_yr",
+    "abs_hc_diff_tgc_yr",
+    "max_abs_cell_hc_diff_tgc_yr"
+  )
+  for (nm in sum_na_cols) {
+    testthat::expect_true(is_plain_na(d_inf$summary[[nm]]), info = nm)
+  }
+  lu_na_cols <- c(
+    "max_abs_hf_diff",
+    "mean_abs_hf_diff",
+    "max_abs_hc_diff_mgc_ha_yr",
+    "mean_abs_hc_diff_mgc_ha_yr",
+    "total_discrepancy_area_w",
+    "max_abs_discrepancy_cmass_w",
+    "net_hc_diff_tgc_yr",
+    "abs_hc_diff_tgc_yr"
+  )
+  for (nm in lu_na_cols) {
+    testthat::expect_true(is_plain_na(d_inf$by_land_use[[nm]]), info = nm)
+  }
+})
+
+testthat::test_that("diagnose_humified_weighting carries restricted access onto soc_comparison (C2)", {
+  ci <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,  ~c_input_mgc_ha_yr, ~humified_fraction, ~group_area_ha,
+    10.25, 51.25, "F78-1949-1990", 1989L, "cropland", 1.0,                0.10,               600,
+    10.25, 51.25, "F77-1949-1990", 1989L, "cropland", 5.0,                0.35,               400
+  )
+  march <- tibble::tibble(
+    lon = 10.25,
+    lat = 51.25,
+    polity_code = "DEU-1990-2025",
+    year = 1989L,
+    land_use = "cropland",
+    area_ha = 1000
+  )
+  clim <- tibble::tibble(
+    lon = 10.25,
+    lat = 51.25,
+    polity_code = "DEU-1990-2025",
+    year = 1989L,
+    climate_modifier = 0.85
+  )
+  clay_tbl <- tibble::tibble(lon = 10.25, lat = 51.25, clay_pct = 22.0)
+
+  testthat::local_mocked_bindings(
+    build_carbon_balance = function(
+      model,
+      data,
+      humified_weighting,
+      block_years
+    ) {
+      shift <- if (identical(humified_weighting, "c_mass")) 1.5 else 0
+      tibble::tibble(
+        lon = 10.25,
+        lat = 51.25,
+        polity_code = "DEU-1990-2025",
+        land_use = "cropland",
+        year = 1989L,
+        area_ha = 1000,
+        stock_mgc_ha = 40 + shift,
+        rate_mgc_ha = 0.2 + shift / 10,
+        son_change_kgn_ha = 10 + shift
+      )
+    },
+    .package = "whep"
+  )
+
+  # Unrestricted inputs stay unmarked
+  d_pub <- whep::diagnose_humified_weighting(
+    ci,
+    march,
+    climate = clim,
+    clay = clay_tbl
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(d_pub$soc_comparison$summary),
+    "unknown"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(d_pub$soc_comparison$rows),
+    "unknown"
+  )
+
+  # Restricted provenance on any of the 4 inputs propagates to summary and rows
+  mark_r <- function(df) dplyr::mutate(df, data_access = "restricted")
+  cases <- list(
+    c_inputs = list(
+      ci = mark_r(ci),
+      march = march,
+      clim = clim,
+      clay = clay_tbl
+    ),
+    march = list(
+      ci = ci,
+      march = mark_r(march),
+      clim = clim,
+      clay = clay_tbl
+    ),
+    climate = list(
+      ci = ci,
+      march = march,
+      clim = mark_r(clim),
+      clay = clay_tbl
+    ),
+    clay = list(
+      ci = ci,
+      march = march,
+      clim = clim,
+      clay = mark_r(clay_tbl)
+    )
+  )
+  for (nm in names(cases)) {
+    inp <- cases[[nm]]
+    d_r <- whep::diagnose_humified_weighting(
+      inp$ci,
+      inp$march,
+      climate = inp$clim,
+      clay = inp$clay
+    )
+    testthat::expect_identical(
+      whep::whep_data_access(d_r$soc_comparison$summary),
+      "restricted",
+      info = paste("summary:", nm)
+    )
+    testthat::expect_identical(
+      whep::whep_data_access(d_r$soc_comparison$rows),
+      "restricted",
+      info = paste("rows:", nm)
+    )
+    testthat::expect_error(
+      whep::whep_assert_publishable(d_r$soc_comparison$summary),
+      class = "whep_restricted_publish"
+    )
+    testthat::expect_error(
+      whep::whep_assert_publishable(d_r$soc_comparison$rows),
+      class = "whep_restricted_publish"
+    )
+  }
+})
+
+testthat::test_that(".chw_collapse_polities excludes NA codes cleanly (C3)", {
+  ci <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,  ~c_input_mgc_ha_yr, ~humified_fraction, ~group_area_ha,
+    10.25, 51.25, NA_character_,   1989L, "cropland", 1.0,                0.10,               600,
+    10.25, 51.25, "AAA-1900-2000", 1989L, "cropland", 5.0,                0.35,               400,
+    11.25, 51.25, NA_character_,   1989L, "cropland", 2.0,                0.15,               500,
+    11.25, 51.25, NA_character_,   1989L, "cropland", 4.0,                0.25,               500,
+    12.25, 51.25, NA_character_,   1989L, "cropland", 1.5,                0.10,               300,
+    12.25, 51.25, "BBB-1900-2000", 1989L, "cropland", 3.0,                0.20,               300,
+    12.25, 51.25, "AAA-1900-2000", 1989L, "cropland", 4.5,                0.30,               400
+  )
+  march <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,  ~area_ha,
+    10.25, 51.25, "DEU-1990-2025", 1989L, "cropland", 1000,
+    11.25, 51.25, "DEU-1990-2025", 1989L, "cropland", 1000,
+    12.25, 51.25, "DEU-1990-2025", 1989L, "cropland", 1000
+  )
+  d <- whep::diagnose_humified_weighting(ci, march)
+
+  g1 <- dplyr::filter(d$cells, .data$lon == 10.25)
+  g2 <- dplyr::filter(d$cells, .data$lon == 11.25)
+  g3 <- dplyr::filter(d$cells, .data$lon == 12.25)
+
+  testthat::expect_identical(g1$n_input_polities, 1L)
+  testthat::expect_identical(g1$input_polities, "AAA-1900-2000")
+  testthat::expect_identical(g2$n_input_polities, 0L)
+  testthat::expect_identical(g2$input_polities, NA_character_)
+  testthat::expect_identical(g3$n_input_polities, 2L)
+  testthat::expect_identical(g3$input_polities, "AAA-1900-2000;BBB-1900-2000")
+
+  # Direct helper check: all-NA input across all groups and 4+ codes with NA
+  all_na <- whep:::.chw_collapse_polities(
+    c(1L, 1L, 2L),
+    c(NA_character_, NA_character_, NA_character_),
+    2L
+  )
+  testthat::expect_identical(all_na$n, c(0L, 0L))
+  testthat::expect_identical(all_na$label, c(NA_character_, NA_character_))
+
+  many <- whep:::.chw_collapse_polities(
+    c(1L, 1L, 1L, 1L, 1L),
+    c(NA_character_, "D", "B", "A", "C"),
+    1L
+  )
+  testthat::expect_identical(many$n, 4L)
+  testthat::expect_identical(many$label, "A;B;C;D")
+})
