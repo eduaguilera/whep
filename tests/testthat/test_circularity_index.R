@@ -348,3 +348,397 @@ test_that("create_finn_indicator handles empty input, NA keys, dt immutability, 
   expect_true(is.na(out$year[2L]))
   expect_true(is.na(out$finn_index[2L]))
 })
+
+
+# create_finn_indicator: example, default loader, parity, invariants ----------
+
+test_that("create_finn_indicator(example = TRUE) returns bounded fixture offline", {
+  testthat::local_mocked_bindings(
+    create_n_prov_destiny = function(...) {
+      cli::cli_abort("Should not read remote data when example = TRUE.")
+    },
+    .package = "whep"
+  )
+
+  ex <- whep::create_finn_indicator(example = TRUE)
+
+  expect_s3_class(ex, "tbl_df")
+  expect_identical(names(ex), c("year", "province_name", "finn_index"))
+  expect_gt(nrow(ex), 0L)
+  expect_false(anyNA(ex$finn_index))
+  expect_true(all(ex$finn_index >= 0 & ex$finn_index <= 1))
+
+  testthat::skip_if_not_installed("pointblank")
+  pointblank::expect_col_exists(ex, c("year", "province_name", "finn_index"))
+  pointblank::expect_col_vals_between(ex, "finn_index", left = 0, right = 1)
+})
+
+test_that("create_finn_indicator(NULL) delegates to create_n_prov_destiny", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  stub_flows <- whep::whep_carry_access(
+    tibble::tribble(
+      ~year, ~province_name, ~origin,     ~destiny,                      ~mg_n,
+      2005L, "Zaragoza",     "Synthetic", "Cropland",                    100,
+      2005L, "Zaragoza",     "Cropland",  "livestock_rum",                40,
+      2005L, "Zaragoza",     "Livestock", "Cropland",                     10,
+      2005L, "Zaragoza",     "Cropland",  "population_food",              20,
+      2005L, "Zaragoza",     "Deposition","semi_natural_agroecosystems",   5,
+      1990L, "Albacete",     "Synthetic", "Cropland",                     50,
+      1990L, "Albacete",     "Deposition","semi_natural_agroecosystems",  20,
+      1990L, "Albacete",     "Outside",   "livestock_mono",               10,
+      1990L, "Albacete",     "Fish",      "population_other_uses",         5
+    ),
+    tag
+  )
+
+  testthat::local_mocked_bindings(
+    create_n_prov_destiny = function() stub_flows,
+    .package = "whep"
+  )
+
+  out <- whep::create_finn_indicator()
+
+  expect_identical(out$year, c(1990L, 2005L))
+  expect_identical(out$province_name, c("Albacete", "Zaragoza"))
+  expect_equal(out$finn_index[1L], 0)
+  expect_equal(out$finn_index[2L], (110 + 40) * (1 - 10 / 11) / 175)
+  expect_true(inherits(out, "whep_restricted_tbl"))
+  expect_equal(whep::whep_data_access(out), "restricted")
+})
+
+test_that("create_finn_indicator matches .finn_for_group across all destinies and cycles", {
+  # Unsorted multi-year, multi-province fixture exercising:
+  # - 2010 B: 2-cycle + 3-cycle + self-loop + all 7 destinies + duplicate rows
+  #   + NA mg_n + ignored external/non-compartment rows.
+  # - 2010 A: acyclic internal DAG (Cropland -> Livestock -> People) -> FCI = 0.
+  # - 2000 B: external inputs only (no internal flows) -> FCI = 0.
+  # - 2000 A: missing People inflow -> FCI = NA.
+  flows <- tibble::tribble(
+    ~year, ~province_name, ~origin,                       ~destiny,                      ~mg_n,
+    2010L, "B",            "Synthetic",                   "Cropland",                     60,
+    2010L, "B",            "Fixation",                    "Cropland",                     40,
+    2010L, "B",            "Cropland",                    "Cropland",                     10,
+    2010L, "B",            "Cropland",                    "livestock_rum",                25,
+    2010L, "B",            "Cropland",                    "livestock_mono",               15,
+    2010L, "B",            "Cropland",                    "livestock_mono",               NA,
+    2010L, "B",            "Livestock",                   "Cropland",                     12,
+    2010L, "B",            "Livestock",                   "semi_natural_agroecosystems",   8,
+    2010L, "B",            "Deposition",                  "semi_natural_agroecosystems",  12,
+    2010L, "B",            "semi_natural_agroecosystems", "livestock_rum",                 5,
+    2010L, "B",            "Cropland",                    "population_food",              15,
+    2010L, "B",            "Cropland",                    "population_food_inedible",      5,
+    2010L, "B",            "Livestock",                   "population_other_uses",         4,
+    2010L, "B",            "Fish",                        "population_food",               6,
+    2010L, "B",            "Agro-industry",               "livestock_mono",               10,
+    2010L, "B",            "People",                      "Cropland",                      6,
+    2010L, "B",            "Cropland",                    "Export_outside",               99,
+    2010L, "B",            "Unlisted_source",             "Cropland",                     99,
+    2010L, "A",            "Synthetic",                   "Cropland",                    100,
+    2010L, "A",            "Deposition",                  "semi_natural_agroecosystems",  20,
+    2010L, "A",            "Cropland",                    "livestock_rum",                30,
+    2010L, "A",            "Livestock",                   "population_food_inedible",     10,
+    2000L, "B",            "Outside",                     "Cropland",                     40,
+    2000L, "B",            "Deposition",                  "semi_natural_agroecosystems",  10,
+    2000L, "B",            "Agro-industry",               "livestock_mono",               15,
+    2000L, "B",            "Fish",                        "population_other_uses",         5,
+    2000L, "A",            "Synthetic",                   "Cropland",                     80,
+    2000L, "A",            "Deposition",                  "semi_natural_agroecosystems",  10,
+    2000L, "A",            "Cropland",                    "livestock_rum",                20
+  )
+
+  out <- whep::create_finn_indicator(flows)
+  mapping <- whep:::.finn_mapping()
+
+  ref <- flows |>
+    dplyr::group_by(year, province_name) |>
+    dplyr::group_map(\(df, keys) whep:::.finn_for_group(df, keys, mapping)) |>
+    dplyr::bind_rows() |>
+    dplyr::arrange(year, province_name)
+
+  expect_equal(out$year, ref$year)
+  expect_equal(out$province_name, ref$province_name)
+  expect_equal(out$finn_index, ref$finn_index, tolerance = 1e-12)
+
+  # Exact boundary expectations per group.
+  expect_true(is.na(out$finn_index[1L]))
+  expect_equal(out$finn_index[2L], 0)
+  expect_equal(out$finn_index[3L], 0, tolerance = 1e-12)
+  expect_gt(out$finn_index[4L], 0)
+  expect_lt(out$finn_index[4L], 1)
+
+  # Scale invariance: multiplying every flow by a positive constant keeps FCI identical.
+  scaled <- dplyr::mutate(flows, mg_n = mg_n * 17.5)
+  out_scaled <- whep::create_finn_indicator(scaled)
+  expect_equal(out_scaled$finn_index, out$finn_index, tolerance = 1e-12)
+})
+
+test_that("Finn index satisfies throughput identity and returns NA on singular/non-positive cycles", {
+  # Exact throughput identity on a 4-compartment system with self-loop and cycles:
+  # FCI == sum(T_i * (1 - 1 / diag((I - G)^-1)_i)) / sum(T_i)
+  comps <- c("C", "S", "L", "P")
+  fm <- matrix(
+    c(
+      5,
+      0,
+      30,
+      15,
+      0,
+      0,
+      10,
+      0,
+      12,
+      4,
+      0,
+      8,
+      6,
+      0,
+      0,
+      0
+    ),
+    nrow = 4L,
+    byrow = TRUE,
+    dimnames = list(comps, comps)
+  )
+  z <- stats::setNames(c(80, 16, 10, 7), comps)
+  th <- z + colSums(fm)
+  g_mat <- sweep(fm, 2L, th, "/")
+  l_diag <- diag(solve(diag(4L) - g_mat))
+  expected_fci <- sum(th * (1 - 1 / l_diag)) / sum(th)
+
+  got <- whep:::.calculate_finn(fm, z)
+  expect_equal(got, expected_fci, tolerance = 1e-12)
+  expect_gte(got, 0)
+  expect_lt(got, 1)
+
+  # Purely closed loop (z == 0 on cycling pair -> singular I - G) returns NA.
+  closed_df <- tibble::tribble(
+    ~year, ~province_name, ~origin,     ~destiny,                      ~mg_n,
+    2000L, "Closed",       "Cropland",  "livestock_rum",               10,
+    2000L, "Closed",       "Livestock", "Cropland",                    10,
+    2000L, "Closed",       "Deposition","semi_natural_agroecosystems",  5,
+    2000L, "Closed",       "Fish",      "population_food",              5
+  )
+  expect_true(is.na(whep::create_finn_indicator(closed_df)$finn_index))
+
+  # Spectral radius > 1 yielding negative Leontief diagonal (d <= 0) returns NA
+  # in both .calculate_finn() and create_finn_indicator().
+  neg_fm <- matrix(20, 1L, 1L, dimnames = list("A", "A"))
+  neg_z <- stats::setNames(-10, "A")
+  expect_true(is.na(whep:::.calculate_finn(neg_fm, neg_z)))
+
+  neg_df <- tibble::tribble(
+    ~year, ~province_name, ~origin,     ~destiny,                      ~mg_n,
+    2000L, "Neg",          "Synthetic", "Cropland",                   -10,
+    2000L, "Neg",          "Cropland",  "Cropland",                    20,
+    2000L, "Neg",          "Deposition","semi_natural_agroecosystems",  5,
+    2000L, "Neg",          "Outside",   "livestock_rum",                5,
+    2000L, "Neg",          "Fish",      "population_food",              5
+  )
+  expect_true(is.na(whep::create_finn_indicator(neg_df)$finn_index))
+
+  # Negative cancellation yielding zero throughflow returns NA.
+  zero_th_df <- tibble::tribble(
+    ~year, ~province_name, ~origin,     ~destiny,                      ~mg_n,
+    2000L, "Zero",         "Synthetic", "Cropland",                    10,
+    2000L, "Zero",         "Livestock", "Cropland",                   -10,
+    2000L, "Zero",         "Deposition","semi_natural_agroecosystems",  5,
+    2000L, "Zero",         "Outside",   "livestock_rum",                5,
+    2000L, "Zero",         "Fish",      "population_food",              5
+  )
+  expect_true(is.na(whep::create_finn_indicator(zero_th_df)$finn_index))
+})
+
+
+# period helpers and plot_finn_circularity ------------------------------------
+
+test_that(".assign_period_label enforces exact closed era boundaries", {
+  yrs <- tibble::tibble(
+    year = c(
+      1859L,
+      1860L,
+      1870L,
+      1871L,
+      1924L,
+      1925L,
+      1935L,
+      1936L,
+      1959L,
+      1960L,
+      1970L,
+      1971L,
+      2012L,
+      2013L,
+      2023L,
+      2024L
+    )
+  )
+
+  out <- whep:::.assign_period_label(yrs)
+
+  expect_equal(
+    out$year,
+    c(1860L, 1870L, 1925L, 1935L, 1960L, 1970L, 2013L, 2023L)
+  )
+  expect_equal(
+    out$period_label,
+    c(
+      "1860-1870",
+      "1860-1870",
+      "1925-1935",
+      "1925-1935",
+      "1960-1970",
+      "1960-1970",
+      "2013-2023",
+      "2013-2023"
+    )
+  )
+})
+
+test_that(".finn_fci_summary computes exact mean and interquartile bounds", {
+  df <- tibble::tribble(
+    ~year, ~Typology_base,                ~finn_index,
+    1960,  "Semi-natural agroecosystems", 0.10,
+    1960,  "Semi-natural agroecosystems", 0.20,
+    1960,  "Semi-natural agroecosystems", 0.30,
+    1960,  "Semi-natural agroecosystems", NA_real_
+  )
+
+  res <- whep:::.finn_fci_summary(df)
+  expect_equal(nrow(res), 1L)
+  expect_equal(res$mean_fci, 0.20)
+  expect_equal(unname(res$q25), 0.15)
+  expect_equal(unname(res$q75), 0.25)
+})
+
+test_that("plot_finn_circularity builds all three panels, strips suffixes, and handles gaps", {
+  testthat::skip_if_not_installed("ggplot2")
+
+  # Typology A has 0 in 1860-1870 (tests prev_fci == 0 -> NA change_pct) and
+  # skips 1960-1970 (tests gap -> NA change_pct in 2013-2023, no backward jump).
+  # Typology B spans all four eras and carries NA rows that must be filtered.
+  finn_df <- tibble::tribble(
+    ~year, ~province_name, ~finn_index,
+    1865L, "P1",           0.00,
+    1865L, "P2",           0.10,
+    1930L, "P1",           0.20,
+    1930L, "P2",           0.20,
+    1965L, "P2",           0.15,
+    2018L, "P1",           0.10,
+    2018L, "P2",           0.075,
+    2018L, "P3",           NA_real_,
+    2018L, "P4",           0.12
+  )
+  typo_df <- tibble::tribble(
+    ~year, ~province_name, ~Typology_base,
+    1865L, "P1",           "Specialized cropping systems (intensive)",
+    1865L, "P2",           "Semi-natural agroecosystems",
+    1930L, "P1",           "Specialized cropping systems (extensive)",
+    1930L, "P2",           "Semi-natural agroecosystems",
+    1965L, "P2",           "Semi-natural agroecosystems",
+    2018L, "P1",           "Specialized cropping systems (intensive)",
+    2018L, "P2",           "Semi-natural agroecosystems",
+    2018L, "P3",           "Semi-natural agroecosystems",
+    2018L, "P4",           NA_character_
+  )
+
+  plots <- whep::plot_finn_circularity(
+    periods = c(1865, 1930, 1965, 2018),
+    finn_data = finn_df,
+    typologies = typo_df
+  )
+
+  expect_named(plots, c("evolution", "periods", "change"))
+  expect_s3_class(plots$evolution, "ggplot")
+  expect_s3_class(plots$periods, "ggplot")
+  expect_s3_class(plots$change, "ggplot")
+
+  # Intensive/extensive suffixes stripped so P1 collapses into one typology.
+  evo_data <- plots$evolution$data
+  expect_setequal(
+    unique(evo_data$Typology_base),
+    c("Specialized cropping systems", "Semi-natural agroecosystems")
+  )
+
+  # Verify exact change_pct math and gap/zero-denominator guards.
+  chg_data <- plots$change$data
+  sn_1930 <- dplyr::filter(
+    chg_data,
+    .data$Typology_base == "Semi-natural agroecosystems",
+    .data$period_label == "1925-1935"
+  )
+  sn_1965 <- dplyr::filter(
+    chg_data,
+    .data$Typology_base == "Semi-natural agroecosystems",
+    .data$period_label == "1960-1970"
+  )
+  sn_2018 <- dplyr::filter(
+    chg_data,
+    .data$Typology_base == "Semi-natural agroecosystems",
+    .data$period_label == "2013-2023"
+  )
+  sc_1930 <- dplyr::filter(
+    chg_data,
+    .data$Typology_base == "Specialized cropping systems",
+    .data$period_label == "1925-1935"
+  )
+  sc_2018 <- dplyr::filter(
+    chg_data,
+    .data$Typology_base == "Specialized cropping systems",
+    .data$period_label == "2013-2023"
+  )
+  expect_equal(sn_1930$change_pct, 100)
+  expect_equal(sn_1965$change_pct, -25)
+  expect_equal(sn_2018$change_pct, -50)
+  expect_true(is.na(sc_1930$change_pct))
+  expect_true(is.na(sc_2018$change_pct))
+
+  # All three ggplot objects render cleanly via ggplot_build().
+  expect_no_error(suppressWarnings(ggplot2::ggplot_build(plots$evolution)))
+  expect_no_error(suppressWarnings(ggplot2::ggplot_build(plots$periods)))
+  expect_no_error(suppressWarnings(ggplot2::ggplot_build(plots$change)))
+})
+
+test_that("plot_finn_circularity computes finn_data and typologies via defaults when NULL", {
+  testthat::skip_if_not_installed("ggplot2")
+
+  stub_flows <- tibble::tribble(
+    ~year, ~province_name, ~origin,     ~destiny,                      ~mg_n,
+    1865L, "P1",           "Synthetic", "Cropland",                    100,
+    1865L, "P1",           "Cropland",  "livestock_rum",                40,
+    1865L, "P1",           "Livestock", "Cropland",                     10,
+    1865L, "P1",           "Cropland",  "population_food",              20,
+    1865L, "P1",           "Deposition","semi_natural_agroecosystems",   5,
+    1930L, "P1",           "Synthetic", "Cropland",                    100,
+    1930L, "P1",           "Cropland",  "livestock_rum",                40,
+    1930L, "P1",           "Livestock", "Cropland",                      5,
+    1930L, "P1",           "Cropland",  "population_food",              20,
+    1930L, "P1",           "Deposition","semi_natural_agroecosystems",   5
+  )
+  stub_typo <- tibble::tribble(
+    ~year, ~province_name, ~Typology_base,                ~extra_col,
+    1865,  "P1",           "Semi-natural agroecosystems", "keep_ignored",
+    1930,  "P1",           "Semi-natural agroecosystems", "keep_ignored"
+  )
+
+  testthat::local_mocked_bindings(
+    create_typo_ts_plot = function() stub_typo,
+    .package = "whep"
+  )
+
+  plots <- whep::plot_finn_circularity(
+    periods = c(1865, 1930),
+    finn_data = NULL,
+    n_prov_destiny = stub_flows,
+    typologies = NULL
+  )
+
+  expect_named(plots, c("evolution", "periods", "change"))
+  expect_equal(nrow(plots$evolution$data), 2L)
+  expect_gt(
+    plots$evolution$data$mean_fci[plots$evolution$data$year == 1865],
+    plots$evolution$data$mean_fci[plots$evolution$data$year == 1930]
+  )
+  expect_no_error(suppressWarnings(ggplot2::ggplot_build(plots$evolution)))
+})

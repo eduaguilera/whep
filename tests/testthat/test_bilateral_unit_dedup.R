@@ -549,3 +549,313 @@ testthat::test_that("flow-direction unit policy validates inputs and handles edg
     class = "whep_bud_missing_cols"
   )
 })
+
+assert_bud_conserved <- function(diag) {
+  testthat::expect_named(
+    diag,
+    c("by_year_item_unit", "by_unit", "ipf_shifts", "summary")
+  )
+  yiu <- diag$by_year_item_unit
+  bu <- diag$by_unit
+  ipf <- diag$ipf_shifts
+  s <- diag$summary
+
+  testthat::expect_equal(nrow(s), 1L)
+  testthat::expect_equal(
+    yiu$n_rows_legacy + yiu$n_rows_dropped,
+    yiu$n_rows_by_unit
+  )
+  testthat::expect_equal(
+    yiu$value_legacy + yiu$value_dropped,
+    yiu$value_by_unit,
+    tolerance = 1e-12
+  )
+  testthat::expect_true(all(yiu$n_rows_dropped >= 0L))
+  testthat::expect_true(all(
+    yiu$share_value_dropped >= 0 & yiu$share_value_dropped <= 1
+  ))
+
+  testthat::expect_equal(
+    bu$n_rows_legacy + bu$n_rows_dropped,
+    bu$n_rows_by_unit
+  )
+  testthat::expect_equal(
+    bu$value_legacy + bu$value_dropped,
+    bu$value_by_unit,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    bu$n_live_items_affected + bu$n_non_live_items_affected,
+    bu$n_items_affected
+  )
+
+  testthat::expect_equal(as.integer(sum(bu$n_rows_legacy)), s$n_rows_legacy)
+  testthat::expect_equal(as.integer(sum(bu$n_rows_by_unit)), s$n_rows_by_unit)
+  testthat::expect_equal(as.integer(sum(bu$n_rows_dropped)), s$n_rows_dropped)
+  testthat::expect_equal(s$n_rows_legacy + s$n_rows_dropped, s$n_rows_by_unit)
+  testthat::expect_equal(
+    s$n_rows_dropped_heads + s$n_rows_dropped_tonnes + s$n_rows_dropped_other,
+    s$n_rows_dropped
+  )
+  testthat::expect_equal(
+    s$n_live_items_affected + s$n_non_live_items_affected,
+    s$n_items_affected
+  )
+  testthat::expect_equal(s$n_matrices_evaluated, nrow(ipf))
+  testthat::expect_equal(
+    s$n_matrices_shifted,
+    as.integer(sum(ipf$shares_shifted))
+  )
+  fin_tvd <- ipf$export_weighted_tvd[!is.na(ipf$export_weighted_tvd)]
+  testthat::expect_true(all(fin_tvd >= 0 & fin_tvd <= 1))
+}
+
+testthat::test_that("diagnose_bilateral_unit_dedup supports match_single_unit, compute_ipf = FALSE, and disjoint CBS", {
+  raw <- .bud_test_raw_btd()
+  cbs <- .bud_test_cbs_2016()
+
+  # match_single_unit seeding runs cleanly and records method_seed_unit.
+  d_msu <- whep::diagnose_bilateral_unit_dedup(
+    raw,
+    cbs,
+    method_seed_unit = "match_single_unit"
+  )
+  assert_bud_conserved(d_msu)
+  testthat::expect_equal(d_msu$summary$method_seed_unit, "match_single_unit")
+  testthat::expect_true(all(
+    d_msu$ipf_shifts$method_seed_unit == "match_single_unit"
+  ))
+  testthat::expect_equal(nrow(d_msu$ipf_shifts), 2L)
+
+  # compute_ipf = FALSE with CBS supplied skips IPF while preserving has_cbs = TRUE.
+  d_no_ipf <- whep::diagnose_bilateral_unit_dedup(
+    raw,
+    cbs,
+    compute_ipf = FALSE
+  )
+  assert_bud_conserved(d_no_ipf)
+  testthat::expect_true(d_no_ipf$summary$has_cbs)
+  testthat::expect_equal(nrow(d_no_ipf$ipf_shifts), 0L)
+  testthat::expect_equal(d_no_ipf$summary$n_matrices_evaluated, 0L)
+  testthat::expect_true(is.na(d_no_ipf$summary$max_export_weighted_tvd))
+
+  # Non-overlapping CBS (different year) with compute_ipf = TRUE returns 0-row ipf_shifts.
+  cbs_other_yr <- dplyr::mutate(cbs, year = 1999L)
+  d_disj <- whep::diagnose_bilateral_unit_dedup(
+    raw,
+    cbs_other_yr,
+    compute_ipf = TRUE
+  )
+  assert_bud_conserved(d_disj)
+  testthat::expect_true(d_disj$summary$has_cbs)
+  testthat::expect_equal(nrow(d_disj$ipf_shifts), 0L)
+  testthat::expect_true(is.na(d_disj$summary$max_export_weighted_tvd))
+})
+
+testthat::test_that("diagnose_bilateral_unit_dedup resolves legacy area_code inputs and empty post-clean tables", {
+  # 68 = France, 79 = Germany (2016)
+  raw_area <- tibble::tribble(
+    ~year, ~area_code, ~area_code_partner, ~element, ~item_cbs_code, ~unit,    ~value,
+    2016L, 68L,        79L,                "export", 1053L,          "heads",  10000,
+    2016L, 79L,        68L,                "import", 1053L,          "tonnes", 20
+  )
+  cbs_area <- tibble::tribble(
+    ~year, ~item_cbs_code, ~area_code, ~unit,   ~export, ~import,
+    2016L, 1053L,          68L,        "heads", 10000,   0,
+    2016L, 1053L,          79L,        "heads", 0,       10000
+  )
+
+  d_area <- whep::diagnose_bilateral_unit_dedup(raw_area, cbs_area)
+  assert_bud_conserved(d_area)
+  testthat::expect_equal(d_area$summary$n_rows_input, 2L)
+  testthat::expect_equal(d_area$summary$n_rows_legacy, 1L)
+  testthat::expect_equal(d_area$summary$n_rows_by_unit, 2L)
+  testthat::expect_equal(d_area$summary$n_rows_dropped, 1L)
+  testthat::expect_equal(d_area$summary$n_rows_dropped_tonnes, 1L)
+  testthat::expect_equal(d_area$summary$n_matrices_evaluated, 1L)
+
+  # Non-empty raw btd whose legacy area codes all resolve to NA yields 0-row
+  # clean_by_unit while faithfully reporting n_rows_input == 2L.
+  raw_na_area <- tibble::tribble(
+    ~year, ~area_code,  ~area_code_partner, ~element, ~item_cbs_code, ~unit,    ~value,
+    2016L, NA_integer_, 79L,                "export", 1053L,          "heads",  10000,
+    2016L, 79L,         NA_integer_,        "import", 1053L,          "tonnes", 20
+  )
+  d_empty_clean <- suppressWarnings(
+    whep::diagnose_bilateral_unit_dedup(raw_na_area, cbs_area)
+  )
+  assert_bud_conserved(d_empty_clean)
+  testthat::expect_equal(d_empty_clean$summary$n_rows_input, 2L)
+  testthat::expect_equal(d_empty_clean$summary$n_rows_by_unit, 0L)
+  testthat::expect_equal(d_empty_clean$summary$n_rows_dropped, 0L)
+  testthat::expect_true(d_empty_clean$summary$has_cbs)
+  testthat::expect_equal(nrow(d_empty_clean$by_year_item_unit), 0L)
+  testthat::expect_equal(nrow(d_empty_clean$by_unit), 0L)
+  testthat::expect_equal(nrow(d_empty_clean$ipf_shifts), 0L)
+})
+
+testthat::test_that("diagnose_bilateral_unit_dedup handles multi-year spans, custom live codes, 1000 Head, zero values, and unknown items", {
+  # - 2015: 1053 drops 1 tonnes row (value = 0 -> share_value_dropped == 0)
+  # - 2016: 2511 clean (same-unit mirror only, 0 drops)
+  # - 2018: 1053 drops 1 "1000 Head" row (normalized onto "heads" in seed_drops,
+  #   counted under n_rows_dropped_other in summary)
+  # - 2019: unknown item 999999 drops 1 tonnes row (item_cbs_name is NA)
+  raw <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~element, ~item_cbs_code, ~unit,       ~value,
+    2015L, "FRA-1919-2025", "DEU-1990-2025",      "export", 1053L,          "heads",     5000,
+    2015L, "DEU-1990-2025", "FRA-1919-2025",      "import", 1053L,          "tonnes",    0,
+    2016L, "FRA-1919-2025", "DEU-1990-2025",      "export", 2511L,          "tonnes",    100,
+    2016L, "DEU-1990-2025", "FRA-1919-2025",      "import", 2511L,          "tonnes",    95,
+    2018L, "FRA-1919-2025", "DEU-1990-2025",      "export", 1053L,          "tonnes",    30,
+    2018L, "DEU-1990-2025", "FRA-1919-2025",      "import", 1053L,          "1000 Head", 15,
+    2018L, "FRA-1919-2025", "ESP-1800-2025",      "export", 1053L,          "heads",     5000,
+    2019L, "FRA-1919-2025", "DEU-1990-2025",      "export", 999999L,        "heads",     200,
+    2019L, "DEU-1990-2025", "FRA-1919-2025",      "import", 999999L,        "tonnes",    4
+  )
+  cbs_2018 <- tibble::tribble(
+    ~year, ~item_cbs_code, ~polity_code,    ~unit,   ~export, ~import,
+    2018L, 1053L,          "FRA-1919-2025", "heads", 20000,   0,
+    2018L, 1053L,          "DEU-1990-2025", "heads", 0,       15000,
+    2018L, 1053L,          "ESP-1800-2025", "heads", 0,       5000
+  )
+
+  d <- whep::diagnose_bilateral_unit_dedup(raw, cbs_2018)
+  assert_bud_conserved(d)
+
+  testthat::expect_equal(d$summary$year_min_dropped, 2015L)
+  testthat::expect_equal(d$summary$year_max_dropped, 2019L)
+  testthat::expect_equal(d$summary$n_rows_dropped, 3L)
+  testthat::expect_equal(d$summary$n_rows_dropped_tonnes, 2L)
+  testthat::expect_equal(d$summary$n_rows_dropped_other, 1L)
+  testthat::expect_equal(d$summary$n_rows_dropped_heads, 0L)
+  testthat::expect_equal(d$summary$n_live_items_affected, 1L)
+  testthat::expect_equal(d$summary$n_non_live_items_affected, 1L)
+
+  # Zero-value dropped row yields share_value_dropped == 0 (never NaN).
+  r_2015_t <- dplyr::filter(
+    d$by_year_item_unit,
+    .data$year == 2015L,
+    .data$unit == "tonnes"
+  )
+  testthat::expect_equal(r_2015_t$n_rows_dropped, 1L)
+  testthat::expect_equal(r_2015_t$share_value_dropped, 0)
+
+  # Unknown item_cbs_code keeps row with NA item_cbs_name.
+  r_unk <- dplyr::filter(d$by_year_item_unit, .data$item_cbs_code == 999999L)
+  testthat::expect_equal(nrow(r_unk), 2L)
+  testthat::expect_true(all(is.na(r_unk$item_cbs_name)))
+
+  # Unit with zero drops ("heads") reports NA year_min_dropped/year_max_dropped.
+  bu_heads <- dplyr::filter(d$by_unit, .data$unit == "heads")
+  testthat::expect_equal(bu_heads$n_rows_dropped, 0L)
+  testthat::expect_true(is.na(bu_heads$year_min_dropped))
+  testthat::expect_true(is.na(bu_heads$year_max_dropped))
+
+  # "1000 Head" drop counts as 1 seed row dropped for 2018 heads-seeded IPF.
+  testthat::expect_equal(d$ipf_shifts$n_seed_rows_dropped, 1L)
+
+  # Custom live_animal_codes overrides default live/non-live split.
+  d_empty_live <- whep::diagnose_bilateral_unit_dedup(
+    raw,
+    live_animal_codes = numeric(0)
+  )
+  assert_bud_conserved(d_empty_live)
+  testthat::expect_equal(d_empty_live$summary$n_live_items_affected, 0L)
+  testthat::expect_equal(d_empty_live$summary$n_non_live_items_affected, 2L)
+
+  d_custom_live <- whep::diagnose_bilateral_unit_dedup(
+    raw,
+    live_animal_codes = c(999999)
+  )
+  assert_bud_conserved(d_custom_live)
+  testthat::expect_equal(d_custom_live$summary$n_live_items_affected, 1L)
+  testthat::expect_equal(d_custom_live$summary$n_non_live_items_affected, 1L)
+})
+
+testthat::test_that(".bud_partner_tvd obeys exact weighted TVD formula and edge cases", {
+  # Exporter 1 (weight 80): ref shares (0.5, 0.5), mat shares (0.75, 0.25) -> TVD 0.25
+  # Exporter 2 (weight 20): ref shares (1.0, 0.0), mat shares (0.50, 0.50) -> TVD 0.50
+  # Export-weighted TVD = (80 * 0.25 + 20 * 0.50) / 100 = 0.30.
+  ref <- matrix(c(40, 20, 40, 0), nrow = 2L)
+  mat <- matrix(c(60, 10, 20, 10), nrow = 2L)
+  testthat::expect_equal(
+    whep:::.bud_partner_tvd(mat, ref),
+    0.30,
+    tolerance = 1e-12
+  )
+
+  # Identical and row-scaled matrices have 0 partner-share TVD.
+  testthat::expect_equal(whep:::.bud_partner_tvd(ref, ref), 0)
+  scaled_ref <- diag(c(3, 0.5)) %*% ref
+  testthat::expect_equal(
+    whep:::.bud_partner_tvd(scaled_ref, ref),
+    0,
+    tolerance = 1e-12
+  )
+
+  # Disjoint partner columns have TVD == 1.
+  m_a <- matrix(c(10, 0, 0, 10), nrow = 2L)
+  m_b <- matrix(c(0, 10, 10, 0), nrow = 2L)
+  testthat::expect_equal(whep:::.bud_partner_tvd(m_b, m_a), 1)
+
+  # Missing exporter row in mat (rs_mat[[i]] == 0 while rs_ref[[i]] > 0) gives TVD 1 for that row.
+  mat_drop_r2 <- matrix(c(40, 0, 40, 0), nrow = 2L)
+  testthat::expect_equal(
+    whep:::.bud_partner_tvd(mat_drop_r2, ref),
+    (80 * 0 + 20 * 1) / 100,
+    tolerance = 1e-12
+  )
+
+  # Degenerate NULL and all-zero matrices.
+  zero_m <- matrix(0, nrow = 2L, ncol = 2L)
+  testthat::expect_true(is.na(whep:::.bud_partner_tvd(mat, NULL)))
+  testthat::expect_equal(whep:::.bud_partner_tvd(NULL, ref), 1)
+  testthat::expect_equal(whep:::.bud_partner_tvd(NULL, zero_m), 0)
+  testthat::expect_equal(whep:::.bud_partner_tvd(zero_m, zero_m), 0)
+  testthat::expect_equal(whep:::.bud_partner_tvd(mat, zero_m), 1)
+})
+
+testthat::test_that("diagnose_bilateral_unit_dedup preserves caller data.tables and validates remaining args", {
+  raw_dt <- data.table::as.data.table(.bud_test_raw_btd())
+  cbs_dt <- data.table::as.data.table(.bud_test_cbs_2016())
+  raw_snap <- data.table::copy(raw_dt)
+  cbs_snap <- data.table::copy(cbs_dt)
+  raw_addr <- data.table::address(raw_dt)
+  cbs_addr <- data.table::address(cbs_dt)
+
+  res <- whep::diagnose_bilateral_unit_dedup(raw_dt, cbs_dt)
+  assert_bud_conserved(res)
+
+  testthat::expect_identical(raw_dt, raw_snap)
+  testthat::expect_identical(cbs_dt, cbs_snap)
+  testthat::expect_identical(data.table::address(raw_dt), raw_addr)
+  testthat::expect_identical(data.table::address(cbs_dt), cbs_addr)
+
+  testthat::expect_error(
+    whep::diagnose_bilateral_unit_dedup(raw_dt, compute_ipf = NA),
+    class = "whep_bud_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_bilateral_unit_dedup(raw_dt, compute_ipf = "yes"),
+    class = "whep_bud_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_bilateral_unit_dedup(
+      raw_dt,
+      cbs_dt,
+      compute_ipf = c(TRUE, FALSE)
+    ),
+    class = "whep_bud_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_bilateral_unit_dedup(raw_dt, live_animal_codes = "1053"),
+    class = "whep_bud_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_bilateral_unit_dedup(
+      raw_dt,
+      cbs = dplyr::select(cbs_dt, -"export", -"import")
+    ),
+    class = "whep_bud_missing_cols"
+  )
+})

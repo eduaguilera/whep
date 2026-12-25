@@ -226,3 +226,492 @@ test_that("diagnostics validate schemas, arguments, and handle empty inputs", {
   expect_equal(nrow(whep:::.spain_clone_fallback_scan(empty_crops, 2020L)), 0L)
   expect_equal(nrow(whep:::.spain_carryover_flatlines(empty_crops)), 0L)
 })
+
+test_that("coprod coherence supports missing Product_residue, aggregation, multi-year, and symmetry", {
+  # No Product_residue column; duplicate rows per (Year, Province, Crop) sum;
+  # unsorted years; custom crop_a/crop_b.
+  df <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass, ~Prod_ygpit_Mg, ~Area_ygpit_ha,
+    2021L, "Sevilla",      "Fiber",       300,            150,
+    2021L, "Sevilla",      "Fiber",       100,             50,
+    2021L, "Cadiz",        "Fiber",       100,             50,
+    2021L, "Sevilla",      "Seed",        800,            400,
+    2021L, "Cadiz",        "Seed",        200,            100,
+    2019L, "Sevilla",      "Fiber",       400,            200,
+    2019L, "Cadiz",        "Fiber",       100,             50,
+    2019L, "Sevilla",      "Seed",        200,            100,
+    2019L, "Cadiz",        "Seed",        800,            400
+  )
+
+  fwd <- whep:::.spain_coprod_coherence(
+    df,
+    crop_a = "Fiber",
+    crop_b = "Seed"
+  )
+  rev <- whep:::.spain_coprod_coherence(
+    df,
+    crop_a = "Seed",
+    crop_b = "Fiber"
+  )
+
+  expect_identical(fwd$year, c(2019L, 2021L))
+  expect_equal(fwd$flag_incoherent, c(TRUE, FALSE))
+  # 2019: Fiber shares (0.8, 0.2), Seed shares (0.2, 0.8) -> TVD = 0.6
+  expect_equal(fwd$tvd_prod[1L], 0.6, tolerance = 1e-12)
+  expect_equal(fwd$tvd_area[1L], 0.6, tolerance = 1e-12)
+  expect_equal(fwd$tvd_prod[2L], 0, tolerance = 1e-12)
+  expect_equal(fwd$tvd_area[2L], 0, tolerance = 1e-12)
+  expect_true(all(fwd$tvd_prod >= 0 & fwd$tvd_prod <= 1))
+  expect_true(all(fwd$tvd_area >= 0 & fwd$tvd_area <= 1))
+
+  # Symmetry: swapping crop_a and crop_b preserves TVD, ratio_spread, and flags
+  # while inverting min/max production ratios.
+  expect_equal(rev$tvd_prod, fwd$tvd_prod, tolerance = 1e-12)
+  expect_equal(rev$tvd_area, fwd$tvd_area, tolerance = 1e-12)
+  expect_equal(rev$ratio_spread, fwd$ratio_spread, tolerance = 1e-12)
+  expect_identical(rev$flag_incoherent, fwd$flag_incoherent)
+  expect_equal(rev$min_prod_ratio, 1 / fwd$max_prod_ratio, tolerance = 1e-12)
+  expect_equal(rev$max_prod_ratio, 1 / fwd$min_prod_ratio, tolerance = 1e-12)
+})
+
+test_that("coprod coherence covers ratio-spread-only, disjoint, area-missing, and zero-total branches", {
+  # 1. ratio_spread-only trigger: TVD stays <= 0.05, yet Cadiz ratio (10x) vs
+  #    Sevilla ratio (1x) produces spread = 10 > max_ratio_spread = 2.
+  spread_only <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass,  ~Prod_ygpit_Mg, ~Area_ygpit_ha,
+    2020L, "Sevilla",      "Cotton fiber", 990,            990,
+    2020L, "Cadiz",        "Cotton fiber",  10,             10,
+    2020L, "Sevilla",      "Cottonseed",   990,            990,
+    2020L, "Cadiz",        "Cottonseed",    40,             10
+  )
+  r_spread <- whep:::.spain_coprod_coherence(
+    spread_only,
+    max_tvd = 0.05,
+    max_ratio_spread = 2.0
+  )
+  expect_lte(r_spread$tvd_prod, 0.05)
+  expect_lte(r_spread$tvd_area, 0.05)
+  expect_equal(r_spread$min_prod_ratio, 1)
+  expect_equal(r_spread$max_prod_ratio, 4)
+  expect_equal(r_spread$ratio_spread, 4)
+  expect_false(r_spread$missing_coprod)
+  expect_true(r_spread$flag_incoherent)
+
+  # 2. Disjoint provinces (no overlapping positive province): TVD == 1, ratios NA.
+  disjoint <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass,  ~Prod_ygpit_Mg, ~Area_ygpit_ha,
+    2020L, "Sevilla",      "Cotton fiber", 100,            50,
+    2020L, "Cadiz",        "Cottonseed",   150,            75
+  )
+  r_disj <- whep:::.spain_coprod_coherence(disjoint)
+  expect_equal(r_disj$tvd_prod, 1)
+  expect_equal(r_disj$tvd_area, 1)
+  expect_true(is.na(r_disj$min_prod_ratio))
+  expect_true(is.na(r_disj$max_prod_ratio))
+  expect_true(is.na(r_disj$ratio_spread))
+  expect_true(r_disj$flag_incoherent)
+
+  # 3. Area-only missing co-product (both productions > 0, seed area == 0).
+  area_miss <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass,  ~Prod_ygpit_Mg, ~Area_ygpit_ha,
+    2020L, "Sevilla",      "Cotton fiber", 100,            50,
+    2020L, "Sevilla",      "Cottonseed",   150,             0
+  )
+  r_am <- whep:::.spain_coprod_coherence(area_miss)
+  expect_true(r_am$missing_coprod)
+  expect_true(r_am$flag_incoherent)
+  expect_equal(r_am$tvd_prod, 0)
+  expect_true(is.na(r_am$tvd_area))
+
+  # 4. Both co-products present with all-zero / NA values -> no crash, NA metrics.
+  all_zero <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass,  ~Prod_ygpit_Mg, ~Area_ygpit_ha,
+    2020L, "Sevilla",      "Cotton fiber", 0,              NA_real_,
+    2020L, "Sevilla",      "Cottonseed",   NA_real_,       0
+  )
+  r_zero <- whep:::.spain_coprod_coherence(all_zero)
+  expect_false(r_zero$missing_coprod)
+  expect_false(r_zero$flag_incoherent)
+  expect_true(is.na(r_zero$tvd_prod))
+  expect_true(is.na(r_zero$tvd_area))
+  expect_true(is.na(r_zero$top_prov_a))
+  expect_true(is.na(r_zero$top_share_a))
+
+  # 5. Non-matching crops only return typed 0-row schema.
+  other_crop <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass, ~Prod_ygpit_Mg, ~Area_ygpit_ha,
+    2020L, "Sevilla",      "Wheat",       500,            200
+  )
+  r_none <- whep:::.spain_coprod_coherence(other_crop)
+  expect_equal(nrow(r_none), 0L)
+  expect_identical(
+    names(r_none),
+    c(
+      "year",
+      "crop_a",
+      "crop_b",
+      "prod_a_t",
+      "prod_b_t",
+      "area_a_ha",
+      "area_b_ha",
+      "tvd_prod",
+      "tvd_area",
+      "top_prov_a",
+      "top_share_a",
+      "top_prov_b",
+      "top_share_b",
+      "min_prod_ratio",
+      "max_prod_ratio",
+      "ratio_spread",
+      "missing_coprod",
+      "flag_incoherent"
+    )
+  )
+})
+
+test_that("area double-count covers empty, zero/neg/NA ref, multi-row ref, and boundary", {
+  empty_crops <- tibble::tibble(
+    Year = integer(),
+    Province_name = character(),
+    Name_biomass = character(),
+    Area_ygpit_ha = double()
+  )
+  ref_empty <- tibble::tibble(year = integer(), parent_area_ha = double())
+  r_empty <- whep:::.spain_area_double_count(empty_crops, ref_empty)
+  expect_equal(nrow(r_empty), 0L)
+  expect_identical(
+    names(r_empty),
+    c(
+      "year",
+      "combined_area_ha",
+      "parent_area_ha",
+      "area_ratio",
+      "n_crops_present",
+      "missing_ref",
+      "flag_double_counted"
+    )
+  )
+
+  # Boundary ratio == max_ratio stays FALSE; multi-row ref sums; zero/neg/NA
+  # refs trigger missing_ref; n_crops_present ignores zero-area crops.
+  crops <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass,  ~Area_ygpit_ha,
+    2018L, "Sevilla",      "Cotton fiber", 135,
+    2018L, "Sevilla",      "Cottonseed",     0,
+    2019L, "Sevilla",      "Cotton fiber", 100,
+    2019L, "Sevilla",      "Cottonseed",   100,
+    2020L, "Sevilla",      "Cotton fiber",  50,
+    2021L, "Sevilla",      "Cotton fiber",  50,
+    2022L, "Sevilla",      "Cotton fiber",  50
+  )
+  parent_ref <- tibble::tribble(
+    ~year, ~parent_area_ha,
+    2018L,  60,
+    2018L,  40,
+    2019L, 100,
+    2020L,   0,
+    2021L, -10,
+    2022L, NA_real_
+  )
+
+  res <- whep:::.spain_area_double_count(crops, parent_ref, max_ratio = 1.35)
+  expect_identical(res$year, 2018L:2022L)
+  expect_equal(res$parent_area_ha, c(100, 100, 0, -10, 0))
+  expect_equal(res$n_crops_present, c(1L, 2L, 1L, 1L, 1L))
+  expect_equal(res$missing_ref, c(FALSE, FALSE, TRUE, TRUE, TRUE))
+  expect_equal(res$flag_double_counted, c(FALSE, TRUE, TRUE, TRUE, TRUE))
+  expect_equal(res$area_ratio[1L], 1.35)
+  expect_equal(res$area_ratio[2L], 2.0)
+  expect_true(all(is.na(res$area_ratio[3L:5L])))
+
+  expect_error(
+    whep:::.spain_area_double_count(crops, tibble::tibble(year = 2018L)),
+    class = "whep_spain_diag_schema"
+  )
+  expect_error(
+    whep:::.spain_area_double_count(crops, "not_a_df"),
+    class = "whep_spain_diag_schema"
+  )
+})
+
+test_that("clone fallback scan covers single-crop, no-match, sorting, single-province, and zero area", {
+  # Fewer than 2 crops meeting min_area_ha returns exact 9-col empty schema.
+  one_crop <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass,  ~Area_ygpit_ha,
+    2015L, "Cuenca",       "Cotton fiber", 1000,
+    2015L, "Cuenca",       "Crack willow",  100
+  )
+  r_one <- whep:::.spain_clone_fallback_scan(
+    one_crop,
+    year_target = 2015L,
+    min_area_ha = 500
+  )
+  expect_equal(nrow(r_one), 0L)
+  expect_identical(
+    names(r_one),
+    c(
+      "year",
+      "crop_a",
+      "crop_b",
+      "area_a_ha",
+      "area_b_ha",
+      "tvd_area",
+      "cor_area",
+      "top_prov_a",
+      "top_share_a"
+    )
+  )
+
+  # Multiple distinct crops with tvd > max_tvd return 0-row typed tibble.
+  distinct_crops <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass, ~Area_ygpit_ha,
+    2015L, "Cuenca",       "CropA",       1000,
+    2015L, "Jaen",         "CropB",       1000
+  )
+  expect_equal(
+    nrow(whep:::.spain_clone_fallback_scan(
+      distinct_crops,
+      2015L,
+      max_tvd = 0.05
+    )),
+    0L
+  )
+
+  # Single-province degenerate case: tvd_area == 0, cor_area is NA (no warning),
+  # and zero-area crop is excluded even when min_area_ha = 0.
+  single_prov <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass, ~Area_ygpit_ha,
+    2015L, "Cuenca",       "CropA",       1000,
+    2015L, "Cuenca",       "CropB",       2000,
+    2015L, "Cuenca",       "CropZero",       0
+  )
+  r_sp <- whep:::.spain_clone_fallback_scan(
+    single_prov,
+    year_target = 2015L,
+    min_area_ha = 0
+  )
+  expect_equal(nrow(r_sp), 1L)
+  expect_equal(r_sp$tvd_area, 0)
+  expect_true(is.na(r_sp$cor_area))
+  expect_equal(r_sp$top_share_a, 1)
+
+  # Multiple cloned pairs sort by ascending (tvd_area, crop_a, crop_b).
+  multi_clone <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass, ~Area_ygpit_ha,
+    2015L, "Cuenca",       "CropA",        900,
+    2015L, "Albacete",     "CropA",        100,
+    2015L, "Cuenca",       "CropB",        900,
+    2015L, "Albacete",     "CropB",        100,
+    2015L, "Cuenca",       "CropC",        880,
+    2015L, "Albacete",     "CropC",        120
+  )
+  r_mc <- whep:::.spain_clone_fallback_scan(
+    multi_clone,
+    year_target = 2015L,
+    max_tvd = 0.05,
+    min_area_ha = 500
+  )
+  expect_equal(nrow(r_mc), 3L)
+  expect_identical(r_mc$crop_a, c("CropA", "CropA", "CropB"))
+  expect_identical(r_mc$crop_b, c("CropB", "CropC", "CropC"))
+  expect_equal(r_mc$tvd_area, c(0, 0.02, 0.02), tolerance = 1e-12)
+  expect_true(all(r_mc$cor_area > 0.99))
+
+  expect_error(
+    whep:::.spain_clone_fallback_scan(multi_clone, 2015L, min_area_ha = -1),
+    class = "whep_spain_diag_arg"
+  )
+})
+
+test_that("carryover flatlines handles year gaps, min_prod_t, single-year, and multi-run sorting", {
+  # - GapCrop: 2010-2012 flat (3 yrs), 2013 missing, 2014-2016 flat (3 yrs) ->
+  #   must NOT merge into a 6-year flatline under min_run = 4L.
+  # - TinyCrop: 6 flat years at 5 t (< min_prod_t = 10) -> ignored.
+  # - SingleYear: 1 year -> ignored cleanly.
+  # - MultiRun: 2-year flat run (2010-2011) then 5-year flat run (2015-2019) ->
+  #   reports longest run (5 yrs, 2015-2019, median = 500).
+  # - LongFlat: 6-year flat run split across two provinces -> sorted first.
+  df <- dplyr::bind_rows(
+    tibble::tibble(
+      Year = c(2010L, 2011L, 2012L, 2014L, 2015L, 2016L),
+      Province_name = "Sevilla",
+      Name_biomass = "GapCrop",
+      Prod_ygpit_Mg = rep(200, 6L)
+    ),
+    tibble::tibble(
+      Year = 2010L:2015L,
+      Province_name = "Sevilla",
+      Name_biomass = "TinyCrop",
+      Prod_ygpit_Mg = rep(5, 6L)
+    ),
+    tibble::tibble(
+      Year = 2015L,
+      Province_name = "Sevilla",
+      Name_biomass = "SingleYear",
+      Prod_ygpit_Mg = 1000
+    ),
+    tibble::tibble(
+      Year = c(2010L, 2011L, 2012L, 2015L, 2016L, 2017L, 2018L, 2019L),
+      Province_name = "Sevilla",
+      Name_biomass = "MultiRun",
+      Prod_ygpit_Mg = c(100, 100, 300, 500, 500.1, 500.0, 499.9, 500.0)
+    ),
+    tibble::tibble(
+      Year = rep(2010L:2015L, each = 2L),
+      Province_name = rep(c("Sevilla", "Cadiz"), 6L),
+      Name_biomass = "LongFlat",
+      Prod_ygpit_Mg = rep(c(60, 40), 6L)
+    )
+  )
+
+  res <- whep:::.spain_carryover_flatlines(
+    df,
+    min_run = 4L,
+    rel_tol = 0.002,
+    min_prod_t = 10
+  )
+
+  expect_identical(res$Name_biomass, c("LongFlat", "MultiRun"))
+  expect_identical(res$max_flat_run, c(6L, 5L))
+  expect_identical(res$run_start_year, c(2010L, 2015L))
+  expect_identical(res$run_end_year, c(2015L, 2019L))
+  expect_equal(res$plateau_prod_t, c(100, 500))
+  expect_true(all(res$flag_flatline))
+
+  # High min_run threshold yields 0-row typed tibble.
+  none <- whep:::.spain_carryover_flatlines(df, min_run = 10L)
+  expect_equal(nrow(none), 0L)
+  expect_identical(
+    names(none),
+    c(
+      "Name_biomass",
+      "max_flat_run",
+      "run_start_year",
+      "run_end_year",
+      "plateau_prod_t",
+      "flag_flatline"
+    )
+  )
+
+  expect_error(
+    whep:::.spain_carryover_flatlines(df, min_run = 0L),
+    class = "whep_spain_diag_arg"
+  )
+  expect_error(
+    whep:::.spain_carryover_flatlines(df, rel_tol = -0.01),
+    class = "whep_spain_diag_arg"
+  )
+  expect_error(
+    whep:::.spain_carryover_flatlines(df, min_prod_t = NA_real_),
+    class = "whep_spain_diag_arg"
+  )
+})
+
+test_that("pin family parity covers empty, all missing directions, tolerances, and pointblank", {
+  empty_c <- tibble::tibble(
+    Year = integer(),
+    Province_name = character(),
+    Name_biomass = character(),
+    Prod_ygpit_Mg = double()
+  )
+  empty_n <- tibble::tibble(
+    Year = integer(),
+    Province_name = character(),
+    Name_biomass = character(),
+    Area_ygpit_ha = double(),
+    Prod_ygpit_Mg = double(),
+    Prod_MgN = double()
+  )
+  empty_b <- tibble::tibble(
+    Year = integer(),
+    Province_name = character(),
+    Name_biomass = character(),
+    Area_ygpit_ha = double(),
+    Prod_MgN = double()
+  )
+  r_empty <- whep:::.spain_pin_family_parity(empty_c, empty_n, empty_b)
+  expect_equal(nrow(r_empty), 0L)
+  expect_identical(
+    names(r_empty),
+    c(
+      "year",
+      "Province_name",
+      "Name_biomass",
+      "crop_prod_t",
+      "npp_area_ha",
+      "npp_prod_t",
+      "npp_prod_n",
+      "nbal_area_ha",
+      "nbal_prod_n",
+      "missing_in_crop",
+      "missing_in_npp",
+      "missing_in_nbal",
+      "diff_prod_t",
+      "diff_prod_n",
+      "diff_area_ha",
+      "flag_mismatch"
+    )
+  )
+
+  # Five provinces isolate each parity branch:
+  # P1 within tolerance, P2 area diff, P3 N diff, P4 absent in crop, P5 absent in nbal.
+  crop_df <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass,  ~Product_residue, ~Prod_ygpit_Mg,
+    2020L, "P1",           "Cotton fiber", "Product",        60,
+    2020L, "P1",           "Cotton fiber", "Product",        40,
+    2020L, "P1",           "Cotton fiber", "Residue",       999,
+    2020L, "P2",           "Cotton fiber", "Product",       100,
+    2020L, "P3",           "Cotton fiber", "Product",       100,
+    2020L, "P5",           "Cotton fiber", "Product",       100
+  )
+  npp_df <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass,  ~Area_ygpit_ha, ~Prod_ygpit_Mg, ~Prod_MgN,
+    2020L, "P1",           "Cotton fiber",  50.0,           100.00005,      1.20005,
+    2020L, "P2",           "Cotton fiber",  50.0,           100.0,          1.2,
+    2020L, "P3",           "Cotton fiber",  50.0,           100.0,          1.2,
+    2020L, "P4",           "Cotton fiber",  20.0,            40.0,          0.5,
+    2020L, "P5",           "Cotton fiber",  50.0,           100.0,          1.2
+  )
+  nbal_df <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass,  ~Area_ygpit_ha, ~Prod_MgN,
+    2020L, "P1",           "Cotton fiber",  50.00005,        1.2,
+    2020L, "P2",           "Cotton fiber",  55.0,            1.2,
+    2020L, "P3",           "Cotton fiber",  50.0,            1.5,
+    2020L, "P4",           "Cotton fiber",  20.0,            0.5
+  )
+
+  res <- whep:::.spain_pin_family_parity(crop_df, npp_df, nbal_df, tol = 1e-4)
+  expect_identical(res$Province_name, c("P1", "P2", "P3", "P4", "P5"))
+  expect_identical(res$flag_mismatch, c(FALSE, TRUE, TRUE, TRUE, TRUE))
+  expect_identical(res$missing_in_crop, c(FALSE, FALSE, FALSE, TRUE, FALSE))
+  expect_identical(res$missing_in_npp, c(FALSE, FALSE, FALSE, FALSE, FALSE))
+  expect_identical(res$missing_in_nbal, c(FALSE, FALSE, FALSE, FALSE, TRUE))
+  expect_equal(res$diff_area_ha[2L], 5)
+  expect_equal(res$diff_prod_n[3L], 0.3, tolerance = 1e-12)
+
+  expect_error(
+    whep:::.spain_pin_family_parity(
+      crop_df,
+      dplyr::select(npp_df, -"Prod_MgN"),
+      nbal_df
+    ),
+    class = "whep_spain_diag_schema"
+  )
+  expect_error(
+    whep:::.spain_pin_family_parity(
+      crop_df,
+      npp_df,
+      dplyr::select(nbal_df, -"Area_ygpit_ha")
+    ),
+    class = "whep_spain_diag_schema"
+  )
+  expect_error(
+    whep:::.spain_pin_family_parity(crop_df, npp_df, nbal_df, tol = -1e-6),
+    class = "whep_spain_diag_arg"
+  )
+
+  testthat::skip_if_not_installed("pointblank")
+  pointblank::expect_col_vals_gte(res, "diff_prod_t", 0)
+  pointblank::expect_col_vals_gte(res, "diff_prod_n", 0)
+  pointblank::expect_col_vals_gte(res, "diff_area_ha", 0)
+})
