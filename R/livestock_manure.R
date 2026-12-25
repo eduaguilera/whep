@@ -122,21 +122,31 @@
 #'     Refinement's Equation 10.30 (Updated) over the Table 10.19 (Updated)
 #'     rate and the Table 10A.5 (New) typical animal mass, by IPCC region. A
 #'     missing coefficient aborts by default; see `nex_missing` below.
+#'   * `"ipcc_2006"`: `whep_coef_table("ipcc_2006_n_excretion_tier1")`, the
+#'     2006 Guidelines' Equation 10.30 (Vol. 4, Ch. 10, p. 10.57) over Table
+#'     10.19 rates (p. 10.59; 8 regions, with Indian Subcontinent taking the
+#'     Asia column) and Annex 10A.2 typical animal masses (Tables 10A-4 to
+#'     10A-9, pp. 10.77-10.82), kept selectable for FAOSTAT comparability
+#'     (whep#1589). Cells printed as `(not applicable)` (Buffalo in North
+#'     America, Oceania and Africa) or `NR` (Developing Poultry in Table 10A-9)
+#'     and omitted categories (aggregate Chickens, Geese) remain `NA` and
+#'     follow `nex_missing`.
 #'   * `"as_shipped"`: [ipcc_2019_n_excretion], per-head values no IPCC table
 #'     publishes, read before whep#601. Kept so earlier figures stay
 #'     reproducible.
 #'
-#'   `nex_missing` selects what happens when the 2019 table has no
-#'   coefficient for a species and region:
+#'   `nex_missing` selects what happens when the selected IPCC table
+#'   (`"ipcc_2019"` or `"ipcc_2006"`) has no coefficient for a species and
+#'   region:
 #'   * `"error"` (default): abort with class `whep_missing_nex`; the condition's
 #'     `missing_coefficients` tibble identifies input rows, species, region,
 #'     category and available population context. No partial result is returned.
 #'   * `"as_shipped"`: explicitly request the legacy coefficient for missing
-#'     2019 rows, stamped `nex_as_shipped_fallback`. This is a hybrid estimate,
-#'     not a fully 2019-derived result. Rows absent from both tables still abort.
+#'     rows, stamped `nex_as_shipped_fallback`. This is a hybrid estimate,
+#'     not a pure IPCC-edition result. Rows absent from both tables still abort.
 #'
-#'   `method_manure_n2o` records which (`nex_ipcc_2019` or
-#'   `nex_as_shipped`). On FAOSTAT 2020 heads the hybrid lowers Tier 1 N
+#'   `method_manure_n2o` records which (`nex_ipcc_2019`, `nex_ipcc_2006` or
+#'   `nex_as_shipped`). On FAOSTAT 2020 heads the 2019 hybrid lowers Tier 1 N
 #'   excretion from 144.9 to 126.3 Tg N and Tier 1 manure N2O from 2.151 to
 #'   1.962 Tg when `nex_missing = "as_shipped"` explicitly permits the
 #'   missing geese and regional buffalo coefficients in that population.
@@ -285,15 +295,19 @@ NULL
 #'
 #' `nex_source = "ipcc_2019"` (default) reads [ipcc_n_excretion_tier1], the
 #' 2019 Refinement's Equation 10.30 (Updated) over its Table 10.19 rates and
-#' Table 10A.5 typical masses, by IPCC region. `"as_shipped"` reads
+#' Table 10A.5 typical masses, by IPCC region. `"ipcc_2006"` reads the
+#' versioned CSV `whep_coef_table("ipcc_2006_n_excretion_tier1")`, derived from
+#' IPCC (2006) Vol. 4 Ch. 10 Equation 10.30 over Table 10.19 and Annex 10A.2
+#' Tables 10A-4 to 10A-9 (whep#1589). `"as_shipped"` reads
 #' `ipcc_2019_n_excretion`, the unsourced per-head table WHEP read before
 #' whep#601, kept so earlier figures stay reproducible.
 #'
 #' Missing coefficients abort unless `nex_missing = "as_shipped"` explicitly
-#' requests a legacy coefficient, stamped `nex_as_shipped_fallback`. This
-#' covers a row whose IPCC region does not resolve (the as-shipped
-#' `"Global"` row then applies), buffalo in North America and Oceania, which
-#' Table 10.19 marks NA, and a species neither table names (geese). The
+#' requests a legacy coefficient, stamped `nex_as_shipped_fallback`. Under
+#' `"ipcc_2019"` this covers unresolved regions, buffalo in North America and
+#' Oceania, and geese; under `"ipcc_2006"` it additionally covers Africa
+#' buffalo (`(not applicable)` in Table 10A-6), developing-region poultry
+#' (`NR` in Table 10A-9), and aggregate chickens (absent from Table 10A-9). The
 #' `region` this adds stays on the frame: the manure-management split keys on
 #' it (see `mms_region` in [manure_engine_options]).
 #' @noRd
@@ -302,6 +316,7 @@ NULL
   nex_source = "ipcc_2019",
   nex_missing = "error"
 ) {
+  nex_source <- .nex_source_arg(nex_source)
   nex_missing <- rlang::arg_match(nex_missing, c("error", "as_shipped"))
   data <- data |>
     dplyr::mutate(
@@ -324,30 +339,40 @@ NULL
   } else {
     rep(NA_character_, nrow(data))
   }
-  nex <- dplyr::filter(ipcc_n_excretion_tier1, edition == "ipcc_2019")
-  nex_2019 <- nex$nex_kg_n_head_yr[match(
-    paste(region, .nex_category_ipcc_2019(data$species, data$species_gen)),
+  nex <- .nex_tier1_table(nex_source)
+  cat_tier1 <- .nex_category_ipcc_2019(data$species, data$species_gen)
+  nex_edition <- nex$nex_kg_n_head_yr[match(
+    paste(region, cat_tier1),
     paste(nex$region, nex$category)
   )]
   selected <- if (nex_missing == "as_shipped") {
-    dplyr::coalesce(nex_2019, shipped)
+    dplyr::coalesce(nex_edition, shipped)
   } else {
-    nex_2019
+    nex_edition
   }
-  .check_nex_supplied(
-    data,
-    selected,
-    region,
-    .nex_category_ipcc_2019(data$species, data$species_gen)
-  )
+  .check_nex_supplied(data, selected, region, cat_tier1)
   data |>
     dplyr::mutate(n_excretion = selected) |>
-    .stamp_assumption("method_manure_n2o", "nex_ipcc_2019", !is.na(nex_2019)) |>
+    .stamp_assumption(
+      "method_manure_n2o",
+      paste0("nex_", nex_source),
+      !is.na(nex_edition)
+    ) |>
     .stamp_assumption(
       "method_manure_n2o",
       "nex_as_shipped_fallback",
-      is.na(nex_2019)
+      is.na(nex_edition)
     )
+}
+
+#' Tier 1 N-excretion table for a sourced IPCC edition.
+#' @noRd
+.nex_tier1_table <- function(nex_source) {
+  if (identical(nex_source, "ipcc_2019")) {
+    return(dplyr::filter(ipcc_n_excretion_tier1, edition == "ipcc_2019"))
+  }
+  whep_coef_table("ipcc_2006_n_excretion_tier1") |>
+    dplyr::filter(edition == "ipcc_2006")
 }
 
 
@@ -1849,9 +1874,15 @@ NULL
       c("per_mms", "single")
     ),
     pasture_n2o = rlang::arg_match(pasture_n2o, c("include", "exclude")),
-    nex_source = rlang::arg_match(nex_source, c("ipcc_2019", "as_shipped")),
+    nex_source = .nex_source_arg(nex_source),
     nex_missing = rlang::arg_match(nex_missing, c("error", "as_shipped"))
   )
+}
+
+#' Validate the `nex_source` option.
+#' @noRd
+.nex_source_arg <- function(nex_source) {
+  rlang::arg_match(nex_source, c("ipcc_2019", "ipcc_2006", "as_shipped"))
 }
 
 #' Validate the `ef3_source` option, shared with [apply_management_losses()].
