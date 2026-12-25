@@ -833,3 +833,73 @@ testthat::test_that("additional argument and value validation guards abort with 
     class = "whep_fishstat_weight_invalid_arg"
   )
 })
+
+testthat::test_that("rejects non-finite years cleanly and avoids 1000x distortion on mixed NA units", {
+  fx <- .fsw_fixture_peru()
+
+  # Non-finite years abort cleanly with no coercion warning
+  for (bad_yr in c(Inf, -Inf)) {
+    prod_inf <- dplyr::mutate(
+      fx$prod,
+      year = replace(as.double(.data$year), 1L, bad_yr)
+    )
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::diagnose_fishstat_weight_basis(prod_inf, fx$live),
+        class = "whep_fishstat_weight_invalid_value"
+      )
+    )
+    live_inf <- dplyr::mutate(
+      fx$live,
+      year = replace(as.double(.data$year), 1L, bad_yr)
+    )
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::diagnose_fishstat_weight_basis(fx$prod, live_inf),
+        class = "whep_fishstat_weight_invalid_value"
+      )
+    )
+  }
+
+  # Mixing NA with single non-tonnes unit ("1000 t") inherits 1000x scale cleanly
+  prod_kt <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~unit,    ~weight_basis,
+    2020L, "NOR-1800-2025", 2762L,          "export", 1,      "1000 t", "net_product_weight",
+    2020L, "NOR-1800-2025", 2765L,          "export", 2,      "1000 t", "net_product_weight"
+  )
+  live_mix_na <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~unit,         ~weight_basis,
+    2020L, "NOR-1800-2025", 2762L,          "export", 2,      "1000 t",      "live_weight_equivalent",
+    2020L, "NOR-1800-2025", 2765L,          "export", 3,      NA_character_, "live_weight_equivalent"
+  )
+  res_mix <- whep::diagnose_fishstat_weight_basis(prod_kt, live_mix_na)
+  res_rev <- whep::diagnose_fishstat_weight_basis(
+    prod_kt,
+    live_mix_na[c(2L, 1L), ]
+  )
+  testthat::expect_equal(res_mix$cells$live_weight_t, c(2000, 3000))
+  testthat::expect_equal(res_mix$cells$live_to_product_ratio, c(2, 1.5))
+  testthat::expect_identical(res_mix$cells, res_rev$cells)
+  testthat::expect_identical(res_mix$basis_check$live_units, "1000 t")
+
+  # Same inheritance for kg + NA (no silent 1000x inflation to tonnes)
+  prod_kg_na <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,  ~unit,         ~weight_basis,
+    2020L, "NOR-1800-2025", 2762L,          "export", 1000000, "kg",          "net_product_weight",
+    2020L, "NOR-1800-2025", 2765L,          "export", 2000000, NA_character_, "net_product_weight"
+  )
+  res_kg <- whep::diagnose_fishstat_weight_basis(prod_kg_na, live_mix_na)
+  testthat::expect_equal(res_kg$cells$product_weight_t, c(1000, 2000))
+
+  # Ambiguous NA alongside multiple distinct mass scales must abort loudly
+  live_ambig <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~unit,         ~weight_basis,
+    2020L, "NOR-1800-2025", 2762L,          "export", 2,      "1000 t",      "live_weight_equivalent",
+    2020L, "NOR-1800-2025", 2763L,          "export", 500,    "tonnes",      "live_weight_equivalent",
+    2020L, "NOR-1800-2025", 2765L,          "export", 3,      NA_character_, "live_weight_equivalent"
+  )
+  testthat::expect_error(
+    whep::diagnose_fishstat_weight_basis(prod_kt, live_ambig),
+    class = "whep_fishstat_weight_invalid_unit"
+  )
+})

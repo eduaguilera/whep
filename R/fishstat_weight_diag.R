@@ -279,6 +279,29 @@ diagnose_fishstat_weight_basis <- function(
     )
   }
 
+  raw_yr <- tbl_trade[[col_year]]
+  if (!is.numeric(raw_yr) && !all(is.na(raw_yr))) {
+    cli::cli_abort(
+      "{.arg {arg_name}} year column {.field {col_year}} must be numeric.",
+      class = "whep_fishstat_weight_invalid_value"
+    )
+  }
+  num_yr <- as.numeric(raw_yr)
+  non_na_yr <- num_yr[!is.na(num_yr)]
+  if (
+    any(!is.finite(non_na_yr)) ||
+      any(abs(non_na_yr) > .Machine$integer.max) ||
+      any(non_na_yr != floor(non_na_yr))
+  ) {
+    cli::cli_abort(
+      paste(
+        "{.arg {arg_name}} contains non-finite or non-integer years",
+        "in {.field {col_year}}."
+      ),
+      class = "whep_fishstat_weight_invalid_value"
+    )
+  }
+
   unit_info <- .fsw_parse_units(tbl_trade, arg_name)
   meta <- .fsw_extract_basis_meta(tbl_trade, unit_info)
 
@@ -307,7 +330,7 @@ diagnose_fishstat_weight_basis <- function(
     return(list(data = .fsw_empty_norm_data(), meta = meta, held = held))
   }
 
-  yr_raw <- tbl_trade[[col_year]][keep]
+  yr_raw <- num_yr[keep]
   item_raw <- tbl_trade[[col_item]][keep]
   pol_raw <- as.character(tbl_trade[[col_pol]][keep])
   val_t <- num_val[keep] * unit_info$mult[keep]
@@ -397,7 +420,26 @@ diagnose_fishstat_weight_basis <- function(
   }
   u_present <- sort(unique(raw[!is.na(raw) & nzchar(raw)]))
   u_low <- sort(unique(low[!is.na(low) & nzchar(low)]))
-  mult[is.na(mult)] <- 1
+  if (anyNA(mult)) {
+    u_mult <- unique(mult[!is.na(mult)])
+    if (length(u_mult) == 0L) {
+      mult[is.na(mult)] <- 1
+    } else if (length(u_mult) == 1L) {
+      mult[is.na(mult)] <- u_mult[[1L]]
+    } else {
+      cli::cli_abort(
+        c(
+          paste(
+            "Missing {.field unit} mixed with multiple mass scales",
+            "in {.arg {arg_name}}."
+          ),
+          "x" = "Observed units: {.val {u_present}}.",
+          "i" = "Supply explicit mass units on every row when mixing scales."
+        ),
+        class = "whep_fishstat_weight_invalid_unit"
+      )
+    }
+  }
   list(
     has_unit = length(u_present) > 0L,
     raw_units = if (length(u_present) == 0L) {

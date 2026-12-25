@@ -190,9 +190,17 @@ diagnose_animal_mass_coverage <- function(
 
   has_polity <- rlang::has_name(herds, "polity_code")
   has_year <- rlang::has_name(herds, "year")
-  if (has_year && (!is.numeric(herds$year) || anyNA(herds$year))) {
+  if (
+    has_year &&
+      (!is.numeric(herds$year) ||
+        any(!is.finite(herds$year)) ||
+        any(abs(herds$year) > .Machine$integer.max))
+  ) {
     cli::cli_abort(
-      "{.field year} in {.arg herds} must be numeric without {.code NA}.",
+      paste(
+        "{.field year} in {.arg herds} must be finite numeric values",
+        "without {.code NA}."
+      ),
       class = "whep_error_tam_value"
     )
   }
@@ -422,6 +430,10 @@ diagnose_animal_mass_coverage <- function(
   ipcc_region,
   include_missing
 ) {
+  valid_codes <- unique(tbl$item_cbs_code)
+  valid_items <- unique(tbl$item_cbs)
+  valid_regs <- unique(tbl$ipcc_region)
+
   if (!is.null(item_cbs_code)) {
     if (!is.numeric(item_cbs_code) || anyNA(item_cbs_code)) {
       cli::cli_abort(
@@ -430,7 +442,7 @@ diagnose_animal_mass_coverage <- function(
       )
     }
     codes <- as.integer(item_cbs_code)
-    unknown <- setdiff(codes, unique(tbl$item_cbs_code))
+    unknown <- setdiff(codes, valid_codes)
     if (length(unknown) > 0L) {
       cli::cli_abort(
         c(
@@ -450,7 +462,7 @@ diagnose_animal_mass_coverage <- function(
         class = "whep_error_tam_filter"
       )
     }
-    unknown <- setdiff(item_cbs, unique(tbl$item_cbs))
+    unknown <- setdiff(item_cbs, valid_items)
     if (length(unknown) > 0L) {
       cli::cli_abort(
         c(
@@ -470,7 +482,6 @@ diagnose_animal_mass_coverage <- function(
         class = "whep_error_tam_filter"
       )
     }
-    valid_regs <- unique(tbl$ipcc_region)
     unknown <- setdiff(ipcc_region, valid_regs)
     if (length(unknown) > 0L) {
       cli::cli_abort(

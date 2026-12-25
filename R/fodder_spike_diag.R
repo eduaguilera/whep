@@ -421,10 +421,11 @@ diagnose_fodder_level_jumps <- function(
   }
   df <- tibble::as_tibble(data)
   if (rlang::has_name(df, "unit")) {
-    u <- as.character(df[["unit"]])
+    u <- stringr::str_to_lower(stringr::str_trim(as.character(df[["unit"]])))
     prod_u <- !is.na(u) & u %in% c("t", "tonnes")
-    if (any(prod_u)) {
-      df <- df[prod_u, , drop = FALSE]
+    df <- df[prod_u, , drop = FALSE]
+    if (nrow(df) == 0L) {
+      return(.fsd_empty_series_dt())
     }
   }
   pol <- .fsd_resolve_polity(df)
@@ -794,6 +795,9 @@ diagnose_fodder_level_jumps <- function(
 }
 
 .fsd_sum_or_na <- function(x) {
+  if (length(x) == 0L) {
+    return(0)
+  }
   if (all(is.na(x))) NA_real_ else sum(x, na.rm = TRUE)
 }
 
@@ -992,7 +996,7 @@ diagnose_fodder_level_jumps <- function(
   dm_leg <- val_leg * kgdm
   ha_leg <- dm_leg / ydm
   flg <- row_map$is_flagged
-  is_der <- series_dt[["area_source"]] != "euadb_overridden"
+  is_der <- series_dt[["area_source"]] == "derived_from_production"
 
   trts <- .fsd_valid_treatments()
   rows <- lapply(trts, function(tr) {

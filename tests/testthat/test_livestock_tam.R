@@ -1046,3 +1046,63 @@ testthat::test_that("diagnose_animal_mass_coverage aborts on all remaining schem
     class = "whep_error_tam_value"
   )
 })
+
+testthat::test_that("animal_mass_table validates disjoint filters against full catalog vocabulary", {
+  full <- whep::animal_mass_table()
+
+  disj_item <- whep::animal_mass_table(
+    item_cbs_code = 1157L,
+    item_cbs = "Rabbits and hares"
+  )
+  testthat::expect_equal(nrow(disj_item), 0L)
+  testthat::expect_identical(names(disj_item), names(full))
+
+  empty_code_reg <- whep::animal_mass_table(
+    item_cbs_code = integer(0),
+    ipcc_region = "Asia"
+  )
+  testthat::expect_equal(nrow(empty_code_reg), 0L)
+  testthat::expect_identical(names(empty_code_reg), names(full))
+
+  empty_name_reg <- whep::animal_mass_table(
+    item_cbs = character(0),
+    ipcc_region = "Latin America"
+  )
+  testthat::expect_equal(nrow(empty_name_reg), 0L)
+  testthat::expect_identical(names(empty_name_reg), names(full))
+
+  # Truly unknown filter values still abort even after an earlier empty filter
+  testthat::expect_error(
+    whep::animal_mass_table(
+      item_cbs_code = integer(0),
+      ipcc_region = "Antarctica"
+    ),
+    class = "whep_error_tam_filter"
+  )
+  testthat::expect_error(
+    whep::animal_mass_table(
+      item_cbs_code = 1157L,
+      item_cbs = "Unicorns"
+    ),
+    class = "whep_error_tam_filter"
+  )
+})
+
+testthat::test_that("diagnose_animal_mass_coverage rejects non-finite or out-of-range year cleanly", {
+  for (bad_yr in c(Inf, -Inf, 1e12)) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::diagnose_animal_mass_coverage(
+          tibble::tibble(
+            ipcc_region = "Asia",
+            year = bad_yr,
+            item_cbs_code = 1140L,
+            heads = 10
+          ),
+          warn_on_issues = FALSE
+        ),
+        class = "whep_error_tam_value"
+      )
+    )
+  }
+})
