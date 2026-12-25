@@ -792,3 +792,72 @@ test_that("admin row-check helpers guard absent columns without warnings", {
     )
   )
 })
+
+test_that("admin row-check aborts count unique offending rows and pluralise accurately", {
+  # Itemless: 1 row (singular) vs 2 rows (plural).
+  one_item <- tibble::tibble(
+    item_prod_code = c(44L, NA_integer_),
+    species_group = c(NA_character_, NA_character_)
+  )
+  err_item_1 <- expect_error(
+    whep:::.abort_itemless_admin_rows(one_item),
+    class = "whep_error_admin_no_item"
+  )
+  expect_match(conditionMessage(err_item_1), "1 `x` row names neither")
+
+  two_item <- tibble::tibble(
+    item_prod_code = c(44L, 44L),
+    species_group = c("pigs", "pigs")
+  )
+  err_item_2 <- expect_error(
+    whep:::.abort_itemless_admin_rows(two_item, arg = "shares"),
+    class = "whep_error_admin_no_item"
+  )
+  expect_match(conditionMessage(err_item_2), "2 `shares` rows name both")
+
+  # Measureless: 1 row (singular) vs 2 rows (plural).
+  one_meas <- tibble::tibble(value = c(10, NA_real_), share = c(0.5, NA_real_))
+  err_meas_1 <- expect_error(
+    whep:::.abort_measureless_admin_rows(one_meas),
+    class = "whep_error_admin_no_measure"
+  )
+  expect_match(conditionMessage(err_meas_1), "1 `x` row carries neither")
+
+  two_meas <- tibble::tibble(
+    value = c(NA_real_, NA_real_),
+    share = c(NA_real_, NA_real_)
+  )
+  err_meas_2 <- expect_error(
+    whep:::.abort_measureless_admin_rows(two_meas),
+    class = "whep_error_admin_no_measure"
+  )
+  expect_match(conditionMessage(err_meas_2), "2 `x` rows carry neither")
+
+  # Non-finite: 1 row with BOTH value and share non-finite counts as 1 row,
+  # not 2 cells; 3 non-finite cells across 2 rows counts as 2 rows (plural).
+  one_row_two_cells <- tibble::tibble(
+    value = c(NaN, 10),
+    share = c(Inf, 0.5)
+  )
+  err_nf_1 <- expect_error(
+    whep:::.abort_nonfinite_admin_rows(one_row_two_cells),
+    class = "whep_error_admin_nonfinite"
+  )
+  expect_match(
+    conditionMessage(err_nf_1),
+    "1 `x` row carries a non-finite measurement"
+  )
+
+  two_rows_three_cells <- tibble::tibble(
+    value = c(NaN, 10),
+    share = c(Inf, -Inf)
+  )
+  err_nf_2 <- expect_error(
+    whep:::.abort_nonfinite_admin_rows(two_rows_three_cells, arg = "shares"),
+    class = "whep_error_admin_nonfinite"
+  )
+  expect_match(
+    conditionMessage(err_nf_2),
+    "2 `shares` rows carry a non-finite measurement"
+  )
+})

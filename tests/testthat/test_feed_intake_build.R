@@ -1421,3 +1421,299 @@ testthat::test_that("get_feed_intake examples, enum guards, and dry-matter conse
   testthat::expect_true(all(red_out$intake_dm_t >= 0, na.rm = TRUE))
   testthat::expect_true(all(cbs_out$intake_dry_matter >= 0, na.rm = TRUE))
 })
+
+# --- Regression tests for edge-case and provenance bugs -----------------------
+
+testthat::test_that(".interp_bouwman_fallback never emits spurious NA-region rows", {
+  dt_dup <- data.table::data.table(
+    year = c(1970L, 1970L, 1990L),
+    region_bouwman = c("OECD Europe", "OECD Europe", "OECD Europe"),
+    item_bouwman = c("Beef cattle", "Beef cattle", "Beef cattle"),
+    feed_type = c("grass", "grass", "grass"),
+    fcr = c(10, 10, 30)
+  )
+  out_fb <- NULL
+  testthat::expect_warning(
+    out_fb <- whep:::.interp_bouwman_fallback(
+      dt_dup,
+      "fcr",
+      c(1970L, 1980L, 1990L),
+      include_source = TRUE
+    ),
+    "Duplicate year"
+  )
+  testthat::expect_s3_class(out_fb, "tbl_df")
+  testthat::expect_equal(nrow(out_fb), 4L)
+  testthat::expect_false(anyNA(out_fb$region_bouwman))
+  testthat::expect_false(anyNA(out_fb$item_bouwman))
+  testthat::expect_false(anyNA(out_fb$feed_type))
+  testthat::expect_equal(
+    dplyr::filter(out_fb, .data$year == 1980L)$fcr,
+    20,
+    tolerance = 1e-12
+  )
+
+  # Same path triggered through .interp_bouwman_series() on duplicate keys.
+  out_ser <- NULL
+  testthat::expect_warning(
+    out_ser <- whep:::.interp_bouwman_series(
+      yr = c(1970L, 1970L, 1990L),
+      reg = rep("OECD Europe", 3L),
+      item = rep("Beef cattle", 3L),
+      ft = rep("grass", 3L),
+      vals = c(10, 10, 30),
+      val_col = "fcr",
+      years = c(1970L, 1980L, 1990L)
+    ),
+    "Duplicate year"
+  )
+  testthat::expect_s3_class(out_ser, "tbl_df")
+  testthat::expect_equal(nrow(out_ser), 4L)
+  testthat::expect_false(anyNA(out_ser$region_bouwman))
+  testthat::expect_false(anyNA(out_ser$fcr))
+  testthat::expect_equal(
+    dplyr::filter(out_ser, .data$year == 1980L)$fcr,
+    20,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that(".match_polity_feed_region and .attach_polity_feed_region preserve NA polities and restricted provenance", {
+  mark_res <- function(df) {
+    attr(df, "whep_access") <- "restricted"
+    whep::whep_carry_access(df)
+  }
+
+  # NA polity row in df must never be dropped when regs_codes has 2+ NA rows,
+  # and must keep region_bouwman = NA (never borrowing an NA row's region).
+  df_na <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", NA_character_, "ROW-1850-2025"),
+    v = c(1, 2, 3)
+  )
+  regs_dup_na <- tibble::tribble(
+    ~polity_code,    ~region_bouwman, ~region_weight,
+    "ESP-1800-2025", "OECD Europe",   1.0,
+    NA_character_,   "East Asia",     0.5,
+    NA_character_,   "Oceania",       0.5,
+    "ROW-1850-2025", "Middle East",   0.7,
+    "ROW-1850-2025", "East Asia",     0.3
+  )
+  out_dup_na <- whep:::.match_polity_feed_region(df_na, regs_dup_na)
+  testthat::expect_equal(nrow(out_dup_na), 4L)
+  na_rows <- dplyr::filter(out_dup_na, is.na(.data$polity_code))
+  testthat::expect_equal(nrow(na_rows), 1L)
+  testthat::expect_true(is.na(na_rows$region_bouwman))
+  testthat::expect_equal(na_rows$region_weight, 1)
+
+  # Single-NA regs_codes (no duplicate non-NA polities) also leaves NA polity
+  # unmatched with region_bouwman = NA.
+  df_na_single <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", NA_character_),
+    v = c(1, 2)
+  )
+  regs_one_na <- tibble::tribble(
+    ~polity_code,    ~region_bouwman, ~region_weight,
+    "ESP-1800-2025", "OECD Europe",   1.0,
+    NA_character_,   "East Asia",     1.0
+  )
+  out_one_na <- whep:::.match_polity_feed_region(df_na_single, regs_one_na)
+  testthat::expect_equal(nrow(out_one_na), 2L)
+  testthat::expect_true(is.na(
+    out_one_na$region_bouwman[is.na(out_one_na$polity_code)]
+  ))
+
+  # Fallback path in .attach_polity_feed_region tolerates NA polity with RoW mix.
+  out_fb_na <- whep:::.attach_polity_feed_region(
+    df_na,
+    tibble::tibble(polity_code = "ROW-1850-2025")
+  )
+  fb_na_row <- dplyr::filter(out_fb_na, is.na(.data$polity_code))
+  testthat::expect_equal(nrow(fb_na_row), 1L)
+  testthat::expect_true(is.na(fb_na_row$region_bouwman))
+
+  # Restricted provenance propagates from regs_codes on EVERY fast and fallback
+  # return path of .match_polity_feed_region() and .attach_polity_feed_region().
+  df_esp <- tibble::tibble(polity_code = "ESP-1800-2025", v = 1)
+  regs_single_res <- mark_res(tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    region_bouwman = "OECD Europe"
+  ))
+  regs_dup_unused_res <- mark_res(tibble::tribble(
+    ~polity_code,    ~region_bouwman, ~region_weight,
+    "ESP-1800-2025", "OECD Europe",   1.0,
+    "ROW-1850-2025", "Middle East",   0.6,
+    "ROW-1850-2025", "East Asia",     0.4
+  ))
+  regs_pol_only_res <- mark_res(tibble::tibble(polity_code = "ESP-1800-2025"))
+  regs_row_only_res <- mark_res(tibble::tibble(polity_code = "ROW-1850-2025"))
+  df_esp_row <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "ROW-1850-2025"),
+    v = c(1, 2)
+  )
+
+  for (res in list(
+    whep:::.match_polity_feed_region(df_esp, regs_single_res),
+    whep:::.match_polity_feed_region(df_esp, regs_dup_unused_res),
+    whep:::.attach_polity_feed_region(df_esp[0, ], regs_single_res),
+    whep:::.attach_polity_feed_region(mark_res(df_esp[0, ]), NULL),
+    whep:::.attach_polity_feed_region(df_esp, regs_pol_only_res),
+    whep:::.attach_polity_feed_region(df_esp_row, regs_row_only_res),
+    whep:::.attach_polity_feed_region(
+      mark_res(df_esp_row),
+      tibble::tibble(polity_code = "ROW-1850-2025")
+    )
+  )) {
+    testthat::expect_s3_class(res, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(res), "restricted")
+  }
+})
+
+testthat::test_that(".build_feed_demand_fcr and .build_feed_demand_head preserve restricted provenance on all early returns", {
+  mark_res <- function(df) {
+    attr(df, "whep_access") <- "restricted"
+    whep::whep_carry_access(df)
+  }
+
+  fcr95 <- whep:::.build_bouwman_fcr(whep::conv_bouwman, 1995L)
+  regs <- whep:::.feed_region_lookup(whep::polity_regions)
+  p_ton <- tibble::tibble(
+    year = 1995L,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = 867L,
+    unit = "tonnes",
+    value = 100
+  )
+  p_hd <- tibble::tibble(
+    year = 1995L,
+    polity_code = "CHN-1950-2025",
+    item_prod_code = 1096L,
+    unit = "heads",
+    value = 10
+  )
+  ck_dup <- tibble::tribble(
+    ~item_cbs_code, ~species, ~conversion,
+    1096L,          "Horses", 1.5,
+    1096L,          "Horses", 2.5
+  )
+
+  # Every early-return branch of .build_feed_demand_fcr() carries access.
+  fcr_early <- list(
+    whep:::.build_feed_demand_fcr(
+      mark_res(p_ton[0, ]),
+      whep::items_prod_full,
+      whep::animals_codes,
+      regs,
+      fcr95
+    ),
+    whep:::.build_feed_demand_fcr(
+      p_ton,
+      whep::items_prod_full,
+      whep::animals_codes,
+      regs,
+      mark_res(fcr95[0, ])
+    ),
+    whep:::.build_feed_demand_fcr(
+      mark_res(p_hd),
+      whep::items_prod_full,
+      whep::animals_codes,
+      regs,
+      fcr95
+    ),
+    whep:::.build_feed_demand_fcr(
+      mark_res(dplyr::mutate(p_ton, value = NA_real_)),
+      whep::items_prod_full,
+      whep::animals_codes,
+      regs,
+      fcr95
+    ),
+    whep:::.build_feed_demand_fcr(
+      mark_res(dplyr::mutate(p_ton, item_prod_code = 15L)),
+      whep::items_prod_full,
+      whep::animals_codes,
+      regs,
+      fcr95
+    ),
+    whep:::.build_feed_demand_fcr(
+      p_ton,
+      whep::items_prod_full,
+      whep::animals_codes,
+      mark_res(regs),
+      dplyr::mutate(fcr95, fcr = NA_real_)
+    ),
+    whep:::.build_feed_demand_fcr(
+      mark_res(dplyr::mutate(p_ton, polity_code = "ZZZ-1900-2025")),
+      whep::items_prod_full,
+      whep::animals_codes,
+      regs,
+      fcr95
+    )
+  )
+
+  # Every early-return branch of .build_feed_demand_head() carries access.
+  head_early <- list(
+    whep:::.build_feed_demand_head(
+      mark_res(p_hd[0, ]),
+      whep::conv_krausmann,
+      regs,
+      fcr95
+    ),
+    whep:::.build_feed_demand_head(
+      p_ton,
+      whep::conv_krausmann,
+      regs,
+      mark_res(fcr95)
+    ),
+    whep:::.build_feed_demand_head(
+      mark_res(dplyr::mutate(p_hd, value = NA_real_)),
+      whep::conv_krausmann,
+      regs,
+      fcr95
+    ),
+    whep:::.build_feed_demand_head(
+      dplyr::mutate(p_hd, item_prod_code = 999999L),
+      mark_res(whep::conv_krausmann),
+      regs,
+      fcr95
+    ),
+    whep:::.build_feed_demand_head(
+      dplyr::mutate(p_hd, item_prod_code = 999999L),
+      ck_dup,
+      mark_res(regs),
+      fcr95
+    )
+  )
+
+  for (res in c(fcr_early, head_early)) {
+    testthat::expect_equal(nrow(res), 0L)
+    testthat::expect_s3_class(res, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(res), "restricted")
+  }
+
+  # Non-empty paths also preserve restricted provenance from regs_codes.
+  dem_fcr_reg <- whep:::.build_feed_demand_fcr(
+    p_ton,
+    whep::items_prod_full,
+    whep::animals_codes,
+    mark_res(regs),
+    fcr95
+  )
+  dem_hd_reg <- whep:::.build_feed_demand_head(
+    p_hd,
+    whep::conv_krausmann,
+    mark_res(regs),
+    fcr95
+  )
+  dem_all_reg <- whep:::.build_feed_demand(
+    dplyr::bind_rows(p_ton, p_hd),
+    whep::items_prod_full,
+    whep::animals_codes,
+    whep::conv_krausmann,
+    mark_res(regs),
+    fcr95
+  )
+  for (res in list(dem_fcr_reg, dem_hd_reg, dem_all_reg)) {
+    testthat::expect_gt(nrow(res), 0L)
+    testthat::expect_s3_class(res, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(res), "restricted")
+  }
+})
