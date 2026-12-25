@@ -771,6 +771,97 @@ testthat::test_that(".sjr_cbs_food, .sjr_drop_untraded_food, and .sjr_fbs_covera
   testthat::expect_identical(cov_default$polity_code, "ESP-1975-2025")
 })
 
+testthat::test_that(".sjr_drop_untraded_food and .sjr_untraded_polity_labels include NA polities in warning summary", {
+  # Only-NA untraded polity: drops 80 of 100 food tonnes and must report
+  # 1 area, 1 area-year, <NA>, and 80% (not 0 areas / 0 area-years / 0%).
+  cbs_na_only <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~food, ~import,
+    2015L, "FRA-1919-2025", 2511L,          "tonnes", 20,    5,
+    2015L, NA_character_,   2511L,          "tonnes", 80,    0
+  )
+  warn_only <- NULL
+  food_only <- withCallingHandlers(
+    whep:::.sjr_cbs_food(2015L, cbs_na_only),
+    whep_sjr_food_untraded = function(cnd) {
+      warn_only <<- cnd
+      invokeRestart("muffleWarning")
+    }
+  )
+  testthat::expect_s3_class(warn_only, "whep_sjr_food_untraded")
+  testthat::expect_s3_class(warn_only, "whep_absent_input")
+  testthat::expect_identical(food_only$polity_code, "FRA-1919-2025")
+  testthat::expect_equal(food_only$food_t, 20)
+  msg_only <- conditionMessage(warn_only)
+  testthat::expect_match(msg_only, "1 area carrying food")
+  testthat::expect_match(msg_only, "1 area-year is dropped")
+  testthat::expect_match(msg_only, "<NA> \\(<NA>, 1 polity-year\\)")
+  testthat::expect_match(msg_only, "80% of the food tonnes")
+
+  # Mixed multi-year NA polity and named untraded polity: 2 areas, 3 area-years,
+  # 100 of 200 food tonnes (50%) dropped.
+  tonnes_mixed <- tibble::tribble(
+    ~year, ~polity_code,    ~food, ~import,
+    2015L, "FRA-1919-2025", 100,   10,
+    2015L, NA_character_,   50,    0,
+    2016L, NA_character_,   30,    0,
+    2015L, "GLP-1816-2025", 20,    0
+  )
+  warn_mixed <- NULL
+  kept_mixed <- withCallingHandlers(
+    whep:::.sjr_drop_untraded_food(tonnes_mixed),
+    whep_sjr_food_untraded = function(cnd) {
+      warn_mixed <<- cnd
+      invokeRestart("muffleWarning")
+    }
+  )
+  testthat::expect_identical(kept_mixed$polity_code, "FRA-1919-2025")
+  testthat::expect_equal(kept_mixed$food, 100)
+  msg_mixed <- conditionMessage(warn_mixed)
+  testthat::expect_match(msg_mixed, "2 areas carrying food")
+  testthat::expect_match(msg_mixed, "3 area-years are dropped")
+  testthat::expect_match(msg_mixed, "<NA> \\(<NA>, 2 polity-years\\)")
+  testthat::expect_match(
+    msg_mixed,
+    "Guadeloupe \\(GLP-1816-2025, 1 polity-year\\)"
+  )
+  testthat::expect_match(msg_mixed, "50% of the food tonnes")
+
+  # Direct helper summary invariants including NA, literal "<NA>", and empty input.
+  u_mixed <- tibble::tribble(
+    ~year, ~polity_code,    ~food_t,
+    2015L, NA_character_,   50,
+    2016L, NA_character_,   30,
+    2015L, "GLP-1816-2025", 20
+  )
+  lbl <- whep:::.sjr_untraded_polity_labels(u_mixed)
+  testthat::expect_identical(lbl$polity_code, c(NA_character_, "GLP-1816-2025"))
+  testthat::expect_equal(unname(lbl$food_t), c(80, 20))
+  testthat::expect_identical(lbl$area_years, c(2L, 1L))
+  testthat::expect_identical(lbl$label[[1L]], "<NA> (<NA>, 2 polity-years)")
+  testthat::expect_equal(sum(lbl$food_t), sum(u_mixed$food_t))
+  testthat::expect_identical(sum(lbl$area_years), nrow(u_mixed))
+
+  # NA_character_ and literal "<NA>" stay distinct rather than colliding.
+  u_lit <- tibble::tribble(
+    ~year, ~polity_code,  ~food_t,
+    2015L, NA_character_, 80,
+    2015L, "<NA>",        10
+  )
+  lbl_lit <- whep:::.sjr_untraded_polity_labels(u_lit)
+  testthat::expect_identical(nrow(lbl_lit), 2L)
+  testthat::expect_identical(lbl_lit$polity_code, c(NA_character_, "<NA>"))
+  testthat::expect_equal(sum(lbl_lit$food_t), 90)
+  testthat::expect_identical(sum(lbl_lit$area_years), 2L)
+
+  # Empty untraded table returns typed zero-row schema.
+  lbl_empty <- whep:::.sjr_untraded_polity_labels(u_mixed[0, ])
+  testthat::expect_identical(nrow(lbl_empty), 0L)
+  testthat::expect_identical(
+    names(lbl_empty),
+    c("polity_code", "food_t", "area_years", "label")
+  )
+})
+
 # ---- Uniform-spread diagnostic parsing & report layout ---------------------
 
 testthat::test_that(".sjr_uniform_spread parses both wordings, strips ANSI, and guards zero input or incomplete captures", {
