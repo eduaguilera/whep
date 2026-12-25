@@ -1793,3 +1793,971 @@ test_that("dual-key livestock pin runs cleanly on legacy area_code-only grid", {
     class = "whep_polity_key"
   )
 })
+
+# -- Extended offline proxies, GLW3 variants, provenance, and edge cases ------
+
+.sl_nat_fixture <- function() {
+  list(
+    livestock_data = tibble::tribble(
+      ~year, ~polity_code,    ~species_group, ~heads, ~enteric_ch4_kt, ~manure_n_mg,
+      2000L, "AAA-1900-2025", "cattle",        10000,            10.0,        500.0,
+      2000L, "AAA-1900-2025", "camels",         4000,             2.0,        120.0,
+      2000L, "AAA-1900-2025", "pigs",           6000,             0.6,        180.0,
+      2000L, "AAA-1900-2025", "other",          2000,             0.2,         40.0
+    ),
+    gridded_pasture = tibble::tribble(
+      ~lon,  ~lat,  ~year, ~pasture_ha, ~rangeland_ha,
+      0.25, 50.25, 2000L,         700,           100,
+      0.75, 50.25, 2000L,         100,           300
+    ),
+    gridded_cropland = tibble::tribble(
+      ~lon,  ~lat,  ~year, ~cropland_ha,
+      0.25, 50.25, 2000L,          200,
+      0.75, 50.25, 2000L,          800
+    ),
+    country_grid = tibble::tribble(
+      ~lon,  ~lat,  ~polity_code,    ~cell_area_frac, ~polycell_id, ~cell_id,
+      0.25, 50.25, "AAA-1900-2025",              1.0, "pc-1",       "c-1",
+      0.75, 50.25, "AAA-1900-2025",              1.0, "pc-2",       "c-2"
+    )
+  )
+}
+
+test_that("rangeland, mixed (aligned and misaligned), and zero-manure proxies conserve mass", {
+  fix <- .sl_nat_fixture()
+
+  out <- suppressMessages(whep::build_gridded_livestock(
+    fix$livestock_data,
+    fix$gridded_pasture,
+    fix$gridded_cropland,
+    fix$country_grid
+  ))
+
+  # Cell identifiers preserved on native output
+  expect_true(all(c("polycell_id", "cell_id") %in% names(out)))
+  expect_setequal(out$cell_id, c("c-1", "c-2"))
+
+  # Per-(year, polity_code, species_group) conservation across all value cols
+  agg <- out |>
+    dplyr::summarise(
+      heads_out = sum(.data$heads),
+      ch4_out = sum(.data$enteric_ch4_kt),
+      n_out = sum(.data$manure_n_mg),
+      .by = c("year", "polity_code", "species_group")
+    ) |>
+    dplyr::inner_join(
+      fix$livestock_data,
+      by = c("year", "polity_code", "species_group")
+    )
+  expect_equal(nrow(agg), nrow(fix$livestock_data))
+  expect_equal(agg$heads_out, agg$heads, tolerance = 1e-12)
+  expect_equal(agg$ch4_out, agg$enteric_ch4_kt, tolerance = 1e-12)
+  expect_equal(agg$n_out, agg$manure_n_mg, tolerance = 1e-12)
+
+  # Camels use rangeland_ha ONLY: 100 vs 300 -> 25% / 75%
+  cam <- out |>
+    dplyr::filter(.data$species_group == "camels") |>
+    dplyr::arrange(.data$lon)
+  expect_equal(cam$heads, c(1000, 3000), tolerance = 1e-12)
+
+  # Other uses 0.5*(pasture+rangeland) + 0.5*cropland:
+  # cell 0.25: 0.5*800 + 0.5*200 = 500; cell 0.75: 0.5*400 + 0.5*800 = 600
+  oth <- out |>
+    dplyr::filter(.data$species_group == "other") |>
+    dplyr::arrange(.data$lon)
+  expect_equal(oth$heads, 2000 * c(500, 600) / 1100, tolerance = 1e-12)
+
+  # Misaligned pasture and cropland cell sets exercise outer-merge mixed branch
+  past_mis <- fix$gridded_pasture[1L, ]
+  crop_mis <- fix$gridded_cropland[2L, ]
+  out_mis <- suppressMessages(whep::build_gridded_livestock(
+    dplyr::filter(fix$livestock_data, .data$species_group == "other"),
+    past_mis,
+    crop_mis,
+    fix$country_grid
+  )) |>
+    dplyr::arrange(.data$lon)
+  # cell 0.25 has 0.5*800 = 400; cell 0.75 has 0.5*800 = 400 -> 50/50 split
+  expect_equal(out_mis$heads, c(1000, 1000), tolerance = 1e-12)
+
+  # Grass NPP scales rangeland (camels -> luh2_grass) but leaves mixed untouched
+  grass_a <- tibble::tribble(
+    ~lon,  ~lat, ~grass_npp,
+    0.25, 50.25,        6.0,
+    0.75, 50.25,        1.0
+  )
+  out_g <- suppressMessages(whep::build_gridded_livestock(
+    fix$livestock_data,
+    fix$gridded_pasture,
+    fix$gridded_cropland,
+    fix$country_grid,
+    grass_productivity = grass_a
+  ))
+  cam_g <- out_g |>
+    dplyr::filter(.data$species_group == "camels") |>
+    dplyr::arrange(.data$lon)
+  oth_g <- out_g |>
+    dplyr::filter(.data$species_group == "other") |>
+    dplyr::arrange(.data$lon)
+  # Camels weights: 100*6 = 600 vs 300*1 = 300 -> 2/3 and 1/3
+  expect_equal(cam_g$heads, 4000 * c(2, 1) / 3, tolerance = 1e-12)
+  expect_setequal(cam_g$method_livestock_proxy, "luh2_grass")
+  expect_equal(oth_g$heads, oth$heads, tolerance = 1e-12)
+  expect_setequal(oth_g$method_livestock_proxy, "luh2_area")
+
+  # All-zero manure_pattern joins cleanly (max_intensity == 0 guard, no NaN)
+  mp_zero <- tibble::tribble(
+    ~lon,  ~lat, ~manure_intensity,
+    0.25, 50.25,                 0,
+    0.75, 50.25,                 0
+  )
+  out_z <- suppressMessages(whep::build_gridded_livestock(
+    fix$livestock_data,
+    fix$gridded_pasture,
+    fix$gridded_cropland,
+    fix$country_grid,
+    manure_pattern = mp_zero
+  ))
+  expect_equal(out_z$heads, out$heads, tolerance = 1e-12)
+  expect_false(any(is.nan(out_z$heads)))
+
+  # Combined manure_pattern + grass_productivity conserves every column
+  mp_pos <- tibble::tribble(
+    ~lon,  ~lat, ~manure_intensity,
+    0.25, 50.25,               0.2,
+    0.75, 50.25,               1.0
+  )
+  out_both <- suppressMessages(whep::build_gridded_livestock(
+    fix$livestock_data,
+    fix$gridded_pasture,
+    fix$gridded_cropland,
+    fix$country_grid,
+    manure_pattern = mp_pos,
+    grass_productivity = grass_a
+  ))
+  expect_equal(
+    sum(out_both$heads),
+    sum(fix$livestock_data$heads),
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sum(out_both$manure_n_mg),
+    sum(fix$livestock_data$manure_n_mg),
+    tolerance = 1e-12
+  )
+})
+
+test_that("GLW3 validates glw_variant, stamps glw3_da/glw3_aw, and masks all proxy types", {
+  fix <- .sl_nat_fixture()
+  # Add a 3rd cell with zero land use everywhere but huge GLW3 density
+  past_3 <- dplyr::bind_rows(
+    fix$gridded_pasture,
+    tibble::tibble(
+      lon = 1.25,
+      lat = 50.25,
+      year = 2000L,
+      pasture_ha = 0,
+      rangeland_ha = 0
+    )
+  )
+  crop_3 <- dplyr::bind_rows(
+    fix$gridded_cropland,
+    tibble::tibble(lon = 1.25, lat = 50.25, year = 2000L, cropland_ha = 0)
+  )
+  cg_3 <- dplyr::bind_rows(
+    fix$country_grid,
+    tibble::tibble(
+      lon = 1.25,
+      lat = 50.25,
+      polity_code = "AAA-1900-2025",
+      cell_area_frac = 1.0,
+      polycell_id = "pc-3",
+      cell_id = "c-3"
+    )
+  )
+  glw_base <- tidyr::crossing(
+    species_group = c("cattle", "camels", "pigs", "other"),
+    tibble::tribble(
+      ~lon,  ~lat, ~density,
+      0.25, 50.25,        1,
+      0.75, 50.25,        3,
+      1.25, 50.25,      999
+    )
+  )
+
+  # DA and AW variants stamp glw3_da / glw3_aw and respect LUH2 masks
+  out_da <- suppressMessages(whep::build_gridded_livestock(
+    fix$livestock_data,
+    past_3,
+    crop_3,
+    cg_3,
+    glw_density = dplyr::mutate(glw_base, glw_variant = "DA"),
+    proxy_method = "glw3"
+  ))
+  out_aw <- suppressMessages(whep::build_gridded_livestock(
+    fix$livestock_data,
+    past_3,
+    crop_3,
+    cg_3,
+    glw_density = dplyr::mutate(glw_base, glw_variant = "AW"),
+    proxy_method = "glw3"
+  ))
+  expect_setequal(out_da$method_livestock_proxy, "glw3_da")
+  expect_setequal(out_aw$method_livestock_proxy, "glw3_aw")
+  expect_false(1.25 %in% out_da$lon)
+  expect_equal(
+    sum(out_da$heads),
+    sum(fix$livestock_data$heads),
+    tolerance = 1e-12
+  )
+  # Every species follows 1:3 GLW3 density split across the two masked cells
+  for (grp in c("cattle", "camels", "pigs", "other")) {
+    sub <- out_da |>
+      dplyr::filter(.data$species_group == grp) |>
+      dplyr::arrange(.data$lon)
+    tot <- fix$livestock_data$heads[fix$livestock_data$species_group == grp]
+    expect_equal(sub$heads, tot * c(0.25, 0.75), tolerance = 1e-12)
+  }
+
+  # Mixed, unknown, NA glw_variant and missing columns all abort
+  glw_mix <- dplyr::mutate(
+    glw_base,
+    glw_variant = ifelse(.data$species_group == "cattle", "DA", "AW")
+  )
+  expect_error(
+    whep::build_gridded_livestock(
+      fix$livestock_data,
+      past_3,
+      crop_3,
+      cg_3,
+      glw_density = glw_mix,
+      proxy_method = "glw3"
+    ),
+    "glw_variant"
+  )
+  expect_error(
+    whep::build_gridded_livestock(
+      fix$livestock_data,
+      past_3,
+      crop_3,
+      cg_3,
+      glw_density = dplyr::mutate(glw_base, glw_variant = "XX"),
+      proxy_method = "glw3"
+    ),
+    "glw_variant"
+  )
+  expect_error(
+    whep::build_gridded_livestock(
+      fix$livestock_data,
+      past_3,
+      crop_3,
+      cg_3,
+      glw_density = dplyr::mutate(glw_base, glw_variant = NA_character_),
+      proxy_method = "glw3"
+    ),
+    "glw_variant"
+  )
+  expect_error(
+    whep::build_gridded_livestock(
+      fix$livestock_data,
+      past_3,
+      crop_3,
+      cg_3,
+      glw_density = dplyr::select(glw_base, -"density"),
+      proxy_method = "glw3"
+    ),
+    "density"
+  )
+
+  # Positive GLW3 density only on zero-landuse cell warns empty proxy grid
+  glw_empty_mask <- tibble::tribble(
+    ~lon,  ~lat, ~species_group, ~density, ~glw_variant,
+    1.25, 50.25,       "cattle",      100,         "DA"
+  )
+  expect_warning(
+    out_em <- suppressMessages(whep::build_gridded_livestock(
+      dplyr::filter(fix$livestock_data, .data$species_group == "cattle"),
+      past_3,
+      crop_3,
+      cg_3,
+      glw_density = glw_empty_mask,
+      proxy_method = "glw3"
+    )),
+    "cattle"
+  )
+  expect_equal(nrow(out_em), 0L)
+})
+
+test_that("build_gridded_livestock propagates restricted provenance from every input", {
+  fix <- .sl_nat_fixture()
+  sp <- tibble::tribble(
+    ~species_group, ~spatial_proxy,
+    "cattle",       "pasture",
+    "camels",       "rangeland",
+    "pigs",         "cropland",
+    "other",        "mixed"
+  )
+  mp <- tibble::tribble(
+    ~lon,  ~lat, ~manure_intensity,
+    0.25, 50.25,               1.0,
+    0.75, 50.25,               0.5
+  )
+  gp <- tibble::tribble(
+    ~lon,  ~lat, ~grass_npp,
+    0.25, 50.25,        300,
+    0.75, 50.25,        200
+  )
+
+  # Public inputs remain unmarked and publishable
+  out_pub <- suppressMessages(whep::build_gridded_livestock(
+    fix$livestock_data,
+    fix$gridded_pasture,
+    fix$gridded_cropland,
+    fix$country_grid,
+    species_proxy = sp,
+    manure_pattern = mp,
+    grass_productivity = gp
+  ))
+  expect_identical(whep::whep_data_access(out_pub), "unknown")
+  expect_no_error(whep::whep_assert_publishable(out_pub))
+
+  # Each native input marked restricted propagates independently
+  mark_r <- whep:::.mark_restricted_derived
+  base_args <- list(
+    livestock_data = fix$livestock_data,
+    gridded_pasture = fix$gridded_pasture,
+    gridded_cropland = fix$gridded_cropland,
+    country_grid = fix$country_grid,
+    species_proxy = sp,
+    manure_pattern = mp,
+    grass_productivity = gp
+  )
+  for (arg_nm in names(base_args)) {
+    args_r <- base_args
+    args_r[[arg_nm]] <- mark_r(args_r[[arg_nm]])
+    out_r <- suppressMessages(do.call(whep::build_gridded_livestock, args_r))
+    expect_identical(whep::whep_data_access(out_r), "restricted")
+    expect_error(
+      whep::whep_assert_publishable(out_r),
+      class = "whep_restricted_publish"
+    )
+  }
+
+  # Column-marked data_access = "restricted" on livestock_data (native + legacy)
+  ld_col <- dplyr::mutate(fix$livestock_data, data_access = "restricted")
+  out_col_nat <- suppressMessages(whep::build_gridded_livestock(
+    ld_col,
+    fix$gridded_pasture,
+    fix$gridded_cropland,
+    fix$country_grid
+  ))
+  expect_identical(whep::whep_data_access(out_col_nat), "restricted")
+
+  ld_leg_r <- mark_r(livestock_data)
+  out_leg_r <- suppressMessages(whep::build_gridded_livestock(
+    ld_leg_r,
+    gridded_pasture,
+    gridded_cropland,
+    country_grid
+  ))
+  expect_identical(whep::whep_data_access(out_leg_r), "restricted")
+
+  # Restricted glw_density propagates under proxy_method = "glw3"
+  glw_r <- mark_r(tibble::tribble(
+    ~lon,  ~lat, ~species_group, ~density, ~glw_variant,
+    0.25, 50.25,       "cattle",        2,         "DA",
+    0.75, 50.25,       "cattle",        3,         "DA"
+  ))
+  out_glw_r <- suppressMessages(whep::build_gridded_livestock(
+    dplyr::filter(fix$livestock_data, .data$species_group == "cattle"),
+    fix$gridded_pasture,
+    fix$gridded_cropland,
+    fix$country_grid,
+    glw_density = glw_r,
+    proxy_method = "glw3"
+  ))
+  expect_identical(whep::whep_data_access(out_glw_r), "restricted")
+
+  # Restricted lineage/containment remap (BDI+RWA -> RWB) keeps restricted mark
+  ls_1961_r <- mark_r(tibble::tribble(
+    ~year, ~polity_code,    ~species_group, ~heads,
+    1961L, "BDI-1922-1962", "cattle",         1200,
+    1961L, "RWA-1922-1962", "cattle",          800
+  ))
+  cg_1961 <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~cell_area_frac,
+    29.75, -2.25, "RWB-1922-1962", 1961L,               1
+  )
+  p_1961 <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~pasture_ha, ~rangeland_ha,
+    29.75, -2.25, 1961L,         500,           100
+  )
+  c_1961 <- dplyr::transmute(p_1961, lon, lat, year, cropland_ha = 300)
+  out_remap_r <- suppressMessages(whep::build_gridded_livestock(
+    ls_1961_r,
+    p_1961,
+    c_1961,
+    cg_1961
+  ))
+  expect_identical(whep::whep_data_access(out_remap_r), "restricted")
+
+  # Boundary-keyed legacy pin on polity_code-only grid keeps restricted mark
+  cg_pol <- country_grid |>
+    dplyr::mutate(
+      polity_code = dplyr::if_else(
+        .data$area_code == 1L,
+        "ARM-1991-2025",
+        "AFG-1919-2025"
+      )
+    ) |>
+    dplyr::select(-"area_code")
+  out_pin_r <- suppressMessages(whep::build_gridded_livestock(
+    ld_leg_r,
+    gridded_pasture,
+    gridded_cropland,
+    cg_pol
+  ))
+  expect_identical(whep::whep_data_access(out_pin_r), "restricted")
+})
+
+test_that("interval aliases, epoch bucketing, and terminal-year interval splitting work", {
+  # 1. valid_from/valid_to and from_year/to_year match start_year/end_year
+  ls_yr <- tibble::tribble(
+    ~year, ~polity_code,    ~species_group, ~heads,
+    1989L, "AAA-1900-1990", "cattle",         5000,
+    1990L, "CCC-1990-2025", "cattle",         6000
+  )
+  cg_sy <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~start_year, ~end_year, ~cell_area_frac,
+    0.25, 50.25, "AAA-1900-1990",       1900L,     1990L,             1.0,
+    0.25, 50.25, "CCC-1990-2025",       1990L,     2025L,             1.0
+  )
+  cg_vf <- dplyr::rename(
+    cg_sy,
+    valid_from = "start_year",
+    valid_to = "end_year"
+  )
+  cg_fy <- dplyr::rename(cg_sy, from_year = "start_year", to_year = "end_year")
+  past_2 <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~pasture_ha, ~rangeland_ha,
+    0.25, 50.25, 1989L,         500,           100,
+    0.25, 50.25, 1990L,         600,           100
+  )
+  crop_2 <- dplyr::transmute(past_2, lon, lat, year, cropland_ha = 300)
+
+  out_sy <- suppressMessages(whep::build_gridded_livestock(
+    ls_yr,
+    past_2,
+    crop_2,
+    cg_sy
+  ))
+  out_vf <- suppressMessages(whep::build_gridded_livestock(
+    ls_yr,
+    past_2,
+    crop_2,
+    cg_vf
+  ))
+  out_fy <- suppressMessages(whep::build_gridded_livestock(
+    ls_yr,
+    past_2,
+    crop_2,
+    cg_fy
+  ))
+  expect_identical(out_vf, out_sy)
+  expect_identical(out_fy, out_sy)
+
+  # 2. Terminal-year handback splits interval [2010, 2025) into before/moved/after
+  #    and collapses border cells shared by SDN + SSD into one SUD cell (0.6+0.4=1).
+  ls_sud <- tibble::tribble(
+    ~year, ~polity_code,    ~species_group, ~heads,
+    2010L, "SDN-2011-2025", "cattle",         5000,
+    2011L, "SUD-1956-2011", "cattle",         8000,
+    2012L, "SDN-2011-2025", "cattle",         6000,
+    2012L, "SSD-2011-2025", "cattle",         2000
+  )
+  cg_sud_int <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~start_year, ~end_year, ~cell_area_frac,
+    30.25, 15.25, "SDN-2011-2025",       2010L,     2025L,             0.6,
+    30.25, 15.25, "SSD-2011-2025",       2010L,     2025L,             0.4,
+    30.25,  7.25, "SSD-2011-2025",       2010L,     2025L,             1.0
+  )
+  past_sud <- tidyr::crossing(
+    year = c(2010L, 2011L, 2012L),
+    tibble::tribble(
+      ~lon,  ~lat, ~pasture_ha, ~rangeland_ha,
+      30.25, 15.25,        600,             0,
+      30.25,  7.25,        200,             0
+    )
+  )
+  crop_sud <- dplyr::transmute(past_sud, lon, lat, year, cropland_ha = 300)
+
+  out_int <- suppressMessages(whep::build_gridded_livestock(
+    ls_sud,
+    past_sud,
+    crop_sud,
+    cg_sud_int
+  ))
+  # In 2011, cell (30.25, 15.25) collapsed to share 1.0 (weight 600) vs
+  # cell (30.25, 7.25) share 1.0 (weight 200) -> 6000 and 2000 head.
+  y2011 <- out_int |>
+    dplyr::filter(.data$year == 2011L) |>
+    dplyr::arrange(.data$lat)
+  expect_identical(y2011$polity_code, c("SUD-1956-2011", "SUD-1956-2011"))
+  expect_equal(y2011$heads, c(2000, 6000), tolerance = 1e-12)
+  expect_equal(sum(out_int$heads), sum(ls_sud$heads), tolerance = 1e-12)
+
+  # 3. Multi-year snapshot grid (no time cols) crosses years for handback
+  cg_snap <- dplyr::select(cg_sud_int, -"start_year", -"end_year")
+  out_snap <- suppressMessages(whep::build_gridded_livestock(
+    dplyr::filter(ls_sud, .data$year >= 2011L),
+    dplyr::filter(past_sud, .data$year >= 2011L),
+    dplyr::filter(crop_sud, .data$year >= 2011L),
+    cg_snap
+  ))
+  expect_equal(
+    sum(out_snap$heads[out_snap$year == 2011L]),
+    8000,
+    tolerance = 1e-12
+  )
+  expect_setequal(
+    out_snap$polity_code[out_snap$year == 2012L],
+    c("SDN-2011-2025", "SSD-2011-2025")
+  )
+
+  # 4. Year with no valid country_grid rows aborts cleanly
+  ls_oom <- tibble::tribble(
+    ~year, ~polity_code,    ~species_group, ~heads,
+    2030L, "CCC-1990-2025", "cattle",         1000
+  )
+  expect_error(
+    whep::build_gridded_livestock(
+      ls_oom,
+      dplyr::mutate(past_2[1L, ], year = 2030L),
+      dplyr::mutate(crop_2[1L, ], year = 2030L),
+      cg_sy
+    ),
+    class = "whep_polity_support"
+  )
+
+  # Legacy grid with no rows valid for requested year aborts at year loop
+  cg_leg_int <- tibble::tribble(
+    ~lon,  ~lat, ~area_code, ~start_year, ~end_year, ~cell_area_frac,
+    0.25, 50.25,         1L,       1900L,     1990L,             1.0
+  )
+  expect_error(
+    suppressWarnings(whep::build_gridded_livestock(
+      tibble::tibble(
+        year = 2000L,
+        area_code = 1L,
+        species_group = "cattle",
+        heads = 100
+      ),
+      gridded_pasture,
+      gridded_cropland,
+      cg_leg_int
+    )),
+    "valid for year 2000"
+  )
+})
+
+test_that("polity key guards, input validation, NA/zero edge cases, and immutability hold", {
+  fix <- .sl_nat_fixture()
+
+  # Non-character, NA, and blank polity_code abort with whep_polity_key
+  expect_error(
+    whep::build_gridded_livestock(
+      dplyr::mutate(fix$livestock_data, polity_code = 1L),
+      fix$gridded_pasture,
+      fix$gridded_cropland,
+      fix$country_grid
+    ),
+    class = "whep_polity_key"
+  )
+  expect_error(
+    whep::build_gridded_livestock(
+      dplyr::mutate(fix$livestock_data, polity_code = NA_character_),
+      fix$gridded_pasture,
+      fix$gridded_cropland,
+      fix$country_grid
+    ),
+    class = "whep_polity_key"
+  )
+  expect_error(
+    whep::build_gridded_livestock(
+      dplyr::mutate(fix$livestock_data, polity_code = "   "),
+      fix$gridded_pasture,
+      fix$gridded_cropland,
+      fix$country_grid
+    ),
+    class = "whep_polity_key"
+  )
+
+  # level_polity_code on livestock_data or on country_grid under level = 0L aborts
+  expect_error(
+    whep::build_gridded_livestock(
+      dplyr::mutate(fix$livestock_data, level_polity_code = "AAA-A1"),
+      fix$gridded_pasture,
+      fix$gridded_cropland,
+      fix$country_grid
+    ),
+    class = "whep_polity_key"
+  )
+  expect_error(
+    whep::build_gridded_livestock(
+      fix$livestock_data,
+      fix$gridded_pasture,
+      fix$gridded_cropland,
+      dplyr::mutate(fix$country_grid, level_polity_code = "AAA-A1"),
+      level = 0L
+    ),
+    class = "whep_polity_key"
+  )
+
+  # Non-integer / NA / Inf year on native livestock_data aborts
+  for (bad_yr in list(2000.5, NA_real_, Inf)) {
+    expect_error(
+      whep::build_gridded_livestock(
+        dplyr::mutate(fix$livestock_data[1L, ], year = bad_yr),
+        fix$gridded_pasture,
+        fix$gridded_cropland,
+        fix$country_grid
+      ),
+      class = "whep_polity_key"
+    )
+  }
+
+  # Duplicate (polity_code, year, species_group) in livestock_data aborts
+  expect_error(
+    whep::build_gridded_livestock(
+      dplyr::bind_rows(fix$livestock_data[1L, ], fix$livestock_data[1L, ]),
+      fix$gridded_pasture,
+      fix$gridded_cropland,
+      fix$country_grid
+    ),
+    class = "whep_polity_key"
+  )
+
+  # Duplicate (polity_code, lon, lat) in native country_grid aborts
+  expect_error(
+    whep::build_gridded_livestock(
+      fix$livestock_data,
+      fix$gridded_pasture,
+      fix$gridded_cropland,
+      dplyr::bind_rows(fix$country_grid, fix$country_grid[1L, ])
+    ),
+    class = "whep_polity_key"
+  )
+
+  # No numeric value columns in livestock_data aborts
+  expect_error(
+    whep::build_gridded_livestock(
+      dplyr::select(fix$livestock_data, "year", "polity_code", "species_group"),
+      fix$gridded_pasture,
+      fix$gridded_cropland,
+      fix$country_grid
+    ),
+    "No numeric columns"
+  )
+
+  # Missing required columns on pasture, cropland, and country_grid abort
+  expect_error(
+    whep::build_gridded_livestock(
+      fix$livestock_data,
+      dplyr::select(fix$gridded_pasture, -"rangeland_ha"),
+      fix$gridded_cropland,
+      fix$country_grid
+    ),
+    "rangeland_ha"
+  )
+  expect_error(
+    whep::build_gridded_livestock(
+      fix$livestock_data,
+      fix$gridded_pasture,
+      dplyr::select(fix$gridded_cropland, -"cropland_ha"),
+      fix$country_grid
+    ),
+    "cropland_ha"
+  )
+  expect_error(
+    whep::build_gridded_livestock(
+      fix$livestock_data,
+      fix$gridded_pasture,
+      fix$gridded_cropland,
+      dplyr::select(fix$country_grid, -"cell_area_frac")
+    ),
+    "cell_area_frac|share"
+  )
+
+  # NA auxiliary value column preserves NA for that group without polluting heads
+  ld_na <- dplyr::mutate(
+    fix$livestock_data,
+    enteric_ch4_kt = dplyr::if_else(
+      .data$species_group == "pigs",
+      NA_real_,
+      .data$enteric_ch4_kt
+    )
+  )
+  out_na <- suppressMessages(whep::build_gridded_livestock(
+    ld_na,
+    fix$gridded_pasture,
+    fix$gridded_cropland,
+    fix$country_grid
+  ))
+  expect_equal(sum(out_na$heads), sum(ld_na$heads), tolerance = 1e-12)
+  expect_true(all(is.na(out_na$enteric_ch4_kt[out_na$species_group == "pigs"])))
+  expect_equal(
+    sum(out_na$enteric_ch4_kt[out_na$species_group == "cattle"]),
+    10.0,
+    tolerance = 1e-12
+  )
+
+  # Zero cell_area_frac on one cell puts 100% of herd on the positive-frac cell
+  cg_zfrac <- dplyr::mutate(fix$country_grid, cell_area_frac = c(0, 1))
+  out_zf <- suppressMessages(whep::build_gridded_livestock(
+    fix$livestock_data[1L, ],
+    fix$gridded_pasture,
+    fix$gridded_cropland,
+    cg_zfrac
+  ))
+  expect_equal(nrow(out_zf), 1L)
+  expect_equal(out_zf$lon, 0.75)
+  expect_equal(out_zf$heads, 10000, tolerance = 1e-12)
+
+  # Zero grass_npp on one country's cells warns unallocated and conserves peer
+  ld_2c <- tibble::tribble(
+    ~year, ~polity_code,    ~species_group, ~heads,
+    2000L, "AAA-1900-2025", "cattle",         5000,
+    2000L, "BBB-1900-2025", "cattle",         3000
+  )
+  cg_2c <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_frac,
+    0.25, 50.25, "AAA-1900-2025",              1.0,
+    0.75, 50.25, "BBB-1900-2025",              1.0
+  )
+  gp_z <- tibble::tribble(
+    ~lon,  ~lat, ~grass_npp,
+    0.25, 50.25,        400,
+    0.75, 50.25,          0
+  )
+  expect_warning(
+    out_gz <- suppressMessages(whep::build_gridded_livestock(
+      ld_2c,
+      fix$gridded_pasture,
+      fix$gridded_cropland,
+      cg_2c,
+      grass_productivity = gp_z
+    )),
+    "BBB-1900-2025"
+  )
+  expect_identical(out_gz$polity_code, "AAA-1900-2025")
+  expect_equal(sum(out_gz$heads), 5000, tolerance = 1e-12)
+
+  # 0-row native livestock_data and 0-row boundary-keyed legacy livestock_data
+  out_0_nat <- suppressMessages(whep::build_gridded_livestock(
+    fix$livestock_data[0L, ],
+    fix$gridded_pasture,
+    fix$gridded_cropland,
+    fix$country_grid
+  ))
+  expect_equal(nrow(out_0_nat), 0L)
+
+  out_0_pin <- suppressMessages(whep::build_gridded_livestock(
+    livestock_data[0L, ],
+    fix$gridded_pasture,
+    fix$gridded_cropland,
+    fix$country_grid
+  ))
+  expect_equal(nrow(out_0_pin), 0L)
+
+  # Caller immutability: tibble, data.frame, and data.table grid inputs are
+  # never mutated in place.
+  df_ls <- as.data.frame(fix$livestock_data)
+  df_cg <- as.data.frame(fix$country_grid)
+  dt_gp <- data.table::as.data.table(fix$gridded_pasture)
+  dt_gc <- data.table::as.data.table(fix$gridded_cropland)
+  snap_ls <- serialize(df_ls, NULL)
+  snap_cg <- serialize(df_cg, NULL)
+  snap_gp <- serialize(dt_gp, NULL)
+  snap_gc <- serialize(dt_gc, NULL)
+  out_imm <- suppressMessages(whep::build_gridded_livestock(
+    df_ls,
+    dt_gp,
+    dt_gc,
+    df_cg
+  ))
+  expect_identical(serialize(df_ls, NULL), snap_ls)
+  expect_identical(serialize(df_cg, NULL), snap_cg)
+  expect_identical(serialize(dt_gp, NULL), snap_gp)
+  expect_identical(serialize(dt_gc, NULL), snap_gc)
+  expect_equal(
+    sum(out_imm$heads),
+    sum(fix$livestock_data$heads),
+    tolerance = 1e-12
+  )
+})
+
+test_that("spatialize_livestock private helpers handle edge cases cleanly", {
+  # .slp_ls_build_lu aborts on unknown proxy type
+  expect_error(
+    whep:::.slp_ls_build_lu(
+      "tundra",
+      gridded_pasture[1L, ],
+      gridded_cropland[1L, ]
+    ),
+    "Unknown proxy type"
+  )
+
+  # .slp_ls_sum_by_int, .slp_ls_year_index, .slp_ls_slice_year, .slp_ls_bind_rows
+  expect_identical(
+    whep:::.slp_ls_sum_by_int(numeric(), integer(), 3L),
+    c(0, 0, 0)
+  )
+  expect_identical(
+    whep:::.slp_ls_sum_by_int(numeric(), integer(), 0L),
+    numeric(0)
+  )
+  expect_identical(whep:::.slp_ls_year_index(NULL), list())
+  expect_identical(whep:::.slp_ls_year_index(livestock_data[0L, ]), list())
+  idx <- whep:::.slp_ls_year_index(livestock_data)
+  expect_equal(nrow(whep:::.slp_ls_slice_year(livestock_data, idx, "1999")), 0L)
+  expect_equal(nrow(whep:::.slp_ls_bind_rows(list())), 0L)
+  one_tbl <- tibble::tibble(a = 1L)
+  expect_identical(whep:::.slp_ls_bind_rows(list(one_tbl)), one_tbl)
+  expect_equal(
+    nrow(whep:::.slp_ls_bind_rows(list(one_tbl[0L, ], one_tbl[0L, ]))),
+    0L
+  )
+
+  # .allocate_livestock_to_grid handles 0-row country_data and duplicate polities
+  pg <- tibble::tibble(
+    polity_code = c("AAA-1900-2025", "AAA-1900-2025"),
+    lon = c(0.25, 0.75),
+    lat = c(50.25, 50.25),
+    weight = c(300, 100)
+  )
+  cd_empty <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    heads = numeric()
+  )
+  expect_equal(
+    nrow(whep:::.allocate_livestock_to_grid(cd_empty, pg, "heads")),
+    0L
+  )
+
+  dup_cd <- tibble::tibble(
+    year = c(2000L, 2000L),
+    polity_code = c("AAA-1900-2025", "AAA-1900-2025"),
+    heads = c(400, 800)
+  )
+  dup_out <- whep:::.allocate_livestock_to_grid(dup_cd, pg, "heads")
+  expect_equal(nrow(dup_out), 4L)
+  expect_equal(sum(dup_out$heads), 1200, tolerance = 1e-12)
+
+  # .livestock_collapse_grid sums cell_area_frac and land_area_ha on duplicates
+  dup_grid <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~cell_area_frac, ~land_area_ha, ~tag,
+    0.25, 50.25, "AAA-1900-2025", 2000L,             0.4,           400, "a",
+    0.25, 50.25, "AAA-1900-2025", 2000L,             0.6,           600, "b"
+  )
+  col_g <- whep:::.livestock_collapse_grid(dup_grid)
+  expect_equal(nrow(col_g), 1L)
+  expect_equal(col_g$cell_area_frac, 1.0, tolerance = 1e-12)
+  expect_equal(col_g$land_area_ha, 1000, tolerance = 1e-12)
+
+  # Mixed valued + declared-share units in depth-1 split residual by declared share
+  ld_mix <- tibble::tribble(
+    ~year, ~polity_code,    ~species_group, ~heads,
+    2010L, "AAA-1900-2100", "cattle",        10000
+  )
+  gp_mix <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~pasture_ha, ~rangeland_ha,
+    10.25, 40.25, 2010L,         500,             0,
+    11.25, 40.25, 2010L,         500,             0,
+    12.25, 40.25, 2010L,         500,             0
+  )
+  gc_mix <- dplyr::transmute(gp_mix, lon, lat, year, cropland_ha = 100)
+  cg_mix <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~level_polity_code, ~level, ~cell_area_frac,
+    10.25, 40.25, "AAA-1900-2100", "AAA-A1-1900-2100",     1L,               1,
+    11.25, 40.25, "AAA-1900-2100", "AAA-A2-1900-2100",     1L,               1,
+    12.25, 40.25, "AAA-1900-2100", "AAA-A3-1900-2100",     1L,               1
+  )
+  sh_mix <- tibble::tribble(
+    ~year, ~polity_code,    ~level_polity_code, ~species_group, ~indicator_used, ~value,   ~share,
+    2010L, "AAA-1900-2100", "AAA-A1-1900-2100", "cattle",       "head_count",      4000, NA_real_,
+    2010L, "AAA-1900-2100", "AAA-A2-1900-2100", "cattle",       "head_count",    NA_real_,    0.25,
+    2010L, "AAA-1900-2100", "AAA-A3-1900-2100", "cattle",       "head_count",    NA_real_,    0.75
+  )
+  out_mix <- suppressMessages(whep::build_gridded_livestock(
+    ld_mix,
+    gp_mix,
+    gc_mix,
+    cg_mix,
+    admin_shares = sh_mix,
+    level = 1L
+  )) |>
+    dplyr::arrange(.data$level_polity_code)
+  expect_equal(out_mix$heads, c(4000, 1500, 4500), tolerance = 1e-12)
+  expect_true(all(out_mix$allocation_level == 1L))
+
+  # All-zero admin_shares with zero national heads falls back without warning
+  sh_z <- tibble::tribble(
+    ~year, ~polity_code,    ~level_polity_code, ~species_group, ~indicator_used, ~value,
+    2010L, "AAA-1900-2100", "AAA-A1-1900-2100", "cattle",       "head_count",         0,
+    2010L, "AAA-1900-2100", "AAA-A2-1900-2100", "cattle",       "head_count",         0
+  )
+  expect_no_warning(
+    out_zh <- suppressMessages(whep::build_gridded_livestock(
+      dplyr::mutate(ld_mix, heads = 0),
+      gp_mix,
+      gc_mix,
+      cg_mix,
+      admin_shares = sh_z,
+      level = 1L
+    ))
+  )
+  expect_equal(sum(out_zh$heads), 0)
+  expect_true(all(out_zh$allocation_level == 0L))
+})
+
+test_that("build_gridded_livestock output satisfies pointblank invariants", {
+  testthat::skip_if_not_installed("pointblank")
+
+  fix <- .sl_nat_fixture()
+  out <- suppressMessages(whep::build_gridded_livestock(
+    fix$livestock_data,
+    fix$gridded_pasture,
+    fix$gridded_cropland,
+    fix$country_grid
+  ))
+
+  pointblank::expect_col_exists(
+    out,
+    c(
+      "year",
+      "species_group",
+      "polity_code",
+      "lon",
+      "lat",
+      "heads",
+      "enteric_ch4_kt",
+      "manure_n_mg",
+      "method_livestock_proxy"
+    )
+  )
+  pointblank::expect_col_vals_not_null(
+    out,
+    c("year", "species_group", "polity_code", "lon", "lat", "heads")
+  )
+  pointblank::expect_col_vals_gte(
+    out,
+    c("heads", "enteric_ch4_kt", "manure_n_mg"),
+    0
+  )
+  pointblank::expect_col_vals_in_set(
+    out,
+    "method_livestock_proxy",
+    c("luh2_area", "luh2_grass", "glw3", "glw3_da", "glw3_aw")
+  )
+})
