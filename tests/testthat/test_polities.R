@@ -1542,10 +1542,10 @@ testthat::test_that("shipped polities excludes dead rows and ships renames", {
   testthat::skip_if_not_installed("sf")
   p <- sf::st_drop_geometry(whep::polities)
   testthat::expect_false(any(p$wiki_status %in% c("retired", "superseded")))
-  testthat::expect_equal(nrow(p), 1393L)
+  testthat::expect_equal(nrow(p), 1467L)
   testthat::expect_identical(
     attr(whep::polities, "upstream_identity_sha256"),
-    "c961dfa19506ad90b6bc1c786e2da0ddbb74cc8bcc8219624ac86302ba47089b"
+    "4d3163cc84799edacec078e88c77f9c240b1550ae1004b532613222dc13c0f10"
   )
   # Schema v3 geodesic WGS84 polygon area contract (whep-polities #600 / #755).
   has_geom <- p$has_geometry
@@ -1618,6 +1618,56 @@ testthat::test_that("shipped polities carries de76436a small-territory repairs",
     joined$area_km2,
     tolerance = 1e-6
   )
+})
+
+testthat::test_that("shipped polities carries e106d404 enclaves, topology fixes, and edges", {
+  testthat::skip_if_not_installed("sf")
+  expected <- tibble::tribble(
+    ~polity_code,         ~area_km2,
+    "IND-XFP-1949-1954",  3147555.55,
+    "IND-XPT-1954-1961",  3148075.78,
+    "F77-1949-1990",       109254.59,
+    "F78-1949-1990",       247662.71,
+    "ITA-1947-2025",       300310.28,
+    "PAP-1800-1860",        39211.92
+  )
+  got <- whep::polities |>
+    sf::st_drop_geometry() |>
+    dplyr::filter(.data$polity_code %in% expected$polity_code) |>
+    dplyr::select(
+      "polity_code",
+      "has_geometry",
+      "polygon_area_km2",
+      "computed_polygon_area_km2"
+    )
+  joined <- dplyr::left_join(expected, got, by = "polity_code")
+
+  testthat::expect_equal(nrow(got), nrow(expected))
+  testthat::expect_true(all(joined$has_geometry))
+  testthat::expect_equal(
+    as.numeric(joined$polygon_area_km2),
+    joined$area_km2,
+    tolerance = 1e-6
+  )
+  testthat::expect_equal(
+    joined$computed_polygon_area_km2,
+    joined$area_km2,
+    tolerance = 1e-6
+  )
+
+  edges <- whep::polity_containment
+  testthat::expect_equal(nrow(edges), 1762L)
+  edge_keys <- paste(edges$member_code, edges$container_code, sep = "->")
+  testthat::expect_true(all(
+    c(
+      "IND-XFP-1949-1954->IND-1949-2025",
+      "IND-XPT-1954-1961->IND-1949-2025",
+      "ESP-35-1927-2025->ICN-1800-2025",
+      "ESP-38-1927-2025->ICN-1800-2025"
+    ) %in%
+      edge_keys
+  ))
+  testthat::expect_equal(nrow(whep::polity_label_item_corrections), 138L)
 })
 
 # Canonical region-attribute lookup parity (whep#1674) -----------------------
