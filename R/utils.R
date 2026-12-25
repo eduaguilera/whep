@@ -2329,6 +2329,8 @@ utils::globalVariables(
     "grass_cell_dm_t",
     "grass_dropped_dm_t",
     "grass_polity_room_dm_t",
+    # livestock_animal_mass.R (whep#1935) -- typical animal mass table keys
+    "item_code",
     NULL
   )
 )

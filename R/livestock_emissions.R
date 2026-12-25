@@ -255,7 +255,7 @@ calculate_manure_emissions <- function(data, tier = NULL, options = list()) {
 
 .manure_tier1_chain <- function(data, options = list()) {
   data |>
-    .calc_manure_ch4_tier1() |>
+    .calc_manure_ch4_tier1(options) |>
     .calc_manure_n2o_tier1(options)
 }
 
@@ -276,12 +276,13 @@ calculate_manure_emissions <- function(data, tier = NULL, options = list()) {
 #' speaks, and Tier 1 rows keep their `"IPCC_2019_Tier1"` method stamps.
 #' @noRd
 .with_tier2_coverage <- function(data, options, tier2_fn, tier1_fn) {
-  handling <- .manure_options(options)$tier2_uncovered
-  covered <- .has_tier2_method(data$species)
+  opt <- .manure_options(options)
+  handling <- opt$tier2_uncovered
+  covered <- .has_tier2_method(data$species, opt$camelid_mapping)
   if (all(covered)) {
     return(tier2_fn(data, options))
   }
-  .signal_tier2_uncovered(data[!covered, ], handling)
+  .signal_tier2_uncovered(data[!covered, ], handling, opt$camelid_mapping)
   if (handling == "leave_na") {
     return(tier2_fn(data, options))
   }
@@ -297,8 +298,9 @@ calculate_manure_emissions <- function(data, tier = NULL, options = list()) {
 
 #' Whether WHEP has a Tier 2 method for each species label.
 #' @noRd
-.has_tier2_method <- function(species) {
-  .get_general_species(species) %in% ipcc_tier2_energy_coefs$category
+.has_tier2_method <- function(species, camelid_mapping = "legacy_camels") {
+  .get_general_species(species, camelid_mapping) %in%
+    ipcc_tier2_energy_coefs$category
 }
 
 #' Move a Tier 1 result into the columns a Tier 2 consumer reads.
@@ -323,10 +325,14 @@ calculate_manure_emissions <- function(data, tier = NULL, options = list()) {
 
 #' Say which species the Tier 2 method does not cover, and what happens.
 #' @noRd
-.signal_tier2_uncovered <- function(rows, handling) {
+.signal_tier2_uncovered <- function(
+  rows,
+  handling,
+  camelid_mapping = "legacy_camels"
+) {
   herd <- rows |>
     dplyr::mutate(
-      species_gen = .get_general_species(.data$species),
+      species_gen = .get_general_species(.data$species, camelid_mapping),
       .n = .animal_count(rows)
     ) |>
     dplyr::summarise(heads = sum(.data$.n, na.rm = TRUE), .by = "species_gen")
@@ -358,6 +364,6 @@ calculate_manure_emissions <- function(data, tier = NULL, options = list()) {
 .run_tier1 <- function(data, options = list()) {
   data |>
     .calc_enteric_ch4_tier1(options) |>
-    .calc_manure_ch4_tier1() |>
+    .calc_manure_ch4_tier1(options) |>
     .calc_manure_n2o_tier1(options)
 }
