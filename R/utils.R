@@ -37,8 +37,6 @@ utils::globalVariables(
     "input_prev",
     "new_stock",
     # conservation.R (footprint + supply-use invariants)
-    "origin_area",
-    "origin_item",
     "direct",
     "embodied",
     "discrepancy",
@@ -49,8 +47,6 @@ utils::globalVariables(
     # footprint_balance.R (land-balance method + comparison)
     "from_code",
     "to_code",
-    "value_a",
-    "value_b",
     # footprint_grazing.R (forward feed-allocation)
     "intake",
     # footprint_uncertainty.R (Monte Carlo + sensitivity)
@@ -110,11 +106,7 @@ utils::globalVariables(
     "root_dm_t",
     "root_shoot_ratio",
     "rs_default",
-    "n_input_kg_ha",
-    "n_rs_idx",
-    "n_rs_factor_raw",
     "n_rs_factor",
-    "rs_n_sensitivity",
     "rs_ratio_factor",
     "rs_base",
     "rs_effective",
@@ -205,11 +197,7 @@ utils::globalVariables(
   c(
     # residue_destiny.R
     "region_krausmann",
-    "region_un_sub",
     "cat_krausmann",
-    "Cat_Krausmann",
-    "recovery_rates",
-    "feed_use_fraction",
     "removed_scale",
     "use_share",
     "burn_share",
@@ -276,11 +264,9 @@ utils::globalVariables(
     # data.table update-join (dt[lookup, col := i.col, on = ...]) symbols
     "i..has_np",
     "i.dest_share_global",
-    "i.area",
     "i.domestic_supply",
     "i.harvest_fraction",
     "i.other_mean",
-    "i.product_area_name",
     "i.scale_new_old",
     "i.source",
     ".has_np",
@@ -290,7 +276,6 @@ utils::globalVariables(
     ".tcbs_n",
     "crop_pattern_ha",
     "qc_fodder_break",
-    "qc_spike",
     ".comb_g_tmp",
     ".data",
     ".g_end",
@@ -341,7 +326,6 @@ utils::globalVariables(
     "arrowColor",
     "backfill_years",
     "forwardfill_years",
-    "balance",
     "bilateral_trade",
     "Biomass_match",
     "BNF",
@@ -367,7 +351,6 @@ utils::globalVariables(
     "dest_share_global",
     "destiny",
     "Destiny",
-    "destiny_replacement",
     "distinct",
     "dm",
     "Domestic_feed_MgN",
@@ -416,7 +399,6 @@ utils::globalVariables(
     "period_label",
     "q25",
     "q75",
-    "from_polity_area_code",
     "from_polity_code",
     "fu",
     "fu_mean",
@@ -462,7 +444,6 @@ utils::globalVariables(
     "item_cbs_code_residue",
     "item_cbs_name",
     "item_code",
-    "item_idx",
     "item_code_harm",
     "item_code_trade",
     "item_firewood",
@@ -512,7 +493,6 @@ utils::globalVariables(
     "mg_n",
     "MgN",
     "MgN_total",
-    "min_scaling",
     "monogastric",
     "Multi_type",
     "multi_type",
@@ -560,7 +540,6 @@ utils::globalVariables(
     "price_scaling",
     "proc_cbs_code",
     "proc_group",
-    "proc_idx",
     "processed_item",
     "ProcessedItem",
     "processed_fm",
@@ -593,14 +572,7 @@ utils::globalVariables(
     "Product_fraction",
     "Product_kgDM_kgFM",
     "Product_kgN_kgDM",
-    "product_area",
-    "product_area_name",
-    "product_area_rank",
-    "product_item",
     "product_residue",
-    "product_share",
-    "product_total",
-    "product_value",
     "Product_residue",
     "production",
     "Production",
@@ -659,14 +631,11 @@ utils::globalVariables(
     "t_euadb",
     "t_ha",
     "t_ha_raw",
-    "t_head",
-    "t_LU",
     "t2",
     "Timeline_End",
     "Timeline_Freq",
     "Timeline_Start",
     "to_comp",
-    "to_polity_area_code",
     "to_polity_code",
     "tonnes",
     "total_export",
@@ -680,16 +649,12 @@ utils::globalVariables(
     "total_value",
     "Total_value",
     "share_sum",
-    "target_area",
-    "target_area_name",
-    "target_fd",
     NULL
   )
 )
 
 utils::globalVariables(
   c(
-    "target_item",
     "type",
     "Typologie",
     "Typology",
@@ -715,11 +680,9 @@ utils::globalVariables(
     "value_new",
     "value_proc",
     "value_proc_raw",
-    "value_scaling",
     "value_share",
     "value_st",
     "value_to_process",
-    "value2",
     "Value_fraction",
     "w",
     "woody",
@@ -744,8 +707,6 @@ utils::globalVariables(
     "FAOSTAT_prod",
     "FBS_Old_scaled",
     "fao_flag",
-    "i",
-    "j",
     "other_mean",
     "scale_new_old",
     "scale_raw",
@@ -921,10 +882,6 @@ utils::globalVariables(
     "Item_Code_product",
     "Liv_prod_cat",
     "meat_yield_t_head",
-    "dressing_frac",
-    "fattening_days",
-    "birth_weight_kg",
-    "live_weight_kg",
     # livestock coefficient datasets (data/livestock_coefs.rda)
     # luh2_landuse.R local states.nc aggregation internals
     "lon5",
@@ -974,9 +931,6 @@ utils::globalVariables(
     "alloc",
     # feed_intake_redistribute.R (Engine 1 demand)
     "method_demand",
-    "cohort_heads",
-    "ge_content_mj_kg_dm",
-    "demand_source",
     # feed_intake_redistribute.R (Engine 2 mix)
     "region_bouwman",
     "item_bouwman",
@@ -996,7 +950,6 @@ utils::globalVariables(
     # feed_intake_redistribute.R (Phase 5b grass border grazing)
     "surplus",
     "demand",
-    "filled",
     "received",
     "got",
     "cell_deficit",
@@ -1005,7 +958,6 @@ utils::globalVariables(
     "slat",
     "dlon",
     "dlat",
-    "d_tot",
     "flow",
     # feed_intake_build.R (shared demand/lookup NSE columns)
     "dm_share_scav",
@@ -1017,9 +969,7 @@ utils::globalVariables(
     "prev_mha",
     # footprint / production build internals (origin/main)
     ".env",
-    ".has_milled_rice",
     "area_item_cbs_code",
-    "i..has_milled_rice",
     "output_key",
     # soil-balance coefficient datasets (Module B, Task B1)
     # nitrogen-loss coefficient datasets (Module C, Task C1)
@@ -1344,7 +1294,6 @@ utils::globalVariables(
     # land series measured inside each year's own polity polygon. `cell` and
     # `ID` left with the raster cover whep#800 replaced by the polycell, which
     # brings `polity_area_ha` in their place.
-    "n_buckets",
     "polity_area_ha",
     "land_now",
     "land_next",
@@ -1362,10 +1311,6 @@ utils::globalVariables(
     # arable_permanent_land.R (#423) — .luh2_national_states() aggregates the
     # LUH2 national areas for an arbitrary state set; luh2_ha is the column it
     # creates inside the data.table `.()` expression
-    # footprint_balance.R (#212) — presence flags telling a cell absent
-    # from one method apart from a present but NA-valued one
-    "in_a",
-    "in_b",
     # build_production.R (#548) — .zero_proxy_land_areas() NSE columns for the
     # zero-land bucket of the back-cast warning
     "zero_proxy",
@@ -1803,10 +1748,6 @@ utils::globalVariables(
     # FAOSTAT RL unit label that both the land filter and its
     # check_labels_supplied() guard read
     "unit_key",
-    # read_raw_inputs.R (issue 1111) -- the `.test_cbs()` flag saying a row's
-    # supply side reconstructs `domestic_supply` to within rounding noise,
-    # which replaces the exact `ds_destinies == balance` equality
-    "supply_agrees",
     # residue_destiny.R (issue 1175) -- the per-row flag that separates a
     # recovery rate the table gives as zero from a zero standing in for a
     # lookup that found nothing
@@ -1880,7 +1821,6 @@ utils::globalVariables(
     # gridded_livestock_emissions.R (issue 1126) -- the national species mix
     # that splits an aggregate spatializer group into its IPCC species
     "species_share",
-    "share_key",
     "heads_item",
     # livestock_cohorts.R (issue 1194) -- per-row provenance of the production
     # system split: reported by the commodity, assumed default, or supplied
@@ -2003,8 +1943,6 @@ utils::globalVariables(
     ".ef_split",
     ".ef_flat",
     "productivity",
-    # residue_destiny.R (whep#1398) -- Wirsenius Table 3.1 region key
-    "region_wirsenius",
     # livestock_manure.R (whep#1365) -- per-MMS indirect manure N2O fractions
     "animal_category",
     "frac_gas_ms",
@@ -2298,13 +2236,6 @@ utils::globalVariables(
     "cap_eff",
     "denom",
     "terrestrial_ha",
-    # livestock_bridge.R (#1937) — carcass dressing percentage accessor and
-    # opt-in bridge provenance columns
-    "dressing_pct",
-    "dressing_source_scope",
-    "method_dressing_pct",
-    "source_page_or_table",
-    "n_countries",
     # cbs_bran.R (#1547) — cereal milling bran diagnostic and opt-in carving
     # data.table temporaries and coefficient columns
     "cbs_mass_basis",
@@ -2362,13 +2293,9 @@ utils::globalVariables(
     ".cbs_item_in",
     ".sv_eff",
     ".abs_shift",
-    ".stock_add",
-    ".stock_draw",
     ".is_nonzero",
     ".rel_shift",
-    ".turns_neg",
     ".gt_20pct",
-    ".ser_id",
     ".consec",
     ".d_obs",
     ".d_zero",
@@ -2376,11 +2303,6 @@ utils::globalVariables(
     ".dl_obs",
     ".dl_zero",
     ".dl_prod",
-    "buffer_ratio",
-    "log_buffer_ratio",
-    "n_nonzero_stock",
-    "passthrough_obs",
-    "passthrough_zero",
     NULL
   )
 )
