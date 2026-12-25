@@ -2143,3 +2143,237 @@ test_that("backcast_admin_shares satisfies scale, common-factor, and row-order i
   expect_equal(out_rev$shares, base$shares, tolerance = 1e-12)
   expect_equal(out_rev$counters, base$counters)
 })
+
+# --- Regression tests for edge-case bugs --------------------------------------
+
+test_that("aggregate_unit_extent with residual_code handles 0-row units cleanly", {
+  grid <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~level_polity_code, ~level, ~cell_area_frac,
+    10.25, 40.25, "ESP-1800-2025", "A1",               1L,     0.6
+  )
+  cfrac <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_frac,
+    10.25, 40.25, "ESP-1800-2025", 1.0,
+    99.25, 40.25, "ESP-1800-2025", 1.0
+  )
+  cells <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~cropland_ha,
+    10.25, 40.25, 1900L, 1000
+  )
+  disjoint <- dplyr::mutate(cells, lon = 99.25)
+
+  for (res in list(
+    expect_no_warning(whep::aggregate_unit_extent(
+      cells[0, ],
+      grid,
+      "cropland_ha",
+      container_frac = cfrac,
+      residual_code = "RES"
+    )),
+    expect_no_warning(whep::aggregate_unit_extent(
+      cells,
+      grid[0, ],
+      "cropland_ha",
+      container_frac = cfrac,
+      residual_code = "RES"
+    )),
+    expect_no_warning(whep::aggregate_unit_extent(
+      disjoint,
+      grid,
+      "cropland_ha",
+      container_frac = cfrac,
+      residual_code = "RES"
+    ))
+  )) {
+    expect_equal(nrow(res), 0L)
+    expect_true(is.integer(res$level))
+    expect_named(
+      res,
+      c(
+        "polity_code",
+        "level_polity_code",
+        "level",
+        "year",
+        "extent_ha",
+        "extent_basis"
+      )
+    )
+  }
+})
+
+test_that("aggregate_unit_extent aborts on duplicate quantity names per key", {
+  grid <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~level_polity_code, ~level, ~cell_area_frac,
+    10.25, 40.25, "ESP-1800-2025", "A1",               1L,     1.0
+  )
+  cells <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~cropland_ha, ~pasture_ha,
+    10.25, 40.25, 1900L, 1000,         400
+  )
+
+  expect_error(
+    whep::aggregate_unit_extent(
+      cells,
+      grid,
+      c("cropland_ha", "cropland_ha")
+    ),
+    "cropland_ha"
+  )
+  expect_error(
+    whep::aggregate_unit_extent(
+      cells,
+      grid,
+      c("cropland_ha", "pasture_ha", "cropland_ha")
+    ),
+    "cropland_ha"
+  )
+  expect_error(
+    whep::aggregate_unit_extent(
+      cells,
+      grid,
+      tibble::tribble(
+        ~quantity,     ~weight,
+        "cropland_ha", 0.5,
+        "cropland_ha", 0.5
+      )
+    ),
+    "cropland_ha"
+  )
+  expect_error(
+    whep::aggregate_unit_extent(
+      cells,
+      grid,
+      tibble::tribble(
+        ~species_group, ~quantity,     ~weight,
+        "pigs",         "cropland_ha", 0.4,
+        "pigs",         "cropland_ha", 0.6,
+        "other",        "pasture_ha",  1.0
+      ),
+      extent_by = "species_group"
+    ),
+    "cropland_ha"
+  )
+
+  # Same column across distinct lookup keys stays valid.
+  ok_lkp <- tibble::tribble(
+    ~species_group, ~quantity,     ~weight,
+    "pigs",         "cropland_ha", 1.0,
+    "other",        "cropland_ha", 0.5
+  )
+  out_ok <- whep::aggregate_unit_extent(
+    cells,
+    grid,
+    ok_lkp,
+    extent_by = "species_group"
+  )
+  expect_equal(nrow(out_ok), 2L)
+})
+
+test_that("post-seam extent jump for one item does not refuse an earlier-t0 item", {
+  # Container-unit extent (no item_prod_code) shared by two items with
+  # different seams: item 15 has t0 = 1902, item 44 has t0 = 1905.
+  sh <- dplyr::bind_rows(
+    seam_shares(c("P", "Q"), rep(1902L, 2L), c(0.6, 0.4)),
+    seam_shares(c("P", "Q"), rep(1905L, 2L), c(0.7, 0.3)) |>
+      dplyr::mutate(item_prod_code = 44L)
+  )
+
+  # Collapse in 1904 lies strictly after item 15's seam (1902) and inside
+  # item 44's back-cast window (<= 1905).
+  ex_late <- seam_extent(
+    rep(c("P", "Q"), each = 6L),
+    rep(1900:1905, times = 2L),
+    c(1000, 1010, 1020, 1030, 5, 1040, rep(100, 6L))
+  )
+  out <- whep::backcast_admin_shares(sh, ex_late)
+
+  back_15 <- dplyr::filter(
+    out$shares,
+    item_prod_code == 15L,
+    treatment == "backcast_t0_geometry"
+  )
+  back_44 <- dplyr::filter(
+    out$shares,
+    item_prod_code == 44L,
+    treatment == "backcast_t0_geometry"
+  )
+  expect_equal(nrow(back_15), 4L)
+  expect_equal(nrow(back_44), 0L)
+  expect_gt(seam_count(out, "extent_jump_refused"), 0L)
+  expect_equal(
+    dplyr::filter(
+      back_15,
+      level_polity_code == "P",
+      year == 1900L
+    )$share,
+    (0.6 * 1000 / 1020) / (0.6 * 1000 / 1020 + 0.4),
+    tolerance = 1e-12
+  )
+
+  # With repair = TRUE on an unrepairable two-year collapse in 1903-1904,
+  # item 15 (t0 = 1902) still back-casts while item 44 (t0 = 1905) is refused.
+  ex_unrep <- seam_extent(
+    rep(c("P", "Q"), each = 6L),
+    rep(1900:1905, times = 2L),
+    c(1000, 1010, 1020, 5, 5, 1040, rep(100, 6L))
+  )
+  out_rep <- whep::backcast_admin_shares(
+    sh,
+    ex_unrep,
+    settings = list(repair = TRUE)
+  )
+  expect_equal(
+    nrow(dplyr::filter(
+      out_rep$shares,
+      item_prod_code == 15L,
+      treatment == "backcast_t0_geometry"
+    )),
+    4L
+  )
+  expect_equal(
+    nrow(dplyr::filter(
+      out_rep$shares,
+      item_prod_code == 44L,
+      treatment == "backcast_t0_geometry"
+    )),
+    0L
+  )
+
+  # A collapse at 1902 (on item 15's seam) refuses BOTH items.
+  ex_at_seam <- seam_extent(
+    rep(c("P", "Q"), each = 6L),
+    rep(1900:1905, times = 2L),
+    c(1000, 1010, 5, 1030, 1040, 1050, rep(100, 6L))
+  )
+  out_both <- whep::backcast_admin_shares(sh, ex_at_seam)
+  expect_equal(
+    nrow(dplyr::filter(out_both$shares, treatment == "backcast_t0_geometry")),
+    0L
+  )
+
+  # Direct call to .backcast_refuse_flagged ignores flags strictly after t0.
+  t0_only_15 <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    level = 1L,
+    item_prod_code = 15L,
+    .t0 = 1902L
+  )
+  flags_post <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    level_polity_code = "P",
+    level = 1L,
+    year = 1904L,
+    prev_value = 1030,
+    value = 5,
+    ratio = 5 / 1030,
+    allowlisted = FALSE
+  )
+  direct_res <- whep:::.backcast_refuse_flagged(
+    ex_late,
+    flags_post,
+    t0_only_15,
+    "not repaired"
+  )
+  expect_equal(nrow(direct_res$t0), 1L)
+  expect_equal(nrow(direct_res$diag), 0L)
+})

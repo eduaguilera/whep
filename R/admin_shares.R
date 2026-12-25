@@ -490,9 +490,10 @@ ensure_admin_shares <- function(x) {
   when <- .admin_row_field(x, "year", first)
   producer <- .admin_row_field(x, "source", first)
   what <- if (both) "both" else "neither"
+  n_rows <- sum(bad)
   cli::cli_abort(
     c(
-      "{sum(bad)} {.arg {arg}} row{?s} name{?s/} {what}
+      "{n_rows} {.arg {arg}} {cli::qty(n_rows)}row{?s} name{?s/} {what}
        {.field item_prod_code} and {.field species_group}.",
       "x" = "First at row {first}: unit {.val {unit}}, year {.val {when}},
              source {.val {producer}}.",
@@ -518,9 +519,10 @@ ensure_admin_shares <- function(x) {
   item <- .admin_row_field(x, "item_prod_code", first)
   when <- .admin_row_field(x, "year", first)
   producer <- .admin_row_field(x, "source", first)
+  n_rows <- sum(measureless)
   cli::cli_abort(
     c(
-      "{sum(measureless)} {.arg {arg}} row{?s} carr{?ies/y} neither
+      "{n_rows} {.arg {arg}} {cli::qty(n_rows)}row{?s} carr{?ies/y} neither
        {.field value} nor {.field share}.",
       "x" = "First at row {first}: unit {.val {unit}}, item
              {.val {item}}, year {.val {when}}, source
@@ -554,9 +556,10 @@ ensure_admin_shares <- function(x) {
   found <- x[[column]][[first]]
   unit <- .admin_row_field(x, "source_native_id", first)
   producer <- .admin_row_field(x, "source", first)
+  n_rows <- length(unique(unlist(offenders, use.names = FALSE)))
   cli::cli_abort(
     c(
-      "{sum(lengths(offenders))} {.arg {arg}} row{?s} carr{?ies/y} a
+      "{n_rows} {.arg {arg}} {cli::qty(n_rows)}row{?s} carr{?ies/y} a
        non-finite measurement.",
       "x" = "First at row {first}: {.field {column}} is {.val {found}},
              unit {.val {unit}}, source {.val {producer}}.",

@@ -509,6 +509,18 @@ backcast_admin_shares <- function(
        {.arg gridded} column; a key comes from one or the other."
     )
   }
+  dup <- .backcast_duplicate_keys(map, c(lookup_keys, "quantity"))
+  if (nrow(dup) > 0L) {
+    dup_q <- unique(dup$quantity)
+    cli::cli_abort(
+      c(
+        "{.arg quantity} repeats {.field {dup_q}} ({nrow(dup)} duplicate
+         entr{?y/ies}).",
+        "i" = "Combine weights into one row per {.code (key, quantity)} pair
+               so {.field extent_ha} and {.field extent_basis} agree."
+      )
+    )
+  }
   grid_keys <- setdiff(extent_by, lookup_keys)
   list(
     map = map,
@@ -785,6 +797,9 @@ backcast_admin_shares <- function(
   residual_code,
   tolerance
 ) {
+  if (nrow(units) == 0L) {
+    return(units)
+  }
   by_cols <- c("polity_code", spec$out_keys, "year")
   container <- .aue_container_extent(cells, container_frac, by_cols)
   u_dt <- data.table::as.data.table(units)
@@ -1242,9 +1257,10 @@ backcast_admin_shares <- function(
 }
 
 # A flagged unit poisons the renormalisation of every sibling, so the
-# whole series is refused rather than that one unit.
+# whole series is refused rather than that one unit. Each series is refused
+# only by flags at or before its own seam (`flags$year <= .t0`).
 .backcast_refuse_flagged <- function(extent, flags, t0, why) {
-  if (nrow(flags) == 0) {
+  if (nrow(flags) == 0L || nrow(t0) == 0L) {
     return(list(
       extent = extent,
       t0 = t0,
@@ -1252,18 +1268,40 @@ backcast_admin_shares <- function(
     ))
   }
   keys <- intersect(names(flags), .backcast_series_key())
-  refused <- dplyr::semi_join(
-    t0,
-    .backcast_distinct_keys(flags, keys),
-    by = keys
-  )
+  ok_flags <- !is.na(flags$year)
+  if (!any(ok_flags)) {
+    return(list(
+      extent = extent,
+      t0 = t0,
+      diag = .backcast_diag_rows(NULL, "", "")
+    ))
+  }
+  flags_ok <- flags[ok_flags, , drop = FALSE]
+  flag_dt <- data.table::as.data.table(as.list(flags_ok)[c(keys, "year")])
+  earliest <- flag_dt[, list(year = min(year)), by = keys]
+  t0_dt <- data.table::as.data.table(as.list(t0)[c(keys, ".t0")])
+  m <- earliest[t0_dt[, keys, with = FALSE], on = keys, which = TRUE]
+  is_refused <- !is.na(m) & earliest$year[m] <= t0_dt$.t0
+  is_refused[is.na(is_refused)] <- FALSE
+  if (!any(is_refused)) {
+    return(list(
+      extent = extent,
+      t0 = t0,
+      diag = .backcast_diag_rows(NULL, "", "")
+    ))
+  }
+  ref_bounds <- t0_dt[is_refused, list(.t0 = max(.t0)), by = keys]
+  mf <- ref_bounds[flag_dt[, keys, with = FALSE], on = keys, which = TRUE]
+  hit_flag <- !is.na(mf) & flag_dt$year <= ref_bounds$.t0[mf]
+  hit_flag[is.na(hit_flag)] <- FALSE
+  active_flags <- flags_ok[hit_flag, , drop = FALSE]
   list(
     extent = extent,
-    t0 = dplyr::anti_join(t0, refused, by = .backcast_series_key()),
+    t0 = t0[!is_refused, , drop = FALSE],
     diag = .backcast_diag_rows(
-      flags,
+      active_flags,
       "extent_jump_refused",
-      paste0(why, ", ratio ", signif(flags$ratio, 4))
+      paste0(why, ", ratio ", signif(active_flags$ratio, 4))
     )
   )
 }

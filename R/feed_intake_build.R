@@ -589,7 +589,7 @@
       time_col = year,
       .by = c("feed_type", "region_bouwman", "item_bouwman")
     ) |>
-    dplyr::filter(.data$year %in% target_years)
+    dplyr::filter(.data$year %in% target_years, !is.na(.data$region_bouwman))
   keep_cols <- c("year", "region_bouwman", "item_bouwman", "feed_type", val_col)
   if (include_source) {
     keep_cols <- c(keep_cols, paste0("source_", val_col))
@@ -625,7 +625,15 @@
   if (!all(keep)) {
     out <- out[keep, , drop = FALSE]
   }
-  whep_carry_access(out, primary_prod, fcr)
+  whep_carry_access(
+    out,
+    primary_prod,
+    items_prod_full,
+    animals_codes,
+    conv_krausmann,
+    regs_codes,
+    fcr
+  )
 }
 
 .empty_feed_demand_aft <- function() {
@@ -653,7 +661,14 @@
       !is.na(prod_lookup$live_anim_code)
   )
   if (length(liv_idx) == 0L || nrow(primary_prod) == 0L || nrow(fcr) == 0L) {
-    return(.empty_feed_demand_aft())
+    return(whep_carry_access(
+      .empty_feed_demand_aft(),
+      primary_prod,
+      items_prod_full,
+      animals_codes,
+      regs_codes,
+      fcr
+    ))
   }
   prod_lookup <- prod_lookup[liv_idx, , drop = FALSE]
   prod_lookup$item_bouwman <- .lookup_bouwman_feed_class(
@@ -665,17 +680,38 @@
 
   idx_t <- which(primary_prod$unit == "tonnes")
   if (length(idx_t) == 0L) {
-    return(.empty_feed_demand_aft())
+    return(whep_carry_access(
+      .empty_feed_demand_aft(),
+      primary_prod,
+      items_prod_full,
+      animals_codes,
+      regs_codes,
+      fcr
+    ))
   }
   keep <- idx_t[!is.na(primary_prod$value[idx_t])]
   if (length(keep) == 0L) {
-    return(.empty_feed_demand_aft())
+    return(whep_carry_access(
+      .empty_feed_demand_aft(),
+      primary_prod,
+      items_prod_full,
+      animals_codes,
+      regs_codes,
+      fcr
+    ))
   }
   ipc <- as.character(primary_prod$item_prod_code[keep])
   m <- data.table::chmatch(ipc, prod_lookup$item_prod_code)
   hit <- which(!is.na(m))
   if (length(hit) == 0L) {
-    return(.empty_feed_demand_aft())
+    return(whep_carry_access(
+      .empty_feed_demand_aft(),
+      primary_prod,
+      items_prod_full,
+      animals_codes,
+      regs_codes,
+      fcr
+    ))
   }
   src_idx <- keep[hit]
   m_hit <- m[hit]
@@ -696,11 +732,25 @@
     regs_codes
   )
   if (nrow(with_reg) == 0L) {
-    return(.empty_feed_demand_aft())
+    return(whep_carry_access(
+      .empty_feed_demand_aft(),
+      primary_prod,
+      items_prod_full,
+      animals_codes,
+      regs_codes,
+      fcr
+    ))
   }
   fcr_ok <- which(!is.na(fcr$fcr))
   if (length(fcr_ok) == 0L) {
-    return(.empty_feed_demand_aft())
+    return(whep_carry_access(
+      .empty_feed_demand_aft(),
+      primary_prod,
+      items_prod_full,
+      animals_codes,
+      regs_codes,
+      fcr
+    ))
   }
   fcr_dt <- data.table::data.table(
     year = as.integer(fcr$year[fcr_ok]),
@@ -726,7 +776,14 @@
     allow.cartesian = TRUE
   ]
   if (nrow(joined) == 0L) {
-    return(.empty_feed_demand_aft())
+    return(whep_carry_access(
+      .empty_feed_demand_aft(),
+      primary_prod,
+      items_prod_full,
+      animals_codes,
+      regs_codes,
+      fcr
+    ))
   }
   joined[, .fi_x := value * fcr * .fi_tot]
   agg <- joined[,
@@ -737,6 +794,9 @@
   whep_carry_access(
     tibble::new_tibble(as.list(agg), nrow = nrow(agg)),
     primary_prod,
+    items_prod_full,
+    animals_codes,
+    regs_codes,
     fcr
   )
 }
@@ -749,15 +809,33 @@
 ) {
   primary_prod <- .feed_ensure_polity(primary_prod)
   if (nrow(primary_prod) == 0L) {
-    return(.empty_feed_demand_aft())
+    return(whep_carry_access(
+      .empty_feed_demand_aft(),
+      primary_prod,
+      conv_krausmann,
+      regs_codes,
+      fcr
+    ))
   }
   idx_h <- which(primary_prod$unit == "heads")
   if (length(idx_h) == 0L) {
-    return(.empty_feed_demand_aft())
+    return(whep_carry_access(
+      .empty_feed_demand_aft(),
+      primary_prod,
+      conv_krausmann,
+      regs_codes,
+      fcr
+    ))
   }
   keep <- idx_h[!is.na(primary_prod$value[idx_h])]
   if (length(keep) == 0L) {
-    return(.empty_feed_demand_aft())
+    return(whep_carry_access(
+      .empty_feed_demand_aft(),
+      primary_prod,
+      conv_krausmann,
+      regs_codes,
+      fcr
+    ))
   }
 
   kraus <- tibble::as_tibble(conv_krausmann)
@@ -770,7 +848,13 @@
     m <- match(lac, k_code)
     hit <- which(!is.na(m))
     if (length(hit) == 0L) {
-      return(.empty_feed_demand_aft())
+      return(whep_carry_access(
+        .empty_feed_demand_aft(),
+        primary_prod,
+        conv_krausmann,
+        regs_codes,
+        fcr
+      ))
     }
     src_idx <- keep[hit]
     m_hit <- m[hit]
@@ -800,7 +884,13 @@
         by = "live_anim_code"
       )
     if (nrow(base) == 0L) {
-      return(.empty_feed_demand_aft())
+      return(whep_carry_access(
+        .empty_feed_demand_aft(),
+        primary_prod,
+        conv_krausmann,
+        regs_codes,
+        fcr
+      ))
     }
     base$value <- base$value * base$.fi_x
     base$.fi_x <- NULL
@@ -858,6 +948,8 @@
   whep_carry_access(
     tibble::new_tibble(as.list(agg), nrow = nrow(agg)),
     primary_prod,
+    conv_krausmann,
+    regs_codes,
     fcr
   )
 }
@@ -1037,10 +1129,14 @@
 # carries the Rest-of-World mix.
 .attach_polity_feed_region <- function(df, regs_codes = NULL) {
   if (nrow(df) == 0L) {
-    return(dplyr::mutate(
+    return(whep_carry_access(
+      dplyr::mutate(
+        df,
+        region_bouwman = character(),
+        region_weight = numeric()
+      ),
       df,
-      region_bouwman = character(),
-      region_weight = numeric()
+      regs_codes
     ))
   }
   if (
@@ -1053,18 +1149,22 @@
   codes <- as.character(df$polity_code)
   pr <- whep::polity_regions
   reg <- as.character(pr$region[data.table::chmatch(codes, pr$polity_code)])
+  reg[is.na(codes)] <- NA_character_
   has_row_mix <- !is.null(regs_codes) &&
     rlang::has_name(regs_codes, "polity_code") &&
     any(
       as.character(regs_codes$polity_code) == "ROW-1850-2025",
       na.rm = TRUE
     )
-  is_row <- is.na(reg) & codes == "ROW-1850-2025" & has_row_mix
+  is_row <- is.na(reg) &
+    !is.na(codes) &
+    codes == "ROW-1850-2025" &
+    has_row_mix
   if (!any(is_row)) {
     out <- df
     out$region_bouwman <- reg
     out$region_weight <- rep(1, nrow(df))
-    return(out)
+    return(whep_carry_access(out, df, regs_codes))
   }
   fb <- .feed_region_fallbacks_polity()
   direct <- df[!is_row, , drop = FALSE]
@@ -1075,7 +1175,7 @@
   expanded <- row_df[rep(seq_len(nrow(row_df)), each = n_fb), , drop = FALSE]
   expanded$region_bouwman <- rep(fb$region_bouwman, times = nrow(row_df))
   expanded$region_weight <- rep(fb$region_weight, times = nrow(row_df))
-  dplyr::bind_rows(direct, expanded)
+  whep_carry_access(dplyr::bind_rows(direct, expanded), df, regs_codes)
 }
 
 .match_polity_feed_region <- function(df, regs_codes) {
@@ -1084,25 +1184,20 @@
   reg_pol <- as.character(regs$polity_code)
   reg_nm <- as.character(regs$region_bouwman)
   reg_wt <- as.numeric(regs$region_weight)
-  dup_pols <- unique(reg_pol[duplicated(reg_pol)])
-  if (length(dup_pols) == 0L) {
-    idx <- data.table::chmatch(codes, reg_pol)
-    out <- df
-    out$region_bouwman <- reg_nm[idx]
-    out$region_weight <- data.table::fcoalesce(reg_wt[idx], 1)
-    return(out)
-  }
-  is_dup <- codes %in% dup_pols
+  dup_pols <- unique(reg_pol[!is.na(reg_pol) & duplicated(reg_pol)])
+  is_dup <- if (length(dup_pols) > 0L) codes %in% dup_pols else FALSE
   if (!any(is_dup)) {
     idx <- data.table::chmatch(codes, reg_pol)
+    idx[is.na(codes)] <- NA_integer_
     out <- df
     out$region_bouwman <- reg_nm[idx]
     out$region_weight <- data.table::fcoalesce(reg_wt[idx], 1)
-    return(out)
+    return(whep_carry_access(out, df, regs_codes))
   }
   single_pos <- which(!is_dup)
   dup_pos <- which(is_dup)
   idx_single <- data.table::chmatch(codes[single_pos], reg_pol)
+  idx_single[is.na(codes[single_pos])] <- NA_integer_
 
   dup_reg_idx <- which(reg_pol %in% dup_pols)
   by_code <- split(dup_reg_idx, reg_pol[dup_reg_idx])
