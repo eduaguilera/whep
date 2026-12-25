@@ -55,12 +55,29 @@
 # The count comes first, so it stands even if recording the condition fails.
 .nbd_log_condition <- function(log, cnd, class) {
   log$counts[[class]] <- log$counts[[class]] + 1L
-  log$conditions[[length(log$conditions) + 1L]] <- tibble::tibble(
-    class = class,
-    message = trimws(conditionMessage(cnd))
-  )
+  msg <- .nbd_condition_message(cnd)
+  if (length(msg) > 0L) {
+    log$conditions[[length(log$conditions) + 1L]] <- tibble::tibble(
+      class = class,
+      message = msg
+    )
+  }
   restart <- if (class == "warning") "muffleWarning" else "muffleMessage"
-  invokeRestart(restart)
+  if (!is.null(findRestart(restart))) {
+    invokeRestart(restart)
+  }
+}
+
+.nbd_condition_message <- function(cnd) {
+  raw <- tryCatch(conditionMessage(cnd), error = function(e) character())
+  if (is.null(raw) || length(raw) == 0L) {
+    return(character())
+  }
+  txt <- as.character(raw)
+  if (length(txt) > 1L) {
+    txt <- paste(txt, collapse = "\n")
+  }
+  trimws(txt)
 }
 
 # dplyr::bind_rows(list()) already returns a zero-row tibble, but with no
@@ -102,28 +119,111 @@
   conditions = NULL,
   counts = NULL
 ) {
-  if (is.null(counts)) {
-    counts <- if (is.null(conditions)) {
-      list(warnings = 0L, messages = 0L)
-    } else {
-      list(warnings = NA_integer_, messages = NA_integer_)
-    }
+  if (is.null(rows) || length(rows) == 0L) {
+    rows <- NA_integer_
   }
-  if (is.null(conditions)) {
-    conditions <- tibble::tibble(class = character(), message = character())
-  }
-  tibble::tibble(
+  .nbd_check_scalar(label, "label")
+  .nbd_check_scalar(status, "status")
+  .nbd_check_scalar(seconds, "seconds")
+  .nbd_check_scalar(rows, "rows")
+  has_conditions <- !is.null(conditions)
+  cnd_tbl <- .nbd_stage_conditions(conditions)
+  cnt <- .nbd_stage_counts(counts, has_conditions)
+  out <- tibble::tibble(
     input = label,
     status = status,
     seconds = seconds,
     rows = rows,
-    detail = if (is.na(detail)) {
-      NA_character_
-    } else {
-      substr(gsub("\\s+", " ", detail), 1, 1200)
-    },
-    warnings = as.integer(counts$warnings),
-    messages = as.integer(counts$messages),
-    conditions = list(conditions)
+    detail = .nbd_clean_detail(detail),
+    warnings = cnt$warnings,
+    messages = cnt$messages,
+    conditions = list(cnd_tbl)
   )
+  whep_carry_access(out, cnd_tbl)
+}
+
+.nbd_check_scalar <- function(val, arg) {
+  if (length(val) != 1L) {
+    cli::cli_abort(
+      "{.arg {arg}} must have length 1, not {length(val)}.",
+      class = "whep_nbd_stage_input_error"
+    )
+  }
+  invisible(val)
+}
+
+.nbd_stage_conditions <- function(conditions) {
+  if (is.null(conditions)) {
+    return(tibble::tibble(class = character(), message = character()))
+  }
+  if (!is.data.frame(conditions)) {
+    cli::cli_abort(
+      "{.arg conditions} must be a data frame or {.code NULL}.",
+      class = "whep_nbd_stage_input_error"
+    )
+  }
+  if (data.table::is.data.table(conditions)) {
+    out <- tibble::new_tibble(
+      .subset(conditions, seq_along(conditions)),
+      nrow = nrow(conditions)
+    )
+    return(whep_carry_access(out, conditions))
+  }
+  conditions
+}
+
+.nbd_stage_counts <- function(counts, has_conditions) {
+  if (is.null(counts)) {
+    if (!has_conditions) {
+      return(list(warnings = 0L, messages = 0L))
+    }
+    return(list(warnings = NA_integer_, messages = NA_integer_))
+  }
+  list(
+    warnings = .nbd_extract_count(counts, "warnings"),
+    messages = .nbd_extract_count(counts, "messages")
+  )
+}
+
+.nbd_extract_count <- function(counts, field) {
+  if (is.list(counts)) {
+    val <- counts[[field]]
+  } else if (is.atomic(counts) && !is.null(names(counts))) {
+    val <- unname(counts[field])
+  } else {
+    cli::cli_abort(
+      "{.arg counts} must be a list or named vector.",
+      class = "whep_nbd_stage_input_error"
+    )
+  }
+  if (is.null(val) || length(val) == 0L) {
+    return(NA_integer_)
+  }
+  if (length(val) != 1L) {
+    cli::cli_abort(
+      "{.field counts${field}} must have length 1, not {length(val)}.",
+      class = "whep_nbd_stage_input_error"
+    )
+  }
+  if (is.na(val)) {
+    return(NA_integer_)
+  }
+  num <- suppressWarnings(as.numeric(val))
+  if (!is.finite(num) || num < 0 || num > .Machine$integer.max) {
+    return(NA_integer_)
+  }
+  as.integer(num)
+}
+
+.nbd_clean_detail <- function(detail) {
+  if (is.null(detail) || length(detail) == 0L) {
+    return(NA_character_)
+  }
+  txt <- as.character(detail)
+  txt <- txt[!is.na(txt)]
+  if (length(txt) == 0L) {
+    return(NA_character_)
+  }
+  joined <- if (length(txt) == 1L) txt else paste(txt, collapse = " ")
+  substr(gsub("\\s+", " ", joined), 1L, 1200L)
 }
