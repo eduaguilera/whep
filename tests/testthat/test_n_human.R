@@ -1998,3 +1998,1079 @@ testthat::test_that("multi-ring nearest relocation conserves mass across saturat
   testthat::expect_null(attr(out, ".internal.selfref"))
   testthat::expect_null(attr(diag, ".internal.selfref"))
 })
+
+# ---- Deep offline invariants & edge cases ---------------------------------
+
+.human_inv_fixture <- function() {
+  cp <- tibble::tribble(
+    ~lon,    ~lat,  ~polity_code,    ~polity_frac,
+    0.25,    0.25,  "ESP-1975-2025", 1,
+    0.75,    0.25,  "ESP-1975-2025", 1,
+    1.25,    0.25,  "ESP-1975-2025", 1,
+    2.25,    0.25,  "ESP-1975-2025", 1,
+    5.25,    0.25,  "FRA-1962-2025", 1,
+    179.75,  65.25, "RUS-1991-2025", 1,
+    -179.75, 65.25, "RUS-1991-2025", 1
+  )
+  crop <- tibble::tribble(
+    ~lon,    ~lat,  ~polity_code,    ~year, ~cropland_ha,
+    0.25,    0.25,  "ESP-1975-2025", 2005L, 1,
+    0.75,    0.25,  "ESP-1975-2025", 2005L, 0,
+    1.25,    0.25,  "ESP-1975-2025", 2005L, 100,
+    2.25,    0.25,  "ESP-1975-2025", 2005L, 200,
+    5.25,    0.25,  "FRA-1962-2025", 2005L, 0,
+    179.75,  65.25, "RUS-1991-2025", 2005L, 0,
+    -179.75, 65.25, "RUS-1991-2025", 2005L, 500,
+    0.25,    0.25,  "ESP-1975-2025", 2015L, 10,
+    1.25,    0.25,  "ESP-1975-2025", 2015L, 500,
+    2.25,    0.25,  "ESP-1975-2025", 2015L, 500,
+    5.25,    0.25,  "FRA-1962-2025", 2015L, 200
+  )
+  pop <- tibble::tribble(
+    ~lon,   ~lat,  ~polity_code,    ~year, ~population,
+    0.25,   0.25,  "ESP-1975-2025", 2005L, 4e5,
+    0.75,   0.25,  "ESP-1975-2025", 2005L, 3e5,
+    5.25,   0.25,  "FRA-1962-2025", 2005L, 1e5,
+    179.75, 65.25, "RUS-1991-2025", 2005L, 5e4,
+    0.25,   0.25,  "ESP-1975-2025", 2015L, 2e5,
+    5.25,   0.25,  "FRA-1962-2025", 2015L, 1e5
+  )
+  list(cell_polity = cp, cropland_ha = crop, total_population = pop)
+}
+
+.human_mark_restricted <- function(x) {
+  tag <- tibble::tibble(data_access = "restricted")
+  whep::whep_carry_access(x, tag)
+}
+
+testthat::test_that("mass, accounting, and ceiling invariants hold across all method combos", {
+  fix <- .human_inv_fixture()
+  rates <- whep:::.human_kgn_cap_series(c(2005L, 2015L), "total")
+  exp_by_yr <- dplyr::inner_join(
+    fix$total_population,
+    rates,
+    by = "year"
+  ) |>
+    dplyr::summarise(
+      gen_t = sum(.data$population * .data$human_kgn_cap / 1000),
+      .by = "year"
+    ) |>
+    dplyr::arrange(.data$year)
+
+  for (mr in c("nearest", "polity", "keep", "drop")) {
+    for (ml in c("room_cap", "uncapped")) {
+      out <- suppressWarnings(suppressMessages(whep::build_human_n(
+        population_basis = "total",
+        method_residual = mr,
+        method_local_residual = ml,
+        data = fix
+      )))
+      diag <- attr(out, "human_n_undelivered")
+
+      testthat::expect_true(all(out$human_n_t >= 0))
+      testthat::expect_true(all(out$human_n_relocated_t >= 0))
+      testthat::expect_true(all(out$human_n_stranded_t >= 0))
+      testthat::expect_true(all(
+        out$human_n_relocated_t + out$human_n_stranded_t <=
+          out$human_n_t + 1e-12
+      ))
+      testthat::expect_equal(diag$year, exp_by_yr$year)
+      testthat::expect_equal(diag$human_n_t, exp_by_yr$gen_t, tolerance = 1e-12)
+      testthat::expect_equal(
+        sum(out$human_n_t) + sum(diag$dropped_t),
+        sum(exp_by_yr$gen_t),
+        tolerance = 1e-11
+      )
+      testthat::expect_equal(
+        diag$relocated_t + diag$stranded_t + diag$dropped_t,
+        diag$undelivered_t,
+        tolerance = 1e-11
+      )
+      testthat::expect_equal(
+        sum(out$human_n_relocated_t),
+        sum(diag$relocated_t),
+        tolerance = 1e-11
+      )
+      testthat::expect_equal(
+        sum(out$human_n_stranded_t),
+        sum(diag$stranded_t),
+        tolerance = 1e-11
+      )
+      testthat::expect_true(all(diag$over_room_t <= diag$undelivered_t + 1e-12))
+      testthat::expect_true(all(diag$undelivered_t <= diag$human_n_t + 1e-12))
+      testthat::expect_true(all(
+        diag$undelivered_share >= 0 & diag$undelivered_share <= 1 + 1e-12
+      ))
+      if (mr == "nearest" && ml == "room_cap") {
+        non_strand <- dplyr::filter(out, .data$human_n_stranded_t == 0)
+        joined <- dplyr::inner_join(
+          non_strand,
+          fix$cropland_ha,
+          by = c("lon", "lat", "polity_code", "year")
+        )
+        testthat::expect_true(all(
+          joined$human_n_t <= 0.170 * joined$cropland_ha * (1 + 1e-9)
+        ))
+      }
+    }
+  }
+})
+
+testthat::test_that("build_human_n is invariant to input row permutations", {
+  fix <- .human_inv_fixture()
+  sort_out <- function(df) {
+    dplyr::arrange(df, .data$year, .data$polity_code, .data$lon, .data$lat)
+  }
+  base_out <- suppressWarnings(suppressMessages(whep::build_human_n(
+    data = fix
+  ))) |>
+    sort_out()
+
+  rev_fix <- list(
+    cell_polity = fix$cell_polity[rev(seq_len(nrow(fix$cell_polity))), ],
+    cropland_ha = fix$cropland_ha[rev(seq_len(nrow(fix$cropland_ha))), ],
+    total_population = fix$total_population[
+      rev(seq_len(nrow(fix$total_population))),
+    ]
+  )
+  perm_out <- suppressWarnings(suppressMessages(whep::build_human_n(
+    data = rev_fix
+  ))) |>
+    sort_out()
+
+  testthat::expect_equal(
+    perm_out$human_n_t,
+    base_out$human_n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    perm_out$human_n_relocated_t,
+    base_out$human_n_relocated_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    perm_out$human_n_stranded_t,
+    base_out$human_n_stranded_t,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("build_human_n satisfies year-batching and polity isolation", {
+  fix <- .human_inv_fixture()
+  sort_out <- function(df) {
+    dplyr::arrange(df, .data$year, .data$polity_code, .data$lon, .data$lat)
+  }
+  both <- suppressWarnings(suppressMessages(whep::build_human_n(data = fix))) |>
+    sort_out()
+  y2005 <- suppressWarnings(suppressMessages(whep::build_human_n(
+    years = 2005L,
+    data = fix
+  ))) |>
+    sort_out()
+  y2015 <- suppressWarnings(suppressMessages(whep::build_human_n(
+    years = 2015L,
+    data = fix
+  ))) |>
+    sort_out()
+
+  testthat::expect_equal(
+    dplyr::bind_rows(y2005, y2015) |> sort_out() |> dplyr::pull("human_n_t"),
+    both$human_n_t,
+    tolerance = 1e-12
+  )
+
+  esp_only <- list(
+    cell_polity = dplyr::filter(
+      fix$cell_polity,
+      .data$polity_code == "ESP-1975-2025"
+    ),
+    cropland_ha = dplyr::filter(
+      fix$cropland_ha,
+      .data$polity_code == "ESP-1975-2025"
+    ),
+    total_population = dplyr::filter(
+      fix$total_population,
+      .data$polity_code == "ESP-1975-2025"
+    )
+  )
+  esp_out <- suppressWarnings(suppressMessages(whep::build_human_n(
+    data = esp_only
+  ))) |>
+    sort_out()
+  esp_from_both <- dplyr::filter(both, .data$polity_code == "ESP-1975-2025")
+  testthat::expect_equal(
+    esp_out$human_n_t,
+    esp_from_both$human_n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    esp_out$human_n_stranded_t,
+    esp_from_both$human_n_stranded_t,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("build_human_n handles 0-row inputs and empty years cleanly", {
+  cp0 <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    polity_code = character()
+  )
+  cr0 <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    polity_code = character(),
+    year = integer(),
+    cropland_ha = numeric()
+  )
+  tp0 <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    polity_code = character(),
+    year = integer(),
+    population = numeric()
+  )
+  up0 <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    year = integer(),
+    urban_pop = numeric()
+  )
+  for (pv in c("keep", "flag", "drop")) {
+    r_tot <- whep::build_human_n(
+      population_basis = "total",
+      polity_validity = pv,
+      data = list(cell_polity = cp0, cropland_ha = cr0, total_population = tp0)
+    )
+    r_urb <- whep::build_human_n(
+      population_basis = "urban",
+      polity_validity = pv,
+      data = list(cell_polity = cp0, cropland_ha = cr0, urban_population = up0)
+    )
+    testthat::expect_equal(nrow(r_tot), 0L)
+    testthat::expect_equal(nrow(r_urb), 0L)
+    testthat::expect_equal(nrow(attr(r_tot, "human_n_undelivered")), 0L)
+    testthat::expect_equal(
+      "reporting_polity_out_of_span" %in% names(r_tot),
+      pv == "flag"
+    )
+  }
+
+  fix <- .human_inv_fixture()
+  r_y0 <- whep::build_human_n(years = integer(0), data = fix)
+  testthat::expect_equal(nrow(r_y0), 0L)
+  testthat::expect_equal(nrow(attr(r_y0, "human_n_undelivered")), 0L)
+})
+
+testthat::test_that("build_human_n relocates across the antimeridian at ring 1", {
+  out <- suppressMessages(whep::build_human_n(
+    data = list(
+      cell_polity = tibble::tribble(
+        ~lon,    ~lat,  ~polity_code,
+        179.75,  65.25, "RUS-1991-2025",
+        -179.75, 65.25, "RUS-1991-2025",
+        178.75,  65.25, "RUS-1991-2025"
+      ),
+      cropland_ha = tibble::tribble(
+        ~lon,    ~lat,  ~polity_code,    ~year, ~cropland_ha,
+        -179.75, 65.25, "RUS-1991-2025", 2010L, 1000,
+        178.75,  65.25, "RUS-1991-2025", 2010L, 1000
+      ),
+      total_population = tibble::tibble(
+        lon = 179.75,
+        lat = 65.25,
+        polity_code = "RUS-1991-2025",
+        year = 2010L,
+        population = 1000
+      )
+    )
+  ))
+  # -179.75 is ring 1 across the antimeridian, closer than 178.75 (ring 2).
+  testthat::expect_equal(out$lon, -179.75)
+  testthat::expect_equal(sum(out$human_n_stranded_t), 0)
+})
+
+# ---- Mechanical bug regression tests (red before fix) ---------------------
+
+testthat::test_that("Bug 1: NA lon/lat never matches NA==NA or hangs nearest loop", {
+  base::setTimeLimit(elapsed = 2, transient = TRUE)
+  on.exit(base::setTimeLimit(elapsed = Inf, transient = TRUE), add = TRUE)
+
+  out_u <- whep::build_human_n(
+    population_basis = "urban",
+    data = list(
+      urban_population = tibble::tibble(
+        lon = NA_real_,
+        lat = NA_real_,
+        year = 2010L,
+        urban_pop = 100
+      ),
+      cell_polity = tibble::tibble(
+        lon = NA_real_,
+        lat = NA_real_,
+        polity_code = "ESP-1800-2025"
+      ),
+      cropland_ha = tibble::tibble(
+        lon = -0.25,
+        lat = -0.25,
+        polity_code = "ESP-1800-2025",
+        year = 2010L,
+        cropland_ha = 1000
+      )
+    )
+  )
+  testthat::expect_equal(nrow(out_u), 0L)
+
+  out_c <- suppressMessages(whep::build_human_n(
+    population_basis = "total",
+    data = list(
+      total_population = tibble::tibble(
+        lon = 0.25,
+        lat = -0.25,
+        polity_code = "ESP-1800-2025",
+        year = 2010L,
+        population = 1000
+      ),
+      cell_polity = tibble::tibble(
+        lon = c(0.25, 1.25),
+        lat = -0.25,
+        polity_code = "ESP-1800-2025"
+      ),
+      cropland_ha = tibble::tribble(
+        ~lon,     ~lat,     ~polity_code,    ~year, ~cropland_ha,
+        NA_real_, NA_real_, "ESP-1800-2025", 2010L, 1000,
+        1.25,     -0.25,    "ESP-1800-2025", 2010L, 1000
+      )
+    )
+  ))
+  testthat::expect_equal(nrow(out_c), 1L)
+  testthat::expect_equal(out_c$lon, 1.25)
+
+  # Direct call to .human_relocate_nearest with unparseable sub_territory
+  bad_und <- tibble::tibble(
+    year = 2010L,
+    territory = "ESP-1800-2025",
+    sub_territory = "NA_NA",
+    applied_n = 10,
+    route = "undelivered"
+  )
+  good_snk <- tibble::tibble(
+    year = 2010L,
+    territory = "ESP-1800-2025",
+    sub_territory = "1.25_-0.25",
+    room_n = 100
+  )
+  rel <- suppressWarnings(whep:::.human_relocate_nearest(
+    bad_und,
+    good_snk,
+    bad_und[0L, ]
+  ))
+  testthat::expect_equal(sum(rel$applied_n), 10)
+  testthat::expect_true(all(rel$route == "stranded"))
+})
+
+testthat::test_that("Bug 2: duplicate cropland_ha rows do not double-subtract landed N", {
+  rate <- .human_c0_rate_2000()
+  cp <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,
+    0.25, -0.25, "ESP-1800-2025",
+    1.25, -0.25, "ESP-1800-2025",
+    1.75, -0.25, "ESP-1800-2025"
+  )
+  up <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~urban_pop,
+    0.25, -0.25, 2000L, 50 * 1000 / rate,
+    1.75, -0.25, 2000L, 100 * 1000 / rate
+  )
+  one_row <- suppressMessages(whep::build_human_n(
+    population_basis = "urban",
+    data = list(
+      urban_population = up,
+      cell_polity = cp,
+      cropland_ha = tibble::tibble(
+        lon = 1.25,
+        lat = -0.25,
+        polity_code = "ESP-1800-2025",
+        year = 2000L,
+        cropland_ha = 1000
+      )
+    )
+  ))
+  two_rows <- suppressMessages(whep::build_human_n(
+    population_basis = "urban",
+    data = list(
+      urban_population = up,
+      cell_polity = cp,
+      cropland_ha = tibble::tribble(
+        ~lon, ~lat,  ~polity_code,    ~year, ~cropland_ha,
+        1.25, -0.25, "ESP-1800-2025", 2000L, 500,
+        1.25, -0.25, "ESP-1800-2025", 2000L, 500
+      )
+    )
+  ))
+
+  testthat::expect_equal(sum(two_rows$human_n_stranded_t), 0)
+  testthat::expect_equal(
+    sum(two_rows$human_n_relocated_t),
+    sum(one_row$human_n_relocated_t),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    two_rows$human_n_t,
+    one_row$human_n_t,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("Bug 3: NA territory never relocates across unrelated cells", {
+  for (mr in c("nearest", "polity")) {
+    out_u <- NULL
+    testthat::expect_warning(
+      out_u <- whep::build_human_n(
+        population_basis = "urban",
+        method_residual = mr,
+        data = list(
+          urban_population = tibble::tibble(
+            lon = 0.25,
+            lat = -0.25,
+            year = 2000L,
+            urban_pop = 1000
+          ),
+          cell_polity = tibble::tribble(
+            ~lon,   ~lat,  ~area_code,
+            0.25,   -0.25, NA_integer_,
+            120.25, 50.25, NA_integer_
+          ),
+          cropland_ha = tibble::tribble(
+            ~lon,   ~lat,  ~area_code,  ~year, ~cropland_ha,
+            120.25, 50.25, NA_integer_, 2000L, 1000
+          )
+        )
+      ),
+      class = "whep_human_n_undelivered"
+    )
+    testthat::expect_equal(out_u$lon, 0.25)
+    testthat::expect_equal(sum(out_u$human_n_relocated_t), 0)
+    testthat::expect_equal(
+      out_u$human_n_stranded_t,
+      out_u$human_n_t,
+      tolerance = 1e-12
+    )
+  }
+})
+
+testthat::test_that("Bug 4: FP rounding dust does not trigger spurious drop warnings", {
+  ring2_lons <- c(1.25, 1.25, -0.75)
+  ring2_lats <- c(-1.25, -0.25, -1.25)
+  for (mr in c("nearest", "polity")) {
+    out <- NULL
+    testthat::expect_no_warning(
+      testthat::expect_message(
+        out <- whep::build_human_n(
+          population_basis = "total",
+          method_residual = mr,
+          data = list(
+            total_population = tibble::tibble(
+              lon = 0.25,
+              lat = -0.25,
+              polity_code = "ESP-1800-2025",
+              year = 2010L,
+              population = 7000
+            ),
+            cell_polity = tibble::tibble(
+              lon = c(0.25, ring2_lons),
+              lat = c(-0.25, ring2_lats),
+              polity_code = "ESP-1800-2025"
+            ),
+            cropland_ha = tibble::tibble(
+              lon = ring2_lons,
+              lat = ring2_lats,
+              polity_code = "ESP-1800-2025",
+              year = 2010L,
+              cropland_ha = c(1000, 1000, 1000)
+            )
+          )
+        ),
+        class = "whep_human_n_undelivered"
+      )
+    )
+    diag <- attr(out, "human_n_undelivered")
+    testthat::expect_equal(diag$dropped_t, 0)
+    testthat::expect_equal(diag$stranded_t, 0)
+  }
+
+  # Sub-tolerance saturation dust (< 1e-12 * rem_n0) also reports 0 dropped
+  rate2010 <- whep:::.human_kgn_cap_series(2010L, "total")$human_kgn_cap[[1L]]
+  pop_dust <- (170 * (1 + 5e-13)) * 1000 / rate2010
+  out_dust <- NULL
+  testthat::expect_no_warning(
+    testthat::expect_message(
+      out_dust <- whep::build_human_n(
+        population_basis = "total",
+        method_residual = "nearest",
+        data = list(
+          total_population = tibble::tibble(
+            lon = 0.25,
+            lat = -0.25,
+            polity_code = "ESP-1800-2025",
+            year = 2010L,
+            population = pop_dust
+          ),
+          cell_polity = tibble::tibble(
+            lon = c(0.25, 1.25),
+            lat = -0.25,
+            polity_code = "ESP-1800-2025"
+          ),
+          cropland_ha = tibble::tibble(
+            lon = 1.25,
+            lat = -0.25,
+            polity_code = "ESP-1800-2025",
+            year = 2010L,
+            cropland_ha = 1000
+          )
+        )
+      ),
+      class = "whep_human_n_undelivered"
+    )
+  )
+  testthat::expect_equal(attr(out_dust, "human_n_undelivered")$dropped_t, 0)
+})
+
+testthat::test_that("Bug 5: build_human_n preserves restricted provenance from all inputs", {
+  cp <- tibble::tibble(
+    lon = -0.25,
+    lat = -0.25,
+    polity_code = "ESP-1800-2025"
+  )
+  crop <- tibble::tibble(
+    lon = -0.25,
+    lat = -0.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    cropland_ha = 1000
+  )
+  tpop <- tibble::tibble(
+    lon = -0.25,
+    lat = -0.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    population = 1000
+  )
+  upop <- tibble::tibble(
+    lon = -0.25,
+    lat = -0.25,
+    year = 2010L,
+    urban_pop = 1000
+  )
+
+  o_pub <- whep::build_human_n(
+    data = list(cell_polity = cp, cropland_ha = crop, total_population = tpop)
+  )
+  testthat::expect_identical(whep::whep_data_access(o_pub), "unknown")
+
+  cases <- list(
+    list(
+      basis = "total",
+      data = list(
+        cell_polity = .human_mark_restricted(cp),
+        cropland_ha = crop,
+        total_population = tpop
+      )
+    ),
+    list(
+      basis = "total",
+      data = list(
+        cell_polity = cp,
+        cropland_ha = .human_mark_restricted(crop),
+        total_population = tpop
+      )
+    ),
+    list(
+      basis = "total",
+      data = list(
+        cell_polity = cp,
+        cropland_ha = crop,
+        total_population = .human_mark_restricted(tpop)
+      )
+    ),
+    list(
+      basis = "urban",
+      data = list(
+        cell_polity = cp,
+        cropland_ha = crop,
+        urban_population = .human_mark_restricted(upop)
+      )
+    ),
+    list(
+      basis = "total",
+      data = list(
+        cell_polity = .human_mark_restricted(data.table::as.data.table(cp)),
+        cropland_ha = crop,
+        total_population = tpop
+      )
+    )
+  )
+  for (cs in cases) {
+    out <- whep::build_human_n(population_basis = cs$basis, data = cs$data)
+    testthat::expect_identical(whep::whep_data_access(out), "restricted")
+    testthat::expect_identical(
+      whep::whep_data_access(attr(out, "human_n_undelivered")),
+      "restricted"
+    )
+    testthat::expect_error(
+      whep::whep_assert_publishable(out),
+      class = "whep_restricted_publish"
+    )
+  }
+
+  # Internally loaded restricted readers also propagate provenance
+  testthat::local_mocked_bindings(
+    read_hyde_population = function(years, variable) {
+      .human_mark_restricted(data.table::as.data.table(upop))
+    },
+    build_total_population_grid = function(years, data, ...) {
+      .human_mark_restricted(data.table::as.data.table(tpop))
+    }
+  )
+  out_mh <- whep::build_human_n(
+    years = 2010L,
+    population_basis = "urban",
+    data = list(cell_polity = cp, cropland_ha = crop)
+  )
+  out_mt <- whep::build_human_n(
+    years = 2010L,
+    population_basis = "total",
+    data = list(cell_polity = cp, cropland_ha = crop)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_mh), "restricted")
+  testthat::expect_identical(whep::whep_data_access(out_mt), "restricted")
+})
+
+testthat::test_that("Bug 6: non-finite, int32-overflow, and malformed inputs abort cleanly", {
+  for (bad in list(Inf, -Inf, NaN, 1e12, -3e9)) {
+    testthat::expect_error(
+      whep:::.human_validate_polity_input(
+        tibble::tibble(area_code = bad),
+        "cell_polity"
+      ),
+      class = "whep_human_n_area_code_unresolved"
+    )
+  }
+
+  cp <- tibble::tibble(
+    lon = -0.25,
+    lat = -0.25,
+    polity_code = "ESP-1800-2025"
+  )
+  crop <- tibble::tibble(
+    lon = -0.25,
+    lat = -0.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    cropland_ha = 1000
+  )
+  tpop <- tibble::tibble(
+    lon = -0.25,
+    lat = -0.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    population = 100
+  )
+
+  testthat::expect_error(
+    whep::build_human_n(data = 42),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_human_n(data = cp),
+    class = "rlang_error"
+  )
+  for (bad_yr in list("2010", 2010.5, Inf, NaN, NA_integer_)) {
+    testthat::expect_error(
+      whep::build_human_n(
+        years = bad_yr,
+        data = list(
+          cell_polity = cp,
+          cropland_ha = crop,
+          total_population = tpop
+        )
+      ),
+      class = "rlang_error"
+    )
+  }
+
+  testthat::expect_error(
+    whep::build_human_n(
+      data = list(
+        cell_polity = cp,
+        cropland_ha = dplyr::mutate(crop, cropland_ha = Inf),
+        total_population = tpop
+      )
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_human_n(
+      data = list(
+        cell_polity = cp,
+        cropland_ha = crop,
+        total_population = dplyr::mutate(tpop, population = Inf)
+      )
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_human_n(
+      population_basis = "urban",
+      data = list(
+        cell_polity = dplyr::mutate(cp, polity_frac = Inf),
+        cropland_ha = crop,
+        urban_population = tibble::tibble(
+          lon = -0.25,
+          lat = -0.25,
+          year = 2010L,
+          urban_pop = 100
+        )
+      )
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_human_n(
+      data = list(
+        cell_polity = cp,
+        cropland_ha = dplyr::mutate(crop, year = Inf),
+        total_population = dplyr::mutate(tpop, year = Inf)
+      )
+    ),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("Bug 7: double area_code stays integer on total basis and unused slot ignored", {
+  out_dbl <- whep::build_human_n(
+    population_basis = "total",
+    data = list(
+      total_population = tibble::tibble(
+        lon = -0.25,
+        lat = -0.25,
+        area_code = 203,
+        year = 2016L,
+        population = 1000
+      ),
+      cell_polity = tibble::tibble(lon = -0.25, lat = -0.25, area_code = 203),
+      cropland_ha = tibble::tibble(
+        lon = -0.25,
+        lat = -0.25,
+        area_code = 203,
+        year = 2016L,
+        cropland_ha = 1000
+      )
+    )
+  )
+  testthat::expect_identical(out_dbl$area_code, 203L)
+
+  out_u <- whep::build_human_n(
+    population_basis = "urban",
+    data = list(
+      urban_population = tibble::tibble(
+        lon = -0.25,
+        lat = -0.25,
+        year = 2000L,
+        urban_pop = 100
+      ),
+      total_population = tibble::tibble(
+        lon = -0.25,
+        lat = -0.25,
+        area_code = "ESP",
+        population = 100
+      ),
+      cell_polity = tibble::tibble(lon = -0.25, lat = -0.25, area_code = 203L),
+      cropland_ha = tibble::tibble(
+        lon = -0.25,
+        lat = -0.25,
+        area_code = 203L,
+        year = 2000L,
+        cropland_ha = 1000
+      )
+    )
+  )
+  testthat::expect_identical(out_u$area_code, 203L)
+})
+
+testthat::test_that("Bug 8: data.table inputs work across helpers without mutation or selfref", {
+  flows_dt <- data.table::data.table(
+    year = 2000L,
+    territory = "ESP-1800-2025",
+    sub_territory = "0.25_-0.25",
+    applied_n = 10,
+    applied_c = 0,
+    applied_vs = 0,
+    kind = "residual",
+    method_transport = "room_weighted"
+  )
+  sinks_dt <- data.table::data.table(
+    year = 2000L,
+    territory = "ESP-1800-2025",
+    sub_territory = "1.25_-0.25",
+    room_n = 100
+  )
+  flows_orig <- data.table::copy(flows_dt)
+  sinks_orig <- data.table::copy(sinks_dt)
+
+  routed <- whep:::.human_route_residual(flows_dt, sinks_dt, "room_cap")
+  testthat::expect_s3_class(routed, "tbl_df")
+  testthat::expect_null(attr(routed, ".internal.selfref"))
+  testthat::expect_identical(flows_dt, flows_orig)
+  testthat::expect_identical(sinks_dt, sinks_orig)
+
+  routed_dt <- data.table::as.data.table(routed)
+  kept_dt <- data.table::data.table(
+    year = 2000L,
+    territory = "ESP-1800-2025",
+    sub_territory = "1.25_-0.25",
+    applied_n = 5,
+    route = "transported"
+  )
+
+  placed <- whep:::.human_place_undelivered(routed_dt, sinks_dt, "nearest")
+  rel_n <- whep:::.human_relocate_nearest(routed_dt, sinks_dt, kept_dt)
+  rel_p <- whep:::.human_relocate_polity(routed_dt, sinks_dt)
+  sr <- whep:::.human_sink_room(sinks_dt, kept_dt)
+  ms <- whep:::.human_mark_stranded(routed_dt)
+
+  for (obj in list(placed, rel_n, rel_p, sr, ms)) {
+    testthat::expect_s3_class(obj, "tbl_df")
+    testthat::expect_null(attr(obj, ".internal.selfref"))
+  }
+
+  dt_pol <- data.table::data.table(
+    lon = -0.25,
+    lat = -0.25,
+    area_code = 203
+  )
+  vp <- whep:::.human_validate_polity_input(dt_pol, "cell_polity")
+  testthat::expect_s3_class(vp, "tbl_df")
+  testthat::expect_null(attr(vp, ".internal.selfref"))
+  testthat::expect_identical(dt_pol$area_code, 203)
+})
+
+testthat::test_that("Bug 9: urban_population validates columns, avoids collisions and int overflow", {
+  cp <- tibble::tibble(
+    lon = -0.25,
+    lat = -0.25,
+    polity_code = "ESP-1800-2025",
+    polity_frac = 1
+  )
+  crop <- tibble::tibble(
+    lon = -0.25,
+    lat = -0.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    cropland_ha = 1000
+  )
+
+  testthat::expect_error(
+    whep::build_human_n(
+      population_basis = "urban",
+      data = list(
+        urban_population = tibble::tibble(
+          lon = -0.25,
+          lat = -0.25,
+          year = 2010L
+        ),
+        cell_polity = cp,
+        cropland_ha = crop
+      )
+    ),
+    "urban_pop"
+  )
+
+  out_col <- whep::build_human_n(
+    population_basis = "urban",
+    data = list(
+      urban_population = tibble::tibble(
+        lon = -0.25,
+        lat = -0.25,
+        year = 2010L,
+        urban_pop = 100,
+        polity_frac = 0.5,
+        polity_code = "FRA-1962-2025"
+      ),
+      cell_polity = cp,
+      cropland_ha = crop
+    )
+  )
+  testthat::expect_equal(nrow(out_col), 1L)
+  testthat::expect_identical(out_col$polity_code, "ESP-1800-2025")
+
+  pop_ovf <- testthat::expect_no_warning(
+    whep:::.human_polycell_population(
+      "urban",
+      list(
+        urban_population = tibble::tibble(
+          lon = -0.25,
+          lat = -0.25,
+          year = 2000L,
+          urban_pop = 2000000000L
+        )
+      ),
+      tibble::tibble(
+        lon = -0.25,
+        lat = -0.25,
+        polity_code = "ESP-1800-2025",
+        polity_frac = 2L
+      ),
+      NULL
+    )
+  )
+  testthat::expect_equal(pop_ovf$population, 4e9)
+})
+
+testthat::test_that("Bug 10: build_urban_n respects positional population_basis", {
+  cp <- tibble::tibble(
+    lon = -0.25,
+    lat = -0.25,
+    polity_code = "ESP-1800-2025"
+  )
+  crop <- tibble::tibble(
+    lon = -0.25,
+    lat = -0.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    cropland_ha = 1000
+  )
+  tpop <- tibble::tibble(
+    lon = -0.25,
+    lat = -0.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    population = 1000
+  )
+  out_pos <- suppressWarnings(whep::build_urban_n(
+    2010L,
+    "total",
+    data = list(cell_polity = cp, cropland_ha = crop, total_population = tpop)
+  ))
+  out_ref <- whep::build_human_n(
+    years = 2010L,
+    population_basis = "total",
+    data = list(cell_polity = cp, cropland_ha = crop, total_population = tpop)
+  )
+  testthat::expect_identical(out_pos, out_ref)
+})
+
+testthat::test_that("Bug 11: legacy upgrade helpers handle factors, 0-row data.frame, and DT", {
+  f_out <- NULL
+  testthat::expect_warning(
+    f_out <- whep:::.human_legacy_fert_type(factor(c("urban", "bnf", "Urban"))),
+    class = "whep_urban_fert_type_deprecated"
+  )
+  testthat::expect_identical(f_out, c("human", "bnf", "Human"))
+
+  df0 <- structure(
+    list(fert_type = character(0), n_input_t = numeric(0)),
+    class = "data.frame",
+    row.names = integer(0)
+  )
+  filled0 <- whep:::.human_fill_legacy_stamps(df0)
+  testthat::expect_s3_class(filled0, "tbl_df")
+  testthat::expect_equal(nrow(filled0), 0L)
+  testthat::expect_identical(
+    filled0$method_human_population,
+    character(0)
+  )
+
+  ni_dt <- data.table::data.table(
+    fert_type = c("urban", "bnf"),
+    n_input_t = 1:2
+  )
+  ni_dt <- .human_mark_restricted(ni_dt)
+  ni_res <- suppressWarnings(whep:::.human_upgrade_legacy_inputs(ni_dt))
+  testthat::expect_s3_class(ni_res, "tbl_df")
+  testthat::expect_null(attr(ni_res, ".internal.selfref"))
+  testthat::expect_identical(whep::whep_data_access(ni_res), "restricted")
+
+  drv_dt <- data.table::data.table(fert_type = c("Urban", "Synthetic"), v = 1:2)
+  drv_dt <- .human_mark_restricted(drv_dt)
+  drv_res <- suppressWarnings(whep:::.human_upgrade_legacy_drivers(
+    list(n_balance_drivers = drv_dt)
+  ))
+  testthat::expect_s3_class(drv_res$n_balance_drivers, "tbl_df")
+  testthat::expect_null(attr(drv_res$n_balance_drivers, ".internal.selfref"))
+  testthat::expect_identical(
+    whep::whep_data_access(drv_res$n_balance_drivers),
+    "restricted"
+  )
+})
+
+testthat::test_that("Bug 12: NA kind/route, 0 human_n_t, and 0-room sinks never crash or NaN", {
+  f_na <- tibble::tibble(
+    year = 2000L,
+    territory = "ESP-1800-2025",
+    sub_territory = "0.25_-0.25",
+    applied_n = 10,
+    kind = NA_character_
+  )
+  s_one <- tibble::tibble(
+    year = 2000L,
+    territory = "ESP-1800-2025",
+    sub_territory = "0.25_-0.25",
+    room_n = 5
+  )
+  rr <- whep:::.human_route_residual(f_na, s_one, "room_cap")
+  testthat::expect_equal(sum(rr$applied_n), 10)
+
+  f_rt <- tibble::tibble(
+    year = 2000L,
+    territory = "ESP-1800-2025",
+    sub_territory = "0.25_-0.25",
+    applied_n = 10L,
+    route = NA_character_
+  )
+  fin <- whep:::.human_finalise(
+    f_rt,
+    "total",
+    list(residual = "nearest", local_residual = "room_cap")
+  )
+  testthat::expect_identical(fin$human_n_relocated_t, 0)
+  testthat::expect_identical(fin$human_n_stranded_t, 0)
+
+  f_sum <- tibble::tibble(
+    year = 2000L,
+    applied_n = c(0, 0),
+    route = c("undelivered", NA_character_),
+    over_room = c(FALSE, NA)
+  )
+  p_sum <- tibble::tibble(
+    year = 2000L,
+    applied_n = c(0, 0),
+    route = c("relocated", NA_character_)
+  )
+  sm <- suppressMessages(whep:::.human_undelivered_summary(
+    f_sum,
+    p_sum,
+    list(residual = "nearest", local_residual = "room_cap")
+  ))
+  testthat::expect_false(is.nan(sm$undelivered_share))
+  testthat::expect_identical(sm$undelivered_share, 0)
+
+  u0 <- tibble::tibble(
+    year = 2000L,
+    territory = "ESP-1800-2025",
+    sub_territory = "0.25_-0.25",
+    applied_n = 10,
+    route = "undelivered"
+  )
+  s0 <- tibble::tibble(
+    year = 2000L,
+    territory = "ESP-1800-2025",
+    sub_territory = "1.25_-0.25",
+    room_n = 0
+  )
+  rp0 <- whep:::.human_relocate_polity(u0, s0)
+  testthat::expect_equal(nrow(rp0), 0L)
+  pu0 <- whep:::.human_place_undelivered(u0, s0, "polity")
+  testthat::expect_false(any(is.nan(pu0$applied_n)))
+  testthat::expect_equal(pu0$route, "stranded")
+})
