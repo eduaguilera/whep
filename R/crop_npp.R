@@ -99,21 +99,13 @@ calculate_crop_residues <- function(
     "calculate_crop_residues"
   )
   w_ipcc <- .residue_weight(weights)
-  x |>
-    .residue_dm_conversions() |>
-    .residue_ipcc(ipcc_crop_scope) |>
-    .residue_ratio() |>
-    .stamp_residue_group() |>
-    .residue_irrigation_factor() |>
-    .residue_variety_factor() |>
-    .residue_combine(method, w_ipcc) |>
-    dplyr::mutate(
-      method_residue = method,
-      method_residue_anchor = residue_anchor,
-      method_ipcc_crop_scope = ipcc_crop_scope
-    ) |>
-    .residue_apply_cbs_anchors(residue_anchor) |>
-    .residue_cleanup()
+  .cnwp_crop_residues(
+    x,
+    method = method,
+    w_ipcc = w_ipcc,
+    residue_anchor = residue_anchor,
+    ipcc_crop_scope = ipcc_crop_scope
+  )
 }
 
 #' Estimate crop below-ground (root) biomass.
@@ -204,17 +196,14 @@ calculate_crop_roots <- function(
     "calculate_crop_roots"
   )
   w_ref <- .root_weight(weights)
-  x |>
-    .root_coefs_join(ipcc_crop_scope) |>
-    .root_n_factor(unmapped_root_n) |>
-    .root_irrigation_factor(irrigation) |>
-    .root_estimates() |>
-    .root_combine(method, w_ref) |>
-    dplyr::mutate(
-      method_root = method,
-      method_ipcc_crop_scope = ipcc_crop_scope
-    ) |>
-    .root_cleanup()
+  .cnwp_crop_roots(
+    x,
+    method = method,
+    w_ref = w_ref,
+    irrigation = irrigation,
+    unmapped_root_n = unmapped_root_n,
+    ipcc_crop_scope = ipcc_crop_scope
+  )
 }
 
 #' Estimate total crop net primary production.
@@ -258,24 +247,49 @@ calculate_crop_npp <- function(
   unmapped_root_n = c("wheat_reference", "uncorrected"),
   ipcc_crop_scope = c("core", "extended")
 ) {
+  residue_method <- rlang::arg_match(
+    residue_method,
+    c("ensemble", "ipcc", "ratio")
+  )
+  root_method <- rlang::arg_match(
+    root_method,
+    c("ensemble", "root_shoot", "reference")
+  )
+  root_irrigation <- rlang::arg_match(
+    root_irrigation,
+    c("except_paddy", "all_crops", "none")
+  )
   residue_anchor <- rlang::arg_match(residue_anchor)
   unmapped_root_n <- rlang::arg_match(unmapped_root_n)
   ipcc_crop_scope <- rlang::arg_match(ipcc_crop_scope)
-  x |>
-    calculate_crop_residues(
-      method = residue_method,
-      weights = weights,
-      residue_anchor = residue_anchor,
-      ipcc_crop_scope = ipcc_crop_scope
-    ) |>
-    calculate_crop_roots(
-      method = root_method,
-      weights = weights,
-      irrigation = root_irrigation,
-      unmapped_root_n = unmapped_root_n,
-      ipcc_crop_scope = ipcc_crop_scope
-    ) |>
-    dplyr::mutate(crop_npp_dm_t = product_dm_t + residue_dm_t + root_dm_t)
+  .crop_npp_validate(
+    x,
+    c("item_prod_code", "production_t", "area_ha"),
+    "calculate_crop_residues"
+  )
+  w_ipcc <- .residue_weight(weights)
+  w_ref <- .root_weight(weights)
+  lookup <- .cnwp_crop_lookup(x$item_prod_code, ipcc_crop_scope)
+  out <- .cnwp_crop_residues(
+    x,
+    method = residue_method,
+    w_ipcc = w_ipcc,
+    residue_anchor = residue_anchor,
+    ipcc_crop_scope = ipcc_crop_scope,
+    lookup = lookup
+  )
+  out <- .cnwp_crop_roots(
+    out,
+    method = root_method,
+    w_ref = w_ref,
+    irrigation = root_irrigation,
+    unmapped_root_n = unmapped_root_n,
+    ipcc_crop_scope = ipcc_crop_scope,
+    lookup = lookup,
+    regime_checked = rlang::has_name(out, "water_regime")
+  )
+  out$crop_npp_dm_t <- out$product_dm_t + out$residue_dm_t + out$root_dm_t
+  out
 }
 
 #' Estimate cropland NPP components including weeds.
@@ -365,12 +379,7 @@ calculate_npp_carbon_nitrogen <- function(x) {
     c("item_prod_code", "product_dm_t", "residue_dm_t", "root_dm_t"),
     "calculate_npp_carbon_nitrogen"
   )
-  x |>
-    .npp_cn_join_coefs() |>
-    .npp_cn_weeds() |>
-    .npp_cn_crop() |>
-    .npp_cn_soil_residue() |>
-    .npp_cn_cleanup()
+  .cnwp_npp_carbon_nitrogen(x)
 }
 
 .npp_coef <- function(coefs, model, param, component = NULL) {
@@ -454,15 +463,226 @@ calculate_npp_carbon_nitrogen <- function(x) {
 }
 
 .crop_npp_validate <- function(x, required, fn) {
-  missing <- required[
-    !purrr::map_lgl(required, function(col) {
-      rlang::has_name(x, col)
-    })
-  ]
-  if (length(missing) > 0) {
+  missing <- required[!rlang::has_name(x, required)]
+  if (length(missing) > 0L) {
     cli::cli_abort("{fn}: missing required column{?s} {.field {missing}}.")
   }
   invisible(x)
+}
+
+.cnwp_drop_cols <- function(x, drop_cols) {
+  nms <- names(x)
+  drop <- nms %in% drop_cols
+  if (!any(drop)) {
+    return(x)
+  }
+  x[!drop]
+}
+
+.cnwp_crop_lookup <- function(item_prod_code, ipcc_crop_scope = "core") {
+  bio <- whep::whep_coef_table("bio_coefs")
+  mapping <- whep::whep_coef_table("ipcc_crop_mapping")
+  code <- as.character(item_prod_code)
+  b_idx <- match(code, bio$item_prod_code)
+  m_idx <- match(code, mapping$item_prod_code)
+  ipcc_crop <- .ipcc_crop_for_scope(mapping, ipcc_crop_scope)[m_idx]
+  list(
+    bio = bio,
+    code = code,
+    b_idx = b_idx,
+    ipcc_crop = ipcc_crop,
+    crop_group = mapping$crop_group[m_idx]
+  )
+}
+
+.cnwp_crop_residues <- function(
+  x,
+  method,
+  w_ipcc,
+  residue_anchor,
+  ipcc_crop_scope,
+  lookup = NULL
+) {
+  n <- nrow(x)
+  if (is.null(lookup)) {
+    lookup <- .cnwp_crop_lookup(x$item_prod_code, ipcc_crop_scope)
+  }
+  bio <- lookup$bio
+  b_idx <- lookup$b_idx
+  crop_group <- lookup$crop_group
+
+  prod_t <- as.numeric(x$production_t)
+  prod_t[is.na(prod_t)] <- 0
+  prod_dm <- prod_t * bio$product_dm_kgfm[b_idx]
+  area <- x$area_ha
+  yield_dm <- data.table::fifelse(area > 0, prod_dm / area, 0)
+
+  rc <- whep::whep_coef_table("ipcc_residue_coefs")
+  c_idx <- match(lookup$ipcc_crop, rc$ipcc_crop)
+  slope <- rc$slope_ag[c_idx]
+  intercept <- rc$intercept_ag_dm_t_ha[c_idx]
+  res_ha <- slope * yield_dm + intercept
+  residue_ipcc_t <- pmax(res_ha, 0) * area
+  residue_ratio_t <- prod_t *
+    bio$residue_kg_product_fm_kg[b_idx] *
+    bio$residue_dm_kgfm[b_idx]
+
+  method_residue_group <- data.table::fifelse(
+    is.na(crop_group),
+    "unmapped_uncorrected",
+    "ipcc_group"
+  )
+  irr_factor <- .cnwp_residue_irr_factor(x, crop_group)
+  hi_factor <- .cnwp_residue_var_factor(x, crop_group)
+
+  residue_ratio_adj_t <- (residue_ratio_t * irr_factor) * hi_factor
+  residue_ipcc_adj_t <- (residue_ipcc_t * irr_factor) * hi_factor
+  residue_dm_t <- .residue_pick(
+    method,
+    w_ipcc,
+    residue_ipcc_adj_t,
+    residue_ratio_adj_t
+  )
+  residue_dm_t[is.na(residue_dm_t) | residue_dm_t < 0] <- 0
+
+  out <- .cnwp_drop_cols(x, .cnwp_residue_temp_cols())
+  out$item_prod_code <- lookup$code
+  out$production_t <- prod_t
+  out$product_dm_t <- prod_dm
+  out$yield_dm_t_ha <- yield_dm
+  out$method_residue_group <- method_residue_group
+  out$residue_dm_t <- residue_dm_t
+  out$method_residue <- rep(method, n)
+  out$method_residue_anchor <- rep(residue_anchor, n)
+  out$method_ipcc_crop_scope <- rep(ipcc_crop_scope, n)
+  .residue_apply_cbs_anchors(out, residue_anchor)
+}
+
+.cnwp_residue_temp_cols <- function() {
+  c(
+    "product_dm_kgfm",
+    "residue_dm_kgfm",
+    "residue_kg_product_fm_kg",
+    "ipcc_crop",
+    "crop_group",
+    "slope_ag",
+    "intercept_ag_dm_t_ha",
+    "residue_ipcc_t_ha",
+    "residue_ipcc_t",
+    "residue_ipcc_adj_t",
+    "residue_ratio_t",
+    "residue_ratio_adj_t",
+    "residue_ratio_factor",
+    "irr_residue_sensitivity",
+    "hi_correction_factor",
+    "modern_share",
+    "hi_gap_factor"
+  )
+}
+
+# Provenance of the irrigation coefficients (checked 2026-10-14; see
+# whep#1536). `irrigation_adj` cites "Sadras 2007; Zhang et al. 2019" for the
+# irrigated residue ratio factor of 0.9 and root:shoot factor of 0.85; the
+# afsetools original also cites Benjamin et al. 2014. Neither citation holds
+# (below), so the 0.9 residue factor stays ASSUMED, UNVERIFIED. The 0.85
+# root:shoot factor is grounded instead in three meta-analyses and reviews
+# cited at `.cnwp_root_irr_factor()`.
+# - Sadras, V. O. (2007). Evolutionary aspects of the trade-off between seed
+#   size and number in crops. Field Crops Research 100, 125-138,
+#   doi 10.1016/j.fcr.2006.07.004. Full text read: its subject is seed size
+#   against seed number, and it gives no irrigated residue or harvest index
+#   factor.
+# - "Benjamin et al. 2014" as cited in afsetools (Agronomy Journal
+#   106:2033-2040) does not exist; it merges two real papers:
+#   Benjamin, J. G. and Nielsen, D. C. (2006). Water deficit effects on root
+#   distribution of soybean, field pea and chickpea. Field Crops Research
+#   97, 248-253, doi 10.1016/j.fcr.2005.10.005.
+#   Benjamin, J. G., Nielsen, D. C., Vigil, M. F., Mikha, M. M. and
+#   Calderon, F. (2014). Water deficit stress effects on corn root:shoot
+#   ratio. Open Journal of Soil Science 4, 151-160, doi 10.4236/ojss.2014.44018.
+# - "Zhang et al. 2019" matches no paper. The closest, Zhang, H., Han, K.,
+#   Gu, S. and Wang, D. (2019), Agricultural Water Management 214, 1-8,
+#   doi 10.1016/j.agwat.2018.12.028, finds a LOWER harvest index under
+#   supplemental irrigation of wheat, the opposite of the 0.9 factor.
+# The Mixed row is labelled an intermediate assumption. The per-group
+# sensitivities in `irr_residue_crop_adj` cite "Ludemann 2025", the Dryad
+# dataset of Ludemann et al. (2025), doi 10.5061/dryad.djh9w0w4m.
+.cnwp_residue_irr_factor <- function(x, crop_group) {
+  if (!rlang::has_name(x, "water_regime")) {
+    return(1)
+  }
+  irr <- whep::whep_coef_table("irrigation_adj")
+  .check_water_regime_labels(x, irr)
+  sens <- whep::whep_coef_table("irr_residue_crop_adj")
+  f_irr <- irr$residue_ratio_factor[match(x$water_regime, irr$water_regime)]
+  f_irr[is.na(f_irr)] <- 1
+  s_val <- sens$irr_residue_sensitivity[match(crop_group, sens$crop_group)]
+  s_val[is.na(s_val)] <- 0
+  1 + s_val * (f_irr - 1)
+}
+
+.cnwp_residue_var_factor <- function(x, crop_group) {
+  if (!all(c("year", "region_hanpp") %in% names(x))) {
+    return(1)
+  }
+  adoption <- whep::whep_coef_table("modern_variety_adoption")
+  .check_variety_regions(adoption, x)
+  adoption <- .annual_variety_adoption(adoption, x$year)
+  ranges <- whep::whep_coef_table("hi_crop_ranges")
+  mod_share <- .cnwp_lookup_modern_share(
+    adoption,
+    x$region_hanpp,
+    crop_group,
+    x$year
+  )
+  gap <- ranges$hi_gap_factor[match(crop_group, ranges$crop_group)]
+  gap[is.na(gap)] <- 1
+  1 + (1 - mod_share) * (gap - 1)
+}
+
+.cnwp_lookup_modern_share <- function(adoption, region_hanpp, crop_group, yr) {
+  n <- length(yr)
+  mod_share <- rep(1, n)
+  if (n == 0L || nrow(adoption) == 0L) {
+    return(mod_share)
+  }
+  u_reg <- unique(adoption$region_hanpp)
+  u_cg <- unique(adoption$crop_group)
+  u_yr <- unique(adoption$year)
+  n_reg <- length(u_reg)
+  n_cg <- length(u_cg)
+  n_yr <- length(u_yr)
+  x_r <- match(region_hanpp, u_reg)
+  x_c <- match(crop_group, u_cg)
+  x_y <- match(yr, u_yr)
+  ok <- !is.na(x_r) & !is.na(x_c) & !is.na(x_y)
+  if (!any(ok)) {
+    return(mod_share)
+  }
+  lut_size <- as.double(n_reg) * as.double(n_cg) * as.double(n_yr)
+  if (lut_size <= 1e7) {
+    lut <- rep(1, as.integer(lut_size))
+    a_r <- match(adoption$region_hanpp, u_reg)
+    a_c <- match(adoption$crop_group, u_cg)
+    a_y <- match(adoption$year, u_yr)
+    a_flat <- ((a_r - 1L) * n_cg + (a_c - 1L)) * n_yr + a_y
+    keep <- !duplicated(a_flat)
+    lut[a_flat[keep]] <- adoption$modern_share[keep]
+    x_flat <- ((x_r[ok] - 1L) * n_cg + (x_c[ok] - 1L)) * n_yr + x_y[ok]
+    matched <- lut[x_flat]
+  } else {
+    a_key <- paste(
+      adoption$region_hanpp,
+      adoption$crop_group,
+      adoption$year,
+      sep = "\r"
+    )
+    x_key <- paste(region_hanpp[ok], crop_group[ok], yr[ok], sep = "\r")
+    matched <- adoption$modern_share[match(x_key, a_key)]
+  }
+  matched[is.na(matched)] <- 1
+  mod_share[ok] <- matched
+  mod_share
 }
 
 .residue_weight <- function(weights) {
@@ -474,23 +694,6 @@ calculate_npp_carbon_nitrogen <- function(x) {
     cli::cli_abort("{.arg w_ipcc} must be between 0 and 1, not {w}.")
   }
   w
-}
-
-.residue_dm_conversions <- function(x) {
-  coefs <- whep::whep_coef_table("bio_coefs")
-  code <- as.character(x$item_prod_code)
-  idx <- match(code, coefs$item_prod_code)
-  prod_t <- as.numeric(x$production_t)
-  prod_t[is.na(prod_t)] <- 0
-  prod_dm <- prod_t * coefs$product_dm_kgfm[idx]
-  x$item_prod_code <- code
-  x$product_dm_kgfm <- coefs$product_dm_kgfm[idx]
-  x$residue_dm_kgfm <- coefs$residue_dm_kgfm[idx]
-  x$residue_kg_product_fm_kg <- coefs$residue_kg_product_fm_kg[idx]
-  x$production_t <- prod_t
-  x$product_dm_t <- prod_dm
-  x$yield_dm_t_ha <- data.table::fifelse(x$area_ha > 0, prod_dm / x$area_ha, 0)
-  x
 }
 
 # Resolve `ipcc_crop` under `ipcc_crop_scope` (whep#1498):
@@ -513,118 +716,13 @@ calculate_npp_carbon_nitrogen <- function(x) {
   }
 }
 
-.residue_ipcc <- function(x, ipcc_crop_scope = "core") {
-  mapping <- whep::whep_coef_table("ipcc_crop_mapping")
-  coefs <- whep::whep_coef_table("ipcc_residue_coefs")
-  m_idx <- match(x$item_prod_code, mapping$item_prod_code)
-  ipcc_crop <- .ipcc_crop_for_scope(mapping, ipcc_crop_scope)[m_idx]
-  c_idx <- match(ipcc_crop, coefs$ipcc_crop)
-  slope <- coefs$slope_ag[c_idx]
-  intercept <- coefs$intercept_ag_dm_t_ha[c_idx]
-  res_ha <- data.table::fifelse(
-    !is.na(slope),
-    slope * x$yield_dm_t_ha + intercept,
-    NA_real_
-  )
-  x$ipcc_crop <- ipcc_crop
-  x$crop_group <- mapping$crop_group[m_idx]
-  x$slope_ag <- slope
-  x$intercept_ag_dm_t_ha <- intercept
-  x$residue_ipcc_t_ha <- res_ha
-  x$residue_ipcc_t <- pmax(res_ha, 0) * x$area_ha
-  x
-}
-
-.residue_ratio <- function(x) {
-  dplyr::mutate(
-    x,
-    residue_ratio_t = production_t * residue_kg_product_fm_kg * residue_dm_kgfm
-  )
-}
-
-# Items absent from `ipcc_crop_mapping` have no crop group, so the irrigation
-# sensitivity and the modern-variety correction both miss and fall back to 1;
-# this records which rows that applies to. The crops afsetools' mapping names
-# (cotton, fibres, tree crops, forages, some vegetables) carry the group it
-# gives them, all "Other" (whep#1437). What remains unmapped (spices, flowers,
-# green peas and beans, mustard and poppy seed) has no upstream row.
-.stamp_residue_group <- function(x) {
-  dplyr::mutate(
-    x,
-    method_residue_group = dplyr::if_else(
-      is.na(crop_group),
-      "unmapped_uncorrected",
-      "ipcc_group"
-    )
-  )
-}
-
-# Provenance of the irrigation coefficients (checked 2026-10-14; see
-# whep#1536). `irrigation_adj` cites "Sadras 2007; Zhang et al. 2019" for the
-# irrigated residue ratio factor of 0.9 and root:shoot factor of 0.85; the
-# afsetools original also cites Benjamin et al. 2014. Neither citation holds
-# (below), so the 0.9 residue factor stays ASSUMED, UNVERIFIED. The 0.85
-# root:shoot factor is grounded instead in three meta-analyses and reviews
-# cited at `.root_irrigation_factor()`.
-# - Sadras, V. O. (2007). Evolutionary aspects of the trade-off between seed
-#   size and number in crops. Field Crops Research 100, 125-138,
-#   doi 10.1016/j.fcr.2006.07.004. Full text read: its subject is seed size
-#   against seed number, and it gives no irrigated residue or harvest index
-#   factor.
-# - "Benjamin et al. 2014" as cited in afsetools (Agronomy Journal
-#   106:2033-2040) does not exist; it merges two real papers:
-#   Benjamin, J. G. and Nielsen, D. C. (2006). Water deficit effects on root
-#   distribution of soybean, field pea and chickpea. Field Crops Research
-#   97, 248-253, doi 10.1016/j.fcr.2005.10.005. Irrigation kept more chickpea
-#   and field pea roots in the top 0.23 m (about 80% against 66% rainfed),
-#   soybean unchanged; it measures no shoot mass, so no root:shoot ratio.
-#   Benjamin, J. G., Nielsen, D. C., Vigil, M. F., Mikha, M. M. and
-#   Calderon, F. (2014). Water deficit stress effects on corn root:shoot
-#   ratio. Open Journal of Soil Science 4, 151-160, doi 10.4236/ojss.2014.44018.
-#   Maize root:shoot rises with stress; unstressed over stressed ranges
-#   about 0.45 to 0.79, not 0.85.
-# - "Zhang et al. 2019" matches no paper. The closest, Zhang, H., Han, K.,
-#   Gu, S. and Wang, D. (2019), Agricultural Water Management 214, 1-8,
-#   doi 10.1016/j.agwat.2018.12.028, finds a LOWER harvest index under
-#   supplemental irrigation of wheat, the opposite of the 0.9 factor.
-# - The rs_irrigated and rs_rainfed columns of ipcc_root_coefs are not in
-#   IPCC 2019 Table 11.1a, which has one root:shoot column; nothing reads them.
-# The Mixed row is labelled an intermediate assumption. The per-group
-# sensitivities in `irr_residue_crop_adj` cite "Ludemann 2025", the Dryad
-# dataset of Ludemann et al. (2025), doi 10.5061/dryad.djh9w0w4m. Its maize
-# residue ratios show no irrigation effect (median 1.28 irrigated, 1.30
-# rainfed), so the cited 1.50 against 1.74 is not reproduced from it.
-.residue_irrigation_factor <- function(x) {
-  if (!rlang::has_name(x, "water_regime")) {
-    x$residue_ratio_factor <- rep(1, nrow(x))
-    return(x)
-  }
-  irr <- whep::whep_coef_table("irrigation_adj")
-  .check_water_regime_labels(x, irr)
-  sens <- whep::whep_coef_table("irr_residue_crop_adj")
-  f_irr <- irr$residue_ratio_factor[match(x$water_regime, irr$water_regime)]
-  f_irr[is.na(f_irr)] <- 1
-  s_val <- sens$irr_residue_sensitivity[match(x$crop_group, sens$crop_group)]
-  s_val[is.na(s_val)] <- 0
-  x$irr_residue_sensitivity <- s_val
-  x$residue_ratio_factor <- 1 + s_val * (f_irr - 1)
-  x
-}
-
-# Every `water_regime` must be a label of the irrigation table. One it does
-# not carry -- a lower-case "irrigated", as WHEP's regime columns elsewhere
-# spell it, or a missing value -- joins nothing, and the
-# `replace_na(..., 1)` after the join then reads the row as rainfed: an
-# irrigated maize row lost its 0.9 residue and 0.85 root:shoot factors with no
-# message (whep#1034). The regime is a vocabulary contract, not an absent
-# quantity: no factor is a defensible estimate for a label the table does not
-# define, so the row is refused, as `.rr_model_regime()` refuses one. The
-# `replace_na()` fills below now reach only a row with no `crop_group`.
+# Every `water_regime` must be a label of the irrigation table (whep#1034).
 .check_water_regime_labels <- function(x, irr) {
-  bad <- !x$water_regime %in% irr$water_regime
-  if (!any(bad)) {
+  u <- unique(x$water_regime)
+  if (all(u %in% irr$water_regime)) {
     return(invisible(x))
   }
+  bad <- !x$water_regime %in% irr$water_regime
   found <- unique(x$water_regime[bad])
   cli::cli_abort(
     c(
@@ -636,42 +734,6 @@ calculate_npp_carbon_nitrogen <- function(x) {
     ),
     class = "whep_regime_label"
   )
-}
-
-.residue_variety_factor <- function(x) {
-  if (!all(c("year", "region_hanpp") %in% names(x))) {
-    x$hi_correction_factor <- rep(1, nrow(x))
-    return(x)
-  }
-  adoption <- whep::whep_coef_table("modern_variety_adoption")
-  .check_variety_regions(adoption, x)
-  adoption <- .annual_variety_adoption(adoption, x$year)
-  ranges <- whep::whep_coef_table("hi_crop_ranges")
-  valid <- !is.na(x$region_hanpp) & !is.na(x$crop_group) & !is.na(x$year)
-  mod_share <- rep(1, nrow(x))
-  if (any(valid) && nrow(adoption) > 0L) {
-    a_key <- paste(
-      adoption$region_hanpp,
-      adoption$crop_group,
-      adoption$year,
-      sep = "\r"
-    )
-    x_key <- paste(
-      x$region_hanpp[valid],
-      x$crop_group[valid],
-      x$year[valid],
-      sep = "\r"
-    )
-    matched <- adoption$modern_share[match(x_key, a_key)]
-    matched[is.na(matched)] <- 1
-    mod_share[valid] <- matched
-  }
-  gap <- ranges$hi_gap_factor[match(x$crop_group, ranges$crop_group)]
-  gap[is.na(gap)] <- 1
-  x$modern_share <- mod_share
-  x$hi_gap_factor <- gap
-  x$hi_correction_factor <- 1 + (1 - mod_share) * (gap - 1)
-  x
 }
 
 .annual_variety_adoption <- function(adoption, years) {
@@ -720,35 +782,23 @@ calculate_npp_carbon_nitrogen <- function(x) {
   )
 }
 
-.residue_combine <- function(x, method, w_ipcc) {
-  dplyr::mutate(
-    x,
-    residue_ratio_adj_t = residue_ratio_t *
-      residue_ratio_factor *
-      hi_correction_factor,
-    residue_ipcc_adj_t = residue_ipcc_t *
-      residue_ratio_factor *
-      hi_correction_factor,
-    residue_dm_t = .residue_pick(
-      method,
-      w_ipcc,
-      residue_ipcc_adj_t,
-      residue_ratio_adj_t
-    ),
-    residue_dm_t = pmax(tidyr::replace_na(residue_dm_t, 0), 0)
-  )
-}
-
 .residue_pick <- function(method, w_ipcc, ipcc, ratio) {
   switch(
     method,
     ipcc = ipcc,
     ratio = ratio,
-    ensemble = dplyr::if_else(
-      !is.na(ipcc),
-      w_ipcc * ipcc + (1 - w_ipcc) * ratio,
-      ratio
-    )
+    ensemble = {
+      ok <- !is.na(ipcc)
+      if (all(ok)) {
+        w_ipcc * ipcc + (1 - w_ipcc) * ratio
+      } else if (any(ok)) {
+        out <- ratio
+        out[ok] <- w_ipcc * ipcc[ok] + (1 - w_ipcc) * ratio[ok]
+        out
+      } else {
+        ratio
+      }
+    }
   )
 }
 
@@ -839,30 +889,6 @@ calculate_npp_carbon_nitrogen <- function(x) {
   method
 }
 
-.residue_cleanup <- function(x) {
-  dplyr::select(
-    x,
-    -dplyr::any_of(c(
-      "product_dm_kgfm",
-      "residue_dm_kgfm",
-      "residue_kg_product_fm_kg",
-      "ipcc_crop",
-      "crop_group",
-      "slope_ag",
-      "intercept_ag_dm_t_ha",
-      "residue_ipcc_t_ha",
-      "residue_ipcc_t",
-      "residue_ipcc_adj_t",
-      "residue_ratio_t",
-      "residue_ratio_adj_t",
-      "residue_ratio_factor",
-      "irr_residue_sensitivity",
-      "hi_correction_factor",
-      "modern_share",
-      "hi_gap_factor"
-    ))
-  )
-}
 
 .root_weight <- function(weights) {
   w <- weights[["w_ref"]]
@@ -875,104 +901,139 @@ calculate_npp_carbon_nitrogen <- function(x) {
   w
 }
 
-.root_coefs_join <- function(x, ipcc_crop_scope = "core") {
-  bio <- whep::whep_coef_table("bio_coefs")
-  mapping <- whep::whep_coef_table("ipcc_crop_mapping")
+.cnwp_crop_roots <- function(
+  x,
+  method,
+  w_ref,
+  irrigation,
+  unmapped_root_n,
+  ipcc_crop_scope,
+  lookup = NULL,
+  regime_checked = FALSE
+) {
+  n <- nrow(x)
+  if (is.null(lookup)) {
+    lookup <- .cnwp_crop_lookup(x$item_prod_code, ipcc_crop_scope)
+  }
+  bio <- lookup$bio
+  b_idx <- lookup$b_idx
+  crop_group <- lookup$crop_group
+
   root <- whep::whep_coef_table("ipcc_root_coefs")
-  code <- as.character(x$item_prod_code)
-  b_idx <- match(code, bio$item_prod_code)
-  m_idx <- match(code, mapping$item_prod_code)
-  ipcc_crop <- .ipcc_crop_for_scope(mapping, ipcc_crop_scope)[m_idx]
-  r_idx <- match(ipcc_crop, root$ipcc_crop)
-  x$item_prod_code <- code
-  x$root_shoot_ratio <- bio$root_shoot_ratio[b_idx]
-  x$bg_biomass_dm_kg_ha <- bio$bg_biomass_dm_kg_ha[b_idx]
-  x$ipcc_crop <- ipcc_crop
-  x$crop_group <- mapping$crop_group[m_idx]
-  x$rs_default <- root$rs_default[r_idx]
-  x$bg_ref_dm_t_ha <- root$bg_ref_dm_t_ha[r_idx]
-  x
+  r_idx <- match(lookup$ipcc_crop, root$ipcc_crop)
+  rs_default <- root$rs_default[r_idx]
+  bg_ref_dm_t_ha <- root$bg_ref_dm_t_ha[r_idx]
+  root_shoot_ratio <- bio$root_shoot_ratio[b_idx]
+  bg_biomass_dm_kg_ha <- bio$bg_biomass_dm_kg_ha[b_idx]
+
+  n_res <- .cnwp_root_n_factor(x, crop_group, unmapped_root_n)
+  has_regime <- rlang::has_name(x, "water_regime")
+  rs_ratio_factor <- .cnwp_root_irr_factor(
+    x,
+    crop_group,
+    irrigation,
+    regime_checked
+  )
+
+  rs_base <- data.table::fcoalesce(rs_default, root_shoot_ratio)
+  rs_effective <- rs_base * n_res$factor * rs_ratio_factor
+  aerial_dm_t <- x$product_dm_t + x$residue_dm_t
+  root_rs_t <- aerial_dm_t * rs_effective
+  bg_ref_used <- data.table::fcoalesce(
+    bg_ref_dm_t_ha,
+    bg_biomass_dm_kg_ha / 1000
+  )
+  root_ref_t <- bg_ref_used * x$area_ha
+
+  root_dm_t <- .root_pick(method, w_ref, root_rs_t, root_ref_t)
+  root_dm_t <- .root_cap(root_dm_t, aerial_dm_t, rs_base)
+  root_dm_t[is.na(root_dm_t) | root_dm_t < 0] <- 0
+
+  out <- .cnwp_drop_cols(x, .cnwp_root_temp_cols())
+  out$item_prod_code <- lookup$code
+  out$method_root_n_group <- n_res$method
+  if (has_regime) {
+    out$method_root_irrigation <- rep(irrigation, n)
+  }
+  out$root_dm_t <- root_dm_t
+  out$method_root <- rep(method, n)
+  out$method_ipcc_crop_scope <- rep(ipcc_crop_scope, n)
+  out
+}
+
+.cnwp_root_temp_cols <- function() {
+  c(
+    "ipcc_crop",
+    "crop_group",
+    "rs_default",
+    "bg_ref_dm_t_ha",
+    "root_shoot_ratio",
+    "bg_biomass_dm_kg_ha",
+    "n_rs_idx",
+    "n_rs_factor_raw",
+    "n_rs_factor",
+    "rs_n_sensitivity",
+    "rs_ratio_factor",
+    "rs_base",
+    "rs_effective",
+    "aerial_dm_t",
+    "root_rs_t",
+    "bg_ref_used",
+    "root_ref_t"
+  )
 }
 
 # Provenance of the unmapped-crop fill for root:shoot N response (whep#1663).
-# Items absent from `ipcc_crop_mapping` (or whose `crop_group` is absent from
-# `crop_rs_n_response`) have no group-specific `rs_n_sensitivity`.
-# - `"wheat_reference"` (default; assumed, unverified, kept unchanged pending
-#   maintainer decision on whep#1663): fills missing `rs_n_sensitivity` with
-#   1 (the Wheat reference maximum in `crop_rs_n_response`, Poorter & Nagel
-#   2000).
-# - `"uncorrected"`: fills missing `rs_n_sensitivity` with 0 (no N root:shoot
-#   response, matching `.residue_irrigation_factor()` and
-#   `.stamp_residue_group()` on the residue side).
-.root_n_factor <- function(x, unmapped_root_n = "wheat_reference") {
+# - `"wheat_reference"` (default; assumed, unverified): fills missing
+#   `rs_n_sensitivity` with 1 (Poorter & Nagel 2000 Wheat reference maximum).
+# - `"uncorrected"`: fills missing `rs_n_sensitivity` with 0.
+.cnwp_root_n_factor <- function(x, crop_group, unmapped_root_n) {
+  n <- nrow(x)
   if (!rlang::has_name(x, "n_input_kg_ha")) {
-    x$n_rs_factor <- rep(1, nrow(x))
-    x$method_root_n_group <- rep("not_applied", nrow(x))
-    return(x)
+    return(list(factor = 1, method = rep("not_applied", n)))
   }
   adj <- whep::whep_coef_table("n_input_rs_adj")
   resp <- whep::whep_coef_table("crop_rs_n_response")
   n_rs_idx <- findInterval(x$n_input_kg_ha, vec = adj$n_input_min)
-  # Clamp into the valid N-input class range; out-of-range inputs (incl.
-  # any negative) fall back to the nearest class rather than erroring.
   n_rs_idx <- pmax(1L, pmin(n_rs_idx, nrow(adj)))
   n_rs_factor_raw <- adj$rs_adjustment[n_rs_idx]
-  s_val <- resp$rs_n_sensitivity[match(x$crop_group, resp$crop_group)]
+  s_val <- resp$rs_n_sensitivity[match(crop_group, resp$crop_group)]
   unmapped <- is.na(s_val)
   fill_val <- if (identical(unmapped_root_n, "uncorrected")) 0 else 1
   s_val[unmapped] <- fill_val
-  x$n_rs_idx <- n_rs_idx
-  x$n_rs_factor_raw <- n_rs_factor_raw
-  x$rs_n_sensitivity <- s_val
-  x$n_rs_factor <- 1 + (n_rs_factor_raw - 1) * s_val
-  x$method_root_n_group <- dplyr::if_else(
-    unmapped,
-    paste0("unmapped_", unmapped_root_n),
-    "ipcc_group"
+  list(
+    factor = 1 + (n_rs_factor_raw - 1) * s_val,
+    method = data.table::fifelse(
+      unmapped,
+      paste0("unmapped_", unmapped_root_n),
+      "ipcc_group"
+    )
   )
-  x
 }
 
-# Every irrigated crop takes the root:shoot factor except paddy rice
-# ("except_paddy", maintainer decision on whep#1536). Paddy is flooded
-# whether or not it is irrigated, so the irrigated-against-rainfed contrast
-# the factor stands for does not apply to it. The factor is not gated by the
-# residue sensitivity groups: water stress raises root:shoot more in
-# tap-rooted plants, the group legumes belong to, not less (Kou et al. 2022).
-# - Eziz, A., Yan, Z., Tian, D., Han, W., Tang, Z. and Fang, J. (2017).
-#   Drought effect on plant biomass allocation: a meta-analysis. Ecology and
-#   Evolution 7, 11002-11010, doi 10.1002/ece3.3630. 164 studies; drought
-#   raises the root mass fraction by 9.07% (11.58% in herbs), with no
-#   contrast between cultivated and wild plants.
-# - Kou, X., Han, W. and Kang, J. (2022). Responses of root system
-#   architecture to water stress at multiple levels: a meta-analysis of
-#   trials under controlled conditions. Frontiers in Plant Science 13,
-#   1085409, doi 10.3389/fpls.2022.1085409. Not crops only: its pot and
-#   tube trials span crops, grasses, a weed, poplar and apple. Across about
-#   70 papers, water stress raises root:shoot by 21.6% in fibrous (Fig. 5A)
-#   and 42.6% in tap root systems (Fig. 5B).
-# - Seidel, S. J. et al. (2024). The overlooked effects of environmental
-#   impacts on root:shoot ratio in experiments and soil-crop models. Science
-#   of the Total Environment, doi 10.1016/j.scitotenv.2024.176738. Drought
-#   raises root:shoot by 13.5% (Zhou et al. 2018); in section 2.1.2, field
-#   rainfed against irrigated winter wheat by 27% in an old and 4% in a
-#   modern cultivar (Fang et al. 2017).
-# Read as rainfed over irrigated, these imply an irrigated factor of 0.70
-# (tap roots) to 0.88 (the Zhou et al. 2018 mean), or 0.96 for the modern
-# wheat cultivar in the field; 0.85 sits inside that range. Paddy is crop
-# group "Rice" (item 27, the only rice item in `ipcc_crop_mapping`).
-.root_irrigation_factor <- function(x, irrigation = "except_paddy") {
+# Irrigated root:shoot factor grounded in Eziz et al. (2017,
+# doi:10.1002/ece3.3630), Kou et al. (2022, doi:10.3389/fpls.2022.1085409), and
+# Seidel et al. (2024, doi:10.1016/j.scitotenv.2024.176738); paddy rice spared
+# under `"except_paddy"` (whep#1536).
+.cnwp_root_irr_factor <- function(
+  x,
+  crop_group,
+  irrigation,
+  regime_checked = FALSE
+) {
   if (!rlang::has_name(x, "water_regime")) {
-    x$rs_ratio_factor <- rep(1, nrow(x))
-    return(x)
+    return(1)
   }
   irr <- whep::whep_coef_table("irrigation_adj")
-  .check_water_regime_labels(x, irr)
+  if (!isTRUE(regime_checked)) {
+    .check_water_regime_labels(x, irr)
+  }
+  if (identical(irrigation, "none")) {
+    return(1)
+  }
   f_irr <- irr$rs_ratio_factor[match(x$water_regime, irr$water_regime)]
   f_irr[is.na(f_irr)] <- 1
-  x$rs_ratio_factor <- .root_irrigation_scope(f_irr, x$crop_group, irrigation)
-  x$method_root_irrigation <- rep(irrigation, nrow(x))
-  x
+  .root_irrigation_scope(f_irr, crop_group, irrigation)
 }
 
 .root_irrigation_scope <- function(factor, crop_group, irrigation) {
@@ -980,36 +1041,11 @@ calculate_npp_carbon_nitrogen <- function(x) {
     irrigation,
     all_crops = factor,
     none = rep(1, length(factor)),
-    except_paddy = dplyr::if_else(crop_group %in% "Rice", 1, factor)
-  )
-}
-
-.root_estimates <- function(x) {
-  dplyr::mutate(
-    x,
-    rs_base = dplyr::if_else(!is.na(rs_default), rs_default, root_shoot_ratio),
-    rs_effective = rs_base * n_rs_factor * rs_ratio_factor,
-    aerial_dm_t = product_dm_t + residue_dm_t,
-    root_rs_t = aerial_dm_t * rs_effective,
-    bg_ref_used = dplyr::case_when(
-      !is.na(bg_ref_dm_t_ha) ~ bg_ref_dm_t_ha,
-      !is.na(bg_biomass_dm_kg_ha) ~ bg_biomass_dm_kg_ha / 1000,
-      TRUE ~ NA_real_
-    ),
-    root_ref_t = dplyr::if_else(
-      !is.na(bg_ref_used),
-      bg_ref_used * area_ha,
-      NA_real_
+    except_paddy = data.table::fifelse(
+      !is.na(crop_group) & crop_group == "Rice",
+      1,
+      factor
     )
-  )
-}
-
-.root_combine <- function(x, method, w_ref) {
-  dplyr::mutate(
-    x,
-    root_dm_t = .root_pick(method, w_ref, root_rs_t, root_ref_t),
-    root_dm_t = .root_cap(root_dm_t, aerial_dm_t, rs_base),
-    root_dm_t = pmax(tidyr::replace_na(root_dm_t, 0), 0)
   )
 }
 
@@ -1018,46 +1054,153 @@ calculate_npp_carbon_nitrogen <- function(x) {
     method,
     root_shoot = rs,
     reference = ref,
-    ensemble = dplyr::case_when(
-      !is.na(rs) & !is.na(ref) ~ (1 - w_ref) * rs + w_ref * ref,
-      !is.na(rs) ~ rs,
-      !is.na(ref) ~ ref,
-      TRUE ~ 0
-    )
+    ensemble = {
+      has_rs <- !is.na(rs)
+      has_ref <- !is.na(ref)
+      both <- has_rs & has_ref
+      if (all(both)) {
+        return((1 - w_ref) * rs + w_ref * ref)
+      }
+      out <- numeric(length(rs))
+      if (any(both)) {
+        out[both] <- (1 - w_ref) * rs[both] + w_ref * ref[both]
+      }
+      only_rs <- has_rs & !has_ref
+      if (any(only_rs)) {
+        out[only_rs] <- rs[only_rs]
+      }
+      only_ref <- !has_rs & has_ref
+      if (any(only_ref)) {
+        out[only_ref] <- ref[only_ref]
+      }
+      out
+    }
   )
 }
 
 .root_cap <- function(root, aerial, rs_base) {
-  dplyr::case_when(
-    is.na(rs_base) | aerial <= 0 ~ root,
-    root / aerial > rs_base * 3 ~ aerial * rs_base * 3,
-    TRUE ~ root
-  )
+  ok <- !is.na(rs_base) & !is.na(aerial) & aerial > 0 & !is.na(root)
+  if (!any(ok)) {
+    return(root)
+  }
+  r_ok <- root[ok]
+  a_ok <- aerial[ok]
+  rs_ok <- rs_base[ok]
+  over <- (r_ok / a_ok) > (rs_ok * 3)
+  over[is.na(over)] <- FALSE
+  if (any(over)) {
+    idx <- which(ok)[over]
+    root[idx] <- a_ok[over] * rs_ok[over] * 3
+  }
+  root
 }
 
-.root_cleanup <- function(x) {
-  dplyr::select(
-    x,
-    -dplyr::any_of(c(
-      "ipcc_crop",
-      "crop_group",
-      "rs_default",
-      "bg_ref_dm_t_ha",
-      "root_shoot_ratio",
-      "bg_biomass_dm_kg_ha",
-      "n_rs_idx",
-      "n_rs_factor_raw",
-      "n_rs_factor",
-      "rs_n_sensitivity",
-      "rs_ratio_factor",
-      "rs_base",
-      "rs_effective",
-      "aerial_dm_t",
-      "root_rs_t",
-      "bg_ref_used",
-      "root_ref_t"
-    ))
+.cnwp_npp_carbon_nitrogen <- function(x) {
+  n <- nrow(x)
+  coefs <- whep::whep_coef_table("bio_coefs")
+  weed <- whep::whep_coef_table("weed_coefs")
+  code <- as.character(x$item_prod_code)
+  idx <- match(code, coefs$item_prod_code)
+
+  out <- .cnwp_drop_cols(x, .npp_cn_coef_cols())
+  out$item_prod_code <- code
+
+  if (!rlang::has_name(out, "weed_ag_dm_t")) {
+    zeros <- numeric(n)
+    out$weed_ag_dm_t <- zeros
+    out$method_weed_npp <- rep("absent_zero", n)
+    out$weed_bg_dm_t <- zeros
+    out$weed_npp_dm_t <- zeros
+    out$weed_ag_n_t <- zeros
+    out$weed_bg_n_t <- zeros
+    out$weed_npp_n_t <- zeros
+    out$weed_ag_c_t <- zeros
+    out$weed_bg_c_t <- zeros
+    out$weed_npp_c_t <- zeros
+    weed_npp_dm <- zeros
+    weed_npp_n <- zeros
+    weed_npp_c <- zeros
+  } else {
+    weed_ag <- out$weed_ag_dm_t
+    na_weed <- is.na(weed_ag)
+    out$method_weed_npp <- data.table::fifelse(
+      na_weed,
+      "absent_zero",
+      "supplied"
+    )
+    if (any(na_weed)) {
+      weed_ag[na_weed] <- 0
+    }
+    weed_bg <- weed_ag * weed$root_shoot_ratio_weed
+    weed_npp_dm <- weed_ag + weed_bg
+    weed_ag_n <- weed_ag * weed$residue_n_kgdm_weed
+    weed_bg_n <- weed_bg *
+      weed$root_n_kgdm_weed *
+      (1 + weed$rhizodeposit_n_weed)
+    weed_npp_n <- weed_ag_n + weed_bg_n
+    weed_ag_c <- weed_ag * weed$residue_c_kgdm_weed
+    weed_bg_c <- weed_bg * weed$root_c_kgdm_weed
+    weed_npp_c <- weed_ag_c + weed_bg_c
+    out$weed_ag_dm_t <- weed_ag
+    out$weed_bg_dm_t <- weed_bg
+    out$weed_npp_dm_t <- weed_npp_dm
+    out$weed_ag_n_t <- weed_ag_n
+    out$weed_bg_n_t <- weed_bg_n
+    out$weed_npp_n_t <- weed_npp_n
+    out$weed_ag_c_t <- weed_ag_c
+    out$weed_bg_c_t <- weed_bg_c
+    out$weed_npp_c_t <- weed_npp_c
+  }
+
+  prod_dm <- out$product_dm_t
+  res_dm <- out$residue_dm_t
+  root_dm <- out$root_dm_t
+  if (rlang::has_name(out, "crop_npp_dm_t")) {
+    crop_npp_dm <- out$crop_npp_dm_t
+  } else {
+    crop_npp_dm <- prod_dm + res_dm + root_dm
+    out$crop_npp_dm_t <- crop_npp_dm
+  }
+
+  res_n_kgdm <- coefs$residue_n_kgdm[idx]
+  res_c_kgdm <- coefs$residue_c_kgdm[idx]
+  res_dm_kgfm <- coefs$residue_dm_kgfm[idx]
+
+  prod_n <- prod_dm * coefs$product_n_kgdm[idx]
+  res_n <- res_dm * res_n_kgdm
+  root_n <- root_dm *
+    coefs$root_n_kgdm[idx] *
+    (1 + coefs$rhizodeposit_n_kgn_krootn[idx])
+  crop_npp_n <- prod_n + res_n + root_n
+
+  prod_c <- prod_dm * coefs$product_c_kgdm[idx]
+  res_c <- res_dm * res_c_kgdm
+  root_c <- root_dm * coefs$root_c_kgdm[idx]
+  crop_npp_c <- prod_c + res_c + root_c
+
+  out$total_npp_dm_t <- crop_npp_dm + weed_npp_dm
+  out$product_n_t <- prod_n
+  out$residue_n_t <- res_n
+  out$root_n_t <- root_n
+  out$crop_npp_n_t <- crop_npp_n
+  out$total_npp_n_t <- crop_npp_n + weed_npp_n
+  out$product_c_t <- prod_c
+  out$residue_c_t <- res_c
+  out$root_c_t <- root_c
+  out$crop_npp_c_t <- crop_npp_c
+  out$total_npp_c_t <- crop_npp_c + weed_npp_c
+  out$residue_fm_t <- data.table::fifelse(
+    res_dm_kgfm > 0,
+    res_dm / res_dm_kgfm,
+    0
   )
+
+  if (rlang::has_name(out, "residue_soil_dm_t")) {
+    soil_dm <- out$residue_soil_dm_t
+    out$residue_soil_n_t <- soil_dm * res_n_kgdm
+    out$residue_soil_c_t <- soil_dm * res_c_kgdm
+  }
+  out
 }
 
 .npp_cn_coef_cols <- function() {
@@ -1071,93 +1214,6 @@ calculate_npp_carbon_nitrogen <- function(x) {
     "rhizodeposit_n_kgn_krootn",
     "residue_dm_kgfm"
   )
-}
-
-.npp_cn_join_coefs <- function(x) {
-  coefs <- whep::whep_coef_table("bio_coefs") |>
-    dplyr::select(dplyr::all_of(c("item_prod_code", .npp_cn_coef_cols())))
-  x |>
-    dplyr::mutate(item_prod_code = as.character(item_prod_code)) |>
-    dplyr::select(-dplyr::any_of(.npp_cn_coef_cols())) |>
-    dplyr::left_join(coefs, by = "item_prod_code")
-}
-
-# Weed biomass is a genuinely optional input: only
-# `calculate_crop_npp_components()` produces it, and the soil-carbon chain's own
-# default reader does not call that function, so on the default build every weed
-# row here is filled with zero. That fill is documented, but until whep#1034 it
-# was not RECOVERABLE: `weed_npp_c_t` arrived downstream as a column of zeros
-# that `build_soil_carbon_inputs()` accepts as one of its three carbon streams,
-# and `total_npp_c_t == crop_npp_c_t + weed_npp_c_t` holds exactly either way,
-# because zero satisfies a sum. So the row says which it is, per row, before the
-# fill erases the distinction.
-.npp_cn_weeds <- function(x) {
-  weed <- whep::whep_coef_table("weed_coefs")
-  if (!rlang::has_name(x, "weed_ag_dm_t")) {
-    x <- dplyr::mutate(x, weed_ag_dm_t = NA_real_)
-  }
-  dplyr::mutate(
-    x,
-    method_weed_npp = dplyr::if_else(
-      is.na(weed_ag_dm_t),
-      "absent_zero",
-      "supplied"
-    ),
-    weed_ag_dm_t = tidyr::replace_na(weed_ag_dm_t, 0),
-    weed_bg_dm_t = weed_ag_dm_t * weed$root_shoot_ratio_weed,
-    weed_npp_dm_t = weed_ag_dm_t + weed_bg_dm_t,
-    weed_ag_n_t = weed_ag_dm_t * weed$residue_n_kgdm_weed,
-    weed_bg_n_t = weed_bg_dm_t *
-      weed$root_n_kgdm_weed *
-      (1 + weed$rhizodeposit_n_weed),
-    weed_npp_n_t = weed_ag_n_t + weed_bg_n_t,
-    weed_ag_c_t = weed_ag_dm_t * weed$residue_c_kgdm_weed,
-    weed_bg_c_t = weed_bg_dm_t * weed$root_c_kgdm_weed,
-    weed_npp_c_t = weed_ag_c_t + weed_bg_c_t
-  )
-}
-
-.npp_cn_crop <- function(x) {
-  has_crop_npp <- rlang::has_name(x, "crop_npp_dm_t")
-  dplyr::mutate(
-    x,
-    crop_npp_dm_t = if (has_crop_npp) {
-      crop_npp_dm_t
-    } else {
-      product_dm_t + residue_dm_t + root_dm_t
-    },
-    total_npp_dm_t = crop_npp_dm_t + weed_npp_dm_t,
-    product_n_t = product_dm_t * product_n_kgdm,
-    residue_n_t = residue_dm_t * residue_n_kgdm,
-    root_n_t = root_dm_t * root_n_kgdm * (1 + rhizodeposit_n_kgn_krootn),
-    crop_npp_n_t = product_n_t + residue_n_t + root_n_t,
-    total_npp_n_t = crop_npp_n_t + weed_npp_n_t,
-    product_c_t = product_dm_t * product_c_kgdm,
-    residue_c_t = residue_dm_t * residue_c_kgdm,
-    root_c_t = root_dm_t * root_c_kgdm,
-    crop_npp_c_t = product_c_t + residue_c_t + root_c_t,
-    total_npp_c_t = crop_npp_c_t + weed_npp_c_t,
-    residue_fm_t = dplyr::if_else(
-      residue_dm_kgfm > 0,
-      residue_dm_t / residue_dm_kgfm,
-      0
-    )
-  )
-}
-
-.npp_cn_soil_residue <- function(x) {
-  if (!rlang::has_name(x, "residue_soil_dm_t")) {
-    return(x)
-  }
-  dplyr::mutate(
-    x,
-    residue_soil_n_t = residue_soil_dm_t * residue_n_kgdm,
-    residue_soil_c_t = residue_soil_dm_t * residue_c_kgdm
-  )
-}
-
-.npp_cn_cleanup <- function(x) {
-  dplyr::select(x, -dplyr::any_of(.npp_cn_coef_cols()))
 }
 
 .components_potential <- function(x, potential) {
@@ -1180,30 +1236,80 @@ calculate_npp_carbon_nitrogen <- function(x) {
     .frequency = "once",
     .frequency_id = "weed_npp_scaling_provisional"
   )
-  scaling <- whep::whep_coef_table("weed_npp_scaling") |>
-    dplyr::select(item_prod_code, year, weed_scaling)
-  x |>
-    dplyr::mutate(item_prod_code = as.character(item_prod_code)) |>
-    dplyr::left_join(scaling, by = c("item_prod_code", "year")) |>
-    .components_fill_scaling(.by) |>
-    dplyr::mutate(
-      weed_ag_dm_t = area_ha * weed_scaling * npp_potential_dm_t_ha,
-      weed_scaling_to_be_revised = TRUE
-    )
+  scaling <- whep::whep_coef_table("weed_npp_scaling")
+  code <- as.character(x$item_prod_code)
+  ws <- .cnwp_lookup_weed_scaling(scaling, code, x$year)
+  ws <- .cnwp_fill_weed_scaling(ws, x, .by)
+  x$item_prod_code <- code
+  x$weed_scaling <- ws
+  x$weed_ag_dm_t <- x$area_ha * ws * x$npp_potential_dm_t_ha
+  x$weed_scaling_to_be_revised <- rep(TRUE, nrow(x))
+  x
 }
 
-.components_fill_scaling <- function(x, .by) {
-  if (is.null(.by)) {
-    return(dplyr::mutate(
-      x,
-      weed_scaling = tidyr::replace_na(weed_scaling, .mean_or_na(weed_scaling))
-    ))
+.cnwp_lookup_weed_scaling <- function(scaling, item_prod_code, yr) {
+  n <- length(yr)
+  out <- rep(NA_real_, n)
+  if (n == 0L || nrow(scaling) == 0L) {
+    return(out)
   }
-  dplyr::mutate(
-    x,
-    weed_scaling = tidyr::replace_na(weed_scaling, .mean_or_na(weed_scaling)),
-    .by = dplyr::all_of(.by)
-  )
+  u_item <- unique(scaling$item_prod_code)
+  u_yr <- unique(scaling$year)
+  n_item <- length(u_item)
+  n_yr <- length(u_yr)
+  x_i <- match(item_prod_code, u_item)
+  x_y <- match(yr, u_yr)
+  ok <- !is.na(x_i) & !is.na(x_y)
+  if (!any(ok)) {
+    return(out)
+  }
+  lut_size <- as.double(n_item) * as.double(n_yr)
+  if (lut_size <= 1e7) {
+    lut <- rep(NA_real_, as.integer(lut_size))
+    a_i <- match(scaling$item_prod_code, u_item)
+    a_y <- match(scaling$year, u_yr)
+    a_flat <- (a_i - 1L) * n_yr + a_y
+    keep <- !duplicated(a_flat)
+    lut[a_flat[keep]] <- scaling$weed_scaling[keep]
+    out[ok] <- lut[(x_i[ok] - 1L) * n_yr + x_y[ok]]
+  } else {
+    a_dt <- data.table::data.table(
+      item_prod_code = scaling$item_prod_code,
+      year = as.numeric(scaling$year),
+      weed_scaling = scaling$weed_scaling
+    )
+    x_dt <- data.table::data.table(
+      item_prod_code = item_prod_code[ok],
+      year = as.numeric(yr[ok])
+    )
+    out[ok] <- a_dt[
+      x_dt,
+      on = c("item_prod_code", "year"),
+      mult = "first"
+    ][["weed_scaling"]]
+  }
+  out
+}
+
+.cnwp_fill_weed_scaling <- function(ws, x, .by) {
+  if (!anyNA(ws)) {
+    return(ws)
+  }
+  if (is.null(.by)) {
+    ws[is.na(ws)] <- .mean_or_na(ws)
+    return(ws)
+  }
+  dt <- data.table::as.data.table(x[.by])
+  data.table::set(dt, j = "..cnwp_ws", value = ws)
+  grp <- dt[,
+    list(..cnwp_ws = .mean_or_na(.SD[[1L]])),
+    by = .by,
+    .SDcols = "..cnwp_ws"
+  ]
+  na_idx <- which(is.na(ws))
+  filled <- grp[dt[na_idx, .by, with = FALSE], on = .by][["..cnwp_ws"]]
+  ws[na_idx] <- filled
+  ws
 }
 
 # Group mean of the available values; NA (not NaN) when a whole group is empty,

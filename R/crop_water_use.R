@@ -94,11 +94,15 @@ build_crop_water_use <- function(
     )
   country_grid <- data$country_grid %||%
     .carbon_cell_support(geographic_key = "polity")
-  .cwu_assemble(airrig, stand_frac) |>
-    .cwu_attach_group() |>
+  assembled <- .cwu_assemble(airrig, stand_frac)
+  if (identical(resolution, "grid")) {
+    assembled <- .cwu_attach_group(assembled)
+  }
+  out <- assembled |>
     .cwu_attach_polity(country_grid) |>
     .cwu_finalise(resolution) |>
     .balance_polity_tail()
+  out
 }
 
 # The years to weight by, taken from the cube being weighted rather than from
@@ -138,18 +142,35 @@ build_crop_water_use <- function(
 .cwu_attach_polity <- function(cells, country_grid) {
   cg <- .cwu_prepare_support(country_grid)
   join_by <- .cwu_support_join_by(cells, cg)
-  if (!"year" %in% join_by) {
-    cg <- dplyr::select(cg, -dplyr::any_of("year"))
+  if (!"year" %in% join_by && rlang::has_name(cg, "year")) {
+    cg <- cg[setdiff(names(cg), "year")]
   }
-  joined <- cells |>
-    dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2)) |>
-    # Deliberately many-to-many: many band-month rows per cell on the left,
-    # and a border cell appears once per polity sharing it on the right.
-    dplyr::inner_join(
-      cg,
-      by = join_by,
-      relationship = "many-to-many"
-    )
+  cells_dt <- data.table::setDT(as.list(cells))
+  lon_r <- round(cells_dt[["lon"]], 2)
+  lat_r <- round(cells_dt[["lat"]], 2)
+  data.table::set(cells_dt, j = "lon", value = lon_r)
+  data.table::set(cells_dt, j = "lat", value = lat_r)
+  cg_dt <- data.table::setDT(as.list(cg))
+  if ("year" %in% join_by) {
+    yr_tmpl <- cells_dt[["year"]]
+    if (is.integer(yr_tmpl) && !is.integer(cg_dt[["year"]])) {
+      data.table::set(cg_dt, j = "year", value = as.integer(cg_dt[["year"]]))
+    } else if (is.double(yr_tmpl) && !is.double(cg_dt[["year"]])) {
+      data.table::set(cg_dt, j = "year", value = as.double(cg_dt[["year"]]))
+    }
+  }
+  # Deliberately many-to-many: many band-month rows per cell on the left,
+  # and a border cell appears once per polity sharing it on the right.
+  out_cols <- c(names(cells_dt), setdiff(names(cg_dt), join_by))
+  joined <- cg_dt[
+    cells_dt,
+    on = join_by,
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  data.table::setcolorder(joined, out_cols)
+  data.table::setDF(joined)
+  joined <- tibble::as_tibble(joined)
   if (rlang::has_name(joined, "polity_code")) {
     return(joined)
   }
@@ -167,15 +188,16 @@ build_crop_water_use <- function(
       legacy = FALSE
     )$data
   }
-  cg <- .normalize_carbon_support(country_grid) |>
-    dplyr::select(
-      "lon",
-      "lat",
-      dplyr::any_of(c("polity_code", "area_code", "year", "cell_area_frac"))
-    ) |>
-    dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2))
+  cg <- .normalize_carbon_support(country_grid)
+  keep_cols <- intersect(
+    c("lon", "lat", "polity_code", "area_code", "year", "cell_area_frac"),
+    names(cg)
+  )
+  cg <- tibble::as_tibble(cg[keep_cols])
+  cg$lon <- round(cg$lon, 2)
+  cg$lat <- round(cg$lat, 2)
   if (!rlang::has_name(cg, "cell_area_frac")) {
-    cg$cell_area_frac <- 1
+    cg$cell_area_frac <- rep(1, nrow(cg))
   }
   cg
 }
@@ -222,18 +244,62 @@ build_crop_water_use <- function(
            output rather than fail."
     )
   )
-  airrig |>
-    dplyr::filter(is.finite(.data$value)) |>
-    dplyr::rename(airrig_stand_mm = "value") |>
-    dplyr::inner_join(
-      stand_frac |>
-        dplyr::filter(is.finite(.data$value), .data$value > 0) |>
-        dplyr::select("lon", "lat", "year", "band_name", stand_frac = "value"),
-      by = c("lon", "lat", "year", "band_name")
-    ) |>
-    dplyr::mutate(
-      airrig_cell_mm = .data$airrig_stand_mm * .data$stand_frac
+  keep_a <- is.finite(airrig[["value"]])
+  keep_s <- is.finite(stand_frac[["value"]]) & stand_frac[["value"]] > 0
+  a_names <- names(airrig)
+  a_names[a_names == "value"] <- "airrig_stand_mm"
+  out_cols <- c(a_names, "stand_frac", "airrig_cell_mm")
+  if (!any(keep_a) || !any(keep_s)) {
+    empty <- tibble::as_tibble(airrig[0L, , drop = FALSE])
+    names(empty) <- a_names
+    empty$stand_frac <- numeric()
+    empty$airrig_cell_mm <- numeric()
+    return(empty)
+  }
+  a_list <- as.list(if (all(keep_a)) airrig else airrig[keep_a, , drop = FALSE])
+  names(a_list) <- a_names
+  a_dt <- data.table::setDT(a_list)
+  yr_tmpl <- a_dt[["year"]]
+  sf_yr <- stand_frac[["year"]][keep_s]
+  if (is.integer(yr_tmpl) && !is.integer(sf_yr)) {
+    sf_yr <- as.integer(sf_yr)
+  } else if (is.double(yr_tmpl) && !is.double(sf_yr)) {
+    sf_yr <- as.double(sf_yr)
+  }
+  s_dt <- data.table::data.table(
+    lon = as.double(stand_frac[["lon"]][keep_s]),
+    lat = as.double(stand_frac[["lat"]][keep_s]),
+    year = sf_yr,
+    band_name = as.character(stand_frac[["band_name"]][keep_s]),
+    stand_frac = as.double(stand_frac[["value"]][keep_s])
+  )
+  if (!is.double(a_dt[["lon"]])) {
+    data.table::set(a_dt, j = "lon", value = as.double(a_dt[["lon"]]))
+  }
+  if (!is.double(a_dt[["lat"]])) {
+    data.table::set(a_dt, j = "lat", value = as.double(a_dt[["lat"]]))
+  }
+  if (!is.character(a_dt[["band_name"]])) {
+    data.table::set(
+      a_dt,
+      j = "band_name",
+      value = as.character(a_dt[["band_name"]])
     )
+  }
+  joined <- s_dt[
+    a_dt,
+    on = c("lon", "lat", "year", "band_name"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  data.table::set(
+    joined,
+    j = "airrig_cell_mm",
+    value = joined[["airrig_stand_mm"]] * joined[["stand_frac"]]
+  )
+  data.table::setcolorder(joined, out_cols)
+  data.table::setDF(joined)
+  tibble::as_tibble(joined)
 }
 
 # Polity aggregation: the intensity is weighted by the stand area it applies
@@ -242,37 +308,104 @@ build_crop_water_use <- function(
 # polities sharing it exactly as its land is.
 .cwu_finalise <- function(cells, resolution) {
   if (identical(resolution, "grid")) {
-    return(dplyr::select(
-      cells,
-      dplyr::all_of(c(
-        "lon",
-        "lat",
-        "polity_code",
-        "cell_area_frac",
-        "year",
-        "month",
-        "band",
-        "band_name",
-        "crop_group",
-        "stand_frac",
-        "airrig_stand_mm",
-        "airrig_cell_mm"
-      ))
+    grid_cols <- c(
+      "lon",
+      "lat",
+      "polity_code",
+      "cell_area_frac",
+      "year",
+      "month",
+      "band",
+      "band_name",
+      "crop_group",
+      "stand_frac",
+      "airrig_stand_mm",
+      "airrig_cell_mm"
+    )
+    if (all(rlang::has_name(cells, grid_cols))) {
+      return(tibble::as_tibble(cells[grid_cols]))
+    }
+    return(dplyr::select(cells, dplyr::all_of(grid_cols)))
+  }
+  if (nrow(cells) == 0L) {
+    return(tibble::tibble(
+      polity_code = cells[["polity_code"]][0L],
+      year = cells[["year"]][0L],
+      month = cells[["month"]][0L],
+      band = cells[["band"]][0L],
+      band_name = cells[["band_name"]][0L],
+      crop_group = character(),
+      airrig_stand_mm = numeric(),
+      airrig_cell_mm = numeric()
     ))
   }
-  cells |>
-    dplyr::mutate(
-      cell_w = dplyr::coalesce(.data$cell_area_frac, 1),
-      stand_w = .data$cell_w * .data$stand_frac
-    ) |>
-    dplyr::summarise(
-      airrig_stand_mm = stats::weighted.mean(
-        .data$airrig_stand_mm,
-        .data$stand_w
-      ),
-      airrig_cell_mm = stats::weighted.mean(.data$airrig_cell_mm, .data$cell_w),
-      .by = c("polity_code", "year", "month", "band", "band_name", "crop_group")
-    )
+  raw_cw <- cells[["cell_area_frac"]]
+  cell_w <- if (is.double(raw_cw) && !anyNA(raw_cw)) {
+    raw_cw
+  } else {
+    data.table::fcoalesce(as.double(raw_cw), 1)
+  }
+  sf <- cells[["stand_frac"]]
+  stand_w <- cell_w * if (is.double(sf)) sf else as.double(sf)
+  a_stand <- cells[["airrig_stand_mm"]]
+  if (!is.double(a_stand)) {
+    a_stand <- as.double(a_stand)
+  }
+  a_cell <- cells[["airrig_cell_mm"]]
+  if (!is.double(a_cell)) {
+    a_cell <- as.double(a_cell)
+  }
+  stand_xw <- if (any(stand_w == 0, na.rm = TRUE)) {
+    data.table::fifelse(stand_w != 0, a_stand * stand_w, 0)
+  } else {
+    a_stand * stand_w
+  }
+  cell_xw <- if (any(cell_w == 0, na.rm = TRUE)) {
+    data.table::fifelse(cell_w != 0, a_cell * cell_w, 0)
+  } else {
+    a_cell * cell_w
+  }
+  has_group <- rlang::has_name(cells, "crop_group")
+  dt_list <- list(
+    polity_code = cells[["polity_code"]],
+    year = cells[["year"]],
+    month = cells[["month"]],
+    band = cells[["band"]],
+    band_name = cells[["band_name"]]
+  )
+  if (has_group) {
+    dt_list[["crop_group"]] <- cells[["crop_group"]]
+  }
+  dt_list[["..cnwp_sxw"]] <- stand_xw
+  dt_list[["..cnwp_sw"]] <- stand_w
+  dt_list[["..cnwp_cxw"]] <- cell_xw
+  dt_list[["..cnwp_cw"]] <- cell_w
+  dt <- data.table::setDT(dt_list)
+  grp_cols <- if (has_group) {
+    c("polity_code", "year", "month", "band", "band_name", "crop_group")
+  } else {
+    c("polity_code", "year", "month", "band", "band_name")
+  }
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = grp_cols,
+    .SDcols = c("..cnwp_sxw", "..cnwp_sw", "..cnwp_cxw", "..cnwp_cw")
+  ]
+  crop_grp <- if (has_group) {
+    agg[["crop_group"]]
+  } else {
+    .cwu_band_group(agg[["band_name"]])
+  }
+  tibble::tibble(
+    polity_code = agg[["polity_code"]],
+    year = agg[["year"]],
+    month = agg[["month"]],
+    band = agg[["band"]],
+    band_name = agg[["band_name"]],
+    crop_group = crop_grp,
+    airrig_stand_mm = agg[["..cnwp_sxw"]] / agg[["..cnwp_sw"]],
+    airrig_cell_mm = agg[["..cnwp_cxw"]] / agg[["..cnwp_cw"]]
+  )
 }
 
 # The soil-carbon crop group of each band, from its name. Regime by the
@@ -280,19 +413,25 @@ build_crop_water_use <- function(
 # are herbaceous, so they pool per regime exactly as soc_crop_group() pools
 # a herbaceous item. `others`, grassland and the bioenergy stands are NA.
 .cwu_attach_group <- function(cells) {
-  dplyr::mutate(cells, crop_group = .cwu_band_group(.data$band_name))
+  cells$crop_group <- .cwu_band_group(cells[["band_name"]])
+  cells
 }
 
 .cwu_band_group <- function(band_name) {
-  name <- stringr::str_to_lower(trimws(band_name))
+  if (length(band_name) == 0L) {
+    return(character(0L))
+  }
+  u <- unique(band_name)
+  name <- stringr::str_to_lower(trimws(u))
   crop <- stringr::str_remove(name, "^(irrigated|rainfed) ")
   regime <- .crop_band_regime(name)
   herbaceous <- crop %in% .lpjml_herbaceous_cfts
-  dplyr::if_else(
+  u_group <- data.table::fifelse(
     herbaceous,
     paste0("cropland_", regime, "_herbaceous"),
     NA_character_
   )
+  u_group[match(band_name, u)]
 }
 
 # LPJmL's twelve calendar crops (the sdate/hdate bands), every one herbaceous.

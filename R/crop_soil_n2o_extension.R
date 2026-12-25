@@ -124,11 +124,13 @@ build_crop_soil_n2o_extension <- function(
   primary_prod <- .ensure_polity_key(primary_prod)
   primary_residues <- .ensure_polity_key(primary_residues)
 
-  area_shares <- .crop_area_shares_polity(primary_prod)
-  synth_shares <- .synth_shares_polity(
-    primary_prod,
+  area_ha <- .crop_area_ha_polity(primary_prod)
+  area_shares <- .cnwp_area_shares_from_ha(area_ha)
+  synth_shares <- .cnwp_synth_shares_from_ha(
+    area_ha,
     data$synthetic_method %||% "coello",
-    data$coello_rates
+    data$coello_rates,
+    area_shares = area_shares
   )
   synthetic <- .synthetic_n_inputs(fertilizer, synth_shares)
   manure_n <- .manure_n_inputs(manure, area_shares)
@@ -141,36 +143,101 @@ build_crop_soil_n2o_extension <- function(
 # Synthetic fertiliser N (tonnes N) per crop: polity total split by share.
 .synthetic_n_inputs <- function(fertilizer, shares) {
   country_n <- .synthetic_n_polity(fertilizer)
-  shares |>
-    dplyr::inner_join(
-      country_n,
-      by = c("year", "polity_code")
-    ) |>
-    dplyr::mutate(n_t = .data$synthetic_n_t * .data$area_share) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "item_cbs_code",
-      "n_t",
-      "method_synthetic"
-    )
+  if (nrow(shares) == 0L || nrow(country_n) == 0L) {
+    return(tibble::tibble(
+      year = shares$year[0L],
+      polity_code = character(),
+      item_cbs_code = shares$item_cbs_code[0L],
+      n_t = numeric(),
+      method_synthetic = character()
+    ))
+  }
+  s_dt <- data.table::data.table(
+    year = as.integer(shares$year),
+    polity_code = as.character(shares$polity_code),
+    item_cbs_code = shares$item_cbs_code,
+    area_share = shares$area_share,
+    method_synthetic = shares$method_synthetic
+  )
+  c_dt <- data.table::data.table(
+    year = as.integer(country_n$year),
+    polity_code = as.character(country_n$polity_code),
+    synthetic_n_t = country_n$synthetic_n_t
+  )
+  joined <- c_dt[
+    s_dt,
+    on = c("year", "polity_code"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  tibble::tibble(
+    year = joined[["year"]],
+    polity_code = joined[["polity_code"]],
+    item_cbs_code = joined[["item_cbs_code"]],
+    n_t = joined[["synthetic_n_t"]] * joined[["area_share"]],
+    method_synthetic = joined[["method_synthetic"]]
+  )
 }
 
 # Applied-manure N (tonnes N) per crop: FAOSTAT polity total split by share.
 .manure_n_inputs <- function(manure, shares) {
   country_n <- .manure_applied_n_polity(manure)
-  shares |>
-    dplyr::inner_join(
-      country_n,
-      by = c("year", "polity_code")
-    ) |>
-    dplyr::mutate(n_t = .data$manure_applied_n_t * .data$area_share) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "item_cbs_code",
-      "n_t"
+  if (nrow(shares) == 0L || nrow(country_n) == 0L) {
+    return(tibble::tibble(
+      year = shares$year[0L],
+      polity_code = character(),
+      item_cbs_code = shares$item_cbs_code[0L],
+      n_t = numeric()
+    ))
+  }
+  s_dt <- data.table::data.table(
+    year = as.integer(shares$year),
+    polity_code = as.character(shares$polity_code),
+    item_cbs_code = shares$item_cbs_code,
+    area_share = shares$area_share
+  )
+  c_dt <- data.table::data.table(
+    year = as.integer(country_n$year),
+    polity_code = as.character(country_n$polity_code),
+    manure_applied_n_t = country_n$manure_applied_n_t
+  )
+  joined <- c_dt[
+    s_dt,
+    on = c("year", "polity_code"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  tibble::tibble(
+    year = joined[["year"]],
+    polity_code = joined[["polity_code"]],
+    item_cbs_code = joined[["item_cbs_code"]],
+    n_t = joined[["manure_applied_n_t"]] * joined[["area_share"]]
+  )
+}
+
+.cnwp_sum_polity_n <- function(yr, pol, val, out_col) {
+  keep <- !is.na(pol) & !is.na(val) & val >= 0
+  if (!any(keep)) {
+    out <- tibble::tibble(
+      year = integer(),
+      polity_code = character()
     )
+    out[[out_col]] <- numeric()
+    return(out)
+  }
+  dt <- data.table::data.table(
+    year = as.integer(yr[keep]),
+    polity_code = as.character(pol[keep]),
+    ..cnwp_val = as.numeric(val[keep])
+  )
+  res <- dt[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code"),
+    .SDcols = "..cnwp_val"
+  ]
+  data.table::setnames(res, "..cnwp_val", out_col)
+  data.table::setDF(res)
+  tibble::as_tibble(res)
 }
 
 .synthetic_n_polity <- function(fertilizer) {
@@ -184,6 +251,7 @@ build_crop_soil_n2o_extension <- function(
     } else {
       "Value"
     }
+    keep <- rep(TRUE, nrow(fertilizer))
     if (rlang::has_name(fertilizer, "Element")) {
       check_labels_supplied(
         fertilizer,
@@ -191,10 +259,8 @@ build_crop_soil_n2o_extension <- function(
         "Agricultural Use",
         details = c(i = "Source: the {.val faostat-fertilizer-nutrients} pin.")
       )
-      fertilizer <- dplyr::filter(
-        fertilizer,
-        .data$Element == "Agricultural Use"
-      )
+      el <- fertilizer[["Element"]]
+      keep <- keep & !is.na(el) & el == "Agricultural Use"
     }
     if (rlang::has_name(fertilizer, "Item")) {
       check_labels_supplied(
@@ -203,25 +269,16 @@ build_crop_soil_n2o_extension <- function(
         "Nutrient nitrogen N (total)",
         details = c(i = "Source: the {.val faostat-fertilizer-nutrients} pin.")
       )
-      fertilizer <- dplyr::filter(
-        fertilizer,
-        .data$Item == "Nutrient nitrogen N (total)"
-      )
+      it <- fertilizer[["Item"]]
+      keep <- keep & !is.na(it) & it == "Nutrient nitrogen N (total)"
     }
     yr_col <- if (rlang::has_name(fertilizer, "year")) "year" else "Year"
-    return(
-      fertilizer |>
-        dplyr::transmute(
-          year = as.integer(.data[[yr_col]]),
-          polity_code = as.character(.data$polity_code),
-          synthetic_n_t = as.numeric(.data[[val_col]])
-        ) |>
-        dplyr::filter(!is.na(.data$synthetic_n_t), .data$synthetic_n_t >= 0) |>
-        dplyr::summarise(
-          synthetic_n_t = sum(.data$synthetic_n_t),
-          .by = c("year", "polity_code")
-        )
-    )
+    return(.cnwp_sum_polity_n(
+      fertilizer[[yr_col]][keep],
+      fertilizer[["polity_code"]][keep],
+      fertilizer[[val_col]][keep],
+      "synthetic_n_t"
+    ))
   }
   check_labels_supplied(
     fertilizer,
@@ -235,23 +292,34 @@ build_crop_soil_n2o_extension <- function(
     "Nutrient nitrogen N (total)",
     details = c(i = "Source: the {.val faostat-fertilizer-nutrients} pin.")
   )
-  fertilizer |>
-    dplyr::filter(
-      .data$Element == "Agricultural Use",
-      .data$Item == "Nutrient nitrogen N (total)"
-    ) |>
-    dplyr::transmute(
-      year = as.integer(.data$Year),
-      area_code = as.integer(.data[["Area Code"]]),
-      synthetic_n_t = .data$Value
-    ) |>
-    dplyr::filter(!is.na(.data$synthetic_n_t), .data$synthetic_n_t >= 0) |>
-    add_polity_code(code_column = "area_code", year_column = "year") |>
-    dplyr::filter(!is.na(.data$polity_code)) |>
-    dplyr::summarise(
-      synthetic_n_t = sum(.data$synthetic_n_t),
-      .by = c("year", "polity_code")
-    )
+  el <- fertilizer[["Element"]]
+  it <- fertilizer[["Item"]]
+  val <- fertilizer[["Value"]]
+  keep <- !is.na(el) &
+    el == "Agricultural Use" &
+    !is.na(it) &
+    it == "Nutrient nitrogen N (total)" &
+    !is.na(val) &
+    val >= 0
+  if (!any(keep)) {
+    return(tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      synthetic_n_t = numeric()
+    ))
+  }
+  sub <- tibble::tibble(
+    year = as.integer(fertilizer[["Year"]][keep]),
+    area_code = as.integer(fertilizer[["Area Code"]][keep]),
+    synthetic_n_t = as.numeric(val[keep])
+  ) |>
+    add_polity_code(code_column = "area_code", year_column = "year")
+  .cnwp_sum_polity_n(
+    sub[["year"]],
+    sub[["polity_code"]],
+    sub[["synthetic_n_t"]],
+    "synthetic_n_t"
+  )
 }
 
 .manure_applied_n_polity <- function(manure) {
@@ -262,63 +330,46 @@ build_crop_soil_n2o_extension <- function(
     manure <- .ensure_polity_key(manure)
     yr_col <- if (rlang::has_name(manure, "year")) "year" else "Year"
     if (rlang::has_name(manure, "manure_applied_n_t")) {
-      return(
-        manure |>
-          dplyr::transmute(
-            year = as.integer(.data[[yr_col]]),
-            polity_code = as.character(.data$polity_code),
-            manure_applied_n_t = as.numeric(.data$manure_applied_n_t)
-          ) |>
-          dplyr::filter(
-            !is.na(.data$manure_applied_n_t),
-            .data$manure_applied_n_t >= 0
-          ) |>
-          dplyr::summarise(
-            manure_applied_n_t = sum(.data$manure_applied_n_t),
-            .by = c("year", "polity_code")
-          )
-      )
+      return(.cnwp_sum_polity_n(
+        manure[[yr_col]],
+        manure[["polity_code"]],
+        manure[["manure_applied_n_t"]],
+        "manure_applied_n_t"
+      ))
     }
+    keep <- rep(TRUE, nrow(manure))
     if (rlang::has_name(manure, "Source")) {
-      manure <- dplyr::filter(manure, .data$Source == "FAO TIER 1")
+      src <- manure[["Source"]]
+      keep <- keep & !is.na(src) & src == "FAO TIER 1"
     }
     if (rlang::has_name(manure, "Element")) {
       check_labels_supplied(
-        manure,
+        manure[keep, , drop = FALSE],
         "Element",
         "Manure applied to soils (N content)",
         details = c(i = "Source: the {.val faostat-emissions-livestock} pin.")
       )
-      manure <- dplyr::filter(
-        manure,
-        .data$Element == "Manure applied to soils (N content)"
-      )
+      el <- manure[["Element"]]
+      keep <- keep &
+        !is.na(el) &
+        el == "Manure applied to soils (N content)"
     }
     if (rlang::has_name(manure, "Item")) {
       check_labels_supplied(
-        manure,
+        manure[keep, , drop = FALSE],
         "Item",
         "All Animals",
         details = c(i = "Source: the {.val faostat-emissions-livestock} pin.")
       )
-      manure <- dplyr::filter(manure, .data$Item == "All Animals")
+      it <- manure[["Item"]]
+      keep <- keep & !is.na(it) & it == "All Animals"
     }
-    return(
-      manure |>
-        dplyr::transmute(
-          year = as.integer(.data[[yr_col]]),
-          polity_code = as.character(.data$polity_code),
-          manure_applied_n_t = as.numeric(.data$Value) / 1000
-        ) |>
-        dplyr::filter(
-          !is.na(.data$manure_applied_n_t),
-          .data$manure_applied_n_t >= 0
-        ) |>
-        dplyr::summarise(
-          manure_applied_n_t = sum(.data$manure_applied_n_t),
-          .by = c("year", "polity_code")
-        )
-    )
+    return(.cnwp_sum_polity_n(
+      manure[[yr_col]][keep],
+      manure[["polity_code"]][keep],
+      as.numeric(manure[["Value"]][keep]) / 1000,
+      "manure_applied_n_t"
+    ))
   }
   check_labels_supplied(
     manure,
@@ -332,27 +383,35 @@ build_crop_soil_n2o_extension <- function(
     "All Animals",
     details = c(i = "Source: the {.val faostat-emissions-livestock} pin.")
   )
-  manure |>
-    .faostat_tier1_only() |>
-    dplyr::filter(
-      .data$Item == "All Animals",
-      .data$Element == "Manure applied to soils (N content)"
-    ) |>
-    dplyr::transmute(
-      year = as.integer(.data$Year),
-      area_code = as.integer(.data[["Area Code"]]),
-      manure_applied_n_t = .data$Value / 1000
-    ) |>
-    dplyr::filter(
-      !is.na(.data$manure_applied_n_t),
-      .data$manure_applied_n_t >= 0
-    ) |>
-    add_polity_code(code_column = "area_code", year_column = "year") |>
-    dplyr::filter(!is.na(.data$polity_code)) |>
-    dplyr::summarise(
-      manure_applied_n_t = sum(.data$manure_applied_n_t),
-      .by = c("year", "polity_code")
-    )
+  manure <- .faostat_tier1_only(manure)
+  it <- manure[["Item"]]
+  el <- manure[["Element"]]
+  val <- as.numeric(manure[["Value"]]) / 1000
+  keep <- !is.na(it) &
+    it == "All Animals" &
+    !is.na(el) &
+    el == "Manure applied to soils (N content)" &
+    !is.na(val) &
+    val >= 0
+  if (!any(keep)) {
+    return(tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      manure_applied_n_t = numeric()
+    ))
+  }
+  sub <- tibble::tibble(
+    year = as.integer(manure[["Year"]][keep]),
+    area_code = as.integer(manure[["Area Code"]][keep]),
+    manure_applied_n_t = val[keep]
+  ) |>
+    add_polity_code(code_column = "area_code", year_column = "year")
+  .cnwp_sum_polity_n(
+    sub[["year"]],
+    sub[["polity_code"]],
+    sub[["manure_applied_n_t"]],
+    "manure_applied_n_t"
+  )
 }
 
 .crop_area_ha_polity <- function(primary_prod) {
@@ -366,88 +425,250 @@ build_crop_soil_n2o_extension <- function(
            {.fn get_primary_production}."
     )
   )
-  primary_prod |>
-    dplyr::filter(
-      .data$unit == "ha",
-      !is.na(.data$item_cbs_code),
-      !.data$item_cbs_code %in% grass_items,
-      .data$value > 0
-    ) |>
-    dplyr::summarise(
-      area_ha = sum(.data$value, na.rm = TRUE),
-      .by = c("year", "polity_code", "item_cbs_code")
-    )
+  u <- primary_prod[["unit"]]
+  it <- primary_prod[["item_cbs_code"]]
+  val <- primary_prod[["value"]]
+  keep <- !is.na(u) &
+    u == "ha" &
+    !is.na(it) &
+    !(it %in% grass_items) &
+    !is.na(val) &
+    val > 0
+  if (!any(keep)) {
+    return(tibble::tibble(
+      year = primary_prod[["year"]][0L],
+      polity_code = primary_prod[["polity_code"]][0L],
+      item_cbs_code = it[0L],
+      area_ha = numeric()
+    ))
+  }
+  dt <- data.table::data.table(
+    year = primary_prod[["year"]][keep],
+    polity_code = primary_prod[["polity_code"]][keep],
+    item_cbs_code = it[keep],
+    area_ha = as.numeric(val[keep])
+  )
+  res <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("year", "polity_code", "item_cbs_code"),
+    .SDcols = "area_ha"
+  ]
+  data.table::setDF(res)
+  tibble::as_tibble(res)
+}
+
+.cnwp_area_shares_from_ha <- function(area_ha) {
+  if (nrow(area_ha) == 0L) {
+    return(tibble::tibble(
+      year = area_ha[["year"]][0L],
+      polity_code = area_ha[["polity_code"]][0L],
+      item_cbs_code = area_ha[["item_cbs_code"]][0L],
+      area_share = numeric()
+    ))
+  }
+  dt <- data.table::data.table(
+    year = area_ha[["year"]],
+    polity_code = area_ha[["polity_code"]],
+    area_ha = area_ha[["area_ha"]]
+  )
+  tot <- dt[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code"),
+    .SDcols = "area_ha"
+  ]
+  denom <- tot[dt, on = c("year", "polity_code")][["area_ha"]]
+  tibble::tibble(
+    year = area_ha[["year"]],
+    polity_code = area_ha[["polity_code"]],
+    item_cbs_code = area_ha[["item_cbs_code"]],
+    area_share = area_ha[["area_ha"]] / denom
+  )
 }
 
 .crop_area_shares_polity <- function(primary_prod) {
-  .crop_area_ha_polity(primary_prod) |>
-    dplyr::mutate(
-      area_share = .data$area_ha / sum(.data$area_ha),
-      .by = c("year", "polity_code")
-    ) |>
-    dplyr::select("year", "polity_code", "item_cbs_code", "area_share")
+  .cnwp_area_shares_from_ha(.crop_area_ha_polity(primary_prod))
+}
+
+.cnwp_resolve_coello_polity <- function(coello_rates, area_ha) {
+  years <- unique(area_ha[["year"]])
+  items <- unique(area_ha[["item_cbs_code"]])
+  keep <- rep(TRUE, nrow(coello_rates))
+  if (length(years) > 0L && rlang::has_name(coello_rates, "year")) {
+    keep <- keep & (coello_rates[["year"]] %in% years)
+  }
+  if (length(items) > 0L && rlang::has_name(coello_rates, "item_cbs_code")) {
+    keep <- keep & (coello_rates[["item_cbs_code"]] %in% items)
+  }
+  coello_sub <- coello_rates[keep, , drop = FALSE]
+  if (rlang::has_name(coello_sub, "polity_code")) {
+    return(coello_sub)
+  }
+  if (
+    nrow(coello_sub) > 0L &&
+      rlang::has_name(coello_sub, "area_code") &&
+      rlang::has_name(coello_sub, "year") &&
+      !rlang::has_name(coello_sub, "reporting_polity_code")
+  ) {
+    pair_dt <- unique(data.table::data.table(
+      area_code = coello_sub[["area_code"]],
+      year = coello_sub[["year"]]
+    ))
+    resolved_pairs <- .ensure_polity_key(tibble::as_tibble(pair_dt))
+    rp_dt <- data.table::data.table(
+      area_code = resolved_pairs[["area_code"]],
+      year = resolved_pairs[["year"]],
+      polity_code = resolved_pairs[["polity_code"]]
+    )
+    sub_keys <- data.table::data.table(
+      area_code = coello_sub[["area_code"]],
+      year = coello_sub[["year"]]
+    )
+    pol_vec <- rp_dt[sub_keys, on = c("area_code", "year")][["polity_code"]]
+  } else {
+    pol_vec <- .ensure_polity_key(coello_sub)[["polity_code"]]
+  }
+  pols <- unique(area_ha[["polity_code"]])
+  keep_pol <- !is.na(pol_vec) & (pol_vec %in% pols)
+  if (!any(keep_pol)) {
+    return(tibble::tibble(
+      year = area_ha[["year"]][0L],
+      polity_code = character(),
+      item_cbs_code = area_ha[["item_cbs_code"]][0L],
+      kg_n_ha = numeric()
+    ))
+  }
+  c_dt <- data.table::data.table(
+    year = coello_sub[["year"]][keep_pol],
+    polity_code = as.character(pol_vec[keep_pol]),
+    item_cbs_code = coello_sub[["item_cbs_code"]][keep_pol],
+    ..cnwp_kg = as.numeric(coello_sub[["kg_n_ha"]][keep_pol])
+  )
+  agg <- c_dt[,
+    lapply(.SD, mean, na.rm = TRUE),
+    by = c("year", "polity_code", "item_cbs_code"),
+    .SDcols = "..cnwp_kg"
+  ]
+  data.table::setnames(agg, "..cnwp_kg", "kg_n_ha")
+  data.table::setDF(agg)
+  tibble::as_tibble(agg)
+}
+
+.cnwp_coerce_like <- function(vec, template) {
+  if (is.integer(template)) {
+    as.integer(vec)
+  } else if (is.double(template)) {
+    as.double(vec)
+  } else if (is.character(template)) {
+    as.character(vec)
+  } else {
+    vec
+  }
+}
+
+.cnwp_synth_shares_from_ha <- function(
+  area_ha,
+  method,
+  coello_rates = NULL,
+  area_shares = NULL
+) {
+  if (identical(method, "area_share")) {
+    shares <- area_shares %||% .cnwp_area_shares_from_ha(area_ha)
+    shares$method_synthetic <- rep("area_share", nrow(shares))
+    return(shares)
+  }
+  if (nrow(area_ha) == 0L) {
+    return(tibble::tibble(
+      year = area_ha[["year"]][0L],
+      polity_code = area_ha[["polity_code"]][0L],
+      item_cbs_code = area_ha[["item_cbs_code"]][0L],
+      area_share = numeric(),
+      method_synthetic = character()
+    ))
+  }
+  coello_rates <- .cnwp_resolve_coello_polity(
+    coello_rates %||% whep::coello_synthetic_n,
+    area_ha
+  )
+  a_dt <- data.table::data.table(
+    year = area_ha[["year"]],
+    polity_code = as.character(area_ha[["polity_code"]]),
+    item_cbs_code = area_ha[["item_cbs_code"]],
+    area_ha = area_ha[["area_ha"]]
+  )
+  if (nrow(coello_rates) == 0L) {
+    joined <- a_dt
+    data.table::set(joined, j = "kg_n_ha", value = rep(NA_real_, nrow(a_dt)))
+  } else {
+    c_dt <- data.table::data.table(
+      year = .cnwp_coerce_like(coello_rates[["year"]], area_ha[["year"]]),
+      polity_code = as.character(coello_rates[["polity_code"]]),
+      item_cbs_code = .cnwp_coerce_like(
+        coello_rates[["item_cbs_code"]],
+        area_ha[["item_cbs_code"]]
+      ),
+      kg_n_ha = as.numeric(coello_rates[["kg_n_ha"]])
+    )
+    joined <- c_dt[
+      a_dt,
+      on = c("year", "polity_code", "item_cbs_code"),
+      allow.cartesian = TRUE
+    ]
+  }
+  kg <- joined[["kg_n_ha"]]
+  obs <- is.finite(kg) & kg >= 0
+  pos_obs <- as.integer(obs & kg > 0)
+  obs_rate <- data.table::fifelse(obs, kg, NA_real_)
+  grp_dt <- data.table::data.table(
+    year = joined[["year"]],
+    polity_code = joined[["polity_code"]],
+    ..cnwp_pos = pos_obs,
+    ..cnwp_rate = obs_rate
+  )
+  pos_agg <- grp_dt[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code"),
+    .SDcols = "..cnwp_pos"
+  ]
+  mean_agg <- grp_dt[,
+    lapply(.SD, mean, na.rm = TRUE),
+    by = c("year", "polity_code"),
+    .SDcols = "..cnwp_rate"
+  ]
+  k_dt <- data.table::data.table(
+    year = joined[["year"]],
+    polity_code = joined[["polity_code"]]
+  )
+  covered <- pos_agg[k_dt, on = c("year", "polity_code")][["..cnwp_pos"]] > 0L
+  mean_rate <- mean_agg[k_dt, on = c("year", "polity_code")][["..cnwp_rate"]]
+  rate <- data.table::fifelse(obs, kg, mean_rate)
+  area_vec <- joined[["area_ha"]]
+  w <- data.table::fifelse(covered, rate * area_vec, area_vec)
+  w_dt <- data.table::data.table(
+    year = joined[["year"]],
+    polity_code = joined[["polity_code"]],
+    ..cnwp_w = w
+  )
+  w_agg <- w_dt[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code"),
+    .SDcols = "..cnwp_w"
+  ]
+  denom <- w_agg[k_dt, on = c("year", "polity_code")][["..cnwp_w"]]
+  tibble::tibble(
+    year = joined[["year"]],
+    polity_code = joined[["polity_code"]],
+    item_cbs_code = joined[["item_cbs_code"]],
+    area_share = w / denom,
+    method_synthetic = data.table::fifelse(covered, "coello", "area_share")
+  )
 }
 
 .synth_shares_polity <- function(primary_prod, method, coello_rates = NULL) {
-  if (identical(method, "area_share")) {
-    return(
-      .crop_area_shares_polity(primary_prod) |>
-        dplyr::mutate(method_synthetic = "area_share")
-    )
-  }
-  coello_rates <- coello_rates %||% whep::coello_synthetic_n
-  years <- unique(primary_prod$year)
-  if (length(years) > 0L && rlang::has_name(coello_rates, "year")) {
-    coello_rates <- dplyr::filter(coello_rates, .data$year %in% .env$years)
-  }
-  if (!rlang::has_name(coello_rates, "polity_code")) {
-    coello_rates <- .ensure_polity_key(coello_rates) |>
-      dplyr::filter(!is.na(.data$polity_code)) |>
-      dplyr::summarise(
-        kg_n_ha = mean(.data$kg_n_ha, na.rm = TRUE),
-        .by = c("year", "polity_code", "item_cbs_code")
-      )
-  }
-  .crop_area_ha_polity(primary_prod) |>
-    dplyr::left_join(
-      coello_rates,
-      by = c("year", "polity_code", "item_cbs_code")
-    ) |>
-    dplyr::mutate(
-      rate_observed = is.finite(.data$kg_n_ha) & .data$kg_n_ha >= 0,
-      covered = any(.data$rate_observed & .data$kg_n_ha > 0),
-      mean_rate = mean(
-        dplyr::if_else(.data$rate_observed, .data$kg_n_ha, NA_real_),
-        na.rm = TRUE
-      ),
-      rate = dplyr::if_else(
-        .data$rate_observed,
-        .data$kg_n_ha,
-        .data$mean_rate
-      ),
-      .by = c("year", "polity_code")
-    ) |>
-    dplyr::mutate(
-      weight = dplyr::if_else(
-        .data$covered,
-        .data$rate * .data$area_ha,
-        .data$area_ha
-      ),
-      area_share = .data$weight / sum(.data$weight),
-      method_synthetic = dplyr::if_else(
-        .data$covered,
-        "coello",
-        "area_share"
-      ),
-      .by = c("year", "polity_code")
-    ) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "item_cbs_code",
-      "area_share",
-      "method_synthetic"
-    )
+  .cnwp_synth_shares_from_ha(
+    .crop_area_ha_polity(primary_prod),
+    method = method,
+    coello_rates = coello_rates
+  )
 }
 
 # Keep one FAOSTAT reporting system, then prove the key is unique.
@@ -473,24 +694,31 @@ build_crop_soil_n2o_extension <- function(
 # same double count silently.
 .faostat_tier1_only <- function(manure) {
   if (rlang::has_name(manure, "Source")) {
-    manure <- dplyr::filter(manure, .data$Source == "FAO TIER 1")
+    src <- manure[["Source"]]
+    manure <- manure[!is.na(src) & src == "FAO TIER 1", , drop = FALSE]
   }
-  duplicated_keys <- manure |>
-    dplyr::filter(
-      .data$Item == "All Animals",
-      .data$Element == "Manure applied to soils (N content)"
-    ) |>
-    dplyr::count(.data$Year, .data[["Area Code"]]) |>
-    dplyr::filter(.data$n > 1L)
-  if (nrow(duplicated_keys) > 0L) {
-    cli::cli_abort(c(
-      "FAOSTAT manure N is reported more than once for
-       {nrow(duplicated_keys)} area-year{?s}.",
-      x = "Summing them would count the same manure twice.",
-      i = "Expected one row per {.field Area Code} and {.field Year} after
-           keeping {.val FAO TIER 1}; check whether the pin gained a
-           reporting source."
-    ))
+  it <- manure[["Item"]]
+  el <- manure[["Element"]]
+  mask <- !is.na(it) &
+    it == "All Animals" &
+    !is.na(el) &
+    el == "Manure applied to soils (N content)"
+  if (any(mask)) {
+    key_dt <- data.table::data.table(
+      year = manure[["Year"]][mask],
+      area_code = manure[["Area Code"]][mask]
+    )
+    if (anyDuplicated(key_dt) > 0L) {
+      n_dup <- nrow(unique(key_dt[duplicated(key_dt)]))
+      cli::cli_abort(c(
+        "FAOSTAT manure N is reported more than once for
+         {n_dup} area-year{?s}.",
+        x = "Summing them would count the same manure twice.",
+        i = "Expected one row per {.field Area Code} and {.field Year} after
+             keeping {.val FAO TIER 1}; check whether the pin gained a
+             reporting source."
+      ))
+    }
   }
   manure
 }
@@ -555,33 +783,44 @@ build_crop_soil_n2o_extension <- function(
       class = "whep_residue_no_dry_matter"
     )
   }
+  if (nrow(primary_residues) == 0L) {
+    return(tibble::tibble(
+      year = primary_residues[["year"]][0L],
+      polity_code = primary_residues[["polity_code"]][0L],
+      item_cbs_code = primary_residues[["item_cbs_code_crop"]][0L],
+      n_t = numeric(),
+      method_residue_n = character()
+    ))
+  }
+  dt <- data.table::data.table(
+    year = primary_residues[["year"]],
+    polity_code = primary_residues[["polity_code"]],
+    item_cbs_code = primary_residues[["item_cbs_code_crop"]],
+    ..cnwp_dm = as.numeric(primary_residues[["value_dm"]])
+  )
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("year", "polity_code", "item_cbs_code"),
+    .SDcols = "..cnwp_dm"
+  ]
   n_content <- .crop_residue_n_content()
-  primary_residues |>
-    dplyr::summarise(
-      residue_dm_t = sum(.data$value_dm, na.rm = TRUE),
-      .by = c("year", "polity_code", "item_cbs_code_crop")
-    ) |>
-    dplyr::rename(item_cbs_code = "item_cbs_code_crop") |>
-    dplyr::left_join(n_content, by = "item_cbs_code") |>
-    dplyr::mutate(
-      # Crops with no IPCC Table 11.1a row take the generic 0.008. That is a
-      # declared assumption, so the row says which source it used (whep#1034).
-      n_t = .data$residue_dm_t *
-        dplyr::coalesce(.data$n_ag, 0.008) *
-        (1 - removed_frac),
-      method_residue_n = dplyr::if_else(
-        is.na(.data$n_ag),
-        "generic_default_0.008",
-        "ipcc_2019_table_11_1a"
-      )
-    ) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "item_cbs_code",
-      "n_t",
-      "method_residue_n"
+  items <- agg[["item_cbs_code"]]
+  idx <- match(items, n_content[["item_cbs_code"]])
+  n_ag <- n_content[["n_ag"]][idx]
+  is_def <- is.na(n_ag)
+  n_ag_used <- n_ag
+  n_ag_used[is_def] <- 0.008
+  tibble::tibble(
+    year = agg[["year"]],
+    polity_code = agg[["polity_code"]],
+    item_cbs_code = items,
+    n_t = agg[["..cnwp_dm"]] * n_ag_used * (1 - removed_frac),
+    method_residue_n = data.table::fifelse(
+      is_def,
+      "generic_default_0.008",
+      "ipcc_2019_table_11_1a"
     )
+  )
 }
 
 # Apply the IPCC 2019 Tier 1 soil-N2O factors to each N-input stream and sum to
@@ -601,41 +840,108 @@ build_crop_soil_n2o_extension <- function(
     to_co2e
   factor_residue <- (ef$ef1 + ef$frac_leach * ef$ef5) * to_co2e
 
-  dplyr::bind_rows(
-    dplyr::mutate(
+  parts <- list(
+    .cnwp_n2o_stream_dt(synthetic, factor_synthetic),
+    .cnwp_n2o_stream_dt(manure, factor_manure),
+    .cnwp_n2o_stream_dt(residue, factor_residue)
+  )
+  parts <- parts[vapply(parts, nrow, integer(1L)) > 0L]
+  if (length(parts) == 0L) {
+    return(tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_cbs_code = integer(),
+      impact_u = numeric(),
+      method_soil_n2o = character(),
+      method_synthetic = character(),
+      method_residue_n = character()
+    ))
+  }
+  all_dt <- data.table::rbindlist(parts, use.names = TRUE)
+  agg <- all_dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("year", "polity_code", "item_cbs_code"),
+    .SDcols = "impact_u"
+  ]
+  imp <- agg[["impact_u"]]
+  keep <- !is.na(imp) & imp > 0
+  agg <- agg[keep]
+  n_out <- nrow(agg)
+  if (n_out == 0L) {
+    return(tibble::tibble(
+      year = agg[["year"]],
+      polity_code = agg[["polity_code"]],
+      item_cbs_code = agg[["item_cbs_code"]],
+      impact_u = numeric(),
+      method_soil_n2o = character(),
+      method_synthetic = character(),
+      method_residue_n = character()
+    ))
+  }
+  tibble::tibble(
+    year = agg[["year"]],
+    polity_code = agg[["polity_code"]],
+    item_cbs_code = agg[["item_cbs_code"]],
+    impact_u = agg[["impact_u"]],
+    method_soil_n2o = rep(paste0("IPCC_2019_Tier1_", toupper(gwp)), n_out),
+    method_synthetic = .cnwp_collapse_n2o_label(
       synthetic,
-      impact_u = .data$n_t * factor_synthetic,
-      method_residue_n = NA_character_
-    ),
-    dplyr::mutate(
-      manure,
-      impact_u = .data$n_t * factor_manure,
-      method_synthetic = NA_character_,
-      method_residue_n = NA_character_
-    ),
-    dplyr::mutate(
-      residue,
-      impact_u = .data$n_t * factor_residue,
-      method_synthetic = NA_character_
-    )
-  ) |>
-    dplyr::summarise(
-      impact_u = sum(.data$impact_u, na.rm = TRUE),
-      method_synthetic = .collapse_method_labels(.data$method_synthetic),
-      method_residue_n = .collapse_method_labels(.data$method_residue_n),
-      .by = c("year", "polity_code", "item_cbs_code")
-    ) |>
-    dplyr::filter(.data$impact_u > 0) |>
-    dplyr::mutate(method_soil_n2o = paste0("IPCC_2019_Tier1_", toupper(gwp))) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "item_cbs_code",
-      "impact_u",
-      "method_soil_n2o",
       "method_synthetic",
-      "method_residue_n"
+      agg
+    ),
+    method_residue_n = .cnwp_collapse_n2o_label(
+      residue,
+      "method_residue_n",
+      agg
     )
+  )
+}
+
+.cnwp_n2o_stream_dt <- function(df, factor) {
+  if (nrow(df) == 0L) {
+    return(data.table::data.table(
+      year = integer(),
+      polity_code = character(),
+      item_cbs_code = integer(),
+      impact_u = numeric()
+    ))
+  }
+  data.table::data.table(
+    year = as.integer(df[["year"]]),
+    polity_code = as.character(df[["polity_code"]]),
+    item_cbs_code = as.integer(df[["item_cbs_code"]]),
+    impact_u = as.numeric(df[["n_t"]]) * factor
+  )
+}
+
+.cnwp_collapse_n2o_label <- function(src, col, out_dt) {
+  n_out <- nrow(out_dt)
+  if (n_out == 0L || nrow(src) == 0L || !rlang::has_name(src, col)) {
+    return(rep(NA_character_, n_out))
+  }
+  lbl <- as.character(src[[col]])
+  keep <- !is.na(lbl)
+  if (!any(keep)) {
+    return(rep(NA_character_, n_out))
+  }
+  ldt <- unique(data.table::data.table(
+    year = as.integer(src[["year"]][keep]),
+    polity_code = as.character(src[["polity_code"]][keep]),
+    item_cbs_code = as.integer(src[["item_cbs_code"]][keep]),
+    ..cnwp_lbl = lbl[keep]
+  ))
+  key_cols <- c("year", "polity_code", "item_cbs_code")
+  if (anyDuplicated(ldt, by = key_cols) > 0L) {
+    ldt <- ldt[,
+      list(..cnwp_lbl = .collapse_method_labels(.SD[[1L]])),
+      by = c("year", "polity_code", "item_cbs_code"),
+      .SDcols = "..cnwp_lbl"
+    ]
+  }
+  ldt[
+    out_dt,
+    on = c("year", "polity_code", "item_cbs_code")
+  ][["..cnwp_lbl"]]
 }
 
 # Distinct non-missing labels joined by "|", or NA when a group has none.
