@@ -513,27 +513,45 @@ scale_animal_mass_by_year <- function(
   invisible(NULL)
 }
 
+.series_key_vec <- function(polity_code, species) {
+  ok <- !is.na(polity_code) & !is.na(species)
+  out <- rep(NA_character_, length(polity_code))
+  out[ok] <- paste(polity_code[ok], species[ok], sep = "\037")
+  out
+}
+
 .smooth_mass_series <- function(work, smooth_window) {
   has_key <- !is.na(work$polity_code) & !is.na(work$species)
   if (smooth_window == 1L) {
     work$.cw_smooth <- dplyr::if_else(has_key, work$carcass_weight_kg, NA_real_)
     return(work)
   }
-  work$.row_id <- seq_len(nrow(work))
-  valid <- work[has_key, , drop = FALSE] |>
-    dplyr::mutate(
-      .cw_smooth = .smooth_one_carcass_series(
-        .data$year,
-        .data$carcass_weight_kg,
-        smooth_window
-      ),
-      .by = c("polity_code", "species")
-    )
   cw_smooth <- rep(NA_real_, nrow(work))
-  cw_smooth[valid$.row_id] <- valid$.cw_smooth
-  work$.row_id <- NULL
+  valid_pos <- which(has_key)
+  if (length(valid_pos) > 0L) {
+    keys <- .series_key_vec(
+      work$polity_code[valid_pos],
+      work$species[valid_pos]
+    )
+    groups <- split(valid_pos, keys)
+    smoothed <- lapply(
+      groups,
+      .smooth_indexed_series,
+      years = work$year,
+      cw = work$carcass_weight_kg,
+      smooth_window = smooth_window
+    )
+    cw_smooth[unlist(groups, use.names = FALSE)] <- unlist(
+      smoothed,
+      use.names = FALSE
+    )
+  }
   work$.cw_smooth <- cw_smooth
   work
+}
+
+.smooth_indexed_series <- function(pos, years, cw, smooth_window) {
+  .smooth_one_carcass_series(years[pos], cw[pos], smooth_window)
 }
 
 .smooth_one_carcass_series <- function(years, cw, smooth_window) {
@@ -585,26 +603,40 @@ scale_animal_mass_by_year <- function(
   mean(vals[in_ref])
 }
 
+.group_ref_mean <- function(pos, vals, in_ref, min_obs) {
+  .ref_mean_or_na(vals[pos], in_ref[pos], min_obs)
+}
+
 .compute_mass_anchors <- function(work, ref_years, min_obs, anchor_fallback) {
   has_key <- !is.na(work$polity_code) & !is.na(work$species)
-  work$.in_ref <- has_key & work$year %in% ref_years & !is.na(work$.cw_smooth)
+  in_ref <- has_key & work$year %in% ref_years & !is.na(work$.cw_smooth)
+  work_keys <- .series_key_vec(work$polity_code, work$species)
+  valid_pos <- which(has_key)
 
-  anchors <- work[has_key, , drop = FALSE] |>
-    dplyr::summarise(
-      ref_carcass_weight_kg = .ref_mean_or_na(
-        .data$.cw_smooth,
-        .data$.in_ref,
-        min_obs
-      ),
-      .by = c("polity_code", "species")
-    ) |>
-    dplyr::mutate(
-      anchor_scope = dplyr::if_else(
-        !is.na(.data$ref_carcass_weight_kg),
-        "polity",
-        "missing_ref"
-      )
-    )
+  if (length(valid_pos) == 0L) {
+    work$ref_carcass_weight_kg <- rep(NA_real_, nrow(work))
+    work$anchor_scope <- rep("missing_ref", nrow(work))
+    return(work)
+  }
+
+  groups <- split(valid_pos, work_keys[valid_pos])
+  first_pos <- vapply(groups, `[[`, integer(1L), 1L)
+  ref_vals <- vapply(
+    groups,
+    .group_ref_mean,
+    double(1L),
+    vals = work$.cw_smooth,
+    in_ref = in_ref,
+    min_obs = min_obs
+  )
+
+  anchors <- tibble::tibble(
+    .series_key = names(groups),
+    polity_code = work$polity_code[first_pos],
+    species = work$species[first_pos],
+    ref_carcass_weight_kg = unname(ref_vals),
+    anchor_scope = dplyr::if_else(!is.na(ref_vals), "polity", "missing_ref")
+  )
 
   if (
     anchor_fallback == "region_median" &&
@@ -613,16 +645,13 @@ scale_animal_mass_by_year <- function(
     anchors <- .apply_regional_anchors(anchors, work)
   }
 
-  work |>
-    dplyr::select(-".in_ref") |>
-    dplyr::left_join(
-      anchors,
-      by = c("polity_code", "species"),
-      na_matches = "never"
-    ) |>
-    dplyr::mutate(
-      anchor_scope = dplyr::coalesce(.data$anchor_scope, "missing_ref")
-    )
+  hit <- match(work_keys, anchors$.series_key, incomparables = NA_character_)
+  work$ref_carcass_weight_kg <- anchors$ref_carcass_weight_kg[hit]
+  work$anchor_scope <- dplyr::coalesce(
+    anchors$anchor_scope[hit],
+    "missing_ref"
+  )
+  work
 }
 
 .apply_regional_anchors <- function(anchors, work) {
@@ -655,6 +684,7 @@ scale_animal_mass_by_year <- function(
       )
     ) |>
     dplyr::select(
+      ".series_key",
       "polity_code",
       "species",
       "ref_carcass_weight_kg",
@@ -664,11 +694,9 @@ scale_animal_mass_by_year <- function(
 
 .polity_anchor_region <- function(polity_codes, work) {
   if (rlang::has_name(work, "region")) {
-    explicit <- work |>
-      dplyr::filter(!is.na(.data$polity_code), !is.na(.data$region)) |>
-      dplyr::distinct(.data$polity_code, .keep_all = TRUE)
-    from_col <- as.character(explicit$region)[
-      match(polity_codes, explicit$polity_code)
+    ok <- !is.na(work$polity_code) & !is.na(work$region)
+    from_col <- as.character(work$region[ok])[
+      match(polity_codes, work$polity_code[ok], incomparables = NA_character_)
     ]
   } else {
     from_col <- rep(NA_character_, length(polity_codes))
@@ -933,16 +961,20 @@ scale_animal_mass_by_year <- function(
   }
 
   valid_idx <- idx |>
-    dplyr::filter(!is.na(.data$mass_index)) |>
+    dplyr::filter(
+      !is.na(.data$mass_index),
+      !is.na(.data$polity_code),
+      !is.na(.data$species)
+    ) |>
     dplyr::select("polity_code", "species", "year", .obs_idx = "mass_index")
 
-  earliest <- valid_idx |>
-    dplyr::arrange(.data$polity_code, .data$species, .data$year) |>
-    dplyr::summarise(
-      .first_year = dplyr::first(.data$year),
-      .first_idx = dplyr::first(.data$.obs_idx),
-      .by = c("polity_code", "species")
-    )
+  ord <- order(valid_idx$polity_code, valid_idx$species, valid_idx$year)
+  valid_ord <- valid_idx[ord, , drop = FALSE]
+  v_keys <- .series_key_vec(valid_ord$polity_code, valid_ord$species)
+  first_pos <- which(!duplicated(v_keys))
+  first_keys <- v_keys[first_pos]
+  first_years <- valid_ord$year[first_pos]
+  first_idxs <- valid_ord$.obs_idx[first_pos]
 
   work <- panel |>
     dplyr::mutate(.join_species = as.character(.data[[species_col]])) |>
@@ -950,12 +982,12 @@ scale_animal_mass_by_year <- function(
       valid_idx,
       by = c("polity_code", ".join_species" = "species", "year"),
       na_matches = "never"
-    ) |>
-    dplyr::left_join(
-      earliest,
-      by = c("polity_code", ".join_species" = "species"),
-      na_matches = "never"
     )
+
+  p_keys <- .series_key_vec(work$polity_code, work$.join_species)
+  m_first <- match(p_keys, first_keys, incomparables = NA_character_)
+  work$.first_year <- first_years[m_first]
+  work$.first_idx <- first_idxs[m_first]
 
   has_obs <- !is.na(work$.obs_idx)
   is_pre <- !has_obs & !is.na(work$.first_year) & work$year < work$.first_year
