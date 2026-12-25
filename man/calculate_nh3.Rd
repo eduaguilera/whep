@@ -4,25 +4,49 @@
 \alias{calculate_nh3}
 \title{Estimate ammonia-N volatilisation from applied nitrogen.}
 \usage{
-calculate_nh3(x, method = "manner", example = FALSE)
+calculate_nh3(
+  x,
+  method = "manner",
+  wind_source = c("none", "lpjml"),
+  wind = NULL,
+  wind_options = list(),
+  example = FALSE
+)
 }
 \arguments{
 \item{x}{A tibble with \code{n_input_t} (numeric, tonnes N) and \code{fert_type}.
 \code{method = "manner"} additionally requires \code{manner_fertiliser} and the
 driver columns listed in Details. \code{method = "manner_default"}
 additionally requires \code{manner_fertiliser} and the driver columns listed
-in Details, but NOT \code{technique}/\code{incorporation_delay_h}.}
+in Details, but NOT \code{technique}/\code{incorporation_delay_h}. When
+\code{wind_source = "lpjml"}, organic rows must carry \code{lon}, \code{lat} and \code{year}
+(plus \code{month} for monthly matching) instead of pre-populated
+\code{windspeed_ms}.}
 
 \item{method}{\code{"manner"} (default, process-based, per-row), \code{"ipcc"}
 (Tier 1, global fraction) or \code{"manner_default"} (process-based organic
 path with a gross-assumption technique/incorporation-delay blend, no
 \code{technique}/\code{incorporation_delay_h} columns required).}
 
+\item{wind_source}{How organic MANNER rows obtain \code{windspeed_ms}: \code{"none"}
+(default, legacy behaviour requiring \code{windspeed_ms} already on \code{x}) or
+\code{"lpjml"} (opt-in join from \code{\link[=read_lpjml_wind]{read_lpjml_wind()}} via
+\code{\link[=attach_nh3_windspeed]{attach_nh3_windspeed()}}). Ignored when \code{method = "ipcc"}.}
+
+\item{wind}{Optional pre-loaded monthly windspeed tibble matching
+\code{\link[=read_lpjml_wind]{read_lpjml_wind()}}, forwarded to \code{\link[=attach_nh3_windspeed]{attach_nh3_windspeed()}} when
+\code{wind_source = "lpjml"}. Defaults to \code{NULL}.}
+
+\item{wind_options}{Optional named list forwarded as \code{options} to
+\code{\link[=attach_nh3_windspeed]{attach_nh3_windspeed()}} when \code{wind_source = "lpjml"}.}
+
 \item{example}{If \code{TRUE}, return a small fixture instead of computing
 from \code{x}. Defaults to \code{FALSE}.}
 }
 \value{
-\code{x} with \code{nh3_n_t} and \code{method_nh3} appended.
+\code{x} with \code{nh3_n_t} and \code{method_nh3} appended (plus \code{windspeed_ms},
+\code{method_windspeed} and \code{wind_fill_km} when \code{wind_source = "lpjml"} and
+\code{method} is a MANNER method).
 }
 \description{
 Three independent methods for the fraction of applied nitrogen
@@ -63,18 +87,21 @@ filled in from \link{manner_default_technique_mix} (see
 \code{\link[=calculate_manner_nh3_default]{calculate_manner_nh3_default()}}'s Details for the gross-assumption
 reasoning), never invented per-row.
 
-Where the MANNER drivers come from: nothing in the package produces them
-on any build path, so a caller supplies them. The one exception with a
-reader is \code{windspeed_ms}, which \code{\link[=read_lpjml_wind]{read_lpjml_wind()}} returns as monthly
-0.5-degree GSWP3-W5E5 wind speed (m/s, the forcing LPJmL is driven with,
-from the \code{lpjml-wind-isimip-1901-2019} input via \code{WHEP_WIND_DIR}). It is
-not joined onto the N-loss rows by any builder: the grain of that join,
-the averaging window (growing season, application month or year) and the
-rule for years outside the wind record are open modelling choices
-(whep#1078). \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} therefore refuses a MANNER
-\code{nh3} method before assembling anything unless its
-\code{data$n_balance_drivers} carries the columns listed above. \code{"ipcc"}
-needs none of them.
+Where the MANNER drivers come from: nothing in the package produces the
+non-wind MANNER drivers on any build path, so a caller supplies them. The
+one driver with an in-package reader is \code{windspeed_ms}, which
+\code{\link[=read_lpjml_wind]{read_lpjml_wind()}} returns as monthly 0.5-degree GSWP3-W5E5 wind speed
+(m/s, the forcing LPJmL is driven with, from \code{WHEP_WIND_DIR} or the
+registered \code{lpjml-wind-isimip-1901-2019} pin). Legacy calls default to
+\code{wind_source = "none"} (Policy 18) and keep requiring \code{windspeed_ms} on \code{x}.
+Passing \code{wind_source = "lpjml"} opts into joining LPJmL windspeed onto
+gridded organic rows via \code{\link[=attach_nh3_windspeed]{attach_nh3_windspeed()}}, recording provenance in
+\code{method_windspeed} and \code{wind_fill_km}; synthetic rows do not read windspeed
+and are stamped \code{"not_used_synthetic"}. \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} refuses a
+MANNER \code{nh3} method before assembling anything unless
+\code{data$n_balance_drivers} carries the required columns (omitting
+\code{windspeed_ms} only when \code{methods$nh3_wind_source = "lpjml"} at grid
+resolution). \code{"ipcc"} needs none of them.
 }
 \examples{
 calculate_nh3(example = TRUE)
