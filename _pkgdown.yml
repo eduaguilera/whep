@@ -829,6 +829,7 @@ reference:
     Estimate livestock feed demand and allocate it against feed availability.
   contents:
   - redistribute_feed
+  - build_origin_residue_kgdm
 - subtitle: Feed coefficient tables
   desc: >
     Bouwman and Krausmann feed coefficients, feed taxonomy and diet share caps.
