@@ -242,14 +242,29 @@ plot_typology_periods_panel <- function(
 # unfiltered) so a future npp_ygpit vintage that adds a non-agricultural
 # LandUse category does not silently widen this denominator.
 .panel_area_df <- function() {
-  whep_read_file("npp_ygpit") |>
-    dplyr::rename_with(tolower) |>
-    dplyr::filter(landuse %in% c("Cropland", .semi_natural_landuse_cats())) |>
-    dplyr::group_by(year, province_name) |>
-    dplyr::summarise(
-      area_ha = sum(area_ygpit_ha, na.rm = TRUE),
-      .groups = "drop"
-    )
+  raw <- whep_read_file("npp_ygpit")
+  nms <- names(raw)
+  low <- tolower(nms)
+  lu_col <- nms[match("landuse", low)]
+  yr_col <- nms[match("year", low)]
+  pr_col <- nms[match("province_name", low)]
+  ar_col <- nms[match("area_ygpit_ha", low)]
+  valid_lu <- c("Cropland", .semi_natural_landuse_cats())
+  keep <- which(raw[[lu_col]] %in% valid_lu)
+  dt <- data.table::setDT(list(
+    year = raw[[yr_col]][keep],
+    province_name = raw[[pr_col]][keep],
+    area_ha = raw[[ar_col]][keep]
+  ))
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("year", "province_name"),
+    .SDcols = "area_ha"
+  ]
+  if (nrow(agg) > 0L) {
+    data.table::setorderv(agg, c("year", "province_name"))
+  }
+  .typo_dt_to_tbl(agg, raw)
 }
 
 .panel_typology_df <- function() {
@@ -264,10 +279,13 @@ plot_typology_periods_panel <- function(
 }
 
 .national_area_df <- function(area_df) {
-  area_df |>
-    dplyr::group_by(year) |>
-    dplyr::summarise(area_ha = sum(area_ha, na.rm = TRUE), .groups = "drop") |>
-    dplyr::mutate(province_name = "Spain")
+  agg <- .typo_sum_by(
+    area_df,
+    by_cols = "year",
+    sum_cols = "area_ha"
+  )
+  agg[["province_name"]] <- rep.int("Spain", nrow(agg))
+  whep_carry_access(agg, area_df)
 }
 
 .panel_national_context <- function(n_nat_destiny, area_df) {
@@ -279,17 +297,80 @@ plot_typology_periods_panel <- function(
   )
 }
 
+.panel_inner_join_typo <- function(df, typo_df) {
+  by_cols <- c("year", "province_name")
+  x_dt <- .typo_slice_dt(df, c(by_cols, "value"))
+  y_dt <- .typo_slice_dt(typo_df, c(by_cols, "Typology_base"))
+  if (
+    typeof(x_dt[["year"]]) != typeof(y_dt[["year"]]) &&
+      is.numeric(x_dt[["year"]]) &&
+      is.numeric(y_dt[["year"]])
+  ) {
+    data.table::set(x_dt, j = "year", value = as.double(x_dt[["year"]]))
+    data.table::set(y_dt, j = "year", value = as.double(y_dt[["year"]]))
+  }
+  joined <- y_dt[x_dt, on = by_cols, nomatch = NULL, allow.cartesian = TRUE]
+  keep <- !is.na(joined[["value"]]) & !is.na(joined[["Typology_base"]])
+  joined[keep, ]
+}
+
 .panel_typo_summary <- function(df, typo_df) {
-  df |>
-    dplyr::inner_join(typo_df, by = c("year", "province_name")) |>
-    dplyr::filter(!is.na(value), !is.na(Typology_base)) |>
-    dplyr::group_by(year, Typology_base) |>
-    dplyr::summarise(
-      mean_val = mean(value, na.rm = TRUE),
-      q25 = stats::quantile(value, 0.25, na.rm = TRUE),
-      q75 = stats::quantile(value, 0.75, na.rm = TRUE),
-      .groups = "drop"
+  dt <- .panel_inner_join_typo(df, typo_df)
+  if (nrow(dt) == 0L) {
+    empty <- tibble::tibble(
+      year = df[["year"]][0L],
+      Typology_base = typo_df[["Typology_base"]][0L],
+      mean_val = double(0L),
+      q25 = stats::setNames(double(0L), character(0L)),
+      q75 = stats::setNames(double(0L), character(0L))
     )
+    return(whep_carry_access(empty, df, typo_df))
+  }
+
+  data.table::set(dt, j = "value", value = as.double(dt[["value"]]))
+  data.table::setorderv(dt, c("year", "Typology_base", "value"))
+  grp <- dt[,
+    list(n = .N, mean_val = mean(value)),
+    by = c("year", "Typology_base")
+  ]
+  v <- dt[["value"]]
+  ends <- cumsum(grp[["n"]])
+  starts <- ends - grp[["n"]] + 1L
+  nm1 <- grp[["n"]] - 1L
+  n_grp <- nrow(grp)
+
+  q25 <- .panel_sorted_quantile(v, starts, nm1, 0.25)
+  names(q25) <- rep.int("25%", n_grp)
+  q75 <- .panel_sorted_quantile(v, starts, nm1, 0.75)
+  names(q75) <- rep.int("75%", n_grp)
+
+  out <- tibble::new_tibble(
+    list(
+      year = grp[["year"]],
+      Typology_base = grp[["Typology_base"]],
+      mean_val = grp[["mean_val"]],
+      q25 = q25,
+      q75 = q75
+    ),
+    nrow = n_grp
+  )
+  whep_carry_access(out, df, typo_df)
+}
+
+.panel_sorted_quantile <- function(v, starts, nm1, prob) {
+  h <- nm1 * prob
+  lo <- as.integer(floor(h))
+  hi <- as.integer(ceiling(h))
+  frac <- h - lo
+  v_lo <- v[starts + lo]
+  v_hi <- v[starts + hi]
+  diff_mask <- frac > 0 & v_hi != v_lo
+  q <- v_lo
+  if (any(diff_mask)) {
+    f <- frac[diff_mask]
+    q[diff_mask] <- (1 - f) * v_lo[diff_mask] + f * v_hi[diff_mask]
+  }
+  q
 }
 
 .panel_ts_plot <- function(
@@ -351,16 +432,42 @@ plot_typology_periods_panel <- function(
     typo_order <- c(typo_order, "Spain (national)")
   }
 
-  province_means <- df |>
-    dplyr::inner_join(typo_df, by = c("year", "province_name")) |>
-    dplyr::filter(!is.na(value), !is.na(Typology_base)) |>
-    .assign_period_label() |>
-    dplyr::group_by(province_name, Typology_base, period_label) |>
-    dplyr::summarise(value = mean(value, na.rm = TRUE), .groups = "drop") |>
-    dplyr::mutate(
-      period_label = factor(period_label, levels = ranges$period_label),
-      Typology_base = factor(Typology_base, levels = typo_order)
+  joined <- .panel_inner_join_typo(df, typo_df) |>
+    tibble::as_tibble() |>
+    .assign_period_label()
+  p_dt <- data.table::setDT(as.list(joined)[c(
+    "province_name",
+    "Typology_base",
+    "period_label",
+    "value"
+  )])
+  p_agg <- p_dt[,
+    lapply(.SD, mean, na.rm = TRUE),
+    by = c("province_name", "Typology_base", "period_label"),
+    .SDcols = "value"
+  ]
+  if (nrow(p_agg) > 0L) {
+    data.table::setorderv(
+      p_agg,
+      c("province_name", "Typology_base", "period_label")
     )
+  }
+  province_means <- whep_carry_access(
+    tibble::new_tibble(
+      list(
+        province_name = p_agg[["province_name"]],
+        Typology_base = factor(p_agg[["Typology_base"]], levels = typo_order),
+        period_label = factor(
+          p_agg[["period_label"]],
+          levels = ranges$period_label
+        ),
+        value = p_agg[["value"]]
+      ),
+      nrow = nrow(p_agg)
+    ),
+    df,
+    typo_df
+  )
 
   spain_means <- .spain_period_means(opts$spain_values, ranges, typo_order)
   .panel_periods_geom(province_means, spain_means, colors, ylab, opts)
@@ -525,50 +632,75 @@ plot_typology_periods_panel <- function(
 # system exactly like the edible fraction did, so every destiny list below
 # that includes population_food includes it too.
 .ext_dep_values <- function(flows) {
-  ext <- flows |>
-    dplyr::filter(
-      (origin %in%
-        c("Synthetic", "Fixation", "Deposition") &
-        destiny %in% c("Cropland", "semi_natural_agroecosystems")) |
-        (origin == "Outside" &
-          destiny %in%
-            c(
-              "livestock_rum",
-              "livestock_mono",
-              "population_food",
-              "population_food_inedible",
-              "population_other_uses"
-            ))
-    ) |>
-    dplyr::group_by(year, province_name) |>
-    dplyr::summarise(ext_mg = sum(mg_n, na.rm = TRUE), .groups = "drop")
+  orig <- flows[["origin"]]
+  dest <- flows[["destiny"]]
+  d_land <- dest %in% c("Cropland", "semi_natural_agroecosystems")
+  d_use <- dest %in%
+    c(
+      "livestock_rum",
+      "livestock_mono",
+      "population_food",
+      "population_food_inedible",
+      "population_other_uses"
+    )
+  is_ext <- (orig %in% c("Synthetic", "Fixation", "Deposition") & d_land) |
+    (!is.na(orig) & orig == "Outside" & d_use)
+  is_int <- (orig %in% c("Livestock", "People") & d_land) |
+    (orig %in% c("Cropland", "semi_natural_agroecosystems") & d_use)
 
-  int <- flows |>
-    dplyr::filter(
-      (origin %in%
-        c("Livestock", "People") &
-        destiny %in% c("Cropland", "semi_natural_agroecosystems")) |
-        (origin %in%
-          c("Cropland", "semi_natural_agroecosystems") &
-          destiny %in%
-            c(
-              "livestock_rum",
-              "livestock_mono",
-              "population_food",
-              "population_food_inedible",
-              "population_other_uses"
-            ))
-    ) |>
-    dplyr::group_by(year, province_name) |>
-    dplyr::summarise(int_mg = sum(mg_n, na.rm = TRUE), .groups = "drop")
+  keep <- which(is_ext | is_int)
+  if (length(keep) == 0L) {
+    empty <- tibble::tibble(
+      year = double(0L),
+      province_name = flows[["province_name"]][0L],
+      ext_mg = double(0L),
+      int_mg = double(0L),
+      value = double(0L)
+    )
+    return(whep_carry_access(empty, flows))
+  }
 
-  dplyr::full_join(ext, int, by = c("year", "province_name")) |>
-    dplyr::mutate(
-      year = as.numeric(year),
-      dplyr::across(c(ext_mg, int_mg), ~ dplyr::coalesce(.x, 0)),
-      value = ext_mg / (ext_mg + int_mg)
-    ) |>
-    dplyr::filter(is.finite(value))
+  mgn <- as.double(flows[["mg_n"]][keep])
+  ke <- is_ext[keep]
+  ki <- is_int[keep]
+  dt <- data.table::setDT(list(
+    year = flows[["year"]][keep],
+    province_name = flows[["province_name"]][keep],
+    ext_mg = data.table::fifelse(ke, mgn, NA_real_),
+    int_mg = data.table::fifelse(ki, mgn, NA_real_),
+    n_ext = as.integer(ke)
+  ))
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("year", "province_name"),
+    .SDcols = c("ext_mg", "int_mg", "n_ext")
+  ]
+  val <- agg[["ext_mg"]] / (agg[["ext_mg"]] + agg[["int_mg"]])
+  ok <- is.finite(val)
+  agg <- agg[ok, ]
+  val <- val[ok]
+  if (nrow(agg) > 0L) {
+    data.table::set(
+      agg,
+      j = "int_only",
+      value = as.integer(agg[["n_ext"]] == 0L)
+    )
+    data.table::set(agg, j = "value", value = val)
+    data.table::setorderv(agg, c("int_only", "year", "province_name"))
+  } else {
+    data.table::set(agg, j = "value", value = double(0L))
+  }
+  out <- tibble::new_tibble(
+    list(
+      year = as.numeric(agg[["year"]]),
+      province_name = agg[["province_name"]],
+      ext_mg = agg[["ext_mg"]],
+      int_mg = agg[["int_mg"]],
+      value = agg[["value"]]
+    ),
+    nrow = nrow(agg)
+  )
+  whep_carry_access(out, flows)
 }
 
 .panel_ext_dep <- function(flows, area_df, typo_df, colors, periods) {
@@ -625,71 +757,169 @@ plot_typology_periods_panel <- function(
 }
 
 .pollution_values <- function(flows, area_df) {
-  soil_in <- flows |>
-    dplyr::filter(
-      origin %in%
-        c("Synthetic", "Fixation", "Deposition", "Livestock", "People"),
-      destiny == "Cropland"
-    ) |>
-    dplyr::group_by(year, province_name) |>
-    dplyr::summarise(soil_in = sum(mg_n, na.rm = TRUE), .groups = "drop")
+  orig <- flows[["origin"]]
+  dest <- flows[["destiny"]]
 
-  soil_out <- flows |>
-    dplyr::filter(
-      origin == "Cropland",
-      destiny %in%
-        c(
-          "population_food",
-          "population_food_inedible",
-          "population_other_uses",
-          "livestock_rum",
-          "livestock_mono",
-          "export"
-        )
-    ) |>
-    dplyr::group_by(year, province_name) |>
-    dplyr::summarise(soil_out = sum(mg_n, na.rm = TRUE), .groups = "drop")
+  is_si <- orig %in%
+    c("Synthetic", "Fixation", "Deposition", "Livestock", "People") &
+    !is.na(dest) &
+    dest == "Cropland"
+  is_so <- !is.na(orig) &
+    orig == "Cropland" &
+    dest %in%
+      c(
+        "population_food",
+        "population_food_inedible",
+        "population_other_uses",
+        "livestock_rum",
+        "livestock_mono",
+        "export"
+      )
+  is_li <- dest %in%
+    c("livestock_rum", "livestock_mono") &
+    !is.na(orig) &
+    orig != "Livestock"
+  is_lo <- !is.na(orig) &
+    orig == "Livestock" &
+    dest %in%
+      c(
+        "Cropland",
+        "semi_natural_agroecosystems",
+        "population_food",
+        "population_food_inedible",
+        "population_other_uses",
+        "export"
+      )
 
-  lv_in <- flows |>
-    dplyr::filter(
-      destiny %in% c("livestock_rum", "livestock_mono"),
-      origin != "Livestock"
-    ) |>
-    dplyr::group_by(year, province_name) |>
-    dplyr::summarise(lv_in = sum(mg_n, na.rm = TRUE), .groups = "drop")
+  keep <- which(is_si | is_so | is_li | is_lo)
+  if (length(keep) > 0L) {
+    mgn <- as.double(flows[["mg_n"]][keep])
+    k_si <- is_si[keep]
+    k_so <- is_so[keep]
+    k_li <- is_li[keep]
+    k_lo <- is_lo[keep]
+    f_dt <- data.table::setDT(list(
+      year = flows[["year"]][keep],
+      province_name = flows[["province_name"]][keep],
+      soil_in = data.table::fifelse(k_si, mgn, NA_real_),
+      soil_out = data.table::fifelse(k_so, mgn, NA_real_),
+      lv_in = data.table::fifelse(k_li, mgn, NA_real_),
+      lv_out = data.table::fifelse(k_lo, mgn, NA_real_),
+      n_si = as.integer(k_si),
+      n_so = as.integer(k_so),
+      n_li = as.integer(k_li),
+      n_lo = as.integer(k_lo)
+    ))
+    f_agg <- f_dt[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("year", "province_name"),
+      .SDcols = c(
+        "soil_in",
+        "soil_out",
+        "lv_in",
+        "lv_out",
+        "n_si",
+        "n_so",
+        "n_li",
+        "n_lo"
+      )
+    ]
+    prio <- data.table::fcase(
+      f_agg[["n_si"]] > 0L ,
+      1L                   ,
+      f_agg[["n_so"]] > 0L ,
+      2L                   ,
+      f_agg[["n_li"]] > 0L ,
+      3L                   ,
+      default = 4L
+    )
+    data.table::set(f_agg, j = "prio", value = prio)
+  } else {
+    f_agg <- data.table::data.table(
+      year = flows[["year"]][0L],
+      province_name = flows[["province_name"]][0L],
+      soil_in = double(0L),
+      soil_out = double(0L),
+      lv_in = double(0L),
+      lv_out = double(0L),
+      prio = integer(0L)
+    )
+  }
 
-  lv_out <- flows |>
-    dplyr::filter(
-      origin == "Livestock",
-      destiny %in%
-        c(
-          "Cropland",
-          "semi_natural_agroecosystems",
-          "population_food",
-          "population_food_inedible",
-          "population_other_uses",
-          "export"
-        )
-    ) |>
-    dplyr::group_by(year, province_name) |>
-    dplyr::summarise(lv_out = sum(mg_n, na.rm = TRUE), .groups = "drop")
+  a_dt <- .typo_slice_dt(area_df, c("year", "province_name", "area_ha"))
+  data.table::set(a_dt, j = "area_ord", value = seq_len(nrow(a_dt)))
+  f_join <- f_agg[,
+    c(
+      "year",
+      "province_name",
+      "soil_in",
+      "soil_out",
+      "lv_in",
+      "lv_out",
+      "prio"
+    ),
+    with = FALSE
+  ]
+  merged <- .typo_dt_left_join(a_dt, f_join, c("year", "province_name"))
 
-  purrr::reduce(
-    list(soil_in, soil_out, lv_in, lv_out, area_df),
-    dplyr::full_join,
-    by = c("year", "province_name")
-  ) |>
-    dplyr::mutate(
-      year = as.numeric(year),
-      dplyr::across(
-        c(soil_in, soil_out, lv_in, lv_out),
-        ~ dplyr::coalesce(.x, 0)
-      ),
-      surplus_mg = (soil_in - soil_out) + (lv_in - lv_out),
-      value = surplus_mg * 1000 / area_ha
-    ) |>
-    # Negative surplus is a real value, not noise; only drop non-finite.
-    dplyr::filter(is.finite(value))
+  for (col in c("soil_in", "soil_out", "lv_in", "lv_out")) {
+    v <- merged[[col]]
+    na_m <- is.na(v)
+    if (any(na_m)) {
+      v[na_m] <- 0
+      data.table::set(merged, j = col, value = v)
+    }
+  }
+  pr <- merged[["prio"]]
+  pr[is.na(pr)] <- 5L
+  data.table::set(merged, j = "prio", value = pr)
+
+  surplus_mg <- (merged[["soil_in"]] - merged[["soil_out"]]) +
+    (merged[["lv_in"]] - merged[["lv_out"]])
+  val <- surplus_mg * 1000 / merged[["area_ha"]]
+  ok <- is.finite(val)
+  merged <- merged[ok, ]
+  surplus_mg <- surplus_mg[ok]
+  val <- val[ok]
+
+  if (nrow(merged) > 0L) {
+    data.table::set(merged, j = "surplus_mg", value = surplus_mg)
+    data.table::set(merged, j = "value", value = val)
+    is_flow <- merged[["prio"]] < 5L
+    data.table::set(
+      merged,
+      j = "ord_yr",
+      value = data.table::fifelse(is_flow, as.double(merged[["year"]]), 0)
+    )
+    data.table::set(
+      merged,
+      j = "ord_pr",
+      value = data.table::fifelse(is_flow, merged[["province_name"]], "")
+    )
+    data.table::setorderv(
+      merged,
+      c("prio", "ord_yr", "ord_pr", "area_ord")
+    )
+  } else {
+    data.table::set(merged, j = "surplus_mg", value = double(0L))
+    data.table::set(merged, j = "value", value = double(0L))
+  }
+
+  out <- tibble::new_tibble(
+    list(
+      year = as.numeric(merged[["year"]]),
+      province_name = merged[["province_name"]],
+      soil_in = merged[["soil_in"]],
+      soil_out = merged[["soil_out"]],
+      lv_in = merged[["lv_in"]],
+      lv_out = merged[["lv_out"]],
+      area_ha = merged[["area_ha"]],
+      surplus_mg = merged[["surplus_mg"]],
+      value = merged[["value"]]
+    ),
+    nrow = nrow(merged)
+  )
+  whep_carry_access(out, flows, area_df)
 }
 
 .panel_pollution <- function(flows, area_df, typo_df, colors, periods) {
@@ -733,21 +963,43 @@ plot_typology_periods_panel <- function(
 }
 
 .intensification_values <- function(flows, area_df) {
-  flows |>
-    dplyr::filter(
-      (origin == "Synthetic" &
-        destiny %in% c("Cropland", "semi_natural_agroecosystems")) |
-        (origin == "Outside" &
-          destiny %in% c("livestock_rum", "livestock_mono"))
-    ) |>
-    dplyr::group_by(year, province_name) |>
-    dplyr::summarise(intens_mg = sum(mg_n, na.rm = TRUE), .groups = "drop") |>
-    dplyr::left_join(area_df, by = c("year", "province_name")) |>
-    dplyr::mutate(
-      year = as.numeric(year),
-      value = intens_mg * 1000 / area_ha
-    ) |>
-    dplyr::filter(is.finite(value))
+  orig <- flows[["origin"]]
+  dest <- flows[["destiny"]]
+  keep <- which(
+    (!is.na(orig) &
+      orig == "Synthetic" &
+      dest %in% c("Cropland", "semi_natural_agroecosystems")) |
+      (!is.na(orig) &
+        orig == "Outside" &
+        dest %in% c("livestock_rum", "livestock_mono"))
+  )
+  by_cols <- c("year", "province_name")
+  dt <- .typo_slice_dt(flows, c(by_cols, "mg_n"), keep = keep)
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = by_cols,
+    .SDcols = "mg_n"
+  ]
+  data.table::setnames(agg, "mg_n", "intens_mg")
+  if (nrow(agg) > 0L) {
+    data.table::setorderv(agg, by_cols)
+  }
+  a_dt <- .typo_slice_dt(area_df, c(by_cols, "area_ha"))
+  joined <- .typo_dt_left_join(agg, a_dt, by_cols)
+  val <- joined[["intens_mg"]] * 1000 / joined[["area_ha"]]
+  ok <- is.finite(val)
+  joined <- joined[ok, ]
+  out <- tibble::new_tibble(
+    list(
+      year = as.numeric(joined[["year"]]),
+      province_name = joined[["province_name"]],
+      intens_mg = joined[["intens_mg"]],
+      area_ha = joined[["area_ha"]],
+      value = val[ok]
+    ),
+    nrow = nrow(joined)
+  )
+  whep_carry_access(out, flows, area_df)
 }
 
 .panel_intensification <- function(flows, area_df, typo_df, colors, periods) {

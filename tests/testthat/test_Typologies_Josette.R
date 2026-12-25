@@ -297,3 +297,95 @@ test_that(".calculate_feed_domestic_share returns one row per year-province", {
     tolerance = 1e-12
   )
 })
+
+# Edge cases, data.table immutability & provenance ----------------------------
+
+test_that("Josette helpers handle empty inputs, NA keys, and grouped_df", {
+  empty_flows <- josette_flows_fixture()[0L, ]
+  cp0 <- whep:::.calculate_consumption_prod(empty_flows)
+  expect_equal(nrow(cp0$food_consumption), 0L)
+  expect_equal(nrow(cp0$production), 0L)
+
+  cf0 <- whep:::.calculate_crop_prod_feed(empty_flows)
+  expect_equal(nrow(cf0$cropland_prod), 0L)
+  expect_equal(nrow(cf0$animal_ingestion), 0L)
+
+  nf0 <- whep:::.calculate_natural_feed_share(empty_flows)
+  expect_equal(nrow(nf0), 0L)
+
+  na_flows <- josette_flows_fixture() |>
+    dplyr::bind_rows(tibble::tibble(
+      Province_name = NA_character_,
+      Box = "Cropland",
+      Destiny = "Food",
+      MgN = 15,
+      Year = 2000,
+      Item = "Wheat"
+    ))
+  cp_na <- whep:::.calculate_consumption_prod(na_flows)
+  expect_true(anyNA(cp_na$food_consumption$Province_name))
+  expect_equal(
+    cp_na$food_consumption$Food_Consumption_MgN[
+      is.na(cp_na$food_consumption$Province_name)
+    ],
+    15
+  )
+
+  # .calculate_manure_share preserves grouped_df grouped by Year.
+  n_in <- tibble::tribble(
+    ~Year, ~Province_name, ~Box,       ~MgN_dep, ~MgN_fix, ~MgN_syn, ~MgN_manure, ~MgN_urban,
+    2000,  "Lugo",         "Cropland", 1,        2,        3,        4,           0
+  )
+  ms <- whep:::.calculate_manure_share(n_in)
+  expect_s3_class(ms, "grouped_df")
+  expect_equal(dplyr::group_vars(ms), "Year")
+})
+
+test_that("Josette helpers preserve caller data.table immutability and provenance", {
+  dt_flows <- data.table::as.data.table(josette_flows_fixture())
+  snap <- serialize(dt_flows, NULL)
+
+  cp <- whep:::.calculate_consumption_prod(dt_flows)
+  expect_identical(serialize(dt_flows, NULL), snap)
+  expect_null(attr(cp$production, ".internal.selfref"))
+
+  prod_snap <- serialize(cp$production, NULL)
+  data.table::setorderv(dt_flows, c("Province_name", "MgN"), c(-1L, -1L))
+  expect_identical(serialize(cp$production, NULL), prod_snap)
+
+  # .assign_typologies on data.table isolates caller mutations.
+  dt_ind <- data.table::data.table(
+    Year = c(2000, 2001),
+    Province_name = c("A", "B"),
+    Food_Consumption_MgN = c(100, 10),
+    Production_MgN = c(50, 100),
+    Cropland_Production_MgN = c(0, 100),
+    Animal_Ingestion_MgN = c(10, 10),
+    Livestock_density = c(0, 0),
+    Imported_feed_share = c(0, 0),
+    SemiNatural_feed_share = c(0, 0),
+    local_feed_share = c(0, 0),
+    Manure_share = c(0, 0)
+  )
+  snap_ind <- serialize(dt_ind, NULL)
+  typ <- whep:::.assign_typologies(dt_ind)
+  expect_identical(serialize(dt_ind, NULL), snap_ind)
+  typ_snap <- serialize(typ, NULL)
+  data.table::setorderv(dt_ind, "Year", -1L)
+  expect_identical(serialize(typ, NULL), typ_snap)
+
+  # Restricted provenance propagates.
+  restr <- whep::whep_carry_access(
+    josette_flows_fixture() |> dplyr::mutate(data_access = "restricted")
+  )
+  expect_equal(
+    whep::whep_data_access(
+      whep:::.calculate_consumption_prod(restr)$production
+    ),
+    "restricted"
+  )
+  expect_equal(
+    whep::whep_data_access(whep:::.calculate_natural_feed_share(restr)),
+    "restricted"
+  )
+})

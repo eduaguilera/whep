@@ -525,3 +525,78 @@ test_that(".assign_decision_tree filters the map year but keeps the series", {
     )
   )
 })
+
+# Edge cases, data.table immutability & provenance ----------------------------
+
+test_that("Julia helpers handle empty inputs and NA keys cleanly", {
+  empty_flows <- julia_prov_destiny_fixture()[0L, ]
+  leg_empty <- whep:::.grafs_prod_destiny_legacy(empty_flows)
+  expect_s3_class(leg_empty, "tbl_df")
+  expect_equal(nrow(leg_empty), 0L)
+  expect_named(
+    leg_empty,
+    c("Year", "Province_name", "Item", "Box", "Destiny", "MgN")
+  )
+
+  na_flows <- julia_legacy_feed_fixture() |>
+    dplyr::bind_rows(tibble::tibble(
+      Province_name = NA_character_,
+      Box = "Cropland",
+      Destiny = "Feed",
+      MgN = 12,
+      Year = NA_real_
+    ))
+  sn_out <- whep:::.calculate_semi_nat_feed_share(na_flows)
+  expect_true(anyNA(sn_out$Province_name))
+  expect_equal(sn_out$Total_feed_MgN[is.na(sn_out$Province_name)], 12)
+  expect_equal(sn_out$Semi_nat_share[is.na(sn_out$Province_name)], 0)
+
+  empty_lu <- tibble::tibble(
+    Year = numeric(0L),
+    Province_name = character(0L),
+    Livestock_cat = character(0L),
+    Stock_Number = numeric(0L)
+  )
+  coefs <- tibble::tibble(
+    Livestock_cat = "Sheep",
+    Animal_class = "Small_rum",
+    LU_head = 0.1
+  )
+  lu_empty <- whep:::.calculate_lu_totals(empty_lu, coefs)
+  expect_equal(nrow(lu_empty), 0L)
+  expect_named(
+    lu_empty,
+    c(
+      "Year",
+      "Province_name",
+      "Livestock_cat",
+      "Animal_class",
+      "Stock_Number",
+      "LU_head",
+      "LU_total"
+    )
+  )
+})
+
+test_that("Julia helpers preserve caller data.table immutability and provenance", {
+  dt_in <- data.table::as.data.table(julia_prov_destiny_fixture())
+  snap <- serialize(dt_in, NULL)
+
+  leg <- whep:::.grafs_prod_destiny_legacy(dt_in)
+  expect_identical(serialize(dt_in, NULL), snap)
+  expect_null(attr(leg, ".internal.selfref"))
+
+  leg_snap <- serialize(leg, NULL)
+  data.table::setorderv(dt_in, c("item", "mg_n"), c(-1L, -1L))
+  expect_identical(serialize(leg, NULL), leg_snap)
+
+  # Restricted provenance propagates through the helper chain.
+  restr_flows <- whep::whep_carry_access(
+    julia_prov_destiny_fixture() |> dplyr::mutate(data_access = "restricted")
+  )
+  leg_r <- whep:::.grafs_prod_destiny_legacy(restr_flows)
+  expect_equal(whep::whep_data_access(leg_r), "restricted")
+
+  sn_r <- whep:::.calculate_semi_nat_feed_share(leg_r)
+  expect_equal(whep::whep_data_access(sn_r), "restricted")
+})

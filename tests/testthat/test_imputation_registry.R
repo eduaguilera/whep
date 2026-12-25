@@ -266,3 +266,48 @@ testthat::test_that("registry readers validate paths and arguments cleanly", {
   testthat::expect_error(validate_imputation_registries(strict = "yes"))
   testthat::expect_error(validate_imputation_registries(methods = "not_a_df"))
 })
+
+testthat::test_that("registry readers handle 0-row CSVs, fresh custom paths, and DT inputs", {
+  tf <- tempfile(fileext = ".csv")
+  on.exit(unlink(tf), add = TRUE)
+
+  # 0-row header-only flag_reliability CSV preserves typed empty columns.
+  writeLines("flag,obs_sd_log,tier,basis", tf)
+  rel0 <- read_flag_reliability(path = tf)
+  testthat::expect_s3_class(rel0, "tbl_df")
+  testthat::expect_equal(nrow(rel0), 0L)
+  testthat::expect_type(rel0$flag, "character")
+  testthat::expect_type(rel0$obs_sd_log, "double")
+  testthat::expect_type(rel0$precision_weight, "double")
+
+  # Overwriting a custom path is never served stale from cache.
+  writeLines(c("flag,obs_sd_log,tier,basis", "A,0.05,official,test1"), tf)
+  rel1 <- read_flag_reliability(path = tf)
+  testthat::expect_equal(rel1$obs_sd_log, 0.05)
+
+  writeLines(c("flag,obs_sd_log,tier,basis", "A,0.20,estimated,test2"), tf)
+  rel2 <- read_flag_reliability(path = tf)
+  testthat::expect_equal(rel2$obs_sd_log, 0.20)
+
+  # 0-row imputation_catalogue CSV keeps exact column types.
+  writeLines(
+    paste(
+      "method_id,method_family,whep_function,implementation_status,domains,",
+      "gap_regimes,required_covariates,native_uncertainty,",
+      "preserves_nonnegativity,polity_aware,default_priority,reference",
+      sep = ""
+    ),
+    tf
+  )
+  cat0 <- read_imputation_catalogue(path = tf)
+  testthat::expect_equal(nrow(cat0), 0L)
+  testthat::expect_type(cat0$native_uncertainty, "logical")
+  testthat::expect_type(cat0$default_priority, "integer")
+
+  # validate_imputation_registries preserves caller data.table immutability.
+  dt_m <- data.table::as.data.table(read_imputation_methods())
+  snap_m <- serialize(dt_m, NULL)
+  rep <- validate_imputation_registries(methods = dt_m)
+  testthat::expect_identical(serialize(dt_m, NULL), snap_m)
+  testthat::expect_true(all(rep$status == "pass"))
+})

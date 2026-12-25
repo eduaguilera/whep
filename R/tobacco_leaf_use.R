@@ -139,25 +139,38 @@ diagnose_tobacco_manufacturing <- function(
     min_year = min_year,
     include_unreported = include_unreported
   )
-  pol_df <- .ensure_polity_key(cbs_new, area_col = NULL)
+  pol_vec <- .tobacco_resolve_polity_vec(cbs_new, area_col = NULL)
   tob_codes <- c(.tobacco_leaf_code, .tobacco_product_codes)
-  keep <- pol_df[["item_cbs_code"]] %in%
-    tob_codes &
-    !is.na(pol_df[["polity_code"]]) &
-    !is.na(pol_df[["year"]])
-  if (!is.null(min_year)) {
-    keep <- keep & pol_df[["year"]] >= min_year
+  tob_idx <- which(cbs_new[["item_cbs_code"]] %in% tob_codes)
+  if (length(tob_idx) == 0L) {
+    return(whep_carry_access(
+      .tobacco_diag_empty(leaf_ratio, min_year, include_unreported),
+      cbs_new
+    ))
   }
-  if (!any(keep)) {
-    return(.tobacco_diag_empty(leaf_ratio, min_year, include_unreported))
+  yr_sub <- cbs_new[["year"]][tob_idx]
+  pol_sub <- pol_vec[tob_idx]
+  valid <- !is.na(pol_sub) & !is.na(yr_sub)
+  if (!is.null(min_year)) {
+    valid <- valid & yr_sub >= min_year
+  }
+  keep_idx <- tob_idx[valid]
+  if (length(keep_idx) == 0L) {
+    return(whep_carry_access(
+      .tobacco_diag_empty(leaf_ratio, min_year, include_unreported),
+      cbs_new
+    ))
   }
 
-  sub_cols <- intersect(
-    c("year", "polity_code", "item_cbs_code", "element", "value", "unit"),
-    names(pol_df)
-  )
-  tob_dt <- data.table::setDT(as.list(pol_df)[sub_cols])[keep]
-  if (rlang::has_name(tob_dt, "unit")) {
+  tob_dt <- data.table::setDT(list(
+    year = cbs_new[["year"]][keep_idx],
+    polity_code = pol_vec[keep_idx],
+    item_cbs_code = cbs_new[["item_cbs_code"]][keep_idx],
+    element = cbs_new[["element"]][keep_idx],
+    value = cbs_new[["value"]][keep_idx]
+  ))
+  if (rlang::has_name(cbs_new, "unit")) {
+    data.table::set(tob_dt, j = "unit", value = cbs_new[["unit"]][keep_idx])
     .abort_if_units_mixed(tob_dt, "cbs_new")
   }
 
@@ -186,7 +199,7 @@ diagnose_tobacco_manufacturing <- function(
     min_year = min_year,
     include_unreported = include_unreported
   )
-  out
+  whep_carry_access(out, cbs_new)
 }
 
 .tobacco_leaf_use_choices <- function() {
@@ -277,92 +290,120 @@ diagnose_tobacco_manufacturing <- function(
   out
 }
 
+.tobacco_resolve_polity_vec <- function(df, area_col = NULL) {
+  if (.has_populated_polity_key(df, "polity_code")) {
+    vec <- df[["polity_code"]]
+    .validate_polity_key_vec(vec, "polity_code")
+    if (!anyNA(vec)) {
+      return(vec)
+    }
+    filled <- .ensure_polity_key(df, area_col = area_col)
+    return(filled[["polity_code"]])
+  }
+  if (.has_populated_polity_key(df, "reporting_polity_code")) {
+    vec <- df[["reporting_polity_code"]]
+    .validate_polity_key_vec(vec, "reporting_polity_code")
+    if (!anyNA(vec)) {
+      return(vec)
+    }
+    filled <- .ensure_polity_key(df, area_col = area_col)
+    return(filled[["polity_code"]])
+  }
+  filled <- .ensure_polity_key(df, area_col = area_col)
+  filled[["polity_code"]]
+}
+
 .tobacco_diag_aggregate <- function(tob_dt, leaf_ratio) {
-  leaf_code <- .tobacco_leaf_code
-  prod_codes <- .tobacco_product_codes
-  raw <- tob_dt[,
-    .(
-      leaf_production = sum(
-        value[item_cbs_code == leaf_code & element == "production"],
-        na.rm = TRUE
-      ),
-      leaf_import = sum(
-        value[item_cbs_code == leaf_code & element == "import"],
-        na.rm = TRUE
-      ),
-      leaf_export = sum(
-        value[item_cbs_code == leaf_code & element == "export"],
-        na.rm = TRUE
-      ),
-      leaf_other_uses = sum(
-        value[item_cbs_code == leaf_code & element == "other_uses"],
-        na.rm = TRUE
-      ),
-      manuf_production = sum(
-        value[item_cbs_code %in% prod_codes & element == "production"],
-        na.rm = TRUE
-      ),
-      manuf_import = sum(
-        value[item_cbs_code %in% prod_codes & element == "import"],
-        na.rm = TRUE
-      ),
-      manuf_export = sum(
-        value[item_cbs_code %in% prod_codes & element == "export"],
-        na.rm = TRUE
-      ),
-      manuf_other_uses = sum(
-        value[item_cbs_code %in% prod_codes & element == "other_uses"],
-        na.rm = TRUE
-      ),
-      manuf_codes = paste(
-        sort(unique(as.integer(
-          item_cbs_code[
-            item_cbs_code %in%
-              prod_codes &
-              element == "production" &
-              !is.na(value) &
-              value > 0
-          ]
-        ))),
-        collapse = ","
-      )
-    ),
-    by = c("year", "polity_code")
+  ic <- tob_dt[["item_cbs_code"]]
+  el <- tob_dt[["element"]]
+  val <- as.double(tob_dt[["value"]])
+
+  is_leaf <- !is.na(ic) & ic == .tobacco_leaf_code
+  is_828 <- !is.na(ic) & ic == 828L
+  is_829 <- !is.na(ic) & ic == 829L
+  is_831 <- !is.na(ic) & ic == 831L
+  is_manuf <- is_828 | is_829 | is_831
+
+  is_prod <- !is.na(el) & el == "production"
+  is_imp <- !is.na(el) & el == "import"
+  is_exp <- !is.na(el) & el == "export"
+  is_oth <- !is.na(el) & el == "other_uses"
+  pos_prod <- is_prod & !is.na(val) & val > 0
+
+  work <- data.table::setDT(list(
+    year = tob_dt[["year"]],
+    polity_code = tob_dt[["polity_code"]],
+    leaf_production = data.table::fifelse(is_leaf & is_prod, val, NA_real_),
+    leaf_import = data.table::fifelse(is_leaf & is_imp, val, NA_real_),
+    leaf_export = data.table::fifelse(is_leaf & is_exp, val, NA_real_),
+    leaf_other_uses = data.table::fifelse(is_leaf & is_oth, val, NA_real_),
+    manuf_production = data.table::fifelse(is_manuf & is_prod, val, NA_real_),
+    manuf_import = data.table::fifelse(is_manuf & is_imp, val, NA_real_),
+    manuf_export = data.table::fifelse(is_manuf & is_exp, val, NA_real_),
+    manuf_other_uses = data.table::fifelse(is_manuf & is_oth, val, NA_real_),
+    b828 = as.integer(is_828 & pos_prod),
+    b829 = as.integer(is_829 & pos_prod),
+    b831 = as.integer(is_831 & pos_prod)
+  ))
+  sum_cols <- setdiff(names(work), c("year", "polity_code"))
+  raw <- work[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("year", "polity_code"),
+    .SDcols = sum_cols
   ]
 
-  manuf_net_outflow <- (raw$manuf_export + raw$manuf_other_uses) -
-    raw$manuf_import
-  implied_leaf <- raw$manuf_production * leaf_ratio
-  leaf_pos <- pmax(raw$leaf_other_uses, 0)
+  code_lut <- c(
+    "",
+    "828",
+    "829",
+    "828,829",
+    "831",
+    "828,831",
+    "829,831",
+    "828,829,831"
+  )
+  bit_idx <- as.integer(raw[["b828"]] > 0L) +
+    2L * as.integer(raw[["b829"]] > 0L) +
+    4L * as.integer(raw[["b831"]] > 0L) +
+    1L
+  manuf_codes <- code_lut[bit_idx]
+
+  manuf_net_outflow <- (raw[["manuf_export"]] + raw[["manuf_other_uses"]]) -
+    raw[["manuf_import"]]
+  implied_leaf <- raw[["manuf_production"]] * leaf_ratio
+  leaf_pos <- pmax(raw[["leaf_other_uses"]], 0)
   deducted <- pmin(leaf_pos, implied_leaf)
   uncovered <- pmax(implied_leaf - leaf_pos, 0)
-  net_after <- pmax(raw$leaf_other_uses - implied_leaf, 0)
-  phantom_raw <- (raw$leaf_other_uses +
-    raw$manuf_other_uses +
-    raw$leaf_export +
-    raw$manuf_export) -
-    (raw$leaf_production + raw$leaf_import + raw$manuf_import)
+  net_after <- pmax(raw[["leaf_other_uses"]] - implied_leaf, 0)
+  phantom_raw <- (raw[["leaf_other_uses"]] +
+    raw[["manuf_other_uses"]] +
+    raw[["leaf_export"]] +
+    raw[["manuf_export"]]) -
+    (raw[["leaf_production"]] + raw[["leaf_import"]] + raw[["manuf_import"]])
   phantom_after <- phantom_raw - deducted
-  mechanism <- ifelse(
-    raw$manuf_production > 0,
+  mechanism <- data.table::fifelse(
+    raw[["manuf_production"]] > 0,
     "reported_production",
     "unreported_net_outflow"
   )
 
-  tibble::tibble(
-    year = as.integer(raw$year),
-    polity_code = as.character(raw$polity_code),
-    leaf_production = as.double(raw$leaf_production),
-    leaf_other_uses = as.double(raw$leaf_other_uses),
-    manuf_production = as.double(raw$manuf_production),
-    manuf_net_outflow = as.double(manuf_net_outflow),
-    deducted_other_uses = as.double(deducted),
-    uncovered_manuf_production = as.double(uncovered),
-    net_leaf_other_uses_after = as.double(net_after),
-    implied_phantom_withdrawal = as.double(phantom_raw),
-    phantom_withdrawal_after = as.double(phantom_after),
-    manuf_codes = as.character(raw$manuf_codes),
-    source_mechanism = as.character(mechanism)
+  tibble::new_tibble(
+    list(
+      year = as.integer(raw[["year"]]),
+      polity_code = as.character(raw[["polity_code"]]),
+      leaf_production = as.double(raw[["leaf_production"]]),
+      leaf_other_uses = as.double(raw[["leaf_other_uses"]]),
+      manuf_production = as.double(raw[["manuf_production"]]),
+      manuf_net_outflow = as.double(manuf_net_outflow),
+      deducted_other_uses = as.double(deducted),
+      uncovered_manuf_production = as.double(uncovered),
+      net_leaf_other_uses_after = as.double(net_after),
+      implied_phantom_withdrawal = as.double(phantom_raw),
+      phantom_withdrawal_after = as.double(phantom_after),
+      manuf_codes = manuf_codes,
+      source_mechanism = mechanism
+    ),
+    nrow = nrow(raw)
   )
 }
 
@@ -419,36 +460,84 @@ diagnose_tobacco_manufacturing <- function(
   if (method == "as_published" || nrow(cbs_new) == 0L) {
     return(cbs_new)
   }
-  dt <- data.table::copy(data.table::as.data.table(cbs_new))
-  orig_cols <- names(dt)
-  dt <- data.table::as.data.table(.ensure_polity_key(dt))
-  manufactured <- dt[
-    item_cbs_code %in% .tobacco_product_codes & element == "production",
-    .(manufactured = sum(value, na.rm = TRUE) * leaf_ratio),
-    by = c("polity_code", "year")
-  ]
-  is_leaf_use <- dt$item_cbs_code == .tobacco_leaf_code &
-    dt$element == "other_uses"
-  leaf <- manufactured[
-    dt[is_leaf_use],
-    on = c("polity_code", "year")
-  ]
-  # Polities with no manufactured production keep their leaf use: zero is the
-  # absence of a production row, not a fill.
-  leaf[is.na(manufactured), manufactured := 0]
-  leaf[
-    manufactured > 0,
-    `:=`(value = pmax(value - manufactured, 0))
-  ]
-  if ("fao_flag" %in% names(leaf)) {
-    leaf[manufactured > 0, fao_flag := NA_character_]
-  }
-  leaf[, manufactured := NULL]
-  data.table::rbindlist(
-    list(
-      dt[!is_leaf_use, orig_cols, with = FALSE],
-      leaf[, orig_cols, with = FALSE]
-    ),
-    use.names = TRUE
+
+  pol_vec <- .tobacco_resolve_polity_vec(cbs_new, area_col = "area_code")
+  ic <- cbs_new[["item_cbs_code"]]
+  el <- cbs_new[["element"]]
+  is_leaf_use <- !is.na(ic) &
+    ic == .tobacco_leaf_code &
+    !is.na(el) &
+    el == "other_uses"
+  leaf_idx <- which(is_leaf_use)
+  manuf_idx <- which(
+    ic %in% .tobacco_product_codes & !is.na(el) & el == "production"
   )
+
+  if (length(leaf_idx) == 0L) {
+    out <- if (data.table::is.data.table(cbs_new)) {
+      data.table::copy(cbs_new)
+    } else {
+      data.table::as.data.table(cbs_new)
+    }
+    if (rlang::has_name(out, "polity_code") && anyNA(out[["polity_code"]])) {
+      data.table::set(out, j = "polity_code", value = pol_vec)
+    }
+    return(whep_carry_access(out, cbs_new))
+  }
+
+  # Match exact baseline row order (non-leaf rows then leaf rows) in one copy.
+  ord <- c(which(!is_leaf_use), leaf_idx)
+  out <- if (data.table::is.data.table(cbs_new)) {
+    cbs_new[ord]
+  } else {
+    data.table::setDT(lapply(cbs_new, `[`, ord))
+  }
+  if (rlang::has_name(out, "polity_code") && anyNA(out[["polity_code"]])) {
+    data.table::set(out, j = "polity_code", value = pol_vec[ord])
+  }
+
+  if (length(manuf_idx) > 0L) {
+    yr_col <- cbs_new[["year"]]
+    m_dt <- data.table::setDT(list(
+      polity_code = pol_vec[manuf_idx],
+      year = yr_col[manuf_idx],
+      value = as.double(cbs_new[["value"]][manuf_idx])
+    ))
+    m_agg <- m_dt[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("polity_code", "year"),
+      .SDcols = "value"
+    ]
+    l_keys <- data.table::setDT(list(
+      polity_code = pol_vec[leaf_idx],
+      year = yr_col[leaf_idx]
+    ))
+    m_pos <- m_agg[l_keys, on = c("polity_code", "year"), which = TRUE]
+    manuf_v <- m_agg[["value"]][m_pos] * leaf_ratio
+    manuf_v[is.na(manuf_v)] <- 0
+    pos <- manuf_v > 0
+    if (any(pos)) {
+      tail_start <- nrow(out) - length(leaf_idx) + 1L
+      upd_rows <- tail_start - 1L + which(pos)
+      if (!is.double(out[["value"]])) {
+        data.table::set(out, j = "value", value = as.double(out[["value"]]))
+      }
+      old_v <- as.double(cbs_new[["value"]][leaf_idx[pos]])
+      data.table::set(
+        out,
+        i = upd_rows,
+        j = "value",
+        value = pmax(old_v - manuf_v[pos], 0)
+      )
+      if ("fao_flag" %in% names(out)) {
+        data.table::set(
+          out,
+          i = upd_rows,
+          j = "fao_flag",
+          value = NA_character_
+        )
+      }
+    }
+  }
+  whep_carry_access(out, cbs_new)
 }

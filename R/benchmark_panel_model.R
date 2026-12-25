@@ -166,7 +166,7 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   }
 
   if (nrow(cells) == 0L) {
-    return(tibble::tibble(
+    empty <- tibble::tibble(
       method = character(0),
       gap_position = character(0),
       n_cells = integer(0),
@@ -174,28 +174,66 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
       rel_sd = numeric(0),
       raw_coverage = numeric(0),
       calibrated_coverage = numeric(0)
-    ))
+    )
+    return(whep_carry_access(empty, cells))
   }
 
-  grp_key <- paste0(cells$method, "\x1f", cells$gap_position)
-  grp_ids <- unique(grp_key)
-  grp_split <- split(seq_len(nrow(cells)), grp_key)
+  m_vec <- as.character(cells[["method"]])
+  gp_vec <- as.character(cells[["gap_position"]])
+  err_all <- as.numeric(cells[["abs_log_err"]])
+  sd_all <- as.numeric(cells[["sd_log"]])
+
+  ord_idx <- order(m_vec, gp_vec, method = "radix", na.last = TRUE)
+  m_ord <- m_vec[ord_idx]
+  gp_ord <- gp_vec[ord_idx]
+  n_tot <- length(ord_idx)
+  chg <- if (n_tot > 1L) {
+    c(
+      1L,
+      which(.bm_vec_changed(m_ord) | .bm_vec_changed(gp_ord)) + 1L
+    )
+  } else {
+    1L
+  }
+  ends <- c(chg[-1L] - 1L, n_tot)
+  n_grp <- length(chg)
   z_nom <- stats::qnorm(0.5 + level / 2)
 
-  rows <- vector("list", length(grp_ids))
-  for (i in seq_along(grp_ids)) {
-    idx <- grp_split[[grp_ids[[i]]]]
-    rows[[i]] <- .bm_calibrate_group(
-      cells[idx, , drop = FALSE],
+  n_cells_v <- integer(n_grp)
+  scale_v <- rep(NA_real_, n_grp)
+  rel_sd_v <- rep(NA_real_, n_grp)
+  raw_cov_v <- rep(NA_real_, n_grp)
+  cal_cov_v <- rep(NA_real_, n_grp)
+
+  for (i in seq_len(n_grp)) {
+    idx <- ord_idx[seq.int(chg[[i]], ends[[i]])]
+    res <- .bm_calibrate_vecs(
+      err = err_all[idx],
+      sd_l = sd_all[idx],
       level = level,
       min_cells = min_cells,
       z_nom = z_nom
     )
+    n_cells_v[[i]] <- res$n_cells
+    scale_v[[i]] <- res$scale_factor
+    rel_sd_v[[i]] <- res$rel_sd
+    raw_cov_v[[i]] <- res$raw_coverage
+    cal_cov_v[[i]] <- res$calibrated_coverage
   }
 
-  data.table::rbindlist(rows) |>
-    .panel_as_tibble() |>
-    dplyr::arrange(.data$method, .data$gap_position)
+  out <- tibble::new_tibble(
+    list(
+      method = m_ord[chg],
+      gap_position = gp_ord[chg],
+      n_cells = n_cells_v,
+      scale_factor = scale_v,
+      rel_sd = rel_sd_v,
+      raw_coverage = raw_cov_v,
+      calibrated_coverage = cal_cov_v
+    ),
+    nrow = n_grp
+  )
+  whep_carry_access(out, cells)
 }
 
 .bm_validate_methods <- function(methods) {
@@ -327,14 +365,20 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
     return(.bm_empty_benchmark(sorted, time_nm, .by))
   }
 
-  scored <- data.table::rbindlist(non_empty) |> .panel_as_tibble()
-  if (nrow(scored) == 0L) {
+  scored_dt <- data.table::rbindlist(non_empty)
+  if (nrow(scored_dt) == 0L) {
     return(.bm_empty_benchmark(sorted, time_nm, .by))
   }
 
-  summary_tbl <- .bm_build_summary(scored)
-  by_dist_tbl <- .bm_build_by_distance(scored, opt$tolerance_log)
-  horizon_tbl <- .bm_build_horizon_caps(by_dist_tbl, summary_tbl)
+  summary_tbl <- whep_carry_access(.bm_build_summary(scored_dt), data)
+  by_dist_tbl <- whep_carry_access(
+    .bm_build_by_distance(scored_dt, opt$tolerance_log),
+    data
+  )
+  horizon_tbl <- whep_carry_access(
+    .bm_build_horizon_caps(by_dist_tbl, summary_tbl),
+    data
+  )
 
   key_cols <- c(.by, time_nm)
   cell_cols <- c(
@@ -350,7 +394,13 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
     "std_err",
     "covered"
   )
-  cell_errors <- scored |> dplyr::select(dplyr::all_of(cell_cols))
+  cell_errors <- whep_carry_access(
+    tibble::new_tibble(
+      as.list(scored_dt)[cell_cols],
+      nrow = nrow(scored_dt)
+    ),
+    data
+  )
 
   structure(
     list(
@@ -364,6 +414,7 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
 }
 
 .bm_prepare_series_info <- function(sorted, val_nm, .by, opt) {
+  n_rows <- nrow(sorted)
   val_vec <- as.numeric(sorted[[val_nm]])
   is_pos <- is.finite(val_vec) & val_vec > 0
 
@@ -374,16 +425,16 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
     is_pos <- is_pos & (is.na(st_vec) | !(st_vec %in% excl))
   }
 
-  s_id <- .panel_make_key(sorted, .by)
-  s_ids <- unique(s_id)
-  s_rows <- split(seq_len(nrow(sorted)), s_id)
+  log_val <- rep(NA_real_, n_rows)
+  log_val[is_pos] <- log(val_vec[is_pos])
 
-  pos_by_series <- vector("list", length(s_ids))
-  names(pos_by_series) <- s_ids
-  for (sid in s_ids) {
-    r_idx <- s_rows[[sid]]
-    pos_by_series[[sid]] <- r_idx[is_pos[r_idx]]
+  s_id <- .panel_make_key(sorted, .by)
+  run_starts <- if (n_rows > 1L) {
+    c(1L, which(.bm_vec_changed(s_id)) + 1L)
+  } else {
+    1L
   }
+  contiguous <- anyDuplicated(s_id[run_starts]) == 0L
 
   peer_by <- opt$model_options$peer_by
   has_peer <- !is.null(peer_by) &&
@@ -392,17 +443,53 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   peer_id <- if (has_peer) {
     .panel_make_key(sorted, peer_by)
   } else {
-    rep("__all__", nrow(sorted))
+    rep("__all__", n_rows)
   }
-  first_row <- vapply(s_rows[s_ids], `[`, integer(1L), 1L)
+
+  if (contiguous) {
+    s_ids <- s_id[run_starts]
+    n_ser <- length(s_ids)
+    s_ends <- c(run_starts[-1L] - 1L, n_rows)
+    ser_idx <- rep.int(seq_len(n_ser), s_ends - run_starts + 1L)
+    pos_rows <- which(is_pos)
+    n_pos <- tabulate(ser_idx[pos_rows], nbins = n_ser)
+    pos_ends <- cumsum(n_pos)
+    pos_starts <- pos_ends - n_pos + 1L
+    series_peer <- peer_id[run_starts]
+    names(series_peer) <- s_ids
+
+    return(list(
+      contiguous = TRUE,
+      series_ids = s_ids,
+      series_starts = run_starts,
+      series_ends = s_ends,
+      pos_rows = pos_rows,
+      pos_starts = pos_starts,
+      pos_ends = pos_ends,
+      n_pos = n_pos,
+      series_peer = series_peer,
+      val_vec = val_vec,
+      log_val = log_val
+    ))
+  }
+
+  s_ids <- unique(s_id)
+  s_rows <- split(seq_len(n_rows), s_id)[s_ids]
+  pos_by_series <- lapply(s_rows, function(r_idx) r_idx[is_pos[r_idx]])
+  n_pos <- lengths(pos_by_series)
+  first_row <- vapply(s_rows, `[`, integer(1L), 1L)
   series_peer <- peer_id[first_row]
   names(series_peer) <- s_ids
 
   list(
+    contiguous = FALSE,
     series_ids = s_ids,
+    s_rows = s_rows,
     pos_by_series = pos_by_series,
+    n_pos = unname(n_pos),
     series_peer = series_peer,
-    val_vec = val_vec
+    val_vec = val_vec,
+    log_val = log_val
   )
 }
 
@@ -416,26 +503,46 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   )
 }
 
-.bm_select_mask_rows <- function(pos_idx, val_vec, scenario, mask_len) {
-  n_pos <- length(pos_idx)
-  if (identical(scenario, "backcast")) {
-    return(pos_idx[seq_len(mask_len)])
+.bm_vec_changed <- function(x) {
+  n <- length(x)
+  if (n <= 1L) {
+    return(logical(0L))
   }
-  if (identical(scenario, "mnar_trough")) {
-    return(.bm_trough_window(pos_idx, val_vec, mask_len))
-  }
-  start_p <- as.integer(floor((n_pos - mask_len) / 2) + 1L)
-  pos_idx[seq.int(start_p, start_p + mask_len - 1L)]
+  a <- x[-1L]
+  b <- x[-n]
+  na_a <- is.na(a)
+  na_b <- is.na(b)
+  (na_a != na_b) | (!na_a & !na_b & a != b)
 }
 
-.bm_trough_window <- function(pos_idx, val_vec, mask_len) {
+.bm_mask_start_pos <- function(pos_idx, val_vec, scenario, mask_len) {
+  n_pos <- length(pos_idx)
+  if (identical(scenario, "backcast")) {
+    return(1L)
+  }
+  if (identical(scenario, "mnar_trough")) {
+    return(.bm_trough_start(pos_idx, val_vec, mask_len))
+  }
+  as.integer(floor((n_pos - mask_len) / 2) + 1L)
+}
+
+.bm_trough_start <- function(pos_idx, val_vec, mask_len) {
   n_pos <- length(pos_idx)
   vals <- val_vec[pos_idx]
   cs <- c(0, cumsum(vals))
   starts <- seq.int(2L, n_pos - mask_len)
   win_means <- (cs[starts + mask_len] - cs[starts]) / mask_len
-  best_start <- starts[[which.min(win_means)]]
-  pos_idx[seq.int(best_start, best_start + mask_len - 1L)]
+  starts[[which.min(win_means)]]
+}
+
+.bm_select_mask_rows <- function(pos_idx, val_vec, scenario, mask_len) {
+  st_p <- .bm_mask_start_pos(pos_idx, val_vec, scenario, mask_len)
+  pos_idx[seq.int(st_p, st_p + mask_len - 1L)]
+}
+
+.bm_trough_window <- function(pos_idx, val_vec, mask_len) {
+  st_p <- .bm_trough_start(pos_idx, val_vec, mask_len)
+  pos_idx[seq.int(st_p, st_p + mask_len - 1L)]
 }
 
 .bm_assign_folds <- function(elig_ids, series_peer, max_folds = 5L) {
@@ -468,37 +575,46 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   mask_len <- .bm_scenario_len(scenario, opt)
   min_need <- max(opt$min_obs, mask_len + 6L)
 
-  pos_map <- series_info$pos_by_series
-  n_pos_vec <- vapply(pos_map, length, integer(1L))
-  elig_ids <- names(n_pos_vec)[n_pos_vec >= min_need]
-  if (length(elig_ids) == 0L) {
+  elig_k <- which(series_info$n_pos >= min_need)
+  if (length(elig_k) == 0L) {
     return(NULL)
   }
 
-  if (!is.null(opt$max_series) && length(elig_ids) > opt$max_series) {
-    picked <- sample(seq_along(elig_ids), size = opt$max_series)
-    elig_ids <- elig_ids[sort(picked)]
+  if (!is.null(opt$max_series) && length(elig_k) > opt$max_series) {
+    picked <- sample(seq_along(elig_k), size = opt$max_series)
+    elig_k <- elig_k[sort(picked)]
   }
 
-  mask_by_series <- vector("list", length(elig_ids))
+  elig_ids <- series_info$series_ids[elig_k]
+  n_elig <- length(elig_k)
+  mask_by_series <- vector("list", n_elig)
   names(mask_by_series) <- elig_ids
-  scale_by_series <- numeric(length(elig_ids))
+  scale_by_series <- numeric(n_elig)
   names(scale_by_series) <- elig_ids
 
-  for (sid in elig_ids) {
-    pos_idx <- pos_map[[sid]]
-    m_rows <- .bm_select_mask_rows(
-      pos_idx = pos_idx,
-      val_vec = series_info$val_vec,
-      scenario = scenario,
-      mask_len = mask_len
-    )
-    mask_by_series[[sid]] <- m_rows
+  val_vec <- series_info$val_vec
+  log_val <- series_info$log_val
+  is_contig <- isTRUE(series_info$contiguous)
+  if (is_contig) {
+    pos_rows <- series_info$pos_rows
+    pos_starts <- series_info$pos_starts
+    pos_ends <- series_info$pos_ends
+  }
 
-    train_rows <- setdiff(pos_idx, m_rows)
-    y_train <- series_info$val_vec[train_rows]
-    scale_val <- mean(abs(diff(log(y_train))))
-    scale_by_series[[sid]] <- if (is.finite(scale_val) && scale_val > 1e-12) {
+  for (idx in seq_len(n_elig)) {
+    k <- elig_k[[idx]]
+    pos_idx <- if (is_contig) {
+      pos_rows[seq.int(pos_starts[[k]], pos_ends[[k]])]
+    } else {
+      series_info$pos_by_series[[k]]
+    }
+    st_p <- .bm_mask_start_pos(pos_idx, val_vec, scenario, mask_len)
+    m_pos <- seq.int(st_p, st_p + mask_len - 1L)
+    mask_by_series[[idx]] <- pos_idx[m_pos]
+
+    y_log_train <- log_val[pos_idx[-m_pos]]
+    scale_val <- mean(abs(diff(y_log_train)))
+    scale_by_series[[idx]] <- if (is.finite(scale_val) && scale_val > 1e-12) {
       scale_val
     } else {
       NA_real_
@@ -506,6 +622,7 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   }
 
   peer_folds <- .bm_assign_folds(elig_ids, series_info$series_peer)
+  elig_pos_map <- stats::setNames(elig_k, elig_ids)
   method_res <- vector("list", length(methods))
   for (j in seq_along(methods)) {
     m <- methods[[j]]
@@ -516,6 +633,8 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
     }
     method_res[[j]] <- .bm_eval_method(
       sorted = sorted,
+      series_info = series_info,
+      elig_pos_map = elig_pos_map,
       folds = folds,
       mask_by_series = mask_by_series,
       scale_by_series = scale_by_series,
@@ -547,6 +666,8 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
 
 .bm_eval_method <- function(
   sorted,
+  series_info,
+  elig_pos_map,
   folds,
   mask_by_series,
   scale_by_series,
@@ -561,14 +682,37 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   val_sym <- rlang::sym(val_nm)
   time_sym <- rlang::sym(time_nm)
 
+  can_subset <- isTRUE(series_info$contiguous) &&
+    !is.null(.by) &&
+    !(method %in% c("ssm_peer", "donor_share")) &&
+    !(identical(method, "ssm_proxy") && !is.null(call_opts$peer_by)) &&
+    is.null(call_opts$proxy_sd_col)
+  n_total_ser <- length(series_info$series_ids)
+
   fold_scores <- vector("list", length(folds))
   for (f_idx in seq_along(folds)) {
     f_sids <- folds[[f_idx]]
-    m_rows <- unlist(mask_by_series[f_sids], use.names = FALSE)
-    s_rep <- rep(f_sids, lengths(mask_by_series[f_sids]))
+    m_list <- mask_by_series[f_sids]
+    m_lens <- lengths(m_list)
+    m_rows <- unlist(m_list, use.names = FALSE)
+    s_rep <- rep(f_sids, m_lens)
 
-    masked_df <- sorted
-    masked_df[[val_nm]][m_rows] <- NA_real_
+    if (can_subset && length(f_sids) < n_total_ser) {
+      f_k <- unname(elig_pos_map[f_sids])
+      starts <- series_info$series_starts[f_k]
+      ends <- series_info$series_ends[f_k]
+      sub_lens <- ends - starts + 1L
+      sub_rows <- sequence(sub_lens, from = starts)
+      cum_off <- c(0L, cumsum(sub_lens)[-length(sub_lens)])
+      m_local <- m_rows - rep.int(starts - cum_off - 1L, m_lens)
+
+      masked_df <- sorted[sub_rows, , drop = FALSE]
+      masked_df[[val_nm]][m_local] <- NA_real_
+    } else {
+      m_local <- m_rows
+      masked_df <- sorted
+      masked_df[[val_nm]][m_rows] <- NA_real_
+    }
 
     imp <- impute_whep_panel(
       data = masked_df,
@@ -583,6 +727,7 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
       imp = imp,
       sorted = sorted,
       m_rows = m_rows,
+      m_local = m_local,
       s_rep = s_rep,
       scale_by_series = scale_by_series,
       scenario = scenario,
@@ -600,6 +745,7 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   imp,
   sorted,
   m_rows,
+  m_local,
   s_rep,
   scale_by_series,
   scenario,
@@ -609,12 +755,12 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   .by
 ) {
   truth <- as.numeric(sorted[[val_nm]][m_rows])
-  est <- as.numeric(imp$value_estimate[m_rows])
-  sd_log <- as.numeric(imp$sd_log[m_rows])
-  lower <- as.numeric(imp$lower[m_rows])
-  upper <- as.numeric(imp$upper[m_rows])
-  dist <- as.integer(imp$distance[m_rows])
-  gap_pos <- as.character(imp$gap_position[m_rows])
+  est <- as.numeric(imp[["value_estimate"]][m_local])
+  sd_log <- as.numeric(imp[["sd_log"]][m_local])
+  lower <- as.numeric(imp[["lower"]][m_local])
+  upper <- as.numeric(imp[["upper"]][m_local])
+  dist <- as.integer(imp[["distance"]][m_local])
+  gap_pos <- as.character(imp[["gap_position"]][m_local])
 
   ok_log <- is.finite(truth) & truth > 0 & is.finite(est) & est > 0
   log_err <- rep(NA_real_, length(m_rows))
@@ -637,31 +783,28 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   width_log[has_w] <- log(upper[has_w] / lower[has_w])
 
   key_cols <- c(.by, time_nm)
-  out <- data.table::data.table(
-    scenario = rep(scenario, length(m_rows)),
-    method = rep(method, length(m_rows))
+  n_m <- length(m_rows)
+  lst <- list(
+    scenario = rep.int(scenario, n_m),
+    method = rep.int(method, n_m)
   )
   for (col in key_cols) {
-    data.table::set(out, j = col, value = sorted[[col]][m_rows])
+    lst[[col]] <- sorted[[col]][m_rows]
   }
-  data.table::set(out, j = "..series_id", value = s_rep)
-  data.table::set(
-    out,
-    j = "..naive_scale",
-    value = unname(scale_by_series[s_rep])
-  )
-  data.table::set(out, j = "gap_position", value = gap_pos)
-  data.table::set(out, j = "distance", value = dist)
-  data.table::set(out, j = "truth", value = truth)
-  data.table::set(out, j = "estimate", value = est)
-  data.table::set(out, j = "sd_log", value = sd_log)
-  data.table::set(out, j = "log_err", value = log_err)
-  data.table::set(out, j = "abs_log_err", value = abs_err)
-  data.table::set(out, j = "std_err", value = std_err)
-  data.table::set(out, j = "crps", value = crps)
-  data.table::set(out, j = "covered", value = covered)
-  data.table::set(out, j = "width_log", value = width_log)
-  out
+  lst[["..series_id"]] <- s_rep
+  lst[["..naive_scale"]] <- unname(scale_by_series[s_rep])
+  lst[["gap_position"]] <- gap_pos
+  lst[["distance"]] <- dist
+  lst[["truth"]] <- truth
+  lst[["estimate"]] <- est
+  lst[["sd_log"]] <- sd_log
+  lst[["log_err"]] <- log_err
+  lst[["abs_log_err"]] <- abs_err
+  lst[["std_err"]] <- std_err
+  lst[["crps"]] <- crps
+  lst[["covered"]] <- covered
+  lst[["width_log"]] <- width_log
+  data.table::setDT(lst)
 }
 
 .bm_gaussian_crps <- function(log_err, sd_log) {
@@ -676,51 +819,93 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   out
 }
 
-.bm_build_summary <- function(scored) {
-  grp_key <- paste0(scored$scenario, "\x1f", scored$method)
-  grp_ids <- unique(grp_key)
-  grp_split <- split(seq_len(nrow(scored)), grp_key)
-
-  rows <- vector("list", length(grp_ids))
-  for (i in seq_along(grp_ids)) {
-    g <- scored[grp_split[[grp_ids[[i]]]], , drop = FALSE]
-    s_split <- split(seq_len(nrow(g)), g$..series_id)
-    s_mase <- numeric(length(s_split))
-    for (k in seq_along(s_split)) {
-      s_idx <- s_split[[k]]
-      sc_val <- g$..naive_scale[[s_idx[[1L]]]]
-      mae_s <- .bm_safe_mean(g$abs_log_err[s_idx])
-      s_mase[[k]] <- if (is.finite(sc_val) && sc_val > 0 && is.finite(mae_s)) {
-        mae_s / sc_val
-      } else {
-        NA_real_
-      }
-    }
-
-    rows[[i]] <- data.table::data.table(
-      scenario = g$scenario[[1L]],
-      method = g$method[[1L]],
-      n_cells = as.integer(nrow(g)),
-      n_series = as.integer(length(s_split)),
-      med_mase = .bm_safe_median(s_mase),
-      mean_mae_log = .bm_safe_mean(g$abs_log_err),
-      med_mae_log = .bm_safe_median(g$abs_log_err),
-      med_bias_log = .bm_safe_median(g$log_err),
-      mean_crps = .bm_safe_mean(g$crps),
-      coverage = .bm_safe_mean(g$covered),
-      mean_width_log = .bm_safe_mean(g$width_log)
-    )
+.bm_group_median <- function(dt, by_cols, val_col) {
+  v <- dt[[val_col]]
+  ok <- which(!is.na(v))
+  if (length(ok) == 0L) {
+    keys <- unique(dt[, by_cols, with = FALSE])
+    data.table::set(keys, j = val_col, value = rep(NA_real_, nrow(keys)))
+    return(keys)
   }
-
-  data.table::rbindlist(rows) |>
-    .panel_as_tibble() |>
-    dplyr::arrange(.data$scenario, .data$mean_mae_log)
+  sub <- dt[ok, c(by_cols, val_col), with = FALSE]
+  data.table::set(sub, j = val_col, value = as.double(sub[[val_col]]))
+  data.table::setorderv(sub, c(by_cols, val_col))
+  cnt <- sub[, list(n = .N), by = by_cols]
+  sv <- sub[[val_col]]
+  ends <- cumsum(cnt[["n"]])
+  starts <- ends - cnt[["n"]] + 1L
+  nn <- cnt[["n"]]
+  mid1 <- starts + as.integer((nn - 1L) %/% 2L)
+  mid2 <- starts + as.integer(nn %/% 2L)
+  med <- 0.5 * (sv[mid1] + sv[mid2])
+  out <- cnt[, by_cols, with = FALSE]
+  data.table::set(out, j = val_col, value = med)
+  out
 }
 
-.bm_build_by_distance <- function(scored, tolerance_log) {
-  valid <- is.finite(scored$distance) & scored$distance >= 1L
-  sub <- scored[valid, , drop = FALSE]
-  if (nrow(sub) == 0L) {
+.bm_nan_to_na <- function(x) {
+  x[is.nan(x)] <- NA_real_
+  x
+}
+
+.bm_build_summary <- function(scored_dt) {
+  sm_cols <- c("scenario", "method")
+  ser_cols <- c("scenario", "method", "..series_id")
+
+  # Step 1: per-series MASE via GForce mean (no nested split/for loops)
+  ser_mae <- scored_dt[,
+    lapply(.SD, mean, na.rm = TRUE),
+    by = ser_cols,
+    .SDcols = "abs_log_err"
+  ]
+  first_ser <- !duplicated(scored_dt, by = ser_cols)
+  sc_val <- scored_dt[["..naive_scale"]][first_ser]
+  mae_s <- .bm_nan_to_na(ser_mae[["abs_log_err"]])
+  ok_mase <- is.finite(sc_val) & sc_val > 0 & is.finite(mae_s)
+  s_mase <- rep(NA_real_, length(mae_s))
+  s_mase[ok_mase] <- mae_s[ok_mase] / sc_val[ok_mase]
+  data.table::set(ser_mae, j = "s_mase", value = s_mase)
+
+  ser_cnt <- ser_mae[, list(n_series = .N), by = sm_cols]
+  ser_med <- .bm_group_median(ser_mae, sm_cols, "s_mase")
+
+  # Step 2: per-(scenario, method) metrics via GForce mean + sorted median
+  cell_cnt <- scored_dt[, list(n_cells = .N), by = sm_cols]
+  means_dt <- scored_dt[,
+    lapply(.SD, mean, na.rm = TRUE),
+    by = sm_cols,
+    .SDcols = c("abs_log_err", "crps", "covered", "width_log")
+  ]
+  med_abs <- .bm_group_median(scored_dt, sm_cols, "abs_log_err")
+  med_bias <- .bm_group_median(scored_dt, sm_cols, "log_err")
+
+  k_dt <- cell_cnt[, sm_cols, with = FALSE]
+  i_ser <- ser_cnt[k_dt, on = sm_cols, which = TRUE]
+  i_mase <- ser_med[k_dt, on = sm_cols, which = TRUE]
+  i_mabs <- med_abs[k_dt, on = sm_cols, which = TRUE]
+  i_mbias <- med_bias[k_dt, on = sm_cols, which = TRUE]
+
+  res <- data.table::setDT(list(
+    scenario = cell_cnt[["scenario"]],
+    method = cell_cnt[["method"]],
+    n_cells = as.integer(cell_cnt[["n_cells"]]),
+    n_series = as.integer(ser_cnt[["n_series"]][i_ser]),
+    med_mase = ser_med[["s_mase"]][i_mase],
+    mean_mae_log = .bm_nan_to_na(means_dt[["abs_log_err"]]),
+    med_mae_log = med_abs[["abs_log_err"]][i_mabs],
+    med_bias_log = med_bias[["log_err"]][i_mbias],
+    mean_crps = .bm_nan_to_na(means_dt[["crps"]]),
+    coverage = .bm_nan_to_na(means_dt[["covered"]]),
+    mean_width_log = .bm_nan_to_na(means_dt[["width_log"]])
+  ))
+  data.table::setorderv(res, c("scenario", "mean_mae_log"), na.last = TRUE)
+  tibble::new_tibble(as.list(res), nrow = nrow(res))
+}
+
+.bm_build_by_distance <- function(scored_dt, tolerance_log) {
+  d_col <- scored_dt[["distance"]]
+  valid <- which(is.finite(d_col) & d_col >= 1L)
+  if (length(valid) == 0L) {
     return(tibble::tibble(
       scenario = character(0),
       method = character(0),
@@ -733,32 +918,41 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
     ))
   }
 
-  grp_key <- paste0(sub$scenario, "\x1f", sub$method, "\x1f", sub$distance)
-  grp_ids <- unique(grp_key)
-  grp_split <- split(seq_len(nrow(sub)), grp_key)
+  by_cols <- c("scenario", "method", "distance")
+  abs_e <- scored_dt[["abs_log_err"]][valid]
+  sub <- data.table::setDT(list(
+    scenario = scored_dt[["scenario"]][valid],
+    method = scored_dt[["method"]][valid],
+    distance = as.integer(d_col[valid]),
+    abs_log_err = abs_e,
+    sq_err = abs_e * abs_e,
+    covered = scored_dt[["covered"]][valid]
+  ))
 
-  rows <- vector("list", length(grp_ids))
-  for (i in seq_along(grp_ids)) {
-    g <- sub[grp_split[[grp_ids[[i]]]], , drop = FALSE]
-    med_e <- .bm_safe_median(g$abs_log_err)
-    rms_e <- .bm_safe_rms(g$abs_log_err)
-    cov_v <- .bm_safe_mean(g$covered)
+  cnt <- sub[, list(n_cells = .N), by = by_cols]
+  means_dt <- sub[,
+    lapply(.SD, mean, na.rm = TRUE),
+    by = by_cols,
+    .SDcols = c("sq_err", "covered")
+  ]
+  med_dt <- .bm_group_median(sub, by_cols, "abs_log_err")
+  i_med <- med_dt[cnt[, by_cols, with = FALSE], on = by_cols, which = TRUE]
+  med_e <- med_dt[["abs_log_err"]][i_med]
+  rms_e <- sqrt(.bm_nan_to_na(means_dt[["sq_err"]]))
+  cov_v <- .bm_nan_to_na(means_dt[["covered"]])
 
-    rows[[i]] <- data.table::data.table(
-      scenario = g$scenario[[1L]],
-      method = g$method[[1L]],
-      distance = as.integer(g$distance[[1L]]),
-      n_cells = as.integer(nrow(g)),
-      med_abs_log_err = med_e,
-      rms_log_err = rms_e,
-      coverage = cov_v,
-      within_tolerance = is.finite(med_e) && med_e <= tolerance_log
-    )
-  }
-
-  data.table::rbindlist(rows) |>
-    .panel_as_tibble() |>
-    dplyr::arrange(.data$scenario, .data$method, .data$distance)
+  res <- data.table::setDT(list(
+    scenario = cnt[["scenario"]],
+    method = cnt[["method"]],
+    distance = as.integer(cnt[["distance"]]),
+    n_cells = as.integer(cnt[["n_cells"]]),
+    med_abs_log_err = med_e,
+    rms_log_err = rms_e,
+    coverage = cov_v,
+    within_tolerance = is.finite(med_e) & med_e <= tolerance_log
+  ))
+  data.table::setorderv(res, by_cols, na.last = TRUE)
+  tibble::new_tibble(as.list(res), nrow = nrow(res))
 }
 
 .bm_build_horizon_caps <- function(by_dist, summary_tbl) {
@@ -772,19 +966,43 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   }
 
   caps <- integer(n_pairs)
-  for (i in seq_len(n_pairs)) {
-    sc <- summary_tbl$scenario[[i]]
-    m <- summary_tbl$method[[i]]
-    sub <- by_dist[by_dist$scenario == sc & by_dist$method == m, , drop = FALSE]
-    caps[[i]] <- .bm_calc_horizon_cap(sub$distance, sub$within_tolerance)
+  if (nrow(by_dist) > 0L) {
+    bd_sc <- by_dist[["scenario"]]
+    bd_m <- by_dist[["method"]]
+    bd_d <- by_dist[["distance"]]
+    bd_ok <- by_dist[["within_tolerance"]]
+    n_bd <- nrow(by_dist)
+    chg <- if (n_bd > 1L) {
+      c(1L, which(.bm_vec_changed(bd_sc) | .bm_vec_changed(bd_m)) + 1L)
+    } else {
+      1L
+    }
+    ends <- c(chg[-1L] - 1L, n_bd)
+    bd_caps <- integer(length(chg))
+    for (g in seq_along(chg)) {
+      idx <- seq.int(chg[[g]], ends[[g]])
+      bd_caps[[g]] <- .bm_calc_horizon_cap(bd_d[idx], bd_ok[idx])
+    }
+    g_dt <- data.table::setDT(list(
+      scenario = bd_sc[chg],
+      method = bd_m[chg]
+    ))
+    q_dt <- data.table::setDT(list(
+      scenario = summary_tbl[["scenario"]],
+      method = summary_tbl[["method"]]
+    ))
+    hit <- g_dt[q_dt, on = c("scenario", "method"), which = TRUE]
+    found <- !is.na(hit)
+    caps[found] <- bd_caps[hit[found]]
   }
 
-  tibble::tibble(
-    scenario = summary_tbl$scenario,
-    method = summary_tbl$method,
+  res <- data.table::setDT(list(
+    scenario = data.table::copy(summary_tbl[["scenario"]]),
+    method = data.table::copy(summary_tbl[["method"]]),
     horizon_cap = caps
-  ) |>
-    dplyr::arrange(.data$scenario, .data$method)
+  ))
+  data.table::setorderv(res, c("scenario", "method"), na.last = TRUE)
+  tibble::new_tibble(as.list(res), nrow = nrow(res))
 }
 
 .bm_calc_horizon_cap <- function(distances, within_tol) {
@@ -830,44 +1048,50 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
 
   structure(
     list(
-      summary = tibble::tibble(
-        scenario = character(0),
-        method = character(0),
-        n_cells = integer(0),
-        n_series = integer(0),
-        med_mase = numeric(0),
-        mean_mae_log = numeric(0),
-        med_mae_log = numeric(0),
-        med_bias_log = numeric(0),
-        mean_crps = numeric(0),
-        coverage = numeric(0),
-        mean_width_log = numeric(0)
+      summary = whep_carry_access(
+        tibble::tibble(
+          scenario = character(0),
+          method = character(0),
+          n_cells = integer(0),
+          n_series = integer(0),
+          med_mase = numeric(0),
+          mean_mae_log = numeric(0),
+          med_mae_log = numeric(0),
+          med_bias_log = numeric(0),
+          mean_crps = numeric(0),
+          coverage = numeric(0),
+          mean_width_log = numeric(0)
+        ),
+        data
       ),
-      by_distance = tibble::tibble(
-        scenario = character(0),
-        method = character(0),
-        distance = integer(0),
-        n_cells = integer(0),
-        med_abs_log_err = numeric(0),
-        rms_log_err = numeric(0),
-        coverage = numeric(0),
-        within_tolerance = logical(0)
+      by_distance = whep_carry_access(
+        tibble::tibble(
+          scenario = character(0),
+          method = character(0),
+          distance = integer(0),
+          n_cells = integer(0),
+          med_abs_log_err = numeric(0),
+          rms_log_err = numeric(0),
+          coverage = numeric(0),
+          within_tolerance = logical(0)
+        ),
+        data
       ),
-      horizon_caps = tibble::tibble(
-        scenario = character(0),
-        method = character(0),
-        horizon_cap = integer(0)
+      horizon_caps = whep_carry_access(
+        tibble::tibble(
+          scenario = character(0),
+          method = character(0),
+          horizon_cap = integer(0)
+        ),
+        data
       ),
-      cell_errors = cell_errors
+      cell_errors = whep_carry_access(cell_errors, data)
     ),
     class = "whep_panel_benchmark"
   )
 }
 
-.bm_calibrate_group <- function(grp, level, min_cells, z_nom) {
-  err <- as.numeric(grp$abs_log_err)
-  sd_l <- as.numeric(grp$sd_log)
-
+.bm_calibrate_vecs <- function(err, sd_l, level, min_cells, z_nom) {
   valid_err <- is.finite(err)
   has_sd <- valid_err & is.finite(sd_l) & sd_l > 0
   n_cells <- as.integer(sum(valid_err))
@@ -896,13 +1120,30 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
     }
   }
 
-  data.table::data.table(
-    method = as.character(grp$method[[1L]]),
-    gap_position = as.character(grp$gap_position[[1L]]),
+  list(
     n_cells = n_cells,
     scale_factor = scale_factor,
     rel_sd = rel_sd,
     raw_coverage = raw_cov,
     calibrated_coverage = cal_cov
+  )
+}
+
+.bm_calibrate_group <- function(grp, level, min_cells, z_nom) {
+  res <- .bm_calibrate_vecs(
+    err = as.numeric(grp$abs_log_err),
+    sd_l = as.numeric(grp$sd_log),
+    level = level,
+    min_cells = min_cells,
+    z_nom = z_nom
+  )
+  data.table::data.table(
+    method = as.character(grp$method[[1L]]),
+    gap_position = as.character(grp$gap_position[[1L]]),
+    n_cells = res$n_cells,
+    scale_factor = res$scale_factor,
+    rel_sd = res$rel_sd,
+    raw_coverage = res$raw_coverage,
+    calibrated_coverage = res$calibrated_coverage
   )
 }

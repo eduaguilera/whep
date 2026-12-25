@@ -391,3 +391,44 @@ test_that("UAA sensitivity resolves only the requested panel years", {
     )
   )
 })
+
+test_that("UAA helpers handle empty UAA subset, caller DT immutability, and provenance", {
+  x <- .uaa_alias_fixture()
+  # Empty UAA land-use rows return 0-row tibble with exact schema.
+  forest_only <- x$npp |> dplyr::filter(LandUse == "Forest_high")
+  empty_area <- whep:::.calculate_uaa_area(forest_only)
+  expect_equal(nrow(empty_area), 0L)
+  expect_named(empty_area, c("Year", "reporting_polity_code", "Area_ha_uaa"))
+
+  # Caller data.table immutability and post-call setorderv isolation.
+  dt_base <- data.table::as.data.table(x$baseline)
+  dt_npp <- data.table::as.data.table(x$npp)
+  snap_b <- serialize(dt_base, NULL)
+  snap_n <- serialize(dt_npp, NULL)
+  res <- whep::run_typology_area_sensitivity(
+    baseline = dt_base,
+    npp_ygpit = dt_npp
+  )
+  expect_identical(serialize(dt_base, NULL), snap_b)
+  expect_identical(serialize(dt_npp, NULL), snap_n)
+  expect_null(attr(res, ".internal.selfref"))
+  res_snap <- serialize(res, NULL)
+  data.table::setorderv(dt_npp, "Area_ygpit_ha")
+  expect_identical(serialize(res, NULL), res_snap)
+
+  # Restricted provenance propagates through UAA area and sensitivity outputs.
+  restr_npp <- whep::whep_carry_access(
+    x$npp |> dplyr::mutate(data_access = "restricted")
+  )
+  expect_equal(
+    whep::whep_data_access(whep:::.calculate_uaa_area(restr_npp)),
+    "restricted"
+  )
+  expect_equal(
+    whep::whep_data_access(whep::run_typology_area_sensitivity(
+      baseline = x$baseline,
+      npp_ygpit = restr_npp
+    )),
+    "restricted"
+  )
+})

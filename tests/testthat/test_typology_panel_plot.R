@@ -231,3 +231,78 @@ test_that(".pollution_values counts population_food_inedible in soil_out and lv_
   expect_equal(out$soil_out, 25)
   expect_equal(out$lv_out, 10)
 })
+
+# Edge cases, quantile names, DT immutability & provenance --------------------
+
+test_that("panel plot helpers handle empty inputs, area-only rows, and quantile names", {
+  args <- .indicators_panel_args()
+  empty_flows <- args$n_prov_destiny[0L, ]
+  expect_equal(nrow(whep:::.ext_dep_values(empty_flows)), 0L)
+  expect_equal(
+    nrow(whep:::.intensification_values(empty_flows, args$area_df)),
+    0L
+  )
+
+  # Area-only province-year with zero flows still produces finite 0 surplus/ha.
+  pol_zero <- whep:::.pollution_values(empty_flows, args$area_df)
+  expect_equal(nrow(pol_zero), nrow(args$area_df))
+  expect_true(all(pol_zero$value == 0))
+
+  # .panel_typo_summary matches stats::quantile names ("25%", "75%") and values.
+  df_vals <- tibble::tribble(
+    ~year, ~province_name, ~value,
+    2000,  "A",            10,
+    2000,  "B",            20,
+    2000,  "C",            40,
+    2000,  "D",            NA_real_
+  )
+  typo_vals <- tibble::tibble(
+    year = 2000,
+    province_name = c("A", "B", "C", "D"),
+    Typology_base = "Crop"
+  )
+  sm <- whep:::.panel_typo_summary(df_vals, typo_vals)
+  expect_equal(sm$q25, stats::quantile(c(10, 20, 40), 0.25))
+  expect_equal(sm$q75, stats::quantile(c(10, 20, 40), 0.75))
+  expect_identical(names(sm$q25), "25%")
+  expect_identical(names(sm$q75), "75%")
+
+  sm0 <- whep:::.panel_typo_summary(df_vals[0L, ], typo_vals)
+  expect_equal(nrow(sm0), 0L)
+  expect_identical(names(sm0$q25), character(0L))
+})
+
+test_that("panel plot helpers preserve caller DT immutability and provenance", {
+  args <- .indicators_panel_args()
+  dt_fl <- data.table::as.data.table(args$n_prov_destiny)
+  dt_ar <- data.table::as.data.table(args$area_df)
+  snap_fl <- serialize(dt_fl, NULL)
+  snap_ar <- serialize(dt_ar, NULL)
+
+  pol <- whep:::.pollution_values(dt_fl, dt_ar)
+  expect_identical(serialize(dt_fl, NULL), snap_fl)
+  expect_identical(serialize(dt_ar, NULL), snap_ar)
+  expect_null(attr(pol, ".internal.selfref"))
+  pol_snap <- serialize(pol, NULL)
+  data.table::setorderv(dt_fl, "mg_n")
+  expect_identical(serialize(pol, NULL), pol_snap)
+
+  restr_fl <- whep::whep_carry_access(
+    args$n_prov_destiny |> dplyr::mutate(data_access = "restricted")
+  )
+  expect_equal(
+    whep::whep_data_access(whep:::.ext_dep_values(restr_fl)),
+    "restricted"
+  )
+  expect_equal(
+    whep::whep_data_access(whep:::.pollution_values(restr_fl, args$area_df)),
+    "restricted"
+  )
+  expect_equal(
+    whep::whep_data_access(whep:::.intensification_values(
+      restr_fl,
+      args$area_df
+    )),
+    "restricted"
+  )
+})
