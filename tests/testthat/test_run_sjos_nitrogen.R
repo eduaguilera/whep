@@ -1638,6 +1638,34 @@ testthat::test_that("a balance root the balance run wrote reads back (#1411)", {
   )
 })
 
+testthat::test_that("readers$fbs_coverage stamps food_balance_source on whep_sjos_n_nourishment (#1563)", {
+  dir <- withr::local_tempdir()
+  march <- .sjr_gs_march(file.path(dir, "march"), years = 2015L)
+  out <- file.path(dir, "out")
+  readers <- c(
+    .sjr_gs_readers(),
+    list(
+      fbs_coverage = \(year) {
+        tibble::tibble(year = as.integer(year), polity_code = "ARM-1991-2025")
+      }
+    )
+  )
+  manifest_path <- .sjr_quiet(whep:::.sjr_run(
+    years = 2015L,
+    march_root = march,
+    out_root = out,
+    context = list(readers = readers, whep = .sjr_sha())
+  ))
+  nour <- .sjr_read(out, "whep_sjos_n_nourishment", 2015L)
+  src <- stats::setNames(nour$food_balance_source, nour$reporting_polity_code)
+  testthat::expect_identical(unname(src["ARM-1991-2025"]), "fbs_anchored")
+  testthat::expect_identical(unname(src["AFG-1919-2025"]), "whep_assembled")
+  testthat::expect_type(nour$food_item_count, "integer")
+  testthat::expect_true(all(nour$food_item_count > 0L))
+  manifest <- jsonlite::read_json(manifest_path)
+  testthat::expect_equal(manifest$resolved_defaults$food_supply_non_fbs, "keep")
+})
+
 testthat::test_that("the shared driver fixtures were never mutated", {
   .sjr_primary_run()
   expect_memo_fixtures_untouched("sjr_")

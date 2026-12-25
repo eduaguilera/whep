@@ -470,11 +470,15 @@ testthat::test_that("build_food_supply(example = TRUE) has the contract shape", 
       "protein_g_cap_day",
       "energy_kcal_cap_day",
       "population",
+      "food_item_count",
+      "food_balance_source",
       "method_food_supply",
       "method_protein_basis",
       "method_basket"
     )
   )
+  testthat::expect_type(out$food_item_count, "integer")
+  testthat::expect_true(all(out$food_balance_source == "unknown"))
 })
 
 testthat::test_that("wheat food protein is on the flour basis (#796)", {
@@ -904,4 +908,279 @@ testthat::test_that("packaged biomass_coefs food-N fallback rows are pinned (#10
     ) %in%
       zero_cbs
   ))
+})
+
+# ---- FBS-anchor provenance and non_fbs switch (#1563) -----------------------
+
+testthat::test_that("food_item_count and food_balance_source stamp default keep output", {
+  cbs <- dplyr::bind_rows(
+    .food_cbs(),
+    tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code, ~food_t,
+      2010L, "AUS-1901-2025", 2511L,          100,
+      2010L, "BWA-1966-2025", 2511L,          0,
+      2010L, "BWA-1966-2025", 2555L,          NA_real_,
+      2010L, "ESP-1800-2025", 9999L,          50
+    )
+  )
+  base <- suppressWarnings(whep::build_food_supply(data = .food_data(cbs)))
+  testthat::expect_type(base$food_item_count, "integer")
+  testthat::expect_true(all(base$food_balance_source == "unknown"))
+  counts <- stats::setNames(base$food_item_count, base$polity_code)
+  testthat::expect_identical(
+    counts[c("AUS-1901-2025", "BWA-1966-2025", "ESP-1800-2025")],
+    c("AUS-1901-2025" = 3L, "BWA-1966-2025" = 1L, "ESP-1800-2025" = 1L)
+  )
+
+  # Supplying fbs_coverage under default non_fbs = "keep" stamps provenance
+  # while keeping every numeric output bit-for-bit identical.
+  cov <- tibble::tribble(
+    ~year, ~polity_code,
+    2010L, "AUS-1901-2025",
+    2010L, "ESP-1800-2025"
+  )
+  with_cov <- suppressWarnings(whep::build_food_supply(
+    data = c(.food_data(cbs), list(fbs_coverage = cov))
+  ))
+  testthat::expect_identical(with_cov$polity_code, base$polity_code)
+  testthat::expect_identical(with_cov$protein_g_cap_day, base$protein_g_cap_day)
+  testthat::expect_identical(
+    with_cov$energy_kcal_cap_day,
+    base$energy_kcal_cap_day
+  )
+  testthat::expect_identical(with_cov$population, base$population)
+  testthat::expect_identical(with_cov$food_item_count, base$food_item_count)
+  src <- stats::setNames(with_cov$food_balance_source, with_cov$polity_code)
+  testthat::expect_identical(
+    src[c("AUS-1901-2025", "BWA-1966-2025", "ESP-1800-2025")],
+    c(
+      "AUS-1901-2025" = "fbs_anchored",
+      "BWA-1966-2025" = "whep_assembled",
+      "ESP-1800-2025" = "fbs_anchored"
+    )
+  )
+})
+
+testthat::test_that("non_fbs = 'exclude' drops whep_assembled and conserves FBS totals", {
+  cov <- tibble::tribble(
+    ~year, ~polity_code,    ~has_fbs,
+    2010L, "AUS-1901-2025", TRUE,
+    2010L, "BWA-1966-2025", FALSE,
+    2010L, "ESP-1800-2025", TRUE
+  )
+  data <- c(.food_data(), list(fbs_coverage = cov))
+  kept <- whep::build_food_supply(data = data, non_fbs = "keep")
+  excl <- whep::build_food_supply(data = data, non_fbs = "exclude")
+
+  testthat::expect_setequal(
+    excl$polity_code,
+    c("AUS-1901-2025", "ESP-1800-2025")
+  )
+  testthat::expect_true(all(excl$food_balance_source == "fbs_anchored"))
+  kept_fbs <- dplyr::filter(kept, .data$food_balance_source == "fbs_anchored")
+  testthat::expect_identical(excl, kept_fbs)
+  testthat::expect_equal(
+    sum(excl$protein_g_cap_day * excl$population),
+    sum(kept_fbs$protein_g_cap_day * kept_fbs$population)
+  )
+})
+
+testthat::test_that("non_fbs = 'exclude' does not warn on missing population of dropped polities", {
+  cbs <- dplyr::bind_rows(
+    .food_cbs(),
+    tibble::tibble(
+      year = 2010L,
+      polity_code = "BTN-1800-2025",
+      item_cbs_code = 2511L,
+      food_t = 800
+    )
+  )
+  cov <- tibble::tribble(
+    ~year, ~polity_code,
+    2010L, "AUS-1901-2025",
+    2010L, "ESP-1800-2025"
+  )
+  data <- c(.food_data(cbs), list(fbs_coverage = cov))
+  testthat::expect_no_warning(
+    excl <- whep::build_food_supply(data = data, non_fbs = "exclude")
+  )
+  testthat::expect_setequal(
+    excl$polity_code,
+    c("AUS-1901-2025", "ESP-1800-2025")
+  )
+})
+
+testthat::test_that("fbs_coverage joins year-aware on (year, polity_code) and accepts legacy area_code", {
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~food_t,
+    2000L, "ESP-1800-2025", 2511L,          1000,
+    2010L, "ESP-1800-2025", 2511L,          1000
+  )
+  pop <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2000L, "ESP-1800-2025", 4e7,
+    2010L, "ESP-1800-2025", 4.6e7
+  )
+  # Spain (area 203) covered in 2010 only, supplied via legacy area_code.
+  cov_legacy <- tibble::tribble(
+    ~year, ~area_code,
+    2010L, 203L
+  )
+  out <- whep::build_food_supply(
+    data = list(
+      cbs_food = cbs,
+      population = pop,
+      biomass_coefs = .food_coefs(),
+      items_full = .food_items(),
+      fbs_coverage = cov_legacy
+    )
+  ) |>
+    dplyr::arrange(.data$year)
+  testthat::expect_equal(out$year, c(2000L, 2010L))
+  testthat::expect_equal(
+    out$food_balance_source,
+    c("whep_assembled", "fbs_anchored")
+  )
+  testthat::expect_type(out$year, "integer")
+})
+
+testthat::test_that("non_fbs = 'exclude' aborts loudly when fbs_coverage is absent and rejects invalid args", {
+  testthat::expect_error(
+    whep::build_food_supply(data = .food_data(), non_fbs = "exclude"),
+    class = "whep_food_missing_fbs_coverage"
+  )
+  testthat::expect_error(
+    whep::build_food_supply(data = .food_data(), non_fbs = "drop_all"),
+    "must be one of|drop_all"
+  )
+  testthat::expect_error(
+    whep::build_food_supply(
+      data = c(.food_data(), list(fbs_coverage = "not_a_df"))
+    ),
+    class = "whep_food_invalid_fbs_coverage"
+  )
+  testthat::expect_error(
+    whep::build_food_supply(
+      data = c(
+        .food_data(),
+        list(
+          fbs_coverage = tibble::tibble(
+            year = "2010",
+            polity_code = "AUS-1901-2025"
+          )
+        )
+      )
+    ),
+    class = "whep_food_invalid_fbs_coverage"
+  )
+  testthat::expect_error(
+    whep::build_food_supply(
+      data = c(
+        .food_data(),
+        list(
+          fbs_coverage = tibble::tibble(
+            year = 2010L,
+            polity_code = "AUS-1901-2025",
+            has_fbs = "yes"
+          )
+        )
+      )
+    ),
+    class = "whep_food_invalid_fbs_coverage"
+  )
+  testthat::expect_error(
+    whep::build_food_supply(
+      data = c(
+        .food_data(),
+        list(fbs_coverage = tibble::tibble(year = 2010L))
+      )
+    ),
+    class = "whep_missing_polity_key"
+  )
+})
+
+testthat::test_that("faostat_fbs stamps fbs_anchored with NA food_item_count and works with .food_fbs_coverage", {
+  out <- .fbs413_build()
+  testthat::expect_true(all(out$food_balance_source == "fbs_anchored"))
+  testthat::expect_type(out$food_item_count, "integer")
+  testthat::expect_true(all(is.na(out$food_item_count)))
+
+  excl <- suppressMessages(whep::build_food_supply(
+    method = "faostat_fbs",
+    data = list(fbs_old = .fbs413_old(), fbs_new = .fbs413_new()),
+    non_fbs = "exclude"
+  ))
+  testthat::expect_identical(excl, out)
+
+  cov_2010 <- suppressMessages(whep:::.food_fbs_coverage(
+    years = 2010L,
+    data = list(fbs_old = .fbs413_old(), fbs_new = .fbs413_new())
+  ))
+  testthat::expect_equal(names(cov_2010), c("year", "polity_code"))
+  testthat::expect_equal(cov_2010$year, 2010L)
+  testthat::expect_equal(cov_2010$polity_code, "ESP-1800-2025")
+
+  # Pre-1961 year returns 0 coverage rows cleanly rather than aborting.
+  cov_1950 <- suppressMessages(whep:::.food_fbs_coverage(
+    years = 1950L,
+    data = list(fbs_old = .fbs413_old(), fbs_new = .fbs413_new())
+  ))
+  testthat::expect_equal(nrow(cov_1950), 0L)
+  testthat::expect_equal(names(cov_1950), c("year", "polity_code"))
+})
+
+testthat::test_that("build_food_supply preserves full schema on zero-row inputs and empty coverage", {
+  empty_cbs <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    food_t = numeric()
+  )
+  empty_cov <- tibble::tibble(
+    year = integer(),
+    polity_code = character()
+  )
+  out_empty <- whep::build_food_supply(data = .food_data(empty_cbs))
+  testthat::expect_equal(nrow(out_empty), 0L)
+  testthat::expect_true(all(
+    c(
+      "year",
+      "polity_code",
+      "protein_g_cap_day",
+      "energy_kcal_cap_day",
+      "population",
+      "food_item_count",
+      "food_balance_source",
+      "method_food_supply",
+      "method_protein_basis",
+      "method_basket"
+    ) %in%
+      names(out_empty)
+  ))
+  testthat::expect_type(out_empty$food_item_count, "integer")
+  testthat::expect_type(out_empty$food_balance_source, "character")
+
+  # Missing fbs_coverage still aborts on non_fbs = "exclude" even at zero rows.
+  testthat::expect_error(
+    whep::build_food_supply(
+      data = .food_data(empty_cbs),
+      non_fbs = "exclude"
+    ),
+    class = "whep_food_missing_fbs_coverage"
+  )
+
+  # Empty fbs_coverage (e.g. pre-1961): keep -> all whep_assembled, exclude -> 0 rows.
+  kept_pre <- whep::build_food_supply(
+    data = c(.food_data(), list(fbs_coverage = empty_cov)),
+    non_fbs = "keep"
+  )
+  testthat::expect_true(all(kept_pre$food_balance_source == "whep_assembled"))
+  excl_pre <- whep::build_food_supply(
+    data = c(.food_data(), list(fbs_coverage = empty_cov)),
+    non_fbs = "exclude"
+  )
+  testthat::expect_equal(nrow(excl_pre), 0L)
+  testthat::expect_identical(names(excl_pre), names(out_empty))
+  testthat::expect_type(excl_pre$food_item_count, "integer")
+  testthat::expect_type(excl_pre$food_balance_source, "character")
 })

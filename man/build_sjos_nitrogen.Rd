@@ -17,6 +17,7 @@ build_sjos_nitrogen(
   country_table = FALSE,
   beyond_share_cut = 0.5,
   include = c("pathway", "scatter", "footprint"),
+  non_fbs = c("keep", "exclude"),
   example = FALSE
 )
 }
@@ -29,6 +30,9 @@ medium critical loads for the pathway boundary), \code{cbs_food} and
 at its own default composition over the years of \code{cbs_food} and
 \code{n_inputs} when absent; inject a table to use any other source),
 \code{biomass_coefs} / \code{items_full} for the food supply,
+optional \code{fbs_coverage} passed to \code{\link[=build_food_supply]{build_food_supply()}} to stamp
+\code{food_balance_source} (\code{"fbs_anchored"} vs \code{"whep_assembled"}) and to
+support \code{non_fbs = "exclude"},
 \code{manure_mgmt_nh3_n_t} for the pathway boundary when
 \code{nh3_source = "total_agricultural"}, \code{critical_binding} (a
 \code{\link[=build_critical_n_binding]{build_critical_n_binding()}} table for the \code{boundary_land_use} scope, whose
@@ -121,6 +125,12 @@ was classified against, which is built either way, and needs
 \code{nourishment_thresholds = "composed"}. The surplus boundary, the
 nourishment axis and the classification are always built, and are the
 same whichever elements are included.}
+
+\item{non_fbs}{Treatment of \code{"whep_native"} polity-years with no FAOSTAT
+Food Balance Sheet behind their commodity balance, passed to
+\code{\link[=build_food_supply]{build_food_supply()}}: \code{"keep"} (default, keeps every polity-year with
+its \code{food_balance_source} and \code{food_item_count} stamps) or \code{"exclude"}
+(drops \code{"whep_assembled"} polity-years; requires \code{data$fbs_coverage}).}
 
 \item{example}{If \code{TRUE}, drive the whole chain from the coherent fixture set
 instead of \code{data}. Defaults to \code{FALSE}.}

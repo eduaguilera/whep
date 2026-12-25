@@ -935,3 +935,59 @@ testthat::test_that("build_sjos_nitrogen helpers run on pure polity_code with pa
   testthat::expect_named(pop_pol, c("year", "polity_code", "population"))
   testthat::expect_identical(pop_pol$polity_code, "ARM-1991-2025")
 })
+
+testthat::test_that("build_sjos_nitrogen stamps FBS provenance and supports opt-in non_fbs exclusion (#1563)", {
+  data <- whep:::.sjos_n_example_data()
+  base <- whep::build_sjos_nitrogen(data = data, include = character())
+  testthat::expect_true(all(
+    c("food_item_count", "food_balance_source") %in% names(base$nourishment)
+  ))
+  testthat::expect_true(all(base$nourishment$food_balance_source == "unknown"))
+
+  cov <- tibble::tibble(year = 2010L, polity_code = "ARM-1991-2025")
+  kept <- whep::build_sjos_nitrogen(
+    data = c(data, list(fbs_coverage = cov)),
+    include = character(),
+    non_fbs = "keep"
+  )
+  testthat::expect_identical(
+    kept$nourishment$protein_g_cap_day,
+    base$nourishment$protein_g_cap_day
+  )
+  src <- stats::setNames(
+    kept$nourishment$food_balance_source,
+    kept$nourishment$reporting_polity_code
+  )
+  testthat::expect_identical(unname(src["ARM-1991-2025"]), "fbs_anchored")
+  testthat::expect_identical(unname(src["AFG-1919-2025"]), "whep_assembled")
+
+  excl <- whep::build_sjos_nitrogen(
+    data = c(data, list(fbs_coverage = cov)),
+    include = character(),
+    non_fbs = "exclude"
+  )
+  testthat::expect_equal(
+    excl$nourishment$reporting_polity_code,
+    "ARM-1991-2025"
+  )
+  testthat::expect_true(all(
+    excl$nourishment$food_balance_source == "fbs_anchored"
+  ))
+
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(
+      data = data,
+      include = character(),
+      non_fbs = "exclude"
+    ),
+    class = "whep_food_missing_fbs_coverage"
+  )
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(
+      data = data,
+      include = character(),
+      non_fbs = "invalid"
+    ),
+    "must be one of|invalid"
+  )
+})

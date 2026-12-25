@@ -240,6 +240,7 @@
 .sjr_resolved_defaults <- function(options) {
   common <- list(
     food_supply_method = "whep_native",
+    food_supply_non_fbs = .sjr_default(build_food_supply, "non_fbs"),
     surplus_method = options$surplus_method
   )
   if (options$nourishment_thresholds == "flat") {
@@ -687,6 +688,13 @@
     area_years = as.integer(counts),
     label = labels
   )
+}
+
+# Session-cached FAOSTAT FBS polity-year coverage for one run year (#1563).
+.sjr_fbs_coverage <- function(year, fbs_coverage = NULL) {
+  cov <- fbs_coverage %||%
+    .cache_get("food_fbs_coverage", .food_fbs_coverage())
+  dplyr::filter(cov, .data$year == as.integer(.env$year))
 }
 
 # ---- Diagnostics -----------------------------------------------------------
@@ -1527,6 +1535,7 @@
     },
     binding = \(options) build_critical_n_binding(land_use = options$land_use),
     cbs_food = \(year) .sjr_cbs_food(year),
+    fbs_coverage = \(year) .sjr_fbs_coverage(year),
     extra = \(year) list()
   )
 }
@@ -1614,6 +1623,9 @@
 .sjr_run_year <- function(year, run) {
   expected <- run$march$grid$rows[run$march$grid$year == year]
   input <- .sjr_read_balance(run$march_root, year, expected)
+  fbs_coverage <- if (!is.null(run$readers$fbs_coverage)) {
+    run$readers$fbs_coverage(year)
+  }
   data <- c(
     list(
       balance = input$balance,
@@ -1621,6 +1633,7 @@
       critical_binding = run$binding,
       cbs_food = run$readers$cbs_food(year)
     ),
+    if (!is.null(fbs_coverage)) list(fbs_coverage = fbs_coverage),
     run$readers$extra(year)
   )
   options <- run$options

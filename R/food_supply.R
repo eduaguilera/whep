@@ -136,9 +136,17 @@
 #' @param data Named list of injected inputs. For `"whep_native"`:
 #'   `cbs_food` (`year`, `polity_code`, `item_cbs_code`, `food_t`; legacy
 #'   `area_code` is resolved at Boundary 1 via `.ensure_polity_key()`) and
-#'   `population` (`year`, `polity_code`, `population`) are required, and
+#'   `population` (`year`, `polity_code`, `population`) are required,
 #'   `biomass_coefs` / `items_full` override the packaged
-#'   `whep::biomass_coefs` / `whep::items_full`. For `"faostat_fbs"`:
+#'   `whep::biomass_coefs` / `whep::items_full`, and optional `fbs_coverage`
+#'   supplies the `(year, polity_code)` pairs backed by a FAOSTAT Food Balance
+#'   Sheet (legacy `area_code` is resolved year-aware at Boundary 1; an
+#'   optional logical `has_fbs` column restricts coverage to `TRUE` rows, and
+#'   any `(year, polity_code)` table such as [read_fbs_population()] or
+#'   `build_food_supply(method = "faostat_fbs")` works directly). When
+#'   `fbs_coverage` is supplied, every polity-year is stamped `"fbs_anchored"`
+#'   or `"whep_assembled"` in `food_balance_source`; when absent, it is stamped
+#'   `"unknown"` (#1563). For `"faostat_fbs"`:
 #'   `fbs_supply` (`year`, `polity_code`, `protein_g_cap_day`,
 #'   `energy_kcal_cap_day`, `population`) is returned on native `polity_code` if
 #'   supplied; otherwise `fbs_old` and/or `fbs_new`, the raw pins in their own
@@ -160,12 +168,24 @@
 #'   per species by world production (today FBS 2551 `Nuts and products`);
 #'   `"representative_species"` uses the one `biomass_coefs` row that
 #'   [items_full] bridges the item to.
+#' @param non_fbs Treatment of `"whep_native"` polity-years with no FAOSTAT
+#'   Food Balance Sheet behind their commodity balance (#1563): `"keep"`
+#'   (default) retains every polity-year with its `food_balance_source` and
+#'   `food_item_count` stamps, leaving every numeric output unchanged;
+#'   `"exclude"` drops `"whep_assembled"` polity-years and keeps only
+#'   `"fbs_anchored"` ones, aborting with class
+#'   `whep_food_missing_fbs_coverage` if `data$fbs_coverage` was not supplied
+#'   so the filter never silently becomes a no-op. Ignored for `"faostat_fbs"`,
+#'   where every row is `"fbs_anchored"`.
 #' @param example If `TRUE`, return a small fixture instead of computing.
 #'   Defaults to `FALSE`.
 #' @return A tibble keyed by `year`, `polity_code` with `protein_g_cap_day`,
-#'   `energy_kcal_cap_day`, `population`, `method_food_supply`,
-#'   `method_protein_basis` and `method_basket` (both `NA` for
-#'   `"faostat_fbs"`), plus the polity columns below.
+#'   `energy_kcal_cap_day`, `population`, `food_item_count` (integer count of
+#'   distinct matched food items with positive `food_t` for `"whep_native"`,
+#'   `NA_integer_` for `"faostat_fbs"`), `food_balance_source`
+#'   (`"fbs_anchored"`, `"whep_assembled"`, or `"unknown"`),
+#'   `method_food_supply`, `method_protein_basis` and `method_basket` (both
+#'   `NA` for `"faostat_fbs"`), plus the polity columns below.
 #' @inheritSection whep_polity_columns Polity columns
 #' @export
 #' @examples
@@ -175,6 +195,7 @@ build_food_supply <- function(
   data = list(),
   protein_basis = c("edible_portion", "whole_commodity", "product_nitrogen"),
   basket = c("fao_composition", "representative_species"),
+  non_fbs = c("keep", "exclude"),
   example = FALSE
 ) {
   if (isTRUE(example)) {
@@ -183,11 +204,12 @@ build_food_supply <- function(
   method <- rlang::arg_match(method)
   protein_basis <- rlang::arg_match(protein_basis)
   basket <- rlang::arg_match(basket)
+  non_fbs <- rlang::arg_match(non_fbs)
   fbs <- method == "faostat_fbs"
   out <- if (fbs) {
     .food_supply_fbs(data)
   } else {
-    .food_supply_whep_native(data, protein_basis, basket)
+    .food_supply_whep_native(data, protein_basis, basket, non_fbs)
   }
   dplyr::mutate(
     out,
@@ -204,16 +226,22 @@ build_food_supply <- function(
 # Boundary 1 and keeps only the contract columns; otherwise the supply is read
 # from the two FBS pins (#413).
 .food_supply_fbs <- function(data) {
-  if (is.null(data$fbs_supply)) {
-    return(.read_fbs_supply(data))
+  out <- if (is.null(data$fbs_supply)) {
+    .read_fbs_supply(data)
+  } else {
+    .check_columns(
+      data$fbs_supply,
+      c("year", "protein_g_cap_day", "energy_kcal_cap_day", "population"),
+      "data$fbs_supply"
+    )
+    .ensure_polity_key(data$fbs_supply) |>
+      dplyr::select(dplyr::all_of(.food_supply_cols()))
   }
-  .check_columns(
-    data$fbs_supply,
-    c("year", "protein_g_cap_day", "energy_kcal_cap_day", "population"),
-    "data$fbs_supply"
+  dplyr::mutate(
+    out,
+    food_item_count = NA_integer_,
+    food_balance_source = "fbs_anchored"
   )
-  .ensure_polity_key(data$fbs_supply) |>
-    dplyr::select(dplyr::all_of(.food_supply_cols()))
 }
 
 .food_supply_cols <- function() {
@@ -268,17 +296,35 @@ build_food_supply <- function(
 
 # Both vintages, each parsed and resolved onto `polity_code` on its own, then
 # the newer pin's row kept for an overlapping `(year, polity_code)` --
-# `read_fbs_population()`'s rule.
+# `read_fbs_population()`'s rule. Each raw pin is parsed before reading the
+# next so the 11.5M-row old pin does not stay resident alongside the new one.
 .read_fbs_supply <- function(data) {
-  old <- data$fbs_old %||% whep_read_file("faostat-fbs-old")
-  new <- data$fbs_new %||% whep_read_file("faostat-fbs-new")
-  dplyr::bind_rows(
-    .fbs_supply_parse(old, "FAOSTAT FBS old", 2L),
-    .fbs_supply_parse(new, "FAOSTAT FBS new", 1L)
-  ) |>
+  old <- .fbs_supply_parse(
+    data$fbs_old %||% whep_read_file("faostat-fbs-old"),
+    "FAOSTAT FBS old",
+    2L
+  )
+  new <- .fbs_supply_parse(
+    data$fbs_new %||% whep_read_file("faostat-fbs-new"),
+    "FAOSTAT FBS new",
+    1L
+  )
+  dplyr::bind_rows(old, new) |>
     .fbs_pop_prefer_new() |>
     dplyr::arrange(.data$year, .data$polity_code) |>
     dplyr::select(dplyr::all_of(.food_supply_cols()))
+}
+
+# Polity-years covered by FAOSTAT Food Balance Sheets (Grand Total protein with
+# positive population across `faostat-fbs-old` and `faostat-fbs-new`), resolved
+# year-aware onto `(year, polity_code)`.
+.food_fbs_coverage <- function(years = NULL, data = list()) {
+  cov <- .read_fbs_supply(data) |>
+    dplyr::distinct(.data$year, .data$polity_code)
+  if (!is.null(years)) {
+    cov <- dplyr::filter(cov, .data$year %in% as.integer(.env$years))
+  }
+  dplyr::arrange(cov, .data$year, .data$polity_code)
 }
 
 # One pin reduced to Grand Total protein and energy per capita plus population,
@@ -392,7 +438,7 @@ build_food_supply <- function(
 
 # whep_native: commodity-balance food tonnes times the per-item nutrition
 # coefficients, aggregated per polity-year and divided by national population.
-.food_supply_whep_native <- function(data, protein_basis, basket) {
+.food_supply_whep_native <- function(data, protein_basis, basket, non_fbs) {
   cbs_norm <- .food_norm_polity(
     data$cbs_food,
     c("year", "item_cbs_code", "food_t"),
@@ -404,6 +450,7 @@ build_food_supply <- function(
     "data$population"
   )
   pop <- .ensure_polity_key(data[["population"]])
+  fbs_keys <- .food_norm_fbs_coverage(data[["fbs_coverage"]], non_fbs)
   coefs <- data$biomass_coefs %||% whep::biomass_coefs
   items <- data$items_full %||% whep::items_full
   cbs_norm$df |>
@@ -411,8 +458,96 @@ build_food_supply <- function(
       .food_nutrition_lookup(items, coefs, protein_basis, basket)
     ) |>
     .food_aggregate() |>
+    .food_apply_fbs_provenance(fbs_keys, non_fbs) |>
     .food_per_capita(pop) |>
     .food_attach_legacy_area(cbs_norm$area_map)
+}
+
+# Boundary-1 normaliser for optional `data$fbs_coverage` (#1563). Refuses
+# `non_fbs = "exclude"` without coverage metadata so exclusion can never
+# silently turn into a no-op; otherwise resolves `(year, polity_code)` once.
+.food_norm_fbs_coverage <- function(fbs_coverage, non_fbs) {
+  if (is.null(fbs_coverage)) {
+    if (identical(non_fbs, "exclude")) {
+      cli::cli_abort(
+        c(
+          "{.code non_fbs = \"exclude\"} requires {.field data$fbs_coverage}.",
+          "i" = "Supply a table of FBS-covered {.field year}/{.field polity_code}
+                 rows (for example from {.fn read_fbs_population} or
+                 {.code build_food_supply(method = \"faostat_fbs\")}) so
+                 non-FBS balances can be identified instead of silently kept."
+        ),
+        class = "whep_food_missing_fbs_coverage"
+      )
+    }
+    return(NULL)
+  }
+  if (!is.data.frame(fbs_coverage)) {
+    cli::cli_abort(
+      "{.field data$fbs_coverage} must be a data frame.",
+      class = "whep_food_invalid_fbs_coverage"
+    )
+  }
+  .check_columns(fbs_coverage, "year", "data$fbs_coverage")
+  if (!is.numeric(fbs_coverage$year)) {
+    cli::cli_abort(
+      "{.field data$fbs_coverage$year} must be numeric or integer.",
+      class = "whep_food_invalid_fbs_coverage"
+    )
+  }
+  if (
+    rlang::has_name(fbs_coverage, "has_fbs") &&
+      !is.logical(fbs_coverage$has_fbs)
+  ) {
+    cli::cli_abort(
+      "{.field data$fbs_coverage$has_fbs} must be logical.",
+      class = "whep_food_invalid_fbs_coverage"
+    )
+  }
+  resolved <- .ensure_polity_key(fbs_coverage)
+  if (rlang::has_name(resolved, "has_fbs")) {
+    resolved <- dplyr::filter(
+      resolved,
+      !is.na(.data$has_fbs) & .data$has_fbs
+    )
+  }
+  resolved |>
+    dplyr::filter(!is.na(.data$year), !is.na(.data$polity_code)) |>
+    dplyr::transmute(
+      year = as.integer(.data$year),
+      polity_code = .data$polity_code
+    ) |>
+    dplyr::distinct(.data$year, .data$polity_code) |>
+    dplyr::mutate(.has_fbs = TRUE)
+}
+
+# Stamp `food_balance_source` on polity-year food aggregates and drop
+# `"whep_assembled"` rows when `non_fbs = "exclude"`.
+.food_apply_fbs_provenance <- function(agg, fbs_keys, non_fbs) {
+  if (is.null(fbs_keys)) {
+    return(dplyr::mutate(agg, food_balance_source = "unknown"))
+  }
+  stamped <- agg |>
+    dplyr::left_join(
+      fbs_keys,
+      by = c("year", "polity_code"),
+      relationship = "one-to-one"
+    ) |>
+    dplyr::mutate(
+      food_balance_source = dplyr::if_else(
+        dplyr::coalesce(.data$.has_fbs, FALSE),
+        "fbs_anchored",
+        "whep_assembled"
+      )
+    ) |>
+    dplyr::select(-".has_fbs")
+  if (identical(non_fbs, "exclude")) {
+    return(dplyr::filter(
+      stamped,
+      .data$food_balance_source == "fbs_anchored"
+    ))
+  }
+  stamped
 }
 
 # Per-item nutrition coefficients keyed by item_cbs_code. Bridge item_cbs_code
@@ -576,9 +711,10 @@ build_food_supply <- function(
 }
 
 # Polity-year totals: protein tonnes (food tonnes times the protein mass
-# fraction) and gross energy megajoules (food tonnes times 1000 kg per tonne
-# times the energy density). A missing energy density contributes zero energy
-# (na.rm) while the item still counts for protein.
+# fraction), gross energy megajoules (food tonnes times 1000 kg per tonne
+# times the energy density), and count of distinct matched food items with
+# positive `food_t`. A missing energy density contributes zero energy (na.rm)
+# while the item still counts for protein and item breadth.
 .food_aggregate <- function(joined) {
   dplyr::summarise(
     joined,
@@ -587,6 +723,10 @@ build_food_supply <- function(
       .data$food_t * 1000 * .data$energy_mj_kgfm,
       na.rm = TRUE
     ),
+    food_item_count = as.integer(dplyr::n_distinct(
+      .data$item_cbs_code[is.finite(.data$food_t) & .data$food_t > 0],
+      na.rm = TRUE
+    )),
     .by = c("year", "polity_code")
   )
 }
@@ -618,7 +758,9 @@ build_food_supply <- function(
       "polity_code",
       "protein_g_cap_day",
       "energy_kcal_cap_day",
-      "population"
+      "population",
+      "food_item_count",
+      "food_balance_source"
     )
 }
 

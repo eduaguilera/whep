@@ -57,6 +57,9 @@
 #'   at its own default composition over the years of `cbs_food` and
 #'   `n_inputs` when absent; inject a table to use any other source),
 #'   `biomass_coefs` / `items_full` for the food supply,
+#'   optional `fbs_coverage` passed to [build_food_supply()] to stamp
+#'   `food_balance_source` (`"fbs_anchored"` vs `"whep_assembled"`) and to
+#'   support `non_fbs = "exclude"`,
 #'   `manure_mgmt_nh3_n_t` for the pathway boundary when
 #'   `nh3_source = "total_agricultural"`, `critical_binding` (a
 #'   [build_critical_n_binding()] table for the `boundary_land_use` scope, whose
@@ -138,6 +141,11 @@
 #'   `nourishment_thresholds = "composed"`. The surplus boundary, the
 #'   nourishment axis and the classification are always built, and are the
 #'   same whichever elements are included.
+#' @param non_fbs Treatment of `"whep_native"` polity-years with no FAOSTAT
+#'   Food Balance Sheet behind their commodity balance, passed to
+#'   [build_food_supply()]: `"keep"` (default, keeps every polity-year with
+#'   its `food_balance_source` and `food_item_count` stamps) or `"exclude"`
+#'   (drops `"whep_assembled"` polity-years; requires `data$fbs_coverage`).
 #' @param example If `TRUE`, drive the whole chain from the coherent fixture set
 #'   instead of `data`. Defaults to `FALSE`.
 #' @return A named list of SJOS-N output tables: `surplus` (per-crop gridded
@@ -175,11 +183,13 @@ build_sjos_nitrogen <- function(
   country_table = FALSE,
   beyond_share_cut = 0.5,
   include = c("pathway", "scatter", "footprint"),
+  non_fbs = c("keep", "exclude"),
   example = FALSE
 ) {
   grassland_split <- rlang::arg_match(grassland_split)
   nourishment_thresholds <- rlang::arg_match(nourishment_thresholds)
   negative_critical <- rlang::arg_match(negative_critical)
+  non_fbs <- rlang::arg_match(non_fbs)
   include <- rlang::arg_match(
     include,
     c("pathway", "scatter", "footprint", "band"),
@@ -213,6 +223,7 @@ build_sjos_nitrogen <- function(
     nourishment_band = .sjos_band_options(nourishment_band),
     country_table = isTRUE(country_table),
     beyond_share_cut = beyond_share_cut,
+    non_fbs = non_fbs,
     example = isTRUE(example)
   )
   surplus <- calculate_n_surplus(data$balance, method = opts$surplus_method)
@@ -574,7 +585,11 @@ build_sjos_nitrogen <- function(
 # Returns the normalized axis as `table` and the band it was classified
 # against as `band` (NULL under the flat pair).
 .sjos_nourishment <- function(data, opts) {
-  supply <- build_food_supply(method = "whep_native", data = data)
+  supply <- build_food_supply(
+    method = "whep_native",
+    data = data,
+    non_fbs = opts$non_fbs
+  )
   if (opts$nourishment_thresholds == "flat") {
     .sjos_warn_band_ignored(opts$nourishment_band)
     return(list(table = normalize_nourishment(supply), band = NULL))
