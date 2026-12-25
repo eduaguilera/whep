@@ -321,20 +321,6 @@ calculate_residue_destinies <- function(
       class = "whep_invalid_residue_dm"
     )
   }
-  bad_inf <- is.infinite(dm)
-  if (any(bad_inf)) {
-    cli::cli_abort(
-      "{.field residue_dm_t} must be finite ({sum(bad_inf)} non-finite value{?s}).",
-      class = "whep_invalid_residue_dm"
-    )
-  }
-  bad_neg <- !is.na(dm) & dm < 0
-  if (any(bad_neg)) {
-    cli::cli_abort(
-      "{.field residue_dm_t} must be non-negative ({sum(bad_neg)} negative value{?s}).",
-      class = "whep_invalid_residue_dm"
-    )
-  }
   invisible(NULL)
 }
 

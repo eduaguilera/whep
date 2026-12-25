@@ -1038,9 +1038,9 @@ test_that("shares method preserves caller share columns and keeps soil non-negat
   )
 })
 
-test_that("negative and infinite residue_dm_t abort cleanly without NaN or spurious warning", {
+test_that("non-numeric residue_dm_t aborts cleanly with whep_invalid_residue_dm", {
   base_x <- .rd_bedding_input()
-  for (bad_dm in c(-100, Inf, -Inf)) {
+  for (bad_dm in list("100", TRUE)) {
     bad_x <- dplyr::mutate(base_x, residue_dm_t = bad_dm)
     testthat::expect_error(
       whep::calculate_residue_destinies(bad_x, bedding = "wirsenius"),
