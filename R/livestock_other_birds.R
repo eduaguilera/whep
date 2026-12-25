@@ -92,14 +92,14 @@ diagnose_other_birds_gap <- function(
   broiler_trade = NULL,
   poultry_stocks = NULL
 ) {
-  stocks_tbl <- .prep_other_birds_heads(stocks_1083, "stocks_1083")
+  stocks_tbl <- .ob_prep_heads(stocks_1083, "stocks_1083")
   poultry_tbl <- if (!is.null(poultry_stocks)) {
-    .prep_other_birds_heads(poultry_stocks, "poultry_stocks")
+    .ob_prep_heads(poultry_stocks, "poultry_stocks")
   }
   meat_tbl <- if (!is.null(meat_1089)) {
-    .prep_other_birds_mass(meat_1089, "meat_1089")
+    .ob_prep_mass(meat_1089, "meat_1089")
   }
-  trade_prepped <- .prep_other_birds_trade(trade_1083, broiler_trade)
+  trade_prepped <- .ob_prep_trade(trade_1083, broiler_trade)
 
   flags <- list(
     has_poultry = !is.null(poultry_stocks),
@@ -109,7 +109,7 @@ diagnose_other_birds_gap <- function(
     directed_trade = trade_prepped$directed
   )
 
-  by_polity_year <- .build_other_birds_panel(
+  by_polity_year <- .ob_build_panel(
     stocks_tbl = stocks_tbl,
     poultry_tbl = poultry_tbl,
     meat_tbl = meat_tbl,
@@ -120,15 +120,15 @@ diagnose_other_birds_gap <- function(
 
   list(
     by_polity_year = by_polity_year,
-    summary = .summarise_other_birds_panel(by_polity_year, flags),
-    catalog_audit = .audit_other_birds_catalogs(),
-    coef_gaps = .other_birds_coef_gaps()
+    summary = .ob_summarise_panel(by_polity_year, flags),
+    catalog_audit = .ob_audit_catalogs(),
+    coef_gaps = .ob_coef_gaps()
   )
 }
 
 # -- Input validation and unit conversion --------------------------------------
 
-.validate_ob_base_tbl <- function(df, arg_name) {
+.ob_validate_base_tbl <- function(df, arg_name) {
   if (!is.data.frame(df)) {
     cli::cli_abort(
       "{.arg {arg_name}} must be a data frame.",
@@ -149,7 +149,7 @@ diagnose_other_birds_gap <- function(
       class = "whep_error_other_birds_schema"
     )
   }
-  .validate_ob_col_types(df, arg_name)
+  .ob_validate_col_types(df, arg_name)
   .ensure_polity_key(
     tibble::as_tibble(df),
     year_col = "year",
@@ -159,7 +159,7 @@ diagnose_other_birds_gap <- function(
     dplyr::mutate(year = as.integer(.data$year))
 }
 
-.validate_ob_col_types <- function(df, arg_name) {
+.ob_validate_col_types <- function(df, arg_name) {
   if (!is.numeric(df$year) || anyNA(df$year) || any(!is.finite(df$year))) {
     cli::cli_abort(
       "{.arg {arg_name}} column {.field year} must be finite numeric values
@@ -197,7 +197,7 @@ diagnose_other_birds_gap <- function(
   invisible(df)
 }
 
-.resolve_single_unit_scale <- function(units_vec, scale_map, arg_name, kind) {
+.ob_resolve_unit_scale <- function(units_vec, scale_map, arg_name, kind) {
   units_present <- unique(trimws(units_vec))
   unknown <- setdiff(units_present, names(scale_map))
   if (length(unknown) > 0L) {
@@ -223,18 +223,18 @@ diagnose_other_birds_gap <- function(
   unname(scale_map[[units_present]])
 }
 
-.convert_head_unit <- function(df, arg_name) {
+.ob_convert_head_unit <- function(df, arg_name) {
   if (nrow(df) == 0L) {
     return(dplyr::mutate(df, heads = numeric(0L)))
   }
   scale_map <- c("1000 An" = 1000, "1000 Head" = 1000, "An" = 1, "Head" = 1)
-  factor <- .resolve_single_unit_scale(df$unit, scale_map, arg_name, "head")
+  factor <- .ob_resolve_unit_scale(df$unit, scale_map, arg_name, "head")
   df |>
     dplyr::filter(!is.na(.data$value)) |>
     dplyr::mutate(heads = as.numeric(.data$value) * factor)
 }
 
-.convert_mass_unit <- function(df, arg_name) {
+.ob_convert_mass_unit <- function(df, arg_name) {
   if (nrow(df) == 0L) {
     return(dplyr::mutate(df, tonnes = numeric(0L)))
   }
@@ -245,31 +245,31 @@ diagnose_other_birds_gap <- function(
     "kt" = 1000,
     "kg" = 0.001
   )
-  factor <- .resolve_single_unit_scale(df$unit, scale_map, arg_name, "mass")
+  factor <- .ob_resolve_unit_scale(df$unit, scale_map, arg_name, "mass")
   df |>
     dplyr::filter(!is.na(.data$value)) |>
     dplyr::mutate(tonnes = as.numeric(.data$value) * factor)
 }
 
-.prep_other_birds_heads <- function(df, arg_name) {
-  .validate_ob_base_tbl(df, arg_name) |>
-    .convert_head_unit(arg_name) |>
+.ob_prep_heads <- function(df, arg_name) {
+  .ob_validate_base_tbl(df, arg_name) |>
+    .ob_convert_head_unit(arg_name) |>
     dplyr::summarise(
       heads = sum(.data$heads),
       .by = c("polity_code", "year")
     )
 }
 
-.prep_other_birds_mass <- function(df, arg_name) {
-  .validate_ob_base_tbl(df, arg_name) |>
-    .convert_mass_unit(arg_name) |>
+.ob_prep_mass <- function(df, arg_name) {
+  .ob_validate_base_tbl(df, arg_name) |>
+    .ob_convert_mass_unit(arg_name) |>
     dplyr::summarise(
       tonnes = sum(.data$tonnes),
       .by = c("polity_code", "year")
     )
 }
 
-.normalise_trade_element <- function(x, arg_name) {
+.ob_normalise_trade_el <- function(x, arg_name) {
   if (!is.character(x) || anyNA(x)) {
     cli::cli_abort(
       "{.arg {arg_name}} column {.field element} must be a character vector
@@ -300,9 +300,9 @@ diagnose_other_birds_gap <- function(
   mapped
 }
 
-.prep_single_trade_tbl <- function(df, arg_name, directed, prefix) {
-  out <- .validate_ob_base_tbl(df, arg_name) |>
-    .convert_head_unit(arg_name)
+.ob_prep_single_trade <- function(df, arg_name, directed, prefix) {
+  out <- .ob_validate_base_tbl(df, arg_name) |>
+    .ob_convert_head_unit(arg_name)
   col_names <- c(
     "polity_code",
     "year",
@@ -322,7 +322,7 @@ diagnose_other_birds_gap <- function(
     return(agg)
   }
 
-  out$element <- .normalise_trade_element(out$element, arg_name)
+  out$element <- .ob_normalise_trade_el(out$element, arg_name)
   if (nrow(out) == 0L) {
     res <- tibble::tibble(
       polity_code = character(0L),
@@ -347,7 +347,7 @@ diagnose_other_birds_gap <- function(
   agg
 }
 
-.prep_other_birds_trade <- function(trade_1083, broiler_trade) {
+.ob_prep_trade <- function(trade_1083, broiler_trade) {
   has_1083_el <- is.data.frame(trade_1083) &&
     rlang::has_name(trade_1083, "element")
   has_broil_el <- is.data.frame(broiler_trade) &&
@@ -371,10 +371,10 @@ diagnose_other_birds_gap <- function(
 
   directed <- has_1083_el || has_broil_el
   t1083 <- if (!is.null(trade_1083)) {
-    .prep_single_trade_tbl(trade_1083, "trade_1083", directed, "trade_1083")
+    .ob_prep_single_trade(trade_1083, "trade_1083", directed, "trade_1083")
   }
   tbroil <- if (!is.null(broiler_trade)) {
-    .prep_single_trade_tbl(
+    .ob_prep_single_trade(
       broiler_trade,
       "broiler_trade",
       directed,
@@ -387,19 +387,19 @@ diagnose_other_birds_gap <- function(
 
 # -- Panel assembly and summary ------------------------------------------------
 
-.safe_share <- function(num, den) {
+.ob_safe_share <- function(num, den) {
   dplyr::if_else(!is.na(num) & !is.na(den) & den > 0, num / den, NA_real_)
 }
 
-.coalesce_if <- function(x, active) {
+.ob_coalesce_if <- function(x, active) {
   if (active) dplyr::coalesce(x, 0) else NA_real_
 }
 
-.sum_if <- function(x, active) {
+.ob_sum_if <- function(x, active) {
   if (active) sum(x) else NA_real_
 }
 
-.check_broiler_trade_bounds <- function(df, directed) {
+.ob_check_trade_bounds <- function(df, directed) {
   tol <- 1e-9
   bad_tot <- any(
     !is.na(df$trade_1083_heads) &
@@ -434,7 +434,7 @@ diagnose_other_birds_gap <- function(
   invisible(df)
 }
 
-.join_ob_tables <- function(
+.ob_join_tables <- function(
   stocks_tbl,
   poultry_tbl,
   meat_tbl,
@@ -499,7 +499,7 @@ diagnose_other_birds_gap <- function(
   panel
 }
 
-.build_other_birds_panel <- function(
+.ob_build_panel <- function(
   stocks_tbl,
   poultry_tbl,
   meat_tbl,
@@ -507,7 +507,7 @@ diagnose_other_birds_gap <- function(
   broiler_tbl,
   flags
 ) {
-  panel <- .join_ob_tables(
+  panel <- .ob_join_tables(
     stocks_tbl,
     poultry_tbl,
     meat_tbl,
@@ -516,7 +516,7 @@ diagnose_other_birds_gap <- function(
     flags
   )
   if (nrow(panel) == 0L) {
-    return(.empty_ob_polity_year())
+    return(.ob_empty_polity_year())
   }
 
   dir_1083 <- flags$has_trade_1083 && flags$directed_trade
@@ -525,44 +525,47 @@ diagnose_other_birds_gap <- function(
   panel <- panel |>
     dplyr::mutate(
       stocks_1083_heads = dplyr::coalesce(.data$stocks_1083_heads, 0),
-      poultry_stocks_before_heads = .coalesce_if(
+      poultry_stocks_before_heads = .ob_coalesce_if(
         .data$poultry_stocks_before_heads,
         flags$has_poultry
       ),
-      meat_1089_tonnes = .coalesce_if(.data$meat_1089_tonnes, flags$has_meat),
-      trade_1083_heads = .coalesce_if(
+      meat_1089_tonnes = .ob_coalesce_if(
+        .data$meat_1089_tonnes,
+        flags$has_meat
+      ),
+      trade_1083_heads = .ob_coalesce_if(
         .data$trade_1083_heads,
         flags$has_trade_1083
       ),
-      trade_1083_import_heads = .coalesce_if(
+      trade_1083_import_heads = .ob_coalesce_if(
         .data$trade_1083_import_heads,
         dir_1083
       ),
-      trade_1083_export_heads = .coalesce_if(
+      trade_1083_export_heads = .ob_coalesce_if(
         .data$trade_1083_export_heads,
         dir_1083
       ),
-      broiler_trade_before_heads = .coalesce_if(
+      broiler_trade_before_heads = .ob_coalesce_if(
         .data$broiler_trade_before_heads,
         flags$has_broiler_trade
       ),
-      broiler_trade_import_heads = .coalesce_if(
+      broiler_trade_import_heads = .ob_coalesce_if(
         .data$broiler_trade_import_heads,
         dir_broil
       ),
-      broiler_trade_export_heads = .coalesce_if(
+      broiler_trade_export_heads = .ob_coalesce_if(
         .data$broiler_trade_export_heads,
         dir_broil
       )
     )
 
-  .check_broiler_trade_bounds(panel, flags$directed_trade)
+  .ob_check_trade_bounds(panel, flags$directed_trade)
 
   panel |>
     dplyr::mutate(
       poultry_stocks_after_heads = .data$poultry_stocks_before_heads +
         .data$stocks_1083_heads,
-      share_1083_of_poultry_heads = .safe_share(
+      share_1083_of_poultry_heads = .ob_safe_share(
         .data$stocks_1083_heads,
         .data$poultry_stocks_after_heads
       ),
@@ -575,15 +578,15 @@ diagnose_other_birds_gap <- function(
         0,
         .data$broiler_trade_before_heads - .data$trade_1083_heads
       ),
-      share_1083_of_broiler_trade = .safe_share(
+      share_1083_of_broiler_trade = .ob_safe_share(
         .data$trade_1083_heads,
         .data$broiler_trade_before_heads
       ),
-      share_1083_of_broiler_import = .safe_share(
+      share_1083_of_broiler_import = .ob_safe_share(
         .data$trade_1083_import_heads,
         .data$broiler_trade_import_heads
       ),
-      share_1083_of_broiler_export = .safe_share(
+      share_1083_of_broiler_export = .ob_safe_share(
         .data$trade_1083_export_heads,
         .data$broiler_trade_export_heads
       )
@@ -611,9 +614,9 @@ diagnose_other_birds_gap <- function(
     )
 }
 
-.summarise_other_birds_panel <- function(panel, flags) {
+.ob_summarise_panel <- function(panel, flags) {
   if (nrow(panel) == 0L) {
-    return(.empty_ob_summary())
+    return(.ob_empty_summary())
   }
   dir_1083 <- flags$has_trade_1083 && flags$directed_trade
   dir_broil <- flags$has_broiler_trade && flags$directed_trade
@@ -625,11 +628,11 @@ diagnose_other_birds_gap <- function(
         sum(!is.na(.data$polity_code) & .data$stocks_1083_heads > 0)
       ),
       stocks_1083_heads = sum(.data$stocks_1083_heads),
-      poultry_stocks_before_heads = .sum_if(
+      poultry_stocks_before_heads = .ob_sum_if(
         .data$poultry_stocks_before_heads,
         flags$has_poultry
       ),
-      poultry_stocks_after_heads = .sum_if(
+      poultry_stocks_after_heads = .ob_sum_if(
         .data$poultry_stocks_after_heads,
         flags$has_poultry
       ),
@@ -643,53 +646,56 @@ diagnose_other_birds_gap <- function(
       } else {
         NA_real_
       },
-      meat_1089_tonnes = .sum_if(.data$meat_1089_tonnes, flags$has_meat),
+      meat_1089_tonnes = .ob_sum_if(.data$meat_1089_tonnes, flags$has_meat),
       n_polities_1083_trade = if (flags$has_trade_1083) {
         as.integer(sum(!is.na(.data$polity_code) & .data$trade_1083_heads > 0))
       } else {
         NA_integer_
       },
-      trade_1083_heads = .sum_if(.data$trade_1083_heads, flags$has_trade_1083),
-      trade_1083_import_heads = .sum_if(
+      trade_1083_heads = .ob_sum_if(
+        .data$trade_1083_heads,
+        flags$has_trade_1083
+      ),
+      trade_1083_import_heads = .ob_sum_if(
         .data$trade_1083_import_heads,
         dir_1083
       ),
-      trade_1083_export_heads = .sum_if(
+      trade_1083_export_heads = .ob_sum_if(
         .data$trade_1083_export_heads,
         dir_1083
       ),
-      broiler_trade_before_heads = .sum_if(
+      broiler_trade_before_heads = .ob_sum_if(
         .data$broiler_trade_before_heads,
         flags$has_broiler_trade
       ),
-      broiler_trade_import_heads = .sum_if(
+      broiler_trade_import_heads = .ob_sum_if(
         .data$broiler_trade_import_heads,
         dir_broil
       ),
-      broiler_trade_export_heads = .sum_if(
+      broiler_trade_export_heads = .ob_sum_if(
         .data$broiler_trade_export_heads,
         dir_broil
       ),
-      broiler_trade_after_heads = .sum_if(
+      broiler_trade_after_heads = .ob_sum_if(
         .data$broiler_trade_after_heads,
         both_trade
       ),
       .by = "year"
     ) |>
     dplyr::mutate(
-      share_1083_of_poultry_heads = .safe_share(
+      share_1083_of_poultry_heads = .ob_safe_share(
         .data$stocks_1083_heads,
         .data$poultry_stocks_after_heads
       ),
-      share_1083_of_broiler_trade = .safe_share(
+      share_1083_of_broiler_trade = .ob_safe_share(
         .data$trade_1083_heads,
         .data$broiler_trade_before_heads
       ),
-      share_1083_of_broiler_import = .safe_share(
+      share_1083_of_broiler_import = .ob_safe_share(
         .data$trade_1083_import_heads,
         .data$broiler_trade_import_heads
       ),
-      share_1083_of_broiler_export = .safe_share(
+      share_1083_of_broiler_export = .ob_safe_share(
         .data$trade_1083_export_heads,
         .data$broiler_trade_export_heads
       )
@@ -721,7 +727,7 @@ diagnose_other_birds_gap <- function(
 
 # -- Live package catalog audit and coefficient gap table ----------------------
 
-.read_cbs_trade_codes_csv <- function() {
+.ob_read_cbs_trade_csv <- function() {
   path <- system.file(
     "extdata",
     "harmonization",
@@ -733,12 +739,12 @@ diagnose_other_birds_gap <- function(
     tibble::as_tibble()
 }
 
-.collapse_target <- function(x) {
+.ob_collapse_target <- function(x) {
   vals <- unique(stats::na.omit(as.character(x)))
   if (length(vals) == 0L) NA_character_ else paste(vals, collapse = "; ")
 }
 
-.audit_catalog_entry <- function(
+.ob_audit_catalog_entry <- function(
   catalog,
   code,
   quantity,
@@ -760,7 +766,7 @@ diagnose_other_birds_gap <- function(
   )
 }
 
-.audit_other_birds_catalogs <- function() {
+.ob_audit_catalogs <- function() {
   ac_rows <- whep::animals_codes |>
     dplyr::filter(.data$Item_Code == 1083 | .data$item_cbs_code == 1083)
   if_rows <- whep::items_full |>
@@ -769,12 +775,12 @@ diagnose_other_birds_gap <- function(
     dplyr::filter(.data$item_prod_code == 1089)
   ipf_rows <- whep::items_prod_full |>
     dplyr::filter(as.character(.data$item_prod_code) == "1089")
-  tc <- .read_cbs_trade_codes_csv()
+  tc <- .ob_read_cbs_trade_csv()
   tc_1083 <- dplyr::filter(tc, .data$item_code_trade == 1083)
   tc_1089 <- dplyr::filter(tc, .data$item_code_trade == 1089)
 
   ipf_target <- if (nrow(ipf_rows) > 0L) {
-    .collapse_target(sprintf(
+    .ob_collapse_target(sprintf(
       "%s (%s); live_anim = %s (%s)",
       ipf_rows$item_cbs,
       ipf_rows$item_cbs_code,
@@ -790,12 +796,12 @@ diagnose_other_birds_gap <- function(
     any(tc_1083$item_cbs == "Chickens, broilers", na.rm = TRUE)
 
   dplyr::bind_rows(
-    .audit_catalog_entry(
+    .ob_audit_catalog_entry(
       "animals_codes",
       1083L,
       "stocks",
       nrow(ac_rows) > 0L,
-      .collapse_target(ac_rows$item_cbs),
+      .ob_collapse_target(ac_rows$item_cbs),
       FALSE,
       nrow(ac_rows) == 0L,
       if (nrow(ac_rows) == 0L) {
@@ -804,12 +810,12 @@ diagnose_other_birds_gap <- function(
         "Item 1083 registered in animals_codes."
       }
     ),
-    .audit_catalog_entry(
+    .ob_audit_catalog_entry(
       "items_full",
       1083L,
       "stocks",
       nrow(if_rows) > 0L,
-      .collapse_target(if_rows$item_cbs),
+      .ob_collapse_target(if_rows$item_cbs),
       FALSE,
       nrow(if_rows) == 0L,
       if (nrow(if_rows) == 0L) {
@@ -818,12 +824,12 @@ diagnose_other_birds_gap <- function(
         "Item 1083 registered in items_full."
       }
     ),
-    .audit_catalog_entry(
+    .ob_audit_catalog_entry(
       "items_prod",
       1089L,
       "meat",
       nrow(ip_rows) > 0L,
-      .collapse_target(ip_rows$item_prod_name),
+      .ob_collapse_target(ip_rows$item_prod_name),
       FALSE,
       nrow(ip_rows) == 0L,
       if (nrow(ip_rows) > 0L) {
@@ -832,7 +838,7 @@ diagnose_other_birds_gap <- function(
         "Meat item 1089 is absent from items_prod."
       }
     ),
-    .audit_catalog_entry(
+    .ob_audit_catalog_entry(
       "items_prod_full",
       1089L,
       "meat_parent_link",
@@ -846,12 +852,12 @@ diagnose_other_birds_gap <- function(
         "Meat item 1089 links to item 1083 in items_prod_full."
       }
     ),
-    .audit_catalog_entry(
+    .ob_audit_catalog_entry(
       "cbs_trade_codes.csv",
       1083L,
       "live_trade",
       nrow(tc_1083) > 0L,
-      .collapse_target(tc_1083$item_cbs),
+      .ob_collapse_target(tc_1083$item_cbs),
       tc_1083_broil,
       tc_1083_broil || nrow(tc_1083) == 0L,
       if (tc_1083_broil) {
@@ -862,12 +868,12 @@ diagnose_other_birds_gap <- function(
         "Live trade of item 1083 routes outside 'Chickens, broilers'."
       }
     ),
-    .audit_catalog_entry(
+    .ob_audit_catalog_entry(
       "cbs_trade_codes.csv",
       1089L,
       "meat_trade",
       nrow(tc_1089) > 0L,
-      .collapse_target(tc_1089$item_cbs),
+      .ob_collapse_target(tc_1089$item_cbs),
       FALSE,
       nrow(tc_1089) == 0L,
       if (nrow(tc_1089) > 0L) {
@@ -879,7 +885,7 @@ diagnose_other_birds_gap <- function(
   )
 }
 
-.other_birds_coef_gaps <- function() {
+.ob_coef_gaps <- function() {
   note_txt <- paste(
     "Kept NA until a verified primary source exists;",
     "do not borrow broiler values."
@@ -894,7 +900,7 @@ diagnose_other_birds_gap <- function(
   )
 }
 
-.empty_ob_polity_year <- function() {
+.ob_empty_polity_year <- function() {
   tibble::tibble(
     polity_code = character(0L),
     year = integer(0L),
@@ -917,7 +923,7 @@ diagnose_other_birds_gap <- function(
   )
 }
 
-.empty_ob_summary <- function() {
+.ob_empty_summary <- function() {
   tibble::tibble(
     year = integer(0L),
     n_polities_1083_stocks = integer(0L),
