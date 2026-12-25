@@ -145,12 +145,25 @@ build_polycell_land_uses <- function(
   .plu_warn_unplaced_levels(pattern, levels)
   allocated <- .plu_reconcile(allocated, support, overfull_method, data, years)
 
-  dplyr::bind_rows(
+  out <- dplyr::bind_rows(
     allocated,
     .plu_residual_natural(support, allocated),
     .plu_unclassified(support, pattern)
   ) |>
     .plu_finalise(overfull_method)
+  whep_carry_access(
+    out,
+    support,
+    pattern,
+    levels,
+    data$polycell_support,
+    data$pattern,
+    data$cropland_level,
+    data$grassland_level,
+    data$temporary_meadows,
+    data$luh2_grassland,
+    data$natural_split
+  )
 }
 
 # ---- Private helpers: inputs -------------------------------------------------
@@ -190,15 +203,16 @@ build_polycell_land_uses <- function(
 # see and nothing warns about. Missing has to stay missing (S-B7), so it is
 # refused here rather than becoming a zero three joins later.
 .plu_check_land_area <- function(support) {
-  bad <- support |>
-    dplyr::filter(is.na(.data$land_area_ha) | .data$land_area_ha < 0)
-  if (nrow(bad) == 0L) {
+  la <- support$land_area_ha
+  bad <- which(is.na(la) | la < 0)
+  if (length(bad) == 0L) {
     return(support)
   }
+  first <- bad[[1L]]
   cli::cli_abort(c(
-    "{.field land_area_ha} is missing or negative in {nrow(bad)} polycell-year{?s}.",
-    i = "First: {.val {bad$polycell_id[1]}} in {.val {bad$year[1]}}
-         ({.val {bad$land_area_ha[1]}}).",
+    "{.field land_area_ha} is missing or negative in {length(bad)} polycell-year{?s}.",
+    i = "First: {.val {support$polycell_id[first]}} in {.val {support$year[first]}}
+         ({.val {la[first]}}).",
     i = "A land area that cannot be partitioned must not be silently zeroed."
   ))
 }
@@ -208,15 +222,21 @@ build_polycell_land_uses <- function(
 # leaves, so polycell_id alone repeats. Both the overfull reconciliation and the
 # natural residual assume uniqueness, so assert it rather than double-count.
 .plu_check_support_key <- function(support) {
-  dup <- support |>
-    dplyr::summarise(n = dplyr::n(), .by = c("polycell_id", "year")) |>
-    dplyr::filter(.data$n > 1L)
-  if (nrow(dup) > 0L) {
+  if (nrow(support) <= 1L) {
+    return(support)
+  }
+  dt <- data.table::data.table(
+    polycell_id = support$polycell_id,
+    year = support$year
+  )
+  dup_flag <- duplicated(dt)
+  if (any(dup_flag)) {
+    dup_keys <- unique(dt[dup_flag])
     cli::cli_abort(c(
-      "{.arg data$polycell_support} repeats {nrow(dup)} {.field polycell_id} by
+      "{.arg data$polycell_support} repeats {nrow(dup_keys)} {.field polycell_id} by
        {.field year} pair{?s}.",
       i = "Expand intervals to years before partitioning them.",
-      i = "First: {.val {dup$polycell_id[1]}} in {.val {dup$year[1]}}."
+      i = "First: {.val {dup_keys$polycell_id[1]}} in {.val {dup_keys$year[1]}}."
     ))
   }
   support
@@ -235,12 +255,24 @@ build_polycell_land_uses <- function(
     c("lon", "lat", "year", "land_use", "fraction"),
     "data$pattern"
   )
-  pattern |>
-    .plu_filter_years(years) |>
-    dplyr::summarise(
-      fraction = dplyr::first(.data$fraction),
-      .by = c("lon", "lat", "year", "land_use")
-    )
+  dt <- data.table::data.table(
+    lon = pattern$lon,
+    lat = pattern$lat,
+    year = pattern$year,
+    land_use = pattern$land_use,
+    fraction = pattern$fraction
+  )
+  if (!is.null(years)) {
+    yrs <- as.integer(years)
+    dt <- dt[dt$year %in% yrs]
+  }
+  if (nrow(dt) > 1L) {
+    keep <- !duplicated(dt, by = c("lon", "lat", "year", "land_use"))
+    if (!all(keep)) {
+      dt <- dt[keep]
+    }
+  }
+  whep_carry_access(.plu_dt_to_tibble(dt), pattern)
 }
 
 # Turn whole-cell shares into polycell areas. The shares are renormalised over
@@ -248,26 +280,59 @@ build_polycell_land_uses <- function(
 # states sum to zero carries no composition and drops out here, to be recovered
 # as `unclassified`.
 .plu_pattern_shares <- function(pattern, support) {
-  shares <- pattern |>
-    dplyr::mutate(
-      total = sum(.data$fraction, na.rm = TRUE),
-      .by = c("lon", "lat", "year")
-    ) |>
-    dplyr::filter(.data$total > 0) |>
-    dplyr::mutate(share = .data$fraction / .data$total) |>
-    # `natural` is deliberately absent: it is the residual of `land_area_ha`,
-    # not a patterned quantity, so taking it from LUH2 as well would let the
-    # pattern and the statistical anchor both claim the same hectares.
-    dplyr::filter(.data$land_use %in% c("cropland", "grassland", "urban"))
-
-  support |>
-    dplyr::inner_join(
-      dplyr::select(shares, "lon", "lat", "year", "land_use", "share"),
-      by = c("lon", "lat", "year"),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::mutate(pattern_ha = .data$share * .data$land_area_ha) |>
-    dplyr::select(-"share")
+  sup_cols <- names(support)
+  if (nrow(pattern) == 0L || nrow(support) == 0L) {
+    empty <- support[0L, , drop = FALSE]
+    empty$land_use <- character(0L)
+    empty$pattern_ha <- numeric(0L)
+    return(whep_carry_access(empty, pattern, support))
+  }
+  pat_dt <- data.table::data.table(
+    lon = pattern$lon,
+    lat = pattern$lat,
+    year = pattern$year,
+    land_use = pattern$land_use,
+    fraction = pattern$fraction
+  )
+  tot_dt <- pat_dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("lon", "lat", "year"),
+    .SDcols = "fraction"
+  ]
+  data.table::setnames(tot_dt, "fraction", "total")
+  tot_dt <- tot_dt[tot_dt$total > 0]
+  if (nrow(tot_dt) == 0L) {
+    empty <- support[0L, , drop = FALSE]
+    empty$land_use <- character(0L)
+    empty$pattern_ha <- numeric(0L)
+    return(whep_carry_access(empty, pattern, support))
+  }
+  # `natural` is deliberately absent: it is the residual of `land_area_ha`,
+  # not a patterned quantity, so taking it from LUH2 as well would let the
+  # pattern and the statistical anchor both claim the same hectares.
+  ag_dt <- pat_dt[pat_dt$land_use %in% c("cropland", "grassland", "urban")]
+  shares <- tot_dt[ag_dt, on = c("lon", "lat", "year"), nomatch = 0L]
+  data.table::set(
+    shares,
+    j = "share",
+    value = shares$fraction / shares$total
+  )
+  shares <- shares[, c("lon", "lat", "year", "land_use", "share"), with = FALSE]
+  sup_dt <- data.table::as.data.table(as.list(support))
+  joined <- shares[
+    sup_dt,
+    on = c("lon", "lat", "year"),
+    nomatch = 0L,
+    allow.cartesian = TRUE
+  ]
+  data.table::set(
+    joined,
+    j = "pattern_ha",
+    value = joined$share * joined$land_area_ha
+  )
+  data.table::set(joined, j = "share", value = NULL)
+  data.table::setcolorder(joined, c(sup_cols, "land_use", "pattern_ha"))
+  whep_carry_access(.plu_dt_to_tibble(joined), pattern, support)
 }
 
 # ---- Private helpers: statistical levels -------------------------------------
@@ -293,7 +358,7 @@ build_polycell_land_uses <- function(
 # LUH2 measured against itself, not evidence about LUH2.
 .plu_cropland_level <- function(cropland, meadows, years) {
   cropland <- cropland %||% get_arable_permanent_land(years = years)
-  cropland |>
+  df <- cropland |>
     .plu_normalize_polity(
       c("year", "cropland_ha", "source"),
       "data$cropland_level"
@@ -304,20 +369,26 @@ build_polycell_land_uses <- function(
     # unscoped it measures every year's level against one year's pattern and
     # reports a total larger than the planet. Mirrors the grassland level, which
     # is scoped after its backcast.
-    .plu_filter_years(years) |>
-    dplyr::transmute(
-      polity_code = as.character(.data$polity_code),
-      year = as.integer(.data$year),
-      land_use = "cropland",
-      level_ha = as.numeric(.data$cropland_ha),
-      level_source = dplyr::if_else(
-        .data$source == "fao",
+    .plu_filter_years(years)
+  lvl_ha <- as.numeric(df$cropland_ha)
+  keep <- which(!is.na(lvl_ha))
+  n <- length(keep)
+  src <- df$source[keep]
+  out <- tibble::new_tibble(
+    list(
+      polity_code = as.character(df$polity_code[keep]),
+      year = as.integer(df$year[keep]),
+      land_use = rep("cropland", n),
+      level_ha = lvl_ha[keep],
+      level_source = ifelse(
+        !is.na(src) & src == "fao",
         "fao_cropland",
         "luh2_backcast_cropland"
       )
-    ) |>
-    dplyr::filter(!is.na(.data$level_ha)) |>
-    .plu_split_meadows(meadows)
+    ),
+    nrow = n
+  )
+  whep_carry_access(.plu_split_meadows(out, meadows), cropland, meadows)
 }
 
 # FAO books temporary meadows and pastures inside arable land; LUH2 books that
@@ -325,38 +396,46 @@ build_polycell_land_uses <- function(
 # pattern therefore squeezes pasture-shaped land into a crop-shaped pattern. The
 # component keeps its FAO class and moves to the grassland pattern instead.
 .plu_split_meadows <- function(cropland, meadows) {
+  n <- nrow(cropland)
   if (is.null(meadows)) {
-    return(dplyr::mutate(cropland, pattern_class = .data$land_use))
+    cols <- as.list(cropland)
+    cols$pattern_class <- cropland$land_use
+    return(whep_carry_access(tibble::new_tibble(cols, nrow = n), cropland))
   }
-  cropland |>
-    dplyr::left_join(meadows, by = c("polity_code", "year")) |>
-    dplyr::mutate(
-      meadow_ha = pmin(
-        dplyr::coalesce(.data$meadow_ha, 0),
-        .data$level_ha
-      )
-    ) |>
-    .plu_meadow_rows() |>
-    dplyr::select(-"meadow_ha") |>
-    dplyr::filter(.data$level_ha > 0)
-}
+  if (n == 0L) {
+    cols <- as.list(cropland)
+    cols$pattern_class <- character(0L)
+    return(whep_carry_access(
+      tibble::new_tibble(cols, nrow = 0L),
+      cropland,
+      meadows
+    ))
+  }
+  c_key <- paste0(cropland$polity_code, "\r", cropland$year)
+  m_key <- paste0(meadows$polity_code, "\r", meadows$year)
+  m_idx <- match(c_key, m_key)
+  m_ha <- meadows$meadow_ha[m_idx]
+  m_ha[is.na(m_ha)] <- 0
+  m_ha <- pmin(m_ha, cropland$level_ha)
 
-# The core keeps the cropland pattern; the meadow component keeps its FAO class
-# but is routed to the grassland pattern via `pattern_class`.
-.plu_meadow_rows <- function(x) {
-  dplyr::bind_rows(
-    x |>
-      dplyr::mutate(
-        level_ha = .data$level_ha - .data$meadow_ha,
-        pattern_class = "cropland"
-      ),
-    x |>
-      dplyr::filter(.data$meadow_ha > 0) |>
-      dplyr::mutate(
-        level_ha = .data$meadow_ha,
-        pattern_class = "grassland"
-      )
+  core_ha <- cropland$level_ha - m_ha
+  keep_core <- which(core_ha > 0)
+  keep_mead <- which(m_ha > 0)
+  nc <- length(keep_core)
+  nm <- length(keep_mead)
+  idx_all <- c(keep_core, keep_mead)
+  out <- tibble::new_tibble(
+    list(
+      polity_code = cropland$polity_code[idx_all],
+      year = cropland$year[idx_all],
+      land_use = cropland$land_use[idx_all],
+      level_ha = c(core_ha[keep_core], m_ha[keep_mead]),
+      level_source = cropland$level_source[idx_all],
+      pattern_class = c(rep("cropland", nc), rep("grassland", nm))
+    ),
+    nrow = nc + nm
   )
+  whep_carry_access(out, cropland, meadows)
 }
 
 # FAOSTAT Land Use item 6633, in hectares.
@@ -365,18 +444,30 @@ build_polycell_land_uses <- function(
   if (is.null(meadows) || nrow(meadows) == 0L) {
     return(NULL)
   }
-  meadows |>
-    .plu_normalize_polity(c("year", "meadow_ha"), "meadows") |>
-    dplyr::transmute(
-      polity_code = as.character(.data$polity_code),
-      year = as.integer(.data$year),
-      meadow_ha = as.numeric(.data$meadow_ha)
-    ) |>
-    dplyr::filter(!is.na(.data$meadow_ha)) |>
-    dplyr::summarise(
-      meadow_ha = sum(.data$meadow_ha),
-      .by = c("polity_code", "year")
-    )
+  df <- .plu_normalize_polity(meadows, c("year", "meadow_ha"), "meadows")
+  m_ha <- as.numeric(df$meadow_ha)
+  keep <- which(!is.na(m_ha))
+  if (length(keep) == 0L) {
+    return(whep_carry_access(
+      tibble::tibble(
+        polity_code = character(0L),
+        year = integer(0L),
+        meadow_ha = numeric(0L)
+      ),
+      meadows
+    ))
+  }
+  dt <- data.table::data.table(
+    polity_code = as.character(df$polity_code[keep]),
+    year = as.integer(df$year[keep]),
+    meadow_ha = m_ha[keep]
+  )
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("polity_code", "year"),
+    .SDcols = "meadow_ha"
+  ]
+  whep_carry_access(.plu_dt_to_tibble(agg), meadows)
 }
 
 # DB-2. The "luh2" method takes the level from the pattern itself, so the
@@ -391,15 +482,36 @@ build_polycell_land_uses <- function(
   built_years
 ) {
   if (identical(grassland_level_source, "luh2")) {
-    return(
-      pattern |>
-        dplyr::filter(.data$land_use == "grassland") |>
-        dplyr::summarise(
-          level_ha = sum(.data$pattern_ha, na.rm = TRUE),
-          .by = c("polity_code", "year", "land_use")
-        ) |>
-        dplyr::mutate(level_source = "luh2", pattern_class = "grassland")
+    g_keep <- pattern$land_use == "grassland"
+    if (!any(g_keep)) {
+      return(whep_carry_access(
+        tibble::tibble(
+          polity_code = character(0L),
+          year = integer(0L),
+          land_use = character(0L),
+          level_ha = numeric(0L),
+          level_source = character(0L),
+          pattern_class = character(0L)
+        ),
+        pattern
+      ))
+    }
+    g_dt <- data.table::data.table(
+      polity_code = pattern$polity_code[g_keep],
+      year = pattern$year[g_keep],
+      land_use = pattern$land_use[g_keep],
+      pattern_ha = pattern$pattern_ha[g_keep]
     )
+    g_sum <- g_dt[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("polity_code", "year", "land_use"),
+      .SDcols = "pattern_ha"
+    ]
+    data.table::setnames(g_sum, "pattern_ha", "level_ha")
+    n_g <- nrow(g_sum)
+    data.table::set(g_sum, j = "level_source", value = rep("luh2", n_g))
+    data.table::set(g_sum, j = "pattern_class", value = rep("grassland", n_g))
+    return(whep_carry_access(.plu_dt_to_tibble(g_sum), pattern))
   }
   # Passed explicitly, never inherited: the extension's own default is "luh2"
   # (whep#759), which is a different class definition, not a different source.
@@ -417,19 +529,42 @@ build_polycell_land_uses <- function(
 # 2026-08-11 at a median ratio of 1.0000 over 204 matched areas, with no area
 # differing by more than 1%.
 .plu_grassland_statistical <- function(grassland) {
-  grassland |>
-    dplyr::summarise(
-      level_ha = sum(.data$impact_u, na.rm = TRUE),
-      .by = c("polity_code", "year")
-    ) |>
-    dplyr::transmute(
-      polity_code = as.character(.data$polity_code),
-      year = as.integer(.data$year),
-      land_use = "grassland",
-      level_ha = .data$level_ha,
-      level_source = "faostat_pasture"
-    ) |>
-    dplyr::filter(!is.na(.data$level_ha))
+  if (nrow(grassland) == 0L) {
+    return(whep_carry_access(
+      tibble::tibble(
+        polity_code = character(0L),
+        year = integer(0L),
+        land_use = character(0L),
+        level_ha = numeric(0L),
+        level_source = character(0L)
+      ),
+      grassland
+    ))
+  }
+  dt <- data.table::data.table(
+    polity_code = as.character(grassland$polity_code),
+    year = as.integer(grassland$year),
+    impact_u = as.numeric(grassland$impact_u)
+  )
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("polity_code", "year"),
+    .SDcols = "impact_u"
+  ]
+  lvl_ha <- agg$impact_u
+  keep <- which(!is.na(lvl_ha))
+  n <- length(keep)
+  out <- tibble::new_tibble(
+    list(
+      polity_code = agg$polity_code[keep],
+      year = agg$year[keep],
+      land_use = rep("grassland", n),
+      level_ha = lvl_ha[keep],
+      level_source = rep("faostat_pasture", n)
+    ),
+    nrow = n
+  )
+  whep_carry_access(out, grassland)
 }
 
 # ---- Private helpers: the pre-1961 pasture backcast --------------------------
@@ -454,53 +589,71 @@ build_polycell_land_uses <- function(
 }
 
 .plu_backcast_polity <- function(grassland, luh2, anchor_year) {
-  luh2 <- luh2 |>
-    .plu_normalize_polity(c("year", "luh2_ha"), "luh2_grassland") |>
-    dplyr::transmute(
-      polity_code = as.character(.data$polity_code),
-      year = as.integer(.data$year),
-      luh2_ha = as.numeric(.data$luh2_ha)
-    ) |>
-    dplyr::summarise(
-      luh2_ha = sum(.data$luh2_ha, na.rm = TRUE),
-      .by = c("polity_code", "year")
-    )
-  anchor <- grassland |>
-    dplyr::filter(.data$year == anchor_year, .data$level_ha > 0) |>
-    dplyr::transmute(
-      polity_code = as.character(.data$polity_code),
-      year = as.integer(.data$year),
-      fao_1961 = .data$level_ha
-    )
-  luh2_anchor <- luh2 |>
-    dplyr::filter(.data$year == anchor_year, .data$luh2_ha > 0) |>
-    dplyr::transmute(
-      polity_code = .data$polity_code,
-      year = .data$year,
-      luh2_1961 = .data$luh2_ha
-    )
-  anchors <- dplyr::inner_join(
-    anchor,
-    luh2_anchor,
-    by = c("polity_code", "year")
+  luh2_norm <- .plu_normalize_polity(
+    luh2,
+    c("year", "luh2_ha"),
+    "luh2_grassland"
   )
-  pre <- luh2 |>
-    dplyr::filter(.data$year < anchor_year) |>
-    dplyr::mutate(anchor_year = anchor_year) |>
-    dplyr::inner_join(
-      anchors,
-      by = c("polity_code", "anchor_year" = "year")
-    ) |>
-    dplyr::transmute(
-      .data$polity_code,
-      .data$year,
-      land_use = "grassland",
-      level_ha = .data$fao_1961 * .data$luh2_ha / .data$luh2_1961,
-      level_source = "luh2_backcast_pasture"
-    ) |>
-    dplyr::filter(is.finite(.data$level_ha), .data$level_ha > 0)
+  if (nrow(luh2_norm) == 0L || nrow(grassland) == 0L) {
+    return(grassland)
+  }
+  luh2_dt <- data.table::data.table(
+    polity_code = as.character(luh2_norm$polity_code),
+    year = as.integer(luh2_norm$year),
+    luh2_ha = as.numeric(luh2_norm$luh2_ha)
+  )
+  luh2_agg <- luh2_dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("polity_code", "year"),
+    .SDcols = "luh2_ha"
+  ]
+  anc_idx <- which(grassland$year == anchor_year & grassland$level_ha > 0)
+  luh_anc_idx <- which(
+    luh2_agg$year == anchor_year & luh2_agg$luh2_ha > 0
+  )
+  if (length(anc_idx) == 0L || length(luh_anc_idx) == 0L) {
+    return(grassland)
+  }
+  anc_pol <- as.character(grassland$polity_code[anc_idx])
+  anc_fao <- grassland$level_ha[anc_idx]
+  luh_pol <- luh2_agg$polity_code[luh_anc_idx]
+  luh_1961 <- luh2_agg$luh2_ha[luh_anc_idx]
+  m <- match(anc_pol, luh_pol)
+  ok_m <- which(!is.na(m))
+  if (length(ok_m) == 0L) {
+    return(grassland)
+  }
+  ratio_pol <- anc_pol[ok_m]
+  ratio_val <- anc_fao[ok_m] / luh_1961[m[ok_m]]
 
-  dplyr::bind_rows(grassland, pre)
+  pre_idx <- which(luh2_agg$year < anchor_year)
+  if (length(pre_idx) == 0L) {
+    return(grassland)
+  }
+  pre_pol <- luh2_agg$polity_code[pre_idx]
+  pm <- match(pre_pol, ratio_pol)
+  ok_p <- which(!is.na(pm))
+  if (length(ok_p) == 0L) {
+    return(grassland)
+  }
+  lvl <- luh2_agg$luh2_ha[pre_idx[ok_p]] * ratio_val[pm[ok_p]]
+  fin <- which(is.finite(lvl) & lvl > 0)
+  if (length(fin) == 0L) {
+    return(grassland)
+  }
+  sel <- pre_idx[ok_p[fin]]
+  n_pre <- length(sel)
+  pre <- tibble::new_tibble(
+    list(
+      polity_code = luh2_agg$polity_code[sel],
+      year = luh2_agg$year[sel],
+      land_use = rep("grassland", n_pre),
+      level_ha = lvl[fin],
+      level_source = rep("luh2_backcast_pasture", n_pre)
+    ),
+    nrow = n_pre
+  )
+  whep_carry_access(dplyr::bind_rows(grassland, pre), grassland, luh2)
 }
 
 # National LUH2 grassland (pastr + range) per polity_code and year, from the same
@@ -528,15 +681,17 @@ build_polycell_land_uses <- function(
 # levels' own key is asserted here instead: a duplicated row would double a
 # country's anchored area and read downstream as twice its cropland.
 .plu_check_level_key <- function(levels) {
-  dup <- levels |>
-    dplyr::summarise(
-      n = dplyr::n(),
-      .by = c("polity_code", "year", "land_use", "pattern_class")
-    ) |>
-    dplyr::filter(.data$n > 1L)
-  if (nrow(dup) == 0L) {
+  if (nrow(levels) <= 1L) {
     return(invisible(NULL))
   }
+  key_cols <- c("polity_code", "year", "land_use", "pattern_class")
+  dt <- data.table::as.data.table(as.list(levels[key_cols]))
+  dup_flag <- duplicated(dt)
+  if (!any(dup_flag)) {
+    return(invisible(NULL))
+  }
+  counts <- dt[, list(n = .N), by = key_cols]
+  dup <- counts[counts$n > 1L]
   cli::cli_abort(c(
     "{nrow(dup)} statistical level{?s} {?is/are} duplicated.",
     i = "First: {.field {dup$land_use[1]}} for polity
@@ -550,29 +705,6 @@ build_polycell_land_uses <- function(
 # `pattern_class`, so a level whose FAO class differs from the pattern that
 # carries it (temporary meadows) lands on the right shape.
 .plu_anchored <- function(pattern, levels) {
-  pattern |>
-    dplyr::mutate(
-      pattern_national_ha = sum(.data$pattern_ha, na.rm = TRUE),
-      .by = c("polity_code", "year", "land_use")
-    ) |>
-    dplyr::left_join(
-      levels,
-      by = c("polity_code", "year", "land_use" = "pattern_class"),
-      relationship = "many-to-many",
-      suffix = c("", "_level")
-    ) |>
-    dplyr::mutate(
-      land_use = dplyr::coalesce(.data$land_use_level, .data$land_use),
-      anchored = !is.na(.data$level_ha) & .data$pattern_national_ha > 0
-    ) |>
-    .plu_anchored_columns() |>
-    .plu_collapse_split_levels()
-}
-
-# Sum the components a split level produced, so one polycell-year-class is one
-# row. area_ha and the disagreement are additive; the labels are identical
-# across the components because they come from the same statistical level.
-.plu_collapse_split_levels <- function(x) {
   group_cols <- intersect(
     c(
       "polycell_id",
@@ -588,63 +720,172 @@ build_polycell_land_uses <- function(
       "coverage_status",
       .plu_polity_cols()
     ),
-    names(x)
-  )
-  x |>
-    dplyr::summarise(
-      area_ha = sum(.data$area_ha),
-      statistical_pattern_disagreement_ha = sum(
-        .data$statistical_pattern_disagreement_ha
-      ),
-      .by = dplyr::all_of(group_cols)
+    c(
+      names(pattern),
+      "area_source",
+      "level_source",
+      "pattern_source",
+      "allocation_status",
+      "coverage_status"
     )
+  )
+  if (nrow(pattern) == 0L) {
+    empty_cols <- list(
+      polycell_id = character(0L),
+      lon = numeric(0L),
+      lat = numeric(0L),
+      polity_code = character(0L),
+      year = integer(0L),
+      land_use = character(0L),
+      area_source = character(0L),
+      level_source = character(0L),
+      pattern_source = character(0L),
+      allocation_status = character(0L),
+      coverage_status = character(0L)
+    )
+    for (pc in intersect(.plu_polity_cols(), names(pattern))) {
+      empty_cols[[pc]] <- pattern[[pc]][0L]
+    }
+    empty_cols$area_ha <- numeric(0L)
+    empty_cols$statistical_pattern_disagreement_ha <- numeric(0L)
+    return(whep_carry_access(
+      tibble::new_tibble(empty_cols, nrow = 0L),
+      pattern,
+      levels
+    ))
+  }
+  pat_dt <- data.table::as.data.table(as.list(pattern))
+  nat_dt <- pat_dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("polity_code", "year", "land_use"),
+    .SDcols = "pattern_ha"
+  ]
+  data.table::setnames(nat_dt, "pattern_ha", "pattern_national_ha")
+  pat_dt <- nat_dt[pat_dt, on = c("polity_code", "year", "land_use")]
+  lvl_dt <- data.table::data.table(
+    polity_code = as.character(levels$polity_code),
+    year = as.integer(levels$year),
+    land_use = as.character(levels$pattern_class),
+    land_use_level = as.character(levels$land_use),
+    level_ha = as.numeric(levels$level_ha),
+    level_source = as.character(levels$level_source)
+  )
+  joined <- lvl_dt[
+    pat_dt,
+    on = c("polity_code", "year", "land_use"),
+    allow.cartesian = TRUE
+  ]
+  n <- nrow(joined)
+  lu <- joined$land_use_level
+  lu_na <- is.na(lu)
+  if (any(lu_na)) {
+    lu[lu_na] <- joined$land_use[lu_na]
+  }
+  pat_ha <- joined$pattern_ha
+  pat_nat <- joined$pattern_national_ha
+  lvl_ha <- joined$level_ha
+  lvl_src <- joined$level_source
+  anchored <- !is.na(lvl_ha) & pat_nat > 0
+  area_ha <- pat_ha
+  if (any(anchored)) {
+    area_ha[anchored] <- lvl_ha[anchored] * pat_ha[anchored] / pat_nat[anchored]
+  }
+  # A backcast level is LUH2 carried on the FAO 1961 anchor, so its difference
+  # from the LUH2 pattern measures LUH2 against itself and must not enter the
+  # LUH2-exit metric.
+  is_stat <- anchored & (lvl_src %in% c("fao_cropland", "faostat_pasture"))
+  disagree <- rep(NA_real_, n)
+  if (any(is_stat)) {
+    disagree[is_stat] <- area_ha[is_stat] - pat_ha[is_stat]
+  }
+  area_src <- ifelse(anchored, "anchored", "pattern_only")
+  out_lvl_src <- ifelse(anchored, lvl_src, "luh2")
+  alloc_status <- rep("level_missing", n)
+  alloc_status[lu == "urban"] <- "no_level_source"
+  alloc_status[anchored] <- "ok"
+
+  data.table::set(joined, j = "land_use", value = lu)
+  data.table::set(joined, j = "area_ha", value = area_ha)
+  data.table::set(
+    joined,
+    j = "statistical_pattern_disagreement_ha",
+    value = disagree
+  )
+  data.table::set(joined, j = "area_source", value = area_src)
+  data.table::set(joined, j = "level_source", value = out_lvl_src)
+  data.table::set(joined, j = "allocation_status", value = alloc_status)
+  data.table::set(joined, j = "pattern_source", value = rep("luh2", n))
+  data.table::set(joined, j = "coverage_status", value = rep("observed", n))
+
+  collapsed <- .plu_collapse_split_dt(joined, group_cols)
+  whep_carry_access(.plu_dt_to_tibble(collapsed), pattern, levels)
 }
 
-.plu_anchored_columns <- function(joined) {
-  joined |>
-    dplyr::mutate(
-      area_ha = dplyr::if_else(
-        .data$anchored,
-        .data$level_ha * .data$pattern_ha / .data$pattern_national_ha,
-        .data$pattern_ha
-      ),
-      # A backcast level is LUH2 carried on the FAO 1961 anchor, so its
-      # difference from the LUH2 pattern measures LUH2 against itself and must
-      # not enter the LUH2-exit metric.
-      statistical_pattern_disagreement_ha = dplyr::if_else(
-        .data$anchored &
-          .data$level_source %in% c("fao_cropland", "faostat_pasture"),
-        .data$area_ha - .data$pattern_ha,
-        NA_real_
-      ),
-      area_source = dplyr::if_else(.data$anchored, "anchored", "pattern_only"),
-      level_source = dplyr::if_else(.data$anchored, .data$level_source, "luh2"),
-      allocation_status = dplyr::case_when(
-        .data$anchored ~ "ok",
-        .data$land_use == "urban" ~ "no_level_source",
-        .default = "level_missing"
-      ),
-      pattern_source = "luh2",
-      coverage_status = "observed"
-    )
+# Sum the components a split level produced, so one polycell-year-class is one
+# row. area_ha and the disagreement are additive; the labels are identical
+# across the components because they come from the same statistical level.
+.plu_collapse_split_dt <- function(dt, group_cols) {
+  val_cols <- c("area_ha", "statistical_pattern_disagreement_ha")
+  keep_cols <- c(group_cols, val_cols)
+  if (nrow(dt) <= 1L) {
+    return(dt[, keep_cols, with = FALSE])
+  }
+  dup_fwd <- duplicated(dt, by = group_cols)
+  if (!any(dup_fwd)) {
+    return(dt[, keep_cols, with = FALSE])
+  }
+  dup <- dup_fwd | duplicated(dt, by = group_cols, fromLast = TRUE)
+  agg <- dt[
+    dup,
+    lapply(.SD, sum),
+    by = group_cols,
+    .SDcols = val_cols
+  ]
+  if (all(dup)) {
+    return(agg)
+  }
+  data.table::rbindlist(
+    list(dt[!dup, keep_cols, with = FALSE], agg),
+    use.names = TRUE
+  )
 }
 
 # A statistical level whose class has no pattern anywhere in the country cannot
 # be placed, so the anchor does not bind and the national total will not
 # reproduce the source (S-B2). That must never pass silently.
 .plu_warn_unplaced_levels <- function(pattern, levels) {
-  placed <- pattern |>
-    dplyr::summarise(
-      pattern_national_ha = sum(.data$pattern_ha, na.rm = TRUE),
-      .by = c("polity_code", "year", "land_use")
-    ) |>
-    dplyr::filter(.data$pattern_national_ha > 0)
-  unplaced <- levels |>
-    dplyr::filter(.data$level_ha > 0) |>
-    dplyr::anti_join(
-      placed,
-      by = c("polity_code", "year", "pattern_class" = "land_use")
+  pos_lvl <- levels[
+    !is.na(levels$level_ha) & levels$level_ha > 0,
+    ,
+    drop = FALSE
+  ]
+  if (nrow(pos_lvl) == 0L) {
+    return(invisible(NULL))
+  }
+  if (nrow(pattern) == 0L) {
+    unplaced <- pos_lvl
+  } else {
+    pat_dt <- data.table::data.table(
+      polity_code = pattern$polity_code,
+      year = pattern$year,
+      land_use = pattern$land_use,
+      pattern_ha = pattern$pattern_ha
     )
+    placed <- pat_dt[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("polity_code", "year", "land_use"),
+      .SDcols = "pattern_ha"
+    ]
+    placed <- placed[placed$pattern_ha > 0]
+    lvl_dt <- data.table::data.table(
+      polity_code = pos_lvl$polity_code,
+      year = pos_lvl$year,
+      land_use = pos_lvl$pattern_class,
+      row_id = seq_len(nrow(pos_lvl))
+    )
+    unp_dt <- lvl_dt[!placed, on = c("polity_code", "year", "land_use")]
+    unplaced <- pos_lvl[unp_dt$row_id, , drop = FALSE]
+  }
   if (nrow(unplaced) == 0L) {
     return(invisible(NULL))
   }
@@ -665,10 +906,13 @@ build_polycell_land_uses <- function(
 .plu_reconcile <- function(allocated, support, overfull_method, data, years) {
   overfull <- .plu_overfull(allocated, support)
   if (nrow(overfull) == 0L) {
-    return(dplyr::mutate(
+    cols <- as.list(allocated)
+    cols$unplaceable_statistical_ha <- rep(0, nrow(allocated))
+    cols$spillover_max_ring <- rep(NA_integer_, nrow(allocated))
+    return(whep_carry_access(
+      tibble::new_tibble(cols, nrow = nrow(allocated)),
       allocated,
-      unplaceable_statistical_ha = 0,
-      spillover_max_ring = NA_integer_
+      support
     ))
   }
   if (identical(overfull_method, "cap")) {
@@ -680,60 +924,109 @@ build_polycell_land_uses <- function(
 # Agricultural area a polycell cannot hold, given that urban is pattern-only and
 # is not rescaled.
 .plu_overfull <- function(allocated, support) {
-  allocated |>
-    dplyr::summarise(
-      claimed_ha = sum(.data$area_ha, na.rm = TRUE),
-      .by = c("polycell_id", "year")
-    ) |>
-    dplyr::inner_join(
-      dplyr::select(support, "polycell_id", "year", "land_area_ha"),
-      by = c("polycell_id", "year")
-    ) |>
-    dplyr::mutate(excess_ha = .data$claimed_ha - .data$land_area_ha) |>
-    # Relative tolerance, because real polycells reach 1e5 ha and a fixed
-    # 1e-6 ha bound sits at the edge of double-precision noise.
-    dplyr::filter(.data$excess_ha > 1e-6 + 1e-9 * abs(.data$land_area_ha))
+  if (nrow(allocated) == 0L || nrow(support) == 0L) {
+    return(tibble::tibble(
+      polycell_id = character(0L),
+      year = integer(0L),
+      claimed_ha = numeric(0L),
+      land_area_ha = numeric(0L),
+      excess_ha = numeric(0L)
+    ))
+  }
+  alloc_dt <- data.table::data.table(
+    polycell_id = allocated$polycell_id,
+    year = allocated$year,
+    area_ha = allocated$area_ha
+  )
+  claimed <- alloc_dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("polycell_id", "year"),
+    .SDcols = "area_ha"
+  ]
+  data.table::setnames(claimed, "area_ha", "claimed_ha")
+  sup_dt <- data.table::data.table(
+    polycell_id = support$polycell_id,
+    year = support$year,
+    land_area_ha = support$land_area_ha
+  )
+  joined <- sup_dt[claimed, on = c("polycell_id", "year"), nomatch = 0L]
+  excess <- joined$claimed_ha - joined$land_area_ha
+  # Relative tolerance, because real polycells reach 1e5 ha and a fixed
+  # 1e-6 ha bound sits at the edge of double-precision noise.
+  keep <- excess > 1e-6 + 1e-9 * abs(joined$land_area_ha)
+  if (!any(keep)) {
+    return(tibble::tibble(
+      polycell_id = character(0L),
+      year = integer(0L),
+      claimed_ha = numeric(0L),
+      land_area_ha = numeric(0L),
+      excess_ha = numeric(0L)
+    ))
+  }
+  out <- joined[keep]
+  data.table::set(out, j = "excess_ha", value = excess[keep])
+  data.table::setcolorder(
+    out,
+    c("polycell_id", "year", "claimed_ha", "land_area_ha", "excess_ha")
+  )
+  .plu_dt_to_tibble(out)
 }
 
 # Cap the rescaled classes pro rata at the polycell's land and leave the
 # shortfall named. Measured cost at 2020: 63.50 Mha, 1.33% of the anchored
 # total, of which Saudi Arabia alone is 35.10 Mha.
 .plu_cap <- function(allocated, overfull) {
-  allocated |>
-    dplyr::left_join(
-      dplyr::select(
-        overfull,
-        "polycell_id",
-        "year",
-        "claimed_ha",
-        "land_area_ha"
-      ),
-      by = c("polycell_id", "year")
-    ) |>
-    dplyr::mutate(
-      anchored_ha = sum(.data$area_ha[.data$area_source == "anchored"]),
-      other_ha = sum(.data$area_ha[.data$area_source != "anchored"]),
-      .by = c("polycell_id", "year")
-    ) |>
-    dplyr::mutate(
-      scale = dplyr::if_else(
-        !is.na(.data$claimed_ha) &
-          .data$anchored_ha > 0 &
-          .data$area_source == "anchored",
-        pmax(.data$land_area_ha - .data$other_ha, 0) / .data$anchored_ha,
-        1
-      ),
-      unplaceable_statistical_ha = .data$area_ha * (1 - .data$scale),
-      area_ha = .data$area_ha * .data$scale,
-      spillover_max_ring = NA_integer_
-    ) |>
-    dplyr::select(
-      -"scale",
-      -"claimed_ha",
-      -"land_area_ha",
-      -"anchored_ha",
-      -"other_ha"
+  n <- nrow(allocated)
+  area_ha <- allocated$area_ha
+  unplaceable <- rep(0, n)
+  alloc_key <- data.table::data.table(
+    polycell_id = allocated$polycell_id,
+    year = allocated$year,
+    row_id = seq_len(n)
+  )
+  ov_dt <- data.table::data.table(
+    polycell_id = overfull$polycell_id,
+    year = overfull$year,
+    land_area_ha = overfull$land_area_ha
+  )
+  hit <- ov_dt[alloc_key, on = c("polycell_id", "year"), nomatch = 0L]
+  if (nrow(hit) > 0L) {
+    rows <- hit$row_id
+    is_anc <- allocated$area_source[rows] == "anchored"
+    sub_area <- area_ha[rows]
+    sub_dt <- data.table::data.table(
+      polycell_id = hit$polycell_id,
+      year = hit$year,
+      anc_part = ifelse(is_anc, sub_area, 0),
+      oth_part = ifelse(is_anc, 0, sub_area)
     )
+    sums <- sub_dt[,
+      lapply(.SD, sum),
+      by = c("polycell_id", "year"),
+      .SDcols = c("anc_part", "oth_part")
+    ]
+    matched <- sums[
+      data.table::data.table(
+        polycell_id = hit$polycell_id,
+        year = hit$year
+      ),
+      on = c("polycell_id", "year")
+    ]
+    anc_tot <- matched$anc_part
+    oth_tot <- matched$oth_part
+    scale <- ifelse(
+      anc_tot > 0 & is_anc,
+      pmax(hit$land_area_ha - oth_tot, 0) / anc_tot,
+      1
+    )
+    unplaceable[rows] <- sub_area * (1 - scale)
+    area_ha[rows] <- sub_area * scale
+  }
+  cols <- as.list(allocated)
+  cols$area_ha <- area_ha
+  cols$unplaceable_statistical_ha <- unplaceable
+  cols$spillover_max_ring <- rep(NA_integer_, n)
+  whep_carry_access(tibble::new_tibble(cols, nrow = n), allocated, overfull)
 }
 
 # The published schema, in order. Single source of truth, so the producer and
@@ -761,40 +1054,75 @@ build_polycell_land_uses <- function(
 }
 
 .plu_finalise <- function(x, overfull_method) {
-  x |>
-    dplyr::mutate(
-      method_overfull = overfull_method,
-      unplaceable_statistical_ha = dplyr::coalesce(
-        .data$unplaceable_statistical_ha,
-        0
-      )
-    ) |>
-    dplyr::select(dplyr::any_of(.plu_output_cols())) |>
-    dplyr::arrange(.data$year, .data$polycell_id, .data$land_use) |>
-    tibble::as_tibble()
+  n <- nrow(x)
+  dt <- data.table::as.data.table(as.list(x))
+  data.table::set(dt, j = "method_overfull", value = rep(overfull_method, n))
+  unp <- dt$unplaceable_statistical_ha
+  unp[is.na(unp)] <- 0
+  data.table::set(dt, j = "unplaceable_statistical_ha", value = unp)
+  keep <- intersect(.plu_output_cols(), names(dt))
+  dt <- dt[, keep, with = FALSE]
+  if (n > 1L) {
+    data.table::setorderv(
+      dt,
+      c("year", "polycell_id", "land_use"),
+      na.last = TRUE
+    )
+  }
+  whep_carry_access(.plu_dt_to_tibble(dt), x)
 }
 
 # `natural` is the remainder of land_area_ha. It carries no disagreement of its
 # own: the anchor gap is named on the agricultural rows that produced it.
 .plu_residual_natural <- function(support, allocated) {
-  allocated |>
-    dplyr::summarise(
-      allocated_ha = sum(.data$area_ha, na.rm = TRUE),
-      .by = c("polycell_id", "year")
-    ) |>
-    dplyr::inner_join(support, by = c("polycell_id", "year")) |>
-    dplyr::mutate(
-      land_use = "natural",
-      area_ha = pmax(.data$land_area_ha - .data$allocated_ha, 0),
-      area_source = "residual",
-      level_source = NA_character_,
-      pattern_source = "luh2",
-      allocation_status = "ok",
-      statistical_pattern_disagreement_ha = NA_real_,
-      unplaceable_statistical_ha = 0,
-      spillover_max_ring = NA_integer_,
-      coverage_status = "observed"
-    )
+  if (nrow(allocated) == 0L || nrow(support) == 0L) {
+    empty <- support[0L, , drop = FALSE]
+    empty$allocated_ha <- numeric(0L)
+    empty$land_use <- character(0L)
+    empty$area_ha <- numeric(0L)
+    empty$area_source <- character(0L)
+    empty$level_source <- character(0L)
+    empty$pattern_source <- character(0L)
+    empty$allocation_status <- character(0L)
+    empty$statistical_pattern_disagreement_ha <- numeric(0L)
+    empty$unplaceable_statistical_ha <- numeric(0L)
+    empty$spillover_max_ring <- integer(0L)
+    empty$coverage_status <- character(0L)
+    return(whep_carry_access(empty, support, allocated))
+  }
+  alloc_dt <- data.table::data.table(
+    polycell_id = allocated$polycell_id,
+    year = allocated$year,
+    area_ha = allocated$area_ha
+  )
+  tot <- alloc_dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("polycell_id", "year"),
+    .SDcols = "area_ha"
+  ]
+  data.table::setnames(tot, "area_ha", "allocated_ha")
+  sup_dt <- data.table::as.data.table(as.list(support))
+  res <- sup_dt[tot, on = c("polycell_id", "year"), nomatch = 0L]
+  n <- nrow(res)
+  data.table::set(res, j = "land_use", value = rep("natural", n))
+  data.table::set(
+    res,
+    j = "area_ha",
+    value = pmax(res$land_area_ha - res$allocated_ha, 0)
+  )
+  data.table::set(res, j = "area_source", value = rep("residual", n))
+  data.table::set(res, j = "level_source", value = rep(NA_character_, n))
+  data.table::set(res, j = "pattern_source", value = rep("luh2", n))
+  data.table::set(res, j = "allocation_status", value = rep("ok", n))
+  data.table::set(
+    res,
+    j = "statistical_pattern_disagreement_ha",
+    value = rep(NA_real_, n)
+  )
+  data.table::set(res, j = "unplaceable_statistical_ha", value = rep(0, n))
+  data.table::set(res, j = "spillover_max_ring", value = rep(NA_integer_, n))
+  data.table::set(res, j = "coverage_status", value = rep("observed", n))
+  whep_carry_access(.plu_dt_to_tibble(res), support, allocated)
 }
 
 # Step 6: land the pattern cannot classify stays `unclassified`, never natural.
@@ -802,23 +1130,36 @@ build_polycell_land_uses <- function(
 # so is absent here, which is what routes its land to this branch rather than
 # letting the residual book it as natural.
 .plu_unclassified <- function(support, pattern) {
-  support |>
-    dplyr::anti_join(
-      dplyr::distinct(dplyr::select(pattern, "polycell_id", "year")),
-      by = c("polycell_id", "year")
-    ) |>
-    dplyr::mutate(
-      land_use = "unclassified",
-      area_ha = .data$land_area_ha,
-      area_source = "unclassified",
-      level_source = NA_character_,
-      pattern_source = NA_character_,
-      allocation_status = "pattern_missing",
-      statistical_pattern_disagreement_ha = NA_real_,
-      unplaceable_statistical_ha = 0,
-      spillover_max_ring = NA_integer_,
-      coverage_status = "unavailable"
-    )
+  sup_dt <- data.table::as.data.table(as.list(support))
+  if (nrow(pattern) > 0L && nrow(sup_dt) > 0L) {
+    pat_keys <- unique(data.table::data.table(
+      polycell_id = pattern$polycell_id,
+      year = pattern$year
+    ))
+    uncl <- sup_dt[!pat_keys, on = c("polycell_id", "year")]
+  } else {
+    uncl <- sup_dt
+  }
+  n <- nrow(uncl)
+  data.table::set(uncl, j = "land_use", value = rep("unclassified", n))
+  data.table::set(uncl, j = "area_ha", value = uncl$land_area_ha)
+  data.table::set(uncl, j = "area_source", value = rep("unclassified", n))
+  data.table::set(uncl, j = "level_source", value = rep(NA_character_, n))
+  data.table::set(uncl, j = "pattern_source", value = rep(NA_character_, n))
+  data.table::set(
+    uncl,
+    j = "allocation_status",
+    value = rep("pattern_missing", n)
+  )
+  data.table::set(
+    uncl,
+    j = "statistical_pattern_disagreement_ha",
+    value = rep(NA_real_, n)
+  )
+  data.table::set(uncl, j = "unplaceable_statistical_ha", value = rep(0, n))
+  data.table::set(uncl, j = "spillover_max_ring", value = rep(NA_integer_, n))
+  data.table::set(uncl, j = "coverage_status", value = rep("unavailable", n))
+  whep_carry_access(.plu_dt_to_tibble(uncl), support, pattern)
 }
 
 # ---- Private helpers: spillover ----------------------------------------------
@@ -835,58 +1176,76 @@ build_polycell_land_uses <- function(
   # Restrict pairing to real slots (polycell-year-class rows present in the
   # pattern) so a hectare is either placed on a neighbour that can hold it or
   # reported as unplaceable rather than dropped in `.plu_apply_received()`.
-  slots <- dplyr::distinct(
-    allocated,
-    .data$polycell_id,
-    .data$year,
-    .data$land_use
-  )
+  slots <- unique(data.table::data.table(
+    polycell_id = allocated$polycell_id,
+    year = allocated$year,
+    land_use = allocated$land_use
+  ))
   moved <- .plu_spill_rings(donors, receivers, slots)
 
-  allocated |>
+  out <- allocated |>
     .plu_apply_donor_excess(donors) |>
     .plu_apply_received(moved$received) |>
-    dplyr::left_join(
-      moved$unplaced,
-      by = c("polycell_id", "year", "land_use")
-    ) |>
-    dplyr::mutate(
-      unplaceable_statistical_ha = dplyr::coalesce(
-        .data$unplaceable_statistical_ha,
-        0
-      )
-    )
+    .plu_apply_unplaced(moved$unplaced)
+  whep_carry_access(out, allocated, support, overfull, data$natural_split)
 }
 
 # The polycell-year excess, apportioned across that polycell's classes pro rata,
 # so a hectare keeps the class it was anchored as when it moves.
 .plu_donor_excess <- function(allocated, overfull) {
-  allocated |>
-    dplyr::inner_join(
-      dplyr::select(overfull, "polycell_id", "year", "excess_ha", "claimed_ha"),
-      by = c("polycell_id", "year")
-    ) |>
-    dplyr::mutate(
-      anchored_ha = sum(.data$area_ha[.data$area_source == "anchored"]),
-      .by = c("polycell_id", "year")
-    ) |>
-    dplyr::mutate(
-      donated_ha = dplyr::if_else(
-        .data$anchored_ha > 0 & .data$area_source == "anchored",
-        .data$excess_ha * .data$area_ha / .data$anchored_ha,
-        0
-      )
-    ) |>
-    dplyr::filter(.data$donated_ha > 0) |>
-    dplyr::select(
-      "polycell_id",
-      "year",
-      "land_use",
-      "polity_code",
-      "lon",
-      "lat",
-      "donated_ha"
-    )
+  alloc_dt <- data.table::data.table(
+    polycell_id = allocated$polycell_id,
+    year = allocated$year,
+    land_use = allocated$land_use,
+    polity_code = allocated$polity_code,
+    lon = allocated$lon,
+    lat = allocated$lat,
+    area_ha = allocated$area_ha,
+    area_source = allocated$area_source
+  )
+  ov_dt <- data.table::data.table(
+    polycell_id = overfull$polycell_id,
+    year = overfull$year,
+    excess_ha = overfull$excess_ha
+  )
+  joined <- ov_dt[alloc_dt, on = c("polycell_id", "year"), nomatch = 0L]
+  if (nrow(joined) == 0L) {
+    return(tibble::tibble(
+      polycell_id = character(0L),
+      year = integer(0L),
+      land_use = character(0L),
+      polity_code = character(0L),
+      lon = numeric(0L),
+      lat = numeric(0L),
+      donated_ha = numeric(0L)
+    ))
+  }
+  is_anc <- joined$area_source == "anchored"
+  data.table::set(
+    joined,
+    j = "anc_part",
+    value = ifelse(is_anc, joined$area_ha, 0)
+  )
+  anc_tot <- joined[,
+    lapply(.SD, sum),
+    by = c("polycell_id", "year"),
+    .SDcols = "anc_part"
+  ]
+  data.table::setnames(anc_tot, "anc_part", "anchored_ha")
+  joined <- anc_tot[joined, on = c("polycell_id", "year")]
+  donated <- ifelse(
+    joined$anchored_ha > 0 & joined$area_source == "anchored",
+    joined$excess_ha * joined$area_ha / joined$anchored_ha,
+    0
+  )
+  keep <- !is.na(donated) & donated > 0
+  out <- joined[
+    keep,
+    c("polycell_id", "year", "land_use", "polity_code", "lon", "lat"),
+    with = FALSE
+  ]
+  data.table::set(out, j = "donated_ha", value = donated[keep])
+  .plu_dt_to_tibble(out)
 }
 
 # What a polycell can absorb: its unclaimed land, which the residual would
@@ -894,32 +1253,71 @@ build_polycell_land_uses <- function(
 # is consumed before `primf`/`secdf`.
 .plu_receiver_capacity <- function(allocated, support, data, years) {
   split <- .plu_natural_split(data$natural_split, years)
-  allocated |>
-    dplyr::summarise(
-      claimed_ha = sum(.data$area_ha, na.rm = TRUE),
-      .by = c("polycell_id", "year")
-    ) |>
-    dplyr::right_join(support, by = c("polycell_id", "year")) |>
-    dplyr::mutate(
-      claimed_ha = dplyr::coalesce(.data$claimed_ha, 0),
-      spare_ha = pmax(.data$land_area_ha - .data$claimed_ha, 0)
-    ) |>
-    dplyr::filter(.data$spare_ha > 0) |>
-    dplyr::left_join(split, by = c("lon", "lat")) |>
-    dplyr::mutate(
-      nonforest_share = dplyr::coalesce(.data$nonforest_share, 1),
-      free_nonforest = .data$spare_ha * .data$nonforest_share,
-      free_forest = .data$spare_ha - .data$free_nonforest
-    ) |>
-    dplyr::select(
-      "polycell_id",
-      "year",
-      "polity_code",
-      "lon",
-      "lat",
-      "free_nonforest",
-      "free_forest"
+  sup_dt <- data.table::data.table(
+    polycell_id = support$polycell_id,
+    year = support$year,
+    polity_code = support$polity_code,
+    lon = support$lon,
+    lat = support$lat,
+    land_area_ha = support$land_area_ha
+  )
+  if (nrow(allocated) > 0L) {
+    alloc_dt <- data.table::data.table(
+      polycell_id = allocated$polycell_id,
+      year = allocated$year,
+      area_ha = allocated$area_ha
     )
+    claimed <- alloc_dt[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("polycell_id", "year"),
+      .SDcols = "area_ha"
+    ]
+    data.table::setnames(claimed, "area_ha", "claimed_ha")
+    rec <- claimed[sup_dt, on = c("polycell_id", "year")]
+    cl <- rec$claimed_ha
+    cl[is.na(cl)] <- 0
+  } else {
+    rec <- sup_dt
+    cl <- rep(0, nrow(rec))
+  }
+  spare <- pmax(rec$land_area_ha - cl, 0)
+  keep <- spare > 0
+  if (!any(keep)) {
+    return(tibble::tibble(
+      polycell_id = character(0L),
+      year = integer(0L),
+      polity_code = character(0L),
+      lon = numeric(0L),
+      lat = numeric(0L),
+      free_nonforest = numeric(0L),
+      free_forest = numeric(0L)
+    ))
+  }
+  rec <- rec[keep]
+  spare <- spare[keep]
+  if (nrow(split) > 0L) {
+    sp_dt <- data.table::data.table(
+      lon = split$lon,
+      lat = split$lat,
+      nonforest_share = split$nonforest_share
+    )
+    rec <- sp_dt[rec, on = c("lon", "lat")]
+    nf_share <- rec$nonforest_share
+    nf_share[is.na(nf_share)] <- 1
+  } else {
+    nf_share <- rep(1, nrow(rec))
+  }
+  free_nf <- spare * nf_share
+  out <- data.table::data.table(
+    polycell_id = rec$polycell_id,
+    year = rec$year,
+    polity_code = rec$polity_code,
+    lon = rec$lon,
+    lat = rec$lat,
+    free_nonforest = free_nf,
+    free_forest = spare - free_nf
+  )
+  .plu_dt_to_tibble(out)
 }
 
 # The non-forested share of natural land per cell, from the raw LUH2 states.
@@ -951,74 +1349,357 @@ build_polycell_land_uses <- function(
       nonforest_share = numeric(0)
     ))
   }
-  states |>
-    dplyr::filter(.data$land_use %in% c("primf", "secdf", "primn", "secdn")) |>
-    dplyr::mutate(
-      forested = .data$land_use %in% c("primf", "secdf")
-    ) |>
-    dplyr::summarise(
-      nonforest = sum(.data$fraction[!.data$forested], na.rm = TRUE),
-      total = sum(.data$fraction, na.rm = TRUE),
-      .by = c("lon", "lat")
-    ) |>
-    dplyr::transmute(
-      .data$lon,
-      .data$lat,
-      nonforest_share = dplyr::if_else(
-        .data$total > 0,
-        .data$nonforest / .data$total,
-        1
-      )
-    )
+  nat_classes <- c("primf", "secdf", "primn", "secdn")
+  keep <- states$land_use %in% nat_classes
+  if (!any(keep)) {
+    return(tibble::tibble(
+      lon = numeric(0),
+      lat = numeric(0),
+      nonforest_share = numeric(0)
+    ))
+  }
+  frac <- states$fraction[keep]
+  is_for <- states$land_use[keep] %in% c("primf", "secdf")
+  dt <- data.table::data.table(
+    lon = states$lon[keep],
+    lat = states$lat[keep],
+    nonforest = ifelse(is_for, 0, frac),
+    total = frac
+  )
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("lon", "lat"),
+    .SDcols = c("nonforest", "total")
+  ]
+  nf_share <- ifelse(agg$total > 0, agg$nonforest / agg$total, 1)
+  tibble::new_tibble(
+    list(lon = agg$lon, lat = agg$lat, nonforest_share = nf_share),
+    nrow = nrow(agg)
+  )
 }
 
-# Capacity a donor could actually still reach, which is what the loop's second
-# exit test has to measure. Spare land counts only where all three of these
-# hold: it is in a country-year that still has demand (checking the global pool
-# would keep one full country searching for as long as any OTHER country had
-# spare land), and its polycell holds a class that is still being offered --
-# because `.plu_ring_pairs()` pairs on the class too, so capacity in a polycell
-# with no row for the demanded class can never be consumed and would otherwise
-# hold the loop open to `.plu_max_ring()`. Keyed on the year throughout: the
-# spill itself is per-year, so demand in 2020 must not keep an 1850 receiver
-# alive.
-.plu_reachable_capacity <- function(free, left, slots) {
-  reachable <- free |>
-    dplyr::filter(.data$free_nonforest + .data$free_forest > 1e-9) |>
-    dplyr::select("polycell_id", "year", "polity_code") |>
-    dplyr::inner_join(slots, by = c("polycell_id", "year")) |>
-    dplyr::semi_join(left, by = c("polity_code", "year", "land_use")) |>
-    dplyr::distinct(.data$polycell_id, .data$year)
-  dplyr::semi_join(free, reachable, by = c("polycell_id", "year"))
-}
-
+# Indexed spillover ring search. Tracks donor demand and receiver capacity as
+# dense numeric vectors with an n_receivers x n_classes slot mask so each ring
+# updates only matched pairs without rebuilding full tables.
 .plu_spill_rings <- function(donors, receivers, slots) {
-  left <- dplyr::mutate(donors, left_ha = .data$donated_ha)
-  free <- receivers
-  received <- .plu_empty_received()
+  n_d <- nrow(donors)
+  if (n_d == 0L) {
+    return(list(
+      received = .plu_empty_received(),
+      unplaced = .plu_empty_unplaced()
+    ))
+  }
+  left_ha <- as.numeric(donors$donated_ha)
+  d_py_str <- paste0(donors$polity_code, "\r", donors$year)
+  u_py <- unique(d_py_str)
+  d_py <- match(d_py_str, u_py)
+  u_lu <- unique(donors$land_use)
+  n_lu <- length(u_lu)
+  d_lu <- match(donors$land_use, u_lu)
+  d_lon <- as.numeric(donors$lon)
+  d_lat <- as.numeric(donors$lat)
+
+  r_py_all <- match(paste0(receivers$polity_code, "\r", receivers$year), u_py)
+  r_keep <- which(!is.na(r_py_all))
+  r_sub <- receivers[r_keep, , drop = FALSE]
+  n_r <- nrow(r_sub)
+  r_py <- r_py_all[r_keep]
+  r_lon <- as.numeric(r_sub$lon)
+  r_lat <- as.numeric(r_sub$lat)
+  free_nf <- as.numeric(r_sub$free_nonforest)
+  free_f <- as.numeric(r_sub$free_forest)
+
+  has_slot <- matrix(FALSE, nrow = n_r, ncol = n_lu)
+  if (n_r > 0L && nrow(slots) > 0L) {
+    s_lu <- match(slots$land_use, u_lu)
+    s_ok <- !is.na(s_lu)
+    if (any(s_ok)) {
+      rec_idx_dt <- data.table::data.table(
+        polycell_id = r_sub$polycell_id,
+        year = r_sub$year,
+        r_idx = seq_len(n_r)
+      )
+      slot_dt <- data.table::data.table(
+        polycell_id = slots$polycell_id[s_ok],
+        year = slots$year[s_ok],
+        lu_id = s_lu[s_ok]
+      )
+      m <- rec_idx_dt[slot_dt, on = c("polycell_id", "year"), nomatch = 0L]
+      if (nrow(m) > 0L) {
+        has_slot[cbind(m$r_idx, m$lu_id)] <- TRUE
+      }
+    }
+  }
+
+  # Pre-index receivers by (py, lon, lat) once outside the ring loop so
+  # single-match lookups use C-level match() instead of per-ring data.table
+  # joins (which incur OpenMP thread spin on small tables).
+  r_key <- if (n_r > 0L) paste(r_py, r_lon, r_lat, sep = "|") else character(0L)
+  r_key_unique <- anyDuplicated(r_key) == 0L
+
+  ctx <- list(
+    d_py = d_py,
+    d_lu = d_lu,
+    d_lon = d_lon,
+    d_lat = d_lat,
+    r_py = r_py,
+    r_lon = r_lon,
+    r_lat = r_lat,
+    r_key = r_key,
+    r_key_unique = r_key_unique,
+    has_slot = has_slot,
+    n_lu = n_lu,
+    n_r = n_r
+  )
+
+  moved_parts <- list()
   ring <- 1L
+  max_ring <- .plu_max_ring()
   repeat {
-    left <- dplyr::filter(left, .data$left_ha > 1e-9)
-    free <- .plu_reachable_capacity(free, left, slots)
-    if (nrow(left) == 0L || nrow(free) == 0L || ring > .plu_max_ring()) {
+    d_act <- which(left_ha > 1e-9)
+    if (length(d_act) == 0L || n_r == 0L || ring > max_ring) {
       break
     }
-    step <- .plu_spill_one_ring(left, free, ring, slots)
-    received <- dplyr::bind_rows(received, step$moved)
-    left <- step$left
-    free <- step$free
+    r_act <- .plu_reachable_idx(d_act, free_nf + free_f, ctx)
+    if (length(r_act) == 0L) {
+      break
+    }
+    p1 <- .plu_allocate_pool_idx(d_act, r_act, left_ha, free_nf, ring, ctx)
+    left_ha <- p1$left_ha
+    free_nf <- p1$pool_vec
+    if (!is.null(p1$moved)) {
+      moved_parts[[length(moved_parts) + 1L]] <- p1$moved
+    }
+    d_act2 <- d_act[left_ha[d_act] > 1e-9]
+    if (length(d_act2) > 0L) {
+      p2 <- .plu_allocate_pool_idx(d_act2, r_act, left_ha, free_f, ring, ctx)
+      left_ha <- p2$left_ha
+      free_f <- p2$pool_vec
+      if (!is.null(p2$moved)) {
+        moved_parts[[length(moved_parts) + 1L]] <- p2$moved
+      }
+    }
     ring <- ring + 1L
   }
-  unplaced <- left |>
-    dplyr::filter(.data$left_ha > 1e-9) |>
-    dplyr::select(
-      "polycell_id",
-      "year",
-      "land_use",
-      unplaceable_statistical_ha = "left_ha"
+
+  received <- if (length(moved_parts) == 0L) {
+    .plu_empty_received()
+  } else {
+    all_m <- data.table::rbindlist(moved_parts, use.names = TRUE)
+    tibble::new_tibble(
+      list(
+        polycell_id = r_sub$polycell_id[all_m$r_idx],
+        year = r_sub$year[all_m$r_idx],
+        land_use = u_lu[all_m$lu_id],
+        received_ha = all_m$received_ha,
+        ring = all_m$ring
+      ),
+      nrow = nrow(all_m)
     )
+  }
+
+  rem <- which(left_ha > 1e-9)
+  unplaced <- if (length(rem) == 0L) {
+    .plu_empty_unplaced()
+  } else {
+    tibble::new_tibble(
+      list(
+        polycell_id = donors$polycell_id[rem],
+        year = donors$year[rem],
+        land_use = donors$land_use[rem],
+        unplaceable_statistical_ha = left_ha[rem]
+      ),
+      nrow = length(rem)
+    )
+  }
   .plu_warn_unplaced_spill(unplaced, ring)
   list(received = received, unplaced = unplaced)
+}
+
+# Receivers that still have positive spare capacity and hold a class demanded
+# within their own polity-year.
+.plu_reachable_idx <- function(d_act, spare_tot, ctx) {
+  has_spare <- spare_tot > 1e-9
+  if (!any(has_spare)) {
+    return(integer(0L))
+  }
+  n_r <- length(spare_tot)
+  ok <- rep(FALSE, n_r)
+  d_py_act <- ctx$d_py[d_act]
+  d_lu_act <- ctx$d_lu[d_act]
+  for (lu in seq_len(ctx$n_lu)) {
+    pys <- unique(d_py_act[d_lu_act == lu])
+    if (length(pys) > 0L) {
+      ok <- ok | (ctx$has_slot[, lu] & (ctx$r_py %in% pys))
+    }
+  }
+  which(has_spare & ok)
+}
+
+# Sum numeric `vals` by integer group indices `grp` in single-threaded C via
+# rowsum(), avoiding OpenMP thread-spin overhead on small ring tables.
+.plu_sum_by_int <- function(vals, grp) {
+  mat <- rowsum(vals, group = grp, reorder = FALSE)
+  list(
+    idx = as.integer(rownames(mat)),
+    sum = as.numeric(mat[, 1L])
+  )
+}
+
+# One ring against ONE capacity pool (non-forested or forested), matching
+# donors and receivers at exact Chebyshev distance `ring` on the 0.5-degree
+# grid, then running the two-pass proportional offer/take allocation.
+.plu_allocate_pool_idx <- function(d_act, r_act, left_ha, pool_vec, ring, ctx) {
+  u_r <- r_act[pool_vec[r_act] > 1e-9]
+  if (length(u_r) == 0L) {
+    return(list(moved = NULL, left_ha = left_ha, pool_vec = pool_vec))
+  }
+  r_pys <- unique(ctx$r_py[u_r])
+  u_d <- d_act[ctx$d_py[d_act] %in% r_pys]
+  if (length(u_d) == 0L) {
+    return(list(moved = NULL, left_ha = left_ha, pool_vec = pool_vec))
+  }
+  d_pys <- unique(ctx$d_py[u_d])
+  u_r <- u_r[ctx$r_py[u_r] %in% d_pys]
+
+  pairs <- .plu_ring_pairs_idx(u_d, u_r, ring, ctx)
+  if (length(pairs$r_idx) == 0L) {
+    return(list(moved = NULL, left_ha = left_ha, pool_vec = pool_vec))
+  }
+
+  p_d <- pairs$d_idx
+  p_r <- pairs$r_idx
+  p_left <- left_ha[p_d]
+  p_cap <- pool_vec[p_r]
+
+  dem <- .plu_sum_by_int(p_left, p_r)
+  dem_vec <- dem$sum[match(p_r, dem$idx)]
+  offer <- pmin(p_left, p_cap * p_left / dem_vec)
+
+  off <- .plu_sum_by_int(offer, p_d)
+  off_vec <- off$sum[match(p_d, off$idx)]
+  take <- ifelse(off_vec > p_left, offer * p_left / off_vec, offer)
+
+  keep <- take > 1e-12
+  if (!any(keep)) {
+    return(list(moved = NULL, left_ha = left_ha, pool_vec = pool_vec))
+  }
+  k_d <- p_d[keep]
+  k_r <- p_r[keep]
+  k_take <- take[keep]
+  k_lu <- ctx$d_lu[k_d]
+
+  taken_d <- .plu_sum_by_int(k_take, k_d)
+  left_ha[taken_d$idx] <- pmax(left_ha[taken_d$idx] - taken_d$sum, 0)
+
+  used_r <- .plu_sum_by_int(k_take, k_r)
+  pool_vec[used_r$idx] <- pmax(pool_vec[used_r$idx] - used_r$sum, 0)
+
+  rlu_key <- (k_r - 1L) * ctx$n_lu + k_lu
+  m_agg <- .plu_sum_by_int(k_take, rlu_key)
+  m_r <- ((m_agg$idx - 1L) %/% ctx$n_lu) + 1L
+  m_lu <- ((m_agg$idx - 1L) %% ctx$n_lu) + 1L
+  moved <- list(
+    r_idx = m_r,
+    lu_id = m_lu,
+    received_ha = m_agg$sum,
+    ring = rep.int(as.integer(ring), length(m_r))
+  )
+  list(moved = moved, left_ha = left_ha, pool_vec = pool_vec)
+}
+
+# Exact same-polity-year Chebyshev distance `ring` pairs on the 0.5-degree
+# grid, filtered to receivers carrying the donor's land-use slot.
+.plu_ring_pairs_idx <- function(u_d, u_r, ring, ctx) {
+  n_off <- 8L * ring
+  n_probe <- as.numeric(length(u_d)) * n_off
+  d_py_u <- ctx$d_py[u_d]
+  r_py_u <- ctx$r_py[u_r]
+  d_tab <- tabulate(d_py_u)
+  r_tab <- tabulate(r_py_u, nbins = max(length(d_tab), max(r_py_u)))
+  n_cart <- sum(as.numeric(d_tab) * as.numeric(r_tab[seq_along(d_tab)]))
+
+  if (n_probe <= n_cart) {
+    span <- seq.int(-ring, ring)
+    inner <- seq.int(-(ring - 1L), ring - 1L)
+    off_lon <- c(
+      span,
+      span,
+      rep.int(-ring, length(inner)),
+      rep.int(ring, length(inner))
+    ) *
+      0.5
+    off_lat <- c(
+      rep.int(-ring, length(span)),
+      rep.int(ring, length(span)),
+      inner,
+      inner
+    ) *
+      0.5
+    nd <- length(u_d)
+    p_py <- rep(d_py_u, each = n_off)
+    p_lon <- rep(ctx$d_lon[u_d], each = n_off) + rep.int(off_lon, nd)
+    p_lat <- rep(ctx$d_lat[u_d], each = n_off) + rep.int(off_lat, nd)
+    p_d_all <- rep(u_d, each = n_off)
+    if (ctx$r_key_unique) {
+      usable_mask <- rep(FALSE, ctx$n_r)
+      usable_mask[u_r] <- TRUE
+      probe_key <- paste(p_py, p_lon, p_lat, sep = "|")
+      hit_r <- match(probe_key, ctx$r_key)
+      ok <- which(!is.na(hit_r))
+      if (length(ok) == 0L) {
+        return(list(r_idx = integer(0L), d_idx = integer(0L)))
+      }
+      r_cand <- hit_r[ok]
+      d_cand <- p_d_all[ok]
+      keep <- usable_mask[r_cand] &
+        ctx$has_slot[cbind(r_cand, ctx$d_lu[d_cand])]
+      return(list(r_idx = r_cand[keep], d_idx = d_cand[keep]))
+    }
+    rec_dt <- data.table::data.table(
+      py = r_py_u,
+      lon = ctx$r_lon[u_r],
+      lat = ctx$r_lat[u_r],
+      r_idx = u_r
+    )
+    probe_dt <- data.table::data.table(
+      py = p_py,
+      lon = p_lon,
+      lat = p_lat,
+      d_idx = p_d_all
+    )
+    m <- rec_dt[
+      probe_dt,
+      on = c("py", "lon", "lat"),
+      nomatch = 0L,
+      allow.cartesian = TRUE
+    ]
+  } else {
+    rec_dt <- data.table::data.table(
+      py = r_py_u,
+      r_lon = ctx$r_lon[u_r],
+      r_lat = ctx$r_lat[u_r],
+      r_idx = u_r
+    )
+    don_dt <- data.table::data.table(
+      py = d_py_u,
+      d_lon = ctx$d_lon[u_d],
+      d_lat = ctx$d_lat[u_d],
+      d_idx = u_d
+    )
+    cand <- rec_dt[don_dt, on = "py", nomatch = 0L, allow.cartesian = TRUE]
+    dlon <- round((cand$r_lon - cand$d_lon) * 2)
+    dlat <- round((cand$r_lat - cand$d_lat) * 2)
+    hit <- pmax(abs(dlon), abs(dlat)) == ring &
+      cand$r_lon == cand$d_lon + dlon * 0.5 &
+      cand$r_lat == cand$d_lat + dlat * 0.5
+    m <- cand[hit, c("r_idx", "d_idx"), with = FALSE]
+  }
+  if (nrow(m) == 0L) {
+    return(list(r_idx = integer(0L), d_idx = integer(0L)))
+  }
+  ok_slot <- ctx$has_slot[cbind(m$r_idx, ctx$d_lu[m$d_idx])]
+  list(r_idx = m$r_idx[ok_slot], d_idx = m$d_idx[ok_slot])
 }
 
 # The documented contract: spillover that cannot place a hectare says so rather
@@ -1054,193 +1735,127 @@ build_polycell_land_uses <- function(
   )
 }
 
-# One ring, allocated in two passes: capacity is shared among the donors
-# claiming it, then any donor granted more than it still owed returns the
-# surplus. Without the second pass a donor claiming from several receivers in
-# one ring is credited more than its demand.
-.plu_spill_one_ring <- function(left, free, ring, slots) {
-  first <- .plu_allocate_pool(left, free, "free_nonforest", ring, slots)
-  second <- .plu_allocate_pool(
-    first$left,
-    first$free,
-    "free_forest",
-    ring,
-    slots
+.plu_empty_unplaced <- function() {
+  tibble::tibble(
+    polycell_id = character(0),
+    year = integer(0),
+    land_use = character(0),
+    unplaceable_statistical_ha = numeric(0)
   )
-  list(
-    moved = dplyr::bind_rows(first$moved, second$moved),
-    left = second$left,
-    free = second$free
-  )
-}
-
-# One ring against ONE capacity pool. Running the non-forested pool to
-# exhaustion before the forest pool is what makes SP-2 real: it decides which
-# RECEIVER absorbs the excess, not merely which of a receiver's own pools is
-# debited first. Allocated in two passes -- capacity is shared among the donors
-# claiming it, then a donor granted more than it still owed returns the surplus,
-# because without that a donor claiming from several receivers in one ring is
-# credited more than its demand.
-.plu_allocate_pool <- function(left, free, pool, ring, slots) {
-  empty <- list(moved = .plu_empty_received()[0, ], left = left, free = free)
-  usable <- dplyr::filter(free, .data[[pool]] > 1e-9)
-  demand <- dplyr::filter(left, .data$left_ha > 1e-9)
-  if (nrow(usable) == 0L || nrow(demand) == 0L) {
-    return(empty)
-  }
-  pairs <- .plu_ring_pairs(demand, usable, ring, pool, slots)
-  if (nrow(pairs) == 0L) {
-    return(empty)
-  }
-  granted <- pairs |>
-    dplyr::mutate(
-      demand_tot = sum(.data$left_ha),
-      .by = c("r_polycell_id", "year")
-    ) |>
-    dplyr::mutate(
-      offer = pmin(
-        .data$left_ha,
-        .data$capacity * .data$left_ha / .data$demand_tot
-      )
-    ) |>
-    dplyr::mutate(
-      offer_tot = sum(.data$offer),
-      .by = c("polycell_id", "year", "land_use")
-    ) |>
-    dplyr::mutate(
-      take = dplyr::if_else(
-        .data$offer_tot > .data$left_ha,
-        .data$offer * .data$left_ha / .data$offer_tot,
-        .data$offer
-      )
-    ) |>
-    dplyr::filter(.data$take > 1e-12)
-  if (nrow(granted) == 0L) {
-    return(empty)
-  }
-  list(
-    moved = granted |>
-      dplyr::summarise(
-        received_ha = sum(.data$take),
-        .by = c("r_polycell_id", "year", "land_use")
-      ) |>
-      dplyr::rename(polycell_id = "r_polycell_id") |>
-      dplyr::mutate(ring = as.integer(ring)),
-    left = .plu_debit_donors(left, granted),
-    free = .plu_debit_receivers(free, granted, pool)
-  )
-}
-
-
-# Same country, Chebyshev distance `ring` on the 0.5-degree grid.
-.plu_ring_pairs <- function(left, free, ring, pool, slots) {
-  span <- seq.int(-ring, ring)
-  offsets <- tidyr::expand_grid(d_lon = span, d_lat = span) |>
-    dplyr::filter(pmax(abs(.data$d_lon), abs(.data$d_lat)) == ring)
-  left |>
-    dplyr::mutate(k = 1L) |>
-    dplyr::inner_join(
-      dplyr::mutate(offsets, k = 1L),
-      by = "k",
-      relationship = "many-to-many"
-    ) |>
-    dplyr::mutate(
-      t_lon = .data$lon + .data$d_lon * 0.5,
-      t_lat = .data$lat + .data$d_lat * 0.5
-    ) |>
-    dplyr::inner_join(
-      free |>
-        dplyr::rename(
-          r_polycell_id = "polycell_id",
-          t_lon = "lon",
-          t_lat = "lat"
-        ),
-      by = c("polity_code", "year", "t_lon", "t_lat"),
-      relationship = "many-to-many"
-    ) |>
-    # A receiver only counts for the donor's class if it HAS that class: the
-    # credit is applied by joining on (polycell_id, year, land_use), so a pair
-    # with no such row would debit the donor and drop the hectare.
-    dplyr::semi_join(
-      slots,
-      by = c("r_polycell_id" = "polycell_id", "year", "land_use")
-    ) |>
-    dplyr::mutate(capacity = .data[[pool]]) |>
-    dplyr::select(
-      "polycell_id",
-      "year",
-      "land_use",
-      "left_ha",
-      "r_polycell_id",
-      "capacity"
-    )
-}
-
-.plu_debit_donors <- function(left, granted) {
-  left |>
-    dplyr::left_join(
-      granted |>
-        dplyr::summarise(
-          taken = sum(.data$take),
-          .by = c("polycell_id", "year", "land_use")
-        ),
-      by = c("polycell_id", "year", "land_use")
-    ) |>
-    dplyr::mutate(
-      left_ha = pmax(.data$left_ha - dplyr::coalesce(.data$taken, 0), 0)
-    ) |>
-    dplyr::select(-"taken")
-}
-
-# Debit the pool that was actually offered this pass.
-.plu_debit_receivers <- function(free, granted, pool) {
-  free |>
-    dplyr::left_join(
-      granted |>
-        dplyr::summarise(
-          used = sum(.data$take),
-          .by = c("r_polycell_id", "year")
-        ) |>
-        dplyr::rename(polycell_id = "r_polycell_id"),
-      by = c("polycell_id", "year")
-    ) |>
-    dplyr::mutate(
-      used = dplyr::coalesce(.data$used, 0),
-      !!pool := pmax(.data[[pool]] - .data$used, 0)
-    ) |>
-    dplyr::select(-"used")
 }
 
 .plu_apply_donor_excess <- function(allocated, donors) {
-  allocated |>
-    dplyr::left_join(
-      dplyr::select(donors, "polycell_id", "year", "land_use", "donated_ha"),
-      by = c("polycell_id", "year", "land_use")
-    ) |>
-    dplyr::mutate(
-      area_ha = .data$area_ha - dplyr::coalesce(.data$donated_ha, 0)
-    ) |>
-    dplyr::select(-"donated_ha")
+  if (nrow(donors) == 0L) {
+    return(allocated)
+  }
+  alloc_key <- data.table::data.table(
+    polycell_id = allocated$polycell_id,
+    year = allocated$year,
+    land_use = allocated$land_use,
+    row_id = seq_len(nrow(allocated))
+  )
+  don_dt <- data.table::data.table(
+    polycell_id = donors$polycell_id,
+    year = donors$year,
+    land_use = donors$land_use,
+    donated_ha = donors$donated_ha
+  )
+  hit <- don_dt[
+    alloc_key,
+    on = c("polycell_id", "year", "land_use"),
+    nomatch = 0L
+  ]
+  area_ha <- allocated$area_ha
+  if (nrow(hit) > 0L) {
+    area_ha[hit$row_id] <- area_ha[hit$row_id] - hit$donated_ha
+  }
+  cols <- as.list(allocated)
+  cols$area_ha <- area_ha
+  whep_carry_access(tibble::new_tibble(cols, nrow = nrow(allocated)), allocated)
 }
 
 .plu_apply_received <- function(allocated, received) {
+  n <- nrow(allocated)
+  cols <- as.list(allocated)
   if (nrow(received) == 0L) {
-    return(dplyr::mutate(allocated, spillover_max_ring = NA_integer_))
+    cols$spillover_max_ring <- rep(NA_integer_, n)
+    return(whep_carry_access(tibble::new_tibble(cols, nrow = n), allocated))
   }
-  allocated |>
-    dplyr::left_join(
-      received |>
-        dplyr::summarise(
-          received_ha = sum(.data$received_ha),
-          spillover_max_ring = max(.data$ring),
-          .by = c("polycell_id", "year", "land_use")
-        ),
-      by = c("polycell_id", "year", "land_use")
-    ) |>
-    dplyr::mutate(
-      area_ha = .data$area_ha + dplyr::coalesce(.data$received_ha, 0)
-    ) |>
-    dplyr::select(-"received_ha")
+  rec_dt <- data.table::data.table(
+    polycell_id = received$polycell_id,
+    year = received$year,
+    land_use = received$land_use,
+    received_ha = received$received_ha,
+    ring = received$ring
+  )
+  rec_sum <- rec_dt[,
+    lapply(.SD, sum),
+    by = c("polycell_id", "year", "land_use"),
+    .SDcols = "received_ha"
+  ]
+  rec_max <- rec_dt[,
+    lapply(.SD, max),
+    by = c("polycell_id", "year", "land_use"),
+    .SDcols = "ring"
+  ]
+  data.table::setnames(rec_max, "ring", "spillover_max_ring")
+  rec_agg <- rec_max[rec_sum, on = c("polycell_id", "year", "land_use")]
+  alloc_key <- data.table::data.table(
+    polycell_id = allocated$polycell_id,
+    year = allocated$year,
+    land_use = allocated$land_use,
+    row_id = seq_len(n)
+  )
+  hit <- rec_agg[
+    alloc_key,
+    on = c("polycell_id", "year", "land_use"),
+    nomatch = 0L
+  ]
+  area_ha <- allocated$area_ha
+  max_ring <- rep(NA_integer_, n)
+  if (nrow(hit) > 0L) {
+    area_ha[hit$row_id] <- area_ha[hit$row_id] + hit$received_ha
+    max_ring[hit$row_id] <- hit$spillover_max_ring
+  }
+  cols$area_ha <- area_ha
+  cols$spillover_max_ring <- max_ring
+  whep_carry_access(tibble::new_tibble(cols, nrow = n), allocated)
+}
+
+.plu_apply_unplaced <- function(allocated, unplaced) {
+  n <- nrow(allocated)
+  unp <- rep(0, n)
+  if (nrow(unplaced) > 0L) {
+    alloc_key <- data.table::data.table(
+      polycell_id = allocated$polycell_id,
+      year = allocated$year,
+      land_use = allocated$land_use,
+      row_id = seq_len(n)
+    )
+    unp_dt <- data.table::data.table(
+      polycell_id = unplaced$polycell_id,
+      year = unplaced$year,
+      land_use = unplaced$land_use,
+      unp_ha = unplaced$unplaceable_statistical_ha
+    )
+    hit <- unp_dt[
+      alloc_key,
+      on = c("polycell_id", "year", "land_use"),
+      nomatch = 0L
+    ]
+    if (nrow(hit) > 0L) {
+      unp[hit$row_id] <- hit$unp_ha
+    }
+  }
+  cols <- as.list(allocated)
+  cols$unplaceable_statistical_ha <- unp
+  whep_carry_access(tibble::new_tibble(cols, nrow = n), allocated)
+}
+
+.plu_dt_to_tibble <- function(dt) {
+  lst <- as.list(dt)
+  attr(lst, ".internal.selfref") <- NULL
+  tibble::new_tibble(lst, nrow = nrow(dt))
 }
 
 # ---- Private helpers: shared -------------------------------------------------

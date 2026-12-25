@@ -350,10 +350,32 @@ read_reporting_support <- function(
 .rs_geom_in_wkb <- function(x_geom, ref_geom) {
   x_wkb <- unclass(sf::st_as_binary(x_geom))
   ref_wkb <- unclass(sf::st_as_binary(ref_geom))
-  purrr::map_lgl(
-    x_wkb,
-    \(xi) any(purrr::map_lgl(ref_wkb, identical, xi))
-  )
+  n_x <- length(x_wkb)
+  if (n_x == 0L) {
+    return(logical(0L))
+  }
+  if (length(ref_wkb) == 0L) {
+    return(rep(FALSE, n_x))
+  }
+  x_hash <- vapply(x_wkb, rlang::hash, character(1L))
+  ref_hash <- vapply(ref_wkb, rlang::hash, character(1L))
+  idx <- match(x_hash, ref_hash)
+  out <- rep(FALSE, n_x)
+  hits <- which(!is.na(idx))
+  for (i in hits) {
+    if (identical(x_wkb[[i]], ref_wkb[[idx[[i]]]])) {
+      out[[i]] <- TRUE
+    } else {
+      cands <- which(ref_hash == x_hash[[i]])
+      out[[i]] <- any(vapply(
+        ref_wkb[cands],
+        identical,
+        logical(1L),
+        x_wkb[[i]]
+      ))
+    }
+  }
+  out
 }
 
 .rs_outside_s2 <- function(x_geom, dom_geom, domain_inputs = NULL) {
@@ -436,76 +458,93 @@ read_reporting_support <- function(
     .pcs_intersect_grid() |>
     .pcs_add_ice(ice) |>
     .pcs_split_intervals()
-  domain <- denominator |>
-    dplyr::transmute(
-      cell_id = .data$cell_id,
-      domain_area_ha = .data$polity_area_ha,
-      domain_land_area_ha = .data$land_area_ha,
-      domain_water_ha = .data$inland_water_ha,
-      domain_ice_free_ha = pmax(.data$polity_area_ha - .data$ice_area_ha, 0),
-      domain_water_excess_ha = .data$water_excess_ha
-    )
-  pieces |>
-    dplyr::left_join(domain, by = "cell_id") |>
-    dplyr::mutate(
-      # Water and ice occupy disjoint physical compartments. Allocate the
-      # domain's water over ice-free territory, so a member's ice cannot strand
-      # water through independent post-allocation caps. This is distinct from
-      # the legacy builder's territory-share-then-cap placement rule.
-      water_fraction_ice_free = dplyr::if_else(
-        .data$domain_ice_free_ha > 0,
-        .data$domain_water_ha / .data$domain_ice_free_ha,
-        0
-      ),
-      inland_water_ha = pmax(.data$polity_area_ha - .data$ice_area_ha, 0) *
-        .data$water_fraction_ice_free,
-      water_excess_ha = dplyr::if_else(
-        .data$domain_ice_free_ha > 0,
-        .data$domain_water_excess_ha *
-          pmax(.data$polity_area_ha - .data$ice_area_ha, 0) /
-          .data$domain_ice_free_ha,
-        0
-      )
-    ) |>
+  idx <- match(pieces$cell_id, denominator$cell_id)
+  dom_area <- denominator$polity_area_ha[idx]
+  dom_land <- denominator$land_area_ha[idx]
+  dom_water <- denominator$inland_water_ha[idx]
+  dom_ice_free <- pmax(dom_area - denominator$ice_area_ha[idx], 0)
+  dom_wex <- denominator$water_excess_ha[idx]
+
+  # Water and ice occupy disjoint physical compartments. Allocate the
+  # domain's water over ice-free territory, so a member's ice cannot strand
+  # water through independent post-allocation caps. This is distinct from
+  # the legacy builder's territory-share-then-cap placement rule.
+  piece_ice_free <- pmax(pieces$polity_area_ha - pieces$ice_area_ha, 0)
+  pos_dom <- !is.na(dom_ice_free) & dom_ice_free > 0
+  wf_if <- ifelse(pos_dom, dom_water / dom_ice_free, 0)
+  inland_w <- piece_ice_free * wf_if
+  wex <- ifelse(pos_dom, dom_wex * piece_ice_free / dom_ice_free, 0)
+
+  cols <- as.list(pieces)
+  cols$domain_area_ha <- dom_area
+  cols$domain_land_area_ha <- dom_land
+  cols$domain_water_ha <- dom_water
+  cols$domain_ice_free_ha <- dom_ice_free
+  cols$domain_water_excess_ha <- dom_wex
+  cols$water_fraction_ice_free <- wf_if
+  cols$inland_water_ha <- inland_w
+  cols$water_excess_ha <- wex
+  out <- tibble::new_tibble(cols, nrow = nrow(pieces)) |>
     .pcs_finalize(
       "canonical_reporting_footprints",
       list(),
       .pcs_layers_supplied(layers$water, ice)
-    ) |>
-    dplyr::mutate(
-      split_method = dplyr::if_else(
-        .data$inland_water_ha > 0,
-        "polygon_intersection+water_ice_free_pro_rata",
-        "polygon_intersection"
-      )
     )
+  out_cols <- as.list(out)
+  out_cols$split_method <- ifelse(
+    out_cols$inland_water_ha > 0,
+    "polygon_intersection+water_ice_free_pro_rata",
+    "polygon_intersection"
+  )
+  whep_carry_access(
+    tibble::new_tibble(out_cols, nrow = nrow(out)),
+    selected,
+    denominator,
+    layers$water,
+    layers$ice
+  )
 }
 
 .rs_audit <- function(support, denominator) {
-  claimed <- support |>
-    dplyr::summarise(
-      reporting_land_ha = sum(.data$land_area_ha),
-      measured_reporting_land_ha = sum(.data$measured_land_area_ha),
-      area_adjustment_ha = sum(.data$area_adjustment_ha),
-      .by = "cell_id"
+  n_dom <- nrow(denominator)
+  if (nrow(support) > 0L && n_dom > 0L) {
+    dt <- data.table::data.table(
+      cell_id = support$cell_id,
+      land_area_ha = support$land_area_ha,
+      measured_land_area_ha = support$measured_land_area_ha,
+      area_adjustment_ha = support$area_adjustment_ha
     )
-  denominator |>
-    dplyr::select(
-      "cell_id",
-      domain_land_area_ha = "land_area_ha",
-      domain_water_excess_ha = "water_excess_ha"
-    ) |>
-    dplyr::left_join(claimed, by = "cell_id") |>
-    dplyr::mutate(
-      reporting_land_ha = dplyr::coalesce(.data$reporting_land_ha, 0),
-      measured_reporting_land_ha = dplyr::coalesce(
-        .data$measured_reporting_land_ha,
-        0
-      ),
-      area_adjustment_ha = dplyr::coalesce(.data$area_adjustment_ha, 0),
-      unrepresented_land_ha = .data$domain_land_area_ha -
-        .data$reporting_land_ha
-    )
+    claimed <- dt[,
+      lapply(.SD, sum),
+      by = "cell_id",
+      .SDcols = c("land_area_ha", "measured_land_area_ha", "area_adjustment_ha")
+    ]
+    idx <- match(denominator$cell_id, claimed$cell_id)
+    rep_land <- claimed$land_area_ha[idx]
+    meas_land <- claimed$measured_land_area_ha[idx]
+    adj <- claimed$area_adjustment_ha[idx]
+    rep_land[is.na(rep_land)] <- 0
+    meas_land[is.na(meas_land)] <- 0
+    adj[is.na(adj)] <- 0
+  } else {
+    rep_land <- rep(0, n_dom)
+    meas_land <- rep(0, n_dom)
+    adj <- rep(0, n_dom)
+  }
+  dom_land <- denominator$land_area_ha
+  out <- tibble::new_tibble(
+    list(
+      cell_id = denominator$cell_id,
+      domain_land_area_ha = dom_land,
+      domain_water_excess_ha = denominator$water_excess_ha,
+      reporting_land_ha = rep_land,
+      measured_reporting_land_ha = meas_land,
+      area_adjustment_ha = adj,
+      unrepresented_land_ha = dom_land - rep_land
+    ),
+    nrow = n_dom
+  )
+  whep_carry_access(out, support, denominator)
 }
 
 
@@ -594,7 +633,7 @@ read_reporting_support <- function(
       any(x$support_role != role) ||
       anyNA(x$partition_method) ||
       any(x$partition_method != "explicit_reporting_inventory") ||
-      anyDuplicated(x[key])
+      anyDuplicated(data.table::as.data.table(as.list(x[key])))
   ) {
     cli::cli_abort("Support identities, roles or annual scope disagree.")
   }
@@ -682,23 +721,63 @@ read_reporting_support <- function(
 # The existing polycell resolution is a representation bound, not permission to
 # repair geographic overlap. Keep measured areas and the numerical correction.
 .rs_close_support <- function(x) {
-  x |>
-    dplyr::mutate(
-      measured_land_area_ha = .data$land_area_ha,
-      land_area_ha = .rs_close_cell(
-        .data$land_area_ha,
-        .data$domain_land_area_ha
-      ),
-      .by = "cell_id"
-    ) |>
-    dplyr::mutate(
-      area_adjustment_ha = .data$measured_land_area_ha - .data$land_area_ha,
-      area_adjustment_method = dplyr::if_else(
-        .data$area_adjustment_ha > 0,
-        "proportional_resolution_closure",
-        "none"
-      )
+  n <- nrow(x)
+  cols <- as.list(x)
+  if (n == 0L) {
+    cols$measured_land_area_ha <- double(0L)
+    cols$land_area_ha <- double(0L)
+    cols$area_adjustment_ha <- double(0L)
+    cols$area_adjustment_method <- character(0L)
+    return(whep_carry_access(tibble::new_tibble(cols, nrow = 0L), x))
+  }
+  area <- x$land_area_ha
+  dom <- x$domain_land_area_ha
+  if (
+    !is.numeric(area) ||
+      !is.numeric(dom) ||
+      any(!is.finite(area) | area < 0) ||
+      any(!is.finite(dom) | dom < 0)
+  ) {
+    cli::cli_abort(
+      "Reporting land exceeds its independently measured domain.",
+      class = "whep_reporting_capacity"
     )
+  }
+  cid <- x$cell_id
+  dt <- data.table::data.table(cell_id = cid, area = area, dom = dom)
+  tot_dt <- dt[, lapply(.SD, sum), by = "cell_id", .SDcols = "area"]
+  min_dt <- dt[, lapply(.SD, min), by = "cell_id", .SDcols = "dom"]
+  max_dt <- dt[, lapply(.SD, max), by = "cell_id", .SDcols = "dom"]
+  cap_min <- min_dt$dom
+  cap_max <- max_dt$dom
+  total <- tot_dt$area
+  floor_ha <- .pcs_area_floor_ha()
+  if (any(cap_min != cap_max) || any(total - cap_min > floor_ha)) {
+    cli::cli_abort(
+      "Reporting land exceeds its independently measured domain.",
+      class = "whep_reporting_capacity"
+    )
+  }
+  closed_area <- area
+  over_mask <- total > cap_min
+  if (any(over_mask)) {
+    over_cids <- tot_dt$cell_id[over_mask]
+    over_rows <- which(cid %in% over_cids)
+    groups <- split(over_rows, cid[over_rows])
+    for (idx in groups) {
+      closed_area[idx] <- .rs_close_cell(area[idx], dom[idx])
+    }
+  }
+  adj <- area - closed_area
+  cols$measured_land_area_ha <- area
+  cols$land_area_ha <- closed_area
+  cols$area_adjustment_ha <- adj
+  cols$area_adjustment_method <- ifelse(
+    adj > 0,
+    "proportional_resolution_closure",
+    "none"
+  )
+  whep_carry_access(tibble::new_tibble(cols, nrow = n), x)
 }
 
 .rs_close_cell <- function(area, domain) {
