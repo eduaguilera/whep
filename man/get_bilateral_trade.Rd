@@ -8,7 +8,8 @@ get_bilateral_trade(
   example = FALSE,
   cbs = NULL,
   method_items_not_in_cbs = c("drop", "keep", "abort"),
-  method_seed_unit = c("target", "tonnes", "match_single_unit")
+  method_seed_unit = c("target", "tonnes", "match_single_unit"),
+  dedup_unit_policy = c("legacy_unitless", "by_unit")
 )
 }
 \arguments{
@@ -55,6 +56,27 @@ homogeneous unit as its seed; refuse mixed non-tonnes groups.
 }
 
 \code{example = TRUE} always returns the \code{"target"} fixture.}
+
+\item{dedup_unit_policy}{Whether export-preference deduplication in
+\code{.clean_bilateral_trade()} matches mirror reports without \code{unit} or by
+\code{unit} (\code{whep#2000}). One of:
+\itemize{
+\item \code{"legacy_unitless"} (default): deduplicate on
+\verb{(from_code, to_code, year, item_cbs_code)} without \code{unit}, keeping
+legacy outputs bit-for-bit identical (Policy 18). When one partner
+reports a dual-unit live-animal flow in \code{heads} and the other in
+\code{tonnes}, the exporter's row drops the importer's cross-unit row
+(measured on pinned \code{bilateral_trade} \verb{20261001T135651Z-ca7b3}: 2,643
+rows across 15 live-animal items in 2014 to 2021, comprising 201 \code{heads}
+rows totalling 2,749,329 head and 2,442 \code{tonnes} rows totalling
+7,662,613 t).
+\item \code{"by_unit"}: include \code{unit} in \code{.flow_direction_key()} so an exporter's
+\code{heads} report never suppresses an importer's \code{tonnes} report (or vice
+versa), while same-unit export and import mirrors still deduplicate by
+export preference.
+}
+
+\code{example = TRUE} always returns the \code{"legacy_unitless"} fixture.}
 }
 \value{
 A tibble with the reported trade between countries. For efficient
