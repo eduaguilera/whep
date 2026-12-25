@@ -695,3 +695,30 @@ testthat::test_that("calculate_critical_n reproduces the deposited layers", {
   testthat::expect_true(all(gate$within_001 >= 0.997))
   testthat::expect_true(all(abs(gate$total_ratio - 1) < 0.0015))
 })
+
+testthat::test_that(".critn_ifelse matches dplyr::if_else across NA conditions and scalar/vector branches", {
+  cond <- c(TRUE, FALSE, NA, TRUE, FALSE)
+  yes_v <- c(10, 20, 30, 40, 50)
+  no_v <- c(1, 2, 3, 4, 5)
+  testthat::expect_identical(
+    whep:::.critn_ifelse(cond, yes_v, no_v),
+    dplyr::if_else(cond, yes_v, no_v)
+  )
+  testthat::expect_identical(
+    whep:::.critn_ifelse(cond, "a", "b"),
+    dplyr::if_else(cond, "a", "b")
+  )
+})
+
+testthat::test_that("calculate_critical_n carries restricted-input provenance and avoids .internal.selfref leaks", {
+  inp_r <- whep::whep_carry_access(
+    dplyr::mutate(
+      whep:::.example_critical_n_inputs(),
+      data_access = "restricted"
+    )
+  )
+  out_r <- whep::calculate_critical_n(inputs = inp_r)
+  testthat::expect_true(inherits(out_r, "whep_restricted_tbl"))
+  testthat::expect_identical(whep::whep_data_access(out_r), "restricted")
+  testthat::expect_null(attr(out_r, ".internal.selfref"))
+})

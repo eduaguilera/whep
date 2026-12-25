@@ -306,10 +306,12 @@ build_n_deposition <- function(
   polity <- entered$data
   key <- .nd_resolve_split(polity, split)
   categories <- .nd_resolve_categories(polity, categories)
-  share <- .nd_category_shares(.nd_polity_share(polity, key), categories)
+  share <- .nd_polity_share(polity, key)
+  .nd_check_categories(share, categories)
   out <- .nd_assemble(nhx, noy, share, key, categories) |>
     .nd_exit_polity(entered) |>
-    .balance_polity_tail(polity_validity)
+    .balance_polity_tail(polity_validity) |>
+    whep_carry_access(nhx, noy, polity_raw)
   attr(out, "held_years") <- held_years
   out
 }
@@ -476,9 +478,10 @@ build_n_deposition <- function(
     attr(x, "held_years") <- as.integer(prior_held)
     return(x)
   }
-  avail_years <- sort(unique(as.integer(x$year)))
+  x_year <- as.integer(x$year)
+  avail_years <- sort(unique(x_year))
   last_year <- max(avail_years)
-  last_slice <- .nd_tag_source(dplyr::filter(x, .data$year == last_year))
+  last_slice <- .nd_tag_source(x[x_year == last_year, , drop = FALSE])
   held_tag <- unique(.nd_held_tag(last_slice$method_deposition))
   plan <- .hani_plan_years(
     years,
@@ -488,18 +491,22 @@ build_n_deposition <- function(
     held_tag = if (length(held_tag) == 1L) held_tag else NULL
   )
   in_range <- plan$req_years[plan$req_years <= last_year]
-  out <- dplyr::filter(x, .data$year %in% in_range)
+  out <- x[x_year %in% in_range, , drop = FALSE]
   if (length(plan$held_years) > 0L) {
     held_tags <- .nd_held_tag(last_slice$method_deposition)
-    held_rows <- purrr::map(plan$held_years, \(yr) {
-      dplyr::mutate(
-        last_slice,
-        year = as.integer(yr),
-        method_deposition = held_tags
-      )
+    held_rows <- lapply(plan$held_years, \(yr) {
+      slice <- last_slice
+      slice$year <- rep(as.integer(yr), nrow(slice))
+      slice$method_deposition <- held_tags
+      slice
     })
-    out <- dplyr::bind_rows(.nd_tag_source(out), held_rows)
+    out <- data.table::rbindlist(
+      c(list(.nd_tag_source(out)), held_rows),
+      use.names = TRUE
+    )
+    out <- tibble::new_tibble(as.list(out), nrow = nrow(out))
   }
+  out <- whep_carry_access(out, x)
   attr(out, "held_years") <- sort(unique(as.integer(c(
     prior_held,
     plan$held_years
@@ -553,48 +560,79 @@ build_n_deposition <- function(
     return(out)
   }
   unique_src <- unique(plan$src_years)
+  grid <- .hani_block_grid(lon, lat)
   cache <- rlang::set_names(
     lapply(unique_src, \(src_yr) {
       ti <- match(src_yr, available_years)
-      .read_hani_year(nc, netcdf_var, lon, lat, ti, src_yr)
+      .read_hani_year_values(nc, netcdf_var, grid, ti)
     }),
     as.character(unique_src)
   )
-  layers <- purrr::map2(plan$req_years, plan$src_years, \(req_yr, src_yr) {
-    layer <- tibble::as_tibble(cache[[as.character(src_yr)]])
-    held <- req_yr %in% plan$held_years
-    layer$year <- as.integer(req_yr)
-    layer$method_deposition <- rep(
-      .hani_method_tag(src_yr, held = held),
-      nrow(layer)
-    )
-    layer
-  })
-  out <- data.table::rbindlist(layers) |> tibble::as_tibble()
+  n_cells <- length(grid$out_lon)
+  n_req <- length(plan$req_years)
+  held_mask <- plan$req_years %in% plan$held_years
+  tags <- .hani_method_tag(plan$src_years, held = held_mask)
+  vals <- unlist(
+    cache[as.character(plan$src_years)],
+    recursive = FALSE,
+    use.names = FALSE
+  )
+  out <- tibble::new_tibble(
+    list(
+      lon = rep(grid$out_lon, times = n_req),
+      lat = rep(grid$out_lat, times = n_req),
+      year = rep(as.integer(plan$req_years), each = n_cells),
+      value_g = vals,
+      method_deposition = rep(tags, each = n_cells)
+    ),
+    nrow = n_cells * n_req
+  )
   attr(out, "held_years") <- plan$held_years
   out
 }
 
-# Read one native-grid time slab and block-sum it to the 0.5-degree grid.
-.read_hani_year <- function(nc, netcdf_var, lon, lat, time_idx, year) {
+# Precompute the mapping from native 5-arcmin axes to enclosing 0.5-degree
+# cell centres in first-appearance order.
+.hani_block_grid <- function(lon, lat) {
+  lon_block <- .hani_block_center(lon)
+  lat_block <- .hani_block_center(lat)
+  u_lon <- unique(lon_block)
+  u_lat <- unique(lat_block)
+  list(
+    n_lon = length(lon),
+    n_lat = length(lat),
+    lon_grp = match(lon_block, u_lon),
+    lat_grp = match(lat_block, u_lat),
+    out_lon = rep(u_lon, times = length(u_lat)),
+    out_lat = rep(u_lat, each = length(u_lon))
+  )
+}
+
+# Read one native-grid time slab and block-sum it to the 0.5-degree grid via
+# separable rowsum() passes (avoids allocating a 9.3M-row data.table per year).
+.read_hani_year_values <- function(nc, netcdf_var, grid, time_idx) {
   slab <- ncdf4::ncvar_get(
     nc,
     netcdf_var,
-    start = c(1, 1, time_idx),
-    count = c(-1, -1, 1)
+    start = c(1L, 1L, time_idx),
+    count = c(-1L, -1L, 1L)
   )
-  dt <- data.table::data.table(
-    lon_block = .hani_block_center(lon)[rep(
-      seq_along(lon),
-      times = length(lat)
-    )],
-    lat_block = rep(.hani_block_center(lat), each = length(lon)),
-    value_g = as.vector(slab)
+  dim(slab) <- c(grid$n_lon, grid$n_lat)
+  m1 <- rowsum(slab, group = grid$lon_grp, reorder = FALSE, na.rm = TRUE)
+  m2 <- rowsum(t(m1), group = grid$lat_grp, reorder = FALSE, na.rm = TRUE)
+  as.numeric(t(m2))
+}
+
+# Read one native-grid time slab and block-sum it to the 0.5-degree grid.
+.read_hani_year <- function(nc, netcdf_var, lon, lat, time_idx, year) {
+  grid <- .hani_block_grid(lon, lat)
+  vals <- .read_hani_year_values(nc, netcdf_var, grid, time_idx)
+  data.table::data.table(
+    lon = grid$out_lon,
+    lat = grid$out_lat,
+    year = year,
+    value_g = vals
   )
-  dt[,
-    .(year = year, value_g = sum(value_g, na.rm = TRUE)),
-    by = .(lon = lon_block, lat = lat_block)
-  ]
 }
 
 # Map native-grid coordinates to their enclosing 0.5-degree cell center.
@@ -635,13 +673,15 @@ build_n_deposition <- function(
 # polycell's own hectares would let every polity of a shared cell recover the
 # whole cell mass, emitting it once per polity.
 .nd_area_share <- function(support) {
-  .nd_check_area_values(support)
+  cell_tot <- .nd_check_area_values(support)
   .nd_check_area_key(support)
-  support |>
-    dplyr::mutate(
-      polity_share = .data$polity_area_ha / sum(.data$polity_area_ha),
-      .by = c("lon", "lat")
-    )
+  out <- support
+  out$polity_share <- if (nrow(support) == 0L) {
+    double()
+  } else {
+    support$polity_area_ha / cell_tot
+  }
+  whep_carry_access(out, support)
 }
 
 # A cell whose territory sums to zero has no partition, and dividing by it
@@ -655,17 +695,24 @@ build_n_deposition <- function(
       "{.field cell_polity$polity_area_ha} must be finite and non-negative."
     )
   }
-  empty <- dplyr::summarise(
-    support,
-    total = sum(.data$polity_area_ha),
-    .by = c("lon", "lat")
+  if (nrow(support) == 0L) {
+    return(double())
+  }
+  dt <- data.table::data.table(
+    lon = support$lon,
+    lat = support$lat,
+    polity_area_ha = area
   )
-  if (any(empty$total <= 0)) {
+  cell_sums <- dt[, list(total = sum(polity_area_ha)), by = c("lon", "lat")]
+  if (any(cell_sums$total <= 0)) {
+    n_empty <- sum(cell_sums$total <= 0)
     cli::cli_abort(c(
-      "{sum(empty$total <= 0)} cell{?s} hold no territory to split.",
+      "{n_empty} cell{?s} hold no territory to split.",
       i = "A cell with {.code sum(polity_area_ha) == 0} has no partition."
     ))
   }
+  idx <- cell_sums[dt, on = c("lon", "lat"), which = TRUE]
+  cell_sums$total[idx]
 }
 
 # `build_polycell_support()` keys on `polity_code`, and `polity_area_crosswalk`
@@ -678,15 +725,21 @@ build_n_deposition <- function(
   key_cols <- c("lon", "lat", "polity_code")
   val <- support$polity_code
   bad_id <- !is.character(val) | is.na(val) | !nzchar(trimws(val))
-  dup_row <- duplicated(support[key_cols]) |
-    duplicated(support[key_cols], fromLast = TRUE)
-  dup <- support[bad_id | dup_row, key_cols, drop = FALSE]
-  if (nrow(dup) == 0L) {
+  dt_key <- data.table::setDT(as.list(support[key_cols]))
+  has_dup <- nrow(dt_key) > 0L && anyDuplicated(dt_key, by = key_cols) > 0L
+  if (!any(bad_id) && !has_dup) {
     return(invisible(NULL))
   }
+  dup_row <- if (has_dup) {
+    duplicated(dt_key, by = key_cols) |
+      duplicated(dt_key, by = key_cols, fromLast = TRUE)
+  } else {
+    rep(FALSE, nrow(support))
+  }
+  n_bad <- sum(bad_id | dup_row)
   cli::cli_abort(c(
     "{.arg cell_polity} must hold one row per cell and {.field polity_code}.",
-    x = "{nrow(dup)} cell-{.field polity_code} group{?s} {?is/are} duplicated
+    x = "{n_bad} cell-{.field polity_code} group{?s} {?is/are} duplicated
          or {.val NA}.",
     i = "Each cell-{.field polity_code} pair must be unique and non-missing;
          deposition rows will not fold two polities into one silently."
@@ -720,6 +773,17 @@ build_n_deposition <- function(
   }
 }
 
+.nd_check_categories <- function(support, categories) {
+  if (categories == "none") {
+    return(invisible(NULL))
+  }
+  cols <- .nd_category_cols()
+  .check_columns(support, c(unname(cols), "polity_area_ha"), "cell_polity")
+  .nd_check_category_values(support, cols)
+  .nd_check_category_sum(support, cols)
+  invisible(NULL)
+}
+
 # Expand each polycell into one row per territory category, carrying
 # `category_frac`, the fraction of that polycell's own claim the category
 # holds. Multiplying `polity_share` by it keeps the cell's mass exactly
@@ -727,34 +791,36 @@ build_n_deposition <- function(
 # sum back to the polycell's share and the polycells sum back to the cell.
 .nd_category_shares <- function(support, categories) {
   if (categories == "none") {
-    return(dplyr::mutate(
-      support,
-      area_category = "territory",
-      category_frac = 1
-    ))
+    out <- support
+    out$area_category <- rep("territory", nrow(support))
+    out$category_frac <- rep(1, nrow(support))
+    return(whep_carry_access(out, support))
   }
   cols <- .nd_category_cols()
-  .check_columns(support, c(unname(cols), "polity_area_ha"), "cell_polity")
-  .nd_check_category_values(support, cols)
-  .nd_check_category_sum(support, cols)
-  support |>
-    tidyr::pivot_longer(
-      cols = dplyr::all_of(unname(cols)),
-      names_to = "area_category",
-      values_to = "category_area_ha"
-    ) |>
-    dplyr::mutate(
-      area_category = names(cols)[match(.data$area_category, cols)],
-      # A polycell holding no territory takes no mass either (its
-      # `polity_share` is 0), so its categories are all 0 and the ratio is
-      # 0/0. Left as NaN it would poison every downstream sum with NA.
-      category_frac = dplyr::if_else(
-        .data$polity_area_ha > 0,
-        .data$category_area_ha / .data$polity_area_ha,
-        0
-      )
-    ) |>
-    dplyr::select(-"category_area_ha")
+  .nd_check_categories(support, categories)
+  n <- nrow(support)
+  cats <- names(cols)
+  col_vals <- unname(cols)
+  keep_cols <- setdiff(names(support), col_vals)
+  idx <- rep(seq_len(n), each = length(cats))
+  out_list <- lapply(support[keep_cols], \(v) v[idx])
+  out_list$area_category <- rep(cats, times = n)
+  cat_area <- as.numeric(rbind(
+    support[[col_vals[[1L]]]],
+    support[[col_vals[[2L]]]],
+    support[[col_vals[[3L]]]]
+  ))
+  pol_area <- out_list$polity_area_ha
+  # A polycell holding no territory takes no mass either (its `polity_share` is
+  # 0), so its categories are all 0 and the ratio is 0/0. Left as NaN it would
+  # poison every downstream sum with NA.
+  out_list$category_frac <- data.table::fifelse(
+    pol_area > 0,
+    cat_area / pol_area,
+    0
+  )
+  out <- tibble::new_tibble(out_list, nrow = n * length(cats))
+  whep_carry_access(out, support)
 }
 
 # A negative or non-finite category is not a share of anything: it would let
@@ -879,7 +945,7 @@ build_n_deposition <- function(
            provenance label must cover both."
     ))
   }
-  dplyr::coalesce(nhx_source, noy_source)
+  data.table::fcoalesce(nhx_source, noy_source)
 }
 
 # Refuse a deposition surface built from one species, on the cells that
@@ -984,49 +1050,198 @@ build_n_deposition <- function(
   key,
   categories
 ) {
-  total <- dplyr::full_join(
-    .nd_tag_source(nhx),
-    .nd_tag_source(noy),
+  nhx_t <- .nd_tag_source(nhx)
+  noy_t <- .nd_tag_source(noy)
+  yr_is_int <- is.integer(nhx_t$year) && is.integer(noy_t$year)
+  yr_cast <- if (yr_is_int) as.integer else as.numeric
+  dt_nhx <- data.table::data.table(
+    lon = as.numeric(nhx_t$lon),
+    lat = as.numeric(nhx_t$lat),
+    year = yr_cast(nhx_t$year),
+    value_g_nhx = as.numeric(nhx_t$value_g),
+    method_deposition_nhx = nhx_t$method_deposition
+  )
+  dt_noy <- data.table::data.table(
+    lon = as.numeric(noy_t$lon),
+    lat = as.numeric(noy_t$lat),
+    year = yr_cast(noy_t$year),
+    value_g_noy = as.numeric(noy_t$value_g),
+    method_deposition_noy = noy_t$method_deposition
+  )
+  total <- data.table::merge.data.table(
+    dt_nhx,
+    dt_noy,
     by = c("lon", "lat", "year"),
-    suffix = c("_nhx", "_noy")
-  ) |>
-    dplyr::mutate(
-      value_g_total = dplyr::coalesce(.data$value_g_nhx, 0) +
-        dplyr::coalesce(.data$value_g_noy, 0),
-      method_deposition = .nd_combine_source(
-        .data$method_deposition_nhx,
-        .data$method_deposition_noy
-      )
+    all = TRUE,
+    sort = FALSE
+  )
+  method_dep <- .nd_combine_source(
+    total$method_deposition_nhx,
+    total$method_deposition_noy
+  )
+  pol_lon <- as.numeric(polity$lon)
+  pol_lat <- as.numeric(polity$lat)
+  pol_cells <- unique(data.table::data.table(lon = pol_lon, lat = pol_lat))
+  in_pol <- if (nrow(pol_cells) > 0L && nrow(total) > 0L) {
+    !is.na(pol_cells[total, on = c("lon", "lat"), which = TRUE])
+  } else {
+    rep(FALSE, nrow(total))
+  }
+  tot_in <- total[in_pol]
+  .nd_check_species(tot_in)
+  tot_slim <- data.table::data.table(
+    lon = tot_in$lon,
+    lat = tot_in$lat,
+    year = tot_in$year,
+    value_g_total = data.table::fcoalesce(tot_in$value_g_nhx, 0) +
+      data.table::fcoalesce(tot_in$value_g_noy, 0),
+    method_deposition = method_dep[in_pol]
+  )
+  already_split <- rlang::has_name(polity, "area_category") &&
+    rlang::has_name(polity, "category_frac")
+  if (already_split) {
+    dt_pol <- data.table::data.table(
+      lon = pol_lon,
+      lat = pol_lat,
+      polity_code = polity$polity_code,
+      cell_area_ha = as.numeric(polity$cell_area_ha),
+      polity_share = as.numeric(polity$polity_share),
+      area_category = polity$area_category,
+      category_frac = as.numeric(polity$category_frac)
     )
-  dplyr::inner_join(total, polity, by = c("lon", "lat")) |>
-    .nd_check_species() |>
-    dplyr::mutate(
-      deposition_kgn_ha = .data$value_g_total / 1000 / .data$cell_area_ha,
-      # `cell_area_ha` divides here and multiplies straight back, so it
-      # cancels and the whole-cell area over-count cannot reach the mass. The
-      # round trip is kept, not simplified away, so that substituting a land
-      # area on one side alone stays a visible break rather than a silent
-      # ~10% fall in every deposition total.
-      deposition_n_t = .data$deposition_kgn_ha *
-        .data$cell_area_ha *
-        .data$polity_share *
-        .data$category_frac /
-        1000,
-      method_polity_split = key,
-      method_area_split = categories
-    ) |>
-    dplyr::select(
-      "lon",
-      "lat",
-      "polity_code",
-      "year",
-      "area_category",
-      "deposition_kgn_ha",
-      "deposition_n_t",
-      "method_deposition",
-      "method_polity_split",
-      "method_area_split"
+    placed <- dt_pol[
+      tot_slim,
+      on = c("lon", "lat"),
+      nomatch = NULL,
+      allow.cartesian = TRUE
+    ]
+    rate <- placed$value_g_total / 1000 / placed$cell_area_ha
+    # `cell_area_ha` divides here and multiplies straight back, so it cancels
+    # and the whole-cell area over-count cannot reach the mass.
+    mass <- rate *
+      placed$cell_area_ha *
+      placed$polity_share *
+      placed$category_frac /
+      1000
+    n <- nrow(placed)
+    out <- tibble::new_tibble(
+      list(
+        lon = placed$lon,
+        lat = placed$lat,
+        polity_code = placed$polity_code,
+        year = placed$year,
+        area_category = placed$area_category,
+        deposition_kgn_ha = rate,
+        deposition_n_t = mass,
+        method_deposition = placed$method_deposition,
+        method_polity_split = rep(key, n),
+        method_area_split = rep(categories, n)
+      ),
+      nrow = n
     )
+    return(whep_carry_access(out, nhx, noy, polity))
+  }
+  if (categories == "none") {
+    dt_pol <- data.table::data.table(
+      lon = pol_lon,
+      lat = pol_lat,
+      polity_code = polity$polity_code,
+      cell_area_ha = as.numeric(polity$cell_area_ha),
+      polity_share = as.numeric(polity$polity_share)
+    )
+    placed <- dt_pol[
+      tot_slim,
+      on = c("lon", "lat"),
+      nomatch = NULL,
+      allow.cartesian = TRUE
+    ]
+    rate <- placed$value_g_total / 1000 / placed$cell_area_ha
+    mass <- rate * placed$cell_area_ha * placed$polity_share * 1 / 1000
+    n <- nrow(placed)
+    out <- tibble::new_tibble(
+      list(
+        lon = placed$lon,
+        lat = placed$lat,
+        polity_code = placed$polity_code,
+        year = placed$year,
+        area_category = rep("territory", n),
+        deposition_kgn_ha = rate,
+        deposition_n_t = mass,
+        method_deposition = placed$method_deposition,
+        method_polity_split = rep(key, n),
+        method_area_split = rep(categories, n)
+      ),
+      nrow = n
+    )
+    return(whep_carry_access(out, nhx, noy, polity))
+  }
+  cols <- .nd_category_cols()
+  cats <- names(cols)
+  col_vals <- unname(cols)
+  pa <- as.numeric(polity$polity_area_ha)
+  f1 <- data.table::fifelse(
+    pa > 0,
+    as.numeric(polity[[col_vals[[1L]]]]) / pa,
+    0
+  )
+  f2 <- data.table::fifelse(
+    pa > 0,
+    as.numeric(polity[[col_vals[[2L]]]]) / pa,
+    0
+  )
+  f3 <- data.table::fifelse(
+    pa > 0,
+    as.numeric(polity[[col_vals[[3L]]]]) / pa,
+    0
+  )
+  dt_pol <- data.table::data.table(
+    lon = pol_lon,
+    lat = pol_lat,
+    polity_code = polity$polity_code,
+    cell_area_ha = as.numeric(polity$cell_area_ha),
+    polity_share = as.numeric(polity$polity_share),
+    f1 = f1,
+    f2 = f2,
+    f3 = f3
+  )
+  placed <- dt_pol[
+    tot_slim,
+    on = c("lon", "lat"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  n <- nrow(placed)
+  idx <- rep(seq_len(n), each = 3L)
+  rate <- placed$value_g_total / 1000 / placed$cell_area_ha
+  rate_exp <- rate[idx]
+  cfrac <- as.numeric(rbind(placed$f1, placed$f2, placed$f3))
+  # `cell_area_ha` divides here and multiplies straight back, so it cancels and
+  # the whole-cell area over-count cannot reach the mass. The round trip is
+  # kept, not simplified away, so that substituting a land area on one side
+  # alone stays a visible break rather than a silent ~10% fall in every
+  # deposition total.
+  mass <- rate_exp *
+    placed$cell_area_ha[idx] *
+    placed$polity_share[idx] *
+    cfrac /
+    1000
+  n_out <- n * 3L
+  out <- tibble::new_tibble(
+    list(
+      lon = placed$lon[idx],
+      lat = placed$lat[idx],
+      polity_code = placed$polity_code[idx],
+      year = placed$year[idx],
+      area_category = rep(cats, times = n),
+      deposition_kgn_ha = rate_exp,
+      deposition_n_t = mass,
+      method_deposition = placed$method_deposition[idx],
+      method_polity_split = rep(key, n_out),
+      method_area_split = rep(categories, n_out)
+    ),
+    nrow = n_out
+  )
+  whep_carry_access(out, nhx, noy, polity)
 }
 
 # Toy fixture for a runnable example (one native-grid deposition species).

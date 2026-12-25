@@ -128,7 +128,7 @@ build_synthetic_n_products <- function(
   tot_res <- .snp_prep_total_n(total_n)
   prod_res <- .snp_prep_product_data(product_data, cw)
   if (nrow(tot_res$data) == 0L) {
-    out <- .snp_empty_output()
+    out <- whep_carry_access(.snp_empty_output(), product_data, total_n)
     attr(out, "audit_log") <- dplyr::bind_rows(
       .snp_empty_audit(),
       tot_res$audit,
@@ -141,8 +141,14 @@ build_synthetic_n_products <- function(
   resolved <- .snp_resolve_use(spiked$data, allow_intermediate_balance)
   reconciled <- .snp_reconcile(resolved$data, tot_res$data)
   .snp_check_conservation(reconciled$data, tot_res$data)
-  out <- reconciled$data |>
-    dplyr::arrange(.data$polity_code, .data$year, .data$product_code)
+  dt_out <- data.table::as.data.table(reconciled$data)
+  data.table::setorderv(
+    dt_out,
+    c("polity_code", "year", "product_code"),
+    na.last = TRUE
+  )
+  out <- tibble::new_tibble(as.list(dt_out), nrow = nrow(dt_out)) |>
+    whep_carry_access(product_data, total_n)
   attr(out, "audit_log") <- dplyr::bind_rows(
     .snp_empty_audit(),
     tot_res$audit,
@@ -546,20 +552,28 @@ build_synthetic_n_products <- function(
   }
   agg_res <- .snp_drop_aggregates(norm, unit_label = "t N")
   pol_res <- .snp_resolve_polities(agg_res$data, unit_label = "t N")
-  clean <- pol_res$data |>
-    dplyr::transmute(
-      polity_code = .data$polity_code,
-      year = .data$year,
-      total_n_t = .data$value
+  clean <- tibble::new_tibble(
+    list(
+      polity_code = pol_res$data$polity_code,
+      year = pol_res$data$year,
+      total_n_t = pol_res$data$value
+    ),
+    nrow = nrow(pol_res$data)
+  )
+  if (nrow(clean) > 0L) {
+    dt_dup <- data.table::data.table(
+      polity_code = clean$polity_code,
+      year = clean$year
     )
-  dups <- clean |>
-    dplyr::count(.data$polity_code, .data$year) |>
-    dplyr::filter(.data$n > 1L)
-  if (nrow(dups) > 0L) {
-    cli::cli_abort(
-      "{.arg total_n} has duplicate (polity_code, year) rows ({nrow(dups)} key{?s}).",
-      class = "whep_error_duplicate_total_n"
-    )
+    if (anyDuplicated(dt_dup, by = c("polity_code", "year")) > 0L) {
+      n_dups <- nrow(unique(
+        dt_dup[duplicated(dt_dup, by = c("polity_code", "year"))]
+      ))
+      cli::cli_abort(
+        "{.arg total_n} has duplicate (polity_code, year) rows ({n_dups} key{?s}).",
+        class = "whep_error_duplicate_total_n"
+      )
+    }
   }
   list(
     data = clean,
@@ -721,34 +735,25 @@ build_synthetic_n_products <- function(
       reason = "product_code absent from fertiliser N-content crosswalk"
     )
   }
-  joined <- df[known, , drop = FALSE] |>
-    dplyr::left_join(
-      dplyr::select(
-        cw,
-        "product_code",
-        "product_name",
-        "manner_product",
-        "n_content_fraction",
-        "is_intermediate_feedstock"
-      ),
-      by = "product_code",
-      relationship = "many-to-one"
-    ) |>
-    dplyr::filter(
-      !is.na(.data$n_content_fraction),
-      .data$n_content_fraction > 0
-    ) |>
-    dplyr::select(
-      "polity_code",
-      "year",
-      "product_code",
-      "product_name",
-      "manner_product",
-      "n_content_fraction",
-      "is_intermediate_feedstock",
-      "element",
-      "value"
-    )
+  kept <- df[known, , drop = FALSE]
+  cw_idx <- match(kept$product_code, cw$product_code)
+  frac <- cw$n_content_fraction[cw_idx]
+  pos <- !is.na(frac) & frac > 0
+  cw_pos <- cw_idx[pos]
+  joined <- tibble::new_tibble(
+    list(
+      polity_code = kept$polity_code[pos],
+      year = kept$year[pos],
+      product_code = kept$product_code[pos],
+      product_name = cw$product_name[cw_pos],
+      manner_product = cw$manner_product[cw_pos],
+      n_content_fraction = frac[pos],
+      is_intermediate_feedstock = cw$is_intermediate_feedstock[cw_pos],
+      element = kept$element[pos],
+      value = kept$value[pos]
+    ),
+    nrow = sum(pos)
+  )
   list(data = joined, audit = audit)
 }
 
@@ -771,25 +776,54 @@ build_synthetic_n_products <- function(
   if (nrow(df) == 0L) {
     return(proto)
   }
-  df |>
-    dplyr::summarise(
-      value = sum(.data$value, na.rm = TRUE),
-      .by = c(
-        "polity_code",
-        "year",
-        "product_code",
-        "product_name",
-        "manner_product",
-        "n_content_fraction",
-        "is_intermediate_feedstock",
-        "element"
-      )
-    ) |>
-    tidyr::pivot_wider(
-      names_from = "element",
-      values_from = "value"
-    ) |>
-    ensure_columns(proto)
+  meta_idx <- !duplicated(df$product_code)
+  meta_code <- df$product_code[meta_idx]
+  val <- df$value
+  val[is.na(val)] <- 0
+  dt <- data.table::data.table(
+    polity_code = df$polity_code,
+    year = df$year,
+    product_code = df$product_code,
+    element = df$element,
+    value = val
+  )
+  by_el <- c("polity_code", "year", "product_code", "element")
+  agg <- dt[, lapply(.SD, sum), .SDcols = "value", by = by_el]
+  key_cols <- c("polity_code", "year", "product_code")
+  keys <- unique(agg[, key_cols, with = FALSE])
+  data.table::setorderv(keys, key_cols)
+  n_out <- nrow(keys)
+  k_idx <- keys[agg, on = key_cols, which = TRUE]
+  el_names <- c("agricultural_use", "production", "imports", "exports")
+  el_vecs <- rlang::set_names(
+    lapply(el_names, \(el) {
+      v <- rep(NA_real_, n_out)
+      m <- agg$element == el
+      if (any(m)) {
+        v[k_idx[m]] <- agg$value[m]
+      }
+      v
+    }),
+    el_names
+  )
+  m_idx <- match(keys$product_code, meta_code)
+  tibble::new_tibble(
+    c(
+      list(
+        polity_code = keys$polity_code,
+        year = keys$year,
+        product_code = keys$product_code,
+        product_name = df$product_name[meta_idx][m_idx],
+        manner_product = df$manner_product[meta_idx][m_idx],
+        n_content_fraction = df$n_content_fraction[meta_idx][m_idx],
+        is_intermediate_feedstock = df$is_intermediate_feedstock[meta_idx][
+          m_idx
+        ]
+      ),
+      el_vecs
+    ),
+    nrow = n_out
+  )
 }
 
 # ---- Private helpers: Guard 3 (dual-criterion spike filter) ----------------
@@ -798,15 +832,24 @@ build_synthetic_n_products <- function(
   n <- length(x)
   out <- rep(NA_real_, n)
   valid <- which(!is.na(x))
-  if (length(valid) < 2L) {
+  m <- length(valid)
+  if (m < 2L) {
     return(out)
   }
   vals <- x[valid]
-  out[valid] <- vapply(
-    seq_along(vals),
-    \(i) stats::median(vals[-i]),
-    numeric(1L)
-  )
+  ord <- order(vals)
+  s <- vals[ord]
+  h <- m %/% 2L
+  med_sorted <- if (m %% 2L == 0L) {
+    c(rep(s[h + 1L], h), rep(s[h], h))
+  } else {
+    c(
+      rep((s[h + 1L] + s[h + 2L]) / 2, h),
+      (s[h] + s[h + 2L]) / 2,
+      rep((s[h] + s[h + 1L]) / 2, h)
+    )
+  }
+  out[valid[ord]] <- med_sorted
   out
 }
 
@@ -818,76 +861,86 @@ build_synthetic_n_products <- function(
   stats::median(clean_vals)
 }
 
-.snp_spike_series <- function(series, spike_k) {
-  supply_rep <- !is.na(series$production) | !is.na(series$imports)
-  supply <- dplyr::if_else(
-    supply_rep,
-    dplyr::coalesce(series$production, 0) +
-      dplyr::coalesce(series$imports, 0),
-    NA_real_
-  )
-  other_med <- .snp_leave_one_out_med(series$agricultural_use)
-  flagged <- !is.na(series$agricultural_use) &
-    supply_rep &
-    (series$agricultural_use > spike_k * supply) &
-    !is.na(other_med) &
-    (series$agricultural_use > spike_k * other_med)
-  clean_med <- .snp_clean_median(series$agricultural_use, flagged)
-  series |>
-    dplyr::mutate(
-      .supply = supply,
-      .other_med = other_med,
-      spike_flagged = flagged,
-      original_ag_use = .data$agricultural_use,
-      replacement_use = dplyr::if_else(
-        flagged,
-        clean_med,
-        .data$agricultural_use
-      )
-    )
-}
-
 .snp_filter_spikes <- function(wide, spike_k) {
-  if (nrow(wide) == 0L) {
-    out <- wide |>
-      dplyr::mutate(
-        spike_flagged = logical(),
-        original_ag_use = double(),
-        replacement_use = double()
-      )
+  n <- nrow(wide)
+  if (n == 0L) {
+    out <- wide
+    out$spike_flagged <- logical()
+    out$original_ag_use <- double()
+    out$replacement_use <- double()
     return(list(data = out, audit = .snp_empty_audit()))
   }
-  series_key <- paste(wide$polity_code, wide$product_code, sep = "\r")
-  checked <- split(wide, series_key) |>
-    purrr::map(\(s) .snp_spike_series(s, spike_k)) |>
-    dplyr::bind_rows()
-  flagged <- dplyr::filter(checked, .data$spike_flagged)
-  audit <- if (nrow(flagged) > 0L) {
-    tibble::tibble(
-      stage = "spike_filter",
-      action = "spike_flagged",
-      area_code = NA_integer_,
-      area_code_m49 = NA_character_,
-      polity_code = flagged$polity_code,
-      year = flagged$year,
-      product_code = flagged$product_code,
-      element = "agricultural_use",
-      original_value = flagged$original_ag_use,
-      adjusted_value = flagged$replacement_use,
-      unit = "t product",
-      scale_factor = NA_real_,
-      reason = sprintf(
-        "exceeded %.2fx supply (%.2f) and %.2fx other-year median (%.2f)",
-        spike_k,
-        flagged$.supply,
-        spike_k,
-        flagged$.other_med
-      )
+  ag_use <- wide$agricultural_use
+  supply_rep <- !is.na(wide$production) | !is.na(wide$imports)
+  supply <- data.table::fifelse(
+    supply_rep,
+    data.table::fcoalesce(wide$production, 0) +
+      data.table::fcoalesce(wide$imports, 0),
+    NA_real_
+  )
+  grp <- data.table::frankv(
+    list(wide$polity_code, wide$product_code),
+    ties.method = "dense"
+  )
+  idx_list <- split(seq_len(n), grp)
+  med_list <- lapply(idx_list, \(idx) .snp_leave_one_out_med(ag_use[idx]))
+  other_med <- numeric(n)
+  other_med[unlist(idx_list, use.names = FALSE)] <- unlist(
+    med_list,
+    use.names = FALSE
+  )
+  flagged <- !is.na(ag_use) &
+    supply_rep &
+    (ag_use > spike_k * supply) &
+    !is.na(other_med) &
+    (ag_use > spike_k * other_med)
+  replacement_use <- ag_use
+  if (any(flagged)) {
+    flagged_grps <- unique(grp[flagged])
+    rep_idx <- idx_list[as.character(flagged_grps)]
+    rep_vals <- lapply(rep_idx, \(idx) {
+      f <- flagged[idx]
+      cm <- .snp_clean_median(ag_use[idx], f)
+      data.table::fifelse(f, cm, ag_use[idx])
+    })
+    replacement_use[unlist(rep_idx, use.names = FALSE)] <- unlist(
+      rep_vals,
+      use.names = FALSE
+    )
+  }
+  audit <- if (any(flagged)) {
+    fi <- which(flagged)
+    tibble::new_tibble(
+      list(
+        stage = rep("spike_filter", length(fi)),
+        action = rep("spike_flagged", length(fi)),
+        area_code = rep(NA_integer_, length(fi)),
+        area_code_m49 = rep(NA_character_, length(fi)),
+        polity_code = wide$polity_code[fi],
+        year = wide$year[fi],
+        product_code = wide$product_code[fi],
+        element = rep("agricultural_use", length(fi)),
+        original_value = ag_use[fi],
+        adjusted_value = replacement_use[fi],
+        unit = rep("t product", length(fi)),
+        scale_factor = rep(NA_real_, length(fi)),
+        reason = sprintf(
+          "exceeded %.2fx supply (%.2f) and %.2fx other-year median (%.2f)",
+          spike_k,
+          supply[fi],
+          spike_k,
+          other_med[fi]
+        )
+      ),
+      nrow = length(fi)
     )
   } else {
     .snp_empty_audit()
   }
-  out <- dplyr::select(checked, -".supply", -".other_med")
+  out <- wide
+  out$spike_flagged <- flagged
+  out$original_ag_use <- ag_use
+  out$replacement_use <- replacement_use
   list(data = out, audit = audit)
 }
 
@@ -1010,47 +1063,57 @@ build_synthetic_n_products <- function(
 # ---- Private helpers: Guard 4 (exact mass-conserving reconciliation) -------
 
 .snp_reconcile <- function(product_n, total_n) {
-  out_of_scope <- dplyr::anti_join(
-    product_n,
-    total_n,
-    by = c("polity_code", "year")
-  )
+  if (nrow(product_n) == 0L) {
+    tot_idx <- integer(0L)
+  } else {
+    dt_tot <- data.table::data.table(
+      polity_code = total_n$polity_code,
+      year = total_n$year
+    )
+    dt_prod <- data.table::data.table(
+      polity_code = product_n$polity_code,
+      year = product_n$year
+    )
+    tot_idx <- dt_tot[dt_prod, on = c("polity_code", "year"), which = TRUE]
+  }
+  in_mask <- !is.na(tot_idx)
+  out_of_scope <- product_n[!in_mask, , drop = FALSE]
   audit_oos <- if (nrow(out_of_scope) > 0L) {
-    tibble::tibble(
-      stage = "reconciliation",
-      action = "dropped_not_in_total_n",
-      area_code = NA_integer_,
-      area_code_m49 = NA_character_,
-      polity_code = out_of_scope$polity_code,
-      year = out_of_scope$year,
-      product_code = out_of_scope$product_code,
-      element = "synthetic_n",
-      original_value = out_of_scope$n_unscaled_t,
-      adjusted_value = NA_real_,
-      unit = "t N",
-      scale_factor = NA_real_,
-      reason = "polity-year absent from total_n target table"
+    n_oos <- nrow(out_of_scope)
+    tibble::new_tibble(
+      list(
+        stage = rep("reconciliation", n_oos),
+        action = rep("dropped_not_in_total_n", n_oos),
+        area_code = rep(NA_integer_, n_oos),
+        area_code_m49 = rep(NA_character_, n_oos),
+        polity_code = out_of_scope$polity_code,
+        year = out_of_scope$year,
+        product_code = out_of_scope$product_code,
+        element = rep("synthetic_n", n_oos),
+        original_value = out_of_scope$n_unscaled_t,
+        adjusted_value = rep(NA_real_, n_oos),
+        unit = rep("t N", n_oos),
+        scale_factor = rep(NA_real_, n_oos),
+        reason = rep("polity-year absent from total_n target table", n_oos)
+      ),
+      nrow = n_oos
     )
   } else {
     .snp_empty_audit()
   }
-  in_scope <- dplyr::inner_join(
-    product_n,
-    total_n,
-    by = c("polity_code", "year"),
-    relationship = "many-to-one"
-  )
+  in_scope <- product_n[in_mask, , drop = FALSE]
+  in_scope$total_n_t <- total_n$total_n_t[tot_idx[in_mask]]
   matched_res <- .snp_reconcile_matched(in_scope)
-  missing_keys <- dplyr::anti_join(
-    total_n,
-    in_scope,
-    by = c("polity_code", "year")
-  )
+  matched_tot <- logical(nrow(total_n))
+  if (any(in_mask)) {
+    matched_tot[tot_idx[in_mask]] <- TRUE
+  }
+  missing_keys <- total_n[!matched_tot, , drop = FALSE]
   residual_res <- .snp_reconcile_residual(
-    dplyr::filter(missing_keys, .data$total_n_t > 0)
+    missing_keys[missing_keys$total_n_t > 0, , drop = FALSE]
   )
   zero_rows <- .snp_reconcile_zero(
-    dplyr::filter(missing_keys, .data$total_n_t == 0)
+    missing_keys[missing_keys$total_n_t == 0, , drop = FALSE]
   )
   data <- dplyr::bind_rows(
     .snp_empty_output(),
@@ -1067,65 +1130,74 @@ build_synthetic_n_products <- function(
 }
 
 .snp_reconcile_matched <- function(in_scope) {
-  if (nrow(in_scope) == 0L) {
+  n <- nrow(in_scope)
+  if (n == 0L) {
     return(list(data = .snp_empty_output(), audit = .snp_empty_audit()))
   }
   tol <- 1e-9
-  scaled <- in_scope |>
-    dplyr::mutate(
-      .sum_n = sum(.data$n_unscaled_t),
-      scale_factor = .data$total_n_t / .data$.sum_n,
-      product_share = dplyr::if_else(
-        .data$total_n_t > 0,
-        .data$n_unscaled_t / .data$.sum_n,
-        NA_real_
-      ),
-      n_t = .data$n_unscaled_t * .data$scale_factor,
-      reconciliation_status = dplyr::case_when(
-        abs(.data$scale_factor - 1) <= tol ~ "exact",
-        .data$scale_factor > 1 + tol ~ "scaled_up",
-        .default = "scaled_down"
-      ),
-      .by = c("polity_code", "year")
-    )
-  logged <- dplyr::filter(
-    scaled,
-    .data$reconciliation_status %in% c("scaled_up", "scaled_down")
+  dt <- data.table::data.table(
+    polity_code = in_scope$polity_code,
+    year = in_scope$year,
+    n_unscaled_t = in_scope$n_unscaled_t
   )
-  audit <- if (nrow(logged) > 0L) {
-    tibble::tibble(
-      stage = "reconciliation",
-      action = logged$reconciliation_status,
-      area_code = NA_integer_,
-      area_code_m49 = NA_character_,
-      polity_code = logged$polity_code,
-      year = logged$year,
-      product_code = logged$product_code,
-      element = "synthetic_n",
-      original_value = logged$n_unscaled_t,
-      adjusted_value = logged$n_t,
-      unit = "t N",
-      scale_factor = logged$scale_factor,
-      reason = "proportionally reconciled to total_n_t"
+  sums <- dt[,
+    lapply(.SD, sum),
+    .SDcols = "n_unscaled_t",
+    by = c("polity_code", "year")
+  ]
+  idx <- sums[dt, on = c("polity_code", "year"), which = TRUE]
+  sum_n <- sums$n_unscaled_t[idx]
+  tot_n <- in_scope$total_n_t
+  unscaled <- in_scope$n_unscaled_t
+  scale_factor <- tot_n / sum_n
+  product_share <- data.table::fifelse(tot_n > 0, unscaled / sum_n, NA_real_)
+  n_t <- unscaled * scale_factor
+  status <- data.table::fifelse(
+    abs(scale_factor - 1) <= tol,
+    "exact",
+    data.table::fifelse(scale_factor > 1 + tol, "scaled_up", "scaled_down")
+  )
+  log_idx <- which(status != "exact")
+  audit <- if (length(log_idx) > 0L) {
+    n_log <- length(log_idx)
+    tibble::new_tibble(
+      list(
+        stage = rep("reconciliation", n_log),
+        action = status[log_idx],
+        area_code = rep(NA_integer_, n_log),
+        area_code_m49 = rep(NA_character_, n_log),
+        polity_code = in_scope$polity_code[log_idx],
+        year = in_scope$year[log_idx],
+        product_code = in_scope$product_code[log_idx],
+        element = rep("synthetic_n", n_log),
+        original_value = unscaled[log_idx],
+        adjusted_value = n_t[log_idx],
+        unit = rep("t N", n_log),
+        scale_factor = scale_factor[log_idx],
+        reason = rep("proportionally reconciled to total_n_t", n_log)
+      ),
+      nrow = n_log
     )
   } else {
     .snp_empty_audit()
   }
-  out <- dplyr::select(
-    scaled,
-    "polity_code",
-    "year",
-    "product_code",
-    "product_name",
-    "manner_product",
-    "n_t",
-    "product_share",
-    "n_unscaled_t",
-    "n_original_t",
-    "scale_factor",
-    "use_source",
-    "spike_flagged",
-    "reconciliation_status"
+  out <- tibble::new_tibble(
+    list(
+      polity_code = in_scope$polity_code,
+      year = in_scope$year,
+      product_code = in_scope$product_code,
+      product_name = in_scope$product_name,
+      manner_product = in_scope$manner_product,
+      n_t = n_t,
+      product_share = product_share,
+      n_unscaled_t = unscaled,
+      n_original_t = in_scope$n_original_t,
+      scale_factor = scale_factor,
+      use_source = in_scope$use_source,
+      spike_flagged = in_scope$spike_flagged,
+      reconciliation_status = status
+    ),
+    nrow = n
   )
   list(data = out, audit = audit)
 }
@@ -1191,25 +1263,35 @@ build_synthetic_n_products <- function(
 }
 
 .snp_check_conservation <- function(out, total_n) {
-  sums <- out |>
-    dplyr::summarise(
-      sum_n_t = sum(.data$n_t),
-      .by = c("polity_code", "year")
-    )
-  joined <- dplyr::full_join(
-    total_n,
-    sums,
-    by = c("polity_code", "year")
+  dt_out <- data.table::data.table(
+    polity_code = out$polity_code,
+    year = out$year,
+    n_t = out$n_t
   )
-  bad <- joined |>
-    dplyr::filter(
-      is.na(.data$sum_n_t) |
-        is.na(.data$total_n_t) |
-        abs(.data$sum_n_t - .data$total_n_t) > 1e-9 * pmax(1, .data$total_n_t)
-    )
-  if (nrow(bad) > 0L) {
+  sums <- dt_out[,
+    lapply(.SD, sum),
+    .SDcols = "n_t",
+    by = c("polity_code", "year")
+  ]
+  dt_tot <- data.table::data.table(
+    polity_code = total_n$polity_code,
+    year = total_n$year,
+    total_n_t = total_n$total_n_t
+  )
+  joined <- data.table::merge.data.table(
+    dt_tot,
+    sums,
+    by = c("polity_code", "year"),
+    all = TRUE,
+    sort = FALSE
+  )
+  bad <- is.na(joined$n_t) |
+    is.na(joined$total_n_t) |
+    abs(joined$n_t - joined$total_n_t) > 1e-9 * pmax(1, joined$total_n_t)
+  if (any(bad)) {
+    n_bad <- sum(bad)
     cli::cli_abort(
-      "Synthetic-N product reconciliation failed mass conservation in {nrow(bad)} polity-year{?s}.",
+      "Synthetic-N product reconciliation failed mass conservation in {n_bad} polity-year{?s}.",
       class = "whep_error_mass_conservation"
     )
   }

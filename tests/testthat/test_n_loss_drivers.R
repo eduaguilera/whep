@@ -531,3 +531,24 @@ testthat::test_that("dry_climate rejects invalid values", {
     class = "rlang_error"
   )
 })
+
+testthat::test_that("build_n_loss_drivers carries restricted access on both tables and avoids .internal.selfref leaks", {
+  rows_r <- whep::whep_carry_access(
+    dplyr::mutate(.nld_rows(), data_access = "restricted")
+  )
+  out_expand <- .nld_build(rows_r)
+  for (tbl in out_expand) {
+    testthat::expect_true(inherits(tbl, "whep_restricted_tbl"))
+    testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
+    testthat::expect_null(attr(tbl, ".internal.selfref"))
+  }
+
+  rows_ft <- dplyr::mutate(rows_r, fert_type = "Synthetic")
+  out_ft <- .nld_build(rows_ft)
+  testthat::expect_identical(nrow(out_ft$n_balance_drivers), nrow(.nld_rows()))
+  testthat::expect_true(inherits(
+    out_ft$n_balance_drivers,
+    "whep_restricted_tbl"
+  ))
+  testthat::expect_null(attr(out_ft$n_balance_drivers, ".internal.selfref"))
+})
