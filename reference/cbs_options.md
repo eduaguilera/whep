@@ -666,7 +666,7 @@ cbs_options(
     key
     `production + import - export - stock_variation = domestic_supply + residuals + balance_discrepancy`,
     an `NA` stock counting as none. FABIO's balance formula also leaves
-    `residuals` out of `domestic_use` (fineprint-global/fabio commit
+    `residuals` out of `domestic_use` (`fineprint-global/fabio` commit
     66a9298, `R/03_1a_build_cbs.R`), but its later rebalancing
     (`R/03_1b_balance_cbs.R`) folds residuals into its `balancing` term
     and reallocates a negative one into stock, other uses, processing

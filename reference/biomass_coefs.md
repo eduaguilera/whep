@@ -195,14 +195,14 @@ build.
   a composition table applies directly, with no milling basis to choose.
   Three independent tables span 3-5.6 g/kg:
 
-  - ANSES, Ciqual 2020, alim_code 31008 `Honey`: 0.56 g/100 g (crude
+  - ANSES, Ciqual 2020, `alim_code` 31008 `Honey`: 0.56 g/100 g (crude
     protein, N x 6.25, also 0.56).
 
   - FAO, *Food balance sheets: a handbook* (2001), Annex I, PDF page 65
     (printed 61), row `HONEY`: 0.4 g/100 g, retail weight,
     <https://www.fao.org/4/x9892e/x9892e00.pdf>.
 
-  - USDA FoodData Central, SR Legacy (April 2018), fdc_id 169640
+  - USDA FoodData Central, SR Legacy (April 2018), `fdc_id` 169640
     `Honey`: 0.3 g/100 g (508 data points).
 
   The workbook value is 11% below Ciqual and 25% above FAO 2001.
@@ -228,10 +228,10 @@ build.
   independent composition tables put through FAO's extraction rates:
 
   - USDA FoodData Central, SR Legacy (April 2018): cornmeal, degermed
-    7.11 and whole-grain 8.12 g protein per 100 g (fdc_id 168929,
+    7.11 and whole-grain 8.12 g protein per 100 g (`fdc_id` 168929,
     169697); rolled oats, dry, 13.15 (173904).
 
-  - ANSES, Ciqual 2020: maize flour 6.23 and polenta 7.88 (alim_code
+  - ANSES, Ciqual 2020: maize flour 6.23 and polenta 7.88 (`alim_code`
     9545, 9614); oatmeal flakes 13.3 (9311).
 
   - FAO, *Technical conversion factors for agricultural commodities*,

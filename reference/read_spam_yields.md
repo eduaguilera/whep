@@ -8,28 +8,30 @@ per-country "Level" input to the irrigated:rainfed regime yield ratio of
 [`build_regime_yield_ratio()`](https://eduaguilera.github.io/whep/reference/build_regime_yield_ratio.md);
 it does not itself compute the ratio.
 
-`vintage = "2010"` (SPAM2010 v2.0, doi:10.7910/DVN/PRFF8V) is fetched
-automatically: the three needed Global_CSV zips (harvested area,
+`vintage = "2010"` (SPAM2010 v2.0,
+[doi:10.7910/DVN/PRFF8V](https://doi.org/10.7910/DVN/PRFF8V) ) is
+fetched automatically: the three needed Global_CSV zips (harvested area,
 production, yield) are downloaded from Harvard Dataverse on first use,
 verified against their published MD5s, and cached under
 `rappdirs::user_cache_dir("whep")`; `dir` or the `WHEP_SPAM_DIR`
 environment variable overrides the cache with a directory of your own
 (holding the zip files, or their already-extracted `_TI`/`_TR` members).
 
-`vintage = "2020"` (SPAM2020 v2.0, doi:10.7910/DVN/SWPENT) is **never**
-downloaded: Harvard Dataverse gates every file of that dataset behind a
-mandatory guestbook requiring an email and institution, and the API's
-documented way past it needs a logged-in Dataverse account submitting
-that guestbook response. `dir`/`WHEP_SPAM_DIR` therefore must point at a
-directory you have already populated by hand – fill the guestbook once
-in a browser at the dataset's Dataverse page, download the three
-Global_CSV zips, and pass their directory. The zips are verified against
-the MD5s Dataverse publishes on the record (not re-checked against a
-live download, since none is attempted); the column layout is read
-through the exact same parser as SPAM2010, and aborts clearly, naming
-what it found, if the expected identifying or crop columns are not there
-– SPAM2020's layout has not been verified against SPAM2010's, since the
-guestbook blocks even its own 6 KB ReadMe.
+`vintage = "2020"` (SPAM2020 v2.0,
+[doi:10.7910/DVN/SWPENT](https://doi.org/10.7910/DVN/SWPENT) ) is
+**never** downloaded: Harvard Dataverse gates every file of that dataset
+behind a mandatory guestbook requiring an email and institution, and the
+API's documented way past it needs a logged-in Dataverse account
+submitting that guestbook response. `dir`/`WHEP_SPAM_DIR` therefore must
+point at a directory you have already populated by hand – fill the
+guestbook once in a browser at the dataset's Dataverse page, download
+the three Global_CSV zips, and pass their directory. The zips are
+verified against the MD5s Dataverse publishes on the record (not
+re-checked against a live download, since none is attempted); the column
+layout is read through the exact same parser as SPAM2010, and aborts
+clearly, naming what it found, if the expected identifying or crop
+columns are not there – SPAM2020's layout has not been verified against
+SPAM2010's, since the guestbook blocks even its own 6 KB ReadMe.
 
 ## Usage
 

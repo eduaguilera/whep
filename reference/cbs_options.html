@@ -657,7 +657,7 @@ FAOSTAT's <code>residuals</code> are statistical, not a use. The rest of the gap
 <code>balance_discrepancy</code>, so on every key
 <code>production + import - export - stock_variation = domestic_supply +   residuals + balance_discrepancy</code>, an <code>NA</code> stock counting as none.
 FABIO's balance formula also leaves <code>residuals</code> out of <code>domestic_use</code>
-(fineprint-global/fabio commit 66a9298, <code>R/03_1a_build_cbs.R</code>), but
+(<code>fineprint-global/fabio</code> commit 66a9298, <code>R/03_1a_build_cbs.R</code>), but
 its later rebalancing (<code>R/03_1b_balance_cbs.R</code>) folds residuals into its
 <code>balancing</code> term and reallocates a negative one into stock, other uses,
 processing and food. That shifts a statistical quantity into the uses,

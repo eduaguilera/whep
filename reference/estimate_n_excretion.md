@@ -102,14 +102,17 @@ A tibble with one row per
 The default `c_vs_fraction` of 0.47 kg C per kg of volatile solids is
 the carbon content of the components that make up faecal organic matter
 in Dijkstra et al. (2018, Front. Sustain. Food Syst. 2:63,
-doi:10.3389/fsufs.2018.00063, Table 1): fibre 0.44, microbial organic
-matter 0.47, protein 0.52 and lipids 0.75 g C per g dry matter, weighted
-towards the fibre and microbial debris that dominate faeces. Measured
-manures bracket it: 0.52 for fresh bedded dairy manure (Choi et al.
-2022, PeerJ 10:e14134, doi:10.7717/peerj.14134, Table 1: 43.3% C and
-83.3% VS of dry matter) and 0.39-0.46 for stored cattle and pig manure
-(Baek et al. 2020, Int. J. Environ. Res. Public Health 17:4737,
-doi:10.3390/ijerph17134737, Table 1).
+[doi:10.3389/fsufs.2018.00063](https://doi.org/10.3389/fsufs.2018.00063)
+, Table 1): fibre 0.44, microbial organic matter 0.47, protein 0.52 and
+lipids 0.75 g C per g dry matter, weighted towards the fibre and
+microbial debris that dominate faeces. Measured manures bracket it: 0.52
+for fresh bedded dairy manure (Choi et al. 2022, PeerJ 10:e14134,
+[doi:10.7717/peerj.14134](https://doi.org/10.7717/peerj.14134) , Table
+1: 43.3% C and 83.3% VS of dry matter) and 0.39-0.46 for stored cattle
+and pig manure (Baek et al. 2020, Int. J. Environ. Res. Public Health
+17:4737,
+[doi:10.3390/ijerph17134737](https://doi.org/10.3390/ijerph17134737) ,
+Table 1).
 
 ### Digestibility
 

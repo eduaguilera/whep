@@ -1,15 +1,16 @@
 # Estimate free drinking intake of lactating dairy cows.
 
 Apply the empirical lactating-cow model of Cardot, Le Roux and Jurjanz
-(2008), doi:10.3168/jds.2007-0204. `"cardot_table5"` uses the body
-equation and Table 5 coefficients (DMI 1.54; minimum temperature 0.58).
-`"cardot_abstract"` explicitly selects the differing abstract
-coefficients (1.53 and 0.57). Other coefficients are identical. The fit
-used 1,837 cow-days from 41 mid-lactation Holstein cows during three
-winters in a free-stall, corn-silage/concentrate TMR setting (summer
-grazing excluded). R-squared was 0.446. Checking marginal predictor
-ranges does not establish validity for other breeds, diets, climates or
-joint conditions.
+(2008),
+[doi:10.3168/jds.2007-0204](https://doi.org/10.3168/jds.2007-0204) .
+`"cardot_table5"` uses the body equation and Table 5 coefficients (DMI
+1.54; minimum temperature 0.58). `"cardot_abstract"` explicitly selects
+the differing abstract coefficients (1.53 and 0.57). Other coefficients
+are identical. The fit used 1,837 cow-days from 41 mid-lactation
+Holstein cows during three winters in a free-stall,
+corn-silage/concentrate TMR setting (summer grazing excluded). R-squared
+was 0.446. Checking marginal predictor ranges does not establish
+validity for other breeds, diets, climates or joint conditions.
 
 `"legacy_adult"` selects the 55 L/day mixed-system dairy drinking demand
 in Chapagain and Hoekstra (2003), *Value of Water Research Report 13*,
