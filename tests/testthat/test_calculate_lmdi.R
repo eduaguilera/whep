@@ -1641,3 +1641,60 @@ test_that("vectorized LMDI handles NA keys, missing periods, and multi-group war
   )
   expect_identical(empty_res, tibble::tibble())
 })
+
+test_that("vectorized rolling mean matches zoo::rollapply across odd/even k, NAs, and irregular groups", {
+  vals <- c(10, 25, NA_real_, 40, 15, 30, 50, 5, 20)
+  for (k in c(2L, 3L, 4L, 5L)) {
+    for (n in c(1L, 2L, 3L, 5L, 9L)) {
+      xv <- vals[seq_len(n)]
+      ref <- zoo::rollapply(
+        xv,
+        width = k,
+        FUN = function(v) mean(v, na.rm = TRUE),
+        align = "center",
+        partial = TRUE
+      )
+      u_out <- whep:::.tlcp_rollmean_uniform(xv, n, 1L, k)
+      g_out <- whep:::.tlcp_rollmean_grouped(xv, rep.int(1L, n), k)
+      expect_equal(u_out, ref, tolerance = 1e-13)
+      expect_equal(g_out, ref, tolerance = 1e-13)
+    }
+  }
+
+  # Irregular multi-group rolling mean matches per-group zoo::rollapply
+  x_irr <- c(1, 2, 3, 10, 20, 30, 40, 50)
+  gid <- c(1L, 1L, 1L, 2L, 2L, 2L, 2L, 2L)
+  ref_irr <- c(
+    zoo::rollapply(
+      x_irr[1:3],
+      3L,
+      \(v) mean(v, na.rm = TRUE),
+      align = "center",
+      partial = TRUE
+    ),
+    zoo::rollapply(
+      x_irr[4:8],
+      3L,
+      \(v) mean(v, na.rm = TRUE),
+      align = "center",
+      partial = TRUE
+    )
+  )
+  expect_equal(
+    whep:::.tlcp_rollmean_grouped(x_irr, gid, 3L),
+    ref_irr,
+    tolerance = 1e-13
+  )
+
+  # Restricted provenance propagates through calculate_lmdi()
+  df_r <- whep:::.mark_restricted_derived(lmdi_basic_fixture())
+  res_r <- calculate_lmdi(
+    df_r,
+    identity = "emissions:activity*intensity",
+    time_var = year,
+    rolling_mean = 3,
+    verbose = FALSE
+  )
+  expect_identical(whep::whep_data_access(res_r), "restricted")
+  expect_null(attr(res_r, ".internal.selfref"))
+})

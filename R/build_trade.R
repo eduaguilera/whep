@@ -295,9 +295,12 @@ build_detailed_trade <- function(
     head_method,
     keep_flag = reconcile_mirror
   )
+  is_restricted <- .has_restricted_access(dtm) ||
+    .has_restricted_access(raw_trade) ||
+    .has_restricted_access(cbs)
   dtm <- .screen_unbacked_quantities(dtm, method)
   dtm <- .map_dtm_to_cbs_items(dtm)
-  dtm <- .aggregate_dtm_to_polities(dtm)
+  dtm <- .aggregate_dtm_to_polities(dtm, pre_grouped = TRUE)
   if (reconcile_mirror) {
     dtm <- .reconcile_dtm_mirror(dtm, closure = closure_method)
   }
@@ -317,15 +320,17 @@ build_detailed_trade <- function(
 
   dtm <- .add_trade_polity_columns(dtm)
 
-  dtm |>
-    tibble::as_tibble() |>
-    dplyr::mutate(
-      # FAOSTAT's `Year` arrives as a double; the contract above is integer.
-      year = as.integer(year),
-      method_unbacked_quantity = method,
-      method_head_units = head_method,
-      method_time_coverage = coverage_method
-    )
+  n_out <- nrow(dtm)
+  out_cols <- unclass(dtm)
+  out_cols[["year"]] <- as.integer(out_cols[["year"]])
+  out_cols[["method_unbacked_quantity"]] <- rep.int(method, n_out)
+  out_cols[["method_head_units"]] <- rep.int(head_method, n_out)
+  out_cols[["method_time_coverage"]] <- rep.int(coverage_method, n_out)
+  out <- tibble::new_tibble(out_cols, nrow = n_out)
+  if (is_restricted) {
+    out <- .mark_restricted_derived(out)
+  }
+  out
 }
 
 # -- Helpers -------------------------------------------------------------------
@@ -337,6 +342,7 @@ build_detailed_trade <- function(
 ) {
   cli::cli_progress_step("Reading bilateral trade data")
   raw <- raw_trade %||% whep_read_file("faostat-trade-bilateral")
+  raw_restricted <- .has_restricted_access(raw)
   cols <- .extract_dtm_columns(raw, keep_flag = keep_flag)
   rm(raw)
   not_self <- .dtm_not_self_mask(cols)
@@ -397,6 +403,9 @@ build_detailed_trade <- function(
       value = .trade_flag_to_sd(dt[["fao_flag"]])
     )
     data.table::set(dt, j = "fao_flag", value = NULL)
+  }
+  if (raw_restricted) {
+    dt <- .mark_restricted_derived(dt)
   }
   dt
 }
@@ -949,19 +958,15 @@ build_detailed_trade <- function(
   out
 }
 
-.aggregate_dtm_to_polities <- function(dt) {
+.aggregate_dtm_to_polities <- function(dt, pre_grouped = FALSE) {
   cli::cli_progress_step("Aggregating to polity level")
-  if (!all(c("polity_code", "partner_polity_code") %in% names(dt))) {
+  had_polities <- all(c("polity_code", "partner_polity_code") %in% names(dt))
+  pol_injective <- FALSE
+  if (!had_polities) {
     dt <- .resolve_dtm_polity_codes(dt)
+    pol_injective <- isTRUE(attr(dt, "whep_pol_injective"))
+    data.table::setattr(dt, "whep_pol_injective", NULL)
   }
-
-  # Re-aggregate natively on (polity_code, partner_polity_code, year), omitting
-  # character item_cbs from the grouping key when item_cbs_code determines it
-  # uniquely so data.table stays on C GForce sum().
-  items_full <- data.table::as.data.table(whep::items_full)
-  items_bridge <- unique(items_full[, .(item_cbs_code, item_cbs)])
-  use_code_only <- !anyDuplicated(items_bridge[["item_cbs_code"]]) &&
-    all(unique(dt[["item_cbs_code"]]) %in% items_bridge[["item_cbs_code"]])
 
   rep_pol <- dt[["polity_code"]]
   par_pol <- dt[["partner_polity_code"]]
@@ -972,6 +977,48 @@ build_detailed_trade <- function(
     NULL
   }
   has_sd <- "obs_sd" %in% names(dt)
+
+  # When input is already grouped by (year, unit, area_code, area_code_p,
+  # item_cbs_code, element) and the area-year -> polity mapping is injective
+  # (no two areas merge onto one polity in the same year), polity keys are
+  # already unique so re-aggregating across all rows is redundant.
+  if (pre_grouped && !has_sd && (had_polities || pol_injective)) {
+    if (has_na_pol) {
+      dt <- dt[keep_pos]
+    }
+    data.table::setcolorder(
+      dt,
+      c(
+        "year",
+        "polity_code",
+        "partner_polity_code",
+        "element",
+        "item_cbs",
+        "item_cbs_code",
+        "unit",
+        "value"
+      )
+    )
+    same_polity <- dt[["polity_code"]] == dt[["partner_polity_code"]]
+    not_self <- !same_polity
+    if (any(same_polity)) {
+      same_idx <- which(same_polity)
+      not_self[same_idx] <- !is.na(data.table::chmatch(
+        dt[["polity_code"]][same_idx],
+        .aggregate_polity_strings()
+      ))
+    }
+    val <- dt[["value"]]
+    return(dt[which(not_self & !is.na(val) & val != 0)])
+  }
+
+  # Re-aggregate natively on (polity_code, partner_polity_code, year), omitting
+  # character item_cbs from the grouping key when item_cbs_code determines it
+  # uniquely so data.table stays on C GForce sum().
+  items_full <- data.table::as.data.table(whep::items_full)
+  items_bridge <- unique(items_full[, .(item_cbs_code, item_cbs)])
+  use_code_only <- !anyDuplicated(items_bridge[["item_cbs_code"]]) &&
+    all(unique(dt[["item_cbs_code"]]) %in% items_bridge[["item_cbs_code"]])
 
   if (use_code_only) {
     cbs_int <- .as_integer_if_whole(dt[["item_cbs_code"]])
@@ -1093,6 +1140,11 @@ build_detailed_trade <- function(
     )
     res_keys <- .pack_area_year(resolved[["area_code"]], resolved[["year"]])
     pol <- as.character(resolved[["polity_code"]])
+    pol_injective <- !anyNA(pol) &&
+      !vctrs::vec_duplicate_any(tibble::new_tibble(
+        list(pol = pol, yr = resolved[["year"]]),
+        nrow = length(pol)
+      ))
     rep_pol <- pol[match(rep_key, res_keys)]
     par_pol <- pol[match(par_key, res_keys)]
   } else {
@@ -1104,6 +1156,7 @@ build_detailed_trade <- function(
     ))
     rep_pol <- rep(NA_character_, length(rep_code))
     par_pol <- rep(NA_character_, length(par_code))
+    pol_injective <- TRUE
     if (nrow(pairs) > 0L) {
       resolved <- .add_polity_columns_dt(
         pairs,
@@ -1112,6 +1165,11 @@ build_detailed_trade <- function(
         include_unmapped = FALSE
       )
       pol <- as.character(resolved[["polity_code"]])
+      pol_injective <- !anyNA(pol) &&
+        !vctrs::vec_duplicate_any(tibble::new_tibble(
+          list(pol = pol, yr = resolved[["year"]]),
+          nrow = length(pol)
+        ))
       res_str <- paste(resolved[["area_code"]], resolved[["year"]], sep = "\r")
       if (any(valid_rep)) {
         rep_pol[valid_rep] <- pol[data.table::chmatch(
@@ -1135,6 +1193,7 @@ build_detailed_trade <- function(
   data.table::set(out, j = "polity_code", value = rep_pol)
   data.table::set(out, j = "partner_polity_code", value = par_pol)
   out[, c("area_code", "area_code_p") := NULL]
+  data.table::setattr(out, "whep_pol_injective", pol_injective)
   out
 }
 
@@ -1408,7 +1467,7 @@ build_detailed_trade <- function(
   coverage = "cbs_cells"
 ) {
   cbs_flows <- .cbs_flow_cells(cbs)
-  cbs_years <- sort(unique(cbs_flows$year))
+  cbs_years <- sort(unique(cbs_flows[["year"]]))
 
   # Drop small partners to reduce dataset size
   dt[country_share < min_share, value := NA_real_]
@@ -1421,9 +1480,6 @@ build_detailed_trade <- function(
     "element",
     "unit"
   )
-  dt <- dt[, .(value = sum(value, na.rm = TRUE)), by = by_cols]
-
-  # Complete all year combinations within each group
   nesting_cols <- c(
     "polity_code",
     "item_cbs",
@@ -1432,55 +1488,124 @@ build_detailed_trade <- function(
     "element",
     "unit"
   )
-  dt <- tidyr::complete(
-    tibble::as_tibble(dt),
-    year,
-    tidyr::nesting(!!!rlang::syms(nesting_cols)),
-    fill = list(value = 0)
-  )
-  data.table::setDT(dt)
-
-  # Recompute shares after completing
-  total_col <- "..whep_group_total"
-  dt[,
-    (total_col) := sum(value, na.rm = TRUE),
-    by = c("year", "polity_code", "element", "item_cbs_code", "unit")
-  ]
-  data.table::set(
-    dt,
-    j = "country_share",
-    value = dt[["value"]] / dt[[total_col]]
-  )
-  dt[, (total_col) := NULL]
-
-  # Extend year range to cover CBS years, then re-complete
-  all_years <- sort(unique(c(dt$year, cbs_years)))
-  dt <- tidyr::complete(
-    tibble::as_tibble(dt),
-    year = all_years,
-    tidyr::nesting(!!!rlang::syms(nesting_cols))
-  )
-  data.table::setDT(dt)
-
-  # Gap-fill country shares
-  dt <- fill_linear(
-    dt,
-    country_share,
-    time_col = year,
-    .by = nesting_cols
-  )
-  data.table::setDT(dt)
-
-  dt <- dt[!is.na(country_share) & country_share != 0]
-  if (coverage == "cbs_cells") {
-    dt <- .scope_to_cbs_cells(dt, .covered_cbs_cells(cbs_flows))
+  dt <- dt[, .(value = sum(value, na.rm = TRUE)), by = by_cols]
+  if (nrow(dt) == 0L) {
+    out <- dt[, c(by_cols, "value"), with = FALSE]
+    data.table::set(out, j = "country_share", value = numeric(0))
+    data.table::set(out, j = "source_country_share", value = character(0))
+    if (coverage == "cbs_cells") {
+      data.table::set(out, j = "item_cbs_code", value = integer(0))
+    }
+    return(out)
   }
-  dt
+
+  trade_years <- sort(unique(as.integer(dt[["year"]])))
+  all_years <- sort(unique(c(trade_years, as.integer(cbs_years))))
+  n_yr <- length(all_years)
+  trade_t_idx <- match(trade_years, all_years)
+
+  grp_id <- vctrs::vec_group_id(dt[, nesting_cols, with = FALSE])
+  n_grp <- attr(grp_id, "n")
+  groups <- dt[!duplicated(grp_id), nesting_cols, with = FALSE]
+
+  t_idx <- match(as.integer(dt[["year"]]), all_years)
+  val_mat <- matrix(NA_real_, nrow = n_yr, ncol = n_grp)
+  val_mat[trade_t_idx, ] <- 0
+  val_mat[t_idx + (grp_id - 1L) * n_yr] <- as.numeric(dt[["value"]])
+
+  rep_cols <- c("polity_code", "element", "item_cbs_code", "unit")
+  grp_to_rep <- vctrs::vec_group_id(groups[, rep_cols, with = FALSE])
+  rep_groups <- groups[!duplicated(grp_to_rep), rep_cols, with = FALSE]
+
+  # Compute country shares across trade years (0/0 = NaN -> treated as missing
+  # by linear interpolation, matching the tidyr::complete + fill_linear path).
+  tr_vals <- val_mat[trade_t_idx, , drop = FALSE]
+  tr_tots <- t(rowsum(t(tr_vals), grp_to_rep, reorder = FALSE))
+  share_mat <- matrix(NA_real_, nrow = n_yr, ncol = n_grp)
+  share_mat[trade_t_idx, ] <- tr_vals / tr_tots[, grp_to_rep, drop = FALSE]
+
+  filled <- .tlcp_fill_linear_matrix(share_mat, all_years)
+  sh_mat <- filled$value
+  src_mat <- filled$src_code
+
+  keep_mat <- !is.na(sh_mat) & sh_mat != 0
+  flat <- which(keep_mat)
+  if (length(flat) == 0L) {
+    out <- groups[0L]
+    data.table::set(out, j = "year", value = integer(0))
+    data.table::set(out, j = "value", value = numeric(0))
+    data.table::set(out, j = "country_share", value = numeric(0))
+    data.table::set(out, j = "source_country_share", value = character(0))
+    if (coverage == "cbs_cells") {
+      data.table::set(out, j = "item_cbs_code", value = integer(0))
+    }
+    data.table::setcolorder(
+      out,
+      c(by_cols, "value", "country_share", "source_country_share")
+    )
+    return(out)
+  }
+
+  t_i <- ((flat - 1L) %% n_yr) + 1L
+  g_i <- ((flat - 1L) %/% n_yr) + 1L
+
+  if (coverage == "cbs_cells") {
+    cov_mat <- .tlcp_cbs_coverage_matrix(
+      cbs_flows = cbs_flows,
+      all_years = all_years,
+      rep_groups = rep_groups
+    )
+    r_i <- grp_to_rep[g_i]
+    keep_cov <- src_mat[flat] == 1L | cov_mat[t_i + (r_i - 1L) * n_yr]
+    if (!all(keep_cov)) {
+      sel <- which(keep_cov)
+      flat <- flat[sel]
+      t_i <- t_i[sel]
+      g_i <- g_i[sel]
+    }
+  }
+
+  src_labels <- .tlcp_fill_source_labels()
+  cbs_code_col <- groups[["item_cbs_code"]][g_i]
+  if (coverage == "cbs_cells") {
+    cbs_code_col <- as.integer(cbs_code_col)
+  }
+
+  out <- data.table::data.table(
+    year = all_years[t_i],
+    polity_code = as.character(groups[["polity_code"]][g_i]),
+    item_cbs = groups[["item_cbs"]][g_i],
+    item_cbs_code = cbs_code_col,
+    partner_polity_code = groups[["partner_polity_code"]][g_i],
+    element = groups[["element"]][g_i],
+    unit = groups[["unit"]][g_i],
+    value = val_mat[flat],
+    country_share = sh_mat[flat],
+    source_country_share = src_labels[src_mat[flat] + 1L]
+  )
+  if (coverage == "cbs_cells") {
+    data.table::setcolorder(
+      out,
+      c(
+        "year",
+        "polity_code",
+        "item_cbs_code",
+        "element",
+        "item_cbs",
+        "partner_polity_code",
+        "unit",
+        "value",
+        "country_share",
+        "source_country_share"
+      )
+    )
+  }
+  out
 }
 
 # Classified panel time extension: replaces blind zero-fill and unbounded
-# extrapolation with classify_panel_cells() 5-state classification and bounded
-# fill bounds (operational defaults max_extrap = 5L, max_interior_gap = 10L).
+# extrapolation with 5-state classification and bounded fill bounds
+# (operational defaults max_extrap = 5L, max_interior_gap = 10L).
 .extend_dtm_time_classified <- function(
   dt,
   cbs,
@@ -1529,155 +1654,445 @@ build_detailed_trade <- function(
   }
 
   all_years <- sort(unique(c(as.integer(obs[["year"]]), as.integer(cbs_years))))
-  groups <- unique(obs[, nesting_cols, with = FALSE])
-  n_grp <- nrow(groups)
   n_yr <- length(all_years)
-  grid <- groups[rep(seq_len(n_grp), each = n_yr)]
-  data.table::set(grid, j = "year", value = rep(all_years, times = n_grp))
-  data.table::setcolorder(grid, c("year", nesting_cols))
 
-  panel <- merge(
-    grid,
-    obs,
-    by = c("year", nesting_cols),
-    all.x = TRUE,
-    sort = FALSE
-  )
+  grp_id <- vctrs::vec_group_id(obs[, nesting_cols, with = FALSE])
+  n_grp <- attr(grp_id, "n")
+  groups <- obs[!duplicated(grp_id), nesting_cols, with = FALSE]
 
-  active_keys <- unique(obs[, c("year", reporter_cols), with = FALSE])
-  is_unobs <- is.na(panel[["value"]])
-  na_keys <- .dtm_not_applicable_keys(panel, is_unobs, nesting_cols)
+  grp_to_rep <- vctrs::vec_group_id(groups[, reporter_cols, with = FALSE])
+  rep_groups <- groups[!duplicated(grp_to_rep), reporter_cols, with = FALSE]
 
-  act_str <- do.call(
-    paste,
-    c(active_keys[, c("year", reporter_cols), with = FALSE], list(sep = "\r"))
-  )
-  pan_rep_str <- do.call(
-    paste,
-    c(panel[, c("year", reporter_cols), with = FALSE], list(sep = "\r"))
-  )
-  is_sz <- is_unobs & !is.na(data.table::chmatch(pan_rep_str, act_str))
-  sz_keys <- if (any(is_sz)) {
-    tibble::as_tibble(panel[
-      which(is_sz),
-      c("year", nesting_cols),
-      with = FALSE
-    ])
-  } else {
-    NULL
-  }
+  t_idx <- match(as.integer(obs[["year"]]), all_years)
+  val_mat <- matrix(NA_real_, nrow = n_yr, ncol = n_grp)
+  val_mat[t_idx + (grp_id - 1L) * n_yr] <- as.numeric(obs[["value"]])
+  obs_mask <- !is.na(val_mat)
 
-  classified <- classify_panel_cells(
-    data = tibble::as_tibble(panel),
-    value_col = "value",
-    time_col = "year",
-    .by = nesting_cols,
-    options = list(
-      not_applicable = na_keys,
-      structural_zeros = sz_keys
-    )
-  )
+  # Reporter activity per (year, reporter) and territorial lifespan exclusion
+  # computed directly on the (n_yr x n_grp) regular grid.
+  rep_active <- t(rowsum(t(obs_mask + 0L), grp_to_rep, reorder = FALSE)) > 0L
+  na_mat <- .tlcp_lifespan_na_matrix(groups, all_years, obs_mask)
+  sz_mat <- !obs_mask & !na_mat & rep_active[, grp_to_rep, drop = FALSE]
+  val_mat[sz_mat] <- 0
 
-  rep_geom <- .dtm_reporter_gap_geometry(obs, all_years, reporter_cols)
+  # Status codes: 1 = observed, 2 = structural_zero, 3 = not_applicable, 4 = missing
+  status_mat <- matrix(4L, nrow = n_yr, ncol = n_grp)
+  status_mat[obs_mask] <- 1L
+  status_mat[sz_mat] <- 2L
+  status_mat[na_mat] <- 3L
 
-  out <- data.table::as.data.table(classified)
-  out <- out[out[["status"]] != "not_applicable"]
-  if (nrow(out) == 0L) {
+  if (!any(status_mat != 3L)) {
     return(.empty_classified_dtm(orig_double))
   }
 
-  geom_key <- do.call(
-    paste,
-    c(rep_geom[, c("year", reporter_cols), with = FALSE], list(sep = "\r"))
-  )
-  out_key <- do.call(
-    paste,
-    c(out[, c("year", reporter_cols), with = FALSE], list(sep = "\r"))
-  )
-  g_idx <- data.table::chmatch(out_key, geom_key)
-  data.table::set(
-    out,
-    j = "gap_position",
-    value = rep_geom[["gap_position"]][g_idx]
-  )
-  data.table::set(out, j = "distance", value = rep_geom[["distance"]][g_idx])
+  rep_geom <- .tlcp_gap_geometry_matrix(rep_active, all_years)
 
-  is_active <- out[["status"]] %in%
-    c("observed", "structural_zero", "published_zero")
-  tot_col <- "..whep_group_total"
-  out[, (tot_col) := sum(value, na.rm = TRUE), by = c("year", reporter_cols)]
-  tot_vec <- out[[tot_col]]
-  share_vec <- ifelse(
-    is_active & !is.na(tot_vec) & tot_vec > 0,
-    out[["value"]] / tot_vec,
-    NA_real_
-  )
-  data.table::set(out, j = "country_share", value = share_vec)
-  out[, (tot_col) := NULL]
+  val_zero <- val_mat
+  val_zero[!obs_mask] <- 0
+  rep_tot <- t(rowsum(t(val_zero), grp_to_rep, reorder = FALSE))
+  tot_exp <- rep_tot[, grp_to_rep, drop = FALSE]
 
-  out <- fill_linear(
-    out,
-    country_share,
-    time_col = year,
-    .by = nesting_cols
-  )
-  data.table::setDT(out)
+  is_active <- obs_mask | sz_mat
+  share_mat <- matrix(NA_real_, nrow = n_yr, ncol = n_grp)
+  active_pos <- is_active & tot_exp > 0
+  share_mat[active_pos] <- val_mat[active_pos] / tot_exp[active_pos]
 
-  out_key2 <- do.call(
-    paste,
-    c(out[, c("year", reporter_cols), with = FALSE], list(sep = "\r"))
-  )
-  g_idx2 <- data.table::chmatch(out_key2, geom_key)
-  rep_gap_len <- rep_geom[["gap_length"]][g_idx2]
+  filled <- .tlcp_fill_linear_matrix(share_mat, all_years)
+  sh_mat <- filled$value
+  src_mat <- filled$src_code
 
-  st <- out[["status"]]
-  gp <- out[["gap_position"]]
-  dist <- out[["distance"]]
-  is_missing <- st == "missing"
+  # Apply bounded interior and extrapolation gap limits on missing cells.
+  miss_flat <- which(status_mat == 4L)
+  if (length(miss_flat) > 0L) {
+    t_m <- ((miss_flat - 1L) %% n_yr) + 1L
+    r_m <- grp_to_rep[((miss_flat - 1L) %/% n_yr) + 1L]
+    rr_m <- t_m + (r_m - 1L) * n_yr
+    gp_m <- rep_geom$gap_position[rr_m]
+    dist_m <- rep_geom$distance[rr_m]
+    glen_m <- rep_geom$gap_length[rr_m]
 
-  within_interior <- gp == "interior" &
-    !is.na(rep_gap_len) &
-    rep_gap_len <= max_interior_gap
-  within_extrap <- gp %in%
-    c("backward", "forward") &
-    !is.na(dist) &
-    dist <= max_extrap
-  eligible_fill <- is_missing & (within_interior | within_extrap)
-  blocked_missing <- is_missing & !eligible_fill
-
-  sh <- out[["country_share"]]
-  src <- out[["source_country_share"]]
-  if (any(blocked_missing)) {
-    b_idx <- which(blocked_missing)
-    sh[b_idx] <- NA_real_
-    src[b_idx] <- "Unfilled"
+    within_int <- gp_m == "interior" &
+      !is.na(glen_m) &
+      glen_m <= max_interior_gap
+    within_ext <- (gp_m == "backward" | gp_m == "forward") &
+      !is.na(dist_m) &
+      dist_m <= max_extrap
+    blocked <- !(within_int | within_ext)
+    if (any(blocked)) {
+      b_flat <- miss_flat[blocked]
+      sh_mat[b_flat] <- NA_real_
+      src_mat[b_flat] <- 0L
+    }
+    still_na <- is.na(sh_mat[miss_flat])
+    if (any(still_na)) {
+      src_mat[miss_flat[still_na]] <- 0L
+    }
   }
-  if (any(st == "structural_zero")) {
-    src[which(st == "structural_zero")] <- "Structural zero"
+  if (any(sz_mat)) {
+    src_mat[sz_mat] <- 5L
   }
-  still_na <- is_missing & is.na(sh)
-  if (any(still_na)) {
-    src[which(still_na)] <- "Unfilled"
+
+  # Renormalise filled missing shares per (year, reporter) when a partner was
+  # dropped as not_applicable.
+  filled_pos <- which(status_mat == 4L & !is.na(sh_mat) & sh_mat > 0)
+  if (length(filled_pos) > 0L) {
+    fp_mat <- matrix(0, nrow = n_yr, ncol = n_grp)
+    fp_mat[filled_pos] <- sh_mat[filled_pos]
+    fp_tot <- t(rowsum(t(fp_mat), grp_to_rep, reorder = FALSE))
+    t_f <- ((filled_pos - 1L) %% n_yr) + 1L
+    r_f <- grp_to_rep[((filled_pos - 1L) %/% n_yr) + 1L]
+    tot_f <- fp_tot[t_f + (r_f - 1L) * n_yr]
+    need_norm <- is.finite(tot_f) & tot_f > 0 & abs(tot_f - 1) > 1e-12
+    if (any(need_norm)) {
+      idx_n <- filled_pos[need_norm]
+      sh_mat[idx_n] <- sh_mat[idx_n] / tot_f[need_norm]
+    }
   }
-  data.table::set(out, j = "country_share", value = sh)
-  data.table::set(out, j = "source_country_share", value = src)
 
-  out <- .dtm_renormalise_shares(out, reporter_cols)
-
-  keep_final <- out[["status"]] != "missing" |
-    is.na(out[["country_share"]]) |
-    out[["country_share"]] != 0
-  out <- out[which(keep_final)]
-
-  drop_cls <- intersect(c("weak_obs", "segment_id", "gap_length"), names(out))
-  if (length(drop_cls) > 0L) {
-    data.table::set(out, j = drop_cls, value = NULL)
+  keep_mat <- !na_mat & (status_mat != 4L | is.na(sh_mat) | sh_mat != 0)
+  flat <- which(keep_mat)
+  if (length(flat) == 0L) {
+    return(.empty_classified_dtm(orig_double && coverage != "cbs_cells"))
   }
+
+  t_i <- ((flat - 1L) %% n_yr) + 1L
+  g_i <- ((flat - 1L) %/% n_yr) + 1L
+  r_i <- grp_to_rep[g_i]
 
   if (coverage == "cbs_cells") {
-    out <- .scope_to_cbs_cells(out, .covered_cbs_cells(cbs_flows))
+    cov_mat <- .tlcp_cbs_coverage_matrix(
+      cbs_flows = cbs_flows,
+      all_years = all_years,
+      rep_groups = rep_groups
+    )
+    sc <- src_mat[flat]
+    keep_cov <- sc == 1L | sc == 5L | cov_mat[t_i + (r_i - 1L) * n_yr]
+    if (!all(keep_cov)) {
+      sel <- which(keep_cov)
+      flat <- flat[sel]
+      t_i <- t_i[sel]
+      g_i <- g_i[sel]
+      r_i <- r_i[sel]
+    }
+  }
+
+  rr_i <- t_i + (r_i - 1L) * n_yr
+  status_labels <- c("observed", "structural_zero", "not_applicable", "missing")
+  src_labels <- .tlcp_fill_source_labels()
+  cbs_code_col <- groups[["item_cbs_code"]][g_i]
+  if (coverage == "cbs_cells") {
+    cbs_code_col <- as.integer(cbs_code_col)
+  }
+
+  out <- data.table::data.table(
+    year = all_years[t_i],
+    polity_code = as.character(groups[["polity_code"]][g_i]),
+    item_cbs = groups[["item_cbs"]][g_i],
+    item_cbs_code = cbs_code_col,
+    partner_polity_code = groups[["partner_polity_code"]][g_i],
+    element = groups[["element"]][g_i],
+    unit = groups[["unit"]][g_i],
+    value = val_mat[flat],
+    status = status_labels[status_mat[flat]],
+    gap_position = rep_geom$gap_position[rr_i],
+    distance = rep_geom$distance[rr_i],
+    country_share = sh_mat[flat],
+    source_country_share = src_labels[src_mat[flat] + 1L]
+  )
+  if (coverage == "cbs_cells") {
+    data.table::setcolorder(
+      out,
+      c(
+        "year",
+        "polity_code",
+        "item_cbs_code",
+        "element",
+        "item_cbs",
+        "partner_polity_code",
+        "unit",
+        "value",
+        "status",
+        "gap_position",
+        "distance",
+        "country_share",
+        "source_country_share"
+      )
+    )
   }
   out
+}
+
+.tlcp_fill_source_labels <- function() {
+  c(
+    "Unfilled",
+    "Original",
+    "Linear interpolation",
+    "First value carried backwards",
+    "Last value carried forward",
+    "Structural zero"
+  )
+}
+
+# Vectorized linear interpolation + constant edge carry on a regular
+# (n_yr x n_grp) matrix matching fill_linear() values and provenance labels.
+.tlcp_fill_linear_matrix <- function(mat, years) {
+  n_yr <- nrow(mat)
+  n_grp <- ncol(mat)
+  out_val <- mat
+  src_code <- matrix(0L, nrow = n_yr, ncol = n_grp)
+  if (n_yr == 0L || n_grp == 0L) {
+    return(list(value = out_val, src_code = src_code))
+  }
+
+  is_obs <- !is.na(mat)
+  src_code[is_obs] <- 1L
+  if (all(is_obs) || !any(is_obs)) {
+    return(list(value = out_val, src_code = src_code))
+  }
+
+  yr_num <- as.numeric(years)
+  prev_t <- matrix(NA_real_, nrow = n_yr, ncol = n_grp)
+  prev_v <- matrix(NA_real_, nrow = n_yr, ncol = n_grp)
+  cur_t <- rep(NA_real_, n_grp)
+  cur_v <- rep(NA_real_, n_grp)
+  for (ti in seq_len(n_yr)) {
+    obs_row <- is_obs[ti, ]
+    if (any(obs_row)) {
+      cur_t[obs_row] <- yr_num[ti]
+      cur_v[obs_row] <- mat[ti, obs_row]
+    }
+    prev_t[ti, ] <- cur_t
+    prev_v[ti, ] <- cur_v
+  }
+
+  next_t <- matrix(NA_real_, nrow = n_yr, ncol = n_grp)
+  next_v <- matrix(NA_real_, nrow = n_yr, ncol = n_grp)
+  cur_t[] <- NA_real_
+  cur_v[] <- NA_real_
+  for (ti in seq.int(n_yr, 1L, by = -1L)) {
+    obs_row <- is_obs[ti, ]
+    if (any(obs_row)) {
+      cur_t[obs_row] <- yr_num[ti]
+      cur_v[obs_row] <- mat[ti, obs_row]
+    }
+    next_t[ti, ] <- cur_t
+    next_v[ti, ] <- cur_v
+  }
+
+  na_pos <- which(!is_obs)
+  pt <- prev_t[na_pos]
+  nt <- next_t[na_pos]
+  has_prev <- !is.na(pt)
+  has_next <- !is.na(nt)
+
+  is_int <- has_prev & has_next
+  if (any(is_int)) {
+    ip <- na_pos[is_int]
+    t_row <- yr_num[((ip - 1L) %% n_yr) + 1L]
+    tl <- pt[is_int]
+    tn <- nt[is_int]
+    v0 <- prev_v[ip]
+    v1 <- next_v[ip]
+    denom <- tn - tl
+    frac <- (t_row - tl) / denom
+    out_val[ip] <- v0 + (v1 - v0) * frac
+    src_code[ip] <- 2L
+  }
+
+  is_bwd <- !has_prev & has_next
+  if (any(is_bwd)) {
+    bp <- na_pos[is_bwd]
+    out_val[bp] <- next_v[bp]
+    src_code[bp] <- 3L
+  }
+
+  is_fwd <- has_prev & !has_next
+  if (any(is_fwd)) {
+    fp <- na_pos[is_fwd]
+    out_val[fp] <- prev_v[fp]
+    src_code[fp] <- 4L
+  }
+
+  list(value = out_val, src_code = src_code)
+}
+
+.tlcp_lifespan_na_matrix <- function(groups, all_years, obs_mask) {
+  n_yr <- length(all_years)
+  n_grp <- nrow(groups)
+  if (!any(!obs_mask)) {
+    return(matrix(FALSE, nrow = n_yr, ncol = n_grp))
+  }
+  lut <- .polity_lifespan_lookup()
+  rep_idx <- data.table::chmatch(
+    as.character(groups[["polity_code"]]),
+    lut$polity_code
+  )
+  par_idx <- data.table::chmatch(
+    as.character(groups[["partner_polity_code"]]),
+    lut$polity_code
+  )
+
+  rep_start <- rep(-Inf, n_grp)
+  rep_end <- rep(Inf, n_grp)
+  has_rep <- !is.na(rep_idx)
+  if (any(has_rep)) {
+    rs <- as.numeric(lut$start_year[rep_idx[has_rep]])
+    re <- as.numeric(lut$end_year[rep_idx[has_rep]])
+    rs[is.na(rs)] <- -Inf
+    re[is.na(re)] <- Inf
+    rep_start[has_rep] <- rs
+    rep_end[has_rep] <- re
+  }
+
+  par_start <- rep(-Inf, n_grp)
+  par_end <- rep(Inf, n_grp)
+  has_par <- !is.na(par_idx)
+  if (any(has_par)) {
+    ps <- as.numeric(lut$start_year[par_idx[has_par]])
+    pe <- as.numeric(lut$end_year[par_idx[has_par]])
+    ps[is.na(ps)] <- -Inf
+    pe[is.na(pe)] <- Inf
+    par_start[has_par] <- ps
+    par_end[has_par] <- pe
+  }
+
+  g_start <- pmax(rep_start, par_start)
+  g_end <- pmin(rep_end, par_end)
+  yr_num <- as.numeric(all_years)
+  out_of_span <- yr_num < rep(g_start, each = n_yr) |
+    yr_num > rep(g_end, each = n_yr)
+  dim(out_of_span) <- c(n_yr, n_grp)
+  !obs_mask & out_of_span
+}
+
+# Vectorized equivalent of classify_panel_cells() gap geometry on a regular
+# sorted year grid (n_yr x n_rep logical activity matrix).
+.tlcp_gap_geometry_matrix <- function(active_mat, all_years) {
+  n_yr <- nrow(active_mat)
+  n_rep <- ncol(active_mat)
+  yr_num <- as.numeric(all_years)
+
+  prev_t <- matrix(NA_real_, nrow = n_yr, ncol = n_rep)
+  cur_t <- rep(NA_real_, n_rep)
+  for (ti in seq_len(n_yr)) {
+    act_row <- active_mat[ti, ]
+    if (any(act_row)) {
+      cur_t[act_row] <- yr_num[ti]
+    }
+    prev_t[ti, ] <- cur_t
+  }
+
+  next_t <- matrix(NA_real_, nrow = n_yr, ncol = n_rep)
+  cur_t[] <- NA_real_
+  for (ti in seq.int(n_yr, 1L, by = -1L)) {
+    act_row <- active_mat[ti, ]
+    if (any(act_row)) {
+      cur_t[act_row] <- yr_num[ti]
+    }
+    next_t[ti, ] <- cur_t
+  }
+
+  gap_pos <- matrix("observed", nrow = n_yr, ncol = n_rep)
+  dist_mat <- matrix(0L, nrow = n_yr, ncol = n_rep)
+  glen_mat <- matrix(NA_integer_, nrow = n_yr, ncol = n_rep)
+
+  non_obs <- which(!active_mat)
+  if (length(non_obs) > 0L) {
+    pt <- prev_t[non_obs]
+    nt <- next_t[non_obs]
+    t_non <- yr_num[((non_obs - 1L) %% n_yr) + 1L]
+    has_p <- !is.na(pt)
+    has_n <- !is.na(nt)
+
+    is_un <- !has_p & !has_n
+    if (any(is_un)) {
+      j <- non_obs[is_un]
+      gap_pos[j] <- "unanchored"
+      dist_mat[j] <- NA_integer_
+    }
+    is_bwd <- !has_p & has_n
+    if (any(is_bwd)) {
+      j <- non_obs[is_bwd]
+      gap_pos[j] <- "backward"
+      dist_mat[j] <- as.integer(round(nt[is_bwd] - t_non[is_bwd]))
+    }
+    is_fwd <- has_p & !has_n
+    if (any(is_fwd)) {
+      j <- non_obs[is_fwd]
+      gap_pos[j] <- "forward"
+      dist_mat[j] <- as.integer(round(t_non[is_fwd] - pt[is_fwd]))
+    }
+    is_int <- has_p & has_n
+    if (any(is_int)) {
+      j <- non_obs[is_int]
+      tl <- pt[is_int]
+      tr <- nt[is_int]
+      gap_pos[j] <- "interior"
+      dist_mat[j] <- as.integer(round(pmin(
+        t_non[is_int] - tl,
+        tr - t_non[is_int]
+      )))
+      glen_mat[j] <- as.integer(round(tr - tl))
+    }
+  }
+
+  list(gap_position = gap_pos, distance = dist_mat, gap_length = glen_mat)
+}
+
+# Build (n_yr x n_rep) logical CBS coverage matrix for O(1) cell scoping.
+.tlcp_cbs_coverage_matrix <- function(cbs_flows, all_years, rep_groups) {
+  n_yr <- length(all_years)
+  n_rep <- nrow(rep_groups)
+  cov_mat <- matrix(FALSE, nrow = n_yr, ncol = n_rep)
+  cells <- .covered_cbs_cells(cbs_flows)
+  if (nrow(cells) == 0L || n_yr == 0L || n_rep == 0L) {
+    return(cov_mat)
+  }
+
+  t_hit <- match(as.integer(cells[["year"]]), all_years)
+  valid_t <- !is.na(t_hit)
+  if (!any(valid_t)) {
+    return(cov_mat)
+  }
+  cells_sub <- cells[which(valid_t)]
+  t_hit <- t_hit[valid_t]
+
+  # Map each CBS (polity_code, item_cbs_code, element) onto every matching
+  # reporter group (which may span multiple units for the same polity/item).
+  key_rep <- tibble::new_tibble(
+    list(
+      polity_code = as.character(rep_groups[["polity_code"]]),
+      item_cbs_code = as.integer(rep_groups[["item_cbs_code"]]),
+      element = as.character(rep_groups[["element"]])
+    ),
+    nrow = n_rep
+  )
+  rep_gid <- vctrs::vec_group_id(key_rep)
+  first_rep <- !duplicated(rep_gid)
+  u_rep_keys <- key_rep[first_rep, , drop = FALSE]
+  c_keys <- tibble::new_tibble(
+    list(
+      polity_code = as.character(cells_sub[["polity_code"]]),
+      item_cbs_code = as.integer(cells_sub[["item_cbs_code"]]),
+      element = as.character(cells_sub[["element"]])
+    ),
+    nrow = nrow(cells_sub)
+  )
+  g_hit <- vctrs::vec_match(c_keys, u_rep_keys)
+  ok <- !is.na(g_hit)
+  if (!any(ok)) {
+    return(cov_mat)
+  }
+
+  n_ug <- nrow(u_rep_keys)
+  if (n_ug == n_rep) {
+    cov_mat[t_hit[ok] + (g_hit[ok] - 1L) * n_yr] <- TRUE
+  } else {
+    u_cov <- matrix(FALSE, nrow = n_yr, ncol = n_ug)
+    u_cov[t_hit[ok] + (g_hit[ok] - 1L) * n_yr] <- TRUE
+    cov_mat <- u_cov[, rep_gid, drop = FALSE]
+  }
+  cov_mat
 }
 
 .polity_lifespan_lookup <- function() {
@@ -1694,89 +2109,6 @@ build_detailed_trade <- function(
     start_year = start_yr,
     end_year = end_incl
   )
-}
-
-.dtm_not_applicable_keys <- function(panel, is_unobs, nesting_cols) {
-  if (!any(is_unobs)) {
-    return(NULL)
-  }
-  lut <- .polity_lifespan_lookup()
-  u_idx <- which(is_unobs)
-  yr <- as.integer(panel[["year"]][u_idx])
-  rep_idx <- data.table::chmatch(
-    as.character(panel[["polity_code"]][u_idx]),
-    lut$polity_code
-  )
-  par_idx <- data.table::chmatch(
-    as.character(panel[["partner_polity_code"]][u_idx]),
-    lut$polity_code
-  )
-
-  rep_out <- !is.na(rep_idx) &
-    (yr < lut$start_year[rep_idx] | yr > lut$end_year[rep_idx])
-  par_out <- !is.na(par_idx) &
-    (yr < lut$start_year[par_idx] | yr > lut$end_year[par_idx])
-  hit <- u_idx[rep_out | par_out]
-  if (length(hit) == 0L) {
-    return(NULL)
-  }
-  tibble::as_tibble(panel[hit, c("year", nesting_cols), with = FALSE])
-}
-
-.dtm_reporter_gap_geometry <- function(obs, all_years, reporter_cols) {
-  rep_active <- obs[,
-    .(value = sum(value, na.rm = TRUE)),
-    by = c("year", reporter_cols)
-  ]
-  rep_groups <- unique(rep_active[, reporter_cols, with = FALSE])
-  n_grp <- nrow(rep_groups)
-  n_yr <- length(all_years)
-  rep_grid <- rep_groups[rep(seq_len(n_grp), each = n_yr)]
-  data.table::set(rep_grid, j = "year", value = rep(all_years, times = n_grp))
-  rep_panel <- merge(
-    rep_grid,
-    rep_active,
-    by = c("year", reporter_cols),
-    all.x = TRUE,
-    sort = FALSE
-  )
-  cls <- classify_panel_cells(
-    data = tibble::as_tibble(rep_panel),
-    value_col = "value",
-    time_col = "year",
-    .by = reporter_cols
-  )
-  data.table::as.data.table(cls[, c(
-    "year",
-    reporter_cols,
-    "gap_position",
-    "distance",
-    "gap_length"
-  )])
-}
-
-.dtm_renormalise_shares <- function(dt, reporter_cols) {
-  is_filled <- dt[["status"]] == "missing" &
-    !is.na(dt[["country_share"]]) &
-    dt[["country_share"]] > 0
-  if (!any(is_filled)) {
-    return(dt)
-  }
-  idx <- which(is_filled)
-  key <- do.call(
-    paste,
-    c(dt[idx, c("year", reporter_cols), with = FALSE], list(sep = "\r"))
-  )
-  sh <- dt[["country_share"]][idx]
-  grp_sums <- rowsum(sh, key, reorder = FALSE)
-  tot <- grp_sums[match(key, rownames(grp_sums)), 1L]
-  need_norm <- is.finite(tot) & tot > 0 & abs(tot - 1) > 1e-12
-  if (any(need_norm)) {
-    all_sh <- dt[["country_share"]]
-    all_sh[idx[need_norm]] <- sh[need_norm] / tot[need_norm]
-    data.table::set(dt, j = "country_share", value = all_sh)
-  }
-  dt
 }
 
 .empty_classified_dtm <- function(item_code_double = TRUE) {
@@ -1898,25 +2230,6 @@ build_detailed_trade <- function(
     )
   }
   out
-}
-
-# Keep an extended share only where CBS reports the flow it partitions
-# (whep#232). Observed rows (`source_country_share == "Original"`) and
-# active-year structural zeros (`"Structural zero"`) are data and stay; only
-# rows created by extension are scoped. The key carries the year, so this is
-# not a year-free territorial join.
-.scope_to_cbs_cells <- function(dt, cbs_cells) {
-  covered <- data.table::copy(cbs_cells)[, covered := TRUE]
-  dt[, `:=`(
-    polity_code = as.character(polity_code),
-    item_cbs_code = as.integer(item_cbs_code)
-  )]
-  dt <- covered[dt, on = c("year", "polity_code", "item_cbs_code", "element")]
-  dt <- dt[
-    source_country_share %in% c("Original", "Structural zero") | !is.na(covered)
-  ]
-  dt[, covered := NULL]
-  dt
 }
 
 # The (year, polity_code, item_cbs_code, element) cells in which CBS reports a

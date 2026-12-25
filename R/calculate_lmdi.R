@@ -375,6 +375,7 @@ calculate_lmdi <- function(
   zero_method = c("limit", "small_value")
 ) {
   zero_method <- rlang::arg_match(zero_method)
+  orig_data <- data
   id <- .parse_identity(identity)
   target_var <- id$target
   factors <- id$factors
@@ -423,15 +424,16 @@ calculate_lmdi <- function(
     if (verbose) {
       cli::cli_inform("No results produced.")
     }
-    return(tibble::tibble())
+    return(whep_carry_access(tibble::tibble(), orig_data))
   }
 
-  .lmdi_format_output(
+  out <- .lmdi_format_output(
     all_results,
     output_format,
     analysis_cols,
     verbose
   )
+  whep_carry_access(out, orig_data)
 }
 
 .lmdi_prepare_data <- function(
@@ -888,14 +890,20 @@ calculate_lmdi <- function(
   }
   time_var_str <- rlang::as_name(rlang::enquo(time_var))
   n_before <- nrow(data)
-  if (length(group_cols) > 0) {
-    data <- data |>
-      tidyr::complete(
-        !!!rlang::syms(c(time_var_str, group_cols)),
-        fill = as.list(
-          stats::setNames(rep(NA_real_, length(numeric_vars)), numeric_vars)
+  if (length(group_cols) > 0L && n_before > 0L) {
+    key_cols <- c(time_var_str, group_cols)
+    fast <- .tlcp_lmdi_balance_fast(data, key_cols, numeric_vars)
+    if (!is.null(fast)) {
+      data <- whep_carry_access(fast, data)
+    } else {
+      data <- data |>
+        tidyr::complete(
+          !!!rlang::syms(key_cols),
+          fill = as.list(
+            stats::setNames(rep(NA_real_, length(numeric_vars)), numeric_vars)
+          )
         )
-      )
+    }
   }
   n_added <- nrow(data) - n_before
   if (verbose && n_added > 0) {
@@ -903,6 +911,83 @@ calculate_lmdi <- function(
     cli::cli_inform("  - Balanced: {nrow(data)} rows (+{n_added} rows added)")
   }
   data
+}
+
+.tlcp_lmdi_balance_fast <- function(data, key_cols, numeric_vars) {
+  for (nm in key_cols) {
+    col <- data[[nm]]
+    if (is.factor(col) || anyNA(col)) {
+      return(NULL)
+    }
+  }
+  if (vctrs::vec_duplicate_any(data[key_cols])) {
+    return(NULL)
+  }
+
+  u_vals <- lapply(key_cols, function(nm) {
+    vctrs::vec_sort(vctrs::vec_unique(data[[nm]]))
+  })
+  lens <- lengths(u_vals)
+  n_grid_d <- prod(as.numeric(lens))
+  if (!is.finite(n_grid_d) || n_grid_d > 1e7) {
+    return(NULL)
+  }
+  n_grid <- as.integer(n_grid_d)
+  k_len <- length(key_cols)
+
+  # Map each data row directly to its 1-based position in the Cartesian grid
+  # (first key varies slowest, last key varies fastest, matching tidyr::complete).
+  pos <- integer(nrow(data))
+  stride <- 1L
+  for (j in seq.int(k_len, 1L, by = -1L)) {
+    v <- data[[key_cols[[j]]]]
+    u <- u_vals[[j]]
+    idx <- if (is.character(v)) {
+      data.table::chmatch(v, u)
+    } else {
+      match(v, u)
+    }
+    pos <- pos + (idx - 1L) * stride
+    stride <- stride * lens[[j]]
+  }
+  pos <- pos + 1L
+
+  grid_cols <- vector("list", k_len)
+  names(grid_cols) <- key_cols
+  each_n <- n_grid
+  times_n <- 1L
+  for (j in seq_len(k_len)) {
+    nj <- lens[[j]]
+    each_n <- each_n %/% nj
+    grid_cols[[j]] <- rep(rep(u_vals[[j]], each = each_n), times = times_n)
+    times_n <- times_n * nj
+  }
+
+  row_map <- rep(NA_integer_, n_grid)
+  row_map[pos] <- seq_len(nrow(data))
+
+  orig_names <- names(data)
+  out_cols <- vector("list", length(orig_names))
+  names(out_cols) <- orig_names
+  is_key <- orig_names %in% key_cols
+  is_num_fill <- orig_names %in% numeric_vars
+
+  for (j in seq_along(orig_names)) {
+    nm <- orig_names[[j]]
+    if (is_key[[j]]) {
+      out_cols[[j]] <- grid_cols[[nm]]
+    } else {
+      col <- data[[nm]][row_map]
+      if (is_num_fill[[j]] && is.integer(col)) {
+        col <- as.double(col)
+      }
+      out_cols[[j]] <- col
+    }
+  }
+
+  # tidyr::complete places expanded key columns first in key_cols order.
+  col_order <- c(key_cols, setdiff(orig_names, key_cols))
+  tibble::new_tibble(out_cols[col_order], nrow = n_grid)
 }
 
 # `zero_method = "limit"`: zeros stay zeros (the limit is taken in
@@ -916,10 +1001,19 @@ calculate_lmdi <- function(
       "Step 2: Zero/NA treatment (analytical limit, Ang and Liu, 2007)"
     )
   }
-  data |>
-    dplyr::mutate(
-      dplyr::across(dplyr::all_of(numeric_vars), \(x) dplyr::coalesce(x, 0))
-    )
+  n <- nrow(data)
+  cols <- unclass(data)
+  for (nm in numeric_vars) {
+    v <- cols[[nm]]
+    if (anyNA(v)) {
+      if (is.integer(v)) {
+        v <- as.double(v)
+      }
+      v[is.na(v)] <- 0
+      cols[[nm]] <- v
+    }
+  }
+  whep_carry_access(tibble::new_tibble(cols, nrow = n), data)
 }
 
 .lmdi_treat_zeros <- function(
@@ -936,30 +1030,31 @@ calculate_lmdi <- function(
     )
   }
   epsilon <- 1e-12
+  n <- nrow(data)
+  cols <- unclass(data)
 
   # Rows where at least one numeric column will be epsilon-replaced. Only these
   # rows get their target re-derived, so adding a single zero elsewhere never
   # rewrites the target of unaffected rows (behaviour stays continuous, #180).
-  affected <- purrr::reduce(
-    numeric_vars,
-    ~ .x | is.na(data[[.y]]) | data[[.y]] == 0,
-    .init = rep(FALSE, nrow(data))
-  )
-
-  # Replace zeros/NAs with epsilon in all numeric columns
-  data <- data |>
-    dplyr::mutate(
-      dplyr::across(
-        dplyr::all_of(numeric_vars),
-        ~ dplyr::if_else(is.na(.x) | .x == 0, epsilon, .x)
-      )
-    )
+  affected <- rep(FALSE, n)
+  for (nm in numeric_vars) {
+    v <- cols[[nm]]
+    bad <- is.na(v) | v == 0
+    if (any(bad)) {
+      affected <- affected | bad
+      if (is.integer(v)) {
+        v <- as.double(v)
+      }
+      v[bad] <- epsilon
+      cols[[nm]] <- v
+    }
+  }
 
   # Re-derive the target from its factors on affected rows to maintain the
   # identity after epsilon replacement, but only for simple-factor identities.
   simple_factors <- factors[!stringr::str_detect(factors, "[/\\[\\]]")]
   is_simple <- length(simple_factors) == length(factors) &&
-    all(simple_factors %in% names(data))
+    all(simple_factors %in% names(cols))
   if (!is_simple && any(affected)) {
     cli::cli_warn(c(
       "{.code zero_method = \"small_value\"} cannot keep a ratio identity
@@ -971,20 +1066,17 @@ calculate_lmdi <- function(
     ))
   }
   if (is_simple && any(affected)) {
-    prod_factors <- data |>
-      dplyr::select(dplyr::all_of(simple_factors)) |>
-      purrr::reduce(`*`)
-    data <- data |>
-      dplyr::mutate(
-        !!rlang::sym(target_var) := dplyr::if_else(
-          affected,
-          prod_factors,
-          .data[[target_var]]
-        )
-      )
+    aff_idx <- which(affected)
+    prod_aff <- rep(1, length(aff_idx))
+    for (sf in simple_factors) {
+      prod_aff <- prod_aff * cols[[sf]][aff_idx]
+    }
+    tgt <- as.double(cols[[target_var]])
+    tgt[aff_idx] <- prod_aff
+    cols[[target_var]] <- tgt
     if (verbose) {
       cli::cli_inform(
-        "  - Target '{target_var}' re-derived on {sum(affected)} affected row(s)"
+        "  - Target '{target_var}' re-derived on {length(aff_idx)} affected row(s)"
       )
     }
   }
@@ -996,7 +1088,7 @@ calculate_lmdi <- function(
     cli::cli_inform("-----------------------------")
     cli::cli_inform("")
   }
-  data
+  whep_carry_access(tibble::new_tibble(cols, nrow = n), data)
 }
 
 .lmdi_recompute_target <- function(data, target_var, factors, verbose) {
@@ -1006,17 +1098,21 @@ calculate_lmdi <- function(
   if (!is_simple) {
     return(data)
   }
-  prod_factors <- data |>
-    dplyr::select(dplyr::all_of(simple_factors)) |>
-    purrr::reduce(`*`)
-  data <- data |>
-    dplyr::mutate(!!rlang::sym(target_var) := prod_factors)
+  n <- nrow(data)
+  cols <- unclass(data)
+  prod_factors <- as.double(cols[[simple_factors[[1L]]]])
+  if (length(simple_factors) > 1L) {
+    for (j in seq.int(2L, length(simple_factors))) {
+      prod_factors <- prod_factors * cols[[simple_factors[[j]]]]
+    }
+  }
+  cols[[target_var]] <- prod_factors
   if (verbose) {
     cli::cli_inform(
       "  - Target '{target_var}' re-derived from smoothed factors"
     )
   }
-  data
+  whep_carry_access(tibble::new_tibble(cols, nrow = n), data)
 }
 
 .lmdi_calc_effective_k <- function(
@@ -1026,19 +1122,16 @@ calculate_lmdi <- function(
   rolling_mean,
   verbose
 ) {
-  years_per_group <- if (length(group_cols) > 0) {
-    data |>
-      dplyr::group_by(dplyr::across(dplyr::all_of(group_cols))) |>
-      dplyr::summarise(
-        n_years = dplyr::n_distinct({{ time_var }}),
-        .groups = "drop"
-      )
+  time_var_str <- rlang::as_name(rlang::enquo(time_var))
+  min_years <- if (length(group_cols) > 0L && nrow(data) > 0L) {
+    gt_cols <- c(group_cols, time_var_str)
+    gt_gid <- vctrs::vec_group_id(data[gt_cols])
+    u_rows <- !duplicated(gt_gid)
+    g_gid <- vctrs::vec_group_id(data[u_rows, group_cols, drop = FALSE])
+    min(tabulate(g_gid, nbins = attr(g_gid, "n")))
   } else {
-    tibble::tibble(
-      n_years = data |> dplyr::pull({{ time_var }}) |> dplyr::n_distinct()
-    )
+    length(unique(data[[time_var_str]]))
   }
-  min_years <- min(years_per_group$n_years)
   k_orig <- as.integer(rolling_mean)
   k_eff <- k_orig
   if (min_years < k_orig) {
@@ -1072,34 +1165,34 @@ calculate_lmdi <- function(
       "Applying {k_eff}-year centered rolling mean to: {paste(numeric_vars, collapse = ', ')}"
     )
   }
-  if (length(group_cols) > 0) {
-    data <- data |>
-      dplyr::arrange(!!!rlang::syms(group_cols), {{ time_var }}) |>
-      dplyr::group_by(dplyr::across(dplyr::all_of(group_cols))) |>
-      dplyr::mutate(dplyr::across(
-        dplyr::all_of(numeric_vars),
-        ~ zoo::rollapply(
-          .x,
-          width = k_eff,
-          FUN = function(x) mean(x, na.rm = TRUE),
-          align = "center",
-          partial = TRUE
-        )
-      )) |>
-      dplyr::ungroup()
-  } else {
-    data <- data |>
-      dplyr::arrange({{ time_var }}) |>
-      dplyr::mutate(dplyr::across(
-        dplyr::all_of(numeric_vars),
-        ~ zoo::rollapply(
-          .x,
-          width = k_eff,
-          FUN = function(x) mean(x, na.rm = TRUE),
-          align = "center",
-          partial = TRUE
-        )
-      ))
+  time_var_str <- rlang::as_name(rlang::enquo(time_var))
+  n <- nrow(data)
+  if (n > 0L) {
+    sort_cols <- c(group_cols, time_var_str)
+    dt <- data.table::as.data.table(data)
+    data.table::setorderv(dt, cols = sort_cols, na.last = TRUE)
+    cols <- as.list(dt)
+    if (length(group_cols) > 0L) {
+      gid <- data.table::rleidv(dt, cols = group_cols)
+      n_g <- gid[[n]]
+      g_len <- tabulate(gid, nbins = n_g)
+      uniform_len <- all(g_len == g_len[[1L]])
+      if (uniform_len) {
+        n_t <- g_len[[1L]]
+        for (nm in numeric_vars) {
+          cols[[nm]] <- .tlcp_rollmean_uniform(cols[[nm]], n_t, n_g, k_eff)
+        }
+      } else {
+        for (nm in numeric_vars) {
+          cols[[nm]] <- .tlcp_rollmean_grouped(cols[[nm]], gid, k_eff)
+        }
+      }
+    } else {
+      for (nm in numeric_vars) {
+        cols[[nm]] <- .tlcp_rollmean_uniform(cols[[nm]], n, 1L, k_eff)
+      }
+    }
+    data <- whep_carry_access(tibble::new_tibble(cols, nrow = n), data)
   }
   if (nrow(data) == 0) {
     cli::cli_warn(
@@ -1110,6 +1203,131 @@ calculate_lmdi <- function(
     cli::cli_inform("Data reduced to {nrow(data)} rows after rolling mean")
   }
   data
+}
+
+# Exact vectorized centered partial rolling mean matching
+# zoo::rollapply(x, width = k, FUN = function(v) mean(v, na.rm = TRUE),
+#                align = "center", partial = TRUE).
+.tlcp_rollmean_uniform <- function(x, n_t, n_g, k) {
+  xv <- as.double(x)
+  if (k <= 1L || n_t <= 1L) {
+    return(xv)
+  }
+  left <- (k - 1L) %/% 2L
+  right <- k - 1L - left
+  mat <- matrix(xv, nrow = n_t, ncol = n_g)
+  has_na <- anyNA(xv)
+  if (has_na) {
+    ok <- !is.na(mat)
+    mat[!ok] <- 0
+    sum_m <- matrix(0, nrow = n_t, ncol = n_g)
+    cnt_m <- matrix(0, nrow = n_t, ncol = n_g)
+    for (off in seq.int(-left, right)) {
+      if (off == 0L) {
+        sum_m <- sum_m + mat
+        cnt_m <- cnt_m + ok
+      } else if (off < 0L) {
+        s <- -off
+        if (s < n_t) {
+          dst <- seq.int(s + 1L, n_t)
+          src <- seq_len(n_t - s)
+          sum_m[dst, ] <- sum_m[dst, ] + mat[src, ]
+          cnt_m[dst, ] <- cnt_m[dst, ] + ok[src, ]
+        }
+      } else if (off < n_t) {
+        dst <- seq_len(n_t - off)
+        src <- seq.int(off + 1L, n_t)
+        sum_m[dst, ] <- sum_m[dst, ] + mat[src, ]
+        cnt_m[dst, ] <- cnt_m[dst, ] + ok[src, ]
+      }
+    }
+    return(as.vector(sum_m / cnt_m))
+  }
+
+  sum_m <- matrix(0, nrow = n_t, ncol = n_g)
+  for (off in seq.int(-left, right)) {
+    if (off == 0L) {
+      sum_m <- sum_m + mat
+    } else if (off < 0L) {
+      s <- -off
+      if (s < n_t) {
+        dst <- seq.int(s + 1L, n_t)
+        src <- seq_len(n_t - s)
+        sum_m[dst, ] <- sum_m[dst, ] + mat[src, ]
+      }
+    } else if (off < n_t) {
+      dst <- seq_len(n_t - off)
+      src <- seq.int(off + 1L, n_t)
+      sum_m[dst, ] <- sum_m[dst, ] + mat[src, ]
+    }
+  }
+  idx_t <- seq_len(n_t)
+  win_len <- pmin(n_t, idx_t + right) - pmax(1L, idx_t - left) + 1L
+  mean_m <- sum_m / win_len
+  # Two-pass residual correction matching R's mean.default() to <= 1 ULP.
+  corr_m <- matrix(0, nrow = n_t, ncol = n_g)
+  for (off in seq.int(-left, right)) {
+    if (off == 0L) {
+      corr_m <- corr_m + (mat - mean_m)
+    } else if (off < 0L) {
+      s <- -off
+      if (s < n_t) {
+        dst <- seq.int(s + 1L, n_t)
+        src <- seq_len(n_t - s)
+        corr_m[dst, ] <- corr_m[dst, ] + (mat[src, ] - mean_m[dst, ])
+      }
+    } else if (off < n_t) {
+      dst <- seq_len(n_t - off)
+      src <- seq.int(off + 1L, n_t)
+      corr_m[dst, ] <- corr_m[dst, ] + (mat[src, ] - mean_m[dst, ])
+    }
+  }
+  as.vector(mean_m + corr_m / win_len)
+}
+
+.tlcp_rollmean_grouped <- function(x, gid, k) {
+  xv <- as.double(x)
+  n <- length(xv)
+  if (k <= 1L || n <= 1L) {
+    return(xv)
+  }
+  left <- (k - 1L) %/% 2L
+  right <- k - 1L - left
+  ok <- !is.na(xv)
+  x_clean <- xv
+  x_clean[!ok] <- 0
+  sum_v <- double(n)
+  cnt_v <- integer(n)
+  for (off in seq.int(-left, right)) {
+    if (off == 0L) {
+      sum_v <- sum_v + x_clean
+      cnt_v <- cnt_v + ok
+    } else if (off < 0L) {
+      s <- -off
+      if (s < n) {
+        dst <- seq.int(s + 1L, n)
+        src <- seq_len(n - s)
+        same <- gid[dst] == gid[src]
+        if (any(same)) {
+          d_k <- dst[same]
+          s_k <- src[same]
+          sum_v[d_k] <- sum_v[d_k] + x_clean[s_k]
+          cnt_v[d_k] <- cnt_v[d_k] + ok[s_k]
+        }
+      }
+    } else if (off < n) {
+      dst <- seq_len(n - off)
+      src <- seq.int(off + 1L, n)
+      same <- gid[dst] == gid[src]
+      if (any(same)) {
+        d_k <- dst[same]
+        s_k <- src[same]
+        sum_v[d_k] <- sum_v[d_k] + x_clean[s_k]
+        cnt_v[d_k] <- cnt_v[d_k] + ok[s_k]
+      }
+    }
+  }
+  sum_v / cnt_v
 }
 
 .lmdi_setup_groups <- function(d0, group_vars) {
@@ -1610,19 +1828,17 @@ calculate_lmdi <- function(
     is_limit = is_limit
   )
   tot_agg <- aggs[[".__all__"]]
-  t0_tot_idx <- vctrs::vec_match(
-    tibble::new_tibble(
-      list(.aid = prep$ap_tbl$.aid, .tid = prep$ap_tbl$.t0),
-      nrow = nrow(prep$ap_tbl)
-    ),
-    tot_agg$u_keys
+  t0_tot_idx <- .tlcp_lmdi_lookup_agg(
+    tot_agg,
+    prep$ap_tbl$.aid,
+    prep$ap_tbl$.t0,
+    NULL
   )
-  tf_tot_idx <- vctrs::vec_match(
-    tibble::new_tibble(
-      list(.aid = prep$ap_tbl$.aid, .tid = prep$ap_tbl$.tf),
-      nrow = nrow(prep$ap_tbl)
-    ),
-    tot_agg$u_keys
+  tf_tot_idx <- .tlcp_lmdi_lookup_agg(
+    tot_agg,
+    prep$ap_tbl$.aid,
+    prep$ap_tbl$.tf,
+    NULL
   )
   t_col <- match(identity_info$target_var, tot_agg$vars)
   y0_total <- tot_agg$raw_sum[t0_tot_idx, t_col]
@@ -1757,22 +1973,38 @@ calculate_lmdi <- function(
 .lmdi_period_to_panel <- function(period_data, group_vars, identity_info) {
   specs <- lapply(identity_info$factors, .lmdi_factor_spec)
   vars <- .lmdi_needed_vars(identity_info$target_var, specs)
-  keep_cols <- unique(c(group_vars, vars))
   n0 <- nrow(period_data$d0)
   nf <- nrow(period_data$d_final)
-  cols <- c(
-    list(
-      .aid = rep.int(1L, n0 + nf),
-      .tid = c(rep.int(1L, n0), rep.int(2L, nf))
-    ),
-    stats::setNames(
-      lapply(keep_cols, function(nm) {
-        c(period_data$d0[[nm]], period_data$d_final[[nm]])
-      }),
-      keep_cols
-    )
+  n_tot <- n0 + nf
+  cols <- list(
+    .aid = rep.int(1L, n_tot),
+    .tid = c(rep.int(1L, n0), rep.int(2L, nf))
   )
-  tibble::new_tibble(cols, nrow = n0 + nf)
+  cards <- c(.aid = 1L, .tid = 2L)
+  for (nm in group_vars) {
+    raw_v <- c(period_data$d0[[nm]], period_data$d_final[[nm]])
+    enc <- .tlcp_lmdi_encode_col(raw_v)
+    cols[[nm]] <- enc$id
+    cards[[nm]] <- enc$n
+  }
+  for (nm in setdiff(vars, group_vars)) {
+    cols[[nm]] <- c(period_data$d0[[nm]], period_data$d_final[[nm]])
+  }
+  out <- tibble::new_tibble(cols, nrow = n_tot)
+  attr(out, "tlcp_cards") <- cards
+  out
+}
+
+.tlcp_lmdi_encode_col <- function(v) {
+  if (length(v) == 0L) {
+    return(list(id = integer(0), n = 0L))
+  }
+  if (is.character(v)) {
+    u <- unique(v)
+    return(list(id = data.table::chmatch(v, u), n = length(u)))
+  }
+  g <- vctrs::vec_group_id(v)
+  list(id = g, n = attr(g, "n"))
 }
 
 .lmdi_prepare_panel_ids <- function(
@@ -1798,8 +2030,8 @@ calculate_lmdi <- function(
   if (use_chr) {
     time_key <- as.character(time_vec)
     need_key <- as.character(needed_times)
-    p_t0 <- match(as.character(periods$t0), need_key)
-    p_tf <- match(as.character(periods$t_t), need_key)
+    p_t0 <- data.table::chmatch(as.character(periods$t0), need_key)
+    p_tf <- data.table::chmatch(as.character(periods$t_t), need_key)
   } else {
     time_key <- time_vec
     need_key <- needed_times
@@ -1818,15 +2050,39 @@ calculate_lmdi <- function(
     if (length(non_na_idx) == 0L) {
       return(NULL)
     }
-    ag_raw <- data[non_na_idx, analysis_cols, drop = FALSE]
-    gid <- vctrs::vec_group_id(ag_raw)
-    n_ag <- attr(gid, "n")
-    ag_tbl <- ag_raw[!duplicated(gid), , drop = FALSE]
+    if (length(analysis_cols) == 1L) {
+      ac <- data[[analysis_cols]][non_na_idx]
+      if (is.character(ac)) {
+        u_ac <- unique(ac)
+        gid <- data.table::chmatch(ac, u_ac)
+        n_ag <- length(u_ac)
+        ag_tbl <- tibble::new_tibble(
+          stats::setNames(list(u_ac), analysis_cols),
+          nrow = n_ag
+        )
+      } else {
+        gid <- vctrs::vec_group_id(ac)
+        n_ag <- attr(gid, "n")
+        ag_tbl <- tibble::new_tibble(
+          stats::setNames(list(ac[!duplicated(gid)]), analysis_cols),
+          nrow = n_ag
+        )
+      }
+    } else {
+      ag_raw <- data[non_na_idx, analysis_cols, drop = FALSE]
+      gid <- vctrs::vec_group_id(ag_raw)
+      n_ag <- attr(gid, "n")
+      ag_tbl <- ag_raw[!duplicated(gid), , drop = FALSE]
+    }
     aid_all <- integer(nrow(data))
     aid_all[non_na_idx] <- gid
   }
 
-  tid_all <- match(time_key, need_key)
+  tid_all <- if (use_chr) {
+    data.table::chmatch(time_key, need_key)
+  } else {
+    match(time_key, need_key)
+  }
   keep_row <- keep_row & !is.na(tid_all)
   if (!any(keep_row)) {
     return(NULL)
@@ -1834,12 +2090,18 @@ calculate_lmdi <- function(
 
   idx <- which(keep_row)
   vars <- .lmdi_needed_vars(identity_info$target_var, specs)
-  keep_cols <- unique(c(group_vars, vars))
-  panel_cols <- c(
-    list(.aid = aid_all[idx], .tid = tid_all[idx]),
-    stats::setNames(lapply(keep_cols, \(nm) data[[nm]][idx]), keep_cols)
-  )
+  panel_cols <- list(.aid = aid_all[idx], .tid = tid_all[idx])
+  cards <- c(.aid = as.integer(n_ag), .tid = as.integer(length(need_key)))
+  for (nm in group_vars) {
+    enc <- .tlcp_lmdi_encode_col(data[[nm]][idx])
+    panel_cols[[nm]] <- enc$id
+    cards[[nm]] <- enc$n
+  }
+  for (nm in setdiff(vars, group_vars)) {
+    panel_cols[[nm]] <- data[[nm]][idx]
+  }
   panel_dt <- tibble::new_tibble(panel_cols, nrow = length(idx))
+  attr(panel_dt, "tlcp_cards") <- cards
 
   n_per <- nrow(periods)
   ap_aid <- rep(seq_len(n_ag), each = n_per)
@@ -1864,6 +2126,70 @@ calculate_lmdi <- function(
     nrow = sum(ok)
   )
   list(panel_dt = panel_dt, ag_tbl = ag_tbl, ap_tbl = ap_tbl)
+}
+
+.tlcp_lmdi_pack_spec <- function(cards, cols) {
+  all_cols <- c(".aid", ".tid", cols)
+  if (is.null(cards) || !all(all_cols %in% names(cards))) {
+    return(NULL)
+  }
+  cs <- as.numeric(cards[all_cols])
+  if (any(cs <= 0)) {
+    return(NULL)
+  }
+  n_slots <- prod(cs)
+  if (!is.finite(n_slots) || n_slots > 4.5e15) {
+    return(NULL)
+  }
+  strides <- c(1, cumprod(cs[-length(cs)]))
+  list(
+    cols = cols,
+    strides = strides,
+    n_slots = n_slots,
+    use_lut = n_slots <= 5e6
+  )
+}
+
+.tlcp_lmdi_pack_key <- function(aid, tid, df, cols, strides, as_int = FALSE) {
+  if (as_int) {
+    key <- aid + as.integer(strides[[2L]]) * (tid - 1L)
+    if (length(cols) > 0L) {
+      for (j in seq_along(cols)) {
+        key <- key + as.integer(strides[[j + 2L]]) * (df[[cols[[j]]]] - 1L)
+      }
+    }
+    return(key)
+  }
+  key <- as.numeric(aid) + strides[[2L]] * (tid - 1L)
+  if (length(cols) > 0L) {
+    for (j in seq_along(cols)) {
+      key <- key + strides[[j + 2L]] * (df[[cols[[j]]]] - 1L)
+    }
+  }
+  key
+}
+
+.tlcp_lmdi_lookup_agg <- function(agg, aid, tid, df) {
+  if (identical(agg$key_mode, "lut")) {
+    k <- .tlcp_lmdi_pack_key(aid, tid, df, agg$cols, agg$strides, as_int = TRUE)
+    return(agg$lut[k])
+  }
+  if (identical(agg$key_mode, "packed")) {
+    k <- .tlcp_lmdi_pack_key(
+      aid,
+      tid,
+      df,
+      agg$cols,
+      agg$strides,
+      as_int = FALSE
+    )
+    return(match(k, agg$u_packed))
+  }
+  q_cols <- c(
+    list(.aid = aid, .tid = tid),
+    if (length(agg$cols) > 0L) unclass(df)[agg$cols] else list()
+  )
+  vctrs::vec_match(tibble::new_tibble(q_cols, nrow = length(aid)), agg$u_keys)
 }
 
 .lmdi_aggregate_all_levels <- function(
@@ -1916,25 +2242,106 @@ calculate_lmdi <- function(
 }
 
 .lmdi_agg_level <- function(panel_dt, cols, vars, is_limit) {
-  keys <- panel_dt[c(".aid", ".tid", cols)]
-  g <- vctrs::vec_group_id(keys)
-  n_g <- attr(g, "n")
-  u_keys <- keys[!duplicated(g), , drop = FALSE]
-
+  n_rows <- nrow(panel_dt)
   n_vars <- length(vars)
-  val_cols <- lapply(vars, function(nm) {
-    v <- as.numeric(panel_dt[[nm]])
-    if (is_limit) {
+  val_mat <- matrix(0, nrow = n_rows, ncol = n_vars)
+  for (j in seq_len(n_vars)) {
+    v <- as.numeric(panel_dt[[vars[[j]]]])
+    if (is_limit && anyNA(v)) {
       v[is.na(v)] <- 0
     }
-    v
-  })
-  val_mat <- matrix(unlist(val_cols, use.names = FALSE), ncol = n_vars)
+    val_mat[, j] <- v
+  }
+
+  pspec <- .tlcp_lmdi_pack_spec(attr(panel_dt, "tlcp_cards"), cols)
+  key_mode <- "vctrs"
+  u_keys <- NULL
+  u_packed <- NULL
+  lut <- NULL
+  strides <- NULL
+
+  if (!is.null(pspec) && pspec$use_lut) {
+    key_mode <- "lut"
+    strides <- pspec$strides
+    n_slots <- as.integer(pspec$n_slots)
+    p_key <- .tlcp_lmdi_pack_key(
+      panel_dt$.aid,
+      panel_dt$.tid,
+      panel_dt,
+      cols,
+      strides,
+      as_int = TRUE
+    )
+    cnt <- tabulate(p_key, nbins = n_slots)
+    if (all(cnt <= 1L)) {
+      # Every key occurs at most once: no rowsum aggregation needed.
+      lut <- rep(NA_integer_, n_slots)
+      lut[p_key] <- seq_len(n_rows)
+      if (!is_limit) {
+        s_mat <- val_mat
+        if (anyNA(s_mat)) {
+          s_mat[is.na(s_mat)] <- 0
+        }
+        return(list(
+          key_mode = key_mode,
+          lut = lut,
+          strides = strides,
+          cols = cols,
+          vars = vars,
+          raw_sum = s_mat
+        ))
+      }
+      is_nz <- val_mat != 0
+      coef_mat <- ifelse(is_nz, val_mat, 1)
+      pow_mat <- ifelse(is_nz, 0, 1)
+      return(list(
+        key_mode = key_mode,
+        lut = lut,
+        strides = strides,
+        cols = cols,
+        vars = vars,
+        raw_sum = val_mat,
+        coef = coef_mat,
+        power = pow_mat
+      ))
+    }
+    u_p <- which(cnt > 0L)
+    n_g <- length(u_p)
+    lut <- rep(NA_integer_, n_slots)
+    lut[u_p] <- seq_len(n_g)
+    g <- lut[p_key]
+    n_vec <- as.numeric(cnt[u_p])
+  } else if (!is.null(pspec)) {
+    key_mode <- "packed"
+    strides <- pspec$strides
+    p_key <- .tlcp_lmdi_pack_key(
+      panel_dt$.aid,
+      panel_dt$.tid,
+      panel_dt,
+      cols,
+      strides,
+      as_int = FALSE
+    )
+    u_packed <- unique(p_key)
+    n_g <- length(u_packed)
+    g <- match(p_key, u_packed)
+    n_vec <- as.numeric(tabulate(g, nbins = n_g))
+  } else {
+    keys <- panel_dt[c(".aid", ".tid", cols)]
+    g <- vctrs::vec_group_id(keys)
+    n_g <- attr(g, "n")
+    u_keys <- keys[!duplicated(g), , drop = FALSE]
+    n_vec <- as.numeric(tabulate(g, nbins = n_g))
+  }
 
   if (!is_limit) {
     s_mat <- rowsum(val_mat, g, reorder = TRUE, na.rm = TRUE)
     return(list(
+      key_mode = key_mode,
       u_keys = u_keys,
+      u_packed = u_packed,
+      lut = lut,
+      strides = strides,
       cols = cols,
       vars = vars,
       raw_sum = s_mat
@@ -1943,7 +2350,6 @@ calculate_lmdi <- function(
 
   s_mat <- rowsum(val_mat, g, reorder = TRUE)
   nz_mat <- rowsum(+(val_mat != 0), g, reorder = TRUE)
-  n_vec <- as.numeric(tabulate(g, nbins = n_g))
   coef_mat <- matrix(NA_real_, nrow = n_g, ncol = n_vars)
   pow_mat <- matrix(NA_real_, nrow = n_g, ncol = n_vars)
   is_nz <- s_mat != 0
@@ -1955,7 +2361,11 @@ calculate_lmdi <- function(
   pow_mat[all_z] <- 1
 
   list(
+    key_mode = key_mode,
     u_keys = u_keys,
+    u_packed = u_packed,
+    lut = lut,
+    strides = strides,
     cols = cols,
     vars = vars,
     raw_sum = s_mat,
@@ -1978,8 +2388,52 @@ calculate_lmdi <- function(
     ))
   }
 
-  d0_keys <- panel_dt[c(".aid", ".tid", group_vars)]
-  d0_u <- d0_keys[!duplicated(vctrs::vec_group_id(d0_keys)), , drop = FALSE]
+  cards <- attr(panel_dt, "tlcp_cards")
+  pspec <- .tlcp_lmdi_pack_spec(cards, group_vars)
+  if (!is.null(pspec) && pspec$use_lut) {
+    n_slots <- as.integer(pspec$n_slots)
+    p_key <- .tlcp_lmdi_pack_key(
+      panel_dt$.aid,
+      panel_dt$.tid,
+      panel_dt,
+      group_vars,
+      pspec$strides,
+      as_int = TRUE
+    )
+    cnt <- tabulate(p_key, nbins = n_slots)
+    if (all(cnt == 1L)) {
+      # Fully balanced Cartesian panel: every (.aid, .tid) has all selector tuples.
+      n_aid <- as.integer(cards[[".aid"]])
+      n_tid <- as.integer(cards[[".tid"]])
+      n_sel <- as.integer(n_slots %/% (n_aid * n_tid))
+      n_work <- n_ap * n_sel
+      work_ap <- rep(seq_len(n_ap), each = n_sel)
+      work_cols <- list(
+        .ap_id = work_ap,
+        .aid = ap_tbl$.aid[work_ap],
+        .t0 = ap_tbl$.t0[work_ap],
+        .tf = ap_tbl$.tf[work_ap]
+      )
+      # Match tidyr::complete order (first group_var slowest, last fastest)
+      # so floating-point summation order stays bit-for-bit identical.
+      each_n <- n_sel
+      times_n <- 1L
+      for (nm in group_vars) {
+        nc <- as.integer(cards[[nm]])
+        each_n <- each_n %/% nc
+        sel_col <- rep(rep(seq_len(nc), each = each_n), times = times_n)
+        work_cols[[nm]] <- rep.int(sel_col, n_ap)
+        times_n <- times_n * nc
+      }
+      return(tibble::new_tibble(work_cols, nrow = n_work))
+    }
+    d0_keep <- !duplicated(p_key)
+    d0_u <- panel_dt[d0_keep, c(".aid", ".tid", group_vars), drop = FALSE]
+  } else {
+    d0_keys <- panel_dt[c(".aid", ".tid", group_vars)]
+    d0_u <- d0_keys[!duplicated(vctrs::vec_group_id(d0_keys)), , drop = FALSE]
+  }
+
   loc <- vctrs::vec_group_loc(d0_u[c(".aid", ".tid")])
   ap_t0_keys <- tibble::new_tibble(
     list(.aid = ap_tbl$.aid, .tid = ap_tbl$.t0),
@@ -2008,16 +2462,14 @@ calculate_lmdi <- function(
 }
 
 .lmdi_match_levels <- function(work, aggs) {
+  w_aid <- work$.aid
+  w_t0 <- work$.t0
+  w_tf <- work$.tf
   stats::setNames(
     lapply(aggs, function(agg) {
-      cols <- agg$cols
-      w0 <- work[c(".aid", ".t0", cols)]
-      names(w0)[2L] <- ".tid"
-      wf <- work[c(".aid", ".tf", cols)]
-      names(wf)[2L] <- ".tid"
       list(
-        i0 = vctrs::vec_match(w0, agg$u_keys),
-        if_ = vctrs::vec_match(wf, agg$u_keys)
+        i0 = .tlcp_lmdi_lookup_agg(agg, w_aid, w_t0, work),
+        if_ = .tlcp_lmdi_lookup_agg(agg, w_aid, w_tf, work)
       )
     }),
     names(aggs)
