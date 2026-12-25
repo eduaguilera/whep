@@ -176,7 +176,8 @@
       shares_pol,
       data,
       alloc_data = alloc_data,
-      grid_pol = grid_pol
+      grid_pol = grid_pol,
+      shares_entered = TRUE
     )
     sp_out[["fert_type"]] <- rep(ft_k, nrow(sp_out))
     sp_out[["method_manure"]] <- rep(mm_k, nrow(sp_out))
@@ -334,12 +335,18 @@
 # it: to crops only when there are no cells, to cells when there are.
 .ni_spread_country_to_crops <- function(
   totals,
-  shares_pol,
+  shares,
   data,
   alloc_data = NULL,
-  grid_pol = NULL
+  grid_pol = NULL,
+  shares_entered = FALSE
 ) {
   tot_in <- .nb_enter_polity(totals)
+  shares_pol <- if (isTRUE(shares_entered)) {
+    shares
+  } else {
+    .nb_enter_polity(shares, legacy = FALSE)$data
+  }
   if (is.null(data$cell_polity)) {
     return(
       spatialize_country_n_to_crops(

@@ -861,3 +861,22 @@ testthat::test_that("FAOSTAT manure helpers preserve restricted provenance and z
   )
   testthat::expect_null(attr(dropped$removed, ".internal.selfref"))
 })
+
+
+testthat::test_that(".ni_spread_country_to_crops accepts legacy area_code shares directly", {
+  totals <- tibble::tibble(year = 2010L, area_code = 10L, n_t = 100)
+  shares <- tibble::tibble(
+    year = 2010L,
+    area_code = 10L,
+    item_cbs_code = c(2511L, 2514L),
+    area_share = c(0.6, 0.4)
+  )
+  out <- whep:::.ni_spread_country_to_crops(
+    totals,
+    shares,
+    data = list(cell_polity = NULL)
+  )
+  testthat::expect_true("area_code" %in% names(out))
+  testthat::expect_false("polity_code" %in% names(out))
+  testthat::expect_equal(out$n_input_t[order(out$item_cbs_code)], c(60, 40))
+})
