@@ -136,8 +136,8 @@ cbs_options(
   published row carries a destiny above its supply or a negative use
   under any setting, and every difference between the settings sits at
   1960 or earlier. Against `"report"`, `"clamp"` moves 766 rows
-  (`other_uses` −0.91 Mt, `food` −1.00 Mt, `domestic_supply` −1.90 Mt)
-  and `"drop"` moves 557 (`other_uses` −3.15 Mt, `domestic_supply` −3.18
+  (`other_uses` -0.91 Mt, `food` -1.00 Mt, `domestic_supply` -1.90 Mt)
+  and `"drop"` moves 557 (`other_uses` -3.15 Mt, `domestic_supply` -3.18
   Mt), against 15,898 Mt of 1950–1960 `other_uses` and 15,411 Mt of
   `food`: at most 0.02%. The +23 Mt and +825 Mt once recorded here were
   whep#1065's negative supplies, which the `"floor"` default now
@@ -153,11 +153,11 @@ cbs_options(
   including `other_uses`, which is not a quantity that can be negative.
 
   Measured on a real 1950–1965 build, 151 rows reconstruct a negative
-  supply totalling −1,015.70 Mt, all in 1950–1960. The cause is
+  supply totalling -1,015.70 Mt, all in 1950–1960. The cause is
   upstream: US tobacco 1951 carries a 117,504,000 t export against
   728,949 t of production, 115,136,000 t of it
   `historical-trade-exports` item 831 (whep#1085). With
-  `hist_trade_scale = "drop"` the count falls to 83 rows worth −6.87 Mt,
+  `hist_trade_scale = "drop"` the count falls to 83 rows worth -6.87 Mt,
   some of which a stock draw can describe.
 
   `"floor"` clamps the reconstruction at zero, the treatment an observed
@@ -169,8 +169,8 @@ cbs_options(
   negative supply and its destinies as computed, which is what every
   build before this default did; against `"floor"` it moves 3,911 rows,
   all in 1950–1960, and the published balance then carries 1,155
-  negative masses worth −1,164.2 Mt, 147 of them `other_uses` worth
-  −883.94 Mt (−3.9% of the 1950–1965 net `other_uses` total of 22,749
+  negative masses worth -1,164.2 Mt, 147 of them `other_uses` worth
+  -883.94 Mt (-3.9% of the 1950–1965 net `other_uses` total of 22,749
   Mt), with `stock_variation` 916 Mt smaller in magnitude. `"abort"`
   refuses to build any range starting before 1961.
 
@@ -231,8 +231,8 @@ cbs_options(
   published, 100.2 Mt used) are divided by 10, 1,126 (2,662.3 Mt) are
   dropped as not a mass and 358 (294.5 Mt) as unexplained; 99.9% of the
   corrected mass is the USA. On a real 1950–1960 build it leaves the
-  same 83 negative reconstructed supplies (−6.87 Mt) as `"drop"`,
-  against 151 (−1,015.70 Mt) under `"report"`, while keeping 103.4 Mt of
+  same 83 negative reconstructed supplies (-6.87 Mt) as `"drop"`,
+  against 151 (-1,015.70 Mt) under `"report"`, while keeping 103.4 Mt of
   repaired trade that `"drop"` discards. The output of every setting
   that builds carries a `hist_trade_scale_log` attribute (absent with
   `.fixed_data`): one row per flagged pin row, with the published and
@@ -288,7 +288,7 @@ cbs_options(
   does not hold after 2013** (whep#1177). On a real 2011–2023 build, 60
   keys above 1 are applied, every one of them in 2014–2023 (oilseed
   cakes and molasses, up to 15.7 for Sesameseed Cake 2016): the round
-  books 2,297 rows with a negative `domestic_supply`, −18.33 Mt in
+  books 2,297 rows with a negative `domestic_supply`, -18.33 Mt in
   total, and the finished balance under `"report"` carries 2.4–4.4 Mt
   more `export` a year than under `"drop"`, 33.6 Mt over 2014–2023,
   which `"drop"` books mostly as `feed`. Of the 77, 50 have no world
@@ -334,7 +334,7 @@ cbs_options(
   1.6 kt against 0.4 kt of world import, Oilseed Cakes, Other from 3.17
   Mt to 2.13 Mt against 1.85 Mt. The step-4 sheet carries no cake or
   molasses production there at all. At 1961–1965 the change is 13 kt
-  gross. `"processed"` moves the same cakes (export −39.3 Mt at
+  gross. `"processed"` moves the same cakes (export -39.3 Mt at
   2014–2023) and differs from `"current"` only on items whose trade step
   7 alone supplies: DDGS (+2.37 Mt of export under `"current"`) and
   Sugarbeet pulp (+0.60 Mt), for which `"processed"` books no export at

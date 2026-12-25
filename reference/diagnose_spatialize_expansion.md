@@ -184,7 +184,7 @@ diag <- diagnose_spatialize_expansion(
   expansion_threshold = 5L
 )
 #> →   Year 2000: 1 rows (alloc 0.01s, cap 0.15s)
-#> →   Year 2000: 2 rows (alloc 0.01s, cap 0.15s)
+#> →   Year 2000: 2 rows (alloc 0.02s, cap 0.16s)
 diag[, c("polity_code", "overflow_none_ha", "area_recovered_ha", "status")]
 #> # A tibble: 1 × 4
 #>   polity_code   overflow_none_ha area_recovered_ha status         
