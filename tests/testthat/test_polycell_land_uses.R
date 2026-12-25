@@ -982,3 +982,841 @@ test_that("spillover fast path handles multi-ring nonforest then forest pools", 
     tolerance = 1e-9
   )
 })
+
+# ---- expanded offline coverage: invariants, edge inputs, and branches -------
+
+test_that("land plus water plus ice equals territory with normalized shares and metadata", {
+  support <- tibble::tribble(
+    ~polycell_id, ~lon, ~lat, ~polity_code,    ~year, ~territory_area_ha,
+    ~land_area_ha, ~water_area_ha, ~ice_area_ha, ~reporting_polity_code,
+    ~reporting_polity_name, ~reporting_polity_has_geometry,
+    "A-X",        0.25, 0.25, "AUS-1901-2025", 2000L, 100,
+    60,            30,             10,           "AUS-1901-2025",
+    "Australia",            TRUE,
+    "A-Y",        0.25, 0.25, "BWA-1966-2025", 2000L, 50,
+    40,            10,             0,            "BWA-1966-2025",
+    "Botswana",             TRUE,
+    "B-X",        0.75, 0.25, "AUS-1901-2025", 2000L, 125,
+    100,           20,             5,            "AUS-1901-2025",
+    "Australia",            TRUE,
+    "U-X",        2.25, 0.25, "AUS-1901-2025", 2000L, 45,
+    30,            10,             5,            "AUS-1901-2025",
+    "Australia",            TRUE
+  )
+  # Unnormalized fractions: cell A sums to 0.80 and cell B sums to 1.25.
+  pattern <- tibble::tribble(
+    ~lon, ~lat, ~year, ~land_use,  ~fraction,
+    0.25, 0.25, 2000L, "cropland", 0.24,
+    0.25, 0.25, 2000L, "grassland", 0.08,
+    0.25, 0.25, 2000L, "urban",    0.04,
+    0.25, 0.25, 2000L, "natural",  0.44,
+    0.75, 0.25, 2000L, "cropland", 0.25,
+    0.75, 0.25, 2000L, "grassland", 0.25,
+    0.75, 0.25, 2000L, "natural",  0.75
+  )
+
+  out <- .plu_run(polycell_support = support, pattern = pattern)
+
+  expect_true(all(!is.na(out$area_ha)))
+  expect_true(all(out$area_ha >= 0))
+  expect_false(any(c("inland_water", "ice", "water") %in% out$land_use))
+
+  recon <- out |>
+    dplyr::summarise(
+      land_sum = sum(.data$area_ha),
+      .by = c("polycell_id", "year")
+    ) |>
+    dplyr::left_join(support, by = c("polycell_id", "year"))
+
+  expect_equal(recon$land_sum, recon$land_area_ha, tolerance = 1e-10)
+  expect_equal(
+    recon$land_sum + recon$water_area_ha + recon$ice_area_ha,
+    recon$territory_area_ha,
+    tolerance = 1e-10
+  )
+  expect_equal(
+    recon$land_sum / recon$land_area_ha,
+    rep(1, nrow(recon)),
+    tolerance = 1e-10
+  )
+
+  # Reporting polity metadata is carried across allocated, residual, and
+  # unclassified rows.
+  expect_true(all(
+    c(
+      "reporting_polity_code",
+      "reporting_polity_name",
+      "reporting_polity_has_geometry"
+    ) %in%
+      names(out)
+  ))
+  ux <- dplyr::filter(out, .data$polycell_id == "U-X")
+  expect_equal(ux$land_use, "unclassified")
+  expect_equal(ux$reporting_polity_name, "Australia")
+  expect_true(ux$reporting_polity_has_geometry)
+})
+
+test_that("interval-keyed support expands via years and scopes injected levels", {
+  interval_sup <- tibble::tribble(
+    ~polycell_id, ~cell_id, ~lon, ~lat, ~polity_code,    ~start_year,
+    ~end_year, ~land_area_ha,
+    "A-1",        1L,       0.25, 0.25, "AUS-1901-2025", 1999L,
+    2002L,     60,
+    "B-1",        2L,       0.75, 0.25, "AUS-1901-2025", 1999L,
+    2002L,     100
+  )
+  pattern <- dplyr::bind_rows(
+    dplyr::mutate(.plu_fx_pattern(), year = 1999L),
+    dplyr::mutate(.plu_fx_pattern(), year = 2000L),
+    dplyr::mutate(.plu_fx_pattern(), year = 2001L)
+  )
+  # Extra out-of-window year (1998) must be filtered out without warning.
+  crop <- tibble::tribble(
+    ~polity_code,    ~year, ~cropland_ha, ~source,
+    "AUS-1901-2025", 1998L, 50,           "fao",
+    "AUS-1901-2025", 2000L, 40,           "fao",
+    "AUS-1901-2025", 2001L, 44,           "fao"
+  )
+  grass <- tibble::tribble(
+    ~polity_code,    ~year, ~impact_u,
+    "AUS-1901-2025", 1998L, 15,
+    "AUS-1901-2025", 2000L, 20,
+    "AUS-1901-2025", 2001L, 22
+  )
+
+  out <- expect_no_warning(whep::build_polycell_land_uses(
+    years = 2000L:2001L,
+    data = .plu_fx_data(
+      polycell_support = interval_sup,
+      pattern = pattern,
+      cropland_level = crop,
+      grassland_level = grass
+    )
+  ))
+
+  expect_setequal(unique(out$year), c(2000L, 2001L))
+  totals <- out |>
+    dplyr::summarise(
+      total = sum(.data$area_ha),
+      .by = c("polycell_id", "year")
+    )
+  expect_equal(
+    totals$total[totals$polycell_id == "A-1"],
+    c(60, 60)
+  )
+  expect_equal(
+    totals$total[totals$polycell_id == "B-1"],
+    c(100, 100)
+  )
+  crop_yr <- out |>
+    dplyr::filter(.data$land_use == "cropland") |>
+    dplyr::summarise(total = sum(.data$area_ha), .by = "year")
+  expect_equal(crop_yr$total[match(c(2000L, 2001L), crop_yr$year)], c(40, 44))
+})
+
+test_that("duplicate pattern rows deduplicate and missing levels stay pattern_only", {
+  dup_pattern <- dplyr::bind_rows(.plu_fx_pattern(), .plu_fx_pattern()[1L:3L, ])
+  expect_identical(.plu_run(pattern = dup_pattern), .plu_run())
+
+  # Drop polity Y's statistical cropland (NA) and grassland (absent).
+  crop <- tibble::tribble(
+    ~polity_code,    ~year, ~cropland_ha, ~source,
+    "AUS-1901-2025", 2000L, 76,           "fao",
+    "BWA-1966-2025", 2000L, NA_real_,     "fao"
+  )
+  grass <- tibble::tribble(
+    ~polity_code,    ~year, ~impact_u,
+    "AUS-1901-2025", 2000L, 13
+  )
+  out <- .plu_run(cropland_level = crop, grassland_level = grass)
+  bwa <- dplyr::filter(
+    out,
+    .data$polity_code == "BWA-1966-2025",
+    .data$land_use %in% c("cropland", "grassland")
+  )
+  expect_true(all(bwa$area_source == "pattern_only"))
+  expect_true(all(bwa$level_source == "luh2"))
+  expect_true(all(bwa$allocation_status == "level_missing"))
+  expect_true(all(is.na(bwa$statistical_pattern_disagreement_ha)))
+  expect_equal(
+    bwa$area_ha[match(c("cropland", "grassland"), bwa$land_use)],
+    c(0.30 * 40, 0.10 * 40)
+  )
+
+  # luh2 grassland source with no grassland rows in pattern still partitions.
+  no_grass_pat <- dplyr::filter(
+    .plu_fx_pattern(),
+    .data$land_use != "grassland"
+  )
+  out_ng <- whep::build_polycell_land_uses(
+    grassland_level_source = "luh2",
+    data = .plu_fx_data(pattern = no_grass_pat)
+  )
+  expect_false("grassland" %in% out_ng$land_use)
+  expect_equal(
+    out_ng |>
+      dplyr::summarise(t = sum(.data$area_ha), .by = "polycell_id") |>
+      dplyr::arrange(.data$polycell_id) |>
+      dplyr::pull("t"),
+    c(60, 40, 100)
+  )
+
+  # luh2 grassland source leaves disagreement NA on grassland rows.
+  out_luh2 <- whep::build_polycell_land_uses(
+    grassland_level_source = "luh2",
+    data = .plu_fx_data()
+  )
+  g_rows <- dplyr::filter(out_luh2, .data$land_use == "grassland")
+  expect_true(all(is.na(g_rows$statistical_pattern_disagreement_ha)))
+})
+
+test_that("temporary meadows handle aggregation, clamping, NA rows, empty cropland, and read failure", {
+  # Multiple rows per polity-year sum; NA rows are ignored.
+  meadows_multi <- tibble::tribble(
+    ~polity_code,    ~year, ~meadow_ha,
+    "AUS-1901-2025", 2000L, 18,
+    "AUS-1901-2025", 2000L, 20,
+    "AUS-1901-2025", 2000L, NA_real_
+  )
+  out_multi <- .plu_run(temporary_meadows = meadows_multi)
+  ax_crop <- out_multi$area_ha[
+    out_multi$polycell_id == "A-X" & out_multi$land_use == "cropland"
+  ]
+  expect_equal(ax_crop, 38 * (18 / 38) + 38 * (6 / 26))
+
+  # All-NA temporary meadows collapse to zero meadows (no shift).
+  meadows_na <- tibble::tribble(
+    ~polity_code,    ~year, ~meadow_ha,
+    "AUS-1901-2025", 2000L, NA_real_
+  )
+  expect_identical(.plu_run(temporary_meadows = meadows_na), .plu_run())
+
+  # Meadow area exceeding cropland level clamps meadow_ha to level_ha in
+  # .plu_split_meadows(); strict partial split keeps both core and meadow rows.
+  crop_in <- tibble::tribble(
+    ~polity_code,    ~year, ~land_use,  ~level_ha, ~level_source,
+    "AUS-1901-2025", 2000L, "cropland", 76,        "fao_cropland"
+  )
+  clamped <- whep:::.plu_split_meadows(
+    crop_in,
+    tibble::tribble(
+      ~polity_code,    ~year, ~meadow_ha,
+      "AUS-1901-2025", 2000L, 500
+    )
+  )
+  expect_equal(clamped$level_ha, 76)
+  expect_equal(clamped$pattern_class, "grassland")
+
+  # Empty cropland table with non-empty meadows hits .plu_split_meadows n == 0L.
+  empty_split <- whep:::.plu_split_meadows(crop_in[0L, ], meadows_multi)
+  expect_equal(nrow(empty_split), 0L)
+  expect_true("pattern_class" %in% names(empty_split))
+
+  # All-duplicated split rows in .plu_collapse_split_dt (only cropland +
+  # grassland patterns with meadow split and no grassland level).
+  sup_one <- .plu_fx_support()[1L, ]
+  pat_two <- tibble::tribble(
+    ~lon, ~lat, ~year, ~land_use,   ~fraction,
+    0.25, 0.25, 2000L, "cropland",  0.30,
+    0.25, 0.25, 2000L, "grassland", 0.20,
+    0.25, 0.25, 2000L, "natural",   0.50
+  )
+  out_all_dup <- .plu_run(
+    polycell_support = sup_one,
+    pattern = pat_two,
+    cropland_level = tibble::tribble(
+      ~polity_code,    ~year, ~cropland_ha, ~source,
+      "AUS-1901-2025", 2000L, 30,           "fao"
+    ),
+    grassland_level = .plu_fx_grassland()[0L, ],
+    temporary_meadows = tibble::tribble(
+      ~polity_code,    ~year, ~meadow_ha,
+      "AUS-1901-2025", 2000L, 10
+    )
+  )
+  expect_equal(
+    out_all_dup$area_ha[out_all_dup$land_use == "cropland"],
+    30
+  )
+  expect_equal(sum(out_all_dup$area_ha), 60)
+
+  # Failed faostat-landuse read returns NULL cleanly without breaking build.
+  testthat::local_mocked_bindings(
+    .read_input = function(...) cli::cli_abort("offline"),
+    .package = "whep"
+  )
+  expect_null(whep:::.plu_read_landuse_item(6633L, years = 2000L))
+})
+
+test_that("empty and all-zero inputs preserve partition invariants and schema", {
+  # 0-row support with zero statistical levels returns a clean 0-row schema.
+  zero_crop <- dplyr::mutate(.plu_fx_cropland(), cropland_ha = 0)
+  zero_grass <- dplyr::mutate(.plu_fx_grassland(), impact_u = 0)
+  out_empty_sup <- .plu_run(
+    polycell_support = .plu_fx_support()[0L, ],
+    cropland_level = zero_crop,
+    grassland_level = zero_grass
+  )
+  expect_equal(nrow(out_empty_sup), 0L)
+  expect_true(all(
+    c("polycell_id", "land_use", "area_ha") %in% names(out_empty_sup)
+  ))
+
+  # 1-row support with 1-class pattern hits <= 1L fast paths cleanly.
+  sup_one <- .plu_fx_support()[1L, ]
+  pat_one <- tibble::tribble(
+    ~lon, ~lat, ~year, ~land_use,  ~fraction,
+    0.25, 0.25, 2000L, "cropland", 0.40,
+    0.25, 0.25, 2000L, "natural",  0.60
+  )
+  out_one <- .plu_run(
+    polycell_support = sup_one,
+    pattern = pat_one,
+    cropland_level = tibble::tribble(
+      ~polity_code,    ~year, ~cropland_ha, ~source,
+      "AUS-1901-2025", 2000L, 25,           "fao"
+    ),
+    grassland_level = .plu_fx_grassland()[0L, ]
+  )
+  expect_equal(sum(out_one$area_ha), 60)
+  expect_equal(out_one$area_ha[out_one$land_use == "cropland"], 25)
+  expect_equal(out_one$area_ha[out_one$land_use == "natural"], 35)
+
+  # 0-row pattern with support reporting metadata and positive levels warns
+  # unplaced and classifies all land as unclassified.
+  sup_meta <- dplyr::mutate(
+    .plu_fx_support(),
+    reporting_polity_code = .data$polity_code,
+    reporting_polity_name = c("Australia", "Botswana", "Australia"),
+    reporting_polity_has_geometry = TRUE
+  )
+  expect_warning(
+    out_no_pat <- .plu_run(
+      polycell_support = sup_meta,
+      pattern = .plu_fx_pattern()[0L, ]
+    ),
+    "could not be placed"
+  )
+  expect_true(all(out_no_pat$land_use == "unclassified"))
+  expect_equal(sum(out_no_pat$area_ha), sum(sup_meta$land_area_ha))
+  expect_true("reporting_polity_name" %in% names(out_no_pat))
+
+  # All-zero pattern across every cell with zero levels produces no warning and
+  # routes every polycell to unclassified.
+  zero_pat <- dplyr::mutate(.plu_fx_pattern(), fraction = 0)
+  out_zero_pat <- expect_no_warning(.plu_run(
+    pattern = zero_pat,
+    cropland_level = zero_crop,
+    grassland_level = zero_grass
+  ))
+  expect_true(all(out_zero_pat$land_use == "unclassified"))
+  expect_equal(sum(out_zero_pat$area_ha), 200)
+})
+
+test_that("pasture backcast skips modern builds and handles missing or unmatched anchors", {
+  # Modern-only build must never invoke .plu_luh2_grassland().
+  testthat::local_mocked_bindings(
+    .plu_luh2_grassland = function() {
+      cli::cli_abort("should not read trend for modern build")
+    },
+    .package = "whep"
+  )
+  out_mod <- .plu_run(luh2_grassland = NULL)
+  expect_equal(sum(out_mod$area_ha), 200)
+
+  # Pre-1961 build with NULL trend read returns grassland without backcast.
+  testthat::local_mocked_bindings(
+    .plu_luh2_grassland = function() NULL,
+    .package = "whep"
+  )
+  sup_1960 <- dplyr::mutate(.plu_fx_support(), year = 1960L)
+  pat_1960 <- dplyr::mutate(.plu_fx_pattern(), year = 1960L)
+  crop_1960 <- dplyr::mutate(.plu_fx_cropland(), year = 1960L)
+  out_null_trend <- expect_no_warning(whep::build_polycell_land_uses(
+    years = 1960L,
+    data = .plu_fx_data(
+      polycell_support = sup_1960,
+      pattern = pat_1960,
+      cropland_level = crop_1960,
+      grassland_level = tibble::tribble(
+        ~polity_code,    ~year, ~impact_u,
+        "AUS-1901-2025", 1961L, 26
+      ),
+      luh2_grassland = NULL
+    )
+  ))
+  g_1960 <- dplyr::filter(out_null_trend, .data$land_use == "grassland")
+  expect_true(all(g_1960$allocation_status == "level_missing"))
+
+  # Edge branches in .plu_backcast_polity().
+  grass_1961 <- tibble::tribble(
+    ~polity_code,    ~year, ~land_use,   ~level_ha, ~level_source,
+    "AUS-1901-2025", 1961L, "grassland", 26,        "faostat_pasture"
+  )
+  # Empty grassland or empty luh2
+  expect_identical(
+    whep:::.plu_backcast_polity(grass_1961[0L, ], .plu_fx_no_trend(), 1961L),
+    grass_1961[0L, ]
+  )
+  # No 1961 anchor in luh2
+  expect_identical(
+    whep:::.plu_backcast_polity(
+      grass_1961,
+      tibble::tibble(polity_code = "AUS-1901-2025", year = 1960L, luh2_ha = 50),
+      1961L
+    ),
+    grass_1961
+  )
+  # Non-overlapping polity in 1961
+  expect_identical(
+    whep:::.plu_backcast_polity(
+      grass_1961,
+      tibble::tibble(
+        polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+        year = c(1960L, 1961L),
+        luh2_ha = c(50, 100)
+      ),
+      1961L
+    ),
+    grass_1961
+  )
+  # No pre-1961 rows in luh2
+  expect_identical(
+    whep:::.plu_backcast_polity(
+      grass_1961,
+      tibble::tibble(
+        polity_code = "AUS-1901-2025",
+        year = 1961L,
+        luh2_ha = 100
+      ),
+      1961L
+    ),
+    grass_1961
+  )
+  # Pre-1961 rows only for an unanchored polity
+  expect_identical(
+    whep:::.plu_backcast_polity(
+      grass_1961,
+      tibble::tribble(
+        ~polity_code,    ~year, ~luh2_ha,
+        "AUS-1901-2025", 1961L, 100,
+        "ESP-1800-2025", 1960L, 50
+      ),
+      1961L
+    ),
+    grass_1961
+  )
+  # Pre-1961 luh2_ha == 0 produces no positive backcast row
+  expect_identical(
+    whep:::.plu_backcast_polity(
+      grass_1961,
+      tibble::tribble(
+        ~polity_code,    ~year, ~luh2_ha,
+        "AUS-1901-2025", 1961L, 100,
+        "AUS-1901-2025", 1960L, 0
+      ),
+      1961L
+    ),
+    grass_1961
+  )
+})
+
+test_that("natural split reader computes nonforest share from raw LUH2 states", {
+  # Normal raw states: cell 1 is 25% nonforest, cell 2 has 0 natural total -> 1.
+  raw_states <- tibble::tribble(
+    ~lon, ~lat, ~land_use, ~fraction,
+    0.25, 0.25, "primf",   0.45,
+    0.25, 0.25, "secdf",   0.15,
+    0.25, 0.25, "primn",   0.15,
+    0.25, 0.25, "secdn",   0.05,
+    0.25, 0.25, "c3ann",   0.20,
+    0.75, 0.25, "primf",   0,
+    0.75, 0.25, "primn",   0
+  )
+  testthat::local_mocked_bindings(
+    .luh2_read_states_source = function(years = NULL) raw_states,
+    .package = "whep"
+  )
+  split <- whep:::.plu_natural_split(NULL, years = 2000L)
+  expect_equal(
+    split$nonforest_share[match(c(0.25, 0.75), split$lon)],
+    c(0.20 / 0.80, 1),
+    tolerance = 1e-12
+  )
+
+  # States without any natural classes return empty tibble.
+  testthat::local_mocked_bindings(
+    .luh2_read_states_source = function(years = NULL) {
+      tibble::tibble(lon = 0.25, lat = 0.25, land_use = "c3ann", fraction = 1)
+    },
+    .package = "whep"
+  )
+  expect_equal(nrow(whep:::.plu_read_natural_split(2000L)), 0L)
+
+  # Failed raw-state read falls back to empty split cleanly.
+  testthat::local_mocked_bindings(
+    .luh2_read_states_source = function(years = NULL) {
+      cli::cli_abort("states unavailable")
+    },
+    .package = "whep"
+  )
+  expect_equal(nrow(whep:::.plu_read_natural_split(2000L)), 0L)
+})
+
+test_that("spillover probe path handles unique keys, duplicate cell keys, multi-polity pools, and max ring", {
+  # 1 donor + 10 receivers at ring 2 (none at ring 1): n_probe = 8 <= n_cart = 10
+  # exercises both ring-1 probe miss and ring-2 fast match() hit.
+  rec_lons <- c(1.25, 1.25, 1.25, 1.25, 1.25, -0.75, -0.75, -0.75, -0.75, -0.75)
+  rec_lats <- c(-0.75, -0.25, 0.25, 0.75, 1.25, -0.75, -0.25, 0.25, 0.75, 1.25)
+  n_rec <- length(rec_lons)
+  sup_grid <- dplyr::bind_rows(
+    tibble::tibble(
+      polycell_id = "D0",
+      lon = 0.25,
+      lat = 0.25,
+      polity_code = "AUS-1901-2025",
+      year = 2000L,
+      land_area_ha = 100
+    ),
+    tibble::tibble(
+      polycell_id = paste0("R", seq_len(n_rec)),
+      lon = rec_lons,
+      lat = rec_lats,
+      polity_code = "AUS-1901-2025",
+      year = 2000L,
+      land_area_ha = 20
+    )
+  )
+  pat_grid <- dplyr::bind_rows(
+    tibble::tribble(
+      ~lon, ~lat, ~year, ~land_use,  ~fraction,
+      0.25, 0.25, 2000L, "cropland", 0.90,
+      0.25, 0.25, 2000L, "natural",  0.10
+    ),
+    tibble::tibble(
+      lon = rep(rec_lons, each = 2L),
+      lat = rep(rec_lats, each = 2L),
+      year = 2000L,
+      land_use = rep(c("cropland", "natural"), times = n_rec),
+      fraction = rep(c(0.05, 0.95), times = n_rec)
+    )
+  )
+  crop_grid <- tibble::tribble(
+    ~polity_code,    ~year, ~cropland_ha, ~source,
+    "AUS-1901-2025", 2000L, 180,          "fao"
+  )
+
+  out_probe <- whep::build_polycell_land_uses(
+    overfull_method = "spillover",
+    data = .plu_fx_data(
+      polycell_support = sup_grid,
+      pattern = pat_grid,
+      cropland_level = crop_grid,
+      grassland_level = .plu_fx_grassland()[0L, ]
+    )
+  )
+  expect_equal(
+    sum(out_probe$area_ha[out_probe$land_use == "cropland"]),
+    180,
+    tolerance = 1e-9
+  )
+  expect_equal(sum(out_probe$unplaceable_statistical_ha), 0)
+  expect_equal(
+    unique(stats::na.omit(out_probe$spillover_max_ring)),
+    2L
+  )
+
+  # Placing one of the 10 receivers at ring 1 exercises the fast match() hit
+  # branch (n_probe = 8 <= n_cart = 10, unique receiver keys).
+  sup_ring1 <- sup_grid
+  sup_ring1$lon[2L] <- 0.75
+  sup_ring1$lat[2L] <- 0.25
+  pat_ring1 <- dplyr::bind_rows(
+    pat_grid,
+    tibble::tribble(
+      ~lon, ~lat, ~year, ~land_use,  ~fraction,
+      0.75, 0.25, 2000L, "cropland", 0.05,
+      0.75, 0.25, 2000L, "natural",  0.95
+    )
+  )
+  out_ring1 <- whep::build_polycell_land_uses(
+    overfull_method = "spillover",
+    data = .plu_fx_data(
+      polycell_support = sup_ring1,
+      pattern = pat_ring1,
+      cropland_level = crop_grid,
+      grassland_level = .plu_fx_grassland()[0L, ]
+    )
+  )
+  expect_equal(
+    sum(out_ring1$area_ha[out_ring1$land_use == "cropland"]),
+    180,
+    tolerance = 1e-9
+  )
+  expect_equal(
+    out_ring1$spillover_max_ring[
+      out_ring1$polycell_id == "R1" & out_ring1$land_use == "cropland"
+    ],
+    1L
+  )
+
+  # Duplicate (polity, lon, lat) receiver key triggers non-unique probe branch.
+  sup_dup_cell <- dplyr::bind_rows(
+    sup_grid,
+    tibble::tibble(
+      polycell_id = "R1_dup",
+      lon = rec_lons[[1L]],
+      lat = rec_lats[[1L]],
+      polity_code = "AUS-1901-2025",
+      year = 2000L,
+      land_area_ha = 20
+    )
+  )
+  out_dup_key <- whep::build_polycell_land_uses(
+    overfull_method = "spillover",
+    data = .plu_fx_data(
+      polycell_support = sup_dup_cell,
+      pattern = pat_grid,
+      cropland_level = crop_grid,
+      grassland_level = .plu_fx_grassland()[0L, ]
+    )
+  )
+  expect_equal(
+    sum(out_dup_key$area_ha[out_dup_key$land_use == "cropland"]),
+    180,
+    tolerance = 1e-9
+  )
+  expect_equal(
+    out_dup_key |>
+      dplyr::summarise(t = sum(.data$area_ha), .by = "polycell_id") |>
+      dplyr::left_join(sup_dup_cell, by = "polycell_id") |>
+      dplyr::summarise(err = max(abs(.data$t - .data$land_area_ha))) |>
+      dplyr::pull("err"),
+    0,
+    tolerance = 1e-9
+  )
+
+  # Max-ring ceiling stops spillover before reaching ring 2 and warns.
+  testthat::local_mocked_bindings(
+    .plu_max_ring = function() 1L,
+    .package = "whep"
+  )
+  expect_warning(
+    out_capped_ring <- whep::build_polycell_land_uses(
+      overfull_method = "spillover",
+      data = .plu_fx_data(
+        polycell_support = sup_grid,
+        pattern = pat_grid,
+        cropland_level = crop_grid,
+        grassland_level = .plu_fx_grassland()[0L, ]
+      )
+    ),
+    "could not place"
+  )
+  expect_gt(sum(out_capped_ring$unplaceable_statistical_ha), 0)
+  expect_equal(
+    sum(out_capped_ring$area_ha[out_capped_ring$area_source == "anchored"]) +
+      sum(out_capped_ring$unplaceable_statistical_ha),
+    180,
+    tolerance = 1e-9
+  )
+})
+
+test_that("spillover handles all-full polities, cross-polity pool mismatch, and empty helper inputs", {
+  # Every polycell in the polity is overfull -> zero spare receiver capacity.
+  sup_full <- tibble::tribble(
+    ~polycell_id, ~lon, ~lat, ~polity_code,    ~year, ~land_area_ha,
+    "F1",         0.25, 0.25, "AUS-1901-2025", 2000L, 50,
+    "F2",         0.75, 0.25, "AUS-1901-2025", 2000L, 50
+  )
+  pat_full <- tibble::tribble(
+    ~lon, ~lat, ~year, ~land_use,  ~fraction,
+    0.25, 0.25, 2000L, "cropland", 0.50,
+    0.25, 0.25, 2000L, "natural",  0.50,
+    0.75, 0.25, 2000L, "cropland", 0.50,
+    0.75, 0.25, 2000L, "natural",  0.50
+  )
+  crop_full <- tibble::tribble(
+    ~polity_code,    ~year, ~cropland_ha, ~source,
+    "AUS-1901-2025", 2000L, 200,          "fao"
+  )
+  expect_warning(
+    out_full <- whep::build_polycell_land_uses(
+      overfull_method = "spillover",
+      data = .plu_fx_data(
+        polycell_support = sup_full,
+        pattern = pat_full,
+        cropland_level = crop_full,
+        grassland_level = .plu_fx_grassland()[0L, ]
+      )
+    ),
+    "could not place"
+  )
+  expect_equal(sum(out_full$unplaceable_statistical_ha), 100)
+  expect_equal(sum(out_full$area_ha), 100)
+
+  # Two polities where polity A has a donor and only forested spare land, while
+  # polity B has non-forested spare land and no donor (hits empty u_d in
+  # non-forest pool, then falls back to forest pool for polity A).
+  sup_mix <- tibble::tribble(
+    ~polycell_id, ~lon, ~lat, ~polity_code,    ~year, ~land_area_ha,
+    "A1",         0.25, 0.25, "AUS-1901-2025", 2000L, 100,
+    "A2",         0.75, 0.25, "AUS-1901-2025", 2000L, 100,
+    "B1",         2.25, 0.25, "BWA-1966-2025", 2000L, 100
+  )
+  pat_mix <- tibble::tribble(
+    ~lon, ~lat, ~year, ~land_use,  ~fraction,
+    0.25, 0.25, 2000L, "cropland", 0.90,
+    0.25, 0.25, 2000L, "natural",  0.10,
+    0.75, 0.25, 2000L, "cropland", 0.10,
+    0.75, 0.25, 2000L, "natural",  0.90,
+    2.25, 0.25, 2000L, "cropland", 0.10,
+    2.25, 0.25, 2000L, "natural",  0.90
+  )
+  split_mix <- tibble::tribble(
+    ~lon, ~lat, ~nonforest_share,
+    0.25, 0.25, 0,
+    0.75, 0.25, 0,
+    2.25, 0.25, 1
+  )
+  crop_mix <- tibble::tribble(
+    ~polity_code,    ~year, ~cropland_ha, ~source,
+    "AUS-1901-2025", 2000L, 160,          "fao",
+    "BWA-1966-2025", 2000L, 10,           "fao"
+  )
+  out_mix <- whep::build_polycell_land_uses(
+    overfull_method = "spillover",
+    data = .plu_fx_data(
+      polycell_support = sup_mix,
+      pattern = pat_mix,
+      cropland_level = crop_mix,
+      grassland_level = .plu_fx_grassland()[0L, ],
+      natural_split = split_mix
+    )
+  )
+  expect_equal(
+    sum(out_mix$area_ha[
+      out_mix$polity_code == "AUS-1901-2025" & out_mix$land_use == "cropland"
+    ]),
+    160,
+    tolerance = 1e-9
+  )
+  expect_equal(
+    out_mix$area_ha[
+      out_mix$polycell_id == "B1" & out_mix$land_use == "cropland"
+    ],
+    10
+  )
+
+  # Cap keeps pattern-only urban intact when scaling anchored classes.
+  out_cap <- whep::build_polycell_land_uses(
+    data = .plu_fx_overfull(),
+    overfull_method = "cap"
+  )
+  ax_urb <- out_cap$area_ha[
+    out_cap$polycell_id == "A-X" & out_cap$land_use == "urban"
+  ]
+  expect_equal(ax_urb, 0.05 * 60)
+
+  # Direct edge guards on spillover helpers.
+  empty_alloc <- tibble::tibble(
+    polycell_id = character(0L),
+    year = integer(0L),
+    land_use = character(0L),
+    polity_code = character(0L),
+    lon = numeric(0L),
+    lat = numeric(0L),
+    area_ha = numeric(0L),
+    area_source = character(0L)
+  )
+  empty_ov <- tibble::tibble(
+    polycell_id = "NONE",
+    year = 2000L,
+    excess_ha = 10
+  )
+  expect_equal(nrow(whep:::.plu_donor_excess(empty_alloc, empty_ov)), 0L)
+  rec_empty_alloc <- whep:::.plu_receiver_capacity(
+    empty_alloc,
+    .plu_fx_support(),
+    list(natural_split = .plu_fx_no_split()),
+    2000L
+  )
+  expect_equal(rec_empty_alloc$free_nonforest, c(60, 40, 100))
+  empty_don <- whep:::.plu_donor_excess(empty_alloc, empty_ov)
+  res_zero_don <- whep:::.plu_spill_rings(
+    empty_don,
+    rec_empty_alloc,
+    empty_alloc[, c("polycell_id", "year", "land_use")]
+  )
+  expect_equal(nrow(res_zero_don$received), 0L)
+  expect_equal(nrow(res_zero_don$unplaced), 0L)
+  expect_identical(
+    whep:::.plu_apply_donor_excess(empty_alloc, empty_don),
+    empty_alloc
+  )
+  expect_equal(
+    whep:::.plu_reachable_idx(1L, c(0, 0), list(n_lu = 1L)),
+    integer(0L)
+  )
+})
+
+test_that("default reader wiring via mocked readers matches injected data", {
+  testthat::local_mocked_bindings(
+    read_polycell_support = function() .plu_fx_support(),
+    read_luh2_landuse = function(resolution = "grid", years = NULL) {
+      .plu_fx_pattern()
+    },
+    get_arable_permanent_land = function(years = NULL) .plu_fx_cropland(),
+    build_grassland_land_extension = function(source = "faostat_pasture") {
+      .plu_fx_grassland()
+    },
+    .plu_read_landuse_item = function(item_code, years) NULL,
+    .luh2_read_states_source = function(years = NULL) NULL,
+    .package = "whep"
+  )
+
+  from_readers <- whep::build_polycell_land_uses(years = 2000L)
+  expect_identical(from_readers, .plu_run())
+})
+
+test_that("input validation aborts on invalid args, negative land, and missing columns", {
+  expect_error(
+    whep::build_polycell_land_uses(grassland_level_source = "invalid"),
+    class = "rlang_error"
+  )
+
+  neg_sup <- .plu_fx_support()
+  neg_sup$land_area_ha[1L] <- -10
+  expect_error(
+    .plu_run(polycell_support = neg_sup),
+    "missing or negative"
+  )
+
+  expect_error(
+    .plu_run(pattern = dplyr::select(.plu_fx_pattern(), -"fraction")),
+    "fraction"
+  )
+  expect_error(
+    .plu_run(
+      cropland_level = dplyr::select(.plu_fx_cropland(), -"cropland_ha")
+    ),
+    "cropland_ha"
+  )
+  expect_error(
+    .plu_run(grassland_level = dplyr::select(.plu_fx_grassland(), -"impact_u")),
+    "impact_u"
+  )
+  expect_error(
+    whep::build_polycell_land_uses(
+      data = .plu_fx_data(
+        cropland_level = dplyr::mutate(
+          .plu_fx_cropland(),
+          cropland_ha = c(200, 6)
+        ),
+        natural_split = tibble::tibble(lon = 0.25, lat = 0.25)
+      ),
+      overfull_method = "spillover"
+    ),
+    "nonforest_share"
+  )
+})

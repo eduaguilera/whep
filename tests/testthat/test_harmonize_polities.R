@@ -588,3 +588,511 @@ testthat::test_that("harmonize_polity_keys deduplicated path matches scalar and 
   )
   testthat::expect_invisible(whep::validate_polity_keys(out_big$polity_code))
 })
+
+# ---- expanded offline coverage: split/merge, precedence, branches -----------
+
+testthat::test_that("historical split and merge harmonization conserves mass and retains unmapped NA", {
+  panel <- tibble::tribble(
+    ~area,            ~year, ~mass_kt,
+    "West Germany",   1989L,  60,
+    "East Germany",   1989L,  40,
+    "Germany",        1991L, 100,
+    "Sudan",          2010L,  80,
+    "Sudan",          2012L,  55,
+    "South Sudan",    2012L,  25,
+    "Czechoslovakia", 1990L,  50,
+    "Czechia",        1994L,  32,
+    "Slovakia",       1994L,  18,
+    "World",          2010L, 999,
+    "Atlantis",       2010L,   7
+  )
+
+  # Flag mode + keep retains every row and conserves 100% of total mass per
+  # year across resolved, aggregate, and unmatched partitions.
+  flagged <- whep::harmonize_polity_keys(
+    panel,
+    unmatched = "keep",
+    aggregates = "flag"
+  )
+  testthat::expect_equal(nrow(flagged), nrow(panel))
+  testthat::expect_equal(
+    flagged$polity_code,
+    c(
+      "F78-1949-1990",
+      "F77-1949-1990",
+      "DEU-1990-2025",
+      "SUD-1956-2011",
+      "SDN-2011-2025",
+      "SSD-2011-2025",
+      "F51-1947-1993",
+      "CZE-1993-2025",
+      "SVK-1993-2025",
+      NA_character_,
+      NA_character_
+    )
+  )
+  testthat::expect_equal(
+    flagged$harmonize_status,
+    c(rep("resolved", 9L), "aggregate", "unmatched")
+  )
+  testthat::expect_true(all(is.na(flagged$drop_reason[seq_len(9L)])))
+  testthat::expect_equal(flagged$drop_reason[10L], "world_total")
+  testthat::expect_true(is.na(flagged$drop_reason[11L]))
+
+  # Per-year mass conservation across split/merge transitions.
+  by_yr_in <- panel |>
+    dplyr::summarise(tot = sum(.data$mass_kt), .by = "year")
+  by_yr_out <- flagged |>
+    dplyr::summarise(tot = sum(.data$mass_kt), .by = "year")
+  testthat::expect_equal(by_yr_out, by_yr_in)
+  testthat::expect_equal(
+    sum(flagged$mass_kt[
+      flagged$polity_code %in% c("F78-1949-1990", "F77-1949-1990")
+    ]),
+    sum(flagged$mass_kt[flagged$polity_code %in% "DEU-1990-2025"])
+  )
+  testthat::expect_equal(
+    sum(flagged$mass_kt[flagged$polity_code %in% "SUD-1956-2011"]),
+    sum(flagged$mass_kt[
+      flagged$polity_code %in% c("SDN-2011-2025", "SSD-2011-2025")
+    ])
+  )
+  testthat::expect_equal(
+    sum(flagged$mass_kt[flagged$polity_code %in% "F51-1947-1993"]),
+    sum(flagged$mass_kt[
+      flagged$polity_code %in% c("CZE-1993-2025", "SVK-1993-2025")
+    ])
+  )
+
+  # Drop mode + warn drops only aggregates, retains unmapped NA with its mass,
+  # and warns with whep_warn_unmatched_polity.
+  dropped <- NULL
+  testthat::expect_warning(
+    dropped <- suppressMessages(whep::harmonize_polity_keys(
+      panel,
+      unmatched = "warn",
+      aggregates = "drop"
+    )),
+    class = "whep_warn_unmatched_polity"
+  )
+  testthat::expect_equal(nrow(dropped), nrow(panel) - 1L)
+  testthat::expect_equal(
+    sum(dropped$mass_kt),
+    sum(panel$mass_kt) - 999
+  )
+  testthat::expect_true(is.na(dropped$polity_code[dropped$area == "Atlantis"]))
+  testthat::expect_equal(dropped$mass_kt[dropped$area == "Atlantis"], 7)
+})
+
+testthat::test_that("alias precedence, span ranking, minimal schemas, and per-row source work", {
+  # Step 2 (custom aliases) runs BEFORE Step 3 (drop_aggregates).
+  override_agg <- tibble::tibble(
+    area = c("Other", "World"),
+    year = c(2000L, 2000L)
+  )
+  out_ov <- suppressMessages(whep::harmonize_polity_keys(
+    override_agg,
+    aliases = c("Other" = "ESP-1800-2025")
+  ))
+  testthat::expect_equal(out_ov$polity_code, "ESP-1800-2025")
+  testthat::expect_equal(attr(out_ov, "polity_drop_log")$raw_label, "World")
+
+  # Priority & span ranking in .harm_match_aliases():
+  # narrow year span beats wide span; year+source > year > source > unscoped;
+  # open-ended year bounds work; per-row source vector slices per row.
+  al_rank <- tibble::tribble(
+    ~source_label, ~source,      ~year_start, ~year_end,   ~polity_code,
+    "Realm",       NA_character_, NA_integer_, NA_integer_, "FRA-1919-2025",
+    "Realm",       "src_a",       NA_integer_, NA_integer_, "USA-1959-2025",
+    "Realm",       NA_character_, 1980L,       2020L,       "ESP-1800-2025",
+    "Realm",       NA_character_, 1995L,       2005L,       "AUS-1901-2025",
+    "Realm",       "src_a",       1995L,       2005L,       "BWA-1966-2025",
+    "OpenLo",      NA_character_, 1990L,       NA_integer_, "ESP-1800-2025",
+    "OpenHi",      NA_character_, NA_integer_, 2010L,       "FRA-1919-2025"
+  )
+  tbl_rank <- tibble::tribble(
+    ~area,    ~year,
+    "Realm",  2000L,
+    "Realm",  2000L,
+    "Realm",  2015L,
+    "Realm",  1970L,
+    "Realm",  1970L,
+    "OpenLo", 2000L,
+    "OpenHi", 2000L
+  )
+  src_vec <- c(
+    "src_a",
+    "src_b",
+    "src_b",
+    "src_a",
+    "src_b",
+    NA_character_,
+    NA_character_
+  )
+  out_rank <- whep::harmonize_polity_keys(
+    tbl_rank,
+    source = src_vec,
+    aliases = al_rank
+  )
+  testthat::expect_equal(
+    out_rank$polity_code,
+    c(
+      "BWA-1966-2025",
+      "AUS-1901-2025",
+      "ESP-1800-2025",
+      "USA-1959-2025",
+      "FRA-1919-2025",
+      "ESP-1800-2025",
+      "FRA-1919-2025"
+    )
+  )
+
+  # Minimal 2-column data-frame aliases (no source/year_start/year_end).
+  al_min <- tibble::tibble(
+    source_label = "TinyLand",
+    polity_code = "ESP-1800-2025"
+  )
+  out_min <- whep::harmonize_polity_keys(
+    tibble::tibble(area = "TinyLand", year = 2000L),
+    aliases = al_min
+  )
+  testthat::expect_equal(out_min$polity_code, "ESP-1800-2025")
+
+  # Agreeing duplicate normalised keys in vector aliases deduplicate cleanly.
+  out_dup_ok <- whep::harmonize_polity_keys(
+    tibble::tibble(area = "Foo", year = 2000L),
+    aliases = c("Foo!" = "ESP-1800-2025", "foo" = "ESP-1800-2025")
+  )
+  testthat::expect_equal(out_dup_ok$polity_code, "ESP-1800-2025")
+
+  # Empty vector and 0-row data-frame aliases are accepted cleanly.
+  spain_tbl <- tibble::tibble(area = "Spain", year = 2000L)
+  testthat::expect_equal(
+    whep::harmonize_polity_keys(spain_tbl, aliases = character(0L))$polity_code,
+    "ESP-1800-2025"
+  )
+  testthat::expect_equal(
+    whep::harmonize_polity_keys(
+      spain_tbl,
+      aliases = tibble::tibble(
+        source_label = character(0L),
+        polity_code = character(0L)
+      )
+    )$polity_code,
+    "ESP-1800-2025"
+  )
+})
+
+testthat::test_that("deduplicated packaged path (>64 rows) matches scalar across source and year modes", {
+  # All rows must reach .harm_step_packaged() (> 64 rows), so avoid canonical
+  # codes, aggregates, and custom aliases.
+  base <- tibble::tribble(
+    ~area,        ~year, ~src,
+    "Spain",      2000L, "lassaletta-grassland-share",
+    "Cape Verde", 1970L, "lassaletta-grassland-share",
+    "Cape Verde", 1990L, "lassaletta-grassland-share",
+    "Germany",    1970L, "other_src",
+    "Germany",    2000L, "other_src"
+  )
+  big <- base[rep(seq_len(nrow(base)), times = 15L), ] # 75 rows > 64
+
+  # 1. Per-row source vector
+  s_vec <- whep::harmonize_polity_keys(base, source = base$src)
+  b_vec <- whep::harmonize_polity_keys(big, source = big$src)
+  testthat::expect_identical(
+    b_vec$polity_code,
+    rep(s_vec$polity_code, times = 15L)
+  )
+
+  # 2. Scalar source
+  s_one <- whep::harmonize_polity_keys(
+    base,
+    source = "lassaletta-grassland-share"
+  )
+  b_one <- whep::harmonize_polity_keys(
+    big,
+    source = "lassaletta-grassland-share"
+  )
+  testthat::expect_identical(
+    b_one$polity_code,
+    rep(s_one$polity_code, times = 15L)
+  )
+
+  # 3. NULL source
+  base_no_src <- tibble::tibble(
+    area = c("Spain", "Germany", "Germany"),
+    year = c(2000L, 1970L, 2000L)
+  )
+  big_no_src <- base_no_src[rep(seq_len(nrow(base_no_src)), times = 25L), ] # 75
+  s_null <- whep::harmonize_polity_keys(base_no_src)
+  b_null <- whep::harmonize_polity_keys(big_no_src)
+  testthat::expect_identical(
+    b_null$polity_code,
+    rep(s_null$polity_code, times = 25L)
+  )
+
+  # 4. Yearless (> 64 rows, years = NULL)
+  base_yl <- tibble::tibble(area = c("Spain", "United States of America"))
+  big_yl <- base_yl[rep(seq_len(2L), times = 35L), , drop = FALSE] # 70
+  s_yl <- whep::harmonize_polity_keys(base_yl)
+  b_yl <- whep::harmonize_polity_keys(big_yl)
+  testthat::expect_identical(
+    b_yl$polity_code,
+    rep(s_yl$polity_code, times = 35L)
+  )
+
+  # Restricted provenance propagates through flag, 0-row, and all-aggregate outputs.
+  r_empty <- tibble::tibble(
+    area = character(0L),
+    year = integer(0L),
+    data_access = character(0L)
+  ) |>
+    whep::whep_carry_access(
+      whep::whep_carry_access(tibble::tibble(x = 1, data_access = "restricted"))
+    )
+  out_r_empty <- whep::harmonize_polity_keys(r_empty)
+  testthat::expect_identical(whep::whep_data_access(out_r_empty), "restricted")
+
+  r_agg <- tibble::tibble(
+    area = c("World", "Spain"),
+    year = c(2000L, 2000L),
+    data_access = "restricted"
+  ) |>
+    whep::whep_carry_access()
+  out_r_flag <- whep::harmonize_polity_keys(r_agg, aggregates = "flag")
+  testthat::expect_identical(whep::whep_data_access(out_r_flag), "restricted")
+})
+
+testthat::test_that("drop-list edge forms, missing blank rules, and all-NA logical columns behave cleanly", {
+  # Empty extra returns default unchanged.
+  base_drops <- whep::polity_aggregate_drop_list()
+  testthat::expect_identical(
+    whep::polity_aggregate_drop_list(extra = character(0L)),
+    base_drops
+  )
+  testthat::expect_identical(
+    whep::polity_aggregate_drop_list(
+      extra = tibble::tibble(label = character(0L))
+    ),
+    base_drops
+  )
+
+  # Unnamed character vector and blank/NA reasons default to "user_aggregate";
+  # overriding a default entry replaces it without duplication.
+  ext_un <- whep::polity_aggregate_drop_list(extra = c("My Bloc", "Other Bloc"))
+  testthat::expect_equal(
+    ext_un$reason[ext_un$label %in% c("My Bloc", "Other Bloc")],
+    c("user_aggregate", "user_aggregate")
+  )
+  ext_ov <- whep::polity_aggregate_drop_list(
+    extra = c(
+      "Africa" = "custom_continent",
+      "AFRICA" = "custom_override",
+      "BlankReason" = ""
+    )
+  )
+  testthat::expect_equal(
+    sum(whep:::.norm_polity_label(ext_ov$label) == "africa", na.rm = TRUE),
+    1L
+  )
+  testthat::expect_equal(
+    ext_ov$reason[ext_ov$label == "AFRICA" & !is.na(ext_ov$label)],
+    "custom_override"
+  )
+  testthat::expect_equal(
+    ext_ov$reason[ext_ov$label == "BlankReason" & !is.na(ext_ov$label)],
+    "user_aggregate"
+  )
+
+  # 1-column df drop_aggregates fills default reason/source; 0-row disables drops.
+  out_1col <- suppressMessages(whep::harmonize_polity_keys(
+    tibble::tibble(area = c("Spain", "CustomAgg"), year = c(2000L, 2000L)),
+    drop_aggregates = tibble::tibble(label = "CustomAgg")
+  ))
+  testthat::expect_equal(out_1col$polity_code, "ESP-1800-2025")
+  testthat::expect_equal(attr(out_1col, "polity_drop_log")$reason, "aggregate")
+  testthat::expect_equal(attr(out_1col, "polity_drop_log")$source, "user")
+
+  testthat::expect_error(
+    whep::harmonize_polity_keys(
+      tibble::tibble(area = "Africa", year = 2000L),
+      drop_aggregates = tibble::tibble(label = character(0L))
+    ),
+    class = "whep_error_unmatched_polity"
+  )
+
+  # drop_aggregates without a blank/NA entry sends NA and "" to unmatched gate.
+  err_na <- testthat::expect_error(
+    whep::harmonize_polity_keys(
+      tibble::tibble(
+        area = c("Spain", NA_character_, ""),
+        year = rep(2000L, 3L)
+      ),
+      drop_aggregates = c("Africa")
+    ),
+    class = "whep_error_unmatched_polity"
+  )
+  testthat::expect_setequal(err_na$unmatched_labels, c("", "<NA>"))
+
+  # All-NA logical label_col and all-NA logical year_col coerce cleanly.
+  na_lbl_tbl <- tibble::tibble(area = c(NA, NA), year = c(2000L, 2000L))
+  out_na_lbl <- suppressMessages(whep::harmonize_polity_keys(na_lbl_tbl))
+  testthat::expect_equal(nrow(out_na_lbl), 0L)
+  testthat::expect_equal(
+    attr(out_na_lbl, "polity_drop_log")$reason,
+    "missing_or_blank"
+  )
+
+  na_yr_tbl <- tibble::tibble(
+    area = c("Spain", "ESP-1800-2025"),
+    year = c(NA, NA)
+  )
+  out_na_yr <- whep::harmonize_polity_keys(na_yr_tbl)
+  testthat::expect_equal(
+    out_na_yr$polity_code,
+    c("ESP-1800-2025", "ESP-1800-2025")
+  )
+})
+
+testthat::test_that("validation guards reject malformed arguments in harmonize_polity_keys and validate_polity_keys", {
+  spain <- tibble::tibble(area = "Spain", year = 2000L)
+
+  # harmonize_polity_keys string/arg checks
+  testthat::expect_error(
+    whep::harmonize_polity_keys(spain, unmatched = "nope"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::harmonize_polity_keys(spain, aggregates = "nope"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::harmonize_polity_keys(spain, polity_col = ""),
+    "non-empty single character string"
+  )
+  testthat::expect_error(
+    whep::harmonize_polity_keys(spain, drop_log_path = 123),
+    "non-empty single character string"
+  )
+
+  # Column-name evaluation branches (NULL, bad type, erroring expr, unbound sym,
+  # symbol bound to non-string, symbol bound to NULL, expr returning NULL).
+  testthat::expect_error(
+    whep::harmonize_polity_keys(spain, label_col = NULL),
+    "must be a column name"
+  )
+  testthat::expect_error(
+    whep::harmonize_polity_keys(spain, label_col = 123),
+    "must be a column name"
+  )
+  testthat::expect_error(
+    whep::harmonize_polity_keys(spain, label_col = stop("boom")),
+    "must be a column name"
+  )
+  testthat::expect_error(
+    whep::harmonize_polity_keys(spain, label_col = no_such_col_xyz),
+    class = "whep_missing_column"
+  )
+  bad_var <- 123
+  testthat::expect_error(
+    whep::harmonize_polity_keys(spain, label_col = bad_var),
+    class = "whep_missing_column"
+  )
+  null_yr <- NULL
+  testthat::expect_equal(
+    whep::harmonize_polity_keys(spain, year_col = null_yr)$polity_code,
+    "ESP-1800-2025"
+  )
+  testthat::expect_equal(
+    whep::harmonize_polity_keys(
+      spain,
+      year_col = (function() NULL)()
+    )$polity_code,
+    "ESP-1800-2025"
+  )
+
+  # reference_year, year_col type, source type
+  testthat::expect_error(
+    whep::harmonize_polity_keys(
+      tibble::tibble(area = "Spain"),
+      reference_year = 2000.5
+    ),
+    "single finite integer"
+  )
+  testthat::expect_error(
+    whep::harmonize_polity_keys(
+      tibble::tibble(area = "Spain"),
+      reference_year = NA_integer_
+    ),
+    "single finite integer"
+  )
+  testthat::expect_error(
+    whep::harmonize_polity_keys(tibble::tibble(area = "Spain", year = "2000")),
+    "must contain integer years"
+  )
+  testthat::expect_error(
+    whep::harmonize_polity_keys(spain, source = 123),
+    "character vector"
+  )
+
+  # aliases validation branches
+  testthat::expect_error(
+    whep::harmonize_polity_keys(spain, aliases = 123),
+    "named character vector"
+  )
+  testthat::expect_error(
+    whep::harmonize_polity_keys(spain, aliases = c("ESP-1800-2025")),
+    "named vector"
+  )
+  testthat::expect_error(
+    whep::harmonize_polity_keys(spain, aliases = c("!!!" = "ESP-1800-2025")),
+    "non-empty label"
+  )
+  testthat::expect_error(
+    whep::harmonize_polity_keys(
+      spain,
+      aliases = tibble::tibble(source_label = "X")
+    ),
+    "missing required column"
+  )
+  testthat::expect_error(
+    whep::harmonize_polity_keys(
+      spain,
+      aliases = tibble::tibble(
+        source_label = "!!!",
+        polity_code = "ESP-1800-2025"
+      )
+    ),
+    "non-missing and"
+  )
+
+  # drop_aggregates validation branches
+  testthat::expect_error(
+    whep::harmonize_polity_keys(spain, drop_aggregates = 123),
+    "data frame, a character vector"
+  )
+  testthat::expect_error(
+    whep::harmonize_polity_keys(
+      spain,
+      drop_aggregates = tibble::tibble(reason = "continent")
+    ),
+    "label"
+  )
+
+  # validate_polity_keys flag, missing column, and all-NA character vector
+  testthat::expect_error(
+    whep::validate_polity_keys("ESP-1800-2025", allow_na = NA),
+    "TRUE"
+  )
+  testthat::expect_error(
+    whep::validate_polity_keys("ESP-1800-2025", check_registry = "yes"),
+    "TRUE"
+  )
+  testthat::expect_error(
+    whep::validate_polity_keys(spain, polity_col = "missing_col"),
+    class = "whep_missing_column"
+  )
+  testthat::expect_invisible(
+    whep::validate_polity_keys(c(NA_character_, NA_character_), allow_na = TRUE)
+  )
+})
