@@ -678,37 +678,6 @@ build_livestock_nutrient_flows <- function(
   )
 }
 
-.cell_cropland_weight <- function(crops, alloc_methods) {
-  if (is.null(crops) || nrow(crops) == 0L) {
-    return(tibble::new_tibble(
-      list(
-        year = integer(),
-        territory = character(),
-        sub_territory = character(),
-        crop_wt = numeric()
-      ),
-      nrow = 0L
-    ))
-  }
-  opt <- .allocate_options(alloc_methods)
-  by_cols <- c("year", "territory", "sub_territory")
-  if (
-    identical(opt$cap_method, "fixed_ceiling") &&
-      rlang::has_name(crops, "crop_area_ha")
-  ) {
-    norm_c <- .ma_norm_sub(crops)
-    dt <- data.table::setDT(as.list(norm_c[c(by_cols, "crop_area_ha")]))
-    agg <- dt[, .(crop_wt = sum(crop_area_ha)), by = by_cols]
-  } else {
-    cl <- .prepare_crop_layer(crops, opt)
-    dt <- data.table::setDT(as.list(cl[c(by_cols, "cap_n")]))
-    agg <- dt[, .(crop_wt = sum(cap_n)), by = by_cols]
-  }
-  data.table::setDF(agg)
-  attr(agg, ".internal.selfref") <- NULL
-  tibble::new_tibble(agg, nrow = nrow(agg))
-}
-
 # Replace each source cell's retained surplus with the transport outcome:
 # manure delivered to neighbours, plus the un-transportable remainder disposed
 # locally per the caller's disposal method.

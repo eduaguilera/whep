@@ -1054,14 +1054,6 @@ calculate_critical_n <- function(
   })
 }
 
-# One row per cell and land-use scope with a critical value. `"all"` sums the
-# two land uses where each has one; a cell holding only one of them carries
-# that one's value.
-.critn_long <- function(p, ara, igl, threshold) {
-  bound <- data.table::rbindlist(.critn_long_parts(p, ara, igl, threshold))
-  tibble::new_tibble(as.list(bound), nrow = nrow(bound))
-}
-
 .critn_all_scope <- function(ara, igl) {
   area <- .critn_add(
     .critn_ifelse(ara$defined, ara$area, NA_real_),

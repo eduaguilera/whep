@@ -136,17 +136,6 @@ split_manure_management <- function(excretion, options = list()) {
   invisible(NULL)
 }
 
-# Attach the MMS shares to the excretion rows, one row per (input row, MMS).
-# "regional_default" gives every territory the Global rows. "region_specific"
-# resolves each territory's region and hands it to the shared resolver below.
-.attach_mms_shares <- function(rows, source, shares = "gleam_2_0") {
-  if (identical(source, "regional_default")) {
-    return(.resolve_mms_shares(rows, shares = shares))
-  }
-  rows$mms_region <- .mms_region_of(rows$territory)
-  .resolve_mms_shares(rows, "mms_region", shares = shares)
-}
-
 # The `mms_shares` option, validated against the `source` column of the
 # shipped table rather than a hardcoded list, so a variant added to the data
 # becomes selectable without a second edit here.
@@ -790,23 +779,6 @@ apply_management_losses <- function(split, options = list()) {
     }
   }
   val
-}
-
-# Bedding carbon and nitrogen are optional: a split that never met
-# add_manure_bedding() carries neither column and must come out of this
-# function with exactly the numbers it had before bedding existed. Zero is the
-# right fill here and only here -- it is a declared absence, stamped on every
-# row by method_bedding_c, not a measurement that went missing.
-.attach_bedding_streams <- function(split) {
-  split |>
-    ensure_columns(
-      tibble::tibble(n_bedding = numeric(), c_bedding = numeric()),
-      defaults = list(n_bedding = 0, c_bedding = 0)
-    ) |>
-    dplyr::mutate(
-      n_bedding = tidyr::replace_na(.data$n_bedding, 0),
-      c_bedding = tidyr::replace_na(.data$c_bedding, 0)
-    )
 }
 
 # How much of the stream's excreta carbon-loss fraction the bedding carbon

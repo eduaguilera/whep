@@ -383,13 +383,3 @@ population_source_reach <- function(
   out <- tibble::new_tibble(cols, nrow = length(idx))
   list(data = out, has_area = has_area, legacy_col = legacy_col)
 }
-
-.reach_iso3_label <- function(polity_code, reached) {
-  label <- vapply(
-    polity_code,
-    \(code) paste(reached[[code]], collapse = ", "),
-    character(1),
-    USE.NAMES = FALSE
-  )
-  dplyr::na_if(label, "")
-}

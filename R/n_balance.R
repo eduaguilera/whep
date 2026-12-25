@@ -1590,38 +1590,6 @@ build_nitrogen_balance <- function(
   )
 }
 
-.nbs_spread_weights <- function(seq_n, weights, key, cell_key) {
-  if (nrow(weights) == 0L) {
-    return(
-      tibble::as_tibble(weights[0L, key, drop = FALSE]) |>
-        dplyr::mutate(som_sequestration_n_t = double())
-    )
-  }
-  indexed <- dplyr::mutate(seq_n, .nbs_id = dplyr::row_number())
-  joined <- dplyr::inner_join(
-    indexed,
-    weights,
-    by = cell_key,
-    relationship = "one-to-many"
-  )
-  if (nrow(joined) == 0L) {
-    return(
-      tibble::as_tibble(weights[0L, key, drop = FALSE]) |>
-        dplyr::mutate(som_sequestration_n_t = double())
-    )
-  }
-  dt <- data.table::setDT(list(
-    .nbs_id = joined$.nbs_id,
-    area_ha = as.double(joined$area_ha)
-  ))
-  tot <- dt[, lapply(.SD, sum), by = ".nbs_id", .SDcols = "area_ha"]
-  denom <- tot[["area_ha"]][match(joined$.nbs_id, tot[[".nbs_id"]])]
-  joined$som_sequestration_n_t <- joined$som_sequestration_n_t *
-    joined$area_ha /
-    denom
-  dplyr::select(joined, dplyr::all_of(c(key, "som_sequestration_n_t")))
-}
-
 .nbs_inform_legacy_zeroed <- function(before, after, som_seq_allocation) {
   if (som_seq_allocation != "legacy_na") {
     return(invisible(NULL))
@@ -2115,30 +2083,6 @@ build_nitrogen_balance <- function(
   out
 }
 
-# A key whose drivers carry a C input density in place of a C mass (grass
-# off the carbon balance, from its nearest grassland cell: D78) gets the
-# density on the item's own area, summed over the water regimes as its N is.
-# A key with no area keeps no C and takes the fallback C:N.
-.nb_density_c_input <- function(joined, item_key) {
-  if (!rlang::has_name(joined, "c_input_mgc_ha")) {
-    return(joined)
-  }
-  item_grp <- .nb_group_index(joined, item_key)
-  .nblp_density_c_input(tibble::as_tibble(joined), item_grp)
-}
-
-# A key carrying non-SOM N without its own C input (no soil carbon input of
-# its item in the cell and polity) takes its item's C:N over the polity's
-# keys that have both, else over every such key of the item in the year,
-# stamped `polity_item_cn` / `global_item_cn` (maintainer decision D78,
-# 2026-10-14). The ratio is a C:N, not a C mass, so no C is moved between
-# cells. An item with N and no C:N anywhere is refused: no value exists to
-# carry.
-.nb_fallback_cn_input <- function(rows, item_key) {
-  item_grp <- .nb_group_index(rows, item_key)
-  .nblp_fallback_cn_input(tibble::as_tibble(rows), item_grp)
-}
-
 .nb_check_cn_input <- function(rows, open) {
   bad <- open & is.na(rows$cn_input)
   if (!any(bad)) {
@@ -2199,38 +2143,6 @@ build_nitrogen_balance <- function(
   out <- .nb_join_part_flows(joined, .nb_summarise_part_flows(leached))
   attr(out, "retained_pool") <- end_pool
   out
-}
-
-# Active (stay, .input) parts of this call unioned with parts carrying a pool
-# from initial_retained_pool so an input whose current-year flux drops to zero
-# still cascades its carried-in nitrate.
-.nb_meisinger_carried_parts <- function(long, stay, types, init_pool) {
-  active <- long |>
-    dplyr::filter(.data$.part_n_t > 0) |>
-    dplyr::distinct(dplyr::pick(dplyr::all_of(c(stay, ".input"))))
-  if (is.null(init_pool) || nrow(init_pool) == 0L) {
-    return(active)
-  }
-  inv_types <- stats::setNames(names(types), unname(types))
-  known <- init_pool$fert_type %in% names(inv_types)
-  if (!all(known)) {
-    bad <- unique(init_pool$fert_type[!known])
-    cli::cli_abort(
-      c(
-        "Unknown {.field fert_type} in {.arg initial_retained_pool}:
-         {.val {bad}}.",
-        i = "Expected one of {.val {unname(types)}}."
-      ),
-      class = "whep_leaching_initial_pool"
-    )
-  }
-  from_init <- init_pool |>
-    dplyr::transmute(
-      dplyr::across(dplyr::all_of(stay)),
-      .input = unname(inv_types[.data$fert_type])
-    )
-  dplyr::bind_rows(active, from_init) |>
-    dplyr::distinct()
 }
 
 # When an existing balance key gains a new fert_type in a later year, a single

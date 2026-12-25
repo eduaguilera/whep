@@ -1197,30 +1197,6 @@ build_supply_use <- function(example = FALSE) {
   whep_carry_access(out, primary_prod, draft_items)
 }
 
-.build_animal_draught <- function(
-  primary_prod,
-  draft_items = tibble::tibble(live_anim_code = integer()),
-  animal_draught_item_code = integer()
-) {
-  supply <- .build_animal_draught_supply(
-    primary_prod,
-    draft_items,
-    animal_draught_item_code
-  )
-  n <- nrow(supply)
-  out <- tibble::new_tibble(
-    c(
-      as.list(supply),
-      list(
-        type = rep.int("supply", n),
-        proc_group = rep.int("animal_draught", n)
-      )
-    ),
-    nrow = n
-  )
-  whep_carry_access(out, supply)
-}
-
 .build_livestock_prods_supply <- function(
   primary_prod,
   husbandry_items,

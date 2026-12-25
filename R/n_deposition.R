@@ -623,18 +623,6 @@ build_n_deposition <- function(
   as.numeric(t(m2))
 }
 
-# Read one native-grid time slab and block-sum it to the 0.5-degree grid.
-.read_hani_year <- function(nc, netcdf_var, lon, lat, time_idx, year) {
-  grid <- .hani_block_grid(lon, lat)
-  vals <- .read_hani_year_values(nc, netcdf_var, grid, time_idx)
-  data.table::data.table(
-    lon = grid$out_lon,
-    lat = grid$out_lat,
-    year = year,
-    value_g = vals
-  )
-}
-
 # Map native-grid coordinates to their enclosing 0.5-degree cell center.
 .hani_block_center <- function(coord) {
   floor(coord / 0.5) * 0.5 + 0.25
@@ -782,45 +770,6 @@ build_n_deposition <- function(
   .nd_check_category_values(support, cols)
   .nd_check_category_sum(support, cols)
   invisible(NULL)
-}
-
-# Expand each polycell into one row per territory category, carrying
-# `category_frac`, the fraction of that polycell's own claim the category
-# holds. Multiplying `polity_share` by it keeps the cell's mass exactly
-# partitioned: the fractions sum to 1 per polycell (S-A1), so the categories
-# sum back to the polycell's share and the polycells sum back to the cell.
-.nd_category_shares <- function(support, categories) {
-  if (categories == "none") {
-    out <- support
-    out$area_category <- rep("territory", nrow(support))
-    out$category_frac <- rep(1, nrow(support))
-    return(whep_carry_access(out, support))
-  }
-  cols <- .nd_category_cols()
-  .nd_check_categories(support, categories)
-  n <- nrow(support)
-  cats <- names(cols)
-  col_vals <- unname(cols)
-  keep_cols <- setdiff(names(support), col_vals)
-  idx <- rep(seq_len(n), each = length(cats))
-  out_list <- lapply(support[keep_cols], \(v) v[idx])
-  out_list$area_category <- rep(cats, times = n)
-  cat_area <- as.numeric(rbind(
-    support[[col_vals[[1L]]]],
-    support[[col_vals[[2L]]]],
-    support[[col_vals[[3L]]]]
-  ))
-  pol_area <- out_list$polity_area_ha
-  # A polycell holding no territory takes no mass either (its `polity_share` is
-  # 0), so its categories are all 0 and the ratio is 0/0. Left as NaN it would
-  # poison every downstream sum with NA.
-  out_list$category_frac <- data.table::fifelse(
-    pol_area > 0,
-    cat_area / pol_area,
-    0
-  )
-  out <- tibble::new_tibble(out_list, nrow = n * length(cats))
-  whep_carry_access(out, support)
 }
 
 # A negative or non-finite category is not a share of anything: it would let

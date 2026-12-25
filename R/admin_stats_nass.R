@@ -439,19 +439,6 @@ read_admin_stats_nass <- function(
   dt
 }
 
-# `series` and `agg_levels` are each either a vector to keep or `NULL`,
-# which keeps everything -- the whole-file read the fixture test needs.
-.nass_parse_chunk <- function(header, lines, series, agg_levels) {
-  hdr_cols <- strsplit(header, "\t", fixed = TRUE)[[1L]]
-  keep_cols <- intersect(hdr_cols, names(.nass_col_types()$cols))
-  if (length(lines) == 0L) {
-    return(.nass_empty_raw(keep_cols))
-  }
-  .nass_dt_to_tibble(
-    .nass_parse_chunk_dt(header, lines, keep_cols, series, agg_levels)
-  )
-}
-
 .nass_common_filters <- function(x, series, period, freq) {
   keep <- x$SHORT_DESC %in%
     series &

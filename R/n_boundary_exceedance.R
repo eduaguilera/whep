@@ -671,12 +671,6 @@ build_n_boundary_exceedance <- function(
   )
 }
 
-# A sum that stays missing when every part is missing, so the collapse never
-# turns an absent quantity into a zero.
-.nbx_sum_known <- function(v) {
-  if (all(is.na(v))) NA_real_ else sum(v, na.rm = TRUE)
-}
-
 # A balance split into rainfed and irrigated rows (build_nitrogen_balance()'s
 # methods$regime) is summed back to one row per cell and crop: the critical
 # loads are per cell, and the attribution works at the crop grain. Summing
@@ -2248,10 +2242,6 @@ build_n_boundary_exceedance <- function(
   x$unit_positive_overshoot_n_t <- u_over
   x$unit_condition_ratio <- .nbx_condition_ratio(u_act, u_abs)
   x
-}
-
-.nbx_by_component <- function(component, managed, extensive) {
-  data.table::fifelse(component == "managed", managed, extensive)
 }
 
 .nbx_condition_ratio <- function(actual, absolute) {

@@ -336,18 +336,6 @@ normalize_nourishment <- function(
   list(base = base, floor = fl, ceiling = ce)
 }
 
-# A per-polity-year band instead of one scalar pair. The arithmetic below is
-# already vectorised, so the only work is joining the bounds onto the rows on
-# `(year, polity_code)` and refusing to let a row that finds none pass as if
-# it had.
-.nourish_join_bounds <- function(x, thresholds) {
-  matched <- .nourish_match_bounds(x, thresholds)
-  out <- matched$base
-  out[[".nourish_floor"]] <- matched$floor
-  out[[".nourish_ceiling"]] <- matched$ceiling
-  whep_carry_access(out, x, thresholds)
-}
-
 # The band's own column names, or the short pair, so a caller can pass a
 # build_nourishment_band() output straight through.
 .nourish_band_columns <- function(thresholds) {
@@ -394,14 +382,6 @@ normalize_nourishment <- function(
            {.field nourish} class is {.val {NA}}.",
     "i" = "Polity code{cli::qty(length(polities))}{?s}: {polities}."
   ))
-}
-
-.nourish_warn_unbanded <- function(joined) {
-  .nourish_warn_unbanded_vecs(
-    joined$polity_code,
-    joined$.nourish_floor,
-    joined$.nourish_ceiling
-  )
 }
 
 # The default protein floor (62.1) and ceiling (85.05) g/cap/day, read from the

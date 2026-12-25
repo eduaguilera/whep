@@ -404,26 +404,6 @@
   dt[, lapply(.SD, sum), by = c("cell_id", "year"), .SDcols = sum_cols]
 }
 
-# Per-cell rainfed and irrigated totals over the compared parts. A compared
-# component with no pressure rows has no part, so its allowance is in neither.
-.nbx_regime_cell_totals <- function(parts) {
-  if (nrow(parts) == 0L) {
-    return(tibble::tibble(
-      cell_id = integer(),
-      year = integer(),
-      rainfed_actual_n_t = numeric(),
-      rainfed_critical_n_t = numeric(),
-      rainfed_positive_overshoot_n_t = numeric(),
-      irrigated_actual_n_t = numeric(),
-      irrigated_critical_n_t = numeric(),
-      irrigated_positive_overshoot_n_t = numeric()
-    ))
-  }
-  agg <- .nbrp_regime_cell_agg(parts, split = FALSE)
-  cols <- c("cell_id", "year", .nbx_regime_output_cols())
-  tibble::new_tibble(as.list(agg)[cols], nrow = nrow(agg))
-}
-
 # Under "netted" the regime columns exist but are empty, so the schema does
 # not depend on the method.
 .nbx_no_regime_cols <- function(cells) {

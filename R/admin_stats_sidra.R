@@ -583,16 +583,3 @@ read_admin_stats_sidra <- function(
   }
   list(value = value, flag = flag)
 }
-
-# Category "0" of classification 782 is the all-crops total for the state,
-# not an item, so an unrestricted request drops it rather than handing a
-# double count downstream. Requesting it explicitly keeps it.
-.sidra_drop_total_category <- function(x, items) {
-  if (!is.null(items)) {
-    return(x)
-  }
-  dplyr::filter(
-    x,
-    is.na(source_native_item_code) | source_native_item_code != "0"
-  )
-}

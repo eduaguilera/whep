@@ -1361,18 +1361,6 @@ calculate_indirect_n2o_nh3 <- function(
   rice & regime == "irrigated"
 }
 
-# The N-weighted EF3PRP of a row whose share `share` of excreta N comes from
-# cattle, poultry and pigs (EF3PRP,CPP, wet or dry) and the rest from sheep
-# and other animals (EF3PRP,SO, one value for both climates).
-.soil_n2o_ef3prp <- function(share, wet) {
-  cpp <- dplyr::if_else(
-    wet,
-    .ipcc2019_soil_ef("EF3PRP_CPP", "wet"),
-    .ipcc2019_soil_ef("EF3PRP_CPP", "dry")
-  )
-  share * cpp + (1 - share) * .ipcc2019_soil_ef("EF3PRP_SO", "aggregated")
-}
-
 .soil_n2o_check_ipcc2019_cols <- function(x) {
   missing <- setdiff(c("fert_type", "item_cbs_code"), names(x))
   if (length(missing) > 0L) {
@@ -2652,20 +2640,6 @@ calculate_indirect_n2o_nh3 <- function(
   tbl <- whep::image_gnm_leaching_factors
   idx <- which(tbl$factor == "soc")
   tbl$value[idx][findInterval(soc_pct, tbl$soc_min_pct[idx])]
-}
-
-# method_leaching for image_gnm: the method and its 1 m water-capacity depth,
-# then each bound that held a factor on the row, joined by ";". A row without
-# water (.gnm_nowater()) never reaches eqs. 11-14, so .gnm_factors() gives it
-# only the runoff cut and nowater_inactive_n.
-.gnm_stamp <- function(runoff_cut, no_excess_water, crop_capped, f_k_capped) {
-  paste0(
-    "image_gnm;tawc_top_1m",
-    dplyr::if_else(runoff_cut, ";runoff_below_min_infiltration", ""),
-    dplyr::if_else(no_excess_water, ";no_excess_water_residence_100yr", ""),
-    dplyr::if_else(crop_capped, ";crop_residence_cap_1yr", ""),
-    dplyr::if_else(f_k_capped, ";temperature_effect_cap_1", "")
-  )
 }
 
 # An absent or missing driver has no defensible value, so it aborts here

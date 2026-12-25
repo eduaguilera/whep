@@ -453,10 +453,6 @@ build_nourishment_band <- function(
   )
 }
 
-.nb_take <- function(table, value) {
-  dplyr::select(table, dplyr::all_of(c("year", "polity_code", value)))
-}
-
 # Every input must be one row per polity-year. A table that is not -- an item
 # dimension left in, say -- fans the band out on the join and multiplies the
 # headcounts by the number of duplicate keys, silently and by a factor nobody

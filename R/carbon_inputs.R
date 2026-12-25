@@ -2089,11 +2089,6 @@ build_carbon_inputs <- function(
   out
 }
 
-# The distinct rules of a set of "|"-joined rule stamps, joined the same way.
-.ci_rule_union <- function(stamps) {
-  .nb_method_stamp(unlist(stringr::str_split(stamps, stringr::fixed("|"))))
-}
-
 # Supply class-area weights for grassland/natural rows from the same LUH2 layer
 # consumed by the carbon balance. Cropland retains its harvested-area weight;
 # unmatched classes retain the existing zero-weight/plain-mean fallback.
@@ -2127,13 +2122,6 @@ build_carbon_inputs <- function(
   data.table::setcolorder(joined, out_cols)
   data.table::setDF(joined)
   tibble::as_tibble(joined)
-}
-
-.ci_wmean <- function(value, weight) {
-  if (sum(weight) == 0) {
-    return(mean(value))
-  }
-  sum(value * weight) / sum(weight)
 }
 
 # -- Crop-area reader ---------------------------------------------------------

@@ -231,29 +231,6 @@ create_n_production <- function(example = FALSE) {
   .nsi_to_tbl(agg, grafs_prod_destiny)
 }
 
-#' Ensure every destiny pivot column exists after pivot_wider().
-#'
-#' If a destiny category (e.g. export) has no rows anywhere in the input,
-#' pivot_wider() never creates that column, and the downstream mutate()
-#' crashes with "object not found".
-#' @keywords internal
-#' @noRd
-.ensure_destiny_cols <- function(prod_wide) {
-  required <- c(
-    "livestock_rum",
-    "livestock_mono",
-    "aquaculture",
-    "population_food",
-    "population_food_inedible",
-    "population_other_uses",
-    "export"
-  )
-  missing <- setdiff(required, names(prod_wide))
-  prod_wide[missing] <- 0
-  prod_wide
-}
-
-
 #' @title N soil inputs and Nitrogen Use Efficiency (NUE) for crop
 #'
 #' @description
@@ -330,7 +307,6 @@ calculate_nue_crops <- function(example = FALSE) {
   )
   whep_carry_access(out, soil_raw, n_prod_data)
 }
-
 
 #' @title NUE for Livestock
 #'

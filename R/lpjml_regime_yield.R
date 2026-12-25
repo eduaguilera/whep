@@ -642,27 +642,6 @@ read_lpjml_regime_yield <- function(
     dplyr::select("item_prod_code", "item_cbs_code", "lpjml_crop")
 }
 
-# Every crop band must be present, by name, in both inputs. A run configured
-# with a different band set then fails here rather than silently leaving a
-# crop without a regime.
-.lrg_check_bands <- function(harvest_names, stand_names, bands) {
-  missing_h <- setdiff(bands$band_name, harvest_names)
-  missing_s <- setdiff(bands$band_name, stand_names)
-  if (length(missing_h) == 0L && length(missing_s) == 0L) {
-    return(invisible(TRUE))
-  }
-  cli::cli_abort(
-    c(
-      "The LPJmL run does not carry every crop band this layer needs.",
-      x = "Absent from {.file pft_harvestc.nc}: {.val {missing_h}}.",
-      x = "Absent from {.file cftfrac.nc}: {.val {missing_s}}.",
-      i = "Bands are matched by name against
-           {.file inst/extdata/lpjml_cft_bands.csv}."
-    ),
-    class = "whep_lpjml_regime_yield_bands"
-  )
-}
-
 # A stand with area but no harvest value means the two files do not describe
 # the same cells; refuse rather than turn the gap into a missing yield.
 .lrg_check_harvest_present <- function(stands) {

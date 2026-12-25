@@ -707,29 +707,6 @@ get_soc_climate_drivers <- function(
   out
 }
 
-# The same stand-weighted contributions, kept per band instead of summed
-# (#916). Each row is one band's water as a depth over the WHOLE cell, so
-# summing this over bands per cell-year reproduces .wb_cell_consump() exactly:
-# both reduce the same `weighted` vector, only the grouping differs.
-.wb_band_consump <- function(raw, out_col, stand_frac) {
-  if (is.null(raw)) {
-    return(NULL)
-  }
-  w <- .wb_weight_by_stand(raw, out_col, stand_frac)
-  keep_band <- intersect(c("band", "band_name"), names(w))
-  out <- list(
-    lon = w[["lon"]],
-    lat = w[["lat"]],
-    year = w[["year"]]
-  )
-  for (col in keep_band) {
-    out[[col]] <- w[[col]]
-  }
-  out[["stand_frac"]] <- data.table::fcoalesce(as.double(w[["stand_frac"]]), 0)
-  out[[out_col]] <- w[["weighted"]]
-  tibble::new_tibble(out, nrow = nrow(w))
-}
-
 # Attach each band's stand fraction and form the area-weighted contribution.
 #
 # Refuses rather than falling back to an unweighted sum: the unweighted number
@@ -1940,10 +1917,6 @@ get_soc_climate_drivers <- function(
   )
   out[[val_col]] <- src[[val_col]][idx]
   tibble::new_tibble(out, nrow = length(idx))
-}
-
-.socd_year_slice <- function(sources, groups, name, year) {
-  sources[[name]][groups[[name]][[year]], , drop = FALSE]
 }
 
 # Which cells of the LPJmL grid a year's CRU temperature, CRU PET and LPJmL

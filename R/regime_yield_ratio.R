@@ -1978,22 +1978,6 @@ split_regime_yield <- function(
   )
 }
 
-# The adjustments that fired, joined by ";", or "none". An NA flag (a ratio
-# that could not be built) counts as not fired.
-.ryr_stamp <- function(...) {
-  tokens <- purrr::imap(list(...), \(fired, name) {
-    dplyr::if_else(dplyr::coalesce(fired, FALSE), name, NA_character_)
-  })
-  joined <- purrr::reduce(tokens, \(a, b) {
-    dplyr::case_when(
-      is.na(a) ~ b,
-      is.na(b) ~ a,
-      .default = paste(a, b, sep = ";")
-    )
-  })
-  dplyr::coalesce(joined, "none")
-}
-
 # -- Split and bound ----------------------------------------------------------
 
 # Strip the ~1.5 GB `.cb_extracts` attribute (issue #1832) and keep only the
@@ -2361,65 +2345,6 @@ split_regime_yield <- function(
     "method_yield_bound"
   )
   out[, c(setdiff(names(out), tail_cols), tail_cols), drop = FALSE]
-}
-
-# Where Y_i = R P / (A_r + R A_i) would pass Y_max, R is solved from
-# Y_i = Y_max, never below 1. A clip means R (P - Y_max A_i) > Y_max A_r >= 0,
-# so the denominator is positive.
-.ryr_apply_ceiling <- function(x) {
-  x |>
-    dplyr::mutate(
-      .ryr_bounded = .data$method_regime_split == "yield_ratio",
-      .ryr_yi = .data$ratio *
-        .data$.ryr_p /
-        (.data$.ryr_ar + .data$ratio * .data$.ryr_ai),
-      .ryr_clip = .data$.ryr_bounded &
-        !is.na(.data$yield_max) &
-        .data$.ryr_yi > .data$yield_max,
-      .ryr_r_star = .data$yield_max *
-        .data$.ryr_ar /
-        (.data$.ryr_p - .data$yield_max * .data$.ryr_ai),
-      ratio = dplyr::if_else(
-        dplyr::coalesce(.data$.ryr_clip, FALSE),
-        pmax(1, .data$.ryr_r_star),
-        .data$ratio
-      ),
-      method_regime_bound = .ryr_bound_stamp(
-        .data$method_regime_split,
-        .data$yield_max,
-        .data$.ryr_clip,
-        .data$.ryr_r_star < 1,
-        c("clipped", "clipped_at_one")
-      )
-    )
-}
-
-# Where Y_r = P / (A_r + R A_i) would fall below Y_min, R is solved from
-# Y_r = Y_min, R = (P - Y_min A_r) / (Y_min A_i), never below 1.
-.ryr_apply_floor <- function(x) {
-  x |>
-    dplyr::mutate(
-      .ryr_floored = .data$method_regime_split == "yield_ratio",
-      .ryr_yr = .data$.ryr_p /
-        (.data$.ryr_ar + .data$ratio * .data$.ryr_ai),
-      .ryr_low = .data$.ryr_floored &
-        !is.na(.data$yield_min) &
-        .data$.ryr_yr < .data$yield_min,
-      .ryr_r_floor = (.data$.ryr_p - .data$yield_min * .data$.ryr_ar) /
-        (.data$yield_min * .data$.ryr_ai),
-      ratio = dplyr::if_else(
-        dplyr::coalesce(.data$.ryr_low, FALSE),
-        pmax(1, .data$.ryr_r_floor),
-        .data$ratio
-      ),
-      method_rainfed_floor = .ryr_bound_stamp(
-        .data$method_regime_split,
-        .data$yield_min,
-        .data$.ryr_low,
-        .data$.ryr_r_floor < 1,
-        c("rainfed_floor", "rainfed_floor_at_one")
-      )
-    )
 }
 
 # The stamp of one bound: `names[1]` where it bound, `names[2]` where it was

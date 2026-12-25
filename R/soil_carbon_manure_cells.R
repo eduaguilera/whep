@@ -200,20 +200,6 @@
   )
 }
 
-.sci_manure_rescale_dt <- function(w_dt, faostat, join_keys) {
-  f_dt <- data.table::as.data.table(faostat)
-  out <- f_dt[w_dt, on = join_keys]
-  out[,
-    crop_area_ha := data.table::fifelse(
-      is.finite(faostat_area_ha) & faostat_area_ha > 0,
-      as.numeric(area_weight) * as.numeric(faostat_area_ha),
-      as.numeric(crop_area_ha)
-    )
-  ]
-  out[, faostat_area_ha := NULL]
-  out
-}
-
 # The manure engine on one year's cell intake, with the fixed 170 kg N/ha
 # ceiling (EU Nitrates Directive 91/676/EEC) at "subnational". Un-transportable
 # surplus fills remaining cropland room within the same polity before spilling

@@ -2264,18 +2264,6 @@
   c("food", "other_uses", "feed", "processing")
 }
 
-.cbs_col_as_char <- function(col_nm, df) {
-  as.character(df[[col_nm]])
-}
-
-.cbs_composite_key <- function(df, cols) {
-  if (length(cols) == 1L) {
-    return(as.character(df[[cols]]))
-  }
-  parts <- lapply(cols, .cbs_col_as_char, df = df)
-  do.call(paste, c(parts, list(sep = "\x1f")))
-}
-
 .cbs_extract_anchor_data <- function(raw_dt, years, has_area = FALSE) {
   proxy_elems <- .cbs_proxy_elements()
   anc_dt <- raw_dt[

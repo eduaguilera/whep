@@ -181,19 +181,6 @@
   tibble::new_tibble(out_cols, nrow = n_out)
 }
 
-.polity_grid_cols <- function() {
-  c(
-    "lon",
-    "lat",
-    "polity_code",
-    "start_year",
-    "end_year",
-    "cell_area_ha",
-    "land_area_ha",
-    "cell_area_frac"
-  )
-}
-
 .polity_grid_empty <- function() {
   tibble::tibble(
     lon = numeric(),
@@ -288,60 +275,6 @@
       )
     }
   }
-}
-
-.check_polity_grid_claims <- function(
-  support,
-  by = c("lon", "lat", "start_year", "end_year"),
-  allow_slivers = FALSE
-) {
-  # Exact measured excess is refused unless an active polity set has already
-  # passed the transitive containment guard (Policy 13), in which case small
-  # non-nested neighbor border slivers split proportionally by land_area_ha.
-  if (nrow(support) == 0L) {
-    return(invisible(NULL))
-  }
-  cols <- c(by, "cell_area_ha", "land_area_ha")
-  dt <- data.table::as.data.table(
-    lapply(stats::setNames(cols, cols), \(k) support[[k]])
-  )
-  claims <- dt[,
-    list(
-      c_min = min(cell_area_ha),
-      c_max = max(cell_area_ha),
-      claimed = sum(land_area_ha)
-    ),
-    by = by
-  ]
-  over <- any(claims[["c_min"]] != claims[["c_max"]]) ||
-    (!isTRUE(allow_slivers) && any(claims[["claimed"]] > claims[["c_min"]]))
-  if (over) {
-    cli::cli_abort(
-      "Support has inconsistent cell areas or claims more land than a cell.",
-      class = "whep_polity_grid_overclaim"
-    )
-  }
-}
-
-# A reporting subset retains its separately measured full physical denominator.
-.reporting_domain_area <- function(x) {
-  if (!rlang::has_name(x, "domain_land_area_ha")) {
-    return(sum(x$land_area_ha))
-  }
-  area <- unique(x$domain_land_area_ha)
-  if (
-    length(area) != 1L ||
-      !is.numeric(area) ||
-      !is.finite(area) ||
-      area < 0 ||
-      sum(x$land_area_ha) > area
-  ) {
-    cli::cli_abort(
-      "Reporting support has an invalid physical denominator.",
-      class = "whep_reporting_denominator"
-    )
-  }
-  area
 }
 
 # --- Policy 12 & 13: active-set filtering and containment conflict guard -----

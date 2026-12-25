@@ -1171,13 +1171,6 @@ expand_polycell_years <- function(support, years) {
   (klon + 360L) * 1000L + (klat + 180L)
 }
 
-.pcs_cell_poly <- function(lon, lat) {
-  sf::st_polygon(list(cbind(
-    c(lon - 0.25, lon + 0.25, lon + 0.25, lon - 0.25, lon - 0.25),
-    c(lat - 0.25, lat - 0.25, lat + 0.25, lat + 0.25, lat - 0.25)
-  )))
-}
-
 # -- Ice ----------------------------------------------------------------------
 
 # The layer is unioned so overlapping ice features cannot be counted twice. The
@@ -1534,10 +1527,6 @@ expand_polycell_years <- function(support, years) {
   )
 }
 
-.pcs_breakpoints <- function(pieces) {
-  .app_dt_to_tibble(.app_pcs_breakpoints_dt(pieces))
-}
-
 .app_pcs_breakpoints_dt <- function(pieces) {
   cid <- pieces[["cell_id"]]
   unique(data.table::data.table(
@@ -1710,29 +1699,6 @@ expand_polycell_years <- function(support, years) {
   out_cols[["inland_water_ha"]] <- inland_water_ha
   out_cols[["water_excess_ha"]] <- water_excess_ha
   tibble::new_tibble(out_cols, nrow = nrow(joined))
-}
-
-# THE DENOMINATOR IS THE PARTITION, not every row sharing the cell. All of a
-# cell's inland water belongs to the polities that partition it, so the share
-# each receives must not depend on whether an aggregate covering some of them
-# is also in the table: adding the overlap layer to the denominator would
-# silently move water off every member it covers and onto the aggregate. With
-# the partition as the denominator, an aggregate's share is exactly the sum of
-# the shares of the members it covers -- it is the same rate applied to the same
-# territory -- and the members keep theirs unchanged. That is what makes the
-# layer additive against the partition rather than a second, disagreeing
-# measurement of the same cell.
-#
-# Where NO partition row reaches the cell the aggregate is all there is, so the
-# fallback is the rows in hand. This is not the aggregate case only: a table
-# with no `support_role` at all -- a direct caller of this helper -- lands here
-# too, and gets the pre-whep#803 rule back exactly.
-.pcs_water_denominator <- function(area, role = NULL) {
-  if (is.null(role)) {
-    return(sum(area))
-  }
-  partition <- sum(area[!(role %in% "overlap")])
-  if (partition > 0) partition else sum(area)
 }
 
 # A water layer that joins to almost nothing is indistinguishable, downstream,
@@ -2266,23 +2232,6 @@ expand_polycell_years <- function(support, years) {
     c(sep = "-") |>
     do.call(what = paste) |>
     rep(times = diff(c(which(starts), length(starts) + 1L)))
-}
-
-.pcs_edges_of_ring <- function(m, min_span_deg, max_drift_deg) {
-  span <- abs(diff(m[, "X"]))
-  drift <- abs(diff(m[, "Y"]))
-  # A span past 180 degrees is the antimeridian wrap, not a long edge.
-  keep <- which(span > min_span_deg & span < 180 & drift < max_drift_deg)
-  if (length(keep) == 0L) {
-    return(NULL)
-  }
-  tibble::tibble(
-    lon_from = unname(m[keep, "X"]),
-    lon_to = unname(m[keep + 1L, "X"]),
-    lat = unname(m[keep, "Y"]),
-    span_deg = unname(span[keep]),
-    bulge_deg = unname(.pcs_great_circle_bulge(m[keep, "Y"], span[keep]))
-  )
 }
 
 # A great circle through two points at latitude `lat` separated by `span_deg`

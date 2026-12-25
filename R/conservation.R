@@ -435,16 +435,6 @@ assert_footprint_invariants <- function(
   vctrs::vec_cast(v, double())
 }
 
-.footprint_source_totals <- function(
-  extensions,
-  labels,
-  x_vec,
-  output_tol
-) {
-  dt <- .footprint_source_totals_dt(extensions, labels, x_vec, output_tol)
-  tibble::new_tibble(as.list(dt), nrow = nrow(dt))
-}
-
 .footprint_source_totals_dt <- function(
   extensions,
   labels,

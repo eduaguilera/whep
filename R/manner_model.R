@@ -406,15 +406,6 @@ calculate_manner_nh3_default <- function(
   if (soil_ph <= 7) "pH<7" else "other pH"
 }
 
-# Rate factor: soil_type is the same pH-class axis, re-expressed as
-# calcareous/non-calcareous (calcareous == "other pH", as in the source
-# implementation).
-.manner_synth_rate_factor <- function(fertiliser, ph_class, rate_kg_ha) {
-  soil_type <- if (ph_class == "other pH") "calcareous" else "non-calcareous"
-  rate_bin <- .manner_rate_bin(rate_kg_ha)
-  .manner_get_tables()$rate[[fertiliser]][[soil_type]][[rate_bin]]
-}
-
 # Application-rate bin (kg N/ha), read top-to-bottom against decreasing
 # thresholds.
 .manner_rate_bin <- function(rate_kg_ha) {
@@ -462,16 +453,6 @@ calculate_manner_nh3_default <- function(
     "30-60"          ,
     default = "0-30"
   )
-}
-
-# Rain factor: same rainfall_class classification as the organic path
-# (.manner_rainfall_class), keyed by fertiliser and ph_class.
-.manner_synth_rain_factor <- function(fertiliser, ph_class, drivers) {
-  rainfall_class <- .manner_rainfall_class(
-    drivers$rainfall_mm,
-    drivers$irrigated
-  )
-  .manner_get_tables()$rain[[fertiliser]][[ph_class]][[rainfall_class]]
 }
 
 # Temperature factor: an absolute form against a fixed reference
@@ -558,15 +539,6 @@ calculate_manner_nh3_default <- function(
   )
 }
 
-# "urban" is not a real manure type in the AG/incorporation sub-tables; the
-# source coefficient table maps Urban to FYM, so it borrows FYM's coefficients:
-# manure_coef 0.683, the 0.4 Org_ef correction and the FYM incorporation factors
-# (see calculate_manner_nh3 Details for the inorganic_n_fraction override that
-# still fixes urban at 0.5 regardless of this class).
-.manner_manure_key <- function(fertiliser) {
-  if (fertiliser == "urban") "FYM" else fertiliser
-}
-
 .manner_manure_coef <- c(
   cattle_slurry = 0.324,
   pig_slurry = 0.255,
@@ -645,20 +617,6 @@ calculate_manner_nh3_default <- function(
     "Unexpected or missing {.field system} value {.val {system}}.",
     i = "Expected {.val Arable} or {.val Grassland}."
   ))
-}
-
-# Incorporation factor: pick the first (shortest) delay bin whose
-# delay_hours is >= the supplied delay, reading manner_incorporation_factor
-# top-to-bottom in its monotonically increasing delay_hours order; a
-# missing or infinite delay maps to "No incorporation" (factor 1). This
-# bin-selection rule is an inference from the monotonic structure of the
-# source table (not restated in-line in the source implementation), so it should
-# be double-checked.
-.manner_incorporation_factor <- function(manure_key, incorporation_delay_h) {
-  .manner_inc_from_entry(
-    .manner_get_tables()$inc[[manure_key]],
-    incorporation_delay_h
-  )
 }
 
 .manner_stream_map <- c(
@@ -788,15 +746,6 @@ calculate_manner_nh3_default <- function(
     "moderawind"     ,
     default = "nowind"
   )
-}
-
-# One-key manner_params lookup (category, key).
-.manner_lookup <- function(table, category, key, sub_key = NULL) {
-  keep <- table$category == category & table$key == key
-  if (!is.null(sub_key)) {
-    keep <- keep & !is.na(table$sub_key) & table$sub_key == sub_key
-  }
-  table$factor[which(keep)]
 }
 
 # Toy fixture for a runnable example (one synthetic-fertiliser call).

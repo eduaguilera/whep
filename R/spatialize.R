@@ -2243,18 +2243,6 @@ build_gridded_landuse <- function(
   Matrix::crossprod(mat, as.numeric(weights))@x
 }
 
-#' Logit transformation.
-#' @noRd
-.logit <- function(p) {
-  log(p / (1 - p))
-}
-
-#' Logistic (inverse logit) transformation.
-#' @noRd
-.logistic <- function(x) {
-  1 / (1 + exp(-x))
-}
-
 #' Filter year-keyed inputs to the requested years.
 #'
 #' Warns if any requested year is absent from `country_areas` and
@@ -2608,7 +2596,6 @@ build_gridded_landuse <- function(
   invisible(cft_mapping)
 }
 
-
 # `.normalize_to_cropland()` and `.get_area_code_from_grid()` were removed in
 # C8 (AM-5 risk 26). Both were unreachable -- no caller anywhere in the package
 # -- and both were keyed on the PHYSICAL cell, so they are exactly what a
@@ -2693,7 +2680,6 @@ build_gridded_landuse <- function(
   )
 }
 
-
 # The national mean yield a crop's cells vote on, weighted by how much of the
 # crop each cell actually grows.
 #
@@ -2748,7 +2734,6 @@ build_gridded_landuse <- function(
     dplyr::select("polity_code", "item_prod_code", "country_mean") |>
     dplyr::filter(.data$country_mean > 0)
 }
-
 
 # Say out loud how much of the yield surface had no pattern to weight it.
 #

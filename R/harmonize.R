@@ -534,20 +534,3 @@ harmonize_interpolate <- function(data, ...) {
 
   paste0(cells$item_code_harm, " (", cells$year, extra, ")")
 }
-
-# Convert quosures to character column names
-#
-# Convert a list of quosures (from
-# `rlang::enquos()`) to a character vector of column names.
-.group_names <- function(grouping_cols) {
-  purrr::map_chr(grouping_cols, rlang::as_name)
-}
-
-# Build character vector for joins and .by helpers
-#
-# Create a character vector combining provided prefixes
-# and the names from quosures for use in joins, `.by`, `select` or
-# complete.
-.group_by_chars <- function(..., grouping_cols) {
-  c(..., .group_names(grouping_cols))
-}
