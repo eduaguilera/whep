@@ -1112,3 +1112,67 @@ test_that(".add_recovered_sources anti-joins existing keys and .extract_source_l
   expect_equal(lk$source, "FBS_New")
   expect_equal(nrow(cbs_tbl), 2L)
 })
+
+test_that(".cbs_bilat_agg_reconciled, .cbs_impute_trade, and recovery preserve parity and access", {
+  rec_r <- whep:::.mark_restricted_derived(tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_cbs_code, ~unit,    ~element, ~value,   ~reconcile_residual, ~mirror_conflict, ~method_trade_reconcile,
+    2015L, "ESP-1975-2025", "FRA-1958-2025",      2511L,          "tonnes", "export", 10,       0.2,                 FALSE,            "ten_cate",
+    2015L, "ESP-1975-2025", "ITA-1946-2025",      2511L,          "tonnes", "export", 20,       0.2,                 TRUE,             "ten_cate",
+    2015L, "ESP-1975-2025", "DEU-1990-2025",      2511L,          "tonnes", "export", 30,       0.2,                 FALSE,            "ten_cate",
+    2015L, "FRA-1958-2025", "ESP-1975-2025",      2511L,          "tonnes", "import", NA_real_, 0.2,                 FALSE,            "ten_cate"
+  ))
+  agg <- whep:::.cbs_bilat_agg_reconciled(
+    rec_r,
+    has_unit = TRUE,
+    closure = "discrepancy",
+    include_uncertainty = FALSE
+  )
+  expect_identical(whep::whep_data_access(agg), "restricted")
+  summ <- attr(agg, "trade_mirror_summary")
+  expect_identical(whep::whep_data_access(summ), "restricted")
+  expect_equal(agg$value[agg$polity_code == "ESP-1975-2025"], 60)
+  expect_true(is.na(agg$value[agg$polity_code == "FRA-1958-2025"]))
+  expect_identical(agg$mirror_conflicts, c(1L, 0L))
+  expect_identical(summ$n_flows, 4L)
+  expect_identical(summ$n_conflicts, 1L)
+
+  agg_empty <- whep:::.cbs_bilat_agg_reconciled(
+    rec_r[0L, ],
+    has_unit = TRUE,
+    closure = "discrepancy",
+    include_uncertainty = FALSE
+  )
+  expect_equal(nrow(agg_empty), 0L)
+  expect_identical(whep::whep_data_access(agg_empty), "restricted")
+
+  # .resolve_polities_by_iso3_year handles empty, NA, and unknown ISO3 cleanly
+  empty_pol <- whep:::.resolve_polities_by_iso3_year(character(0L), integer(0L))
+  expect_identical(empty_pol$polity_code, character(0L))
+  res_pol <- whep:::.resolve_polities_by_iso3_year(
+    c("esp", NA_character_, "ZZZ"),
+    c(1950L, 1950L, 1950L)
+  )
+  expect_false(is.na(res_pol$polity_code[[1L]]))
+  expect_true(is.na(res_pol$polity_code[[2L]]))
+  expect_true(is.na(res_pol$polity_code[[3L]]))
+
+  # .cbs_impute_trade preserves caller DT immutability and restricted access
+  cbs_dt <- data.table::data.table(
+    year = c(2015L, 2015L),
+    polity_code = c("ESP-1975-2025", "ESP-1975-2025"),
+    item_cbs = c("Wheat", "Wheat"),
+    item_cbs_code = c(2511L, 2511L),
+    element = c("production", "food"),
+    source = c("FAOSTAT_prod", "FAOSTAT_FBS_New"),
+    fao_flag = c("A", "A"),
+    value = c(100, 100)
+  )
+  snap <- serialize(cbs_dt, NULL)
+  imp <- whep:::.cbs_impute_trade(cbs_dt, NULL)
+  expect_identical(serialize(cbs_dt, NULL), snap)
+  imp_r <- whep:::.cbs_impute_trade(
+    whep:::.mark_restricted_derived(data.table::copy(cbs_dt)),
+    NULL
+  )
+  expect_identical(whep::whep_data_access(imp_r), "restricted")
+})

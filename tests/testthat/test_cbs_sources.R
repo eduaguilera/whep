@@ -992,3 +992,55 @@ testthat::test_that(".cbs_combine_sources forwards combine_mode = 'precision' en
   testthat::expect_identical(out_prec$method_consolidation, "precision")
   testthat::expect_identical(out_prec$source, "FAOSTAT_CBS,FAOSTAT_trade")
 })
+
+testthat::test_that(".select_best_source keeps caller DT immutable and carries access", {
+  raw_dt <- data.table::data.table(
+    polity_code = c("FRA-1958-2025", "ESP-1975-2025", "ESP-1975-2025"),
+    year = c(2015L, 2015L, 2015L),
+    item_cbs = c("Wheat", "Wheat", "Wheat"),
+    item_cbs_code = c(2511L, 2511L, 2511L),
+    element = c("food", "food", "food"),
+    source = c("FAOSTAT_FBS_New", "FAOSTAT_FBS_Old", "FAOSTAT_CBS"),
+    unit = c("tonnes", "tonnes", "tonnes"),
+    value = c(200, 100, 120),
+    fao_flag = c("A", "E", "I")
+  )
+  snap <- serialize(raw_dt, NULL)
+  out_p <- whep:::.select_best_source(raw_dt, combine_mode = "priority")
+  testthat::expect_identical(serialize(raw_dt, NULL), snap)
+  out_pr <- whep:::.select_best_source(
+    raw_dt,
+    combine_mode = "precision",
+    include_uncertainty = TRUE
+  )
+  testthat::expect_identical(serialize(raw_dt, NULL), snap)
+  testthat::expect_equal(nrow(out_p), 2L)
+  testthat::expect_equal(nrow(out_pr), 2L)
+
+  raw_r <- whep:::.mark_restricted_derived(data.table::copy(raw_dt))
+  out_r <- whep:::.select_best_source(raw_r)
+  testthat::expect_identical(whep::whep_data_access(out_r), "restricted")
+
+  col_r <- whep:::.collapse_cbs_observations(raw_r)
+  testthat::expect_identical(whep::whep_data_access(col_r), "restricted")
+
+  # .cbs_source_rank edge cases: empty, NA, scalar/vector year, comma sources
+  testthat::expect_identical(
+    whep:::.cbs_source_rank(character(0L), integer(0L)),
+    integer(0L)
+  )
+  testthat::expect_identical(
+    whep:::.cbs_source_rank(
+      c(
+        NA_character_,
+        "historical_fill",
+        "historical_fill",
+        "FAOSTAT_prod",
+        "FAOSTAT_CBS,FAOSTAT_trade",
+        "other"
+      ),
+      c(1950L, 1950L, 1970L, 2015L, 2015L, 2015L)
+    ),
+    c(11L, 1L, 8L, 2L, 9L, 11L)
+  )
+})

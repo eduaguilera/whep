@@ -18,21 +18,24 @@
   } else {
     data.table::setDT(as.list(dt))
   }
-  sub <- src[element %in% elements]
+  sub <- src[which(.chr_in(src[["element"]], elements))]
   has_area <- "area_code" %in% names(src)
   if (nrow(sub) == 0L) {
-    return(tibble::tibble(
-      year = src$year[0L],
-      source_area_code = if (has_area) src$area_code[0L] else integer(),
-      source_item_code = src$item_cbs_code[0L],
-      source_element = character(),
-      source_unit = character(),
-      source_value = src$value[0L],
-      fao_flag = character(),
-      reporting_polity_code = character(),
-      source_alias = character(),
-      source_stock_convention = character(),
-      source_version = character()
+    return(whep_carry_access(
+      tibble::tibble(
+        year = src$year[0L],
+        source_area_code = if (has_area) src$area_code[0L] else integer(),
+        source_item_code = src$item_cbs_code[0L],
+        source_element = character(),
+        source_unit = character(),
+        source_value = src$value[0L],
+        fao_flag = character(),
+        reporting_polity_code = character(),
+        source_alias = character(),
+        source_stock_convention = character(),
+        source_version = character()
+      ),
+      dt
     ))
   }
   geo_keep <- intersect(
@@ -49,7 +52,12 @@
     sub[, fao_flag := NA_character_]
   }
   if ("polity_code" %in% names(sub) && !all(is.na(sub$polity_code))) {
-    sub <- data.table::as.data.table(.ensure_polity_key(sub))
+    pc_v <- sub[["polity_code"]]
+    if (is.character(pc_v)) {
+      .validate_polity_key_vec(unique(pc_v), "polity_code")
+    } else {
+      sub <- data.table::as.data.table(.ensure_polity_key(sub))
+    }
   } else if (has_area) {
     sub <- .add_polity_columns_dt(
       sub,
@@ -98,9 +106,7 @@
     ),
     na.last = TRUE
   )
-  data.table::setDF(out_dt)
-  attr(out_dt, ".internal.selfref") <- NULL
-  tibble::as_tibble(out_dt)
+  whep_carry_access(.cbs_dt_to_tibble(out_dt), dt)
 }
 
 # Statistical residuals retain their source meaning. The model discrepancy
@@ -140,7 +146,11 @@
   keys <- c("year", polity_key, "item_cbs_code")
   .cbs_check_account_identity(model, observations, keys)
 
-  m_dt <- data.table::setDT(as.list(model))
+  m_dt <- if (data.table::is.data.table(model)) {
+    model
+  } else {
+    data.table::setDT(as.list(model))
+  }
   m_names <- names(m_dt)
   template_cols <- setdiff(m_names, c("element", "value", "source", "fao_flag"))
   extra_tmpl_cols <- setdiff(template_cols, keys)
@@ -153,7 +163,11 @@
   )
 
   if (nrow(m_dt) == 0L) {
-    out <- tibble::as_tibble(model)
+    out <- if (data.table::is.data.table(model)) {
+      tibble::as_tibble(data.table::copy(model))
+    } else {
+      tibble::as_tibble(model)
+    }
     if (!"fao_flag" %in% names(out)) {
       out[["fao_flag"]] <- character(0L)
     }
@@ -163,22 +177,30 @@
       obs_keep_cols,
       drop = FALSE
     ]
+    out <- whep_carry_access(out, model, observations)
     attr(out, "unmatched_source_accounts") <- .cbs_report_unmatched(unmatched)
     return(out)
   }
 
-  m_keys <- m_dt[, keys, with = FALSE]
-  tmpl_idx <- which(!duplicated(m_keys, by = keys))
-  n_keys <- length(tmpl_idx)
-  tmpl_keys <- m_keys[tmpl_idx]
+  n_m <- nrow(m_dt)
+  m_key_df <- structure(
+    as.list(m_dt)[keys],
+    class = "data.frame",
+    row.names = c(NA_integer_, -n_m)
+  )
+  model_kid <- vctrs::vec_group_id(m_key_df)
+  n_keys <- attr(model_kid, "n")
+  attributes(model_kid) <- NULL
+  tmpl_idx <- integer(n_keys)
+  tmpl_idx[rev(model_kid)] <- seq.int(n_m, 1L, by = -1L)
+  tmpl_keys <- m_dt[tmpl_idx, keys, with = FALSE]
   template_dt <- m_dt[tmpl_idx, template_cols, with = FALSE]
-  model_kid <- tmpl_keys[m_keys, on = keys, which = TRUE]
 
   # Only the built years are in scope; the extracts can span more.
   obs_el <- observations[["element"]]
   obs_yr <- observations[["year"]]
   in_scope <- !is.na(obs_el) &
-    obs_el %in% .cbs_account_elements() &
+    .chr_in(obs_el, .cbs_account_elements()) &
     obs_yr %in% unique(m_dt[["year"]])
   obs_dt <- data.table::setDT(lapply(
     as.list(observations)[obs_keep_cols],
@@ -243,7 +265,7 @@
     "domestic_supply",
     "balance_discrepancy"
   )
-  keep_m <- which(!(m_dt[["element"]] %in% drop_els))
+  keep_m <- which(!.chr_in(m_dt[["element"]], drop_els))
   model_keep <- m_dt[keep_m]
   keep_kid <- model_kid[keep_m]
   if (!"fao_flag" %in% names(model_keep)) {
@@ -261,7 +283,7 @@
     obs_kid,
     n_keys
   )
-  rm(m_dt, m_keys, tmpl_keys, model_kid, keep_kid, obs_dt, obs_hit, obs_kid)
+  rm(m_dt, m_key_df, tmpl_keys, model_kid, keep_kid, obs_dt, obs_hit, obs_kid)
   idx2 <- rep(seq_len(n_keys), each = 2L)
   derived_dt <- template_dt[idx2]
   rm(template_dt, idx2)
@@ -301,9 +323,7 @@
     "method_cbs_account"
   ))
   data.table::setcolorder(out_dt, intersect(out_cols, names(out_dt)))
-  data.table::setDF(out_dt)
-  attr(out_dt, ".internal.selfref") <- NULL
-  out <- tibble::as_tibble(out_dt)
+  out <- whep_carry_access(.cbs_dt_to_tibble(out_dt), model, observations)
   attr(out, "unmatched_source_accounts") <- .cbs_report_unmatched(unmatched)
   out
 }
@@ -344,42 +364,49 @@
   obs_kid,
   n_keys
 ) {
-  quantities <- c(
+  model_els <- c(
     "production",
     "import",
     "export",
-    "stock_variation",
     "food",
     "feed",
     "seed",
     "processing",
     "processing_primary",
-    "other_uses",
-    "losses",
-    "residuals",
-    "tourist_consumption"
+    "other_uses"
   )
+  acct_els <- .cbs_account_elements()
+  quantities <- c(model_els, acct_els)
   q <- stats::setNames(
     lapply(quantities, function(.) numeric(n_keys)),
     quantities
   )
   if (nrow(model_keep) > 0L) {
-    m_el <- model_keep[["element"]]
+    m_id <- data.table::chmatch(
+      as.character(model_keep[["element"]]),
+      model_els,
+      nomatch = 0L
+    )
     m_val <- as.double(model_keep[["value"]])
-    for (el in quantities) {
-      idx <- which(m_el == el)
+    for (j in seq_along(model_els)) {
+      idx <- which(m_id == j)
       if (length(idx) > 0L) {
-        q[[el]][keep_kid[idx]] <- m_val[idx]
+        q[[j]][keep_kid[idx]] <- m_val[idx]
       }
     }
   }
   if (nrow(obs_matched) > 0L) {
-    o_el <- obs_matched[["element"]]
+    o_id <- data.table::chmatch(
+      as.character(obs_matched[["element"]]),
+      acct_els,
+      nomatch = 0L
+    )
     o_val <- as.double(obs_matched[["value"]])
-    for (el in .cbs_account_elements()) {
-      idx <- which(o_el == el)
+    off <- length(model_els)
+    for (j in seq_along(acct_els)) {
+      idx <- which(o_id == j)
       if (length(idx) > 0L) {
-        q[[el]][obs_kid[idx]] <- o_val[idx]
+        q[[off + j]][obs_kid[idx]] <- o_val[idx]
       }
     }
   }
@@ -545,35 +572,64 @@
     "residuals",
     "tourist_consumption"
   )
-  restored |>
-    dplyr::select(dplyr::all_of(keys), element, value) |>
-    dplyr::filter(element %in% quantities) |>
-    tidyr::pivot_wider(
-      names_from = element,
-      values_from = value,
-      values_fill = 0
-    ) |>
-    ensure_columns(
-      tibble::as_tibble(rlang::rep_named(quantities, list(double()))),
-      defaults = rlang::rep_named(quantities, list(0))
-    ) |>
-    dplyr::transmute(
-      dplyr::across(dplyr::all_of(keys)),
-      domestic_supply = food +
-        feed +
-        seed +
-        processing +
-        processing_primary +
-        other_uses +
-        losses +
-        tourist_consumption,
-      balance_discrepancy = production +
-        import -
-        export -
-        dplyr::coalesce(stock_variation, 0) -
-        domestic_supply -
-        residuals
-    )
+  el_id <- data.table::chmatch(
+    as.character(restored[["element"]]),
+    quantities,
+    nomatch = 0L
+  )
+  keep <- which(el_id > 0L)
+  if (length(keep) == 0L) {
+    empty_l <- lapply(as.list(restored)[keys], function(x) x[0L])
+    empty_l[["domestic_supply"]] <- numeric(0L)
+    empty_l[["balance_discrepancy"]] <- numeric(0L)
+    return(whep_carry_access(tibble::new_tibble(empty_l, nrow = 0L), restored))
+  }
+  nk_rows <- length(keep)
+  k_cols <- lapply(as.list(restored)[keys], function(x) x[keep])
+  key_df <- structure(
+    k_cols,
+    class = "data.frame",
+    row.names = c(NA_integer_, -nk_rows)
+  )
+  gid <- vctrs::vec_group_id(key_df)
+  ng <- attr(gid, "n")
+  attributes(gid) <- NULL
+  u_loc <- integer(ng)
+  u_loc[rev(gid)] <- seq.int(nk_rows, 1L, by = -1L)
+
+  ek <- el_id[keep]
+  vk <- as.double(restored[["value"]][keep])
+  q <- stats::setNames(
+    lapply(quantities, function(.) numeric(ng)),
+    quantities
+  )
+  for (j in seq_along(quantities)) {
+    idx <- which(ek == j)
+    if (length(idx) > 0L) {
+      q[[j]][gid[idx]] <- vk[idx]
+    }
+  }
+  ds <- q[["food"]] +
+    q[["feed"]] +
+    q[["seed"]] +
+    q[["processing"]] +
+    q[["processing_primary"]] +
+    q[["other_uses"]] +
+    q[["losses"]] +
+    q[["tourist_consumption"]]
+  sv <- q[["stock_variation"]]
+  sv[is.na(sv)] <- 0
+  disc <- q[["production"]] +
+    q[["import"]] -
+    q[["export"]] -
+    sv -
+    ds -
+    q[["residuals"]]
+
+  out_l <- lapply(k_cols, function(x) x[u_loc])
+  out_l[["domestic_supply"]] <- ds
+  out_l[["balance_discrepancy"]] <- disc
+  whep_carry_access(tibble::new_tibble(out_l, nrow = ng), restored)
 }
 
 # Follow the existing source-vintage precedence, but do not apply the
@@ -585,30 +641,49 @@
   } else {
     data.table::setDT(as.list(df))
   }
-  sub <- src[element %in% .cbs_account_elements()]
+  sub <- src[which(.chr_in(src[["element"]], .cbs_account_elements()))]
   if (nrow(sub) == 0L) {
-    return(tibble::tibble(
-      year = sub$year[0L],
-      polity_code = character(),
-      reporting_polity_code = character(),
-      item_cbs_code = sub$item_cbs_code[0L],
-      element = character(),
-      source = character(),
-      value = numeric(),
-      fao_flag = character()
+    return(whep_carry_access(
+      tibble::tibble(
+        year = sub$year[0L],
+        polity_code = character(),
+        reporting_polity_code = character(),
+        item_cbs_code = sub$item_cbs_code[0L],
+        element = character(),
+        source = character(),
+        value = numeric(),
+        fao_flag = character()
+      ),
+      df
     ))
   }
-  sub_tbl <- tibble::as_tibble(sub) |>
-    .ensure_polity_key() |>
-    ensure_columns(tibble::tibble(fao_flag = character()))
+  if (
+    "polity_code" %in%
+      names(sub) &&
+      is.character(sub[["polity_code"]]) &&
+      !all(is.na(sub[["polity_code"]]))
+  ) {
+    .validate_polity_key_vec(unique(sub[["polity_code"]]), "polity_code")
+    sub_tbl <- sub
+    flg_vec <- if ("fao_flag" %in% names(sub_tbl)) {
+      sub_tbl[["fao_flag"]]
+    } else {
+      rep(NA_character_, nrow(sub_tbl))
+    }
+  } else {
+    sub_tbl <- tibble::as_tibble(sub) |>
+      .ensure_polity_key() |>
+      ensure_columns(tibble::tibble(fao_flag = character()))
+    flg_vec <- sub_tbl[["fao_flag"]]
+  }
   dt <- data.table::setDT(list(
-    year = sub_tbl$year,
-    polity_code = sub_tbl$polity_code,
-    item_cbs_code = sub_tbl$item_cbs_code,
-    element = sub_tbl$element,
-    source = sub_tbl$source,
-    .val_num = as.double(sub_tbl$value),
-    .v_ok = as.integer(!is.na(sub_tbl$value))
+    year = sub_tbl[["year"]],
+    polity_code = sub_tbl[["polity_code"]],
+    item_cbs_code = sub_tbl[["item_cbs_code"]],
+    element = sub_tbl[["element"]],
+    source = sub_tbl[["source"]],
+    .val_num = as.double(sub_tbl[["value"]]),
+    .v_ok = as.integer(!is.na(sub_tbl[["value"]]))
   ))
   by_cols <- c(
     "year",
@@ -617,7 +692,7 @@
     "element",
     "source"
   )
-  enc <- .dt_encode_flag(sub_tbl$fao_flag)
+  enc <- .dt_encode_flag(flg_vec)
   if (length(enc$vocab) == 0L) {
     agg <- dt[,
       .(value = sum(.val_num, na.rm = TRUE), .v_ok = sum(.v_ok)),
@@ -665,9 +740,7 @@
       "fao_flag"
     )
   )
-  data.table::setDF(out)
-  attr(out, ".internal.selfref") <- NULL
-  tibble::as_tibble(out)
+  whep_carry_access(.cbs_dt_to_tibble(out), df)
 }
 
 # FAO's older FBS/CBS domains use positive withdrawals (Handbook 2001,

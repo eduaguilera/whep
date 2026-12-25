@@ -40,15 +40,16 @@ build_processing_coefs <- function(
   # build_commodity_balances() is already long: this only adds item names
   # (and still converts a legacy wide CBS if one is passed in).
   cbs_orig <- cbs
-  cbs <- .ensure_polity_key(cbs) |>
+  cbs_in <- .ensure_polity_key(cbs) |>
     .wide_cbs_to_long() |>
     .filter_years(years)
+  dt_cbs <- data.table::setDT(as.list(cbs_in))
 
-  cbs_glob <- cbs |>
-    dplyr::summarise(
-      value = sum(value, na.rm = TRUE),
-      .by = c(year, item_cbs, element)
-    )
+  cbs_glob <- dt_cbs[,
+    .(value = base::sum(value, na.rm = TRUE)),
+    by = c("year", "item_cbs", "element")
+  ] |>
+    .cbs_dt_to_tibble()
 
   processd_raw_glo <- .processed_raw(cbs_glob, cb_proc)
 
@@ -62,41 +63,96 @@ build_processing_coefs <- function(
     processed_agg_glo
   )
 
-  proc_scaling <- cbs |>
-    .processed_raw(cb_processing_glo) |>
-    dplyr::summarise(
-      value_proc = sum(value_proc, na.rm = TRUE),
-      .by = c(polity_code, year, item_cbs, element)
-    ) |>
-    dplyr::left_join(
-      cbs,
-      by = c("polity_code", "year", "item_cbs", "element")
-    ) |>
-    dplyr::mutate(scaling = .cbs_safe_ratio(value, value_proc))
+  proc_idx <- which(dt_cbs[["element"]] == "processing")
+  proc_in <- dt_cbs[proc_idx]
+  proc_raw <- .processed_raw(proc_in, cb_processing_glo)
+  if (!data.table::is.data.table(proc_raw)) {
+    proc_raw <- data.table::as.data.table(proc_raw)
+  }
+  if (nrow(proc_raw) == 0L) {
+    data.table::setnames(proc_raw, "value_proc", "value_proc_raw")
+    data.table::set(proc_raw, j = "scaling", value = numeric(0L))
+    data.table::set(proc_raw, j = "cf", value = numeric(0L))
+    data.table::set(proc_raw, j = "value_proc", value = numeric(0L))
+    return(whep_carry_access(
+      .format_proc_output(proc_raw, orig = cbs_orig),
+      cbs_orig
+    ))
+  }
 
-  cbs |>
-    .processed_raw(cb_processing_glo) |>
-    dplyr::rename(value_proc_raw = value_proc) |>
-    dplyr::left_join(
-      proc_scaling |>
-        dplyr::select(
-          year,
-          polity_code,
-          item_cbs,
-          scaling
-        ),
-      by = c("year", "polity_code", "item_cbs")
-    ) |>
-    dplyr::mutate(
-      cf = Product_fraction * scaling,
-      value_proc = value * cf
-    ) |>
-    dplyr::filter(
-      !is.na(value),
-      !is.na(value_proc),
-      value != 0
-    ) |>
-    .format_proc_output(orig = cbs_orig)
+  proc_sum <- .cbs_sum_exact_dt(
+    proc_raw,
+    c("polity_code", "year", "item_cbs", "element"),
+    val_col = "value_proc"
+  )
+  prod_elems <- unique(proc_sum[["element"]])
+  cbs_prod <- dt_cbs[
+    which(.chr_in(dt_cbs[["element"]], prod_elems)),
+    c("polity_code", "year", "item_cbs", "element", "value"),
+    with = FALSE
+  ]
+  k4 <- c("polity_code", "year", "item_cbs", "element")
+  if (anyDuplicated(cbs_prod, by = k4) == 0L) {
+    p_hit <- .cbs_match_key_rows(cbs_prod, proc_sum, k4)
+    proc_scaling <- proc_sum
+    data.table::set(
+      proc_scaling,
+      j = "value",
+      value = cbs_prod[["value"]][p_hit]
+    )
+  } else {
+    proc_scaling <- merge(
+      proc_sum,
+      cbs_prod,
+      by = k4,
+      all.x = TRUE,
+      sort = FALSE,
+      allow.cartesian = TRUE
+    )
+  }
+  data.table::set(
+    proc_scaling,
+    j = "scaling",
+    value = .cbs_safe_ratio(
+      proc_scaling[["value"]],
+      proc_scaling[["value_proc"]]
+    )
+  )
+
+  data.table::setnames(proc_raw, "value_proc", "value_proc_raw")
+  k3 <- c("year", "polity_code", "item_cbs")
+  if (anyDuplicated(proc_scaling, by = k3) == 0L) {
+    s_hit <- .cbs_match_key_rows(proc_scaling, proc_raw, k3)
+    out_dt <- proc_raw
+    data.table::set(
+      out_dt,
+      j = "scaling",
+      value = proc_scaling[["scaling"]][s_hit]
+    )
+  } else {
+    out_dt <- merge(
+      proc_raw,
+      proc_scaling[, c(k3, "scaling"), with = FALSE],
+      by = k3,
+      all.x = TRUE,
+      sort = FALSE,
+      allow.cartesian = TRUE
+    )
+  }
+  val_v <- out_dt[["value"]]
+  cf_v <- out_dt[["Product_fraction"]] * out_dt[["scaling"]]
+  vp_v <- val_v * cf_v
+  keep_r <- !is.na(val_v) & !is.na(vp_v) & val_v != 0
+  data.table::set(out_dt, j = "cf", value = cf_v)
+  data.table::set(out_dt, j = "value_proc", value = vp_v)
+  if (!all(keep_r)) {
+    out_dt <- out_dt[which(keep_r)]
+  }
+
+  whep_carry_access(
+    .format_proc_output(out_dt, orig = cbs_orig),
+    cbs_orig
+  )
 }
 
 # build_commodity_balances() has been long-format (one `element` column)
@@ -110,6 +166,19 @@ build_processing_coefs <- function(
 # it against the current wide schema if a caller needs it again.
 .wide_cbs_to_long <- function(df) {
   items <- whep::items_full
+  if (
+    anyDuplicated(items[["item_cbs_code"]]) == 0L &&
+      !("item_cbs" %in% names(df))
+  ) {
+    out <- if (data.table::is.data.table(df)) {
+      data.table::copy(df)
+    } else {
+      df
+    }
+    idx <- match(out[["item_cbs_code"]], items[["item_cbs_code"]])
+    out[["item_cbs"]] <- items[["item_cbs"]][idx]
+    return(whep_carry_access(out, df))
+  }
 
   df |>
     dplyr::left_join(
@@ -126,6 +195,24 @@ build_processing_coefs <- function(
     "area_code"
   } else {
     "polity_code"
+  }
+
+  if (anyDuplicated(items[["item_cbs"]]) == 0L) {
+    idx <- match(df[["item_cbs"]], items[["item_cbs"]])
+    out_list <- list(year = df[["year"]])
+    if (geo_col %in% names(df)) {
+      out_list[[geo_col]] <- df[[geo_col]]
+    }
+    out_list[["item_cbs_code_to_process"]] <- df[["item_cbs_code"]]
+    out_list[["value_to_process"]] <- df[["value"]]
+    out_list[["item_cbs_code_processed"]] <- items[["item_cbs_code"]][idx]
+    out_list[["initial_conversion_factor"]] <- df[["Product_fraction"]]
+    out_list[["initial_value_processed"]] <- df[["value_proc_raw"]]
+    out_list[["conversion_factor_scaling"]] <- df[["scaling"]]
+    out_list[["final_conversion_factor"]] <- df[["cf"]]
+    out_list[["final_value_processed"]] <- df[["value_proc"]]
+    out <- tibble::new_tibble(out_list, nrow = nrow(df))
+    return(whep_carry_access(.add_reporting_polity_columns(out), df))
   }
 
   tibble::as_tibble(as.data.frame(df)) |>
@@ -175,7 +262,7 @@ build_processing_coefs <- function(
     .(value = base::sum(value, na.rm = TRUE)),
     by = c("year", "item_cbs", "element")
   ] |>
-    tibble::as_tibble()
+    .cbs_dt_to_tibble()
 
   processd_raw_glo <- .processed_raw(cbs_glob, cb_proc)
 
@@ -199,27 +286,28 @@ build_processing_coefs <- function(
 
   processd_raw <- .processed_raw(cbs_raw, cb_processing_glo)
 
-  processed_agg <- .proc_correct_processed(
+  corr_res <- .proc_correct_processed(
     processd_raw,
     cbs_raw,
     no_data_products = no_data_products
-  ) |>
-    dplyr::select(
-      year,
-      dplyr::any_of(c("area", "area_code")),
-      polity_code,
-      element,
-      item_cbs,
-      value_final
-    ) |>
-    dplyr::rename(value = value_final) |>
-    dplyr::mutate(
-      value = dplyr::if_else(
-        is.na(value) | is.infinite(value),
-        0,
-        value
-      )
-    )
+  )
+  keep_agg <- c(
+    "year",
+    intersect(c("area", "area_code"), names(corr_res)),
+    "polity_code",
+    "element",
+    "item_cbs"
+  )
+  vf <- as.double(corr_res[["value_final"]])
+  vf[is.na(vf) | is.infinite(vf)] <- 0
+  if (data.table::is.data.table(corr_res)) {
+    processed_agg <- corr_res[, keep_agg, with = FALSE]
+    data.table::set(processed_agg, j = "value", value = vf)
+  } else {
+    agg_list <- as.list(corr_res)[keep_agg]
+    agg_list[["value"]] <- vf
+    processed_agg <- tibble::new_tibble(agg_list, nrow = nrow(corr_res))
+  }
 
   list(
     cb_processing_glo = cb_processing_glo,
@@ -390,7 +478,7 @@ build_processing_coefs <- function(
   out_dt <- .proc_restore_polity_col(out_dt, cbs_raw)
   data.table::setDF(out_dt)
   attr(out_dt, ".internal.selfref") <- NULL
-  tibble::as_tibble(out_dt)
+  whep_carry_access(tibble::as_tibble(out_dt), cbs_raw)
 }
 
 # Reconcile the read production of an item against the production the
@@ -505,11 +593,11 @@ build_processing_coefs <- function(
   )
   geo_consistent <- TRUE
   if (length(carry_cols) > 0L && nrow(dt_all) > 0L) {
-    u_geo <- unique(dt_all[
-      !is.na(dt_all[["polity_code"]]),
-      c("year", "polity_code", carry_cols),
-      with = FALSE
-    ])
+    geo_sub <- data.table::setDT(
+      as.list(dt_all)[c("year", "polity_code", carry_cols)]
+    )
+    ok_p <- !is.na(geo_sub[["polity_code"]])
+    u_geo <- unique(if (all(ok_p)) geo_sub else geo_sub[which(ok_p)])
     geo_consistent <- anyDuplicated(u_geo, by = c("year", "polity_code")) == 0L
   }
 
@@ -553,12 +641,15 @@ build_processing_coefs <- function(
       out <- .proc_carry_geo(out, cbs_in)
     }
     out <- .reclass_attach_source(out, cbs_in, src_lookup)
-    return(.proc_restore_polity_col(out, cbs_raw2))
+    return(whep_carry_access(
+      .proc_restore_polity_col(out, cbs_raw2),
+      cbs_raw2
+    ))
   }
 
   np_keys <- unique(np[, c("year", "polity_code", "item_cbs"), with = FALSE])
   np_items <- unique(np_keys[["item_cbs"]])
-  cand <- which(dt_all[["item_cbs"]] %in% np_items)
+  cand <- which(.chr_in(dt_all[["item_cbs"]], np_items))
   aff_idx <- integer(0L)
   if (length(cand) > 0L) {
     hit <- np_keys[
@@ -587,21 +678,7 @@ build_processing_coefs <- function(
   ok <- dt_all[which(ok_mask), ok_cols, with = FALSE]
   affected <- dt_all[aff_idx, core_cols, with = FALSE]
 
-  # Combine affected + redistributed, aggregate
-  combined <- data.table::rbindlist(
-    list(affected, np),
-    use.names = TRUE,
-    fill = TRUE
-  )
-  rm(affected, np)
-  fixed <- combined[
-    !is.na(combined[["element"]]) & combined[["element"]] != "processing",
-    .(value = base::sum(value, na.rm = TRUE)),
-    by = c("year", "polity_code", "item_cbs", "item_cbs_code", "element")
-  ]
-  rm(combined)
-
-  # Recompute domestic_supply in long format (avoids dcast+melt overhead)
+  # Combine affected + redistributed, keeping only target balance elements.
   elem_cols <- c(
     "production",
     "export",
@@ -612,21 +689,81 @@ build_processing_coefs <- function(
     "seed",
     "other_uses"
   )
-  fixed <- fixed[fixed[["element"]] %in% elem_cols]
-  ds_new <- fixed[
-    fixed[["element"]] %in% c("feed", "food", "seed", "other_uses"),
-    .(element = "domestic_supply", value = base::sum(value, na.rm = TRUE)),
-    by = c("year", "polity_code", "item_cbs", "item_cbs_code")
-  ]
+  grp5 <- c("year", "polity_code", "item_cbs", "item_cbs_code", "element")
+  aff_el <- affected[["element"]]
+  aff_keep <- !is.na(aff_el) & .chr_in(aff_el, elem_cols)
+  aff_sub <- if (all(aff_keep)) affected else affected[which(aff_keep)]
+  rm(affected)
+  np_el <- np[["element"]]
+  np_keep <- !is.na(np_el) & .chr_in(np_el, elem_cols)
+  np_sub <- if (all(np_keep)) np else np[which(np_keep)]
+  rm(np)
+
+  if (
+    anyDuplicated(aff_sub, by = grp5) == 0L &&
+      anyDuplicated(np_sub, by = grp5) == 0L
+  ) {
+    a_val <- as.double(aff_sub[["value"]])
+    if (anyNA(a_val)) {
+      a_val[is.na(a_val)] <- 0
+    }
+    data.table::set(aff_sub, j = "value", value = a_val)
+    if (nrow(np_sub) > 0L) {
+      n_val <- as.double(np_sub[["value"]])
+      if (anyNA(n_val)) {
+        n_val[is.na(n_val)] <- 0
+      }
+      data.table::set(np_sub, j = "value", value = n_val)
+      hit <- .cbs_match_key_rows(aff_sub, np_sub, grp5)
+      is_hit <- !is.na(hit)
+      if (any(is_hit)) {
+        h_idx <- hit[is_hit]
+        a_val[h_idx] <- a_val[h_idx] + n_val[is_hit]
+        data.table::set(aff_sub, j = "value", value = a_val)
+      }
+      if (any(!is_hit)) {
+        fixed <- data.table::rbindlist(
+          list(aff_sub, np_sub[which(!is_hit), names(aff_sub), with = FALSE]),
+          use.names = TRUE
+        )
+      } else {
+        fixed <- aff_sub
+      }
+    } else {
+      fixed <- aff_sub
+    }
+    rm(aff_sub, np_sub)
+  } else {
+    combined <- data.table::rbindlist(
+      list(aff_sub, np_sub),
+      use.names = TRUE,
+      fill = TRUE
+    )
+    rm(aff_sub, np_sub)
+    fixed <- .cbs_sum_exact_dt(combined, grp5)
+    rm(combined)
+  }
+
+  # Recompute domestic_supply in long format (avoids dcast+melt overhead);
+  # `fixed` already carries unique keys on `elem_cols` (excluding
+  # `domestic_supply`), so binding `ds_new` needs no second aggregation pass.
+  ds_rows <- which(
+    .chr_in(fixed[["element"]], c("feed", "food", "seed", "other_uses"))
+  )
+  ds_new <- .cbs_sum_exact_dt(
+    fixed[ds_rows],
+    c("year", "polity_code", "item_cbs", "item_cbs_code")
+  )
+  data.table::set(
+    ds_new,
+    j = "element",
+    value = rep("domestic_supply", nrow(ds_new))
+  )
   fixed <- data.table::rbindlist(
     list(fixed, ds_new),
     use.names = TRUE
   )
   rm(ds_new)
-  fixed <- fixed[,
-    .(value = base::sum(value, na.rm = TRUE)),
-    by = c("year", "polity_code", "item_cbs", "item_cbs_code", "element")
-  ]
 
   if (geo_consistent) {
     fixed <- .proc_carry_geo(fixed, cbs_in)
@@ -638,7 +775,7 @@ build_processing_coefs <- function(
     out <- .proc_carry_geo(out, cbs_in)
   }
   out <- .reclass_attach_source(out, cbs_in, src_lookup)
-  .proc_restore_polity_col(out, cbs_raw2)
+  whep_carry_access(.proc_restore_polity_col(out, cbs_raw2), cbs_raw2)
 }
 
 # Turn the unmatched `processing` rows `np` (no `element` column) into the
@@ -733,47 +870,77 @@ build_processing_coefs <- function(
     export_share_basis
   )
 
-  processd_raw2 <- .processed_raw(
-    data.table::as.data.table(as.list(cbs_in)),
-    cb_proc_glo
-  )
+  dt_cbs_in <- if (data.table::is.data.table(cbs_in)) {
+    cbs_in
+  } else {
+    data.table::setDT(as.list(cbs_in))
+  }
+  proc_in <- dt_cbs_in[which(dt_cbs_in[["element"]] == "processing")]
+  processd_raw2 <- .processed_raw(proc_in, cb_proc_glo)
+  rm(proc_in)
 
-  processed_agg_raw2 <- .proc_correct_processed(
+  corr2 <- .proc_correct_processed(
     processd_raw2,
     cbs_in,
     no_data_products = proc_result$no_data_products
-  ) |>
-    dplyr::left_join(
-      proc_agg_in |>
-        dplyr::select(
-          year,
-          polity_code,
-          item_cbs,
-          value
-        ) |>
-        dplyr::rename(value_final_old = value),
-      by = c("year", "polity_code", "item_cbs")
-    ) |>
-    dplyr::filter(
-      is.na(value_final_old),
-      value_proc != 0
-    ) |>
-    dplyr::mutate(
-      scaling = dplyr::if_else(
-        is.na(scaling_raw),
-        1,
-        dplyr::if_else(
-          source_scaling_raw == "Original",
-          scaling_raw,
-          dplyr::if_else(
-            scaling_raw > 5,
-            5,
-            dplyr::if_else(scaling_raw < 0.2, 0.2, scaling_raw)
-          )
-        )
-      ),
-      value_final = value_proc * scaling
+  )
+  corr2_dt <- if (data.table::is.data.table(corr2)) {
+    data.table::copy(corr2)
+  } else {
+    data.table::setDT(as.list(corr2))
+  }
+  pa_dt <- data.table::setDT(
+    as.list(proc_agg_in)[c("year", "polity_code", "item_cbs", "value")]
+  )
+  pa_keys <- c("year", "polity_code", "item_cbs")
+  if (anyDuplicated(pa_dt, by = pa_keys) == 0L) {
+    pa_hit <- .cbs_match_key_rows(pa_dt, corr2_dt, pa_keys)
+    v_old <- pa_dt[["value"]][pa_hit]
+    keep_r2 <- is.na(v_old) &
+      !is.na(corr2_dt[["value_proc"]]) &
+      corr2_dt[["value_proc"]] != 0
+    processed_agg_raw2 <- corr2_dt[which(keep_r2)]
+    data.table::set(
+      processed_agg_raw2,
+      j = "value_final_old",
+      value = rep(NA_real_, nrow(processed_agg_raw2))
     )
+  } else {
+    data.table::setnames(pa_dt, "value", "value_final_old")
+    m2 <- merge(
+      corr2_dt,
+      pa_dt,
+      by = pa_keys,
+      all.x = TRUE,
+      sort = FALSE,
+      allow.cartesian = TRUE
+    )
+    keep_r2 <- is.na(m2[["value_final_old"]]) &
+      !is.na(m2[["value_proc"]]) &
+      m2[["value_proc"]] != 0
+    processed_agg_raw2 <- m2[which(keep_r2)]
+  }
+  sr <- processed_agg_raw2[["scaling_raw"]]
+  ssr <- processed_agg_raw2[["source_scaling_raw"]]
+  sc <- data.table::fifelse(
+    is.na(sr),
+    1,
+    data.table::fifelse(
+      !is.na(ssr) & ssr == "Original",
+      sr,
+      data.table::fifelse(
+        sr > 5,
+        5,
+        data.table::fifelse(sr < 0.2, 0.2, sr)
+      )
+    )
+  )
+  data.table::set(processed_agg_raw2, j = "scaling", value = sc)
+  data.table::set(
+    processed_agg_raw2,
+    j = "value_final",
+    value = processed_agg_raw2[["value_proc"]] * sc
+  )
 
   processed_new_bal <- .build_new_processed_balance(
     processed_agg_raw2,
@@ -794,10 +961,22 @@ build_processing_coefs <- function(
   # then append genuinely new groups — avoids grouped summarise + first().
   pnb_dt <- data.table::setDT(as.list(processed_new_bal))
   if (nrow(pnb_dt) == 0L) {
-    return(.proc_restore_polity_col(tibble::as_tibble(cbs_in), cbs_raw5))
+    out_empty <- if (data.table::is.data.table(cbs_in)) {
+      tibble::as_tibble(data.table::copy(cbs_in))
+    } else {
+      tibble::as_tibble(cbs_in)
+    }
+    return(whep_carry_access(
+      .proc_restore_polity_col(out_empty, cbs_raw5),
+      cbs_raw5
+    ))
   }
   if (anyDuplicated(pnb_dt, by = join_keys) == 0L) {
-    cbs_dt <- data.table::setDT(as.list(cbs_in))
+    cbs_dt <- if (data.table::is.data.table(cbs_in)) {
+      data.table::copy(cbs_in)
+    } else {
+      data.table::setDT(as.list(cbs_in))
+    }
     pnb_items <- unique(pnb_dt[["item_cbs_code"]])
     cand <- which(cbs_dt[["item_cbs_code"]] %in% pnb_items)
     matched_p <- integer(0L)
@@ -835,7 +1014,7 @@ build_processing_coefs <- function(
     out_dt <- .proc_restore_polity_col(out_dt, cbs_raw5)
     data.table::setDF(out_dt)
     attr(out_dt, ".internal.selfref") <- NULL
-    return(tibble::as_tibble(out_dt))
+    return(whep_carry_access(tibble::as_tibble(out_dt), cbs_raw5))
   }
 
   dplyr::bind_rows(
@@ -1050,16 +1229,15 @@ build_processing_coefs <- function(
 # The world `production`, `import` and `export` of a balance, per
 # `(year, item_cbs)`: everything an export share reads.
 .cbs_world_trade_supply <- function(cbs) {
-  dt <- data.table::setDT(as.list(cbs))
-  keep <- which(dt[["element"]] %in% c("production", "import", "export"))
+  dt <- if (data.table::is.data.table(cbs)) {
+    cbs
+  } else {
+    data.table::setDT(as.list(cbs))
+  }
+  keep <- which(.chr_in(dt[["element"]], c("production", "import", "export")))
   sub <- dt[keep, c("year", "item_cbs", "element", "value"), with = FALSE]
-  res <- sub[,
-    .(value = base::sum(value, na.rm = TRUE)),
-    by = c("year", "item_cbs", "element")
-  ]
-  data.table::setDF(res)
-  attr(res, ".internal.selfref") <- NULL
-  tibble::as_tibble(res)
+  res <- .cbs_sum_exact_dt(sub, c("year", "item_cbs", "element"))
+  whep_carry_access(.cbs_dt_to_tibble(res), cbs)
 }
 
 .build_new_processed_balance <- function(
@@ -1074,25 +1252,60 @@ build_processing_coefs <- function(
   )
   items <- whep::items_full
 
-  export_share <- export_glob |>
-    dplyr::filter(
-      element %in% c("production", "import")
-    ) |>
-    dplyr::summarise(
-      gross_avail = sum(value, na.rm = TRUE),
-      .by = c(year, item_cbs)
-    ) |>
-    dplyr::left_join(
-      export_glob |>
-        dplyr::filter(element == "export") |>
-        dplyr::rename(export_val = value) |>
-        dplyr::select(-element),
-      by = c("year", "item_cbs")
-    ) |>
-    dplyr::mutate(
-      export_share = .cbs_safe_ratio(export_val, gross_avail)
-    ) |>
-    dplyr::select(year, item_cbs, export_share)
+  eg_dt <- if (data.table::is.data.table(export_glob)) {
+    export_glob
+  } else {
+    data.table::setDT(as.list(export_glob))
+  }
+  eg_el <- eg_dt[["element"]]
+  ga_dt <- .cbs_sum_exact_dt(
+    eg_dt[which(.chr_in(eg_el, c("production", "import")))],
+    c("year", "item_cbs"),
+    val_col = "value"
+  )
+  data.table::setnames(ga_dt, "value", "gross_avail")
+  exp_dt <- eg_dt[
+    which(!is.na(eg_el) & eg_el == "export"),
+    c("year", "item_cbs", "value"),
+    with = FALSE
+  ]
+  if (anyDuplicated(exp_dt, by = c("year", "item_cbs")) == 0L) {
+    e_hit <- .cbs_match_key_rows(exp_dt, ga_dt, c("year", "item_cbs"))
+    export_share <- ga_dt
+    data.table::set(
+      export_share,
+      j = "export_share",
+      value = .cbs_safe_ratio(
+        exp_dt[["value"]][e_hit],
+        export_share[["gross_avail"]]
+      )
+    )
+    data.table::set(export_share, j = "gross_avail", value = NULL)
+  } else {
+    data.table::setnames(exp_dt, "value", "export_val")
+    export_share <- merge(
+      ga_dt,
+      exp_dt,
+      by = c("year", "item_cbs"),
+      all.x = TRUE,
+      sort = FALSE,
+      allow.cartesian = TRUE
+    )
+    data.table::set(
+      export_share,
+      j = "export_share",
+      value = .cbs_safe_ratio(
+        export_share[["export_val"]],
+        export_share[["gross_avail"]]
+      )
+    )
+    data.table::set(
+      export_share,
+      j = c("gross_avail", "export_val"),
+      value = NULL
+    )
+  }
+  export_share <- .cbs_dt_to_tibble(export_share)
 
   over <- .export_shares_above_one(export_share, processed_agg_raw2)
   .report_export_overflow(over, export_share_overflow)
@@ -1102,92 +1315,135 @@ build_processing_coefs <- function(
     export_share_overflow
   )
 
-  dest_shares <- cbs_glob |>
-    dplyr::filter(
-      element %in% c("other_uses", "food", "feed")
-    ) |>
-    dplyr::mutate(
-      dest_share = value / sum(value, na.rm = TRUE),
-      .by = c(year, item_cbs)
-    ) |>
-    dplyr::select(year, item_cbs, element, dest_share)
+  cg_dt <- if (data.table::is.data.table(cbs_glob)) {
+    cbs_glob
+  } else {
+    data.table::setDT(as.list(cbs_glob))
+  }
+  dest_sub <- cg_dt[
+    which(.chr_in(cg_dt[["element"]], c("other_uses", "food", "feed"))),
+    c("year", "item_cbs", "element", "value"),
+    with = FALSE
+  ]
+  dest_tot <- .cbs_sum_exact_dt(dest_sub, c("year", "item_cbs"))
+  d_hit <- .cbs_match_key_rows(dest_tot, dest_sub, c("year", "item_cbs"))
+  dest_shares <- data.table::setDT(list(
+    year = dest_sub[["year"]],
+    item_cbs = dest_sub[["item_cbs"]],
+    element = dest_sub[["element"]],
+    dest_share = dest_sub[["value"]] / dest_tot[["value"]][d_hit]
+  ))
 
   proc_in <- .ensure_polity_key(processed_agg_raw2)
-  carry_cols <- c("area", "area_code")
+  carry_cols <- intersect(c("area", "area_code"), names(proc_in))
+  n_proc <- nrow(proc_in)
+  base_id_cols <- c("year", carry_cols, "polity_code", "item_cbs")
 
-  base <- proc_in |>
-    dplyr::rename(production = value_final) |>
-    dplyr::select(
-      year,
-      dplyr::any_of(carry_cols),
-      polity_code,
-      item_cbs,
-      production
-    ) |>
-    dplyr::left_join(
-      export_share,
-      by = c("year", "item_cbs")
-    ) |>
-    dplyr::mutate(
-      export_share = tidyr::replace_na(
-        export_share,
-        0
-      ),
-      export = production * export_share,
-      # The second place a domestic supply is computed without a floor
-      # (whep#1065). `export_share` is a GLOBAL export / (production +
-      # import) ratio and nothing bounds it at 1, so this supply can come out
-      # negative, and from 2014 on it does (whep#1177): see
-      # `.cbs_export_overflow_choices()` for the measurement and for what
-      # each policy would do instead.
-      domestic_supply = production - export
-    ) |>
-    dplyr::select(
-      year,
-      dplyr::any_of(carry_cols),
-      polity_code,
-      item_cbs,
-      domestic_supply,
-      production,
-      export
-    ) |>
-    tidyr::pivot_longer(
-      domestic_supply:export,
-      names_to = "element",
-      values_to = "value"
+  if (n_proc == 0L) {
+    empty_l <- lapply(as.list(proc_in)[base_id_cols], function(x) x[0L])
+    empty_l[["element"]] <- character(0L)
+    empty_l[["value"]] <- numeric(0L)
+    empty_l[["item_cbs_code"]] <- items[["item_cbs_code"]][0L]
+    out_empty <- tibble::new_tibble(empty_l, nrow = 0L)
+    return(whep_carry_access(
+      .proc_restore_polity_col(out_empty, processed_agg_raw2),
+      processed_agg_raw2
+    ))
+  }
+
+  es_dt <- data.table::setDT(as.list(export_share))
+  if (anyDuplicated(es_dt, by = c("year", "item_cbs")) == 0L) {
+    es_hit <- .cbs_match_key_rows(es_dt, proc_in, c("year", "item_cbs"))
+    es_v <- es_dt[["export_share"]][es_hit]
+    es_v[is.na(es_v)] <- 0
+    prod_v <- as.double(proc_in[["value_final"]])
+    exp_v <- prod_v * es_v
+    ds_v <- prod_v - exp_v
+    base_src <- proc_in
+  } else {
+    b_dt <- data.table::setDT(c(
+      as.list(proc_in)[base_id_cols],
+      list(production = as.double(proc_in[["value_final"]]))
+    ))
+    base_src <- merge(
+      b_dt,
+      es_dt,
+      by = c("year", "item_cbs"),
+      all.x = TRUE,
+      sort = FALSE,
+      allow.cartesian = TRUE
     )
+    es_v <- base_src[["export_share"]]
+    es_v[is.na(es_v)] <- 0
+    prod_v <- base_src[["production"]]
+    exp_v <- prod_v * es_v
+    ds_v <- prod_v - exp_v
+  }
 
-  ds_vals <- base |>
-    dplyr::filter(element == "domestic_supply") |>
-    dplyr::select(-element)
+  nb <- nrow(base_src)
+  idx3 <- rep(seq_len(nb), each = 3L)
+  val3 <- double(3L * nb)
+  val3[seq.int(1L, 3L * nb, by = 3L)] <- ds_v
+  val3[seq.int(2L, 3L * nb, by = 3L)] <- prod_v
+  val3[seq.int(3L, 3L * nb, by = 3L)] <- exp_v
+  base_list <- lapply(as.list(base_src)[base_id_cols], function(x) x[idx3])
+  base_list[["element"]] <- rep(
+    c("domestic_supply", "production", "export"),
+    times = nb
+  )
+  base_list[["value"]] <- val3
+  base_dt <- data.table::setDT(base_list)
 
-  # An `inner_join`, not a `left_join` (whep#1144). `dest_shares` covers only
-  # the `(year, item_cbs)` keys the world sheet books a `food`, `feed` or
-  # `other_uses` on, and a by-product this round is about to create has none.
-  # Measured on a real 1950-1965 build, a `left_join` emitted 294 of the 5,783
-  # destiny rows with `element = NA` and `value = NA` -- DDGS (161), Soy hulls
-  # (38), DDGS Barley (36), Brans (30) and Sugarbeet pulp (29), over 49 areas,
-  # all at 1961-1965. A row with no element is not a balance row.
-  #
-  # The supply side of those keys is unaffected: `base` keeps their
-  # `domestic_supply`, and `.fill_default_destiny()` books it on the item's
-  # `default_destiny` (`Feed` for all five) at the final balance. That is
-  # already where the published `feed` of these items comes from -- it equals
-  # their `domestic_supply` to the tonne over the whole build.
-  destiny_rows <- ds_vals |>
-    dplyr::inner_join(
+  ds_dt <- data.table::setDT(c(
+    as.list(base_src)[base_id_cols],
+    list(value = ds_v)
+  ))
+  # An `inner_join`, not a `left_join` (whep#1144).
+  if (nrow(dest_shares) > 0L) {
+    destiny_dt <- merge(
+      ds_dt,
       dest_shares,
-      by = c("year", "item_cbs")
-    ) |>
-    dplyr::mutate(value = value * dest_share) |>
-    dplyr::select(-dest_share)
+      by = c("year", "item_cbs"),
+      all = FALSE,
+      sort = FALSE,
+      allow.cartesian = TRUE
+    )
+    data.table::set(
+      destiny_dt,
+      j = "value",
+      value = destiny_dt[["value"]] * destiny_dt[["dest_share"]]
+    )
+    data.table::set(destiny_dt, j = "dest_share", value = NULL)
+    data.table::setcolorder(destiny_dt, names(base_dt))
+    out_dt <- data.table::rbindlist(list(base_dt, destiny_dt), use.names = TRUE)
+  } else {
+    out_dt <- base_dt
+  }
 
-  dplyr::bind_rows(base, destiny_rows) |>
-    dplyr::left_join(
-      items |> dplyr::select(item_cbs, item_cbs_code),
-      by = "item_cbs"
-    ) |>
-    .proc_restore_polity_col(processed_agg_raw2)
+  if (anyDuplicated(items[["item_cbs"]]) == 0L) {
+    i_hit <- match(out_dt[["item_cbs"]], items[["item_cbs"]])
+    data.table::set(
+      out_dt,
+      j = "item_cbs_code",
+      value = items[["item_cbs_code"]][i_hit]
+    )
+  } else {
+    it_dt <- data.table::setDT(as.list(items)[c("item_cbs", "item_cbs_code")])
+    out_dt <- merge(
+      out_dt,
+      it_dt,
+      by = "item_cbs",
+      all.x = TRUE,
+      sort = FALSE,
+      allow.cartesian = TRUE
+    )
+  }
+
+  out_tbl <- .cbs_dt_to_tibble(out_dt)
+  whep_carry_access(
+    .proc_restore_polity_col(out_tbl, processed_agg_raw2),
+    processed_agg_raw2
+  )
 }
 
 # -- Reclassify processing ----------------------------------------------------
@@ -1198,13 +1454,22 @@ build_processing_coefs <- function(
   src_lookup = NULL
 ) {
   cbs_in <- .proc_ensure_polity_key(cbs_raw6)
-  dt_cbs <- data.table::setDT(as.list(cbs_in))
+  dt_cbs <- if (data.table::is.data.table(cbs_in)) {
+    cbs_in
+  } else {
+    data.table::setDT(as.list(cbs_in))
+  }
   carry_cols <- c("area", "area_code")
 
-  proc_in <- dt_cbs[element == "processing"]
+  proc_in <- dt_cbs[which(dt_cbs[["element"]] == "processing")]
   proc_base <- .processed_raw(proc_in, cb_processing_glo)
   reclass_nz <- .reclass_compute_deltas(proc_base, dt_cbs)
-  out <- .reclass_apply_deltas(dt_cbs, reclass_nz, carry_cols)
+  out <- .reclass_apply_deltas(
+    dt_cbs,
+    reclass_nz,
+    carry_cols,
+    copy_on_full = data.table::is.data.table(cbs_raw6)
+  )
   out <- .reclass_attach_source(out, cbs_in, src_lookup)
 
   drop_temp <- !rlang::has_name(cbs_raw6, "polity_code") &&
@@ -1225,7 +1490,7 @@ build_processing_coefs <- function(
     "value"
   )
   data.table::setcolorder(out, out_cols)
-  tibble::as_tibble(out)
+  whep_carry_access(.cbs_dt_to_tibble(out), cbs_raw6)
 }
 
 .proc_ensure_polity_key <- function(df) {
@@ -1257,15 +1522,16 @@ build_processing_coefs <- function(
   if (!data.table::is.data.table(proc_base)) {
     proc_base <- data.table::as.data.table(proc_base)
   }
-  # base::sum / base::mean preserve R's 80-bit LDOUBLE accumulation order so
-  # results stay bit-identical to dplyr::summarise (no 1-ULP balance straddle).
-  proc_sum <- proc_base[,
-    .(value_proc = base::sum(value_proc, na.rm = TRUE)),
-    by = c("polity_code", "year", "item_cbs", "element")
-  ]
+  # Bit-exact 80-bit LDOUBLE accumulation preserves dplyr::summarise /
+  # base::sum parity (no 1-ULP balance straddle) while vectorising size-1/2.
+  proc_sum <- .cbs_sum_exact_dt(
+    proc_base,
+    c("polity_code", "year", "item_cbs", "element"),
+    val_col = "value_proc"
+  )
   prod_elems <- unique(proc_sum[["element"]])
   cbs_prod <- dt_cbs[
-    element %in% prod_elems,
+    which(.chr_in(dt_cbs[["element"]], prod_elems)),
     c("polity_code", "year", "item_cbs", "element", "value"),
     with = FALSE
   ]
@@ -1346,14 +1612,7 @@ build_processing_coefs <- function(
   data.table::set(proc_coefs_raw, j = "value_proc", value = vp_v)
   proc_coefs_raw <- proc_coefs_raw[keep_c]
 
-  reclassify_proc <- proc_coefs_raw[,
-    .(
-      value = base::mean(value),
-      value_proc_raw = base::sum(value_proc_raw),
-      value_proc = base::sum(value_proc)
-    ),
-    by = c("year", "polity_code", "processed_item", "item_cbs_code", "element")
-  ]
+  reclassify_proc <- .reclass_agg_proc_coefs(proc_coefs_raw)
   val_sc <- (reclassify_proc[["value_proc"]] /
     reclassify_proc[["value_proc_raw"]]) /
     0.3
@@ -1364,11 +1623,13 @@ build_processing_coefs <- function(
   )
   data.table::set(reclassify_proc, j = "reclassified_value", value = rv)
 
-  reclass_agg <- reclassify_proc[,
-    .(reclassified_value = base::sum(reclassified_value, na.rm = TRUE)),
-    by = c("year", "polity_code", "item_cbs_code")
-  ]
-  reclass_agg[!is.na(reclassified_value) & reclassified_value != 0]
+  reclass_agg <- .cbs_sum_exact_dt(
+    reclassify_proc,
+    c("year", "polity_code", "item_cbs_code"),
+    val_col = "reclassified_value"
+  )
+  rv_agg <- reclass_agg[["reclassified_value"]]
+  reclass_agg[which(!is.na(rv_agg) & rv_agg != 0)]
 }
 
 .reclass_match_keys <- function(cbs_work, reclass_nz) {
@@ -1413,7 +1674,12 @@ build_processing_coefs <- function(
   hit
 }
 
-.reclass_apply_deltas <- function(dt_cbs, reclass_nz, legacy_cols) {
+.reclass_apply_deltas <- function(
+  dt_cbs,
+  reclass_nz,
+  legacy_cols,
+  copy_on_full = FALSE
+) {
   keep_base <- c(
     "year",
     "polity_code",
@@ -1508,7 +1774,11 @@ build_processing_coefs <- function(
   }
   all_kept <- all(keep_out)
   if (all_kept) {
-    out <- data.table::setDT(as.list(cbs_work))
+    out <- if (isTRUE(copy_on_full)) {
+      data.table::copy(cbs_work)
+    } else {
+      data.table::setDT(as.list(cbs_work))
+    }
     data.table::set(out, j = "value", value = new_val)
   } else {
     keep_i <- which(keep_out)
@@ -1639,11 +1909,12 @@ build_processing_coefs <- function(
   if (length(carry) == 0L) {
     return(out)
   }
-  lut <- data.table::as.data.table(
+  lut_all <- data.table::setDT(
     as.list(src)[c("year", "polity_code", carry)]
   )
+  ok_p <- !is.na(lut_all[["polity_code"]])
   lut <- unique(
-    lut[!is.na(polity_code)],
+    if (all(ok_p)) lut_all else lut_all[which(ok_p)],
     by = c("year", "polity_code")
   )
   if (is.integer(out[["year"]])) {
@@ -1652,19 +1923,19 @@ build_processing_coefs <- function(
     data.table::set(lut, j = "year", value = as.double(lut[["year"]]))
   }
   if (data.table::is.data.table(out)) {
-    return(merge(
-      out,
-      lut,
-      by = c("year", "polity_code"),
-      all.x = TRUE,
-      sort = FALSE
-    ))
+    hit <- .cbs_match_key_rows(lut, out, c("year", "polity_code"))
+    out_dt <- data.table::copy(out)
+    for (col in carry) {
+      data.table::set(out_dt, j = col, value = lut[[col]][hit])
+    }
+    return(out_dt)
   }
-  dplyr::left_join(
-    out,
-    tibble::as_tibble(lut),
-    by = c("year", "polity_code")
-  )
+  hit <- .cbs_match_key_rows(lut, out, c("year", "polity_code"))
+  out_tbl <- out
+  for (col in carry) {
+    out_tbl[[col]] <- lut[[col]][hit]
+  }
+  out_tbl
 }
 
 .proc_restore_polity_col <- function(df, orig) {
@@ -1723,21 +1994,230 @@ build_processing_coefs <- function(
 }
 
 .proc_swap_polity_slot <- function(df) {
-  dt <- data.table::as.data.table(as.list(df))
-  if (nrow(dt) > 0L) {
-    if (!"area" %in% names(dt)) {
-      data.table::set(dt, j = "area", value = rep(NA_character_, nrow(dt)))
+  out_list <- as.list(df)
+  n <- nrow(df)
+  if (n > 0L) {
+    if (!"area" %in% names(out_list)) {
+      out_list[["area"]] <- rep(NA_character_, n)
     }
-    data.table::set(
-      dt,
-      j = "area_code",
-      value = as.character(dt[["polity_code"]])
-    )
+    out_list[["area_code"]] <- as.character(out_list[["polity_code"]])
   } else {
-    if (!"area" %in% names(dt)) {
-      data.table::set(dt, j = "area", value = character(0L))
+    if (!"area" %in% names(out_list)) {
+      out_list[["area"]] <- character(0L)
     }
-    data.table::set(dt, j = "area_code", value = character(0L))
+    out_list[["area_code"]] <- character(0L)
   }
-  dt
+  data.table::setDT(out_list)
+}
+
+# Bit-exact grouped sum matching dplyr::summarise / base::sum (80-bit LDOUBLE)
+# while vectorising size-1 and size-2 groups in C-speed R and grouping via
+# vctrs::vec_group_id() in exact first-appearance order.
+.cbs_sum_exact_dt <- function(
+  dt,
+  by_cols,
+  val_col = "value",
+  all_na_as_na = FALSE
+) {
+  n <- nrow(dt)
+  if (n == 0L) {
+    out <- if (data.table::is.data.table(dt)) {
+      dt[0L, by_cols, with = FALSE]
+    } else {
+      data.table::setDT(lapply(as.list(dt)[by_cols], function(x) x[0L]))
+    }
+    data.table::set(out, j = val_col, value = numeric(0L))
+    return(out)
+  }
+  key_df <- structure(
+    as.list(dt)[by_cols],
+    class = "data.frame",
+    row.names = c(NA_integer_, -n)
+  )
+  gid <- vctrs::vec_group_id(key_df)
+  ng <- attr(gid, "n")
+  attributes(gid) <- NULL
+
+  v <- as.double(dt[[val_col]])
+  if (ng == n) {
+    out <- if (data.table::is.data.table(dt)) {
+      dt[, by_cols, with = FALSE]
+    } else {
+      data.table::setDT(as.list(dt)[by_cols])
+    }
+    if (!isTRUE(all_na_as_na) && anyNA(v)) {
+      v[is.na(v)] <- 0
+    }
+    data.table::set(out, j = val_col, value = v)
+    return(out)
+  }
+
+  u_loc <- integer(ng)
+  u_loc[rev(gid)] <- seq.int(n, 1L, by = -1L)
+  out_cols <- lapply(as.list(dt)[by_cols], function(x) x[u_loc])
+  out <- data.table::setDT(out_cols)
+
+  ok_idx <- which(!is.na(v))
+  if (length(ok_idx) == 0L) {
+    fill_v <- if (isTRUE(all_na_as_na)) NA_real_ else 0
+    data.table::set(out, j = val_col, value = rep(fill_v, ng))
+    return(out)
+  }
+
+  g_ok <- gid[ok_idx]
+  v_ok <- v[ok_idx]
+  cnt <- tabulate(g_ok, nbins = ng)
+  s <- if (isTRUE(all_na_as_na)) rep(NA_real_, ng) else numeric(ng)
+  c_of <- cnt[g_ok]
+
+  m1 <- c_of == 1L
+  if (any(m1)) {
+    s[g_ok[m1]] <- v_ok[m1]
+  }
+  u2 <- which(cnt == 2L)
+  if (length(u2) > 0L) {
+    m2 <- c_of == 2L
+    g2 <- g_ok[m2]
+    v2 <- v_ok[m2]
+    n2 <- length(g2)
+    p1 <- integer(ng)
+    p2 <- integer(ng)
+    p2[g2] <- seq_len(n2)
+    p1[rev(g2)] <- seq.int(n2, 1L, by = -1L)
+    s[u2] <- v2[p1[u2]] + v2[p2[u2]]
+  }
+  u3 <- which(cnt >= 3L)
+  if (length(u3) > 0L) {
+    m3 <- c_of >= 3L
+    g3 <- g_ok[m3]
+    v3 <- v_ok[m3]
+    lut <- integer(ng)
+    lut[u3] <- seq_along(u3)
+    f3 <- structure(
+      lut[g3],
+      levels = as.character(seq_along(u3)),
+      class = "factor"
+    )
+    s[u3] <- vapply(
+      split.default(v3, f3),
+      base::sum,
+      numeric(1L),
+      USE.NAMES = FALSE
+    )
+  }
+  data.table::set(out, j = val_col, value = s)
+  out
+}
+
+.cbs_dt_to_tibble <- function(dt) {
+  data.table::setDF(dt)
+  attr(dt, ".internal.selfref") <- NULL
+  tibble::new_tibble(dt, nrow = nrow(dt))
+}
+
+.reclass_agg_proc_coefs <- function(proc_coefs_raw) {
+  by_cols <- c(
+    "year",
+    "polity_code",
+    "processed_item",
+    "item_cbs_code",
+    "element"
+  )
+  n <- nrow(proc_coefs_raw)
+  if (n == 0L) {
+    out <- proc_coefs_raw[0L, by_cols, with = FALSE]
+    data.table::set(out, j = "value", value = numeric(0L))
+    data.table::set(out, j = "value_proc_raw", value = numeric(0L))
+    data.table::set(out, j = "value_proc", value = numeric(0L))
+    return(out)
+  }
+  key_df <- structure(
+    as.list(proc_coefs_raw)[by_cols],
+    class = "data.frame",
+    row.names = c(NA_integer_, -n)
+  )
+  gid <- vctrs::vec_group_id(key_df)
+  ng <- attr(gid, "n")
+  attributes(gid) <- NULL
+
+  v_in <- as.double(proc_coefs_raw[["value"]])
+  v_raw <- as.double(proc_coefs_raw[["value_proc_raw"]])
+  v_pr <- as.double(proc_coefs_raw[["value_proc"]])
+  if (ng == n) {
+    out <- proc_coefs_raw[, by_cols, with = FALSE]
+    data.table::set(out, j = "value", value = v_in)
+    data.table::set(out, j = "value_proc_raw", value = v_raw)
+    data.table::set(out, j = "value_proc", value = v_pr)
+    return(out)
+  }
+
+  u_loc <- integer(ng)
+  u_loc[rev(gid)] <- seq.int(n, 1L, by = -1L)
+  out <- data.table::setDT(
+    lapply(as.list(proc_coefs_raw)[by_cols], function(x) x[u_loc])
+  )
+
+  cnt <- tabulate(gid, nbins = ng)
+  c_of <- cnt[gid]
+  m_val <- rep(NA_real_, ng)
+  s_raw <- rep(NA_real_, ng)
+  s_pr <- rep(NA_real_, ng)
+
+  m1 <- c_of == 1L
+  if (any(m1)) {
+    g1 <- gid[m1]
+    m_val[g1] <- v_in[m1]
+    s_raw[g1] <- v_raw[m1]
+    s_pr[g1] <- v_pr[m1]
+  }
+  u2 <- which(cnt == 2L)
+  if (length(u2) > 0L) {
+    m2 <- c_of == 2L
+    g2 <- gid[m2]
+    idx2 <- which(m2)
+    n2 <- length(g2)
+    p1 <- integer(ng)
+    p2 <- integer(ng)
+    p2[g2] <- idx2
+    p1[rev(g2)] <- rev(idx2)
+    i1 <- p1[u2]
+    i2 <- p2[u2]
+    m_val[u2] <- (v_in[i1] + v_in[i2]) / 2
+    s_raw[u2] <- v_raw[i1] + v_raw[i2]
+    s_pr[u2] <- v_pr[i1] + v_pr[i2]
+  }
+  u3 <- which(cnt >= 3L)
+  if (length(u3) > 0L) {
+    m3 <- c_of >= 3L
+    g3 <- gid[m3]
+    lut <- integer(ng)
+    lut[u3] <- seq_along(u3)
+    f3 <- structure(
+      lut[g3],
+      levels = as.character(seq_along(u3)),
+      class = "factor"
+    )
+    m_val[u3] <- vapply(
+      split.default(v_in[m3], f3),
+      base::mean,
+      numeric(1L),
+      USE.NAMES = FALSE
+    )
+    s_raw[u3] <- vapply(
+      split.default(v_raw[m3], f3),
+      base::sum,
+      numeric(1L),
+      USE.NAMES = FALSE
+    )
+    s_pr[u3] <- vapply(
+      split.default(v_pr[m3], f3),
+      base::sum,
+      numeric(1L),
+      USE.NAMES = FALSE
+    )
+  }
+  data.table::set(out, j = "value", value = m_val)
+  data.table::set(out, j = "value_proc_raw", value = s_raw)
+  data.table::set(out, j = "value_proc", value = s_pr)
+  out
 }
