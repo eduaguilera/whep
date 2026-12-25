@@ -636,3 +636,301 @@ test_that("get_dressing_pct_catalog() matches zero crop labels across package vo
     expect_identical(res$species, unname(ac_map[[nm]]), info = nm)
   }
 })
+
+test_that("dressing catalog enforces physical bounds, deduplication, and disambiguation", {
+  studies <- whep::get_dressing_pct_catalog(granularity = "studies")
+  expect_true(all(studies$live_weight_kg > 0))
+  expect_true(all(studies$carcass_weight_kg > 0))
+  expect_true(all(studies$carcass_weight_kg < studies$live_weight_kg))
+  expect_true(all(
+    abs(
+      studies$carcass_weight_kg / studies$live_weight_kg - studies$dressing_pct
+    ) <
+      0.01
+  ))
+
+  # Case-insensitive, whitespace-trimmed, deduplicated species filters.
+  dedup <- whep::get_dressing_pct_catalog(
+    species = c("Cattle", "cattle", "  CATTLE  ")
+  )
+  expect_equal(nrow(dedup), 1L)
+  expect_identical(dedup$species, "Cattle")
+
+  # Peer-reviewed species excluded when both peer-reviewed and unsourced off.
+  empty_peer <- whep::get_dressing_pct_catalog(
+    species = "Asses",
+    include_peer_reviewed = FALSE,
+    include_unsourced = FALSE
+  )
+  expect_equal(nrow(empty_peer), 0L)
+  expect_identical(
+    names(empty_peer),
+    names(whep::get_dressing_pct_catalog())
+  )
+
+  # granularity = "studies" rejects species absent from the peer-reviewed tier.
+  expect_error(
+    whep::get_dressing_pct_catalog(species = "Cattle", granularity = "studies"),
+    class = "whep_error_unknown_species"
+  )
+  expect_error(
+    whep::get_dressing_pct_catalog(
+      species = "Pigeons",
+      granularity = "studies"
+    ),
+    class = "whep_error_unknown_species"
+  )
+
+  # Strict species disambiguation: guinea pig never maps to Pigs, camelids
+  # never borrow Camels, minor poultry stay mutually distinct, equids distinct.
+  disambig <- c(
+    "Guinea pig" = "Rodents, other",
+    "guinea-pigs" = "Rodents, other",
+    "Alpaca" = "Camelids, other",
+    "Camels" = "Camels",
+    "Ducks" = "Ducks",
+    "Geese" = "Geese",
+    "Turkeys" = "Turkeys",
+    "Chicken" = "Chicken",
+    "Donkeys" = "Asses",
+    "Mules" = "Mules",
+    "Horses" = "Horses"
+  )
+  for (lbl in names(disambig)) {
+    res <- whep::get_dressing_pct_catalog(species = lbl)
+    expect_identical(res$species, unname(disambig[[lbl]]), info = lbl)
+  }
+})
+
+test_that("diagnose_dressing_percentages obeys scale linearity and share conservation", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~item_prod_code, ~live_anim_code, ~unit,    ~value,
+    2020L, "DEU-1990-2025", 2731L,          "867",           "961",           "tonnes", 320,
+    2020L, "IND-1949-2025", 2731L,          "947",           "946",           "tonnes", 100,
+    2020L, "IRN-1828-2025", 2734L,          "1069",          "1068",          "tonnes", 20,
+    2020L, "CHN-1949-2025", 2735L,          "1108",          "1107",          "tonnes", 10,
+    2020L, "DEU-1990-2025", 2735L,          "1163",          "1190",          "tonnes", 5
+  )
+  scale_k <- 3.5
+  prod_k <- dplyr::mutate(prod, value = .data$value * scale_k)
+
+  d1 <- whep::diagnose_dressing_percentages(prod, include_peer_reviewed = TRUE)
+  dk <- whep::diagnose_dressing_percentages(
+    prod_k,
+    include_peer_reviewed = TRUE
+  )
+
+  # Tonnage shares sum to 100% and match total carcass tonnes across tables.
+  expect_equal(sum(d1$item_coverage$meat_share_pct), 100, tolerance = 1e-12)
+  expect_equal(
+    sum(d1$item_coverage$meat_tonnes),
+    d1$summary$meat_tonnes_total,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sum(d1$live_weight_shift$carcass_tonnes),
+    d1$summary$meat_tonnes_total,
+    tolerance = 1e-12
+  )
+
+  # Scale linearity: extensive quantities scale by k; ratios & shares stay fixed.
+  lw1 <- d1$live_weight_shift
+  lwk <- dk$live_weight_shift
+  expect_identical(lw1$species, lwk$species)
+  expect_equal(lwk$carcass_tonnes, lw1$carcass_tonnes * scale_k)
+  expect_equal(lwk$lw_legacy_tonnes, lw1$lw_legacy_tonnes * scale_k)
+  expect_equal(lwk$lw_gleam_fao_tonnes, lw1$lw_gleam_fao_tonnes * scale_k)
+  expect_equal(lwk$lw_with_peer_tonnes, lw1$lw_with_peer_tonnes * scale_k)
+  expect_equal(lwk$lw_delta_tonnes, lw1$lw_delta_tonnes * scale_k)
+  expect_equal(lwk$eff_dp_legacy, lw1$eff_dp_legacy)
+  expect_equal(lwk$eff_dp_gleam_fao, lw1$eff_dp_gleam_fao)
+  expect_equal(lwk$eff_dp_with_peer, lw1$eff_dp_with_peer)
+  expect_equal(lwk$lw_pct_change, lw1$lw_pct_change)
+  expect_equal(
+    dk$item_coverage$meat_share_pct,
+    d1$item_coverage$meat_share_pct
+  )
+  expect_equal(
+    dk$summary$lw_shift_legacy_sp_pct,
+    d1$summary$lw_shift_legacy_sp_pct
+  )
+
+  # Algebraic live-weight delta and percentage-change identities.
+  has_both <- !is.na(lw1$lw_legacy_tonnes) & !is.na(lw1$lw_gleam_fao_tonnes)
+  expect_equal(
+    lw1$lw_delta_tonnes[has_both],
+    lw1$lw_gleam_fao_tonnes[has_both] - lw1$lw_legacy_tonnes[has_both],
+    tolerance = 1e-12
+  )
+  expect_equal(
+    lw1$lw_pct_change[has_both],
+    100 * lw1$lw_delta_tonnes[has_both] / lw1$lw_legacy_tonnes[has_both],
+    tolerance = 1e-12
+  )
+
+  # include_peer_reviewed = FALSE leaves peer-reviewed species NA in lw_with_peer.
+  d_nop <- whep::diagnose_dressing_percentages(
+    prod,
+    include_peer_reviewed = FALSE
+  )
+  expect_equal(d_nop$summary$n_unsourced, 8L)
+  ass_nop <- d_nop$live_weight_shift[
+    d_nop$live_weight_shift$species == "Asses",
+  ]
+  expect_true(is.na(ass_nop$lw_with_peer_tonnes))
+  expect_identical(
+    d_nop$live_weight_shift$lw_with_peer_tonnes,
+    d_nop$live_weight_shift$lw_gleam_fao_tonnes
+  )
+})
+
+test_that("diagnose_dressing_percentages handles minimal schemas, reporting_polity_code, and edge values", {
+  # Production table with tonnes only (no year, polity_code, heads, or t_head).
+  tonnes_only <- tibble::tribble(
+    ~item_cbs_code, ~item_prod_code, ~unit,    ~value,
+    2731L,          "867",           "tonnes", 100,
+    2731L,          "867",           "tonnes", NA_real_,
+    2732L,          "977",           "tonnes", 0
+  )
+  res_to <- whep::diagnose_dressing_percentages(
+    tonnes_only,
+    include_energy = TRUE
+  )
+  expect_equal(nrow(res_to$weight_gain_shift), 0L)
+  expect_equal(nrow(res_to$cliff_rows), 0L)
+  expect_equal(nrow(res_to$energy_shift), 0L)
+  cat_lw <- res_to$live_weight_shift[
+    res_to$live_weight_shift$species == "Cattle",
+  ]
+  expect_equal(cat_lw$carcass_tonnes, 100)
+  expect_equal(cat_lw$eff_dp_legacy, 0.55)
+  sh_lw <- res_to$live_weight_shift[
+    res_to$live_weight_shift$species == "Sheep",
+  ]
+  expect_equal(sh_lw$carcass_tonnes, 0)
+  expect_true(is.na(sh_lw$eff_dp_legacy))
+  expect_true(is.na(sh_lw$lw_pct_change))
+
+  # Production frame with reporting_polity_code and partial diet_quality + cliff.
+  prod_rep <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~item_cbs_code, ~item_prod_code, ~live_anim_code, ~unit,    ~value, ~diet_quality,
+    2020L, "IND-1949-2025",        946L,           "946",           NA_character_,   "heads",  5000,   NA_character_,
+    2020L, "IND-1949-2025",        2731L,          "947",           "946",           "tonnes", 103.5,  "",
+    2020L, "IND-1949-2025",        2731L,          "947",           "946",           "t_head", 0.0207, NA_character_
+  )
+  res_rep_lo <- whep::diagnose_dressing_percentages(
+    prod_rep,
+    include_energy = TRUE,
+    diet_quality = "Low"
+  )
+  res_rep_hi <- whep::diagnose_dressing_percentages(
+    prod_rep,
+    include_energy = TRUE,
+    diet_quality = "High"
+  )
+  expect_equal(nrow(res_rep_lo$cliff_rows), 1L)
+  expect_identical(res_rep_lo$cliff_rows$polity_code, "IND-1949-2025")
+  expect_true("cliff_crossed" %in% res_rep_lo$energy_shift$regime)
+  # Lower diet quality requires higher gross energy for the same net energy.
+  ge_lo <- res_rep_lo$energy_shift$ge_legacy_pj[
+    res_rep_lo$energy_shift$regime == "total"
+  ]
+  ge_hi <- res_rep_hi$energy_shift$ge_legacy_pj[
+    res_rep_hi$energy_shift$regime == "total"
+  ]
+  expect_gt(ge_lo, ge_hi)
+
+  # Minimal meat_yield input (no year, polity_code, heads) + 0/negative/NA yields.
+  min_my <- tibble::tribble(
+    ~item_cbs_code, ~meat_yield_t_head,
+    946L,           0.0207,
+    961L,           0.320,
+    961L,           0,
+    961L,           -0.1,
+    961L,           NA_real_
+  )
+  expect_no_warning(res_my <- whep::diagnose_dressing_percentages(min_my))
+  expect_equal(nrow(res_my$cliff_rows), 1L)
+  expect_true(is.na(res_my$cliff_rows$year))
+  expect_true(is.na(res_my$cliff_rows$polity_code))
+  expect_equal(res_my$cliff_rows$heads, 1)
+  cat_wg <- res_my$weight_gain_shift[
+    res_my$weight_gain_shift$species == "Cattle, non-dairy",
+  ]
+  expect_equal(cat_wg$n_rows, 4L)
+  expect_equal(cat_wg$n_paired_continuous, 1L)
+  expect_equal(cat_wg$n_below_bw_legacy, 3L)
+})
+
+test_that("diagnose_dressing_percentages preserves data.table, provenance, and mocks cleanly", {
+  prod_dt <- data.table::data.table(
+    year = c(2020L, 2020L, 2020L),
+    polity_code = c("DEU-1990-2025", "DEU-1990-2025", "DEU-1990-2025"),
+    item_cbs_code = c(961L, 2731L, 2731L),
+    item_prod_code = c("961", "867", "867"),
+    live_anim_code = c(NA_character_, "961", "961"),
+    unit = c("heads", "tonnes", "t_head"),
+    value = c(1000, 320, 0.320)
+  )
+  dt_snap <- data.table::copy(prod_dt)
+  res_dt <- whep::diagnose_dressing_percentages(prod_dt, include_energy = TRUE)
+  expect_identical(prod_dt, dt_snap)
+  for (tbl in res_dt) {
+    if (!is.null(tbl)) {
+      expect_s3_class(tbl, "tbl_df")
+      expect_null(attr(tbl, ".internal.selfref"))
+    }
+  }
+
+  # Restricted provenance propagates on meat_yield and 0-row production inputs.
+  r_my <- whep::whep_carry_access(
+    tibble::tribble(
+      ~item_cbs_code, ~meat_yield_t_head,
+      961L,           0.320
+    ),
+    tibble::tibble(data_access = "restricted")
+  )
+  res_rmy <- whep::diagnose_dressing_percentages(r_my)
+  for (nm in names(res_rmy)) {
+    if (!is.null(res_rmy[[nm]])) {
+      expect_identical(
+        whep::whep_data_access(res_rmy[[nm]]),
+        "restricted",
+        info = nm
+      )
+    }
+  }
+
+  r_emp <- whep::whep_carry_access(
+    tibble::tibble(
+      item_cbs_code = integer(),
+      unit = character(),
+      value = double()
+    ),
+    tibble::tibble(data_access = "restricted")
+  )
+  res_remp <- whep::diagnose_dressing_percentages(r_emp, include_energy = TRUE)
+  for (nm in names(res_remp)) {
+    if (!is.null(res_remp[[nm]])) {
+      expect_identical(
+        whep::whep_data_access(res_remp[[nm]]),
+        "restricted",
+        info = nm
+      )
+    }
+  }
+
+  # Mocked get_carcass_dressing_pct confirms catalog reads dynamically.
+  base_gf <- whep::get_carcass_dressing_pct(source = "gleam_fao")
+  pert_gf <- base_gf
+  is_cat_glob <- !is.na(pert_gf$polity_code) &
+    pert_gf$species == "Cattle" &
+    pert_gf$polity_code == "GLOBAL"
+  pert_gf$dressing_pct[is_cat_glob] <- 0.6123
+
+  testthat::local_mocked_bindings(
+    get_carcass_dressing_pct = function(source = "gleam_fao", ...) pert_gf
+  )
+  cat_pert <- whep::get_dressing_pct_catalog(species = "Cattle")
+  expect_equal(cat_pert$dressing_pct, 0.6123, tolerance = 1e-12)
+})

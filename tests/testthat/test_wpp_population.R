@@ -243,3 +243,298 @@ testthat::test_that("read_wpp_population handles empty, partial sex, data.table,
     "restricted"
   )
 })
+
+testthat::test_that("polity_resolution = 'polities' resolves crosswalk-unmapped territories and preserves pre-split", {
+  spec <- tibble::tribble(
+    ~ISO3_code, ~LocTypeName,   ~Time, ~AgeGrpStart, ~AgeGrpSpan, ~PopMale, ~PopFemale,
+    "XKX",      "Country/Area", 2000L, 0L,           5L,          40,       40,
+    "XKX",      "Country/Area", 2015L, 0L,           5L,          50,       50,
+    "BES",      "Country/Area", 2015L, 0L,           5L,          5,        5,
+    "SXM",      "Country/Area", 2015L, 0L,           5L,          10,       10,
+    "GGY",      "Country/Area", 2015L, 0L,           5L,          15,       15,
+    "IMN",      "Country/Area", 2015L, 0L,           5L,          20,       20,
+    "JEY",      "Country/Area", 2015L, 0L,           5L,          25,       25,
+    "SDN",      "Country/Area", 2005L, 0L,           5L,          1000,     1000,
+    "SSD",      "Country/Area", 2005L, 0L,           5L,          300,      300,
+    "ESP",      "Country/Area", 2015L, 0L,           5L,          1000,     1000
+  )
+
+  # Default "crosswalk" drops the 6 non-FAOSTAT territories.
+  cw <- suppressMessages(
+    whep::read_wpp_population(data = spec, polity_resolution = "crosswalk")
+  )
+  testthat::expect_setequal(unique(cw$iso3c), c("SDN", "SSD", "ESP"))
+
+  # "polities" resolves all 6 territories while keeping pre-split SDN/SSD collapsed.
+  pol_tot <- whep::read_wpp_population(
+    data = spec,
+    by = "total",
+    polity_resolution = "polities"
+  )
+  pol_as <- whep::read_wpp_population(
+    data = spec,
+    by = "age_sex",
+    polity_resolution = "polities"
+  )
+  testthat::expect_equal(nrow(pol_tot), nrow(spec))
+  testthat::expect_false(anyNA(pol_tot$polity_code))
+  testthat::expect_equal(
+    sum(pol_tot$population),
+    sum(spec$PopMale + spec$PopFemale) * 1000
+  )
+  testthat::expect_equal(sum(pol_as$population), sum(pol_tot$population))
+
+  lookup <- stats::setNames(
+    pol_tot$polity_code[pol_tot$year == 2015L],
+    pol_tot$iso3c[pol_tot$year == 2015L]
+  )
+  testthat::expect_identical(lookup[["XKX"]], "KOS-2008-2025")
+  testthat::expect_identical(lookup[["BES"]], "BES-2010-2025")
+  testthat::expect_identical(lookup[["SXM"]], "SXM-2010-2025")
+  testthat::expect_identical(lookup[["GGY"]], "GGY-1800-2025")
+  testthat::expect_identical(lookup[["IMN"]], "IMN-1800-2025")
+  testthat::expect_identical(lookup[["JEY"]], "JEY-1800-2025")
+  # Pre-split SDN and SSD stay collapsed to SUD-1956-2011.
+  testthat::expect_true(
+    all(pol_tot$polity_code[pol_tot$year == 2005L] == "SUD-1956-2011")
+  )
+
+  testthat::expect_error(
+    whep::read_wpp_population(data = spec, polity_resolution = "invalid"),
+    "must be one of"
+  )
+})
+
+testthat::test_that("read_wpp_population obeys scaling linearity, monotonicity, and numeric filtering", {
+  base_raw <- .wpp_raw()
+  scale_k <- 2.5
+  scaled_raw <- dplyr::mutate(
+    base_raw,
+    PopMale = .data$PopMale * scale_k,
+    PopFemale = .data$PopFemale * scale_k
+  )
+
+  tot_1 <- whep::read_wpp_population(by = "total", data = base_raw)
+  tot_k <- whep::read_wpp_population(by = "total", data = scaled_raw)
+  as_1 <- whep::read_wpp_population(by = "age_sex", data = base_raw)
+  as_k <- whep::read_wpp_population(by = "age_sex", data = scaled_raw)
+
+  testthat::expect_equal(tot_k$population, tot_1$population * scale_k)
+  testthat::expect_equal(as_k$population, as_1$population * scale_k)
+
+  # Monotonicity: increasing one country-year's cohort strictly raises that
+  # country-year total and leaves every other country-year unchanged.
+  bumped <- base_raw
+  bumped$PopMale[1L] <- bumped$PopMale[1L] + 10
+  tot_b <- whep::read_wpp_population(by = "total", data = bumped)
+  idx_esp10 <- tot_1$iso3c == "ESP" & tot_1$year == 2010L
+  testthat::expect_equal(
+    tot_b$population[idx_esp10] - tot_1$population[idx_esp10],
+    10 * 1000
+  )
+  testthat::expect_equal(
+    tot_b$population[!idx_esp10],
+    tot_1$population[!idx_esp10]
+  )
+
+  # Inf, -Inf, NaN, negative, 0, and NA populations are excluded cleanly.
+  bad_num <- tibble::tribble(
+    ~ISO3_code, ~LocTypeName,   ~Time, ~AgeGrpStart, ~AgeGrpSpan, ~PopMale, ~PopFemale,
+    "ESP",      "Country/Area", 2010L, 0L,           5L,          Inf,      100,
+    "ESP",      "Country/Area", 2010L, 5L,           0L,          -Inf,     NaN,
+    "ESP",      "Country/Area", 2010L, 10L,          NA_integer_, -5,       50,
+    "ESP",      "Country/Area", 2010L, 15L,          -3L,         25,       0
+  )
+  out_as <- whep::read_wpp_population(by = "age_sex", data = bad_num)
+  out_tot <- whep::read_wpp_population(by = "total", data = bad_num)
+  testthat::expect_identical(out_as$sex, c("f", "f", "m"))
+  testthat::expect_identical(out_as$age_span, c(5L, 1L, 1L))
+  testthat::expect_equal(out_as$population, c(100000, 50000, 25000))
+  testthat::expect_equal(out_tot$population, 175000)
+
+  # Duplicate raw rows conserve total population across total and age_sex.
+  dup_raw <- dplyr::bind_rows(base_raw[1L, ], base_raw[1L, ])
+  dup_tot <- whep::read_wpp_population(by = "total", data = dup_raw)
+  dup_as <- whep::read_wpp_population(by = "age_sex", data = dup_raw)
+  testthat::expect_equal(nrow(dup_tot), 1L)
+  testthat::expect_equal(dup_tot$population, sum(dup_as$population))
+})
+
+testthat::test_that("read_wpp_population handles empty filters, all-unmapped, single-row, and non-df", {
+  base_raw <- .wpp_raw()
+
+  # Non-matching years and empty years return typed 0-row tibbles.
+  for (yrs in list(1800L, integer(0))) {
+    e_tot <- whep::read_wpp_population(
+      years = yrs,
+      by = "total",
+      data = base_raw
+    )
+    e_as <- whep::read_wpp_population(
+      years = yrs,
+      by = "age_sex",
+      data = base_raw
+    )
+    testthat::expect_identical(nrow(e_tot), 0L)
+    testthat::expect_identical(nrow(e_as), 0L)
+    testthat::expect_identical(
+      names(e_tot),
+      c("year", "polity_code", "iso3c", "population")
+    )
+    testthat::expect_identical(
+      names(e_as),
+      c(
+        "year",
+        "polity_code",
+        "iso3c",
+        "age_start",
+        "age_span",
+        "sex",
+        "population"
+      )
+    )
+  }
+
+  # Only aggregate rows returns 0 rows silently.
+  agg_only <- dplyr::filter(base_raw, .data$LocTypeName != "Country/Area")
+  testthat::expect_no_message(
+    e_agg <- whep::read_wpp_population(data = agg_only)
+  )
+  testthat::expect_identical(nrow(e_agg), 0L)
+
+  # All rows unmapped emits 100% drop notice and preserves restricted provenance.
+  unm_raw <- whep::whep_carry_access(
+    tibble::tribble(
+      ~ISO3_code, ~LocTypeName,   ~Time, ~AgeGrpStart, ~AgeGrpSpan, ~PopMale, ~PopFemale,
+      "ZZZ",      "Country/Area", 2010L, 0L,           5L,          100,      100
+    ),
+    tibble::tibble(data_access = "restricted")
+  )
+  testthat::expect_message(
+    out_unm <- whep::read_wpp_population(data = unm_raw, by = "total"),
+    "100%"
+  )
+  testthat::expect_identical(nrow(out_unm), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_unm), "restricted")
+
+  # Single-row, single-sex input.
+  one_sex <- tibble::tribble(
+    ~ISO3_code, ~LocTypeName,   ~Time, ~AgeGrpStart, ~AgeGrpSpan, ~PopMale, ~PopFemale,
+    "ESP",      "Country/Area", 2020L, 25L,          5L,          12.5,     0
+  )
+  s_as <- whep::read_wpp_population(by = "age_sex", data = one_sex)
+  s_tot <- whep::read_wpp_population(by = "total", data = one_sex)
+  testthat::expect_identical(nrow(s_as), 1L)
+  testthat::expect_identical(s_as$sex, "m")
+  testthat::expect_equal(s_as$population, 12500)
+  testthat::expect_equal(s_tot$population, 12500)
+
+  # Non-data-frame input aborts via column check.
+  testthat::expect_error(
+    whep::read_wpp_population(data = 1:5),
+    "Missing columns"
+  )
+})
+
+testthat::test_that("WPP file resolver, manifest checks, and offline reader paths work without network", {
+  tmp_env <- withr::local_tempdir()
+  tmp_arg <- withr::local_tempdir()
+
+  # Precedence: explicit dir > WHEP_WPP_DIR > cache dir.
+  withr::local_envvar(WHEP_WPP_DIR = tmp_env)
+  testthat::expect_identical(whep:::.resolve_wpp_dir(tmp_arg), tmp_arg)
+  testthat::expect_identical(whep:::.resolve_wpp_dir(NULL), tmp_env)
+
+  withr::with_envvar(c(WHEP_WPP_DIR = ""), {
+    testthat::expect_identical(
+      whep:::.resolve_wpp_dir(NULL),
+      whep:::.wpp_cache_dir()
+    )
+  })
+
+  # Manifest check rejects missing file, wrong size, and wrong MD5.
+  missing_path <- file.path(tmp_arg, whep:::.wpp_file_name())
+  testthat::expect_false(whep:::.wpp_manifest_ok(missing_path))
+
+  tiny_path <- file.path(tmp_arg, whep:::.wpp_file_name())
+  readr::write_csv(.wpp_raw(), tiny_path)
+  testthat::expect_false(whep:::.wpp_manifest_ok(tiny_path))
+
+  tiny_sz <- as.numeric(unname(file.info(tiny_path)$size))
+  testthat::with_mocked_bindings(
+    .wpp_bytes = function() tiny_sz,
+    {
+      testthat::expect_false(whep:::.wpp_manifest_ok(tiny_path))
+    }
+  )
+
+  # Cache-hit path: download callback is never called; read_wpp_population reads file.
+  state <- rlang::env(dl_calls = 0L)
+  testthat::with_mocked_bindings(
+    .wpp_manifest_ok = function(path) file.exists(path),
+    {
+      raw_hit <- whep:::.wpp_read_file(
+        dir = tmp_arg,
+        download = function(d) {
+          state$dl_calls <- state$dl_calls + 1L
+          file.path(d, whep:::.wpp_file_name())
+        }
+      )
+      testthat::expect_identical(state$dl_calls, 0L)
+      testthat::expect_equal(nrow(raw_hit), nrow(.wpp_raw()))
+
+      pop_disk <- whep::read_wpp_population(years = 2010L, dir = tmp_arg)
+      pop_mem <- whep::read_wpp_population(years = 2010L, data = .wpp_raw())
+      testthat::expect_equal(pop_disk, pop_mem)
+    }
+  )
+
+  # Cache-miss path: invokes download callback once and parses returned file.
+  miss_dir <- withr::local_tempdir()
+  miss_state <- rlang::env(dl_calls = 0L)
+  raw_miss <- whep:::.wpp_read_file(
+    dir = miss_dir,
+    download = function(d) {
+      miss_state$dl_calls <- miss_state$dl_calls + 1L
+      out_p <- file.path(d, whep:::.wpp_file_name())
+      readr::write_csv(.wpp_raw(), out_p)
+      out_p
+    }
+  )
+  testthat::expect_identical(miss_state$dl_calls, 1L)
+  testthat::expect_equal(nrow(raw_miss), nrow(.wpp_raw()))
+
+  # .wpp_download success path creates nested dir and retains verified file.
+  nested_dir <- file.path(withr::local_tempdir(), "sub", "wpp")
+  testthat::with_mocked_bindings(
+    .wpp_manifest_ok = function(path) file.exists(path),
+    {
+      got_path <- suppressMessages(
+        whep:::.wpp_download(
+          nested_dir,
+          fetch = function(url, path) writeLines("ok", path)
+        )
+      )
+      testthat::expect_true(file.exists(got_path))
+    }
+  )
+
+  # .wpp_totals handles 0-row restricted and area_code-only parsed frames.
+  empty_parsed <- whep::whep_carry_access(
+    whep:::.wpp_empty_age_sex(),
+    tibble::tibble(data_access = "restricted")
+  )
+  tot_empty <- whep:::.wpp_totals(empty_parsed)
+  testthat::expect_identical(nrow(tot_empty), 0L)
+  testthat::expect_identical(whep::whep_data_access(tot_empty), "restricted")
+  testthat::expect_null(attr(tot_empty, ".internal.selfref"))
+
+  area_parsed <- tibble::tribble(
+    ~year, ~area_code, ~iso3c, ~age_start, ~age_span, ~sex, ~population,
+    2010L, 203L,       "ESP",  0L,         5L,        "m",  1000,
+    2010L, 203L,       "ESP",  0L,         5L,        "f",  1500
+  )
+  tot_area <- whep:::.wpp_totals(area_parsed)
+  testthat::expect_identical(tot_area$polity_code, "ESP-1800-2025")
+  testthat::expect_equal(tot_area$population, 2500)
+})
