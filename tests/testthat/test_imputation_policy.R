@@ -860,3 +860,49 @@ testthat::test_that("diagnose_headline_policy handles edge cases, order, errors"
   )
   testthat::expect_false(isTRUE(formals_hl$include_uncertainty))
 })
+
+testthat::test_that("imputation_policy preserves restricted provenance without selfref", {
+  tbl <- tibble::tribble(
+    ~region, ~year, ~value, ~flag,
+    "EU",    2020L, 100,    "A",
+    "EU",    2020L, 50,     "E",
+    "US",    2020L, 200,    "I"
+  )
+  r_tbl <- whep::whep_carry_access(
+    dplyr::mutate(tbl, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+
+  for (r in c("estimated_share", "weakest_flag", "fao_two_thirds")) {
+    out <- compute_aggregate_flags(r_tbl, c("region", "year"), rule = r)
+    testthat::expect_s3_class(out, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(out), "restricted")
+    testthat::expect_null(attr(out, ".internal.selfref"))
+  }
+
+  out_emp <- compute_aggregate_flags(r_tbl[0L, ], c("region", "year"))
+  testthat::expect_s3_class(out_emp, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out_emp), "restricted")
+  testthat::expect_null(attr(out_emp, ".internal.selfref"))
+
+  out_pub <- compute_aggregate_flags(tbl, c("region", "year"))
+  testthat::expect_identical(whep::whep_data_access(out_pub), "unknown")
+  testthat::expect_null(attr(out_pub, ".internal.selfref"))
+
+  # data.table caller immutability & output isolation after setorderv()
+  dt_in <- data.table::data.table(
+    region = c("US", "EU", "EU"),
+    year = c(2021L, 2020L, 2020L),
+    value = c(200, 100, 50),
+    flag = c("I", "A", "E")
+  )
+  snap_dt <- serialize(dt_in, NULL)
+  conv <- whep:::.imp_as_tibble(dt_in)
+  agg_dt <- compute_aggregate_flags(dt_in, c("region", "year"))
+  testthat::expect_identical(serialize(dt_in, NULL), snap_dt)
+  snap_conv <- serialize(conv, NULL)
+  snap_agg <- serialize(agg_dt, NULL)
+  data.table::setorderv(dt_in, "year")
+  testthat::expect_identical(serialize(conv, NULL), snap_conv)
+  testthat::expect_identical(serialize(agg_dt, NULL), snap_agg)
+})

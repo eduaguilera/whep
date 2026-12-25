@@ -114,38 +114,58 @@ build_backcast_drivers <- function(
   .drv_validate_build_data(data, time_nm, .by, cols)
 
   if (nrow(data) == 0L) {
-    return(.drv_empty_build(data, time_nm, .by, candidates, opt$format))
+    return(whep_carry_access(
+      .drv_empty_build(data, time_nm, .by, candidates, opt$format),
+      data
+    ))
   }
 
   sort_cols <- c(.by, time_nm)
-  ord <- do.call(order, lapply(sort_cols, .panel_col_val, df = data))
-  sorted <- .panel_as_tibble(data)[ord, , drop = FALSE]
+  cov_cols <- unique(unlist(cols, use.names = FALSE))
+  need_cols <- unique(c(sort_cols, cov_cols))
+  work_dt <- data.table::as.data.table(as.list(data)[need_cols])
+  data.table::setorderv(work_dt, sort_cols, na.last = TRUE)
 
-  s_key <- .panel_make_key(sorted, .by)
-  s_ids <- unique(s_key)
-  s_rows <- split(seq_len(nrow(sorted)), s_key)
-
-  pieces <- vector("list", length(s_ids))
-  for (i in seq_along(s_ids)) {
-    sub <- sorted[s_rows[[s_ids[[i]]]], , drop = FALSE]
-    pieces[[i]] <- .drv_build_series(
-      sub = sub,
-      time_nm = time_nm,
-      .by = .by,
-      candidates = candidates,
-      cols = cols,
-      opt = opt
+  n <- nrow(work_dt)
+  yrs <- as.integer(work_dt[[time_nm]])
+  grp_id <- if (is.null(.by) || length(.by) == 0L) {
+    rep(1L, n)
+  } else {
+    data.table::rleidv(work_dt, cols = .by)
+  }
+  if (n > 1L && any(grp_id[-1L] == grp_id[-n] & yrs[-1L] == yrs[-n])) {
+    cli::cli_abort(
+      "Duplicate {.val {sort_cols}} keys found in {.arg data}."
     )
   }
 
-  long_tbl <- data.table::rbindlist(pieces) |>
-    .panel_as_tibble() |>
-    dplyr::arrange(dplyr::across(dplyr::all_of(c("candidate", .by, time_nm))))
+  n_ser <- grp_id[[n]]
+  s_start <- if (n == 1L) {
+    1L
+  } else {
+    c(1L, which(grp_id[-1L] != grp_id[-n]) + 1L)
+  }
+  s_end <- c(s_start[-1L] - 1L, n)
+
+  cand_res <- .drv_compute_all_cands(
+    work_dt = work_dt,
+    yrs = yrs,
+    grp_id = grp_id,
+    n_ser = n_ser,
+    s_start = s_start,
+    s_end = s_end,
+    candidates = candidates,
+    cols = cols,
+    opt = opt
+  )
 
   if (identical(opt$format, "wide")) {
-    return(.drv_to_wide(long_tbl, time_nm, .by, candidates))
+    out <- .drv_assemble_wide(work_dt, sort_cols, candidates, cand_res)
+    return(whep_carry_access(out, data))
   }
-  long_tbl
+
+  out <- .drv_assemble_long(work_dt, sort_cols, candidates, cand_res)
+  whep_carry_access(out, data)
 }
 
 #' Benchmark pre-1961 driver candidates head-to-head via benchmark_panel_model
@@ -259,7 +279,7 @@ benchmark_driver_candidates <- function(
   )
 
   if (nrow(data) == 0L) {
-    return(.drv_empty_benchmark(data, time_nm, .by))
+    return(.drv_empty_benchmark(data, time_nm, .by, drivers = drv_info$tbl))
   }
 
   if (!is.null(opt$seed)) {
@@ -606,11 +626,6 @@ benchmark_driver_candidates <- function(
       "Column {.val {time_nm}} in {.arg data} must be finite integer-valued."
     )
   }
-  if (anyDuplicated(.panel_make_key(data, req_keys)) > 0L) {
-    cli::cli_abort(
-      "Duplicate {.val {req_keys}} keys found in {.arg data}."
-    )
-  }
   invisible(TRUE)
 }
 
@@ -620,72 +635,97 @@ benchmark_driver_candidates <- function(
   out
 }
 
-.drv_calc_baseline <- function(sub, base_col) {
-  val <- .drv_pos_vec(sub[[base_col]])
+.drv_calc_baseline_vec <- function(base_val, base_col) {
+  n <- length(base_val)
   list(
-    value = val,
-    sd_log = rep(NA_real_, length(val)),
-    basis = rep(base_col, length(val))
+    value = base_val,
+    sd_log = rep(NA_real_, n),
+    basis = rep(base_col, n)
   )
 }
 
-.drv_calc_per_capita <- function(sub, base_col, pop_col, alpha) {
-  land <- .drv_pos_vec(sub[[base_col]])
-  pop <- .drv_pos_vec(sub[[pop_col]])
-  ok <- is.finite(land) & is.finite(pop)
-  val <- rep(NA_real_, length(land))
+.drv_calc_per_capita_vec <- function(base_val, pop_vec, base_col, alpha) {
+  n <- length(base_val)
+  ok <- is.finite(base_val) & is.finite(pop_vec)
+  val <- rep(NA_real_, n)
   if (any(ok)) {
-    val[ok] <- exp((1 - alpha) * log(land[ok]) + alpha * log(pop[ok]))
+    val[ok] <- exp((1 - alpha) * log(base_val[ok]) + alpha * log(pop_vec[ok]))
   }
   lbl <- paste0(base_col, "_pop_a", format(alpha, trim = TRUE))
   list(
     value = val,
-    sd_log = rep(NA_real_, length(val)),
-    basis = rep(lbl, length(val))
+    sd_log = rep(NA_real_, n),
+    basis = rep(lbl, n)
   )
 }
 
-.drv_calc_grazing <- function(sub, cols, opt) {
-  n <- nrow(sub)
-  past <- .drv_pos_vec(sub[[cols$past_col]])
+.drv_calc_grazing_vec <- function(work_dt, grp_id, n_ser, cols, opt) {
+  n <- nrow(work_dt)
+  past <- .drv_pos_vec(work_dt[[cols$past_col]])
   ok_past <- is.finite(past)
+  w_p <- opt$grazing_weights[["pasture"]]
+  w_s <- opt$grazing_weights[["stock"]]
+  w_pop <- opt$grazing_weights[["population"]]
 
-  comps <- list(pasture = past)
-  wts <- c(pasture = opt$grazing_weights[["pasture"]])
-  parts <- "pasture"
-
-  if (!is.null(cols$stock_col) && opt$grazing_weights[["stock"]] > 0) {
-    st_v <- .drv_pos_vec(sub[[cols$stock_col]])
-    if (any(ok_past & is.finite(st_v))) {
-      comps$stock <- st_v
-      wts <- c(wts, stock = opt$grazing_weights[["stock"]])
-      parts <- c(parts, "stock")
-    }
-  }
-  if (!is.null(cols$pop_col) && opt$grazing_weights[["population"]] > 0) {
-    pop_v <- .drv_pos_vec(sub[[cols$pop_col]])
-    if (any(ok_past & is.finite(pop_v))) {
-      comps$population <- pop_v
-      wts <- c(wts, population = opt$grazing_weights[["population"]])
-      parts <- c(parts, "population")
-    }
+  has_stock_s <- rep(FALSE, n_ser)
+  st_v <- NULL
+  if (!is.null(cols$stock_col) && w_s > 0) {
+    st_v <- .drv_pos_vec(work_dt[[cols$stock_col]])
+    has_stock_s <- tabulate(grp_id[ok_past & is.finite(st_v)], nbins = n_ser) >
+      0L
   }
 
-  wts <- wts / sum(wts)
-  ok <- rep(TRUE, n)
+  has_pop_s <- rep(FALSE, n_ser)
+  pop_v <- NULL
+  if (!is.null(cols$pop_col) && w_pop > 0) {
+    pop_v <- .drv_pos_vec(work_dt[[cols$pop_col]])
+    has_pop_s <- tabulate(grp_id[ok_past & is.finite(pop_v)], nbins = n_ser) >
+      0L
+  }
+
+  w_sum_s <- w_p +
+    data.table::fifelse(has_stock_s, w_s, 0) +
+    data.table::fifelse(has_pop_s, w_pop, 0)
+  wp_s <- w_p / w_sum_s
+  ws_s <- data.table::fifelse(has_stock_s, w_s / w_sum_s, 0)
+  wpop_s <- data.table::fifelse(has_pop_s, w_pop / w_sum_s, 0)
+
+  hs_row <- has_stock_s[grp_id]
+  hp_row <- has_pop_s[grp_id]
+  ok <- ok_past
+  if (!is.null(st_v)) {
+    ok <- ok & (!hs_row | is.finite(st_v))
+  }
+  if (!is.null(pop_v)) {
+    ok <- ok & (!hp_row | is.finite(pop_v))
+  }
+
   log_sum <- numeric(n)
-  for (nm in names(comps)) {
-    v <- comps[[nm]]
-    ok <- ok & is.finite(v)
-    log_sum[ok] <- log_sum[ok] + wts[[nm]] * log(v[ok])
+  if (any(ok)) {
+    log_sum[ok] <- wp_s[grp_id[ok]] * log(past[ok])
+    if (!is.null(st_v)) {
+      ms <- ok & hs_row
+      if (any(ms)) {
+        log_sum[ms] <- log_sum[ms] + ws_s[grp_id[ms]] * log(st_v[ms])
+      }
+    }
+    if (!is.null(pop_v)) {
+      mp <- ok & hp_row
+      if (any(mp)) {
+        log_sum[mp] <- log_sum[mp] + wpop_s[grp_id[mp]] * log(pop_v[mp])
+      }
+    }
   }
 
+  has_yld_s <- rep(FALSE, n_ser)
   if (!is.null(cols$yield_col) && opt$grazing_yield_exp > 0) {
-    y_v <- .drv_pos_vec(sub[[cols$yield_col]])
-    if (any(ok & is.finite(y_v))) {
-      ok <- ok & is.finite(y_v)
-      log_sum[ok] <- log_sum[ok] + opt$grazing_yield_exp * log(y_v[ok])
-      parts <- c(parts, "yield")
+    y_v <- .drv_pos_vec(work_dt[[cols$yield_col]])
+    has_yld_s <- tabulate(grp_id[ok & is.finite(y_v)], nbins = n_ser) > 0L
+    hy_row <- has_yld_s[grp_id]
+    ok <- ok & (!hy_row | is.finite(y_v))
+    my <- ok & hy_row
+    if (any(my)) {
+      log_sum[my] <- log_sum[my] + opt$grazing_yield_exp * log(y_v[my])
     }
   }
 
@@ -693,10 +733,17 @@ benchmark_driver_candidates <- function(
   if (any(ok)) {
     val[ok] <- exp(log_sum[ok])
   }
+
+  basis_s <- paste0(
+    "pasture",
+    data.table::fifelse(has_stock_s, "+stock", ""),
+    data.table::fifelse(has_pop_s, "+population", ""),
+    data.table::fifelse(has_yld_s, "+yield", "")
+  )
   list(
     value = val,
     sd_log = rep(NA_real_, n),
-    basis = rep(paste(parts, collapse = "+"), n)
+    basis = basis_s[grp_id]
   )
 }
 
@@ -710,41 +757,108 @@ benchmark_driver_candidates <- function(
   stats::approx(x = anc_yrs, y = anc_r, xout = target_yrs, rule = 2)$y
 }
 
-.drv_calc_anchor <- function(sub, yrs, base_val, anc_col, ref_col, interp_m) {
+.drv_calc_anchor_vec <- function(
+  work_dt,
+  yrs,
+  grp_id,
+  n_ser,
+  s_start,
+  s_end,
+  base_val,
+  anc_col,
+  ref_col,
+  interp_m
+) {
   n <- length(yrs)
-  anc_v <- .drv_pos_vec(sub[[anc_col]])
+  anc_v <- .drv_pos_vec(work_dt[[anc_col]])
   if (!is.null(ref_col)) {
-    ref_v <- .drv_pos_vec(sub[[ref_col]])
+    ref_v <- .drv_pos_vec(work_dt[[ref_col]])
     fill_ref <- is.na(anc_v) & is.finite(ref_v)
     anc_v[fill_ref] <- ref_v[fill_ref]
   }
 
   ok_base <- is.finite(base_val)
   ok_anc <- ok_base & is.finite(anc_v)
-  n_anc <- sum(ok_anc)
+  n_anc_s <- tabulate(grp_id[ok_anc], nbins = n_ser)
 
-  if (n_anc == 0L) {
+  val <- base_val
+  basis_s <- data.table::fifelse(
+    n_anc_s == 0L,
+    "luh2_baseline_unanchored",
+    paste0("anchor_ratio_", interp_m, "(n=", n_anc_s, ")")
+  )
+
+  has_anc_row <- n_anc_s[grp_id] > 0L
+  if (!any(has_anc_row)) {
     return(list(
-      value = base_val,
+      value = val,
       sd_log = rep(NA_real_, n),
-      basis = rep("luh2_baseline_unanchored", n)
+      basis = basis_s[grp_id]
     ))
   }
 
-  anc_yrs <- yrs[ok_anc]
-  anc_r <- log(anc_v[ok_anc]) - log(base_val[ok_anc])
-  val <- rep(NA_real_, n)
-  if (any(ok_base)) {
-    r_hat <- .drv_interp_log_ratio(anc_yrs, anc_r, yrs[ok_base], interp_m)
-    val[ok_base] <- base_val[ok_base] * exp(r_hat)
-  }
-  val[ok_anc] <- anc_v[ok_anc]
+  if (identical(interp_m, "linear")) {
+    pos <- which(has_anc_row & ok_base)
+    if (length(pos) > 0L) {
+      g_p <- grp_id[pos]
+      yr_p <- as.numeric(yrs[pos])
+      bv_p <- base_val[pos]
+      is_a <- ok_anc[pos]
+      r_anc <- rep(NA_real_, length(pos))
+      r_anc[is_a] <- log(anc_v[pos[is_a]]) - log(bv_p[is_a])
 
-  lbl <- paste0("anchor_ratio_", interp_m, "(n=", n_anc, ")")
+      m <- length(pos)
+      valid_idx <- data.table::fifelse(is_a, seq_len(m), NA_integer_)
+      li <- data.table::nafill(valid_idx, "locf")
+      ni <- data.table::nafill(valid_idx, "nocb")
+
+      na_p <- which(!is_a)
+      if (length(na_p) > 0L) {
+        g_na <- g_p[na_p]
+        l_na <- li[na_p]
+        n_na <- ni[na_p]
+        l_ok <- !is.na(l_na) & (g_p[l_na] == g_na)
+        n_ok <- !is.na(n_na) & (g_p[n_na] == g_na)
+
+        both <- which(l_ok & n_ok)
+        if (length(both) > 0L) {
+          p_b <- na_p[both]
+          l_b <- l_na[both]
+          r_b <- n_na[both]
+          frac <- (yr_p[p_b] - yr_p[l_b]) / (yr_p[r_b] - yr_p[l_b])
+          r_anc[p_b] <- r_anc[l_b] + (r_anc[r_b] - r_anc[l_b]) * frac
+        }
+        bwd <- which(!l_ok & n_ok)
+        if (length(bwd) > 0L) {
+          r_anc[na_p[bwd]] <- r_anc[n_na[bwd]]
+        }
+        fwd <- which(l_ok & !n_ok)
+        if (length(fwd) > 0L) {
+          r_anc[na_p[fwd]] <- r_anc[l_na[fwd]]
+        }
+      }
+      val[pos] <- bv_p * exp(r_anc)
+      val[pos[is_a]] <- anc_v[pos[is_a]]
+    }
+  } else {
+    # Single-anchor series still need only constant ratio shift.
+    anc_ser <- which(n_anc_s > 0L)
+    for (s in anc_ser) {
+      idx <- seq.int(s_start[[s]], s_end[[s]])
+      ok_b_s <- ok_base[idx]
+      ok_a_s <- ok_anc[idx]
+      anc_yrs <- yrs[idx[ok_a_s]]
+      anc_r <- log(anc_v[idx[ok_a_s]]) - log(base_val[idx[ok_a_s]])
+      r_hat <- .drv_interp_log_ratio(anc_yrs, anc_r, yrs[idx[ok_b_s]], interp_m)
+      val[idx[ok_b_s]] <- base_val[idx[ok_b_s]] * exp(r_hat)
+      val[idx[ok_a_s]] <- anc_v[idx[ok_a_s]]
+    }
+  }
+
   list(
     value = val,
     sd_log = rep(NA_real_, n),
-    basis = rep(lbl, n)
+    basis = basis_s[grp_id]
   )
 }
 
@@ -761,26 +875,22 @@ benchmark_driver_candidates <- function(
   m <- length(yrs_v)
   dist <- pmax(0, t_lo - yrs_v, yrs_v - t_hi)
   step_log <- numeric(m)
+  dx_abs <- numeric(m)
   if (m >= 2L) {
-    for (k in 2:m) {
-      d_mid <- 0.5 * (dist[[k - 1L]] + dist[[k]])
-      phi <- 2^(-d_mid / half_life)
-      dt_k <- yrs_v[[k]] - yrs_v[[k - 1L]]
-      dx_k <- xb[[k]] - xb[[k - 1L]]
-      beta_k <- 1 + phi * (pars$beta_obs - 1)
-      mu_k <- phi * pars$mu_obs
-      step_log[[k]] <- beta_k * dx_k + mu_k * dt_k
-    }
+    d_mid <- 0.5 * (dist[-m] + dist[-1L])
+    phi <- 2^(-d_mid / half_life)
+    dt_raw <- yrs_v[-1L] - yrs_v[-m]
+    dx_raw <- xb[-1L] - xb[-m]
+    step_log[-1L] <- (1 + phi * (pars$beta_obs - 1)) *
+      dx_raw +
+      phi * pars$mu_obs * dt_raw
+    dt_v <- pmax(dt_raw, 1)
+    dx_rates <- abs(dx_raw) / dt_v
+    dx_abs <- c(dx_rates[[1L]], dx_rates)
   }
   cum_log <- cumsum(step_log)
   log_d <- anchor_y0 + (cum_log - cum_log[[idx0]])
 
-  dx_abs <- numeric(m)
-  if (m >= 2L) {
-    dt_v <- pmax(diff(yrs_v), 1)
-    dx_rates <- abs(diff(xb)) / dt_v
-    dx_abs <- c(dx_rates[[1L]], dx_rates)
-  }
   var_v <- pars$sig_step^2 +
     (pars$se_beta * dx_abs)^2 +
     (pars$se_mu * (1 + dist / half_life))^2
@@ -901,11 +1011,9 @@ benchmark_driver_candidates <- function(
   t_max <- max(yrs_v)
   dist <- pmax(0, t_max - yrs_v)
   step_log <- numeric(m)
-  for (k in 2:m) {
-    d_mid <- 0.5 * (dist[[k - 1L]] + dist[[k]])
-    phi <- 2^(-d_mid / half_life)
-    step_log[[k]] <- phi * dx_v[[k - 1L]] + (1 - phi) * mu_b * dt_v[[k - 1L]]
-  }
+  d_mid <- 0.5 * (dist[-m] + dist[-1L])
+  phi <- 2^(-d_mid / half_life)
+  step_log[-1L] <- phi * dx_v + (1 - phi) * mu_b * dt_v
   cum_log <- cumsum(step_log)
   log_d <- xb[[m]] + (cum_log - cum_log[[m]])
 
@@ -921,87 +1029,157 @@ benchmark_driver_candidates <- function(
   )
 }
 
-.drv_calc_hist_trend <- function(
-  sub,
+.drv_calc_hist_trend_vec <- function(
+  work_dt,
   yrs,
+  n_ser,
+  s_start,
+  s_end,
   base_val,
   ref_col,
   half_life,
   prior_sd
 ) {
-  ok_b <- is.finite(base_val)
-  log_b <- rep(NA_real_, length(base_val))
-  log_b[ok_b] <- log(base_val[ok_b])
-
-  if (!is.null(ref_col)) {
-    ref_v <- .drv_pos_vec(sub[[ref_col]])
-    if (sum(ok_b & is.finite(ref_v)) >= 3L) {
-      return(.drv_fit_ref_trend(
-        yrs = yrs,
-        log_b = log_b,
-        ok_b = ok_b,
-        ref_v = ref_v,
-        half_life = half_life,
-        prior_sd = prior_sd
-      ))
-    }
+  n <- length(yrs)
+  ok_b_all <- is.finite(base_val)
+  log_b_all <- rep(NA_real_, n)
+  log_b_all[ok_b_all] <- log(base_val[ok_b_all])
+  ref_all <- if (!is.null(ref_col)) {
+    .drv_pos_vec(work_dt[[ref_col]])
+  } else {
+    NULL
   }
-  .drv_fit_cov_trend(
-    yrs = yrs,
-    log_b = log_b,
-    ok_b = ok_b,
-    half_life = half_life,
-    prior_sd = prior_sd
-  )
+
+  val_out <- rep(NA_real_, n)
+  sd_out <- rep(NA_real_, n)
+  basis_out <- rep("covariate_trend_var", n)
+
+  for (s in seq_len(n_ser)) {
+    idx <- seq.int(s_start[[s]], s_end[[s]])
+    yrs_s <- yrs[idx]
+    ok_b_s <- ok_b_all[idx]
+    log_b_s <- log_b_all[idx]
+
+    if (!is.null(ref_all)) {
+      ref_s <- ref_all[idx]
+      if (sum(ok_b_s & is.finite(ref_s)) >= 3L) {
+        res <- .drv_fit_ref_trend(
+          yrs = yrs_s,
+          log_b = log_b_s,
+          ok_b = ok_b_s,
+          ref_v = ref_s,
+          half_life = half_life,
+          prior_sd = prior_sd
+        )
+        val_out[idx] <- res$value
+        sd_out[idx] <- res$sd_log
+        basis_out[idx] <- "ref_trend_elasticity"
+        next
+      }
+    }
+
+    res <- .drv_fit_cov_trend(
+      yrs = yrs_s,
+      log_b = log_b_s,
+      ok_b = ok_b_s,
+      half_life = half_life,
+      prior_sd = prior_sd
+    )
+    val_out[idx] <- res$value
+    sd_out[idx] <- res$sd_log
+  }
+
+  list(value = val_out, sd_log = sd_out, basis = basis_out)
 }
 
-.drv_build_series <- function(sub, time_nm, .by, candidates, cols, opt) {
-  yrs <- as.integer(sub[[time_nm]])
-  key_cols <- c(.by, time_nm)
+.drv_compute_all_cands <- function(
+  work_dt,
+  yrs,
+  grp_id,
+  n_ser,
+  s_start,
+  s_end,
+  candidates,
+  cols,
+  opt
+) {
+  n <- nrow(work_dt)
   base_val <- if (!is.null(cols$base_col)) {
-    .drv_pos_vec(sub[[cols$base_col]])
+    .drv_pos_vec(work_dt[[cols$base_col]])
   } else {
-    rep(NA_real_, nrow(sub))
+    rep(NA_real_, n)
   }
 
-  out_list <- vector("list", length(candidates))
-  for (j in seq_along(candidates)) {
-    cand <- candidates[[j]]
-    res <- switch(
+  out <- stats::setNames(vector("list", length(candidates)), candidates)
+  for (cand in candidates) {
+    out[[cand]] <- switch(
       cand,
-      luh2_baseline = .drv_calc_baseline(sub, cols$base_col),
-      per_capita_land = .drv_calc_per_capita(
-        sub,
+      luh2_baseline = .drv_calc_baseline_vec(base_val, cols$base_col),
+      per_capita_land = .drv_calc_per_capita_vec(
+        base_val,
+        .drv_pos_vec(work_dt[[cols$pop_col]]),
         cols$base_col,
-        cols$pop_col,
         opt$pop_elasticity
       ),
-      grazing_driver = .drv_calc_grazing(sub, cols, opt),
-      anchor_backcast = .drv_calc_anchor(
-        sub,
+      grazing_driver = .drv_calc_grazing_vec(work_dt, grp_id, n_ser, cols, opt),
+      anchor_backcast = .drv_calc_anchor_vec(
+        work_dt,
         yrs,
+        grp_id,
+        n_ser,
+        s_start,
+        s_end,
         base_val,
         cols$anc_col,
         cols$ref_col,
         opt$anchor_interp
       ),
-      hist_trend_model_var = .drv_calc_hist_trend(
-        sub,
+      hist_trend_model_var = .drv_calc_hist_trend_vec(
+        work_dt,
         yrs,
+        n_ser,
+        s_start,
+        s_end,
         base_val,
         cols$ref_col,
         opt$trend_half_life,
         opt$trend_prior_sd
       )
     )
-    dt <- data.table::as.data.table(sub[, key_cols, drop = FALSE])
-    data.table::set(dt, j = "candidate", value = rep(cand, nrow(sub)))
-    data.table::set(dt, j = "driver_value", value = res$value)
-    data.table::set(dt, j = "driver_sd_log", value = res$sd_log)
-    data.table::set(dt, j = "driver_basis", value = res$basis)
-    out_list[[j]] <- dt
   }
-  data.table::rbindlist(out_list)
+  out
+}
+
+.drv_assemble_wide <- function(work_dt, key_cols, candidates, cand_res) {
+  out_list <- as.list(work_dt)[key_cols]
+  for (cand in candidates) {
+    out_list[[cand]] <- cand_res[[cand]]$value
+  }
+  if ("hist_trend_model_var" %in% candidates) {
+    out_list[["driver_sd_log"]] <- cand_res[["hist_trend_model_var"]]$sd_log
+  }
+  tibble::new_tibble(out_list, nrow = nrow(work_dt))
+}
+
+.drv_assemble_long <- function(work_dt, key_cols, candidates, cand_res) {
+  n <- nrow(work_dt)
+  cand_ord <- candidates[order(candidates, method = "radix")]
+  k <- length(cand_ord)
+  out_list <- lapply(as.list(work_dt)[key_cols], rep, times = k)
+  out_list[["candidate"]] <- rep(cand_ord, each = n)
+  out_list[["driver_value"]] <- unlist(
+    lapply(cand_ord, function(cn) cand_res[[cn]]$value),
+    use.names = FALSE
+  )
+  out_list[["driver_sd_log"]] <- unlist(
+    lapply(cand_ord, function(cn) cand_res[[cn]]$sd_log),
+    use.names = FALSE
+  )
+  out_list[["driver_basis"]] <- unlist(
+    lapply(cand_ord, function(cn) cand_res[[cn]]$basis),
+    use.names = FALSE
+  )
+  tibble::new_tibble(out_list, nrow = n * k)
 }
 
 .drv_empty_build <- function(data, time_nm, .by, candidates, fmt) {
@@ -1021,26 +1199,6 @@ benchmark_driver_candidates <- function(
   proto$driver_sd_log <- numeric(0)
   proto$driver_basis <- character(0)
   proto
-}
-
-.drv_to_wide <- function(long_tbl, time_nm, .by, candidates) {
-  key_cols <- c(.by, time_nm)
-  first_cand <- candidates[[1L]]
-  base_sub <- long_tbl[long_tbl$candidate == first_cand, , drop = FALSE]
-  out <- base_sub[, key_cols, drop = FALSE]
-  base_keys <- .panel_make_key(out, key_cols)
-
-  for (cand in candidates) {
-    sub <- long_tbl[long_tbl$candidate == cand, , drop = FALSE]
-    hit <- match(base_keys, .panel_make_key(sub, key_cols))
-    out[[cand]] <- sub$driver_value[hit]
-  }
-  if ("hist_trend_model_var" %in% candidates) {
-    ht <- long_tbl[long_tbl$candidate == "hist_trend_model_var", , drop = FALSE]
-    hit <- match(base_keys, .panel_make_key(ht, key_cols))
-    out$driver_sd_log <- ht$driver_sd_log[hit]
-  }
-  tibble::as_tibble(out)
 }
 
 .drv_parse_bench_opts <- function(options, candidates) {
@@ -1145,7 +1303,9 @@ benchmark_driver_candidates <- function(
         )
       }
       dup_k <- c("candidate", key_cols)
-      if (anyDuplicated(.panel_make_key(src, dup_k)) > 0L) {
+      if (
+        anyDuplicated(data.table::setDT(as.list(src)[dup_k]), by = dup_k) > 0L
+      ) {
         cli::cli_abort(
           "Duplicate {.val {dup_k}} keys found in {.arg {src_name}}."
         )
@@ -1155,7 +1315,14 @@ benchmark_driver_candidates <- function(
   }
 
   if (all(candidates %in% names(src))) {
-    if (nrow(src) > 0L && anyDuplicated(.panel_make_key(src, key_cols)) > 0L) {
+    if (
+      nrow(src) > 0L &&
+        anyDuplicated(
+          data.table::setDT(as.list(src)[key_cols]),
+          by = key_cols
+        ) >
+          0L
+    ) {
       cli::cli_abort(
         "Duplicate {.val {key_cols}} keys found in {.arg {src_name}}."
       )
@@ -1163,7 +1330,11 @@ benchmark_driver_candidates <- function(
     return(list(kind = "wide", tbl = .panel_as_tibble(src)))
   }
 
-  if (nrow(src) > 0L && anyDuplicated(.panel_make_key(src, key_cols)) > 0L) {
+  if (
+    nrow(src) > 0L &&
+      anyDuplicated(data.table::setDT(as.list(src)[key_cols]), by = key_cols) >
+        0L
+  ) {
     cli::cli_abort(
       "Duplicate {.val {key_cols}} keys found in {.arg {src_name}}."
     )
@@ -1173,13 +1344,21 @@ benchmark_driver_candidates <- function(
   list(kind = "raw", tbl = .panel_as_tibble(src), from_data = is.null(drivers))
 }
 
+.drv_match_keys <- function(target_df, src_df, key_cols) {
+  if (nrow(src_df) == 0L) {
+    return(rep(NA_integer_, nrow(target_df)))
+  }
+  tgt_dt <- data.table::setDT(as.list(target_df)[key_cols])
+  src_dt <- data.table::setDT(as.list(src_df)[key_cols])
+  src_dt[tgt_dt, on = key_cols, which = TRUE]
+}
+
 .drv_attach_prebuilt <- function(sorted, drv_info, cand, key_cols, use_sd) {
   out <- sorted
-  s_keys <- .panel_make_key(sorted, key_cols)
 
   if (identical(drv_info$kind, "long")) {
     sub <- drv_info$tbl[drv_info$tbl$candidate == cand, , drop = FALSE]
-    hit <- match(s_keys, .panel_make_key(sub, key_cols))
+    hit <- .drv_match_keys(sorted, sub, key_cols)
     out[["..whep_drv_val"]] <- as.numeric(sub$driver_value[hit])
     sd_vec <- if (use_sd && rlang::has_name(sub, "driver_sd_log")) {
       as.numeric(sub$driver_sd_log[hit])
@@ -1188,7 +1367,7 @@ benchmark_driver_candidates <- function(
     }
   } else {
     sub <- drv_info$tbl
-    hit <- match(s_keys, .panel_make_key(sub, key_cols))
+    hit <- .drv_match_keys(sorted, sub, key_cols)
     out[["..whep_drv_val"]] <- as.numeric(sub[[cand]][hit])
     sd_vec <- if (
       use_sd &&
@@ -1216,10 +1395,7 @@ benchmark_driver_candidates <- function(
   if (length(cov_cols) == 0L) {
     return(sorted)
   }
-  hit <- match(
-    .panel_make_key(sorted, key_cols),
-    .panel_make_key(drv_info$tbl, key_cols)
-  )
+  hit <- .drv_match_keys(sorted, drv_info$tbl, key_cols)
   out <- sorted
   for (col in cov_cols) {
     out[[col]] <- drv_info$tbl[[col]][hit]
@@ -1485,21 +1661,26 @@ benchmark_driver_candidates <- function(
 
   non_null <- Filter(Negate(is.null), all_res)
   if (length(non_null) == 0L) {
-    return(.drv_empty_benchmark(sorted, time_nm, .by))
+    return(.drv_empty_benchmark(sorted, time_nm, .by, drivers = drv_info$tbl))
   }
 
   sum_tbl <- dplyr::bind_rows(purrr::map(non_null, "summary")) |>
     dplyr::arrange(.data$scenario, .data$mean_mae_log, .data$candidate) |>
-    tibble::as_tibble()
+    tibble::as_tibble() |>
+    whep_carry_access(data, drv_info$tbl)
   dist_tbl <- dplyr::bind_rows(purrr::map(non_null, "by_distance")) |>
     dplyr::arrange(.data$scenario, .data$candidate, .data$distance) |>
-    tibble::as_tibble()
+    tibble::as_tibble() |>
+    whep_carry_access(data, drv_info$tbl)
   cap_tbl <- dplyr::bind_rows(purrr::map(non_null, "horizon_caps")) |>
     dplyr::arrange(.data$scenario, .data$candidate) |>
-    tibble::as_tibble()
+    tibble::as_tibble() |>
+    whep_carry_access(data, drv_info$tbl)
   cell_tbl <- dplyr::bind_rows(purrr::map(non_null, "cell_errors")) |>
-    tibble::as_tibble()
-  delta_tbl <- .drv_build_delta(sum_tbl, cap_tbl, opt$baseline)
+    tibble::as_tibble() |>
+    whep_carry_access(data, drv_info$tbl)
+  delta_tbl <- .drv_build_delta(sum_tbl, cap_tbl, opt$baseline) |>
+    whep_carry_access(data, drv_info$tbl)
 
   structure(
     list(
@@ -1571,7 +1752,7 @@ benchmark_driver_candidates <- function(
     dplyr::arrange(.data$scenario, .data$delta_mean_mae_log, .data$candidate)
 }
 
-.drv_empty_benchmark <- function(data, time_nm, .by) {
+.drv_empty_benchmark <- function(data, time_nm, .by, drivers = NULL) {
   key_cols <- c(.by, time_nm)
   key_proto <- .panel_as_tibble(data)[0L, key_cols, drop = FALSE]
 
@@ -1595,49 +1776,65 @@ benchmark_driver_candidates <- function(
 
   structure(
     list(
-      summary = tibble::tibble(
-        scenario = character(0),
-        candidate = character(0),
-        base_method = character(0),
-        n_cells = integer(0),
-        n_series = integer(0),
-        med_mase = numeric(0),
-        mean_mae_log = numeric(0),
-        med_mae_log = numeric(0),
-        med_bias_log = numeric(0),
-        mean_crps = numeric(0),
-        coverage = numeric(0),
-        mean_width_log = numeric(0)
+      summary = whep_carry_access(
+        tibble::tibble(
+          scenario = character(0),
+          candidate = character(0),
+          base_method = character(0),
+          n_cells = integer(0),
+          n_series = integer(0),
+          med_mase = numeric(0),
+          mean_mae_log = numeric(0),
+          med_mae_log = numeric(0),
+          med_bias_log = numeric(0),
+          mean_crps = numeric(0),
+          coverage = numeric(0),
+          mean_width_log = numeric(0)
+        ),
+        data,
+        drivers
       ),
-      by_distance = tibble::tibble(
-        scenario = character(0),
-        candidate = character(0),
-        base_method = character(0),
-        distance = integer(0),
-        n_cells = integer(0),
-        med_abs_log_err = numeric(0),
-        rms_log_err = numeric(0),
-        coverage = numeric(0),
-        within_tolerance = logical(0)
+      by_distance = whep_carry_access(
+        tibble::tibble(
+          scenario = character(0),
+          candidate = character(0),
+          base_method = character(0),
+          distance = integer(0),
+          n_cells = integer(0),
+          med_abs_log_err = numeric(0),
+          rms_log_err = numeric(0),
+          coverage = numeric(0),
+          within_tolerance = logical(0)
+        ),
+        data,
+        drivers
       ),
-      horizon_caps = tibble::tibble(
-        scenario = character(0),
-        candidate = character(0),
-        base_method = character(0),
-        horizon_cap = integer(0)
+      horizon_caps = whep_carry_access(
+        tibble::tibble(
+          scenario = character(0),
+          candidate = character(0),
+          base_method = character(0),
+          horizon_cap = integer(0)
+        ),
+        data,
+        drivers
       ),
-      delta_vs_baseline = tibble::tibble(
-        scenario = character(0),
-        candidate = character(0),
-        baseline = character(0),
-        delta_mean_mae_log = numeric(0),
-        delta_med_mae_log = numeric(0),
-        delta_med_mase = numeric(0),
-        delta_mean_crps = numeric(0),
-        delta_horizon_cap = integer(0),
-        rel_mae_change_pct = numeric(0)
+      delta_vs_baseline = whep_carry_access(
+        tibble::tibble(
+          scenario = character(0),
+          candidate = character(0),
+          baseline = character(0),
+          delta_mean_mae_log = numeric(0),
+          delta_med_mae_log = numeric(0),
+          delta_med_mase = numeric(0),
+          delta_mean_crps = numeric(0),
+          delta_horizon_cap = integer(0),
+          rel_mae_change_pct = numeric(0)
+        ),
+        data,
+        drivers
       ),
-      cell_errors = cell_errors
+      cell_errors = whep_carry_access(cell_errors, data, drivers)
     ),
     class = c("whep_driver_benchmark", "whep_panel_benchmark")
   )

@@ -686,3 +686,92 @@ testthat::test_that("issue #1547 2010 global benchmark reproduces implied vs FAO
     tolerance = 1e-4
   )
 })
+
+testthat::test_that("cbs_bran preserves restricted provenance and never leaks scratch cols", {
+  cbs <- .make_bran_cbs_fixture()
+  snap <- serialize(cbs, NULL)
+  carved <- whep::carve_cereal_bran(cbs, method = "milling_rates")
+
+  # Caller input untouched, no scratch .ic_int leak, no .internal.selfref
+  testthat::expect_identical(serialize(cbs, NULL), snap)
+  testthat::expect_false(".ic_int" %in% names(carved))
+  testthat::expect_identical(
+    names(carved),
+    c(names(cbs), "method_cereal_bran")
+  )
+  testthat::expect_null(attr(carved, ".internal.selfref"))
+
+  r_cbs <- whep::whep_carry_access(
+    dplyr::mutate(cbs, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+
+  r_carved <- whep::carve_cereal_bran(r_cbs, method = "milling_rates")
+  r_none <- whep::carve_cereal_bran(r_cbs, method = "none")
+  r_emp <- whep::carve_cereal_bran(r_cbs[0L, ], method = "milling_rates")
+  r_diag <- whep::diagnose_cereal_bran(r_cbs)
+  r_diag_emp <- whep::diagnose_cereal_bran(r_cbs[0L, ])
+
+  for (tbl in list(
+    r_carved,
+    r_none,
+    r_emp,
+    r_diag,
+    attr(r_diag, "global_summary"),
+    attr(r_diag, "by_cereal"),
+    r_diag_emp,
+    attr(r_diag_emp, "global_summary"),
+    attr(r_diag_emp, "by_cereal")
+  )) {
+    testthat::expect_s3_class(tbl, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
+    testthat::expect_null(attr(tbl, ".internal.selfref"))
+  }
+
+  # data.table caller immutability & output isolation across all carve paths
+  dt_in <- data.table::data.table(
+    year = c(2011L, 2011L, 2010L, 2010L),
+    polity_code = c(
+      "FRA-1919-2025",
+      "FRA-1919-2025",
+      "ESP-1800-2025",
+      "ESP-1800-2025"
+    ),
+    item_cbs_code = c(2999L, 2999L, 2999L, 2999L),
+    element = c("food", "production", "food", "production"),
+    value = c(50, 50, 40, 40)
+  )
+  snap_dt <- serialize(dt_in, NULL)
+  out_none <- whep::carve_cereal_bran(dt_in, method = "none")
+  out_zero_aff <- whep::carve_cereal_bran(dt_in, method = "milling_rates")
+  testthat::expect_identical(serialize(dt_in, NULL), snap_dt)
+  snap_none <- serialize(out_none, NULL)
+  snap_zero <- serialize(out_zero_aff, NULL)
+  data.table::setorderv(dt_in, "year")
+  testthat::expect_identical(serialize(out_none, NULL), snap_none)
+  testthat::expect_identical(serialize(out_zero_aff, NULL), snap_zero)
+
+  dt_has_bran <- data.table::data.table(
+    year = rep(c(2011L, 2010L), each = 6L),
+    polity_code = rep(c("FRA-1919-2025", "ESP-1800-2025"), each = 6L),
+    item_cbs_code = rep(c(2511L, 2511L, 2511L, 2111L, 2111L, 2111L), 2L),
+    element = rep(
+      c(
+        "food",
+        "processing",
+        "domestic_supply",
+        "production",
+        "domestic_supply",
+        "feed"
+      ),
+      2L
+    ),
+    value = c(1000, 100, 1100, 50, 50, 50, 800, 100, 900, 40, 40, 40)
+  )
+  snap_hb <- serialize(dt_has_bran, NULL)
+  out_hb <- whep::carve_cereal_bran(dt_has_bran, method = "milling_rates")
+  testthat::expect_identical(serialize(dt_has_bran, NULL), snap_hb)
+  snap_out_hb <- serialize(out_hb, NULL)
+  data.table::setorderv(dt_has_bran, "year")
+  testthat::expect_identical(serialize(out_hb, NULL), snap_out_hb)
+})

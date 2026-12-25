@@ -684,3 +684,46 @@ test_that("diagnose_fbs_trade_mechanisms aborts on missing cols and bad args", {
     class = "whep_cbs_trade_diag_invalid_arg"
   )
 })
+
+test_that("diagnose_fbs_trade_mechanisms preserves restricted provenance without selfref", {
+  fx <- .cbs_mech_fixture_all()
+  r_new <- whep::whep_carry_access(
+    dplyr::mutate(fx$fbs_new, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+
+  res <- whep::diagnose_fbs_trade_mechanisms(
+    fbs_new = r_new,
+    fbs_old = fx$fbs_old,
+    trade_totals = fx$trade_totals,
+    trade_map = fx$trade_map
+  )
+  for (tbl in res) {
+    expect_s3_class(tbl, "whep_restricted_tbl")
+    expect_identical(whep::whep_data_access(tbl), "restricted")
+    expect_null(attr(tbl, ".internal.selfref"))
+  }
+
+  res_emp <- whep::diagnose_fbs_trade_mechanisms(
+    fbs_new = r_new[0L, ],
+    fbs_old = fx$fbs_old[0L, ],
+    trade_totals = fx$trade_totals[0L, ],
+    trade_map = fx$trade_map
+  )
+  for (tbl in res_emp) {
+    expect_s3_class(tbl, "whep_restricted_tbl")
+    expect_identical(whep::whep_data_access(tbl), "restricted")
+    expect_null(attr(tbl, ".internal.selfref"))
+  }
+
+  res_pub <- whep::diagnose_fbs_trade_mechanisms(
+    fbs_new = fx$fbs_new,
+    fbs_old = fx$fbs_old,
+    trade_totals = fx$trade_totals,
+    trade_map = fx$trade_map
+  )
+  for (tbl in res_pub) {
+    expect_identical(whep::whep_data_access(tbl), "unknown")
+    expect_null(attr(tbl, ".internal.selfref"))
+  }
+})

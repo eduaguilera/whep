@@ -125,12 +125,22 @@ diagnose_zero_fills <- function(
   .iza_validate_inputs(df, val_nm, flag_nm, grp_cols, yr_nm)
 
   if (nrow(df) == 0L) {
-    return(.iza_empty_result(df, grp_cols, rules_tbl, thr))
+    empty_res <- .iza_empty_result(df, grp_cols, rules_tbl, thr)
+    return(structure(
+      lapply(empty_res, whep_carry_access, panel_tbl, rules),
+      class = c("whep_zero_audit", "list")
+    ))
   }
 
   sort_cols <- c(grp_cols, yr_nm)
-  ord <- do.call(order, c(unname(df[sort_cols]), list(na.last = TRUE)))
-  sorted <- df[ord, , drop = FALSE]
+  ord <- do.call(
+    order,
+    c(unname(as.list(df)[sort_cols]), list(na.last = TRUE, method = "radix"))
+  )
+  sorted <- tibble::new_tibble(
+    lapply(as.list(df), `[`, ord),
+    nrow = nrow(df)
+  )
 
   n <- nrow(sorted)
   yr_vec <- as.integer(sorted[[yr_nm]])
@@ -204,11 +214,15 @@ diagnose_zero_fills <- function(
 
   structure(
     list(
-      cells = cells,
-      by_group = by_group,
-      interior_zero_runs = int_runs$table,
-      rule_coverage = rule_res$rule_coverage,
-      summary = summary_tbl
+      cells = whep_carry_access(cells, panel_tbl, rules),
+      by_group = whep_carry_access(by_group, panel_tbl, rules),
+      interior_zero_runs = whep_carry_access(int_runs$table, panel_tbl, rules),
+      rule_coverage = whep_carry_access(
+        rule_res$rule_coverage,
+        panel_tbl,
+        rules
+      ),
+      summary = whep_carry_access(summary_tbl, panel_tbl, rules)
     ),
     class = c("whep_zero_audit", "list")
   )
@@ -218,9 +232,10 @@ diagnose_zero_fills <- function(
 
 .iza_as_tibble <- function(x) {
   if (data.table::is.data.table(x)) {
-    return(tibble::as_tibble(as.data.frame(x)))
+    out <- tibble::new_tibble(as.list(data.table::copy(x)), nrow = nrow(x))
+    return(whep_carry_access(out, x))
   }
-  tibble::as_tibble(x)
+  whep_carry_access(tibble::as_tibble(x), x)
 }
 
 .iza_abort_input <- function(
@@ -541,15 +556,15 @@ diagnose_zero_fills <- function(
   is_neg <- !is_na & val_vec < 0
   is_zero <- !is_na & val_vec == 0
 
-  pos_idx <- ifelse(is_pos, seq_len(n), NA_integer_)
+  pos_idx <- data.table::fifelse(is_pos, seq_len(n), NA_integer_)
   last_pos <- data.table::nafill(pos_idx, type = "locf")
   next_pos <- data.table::nafill(pos_idx, type = "nocb")
 
   same_prev <- !is.na(last_pos) & (grp_id[last_pos] == grp_id)
   same_next <- !is.na(next_pos) & (grp_id[next_pos] == grp_id)
 
-  prev_idx <- ifelse(!is_pos & same_prev, last_pos, NA_integer_)
-  next_idx <- ifelse(!is_pos & same_next, next_pos, NA_integer_)
+  prev_idx <- data.table::fifelse(!is_pos & same_prev, last_pos, NA_integer_)
+  next_idx <- data.table::fifelse(!is_pos & same_next, next_pos, NA_integer_)
 
   prev_yr <- yr_vec[prev_idx]
   prev_val <- val_vec[prev_idx]
@@ -560,22 +575,32 @@ diagnose_zero_fills <- function(
   has_next <- !is.na(next_yr)
 
   zero_pos <- rep(NA_character_, n)
-  zero_pos[is_zero & has_prev & has_next] <- "interior"
-  zero_pos[is_zero & !has_prev & has_next] <- "leading"
-  zero_pos[is_zero & has_prev & !has_next] <- "trailing"
-  zero_pos[is_zero & !has_prev & !has_next] <- "all_zero"
+  z_idx <- which(is_zero)
+  if (length(z_idx) > 0L) {
+    hp <- has_prev[z_idx]
+    hn <- has_next[z_idx]
+    zp <- rep("all_zero", length(z_idx))
+    zp[hp & hn] <- "interior"
+    zp[!hp & hn] <- "leading"
+    zp[hp & !hn] <- "trailing"
+    zero_pos[z_idx] <- zp
+  }
 
   is_int_zero <- is_zero & has_prev & has_next
 
   run_key <- data.table::rleid(grp_id, is_zero)
   run_lens <- tabulate(run_key)[run_key]
-  zero_run_len <- ifelse(is_zero, run_lens, NA_integer_)
+  zero_run_len <- data.table::fifelse(is_zero, run_lens, NA_integer_)
 
   run_start <- is_zero & c(TRUE, run_key[-1L] != run_key[-n])
   g_run_tot <- cumsum(run_start)
-  first_g <- which(!duplicated(grp_id))
+  first_g <- if (n == 1L) 1L else c(1L, which(grp_id[-1L] != grp_id[-n]) + 1L)
   g_offset <- c(0L, g_run_tot[first_g[-1L] - 1L])
-  zero_run_id <- ifelse(is_zero, g_run_tot - g_offset[grp_id], NA_integer_)
+  zero_run_id <- data.table::fifelse(
+    is_zero,
+    g_run_tot - g_offset[grp_id],
+    NA_integer_
+  )
 
   list(
     is_na = is_na,
@@ -612,6 +637,16 @@ diagnose_zero_fills <- function(
   NULL
 }
 
+.iza_index_item_col <- function(col_nm, df, rule_items) {
+  v <- as.character(df[[col_nm]])
+  keep <- !is.na(v) & (data.table::chmatch(v, rule_items, nomatch = 0L) > 0L)
+  if (!any(keep)) {
+    return(list())
+  }
+  rows <- which(keep)
+  split(rows, v[rows])
+}
+
 .iza_build_match_ctx <- function(df, rules, val_nm, yr_vec) {
   df_names <- names(df)
   pol_col <- if ("polity_code" %in% df_names) {
@@ -637,17 +672,21 @@ diagnose_zero_fills <- function(
     NULL
   }
 
-  cand_ic <- unique(c(
-    intersect(c("item_code", "item_prod_code", "item_cbs_code"), df_names),
-    intersect(unique(rules$item_code_type), df_names)
+  rule_ic_cols <- unique(vapply(
+    unique(rules$item_code_type),
+    function(tp) .iza_rule_item_col(tp, df_names) %||% "",
+    character(1)
   ))
-  ic_vecs <- stats::setNames(
-    lapply(cand_ic, function(nm) as.character(df[[nm]])),
-    cand_ic
-  )
-  ic_uniques <- stats::setNames(
-    lapply(ic_vecs, function(v) unique(v[!is.na(v)])),
-    cand_ic
+  rule_ic_cols <- rule_ic_cols[nzchar(rule_ic_cols)]
+  rule_items <- unique(rules$item_code)
+  ic_idx <- stats::setNames(
+    lapply(
+      rule_ic_cols,
+      .iza_index_item_col,
+      df = df,
+      rule_items = rule_items
+    ),
+    rule_ic_cols
   )
 
   list(
@@ -676,8 +715,7 @@ diagnose_zero_fills <- function(
     } else {
       character(0)
     },
-    ic_vecs = ic_vecs,
-    ic_uniques = ic_uniques
+    ic_idx = ic_idx
   )
 }
 
@@ -686,8 +724,8 @@ diagnose_zero_fills <- function(
   if (is.null(ic_col)) {
     return(integer(0))
   }
-  ic_val <- rules$item_code[[r]]
-  if (!(ic_val %in% ctx$ic_uniques[[ic_col]])) {
+  cand <- ctx$ic_idx[[ic_col]][[rules$item_code[[r]]]]
+  if (is.null(cand) || length(cand) == 0L) {
     return(integer(0))
   }
 
@@ -716,18 +754,21 @@ diagnose_zero_fills <- function(
     return(integer(0))
   }
 
-  ic_vec <- ctx$ic_vecs[[ic_col]]
-  hit <- !is.na(ic_vec) & ic_vec == ic_val & ctx$yr_vec >= y0 & ctx$yr_vec <= y1
+  yr_c <- ctx$yr_vec[cand]
+  hit <- yr_c >= y0 & yr_c <= y1
   if (!pol_wild) {
-    hit <- hit & !is.na(ctx$pol_vec) & ctx$pol_vec == pol_rule
+    p_c <- ctx$pol_vec[cand]
+    hit <- hit & !is.na(p_c) & p_c == pol_rule
   }
   if (ctx$has_dom && !dom_wild) {
-    hit <- hit & !is.na(ctx$dom_vec) & ctx$dom_vec == dom_rule
+    d_c <- ctx$dom_vec[cand]
+    hit <- hit & !is.na(d_c) & d_c == dom_rule
   }
   if (ctx$has_elem && !elem_wild) {
-    hit <- hit & !is.na(ctx$elem_vec) & ctx$elem_vec == elem_rule
+    e_c <- ctx$elem_vec[cand]
+    hit <- hit & !is.na(e_c) & e_c == elem_rule
   }
-  which(hit)
+  cand[hit]
 }
 
 .iza_element_compatible <- function(ctx, elem_rule, elem_wild, dec) {
@@ -872,14 +913,17 @@ diagnose_zero_fills <- function(
   # are within 2 * threshold (no positive neighbors -> not MNAR).
   near_thr <- rep(FALSE, n)
   if (!is.null(threshold)) {
-    pv <- geom$prev_pos_value
-    nv <- geom$next_pos_value
-    has_nbr <- !is.na(pv) | !is.na(nv)
-    max_nbr <- pmax(
-      ifelse(is.na(pv), -Inf, pv),
-      ifelse(is.na(nv), -Inf, nv)
-    )
-    near_thr <- is_zero & has_nbr & (max_nbr <= 2 * threshold)
+    z_idx <- which(is_zero)
+    if (length(z_idx) > 0L) {
+      pv <- geom$prev_pos_value[z_idx]
+      nv <- geom$next_pos_value[z_idx]
+      has_nbr <- !is.na(pv) | !is.na(nv)
+      max_nbr <- pmax(
+        data.table::fcoalesce(pv, -Inf),
+        data.table::fcoalesce(nv, -Inf)
+      )
+      near_thr[z_idx] <- has_nbr & (max_nbr <= 2 * threshold)
+    }
   }
 
   z_cls[is_zero] <- "undocumented_zero_fill"
@@ -892,7 +936,7 @@ diagnose_zero_fills <- function(
 }
 
 .iza_attach_cell_cols <- function(sorted, geom, rule_res, is_official, cls) {
-  out <- sorted
+  out <- as.list(sorted)
   out[["zero_class"]] <- cls$zero_class
   out[["zero_position"]] <- geom$zero_position
   out[["is_interior_zero"]] <- geom$is_interior_zero
@@ -907,7 +951,7 @@ diagnose_zero_fills <- function(
   out[["rule_id"]] <- rule_res$rule_id
   out[["rule_decision"]] <- rule_res$rule_decision
   out[["rule_conflict"]] <- cls$rule_conflict
-  tibble::as_tibble(out)
+  tibble::new_tibble(out, nrow = nrow(sorted))
 }
 
 .iza_build_interior_runs <- function(
@@ -1033,7 +1077,7 @@ diagnose_zero_fills <- function(
   out[["has_undocumented_zero_fill"]] <- n_undoc > 0L
   out[["has_interior_zero_run"]] <- n_int_r > 0L
   out[["zero_share"]] <- n_zero / n_rows
-  out[["undocumented_zero_share"]] <- ifelse(
+  out[["undocumented_zero_share"]] <- data.table::fifelse(
     n_zero > 0L,
     n_undoc / n_zero,
     NA_real_

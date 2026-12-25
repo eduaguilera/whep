@@ -477,3 +477,36 @@ test_that("invalid inputs, missing columns, duplicates, and mixed units fail", {
   )
   expect_error(diagnose_zero_stock_effect(mixed_u), "mixes 2 units")
 })
+
+test_that("diagnose_zero_stock_effect preserves restricted provenance without selfref", {
+  wide <- .stk_fixture_wide()
+  r_wide <- whep::whep_carry_access(
+    dplyr::mutate(wide, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  r_long <- whep::whep_carry_access(
+    dplyr::mutate(.stk_wide_to_long(wide), data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+
+  res_w <- diagnose_zero_stock_effect(r_wide, years = 1961L:1965L)
+  res_l <- diagnose_zero_stock_effect(r_long, years = 1961L:1965L)
+  res_e <- diagnose_zero_stock_effect(r_wide[0L, ], years = 1961L:1965L)
+
+  for (res in list(res_w, res_l, res_e)) {
+    for (tbl in res) {
+      expect_s3_class(tbl, "whep_restricted_tbl")
+      expect_identical(whep::whep_data_access(tbl), "restricted")
+      expect_null(attr(tbl, ".internal.selfref"))
+    }
+  }
+
+  # Single-year series returns NA volatility moments cleanly
+  one_yr <- wide[wide$year == 1961L & wide$item_cbs_code == 2511L, ]
+  res_one <- diagnose_zero_stock_effect(one_yr, years = 1961L)
+  expect_equal(res_one$volatility$n_years, 1L)
+  expect_equal(res_one$volatility$n_pairs, 0L)
+  expect_true(is.na(res_one$volatility$sd_diff_ds_obs))
+  expect_true(is.na(res_one$volatility$cv_ds_obs))
+  expect_null(attr(res_one$volatility, ".internal.selfref"))
+})

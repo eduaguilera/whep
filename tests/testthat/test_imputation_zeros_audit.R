@@ -673,3 +673,48 @@ testthat::test_that("typed validation errors fire on invalid inputs, thresholds,
     class = "whep_zero_audit_rules_error"
   )
 })
+
+testthat::test_that("diagnose_zero_fills preserves restricted provenance without selfref", {
+  panel <- tibble::tribble(
+    ~polity_code,    ~item_code, ~year, ~value, ~fao_flag,
+    "ESP-1800-2025", "15",       2018L, 100,    "A",
+    "ESP-1800-2025", "15",       2019L, 0,      NA_character_,
+    "ESP-1800-2025", "15",       2020L, 120,    "A"
+  )
+  r_panel <- whep::whep_carry_access(
+    dplyr::mutate(panel, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+
+  res <- diagnose_zero_fills(
+    r_panel,
+    value_col = value,
+    flag_col = "fao_flag",
+    threshold = 10
+  )
+  res_emp <- diagnose_zero_fills(
+    r_panel[0L, ],
+    value_col = value,
+    flag_col = "fao_flag"
+  )
+
+  for (r in list(res, res_emp)) {
+    for (tbl in r) {
+      testthat::expect_s3_class(tbl, "whep_restricted_tbl")
+      testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
+      testthat::expect_null(attr(tbl, ".internal.selfref"))
+    }
+  }
+
+  # data.table caller immutability & output isolation after setorderv()
+  dt_in <- data.table::as.data.table(panel[c(3L, 2L, 1L), ])
+  snap_dt <- serialize(dt_in, NULL)
+  conv <- whep:::.iza_as_tibble(dt_in)
+  aud <- diagnose_zero_fills(dt_in, value_col = value, flag_col = "fao_flag")
+  testthat::expect_identical(serialize(dt_in, NULL), snap_dt)
+  snap_conv <- serialize(conv, NULL)
+  snap_aud <- serialize(aud, NULL)
+  data.table::setorderv(dt_in, "year")
+  testthat::expect_identical(serialize(conv, NULL), snap_conv)
+  testthat::expect_identical(serialize(aud, NULL), snap_aud)
+})

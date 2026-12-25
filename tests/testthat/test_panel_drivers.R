@@ -1086,3 +1086,56 @@ testthat::test_that("drivers missing required key columns aborts cleanly", {
     class = "whep_driver_input_error"
   )
 })
+
+testthat::test_that("panel_drivers preserves restricted provenance and has no selfref", {
+  panel <- drv_make_synthetic_panel(
+    yrs = 1951:1975,
+    polities = c("ESP-1800-2025", "FRA-1800-2025")
+  )
+  r_panel <- whep::whep_carry_access(
+    dplyr::mutate(panel, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+
+  d_long <- build_backcast_drivers(
+    r_panel,
+    .by = "polity_code",
+    options = list(ref_col = "value", format = "long")
+  )
+  d_wide <- build_backcast_drivers(
+    r_panel,
+    .by = "polity_code",
+    options = list(ref_col = "value", format = "wide")
+  )
+  d_emp <- build_backcast_drivers(r_panel[0L, ], .by = "polity_code")
+
+  for (tbl in list(d_long, d_wide, d_emp)) {
+    testthat::expect_s3_class(tbl, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
+    testthat::expect_null(attr(tbl, ".internal.selfref"))
+  }
+
+  # Ungrouped (.by = NULL) single-series panel matches grouped output
+  one_pol <- panel[panel$polity_code == "ESP-1800-2025", ]
+  d_null <- build_backcast_drivers(
+    one_pol,
+    .by = NULL,
+    candidates = c("luh2_baseline", "anchor_backcast", "hist_trend_model_var")
+  )
+  testthat::expect_null(attr(d_null, ".internal.selfref"))
+  testthat::expect_equal(nrow(d_null), nrow(one_pol) * 3L)
+
+  bm <- benchmark_driver_candidates(
+    r_panel,
+    value,
+    drivers = d_long,
+    .by = "polity_code",
+    candidates = c("luh2_baseline", "per_capita_land"),
+    options = list(scenarios = "backcast", backcast_len = 6L, seed = 1L)
+  )
+  for (tbl in bm) {
+    testthat::expect_s3_class(tbl, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
+    testthat::expect_null(attr(tbl, ".internal.selfref"))
+  }
+})

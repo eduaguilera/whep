@@ -114,27 +114,38 @@ diagnose_zero_stock_effect <- function(
   )
 
   if (nrow(panel) == 0L) {
-    return(.cbs_stk_empty_result())
+    empty_res <- .cbs_stk_empty_result()
+    return(lapply(empty_res, whep_carry_access, cbs, items_full))
   }
 
   vol_dt <- .cbs_stk_volatility(panel)
-  item_meta <- panel[,
-    list(
-      item_cbs = item_cbs[1L],
-      item_group = if (data.table::uniqueN(item_group) == 1L) {
-        item_group[1L]
-      } else {
-        NA_character_
-      }
-    ),
-    by = "item_cbs_code"
-  ]
+  item_meta <- .cbs_stk_item_meta(panel)
 
-  summary_tbl <- .cbs_stk_build_summary(panel, vol_dt, stock_convention)
-  by_group_tbl <- .cbs_stk_build_by_group(panel, vol_dt)
-  by_item_tbl <- .cbs_stk_build_by_item(panel, vol_dt, item_meta)
-  by_polity_tbl <- .cbs_stk_build_by_polity(panel, vol_dt)
-  vol_tbl <- .cbs_stk_format_vol(vol_dt, item_meta)
+  summary_tbl <- whep_carry_access(
+    .cbs_stk_build_summary(panel, vol_dt, stock_convention),
+    cbs,
+    items_full
+  )
+  by_group_tbl <- whep_carry_access(
+    .cbs_stk_build_by_group(panel, vol_dt),
+    cbs,
+    items_full
+  )
+  by_item_tbl <- whep_carry_access(
+    .cbs_stk_build_by_item(panel, vol_dt, item_meta),
+    cbs,
+    items_full
+  )
+  by_polity_tbl <- whep_carry_access(
+    .cbs_stk_build_by_polity(panel, vol_dt),
+    cbs,
+    items_full
+  )
+  vol_tbl <- whep_carry_access(
+    .cbs_stk_format_vol(vol_dt, item_meta),
+    cbs,
+    items_full
+  )
 
   list(
     summary = summary_tbl,
@@ -314,21 +325,41 @@ diagnose_zero_stock_effect <- function(
     "import",
     "export"
   )
-  df <- tibble::as_tibble(cbs)
-  df$year <- as.integer(df$year)
-  df$element <- as.character(df$element)
+  yr_vec <- as.integer(cbs[["year"]])
+  el_vec <- as.character(cbs[["element"]])
+  keep <- data.table::chmatch(el_vec, keep_els, nomatch = 0L) > 0L
   if (!is.null(years)) {
     yr_int <- as.integer(years)
-    df <- df[df$year %in% yr_int, , drop = FALSE]
+    keep <- keep & (yr_vec %in% yr_int)
   }
-  df <- df[df$element %in% keep_els, , drop = FALSE]
-  if (nrow(df) == 0L) {
+  if (!any(keep)) {
     return(.cbs_stk_empty_panel())
   }
 
-  df <- .cbs_stk_resolve_polity(df)
-  has_grp_in_cbs <- !is.null(group_col) && rlang::has_name(df, group_col)
-  has_item_lbl <- rlang::has_name(df, "item_cbs")
+  geo_cols <- intersect(
+    c("polity_code", "reporting_polity_code", "area_code"),
+    names(cbs)
+  )
+  has_grp_in_cbs <- !is.null(group_col) && rlang::has_name(cbs, group_col)
+  has_item_lbl <- rlang::has_name(cbs, "item_cbs")
+  sel_in <- unique(c(
+    "year",
+    geo_cols,
+    "item_cbs_code",
+    "element",
+    "value",
+    if (has_grp_in_cbs) group_col,
+    if (has_item_lbl) "item_cbs"
+  ))
+  df_list <- lapply(as.list(cbs)[sel_in], `[`, keep)
+  df_list[["year"]] <- yr_vec[keep]
+  df_list[["element"]] <- el_vec[keep]
+  df <- tibble::new_tibble(df_list, nrow = sum(keep))
+  if (!rlang::has_name(df, "polity_code")) {
+    df <- .cbs_stk_resolve_polity(df)
+  } else {
+    df[["polity_code"]] <- as.character(df[["polity_code"]])
+  }
 
   sel <- c("year", "polity_code", "item_cbs_code", "element", "value")
   if (has_grp_in_cbs) {
@@ -338,13 +369,13 @@ diagnose_zero_stock_effect <- function(
     sel <- c(sel, "item_cbs")
   }
 
-  dt <- data.table::as.data.table(as.list(df)[sel])
-  dt[, `:=`(
-    year = as.integer(year),
-    item_cbs_code = as.integer(item_cbs_code),
-    element = as.character(element),
-    value = as.double(value)
-  )]
+  dt <- data.table::setDT(as.list(df)[sel])
+  data.table::set(
+    dt,
+    j = "item_cbs_code",
+    value = as.integer(dt[["item_cbs_code"]])
+  )
+  data.table::set(dt, j = "value", value = as.double(dt[["value"]]))
 
   id_cols <- c("year", "polity_code", "item_cbs_code")
   key_cols <- c(id_cols, "element")
@@ -363,36 +394,36 @@ diagnose_zero_stock_effect <- function(
     )
   }
 
-  extra_meta <- NULL
-  if (has_grp_in_cbs || has_item_lbl) {
-    extra_cols <- c(
-      id_cols,
-      if (has_grp_in_cbs) group_col,
-      if (has_item_lbl) "item_cbs"
-    )
-    extra_meta <- unique(dt[, extra_cols, with = FALSE], by = id_cols)
-    if (has_grp_in_cbs) {
-      data.table::setnames(extra_meta, group_col, ".cbs_group_in")
-      extra_meta[, .cbs_group_in := as.character(.cbs_group_in)]
-    }
-    if (has_item_lbl) {
-      data.table::setnames(extra_meta, "item_cbs", ".cbs_item_in")
-      extra_meta[, .cbs_item_in := as.character(.cbs_item_in)]
-    }
-  }
+  # Pivot via single sort + flat assignment (avoids dcast formula overhead).
+  data.table::setorderv(dt, id_cols, na.last = TRUE)
+  n_dt <- nrow(dt)
+  gid <- data.table::rleidv(dt, cols = id_cols)
+  n_id <- gid[[n_dt]]
+  first_id <- if (n_dt == 1L) 1L else c(1L, which(gid[-1L] != gid[-n_dt]) + 1L)
 
-  wide <- data.table::dcast(
-    dt,
-    year + polity_code + item_cbs_code ~ element,
-    value.var = "value",
-    fill = NA_real_
+  wide_list <- list(
+    year = dt[["year"]][first_id],
+    polity_code = dt[["polity_code"]][first_id],
+    item_cbs_code = dt[["item_cbs_code"]][first_id]
   )
-
-  wide <- .cbs_stk_canon_wide_cols(wide, stock_convention)
-  if (!is.null(extra_meta)) {
-    wide <- merge(wide, extra_meta, by = id_cols, all.x = TRUE, sort = FALSE)
+  el_id <- data.table::chmatch(dt[["element"]], keep_els)
+  val_d <- dt[["value"]]
+  present_els <- unique(el_id)
+  for (e_idx in present_els) {
+    pos <- which(el_id == e_idx)
+    col_v <- rep(NA_real_, n_id)
+    col_v[gid[pos]] <- val_d[pos]
+    wide_list[[keep_els[[e_idx]]]] <- col_v
   }
-  wide
+  if (has_grp_in_cbs) {
+    wide_list[[".cbs_group_in"]] <- as.character(dt[[group_col]][first_id])
+  }
+  if (has_item_lbl) {
+    wide_list[[".cbs_item_in"]] <- as.character(dt[["item_cbs"]][first_id])
+  }
+
+  wide <- data.table::setDT(wide_list)
+  .cbs_stk_canon_wide_cols(wide, stock_convention)
 }
 
 .cbs_stk_from_wide <- function(cbs, years, group_col, stock_convention) {
@@ -426,19 +457,22 @@ diagnose_zero_stock_effect <- function(
     )
   )
 
-  df <- tibble::as_tibble(cbs)
-  df$year <- as.integer(df$year)
-  if (!is.null(years)) {
-    yr_int <- as.integer(years)
-    df <- df[df$year %in% yr_int, , drop = FALSE]
+  yr_vec <- as.integer(cbs[["year"]])
+  keep <- if (!is.null(years)) {
+    yr_vec %in% as.integer(years)
+  } else {
+    rep(TRUE, nrow(cbs))
   }
-  if (nrow(df) == 0L) {
+  if (!any(keep)) {
     return(.cbs_stk_empty_panel())
   }
 
-  df <- .cbs_stk_resolve_polity(df)
-  has_grp_in_cbs <- !is.null(group_col) && rlang::has_name(df, group_col)
-  has_item_lbl <- rlang::has_name(df, "item_cbs")
+  geo_cols <- intersect(
+    c("polity_code", "reporting_polity_code", "area_code"),
+    names(cbs)
+  )
+  has_grp_in_cbs <- !is.null(group_col) && rlang::has_name(cbs, group_col)
+  has_item_lbl <- rlang::has_name(cbs, "item_cbs")
   opt_cols <- intersect(
     c(
       "stock_variation",
@@ -448,8 +482,34 @@ diagnose_zero_stock_effect <- function(
       "import",
       "export"
     ),
-    names(df)
+    names(cbs)
   )
+  sel_in <- unique(c(
+    "year",
+    geo_cols,
+    "item_cbs_code",
+    "domestic_supply",
+    opt_cols,
+    if (has_grp_in_cbs) group_col,
+    if (has_item_lbl) "item_cbs"
+  ))
+  all_kept <- all(keep)
+  df_list <- if (all_kept) {
+    as.list(cbs)[sel_in]
+  } else {
+    lapply(as.list(cbs)[sel_in], `[`, keep)
+  }
+  df_list[["year"]] <- if (all_kept) yr_vec else yr_vec[keep]
+  df <- tibble::new_tibble(
+    df_list,
+    nrow = if (all_kept) nrow(cbs) else sum(keep)
+  )
+  if (!rlang::has_name(df, "polity_code")) {
+    df <- .cbs_stk_resolve_polity(df)
+  } else {
+    df[["polity_code"]] <- as.character(df[["polity_code"]])
+  }
+
   sel <- c("year", "polity_code", "item_cbs_code", "domestic_supply", opt_cols)
   if (has_grp_in_cbs) {
     sel <- c(sel, group_col)
@@ -459,11 +519,16 @@ diagnose_zero_stock_effect <- function(
   }
 
   dt <- data.table::as.data.table(as.list(df)[sel])
-  dt[, `:=`(
-    year = as.integer(year),
-    item_cbs_code = as.integer(item_cbs_code),
-    domestic_supply = as.double(domestic_supply)
-  )]
+  data.table::set(
+    dt,
+    j = "item_cbs_code",
+    value = as.integer(dt[["item_cbs_code"]])
+  )
+  data.table::set(
+    dt,
+    j = "domestic_supply",
+    value = as.double(dt[["domestic_supply"]])
+  )
 
   id_cols <- c("year", "polity_code", "item_cbs_code")
   if (anyDuplicated(dt, by = id_cols) > 0L) {
@@ -611,19 +676,263 @@ diagnose_zero_stock_effect <- function(
   dt
 }
 
+.cbs_stk_item_meta <- function(panel) {
+  u_ig <- unique(panel[, c("item_cbs_code", "item_group"), with = FALSE])
+  cnt <- u_ig[, list(.n = .N), by = "item_cbs_code"]
+  first_p <- unique(
+    panel[, c("item_cbs_code", "item_cbs", "item_group"), with = FALSE],
+    by = "item_cbs_code"
+  )
+  hit <- match(first_p[["item_cbs_code"]], cnt[["item_cbs_code"]])
+  ig <- data.table::fifelse(
+    cnt[[".n"]][hit] == 1L,
+    first_p[["item_group"]],
+    NA_character_
+  )
+  data.table::set(first_p, j = "item_group", value = ig)
+  first_p
+}
+
 # -- Volatility & production shock pass-through --------------------------------
 
+.cbs_stk_center_dev <- function(x, ok, mu, ser_id) {
+  m_row <- mu[ser_id]
+  data.table::fifelse(ok & !is.na(m_row), x - m_row, 0)
+}
+
+.cbs_stk_sd_from_ss <- function(ss, cnt) {
+  data.table::fifelse(cnt >= 2L, sqrt(ss / (cnt - 1)), NA_real_)
+}
+
+.cbs_stk_batched_vol_stats <- function(
+  ser_id,
+  n_ser,
+  ds_o,
+  ds_z,
+  pr,
+  abs_shift,
+  is_nz,
+  consec,
+  d_obs,
+  d_zero,
+  d_prod,
+  dl_obs,
+  dl_zero,
+  dl_prod
+) {
+  ok_pr <- is.finite(pr)
+  ok_do <- is.finite(d_obs)
+  ok_dz <- is.finite(d_zero)
+  ok_dp <- is.finite(d_prod)
+  ok_lo <- is.finite(dl_obs)
+  ok_lz <- is.finite(dl_zero)
+  ok_lp <- is.finite(dl_prod)
+  ok_pt <- ok_do & ok_dz & ok_dp
+
+  n_years <- as.integer(tabulate(ser_id, nbins = n_ser))
+  n_pairs <- as.integer(tabulate(ser_id[consec], nbins = n_ser))
+  n_nz <- as.integer(tabulate(ser_id[is_nz], nbins = n_ser))
+  n_pr <- as.integer(tabulate(ser_id[ok_pr], nbins = n_ser))
+  n_do <- as.integer(tabulate(ser_id[ok_do], nbins = n_ser))
+  n_dz <- as.integer(tabulate(ser_id[ok_dz], nbins = n_ser))
+  n_dp <- as.integer(tabulate(ser_id[ok_dp], nbins = n_ser))
+  n_lo <- as.integer(tabulate(ser_id[ok_lo], nbins = n_ser))
+  n_lz <- as.integer(tabulate(ser_id[ok_lz], nbins = n_ser))
+  n_lp <- as.integer(tabulate(ser_id[ok_lp], nbins = n_ser))
+  n_pt <- as.integer(tabulate(ser_id[ok_pt], nbins = n_ser))
+
+  # Pass 1: all group sums in a single GForce pass.
+  p1_cols <- c(
+    "dso",
+    "dsz",
+    "as",
+    "pr",
+    "do",
+    "dz",
+    "dp",
+    "lo",
+    "lz",
+    "lp",
+    "pto",
+    "ptz",
+    "ptp"
+  )
+  dt1 <- data.table::data.table(
+    .g = ser_id,
+    dso = ds_o,
+    dsz = ds_z,
+    as = abs_shift,
+    pr = data.table::fifelse(ok_pr, pr, 0),
+    do = data.table::fifelse(ok_do, d_obs, 0),
+    dz = data.table::fifelse(ok_dz, d_zero, 0),
+    dp = data.table::fifelse(ok_dp, d_prod, 0),
+    lo = data.table::fifelse(ok_lo, dl_obs, 0),
+    lz = data.table::fifelse(ok_lz, dl_zero, 0),
+    lp = data.table::fifelse(ok_lp, dl_prod, 0),
+    pto = data.table::fifelse(ok_pt, d_obs, 0),
+    ptz = data.table::fifelse(ok_pt, d_zero, 0),
+    ptp = data.table::fifelse(ok_pt, d_prod, 0)
+  )
+  s1 <- dt1[, lapply(.SD, sum), by = ".g", .SDcols = p1_cols]
+  # ser_id is 1..n_ser contiguous in sorted order, so s1$.g == seq_len(n_ser).
+  m_dso <- data.table::fifelse(n_years >= 2L, s1[["dso"]] / n_years, NA_real_)
+  m_dsz <- data.table::fifelse(n_years >= 2L, s1[["dsz"]] / n_years, NA_real_)
+  m_pr <- data.table::fifelse(n_pr >= 2L, s1[["pr"]] / n_pr, NA_real_)
+  m_do <- data.table::fifelse(n_do >= 2L, s1[["do"]] / n_do, NA_real_)
+  m_dz <- data.table::fifelse(n_dz >= 2L, s1[["dz"]] / n_dz, NA_real_)
+  m_dp <- data.table::fifelse(n_dp >= 2L, s1[["dp"]] / n_dp, NA_real_)
+  m_lo <- data.table::fifelse(n_lo >= 2L, s1[["lo"]] / n_lo, NA_real_)
+  m_lz <- data.table::fifelse(n_lz >= 2L, s1[["lz"]] / n_lz, NA_real_)
+  m_lp <- data.table::fifelse(n_lp >= 2L, s1[["lp"]] / n_lp, NA_real_)
+  m_pto <- data.table::fifelse(n_pt >= 2L, s1[["pto"]] / n_pt, NA_real_)
+  m_ptz <- data.table::fifelse(n_pt >= 2L, s1[["ptz"]] / n_pt, NA_real_)
+  m_ptp <- data.table::fifelse(n_pt >= 2L, s1[["ptp"]] / n_pt, NA_real_)
+
+  # Pass 2: all centered sum-of-squares and cross-products in one GForce pass.
+  all_ok <- rep(TRUE, length(ds_o))
+  e_dso <- .cbs_stk_center_dev(ds_o, all_ok, m_dso, ser_id)
+  e_dsz <- .cbs_stk_center_dev(ds_z, all_ok, m_dsz, ser_id)
+  e_pr <- .cbs_stk_center_dev(pr, ok_pr, m_pr, ser_id)
+  e_do <- .cbs_stk_center_dev(d_obs, ok_do, m_do, ser_id)
+  e_dz <- .cbs_stk_center_dev(d_zero, ok_dz, m_dz, ser_id)
+  e_dp <- .cbs_stk_center_dev(d_prod, ok_dp, m_dp, ser_id)
+  e_lo <- .cbs_stk_center_dev(dl_obs, ok_lo, m_lo, ser_id)
+  e_lz <- .cbs_stk_center_dev(dl_zero, ok_lz, m_lz, ser_id)
+  e_lp <- .cbs_stk_center_dev(dl_prod, ok_lp, m_lp, ser_id)
+  e_pto <- .cbs_stk_center_dev(d_obs, ok_pt, m_pto, ser_id)
+  e_ptz <- .cbs_stk_center_dev(d_zero, ok_pt, m_ptz, ser_id)
+  e_ptp <- .cbs_stk_center_dev(d_prod, ok_pt, m_ptp, ser_id)
+
+  p2_cols <- c(
+    "dso",
+    "dsz",
+    "pr",
+    "do",
+    "dz",
+    "dp",
+    "lo",
+    "lz",
+    "lp",
+    "pp",
+    "op",
+    "zp"
+  )
+  dt2 <- data.table::data.table(
+    .g = ser_id,
+    dso = e_dso * e_dso,
+    dsz = e_dsz * e_dsz,
+    pr = e_pr * e_pr,
+    do = e_do * e_do,
+    dz = e_dz * e_dz,
+    dp = e_dp * e_dp,
+    lo = e_lo * e_lo,
+    lz = e_lz * e_lz,
+    lp = e_lp * e_lp,
+    pp = e_ptp * e_ptp,
+    op = e_pto * e_ptp,
+    zp = e_ptz * e_ptp
+  )
+  s2 <- dt2[, lapply(.SD, sum), by = ".g", .SDcols = p2_cols]
+
+  sd_o <- .cbs_stk_sd_from_ss(s2[["do"]], n_do)
+  sd_z <- .cbs_stk_sd_from_ss(s2[["dz"]], n_dz)
+  sd_p <- .cbs_stk_sd_from_ss(s2[["dp"]], n_dp)
+  sdl_o <- .cbs_stk_sd_from_ss(s2[["lo"]], n_lo)
+  sdl_z <- .cbs_stk_sd_from_ss(s2[["lz"]], n_lz)
+  sdl_p <- .cbs_stk_sd_from_ss(s2[["lp"]], n_lp)
+  sd_dso <- .cbs_stk_sd_from_ss(s2[["dso"]], n_years)
+  sd_dsz <- .cbs_stk_sd_from_ss(s2[["dsz"]], n_years)
+  sd_pr <- .cbs_stk_sd_from_ss(s2[["pr"]], n_pr)
+
+  vp <- data.table::fifelse(n_pt >= 2L, s2[["pp"]] / (n_pt - 1), NA_real_)
+  ok_vp <- is.finite(vp) & vp > 0
+  pt_obs <- data.table::fifelse(
+    ok_vp,
+    (s2[["op"]] / (n_pt - 1)) / vp,
+    NA_real_
+  )
+  pt_zero <- data.table::fifelse(
+    ok_vp,
+    (s2[["zp"]] / (n_pt - 1)) / vp,
+    NA_real_
+  )
+
+  tot_ds <- s1[["dso"]]
+  tot_abs <- s1[["as"]]
+
+  list(
+    n_years = n_years,
+    n_pairs = n_pairs,
+    n_nonzero_stock = n_nz,
+    sd_diff_ds_obs = sd_o,
+    sd_diff_ds_zero = sd_z,
+    sd_diff_prod = sd_p,
+    buffer_ratio = data.table::fifelse(
+      !is.na(sd_z) & sd_z > 0,
+      sd_o / sd_z,
+      NA_real_
+    ),
+    var_dlog_ds_obs = sdl_o^2,
+    var_dlog_ds_zero = sdl_z^2,
+    var_dlog_prod = sdl_p^2,
+    sd_dlog_ds_obs = sdl_o,
+    sd_dlog_ds_zero = sdl_z,
+    sd_dlog_prod = sdl_p,
+    log_buffer_ratio = data.table::fifelse(
+      !is.na(sdl_z) & sdl_z > 0,
+      sdl_o / sdl_z,
+      NA_real_
+    ),
+    cv_ds_obs = data.table::fifelse(
+      is.finite(m_dso) & m_dso > 0,
+      sd_dso / m_dso,
+      NA_real_
+    ),
+    cv_ds_zero = data.table::fifelse(
+      is.finite(m_dsz) & m_dsz > 0,
+      sd_dsz / m_dsz,
+      NA_real_
+    ),
+    cv_prod = data.table::fifelse(
+      is.finite(m_pr) & m_pr > 0,
+      sd_pr / m_pr,
+      NA_real_
+    ),
+    passthrough_obs = pt_obs,
+    passthrough_zero = pt_zero,
+    stock_shock_slope = pt_zero - pt_obs,
+    mean_abs_shift = tot_abs / n_years,
+    pooled_rel_shift = data.table::fifelse(
+      tot_ds > 0,
+      tot_abs / tot_ds,
+      NA_real_
+    )
+  )
+}
+
 .cbs_stk_volatility <- function(dt) {
-  ord <- data.table::copy(dt)
+  n <- nrow(dt)
+  if (n == 0L) {
+    return(.cbs_stk_empty_vol_dt())
+  }
+  ord <- data.table::copy(dt[,
+    c(
+      "polity_code",
+      "item_cbs_code",
+      "item_group",
+      "year",
+      "domestic_supply",
+      "domestic_supply_zero_stock",
+      "production",
+      ".abs_shift",
+      ".is_nonzero"
+    ),
+    with = FALSE
+  ])
   data.table::setorderv(
     ord,
     c("polity_code", "item_cbs_code", "item_group", "year")
   )
-
-  n <- nrow(ord)
-  if (n == 0L) {
-    return(.cbs_stk_empty_vol_dt())
-  }
 
   pol <- ord[["polity_code"]]
   itm <- ord[["item_cbs_code"]]
@@ -646,10 +955,10 @@ diagnose_zero_stock_effect <- function(
     p_dsz <- c(NA_real_, ds_z[-n])
     p_pr <- c(NA_real_, pr[-n])
 
-    d_obs <- ifelse(consec, ds_o - p_dso, NA_real_)
-    d_zero <- ifelse(consec, ds_z - p_dsz, NA_real_)
+    d_obs <- data.table::fifelse(consec, ds_o - p_dso, NA_real_)
+    d_zero <- data.table::fifelse(consec, ds_z - p_dsz, NA_real_)
     ok_pr <- consec & is.finite(pr) & is.finite(p_pr)
-    d_prod <- ifelse(ok_pr, pr - p_pr, NA_real_)
+    d_prod <- data.table::fifelse(ok_pr, pr - p_pr, NA_real_)
 
     ok_log <- consec & ds_o > 0 & p_dso > 0 & ds_z > 0 & p_dsz > 0
     dl_obs <- rep(NA_real_, n)
@@ -676,130 +985,33 @@ diagnose_zero_stock_effect <- function(
     dl_prod <- NA_real_
   }
 
-  ord[, `:=`(
-    .ser_id = ser_id,
-    .consec = consec,
-    .d_obs = d_obs,
-    .d_zero = d_zero,
-    .d_prod = d_prod,
-    .dl_obs = dl_obs,
-    .dl_zero = dl_zero,
-    .dl_prod = dl_prod
-  )]
-
-  vol <- ord[,
-    .cbs_stk_series_metrics(
-      ds_obs = domestic_supply,
-      ds_zero = domestic_supply_zero_stock,
-      prod = production,
-      abs_shift = .abs_shift,
-      is_nz = .is_nonzero,
-      consec = .consec,
-      d_obs = .d_obs,
-      d_zero = .d_zero,
-      d_prod = .d_prod,
-      dl_obs = .dl_obs,
-      dl_zero = .dl_zero,
-      dl_prod = .dl_prod
-    ),
-    by = ".ser_id"
-  ]
-  first_idx <- which(!same_ser)[vol[[".ser_id"]]]
-  vol[, `:=`(
-    polity_code = pol[first_idx],
-    item_cbs_code = itm[first_idx],
-    item_group = grp[first_idx],
-    .ser_id = NULL
-  )]
-  data.table::setcolorder(vol, c("polity_code", "item_cbs_code", "item_group"))
-  vol
-}
-
-.cbs_stk_series_metrics <- function(
-  ds_obs,
-  ds_zero,
-  prod,
-  abs_shift,
-  is_nz,
-  consec,
-  d_obs,
-  d_zero,
-  d_prod,
-  dl_obs,
-  dl_zero,
-  dl_prod
-) {
-  sd_o <- .cbs_stk_sd(d_obs)
-  sd_z <- .cbs_stk_sd(d_zero)
-  sd_p <- .cbs_stk_sd(d_prod)
-  buf <- if (!is.na(sd_z) && sd_z > 0) sd_o / sd_z else NA_real_
-
-  sdl_o <- .cbs_stk_sd(dl_obs)
-  sdl_z <- .cbs_stk_sd(dl_zero)
-  sdl_p <- .cbs_stk_sd(dl_prod)
-  lbuf <- if (!is.na(sdl_z) && sdl_z > 0) sdl_o / sdl_z else NA_real_
-
-  ok_pt <- is.finite(d_obs) & is.finite(d_zero) & is.finite(d_prod)
-  pt_obs <- NA_real_
-  pt_zero <- NA_real_
-  stk_slope <- NA_real_
-  if (sum(ok_pt) >= 2L) {
-    vp <- stats::var(d_prod[ok_pt])
-    if (is.finite(vp) && vp > 0) {
-      pt_obs <- stats::cov(d_obs[ok_pt], d_prod[ok_pt]) / vp
-      pt_zero <- stats::cov(d_zero[ok_pt], d_prod[ok_pt]) / vp
-      stk_slope <- pt_zero - pt_obs
-    }
-  }
-
-  tot_ds <- sum(ds_obs)
-  tot_abs <- sum(abs_shift)
-  pooled_rel <- if (tot_ds > 0) tot_abs / tot_ds else NA_real_
-
-  list(
-    n_years = length(ds_obs),
-    n_pairs = sum(consec),
-    n_nonzero_stock = sum(is_nz),
-    sd_diff_ds_obs = sd_o,
-    sd_diff_ds_zero = sd_z,
-    sd_diff_prod = sd_p,
-    buffer_ratio = buf,
-    var_dlog_ds_obs = sdl_o^2,
-    var_dlog_ds_zero = sdl_z^2,
-    var_dlog_prod = sdl_p^2,
-    sd_dlog_ds_obs = sdl_o,
-    sd_dlog_ds_zero = sdl_z,
-    sd_dlog_prod = sdl_p,
-    log_buffer_ratio = lbuf,
-    cv_ds_obs = .cbs_stk_cv(ds_obs),
-    cv_ds_zero = .cbs_stk_cv(ds_zero),
-    cv_prod = .cbs_stk_cv(prod),
-    passthrough_obs = pt_obs,
-    passthrough_zero = pt_zero,
-    stock_shock_slope = stk_slope,
-    mean_abs_shift = mean(abs_shift),
-    pooled_rel_shift = pooled_rel
+  first_idx <- which(!same_ser)
+  n_ser <- length(first_idx)
+  stats <- .cbs_stk_batched_vol_stats(
+    ser_id = ser_id,
+    n_ser = n_ser,
+    ds_o = ds_o,
+    ds_z = ds_z,
+    pr = pr,
+    abs_shift = ord[[".abs_shift"]],
+    is_nz = ord[[".is_nonzero"]],
+    consec = consec,
+    d_obs = d_obs,
+    d_zero = d_zero,
+    d_prod = d_prod,
+    dl_obs = dl_obs,
+    dl_zero = dl_zero,
+    dl_prod = dl_prod
   )
-}
 
-.cbs_stk_sd <- function(x) {
-  v <- x[is.finite(x)]
-  if (length(v) < 2L) {
-    return(NA_real_)
-  }
-  stats::sd(v)
-}
-
-.cbs_stk_cv <- function(x) {
-  v <- x[is.finite(x)]
-  if (length(v) < 2L) {
-    return(NA_real_)
-  }
-  m <- mean(v)
-  if (!is.finite(m) || m <= 0) {
-    return(NA_real_)
-  }
-  stats::sd(v) / m
+  data.table::setDT(c(
+    list(
+      polity_code = pol[first_idx],
+      item_cbs_code = itm[first_idx],
+      item_group = grp[first_idx]
+    ),
+    stats
+  ))
 }
 
 # -- Summary and group/item/polity aggregations --------------------------------
