@@ -397,3 +397,406 @@ test_that("annual water handles shuffled rows, type promotion and non-ASCII", {
     class = "whep_annual_water_coverage"
   )
 })
+
+test_that("scaling, conservation, withdrawal bounds, and idempotency hold", {
+  inv <- .annual_water_inventory()
+  led <- .annual_water_ledger()
+  base <- whep::as_annual_livestock_water(led, inv)
+
+  # Idempotency across repeated calls.
+  expect_identical(whep::as_annual_livestock_water(led, inv), base)
+
+  # Positive homogeneity on consumption_m3 scales impact_u linearly by k.
+  k <- 2.5
+  out_k <- whep::as_annual_livestock_water(
+    dplyr::mutate(led, consumption_m3 = .data$consumption_m3 * k),
+    inv
+  )
+  expect_equal(out_k$impact_u, base$impact_u * k, tolerance = 1e-12)
+  expect_identical(out_k$animal_days, base$animal_days)
+  expect_identical(out_k$coverage_status, base$coverage_status)
+
+  # Scaling animal_days in lockstep leaves extensive impact_u invariant.
+  inv_10x <- dplyr::mutate(inv, animal_days = .data$animal_days * 10)
+  led_10x <- dplyr::mutate(led, animal_days = .data$animal_days * 10)
+  out_10x <- whep::as_annual_livestock_water(led_10x, inv_10x)
+  expect_identical(out_10x$impact_u, base$impact_u)
+  expect_equal(out_10x$animal_days, base$animal_days * 10)
+
+  # Withdrawal mode scaling, boundary fractions (0 and 1), and conservation.
+  w_led <- led |>
+    dplyr::mutate(
+      quantity_basis = "withdrawal",
+      drinking_m3 = c(8, 4),
+      service_m3 = c(4, 2),
+      drinking_fraction = c(0.25, 1),
+      service_fraction = c(0.75, 0),
+      consumption_m3 = c(8 * 0.25 + 4 * 0.75, 4 * 1 + 2 * 0)
+    )
+  w_base <- whep::as_annual_livestock_water(w_led, inv)
+  expect_equal(w_base$impact_u, c(5, 4))
+  expect_equal(
+    sum(w_base$impact_u),
+    sum(
+      w_led$drinking_m3 *
+        w_led$drinking_fraction +
+        w_led$service_m3 * w_led$service_fraction
+    )
+  )
+  w_scaled <- w_led |>
+    dplyr::mutate(
+      drinking_m3 = .data$drinking_m3 * 3,
+      service_m3 = .data$service_m3 * 3,
+      consumption_m3 = .data$consumption_m3 * 3
+    )
+  w_out3 <- whep::as_annual_livestock_water(w_scaled, inv)
+  expect_equal(w_out3$impact_u, w_base$impact_u * 3)
+
+  # Zero withdrawal quantities with zero fractions yield zero impact_u.
+  w_zero <- w_led |>
+    dplyr::mutate(
+      drinking_m3 = 0,
+      service_m3 = 0,
+      drinking_fraction = 0,
+      service_fraction = 0,
+      consumption_m3 = 0
+    )
+  out_wz <- whep::as_annual_livestock_water(w_zero, inv)
+  expect_equal(out_wz$impact_u, c(0, 0))
+  expect_true(all(out_wz$coverage_status == "matched"))
+})
+
+test_that("coverage_status taxonomy and precedence order hold under partial", {
+  inv_one <- .annual_water_inventory()[1L, ]
+  ids <- c(
+    "ok",
+    "miss_cons",
+    "bad_bnd",
+    "bad_orig",
+    "bad_cov",
+    "bad_qb",
+    "miss_exp",
+    "multi_fault"
+  )
+  inv <- inv_one[rep(1L, length(ids)), ] |>
+    dplyr::mutate(exposure_id = ids)
+  led_one <- .annual_water_ledger()[1L, ]
+  led <- led_one[rep(1L, length(ids) - 1L), ] |>
+    dplyr::mutate(exposure_id = setdiff(ids, "miss_exp"))
+  led$consumption_m3[led$exposure_id == "miss_cons"] <- NA_real_
+  led$consumption_boundary[led$exposure_id == "bad_bnd"] <- "gross_withdrawal"
+  led$water_origin[led$exposure_id == "bad_orig"] <- "precipitation"
+  led$coverage_direct_water[led$exposure_id == "bad_cov"] <- "drinking_only"
+  led$quantity_basis[led$exposure_id == "bad_qb"] <- "requirement"
+  # multi_fault has every defect except missing_exposure; incompatible_quantity
+  # takes highest precedence among present rows.
+  mf <- led$exposure_id == "multi_fault"
+  led$consumption_m3[mf] <- NA_real_
+  led$consumption_boundary[mf] <- "gross_withdrawal"
+  led$water_origin[mf] <- "unknown"
+  led$coverage_direct_water[mf] <- "partial"
+  led$quantity_basis[mf] <- "requirement"
+
+  expect_warning(
+    out <- whep::as_annual_livestock_water(led, inv, coverage = "partial"),
+    class = "whep_annual_water_partial"
+  )
+  expect_identical(
+    out$coverage_status,
+    c(
+      "matched",
+      "missing_consumption",
+      "unresolved_boundary",
+      "incompatible_origin",
+      "incomplete_components",
+      "incompatible_quantity",
+      "missing_exposure",
+      "incompatible_quantity"
+    )
+  )
+  expect_equal(out$impact_u[1L], 3)
+  expect_true(all(is.na(out$impact_u[-1L])))
+  expect_identical(out$impact_quantity_basis[1L], "net_consumptive_blue_water")
+  expect_true(all(is.na(out$impact_quantity_basis[-1L])))
+  expect_true(all(out$method_livestock_water == "supplied_annual_consumption"))
+
+  # Empty ledger against non-empty inventory aborts or marks all missing.
+  expect_error(
+    whep::as_annual_livestock_water(led[0L, ], inv),
+    class = "whep_annual_water_coverage"
+  )
+  expect_warning(
+    out_empty <- whep::as_annual_livestock_water(
+      led[0L, ],
+      inv,
+      coverage = "partial"
+    ),
+    class = "whep_annual_water_partial"
+  )
+  expect_identical(nrow(out_empty), nrow(inv))
+  expect_true(all(out_empty$coverage_status == "missing_exposure"))
+  expect_true(all(is.na(out_empty$impact_u)))
+
+  # Each provenance column independently triggers unresolved_boundary.
+  for (col in c("consumption_source", "consumption_basis", "boundary_source")) {
+    bad_prov <- .annual_water_ledger()
+    bad_prov[[col]] <- c("ok", "   ")
+    expect_warning(
+      out_p <- whep::as_annual_livestock_water(
+        bad_prov,
+        .annual_water_inventory(),
+        coverage = "partial"
+      ),
+      class = "whep_annual_water_partial"
+    )
+    expect_identical(out_p$coverage_status, c("matched", "unresolved_boundary"))
+  }
+})
+
+test_that("scope, identity, polity, withdrawal, and reserved column aborts hold", {
+  inv <- .annual_water_inventory()
+  led <- .annual_water_ledger()
+
+  # Invalid coverage argument aborts via arg_match.
+  expect_error(whep::as_annual_livestock_water(led, inv, coverage = "ignore"))
+
+  # Every reserved generated column collides and aborts.
+  reserved <- c(
+    "impact_u",
+    "impact_quantity_basis",
+    "coverage_status",
+    "method_livestock_water",
+    "polity_year_basis",
+    ".record_present"
+  )
+  for (col in reserved) {
+    bad_r <- led
+    bad_r[[col]] <- 1
+    expect_error(
+      whep::as_annual_livestock_water(bad_r, inv),
+      class = "whep_annual_water_input"
+    )
+  }
+
+  # Missing required columns in ledger or inventory abort with expected class.
+  expect_error(
+    whep::as_annual_livestock_water(dplyr::select(led, -"water_origin"), inv),
+    class = "whep_annual_water_input"
+  )
+  expect_error(
+    whep::as_annual_livestock_water(
+      led,
+      dplyr::select(inv, -"inventory_scope")
+    ),
+    class = "whep_annual_water_input"
+  )
+  expect_error(
+    whep::as_annual_livestock_water(led, dplyr::select(inv, -"period_end")),
+    class = "whep_annual_water_scope"
+  )
+
+  # Reversed dates within same year, non-Date dates, Inf Date, negative/Inf
+  # animal_days, and NaN consumption_m3 abort cleanly.
+  expect_error(
+    whep::as_annual_livestock_water(
+      dplyr::mutate(
+        led,
+        period_start = as.Date("2000-06-01"),
+        period_end = as.Date("2000-05-01")
+      ),
+      dplyr::mutate(
+        inv,
+        period_start = as.Date("2000-06-01"),
+        period_end = as.Date("2000-05-01")
+      )
+    ),
+    class = "whep_annual_water_scope"
+  )
+  expect_error(
+    whep::as_annual_livestock_water(
+      dplyr::mutate(led, period_start = "2000-01-01"),
+      dplyr::mutate(inv, period_start = "2000-01-01")
+    ),
+    class = "whep_annual_water_scope"
+  )
+  expect_error(
+    whep::as_annual_livestock_water(
+      dplyr::mutate(led, period_end = as.Date(Inf, origin = "1970-01-01")),
+      dplyr::mutate(inv, period_end = as.Date(Inf, origin = "1970-01-01"))
+    ),
+    class = "whep_annual_water_scope"
+  )
+  expect_error(
+    whep::as_annual_livestock_water(
+      dplyr::mutate(led, animal_days = -5),
+      dplyr::mutate(inv, animal_days = -5)
+    ),
+    class = "whep_annual_water_input"
+  )
+  expect_error(
+    whep::as_annual_livestock_water(
+      dplyr::mutate(led, consumption_m3 = c(NaN, 1)),
+      inv
+    ),
+    class = "whep_annual_water_input"
+  )
+
+  # Duplicate exposure_id in inventory and key mismatches abort.
+  expect_error(
+    whep::as_annual_livestock_water(led, dplyr::bind_rows(inv, inv[1L, ])),
+    class = "whep_annual_water_identity"
+  )
+  expect_error(
+    whep::as_annual_livestock_water(
+      dplyr::mutate(led, cohort = c("wrong", "young")),
+      inv
+    ),
+    class = "whep_annual_water_identity"
+  )
+
+  # Leap-year single-day exposure succeeds and stamps territorial_period.
+  inv_leap <- dplyr::mutate(
+    inv[1L, ],
+    reporting_polity_code = "DEU-1990-2025",
+    period_start = as.Date("2000-02-29"),
+    period_end = as.Date("2000-02-29")
+  )
+  led_leap <- dplyr::mutate(
+    led[1L, ],
+    reporting_polity_code = "DEU-1990-2025",
+    period_start = as.Date("2000-02-29"),
+    period_end = as.Date("2000-02-29")
+  )
+  out_leap <- whep::as_annual_livestock_water(led_leap, inv_leap)
+  expect_identical(out_leap$polity_year_basis, "territorial_period")
+
+  # Year strictly before polity start_year aborts with whep_annual_water_polity.
+  inv_pre <- dplyr::mutate(
+    inv_leap,
+    year = 1985L,
+    period_start = as.Date("1985-01-01"),
+    period_end = as.Date("1985-12-31")
+  )
+  led_pre <- dplyr::mutate(
+    led_leap,
+    year = 1985L,
+    period_start = as.Date("1985-01-01"),
+    period_end = as.Date("1985-12-31")
+  )
+  expect_error(
+    whep::as_annual_livestock_water(led_pre, inv_pre),
+    class = "whep_annual_water_polity"
+  )
+
+  # Withdrawal mode aborts on missing columns, service_fraction > 1, or negative.
+  w_miss <- dplyr::mutate(led, quantity_basis = "withdrawal")
+  expect_error(
+    whep::as_annual_livestock_water(w_miss, inv),
+    class = "whep_annual_water_input"
+  )
+  w_bad_sf <- w_miss |>
+    dplyr::mutate(
+      drinking_m3 = c(2, 1),
+      service_m3 = c(2, 1),
+      drinking_fraction = 0.5,
+      service_fraction = 1.5
+    )
+  expect_error(
+    whep::as_annual_livestock_water(w_bad_sf, inv),
+    class = "whep_annual_water_input"
+  )
+  w_neg <- w_miss |>
+    dplyr::mutate(
+      drinking_m3 = c(-2, 1),
+      service_m3 = c(2, 1),
+      drinking_fraction = 0.5,
+      service_fraction = 0.5
+    )
+  expect_error(
+    whep::as_annual_livestock_water(w_neg, inv),
+    class = "whep_annual_water_input"
+  )
+})
+
+test_that("large n > 64 fast path, list columns, and inventory restricted provenance hold", {
+  inv_one <- .annual_water_inventory()[1L, ]
+  led_one <- .annual_water_ledger()[1L, ]
+
+  # Exercise n > 64 unique-cache fast path in .annual_water_known() and
+  # .annual_water_labels() with all-valid, all-invalid, and mixed NA/blank rows.
+  n_big <- 80L
+  inv80 <- inv_one[rep(1L, n_big), ]
+  inv80$exposure_id <- paste0("exp_", seq_len(n_big))
+  led80 <- led_one[rep(1L, n_big), ]
+  led80$exposure_id <- inv80$exposure_id
+  out80_ok <- whep::as_annual_livestock_water(led80, inv80)
+  expect_identical(nrow(out80_ok), n_big)
+  expect_true(all(out80_ok$coverage_status == "matched"))
+
+  led80_mix <- led80
+  led80_mix$consumption_source[c(10L, 50L)] <- NA_character_
+  led80_mix$boundary_source[c(20L, 60L)] <- "   "
+  expect_warning(
+    out80_mix <- whep::as_annual_livestock_water(
+      led80_mix,
+      inv80,
+      coverage = "partial"
+    ),
+    class = "whep_annual_water_partial"
+  )
+  bad_idx <- c(10L, 20L, 50L, 60L)
+  expect_true(all(out80_mix$coverage_status[bad_idx] == "unresolved_boundary"))
+  expect_true(all(out80_mix$coverage_status[-bad_idx] == "matched"))
+
+  inv80_bad <- inv80
+  inv80_bad$inventory_scope[40L] <- "  "
+  expect_error(
+    whep::as_annual_livestock_water(led80, inv80_bad),
+    class = "whep_annual_water_input"
+  )
+
+  # List-column on ledger is sliced safely under row shuffling and partial mode.
+  inv <- .annual_water_inventory()
+  led <- .annual_water_ledger()
+  led$notes <- list(c("a", "b"), "c")
+  out_list <- whep::as_annual_livestock_water(led[c(2L, 1L), ], inv)
+  expect_identical(out_list$notes, list(c("a", "b"), "c"))
+  expect_warning(
+    out_part_list <- whep::as_annual_livestock_water(
+      led[1L, ],
+      inv,
+      coverage = "partial"
+    ),
+    class = "whep_annual_water_partial"
+  )
+  expect_identical(out_part_list$notes, list(c("a", "b"), NULL))
+
+  # Restricted provenance propagates from inventory alone (including dt).
+  inv_res <- whep::whep_carry_access(
+    dplyr::mutate(inv, data_access = "restricted")
+  )
+  out_inv_res <- whep::as_annual_livestock_water(
+    .annual_water_ledger(),
+    inv_res
+  )
+  expect_identical(whep::whep_data_access(out_inv_res), "restricted")
+  expect_s3_class(out_inv_res, "whep_restricted_tbl")
+
+  inv_dt_res <- whep::whep_carry_access(
+    data.table::as.data.table(dplyr::mutate(inv, data_access = "restricted"))
+  )
+  out_dt_res <- whep::as_annual_livestock_water(
+    .annual_water_ledger(),
+    inv_dt_res
+  )
+  expect_identical(whep::whep_data_access(out_dt_res), "restricted")
+  expect_s3_class(out_dt_res, "whep_restricted_tbl")
+  expect_null(attr(out_dt_res, ".internal.selfref"))
+
+  # Direct .annual_water_polity(basis_only = FALSE) preserves dt immutability
+  # and restricted provenance.
+  pol_dt <- whep:::.annual_water_polity(inv_dt_res, basis_only = FALSE)
+  expect_identical(whep::whep_data_access(pol_dt), "restricted")
+  expect_null(attr(pol_dt, ".internal.selfref"))
+  expect_true(all(pol_dt$polity_year_basis == "territorial_period"))
+})
