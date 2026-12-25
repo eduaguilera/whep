@@ -926,10 +926,14 @@ polity_coverage_gaps <- function(
   }
   iso <- as.character(cand$iso3c)
   canon <- !is.na(cand$is_canonical) & cand$is_canonical
-  has_canon <- tapply(canon, iso, any)
+  has_canon_raw <- tapply(canon, iso, any)
+  has_canon <- stats::setNames(
+    as.logical(has_canon_raw),
+    names(has_canon_raw)
+  )
   iso_has_canon <- !is.na(iso) &
     !is.na(has_canon[iso]) &
-    as.logical(has_canon[iso])
+    has_canon[iso]
   keep <- dplyr::if_else(iso_has_canon, canon, TRUE)
   cand[keep, , drop = FALSE]
 }
