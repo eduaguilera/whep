@@ -362,7 +362,10 @@ consolidate_sources <- function(
     verbose = verbose
   )
   if (nrow(work) == 0L) {
-    return(.cs_empty_result(data, cols, mode, include_uncertainty))
+    return(whep_carry_access(
+      .cs_empty_result(data, cols, mode, include_uncertainty),
+      data
+    ))
   }
   work <- .cs_resolve_variants(work, cell_keys, cols, tie_break, verbose)
   work <- .cs_add_effective_rank(work, measure)
@@ -379,7 +382,14 @@ consolidate_sources <- function(
       verbose = verbose,
       source_correlation = source_correlation
     )
-    return(.cs_finalize(won, data, cell_keys, mode, include_uncertainty))
+    return(.cs_finalize(
+      won,
+      data,
+      cell_keys,
+      mode,
+      include_uncertainty,
+      already_sorted = TRUE
+    ))
   }
 
   work <- .cs_add_tiebreaks(work, cols, tie_break)
@@ -399,7 +409,14 @@ consolidate_sources <- function(
       source_correlation = source_correlation
     )
   }
-  .cs_finalize(won, data, cell_keys, mode, include_uncertainty)
+  .cs_finalize(
+    won,
+    data,
+    cell_keys,
+    mode,
+    include_uncertainty,
+    already_sorted = TRUE
+  )
 }
 
 # --- Options ------------------------------------------------------------------
@@ -675,7 +692,7 @@ consolidate_sources <- function(
 }
 
 .cs_assert_unique <- function(work, keys, quality_col = NULL) {
-  if (anyDuplicated(work[keys]) == 0L) {
+  if (!vctrs::vec_duplicate_any(work[keys])) {
     return(invisible(NULL))
   }
   if (is.null(quality_col)) {
@@ -758,7 +775,7 @@ consolidate_sources <- function(
 }
 
 .cs_check_priority_dups <- function(tbl, key_cols) {
-  if (anyDuplicated(tbl[key_cols]) == 0L) {
+  if (!vctrs::vec_duplicate_any(tbl[key_cols])) {
     return(invisible(NULL))
   }
   cli::cli_abort(c(
@@ -789,80 +806,100 @@ consolidate_sources <- function(
 }
 
 .cs_assign_ranks <- function(work, spec, source_name) {
-  probe <- .cs_as_key_chr(work[c(source_name, spec$keys)])
-  probe$.cs_row <- seq_len(nrow(work))
-  hits <- .cs_rank_matches(probe, spec, source_name)
-  rank <- rep(NA_integer_, nrow(work))
-  scoped <- rep(FALSE, nrow(work))
-  # An empty priority table matches nothing, and `hits` then carries no columns
-  # to index by: every row falls through to the `drop_at - 1L` fallback.
-  if (nrow(hits) == 0L) {
+  n <- nrow(work)
+  rank <- rep(NA_integer_, n)
+  scoped <- rep(FALSE, n)
+  tbl <- spec$tbl
+  if (n == 0L || nrow(tbl) == 0L) {
     return(list(rank = rank, scoped = scoped))
   }
-  rank[hits$.cs_row] <- hits$.rank
-  scoped[hits$.cs_row] <- hits$.specificity > 0L
-  list(rank = rank, scoped = scoped)
-}
 
-# Scope keys match as character on both sides: a category column may be a
-# factor in `data` and a string in `priority`, or an integer one side and a
-# double the other, and none of those is a reason to miss the match.
-.cs_as_key_chr <- function(df) {
-  dplyr::mutate(df, dplyr::across(dplyr::everything(), as.character))
-}
-
-.cs_rank_matches <- function(probe, spec, source_name) {
-  tbl <- spec$tbl
-  key_cols <- c(source_name, spec$keys)
-  tbl[key_cols] <- .cs_as_key_chr(tbl[key_cols])
-  if (length(spec$keys) == 0L) {
-    out <- dplyr::inner_join(probe, tbl, by = source_name)
-    out$.specificity <- 0L
-    return(out[c(".cs_row", ".rank", ".specificity")])
+  src_chr <- work[[source_name]]
+  if (!is.character(src_chr)) {
+    src_chr <- as.character(src_chr)
   }
-  # Group priority rows by stated (non-NA) key pattern so each joins once.
+  tbl_src <- as.character(tbl[[source_name]])
+
+  if (length(spec$keys) == 0L) {
+    hit <- data.table::chmatch(src_chr, tbl_src)
+    return(list(rank = tbl$.rank[hit], scoped = scoped))
+  }
+
+  key_cols <- c(source_name, spec$keys)
+  work_chr <- stats::setNames(vector("list", length(key_cols)), key_cols)
+  work_chr[[source_name]] <- src_chr
+  tbl_chr <- stats::setNames(vector("list", length(key_cols)), key_cols)
+  tbl_chr[[source_name]] <- tbl_src
+  for (k in spec$keys) {
+    wc <- work[[k]]
+    work_chr[[k]] <- if (is.character(wc)) wc else as.character(wc)
+    tc <- tbl[[k]]
+    tbl_chr[[k]] <- if (is.character(tc)) tc else as.character(tc)
+  }
+
   key_pattern <- do.call(
     paste0,
-    lapply(spec$keys, \(k) as.integer(is.na(tbl[[k]])))
+    lapply(spec$keys, \(k) as.integer(is.na(tbl_chr[[k]])))
   )
   patterns <- split(seq_len(nrow(tbl)), key_pattern)
-  matched <- purrr::map(
-    patterns,
-    \(idx) .cs_pattern_match(probe, tbl[idx, ], spec$keys, source_name)
-  )
-  .cs_resolve_specificity(dplyr::bind_rows(matched))
-}
 
-.cs_pattern_match <- function(probe, rows, keys, source_name) {
-  stated <- keys[!is.na(unlist(rows[1L, keys], use.names = FALSE))]
-  by <- c(source_name, stated)
-  out <- dplyr::inner_join(probe, rows[c(by, ".rank")], by = by)
-  out$.specificity <- length(stated)
-  out[c(".cs_row", ".rank", ".specificity")]
-}
+  best_spec <- rep(-1L, n)
+  clash <- rep(FALSE, n)
 
-# A row takes the rank of the most specific entry it matches. Two entries that
-# are equally specific and disagree would make the published value depend on
-# the order of the priority table, so they abort instead.
-.cs_resolve_specificity <- function(matched) {
-  if (nrow(matched) == 0L) {
-    return(matched)
+  for (p_idx in patterns) {
+    first_i <- p_idx[[1L]]
+    stated <- spec$keys[vapply(
+      spec$keys,
+      \(k) !is.na(tbl_chr[[k]][[first_i]]),
+      logical(1L)
+    )]
+    spec_len <- length(stated)
+    by_cols <- c(source_name, stated)
+    hit <- if (length(by_cols) == 1L) {
+      data.table::chmatch(
+        work_chr[[source_name]],
+        tbl_chr[[source_name]][p_idx]
+      )
+    } else {
+      vctrs::vec_match(
+        tibble::new_tibble(work_chr[by_cols], nrow = n),
+        tibble::new_tibble(
+          lapply(tbl_chr[by_cols], `[`, p_idx),
+          nrow = length(p_idx)
+        )
+      )
+    }
+    m <- which(!is.na(hit))
+    if (length(m) == 0L) {
+      next
+    }
+    r_m <- tbl$.rank[p_idx[hit[m]]]
+    cur_spec <- best_spec[m]
+    better <- spec_len > cur_spec
+    if (any(better)) {
+      mb <- m[better]
+      best_spec[mb] <- spec_len
+      rank[mb] <- r_m[better]
+      clash[mb] <- FALSE
+    }
+    tied <- spec_len == cur_spec
+    if (any(tied)) {
+      mt <- m[tied]
+      rt <- r_m[tied]
+      bt <- rank[mt]
+      diff_r <- (is.na(rt) != is.na(bt)) | (!is.na(rt) & rt != bt)
+      clash[mt] <- clash[mt] | diff_r
+    }
   }
-  best <- dplyr::filter(
-    matched,
-    .specificity == max(.specificity),
-    .by = .cs_row
-  )
-  clash <- best |>
-    dplyr::summarise(.n_rank = dplyr::n_distinct(.rank), .by = .cs_row) |>
-    dplyr::filter(.n_rank > 1L)
-  if (nrow(clash) > 0L) {
+
+  if (any(clash)) {
+    n_clash <- sum(clash)
     cli::cli_abort(c(
-      "{nrow(clash)} row{?s} matched two equally specific `priority` entries with different ranks.",
+      "{n_clash} row{?s} matched two equally specific `priority` entries with different ranks.",
       "i" = "Scope the entries on the same key columns, or give them one rank."
     ))
   }
-  dplyr::distinct(best, .cs_row, .keep_all = TRUE)
+  list(rank = rank, scoped = best_spec > 0L)
 }
 
 .cs_prepare_work <- function(
@@ -939,21 +976,30 @@ consolidate_sources <- function(
 }
 
 .cs_best_variant_mask <- function(key_df, rank) {
-  key_names <- names(key_df)
-  key_df$.variant_rank <- rank
-  key_df |>
-    dplyr::mutate(
-      .best_variant = .variant_rank == min(.variant_rank),
-      .by = dplyr::all_of(key_names)
-    ) |>
-    dplyr::pull(.best_variant)
+  n <- nrow(key_df)
+  if (n == 0L) {
+    return(logical(0))
+  }
+  gid <- vctrs::vec_group_id(key_df)
+  n_g <- attr(gid, "n")
+  if (n_g == n) {
+    return(rep(TRUE, n))
+  }
+  u_ranks <- sort.int(unique(rank), decreasing = TRUE)
+  min_r <- rep.int(u_ranks[[1L]], n_g)
+  if (length(u_ranks) > 1L) {
+    for (rv in u_ranks[-1L]) {
+      min_r[gid[rank == rv]] <- rv
+    }
+  }
+  rank == min_r[gid]
 }
 
 # Every quality value outside `quality_levels` ranks last, so two unlisted
 # variants of one cell tie for best. Resolving that would need a tie-break the
 # caller never stated, so it aborts instead.
 .cs_check_variant_tie <- function(best_keys) {
-  if (anyDuplicated(best_keys) > 0L) {
+  if (vctrs::vec_duplicate_any(best_keys)) {
     cli::cli_abort(c(
       "Per-source cell variants tie on best quality rank.",
       "i" = "Values outside `tie_break$quality_levels` all rank last; list every quality level to break the tie."
@@ -978,15 +1024,31 @@ consolidate_sources <- function(
 }
 
 .cs_measure_flag <- function(work, measure_basis) {
-  if (is.null(measure_basis)) {
-    return(rep(FALSE, nrow(work)))
+  n <- nrow(work)
+  if (is.null(measure_basis) || n == 0L) {
+    return(rep(FALSE, n))
   }
   mb <- tibble::as_tibble(measure_basis)
+  if (nrow(mb) == 0L) {
+    return(rep(FALSE, n))
+  }
   keys <- names(mb)
-  probe <- work[keys]
-  probe$.cs_row <- seq_len(nrow(work))
-  hit <- dplyr::semi_join(probe, mb, by = keys)
-  seq_len(nrow(work)) %in% hit$.cs_row
+  if (
+    length(keys) == 1L &&
+      is.character(work[[keys]]) &&
+      is.character(mb[[keys]])
+  ) {
+    return(!is.na(data.table::chmatch(work[[keys]], mb[[keys]])))
+  }
+  w_sub <- work[keys]
+  m_sub <- mb[keys]
+  for (k in keys) {
+    if (is.factor(w_sub[[k]]) || is.factor(m_sub[[k]])) {
+      w_sub[[k]] <- as.character(w_sub[[k]])
+      m_sub[[k]] <- as.character(m_sub[[k]])
+    }
+  }
+  vctrs::vec_in(w_sub, m_sub)
 }
 
 .cs_eval_mask <- function(work, exempt, arg_name) {
@@ -1011,10 +1073,14 @@ consolidate_sources <- function(
   cell_keys <- c(cols$by, cols$time)
   mode <- .cs_coverage_mode(tie_break$coverage)
   work$.value_na <- is.na(work[[cols$value]])
-  work <- .cs_add_coverage(work, cols, mode, tie_break$coverage_by)
-  work$.coverage_ord <- if (mode == "off") 0L else work$.coverage
+  if (identical(mode, "off")) {
+    work$.coverage_ord <- rep(0L, nrow(work))
+  } else {
+    work <- .cs_add_coverage(work, cols, mode, tie_break$coverage_by)
+    work$.coverage_ord <- work$.coverage
+  }
   work$.quality_rank <- if (is.null(tie_break$quality_col)) {
-    0L
+    rep(0L, nrow(work))
   } else {
     .cs_quality_rank(
       work[[tie_break$quality_col]],
@@ -1025,47 +1091,34 @@ consolidate_sources <- function(
 }
 
 # Coverage always counts cells -- the (`.by`, `time_col`) combinations a source
-# reports -- and `coverage_by` moves only the grain they are counted at. At the
-# default grain the two are the same thing; at a coarser one a source with
-# broad category-level coverage can win a tie in a subcategory where it is
-# thin, which is a different tie-break answer, not a different unit.
+# reports -- and `coverage_by` moves only the grain they are counted at. Since
+# `.cs_resolve_variants()` already guarantees uniqueness of `(cell_keys,
+# source)`, each counted row is a distinct cell for that source.
 .cs_add_coverage <- function(work, cols, mode, coverage_by) {
   cover_grp <- if (is.null(coverage_by)) cols$by else coverage_by
   grp <- c(cover_grp, cols$source)
-  cell_keys <- c(cols$by, cols$time)
   vals <- work[[cols$value]]
   counted <- if (identical(mode, "positive")) {
     !is.na(vals) & vals > 0
   } else {
     !is.na(vals)
   }
-  cov <- work[counted, union(grp, cell_keys), drop = FALSE]
-  cov <- dplyr::distinct(cov)
-  cov <- dplyr::count(
-    cov,
-    dplyr::across(dplyr::all_of(grp)),
-    name = ".coverage"
-  )
-  out <- dplyr::left_join(work, cov, by = grp)
-  out$.coverage <- dplyr::coalesce(out$.coverage, 0L)
-  out
+  gid <- vctrs::vec_group_id(work[grp])
+  n_g <- attr(gid, "n")
+  counts <- tabulate(gid[counted], nbins = n_g)
+  work$.coverage <- as.integer(counts[gid])
+  work
 }
 
 .cs_add_n_sources <- function(work, cell_keys, source_name) {
-  ns <- dplyr::distinct(
-    work,
-    dplyr::across(dplyr::all_of(c(cell_keys, source_name)))
-  )
-  ns <- dplyr::count(
-    ns,
-    dplyr::across(dplyr::all_of(cell_keys)),
-    name = ".n_sources"
-  )
-  dplyr::left_join(work, ns, by = cell_keys)
+  cid <- vctrs::vec_group_id(work[cell_keys])
+  n_c <- attr(cid, "n")
+  work$.n_sources <- as.integer(tabulate(cid, nbins = n_c)[cid])
+  work
 }
 
 .cs_quality_rank <- function(x, levels) {
-  r <- match(as.character(x), levels)
+  r <- data.table::chmatch(as.character(x), as.character(levels))
   r[is.na(r)] <- length(levels) + 1L
   as.integer(r)
 }
@@ -1073,167 +1126,153 @@ consolidate_sources <- function(
 # --- Winner selection ---------------------------------------------------------
 
 .cs_select_winners <- function(work, cell_keys, source_name, verbose) {
-  ordered <- dplyr::arrange(
-    work,
-    .value_na,
-    .effective_rank,
-    dplyr::desc(.coverage_ord),
-    .quality_rank,
-    .data[[source_name]]
+  n <- nrow(work)
+  key_list <- stats::setNames(
+    lapply(cell_keys, \(nm) work[[nm]]),
+    paste0(".k", seq_along(cell_keys))
   )
+  k_names <- names(key_list)
+  key_list[[".s_vna"]] <- work$.value_na
+  key_list[[".s_er"]] <- work$.effective_rank
+  key_list[[".s_cov"]] <- work$.coverage_ord
+  key_list[[".s_qr"]] <- work$.quality_rank
+  key_list[[".s_src"]] <- work[[source_name]]
+  key_list[[".s_row"]] <- seq_len(n)
+
+  sort_dt <- data.table::as.data.table(key_list)
+  sort_cols <- c(k_names, ".s_vna", ".s_er", ".s_cov", ".s_qr", ".s_src")
+  sort_ord <- c(rep(1L, length(k_names)), 1L, 1L, -1L, 1L, 1L)
+  data.table::setorderv(
+    sort_dt,
+    cols = sort_cols,
+    order = sort_ord,
+    na.last = TRUE
+  )
+
+  cid <- data.table::rleidv(sort_dt, cols = k_names)
+  n_cells <- cid[[n]]
+  first_pos <- if (n_cells == n) {
+    seq_len(n)
+  } else {
+    c(1L, which(cid[-1L] != cid[-n]) + 1L)
+  }
+  cell_len <- diff(c(first_pos, n + 1L))
+  win_idx <- sort_dt[[".s_row"]][first_pos]
+
+  method <- rep("sole_source", n_cells)
+  rv <- which(cell_len >= 2L)
+  if (length(rv) > 0L) {
+    wp <- first_pos[rv]
+    rp <- wp + 1L
+    vna_diff <- sort_dt[[".s_vna"]][wp] != sort_dt[[".s_vna"]][rp]
+    er_diff <- sort_dt[[".s_er"]][wp] != sort_dt[[".s_er"]][rp]
+    cov_diff <- sort_dt[[".s_cov"]][wp] != sort_dt[[".s_cov"]][rp]
+    qr_diff <- sort_dt[[".s_qr"]][wp] != sort_dt[[".s_qr"]][rp]
+    scoped_w <- work$.rank_scoped[win_idx[rv]]
+
+    m_rv <- rep("name_order", length(rv))
+    m_rv[qr_diff] <- "quality"
+    m_rv[cov_diff] <- "coverage"
+    m_rv[er_diff & !scoped_w] <- "priority"
+    m_rv[er_diff & scoped_w] <- "priority_scoped"
+    m_rv[vna_diff] <- "nonmissing"
+    method[rv] <- m_rv
+  }
+
   if (verbose) {
-    .cs_log_name_ties(ordered, cell_keys, source_name)
+    n_ties <- sum(method == "name_order")
+    if (n_ties > 0L) {
+      cli::cli_alert_warning(
+        "Ascending source name resolved {n_ties} cell tie{?s} after rank, coverage, and quality ranking."
+      )
+    }
   }
-  top <- ordered |>
-    dplyr::group_by(dplyr::across(dplyr::all_of(cell_keys))) |>
-    dplyr::slice_head(n = 2L) |>
-    dplyr::mutate(.pos = dplyr::row_number()) |>
-    dplyr::ungroup()
-  won <- top[top$.pos == 1L, , drop = FALSE]
-  won$.method <- .cs_decide_method(
-    won,
-    top[top$.pos == 2L, , drop = FALSE],
-    cell_keys
-  )
-  won$.pos <- NULL
+
+  won <- work[win_idx, , drop = FALSE]
+  won$.method <- method
   won
-}
-
-# Which stage decided the cell, recorded per row as `method_source`. The
-# winner is compared with its closest rival, the runner-up in the same
-# ordering: the first ordering field the two differ on is what the winner won
-# on, and agreement on all of them means ascending source name settled it.
-.cs_decide_method <- function(won, rival, cell_keys) {
-  fields <- c(".value_na", ".effective_rank", ".coverage_ord", ".quality_rank")
-  challenger <- rival[c(cell_keys, fields)]
-  names(challenger) <- c(cell_keys, paste0(fields, "_rival"))
-  cmp <- dplyr::left_join(
-    won[c(cell_keys, fields, ".rank_scoped")],
-    challenger,
-    by = cell_keys
-  )
-  dplyr::case_when(
-    is.na(cmp$.effective_rank_rival) ~ "sole_source",
-    cmp$.value_na != cmp$.value_na_rival ~ "nonmissing",
-    cmp$.effective_rank != cmp$.effective_rank_rival & cmp$.rank_scoped ~
-      "priority_scoped",
-    cmp$.effective_rank != cmp$.effective_rank_rival ~ "priority",
-    cmp$.coverage_ord != cmp$.coverage_ord_rival ~ "coverage",
-    cmp$.quality_rank != cmp$.quality_rank_rival ~ "quality",
-    .default = "name_order"
-  )
-}
-
-.cs_log_name_ties <- function(ordered, cell_keys, source_name) {
-  key_cols <- c(
-    ".value_na",
-    ".effective_rank",
-    ".coverage_ord",
-    ".quality_rank"
-  )
-  tie <- ordered |>
-    dplyr::group_by(dplyr::across(dplyr::all_of(cell_keys))) |>
-    dplyr::filter(
-      dplyr::if_all(dplyr::all_of(key_cols), \(v) v == dplyr::first(v))
-    ) |>
-    dplyr::summarise(
-      .n_tie = dplyr::n_distinct(.data[[source_name]]),
-      .groups = "drop"
-    ) |>
-    dplyr::filter(.n_tie > 1L)
-  if (nrow(tie) > 0L) {
-    cli::cli_alert_warning(
-      "Ascending source name resolved {nrow(tie)} cell tie{?s} after rank, coverage, and quality ranking."
-    )
-  }
-  invisible(NULL)
 }
 
 # --- Continuity override ------------------------------------------------------
 
 .cs_apply_continuity <- function(won, work, cols, continuity, verbose) {
+  m <- nrow(won)
+  if (m < 3L) {
+    return(won)
+  }
   cell_keys <- c(cols$by, cols$time)
-  flagged <- .cs_flag_isolated(won, cols, continuity)
-  iso_cols <- c(
-    ".cs_exempt",
-    ".prev_source",
-    ".next_source",
-    ".prev_time",
-    ".next_time",
-    ".neighbor",
-    ".isolated"
-  )
-  clean <- flagged[setdiff(names(flagged), iso_cols)]
-  iso <- flagged[flagged$.isolated, , drop = FALSE]
-  if (nrow(iso) == 0L) {
-    return(clean)
-  }
-  repl_keys <- iso[cell_keys]
-  repl_keys[[cols$source]] <- iso$.neighbor
-  repl <- dplyr::inner_join(work, repl_keys, by = c(cell_keys, cols$source))
-  repl <- repl[!repl$.value_na, , drop = FALSE]
-  repl <- .cs_block_demoting_reversion(repl, iso, cell_keys)
-  if (nrow(repl) == 0L) {
-    return(clean)
-  }
-  repl$.method <- "continuity"
-  out <- dplyr::bind_rows(
-    dplyr::anti_join(clean, repl, by = cell_keys),
-    repl[names(clean)]
-  )
-  if (verbose) {
-    cli::cli_alert_info(
-      "Continuity override reverted {nrow(repl)} isolated single-period winner flip{?s}."
-    )
-  }
-  out
-}
-
-# Continuity must not reintroduce measure mixing: an isolated
-# measure-consistent winner is never handed back to a measure-demoted flanking
-# source. The reversion stays allowed when both rows carry the penalty.
-.cs_block_demoting_reversion <- function(repl, iso, cell_keys) {
-  displaced <- iso[c(cell_keys, ".measure_demoted")]
-  names(displaced)[names(displaced) == ".measure_demoted"] <-
-    ".displaced_demoted"
-  repl <- dplyr::left_join(repl, displaced, by = cell_keys)
-  keep <- !(repl$.measure_demoted & !repl$.displaced_demoted)
-  repl$.displaced_demoted <- NULL
-  repl[keep, , drop = FALSE]
-}
-
-.cs_flag_isolated <- function(won, cols, continuity) {
-  time_name <- cols$time
   source_name <- cols$source
-  won$.cs_exempt <- if (is.null(continuity$exempt)) {
-    rep(FALSE, nrow(won))
+  exempt <- if (is.null(continuity$exempt)) {
+    rep(FALSE, m)
   } else {
     .cs_eval_mask(won, continuity$exempt, "continuity_override$exempt")
   }
-  won |>
-    dplyr::group_by(dplyr::across(dplyr::all_of(cols$by))) |>
-    dplyr::arrange(.data[[time_name]], .by_group = TRUE) |>
-    dplyr::mutate(
-      .prev_source = dplyr::lag(.data[[source_name]]),
-      .next_source = dplyr::lead(.data[[source_name]]),
-      .prev_time = dplyr::lag(as.numeric(.data[[time_name]])),
-      .next_time = dplyr::lead(as.numeric(.data[[time_name]])),
-      .neighbor = .prev_source,
-      .isolated = !.cs_exempt &
-        !is.na(.prev_source) &
-        !is.na(.next_source) &
-        .prev_source == .next_source &
-        .data[[source_name]] != .prev_source &
-        .cs_adjacent(
-          as.numeric(.data[[time_name]]) - .prev_time,
-          continuity$adjacency
-        ) &
-        .cs_adjacent(
-          .next_time - as.numeric(.data[[time_name]]),
-          continuity$adjacency
-        )
-    ) |>
-    dplyr::ungroup()
+
+  if (length(cols$by) == 0L) {
+    same_prev <- c(FALSE, rep(TRUE, m - 1L))
+    same_next <- c(rep(TRUE, m - 1L), FALSE)
+  } else {
+    bgid <- data.table::rleidv(won, cols = cols$by)
+    same_prev <- c(FALSE, bgid[-1L] == bgid[-m])
+    same_next <- c(bgid[-m] == bgid[-1L], FALSE)
+  }
+
+  src_raw <- won[[source_name]]
+  src_chr <- if (is.character(src_raw)) src_raw else as.character(src_raw)
+  tm <- as.numeric(won[[cols$time]])
+
+  prev_src <- c(NA_character_, src_chr[-m])
+  prev_src[!same_prev] <- NA_character_
+  next_src <- c(src_chr[-1L], NA_character_)
+  next_src[!same_next] <- NA_character_
+  prev_tm <- c(NA_real_, tm[-m])
+  prev_tm[!same_prev] <- NA_real_
+  next_tm <- c(tm[-1L], NA_real_)
+  next_tm[!same_next] <- NA_real_
+
+  isolated <- !exempt &
+    !is.na(prev_src) &
+    !is.na(next_src) &
+    prev_src == next_src &
+    src_chr != prev_src &
+    .cs_adjacent(tm - prev_tm, continuity$adjacency) &
+    .cs_adjacent(next_tm - tm, continuity$adjacency)
+
+  iso_idx <- which(isolated)
+  if (length(iso_idx) == 0L) {
+    return(won)
+  }
+
+  repl_keys <- won[iso_idx, cell_keys, drop = FALSE]
+  repl_keys[[source_name]] <- src_raw[iso_idx - 1L]
+  m_idx <- vctrs::vec_match(repl_keys, work[c(cell_keys, source_name)])
+
+  ok <- !is.na(m_idx)
+  if (!any(ok)) {
+    return(won)
+  }
+  iso_hit <- iso_idx[ok]
+  w_hit <- m_idx[ok]
+  keep <- !work$.value_na[w_hit] &
+    !(work$.measure_demoted[w_hit] & !won$.measure_demoted[iso_hit])
+  if (!any(keep)) {
+    return(won)
+  }
+
+  iso_ok <- iso_hit[keep]
+  w_ok <- w_hit[keep]
+  copy_cols <- intersect(names(won), names(work))
+  for (cl in copy_cols) {
+    won[[cl]][iso_ok] <- work[[cl]][w_ok]
+  }
+  won$.method[iso_ok] <- "continuity"
+
+  if (verbose) {
+    cli::cli_alert_info(
+      "Continuity override reverted {length(iso_ok)} isolated single-period winner flip{?s}."
+    )
+  }
+  won
 }
 
 # "step": both flanking periods sit exactly one time step away, so only a true
@@ -1270,21 +1309,24 @@ consolidate_sources <- function(
   )
   pool_in <- sd_spec$work
   pool_in$.cs_row_sd <- sd_spec$row_sd
+  corr_spec <- .cj4_parse_source_corr(source_correlation)
 
-  pooled <- .cs_call_pool_precision(
-    pool_in,
-    cols,
-    sd_spec$options,
-    source_correlation = source_correlation
+  res <- .tlcp_pool_precision_vec(
+    pool_in = pool_in,
+    cols = cols,
+    cell_keys = cell_keys,
+    conflict_z = conflict_z,
+    corr_spec = corr_spec,
+    select_template = TRUE
   )
 
-  template <- .cs_select_template_rows(pool_in, cols, cell_keys)
-  cell_counts <- .cs_count_cell_rows(pool_in, cell_keys)
-  pool_tbl <- .cs_extract_pool_cols(pooled, cell_keys, cols$value)
-
-  won <- template |>
-    dplyr::left_join(cell_counts, by = cell_keys) |>
-    dplyr::left_join(pool_tbl, by = cell_keys)
+  won <- pool_in[res$template_idx, , drop = FALSE]
+  won$.cell_n_rows <- res$cell_n_rows
+  won$.pool_value <- res$value
+  won$.pool_sd_log <- res$sd_log
+  won$.pool_n_sources <- res$n_sources
+  won$.pool_sources <- res$sources
+  won$.pool_conflict <- res$conflict
 
   won <- .cs_apply_pool_results(won, cols, include_uncertainty)
   n_conflict <- sum(won$.pool_conflict, na.rm = TRUE)
@@ -1294,6 +1336,365 @@ consolidate_sources <- function(
     )
   }
   won
+}
+
+.tlcp_pool_precision_vec <- function(
+  pool_in,
+  cols,
+  cell_keys,
+  conflict_z,
+  corr_spec = NULL,
+  select_template = TRUE
+) {
+  n <- nrow(pool_in)
+  val_num <- as.numeric(pool_in[[cols$value]])
+  if (any(is.finite(val_num) & val_num < 0)) {
+    cli::cli_abort(
+      "Negative values in {.field {cols$value}} are invalid on `scale = \"log\"`."
+    )
+  }
+
+  src_chr <- as.character(pool_in[[cols$source]])
+  row_sd <- as.numeric(pool_in$.cs_row_sd)
+  val_na <- !is.finite(val_num)
+
+  key_list <- stats::setNames(
+    lapply(cell_keys, \(nm) pool_in[[nm]]),
+    paste0(".k", seq_along(cell_keys))
+  )
+  k_names <- names(key_list)
+  key_list[[".s_vna"]] <- val_na
+  key_list[[".s_sd"]] <- row_sd
+  key_list[[".s_er"]] <- pool_in$.effective_rank
+  key_list[[".s_src"]] <- src_chr
+  key_list[[".s_row"]] <- seq_len(n)
+
+  sort_dt <- data.table::as.data.table(key_list)
+  sort_cols <- if (select_template) {
+    c(k_names, ".s_vna", ".s_sd", ".s_er", ".s_src")
+  } else {
+    c(k_names, ".s_vna")
+  }
+  data.table::setorderv(sort_dt, cols = sort_cols, na.last = TRUE)
+
+  cid <- data.table::rleidv(sort_dt, cols = k_names)
+  n_cells <- cid[[n]]
+  first_pos <- if (n_cells == n) {
+    seq_len(n)
+  } else {
+    c(1L, which(cid[-1L] != cid[-n]) + 1L)
+  }
+  cell_len <- diff(c(first_pos, n + 1L))
+  ord <- sort_dt[[".s_row"]]
+  template_idx <- ord[first_pos]
+
+  v <- val_num[ord]
+  s <- sort_dt[[".s_sd"]]
+  src <- sort_dt[[".s_src"]]
+  is_fin <- !sort_dt[[".s_vna"]]
+
+  n_fin <- as.integer(tabulate(cid[is_fin], nbins = n_cells))
+  n_pos <- as.integer(tabulate(cid[is_fin & v > 0], nbins = n_cells))
+  n_zero <- n_fin - n_pos
+
+  out_val <- rep(NA_real_, n_cells)
+  out_sd <- rep(NA_real_, n_cells)
+  out_src <- rep(NA_character_, n_cells)
+  out_conf <- rep(FALSE, n_cells)
+
+  # Single finite observation cells: pass through unchanged.
+  c1 <- which(n_fin == 1L)
+  if (length(c1) > 0L) {
+    p1 <- first_pos[c1]
+    v1 <- v[p1]
+    out_val[c1] <- v1
+    out_sd[c1] <- ifelse(v1 == 0, 0, s[p1])
+    out_src[c1] <- src[p1]
+  }
+
+  # All-zero multi-source cells.
+  cz <- which(n_fin >= 2L & n_pos == 0L)
+  if (length(cz) > 0L) {
+    out_val[cz] <- 0
+    out_sd[cz] <- 0
+    for (ci in cz) {
+      p_seq <- seq.int(first_pos[[ci]], first_pos[[ci]] + n_fin[[ci]] - 1L)
+      u_s <- sort(unique(src[p_seq][!is.na(src[p_seq])]))
+      if (length(u_s) > 0L) {
+        out_src[[ci]] <- paste(u_s, collapse = ",")
+      }
+    }
+  }
+
+  # All-positive multi-source cells: vectorized log-scale independent or
+  # pattern-batched correlated GLS pooling.
+  is_all_pos <- n_fin >= 2L & n_zero == 0L
+  if (any(is_all_pos)) {
+    pos_res <- .tlcp_pool_all_pos(
+      cid = cid,
+      v = v,
+      s = s,
+      src = src,
+      is_fin = is_fin,
+      n_fin = n_fin,
+      is_all_pos = is_all_pos,
+      conflict_z = conflict_z,
+      corr_spec = corr_spec
+    )
+    out_val[pos_res$cells] <- pos_res$value
+    out_sd[pos_res$cells] <- pos_res$sd_log
+    out_src[pos_res$cells] <- pos_res$sources
+    out_conf[pos_res$cells] <- pos_res$conflict
+  }
+
+  # Mixed zero-and-positive cells (rare): delegate per cell to exact fallback.
+  cm <- which(n_fin >= 2L & n_pos > 0L & n_zero > 0L)
+  if (length(cm) > 0L) {
+    use_corr <- !is.null(corr_spec) && corr_spec$has_nonzero
+    for (ci in cm) {
+      p_seq <- seq.int(first_pos[[ci]], first_pos[[ci]] + n_fin[[ci]] - 1L)
+      vc <- v[p_seq]
+      sc <- s[p_seq]
+      srcc <- src[p_seq]
+      u_s <- sort(unique(srcc[!is.na(srcc)]))
+      out_src[[ci]] <- if (length(u_s) == 0L) {
+        NA_character_
+      } else {
+        paste(u_s, collapse = ",")
+      }
+      comb <- if (use_corr) {
+        .cj4_combine_log_corr(vc, sc, srcc, conflict_z, corr_spec)
+      } else {
+        .pool_combine_log(vc, sc, conflict_z)
+      }
+      out_val[[ci]] <- comb$value
+      out_sd[[ci]] <- comb$sd_out
+      out_conf[[ci]] <- comb$conflict
+    }
+  }
+
+  list(
+    template_idx = template_idx,
+    cell_n_rows = as.integer(cell_len),
+    n_sources = n_fin,
+    value = out_val,
+    sd_log = out_sd,
+    sources = out_src,
+    conflict = out_conf
+  )
+}
+
+.tlcp_pool_all_pos <- function(
+  cid,
+  v,
+  s,
+  src,
+  is_fin,
+  n_fin,
+  is_all_pos,
+  conflict_z,
+  corr_spec
+) {
+  d_rows <- which(is_fin & is_all_pos[cid])
+  d_dt <- data.table::data.table(
+    c = cid[d_rows],
+    src = src[d_rows],
+    v = v[d_rows],
+    s = s[d_rows]
+  )
+  data.table::setorderv(d_dt, cols = c("c", "src", "v", "s"), na.last = TRUE)
+
+  src_vec <- d_dt[["src"]]
+  v_vec <- d_dt[["v"]]
+  s_vec <- d_dt[["s"]]
+
+  d_cells <- which(is_all_pos)
+  n_d <- length(d_cells)
+  k_d <- n_fin[d_cells]
+
+  # Map each cell in d_cells to its contiguous start inside d_dt.
+  c_starts <- cumsum(c(1L, k_d[-n_d]))
+  val_out <- numeric(n_d)
+  sd_out <- numeric(n_d)
+  src_out <- character(n_d)
+  conf_out <- logical(n_d)
+  use_corr <- !is.null(corr_spec) && corr_spec$has_nonzero
+
+  u_k <- sort(unique(k_d))
+  for (k in u_k) {
+    sel_pos <- which(k_d == k)
+    m_k <- length(sel_pos)
+    st_k <- c_starts[sel_pos]
+    row_idx <- rep(st_k, each = k) + rep.int(seq.int(0L, k - 1L), m_k)
+
+    v_mat <- t(matrix(v_vec[row_idx], nrow = k, ncol = m_k))
+    s_mat <- t(matrix(s_vec[row_idx], nrow = k, ncol = m_k))
+    src_mat <- t(matrix(src_vec[row_idx], nrow = k, ncol = m_k))
+    y_mat <- log(v_mat)
+
+    src_out[sel_pos] <- .tlcp_collapse_sorted_src(src_mat, k)
+
+    if (!use_corr) {
+      ind <- .tlcp_pool_indep_mat(y_mat, s_mat, conflict_z)
+      val_out[sel_pos] <- ind$value
+      sd_out[sel_pos] <- ind$sd_log
+      conf_out[sel_pos] <- ind$conflict
+    } else {
+      cor <- .tlcp_pool_corr_mat(y_mat, s_mat, src_mat, conflict_z, corr_spec)
+      val_out[sel_pos] <- cor$value
+      sd_out[sel_pos] <- cor$sd_log
+      conf_out[sel_pos] <- cor$conflict
+    }
+  }
+
+  list(
+    cells = d_cells,
+    value = val_out,
+    sd_log = sd_out,
+    sources = src_out,
+    conflict = conf_out
+  )
+}
+
+.tlcp_collapse_sorted_src <- function(src_mat, k) {
+  has_na <- anyNA(src_mat)
+  has_dup <- FALSE
+  if (!has_na) {
+    for (j in seq_len(k - 1L)) {
+      if (any(src_mat[, j] == src_mat[, j + 1L])) {
+        has_dup <- TRUE
+        break
+      }
+    }
+  }
+  if (!has_na && !has_dup) {
+    return(do.call(
+      paste,
+      c(lapply(seq_len(k), \(j) src_mat[, j]), list(sep = ","))
+    ))
+  }
+  m <- nrow(src_mat)
+  out <- rep(NA_character_, m)
+  for (i in seq_len(m)) {
+    r <- src_mat[i, ]
+    u <- unique(r[!is.na(r)])
+    if (length(u) > 0L) {
+      out[[i]] <- paste(u, collapse = ",")
+    }
+  }
+  out
+}
+
+.tlcp_pool_indep_mat <- function(y_mat, s_mat, conflict_z) {
+  m <- nrow(y_mat)
+  k <- ncol(y_mat)
+  w_mat <- 1 / (s_mat * s_mat)
+  w_sum <- rowSums(w_mat)
+  mu <- rowSums(w_mat * y_mat) / w_sum
+  sd_pool <- 1 / sqrt(w_sum)
+
+  max_z <- rep(-Inf, m)
+  s2_mat <- s_mat * s_mat
+  for (a in seq_len(k - 1L)) {
+    ya <- y_mat[, a]
+    s2a <- s2_mat[, a]
+    for (b in seq.int(a + 1L, k)) {
+      z_ab <- abs(ya - y_mat[, b]) / sqrt(s2a + s2_mat[, b])
+      max_z <- pmax(max_z, z_ab)
+    }
+  }
+  list(
+    value = exp(mu),
+    sd_log = sd_pool,
+    conflict = !is.na(max_z) & max_z > conflict_z
+  )
+}
+
+.tlcp_pool_corr_mat <- function(y_mat, s_mat, src_mat, conflict_z, corr_spec) {
+  m <- nrow(y_mat)
+  k <- ncol(y_mat)
+  pat_cols <- lapply(seq_len(k), function(j) {
+    col <- src_mat[, j]
+    if (anyNA(col)) {
+      col[is.na(col)] <- "\x01"
+    }
+    col
+  })
+  pat <- do.call(paste, c(pat_cols, list(sep = "\x1f")))
+  u_pat <- unique(pat)
+  pat_id <- data.table::chmatch(pat, u_pat)
+  groups <- split(seq_len(m), pat_id)
+
+  val_out <- numeric(m)
+  sd_out <- numeric(m)
+  conf_out <- logical(m)
+
+  for (idx_p in groups) {
+    src_p <- src_mat[idx_p[[1L]], ]
+    corr_mat <- .cj4_build_cell_corr(src_p, corr_spec)
+    yp <- y_mat[idx_p, , drop = FALSE]
+    sp <- s_mat[idx_p, , drop = FALSE]
+    if (is.null(corr_mat)) {
+      ind <- .tlcp_pool_indep_mat(yp, sp, conflict_z)
+      val_out[idx_p] <- ind$value
+      sd_out[idx_p] <- ind$sd_log
+      conf_out[idx_p] <- ind$conflict
+      next
+    }
+    chol_u <- .cj4_check_spd(corr_mat, sources = src_p, context = "cell Sigma")
+    sd_ref <- if (k == 2L) {
+      0.5 * (sp[, 1L] + sp[, 2L])
+    } else if (k == 3L) {
+      pmax(
+        pmin(sp[, 1L], sp[, 2L]),
+        pmin(pmax(sp[, 1L], sp[, 2L]), sp[, 3L])
+      )
+    } else if (k == 4L) {
+      0.5 *
+        (sp[, 1L] +
+          sp[, 2L] +
+          sp[, 3L] +
+          sp[, 4L] -
+          pmin(sp[, 1L], sp[, 2L], sp[, 3L], sp[, 4L]) -
+          pmax(sp[, 1L], sp[, 2L], sp[, 3L], sp[, 4L]))
+    } else {
+      apply(sp, 1L, stats::median)
+    }
+    dp <- sd_ref / sp
+    vp <- backsolve(chol_u, t(dp), transpose = TRUE)
+    zp <- t(backsolve(chol_u, vp))
+    denom <- colSums(vp * vp)
+    if (any(!is.finite(denom) | denom <= 0)) {
+      cli::cli_abort(
+        "Correlated GLS covariance solve produced a non-positive precision sum.",
+        class = c(
+          "whep_source_correlation_npd_error",
+          "whep_source_correlation_error"
+        )
+      )
+    }
+    wp <- (dp * zp) / denom
+    mu <- rowSums(wp * yp)
+    sd_pool <- sd_ref / sqrt(denom)
+
+    max_z <- rep(-Inf, length(idx_p))
+    sp2 <- sp * sp
+    for (a in seq_len(k - 1L)) {
+      ya <- yp[, a]
+      sa <- sp[, a]
+      s2a <- sp2[, a]
+      for (b in seq.int(a + 1L, k)) {
+        vdiff <- s2a + sp2[, b] - 2 * corr_mat[a, b] * sa * sp[, b]
+        z_ab <- abs(ya - yp[, b]) / sqrt(pmax(vdiff, .Machine$double.eps))
+        max_z <- pmax(max_z, z_ab)
+      }
+    }
+    val_out[idx_p] <- exp(mu)
+    sd_out[idx_p] <- sd_pool
+    conf_out[idx_p] <- !is.na(max_z) & max_z > conflict_z
+  }
+
+  list(value = val_out, sd_log = sd_out, conflict = conf_out)
 }
 
 .cs_filter_measure_pool <- function(work, cell_keys, value_name) {
@@ -1499,39 +1900,6 @@ consolidate_sources <- function(
   )
 }
 
-.cs_select_template_rows <- function(pool_in, cols, cell_keys) {
-  val_na <- !is.finite(as.numeric(pool_in[[cols$value]]))
-  ord <- order(
-    val_na,
-    pool_in$.cs_row_sd,
-    pool_in$.effective_rank,
-    as.character(pool_in[[cols$source]]),
-    na.last = TRUE
-  )
-  ordered <- pool_in[ord, , drop = FALSE]
-  keep <- !duplicated(ordered[cell_keys])
-  ordered[keep, , drop = FALSE]
-}
-
-.cs_count_cell_rows <- function(pool_in, cell_keys) {
-  gid <- vctrs::vec_group_id(pool_in[cell_keys])
-  counts <- tabulate(gid)
-  first <- !duplicated(gid)
-  out <- pool_in[first, cell_keys, drop = FALSE]
-  out$.cell_n_rows <- as.integer(counts[gid[first]])
-  out
-}
-
-.cs_extract_pool_cols <- function(pooled, cell_keys, value_name) {
-  out <- pooled[cell_keys]
-  out$.pool_value <- pooled[[value_name]]
-  out$.pool_sd_log <- pooled[["sd_log"]]
-  out$.pool_n_sources <- pooled[["n_sources"]]
-  out$.pool_sources <- pooled[["sources"]]
-  out$.pool_conflict <- pooled[["conflict"]]
-  out
-}
-
 .cs_apply_pool_results <- function(won, cols, include_uncertainty) {
   multi_or_na <- won$.pool_n_sources != 1L
   val_out <- as.numeric(won[[cols$value]])
@@ -1553,41 +1921,13 @@ consolidate_sources <- function(
 }
 
 .cs_precision_method_src <- function(n_sources, cell_n_rows, conflict) {
-  dplyr::case_when(
-    n_sources == 0L ~ "all_missing",
-    n_sources == 1L & cell_n_rows == 1L ~ "sole_source",
-    n_sources == 1L ~ "nonmissing",
-    conflict ~ "precision_conflict",
-    .default = "precision_pooled"
-  )
-}
-
-.cs_call_pool_precision <- function(
-  pool_in,
-  cols,
-  options,
-  source_correlation = NULL
-) {
-  keep_cols <- unique(c(
-    cols$by,
-    cols$time,
-    cols$value,
-    cols$source,
-    options$sd_col,
-    options$flag_col
-  ))
-  # Deep-copy vectors before delegating to pool_sources_precision(), whose
-  # internal data.table::setorderv() reorders shared columns in place.
-  pool_df <- tibble::as_tibble(lapply(pool_in[keep_cols], data.table::copy))
-  pool_sources_precision(
-    data = pool_df,
-    value_col = !!rlang::sym(cols$value),
-    source_col = !!rlang::sym(cols$source),
-    time_col = !!rlang::sym(cols$time),
-    .by = cols$by,
-    options = options,
-    source_correlation = source_correlation
-  )
+  out <- rep("precision_pooled", length(n_sources))
+  out[conflict] <- "precision_conflict"
+  is_one <- n_sources == 1L
+  out[is_one] <- "nonmissing"
+  out[is_one & cell_n_rows == 1L] <- "sole_source"
+  out[n_sources == 0L] <- "all_missing"
+  out
 }
 
 .cs_attach_priority_unc <- function(
@@ -1608,11 +1948,17 @@ consolidate_sources <- function(
     reliability,
     conflict_z
   )
-  pooled <- .cs_call_pool_precision(
-    sd_spec$work,
-    cols,
-    sd_spec$options,
-    source_correlation = source_correlation
+  pool_in <- sd_spec$work
+  pool_in$.cs_row_sd <- sd_spec$row_sd
+  corr_spec <- .cj4_parse_source_corr(source_correlation)
+
+  pooled <- .tlcp_pool_precision_vec(
+    pool_in = pool_in,
+    cols = cols,
+    cell_keys = cell_keys,
+    conflict_z = conflict_z,
+    corr_spec = corr_spec,
+    select_template = FALSE
   )
 
   win_sd_spec <- .cs_resolve_pool_sd(
@@ -1627,27 +1973,47 @@ consolidate_sources <- function(
   win_sd[!is.finite(val_num)] <- NA_real_
   win_sd[is.finite(val_num) & val_num == 0] <- 0
 
-  conflict_tbl <- pooled[cell_keys]
-  conflict_tbl$.pool_conflict <- pooled[["conflict"]]
-  won <- dplyr::left_join(won, conflict_tbl, by = cell_keys)
+  # Both `won` and `pool_in[pooled$template_idx, ]` are sorted by `cell_keys`,
+  # and every cell in `won` appears in `pool_work` (since `.cs_filter_measure_pool`
+  # only drops demoted rows when a clean row exists in the same cell).
+  if (nrow(won) == length(pooled$conflict)) {
+    conf_vec <- pooled$conflict
+  } else {
+    hit <- vctrs::vec_match(
+      won[cell_keys],
+      pool_in[pooled$template_idx, cell_keys, drop = FALSE]
+    )
+    conf_vec <- pooled$conflict[hit]
+    conf_vec[is.na(conf_vec)] <- FALSE
+  }
   won$value_sd_log <- win_sd
-  won$conflict_flag <- dplyr::coalesce(won$.pool_conflict, FALSE)
+  won$conflict_flag <- conf_vec
   won
 }
 
 # --- Finalize -----------------------------------------------------------------
 
-.cs_finalize <- function(won, data, cell_keys, mode, include_uncertainty) {
+.cs_finalize <- function(
+  won,
+  data,
+  cell_keys,
+  mode,
+  include_uncertainty,
+  already_sorted = FALSE
+) {
   won$source_rank <- won$.base_rank
   won$effective_rank <- won$.effective_rank
   won$measure_demoted <- won$.measure_demoted
   won$n_sources <- won$.n_sources
   won$method_source <- won$.method
-  keep <- c(
-    names(data),
-    .cs_reserved_cols(mode, include_uncertainty)
+  keep <- intersect(
+    c(names(data), .cs_reserved_cols(mode, include_uncertainty)),
+    names(won)
   )
-  won <- won[intersect(keep, names(won))]
-  won <- dplyr::arrange(won, dplyr::across(dplyr::all_of(cell_keys)))
-  tibble::as_tibble(won)
+  out <- won[keep]
+  if (!already_sorted && nrow(out) > 1L) {
+    out <- dplyr::arrange(out, dplyr::across(dplyr::all_of(cell_keys)))
+  }
+  out <- tibble::new_tibble(unclass(out), nrow = nrow(out))
+  whep_carry_access(out, data)
 }

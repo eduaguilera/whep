@@ -2008,3 +2008,81 @@ testthat::test_that("consolidate_sources validates mode, reliability, conflict_z
     "reserved output column"
   )
 })
+
+testthat::test_that("vectorized precision pooling matches pool_sources_precision and preserves inputs", {
+  panel <- tibble::tribble(
+    ~year, ~region, ~source, ~fao_flag, ~value,
+    2000L, "R1",    "s1",    "A",       100,
+    2000L, "R1",    "s2",    "E",       112,
+    2000L, "R1",    "s3",    "I",       95,
+    2000L, "R1",    "s4",    "T",       104,
+    2001L, "R1",    "s1",    "A",       0,
+    2001L, "R1",    "s2",    "E",       0,
+    2002L, "R1",    "s1",    "A",       0,
+    2002L, "R1",    "s2",    "E",       50,
+    2003L, "R1",    "s1",    "A",       NA_real_,
+    2003L, "R1",    "s2",    "E",       NA_real_,
+    2004L, "R1",    "s2",    "E",       250
+  )
+  panel_orig <- data.table::copy(panel)
+  corr_tbl <- tibble::tribble(
+    ~source_a, ~source_b, ~rho,
+    "s1",      "s2",      0.55,
+    "s2",      "s3",      0.30
+  )
+
+  for (sc in list(NULL, corr_tbl)) {
+    res <- whep::consolidate_sources(
+      panel,
+      value_col = value,
+      source_col = source,
+      .by = "region",
+      time_col = year,
+      mode = "precision",
+      include_uncertainty = TRUE,
+      source_correlation = sc,
+      verbose = FALSE
+    )
+    ref <- whep::pool_sources_precision(
+      panel,
+      value_col = value,
+      source_col = source,
+      time_col = year,
+      .by = "region",
+      options = list(flag_col = "fao_flag"),
+      source_correlation = sc
+    )
+    testthat::expect_equal(res$value, ref$value, tolerance = 1e-12)
+    testthat::expect_equal(res$value_sd_log, ref$sd_log, tolerance = 1e-12)
+    testthat::expect_identical(res$source, ref$sources)
+    testthat::expect_identical(res$n_sources, ref$n_sources)
+    testthat::expect_identical(res$conflict_flag, ref$conflict)
+    testthat::expect_null(attr(res, ".internal.selfref"))
+  }
+
+  # Caller input columns must never be reordered in place
+  testthat::expect_identical(panel, panel_orig)
+
+  # Restricted provenance carries through priority and precision modes
+  panel_r <- whep:::.mark_restricted_derived(panel)
+  res_pr <- whep::consolidate_sources(
+    panel_r,
+    value_col = value,
+    source_col = source,
+    priority = c(s1 = 1L, s2 = 2L, s3 = 3L, s4 = 4L),
+    .by = "region",
+    time_col = year,
+    verbose = FALSE
+  )
+  res_pc <- whep::consolidate_sources(
+    panel_r,
+    value_col = value,
+    source_col = source,
+    .by = "region",
+    time_col = year,
+    mode = "precision",
+    verbose = FALSE
+  )
+  testthat::expect_identical(whep::whep_data_access(res_pr), "restricted")
+  testthat::expect_identical(whep::whep_data_access(res_pc), "restricted")
+})
