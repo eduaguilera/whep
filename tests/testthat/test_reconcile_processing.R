@@ -1059,3 +1059,675 @@ testthat::test_that("fast inner block and Schur solvers preserve exact parity, m
     "restricted"
   )
 })
+
+testthat::test_that("disjoint chains, partial scoping, NA cells, and stock_variation invariants hold", {
+  # Two disjoint chains (1->2, 3->4) plus one unlinked bystander (5) in one slice
+  cbs_disj <- tibble::tribble(
+    ~item_cbs_code , ~production , ~food , ~processing ,
+                1L ,        1000 ,   200 ,         800 ,
+                2L ,         500 ,   500 ,           0 ,
+                3L ,         600 ,   100 ,         500 ,
+                4L ,         300 ,   300 ,           0 ,
+                5L ,         250 ,   240 ,           0
+  )
+  coef_disj <- tibble::tribble(
+    ~item_cbs_code_to_process , ~item_cbs_code_processed , ~conversion_factor ,
+                           1L ,                       2L ,               0.75 ,
+                           3L ,                       4L ,               0.50
+  )
+  rec_disj <- reconcile_processing_chain(cbs_disj, coef_disj, closure = "exact")
+  testthat::expect_true(all(rec_disj$converged))
+  testthat::expect_equal(
+    rec_disj$production - rec_disj$food - rec_disj$processing,
+    rep(0, nrow(rec_disj)),
+    tolerance = 1e-8
+  )
+  testthat::expect_lt(max(abs(rec_disj$balance_residual)), 1e-8)
+  testthat::expect_identical(
+    rec_disj$processing_chain_id,
+    c(1L, 1L, 2L, 2L, NA_integer_)
+  )
+  testthat::expect_equal(
+    rec_disj$production[2L],
+    0.75 * rec_disj$processing[1L],
+    tolerance = 1e-8
+  )
+  testthat::expect_equal(
+    rec_disj$production[4L],
+    0.50 * rec_disj$processing[3L],
+    tolerance = 1e-8
+  )
+  testthat::expect_equal(rec_disj$processing_iter[5L], 0L)
+  testthat::expect_equal(rec_disj$processing_discrepancy[5L], 0)
+
+  # Year-only and geo-only scoped coef_tbl, reporting_polity_code, NA scope col
+  cbs_sc <- tibble::tribble(
+    ~year , ~reporting_polity_code , ~item_cbs_code , ~production , ~food , ~processing ,
+    2000L , "ESP-1800-2025"        ,          2511L ,        1000 ,   200 ,         800 ,
+    2000L , "ESP-1800-2025"        ,          2512L ,         500 ,   500 ,           0 ,
+    2010L , "FRA-1945-2025"        ,          2511L ,        1000 ,   200 ,         800 ,
+    2010L , "FRA-1945-2025"        ,          2512L ,         500 ,   500 ,           0
+  )
+  coef_yr_only <- tibble::tribble(
+    ~year , ~item_cbs_code_to_process , ~item_cbs_code_processed , ~conversion_factor ,
+    2000L ,                     2511L ,                    2512L ,               0.70 ,
+    NA_integer_,                2511L ,                    2512L ,               0.90
+  )
+  rec_yo <- reconcile_processing_chain(cbs_sc, coef_yr_only, closure = "exact")
+  testthat::expect_identical(
+    rec_yo$processing_chain_id,
+    c(1L, 1L, NA_integer_, NA_integer_)
+  )
+  testthat::expect_equal(
+    rec_yo$production[2L],
+    0.70 * rec_yo$processing[1L],
+    tolerance = 1e-8
+  )
+
+  coef_geo_only <- tibble::tibble(
+    reporting_polity_code = "FRA-1945-2025",
+    item_cbs_code_to_process = 2511L,
+    item_cbs_code_processed = 2512L,
+    conversion_factor = 0.80
+  )
+  rec_go <- reconcile_processing_chain(cbs_sc, coef_geo_only, closure = "exact")
+  testthat::expect_identical(
+    rec_go$processing_chain_id,
+    c(NA_integer_, NA_integer_, 1L, 1L)
+  )
+  testthat::expect_equal(
+    rec_go$production[4L],
+    0.80 * rec_go$processing[3L],
+    tolerance = 1e-8
+  )
+
+  # Non-coupled NA cell exercises non-all_present inner loop + bound clamping
+  cbs_na_cell <- tibble::tribble(
+    ~year , ~polity_code    , ~item_cbs_code , ~production , ~food , ~feed    , ~processing ,
+    ~production_sd , ~food_sd , ~feed_sd , ~processing_sd ,
+    2010L , "ESP-1800-2025" ,          2511L ,        1000 ,     5 , NA_real_ ,         995 ,
+                30 ,       30 , NA_real_ ,            200 ,
+    2010L , "ESP-1800-2025" ,          2512L ,         900 ,   800 ,      100 ,           0 ,
+                15 ,       40 ,       20 ,              0
+  )
+  rec_nac <- reconcile_processing_chain(
+    cbs_na_cell,
+    .rpj_test_wheat_coef(),
+    closure = "exact"
+  )
+  testthat::expect_true(all(rec_nac$converged))
+  testthat::expect_true(is.na(rec_nac$feed[1L]))
+  testthat::expect_equal(
+    rec_nac$production[2L],
+    0.78 * rec_nac$processing[1L],
+    tolerance = 1e-8
+  )
+  testthat::expect_equal(
+    rec_nac$production[1L] - rec_nac$food[1L] - rec_nac$processing[1L],
+    0,
+    tolerance = 1e-8
+  )
+
+  # Edge with NA processing is skipped cleanly while supply-use still balances
+  cbs_na_edge <- tibble::tribble(
+    ~item_cbs_code , ~production , ~food , ~processing ,
+             2511L ,        1000 ,   900 ,    NA_real_ ,
+             2512L ,         500 ,   500 ,           0
+  )
+  rec_nae <- reconcile_processing_chain(
+    cbs_na_edge,
+    .rpj_test_wheat_coef(),
+    closure = "exact"
+  )
+  testthat::expect_true(all(is.na(rec_nae$processing_chain_id)))
+  testthat::expect_true(all(rec_nae$converged))
+
+  # Split stock_withdrawal/stock_addition suppresses stock_variation column
+  cbs_split <- tibble::tribble(
+    ~item_cbs_code , ~production , ~stock_withdrawal , ~food , ~processing , ~stock_addition , ~stock_variation ,
+                1L ,         900 ,               100 ,   200 ,         800 ,               0 ,               42 ,
+                2L ,         500 ,                 0 ,   500 ,           0 ,               0 ,               -7
+  )
+  rec_spl <- reconcile_processing_chain(
+    cbs_split,
+    tibble::tibble(
+      item_cbs_code_to_process = 1L,
+      item_cbs_code_processed = 2L,
+      conversion_factor = 0.78
+    ),
+    closure = "exact"
+  )
+  testthat::expect_true(all(rec_spl$converged))
+  testthat::expect_equal(rec_spl$stock_variation, c(42, -7))
+
+  # Negative stock_variation (unbounded lower = -Inf) + NA residuals + zero supply
+  cbs_neg_sv <- tibble::tribble(
+    ~item_cbs_code , ~production , ~food , ~processing , ~stock_variation , ~residuals ,
+                1L ,           0 ,   100 ,         400 ,             -500 ,   NA_real_ ,
+                2L ,         350 ,   350 ,           0 ,                0 ,          0
+  )
+  rec_sv <- reconcile_processing_chain(
+    cbs_neg_sv,
+    tibble::tibble(
+      item_cbs_code_to_process = 1L,
+      item_cbs_code_processed = 2L,
+      conversion_factor = 0.80
+    ),
+    closure = "discrepancy"
+  )
+  testthat::expect_true(all(rec_sv$converged))
+  testthat::expect_lt(rec_sv$stock_variation[1L], 0)
+  testthat::expect_equal(
+    rec_sv$production[2L],
+    0.80 * rec_sv$processing[1L],
+    tolerance = 1e-8
+  )
+
+  # Supply without production works when no active edges match, aborts when active
+  cbs_imp_only <- tibble::tribble(
+    ~item_cbs_code , ~import , ~food , ~processing ,
+             2511L ,    1000 ,   200 ,         800 ,
+             2512L ,     500 ,   500 ,           0
+  )
+  rec_imp0 <- reconcile_processing_chain(
+    cbs_imp_only,
+    .rpj_test_wheat_coef()[0L, ],
+    closure = "exact"
+  )
+  testthat::expect_true(all(rec_imp0$converged))
+  testthat::expect_error(
+    reconcile_processing_chain(
+      cbs_imp_only,
+      .rpj_test_wheat_coef(),
+      closure = "exact"
+    ),
+    "production"
+  )
+})
+
+testthat::test_that("mixed variable co-products, fallback coef reset, provenance, and diag modes work", {
+  # Mixed fixed + variable co-product chain with partial NA coef_sd + coef_sd_rel
+  cbs_soy <- .rpj_test_zero_sd_other(.rpj_test_soy_cbs(
+    food_val = 80,
+    food_sd = 5
+  ))
+  coef_mix <- tibble::tribble(
+    ~item_cbs_code_to_process , ~item_cbs_code_processed , ~conversion_factor , ~coef_sd , ~coef_lower , ~coef_upper ,
+                        2555L ,                    2571L ,               0.18 ,     0.03 ,        0.15 ,        0.25 ,
+                        2555L ,                    2590L ,               0.79 , NA_real_ ,        0.70 ,        0.85
+  )
+  rec_mix <- reconcile_processing_chain(
+    cbs_soy,
+    coef_mix,
+    max_outer_iter = 15L,
+    outer_tol = 1e-5,
+    closure = "exact",
+    coef_sd_rel = 0
+  )
+  k_attr <- attr(rec_mix, "reconciled_coefs")
+  testthat::expect_true(all(rec_mix$converged))
+  # Edge 2 had NA coef_sd with coef_sd_rel = 0 -> remains fixed at 0.79
+  testthat::expect_equal(
+    k_attr$final_conversion_factor[2L],
+    0.79,
+    tolerance = 1e-12
+  )
+  # Edge 1 had positive coef_sd -> moves within [0.15, 0.25]
+  testthat::expect_gte(k_attr$final_conversion_factor[1L], 0.15 - 1e-9)
+  testthat::expect_lte(k_attr$final_conversion_factor[1L], 0.25 + 1e-9)
+  testthat::expect_equal(
+    rec_mix$production[2L],
+    k_attr$final_conversion_factor[1L] * rec_mix$processing[1L],
+    tolerance = 1e-4
+  )
+  testthat::expect_equal(
+    rec_mix$production[3L],
+    0.79 * rec_mix$processing[1L],
+    tolerance = 1e-4
+  )
+
+  # Variable-coef unconverged chain under legacy_fallback + discrepancy closure
+  # must reset final_conversion_factor back to initial_conversion_factor
+  cbs_w <- .rpj_test_zero_sd_other(.rpj_test_wheat_cbs())
+  coef_v <- .rpj_test_wheat_coef(coef_sd = 0.05)
+  base_d <- reconcile_cbs_balances(cbs_w, closure = "discrepancy")
+
+  testthat::expect_warning(
+    rec_fb <- reconcile_processing_chain(
+      cbs_w,
+      coef_v,
+      max_outer_iter = 1L,
+      outer_tol = 1e-6,
+      non_convergence = "legacy_fallback",
+      closure = "discrepancy",
+      damping = 0.25
+    ),
+    class = "whep_j10_legacy_fallback"
+  )
+  fb_coefs <- attr(rec_fb, "reconciled_coefs")
+  testthat::expect_identical(
+    fb_coefs$final_conversion_factor,
+    fb_coefs$initial_conversion_factor
+  )
+  testthat::expect_equal(
+    rec_fb$balance_discrepancy,
+    base_d$balance_discrepancy,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(rec_fb$balance_feasible, base_d$balance_feasible)
+
+  # Restricted provenance via coef_tbl propagates on non-empty, empty, and all diag tables
+  coef_r <- whep:::.mark_restricted_derived(coef_v)
+  rec_cr <- reconcile_processing_chain(cbs_w, coef_r, closure = "exact")
+  rec_cr0 <- reconcile_processing_chain(cbs_w[0L, ], coef_r, closure = "exact")
+  testthat::expect_identical(whep::whep_data_access(rec_cr), "restricted")
+  testthat::expect_identical(whep::whep_data_access(rec_cr0), "restricted")
+
+  # diagnose_processing_reconcile with discrepancy closure, MC draws, and restricted coef
+  set.seed(77L)
+  seed_snap <- .Random.seed
+  diag_d <- diagnose_processing_reconcile(
+    cbs_w,
+    coef_r,
+    max_outer_iter = 2L,
+    outer_tol = 1e-4,
+    closure = "discrepancy",
+    damping = 0.25,
+    options = list(mc_draws = 10L, seed = 9L)
+  )
+  testthat::expect_identical(.Random.seed, seed_snap)
+  testthat::expect_identical(
+    whep::whep_data_access(diag_d$summary),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(diag_d$by_policy),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(diag_d$by_chain),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(diag_d$policy_diff),
+    "restricted"
+  )
+  testthat::expect_true(diag_d$summary$legacy_fallback_triggered)
+  testthat::expect_gt(diag_d$by_policy$total_abs_balance_disc[1L], 0)
+  testthat::expect_lt(
+    diag_d$by_chain$rel_disc_discrepancy[1L],
+    diag_d$by_chain$rel_disc_before[1L]
+  )
+
+  # diagnose_processing_reconcile on non-empty table with zero active chains
+  diag_0ch <- diagnose_processing_reconcile(
+    cbs_w,
+    coef_v[0L, ],
+    closure = "exact"
+  )
+  testthat::expect_equal(diag_0ch$summary$n_rows, 2L)
+  testthat::expect_equal(diag_0ch$summary$n_chains, 0L)
+  testthat::expect_true(is.na(diag_0ch$summary$convergence_rate))
+  testthat::expect_false(diag_0ch$summary$legacy_fallback_triggered)
+  testthat::expect_equal(nrow(diag_0ch$by_chain), 0L)
+  testthat::expect_equal(nrow(diag_0ch$policy_diff), 0L)
+
+  # diagnose_processing_reconcile without year or geo_col omits those columns
+  cbs_plain <- tibble::tribble(
+    ~item_cbs_code , ~production , ~food , ~processing ,
+             2511L ,        1000 ,   200 ,         800 ,
+             2512L ,         500 ,   500 ,           0
+  )
+  diag_pl <- diagnose_processing_reconcile(
+    cbs_plain,
+    .rpj_test_wheat_coef(),
+    max_outer_iter = 2L,
+    closure = "exact",
+    damping = 0.25
+  )
+  testthat::expect_false("year" %in% names(diag_pl$by_chain))
+  testthat::expect_false("year" %in% names(diag_pl$policy_diff))
+  testthat::expect_equal(nrow(diag_pl$policy_diff), 2L)
+})
+
+testthat::test_that("internal block, Schur, linear, and graph helpers handle edge cases accurately", {
+  # .tlcp_rpj_solve_block() parity with reconcile_balance_block() across branches:
+  # 0 knots, 1 knot, 2 reversed knots, >=4 knots (first/last/bisection), infeasible
+  blk_cases <- list(
+    list(
+      x0 = c(10, 20),
+      sd = c(2, 3),
+      g = c(1, -1),
+      rhs = 5,
+      lo = c(-Inf, -Inf),
+      dsd = 0
+    ),
+    list(
+      x0 = c(10, 20),
+      sd = c(2, 3),
+      g = c(1, -1),
+      rhs = -30,
+      lo = c(0, -Inf),
+      dsd = 0
+    ),
+    list(
+      x0 = c(5, 50),
+      sd = c(10, 2),
+      g = c(1, -1),
+      rhs = -80,
+      lo = c(0, 0),
+      dsd = 0
+    ),
+    list(
+      x0 = c(10, 20, 5, 30, 40),
+      sd = c(5, 10, 15, 20, 25),
+      g = c(1, 1, -1, -1, -1),
+      rhs = 120,
+      lo = c(0, 0, 0, 0, 0),
+      dsd = 0
+    ),
+    list(
+      x0 = c(10, 20, 5, 30, 40),
+      sd = c(5, 10, 15, 20, 25),
+      g = c(1, 1, -1, -1, -1),
+      rhs = -150,
+      lo = c(0, 0, 0, 0, 0),
+      dsd = 0
+    ),
+    list(
+      x0 = c(10, 20, 5, 30, 40),
+      sd = c(5, 10, 15, 20, 25),
+      g = c(1, 1, -1, -1, -1),
+      rhs = -10,
+      lo = c(0, 0, 0, 0, 0),
+      dsd = 0
+    ),
+    list(
+      x0 = c(-5, 10),
+      sd = c(0, 1),
+      g = c(1, -1),
+      rhs = 0,
+      lo = c(0, 0),
+      dsd = 0
+    ),
+    list(
+      x0 = c(10, 10),
+      sd = c(0, 0),
+      g = c(1, -1),
+      rhs = 0,
+      lo = c(0, 0),
+      dsd = 0
+    ),
+    list(
+      x0 = c(10, 5),
+      sd = c(0, 0),
+      g = c(1, -1),
+      rhs = 0,
+      lo = c(0, 0),
+      dsd = 0
+    ),
+    list(
+      x0 = c(10, 10),
+      sd = c(1, 1),
+      g = c(1, 1),
+      rhs = -5,
+      lo = c(0, 0),
+      dsd = 0
+    ),
+    list(
+      x0 = c(10, 10),
+      sd = c(1, 1),
+      g = c(-1, -1),
+      rhs = 5,
+      lo = c(0, 0),
+      dsd = 0
+    )
+  )
+  for (cs in blk_cases) {
+    fast <- whep:::.tlcp_rpj_solve_block(
+      cs$x0,
+      cs$sd,
+      cs$g,
+      cs$rhs,
+      cs$lo,
+      disc_sd = cs$dsd
+    )
+    ref <- whep::reconcile_balance_block(
+      x0 = cs$x0,
+      sd = cs$sd,
+      g = cs$g,
+      rhs = cs$rhs,
+      options = list(
+        lower = cs$lo,
+        upper = rep(Inf, length(cs$x0)),
+        discrepancy_sd = if (cs$dsd > 0) cs$dsd else NULL
+      )
+    )
+    testthat::expect_identical(fast$feasible, ref$feasible)
+    if (ref$feasible) {
+      testthat::expect_equal(fast$value, ref$elements$value, tolerance = 1e-12)
+      testthat::expect_identical(fast$bound_active, ref$elements$bound_active)
+      testthat::expect_lt(abs(fast$residual), 1e-10)
+    }
+  }
+
+  # .tlcp_rpj_solve_schur() handles active lower, active upper, eq_bnd, infeasible
+  g_1 <- matrix(c(1, -1, -1), nrow = 1L)
+  s_lo <- whep:::.tlcp_rpj_solve_schur(
+    x0 = c(100, 1, 200),
+    sd = c(1, 50, 1),
+    g_mat = g_1,
+    rhs = 0,
+    lower = c(0, 0, 0),
+    upper = c(Inf, Inf, Inf)
+  )
+  testthat::expect_true(s_lo$converged)
+  testthat::expect_equal(s_lo$value, c(150, 0, 150), tolerance = 1e-8)
+
+  s_hi <- whep:::.tlcp_rpj_solve_schur(
+    x0 = c(10, 5, 5),
+    sd = c(1, 5, 1),
+    g_mat = g_1,
+    rhs = 0,
+    lower = c(10, 0, 0),
+    upper = c(10, 2, Inf)
+  )
+  testthat::expect_true(s_hi$converged)
+  testthat::expect_equal(s_hi$value, c(10, 2, 8), tolerance = 1e-8)
+
+  s_inf <- whep:::.tlcp_rpj_solve_schur(
+    x0 = c(10, 5, 5),
+    sd = c(0, 0, 0),
+    g_mat = g_1,
+    rhs = 5,
+    lower = c(0, 0, 0),
+    upper = c(Inf, Inf, Inf)
+  )
+  testthat::expect_false(s_inf$converged)
+
+  # .tlcp_rpj_solve_lin() and .tlcp_rpj_direction() on SPD, singular, and zero H
+  h_sing <- matrix(c(1, 1, 1, 1), nrow = 2L)
+  sol_sv <- whep:::.tlcp_rpj_solve_lin(h_sing, c(2, 2))
+  testthat::expect_equal(
+    as.numeric(h_sing %*% sol_sv),
+    c(2, 2),
+    tolerance = 1e-10
+  )
+  sol_ridge <- whep:::.tlcp_rpj_solve_lin(h_sing, c(1, -1))
+  testthat::expect_true(all(is.finite(sol_ridge)))
+  dir_zero <- whep:::.tlcp_rpj_direction(
+    matrix(0, nrow = 2L, ncol = 2L),
+    c(1, -2)
+  )
+  testthat::expect_lt(sum(c(1, -2) * dir_zero), 0)
+
+  # .tlcp_rpj_connected_chains() on 0 edges, reversed single edge, multi-component
+  testthat::expect_identical(
+    whep:::.tlcp_rpj_connected_chains(integer(0L), integer(0L), 3L),
+    list()
+  )
+  ch1 <- whep:::.tlcp_rpj_connected_chains(4L, 2L, 5L)
+  testthat::expect_identical(ch1[[1L]]$local_rows, c(2L, 4L))
+  testthat::expect_identical(ch1[[1L]]$edge_idx, 1L)
+  ch_multi <- whep:::.tlcp_rpj_connected_chains(
+    c(3L, 1L, 4L),
+    c(1L, 2L, 5L),
+    6L
+  )
+  testthat::expect_length(ch_multi, 2L)
+  testthat::expect_identical(ch_multi[[1L]]$local_rows, c(1L, 2L, 3L))
+  testthat::expect_identical(ch_multi[[2L]]$local_rows, c(4L, 5L))
+})
+
+testthat::test_that("reconcile_processing_chain validates every option, sd_rel, cbs, and coef bound", {
+  cbs <- .rpj_test_wheat_cbs()
+  coef <- .rpj_test_wheat_coef()
+
+  # max_outer_iter, outer_tol, and dots validation
+  testthat::expect_error(
+    reconcile_processing_chain(cbs, coef, max_outer_iter = 1.5),
+    "positive integer"
+  )
+  testthat::expect_error(
+    reconcile_processing_chain(cbs, coef, outer_tol = Inf),
+    "positive finite"
+  )
+  testthat::expect_error(
+    reconcile_processing_chain(
+      cbs,
+      coef,
+      10L,
+      1e-4,
+      "discrepancy",
+      "exact",
+      42
+    ),
+    "must be named"
+  )
+  testthat::expect_error(
+    reconcile_processing_chain(cbs, coef, damping = 1.5),
+    "damping"
+  )
+  testthat::expect_error(
+    reconcile_processing_chain(cbs, coef, coef_sd_rel = Inf),
+    "coef_sd_rel"
+  )
+  testthat::expect_error(
+    reconcile_processing_chain(cbs, coef, options = "bad"),
+    "named list"
+  )
+  testthat::expect_error(
+    reconcile_processing_chain(cbs, coef, options = list(0.1)),
+    "must be named"
+  )
+  testthat::expect_error(
+    reconcile_processing_chain(cbs, coef, options = list(bogus = 1)),
+    "Unknown option"
+  )
+  testthat::expect_error(
+    reconcile_processing_chain(
+      cbs,
+      coef,
+      options = list(discrepancy_rel_sd = 0)
+    ),
+    "discrepancy_rel_sd"
+  )
+  testthat::expect_error(
+    reconcile_processing_chain(cbs, coef, options = list(sd_floor = -1)),
+    "sd_floor"
+  )
+  testthat::expect_error(
+    reconcile_processing_chain(cbs, coef, options = list(mc_draws = 2.5)),
+    "mc_draws"
+  )
+  testthat::expect_error(
+    reconcile_processing_chain(cbs, coef, sd_rel = c(0.1)),
+    "sd_rel"
+  )
+  testthat::expect_error(
+    reconcile_processing_chain(cbs, coef, sd_rel = c(food = -0.1)),
+    "sd_rel"
+  )
+
+  # cbs_tbl schema errors: NA item_cbs_code, supply-only / use-only
+  cbs_na_id <- cbs
+  cbs_na_id$item_cbs_code[[1L]] <- NA_integer_
+  testthat::expect_error(
+    reconcile_processing_chain(cbs_na_id, coef),
+    "item_cbs_code"
+  )
+  testthat::expect_error(
+    reconcile_processing_chain(
+      tibble::tibble(item_cbs_code = 2511L, production = 100),
+      coef
+    ),
+    "supply column"
+  )
+
+  # coef_tbl schema and numeric bound errors
+  testthat::expect_error(
+    reconcile_processing_chain(
+      cbs,
+      tibble::tibble(item_cbs_code_processed = 2512L, conversion_factor = 0.7)
+    ),
+    "missing required column"
+  )
+  testthat::expect_error(
+    reconcile_processing_chain(
+      cbs,
+      tibble::tibble(
+        item_cbs_code_to_process = 2511L,
+        item_cbs_code_processed = 2512L
+      )
+    ),
+    "conversion_factor"
+  )
+  testthat::expect_error(
+    reconcile_processing_chain(
+      cbs,
+      tibble::tibble(
+        item_cbs_code_to_process = NA_integer_,
+        item_cbs_code_processed = 2512L,
+        conversion_factor = 0.78
+      )
+    ),
+    "must not contain NA"
+  )
+  testthat::expect_error(
+    reconcile_processing_chain(
+      cbs,
+      tibble::tibble(
+        item_cbs_code_to_process = 2511L,
+        item_cbs_code_processed = 2512L,
+        conversion_factor = 0.78,
+        coef_sd = -0.05
+      )
+    ),
+    "coef_sd"
+  )
+  testthat::expect_error(
+    reconcile_processing_chain(
+      cbs,
+      tibble::tibble(
+        item_cbs_code_to_process = 2511L,
+        item_cbs_code_processed = 2512L,
+        conversion_factor = 0.78,
+        coef_lower = -0.1
+      )
+    ),
+    "coef_lower"
+  )
+  testthat::expect_error(
+    reconcile_processing_chain(
+      cbs,
+      tibble::tibble(
+        item_cbs_code_to_process = 2511L,
+        item_cbs_code_processed = 2512L,
+        conversion_factor = 0.78,
+        coef_lower = 0.80,
+        coef_upper = 0.90
+      )
+    ),
+    "must lie within"
+  )
+})
