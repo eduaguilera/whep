@@ -102,6 +102,7 @@
 #' @examples
 #' read_admin_family(example = TRUE)
 read_admin_family <- function(families = NULL, example = FALSE) {
+  .admin_check_example(example)
   if (example) {
     return(.example_admin_family())
   }
@@ -111,6 +112,26 @@ read_admin_family <- function(families = NULL, example = FALSE) {
     purrr::map(.admin_family_read_one) |>
     purrr::compact()
   c(loaded, list(not_shipped = setdiff(aliases, names(loaded))))
+}
+
+.admin_check_example <- function(example) {
+  if (!rlang::is_bool(example)) {
+    cli::cli_abort("{.arg example} must be {.code TRUE} or {.code FALSE}.")
+  }
+  invisible(example)
+}
+
+.admin_as_tibble <- function(rows, arg = "rows") {
+  if (!is.data.frame(rows)) {
+    cli::cli_abort(
+      "{.arg {arg}} must be a data frame, not {.cls {class(rows)}}."
+    )
+  }
+  out <- tibble::new_tibble(
+    .subset(rows, seq_along(rows)),
+    nrow = nrow(rows)
+  )
+  whep_carry_access(out, rows)
 }
 
 # --- The one authority: every source this package recognises ------------
@@ -204,7 +225,12 @@ read_admin_family <- function(families = NULL, example = FALSE) {
 .admin_label_canonical <- function(labels) {
   labels <- as.character(labels)
   distinct <- unique(labels)
-  tolower(trimws(distinct))[match(labels, distinct)]
+  folded <- chartr(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "abcdefghijklmnopqrstuvwxyz",
+    trimws(distinct)
+  )
+  folded[match(labels, distinct)]
 }
 
 # The registry row each label resolves to, `NA` where it resolves to none.
@@ -307,10 +333,14 @@ read_admin_family <- function(families = NULL, example = FALSE) {
     return(NULL)
   }
   rows <- whep_read_file(alias)
-  if (is.null(rows) || nrow(rows) == 0) {
+  if (is.null(rows)) {
     return(NULL)
   }
-  .admin_family_check(tibble::as_tibble(rows), alias)
+  rows <- .admin_as_tibble(rows, arg = alias)
+  if (nrow(rows) == 0L) {
+    return(NULL)
+  }
+  .admin_family_check(rows, alias)
 }
 
 # The columns every family pin carries, in the shared reader shape that
@@ -360,28 +390,49 @@ read_admin_family <- function(families = NULL, example = FALSE) {
   )
 }
 
+.admin_check_single_alias <- function(alias) {
+  if (!is.character(alias) || length(alias) != 1L || is.na(alias)) {
+    cli::cli_abort(
+      "{.arg alias} must be a single non-missing declared source name.",
+      class = "whep_error_admin_unknown_source"
+    )
+  }
+  canonical <- .admin_source_of(alias)
+  if (is.na(canonical)) {
+    .admin_family_measure(alias)
+  }
+  canonical
+}
+
 # The family's full column set in reader-contract order, the measurement
 # column sitting where `value` sits in `read_admin_stats_nass()`'s output.
 .admin_family_shape <- function(alias) {
+  canonical <- .admin_check_single_alias(alias)
   columns <- .admin_family_columns()
-  append(columns, .admin_family_measure(alias), after = match("year", columns))
+  append(
+    columns,
+    .admin_family_measure(canonical),
+    after = match("year", columns)
+  )
 }
 
 .admin_family_check <- function(rows, alias) {
-  measure <- .admin_family_measure(alias)
+  canonical <- .admin_check_single_alias(alias)
+  rows <- .admin_as_tibble(rows, arg = canonical)
+  measure <- .admin_family_measure(canonical)
   columns <- .admin_family_columns()
   missing <- setdiff(c(columns, measure), names(rows))
-  if (length(missing) > 0) {
+  if (length(missing) > 0L) {
     cli::cli_abort(c(
-      "The {.val {alias}} pin is missing column{?s} {.field {missing}}.",
+      "The {.val {canonical}} pin is missing column{?s} {.field {missing}}.",
       i = "Every family pin carries {.field {columns}} plus
            {.field {measure}}."
     ))
   }
-  .admin_family_check_source(rows, alias)
-  .admin_family_check_consent(rows, alias)
-  .admin_family_check_columns(rows, alias)
-  .admin_family_check_bounds(rows, alias)
+  .admin_family_check_source(rows, canonical)
+  .admin_family_check_consent(rows, canonical)
+  .admin_family_check_columns(rows, canonical)
+  .admin_family_check_bounds(rows, canonical)
 }
 
 # WHICH family these rows belong to, read off the rows' OWN `source`
@@ -410,10 +461,16 @@ read_admin_family <- function(families = NULL, example = FALSE) {
 # decide for them is the alias-only gate this rule replaced. Every reader
 # and every family pin emits the column, so nothing legitimate lacks it.
 .admin_family_check_source <- function(rows, alias) {
+  canonical <- .admin_check_single_alias(alias)
+  if (!is.data.frame(rows)) {
+    cli::cli_abort(
+      "{.arg rows} must be a data frame, not {.cls {class(rows)}}."
+    )
+  }
   if (!rlang::has_name(rows, "source")) {
     cli::cli_abort(
       c(
-        "The rows served as {.val {alias}} carry no {.code source}
+        "The rows served as {.val {canonical}} carry no {.code source}
          column.",
         "x" = "Rows naming no producer cannot be resolved against the
                declared sources, and the name they were served under does
@@ -424,9 +481,20 @@ read_admin_family <- function(families = NULL, example = FALSE) {
       class = "whep_error_admin_family_source"
     )
   }
-  labels <- unique(rows$source)
+  src <- rows$source
+  if (!is.atomic(src) || !is.null(dim(src))) {
+    cli::cli_abort(
+      c(
+        "The rows served as {.val {canonical}} carry a non-atomic
+         {.field source} column (class {.cls {class(src)}}).",
+        "x" = "Every row must identify its producer with a scalar label."
+      ),
+      class = "whep_error_admin_family_source"
+    )
+  }
+  labels <- unique(src)
   resolved <- .admin_source_of(labels)
-  foreign <- is.na(resolved) | resolved != alias
+  foreign <- is.na(resolved) | resolved != canonical
   if (!any(foreign)) {
     return(invisible(NULL))
   }
@@ -434,7 +502,7 @@ read_admin_family <- function(families = NULL, example = FALSE) {
   declared <- .admin_source_registry()$source
   cli::cli_abort(
     c(
-      "The rows served as {.val {alias}} carry {length(offending)} foreign
+      "The rows served as {.val {canonical}} carry {length(offending)} foreign
        {.field source} label{?s}: {.val {offending}}.",
       "x" = "A pin ships the rows of the source it is served as and nothing
              else. A label naming another declared source, or naming none,
@@ -454,14 +522,29 @@ read_admin_family <- function(families = NULL, example = FALSE) {
 # the consent rule so that a `value` column still reports as the T23
 # breach it is rather than as an ordinary undeclared column.
 .admin_family_check_columns <- function(rows, alias) {
-  shape <- .admin_family_shape(alias)
-  extra <- setdiff(names(rows), shape)
+  canonical <- .admin_check_single_alias(alias)
+  shape <- .admin_family_shape(canonical)
+  nms <- names(rows)
+  dups <- unique(nms[duplicated(nms)])
+  if (length(dups) > 0L) {
+    cli::cli_abort(
+      c(
+        "The {.val {canonical}} pin carries {length(dups)} duplicated
+         column{?s}: {.field {dups}}.",
+        x = "A family pin must have unique column names; a duplicate
+             column hides values behind the first column of that name.",
+        i = "Declared: {.field {shape}}."
+      ),
+      class = "whep_error_admin_pin_columns"
+    )
+  }
+  extra <- setdiff(nms, shape)
   if (length(extra) == 0L) {
     return(rows)
   }
   cli::cli_abort(
     c(
-      "The {.val {alias}} pin carries {length(extra)} undeclared
+      "The {.val {canonical}} pin carries {length(extra)} undeclared
        column{?s}: {.field {extra}}.",
       x = "A family pin ships its declared shape and nothing else; an
            undeclared column is a measurement no rule on this path can
@@ -483,27 +566,52 @@ read_admin_family <- function(families = NULL, example = FALSE) {
 # its own. `NA` passes: it is a missing measurement, not a smuggled one,
 # and the assembled contract refuses a row left with none.
 .admin_family_check_bounds <- function(rows, alias) {
-  measure <- .admin_family_measure(alias)
+  canonical <- .admin_check_single_alias(alias)
+  measure <- .admin_family_measure(canonical)
+  if (!is.data.frame(rows) || !rlang::has_name(rows, measure)) {
+    cli::cli_abort(
+      c(
+        "The {.val {canonical}} pin carries no {.field {measure}} column.",
+        "i" = "A {.field share} is a finite number in [0, 1] and a
+               {.field value} a finite non-negative number."
+      ),
+      class = "whep_error_admin_pin_measure_bounds"
+    )
+  }
   x <- rows[[measure]]
   upper <- if (measure == "share") 1 else Inf
-  if (is.numeric(x)) {
-    has_bad <- any(is.nan(x)) ||
-      any(is.infinite(x)) ||
-      any(x < 0, na.rm = TRUE) ||
-      (measure == "share" && any(x > 1, na.rm = TRUE))
-    if (!has_bad) {
-      return(rows)
+  if (!is.numeric(x) || !is.null(dim(x))) {
+    found <- if (length(x) > 0L) x[[1L]] else NULL
+    x_msg <- if (length(x) > 0L) {
+      "First at row 1: {.val {found}} (class {.cls {class(x)}})."
+    } else {
+      "Column has class {.cls {class(x)}} with 0 rows."
     }
+    cli::cli_abort(
+      c(
+        "The {.val {canonical}} pin's {.field {measure}} column is not a
+         numeric vector.",
+        "x" = x_msg,
+        "i" = "A {.field share} is a finite number in [0, 1] and a
+               {.field value} a finite non-negative number; anything else
+               in that column is a quantity this family is not declared to
+               ship."
+      ),
+      class = "whep_error_admin_pin_measure_bounds"
+    )
+  }
+  has_bad <- any(is.nan(x)) ||
+    any(is.infinite(x)) ||
+    any(x < 0, na.rm = TRUE) ||
+    (measure == "share" && any(x > 1, na.rm = TRUE))
+  if (!has_bad) {
+    return(rows)
   }
   # `is.nan(x)` is tested on its own because `is.na(NaN)` is TRUE, so a
   # `!is.na(x)` guard alone lets a 0/0 artefact through as though it were a
   # missing measurement -- the same laundering this file refuses at the
   # assembled boundary.
-  offending <- if (!is.numeric(x)) {
-    rep(TRUE, length(x))
-  } else {
-    is.nan(x) | (!is.na(x) & (!is.finite(x) | x < 0 | x > upper))
-  }
+  offending <- is.nan(x) | (!is.na(x) & (!is.finite(x) | x < 0 | x > upper))
   if (!any(offending)) {
     return(rows)
   }
@@ -511,7 +619,7 @@ read_admin_family <- function(families = NULL, example = FALSE) {
   found <- x[[first]]
   cli::cli_abort(
     c(
-      "The {.val {alias}} pin's {.field {measure}} column carries
+      "The {.val {canonical}} pin's {.field {measure}} column carries
        {sum(offending)} value{?s} that {?is/are} not a {measure}.",
       "x" = "First at row {first}: {.val {found}} (class
              {.cls {class(x)}}).",
@@ -534,10 +642,11 @@ read_admin_family <- function(families = NULL, example = FALSE) {
 # family. Before it did, this rule was asked about whichever family the
 # caller named while the rows were another's.
 .admin_family_check_consent <- function(rows, alias) {
-  if (alias %in% .admin_family_shares_only() && "value" %in% names(rows)) {
+  canonical <- .admin_check_single_alias(alias)
+  if (canonical %in% .admin_family_shares_only() && "value" %in% names(rows)) {
     cli::cli_abort(
       c(
-        "The {.val {alias}} pin carries a {.field value} column.",
+        "The {.val {canonical}} pin carries a {.field value} column.",
         x = "That family is consented as derived shares only (T23,
              2026-09-02); source values must not be redistributed.",
         i = "Rebuild the pin with
@@ -683,6 +792,7 @@ read_admin_family <- function(families = NULL, example = FALSE) {
 #' @examples
 #' read_admin_shares(example = TRUE)
 read_admin_shares <- function(example = FALSE) {
+  .admin_check_example(example)
   if (example) {
     ex <- .example_admin_shares()
     ex$shares$treatment_value <- .admin_treatment_value_of(ex$shares$source)
@@ -733,10 +843,15 @@ read_admin_shares <- function(example = FALSE) {
     return(admin_shares_prototype())
   }
   rows <- whep_read_file(.admin_shares_alias())
-  if (is.null(rows) || nrow(rows) == 0L) {
+  if (is.null(rows)) {
     return(admin_shares_prototype())
   }
-  .admin_shares_check_pin(tibble::as_tibble(rows))
+  rows_in <- rows
+  rows <- .admin_as_tibble(rows, arg = .admin_shares_alias())
+  if (nrow(rows) == 0L) {
+    return(whep_carry_access(admin_shares_prototype(), rows_in))
+  }
+  .admin_shares_check_pin(rows)
 }
 
 # The schema is proved first, so that a pin missing a column fails on the
@@ -755,6 +870,8 @@ read_admin_shares <- function(example = FALSE) {
   rows,
   manifest = .admin_shares_manifest()
 ) {
+  rows_in <- rows
+  rows <- .admin_as_tibble(rows, arg = .admin_shares_alias())
   rows <- .admin_fill_added_columns(rows)
   assert_table_schema(rows, .admin_shares_pin_schema(), arg = "admin-shares")
   .admin_shares_check_unresolved(rows)
@@ -764,10 +881,12 @@ read_admin_shares <- function(example = FALSE) {
   .admin_shares_check_identity(rows)
   u_src <- unique(rows$source)
   .admin_shares_check_declared(rows, .u_src = u_src)
+  .admin_check_canon_keys(rows, u_src)
   .admin_shares_check_consent(
     rows,
     manifest,
     .declared_checked = TRUE,
+    .identity_checked = TRUE,
     .u_src = u_src
   )
   .admin_shares_check_measure(
@@ -776,7 +895,21 @@ read_admin_shares <- function(example = FALSE) {
     .identity_checked = TRUE,
     .u_src = u_src
   )
-  rows
+  whep_carry_access(rows, rows_in)
+}
+
+.admin_check_canon_keys <- function(rows, u_src) {
+  if (length(u_src) <= length(unique(.admin_source_of(u_src)))) {
+    return(invisible(NULL))
+  }
+  canon_rows <- rows
+  canon_rows$source <- .admin_source_of(rows$source)
+  assert_table_schema(
+    canon_rows,
+    .admin_shares_pin_schema(),
+    arg = "admin-shares"
+  )
+  invisible(NULL)
 }
 
 # --- Which source a row belongs to ------------------------------------
@@ -817,19 +950,27 @@ read_admin_shares <- function(example = FALSE) {
 # this rule is about the producer named and not about the spelling, which
 # the family rules judge on their own.
 .admin_shares_check_identity <- function(rows) {
-  src <- rows$source
-  sid <- rows$source_id
+  src <- .admin_column(rows, "source", NA_character_)
+  sid <- .admin_column(rows, "source_id", NA_character_)
   if (identical(src, sid)) {
     return(invisible(NULL))
   }
-  same <- src == sid
-  if (!anyNA(same) && all(same)) {
+  if (!is.character(src)) {
+    src <- as.character(src)
+  }
+  if (!is.character(sid)) {
+    sid <- as.character(sid)
+  }
+  both_na <- is.na(src) & is.na(sid)
+  same <- !is.na(src) & !is.na(sid) & src == sid
+  if (all(same | both_na)) {
     return(invisible(NULL))
   }
-  diff_idx <- which(is.na(same) | !same)
-  split_sub <- .admin_label_canonical(src[diff_idx]) !=
-    .admin_label_canonical(sid[diff_idx])
-  split_sub <- !is.na(split_sub) & split_sub
+  diff_idx <- which(!(same | both_na))
+  c_src <- .admin_label_canonical(src[diff_idx])
+  c_sid <- .admin_label_canonical(sid[diff_idx])
+  split_sub <- xor(is.na(c_src), is.na(c_sid)) |
+    (!is.na(c_src) & !is.na(c_sid) & c_src != c_sid)
   if (!any(split_sub)) {
     return(invisible(NULL))
   }
@@ -853,7 +994,8 @@ read_admin_shares <- function(example = FALSE) {
 }
 
 .admin_shares_check_unresolved <- function(rows) {
-  resolved <- !is.na(rows$level_polity_code)
+  pol <- .admin_column(rows, "level_polity_code", NA_character_)
+  resolved <- !is.na(pol)
   if (!any(resolved)) {
     return(invisible(NULL))
   }
@@ -862,7 +1004,7 @@ read_admin_shares <- function(example = FALSE) {
     c(
       "The {.val {alias}} pin carries {sum(resolved)} resolved
        {.field level_polity_code} value{?s}.",
-      "x" = "For example {.val {rows$level_polity_code[resolved][[1L]]}}.",
+      "x" = "For example {.val {pol[resolved][[1L]]}}.",
       "i" = "The pin is keyed source-natively so that resolution is redone
              on every load; a frozen polity code would age against
              {.val polities} with nothing to warn about it.",
@@ -897,7 +1039,7 @@ read_admin_shares <- function(example = FALSE) {
   labels <- if (identical(src, sid)) {
     u_src
   } else {
-    unique(c(u_src, unique(sid)))
+    unique(c(as.character(u_src), as.character(unique(sid))))
   }
   undeclared <- labels[is.na(.admin_registry_match(labels))]
   if (length(undeclared) == 0L) {
@@ -931,17 +1073,21 @@ read_admin_shares <- function(example = FALSE) {
   rows,
   manifest = .admin_shares_manifest(),
   .declared_checked = FALSE,
+  .identity_checked = FALSE,
   .u_src = NULL
 ) {
   if (!.declared_checked) {
     .admin_shares_check_declared(rows, .u_src = .u_src)
   }
-  u_src <- if (is.null(.u_src)) {
-    unique(.admin_column(rows, "source", NA_character_))
+  src <- .admin_column(rows, "source", NA_character_)
+  sid <- .admin_column(rows, "source_id", NA_character_)
+  u_src <- if (is.null(.u_src)) unique(src) else .u_src
+  labels <- if (.identity_checked || identical(src, sid)) {
+    u_src
   } else {
-    .u_src
+    unique(c(as.character(u_src), as.character(unique(sid))))
   }
-  named <- .admin_source_of(u_src)
+  named <- .admin_source_of(labels)
   ungranted <- setdiff(
     intersect(unique(named), .admin_consented_sources()),
     .admin_shares_consented(manifest)
@@ -973,7 +1119,12 @@ read_admin_shares <- function(example = FALSE) {
 # to the same file. `"admin-shares"` is not in the registry at all, so it
 # is refused as undeclared before it ever reaches this.
 .admin_shares_consented <- function(manifest) {
-  intersect(manifest$alias, .admin_consented_sources())
+  if (!is.data.frame(manifest) || !rlang::has_name(manifest, "alias")) {
+    cli::cli_abort(
+      "{.arg manifest} must be a data frame with an {.field alias} column."
+    )
+  }
+  intersect(as.character(manifest$alias), .admin_consented_sources())
 }
 
 # The T23 boundary at the seam the assembled pin creates. The family read
@@ -1054,13 +1205,15 @@ read_admin_shares <- function(example = FALSE) {
 # than folded into the canonical form the rule matched it by.
 .admin_offending_labels <- function(rows, offending) {
   sort(unique(c(
-    .admin_column(rows, "source", NA_character_)[offending],
-    .admin_column(rows, "source_id", NA_character_)[offending]
+    as.character(.admin_column(rows, "source", NA_character_)[offending]),
+    as.character(.admin_column(rows, "source_id", NA_character_)[offending])
   )))
 }
 
 .abort_shares_only_values <- function(rows, in_family) {
-  offending <- in_family & !is.na(rows$value)
+  val <- .admin_column(rows, "value", NA_real_)
+  is_nan <- if (is.numeric(val)) is.nan(val) else rep(FALSE, length(val))
+  offending <- in_family & (!is.na(val) | is_nan)
   if (!any(offending)) {
     return(invisible(NULL))
   }
@@ -1084,7 +1237,8 @@ read_admin_shares <- function(example = FALSE) {
 }
 
 .abort_valueless_family <- function(rows, in_family) {
-  offending <- in_family & is.na(rows$value)
+  val <- .admin_column(rows, "value", NA_real_)
+  offending <- in_family & is.na(val)
   if (!any(offending)) {
     return(invisible(NULL))
   }
@@ -1120,32 +1274,34 @@ read_admin_shares <- function(example = FALSE) {
   tibble::as_tibble(utils::read.csv(path, stringsAsFactors = FALSE))
 }
 
-# `as.character()` around each `ifelse()`: with every family present,
-# `absent` is `character(0)` and `ifelse()` returns `logical(0)`, which
-# would give the zero-row report two logical columns and a shape its
-# callers cannot bind to.
 .admin_shares_excluded <- function(rows, manifest = .admin_shares_manifest()) {
+  if (!is.data.frame(rows)) {
+    cli::cli_abort(
+      "{.arg rows} must be a data frame, not {.cls {class(rows)}}."
+    )
+  }
   # `.admin_families_named()`, not `unique(rows$source)`: the report has to
   # agree with the gate about which families are in the pin, or a family
   # present under a perturbed label is reported as absent.
   absent <- setdiff(.admin_family_aliases(), .admin_families_named(rows))
   if (nrow(rows) == 0L) {
-    return(.admin_shares_unread(absent))
+    return(whep_carry_access(.admin_shares_unread(absent), rows))
   }
   granted <- absent %in% .admin_shares_consented(manifest)
-  tibble::tibble(
+  out <- tibble::tibble(
     source = absent,
-    reason = as.character(
-      ifelse(granted, "no_rows_in_pin", "no_consent_manifest_row")
+    reason = dplyr::if_else(
+      granted,
+      "no_rows_in_pin",
+      "no_consent_manifest_row"
     ),
-    detail = as.character(
-      ifelse(
-        granted,
-        .admin_shares_absence(absent),
-        "absent from inst/extdata/admin_stats_pins_manifest.csv"
-      )
+    detail = dplyr::if_else(
+      granted,
+      .admin_shares_absence(absent),
+      "absent from inst/extdata/admin_stats_pins_manifest.csv"
     )
   )
+  whep_carry_access(out, rows, manifest)
 }
 
 # No pin was read, so no family was read and filtered:
