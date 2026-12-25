@@ -23,7 +23,7 @@
 # No litterfall coefficient is applied: production minus grazing IS the mass
 # returned.
 
-#' Build grassland and natural-land soil carbon inputs from LPJmL.
+#' Build grassland and natural-land soil carbon inputs from LPJmL
 #'
 #' @description
 #' Assemble the carbon returned to soil under grassland and natural vegetation
@@ -138,95 +138,6 @@
 #'   the fourteen natural PFTs are not woody and carry 28.1% of natural
 #'   production at 2010. Falls back to `"woody"`, with a warning, when the
 #'   net-carbon layer has no `woody_share` column.
-#' # Which grassland hectares the grazing excreta is divided by
-#'
-#' The excreta carbon is a polity total, so it becomes a per-hectare density by
-#' division, and `excreta_area_basis` picks the hectares to divide by. It
-#' matters because the density is charged only to cells where LPJmL wrote a
-#' grassland stand, while the divisor has always been the polity's **whole**
-#' LUH2 grassland area, and [build_carbon_balance()] then multiplies the
-#' density by the LUH2 grassland area of each charged cell. Whatever the
-#' uncharged hectares would have received is therefore lost.
-#'
-#' Measured on the `lpjml-grass-natural-net-c` pin against
-#' [read_luh2_landuse()], the cells with a grassland stand hold 98.6% of the
-#' LUH2 grassland area at 2010 (98.4% at 1960, 98.6% at 2020), leaving 46.6 Mha
-#' uncharged at 2010. How much excreta carbon that loses depends on where the
-#' herds are: 1.4% if excreta is proportional to grassland area, 13.8% under an
-#' equal-carbon-per-polity probe, because the shortfall is concentrated in
-#' small polities — 101 of 188 lose more than 1%, 53 more than 10%, 7 more than
-#' half, and 13 (islands and city states, each under 0.01 Mha of grassland)
-#' have no grassland stand at all and lose everything. The reverse gap is
-#' negligible: 6 of 42,391 grassland cell-rows at 2010 have no LUH2 grassland
-#' row.
-#'
-#' The three bases are alternatives, not fallbacks, and the chosen one is
-#' recorded in `method_excreta_area`:
-#'
-#' - `"luh2_grassland"` (default, the published behaviour): divide by the
-#'   polity's whole LUH2 grassland area. Does **not** conserve the polity's
-#'   excreta carbon whenever a grassland hectare carries no LPJmL stand.
-#' - `"charged_grassland"`: divide by the LUH2 grassland area of the cells the
-#'   density is actually charged to, so every polity that has a grassland stand
-#'   keeps its whole excreta carbon by construction. Raises the density on
-#'   those cells by the reciprocal of the coverage above (1.4% globally on an
-#'   area weighting, up to 17x in the worst measured polity) and leaves the
-#'   uncovered hectares at zero, as they already are for net primary
-#'   production. A polity with no grassland stand anywhere still loses all of
-#'   its excreta — there is nowhere to charge it — which on the probe above is
-#'   13 polities and 6.9% of the carbon.
-#' - `"luh2_all_grassland"`: keep the whole-area divisor and emit a grassland
-#'   row for every LUH2 grassland cell instead, carrying zero net primary
-#'   production where LPJmL has no stand (4,117 extra rows at 2010, 8.8% more
-#'   grassland rows). The only basis that conserves the excreta carbon
-#'   globally, and it keeps the original spatial spread, at the cost of
-#'   grassland rows in cells the LPJmL run does not simulate as grassland.
-#'
-#' Dividing by the LPJmL grassland **stand** area is deliberately not offered.
-#' It would conserve nothing under the area basis [build_carbon_balance()]
-#' actually uses, and it would buy little: measured at 1901 the stand area and
-#' the LUH2 grassland area agree to a median 0.1% per cell (95.5% of shared
-#' cells within 10%, global totals 1560.5 against 1576.0 Mha), because WHEP's
-#' LPJmL land-use forcing is itself LUH2-derived.
-#'
-#' # Which grassland hectares the grazing removal is divided by
-#'
-#' `grazed_area_basis` is the same question for the flux that leaves the
-#' grassland. WHEP's grass intake is a polity total too, so it also becomes a
-#' density by division and is also charged only to cells with an LPJmL
-#' grassland stand. Under the default divisor the polity's grassland gives up
-#' the coverage share of what its herd ate, and the rest is grazed off nothing.
-#'
-#' The coverage is the same one measured for the excreta above: 98.6% of the
-#' LUH2 grassland area globally at 2010, but 0.68 for Greece, 0.77 for Somalia,
-#' 0.82 for Indonesia and 0.87 for the United Kingdom. Weighting each polity by
-#' LPJmL's own grazing removal as a stand-in for WHEP's intake (1,100 Tg C at
-#' 2010, against the 1,188 Tg C the SOC branch reports at 2020), 1.8% of the
-#' grazed carbon is removed from nothing; 50 of 175 polities lose more than 1%
-#' of their grassland carbon input to the choice and 11 more than 5%.
-#'
-#' The two bases are alternatives, not fallbacks, and the chosen one is
-#' recorded in `method_grazed_area`:
-#'
-#' - `"luh2_grassland"` (default, the published behaviour): divide by the
-#'   polity's whole LUH2 grassland area. The density on a charged cell is then
-#'   the polity's true mean grazing pressure, but the polity gives up less
-#'   carbon than its herd ate.
-#' - `"charged_grassland"`: divide by the LUH2 grassland area of the cells the
-#'   density is charged to, so the grassland gives up exactly the carbon the
-#'   herd removed. The cost is that the whole national herd is then charged to
-#'   the modelled subset of the pasture, raising the removal density there by
-#'   the reciprocal of the coverage (1.46x for Greece, 1.29x for Somalia).
-#'
-#' The two are not a strict improvement on one another, which is why the
-#' default is unchanged: the first conserves the per-hectare density, the
-#' second conserves the mass. On the probe above, switching lowers the global
-#' grassland plant carbon input by 20.2 Tg C at 2010 (-0.13%; -0.13% at 1960
-#' and -0.14% at 2020) and by up to 8.2% for a single polity. Neither basis
-#' reaches the uncovered hectares themselves: [build_carbon_balance()] gives
-#' them a grassland pool with a zero carbon input, which is the larger defect
-#' of the two and is tracked separately (whep#1146).
-#'
 #' @param resolution `"grid"` (default, per cell and class) or `"polity"`
 #'   (aggregated to `area_code`, area-weighting the per-hectare densities).
 #' @param years Optional integer vector of calendar years to keep. `NULL`
@@ -272,6 +183,91 @@
 #'   `c_input_mgc_ha_yr`, `humified_fraction`, `method_c_input`,
 #'   `method_excreta_area` and `method_grazed_area`, for `land_use` in
 #'   `"grassland"` and `"natural"`, plus the polity columns below.
+#' @section Which grassland hectares the grazing excreta is divided by:
+#' The excreta carbon is a polity total, so it becomes a per-hectare density by
+#' division, and `excreta_area_basis` picks the hectares to divide by. It
+#' matters because the density is charged only to cells where LPJmL wrote a
+#' grassland stand, while the divisor has always been the polity's **whole**
+#' LUH2 grassland area, and [build_carbon_balance()] then multiplies the
+#' density by the LUH2 grassland area of each charged cell. Whatever the
+#' uncharged hectares would have received is therefore lost.
+#'
+#' Measured on the `lpjml-grass-natural-net-c` pin against
+#' [read_luh2_landuse()], the cells with a grassland stand hold 98.6% of the
+#' LUH2 grassland area at 2010 (98.4% at 1960, 98.6% at 2020), leaving 46.6 Mha
+#' uncharged at 2010. How much excreta carbon that loses depends on where the
+#' herds are: 1.4% if excreta is proportional to grassland area, 13.8% under an
+#' equal-carbon-per-polity probe, because the shortfall is concentrated in
+#' small polities -- 101 of 188 lose more than 1%, 53 more than 10%, 7 more than
+#' half, and 13 (islands and city states, each under 0.01 Mha of grassland)
+#' have no grassland stand at all and lose everything. The reverse gap is
+#' negligible: 6 of 42,391 grassland cell-rows at 2010 have no LUH2 grassland
+#' row.
+#'
+#' The three bases are alternatives, not fallbacks, and the chosen one is
+#' recorded in `method_excreta_area`:
+#'
+#' - `"luh2_grassland"` (default, the published behaviour): divide by the
+#'   polity's whole LUH2 grassland area. Does **not** conserve the polity's
+#'   excreta carbon whenever a grassland hectare carries no LPJmL stand.
+#' - `"charged_grassland"`: divide by the LUH2 grassland area of the cells the
+#'   density is actually charged to, so every polity that has a grassland stand
+#'   keeps its whole excreta carbon by construction. Raises the density on
+#'   those cells by the reciprocal of the coverage above (1.4% globally on an
+#'   area weighting, up to 17x in the worst measured polity) and leaves the
+#'   uncovered hectares at zero, as they already are for net primary
+#'   production. A polity with no grassland stand anywhere still loses all of
+#'   its excreta -- there is nowhere to charge it -- which on the probe above
+#'   is 13 polities and 6.9% of the carbon.
+#' - `"luh2_all_grassland"`: keep the whole-area divisor and emit a grassland
+#'   row for every LUH2 grassland cell instead, carrying zero net primary
+#'   production where LPJmL has no stand (4,117 extra rows at 2010, 8.8% more
+#'   grassland rows). The only basis that conserves the excreta carbon
+#'   globally, and it keeps the original spatial spread, at the cost of
+#'   grassland rows in cells the LPJmL run does not simulate as grassland.
+#'
+#' Dividing by the LPJmL grassland **stand** area is deliberately not offered.
+#' It would conserve nothing under the area basis [build_carbon_balance()]
+#' actually uses, and it would buy little: measured at 1901 the stand area and
+#' the LUH2 grassland area agree to a median 0.1% per cell (95.5% of shared
+#' cells within 10%, global totals 1560.5 against 1576.0 Mha), because WHEP's
+#' LPJmL land-use forcing is itself LUH2-derived.
+#' @section Which grassland hectares the grazing removal is divided by:
+#' `grazed_area_basis` is the same question for the flux that leaves the
+#' grassland. WHEP's grass intake is a polity total too, so it also becomes a
+#' density by division and is also charged only to cells with an LPJmL
+#' grassland stand. Under the default divisor the polity's grassland gives up
+#' the coverage share of what its herd ate, and the rest is grazed off nothing.
+#'
+#' The coverage is the same one measured for the excreta above: 98.6% of the
+#' LUH2 grassland area globally at 2010, but 0.68 for Greece, 0.77 for Somalia,
+#' 0.82 for Indonesia and 0.87 for the United Kingdom. Weighting each polity by
+#' LPJmL's own grazing removal as a stand-in for WHEP's intake (1,100 Tg C at
+#' 2010, against the 1,188 Tg C the SOC branch reports at 2020), 1.8% of the
+#' grazed carbon is removed from nothing; 50 of 175 polities lose more than 1%
+#' of their grassland carbon input to the choice and 11 more than 5%.
+#'
+#' The two bases are alternatives, not fallbacks, and the chosen one is
+#' recorded in `method_grazed_area`:
+#'
+#' - `"luh2_grassland"` (default, the published behaviour): divide by the
+#'   polity's whole LUH2 grassland area. The density on a charged cell is then
+#'   the polity's true mean grazing pressure, but the polity gives up less
+#'   carbon than its herd ate.
+#' - `"charged_grassland"`: divide by the LUH2 grassland area of the cells the
+#'   density is charged to, so the grassland gives up exactly the carbon the
+#'   herd removed. The cost is that the whole national herd is then charged to
+#'   the modelled subset of the pasture, raising the removal density there by
+#'   the reciprocal of the coverage (1.46x for Greece, 1.29x for Somalia).
+#'
+#' The two are not a strict improvement on one another, which is why the
+#' default is unchanged: the first conserves the per-hectare density, the
+#' second conserves the mass. On the probe above, switching lowers the global
+#' grassland plant carbon input by 20.2 Tg C at 2010 (-0.13%; -0.13% at 1960
+#' and -0.14% at 2020) and by up to 8.2% for a single polity. Neither basis
+#' reaches the uncovered hectares themselves: [build_carbon_balance()] gives
+#' them a grassland pool with a zero carbon input, which is the larger defect
+#' of the two and is tracked separately (whep#1146).
 #' @inheritSection whep_polity_columns Polity columns
 #' @source LPJmL run net primary production and harvested carbon; grassland and
 #'   natural carbon inputs per the WHEP historical carbon-balance design.

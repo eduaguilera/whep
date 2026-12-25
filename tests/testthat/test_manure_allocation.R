@@ -576,3 +576,319 @@ test_that("the join guards leave a keyed layer, no layer and zero caps alone", {
     whep::allocate_manure_to_land(grazing_only, list(crops = .toy_crops()))
   )
 })
+
+# ---- whep#391: split_fates explicit multi-fate residual allocation ----------
+
+test_that("split_fates partitions residual across all 4 fates and conserves mass", {
+  tiny <- .toy_crops()
+  tiny$crop_n_cap <- c(10, 10) # *1.2 -> 24 t crop cap; collected 110 -> 86 t residual
+  shares <- c(
+    cropland = 0.25,
+    grassland = 0.20,
+    forest_natural = 0.35,
+    disposal = 0.20
+  )
+
+  res <- suppressWarnings(whep::allocate_manure_to_land(
+    .toy_applied_multitype(),
+    list(crops = tiny),
+    options = list(
+      disposal_method = "split_fates",
+      residual_fate_shares = shares
+    )
+  ))
+
+  expect_true(all(res$disposal_method == "split_fates"))
+  expect_setequal(
+    unique(res$land_use),
+    c("Cropland", "Grassland", "Forest_Natural", "Disposal")
+  )
+
+  # Exact conservation of N, C, VS overall and per manure_type (< 1e-12).
+  expect_equal(sum(res$applied_n), 130, tolerance = 1e-12)
+  expect_equal(sum(res$applied_c), 1450, tolerance = 1e-12)
+  expect_equal(sum(res$applied_vs), 70, tolerance = 1e-12)
+  by_mt <- dplyr::summarise(
+    res,
+    n = sum(.data$applied_n),
+    .by = "manure_type"
+  )
+  expect_equal(by_mt$n[by_mt$manure_type == "Solid"], 80, tolerance = 1e-12)
+  expect_equal(by_mt$n[by_mt$manure_type == "Liquid"], 30, tolerance = 1e-12)
+  expect_equal(by_mt$n[by_mt$manure_type == "Excreta"], 20, tolerance = 1e-12)
+
+  # Over-cap rows carry exact shares of the 86 t residual, with over_cap = TRUE.
+  over <- dplyr::filter(res, .data$over_cap)
+  expect_true(all(over$source_stream == "collected"))
+  expect_true(all(is.na(over$crop)))
+  over_by_lu <- dplyr::summarise(
+    over,
+    n = sum(.data$applied_n),
+    .by = "land_use"
+  )
+  expect_equal(
+    over_by_lu$n[over_by_lu$land_use == "Cropland"],
+    86 * 0.25,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    over_by_lu$n[over_by_lu$land_use == "Grassland"],
+    86 * 0.20,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    over_by_lu$n[over_by_lu$land_use == "Forest_Natural"],
+    86 * 0.35,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    over_by_lu$n[over_by_lu$land_use == "Disposal"],
+    86 * 0.20,
+    tolerance = 1e-12
+  )
+
+  # Mass reconciliation ledger separates agricultural from non-agricultural fates.
+  ledger <- whep::summarize_manure_fates(
+    res,
+    field_available = .toy_applied_multitype()
+  )
+  expect_equal(ledger$cropland_n, 24 + 86 * 0.25, tolerance = 1e-12)
+  expect_equal(ledger$grassland_n, 20 + 86 * 0.20, tolerance = 1e-12)
+  expect_equal(ledger$forest_natural_n, 86 * 0.35, tolerance = 1e-12)
+  expect_equal(ledger$disposal_n, 86 * 0.20, tolerance = 1e-12)
+  expect_equal(ledger$unallocated_n, 0, tolerance = 1e-12)
+  expect_equal(ledger$ag_n, 24 + 20 + 86 * 0.45, tolerance = 1e-12)
+  expect_equal(ledger$non_ag_n, 86 * 0.55, tolerance = 1e-12)
+  expect_equal(
+    ledger$ag_n + ledger$non_ag_n,
+    ledger$field_available_n,
+    tolerance = 1e-12
+  )
+  expect_equal(ledger$reconciliation_diff_n, 0, tolerance = 1e-12)
+  expect_equal(ledger$field_available_diff_n, 0, tolerance = 1e-12)
+  expect_true(ledger$balanced)
+  expect_equal(ledger$over_cap_n, 86, tolerance = 1e-12)
+  expect_equal(ledger$ag_c + ledger$non_ag_c, 1450, tolerance = 1e-12)
+  expect_equal(ledger$ag_vs + ledger$non_ag_vs, 70, tolerance = 1e-12)
+})
+
+test_that("split_fates with cropland = 1 matches over_apply_local exactly", {
+  tiny <- .toy_crops()
+  tiny$crop_n_cap <- c(10, 10)
+  ref <- suppressWarnings(whep::allocate_manure_to_land(
+    .toy_applied_multitype(),
+    list(crops = tiny),
+    options = list(disposal_method = "over_apply_local")
+  ))
+  split <- suppressWarnings(whep::allocate_manure_to_land(
+    .toy_applied_multitype(),
+    list(crops = tiny),
+    options = list(
+      disposal_method = "split_fates",
+      residual_fate_shares = c(cropland = 1)
+    )
+  ))
+  expect_identical(
+    dplyr::select(ref, -"disposal_method"),
+    dplyr::select(split, -"disposal_method")
+  )
+})
+
+test_that("split_fates omits zero-share fates and is invariant to key order", {
+  tiny <- .toy_crops()
+  tiny$crop_n_cap <- c(10, 10)
+  a <- suppressWarnings(whep::allocate_manure_to_land(
+    .toy_applied(),
+    list(crops = tiny),
+    options = list(
+      disposal_method = "split_fates",
+      residual_fate_shares = c(
+        forest_natural = 0.6,
+        disposal = 0.4,
+        cropland = 0,
+        grassland = 0
+      )
+    )
+  ))
+  b <- suppressWarnings(whep::allocate_manure_to_land(
+    .toy_applied(),
+    list(crops = tiny),
+    options = list(
+      disposal_method = "split_fates",
+      residual_fate_shares = c(disposal = 0.4, forest_natural = 0.6)
+    )
+  ))
+  expect_identical(a, b)
+  over <- dplyr::filter(a, .data$over_cap)
+  expect_setequal(unique(over$land_use), c("Forest_Natural", "Disposal"))
+  expect_equal(sum(a$applied_n), 130, tolerance = 1e-12)
+})
+
+test_that("split_fates with zero residual emits no over_cap rows", {
+  loose <- .toy_crops()
+  loose$crop_n_cap <- c(500, 500)
+  res <- whep::allocate_manure_to_land(
+    .toy_applied(),
+    list(crops = loose),
+    options = list(
+      disposal_method = "split_fates",
+      residual_fate_shares = c(forest_natural = 0.5, disposal = 0.5)
+    )
+  )
+  expect_false(any(res$over_cap))
+  expect_false(any(res$land_use %in% c("Forest_Natural", "Disposal")))
+  expect_equal(sum(res$applied_n), 130, tolerance = 1e-12)
+})
+
+test_that("split_fates validation guards abort with typed condition classes", {
+  # Missing residual_fate_shares (no silent default forest share).
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      .toy_gridded(),
+      options = list(disposal_method = "split_fates")
+    ),
+    class = "whep_manure_fate_shares_missing"
+  )
+  # Negative, NA, Inf, or non-numeric values.
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      .toy_gridded(),
+      options = list(
+        disposal_method = "split_fates",
+        residual_fate_shares = c(cropland = 1.2, forest_natural = -0.2)
+      )
+    ),
+    class = "whep_manure_fate_shares_values"
+  )
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      .toy_gridded(),
+      options = list(
+        disposal_method = "split_fates",
+        residual_fate_shares = c(cropland = 0.5, forest_natural = NA_real_)
+      )
+    ),
+    class = "whep_manure_fate_shares_values"
+  )
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      .toy_gridded(),
+      options = list(
+        disposal_method = "split_fates",
+        residual_fate_shares = numeric()
+      )
+    ),
+    class = "whep_manure_fate_shares_values"
+  )
+  # Sum != 1 beyond 1e-9.
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      .toy_gridded(),
+      options = list(
+        disposal_method = "split_fates",
+        residual_fate_shares = c(cropland = 0.5, forest_natural = 0.4)
+      )
+    ),
+    class = "whep_manure_fate_shares_sum"
+  )
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      .toy_gridded(),
+      options = list(
+        disposal_method = "split_fates",
+        residual_fate_shares = c(cropland = 0.5, forest_natural = 0.5 + 1e-8)
+      )
+    ),
+    class = "whep_manure_fate_shares_sum"
+  )
+  # Unknown, unnamed, blank, or duplicate fate names.
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      .toy_gridded(),
+      options = list(
+        disposal_method = "split_fates",
+        residual_fate_shares = c(cropland = 0.5, forest = 0.5)
+      )
+    ),
+    class = "whep_manure_fate_shares_names"
+  )
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      .toy_gridded(),
+      options = list(
+        disposal_method = "split_fates",
+        residual_fate_shares = c(0.5, 0.5)
+      )
+    ),
+    class = "whep_manure_fate_shares_names"
+  )
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      .toy_gridded(),
+      options = list(
+        disposal_method = "split_fates",
+        residual_fate_shares = c(cropland = 0.5, cropland = 0.5)
+      )
+    ),
+    class = "whep_manure_fate_shares_names"
+  )
+  # Supplying residual_fate_shares under another disposal_method aborts.
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      .toy_gridded(),
+      options = list(
+        disposal_method = "over_apply_local",
+        residual_fate_shares = c(cropland = 0.5, forest_natural = 0.5)
+      )
+    ),
+    class = "whep_manure_fate_shares_unused"
+  )
+})
+
+test_that("summarize_manure_fates detects dropped mass and guards invalid inputs", {
+  tiny <- .toy_crops()
+  tiny$crop_n_cap <- c(10, 10)
+  res <- suppressWarnings(whep::allocate_manure_to_land(
+    .toy_applied(),
+    list(crops = tiny),
+    options = list(
+      disposal_method = "split_fates",
+      residual_fate_shares = c(forest_natural = 0.6, disposal = 0.4)
+    )
+  ))
+
+  # Dropping non-ag rows breaks reconciliation against field_available.
+  dropped <- dplyr::filter(res, .data$land_use != "Forest_Natural")
+  chk <- whep::summarize_manure_fates(
+    dropped,
+    group_by = NULL,
+    field_available = .toy_applied()
+  )
+  expect_false(chk$balanced)
+  expect_equal(chk$field_available_diff_n, -86 * 0.6, tolerance = 1e-12)
+
+  # Unknown land_use aborts with typed class.
+  rogue <- dplyr::mutate(res, land_use = "Wetland")
+  expect_error(
+    whep::summarize_manure_fates(rogue),
+    class = "whep_manure_fate_unknown_land_use"
+  )
+  expect_error(
+    whep::summarize_manure_fates(res, group_by = "nonexistent"),
+    "group_by"
+  )
+  expect_error(
+    whep::summarize_manure_fates(res, tol = -1),
+    "tol"
+  )
+})

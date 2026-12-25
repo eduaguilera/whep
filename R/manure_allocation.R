@@ -31,16 +31,24 @@
 #'   (`"area_x_receptivity"` default, or `"crop_n_demand"`), `cap_method`
 #'   (`"potential_uptake"` default, `"realised_removal"`, or `"fixed_ceiling"`),
 #'   `f_n_tolerance` (default 1.2, applied to the uptake-based caps),
-#'   `fixed_ceiling_kg_ha` (default 170, EU Nitrates) and `disposal_method`
-#'   (`"over_apply_local"` default, `"polity_room"`, `"unmanaged_disposal"`, or
-#'   `"retain_unallocated"`). Under `"polity_room"`, subnational post-transport
-#'   residual fills remaining cropland room within the same polity before
-#'   spreading any polity-wide overflow proportionally by cropland area; at
-#'   national resolution it matches `"over_apply_local"`.
+#'   `fixed_ceiling_kg_ha` (default 170, EU Nitrates), `disposal_method`
+#'   (`"over_apply_local"` default, `"polity_room"`, `"unmanaged_disposal"`,
+#'   `"retain_unallocated"`, or `"split_fates"`), and `residual_fate_shares`
+#'   (required when `disposal_method = "split_fates"`). Under `"polity_room"`,
+#'   subnational post-transport residual fills remaining cropland room within
+#'   the same polity before spreading any polity-wide overflow proportionally
+#'   by cropland area; at national resolution it matches `"over_apply_local"`.
+#'   Under `"split_fates"`, post-capacity residual manure stays on its local
+#'   cell and is split explicitly across `"cropland"`, `"grassland"`,
+#'   `"forest_natural"`, and `"disposal"` according to the caller-supplied
+#'   named numeric vector `residual_fate_shares` (finite non-negative values
+#'   summing to 1 within `1e-9`; no default forest/natural share is assumed
+#'   without evidence; whep#391).
 #'
 #' @return A tibble with one row per allocation target: `year`, `territory`,
-#'   `sub_territory`, `land_use` (`"Cropland"`/`"Grassland"`/`"Disposal"`/
-#'   `"Unallocated"`), `crop`, `source_stream` (`"collected"`/`"grazing"`),
+#'   `sub_territory`, `land_use` (`"Cropland"`/`"Grassland"`/
+#'   `"Forest_Natural"`/`"Disposal"`/`"Unallocated"`), `crop`, `source_stream`
+#'   (`"collected"`/`"grazing"`),
 #'   `manure_type` (`"Excreta"`/`"Solid"`/`"Liquid"`, carried from `applied`
 #'   when present; each allocated row's N/C/VS is split across the
 #'   `manure_type`s in proportion to their share of the cell's collected N,
@@ -87,7 +95,226 @@ allocate_manure_to_land <- function(
     .reattach_manure_type(type_shares)
 }
 
+#' Summarize manure allocation fates and reconcile total mass.
+#'
+#' @description
+#' Aggregates manure allocation rows from [allocate_manure_to_land()] or
+#' [build_livestock_nutrient_flows()] by land-use fate (`Cropland`,
+#' `Grassland`, `Forest_Natural`, `Disposal`, `Unallocated`) and separates
+#' agricultural N inputs (`Cropland` + `Grassland`) from non-agricultural
+#' fates (`Forest_Natural` + `Disposal` + `Unallocated`). Optionally
+#' reconciles the fate ledger against the field-available manure table from
+#' [apply_management_losses()], proving that
+#' `ag_n + non_ag_n == field_available_n` within `tol` (whep#391).
+#'
+#' @param applied A tibble from [allocate_manure_to_land()], or the named list
+#'   returned by [build_livestock_nutrient_flows()] (whose `applied` element
+#'   is extracted automatically). Must contain `land_use` and `applied_n`.
+#' @param group_by Optional character vector of grouping columns present in
+#'   `applied` (default `c("year", "territory")`). Pass `NULL` for a single
+#'   overall summary row.
+#' @param field_available Optional reference tibble of field-available manure
+#'   (for example from [apply_management_losses()]) containing `applied_n` and
+#'   every column in `group_by`. When supplied, adds `field_available_n`,
+#'   `field_available_diff_n`, and logical `balanced`.
+#' @param tol Positive numeric scalar tolerance (default `1e-12`) for the
+#'   reconciliation check.
+#'
+#' @return A tibble with any `group_by` columns plus `cropland_n`,
+#'   `grassland_n`, `forest_natural_n`, `disposal_n`, `unallocated_n`,
+#'   `ag_n`, `non_ag_n`, `total_n`, `over_cap_n`, `reconciliation_diff_n`,
+#'   carbon and volatile-solids totals (`ag_c`, `non_ag_c`, `total_c`,
+#'   `ag_vs`, `non_ag_vs`, `total_vs`) when present, and `field_available_n`,
+#'   `field_available_diff_n`, and `balanced` when `field_available` is
+#'   supplied.
+#' @export
+#' @examples
+#' applied <- tibble::tribble(
+#'   ~year, ~territory, ~sub_territory, ~stream, ~manure_type,
+#'   ~applied_n, ~applied_c, ~applied_vs,
+#'   2020L, "203", NA, "collected", "Solid", 110, 1100, 55,
+#'   2020L, "203", NA, "grazing", "Excreta", 20, 380, 12
+#' )
+#' crops <- tibble::tribble(
+#'   ~year, ~territory, ~sub_territory, ~crop, ~manure_n_receptivity, ~crop_n_cap,
+#'   2020L, "203", NA, "44", 6, 50,
+#'   2020L, "203", NA, "15", 4, 30
+#' )
+#' alloc <- suppressWarnings(allocate_manure_to_land(
+#'   applied,
+#'   list(crops = crops),
+#'   options = list(
+#'     disposal_method = "split_fates",
+#'     residual_fate_shares = c(
+#'       cropland = 0.25,
+#'       grassland = 0.25,
+#'       forest_natural = 0.3,
+#'       disposal = 0.2
+#'     )
+#'   )
+#' ))
+#' summarize_manure_fates(alloc, field_available = applied)
+summarize_manure_fates <- function(
+  applied,
+  group_by = c("year", "territory"),
+  field_available = NULL,
+  tol = 1e-12
+) {
+  tbl <- .extract_manure_applied(applied)
+  .check_fate_summary_args(tbl, group_by, tol)
+  summary <- .summarise_manure_fates_tbl(tbl, group_by)
+  if (is.null(field_available)) {
+    return(summary)
+  }
+  .reconcile_field_available(
+    summary,
+    field_available,
+    group_by,
+    tol,
+    has_over_cap = rlang::has_name(tbl, "over_cap")
+  )
+}
+
 # Private helpers ----
+
+.residual_fate_land_uses <- function() {
+  c(
+    cropland = "Cropland",
+    grassland = "Grassland",
+    forest_natural = "Forest_Natural",
+    disposal = "Disposal"
+  )
+}
+
+.valid_manure_land_uses <- function() {
+  c("Cropland", "Grassland", "Forest_Natural", "Disposal", "Unallocated")
+}
+
+.check_residual_fate_shares <- function(
+  shares,
+  error_call = rlang::caller_env()
+) {
+  valid <- names(.residual_fate_land_uses())
+  if (is.null(shares)) {
+    cli::cli_abort(
+      c(
+        "{.arg residual_fate_shares} must be supplied when
+         {.code disposal_method = \"split_fates\"}.",
+        i = "Pass a named numeric vector over {.val {valid}} summing to 1.",
+        i = "No default forest/natural share is assumed without evidence."
+      ),
+      class = c(
+        "whep_manure_fate_shares_missing",
+        "whep_manure_fate_shares_invalid"
+      ),
+      call = error_call
+    )
+  }
+  if (!is.numeric(shares) || is.logical(shares) || length(shares) == 0L) {
+    cli::cli_abort(
+      c(
+        "{.arg residual_fate_shares} must be a non-empty named numeric vector.",
+        i = "Supported fate names: {.val {valid}}."
+      ),
+      class = c(
+        "whep_manure_fate_shares_values",
+        "whep_manure_fate_shares_invalid"
+      ),
+      call = error_call
+    )
+  }
+  nms <- names(shares)
+  if (is.null(nms) || anyNA(nms) || any(!nzchar(nms))) {
+    cli::cli_abort(
+      c(
+        "Every entry of {.arg residual_fate_shares} must be named.",
+        i = "Supported fate names: {.val {valid}}."
+      ),
+      class = c(
+        "whep_manure_fate_shares_names",
+        "whep_manure_fate_shares_invalid"
+      ),
+      call = error_call
+    )
+  }
+  dups <- unique(nms[duplicated(nms)])
+  if (length(dups) > 0L) {
+    cli::cli_abort(
+      "Duplicate fate name{?s} in {.arg residual_fate_shares}: {.val {dups}}.",
+      class = c(
+        "whep_manure_fate_shares_names",
+        "whep_manure_fate_shares_invalid"
+      ),
+      call = error_call
+    )
+  }
+  bad_nms <- setdiff(nms, valid)
+  if (length(bad_nms) > 0L) {
+    cli::cli_abort(
+      c(
+        "Unknown fate name{?s} in {.arg residual_fate_shares}:
+         {.val {bad_nms}}.",
+        i = "Supported fate names: {.val {valid}}."
+      ),
+      class = c(
+        "whep_manure_fate_shares_names",
+        "whep_manure_fate_shares_invalid"
+      ),
+      call = error_call
+    )
+  }
+  if (anyNA(shares) || any(!is.finite(shares)) || any(shares < 0)) {
+    bad_vals <- shares[is.na(shares) | !is.finite(shares) | shares < 0]
+    cli::cli_abort(
+      c(
+        "{.arg residual_fate_shares} must contain finite non-negative numbers.",
+        x = "Invalid value{?s}: {.val {bad_vals}}."
+      ),
+      class = c(
+        "whep_manure_fate_shares_values",
+        "whep_manure_fate_shares_invalid"
+      ),
+      call = error_call
+    )
+  }
+  tot <- sum(shares)
+  if (!is.finite(tot) || abs(tot - 1) > 1e-9) {
+    cli::cli_abort(
+      c(
+        "{.arg residual_fate_shares} must sum to 1 (within 1e-9).",
+        x = "Got sum {.val {tot}}."
+      ),
+      class = c(
+        "whep_manure_fate_shares_sum",
+        "whep_manure_fate_shares_invalid"
+      ),
+      call = error_call
+    )
+  }
+  ordered <- shares[intersect(valid, nms)]
+  positive <- ordered[ordered > 0]
+  positive / sum(positive)
+}
+
+.abort_unused_fate_shares <- function(
+  disposal_method,
+  error_call = rlang::caller_env()
+) {
+  cli::cli_abort(
+    c(
+      "{.arg residual_fate_shares} is only used when
+       {.code disposal_method = \"split_fates\"}.",
+      x = "Current {.arg disposal_method} is {.val {disposal_method}}.",
+      i = "Set {.code disposal_method = \"split_fates\"} or omit
+           {.arg residual_fate_shares}."
+    ),
+    class = c(
+      "whep_manure_fate_shares_unused",
+      "whep_manure_fate_shares_invalid"
+    ),
+    call = error_call
+  )
+}
 
 .allocate_options <- function(options) {
   opt <- utils::modifyList(
@@ -96,7 +323,8 @@ allocate_manure_to_land <- function(
       cap_method = "potential_uptake",
       f_n_tolerance = 1.2,
       fixed_ceiling_kg_ha = 170,
-      disposal_method = "over_apply_local"
+      disposal_method = "over_apply_local",
+      residual_fate_shares = NULL
     ),
     options
   )
@@ -106,7 +334,8 @@ allocate_manure_to_land <- function(
     "over_apply_local",
     "polity_room",
     "unmanaged_disposal",
-    "retain_unallocated"
+    "retain_unallocated",
+    "split_fates"
   )
   if (!opt$method %in% methods) {
     cli::cli_abort(
@@ -122,6 +351,13 @@ allocate_manure_to_land <- function(
     cli::cli_abort(
       "Unknown {.arg disposal_method} {.val {opt$disposal_method}}. Use {.val {disp}}."
     )
+  }
+  if (identical(opt$disposal_method, "split_fates")) {
+    opt$residual_fate_shares <- .check_residual_fate_shares(
+      opt$residual_fate_shares
+    )
+  } else if (!is.null(opt$residual_fate_shares)) {
+    .abort_unused_fate_shares(opt$disposal_method)
   }
   opt
 }
@@ -620,6 +856,9 @@ allocate_manure_to_land <- function(
 }
 
 .disposal_rows <- function(leftover, opt) {
+  if (identical(opt$disposal_method, "split_fates")) {
+    return(.split_fate_disposal_rows(leftover, opt$residual_fate_shares))
+  }
   fate <- switch(
     opt$disposal_method,
     over_apply_local = list(land_use = "Cropland", over_cap = TRUE),
@@ -638,6 +877,185 @@ allocate_manure_to_land <- function(
       source_stream = "collected",
       applied_n = .data$residual,
       over_cap = fate$over_cap
+    )
+}
+
+.split_fate_disposal_rows <- function(leftover, shares) {
+  rem <- dplyr::filter(leftover, .data$residual > 1e-12)
+  if (nrow(rem) == 0L) {
+    return(tibble::tibble(
+      year = rem$year[0L],
+      territory = character(),
+      sub_territory = character(),
+      land_use = character(),
+      crop = character(),
+      source_stream = character(),
+      applied_n = numeric(),
+      over_cap = logical()
+    ))
+  }
+  lu_map <- .residual_fate_land_uses()
+  purrr::imap(shares, function(sh, nm) {
+    dplyr::transmute(
+      rem,
+      year = .data$year,
+      territory = .data$territory,
+      sub_territory = .data$sub_territory,
+      land_use = lu_map[[nm]],
+      crop = NA_character_,
+      source_stream = "collected",
+      applied_n = .data$residual * sh,
+      over_cap = TRUE
+    )
+  }) |>
+    dplyr::bind_rows()
+}
+
+.extract_manure_applied <- function(applied) {
+  if (
+    is.list(applied) &&
+      !is.data.frame(applied) &&
+      is.data.frame(applied$applied)
+  ) {
+    return(tibble::as_tibble(.ma_norm_sub(applied$applied)))
+  }
+  if (!is.data.frame(applied)) {
+    cli::cli_abort(
+      "{.arg applied} must be a tibble or a {.fun build_livestock_nutrient_flows} list."
+    )
+  }
+  tibble::as_tibble(.ma_norm_sub(applied))
+}
+
+.check_fate_summary_args <- function(tbl, group_by, tol) {
+  req <- c("land_use", "applied_n")
+  miss <- req[!purrr::map_lgl(req, ~ rlang::has_name(tbl, .x))]
+  if (length(miss) > 0L) {
+    cli::cli_abort("{.arg applied} is missing column{?s}: {.val {miss}}.")
+  }
+  if (!is.null(group_by)) {
+    if (!is.character(group_by) || anyNA(group_by)) {
+      cli::cli_abort(
+        "{.arg group_by} must be a character vector or {.code NULL}."
+      )
+    }
+    miss_g <- setdiff(group_by, names(tbl))
+    if (length(miss_g) > 0L) {
+      cli::cli_abort(
+        "{.arg group_by} column{?s} not found in {.arg applied}: {.val {miss_g}}."
+      )
+    }
+  }
+  if (
+    !is.numeric(tol) ||
+      is.logical(tol) ||
+      length(tol) != 1L ||
+      !is.finite(tol) ||
+      tol < 0
+  ) {
+    cli::cli_abort("{.arg tol} must be a finite non-negative numeric scalar.")
+  }
+  valid <- .valid_manure_land_uses()
+  bad_lu <- unique(tbl$land_use[is.na(tbl$land_use) | !tbl$land_use %in% valid])
+  if (length(bad_lu) > 0L) {
+    cli::cli_abort(
+      c(
+        "Unexpected {.field land_use} value{?s}: {.val {bad_lu}}.",
+        i = "Expected one of {.val {valid}}."
+      ),
+      class = "whep_manure_fate_unknown_land_use"
+    )
+  }
+  invisible(NULL)
+}
+
+.summarise_manure_fates_tbl <- function(tbl, group_by) {
+  has_c <- rlang::has_name(tbl, "applied_c")
+  has_vs <- rlang::has_name(tbl, "applied_vs")
+  has_oc <- rlang::has_name(tbl, "over_cap")
+  ag_lu <- c("Cropland", "Grassland")
+  non_ag_lu <- c("Forest_Natural", "Disposal", "Unallocated")
+  work <- dplyr::mutate(
+    tbl,
+    .is_ag = .data$land_use %in% ag_lu,
+    .is_non_ag = .data$land_use %in% non_ag_lu,
+    .is_oc = if (has_oc) .data$over_cap %in% TRUE else FALSE,
+    .c_val = if (has_c) as.numeric(.data$applied_c) else NA_real_,
+    .vs_val = if (has_vs) as.numeric(.data$applied_vs) else NA_real_
+  )
+  out <- dplyr::summarise(
+    work,
+    cropland_n = sum(.data$applied_n[.data$land_use == "Cropland"]),
+    grassland_n = sum(.data$applied_n[.data$land_use == "Grassland"]),
+    forest_natural_n = sum(.data$applied_n[.data$land_use == "Forest_Natural"]),
+    disposal_n = sum(.data$applied_n[.data$land_use == "Disposal"]),
+    unallocated_n = sum(.data$applied_n[.data$land_use == "Unallocated"]),
+    ag_n = sum(.data$applied_n[.data$.is_ag]),
+    non_ag_n = sum(.data$applied_n[.data$.is_non_ag]),
+    total_n = sum(.data$applied_n),
+    over_cap_n = if (has_oc) sum(.data$applied_n[.data$.is_oc]) else NA_real_,
+    reconciliation_diff_n = .data$total_n - (.data$ag_n + .data$non_ag_n),
+    ag_c = sum(.data$.c_val[.data$.is_ag]),
+    non_ag_c = sum(.data$.c_val[.data$.is_non_ag]),
+    total_c = sum(.data$.c_val),
+    ag_vs = sum(.data$.vs_val[.data$.is_ag]),
+    non_ag_vs = sum(.data$.vs_val[.data$.is_non_ag]),
+    total_vs = sum(.data$.vs_val),
+    .by = dplyr::all_of(group_by %||% character())
+  )
+  if (!has_c) {
+    out <- dplyr::select(out, -"ag_c", -"non_ag_c", -"total_c")
+  }
+  if (!has_vs) {
+    out <- dplyr::select(out, -"ag_vs", -"non_ag_vs", -"total_vs")
+  }
+  out
+}
+
+.reconcile_field_available <- function(
+  summary,
+  field_available,
+  group_by,
+  tol,
+  has_over_cap = TRUE
+) {
+  if (!is.data.frame(field_available)) {
+    cli::cli_abort("{.arg field_available} must be a data frame or tibble.")
+  }
+  fa <- tibble::as_tibble(.ma_norm_sub(field_available))
+  req <- c("applied_n", group_by %||% character())
+  miss <- req[!purrr::map_lgl(req, ~ rlang::has_name(fa, .x))]
+  if (length(miss) > 0L) {
+    cli::cli_abort(
+      "{.arg field_available} is missing column{?s}: {.val {miss}}."
+    )
+  }
+  if (is.null(group_by) || length(group_by) == 0L) {
+    fa_n <- sum(fa$applied_n)
+    return(dplyr::mutate(
+      summary,
+      field_available_n = fa_n,
+      field_available_diff_n = .data$total_n - fa_n,
+      balanced = abs(.data$field_available_diff_n) <= tol &
+        abs(.data$reconciliation_diff_n) <= tol
+    ))
+  }
+  fa_agg <- dplyr::summarise(
+    fa,
+    field_available_n = sum(.data$applied_n),
+    .by = dplyr::all_of(group_by)
+  )
+  num_cols <- setdiff(names(summary), group_by)
+  zero_cols <- if (has_over_cap) num_cols else setdiff(num_cols, "over_cap_n")
+  dplyr::full_join(summary, fa_agg, by = group_by) |>
+    dplyr::mutate(
+      dplyr::across(
+        dplyr::all_of(c(zero_cols, "field_available_n")),
+        ~ dplyr::coalesce(.x, 0)
+      ),
+      field_available_diff_n = .data$total_n - .data$field_available_n,
+      balanced = abs(.data$field_available_diff_n) <= tol &
+        abs(.data$reconciliation_diff_n) <= tol
     )
 }
 
