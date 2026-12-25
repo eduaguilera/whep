@@ -1019,3 +1019,133 @@ test_that("get_carcass_dressing_pct direct schema, 5-tier lookup, aliases, and h
     "legacy_species"
   )
 })
+
+test_that("prepare_livestock_emissions overwrites pre-existing species cleanly", {
+  base_in <- tibble::tribble(
+    ~item_cbs_code, ~unit,    ~value, ~year, ~polity_code,    ~live_anim_code, ~item_prod_code,
+    946L,           "heads",  1000,   2020L, "DEU-1990-2025", NA_character_,   "946",
+    961L,           "heads",  2000,   2020L, "DEU-1990-2025", NA_character_,   "961",
+    961L,           "t_head", 0.25,   2020L, "DEU-1990-2025", "961",           "867"
+  )
+  with_sp <- dplyr::mutate(
+    base_in,
+    species = c("stale_buffalo", NA_character_, "unused_yield")
+  )
+
+  res_plain <- whep::prepare_livestock_emissions(base_in)
+  res_with <- whep::prepare_livestock_emissions(with_sp)
+
+  expect_true("species" %in% names(res_with))
+  expect_false(any(c("species.x", "species.y") %in% names(res_with)))
+  expect_identical(res_with, res_plain)
+  expect_identical(res_with$species, c("Buffalo", "Cattle, non-dairy"))
+
+  coh_plain <- whep::prepare_livestock_emissions(base_in, expand_cohorts = TRUE)
+  coh_with <- whep::prepare_livestock_emissions(with_sp, expand_cohorts = TRUE)
+  expect_false(any(c("species.x", "species.y") %in% names(coh_with)))
+  expect_equal(coh_with, coh_plain)
+  expect_equal(sum(coh_with$cohort_heads), 3000, tolerance = 1e-12)
+
+  # 0-row kept output with pre-existing species also keeps single typed column
+  excl_sp <- tibble::tibble(
+    item_cbs_code = 1181L,
+    unit = "heads",
+    value = 50,
+    species = "Bees"
+  )
+  res_empty <- suppressMessages(whep::prepare_livestock_emissions(excl_sp))
+  expect_equal(nrow(res_empty), 0L)
+  expect_true("species" %in% names(res_empty))
+  expect_false(any(c("species.x", "species.y") %in% names(res_empty)))
+  expect_true(is.character(res_empty$species))
+})
+
+test_that(".dressing_species_key guards guinea pigs, horse beans, and all non-animal items", {
+  canon <- whep:::.canonical_dressing_species()
+
+  # Guinea pigs are Andean rodents (FAOSTAT 1151), never Pigs.
+  gp_labels <- c(
+    "Guinea pig",
+    "Guinea pigs",
+    "guinea-pig",
+    "Meat of guinea pigs"
+  )
+  expect_identical(
+    whep:::.dressing_species_key(gp_labels),
+    rep("Rodents, other", length(gp_labels))
+  )
+  gp_gf <- whep::get_carcass_dressing_pct(
+    species = "Guinea pigs",
+    polity_code = "DEU-1990-2025",
+    source = "gleam_fao"
+  )
+  gp_lg <- whep::get_carcass_dressing_pct(
+    species = "Guinea pigs",
+    polity_code = "DEU-1990-2025",
+    source = "legacy"
+  )
+  expect_identical(gp_gf$species, "Rodents, other")
+  expect_true(is.na(gp_gf$dressing_pct))
+  expect_identical(gp_gf$dressing_source_scope, "unsourced")
+  expect_identical(gp_lg$species, "Rodents, other")
+  expect_true(is.na(gp_lg$dressing_pct))
+  expect_identical(gp_lg$dressing_source_scope, "unsourced")
+
+  # Plant/crop compound names containing "horse" or "pigeon" stay non-canonical.
+  crop_traps <- c(
+    "Broad beans and horse beans, dry",
+    "Broad beans and horse beans, green",
+    "Broad beans, horse beans, dry",
+    "Horse beans",
+    "Horse gram",
+    "Horse radish",
+    "Horse chestnut",
+    "Pigeon peas, dry"
+  )
+  crop_keys <- whep:::.dressing_species_key(crop_traps)
+  expect_false(any(crop_keys %in% canon))
+  expect_identical(crop_keys, crop_traps)
+  crop_gf <- whep::get_carcass_dressing_pct(
+    species = crop_traps[c(1L, 2L, 8L)],
+    polity_code = "DEU-1990-2025",
+    source = "gleam_fao"
+  )
+  expect_true(all(is.na(crop_gf$dressing_pct)))
+  expect_true(all(crop_gf$dressing_source_scope == "unsourced"))
+
+  # Legitimate livestock/meat/carcass labels stay identical.
+  expect_identical(
+    whep:::.dressing_species_key(c(
+      "Horses",
+      "Horse meat, fresh or chilled",
+      "Pigs",
+      "Pigmeat",
+      "Meat of pig with the bone, fresh or chilled",
+      "Rodents, other"
+    )),
+    c("Horses", "Horses", "Pigs", "Pigs", "Pigs", "Rodents, other")
+  )
+
+  # Package-wide sweep: zero non-animal crop/plant labels across items_prod,
+  # items_full, cft_mapping, and crops_manure_n match any livestock species.
+  if_non <- whep::items_full[
+    !(whep::items_full$group %in%
+      c("Livestock", "Livestock products", "Draught")),
+    ,
+    drop = FALSE
+  ]
+  non_animal <- unique(stats::na.omit(c(
+    whep::items_prod$item_prod_name[
+      whep::items_prod$item_type == "crop_product"
+    ],
+    if_non$item_cbs,
+    if_non$proc,
+    if_non$Name_biomass,
+    whep::cft_mapping$item_prod_name,
+    whep::cft_mapping$cft_name,
+    whep::crops_manure_n$Crop_name
+  )))
+  expect_gt(length(non_animal), 500L)
+  na_keys <- whep:::.dressing_species_key(non_animal)
+  expect_identical(non_animal[na_keys %in% canon], character(0))
+})

@@ -103,6 +103,15 @@ read_fishstat_production <- function(
     return(.example_fishstat_production())
   }
   sources <- rlang::arg_match(sources, multiple = TRUE)
+  if (length(sources) == 0L) {
+    cli::cli_abort(
+      paste(
+        "{.arg sources} must be a non-empty subset of",
+        "{.val {c('capture', 'aquaculture')}}."
+      ),
+      class = "whep_fishstat_prod_invalid_sources"
+    )
+  }
   if (!is.null(years)) {
     years <- .fsp_validate_years(years, "years")
   }
@@ -1021,11 +1030,15 @@ diagnose_pre1961_fish_production <- function(
     )
   if (
     anyNA(tbl$isscaap_group) ||
+      anyNA(tbl$isscaap_key) ||
       anyDuplicated(tbl$isscaap_group) > 0L ||
       anyDuplicated(tbl$isscaap_key) > 0L
   ) {
     cli::cli_abort(
-      "{.arg bridge} must have unique non-missing ISSCAAP groups.",
+      paste(
+        "{.arg bridge} must have unique non-missing ISSCAAP groups",
+        "and descriptions."
+      ),
       class = "whep_fishstat_map_bridge"
     )
   }
@@ -1069,7 +1082,8 @@ diagnose_pre1961_fish_production <- function(
         "bridge_status"
       ),
       by = "isscaap_group",
-      relationship = "many-to-one"
+      relationship = "many-to-one",
+      na_matches = "never"
     )
     if (!rlang::has_name(joined, "isscaap_group_name")) {
       joined$isscaap_group_name <- joined$isscaap_description
@@ -1090,7 +1104,8 @@ diagnose_pre1961_fish_production <- function(
         "bridge_status"
       ),
       by = "isscaap_key",
-      relationship = "many-to-one"
+      relationship = "many-to-one",
+      na_matches = "never"
     ) |>
       dplyr::select(-"isscaap_key")
   }
@@ -1181,7 +1196,6 @@ diagnose_pre1961_fish_production <- function(
   if (has_src) {
     out <- tbl |>
       dplyr::summarise(
-        value = sum(.data$value, na.rm = TRUE),
         capture_tonnes = sum(
           .data$value[.data$production_source == "capture"],
           na.rm = TRUE
@@ -1190,9 +1204,11 @@ diagnose_pre1961_fish_production <- function(
           .data$value[.data$production_source == "aquaculture"],
           na.rm = TRUE
         ),
+        value = sum(.data$value, na.rm = TRUE),
         n_obs = dplyr::n(),
         .by = dplyr::all_of(grp_cols)
-      )
+      ) |>
+      dplyr::relocate("value", .before = "capture_tonnes")
   } else {
     out <- tbl |>
       dplyr::summarise(
