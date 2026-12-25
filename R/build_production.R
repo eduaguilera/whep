@@ -1074,7 +1074,11 @@ build_primary_production <- function(
     }
     attr(cbs_prod_raw, ".cb_extracts") <- NULL
     if (!identical(chain_years, years)) {
-      cbs_prod_raw <- .read_cbs_production(chain_years, elements = "production")
+      cbs_prod_raw <- .with_prod_extracts(
+        FALSE,
+        .read_cbs_production(chain_years, elements = "production")
+      )
+      attr(cbs_prod_raw, ".cb_extracts") <- NULL
     }
   } else {
     cb_extracts <- NULL
@@ -1539,7 +1543,7 @@ build_primary_production <- function(
     item_prod,
     source_label = "faostat-production"
   )
-  dt <- .prod_ensure_polity(dt)
+  dt <- .prod_ensure_polity(dt, .copy = FALSE)
   data.table::setorderv(
     dt,
     c(
@@ -1805,6 +1809,20 @@ build_primary_production <- function(
 }
 
 .read_int_yields <- function(years = NULL) {
+  if (!is.null(years)) {
+    y_num <- as.numeric(years)
+    y_num <- y_num[!is.na(y_num)]
+    if (length(y_num) == 0L || min(y_num) >= 1962) {
+      return(data.table::data.table(
+        year = numeric(0L),
+        polity_code = character(0L),
+        item_prod_code = character(0L),
+        yield = numeric(0L),
+        yield_spike_replaced = logical(0L),
+        area_code = integer(0L)
+      ))
+    }
+  }
   cli::cli_progress_step("Reading international yields")
   # The raw pin carries legacy numeric codes; convert to `polity_code` at
   # Boundary 1 using the reporting-era backcast anchor (Policy 1 & Policy 11).
@@ -2397,10 +2415,22 @@ build_primary_production <- function(
 .read_fodder_old <- function(years = NULL) {
   items_prod <- data.table::as.data.table(whep::items_prod_full)
   items <- data.table::as.data.table(whep::items_full)
+  fodder_cbs <- unique(items[Cat_1 == "Fodder_green", item_cbs])
+  raw_codes <- unique(items_prod[item_cbs %in% fodder_cbs, item_prod_code])
+  int_codes <- suppressWarnings(as.integer(raw_codes))
+  can_push <- length(raw_codes) > 0L &&
+    !anyNA(int_codes) &&
+    all(as.character(int_codes) == as.character(raw_codes))
+  fodder_filter <- if (can_push) {
+    list(list(ItemCode = int_codes))
+  } else {
+    NULL
+  }
 
   dt <- .with_read_pushdown(
     .read_input("faostat-production-old", years = years, year_col = "Year"),
-    col_select = c("AreaCode", "ItemCode", "ItemName", "Year", "Value")
+    col_select = c("AreaCode", "ItemCode", "ItemName", "Year", "Value"),
+    row_filter = fodder_filter
   )
   data.table::setnames(
     dt,
@@ -2418,7 +2448,7 @@ build_primary_production <- function(
     item_prod,
     source_label = "faostat-production-old"
   )
-  dt <- .prod_ensure_polity(dt)
+  dt <- .prod_ensure_polity(dt, .copy = FALSE)
   dt <- merge(
     dt,
     items_prod[, .(item_prod_code, item_cbs)],
@@ -3778,7 +3808,7 @@ build_primary_production <- function(
     item_cbs,
     source_label = "faostat-emissions-livestock"
   ) |>
-    .prod_ensure_polity()
+    .prod_ensure_polity(.copy = FALSE)
 }
 
 .combine_livestock <- function(
@@ -4616,19 +4646,27 @@ build_primary_production <- function(
   if (nrow(dt) == 0L || length(target_u_years) == 0L) {
     return(dt[0L])
   }
-  u_nest <- unique(dt[, nest_cols, with = FALSE])
+  .dt_complete_years_on_idx(dt, seq_len(nrow(dt)), nest_cols, target_u_years)
+}
+
+.dt_complete_years_on_idx <- function(dt, idx, nest_cols, target_u_years) {
+  if (length(idx) == 0L || length(target_u_years) == 0L) {
+    return(dt[0L])
+  }
+  u_nest <- unique(dt[idx, nest_cols, with = FALSE])
   n_y <- length(target_u_years)
   n_k <- nrow(u_nest)
   if (n_k == 0L) {
     return(dt[0L])
   }
   grid <- u_nest[rep.int(seq_len(n_k), n_y)]
-  grid[, year := rep(target_u_years, each = n_k)]
+  data.table::set(grid, j = "year", value = rep(target_u_years, each = n_k))
   if ("polity_code" %in% nest_cols) {
     grid <- .prod_trim_polity_skeleton(grid)
   }
   by_cols <- c("year", nest_cols)
-  sub <- dt[year %in% target_u_years]
+  win_idx <- idx[dt[["year"]][idx] %in% target_u_years]
+  sub <- dt[win_idx]
   out <- sub[grid, on = by_cols, allow.cartesian = TRUE]
   rest <- setdiff(names(dt), by_cols)
   data.table::setcolorder(out, c(by_cols, rest))
@@ -4671,19 +4709,38 @@ build_primary_production <- function(
   # Carry resolved provenance instead of guessing it downstream (whep#937).
   # Off-window crop rows only contribute numeric `t`, `fu` and `yield_c`
   # anchors, so source arbitration and flag dcast can stay on `target_years`.
-  crop_meta_dt <- if (is.null(target_years)) {
-    crop_dt
+  crop_key <- c("year", "polity_code", "item_prod", "item_prod_code")
+  n_cy <- nrow(crop_yield)
+  if (is.null(target_years)) {
+    best_src <- .best_source_by_key(crop_dt)
+    src_v <- if (nrow(best_src) > 0L && n_cy > 0L) {
+      best_src[["source"]][.bc_typed_match(crop_yield, best_src, crop_key)]
+    } else {
+      rep(NA_character_, n_cy)
+    }
+    data.table::set(crop_yield, j = "source", value = src_v)
+    crop_yield <- .add_crop_yield_flags(crop_yield, crop_dt)
   } else {
-    crop_dt[year %in% target_years]
+    src_v <- rep(NA_character_, n_cy)
+    flag_fu_v <- rep(NA_character_, n_cy)
+    flag_t_v <- rep(NA_character_, n_cy)
+    win_i <- which(crop_yield[["year"]] %in% target_years)
+    if (length(win_i) > 0L) {
+      crop_meta_dt <- crop_dt[year %in% target_years]
+      cy_win <- crop_yield[win_i, crop_key, with = FALSE]
+      best_src <- .best_source_by_key(crop_meta_dt)
+      if (nrow(best_src) > 0L) {
+        hit_s <- .bc_typed_match(cy_win, best_src, crop_key)
+        src_v[win_i] <- best_src[["source"]][hit_s]
+      }
+      cy_win <- .add_crop_yield_flags(cy_win, crop_meta_dt)
+      flag_fu_v[win_i] <- cy_win[["flag_fu"]]
+      flag_t_v[win_i] <- cy_win[["flag_t"]]
+    }
+    data.table::set(crop_yield, j = "source", value = src_v)
+    data.table::set(crop_yield, j = "flag_fu", value = flag_fu_v)
+    data.table::set(crop_yield, j = "flag_t", value = flag_t_v)
   }
-  crop_yield <- merge(
-    crop_yield,
-    .best_source_by_key(crop_meta_dt),
-    by = c("year", "polity_code", "item_prod", "item_prod_code"),
-    all.x = TRUE,
-    sort = FALSE
-  )
-  crop_yield <- .add_crop_yield_flags(crop_yield, crop_meta_dt)
 
   la_map <- data.table::setDT(as.list(items_prod))[
     !is.na(live_anim),
@@ -4923,12 +4980,12 @@ build_primary_production <- function(
     empty_dbl
   }
 
-  nd_dt <- all_dt[!is_dbl]
+  nd_idx <- which(!is_dbl)
   win_years <- u_years[u_years %in% target_years]
-  nd_win <- if (length(win_years) > 0L && nrow(nd_dt) > 0L) {
-    .dt_complete_years_on(nd_dt, nest_cols, win_years)
+  nd_win <- if (length(win_years) > 0L && length(nd_idx) > 0L) {
+    .dt_complete_years_on_idx(all_dt, nd_idx, nest_cols, win_years)
   } else {
-    nd_dt[0L]
+    all_dt[0L]
   }
 
   win_raw <- data.table::rbindlist(
@@ -4936,11 +4993,43 @@ build_primary_production <- function(
     use.names = TRUE,
     fill = TRUE
   )
+  rm(nd_win)
+  off_cols <- c(
+    "year",
+    "polity_code",
+    "item_prod",
+    "item_prod_code",
+    "live_anim",
+    "live_anim_code",
+    "unit",
+    "t",
+    "fu",
+    "yield_c"
+  )
+  off_nd_i <- which(
+    !is_dbl &
+      !(all_dt[["year"]] %in% target_years) &
+      (!is.na(all_dt[["t"]]) |
+        !is.na(all_dt[["fu"]]) |
+        !is.na(all_dt[["yield_c"]]))
+  )
+  off_nd <- all_dt[off_nd_i, off_cols, with = FALSE]
+  rm(all_dt)
+  dbl_off_i <- which(
+    !(dbl_raw[["year"]] %in% target_years) &
+      (!is.na(dbl_raw[["t"]]) |
+        !is.na(dbl_raw[["fu"]]) |
+        !is.na(dbl_raw[["yield_c"]]))
+  )
+  dbl_off_cols <- intersect(off_cols, names(dbl_raw))
+  off_dbl <- dbl_raw[dbl_off_i, dbl_off_cols, with = FALSE]
+  rm(dbl_raw)
   off_raw <- data.table::rbindlist(
-    list(nd_dt[!(year %in% target_years)], dbl_raw[!(year %in% target_years)]),
+    list(off_nd, off_dbl),
     use.names = TRUE,
     fill = TRUE
   )
+  rm(off_nd, off_dbl)
 
   .fill_yields_scoped(
     win_raw = win_raw,

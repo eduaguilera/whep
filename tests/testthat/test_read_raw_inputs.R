@@ -1204,3 +1204,91 @@ test_that(".correct_processed does not mutate caller data.table", {
   expect_true(data.table::is.data.table(proc))
   expect_true(data.table::is.data.table(out))
 })
+
+test_that(".aggregate_to_polities singleton fast path matches grouped output and preserves caller data.table", {
+  .local_aggregator_crosswalk()
+
+  # All rows mapped (did_subset = FALSE), unique keys, NA double & integer
+  # values, mixed and all-NA flags, and sort_by ordering.
+  dt_dbl <- data.table::data.table(
+    area_code = c(203L, 203L, 203L),
+    year = c(2015L, 2010L, 2012L),
+    element = c("production", "production", "production"),
+    unit = c("t", "t", "t"),
+    item_prod_code = c("15", "15", "56"),
+    item_prod = c("Wheat", "Wheat", "Maize"),
+    value = c(100, NA_real_, 250),
+    fao_flag = c("A", NA_character_, "E")
+  )
+  orig_dbl <- data.table::copy(dt_dbl)
+
+  ord <- c(
+    "year",
+    "area_code",
+    "item_prod_code",
+    "item_prod",
+    "element",
+    "unit"
+  )
+  out_s <- whep:::.aggregate_to_polities(
+    dt_dbl,
+    item_prod_code,
+    item_prod,
+    sort_by = ord
+  )
+  expect_identical(dt_dbl, orig_dbl)
+  expect_null(data.table::key(out_s))
+  expect_equal(out_s$year, c(2010L, 2012L, 2015L))
+  expect_equal(out_s$value, c(0, 250, 100))
+  expect_identical(out_s$fao_flag, c(NA_character_, "E", "A"))
+
+  # Mutating the returned data.table must never alias caller's vectors or
+  # alias `area` against `reporting_polity_name`.
+  data.table::set(out_s, i = 1L, j = "value", value = -999)
+  data.table::set(out_s, i = 1L, j = "area", value = "Mutated")
+  expect_identical(dt_dbl, orig_dbl)
+  expect_identical(out_s$reporting_polity_name[[1L]], "Testland")
+
+  # Integer values with NA + unmapped area (did_subset = TRUE) + all-NA flags.
+  dt_int <- data.table::data.table(
+    area_code = c(203L, 203L, 99999L),
+    year = c(2010L, 2011L, 2010L),
+    element = c("production", "production", "production"),
+    unit = c("t", "t", "t"),
+    item_prod_code = c("15", "15", "15"),
+    item_prod = c("Wheat", "Wheat", "Wheat"),
+    value = c(10L, NA_integer_, 5L),
+    fao_flag = c(NA, NA, NA)
+  )
+  out_int <- whep:::.aggregate_to_polities(dt_int, item_prod_code, item_prod)
+  expect_identical(out_int$value, c(10L, 0L))
+  expect_identical(out_int$fao_flag, c(NA_character_, NA_character_))
+
+  # Singleton output matches duplicate-key grouped path schema & values.
+  dt_dup <- rbind(
+    dt_dbl,
+    data.table::data.table(
+      area_code = 203L,
+      year = 2015L,
+      element = "production",
+      unit = "t",
+      item_prod_code = "15",
+      item_prod = "Wheat",
+      value = 0,
+      fao_flag = "A"
+    )
+  )
+  out_dup <- whep:::.aggregate_to_polities(
+    dt_dup,
+    item_prod_code,
+    item_prod,
+    sort_by = ord
+  )
+  out_s2 <- whep:::.aggregate_to_polities(
+    dt_dbl,
+    item_prod_code,
+    item_prod,
+    sort_by = ord
+  )
+  expect_identical(out_s2, out_dup)
+})
