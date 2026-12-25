@@ -397,3 +397,232 @@ testthat::test_that("candidate items conserve mass and reject malformed keys", {
     class = "whep_fishstat_source_schema"
   )
 })
+
+testthat::test_that("fishstat helpers strip selfref and preserve restricted access", {
+  bridge <- .fishstat_species_bridge()
+  commodities <- tibble::tribble(
+    ~Code,           ~ISSCAAP,
+    "034.1.5.2.19",  32L,
+    "411.11.5.2.19", 32L
+  )
+  trade <- tibble::tribble(
+    ~TRADE_FLOW.ALPHA_CODE, ~COUNTRY_REPORTER.UN_CODE, ~COMMODITY.FAO_CODE,
+    ~MEASURE, ~PERIOD, ~STATUS, ~VALUE,
+    "I", "004", "411.11.5.2.19", "Q_tpw", 2023L, "X", 2.5,
+    "E", "004", "034.1.5.2.19",  "Q_tpw", 2023L, "E", 1.0
+  )
+
+  # data.table inputs do not leak .internal.selfref or mutate caller objects.
+  comm_dt <- data.table::as.data.table(commodities)
+  comm_copy <- data.table::copy(comm_dt)
+  trade_dt <- data.table::as.data.table(trade)
+  trade_copy <- data.table::copy(trade_dt)
+  cls_dt <- whep:::.fishstat_classify(
+    comm_dt,
+    data.table::as.data.table(bridge)
+  )
+  cand_dt <- whep:::.fishstat_candidate_items(trade_dt, comm_dt, bridge)
+  testthat::expect_null(attr(cls_dt, ".internal.selfref"))
+  testthat::expect_null(attr(cand_dt, ".internal.selfref"))
+  testthat::expect_identical(comm_dt, comm_copy)
+  testthat::expect_identical(trade_dt, trade_copy)
+
+  # Restricted provenance propagates from bridge, commodities, and trade.
+  src <- whep::whep_carry_access(
+    tibble::tibble(k = 1L, data_access = "restricted")
+  )
+  r_bridge <- whep::whep_carry_access(bridge, src)
+  r_comm <- whep::whep_carry_access(commodities, src)
+  r_trade <- whep::whep_carry_access(data.table::as.data.table(trade), src)
+
+  cls_rb <- whep:::.fishstat_classify(commodities, r_bridge)
+  testthat::expect_identical(whep::whep_data_access(cls_rb), "restricted")
+
+  cand_rc <- whep:::.fishstat_candidate_items(trade, r_comm, bridge)
+  cand_rb <- whep:::.fishstat_candidate_items(trade, commodities, r_bridge)
+  cand_rt <- whep:::.fishstat_candidate_items(r_trade, commodities, bridge)
+  testthat::expect_identical(whep::whep_data_access(cand_rc), "restricted")
+  testthat::expect_identical(whep::whep_data_access(cand_rb), "restricted")
+  testthat::expect_identical(whep::whep_data_access(cand_rt), "restricted")
+  testthat::expect_null(attr(cand_rt, ".internal.selfref"))
+})
+
+testthat::test_that("trailing newlines, int32 overflow and leading-zero dups abort", {
+  bridge <- .fishstat_species_bridge()
+  comm <- tibble::tibble(Code = "034.1.5.2.19", ISSCAAP = 32L)
+  trade <- tibble::tribble(
+    ~TRADE_FLOW.ALPHA_CODE, ~COUNTRY_REPORTER.UN_CODE, ~COMMODITY.FAO_CODE,
+    ~MEASURE, ~PERIOD, ~STATUS, ~VALUE,
+    "I", "004", "034.1.5.2.19", "Q_tpw", 2023L, "X", 2.5
+  )
+
+  # Trailing newline must never bypass held_scope rules.
+  testthat::expect_error(
+    whep:::.fishstat_classify(
+      tibble::tibble(Code = "292.9.1.79\n", ISSCAAP = 94L),
+      bridge
+    ),
+    class = "whep_fishstat_classification"
+  )
+  testthat::expect_error(
+    whep:::.fishstat_classify(
+      tibble::tibble(Code = "081.42.1.5.9.99\n", ISSCAAP = 39L),
+      bridge
+    ),
+    class = "whep_fishstat_classification"
+  )
+  testthat::expect_error(
+    whep:::.fishstat_candidate_items(
+      dplyr::mutate(trade, PERIOD = "2023\n"),
+      comm,
+      bridge
+    ),
+    class = "whep_fishstat_source_schema"
+  )
+  testthat::expect_error(
+    whep:::.fishstat_candidate_items(
+      dplyr::mutate(trade, COUNTRY_REPORTER.UN_CODE = "004\n"),
+      comm,
+      bridge
+    ),
+    class = "whep_fishstat_source_schema"
+  )
+
+  # 32-bit integer overflow must abort cleanly without warnings or NA joins.
+  testthat::expect_error(
+    whep:::.fishstat_classify(
+      tibble::tibble(Code = "03", ISSCAAP = NA_character_),
+      tibble::tibble(isscaap_group = "9999999999", item_cbs_code = 2762L)
+    ),
+    class = "whep_fishstat_classification"
+  )
+  testthat::expect_error(
+    whep:::.fishstat_classify(
+      tibble::tibble(Code = "034.5", ISSCAAP = "9999999999"),
+      bridge
+    ),
+    class = "whep_fishstat_classification"
+  )
+  testthat::expect_error(
+    whep:::.fishstat_classify(
+      comm,
+      tibble::tibble(isscaap_group = 32L, item_cbs_code = "9999999999")
+    ),
+    class = "whep_fishstat_classification"
+  )
+  testthat::expect_error(
+    whep:::.fishstat_candidate_items(
+      dplyr::mutate(trade, COUNTRY_REPORTER.UN_CODE = "9999999999"),
+      comm,
+      bridge
+    ),
+    class = "whep_fishstat_source_schema"
+  )
+  testthat::expect_error(
+    whep:::.fishstat_candidate_items(
+      dplyr::mutate(trade, PERIOD = "9999999999"),
+      comm,
+      bridge
+    ),
+    class = "whep_fishstat_source_schema"
+  )
+
+  # Leading-zero duplicate bridge keys must abort even if unused.
+  dup_lz <- tibble::tibble(
+    isscaap_group = c("32", "032"),
+    item_cbs_code = c(2762L, 2763L)
+  )
+  testthat::expect_error(
+    whep:::.fishstat_classify(
+      tibble::tibble(Code = "034.5", ISSCAAP = 35L),
+      dup_lz
+    ),
+    class = "whep_fishstat_classification"
+  )
+})
+
+testthat::test_that("fishstat rejects non-df, dup cols, bad status and bad values", {
+  bridge <- .fishstat_species_bridge()
+  comm <- tibble::tibble(Code = "034.1.5.2.19", ISSCAAP = 32L)
+  trade <- tibble::tribble(
+    ~TRADE_FLOW.ALPHA_CODE, ~COUNTRY_REPORTER.UN_CODE, ~COMMODITY.FAO_CODE,
+    ~MEASURE, ~PERIOD, ~STATUS, ~VALUE,
+    "I", "004", "034.1.5.2.19", "Q_tpw", 2023L, "X", 2.5
+  )
+
+  testthat::expect_error(
+    whep:::.fishstat_classify(as.list(comm), bridge),
+    class = "whep_fishstat_classification"
+  )
+  testthat::expect_error(
+    whep:::.fishstat_classify(comm, as.list(bridge)),
+    class = "whep_fishstat_classification"
+  )
+  testthat::expect_error(
+    whep:::.fishstat_candidate_items(as.list(trade), comm, bridge),
+    class = "whep_fishstat_source_schema"
+  )
+
+  dup_comm <- data.frame(
+    Code = "034.1.5.2.19",
+    ISSCAAP = 32L,
+    Code = "034.5",
+    check.names = FALSE
+  )
+  testthat::expect_error(
+    whep:::.fishstat_classify(dup_comm, bridge),
+    class = "whep_fishstat_classification"
+  )
+
+  bad_status_0 <- tibble::tibble(
+    isscaap_group = integer(),
+    item_cbs_code = integer(),
+    classification_status = logical()
+  )
+  testthat::expect_error(
+    whep:::.fishstat_classify(comm, bad_status_0),
+    class = "whep_fishstat_classification"
+  )
+
+  # Malformed trade values and whitespace commodity keys.
+  testthat::expect_error(
+    whep:::.fishstat_candidate_items(
+      dplyr::mutate(trade, COMMODITY.FAO_CODE = "   "),
+      comm,
+      bridge
+    ),
+    class = "whep_fishstat_source_schema"
+  )
+  testthat::expect_error(
+    whep:::.fishstat_candidate_items(
+      dplyr::mutate(trade, VALUE = "abc"),
+      comm,
+      bridge
+    ),
+    class = "whep_fishstat_source_schema"
+  )
+  testthat::expect_error(
+    whep:::.fishstat_candidate_items(
+      dplyr::mutate(trade, VALUE = Inf),
+      comm,
+      bridge
+    ),
+    class = "whep_fishstat_source_schema"
+  )
+  testthat::expect_error(
+    whep:::.fishstat_candidate_items(
+      dplyr::mutate(trade, VALUE = NaN),
+      comm,
+      bridge
+    ),
+    class = "whep_fishstat_source_schema"
+  )
+  testthat::expect_error(
+    whep:::.fishstat_candidate_items(
+      dplyr::mutate(trade, VALUE = -1),
+      comm,
+      bridge
+    ),
+    class = "whep_fishstat_source_schema"
+  )
+})

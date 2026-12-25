@@ -267,3 +267,150 @@ testthat::test_that("species_taxonomy_bridge Rabbits note cites real IPCC rabbit
   ))
   testthat::expect_true(grepl("10A-9", rabbits$notes, fixed = TRUE))
 })
+
+testthat::test_that("TAM outputs never leak data.table selfref and preserve access", {
+  tam <- whep::get_typical_animal_mass()
+  testthat::expect_null(attr(tam, ".internal.selfref"))
+
+  sub <- whep::get_typical_animal_mass(
+    item_cbs = "Sheep",
+    region = "Western Europe"
+  )
+  testthat::expect_null(attr(sub, ".internal.selfref"))
+
+  dt <- data.table::as.data.table(tam)
+  dt_copy <- data.table::copy(dt)
+  src <- whep::whep_carry_access(
+    tibble::tibble(k = 1L, data_access = "restricted")
+  )
+  r_dt <- whep::whep_carry_access(dt, src)
+
+  coerced <- whep:::.coerce_tam_types(r_dt)
+  validated <- whep:::.validate_typical_animal_mass(coerced)
+  filtered <- whep:::.filter_tam_rows(validated, "Sheep", NULL, TRUE)
+
+  testthat::expect_null(attr(coerced, ".internal.selfref"))
+  testthat::expect_null(attr(validated, ".internal.selfref"))
+  testthat::expect_null(attr(filtered, ".internal.selfref"))
+  testthat::expect_identical(whep::whep_data_access(coerced), "restricted")
+  testthat::expect_identical(whep::whep_data_access(validated), "restricted")
+  testthat::expect_identical(whep::whep_data_access(filtered), "restricted")
+  testthat::expect_identical(dt, dt_copy)
+})
+
+testthat::test_that(".coerce_tam_types rejects non-df, dup cols, truncation and bad mass", {
+  tam <- whep::get_typical_animal_mass()
+  row_ok <- tam[1, ]
+  row_unsourced <- dplyr::filter(tam, coverage_status == "unsourced")[1, ]
+
+  testthat::expect_error(
+    whep:::.coerce_tam_types(as.list(row_ok)),
+    class = "whep_invalid_tam_table"
+  )
+  dup_df <- cbind(as.data.frame(row_ok), tam_kg = -1)
+  testthat::expect_error(
+    whep:::.coerce_tam_types(dup_df),
+    class = "whep_invalid_tam_table"
+  )
+
+  # Fractional or overflowing item_code must abort without silent truncation.
+  testthat::expect_error(
+    whep:::.coerce_tam_types(dplyr::mutate(row_ok, item_code = 1157.9)),
+    class = "whep_invalid_tam_table"
+  )
+  testthat::expect_error(
+    whep:::.coerce_tam_types(dplyr::mutate(row_ok, item_code = "1157.9")),
+    class = "whep_invalid_tam_table"
+  )
+  testthat::expect_error(
+    whep:::.coerce_tam_types(dplyr::mutate(row_ok, item_code = 1e12)),
+    class = "whep_invalid_tam_table"
+  )
+
+  # Corrupt non-numeric tam_kg on an unsourced row must abort cleanly.
+  testthat::expect_error(
+    whep:::.coerce_tam_types(
+      dplyr::mutate(row_unsourced, tam_kg = "not_a_number")
+    ),
+    class = "whep_invalid_tam_table"
+  )
+})
+
+testthat::test_that(".validate_typical_animal_mass enforces strict schema and key invariants", {
+  tam <- whep::get_typical_animal_mass()
+  row_ok <- tam[1, ]
+  row_unsourced <- dplyr::filter(tam, coverage_status == "unsourced")[1, ]
+
+  # Non-data.frame or missing required columns must abort loudly.
+  testthat::expect_error(
+    whep:::.validate_typical_animal_mass(NULL),
+    class = "whep_invalid_tam_table"
+  )
+  testthat::expect_error(
+    whep:::.validate_typical_animal_mass(dplyr::select(row_ok, -source_page)),
+    class = "whep_invalid_tam_table"
+  )
+
+  # Blank keys, non-positive item_code, NaN/char tam_kg on unsourced must abort.
+  testthat::expect_error(
+    whep:::.validate_typical_animal_mass(dplyr::mutate(row_ok, item_cbs = "")),
+    class = "whep_invalid_tam_table"
+  )
+  testthat::expect_error(
+    whep:::.validate_typical_animal_mass(dplyr::mutate(row_ok, region = "  ")),
+    class = "whep_invalid_tam_table"
+  )
+  testthat::expect_error(
+    whep:::.validate_typical_animal_mass(dplyr::mutate(row_ok, item_code = 0L)),
+    class = "whep_invalid_tam_table"
+  )
+  testthat::expect_error(
+    whep:::.validate_typical_animal_mass(
+      dplyr::mutate(row_unsourced, tam_kg = NaN)
+    ),
+    class = "whep_invalid_tam_table"
+  )
+  testthat::expect_error(
+    whep:::.validate_typical_animal_mass(
+      dplyr::mutate(row_unsourced, tam_kg = NA_character_)
+    ),
+    class = "whep_invalid_tam_table"
+  )
+
+  # grouped_df cannot hide duplicate keys.
+  dup_grp <- dplyr::bind_rows(
+    row_ok,
+    dplyr::mutate(row_ok, notes = "different")
+  ) |>
+    dplyr::group_by(notes)
+  testthat::expect_error(
+    whep:::.validate_typical_animal_mass(dup_grp),
+    class = "whep_invalid_tam_table"
+  )
+
+  # Duplicate (item_cbs, region) with different item_code and cross-region drift.
+  dup_item_reg <- dplyr::bind_rows(
+    row_ok,
+    dplyr::mutate(row_ok, item_code = 9999L)
+  )
+  testthat::expect_error(
+    whep:::.validate_typical_animal_mass(dup_item_reg),
+    class = "whep_invalid_tam_table"
+  )
+  cross_reg_drift <- tam[1:2, ]
+  cross_reg_drift$item_code[2] <- 9999L
+  testthat::expect_error(
+    whep:::.validate_typical_animal_mass(cross_reg_drift),
+    class = "whep_invalid_tam_table"
+  )
+
+  # Direct .filter_tam_rows guards include_unsourced and matrix filters.
+  testthat::expect_error(
+    whep:::.filter_tam_rows(tam, NULL, NULL, include_unsourced = NA),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.filter_tam_rows(tam, matrix("Sheep", 1L, 1L), NULL, TRUE),
+    class = "rlang_error"
+  )
+})
