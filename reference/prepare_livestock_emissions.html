@@ -66,7 +66,8 @@ through to the emission functions automatically.</p>
 <span>  <span class="va">data</span>,</span>
 <span>  expand_cohorts <span class="op">=</span> <span class="cn">FALSE</span>,</span>
 <span>  system_shares <span class="op">=</span> <span class="cn">NULL</span>,</span>
-<span>  method_cohorts <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"milk_animals"</span>, <span class="st">"uniform"</span><span class="op">)</span></span>
+<span>  method_cohorts <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"milk_animals"</span>, <span class="st">"uniform"</span><span class="op">)</span>,</span>
+<span>  dressing_source <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"legacy"</span>, <span class="st">"gleam_fao"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -102,12 +103,23 @@ sixths of the milking cows as bulls, heifers and calves, and is kept for
 sensitivity analysis.</p></li>
 </ul></dd>
 
+
+<dt id="arg-dressing-source">dressing_source<a class="anchor" aria-label="anchor" href="#arg-dressing-source"></a></dt>
+<dd><p>Carcass dressing-percentage source used by
+<code>.meat_to_weight_gain()</code> when converting <code>t_head</code> meat yields to
+<code>weight_gain_kg_day</code>: <code>"legacy"</code> (default, keeps the five legacy
+species-level constants unchanged per Policy 18) or <code>"gleam_fao"</code>
+(reads sourced country/regional values from <code><a href="get_carcass_dressing_pct.html">get_carcass_dressing_pct()</a></code>,
+combining GLEAM 3.0 Supplement S1 Table S.9.1 and FAO Technical
+Conversion Factors).</p></dd>
+
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p>A tibble with columns <code>species</code>, <code>heads</code>, <code>iso3</code>
 (if <code>polity_code</code> present), and optionally
-<code>milk_yield_kg_day</code>, <code>method_milk_yield</code>, <code>weight_gain_kg_day</code>, cohort
+<code>milk_yield_kg_day</code>, <code>method_milk_yield</code>, <code>dressing_pct</code>,
+<code>weight_gain_kg_day</code>, <code>method_dressing_pct</code>, cohort
 columns, plus all extra columns from the input. Milk is read for every
 milked species FAOSTAT reports (cattle, buffalo, sheep, goats, camels),
 not only for an animal's designated product, and with <code>expand_cohorts = TRUE</code> it sits on the milked cohort only (see

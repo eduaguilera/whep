@@ -58,8 +58,14 @@ A tibble where each row corresponds to one product or item. It contains
 - `kg_residue_kg_product_FM`: Ratio of residue to product on fresh
   matter basis.
 
-- `Carcass_to_LW`: Carcass-to-live-weight ratio (livestock only; logical
-  placeholder for crop items).
+- `Carcass_to_LW`: Legacy placeholder column for carcass-to-live-weight
+  ratios; currently all `NA` (`logical`, 0 non-missing rows) in the
+  shipped table (`whep#1937`). Retained unmodified pending maintainer
+  sign-off on populating or retiring the column. Use
+  [`get_carcass_dressing_pct()`](https://eduaguilera.github.io/whep/reference/get_carcass_dressing_pct.md)
+  for sourced carcass dressing percentages (combining
+  [gleam_dressing_percentages](https://eduaguilera.github.io/whep/reference/gleam_dressing_percentages.md)
+  and FAO Technical Conversion Factors).
 
 - `Edible_portion`: Edible fraction of the product (kg edible / kg fresh
   matter).

@@ -407,6 +407,12 @@ comparison.
   : Build mass-conserving gridded crop yields
 - [`build_gridded_livestock()`](https://eduaguilera.github.io/whep/reference/build_gridded_livestock.md)
   : Build gridded livestock dataset
+- [`default_irrig_rf_ratios()`](https://eduaguilera.github.io/whep/reference/default_irrig_rf_ratios.md)
+  : Default irrigated-to-rainfed crop ratio table
+- [`map_irrig_rf_ratios()`](https://eduaguilera.github.io/whep/reference/map_irrig_rf_ratios.md)
+  : Map irrigated-to-rainfed CFT ratios onto crop items
+- [`diagnose_irrig_rf_coverage()`](https://eduaguilera.github.io/whep/reference/diagnose_irrig_rf_coverage.md)
+  : Diagnose irrigated-to-rainfed ratio coverage across crop items
 - [`read_glw_density()`](https://eduaguilera.github.io/whep/reference/read_glw_density.md)
   : Read GLW3 gridded livestock counts on WHEP's 0.5-degree grid
 - [`admin_shares_prototype()`](https://eduaguilera.github.io/whep/reference/admin_shares_prototype.md)
@@ -800,6 +806,9 @@ balance.
   : Spatialize a polity-level nitrogen total to crops and grid cells.
 - [`build_ag_land_support()`](https://eduaguilera.github.io/whep/reference/build_ag_land_support.md)
   : Build the gridded agricultural land support.
+- [`build_synthetic_n_products()`](https://eduaguilera.github.io/whep/reference/build_synthetic_n_products.md)
+  : Build a reconciled product-level synthetic nitrogen fertiliser
+  table.
 - [`build_n_inputs()`](https://eduaguilera.github.io/whep/reference/build_n_inputs.md)
   : Assemble gridded nitrogen inputs from every WHEP N-input source.
 - [`build_n_loss_drivers()`](https://eduaguilera.github.io/whep/reference/build_n_loss_drivers.md)
@@ -1511,6 +1520,9 @@ diagnostics.
   : Check the commodity balance sheet supply-use identity.
 - [`diagnose_fbs_trade_mechanisms()`](https://eduaguilera.github.io/whep/reference/diagnose_fbs_trade_mechanisms.md)
   : Diagnose mechanisms behind FBS global trade imbalances
+- [`diagnose_meat_nes_backcast()`](https://eduaguilera.github.io/whep/reference/diagnose_meat_nes_backcast.md)
+  : Diagnose pre-1961 "Meat nes" (1166) back-cast exposure and collapse
+  signals
 - [`diagnose_tobacco_manufacturing()`](https://eduaguilera.github.io/whep/reference/diagnose_tobacco_manufacturing.md)
   : Diagnose tobacco leaf-to-product double-counting
 - [`diagnose_cereal_bran()`](https://eduaguilera.github.io/whep/reference/diagnose_cereal_bran.md)
@@ -1605,6 +1617,8 @@ methods for enteric methane, manure methane, and manure nitrous oxide.
 
 - [`prepare_livestock_emissions()`](https://eduaguilera.github.io/whep/reference/prepare_livestock_emissions.md)
   : Prepare production data for livestock emission calculations.
+- [`get_carcass_dressing_pct()`](https://eduaguilera.github.io/whep/reference/get_carcass_dressing_pct.md)
+  : Retrieve carcass dressing percentages by species and polity.
 - [`calculate_livestock_emissions()`](https://eduaguilera.github.io/whep/reference/calculate_livestock_emissions.md)
   : Calculate all livestock emissions.
 - [`build_gridded_livestock_emissions()`](https://eduaguilera.github.io/whep/reference/build_gridded_livestock_emissions.md)

@@ -143,23 +143,32 @@ build_primary_production(
   Character. What the pre-1962 back-cast does with item 1166, "Meat
   nes". FAO defines it as "including frog legs, marine mammals, etc."
   (FAO 1994, *Definition and Classification of Commodities*, chapter
-  17), so in whaling countries its 1961 anchor is mostly whale meat:
-  FAOSTAT has 193 kt for Japan in 1963, against 186,501 t of whale meat
-  in Japan's own 1963 statistics (Shapiro, *The Fisheries of Japan*, US
-  Fish and Wildlife Service Circular 233, Table 8, p. 13; whep#1538).
-  WHEP has no whaling series to split the item on.
+  17, p. 92), so in whaling countries its 1961 anchor is mostly whale
+  meat: FAOSTAT has 193 kt for Japan in 1963, against 186,501 t of whale
+  meat in Japan's own 1963 statistics (Shapiro 1965, *The Fisheries of
+  Japan*, US Fish and Wildlife Service Circular 233, Table 8, p. 13;
+  whep#1538). WHEP has no whaling series to split the item on. Use
+  [`diagnose_meat_nes_backcast()`](https://eduaguilera.github.io/whep/reference/diagnose_meat_nes_backcast.md)
+  to quantify pre-1961 proxy exposure and post-1986 moratorium collapse
+  signals per polity.
 
-  - `"agriland"` (default, current published behaviour) scales the first
-    reported value back on agricultural land like any herdless livestock
-    product, so its rows read `"LUH2_agriland"`. Whatever marine-mammal
-    meat the anchor holds is carried back in proportion to farmland,
-    which bears no relation to historical whaling: Japan's 1950-1960
-    back-cast is 1.89 Mt of the world's 6.46 Mt.
+  - `"agriland"` (default, current published behaviour) extends the
+    pre-1962 series with the standard herdless-livestock proxy:
+    `"LUH2_SSM_agriland_pop"` (or `"LUH2_SSM_agriland"` / `"SSM_pop"`,
+    and `"LUH2_polity_SSM_*"` under `land_method = "historical_polity"`)
+    when `backcast_method = "ssm_proxy"`, or `"LUH2_agriland"` /
+    `"LUH2_polity_agriland"` when `backcast_method = "legacy"`. Whatever
+    marine-mammal meat the anchor holds is carried back in proportion to
+    farmland and population covariates unrelated to historical whaling:
+    under `"legacy"`, Japan's 1950-1960 back-cast is 1.89 Mt of the
+    world's 6.46 Mt.
 
-  - `"none"` leaves the back-cast years of 1166 empty in every area. A
-    value supplied through `historical_data` is still kept. This also
-    drops the terrestrial "other meat" the item holds elsewhere (France,
-    India, Ethiopia), because the two cannot be told apart.
+  - `"none"` omits proxy back-cast years of 1166 before 1962 in every
+    polity under both `backcast_method = "ssm_proxy"` and `"legacy"`.
+    Observed `FAOSTAT_prod` rows and values supplied through
+    `historical_data` are kept unchanged. This also drops the
+    terrestrial "other meat" the item holds elsewhere (France, India,
+    Ethiopia), because the two cannot be told apart.
 
 - backcast_method:
 

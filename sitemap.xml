@@ -133,6 +133,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/build_sjos_nitrogen.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/build_soil_carbon_inputs.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/build_supply_use.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/build_synthetic_n_products.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/build_total_population_grid.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/build_trade_prices.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/build_water_balance.html</loc></url>
@@ -237,9 +238,12 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/decompose_urban_losses.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/decompose_weighted_ratio.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/default_flag_reliability.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/default_irrig_rf_ratios.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_cereal_bran.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_fbs_trade_mechanisms.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_grass_shortage.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_irrig_rf_coverage.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_meat_nes_backcast.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_regime_ratio_divergence.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_tobacco_manufacturing.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/disaggregate_benchmark_series.html</loc></url>
@@ -269,6 +273,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/footprint_sensitivity.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/get_arable_permanent_land.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/get_bilateral_trade.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/get_carcass_dressing_pct.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/get_crop_land_extension.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/get_feed_intake.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/get_live_animal_nutrients.html</loc></url>
@@ -359,6 +364,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/manner_rate_factor.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/manure_engine_options.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/manure_inorganic_n.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/map_irrig_rf_ratios.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/max_intake_share.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/meisinger_denitrification.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/melt_bilateral_trade.html</loc></url>
