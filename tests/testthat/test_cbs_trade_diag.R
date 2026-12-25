@@ -946,3 +946,425 @@ test_that("diagnose_fbs_trade_mechanisms routes raw oilseeds and sugar crops as 
     "import_excess_fresh_asymmetry"
   )
 })
+
+test_that("trade diag satisfies conservation and share-sum invariants", {
+  fx <- .cbs_mech_fixture_all()
+  res <- whep::diagnose_fbs_trade_mechanisms(
+    fbs_new = fx$fbs_new,
+    fbs_old = fx$fbs_old,
+    trade_totals = fx$trade_totals,
+    trade_map = fx$trade_map
+  )
+
+  sm <- res$summary
+  pol_act <- dplyr::filter(res$polities, .data$in_fbs_new)
+
+  # Summary algebraic identities hold per item.
+  expect_equal(sm$mean_excess, sm$mean_import - sm$mean_export)
+  expect_equal(sm$cum_excess, sm$mean_excess * sm$n_years)
+  pos_exp <- sm$mean_export > 0
+  expect_equal(
+    sm$pooled_ratio[pos_exp],
+    sm$mean_import[pos_exp] / sm$mean_export[pos_exp],
+    tolerance = 1e-12
+  )
+  fin_rng <- is.finite(sm$min_ratio) &
+    is.finite(sm$max_ratio) &
+    is.finite(sm$pooled_ratio)
+  expect_true(all(sm$min_ratio[fin_rng] <= sm$pooled_ratio[fin_rng] + 1e-12))
+  expect_true(all(sm$pooled_ratio[fin_rng] <= sm$max_ratio[fin_rng] + 1e-12))
+
+  # Polity active totals conserve summary cumulative trade exactly.
+  pol_sum <- pol_act |>
+    dplyr::summarise(
+      tot_imp = sum(.data$import),
+      tot_exp = sum(.data$export),
+      tot_exc = sum(.data$excess),
+      .by = "item_cbs_code"
+    )
+  idx <- match(sm$item_cbs_code, pol_sum$item_cbs_code)
+  expect_equal(pol_sum$tot_imp[idx], sm$mean_import * sm$n_years)
+  expect_equal(pol_sum$tot_exp[idx], sm$mean_export * sm$n_years)
+  expect_equal(pol_sum$tot_exc[idx], sm$cum_excess)
+
+  # Destination shares sum to 1 whenever uses are present.
+  dest_sum <- res$destinies |>
+    dplyr::summarise(
+      tot_val = sum(.data$global_value),
+      tot_gsh = sum(.data$global_share, na.rm = TRUE),
+      tot_ish = sum(.data$importer_share, na.rm = TRUE),
+      has_ish = any(!is.na(.data$importer_share)),
+      .by = "item_cbs_code"
+    )
+  has_use <- dest_sum$tot_val > 0
+  expect_equal(dest_sum$tot_gsh[has_use], rep(1, sum(has_use)))
+  expect_equal(
+    dest_sum$tot_ish[dest_sum$has_ish],
+    rep(1, sum(dest_sum$has_ish))
+  )
+  has_nf <- !is.na(sm$food_share) & !is.na(sm$non_food_share)
+  expect_equal(
+    sm$food_share[has_nf] + sm$non_food_share[has_nf],
+    rep(1, sum(has_nf))
+  )
+
+  # Trade-class raw shares sum to 1 and reconcile with summary raw ratios.
+  tc_sum <- res$trade_classes |>
+    dplyr::summarise(
+      tot_sh = sum(.data$raw_share),
+      tot_ri = sum(.data$raw_import),
+      tot_re = sum(.data$raw_export),
+      .by = "item_cbs_code"
+    )
+  expect_equal(tc_sum$tot_sh, rep(1, nrow(tc_sum)))
+  tc_idx <- match(tc_sum$item_cbs_code, sm$item_cbs_code)
+  expect_equal(
+    tc_sum$tot_ri / tc_sum$tot_re,
+    sm$raw_pooled_ratio[tc_idx],
+    tolerance = 1e-12
+  )
+
+  # Identical fbs_new and fbs_old yield unit seam ratios and zero jumps.
+  res_id <- whep::diagnose_fbs_trade_mechanisms(
+    fbs_new = fx$fbs_new,
+    fbs_old = fx$fbs_new
+  )
+  id_sm <- res_id$summary
+  expect_equal(id_sm$seam_import_ratio, rep(1, nrow(id_sm)))
+  expect_equal(id_sm$seam_export_ratio, rep(1, nrow(id_sm)))
+  expect_equal(id_sm$seam_import_jump, rep(0, nrow(id_sm)))
+  expect_equal(id_sm$seam_export_jump, rep(0, nrow(id_sm)))
+  expect_equal(id_sm$missing_polity_import_gap, rep(0, nrow(id_sm)))
+  expect_equal(id_sm$missing_polity_export_gap, rep(0, nrow(id_sm)))
+  expect_equal(res_id$destinies$overlap_delta, rep(0, nrow(res_id$destinies)))
+})
+
+test_that("trade diag is invariant to duplicates, row order, and data.table", {
+  fx <- .cbs_mech_fixture_all()
+  ref <- whep::diagnose_fbs_trade_mechanisms(
+    fbs_new = fx$fbs_new,
+    fbs_old = fx$fbs_old,
+    trade_totals = fx$trade_totals,
+    trade_map = fx$trade_map
+  )
+
+  # Split every value row into two duplicate keys (40% + 60%) and reverse order.
+  split_rows <- function(df) {
+    a <- dplyr::mutate(df, value = .data$value * 0.4)
+    b <- dplyr::mutate(df, value = .data$value * 0.6)
+    comb <- dplyr::bind_rows(a, b)
+    comb[rev(seq_len(nrow(comb))), , drop = FALSE]
+  }
+  res_dup <- whep::diagnose_fbs_trade_mechanisms(
+    fbs_new = split_rows(fx$fbs_new),
+    fbs_old = split_rows(fx$fbs_old),
+    trade_totals = split_rows(fx$trade_totals),
+    trade_map = fx$trade_map[rev(seq_len(nrow(fx$trade_map))), , drop = FALSE]
+  )
+
+  expect_equal(res_dup$summary, ref$summary, tolerance = 1e-10)
+  expect_equal(
+    dplyr::arrange(
+      res_dup$polities,
+      .data$item_cbs_code,
+      .data$year,
+      .data$polity_code
+    ),
+    dplyr::arrange(
+      ref$polities,
+      .data$item_cbs_code,
+      .data$year,
+      .data$polity_code
+    ),
+    tolerance = 1e-10
+  )
+  expect_equal(res_dup$trade_classes, ref$trade_classes, tolerance = 1e-10)
+  expect_equal(res_dup$destinies, ref$destinies, tolerance = 1e-10)
+
+  # data.table inputs must not be mutated and must not leak .internal.selfref.
+  dt_new <- data.table::as.data.table(fx$fbs_new)
+  dt_old <- data.table::as.data.table(fx$fbs_old)
+  dt_tr <- data.table::as.data.table(fx$trade_totals)
+  dt_map <- data.table::as.data.table(fx$trade_map)
+  snap_new <- data.table::copy(dt_new)
+  snap_old <- data.table::copy(dt_old)
+  snap_tr <- data.table::copy(dt_tr)
+  snap_map <- data.table::copy(dt_map)
+
+  res_dt <- whep::diagnose_fbs_trade_mechanisms(
+    fbs_new = dt_new,
+    fbs_old = dt_old,
+    trade_totals = dt_tr,
+    trade_map = dt_map
+  )
+  expect_identical(dt_new, snap_new)
+  expect_identical(dt_old, snap_old)
+  expect_identical(dt_tr, snap_tr)
+  expect_identical(dt_map, snap_map)
+  for (tbl in res_dt) {
+    expect_s3_class(tbl, "tbl_df")
+    expect_null(attr(tbl, ".internal.selfref"))
+  }
+  expect_equal(res_dt$summary, ref$summary, tolerance = 1e-12)
+})
+
+test_that("trade diag handles single-row, NaN, zero-overlap, and unmatched trade", {
+  # Single import row: ratio = Inf, flagged, 1 year.
+  one_imp <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2020L, "AAA-1900-2025", 2511L,          "import", 500
+  )
+  res_imp <- whep::diagnose_fbs_trade_mechanisms(one_imp)
+  expect_equal(nrow(res_imp$summary), 1L)
+  expect_equal(res_imp$summary$n_years, 1L)
+  expect_equal(res_imp$summary$pooled_ratio, Inf)
+  expect_true(res_imp$summary$flagged_ratio)
+  expect_identical(res_imp$summary$mechanism, "single_country_spike")
+  expect_identical(res_imp$summary$dominant_destiny, "none")
+
+  # Single export row: ratio = 0, export_excess.
+  one_exp <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2020L, "BBB-1900-2025", 2511L,          "export", 500
+  )
+  res_exp <- whep::diagnose_fbs_trade_mechanisms(one_exp)
+  expect_equal(res_exp$summary$pooled_ratio, 0)
+  expect_identical(res_exp$summary$mechanism, "export_excess")
+
+  # NaN and NA values are ignored without poisoning valid totals.
+  with_nan <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2010L, "AAA-1900-2025", 2511L,          "import", 2e6,
+    2010L, "AAA-1900-2025", 2511L,          "import", NaN,
+    2010L, "BBB-1900-2025", 2511L,          "export", 2e6,
+    2010L, "BBB-1900-2025", 2511L,          "export", NA_real_
+  )
+  expect_no_warning(
+    res_nan <- whep::diagnose_fbs_trade_mechanisms(with_nan)
+  )
+  expect_equal(res_nan$summary$pooled_ratio, 1)
+  expect_identical(res_nan$summary$mechanism, "balanced")
+
+  # Zero overlap years with fbs_old and unmatched trade_totals produce NAs.
+  unmatched_tr <- tibble::tribble(
+    ~year, ~polity_code,    ~item_trade_code, ~element, ~value,
+    2010L, "AAA-1900-2025", 999999L,          "import", 1e6
+  )
+  unmatched_map <- tibble::tribble(
+    ~item_cbs_code, ~item_trade_code, ~trade_class,
+    2999L,          999999L,          "fresh"
+  )
+  expect_no_warning(
+    res_no_ov <- whep::diagnose_fbs_trade_mechanisms(
+      fbs_new = with_nan,
+      fbs_old = with_nan,
+      trade_totals = unmatched_tr,
+      trade_map = unmatched_map,
+      options = list(overlap_years = 1990:1995)
+    )
+  )
+  expect_equal(res_no_ov$summary$n_overlap_years, 0L)
+  expect_true(is.na(res_no_ov$summary$old_pooled_ratio))
+  expect_true(is.na(res_no_ov$summary$top_jump_share))
+  expect_equal(nrow(res_no_ov$trade_classes), 0L)
+  expect_true(all(is.na(res_no_ov$polities$raw_import)))
+
+  # Filtering options$items to an absent item returns typed empty tables.
+  res_none <- whep::diagnose_fbs_trade_mechanisms(
+    with_nan,
+    options = list(items = 9999L)
+  )
+  expect_equal(nrow(res_none$summary), 0L)
+  expect_equal(nrow(res_none$polities), 0L)
+  expect_equal(nrow(res_none$destinies), 0L)
+})
+
+test_that("trade diag threshold boundaries and spike polity-match hold", {
+  # Exact ratio_bounds (0.85 and 1.15) and exact excess_threshold (1e6)
+  # must NOT be flagged (strict inequalities).
+  bnd <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2010L, "AAA-1900-2025", 2511L,          "import", 0.85e6,
+    2010L, "BBB-1900-2025", 2511L,          "export", 1.00e6,
+    2010L, "AAA-1900-2025", 2513L,          "import", 1.15e6,
+    2010L, "BBB-1900-2025", 2513L,          "export", 1.00e6,
+    2010L, "AAA-1900-2025", 2514L,          "import", 11e6,
+    2010L, "BBB-1900-2025", 2514L,          "export", 10e6
+  )
+  res_bnd <- whep::diagnose_fbs_trade_mechanisms(
+    bnd,
+    options = list(ratio_bounds = c(0.85, 1.15), excess_threshold = 1e6)
+  )
+  expect_true(all(!res_bnd$summary$flagged))
+  expect_true(all(res_bnd$summary$mechanism == "balanced"))
+
+  # When top_import_polity != top_jump_polity, same_spike is FALSE so it must
+  # NOT classify as single_country_spike even when top_import_share >= 0.50.
+  sp_new <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2010L, "AAA-1900-2025", 2562L,          "import", 6e6,
+    2010L, "AAA-1900-2025", 2562L,          "food",   6e6,
+    2010L, "BBB-1900-2025", 2562L,          "import", 4e6,
+    2010L, "BBB-1900-2025", 2562L,          "food",   4e6,
+    2010L, "CCC-1900-2025", 2562L,          "export", 5e6
+  )
+  sp_old <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2010L, "AAA-1900-2025", 2562L,          "import", 6e6,
+    2010L, "BBB-1900-2025", 2562L,          "import", 0.5e6,
+    2010L, "CCC-1900-2025", 2562L,          "export", 5e6
+  )
+  res_sp <- whep::diagnose_fbs_trade_mechanisms(sp_new, fbs_old = sp_old)
+  expect_identical(res_sp$summary$top_import_polity, "AAA-1900-2025")
+  expect_identical(res_sp$summary$top_jump_polity, "BBB-1900-2025")
+  expect_equal(res_sp$summary$top_import_share, 0.6)
+  expect_identical(res_sp$summary$mechanism, "import_excess_unclassified")
+
+  # Safe ratio edge cases: 0/0, +/0, -/0, empty, scalar recycling.
+  expect_identical(
+    whep:::.cbs_diag_safe_ratio(numeric(0), numeric(0)),
+    numeric(0)
+  )
+  expect_equal(
+    whep:::.cbs_diag_safe_ratio(c(0, 5, -5, 10, NA), c(0, 0, 0, 2, 2)),
+    c(NA_real_, Inf, -Inf, 5, NA_real_)
+  )
+  expect_equal(whep:::.cbs_diag_safe_ratio(10, c(2, 5)), c(5, 2))
+  expect_equal(whep:::.cbs_diag_safe_ratio(c(10, 20), 5), c(2, 4))
+})
+
+test_that("item elements handles absent item, food-only, and restricted provenance", {
+  food_only <- tibble::tribble(
+    ~year, ~item_cbs_code, ~element, ~value,
+    2010L, 2511L,          "food",   100,
+    2010L, 2511L,          "food",   50
+  )
+  el_food <- whep:::.diagnose_fbs_item_elements(food_only, 2511L)
+  expect_null(el_food$overlap_delta)
+  expect_equal(el_food$annual$food, 150)
+  expect_equal(el_food$annual$import, 0)
+  expect_equal(el_food$annual$export, 0)
+  expect_true(is.na(el_food$annual$import_export_ratio))
+
+  # Item absent from fbs_new but present in fbs_old yields 0-row annual and
+  # negative delta equal to -old_mean.
+  old_only <- tibble::tribble(
+    ~year, ~item_cbs_code, ~element, ~value,
+    2010L, 2848L,          "import", 80
+  )
+  r_old <- whep::whep_carry_access(
+    old_only,
+    tibble::tibble(data_access = "restricted")
+  )
+  el_abs <- whep:::.diagnose_fbs_item_elements(
+    food_only,
+    2848L,
+    fbs_old = r_old
+  )
+  expect_equal(nrow(el_abs$annual), 0L)
+  expect_equal(el_abs$overlap_delta$delta, -80)
+  expect_identical(whep::whep_data_access(el_abs$annual), "restricted")
+  expect_identical(whep::whep_data_access(el_abs$overlap_delta), "restricted")
+})
+
+test_that("restricted provenance propagates from fbs_old, trade_totals, and trade_map", {
+  fx <- .cbs_mech_fixture_all()
+  mark_r <- function(df) {
+    whep::whep_carry_access(df, tibble::tibble(data_access = "restricted"))
+  }
+
+  cases <- list(
+    old = whep::diagnose_fbs_trade_mechanisms(
+      fbs_new = fx$fbs_new,
+      fbs_old = mark_r(fx$fbs_old),
+      trade_totals = fx$trade_totals,
+      trade_map = fx$trade_map
+    ),
+    trade = whep::diagnose_fbs_trade_mechanisms(
+      fbs_new = fx$fbs_new,
+      fbs_old = fx$fbs_old,
+      trade_totals = mark_r(fx$trade_totals),
+      trade_map = fx$trade_map
+    ),
+    map = whep::diagnose_fbs_trade_mechanisms(
+      fbs_new = fx$fbs_new,
+      fbs_old = fx$fbs_old,
+      trade_totals = fx$trade_totals,
+      trade_map = mark_r(fx$trade_map)
+    )
+  )
+  for (nm in names(cases)) {
+    for (tbl in cases[[nm]]) {
+      expect_s3_class(tbl, "whep_restricted_tbl")
+      expect_identical(whep::whep_data_access(tbl), "restricted", info = nm)
+      expect_null(attr(tbl, ".internal.selfref"))
+    }
+  }
+})
+
+test_that("trade diag aborts on remaining invalid options and input errors", {
+  fx <- .cbs_mech_fixture_all()
+
+  expect_error(
+    whep::diagnose_fbs_trade_mechanisms(fx$fbs_new, options = "bad"),
+    class = "whep_cbs_trade_diag_invalid_arg"
+  )
+  expect_error(
+    whep::diagnose_fbs_trade_mechanisms(fx$fbs_new, options = list(0.5)),
+    class = "whep_cbs_trade_diag_invalid_arg"
+  )
+  expect_error(
+    whep::diagnose_fbs_trade_mechanisms(
+      fx$fbs_new,
+      options = list(items = numeric(0))
+    ),
+    class = "whep_cbs_trade_diag_invalid_arg"
+  )
+  expect_error(
+    whep::diagnose_fbs_trade_mechanisms(
+      fx$fbs_new,
+      options = list(items = c(2511L, NA_integer_))
+    ),
+    class = "whep_cbs_trade_diag_invalid_arg"
+  )
+  expect_error(
+    whep::diagnose_fbs_trade_mechanisms(
+      fx$fbs_new,
+      options = list(non_food_share = 1.5)
+    ),
+    class = "whep_cbs_trade_diag_invalid_arg"
+  )
+  expect_error(
+    whep::diagnose_fbs_trade_mechanisms(
+      fx$fbs_new,
+      options = list(ratio_bounds = c(0, 1.2))
+    ),
+    class = "whep_cbs_trade_diag_invalid_arg"
+  )
+  expect_error(
+    whep::diagnose_fbs_trade_mechanisms(
+      fx$fbs_new,
+      options = list(ratio_bounds = c(0.8, Inf))
+    ),
+    class = "whep_cbs_trade_diag_invalid_arg"
+  )
+  expect_error(
+    whep::diagnose_fbs_trade_mechanisms(
+      fx$fbs_new,
+      trade_totals = fx$trade_totals,
+      trade_map = "not_a_df"
+    ),
+    class = "whep_cbs_trade_diag_invalid_arg"
+  )
+  expect_error(
+    whep::diagnose_fbs_trade_mechanisms(fx$fbs_new, fbs_old = "not_a_df"),
+    class = "whep_cbs_trade_diag_invalid_arg"
+  )
+  mixed_tr <- dplyr::mutate(
+    fx$trade_totals,
+    unit = dplyr::if_else(.data$item_trade_code == 358L, "tonnes", "1000 t")
+  )
+  expect_error(
+    whep::diagnose_fbs_trade_mechanisms(fx$fbs_new, trade_totals = mixed_tr)
+  )
+})
