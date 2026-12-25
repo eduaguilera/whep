@@ -811,3 +811,85 @@ testthat::test_that("monotone_cubic keeps exact Hyman parity on monotone data", 
     testthat::expect_true(all(is.na(res_short$value[is.na(vals)])))
   }
 })
+
+
+testthat::test_that("vectorized select_headline covers all tree and stacking branches", {
+  cands <- tibble::tribble(
+    ~polity_code, ~year, ~candidate,   ~value,   ~cell_status,      ~gap_position, ~distance, ~gap_length, ~value_sd_log, ~imputation_status, ~method_imputed,
+    "A",          2000L, "linear",     100,      "observed",        "observed",    0L,        0L,          0.03,          "observed",         "observed",
+    "A",          2000L, "ssm_local",  100,      "observed",        "observed",    0L,        0L,          0.03,          "observed",         "observed",
+    "A",          2001L, "linear",     5,        "published_zero",  "observed",    0L,        0L,          NA_real_,      "published_zero",   "published_zero",
+    "A",          2001L, "ssm_local",  5,        "published_zero",  "observed",    0L,        0L,          NA_real_,      "published_zero",   "published_zero",
+    "A",          2002L, "linear",     120,      "missing",         "interior",    1L,        2L,          0.10,          "imputed",          "linear",
+    "A",          2002L, "ssm_local",  125,      "missing",         "interior",    1L,        2L,          0.05,          "imputed",          "ssm_local",
+    "A",          2003L, "custom_alt", 88,       "missing",         "interior",    1L,        2L,          0.08,          "imputed",          "custom_alt",
+    "A",          2003L, "linear",     NA_real_, "missing",         "interior",    1L,        2L,          NA_real_,      "unfilled",         NA_character_,
+    "A",          2004L, "linear",     NA_real_, "missing",         "forward",     12L,       NA_integer_, NA_real_,      "unfilled",         NA_character_,
+    "A",          2004L, "leave_open", NA_real_, "missing",         "forward",     12L,       NA_integer_, NA_real_,      "left_open",        "leave_open",
+    "A",          2005L, "linear",     NA_real_, "missing",         "forward",     3L,        NA_integer_, NA_real_,      "unfilled",         NA_character_,
+    "A",          2005L, "ssm_local",  NA_real_, "missing",         "forward",     3L,        NA_integer_, NA_real_,      "unfilled",         NA_character_
+  )
+
+  hl_tree <- select_headline(
+    cands,
+    value,
+    strategy = "tree",
+    include_uncertainty = TRUE,
+    options = list(max_horizon = 10)
+  )
+  testthat::expect_identical(nrow(hl_tree), 6L)
+  testthat::expect_equal(hl_tree$value[[1L]], 100)
+  testthat::expect_equal(hl_tree$value[[2L]], 0)
+  testthat::expect_identical(hl_tree$selected_candidate[[3L]], "ssm_local")
+  testthat::expect_identical(hl_tree$headline_node[[3L]], "interior_short")
+  testthat::expect_identical(hl_tree$selected_candidate[[4L]], "custom_alt")
+  testthat::expect_identical(
+    hl_tree$headline_node[[4L]],
+    "interior_short_other"
+  )
+  testthat::expect_identical(hl_tree$selected_candidate[[5L]], "leave_open")
+  testthat::expect_identical(hl_tree$headline_node[[5L]], "beyond_horizon")
+  testthat::expect_true(is.na(hl_tree$selected_candidate[[6L]]))
+  testthat::expect_identical(
+    hl_tree$headline_node[[6L]],
+    "extrap_forward_unfilled"
+  )
+
+  cands_s <- tibble::tribble(
+    ~polity_code, ~year, ~candidate,   ~value,   ~cell_status, ~gap_position, ~distance, ~gap_length, ~value_sd_log, ~imputation_status,
+    "B",          2000L, "c1",         100,      "missing",    "interior",    1L,        2L,          0.05,          "imputed",
+    "B",          2000L, "c2",         144,      "missing",    "interior",    1L,        2L,          0.10,          "imputed",
+    "B",          2001L, "c1",         100,      "missing",    "backward",    2L,        NA_integer_, 0.10,          "imputed",
+    "B",          2001L, "c3",         121,      "missing",    "backward",    2L,        NA_integer_, 0.20,          "imputed",
+    "B",          2002L, "c1",         100,      "missing",    "forward",     2L,        NA_integer_, NA_real_,      "imputed",
+    "B",          2002L, "c3",         120,      "missing",    "forward",     2L,        NA_integer_, NA_real_,      "imputed",
+    "B",          2003L, "c1",         -10,      "missing",    "interior",    1L,        2L,          0.10,          "imputed",
+    "B",          2003L, "c2",         30,       "missing",    "interior",    1L,        2L,          0.10,          "imputed",
+    "B",          2004L, "c1",         50,       "missing",    "forward",     15L,       NA_integer_, 0.10,          "imputed",
+    "B",          2004L, "leave_open", NA_real_, "missing",    "forward",     15L,       NA_integer_, NA_real_,      "left_open",
+    "B",          2005L, "c1",         75,       "missing",    "interior",    1L,        2L,          0.07,          "imputed",
+    "B",          2005L, "c2",         NA_real_, "missing",    "interior",    1L,        2L,          NA_real_,      "unfilled"
+  )
+  scores_aic <- tibble::tribble(
+    ~candidate, ~gap_position, ~aic,
+    "c1",       "interior",    10,
+    "c2",       "interior",    10
+  )
+
+  hl_st <- select_headline(
+    cands_s,
+    value,
+    strategy = "stacking",
+    include_uncertainty = TRUE,
+    options = list(scores = scores_aic, score_metric = "aic", max_horizon = 10)
+  )
+  testthat::expect_identical(hl_st$headline_node[[1L]], "stacking_aic")
+  testthat::expect_identical(hl_st$selected_candidate[[1L]], "c1+c2")
+  testthat::expect_equal(hl_st$value[[1L]], 120, tolerance = 1e-12)
+  testthat::expect_identical(hl_st$headline_node[[2L]], "stacking_inv_var")
+  testthat::expect_identical(hl_st$headline_node[[3L]], "stacking_equal")
+  testthat::expect_equal(hl_st$value[[4L]], 10, tolerance = 1e-12)
+  testthat::expect_identical(hl_st$headline_node[[5L]], "beyond_horizon")
+  testthat::expect_identical(hl_st$headline_node[[6L]], "stacking_single")
+  testthat::expect_equal(hl_st$value[[6L]], 75, tolerance = 1e-12)
+})

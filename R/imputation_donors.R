@@ -119,7 +119,10 @@ fill_donor_share <- function(
   .dnr_validate_data(data, val_nm, pol_nm, time_nm, opt)
 
   if (nrow(data) == 0L) {
-    return(.dnr_empty_output(data, include_uncertainty))
+    return(whep_carry_access(
+      .dnr_empty_output(data, include_uncertainty),
+      data
+    ))
   }
 
   work <- .dnr_prepare_work(data, val_nm, pol_nm, time_nm, opt, method)
@@ -129,7 +132,15 @@ fill_donor_share <- function(
     .dnr_run_growth(work, method, opt)
   }
 
-  .dnr_finalize_output(work, filled, val_nm, method, include_uncertainty, opt)
+  out <- .dnr_finalize_output(
+    work,
+    filled,
+    val_nm,
+    method,
+    include_uncertainty,
+    opt
+  )
+  whep_carry_access(out, data)
 }
 
 #' Splice historical and modern panel data sources across an overlap window
@@ -233,12 +244,16 @@ splice_panel_sources <- function(
   .spl_validate_inputs(old_data, new_data, val_nm, time_nm, by_cols, opt)
 
   if (nrow(old_data) == 0L && nrow(new_data) == 0L) {
-    return(.spl_empty_output(
+    return(whep_carry_access(
+      .spl_empty_output(
+        old_data,
+        val_nm,
+        time_nm,
+        by_cols,
+        include_uncertainty
+      ),
       old_data,
-      val_nm,
-      time_nm,
-      by_cols,
-      include_uncertainty
+      new_data
     ))
   }
 
@@ -250,36 +265,17 @@ splice_panel_sources <- function(
     by_cols,
     opt
   )
-  keys <- c(by_cols, time_nm)
 
-  if (length(by_cols) == 0L) {
-    out_dt <- .spl_one_group(
-      merged,
-      val_nm,
-      time_nm,
-      method,
-      include_uncertainty,
-      opt
-    )
-    return(.panel_as_tibble(out_dt))
-  }
-
-  grp_id <- data.table::rleidv(merged, cols = by_cols)
-  idx_list <- unname(split(seq_len(nrow(merged)), grp_id))
-  res_list <- purrr::map(
-    idx_list,
-    .spl_group_slice,
+  out <- .irp_spl_run(
     merged = merged,
     val_nm = val_nm,
     time_nm = time_nm,
+    by_cols = by_cols,
     method = method,
     include_uncertainty = include_uncertainty,
     opt = opt
   )
-
-  out_dt <- data.table::rbindlist(res_list)
-  data.table::setorderv(out_dt, keys)
-  .panel_as_tibble(out_dt)
+  whep_carry_access(out, old_data, new_data)
 }
 
 # Shared helpers ---------------------------------------------------------------
@@ -548,8 +544,7 @@ splice_panel_sources <- function(
     cli::cli_abort("Column {.field {pol_nm}} must be character.")
   }
   key_cols <- unique(c(pol_nm, opt$item_col, opt$.by, time_nm))
-  keys <- .panel_make_key(data, key_cols)
-  if (anyDuplicated(keys) > 0L) {
+  if (.irp_has_dup_keys(data, key_cols)) {
     cli::cli_abort("Duplicate {.field {key_cols}} keys found in {.arg data}.")
   }
   invisible(TRUE)
@@ -559,10 +554,9 @@ splice_panel_sources <- function(
 
 .dnr_prepare_work <- function(data, val_nm, pol_nm, time_nm, opt, method) {
   sort_cols <- unique(c(pol_nm, opt$item_col, opt$.by, time_nm))
-  sorted <- dplyr::arrange(
-    .panel_as_tibble(data),
-    dplyr::across(dplyr::all_of(sort_cols))
-  )
+  data_tbl <- .panel_as_tibble(data)
+  ord <- .irp_radix_order(data_tbl, sort_cols)
+  sorted <- data_tbl[ord, , drop = FALSE]
   n <- nrow(sorted)
 
   pol_vec <- as.character(sorted[[pol_nm]])
@@ -717,36 +711,70 @@ splice_panel_sources <- function(
   }
 
   has_denom <- !is.null(opt$denominator_col)
+  rem <- miss_idx
+  if (has_denom) {
+    bad_d <- !is.finite(work$denom[rem]) | work$denom[rem] < 0
+    if (any(bad_d)) {
+      n_donors[rem[bad_d]] <- 0L
+      status_out[rem[bad_d]] <- "unfilled"
+      rem <- rem[!bad_d]
+    }
+  }
+  if (length(rem) == 0L) {
+    return(list(
+      val = val_out,
+      donor_level = donor_lvl,
+      n_donors = n_donors,
+      donor_max_share = max_share,
+      sd_log = sd_log,
+      status = status_out
+    ))
+  }
+
   eligible <- work$can_donate
   if (has_denom) {
     eligible <- eligible & is.finite(work$denom) & work$denom > 0
   } else if (!is.null(opt$weight_col)) {
     eligible <- eligible & is.finite(work$weight) & work$weight > 0
   }
+  elig_idx <- which(eligible)
 
-  by_year_key <- paste(work$by_key, work$time, sep = "\r")
-  donor_by_yt <- split(which(eligible), by_year_key[eligible])
+  if (length(elig_idx) > 0L) {
+    escalate <- identical(opt$on_dominance, "escalate")
+    for (lvl in opt$levels) {
+      if (length(rem) == 0L) {
+        break
+      }
+      if (identical(lvl, "L1_item_group") && is.null(opt$item_col)) {
+        next
+      }
+      step <- .irp_dnr_share_level(
+        rem = rem,
+        elig_idx = elig_idx,
+        work = work,
+        lvl = lvl,
+        method = method,
+        opt = opt,
+        has_denom = has_denom,
+        escalate = escalate
+      )
+      if (length(step$filled_idx) > 0L) {
+        fi <- step$filled_idx
+        est <- if (has_denom) step$est * work$denom[fi] else step$est
+        val_out[fi] <- est
+        donor_lvl[fi] <- lvl
+        n_donors[fi] <- step$n_donors
+        max_share[fi] <- step$max_share
+        sd_log[fi] <- ifelse(is.finite(est) & est > 0, step$sd_log, NA_real_)
+        status_out[fi] <- "imputed"
+        rem <- step$rem_idx
+      }
+    }
+  }
 
-  for (i in miss_idx) {
-    if (has_denom && (!is.finite(work$denom[i]) || work$denom[i] < 0)) {
-      n_donors[i] <- 0L
-      status_out[i] <- "unfilled"
-      next
-    }
-    pool <- donor_by_yt[[by_year_key[i]]]
-    hit <- .dnr_pick_share_level(i, pool, work, method, opt, has_denom)
-    if (is.null(hit)) {
-      n_donors[i] <- 0L
-      status_out[i] <- "unfilled"
-      next
-    }
-    est <- if (has_denom) hit$estimate * work$denom[i] else hit$estimate
-    val_out[i] <- est
-    donor_lvl[i] <- hit$level
-    n_donors[i] <- hit$n_donors
-    max_share[i] <- hit$max_share
-    sd_log[i] <- if (is.finite(est) && est > 0) hit$sd_log else NA_real_
-    status_out[i] <- "imputed"
+  if (length(rem) > 0L) {
+    n_donors[rem] <- 0L
+    status_out[rem] <- "unfilled"
   }
 
   list(
@@ -759,61 +787,161 @@ splice_panel_sources <- function(
   )
 }
 
-.dnr_pick_share_level <- function(i, pool, work, method, opt, has_denom) {
-  if (length(pool) == 0L) {
-    return(NULL)
-  }
-  for (lvl in opt$levels) {
-    donors <- .dnr_filter_level_donors(i, pool, work, lvl, opt$item_col)
-    if (length(donors) < opt$min_donors[[lvl]]) {
-      next
+.irp_dnr_share_level <- function(
+  rem,
+  elig_idx,
+  work,
+  lvl,
+  method,
+  opt,
+  has_denom,
+  escalate
+) {
+  if (identical(lvl, "L1_item_group")) {
+    r_ok <- !is.na(work$item_grp[rem])
+    if (!any(r_ok)) {
+      return(list(filled_idx = integer(0), rem_idx = rem))
     }
-    pooled <- .dnr_pool_share(donors, work, method, has_denom, opt$weight_col)
+    e_ok <- !is.na(work$item_grp[elig_idx])
+    if (!any(e_ok)) {
+      return(list(filled_idx = integer(0), rem_idx = rem))
+    }
+    r_sub <- rem[r_ok]
+    e_sub <- elig_idx[e_ok]
+    req_k <- paste(
+      work$by_key[r_sub],
+      work$time[r_sub],
+      work$pol[r_sub],
+      work$item_grp[r_sub],
+      sep = "\r"
+    )
+    el_k <- paste(
+      work$by_key[e_sub],
+      work$time[e_sub],
+      work$pol[e_sub],
+      work$item_grp[e_sub],
+      sep = "\r"
+    )
+  } else if (identical(lvl, "L5_global")) {
+    r_ok <- rep(TRUE, length(rem))
+    r_sub <- rem
+    e_sub <- elig_idx
+    req_k <- paste(
+      work$by_key[r_sub],
+      work$time[r_sub],
+      work$item[r_sub],
+      sep = "\r"
+    )
+    el_k <- paste(
+      work$by_key[e_sub],
+      work$time[e_sub],
+      work$item[e_sub],
+      sep = "\r"
+    )
+  } else {
+    reg_vec <- switch(
+      lvl,
+      L2_region_un_sub = work$reg_sub,
+      L3_region = work$reg,
+      L4_continent = work$cont
+    )
+    r_ok <- !is.na(reg_vec[rem])
+    if (!any(r_ok)) {
+      return(list(filled_idx = integer(0), rem_idx = rem))
+    }
+    e_ok <- !is.na(reg_vec[elig_idx])
+    if (!any(e_ok)) {
+      return(list(filled_idx = integer(0), rem_idx = rem))
+    }
+    r_sub <- rem[r_ok]
+    e_sub <- elig_idx[e_ok]
+    req_k <- paste(
+      work$by_key[r_sub],
+      work$time[r_sub],
+      work$item[r_sub],
+      reg_vec[r_sub],
+      sep = "\r"
+    )
+    el_k <- paste(
+      work$by_key[e_sub],
+      work$time[e_sub],
+      work$item[e_sub],
+      reg_vec[e_sub],
+      sep = "\r"
+    )
+  }
+
+  u_req <- unique(req_k)
+  n_u <- length(u_req)
+  m_el <- match(el_k, u_req)
+  keep_el <- !is.na(m_el)
+  if (!any(keep_el)) {
+    return(list(filled_idx = integer(0), rem_idx = rem))
+  }
+
+  el_hit <- e_sub[keep_el]
+  g_el <- m_el[keep_el]
+  min_d <- opt$min_donors[[lvl]]
+  counts <- tabulate(g_el, nbins = n_u)
+  act_g <- which(counts >= min_d)
+  if (length(act_g) == 0L) {
+    return(list(filled_idx = integer(0), rem_idx = rem))
+  }
+
+  in_act <- counts[g_el] >= min_d
+  donors_by_g <- split(el_hit[in_act], g_el[in_act])
+
+  g_est <- rep(NA_real_, n_u)
+  g_nd <- rep(NA_integer_, n_u)
+  g_ms <- rep(NA_real_, n_u)
+  g_sd <- rep(NA_real_, n_u)
+  g_ok <- rep(FALSE, n_u)
+
+  g_ids <- as.integer(names(donors_by_g))
+  for (j in seq_along(donors_by_g)) {
+    pooled <- .dnr_pool_share(
+      donors_by_g[[j]],
+      work,
+      method,
+      has_denom,
+      opt$weight_col
+    )
     if (!is.finite(pooled$estimate)) {
       next
     }
-    if (
-      identical(opt$on_dominance, "escalate") &&
-        pooled$max_share > opt$max_donor_share
-    ) {
+    if (escalate && pooled$max_share > opt$max_donor_share) {
       next
     }
-    pooled$level <- lvl
-    return(pooled)
-  }
-  NULL
-}
-
-.dnr_filter_level_donors <- function(i, pool, work, lvl, item_col) {
-  if (identical(lvl, "L1_item_group")) {
-    g <- work$item_grp[i]
-    if (is.null(item_col) || is.na(g)) {
-      return(integer(0))
-    }
-    keep <- work$pol[pool] == work$pol[i] &
-      !is.na(work$item_grp[pool]) &
-      work$item_grp[pool] == g &
-      work$item[pool] != work$item[i]
-    return(pool[keep])
+    gi <- g_ids[[j]]
+    g_est[[gi]] <- pooled$estimate
+    g_nd[[gi]] <- pooled$n_donors
+    g_ms[[gi]] <- pooled$max_share
+    g_sd[[gi]] <- pooled$sd_log
+    g_ok[[gi]] <- TRUE
   }
 
-  same_item <- work$item[pool] == work$item[i] & work$pol[pool] != work$pol[i]
-  if (identical(lvl, "L5_global")) {
-    return(pool[same_item])
+  if (!any(g_ok)) {
+    return(list(filled_idx = integer(0), rem_idx = rem))
   }
 
-  reg_vec <- switch(
-    lvl,
-    L2_region_un_sub = work$reg_sub,
-    L3_region = work$reg,
-    L4_continent = work$cont
+  g_rem <- match(req_k, u_req)
+  hit_r <- g_ok[g_rem]
+  if (!any(hit_r)) {
+    return(list(filled_idx = integer(0), rem_idx = rem))
+  }
+
+  filled_idx <- r_sub[hit_r]
+  g_hit <- g_rem[hit_r]
+  filled_mask <- rep(FALSE, length(rem))
+  filled_mask[which(r_ok)[hit_r]] <- TRUE
+  list(
+    filled_idx = filled_idx,
+    est = g_est[g_hit],
+    n_donors = g_nd[g_hit],
+    max_share = g_ms[g_hit],
+    sd_log = g_sd[g_hit],
+    rem_idx = rem[!filled_mask]
   )
-  target_reg <- reg_vec[i]
-  if (is.na(target_reg)) {
-    return(integer(0))
-  }
-  keep <- same_item & !is.na(reg_vec[pool]) & reg_vec[pool] == target_reg
-  pool[keep]
 }
 
 .dnr_pool_share <- function(donors, work, method, has_denom, weight_col) {
@@ -890,22 +1018,86 @@ splice_panel_sources <- function(
   sd_log <- ifelse(work$is_obs, work$obs_sd, NA_real_)
   status_out <- .dnr_init_status(work)
 
-  series_key <- paste(work$pol, work$item, work$by_key, sep = "\r")
-  series_idx <- unname(split(seq_len(n), series_key))
+  if (n == 0L) {
+    return(list(
+      val = val_out,
+      donor_level = donor_lvl,
+      n_donors = n_donors,
+      donor_max_share = max_share,
+      sd_log = sd_log,
+      status = status_out
+    ))
+  }
+
+  new_ser <- c(
+    TRUE,
+    work$pol[-1L] != work$pol[-n] |
+      work$item[-1L] != work$item[-n] |
+      work$by_key[-1L] != work$by_key[-n]
+  )
+  s_starts <- which(new_ser)
+  s_ends <- c(s_starts[-1L] - 1L, n)
 
   donor_pos <- work$can_donate & work$val > 0
   if (!is.null(opt$weight_col)) {
     donor_pos <- donor_pos & is.finite(work$weight) & work$weight > 0
   }
-  by_year_key <- paste(work$by_key, work$time, sep = "\r")
-  donor_by_yt <- split(which(donor_pos), by_year_key[donor_pos])
+  dp_idx <- which(donor_pos)
 
-  for (idx in series_idx) {
-    miss_local <- which(!work$is_obs[idx] & !work$is_protected[idx])
-    if (length(miss_local) == 0L) {
+  use_l1 <- "L1_item_group" %in% opt$levels && !is.null(opt$item_col)
+  by_l1_env <- new.env(hash = TRUE, parent = emptyenv())
+  if (use_l1 && length(dp_idx) > 0L) {
+    ok_g <- !is.na(work$item_grp[dp_idx])
+    dp_l1 <- dp_idx[ok_g]
+    if (length(dp_l1) > 0L) {
+      k_l1 <- paste(
+        work$by_key[dp_l1],
+        work$pol[dp_l1],
+        work$item_grp[dp_l1],
+        work$time[dp_l1],
+        sep = "\r"
+      )
+      by_l1_env <- list2env(
+        split(dp_l1, k_l1),
+        hash = TRUE,
+        parent = emptyenv()
+      )
+    }
+  }
+
+  use_other <- any(opt$levels != "L1_item_group")
+  by_it_env <- new.env(hash = TRUE, parent = emptyenv())
+  if (use_other && length(dp_idx) > 0L) {
+    k_it <- paste(
+      work$by_key[dp_idx],
+      work$item[dp_idx],
+      work$time[dp_idx],
+      sep = "\r"
+    )
+    by_it_env <- list2env(
+      split(dp_idx, k_it),
+      hash = TRUE,
+      parent = emptyenv()
+    )
+  }
+
+  g_ctx <- list(
+    donor_pos = donor_pos,
+    by_l1_env = by_l1_env,
+    by_it_env = by_it_env,
+    pair_cache = new.env(hash = TRUE, parent = emptyenv()),
+    step_cache = new.env(hash = TRUE, parent = emptyenv()),
+    lvl_ranks = stats::setNames(seq_along(opt$levels), opt$levels),
+    escalate = identical(opt$on_dominance, "escalate")
+  )
+
+  n_ser <- length(s_starts)
+  for (s in seq_len(n_ser)) {
+    idx <- seq.int(s_starts[[s]], s_ends[[s]])
+    if (!any(!work$is_obs[idx] & !work$is_protected[idx])) {
       next
     }
-    res <- .dnr_fill_growth_series(idx, work, donor_by_yt, method, opt)
+    res <- .irp_dnr_fill_growth(idx, work, g_ctx, method, opt)
     val_out[idx] <- res$val
     donor_lvl[idx] <- res$donor_level
     n_donors[idx] <- res$n_donors
@@ -924,7 +1116,7 @@ splice_panel_sources <- function(
   )
 }
 
-.dnr_fill_growth_series <- function(idx, work, donor_by_yt, method, opt) {
+.irp_dnr_fill_growth <- function(idx, work, g_ctx, method, opt) {
   m <- length(idx)
   val <- work$val[idx]
   is_obs <- work$is_obs[idx]
@@ -935,7 +1127,8 @@ splice_panel_sources <- function(
   sd_l <- ifelse(is_obs, work$obs_sd[idx], NA_real_)
   st <- .dnr_init_status_slice(work, idx)
 
-  anchors <- which(is_obs & val > 0)
+  is_anc <- is_obs & val > 0
+  anchors <- which(is_anc)
   if (length(anchors) == 0L) {
     miss <- which(!is_obs & !is_prot)
     n_don[miss] <- 0L
@@ -950,9 +1143,31 @@ splice_panel_sources <- function(
     ))
   }
 
-  steps <- .dnr_compute_series_steps(idx, work, donor_by_yt, method, opt)
+  steps <- if (m < 2L) {
+    list()
+  } else {
+    st_list <- vector("list", m - 1L)
+    for (k in seq_len(m - 1L)) {
+      if (is_anc[[k]] && is_anc[[k + 1L]]) {
+        next
+      }
+      step_k <- .irp_dnr_step_growth(
+        idx[[k]],
+        idx[[k + 1L]],
+        work,
+        g_ctx,
+        method,
+        opt
+      )
+      if (!is.null(step_k)) {
+        st_list[[k]] <- step_k
+      }
+    }
+    st_list
+  }
+
   chains <- .dnr_chain_from_anchors(idx, anchors, steps, work)
-  out <- .dnr_combine_growth_chains(
+  .dnr_combine_growth_chains(
     idx,
     anchors,
     chains,
@@ -965,69 +1180,192 @@ splice_panel_sources <- function(
     sd_l,
     st
   )
-  out
 }
 
-.dnr_compute_series_steps <- function(idx, work, donor_by_yt, method, opt) {
-  m <- length(idx)
-  if (m < 2L) {
-    return(list())
+.irp_dnr_get_pair <- function(by_k, it_k, t0, t1, work, g_ctx) {
+  pk <- paste(by_k, it_k, t0, t1, sep = "\r")
+  if (exists(pk, envir = g_ctx$pair_cache, inherits = FALSE)) {
+    return(get(pk, envir = g_ctx$pair_cache, inherits = FALSE))
   }
-  purrr::map(
-    seq_len(m - 1L),
-    function(k) {
-      .dnr_step_growth(
-        idx[k],
-        idx[k + 1L],
-        work,
-        donor_by_yt,
-        method,
-        opt
-      )
-    }
+  p0 <- get0(
+    paste(by_k, it_k, t0, sep = "\r"),
+    envir = g_ctx$by_it_env,
+    inherits = FALSE
   )
-}
-
-.dnr_step_growth <- function(i_from, i_to, work, donor_by_yt, method, opt) {
-  k_from <- paste(work$by_key[i_from], work$time[i_from], sep = "\r")
-  k_to <- paste(work$by_key[i_to], work$time[i_to], sep = "\r")
-  p_from <- donor_by_yt[[k_from]]
-  p_to <- donor_by_yt[[k_to]]
-  if (length(p_from) == 0L || length(p_to) == 0L) {
+  p1 <- get0(
+    paste(by_k, it_k, t1, sep = "\r"),
+    envir = g_ctx$by_it_env,
+    inherits = FALSE
+  )
+  if (length(p0) == 0L || length(p1) == 0L) {
+    assign(pk, NULL, envir = g_ctx$pair_cache)
     return(NULL)
   }
+  hit <- match(work$pol[p0], work$pol[p1])
+  ok <- !is.na(hit)
+  if (!any(ok)) {
+    assign(pk, NULL, envir = g_ctx$pair_cache)
+    return(NULL)
+  }
+  d0 <- p0[ok]
+  d1 <- p1[hit[ok]]
+  pair <- list(
+    d0 = d0,
+    d1 = d1,
+    pol = work$pol[d0],
+    reg_sub0 = work$reg_sub[d0],
+    reg_sub1 = work$reg_sub[d1],
+    reg0 = work$reg[d0],
+    reg1 = work$reg[d1],
+    cont0 = work$cont[d0],
+    cont1 = work$cont[d1]
+  )
+  assign(pk, pair, envir = g_ctx$pair_cache)
+  pair
+}
+
+.irp_dnr_step_growth <- function(i_from, i_to, work, g_ctx, method, opt) {
+  by_k <- work$by_key[[i_from]]
+  it_k <- work$item[[i_from]]
+  t0 <- work$time[[i_from]]
+  t1 <- work$time[[i_to]]
+  pol_t <- work$pol[[i_from]]
+  self_pair <- g_ctx$donor_pos[[i_from]] && g_ctx$donor_pos[[i_to]]
+  pair_loaded <- FALSE
+  pair <- NULL
 
   for (lvl in opt$levels) {
-    d_from <- .dnr_filter_level_donors(i_from, p_from, work, lvl, opt$item_col)
-    d_to <- .dnr_filter_level_donors(i_to, p_to, work, lvl, opt$item_col)
-    if (length(d_from) == 0L || length(d_to) == 0L) {
+    min_d <- opt$min_donors[[lvl]]
+    if (identical(lvl, "L1_item_group")) {
+      g0 <- work$item_grp[[i_from]]
+      g1 <- work$item_grp[[i_to]]
+      if (is.null(opt$item_col) || is.na(g0) || is.na(g1)) {
+        next
+      }
+      d0 <- get0(
+        paste(by_k, pol_t, g0, t0, sep = "\r"),
+        envir = g_ctx$by_l1_env,
+        inherits = FALSE
+      )
+      d1 <- get0(
+        paste(by_k, pol_t, g1, t1, sep = "\r"),
+        envir = g_ctx$by_l1_env,
+        inherits = FALSE
+      )
+      if (length(d0) == 0L || length(d1) == 0L) {
+        next
+      }
+      if (self_pair) {
+        d0 <- d0[work$item[d0] != it_k]
+        d1 <- d1[work$item[d1] != it_k]
+      }
+      if (length(d0) < min_d || length(d1) < min_d) {
+        next
+      }
+      hit <- match(work$item[d0], work$item[d1])
+      ok <- !is.na(hit)
+      if (sum(ok) < min_d) {
+        next
+      }
+      res <- .dnr_pool_growth(d0[ok], d1[hit[ok]], work, method, opt$weight_col)
+      if (!is.finite(res$log_g)) {
+        next
+      }
+      if (g_ctx$escalate && res$max_share > opt$max_donor_share) {
+        next
+      }
+      res$level <- lvl
+      res$level_rank <- g_ctx$lvl_ranks[[lvl]]
+      return(res)
+    }
+
+    if (!pair_loaded) {
+      pair <- .irp_dnr_get_pair(by_k, it_k, t0, t1, work, g_ctx)
+      pair_loaded <- TRUE
+    }
+    if (is.null(pair)) {
       next
     }
-    id_from <- paste(work$pol[d_from], work$item[d_from], sep = "\r")
-    id_to <- paste(work$pol[d_to], work$item[d_to], sep = "\r")
-    hit <- match(id_from, id_to)
-    ok <- !is.na(hit)
-    if (sum(ok) < opt$min_donors[[lvl]]) {
+
+    if (identical(lvl, "L5_global")) {
+      reg_key <- "..all.."
+      same_reg <- TRUE
+    } else {
+      reg_vec <- switch(
+        lvl,
+        L2_region_un_sub = work$reg_sub,
+        L3_region = work$reg,
+        L4_continent = work$cont
+      )
+      r0 <- reg_vec[[i_from]]
+      r1 <- reg_vec[[i_to]]
+      if (is.na(r0) || is.na(r1)) {
+        next
+      }
+      same_reg <- identical(r0, r1)
+      reg_key <- if (same_reg) r0 else paste(r0, r1, sep = "\x1e")
+    }
+
+    use_cache <- !self_pair
+    if (use_cache) {
+      sk <- paste(lvl, by_k, it_k, reg_key, t0, t1, sep = "\r")
+      if (exists(sk, envir = g_ctx$step_cache, inherits = FALSE)) {
+        cached <- get(sk, envir = g_ctx$step_cache, inherits = FALSE)
+        if (is.list(cached)) {
+          return(cached)
+        }
+        next
+      }
+    }
+
+    if (identical(lvl, "L5_global")) {
+      keep <- if (self_pair) pair$pol != pol_t else rep(TRUE, length(pair$d0))
+    } else {
+      p_r0 <- switch(
+        lvl,
+        L2_region_un_sub = pair$reg_sub0,
+        L3_region = pair$reg0,
+        L4_continent = pair$cont0
+      )
+      p_r1 <- switch(
+        lvl,
+        L2_region_un_sub = pair$reg_sub1,
+        L3_region = pair$reg1,
+        L4_continent = pair$cont1
+      )
+      keep <- !is.na(p_r0) & p_r0 == r0 & !is.na(p_r1) & p_r1 == r1
+      if (self_pair) {
+        keep <- keep & pair$pol != pol_t
+      }
+    }
+
+    if (sum(keep) < min_d) {
+      if (use_cache) {
+        assign(sk, FALSE, envir = g_ctx$step_cache)
+      }
       next
     }
     res <- .dnr_pool_growth(
-      d_from[ok],
-      d_to[hit[ok]],
+      pair$d0[keep],
+      pair$d1[keep],
       work,
       method,
       opt$weight_col
     )
-    if (!is.finite(res$log_g)) {
-      next
-    }
     if (
-      identical(opt$on_dominance, "escalate") &&
-        res$max_share > opt$max_donor_share
+      !is.finite(res$log_g) ||
+        (g_ctx$escalate && res$max_share > opt$max_donor_share)
     ) {
+      if (use_cache) {
+        assign(sk, FALSE, envir = g_ctx$step_cache)
+      }
       next
     }
     res$level <- lvl
-    res$level_rank <- match(lvl, opt$levels)
+    res$level_rank <- g_ctx$lvl_ranks[[lvl]]
+    if (use_cache) {
+      assign(sk, res, envir = g_ctx$step_cache)
+    }
     return(res)
   }
   NULL
@@ -1436,7 +1774,7 @@ splice_panel_sources <- function(
 }
 
 .spl_validate_one_table <- function(df, val_nm, time_nm, by_cols, arg_nm, opt) {
-  .panel_validate_keys(df, val_nm, time_nm, by_cols, arg_name = arg_nm)
+  .irp_validate_panel_keys(df, val_nm, time_nm, by_cols, arg_name = arg_nm)
   if (!is.null(opt$sd_col) && !rlang::is_string(opt$sd_col)) {
     cli::cli_abort("{.arg options$sd_col} must be a single column name.")
   }
@@ -1504,64 +1842,6 @@ splice_panel_sources <- function(
   merged <- merge(old_dt, new_dt, by = keys, all = TRUE, sort = TRUE)
   data.table::setorderv(merged, keys)
   merged
-}
-
-.spl_group_slice <- function(
-  idx,
-  merged,
-  val_nm,
-  time_nm,
-  method,
-  include_uncertainty,
-  opt
-) {
-  .spl_one_group(
-    merged[idx, ],
-    val_nm = val_nm,
-    time_nm = time_nm,
-    method = method,
-    include_uncertainty = include_uncertainty,
-    opt = opt
-  )
-}
-
-.spl_one_group <- function(
-  grp_dt,
-  val_nm,
-  time_nm,
-  method,
-  include_uncertainty,
-  opt
-) {
-  yrs <- grp_dt[[time_nm]]
-  v_old <- grp_dt[["..val_old"]]
-  v_new <- grp_dt[["..val_new"]]
-  sd_old <- ifelse(is.na(grp_dt[["..sd_old"]]), 0, grp_dt[["..sd_old"]])
-  sd_new <- ifelse(is.na(grp_dt[["..sd_new"]]), 0, grp_dt[["..sd_new"]])
-
-  ov <- .spl_measure_overlap(yrs, v_old, v_new, sd_old, sd_new, method, opt)
-  spliced <- .spl_apply_method(
-    yrs,
-    v_old,
-    v_new,
-    sd_old,
-    sd_new,
-    ov,
-    method,
-    opt
-  )
-
-  .spl_pack_group(
-    grp_dt,
-    val_nm,
-    v_old,
-    v_new,
-    ov,
-    spliced,
-    method,
-    include_uncertainty,
-    opt
-  )
 }
 
 .spl_measure_overlap <- function(
@@ -1644,13 +1924,14 @@ splice_panel_sources <- function(
     ))
   }
   diffs <- v_anc[ov_idx] - v_oth[ov_idx]
+  d_mean <- sum(diffs) / m
   d_est <- if (identical(opt$diff_estimator, "median")) {
     stats::median(diffs)
   } else {
-    mean(diffs)
+    d_mean
   }
-  d_sd <- if (m >= 2L) stats::sd(diffs) else 0
-  anc_scale <- mean(abs(v_anc[ov_idx]))
+  d_sd <- if (m >= 2L) sqrt(sum((diffs - d_mean)^2) / (m - 1)) else 0
+  anc_scale <- sum(abs(v_anc[ov_idx])) / m
   rel_sd <- if (anc_scale > 1e-12) {
     d_sd / anc_scale
   } else if (d_sd == 0) {
@@ -1678,17 +1959,28 @@ splice_panel_sources <- function(
     ))
   }
   ratios <- v_anc[ov_pos] / v_oth[ov_pos]
+  log_ratios <- log(ratios)
   raw_r <- if (identical(opt$ratio_estimator, "median")) {
     stats::median(ratios)
   } else if (identical(opt$ratio_estimator, "ratio_of_sums")) {
     sum(v_anc[ov_pos]) / sum(v_oth[ov_pos])
   } else {
-    exp(mean(log(ratios)))
+    exp(sum(log_ratios) / m)
   }
   r_est <- min(opt$ratio_bounds[2L], max(opt$ratio_bounds[1L], raw_r))
-  r_cv <- if (m >= 2L) stats::sd(ratios) / mean(ratios) else 0
+  r_mean <- sum(ratios) / m
+  r_cv <- if (m >= 2L) {
+    sqrt(sum((ratios - r_mean)^2) / (m - 1)) / r_mean
+  } else {
+    0
+  }
   r_spr <- max(ratios) / min(ratios)
-  log_sd <- if (m >= 2L) stats::sd(log(ratios)) else 0
+  log_mean <- sum(log_ratios) / m
+  log_sd <- if (m >= 2L) {
+    sqrt(sum((log_ratios - log_mean)^2) / (m - 1))
+  } else {
+    0
+  }
   obs_log_var <- sum(sd_anc[ov_pos]^2 + sd_oth[ov_pos]^2) / (m^2)
   log_se <- sqrt((log_sd^2) / m + obs_log_var)
   list(ratio = r_est, cv = r_cv, spread = r_spr, log_se = log_se)
@@ -1919,59 +2211,6 @@ splice_panel_sources <- function(
   sqrt(sd_oth^2 + rel_diff^2)
 }
 
-.spl_pack_group <- function(
-  grp_dt,
-  val_nm,
-  v_old,
-  v_new,
-  ov,
-  spliced,
-  method,
-  include_uncertainty,
-  opt
-) {
-  n <- nrow(grp_dt)
-  keep <- setdiff(
-    names(grp_dt),
-    c("..val_old", "..val_new", "..sd_old", "..sd_new")
-  )
-  res <- data.table::as.data.table(as.list(grp_dt)[keep])
-  data.table::set(res, j = val_nm, value = spliced$val)
-  data.table::set(res, j = "value_old", value = v_old)
-  data.table::set(res, j = "value_new", value = v_new)
-  data.table::set(res, j = "source_splice", value = spliced$source)
-  data.table::set(res, j = "splice_status", value = rep(ov$status, n))
-  data.table::set(res, j = "method_splice", value = rep(method, n))
-  data.table::set(res, j = "seam_year", value = rep(ov$seam_year, n))
-  data.table::set(res, j = "seam_jump_log", value = rep(ov$seam_jump_log, n))
-  data.table::set(res, j = "n_overlap", value = rep(ov$n_ov, n))
-  data.table::set(res, j = "overlap_ratio", value = rep(ov$ratio, n))
-  data.table::set(res, j = "overlap_ratio_cv", value = rep(ov$ratio_cv, n))
-  data.table::set(res, j = "overlap_diff", value = rep(ov$diff, n))
-  data.table::set(res, j = "overlap_diff_sd", value = rep(ov$diff_sd, n))
-  data.table::set(res, j = "splice_spread", value = spliced$spread)
-
-  if (include_uncertainty) {
-    z <- stats::qnorm(0.5 + opt$level / 2)
-    ok_ci <- is.finite(spliced$val) &
-      spliced$val > 0 &
-      is.finite(spliced$sd_log)
-    data.table::set(res, j = "imputation_status", value = spliced$imp_status)
-    data.table::set(res, j = "value_sd_log", value = spliced$sd_log)
-    data.table::set(
-      res,
-      j = "value_lower",
-      value = ifelse(ok_ci, spliced$val * exp(-z * spliced$sd_log), NA_real_)
-    )
-    data.table::set(
-      res,
-      j = "value_upper",
-      value = ifelse(ok_ci, spliced$val * exp(z * spliced$sd_log), NA_real_)
-    )
-  }
-  res
-}
-
 .spl_empty_output <- function(
   proto,
   val_nm,
@@ -2002,4 +2241,124 @@ splice_panel_sources <- function(
     out[["value_upper"]] <- numeric(0)
   }
   out
+}
+
+.irp_spl_run <- function(
+  merged,
+  val_nm,
+  time_nm,
+  by_cols,
+  method,
+  include_uncertainty,
+  opt
+) {
+  n <- nrow(merged)
+  yrs_all <- merged[[time_nm]]
+  v_old_all <- merged[["..val_old"]]
+  v_new_all <- merged[["..val_new"]]
+  sd_old_all <- merged[["..sd_old"]]
+  sd_old_all[is.na(sd_old_all)] <- 0
+  sd_new_all <- merged[["..sd_new"]]
+  sd_new_all[is.na(sd_new_all)] <- 0
+
+  if (length(by_cols) == 0L) {
+    g_starts <- 1L
+    g_ends <- n
+  } else {
+    grp_id <- data.table::rleidv(merged, cols = by_cols)
+    g_starts <- which(c(TRUE, grp_id[-1L] != grp_id[-n]))
+    g_ends <- c(g_starts[-1L] - 1L, n)
+  }
+
+  val_out <- rep(NA_real_, n)
+  src_out <- rep("missing", n)
+  status_out <- rep(NA_character_, n)
+  seam_year_out <- rep(NA_integer_, n)
+  seam_jump_out <- rep(NA_real_, n)
+  n_ov_out <- rep(NA_integer_, n)
+  ratio_out <- rep(NA_real_, n)
+  ratio_cv_out <- rep(NA_real_, n)
+  diff_out <- rep(NA_real_, n)
+  diff_sd_out <- rep(NA_real_, n)
+  spread_out <- rep(NA_real_, n)
+  if (include_uncertainty) {
+    imp_st_out <- rep("unfilled", n)
+    sd_log_out <- rep(NA_real_, n)
+  }
+
+  n_grp <- length(g_starts)
+  for (g in seq_len(n_grp)) {
+    idx <- seq.int(g_starts[[g]], g_ends[[g]])
+    yrs <- yrs_all[idx]
+    v_old <- v_old_all[idx]
+    v_new <- v_new_all[idx]
+    sd_old <- sd_old_all[idx]
+    sd_new <- sd_new_all[idx]
+
+    ov <- .spl_measure_overlap(yrs, v_old, v_new, sd_old, sd_new, method, opt)
+    spliced <- .spl_apply_method(
+      yrs,
+      v_old,
+      v_new,
+      sd_old,
+      sd_new,
+      ov,
+      method,
+      opt
+    )
+
+    val_out[idx] <- spliced$val
+    src_out[idx] <- spliced$source
+    status_out[idx] <- ov$status
+    seam_year_out[idx] <- ov$seam_year
+    seam_jump_out[idx] <- ov$seam_jump_log
+    n_ov_out[idx] <- ov$n_ov
+    ratio_out[idx] <- ov$ratio
+    ratio_cv_out[idx] <- ov$ratio_cv
+    diff_out[idx] <- ov$diff
+    diff_sd_out[idx] <- ov$diff_sd
+    spread_out[idx] <- spliced$spread
+    if (include_uncertainty) {
+      imp_st_out[idx] <- spliced$imp_status
+      sd_log_out[idx] <- spliced$sd_log
+    }
+  }
+
+  keep <- setdiff(
+    names(merged),
+    c("..val_old", "..val_new", "..sd_old", "..sd_new")
+  )
+  res <- as.list(merged)[keep]
+  res[[val_nm]] <- val_out
+  res[["value_old"]] <- v_old_all
+  res[["value_new"]] <- v_new_all
+  res[["source_splice"]] <- src_out
+  res[["splice_status"]] <- status_out
+  res[["method_splice"]] <- rep(method, n)
+  res[["seam_year"]] <- seam_year_out
+  res[["seam_jump_log"]] <- seam_jump_out
+  res[["n_overlap"]] <- n_ov_out
+  res[["overlap_ratio"]] <- ratio_out
+  res[["overlap_ratio_cv"]] <- ratio_cv_out
+  res[["overlap_diff"]] <- diff_out
+  res[["overlap_diff_sd"]] <- diff_sd_out
+  res[["splice_spread"]] <- spread_out
+
+  if (include_uncertainty) {
+    z <- stats::qnorm(0.5 + opt$level / 2)
+    ok_ci <- is.finite(val_out) & val_out > 0 & is.finite(sd_log_out)
+    res[["imputation_status"]] <- imp_st_out
+    res[["value_sd_log"]] <- sd_log_out
+    res[["value_lower"]] <- ifelse(
+      ok_ci,
+      val_out * exp(-z * sd_log_out),
+      NA_real_
+    )
+    res[["value_upper"]] <- ifelse(
+      ok_ci,
+      val_out * exp(z * sd_log_out),
+      NA_real_
+    )
+  }
+  tibble::new_tibble(res, nrow = n)
 }
