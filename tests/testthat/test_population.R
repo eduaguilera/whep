@@ -1565,3 +1565,871 @@ testthat::test_that("read_population preserves restricted provenance and folded-
   testthat::expect_identical(whep::whep_data_access(out_wpp), "restricted")
   testthat::expect_null(attr(out_wpp, ".internal.selfref", exact = TRUE))
 })
+
+# ---- Invariant audit & mechanical regression guards -------------------------
+
+.pop_expect_schema <- function(out) {
+  expected_cols <- c(
+    "year",
+    "polity_code",
+    "reporting_polity_code",
+    "reporting_polity_name",
+    "reporting_polity_has_geometry",
+    "population",
+    "source_pop",
+    "method_territory_overlap"
+  )
+  testthat::expect_s3_class(out, "tbl_df")
+  testthat::expect_named(out, expected_cols)
+  testthat::expect_type(out$year, "integer")
+  testthat::expect_type(out$polity_code, "character")
+  testthat::expect_type(out$population, "double")
+  testthat::expect_type(out$source_pop, "character")
+  testthat::expect_type(out$method_territory_overlap, "character")
+  testthat::expect_null(attr(out, ".internal.selfref", exact = TRUE))
+  if (nrow(out) > 0L) {
+    testthat::expect_false(anyNA(out$year))
+    testthat::expect_false(anyNA(out$polity_code))
+    testthat::expect_true(all(is.finite(out$population) & out$population > 0))
+    testthat::expect_equal(
+      anyDuplicated(out[, c("year", "polity_code")]),
+      0L
+    )
+    ord <- order(out$year, out$polity_code)
+    testthat::expect_identical(ord, seq_len(nrow(out)))
+  }
+}
+
+testthat::test_that("0-row, all-filtered, and all-unmapped inputs return typed empty tibbles", {
+  raw_zero <- tibble::tibble(
+    Year = integer(),
+    area_code = character(),
+    pop = numeric()
+  )
+  nat_zero <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    population = numeric()
+  )
+  raw_unmapped <- tibble::tibble(
+    Year = 2010L,
+    area_code = "RAFR",
+    pop = 200
+  )
+
+  out_raw_zero <- suppressMessages(whep::read_population(
+    population_source = "pin",
+    data = list(gdp_population = raw_zero)
+  ))
+  .pop_expect_schema(out_raw_zero)
+  testthat::expect_equal(nrow(out_raw_zero), 0L)
+
+  out_nat_zero <- suppressMessages(whep::read_population(
+    population_source = "pin",
+    data = list(gdp_population = nat_zero)
+  ))
+  .pop_expect_schema(out_nat_zero)
+  testthat::expect_equal(nrow(out_nat_zero), 0L)
+
+  out_no_yr <- suppressMessages(whep::read_population(
+    years = 1700L,
+    population_source = "pin",
+    data = list(gdp_population = .popf_raw())
+  ))
+  .pop_expect_schema(out_no_yr)
+  testthat::expect_equal(nrow(out_no_yr), 0L)
+
+  out_empty_yr <- suppressMessages(whep::read_population(
+    years = integer(0L),
+    population_source = "pin",
+    data = list(gdp_population = .popf_raw())
+  ))
+  .pop_expect_schema(out_empty_yr)
+  testthat::expect_equal(nrow(out_empty_yr), 0L)
+
+  out_unmapped <- suppressMessages(whep::read_population(
+    population_source = "pin",
+    data = list(gdp_population = raw_unmapped)
+  ))
+  .pop_expect_schema(out_unmapped)
+  testthat::expect_equal(nrow(out_unmapped), 0L)
+
+  wpp_proj_res <- whep::whep_carry_access(tibble::tibble(
+    year = 2025L,
+    polity_code = "BTN-1800-2025",
+    population = 800000,
+    data_access = "restricted"
+  ))
+  out_proj <- suppressMessages(whep::read_population(
+    population_source = "pin_wpp_fallback",
+    data = list(gdp_population = raw_zero, wpp_population = wpp_proj_res)
+  ))
+  .pop_expect_schema(out_proj)
+  testthat::expect_equal(nrow(out_proj), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_proj), "restricted")
+
+  ov_zero <- whep:::.pop_overlap_pairs(tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    population = numeric()
+  ))
+  testthat::expect_named(
+    ov_zero,
+    c("year", "federation_polity_code", "successor_polity_code")
+  )
+  testthat::expect_equal(nrow(ov_zero), 0L)
+
+  diag_zero <- whep:::.check_gdp_population_pin(raw_zero)
+  testthat::expect_true(diag_zero$ok)
+  testthat::expect_equal(nrow(diag_zero$territory_overlaps), 0L)
+})
+
+testthat::test_that("WPP and FBS fallbacks drop NA years and non-positive or non-finite populations", {
+  pin <- tibble::tibble(Year = 2010L, area_code = "ESP", pop = 46.6)
+
+  wpp_na_yr <- tibble::tribble(
+    ~year,       ~polity_code,    ~population,
+    NA_integer_, "BTN-1800-2025", 700000,
+    2010L,       "COM-1975-2025", 650000
+  )
+  out_wpp_na <- suppressMessages(whep::read_population(
+    population_source = "pin_wpp_fallback",
+    data = list(gdp_population = pin, wpp_population = wpp_na_yr)
+  ))
+  .pop_expect_schema(out_wpp_na)
+  testthat::expect_setequal(
+    out_wpp_na$polity_code,
+    c("ESP-1800-2025", "COM-1975-2025")
+  )
+
+  wpp_ac_na <- tibble::tibble(
+    year = c(2010L, NA_integer_),
+    area_code = c(18L, 45L),
+    population = c(700000, 650000)
+  )
+  out_ac_na <- suppressMessages(whep::read_population(
+    population_source = "pin_wpp_fallback",
+    data = list(gdp_population = pin, wpp_population = wpp_ac_na)
+  ))
+  .pop_expect_schema(out_ac_na)
+  testthat::expect_setequal(
+    out_ac_na$polity_code,
+    c("ESP-1800-2025", "BTN-1800-2025")
+  )
+
+  wpp_bad_pop <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2010L, "BTN-1800-2025", 0,
+    2010L, "COM-1975-2025", -500,
+    2010L, "FRA-1919-2025", NA_real_,
+    2010L, "ITA-1947-2025", NaN,
+    2010L, "PRT-1910-2025", Inf
+  )
+  out_wpp_bad <- suppressMessages(whep::read_population(
+    population_source = "pin_wpp_fallback",
+    data = list(gdp_population = pin, wpp_population = wpp_bad_pop)
+  ))
+  .pop_expect_schema(out_wpp_bad)
+  testthat::expect_equal(out_wpp_bad$polity_code, "ESP-1800-2025")
+
+  # Invalid WPP rows must not block valid FBS fallback rows.
+  out_unblocked <- suppressMessages(whep::read_population(
+    population_source = "pin_wpp_fbs_fallback",
+    data = list(
+      gdp_population = pin,
+      wpp_population = tibble::tibble(
+        year = 2010L,
+        polity_code = "BTN-1800-2025",
+        population = NA_real_
+      ),
+      fbs_population = tibble::tibble(
+        year = 2010L,
+        polity_code = "BTN-1800-2025",
+        population = 700000
+      )
+    )
+  ))
+  .pop_expect_schema(out_unblocked)
+  btn <- dplyr::filter(out_unblocked, .data$polity_code == "BTN-1800-2025")
+  testthat::expect_equal(btn$population, 700000)
+  testthat::expect_identical(btn$source_pop, "FAOSTAT FBS")
+
+  # Duplicate WPP key with one NA row preserves the valid positive value.
+  wpp_dup_na <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2010L, "BTN-1800-2025", 700000,
+    2010L, "BTN-1800-2025", NA_real_
+  )
+  out_dup_na <- suppressMessages(whep::read_population(
+    population_source = "pin_wpp_fallback",
+    data = list(gdp_population = pin, wpp_population = wpp_dup_na)
+  ))
+  .pop_expect_schema(out_dup_na)
+  testthat::expect_equal(
+    out_dup_na$population[out_dup_na$polity_code == "BTN-1800-2025"],
+    700000
+  )
+
+  # Direct .pop_drop_wpp_projections() never crashes or creates NA ghost rows.
+  fill_na <- tibble::tribble(
+    ~year,       ~polity_code,    ~population, ~source_pop,
+    2023L,       "BTN-1800-2025", 786385,      "UN WPP 2024",
+    NA_integer_, "COM-1975-2025", 650000,      "UN WPP 2024",
+    2024L,       "BTN-1800-2025", 791524,      "UN WPP 2024"
+  )
+  dropped_proj <- suppressMessages(whep:::.pop_drop_wpp_projections(fill_na))
+  testthat::expect_equal(nrow(dropped_proj), 1L)
+  testthat::expect_equal(dropped_proj$year, 2023L)
+
+  fbs_bad <- tibble::tribble(
+    ~year,       ~polity_code,    ~population,
+    NA_integer_, "ANT-1961-2010", 200000,
+    2010L,       "BTN-1800-2025", 0,
+    2010L,       "COM-1975-2025", -10,
+    2010L,       "FRA-1919-2025", NA_real_,
+    2010L,       "ITA-1947-2025", NaN,
+    2010L,       "PRT-1910-2025", Inf
+  )
+  out_fbs_bad <- suppressMessages(whep::read_population(
+    population_source = "pin_fbs_fallback",
+    data = list(gdp_population = pin, fbs_population = fbs_bad)
+  ))
+  .pop_expect_schema(out_fbs_bad)
+  testthat::expect_equal(out_fbs_bad$polity_code, "ESP-1800-2025")
+})
+
+testthat::test_that("FBS fallback aggregates duplicate (year, polity_code) rows without doubling", {
+  pin <- tibble::tibble(Year = 2010L, area_code = "ESP", pop = 46.6)
+  fbs_dup <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2010L, "SUD-1956-2011", 34000000,
+    2010L, "SUD-1956-2011",  9000000
+  )
+  out_dup <- suppressMessages(whep::read_population(
+    population_source = "pin_fbs_fallback",
+    data = list(gdp_population = pin, fbs_population = fbs_dup)
+  ))
+  .pop_expect_schema(out_dup)
+  sud <- dplyr::filter(out_dup, .data$polity_code == "SUD-1956-2011")
+  testthat::expect_equal(nrow(sud), 1L)
+  testthat::expect_equal(sud$population, 43000000)
+
+  fbs_ac_dup <- tibble::tribble(
+    ~year, ~area_code, ~population,
+    2000L, 186L,       5000000,
+    2000L, 186L,       5801000
+  )
+  out_ac_dup <- suppressMessages(whep::read_population(
+    population_source = "pin_fbs_fallback",
+    data = list(gdp_population = pin, fbs_population = fbs_ac_dup)
+  ))
+  .pop_expect_schema(out_ac_dup)
+  scg <- dplyr::filter(out_ac_dup, .data$polity_code == "SCG-XK-1999-2006")
+  testthat::expect_equal(nrow(scg), 1L)
+  testthat::expect_equal(scg$population, 10801000)
+})
+
+testthat::test_that("restricted provenance is isolated to consulted sources and never leaks selfref", {
+  pin_pub <- tibble::tibble(Year = 2010L, area_code = "ESP", pop = 46.6)
+  wpp_pub <- tibble::tibble(
+    year = 2010L,
+    polity_code = "BTN-1800-2025",
+    population = 700000
+  )
+  fbs_pub <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ANT-1961-2010",
+    population = 200000
+  )
+  wpp_res <- whep::whep_carry_access(
+    dplyr::mutate(wpp_pub, data_access = "restricted")
+  )
+  fbs_res <- whep::whep_carry_access(
+    dplyr::mutate(fbs_pub, data_access = "restricted")
+  )
+
+  # Unused restricted fallbacks must not contaminate public outputs.
+  out_pin <- suppressMessages(whep::read_population(
+    population_source = "pin",
+    data = list(
+      gdp_population = pin_pub,
+      wpp_population = wpp_res,
+      fbs_population = fbs_res
+    )
+  ))
+  testthat::expect_identical(whep::whep_data_access(out_pin), "unknown")
+
+  out_wpp <- suppressMessages(whep::read_population(
+    population_source = "pin_wpp_fallback",
+    data = list(
+      gdp_population = pin_pub,
+      wpp_population = wpp_pub,
+      fbs_population = fbs_res
+    )
+  ))
+  testthat::expect_identical(whep::whep_data_access(out_wpp), "unknown")
+
+  out_fbs <- suppressMessages(whep::read_population(
+    population_source = "pin_fbs_fallback",
+    data = list(
+      gdp_population = pin_pub,
+      wpp_population = wpp_res,
+      fbs_population = fbs_pub
+    )
+  ))
+  testthat::expect_identical(whep::whep_data_access(out_fbs), "unknown")
+
+  # .pop_parse() keeps provenance on plain data_access columns and native inputs
+  # and strips .internal.selfref on whep_restricted_dt data.table inputs.
+  raw_col_res <- dplyr::mutate(pin_pub, data_access = "restricted")
+  parsed_raw <- whep:::.pop_parse(raw_col_res, NULL)
+  testthat::expect_identical(whep::whep_data_access(parsed_raw), "restricted")
+
+  nat_res <- whep::whep_carry_access(tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    population = 46600,
+    data_access = "restricted"
+  ))
+  parsed_nat <- whep:::.pop_parse(nat_res, NULL)
+  testthat::expect_identical(whep::whep_data_access(parsed_nat), "restricted")
+
+  nat_col_res <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    population = 46600,
+    data_access = "restricted"
+  )
+  parsed_nat_col <- whep:::.pop_parse(nat_col_res, NULL)
+  testthat::expect_identical(
+    whep::whep_data_access(parsed_nat_col),
+    "restricted"
+  )
+
+  dt_res <- whep::whep_carry_access(data.table::data.table(
+    Year = 2010L,
+    area_code = "ESP",
+    pop = 46.6,
+    data_access = "restricted"
+  ))
+  parsed_dt <- whep:::.pop_parse(dt_res, NULL)
+  testthat::expect_identical(whep::whep_data_access(parsed_dt), "restricted")
+  testthat::expect_null(attr(parsed_dt, ".internal.selfref", exact = TRUE))
+})
+
+testthat::test_that(".pop_collapse_source and .pop_summarise_polity handle NA sources and integer pop consistently", {
+  testthat::expect_identical(
+    whep:::.pop_collapse_source(c(NA_character_, NA_character_)),
+    NA_character_
+  )
+  testthat::expect_identical(
+    whep:::.pop_collapse_source(c("Original", NA_character_)),
+    "Original"
+  )
+
+  raw_na_src <- tibble::tribble(
+    ~Year, ~area_code, ~pop,  ~Source_pop,
+    2010L, "SDN",      34000, NA_character_,
+    2010L, "SSD",       9000, NA_character_,
+    2010L, "ESP",      46000, NA_character_
+  )
+  out_na <- suppressMessages(whep::read_population(
+    population_source = "pin",
+    data = list(gdp_population = raw_na_src)
+  ))
+  testthat::expect_true(all(is.na(out_na$source_pop)))
+
+  int_parsed <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    population = 46600L,
+    source_pop = "Original"
+  )
+  sum_int <- whep:::.pop_summarise_polity(int_parsed)
+  testthat::expect_type(sum_int$population, "double")
+})
+
+testthat::test_that("read_population validates data, years, and coerces invalid Year values cleanly", {
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) stop("remote pin read must not occur"),
+    .package = "whep"
+  )
+
+  # Passing a bare data.frame to `data` must abort rather than read remote pins.
+  testthat::expect_error(
+    whep::read_population(population_source = "pin", data = .popf_raw()),
+    "data"
+  )
+  testthat::expect_error(
+    whep::read_population(population_source = "pin", data = 42),
+    "data"
+  )
+  testthat::expect_error(
+    whep::read_population(
+      population_source = "pin",
+      data = list(gdp_population = 42)
+    ),
+    "data frame"
+  )
+
+  # Invalid `years` vectors abort cleanly.
+  testthat::expect_error(
+    whep::read_population(
+      years = "2010",
+      population_source = "pin",
+      data = list(gdp_population = .popf_raw())
+    ),
+    "years"
+  )
+  testthat::expect_error(
+    whep::read_population(
+      years = c(2010, NA),
+      population_source = "pin",
+      data = list(gdp_population = .popf_raw())
+    ),
+    "years"
+  )
+  testthat::expect_error(
+    whep::read_population(
+      years = 2010.5,
+      population_source = "pin",
+      data = list(gdp_population = .popf_raw())
+    ),
+    "years"
+  )
+  testthat::expect_error(
+    whep::read_population(
+      years = Inf,
+      population_source = "pin",
+      data = list(gdp_population = .popf_raw())
+    ),
+    "years"
+  )
+
+  # Fractional, Inf, and out-of-integer-range Year rows are dropped silently
+  # without coercion warnings or silent truncation.
+  raw_bad_yr <- tibble::tibble(
+    Year = c(2010, 3e9, Inf, 2010.5),
+    area_code = c("ESP", "DEU", "FRA", "ITA"),
+    pop = c(46.6, 81.8, 63.0, 59.0)
+  )
+  testthat::expect_no_warning(
+    out_raw <- suppressMessages(whep::read_population(
+      population_source = "pin",
+      data = list(gdp_population = raw_bad_yr)
+    ))
+  )
+  testthat::expect_equal(out_raw$polity_code, "ESP-1800-2025")
+
+  nat_bad_yr <- tibble::tibble(
+    year = c(2010, 2010.5, 3e9),
+    polity_code = c("ESP-1800-2025", "DEU-1990-2025", "FRA-1919-2025"),
+    population = c(46600, 81800, 63000)
+  )
+  testthat::expect_no_warning(
+    out_nat <- suppressMessages(whep::read_population(
+      population_source = "pin",
+      data = list(gdp_population = nat_bad_yr)
+    ))
+  )
+  testthat::expect_equal(out_nat$polity_code, "ESP-1800-2025")
+})
+
+testthat::test_that("overlap helpers ignore NA years, survive NA/Inf pop, and escape cli braces", {
+  ov_na <- whep:::.pop_overlap_pairs(tibble::tribble(
+    ~year,       ~polity_code,    ~population,
+    NA_integer_, "F51-1947-1993", 13755489,
+    NA_integer_, "CZE-1993-2025",  9570406
+  ))
+  testthat::expect_equal(nrow(ov_na), 0L)
+
+  share_na <- whep:::.pop_overlap_share(
+    tibble::tribble(
+      ~year, ~polity_code,    ~population,
+      1961L, "F51-1947-1993", NA_real_,
+      1961L, "CZE-1993-2025", 9570406
+    ),
+    tibble::tibble(
+      year = 1961L,
+      federation_polity_code = "F51-1947-1993",
+      successor_polity_code = "CZE-1993-2025"
+    ),
+    "federation"
+  )
+  testthat::expect_equal(share_na, 100)
+
+  share_inf <- whep:::.pop_overlap_share(
+    tibble::tribble(
+      ~year, ~polity_code,    ~population,
+      1961L, "F51-1947-1993", Inf,
+      1961L, "CZE-1993-2025", -Inf
+    ),
+    tibble::tibble(
+      year = 1961L,
+      federation_polity_code = "F51-1947-1993",
+      successor_polity_code = "CZE-1993-2025"
+    ),
+    "federation"
+  )
+  testthat::expect_true(is.na(share_inf))
+
+  ov_brace <- tibble::tibble(
+    year = 1961L,
+    federation_polity_code = "FED{1+1}",
+    successor_polity_code = "SUC{unmatched"
+  )
+  filled_brace <- tibble::tribble(
+    ~year, ~polity_code,   ~population,
+    1961L, "FED{1+1}",     1000,
+    1961L, "SUC{unmatched", 500
+  )
+  testthat::expect_message(
+    whep:::.pop_report_overlaps(filled_brace, ov_brace, "federation"),
+    "FED\\{1\\+1\\}.*SUC\\{unmatched"
+  )
+})
+
+testthat::test_that(".pop_folded_cells returns clean tibbles and ignores NA years", {
+  dt_parsed <- data.table::data.table(
+    year = c(2010L, 2010L),
+    iso3c = c("SDN", "SSD"),
+    population = c(34e6, 9e6),
+    source_pop = c("Original", "Original"),
+    polity_code = c("SUD-1956-2011", "SUD-1956-2011")
+  )
+  dt_copy <- data.table::copy(dt_parsed)
+  cells_dt <- whep:::.pop_folded_cells(dt_parsed)
+  testthat::expect_s3_class(cells_dt, "tbl_df")
+  testthat::expect_null(attr(cells_dt, ".internal.selfref", exact = TRUE))
+  testthat::expect_identical(dt_parsed, dt_copy)
+
+  na_yr_parsed <- tibble::tibble(
+    year = c(NA_integer_, NA_integer_),
+    iso3c = c("SDN", "SSD"),
+    population = c(34e6, 9e6),
+    source_pop = c("Original", "Original"),
+    polity_code = c("SUD-1956-2011", "SUD-1956-2011")
+  )
+  testthat::expect_equal(nrow(whep:::.pop_folded_cells(na_yr_parsed)), 0L)
+})
+
+testthat::test_that(".missing_denominator_rows and .warn_missing_population handle NA keys, Inf mass, braces, and missing columns", {
+  pop_ok <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    population = 46600
+  )
+
+  # NA polity_code in agg must be reported, never silently dropped.
+  agg_only_na <- tibble::tibble(
+    year = 2010L,
+    polity_code = NA_character_,
+    protein_t = 50
+  )
+  miss_only_na <- whep:::.missing_denominator_rows(
+    agg_only_na,
+    pop_ok,
+    "protein_t"
+  )
+  testthat::expect_equal(nrow(miss_only_na), 1L)
+  testthat::expect_true(is.na(miss_only_na$polity_code))
+  testthat::expect_equal(miss_only_na$mass, 50)
+  testthat::expect_equal(miss_only_na$area_years, 1L)
+
+  agg_mix_na <- tibble::tribble(
+    ~year, ~polity_code,    ~protein_t,
+    2010L, NA_character_,   50,
+    2010L, "BTN-1800-2025", 30
+  )
+  miss_mix <- whep:::.missing_denominator_rows(
+    agg_mix_na,
+    pop_ok,
+    "protein_t"
+  )
+  testthat::expect_equal(nrow(miss_mix), 2L)
+  testthat::expect_equal(miss_mix$mass, c(50, 30))
+
+  # NA keys in population must never suppress missing rows in agg.
+  pop_with_na <- tibble::tribble(
+    ~year,       ~polity_code,    ~population,
+    2010L,       NA_character_,   100,
+    NA_integer_, "BTN-1800-2025", 100
+  )
+  agg_na_yr <- tibble::tibble(
+    year = NA_integer_,
+    polity_code = "BTN-1800-2025",
+    protein_t = 50
+  )
+  testthat::expect_equal(
+    nrow(whep:::.missing_denominator_rows(
+      agg_mix_na,
+      pop_with_na,
+      "protein_t"
+    )),
+    2L
+  )
+  testthat::expect_equal(
+    nrow(whep:::.missing_denominator_rows(agg_na_yr, pop_with_na, "protein_t")),
+    1L
+  )
+
+  # Inf/-Inf mass must not crash .warn_missing_population().
+  agg_inf <- tibble::tribble(
+    ~year, ~polity_code,    ~protein_t,
+    2010L, "BTN-1800-2025", Inf,
+    2010L, "COM-1975-2025", -Inf
+  )
+  testthat::expect_warning(
+    whep:::.warn_missing_population(agg_inf, pop_ok, "protein_t", "food"),
+    "2 areas"
+  )
+
+  # Curly braces in polity_code must be printed literally, not evaluated.
+  agg_brace <- tibble::tibble(
+    year = 2010L,
+    polity_code = c("BAD{1+1}", "OPEN{"),
+    protein_t = c(50, 20)
+  )
+  testthat::expect_warning(
+    whep:::.warn_missing_population(agg_brace, pop_ok, "protein_t", "food"),
+    "BAD\\{1\\+1\\}.*OPEN\\{"
+  )
+
+  # Large integer masses must not overflow to NA_integer_.
+  agg_big_int <- tibble::tibble(
+    year = c(2010L, 2011L),
+    polity_code = c("BTN-1800-2025", "BTN-1800-2025"),
+    protein_t = c(1500000000L, 1500000000L)
+  )
+  miss_big <- whep:::.missing_denominator_rows(
+    agg_big_int,
+    pop_ok,
+    "protein_t"
+  )
+  testthat::expect_equal(miss_big$mass, 3e9)
+
+  # Missing required columns abort cleanly.
+  testthat::expect_error(
+    whep:::.missing_denominator_rows(
+      tibble::tibble(year = 2010L, protein_t = 10),
+      pop_ok,
+      "protein_t"
+    ),
+    "polity_code"
+  )
+  testthat::expect_error(
+    whep:::.missing_denominator_rows(
+      agg_mix_na,
+      tibble::tibble(year = 2010L),
+      "protein_t"
+    ),
+    "polity_code"
+  )
+})
+
+testthat::test_that(".check_gdp_population_pin handles double years, grouped refs, NA dups, and validates tolerances", {
+  raw_ok <- tibble::tibble(
+    Year = 2010L,
+    area_code = "ESP",
+    pop = 46.6,
+    pop_Madison = 100
+  )
+
+  # Double year in reference (native and area_code) must not crash vapply().
+  ref_dbl <- tibble::tibble(
+    year = 2010,
+    polity_code = "ESP-1800-2025",
+    population = 10000
+  )
+  diag_dbl <- whep:::.check_gdp_population_pin(raw_ok, reference = ref_dbl)
+  testthat::expect_false(diag_dbl$ok)
+  testthat::expect_identical(diag_dbl$reference_outliers$min_year, 2010L)
+  testthat::expect_identical(diag_dbl$reference_outliers$max_year, 2010L)
+
+  ref_ac_dbl <- tibble::tibble(
+    year = 2010,
+    area_code = 203L,
+    population = 10000
+  )
+  diag_ac <- whep:::.check_gdp_population_pin(raw_ok, reference = ref_ac_dbl)
+  testthat::expect_equal(nrow(diag_ac$reference_outliers), 1L)
+
+  # Grouped reference must not crash .by = ...
+  ref_grp <- dplyr::group_by(
+    tibble::tibble(
+      year = 2010L,
+      polity_code = "ESP-1800-2025",
+      population = 10000
+    ),
+    .data$polity_code
+  )
+  diag_grp <- whep:::.check_gdp_population_pin(raw_ok, reference = ref_grp)
+  testthat::expect_equal(nrow(diag_grp$reference_outliers), 1L)
+
+  # Duplicate reference row with NA population must not drop valid outlier.
+  ref_dup_na <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2010L, "ESP-1800-2025", 10000,
+    2010L, "ESP-1800-2025", NA_real_
+  )
+  diag_dup_na <- whep:::.check_gdp_population_pin(
+    raw_ok,
+    reference = ref_dup_na
+  )
+  testthat::expect_equal(nrow(diag_dup_na$reference_outliers), 1L)
+
+  # NA year in pin_pol and reference must never match on NA == NA.
+  pin_na_yr <- tibble::tibble(
+    year = NA_integer_,
+    polity_code = "ESP-1800-2025",
+    population = 46600
+  )
+  ref_na_yr <- tibble::tibble(
+    year = NA_integer_,
+    polity_code = "ESP-1800-2025",
+    population = 10000
+  )
+  testthat::expect_equal(
+    nrow(whep:::.pop_pin_check_reference(pin_na_yr, ref_na_yr, 0.05)),
+    0L
+  )
+
+  # Non-finite pin_pol population must not crash .pop_pin_check_reference().
+  pin_bad <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2010L, "ESP-1800-2025", NA_real_,
+    2010L, "DEU-1990-2025", Inf
+  )
+  ref_two <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2010L, "ESP-1800-2025", 46600,
+    2010L, "DEU-1990-2025", 81800
+  )
+  testthat::expect_equal(
+    nrow(whep:::.pop_pin_check_reference(pin_bad, ref_two, 0.05)),
+    0L
+  )
+
+  # Invalid tolerance arguments abort cleanly.
+  testthat::expect_error(
+    whep:::.check_gdp_population_pin(raw_ok, reference = ref_dbl, pop_tol = NA),
+    "pop_tol"
+  )
+  testthat::expect_error(
+    whep:::.check_gdp_population_pin(raw_ok, madison_ratio_max = NA_real_),
+    "madison_ratio_max"
+  )
+  testthat::expect_error(
+    whep:::.check_gdp_population_pin(raw_ok, gdppc_tol = -0.1),
+    "gdppc_tol"
+  )
+
+  # Overflow Year in .pop_pin_ratio_summary drops row with zero warnings.
+  raw_ovf <- tibble::tibble(
+    Year = c(2010, 3e9),
+    area_code = c("ESP", "DEU"),
+    pop = c(46.6, 81.8),
+    pop_Madison = c(100, 200)
+  )
+  testthat::expect_no_warning(
+    res_ovf <- whep:::.pop_pin_ratio_summary(
+      raw_ovf,
+      "pop_Madison",
+      "pop",
+      NULL,
+      function(r) r > 1.5
+    )
+  )
+  testthat::expect_equal(res_ovf$area_code, "ESP")
+})
+
+testthat::test_that("population invariants hold across all source/overlap modes and data.table inputs remain unmutated", {
+  testthat::skip_if_not_installed("pointblank")
+
+  dt_pin <- data.table::data.table(
+    Year = c(1961L, 1961L, 1961L, 2010L, 2010L, 2010L),
+    area_code = c("CSK", "CZE", "ESP", "ESP", "SDN", "SSD"),
+    pop = c(13755.489, 9570.406, 30711.868, 46600, 34000, 9000),
+    Source_pop = c(
+      "Original",
+      "Original",
+      "Original",
+      "Original",
+      "Original",
+      "Linear interpolation"
+    )
+  )
+  dt_wpp <- data.table::data.table(
+    year = c(1961L, 2010L, 2010L),
+    area_code = c(185L, 18L, 203L),
+    iso3c = c("RUS", "BTN", "ESP"),
+    population = c(121604302, 701633, 46000000)
+  )
+  dt_fbs <- data.table::data.table(
+    year = c(2000L, 2010L, 2010L),
+    area_code = c(186L, 151L, 203L),
+    population = c(10801000, 201000, 46840470)
+  )
+  pin_snap <- data.table::copy(dt_pin)
+  wpp_snap <- data.table::copy(dt_wpp)
+  fbs_snap <- data.table::copy(dt_fbs)
+
+  sources <- c(
+    "pin",
+    "pin_wpp_fallback",
+    "pin_fbs_fallback",
+    "pin_wpp_fbs_fallback"
+  )
+  modes <- c("federation", "successors", "none")
+
+  pin_base <- suppressMessages(whep::read_population(
+    population_source = "pin",
+    territory_overlap = "federation",
+    data = list(gdp_population = dt_pin)
+  ))
+
+  for (src in sources) {
+    for (md in modes) {
+      out <- suppressMessages(suppressWarnings(whep::read_population(
+        population_source = src,
+        territory_overlap = md,
+        data = list(
+          gdp_population = dt_pin,
+          wpp_population = dt_wpp,
+          fbs_population = dt_fbs
+        )
+      )))
+      .pop_expect_schema(out)
+      pointblank::expect_col_vals_not_null(out, "polity_code")
+      pointblank::expect_col_vals_gt(out, "population", 0)
+      testthat::expect_equal(unique(out$method_territory_overlap), md)
+
+      # Resolved modes must leave zero remaining territorial overlaps.
+      if (md != "none") {
+        testthat::expect_equal(nrow(whep:::.pop_overlap_pairs(out)), 0L)
+      }
+
+      # Under federation mode, pin values are strictly preserved bit-for-bit.
+      if (md == "federation") {
+        shared <- dplyr::inner_join(
+          dplyr::select(
+            pin_base,
+            "year",
+            "polity_code",
+            pin_pop = "population"
+          ),
+          dplyr::select(out, "year", "polity_code", out_pop = "population"),
+          by = c("year", "polity_code"),
+          na_matches = "never"
+        )
+        testthat::expect_equal(nrow(shared), nrow(pin_base))
+        testthat::expect_identical(shared$out_pop, shared$pin_pop)
+      }
+    }
+  }
+
+  # Caller data.tables must never be mutated in place.
+  testthat::expect_identical(dt_pin, pin_snap)
+  testthat::expect_identical(dt_wpp, wpp_snap)
+  testthat::expect_identical(dt_fbs, fbs_snap)
+})
