@@ -4922,3 +4922,959 @@ testthat::test_that("offline driver orchestration preserves N mass balance, idem
     tolerance = 1e-12
   )
 })
+
+# -- Mechanical bug regressions (from #2189 invariant audit) ------------------
+
+testthat::test_that(".nbd_polity_to_area_codes ignores NA and uncelled drop requires positive cropland_ha", {
+  testthat::expect_identical(
+    whep:::.nbd_polity_to_area_codes(NA_character_),
+    integer()
+  )
+  testthat::expect_identical(
+    whep:::.nbd_polity_to_area_codes(c(NA_character_, "ESP-1800-2025")),
+    203L
+  )
+  testthat::expect_identical(
+    whep:::.nbd_reporting_areas(
+      tibble::tibble(year = 2010L, polity_code = NA_character_, value = 500),
+      NULL
+    ),
+    integer()
+  )
+
+  ag <- tibble::tribble(
+    ~lon,   ~lat,  ~polity_code,    ~year, ~land_use,  ~area_ha,
+    0.25,   40.25, "ESP-1800-2025", 2010L, "cropland", 400,
+    -21.75, 64.25, "ISL-1800-2025", 2010L, "cropland", 0,
+    14.25,  35.75, "MLT-1800-2025", 2010L, "cropland", NA_real_,
+    2.25,   46.25, "FRA-1919-2025", 2010L, "cropland", Inf
+  )
+  ch <- whep:::.nbd_cropland_ha(ag)
+  prim <- tibble::tibble(
+    year = 2010L,
+    polity_code = c(
+      "ESP-1800-2025",
+      "ISL-1800-2025",
+      "MLT-1800-2025",
+      "FRA-1919-2025"
+    ),
+    item_cbs_code = 2511L,
+    unit = "ha",
+    value = c(500, 10, 10, 20)
+  )
+  fert <- tibble::tribble(
+    ~Year, ~`Area Code`, ~Element,           ~Item,                         ~Value,
+    2010L, 203L,         "Agricultural Use", "Nutrient nitrogen N (total)", 1000,
+    2010L, 99L,          "Agricultural Use", "Nutrient nitrogen N (total)", 15,
+    2010L, 134L,         "Agricultural Use", "Nutrient nitrogen N (total)", 20,
+    2010L, 68L,          "Agricultural Use", "Nutrient nitrogen N (total)", 30
+  )
+  coello <- tibble::tibble(
+    year = 2010L,
+    polity_code = prim$polity_code,
+    item_cbs_code = 2511L,
+    kg_n_ha = 80
+  )
+  man <- tibble::tribble(
+    ~Year, ~`Area Code`, ~Source,      ~Item,         ~Element,                              ~Value,
+    2010L, 203L,         "FAO TIER 1", "All Animals", "Manure applied to soils (N content)", 200000,
+    2010L, 99L,          "FAO TIER 1", "All Animals", "Manure applied to soils (N content)", 5000,
+    2010L, 134L,         "FAO TIER 1", "All Animals", "Manure applied to soils (N content)", 15000,
+    2010L, 68L,          "FAO TIER 1", "All Animals", "Manure applied to soils (N content)", 10000
+  )
+
+  f_res <- whep:::.nbd_drop_uncelled_fert(fert, prim, ch, "drop", coello)
+  testthat::expect_identical(f_res$fertilizer$`Area Code`, 203L)
+  testthat::expect_setequal(
+    f_res$removed$polity_code,
+    c("ISL-1800-2025", "MLT-1800-2025", "FRA-1919-2025")
+  )
+
+  m_res <- whep:::.nbd_drop_uncelled_manure(man, prim, ch, "drop")
+  testthat::expect_identical(m_res$manure$`Area Code`, 203L)
+  testthat::expect_setequal(
+    m_res$removed$polity_code,
+    c("ISL-1800-2025", "MLT-1800-2025", "FRA-1919-2025")
+  )
+})
+
+testthat::test_that(".nbd_read_retained_pool enforces march identity even when pool exists and validates year", {
+  root <- withr::local_tempdir()
+  cfg <- list(
+    resolution = "grid",
+    loss_methods = list(
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      leaching = "meisinger_drainage",
+      regime = "none"
+    ),
+    unsupported_fertilizer = "drop",
+    human_n_basis = "total",
+    manure_method = "livestock_intake",
+    cell_support = "year_aware",
+    component_policy = "pool_missing",
+    skip_heavy = FALSE
+  )
+  id_a <- whep:::.nbd_driver_march_identity(
+    cfg,
+    list(sha = strrep("a", 40L), clean = TRUE)
+  )
+  id_b <- whep:::.nbd_driver_march_identity(
+    cfg,
+    list(sha = strrep("b", 40L), clean = TRUE)
+  )
+  bal <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    n_input_std_t = 10
+  )
+  attr(bal, "retained_pool") <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    retained_profile_n_t = 42
+  )
+  whep:::.nbd_write_retained_pool(root, 2010L, bal)
+  whep:::.nbd_write_march_year(
+    root,
+    2010L,
+    bal,
+    whep:::.nbd_stage_row("nitrogen_balance", "ok", 0.1, 1L, NA_character_),
+    id_a
+  )
+
+  testthat::expect_error(
+    whep:::.nbd_read_retained_pool(
+      root,
+      2011L,
+      march_root = root,
+      identity = id_b
+    ),
+    class = "whep_nbd_march_incompatible"
+  )
+  testthat::expect_error(
+    whep:::.nbd_write_retained_pool(root, NA_integer_, bal),
+    "year"
+  )
+  testthat::expect_false(
+    file.exists(file.path(root, "retained_n_pool", "year_NA.parquet"))
+  )
+  testthat::expect_error(
+    whep:::.nbd_read_retained_pool(root, NA_integer_),
+    "year"
+  )
+})
+
+testthat::test_that("driver iteration helpers preserve domain error classes without purrr_error_indexed masking", {
+  # .nbd_read_prebuilt_carbon on RDS directory
+  d_rds <- withr::local_tempdir()
+  saveRDS(
+    tibble::tibble(year = 2010L, x = 1),
+    file.path(d_rds, "carbon_2010.rds")
+  )
+  err_cb <- tryCatch(
+    whep:::.nbd_read_prebuilt_carbon(d_rds, 2010L, "grid"),
+    error = identity
+  )
+  testthat::expect_true(inherits(err_cb, "whep_nbd_prebuilt_carbon"))
+  testthat::expect_false(inherits(err_cb, "purrr_error_indexed"))
+  testthat::expect_true(whep:::.nbd_is_fatal_failure(tibble::tibble(
+    input = "carbon_balance",
+    status = "FAIL",
+    error_class = paste(class(err_cb), collapse = "|")
+  )))
+
+  # .nbd_driver_march_has_year per-year carbon mismatch
+  root_m <- withr::local_tempdir()
+  cb_dir <- withr::local_tempdir()
+  tbl_10 <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    land_use = "cropland",
+    son_change_kgn_ha = 1.5,
+    area_ha = 100
+  )
+  arrow::write_parquet(tbl_10, file.path(cb_dir, "year=2010.parquet"))
+  tree <- list(
+    sha = strrep("c", 40L),
+    clean = TRUE,
+    diff_sha256 = NA_character_
+  )
+  cfg <- list(
+    resolution = "grid",
+    loss_methods = list(
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      leaching = "ipcc_fracleach",
+      regime = "none"
+    ),
+    unsupported_fertilizer = "drop",
+    human_n_basis = "total",
+    manure_method = "livestock_intake",
+    cell_support = "year_aware",
+    component_policy = "pool_missing",
+    skip_heavy = FALSE,
+    carbon_source = "prebuilt",
+    carbon_path = cb_dir
+  )
+  id_m <- whep:::.nbd_driver_march_identity(cfg, whep_state = tree)
+  bal_10 <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    n_input_std_t = 10
+  )
+  rep_10 <- whep:::.nbd_stage_row(
+    "carbon_balance",
+    "ok",
+    1,
+    1L,
+    whep:::.nbd_prebuilt_carbon_detail(cb_dir, 2010L)
+  )
+  whep:::.nbd_write_march_year(root_m, 2010L, bal_10, rep_10, id_m)
+  arrow::write_parquet(
+    dplyr::mutate(tbl_10, son_change_kgn_ha = 9.9),
+    file.path(cb_dir, "year=2010.parquet")
+  )
+  err_mc <- tryCatch(
+    whep:::.nbd_driver_march_has_year(
+      root_m,
+      2010L,
+      id_m,
+      carbon_path = cb_dir
+    ),
+    error = identity
+  )
+  testthat::expect_true(inherits(err_mc, "whep_nbd_march_incompatible"))
+  testthat::expect_false(inherits(err_mc, "purrr_error_indexed"))
+
+  # .nbd_build_shared_regime_ratio
+  grid_min <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    cell_area_frac = 1
+  )
+  err_rr <- testthat::with_mocked_bindings(
+    .sci_engine_crops = function(year, country_grid, engine_inputs = NULL) {
+      tibble::tibble(
+        lon = 0.25,
+        lat = 40.25,
+        polity_code = "ESP-1800-2025",
+        item_prod_code = 15L,
+        year = 2010L,
+        rainfed_ha = 50,
+        irrigated_ha = 10
+      )
+    },
+    build_regime_yield_ratio = function(cells, data = NULL, ...) {
+      cli::cli_abort("uncovered", class = "whep_regime_ratio_uncovered")
+    },
+    .package = "whep",
+    tryCatch(
+      whep:::.nbd_build_shared_regime_ratio(2010L, country_grid = grid_min),
+      error = identity
+    )
+  )
+  testthat::expect_true(inherits(err_rr, "whep_regime_ratio_uncovered"))
+  testthat::expect_false(inherits(err_rr, "purrr_error_indexed"))
+  testthat::expect_true(whep:::.nbd_is_fatal_failure(tibble::tibble(
+    input = "regime_ratio",
+    status = "FAIL",
+    error_class = paste(class(err_rr), collapse = "|")
+  )))
+
+  # .nbd_alloc_from_layer
+  cp_min <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "AUS-1901-2025",
+    year = 2010L,
+    polity_frac = 1,
+    cell_area_ha = 1000,
+    cell_area_frac = 1
+  )
+  err_al <- testthat::with_mocked_bindings(
+    .crop_allocation_year = function(...) {
+      cli::cli_abort("bad identity", class = "whep_crop_allocation_identity")
+    },
+    .package = "whep",
+    tryCatch(
+      whep:::.nbd_alloc_from_layer(
+        2010L,
+        cp_min,
+        tibble::tibble(year = 2010L),
+        fodder_patterns = tibble::tibble()
+      ),
+      error = identity
+    )
+  )
+  testthat::expect_true(inherits(err_al, "whep_crop_allocation_identity"))
+  testthat::expect_false(inherits(err_al, "purrr_error_indexed"))
+  testthat::expect_true(whep:::.nbd_is_fatal_failure(tibble::tibble(
+    input = "crop_allocation",
+    status = "FAIL",
+    error_class = paste(class(err_al), collapse = "|")
+  )))
+})
+
+testthat::test_that("whep_restricted_tbl provenance propagates across joins, bind_rows, and driver helpers", {
+  # Multi-RDS prebuilt carbon when restricted part is not first
+  d_rds <- withr::local_tempdir()
+  t1 <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    land_use = "cropland",
+    son_change_kgn_ha = 1,
+    area_ha = 100
+  )
+  t2 <- whep::whep_carry_access(
+    dplyr::mutate(t1, lon = 0.75, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  saveRDS(t1, file.path(d_rds, "part_0001.rds"))
+  saveRDS(t2, file.path(d_rds, "part_0002.rds"))
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.nbd_read_prebuilt_carbon(
+      d_rds,
+      2010L,
+      "grid"
+    )),
+    "restricted"
+  )
+
+  # .nbd_drop_uncelled_fert and .nbd_drop_uncelled_manure with restricted cropland_ha
+  prim <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2010L, "ESP-1800-2025", 2511L,          "ha",  500,
+    2010L, "ISL-1800-2025", 2511L,          "ha",  10
+  )
+  ch_r <- whep::whep_carry_access(
+    tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      year = 2010L,
+      cropland_ha = 400,
+      data_access = "restricted"
+    )
+  ) |>
+    dplyr::select(-"data_access")
+  fert <- tibble::tribble(
+    ~Year, ~`Area Code`, ~Element,           ~Item,                         ~Value,
+    2010L, 203L,         "Agricultural Use", "Nutrient nitrogen N (total)", 1000,
+    2010L, 99L,          "Agricultural Use", "Nutrient nitrogen N (total)", 15
+  )
+  coello <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    kg_n_ha = 80
+  )
+  man <- tibble::tribble(
+    ~Year, ~`Area Code`, ~Source,      ~Item,         ~Element,                              ~Value,
+    2010L, 203L,         "FAO TIER 1", "All Animals", "Manure applied to soils (N content)", 200000,
+    2010L, 99L,          "FAO TIER 1", "All Animals", "Manure applied to soils (N content)", 5000
+  )
+  f_out <- whep:::.nbd_drop_uncelled_fert(fert, prim, ch_r, "drop", coello)
+  testthat::expect_identical(
+    whep::whep_data_access(f_out$fertilizer),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(f_out$removed),
+    "restricted"
+  )
+  m_out <- whep:::.nbd_drop_uncelled_manure(man, prim, ch_r, "drop")
+  testthat::expect_identical(
+    whep::whep_data_access(m_out$manure),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(m_out$removed),
+    "restricted"
+  )
+
+  # .nbd_carbon_ratio_cells & .nbd_build_shared_regime_ratio provenance
+  grid_r <- whep::whep_carry_access(
+    tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      cell_area_frac = 1,
+      data_access = "restricted"
+    )
+  ) |>
+    dplyr::select(-"data_access")
+  grid_pub <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    cell_area_frac = 1
+  )
+  testthat::with_mocked_bindings(
+    .sci_engine_crops = function(year, country_grid, engine_inputs = NULL) {
+      if (as.integer(year) == 2008L) {
+        return(NULL)
+      }
+      base <- tibble::tibble(
+        lon = 0.25,
+        lat = 40.25,
+        polity_code = "ESP-1800-2025",
+        item_prod_code = 15L,
+        year = as.integer(year),
+        rainfed_ha = 50,
+        irrigated_ha = 10
+      )
+      if (as.integer(year) == 2010L) {
+        whep::whep_carry_access(
+          dplyr::mutate(base, data_access = "restricted")
+        ) |>
+          dplyr::select(-"data_access")
+      } else {
+        base
+      }
+    },
+    build_regime_yield_ratio = function(cells, data = NULL, ...) {
+      dplyr::distinct(
+        cells,
+        .data$lon,
+        .data$lat,
+        .data$polity_code,
+        .data$item_prod_code,
+        .data$year
+      ) |>
+        dplyr::mutate(ratio_unbounded = 1.5)
+    },
+    .package = "whep",
+    {
+      testthat::expect_identical(
+        whep::whep_data_access(whep:::.nbd_carbon_ratio_cells(2009L, grid_r)),
+        "restricted"
+      )
+      testthat::expect_identical(
+        whep::whep_data_access(whep:::.nbd_carbon_ratio_cells(2008L, grid_r)),
+        "restricted"
+      )
+      testthat::expect_identical(
+        whep::whep_data_access(whep:::.nbd_build_shared_regime_ratio(
+          2008L,
+          country_grid = grid_r
+        )),
+        "restricted"
+      )
+      testthat::expect_identical(
+        whep::whep_data_access(whep:::.nbd_build_shared_regime_ratio(
+          c(2009L, 2010L),
+          country_grid = grid_pub
+        )),
+        "restricted"
+      )
+    }
+  )
+
+  # .nbd_crops_table with restricted primary_prod
+  pp_r <- whep::whep_carry_access(
+    tibble::tribble(
+      ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value, ~data_access,
+      2010L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "tonnes", 1000,   "restricted",
+      2010L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "ha",     300,    "restricted"
+    )
+  ) |>
+    dplyr::select(-"data_access")
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.nbd_crops_table(pp_r, 2010L)),
+    "restricted"
+  )
+
+  # .nbd_alloc_from_layer with restricted cell_polity or regime_areas
+  inputs <- .ca_engine_inputs()
+  fodder <- .ca_fodder_patterns()
+  cp_pol <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    polity_code = "AUS-1901-2025",
+    year = 2010L,
+    polity_frac = 1,
+    cell_area_ha = 1000,
+    cell_area_frac = 1
+  )
+  supp_pol <- whep:::.normalize_carbon_support(cp_pol, "cell_polity")
+  layer_10 <- suppressMessages(suppressWarnings(
+    whep:::.sci_engine_crops(2010L, supp_pol, inputs)
+  ))
+  cp_r <- whep::whep_carry_access(
+    dplyr::mutate(cp_pol, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  layer_r <- whep::whep_carry_access(
+    dplyr::mutate(layer_10, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  al_cp <- whep:::.nbd_alloc_from_layer(
+    2010L,
+    cp_r,
+    layer_10,
+    fodder_patterns = fodder
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(al_cp$weights),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(al_cp$fallback),
+    "restricted"
+  )
+  al_lr <- whep:::.nbd_alloc_from_layer(
+    2010L,
+    cp_pol,
+    layer_r,
+    fodder_patterns = fodder
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(al_lr$weights),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(al_lr$fallback),
+    "restricted"
+  )
+})
+
+testthat::test_that("path, year, env-policy, flag, and resolution parsers reject NA, vectors, floats, and invalid values", {
+  # Item 6: NA_character_ / length-0 / length-2 paths
+  cfg_na <- whep:::.nbd_resolve_carbon_config(2010L, "", NA_character_)
+  testthat::expect_identical(cfg_na$carbon_source, "built")
+  testthat::expect_identical(cfg_na$carbon_mode, "continuous")
+  cfg_empty <- whep:::.nbd_resolve_carbon_config(
+    2010L,
+    character(),
+    character()
+  )
+  testthat::expect_identical(cfg_empty$carbon_source, "built")
+  testthat::expect_error(
+    whep:::.nbd_resolve_carbon_config(2010L, "", c("/a", "/b")),
+    "WHEP_NBD_CARBON_BALANCE_PATH"
+  )
+  testthat::expect_error(
+    whep:::.nbd_resolve_carbon_config(2010L, c("continuous", "prebuilt"), ""),
+    "WHEP_NBD_CARBON_MODE"
+  )
+  testthat::expect_identical(
+    whep:::.nbd_out_path_for_year(NA_character_, 2010L, FALSE),
+    ""
+  )
+  testthat::expect_identical(
+    whep:::.nbd_out_path_for_year(NA_character_, 2010L, TRUE),
+    ""
+  )
+  testthat::expect_error(
+    whep:::.nbd_build_carbon_year(
+      2010L,
+      mode = "continuous",
+      carbon_dir = NA_character_
+    ),
+    "carbon_dir"
+  )
+  testthat::expect_error(
+    whep:::.nbd_build_carbon_year(
+      2010L,
+      mode = "continuous",
+      carbon_dir = c("/a", "/b")
+    ),
+    "carbon_dir"
+  )
+
+  # Item 15: .nbd_prebuilt_year rejects floats and booleans
+  for (bad_yr in list(2010.7, "2010.7", TRUE, FALSE, NaN, Inf, 1e12)) {
+    testthat::expect_error(
+      whep:::.nbd_prebuilt_year(bad_yr),
+      class = "whep_nbd_prebuilt_carbon"
+    )
+  }
+
+  # Item 16: length >= 2 env-var policy & flag parsers abort loudly
+  testthat::expect_error(
+    whep:::.nbd_regime_ratio_policy(c("separate", "shared_from_carbon")),
+    "WHEP_NBD_SHARED_RATIO"
+  )
+  testthat::expect_error(
+    whep:::.nbd_pre1961_synth_policy(c("none", "smil_2001")),
+    "WHEP_NBD_PRE1961_SYNTH"
+  )
+  testthat::expect_error(
+    whep:::.nbd_pre1950_pop_policy(c("wpp", "historical_panel")),
+    "WHEP_NBD_PRE1950_POP"
+  )
+  testthat::expect_error(
+    whep:::.nbd_uncovered_ratio_policy(c("area_split", "abort")),
+    "WHEP_NBD_UNCOVERED_RATIO"
+  )
+  testthat::expect_error(
+    whep:::.nbd_leaching_method(c("bogus", "bad")),
+    "WHEP_NBD_LEACHING"
+  )
+  testthat::expect_error(
+    whep:::.nbd_parse_flag(c("true", "1"), "WHEP_NBD_TEST_FLAG"),
+    "WHEP_NBD_TEST_FLAG"
+  )
+
+  # Item 17: resolution validated in extract/write/required_cols
+  cb_min <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    land_use = "cropland",
+    son_change_kgn_ha = 1,
+    area_ha = 100
+  )
+  testthat::expect_error(
+    whep:::.nbd_prebuilt_required_cols("bogus"),
+    "resolution"
+  )
+  testthat::expect_error(
+    whep:::.nbd_extract_carbon_year(cb_min, 2010L, resolution = "bogus"),
+    "resolution"
+  )
+  testthat::expect_error(
+    whep:::.nbd_write_carbon_slices(
+      cb_min,
+      2010L,
+      withr::local_tempdir(),
+      resolution = "bogus"
+    ),
+    "resolution"
+  )
+})
+
+testthat::test_that("year filtering and pre-Haber-Bosch guards handle NA, missing columns, yr shadowing, and vector years", {
+  # Item 7: .nbd_fertilizer_for_balance missing synthetic_n_t / NA
+  no_col <- tibble::tibble(
+    method_synthetic_n = "zero_pre_haber_bosch",
+    Value = 99999
+  )
+  testthat::expect_no_warning(
+    res_nc <- whep:::.nbd_fertilizer_for_balance(no_col, "smil_2001", 1900L)
+  )
+  testthat::expect_identical(res_nc, no_col)
+
+  na_val <- tibble::tibble(
+    method_synthetic_n = "zero_pre_haber_bosch",
+    synthetic_n_t = NA_real_
+  )
+  testthat::expect_identical(
+    whep:::.nbd_fertilizer_for_balance(na_val, "smil_2001", 1900L),
+    na_val
+  )
+  na_meth <- tibble::tibble(
+    method_synthetic_n = NA_character_,
+    synthetic_n_t = 0
+  )
+  testthat::expect_identical(
+    whep:::.nbd_fertilizer_for_balance(na_meth, "smil_2001", 1900L),
+    na_meth
+  )
+  testthat::expect_error(
+    whep:::.nbd_fertilizer_for_balance(na_val, "smil_2001", NA_integer_),
+    "year"
+  )
+
+  # Item 8: .nbd_slice_regime_ratio with NA in year column and year = NA
+  rr_na <- tibble::tibble(
+    year = c(2010L, NA_integer_),
+    ratio_unbounded = c(1.5, 1.2)
+  )
+  sliced <- whep:::.nbd_slice_regime_ratio(rr_na, 2010L)
+  testthat::expect_identical(nrow(sliced), 1L)
+  testthat::expect_identical(sliced$year, 2010L)
+  testthat::expect_error(
+    whep:::.nbd_slice_regime_ratio(rr_na, NA_integer_),
+    "year"
+  )
+  testthat::expect_error(
+    whep:::.nbd_slice_regime_ratio(rr_na, c(2009L, 2010L)),
+    "year"
+  )
+
+  # Item 9: !!yr quasiquotation and NA year rejection
+  testthat::with_mocked_bindings(
+    get_primary_production = function(years = NULL, ...) {
+      tibble::tibble(year = c(2009L, 2010L), yr = c(2010L, 2009L), value = 1:2)
+    },
+    get_wide_cbs = function(years = NULL, ...) {
+      tibble::tibble(year = c(2009L, 2010L), yr = c(2010L, 2009L), value = 1:2)
+    },
+    .package = "whep",
+    {
+      pp_out <- whep:::.nbd_primary_prod(2010L)
+      testthat::expect_identical(pp_out$year, 2010L)
+      cbs_out <- whep:::.nbd_cbs_with_regime_prod(2010L, include_regime = FALSE)
+      testthat::expect_identical(cbs_out$cbs$year, 2010L)
+    }
+  )
+  testthat::expect_error(
+    whep:::.nbd_primary_prod(c(2010L, NA_integer_)),
+    class = "whep_nbd_invalid_years"
+  )
+  testthat::expect_error(
+    whep:::.nbd_cbs_with_regime_prod(NA_integer_, include_regime = FALSE),
+    class = "whep_nbd_invalid_years"
+  )
+
+  # Item 10: unvalidated scalar year in .nbd_crops_table & .nbd_driver_fertilizer
+  pp <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    2010L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "tonnes", 1000,
+    2010L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "ha",     300,
+    2009L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "tonnes", 900,
+    2009L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "ha",     280
+  )
+  testthat::expect_error(
+    whep:::.nbd_crops_table(pp, c(2009L, 2010L)),
+    "year"
+  )
+  testthat::expect_error(
+    whep:::.nbd_crops_table(pp, NA_integer_),
+    "year"
+  )
+  raw_f <- tibble::tibble(
+    Year = 2010L,
+    `Area Code` = 203L,
+    Element = "Agricultural Use",
+    Item = "Nutrient nitrogen N (total)",
+    Value = 1000
+  )
+  testthat::expect_error(
+    whep:::.nbd_driver_fertilizer(NA_integer_, "smil_2001", raw = raw_f),
+    "year"
+  )
+  testthat::expect_error(
+    whep:::.nbd_driver_fertilizer(c(1955L, 1956L), "smil_2001", raw = raw_f),
+    "year"
+  )
+})
+
+testthat::test_that("clean tibble returns, grouped exceedance, multi-year RDS naming, year-token parity, and input validation hold", {
+  # Item 11: no .internal.selfref leaks and clean tbl_df returns on data.table/data.frame
+  dt_pool <- data.table::data.table(
+    polity_code = "ESP-1800-2025",
+    retained_profile_n_t = 10
+  )
+  dt_pool_copy <- data.table::copy(dt_pool)
+  p_out <- whep:::.nbd_check_retained_pool(dt_pool, "test")
+  testthat::expect_s3_class(p_out, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(p_out))
+  testthat::expect_null(attr(p_out, ".internal.selfref"))
+  testthat::expect_identical(dt_pool, dt_pool_copy)
+
+  dt_cb <- data.table::data.table(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    land_use = "cropland",
+    son_change_kgn_ha = 1.5,
+    area_ha = 100
+  )
+  ex_out <- whep:::.nbd_extract_carbon_year(dt_cb, 2010L, "grid")
+  testthat::expect_s3_class(ex_out, "tbl_df")
+  testthat::expect_null(attr(ex_out, ".internal.selfref"))
+
+  d_dt <- withr::local_tempdir()
+  rds_dt <- file.path(d_dt, "cb_dt.rds")
+  saveRDS(dt_cb, rds_dt)
+  pb_out <- whep:::.nbd_read_prebuilt_carbon(rds_dt, 2010L, "grid")
+  testthat::expect_s3_class(pb_out, "tbl_df")
+  testthat::expect_null(attr(pb_out, ".internal.selfref"))
+
+  dt_rep <- data.table::data.table(
+    input = c("a", "b"),
+    status = c("FAIL", "skip"),
+    error_class = NA_character_
+  )
+  blk_dt <- whep:::.nbd_blocking_failures(dt_rep)
+  gap_dt <- whep:::.nbd_carried_gaps(dt_rep)
+  testthat::expect_s3_class(blk_dt, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(blk_dt))
+  testthat::expect_null(attr(blk_dt, ".internal.selfref"))
+  testthat::expect_s3_class(gap_dt, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(gap_dt))
+  testthat::expect_null(attr(gap_dt, ".internal.selfref"))
+
+  dt_fert <- data.table::data.table(
+    Year = 2010L,
+    `Area Code` = 203L,
+    Element = "Agricultural Use",
+    Item = "Nutrient nitrogen N (total)",
+    Value = 1000
+  )
+  df_out <- whep:::.nbd_driver_fertilizer(2010L, "none", raw = dt_fert)
+  testthat::expect_s3_class(df_out, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(df_out))
+  testthat::expect_null(attr(df_out, ".internal.selfref"))
+
+  exc_df_out <- whep:::.nbd_exceedance_totals(data.frame(actual_n_t = 1e6))
+  testthat::expect_s3_class(exc_df_out, "tbl_df")
+  exc_dt_out <- whep:::.nbd_exceedance_totals(data.table::data.table(
+    actual_n_t = 1e6
+  ))
+  testthat::expect_s3_class(exc_dt_out, "tbl_df")
+  testthat::expect_null(attr(exc_dt_out, ".internal.selfref"))
+
+  # Item 12: .nbd_exceedance_totals ungroups grouped tibbles
+  exc_grp <- dplyr::group_by(
+    tibble::tibble(year = 2009:2010, actual_n_t = c(1e6, 2e6)),
+    .data$year
+  )
+  exc_tot <- whep:::.nbd_exceedance_totals(exc_grp)
+  testthat::expect_identical(nrow(exc_tot), 1L)
+  testthat::expect_equal(exc_tot$actual_n_t, 3.0)
+
+  # Item 13: single/flat multi-year RDS with 4-digit build year not misclassified
+  d_rds <- withr::local_tempdir()
+  cb_2yr <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    year = 2009:2010,
+    land_use = "cropland",
+    son_change_kgn_ha = c(1, 2),
+    area_ha = 100
+  )
+  saveRDS(cb_2yr, file.path(d_rds, "carbon_build_2026.rds"))
+  out_build <- whep:::.nbd_read_prebuilt_carbon(d_rds, 2010L, "grid")
+  testthat::expect_identical(nrow(out_build), 1L)
+  testthat::expect_identical(out_build$year, 2010L)
+
+  d_rds2 <- withr::local_tempdir()
+  saveRDS(cb_2yr[1L, ], file.path(d_rds2, "carbon_build_2026_part1.rds"))
+  saveRDS(cb_2yr[2L, ], file.path(d_rds2, "carbon_build_2026_part2.rds"))
+  out_build2 <- whep:::.nbd_read_prebuilt_carbon(d_rds2, 2010L, "grid")
+  testthat::expect_identical(nrow(out_build2), 1L)
+  testthat::expect_identical(out_build2$year, 2010L)
+
+  # Item 14: .nbd_parse_years rejects <1000 strings consistently with numeric branch
+  testthat::expect_error(
+    whep:::.nbd_parse_years("0999"),
+    class = "whep_nbd_invalid_years"
+  )
+  testthat::expect_error(
+    whep:::.nbd_parse_years("0000:0002"),
+    class = "whep_nbd_invalid_years"
+  )
+
+  # Item 18a: .nbd_distinct_year_polity validates required columns
+  testthat::expect_error(
+    whep:::.nbd_distinct_year_polity(tibble::tibble(
+      year = 2010L,
+      area_code = 203L
+    )),
+    "polity_code"
+  )
+  testthat::expect_error(
+    whep:::.nbd_distinct_year_polity(tibble::tibble(
+      polity_code = "ESP-1800-2025"
+    )),
+    "year"
+  )
+
+  # Item 18b: .nbd_is_fatal_failure validates status column cleanly
+  testthat::expect_error(
+    whep:::.nbd_is_fatal_failure(tibble::tibble(
+      input = "a",
+      error_class = "whep_polity_key"
+    )),
+    "status"
+  )
+
+  # Item 18c: .nbd_alloc_from_layer rejects NULL / empty years with domain class
+  cp_min <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "AUS-1901-2025",
+    year = 2010L,
+    polity_frac = 1,
+    cell_area_ha = 1000,
+    cell_area_frac = 1
+  )
+  for (empty_y in list(NULL, integer())) {
+    testthat::expect_error(
+      whep:::.nbd_alloc_from_layer(
+        empty_y,
+        cp_min,
+        tibble::tibble(year = 2010L),
+        fodder_patterns = tibble::tibble()
+      ),
+      class = "whep_crop_allocation_year"
+    )
+  }
+
+  # Item 18d: incomplete loss_methods and vector carbon_path under built
+  tree <- list(
+    sha = strrep("a", 40L),
+    clean = TRUE,
+    diff_sha256 = NA_character_
+  )
+  base_cfg <- list(
+    resolution = "grid",
+    loss_methods = list(
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      leaching = "ipcc_fracleach",
+      regime = "none"
+    ),
+    unsupported_fertilizer = "drop",
+    human_n_basis = "total",
+    manure_method = "livestock_intake",
+    cell_support = "year_aware",
+    component_policy = "pool_missing",
+    skip_heavy = FALSE
+  )
+  bad_lm_cfg <- base_cfg
+  bad_lm_cfg$loss_methods <- list(nh3 = "ipcc")
+  testthat::expect_error(
+    whep:::.nbd_driver_march_identity(bad_lm_cfg, whep_state = tree),
+    "loss_methods"
+  )
+  testthat::expect_error(
+    whep:::.nbd_driver_march_identity(
+      utils::modifyList(base_cfg, list(carbon_path = c("/a", "/b"))),
+      whep_state = tree
+    ),
+    "conflicts"
+  )
+
+  # Item 18e: .nbd_series_error_classes drops empty tokens
+  testthat::expect_identical(
+    whep:::.nbd_series_error_classes("|whep_foo||"),
+    "whep_foo"
+  )
+  testthat::expect_identical(
+    whep:::.nbd_series_error_classes("|||"),
+    character()
+  )
+
+  # Item 18g: .nbd_parse_spinup_start and .nbd_carbon_march_plan guard NaN / int overflow
+  testthat::expect_error(
+    whep:::.nbd_parse_spinup_start(NaN),
+    "carbon_spinup_start"
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.nbd_parse_spinup_start(1e12),
+      "carbon_spinup_start"
+    )
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep:::.nbd_carbon_march_plan(2010L, spinup_years = 1e12),
+      "spinup_years"
+    )
+  )
+})
