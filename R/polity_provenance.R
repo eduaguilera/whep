@@ -67,20 +67,24 @@ polity_mapping_provenance <- function(
   year_column = "year",
   backcast_anchor = 1961L
 ) {
+  backcast_anchor <- .provenance_validate_anchor(backcast_anchor)
   keys <- .provenance_keys(table, code_column, year_column)
-  resolved <- .add_polity_columns_dt(
+  res_dt <- .add_polity_columns_dt(
     keys,
     code_col = "area_code",
     year_col = if (rlang::has_name(keys, "year")) "year" else NULL,
     include_unmapped = TRUE,
     backcast_anchor = backcast_anchor,
     backcast_polity = .backcast_polity_mode()
-  ) |>
-    tibble::as_tibble()
+  )
+  resolved <- tibble::new_tibble(
+    .subset(res_dt, seq_along(res_dt)),
+    nrow = nrow(res_dt)
+  )
   if (!rlang::has_name(resolved, "year")) {
     resolved <- dplyr::mutate(resolved, year = NA_integer_)
   }
-  .attach_mapping_source(resolved) |>
+  out <- .attach_mapping_source(resolved) |>
     dplyr::mutate(authority = .mapping_authority(.data$mapping_source)) |>
     dplyr::summarise(
       n_rows = dplyr::n(),
@@ -94,9 +98,39 @@ polity_mapping_provenance <- function(
       )
     ) |>
     dplyr::arrange(.data$area_code, .data$year)
+  if (is.null(table)) {
+    return(out)
+  }
+  whep_carry_access(out, table)
 }
 
 # ---- helpers ----------------------------------------------------------------
+
+.provenance_validate_anchor <- function(backcast_anchor) {
+  ok <- is.numeric(backcast_anchor) &&
+    length(backcast_anchor) == 1L &&
+    !is.na(backcast_anchor) &&
+    (is.finite(backcast_anchor) ||
+      identical(as.numeric(backcast_anchor), -Inf))
+  if (!ok) {
+    cli::cli_abort(
+      "{.arg backcast_anchor} must be a single finite number or {.val -Inf}."
+    )
+  }
+  backcast_anchor
+}
+
+.provenance_check_col <- function(x, col) {
+  if (is.logical(x) && all(is.na(x))) {
+    return(rep.int(NA_integer_, length(x)))
+  }
+  if (!is.numeric(x)) {
+    cli::cli_abort(
+      "Column {.field {col}} must be numeric, not {.cls {class(x)}}."
+    )
+  }
+  x
+}
 
 # The two key columns the resolution needs, renamed to the names the resolver
 # uses, or the crosswalk's own grid when the caller has no table.
@@ -104,23 +138,43 @@ polity_mapping_provenance <- function(
   if (is.null(table)) {
     return(.provenance_grid())
   }
+  if (!is.data.frame(table)) {
+    cli::cli_abort("{.arg table} must be a data frame or {.val NULL}.")
+  }
+  if (!rlang::is_string(code_column) || !nzchar(code_column)) {
+    cli::cli_abort("{.arg code_column} must be a single non-empty string.")
+  }
+  if (
+    !is.null(year_column) &&
+      (!rlang::is_string(year_column) || !nzchar(year_column))
+  ) {
+    cli::cli_abort(
+      "{.arg year_column} must be a single non-empty string or {.val NULL}."
+    )
+  }
+  if (!is.null(year_column) && identical(code_column, year_column)) {
+    cli::cli_abort(
+      "{.arg code_column} and {.arg year_column} must name different columns."
+    )
+  }
   if (!rlang::has_name(table, code_column)) {
     cli::cli_abort(
       "Column {.field {code_column}} is required for {.arg table}."
     )
   }
-  year_col <- if (
-    !is.null(year_column) && rlang::has_name(table, year_column)
-  ) {
-    year_column
-  } else {
-    NULL
+  has_year <- !is.null(year_column) && rlang::has_name(table, year_column)
+  area_vals <- .provenance_check_col(
+    .subset2(table, code_column),
+    code_column
+  )
+  if (!has_year) {
+    return(tibble::tibble(area_code = area_vals))
   }
-  tibble::as_tibble(table) |>
-    dplyr::select(dplyr::all_of(c(code_column, year_col))) |>
-    dplyr::rename_with(
-      \(nm) c("area_code", "year")[match(nm, c(code_column, year_col))]
-    )
+  year_vals <- .provenance_check_col(
+    .subset2(table, year_column),
+    year_column
+  )
+  tibble::tibble(area_code = area_vals, year = year_vals)
 }
 
 # Every reporting area the crosswalk names, over every year WHEP publishes.
@@ -132,13 +186,20 @@ polity_mapping_provenance <- function(
 # year the next time the snapshot moves).
 .provenance_grid <- function() {
   crosswalk <- .polity_crosswalk(include_unmapped = TRUE)
-  areas <- sort(unique(stats::na.omit(crosswalk$area_code)))
-  years <- seq.int(
-    .whep_first_year,
-    max(as.integer(crosswalk$polity_end_year), na.rm = TRUE)
-  )
+  raw_areas <- crosswalk$area_code
+  areas <- sort(unique(as.integer(raw_areas[is.finite(raw_areas)])))
+  raw_ends <- crosswalk$polity_end_year
+  end_years <- as.integer(raw_ends[is.finite(raw_ends)])
+  if (
+    length(areas) == 0L ||
+      length(end_years) == 0L ||
+      max(end_years) < .whep_first_year
+  ) {
+    return(tibble::tibble(area_code = integer(0), year = integer(0)))
+  }
+  years <- seq.int(.whep_first_year, max(end_years))
   tidyr::expand_grid(
-    area_code = as.integer(areas),
+    area_code = areas,
     year = as.integer(years)
   )
 }
@@ -151,8 +212,8 @@ polity_mapping_provenance <- function(
 # (0 duplicate `(area_code, polity_code, polity_start_year, polity_end_year)`
 # tuples), so this cannot multiply rows.
 .attach_mapping_source <- function(resolved) {
-  sources <- .polity_crosswalk(include_unmapped = TRUE) |>
-    tibble::as_tibble() |>
+  cw <- .polity_crosswalk(include_unmapped = TRUE)
+  sources <- tibble::new_tibble(.subset(cw, seq_along(cw)), nrow = nrow(cw)) |>
     dplyr::filter(!is.na(.data$area_code), !is.na(.data$polity_code)) |>
     dplyr::select(
       "area_code",
@@ -161,6 +222,30 @@ polity_mapping_provenance <- function(
       "polity_end_year",
       "mapping_source"
     )
+  if (nrow(sources) > 1L) {
+    tup_key <- paste(
+      sources$area_code,
+      sources$polity_code,
+      sources$polity_start_year,
+      sources$polity_end_year,
+      sep = "\r"
+    )
+    dup <- duplicated(tup_key)
+    if (any(dup)) {
+      first_idx <- match(tup_key[dup], tup_key)
+      src_dup <- sources$mapping_source[dup]
+      src_first <- sources$mapping_source[first_idx]
+      same <- (is.na(src_dup) & is.na(src_first)) |
+        (!is.na(src_dup) & !is.na(src_first) & src_dup == src_first)
+      if (any(!same)) {
+        cli::cli_abort(
+          "Conflicting {.field mapping_source} values for duplicate crosswalk
+           period rows."
+        )
+      }
+      sources <- sources[!dup, , drop = FALSE]
+    }
+  }
   resolved |>
     dplyr::left_join(
       sources,
