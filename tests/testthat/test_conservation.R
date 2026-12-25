@@ -421,3 +421,71 @@ testthat::test_that("assert_footprint_invariants and supply-use work on pure pol
   testthat::expect_true("polity_code" %in% names(bal_pol))
   testthat::expect_false("area_code" %in% names(bal_pol))
 })
+
+testthat::test_that("conservation handles empty, NA, dt immutability, and access", {
+  emp_fp <- .partial_footprint()[0L, ]
+  emp_lbl <- .conservation_labels()[0L, ]
+  emp_rep <- whep::check_footprint_conservation(
+    emp_fp,
+    extensions = numeric(),
+    labels = emp_lbl,
+    x_vec = numeric()
+  )
+  testthat::expect_identical(nrow(emp_rep), 0L)
+  testthat::expect_null(attr(emp_rep, ".internal.selfref"))
+  emp_sum <- whep::summarise_conservation(emp_rep)
+  testthat::expect_identical(emp_sum$n_origin, 0L)
+  testthat::expect_true(is.na(emp_sum$global_rel_discrepancy))
+
+  # data.table caller immutability + output isolation
+  dt_fp <- data.table::as.data.table(.partial_footprint())
+  dt_cbs <- data.table::as.data.table(.cbs_balance_fixture())
+  snap_fp <- serialize(dt_fp, NULL)
+  snap_cbs <- serialize(dt_cbs, NULL)
+  rep_dt <- whep::check_footprint_conservation(
+    dt_fp,
+    extensions = c(50, 30, 8),
+    labels = .conservation_labels(),
+    x_vec = c(100, 200, 50)
+  )
+  bal_dt <- whep::check_supply_use_balance(dt_cbs)
+  testthat::expect_identical(serialize(dt_fp, NULL), snap_fp)
+  testthat::expect_identical(serialize(dt_cbs, NULL), snap_cbs)
+  testthat::expect_null(attr(rep_dt, ".internal.selfref"))
+  testthat::expect_null(attr(bal_dt, ".internal.selfref"))
+  snap_rep <- serialize(rep_dt, NULL)
+  snap_bal <- serialize(bal_dt, NULL)
+  data.table::setorderv(dt_fp, "value")
+  data.table::setorderv(dt_cbs, "production")
+  testthat::expect_identical(serialize(rep_dt, NULL), snap_rep)
+  testthat::expect_identical(serialize(bal_dt, NULL), snap_bal)
+
+  # Restricted provenance propagation
+  r_fp <- whep::whep_carry_access(
+    .partial_footprint(),
+    tibble::tibble(data_access = "restricted")
+  )
+  r_rep <- whep::check_footprint_conservation(
+    r_fp,
+    extensions = c(50, 30, 8),
+    labels = .conservation_labels(),
+    x_vec = c(100, 200, 50)
+  )
+  r_sum <- whep::summarise_conservation(r_rep)
+  r_cbs <- whep::whep_carry_access(
+    .cbs_balance_fixture(),
+    tibble::tibble(data_access = "restricted")
+  )
+  r_bal <- whep::check_supply_use_balance(r_cbs)
+  for (tbl in list(r_rep, r_sum, r_bal)) {
+    testthat::expect_s3_class(tbl, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
+  }
+
+  # NA stock_withdrawal / stock_addition handling
+  na_cbs <- .cbs_balance_fixture()
+  na_cbs$stock_withdrawal[1L] <- NA_real_
+  na_bal <- whep::check_supply_use_balance(na_cbs)
+  testthat::expect_true(anyNA(na_bal$balanced))
+  testthat::expect_false(anyNA(na_bal$accounting_balanced))
+})

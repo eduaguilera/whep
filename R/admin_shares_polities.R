@@ -184,20 +184,24 @@ resolve_admin_units <- function(
   year_col = "year",
   aliases = NULL
 ) {
+  x_in <- x
   x <- .admin_check_unit_input(x, year_col)
-  code_system <- .admin_code_system_arg(code_system, nrow(x))
-  slug <- .admin_alias_slug(code_system, x)
-  rows <- dplyr::mutate(
-    x,
-    alias_source = slug,
-    level_polity_code = .resolve_with_aliases(
-      x$source_native_unit_id,
-      slug,
-      x[[year_col]],
-      aliases
-    )
+  n <- nrow(x)
+  cs_checked <- .admin_check_code_system(code_system, n)
+  slug <- .admin_alias_slug_fast(cs_checked, x, n)
+  resolved_codes <- .resolve_with_aliases(
+    x[["source_native_unit_id"]],
+    slug,
+    x[[year_col]],
+    aliases
   )
-  list(rows = rows, diagnostics = .admin_unresolved_report(rows))
+  rows <- x
+  rows[["alias_source"]] <- slug
+  rows[["level_polity_code"]] <- resolved_codes
+  rows <- whep_carry_access(rows, x_in)
+  diagnostics <- .admin_unresolved_report(rows) |>
+    whep_carry_access(x_in)
+  list(rows = rows, diagnostics = diagnostics)
 }
 
 # Code systems and slugs -------------------------------------------------
@@ -224,7 +228,7 @@ resolve_admin_units <- function(
   c("eurostat-nuts", "jrc-nuts")
 }
 
-.admin_code_system_arg <- function(code_system, n) {
+.admin_check_code_system <- function(code_system, n) {
   if (!is.character(code_system) || length(code_system) == 0) {
     cli::cli_abort(
       "{.arg code_system} must be a character vector of code-system slugs."
@@ -236,12 +240,58 @@ resolve_admin_units <- function(
        {length(code_system)}."
     )
   }
-  code_system <- rlang::arg_match(
-    code_system,
-    .admin_code_systems(),
-    multiple = TRUE
+  valid_systems <- .admin_code_systems()
+  if (length(code_system) == 1L) {
+    return(rlang::arg_match(
+      code_system,
+      valid_systems,
+      error_arg = "code_system"
+    ))
+  }
+  u_sys <- unique(code_system)
+  rlang::arg_match(
+    u_sys,
+    valid_systems,
+    multiple = TRUE,
+    error_arg = "code_system"
   )
-  if (length(code_system) == 1L) rep(code_system, n) else code_system
+  code_system
+}
+
+.admin_code_system_arg <- function(code_system, n) {
+  cs <- .admin_check_code_system(code_system, n)
+  if (length(cs) == 1L) rep(cs, n) else cs
+}
+
+.admin_alias_slug_fast <- function(code_system, x, n) {
+  if (length(code_system) != 1L) {
+    return(.admin_alias_slug(code_system, x))
+  }
+  if (!(code_system %in% .admin_versioned_systems())) {
+    return(rep(code_system, n))
+  }
+  if (n == 0L) {
+    return(character(0L))
+  }
+  if (!rlang::has_name(x, "nuts_version")) {
+    cli::cli_abort(c(
+      "{.arg x} must carry {.field nuts_version} for code system{?s}
+       {.val {code_system}}.",
+      i = "A NUTS identifier means nothing without its nomenclature
+           version."
+    ))
+  }
+  version <- x[["nuts_version"]]
+  if (!is.character(version)) {
+    version <- as.character(version)
+  }
+  u_ver <- unique(version)
+  u_slug <- rep(NA_character_, length(u_ver))
+  ok <- !is.na(u_ver)
+  if (any(ok)) {
+    u_slug[ok] <- paste0(code_system, u_ver[ok])
+  }
+  u_slug[match(version, u_ver)]
 }
 
 # The per-row slug. A versioned system with no version on the row yields
@@ -260,12 +310,31 @@ resolve_admin_units <- function(
            version."
     ))
   }
-  version <- as.character(x$nuts_version)
-  dplyr::case_when(
-    !versioned ~ code_system,
-    !is.na(version) ~ paste0(code_system, version),
-    .default = NA_character_
-  )
+  version <- as.character(x[["nuts_version"]])
+  out <- code_system
+  out[versioned] <- NA_character_
+  ok <- which(versioned & !is.na(version))
+  if (length(ok) == 0L) {
+    return(out)
+  }
+  cs_ok <- code_system[ok]
+  ver_ok <- version[ok]
+  if (length(ok) > 1024L) {
+    u_cs <- unique(cs_ok)
+    u_ver <- unique(ver_ok)
+    n_ver <- length(u_ver)
+    if (length(u_cs) * n_ver <= 1024L) {
+      combos <- paste0(
+        rep(u_cs, each = n_ver),
+        rep(u_ver, times = length(u_cs))
+      )
+      idx <- (match(cs_ok, u_cs) - 1L) * n_ver + match(ver_ok, u_ver)
+      out[ok] <- combos[idx]
+      return(out)
+    }
+  }
+  out[ok] <- paste0(cs_ok, ver_ok)
+  out
 }
 
 .admin_check_unit_input <- function(x, year_col) {
@@ -288,6 +357,12 @@ resolve_admin_units <- function(
        {.cls {class(x[[year_col]])}}."
     )
   }
+  if (data.table::is.data.table(x)) {
+    return(tibble::new_tibble(
+      as.list(data.table::copy(x)),
+      nrow = nrow(x)
+    ))
+  }
   tibble::as_tibble(x)
 }
 
@@ -295,46 +370,147 @@ resolve_admin_units <- function(
 
 # Resolve identifiers under their slugs, either through the published
 # alias map (`aliases = NULL`, the production path) or through an injected
-# table. Distinct `(label, source, year)` triples are resolved once and
-# spread back, the way `.add_reporter_polity()` resolves its reporters
-# once per year: a NASS dump repeats 50 identifiers over millions of rows.
+# table. Pre-indexes matching alias rows in specificity order so each
+# distinct `(label_key, source)` pair resolves in O(candidates) instead of
+# scanning the entire alias table per `(label, source, year)` triple.
 .resolve_with_aliases <- function(label, source, year, aliases) {
-  keys <- tibble::tibble(
-    label = as.character(label),
-    source = as.character(source),
-    year = as.integer(year)
+  aliases <- .assert_alias_table(aliases %||% polity_label_aliases)
+  n <- length(label)
+  if (n == 0L) {
+    return(character(0L))
+  }
+  label_c <- as.character(label)
+  u_lbl <- unique(label_c)
+  label_key_of <- .alias_label_key(aliases)
+  u_lkey <- label_key_of(u_lbl)
+  idx <- .prepare_alias_index(aliases, label_key_of, u_lkey)
+  if (is.null(idx)) {
+    return(rep(NA_character_, n))
+  }
+  u_grp <- match(u_lkey, idx$groups$u)
+  row_grp <- u_grp[match(label_c, u_lbl)]
+  .resolve_alias_pairs(
+    row_grp,
+    as.character(source),
+    as.integer(year),
+    idx,
+    n
   )
-  group <- vctrs::vec_group_id(keys)
-  first <- !duplicated(group)
-  codes <- .resolve_unique_keys(keys[first, , drop = FALSE], aliases)
-  codes[match(group, group[first])]
 }
 
-.resolve_unique_keys <- function(keys, aliases) {
-  # `aliases = NULL` (the production path) resolves against the SAME
-  # published table `resolve_polity_label()` reads, `polity_label_aliases`,
-  # but through the alias route ONLY -- never `resolve_polity_label()`
-  # itself, whose name and ISO3 identity routes would let an
-  # administrative identifier that happens to collide with a polity name
-  # or ISO3 code resolve to the wrong thing (usually the container). See
-  # the file banner and finding #1000/T34-3.
-  aliases <- .assert_alias_table(aliases %||% polity_label_aliases)
-  label_key_of <- .alias_label_key(aliases)
-  alias_key <- label_key_of(aliases$source_label)
-  label_key <- label_key_of(keys$label)
-  vapply(
-    seq_along(label_key),
-    function(i) {
-      .alias_route_one(
-        label_key[i],
-        keys$source[i],
-        keys$year[i],
-        aliases,
-        alias_key
-      )
-    },
-    character(1)
+.prepare_alias_index <- function(aliases, label_key_of, u_lkey) {
+  alias_key <- label_key_of(aliases[["source_label"]])
+  keep_a <- which(!is.na(alias_key) & alias_key %in% u_lkey)
+  if (length(keep_a) == 0L) {
+    return(NULL)
+  }
+  a_src <- as.character(aliases[["source"]][keep_a])
+  a_src_scoped <- !is.na(a_src) & nzchar(a_src)
+  a_ys <- as.numeric(aliases[["year_start"]][keep_a])
+  a_ye <- as.numeric(aliases[["year_end"]][keep_a])
+  a_yr_scoped <- !is.na(a_ys) | !is.na(a_ye)
+  a_lo <- a_ys
+  a_lo[is.na(a_lo)] <- -Inf
+  a_hi <- a_ye
+  a_hi[is.na(a_hi)] <- Inf
+  a_spec <- -(2L * as.integer(a_yr_scoped) + as.integer(a_src_scoped))
+  ord <- order(a_spec, a_hi - a_lo)
+  list(
+    groups = .build_key_groups(alias_key[keep_a][ord]),
+    src = a_src[ord],
+    src_scoped = a_src_scoped[ord],
+    yr_scoped = a_yr_scoped[ord],
+    lo = a_lo[ord],
+    hi = a_hi[ord],
+    code = as.character(aliases[["polity_code"]][keep_a][ord])
   )
+}
+
+.resolve_alias_pairs <- function(row_grp, source_c, year_i, idx, n) {
+  out <- rep(NA_character_, n)
+  hit <- which(!is.na(row_grp))
+  if (length(hit) == 0L) {
+    return(out)
+  }
+  src_hit <- source_c[hit]
+  u_src <- unique(src_hit)
+  n_src <- length(u_src)
+  n_grp <- length(idx$groups$u)
+  pair_id <- if (n_src <= 1024L && as.double(n_grp) * n_src < 2e9) {
+    (row_grp[hit] - 1L) * n_src + match(src_hit, u_src)
+  } else {
+    vctrs::vec_group_id(
+      tibble::new_tibble(
+        list(g = row_grp[hit], s = src_hit),
+        nrow = length(hit)
+      )
+    )
+  }
+  pair_rows <- split(hit, pair_id)
+  grp_list <- idx$groups$grp
+  a_src <- idx$src
+  a_src_scoped <- idx$src_scoped
+  a_yr_scoped <- idx$yr_scoped
+  a_lo <- idx$lo
+  a_hi <- idx$hi
+  a_code <- idx$code
+
+  for (r_idx in pair_rows) {
+    first_r <- r_idx[[1L]]
+    src <- source_c[[first_r]]
+    ci <- grp_list[[row_grp[[first_r]]]]
+    keep_s <- !a_src_scoped[ci] | (!is.na(src) & a_src[ci] == src)
+    ci <- ci[keep_s]
+    if (length(ci) == 0L) {
+      next
+    }
+    if (!any(a_yr_scoped[ci])) {
+      out[r_idx] <- a_code[[ci[[1L]]]]
+      next
+    }
+    yrs <- year_i[r_idx]
+    u_yrs <- unique(yrs)
+    ans <- .resolve_year_candidates(
+      u_yrs,
+      ci,
+      a_yr_scoped,
+      a_lo,
+      a_hi,
+      a_code
+    )
+    out[r_idx] <- ans[match(yrs, u_yrs)]
+  }
+  out
+}
+
+.resolve_year_candidates <- function(
+  u_yrs,
+  ci,
+  a_yr_scoped,
+  a_lo,
+  a_hi,
+  a_code
+) {
+  ans <- rep(NA_character_, length(u_yrs))
+  todo <- seq_along(u_yrs)
+  for (c_idx in ci) {
+    if (!a_yr_scoped[[c_idx]]) {
+      ans[todo] <- a_code[[c_idx]]
+      break
+    }
+    y_todo <- u_yrs[todo]
+    ok <- !is.na(y_todo) &
+      y_todo >= a_lo[[c_idx]] &
+      y_todo <= a_hi[[c_idx]]
+    if (any(ok)) {
+      ans[todo[ok]] <- a_code[[c_idx]]
+      todo <- todo[!ok]
+      if (length(todo) == 0L) {
+        break
+      }
+    }
+  }
+  ans
 }
 
 .assert_alias_table <- function(aliases) {
@@ -361,78 +537,112 @@ resolve_admin_units <- function(
   aliases
 }
 
-# THE ALIAS ROUTE, AND ONLY THE ALIAS ROUTE. `resolve_polity_label()`
-# falls back to the polity's own name and ISO3 code when no alias
-# applies; an injected table must not, because those routes read the
-# package's `polities` table and would let a fixture resolve through a
-# path the injected rows do not describe. No match is `NA`, which is the
-# same answer the published map gives today.
-.alias_route_one <- function(key, source, year, aliases, alias_key) {
-  if (is.na(key)) {
-    return(NA_character_)
-  }
-  cand <- aliases[which(alias_key == key), , drop = FALSE]
-  cand <- .alias_scope_filter(cand, source, year)
-  if (nrow(cand) == 0L) {
-    return(NA_character_)
-  }
-  as.character(cand$polity_code[.alias_specificity_order(cand)[1]])
-}
-
-# A source-scoped alias applies only to that source; an unscoped one
-# applies to any, exactly as `resolve_polity_label()` reads them. A
-# year-scoped alias applies only inside its range, and A MISSING BOUND IS
-# UNBOUNDED ON THAT SIDE rather than unscoped on both.
-.alias_scope_filter <- function(cand, source, year) {
-  scoped_source <- .alias_is_source_scoped(cand)
-  keep <- !scoped_source | (!is.na(source) & cand$source == source)
-  cand <- cand[keep, , drop = FALSE]
-  scoped_year <- .alias_is_year_scoped(cand)
-  in_range <- !scoped_year |
-    (!is.na(year) &
-      year >= .alias_bound(cand$year_start, -Inf) &
-      year <= .alias_bound(cand$year_end, Inf))
-  cand[in_range, , drop = FALSE]
-}
-
-# Most specific first: year-scoped, then source-scoped, then the narrower
-# span. The same ordering `resolve_polity_label()` applies, so both sides
-# pick the same rule when several match.
-.alias_specificity_order <- function(cand) {
-  scoped_year <- .alias_is_year_scoped(cand)
-  span <- .alias_bound(cand$year_end, Inf) -
-    .alias_bound(cand$year_start, -Inf)
-  order(
-    -(2L * as.integer(scoped_year) + as.integer(.alias_is_source_scoped(cand))),
-    span
-  )
-}
-
-.alias_is_source_scoped <- function(cand) {
-  !is.na(cand$source) & cand$source != ""
-}
-
-.alias_is_year_scoped <- function(cand) {
-  !is.na(cand$year_start) | !is.na(cand$year_end)
-}
-
-.alias_bound <- function(bound, unbounded) {
-  ifelse(is.na(bound), unbounded, as.numeric(bound))
-}
-
 # Diagnostics ------------------------------------------------------------
 
 .admin_unresolved_report <- function(rows) {
-  rows |>
-    dplyr::summarise(
-      n_rows = dplyr::n(),
-      n_unresolved = sum(is.na(level_polity_code)),
-      example_ids = .admin_example_ids(
-        source_native_unit_id[is.na(level_polity_code)]
+  n <- nrow(rows)
+  if (n == 0L) {
+    out <- tibble::new_tibble(
+      list(
+        source = rows[["source"]][0L],
+        alias_source = rows[["alias_source"]][0L],
+        n_rows = integer(),
+        n_unresolved = integer(),
+        example_ids = character()
       ),
-      .by = c(source, alias_source)
-    ) |>
-    dplyr::arrange(dplyr::desc(n_unresolved), source, alias_source)
+      nrow = 0L
+    )
+    return(whep_carry_access(out, rows))
+  }
+  src_v <- rows[["source"]]
+  asrc_v <- rows[["alias_source"]]
+  is_unres <- is.na(rows[["level_polity_code"]])
+  dt <- data.table::data.table(
+    source = src_v,
+    alias_source = asrc_v,
+    n_rows = rep.int(1L, n),
+    n_unresolved = as.integer(is_unres)
+  )
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("source", "alias_source"),
+    .SDcols = c("n_rows", "n_unresolved")
+  ]
+  ex <- .admin_group_example_ids(
+    agg[["source"]],
+    agg[["alias_source"]],
+    src_v,
+    asrc_v,
+    rows[["source_native_unit_id"]],
+    is_unres
+  )
+  data.table::set(agg, j = "example_ids", value = ex)
+  data.table::setorderv(
+    agg,
+    c("n_unresolved", "source", "alias_source"),
+    order = c(-1L, 1L, 1L),
+    na.last = TRUE
+  )
+  out <- tibble::new_tibble(as.list(agg), nrow = nrow(agg))
+  whep_carry_access(out, rows)
+}
+
+.admin_group_example_ids <- function(
+  agg_src,
+  agg_asrc,
+  src_v,
+  asrc_v,
+  unit_ids,
+  is_unres,
+  max_ids = 5L
+) {
+  ex <- rep(NA_character_, length(agg_src))
+  u_idx <- which(is_unres)
+  if (length(u_idx) == 0L) {
+    return(ex)
+  }
+  uid <- as.character(unit_ids[u_idx])
+  keep <- which(!is.na(uid))
+  if (length(keep) == 0L) {
+    return(ex)
+  }
+  u_keep <- u_idx[keep]
+  udt <- unique(data.table::data.table(
+    source = src_v[u_keep],
+    alias_source = asrc_v[u_keep],
+    id = uid[keep]
+  ))
+  data.table::setorderv(udt, c("source", "alias_source", "id"), na.last = TRUE)
+  rid <- data.table::rowidv(udt, cols = c("source", "alias_source"))
+  udt <- udt[rid <= max_ids]
+  g_id <- vctrs::vec_group_id(
+    tibble::new_tibble(
+      list(source = udt[["source"]], alias_source = udt[["alias_source"]]),
+      nrow = nrow(udt)
+    )
+  )
+  g_first <- !duplicated(g_id)
+  pasted <- vapply(
+    split(udt[["id"]], g_id),
+    paste,
+    character(1L),
+    collapse = "|"
+  )
+  hit <- vctrs::vec_match(
+    tibble::new_tibble(
+      list(
+        source = udt[["source"]][g_first],
+        alias_source = udt[["alias_source"]][g_first]
+      ),
+      nrow = sum(g_first)
+    ),
+    tibble::new_tibble(
+      list(source = agg_src, alias_source = agg_asrc),
+      nrow = length(agg_src)
+    )
+  )
+  ex[hit] <- unname(pasted)
+  ex
 }
 
 # Up to `max_ids` distinct identifiers, "|"-joined in the C locale, the

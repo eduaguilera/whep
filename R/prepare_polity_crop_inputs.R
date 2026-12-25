@@ -126,31 +126,47 @@ prepare_polity_crop_inputs <- function(
     c("item_prod_code", "luh2_type"),
     "type_mapping"
   )
-  data$production <- data$production |>
-    dplyr::filter(
-      .data$Element == "Area harvested",
-      .data$Unit == "ha",
-      .data[["Item Code"]] %in% data$type_mapping$item_prod_code
-    ) |>
-    dplyr::transmute(
-      source = "FAOSTAT_prod",
-      source_area_code = as.character(.data[["Area Code"]]),
-      year = .data$Year,
-      item_prod_code = as.integer(.data[["Item Code"]]),
-      harvested_area_ha = .data$Value,
-      fao_flag = .data$Flag,
-      territorial_basis = "source_reported"
-    )
+  prod <- data$production
+  ic <- prod[["Item Code"]]
+  keep <- which(
+    prod[["Element"]] == "Area harvested" &
+      prod[["Unit"]] == "ha" &
+      ic %in% data$type_mapping[["item_prod_code"]]
+  )
+  n_keep <- length(keep)
+  data$production <- tibble::new_tibble(
+    list(
+      source = rep("FAOSTAT_prod", n_keep),
+      source_area_code = as.character(prod[["Area Code"]][keep]),
+      year = prod[["Year"]][keep],
+      item_prod_code = as.integer(ic[keep]),
+      harvested_area_ha = prod[["Value"]][keep],
+      fao_flag = prod[["Flag"]][keep],
+      territorial_basis = rep("source_reported", n_keep)
+    ),
+    nrow = n_keep
+  ) |>
+    whep_carry_access(prod)
   # Upstream scripts/write_faostat_area_map.py documents inclusive year_end
   # and a reporting-era-only map. Never extend it to a pre-observation anchor.
-  data$mapping <- data$mapping |>
-    dplyr::transmute(
-      source = "FAOSTAT_prod",
-      source_area_code = as.character(.data$area_code),
-      start_year = .data$year_start,
-      end_year = .data$year_end + 1,
-      polity_code = .data$polity_code
-    )
+  mp_orig <- data$mapping
+  mp <- if (data.table::is.data.table(mp_orig)) {
+    data.table::copy(mp_orig)
+  } else {
+    mp_orig
+  }
+  n_mp <- nrow(mp)
+  data$mapping <- tibble::new_tibble(
+    list(
+      source = rep("FAOSTAT_prod", n_mp),
+      source_area_code = as.character(mp[["area_code"]]),
+      start_year = mp[["year_start"]],
+      end_year = mp[["year_end"]] + 1,
+      polity_code = mp[["polity_code"]]
+    ),
+    nrow = n_mp
+  ) |>
+    whep_carry_access(mp_orig)
   data
 }
 
@@ -206,16 +222,24 @@ prepare_polity_crop_inputs <- function(
       class = "whep_polity_preparation"
     )
   }
-  land <- .polity_luh2_totals(
+  luh2_tot <- .polity_luh2_totals(
     data$luh2,
     data$support,
     unique(data$type_mapping$luh2_type),
     unique(targets$polity_code)
-  ) |>
-    dplyr::summarise(
-      total_irrig_ha = sum(.data$irrig_ha),
-      .by = c("year", "polity_code")
-    )
+  )
+  land_dt <- data.table::data.table(
+    year = luh2_tot[["year"]],
+    polity_code = luh2_tot[["polity_code"]],
+    total_irrig_ha = luh2_tot[["irrig_ha"]]
+  )
+  land_agg <- land_dt[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code"),
+    .SDcols = "total_irrig_ha"
+  ]
+  land <- tibble::new_tibble(as.list(land_agg), nrow = nrow(land_agg)) |>
+    whep_carry_access(luh2_tot)
   mirca <- .polity_mirca_totals(
     data$mirca,
     data$support,
@@ -225,69 +249,80 @@ prepare_polity_crop_inputs <- function(
   .allocate_polity_mirca(targets, land, mirca)
 }
 
-.allocate_polity_mirca <- function(targets, land, mirca) {
-  rows <- targets |>
-    dplyr::left_join(
-      land,
-      by = c("year", "polity_code"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::left_join(
-      dplyr::select(
-        mirca,
-        "year",
-        "polity_code",
-        "item_prod_code",
-        "irrig_frac"
-      ),
-      by = c("year", "polity_code", "item_prod_code"),
-      relationship = "many-to-one"
+.match_many_to_one <- function(x, y, keys, label) {
+  x_k <- tibble::new_tibble(unclass(x)[keys], nrow = nrow(x))
+  y_k <- tibble::new_tibble(unclass(y)[keys], nrow = nrow(y))
+  if (vctrs::vec_duplicate_any(y_k)) {
+    cli::cli_abort(
+      "Multiple matches in {.arg {label}} for many-to-one join on
+       {.field {keys}}.",
+      class = c(
+        "whep_polity_preparation",
+        "dplyr_error_join_relationship_many_to_one"
+      )
     )
-  if (
-    anyNA(rows$total_irrig_ha) ||
-      any(is.na(rows$irrig_frac) & rows$harvested_area_ha > 0)
-  ) {
+  }
+  vctrs::vec_match(x_k, y_k)
+}
+
+.allocate_polity_mirca <- function(targets, land, mirca) {
+  land_idx <- .match_many_to_one(
+    targets,
+    land,
+    c("year", "polity_code"),
+    "land"
+  )
+  total_irrig_ha <- land[["total_irrig_ha"]][land_idx]
+  mirca_idx <- .match_many_to_one(
+    targets,
+    mirca,
+    c("year", "polity_code", "item_prod_code"),
+    "mirca"
+  )
+  irrig_frac <- mirca[["irrig_frac"]][mirca_idx]
+  ha <- targets[["harvested_area_ha"]]
+  if (anyNA(total_irrig_ha) || any(is.na(irrig_frac) & ha > 0)) {
     cli::cli_abort(
       "MIRCA irrigation basis is missing for a crop target.",
       class = "whep_polity_preparation"
     )
   }
-  rows <- rows |>
-    dplyr::mutate(
-      .raw_irrig = dplyr::if_else(
-        .data$harvested_area_ha == 0,
-        0,
-        .data$harvested_area_ha * .data$irrig_frac
-      ),
-      .raw_total = sum(.data$.raw_irrig),
-      .by = c("year", "polity_code")
+  n <- nrow(targets)
+  raw_irrig <- data.table::fifelse(ha == 0, 0, ha * irrig_frac)
+  if (n == 0L) {
+    raw_total <- numeric(0L)
+  } else {
+    grp <- vctrs::vec_group_id(
+      tibble::new_tibble(
+        list(year = targets[["year"]], polity_code = targets[["polity_code"]]),
+        nrow = n
+      )
     )
-  if (any(rows$.raw_total == 0 & rows$total_irrig_ha > 0)) {
+    grp_sums <- rowsum(raw_irrig, grp, reorder = FALSE)[, 1L]
+    raw_total <- unname(grp_sums[grp])
+  }
+  if (any(raw_total == 0 & total_irrig_ha > 0)) {
     cli::cli_abort(
       "MIRCA provides no weights for positive LUH2 irrigation.",
       class = "whep_polity_preparation"
     )
   }
-  rows |>
-    dplyr::mutate(
-      irrigated_area_ha = dplyr::if_else(
-        .data$.raw_total > 0,
-        pmin(
-          .data$harvested_area_ha,
-          .data$.raw_irrig * .data$total_irrig_ha / .data$.raw_total
-        ),
-        0
-      ),
-      method_irrigation = "mirca_scaled_luh2"
-    ) |>
-    dplyr::select(
-      -dplyr::all_of(c(
-        "total_irrig_ha",
-        "irrig_frac",
-        ".raw_irrig",
-        ".raw_total"
-      ))
+  irrigated_area_ha <- data.table::fifelse(
+    raw_total > 0,
+    pmin(ha, raw_irrig * total_irrig_ha / raw_total),
+    0
+  )
+  out <- if (data.table::is.data.table(targets)) {
+    tibble::new_tibble(
+      as.list(data.table::copy(targets)),
+      nrow = n
     )
+  } else {
+    tibble::as_tibble(targets)
+  }
+  out[["irrigated_area_ha"]] <- irrigated_area_ha
+  out[["method_irrigation"]] <- rep("mirca_scaled_luh2", n)
+  whep_carry_access(out, targets, land, mirca)
 }
 
 .prepared_polity_tables <- function(data, targets, method) {
@@ -298,25 +333,47 @@ prepare_polity_crop_inputs <- function(
   )
   grid <- .polity_grid_year_aware(data$support)
   .check_polity_pattern_coverage(targets, grid, data$crop_patterns)
+  luh2 <- data$luh2
+  luh2_dt <- data.table::data.table(
+    year = luh2[["year"]],
+    lon = luh2[["lon"]],
+    lat = luh2[["lat"]],
+    cropland_ha = luh2[["crop_ha"]],
+    irrigated_ha = luh2[["irrig_ha"]]
+  )
+  gridded_dt <- luh2_dt[,
+    lapply(.SD, sum),
+    by = c("year", "lon", "lat"),
+    .SDcols = c("cropland_ha", "irrigated_ha")
+  ]
+  gridded_cropland <- tibble::new_tibble(
+    as.list(gridded_dt),
+    nrow = nrow(gridded_dt)
+  ) |>
+    whep_carry_access(luh2)
+  luh2_copy <- if (data.table::is.data.table(luh2)) {
+    data.table::copy(luh2)
+  } else {
+    luh2
+  }
+  type_cropland <- tibble::new_tibble(
+    list(
+      year = luh2_copy[["year"]],
+      lon = luh2_copy[["lon"]],
+      lat = luh2_copy[["lat"]],
+      luh2_type = luh2_copy[["luh2_type"]],
+      type_ha = luh2_copy[["crop_ha"]],
+      type_irrig_ha = luh2_copy[["irrig_ha"]]
+    ),
+    nrow = nrow(luh2_copy)
+  ) |>
+    whep_carry_access(luh2)
   list(
     country_areas = .native_target_metadata(targets),
     country_grid = grid,
     crop_patterns = data$crop_patterns,
-    gridded_cropland = dplyr::summarise(
-      data$luh2,
-      cropland_ha = sum(.data$crop_ha),
-      irrigated_ha = sum(.data$irrig_ha),
-      .by = c("year", "lon", "lat")
-    ),
-    type_cropland = dplyr::transmute(
-      data$luh2,
-      year = .data$year,
-      lon = .data$lon,
-      lat = .data$lat,
-      luh2_type = .data$luh2_type,
-      type_ha = .data$crop_ha,
-      type_irrig_ha = .data$irrig_ha
-    ),
+    gridded_cropland = gridded_cropland,
+    type_cropland = type_cropland,
     manifest = list(
       schema_version = 1L,
       geographic_key = "polity",
@@ -379,33 +436,192 @@ prepare_polity_crop_inputs <- function(
 # target's own reporting territory in that year. Supplied zero-pattern rows
 # retain the engine's declared behavior; absent rows must not drop a target.
 .check_polity_pattern_coverage <- function(targets, grid, patterns) {
-  positive <- dplyr::filter(targets, .data$harvested_area_ha > 0)
-  missing <- purrr::map_dfr(sort(unique(positive$year)), function(yr) {
-    available <- .filter_country_grid_year(grid, yr) |>
-      dplyr::filter(.data$cell_area_frac > 0) |>
-      dplyr::inner_join(
-        dplyr::select(patterns, "lon", "lat", "item_prod_code"),
-        by = c("lon", "lat"),
-        relationship = "many-to-many"
-      ) |>
-      dplyr::mutate(year = yr) |>
-      dplyr::distinct(.data$year, .data$polity_code, .data$item_prod_code)
-    positive |>
-      dplyr::filter(.data$year == yr) |>
-      dplyr::anti_join(
-        available,
-        by = c("year", "polity_code", "item_prod_code")
-      )
-  })
-  if (nrow(missing) > 0L) {
+  pos_idx <- which(targets[["harvested_area_ha"]] > 0)
+  if (length(pos_idx) == 0L) {
+    return(invisible(NULL))
+  }
+  pos_yr <- targets[["year"]][pos_idx]
+  pos_pol <- targets[["polity_code"]][pos_idx]
+  pos_item <- targets[["item_prod_code"]][pos_idx]
+  u_pol <- unique(pos_pol)
+  u_item <- unique(pos_item)
+
+  grid_keep <- which(
+    grid[["cell_area_frac"]] > 0 & grid[["polity_code"]] %in% u_pol
+  )
+  pat_keep <- which(patterns[["item_prod_code"]] %in% u_item)
+
+  n_missing <- if (length(grid_keep) == 0L || length(pat_keep) == 0L) {
+    length(pos_idx)
+  } else if (
+    !("year" %in% names(grid)) &&
+      rlang::has_name(grid, "polity_code") &&
+      !rlang::has_name(grid, "area_code")
+  ) {
+    .count_missing_interval_cov(
+      pos_yr,
+      pos_pol,
+      pos_item,
+      grid[grid_keep, , drop = FALSE],
+      patterns[pat_keep, , drop = FALSE]
+    )
+  } else {
+    .count_missing_yearly_cov(
+      pos_yr,
+      pos_pol,
+      pos_item,
+      grid[grid_keep, , drop = FALSE],
+      patterns[pat_keep, , drop = FALSE]
+    )
+  }
+  if (n_missing > 0L) {
     cli::cli_abort(
       c(
         "Crop allocation patterns lack target polity/year coverage.",
-        "x" = "{nrow(missing)} positive crop target{?s} lack local patterns.",
+        "x" = "{n_missing} positive crop target{?s} lack local patterns.",
         "i" = "Resolve the source gap or select an explicit estimation method."
       ),
       class = "whep_polity_preparation"
     )
   }
   invisible(NULL)
+}
+
+.count_missing_interval_cov <- function(
+  pos_yr,
+  pos_pol,
+  pos_item,
+  grid_sub,
+  pat_sub
+) {
+  start_col <- intersect(
+    c("valid_from", "start_year", "from_year"),
+    names(grid_sub)
+  )
+  end_col <- intersect(
+    c("valid_to", "end_year", "to_year"),
+    names(grid_sub)
+  )
+  n_g <- nrow(grid_sub)
+  s_val <- if (length(start_col) > 0L) {
+    v <- as.numeric(grid_sub[[start_col[[1L]]]])
+    v[is.na(v)] <- -Inf
+    v
+  } else {
+    rep(-Inf, n_g)
+  }
+  e_val <- if (length(end_col) > 0L) {
+    v <- as.numeric(grid_sub[[end_col[[1L]]]])
+    v[is.na(v)] <- Inf
+    v
+  } else {
+    rep(Inf, n_g)
+  }
+  gdt <- unique(data.table::data.table(
+    lon = grid_sub[["lon"]],
+    lat = grid_sub[["lat"]],
+    polity_code = grid_sub[["polity_code"]],
+    .start = s_val,
+    .end = e_val
+  ))
+  pdt <- unique(data.table::data.table(
+    lon = pat_sub[["lon"]],
+    lat = pat_sub[["lat"]],
+    item_prod_code = pat_sub[["item_prod_code"]]
+  ))
+  joined <- merge(
+    gdt,
+    pdt,
+    by = c("lon", "lat"),
+    allow.cartesian = TRUE,
+    sort = FALSE
+  )
+  if (nrow(joined) == 0L) {
+    return(length(pos_yr))
+  }
+  avail <- unique(joined[,
+    c("polity_code", "item_prod_code", ".start", ".end"),
+    with = FALSE
+  ])
+  av_pol <- avail[["polity_code"]]
+  av_item <- avail[["item_prod_code"]]
+  av_s <- avail[[".start"]]
+  av_e <- avail[[".end"]]
+  u_yrs <- sort(unique(pos_yr))
+  n_miss <- 0L
+  for (yr in u_yrs) {
+    p_rows <- which(pos_yr == yr)
+    a_rows <- which(av_s <= yr & yr < av_e)
+    if (length(a_rows) == 0L) {
+      n_miss <- n_miss + length(p_rows)
+      next
+    }
+    covered <- vctrs::vec_in(
+      tibble::new_tibble(
+        list(polity_code = pos_pol[p_rows], item_prod_code = pos_item[p_rows]),
+        nrow = length(p_rows)
+      ),
+      tibble::new_tibble(
+        list(polity_code = av_pol[a_rows], item_prod_code = av_item[a_rows]),
+        nrow = length(a_rows)
+      )
+    )
+    n_miss <- n_miss + sum(!covered)
+  }
+  n_miss
+}
+
+.count_missing_yearly_cov <- function(
+  pos_yr,
+  pos_pol,
+  pos_item,
+  grid_sub,
+  pat_sub
+) {
+  pdt <- unique(data.table::data.table(
+    lon = pat_sub[["lon"]],
+    lat = pat_sub[["lat"]],
+    item_prod_code = pat_sub[["item_prod_code"]]
+  ))
+  u_yrs <- sort(unique(pos_yr))
+  n_miss <- 0L
+  for (yr in u_yrs) {
+    p_rows <- which(pos_yr == yr)
+    g_yr <- .filter_country_grid_year(grid_sub, yr)
+    if (nrow(g_yr) == 0L) {
+      n_miss <- n_miss + length(p_rows)
+      next
+    }
+    gdt <- unique(data.table::data.table(
+      lon = g_yr[["lon"]],
+      lat = g_yr[["lat"]],
+      polity_code = g_yr[["polity_code"]]
+    ))
+    joined <- merge(
+      gdt,
+      pdt,
+      by = c("lon", "lat"),
+      allow.cartesian = TRUE,
+      sort = FALSE
+    )
+    if (nrow(joined) == 0L) {
+      n_miss <- n_miss + length(p_rows)
+      next
+    }
+    covered <- vctrs::vec_in(
+      tibble::new_tibble(
+        list(polity_code = pos_pol[p_rows], item_prod_code = pos_item[p_rows]),
+        nrow = length(p_rows)
+      ),
+      tibble::new_tibble(
+        list(
+          polity_code = joined[["polity_code"]],
+          item_prod_code = joined[["item_prod_code"]]
+        ),
+        nrow = nrow(joined)
+      )
+    )
+    n_miss <- n_miss + sum(!covered)
+  }
+  n_miss
 }

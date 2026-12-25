@@ -492,3 +492,66 @@ test_that("aliases = NULL never falls through to the name or ISO3 route", {
   expect_true(is.na(out$rows$level_polity_code))
   expect_identical(out$diagnostics$n_unresolved, 1L)
 })
+
+test_that("resolve_admin_units handles NA keys, dt immutability, and access", {
+  aliases <- dplyr::bind_rows(
+    alias_rows("19", "usda-nass-fips", "FIX-IOWA-BASE"),
+    alias_rows(
+      "19",
+      "usda-nass-fips",
+      "FIX-IOWA-NARROW",
+      year_start = 2000L,
+      year_end = 2010L
+    ),
+    alias_rows(
+      "19",
+      "usda-nass-fips",
+      "FIX-IOWA-WIDE",
+      year_start = 1990L,
+      year_end = 2025L
+    )
+  )
+  dt_in <- data.table::data.table(
+    source = c("S1", "S1", "S1", "S1"),
+    source_native_unit_id = c("19", "19", NA_character_, "19"),
+    source_native_unit_name = c("a", "b", "c", "d"),
+    nuts_version = NA_character_,
+    year = c(2005L, 1995L, 2005L, NA_integer_)
+  )
+  snap_in <- serialize(dt_in, NULL)
+  out <- whep::resolve_admin_units(dt_in, "usda-nass-fips", aliases = aliases)
+
+  expect_identical(serialize(dt_in, NULL), snap_in)
+  expect_identical(
+    out$rows$level_polity_code,
+    c("FIX-IOWA-NARROW", "FIX-IOWA-WIDE", NA_character_, "FIX-IOWA-BASE")
+  )
+  expect_null(attr(out$rows, ".internal.selfref"))
+  expect_null(attr(out$diagnostics, ".internal.selfref"))
+
+  snap_rows <- serialize(out$rows, NULL)
+  data.table::setorderv(dt_in, "year", na.last = TRUE)
+  expect_identical(serialize(out$rows, NULL), snap_rows)
+
+  restr_in <- whep::whep_carry_access(
+    unit_rows(c("19", "99"), c(2005L, 2005L)),
+    tibble::tibble(data_access = "restricted")
+  )
+  restr_out <- whep::resolve_admin_units(
+    restr_in,
+    "usda-nass-fips",
+    aliases = aliases
+  )
+  expect_s3_class(restr_out$rows, "whep_restricted_tbl")
+  expect_identical(whep::whep_data_access(restr_out$rows), "restricted")
+  expect_s3_class(restr_out$diagnostics, "whep_restricted_tbl")
+  expect_identical(whep::whep_data_access(restr_out$diagnostics), "restricted")
+
+  restr_empty <- whep::resolve_admin_units(
+    restr_in[0L, ],
+    "usda-nass-fips",
+    aliases = aliases
+  )
+  expect_s3_class(restr_empty$rows, "whep_restricted_tbl")
+  expect_s3_class(restr_empty$diagnostics, "whep_restricted_tbl")
+})

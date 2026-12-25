@@ -270,3 +270,42 @@ testthat::test_that("read_fbs_population resolves native polity_code and prefers
     dplyr::arrange(pref_area, .data$year)$polity_code
   )
 })
+
+testthat::test_that("read_fbs_population preserves dt immutability, NA ranks, and access", {
+  dt_old <- data.table::as.data.table(.fbsp_old())
+  dt_new <- data.table::as.data.table(.fbsp_new())
+  snap_old <- serialize(dt_old, NULL)
+  snap_new <- serialize(dt_new, NULL)
+  out_dt <- suppressMessages(
+    whep::read_fbs_population(data = list(fbs_old = dt_old, fbs_new = dt_new))
+  )
+  testthat::expect_identical(serialize(dt_old, NULL), snap_old)
+  testthat::expect_identical(serialize(dt_new, NULL), snap_new)
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+  snap_out <- serialize(out_dt, NULL)
+  data.table::setorderv(dt_old, "Value")
+  testthat::expect_identical(serialize(out_dt, NULL), snap_out)
+
+  # NA source_rank rows are excluded in .fbs_pop_prefer_new()
+  na_rank <- tibble::tribble(
+    ~year, ~polity_code,    ~population, ~source_rank,
+    2010L, "ESP-1800-2025", 46071000,    NA_integer_,
+    2010L, "ESP-1800-2025", 46840470,    1L
+  )
+  pref_na <- whep:::.fbs_pop_prefer_new(na_rank)
+  testthat::expect_identical(nrow(pref_na), 1L)
+  testthat::expect_equal(pref_na$population, 46840470)
+
+  # Restricted provenance propagation
+  r_old <- whep::whep_carry_access(
+    .fbsp_old(),
+    tibble::tibble(data_access = "restricted")
+  )
+  r_out <- suppressMessages(
+    whep::read_fbs_population(
+      data = list(fbs_old = r_old, fbs_new = .fbsp_new())
+    )
+  )
+  testthat::expect_s3_class(r_out, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(r_out), "restricted")
+})

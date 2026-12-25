@@ -408,3 +408,76 @@ testthat::test_that("dropouts must be TRUE, FALSE or column names", {
     "dropouts"
   )
 })
+
+testthat::test_that("check_series_jumps handles empty, NA keys, dt immutability, and access", {
+  emp <- tibble::tibble(
+    category = character(),
+    year = integer(),
+    value = double()
+  )
+  out_emp <- whep::check_series_jumps(
+    emp,
+    value,
+    .by = "category",
+    dropouts = TRUE,
+    verbose = FALSE
+  )
+  testthat::expect_identical(nrow(out_emp), 0L)
+  testthat::expect_null(attr(out_emp, ".internal.selfref"))
+
+  # NA group key and NA time value do not crash and keep caller immutable
+  na_tbl <- tibble::tibble(
+    category = c("a", "a", NA_character_, NA_character_, "b", "b"),
+    year = c(2000L, 2001L, 2000L, 2001L, 2000L, NA_integer_),
+    value = c(100, 300, 100, 300, 100, 300)
+  )
+  snap_na <- serialize(na_tbl, NULL)
+  out_na <- whep::check_series_jumps(
+    na_tbl,
+    value,
+    .by = "category",
+    dropouts = TRUE,
+    verbose = FALSE
+  )
+  testthat::expect_identical(serialize(na_tbl, NULL), snap_na)
+  testthat::expect_identical(nrow(out_na), 2L)
+  testthat::expect_null(attr(out_na, ".internal.selfref"))
+
+  # Caller data.table immutability & output isolation
+  dt_in <- data.table::as.data.table(.dropout_panel())
+  snap_dt <- serialize(dt_in, NULL)
+  out_dt <- whep::check_series_jumps(
+    dt_in,
+    value,
+    .by = c("area_code", "item"),
+    dropouts = "area_code",
+    verbose = FALSE
+  )
+  testthat::expect_identical(serialize(dt_in, NULL), snap_dt)
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+  snap_out <- serialize(out_dt, NULL)
+  data.table::setorderv(dt_in, "value")
+  testthat::expect_identical(serialize(out_dt, NULL), snap_out)
+
+  # Restricted provenance propagation (both flagged and zero-row paths)
+  r_in <- whep::whep_carry_access(
+    .step_series(),
+    tibble::tibble(data_access = "restricted")
+  )
+  r_flagged <- whep::check_series_jumps(
+    r_in,
+    value,
+    .by = "category",
+    verbose = FALSE
+  )
+  r_empty <- whep::check_series_jumps(
+    r_in[1L, ],
+    value,
+    .by = "category",
+    verbose = FALSE
+  )
+  testthat::expect_s3_class(r_flagged, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(r_flagged), "restricted")
+  testthat::expect_s3_class(r_empty, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(r_empty), "restricted")
+})

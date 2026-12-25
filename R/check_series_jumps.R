@@ -147,60 +147,396 @@ check_series_jumps <- function(
   allowlist,
   panel_by
 ) {
-  dt <- .series_consecutive_pairs(
-    data,
-    value_col,
-    time_col,
-    by_cols,
-    consecutive_only,
-    panel_by
+  n_in <- nrow(data)
+  if (n_in <= 1L) {
+    return(.empty_jump_flags(data, by_cols, time_col, gate$bands, allowlist))
+  }
+  keep_meta <- unique(c(by_cols, time_col))
+  col_list <- lapply(
+    stats::setNames(keep_meta, keep_meta),
+    function(nm) data[[nm]]
   )
-  dropouts <- !is.null(panel_by)
-  dt <- .apply_jump_bands(dt, gate$bands, gate$ratio_bounds, by_cols)
-  min_value <- gate$min_value
-  # A dropout is a fall to exactly zero, so only that value passes the gate on
-  # the later side; a fall to a small positive value is still gated out.
-  flagged <- dt[
-    (ratio < .lo | ratio > .hi) &
-      .value_prev > min_value &
-      (.value_now > min_value | (dropouts & .value_now == 0))
-  ]
-  flagged <- .mark_allowlisted(flagged, allowlist, by_cols, time_col)
-  .shape_jump_flags(flagged, by_cols, time_col)
-}
-
-# Build the table of consecutive-observation pairs per series, carrying the
-# previous value and the ratio. Optionally restrict to single-step pairs.
-.series_consecutive_pairs <- function(
-  data,
-  value_col,
-  time_col,
-  by_cols,
-  consecutive_only,
-  panel_by = NULL
-) {
-  keep <- unique(c(by_cols, time_col, value_col))
-  dt <- data.table::as.data.table(data)[, ..keep]
-  dt[, .value_now := as.double(get(value_col))]
-  dt[, .time_num := as.double(get(time_col))]
-  if (!value_col %in% c(by_cols, time_col)) {
-    dt[, (value_col) := NULL]
-  }
-  if (!is.null(panel_by)) {
-    dt <- .complete_series_dropouts(dt, time_col, by_cols, panel_by)
-  }
+  col_list[[".value_now"]] <- as.double(data[[value_col]])
+  col_list[[".time_num"]] <- as.double(data[[time_col]])
+  dt <- data.table::as.data.table(col_list)
   data.table::setorderv(dt, c(by_cols, ".time_num"))
 
-  lag_by <- if (length(by_cols) > 0) by_cols else NULL
-  dt[, .value_prev := data.table::shift(.value_now), by = lag_by]
-  dt[, .time_prev := data.table::shift(.time_num), by = lag_by]
-
-  dt <- dt[!is.na(.value_prev) & !is.na(.time_prev)]
-  if (consecutive_only) {
-    dt <- dt[(.time_num - .time_prev) == 1]
+  flagged <- if (is.null(panel_by)) {
+    .scan_pairs_nodrop(dt, by_cols, time_col, gate, consecutive_only)
+  } else {
+    .scan_pairs_dropouts(
+      dt,
+      by_cols,
+      time_col,
+      gate,
+      consecutive_only,
+      panel_by
+    )
   }
-  dt[, ratio := .value_now / .value_prev]
-  dt[]
+  if (is.null(flagged) || nrow(flagged) == 0L) {
+    return(.empty_jump_flags(data, by_cols, time_col, gate$bands, allowlist))
+  }
+  flagged <- .mark_allowlisted(flagged, allowlist, by_cols, time_col)
+  .shape_jump_flags(flagged, by_cols, time_col, data, gate$bands, allowlist)
+}
+
+.empty_jump_flags <- function(
+  data,
+  by_cols,
+  time_col,
+  bands = NULL,
+  allowlist = NULL
+) {
+  key_cols <- c(by_cols, time_col)
+  out_list <- lapply(
+    stats::setNames(key_cols, key_cols),
+    function(nm) data[[nm]][0L]
+  )
+  out_list[["prev_value"]] <- double()
+  out_list[["value"]] <- double()
+  out_list[["ratio"]] <- double()
+  out_list[["allowlisted"]] <- logical()
+  out <- tibble::new_tibble(out_list, nrow = 0L)
+  whep_carry_access(out, data, bands, allowlist)
+}
+
+.scan_pairs_nodrop <- function(dt, by_cols, time_col, gate, consecutive_only) {
+  n <- nrow(dt)
+  v <- dt[[".value_now"]]
+  t <- dt[[".time_num"]]
+  same_prev <- if (length(by_cols) > 0L) {
+    grp <- data.table::rleidv(dt, by_cols)
+    grp[-1L] == grp[-n]
+  } else {
+    rep(TRUE, n - 1L)
+  }
+  min_v <- gate$min_value
+  v_prev_all <- v[-n]
+  v_now_all <- v[-1L]
+  t_prev_all <- t[-n]
+  ok <- same_prev &
+    !is.na(v_prev_all) &
+    !is.na(t_prev_all) &
+    v_prev_all > min_v &
+    !is.na(v_now_all) &
+    v_now_all > min_v
+  if (consecutive_only) {
+    t_now_all <- t[-1L]
+    ok <- ok & !is.na(t_now_all) & (t_now_all - t_prev_all) == 1
+  }
+  prev_i <- which(ok)
+  if (length(prev_i) == 0L) {
+    return(NULL)
+  }
+  now_i <- prev_i + 1L
+  v_prev <- v[prev_i]
+  v_now <- v[now_i]
+  .extract_band_hits(
+    dt,
+    now_i,
+    v_prev,
+    v_now,
+    v_now / v_prev,
+    gate,
+    by_cols,
+    time_col
+  )
+}
+
+.scan_pairs_dropouts <- function(
+  dt,
+  by_cols,
+  time_col,
+  gate,
+  consecutive_only,
+  panel_by
+) {
+  n <- nrow(dt)
+  v <- dt[[".value_now"]]
+  t <- dt[[".time_num"]]
+  grp <- if (length(by_cols) > 0L) {
+    data.table::rleidv(dt, by_cols)
+  } else {
+    rep.int(1L, n)
+  }
+  same_next <- c(grp[-1L] == grp[-n], FALSE)
+  series_na_t <- if (anyNA(t)) {
+    grp %in% unique(grp[is.na(t)])
+  } else {
+    rep(FALSE, n)
+  }
+
+  panel_next <- .dropout_next_panel_time(dt, t, time_col, panel_by)
+  has_next_p <- panel_next$has_next
+  next_p_num <- panel_next$next_num
+
+  t_next_obs <- c(t[-1L], NA_real_)
+  is_dup_next <- same_next & !is.na(t) & !is.na(t_next_obs) & (t_next_obs == t)
+  min_v <- gate$min_value
+
+  # 1) Observed-to-observed pairs with no synthetic zero inserted between them.
+  obs_adj <- same_next &
+    (is_dup_next |
+      series_na_t |
+      (has_next_p & !is.na(t_next_obs) & t_next_obs == next_p_num))
+  obs_j <- which(obs_adj[-n])
+  obs_hits <- NULL
+  if (length(obs_j) > 0L) {
+    v_p <- v[obs_j]
+    v_c <- v[obs_j + 1L]
+    t_p <- t[obs_j]
+    ok1 <- !is.na(v_p) &
+      !is.na(t_p) &
+      v_p > min_v &
+      !is.na(v_c) &
+      (v_c > min_v | v_c == 0)
+    if (consecutive_only) {
+      t_c <- t[obs_j + 1L]
+      ok1 <- ok1 & !is.na(t_c) & (t_c - t_p) == 1
+    }
+    obs_j <- obs_j[which(ok1)]
+    if (length(obs_j) > 0L) {
+      vp1 <- v[obs_j]
+      vc1 <- v[obs_j + 1L]
+      obs_hits <- .extract_band_hits(
+        dt,
+        obs_j + 1L,
+        vp1,
+        vc1,
+        vc1 / vp1,
+        gate,
+        by_cols,
+        time_col
+      )
+    }
+  }
+
+  # 2) Observed-to-synthetic-zero dropout pairs: row j followed by next_p_num[j].
+  drop_ok <- !series_na_t &
+    !is_dup_next &
+    has_next_p &
+    (!same_next | is.na(t_next_obs) | t_next_obs > next_p_num) &
+    !is.na(v) &
+    v > min_v
+  if (consecutive_only) {
+    drop_ok <- drop_ok & (next_p_num - t) == 1
+  }
+  drop_j <- which(drop_ok)
+  drop_hits <- NULL
+  if (length(drop_j) > 0L) {
+    vp2 <- v[drop_j]
+    vc2 <- rep(0, length(drop_j))
+    drop_hits <- .extract_band_hits(
+      dt,
+      drop_j,
+      vp2,
+      vc2,
+      rep(0, length(drop_j)),
+      gate,
+      by_cols,
+      time_col,
+      time_override = panel_next$p_orig[panel_next$next_idx[drop_j]]
+    )
+  }
+
+  if (is.null(obs_hits)) {
+    return(drop_hits)
+  }
+  if (is.null(drop_hits)) {
+    return(obs_hits)
+  }
+  data.table::rbindlist(list(obs_hits, drop_hits), use.names = TRUE)
+}
+
+.dropout_next_panel_time <- function(dt, t, time_col, panel_by) {
+  n <- nrow(dt)
+  non_na <- which(!is.na(t))
+  if (length(non_na) == 0L) {
+    return(list(
+      has_next = rep(FALSE, n),
+      next_num = rep(NA_real_, n),
+      next_idx = rep(NA_integer_, n),
+      p_orig = dt[[time_col]][0L]
+    ))
+  }
+  if (length(panel_by) == 0L) {
+    u_ord <- non_na[!duplicated(t[non_na])]
+    u_ord <- u_ord[order(t[u_ord], method = "radix")]
+    p_vals <- t[u_ord]
+    p_orig <- dt[[time_col]][u_ord]
+    pos <- match(t, p_vals)
+    has_next <- !is.na(pos) & pos < length(p_vals)
+    next_num <- rep(NA_real_, n)
+    next_num[has_next] <- p_vals[pos[has_next] + 1L]
+    return(list(
+      has_next = has_next,
+      next_num = next_num,
+      next_idx = pos + 1L,
+      p_orig = p_orig
+    ))
+  }
+  p_cols <- c(panel_by, time_col, ".time_num")
+  times_dt <- unique(
+    dt[non_na, p_cols, with = FALSE],
+    by = c(panel_by, ".time_num")
+  )
+  data.table::setorderv(times_dt, c(panel_by, ".time_num"))
+  n_tm <- nrow(times_dt)
+  p_rleid <- data.table::rleidv(times_dt, panel_by)
+  tm_has_next <- if (n_tm > 1L) {
+    c(p_rleid[-1L] == p_rleid[-n_tm], FALSE)
+  } else {
+    logical(n_tm)
+  }
+  p_key_cols <- c(panel_by, ".time_num")
+  pos <- vctrs::vec_match(
+    tibble::new_tibble(as.list(dt[, p_key_cols, with = FALSE]), nrow = n),
+    tibble::new_tibble(
+      as.list(times_dt[, p_key_cols, with = FALSE]),
+      nrow = n_tm
+    )
+  )
+  has_next <- !is.na(pos) & tm_has_next[pos]
+  p_vals <- times_dt[[".time_num"]]
+  next_num <- rep(NA_real_, n)
+  next_num[has_next] <- p_vals[pos[has_next] + 1L]
+  list(
+    has_next = has_next,
+    next_num = next_num,
+    next_idx = pos + 1L,
+    p_orig = times_dt[[time_col]]
+  )
+}
+
+.extract_band_hits <- function(
+  dt,
+  row_idx,
+  v_prev,
+  v_now,
+  rat,
+  gate,
+  by_cols,
+  time_col,
+  time_override = NULL
+) {
+  bands <- gate$bands
+  rb <- gate$ratio_bounds
+  if (is.null(bands)) {
+    hit <- which(rat < rb[[1L]] | rat > rb[[2L]])
+    if (length(hit) == 0L) {
+      return(NULL)
+    }
+    return(.build_flagged_dt(
+      dt,
+      row_idx[hit],
+      v_prev[hit],
+      v_now[hit],
+      rat[hit],
+      by_cols,
+      time_col,
+      if (is.null(time_override)) NULL else time_override[hit]
+    ))
+  }
+  band_dt <- data.table::as.data.table(bands)
+  band_keys <- setdiff(names(band_dt), c("lo", "hi"))
+  if (length(band_keys) == 0L) {
+    lo_val <- band_dt[["lo"]][1L]
+    hi_val <- band_dt[["hi"]][1L]
+    hit <- which(rat < lo_val | rat > hi_val)
+    if (length(hit) == 0L) {
+      return(NULL)
+    }
+    return(.build_flagged_dt(
+      dt,
+      row_idx[hit],
+      v_prev[hit],
+      v_now[hit],
+      rat[hit],
+      by_cols,
+      time_col,
+      if (is.null(time_override)) NULL else time_override[hit]
+    ))
+  }
+  pot <- seq_along(rat)
+  if (
+    nrow(band_dt) > 0L &&
+      !anyNA(band_dt[["lo"]]) &&
+      !anyNA(band_dt[["hi"]])
+  ) {
+    safe_lo <- max(rb[[1L]], max(band_dt[["lo"]]))
+    safe_hi <- min(rb[[2L]], min(band_dt[["hi"]]))
+    if (safe_lo <= safe_hi) {
+      pot <- which(rat < safe_lo | rat > safe_hi)
+      if (length(pot) == 0L) {
+        return(NULL)
+      }
+    }
+  }
+  cand <- .build_flagged_dt(
+    dt,
+    row_idx[pot],
+    v_prev[pot],
+    v_now[pot],
+    rat[pot],
+    by_cols,
+    time_col,
+    if (is.null(time_override)) NULL else time_override[pot]
+  )
+  lo_vec <- rep(rb[[1L]], nrow(cand))
+  hi_vec <- rep(rb[[2L]], nrow(cand))
+  if (nrow(band_dt) > 0L) {
+    # Last matching band wins, mirroring data.table update join semantics.
+    rev_idx <- seq.int(nrow(band_dt), 1L)
+    band_last <- band_dt[rev_idx]
+    keep_b <- !duplicated(band_last[, band_keys, with = FALSE])
+    band_last <- band_last[keep_b]
+    m <- vctrs::vec_match(
+      tibble::new_tibble(
+        as.list(cand[, band_keys, with = FALSE]),
+        nrow = nrow(cand)
+      ),
+      tibble::new_tibble(
+        as.list(band_last[, band_keys, with = FALSE]),
+        nrow = nrow(band_last)
+      )
+    )
+    matched <- which(!is.na(m))
+    if (length(matched) > 0L) {
+      lo_vec[matched] <- band_last[["lo"]][m[matched]]
+      hi_vec[matched] <- band_last[["hi"]][m[matched]]
+    }
+  }
+  r_cand <- cand[["ratio"]]
+  keep <- which(r_cand < lo_vec | r_cand > hi_vec)
+  if (length(keep) == 0L) {
+    return(NULL)
+  }
+  cand[keep]
+}
+
+.build_flagged_dt <- function(
+  dt,
+  row_idx,
+  v_prev,
+  v_now,
+  rat,
+  by_cols,
+  time_col,
+  time_override = NULL
+) {
+  out_list <- lapply(
+    stats::setNames(by_cols, by_cols),
+    function(nm) dt[[nm]][row_idx]
+  )
+  out_list[[time_col]] <- if (is.null(time_override)) {
+    dt[[time_col]][row_idx]
+  } else {
+    time_override
+  }
+  out_list[["prev_value"]] <- v_prev
+  out_list[["value"]] <- v_now
+  out_list[["ratio"]] <- rat
+  data.table::setDT(out_list)
 }
 
 # `dropouts` resolved to the columns whose time values make a series' panel:
@@ -226,71 +562,40 @@ check_series_jumps <- function(
   unique(dropouts)
 }
 
-# Complete each series with zero over its panel's time values from the
-# series' own first time onwards, so a series that stops having rows falls to
-# zero where it stops (whep#938). The panel is the time values present within
-# `panel_by` (the whole table when empty). Values the data holds, NA
-# included, are left as they are; only absent rows are added.
-.complete_series_dropouts <- function(dt, time_col, by_cols, panel_by) {
-  times <- unique(dt[, c(panel_by, time_col, ".time_num"), with = FALSE])
-  lag_by <- if (length(by_cols) > 0) by_cols else NULL
-  starts <- dt[, .(.time_first = min(.time_num)), by = lag_by]
-  grid <- if (length(panel_by) == 0) {
-    .cross_join(starts, times)
-  } else {
-    merge(starts, times, by = panel_by, allow.cartesian = TRUE)
-  }
-  grid <- grid[.time_num >= .time_first]
-  grid[, .time_first := NULL]
-  present <- unique(dt[, c(by_cols, ".time_num"), with = FALSE])
-  absent <- grid[!present, on = c(by_cols, ".time_num")]
-  absent[, .value_now := 0]
-  data.table::rbindlist(list(dt, absent), use.names = TRUE)
-}
-
-# Set the per-row plausible band, overriding the global default with any
-# per-group band supplied via `bands`.
-.apply_jump_bands <- function(dt, bands, ratio_bounds, by_cols) {
-  dt[, `:=`(.lo = ratio_bounds[1], .hi = ratio_bounds[2])]
-  if (is.null(bands)) {
-    return(dt[])
-  }
-  band_dt <- data.table::as.data.table(bands)
-  band_keys <- setdiff(names(band_dt), c("lo", "hi"))
-  data.table::setnames(band_dt, c("lo", "hi"), c("band_lo", "band_hi"))
-  if (length(band_keys) == 0) {
-    dt[, `:=`(.lo = band_dt$band_lo[1], .hi = band_dt$band_hi[1])]
-  } else {
-    dt[band_dt, on = band_keys, `:=`(.lo = i.band_lo, .hi = i.band_hi)]
-  }
-  dt[]
-}
-
 # Add the `allowlisted` column, TRUE for flags matching a documented break
 # year (grouping columns plus time), FALSE otherwise. Flags are kept either
 # way.
 .mark_allowlisted <- function(flagged, allowlist, by_cols, time_col) {
-  flagged[, allowlisted := FALSE]
-  if (is.null(allowlist)) {
-    return(flagged[])
+  n_f <- nrow(flagged)
+  if (is.null(allowlist) || n_f == 0L || nrow(allowlist) == 0L) {
+    data.table::set(flagged, j = "allowlisted", value = rep(FALSE, n_f))
+    return(flagged)
   }
   allow_keys <- c(by_cols, time_col)
-  allow_dt <- unique(data.table::as.data.table(allowlist)[, ..allow_keys])
-  matched <- flagged[allow_dt, on = allow_keys, which = TRUE, nomatch = NULL]
-  if (length(matched) > 0) {
-    flagged[matched, allowlisted := TRUE]
-  }
-  flagged[]
+  allow_vals <- vctrs::vec_in(
+    tibble::new_tibble(
+      as.list(flagged[, allow_keys, with = FALSE]),
+      nrow = n_f
+    ),
+    tibble::new_tibble(
+      unclass(allowlist)[allow_keys],
+      nrow = nrow(allowlist)
+    )
+  )
+  data.table::set(flagged, j = "allowlisted", value = allow_vals)
+  flagged
 }
 
 # Select and rename the output columns into the reporting shape, ordered by
 # series then time. Preserves column types on a zero-row result.
-.shape_jump_flags <- function(flagged, by_cols, time_col) {
-  data.table::setnames(
-    flagged,
-    c(".value_prev", ".value_now"),
-    c("prev_value", "value")
-  )
+.shape_jump_flags <- function(
+  flagged,
+  by_cols,
+  time_col,
+  data,
+  bands = NULL,
+  allowlist = NULL
+) {
   out_cols <- c(
     by_cols,
     time_col,
@@ -299,9 +604,10 @@ check_series_jumps <- function(
     "ratio",
     "allowlisted"
   )
-  result <- flagged[, ..out_cols]
+  result <- flagged[, out_cols, with = FALSE]
   data.table::setorderv(result, c(by_cols, time_col))
-  tibble::as_tibble(result)
+  out <- tibble::new_tibble(as.list(result), nrow = nrow(result))
+  whep_carry_access(out, data, bands, allowlist)
 }
 
 # Report the flag counts (undocumented vs allowlisted) in the check_* idiom.
