@@ -1300,3 +1300,120 @@ testthat::test_that(".build_slaughtering aggregates multiple products, NA values
   )
   testthat::expect_null(attr(dup_sl, ".internal.selfref"))
 })
+
+testthat::test_that("supply_use preserves data.table immutability, provenance, and empty schemas", {
+  items_cbs <- tibble::tribble(
+    ~item_cbs_code, ~item_type,
+    2511L,          "crop_product",
+    866L,           "livestock",
+    1096L,          "livestock_draft",
+    2731L,          "slaughter_product",
+    4000L,          "animal_draught"
+  )
+  items_prod <- tibble::tribble(
+    ~item_prod_code, ~item_type,
+    15L,             "crop_product"
+  )
+  cbs_dt <- data.table::data.table(
+    year = c(2000L, 2000L),
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    item_cbs_code = c(2511L, 866L),
+    seed = c(10, 0),
+    processing = c(0, 15)
+  )
+  pp_dt <- data.table::data.table(
+    year = c(2000L, 2000L, 2000L, 2000L, 2000L),
+    polity_code = rep("ESP-1800-2025", 5L),
+    item_prod_code = c(15L, 15L, 866L, 1096L, 867L),
+    item_cbs_code = c(2511L, 2511L, 866L, 1096L, 2731L),
+    live_anim_code = c(
+      NA_integer_,
+      NA_integer_,
+      NA_integer_,
+      NA_integer_,
+      866L
+    ),
+    unit = c("tonnes", "ha", "heads", "LU", "tonnes"),
+    value = c(100, 50, 200, 10, 40)
+  )
+  res_dt <- data.table::data.table(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code_crop = 2511L,
+    item_cbs_code_residue = 2105L,
+    value = 30
+  )
+  fi_dt <- data.table::data.table(
+    year = c(2000L, 2000L),
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    live_anim_code = c(866L, 1096L),
+    item_cbs_code = c(2511L, 2511L),
+    supply = c(25, 12)
+  )
+  cf_dt <- data.table::data.table(
+    year = c(2000L, 2000L),
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    item_cbs_code_to_process = c(2511L, 2511L),
+    value_to_process = c(20, 20),
+    item_cbs_code_processed = c(3001L, 3002L),
+    final_value_processed = c(14, 4)
+  )
+
+  su_out <- suppressWarnings(whep:::.build_supply_use_from_inputs(
+    items_prod = items_prod,
+    items_cbs = items_cbs,
+    coeffs = cf_dt,
+    cbs = cbs_dt,
+    crop_residues = res_dt,
+    primary_prod = pp_dt,
+    feed_intake = fi_dt
+  ))
+  use_husb <- whep:::.build_use_husbandry(fi_dt)
+  snap_su <- data.table::copy(su_out)
+  snap_uh <- data.table::copy(use_husb)
+
+  data.table::setorderv(fi_dt, "supply")
+  data.table::setorderv(pp_dt, "value")
+  data.table::setorderv(cf_dt, "final_value_processed")
+  testthat::expect_identical(su_out, snap_su)
+  testthat::expect_identical(use_husb, snap_uh)
+  testthat::expect_null(attr(su_out, ".internal.selfref", exact = TRUE))
+  testthat::expect_null(attr(use_husb, ".internal.selfref", exact = TRUE))
+
+  # Restricted provenance propagates from any supply-use input table.
+  fi_res <- whep::whep_carry_access(
+    tibble::as_tibble(fi_dt) |> dplyr::mutate(data_access = "restricted")
+  )
+  su_res <- suppressWarnings(whep:::.build_supply_use_from_inputs(
+    items_prod = items_prod,
+    items_cbs = items_cbs,
+    coeffs = tibble::as_tibble(cf_dt),
+    cbs = tibble::as_tibble(cbs_dt),
+    crop_residues = tibble::as_tibble(res_dt),
+    primary_prod = tibble::as_tibble(pp_dt),
+    feed_intake = fi_res
+  ))
+  testthat::expect_identical(whep::whep_data_access(su_res), "restricted")
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.build_use_husbandry(fi_res)),
+    "restricted"
+  )
+
+  # Empty double-year primary_prod in draught supply preserves year type.
+  empty_pp <- tibble::tibble(
+    year = double(),
+    polity_code = character(),
+    item_prod_code = integer(),
+    item_cbs_code = integer(),
+    live_anim_code = integer(),
+    unit = character(),
+    value = double()
+  )
+  empty_dr <- whep:::.build_animal_draught_supply(
+    empty_pp,
+    tibble::tibble(live_anim_code = 1096L),
+    4000L
+  )
+  testthat::expect_identical(nrow(empty_dr), 0L)
+  testthat::expect_true(is.double(empty_dr$year))
+})

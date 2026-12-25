@@ -102,27 +102,30 @@ benchmark_trade_mirror <- function(
   }
 
   if (nrow(data) == 0L) {
-    return(.rtb_empty_result(has_unit))
+    return(.rtb_carry_result(.rtb_empty_result(has_unit), data))
   }
 
   prep <- .rt_prepare_input(data, rt_opts, has_unit)
   prep$row_id <- seq_len(nrow(prep))
 
   if (is.null(seed)) {
-    return(.rtb_run_benchmark(
-      data = data,
-      prep = prep,
-      block_keys = block_keys,
-      has_unit = has_unit,
-      holdout_frac = holdout_frac,
-      cif_fob_ratio = cif_fob_ratio,
-      closure = closure,
-      opt = opt,
-      rt_opts = rt_opts
+    return(.rtb_carry_result(
+      .rtb_run_benchmark(
+        data = data,
+        prep = prep,
+        block_keys = block_keys,
+        has_unit = has_unit,
+        holdout_frac = holdout_frac,
+        cif_fob_ratio = cif_fob_ratio,
+        closure = closure,
+        opt = opt,
+        rt_opts = rt_opts
+      ),
+      data
     ))
   }
 
-  withr::with_preserve_seed({
+  res <- withr::with_preserve_seed({
     set.seed(as.integer(seed))
     .rtb_run_benchmark(
       data = data,
@@ -136,9 +139,31 @@ benchmark_trade_mirror <- function(
       rt_opts = rt_opts
     )
   })
+  .rtb_carry_result(res, data)
 }
 
 # Private helpers --------------------------------------------------------------
+
+.rtb_carry_result <- function(res, data) {
+  if (!.has_restricted_access(data)) {
+    return(res)
+  }
+  res$summary <- whep_carry_access(res$summary, data)
+  res$by_item <- whep_carry_access(res$by_item, data)
+  res$by_year <- whep_carry_access(res$by_year, data)
+  res$pair_scores <- whep_carry_access(res$pair_scores, data)
+  res
+}
+
+.rtb_as_tibble <- function(x) {
+  if (data.table::is.data.table(x)) {
+    return(tibble::new_tibble(as.list(data.table::copy(x)), nrow = nrow(x)))
+  }
+  if (tibble::is_tibble(x)) {
+    return(x)
+  }
+  tibble::as_tibble(x)
+}
 
 .rtb_validate_args <- function(holdout_frac, seed, cif_fob_ratio) {
   if (
@@ -286,22 +311,26 @@ benchmark_trade_mirror <- function(
     "element"
   )
   ord <- .rtb_order_df(pair_scores, sort_cols)
-  pair_scores <- tibble::as_tibble(pair_scores[ord, , drop = FALSE])
+  pair_scores <- tibble::new_tibble(
+    lapply(as.list(pair_scores), `[`, ord),
+    nrow = length(ord)
+  )
 
+  score_dt <- .rtb_prep_score_dt(pair_scores)
   summary_tbl <- .rtb_summarise_scores(
-    pair_scores = pair_scores,
+    score_dt = score_dt,
     block_gaps = block_gaps,
     group_cols = c("regime", "method"),
     closure = closure
   )
   by_item_tbl <- .rtb_summarise_scores(
-    pair_scores = pair_scores,
+    score_dt = score_dt,
     block_gaps = block_gaps,
     group_cols = c("regime", "method", block_keys),
     closure = closure
   )
   by_year_tbl <- .rtb_summarise_scores(
-    pair_scores = pair_scores,
+    score_dt = score_dt,
     block_gaps = block_gaps,
     group_cols = c("regime", "method", "year"),
     closure = closure
@@ -323,54 +352,50 @@ benchmark_trade_mirror <- function(
     prep$partner_polity_code,
     rt_opts$unspecified_partners
   )
-  bilat <- prep[!is_unspec, , drop = FALSE]
-  if (nrow(bilat) == 0L) {
+  fin_pos <- !is_unspec & is.finite(prep$value) & prep$value > 0
+  exp_idx <- which(fin_pos & prep$element == "export")
+  imp_idx <- which(fin_pos & prep$element == "import")
+  if (length(exp_idx) == 0L || length(imp_idx) == 0L) {
     return(.rtb_empty_pairs(block_keys))
   }
 
-  exp_sub <- bilat[
-    bilat$element == "export" & is.finite(bilat$value) & bilat$value > 0,
-    ,
-    drop = FALSE
-  ]
-  imp_sub <- bilat[
-    bilat$element == "import" & is.finite(bilat$value) & bilat$value > 0,
-    ,
-    drop = FALSE
-  ]
-  if (nrow(exp_sub) == 0L || nrow(imp_sub) == 0L) {
-    return(.rtb_empty_pairs(block_keys))
-  }
-
-  exp_key <- .rtb_pair_key_str(
-    exp_sub,
-    block_keys,
-    exp_sub$polity_code,
-    exp_sub$partner_polity_code
-  )
-  imp_key <- .rtb_pair_key_str(
-    imp_sub,
-    block_keys,
-    imp_sub$partner_polity_code,
-    imp_sub$polity_code
-  )
-  hit <- match(exp_key, imp_key)
+  join_cols <- c(block_keys, ".exp", ".imp")
+  exp_dt <- data.table::setDT(c(
+    lapply(as.list(prep)[block_keys], `[`, exp_idx),
+    list(
+      .exp = prep$polity_code[exp_idx],
+      .imp = prep$partner_polity_code[exp_idx]
+    )
+  ))
+  imp_dt <- data.table::setDT(c(
+    lapply(as.list(prep)[block_keys], `[`, imp_idx),
+    list(
+      .exp = prep$partner_polity_code[imp_idx],
+      .imp = prep$polity_code[imp_idx]
+    )
+  ))
+  hit <- imp_dt[exp_dt, on = join_cols, mult = "first", which = TRUE]
   keep <- which(!is.na(hit))
   if (length(keep) == 0L) {
     return(.rtb_empty_pairs(block_keys))
   }
 
-  imp_pos <- hit[keep]
-  pairs <- exp_sub[keep, block_keys, drop = FALSE]
-  pairs$exporter <- exp_sub$polity_code[keep]
-  pairs$importer <- exp_sub$partner_polity_code[keep]
-  pairs$exp_row <- exp_sub$row_id[keep]
-  pairs$imp_row <- imp_sub$row_id[imp_pos]
-  pairs$exp_val <- exp_sub$value[keep]
-  pairs$imp_fob <- imp_sub$value[imp_pos] / cif_fob_ratio
-
+  e_sel <- exp_idx[keep]
+  i_sel <- imp_idx[hit[keep]]
+  pair_cols <- c(
+    lapply(as.list(prep)[block_keys], `[`, e_sel),
+    list(
+      exporter = prep$polity_code[e_sel],
+      importer = prep$partner_polity_code[e_sel],
+      exp_row = prep$row_id[e_sel],
+      imp_row = prep$row_id[i_sel],
+      exp_val = prep$value[e_sel],
+      imp_fob = prep$value[i_sel] / cif_fob_ratio
+    )
+  )
+  pairs <- tibble::new_tibble(pair_cols, nrow = length(e_sel))
   ord <- .rtb_order_df(pairs, c(block_keys, "exporter", "importer"))
-  tibble::as_tibble(pairs[ord, , drop = FALSE])
+  tibble::new_tibble(lapply(pair_cols, `[`, ord), nrow = length(ord))
 }
 
 .rtb_sample_holdout <- function(pairs, block_keys, holdout_frac) {
@@ -584,7 +609,7 @@ benchmark_trade_mirror <- function(
 }
 
 .rtb_build_noisy_input <- function(data, prep, holdout, eps, opt, rt_opts) {
-  noisy_data <- tibble::as_tibble(data)
+  noisy_data <- .rtb_as_tibble(data)
   noisy_prep <- prep
   idx <- holdout$masked_row
   mult <- exp(eps)
@@ -635,28 +660,39 @@ benchmark_trade_mirror <- function(
 }
 
 .rtb_lookup_reconciled <- function(rec, holdout, block_keys) {
-  trade_rec <- rec[rec$element %in% c("export", "import"), , drop = FALSE]
-  rec_key <- .rtb_row_key_str(trade_rec, block_keys)
-  hold_key <- .rtb_row_key_str(holdout, block_keys)
-  pos <- match(hold_key, rec_key)
-
+  tr_idx <- which(rec$element == "export" | rec$element == "import")
   n <- nrow(holdout)
-  val <- rep(NA_real_, n)
-  status <- rep(NA_character_, n)
-  conflict <- rep(NA, n)
-  sd_log <- rep(NA_real_, n)
-  lower <- rep(NA_real_, n)
-  upper <- rep(NA_real_, n)
+  val <- rep.int(NA_real_, n)
+  status <- rep.int(NA_character_, n)
+  conflict <- rep.int(NA, n)
+  sd_log <- rep.int(NA_real_, n)
+  lower <- rep.int(NA_real_, n)
+  upper <- rep.int(NA_real_, n)
 
-  ok <- which(!is.na(pos))
-  if (length(ok) > 0L) {
-    r <- pos[ok]
-    val[ok] <- as.numeric(trade_rec$value[r])
-    status[ok] <- as.character(trade_rec$mirror_status[r])
-    conflict[ok] <- as.logical(trade_rec$mirror_conflict[r])
-    sd_log[ok] <- as.numeric(trade_rec$value_sd_log[r])
-    lower[ok] <- as.numeric(trade_rec$value_lower[r])
-    upper[ok] <- as.numeric(trade_rec$value_upper[r])
+  if (length(tr_idx) > 0L && n > 0L) {
+    join_cols <- c(block_keys, "polity_code", "partner_polity_code", "element")
+    rec_dt <- data.table::setDT(lapply(as.list(rec)[join_cols], `[`, tr_idx))
+    hold_dt <- data.table::setDT(as.list(holdout)[join_cols])
+    for (col in block_keys) {
+      rx <- rec_dt[[col]]
+      hx <- hold_dt[[col]]
+      if (is.integer(rx) && is.double(hx)) {
+        data.table::set(rec_dt, j = col, value = as.double(rx))
+      } else if (is.double(rx) && is.integer(hx)) {
+        data.table::set(hold_dt, j = col, value = as.double(hx))
+      }
+    }
+    pos <- rec_dt[hold_dt, on = join_cols, mult = "first", which = TRUE]
+    ok <- which(!is.na(pos))
+    if (length(ok) > 0L) {
+      r <- tr_idx[pos[ok]]
+      val[ok] <- as.numeric(rec$value[r])
+      status[ok] <- as.character(rec$mirror_status[r])
+      conflict[ok] <- as.logical(rec$mirror_conflict[r])
+      sd_log[ok] <- as.numeric(rec$value_sd_log[r])
+      lower[ok] <- as.numeric(rec$value_lower[r])
+      upper[ok] <- as.numeric(rec$value_upper[r])
+    }
   }
 
   list(
@@ -684,77 +720,82 @@ benchmark_trade_mirror <- function(
 
   err <- est - truth
   abs_err <- abs(err)
-  abs_log <- rep(NA_real_, n)
-  pos_both <- is.finite(truth) & truth > 0 & is.finite(est) & est > 0
-  zero_est <- is.finite(truth) & truth > 0 & is.finite(est) & est == 0
-  abs_log[pos_both] <- abs(log(est[pos_both]) - log(truth[pos_both]))
-  abs_log[zero_est] <- Inf
+  abs_log <- rep.int(NA_real_, n)
+  pos_truth <- is.finite(truth) & truth > 0 & is.finite(est)
+  pos_both <- pos_truth & est > 0
+  zero_est <- pos_truth & est == 0
+  if (any(pos_both)) {
+    abs_log[pos_both] <- abs(log(est[pos_both]) - log(truth[pos_both]))
+  }
+  if (any(zero_est)) {
+    abs_log[zero_est] <- Inf
+  }
 
   if (is.null(rec_meta)) {
-    m_status <- rep(NA_character_, n)
-    m_conflict <- rep(NA, n)
-    sd_log <- rep(NA_real_, n)
-    covered <- rep(NA, n)
+    m_status <- rep.int(NA_character_, n)
+    m_conflict <- rep.int(NA, n)
+    sd_log <- rep.int(NA_real_, n)
+    covered <- rep.int(NA, n)
   } else {
     m_status <- rec_meta$mirror_status
     m_conflict <- rec_meta$mirror_conflict
     sd_log <- rec_meta$value_sd_log
     has_ci <- is.finite(rec_meta$value_lower) & is.finite(rec_meta$value_upper)
-    covered <- rep(NA, n)
-    covered[has_ci] <- truth[has_ci] >= rec_meta$value_lower[has_ci] &
-      truth[has_ci] <= rec_meta$value_upper[has_ci]
+    covered <- rep.int(NA, n)
+    if (any(has_ci)) {
+      covered[has_ci] <- truth[has_ci] >= rec_meta$value_lower[has_ci] &
+        truth[has_ci] <= rec_meta$value_upper[has_ci]
+    }
   }
 
-  out <- dplyr::bind_cols(
-    tibble::tibble(
-      regime = rep(regime, n),
-      method = rep(method, n)
-    ),
-    holdout[, block_keys, drop = FALSE]
+  cols <- c(
+    list(regime = rep.int(regime, n), method = rep.int(method, n)),
+    as.list(holdout)[block_keys],
+    list(
+      polity_code = holdout$polity_code,
+      partner_polity_code = holdout$partner_polity_code,
+      element = holdout$element,
+      truth = truth,
+      partner_value = as.numeric(holdout$partner_value),
+      estimate = est,
+      recovered = recovered,
+      error = err,
+      abs_error = abs_err,
+      abs_log_err = abs_log,
+      mirror_status = m_status,
+      mirror_conflict = m_conflict,
+      value_sd_log = sd_log,
+      covered = covered
+    )
   )
-  out$polity_code <- holdout$polity_code
-  out$partner_polity_code <- holdout$partner_polity_code
-  out$element <- holdout$element
-  out$truth <- truth
-  out$partner_value <- as.numeric(holdout$partner_value)
-  out$estimate <- est
-  out$recovered <- recovered
-  out$error <- err
-  out$abs_error <- abs_err
-  out$abs_log_err <- abs_log
-  out$mirror_status <- m_status
-  out$mirror_conflict <- m_conflict
-  out$value_sd_log <- sd_log
-  out$covered <- covered
-  out
+  tibble::new_tibble(cols, nrow = n)
 }
 
 .rtb_world_gaps_raw <- function(prep, block_keys, cif_fob_ratio) {
   if (nrow(prep) == 0L) {
     return(.rtb_empty_gaps(block_keys))
   }
+  signed <- as.numeric(prep$value)
   is_imp <- prep$element == "import"
-  signed <- ifelse(
-    is_imp,
-    -prep$value / cif_fob_ratio,
-    prep$value
-  )
+  if (any(is_imp)) {
+    signed[is_imp] <- -signed[is_imp] / cif_fob_ratio
+  }
   signed[!is.finite(signed)] <- 0
   .rtb_sum_block_gaps(prep, block_keys, signed)
 }
 
 .rtb_world_gaps_rec <- function(rec, block_keys) {
-  trade_rec <- rec[rec$element %in% c("export", "import"), , drop = FALSE]
-  if (nrow(trade_rec) == 0L) {
+  tr_idx <- which(rec$element == "export" | rec$element == "import")
+  if (length(tr_idx) == 0L) {
     return(.rtb_empty_gaps(block_keys))
   }
-  signed <- ifelse(
-    trade_rec$element == "import",
-    -trade_rec$value,
-    trade_rec$value
-  )
+  signed <- as.numeric(rec$value[tr_idx])
+  is_imp <- rec$element[tr_idx] == "import"
+  if (any(is_imp)) {
+    signed[is_imp] <- -signed[is_imp]
+  }
   signed[!is.finite(signed)] <- 0
-  .rtb_sum_block_gaps(trade_rec, block_keys, signed)
+  .rtb_sum_block_gaps(rec, block_keys, signed, rows = tr_idx)
 }
 
 .rtb_world_gaps_unw <- function(prep, block_keys, cif_fob_ratio, rt_opts) {
@@ -765,171 +806,223 @@ benchmark_trade_mirror <- function(
     prep$partner_polity_code,
     rt_opts$unspecified_partners
   )
+  signed <- as.numeric(prep$value)
   is_imp <- prep$element == "import"
-  signed <- ifelse(is_imp, -prep$value / cif_fob_ratio, prep$value)
+  if (any(is_imp)) {
+    signed[is_imp] <- -signed[is_imp] / cif_fob_ratio
+  }
   signed[!is.finite(signed)] <- 0
 
   # Dual-reported bilateral pairs cancel to zero under unweighted averaging.
-  bilat_idx <- which(!is_unspec & is.finite(prep$value))
-  if (length(bilat_idx) > 0L) {
-    b_df <- prep[bilat_idx, , drop = FALSE]
-    is_e <- b_df$element == "export"
-    e_idx <- bilat_idx[is_e]
-    i_idx <- bilat_idx[!is_e]
-    if (length(e_idx) > 0L && length(i_idx) > 0L) {
-      e_key <- .rtb_pair_key_str(
-        prep[e_idx, , drop = FALSE],
-        block_keys,
-        prep$polity_code[e_idx],
-        prep$partner_polity_code[e_idx]
+  bilat_ok <- !is_unspec & is.finite(prep$value)
+  e_idx <- which(bilat_ok & prep$element == "export")
+  i_idx <- which(bilat_ok & prep$element != "export")
+  if (length(e_idx) > 0L && length(i_idx) > 0L) {
+    join_cols <- c(block_keys, ".exp", ".imp")
+    exp_dt <- data.table::setDT(c(
+      lapply(as.list(prep)[block_keys], `[`, e_idx),
+      list(
+        .exp = prep$polity_code[e_idx],
+        .imp = prep$partner_polity_code[e_idx]
       )
-      i_key <- .rtb_pair_key_str(
-        prep[i_idx, , drop = FALSE],
-        block_keys,
-        prep$partner_polity_code[i_idx],
-        prep$polity_code[i_idx]
+    ))
+    imp_dt <- data.table::setDT(c(
+      lapply(as.list(prep)[block_keys], `[`, i_idx),
+      list(
+        .exp = prep$partner_polity_code[i_idx],
+        .imp = prep$polity_code[i_idx]
       )
-      hit <- match(e_key, i_key)
-      matched <- which(!is.na(hit))
-      if (length(matched) > 0L) {
-        signed[e_idx[matched]] <- 0
-        signed[i_idx[hit[matched]]] <- 0
-      }
+    ))
+    hit <- imp_dt[exp_dt, on = join_cols, mult = "first", which = TRUE]
+    matched <- which(!is.na(hit))
+    if (length(matched) > 0L) {
+      signed[e_idx[matched]] <- 0
+      signed[i_idx[hit[matched]]] <- 0
     }
   }
   .rtb_sum_block_gaps(prep, block_keys, signed)
 }
 
-.rtb_sum_block_gaps <- function(df, block_keys, signed) {
-  b_key <- .rt_block_key_str(df, block_keys)
-  first_pos <- which(!duplicated(b_key))
-  uniq_keys <- b_key[first_pos]
-  rs <- rowsum(signed, group = b_key, reorder = FALSE)
-  sums <- as.numeric(rs[match(uniq_keys, rownames(rs)), 1L])
-  out <- df[first_pos, block_keys, drop = FALSE]
-  out$abs_world_gap <- abs(sums)
-  tibble::as_tibble(out)
+.rtb_sum_block_gaps <- function(df, block_keys, signed, rows = NULL) {
+  key_cols <- as.list(df)[block_keys]
+  if (!is.null(rows)) {
+    key_cols <- lapply(key_cols, `[`, rows)
+  }
+  dt <- data.table::setDT(c(key_cols, list(.signed = signed)))
+  res <- dt[, eval(quote(list(.s = sum(.signed)))), by = block_keys]
+  out_cols <- c(as.list(res)[block_keys], list(abs_world_gap = abs(res$.s)))
+  tibble::new_tibble(out_cols, nrow = nrow(res))
 }
 
 .rtb_tag_gaps <- function(gap_tbl, regime, method) {
-  gap_tbl$regime <- rep(regime, nrow(gap_tbl))
-  gap_tbl$method <- rep(method, nrow(gap_tbl))
-  gap_tbl
+  n <- nrow(gap_tbl)
+  cols <- as.list(gap_tbl)
+  cols$regime <- rep.int(regime, n)
+  cols$method <- rep.int(method, n)
+  tibble::new_tibble(cols, nrow = n)
+}
+
+.rtb_prep_score_dt <- function(pair_scores) {
+  n <- nrow(pair_scores)
+  err <- pair_scores$error
+  ae <- pair_scores$abs_error
+  truth <- pair_scores$truth
+  cov <- pair_scores$covered
+  conf <- pair_scores$mirror_conflict
+
+  fin_err <- is.finite(err)
+  err_fin <- numeric(n)
+  tr_fin <- numeric(n)
+  if (any(fin_err)) {
+    err_fin[fin_err] <- err[fin_err]
+    tr_fin[fin_err] <- truth[fin_err]
+  }
+  ae_ok <- !is.na(ae)
+  ae_z <- numeric(n)
+  if (any(ae_ok)) {
+    ae_z[ae_ok] <- ae[ae_ok]
+  }
+  e_ok <- !is.na(err)
+  e2_z <- numeric(n)
+  if (any(e_ok)) {
+    e2_z[e_ok] <- err[e_ok]^2
+  }
+  cov_ok <- !is.na(cov)
+  cov_z <- integer(n)
+  if (any(cov_ok)) {
+    cov_z[cov_ok] <- as.integer(cov[cov_ok])
+  }
+  conf_ok <- !is.na(conf)
+  conf_z <- integer(n)
+  if (any(conf_ok)) {
+    conf_z[conf_ok] <- as.integer(conf[conf_ok])
+  }
+
+  keep_keys <- intersect(
+    c("regime", "method", "year", "item_cbs_code", "unit"),
+    names(pair_scores)
+  )
+  data.table::setDT(c(
+    as.list(pair_scores)[keep_keys],
+    list(
+      .rec = as.integer(pair_scores$recovered),
+      .ale = pair_scores$abs_log_err,
+      .ae_z = ae_z,
+      .ae_ok = as.integer(ae_ok),
+      .e2_z = e2_z,
+      .e_ok = as.integer(e_ok),
+      .err_fin = err_fin,
+      .tr_fin = tr_fin,
+      .fin_ok = as.integer(fin_err),
+      .cov_z = cov_z,
+      .cov_ok = as.integer(cov_ok),
+      .conf_z = conf_z,
+      .conf_ok = as.integer(conf_ok)
+    )
+  ))
 }
 
 .rtb_summarise_scores <- function(
-  pair_scores,
+  score_dt,
   block_gaps,
   group_cols,
   closure
 ) {
-  g_key <- .rt_block_key_str(pair_scores, group_cols)
-  first_pos <- which(!duplicated(g_key))
-  uniq_keys <- g_key[first_pos]
-  g_split <- split(seq_len(nrow(pair_scores)), g_key)
-
-  gap_key <- .rt_block_key_str(block_gaps, group_cols)
-  gap_split <- split(block_gaps$abs_world_gap, gap_key)
-
-  rows <- lapply(
-    seq_along(uniq_keys),
-    .rtb_summarise_one_group,
-    uniq_keys = uniq_keys,
-    first_pos = first_pos,
-    g_split = g_split,
-    gap_split = gap_split,
-    pair_scores = pair_scores,
-    group_cols = group_cols,
-    closure = closure
+  j_agg <- call(
+    "list",
+    n_pairs = quote(.N),
+    n_recovered = quote(sum(.rec)),
+    med_ale = call("median", as.name(".ale"), na.rm = TRUE),
+    s_ae = quote(sum(.ae_z)),
+    n_ae = quote(sum(.ae_ok)),
+    s_e2 = quote(sum(.e2_z)),
+    n_e = quote(sum(.e_ok)),
+    s_err = quote(sum(.err_fin)),
+    s_tr = quote(sum(.tr_fin)),
+    n_fin = quote(sum(.fin_ok)),
+    s_cov = quote(sum(.cov_z)),
+    n_cov = quote(sum(.cov_ok)),
+    s_conf = quote(sum(.conf_z)),
+    n_conf = quote(sum(.conf_ok))
   )
+  agg <- score_dt[, eval(j_agg), by = group_cols]
 
-  out <- dplyr::bind_rows(rows)
+  n_out <- nrow(agg)
+  max_gap <- rep.int(NA_real_, n_out)
+  bg_ok <- which(!is.na(block_gaps$abs_world_gap))
+  if (length(bg_ok) > 0L) {
+    g_dt <- data.table::setDT(c(
+      lapply(as.list(block_gaps)[group_cols], `[`, bg_ok),
+      list(.gap = block_gaps$abs_world_gap[bg_ok])
+    ))
+    j_gap <- call("list", .mg = call("max", as.name(".gap")))
+    g_agg <- g_dt[, eval(j_gap), by = group_cols]
+    agg_keys <- data.table::setDT(as.list(agg)[group_cols])
+    for (col in group_cols) {
+      gx <- g_agg[[col]]
+      ax <- agg_keys[[col]]
+      if (is.integer(gx) && is.double(ax)) {
+        data.table::set(g_agg, j = col, value = as.double(gx))
+      } else if (is.double(gx) && is.integer(ax)) {
+        data.table::set(agg_keys, j = col, value = as.double(ax))
+      }
+    }
+    pos <- g_agg[agg_keys, on = group_cols, which = TRUE]
+    hit <- which(!is.na(pos))
+    if (length(hit) > 0L) {
+      max_gap[hit] <- g_agg$.mg[pos[hit]]
+    }
+  }
+
+  mae <- rep.int(NA_real_, n_out)
+  ok_ae <- agg$n_ae > 0L
+  if (any(ok_ae)) {
+    mae[ok_ae] <- agg$s_ae[ok_ae] / agg$n_ae[ok_ae]
+  }
+  rmse <- rep.int(NA_real_, n_out)
+  ok_e <- agg$n_e > 0L
+  if (any(ok_e)) {
+    rmse[ok_e] <- sqrt(agg$s_e2[ok_e] / agg$n_e[ok_e])
+  }
+  rel_bias <- rep.int(NA_real_, n_out)
+  ok_rb <- agg$n_fin > 0L & agg$s_tr > 0
+  if (any(ok_rb)) {
+    rel_bias[ok_rb] <- agg$s_err[ok_rb] / agg$s_tr[ok_rb]
+  }
+  int_cov <- rep.int(NA_real_, n_out)
+  ok_cov <- agg$n_cov > 0L
+  if (any(ok_cov)) {
+    int_cov[ok_cov] <- agg$s_cov[ok_cov] / agg$n_cov[ok_cov]
+  }
+  conf_rate <- rep.int(NA_real_, n_out)
+  ok_conf <- agg$n_conf > 0L
+  if (any(ok_conf)) {
+    conf_rate[ok_conf] <- agg$s_conf[ok_conf] / agg$n_conf[ok_conf]
+  }
+
+  out_cols <- c(
+    as.list(agg)[group_cols],
+    list(
+      closure = rep.int(closure, n_out),
+      n_pairs = as.integer(agg$n_pairs),
+      n_recovered = as.integer(agg$n_recovered),
+      recovery_coverage = agg$n_recovered / agg$n_pairs,
+      med_ale = as.numeric(agg$med_ale),
+      mae = mae,
+      rmse = rmse,
+      rel_bias = rel_bias,
+      max_abs_world_gap = max_gap,
+      interval_coverage = int_cov,
+      conflict_rate = conf_rate
+    )
+  )
+  out <- tibble::new_tibble(out_cols, nrow = n_out)
   ord <- .rtb_order_df(out, group_cols)
-  tibble::as_tibble(out[ord, , drop = FALSE])
+  tibble::new_tibble(lapply(out_cols, `[`, ord), nrow = n_out)
 }
 
 .rtb_order_df <- function(df, cols) {
-  do.call(order, unname(as.list(df[, cols, drop = FALSE])))
-}
-
-.rtb_summarise_one_group <- function(
-  i,
-  uniq_keys,
-  first_pos,
-  g_split,
-  gap_split,
-  pair_scores,
-  group_cols,
-  closure
-) {
-  k <- uniq_keys[[i]]
-  g <- pair_scores[g_split[[k]], , drop = FALSE]
-  bg <- gap_split[[k]]
-  has_err <- is.finite(g$error)
-  denom <- sum(g$truth[has_err], na.rm = TRUE)
-  rel_bias <- if (any(has_err) && denom > 0) {
-    sum(g$error[has_err], na.rm = TRUE) / denom
-  } else {
-    NA_real_
-  }
-
-  row_df <- pair_scores[first_pos[[i]], group_cols, drop = FALSE]
-  row_df$closure <- closure
-  row_df$n_pairs <- as.integer(nrow(g))
-  row_df$n_recovered <- as.integer(sum(g$recovered, na.rm = TRUE))
-  row_df$recovery_coverage <- mean(g$recovered)
-  row_df$med_ale <- .rtb_safe_median(g$abs_log_err)
-  row_df$mae <- .rtb_safe_mean(g$abs_error)
-  row_df$rmse <- .rtb_safe_rmse(g$error)
-  row_df$rel_bias <- rel_bias
-  row_df$max_abs_world_gap <- .rtb_safe_max(bg)
-  row_df$interval_coverage <- .rtb_safe_mean(as.numeric(g$covered))
-  row_df$conflict_rate <- .rtb_safe_mean(as.numeric(g$mirror_conflict))
-  row_df
-}
-
-.rtb_pair_key_str <- function(df, block_keys, exporter, importer) {
-  parts <- c(
-    as.list(df[, block_keys, drop = FALSE]),
-    list(exporter, importer, sep = "\r")
-  )
-  do.call(paste, parts)
-}
-
-.rtb_row_key_str <- function(df, block_keys) {
-  parts <- c(
-    as.list(df[, block_keys, drop = FALSE]),
-    list(df$polity_code, df$partner_polity_code, df$element, sep = "\r")
-  )
-  do.call(paste, parts)
-}
-
-.rtb_safe_median <- function(x) {
-  if (length(x) == 0L || all(is.na(x))) {
-    return(NA_real_)
-  }
-  stats::median(x, na.rm = TRUE)
-}
-
-.rtb_safe_mean <- function(x) {
-  if (length(x) == 0L || all(is.na(x))) {
-    return(NA_real_)
-  }
-  mean(x, na.rm = TRUE)
-}
-
-.rtb_safe_rmse <- function(x) {
-  if (length(x) == 0L || all(is.na(x))) {
-    return(NA_real_)
-  }
-  sqrt(mean(x^2, na.rm = TRUE))
-}
-
-.rtb_safe_max <- function(x) {
-  if (length(x) == 0L || all(is.na(x))) {
-    return(NA_real_)
-  }
-  max(x, na.rm = TRUE)
+  do.call(order, unname(as.list(df)[cols]))
 }
 
 .rtb_empty_pairs <- function(block_keys) {

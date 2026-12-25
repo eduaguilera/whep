@@ -1242,3 +1242,70 @@ testthat::test_that("public-only pipelines remain publishable and unchanged", {
   ver <- whep:::.create_pin_version(derived, pub_board, "public_derived")
   testthat::expect_true(rlang::is_string(ver) && nzchar(ver))
 })
+
+testthat::test_that("whep_carry_access handles factors, sfc lists, class precedence, and dt immutability", {
+  # Factor data_access with "restricted" level absent vs present in values.
+  fac_absent <- tibble::tibble(
+    x = 1:3,
+    data_access = factor(
+      c("public", "public", NA),
+      levels = c("public", "restricted")
+    )
+  )
+  fac_present <- tibble::tibble(
+    x = 1:3,
+    data_access = factor(
+      c("public", "restricted", "public"),
+      levels = c("public", "restricted")
+    )
+  )
+  testthat::expect_identical(whep::whep_data_access(fac_absent), "unknown")
+  testthat::expect_identical(whep::whep_data_access(fac_present), "restricted")
+
+  # Character column with "restricted" at first element, last element, or absent.
+  chr_last <- tibble::tibble(
+    x = 1:4,
+    data_access = c("public", NA, "public", "restricted")
+  )
+  chr_named <- tibble::tibble(
+    x = 1:2,
+    data_access = stats::setNames(c("public", "restricted"), c("a", "b"))
+  )
+  testthat::expect_identical(whep::whep_data_access(chr_last), "restricted")
+  testthat::expect_identical(whep::whep_data_access(chr_named), "restricted")
+
+  # sfc list-column does not recurse into sfg elements, but still honors top-level attr.
+  sfc_plain <- structure(
+    list(structure(c(0, 0), class = c("XY", "POINT", "sfg"))),
+    class = c("sfc_POINT", "sfc")
+  )
+  sfc_res <- sfc_plain
+  attr(sfc_res, "whep_access") <- "restricted"
+  tbl_sfc_pub <- tibble::new_tibble(
+    list(id = 1L, geometry = sfc_plain),
+    nrow = 1L
+  )
+  tbl_sfc_res <- tibble::new_tibble(
+    list(id = 1L, geometry = sfc_res),
+    nrow = 1L
+  )
+  testthat::expect_identical(whep::whep_data_access(tbl_sfc_pub), "unknown")
+  testthat::expect_identical(whep::whep_data_access(tbl_sfc_res), "restricted")
+
+  # Class precedence: whep_restricted_tbl not first is promoted to front.
+  misordered <- tibble::tibble(x = 1:2)
+  attr(misordered, "whep_access") <- "restricted"
+  class(misordered) <- c("tbl_df", "whep_restricted_tbl", "tbl", "data.frame")
+  promoted <- whep::whep_carry_access(misordered)
+  testthat::expect_identical(class(promoted)[[1L]], "whep_restricted_tbl")
+
+  # Plain data.table caller is not mutated in place when marked via whep_carry_access.
+  caller_dt <- data.table::data.table(x = c(3L, 1L, 2L))
+  marked_dt <- whep::whep_carry_access(caller_dt, fac_present)
+  testthat::expect_identical(whep::whep_data_access(caller_dt), "unknown")
+  testthat::expect_false(inherits(caller_dt, "whep_restricted_dt"))
+  testthat::expect_identical(whep::whep_data_access(marked_dt), "restricted")
+  testthat::expect_identical(class(marked_dt)[[1L]], "whep_restricted_dt")
+  data.table::setorderv(caller_dt, "x")
+  testthat::expect_identical(marked_dt$x, c(3L, 1L, 2L))
+})

@@ -268,9 +268,19 @@ whep_data_access <- function(data) {
 #'   whep_carry_access(public, agg)
 #' whep_data_access(joined)
 whep_carry_access <- function(data, ...) {
-  inputs <- list(data, ...)
-  if (any(purrr::map_lgl(inputs, .has_restricted_access))) {
+  if (.is_marked_restricted_df(data)) {
+    return(data)
+  }
+  if (.has_restricted_access(data)) {
     return(.mark_restricted_derived(data))
+  }
+  n_dots <- ...length()
+  if (n_dots > 0L) {
+    for (i in seq_len(n_dots)) {
+      if (.has_restricted_access(...elt(i))) {
+        return(.mark_restricted_derived(data))
+      }
+    }
   }
   data
 }
@@ -608,24 +618,53 @@ whep_carry_access <- function(data, ...) {
   x
 }
 
+.is_marked_restricted_df <- function(x) {
+  if (!is.data.frame(x)) {
+    return(FALSE)
+  }
+  if (!identical(attr(x, "whep_access", exact = TRUE), "restricted")) {
+    return(FALSE)
+  }
+  cls <- class(x)
+  if (data.table::is.data.table(x)) {
+    identical(cls[[1L]], "whep_restricted_dt")
+  } else {
+    identical(cls[[1L]], "whep_restricted_tbl")
+  }
+}
+
 .has_restricted_access <- function(x) {
   if (is.null(x)) {
     return(FALSE)
   }
-  if (inherits(x, c("whep_restricted_tbl", "whep_restricted_dt"))) {
+  if (
+    is.object(x) && inherits(x, c("whep_restricted_tbl", "whep_restricted_dt"))
+  ) {
     return(TRUE)
   }
-  if (
-    .attr_has_restricted(attr(x, "whep_access")) ||
-      .attr_has_restricted(attr(x, "data_access"))
-  ) {
+  wa <- attr(x, "whep_access", exact = TRUE)
+  if (!is.null(wa) && .attr_has_restricted(wa)) {
+    return(TRUE)
+  }
+  da <- attr(x, "data_access", exact = TRUE)
+  if (!is.null(da) && .attr_has_restricted(da)) {
     return(TRUE)
   }
   if (is.data.frame(x)) {
     return(.df_has_restricted_col(x) || .df_has_restricted_list(x))
   }
   if (is.list(x)) {
-    return(any(purrr::map_lgl(x, .has_restricted_access)))
+    if (is.object(x) && inherits(x, c("sfc", "sfg", "POSIXlt"))) {
+      return(FALSE)
+    }
+    for (i in seq_along(x)) {
+      el <- .subset2(x, i)
+      if (!is.null(el) && (is.list(el) || !is.null(attributes(el)))) {
+        if (.has_restricted_access(el)) {
+          return(TRUE)
+        }
+      }
+    }
   }
   FALSE
 }
@@ -634,36 +673,81 @@ whep_carry_access <- function(data, ...) {
   if (is.null(val)) {
     return(FALSE)
   }
+  if (is.character(val)) {
+    if (is.object(val)) {
+      val <- as.character(val)
+    }
+    n <- length(val)
+    if (n == 0L) {
+      return(FALSE)
+    }
+    v1 <- val[[1L]]
+    if (!is.na(v1) && v1 == "restricted") {
+      return(TRUE)
+    }
+    if (n == 1L) {
+      return(FALSE)
+    }
+    return(data.table::chmatch("restricted", val, nomatch = 0L) > 0L)
+  }
+  if (is.factor(val)) {
+    lvl <- match("restricted", levels(val))
+    if (is.na(lvl)) {
+      return(FALSE)
+    }
+    return(!is.na(match(lvl, unclass(val))))
+  }
   if (is.list(val)) {
-    return(any(purrr::map_lgl(val, .attr_has_restricted)))
+    for (i in seq_along(val)) {
+      if (.attr_has_restricted(.subset2(val, i))) {
+        return(TRUE)
+      }
+    }
+    return(FALSE)
   }
   if (!is.atomic(val)) {
+    return(FALSE)
+  }
+  if (
+    !is.object(val) &&
+      (is.numeric(val) || is.logical(val) || is.raw(val) || is.complex(val))
+  ) {
     return(FALSE)
   }
   any(as.character(val) == "restricted", na.rm = TRUE)
 }
 
 .df_has_restricted_col <- function(df) {
-  cols <- grep("^data_access(\\.|$)", names(df), value = TRUE)
-  if (length(cols) == 0L) {
+  nms <- names(df)
+  if (length(nms) == 0L || !any(startsWith(nms, "data_access"), na.rm = TRUE)) {
     return(FALSE)
   }
-  any(purrr::map_lgl(cols, \(col) .attr_has_restricted(df[[col]])))
+  for (i in seq_along(nms)) {
+    nm <- nms[[i]]
+    if (!is.na(nm) && (nm == "data_access" || startsWith(nm, "data_access."))) {
+      if (.attr_has_restricted(.subset2(df, i))) {
+        return(TRUE)
+      }
+    }
+  }
+  FALSE
 }
 
 .df_has_restricted_list <- function(df) {
-  is_list_col <- vapply(df, is.list, logical(1L))
-  if (!any(is_list_col)) {
-    return(FALSE)
+  for (i in seq_along(df)) {
+    col <- .subset2(df, i)
+    if (is.list(col) && .has_restricted_access(col)) {
+      return(TRUE)
+    }
   }
-  any(purrr::map_lgl(unclass(df)[is_list_col], .has_restricted_access))
+  FALSE
 }
 
 .mark_restricted_derived <- function(x) {
   if (data.table::is.data.table(x)) {
     if (
-      inherits(x, "whep_restricted_dt") &&
-        identical(attr(x, "whep_access"), "restricted")
+      identical(class(x)[[1L]], "whep_restricted_dt") &&
+        identical(attr(x, "whep_access", exact = TRUE), "restricted")
     ) {
       return(x)
     }
@@ -691,6 +775,12 @@ whep_carry_access <- function(data, ...) {
   if (data.table::is.data.table(x)) {
     data.table::setattr(x, "whep_access", "restricted")
     data.table::setattr(x, "class", unique(c("whep_restricted_dt", class(x))))
+    return(x)
+  }
+  if (
+    identical(class(x)[[1L]], "whep_restricted_tbl") &&
+      identical(attr(x, "whep_access", exact = TRUE), "restricted")
+  ) {
     return(x)
   }
   attr(x, "whep_access") <- "restricted"

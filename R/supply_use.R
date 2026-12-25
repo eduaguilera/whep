@@ -141,20 +141,33 @@ build_supply_use <- function(example = FALSE) {
     dplyr::filter(item_type == "crop_product") |>
     dplyr::select(item_prod_code)
 
-  dplyr::bind_rows(
+  animal_draught_supply <- .build_animal_draught_supply(
+    primary_prod,
+    draft_items,
+    animal_draught_item_code
+  )
+  animal_draught <- tibble::new_tibble(
+    c(
+      as.list(animal_draught_supply),
+      list(
+        type = rep.int("supply", nrow(animal_draught_supply)),
+        proc_group = rep.int("animal_draught", nrow(animal_draught_supply))
+      )
+    ),
+    nrow = nrow(animal_draught_supply)
+  )
+
+  out <- dplyr::bind_rows(
     .build_crop_production(
       crop_prod_items,
       cbs,
       primary_prod,
       crop_residues,
       draft_items,
-      animal_draught_item_code
+      animal_draught_item_code,
+      animal_draught_supply = animal_draught_supply
     ),
-    .build_animal_draught(
-      primary_prod,
-      draft_items,
-      animal_draught_item_code
-    ),
+    animal_draught,
     .build_husbandry(
       husbandry_items,
       feed_intake,
@@ -168,16 +181,18 @@ build_supply_use <- function(example = FALSE) {
       primary_prod
     ),
     .build_processing(coeffs),
-  ) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "proc_group",
-      "proc_cbs_code",
-      "item_cbs_code",
-      "type",
-      "value"
-    )
+  )
+  out_cols <- c(
+    "year",
+    "polity_code",
+    "proc_group",
+    "proc_cbs_code",
+    "item_cbs_code",
+    "type",
+    "value"
+  )
+  out <- tibble::new_tibble(as.list(out)[out_cols], nrow = nrow(out))
+  whep_carry_access(out, cbs, crop_residues, primary_prod, feed_intake, coeffs)
 }
 
 # Boundary contract for the tables the supply-use assembly reads by column
@@ -235,32 +250,70 @@ build_supply_use <- function(example = FALSE) {
   primary_prod,
   crop_residues,
   draft_items = tibble::tibble(live_anim_code = integer()),
-  animal_draught_item_code = integer()
+  animal_draught_item_code = integer(),
+  animal_draught_supply = NULL
 ) {
-  supply_crop_production <- .build_supply_crop_production(
+  supply_crop_product <- .build_supply_crop_product(
     crop_prod_items,
-    primary_prod,
-    crop_residues
-  ) |>
-    dplyr::mutate(type = "supply")
+    primary_prod
+  )
+  u_proc <- unique(supply_crop_product[["proc_cbs_code"]])
+  proc_tbl <- tibble::new_tibble(
+    list(proc_cbs_code = u_proc),
+    nrow = length(u_proc)
+  )
+  supply_crop_residue <- .build_supply_crop_residue(proc_tbl, crop_residues)
+  supply_crop_production <- dplyr::bind_rows(
+    supply_crop_product,
+    supply_crop_residue
+  )
+  supply_crop_production <- tibble::new_tibble(
+    c(
+      as.list(supply_crop_production),
+      list(type = rep.int("supply", nrow(supply_crop_production)))
+    ),
+    nrow = nrow(supply_crop_production)
+  )
 
   seed_vec <- cbs[["seed"]]
   pos_seed <- which(!is.na(seed_vec) & seed_vec > 0)
-  seed_rows <- if (length(pos_seed) == 0L) {
-    integer()
-  } else {
-    which(
-      supply_crop_production[["item_cbs_code"]] %in%
-        unique(cbs[["item_cbs_code"]][pos_seed])
+  if (length(pos_seed) == 0L) {
+    cbs_items <- .sum_by_dt(
+      supply_crop_production,
+      by_cols = c("year", "polity_code", "proc_cbs_code", "item_cbs_code"),
+      value_col = "value",
+      out_col = "supply_value",
+      rows = integer()
     )
+  } else {
+    seed_codes <- unique(cbs[["item_cbs_code"]][pos_seed])
+    res_has_seed <- nrow(supply_crop_residue) > 0L &&
+      any(supply_crop_residue[["item_cbs_code"]] %in% seed_codes)
+    if (!res_has_seed) {
+      prod_rows <- which(supply_crop_product[["item_cbs_code"]] %in% seed_codes)
+      cbs_items <- tibble::new_tibble(
+        list(
+          year = supply_crop_product[["year"]][prod_rows],
+          polity_code = supply_crop_product[["polity_code"]][prod_rows],
+          proc_cbs_code = supply_crop_product[["proc_cbs_code"]][prod_rows],
+          item_cbs_code = supply_crop_product[["item_cbs_code"]][prod_rows],
+          supply_value = supply_crop_product[["value"]][prod_rows]
+        ),
+        nrow = length(prod_rows)
+      )
+    } else {
+      seed_rows <- which(
+        supply_crop_production[["item_cbs_code"]] %in% seed_codes
+      )
+      cbs_items <- .sum_by_dt(
+        supply_crop_production,
+        by_cols = c("year", "polity_code", "proc_cbs_code", "item_cbs_code"),
+        value_col = "value",
+        out_col = "supply_value",
+        rows = seed_rows
+      )
+    }
   }
-  cbs_items <- .sum_by_dt(
-    supply_crop_production,
-    by_cols = c("year", "polity_code", "proc_cbs_code", "item_cbs_code"),
-    value_col = "value",
-    out_col = "supply_value",
-    rows = seed_rows
-  )
 
   use_crop_production <- dplyr::bind_rows(
     .build_use_crop_production(cbs_items, cbs),
@@ -268,13 +321,27 @@ build_supply_use <- function(example = FALSE) {
       crop_prod_items,
       primary_prod,
       draft_items,
-      animal_draught_item_code
+      animal_draught_item_code,
+      animal_draught_supply = animal_draught_supply
     )
-  ) |>
-    dplyr::mutate(type = "use")
+  )
+  use_crop_production <- tibble::new_tibble(
+    c(
+      as.list(use_crop_production),
+      list(type = rep.int("use", nrow(use_crop_production)))
+    ),
+    nrow = nrow(use_crop_production)
+  )
 
-  dplyr::bind_rows(supply_crop_production, use_crop_production) |>
-    dplyr::mutate(proc_group = "crop_production")
+  out <- dplyr::bind_rows(supply_crop_production, use_crop_production)
+  out <- tibble::new_tibble(
+    c(
+      as.list(out),
+      list(proc_group = rep.int("crop_production", nrow(out)))
+    ),
+    nrow = nrow(out)
+  )
+  whep_carry_access(out, cbs, primary_prod, crop_residues)
 }
 
 .build_supply_crop_production <- function(
@@ -287,8 +354,11 @@ build_supply_use <- function(example = FALSE) {
     primary_prod
   )
 
-  cbs_items <- supply_crop_product |>
-    dplyr::distinct(proc_cbs_code)
+  u_proc <- unique(supply_crop_product[["proc_cbs_code"]])
+  cbs_items <- tibble::new_tibble(
+    list(proc_cbs_code = u_proc),
+    nrow = length(u_proc)
+  )
 
   supply_crop_residue <- .build_supply_crop_residue(cbs_items, crop_residues)
 
@@ -439,137 +509,261 @@ build_supply_use <- function(example = FALSE) {
   )
 }
 
-.double_crop_process_map <- function() {
-  double_products <- .primary_double_product_map()
+.double_crop_process_map <- function(double_products = NULL) {
+  if (is.null(double_products)) {
+    double_products <- .primary_double_product_map()
+  }
   if (nrow(double_products) == 0L) {
-    return(tibble::tibble(
-      item_prod_code = integer(),
-      item_cbs_code = integer(),
-      proc_cbs_code = integer()
+    return(tibble::new_tibble(
+      list(
+        item_prod_code = integer(),
+        item_cbs_code = integer(),
+        proc_cbs_code = integer()
+      ),
+      nrow = 0L
     ))
   }
 
-  processes <- .primary_double_area_map() |>
-    dplyr::select(family, output_key, proc_cbs_code = area_item_cbs_code)
+  processes <- .primary_double_area_map(double_products)
+  if (nrow(processes) == 0L) {
+    res <- unique(data.table::setDT(list(
+      item_prod_code = double_products[["item_prod_code"]],
+      item_cbs_code = double_products[["item_cbs_code"]],
+      proc_cbs_code = double_products[["item_cbs_code"]]
+    )))
+    return(tibble::new_tibble(as.list(res), nrow = nrow(res)))
+  }
 
-  double_products |>
-    dplyr::left_join(processes, by = c("family", "output_key")) |>
-    dplyr::mutate(
-      proc_cbs_code = dplyr::coalesce(
-        .data$proc_cbs_code,
-        .data$item_cbs_code
-      )
-    ) |>
-    dplyr::select(
-      item_prod_code,
-      item_cbs_code,
-      proc_cbs_code
-    ) |>
-    dplyr::distinct()
+  dp_dt <- data.table::setDT(as.list(double_products))
+  pr_dt <- data.table::setDT(list(
+    family = processes[["family"]],
+    output_key = processes[["output_key"]],
+    proc_cbs_code = processes[["area_item_cbs_code"]]
+  ))
+  j_dt <- pr_dt[dp_dt, on = c("family", "output_key"), allow.cartesian = TRUE]
+  pc <- j_dt[["proc_cbs_code"]]
+  miss_pc <- is.na(pc)
+  if (any(miss_pc)) {
+    pc[miss_pc] <- j_dt[["item_cbs_code"]][miss_pc]
+  }
+  res <- unique(data.table::setDT(list(
+    item_prod_code = j_dt[["item_prod_code"]],
+    item_cbs_code = j_dt[["item_cbs_code"]],
+    proc_cbs_code = pc
+  )))
+  tibble::new_tibble(as.list(res), nrow = nrow(res))
 }
 
-.double_crop_area_process_map <- function(crop_prod_items = NULL) {
-  area_map <- .primary_double_area_map()
+.double_crop_area_process_map <- function(
+  crop_prod_items = NULL,
+  double_products = NULL
+) {
+  if (is.null(double_products)) {
+    double_products <- .primary_double_product_map()
+  }
+  area_map <- .primary_double_area_map(double_products)
   if (nrow(area_map) == 0L) {
-    return(tibble::tibble(
-      item_prod_code = integer(),
-      item_cbs_code = integer(),
-      proc_cbs_code = integer()
+    return(tibble::new_tibble(
+      list(
+        item_prod_code = integer(),
+        item_cbs_code = integer(),
+        proc_cbs_code = integer()
+      ),
+      nrow = 0L
     ))
   }
 
   if (!is.null(crop_prod_items)) {
-    active_families <- .primary_double_product_map() |>
-      dplyr::semi_join(crop_prod_items, by = "item_prod_code") |>
-      dplyr::distinct(family, output_key)
-
-    area_map <- area_map |>
-      dplyr::semi_join(active_families, by = c("family", "output_key"))
+    keep_dp <- double_products[["item_prod_code"]] %in%
+      crop_prod_items[["item_prod_code"]]
+    if (!any(keep_dp)) {
+      return(tibble::new_tibble(
+        list(
+          item_prod_code = integer(),
+          item_cbs_code = integer(),
+          proc_cbs_code = integer()
+        ),
+        nrow = 0L
+      ))
+    }
+    act_keys <- unique(paste0(
+      double_products[["family"]][keep_dp],
+      "\r",
+      double_products[["output_key"]][keep_dp]
+    ))
+    am_keys <- paste0(area_map[["family"]], "\r", area_map[["output_key"]])
+    keep_am <- am_keys %in% act_keys
+    if (!any(keep_am)) {
+      return(tibble::new_tibble(
+        list(
+          item_prod_code = integer(),
+          item_cbs_code = integer(),
+          proc_cbs_code = integer()
+        ),
+        nrow = 0L
+      ))
+    }
+    area_map <- area_map[keep_am, , drop = FALSE]
   }
 
-  area_map |>
-    dplyr::transmute(
-      item_prod_code = .data$area_item_prod_code,
-      item_cbs_code = .data$area_item_cbs_code,
-      proc_cbs_code = .data$area_item_cbs_code
-    ) |>
-    dplyr::distinct()
+  res <- unique(data.table::setDT(list(
+    item_prod_code = area_map[["area_item_prod_code"]],
+    item_cbs_code = area_map[["area_item_cbs_code"]],
+    proc_cbs_code = area_map[["area_item_cbs_code"]]
+  )))
+  tibble::new_tibble(as.list(res), nrow = nrow(res))
 }
 
 .primary_double_product_map <- function() {
   products <- .primary_double_item_map(c("Primary", "Multi"))
-
-  products |>
-    dplyr::mutate(
-      output_key = paste(
-        sort(unique(.data$item_cbs_code)),
-        collapse = ":"
+  n <- nrow(products)
+  if (n == 0L) {
+    return(tibble::new_tibble(
+      list(
+        family = character(),
+        output_key = character(),
+        item_prod_code = integer(),
+        item_cbs_code = integer()
       ),
-      .by = family
-    ) |>
-    dplyr::select(
-      family,
-      output_key,
-      item_prod_code,
-      item_cbs_code
-    )
+      nrow = 0L
+    ))
+  }
+  fam <- products[["family"]]
+  ic <- products[["item_cbs_code"]]
+  by_fam <- split(ic, fam)
+  fam_keys <- vapply(
+    by_fam,
+    \(v) paste(sort(unique(v)), collapse = ":"),
+    character(1L)
+  )
+  tibble::new_tibble(
+    list(
+      family = fam,
+      output_key = unname(fam_keys[fam]),
+      item_prod_code = products[["item_prod_code"]],
+      item_cbs_code = ic
+    ),
+    nrow = n
+  )
 }
 
-.primary_double_area_map <- function() {
+.primary_double_area_map <- function(double_products = NULL) {
   area_items <- .primary_double_item_map(c("Primary_area", "Multi_area"))
   if (nrow(area_items) == 0L) {
-    return(tibble::tibble(
-      family = character(),
-      output_key = character(),
-      area_item_prod_code = integer(),
-      area_item_cbs_code = integer()
+    return(tibble::new_tibble(
+      list(
+        family = character(),
+        output_key = character(),
+        area_item_prod_code = integer(),
+        area_item_cbs_code = integer()
+      ),
+      nrow = 0L
     ))
   }
 
-  keys <- .primary_double_product_map() |>
-    dplyr::distinct(family, output_key)
+  if (is.null(double_products)) {
+    double_products <- .primary_double_product_map()
+  }
+  if (nrow(double_products) == 0L) {
+    return(tibble::new_tibble(
+      list(
+        family = character(),
+        output_key = character(),
+        area_item_prod_code = integer(),
+        area_item_cbs_code = integer()
+      ),
+      nrow = 0L
+    ))
+  }
 
-  area_items |>
-    dplyr::left_join(keys, by = "family") |>
-    dplyr::filter(!is.na(.data$output_key)) |>
-    dplyr::transmute(
-      family,
-      output_key,
-      area_item_prod_code = item_prod_code,
-      area_item_cbs_code = item_cbs_code
-    ) |>
-    dplyr::distinct()
+  keys_dt <- unique(data.table::setDT(list(
+    family = double_products[["family"]],
+    output_key = double_products[["output_key"]]
+  )))
+  ai_dt <- data.table::setDT(as.list(area_items))
+  j_dt <- keys_dt[ai_dt, on = "family", allow.cartesian = TRUE]
+  ok <- which(!is.na(j_dt[["output_key"]]))
+  if (length(ok) == 0L) {
+    return(tibble::new_tibble(
+      list(
+        family = character(),
+        output_key = character(),
+        area_item_prod_code = integer(),
+        area_item_cbs_code = integer()
+      ),
+      nrow = 0L
+    ))
+  }
+  res <- unique(data.table::setDT(list(
+    family = j_dt[["family"]][ok],
+    output_key = j_dt[["output_key"]][ok],
+    area_item_prod_code = j_dt[["item_prod_code"]][ok],
+    area_item_cbs_code = j_dt[["item_cbs_code"]][ok]
+  )))
+  tibble::new_tibble(as.list(res), nrow = nrow(res))
 }
 
 .primary_double_item_map <- function(multi_types = NULL) {
-  item_map <- whep::items_prod_full |>
-    dplyr::transmute(
-      item_prod_code = .as_integer_quiet(.data$item_prod_code),
-      item_cbs_code = .as_integer_quiet(.data$item_cbs_code)
-    ) |>
-    dplyr::filter(
-      !is.na(.data$item_prod_code),
-      !is.na(.data$item_cbs_code)
-    ) |>
-    dplyr::distinct()
+  ipf <- whep::items_prod_full
+  im_ip <- .as_integer_quiet(ipf[["item_prod_code"]])
+  im_ic <- .as_integer_quiet(ipf[["item_cbs_code"]])
+  im_ok <- which(!is.na(im_ip) & !is.na(im_ic))
+  im_dt <- unique(data.table::setDT(list(
+    item_prod_code = im_ip[im_ok],
+    item_cbs_code = im_ic[im_ok]
+  )))
 
-  result <- whep::primary_double |>
-    dplyr::transmute(
-      family = dplyr::coalesce(.data$Item_area, .data$item_prod),
-      item_prod_code = .as_integer_quiet(.data$item_prod_code),
-      multi_type = .data$Multi_type
-    )
-
+  pd <- whep::primary_double
+  fam <- pd[["Item_area"]]
+  miss_f <- is.na(fam)
+  if (any(miss_f)) {
+    fam[miss_f] <- pd[["item_prod"]][miss_f]
+  }
+  pd_ip <- .as_integer_quiet(pd[["item_prod_code"]])
+  mt <- pd[["Multi_type"]]
   if (!is.null(multi_types)) {
-    result <- result |>
-      dplyr::filter(.data$multi_type %in% .env$multi_types)
+    keep_mt <- which(mt %in% multi_types)
+    fam <- fam[keep_mt]
+    pd_ip <- pd_ip[keep_mt]
+    mt <- mt[keep_mt]
+  }
+  if (length(pd_ip) == 0L || nrow(im_dt) == 0L) {
+    return(tibble::new_tibble(
+      list(
+        family = character(),
+        item_prod_code = integer(),
+        item_cbs_code = integer(),
+        multi_type = character()
+      ),
+      nrow = 0L
+    ))
   }
 
-  result |>
-    dplyr::left_join(item_map, by = "item_prod_code") |>
-    dplyr::filter(!is.na(.data$item_cbs_code)) |>
-    dplyr::select(family, item_prod_code, item_cbs_code, multi_type) |>
-    dplyr::distinct()
+  pd_dt <- data.table::setDT(list(
+    family = fam,
+    item_prod_code = pd_ip,
+    multi_type = mt
+  ))
+  j_dt <- im_dt[pd_dt, on = "item_prod_code", allow.cartesian = TRUE]
+  ok <- which(!is.na(j_dt[["item_cbs_code"]]))
+  if (length(ok) == 0L) {
+    return(tibble::new_tibble(
+      list(
+        family = character(),
+        item_prod_code = integer(),
+        item_cbs_code = integer(),
+        multi_type = character()
+      ),
+      nrow = 0L
+    ))
+  }
+  res <- unique(data.table::setDT(list(
+    family = j_dt[["family"]][ok],
+    item_prod_code = j_dt[["item_prod_code"]][ok],
+    item_cbs_code = j_dt[["item_cbs_code"]][ok],
+    multi_type = j_dt[["multi_type"]][ok]
+  )))
+  tibble::new_tibble(as.list(res), nrow = nrow(res))
 }
 
 .as_integer_quiet <- function(x) {
@@ -600,36 +794,42 @@ build_supply_use <- function(example = FALSE) {
 # output is 0, and inflates the residue column of A by 1 / recovery elsewhere.
 .build_supply_crop_residue <- function(cbs_items, crop_residues) {
   cbs_items <- .ensure_process_column(cbs_items, "item_cbs_code_crop")
-  processes <- cbs_items |>
-    dplyr::distinct(proc_cbs_code)
-
-  crop_residues |>
-    dplyr::inner_join(
-      processes,
-      by = c("item_cbs_code_crop" = "proc_cbs_code"),
-      relationship = "many-to-many"
-    ) |>
-    # `warn = FALSE`: the CBS path already names the unrecovered mass once,
-    # and this is the same rows a second time.
-    .residue_recovered_split(warn = FALSE) |>
-    dplyr::mutate(
-      proc_cbs_code = .data$item_cbs_code_crop,
-      value = dplyr::coalesce(.data$recovered, 0)
-    ) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "proc_cbs_code",
-      item_cbs_code = "item_cbs_code_residue",
-      "value"
-    )
+  proc_codes <- unique(cbs_items[["proc_cbs_code"]])
+  keep <- which(crop_residues[["item_cbs_code_crop"]] %in% proc_codes)
+  matched <- crop_residues[keep, , drop = FALSE]
+  # `warn = FALSE`: the CBS path already names the unrecovered mass once,
+  # and this is the same rows a second time.
+  split_res <- .residue_recovered_split(matched, warn = FALSE)
+  if (data.table::is.data.table(split_res)) {
+    split_res <- data.table::copy(split_res)
+  }
+  rec <- as.numeric(split_res[["recovered"]])
+  if (anyNA(rec)) {
+    rec[is.na(rec)] <- 0
+  }
+  proc_v <- split_res[["item_cbs_code_crop"]]
+  if (is.integer(proc_v) && is.double(proc_codes)) {
+    proc_v <- as.double(proc_v)
+  }
+  out <- tibble::new_tibble(
+    list(
+      year = split_res[["year"]],
+      polity_code = split_res[["polity_code"]],
+      proc_cbs_code = proc_v,
+      item_cbs_code = split_res[["item_cbs_code_residue"]],
+      value = rec
+    ),
+    nrow = nrow(split_res)
+  )
+  whep_carry_access(out, cbs_items, crop_residues)
 }
 
 .build_use_crop_draught <- function(
   crop_prod_items,
   primary_prod,
   draft_items = tibble::tibble(live_anim_code = integer()),
-  animal_draught_item_code = integer()
+  animal_draught_item_code = integer(),
+  animal_draught_supply = NULL
 ) {
   if (
     length(animal_draught_item_code) == 0L ||
@@ -638,16 +838,21 @@ build_supply_use <- function(example = FALSE) {
     return(.empty_supply_use_rows())
   }
 
-  draught_supply <- .build_animal_draught_supply(
-    primary_prod,
-    draft_items,
-    animal_draught_item_code
-  ) |>
-    .sum_by_dt(
-      by_cols = c("year", "polity_code"),
-      value_col = "value",
-      out_col = "value"
+  raw_draught <- if (is.null(animal_draught_supply)) {
+    .build_animal_draught_supply(
+      primary_prod,
+      draft_items,
+      animal_draught_item_code
     )
+  } else {
+    animal_draught_supply
+  }
+  draught_supply <- .sum_by_dt(
+    raw_draught,
+    by_cols = c("year", "polity_code"),
+    value_col = "value",
+    out_col = "value"
+  )
   if (nrow(draught_supply) == 0L) {
     return(.empty_supply_use_rows())
   }
@@ -657,36 +862,62 @@ build_supply_use <- function(example = FALSE) {
     return(.empty_supply_use_rows())
   }
 
-  area_totals <- crop_area |>
-    .sum_by_dt(
-      by_cols = c("year", "polity_code"),
-      value_col = "crop_area",
-      out_col = "total_crop_area"
-    ) |>
-    dplyr::filter(.data$total_crop_area > 0)
-  if (nrow(area_totals) == 0L) {
+  ca_dt <- data.table::setDT(as.list(crop_area)[c(
+    "year",
+    "polity_code",
+    "proc_cbs_code",
+    "crop_area"
+  )])
+  tot_dt <- ca_dt[,
+    eval(quote(list(.tot_area = sum(crop_area, na.rm = TRUE)))),
+    by = c("year", "polity_code")
+  ]
+  keep_tot <- which(!is.na(tot_dt$.tot_area) & tot_dt$.tot_area > 0)
+  if (length(keep_tot) == 0L) {
+    return(.empty_supply_use_rows())
+  }
+  tot_dt <- tot_dt[keep_tot]
+
+  ds_dt <- data.table::setDT(as.list(draught_supply)[c(
+    "year",
+    "polity_code",
+    "value"
+  )])
+  if (is.integer(tot_dt$year) && is.double(ds_dt$year)) {
+    data.table::set(tot_dt, j = "year", value = as.double(tot_dt$year))
+    data.table::set(ca_dt, j = "year", value = as.double(ca_dt$year))
+  } else if (is.double(tot_dt$year) && is.integer(ds_dt$year)) {
+    data.table::set(ds_dt, j = "year", value = as.double(ds_dt$year))
+  }
+  rate_dt <- ds_dt[tot_dt, on = c("year", "polity_code"), nomatch = NULL]
+  if (nrow(rate_dt) == 0L) {
+    return(.empty_supply_use_rows())
+  }
+  joined <- rate_dt[ca_dt, on = c("year", "polity_code"), nomatch = NULL]
+  if (nrow(joined) == 0L) {
     return(.empty_supply_use_rows())
   }
 
-  crop_area |>
-    dplyr::inner_join(area_totals, by = c("year", "polity_code")) |>
-    dplyr::inner_join(draught_supply, by = c("year", "polity_code")) |>
-    dplyr::mutate(
-      item_cbs_code = animal_draught_item_code,
-      value = .data$value * .data$crop_area / .data$total_crop_area
-    ) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "proc_cbs_code",
-      "item_cbs_code",
-      "value"
-    )
+  out <- tibble::new_tibble(
+    list(
+      year = joined$year,
+      polity_code = joined$polity_code,
+      proc_cbs_code = joined$proc_cbs_code,
+      item_cbs_code = rep.int(animal_draught_item_code, nrow(joined)),
+      value = joined$value * joined$crop_area / joined$.tot_area
+    ),
+    nrow = nrow(joined)
+  )
+  whep_carry_access(out, primary_prod, draft_items)
 }
 
 .build_crop_area_processes <- function(crop_prod_items, primary_prod) {
-  double_product_map <- .double_crop_process_map()
-  double_area_map <- .double_crop_area_process_map(crop_prod_items)
+  double_products <- .primary_double_product_map()
+  double_product_map <- .double_crop_process_map(double_products)
+  double_area_map <- .double_crop_area_process_map(
+    crop_prod_items,
+    double_products
+  )
   by_cols <- c("year", "polity_code", "proc_cbs_code")
 
   if (
@@ -797,15 +1028,22 @@ build_supply_use <- function(example = FALSE) {
 }
 
 .build_use_husbandry <- function(feed_intake) {
-  feed_intake |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      proc_cbs_code = "live_anim_code",
-      "item_cbs_code",
-      value = "supply"
-    ) |>
-    dplyr::mutate(type = "use")
+  if (data.table::is.data.table(feed_intake)) {
+    feed_intake <- data.table::copy(feed_intake)
+  }
+  n <- nrow(feed_intake)
+  out <- tibble::new_tibble(
+    list(
+      year = feed_intake[["year"]],
+      polity_code = feed_intake[["polity_code"]],
+      proc_cbs_code = feed_intake[["live_anim_code"]],
+      item_cbs_code = feed_intake[["item_cbs_code"]],
+      value = feed_intake[["supply"]],
+      type = rep.int("use", n)
+    ),
+    nrow = n
+  )
+  whep_carry_access(out, feed_intake)
 }
 
 .build_supply_husbandry <- function(
@@ -813,7 +1051,7 @@ build_supply_use <- function(example = FALSE) {
   primary_prod,
   slaughter_product_items = tibble::tibble(item_cbs_code = integer())
 ) {
-  dplyr::bind_rows(
+  out <- dplyr::bind_rows(
     .build_livestock_supply(
       primary_prod,
       husbandry_items
@@ -823,8 +1061,12 @@ build_supply_use <- function(example = FALSE) {
       husbandry_items,
       slaughter_product_items
     ),
-  ) |>
-    dplyr::mutate(type = "supply")
+  )
+  out <- tibble::new_tibble(
+    c(as.list(out), list(type = rep.int("supply", nrow(out)))),
+    nrow = nrow(out)
+  )
+  whep_carry_access(out, primary_prod, husbandry_items)
 }
 
 # `cbs` used to be threaded through here and the two callers above purely to
@@ -836,20 +1078,44 @@ build_supply_use <- function(example = FALSE) {
   primary_prod,
   husbandry_items
 ) {
-  primary_prod |>
-    dplyr::filter(unit == "heads") |>
-    dplyr::inner_join(
-      husbandry_items,
-      dplyr::join_by(item_cbs_code == live_anim_code)
-    ) |>
-    dplyr::mutate(proc_cbs_code = .data$item_cbs_code) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "proc_cbs_code",
-      "item_cbs_code",
-      "value"
+  if (anyDuplicated(husbandry_items[["live_anim_code"]]) > 0L) {
+    return(
+      primary_prod |>
+        dplyr::filter(unit == "heads") |>
+        dplyr::inner_join(
+          husbandry_items,
+          dplyr::join_by(item_cbs_code == live_anim_code)
+        ) |>
+        dplyr::mutate(proc_cbs_code = .data$item_cbs_code) |>
+        dplyr::select(
+          "year",
+          "polity_code",
+          "proc_cbs_code",
+          "item_cbs_code",
+          "value"
+        )
     )
+  }
+  codes <- husbandry_items[["live_anim_code"]]
+  keep <- which(
+    primary_prod[["unit"]] == "heads" &
+      primary_prod[["item_cbs_code"]] %in% codes
+  )
+  ic <- primary_prod[["item_cbs_code"]][keep]
+  if (is.integer(ic) && is.double(codes)) {
+    ic <- as.double(ic)
+  }
+  out <- tibble::new_tibble(
+    list(
+      year = primary_prod[["year"]][keep],
+      polity_code = primary_prod[["polity_code"]][keep],
+      proc_cbs_code = ic,
+      item_cbs_code = ic,
+      value = primary_prod[["value"]][keep]
+    ),
+    nrow = length(keep)
+  )
+  whep_carry_access(out, primary_prod, husbandry_items)
 }
 
 .build_animal_draught_supply <- function(
@@ -865,29 +1131,70 @@ build_supply_use <- function(example = FALSE) {
   }
 
   draft_items <- .add_animal_draught_work_hours(draft_items)
-
-  primary_prod |>
-    dplyr::filter(unit == "LU") |>
-    dplyr::inner_join(
-      draft_items,
-      dplyr::join_by(item_cbs_code == live_anim_code)
-    ) |>
-    dplyr::filter(.data$work_hours_day > 0) |>
-    dplyr::mutate(
-      proc_cbs_code = .data$item_cbs_code,
-      value = .data$value *
-        .data$work_hours_day *
-        .animal_draught_tj_per_lu_hour() *
-        365,
-      item_cbs_code = as.integer(animal_draught_item_code)
-    ) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "proc_cbs_code",
-      "item_cbs_code",
-      "value"
+  if (anyDuplicated(draft_items[["live_anim_code"]]) > 0L) {
+    return(
+      primary_prod |>
+        dplyr::filter(unit == "LU") |>
+        dplyr::inner_join(
+          draft_items,
+          dplyr::join_by(item_cbs_code == live_anim_code)
+        ) |>
+        dplyr::filter(.data$work_hours_day > 0) |>
+        dplyr::mutate(
+          proc_cbs_code = .data$item_cbs_code,
+          value = .data$value *
+            .data$work_hours_day *
+            .animal_draught_tj_per_lu_hour() *
+            365,
+          item_cbs_code = as.integer(animal_draught_item_code)
+        ) |>
+        dplyr::select(
+          "year",
+          "polity_code",
+          "proc_cbs_code",
+          "item_cbs_code",
+          "value"
+        )
     )
+  }
+
+  pos_wh <- which(
+    !is.na(draft_items[["work_hours_day"]]) &
+      draft_items[["work_hours_day"]] > 0
+  )
+  d_codes <- draft_items[["live_anim_code"]][pos_wh]
+  d_hours <- draft_items[["work_hours_day"]][pos_wh]
+  lu_idx <- if (length(pos_wh) > 0L) {
+    which(primary_prod[["unit"]] == "LU")
+  } else {
+    integer()
+  }
+  hit <- if (length(lu_idx) > 0L) {
+    match(primary_prod[["item_cbs_code"]][lu_idx], d_codes)
+  } else {
+    integer()
+  }
+  ok <- which(!is.na(hit))
+  keep <- lu_idx[ok]
+  proc_v <- primary_prod[["item_cbs_code"]][keep]
+  if (is.integer(proc_v) && is.double(draft_items[["live_anim_code"]])) {
+    proc_v <- as.double(proc_v)
+  }
+  factor_yr <- .animal_draught_tj_per_lu_hour() * 365
+  out <- tibble::new_tibble(
+    list(
+      year = primary_prod[["year"]][keep],
+      polity_code = primary_prod[["polity_code"]][keep],
+      proc_cbs_code = proc_v,
+      item_cbs_code = rep.int(
+        as.integer(animal_draught_item_code),
+        length(keep)
+      ),
+      value = primary_prod[["value"]][keep] * d_hours[hit[ok]] * factor_yr
+    ),
+    nrow = length(keep)
+  )
+  whep_carry_access(out, primary_prod, draft_items)
 }
 
 .build_animal_draught <- function(
@@ -895,15 +1202,23 @@ build_supply_use <- function(example = FALSE) {
   draft_items = tibble::tibble(live_anim_code = integer()),
   animal_draught_item_code = integer()
 ) {
-  .build_animal_draught_supply(
+  supply <- .build_animal_draught_supply(
     primary_prod,
     draft_items,
     animal_draught_item_code
-  ) |>
-    dplyr::mutate(
-      type = "supply",
-      proc_group = "animal_draught"
-    )
+  )
+  n <- nrow(supply)
+  out <- tibble::new_tibble(
+    c(
+      as.list(supply),
+      list(
+        type = rep.int("supply", n),
+        proc_group = rep.int("animal_draught", n)
+      )
+    ),
+    nrow = n
+  )
+  whep_carry_access(out, supply)
 }
 
 .build_livestock_prods_supply <- function(
@@ -912,20 +1227,45 @@ build_supply_use <- function(example = FALSE) {
   exclude_product_items = tibble::tibble(item_cbs_code = integer())
 ) {
   excluded_items <- exclude_product_items$item_cbs_code %||% integer()
-
-  primary_prod |>
-    dplyr::filter(
-      unit == "tonnes",
-      !item_cbs_code %in% excluded_items
-    ) |>
-    dplyr::inner_join(husbandry_items, "live_anim_code") |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      proc_cbs_code = "live_anim_code",
-      "item_cbs_code",
-      "value"
+  if (anyDuplicated(husbandry_items[["live_anim_code"]]) > 0L) {
+    return(
+      primary_prod |>
+        dplyr::filter(
+          unit == "tonnes",
+          !item_cbs_code %in% excluded_items
+        ) |>
+        dplyr::inner_join(husbandry_items, "live_anim_code") |>
+        dplyr::select(
+          "year",
+          "polity_code",
+          proc_cbs_code = "live_anim_code",
+          "item_cbs_code",
+          "value"
+        )
     )
+  }
+
+  codes <- husbandry_items[["live_anim_code"]]
+  keep <- which(
+    primary_prod[["unit"]] == "tonnes" &
+      !(primary_prod[["item_cbs_code"]] %in% excluded_items) &
+      primary_prod[["live_anim_code"]] %in% codes
+  )
+  proc_v <- primary_prod[["live_anim_code"]][keep]
+  if (is.integer(proc_v) && is.double(codes)) {
+    proc_v <- as.double(proc_v)
+  }
+  out <- tibble::new_tibble(
+    list(
+      year = primary_prod[["year"]][keep],
+      polity_code = primary_prod[["polity_code"]][keep],
+      proc_cbs_code = proc_v,
+      item_cbs_code = primary_prod[["item_cbs_code"]][keep],
+      value = primary_prod[["value"]][keep]
+    ),
+    nrow = length(keep)
+  )
+  whep_carry_access(out, primary_prod, husbandry_items)
 }
 
 .build_slaughtering <- function(
@@ -950,8 +1290,9 @@ build_supply_use <- function(example = FALSE) {
   }
 
   sl_by <- c("year", "polity_code", "live_anim_code", "item_cbs_code")
+  has_dup_sl <- anyDuplicated(slaughter_items[["live_anim_code"]]) > 0L
   if (
-    anyDuplicated(slaughter_items[["live_anim_code"]]) > 0L ||
+    has_dup_sl ||
       anyDuplicated(slaughter_product_items[["item_cbs_code"]]) > 0L
   ) {
     slaughter_agg <- primary_prod |>
@@ -980,93 +1321,159 @@ build_supply_use <- function(example = FALSE) {
     )
   }
 
-  slaughter_supply <- slaughter_agg |>
-    dplyr::mutate(
-      proc_cbs_code = .data$live_anim_code,
-      type = "supply"
-    ) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "proc_cbs_code",
-      "item_cbs_code",
-      "value",
-      "type"
-    )
+  n_sup <- nrow(slaughter_agg)
+  slaughter_supply <- tibble::new_tibble(
+    list(
+      year = slaughter_agg[["year"]],
+      polity_code = slaughter_agg[["polity_code"]],
+      proc_cbs_code = slaughter_agg[["live_anim_code"]],
+      item_cbs_code = slaughter_agg[["item_cbs_code"]],
+      value = slaughter_agg[["value"]],
+      type = rep.int("supply", n_sup)
+    ),
+    nrow = n_sup
+  )
 
-  slaughter_keys <- slaughter_supply |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      live_anim_code = "proc_cbs_code"
-    ) |>
-    dplyr::distinct()
-
-  cbs_slaughter <- cbs |>
-    dplyr::inner_join(
-      slaughter_items,
-      dplyr::join_by(item_cbs_code == live_anim_code)
-    )
-
-  slaughter_use <- slaughter_keys |>
-    dplyr::inner_join(
-      cbs_slaughter,
-      by = c(
+  if (has_dup_sl) {
+    slaughter_keys <- slaughter_supply |>
+      dplyr::select(
         "year",
         "polity_code",
-        "live_anim_code" = "item_cbs_code"
-      )
-    ) |>
-    dplyr::mutate(
-      proc_cbs_code = .data$live_anim_code,
-      item_cbs_code = .data$live_anim_code,
-      value = .data$processing
-    ) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "proc_cbs_code",
-      "item_cbs_code",
-      "value"
-    ) |>
-    dplyr::filter(.data$value > 0) |>
-    dplyr::mutate(type = "use")
+        live_anim_code = "proc_cbs_code"
+      ) |>
+      dplyr::distinct()
 
-  dplyr::bind_rows(slaughter_use, slaughter_supply) |>
-    dplyr::mutate(proc_group = "slaughtering")
+    cbs_slaughter <- cbs |>
+      dplyr::inner_join(
+        slaughter_items,
+        dplyr::join_by(item_cbs_code == live_anim_code)
+      )
+
+    slaughter_use <- slaughter_keys |>
+      dplyr::inner_join(
+        cbs_slaughter,
+        by = c(
+          "year",
+          "polity_code",
+          "live_anim_code" = "item_cbs_code"
+        )
+      ) |>
+      dplyr::mutate(
+        proc_cbs_code = .data$live_anim_code,
+        item_cbs_code = .data$live_anim_code,
+        value = .data$processing
+      ) |>
+      dplyr::select(
+        "year",
+        "polity_code",
+        "proc_cbs_code",
+        "item_cbs_code",
+        "value"
+      ) |>
+      dplyr::filter(.data$value > 0) |>
+      dplyr::mutate(type = "use")
+  } else {
+    sl_codes <- slaughter_items[["live_anim_code"]]
+    proc_v <- cbs[["processing"]]
+    cbs_pos <- which(
+      !is.na(proc_v) &
+        proc_v > 0 &
+        cbs[["item_cbs_code"]] %in% sl_codes
+    )
+    if (length(cbs_pos) == 0L || n_sup == 0L) {
+      slaughter_use <- tibble::new_tibble(
+        list(
+          year = slaughter_supply[["year"]][0L],
+          polity_code = slaughter_supply[["polity_code"]][0L],
+          proc_cbs_code = slaughter_supply[["proc_cbs_code"]][0L],
+          item_cbs_code = slaughter_supply[["proc_cbs_code"]][0L],
+          value = proc_v[0L],
+          type = character()
+        ),
+        nrow = 0L
+      )
+    } else {
+      sk_dt <- unique(data.table::setDT(list(
+        year = slaughter_supply[["year"]],
+        polity_code = slaughter_supply[["polity_code"]],
+        item_cbs_code = slaughter_supply[["proc_cbs_code"]]
+      )))
+      cbs_dt <- data.table::setDT(list(
+        year = cbs[["year"]][cbs_pos],
+        polity_code = cbs[["polity_code"]][cbs_pos],
+        item_cbs_code = cbs[["item_cbs_code"]][cbs_pos],
+        value = proc_v[cbs_pos]
+      ))
+      for (col in c("year", "item_cbs_code")) {
+        x_col <- cbs_dt[[col]]
+        i_col <- sk_dt[[col]]
+        if (is.integer(x_col) && is.double(i_col)) {
+          data.table::set(cbs_dt, j = col, value = as.double(x_col))
+        } else if (is.double(x_col) && is.integer(i_col)) {
+          data.table::set(sk_dt, j = col, value = as.double(i_col))
+        }
+      }
+      u_join <- cbs_dt[
+        sk_dt,
+        on = c("year", "polity_code", "item_cbs_code"),
+        nomatch = NULL
+      ]
+      n_use <- nrow(u_join)
+      ic_use <- u_join$item_cbs_code
+      if (is.integer(ic_use) && is.double(sl_codes)) {
+        ic_use <- as.double(ic_use)
+      }
+      slaughter_use <- tibble::new_tibble(
+        list(
+          year = u_join$year,
+          polity_code = u_join$polity_code,
+          proc_cbs_code = ic_use,
+          item_cbs_code = ic_use,
+          value = u_join$value,
+          type = rep.int("use", n_use)
+        ),
+        nrow = n_use
+      )
+    }
+  }
+
+  out <- dplyr::bind_rows(slaughter_use, slaughter_supply)
+  out <- tibble::new_tibble(
+    c(as.list(out), list(proc_group = rep.int("slaughtering", nrow(out)))),
+    nrow = nrow(out)
+  )
+  whep_carry_access(out, cbs, primary_prod)
 }
 
 .build_processing <- function(coeffs) {
-  processing_use <- coeffs |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      proc_cbs_code = "item_cbs_code_to_process",
-      value = "value_to_process"
-    ) |>
-    dplyr::mutate(item_cbs_code = .data$proc_cbs_code) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "proc_cbs_code",
-      "item_cbs_code",
-      "value"
-    ) |>
-    dplyr::distinct() |>
-    dplyr::mutate(type = "use")
-
-  processing_supply <- coeffs |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      proc_cbs_code = "item_cbs_code_to_process",
-      item_cbs_code = "item_cbs_code_processed",
-      value = "final_value_processed"
-    ) |>
-    dplyr::mutate(type = "supply")
-
-  dplyr::bind_rows(processing_use, processing_supply) |>
-    dplyr::mutate(proc_group = "processing")
+  n_c <- nrow(coeffs)
+  u_dt <- unique(data.table::setDT(list(
+    year = coeffs[["year"]],
+    polity_code = coeffs[["polity_code"]],
+    proc_cbs_code = coeffs[["item_cbs_code_to_process"]],
+    value = coeffs[["value_to_process"]]
+  )))
+  n_u <- nrow(u_dt)
+  n_tot <- n_u + n_c
+  out <- tibble::new_tibble(
+    list(
+      year = c(u_dt$year, coeffs[["year"]]),
+      polity_code = c(u_dt$polity_code, coeffs[["polity_code"]]),
+      proc_cbs_code = c(
+        u_dt$proc_cbs_code,
+        coeffs[["item_cbs_code_to_process"]]
+      ),
+      item_cbs_code = c(
+        u_dt$proc_cbs_code,
+        coeffs[["item_cbs_code_processed"]]
+      ),
+      value = c(u_dt$value, coeffs[["final_value_processed"]]),
+      type = c(rep.int("use", n_u), rep.int("supply", n_c)),
+      proc_group = rep.int("processing", n_tot)
+    ),
+    nrow = n_tot
+  )
+  whep_carry_access(out, coeffs)
 }
 
 .animal_draught_item_code <- function(items_cbs) {

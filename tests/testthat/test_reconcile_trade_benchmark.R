@@ -479,3 +479,50 @@ testthat::test_that("benchmark_trade_mirror validates arguments and aborts loudl
     "duplicate"
   )
 })
+
+testthat::test_that("benchmark_trade_mirror preserves data.table immutability and provenance", {
+  df <- .rtb_test_trade_fixture()
+  dt <- data.table::as.data.table(df)
+  res_dt <- benchmark_trade_mirror(dt, holdout_frac = 0.5, seed = 42L)
+  snap_sum <- data.table::copy(res_dt$summary)
+  snap_ps <- data.table::copy(res_dt$pair_scores)
+
+  data.table::setorderv(dt, "value", order = -1L)
+  testthat::expect_identical(res_dt$summary, snap_sum)
+  testthat::expect_identical(res_dt$pair_scores, snap_ps)
+  testthat::expect_null(attr(res_dt$summary, ".internal.selfref", exact = TRUE))
+  testthat::expect_null(
+    attr(res_dt$pair_scores, ".internal.selfref", exact = TRUE)
+  )
+
+  # Restricted provenance propagates onto all four benchmark result tables.
+  df_res <- whep::whep_carry_access(
+    dplyr::mutate(df, data_access = "restricted")
+  )
+  res_pub <- benchmark_trade_mirror(df, holdout_frac = 0.5, seed = 42L)
+  res_priv <- benchmark_trade_mirror(df_res, holdout_frac = 0.5, seed = 42L)
+  for (nm in c("summary", "by_item", "by_year", "pair_scores")) {
+    testthat::expect_identical(
+      whep::whep_data_access(res_priv[[nm]]),
+      "restricted"
+    )
+    testthat::expect_identical(
+      whep:::.strip_restricted_class(res_priv[[nm]]),
+      res_pub[[nm]]
+    )
+  }
+
+  # Empty restricted input also carries restricted provenance.
+  res_empty <- benchmark_trade_mirror(
+    df_res[0L, ],
+    holdout_frac = 0.5,
+    seed = 42L
+  )
+  for (nm in c("summary", "by_item", "by_year", "pair_scores")) {
+    testthat::expect_identical(
+      whep::whep_data_access(res_empty[[nm]]),
+      "restricted"
+    )
+    testthat::expect_identical(nrow(res_empty[[nm]]), 0L)
+  }
+})

@@ -339,3 +339,150 @@ testthat::test_that(".add_role_polity_from_labels maps, relocates, replaces, and
     "origin_area"
   )
 })
+
+testthat::test_that("polity resolvers preserve data.table immutability, provenance, and cache safety", {
+  in_dt <- data.table::data.table(
+    area_code = c(203L, 16L, NA_integer_, 203L),
+    year = c(2020L, 1965L, 2000L, NA_integer_),
+    value = c(40, 10, 30, 20)
+  )
+  res_add <- whep::add_polity_code(in_dt)
+  res_rep <- whep:::.add_reporting_polity_columns(
+    in_dt,
+    mapping_status = "status"
+  )
+  res_key <- whep:::.ensure_polity_key(in_dt)
+
+  snap_add <- data.table::copy(res_add)
+  snap_rep <- data.table::copy(res_rep)
+  snap_key <- data.table::copy(res_key)
+
+  data.table::setorderv(in_dt, "value")
+  testthat::expect_identical(res_add, snap_add)
+  testthat::expect_identical(res_rep, snap_rep)
+  testthat::expect_identical(res_key, snap_key)
+  testthat::expect_null(attr(res_add, ".internal.selfref", exact = TRUE))
+  testthat::expect_null(attr(res_rep, ".internal.selfref", exact = TRUE))
+  testthat::expect_null(attr(res_key, ".internal.selfref", exact = TRUE))
+
+  # Restricted provenance propagates through every resolver boundary.
+  res_tbl <- whep::whep_carry_access(
+    tibble::tibble(
+      area_code = c(203L, 16L),
+      year = c(2020L, 1965L),
+      data_access = "restricted"
+    )
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep::add_polity_code(res_tbl)),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.add_reporting_polity_columns(res_tbl)),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.ensure_polity_key(res_tbl)),
+    "restricted"
+  )
+  native_res <- whep::whep_carry_access(
+    tibble::tibble(
+      year = 2020L,
+      polity_code = "ESP-1978-2025",
+      data_access = "restricted"
+    )
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep:::.attach_polity_code_metadata(native_res, role = "reporting")
+    ),
+    "restricted"
+  )
+
+  # Empty frames (with and without year) keep exact schema and provenance.
+  empty_res <- res_tbl[0L, ]
+  out_empty_y <- whep::add_polity_code(empty_res)
+  out_empty_ny <- whep::add_polity_code(empty_res, year_column = NULL)
+  testthat::expect_identical(nrow(out_empty_y), 0L)
+  testthat::expect_identical(nrow(out_empty_ny), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_empty_y), "restricted")
+  testthat::expect_identical(whep::whep_data_access(out_empty_ny), "restricted")
+
+  # Mocked crosswalk with area_code = -1L never collides with NA area_code.
+  fake_cw <- data.table::data.table(
+    area_code = c(-1L, 203L),
+    area_name = c("Sentinel", "Spain"),
+    area_iso3c = c("SEN", "ESP"),
+    polity_area_code = c(-1L, 203L),
+    polity_code = c("SEN-1900-2025", "ESP-1978-2025"),
+    polity_name = c("Sentinel", "Spain"),
+    polity_start_year = c(1900L, 1978L),
+    polity_end_year = c(2025L, 2025L),
+    mapping_status = c("matched", "matched"),
+    has_geometry = c(TRUE, TRUE),
+    polity_type = c("national", "national")
+  )
+  testthat::local_mocked_bindings(
+    .polity_crosswalk = function(include_unmapped = TRUE) {
+      data.table::copy(fake_cw)
+    },
+    .package = "whep"
+  )
+  na_out <- whep::add_polity_code(
+    tibble::tibble(area_code = c(NA_integer_, 203L)),
+    year_column = NULL
+  )
+  testthat::expect_identical(
+    na_out$polity_code,
+    c(NA_character_, "ESP-1978-2025")
+  )
+})
+
+testthat::test_that("polity resolvers preserve custom non-standard input attributes", {
+  mix_tbl <- tibble::tibble(year = 1955L, residue_kgdm_kgfm = 0.85)
+
+  native_df <- tibble::tibble(
+    year = 1955L,
+    polity_code = "ESP-1978-2025",
+    value = 10
+  )
+  attr(native_df, "residue_feed_kgdm") <- mix_tbl
+  attr(native_df, "custom_tag") <- "keep_me"
+
+  out_native_rep <- whep:::.add_reporting_polity_columns(native_df)
+  testthat::expect_identical(attr(out_native_rep, "residue_feed_kgdm"), mix_tbl)
+  testthat::expect_identical(attr(out_native_rep, "custom_tag"), "keep_me")
+
+  partner_df <- tibble::tibble(
+    year = 1955L,
+    partner_polity_code = "ESP-1978-2025",
+    value = 10
+  )
+  attr(partner_df, "residue_feed_kgdm") <- mix_tbl
+  out_partner <- whep:::.add_partner_polity_columns(partner_df)
+  testthat::expect_identical(attr(out_partner, "residue_feed_kgdm"), mix_tbl)
+
+  area_dt <- data.table::data.table(area_code = 203L, year = 2020L, value = 5)
+  data.table::setkeyv(area_dt, "area_code")
+  attr(area_dt, "residue_feed_kgdm") <- mix_tbl
+
+  out_add <- whep::add_polity_code(area_dt)
+  out_rep <- whep:::.add_reporting_polity_columns(area_dt)
+  out_key <- whep:::.ensure_polity_key(area_dt)
+  for (res in list(out_add, out_rep, out_key)) {
+    testthat::expect_identical(attr(res, "residue_feed_kgdm"), mix_tbl)
+    testthat::expect_null(attr(res, ".internal.selfref", exact = TRUE))
+    testthat::expect_null(attr(res, "sorted", exact = TRUE))
+    testthat::expect_null(attr(res, "index", exact = TRUE))
+  }
+
+  # Restricted provenance and custom attributes coexist cleanly.
+  res_df <- whep::whep_carry_access(
+    dplyr::mutate(native_df, data_access = "restricted")
+  )
+  attr(res_df, "residue_feed_kgdm") <- mix_tbl
+  out_both <- whep:::.add_reporting_polity_columns(res_df)
+  testthat::expect_identical(attr(out_both, "residue_feed_kgdm"), mix_tbl)
+  testthat::expect_identical(whep::whep_data_access(out_both), "restricted")
+  testthat::expect_identical(class(out_both)[[1L]], "whep_restricted_tbl")
+})
