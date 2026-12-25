@@ -177,3 +177,247 @@ test_that("the LPJmL response is capped at 1, per step and not on the mean", {
   testthat::expect_false(isTRUE(all.equal(per_step, on_mean)))
   testthat::expect_lt(per_step, on_mean)
 })
+
+test_that("soc_rate_modifier_rothc rescales TSMD with depth and clay", {
+  testthat::expect_identical(whep:::.soc_topsoil_depth_m(), 0.3)
+
+  # Canonical 0-23 cm RothC depth has a smaller moisture buffer than 0-30 cm,
+  # so the same sustained deficit drives b lower at 0.23 m than at 0.30 m.
+  deficit <- rep(-15, 4)
+  temps <- rep(15, 4)
+  mod_23 <- whep::soc_rate_modifier_rothc(
+    temp_c = temps,
+    water_minus_pet_mm = deficit,
+    clay_pct = 20,
+    soil_cover = 0,
+    soil_depth_m = 0.23
+  )
+  mod_30 <- whep::soc_rate_modifier_rothc(
+    temp_c = temps,
+    water_minus_pet_mm = deficit,
+    clay_pct = 20,
+    soil_cover = 0,
+    soil_depth_m = 0.30
+  )
+  testthat::expect_lt(mod_23, mod_30)
+
+  # Higher clay (up to 65%) deepens max_tsmd, increasing moisture retention.
+  mod_sandy <- whep::soc_rate_modifier_rothc(
+    temp_c = temps,
+    water_minus_pet_mm = deficit,
+    clay_pct = 5,
+    soil_cover = 0
+  )
+  mod_clay <- whep::soc_rate_modifier_rothc(
+    temp_c = temps,
+    water_minus_pet_mm = deficit,
+    clay_pct = 50,
+    soil_cover = 0
+  )
+  testthat::expect_lt(mod_sandy, mod_clay)
+})
+
+test_that("soc_rate_modifier_rothc TSMD floors at 0.2, recovers, and respects cover vector", {
+  # Extreme drought pushes TSMD to max_tsmd and floors b at 0.2.
+  max_tsmd <- 0.3 * 100 * (-(20 + 1.3 * 20 - 0.01 * 20^2)) / 23
+  b_dry <- whep:::.rothc_moisture_factor(rep(-500, 6), max_tsmd)
+  testthat::expect_equal(b_dry, rep(0.2, 6), tolerance = 1e-12)
+
+  # Positive water surplus restores TSMD back to 0 (never above 0) so b = 1.
+  tsmd_seq <- whep:::.rothc_accumulate_tsmd(c(-30, -30, 100, -10), max_tsmd)
+  testthat::expect_equal(tsmd_seq, c(-30, max(-60, max_tsmd), 0, -10))
+  testthat::expect_true(all(tsmd_seq <= 0 & tsmd_seq >= max_tsmd))
+  b_seq <- whep:::.rothc_moisture_factor(c(-30, -30, 100, -10), max_tsmd)
+  testthat::expect_true(all(b_seq >= 0.2 & b_seq <= 1))
+  testthat::expect_equal(b_seq[3L], 1)
+
+  # Monthly varying soil_cover and NA temperature handling.
+  a15 <- 47.91 / (1 + exp(106.06 / (15 + 18.27)))
+  out_cov <- whep::soc_rate_modifier_rothc(
+    temp_c = c(15, 15, 15),
+    water_minus_pet_mm = c(10, 10, 10),
+    clay_pct = 20,
+    soil_cover = c(0, 0.5, 1)
+  )
+  testthat::expect_equal(
+    out_cov,
+    a15 * mean(c(1.0, 0.8, 0.6)),
+    tolerance = 1e-12
+  )
+
+  out_na <- whep::soc_rate_modifier_rothc(
+    temp_c = c(15, NA_real_, 15),
+    water_minus_pet_mm = c(10, 10, 10),
+    clay_pct = 20,
+    soil_cover = 0
+  )
+  testthat::expect_equal(out_na, a15, tolerance = 1e-12)
+
+  # Monotonicity in temperature and universal non-negativity.
+  t_grid <- c(-50, -18.27, -10, 0, 10, 20, 35, 50)
+  vals <- vapply(
+    t_grid,
+    \(t) whep::soc_rate_modifier_rothc(t, 10, 20, 0),
+    numeric(1L)
+  )
+  testthat::expect_true(all(is.finite(vals) & vals >= 0))
+  testthat::expect_true(all(diff(vals[-1L]) > 0))
+})
+
+test_that("soc_rate_modifier_icbm covers all four moisture regimes and temperature curve", {
+  # Cover both orderings of topt and t_field: at 0.30 topt exceeds t_field,
+  # while at 0.40 t_field exceeds topt.
+  for (tf in c(0.30, 0.40)) {
+    tw <- 0.10
+    por <- 0.50
+    topt <- 0.2 + 1.26 * tf^2.03
+    tth <- 0.0965 * log(tw) + 0.3
+    lo <- min(topt, tf)
+    hi <- max(topt, tf)
+
+    theta_dry <- tth - 0.02
+    theta_ramp <- (tth + lo) / 2
+    theta_plat <- (lo + hi) / 2
+    theta_wet <- (hi + por) / 2
+    thetas <- c(theta_dry, theta_ramp, theta_plat, theta_wet, por, 1.5)
+    f <- whep:::.icbm_moisture_factor(thetas, tf, tw, por)
+
+    testthat::expect_equal(f[1L], 0, tolerance = 1e-12)
+    testthat::expect_equal(f[2L], 0.5, tolerance = 1e-12)
+    testthat::expect_equal(f[3L], 1, tolerance = 1e-12)
+    testthat::expect_equal(f[4L], 0.75, tolerance = 1e-12)
+    testthat::expect_equal(f[5L], 0.5, tolerance = 1e-12)
+    testthat::expect_equal(f[6L], 0, tolerance = 1e-12)
+    testthat::expect_true(all(f >= 0 & f <= 1))
+  }
+
+  # Exact temperature threshold at -3.78 C, quadratic scaling, and NA skipping.
+  at_tmin <- whep::soc_rate_modifier_icbm(-3.78, 0.30, 0.30, 0.10, 0.45)
+  testthat::expect_equal(at_tmin, 0, tolerance = 1e-12)
+
+  m10 <- whep::soc_rate_modifier_icbm(10, 0.30, 0.30, 0.10, 0.45)
+  m20 <- whep::soc_rate_modifier_icbm(20, 0.30, 0.30, 0.10, 0.45)
+  testthat::expect_equal(
+    m20 / m10,
+    ((20 + 3.78) / (10 + 3.78))^2,
+    tolerance = 1e-12
+  )
+
+  multi <- whep::soc_rate_modifier_icbm(
+    temp_c = c(10, NA_real_, 20),
+    theta = c(0.30, 0.30, 0.30),
+    t_field = 0.30,
+    t_wilt = 0.10,
+    porosity = 0.45
+  )
+  testthat::expect_equal(multi, (m10 + m20) / 2, tolerance = 1e-12)
+})
+
+test_that("soc_rate_modifier_amg respects 0 C boundary, monotonicity, and bounds", {
+  # Below 0 C is zero; at 0 C the logistic is strictly positive.
+  testthat::expect_equal(whep::soc_rate_modifier_amg(-1e-6, 0), 0)
+  at_zero <- whep::soc_rate_modifier_amg(0, 0)
+  exp_zero <- (25 / (1 + 24 * exp(0.120 * 15))) * (1 / 1.03)
+  testthat::expect_equal(at_zero, exp_zero, tolerance = 1e-12)
+  testthat::expect_gt(at_zero, 0)
+
+  # Temperature factor strictly increases on [0, 50] and stays in [0, 25).
+  t_seq <- c(0, 5, 15, 25, 40, 60)
+  ft <- whep:::.amg_temperature_factor(t_seq)
+  testthat::expect_true(all(ft > 0 & ft < 25))
+  testthat::expect_true(all(diff(ft) > 0))
+
+  # Moisture factor strictly increases with water balance and stays in (0, 1).
+  wb_seq <- c(-1000, -500, 0, 500, 1000)
+  fh <- whep:::.amg_moisture_factor(wb_seq)
+  testthat::expect_true(all(fh > 0 & fh < 1))
+  testthat::expect_true(all(diff(fh) > 0))
+
+  # Multi-step average ignores NA entries.
+  m1 <- whep::soc_rate_modifier_amg(10, -200)
+  m2 <- whep::soc_rate_modifier_amg(20, 200)
+  avg <- whep::soc_rate_modifier_amg(c(10, NA_real_, 20), c(-200, 0, 200))
+  testthat::expect_equal(avg, (m1 + m2) / 2, tolerance = 1e-12)
+})
+
+test_that("soc_rate_modifier_century obeys [0, 1] bounds, unimodal optimum, and NA handling", {
+  # Unimodal temperature curve peaks at 1 at 35 C and is strictly lower on both sides.
+  t_grid <- c(-20, 0, 15, 25, 35, 40, 44, 45, 55)
+  tf <- whep:::.century_temperature_factor(t_grid)
+  testthat::expect_true(all(is.finite(tf) & tf >= 0 & tf <= 1))
+  testthat::expect_equal(tf[t_grid == 35], 1, tolerance = 1e-12)
+  testthat::expect_lt(tf[t_grid == 25], 1)
+  testthat::expect_lt(tf[t_grid == 40], 1)
+  testthat::expect_equal(tf[t_grid >= 45], c(0, 0))
+
+  # Zero precipitation gives moisture factor 1 / (1 + 30) = 1/31.
+  dry0 <- whep::soc_rate_modifier_century(35, precip_mm = 0, pet_mm = 50)
+  testthat::expect_equal(dry0, 1 / 31, tolerance = 1e-12)
+
+  # Universal [0, 1] bound over a temperature x precip grid.
+  grid <- tidyr::expand_grid(
+    temp_c = c(-15, 5, 20, 35, 44, 50),
+    precip_mm = c(0, 20, 80, 300),
+    pet_mm = c(10, 100)
+  )
+  mods <- purrr::pmap_dbl(
+    grid,
+    \(temp_c, precip_mm, pet_mm) {
+      whep::soc_rate_modifier_century(temp_c, precip_mm, pet_mm)
+    }
+  )
+  testthat::expect_true(all(is.finite(mods) & mods >= 0 & mods <= 1))
+
+  # Multi-month mean with NA skipping.
+  c1 <- whep::soc_rate_modifier_century(20, 40, 60)
+  c2 <- whep::soc_rate_modifier_century(30, 80, 60)
+  c_avg <- whep::soc_rate_modifier_century(
+    c(20, NA_real_, 30),
+    c(40, 50, 80),
+    c(60, 60, 60)
+  )
+  testthat::expect_equal(c_avg, (c1 + c2) / 2, tolerance = 1e-12)
+})
+
+test_that("soc_rate_modifier_lpjml stays in [0, 1] across boundaries and extreme inputs", {
+  # Exact -15 C lower cutoff: -15 is positive, -15.01 is zero.
+  testthat::expect_gt(whep:::.lpjml_temperature_factor(-15), 0)
+  testthat::expect_equal(whep:::.lpjml_temperature_factor(-15.01), 0)
+
+  # Waterlogged saturation (theta = 1) matches Eq. 96 constant ~0.02344221.
+  testthat::expect_equal(
+    whep:::.lpjml_moisture_factor(1),
+    0.04021601 - 5.00505434 + 4.26937932 + 0.71890122,
+    tolerance = 1e-12
+  )
+
+  # Uncapped exact match at T = 10 C (g = 1) and theta = 0.5 (f < 1).
+  testthat::expect_equal(
+    whep::soc_rate_modifier_lpjml(10, 0.5),
+    whep:::.lpjml_moisture_factor(0.5),
+    tolerance = 1e-12
+  )
+
+  # Oversaturated theta > 1 produces negative cubic clamped to 0.
+  testthat::expect_lt(whep:::.lpjml_moisture_factor(1.2), 0)
+  testthat::expect_equal(whep::soc_rate_modifier_lpjml(20, 1.2), 0)
+
+  # Universal [0, 1] invariant over extreme grid and NA skipping.
+  grid <- tidyr::expand_grid(
+    temp_soil_c = c(-30, -15.01, -15, 0, 10, 25, 40, 80),
+    theta = c(0, 0.25, 0.64, 1.0, 1.2)
+  )
+  vals <- purrr::pmap_dbl(
+    grid,
+    \(temp_soil_c, theta) whep::soc_rate_modifier_lpjml(temp_soil_c, theta)
+  )
+  testthat::expect_true(all(is.finite(vals) & vals >= 0 & vals <= 1))
+
+  m1 <- whep::soc_rate_modifier_lpjml(5, 0.4)
+  m2 <- whep::soc_rate_modifier_lpjml(10, 0.5)
+  testthat::expect_equal(
+    whep::soc_rate_modifier_lpjml(c(5, NA_real_, 10), c(0.4, 0.5, 0.5)),
+    (m1 + m2) / 2,
+    tolerance = 1e-12
+  )
+})

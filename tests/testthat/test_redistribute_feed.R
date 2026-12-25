@@ -1014,3 +1014,645 @@ test_that("redistribute_feed preserves whep_restricted_tbl provenance across all
   out_pub <- whep::redistribute_feed(d, a)
   expect_identical(whep::whep_data_access(out_pub), "unknown")
 })
+
+test_that("redistribute_feed handles NA fixed_demand, bad eligibility label, empty tables, and zero rows", {
+  d_base <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "ESP",      "P1",           "Pigs",
+    2514L,          "cereals",   "high_quality", 40,          FALSE
+  )
+  a_base <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "ESP",      "P1",           2514L,
+    "cereals",   "high_quality", 40,          "provincial"
+  )
+
+  # NA in fixed_demand aborts loudly.
+  expect_error(
+    whep::redistribute_feed(
+      dplyr::mutate(d_base, fixed_demand = NA),
+      a_base
+    ),
+    "fixed_demand"
+  )
+
+  # Non-string feed_eligibility aborts; valid string stamps column verbatim.
+  expect_error(
+    whep::redistribute_feed(
+      d_base,
+      a_base,
+      options = list(feed_eligibility = 123)
+    ),
+    "feed_eligibility"
+  )
+  expect_error(
+    whep::redistribute_feed(
+      d_base,
+      a_base,
+      options = list(feed_eligibility = c("a", "b"))
+    ),
+    "feed_eligibility"
+  )
+  out_lbl <- whep::redistribute_feed(
+    d_base,
+    a_base,
+    options = list(feed_eligibility = "fao_ruminant")
+  )
+  expect_identical(unique(out_lbl$method_feed_eligibility), "fao_ruminant")
+
+  # Empty demand returns 0-row tibble with the locked 15-column schema.
+  out_empty_d <- whep::redistribute_feed(d_base[0L, ], a_base)
+  expect_identical(nrow(out_empty_d), 0L)
+  expect_named(
+    out_empty_d,
+    names(out_lbl),
+    ignore.order = TRUE
+  )
+
+  # Empty availability: variable mode returns 0 rows; fixed mode routes all
+  # unmet demand to the unlimited grassland sink.
+  out_empty_a_var <- whep::redistribute_feed(d_base, a_base[0L, ])
+  expect_identical(nrow(out_empty_a_var), 0L)
+  out_empty_a_fix <- whep::redistribute_feed(
+    dplyr::mutate(d_base, fixed_demand = TRUE),
+    a_base[0L, ]
+  )
+  expect_equal(sum(out_empty_a_fix$intake_dm_t), 40, tolerance = 1e-12)
+  expect_identical(out_empty_a_fix$hierarchy_level, "6_grassland_unlimited")
+
+  # Zero-demand row beside a matched sibling is preserved with scaling 0.
+  d_with_zero <- dplyr::bind_rows(
+    d_base,
+    dplyr::mutate(d_base, livestock_category = "Sheep", demand_dm_t = 0)
+  )
+  out_z <- whep::redistribute_feed(
+    d_with_zero,
+    a_base,
+    options = list(distribute_surplus = FALSE)
+  )
+  sheep <- out_z[out_z$livestock_category == "Sheep", ]
+  expect_identical(nrow(sheep), 1L)
+  expect_equal(sheep$intake_dm_t, 0)
+  expect_equal(sheep$scaling_factor, 0)
+
+  # .compute_scaling() marks demand=0 & intake>0 as NA_real_ and 0/0 as 0.
+  sc <- whep:::.compute_scaling(
+    tibble::tibble(demand_id = c(1L, 2L), intake_dm_t = c(5, 0)),
+    tibble::tibble(demand_id = c(1L, 2L), demand_dm_t = c(0, 0))
+  )
+  expect_true(is.na(sc[1L]))
+  expect_equal(sc[2L], 0)
+})
+
+test_that("preprocessing normalises blank territories, feed scales, and duplicate availability", {
+  # Blank territory -> "All_territories"; feed_avail missing territory matches;
+  # duplicate availability rows are summed rather than dropped; scale synonyms
+  # ("nacional", "IMPORT", "local", unknown) normalize cleanly.
+  expect_identical(
+    whep:::.normalise_feed_scale(
+      c("nacional", "IMPORT", "province", "LOCAL", "other", "other"),
+      c("p1", "p1", "p1", "p1", NA_character_, "p1")
+    ),
+    c(
+      "national",
+      "national",
+      "provincial",
+      "provincial",
+      "national",
+      "provincial"
+    )
+  )
+
+  d <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "",         "NA",           "Pigs",
+    2514L,          "cereals",   "high_quality", 75,          FALSE
+  )
+  a_no_terr <- tibble::tribble(
+    ~year, ~sub_territory, ~item_cbs_code, ~feed_group, ~feed_quality,
+    ~avail_dm_t, ~feed_scale,
+    2010L, "p1",           2514L,          "cereals",   "high_quality",
+    30,          "nacional",
+    2010L, "p2",           2514L,          "cereals",   "high_quality",
+    45,          "IMPORT"
+  )
+  out <- whep::redistribute_feed(
+    d,
+    a_no_terr,
+    options = list(distribute_surplus = FALSE)
+  )
+  expect_identical(unique(out$territory), "All_territories")
+  expect_true(all(is.na(out$sub_territory)))
+  expect_equal(sum(out$intake_dm_t), 75, tolerance = 1e-12)
+})
+
+test_that("hierarchy levels 1-3, multi-avail group sharing, release pass, and mixed mode work", {
+  # Level 1 (provincial before national), Level 2 (multi-item feed_group share),
+  # Level 3 (feed_quality sub), and variable-mode pool label 4_all_substitute.
+  d_var <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "T1",       "P1",           "Pigs",
+    2514L,          "cereals",   "high_quality", 30,          FALSE,
+    2010L, "T1",       "P1",           "Poultry",
+    2519L,          "cereals",   "high_quality", 40,          FALSE,
+    2010L, "T1",       "P1",           "Sheep",
+    2990L,          "pulses",    "high_quality", 20,          FALSE,
+    2010L, "T1",       "P1",           "Goats",
+    2991L,          "roots",     "low_quality",  15,          FALSE
+  )
+  a_var <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "T1",       "P1",           2514L,
+    "cereals",   "high_quality", 30,          "provincial",
+    2010L, "T1",       "P1",           2511L,
+    "cereals",   "high_quality", 25,          "provincial",
+    2010L, "T1",       "P1",           2513L,
+    "cereals",   "high_quality", 25,          "provincial",
+    2010L, "T1",       NA_character_,  2555L,
+    "oilcakes",  "high_quality", 35,          "national"
+  )
+  out_v <- whep::redistribute_feed(
+    d_var,
+    a_var,
+    options = list(distribute_surplus = FALSE)
+  )
+
+  # Pigs matched exact item 2514 at Level 1.
+  pigs <- out_v[out_v$livestock_category == "Pigs", ]
+  expect_identical(pigs$hierarchy_level, "1_item_exact")
+  expect_equal(pigs$intake_dm_t, 30, tolerance = 1e-12)
+
+  # Poultry matched feed_group "cereals" at Level 2, drawing 20 each from 2511 & 2513.
+  poul <- out_v[out_v$livestock_category == "Poultry", ]
+  expect_true(all(poul$hierarchy_level == "2_feed_group_sub"))
+  expect_equal(sort(poul$item_cbs_code), c(2511L, 2513L))
+  expect_equal(poul$intake_dm_t, c(20, 20), tolerance = 1e-12)
+
+  # Sheep matched feed_quality "high_quality" at Level 3.
+  sheep <- out_v[out_v$livestock_category == "Sheep", ]
+  expect_true(all(sheep$hierarchy_level == "3_feed_quality_sub"))
+  expect_equal(sum(sheep$intake_dm_t), 20, tolerance = 1e-12)
+
+  # Goats (low_quality, unmatched at levels 1-3) take 4_all_substitute in variable mode.
+  goats <- out_v[out_v$livestock_category == "Goats", ]
+  expect_true(all(goats$hierarchy_level == "4_all_substitute"))
+  expect_equal(sum(goats$intake_dm_t), 15, tolerance = 1e-12)
+
+  # Release pass trades leftover provincial non-grass across provinces, never grass.
+  d_rel <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "T1",       "P1",           "Cattle",
+    2999L,          "roots",     "residues",     50,          FALSE
+  )
+  a_rel <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "T1",       "P2",           2514L,
+    "cereals",   "low_quality",  20,          "provincial",
+    2010L, "T1",       "P2",           2555L,
+    "grass",     "grass",        100,         "provincial"
+  )
+  out_rel <- whep::redistribute_feed(
+    d_rel,
+    a_rel,
+    options = list(distribute_surplus = FALSE)
+  )
+  expect_equal(sum(out_rel$intake_dm_t), 20, tolerance = 1e-12)
+  expect_true(all(out_rel$item_cbs_code == 2514L))
+
+  # Mixed mode: fixed unmet demand uses grassland sink, variable unmet does not;
+  # distribute_surplus = TRUE pushes surplus only onto variable rows.
+  d_mix <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "T1",       "P1",           "Cattle",
+    2514L,          "cereals",   "high_quality", 60,          TRUE,
+    2010L, "T1",       "P1",           "Pigs",
+    2514L,          "cereals",   "high_quality", 40,          FALSE
+  )
+  a_short <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "T1",       NA_character_,  2514L,
+    "cereals",   "high_quality", 50,          "national"
+  )
+  out_mix_short <- whep::redistribute_feed(
+    d_mix,
+    a_short,
+    options = list(distribute_surplus = FALSE)
+  )
+  cattle_s <- out_mix_short[out_mix_short$livestock_category == "Cattle", ]
+  pigs_s <- out_mix_short[out_mix_short$livestock_category == "Pigs", ]
+  expect_equal(sum(cattle_s$intake_dm_t), 60, tolerance = 1e-12)
+  expect_true(any(cattle_s$hierarchy_level == "6_grassland_unlimited"))
+  expect_equal(sum(pigs_s$intake_dm_t), 20, tolerance = 1e-12)
+  expect_false(any(pigs_s$hierarchy_level == "6_grassland_unlimited"))
+
+  a_long <- dplyr::mutate(a_short, avail_dm_t = 200)
+  out_mix_long <- whep::redistribute_feed(
+    d_mix,
+    a_long,
+    options = list(distribute_surplus = TRUE)
+  )
+  expect_equal(
+    sum(out_mix_long$intake_dm_t[out_mix_long$livestock_category == "Cattle"]),
+    60,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sum(out_mix_long$intake_dm_t[out_mix_long$livestock_category == "Pigs"]),
+    140,
+    tolerance = 1e-12
+  )
+})
+
+test_that("zoot_fixed caps at multiplier * avail and handles uncapped / zoot-only demand", {
+  d_z <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "T1",       "P1",           "Calves",
+    2848L,          "milk",      "zoot_fixed",  100,          TRUE,
+    2010L, "T1",       "P2",           "Calves",
+    2848L,          "milk",      "zoot_fixed",  25,           TRUE,
+    2010L, "T1",       "P3",           "Calves",
+    2848L,          "milk",      "zoot_fixed",  40,           TRUE
+  )
+  a_z <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "T1",       "P1",           2848L,
+    "milk",      "zoot_fixed",  20,          "provincial",
+    2010L, "T1",       "P2",           2848L,
+    "milk",      "zoot_fixed",  20,          "provincial"
+  )
+
+  # Default multiplier = 3: P1 capped at 60, P2 keeps 25 (< 60), P3 uncapped (40).
+  out_3 <- whep::redistribute_feed(d_z, a_z)
+  expect_equal(out_3$intake_dm_t[out_3$sub_territory == "P1"], 60)
+  expect_equal(out_3$intake_dm_t[out_3$sub_territory == "P2"], 25)
+  expect_equal(out_3$intake_dm_t[out_3$sub_territory == "P3"], 40)
+
+  # Custom multiplier = 2: P1 capped at 40.
+  out_2 <- whep::redistribute_feed(
+    d_z,
+    a_z,
+    options = list(zoot_fixed_max_multiplier = 2)
+  )
+  expect_equal(out_2$intake_dm_t[out_2$sub_territory == "P1"], 40)
+})
+
+test_that(".apply_cap_ledger clamps over-cap buckets in quality-rank order and passes zoot_fixed through", {
+  # Bucket 1 (cap = 50): offered high_quality (30), low_quality (30), grass (30),
+  # plus zoot_fixed (20, bypasses cap). Bucket 2 (cap = 100): under cap (25).
+  rows <- tibble::tribble(
+    ~demand_id, ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~intake_dm_t,
+    ~hierarchy_level, ~requested_item, ~source_compartment, ~avail_id,
+    1L, 2010L, "T1", "P1", "Cattle", 2555L, "grass",   "grass",        30, "1_item_exact", 2555L, "P1", 3L,
+    1L, 2010L, "T1", "P1", "Cattle", 2514L, "cereals", "high_quality", 30, "1_item_exact", 2514L, "P1", 1L,
+    1L, 2010L, "T1", "P1", "Cattle", 2515L, "roots",   "low_quality",  30, "1_item_exact", 2515L, "P1", 2L,
+    1L, 2010L, "T1", "P1", "Cattle", 2848L, "milk",    "zoot_fixed",   20, "1_item_exact", 2848L, "P1", 4L,
+    2L, 2010L, "T1", "P2", "Pigs",   2514L, "cereals", "high_quality", 25, "1_item_exact", 2514L, "P2", 5L
+  )
+  res <- whep:::.apply_cap_ledger(
+    cap_remaining = c(50, 100),
+    cap_pos_by_demand = c(1L, 2L),
+    rows = rows
+  )
+  out_r <- res$rows
+  b1_non_zoot <- out_r[
+    out_r$demand_id == 1L & out_r$feed_quality != "zoot_fixed",
+  ]
+  expect_equal(sum(b1_non_zoot$intake_dm_t), 50, tolerance = 1e-12)
+  expect_equal(
+    b1_non_zoot$intake_dm_t[b1_non_zoot$feed_quality == "high_quality"],
+    30,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    b1_non_zoot$intake_dm_t[b1_non_zoot$feed_quality == "low_quality"],
+    20,
+    tolerance = 1e-12
+  )
+  expect_false(any(b1_non_zoot$feed_quality == "grass"))
+  expect_equal(
+    out_r$intake_dm_t[out_r$feed_quality == "zoot_fixed"],
+    20,
+    tolerance = 1e-12
+  )
+  expect_equal(res$cap_remaining, c(0, 75), tolerance = 1e-12)
+})
+
+test_that(".reroute_excess_to_grass conserves intake in fixed mode and skips variable mode", {
+  result <- tibble::tribble(
+    ~demand_id, ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~intake_dm_t,
+    ~hierarchy_level, ~requested_item, ~source_compartment, ~avail_id,
+    1L, 2010L, "T1", "P1", "Cattle", 2555L, "grass", "grass", 60, "1_item_exact", 2555L, "P1", 1L,
+    2L, 2010L, "T1", "P1", "Sheep",  2555L, "grass", "grass", 40, "1_item_exact", 2555L, "P1", 1L
+  )
+  avail <- tibble::tibble(
+    year = 2010L,
+    territory = "T1",
+    item_cbs_code = 2555L,
+    feed_quality = "grass",
+    avail_dm_t = 50
+  )
+
+  # Variable mode leaves result untouched.
+  unchanged <- whep:::.reroute_excess_to_grass(result, avail, mode = "variable")
+  expect_identical(unchanged, result)
+
+  # Fixed mode caps finite item 2555 at 50 and moves 50 pro-rata to unlimited sink.
+  fixed <- whep:::.reroute_excess_to_grass(result, avail, mode = "fixed")
+  expect_equal(
+    sum(fixed$intake_dm_t[fixed$item_cbs_code %in% 2555L]),
+    50,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sum(fixed$intake_dm_t[fixed$hierarchy_level == "6_grassland_unlimited"]),
+    50,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sum(fixed$intake_dm_t[fixed$demand_id == 1L]),
+    60,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sum(fixed$intake_dm_t[fixed$demand_id == 2L]),
+    40,
+    tolerance = 1e-12
+  )
+})
+
+test_that("grass deficit cascade respects feed_exclusions and per-category maintenance_share tibble", {
+  # Cattle (100), Pigs (100), Sheep (50) all demand grass (fixed). Supply has
+  # 60 t of item 2105 (Straw), barred from Pigs. Cattle draws 60 t Straw at
+  # Level 5 and 40 t grass at Level 6; Pigs draw 100 t grass; Sheep draw 50 t
+  # grass (total 190 t). Capping grass at 95 t halves each grazer's pasture
+  # intake -> Cattle 80 t, Pigs 50 t, Sheep 25 t. Per-category maintenance_share
+  # flags Pigs (50 < 60), leaves Cattle (80 >= 75) and unlisted Sheep (25 >= 0).
+  d <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "T1",       "P1",           "Cattle",
+    NA_integer_,    NA_character_, "grass",     100,          TRUE,
+    2010L, "T1",       "P1",           "Pigs",
+    NA_integer_,    NA_character_, "grass",     100,          TRUE,
+    2010L, "T1",       "P1",           "Sheep",
+    NA_integer_,    NA_character_, "grass",      50,          TRUE
+  )
+  a <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "T1",       NA_character_,  2105L,
+    "Straw",     "residues",     60,          "national"
+  )
+  excl <- tibble::tribble(
+    ~livestock_category, ~item_cbs_code,
+    "Pigs",              2105L,
+    "Sheep",             2105L
+  )
+  ga <- tibble::tibble(year = 2010L, territory = "T1", grass_avail_dm_t = 95)
+  ms_tbl <- tibble::tribble(
+    ~livestock_category, ~maintenance_share,
+    "Cattle",            0.75,
+    "Pigs",              0.60
+  )
+  out <- whep::redistribute_feed(
+    d,
+    a,
+    options = list(
+      feed_exclusions = excl,
+      grass_availability = ga,
+      maintenance_share = ms_tbl,
+      distribute_surplus = FALSE
+    )
+  )
+  expect_equal(
+    sum(out$intake_dm_t[out$hierarchy_level == "6_grassland_unlimited"]),
+    95,
+    tolerance = 1e-12
+  )
+  expect_equal(.intake_by(out, "Pigs", 2105L), 0)
+  diag <- attr(out, "grass_deficit_diagnosis")
+  expect_s3_class(diag, "tbl_df")
+  expect_identical(diag$livestock_category, "Pigs")
+  expect_equal(diag$intake_dm_t, 50, tolerance = 1e-12)
+  expect_equal(diag$maintenance_dm_t, 60, tolerance = 1e-12)
+
+  # Direct verification of .net_barred_leftover inside .redistribute_grass_deficit.
+  res_two <- tibble::tribble(
+    ~demand_id, ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~intake_dm_t,
+    ~hierarchy_level, ~requested_item, ~source_compartment, ~avail_id,
+    1L, 2010L, "T1", "P1", "Cattle", NA_integer_, "grass", "grass", 50, "6_grassland_unlimited", NA_integer_, "P1", NA_integer_,
+    2L, 2010L, "T1", "P1", "Pigs",   NA_integer_, "grass", "grass", 50, "6_grassland_unlimited", NA_integer_, "P1", NA_integer_
+  )
+  def_two <- tibble::tribble(
+    ~demand_id, ~year, ~territory, ~sub_territory, ~livestock_category, ~reduction,
+    1L, 2010L, "T1", "P1", "Cattle", 50,
+    2L, 2010L, "T1", "P1", "Pigs",   50
+  )
+  live_a <- tibble::tibble(
+    year = 2010L,
+    territory = "T1",
+    item_cbs_code = 2105L,
+    feed_quality = "residues",
+    avail_remaining = 60
+  )
+  sub_out <- whep:::.redistribute_grass_deficit(
+    res_two,
+    def_two,
+    live_a,
+    exclusions = excl
+  )
+  sub_rows <- sub_out[sub_out$hierarchy_level == "7_grass_deficit_substitute", ]
+  expect_identical(sub_rows$livestock_category, "Cattle")
+  expect_equal(sub_rows$intake_dm_t, 30, tolerance = 1e-12)
+
+  # Empty diagnosis returns typed 0-row tibble.
+  empty_diag <- whep:::.grass_deficit_diagnosis(res_two[0L, ], d, ms_tbl)
+  expect_identical(nrow(empty_diag), 0L)
+  expect_named(
+    empty_diag,
+    c(
+      "demand_id",
+      "livestock_category",
+      "demand_dm_t",
+      "maintenance_dm_t",
+      "intake_dm_t"
+    )
+  )
+})
+
+test_that("max_intake_share handles empty caps, 0/1 bounds, and single-category non-grass reroute", {
+  d <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "T1",       "P1",           "Pigs",
+    2514L,          "cereals",   "high_quality", 60,          FALSE,
+    2010L, "T1",       "P1",           "Pigs",
+    2555L,          "grass",     "grass",        40,          FALSE
+  )
+  a <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "T1",       "P1",           2514L,
+    "cereals",   "high_quality", 60,          "provincial",
+    2010L, "T1",       "P1",           2555L,
+    "grass",     "grass",        40,          "provincial",
+    2010L, "T1",       "P1",           2515L,
+    "roots",     "low_quality",  25,          "provincial"
+  )
+
+  # Empty caps table and cap >= 1 leave allocation unchanged.
+  base <- whep::redistribute_feed(
+    d,
+    a,
+    options = list(distribute_surplus = FALSE)
+  )
+  empty_caps <- tibble::tibble(
+    livestock_category = character(),
+    var = character(),
+    var_value = character(),
+    max_intake_share = numeric()
+  )
+  expect_identical(
+    whep::redistribute_feed(
+      d,
+      a,
+      options = list(max_intake_share = empty_caps, distribute_surplus = FALSE)
+    ),
+    base
+  )
+  cap_one <- tibble::tibble(
+    livestock_category = "Pigs",
+    var = "item_cbs_code",
+    var_value = "2514",
+    max_intake_share = 1.5
+  )
+  expect_identical(
+    whep::redistribute_feed(
+      d,
+      a,
+      options = list(max_intake_share = cap_one, distribute_surplus = FALSE)
+    ),
+    base
+  )
+
+  # Zero cap on item 2514 eliminates it completely and reroutes 60 t to grass.
+  cap_zero <- tibble::tibble(
+    livestock_category = "Pigs",
+    var = "item_cbs_code",
+    var_value = "2514",
+    max_intake_share = 0
+  )
+  out_zero <- whep::redistribute_feed(
+    d,
+    a,
+    options = list(max_intake_share = cap_zero, distribute_surplus = FALSE)
+  )
+  expect_equal(.intake_by(out_zero, "Pigs", 2514L), 0)
+  expect_equal(sum(out_zero$intake_dm_t), 100, tolerance = 1e-12)
+
+  # Single grass-capped category reroutes freed DM from item 2514 into leftover
+  # non-grass item 2515 (capped at 25 t available; excess above 25 t dropped).
+  cap_ng <- tibble::tribble(
+    ~livestock_category, ~var,            ~var_value, ~max_intake_share,
+    "Pigs",              "item_cbs_code", "2514",     0.2,
+    "Pigs",              "feed_quality",  "grass",    0.5
+  )
+  out_ng <- whep::redistribute_feed(
+    d,
+    a,
+    options = list(max_intake_share = cap_ng, distribute_surplus = FALSE)
+  )
+  expect_equal(.intake_by(out_ng, "Pigs", 2514L), 10, tolerance = 1e-12)
+  expect_equal(.intake_by(out_ng, "Pigs", 2515L), 25, tolerance = 1e-12)
+  expect_lte(
+    .intake_by(out_ng, "Pigs", 2514L),
+    0.2 * sum(out_ng$intake_dm_t) + 1e-6
+  )
+})
+
+test_that("redistribute_feed conserves totals and passes pointblank schema on multi-year multi-territory inputs", {
+  skip_if_not_installed("pointblank")
+  d <- tidyr::expand_grid(
+    tibble::tribble(
+      ~territory, ~sub_territory, ~livestock_category,
+      ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t,
+      "ESP",      "P1",           "Pigs",
+      2514L,          "cereals",   "high_quality", 50,
+      "ESP",      "P2",           "Cattle",
+      2511L,          "cereals",   "high_quality", 80,
+      "FRA",      "Q1",           "Pigs",
+      2514L,          "cereals",   "high_quality", 60
+    ),
+    year = c(2009L, 2010L)
+  )
+  a <- tidyr::expand_grid(
+    tibble::tribble(
+      ~territory, ~sub_territory, ~item_cbs_code, ~feed_group, ~feed_quality,
+      ~avail_dm_t, ~feed_scale,
+      "ESP",      "P1",           2514L,          "cereals",   "high_quality",
+      40,          "provincial",
+      "ESP",      NA_character_,  2511L,          "cereals",   "high_quality",
+      150,         "national",
+      "FRA",      NA_character_,  2514L,          "cereals",   "high_quality",
+      90,          "national"
+    ),
+    year = c(2009L, 2010L)
+  )
+
+  # Variable mode with distribute_surplus = TRUE conserves 100% of availability.
+  out_var <- whep::redistribute_feed(
+    dplyr::mutate(d, fixed_demand = FALSE),
+    a,
+    options = list(distribute_surplus = TRUE)
+  )
+  expect_equal(sum(out_var$intake_dm_t), sum(a$avail_dm_t), tolerance = 1e-9)
+  by_item <- out_var |>
+    dplyr::summarise(
+      in_t = sum(.data$intake_dm_t),
+      .by = c("year", "territory", "item_cbs_code")
+    ) |>
+    dplyr::inner_join(
+      a |>
+        dplyr::summarise(
+          av_t = sum(.data$avail_dm_t),
+          .by = c("year", "territory", "item_cbs_code")
+        ),
+      by = c("year", "territory", "item_cbs_code")
+    )
+  expect_true(all(abs(by_item$in_t - by_item$av_t) < 1e-9))
+
+  out_var |>
+    pointblank::expect_col_exists(c(
+      "year",
+      "territory",
+      "livestock_category",
+      "intake_dm_t",
+      "scaling_factor",
+      "hierarchy_level",
+      "method_feed_eligibility"
+    )) |>
+    pointblank::expect_col_vals_gte("intake_dm_t", 0) |>
+    pointblank::expect_col_vals_not_null("hierarchy_level")
+
+  # Fixed mode satisfies 100% of demand for every row (scaling_factor == 1).
+  out_fix <- whep::redistribute_feed(
+    dplyr::mutate(d, fixed_demand = TRUE),
+    a
+  )
+  expect_equal(sum(out_fix$intake_dm_t), sum(d$demand_dm_t), tolerance = 1e-9)
+  expect_true(all(abs(out_fix$scaling_factor - 1) < 1e-9))
+})
