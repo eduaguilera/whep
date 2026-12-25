@@ -788,24 +788,30 @@ get_carcass_dressing_pct <- function(
   u <- stringr::str_trim(u_raw)
   mapped <- dplyr::case_when(
     is.na(u) ~ NA_character_,
-    stringr::str_detect(u, "(?i)cattle") ~ "Cattle",
-    stringr::str_detect(u, "(?i)buffalo") ~ "Buffaloes",
-    stringr::str_detect(u, "(?i)sheep") ~ "Sheep",
-    stringr::str_detect(u, "(?i)goat") ~ "Goats",
-    stringr::str_detect(u, "(?i)pig|swine|hog") ~ "Pigs",
-    stringr::str_detect(u, "(?i)chicken|broiler|layer|\\bhen\\b") ~ "Chicken",
-    stringr::str_detect(u, "(?i)duck") ~ "Ducks",
-    stringr::str_detect(u, "(?i)geese|goose") ~ "Geese",
-    stringr::str_detect(u, "(?i)turkey") ~ "Turkeys",
-    stringr::str_detect(u, "(?i)rabbit|hare") ~ "Rabbits",
-    stringr::str_detect(u, "(?i)camelid|llama|alpaca") ~ "Camelids, other",
-    stringr::str_detect(u, "(?i)camel") ~ "Camels",
-    stringr::str_detect(u, "(?i)horse") ~ "Horses",
-    stringr::str_detect(u, "(?i)^mules?\\b") &
-      !stringr::str_detect(u, "(?i)ass|donkey") ~ "Mules",
-    stringr::str_detect(u, "(?i)\\bass(es)?\\b|donkey") &
-      !stringr::str_detect(u, "(?i)mule") ~ "Asses",
-    stringr::str_detect(u, "(?i)rodent") ~ "Rodents, other",
+    stringr::str_detect(u, "(?i)\\bcattle\\b") ~ "Cattle",
+    stringr::str_detect(u, "(?i)\\bbuffalo(e?s)?\\b") ~ "Buffaloes",
+    stringr::str_detect(u, "(?i)\\bsheep\\b") ~ "Sheep",
+    stringr::str_detect(u, "(?i)\\bgoats?\\b") ~ "Goats",
+    stringr::str_detect(u, "(?i)\\b(pigs?|pigmeat|swine|hogs?)\\b") ~ "Pigs",
+    stringr::str_detect(
+      u,
+      "(?i)\\b(chickens?|broilers?|layers?|hens?)\\b"
+    ) ~ "Chicken",
+    stringr::str_detect(u, "(?i)\\bducks?\\b") ~ "Ducks",
+    stringr::str_detect(u, "(?i)\\b(geese|goose)\\b") ~ "Geese",
+    stringr::str_detect(u, "(?i)\\bturkeys?\\b") ~ "Turkeys",
+    stringr::str_detect(u, "(?i)\\b(rabbits?|hares?)\\b") ~ "Rabbits",
+    stringr::str_detect(
+      u,
+      "(?i)\\b(camelids?(_other)?|llamas?|alpacas?)\\b"
+    ) ~ "Camelids, other",
+    stringr::str_detect(u, "(?i)\\bcamels?\\b") ~ "Camels",
+    stringr::str_detect(u, "(?i)\\bhorses?\\b") ~ "Horses",
+    stringr::str_detect(u, "(?i)\\bmules?\\b") &
+      !stringr::str_detect(u, "(?i)\\b(ass(es)?|donkeys?)\\b") ~ "Mules",
+    stringr::str_detect(u, "(?i)\\b(ass(es)?|donkeys?)\\b") &
+      !stringr::str_detect(u, "(?i)\\bmules?\\b") ~ "Asses",
+    stringr::str_detect(u, "(?i)\\brodents?\\b") ~ "Rodents, other",
     .default = u
   )
   mapped[match(sc, u_raw)]
