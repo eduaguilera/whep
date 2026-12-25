@@ -850,6 +850,142 @@ testthat::test_that("stranded non-item nitrogen still aborts by default", {
   )
 })
 
+# whep#1914: a small non-zero stranded row must still abort under
+# method_unsupported = "abort" (and irreducible "reallocate") even when total
+# placed mass is large enough that relative diff falls under 1e-8.
+testthat::test_that("small non-zero stranded N aborts despite large global mass (#1914)", {
+  carbon_abort <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code, ~land_use,  ~year, ~area_ha, ~son_change_kgn_ha,
+    0.25, 50.25, .nbi_pol,     "Cropland", 2010L, 1e6,      1e4,
+    0.75, 50.25, .nbi_pol,     "Cropland", 2010L, 1,        10
+  )
+  data_abort <- list(
+    carbon_balance = carbon_abort,
+    ag_land_support = .nbi_ag_land_support()
+  )
+
+  err_abort <- testthat::expect_error(
+    suppressMessages(whep::build_n_inputs(
+      years = 2010L,
+      method_unsupported = "abort",
+      data = data_abort
+    )),
+    class = "whep_n_unallocated_non_item"
+  )
+  msg_abort <- cli::ansi_strip(paste(
+    rlang::cnd_message(err_abort, prefix = FALSE),
+    collapse = " "
+  ))
+  testthat::expect_match(msg_abort, "unallocated: 0.01 t N", fixed = TRUE)
+  testthat::expect_match(msg_abort, "1 source row sits on", fixed = TRUE)
+
+  # Irreducible polity under "reallocate" with 0.01 t N vs 1e7 t N placed.
+  carbon_real <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~land_use,  ~year, ~area_ha, ~son_change_kgn_ha,
+    0.25, 50.25, .nbi_pol,        "Cropland", 2010L, 1e6,      1e4,
+    0.75, 50.25, "ISL-1800-2025", "Cropland", 2010L, 1,        10
+  )
+  err_real <- testthat::expect_error(
+    suppressMessages(whep::build_n_inputs(
+      years = 2010L,
+      method_unsupported = "reallocate",
+      data = list(
+        carbon_balance = carbon_real,
+        ag_land_support = .nbi_ag_land_support()
+      )
+    )),
+    class = "whep_n_unallocated_non_item"
+  )
+  msg_real <- cli::ansi_strip(paste(
+    rlang::cnd_message(err_real, prefix = FALSE),
+    collapse = " "
+  ))
+  testthat::expect_match(msg_real, "unallocated: 0.01 t N", fixed = TRUE)
+})
+
+testthat::test_that("zero and NA unplaced rows stay harmless while placed mass still reconciles", {
+  zero_and_na <- dplyr::bind_rows(
+    whep:::.ni_empty(),
+    tibble::tribble(
+      ~lon, ~lat,  ~polity_code, ~year, ~fert_type, ~n_input_t,
+      0.25, 50.25, .nbi_pol,     2010L, "human",    1e7,
+      0.75, 50.25, .nbi_pol,     2010L, "human",    0,
+      0.75, 50.75, .nbi_pol,     2010L, "human",    NA_real_
+    ) |>
+      dplyr::mutate(
+        item_cbs_code = NA_integer_,
+        method_recycling_n = NA_character_,
+        method_synthetic = NA_character_
+      )
+  )
+  out <- suppressMessages(whep:::.ni_allocate_unattributed(
+    zero_and_na,
+    list(ag_land_support = .nbi_ag_land_support()),
+    method_unsupported = "abort"
+  ))
+  testthat::expect_equal(sum(out$n_input_t), 1e7, tolerance = 1e-8)
+
+  # A zero-mass unplaced row alongside a non-zero unplaced row still aborts
+  # and reports only the non-zero lost row.
+  mixed <- dplyr::bind_rows(
+    zero_and_na,
+    tibble::tibble(
+      lon = 1.25,
+      lat = 50.25,
+      polity_code = .nbi_pol,
+      item_cbs_code = NA_integer_,
+      year = 2010L,
+      fert_type = "som_mineralization",
+      n_input_t = 0.01,
+      method_recycling_n = NA_character_,
+      method_synthetic = NA_character_
+    )
+  )
+  err_mixed <- testthat::expect_error(
+    suppressMessages(whep:::.ni_allocate_unattributed(
+      mixed,
+      list(ag_land_support = .nbi_ag_land_support()),
+      method_unsupported = "abort"
+    )),
+    class = "whep_n_unallocated_non_item"
+  )
+  msg_mixed <- cli::ansi_strip(paste(
+    rlang::cnd_message(err_mixed, prefix = FALSE),
+    collapse = " "
+  ))
+  testthat::expect_match(msg_mixed, "unallocated: 0.01 t N", fixed = TRUE)
+  testthat::expect_match(msg_mixed, "1 source row sits on", fixed = TRUE)
+
+  # Even when every row is placed, a scaling mismatch in placement$rows aborts.
+  sourced <- tibble::tibble(
+    .source_row = 1L,
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = .nbi_pol,
+    year = 2010L,
+    fert_type = "human",
+    n_input_t = 100
+  )
+  corrupted <- list(
+    rows = tibble::tibble(n_input_t = 90),
+    placed = 1L
+  )
+  err_placed <- testthat::expect_error(
+    whep:::.ni_check_unallocated(
+      sourced,
+      corrupted,
+      .nbi_ag_land_support(),
+      "cropland_area"
+    ),
+    class = "whep_n_unallocated_non_item"
+  )
+  msg_placed <- cli::ansi_strip(paste(
+    rlang::cnd_message(err_placed, prefix = FALSE),
+    collapse = " "
+  ))
+  testthat::expect_match(msg_placed, "unallocated: 10 t N", fixed = TRUE)
+})
+
 testthat::test_that("reallocate places stranded nitrogen and conserves mass", {
   out <- whep:::.ni_allocate_unattributed(
     .nbi_stranded_inputs(),
