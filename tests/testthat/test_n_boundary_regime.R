@@ -464,3 +464,493 @@ testthat::test_that("zero-area unpressured units and empty parts keep exact shar
   testthat::expect_true(is.na(cells_out$cell_positive_overshoot_n_t[[1L]]))
   testthat::expect_null(attr(cells_out, ".internal.selfref"))
 })
+
+# ---- Offline mathematical invariants and edge cases ------------------------
+
+testthat::test_that("separate comparison satisfies subadditivity, partition, symmetry, and scale invariants", {
+  # Multi-cell fixture spanning 4 distinct regimes:
+  # - Cell 1 (0.25): rainfed negative depletion (-4 t), irrigated excess (+6 t)
+  # - Cell 2 (0.75): rainfed excess (+8 t), irrigated headroom (+0.5 t)
+  # - Cell 3 (1.25): both parts exceed allowance
+  # - Cell 4 (1.75): both parts within allowance
+  surplus <- tibble::tribble(
+    ~lon, ~lat, ~area_code, ~item_cbs_code, ~water_regime, ~area_ha, ~surplus_n_t,
+    0.25, 0.25, 1L,         2511L,          "rainfed",     50,       -4.0,
+    0.25, 0.25, 1L,         2511L,          "irrigated",   50,       6.0,
+    0.75, 0.25, 1L,         2511L,          "rainfed",     60,       8.0,
+    0.75, 0.25, 2L,         2513L,          "irrigated",   40,       0.5,
+    1.25, 0.25, 1L,         2511L,          "rainfed",     30,       4.0,
+    1.25, 0.25, 1L,         2511L,          "irrigated",   70,       9.0,
+    1.75, 0.25, 2L,         2513L,          "rainfed",     40,       0.5,
+    1.75, 0.25, 2L,         2513L,          "irrigated",   60,       1.0
+  ) |>
+    dplyr::mutate(
+      year = 2010L,
+      n_input_std_t = abs(.data$surplus_n_t) + 2
+    )
+  critical <- tibble::tibble(
+    lon = c(0.25, 0.75, 1.25, 1.75),
+    lat = 0.25,
+    value = c(50, 50, 50, 50),
+    source_area_ha = 100,
+    image_region = 11L,
+    critical_var = "critical_n_surplus",
+    critical_land_use = "ara",
+    critical_threshold = "mi",
+    critical_year = 2010L
+  )
+
+  netted <- whep::build_n_boundary_exceedance(
+    surplus = surplus,
+    critical = critical,
+    land_use = "ara",
+    resolution = "cell",
+    actual_year = 2010L,
+    critical_reference_year = 2010L,
+    regime_comparison = "netted"
+  )
+  separate <- whep::build_n_boundary_exceedance(
+    surplus = surplus,
+    critical = critical,
+    land_use = "ara",
+    resolution = "cell",
+    actual_year = 2010L,
+    critical_reference_year = 2010L,
+    regime_comparison = "separate"
+  )
+
+  # Non-netting inequality: separate overshoot >= netted overshoot everywhere.
+  testthat::expect_true(all(
+    separate$cell_positive_overshoot_n_t >=
+      netted$cell_positive_overshoot_n_t - 1e-12
+  ))
+  # Cell 1 specifically: netted actual = +2 <= 5 -> 0 overshoot; separate
+  # gives 0 (rainfed: -4 vs 2.5) + 3.5 (irrigated: 6 vs 2.5) = 3.5.
+  c1_net <- netted$cell_positive_overshoot_n_t[netted$lon == 0.25]
+  c1_sep <- separate$cell_positive_overshoot_n_t[separate$lon == 0.25]
+  testthat::expect_equal(c1_net, 0)
+  testthat::expect_equal(c1_sep, 3.5)
+
+  # Exact partition conservation on every valid cell.
+  testthat::expect_equal(
+    separate$rainfed_actual_n_t + separate$irrigated_actual_n_t,
+    separate$cell_actual_n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    separate$rainfed_critical_n_t + separate$irrigated_critical_n_t,
+    separate$cell_critical_n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    separate$rainfed_positive_overshoot_n_t +
+      separate$irrigated_positive_overshoot_n_t,
+    separate$cell_positive_overshoot_n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(separate$cell_actual_n_t, netted$cell_actual_n_t)
+  testthat::expect_equal(separate$cell_critical_n_t, netted$cell_critical_n_t)
+  testthat::expect_equal(
+    separate$cell_signed_margin_n_t,
+    netted$cell_signed_margin_n_t
+  )
+  testthat::expect_true(all(separate$rainfed_positive_overshoot_n_t >= 0))
+  testthat::expect_true(all(separate$irrigated_positive_overshoot_n_t >= 0))
+
+  # Scale homogeneity: multiplying area_ha by 3.7 leaves all shares and totals unchanged.
+  scaled_surp <- dplyr::mutate(surplus, area_ha = .data$area_ha * 3.7)
+  sep_scaled <- whep::build_n_boundary_exceedance(
+    surplus = scaled_surp,
+    critical = critical,
+    land_use = "ara",
+    resolution = "cell",
+    actual_year = 2010L,
+    critical_reference_year = 2010L,
+    regime_comparison = "separate"
+  )
+  testthat::expect_equal(sep_scaled, separate, tolerance = 1e-12)
+
+  # Row-permutation invariance.
+  shuf_surp <- surplus[rev(seq_len(nrow(surplus))), ]
+  sep_shuf <- whep::build_n_boundary_exceedance(
+    surplus = shuf_surp,
+    critical = critical,
+    land_use = "ara",
+    resolution = "cell",
+    actual_year = 2010L,
+    critical_reference_year = 2010L,
+    regime_comparison = "separate"
+  )
+  testthat::expect_equal(
+    dplyr::arrange(sep_shuf, .data$cell_id),
+    dplyr::arrange(separate, .data$cell_id),
+    tolerance = 1e-12
+  )
+
+  # Regime-label symmetry: swapping rainfed <-> irrigated swaps regime columns
+  # while keeping cell totals invariant.
+  swapped <- dplyr::mutate(
+    surplus,
+    water_regime = dplyr::if_else(
+      .data$water_regime == "rainfed",
+      "irrigated",
+      "rainfed"
+    )
+  )
+  sep_swap <- whep::build_n_boundary_exceedance(
+    surplus = swapped,
+    critical = critical,
+    land_use = "ara",
+    resolution = "cell",
+    actual_year = 2010L,
+    critical_reference_year = 2010L,
+    regime_comparison = "separate"
+  )
+  testthat::expect_equal(
+    sep_swap$cell_positive_overshoot_n_t,
+    separate$cell_positive_overshoot_n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sep_swap$rainfed_positive_overshoot_n_t,
+    separate$irrigated_positive_overshoot_n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sep_swap$irrigated_critical_n_t,
+    separate$rainfed_critical_n_t,
+    tolerance = 1e-12
+  )
+
+  # Grid, country, and image_region conservation with metric = "surplus" & "input".
+  grid_sep <- whep::build_n_boundary_exceedance(
+    surplus = surplus,
+    critical = critical,
+    land_use = "ara",
+    resolution = "grid",
+    actual_year = 2010L,
+    critical_reference_year = 2010L,
+    regime_comparison = "separate"
+  )
+  testthat::expect_equal(
+    sum(grid_sep$exceedance_n_t) +
+      sum(grid_sep$unallocated_positive_overshoot_n_t),
+    sum(separate$cell_positive_overshoot_n_t),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sum(grid_sep$critical_n_t) + sum(grid_sep$unallocated_critical_n_t),
+    sum(separate$cell_critical_n_t),
+    tolerance = 1e-12
+  )
+  reg_sep <- whep::build_n_boundary_exceedance(
+    surplus = surplus,
+    critical = critical,
+    land_use = "ara",
+    resolution = "image_region",
+    actual_year = 2010L,
+    critical_reference_year = 2010L,
+    regime_comparison = "separate"
+  )
+  testthat::expect_equal(
+    sum(reg_sep$exceedance_n_t),
+    sum(separate$cell_positive_overshoot_n_t),
+    tolerance = 1e-12
+  )
+
+  # metric = "input" end-to-end under regime_comparison = "separate".
+  crit_in <- dplyr::mutate(critical, critical_var = "critical_n_input")
+  surp_in <- dplyr::mutate(surplus, n_input_t = .data$n_input_std_t)
+  in_sep <- whep::build_n_boundary_exceedance(
+    surplus = surp_in,
+    critical = crit_in,
+    metric = "input",
+    land_use = "ara",
+    resolution = "cell",
+    actual_year = 2010L,
+    critical_reference_year = 2010L,
+    regime_comparison = "separate"
+  )
+  testthat::expect_equal(
+    in_sep$rainfed_actual_n_t + in_sep$irrigated_actual_n_t,
+    in_sep$cell_actual_n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    in_sep$rainfed_positive_overshoot_n_t +
+      in_sep$irrigated_positive_overshoot_n_t,
+    in_sep$cell_positive_overshoot_n_t,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("direct regime helpers cover validation, condition ratios, split empty/partial cells, and attribution", {
+  # .nbx_check_regime_rows(): 0-row missing vs present, invalid strings, netted bypass.
+  empty_no_reg <- tibble::tibble(cell_id = integer())
+  empty_with_reg <- tibble::tibble(
+    cell_id = integer(),
+    water_regime = character()
+  )
+  testthat::expect_error(
+    whep:::.nbx_check_regime_rows(empty_no_reg, "separate"),
+    class = "whep_nbx_regime_missing"
+  )
+  testthat::expect_true(
+    whep:::.nbx_check_regime_rows(empty_with_reg, "separate")
+  )
+  testthat::expect_true(whep:::.nbx_check_regime_rows(empty_no_reg, "netted"))
+  for (bad_reg in c("mixed", "", "Rainfed", NA_character_)) {
+    testthat::expect_error(
+      whep:::.nbx_check_regime_rows(
+        tibble::tibble(water_regime = bad_reg),
+        "separate"
+      ),
+      class = "whep_nbx_regime_bad"
+    )
+  }
+
+  # Invalid regime_comparison argument aborts at exported entry point.
+  testthat::expect_error(
+    .nbr_run("bogus"),
+    class = "rlang_error"
+  )
+
+  # .nbx_check_part_areas(): rejects NA, NaN, Inf, -Inf, and negative area.
+  for (bad_a in c(NA_real_, NaN, Inf, -Inf, -1e-6)) {
+    testthat::expect_error(
+      whep:::.nbx_check_part_areas(
+        tibble::tibble(cell_id = 1L, part_area_ha = bad_a)
+      ),
+      class = "whep_nbx_regime_area"
+    )
+  }
+
+  # .nbx_regime_rows(): no component, valid component, 0-row, and conflicting dup.
+  r_base <- tibble::tibble(
+    cell_id = c(1L, 1L),
+    polity_code = "ARM-1991-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    water_regime = c("rainfed", "irrigated")
+  )
+  act_nocomp <- tibble::tibble(
+    cell_id = 1L,
+    polity_code = "ARM-1991-2025",
+    item_cbs_code = 2511L,
+    year = 2010L
+  )
+  out_nc <- whep:::.nbx_regime_rows(r_base, act_nocomp)
+  testthat::expect_true(all(is.na(out_nc$boundary_component)))
+
+  act_comp <- dplyr::mutate(act_nocomp, boundary_component = "managed")
+  out_c <- whep:::.nbx_regime_rows(r_base, act_comp)
+  testthat::expect_identical(out_c$boundary_component, c("managed", "managed"))
+  testthat::expect_identical(
+    nrow(whep:::.nbx_regime_rows(r_base[0L, ], act_comp)),
+    0L
+  )
+
+  act_conflict <- tibble::tibble(
+    cell_id = c(1L, 1L),
+    polity_code = "ARM-1991-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    boundary_component = c("managed", "extensive")
+  )
+  testthat::expect_error(
+    whep:::.nbx_regime_rows(r_base, act_conflict)
+  )
+
+  # .nbx_regime_parts(): non-valid cells -> empty; condition ratio with opposite
+  # signs; negative-only single pressured zero-area part; mixed zero-area + positive.
+  cells_bad <- tibble::tibble(
+    cell_id = c(1L, 2L),
+    year = 2010L,
+    coverage_state = c("no_rate", NA_character_),
+    cell_critical_n_t = c(NA_real_, NA_real_)
+  )
+  rows_any <- tibble::tibble(
+    cell_id = 1L,
+    year = 2010L,
+    boundary_component = NA_character_,
+    water_regime = "rainfed",
+    actual_n_t = 3,
+    area_ha = 10
+  )
+  testthat::expect_identical(
+    nrow(whep:::.nbx_regime_parts(rows_any, cells_bad, split = FALSE)),
+    0L
+  )
+  # Rows only in non-valid cell while another cell is valid -> !any(keep) branch.
+  cells_other <- tibble::tibble(
+    cell_id = 99L,
+    year = 2010L,
+    coverage_state = "valid",
+    cell_critical_n_t = 5
+  )
+  testthat::expect_identical(
+    nrow(whep:::.nbx_regime_parts(rows_any, cells_other, split = FALSE)),
+    0L
+  )
+
+  # Opposite-sign crop rows inside same rainfed part -> condition ratio = 4/8 = 0.5;
+  # Cell 2: zero-area unit with single negative pressured irrigated row -> share = 1;
+  # Cell 3: zero-area rainfed pressured (+4) + positive-area irrigated (20 ha) -> share 0/1.
+  rows_multi <- tibble::tribble(
+    ~cell_id, ~year, ~boundary_component, ~water_regime, ~actual_n_t, ~area_ha,
+    1L,       2010L, NA_character_,       "rainfed",     6.0,         10,
+    1L,       2010L, NA_character_,       "rainfed",     -2.0,        10,
+    1L,       2010L, NA_character_,       "irrigated",   0.0,         20,
+    2L,       2010L, NA_character_,       "rainfed",     0.0,         0,
+    2L,       2010L, NA_character_,       "irrigated",   -3.0,        0,
+    3L,       2010L, NA_character_,       "rainfed",     4.0,         0,
+    3L,       2010L, NA_character_,       "irrigated",   1.0,         20
+  )
+  cells_multi <- tibble::tibble(
+    cell_id = c(1L, 2L, 3L),
+    year = 2010L,
+    coverage_state = "valid",
+    cell_critical_n_t = c(10, 5, 5)
+  )
+  parts_m <- whep:::.nbx_regime_parts(rows_multi, cells_multi, split = FALSE)
+  # Share sums to 1 per unit and lies in [0, 1].
+  share_sums <- parts_m |>
+    dplyr::summarise(s = sum(.data$part_share), .by = "cell_id")
+  testthat::expect_equal(share_sums$s, c(1, 1, 1), tolerance = 1e-12)
+  testthat::expect_true(all(parts_m$part_share >= 0 & parts_m$part_share <= 1))
+
+  c1_rf <- dplyr::filter(
+    parts_m,
+    .data$cell_id == 1L,
+    .data$water_regime == "rainfed"
+  )
+  testthat::expect_equal(c1_rf$part_actual_n_t, 4.0)
+  testthat::expect_equal(c1_rf$part_condition_ratio, 0.5)
+  c2_ir <- dplyr::filter(
+    parts_m,
+    .data$cell_id == 2L,
+    .data$water_regime == "irrigated"
+  )
+  testthat::expect_equal(c2_ir$part_share, 1)
+  testthat::expect_equal(c2_ir$part_critical_n_t, 5)
+  c3_rf <- dplyr::filter(
+    parts_m,
+    .data$cell_id == 3L,
+    .data$water_regime == "rainfed"
+  )
+  testthat::expect_equal(c3_rf$part_share, 0)
+  testthat::expect_equal(c3_rf$part_positive_overshoot_n_t, 4)
+
+  # .nbx_regime_cells() with split = TRUE: empty parts and partial components.
+  split_cells <- tibble::tibble(
+    cell_id = c(1L, 2L),
+    year = 2010L,
+    coverage_state = c("valid", "no_rate"),
+    use_managed = c(TRUE, FALSE),
+    use_extensive = c(TRUE, FALSE),
+    managed_coverage_state = c("valid", "no_rate"),
+    extensive_coverage_state = c("valid", "no_rate"),
+    managed_critical_n_t = c(5, NA_real_),
+    extensive_critical_n_t = c(4, NA_real_),
+    managed_positive_overshoot_n_t = c(2, NA_real_),
+    extensive_positive_overshoot_n_t = c(1.5, NA_real_),
+    cell_positive_overshoot_n_t = c(3.5, NA_real_)
+  )
+  out_split_empty <- whep:::.nbx_regime_cells(
+    split_cells,
+    whep:::.nbrp_empty_regime_parts(),
+    split = TRUE
+  )
+  testthat::expect_equal(
+    out_split_empty$cell_positive_overshoot_n_t,
+    c(3.5, NA_real_)
+  )
+  testthat::expect_equal(out_split_empty$rainfed_actual_n_t, c(0, NA_real_))
+
+  # Managed has parts (overshoot 6), extensive has none (keeps its own 1.5).
+  m_only_parts <- whep:::.nbx_regime_parts(
+    tibble::tibble(
+      cell_id = 1L,
+      year = 2010L,
+      boundary_component = "managed",
+      water_regime = "irrigated",
+      actual_n_t = 11,
+      area_ha = 10
+    ),
+    split_cells,
+    split = TRUE
+  )
+  out_split_part <- whep:::.nbx_regime_cells(
+    split_cells,
+    m_only_parts,
+    split = TRUE
+  )
+  testthat::expect_equal(
+    out_split_part$managed_positive_overshoot_n_t,
+    c(6, NA_real_)
+  )
+  testthat::expect_equal(
+    out_split_part$extensive_positive_overshoot_n_t,
+    c(1.5, NA_real_)
+  )
+  testthat::expect_equal(
+    out_split_part$cell_positive_overshoot_n_t,
+    c(7.5, NA_real_)
+  )
+
+  # 0-row cells in .nbx_regime_cells() and .nbx_no_regime_cols().
+  out_cells0 <- whep:::.nbx_regime_cells(
+    split_cells[0L, ],
+    whep:::.nbrp_empty_regime_parts(),
+    split = TRUE
+  )
+  testthat::expect_identical(nrow(out_cells0), 0L)
+  testthat::expect_true(all(
+    whep:::.nbx_regime_output_cols() %in% names(out_cells0)
+  ))
+  no_reg0 <- whep:::.nbx_no_regime_cols(tibble::tibble(cell_id = integer()))
+  testthat::expect_identical(nrow(no_reg0), 0L)
+  testthat::expect_true(all(
+    whep:::.nbx_regime_output_cols() %in% names(no_reg0)
+  ))
+
+  # .nbx_attribution_parts() (NULL, valid parts, dup parts) and .nbx_regime_grid_cols().
+  x_attr <- tibble::tibble(
+    cell_id = c(1L, 1L),
+    year = 2010L,
+    boundary_component = NA_character_,
+    water_regime = c("rainfed", NA_character_),
+    unit_actual_n_t = c(5, 5),
+    unit_critical_n_t = c(3, 3),
+    unit_signed_margin_n_t = c(2, 2),
+    unit_positive_overshoot_n_t = c(2, 2),
+    unit_condition_ratio = c(1, 1)
+  )
+  attr_null <- whep:::.nbx_attribution_parts(x_attr, NULL) |>
+    whep:::.nbx_regime_grid_cols()
+  testthat::expect_equal(attr_null$part_actual_n_t, c(5, 5))
+  testthat::expect_equal(attr_null$regime_actual_n_t, c(5, NA_real_))
+  testthat::expect_equal(
+    attr_null$regime_positive_overshoot_n_t,
+    c(2, NA_real_)
+  )
+
+  dup_parts <- dplyr::bind_rows(parts_m[1L, ], parts_m[1L, ])
+  testthat::expect_error(
+    whep:::.nbx_attribution_parts(x_attr, dup_parts)
+  )
+
+  # data.table surplus parity and restricted provenance at resolution = "grid".
+  surp_dt <- data.table::as.data.table(.nbr_surplus())
+  testthat::expect_equal(
+    .nbr_run("separate", "cell", surplus = surp_dt),
+    .nbr_run("separate", "cell")
+  )
+  surp_r <- whep::whep_carry_access(
+    dplyr::mutate(.nbr_surplus(), data_access = "restricted")
+  )
+  surp_r$data_access <- NULL
+  grid_r <- .nbr_run("separate", "grid", surplus = surp_r)
+  testthat::expect_identical(whep::whep_data_access(grid_r), "restricted")
+  testthat::expect_null(attr(grid_r, ".internal.selfref"))
+})
