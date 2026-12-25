@@ -576,3 +576,440 @@ testthat::test_that("vectorized stock vintage handles variable lengths and carri
     )
   }
 })
+
+# Universal algebraic invariants, monotonicity, and symmetries -----------------
+
+testthat::test_that("multi-series panels satisfy mass, pool, leak, rollup, and total-fp invariants", {
+  panel <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~year, ~stock_addition, ~stock_withdrawal, ~unit_intensity, ~other_fd,
+    "ESP-1800-2025", 2511L,          2000L, 20,              5,                 2.5,             100,
+    "ESP-1800-2025", 2511L,          2001L, 15,              0,                 2.0,             110,
+    "ESP-1800-2025", 2511L,          2002L, 0,               25,                1.5,             95,
+    "ESP-1800-2025", 2511L,          2003L, 8,               18,                1.0,             5,
+    "ESP-1800-2025", 2514L,          2000L, 0,               12,                3.0,             40,
+    "ESP-1800-2025", 2514L,          2002L, 10,              4,                 1.2,             60,
+    "FRA-1871-2025", 2511L,          2001L, 30,              0,                 0.8,             200,
+    "FRA-1871-2025", 2511L,          2003L, 0,               30,                1.6,             220,
+    "DEU-1990-2025", 2513L,          2000L, 0,               0,                 0.5,             80
+  )
+
+  for (meth in c("fifo", "weighted_avg")) {
+    for (ini in c("first_year", "withdrawal_year")) {
+      res <- whep::diagnose_stock_vintage_footprint(
+        panel,
+        method = meth,
+        initial_intensity = ini
+      )
+      s <- res$series
+
+      # Non-negativity of pool states, additions, withdrawals, and deficits
+      testthat::expect_true(all(s$closing_stock_qty >= 0))
+      testthat::expect_true(all(s$closing_stock_fp >= 0))
+      testthat::expect_true(all(s$tracked_withdrawal_qty >= 0))
+      testthat::expect_true(all(s$opening_deficit_qty >= 0))
+      testthat::expect_true(all(s$opening_deficit_fp >= 0))
+      testthat::expect_true(all(s$vintaged_addition_fp >= 0))
+      testthat::expect_true(all(s$vintaged_withdrawal_fp >= 0))
+
+      # Withdrawal partition and exact row-level leak identity
+      testthat::expect_equal(
+        s$tracked_withdrawal_qty + s$opening_deficit_qty,
+        s$stock_withdrawal,
+        tolerance = 1e-12
+      )
+      has_wd <- s$stock_withdrawal > 0
+      testthat::expect_true(all(is.na(s$vintage_withdrawal_intensity[!has_wd])))
+      testthat::expect_equal(
+        s$stock_non_conservation[!has_wd],
+        rep(0, sum(!has_wd)),
+        tolerance = 1e-12
+      )
+      testthat::expect_equal(
+        s$stock_non_conservation[has_wd],
+        s$stock_withdrawal[has_wd] *
+          (s$vintage_withdrawal_intensity[has_wd] - s$unit_intensity[has_wd]),
+        tolerance = 1e-12
+      )
+
+      # Step-by-step mass and embodied-footprint transitions per series
+      grp_ids <- paste(s$polity_code, s$item_cbs_code, sep = "::")
+      for (g in unique(grp_ids)) {
+        sub <- s[grp_ids == g, , drop = FALSE]
+        m <- nrow(sub)
+        prev_q <- c(0, sub$closing_stock_qty[-m])
+        prev_f <- c(0, sub$closing_stock_fp[-m])
+        testthat::expect_equal(
+          sub$closing_stock_qty,
+          prev_q + sub$stock_addition - sub$tracked_withdrawal_qty,
+          tolerance = 1e-12
+        )
+        testthat::expect_equal(
+          sub$closing_stock_fp,
+          prev_f +
+            sub$vintaged_addition_fp -
+            (sub$vintaged_withdrawal_fp - sub$opening_deficit_fp),
+          tolerance = 1e-12
+        )
+        # Series mass balance and bounded vintage withdrawal intensity
+        testthat::expect_equal(
+          sum(sub$stock_addition) - sum(sub$stock_withdrawal),
+          sub$closing_stock_qty[m] - sum(sub$opening_deficit_qty),
+          tolerance = 1e-12
+        )
+        testthat::expect_equal(
+          sum(sub$vintaged_net_stock_fp),
+          sub$closing_stock_fp[m] - sum(sub$opening_deficit_fp),
+          tolerance = 1e-12
+        )
+        wd_u <- sub$vintage_withdrawal_intensity[sub$stock_withdrawal > 0]
+        if (length(wd_u) > 0L) {
+          testthat::expect_true(all(wd_u >= min(sub$unit_intensity) - 1e-12))
+          testthat::expect_true(all(wd_u <= max(sub$unit_intensity) + 1e-12))
+        }
+      }
+
+      # Total footprint conservation identity and summary/by_item/negative_fd rollups
+      testthat::expect_equal(
+        res$summary$cum_total_fp_vintaged,
+        res$summary$cum_total_fp_current -
+          res$summary$closing_stock_fp +
+          res$summary$opening_deficit_fp,
+        tolerance = 1e-12
+      )
+      testthat::expect_equal(
+        sum(res$by_item$total_stock_addition),
+        res$summary$total_stock_addition,
+        tolerance = 1e-12
+      )
+      testthat::expect_equal(
+        sum(res$by_item$closing_stock_fp),
+        res$summary$closing_stock_fp,
+        tolerance = 1e-12
+      )
+      testthat::expect_equal(
+        sum(res$by_item$cum_stock_non_conservation),
+        res$summary$cum_stock_non_conservation,
+        tolerance = 1e-12
+      )
+      testthat::expect_equal(
+        sum(res$by_item$n_negative_stock_fd),
+        res$summary$n_negative_stock_fd
+      )
+      testthat::expect_equal(
+        sum(res$negative_fd$n_rows),
+        res$summary$n_rows
+      )
+      testthat::expect_equal(
+        sum(res$negative_fd$n_negative_stock_fd),
+        res$summary$n_negative_stock_fd
+      )
+      testthat::expect_equal(
+        sum(res$negative_fd$n_negative_total_fp),
+        res$summary$n_negative_total_fp
+      )
+    }
+  }
+})
+
+testthat::test_that("FIFO vs weighted_avg ordering matches monotonic intensity trends", {
+  dec_panel <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~year, ~stock_addition, ~stock_withdrawal, ~unit_intensity,
+    "ESP-1800-2025", 2511L,          2001L, 10,              0,                 3.0,
+    "ESP-1800-2025", 2511L,          2002L, 10,              0,                 2.0,
+    "ESP-1800-2025", 2511L,          2003L, 10,              0,                 1.0,
+    "ESP-1800-2025", 2511L,          2004L, 0,               15,                0.5
+  )
+  fifo_dec <- whep::diagnose_stock_vintage_footprint(dec_panel, method = "fifo")
+  wavg_dec <- whep::diagnose_stock_vintage_footprint(
+    dec_panel,
+    method = "weighted_avg"
+  )
+  testthat::expect_gt(
+    fifo_dec$series$vintaged_withdrawal_fp[4L],
+    wavg_dec$series$vintaged_withdrawal_fp[4L]
+  )
+  testthat::expect_lt(
+    fifo_dec$series$closing_stock_fp[4L],
+    wavg_dec$series$closing_stock_fp[4L]
+  )
+
+  # Reversed (increasing) intensity flips the FIFO vs weighted_avg inequality
+  inc_panel <- dplyr::mutate(dec_panel, unit_intensity = c(1.0, 2.0, 3.0, 4.0))
+  fifo_inc <- whep::diagnose_stock_vintage_footprint(inc_panel, method = "fifo")
+  wavg_inc <- whep::diagnose_stock_vintage_footprint(
+    inc_panel,
+    method = "weighted_avg"
+  )
+  testthat::expect_lt(
+    fifo_inc$series$vintaged_withdrawal_fp[4L],
+    wavg_inc$series$vintaged_withdrawal_fp[4L]
+  )
+  testthat::expect_gt(
+    fifo_inc$series$closing_stock_fp[4L],
+    wavg_inc$series$closing_stock_fp[4L]
+  )
+})
+
+testthat::test_that("stock vintage obeys permutation invariance, scale homogeneity, series independence, and fp cancellation", {
+  panel <- .fsv_stacked_vintages_panel() |>
+    dplyr::bind_rows(
+      tibble::tribble(
+        ~polity_code,    ~item_cbs_code, ~year, ~stock_addition, ~stock_withdrawal, ~unit_intensity, ~other_fd,
+        "ESP-1800-2025", 2514L,          2001L, 0,               6,                 1.8,             30,
+        "ESP-1800-2025", 2514L,          2002L, 8,               2,                 1.2,             40
+      )
+    )
+
+  for (meth in c("fifo", "weighted_avg")) {
+    ref <- whep::diagnose_stock_vintage_footprint(panel, method = meth)
+
+    # Permutation invariance across all 4 tables
+    perm <- whep::diagnose_stock_vintage_footprint(
+      panel[c(5L, 2L, 4L, 1L, 3L), , drop = FALSE],
+      method = meth
+    )
+    testthat::expect_identical(perm, ref)
+
+    # Intensity scaling by c = 3.5 scales all footprints and keeps ratios invariant
+    c_scale <- 3.5
+    sc_u <- whep::diagnose_stock_vintage_footprint(
+      dplyr::mutate(panel, unit_intensity = .data$unit_intensity * c_scale),
+      method = meth
+    )
+    testthat::expect_equal(
+      sc_u$series$vintaged_net_stock_fp,
+      ref$series$vintaged_net_stock_fp * c_scale,
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(
+      sc_u$series$closing_stock_qty,
+      ref$series$closing_stock_qty,
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(
+      sc_u$summary$rel_non_conservation_fp,
+      ref$summary$rel_non_conservation_fp,
+      tolerance = 1e-12
+    )
+
+    # Quantity scaling by k = 2.5 scales flows & footprints, preserves vintage intensity
+    k_scale <- 2.5
+    sc_q <- whep::diagnose_stock_vintage_footprint(
+      dplyr::mutate(
+        panel,
+        stock_addition = .data$stock_addition * k_scale,
+        stock_withdrawal = .data$stock_withdrawal * k_scale,
+        other_fd = .data$other_fd * k_scale
+      ),
+      method = meth
+    )
+    testthat::expect_equal(
+      sc_q$series$vintage_withdrawal_intensity,
+      ref$series$vintage_withdrawal_intensity,
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(
+      sc_q$series$stock_non_conservation,
+      ref$series$stock_non_conservation * k_scale,
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(
+      sc_q$summary$rel_non_conservation_fp,
+      ref$summary$rel_non_conservation_fp,
+      tolerance = 1e-12
+    )
+
+    # Series independence: subset FRA rows match standalone FRA run identically
+    fra_only <- whep::diagnose_stock_vintage_footprint(
+      .fsv_stacked_vintages_panel(),
+      method = meth
+    )
+    fra_from_multi <- ref$series[
+      ref$series$polity_code == "FRA-1871-2025",
+      ,
+      drop = FALSE
+    ]
+    testthat::expect_equal(fra_from_multi, fra_only$series, tolerance = 1e-12)
+  }
+
+  # Floating-point 0.1 + 0.2 withdrawn as 0.3 closes cleanly within tolerance
+  fp_panel <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~year, ~stock_addition, ~stock_withdrawal, ~unit_intensity,
+    "ESP-1800-2025", 2511L,          2001L, 0.1,             0,                 10,
+    "ESP-1800-2025", 2511L,          2002L, 0.2,             0,                 20,
+    "ESP-1800-2025", 2511L,          2003L, 0,               0.3,               5
+  )
+  for (meth in c("fifo", "weighted_avg")) {
+    r_fp <- whep::diagnose_stock_vintage_footprint(fp_panel, method = meth)
+    testthat::expect_true(r_fp$summary$is_closed_cycle)
+    testthat::expect_lte(abs(r_fp$summary$conservation_residual), 1e-12)
+  }
+})
+
+# Edge cases, data.table parity, optional columns, and full abort coverage -----
+
+testthat::test_that("single-row, zero, total_footprint_current-only, and data.table inputs behave cleanly", {
+  # Single-row all-zero panel
+  zero_row <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~year, ~stock_addition, ~stock_withdrawal, ~unit_intensity,
+    "ESP-1800-2025", 2511L,          2015L, 0,               0,                 0
+  )
+  r_zero <- whep::diagnose_stock_vintage_footprint(zero_row)
+  testthat::expect_true(r_zero$summary$is_closed_cycle)
+  testthat::expect_identical(r_zero$summary$n_rows, 1L)
+  testthat::expect_identical(r_zero$summary$n_negative_stock_fd, 0L)
+  testthat::expect_true(is.na(r_zero$summary$cum_total_fp_current))
+  testthat::expect_true(is.na(r_zero$summary$n_negative_total_fp))
+  testthat::expect_true(is.na(r_zero$negative_fd$n_negative_total_fd))
+  testthat::expect_equal(r_zero$summary$max_abs_annual_non_cons, 0)
+
+  # Single-row simultaneous equal add and withdraw is a closed cycle
+  eq_row <- dplyr::mutate(
+    zero_row,
+    stock_addition = 5,
+    stock_withdrawal = 5,
+    unit_intensity = 2.0
+  )
+  r_eq <- whep::diagnose_stock_vintage_footprint(eq_row)
+  testthat::expect_true(r_eq$summary$is_closed_cycle)
+  testthat::expect_equal(r_eq$series$tracked_withdrawal_qty, 5)
+  testthat::expect_equal(r_eq$series$opening_deficit_qty, 0)
+  testthat::expect_equal(r_eq$series$stock_non_conservation, 0)
+
+  # total_footprint_current supplied WITHOUT other_fd, and all-negative years
+  tfp_only <- dplyr::select(.fsv_closed_cycle_panel(), -"other_fd") |>
+    dplyr::mutate(total_footprint_current = c(-10, -20))
+  r_tfp <- whep::diagnose_stock_vintage_footprint(tfp_only)
+  testthat::expect_true(all(is.na(r_tfp$series$net_fd_qty)))
+  testthat::expect_true(all(!r_tfp$series$is_negative_total_fd))
+  testthat::expect_true(all(r_tfp$series$is_negative_total_fp))
+  testthat::expect_true(all(is.na(r_tfp$negative_fd$n_negative_total_fd)))
+  testthat::expect_identical(r_tfp$negative_fd$n_negative_total_fp, c(1L, 1L))
+  # Non-positive annual/cumulative total_fp_current gives NA ratios, never Inf/NaN
+  testthat::expect_true(is.na(r_tfp$summary$rel_non_conservation_fp))
+  testthat::expect_true(is.na(r_tfp$summary$max_abs_annual_rel_non_cons))
+  testthat::expect_true(is.na(r_tfp$summary$max_abs_annual_rel_diff))
+  testthat::expect_true(all(is.na(r_tfp$by_item$rel_non_conservation_fp)))
+
+  # 0-row panel matches exact column types of non-empty output
+  base <- .fsv_closed_cycle_panel()
+  non_empty <- whep::diagnose_stock_vintage_footprint(base)
+  empty_res <- whep::diagnose_stock_vintage_footprint(base[0L, , drop = FALSE])
+  for (nm in names(non_empty)) {
+    testthat::expect_identical(
+      vapply(empty_res[[nm]], typeof, character(1)),
+      vapply(non_empty[[nm]], typeof, character(1))
+    )
+  }
+
+  # data.table input parity, immutability, and restricted data.table provenance
+  dt_in <- data.table::as.data.table(base)
+  snap_dt <- serialize(dt_in, NULL)
+  res_dt <- whep::diagnose_stock_vintage_footprint(dt_in)
+  testthat::expect_identical(serialize(dt_in, NULL), snap_dt)
+  testthat::expect_identical(res_dt, non_empty)
+  for (nm in names(res_dt)) {
+    testthat::expect_null(attr(res_dt[[nm]], ".internal.selfref"))
+  }
+
+  dt_res <- whep::whep_carry_access(
+    data.table::as.data.table(base),
+    tibble::tibble(data_access = "restricted")
+  )
+  out_dt_res <- whep::diagnose_stock_vintage_footprint(dt_res)
+  for (nm in names(out_dt_res)) {
+    testthat::expect_s3_class(out_dt_res[[nm]], "whep_restricted_tbl")
+    testthat::expect_identical(
+      whep::whep_data_access(out_dt_res[[nm]]),
+      "restricted"
+    )
+    testthat::expect_null(attr(out_dt_res[[nm]], ".internal.selfref"))
+  }
+
+  # Plain data_access = "restricted" column also propagates without pre-wrapping
+  col_res <- dplyr::mutate(base, data_access = "restricted")
+  out_col_res <- whep::diagnose_stock_vintage_footprint(col_res)
+  for (nm in names(out_col_res)) {
+    testthat::expect_identical(
+      whep::whep_data_access(out_col_res[[nm]]),
+      "restricted"
+    )
+  }
+
+  # .fsv_count_unique_pairs empty and large-product (> 2^52) fallback branches
+  testthat::expect_identical(
+    whep:::.fsv_count_unique_pairs(integer(0), integer(0), 2L, 3L),
+    c(0L, 0L)
+  )
+  testthat::expect_identical(
+    whep:::.fsv_count_unique_pairs(c(1L, 1L, 2L), c(10L, 10L, 20L), 2L, 3e15),
+    c(1L, 1L)
+  )
+})
+
+testthat::test_that("remaining invalid column values abort with whep_fsv_invalid_value", {
+  base <- .fsv_closed_cycle_panel()
+
+  # Blank, whitespace, and non-character polity_code
+  for (bad_p in list("", "   ")) {
+    p <- base
+    p$polity_code[1L] <- bad_p
+    testthat::expect_error(
+      whep::diagnose_stock_vintage_footprint(p),
+      class = "whep_fsv_invalid_value"
+    )
+  }
+  p_num_pol <- dplyr::mutate(base, polity_code = c(1L, 1L))
+  testthat::expect_error(
+    whep::diagnose_stock_vintage_footprint(p_num_pol),
+    class = "whep_fsv_invalid_value"
+  )
+
+  # Integer columns: NA_integer_, fractional item_cbs_code, Inf year
+  for (col in c("item_cbs_code", "year")) {
+    p_na <- base
+    p_na[[col]][1L] <- NA_integer_
+    testthat::expect_error(
+      whep::diagnose_stock_vintage_footprint(p_na),
+      class = "whep_fsv_invalid_value"
+    )
+    p_frac <- base
+    p_frac[[col]] <- as.double(p_frac[[col]]) + 0.25
+    testthat::expect_error(
+      whep::diagnose_stock_vintage_footprint(p_frac),
+      class = "whep_fsv_invalid_value"
+    )
+    p_inf <- base
+    p_inf[[col]] <- c(Inf, 2018)
+    testthat::expect_error(
+      whep::diagnose_stock_vintage_footprint(p_inf),
+      class = "whep_fsv_invalid_value"
+    )
+  }
+
+  # Non-negative numeric columns: negative, NaN, Inf, -Inf
+  for (col in c(
+    "stock_addition",
+    "stock_withdrawal",
+    "unit_intensity",
+    "other_fd"
+  )) {
+    for (bad_v in list(-0.5, NaN, Inf, -Inf)) {
+      p <- base
+      p[[col]][1L] <- bad_v
+      testthat::expect_error(
+        whep::diagnose_stock_vintage_footprint(p),
+        class = "whep_fsv_invalid_value"
+      )
+    }
+  }
+
+  # total_footprint_current allows negative, rejects NA / NaN / -Inf
+  for (bad_t in list(NA_real_, NaN, -Inf)) {
+    p <- dplyr::mutate(base, total_footprint_current = c(bad_t, 100))
+    testthat::expect_error(
+      whep::diagnose_stock_vintage_footprint(p),
+      class = "whep_fsv_invalid_value"
+    )
+  }
+})
