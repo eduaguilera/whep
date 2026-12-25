@@ -26,7 +26,8 @@ consolidate_sources(
   mode = c("priority", "precision"),
   reliability = NULL,
   conflict_z = 3,
-  include_uncertainty = FALSE
+  include_uncertainty = FALSE,
+  source_correlation = NULL
 )
 ```
 
@@ -193,6 +194,18 @@ consolidate_sources(
   winning observation SD) and `conflict_flag` (logical indicator of
   inter-source disagreement exceeding `conflict_z`). Default: `FALSE`.
 
+- source_correlation:
+
+  Optional pairwise error correlation specification passed to
+  [`pool_sources_precision()`](https://eduaguilera.github.io/whep/reference/pool_sources_precision.md)
+  when `mode = "precision"` (and for conflict evaluation when
+  `include_uncertainty = TRUE`): `NULL` (default, independent
+  `rho = 0`), a data frame or tibble with columns `source_a`,
+  `source_b`, and `rho` (such as
+  [`default_source_correlations()`](https://eduaguilera.github.io/whep/reference/default_source_correlations.md)),
+  or a list of `(source_a, source_b, rho)` entries. Every `rho` must lie
+  in `[0, 0.99]` and imply a positive-definite correlation matrix.
+
 ## Value
 
 A tibble with one consolidated row per (`.by`, `time_col`) cell, the
@@ -230,8 +243,14 @@ selected by `mode`:
   [`default_flag_reliability()`](https://eduaguilera.github.io/whep/reference/default_flag_reliability.md)),
   flagging inter-source conflicts whenever the maximum standardized
   pairwise discrepancy exceeds `conflict_z`, and recording
-  `method_consolidation = "precision"`. Single-source cells pass through
-  their exact value unchanged. When `priority` is supplied, hard drop
+  `method_consolidation = "precision"`. Passing opt-in
+  `source_correlation` (for example
+  [`default_source_correlations()`](https://eduaguilera.github.io/whep/reference/default_source_correlations.md))
+  switches per-cell pooling to correlated generalized least squares so
+  derived vintages do not double-count shared information; the default
+  `NULL` assumes `rho = 0` and stays bit-for-bit identical to
+  independent pooling. Single-source cells pass through their exact
+  value unchanged. When `priority` is supplied, hard drop
   (`rank >= drop_at`) still removes excluded sources before pooling;
   when `measure$basis` is supplied, measure-demoted rows are excluded
   from a cell's pool whenever at least one finite measure-consistent

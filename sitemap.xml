@@ -208,6 +208,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/combine_cov.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/combine_row_evidence.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/compare_footprint_methods.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/compute_aggregate_flags.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/compute_footprint.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/compute_footprint_balance.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/compute_footprint_paths.html</loc></url>
@@ -244,6 +245,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/decompose_weighted_ratio.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/default_flag_reliability.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/default_irrig_rf_ratios.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/default_source_correlations.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_admin_livestock_drops.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_balance_truncation.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_cereal_bran.html</loc></url>
@@ -252,12 +254,15 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_french_dom_crop_gap.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_grass_shortage.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_grid_polity_shift.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_headline_policy.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_ipcc_2019_divergence.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_irrig_rf_coverage.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_meat_nes_backcast.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_other_birds_gap.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_precision_pooling.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_regime_ratio_divergence.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_soc_depth_profile.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_stock_vintage_footprint.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_tobacco_manufacturing.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_zero_fills.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_zero_stock_effect.html</loc></url>

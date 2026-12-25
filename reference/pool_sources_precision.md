@@ -6,6 +6,25 @@ log scale (default, for positive quantities) or the linear scale. Flags
 inter-source conflicts whenever the maximum standardized pairwise
 discrepancy exceeds `options$conflict_z`.
 
+When opt-in `source_correlation` is supplied (`eduaguilera/whep#1773`,
+Decision J4), correlated pairs share off-diagonal correlation
+\\\rho\_{ij}\\ in `[0, 0.99]` and pooling uses generalized least squares
+(GLS) over \\\Sigma = \mathrm{diag}(\sigma) R \mathrm{diag}(\sigma)\\
+with weights \\w = \Sigma^{-1} \mathbf{1} / (\mathbf{1}^\top \Sigma^{-1}
+\mathbf{1})\\, pooled mean \\\mu = \sum_i w_i y_i\\, pooled variance \\1
+/ (\mathbf{1}^\top \Sigma^{-1} \mathbf{1})\\, and pairwise conflict
+denominator \\\sqrt{\sigma_i^2 + \sigma_j^2 -
+2\rho\_{ij}\sigma_i\sigma_j}\\. Leaving `source_correlation = NULL`
+(default) assumes independent sources (`rho = 0`) and preserves legacy
+behavior bit-for-bit.
+
+Note that under unconstrained GLS with strongly unequal observation SDs
+(\\\rho \> \sigma\_{\min} / \sigma\_{\max}\\), the noisier correlated
+source receives a negative weight to cancel shared error; use
+[`diagnose_precision_pooling()`](https://eduaguilera.github.io/whep/reference/diagnose_precision_pooling.md)
+to inspect point shifts and SD inflation before adopting a correlation
+setting.
+
 ## Usage
 
 ``` r
@@ -15,7 +34,8 @@ pool_sources_precision(
   source_col,
   time_col = year,
   .by = NULL,
-  options = list()
+  options = list(),
+  source_correlation = NULL
 )
 ```
 
@@ -60,6 +80,19 @@ pool_sources_precision(
 
   - `default_sd`: Fallback observation SD for unmapped rows (default
     `0.20`).
+
+  - `source_correlation`: Optional fallback location for
+    `source_correlation` when the top-level argument is `NULL`.
+
+- source_correlation:
+
+  Optional pairwise error correlation specification for derived source
+  pairs: `NULL` (default, independent `rho = 0`), a data frame or tibble
+  with columns `source_a`, `source_b`, and `rho` (such as
+  [`default_source_correlations()`](https://eduaguilera.github.io/whep/reference/default_source_correlations.md)),
+  or a list of `(source_a, source_b, rho)` entries. Every `rho` must lie
+  in `[0, 0.99]` and imply a strictly positive definite correlation
+  matrix.
 
 ## Value
 

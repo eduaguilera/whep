@@ -75,7 +75,8 @@ long-term historical energy panel.</p>
 <span>  mode <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"priority"</span>, <span class="st">"precision"</span><span class="op">)</span>,</span>
 <span>  reliability <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  conflict_z <span class="op">=</span> <span class="fl">3</span>,</span>
-<span>  include_uncertainty <span class="op">=</span> <span class="cn">FALSE</span></span>
+<span>  include_uncertainty <span class="op">=</span> <span class="cn">FALSE</span>,</span>
+<span>  source_correlation <span class="op">=</span> <span class="cn">NULL</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -231,6 +232,16 @@ reporting. Default: <code>3</code>.</p></dd>
 indicator of inter-source disagreement exceeding <code>conflict_z</code>). Default:
 <code>FALSE</code>.</p></dd>
 
+
+<dt id="arg-source-correlation">source_correlation<a class="anchor" aria-label="anchor" href="#arg-source-correlation"></a></dt>
+<dd><p>Optional pairwise error correlation specification
+passed to <code><a href="pool_sources_precision.html">pool_sources_precision()</a></code> when <code>mode = "precision"</code> (and for
+conflict evaluation when <code>include_uncertainty = TRUE</code>): <code>NULL</code> (default,
+independent <code>rho = 0</code>), a data frame or tibble with columns <code>source_a</code>,
+<code>source_b</code>, and <code>rho</code> (such as <code><a href="default_source_correlations.html">default_source_correlations()</a></code>), or a list
+of <code>(source_a, source_b, rho)</code> entries. Every <code>rho</code> must lie in
+<code>[0, 0.99]</code> and imply a positive-definite correlation matrix.</p></dd>
+
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
@@ -263,7 +274,12 @@ the log scale using inverse-variance weights (<code>1 / obs_sd_log^2</code>) fro
 <code>reliability</code> (default <code><a href="default_flag_reliability.html">default_flag_reliability()</a></code>), flagging
 inter-source conflicts whenever the maximum standardized pairwise
 discrepancy exceeds <code>conflict_z</code>, and recording
-<code>method_consolidation = "precision"</code>. Single-source cells pass through
+<code>method_consolidation = "precision"</code>. Passing opt-in
+<code>source_correlation</code> (for example <code><a href="default_source_correlations.html">default_source_correlations()</a></code>)
+switches per-cell pooling to correlated generalized least squares so
+derived vintages do not double-count shared information; the default
+<code>NULL</code> assumes <code>rho = 0</code> and stays bit-for-bit identical to independent
+pooling. Single-source cells pass through
 their exact value unchanged. When <code>priority</code> is supplied, hard drop
 (<code>rank &gt;= drop_at</code>) still removes excluded sources before pooling; when
 <code>measure$basis</code> is supplied, measure-demoted rows are excluded from a

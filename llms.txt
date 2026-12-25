@@ -373,6 +373,10 @@ calibration, and exact bounded Stone-Byron balance reconciliation.
   : Dispatch multiple imputation candidates across a WHEP panel
 - [`select_headline()`](https://eduaguilera.github.io/whep/reference/select_headline.md)
   : Select a per-cell headline series from multi-candidate imputations
+- [`compute_aggregate_flags()`](https://eduaguilera.github.io/whep/reference/compute_aggregate_flags.md)
+  : Compute aggregate quality flags for grouped WHEP totals
+- [`diagnose_headline_policy()`](https://eduaguilera.github.io/whep/reference/diagnose_headline_policy.md)
+  : Diagnose headline selection and beyond-cap policies side by side
 - [`splice_panel_sources()`](https://eduaguilera.github.io/whep/reference/splice_panel_sources.md)
   : Splice historical and modern panel data sources across an overlap
   window
@@ -1351,10 +1355,17 @@ is the vector-level interpolation primitive behind
 
 Reduce a multi-source panel to one winning row per cell by source
 priority, with measure-aware demotion, coverage and quality tie-breaks,
-and an isolated-flip continuity override.
+an isolated-flip continuity override, correlated precision pooling, and
+pooling diagnostics.
 
 - [`consolidate_sources()`](https://eduaguilera.github.io/whep/reference/consolidate_sources.md)
   : Consolidate a multi-source panel to one winning row per cell.
+- [`default_source_correlations()`](https://eduaguilera.github.io/whep/reference/default_source_correlations.md)
+  : Return default derived-vintage source correlations for precision
+  pooling
+- [`diagnose_precision_pooling()`](https://eduaguilera.github.io/whep/reference/diagnose_precision_pooling.md)
+  : Diagnose priority, independent precision, and correlated precision
+  pooling
 
 ## Decomposition analysis
 
@@ -1553,6 +1564,8 @@ diagnostics.
   signals
 - [`diagnose_zero_stock_effect()`](https://eduaguilera.github.io/whep/reference/diagnose_zero_stock_effect.md)
   : Diagnose the effect of forcing zero stock variation in CBS
+- [`diagnose_stock_vintage_footprint()`](https://eduaguilera.github.io/whep/reference/diagnose_stock_vintage_footprint.md)
+  : Diagnose stock-vintage footprint non-conservation
 - [`diagnose_tobacco_manufacturing()`](https://eduaguilera.github.io/whep/reference/diagnose_tobacco_manufacturing.md)
   : Diagnose tobacco leaf-to-product double-counting
 - [`diagnose_cereal_bran()`](https://eduaguilera.github.io/whep/reference/diagnose_cereal_bran.md)
