@@ -79,20 +79,67 @@ calculate_cohorts_systems <- function(
 ) {
   method_cohorts <- rlang::arg_match(method_cohorts)
   categories <- gleam_livestock_categories
-
-  data <- data |>
-    dplyr::mutate(
-      species_gen = .get_general_species(species),
-      .herd_row = dplyr::row_number()
-    )
-
   use_default <- is.null(system_shares)
   if (use_default) {
     system_shares <- .default_system_shares()
   }
 
-  # Join production systems
-  data <- data |>
+  n <- nrow(data)
+  if (n == 0L) {
+    return(.lve_empty_cohorts(data, system_shares, use_default, method_cohorts))
+  }
+
+  u_species <- unique(data$species)
+  bp <- .lve_cohort_blueprint(
+    u_species,
+    system_shares,
+    categories,
+    use_default,
+    method_cohorts
+  )
+
+  sp_idx <- match(data$species, u_species)
+  counts <- tabulate(bp$.u_id, nbins = length(u_species))
+  starts <- c(1L, 1L + cumsum(counts[-length(counts)]))
+  row_counts <- counts[sp_idx]
+  row_rep <- rep.int(seq_len(n), row_counts)
+  bp_rows <- rep.int(starts[sp_idx], row_counts) + sequence(row_counts) - 1L
+
+  out <- vctrs::vec_slice(data, row_rep)
+  bp_cols <- setdiff(
+    names(bp),
+    c(
+      "species",
+      ".u_id",
+      ".milked_species",
+      ".milked",
+      ".milked_fraction",
+      ".has_cohorts"
+    )
+  )
+  for (col in bp_cols) {
+    out[[col]] <- bp[[col]][bp_rows]
+  }
+  out$cohort_heads <- out$heads * out$cohort_fraction
+  .lve_route_milk_blueprint(out, bp, bp_rows)
+}
+
+# Private helpers ----
+
+#' Build the cohort-expansion blueprint once per unique species label.
+#' @noRd
+.lve_cohort_blueprint <- function(
+  u_species,
+  system_shares,
+  categories,
+  use_default,
+  method_cohorts
+) {
+  bp <- tibble::tibble(
+    species = u_species,
+    .u_id = seq_along(u_species),
+    species_gen = .get_general_species(u_species)
+  ) |>
     dplyr::left_join(
       system_shares,
       by = "species_gen",
@@ -102,31 +149,12 @@ calculate_cohorts_systems <- function(
       method_system_share = if (use_default) "assumed" else "supplied"
     )
 
-  # Default shares are keyed by general species, so both cattle commodities
-  # ("Cattle, dairy" / "Cattle, non-dairy") would otherwise receive the same
-  # generic Dairy/Beef blend (issue #109). When the commodity name itself names
-  # a dairy/non-dairy subcategory, send the whole herd to that system instead.
   if (use_default) {
-    data <- .route_to_commodity_system(data)
+    bp <- .route_to_commodity_system(bp)
   }
 
-  data <- data |>
-    dplyr::mutate(
-      system_heads = heads * system_share
-    )
-
-  # Join cohorts within each system. Key on the GENERAL species so that a species
-  # whose raw GLEAM-category name differs from its general species (e.g. "Pigs" ->
-  # "Swine") still matches the system-share table, which is keyed by general species.
-  # Without this, pig cohort_fraction came back NA because raw "Pigs" never matched
-  # the mapped "Swine" species_gen, so pigs dropped out entirely.
   cohort_fracs <- .get_cohort_fractions(categories)
-
-  # A species the share table does not list (horses, asses, mules, camels:
-  # GLEAM publishes no production systems or cohorts for them) cannot be split,
-  # so it stays one row holding its whole herd. Without this its fraction was
-  # NA, and every count taken downstream lost the herd (whep#1028).
-  data |>
+  bp <- bp |>
     dplyr::left_join(
       cohort_fracs,
       by = c(
@@ -141,121 +169,69 @@ calculate_cohorts_systems <- function(
         .data$species_gen %in% system_shares$species_gen,
         system_share * cohort_share,
         1
-      ),
-      cohort_heads = heads * cohort_fraction
+      )
     ) |>
-    dplyr::select(
-      -dplyr::any_of(c(
-        "system_heads",
-        "system_share",
-        "cohort_share"
-      ))
-    ) |>
-    .route_milk_to_milked_cohort()
+    dplyr::select(-dplyr::any_of(c("system_share", "cohort_share")))
+
+  bp <- bp[order(bp$.u_id), , drop = FALSE]
+
+  milked_sp <- .milked_species()
+  is_milked_sp <- bp$species_gen %in% milked_sp
+  is_milked <- is_milked_sp &
+    bp$system %in% "Dairy" &
+    bp$cohort %in% "Adult Female"
+  mf_contrib <- data.table::fifelse(
+    is_milked,
+    as.numeric(bp$cohort_fraction),
+    0
+  )
+  mf_contrib[is.na(mf_contrib)] <- 0
+  has_c <- as.numeric(!is.na(bp$cohort))
+  if (nrow(bp) > 0L) {
+    grp <- match(bp$.u_id, unique(bp$.u_id))
+    sums <- rowsum(cbind(mf_contrib, has_c), grp, reorder = FALSE)
+    bp$.milked_species <- is_milked_sp
+    bp$.milked <- is_milked
+    bp$.milked_fraction <- unname(sums[grp, 1L])
+    bp$.has_cohorts <- unname(sums[grp, 2L]) > 0
+  } else {
+    bp$.milked_species <- logical()
+    bp$.milked <- logical()
+    bp$.milked_fraction <- numeric()
+    bp$.has_cohorts <- logical()
+  }
+  bp
 }
 
-# Private helpers ----
-
-# Put each herd's milk on the cohort that is milked: the dairy-system
-# `"Adult Female"`, which `gleam_livestock_categories` describes as the milking
-# cows, buffalo, ewes and goats. FAOSTAT's milk is what milked females give, so
-# a bull, a lamb or a meat-system ewe reaches the energy balance with no
-# lactation energy (the milk a dam suckles is not in it) (whep#1472).
-#
-# `milk_yield_kg_day` arrives per head of the herd row (the bridge's `t_head` is
-# milk over the whole stock), so the milked cohort's yield is that over its
-# `cohort_fraction`, and the milk the cohorts carry is the herd's milk whatever
-# the system and cohort shares are. Those shares are assumed
-# and unverified for buffalo, sheep and goats (whep#1194), and they decide how
-# many heads share the milk, so the per-head yield of a milking ewe inherits
-# their error while the herd total does not.
-#
-# A herd with no cohorts (camels: GLEAM has none) keeps its whole-herd yield,
-# and so does a species GLEAM gives no dairy system (pigs, poultry), which has
-# no milked cohort to move it to. A herd of a milked species split into cohorts
-# none of which is milked cannot place its milk, and dropping it would be a
-# zero that reads as "these animals give no milk", so it aborts.
-.route_milk_to_milked_cohort <- function(data) {
+#' Route milk yields onto milked cohorts using precomputed blueprint flags.
+#' @noRd
+.lve_route_milk_blueprint <- function(data, bp, bp_rows) {
   if (!rlang::has_name(data, "milk_yield_kg_day")) {
-    return(dplyr::select(data, -".herd_row"))
+    return(data)
   }
+  my <- as.numeric(data$milk_yield_kg_day)
   if (!rlang::has_name(data, "method_milk_yield")) {
     data$method_milk_yield <- data.table::fifelse(
-      is.na(data$milk_yield_kg_day),
+      is.na(my),
       NA_character_,
       "whole_herd"
     )
   }
   if (nrow(data) == 0L) {
-    return(dplyr::select(data, -".herd_row"))
+    return(data)
   }
-  milked_sp <- .milked_species()
-  is_milked_sp <- data$species_gen %in% milked_sp
-  is_milked <- is_milked_sp &
-    data$system %in% "Dairy" &
-    data$cohort %in% "Adult Female"
-  mf_contrib <- data.table::fifelse(
-    is_milked,
-    as.numeric(data$cohort_fraction),
-    0
-  )
-  mf_contrib[is.na(mf_contrib)] <- 0
-  has_c <- as.numeric(!is.na(data$cohort))
-  hr <- data$.herd_row
-  grp <- match(hr, unique(hr))
-  sums <- rowsum(cbind(mf_contrib, has_c), grp, reorder = FALSE)
-  data$.milked_species <- is_milked_sp
-  data$.milked <- is_milked
-  data$.milked_fraction <- unname(sums[grp, 1L])
-  data$.has_cohorts <- unname(sums[grp, 2L]) > 0
-  .check_milked_cohort(data)
+  is_milked_sp <- bp$.milked_species[bp_rows]
+  is_milked <- bp$.milked[bp_rows]
+  milked_frac <- bp$.milked_fraction[bp_rows]
+  has_cohorts <- bp$.has_cohorts[bp_rows]
 
-  routed <- !is.na(data$milk_yield_kg_day) &
-    data$.has_cohorts &
-    data$.milked_species
-  my <- as.numeric(data$milk_yield_kg_day)
-  data$milk_yield_kg_day <- data.table::fifelse(
-    !routed,
-    my,
-    data.table::fifelse(data$.milked, my / data$.milked_fraction, 0)
-  )
-  data$method_milk_yield <- data.table::fifelse(
-    !routed,
-    as.character(data$method_milk_yield),
-    data.table::fifelse(data$.milked, "milked_cohort", "not_milked_cohort")
-  )
-  dplyr::select(
-    data,
-    -dplyr::any_of(c(
-      ".herd_row",
-      ".milked_species",
-      ".milked",
-      ".milked_fraction",
-      ".has_cohorts"
-    ))
-  )
-}
-
-# General species whose GLEAM taxonomy has a dairy system.
-.milked_species <- function() {
-  gleam_livestock_categories |>
-    dplyr::filter(.data$production_system == "Dairy") |>
-    dplyr::pull("species") |>
-    .get_general_species() |>
-    unique()
-}
-
-.check_milked_cohort <- function(data) {
-  stranded <- data |>
-    dplyr::filter(
-      .data$.has_cohorts,
-      .data$.milked_species,
-      dplyr::coalesce(.data$milk_yield_kg_day, 0) > 0,
-      .data$.milked_fraction <= 0
-    ) |>
-    dplyr::distinct(.data$species) |>
-    dplyr::pull("species")
-  if (length(stranded) > 0) {
+  stranded_mask <- has_cohorts &
+    is_milked_sp &
+    !is.na(my) &
+    my > 0 &
+    milked_frac <= 0
+  if (any(stranded_mask)) {
+    stranded <- unique(data$species[stranded_mask])
     cli::cli_abort(
       c(
         "Milk has no milked cohort to carry it for {.val {stranded}}.",
@@ -267,6 +243,73 @@ calculate_cohorts_systems <- function(
       class = "whep_milk_without_milked_cohort"
     )
   }
+
+  routed <- !is.na(my) & has_cohorts & is_milked_sp
+  if (any(routed)) {
+    data$milk_yield_kg_day <- data.table::fifelse(
+      !routed,
+      my,
+      data.table::fifelse(is_milked, my / milked_frac, 0)
+    )
+    data$method_milk_yield <- data.table::fifelse(
+      !routed,
+      as.character(data$method_milk_yield),
+      data.table::fifelse(is_milked, "milked_cohort", "not_milked_cohort")
+    )
+  }
+  data
+}
+
+#' Return a 0-row cohort-expanded frame with exact output column schema.
+#' @noRd
+.lve_empty_cohorts <- function(
+  data,
+  system_shares,
+  use_default,
+  method_cohorts
+) {
+  out <- data |>
+    dplyr::mutate(species_gen = character()) |>
+    dplyr::left_join(
+      system_shares,
+      by = "species_gen",
+      relationship = "many-to-many"
+    ) |>
+    dplyr::mutate(
+      method_system_share = if (use_default) "assumed" else "supplied"
+    )
+  if (use_default) {
+    out <- .route_to_commodity_system(out)
+  }
+  cohort_fracs <- .get_cohort_fractions(gleam_livestock_categories)
+  out <- out |>
+    dplyr::left_join(
+      cohort_fracs,
+      by = c("species_gen" = "species_gen", "system" = "production_system"),
+      relationship = "many-to-many"
+    ) |>
+    .apply_cohort_method(method_cohorts) |>
+    dplyr::mutate(
+      cohort_fraction = numeric(),
+      cohort_heads = numeric()
+    ) |>
+    dplyr::select(-dplyr::any_of(c("system_share", "cohort_share")))
+  if (
+    rlang::has_name(out, "milk_yield_kg_day") &&
+      !rlang::has_name(out, "method_milk_yield")
+  ) {
+    out$method_milk_yield <- character()
+  }
+  out
+}
+
+# General species whose GLEAM taxonomy has a dairy system.
+.milked_species <- function() {
+  gleam_livestock_categories |>
+    dplyr::filter(.data$production_system == "Dairy") |>
+    dplyr::pull("species") |>
+    .get_general_species() |>
+    unique()
 }
 
 

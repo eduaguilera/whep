@@ -194,9 +194,10 @@ build_gridded_livestock_emissions <- function(
     .attach_milk_yield(species_heads)
   cells <- herd |>
     dplyr::filter(!is.na(species)) |>
-    .join_cell_climate(data$cell_climate, method_climate_gap) |>
-    dplyr::mutate(sub_territory = .cell_id(lon, lat)) |>
-    .resolve_diet_quality(method_diet, data$feed_intake)
+    .join_cell_climate(data$cell_climate, method_climate_gap)
+  cells$sub_territory <- .lve_map_pair(cells$lon, cells$lat, .cell_id)
+  diet_res <- .lve_resolve_diet_bundle(cells, method_diet, data$feed_intake)
+  cells <- diet_res$data
 
   gridded <- .emissions_at_grain(
     cells,
@@ -208,7 +209,8 @@ build_gridded_livestock_emissions <- function(
     .national_livestock_input() |>
     .resolve_diet_quality(
       .national_diet_method(method_diet),
-      data$feed_intake
+      data$feed_intake,
+      national_diet = diet_res$national_diet
     ) |>
     .emissions_at_grain(tier, c("year", "polity_code", "species"), options)
 
@@ -257,11 +259,11 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
            {.fun calculate_livestock_emissions}."
     ))
   }
-  converted <- purrr::set_names(
-    purrr::map(pairs$kg, \(col) data[[col]] / .kg_per_kilotonne()),
-    pairs$kt
-  )
-  dplyr::mutate(data, !!!converted)
+  scale <- .kg_per_kilotonne()
+  data$enteric_ch4_kt <- data[[pairs$kg[1L]]] / scale
+  data$manure_ch4_kt <- data[[pairs$kg[2L]]] / scale
+  data$manure_n2o_kt <- data[[pairs$kg[3L]]] / scale
+  data
 }
 
 # Private helpers ----
@@ -313,9 +315,9 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
        {.field species_group} column."
     )
   }
-  cells |>
-    .ensure_polity_key() |>
-    dplyr::filter(!is.na(heads), heads > 0)
+  cells <- .lve_ensure_polity_key(cells)
+  keep <- !is.na(cells$heads) & cells$heads > 0
+  if (all(keep)) cells else vctrs::vec_slice(cells, which(keep))
 }
 
 # Spatializer group -> IPCC species label and the live-animal commodity code the
@@ -440,12 +442,13 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
   if (is.null(yields) || !any(dairy)) {
     return(.check_dairy_milk(herd, dairy))
   }
-  herd |>
-    dplyr::left_join(
-      yields,
-      by = intersect(c("year", "polity_code", "item_cbs_code"), names(yields))
-    ) |>
-    .check_dairy_milk(dairy)
+  join_cols <- intersect(
+    c("year", "polity_code", "item_cbs_code"),
+    names(yields)
+  )
+  pos <- .lve_match_keys(herd, yields, join_cols)
+  herd$milk_yield_kg_day <- yields$milk_yield_kg_day[pos]
+  .check_dairy_milk(herd, dairy)
 }
 
 .national_milk_yields <- function(species_heads) {
@@ -648,17 +651,30 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
       climate_zone,
       method_climate_zone
     )
-  joined <- dplyr::left_join(cells, climate, by = c("lon", "lat", "year"))
+  joined <- if (anyDuplicated(climate[, c("lon", "lat", "year")]) == 0L) {
+    pos <- .lve_match_keys(cells, climate, c("lon", "lat", "year"))
+    out_j <- cells
+    out_j$mean_annual_temp_c <- climate$mean_annual_temp_c[pos]
+    out_j$climate_zone <- climate$climate_zone[pos]
+    out_j$method_climate_zone <- climate$method_climate_zone[pos]
+    out_j
+  } else {
+    dplyr::left_join(cells, climate, by = c("lon", "lat", "year"))
+  }
   gap <- is.na(joined$climate_zone)
   if (any(gap)) {
     joined <- .resolve_climate_gaps(
-      joined[!gap, ],
-      dplyr::select(joined[gap, ], -dplyr::all_of(.climate_cols())),
+      vctrs::vec_slice(joined, which(!gap)),
+      dplyr::select(
+        vctrs::vec_slice(joined, which(gap)),
+        -dplyr::all_of(.climate_cols())
+      ),
       climate,
       method_climate_gap
     )
   }
-  dplyr::mutate(joined, temperature_c = mean_annual_temp_c)
+  joined$temperature_c <- joined$mean_annual_temp_c
+  joined
 }
 
 .climate_cols <- function() {
@@ -888,35 +904,110 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
 # `build_livestock_ghg_extension()` does. NA is not suppressed: an unresolved
 # cohort must reach the output as NA, never as a zero.
 .emissions_at_grain <- function(data, tier, keys, options = list()) {
-  expanded <- if (tier == 2L) calculate_cohorts_systems(data) else data
-  expanded |>
-    calculate_livestock_emissions(tier = tier, options = options) |>
-    livestock_emissions_to_kt(tier = tier) |>
-    dplyr::summarise(
-      dplyr::across(dplyr::all_of(.emission_kt_names()), sum),
-      .by = dplyr::all_of(c(
-        keys,
-        "method_enteric",
-        "method_manure_ch4",
-        "method_manure_n2o"
-      ))
+  n <- nrow(data)
+  if (n == 0L) {
+    return(.lve_empty_grain_emissions(data, tier, keys, options))
+  }
+  drop_meta <- intersect(
+    c(
+      "lon",
+      "lat",
+      "sub_territory",
+      "species_group",
+      "method_species",
+      "item_cbs_code",
+      "polity_area_code",
+      "reporting_polity_name",
+      "reporting_polity_has_geometry",
+      "polycell_id",
+      "cell_id",
+      "mean_annual_temp_c",
+      "method_climate_zone",
+      "method_diet"
+    ),
+    names(data)
+  )
+  slim <- if (length(drop_meta) > 0L) {
+    tibble::new_tibble(
+      unclass(data)[setdiff(names(data), drop_meta)],
+      nrow = n
     )
+  } else {
+    data
+  }
+  slim$.lve_src_row <- seq_len(n)
+
+  expanded <- if (tier == 2L) calculate_cohorts_systems(slim) else slim
+  res <- expanded |>
+    calculate_livestock_emissions(tier = tier, options = options) |>
+    livestock_emissions_to_kt(tier = tier)
+
+  method_cols <- c("method_enteric", "method_manure_ch4", "method_manure_n2o")
+  kt_cols <- .emission_kt_names()
+  agg <- if (tier == 1L) {
+    res
+  } else {
+    dt <- data.table::setDT(
+      as.list(res)[c(".lve_src_row", method_cols, kt_cols)]
+    )
+    dt[,
+      lapply(.SD, sum),
+      by = c(".lve_src_row", method_cols),
+      .SDcols = kt_cols
+    ]
+  }
+  src_idx <- agg[[".lve_src_row"]]
+  out_list <- c(
+    lapply(keys, function(col) data[[col]][src_idx]),
+    lapply(method_cols, function(col) agg[[col]]),
+    lapply(kt_cols, function(col) agg[[col]])
+  )
+  names(out_list) <- c(keys, method_cols, kt_cols)
+  out <- tibble::new_tibble(out_list, nrow = nrow(agg))
+
+  key_df <- tibble::new_tibble(unclass(data)[keys], nrow = n)
+  if (vctrs::vec_duplicate_any(key_df)) {
+    group_cols <- c(keys, method_cols)
+    dt2 <- data.table::setDT(as.list(out)[c(group_cols, kt_cols)])
+    agg2 <- dt2[, lapply(.SD, sum), by = group_cols, .SDcols = kt_cols]
+    out <- .lve_dt_to_tibble(agg2)
+  }
+  out
+}
+
+.lve_empty_grain_emissions <- function(data, tier, keys, options = list()) {
+  expanded <- if (tier == 2L) calculate_cohorts_systems(data) else data
+  res <- expanded |>
+    calculate_livestock_emissions(tier = tier, options = options) |>
+    livestock_emissions_to_kt(tier = tier)
+  group_cols <- c(
+    keys,
+    "method_enteric",
+    "method_manure_ch4",
+    "method_manure_n2o"
+  )
+  kt_cols <- .emission_kt_names()
+  dt <- data.table::setDT(as.list(res)[c(group_cols, kt_cols)])
+  agg <- dt[, lapply(.SD, sum), by = group_cols, .SDcols = kt_cols]
+  .lve_dt_to_tibble(agg)
 }
 
 # Attach the national-grain estimate and the per-country divergence to every
 # cell, then warn about whatever stayed unresolved.
 .attach_national_grain <- function(gridded, national) {
   keys <- c("year", "polity_code", "species")
-  ratios <- gridded |>
-    dplyr::summarise(
-      dplyr::across(
-        dplyr::all_of(.emission_kt_names()),
-        \(x) sum(x, na.rm = TRUE)
-      ),
-      .by = dplyr::all_of(keys)
-    ) |>
+  kt_cols <- .emission_kt_names()
+  dt <- data.table::setDT(as.list(gridded)[c(keys, kt_cols)])
+  grid_sum <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = keys,
+    .SDcols = kt_cols
+  ] |>
+    .lve_dt_to_tibble()
+
+  ratios <- grid_sum |>
     dplyr::inner_join(
-      dplyr::select(national, dplyr::all_of(c(keys, .emission_kt_names()))),
+      dplyr::select(national, dplyr::all_of(c(keys, kt_cols))),
       by = keys,
       suffix = c("_grid", "_nat")
     ) |>
@@ -938,14 +1029,17 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
       )
     )
 
-  gridded |>
-    dplyr::left_join(ratios, by = keys) |>
-    dplyr::mutate(
-      enteric_ch4_national_kt = enteric_ch4_kt / divergence_enteric_ch4,
-      manure_ch4_national_kt = manure_ch4_kt / divergence_manure_ch4,
-      manure_n2o_national_kt = manure_n2o_kt / divergence_manure_n2o
-    ) |>
-    .warn_unresolved_cells()
+  pos <- .lve_match_keys(gridded, ratios, keys)
+  div_ent <- ratios$divergence_enteric_ch4[pos]
+  div_mch4 <- ratios$divergence_manure_ch4[pos]
+  div_mn2o <- ratios$divergence_manure_n2o[pos]
+  gridded$divergence_enteric_ch4 <- div_ent
+  gridded$divergence_manure_ch4 <- div_mch4
+  gridded$divergence_manure_n2o <- div_mn2o
+  gridded$enteric_ch4_national_kt <- gridded$enteric_ch4_kt / div_ent
+  gridded$manure_ch4_national_kt <- gridded$manure_ch4_kt / div_mch4
+  gridded$manure_n2o_national_kt <- gridded$manure_n2o_kt / div_mn2o
+  .warn_unresolved_cells(gridded)
 }
 
 # Gridded total over national total. A zero or missing national total leaves the
@@ -1050,24 +1144,46 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
 # classes with no DE anchor are excluded from the weighting.
 .diet_from_intake <- function(feed_intake, group_cols) {
   intake <- .check_feed_intake(feed_intake, group_cols)
-  intake |>
-    dplyr::left_join(
-      dplyr::select(
-        tibble::as_tibble(feed_taxonomy),
-        item_cbs_code,
-        feed_quality
-      ),
-      by = "item_cbs_code"
-    ) |>
-    dplyr::left_join(.feed_quality_de_anchors(), by = "feed_quality") |>
-    dplyr::filter(intake_dry_matter > 0) |>
-    dplyr::summarise(
-      de_percent_diet = .anchored_mean_de(de_anchor_percent, intake_dry_matter),
-      .by = dplyr::all_of(c(group_cols, "live_anim_code"))
-    ) |>
-    dplyr::filter(!is.na(de_percent_diet)) |>
-    dplyr::mutate(diet_quality = .diet_quality_from_de(de_percent_diet)) |>
-    dplyr::rename(item_cbs_code = live_anim_code)
+  anchors <- .feed_quality_de_anchors()
+  tax_de <- anchors$de_anchor_percent[
+    match(feed_taxonomy$feed_quality, anchors$feed_quality)
+  ]
+  de_anchor <- tax_de[
+    match(intake$item_cbs_code, as.integer(feed_taxonomy$item_cbs_code))
+  ]
+  dm <- intake$intake_dry_matter
+  keep <- !is.na(dm) & dm > 0 & !is.na(de_anchor)
+  by_cols <- c(group_cols, "live_anim_code")
+  if (!any(keep)) {
+    out <- tibble::as_tibble(as.list(intake)[by_cols])[0L, , drop = FALSE]
+    out$de_percent_diet <- numeric()
+    out$diet_quality <- character()
+    names(out)[names(out) == "live_anim_code"] <- "item_cbs_code"
+    return(out)
+  }
+  idx <- which(keep)
+  dt_list <- lapply(by_cols, function(col) intake[[col]][idx])
+  names(dt_list) <- by_cols
+  dt_list$.lve_wd <- de_anchor[idx] * dm[idx]
+  dt_list$.lve_w <- dm[idx]
+  dt <- data.table::setDT(dt_list)
+  agg <- dt[, lapply(.SD, sum), by = by_cols, .SDcols = c(".lve_wd", ".lve_w")]
+  de_diet <- agg[[".lve_wd"]] / agg[[".lve_w"]]
+  valid <- !is.na(de_diet) & agg[[".lve_w"]] > 0
+  if (!all(valid)) {
+    agg <- agg[valid]
+    de_diet <- de_diet[valid]
+  }
+  data.table::set(agg, j = ".lve_wd", value = NULL)
+  data.table::set(agg, j = ".lve_w", value = NULL)
+  data.table::set(agg, j = "de_percent_diet", value = de_diet)
+  data.table::set(
+    agg,
+    j = "diet_quality",
+    value = .diet_quality_from_de(de_diet)
+  )
+  data.table::setnames(agg, "live_anim_code", "item_cbs_code")
+  .lve_dt_to_tibble(agg)
 }
 
 # Columns a feed-intake table must carry before it can classify a diet.
@@ -1109,21 +1225,33 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
 # row which rung actually supplied it. An unresolved row aborts: a missing diet
 # is never quietly filled with "Medium", which would move gross energy, enteric
 # CH4, volatile solids and nitrogen excretion at once.
-.resolve_diet_quality <- function(data, method_diet, feed_intake) {
+.resolve_diet_quality <- function(
+  data,
+  method_diet,
+  feed_intake,
+  national_diet = NULL
+) {
+  .lve_resolve_diet_bundle(data, method_diet, feed_intake, national_diet)$data
+}
+
+# Resolve `diet_quality` and return any derived national diet so callers that
+# run both cell and national grains aggregate `feed_intake` only once.
+.lve_resolve_diet_bundle <- function(
+  data,
+  method_diet,
+  feed_intake,
+  national_diet = NULL
+) {
   if (method_diet == "uniform_medium") {
-    return(
-      .seed_supplied_diet(data) |>
-        dplyr::mutate(
-          method_diet = dplyr::if_else(
-            is.na(diet_quality),
-            "uniform_medium",
-            method_diet
-          ),
-          diet_quality = dplyr::coalesce(diet_quality, "Medium")
-        )
-    )
+    out <- .seed_supplied_diet(data)
+    miss <- is.na(out$diet_quality)
+    if (any(miss)) {
+      out$method_diet[miss] <- "uniform_medium"
+      out$diet_quality[miss] <- "Medium"
+    }
+    return(list(data = out, national_diet = NULL))
   }
-  if (is.null(feed_intake)) {
+  if (is.null(feed_intake) && is.null(national_diet)) {
     cli::cli_abort(c(
       "{.arg method_diet} {.val {method_diet}} needs a feed-intake table.",
       i = "Pass it as {.code data$feed_intake}, or select
@@ -1133,8 +1261,10 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
   }
   had_polity <- rlang::has_name(data, "polity_code")
   out <- .seed_supplied_diet(data) |>
-    .ensure_polity_key()
-  feed_intake <- .ensure_polity_key(tibble::as_tibble(feed_intake))
+    .lve_ensure_polity_key()
+  if (method_diet == "per_cell_feed" || is.null(national_diet)) {
+    feed_intake <- .lve_ensure_polity_key(tibble::as_tibble(feed_intake))
+  }
   if (method_diet == "per_cell_feed") {
     cell_cols <- .cell_diet_group_cols()
     .check_diet_keys(out, cell_cols, method_diet)
@@ -1147,30 +1277,37 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
   }
   nation_cols <- .national_diet_group_cols()
   .check_diet_keys(out, nation_cols, "national_feed")
-  out <- .apply_diet_layer(
-    out,
-    .diet_from_intake(
+  if (is.null(national_diet)) {
+    national_diet <- .diet_from_intake(
       .aggregate_intake_to_nation(feed_intake, nation_cols),
       nation_cols
-    ),
+    )
+  }
+  out <- .apply_diet_layer(
+    out,
+    national_diet,
     c(nation_cols, "item_cbs_code"),
     "national_feed"
   )
   out <- .check_diet_resolved(out, method_diet)
   if (!had_polity) {
-    out <- dplyr::select(out, -"polity_code")
+    out$polity_code <- NULL
   }
-  out
+  list(data = out, national_diet = national_diet)
 }
 
 # Sum a cell-grain intake table up to the national grain, so one classifier
 # serves both rungs of the ladder from one input.
 .aggregate_intake_to_nation <- function(feed_intake, nation_cols) {
-  tibble::as_tibble(feed_intake) |>
-    dplyr::summarise(
-      intake_dry_matter = sum(intake_dry_matter, na.rm = TRUE),
-      .by = dplyr::all_of(c(nation_cols, "live_anim_code", "item_cbs_code"))
-    )
+  intake <- .check_feed_intake(feed_intake, nation_cols)
+  by_cols <- c(nation_cols, "live_anim_code", "item_cbs_code")
+  dt <- data.table::setDT(as.list(intake)[c(by_cols, "intake_dry_matter")])
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = by_cols,
+    .SDcols = "intake_dry_matter"
+  ]
+  .lve_dt_to_tibble(agg)
 }
 
 # A diet the caller already supplied is the top rung: it is kept and labelled,
@@ -1216,20 +1353,48 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
 
 # Fill only the rows still without a diet, stamping the rung that filled them.
 .apply_diet_layer <- function(data, diet, keys, label) {
-  data |>
-    dplyr::left_join(
-      dplyr::select(diet, dplyr::all_of(keys), layer_diet = diet_quality),
-      by = keys
-    ) |>
-    dplyr::mutate(
-      method_diet = dplyr::if_else(
-        is.na(diet_quality) & !is.na(layer_diet),
-        label,
-        method_diet
-      ),
-      diet_quality = dplyr::coalesce(diet_quality, layer_diet)
-    ) |>
-    dplyr::select(-layer_diet)
+  miss <- is.na(data$diet_quality)
+  if (!any(miss)) {
+    return(data)
+  }
+  miss_idx <- which(miss)
+  pos <- .lve_match_keys(vctrs::vec_slice(data, miss_idx), diet, keys)
+  layer_diet <- diet$diet_quality[pos]
+  hit <- !is.na(layer_diet)
+  if (any(hit)) {
+    fill_idx <- miss_idx[hit]
+    data$diet_quality[fill_idx] <- layer_diet[hit]
+    data$method_diet[fill_idx] <- label
+  }
+  data
+}
+
+# Fast 1-to-1 lookup indices from `x` into `y` on `by` (unique `y` keys).
+.lve_match_keys <- function(x, y, by) {
+  xk <- tibble::new_tibble(unclass(x)[by], nrow = nrow(x))
+  yk <- tibble::new_tibble(unclass(y)[by], nrow = nrow(y))
+  vctrs::vec_match(xk, yk)
+}
+
+# Deduplicate territorial key validation/resolution across repeated rows.
+.lve_ensure_polity_key <- function(df) {
+  if (nrow(df) == 0L) {
+    return(.ensure_polity_key(df))
+  }
+  key_cols <- intersect(
+    c("polity_code", "reporting_polity_code", "area_code", "year"),
+    names(df)
+  )
+  if (length(key_cols) == 0L) {
+    return(.ensure_polity_key(df))
+  }
+  km <- .lve_key_index(df, key_cols)
+  res_u <- .ensure_polity_key(km$keys)
+  if (rlang::has_name(df, "polity_code") && !anyNA(df$polity_code)) {
+    return(df)
+  }
+  df$polity_code <- res_u$polity_code[km$idx]
+  df
 }
 
 # Fail closed on rows no rung of the ladder resolved.

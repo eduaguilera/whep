@@ -10,12 +10,9 @@
 .calc_enteric_ch4_tier1 <- function(data, options = list()) {
   opt <- .manure_options(options)
   source <- opt$enteric_ef_source
-  data <- data |>
-    dplyr::mutate(
-      species_gen = .get_general_species(species, opt$camelid_mapping),
-      method_enteric = "IPCC_2019_Tier1"
-    ) |>
-    .stamp_camelid_borrow("method_enteric", opt$camelid_mapping)
+  data$species_gen <- .get_general_species(data$species, opt$camelid_mapping)
+  data$method_enteric <- rep("IPCC_2019_Tier1", nrow(data))
+  data <- .stamp_camelid_borrow(data, "method_enteric", opt$camelid_mapping)
 
   data <- if (source %in% c("ipcc_2019", "ipcc_2019_refinement")) {
     .join_enteric_ef_ipcc_2019(data, source = source)
@@ -23,12 +20,12 @@
     .join_enteric_ef_as_shipped(data)
   }
 
-  n_animals <- .animal_count(data)
-  data |>
-    dplyr::mutate(
-      enteric_ch4_tier1 = n_animals * enteric_ef_kgch4
-    ) |>
-    dplyr::select(-dplyr::any_of(c("ef_cattle", "ef_other")))
+  data$enteric_ch4_tier1 <- .animal_count(data) * data$enteric_ef_kgch4
+  drop_cols <- intersect(c("ef_cattle", "ef_other"), names(data))
+  if (length(drop_cols) > 0L) {
+    data <- dplyr::select(data, -dplyr::all_of(drop_cols))
+  }
+  data
 }
 
 #' IPCC 2019 Tier 2 enteric CH4.
@@ -43,28 +40,24 @@
 
   # The method label is set before the Ym join, not after it: `.join_ym()`
   # stamps the diet assumption onto it, and a later assignment would erase it.
-  data <- data |>
-    dplyr::mutate(
-      species_gen = dplyr::coalesce(
-        species_gen,
-        .get_general_species(species)
-      ),
-      method_enteric = "IPCC_2019_Tier2"
-    )
+  if (!rlang::has_name(data, "species_gen")) {
+    data$species_gen <- .get_general_species(data$species)
+  } else if (anyNA(data$species_gen)) {
+    na_sg <- is.na(data$species_gen)
+    data$species_gen[na_sg] <- .get_general_species(data$species[na_sg])
+  }
+  data$method_enteric <- rep("IPCC_2019_Tier2", nrow(data))
 
   data <- .join_ym(data)
 
   energy_conversion <- livestock_constants$energy_content_ch4_mj_kg
-
-  n_animals <- .animal_count(data)
-  data |>
-    dplyr::mutate(
-      enteric_ch4_per_head = gross_energy *
-        (ym_factor / 100) *
-        365 /
-        energy_conversion,
-      enteric_ch4_tier2 = n_animals * enteric_ch4_per_head
-    )
+  per_head <- data$gross_energy *
+    (data$ym_factor / 100) *
+    365 /
+    energy_conversion
+  data$enteric_ch4_per_head <- per_head
+  data$enteric_ch4_tier2 <- .animal_count(data) * per_head
+  data
 }
 
 # Private helpers ----
@@ -104,47 +97,65 @@
 #' holds 0.
 #' @noRd
 .join_enteric_ef_ipcc_2019 <- function(data, source = "ipcc_2019") {
-  region_added <- !rlang::has_name(data, "region") &&
-    .has_gleam_region_key(data)
-  if (region_added) {
-    data <- .add_ipcc_region(data)
-  }
-  region <- if (rlang::has_name(data, "region")) {
+  n <- nrow(data)
+  has_region <- rlang::has_name(data, "region")
+  region_added <- !has_region && .has_gleam_region_key(data)
+  region <- if (has_region) {
     as.character(data$region)
+  } else if (region_added) {
+    .lve_ipcc_region_of(data)
   } else {
-    rep(NA_character_, nrow(data))
+    rep(NA_character_, n)
   }
-  keyed <- data |>
-    dplyr::mutate(
-      .ef_row = dplyr::row_number(),
-      .ef_region = region,
-      .ef_category = .enteric_ef_category(species, species_gen),
-      .ef_productivity = .enteric_productivity(region)
-    )
-  shipped <- keyed |>
-    .join_enteric_ef_as_shipped() |>
-    dplyr::arrange(.data$.ef_row) |>
-    dplyr::pull("enteric_ef_kgch4")
 
-  out <- keyed |>
-    .lookup_enteric_ef_ipcc_2019(source = source) |>
-    dplyr::mutate(enteric_ef_kgch4 = dplyr::coalesce(ef_2019, shipped))
-  out <- out |>
+  key_tbl <- tibble::new_tibble(
+    list(
+      species = data$species,
+      species_gen = data$species_gen,
+      .ef_region = region
+    ),
+    nrow = n
+  )
+  km <- .lve_key_index(key_tbl, c("species", "species_gen", ".ef_region"))
+  u_keys <- km$keys
+  u_keys$.ef_category <- .enteric_ef_category(
+    u_keys$species,
+    u_keys$species_gen
+  )
+  u_keys$.ef_productivity <- .enteric_productivity(u_keys$.ef_region)
+
+  looked <- .lookup_enteric_ef_ipcc_2019(u_keys, source = source)
+  ef_2019_u <- looked$ef_2019
+  ef_final_u <- ef_2019_u
+  miss_u <- is.na(ef_2019_u)
+  if (any(miss_u)) {
+    miss_tbl <- tibble::tibble(
+      .ef_row = which(miss_u),
+      species = u_keys$species[miss_u],
+      species_gen = u_keys$species_gen[miss_u]
+    )
+    if (has_region || region_added) {
+      miss_tbl$region <- u_keys$.ef_region[miss_u]
+    }
+    shipped_miss <- miss_tbl |>
+      .join_enteric_ef_as_shipped() |>
+      dplyr::arrange(.data$.ef_row)
+    ef_final_u[miss_u] <- shipped_miss$enteric_ef_kgch4
+  }
+
+  has_2019 <- !is.na(ef_2019_u)[km$idx]
+  data$enteric_ef_kgch4 <- ef_final_u[km$idx]
+  data |>
     .stamp_assumption(
       "method_enteric",
       paste0("enteric_ef_", source),
-      !is.na(out$ef_2019)
+      has_2019
     ) |>
     .stamp_assumption(
       "method_enteric",
       "enteric_ef_as_shipped_fallback",
-      is.na(out$ef_2019)
-    ) |>
-    dplyr::select(-dplyr::starts_with(".ef_"), -"ef_2019")
-  if (region_added) {
-    out <- dplyr::select(out, -"region")
-  }
-  out
+      !has_2019
+    )
 }
 
 #' The 2019 Tier 1 factor per keyed row, `NA` where the edition has none.
@@ -275,6 +286,13 @@
 #' EF region and is intentionally left unmapped (no livestock countries).
 #' @noRd
 .add_ipcc_region <- function(data) {
+  data$region <- .lve_ipcc_region_of(data)
+  data
+}
+
+#' Map GLEAM regions onto the IPCC Tier-1 EF region vocabulary.
+#' @noRd
+.lve_gleam_to_ipcc_region <- function(gleam) {
   crosswalk <- tibble::tribble(
     ~gleam_region,
     ~region,
@@ -299,11 +317,13 @@
     "Sub-Saharan Africa",
     "Africa"
   )
-  gleam <- .gleam_region_of(data)
-  data |>
-    dplyr::mutate(
-      region = crosswalk$region[match(gleam, crosswalk$gleam_region)]
-    )
+  crosswalk$region[match(gleam, crosswalk$gleam_region)]
+}
+
+#' Resolve IPCC Tier-1 EF region vector for `data` without mutating it.
+#' @noRd
+.lve_ipcc_region_of <- function(data) {
+  .lve_gleam_to_ipcc_region(.gleam_region_of(data))
 }
 
 #' TRUE when the frame carries any key the GLEAM-region lookup can use.
@@ -337,12 +357,15 @@
   pr <- whep::polity_regions
   pol <- .resolve_livestock_polity(data)
   by_pol <- .gleam_region_for_polity(pol, pr)
-  if (!rlang::has_name(data, "iso3")) {
+  if (!rlang::has_name(data, "iso3") || !anyNA(by_pol)) {
     return(by_pol)
   }
+  miss <- is.na(by_pol)
   pr_iso <- pr[!is.na(pr$iso3c) & !is.na(pr$gleam_region), , drop = FALSE]
-  by_iso <- pr_iso$gleam_region[match(as.character(data$iso3), pr_iso$iso3c)]
-  dplyr::coalesce(by_pol, by_iso)
+  iso_u <- unique(as.character(data$iso3[miss]))
+  iso_reg <- pr_iso$gleam_region[match(iso_u, pr_iso$iso3c)]
+  by_pol[miss] <- iso_reg[match(as.character(data$iso3[miss]), iso_u)]
+  by_pol
 }
 
 #' Boundary-1 polity-key resolver for livestock emission tables.
@@ -354,24 +377,33 @@
 #' `area_code` downstream.
 #' @noRd
 .resolve_livestock_polity <- function(data) {
-  if (nrow(data) == 0L) {
+  n <- nrow(data)
+  if (n == 0L) {
     return(character(0L))
   }
   has_pol <- .has_populated_polity_key(data, "polity_code") ||
     .has_populated_polity_key(data, "reporting_polity_code")
   if (has_pol) {
-    return(as.character(.ensure_polity_key(data)$polity_code))
+    key_cols <- intersect(
+      c("polity_code", "reporting_polity_code", "area_code", "year"),
+      names(data)
+    )
+    km <- .lve_key_index(data, key_cols)
+    pol_u <- as.character(.ensure_polity_key(km$keys)$polity_code)
+    return(pol_u[km$idx])
   }
   if (rlang::has_name(data, "area_code")) {
     if (rlang::has_name(data, "year")) {
-      return(as.character(.ensure_polity_key(data)$polity_code))
+      km <- .lve_key_index(data, c("area_code", "year"))
+      pol_u <- as.character(.ensure_polity_key(km$keys)$polity_code)
+      return(pol_u[km$idx])
     }
     lookup <- .current_area_lookup(include_unmapped = TRUE)
     return(as.character(lookup$polity_code)[
       match(as.integer(data$area_code), lookup$area_code)
     ])
   }
-  rep(NA_character_, nrow(data))
+  rep(NA_character_, n)
 }
 
 #' Direct `polity_code` lookup into `whep::polity_regions$gleam_region`, with
@@ -381,11 +413,20 @@
   polity_code,
   pr = whep::polity_regions
 ) {
-  by_pr <- pr$gleam_region[match(polity_code, pr$polity_code)]
-  overrides <- .gleam_region_overrides()
-  prefix <- stringr::str_extract(polity_code, "^[^-]+")
-  by_ov <- overrides$gleam_region[match(prefix, overrides$polity_prefix)]
-  dplyr::coalesce(by_pr, by_ov)
+  if (length(polity_code) == 0L) {
+    return(character())
+  }
+  u <- unique(polity_code)
+  by_pr <- pr$gleam_region[match(u, pr$polity_code)]
+  miss <- is.na(by_pr) & !is.na(u)
+  if (any(miss)) {
+    overrides <- .gleam_region_overrides()
+    prefix <- stringr::str_extract(u[miss], "^[^-]+")
+    by_pr[miss] <- overrides$gleam_region[
+      match(prefix, overrides$polity_prefix)
+    ]
+  }
+  by_pr[match(polity_code, u)]
 }
 
 #' GLEAM regions for polities that `gleam_geographic_hierarchy` does not list.
@@ -545,31 +586,28 @@
   ym_tbl <- ipcc_tier2_ym_values
   data <- .assume_missing_diet(data)
 
-  # Ensure system column exists
   if (!rlang::has_name(data, "system")) {
-    data <- data |> dplyr::mutate(system = NA_character_)
+    data$system <- rep(NA_character_, nrow(data))
   }
 
-  # Map diet_quality to feed_situation
-  data <- data |>
-    dplyr::mutate(
-      feed_situation = dplyr::case_when(
-        !is.na(system) & system == "Feedlot" ~ "Feedlot",
-        TRUE ~ diet_quality
-      )
-    )
+  feed_sit <- data$diet_quality
+  sys <- data$system
+  is_feedlot <- !is.na(sys) & sys == "Feedlot"
+  if (any(is_feedlot)) {
+    feed_sit[is_feedlot] <- "Feedlot"
+  }
 
-  data |>
-    dplyr::left_join(
-      ym_tbl,
-      by = c(
-        "species_gen" = "category",
-        "feed_situation"
-      )
-    ) |>
-    dplyr::rename(ym_factor = ym_percent) |>
-    .warn_species_without_ym() |>
-    dplyr::select(-dplyr::any_of("feed_situation"))
+  data$ym_factor <- .lve_map_pair(
+    data$species_gen,
+    feed_sit,
+    function(sg, fs) {
+      ym_tbl$ym_percent[match(
+        paste(sg, fs, sep = "\r"),
+        paste(ym_tbl$category, ym_tbl$feed_situation, sep = "\r")
+      )]
+    }
+  )
+  .warn_species_without_ym(data)
 }
 
 #' Declare the diet assumed for a row that carries none.
@@ -628,13 +666,11 @@
   if (!rlang::has_name(data, "gross_energy")) {
     return(data)
   }
-  affected <- data |>
-    dplyr::filter(!is.na(gross_energy), is.na(ym_factor)) |>
-    dplyr::distinct(species_gen) |>
-    dplyr::pull(species_gen)
-  if (length(affected) == 0L) {
+  miss <- !is.na(data$gross_energy) & is.na(data$ym_factor)
+  if (!any(miss)) {
     return(data)
   }
+  affected <- unique(data$species_gen[miss])
   cli::cli_warn(c(
     "!" = "No Tier 2 methane conversion factor (Ym) for
       {.val {affected}}: their enteric CH4 is {.val NA}, not zero.",

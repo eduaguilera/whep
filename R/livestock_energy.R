@@ -78,13 +78,10 @@ estimate_energy_demand <- function(
   lactation_method = c("milk_composition", "ipcc2019")
 ) {
   lactation_method <- rlang::arg_match(lactation_method)
-  data <- data |>
-    .as_livestock_tibble() |>
-    dplyr::mutate(
-      species_gen = .get_general_species(species),
-      subcategory = .get_subcategory(species),
-      method_energy = "IPCC_2019_Tier2"
-    )
+  data <- .as_livestock_tibble(data)
+  data$species_gen <- .get_general_species(data$species)
+  data$subcategory <- .get_subcategory(data$species)
+  data$method_energy <- rep("IPCC_2019_Tier2", nrow(data))
 
   data <- .join_weights(data)
   data <- .join_energy_coefs(data)
@@ -104,15 +101,12 @@ estimate_energy_demand <- function(
     .calc_energy_pregnancy() |>
     .calc_energy_growth()
 
-  data <- data |>
-    dplyr::mutate(
-      ne_total_maintenance = ne_maintenance +
-        ne_activity +
-        ne_lactation +
-        ne_work +
-        ne_pregnancy,
-      ne_total_growth = ne_growth + ne_wool
-    )
+  data$ne_total_maintenance <- data$ne_maintenance +
+    data$ne_activity +
+    data$ne_lactation +
+    data$ne_work +
+    data$ne_pregnancy
+  data$ne_total_growth <- data$ne_growth + data$ne_wool
 
   .estimate_gross_energy(data)
 }
@@ -127,12 +121,13 @@ estimate_energy_demand <- function(
 #' the global default.
 #' @noRd
 .calc_energy_maintenance <- function(data) {
-  data |>
-    dplyr::mutate(
-      ne_maintenance = dplyr::coalesce(cfi, cfi_mj_day_kg075) *
-        weight^0.75 *
-        (1 + temp_adjustment)
-    )
+  cfi_eff <- data$cfi
+  na_cfi <- is.na(cfi_eff)
+  if (any(na_cfi)) {
+    cfi_eff[na_cfi] <- data$cfi_mj_day_kg075[na_cfi]
+  }
+  data$ne_maintenance <- cfi_eff * data$weight^0.75 * (1 + data$temp_adjustment)
+  data
 }
 
 #' NEa: IPCC Eq 10.4 (cattle/buffalo) and Eq 10.5 (sheep/goats).
@@ -148,15 +143,15 @@ estimate_energy_demand <- function(
   walking_cost <- grazing_energy_coefs$value_mj_kg_km[
     grazing_energy_coefs$parameter == "walking_energy_cost"
   ]
-  data |>
-    dplyr::mutate(
-      ne_activity = dplyr::if_else(
-        species_gen %in% c("Sheep", "Goats"),
-        activity_coef * weight,
-        activity_coef * ne_maintenance
-      ) +
-        walking_cost * weight * grazing_distance_km
-    )
+  is_sg <- !is.na(data$species_gen) & data$species_gen %in% c("Sheep", "Goats")
+  base_act <- data.table::fifelse(
+    is_sg,
+    data$activity_coef * data$weight,
+    data$activity_coef * data$ne_maintenance
+  )
+  data$ne_activity <- base_act +
+    walking_cost * data$weight * data$grazing_distance_km
+  data
 }
 
 #' NEl: NRC (2001) milk composition, or IPCC 2019 Eq 10.8/10.9.
@@ -171,58 +166,73 @@ estimate_energy_demand <- function(
 #' 4.184 MJ/Mcal and rounded to three decimals.
 #' @noRd
 .calc_energy_lactation <- function(data, lactation_method) {
-  data |>
-    dplyr::mutate(
-      method_lactation = .lactation_equation(
-        milk_yield_kg_day,
-        protein_percent,
-        lactose_percent,
-        species_gen,
-        lactation_method
-      ),
-      ne_lactation = dplyr::case_when(
-        method_lactation == "none" ~ 0,
-        method_lactation == "nrc2001_milk_composition" ~
-          milk_yield_kg_day *
-          (0.389 *
-            fat_percent +
-            0.229 * protein_percent +
-            0.165 * lactose_percent),
-        method_lactation == "ipcc2019_eq10_9_default_ev" ~
-          milk_yield_kg_day *
-          dplyr::if_else(species_gen == "Sheep", 4.6, 3.0),
-        TRUE ~ milk_yield_kg_day * (1.47 + 0.40 * fat_percent)
-      )
-    )
+  milk <- data$milk_yield_kg_day
+  ml <- .lactation_equation(
+    milk,
+    data$protein_percent,
+    data$lactose_percent,
+    data$species_gen,
+    lactation_method
+  )
+  ne_lac <- numeric(nrow(data))
+  idx_nrc <- which(ml == "nrc2001_milk_composition")
+  if (length(idx_nrc) > 0L) {
+    ne_lac[idx_nrc] <- milk[idx_nrc] *
+      (0.389 *
+        data$fat_percent[idx_nrc] +
+        0.229 * data$protein_percent[idx_nrc] +
+        0.165 * data$lactose_percent[idx_nrc])
+  }
+  idx_ev <- which(ml == "ipcc2019_eq10_9_default_ev")
+  if (length(idx_ev) > 0L) {
+    ev <- ifelse(data$species_gen[idx_ev] == "Sheep", 4.6, 3.0)
+    ne_lac[idx_ev] <- milk[idx_ev] * ev
+  }
+  idx_10_8 <- which(ml == "ipcc2019_eq10_8")
+  if (length(idx_10_8) > 0L) {
+    ne_lac[idx_10_8] <- milk[idx_10_8] *
+      (1.47 + 0.40 * data$fat_percent[idx_10_8])
+  }
+  data$method_lactation <- ml
+  data$ne_lactation <- ne_lac
+  data
 }
 
 #' Pick the NEl equation for each row.
 #' @noRd
 .lactation_equation <- function(milk, protein, lactose, species_gen, method) {
-  has_composition <- dplyr::coalesce(protein > 0 & lactose > 0, FALSE)
-  dplyr::case_when(
-    is.na(milk) | milk == 0 ~ "none",
-    method == "milk_composition" & has_composition ~
-      "nrc2001_milk_composition",
-    species_gen %in% c("Sheep", "Goats") ~ "ipcc2019_eq10_9_default_ev",
-    TRUE ~ "ipcc2019_eq10_8"
-  )
+  n <- length(milk)
+  out <- rep("none", n)
+  pos <- which(!is.na(milk) & milk != 0)
+  if (length(pos) == 0L) {
+    return(out)
+  }
+  eq <- rep("ipcc2019_eq10_8", length(pos))
+  sg <- species_gen[pos]
+  eq[!is.na(sg) & sg %in% c("Sheep", "Goats")] <- "ipcc2019_eq10_9_default_ev"
+  if (identical(method, "milk_composition")) {
+    pr <- protein[pos]
+    la <- lactose[pos]
+    has_comp <- !is.na(pr) & !is.na(la) & pr > 0 & la > 0
+    eq[has_comp] <- "nrc2001_milk_composition"
+  }
+  out[pos] <- eq
+  out
 }
 
 #' NEwool: IPCC Eq 10.12.
 #' @noRd
 .calc_energy_wool <- function(data) {
   ev_wool <- livestock_constants$ev_wool_mj_kg
-  data |>
-    dplyr::mutate(
-      ne_wool = dplyr::if_else(
-        species_gen == "Sheep",
-        dplyr::coalesce(wool_production_kg_yr, 0) /
-          365 *
-          ev_wool,
-        0
-      )
-    )
+  ne_wool <- numeric(nrow(data))
+  is_sheep <- which(!is.na(data$species_gen) & data$species_gen == "Sheep")
+  if (length(is_sheep) > 0L) {
+    wool <- data$wool_production_kg_yr[is_sheep]
+    wool[is.na(wool)] <- 0
+    ne_wool[is_sheep] <- wool / 365 * ev_wool
+  }
+  data$ne_wool <- ne_wool
+  data
 }
 
 #' NEwork: IPCC Eq 10.11.
@@ -234,14 +244,18 @@ estimate_energy_demand <- function(
 #' alongside `work_hours_day`.
 #' @noRd
 .calc_energy_work <- function(data) {
-  data <- data |>
-    dplyr::mutate(
-      cw_effective = dplyr::coalesce(work_coef, cw, 0),
-      ne_work = cw_effective * ne_maintenance * work_hours_day
-    )
-  .warn_inert_work_hours(data)
-  data |>
-    dplyr::select(-dplyr::any_of(c("cw_effective", "work_hours_set_by_caller")))
+  cw_eff <- data$work_coef
+  na_cw <- is.na(cw_eff)
+  if (any(na_cw)) {
+    cw_eff[na_cw] <- data$cw[na_cw]
+  }
+  cw_eff[is.na(cw_eff)] <- 0
+  data$ne_work <- cw_eff * data$ne_maintenance * data$work_hours_day
+  if (rlang::has_name(data, "work_hours_set_by_caller")) {
+    .warn_inert_work_hours(data, cw_eff)
+    data$work_hours_set_by_caller <- NULL
+  }
+  data
 }
 
 # whep ships `cw` = 0 for every species, so draft work is opt-in per call via
@@ -253,14 +267,18 @@ estimate_energy_demand <- function(
 # Only hours the caller set are worth warning about: `.join_production_defaults()`
 # fills the rest from `livestock_production_defaults`, where several species
 # carry a non-zero default, and warning about those would fire on ordinary runs.
-.warn_inert_work_hours <- function(data) {
+.warn_inert_work_hours <- function(data, cw_effective = data$cw_effective) {
   if (!rlang::has_name(data, "work_hours_set_by_caller")) {
     return(invisible(NULL))
   }
-  inert <- data$work_hours_set_by_caller &
+  set_by <- data$work_hours_set_by_caller
+  if (!any(set_by, na.rm = TRUE)) {
+    return(invisible(NULL))
+  }
+  inert <- set_by &
     !is.na(data$work_hours_day) &
     data$work_hours_day > 0 &
-    data$cw_effective == 0
+    cw_effective == 0
   n_inert <- sum(inert, na.rm = TRUE)
   if (n_inert == 0L) {
     return(invisible(NULL))
@@ -279,17 +297,15 @@ estimate_energy_demand <- function(
 #' NEp: IPCC Eq 10.13.
 #' @noRd
 .calc_energy_pregnancy <- function(data) {
-  data |>
-    dplyr::mutate(ne_pregnancy = cp * ne_maintenance * pregnant_fraction)
+  data$ne_pregnancy <- data$cp * data$ne_maintenance * data$pregnant_fraction
+  data
 }
 
 #' NEg: IPCC Eq 10.6.
 #' @noRd
 .calc_energy_growth <- function(data) {
-  data |>
-    dplyr::mutate(
-      ne_growth = weight_gain_kg_day * energy_content_gain_mj_kg
-    )
+  data$ne_growth <- data$weight_gain_kg_day * data$energy_content_gain_mj_kg
+  data
 }
 
 #' GE from NE components: IPCC Eq 10.16.
@@ -297,22 +313,24 @@ estimate_energy_demand <- function(
 .estimate_gross_energy <- function(data) {
   default_de <- livestock_constants$default_de_percent
   if (!rlang::has_name(data, "de_percent")) {
-    data <- data |>
-      dplyr::mutate(de_percent = default_de)
+    de <- rep(default_de, nrow(data))
+  } else {
+    de <- data$de_percent
+    na_de <- is.na(de)
+    if (any(na_de)) {
+      de[na_de] <- default_de
+    }
   }
-
-  data |>
-    dplyr::mutate(
-      # The diet join can leave de_percent NA for rows whose diet_quality did
-      # not match; fall back to the default so the energy balance still solves
-      # instead of propagating NA into gross_energy (and thus all Tier 2
-      # emissions).
-      de_percent = dplyr::coalesce(de_percent, default_de),
-      rem = .calc_rem(de_percent),
-      reg = .calc_reg(de_percent),
-      gross_energy = (ne_total_maintenance / rem + ne_total_growth / reg) /
-        (de_percent / 100)
-    )
+  rem <- .calc_rem(de)
+  reg <- .calc_reg(de)
+  data$de_percent <- de
+  data$rem <- rem
+  data$reg <- reg
+  data$gross_energy <- (data$ne_total_maintenance /
+    rem +
+    data$ne_total_growth / reg) /
+    (de / 100)
+  data
 }
 
 # Private helpers ----
@@ -359,7 +377,12 @@ estimate_energy_demand <- function(
 #' TRUE when a species string names non-camel camelids (e.g. "Camelids, other").
 #' @noRd
 .is_other_camelid <- function(s) {
-  stringr::str_detect(s, "(?i)camelid")
+  if (length(s) == 0L) {
+    return(logical())
+  }
+  u <- unique(s)
+  hit <- stringr::str_detect(u, "(?i)camelid")
+  hit[match(s, u)]
 }
 
 #' Map species string to general category.
@@ -417,56 +440,58 @@ estimate_energy_demand <- function(
 #' @noRd
 .join_weights <- function(data) {
   if (!rlang::has_name(data, "weight")) {
-    data$weight <- NA_real_
+    data$weight <- rep(NA_real_, nrow(data))
   }
-
-  global_wts <- gleam_animal_weights |>
-    dplyr::filter(region == "Global") |>
-    dplyr::summarise(
-      weight_kg_global = mean(weight_kg, na.rm = TRUE),
-      .by = c(species, cohort)
-    )
-
-  if (.has_gleam_region_key(data)) {
+  has_reg <- .has_gleam_region_key(data)
+  if (has_reg) {
     data$gleam_region <- .gleam_region_of(.energy_region_frame(data))
-    data <- data |>
-      dplyr::left_join(
-        gleam_animal_weights |>
-          dplyr::summarise(
-            weight_kg = mean(weight_kg, na.rm = TRUE),
-            .by = c(region, species, cohort)
-          ),
-        by = c(
-          "gleam_region" = "region",
-          "species_gen" = "species",
-          "cohort"
-        )
-      ) |>
-      dplyr::left_join(
-        global_wts,
-        by = c("species_gen" = "species", "cohort")
-      ) |>
-      dplyr::mutate(
-        weight = dplyr::coalesce(
-          weight,
-          weight_kg,
-          weight_kg_global
-        )
-      ) |>
-      dplyr::select(
-        -dplyr::any_of(c("weight_kg", "weight_kg_global"))
-      )
-  } else {
-    data <- data |>
-      dplyr::left_join(
-        global_wts,
-        by = c("species_gen" = "species", "cohort")
-      ) |>
-      dplyr::mutate(
-        weight = dplyr::coalesce(weight, weight_kg_global)
-      ) |>
-      dplyr::select(-dplyr::any_of("weight_kg_global"))
   }
+  miss <- which(is.na(data$weight))
+  if (length(miss) == 0L) {
+    return(data)
+  }
+
+  reg_wts <- gleam_animal_weights |>
+    dplyr::summarise(
+      weight_kg = mean(weight_kg, na.rm = TRUE),
+      .by = c(region, species, cohort)
+    )
+  global_wts <- reg_wts[reg_wts$region == "Global", , drop = FALSE]
+
+  filled <- rep(NA_real_, length(miss))
+  sp_m <- data$species_gen[miss]
+  co_m <- data$cohort[miss]
+  if (has_reg) {
+    key_df <- tibble::new_tibble(
+      list(
+        region = data$gleam_region[miss],
+        species = sp_m,
+        cohort = co_m
+      ),
+      nrow = length(miss)
+    )
+    km <- .lve_key_index(key_df, c("region", "species", "cohort"))
+    k <- km$keys
+    reg_hit <- reg_wts$weight_kg[match(
+      paste(k$region, k$species, k$cohort, sep = "\r"),
+      paste(reg_wts$region, reg_wts$species, reg_wts$cohort, sep = "\r")
+    )]
+    filled <- reg_hit[km$idx]
+  }
+  still <- is.na(filled)
+  if (any(still)) {
+    filled[still] <- .lve_map_pair(
+      sp_m[still],
+      co_m[still],
+      function(sp, co) {
+        global_wts$weight_kg[match(
+          paste(sp, co, sep = "\r"),
+          paste(global_wts$species, global_wts$cohort, sep = "\r")
+        )]
+      }
+    )
+  }
+  data$weight[miss] <- filled
   data
 }
 
@@ -478,15 +503,20 @@ estimate_energy_demand <- function(
     .has_populated_polity_key(data, "polity_code") ||
       .has_populated_polity_key(data, "reporting_polity_code")
   ) {
-    return(.ensure_polity_key(data))
+    return(data)
   }
   if (rlang::has_name(data, "year") && .has_gleam_region_key(data)) {
+    key_cols <- intersect(
+      c("polity_code", "reporting_polity_code", "area_code", "year", "iso3"),
+      names(data)
+    )
+    km <- .lve_key_index(data, key_cols)
     resolved <- tryCatch(
-      .ensure_polity_key(data),
+      .ensure_polity_key(km$keys),
       error = function(e) NULL
     )
     if (!is.null(resolved)) {
-      return(resolved)
+      return(vctrs::vec_slice(resolved, km$idx))
     }
   }
   data
@@ -495,11 +525,24 @@ estimate_energy_demand <- function(
 #' Join energy coefficients by species and subcategory.
 #' @noRd
 .join_energy_coefs <- function(data) {
-  data |>
-    dplyr::left_join(
-      ipcc_tier2_energy_coefs,
-      by = c("species_gen" = "category", "subcategory")
-    )
+  coefs <- ipcc_tier2_energy_coefs
+  idx <- .lve_map_pair(
+    data$species_gen,
+    data$subcategory,
+    function(sg, sub) {
+      match(
+        paste(sg, sub, sep = "\r"),
+        paste(coefs$category, coefs$subcategory, sep = "\r")
+      )
+    }
+  )
+  data$cfi_mj_day_kg075 <- coefs$cfi_mj_day_kg075[idx]
+  data$ca_pasture <- coefs$ca_pasture[idx]
+  data$ca_feedlot <- coefs$ca_feedlot[idx]
+  data$cp <- coefs$cp[idx]
+  data$cw <- coefs$cw[idx]
+  data$energy_content_gain_mj_kg <- coefs$energy_content_gain_mj_kg[idx]
+  data
 }
 
 #' Ensure all optional production columns exist as NA.
@@ -545,96 +588,92 @@ estimate_energy_demand <- function(
 #' is always kept. `method_pregnancy` records which rule set each row.
 #' @noRd
 .join_production_defaults <- function(data) {
-  defaults <- livestock_production_defaults |>
-    dplyr::rename(species_match = category)
-
-  # Map species to defaults key (e.g. "Beef Cattle" -> "Other Cattle")
-  data <- data |>
-    dplyr::mutate(
-      defaults_key = dplyr::case_when(
-        .is_dairy(species) & species_gen == "Cattle" ~ "Dairy Cattle",
-        species_gen == "Cattle" ~ "Other Cattle",
-        TRUE ~ species_gen
+  defaults <- livestock_production_defaults
+  defaults_key <- .lve_map_pair(
+    data$species,
+    data$species_gen,
+    function(sp, sg) {
+      dplyr::case_when(
+        .is_dairy(sp) & sg == "Cattle" ~ "Dairy Cattle",
+        sg == "Cattle" ~ "Other Cattle",
+        TRUE ~ sg
       )
-    ) |>
-    .add_cohort_life_stage()
+    }
+  )
+  data <- .add_cohort_life_stage(data)
+  def_idx <- match(defaults_key, defaults$category)
 
-  data |>
-    dplyr::left_join(
-      defaults,
-      by = c("defaults_key" = "species_match"),
-      suffix = c("", "_default")
-    ) |>
-    .fill_pregnancy_default() |>
-    dplyr::select(-defaults_key) |>
-    # Remember whether the caller set the working hours themselves, before the
-    # coalesce below makes that indistinguishable from the species default.
-    # `.calc_energy_work()` warns only about hours the caller asked for (#210).
-    dplyr::mutate(work_hours_set_by_caller = !is.na(work_hours_day)) |>
-    dplyr::mutate(
-      milk_yield_kg_day = dplyr::coalesce(
-        milk_yield_kg_day,
-        0
-      ),
-      fat_percent = dplyr::coalesce(
-        fat_percent,
-        fat_percent_default
-      ),
-      protein_percent = dplyr::coalesce(
-        protein_percent,
-        protein_percent_default
-      ),
-      lactose_percent = dplyr::coalesce(
-        lactose_percent,
-        lactose_percent_default
-      ),
-      weight_gain_kg_day = dplyr::coalesce(
-        weight_gain_kg_day,
-        dplyr::if_else(
-          .is_mature_stage(cohort_life_stage),
-          0,
-          weight_gain_kg_day_default
-        ),
-        0
-      ),
-      work_hours_day = dplyr::coalesce(
-        work_hours_day,
-        work_hours_day_default,
-        0
-      ),
-      pregnant_fraction = dplyr::coalesce(
-        pregnant_fraction,
-        pregnant_fraction_default,
-        0
-      )
-    ) |>
-    dplyr::select(-dplyr::ends_with("_default"))
+  preg_def <- defaults$pregnant_fraction[def_idx]
+  preg <- .lve_pregnancy_default(data, defaults_key, preg_def)
+  data$method_pregnancy <- preg$method_pregnancy
+
+  # Remember whether the caller set the working hours themselves, before the
+  # coalesce below makes that indistinguishable from the species default.
+  # `.calc_energy_work()` warns only about hours the caller asked for (#210).
+  data$work_hours_set_by_caller <- !is.na(data$work_hours_day)
+
+  milk <- data$milk_yield_kg_day
+  milk[is.na(milk)] <- 0
+  data$milk_yield_kg_day <- milk
+
+  data$fat_percent <- .lve_fill_na(
+    data$fat_percent,
+    defaults$fat_percent[def_idx]
+  )
+  data$protein_percent <- .lve_fill_na(
+    data$protein_percent,
+    defaults$protein_percent[def_idx]
+  )
+  data$lactose_percent <- .lve_fill_na(
+    data$lactose_percent,
+    defaults$lactose_percent[def_idx]
+  )
+
+  wg_def <- defaults$weight_gain_kg_day[def_idx]
+  wg_def[.is_mature_stage(data$cohort_life_stage)] <- 0
+  wg_def[is.na(wg_def)] <- 0
+  data$weight_gain_kg_day <- .lve_fill_na(data$weight_gain_kg_day, wg_def)
+
+  wh_def <- defaults$work_hours_day[def_idx]
+  wh_def[is.na(wh_def)] <- 0
+  data$work_hours_day <- .lve_fill_na(data$work_hours_day, wh_def)
+
+  pf_def <- preg$pregnant_fraction_default
+  pf_def[is.na(pf_def)] <- 0
+  data$pregnant_fraction <- .lve_fill_na(data$pregnant_fraction, pf_def)
+  data
+}
+
+#' Replace `NA` entries of `x` with `fallback`.
+#' @noRd
+.lve_fill_na <- function(x, fallback) {
+  miss <- is.na(x)
+  if (any(miss)) {
+    x[miss] <- fallback[miss]
+  }
+  x
 }
 
 #' Pregnancy default by life stage, recorded in `method_pregnancy`.
-#'
-#' Runs after the species defaults are joined and before the caller's values
-#' are coalesced over them, so it only decides what an unsupplied row takes:
-#' a mature female the species rate, or for beef cows the regional IPCC rate;
-#' any other cohort none; a whole-herd row the species rate.
 #' @noRd
-.fill_pregnancy_default <- function(data) {
-  beef_cow <- data$defaults_key == "Other Cattle" &
-    data$cohort_life_stage %in% "mature_female"
-  beef <- .beef_cow_pregnancy(data[beef_cow, ])
-  data$pregnant_fraction_default[beef_cow] <- beef$pregnant_fraction
-  not_female <- !is.na(data$cohort_life_stage) &
-    data$cohort_life_stage != "mature_female"
-  data$pregnant_fraction_default[not_female] <- 0
-  method <- dplyr::case_when(
-    not_female ~ "not_mature_female",
-    is.na(data$cohort_life_stage) ~ "species_default_whole_herd",
-    TRUE ~ "species_default"
-  )
-  method[beef_cow] <- beef$method_pregnancy
+.lve_pregnancy_default <- function(data, defaults_key, preg_def) {
+  stage <- data$cohort_life_stage
+  beef_cow <- !is.na(defaults_key) &
+    defaults_key == "Other Cattle" &
+    !is.na(stage) &
+    stage == "mature_female"
+  not_female <- !is.na(stage) & stage != "mature_female"
+  preg_def[not_female] <- 0
+  method <- rep("species_default", nrow(data))
+  method[is.na(stage)] <- "species_default_whole_herd"
+  method[not_female] <- "not_mature_female"
+  if (any(beef_cow)) {
+    beef <- .beef_cow_pregnancy(vctrs::vec_slice(data, which(beef_cow)))
+    preg_def[beef_cow] <- beef$pregnant_fraction
+    method[beef_cow] <- beef$method_pregnancy
+  }
   method[!is.na(data$pregnant_fraction)] <- "supplied"
-  data$method_pregnancy <- method
-  data
+  list(pregnant_fraction_default = preg_def, method_pregnancy = method)
 }
 
 #' Share of beef breeding cows giving birth in a year, by IPCC region.
@@ -668,18 +707,23 @@ estimate_energy_demand <- function(
     "Indian Subcontinent", 0.40,                          FALSE
   )
   region <- rep(NA_character_, nrow(data))
-  if (nrow(data) > 0 && .has_gleam_region_key(data)) {
-    region <- .add_ipcc_region(.energy_region_frame(data))$region
+  if (nrow(data) > 0L) {
+    if (rlang::has_name(data, "gleam_region")) {
+      region <- .lve_gleam_to_ipcc_region(data$gleam_region)
+    } else if (.has_gleam_region_key(data)) {
+      region <- .lve_ipcc_region_of(.energy_region_frame(data))
+    }
   }
   row <- match(region, rates$ipcc_region)
   global <- mean(rates$rate[!rates$assumed])
-  tibble::tibble(
-    pregnant_fraction = dplyr::coalesce(rates$rate[row], global),
-    method_pregnancy = dplyr::case_when(
-      is.na(row) ~ "ipcc2019_t10a2_mean_assumed",
-      rates$assumed[row] ~ "ipcc2019_t10a2_neighbour_assumed",
-      TRUE ~ "ipcc2019_t10a2"
-    )
+  pf <- rates$rate[row]
+  pf[is.na(pf)] <- global
+  mp <- rep("ipcc2019_t10a2", nrow(data))
+  mp[is.na(row)] <- "ipcc2019_t10a2_mean_assumed"
+  mp[!is.na(row) & rates$assumed[row]] <- "ipcc2019_t10a2_neighbour_assumed"
+  tibble::new_tibble(
+    list(pregnant_fraction = pf, method_pregnancy = mp),
+    nrow = nrow(data)
   )
 }
 
@@ -731,11 +775,13 @@ estimate_energy_demand <- function(
 .add_cohort_life_stage <- function(data) {
   stages <- .cohort_life_stages()
   if (!rlang::has_name(data, "cohort")) {
-    return(dplyr::mutate(data, cohort_life_stage = NA_character_))
+    data$cohort_life_stage <- rep(NA_character_, nrow(data))
+    return(data)
   }
-  labels <- unique(data$cohort[!is.na(data$cohort) & data$cohort != "All"])
+  u_cohorts <- unique(data$cohort)
+  labels <- u_cohorts[!is.na(u_cohorts) & u_cohorts != "All"]
   unknown <- setdiff(labels, stages$cohort)
-  if (length(unknown) > 0) {
+  if (length(unknown) > 0L) {
     cli::cli_abort(
       c(
         "Unknown livestock {cli::qty(length(unknown))}cohort{?s}:
@@ -746,31 +792,28 @@ estimate_energy_demand <- function(
       class = "whep_unknown_cohort"
     )
   }
-  data |>
-    dplyr::mutate(
-      cohort_life_stage = stages$cohort_life_stage[
-        match(.data$cohort, stages$cohort)
-      ]
-    )
+  data$cohort_life_stage <- stages$cohort_life_stage[
+    match(data$cohort, stages$cohort)
+  ]
+  data
 }
 
 #' Set activity coefficient based on production system.
 #' @noRd
 .set_activity_coef <- function(data) {
   if (!rlang::has_name(data, "system")) {
-    data <- data |> dplyr::mutate(activity_coef = ca_pasture)
+    data$activity_coef <- data$ca_pasture
   } else {
-    data <- data |>
-      dplyr::mutate(
-        activity_coef = dplyr::if_else(
-          system == "Feedlot",
-          ca_feedlot,
-          ca_pasture
-        )
-      )
+    sys <- data$system
+    data$activity_coef <- data.table::fifelse(
+      sys == "Feedlot",
+      data$ca_feedlot,
+      data$ca_pasture,
+      na = NA_real_
+    )
   }
   if (!rlang::has_name(data, "grazing_distance_km")) {
-    data <- data |> dplyr::mutate(grazing_distance_km = 0)
+    data$grazing_distance_km <- rep(0, nrow(data))
   }
   data
 }
@@ -782,40 +825,17 @@ estimate_energy_demand <- function(
     cli::cli_warn(
       "{.arg diet_quality} not provided. Using default DE%."
     )
-    data <- data |>
-      dplyr::mutate(
-        diet_quality = NA_character_,
-        method_energy = paste0(
-          method_energy,
-          "; diet_quality_MISSING"
-        )
-      )
+    data$diet_quality <- rep(NA_character_, nrow(data))
+    data$method_energy <- paste0(data$method_energy, "; diet_quality_MISSING")
   }
-  has_de <- rlang::has_name(data, "de_percent")
-
-  data <- data |>
-    dplyr::left_join(
-      feed_characteristics |>
-        dplyr::select(
-          diet_quality,
-          de_percent,
-          ndf_percent
-        ),
-      by = "diet_quality",
-      suffix = c("", "_feed")
-    )
-
-  if (has_de) {
-    data <- data |>
-      dplyr::mutate(
-        de_percent = dplyr::coalesce(
-          de_percent,
-          de_percent_feed
-        )
-      ) |>
-      dplyr::select(-de_percent_feed)
+  idx <- match(data$diet_quality, feed_characteristics$diet_quality)
+  de_feed <- feed_characteristics$de_percent[idx]
+  if (rlang::has_name(data, "de_percent")) {
+    data$de_percent <- .lve_fill_na(data$de_percent, de_feed)
+  } else {
+    data$de_percent <- de_feed
   }
-
+  data$ndf_percent <- feed_characteristics$ndf_percent[idx]
   data
 }
 
@@ -830,9 +850,9 @@ estimate_energy_demand <- function(
 #' being refused: see `.assume_missing_temperature()`.
 #' @noRd
 .join_temperature_adjustment <- function(data) {
-  data |>
-    .assume_missing_temperature() |>
-    dplyr::mutate(temp_adjustment = .temp_adjustment_of(temperature_c))
+  data <- .assume_missing_temperature(data)
+  data$temp_adjustment <- .temp_adjustment_of(data$temperature_c)
+  data
 }
 
 #' Declare the temperature assumed for a row that carries none.
@@ -846,11 +866,8 @@ estimate_energy_demand <- function(
 #' @noRd
 .assume_missing_temperature <- function(data) {
   if (!rlang::has_name(data, "temperature_c")) {
-    return(
-      data |>
-        dplyr::mutate(temperature_c = .assumed_temperature_c()) |>
-        .stamp_assumption("method_energy", "temp_assumed_15C", TRUE)
-    )
+    data$temperature_c <- rep(.assumed_temperature_c(), nrow(data))
+    return(.stamp_assumption(data, "method_energy", "temp_assumed_15C", TRUE))
   }
   gap <- is.na(data$temperature_c)
   if (!any(gap)) {
@@ -879,9 +896,10 @@ estimate_energy_demand <- function(
 #' contiguous, so the lower bounds alone define them.
 #' @noRd
 .temp_adjustment_of <- function(temperature_c) {
-  bins <- temperature_adjustment |>
-    dplyr::arrange(temp_min)
-  bins$adjustment_factor[findInterval(temperature_c, bins$temp_min)]
+  ord <- order(temperature_adjustment$temp_min)
+  temperature_adjustment$adjustment_factor[ord][
+    findInterval(temperature_c, temperature_adjustment$temp_min[ord])
+  ]
 }
 
 #' REM: ratio NE-maintenance to DE consumed.

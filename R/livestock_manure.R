@@ -355,20 +355,16 @@ NULL
 ) {
   nex_source <- .nex_source_arg(nex_source)
   nex_missing <- rlang::arg_match(nex_missing, c("error", "as_shipped"))
-  data <- data |>
-    dplyr::mutate(
-      manure_category = .nex_category_as_shipped(species, species_gen)
-    )
+  data$manure_category <- .nex_category_as_shipped(
+    data$species,
+    data$species_gen
+  )
   if (!rlang::has_name(data, "region") && .has_gleam_region_key(data)) {
     data <- .add_ipcc_region(data)
   }
-  shipped <- .lookup_nex_as_shipped(data)
   if (nex_source == "as_shipped") {
-    return(
-      data |>
-        dplyr::mutate(n_excretion = shipped) |>
-        .stamp_assumption("method_manure_n2o", "nex_as_shipped", TRUE)
-    )
+    data$n_excretion <- .lookup_nex_as_shipped(data)
+    return(.stamp_assumption(data, "method_manure_n2o", "nex_as_shipped", TRUE))
   }
 
   region <- if (rlang::has_name(data, "region")) {
@@ -378,18 +374,17 @@ NULL
   }
   nex <- .nex_tier1_table(nex_source)
   cat_tier1 <- .nex_category_ipcc_2019(data$species, data$species_gen)
-  nex_edition <- nex$nex_kg_n_head_yr[match(
-    paste(region, cat_tier1),
-    paste(nex$region, nex$category)
-  )]
-  selected <- if (nex_missing == "as_shipped") {
-    dplyr::coalesce(nex_edition, shipped)
+  nex_edition <- .lve_map_pair(region, cat_tier1, function(r, c) {
+    nex$nex_kg_n_head_yr[match(paste(r, c), paste(nex$region, nex$category))]
+  })
+  selected <- if (nex_missing == "as_shipped" && anyNA(nex_edition)) {
+    dplyr::coalesce(nex_edition, .lookup_nex_as_shipped(data))
   } else {
     nex_edition
   }
   .check_nex_supplied(data, selected, region, cat_tier1)
+  data$n_excretion <- selected
   data |>
-    dplyr::mutate(n_excretion = selected) |>
     .stamp_assumption(
       "method_manure_n2o",
       paste0("nex_", nex_source),
@@ -464,20 +459,21 @@ NULL
 #' The `ipcc_2019_n_excretion` category of each row.
 #' @noRd
 .nex_category_as_shipped <- function(species, species_gen) {
-  dplyr::case_when(
-    .is_dairy(species) & species_gen == "Cattle" ~ "Dairy Cattle",
-    species_gen == "Cattle" ~ "Other Cattle",
-    # `ipcc_2019_n_excretion` publishes swine as two rows, "Swine - Market"
-    # (15) and "Swine - Breeding" (18) kg N head-1 yr-1. Until whep#1107
-    # the herd arrived as one undifferentiated "Swine" key, which the
-    # base-species augmentation in `.lookup_nex_as_shipped()` answered with
-    # their mean (16.5) -- a rate no animal has. FAOSTAT reports the two
-    # halves separately, so key each half on its own published row instead.
-    species_gen == "Swine" & .is_breeding_swine(species) ~
-      "Swine - Breeding",
-    species_gen == "Swine" ~ "Swine - Market",
-    TRUE ~ species_gen
-  )
+  .lve_map_pair(species, species_gen, function(sp, sg) {
+    dplyr::case_when(
+      .is_dairy(sp) & sg == "Cattle" ~ "Dairy Cattle",
+      sg == "Cattle" ~ "Other Cattle",
+      # `ipcc_2019_n_excretion` publishes swine as two rows, "Swine - Market"
+      # (15) and "Swine - Breeding" (18) kg N head-1 yr-1. Until whep#1107
+      # the herd arrived as one undifferentiated "Swine" key, which the
+      # base-species augmentation in `.lookup_nex_as_shipped()` answered with
+      # their mean (16.5) -- a rate no animal has. FAOSTAT reports the two
+      # halves separately, so key each half on its own published row instead.
+      sg == "Swine" & .is_breeding_swine(sp) ~ "Swine - Breeding",
+      sg == "Swine" ~ "Swine - Market",
+      TRUE ~ sg
+    )
+  })
 }
 
 #' The [ipcc_n_excretion_tier1] category of each row.
@@ -488,15 +484,17 @@ NULL
 #' aggregate row. Geese, and a bare `"Poultry"`, have no row.
 #' @noRd
 .nex_category_ipcc_2019 <- function(species, species_gen) {
-  dplyr::case_when(
-    species_gen != "Poultry" ~ .nex_category_as_shipped(species, species_gen),
-    stringr::str_detect(species, "(?i)layer|hen") ~ "Poultry - Layers",
-    stringr::str_detect(species, "(?i)broiler") ~ "Poultry - Broilers",
-    stringr::str_detect(species, "(?i)turkey") ~ "Turkeys",
-    stringr::str_detect(species, "(?i)duck") ~ "Ducks",
-    stringr::str_detect(species, "(?i)chicken") ~ "Chickens",
-    .default = NA_character_
-  )
+  .lve_map_pair(species, species_gen, function(sp, sg) {
+    dplyr::case_when(
+      sg != "Poultry" ~ .nex_category_as_shipped(sp, sg),
+      stringr::str_detect(sp, "(?i)layer|hen") ~ "Poultry - Layers",
+      stringr::str_detect(sp, "(?i)broiler") ~ "Poultry - Broilers",
+      stringr::str_detect(sp, "(?i)turkey") ~ "Turkeys",
+      stringr::str_detect(sp, "(?i)duck") ~ "Ducks",
+      stringr::str_detect(sp, "(?i)chicken") ~ "Chickens",
+      .default = NA_character_
+    )
+  })
 }
 
 #' Per-head N excretion from the as-shipped `ipcc_2019_n_excretion`.
@@ -526,10 +524,12 @@ NULL
     return(nex_global)
   }
   regional <- dplyr::filter(nex_all, region != "Global")
-  nex_regional <- regional$nex_kg_n_head_yr[match(
-    paste(data$region, key),
-    paste(regional$region, regional$category)
-  )]
+  nex_regional <- .lve_map_pair(data$region, key, function(r, k) {
+    regional$nex_kg_n_head_yr[match(
+      paste(r, k),
+      paste(regional$region, regional$category)
+    )]
+  })
   dplyr::coalesce(nex_regional, nex_global)
 }
 
@@ -614,79 +614,69 @@ NULL
 #' Join Tier 1 manure CH4 emission factors.
 #' @noRd
 .join_manure_ch4_ef_tier1 <- function(data) {
-  all_categories <- c(
+  n <- nrow(data)
+  all_categories <- unique(c(
     # nolint: object_usage_linter.
     ipcc_2019_manure_ch4_ef_cattle$category,
     ipcc_2019_manure_ch4_ef_other$category
-  ) |>
-    unique()
+  ))
 
-  # Map species to EF table categories, preserving
-  # exact subcategory names when they exist in the table.
-  # Buffalo uses Table 10.14b (other), not cattle table.
-  data <- data |>
-    dplyr::mutate(
-      manure_category = dplyr::case_when(
-        .is_dairy(species) & species_gen == "Cattle" ~ "Dairy Cattle",
-        species_gen == "Cattle" ~ "Other Cattle",
-        species %in% all_categories ~ species,
-        TRUE ~ species_gen
+  manure_cat <- .lve_map_pair(
+    data$species,
+    data$species_gen,
+    function(sp, sg) {
+      dplyr::case_when(
+        .is_dairy(sp) & sg == "Cattle" ~ "Dairy Cattle",
+        sg == "Cattle" ~ "Other Cattle",
+        sp %in% all_categories ~ sp,
+        TRUE ~ sg
       )
-    )
+    }
+  )
 
-  region_added <- !rlang::has_name(data, "region") &&
-    .has_gleam_region_key(data)
-  if (region_added) {
-    data <- .add_ipcc_region(data)
+  has_region <- rlang::has_name(data, "region")
+  region_added <- !has_region && .has_gleam_region_key(data)
+  use_regional <- has_region || region_added
+  region <- if (has_region) {
+    as.character(data$region)
+  } else if (region_added) {
+    .lve_ipcc_region_of(data)
+  } else {
+    rep(NA_character_, n)
   }
 
-  # Try regional match first
-  if (rlang::has_name(data, "region")) {
-    # Tier 1 carries no climate input, so average the cattle EFs over the
-    # climate zones IPCC reports for each region/category.
-    cattle_ef <- ipcc_2019_manure_ch4_ef_cattle |>
-      dplyr::summarise(
-        ef_kg_head_yr = mean(ef_kg_head_yr, na.rm = TRUE),
-        .by = c(region, category)
-      )
-    global_cattle <- cattle_ef |>
-      dplyr::filter(region == "Global") |>
-      dplyr::select(category, ef_global = ef_kg_head_yr)
-    other_ef <- ipcc_2019_manure_ch4_ef_other |>
-      dplyr::select(category, ef_kg_head_yr)
+  key_tbl <- tibble::new_tibble(
+    list(
+      species_gen = data$species_gen,
+      manure_category = manure_cat,
+      region = region
+    ),
+    nrow = n
+  )
+  km <- .lve_key_index(key_tbl, c("species_gen", "manure_category", "region"))
+  uk <- km$keys
+  ef_u <- .lve_manure_ch4_ef_tier1(uk, use_regional)
+  data$manure_ef_kgch4 <- ef_u[km$idx]
 
-    # Buffalo uses other table, not cattle table
+  if (use_regional && n > 1L) {
     is_cattle <- data$species_gen == "Cattle"
-    cattle_rows <- data |>
-      dplyr::filter(is_cattle) |>
-      dplyr::left_join(
-        cattle_ef,
-        by = c(
-          "region",
-          "manure_category" = "category"
-        )
-      ) |>
-      dplyr::left_join(
-        global_cattle,
-        by = c("manure_category" = "category")
-      ) |>
-      dplyr::mutate(
-        ef_kg_head_yr = dplyr::coalesce(ef_kg_head_yr, ef_global)
-      ) |>
-      dplyr::select(-ef_global)
+    keep_c <- which(is_cattle)
+    keep_o <- which(!is_cattle)
+    ord <- c(keep_c, keep_o)
+    if (!identical(ord, seq_len(n))) {
+      data <- vctrs::vec_slice(data, ord)
+    }
+  }
+  data
+}
 
-    other_rows <- data |>
-      dplyr::filter(!is_cattle) |>
-      .join_ef_with_subcategories(
-        other_ef,
-        "manure_category",
-        "ef_kg_head_yr"
-      )
-
-    data <- dplyr::bind_rows(cattle_rows, other_rows) |>
-      dplyr::rename(manure_ef_kgch4 = ef_kg_head_yr)
-  } else {
-    # Global fallback
+#' Resolve Tier 1 manure CH4 EFs on unique species, category, and region keys.
+#' @noRd
+.lve_manure_ch4_ef_tier1 <- function(uk, use_regional) {
+  if (nrow(uk) == 0L) {
+    return(numeric())
+  }
+  if (!use_regional) {
     all_ef <- dplyr::bind_rows(
       ipcc_2019_manure_ch4_ef_cattle |>
         dplyr::filter(region == "Global"),
@@ -694,21 +684,50 @@ NULL
     ) |>
       dplyr::select(category, ef_kg_head_yr) |>
       dplyr::distinct(category, .keep_all = TRUE)
+    return(
+      uk |>
+        .join_ef_with_subcategories(
+          all_ef,
+          "manure_category",
+          "ef_kg_head_yr"
+        ) |>
+        dplyr::pull("ef_kg_head_yr")
+    )
+  }
 
-    data <- data |>
+  cattle_ef <- ipcc_2019_manure_ch4_ef_cattle |>
+    dplyr::summarise(
+      ef_kg_head_yr = mean(ef_kg_head_yr, na.rm = TRUE),
+      .by = c(region, category)
+    )
+  global_cattle <- cattle_ef[cattle_ef$region == "Global", , drop = FALSE]
+  other_ef <- ipcc_2019_manure_ch4_ef_other |>
+    dplyr::select(category, ef_kg_head_yr)
+
+  ef_out <- rep(NA_real_, nrow(uk))
+  is_c <- !is.na(uk$species_gen) & uk$species_gen == "Cattle"
+  if (any(is_c)) {
+    reg_hit <- cattle_ef$ef_kg_head_yr[match(
+      paste(uk$region[is_c], uk$manure_category[is_c], sep = "\r"),
+      paste(cattle_ef$region, cattle_ef$category, sep = "\r")
+    )]
+    glob_hit <- global_cattle$ef_kg_head_yr[match(
+      uk$manure_category[is_c],
+      global_cattle$category
+    )]
+    ef_out[is_c] <- dplyr::coalesce(reg_hit, glob_hit)
+  }
+  is_o <- !is.na(uk$species_gen) & uk$species_gen != "Cattle"
+  if (any(is_o)) {
+    ef_out[is_o] <- uk[is_o, , drop = FALSE] |>
       .join_ef_with_subcategories(
-        all_ef,
+        other_ef,
         "manure_category",
         "ef_kg_head_yr"
       ) |>
-      dplyr::rename(manure_ef_kgch4 = ef_kg_head_yr)
+      dplyr::pull("ef_kg_head_yr")
   }
-
-  if (region_added) {
-    data <- data |> dplyr::select(-dplyr::any_of("region"))
-  }
-  data |>
-    dplyr::select(-manure_category)
+  ef_out
 }
 
 #' Calculate Volatile Solids (VS) - IPCC Eq 10.24.
@@ -717,26 +736,19 @@ NULL
   ue_factor <- livestock_constants$default_ue_fraction
   ge_content <- livestock_constants$vs_energy_content_mj_kg
 
-  # Get ash content by species
-  ash_tbl <- ipcc_tier2_manure_ash |>
-    dplyr::select(category, ash_percent)
-
-  data |>
-    dplyr::left_join(
-      ash_tbl,
-      by = c("species_gen" = "category")
-    ) |>
-    .assume_missing_ash() |>
-    dplyr::mutate(
-      # IPCC 2019 Eq 10.24:
-      #   VS = GE * [(1 - DE/100) + UE] * (1 - ASH/100) / 18.45
-      # UE is the urinary energy fraction of GE (default 0.04); it enters as an
-      # additive term, not scaled again by DE.
-      volatile_solids = gross_energy *
-        (1 - de_percent / 100 + ue_factor) *
-        (1 - ash_percent / 100) /
-        ge_content
-    )
+  data$ash_percent <- ipcc_tier2_manure_ash$ash_percent[
+    match(data$species_gen, ipcc_tier2_manure_ash$category)
+  ]
+  data <- .assume_missing_ash(data)
+  # IPCC 2019 Eq 10.24:
+  #   VS = GE * [(1 - DE/100) + UE] * (1 - ASH/100) / 18.45
+  # UE is the urinary energy fraction of GE (default 0.04); it enters as an
+  # additive term, not scaled again by DE.
+  data$volatile_solids <- data$gross_energy *
+    (1 - data$de_percent / 100 + ue_factor) *
+    (1 - data$ash_percent / 100) /
+    ge_content
+  data
 }
 
 #' Declare the manure ash content of a species `ipcc_tier2_manure_ash` omits.
@@ -759,22 +771,11 @@ NULL
 #' Join Bo values differentiated by dairy/other.
 #' @noRd
 .join_bo <- function(data) {
-  bo_tbl <- ipcc_tier2_bo_values
-
-  # Map to Bo category
-  data <- data |>
-    dplyr::mutate(
-      bo_category = .get_bo_category(species, species_gen)
-    )
-
-  data |>
-    dplyr::left_join(
-      bo_tbl,
-      by = c("bo_category" = "category")
-    ) |>
-    dplyr::rename(methane_potential = bo_m3_kg_vs) |>
-    .assume_missing_bo() |>
-    dplyr::select(-bo_category)
+  bo_category <- .get_bo_category(data$species, data$species_gen)
+  data$methane_potential <- ipcc_tier2_bo_values$bo_m3_kg_vs[
+    match(bo_category, ipcc_tier2_bo_values$category)
+  ]
+  .assume_missing_bo(data)
 }
 
 #' Declare the Bo of a species `ipcc_tier2_bo_values` omits.
@@ -800,18 +801,18 @@ NULL
 #' Map species to Bo category.
 #' @noRd
 .get_bo_category <- function(species, species_gen) {
-  dplyr::case_when(
-    .is_dairy(species) & species_gen == "Cattle" ~ "Dairy Cattle",
-    species_gen == "Cattle" ~ "Other Cattle",
-    species_gen == "Swine" & .is_breeding_swine(species) ~
-      "Swine - Breeding",
-    species_gen == "Swine" ~ "Swine - Market",
-    species_gen == "Poultry" &
-      stringr::str_detect(species, "(?i)Layer|Hen") ~
-      "Poultry - Layers",
-    species_gen == "Poultry" ~ "Poultry - Broilers",
-    TRUE ~ species_gen
-  )
+  .lve_map_pair(species, species_gen, function(sp, sg) {
+    dplyr::case_when(
+      .is_dairy(sp) & sg == "Cattle" ~ "Dairy Cattle",
+      sg == "Cattle" ~ "Other Cattle",
+      sg == "Swine" & .is_breeding_swine(sp) ~ "Swine - Breeding",
+      sg == "Swine" ~ "Swine - Market",
+      sg == "Poultry" & stringr::str_detect(sp, "(?i)Layer|Hen") ~
+        "Poultry - Layers",
+      sg == "Poultry" ~ "Poultry - Broilers",
+      TRUE ~ sg
+    )
+  })
 }
 
 # Declared assumptions for species no IPCC table covers ------------------------
@@ -933,19 +934,95 @@ NULL
 #' assumption, so a measured row is never stamped.
 #' @noRd
 .stamp_assumption <- function(data, col, tag, where) {
-  # `where` may be one value for the whole frame; `if_else()` sizes its output
-  # from the condition, so recycle it before the branches are built.
-  where <- rep_len(!is.na(where) & where, nrow(data))
-  if (!any(where)) {
+  n <- nrow(data)
+  if (n == 0L) {
     return(data)
   }
+  if (length(where) == 1L) {
+    if (is.na(where) || !where) {
+      return(data)
+    }
+    all_where <- TRUE
+  } else {
+    if (length(where) != n) {
+      where <- rep_len(where, n)
+    }
+    where <- !is.na(where) & where
+    if (!any(where)) {
+      return(data)
+    }
+    all_where <- all(where)
+  }
   if (!rlang::has_name(data, col)) {
-    data[[col]] <- rep(NA_character_, nrow(data))
+    data[[col]] <- rep(NA_character_, n)
   }
   current <- data[[col]]
-  stamped <- dplyr::if_else(is.na(current), tag, paste0(current, "; ", tag))
-  data[[col]] <- dplyr::if_else(where, stamped, current)
+  if (length(tag) == 1L) {
+    sub <- if (all_where) current else current[where]
+    u <- unique(sub)
+    u_stamped <- ifelse(is.na(u), tag, paste0(u, "; ", tag))
+    if (all_where) {
+      data[[col]] <- u_stamped[match(current, u)]
+    } else {
+      current[where] <- u_stamped[match(sub, u)]
+      data[[col]] <- current
+    }
+  } else {
+    if (length(tag) != n) {
+      tag <- rep_len(tag, n)
+    }
+    if (all_where) {
+      data[[col]] <- ifelse(is.na(current), tag, paste0(current, "; ", tag))
+    } else {
+      sub_c <- current[where]
+      sub_t <- tag[where]
+      current[where] <- ifelse(is.na(sub_c), sub_t, paste0(sub_c, "; ", sub_t))
+      data[[col]] <- current
+    }
+  }
   data
+}
+
+#' Deduplicate key columns and return unique rows plus row-to-key indices.
+#' @noRd
+.lve_key_index <- function(data, cols) {
+  n <- nrow(data)
+  if (n == 0L) {
+    return(list(
+      keys = tibble::as_tibble(as.list(data)[cols]),
+      idx = integer()
+    ))
+  }
+  key_df <- tibble::new_tibble(unclass(data)[cols], nrow = n)
+  grp <- vctrs::vec_group_id(key_df)
+  n_groups <- attr(grp, "n")
+  first_pos <- match(seq_len(n_groups), grp)
+  list(
+    keys = vctrs::vec_slice(key_df, first_pos),
+    idx = as.integer(grp)
+  )
+}
+
+#' Evaluate a two-vector classifier on unique `(x, y)` pairs only.
+#' @noRd
+.lve_map_pair <- function(x, y, fn) {
+  n <- length(x)
+  if (n == 0L) {
+    return(fn(x, y))
+  }
+  km <- .lve_key_index(
+    tibble::new_tibble(list(x = x, y = y), nrow = n),
+    c("x", "y")
+  )
+  fn(km$keys$x, km$keys$y)[km$idx]
+}
+
+#' Convert a `data.table` to a plain tibble without `.internal.selfref`.
+#' @noRd
+.lve_dt_to_tibble <- function(dt) {
+  lst <- as.list(dt)
+  attr(lst, ".internal.selfref") <- NULL
+  tibble::new_tibble(lst, nrow = nrow(dt))
 }
 
 #' The manure-management split assumed for a species with no shipped one.
@@ -1072,24 +1149,19 @@ NULL
     TRUE
   )
 
-  # Get MCF by MMS and climate zone
   mcf_tbl <- .mcf_table(opt$mcf_source)
+  reg_col <- .mms_region_col(opt$mms_region)
+  key_cols <- c(
+    "species_gen",
+    "climate_zone",
+    if (!is.null(reg_col) && rlang::has_name(data, reg_col)) reg_col
+  )
+  km <- .lve_key_index(data, key_cols)
+  keys <- km$keys
+  keys$row_id <- seq_len(nrow(keys))
 
-  # For each row, compute weighted MCF over its MMS distribution.
-  data <- data |>
-    dplyr::mutate(row_id = dplyr::row_number())
-
-  mcf_rows <- data |>
-    dplyr::select(
-      row_id,
-      species_gen,
-      climate_zone,
-      dplyr::any_of("region")
-    ) |>
-    .resolve_mms_shares(
-      .mms_region_col(opt$mms_region),
-      shares = opt$mms_shares
-    ) |>
+  mcf_rows <- keys |>
+    .resolve_mms_shares(reg_col, shares = opt$mms_shares) |>
     .fill_assumed_mms_shares(opt$mms_shares) |>
     dplyr::left_join(
       mcf_tbl,
@@ -1110,22 +1182,28 @@ NULL
       .by = row_id
     )
 
-  out <- data |>
-    dplyr::left_join(mms_joined, by = "row_id") |>
-    dplyr::select(-row_id)
-  .check_weighted_mcf(out)
-  out |>
-    .stamp_assumption(
+  key_pos <- match(seq_len(nrow(keys)), mms_joined$row_id)
+  row_pos <- key_pos[km$idx]
+  data$weighted_mcf <- mms_joined$weighted_mcf[row_pos]
+  data$unpaired_mcf <- mms_joined$unpaired_mcf[row_pos]
+  data$paired_bo_mcf <- mms_joined$paired_bo_mcf[row_pos]
+  mms_basis <- mms_joined$mms_basis[row_pos]
+  has_pair <- mms_joined$has_pair[row_pos]
+  .check_weighted_mcf(data)
+  if (any(!is.na(mms_basis))) {
+    data <- .stamp_assumption(
+      data,
       "method_manure_ch4",
-      paste0("mms_assumed_", out$mms_basis),
-      !is.na(out$mms_basis)
-    ) |>
-    .stamp_assumption(
-      "method_manure_ch4",
-      paste0("pasture_bo_", opt$pasture_bo),
-      out$has_pair
-    ) |>
-    dplyr::select(-mms_basis, -has_pair)
+      paste0("mms_assumed_", mms_basis),
+      !is.na(mms_basis)
+    )
+  }
+  .stamp_assumption(
+    data,
+    "method_manure_ch4",
+    paste0("pasture_bo_", opt$pasture_bo),
+    has_pair
+  )
 }
 
 #' Keep or decline the Bo an MCF row is published with.
@@ -1213,33 +1291,29 @@ NULL
     data <- .join_diet_cp(data)
   }
 
-  data |>
+  data <- data |>
     .assume_missing_cp() |>
     .join_n_retention() |>
-    .assume_missing_n_retention() |>
-    dplyr::mutate(
-      n_intake = (gross_energy / ge_content) *
-        (cp_percent / 100) /
-        6.25,
-      n_excretion = n_intake *
-        (1 - n_retention_frac) *
-        livestock_constants$days_in_year
-    ) |>
-    dplyr::select(-dplyr::any_of("n_ret_category"))
+    .assume_missing_n_retention()
+  n_intake <- (data$gross_energy / ge_content) * (data$cp_percent / 100) / 6.25
+  data$n_intake <- n_intake
+  data$n_excretion <- n_intake *
+    (1 - data$n_retention_frac) *
+    livestock_constants$days_in_year
+  data
 }
 
 #' Attach the crude protein of each row's own diet, where it has one.
 #' @noRd
 .join_diet_cp <- function(data) {
   if (!rlang::has_name(data, "diet_quality")) {
-    return(dplyr::mutate(data, cp_percent = NA_real_))
+    data$cp_percent <- rep(NA_real_, nrow(data))
+    return(data)
   }
-  data |>
-    dplyr::left_join(
-      feed_characteristics |>
-        dplyr::select(diet_quality, cp_percent),
-      by = "diet_quality"
-    )
+  data$cp_percent <- feed_characteristics$cp_percent[
+    match(data$diet_quality, feed_characteristics$diet_quality)
+  ]
+  data
 }
 
 #' Declare the crude protein assumed for a row whose diet resolved none.
@@ -1285,31 +1359,29 @@ NULL
 #' the shipped 0.30 reachable.
 #' @noRd
 .join_n_retention <- function(data) {
-  n_ret_tbl <- ipcc_tier2_n_retention |>
-    dplyr::select(category, n_retention_frac)
-  data |>
-    dplyr::mutate(
-      n_ret_category = .get_bo_category(species, species_gen),
-      n_ret_base = .base_category(n_ret_category)
-    ) |>
-    dplyr::left_join(n_ret_tbl, by = c("n_ret_category" = "category")) |>
-    dplyr::left_join(
-      dplyr::rename(n_ret_tbl, n_retention_base = n_retention_frac),
-      by = c("n_ret_base" = "category")
-    ) |>
-    dplyr::mutate(
-      n_retention_frac = dplyr::coalesce(
-        n_retention_frac,
-        n_retention_base
-      )
-    ) |>
-    dplyr::select(-n_ret_base, -n_retention_base)
+  n_ret_tbl <- ipcc_tier2_n_retention
+  n_ret_cat <- .get_bo_category(data$species, data$species_gen)
+  exact <- n_ret_tbl$n_retention_frac[match(n_ret_cat, n_ret_tbl$category)]
+  miss <- is.na(exact)
+  if (any(miss)) {
+    base_cat <- .base_category(n_ret_cat[miss])
+    exact[miss] <- n_ret_tbl$n_retention_frac[
+      match(base_cat, n_ret_tbl$category)
+    ]
+  }
+  data$n_retention_frac <- exact
+  data
 }
 
 #' The species part of a subcategory label ("Swine - Market" -> "Swine").
 #' @noRd
 .base_category <- function(category) {
-  stringr::str_trim(stringr::str_extract(category, "^[^-]+"))
+  if (length(category) == 0L) {
+    return(character())
+  }
+  u <- unique(category)
+  mapped <- stringr::str_trim(stringr::str_extract(u, "^[^-]+"))
+  mapped[match(category, u)]
 }
 
 #' Declare the retained-nitrogen fraction of a species IPCC omits.
@@ -1379,21 +1451,17 @@ NULL
   pasture_n2o = "include"
 ) {
   exclude_pasture <- identical(pasture_n2o, "exclude")
-  data <- data |>
-    dplyr::mutate(row_id_n2o = dplyr::row_number())
+  reg_col <- .mms_region_col(mms_region)
+  key_cols <- c(
+    "species_gen",
+    if (!is.null(reg_col) && rlang::has_name(data, reg_col)) reg_col
+  )
+  km <- .lve_key_index(data, key_cols)
+  keys <- km$keys
+  keys$row_id_n2o <- seq_len(nrow(keys))
 
-  n2o_weighted <- data |>
-    dplyr::select(
-      row_id_n2o,
-      species_gen,
-      n_excretion,
-      heads,
-      dplyr::any_of("region")
-    ) |>
-    .resolve_mms_shares(
-      .mms_region_col(mms_region),
-      shares = mms_shares
-    ) |>
+  n2o_weighted <- keys |>
+    .resolve_mms_shares(reg_col, shares = mms_shares) |>
     .fill_assumed_mms_shares(mms_shares) |>
     dplyr::mutate(ef3_class = .ef3_animal_class(species_gen)) |>
     dplyr::left_join(ef3_tbl, by = c("mms_type", "ef3_class")) |>
@@ -1413,28 +1481,29 @@ NULL
       .by = row_id_n2o
     )
 
-  out <- data |>
-    dplyr::left_join(n2o_weighted, by = "row_id_n2o")
-  .check_weighted_ef3(out)
+  key_pos <- match(seq_len(nrow(keys)), n2o_weighted$row_id_n2o)
+  row_pos <- key_pos[km$idx]
+  weighted_ef3 <- n2o_weighted$weighted_ef3[row_pos]
+  weighted_ef3_pasture <- n2o_weighted$weighted_ef3_pasture[row_pos]
+  mms_basis <- n2o_weighted$mms_basis[row_pos]
+  .check_weighted_ef3(list(weighted_ef3 = weighted_ef3))
 
-  n_animals <- .animal_count(out)
-  out |>
-    dplyr::mutate(
-      manure_n2o_direct = n_animals *
-        n_excretion *
-        weighted_ef3 *
-        n2o_to_n,
-      manure_n2o_direct_pasture = n_animals *
-        n_excretion *
-        weighted_ef3_pasture *
-        n2o_to_n
-    ) |>
-    .stamp_assumption(
+  n_animals <- .animal_count(data)
+  n_excr <- data$n_excretion
+  data$manure_n2o_direct <- n_animals * n_excr * weighted_ef3 * n2o_to_n
+  data$manure_n2o_direct_pasture <- n_animals *
+    n_excr *
+    weighted_ef3_pasture *
+    n2o_to_n
+  if (any(!is.na(mms_basis))) {
+    data <- .stamp_assumption(
+      data,
       "method_manure_n2o",
-      paste0("mms_assumed_", out$mms_basis),
-      !is.na(out$mms_basis)
-    ) |>
-    dplyr::select(-row_id_n2o, -weighted_ef3, -weighted_ef3_pasture, -mms_basis)
+      paste0("mms_assumed_", mms_basis),
+      !is.na(mms_basis)
+    )
+  }
+  data
 }
 
 #' Whether a manure-management label is the grazing stream.
@@ -1511,26 +1580,15 @@ NULL
   fracs <- .indirect_n2o_fractions(data, opt)
 
   n_animals <- .animal_count(data)
+  n_excr <- data$n_excretion
+  n2o_vol <- n_animals * n_excr * fracs$frac_gas * ef4 * n2o_to_n
+  n2o_leach <- n_animals * n_excr * fracs$frac_leach * ef5 * n2o_to_n
+  data$manure_n2o_indirect <- n2o_vol + n2o_leach
+  data$manure_n2o_indirect_pasture <- n_animals *
+    n_excr *
+    (fracs$frac_gas_pasture * ef4 + fracs$frac_leach_pasture * ef5) *
+    n2o_to_n
   data |>
-    dplyr::mutate(
-      n2o_volatilization = n_animals *
-        n_excretion *
-        fracs$frac_gas *
-        ef4 *
-        n2o_to_n,
-      n2o_leaching = n_animals *
-        n_excretion *
-        fracs$frac_leach *
-        ef5 *
-        n2o_to_n,
-      manure_n2o_indirect = n2o_volatilization +
-        n2o_leaching,
-      manure_n2o_indirect_pasture = n_animals *
-        n_excretion *
-        (fracs$frac_gas_pasture * ef4 + fracs$frac_leach_pasture * ef5) *
-        n2o_to_n
-    ) |>
-    dplyr::select(-n2o_volatilization, -n2o_leaching) |>
     .stamp_assumption(
       "method_manure_n2o",
       paste0("indirect_", edition, "_", opt$indirect_n2o_fractions),
@@ -1553,43 +1611,54 @@ NULL
 #' stay reproducible; `frac_gasms` 0.20 is assumed, unverified.
 #' @noRd
 .indirect_n2o_fractions <- function(data, opt) {
-  split <- .indirect_mms_split(data, opt)
-  if (identical(opt$indirect_n2o_fractions, "single")) {
-    return(.single_indirect_fractions(
+  reg_col <- .mms_region_col(opt$mms_region)
+  region_vec <- if (is.null(reg_col)) {
+    NULL
+  } else if (rlang::has_name(data, reg_col)) {
+    data[[reg_col]]
+  } else if (identical(opt$mms_region, "resolve")) {
+    resolved <- .resolve_manure_region(data, opt$mms_region, opt$mms_shares)
+    if (rlang::has_name(resolved, reg_col)) resolved[[reg_col]] else NULL
+  } else {
+    NULL
+  }
+  key_cols <- c("species_gen", "loss_category")
+  key_list <- list(
+    species_gen = data$species_gen,
+    loss_category = .indirect_loss_category(data$species, data$species_gen)
+  )
+  if (!is.null(region_vec)) {
+    key_list[[reg_col]] <- region_vec
+    key_cols <- c(key_cols, reg_col)
+  }
+  km <- .lve_key_index(
+    tibble::new_tibble(key_list, nrow = nrow(data)),
+    key_cols
+  )
+  keys <- km$keys
+  keys$row_id_indirect <- seq_len(nrow(keys))
+  split <- keys |>
+    .resolve_mms_shares(reg_col, shares = opt$mms_shares) |>
+    .fill_assumed_mms_shares(opt$mms_shares, warn = FALSE) |>
+    .check_mms_matched("fraction")
+  fracs_u <- if (identical(opt$indirect_n2o_fractions, "single")) {
+    .single_indirect_fractions(split, opt$indirect_n2o_source, opt$pasture_n2o)
+  } else {
+    .weighted_indirect_fractions(
       split,
       opt$indirect_n2o_source,
       opt$pasture_n2o
-    ))
+    )
   }
-  .weighted_indirect_fractions(split, opt$indirect_n2o_source, opt$pasture_n2o)
-}
-
-#' Each row's manure-management split, keyed by `row_id_indirect`.
-#'
-#' The split is resolved exactly as `.calc_weighted_direct_n2o()` resolves it,
-#' so the two N2O terms price the same N on the same systems. The assumed
-#' splits of `.fill_assumed_mms_shares()` already warned on the direct path,
-#' so they are taken quietly here.
-#' @noRd
-.indirect_mms_split <- function(data, opt) {
-  data |>
-    .resolve_manure_region(opt$mms_region, opt$mms_shares) |>
-    dplyr::mutate(
-      row_id_indirect = dplyr::row_number(),
-      loss_category = .indirect_loss_category(species, species_gen)
-    ) |>
-    dplyr::select(
-      row_id_indirect,
-      species_gen,
-      loss_category,
-      dplyr::any_of("region")
-    ) |>
-    .resolve_mms_shares(
-      .mms_region_col(opt$mms_region),
-      shares = opt$mms_shares
-    ) |>
-    .fill_assumed_mms_shares(opt$mms_shares, warn = FALSE) |>
-    .check_mms_matched("fraction")
+  tibble::new_tibble(
+    list(
+      frac_gas = fracs_u$frac_gas[km$idx],
+      frac_leach = fracs_u$frac_leach[km$idx],
+      frac_gas_pasture = fracs_u$frac_gas_pasture[km$idx],
+      frac_leach_pasture = fracs_u$frac_leach_pasture[km$idx]
+    ),
+    nrow = nrow(data)
+  )
 }
 
 #' One fraction on all of a row's N; its pasture part is the pasture share.
@@ -1680,16 +1749,18 @@ NULL
 #' else is the table's own residual, Other animals.
 #' @noRd
 .indirect_loss_category <- function(species, species_gen) {
-  gen <- dplyr::coalesce(
-    .assumed_neighbour_of(species_gen, "husbandry_like"),
-    species_gen
-  )
-  dplyr::case_when(
-    gen == "Cattle" & .is_dairy(species) ~ "Dairy Cattle",
-    gen %in% c("Cattle", "Buffalo") ~ "Other Cattle",
-    gen %in% c("Swine", "Poultry") ~ gen,
-    TRUE ~ "Other animals"
-  )
+  .lve_map_pair(species, species_gen, function(sp, sg) {
+    gen <- dplyr::coalesce(
+      .assumed_neighbour_of(sg, "husbandry_like"),
+      sg
+    )
+    dplyr::case_when(
+      gen == "Cattle" & .is_dairy(sp) ~ "Dairy Cattle",
+      gen %in% c("Cattle", "Buffalo") ~ "Other Cattle",
+      gen %in% c("Swine", "Poultry") ~ gen,
+      TRUE ~ "Other animals"
+    )
+  })
 }
 
 #' Volatilised and leached N fractions per (system, Table 10.22 category).

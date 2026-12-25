@@ -224,3 +224,132 @@ testthat::test_that("the enteric and manure wrappers cover the same way", {
     class = "whep_tier2_uncovered"
   )
 })
+
+# Batch vs per-row parity & edge cases ----------------------------------------
+
+testthat::test_that("batch emissions match per-row runs across tiers", {
+  base_herd <- tibble::tribble(
+    ~year, ~polity_code,    ~species,            ~heads, ~milk_yield_kg_day,
+    ~diet_quality, ~climate_zone, ~temperature_c,
+    2015L, "DEU-1990-2025", "Cattle, dairy",       1000,               22.0,
+    "High",        "Cool",                   9.0,
+    2015L, "BRA-1909-2025", "Cattle, non-dairy",   1500,                0.0,
+    "Medium",      "Warm",                  23.0,
+    2015L, "IND-1949-2025", "Buffalo",              600,                4.5,
+    "Low",         "Warm",                  25.0,
+    2015L, "ESP-1800-2025", "Sheep",                900,                0.5,
+    "Medium",      "Temperate",             16.0,
+    2015L, "KEN-1963-2025", "Goats",                700,                0.3,
+    "Low",         "Warm",                  21.0,
+    2015L, "CHN-1950-2025", "Pigs",                2000,           NA_real_,
+    "High",        "Temperate",             14.0,
+    2015L, "USA-1959-2025", "Chickens, layers",    5000,           NA_real_,
+    "High",        "Temperate",             13.0,
+    2015L, "FRA-1919-2025", "Horses",               250,           NA_real_,
+    "Medium",      "Temperate",             12.0
+  )
+  # Repeat and shuffle rows so deduplicated lookup tables span multiple keys.
+  idx <- c(8L, 1L, 5L, 2L, 6L, 3L, 7L, 4L, 1L, 6L, 2L, 8L, 3L, 5L)
+  shuffled <- base_herd[idx, ]
+  expanded <- whep::calculate_cohorts_systems(shuffled)
+
+  opts <- list(mms_region = "resolve", pasture_n2o = "include")
+  batch_t2 <- suppressMessages(
+    whep::calculate_livestock_emissions(expanded, tier = 2, options = opts)
+  )
+  testthat::expect_true(tibble::is_tibble(batch_t2))
+  testthat::expect_null(attr(batch_t2, ".internal.selfref"))
+  testthat::expect_identical(batch_t2$species, expanded$species)
+  testthat::expect_identical(batch_t2$polity_code, expanded$polity_code)
+
+  single_t2 <- purrr::map(
+    seq_len(nrow(base_herd)),
+    \(i) {
+      row_exp <- whep::calculate_cohorts_systems(base_herd[i, ])
+      suppressMessages(
+        whep::calculate_livestock_emissions(row_exp, tier = 2, options = opts)
+      )
+    }
+  )
+  expected_t2 <- dplyr::bind_rows(single_t2[idx])
+
+  for (col in c("enteric_ch4_tier2", "manure_ch4_tier2", "manure_n2o_total")) {
+    testthat::expect_equal(
+      batch_t2[[col]],
+      expected_t2[[col]],
+      tolerance = 1e-12
+    )
+  }
+  for (col in c(
+    "method_enteric",
+    "method_manure_ch4",
+    "method_manure_n2o",
+    "method_mms"
+  )) {
+    testthat::expect_identical(batch_t2[[col]], expected_t2[[col]])
+  }
+
+  # Same parity check at Tier 1 with pasture N2O excluded and global MMS.
+  opts_t1 <- list(mms_region = "global", pasture_n2o = "exclude")
+  batch_t1 <- whep::calculate_livestock_emissions(
+    shuffled,
+    tier = 1,
+    options = opts_t1
+  )
+  batch_t1$row_key <- paste(batch_t1$polity_code, batch_t1$species, sep = "|")
+  single_t1 <- purrr::map(
+    seq_len(nrow(base_herd)),
+    \(i) {
+      whep::calculate_livestock_emissions(
+        base_herd[i, ],
+        tier = 1,
+        options = opts_t1
+      )
+    }
+  ) |>
+    dplyr::bind_rows()
+  single_t1$row_key <- paste(
+    single_t1$polity_code,
+    single_t1$species,
+    sep = "|"
+  )
+  aligned <- single_t1[match(batch_t1$row_key, single_t1$row_key), ]
+
+  for (col in c("enteric_ch4_tier1", "manure_ch4_tier1", "manure_n2o_total")) {
+    testthat::expect_equal(batch_t1[[col]], aligned[[col]], tolerance = 1e-12)
+  }
+  testthat::expect_true(all(batch_t1$manure_n2o_direct_pasture == 0))
+  testthat::expect_true(all(batch_t1$manure_n2o_indirect_pasture == 0))
+})
+
+testthat::test_that("empty inputs keep tibble contract across tiers", {
+  empty_t2 <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    species = character(),
+    cohort = character(),
+    heads = numeric(),
+    weight = numeric(),
+    diet_quality = character(),
+    climate_zone = character(),
+    temperature_c = numeric(),
+    milk_yield_kg_day = numeric()
+  )
+  out_t2 <- whep::calculate_livestock_emissions(empty_t2, tier = 2)
+  testthat::expect_true(tibble::is_tibble(out_t2))
+  testthat::expect_null(attr(out_t2, ".internal.selfref"))
+  testthat::expect_identical(nrow(out_t2), 0L)
+  testthat::expect_true(all(
+    c("enteric_ch4_tier2", "manure_ch4_tier2", "manure_n2o_total") %in%
+      names(out_t2)
+  ))
+
+  out_t1 <- whep::calculate_livestock_emissions(empty_t2, tier = 1)
+  testthat::expect_true(tibble::is_tibble(out_t1))
+  testthat::expect_null(attr(out_t1, ".internal.selfref"))
+  testthat::expect_identical(nrow(out_t1), 0L)
+  testthat::expect_true(all(
+    c("enteric_ch4_tier1", "manure_ch4_tier1", "manure_n2o_total") %in%
+      names(out_t1)
+  ))
+})

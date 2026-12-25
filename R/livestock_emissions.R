@@ -286,14 +286,21 @@ calculate_manure_emissions <- function(data, tier = NULL, options = list()) {
   if (handling == "leave_na") {
     return(tier2_fn(data, options))
   }
-  data <- dplyr::mutate(data, .tier2_row = dplyr::row_number())
-  tier1_rows <- data[!covered, ] |>
+  data$.tier2_row <- seq_len(nrow(data))
+  tier1_rows <- vctrs::vec_slice(data, which(!covered)) |>
     tier1_fn(options) |>
     .tier1_into_tier2_columns()
-  tier2_rows <- if (any(covered)) tier2_fn(data[covered, ], options)
-  dplyr::bind_rows(tier2_rows, tier1_rows) |>
-    dplyr::arrange(.data$.tier2_row) |>
-    dplyr::select(-".tier2_row")
+  tier2_rows <- if (any(covered)) {
+    tier2_fn(vctrs::vec_slice(data, which(covered)), options)
+  }
+  combined <- data.table::rbindlist(
+    list(tier2_rows, tier1_rows),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  data.table::setorderv(combined, ".tier2_row")
+  data.table::set(combined, j = ".tier2_row", value = NULL)
+  .lve_dt_to_tibble(combined)
 }
 
 #' Whether WHEP has a Tier 2 method for each species label.
