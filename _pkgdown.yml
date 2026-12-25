@@ -335,6 +335,7 @@ reference:
   - build_cell_polity
   - spatialize_country_n_to_crops
   - build_ag_land_support
+  - build_synthetic_n_products
   - build_n_inputs
   - build_n_loss_drivers
   - build_nitrogen_balance

@@ -1,0 +1,602 @@
+# Offline tests for build_synthetic_n_products() and
+# inst/extdata/coefs/fertiliser_product_n_content.csv (whep#1314).
+
+testthat::test_that("fertiliser_product_n_content.csv matches FAO (2025) RFN defaults and MANNER vocabulary", {
+  cw <- whep::whep_coef_table("fertiliser_product_n_content")
+  req <- c(
+    "product_code",
+    "product_name",
+    "manner_product",
+    "n_content_fraction",
+    "is_intermediate_feedstock",
+    "source",
+    "notes"
+  )
+  testthat::expect_true(all(req %in% names(cw)))
+  testthat::expect_equal(nrow(cw), 23L)
+  testthat::expect_false(anyNA(cw$product_code))
+  testthat::expect_equal(nrow(cw), dplyr::n_distinct(cw$product_code))
+  testthat::expect_false(anyNA(cw$is_intermediate_feedstock))
+  testthat::expect_false(anyNA(cw$source))
+  testthat::expect_false(anyNA(cw$notes))
+
+  frac <- cw$n_content_fraction[!is.na(cw$n_content_fraction)]
+  testthat::expect_true(all(frac >= 0 & frac <= 1))
+
+  n_bearing <- dplyr::filter(
+    cw,
+    !is.na(.data$n_content_fraction),
+    .data$n_content_fraction > 0
+  )
+  testthat::expect_equal(nrow(n_bearing), 14L)
+  testthat::expect_true(
+    all(n_bearing$manner_product %in% c("Urea", "AN", "CAN", "AS"))
+  )
+
+  # Spot-check primary-source FAO (2025) RFN p. 4 conversion factors.
+  by_code <- stats::setNames(
+    cw$n_content_fraction,
+    as.character(cw$product_code)
+  )
+  testthat::expect_equal(by_code[["4001"]], 0.46)
+  testthat::expect_equal(by_code[["4002"]], 0.21)
+  testthat::expect_equal(by_code[["4003"]], 0.335)
+  testthat::expect_equal(by_code[["4004"]], 0.26)
+  testthat::expect_equal(by_code[["4005"]], 0.16)
+  testthat::expect_equal(by_code[["4006"]], 0.32)
+  testthat::expect_equal(by_code[["4007"]], 0.82)
+  testthat::expect_equal(by_code[["4008"]], 0.20)
+  testthat::expect_equal(by_code[["4021"]], 0.15)
+  testthat::expect_equal(by_code[["4022"]], 0.18)
+  testthat::expect_equal(by_code[["4023"]], 0.11)
+  testthat::expect_equal(by_code[["4024"]], 0.20)
+  testthat::expect_equal(by_code[["4025"]], 0.13)
+  testthat::expect_equal(by_code[["4026"]], 0.20)
+  testthat::expect_equal(by_code[["4011"]], 0)
+  testthat::expect_true(is.na(by_code[["4030"]]))
+
+  interm <- cw$product_code[cw$is_intermediate_feedstock]
+  testthat::expect_setequal(interm, c(4007L, 4011L))
+})
+
+testthat::test_that("aggregates guard drops 55020 Melanesia (M49 540.03) without leaking into New Caledonia", {
+  # Area 55020 "Melanesia (excluding intra-trade)" carries M49 '540.03, which
+  # truncates to New Caledonia (M49 '540, FAOSTAT area_code 153).
+  product_data <- tibble::tribble(
+    ~`Area Code`, ~`Area Code (M49)`, ~Area,                                 ~`Item Code`, ~Element,           ~Year, ~Unit, ~Value,
+    55020L,       "'540.03",          "Melanesia (excluding intra-trade)",   4001L,        "Import quantity",  2020L, "t",   80000,
+    55020L,       "'540.03",          "Melanesia (excluding intra-trade)",   4001L,        "Agricultural Use", 2020L, "t",   50000,
+    5000L,        "'001",             "World",                               4001L,        "Agricultural Use", 2020L, "t",   1e7,
+    351L,         "'159",             "China",                               4001L,        "Agricultural Use", 2020L, "t",   2e7,
+    420L,         "'202",             "Sub-Saharan Africa",                  4001L,        "Agricultural Use", 2020L, "t",   3e6,
+    153L,         "'540",             "New Caledonia",                       4001L,        "Agricultural Use", 2020L, "t",   1000,
+    153L,         "'540",             "New Caledonia",                       4003L,        "Agricultural Use", 2020L, "t",   1000
+  )
+  total_n <- tibble::tribble(
+    ~`Area Code`, ~`Area Code (M49)`, ~Element,           ~Item,                         ~Year, ~Unit, ~Value,
+    55020L,       "'540.03",          "Agricultural Use", "Nutrient nitrogen N (total)", 2020L, "t",   99999,
+    153L,         "'540",             "Agricultural Use", "Nutrient nitrogen N (total)", 2020L, "t",   795
+  )
+
+  out <- whep::build_synthetic_n_products(product_data, total_n)
+  audit <- attr(out, "audit_log")
+
+  testthat::expect_equal(unique(out$polity_code), "NCL-1800-2025")
+  testthat::expect_equal(nrow(out), 2L)
+  urea_row <- dplyr::filter(out, .data$product_code == 4001L)
+  an_row <- dplyr::filter(out, .data$product_code == 4003L)
+  testthat::expect_equal(urea_row$n_unscaled_t, 460)
+  testthat::expect_equal(an_row$n_unscaled_t, 335)
+  testthat::expect_equal(sum(out$n_t), 795, tolerance = 1e-9)
+
+  agg_log <- dplyr::filter(audit, .data$action == "dropped_aggregate")
+  testthat::expect_true(55020L %in% agg_log$area_code)
+  testthat::expect_true("'540.03" %in% agg_log$area_code_m49)
+  testthat::expect_true(all(c(5000L, 351L, 420L) %in% agg_log$area_code))
+  mel_log <- dplyr::filter(
+    agg_log,
+    .data$area_code == 55020L,
+    .data$element == "imports"
+  )
+  testthat::expect_equal(mel_log$original_value, 80000)
+  testthat::expect_equal(mel_log$unit, "t product")
+})
+
+testthat::test_that("non-integer M49 code is dropped even without area_code >= 5000", {
+  product_data <- tibble::tribble(
+    ~area_code, ~area_code_m49, ~product_code, ~element,           ~year, ~value,
+    153L,       "'540.03",      4001L,         "Agricultural Use", 2020L, 50000,
+    153L,       "'540",         4003L,         "Agricultural Use", 2020L, 1000
+  )
+  total_n <- tibble::tribble(
+    ~polity_code,    ~year, ~total_n_t,
+    "NCL-1800-2025", 2020L, 335
+  )
+
+  out <- whep::build_synthetic_n_products(product_data, total_n)
+  testthat::expect_equal(out$product_code, 4003L)
+  testthat::expect_equal(out$n_t, 335, tolerance = 1e-9)
+  agg_log <- dplyr::filter(
+    attr(out, "audit_log"),
+    .data$action == "dropped_aggregate"
+  )
+  testthat::expect_equal(nrow(agg_log), 1L)
+  testthat::expect_equal(agg_log$area_code_m49, "'540.03")
+})
+
+testthat::test_that("intermediates guard blocks Trinidad & Tobago anhydrous ammonia supply balance", {
+  # Real 2022 FAOSTAT RFB magnitudes for Trinidad and Tobago (area_code 220):
+  # Production 4,509,563 t, Import 14.72 t, Export 3,193,252.56 t -> apparent
+  # 1,316,325.16 t (~1.08 Mt N), industrial feedstock rather than soil use.
+  product_data <- tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~Element,           ~Year, ~Unit, ~Value,
+    220L,         4007L,        "Production",       2022L, "t",   4509563,
+    220L,         4007L,        "Import quantity",  2022L, "t",   14.72,
+    220L,         4007L,        "Export quantity",  2022L, "t",   3193252.56,
+    220L,         4001L,        "Agricultural Use", 2022L, "t",   4000
+  )
+  total_n <- tibble::tribble(
+    ~`Area Code`, ~Year, ~total_n_t,
+    220L,         2022L, 2000
+  )
+
+  out <- whep::build_synthetic_n_products(product_data, total_n)
+  audit <- attr(out, "audit_log")
+
+  testthat::expect_equal(out$polity_code, "TTO-1800-2025")
+  testthat::expect_equal(out$product_code, 4001L)
+  testthat::expect_equal(out$n_t, 2000, tolerance = 1e-9)
+  testthat::expect_equal(out$product_share, 1)
+
+  skip_log <- dplyr::filter(
+    audit,
+    .data$action == "skipped_intermediate_balance"
+  )
+  testthat::expect_equal(nrow(skip_log), 1L)
+  testthat::expect_equal(skip_log$polity_code, "TTO-1800-2025")
+  testthat::expect_equal(skip_log$product_code, 4007L)
+  testthat::expect_equal(
+    skip_log$original_value,
+    4509563 + 14.72 - 3193252.56,
+    tolerance = 1e-6
+  )
+
+  # Contrast: explicit allow_intermediate_balance = TRUE derives the balance.
+  out_allow <- whep::build_synthetic_n_products(
+    product_data,
+    total_n,
+    allow_intermediate_balance = TRUE
+  )
+  nh3_row <- dplyr::filter(out_allow, .data$product_code == 4007L)
+  testthat::expect_equal(nrow(nh3_row), 1L)
+  testthat::expect_equal(nh3_row$use_source, "apparent_balance_intermediate")
+  testthat::expect_gt(nh3_row$n_unscaled_t, 1e6)
+  testthat::expect_equal(sum(out_allow$n_t), 2000, tolerance = 1e-9)
+})
+
+testthat::test_that("directly reported anhydrous ammonia agricultural use is retained and finished products allow apparent balance", {
+  product_data <- tibble::tribble(
+    ~polity_code,    ~year, ~product_code, ~element,           ~value,
+    "USA-1959-2025", 2020L, 4007L,         "Agricultural Use", 10000,
+    "ESP-1800-2025", 2020L, 4001L,         "Import quantity",  25000,
+    "ESP-1800-2025", 2020L, 4001L,         "Export quantity",   5000
+  )
+  total_n <- tibble::tribble(
+    ~polity_code,    ~year, ~total_n_t,
+    "USA-1959-2025", 2020L,  8200,
+    "ESP-1800-2025", 2020L,  9200
+  )
+
+  out <- whep::build_synthetic_n_products(product_data, total_n)
+  usa <- dplyr::filter(out, .data$polity_code == "USA-1959-2025")
+  esp <- dplyr::filter(out, .data$polity_code == "ESP-1800-2025")
+
+  testthat::expect_equal(usa$product_code, 4007L)
+  testthat::expect_equal(usa$use_source, "reported")
+  testthat::expect_equal(usa$n_t, 8200, tolerance = 1e-9)
+
+  testthat::expect_equal(esp$product_code, 4001L)
+  testthat::expect_equal(esp$use_source, "apparent_balance")
+  testthat::expect_equal(esp$n_unscaled_t, 20000 * 0.46)
+  testthat::expect_equal(esp$n_t, 9200, tolerance = 1e-9)
+})
+
+testthat::test_that("dual-criterion spike filter flags Panama 2020 urea while sparing stable non-producing importers", {
+  # Real Panama (area_code 166) 2020 urea spike: 14,729,439 t against 25,815 t
+  # in 2021 and 36,974.54 t imports, paired with a valid NPK series.
+  # Plus a stable non-producing importer (ESP) reporting 40 kt/yr with 0
+  # domestic production and 5 kt/yr imports (fails supply test alone, must NOT
+  # be flagged), and a genuine import-backed surge (FRA) (fails temporal test
+  # alone, must NOT be flagged).
+  product_data <- tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~Element,           ~Year, ~Unit, ~Value,
+    166L,         4001L,        "Agricultural Use", 2020L, "t",   14729439,
+    166L,         4001L,        "Import quantity",  2020L, "t",   36974.54,
+    166L,         4021L,        "Agricultural Use", 2020L, "t",   10000,
+    166L,         4001L,        "Agricultural Use", 2021L, "t",   25815,
+    166L,         4001L,        "Import quantity",  2021L, "t",   32324.29,
+    166L,         4021L,        "Agricultural Use", 2021L, "t",   10000,
+    203L,         4003L,        "Agricultural Use", 2018L, "t",   40000,
+    203L,         4003L,        "Production",       2018L, "t",   0,
+    203L,         4003L,        "Import quantity",  2018L, "t",   5000,
+    203L,         4003L,        "Agricultural Use", 2019L, "t",   42000,
+    203L,         4003L,        "Production",       2019L, "t",   0,
+    203L,         4003L,        "Import quantity",  2019L, "t",   5000,
+    203L,         4003L,        "Agricultural Use", 2020L, "t",   39000,
+    203L,         4003L,        "Production",       2020L, "t",   0,
+    203L,         4003L,        "Import quantity",  2020L, "t",   5000,
+    203L,         4003L,        "Agricultural Use", 2021L, "t",   41000,
+    203L,         4003L,        "Production",       2021L, "t",   0,
+    203L,         4003L,        "Import quantity",  2021L, "t",   5000,
+    68L,          4001L,        "Agricultural Use", 2019L, "t",   10000,
+    68L,          4001L,        "Import quantity",  2019L, "t",   10000,
+    68L,          4001L,        "Agricultural Use", 2020L, "t",   40000,
+    68L,          4001L,        "Import quantity",  2020L, "t",   40000,
+    68L,          4001L,        "Agricultural Use", 2021L, "t",   10000,
+    68L,          4001L,        "Import quantity",  2021L, "t",   10000
+  )
+  total_n <- tibble::tribble(
+    ~`Area Code`, ~Year, ~total_n_t,
+    166L,         2020L, 15000,
+    166L,         2021L, 14000,
+    203L,         2018L, 13400,
+    203L,         2019L, 14070,
+    203L,         2020L, 13065,
+    203L,         2021L, 13735,
+    68L,          2019L,  4600,
+    68L,          2020L, 18400,
+    68L,          2021L,  4600
+  )
+
+  out <- whep::build_synthetic_n_products(product_data, total_n)
+  audit <- attr(out, "audit_log")
+
+  pan20_urea <- dplyr::filter(
+    out,
+    .data$polity_code == "PAN-1979-2025",
+    .data$year == 2020L,
+    .data$product_code == 4001L
+  )
+  testthat::expect_true(pan20_urea$spike_flagged)
+  testthat::expect_equal(pan20_urea$use_source, "spike_replaced_median")
+  testthat::expect_equal(pan20_urea$n_original_t, 14729439 * 0.46)
+  testthat::expect_equal(pan20_urea$n_unscaled_t, 25815 * 0.46)
+  expected_urea_share <- (25815 * 0.46) / (25815 * 0.46 + 10000 * 0.15)
+  testthat::expect_equal(
+    pan20_urea$product_share,
+    expected_urea_share,
+    tolerance = 1e-12
+  )
+
+  pan21_urea <- dplyr::filter(
+    out,
+    .data$polity_code == "PAN-1979-2025",
+    .data$year == 2021L,
+    .data$product_code == 4001L
+  )
+  testthat::expect_false(pan21_urea$spike_flagged)
+  testthat::expect_equal(pan21_urea$use_source, "reported")
+
+  # Stable non-producing importer and import-backed surge must NOT be flagged.
+  esp_rows <- dplyr::filter(out, .data$polity_code == "ESP-1800-2025")
+  fra_rows <- dplyr::filter(out, .data$polity_code == "FRA-1962-2025")
+  testthat::expect_false(any(esp_rows$spike_flagged))
+  testthat::expect_false(any(fra_rows$spike_flagged))
+  testthat::expect_true(all(esp_rows$use_source == "reported"))
+  testthat::expect_true(all(fra_rows$use_source == "reported"))
+
+  # Audit log records ONLY Panama 2020 urea with its original tonnage.
+  spike_log <- dplyr::filter(audit, .data$action == "spike_flagged")
+  testthat::expect_equal(nrow(spike_log), 1L)
+  testthat::expect_equal(spike_log$polity_code, "PAN-1979-2025")
+  testthat::expect_equal(spike_log$year, 2020L)
+  testthat::expect_equal(spike_log$product_code, 4001L)
+  testthat::expect_equal(spike_log$original_value, 14729439)
+  testthat::expect_equal(spike_log$adjusted_value, 25815)
+  testthat::expect_equal(spike_log$unit, "t product")
+})
+
+testthat::test_that("reconciliation conserves total_n_t within 1e-9 across scale-up, scale-down, exact, missing, and zero regimes", {
+  product_data <- tibble::tribble(
+    ~polity_code,    ~year, ~product_code, ~element,           ~value,
+    # Scale UP: 10000*0.46 + 10000*0.335 = 7950 t N -> target 15900 (2x)
+    "ESP-1800-2025", 2020L, 4001L,         "Agricultural Use", 10000,
+    "ESP-1800-2025", 2020L, 4003L,         "Agricultural Use", 10000,
+    # Scale DOWN: 20000*0.46 + 20000*0.21 = 13400 t N -> target 6700 (0.5x)
+    "FRA-1962-2025", 2020L, 4001L,         "Agricultural Use", 20000,
+    "FRA-1962-2025", 2020L, 4002L,         "Agricultural Use", 20000,
+    # Exact match: 10000*0.26 = 2600 t N -> target 2600 (1x)
+    "DEU-1990-2025", 2020L, 4004L,         "Agricultural Use", 10000,
+    # Non-N product only for ITA (4016 MOP has 0% N) -> should book other_synthetic
+    "ITA-1947-2025", 2020L, 4016L,         "Agricultural Use", 50000,
+    # Out-of-scope polity absent from total_n -> dropped and logged
+    "PRT-1975-2025", 2020L, 4001L,         "Agricultural Use",  5000
+  )
+  total_n <- tibble::tribble(
+    ~polity_code,    ~year, ~total_n_t,
+    "ESP-1800-2025", 2020L, 15900,
+    "FRA-1962-2025", 2020L,  6700,
+    "DEU-1990-2025", 2020L,  2600,
+    "ITA-1947-2025", 2020L,  4500,
+    "NCL-1800-2025", 2020L,  1200,
+    "TTO-1800-2025", 2020L,     0
+  )
+
+  out <- whep::build_synthetic_n_products(product_data, total_n)
+  audit <- attr(out, "audit_log")
+
+  # Conservation invariant across every (polity_code, year) in total_n.
+  check <- out |>
+    dplyr::summarise(
+      sum_n_t = sum(.data$n_t),
+      sum_share = sum(.data$product_share),
+      .by = c("polity_code", "year")
+    ) |>
+    dplyr::full_join(total_n, by = c("polity_code", "year"))
+
+  testthat::expect_equal(nrow(check), nrow(total_n))
+  testthat::expect_lt(max(abs(check$sum_n_t - check$total_n_t)), 1e-9)
+  pos_check <- dplyr::filter(check, .data$total_n_t > 0)
+  testthat::expect_lt(max(abs(pos_check$sum_share - 1)), 1e-12)
+
+  # Exact regime checks and preserved product shares.
+  esp <- dplyr::filter(out, .data$polity_code == "ESP-1800-2025")
+  testthat::expect_true(all(esp$reconciliation_status == "scaled_up"))
+  testthat::expect_equal(esp$scale_factor, c(2, 2), tolerance = 1e-12)
+  testthat::expect_equal(
+    esp$product_share,
+    esp$n_unscaled_t / sum(esp$n_unscaled_t),
+    tolerance = 1e-12
+  )
+
+  fra <- dplyr::filter(out, .data$polity_code == "FRA-1962-2025")
+  testthat::expect_true(all(fra$reconciliation_status == "scaled_down"))
+  testthat::expect_equal(fra$scale_factor, c(0.5, 0.5), tolerance = 1e-12)
+
+  deu <- dplyr::filter(out, .data$polity_code == "DEU-1990-2025")
+  testthat::expect_equal(deu$reconciliation_status, "exact")
+  testthat::expect_equal(deu$scale_factor, 1, tolerance = 1e-12)
+
+  # Missing product detail and non-N-only polities book total_n_t as other_synthetic.
+  for (pc in c("ITA-1947-2025", "NCL-1800-2025")) {
+    row <- dplyr::filter(out, .data$polity_code == pc)
+    testthat::expect_equal(nrow(row), 1L)
+    testthat::expect_true(is.na(row$product_code))
+    testthat::expect_equal(row$product_name, "other_synthetic")
+    testthat::expect_equal(row$manner_product, "AN")
+    testthat::expect_equal(row$reconciliation_status, "other_synthetic")
+    testthat::expect_equal(row$product_share, 1)
+  }
+
+  tto <- dplyr::filter(out, .data$polity_code == "TTO-1800-2025")
+  testthat::expect_equal(tto$n_t, 0)
+  testthat::expect_equal(tto$reconciliation_status, "zero_total")
+
+  # Audit log records scaled rows, other_synthetic residuals, and out-of-scope drops.
+  testthat::expect_equal(
+    nrow(dplyr::filter(audit, .data$action == "scaled_up")),
+    2L
+  )
+  testthat::expect_equal(
+    nrow(dplyr::filter(audit, .data$action == "scaled_down")),
+    2L
+  )
+  testthat::expect_equal(
+    nrow(dplyr::filter(audit, .data$action == "residual_other_synthetic")),
+    2L
+  )
+  oos <- dplyr::filter(audit, .data$action == "dropped_not_in_total_n")
+  testthat::expect_equal(nrow(oos), 1L)
+  testthat::expect_equal(oos$polity_code, "PRT-1975-2025")
+  testthat::expect_equal(oos$original_value, 5000 * 0.46)
+})
+
+testthat::test_that("reconciled product split drives calculate_manner_nh3() and distinguishes urea vs AN mixes", {
+  # Two polities with identical 100,000 t N totals but opposite mixes:
+  # IND-style 90% urea / 10% AN vs EUR-style 10% urea / 90% AN, plus
+  # a DAP/CAN polity and an other_synthetic polity.
+  product_data <- tibble::tribble(
+    ~polity_code,    ~year, ~product_code, ~element,           ~value,
+    "IND-1947-2025", 2020L, 4001L,         "Agricultural Use", 90000 / 0.46,
+    "IND-1947-2025", 2020L, 4003L,         "Agricultural Use", 10000 / 0.335,
+    "DEU-1990-2025", 2020L, 4001L,         "Agricultural Use", 10000 / 0.46,
+    "DEU-1990-2025", 2020L, 4003L,         "Agricultural Use", 90000 / 0.335,
+    "ESP-1800-2025", 2020L, 4022L,         "Agricultural Use", 50000 / 0.18,
+    "ESP-1800-2025", 2020L, 4004L,         "Agricultural Use", 50000 / 0.26
+  )
+  total_n <- tibble::tribble(
+    ~polity_code,    ~year, ~total_n_t,
+    "IND-1947-2025", 2020L, 100000,
+    "DEU-1990-2025", 2020L, 100000,
+    "ESP-1800-2025", 2020L, 100000,
+    "NCL-1800-2025", 2020L, 100000
+  )
+
+  split_tbl <- whep::build_synthetic_n_products(product_data, total_n)
+
+  drivers <- list(
+    soil_ph = 7.5,
+    rate_kg_ha = 120,
+    rainfall_mm = 20,
+    irrigated = FALSE,
+    temp_c = 18,
+    temp_c_annual_mean = 14
+  )
+
+  # Run calculate_manner_nh3() directly on every reconciled row.
+  manner_res <- split_tbl |>
+    dplyr::mutate(
+      nh3_n_t = purrr::map2_dbl(
+        .data$n_t,
+        .data$manner_product,
+        \(n, f) whep::calculate_manner_nh3(n, f, drivers)$nh3_n_t
+      )
+    ) |>
+    dplyr::summarise(
+      total_n_t = sum(.data$n_t),
+      total_nh3_n_t = sum(.data$nh3_n_t),
+      .by = "polity_code"
+    )
+
+  ind_nh3 <- manner_res$total_nh3_n_t[manner_res$polity_code == "IND-1947-2025"]
+  deu_nh3 <- manner_res$total_nh3_n_t[manner_res$polity_code == "DEU-1990-2025"]
+  esp_nh3 <- manner_res$total_nh3_n_t[manner_res$polity_code == "ESP-1800-2025"]
+  ncl_nh3 <- manner_res$total_nh3_n_t[manner_res$polity_code == "NCL-1800-2025"]
+
+  # Urea-heavy mix volatilises several times more NH3 than AN-heavy mix.
+  testthat::expect_gt(ind_nh3, 3 * deu_nh3)
+  # Calcareous DAP/CAN mix also exceeds AN-heavy mix (DAP -> AS on pH > 7).
+  testthat::expect_gt(esp_nh3, deu_nh3)
+  testthat::expect_true(all(manner_res$total_nh3_n_t > 0))
+  testthat::expect_true(all(manner_res$total_nh3_n_t < manner_res$total_n_t))
+  testthat::expect_gt(ncl_nh3, 0)
+
+  # Also verify calculate_nh3(..., method = "manner") accepts the mapped table.
+  nh3_in <- split_tbl |>
+    dplyr::transmute(
+      polity_code = .data$polity_code,
+      year = .data$year,
+      fert_type = "synthetic",
+      n_input_t = .data$n_t,
+      manner_fertiliser = .data$manner_product,
+      soil_ph = drivers$soil_ph,
+      rate_kg_ha = drivers$rate_kg_ha,
+      rainfall_mm = drivers$rainfall_mm,
+      irrigated = drivers$irrigated,
+      temp_c = drivers$temp_c,
+      temp_c_annual_mean = drivers$temp_c_annual_mean
+    )
+  nh3_out <- whep::calculate_nh3(nh3_in, method = "manner")
+  nh3_by_polity <- nh3_out |>
+    dplyr::summarise(
+      total_nh3_n_t = sum(.data$nh3_n_t),
+      .by = "polity_code"
+    )
+  testthat::expect_equal(
+    nh3_by_polity$total_nh3_n_t[order(nh3_by_polity$polity_code)],
+    manner_res$total_nh3_n_t[order(manner_res$polity_code)],
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("empty inputs, monetary trade rows, unknown products, and invalid arguments behave cleanly", {
+  # Empty product_data -> all positive total_n rows booked as other_synthetic.
+  empty_prod <- tibble::tibble(
+    polity_code = character(),
+    year = integer(),
+    product_code = integer(),
+    element = character(),
+    value = double()
+  )
+  total_n <- tibble::tribble(
+    ~polity_code,    ~year, ~total_n_t,
+    "ESP-1800-2025", 2020L, 5000
+  )
+  out_empty_prod <- whep::build_synthetic_n_products(empty_prod, total_n)
+  testthat::expect_equal(out_empty_prod$product_name, "other_synthetic")
+  testthat::expect_equal(out_empty_prod$n_t, 5000)
+
+  # Empty total_n -> 0-row schema-complete tibble with audit_log attribute.
+  empty_tot <- tibble::tibble(
+    polity_code = character(),
+    year = integer(),
+    total_n_t = double()
+  )
+  out_empty_tot <- whep::build_synthetic_n_products(empty_prod, empty_tot)
+  testthat::expect_equal(nrow(out_empty_tot), 0L)
+  testthat::expect_true(is.data.frame(attr(out_empty_tot, "audit_log")))
+
+  # Monetary trade value elements with 1000 USD unit are ignored without error.
+  monetary_prod <- tibble::tribble(
+    ~polity_code,    ~year, ~product_code, ~element,           ~unit,      ~value,
+    "ESP-1800-2025", 2020L, 4001L,         "Agricultural Use", "t",        10000,
+    "ESP-1800-2025", 2020L, 4001L,         "Import value",     "1000 USD", 99999,
+    "ESP-1800-2025", 2020L, 4001L,         "Export value",     "1000 USD",  1234
+  )
+  out_mon <- whep::build_synthetic_n_products(monetary_prod, total_n)
+  testthat::expect_equal(out_mon$n_t, 5000, tolerance = 1e-9)
+
+  # Unknown product_code warns and logs dropped_unknown_product.
+  unk_prod <- tibble::tribble(
+    ~polity_code,    ~year, ~product_code, ~element,           ~value,
+    "ESP-1800-2025", 2020L, 9999L,         "Agricultural Use", 1000,
+    "ESP-1800-2025", 2020L, 4001L,         "Agricultural Use", 10000
+  )
+  out_unk <- NULL
+  testthat::expect_warning(
+    out_unk <- whep::build_synthetic_n_products(unk_prod, total_n),
+    class = "whep_warn_unknown_fertiliser_product"
+  )
+  testthat::expect_equal(
+    dplyr::filter(
+      attr(out_unk, "audit_log"),
+      .data$action == "dropped_unknown_product"
+    )$product_code,
+    9999L
+  )
+
+  # Argument, column, unit, negative, duplicate, and crosswalk aborts.
+  testthat::expect_error(
+    whep::build_synthetic_n_products("not_a_df", total_n),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::build_synthetic_n_products(empty_prod, "not_a_df"),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::build_synthetic_n_products(empty_prod, total_n, spike_k = 0),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::build_synthetic_n_products(
+      empty_prod,
+      total_n,
+      allow_intermediate_balance = NA
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::build_synthetic_n_products(tibble::tibble(foo = 1), total_n),
+    class = "whep_error_missing_column"
+  )
+  testthat::expect_error(
+    whep::build_synthetic_n_products(
+      tibble::tribble(
+        ~polity_code,    ~year, ~product_code, ~element,           ~unit, ~value,
+        "ESP-1800-2025", 2020L, 4001L,         "Agricultural Use", "kg",  1000
+      ),
+      total_n
+    ),
+    class = "whep_error_invalid_unit"
+  )
+  testthat::expect_error(
+    whep::build_synthetic_n_products(
+      tibble::tribble(
+        ~polity_code,    ~year, ~product_code, ~element,           ~value,
+        "ESP-1800-2025", 2020L, 4001L,         "Agricultural Use", -5
+      ),
+      total_n
+    ),
+    class = "whep_error_negative_value"
+  )
+  testthat::expect_error(
+    whep::build_synthetic_n_products(
+      empty_prod,
+      tibble::tribble(
+        ~polity_code,    ~year, ~total_n_t,
+        "ESP-1800-2025", 2020L, 100,
+        "ESP-1800-2025", 2020L, 200
+      )
+    ),
+    class = "whep_error_duplicate_total_n"
+  )
+  bad_cw <- tibble::tribble(
+    ~product_code, ~product_name, ~manner_product, ~n_content_fraction, ~is_intermediate_feedstock,
+    4001L,         "Urea",        "BOGUS",         0.46,                FALSE
+  )
+  testthat::expect_error(
+    whep::build_synthetic_n_products(empty_prod, total_n, crosswalk = bad_cw),
+    class = "whep_error_invalid_crosswalk"
+  )
+})
