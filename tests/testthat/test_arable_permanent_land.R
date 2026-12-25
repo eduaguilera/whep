@@ -839,6 +839,32 @@ testthat::test_that("get_arable_permanent_land panel methods fill interior FAO g
     max_gap = 1
   )
   testthat::expect_identical(mc_b1$year, c(2010L, 2011L, 2014L, 2015L))
+
+  # ssm_proxy fills post-1961 interior FAO gaps with local SSM (no LUH2 proxy)
+  # and stamps honest provenance "fao_ssm_local" instead of "fao_ssm_proxy".
+  sp_gap <- whep::get_arable_permanent_land(
+    years = 2010L:2015L,
+    data = fao_gap,
+    imputation_method = "ssm_proxy",
+    include_uncertainty = TRUE
+  )
+  testthat::expect_identical(sp_gap$year, 2010L:2015L)
+  testthat::expect_equal(
+    sp_gap$arable_ha + sp_gap$permanent_ha,
+    sp_gap$cropland_ha
+  )
+  testthat::expect_identical(
+    sp_gap$source[sp_gap$year %in% c(2012L, 2013L)],
+    rep("fao_ssm_local", 2L)
+  )
+  testthat::expect_identical(
+    sp_gap$source[!sp_gap$year %in% c(2012L, 2013L)],
+    rep("fao", 4L)
+  )
+  testthat::expect_true(all(
+    is.finite(sp_gap$value_sd_log[sp_gap$year %in% c(2012L, 2013L)]) &
+      sp_gap$value_sd_log[sp_gap$year %in% c(2012L, 2013L)] > 0
+  ))
 })
 
 testthat::test_that("build_fao_arable_fallow_extension supports bounded carry_forward, panel methods, and opt-in uncertainty", {
@@ -1017,4 +1043,62 @@ testthat::test_that("kalman_llt handles 3-anchor constant series without NA vari
   testthat::expect_identical(res$year, 1959L:1963L)
   testthat::expect_equal(res$cropland_ha, rep(1e6, 5L), tolerance = 1e-6)
   testthat::expect_equal(res$arable_ha + res$permanent_ha, res$cropland_ha)
+
+  # Must run true kalman_llt directly rather than silently falling back to
+  # ssm_local (whep#1786 fixed 3-anchor variance in R/panel_model.R).
+  panel_ref <- tibble::tibble(
+    polity_code = "ESP-1939-2025",
+    year = 1959L:1963L,
+    cropland_ha = c(NA_real_, NA_real_, 1e6, 1e6, 1e6)
+  )
+  direct_llt <- whep::impute_whep_panel(
+    panel_ref,
+    cropland_ha,
+    time_col = year,
+    .by = "polity_code",
+    method = "kalman_llt",
+    options = list(denoise_observed = FALSE, beyond_cap = "leave_open")
+  )
+  pre_idx <- res$year < 1961L
+  testthat::expect_equal(
+    res$value_sd_log[pre_idx],
+    direct_llt$sd_log[direct_llt$year < 1961L],
+    tolerance = 1e-8
+  )
+})
+
+testthat::test_that("build_fao_arable_fallow_extension preserves Policy 8 uncertainty column types on zero-row outputs", {
+  empty_base <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    impact_u = numeric()
+  )
+  empty_ap <- tibble::tibble(
+    polity_code = character(),
+    year = integer(),
+    arable_ha = numeric(),
+    permanent_ha = numeric()
+  )
+  empty_tg <- tibble::tibble(
+    polity_code = character(),
+    year = integer(),
+    item_cbs_code = integer(),
+    impact_u = numeric()
+  )
+  for (m in c("legacy", "kalman_llt")) {
+    out <- whep::build_fao_arable_fallow_extension(
+      base_extension = empty_base,
+      arable_permanent = empty_ap,
+      temporary_grassland = empty_tg,
+      fodder_gap = "carry_forward",
+      imputation_method = m,
+      include_uncertainty = TRUE
+    )
+    testthat::expect_identical(nrow(out), 0L)
+    testthat::expect_true(is.character(out$imputation_status))
+    testthat::expect_true(is.double(out$value_sd_log))
+    testthat::expect_true(is.double(out$value_lower))
+    testthat::expect_true(is.double(out$value_upper))
+  }
 })
