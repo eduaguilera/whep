@@ -550,3 +550,92 @@ testthat::test_that("calculate_soc_century honours silt_pct", {
   )
   testthat::expect_equal(a$soc_total, c_$soc_total)
 })
+
+
+testthat::test_that("RothC affine annual march matches explicit monthly substeps", {
+  # Independent reference implementation of Coleman & Jenkinson monthly substeps
+  ref_rothc <- function(soc0, c_in, years, clay, cm) {
+    iom <- 0.049 * soc0^1.139
+    active <- soc0 - iom
+    fracs <- whep:::.soc_rates_named("rothc", "init_active_fraction")
+    rates <- whep:::.soc_rates("rothc", c("dpm", "rpm", "bio", "hum"))
+    splits <- whep:::.rothc_splits(clay)
+    d <- active * fracs[["dpm"]]
+    r <- active * fracs[["rpm"]]
+    b <- active * fracs[["bio"]]
+    h <- active * fracs[["hum"]]
+    dt <- 1 / 12
+    n_sub <- whep:::.rothc_substeps(rates, cm, dt)
+    dt_s <- dt / n_sub
+    cd <- c_in / 12 * splits$frac_dpm / n_sub
+    cr <- c_in / 12 * splits$frac_rpm / n_sub
+    dpm <- numeric(years + 1L)
+    rpm <- numeric(years + 1L)
+    bio <- numeric(years + 1L)
+    hum <- numeric(years + 1L)
+    dpm[1L] <- d
+    rpm[1L] <- r
+    bio[1L] <- b
+    hum[1L] <- h
+    for (yr in seq_len(years)) {
+      for (m in seq_len(12L * n_sub)) {
+        dd <- d * (1 - exp(-rates[["dpm"]] * cm * dt_s))
+        dr <- r * (1 - exp(-rates[["rpm"]] * cm * dt_s))
+        db <- b * (1 - exp(-rates[["bio"]] * cm * dt_s))
+        dh <- h * (1 - exp(-rates[["hum"]] * cm * dt_s))
+        tot <- dd + dr + db + dh
+        d <- d - dd + cd
+        r <- r - dr + cr
+        b <- b - db + tot * splits$frac_bio
+        h <- h - dh + tot * splits$frac_hum
+      }
+      dpm[yr + 1L] <- d
+      rpm[yr + 1L] <- r
+      bio[yr + 1L] <- b
+      hum[yr + 1L] <- h
+    }
+    tibble::tibble(
+      year = 0:years,
+      dpm = dpm,
+      rpm = rpm,
+      bio = bio,
+      hum = hum,
+      iom = iom,
+      soc_total = dpm + rpm + bio + hum + iom
+    )
+  }
+
+  cases <- list(
+    list(soc0 = 50, c_in = 2, years = 0L, clay = 20, cm = 1),
+    list(soc0 = 50, c_in = 2, years = 40L, clay = 20, cm = 0),
+    list(soc0 = 60, c_in = 3, years = 50L, clay = 10, cm = 3.69),
+    list(soc0 = 35, c_in = 4.5, years = 80L, clay = 55, cm = 1.8)
+  )
+  for (cs in cases) {
+    got <- whep::calculate_soc_rothc(
+      cs$soc0,
+      cs$c_in,
+      cs$years,
+      cs$clay,
+      cs$cm
+    )
+    exp <- ref_rothc(cs$soc0, cs$c_in, cs$years, cs$clay, cs$cm)
+    testthat::expect_equal(got, exp, tolerance = 1e-12)
+    testthat::expect_null(attr(got, ".internal.selfref"))
+  }
+
+  na_clay <- whep::calculate_soc_rothc(50, 2, 5, clay_pct = NA)
+  testthat::expect_true(all(is.na(na_clay$soc_total[-1L])))
+  testthat::expect_identical(
+    whep:::.soc_param("nonexistent", "x", "y"),
+    numeric(0L)
+  )
+  testthat::expect_identical(
+    whep:::.century_silt(c(NA, 25, NA)),
+    c(
+      whep:::.soc_param("century", "defaults", "silt_pct"),
+      25,
+      whep:::.soc_param("century", "defaults", "silt_pct")
+    )
+  )
+})

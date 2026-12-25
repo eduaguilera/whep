@@ -816,3 +816,53 @@ testthat::test_that("truncation uncertainty options abort cleanly on invalid inp
     "non-negative"
   )
 })
+
+
+testthat::test_that(".rbt_mc_vec_bounded handles finite upper/non-zero lower bounds and diag carries restricted access", {
+  g_fc <- c(1, -1, -1)
+  v_fc <- c(4, 36, 9)
+  vg_fc <- v_fc * g_fc
+  x_fc <- matrix(c(85, 5, 100, 90, 2, 110), nrow = 3L, ncol = 2L)
+  lam0 <- as.numeric(-crossprod(g_fc, x_fc)) / sum(g_fc^2 * v_fc)
+
+  # Finite non-zero lower and finite upper bounds
+  lo_fc <- c(10, 5, 0)
+  hi_fc <- c(95, 50, 105)
+  res_box <- whep:::.rbt_mc_vec_bounded(
+    x_fc,
+    g_fc,
+    v_fc,
+    vg_fc,
+    lo_fc,
+    hi_fc,
+    rhs = 0,
+    h_fix = 0,
+    lam_init = lam0
+  )
+  testthat::expect_true(all(res_box$done))
+  for (j in seq_len(ncol(x_fc))) {
+    col_x <- res_box$x[, j]
+    testthat::expect_true(all(col_x >= lo_fc - 1e-12 & col_x <= hi_fc + 1e-12))
+    testthat::expect_equal(sum(g_fc * col_x), 0, tolerance = 1e-10)
+  }
+
+  # Restricted provenance preserved on diagnose_balance_truncation outputs
+  cbs <- .rbt_test_mixed_cbs()
+  r_cbs <- whep::whep_carry_access(
+    dplyr::mutate(cbs, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  diag_r <- whep::diagnose_balance_truncation(
+    r_cbs,
+    closure = "exact",
+    options = list(auto_mc_draws = 40L, mc_seed = 7L)
+  )
+  for (nm in c("summary", "by_stratum", "by_element", "cells")) {
+    testthat::expect_s3_class(diag_r[[nm]], "whep_restricted_tbl")
+    testthat::expect_identical(
+      whep::whep_data_access(diag_r[[nm]]),
+      "restricted"
+    )
+    testthat::expect_null(attr(diag_r[[nm]], ".internal.selfref"))
+  }
+})

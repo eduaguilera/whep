@@ -173,10 +173,10 @@ diagnose_balance_truncation <- function(
 
   structure(
     list(
-      summary = summary_tbl,
-      by_stratum = by_stratum,
-      by_element = by_element,
-      cells = cells,
+      summary = whep_carry_access(summary_tbl, cbs),
+      by_stratum = whep_carry_access(by_stratum, cbs),
+      by_element = whep_carry_access(by_element, cbs),
+      cells = whep_carry_access(cells, cbs),
       reconciled_closed = rec_closed,
       reconciled_mc = rec_mc
     ),
@@ -276,17 +276,35 @@ diagnose_balance_truncation <- function(
   out <- matrix(NA_real_, nrow = n_fc, ncol = n_out)
   done <- logical(n_out)
   act <- seq_len(n_out)
-  scale_ref <- pmax(1, abs(rhs), colSums(abs(g_fc * x_fc)) + abs(h_fix))
+  scale_ref <- pmax.int(1, abs(rhs), colSums(abs(g_fc * x_fc)) + abs(h_fix))
   tol <- 1e-12 * scale_ref
+  has_lo <- any(is.finite(lo_fc))
+  has_hi <- any(is.finite(hi_fc))
+  lo_zero_only <- has_lo && all(lo_fc == 0 | lo_fc == -Inf)
 
   for (iter in seq_len(15L)) {
-    xa <- x_fc[, act, drop = FALSE]
-    la <- lam[act]
-    xu <- xa + outer(vg_fc, la)
-    xc <- pmin(pmax(xu, lo_fc), hi_fc)
+    n_act <- length(act)
+    xa <- if (iter == 1L) x_fc else x_fc[, act, drop = FALSE]
+    la <- if (iter == 1L) lam else lam[act]
+    xu <- xa + tcrossprod(vg_fc, la)
+    xc <- xu
+    if (lo_zero_only) {
+      below <- xc < lo_fc
+      if (any(below)) {
+        xc[below] <- 0
+      }
+    } else if (has_lo) {
+      xc <- pmax.int(xc, lo_fc)
+      dim(xc) <- c(n_fc, n_act)
+    }
+    if (has_hi) {
+      xc <- pmin.int(xc, hi_fc)
+      dim(xc) <- c(n_fc, n_act)
+    }
     r <- h_fix + as.numeric(crossprod(g_fc, xc)) - rhs
 
-    ok <- is.finite(r) & (abs(r) <= tol[act])
+    tol_act <- if (iter == 1L) tol else tol[act]
+    ok <- is.finite(r) & (abs(r) <= tol_act)
     if (any(ok)) {
       ok_idx <- act[ok]
       out[, ok_idx] <- xc[, ok, drop = FALSE]
@@ -305,13 +323,23 @@ diagnose_balance_truncation <- function(
     neg <- r_rem < 0
     pos <- r_rem > 0
     if (any(neg)) {
-      lam_lo[act[neg]] <- pmax(lam_lo[act[neg]], la_rem[neg])
+      an <- act[neg]
+      lam_lo[an] <- pmax.int(lam_lo[an], la_rem[neg])
     }
     if (any(pos)) {
-      lam_hi[act[pos]] <- pmin(lam_hi[act[pos]], la_rem[pos])
+      ap <- act[pos]
+      lam_hi[ap] <- pmin.int(lam_hi[ap], la_rem[pos])
     }
 
-    in_free <- (xu_rem > lo_fc) & (xu_rem < hi_fc)
+    in_free <- if (has_lo && has_hi) {
+      (xu_rem > lo_fc) & (xu_rem < hi_fc)
+    } else if (has_lo) {
+      xu_rem > lo_fc
+    } else if (has_hi) {
+      xu_rem < hi_fc
+    } else {
+      matrix(TRUE, nrow = n_fc, ncol = length(act))
+    }
     slope <- as.numeric(crossprod(gv2_fc, in_free))
     can_nwt <- is.finite(slope) & (slope > 1e-15)
     lam_next <- rep(NA_real_, length(act))
@@ -328,13 +356,16 @@ diagnose_balance_truncation <- function(
       bi <- which(bad_step)
       both_fin <- is.finite(llo[bi]) & is.finite(lhi[bi])
       if (any(both_fin)) {
-        lam_next[bi[both_fin]] <- 0.5 * (llo[bi[both_fin]] + lhi[bi[both_fin]])
+        bf <- bi[both_fin]
+        lam_next[bf] <- 0.5 * (llo[bf] + lhi[bf])
       }
       one_side <- !both_fin
       if (any(one_side)) {
         osi <- bi[one_side]
-        step_sz <- pmax(1, abs(la_rem[osi])) * 2
-        lam_next[osi] <- la_rem[osi] + ifelse(r_rem[osi] < 0, step_sz, -step_sz)
+        step_sz <- pmax.int(1, abs(la_rem[osi])) * 2
+        sgn <- rep(-1, length(osi))
+        sgn[r_rem[osi] < 0] <- 1
+        lam_next[osi] <- la_rem[osi] + sgn * step_sz
       }
     }
     lam[act] <- lam_next
@@ -463,30 +494,58 @@ diagnose_balance_truncation <- function(
   }
 
   eff_seed <- .rbt_auto_seed(opt)
+  any_na <- isTRUE(prep$any_na)
+  upper_all <- rep(Inf, p)
+  opt_base <- list(
+    lower = schema$lower,
+    upper = upper_all,
+    discrepancy_sd = NULL,
+    mc_draws = opt$auto_mc_draws,
+    seed = NULL
+  )
   withr::with_preserve_seed({
     set.seed(eff_seed)
-    for (k in seq_len(n_sub)) {
-      i <- idx[[k]]
-      x_row <- prep$x_mat[i, ]
-      sd_row <- prep$sd_mat[i, ]
-      pres <- !is.na(x_row)
-      opt_row <- list(
-        lower = schema$lower[pres],
-        upper = rep(Inf, sum(pres)),
-        discrepancy_sd = if (has_disc) prep$disc_sd[i] else NULL,
-        mc_draws = opt$auto_mc_draws,
-        seed = NULL
-      )
-      mc <- .rb_block_mc_run(
-        x0 = x_row[pres],
-        sd = sd_row[pres],
-        g = schema$g[pres],
-        rhs = prep$rhs_vec[i],
-        opt = opt_row
-      )
-      sd_mc[k, pres] <- mc$sd_mc
-      q05[k, pres] <- mc$q05
-      q95[k, pres] <- mc$q95
+    if (!any_na) {
+      for (k in seq_len(n_sub)) {
+        i <- idx[[k]]
+        if (has_disc) {
+          opt_base$discrepancy_sd <- prep$disc_sd[i]
+        }
+        mc <- .rb_block_mc_run(
+          x0 = prep$x_mat[i, ],
+          sd = prep$sd_mat[i, ],
+          g = schema$g,
+          rhs = prep$rhs_vec[i],
+          opt = opt_base
+        )
+        sd_mc[k, ] <- mc$sd_mc
+        q05[k, ] <- mc$q05
+        q95[k, ] <- mc$q95
+      }
+    } else {
+      for (k in seq_len(n_sub)) {
+        i <- idx[[k]]
+        x_row <- prep$x_mat[i, ]
+        sd_row <- prep$sd_mat[i, ]
+        pres <- !is.na(x_row)
+        opt_row <- list(
+          lower = schema$lower[pres],
+          upper = rep(Inf, sum(pres)),
+          discrepancy_sd = if (has_disc) prep$disc_sd[i] else NULL,
+          mc_draws = opt$auto_mc_draws,
+          seed = NULL
+        )
+        mc <- .rb_block_mc_run(
+          x0 = x_row[pres],
+          sd = sd_row[pres],
+          g = schema$g[pres],
+          rhs = prep$rhs_vec[i],
+          opt = opt_row
+        )
+        sd_mc[k, pres] <- mc$sd_mc
+        q05[k, pres] <- mc$q05
+        q95[k, pres] <- mc$q95
+      }
     }
   })
 
@@ -681,19 +740,19 @@ diagnose_balance_truncation <- function(
   n_feas <- length(feas_idx)
   p <- length(cols)
 
-  pres_f <- if (prep$any_na) {
-    prep$pres_mat[feas_idx, , drop = FALSE]
+  if (prep$any_na) {
+    pres_f <- prep$pres_mat[feas_idx, , drop = FALSE]
+    arr <- which(pres_f, arr.ind = TRUE)
+    if (nrow(arr) == 0L) {
+      return(.rbt_empty_diag_cells())
+    }
+    ord <- order(arr[, 1L], arr[, 2L], method = "radix")
+    r_loc <- arr[ord, 1L]
+    c_idx <- arr[ord, 2L]
   } else {
-    matrix(TRUE, nrow = n_feas, ncol = p)
+    r_loc <- rep(seq_len(n_feas), each = p)
+    c_idx <- rep.int(seq_len(p), n_feas)
   }
-  arr <- which(pres_f, arr.ind = TRUE)
-  if (nrow(arr) == 0L) {
-    return(.rbt_empty_diag_cells())
-  }
-
-  ord <- order(arr[, 1L], arr[, 2L])
-  r_loc <- arr[ord, 1L]
-  c_idx <- arr[ord, 2L]
   lin <- (c_idx - 1L) * n_feas + r_loc
   row_id <- feas_idx[r_loc]
 
@@ -712,22 +771,23 @@ diagnose_balance_truncation <- function(
     gls_base$q05[feas_idx, , drop = FALSE][lin]
   w_mc <- q95_mc_m[lin] - q05_mc_m[lin]
 
+  n_c <- length(row_id)
   signed_sd <- sd_mc - sd_closed
   abs_sd <- abs(signed_sd)
-  rel_sd <- ifelse(
-    sd_closed > 0,
-    abs_sd / sd_closed,
-    ifelse(sd_mc == 0, 0, NA_real_)
-  )
-  rel_sd_prior <- ifelse(sd_prior > 0, abs_sd / sd_prior, 0)
+  rel_sd <- rep(NA_real_, n_c)
+  pos_sc <- sd_closed > 0
+  rel_sd[pos_sc] <- abs_sd[pos_sc] / sd_closed[pos_sc]
+  rel_sd[!pos_sc & (sd_mc == 0)] <- 0
+  rel_sd_prior <- numeric(n_c)
+  pos_sp <- sd_prior > 0
+  rel_sd_prior[pos_sp] <- abs_sd[pos_sp] / sd_prior[pos_sp]
 
   signed_w <- w_mc - w_closed
   abs_w <- abs(signed_w)
-  rel_w <- ifelse(
-    w_closed > 0,
-    abs_w / w_closed,
-    ifelse(w_mc == 0, 0, NA_real_)
-  )
+  rel_w <- rep(NA_real_, n_c)
+  pos_wc <- w_closed > 0
+  rel_w[pos_wc] <- abs_w[pos_wc] / w_closed[pos_wc]
+  rel_w[!pos_wc & (w_mc == 0)] <- 0
 
   tibble::new_tibble(
     list(

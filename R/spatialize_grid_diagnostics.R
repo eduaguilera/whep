@@ -117,14 +117,23 @@ diagnose_grid_polity_shift <- function(
 
   cent <- .sgp_prep_centroid_grid(centroid_grid, geo_col, tol)
   frac <- .sgp_prep_fraction_grid(fraction_grid, geo_col, tol)
-  geom <- .sgp_grid_geometry(cent, frac)
 
   extra_pols <- .sgp_coerce_reporting(reporting_polities, geo_col)
   if (identical(basis, "cell")) {
     area_cell <- .sgp_prep_area_cell(area_tbl, area_col)
     pols <- .sgp_all_polities(cent$geo, frac$geo, extra_pols, geo_col)
-    cov <- .sgp_polity_coverage(pols, cent, frac, geom)
-    shift <- .sgp_compute_cell_shift(area_cell, cent, frac, geom, pols, tol)
+    ids <- .sgp_index_grids(cent, frac, pols, extra = area_cell)
+    geom <- .sgp_grid_geometry(ids$cent, ids$frac, ids$n_cells)
+    cov <- .sgp_polity_coverage(length(pols), ids$cent, ids$frac, geom)
+    shift <- .sgp_compute_cell_shift(
+      ids$extra,
+      ids$cent,
+      ids$frac,
+      geom,
+      length(pols),
+      ids$n_cells,
+      tol
+    )
   } else {
     area_pol <- .sgp_prep_area_polity(area_tbl, geo_col, area_col)
     weights <- .sgp_prep_cell_weights(cell_weights)
@@ -134,20 +143,24 @@ diagnose_grid_polity_shift <- function(
       c(area_pol$geo, extra_pols),
       geo_col
     )
-    cov <- .sgp_polity_coverage(pols, cent, frac, geom)
+    ids <- .sgp_index_grids(cent, frac, pols, extra = weights)
+    geom <- .sgp_grid_geometry(ids$cent, ids$frac, ids$n_cells)
+    cov <- .sgp_polity_coverage(length(pols), ids$cent, ids$frac, geom)
     shift <- .sgp_compute_polity_shift(
       area_pol,
-      cent,
-      frac,
-      weights,
+      ids$cent,
+      ids$frac,
+      ids$extra,
       geom,
       pols,
+      ids$n_cells,
       tol
     )
   }
 
   meta <- list(basis = basis, geo_col = geo_col, area_col = area_col)
-  .sgp_assemble_output(pols, geo_col, cov, shift, geom, meta)
+  out <- .sgp_assemble_output(pols, geo_col, cov, shift, geom, meta)
+  whep_carry_access(out, area_tbl, centroid_grid, fraction_grid, cell_weights)
 }
 
 .sgp_share_cols <- function() {
@@ -369,22 +382,168 @@ diagnose_grid_polity_shift <- function(
   invisible(NULL)
 }
 
-.sgp_cell_key <- function(lon, lat) {
-  if (length(lon) == 0L) {
-    return(character(0L))
+.sgp_encode_coords <- function(lon, lat) {
+  n <- length(lon)
+  if (n == 0L) {
+    return(list(fast = TRUE, lon_i = integer(0L), lat_i = integer(0L)))
   }
-  sprintf("%.6f_%.6f", as.double(lon), as.double(lat))
+  lon_d <- as.double(lon)
+  lat_d <- as.double(lat)
+  if (all(abs(lon_d) <= 2000 & abs(lat_d) <= 2000)) {
+    return(list(
+      fast = TRUE,
+      lon_i = as.integer(round(lon_d * 1e6)),
+      lat_i = as.integer(round(lat_d * 1e6))
+    ))
+  }
+  list(fast = FALSE, key = sprintf("%.6f_%.6f", lon_d, lat_d))
+}
+
+.sgp_local_cell_ids <- function(enc) {
+  if (!enc$fast) {
+    u <- unique(enc$key)
+    return(list(cid = match(enc$key, u), n_cells = length(u)))
+  }
+  lon_i <- enc$lon_i
+  lat_i <- enc$lat_i
+  n <- length(lon_i)
+  if (n == 0L) {
+    return(list(cid = integer(0L), n_cells = 0L))
+  }
+  u_lon <- unique(lon_i)
+  u_lat <- unique(lat_i)
+  n_lat <- length(u_lat)
+  if (as.double(length(u_lon)) * as.double(n_lat) <= .Machine$integer.max) {
+    gc <- (match(lon_i, u_lon) - 1L) * n_lat + match(lat_i, u_lat)
+    u_gc <- unique(gc)
+    return(list(cid = match(gc, u_gc), n_cells = length(u_gc)))
+  }
+  dt <- data.table::data.table(lon_i = lon_i, lat_i = lat_i)
+  u_dt <- unique(dt)
+  data.table::set(u_dt, j = "..sgp_cid", value = seq_len(nrow(u_dt)))
+  cid <- u_dt[dt, on = c("lon_i", "lat_i")][["..sgp_cid"]]
+  list(cid = cid, n_cells = nrow(u_dt))
+}
+
+.sgp_enc_to_key <- function(enc) {
+  if (enc$fast) {
+    sprintf("%.6f_%.6f", enc$lon_i / 1e6, enc$lat_i / 1e6)
+  } else {
+    enc$key
+  }
+}
+
+.sgp_index_grids <- function(cent, frac, pols, extra = NULL) {
+  has_extra <- !is.null(extra)
+  n_c <- length(cent$geo)
+  n_f <- length(frac$geo)
+  n_e <- if (has_extra) length(extra$vals) else 0L
+  n_tot <- n_c + n_f + n_e
+
+  if (n_tot == 0L) {
+    cent_out <- list(cid = integer(0L), pid = integer(0L), share = numeric(0L))
+    frac_out <- list(
+      cid = integer(0L),
+      pid = integer(0L),
+      share = numeric(0L),
+      share_col = frac$share_col
+    )
+    extra_out <- if (has_extra) list(cid = integer(0L), val = numeric(0L))
+    return(list(
+      cent = cent_out,
+      frac = frac_out,
+      extra = extra_out,
+      n_cells = 0L
+    ))
+  }
+
+  all_fast <- isTRUE(cent$enc$fast) &&
+    isTRUE(frac$enc$fast) &&
+    (!has_extra || isTRUE(extra$enc$fast))
+
+  if (all_fast) {
+    all_lon <- c(cent$enc$lon_i, frac$enc$lon_i, if (has_extra) extra$enc$lon_i)
+    all_lat <- c(cent$enc$lat_i, frac$enc$lat_i, if (has_extra) extra$enc$lat_i)
+    ids <- .sgp_local_cell_ids(list(
+      fast = TRUE,
+      lon_i = all_lon,
+      lat_i = all_lat
+    ))
+  } else {
+    all_k <- c(
+      .sgp_enc_to_key(cent$enc),
+      .sgp_enc_to_key(frac$enc),
+      if (has_extra) .sgp_enc_to_key(extra$enc)
+    )
+    ids <- .sgp_local_cell_ids(list(fast = FALSE, key = all_k))
+  }
+
+  all_cid <- ids$cid
+  c_cid <- if (n_c > 0L) all_cid[seq_len(n_c)] else integer(0L)
+  f_cid <- if (n_f > 0L) all_cid[(n_c + 1L):(n_c + n_f)] else integer(0L)
+  e_cid <- if (n_e > 0L) all_cid[(n_c + n_f + 1L):n_tot] else integer(0L)
+
+  cent_out <- list(
+    cid = c_cid,
+    pid = match(cent$geo, pols),
+    share = cent$share
+  )
+  frac_out <- list(
+    cid = f_cid,
+    pid = match(frac$geo, pols),
+    share = frac$share,
+    share_col = frac$share_col
+  )
+  extra_out <- if (has_extra) {
+    list(cid = e_cid, val = extra$vals)
+  } else {
+    NULL
+  }
+
+  list(
+    cent = cent_out,
+    frac = frac_out,
+    extra = extra_out,
+    n_cells = ids$n_cells
+  )
+}
+
+.sgp_pair_keys <- function(cid, pid, n_pols) {
+  if (length(cid) == 0L) {
+    return(numeric(0L))
+  }
+  np <- max(as.double(n_pols), 1)
+  if (as.double(max(cid)) * np <= 2^52) {
+    return((as.double(cid) - 1) * np + as.double(pid))
+  }
+  paste0(cid, "\r", pid)
 }
 
 .sgp_coerce_geo <- function(x, geo_col, arg) {
   if (identical(geo_col, "polity_code")) {
-    if (!is.character(x) || anyNA(x) || any(!nzchar(trimws(x)))) {
+    if (!is.character(x) || anyNA(x)) {
+      cli::cli_abort(
+        "{.field polity_code} in {.arg {arg}} must be non-empty strings.",
+        class = "whep_grid_diag_schema"
+      )
+    }
+    u <- unique(x)
+    if (length(u) > 0L && any(!nzchar(trimws(u)))) {
       cli::cli_abort(
         "{.field polity_code} in {.arg {arg}} must be non-empty strings.",
         class = "whep_grid_diag_schema"
       )
     }
     return(as.character(x))
+  }
+  if (is.integer(x)) {
+    if (anyNA(x)) {
+      cli::cli_abort(
+        "{.field area_code} in {.arg {arg}} must be finite non-NA integers.",
+        class = "whep_grid_diag_schema"
+      )
+    }
+    return(x)
   }
   if (!is.numeric(x) || anyNA(x) || any(!is.finite(x)) || any(x != floor(x))) {
     cli::cli_abort(
@@ -418,17 +577,21 @@ diagnose_grid_polity_shift <- function(
 .sgp_prep_centroid_grid <- function(centroid_grid, geo_col, tol) {
   .sgp_validate_coords(centroid_grid, "centroid_grid")
   geo <- .sgp_coerce_geo(centroid_grid[[geo_col]], geo_col, "centroid_grid")
-  ck <- .sgp_cell_key(centroid_grid[["lon"]], centroid_grid[["lat"]])
+  enc <- .sgp_encode_coords(centroid_grid[["lon"]], centroid_grid[["lat"]])
 
-  if (anyDuplicated(ck) > 0L) {
-    n_dup <- sum(duplicated(ck))
-    cli::cli_abort(
-      paste0(
-        "{.arg centroid_grid} has {n_dup} duplicate cell row{?s}; a centroid ",
-        "grid must assign each (lon, lat) cell to at most one polity."
-      ),
-      class = "whep_grid_diag_centroid_dup"
-    )
+  if (length(geo) > 1L) {
+    loc <- .sgp_local_cell_ids(enc)
+    if (loc$n_cells < length(geo)) {
+      n_dup <- length(geo) - loc$n_cells
+      cli::cli_abort(
+        paste0(
+          "{.arg centroid_grid} has {n_dup} duplicate cell row{?s}; a ",
+          "centroid grid must assign each (lon, lat) cell to at most one ",
+          "polity."
+        ),
+        class = "whep_grid_diag_centroid_dup"
+      )
+    }
   }
 
   share_hit <- intersect(.sgp_share_cols(), names(centroid_grid))
@@ -451,13 +614,13 @@ diagnose_grid_polity_shift <- function(
     }
   }
 
-  list(ck = ck, geo = geo, share = rep(1, length(ck)))
+  list(enc = enc, geo = geo, share = rep(1, length(geo)))
 }
 
 .sgp_prep_fraction_grid <- function(fraction_grid, geo_col, tol) {
   .sgp_validate_coords(fraction_grid, "fraction_grid")
   geo <- .sgp_coerce_geo(fraction_grid[[geo_col]], geo_col, "fraction_grid")
-  ck <- .sgp_cell_key(fraction_grid[["lon"]], fraction_grid[["lat"]])
+  enc <- .sgp_encode_coords(fraction_grid[["lon"]], fraction_grid[["lat"]])
 
   share_hit <- intersect(.sgp_share_cols(), names(fraction_grid))
   if (length(share_hit) == 0L) {
@@ -498,34 +661,36 @@ diagnose_grid_polity_shift <- function(
   }
   share <- pmin(pmax(as.double(share), 0), 1)
 
-  pair_key <- paste0(ck, "\r", geo)
-  if (anyDuplicated(pair_key) > 0L) {
-    n_dup <- sum(duplicated(pair_key))
-    cli::cli_abort(
-      paste0(
-        "{.arg fraction_grid} has {n_dup} duplicate (lon, lat, ",
-        "{.field {geo_col}}) {cli::qty(n_dup)}row{?s}."
-      ),
-      class = "whep_grid_diag_fraction_dup"
-    )
+  if (length(geo) > 1L) {
+    loc <- .sgp_local_cell_ids(enc)
+    u_geo <- unique(geo)
+    pk <- .sgp_pair_keys(loc$cid, match(geo, u_geo), length(u_geo))
+    if (anyDuplicated(pk) > 0L) {
+      n_dup <- sum(duplicated(pk))
+      cli::cli_abort(
+        paste0(
+          "{.arg fraction_grid} has {n_dup} duplicate (lon, lat, ",
+          "{.field {geo_col}}) {cli::qty(n_dup)}row{?s}."
+        ),
+        class = "whep_grid_diag_fraction_dup"
+      )
+    }
   }
 
-  list(ck = ck, geo = geo, share = share, share_col = scol)
+  list(enc = enc, geo = geo, share = share, share_col = scol)
 }
 
 .sgp_prep_area_cell <- function(area_tbl, area_col) {
   .sgp_validate_coords(area_tbl, "area_tbl")
   vals <- .sgp_validate_nonneg_num(area_tbl[[area_col]], area_col, "area_tbl")
-  ck <- .sgp_cell_key(area_tbl[["lon"]], area_tbl[["lat"]])
-  uniq_ck <- unique(ck)
-  list(ck = uniq_ck, area = .sgp_sum_by(vals, ck, uniq_ck))
+  enc <- .sgp_encode_coords(area_tbl[["lon"]], area_tbl[["lat"]])
+  list(enc = enc, vals = vals)
 }
 
 .sgp_prep_area_polity <- function(area_tbl, geo_col, area_col) {
   geo <- .sgp_coerce_geo(area_tbl[[geo_col]], geo_col, "area_tbl")
   vals <- .sgp_validate_nonneg_num(area_tbl[[area_col]], area_col, "area_tbl")
-  uniq_geo <- unique(geo)
-  list(geo = uniq_geo, area = .sgp_sum_by(vals, geo, uniq_geo))
+  list(geo = geo, area = vals)
 }
 
 .sgp_prep_cell_weights <- function(cell_weights) {
@@ -557,9 +722,8 @@ diagnose_grid_polity_shift <- function(
   }
   wcol <- num_cols[[1L]]
   vals <- .sgp_validate_nonneg_num(cell_weights[[wcol]], wcol, "cell_weights")
-  ck <- .sgp_cell_key(cell_weights[["lon"]], cell_weights[["lat"]])
-  uniq_ck <- unique(ck)
-  list(ck = uniq_ck, weight = .sgp_sum_by(vals, ck, uniq_ck))
+  enc <- .sgp_encode_coords(cell_weights[["lon"]], cell_weights[["lat"]])
+  list(enc = enc, vals = vals)
 }
 
 .sgp_all_polities <- function(cent_geo, frac_geo, extra_geo, geo_col) {
@@ -570,187 +734,211 @@ diagnose_grid_polity_shift <- function(
   sort(raw)
 }
 
-.sgp_sum_by <- function(vals, keys, levels) {
-  out <- numeric(length(levels))
-  if (length(vals) == 0L || length(levels) == 0L) {
+.sgp_sum_by_int <- function(vals, idx, n_levels) {
+  out <- numeric(n_levels)
+  if (length(vals) == 0L || n_levels == 0L) {
     return(out)
   }
-  idx <- match(keys, levels)
-  keep <- !is.na(idx)
-  if (!any(keep)) {
-    return(out)
-  }
-  agg <- rowsum(vals[keep], idx[keep], reorder = FALSE)
+  agg <- rowsum(vals, idx, reorder = FALSE)
   out[as.integer(rownames(agg))] <- as.numeric(agg[, 1L])
   out
 }
 
-.sgp_grid_geometry <- function(cent, frac) {
-  cent_cells <- cent$ck
+# Fast cell-level sum over dense integer cell IDs 1..n_cells without converting
+# n_cells integer group names to strings and back via rowsum().
+.sgp_sum_to_cells <- function(vals, cid, n_cells) {
+  out <- numeric(n_cells)
+  if (length(cid) == 0L || n_cells == 0L) {
+    return(out)
+  }
+  dup <- duplicated(cid)
+  if (!any(dup)) {
+    out[cid] <- vals
+    return(out)
+  }
+  out[cid[!dup]] <- vals[!dup]
+  d_cid <- cid[dup]
+  d_val <- vals[dup]
+  while (length(d_cid) > 0L) {
+    d2 <- duplicated(d_cid)
+    if (!any(d2)) {
+      out[d_cid] <- out[d_cid] + d_val
+      break
+    }
+    out[d_cid[!d2]] <- out[d_cid[!d2]] + d_val[!d2]
+    d_cid <- d_cid[d2]
+    d_val <- d_val[d2]
+  }
+  out
+}
+
+.sgp_grid_geometry <- function(cent, frac, n_cells) {
+  in_cent <- logical(n_cells)
+  if (length(cent$cid) > 0L) {
+    in_cent[cent$cid] <- TRUE
+  }
   pos_idx <- frac$share > 0
-  pos_ck <- frac$ck[pos_idx]
-  pos_geo <- frac$geo[pos_idx]
-  frac_cells <- unique(pos_ck)
+  pos_cid <- frac$cid[pos_idx]
+  pos_pid <- frac$pid[pos_idx]
 
-  shared <- intersect(cent_cells, frac_cells)
-  cent_only <- setdiff(cent_cells, frac_cells)
-  frac_only <- setdiff(frac_cells, cent_cells)
+  n_pol_cell <- tabulate(pos_cid, nbins = n_cells)
+  in_frac <- n_pol_cell > 0L
+  is_shared <- in_cent & in_frac
+  is_cent_only <- in_cent & !in_frac
+  is_frac_only <- in_frac & !in_cent
+  is_split <- n_pol_cell > 1L
+  is_single <- n_pol_cell == 1L
+  max_pols <- if (any(in_frac)) max(n_pol_cell) else 0L
 
-  n_pol_cell <- as.integer(.sgp_sum_by(
-    rep(1, length(pos_ck)),
-    pos_ck,
-    frac_cells
-  ))
-  split_cells <- frac_cells[n_pol_cell > 1L]
-  single_cells <- frac_cells[n_pol_cell == 1L]
-  max_pols <- if (length(n_pol_cell) == 0L) 0L else max(n_pol_cell)
+  frac_any <- logical(n_cells)
+  if (length(frac$cid) > 0L) {
+    frac_any[frac$cid] <- TRUE
+    share_sums <- .sgp_sum_to_cells(frac$share, frac$cid, n_cells)
+    max_res <- max(abs(share_sums[frac_any] - 1))
+  } else {
+    max_res <- 0
+  }
 
-  share_sums <- .sgp_sum_by(frac$share, frac$ck, unique(frac$ck))
-  max_res <- if (length(share_sums) == 0L) 0 else max(abs(share_sums - 1))
-
-  n_reassigned <- .sgp_count_reassigned(single_cells, cent, pos_ck, pos_geo)
+  n_reassigned <- 0L
+  if (any(is_single & in_cent)) {
+    cent_pid_cell <- integer(n_cells)
+    cent_pid_cell[cent$cid] <- cent$pid
+    m <- is_single[pos_cid] & in_cent[pos_cid]
+    n_reassigned <- as.integer(sum(cent_pid_cell[pos_cid[m]] != pos_pid[m]))
+  }
 
   list(
-    cent_cells = cent_cells,
-    frac_cells = frac_cells,
-    shared_cells = shared,
-    cent_only_cells = cent_only,
-    frac_only_cells = frac_only,
-    split_cells = split_cells,
+    in_cent = in_cent,
+    in_frac = in_frac,
+    frac_any = frac_any,
+    is_shared = is_shared,
+    is_cent_only = is_cent_only,
+    is_frac_only = is_frac_only,
+    is_split = is_split,
+    n_cells_centroid = length(cent$cid),
+    n_cells_fraction = as.integer(sum(in_frac)),
+    n_cells_shared = as.integer(sum(is_shared)),
+    n_cells_centroid_only = as.integer(sum(is_cent_only)),
+    n_cells_fraction_only = as.integer(sum(is_frac_only)),
+    n_split_cells = as.integer(sum(is_split)),
     max_polities_per_cell = max_pols,
     max_share_sum_residual = max_res,
     n_reassigned_single_cells = n_reassigned
   )
 }
 
-.sgp_count_reassigned <- function(single_cells, cent, pos_ck, pos_geo) {
-  both_single <- intersect(single_cells, cent$ck)
-  if (length(both_single) == 0L) {
-    return(0L)
-  }
-  g_cent <- cent$geo[match(both_single, cent$ck)]
-  g_frac <- pos_geo[match(both_single, pos_ck)]
-  as.integer(sum(g_cent != g_frac))
-}
-
-.sgp_polity_coverage <- function(pols, cent, frac, geom) {
-  n_cent <- as.integer(.sgp_sum_by(rep(1, length(cent$geo)), cent$geo, pols))
+.sgp_polity_coverage <- function(n_pols, cent, frac, geom) {
+  n_cent <- tabulate(cent$pid, nbins = n_pols)
   pos <- frac$share > 0
-  n_frac <- as.integer(.sgp_sum_by(
-    rep(1, sum(pos)),
-    frac$geo[pos],
-    pols
-  ))
-  equiv_frac <- .sgp_sum_by(frac$share, frac$geo, pols)
+  n_frac <- tabulate(frac$pid[pos], nbins = n_pols)
+  equiv_frac <- .sgp_sum_by_int(frac$share, frac$pid, n_pols)
 
-  in_split <- pos & (frac$ck %in% geom$split_cells)
-  n_split <- as.integer(.sgp_sum_by(
-    rep(1, sum(in_split)),
-    frac$geo[in_split],
-    pols
-  ))
+  in_split <- pos & geom$is_split[frac$cid]
+  n_split <- tabulate(frac$pid[in_split], nbins = n_pols)
 
-  status <- rep("zero_both", length(pols))
+  status <- rep("zero_both", n_pols)
   status[n_cent > 0L & n_frac > 0L] <- "both"
   status[n_cent == 0L & n_frac > 0L] <- "gained"
   status[n_cent > 0L & n_frac == 0L] <- "lost"
 
   list(
     status = status,
-    n_cells_centroid = n_cent,
-    n_cells_fraction = n_frac,
+    n_cells_centroid = as.integer(n_cent),
+    n_cells_fraction = as.integer(n_frac),
     equiv_cells_fraction = equiv_frac,
-    n_split_cells = n_split
+    n_split_cells = as.integer(n_split)
   )
 }
 
+# Both (cent_cid, cent_pid) and (frac_cid, frac_pid) are validated unique at
+# the boundary, so pairwise differences resolve in one match() with zero string
+# concatenation or cell-level rowsum.
 .sgp_pair_diff <- function(
-  cent_ck,
-  cent_geo,
+  cent_cid,
+  cent_pid,
   cent_a,
-  frac_ck,
-  frac_geo,
-  frac_a
+  frac_cid,
+  frac_pid,
+  frac_a,
+  n_pols
 ) {
-  cent_pk <- if (length(cent_ck) == 0L) {
-    character(0L)
-  } else {
-    paste0(cent_ck, "\r", cent_geo)
+  n_c <- length(cent_cid)
+  n_f <- length(frac_cid)
+  if (n_c == 0L && n_f == 0L) {
+    return(list(cid = integer(0L), pid = integer(0L), abs_diff = numeric(0L)))
   }
-  frac_pk <- if (length(frac_ck) == 0L) {
-    character(0L)
-  } else {
-    paste0(frac_ck, "\r", frac_geo)
+  if (n_c == 0L) {
+    return(list(cid = frac_cid, pid = frac_pid, abs_diff = abs(frac_a)))
   }
-
-  all_pk <- unique(c(cent_pk, frac_pk))
-  if (length(all_pk) == 0L) {
-    return(list(
-      ck = character(0L),
-      geo = cent_geo[0L],
-      a_cent = numeric(0L),
-      a_frac = numeric(0L),
-      abs_diff = numeric(0L)
-    ))
+  if (n_f == 0L) {
+    return(list(cid = cent_cid, pid = cent_pid, abs_diff = abs(cent_a)))
   }
 
-  comb_pk <- c(cent_pk, frac_pk)
-  comb_ck <- c(cent_ck, frac_ck)
-  comb_geo <- c(cent_geo, frac_geo)
-  first_idx <- match(all_pk, comb_pk)
+  cent_pk <- .sgp_pair_keys(cent_cid, cent_pid, n_pols)
+  frac_pk <- .sgp_pair_keys(frac_cid, frac_pid, n_pols)
+  m <- match(cent_pk, frac_pk)
+  hit <- !is.na(m)
+  m_hit <- m[hit]
+  frac_seen <- logical(n_f)
+  frac_seen[m_hit] <- TRUE
 
-  a_cent <- .sgp_sum_by(cent_a, cent_pk, all_pk)
-  a_frac <- .sgp_sum_by(frac_a, frac_pk, all_pk)
-
-  list(
-    ck = comb_ck[first_idx],
-    geo = comb_geo[first_idx],
-    a_cent = a_cent,
-    a_frac = a_frac,
-    abs_diff = abs(a_frac - a_cent)
+  cid_out <- c(cent_cid[hit], cent_cid[!hit], frac_cid[!frac_seen])
+  pid_out <- c(cent_pid[hit], cent_pid[!hit], frac_pid[!frac_seen])
+  diff_out <- c(
+    abs(frac_a[m_hit] - cent_a[hit]),
+    abs(cent_a[!hit]),
+    abs(frac_a[!frac_seen])
   )
+  list(cid = cid_out, pid = pid_out, abs_diff = diff_out)
 }
 
-.sgp_compute_cell_shift <- function(area_cell, cent, frac, geom, pols, tol) {
-  c_val <- area_cell$area[match(cent$ck, area_cell$ck)]
-  c_val[is.na(c_val)] <- 0
-  cent_a <- c_val * cent$share
+.sgp_compute_cell_shift <- function(
+  area_cell,
+  cent,
+  frac,
+  geom,
+  n_pols,
+  n_cells,
+  tol
+) {
+  area_by_cell <- .sgp_sum_to_cells(area_cell$val, area_cell$cid, n_cells)
+  cent_a <- area_by_cell[cent$cid] * cent$share
+  frac_a <- area_by_cell[frac$cid] * frac$share
 
-  f_val <- area_cell$area[match(frac$ck, area_cell$ck)]
-  f_val[is.na(f_val)] <- 0
-  frac_a <- f_val * frac$share
+  area_c <- .sgp_sum_by_int(cent_a, cent$pid, n_pols)
+  area_f <- .sgp_sum_by_int(frac_a, frac$pid, n_pols)
 
-  area_c <- .sgp_sum_by(cent_a, cent$geo, pols)
-  area_f <- .sgp_sum_by(frac_a, frac$geo, pols)
+  cent_in_sp <- geom$is_split[cent$cid]
+  frac_in_sp <- geom$is_split[frac$cid]
+  bord_c <- .sgp_sum_by_int(cent_a[cent_in_sp], cent$pid[cent_in_sp], n_pols)
+  bord_f <- .sgp_sum_by_int(frac_a[frac_in_sp], frac$pid[frac_in_sp], n_pols)
 
-  cent_in_sp <- cent$ck %in% geom$split_cells
-  frac_in_sp <- frac$ck %in% geom$split_cells
-  bord_c <- .sgp_sum_by(cent_a[cent_in_sp], cent$geo[cent_in_sp], pols)
-  bord_f <- .sgp_sum_by(frac_a[frac_in_sp], frac$geo[frac_in_sp], pols)
-
-  pd <- .sgp_pair_diff(cent$ck, cent$geo, cent_a, frac$ck, frac$geo, frac_a)
-  cell_abs_p <- .sgp_sum_by(pd$abs_diff, pd$geo, pols)
-
-  in_shared_pd <- pd$ck %in% geom$shared_cells
-  tot_shift <- 0.5 * sum(pd$abs_diff[in_shared_pd])
-
-  sh_c <- .sgp_sum_by(
-    cent_a[cent$ck %in% geom$shared_cells],
-    cent$geo[cent$ck %in% geom$shared_cells],
-    pols
+  pd <- .sgp_pair_diff(
+    cent$cid,
+    cent$pid,
+    cent_a,
+    frac$cid,
+    frac$pid,
+    frac_a,
+    n_pols
   )
-  sh_f <- .sgp_sum_by(
-    frac_a[frac$ck %in% geom$shared_cells],
-    frac$geo[frac$ck %in% geom$shared_cells],
-    pols
-  )
+  cell_abs_p <- .sgp_sum_by_int(pd$abs_diff, pd$pid, n_pols)
+
+  tot_shift <- 0.5 * sum(pd$abs_diff[geom$is_shared[pd$cid]])
+
+  c_sh <- geom$is_shared[cent$cid]
+  f_sh <- geom$is_shared[frac$cid]
+  sh_c <- .sgp_sum_by_int(cent_a[c_sh], cent$pid[c_sh], n_pols)
+  sh_f <- .sgp_sum_by_int(frac_a[f_sh], frac$pid[f_sh], n_pols)
   net_pol_shift <- 0.5 * sum(abs(sh_f - sh_c))
 
-  ct_c <- .sgp_sum_by(cent_a, cent$ck, geom$shared_cells)
-  ct_f <- .sgp_sum_by(frac_a, frac$ck, geom$shared_cells)
-  cell_tot_shift <- 0.5 * sum(abs(ct_f - ct_c))
+  ct_c <- numeric(n_cells)
+  ct_c[cent$cid] <- cent_a
+  ct_f <- .sgp_sum_to_cells(frac_a, frac$cid, n_cells)
+  cell_tot_shift <- 0.5 *
+    sum(abs(ct_f[geom$is_shared] - ct_c[geom$is_shared]))
 
-  tot_in <- sum(area_cell$area)
+  tot_in <- sum(area_by_cell)
   tot_c <- sum(cent_a)
   tot_f <- sum(frac_a)
   sh_tot_c <- sum(sh_c)
@@ -758,17 +946,17 @@ diagnose_grid_polity_shift <- function(
   sh_diff <- sh_tot_f - sh_tot_c
   net_diff <- tot_f - tot_c
 
-  drop_area <- sum(area_cell$area[area_cell$ck %in% geom$cent_only_cells])
-  add_area <- sum(area_cell$area[area_cell$ck %in% geom$frac_only_cells])
-  ungrid_c <- sum(area_cell$area[!(area_cell$ck %in% geom$cent_cells)])
-  ungrid_f <- sum(area_cell$area[!(area_cell$ck %in% geom$frac_cells)])
+  drop_area <- sum(area_by_cell[geom$is_cent_only])
+  add_area <- sum(area_by_cell[geom$is_frac_only])
+  ungrid_c <- sum(area_by_cell[!geom$in_cent])
+  ungrid_f <- sum(area_by_cell[!geom$in_frac])
 
   sh_ok <- abs(sh_diff) <= tol * max(1, sh_tot_c) &&
     geom$max_share_sum_residual <= tol
   gl_ok <- sh_ok && abs(net_diff) <= tol * max(1, tot_c)
 
   list(
-    reported_area = rep(NA_real_, length(pols)),
+    reported_area = rep(NA_real_, n_pols),
     area_centroid = area_c,
     area_fraction = area_f,
     border_area_centroid = bord_c,
@@ -794,25 +982,26 @@ diagnose_grid_polity_shift <- function(
   )
 }
 
-.sgp_alloc_polity_grid <- function(grid, weights, rep_area, pols) {
-  base_w <- if (is.null(weights)) {
-    rep(1, length(grid$ck))
+.sgp_alloc_polity_grid <- function(grid, weight_by_cell, rep_area, n_pols) {
+  base_w <- if (is.null(weight_by_cell)) {
+    rep(1, length(grid$cid))
   } else {
-    w <- weights$weight[match(grid$ck, weights$ck)]
-    w[is.na(w)] <- 0
-    w
+    weight_by_cell[grid$cid]
   }
   eff_w <- base_w * grid$share
-  w_sum_pol <- .sgp_sum_by(eff_w, grid$geo, pols)
+  w_sum_pol <- .sgp_sum_by_int(eff_w, grid$pid, n_pols)
 
-  pol_idx <- match(grid$geo, pols)
-  denom <- w_sum_pol[pol_idx]
-  target <- rep_area[pol_idx]
-  alloc <- ifelse(denom > 0, target * eff_w / denom, 0)
+  denom <- w_sum_pol[grid$pid]
+  target <- rep_area[grid$pid]
+  alloc <- numeric(length(eff_w))
+  pos_d <- denom > 0
+  if (any(pos_d)) {
+    alloc[pos_d] <- target[pos_d] * eff_w[pos_d] / denom[pos_d]
+  }
 
   list(
     alloc = alloc,
-    area_pol = .sgp_sum_by(alloc, grid$geo, pols),
+    area_pol = .sgp_sum_by_int(alloc, grid$pid, n_pols),
     has_weight = w_sum_pol > 0
   )
 }
@@ -824,35 +1013,53 @@ diagnose_grid_polity_shift <- function(
   weights,
   geom,
   pols,
+  n_cells,
   tol
 ) {
-  rep_area <- .sgp_sum_by(area_pol$area, area_pol$geo, pols)
-  c_res <- .sgp_alloc_polity_grid(cent, weights, rep_area, pols)
-  f_res <- .sgp_alloc_polity_grid(frac, weights, rep_area, pols)
+  n_pols <- length(pols)
+  rep_area <- .sgp_sum_by_int(area_pol$area, match(area_pol$geo, pols), n_pols)
+  weight_by_cell <- if (is.null(weights)) {
+    NULL
+  } else {
+    .sgp_sum_to_cells(weights$val, weights$cid, n_cells)
+  }
 
-  cent_in_sp <- cent$ck %in% geom$split_cells
-  frac_in_sp <- frac$ck %in% geom$split_cells
-  bord_c <- .sgp_sum_by(c_res$alloc[cent_in_sp], cent$geo[cent_in_sp], pols)
-  bord_f <- .sgp_sum_by(f_res$alloc[frac_in_sp], frac$geo[frac_in_sp], pols)
+  c_res <- .sgp_alloc_polity_grid(cent, weight_by_cell, rep_area, n_pols)
+  f_res <- .sgp_alloc_polity_grid(frac, weight_by_cell, rep_area, n_pols)
+
+  cent_in_sp <- geom$is_split[cent$cid]
+  frac_in_sp <- geom$is_split[frac$cid]
+  bord_c <- .sgp_sum_by_int(
+    c_res$alloc[cent_in_sp],
+    cent$pid[cent_in_sp],
+    n_pols
+  )
+  bord_f <- .sgp_sum_by_int(
+    f_res$alloc[frac_in_sp],
+    frac$pid[frac_in_sp],
+    n_pols
+  )
 
   pd <- .sgp_pair_diff(
-    cent$ck,
-    cent$geo,
+    cent$cid,
+    cent$pid,
     c_res$alloc,
-    frac$ck,
-    frac$geo,
-    f_res$alloc
+    frac$cid,
+    frac$pid,
+    f_res$alloc,
+    n_pols
   )
-  cell_abs_p <- .sgp_sum_by(pd$abs_diff, pd$geo, pols)
+  cell_abs_p <- .sgp_sum_by_int(pd$abs_diff, pd$pid, n_pols)
 
-  cov_both <- pols[c_res$has_weight & f_res$has_weight]
-  tot_shift <- 0.5 * sum(pd$abs_diff[pd$geo %in% cov_both])
+  cov_both <- c_res$has_weight & f_res$has_weight
+  tot_shift <- 0.5 * sum(pd$abs_diff[cov_both[pd$pid]])
   net_pol_shift <- 0.5 * sum(abs(f_res$area_pol - c_res$area_pol))
 
-  all_cells <- unique(c(cent$ck, frac$ck))
-  ct_c <- .sgp_sum_by(c_res$alloc, cent$ck, all_cells)
-  ct_f <- .sgp_sum_by(f_res$alloc, frac$ck, all_cells)
-  cell_tot_shift <- 0.5 * sum(abs(ct_f - ct_c))
+  ct_c <- numeric(n_cells)
+  ct_c[cent$cid] <- c_res$alloc
+  ct_f <- .sgp_sum_to_cells(f_res$alloc, frac$cid, n_cells)
+  any_cf <- geom$in_cent | geom$frac_any
+  cell_tot_shift <- 0.5 * sum(abs(ct_f[any_cf] - ct_c[any_cf]))
 
   tot_in <- sum(rep_area)
   tot_c <- sum(c_res$area_pol)
@@ -863,8 +1070,7 @@ diagnose_grid_polity_shift <- function(
   res_c <- abs((tot_c + unalloc_c) - tot_in)
   res_f <- abs((tot_f + unalloc_f) - tot_in)
   scale_in <- max(1, tot_in)
-  sh_diff <- sum(f_res$area_pol[c_res$has_weight & f_res$has_weight]) -
-    sum(c_res$area_pol[c_res$has_weight & f_res$has_weight])
+  sh_diff <- sum(f_res$area_pol[cov_both]) - sum(c_res$area_pol[cov_both])
 
   sh_ok <- abs(sh_diff) <= tol * scale_in &&
     geom$max_share_sum_residual <= tol
@@ -899,33 +1105,53 @@ diagnose_grid_polity_shift <- function(
 
 .sgp_assemble_output <- function(pols, geo_col, cov, shift, geom, meta) {
   area_delta <- shift$area_fraction - shift$area_centroid
-  area_rel <- ifelse(
-    shift$area_centroid > 0,
-    area_delta / shift$area_centroid,
-    NA_real_
-  )
+  area_rel <- rep(NA_real_, length(pols))
+  pos_c <- shift$area_centroid > 0
+  if (any(pos_c)) {
+    area_rel[pos_c] <- area_delta[pos_c] / shift$area_centroid[pos_c]
+  }
   bord_delta <- shift$border_area_fraction - shift$border_area_centroid
 
-  out <- tibble::tibble(
-    !!geo_col := pols,
-    coverage_status = cov$status,
-    n_cells_centroid = cov$n_cells_centroid,
-    n_cells_fraction = cov$n_cells_fraction,
-    equiv_cells_fraction = cov$equiv_cells_fraction,
-    n_split_cells = cov$n_split_cells,
-    reported_area = shift$reported_area,
-    area_centroid = shift$area_centroid,
-    area_fraction = shift$area_fraction,
-    area_delta = area_delta,
-    area_rel_delta = area_rel,
-    border_area_centroid = shift$border_area_centroid,
-    border_area_fraction = shift$border_area_fraction,
-    border_area_delta = bord_delta,
-    cell_abs_shift = shift$cell_abs_shift
+  cols <- stats::setNames(
+    list(
+      pols,
+      cov$status,
+      cov$n_cells_centroid,
+      cov$n_cells_fraction,
+      cov$equiv_cells_fraction,
+      cov$n_split_cells,
+      shift$reported_area,
+      shift$area_centroid,
+      shift$area_fraction,
+      area_delta,
+      area_rel,
+      shift$border_area_centroid,
+      shift$border_area_fraction,
+      bord_delta,
+      shift$cell_abs_shift
+    ),
+    c(
+      geo_col,
+      "coverage_status",
+      "n_cells_centroid",
+      "n_cells_fraction",
+      "equiv_cells_fraction",
+      "n_split_cells",
+      "reported_area",
+      "area_centroid",
+      "area_fraction",
+      "area_delta",
+      "area_rel_delta",
+      "border_area_centroid",
+      "border_area_fraction",
+      "border_area_delta",
+      "cell_abs_shift"
+    )
   )
+  out <- tibble::new_tibble(cols, nrow = length(pols))
 
-  n_frac <- length(geom$frac_cells)
-  n_split <- length(geom$split_cells)
+  n_frac <- geom$n_cells_fraction
+  n_split <- geom$n_split_cells
   attr(out, "summary") <- c(
     list(
       basis = meta$basis,
@@ -939,11 +1165,11 @@ diagnose_grid_polity_shift <- function(
       gained_polities = pols[cov$status == "gained"],
       lost_polities = pols[cov$status == "lost"],
       zero_both_polities = pols[cov$status == "zero_both"],
-      n_cells_centroid = length(geom$cent_cells),
+      n_cells_centroid = geom$n_cells_centroid,
       n_cells_fraction = n_frac,
-      n_cells_shared = length(geom$shared_cells),
-      n_cells_centroid_only = length(geom$cent_only_cells),
-      n_cells_fraction_only = length(geom$frac_only_cells),
+      n_cells_shared = geom$n_cells_shared,
+      n_cells_centroid_only = geom$n_cells_centroid_only,
+      n_cells_fraction_only = geom$n_cells_fraction_only,
       n_split_border_cells = n_split,
       split_border_cell_share = if (n_frac > 0L) n_split / n_frac else 0,
       n_reassigned_single_cells = geom$n_reassigned_single_cells,

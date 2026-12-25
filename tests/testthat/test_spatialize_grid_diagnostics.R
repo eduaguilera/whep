@@ -722,3 +722,58 @@ testthat::test_that("run_crop_spatialize and run_livestock_spatialize work offli
   border_heads <- heads_arr[col_b, row_b]
   testthat::expect_equal(as.numeric(border_heads), 1000 / 3, tolerance = 1e-3)
 })
+
+
+testthat::test_that("diagnose_grid_polity_shift handles duplicate cells, wide coords, and restricted access", {
+  area_dup <- tibble::tribble(
+    ~lon,  ~lat,  ~cropland_ha,
+    0.25,  50.25, 400,
+    0.25,  50.25, 600,
+    0.75,  50.25, 500
+  )
+  cent <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,
+    0.25,  50.25, "AAA-1900-2025",
+    0.75,  50.25, "AAA-1900-2025"
+  )
+  frac <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac,
+    0.25,  50.25, "AAA-1900-2025", 1.0,
+    0.75,  50.25, "AAA-1900-2025", 0.4,
+    0.75,  50.25, "BBB-1900-2025", 0.6
+  )
+
+  d_cell <- whep::diagnose_grid_polity_shift(
+    area_dup,
+    cent,
+    frac,
+    basis = "cell"
+  )
+  testthat::expect_equal(d_cell$area_fraction, c(1200, 300), tolerance = 1e-12)
+  testthat::expect_true(attr(d_cell, "summary")$mass_conserved)
+  testthat::expect_null(attr(d_cell, ".internal.selfref"))
+  testthat::expect_identical(whep::whep_data_access(d_cell), "unknown")
+
+  # Fallback coordinate encoding for |lon| > 2000
+  area_wide <- dplyr::mutate(area_dup, lon = .data$lon + 5000)
+  cent_wide <- dplyr::mutate(cent, lon = .data$lon + 5000)
+  frac_wide <- dplyr::mutate(frac, lon = .data$lon + 5000)
+  d_wide <- whep::diagnose_grid_polity_shift(
+    area_wide,
+    cent_wide,
+    frac_wide,
+    basis = "cell"
+  )
+  testthat::expect_equal(d_wide, d_cell, tolerance = 1e-12)
+
+  # Restricted provenance preserved alongside summary attribute
+  r_area <- whep::whep_carry_access(
+    dplyr::mutate(area_dup, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  d_res <- whep::diagnose_grid_polity_shift(r_area, cent, frac, basis = "cell")
+  testthat::expect_s3_class(d_res, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(d_res), "restricted")
+  testthat::expect_true(is.list(attr(d_res, "summary")))
+  testthat::expect_true(attr(d_res, "summary")$mass_conserved)
+})

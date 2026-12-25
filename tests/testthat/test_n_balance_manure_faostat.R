@@ -828,3 +828,36 @@ testthat::test_that("faostat manure runs natively on polity_code at polity and g
     class = "whep_uncelled_manure"
   )
 })
+
+
+testthat::test_that("FAOSTAT manure helpers preserve restricted provenance and zero .internal.selfref", {
+  pin_r <- whep::whep_carry_access(
+    dplyr::mutate(.nmf_manure_pin(), data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+
+  sp <- whep:::.ni_pasture_by_species(pin_r)
+  testthat::expect_s3_class(sp, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(sp), "restricted")
+  testthat::expect_null(attr(sp, ".internal.selfref"))
+
+  mapping <- whep:::.ni_livestock_mapping(list())
+  grp <- suppressWarnings(whep:::.ni_pasture_species_groups(sp, mapping))
+  testthat::expect_s3_class(grp, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(grp), "restricted")
+  testthat::expect_null(attr(grp, ".internal.selfref"))
+
+  pol_out <- whep:::.ni_pasture_polity(grp)
+  testthat::expect_s3_class(pol_out, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(pol_out), "restricted")
+  testthat::expect_null(attr(pol_out, ".internal.selfref"))
+
+  supported <- tibble::tibble(year = 2010L, polity_code = "ESP-1800-2025")
+  dropped <- whep:::.n_drop_uncelled_manure(pin_r, supported, action = "drop")
+  testthat::expect_s3_class(dropped$removed, "whep_restricted_tbl")
+  testthat::expect_identical(
+    whep::whep_data_access(dropped$removed),
+    "restricted"
+  )
+  testthat::expect_null(attr(dropped$removed, ".internal.selfref"))
+})

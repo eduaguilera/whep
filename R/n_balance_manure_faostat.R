@@ -105,32 +105,85 @@
 # ---- Applied manure (cropland, solid + liquid) -------------------------------
 
 .ni_faostat_applied <- function(data) {
-  manure <- .ni_faostat_one_source(data[["manure"]])
-  applied_rows <- if (rlang::has_name(manure, "Element")) {
-    dplyr::filter(
-      manure,
-      .data$Element == "Manure applied to soils (N content)"
-    )
+  manure <- data[["manure"]]
+  keep_src <- if (rlang::has_name(manure, "Source")) {
+    src <- manure[["Source"]]
+    !is.na(src) & src == "FAO TIER 1"
   } else {
-    manure
+    rep(TRUE, nrow(manure))
   }
-  .ni_check_faostat_unit(applied_rows, "kg")
-  split <- .manure_applied_n_polity(data[["manure"]]) |>
+  if (rlang::has_name(manure, "Element")) {
+    el <- manure[["Element"]]
+    keep_src <- keep_src &
+      !is.na(el) &
+      el == "Manure applied to soils (N content)"
+  }
+  .ni_check_faostat_unit_vec(manure, keep_src, "kg")
+  split <- .manure_applied_n_polity(manure) |>
     .ni_split_applied(.ni_engine_solid_share(data))
+  if (nrow(split) == 0L) {
+    return(whep_carry_access(
+      tibble::tibble(
+        lon = numeric(),
+        lat = numeric(),
+        polity_code = character(),
+        item_cbs_code = integer(),
+        year = integer(),
+        n_input_t = numeric(),
+        fert_type = character(),
+        method_manure = character()
+      ),
+      manure,
+      data$primary_prod,
+      data$livestock_intake
+    ))
+  }
   shares <- .ni_faostat_crop_shares_polity(data$primary_prod)
-  split |>
-    dplyr::distinct(.data$fert_type, .data$method_manure) |>
-    purrr::pmap(\(fert_type, method_manure) {
-      split |>
-        dplyr::filter(
-          .data$fert_type == !!fert_type,
-          .data$method_manure == !!method_manure
-        ) |>
-        dplyr::select("year", "polity_code", "n_t") |>
-        .ni_spread_country_to_crops(shares, data) |>
-        dplyr::mutate(fert_type = fert_type, method_manure = method_manure)
-    }) |>
-    dplyr::bind_rows()
+  shares_pol <- .nb_enter_polity(shares, legacy = FALSE)$data
+
+  alloc_data <- NULL
+  grid_pol <- NULL
+  if (!is.null(data$cell_polity)) {
+    alloc_data <- .ni_allocation_data(data)
+    if (
+      !is.null(alloc_data$crop_allocation) &&
+        !.crop_alloc_has_identity(alloc_data$crop_allocation$weights)
+    ) {
+      alloc_data$crop_allocation <- .n_allocation_to_polity(
+        alloc_data$crop_allocation
+      )
+    }
+    grid_pol <- .ni_faostat_grid_polity(
+      data$cell_polity,
+      unique(split[["year"]])
+    )
+  }
+
+  ft <- split[["fert_type"]]
+  mm <- split[["method_manure"]]
+  pair_k <- paste(ft, mm, sep = "\r")
+  u_idx <- which(!duplicated(pair_k))
+  parts <- lapply(u_idx, function(k) {
+    ft_k <- ft[[k]]
+    mm_k <- mm[[k]]
+    sub <- split[
+      ft == ft_k & mm == mm_k,
+      c("year", "polity_code", "n_t"),
+      drop = FALSE
+    ]
+    sp_out <- .ni_spread_country_to_crops(
+      sub,
+      shares_pol,
+      data,
+      alloc_data = alloc_data,
+      grid_pol = grid_pol
+    )
+    sp_out[["fert_type"]] <- rep(ft_k, nrow(sp_out))
+    sp_out[["method_manure"]] <- rep(mm_k, nrow(sp_out))
+    sp_out
+  })
+  out <- dplyr::bind_rows(parts)
+  whep_carry_access(out, manure, data$primary_prod, data$livestock_intake)
 }
 
 .ni_faostat_crop_shares_polity <- function(primary_prod) {
@@ -152,18 +205,40 @@
   ) {
     data$gridded$crops <- .nb_grazed_territory(data$gridded$crops)
   }
-  .ni_manure_flows(data)$applied |>
-    dplyr::summarise(
-      solid = sum(.data$applied_n[.data$manure_type == "Solid"]),
-      liquid = sum(.data$applied_n[.data$manure_type == "Liquid"]),
-      .by = c("year", "territory")
-    ) |>
-    dplyr::transmute(
-      year = as.integer(.data$year),
-      polity_code = .nb_territory_to_polity(.data$territory, .data$year),
-      solid_share = .data$solid / (.data$solid + .data$liquid)
-    ) |>
-    dplyr::filter(!is.na(.data$polity_code), is.finite(.data$solid_share))
+  app <- .ni_manure_flows(data)$applied
+  if (nrow(app) == 0L) {
+    return(tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      solid_share = numeric()
+    ))
+  }
+  mt <- app[["manure_type"]]
+  an <- as.double(app[["applied_n"]])
+  sol_v <- numeric(nrow(app))
+  liq_v <- numeric(nrow(app))
+  is_sol <- !is.na(mt) & mt == "Solid"
+  is_liq <- !is.na(mt) & mt == "Liquid"
+  sol_v[is_sol] <- an[is_sol]
+  liq_v[is_liq] <- an[is_liq]
+  agg <- .nmf_sum_by_2(
+    as.integer(app[["year"]]),
+    as.character(app[["territory"]]),
+    cbind(sol_v, liq_v)
+  )
+  pol <- .nb_territory_to_polity(agg$k2, agg$k1)
+  sol_s <- agg$sums[, 1L]
+  liq_s <- agg$sums[, 2L]
+  share <- sol_s / (sol_s + liq_s)
+  keep <- !is.na(pol) & is.finite(share)
+  tibble::new_tibble(
+    list(
+      year = agg$k1[keep],
+      polity_code = pol[keep],
+      solid_share = share[keep]
+    ),
+    nrow = sum(keep)
+  )
 }
 
 # Split each national applied total by the engine's solid share. A polity-year
@@ -172,32 +247,64 @@
 # such polity-year with its tonnage: the mass stays, and the assumption is
 # visible on the row that carries it.
 .ni_split_applied <- function(totals, shares) {
-  joined <- totals |>
-    dplyr::filter(.data$manure_applied_n_t > 0) |>
-    dplyr::left_join(shares, by = c("year", "polity_code"))
-  .ni_warn_all_solid(dplyr::filter(joined, is.na(.data$solid_share)))
-  solid <- dplyr::transmute(
-    joined,
-    .data$year,
-    .data$polity_code,
-    fert_type = "manure_solid",
-    n_t = .data$manure_applied_n_t * dplyr::coalesce(.data$solid_share, 1),
-    method_manure = dplyr::if_else(
-      is.na(.data$solid_share),
-      "faostat_all_solid",
-      "faostat"
-    )
+  pos <- !is.na(totals[["manure_applied_n_t"]]) &
+    totals[["manure_applied_n_t"]] > 0
+  if (!any(pos)) {
+    return(whep_carry_access(
+      tibble::tibble(
+        year = integer(),
+        polity_code = character(),
+        fert_type = character(),
+        n_t = numeric(),
+        method_manure = character()
+      ),
+      totals,
+      shares
+    ))
+  }
+  yr <- totals[["year"]][pos]
+  pol <- totals[["polity_code"]][pos]
+  tot_n <- totals[["manure_applied_n_t"]][pos]
+
+  if (nrow(shares) > 0L) {
+    m <- .nmf_match_2(yr, pol, shares[["year"]], shares[["polity_code"]])
+    s_share <- shares[["solid_share"]][m]
+  } else {
+    s_share <- rep(NA_real_, length(yr))
+  }
+
+  na_s <- is.na(s_share)
+  if (any(na_s)) {
+    .ni_warn_all_solid(tibble::new_tibble(
+      list(
+        year = yr[na_s],
+        polity_code = pol[na_s],
+        manure_applied_n_t = tot_n[na_s]
+      ),
+      nrow = sum(na_s)
+    ))
+  }
+
+  s_eff <- s_share
+  s_eff[na_s] <- 1
+  has_s <- !na_s
+  n_sol <- length(yr)
+  n_liq <- sum(has_s)
+
+  out <- tibble::new_tibble(
+    list(
+      year = c(yr, yr[has_s]),
+      polity_code = c(pol, pol[has_s]),
+      fert_type = c(rep("manure_solid", n_sol), rep("manure_liquid", n_liq)),
+      n_t = c(tot_n * s_eff, tot_n[has_s] * (1 - s_share[has_s])),
+      method_manure = c(
+        ifelse(na_s, "faostat_all_solid", "faostat"),
+        rep("faostat", n_liq)
+      )
+    ),
+    nrow = n_sol + n_liq
   )
-  liquid <- joined |>
-    dplyr::filter(!is.na(.data$solid_share)) |>
-    dplyr::transmute(
-      .data$year,
-      .data$polity_code,
-      fert_type = "manure_liquid",
-      n_t = .data$manure_applied_n_t * (1 - .data$solid_share),
-      method_manure = "faostat"
-    )
-  dplyr::bind_rows(solid, liquid)
+  whep_carry_access(out, totals, shares)
 }
 
 .ni_warn_all_solid <- function(unsplit) {
@@ -225,9 +332,14 @@
 
 # spatialize_country_n_to_crops(), called exactly as the synthetic term calls
 # it: to crops only when there are no cells, to cells when there are.
-.ni_spread_country_to_crops <- function(totals, shares, data) {
+.ni_spread_country_to_crops <- function(
+  totals,
+  shares_pol,
+  data,
+  alloc_data = NULL,
+  grid_pol = NULL
+) {
   tot_in <- .nb_enter_polity(totals)
-  shares_pol <- .nb_enter_polity(shares, legacy = FALSE)$data
   if (is.null(data$cell_polity)) {
     return(
       spatialize_country_n_to_crops(
@@ -248,22 +360,27 @@
         .nb_exit_polity(tot_in)
     )
   }
-  alloc_data <- .ni_allocation_data(data)
-  if (
-    !is.null(alloc_data$crop_allocation) &&
-      !.crop_alloc_has_identity(alloc_data$crop_allocation$weights)
-  ) {
-    alloc_data$crop_allocation <- .n_allocation_to_polity(
-      alloc_data$crop_allocation
+  if (is.null(alloc_data)) {
+    alloc_data <- .ni_allocation_data(data)
+    if (
+      !is.null(alloc_data$crop_allocation) &&
+        !.crop_alloc_has_identity(alloc_data$crop_allocation$weights)
+    ) {
+      alloc_data$crop_allocation <- .n_allocation_to_polity(
+        alloc_data$crop_allocation
+      )
+    }
+  }
+  if (is.null(grid_pol)) {
+    grid_pol <- .ni_faostat_grid_polity(
+      data$cell_polity,
+      unique(tot_in$data$year)
     )
   }
   spatialize_country_n_to_crops(
     tot_in$data,
     shares_pol,
-    cell_polity = .ni_faostat_grid_polity(
-      data$cell_polity,
-      unique(tot_in$data$year)
-    ),
+    cell_polity = grid_pol,
     resolution = "grid",
     polity_validity = .ni_polity_validity(data),
     data = alloc_data
@@ -283,19 +400,19 @@
 # ---- Pasture manure (grassland, excreta) -------------------------------------
 
 .ni_faostat_pasture <- function(data) {
+  mapping <- .ni_livestock_mapping(data)
   species <- .ni_pasture_by_species(data[["manure"]]) |>
-    .ni_pasture_species_groups(.ni_livestock_mapping(data))
+    .ni_pasture_species_groups(mapping)
   rows <- if (is.null(data$cell_polity)) {
     .ni_pasture_polity(species)
   } else {
-    .ni_pasture_grid(species, data)
+    .ni_pasture_grid(species, data, mapping = mapping)
   }
-  dplyr::mutate(
-    rows,
-    item_cbs_code = 3000L,
-    fert_type = "excreta",
-    method_manure = "faostat"
-  )
+  n_r <- nrow(rows)
+  rows[["item_cbs_code"]] <- rep(3000L, n_r)
+  rows[["fert_type"]] <- rep("excreta", n_r)
+  rows[["method_manure"]] <- rep("faostat", n_r)
+  whep_carry_access(rows, data[["manure"]])
 }
 
 # The FAOSTAT aggregate items of the livestock-emissions domain, each the sum of
@@ -305,6 +422,89 @@
 # by code and the leaves are then checked to sum to "All Animals".
 .ni_faostat_aggregate_items <- function() {
   c(1755L, 1757L, 1054L, 2029L, 1749L, 1048L, 1759L, 1760L)
+}
+
+.nmf_sum_by_2 <- function(k1, k2, val_mat) {
+  n <- length(k1)
+  if (n == 0L) {
+    return(list(
+      k1 = k1[0L],
+      k2 = k2[0L],
+      sums = matrix(numeric(0L), nrow = 0L, ncol = ncol(val_mat))
+    ))
+  }
+  u1 <- unique(k1)
+  u2 <- unique(k2)
+  n2 <- length(u2)
+  i1 <- match(k1, u1)
+  i2 <- match(k2, u2)
+  if (as.double(length(u1)) * as.double(n2) <= .Machine$integer.max) {
+    key <- (i1 - 1L) * n2 + i2
+    if (anyDuplicated(key) == 0L) {
+      return(list(k1 = k1, k2 = k2, sums = val_mat))
+    }
+    u_key <- unique(key)
+    g <- match(key, u_key)
+    first <- !duplicated(g)
+    agg <- rowsum(val_mat, g, reorder = FALSE)
+    return(list(k1 = k1[first], k2 = k2[first], sums = unname(agg)))
+  }
+  dt <- data.table::data.table(k1 = k1, k2 = k2)
+  vcols <- paste0("v", seq_len(ncol(val_mat)))
+  for (j in seq_along(vcols)) {
+    data.table::set(dt, j = vcols[[j]], value = val_mat[, j])
+  }
+  res <- dt[, lapply(.SD, sum), by = c("k1", "k2"), .SDcols = vcols]
+  s_mat <- matrix(0, nrow = nrow(res), ncol = ncol(val_mat))
+  for (j in seq_along(vcols)) {
+    s_mat[, j] <- res[[vcols[[j]]]]
+  }
+  list(k1 = res[["k1"]], k2 = res[["k2"]], sums = s_mat)
+}
+
+.nmf_match_2 <- function(a1, a2, b1, b2) {
+  if (length(a1) == 0L || length(b1) == 0L) {
+    return(rep(NA_integer_, length(a1)))
+  }
+  u1 <- unique(c(a1, b1))
+  u2 <- unique(c(a2, b2))
+  n2 <- as.double(length(u2))
+  if (as.double(length(u1)) * n2 <= 2^52) {
+    ka <- (as.double(match(a1, u1)) - 1) * n2 + as.double(match(a2, u2))
+    kb <- (as.double(match(b1, u1)) - 1) * n2 + as.double(match(b2, u2))
+    return(match(ka, kb))
+  }
+  match(paste(a1, a2, sep = "\r"), paste(b1, b2, sep = "\r"))
+}
+
+.nmf_sum_by_3 <- function(k1, k2, k3, vals) {
+  n <- length(k1)
+  if (n == 0L) {
+    return(list(k1 = k1[0L], k2 = k2[0L], k3 = k3[0L], sum = numeric(0L)))
+  }
+  u1 <- unique(k1)
+  u2 <- unique(k2)
+  u3 <- unique(k3)
+  n2 <- as.double(length(u2))
+  n3 <- as.double(length(u3))
+  if (as.double(length(u1)) * n2 * n3 <= 2^52) {
+    key <- ((as.double(match(k1, u1)) - 1) *
+      n2 +
+      (as.double(match(k2, u2)) - 1)) *
+      n3 +
+      as.double(match(k3, u3))
+    if (anyDuplicated(key) == 0L) {
+      return(list(k1 = k1, k2 = k2, k3 = k3, sum = vals))
+    }
+    u_key <- unique(key)
+    g <- match(key, u_key)
+    first <- !duplicated(g)
+    agg <- as.numeric(rowsum(vals, g, reorder = FALSE))
+    return(list(k1 = k1[first], k2 = k2[first], k3 = k3[first], sum = agg))
+  }
+  dt <- data.table::data.table(k1 = k1, k2 = k2, k3 = k3, v = vals)
+  res <- dt[, lapply(.SD, sum), by = c("k1", "k2", "k3"), .SDcols = "v"]
+  list(k1 = res[["k1"]], k2 = res[["k2"]], k3 = res[["k3"]], sum = res[["v"]])
 }
 
 # Per-species "Manure left on pasture (N content)" in tonnes N, one reporting
@@ -319,107 +519,163 @@
     element,
     details = c(i = "Source: the {.val faostat-emissions-livestock} pin.")
   )
-  rows <- .ni_faostat_one_source(manure) |>
-    dplyr::filter(.data$Element == element)
-  .ni_check_faostat_unit(rows, "kg")
-  yr_col <- if (rlang::has_name(rows, "Year")) "Year" else "year"
-  code_col <- if (rlang::has_name(rows, "Item Code")) {
+  keep <- rep(TRUE, nrow(manure))
+  if (rlang::has_name(manure, "Source")) {
+    src <- manure[["Source"]]
+    keep <- keep & !is.na(src) & src == "FAO TIER 1"
+  }
+  el <- manure[["Element"]]
+  keep <- keep & !is.na(el) & el == element
+  .ni_check_faostat_unit_vec(manure, keep, "kg")
+
+  if (!any(keep)) {
+    return(whep_carry_access(
+      tibble::tibble(
+        year = integer(),
+        polity_code = character(),
+        item_code = integer(),
+        item = character(),
+        n_t = numeric()
+      ),
+      manure
+    ))
+  }
+
+  yr_col <- if (rlang::has_name(manure, "Year")) "Year" else "year"
+  code_col <- if (rlang::has_name(manure, "Item Code")) {
     "Item Code"
   } else {
     "item_code"
   }
-  item_col <- if (rlang::has_name(rows, "Item")) "Item" else "item"
+  item_col <- if (rlang::has_name(manure, "Item")) "Item" else "item"
+
+  yr_v <- as.integer(manure[[yr_col]][keep])
+  code_v <- as.integer(manure[[code_col]][keep])
+  item_v <- manure[[item_col]][keep]
+  nt_v <- as.numeric(manure[["Value"]][keep]) / 1000
+
   if (
-    rlang::has_name(rows, "polity_code") &&
-      !rlang::has_name(rows, "Area Code")
+    rlang::has_name(manure, "polity_code") &&
+      !rlang::has_name(manure, "Area Code")
   ) {
-    rows <- .ensure_polity_key(rows, year_col = yr_col)
-    parsed <- rows |>
-      dplyr::transmute(
-        year = as.integer(.data[[yr_col]]),
-        polity_code = as.character(.data$polity_code),
-        item_code = as.integer(.data[[code_col]]),
-        item = .data[[item_col]],
-        n_t = .data$Value / 1000
-      )
+    sub_df <- .ensure_polity_key(
+      manure[keep, , drop = FALSE],
+      year_col = yr_col
+    )
+    pol_v <- as.character(sub_df[["polity_code"]])
   } else {
-    parsed <- rows |>
-      dplyr::transmute(
-        year = as.integer(.data[[yr_col]]),
-        .raw_area = as.integer(.data[["Area Code"]]),
-        item_code = as.integer(.data[[code_col]]),
-        item = .data[[item_col]],
-        n_t = .data$Value / 1000
+    area_v <- as.integer(manure[["Area Code"]][keep])
+    # Resolve unique (area_code, year) pairs once instead of every species row.
+    u_yr <- unique(yr_v)
+    u_ar <- unique(area_v)
+    n_ar <- length(u_ar)
+    if (as.double(length(u_yr)) * as.double(n_ar) <= .Machine$integer.max) {
+      pk <- (match(yr_v, u_yr) - 1L) * n_ar + match(area_v, u_ar)
+      u_pos <- which(!duplicated(pk))
+      pairs <- tibble::new_tibble(
+        list(year = yr_v[u_pos], .raw_area = area_v[u_pos]),
+        nrow = length(u_pos)
       ) |>
-      add_polity_code(code_column = ".raw_area", year_column = "year") |>
-      dplyr::select(-".raw_area")
+        add_polity_code(code_column = ".raw_area", year_column = "year")
+      pol_v <- as.character(pairs[["polity_code"]])[match(pk, pk[u_pos])]
+    } else {
+      pairs_dt <- unique(data.table::data.table(
+        year = yr_v,
+        .raw_area = area_v
+      ))
+      resolved <- add_polity_code(
+        tibble::as_tibble(pairs_dt),
+        code_column = ".raw_area",
+        year_column = "year"
+      )
+      pol_v <- as.character(resolved[["polity_code"]])[.nmf_match_2(
+        yr_v,
+        area_v,
+        resolved[["year"]],
+        resolved[[".raw_area"]]
+      )]
+    }
   }
-  parsed |>
-    dplyr::filter(
-      !is.na(.data$n_t),
-      .data$n_t >= 0,
-      !is.na(.data$polity_code)
-    ) |>
-    .ni_check_pasture_leaves()
+
+  ok <- !is.na(nt_v) & nt_v >= 0 & !is.na(pol_v)
+  parsed <- tibble::new_tibble(
+    list(
+      year = yr_v[ok],
+      polity_code = pol_v[ok],
+      item_code = code_v[ok],
+      item = item_v[ok],
+      n_t = nt_v[ok]
+    ),
+    nrow = sum(ok)
+  )
+  whep_carry_access(.ni_check_pasture_leaves(parsed), manure)
 }
 
-.ni_faostat_one_source <- function(manure) {
-  if (rlang::has_name(manure, "Source")) {
-    manure <- dplyr::filter(manure, .data$Source == "FAO TIER 1")
+.ni_check_faostat_unit_vec <- function(manure, keep, unit) {
+  if (!rlang::has_name(manure, "Unit") || !any(keep)) {
+    return(invisible(NULL))
   }
-  manure
-}
-
-.ni_check_faostat_unit <- function(rows, unit) {
-  if (!rlang::has_name(rows, "Unit")) {
-    return(invisible(rows))
-  }
-  found <- setdiff(unique(rows$Unit), unit)
+  found <- setdiff(unique(manure[["Unit"]][keep]), unit)
   if (length(found) > 0L) {
     cli::cli_abort(c(
       "FAOSTAT manure N is not in {.val {unit}}.",
       i = "Found unit{?s}: {.val {found}}."
     ))
   }
-  invisible(rows)
+  invisible(NULL)
 }
 
 # The leaves (every item except the aggregates) must add back to "All
 # Animals" in every polity-year that reports it; a new aggregate or a lost
 # leaf would otherwise double count or drop manure without a trace.
 .ni_check_pasture_leaves <- function(rows) {
-  aggregates <- .ni_faostat_aggregate_items()
-  total <- rows |>
-    dplyr::filter(.data$item_code == 1755L) |>
-    dplyr::summarise(
-      all_animals = sum(.data$n_t),
-      .by = c("year", "polity_code")
-    )
-  leaves <- dplyr::filter(rows, !.data$item_code %in% aggregates)
-  gap <- leaves |>
-    dplyr::summarise(
-      leaf_sum = sum(.data$n_t),
-      .by = c("year", "polity_code")
-    ) |>
-    dplyr::inner_join(total, by = c("year", "polity_code")) |>
-    dplyr::filter(
-      abs(.data$leaf_sum - .data$all_animals) >
-        1e-6 * pmax(.data$all_animals, 1)
-    )
-  if (nrow(gap) > 0L) {
-    cli::cli_abort(
-      c(
-        "FAOSTAT per-species pasture manure N does not add up to
-         {.val All Animals} in {nrow(gap)} country-year{?s}.",
-        i = "Largest gap: {signif(max(abs(gap$leaf_sum - gap$all_animals)),
-             6)} t N. The pin may have gained an aggregate item or lost a
-             species."
-      ),
-      class = "whep_manure_faostat_leaves"
-    )
+  if (nrow(rows) == 0L) {
+    return(rows)
   }
-  leaves
+  aggregates <- .ni_faostat_aggregate_items()
+  ic <- rows[["item_code"]]
+  yr <- rows[["year"]]
+  pol <- rows[["polity_code"]]
+  nt <- rows[["n_t"]]
+
+  is_tot <- ic == 1755L
+  is_leaf <- !(ic %in% aggregates)
+  if (any(is_tot) && any(is_leaf)) {
+    tot_agg <- .nmf_sum_by_2(
+      yr[is_tot],
+      pol[is_tot],
+      matrix(nt[is_tot], ncol = 1L)
+    )
+    leaf_agg <- .nmf_sum_by_2(
+      yr[is_leaf],
+      pol[is_leaf],
+      matrix(nt[is_leaf], ncol = 1L)
+    )
+    m <- .nmf_match_2(leaf_agg$k1, leaf_agg$k2, tot_agg$k1, tot_agg$k2)
+    hit <- !is.na(m)
+    if (any(hit)) {
+      lsum <- leaf_agg$sums[hit, 1L]
+      asum <- tot_agg$sums[m[hit], 1L]
+      diffs <- abs(lsum - asum)
+      bad <- diffs > 1e-6 * pmax(asum, 1)
+      if (any(bad)) {
+        n_bad <- sum(bad)
+        cli::cli_abort(
+          c(
+            "FAOSTAT per-species pasture manure N does not add up to
+             {.val All Animals} in {n_bad} country-year{?s}.",
+            i = "Largest gap: {signif(max(diffs[bad]), 6)} t N. The pin may
+                 have gained an aggregate item or lost a species."
+          ),
+          class = "whep_manure_faostat_leaves"
+        )
+      }
+    }
+  }
+  rows[is_leaf, , drop = FALSE]
 }
+
+.nmf_mapping_cache <- new.env(parent = emptyenv())
 
 # FAOSTAT live-animal item code -> species group and spatial proxy, the table
 # build_gridded_livestock()'s production callers pass (run_spatialize(), the
@@ -427,20 +683,48 @@
 # only the proxy of each group.
 .ni_livestock_mapping <- function(data) {
   path <- system.file("extdata", "livestock_mapping.csv", package = "whep")
-  mapping <- readr::read_csv(path, show_col_types = FALSE) |>
-    dplyr::transmute(
-      item_code = as.integer(.data$item_code),
-      .data$species_group,
-      .data$spatial_proxy
+  if (
+    !identical(.nmf_mapping_cache$path, path) ||
+      is.null(.nmf_mapping_cache$base)
+  ) {
+    raw <- readr::read_csv(path, show_col_types = FALSE)
+    .nmf_mapping_cache$path <- path
+    .nmf_mapping_cache$base <- tibble::new_tibble(
+      list(
+        item_code = as.integer(raw$item_code),
+        species_group = as.character(raw$species_group),
+        spatial_proxy = as.character(raw$spatial_proxy)
+      ),
+      nrow = nrow(raw)
     )
+  }
+  mapping <- .nmf_mapping_cache$base
   proxy <- data$livestock_spatial$species_proxy
   if (is.null(proxy)) {
     return(mapping)
   }
+  p_sg <- as.character(proxy$species_group)
+  p_sp <- as.character(proxy$spatial_proxy)
+  keep_u <- !duplicated(paste(p_sg, p_sp, sep = "\r"))
+  p_sg <- p_sg[keep_u]
+  p_sp <- p_sp[keep_u]
+  if (anyDuplicated(p_sg) == 0L) {
+    return(tibble::new_tibble(
+      list(
+        item_code = mapping$item_code,
+        species_group = mapping$species_group,
+        spatial_proxy = p_sp[match(mapping$species_group, p_sg)]
+      ),
+      nrow = nrow(mapping)
+    ))
+  }
   mapping |>
     dplyr::select(-"spatial_proxy") |>
     dplyr::left_join(
-      dplyr::distinct(proxy, .data$species_group, .data$spatial_proxy),
+      tibble::new_tibble(
+        list(species_group = p_sg, spatial_proxy = p_sp),
+        nrow = length(p_sg)
+      ),
       by = "species_group"
     )
 }
@@ -450,6 +734,68 @@
 # a group with no spatial proxy aborts, because build_gridded_livestock() would
 # otherwise place it on pasture by its own silent fallback.
 .ni_pasture_species_groups <- function(species, mapping) {
+  if (nrow(species) == 0L) {
+    return(whep_carry_access(
+      tibble::tibble(
+        year = integer(),
+        polity_code = character(),
+        species_group = character(),
+        pasture_n_t = numeric()
+      ),
+      species
+    ))
+  }
+  if (anyDuplicated(mapping$item_code) == 0L) {
+    idx <- match(species$item_code, mapping$item_code)
+    sg <- mapping$species_group[idx]
+    sp <- mapping$spatial_proxy[idx]
+    unmapped_m <- is.na(sg)
+    if (any(unmapped_m)) {
+      .ni_warn_unmapped_species(species[unmapped_m, , drop = FALSE])
+    }
+    ok <- !unmapped_m
+    if (!any(ok)) {
+      return(whep_carry_access(
+        tibble::tibble(
+          year = integer(),
+          polity_code = character(),
+          species_group = character(),
+          pasture_n_t = numeric()
+        ),
+        species
+      ))
+    }
+    sg_ok <- sg[ok]
+    sp_ok <- sp[ok]
+    no_proxy <- unique(sg_ok[is.na(sp_ok)])
+    if (length(no_proxy) > 0L) {
+      cli::cli_abort(c(
+        "No spatial proxy for species group{?s} {.val {no_proxy}}.",
+        i = "Every group needs a {.field spatial_proxy} in
+             {.file livestock_mapping.csv} or
+             {.field data$livestock_spatial$species_proxy}."
+      ))
+    }
+    agg <- .nmf_sum_by_3(
+      species$year[ok],
+      species$polity_code[ok],
+      sg_ok,
+      species$n_t[ok]
+    )
+    return(whep_carry_access(
+      tibble::new_tibble(
+        list(
+          year = agg$k1,
+          polity_code = agg$k2,
+          species_group = agg$k3,
+          pasture_n_t = agg$sum
+        ),
+        nrow = length(agg$sum)
+      ),
+      species
+    ))
+  }
+
   joined <- dplyr::left_join(
     species,
     dplyr::select(mapping, "item_code", "species_group", "spatial_proxy"),
@@ -477,23 +823,24 @@
   if (nrow(unmapped) == 0L) {
     return(invisible(NULL))
   }
-  by_item <- unmapped |>
-    dplyr::summarise(n_t = sum(.data$n_t), .by = c("item_code", "item")) |>
-    dplyr::mutate(
-      label = paste0(
-        .data$item,
-        " (",
-        .data$item_code,
-        "): ",
-        signif(.data$n_t, 6),
-        " t N"
-      )
-    )
+  agg <- .nmf_sum_by_2(
+    unmapped$item_code,
+    unmapped$item,
+    matrix(unmapped$n_t, ncol = 1L)
+  )
+  labels <- paste0(
+    agg$k2,
+    " (",
+    agg$k1,
+    "): ",
+    signif(agg$sums[, 1L], 6),
+    " t N"
+  )
   cli::cli_warn(
     c(
-      "Excluding FAOSTAT pasture manure N of {nrow(by_item)} item{?s} that
+      "Excluding FAOSTAT pasture manure N of {length(labels)} item{?s} that
        {.file livestock_mapping.csv} maps to no species group.",
-      i = "{.val {by_item$label}}.",
+      i = "{.val {labels}}.",
       i = "Add the item to the mapping to spread it."
     ),
     class = "whep_manure_faostat_unmapped"
@@ -505,38 +852,48 @@
 # the row's share.
 .ni_pasture_polity <- function(species) {
   entered <- .nb_enter_polity(species)
-  entered$data |>
-    .ni_faostat_cpp_n("pasture_n_t") |>
-    dplyr::summarise(
-      n_t = sum(.data$pasture_n_t),
-      cpp_n_t = sum(.data$cpp_n_t),
-      .by = c("year", "polity_code")
-    ) |>
-    dplyr::transmute(
-      lon = NA_real_,
-      lat = NA_real_,
-      .data$polity_code,
-      .data$year,
-      n_input_t = .data$n_t,
-      .data$cpp_n_t
-    ) |>
+  cpp_df <- .ni_faostat_cpp_n(entered$data, "pasture_n_t")
+  agg <- .nmf_sum_by_2(
+    cpp_df$year,
+    cpp_df$polity_code,
+    cbind(cpp_df$pasture_n_t, cpp_df$cpp_n_t)
+  )
+  n_out <- length(agg$k1)
+  out <- tibble::new_tibble(
+    list(
+      lon = rep(NA_real_, n_out),
+      lat = rep(NA_real_, n_out),
+      polity_code = agg$k2,
+      year = agg$k1,
+      n_input_t = agg$sums[, 1L],
+      cpp_n_t = agg$sums[, 2L]
+    ),
+    nrow = n_out
+  ) |>
     .ni_faostat_species_mix() |>
     .nb_exit_polity(entered)
+  whep_carry_access(out, species)
 }
 
 # build_gridded_livestock() over the balance's own cell partition
 # (`cell_polity`), running natively on `(polity_code, year)`.
-.ni_pasture_grid <- function(species, data) {
+.ni_pasture_grid <- function(species, data, mapping = NULL) {
   spatial <- data$livestock_spatial
-  proxy <- dplyr::distinct(species, .data$species_group) |>
-    dplyr::left_join(
-      dplyr::distinct(
-        .ni_livestock_mapping(data),
-        .data$species_group,
-        .data$spatial_proxy
-      ),
-      by = "species_group"
-    )
+  if (is.null(mapping)) {
+    mapping <- .ni_livestock_mapping(data)
+  }
+  u_sg <- unique(species$species_group)
+  m_u <- !duplicated(paste(
+    mapping$species_group,
+    mapping$spatial_proxy,
+    sep = "\r"
+  ))
+  m_sg <- mapping$species_group[m_u]
+  m_sp <- mapping$spatial_proxy[m_u]
+  proxy <- tibble::new_tibble(
+    list(species_group = u_sg, spatial_proxy = m_sp[match(u_sg, m_sg)]),
+    nrow = length(u_sg)
+  )
   grid_pol <- .ni_faostat_grid_polity(data$cell_polity, unique(species$year))
   supported_species <- .ni_pasture_grid_supported(species, grid_pol)
   gridded <- if (nrow(supported_species) == 0L) {
@@ -562,14 +919,46 @@
   .ni_warn_pasture_unplaced(species, gridded)
   # Each cell's species groups are summed away here, so their CPP part is
   # summed alongside, as in .ni_pasture_polity().
-  gridded |>
-    .ni_faostat_cpp_n("pasture_n_t") |>
-    dplyr::summarise(
-      n_input_t = sum(.data$pasture_n_t),
-      cpp_n_t = sum(.data$cpp_n_t),
-      .by = c("lon", "lat", "polity_code", "year")
-    ) |>
+  if (nrow(gridded) == 0L) {
+    return(whep_carry_access(
+      tibble::tibble(
+        lon = numeric(),
+        lat = numeric(),
+        polity_code = character(),
+        year = integer(),
+        n_input_t = numeric(),
+        excreta_cpp_share = numeric()
+      ),
+      species
+    ))
+  }
+  cpp_g <- .ni_faostat_cpp_n(gridded, "pasture_n_t")
+  dt <- data.table::data.table(
+    lon = cpp_g$lon,
+    lat = cpp_g$lat,
+    polity_code = cpp_g$polity_code,
+    year = cpp_g$year,
+    n_input_t = as.double(cpp_g$pasture_n_t),
+    cpp_n_t = as.double(cpp_g$cpp_n_t)
+  )
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("lon", "lat", "polity_code", "year"),
+    .SDcols = c("n_input_t", "cpp_n_t")
+  ]
+  out <- tibble::new_tibble(
+    list(
+      lon = agg[["lon"]],
+      lat = agg[["lat"]],
+      polity_code = agg[["polity_code"]],
+      year = agg[["year"]],
+      n_input_t = agg[["n_input_t"]],
+      cpp_n_t = agg[["cpp_n_t"]]
+    ),
+    nrow = nrow(agg)
+  ) |>
     .ni_faostat_species_mix()
+  whep_carry_access(out, species, gridded)
 }
 
 .ni_faostat_grid_polity <- function(cell_polity, years) {
@@ -581,22 +970,30 @@
   } else {
     tidyr::crossing(cell_polity, year = as.integer(years))
   }
-  .nb_enter_polity(with_yr, legacy = FALSE)$data |>
-    dplyr::filter(
-      !is.na(.data$polity_code),
-      !startsWith(.data$polity_code, ".whep_unmapped_area_")
-    )
+  out <- .nb_enter_polity(with_yr, legacy = FALSE)$data
+  pol <- out[["polity_code"]]
+  keep <- !is.na(pol) & !startsWith(pol, ".whep_unmapped_area_")
+  out[keep, , drop = FALSE]
 }
 
 .ni_pasture_grid_supported <- function(species, grid_pol) {
-  if (rlang::has_name(grid_pol, "year")) {
-    return(dplyr::semi_join(
-      species,
-      dplyr::distinct(grid_pol, .data$year, .data$polity_code),
-      by = c("year", "polity_code")
-    ))
+  if (nrow(species) == 0L || nrow(grid_pol) == 0L) {
+    return(species[0L, , drop = FALSE])
   }
-  dplyr::filter(species, .data$polity_code %in% unique(grid_pol$polity_code))
+  if (rlang::has_name(grid_pol, "year")) {
+    m <- .nmf_match_2(
+      species[["year"]],
+      species[["polity_code"]],
+      grid_pol[["year"]],
+      grid_pol[["polity_code"]]
+    )
+    return(species[!is.na(m), , drop = FALSE])
+  }
+  species[
+    species[["polity_code"]] %in% unique(grid_pol[["polity_code"]]),
+    ,
+    drop = FALSE
+  ]
 }
 
 # build_gridded_livestock() warns about countries it could not place but counts
@@ -604,37 +1001,41 @@
 .ni_warn_pasture_unplaced <- function(species, gridded) {
   national <- sum(species$pasture_n_t, na.rm = TRUE)
   placed <- sum(gridded$pasture_n_t, na.rm = TRUE)
-  placed_keys <- dplyr::distinct(
-    gridded,
-    .data$year,
-    .data$polity_code,
-    .data$species_group
-  )
-  lost <- species |>
-    dplyr::anti_join(
-      placed_keys,
-      by = c("year", "polity_code", "species_group")
-    ) |>
-    dplyr::filter(!is.na(.data$pasture_n_t), .data$pasture_n_t != 0)
-  placed_national <- species |>
-    dplyr::semi_join(
-      placed_keys,
-      by = c("year", "polity_code", "species_group")
-    ) |>
-    dplyr::pull("pasture_n_t") |>
-    sum(na.rm = TRUE)
-  has_lost_mass <- nrow(lost) > 0L
+  if (nrow(species) == 0L) {
+    return(invisible(NULL))
+  }
+  if (nrow(gridded) == 0L) {
+    in_placed <- rep(FALSE, nrow(species))
+  } else {
+    sp_k <- paste(
+      species$year,
+      species$polity_code,
+      species$species_group,
+      sep = "\r"
+    )
+    gr_k <- unique(paste(
+      gridded$year,
+      gridded$polity_code,
+      gridded$species_group,
+      sep = "\r"
+    ))
+    in_placed <- sp_k %in% gr_k
+  }
+  nt <- species$pasture_n_t
+  lost_mask <- !in_placed & !is.na(nt) & nt != 0
+  placed_national <- sum(nt[in_placed], na.rm = TRUE)
+  has_lost_mass <- any(lost_mask)
   placed_reconciles <- placed_national - placed <=
     1e-9 * max(placed_national, 1)
   if (!has_lost_mass && placed_reconciles) {
     return(invisible(NULL))
   }
   unplaced_mass <- if (has_lost_mass && placed_reconciles) {
-    sum(lost$pasture_n_t, na.rm = TRUE)
+    sum(nt[lost_mask], na.rm = TRUE)
   } else {
     national - placed
   }
-  codes <- sort(unique(lost$polity_code))
+  codes <- sort(unique(species$polity_code[lost_mask]))
   cli::cli_warn(
     c(
       "{signif(unplaced_mass, 6)} t of {signif(national, 6)} t FAOSTAT
@@ -649,11 +1050,25 @@
 # Boundary-1 mapper for raw FAOSTAT `"Area Code"` tables (#1674).
 .ni_faostat_raw_polity_map <- function(manure) {
   yr_col <- if (rlang::has_name(manure, "Year")) "Year" else "year"
-  raw <- tibble::tibble(
-    year = as.integer(manure[[yr_col]]),
-    area_code = as.integer(manure[["Area Code"]])
-  ) |>
-    dplyr::distinct(.data$year, .data$area_code)
+  yr_v <- as.integer(manure[[yr_col]])
+  ar_v <- as.integer(manure[["Area Code"]])
+  u_yr <- unique(yr_v)
+  u_ar <- unique(ar_v)
+  if (
+    as.double(length(u_yr)) * as.double(length(u_ar)) <= .Machine$integer.max
+  ) {
+    pk <- (match(yr_v, u_yr) - 1L) * length(u_ar) + match(ar_v, u_ar)
+    u_pos <- which(!duplicated(pk))
+    raw <- tibble::new_tibble(
+      list(year = yr_v[u_pos], area_code = ar_v[u_pos]),
+      nrow = length(u_pos)
+    )
+  } else {
+    raw <- tibble::as_tibble(unique(data.table::data.table(
+      year = yr_v,
+      area_code = ar_v
+    )))
+  }
   .nb_enter_polity(raw, legacy = TRUE)$map
 }
 
@@ -706,21 +1121,62 @@
   action <- rlang::arg_match(action)
   element <- "Manure applied to soils (N content)"
   sup <- .nb_enter_polity(supported)
-  removed_pol <- .manure_applied_n_polity(manure) |>
-    dplyr::mutate(
-      global_applied_n_t = sum(.data$manure_applied_n_t),
-      .by = "year"
-    ) |>
-    dplyr::filter(.data$manure_applied_n_t > 0) |>
-    dplyr::anti_join(
-      dplyr::distinct(sup$data, .data$year, .data$polity_code),
-      by = c("year", "polity_code")
-    ) |>
-    dplyr::mutate(
-      share_of_global = .data$manure_applied_n_t / .data$global_applied_n_t,
-      method_unsupported_manure = action
-    ) |>
-    dplyr::arrange(.data$year, dplyr::desc(.data$manure_applied_n_t))
+  applied <- .manure_applied_n_polity(manure)
+  if (nrow(applied) == 0L) {
+    removed_pol <- tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      manure_applied_n_t = numeric(),
+      global_applied_n_t = numeric(),
+      share_of_global = numeric(),
+      method_unsupported_manure = character()
+    )
+  } else {
+    yr_a <- applied[["year"]]
+    pol_a <- applied[["polity_code"]]
+    val_a <- applied[["manure_applied_n_t"]]
+    u_yr <- unique(yr_a)
+    y_i <- match(yr_a, u_yr)
+    glob_by_yr <- as.numeric(rowsum(val_a, y_i, reorder = FALSE))
+    glob_a <- glob_by_yr[y_i]
+
+    pos <- !is.na(val_a) & val_a > 0
+    sup_m <- .nmf_match_2(
+      yr_a[pos],
+      pol_a[pos],
+      sup$data[["year"]],
+      sup$data[["polity_code"]]
+    )
+    rem_idx <- which(pos)[is.na(sup_m)]
+    if (length(rem_idx) == 0L) {
+      removed_pol <- tibble::tibble(
+        year = integer(),
+        polity_code = character(),
+        manure_applied_n_t = numeric(),
+        global_applied_n_t = numeric(),
+        share_of_global = numeric(),
+        method_unsupported_manure = character()
+      )
+    } else {
+      r_yr <- yr_a[rem_idx]
+      r_pol <- pol_a[rem_idx]
+      r_val <- val_a[rem_idx]
+      r_glob <- glob_a[rem_idx]
+      ord <- order(r_yr, -r_val)
+      removed_pol <- tibble::new_tibble(
+        list(
+          year = r_yr[ord],
+          polity_code = r_pol[ord],
+          manure_applied_n_t = r_val[ord],
+          global_applied_n_t = r_glob[ord],
+          share_of_global = r_val[ord] / r_glob[ord],
+          method_unsupported_manure = rep(action, length(ord))
+        ),
+        nrow = length(ord)
+      )
+    }
+  }
+  removed_pol <- whep_carry_access(removed_pol, manure, supported)
   removed_out <- if (sup$legacy) {
     raw_map <- if (rlang::has_name(manure, "Area Code")) {
       .ni_faostat_raw_polity_map(manure)
@@ -749,42 +1205,71 @@
       class = "whep_uncelled_manure"
     )
   }
-  drop_keys <- paste(removed_pol$year, removed_pol$polity_code, sep = "\r")
-  keep <- .ni_drop_manure_rows(manure, element, drop_keys)
+  keep <- .ni_drop_manure_rows(
+    manure,
+    element,
+    removed_pol[["year"]],
+    removed_pol[["polity_code"]]
+  )
   list(manure = keep, removed = removed_out)
 }
 
-.ni_drop_manure_rows <- function(manure, element, drop_keys) {
-  yr_col <- if (rlang::has_name(manure, "Year")) "Year" else "year"
-  is_applied <- if (rlang::has_name(manure, "Element")) {
-    manure$Element == element
-  } else {
-    rep(TRUE, nrow(manure))
+.ni_drop_manure_rows <- function(manure, element, drop_yr, drop_pol) {
+  if (nrow(manure) == 0L || length(drop_yr) == 0L) {
+    return(manure)
   }
+  yr_col <- if (rlang::has_name(manure, "Year")) "Year" else "year"
+  app_idx <- if (rlang::has_name(manure, "Element")) {
+    el <- manure[["Element"]]
+    which(!is.na(el) & el == element)
+  } else {
+    seq_len(nrow(manure))
+  }
+  if (length(app_idx) == 0L) {
+    return(manure)
+  }
+  yr_a <- as.integer(manure[[yr_col]][app_idx])
   if (
     rlang::has_name(manure, "polity_code") &&
       !rlang::has_name(manure, "Area Code")
   ) {
-    row_keys <- paste(
-      as.integer(manure[[yr_col]]),
-      as.character(manure$polity_code),
-      sep = "\r"
-    )
+    pol_a <- as.character(manure[["polity_code"]][app_idx])
   } else {
-    raw <- tibble::tibble(
-      year = as.integer(manure[[yr_col]]),
-      .raw_area = as.integer(manure[["Area Code"]])
-    )
-    resolved <- add_polity_code(
-      dplyr::distinct(raw, .data$year, .data$.raw_area),
-      code_column = ".raw_area",
-      year_column = "year"
-    )
-    idx <- match(
-      paste(raw$year, raw$.raw_area, sep = "\r"),
-      paste(resolved$year, resolved$.raw_area, sep = "\r")
-    )
-    row_keys <- paste(raw$year, resolved$polity_code[idx], sep = "\r")
+    ar_a <- as.integer(manure[["Area Code"]][app_idx])
+    u_yr <- unique(yr_a)
+    u_ar <- unique(ar_a)
+    if (
+      as.double(length(u_yr)) * as.double(length(u_ar)) <= .Machine$integer.max
+    ) {
+      pk <- (match(yr_a, u_yr) - 1L) * length(u_ar) + match(ar_a, u_ar)
+      u_pos <- which(!duplicated(pk))
+      resolved <- tibble::new_tibble(
+        list(year = yr_a[u_pos], .raw_area = ar_a[u_pos]),
+        nrow = length(u_pos)
+      ) |>
+        add_polity_code(code_column = ".raw_area", year_column = "year")
+      pol_a <- as.character(resolved[["polity_code"]])[match(pk, pk[u_pos])]
+    } else {
+      pairs_dt <- unique(data.table::data.table(year = yr_a, .raw_area = ar_a))
+      resolved <- add_polity_code(
+        tibble::as_tibble(pairs_dt),
+        code_column = ".raw_area",
+        year_column = "year"
+      )
+      pol_a <- as.character(resolved[["polity_code"]])[.nmf_match_2(
+        yr_a,
+        ar_a,
+        resolved[["year"]],
+        resolved[[".raw_area"]]
+      )]
+    }
   }
-  manure[!(is_applied & row_keys %in% drop_keys), , drop = FALSE]
+  m <- .nmf_match_2(yr_a, pol_a, drop_yr, drop_pol)
+  hit <- !is.na(m)
+  if (!any(hit)) {
+    return(manure)
+  }
+  keep_mask <- rep(TRUE, nrow(manure))
+  keep_mask[app_idx[hit]] <- FALSE
+  manure[keep_mask, , drop = FALSE]
 }

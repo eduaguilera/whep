@@ -121,15 +121,15 @@ calculate_soc_rothc <- function(
   pools <- .rothc_init_pools(initial_soc_mgc_ha - iom)
   splits <- .rothc_splits(clay_pct)
   rates <- .soc_rates("rothc", c("dpm", "rpm", "bio", "hum"))
-  monthly <- .rothc_run(
+  .rothc_run_annual(
     pools,
     rates,
     splits,
     c_input_mgc_ha_yr,
     climate_modifier,
-    years
+    years,
+    iom
   )
-  .rothc_annual(monthly, iom, years)
 }
 
 #' Simulate soil organic carbon with the ICBM two-pool model.
@@ -355,24 +355,38 @@ calculate_soc_lpjml <- function(
 
 # -- Shared parameter accessors -----------------------------------------------
 
+.soc_param_cache <- new.env(parent = emptyenv())
+.amg_h_cache <- new.env(parent = emptyenv())
+
+.soc_ensure_param_cache <- function() {
+  tbl <- whep::soc_turnover_params
+  if (identical(.soc_param_cache$src, tbl)) {
+    return(.soc_param_cache)
+  }
+  vals <- as.numeric(tbl$value)
+  m <- as.character(tbl$model)
+  comp <- as.character(tbl$component)
+  par <- as.character(tbl$parameter)
+  by_key <- split(vals, paste(m, comp, par, sep = "\r"))
+  key_env <- list2env(by_key, hash = TRUE, parent = emptyenv())
+  mp_idx <- split(seq_along(vals), paste(m, par, sep = "\r"))
+  named_list <- lapply(mp_idx, function(ii) stats::setNames(vals[ii], comp[ii]))
+  named_env <- list2env(named_list, hash = TRUE, parent = emptyenv())
+  .soc_param_cache$src <- tbl
+  .soc_param_cache$key_env <- key_env
+  .soc_param_cache$named_env <- named_env
+  .soc_param_cache
+}
+
 .soc_param <- function(model_name, component_name, parameter_name) {
-  whep::soc_turnover_params |>
-    dplyr::filter(
-      model == model_name,
-      component == component_name,
-      parameter == parameter_name
-    ) |>
-    dplyr::pull(value)
+  env <- .soc_ensure_param_cache()$key_env
+  val <- env[[paste(model_name, component_name, parameter_name, sep = "\r")]]
+  if (is.null(val)) numeric(0L) else val
 }
 
 .soc_rates <- function(model_name, components) {
-  stats::setNames(
-    purrr::map_dbl(
-      components,
-      \(comp) .soc_param(model_name, comp, "decomposition_rate")
-    ),
-    components
-  )
+  named <- .soc_rates_named(model_name, "decomposition_rate")
+  stats::setNames(unname(named[components]), components)
 }
 
 # -- LPJmL helpers ------------------------------------------------------------
@@ -391,30 +405,53 @@ calculate_soc_lpjml <- function(
 }
 
 .lpjml_evolve <- function(inputs, rates, climate_modifier, years, start) {
-  decays <- rates[names(inputs)] * climate_modifier
-  stocks <- purrr::pmap(
-    list(start[names(inputs)], inputs, decays),
-    \(stock_0, input, decay) .hsoc_pool_stocks(stock_0, input, decay, years)
+  yr <- 0:years
+  fast <- .hsoc_pool_stocks(
+    start[["fast"]],
+    inputs[["fast"]],
+    rates[["fast"]] * climate_modifier,
+    years
   )
-  tibble::tibble(year = 0:years, fast = stocks[[1]], slow = stocks[[2]]) |>
-    dplyr::mutate(soc_total = .data$fast + .data$slow)
+  slow <- .hsoc_pool_stocks(
+    start[["slow"]],
+    inputs[["slow"]],
+    rates[["slow"]] * climate_modifier,
+    years
+  )
+  tibble::new_tibble(
+    list(year = yr, fast = fast, slow = slow, soc_total = fast + slow),
+    nrow = length(yr)
+  )
 }
 
 # -- HSOC helpers -------------------------------------------------------------
 
 .hsoc_evolve <- function(inputs, rates, climate_modifier, years, iom, start) {
-  decays <- rates[names(inputs)] * climate_modifier
-  stocks <- purrr::pmap(
-    list(start[names(inputs)], inputs, decays),
-    \(stock_0, input, decay) .hsoc_pool_stocks(stock_0, input, decay, years)
+  yr <- 0:years
+  n_rows <- length(yr)
+  fresh <- .hsoc_pool_stocks(
+    start[["fresh"]],
+    inputs[["fresh"]],
+    rates[["fresh"]] * climate_modifier,
+    years
   )
-  tibble::tibble(
-    year = 0:years,
-    fresh = stocks[[1]],
-    humus = stocks[[2]],
-    iom = iom
-  ) |>
-    dplyr::mutate(soc_total = .data$fresh + .data$humus + .data$iom)
+  humus <- .hsoc_pool_stocks(
+    start[["humus"]],
+    inputs[["humus"]],
+    rates[["humus"]] * climate_modifier,
+    years
+  )
+  iom_vec <- rep(as.double(iom), n_rows)
+  tibble::new_tibble(
+    list(
+      year = yr,
+      fresh = fresh,
+      humus = humus,
+      iom = iom_vec,
+      soc_total = fresh + humus + iom_vec
+    ),
+    nrow = n_rows
+  )
 }
 
 # Open the two decomposing pools on the non-inert part of the measured stock,
@@ -457,9 +494,9 @@ calculate_soc_lpjml <- function(
 }
 
 .soc_rates_named <- function(model_name, parameter_name) {
-  rows <- whep::soc_turnover_params |>
-    dplyr::filter(model == model_name, parameter == parameter_name)
-  stats::setNames(rows$value, rows$component)
+  env <- .soc_ensure_param_cache()$named_env
+  val <- env[[paste(model_name, parameter_name, sep = "\r")]]
+  if (is.null(val)) stats::setNames(numeric(0L), character(0L)) else val
 }
 
 .rothc_splits <- function(clay_pct) {
@@ -474,19 +511,139 @@ calculate_soc_lpjml <- function(
   )
 }
 
-.rothc_run <- function(pools, rates, splits, input, climate_modifier, years) {
-  dt <- 1 / 12
-  n_sub <- .rothc_substeps(rates, climate_modifier, dt)
-  step <- list(
-    c_in_dpm = input / 12 * splits$frac_dpm / n_sub,
-    c_in_rpm = input / 12 * splits$frac_rpm / n_sub,
-    dt = dt / n_sub,
-    n_sub = n_sub
-  )
-  purrr::accumulate(
-    seq_len(12 * years),
-    \(state, .) .rothc_step(state, rates, splits, climate_modifier, step),
-    .init = pools
+# Compose the affine substep s_{k+1} = mat %*% s_k + vec exactly `steps` times
+# via binary exponentiation (O(log(steps)) 4x4 multiplies).
+.rothc_affine_power <- function(mat, vec, steps) {
+  res_m <- diag(4)
+  res_b <- numeric(4L)
+  cur_m <- mat
+  cur_b <- vec
+  k <- as.integer(steps)
+  while (k > 0L) {
+    if (bitwAnd(k, 1L) == 1L) {
+      res_b <- as.numeric(cur_m %*% res_b) + cur_b
+      res_m <- cur_m %*% res_m
+    }
+    k <- bitwShiftR(k, 1L)
+    if (k > 0L) {
+      cur_b <- as.numeric(cur_m %*% cur_b) + cur_b
+      cur_m <- cur_m %*% cur_m
+    }
+  }
+  list(mat = res_m, vec = res_b)
+}
+
+# Exact annual RothC march: composes 12 * n_sub analytical-decay substeps into
+# one 4x4 annual affine operator, avoiding 12 * years * n_sub list allocations.
+.rothc_run_annual <- function(
+  pools,
+  rates,
+  splits,
+  input,
+  climate_modifier,
+  years,
+  iom
+) {
+  yr <- 0:years
+  n_rows <- length(yr)
+  dpm <- numeric(n_rows)
+  rpm <- numeric(n_rows)
+  bio <- numeric(n_rows)
+  hum <- numeric(n_rows)
+  d <- pools$dpm
+  r <- pools$rpm
+  b <- pools$bio
+  h <- pools$hum
+  dpm[1L] <- d
+  rpm[1L] <- r
+  bio[1L] <- b
+  hum[1L] <- h
+
+  n_yr <- n_rows - 1L
+  if (n_yr > 0L) {
+    dt <- 1 / 12
+    n_sub <- .rothc_substeps(rates, climate_modifier, dt)
+    dt_sub <- dt / n_sub
+    f1 <- 1 - exp(-rates[["dpm"]] * climate_modifier * dt_sub)
+    f2 <- 1 - exp(-rates[["rpm"]] * climate_modifier * dt_sub)
+    f3 <- 1 - exp(-rates[["bio"]] * climate_modifier * dt_sub)
+    f4 <- 1 - exp(-rates[["hum"]] * climate_modifier * dt_sub)
+    fb <- splits$frac_bio
+    fh <- splits$frac_hum
+    mat <- matrix(
+      c(
+        1 - f1,
+        0,
+        fb * f1,
+        fh * f1,
+        0,
+        1 - f2,
+        fb * f2,
+        fh * f2,
+        0,
+        0,
+        1 - f3 + fb * f3,
+        fh * f3,
+        0,
+        0,
+        fb * f4,
+        1 - f4 + fh * f4
+      ),
+      nrow = 4L,
+      ncol = 4L
+    )
+    vec <- c(
+      input / 12 * splits$frac_dpm / n_sub,
+      input / 12 * splits$frac_rpm / n_sub,
+      0,
+      0
+    )
+    ann <- .rothc_affine_power(mat, vec, 12L * n_sub)
+    am <- ann$mat
+    ab <- ann$vec
+    m11 <- am[1L, 1L]
+    m22 <- am[2L, 2L]
+    m31 <- am[3L, 1L]
+    m32 <- am[3L, 2L]
+    m33 <- am[3L, 3L]
+    m34 <- am[3L, 4L]
+    m41 <- am[4L, 1L]
+    m42 <- am[4L, 2L]
+    m43 <- am[4L, 3L]
+    m44 <- am[4L, 4L]
+    b1 <- ab[1L]
+    b2 <- ab[2L]
+    b3 <- ab[3L]
+    b4 <- ab[4L]
+    for (i in seq_len(n_yr)) {
+      d_next <- m11 * d + b1
+      r_next <- m22 * r + b2
+      b_next <- m31 * d + m32 * r + m33 * b + m34 * h + b3
+      h_next <- m41 * d + m42 * r + m43 * b + m44 * h + b4
+      d <- d_next
+      r <- r_next
+      b <- b_next
+      h <- h_next
+      idx <- i + 1L
+      dpm[idx] <- d
+      rpm[idx] <- r
+      bio[idx] <- b
+      hum[idx] <- h
+    }
+  }
+
+  iom_vec <- rep(as.double(iom), n_rows)
+  tibble::new_tibble(
+    list(
+      year = yr,
+      dpm = dpm,
+      rpm = rpm,
+      bio = bio,
+      hum = hum,
+      iom = iom_vec,
+      soc_total = dpm + rpm + bio + hum + iom_vec
+    ),
+    nrow = n_rows
   )
 }
 
@@ -503,41 +660,30 @@ calculate_soc_lpjml <- function(
 }
 
 .rothc_step <- function(state, rates, splits, abc, step) {
-  purrr::reduce(
-    seq_len(step$n_sub),
-    \(s, .) .rothc_euler(s, rates, splits, abc, step),
-    .init = state
-  )
-}
-
-.rothc_euler <- function(state, rates, splits, abc, step) {
-  # RothC decomposes each pool by the analytical monthly fraction
-  # 1 - exp(-k * abc * t) (Coleman & Jenkinson 1996), not the linear k*abc*t
-  # approximation, which overstates loss from the fast pools.
-  dec_dpm <- state$dpm * (1 - exp(-rates[["dpm"]] * abc * step$dt))
-  dec_rpm <- state$rpm * (1 - exp(-rates[["rpm"]] * abc * step$dt))
-  dec_bio <- state$bio * (1 - exp(-rates[["bio"]] * abc * step$dt))
-  dec_hum <- state$hum * (1 - exp(-rates[["hum"]] * abc * step$dt))
-  total_dec <- dec_dpm + dec_rpm + dec_bio + dec_hum
-  list(
-    dpm = state$dpm - dec_dpm + step$c_in_dpm,
-    rpm = state$rpm - dec_rpm + step$c_in_rpm,
-    bio = state$bio - dec_bio + total_dec * splits$frac_bio,
-    hum = state$hum - dec_hum + total_dec * splits$frac_hum
-  )
-}
-
-.rothc_annual <- function(monthly, iom, years) {
-  snapshots <- monthly[seq(1, 12 * years + 1, by = 12)]
-  tibble::tibble(
-    year = 0:years,
-    dpm = purrr::map_dbl(snapshots, "dpm"),
-    rpm = purrr::map_dbl(snapshots, "rpm"),
-    bio = purrr::map_dbl(snapshots, "bio"),
-    hum = purrr::map_dbl(snapshots, "hum"),
-    iom = iom
-  ) |>
-    dplyr::mutate(soc_total = dpm + rpm + bio + hum + iom)
+  f_dpm <- 1 - exp(-rates[["dpm"]] * abc * step$dt)
+  f_rpm <- 1 - exp(-rates[["rpm"]] * abc * step$dt)
+  f_bio <- 1 - exp(-rates[["bio"]] * abc * step$dt)
+  f_hum <- 1 - exp(-rates[["hum"]] * abc * step$dt)
+  d <- state$dpm
+  r <- state$rpm
+  b <- state$bio
+  h <- state$hum
+  cd <- step$c_in_dpm
+  cr <- step$c_in_rpm
+  fb <- splits$frac_bio
+  fh <- splits$frac_hum
+  for (i in seq_len(step$n_sub)) {
+    dd <- d * f_dpm
+    dr <- r * f_rpm
+    db <- b * f_bio
+    dh <- h * f_hum
+    tot <- dd + dr + db + dh
+    d <- d - dd + cd
+    r <- r - dr + cr
+    b <- b - db + tot * fb
+    h <- h - dh + tot * fh
+  }
+  list(dpm = d, rpm = r, bio = b, hum = h)
 }
 
 # -- ICBM helpers -------------------------------------------------------------
@@ -558,7 +704,10 @@ calculate_soc_lpjml <- function(
     y_0 + input * t
   }
   o_t <- .icbm_old_series(t, o_ss, o_0, y_ss, y_0, k_y, k_o, h)
-  tibble::tibble(year = t, y = y_t, o = o_t, soc_total = y_t + o_t)
+  tibble::new_tibble(
+    list(year = t, y = y_t, o = o_t, soc_total = y_t + o_t),
+    nrow = length(t)
+  )
 }
 
 .icbm_old_series <- function(t, o_ss, o_0, y_ss, y_0, k_y, k_o, h) {
@@ -574,28 +723,40 @@ calculate_soc_lpjml <- function(
 
 # -- AMG helpers --------------------------------------------------------------
 
+.amg_ensure_h_cache <- function() {
+  tbl <- whep::amg_h_by_input_type
+  if (identical(.amg_h_cache$src, tbl)) {
+    return(.amg_h_cache)
+  }
+  def_h <- as.numeric(tbl$h[tbl$input_type == "default"])
+  pat_mask <- !is.na(tbl$pattern)
+  ord <- order(tbl$match_order[pat_mask])
+  .amg_h_cache$src <- tbl
+  .amg_h_cache$default_h <- def_h
+  .amg_h_cache$patterns <- as.character(tbl$pattern[pat_mask])[ord]
+  .amg_h_cache$h_vals <- as.numeric(tbl$h[pat_mask])[ord]
+  .amg_h_cache
+}
+
 .amg_h <- function(c_input_type) {
   if (is.null(c_input_type) || is.na(c_input_type)) {
     return(.amg_default_h())
   }
+  cache <- .amg_ensure_h_cache()
   label <- stringr::str_to_lower(c_input_type)
-  matches <- whep::amg_h_by_input_type |>
-    dplyr::filter(!is.na(pattern)) |>
-    dplyr::arrange(match_order) |>
-    dplyr::filter(stringr::str_detect(label, pattern))
-  if (nrow(matches) == 0) .amg_default_h() else matches$h[1]
+  hit <- which(stringr::str_detect(label, cache$patterns))
+  if (length(hit) == 0L) cache$default_h else cache$h_vals[[hit[[1L]]]]
 }
 
 .amg_default_h <- function() {
-  whep::amg_h_by_input_type |>
-    dplyr::filter(input_type == "default") |>
-    dplyr::pull(h)
+  .amg_ensure_h_cache()$default_h
 }
 
 .amg_trajectory <- function(inputs, params) {
   ca_ss <- if (params$k > 0) params$h * inputs$input / params$k else 0
   init <- .amg_init(inputs$soc0, ca_ss, params$f_iom, params$init_mode)
   t <- seq(0, inputs$years)
+  n_rows <- length(t)
   # With no decomposition the active-pool ODE is dCa/dt = h * input. Its
   # zero-rate limit is linear accumulation, not the constant stock produced by
   # substituting k = 0 into the steady-state expression.
@@ -604,11 +765,10 @@ calculate_soc_lpjml <- function(
   } else {
     init$ca0 + params$h * inputs$input * t
   }
-  tibble::tibble(
-    year = t,
-    ca = ca_t,
-    cs = init$cs0,
-    soc_total = ca_t + init$cs0
+  cs_vec <- rep(as.double(init$cs0), n_rows)
+  tibble::new_tibble(
+    list(year = t, ca = ca_t, cs = cs_vec, soc_total = ca_t + cs_vec),
+    nrow = n_rows
   )
 }
 
@@ -636,7 +796,12 @@ calculate_soc_lpjml <- function(
 # assumed. HWSD's share-weighted global mean silt is 28.2%.
 .century_silt <- function(silt_pct) {
   tabulated <- .soc_param("century", "defaults", "silt_pct")
-  dplyr::if_else(is.na(silt_pct), tabulated, as.numeric(silt_pct))
+  if (length(silt_pct) == 1L) {
+    return(if (is.na(silt_pct)) tabulated else as.numeric(silt_pct))
+  }
+  out <- as.numeric(silt_pct)
+  out[is.na(out)] <- tabulated
+  out
 }
 
 .century_params <- function(clay_pct, xi, silt_pct = NA) {
@@ -680,14 +845,15 @@ calculate_soc_lpjml <- function(
 }
 
 .century_transfers <- function(ls, es) {
+  a_act_pas <- .soc_param("century", "act_pas", "transfer_fraction")
   list(
     a_str_act = (1 - ls) *
       (1 - .soc_param("century", "str_act", "transfer_fraction_const")),
     a_str_slw = ls *
       (1 - .soc_param("century", "str_slw", "transfer_fraction_const")),
     a_met_act = 1 - .soc_param("century", "met_act", "transfer_fraction_const"),
-    a_act_slw = 1 - es - .soc_param("century", "act_pas", "transfer_fraction"),
-    a_act_pas = .soc_param("century", "act_pas", "transfer_fraction"),
+    a_act_slw = 1 - es - a_act_pas,
+    a_act_pas = a_act_pas,
     a_slw_act = .soc_param("century", "slw_act", "transfer_fraction"),
     a_slw_pas = .soc_param("century", "slw_pas", "transfer_fraction"),
     a_pas_act = 1 - .soc_param("century", "pas_act", "transfer_fraction_const")
@@ -695,49 +861,77 @@ calculate_soc_lpjml <- function(
 }
 
 .century_init <- function(soc0) {
+  inits <- .soc_rates_named("century", "init_fraction")
   c(
     str = 0,
     met = 0,
-    act = .soc_param("century", "act", "init_fraction") * soc0,
-    slw = .soc_param("century", "slw", "init_fraction") * soc0,
-    pas = .soc_param("century", "pas", "init_fraction") * soc0
+    act = inits[["act"]] * soc0,
+    slw = inits[["slw"]] * soc0,
+    pas = inits[["pas"]] * soc0
   )
 }
 
 .century_rhs <- function(t, state, params) {
-  with(as.list(c(state, params)), {
-    out_str <- k_str * str
-    out_met <- k_met * met
-    out_act <- k_act * act
-    out_slw <- k_slw * slw
-    out_pas <- k_pas * pas
-    in_act <- a_str_act *
-      out_str +
-      a_met_act * out_met +
-      a_slw_act * out_slw +
-      a_pas_act * out_pas
-    in_slw <- a_str_slw * out_str + a_act_slw * out_act
-    in_pas <- a_act_pas * out_act + a_slw_pas * out_slw
-    list(c(
-      fs * input - out_str,
-      fm * input - out_met,
-      in_act - out_act,
-      in_slw - out_slw,
-      in_pas - out_pas
-    ))
-  })
+  out_str <- params[[1L]] * state[[1L]]
+  out_met <- params[[2L]] * state[[2L]]
+  out_act <- params[[3L]] * state[[3L]]
+  out_slw <- params[[4L]] * state[[4L]]
+  out_pas <- params[[5L]] * state[[5L]]
+  in_act <- params[[6L]] *
+    out_str +
+    params[[8L]] * out_met +
+    params[[11L]] * out_slw +
+    params[[13L]] * out_pas
+  in_slw <- params[[7L]] * out_str + params[[9L]] * out_act
+  in_pas <- params[[10L]] * out_act + params[[12L]] * out_slw
+  list(c(
+    params[[14L]] - out_str,
+    params[[15L]] - out_met,
+    in_act - out_act,
+    in_slw - out_slw,
+    in_pas - out_pas
+  ))
 }
 
 .century_solve <- function(state, params, input, years) {
-  params$input <- input
+  p_vec <- c(
+    params$k_str,
+    params$k_met,
+    params$k_act,
+    params$k_slw,
+    params$k_pas,
+    params$a_str_act,
+    params$a_str_slw,
+    params$a_met_act,
+    params$a_act_slw,
+    params$a_act_pas,
+    params$a_slw_act,
+    params$a_slw_pas,
+    params$a_pas_act,
+    params$fs * input,
+    params$fm * input
+  )
   sol <- deSolve::lsoda(
     y = state,
     times = seq(0, years),
     func = .century_rhs,
-    parms = params
+    parms = p_vec
   )
-  out <- tibble::as_tibble(as.data.frame(sol))
-  names(out)[1] <- "year"
-  out |>
-    dplyr::mutate(soc_total = str + met + act + slw + pas)
+  str_v <- as.double(sol[, 2L])
+  met_v <- as.double(sol[, 3L])
+  act_v <- as.double(sol[, 4L])
+  slw_v <- as.double(sol[, 5L])
+  pas_v <- as.double(sol[, 6L])
+  tibble::new_tibble(
+    list(
+      year = as.double(sol[, 1L]),
+      str = str_v,
+      met = met_v,
+      act = act_v,
+      slw = slw_v,
+      pas = pas_v,
+      soc_total = str_v + met_v + act_v + slw_v + pas_v
+    ),
+    nrow = nrow(sol)
+  )
 }

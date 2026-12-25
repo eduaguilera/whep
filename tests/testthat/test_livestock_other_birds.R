@@ -477,3 +477,50 @@ test_that("diagnose_other_birds_gap outputs satisfy pointblank column contracts"
     set = "missing_unverified"
   )
 })
+
+
+testthat::test_that("diagnose_other_birds_gap keeps NA polities unjoined and carries restricted access", {
+  stocks <- tibble::tribble(
+    ~polity_code,    ~year, ~unit,     ~value,
+    "EGY-1979-2025", 2020L, "1000 An",   100,
+    "EGY-1979-2025", 2020L, "1000 An",    50,
+    NA_character_,   2020L, "1000 An",    10
+  )
+  meat <- tibble::tribble(
+    ~polity_code,    ~year, ~unit, ~value,
+    "EGY-1979-2025", 2020L, "t",     400,
+    NA_character_,   2020L, "t",      20
+  )
+
+  res <- whep::diagnose_other_birds_gap(stocks_1083 = stocks, meat_1089 = meat)
+  # NA polity_code rows never match across tables (na_matches = "never").
+  testthat::expect_identical(nrow(res$by_polity_year), 3L)
+  testthat::expect_identical(sum(is.na(res$by_polity_year$polity_code)), 2L)
+  testthat::expect_equal(
+    res$by_polity_year$stocks_1083_heads[
+      !is.na(res$by_polity_year$polity_code)
+    ],
+    150000
+  )
+  testthat::expect_null(attr(res$by_polity_year, ".internal.selfref"))
+  testthat::expect_null(attr(res$summary, ".internal.selfref"))
+
+  r_stocks <- whep::whep_carry_access(
+    dplyr::mutate(stocks, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  res_r <- whep::diagnose_other_birds_gap(
+    stocks_1083 = r_stocks,
+    meat_1089 = meat
+  )
+  testthat::expect_s3_class(res_r$by_polity_year, "whep_restricted_tbl")
+  testthat::expect_s3_class(res_r$summary, "whep_restricted_tbl")
+  testthat::expect_identical(
+    whep::whep_data_access(res_r$by_polity_year),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(res_r$summary),
+    "restricted"
+  )
+})
