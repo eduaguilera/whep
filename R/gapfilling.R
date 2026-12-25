@@ -3213,19 +3213,20 @@ fill_proxy_growth <- function(
   }
 
   not_na <- !is.na(vals)
-  vals_0 <- ifelse(not_na, vals, 0)
-  cs <- cumsum(vals_0)
-  cc <- cumsum(as.numeric(not_na))
+  vals_0 <- data.table::fifelse(not_na, as.double(vals), 0)
+  cs0 <- c(0, cumsum(vals_0))
+  cc0 <- c(0L, cumsum(as.integer(not_na)))
 
-  # At position i (2:n), mean of non-NA vals in [max(1, i-w) : (i-1)]
-  i <- 2:n
-  end_idx <- i - 1L
-  start_idx <- pmax(1L, i - w)
-  s <- cs[end_idx] - ifelse(start_idx > 1L, cs[start_idx - 1L], 0)
-  cnt <- cc[end_idx] - ifelse(start_idx > 1L, cc[start_idx - 1L], 0)
+  # At position i (2:n), mean of non-NA vals in [max(1, i - w) : (i - 1)].
+  # Prepending 0 shifts cs0/cc0 by 1 so start_idx == 1L indexes 0 directly.
+  i <- seq.int(2L, n)
+  w_int <- as.integer(min(n, as.numeric(w)))
+  start_idx <- pmax(1L, i - w_int)
+  s <- cs0[i] - cs0[start_idx]
+  cnt <- cc0[i] - cc0[start_idx]
 
   result <- rep(NA_real_, n)
-  valid <- cnt > 0
+  valid <- cnt > 0L
   result[i[valid]] <- s[valid] / cnt[valid]
   result
 }

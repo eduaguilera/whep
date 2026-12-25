@@ -3733,3 +3733,176 @@ testthat::test_that("interp_vec handles NaN, Inf, empty xout, and non-finite anc
     c("linear", NA_character_, "linear", "loglinear", "linear")
   )
 })
+
+# Regression (#2014): .compute_ma_vec() zero-index drop ------------------------
+
+testthat::test_that(".compute_ma_vec matches backward-window reference across edge cases (#2014)", {
+  ma_ref <- function(vals, w) {
+    n <- length(vals)
+    if (n < 2L) {
+      return(rep(NA_real_, n))
+    }
+    vapply(
+      seq_len(n),
+      function(k) {
+        if (k == 1L) {
+          return(NA_real_)
+        }
+        win <- vals[max(1L, k - w):(k - 1L)]
+        win <- win[!is.na(win)]
+        if (length(win) == 0L) NA_real_ else mean(win)
+      },
+      numeric(1L)
+    )
+  }
+
+  # Issue #2014 reproducer (buggy zero-index drop returned 35 at positions 5-6)
+  testthat::expect_equal(
+    whep:::.compute_ma_vec(c(10, 20, 30, 40, 50, 60), w = 3),
+    c(NA_real_, 10, 15, 20, 30, 40),
+    tolerance = 1e-12
+  )
+
+  x15 <- c(12, 18, 25, 31, 14, 52, 60, 44, 39, 71, 80, 65, 90, 95, 110)
+  for (w in c(1L, 2L, 3L, 5L, 20L)) {
+    testthat::expect_equal(
+      whep:::.compute_ma_vec(x15, w = w),
+      ma_ref(x15, w = w),
+      tolerance = 1e-12,
+      info = paste("x15, w =", w)
+    )
+  }
+
+  # Interior NA run of length >= w exercises cnt == 0 in the middle of a series
+  x_int_na <- c(10, 20, NA, 40, NA, NA, NA, 80, 90, NA, 110, 120)
+  for (w in c(2L, 3L, 4L)) {
+    testthat::expect_equal(
+      whep:::.compute_ma_vec(x_int_na, w = w),
+      ma_ref(x_int_na, w = w),
+      tolerance = 1e-12,
+      info = paste("interior NA, w =", w)
+    )
+  }
+
+  x_lead_na <- c(NA_real_, NA_real_, 10, 20, 30, 40, 50, 60)
+  for (w in c(2L, 3L, 5L)) {
+    testthat::expect_equal(
+      whep:::.compute_ma_vec(x_lead_na, w = w),
+      ma_ref(x_lead_na, w = w),
+      tolerance = 1e-12,
+      info = paste("leading NA, w =", w)
+    )
+  }
+
+  testthat::expect_identical(
+    whep:::.compute_ma_vec(rep(NA_real_, 6L), w = 3),
+    rep(NA_real_, 6L)
+  )
+  testthat::expect_identical(
+    whep:::.compute_ma_vec(c(NA, NA, NA, NA), w = 2),
+    rep(NA_real_, 4L)
+  )
+
+  testthat::expect_identical(
+    whep:::.compute_ma_vec(numeric(0), w = 3),
+    numeric(0)
+  )
+  testthat::expect_identical(
+    whep:::.compute_ma_vec(42, w = 3),
+    NA_real_
+  )
+  testthat::expect_equal(
+    whep:::.compute_ma_vec(c(10, 20), w = 3),
+    c(NA_real_, 10),
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("fill_proxy_growth with proxy_smooth_window = 3 produces exact growth rates over 10 years (#2014)", {
+  # Proxy 10..100 over 2000..2009 has backward 3-year means
+  # NA, 10, 15, 20, 30, 40, 50, 60, 70, 80.
+  expected_growth <- c(
+    NA_real_,
+    NA_real_,
+    5 / 10,
+    5 / 15,
+    10 / 20,
+    10 / 30,
+    10 / 40,
+    10 / 50,
+    10 / 60,
+    10 / 70
+  )
+  expected_vals <- c(NA_real_, 100, 150, 200, 300, 400, 500, 600, 700, 800)
+
+  df_single <- tibble::tibble(
+    year = 2000L:2009L,
+    value = c(NA_real_, 100, rep(NA_real_, 8L)),
+    proxy = seq(10, 100, by = 10)
+  )
+
+  res_single <- whep::fill_proxy_growth(
+    df_single,
+    value_col = value,
+    proxy_col = "proxy",
+    proxy_smooth_window = 3L,
+    output_format = "detailed",
+    verbose = FALSE
+  )
+
+  testthat::expect_equal(
+    res_single$growth_1_proxy,
+    expected_growth,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    res_single$value,
+    expected_vals,
+    tolerance = 1e-12
+  )
+
+  # Grouped fast path when spec group matches .by
+  df_grouped <- tibble::tibble(
+    country = rep(c("ESP", "FRA"), each = 10L),
+    year = rep(2000L:2009L, 2L),
+    value = c(
+      NA_real_,
+      100,
+      rep(NA_real_, 8L),
+      NA_real_,
+      200,
+      rep(NA_real_, 8L)
+    ),
+    proxy = c(seq(10, 100, by = 10), seq(20, 200, by = 20))
+  )
+
+  res_grouped <- whep::fill_proxy_growth(
+    df_grouped,
+    value_col = value,
+    proxy_col = "proxy:country",
+    .by = "country",
+    proxy_smooth_window = 3L,
+    output_format = "detailed",
+    verbose = FALSE
+  )
+
+  esp <- res_grouped |>
+    dplyr::filter(.data$country == "ESP") |>
+    dplyr::arrange(.data$year)
+  fra <- res_grouped |>
+    dplyr::filter(.data$country == "FRA") |>
+    dplyr::arrange(.data$year)
+
+  testthat::expect_equal(
+    esp$growth_1_proxy_country,
+    expected_growth,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(esp$value, expected_vals, tolerance = 1e-12)
+  testthat::expect_equal(
+    fra$growth_1_proxy_country,
+    expected_growth,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(fra$value, 2 * expected_vals, tolerance = 1e-12)
+})
