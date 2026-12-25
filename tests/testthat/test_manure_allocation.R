@@ -1415,3 +1415,249 @@ test_that("summarize_manure_fates covers list input, 0-row, key types, and valid
     "applied_n"
   )
 })
+
+test_that("duplicate grass keys aggregate capacity and strictly conserve mass", {
+  # Two identical (year, territory, sub_territory) grass rows previously
+  # triggered a cartesian join in .grass_leftover_fast(), duplicating the 2 t N
+  # leftover into 4 t N (132 vs 130 t N total).
+  grass_dup <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~grass_area_ha, ~grass_n_cap,
+    2020L, "ESP",      NA_character_,  1500,           5,
+    2020L, "ESP",      NA_character_,  1500,           5
+  )
+  res_dup <- whep::allocate_manure_to_land(
+    .toy_applied(),
+    list(crops = .toy_crops(), grass = grass_dup)
+  )
+  expect_equal(sum(res_dup$applied_n), 130, tolerance = 1e-12)
+  expect_equal(sum(res_dup$applied_c), 1450, tolerance = 1e-12)
+  expect_equal(sum(res_dup$applied_vs), 70, tolerance = 1e-12)
+  spill <- dplyr::filter(
+    res_dup,
+    .data$land_use == "Grassland",
+    .data$source_stream == "collected"
+  )
+  expect_identical(nrow(spill), 1L)
+  expect_equal(spill$applied_n, 2, tolerance = 1e-12)
+
+  # Duplicate caps sum cleanly (0.5 + 0.5 = 1 t N at f = 1 -> 1 spill, 1 over_cap).
+  crops_108 <- dplyr::mutate(.toy_crops(), crop_n_cap = c(60, 48))
+  grass_split <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~grass_n_cap,
+    2020L, "ESP",      NA_character_,  0.5,
+    2020L, "ESP",      NA_character_,  0.5
+  )
+  res_sum <- whep::allocate_manure_to_land(
+    .toy_applied(),
+    list(crops = crops_108, grass = grass_split),
+    options = list(f_n_tolerance = 1.0)
+  )
+  expect_equal(sum(res_sum$applied_n), 130, tolerance = 1e-12)
+  expect_equal(
+    sum(res_sum$applied_n[
+      res_sum$land_use == "Grassland" & res_sum$source_stream == "collected"
+    ]),
+    1,
+    tolerance = 1e-12
+  )
+  expect_equal(sum(res_sum$applied_n[res_sum$over_cap]), 1, tolerance = 1e-12)
+
+  # Duplicate rows with partial NA and all-NA caps conserve mass without NA loss.
+  grass_mix <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~grass_n_cap,
+    2020L, "ESP",      NA_character_,  NA_real_,
+    2020L, "ESP",      NA_character_,  1.0
+  )
+  res_mix <- whep::allocate_manure_to_land(
+    .toy_applied(),
+    list(crops = crops_108, grass = grass_mix),
+    options = list(f_n_tolerance = 1.0)
+  )
+  expect_equal(sum(res_mix$applied_n), 130, tolerance = 1e-12)
+  expect_equal(
+    sum(res_mix$applied_n[
+      res_mix$land_use == "Grassland" & res_mix$source_stream == "collected"
+    ]),
+    1,
+    tolerance = 1e-12
+  )
+
+  grass_na2 <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~grass_n_cap,
+    2020L, "ESP",      NA_character_,  NA_real_,
+    2020L, "ESP",      NA_character_,  NA_real_
+  )
+  res_na2 <- whep::allocate_manure_to_land(
+    .toy_applied(),
+    list(crops = .toy_crops(), grass = grass_na2)
+  )
+  expect_equal(sum(res_na2$applied_n), 130, tolerance = 1e-12)
+  expect_equal(sum(res_na2$applied_n[res_na2$over_cap]), 2, tolerance = 1e-12)
+
+  # Duplicate grass keys that match no stream still trigger the join guard.
+  grass_unm <- dplyr::mutate(grass_dup, territory = "999")
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      list(crops = .toy_crops(), grass = grass_unm)
+    ),
+    class = "whep_absent_input"
+  )
+})
+
+test_that("fixed_ceiling rejects negative or non-finite crop and grass areas", {
+  crops_neg <- .toy_crops()
+  crops_neg$crop_area_ha <- c(-100, 800)
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      list(crops = crops_neg),
+      options = list(cap_method = "fixed_ceiling")
+    ),
+    class = "whep_manure_cap_invalid"
+  )
+
+  crops_na <- .toy_crops()
+  crops_na$crop_area_ha <- c(NA_real_, 800)
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      list(crops = crops_na),
+      options = list(cap_method = "fixed_ceiling")
+    ),
+    class = "whep_manure_cap_invalid"
+  )
+
+  crops_inf <- .toy_crops()
+  crops_inf$crop_area_ha <- c(Inf, 800)
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      list(crops = crops_inf),
+      options = list(cap_method = "fixed_ceiling")
+    ),
+    class = "whep_manure_cap_invalid"
+  )
+
+  grass_neg <- .toy_grass()
+  grass_neg$grass_area_ha <- -100
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      list(crops = .toy_crops(), grass = grass_neg),
+      options = list(cap_method = "fixed_ceiling")
+    ),
+    class = "whep_manure_cap_invalid"
+  )
+
+  grass_inf <- .toy_grass()
+  grass_inf$grass_area_ha <- Inf
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      list(crops = .toy_crops(), grass = grass_inf),
+      options = list(cap_method = "fixed_ceiling")
+    ),
+    class = "whep_manure_cap_invalid"
+  )
+
+  # Zero area remains valid and receives zero cropland allocation cleanly.
+  crops_z <- .toy_crops()
+  crops_z$crop_area_ha <- c(0, 800)
+  res_z <- whep::allocate_manure_to_land(
+    .toy_applied(),
+    list(crops = crops_z),
+    options = list(cap_method = "fixed_ceiling")
+  )
+  expect_equal(sum(res_z$applied_n), 130, tolerance = 1e-12)
+  expect_equal(
+    res_z$applied_n[res_z$land_use == "Cropland" & res_z$crop == "barley"],
+    0,
+    tolerance = 1e-12
+  )
+
+  # Invalid option scalars (negative / non-finite) also abort cleanly.
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      .toy_gridded(),
+      options = list(cap_method = "fixed_ceiling", fixed_ceiling_kg_ha = -170)
+    ),
+    "fixed_ceiling_kg_ha"
+  )
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      .toy_gridded(),
+      options = list(f_n_tolerance = -1)
+    ),
+    "f_n_tolerance"
+  )
+})
+
+test_that("non-finite crop_n_cap or grass_n_cap aborts instead of destroying cell mass", {
+  for (bad_val in c(NA_real_, NaN, Inf, -Inf)) {
+    crops_bad <- .toy_crops()
+    crops_bad$crop_n_cap <- c(50, bad_val)
+    expect_error(
+      whep::allocate_manure_to_land(
+        .toy_applied(),
+        list(crops = crops_bad)
+      ),
+      class = "whep_manure_cap_invalid"
+    )
+  }
+
+  # Overflow after multiplying finite cap by f_n_tolerance is also caught.
+  crops_ovf <- .toy_crops()
+  crops_ovf$crop_n_cap <- c(50, 1.6e308)
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      list(crops = crops_ovf),
+      options = list(f_n_tolerance = 1.2)
+    ),
+    class = "whep_manure_cap_invalid"
+  )
+
+  # Non-NA non-finite grass_n_cap (NaN, Inf, -Inf) aborts while NA_real_ stays 0.
+  for (bad_g in c(NaN, Inf, -Inf)) {
+    expect_error(
+      whep::allocate_manure_to_land(
+        .toy_applied(),
+        .toy_gridded(grass_cap = bad_g)
+      ),
+      class = "whep_manure_cap_invalid"
+    )
+  }
+})
+
+test_that("negative applied_n, applied_c, or applied_vs aborts instead of silent drop", {
+  neg_coll <- .toy_applied()
+  neg_coll$applied_n[1L] <- -10
+  expect_error(
+    whep::allocate_manure_to_land(neg_coll, .toy_gridded()),
+    class = "whep_manure_applied_negative"
+  )
+
+  neg_graz <- .toy_applied()
+  neg_graz$applied_n[2L] <- -5
+  expect_error(
+    whep::allocate_manure_to_land(neg_graz, .toy_gridded()),
+    class = "whep_manure_applied_negative"
+  )
+
+  neg_c <- .toy_applied()
+  neg_c$applied_c[1L] <- -1
+  expect_error(
+    whep::allocate_manure_to_land(neg_c, .toy_gridded()),
+    class = "whep_manure_applied_negative"
+  )
+
+  neg_vs <- .toy_applied()
+  neg_vs$applied_vs[3L] <- -0.5
+  expect_error(
+    whep::allocate_manure_to_land(neg_vs, .toy_gridded()),
+    class = "whep_manure_applied_negative"
+  )
+})

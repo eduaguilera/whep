@@ -354,6 +354,20 @@ summarize_manure_fates <- function(
       "Unknown {.arg disposal_method} {.val {opt$disposal_method}}. Use {.val {disp}}."
     )
   }
+  for (nm in c("f_n_tolerance", "fixed_ceiling_kg_ha")) {
+    val <- opt[[nm]]
+    if (
+      !is.numeric(val) ||
+        is.logical(val) ||
+        length(val) != 1L ||
+        !is.finite(val) ||
+        val < 0
+    ) {
+      cli::cli_abort(
+        "{.arg {nm}} must be a single finite non-negative number."
+      )
+    }
+  }
   if (identical(opt$disposal_method, "split_fates")) {
     opt$residual_fate_shares <- .check_residual_fate_shares(
       opt$residual_fate_shares
@@ -416,6 +430,14 @@ summarize_manure_fates <- function(
       "{.arg applied} has non-finite value{?s} in column{?s}:
        {.val {cols[bad]}}.",
       class = "whep_manure_applied_non_finite"
+    )
+  }
+  neg <- vapply(cols, \(col) any(applied[[col]] < 0), logical(1L))
+  if (any(neg)) {
+    cli::cli_abort(
+      "{.arg applied} has negative value{?s} in column{?s}:
+       {.val {cols[neg]}}.",
+      class = "whep_manure_applied_negative"
     )
   }
   invisible(NULL)
@@ -636,6 +658,7 @@ summarize_manure_fates <- function(
   if (is.null(crops)) {
     cli::cli_abort("{.arg gridded} must include a {.field crops} layer.")
   }
+  crops_in <- crops
   crops <- .ma_norm_sub(.ma_as_tibble(crops))
   weight_col <- if (opt$method == "crop_n_demand") {
     "crop_n_demand"
@@ -653,7 +676,7 @@ summarize_manure_fates <- function(
   cols$weight <- crops[[weight_col]]
   cols$cap_n <- cap_n
   out <- tibble::new_tibble(cols, nrow = nrow(crops))
-  whep_carry_access(out, crops)
+  whep_carry_access(out, crops_in)
 }
 
 # The allocation weight must be finite and non-negative (whep#1043).
@@ -702,6 +725,38 @@ summarize_manure_fates <- function(
   )
 }
 
+.check_cap_values <- function(
+  vals,
+  col,
+  layer,
+  allow_negative = FALSE,
+  allow_na = FALSE
+) {
+  non_fin <- if (allow_na) {
+    is.nan(vals) | is.infinite(vals)
+  } else {
+    !is.finite(vals)
+  }
+  bad_mask <- if (allow_negative) {
+    non_fin
+  } else {
+    non_fin | (!is.na(vals) & vals < 0)
+  }
+  if (!any(bad_mask)) {
+    return(invisible(NULL))
+  }
+  bad <- unique(vals[bad_mask])
+  shown <- utils::head(bad, 3L)
+  req <- if (allow_negative) "finite" else "finite and non-negative"
+  cli::cli_abort(
+    c(
+      "{.field {col}} in {.field {layer}} must be {req}.",
+      x = "{cli::qty(length(bad))}Rejected value{?s}: {.val {shown}}."
+    ),
+    class = "whep_manure_cap_invalid"
+  )
+}
+
 # Caps: fixed_ceiling = rate x area (the legal ceiling, no tolerance); the
 # uptake-based caps are the supplied potential/realised N x f_n_tolerance.
 .compute_crop_caps <- function(crops, opt) {
@@ -711,17 +766,24 @@ summarize_manure_fates <- function(
         "{.val fixed_ceiling} needs {.field crop_area_ha} in {.field crops}."
       )
     }
-    return(opt$fixed_ceiling_kg_ha / 1000 * crops$crop_area_ha)
+    area <- crops$crop_area_ha
+    .check_cap_values(area, "crop_area_ha", "crops")
+    cap_n <- opt$fixed_ceiling_kg_ha / 1000 * area
+    .check_cap_values(cap_n, "crop_area_ha", "crops")
+    return(cap_n)
   }
   if (!rlang::has_name(crops, "crop_n_cap")) {
     cli::cli_abort(
       "{.val {opt$cap_method}} needs a precomputed {.field crop_n_cap} in {.field crops}."
     )
   }
+  raw_cap <- crops$crop_n_cap
+  .check_cap_values(raw_cap, "crop_n_cap", "crops", allow_negative = TRUE)
   # A capacity can't be negative; the supplied crop_n_cap occasionally is,
   # from the underlying growth model's own edge cases.
-  cap_n <- crops$crop_n_cap * opt$f_n_tolerance
-  neg <- !is.na(cap_n) & cap_n < 0
+  cap_n <- raw_cap * opt$f_n_tolerance
+  .check_cap_values(cap_n, "crop_n_cap", "crops", allow_negative = TRUE)
+  neg <- cap_n < 0
   if (any(neg)) {
     cap_n[neg] <- 0
   }
@@ -732,6 +794,7 @@ summarize_manure_fates <- function(
   if (is.null(grass)) {
     return(NULL)
   }
+  grass_in <- grass
   grass <- .ma_norm_sub(.ma_as_tibble(grass))
   if (opt$cap_method == "fixed_ceiling") {
     if (!rlang::has_name(grass, "grass_area_ha")) {
@@ -739,16 +802,34 @@ summarize_manure_fates <- function(
         "{.val fixed_ceiling} needs {.field grass_area_ha} in {.field grass}."
       )
     }
-    grass_n_cap <- opt$fixed_ceiling_kg_ha / 1000 * grass$grass_area_ha
+    area <- grass$grass_area_ha
+    .check_cap_values(area, "grass_area_ha", "grass")
+    grass_n_cap <- opt$fixed_ceiling_kg_ha / 1000 * area
+    .check_cap_values(grass_n_cap, "grass_area_ha", "grass")
   } else {
     if (!rlang::has_name(grass, "grass_n_cap")) {
       cli::cli_abort(
         "{.val {opt$cap_method}} needs a precomputed {.field grass_n_cap} in {.field grass}."
       )
     }
+    raw_cap <- grass$grass_n_cap
+    .check_cap_values(
+      raw_cap,
+      "grass_n_cap",
+      "grass",
+      allow_negative = TRUE,
+      allow_na = TRUE
+    )
     # A capacity can't be negative; the supplied grass_n_cap occasionally is,
     # from the underlying growth model's own edge cases.
-    grass_n_cap <- grass$grass_n_cap * opt$f_n_tolerance
+    grass_n_cap <- raw_cap * opt$f_n_tolerance
+    .check_cap_values(
+      grass_n_cap,
+      "grass_n_cap",
+      "grass",
+      allow_negative = TRUE,
+      allow_na = TRUE
+    )
     neg <- !is.na(grass_n_cap) & grass_n_cap < 0
     if (any(neg)) {
       grass_n_cap[neg] <- 0
@@ -763,7 +844,7 @@ summarize_manure_fates <- function(
     ),
     nrow = nrow(grass)
   )
-  whep_carry_access(out, grass)
+  whep_carry_access(out, grass_in)
 }
 
 .ma_harmonize_key_pair <- function(x_vec, y_vec) {
@@ -937,37 +1018,38 @@ summarize_manure_fates <- function(
     all(is.na(grass_cap$sub_territory))
   )
   if (anyDuplicated(keys$o_dt) == 0L) {
-    g_pos <- keys$o_dt[keys$s_dt, on = keys$cols, which = TRUE]
-    joined_flag <- rep.int(NA_real_, n_cells)
-    matched <- !is.na(g_pos)
-    if (any(matched)) {
-      joined_flag[matched] <- 1
-    }
-    .check_grass_joined_vec(joined_flag, nrow(grass_cap))
-    grass_cap_n <- numeric(n_cells)
-    if (any(matched)) {
-      gc_vals <- grass_cap$grass_n_cap[g_pos[matched]]
-      gc_vals[is.na(gc_vals)] <- 0
-      grass_cap_n[matched] <- gc_vals
-    }
-    cid <- seq_len(n_cells)
+    g_keys <- keys$o_dt
+    g_caps <- grass_cap$grass_n_cap
   } else {
+    # Aggregate duplicate grassland keys before joining so each cell's leftover
+    # is matched at most once and mass conservation holds strictly.
     g_dt <- keys$o_dt
-    data.table::set(g_dt, j = ".gc", value = grass_cap$grass_n_cap)
-    data.table::set(g_dt, j = ".gf", value = rep.int(1, nrow(grass_cap)))
-    s_dt <- keys$s_dt
-    data.table::set(s_dt, j = ".cid", value = seq_len(n_cells))
-    j_dt <- g_dt[s_dt, on = keys$cols, allow.cartesian = TRUE]
-    .check_grass_joined_vec(j_dt$.gf, nrow(grass_cap))
-    cid <- j_dt$.cid
-    leftover_n <- leftover_n[cid]
-    grass_cap_n <- j_dt$.gc
-    grass_cap_n[is.na(grass_cap_n)] <- 0
+    by_cols <- keys$cols
+    gc_raw <- as.numeric(grass_cap$grass_n_cap)
+    gc_raw[is.na(gc_raw)] <- 0
+    data.table::set(g_dt, j = ".gc", value = gc_raw)
+    g_agg <- g_dt[, lapply(.SD, sum), by = by_cols, .SDcols = ".gc"]
+    g_caps <- g_agg[[".gc"]]
+    g_keys <- g_agg[, by_cols, with = FALSE]
+  }
+
+  g_pos <- g_keys[keys$s_dt, on = keys$cols, which = TRUE]
+  joined_flag <- rep.int(NA_real_, n_cells)
+  matched <- !is.na(g_pos)
+  if (any(matched)) {
+    joined_flag[matched] <- 1
+  }
+  .check_grass_joined_vec(joined_flag, nrow(grass_cap))
+  grass_cap_n <- numeric(n_cells)
+  if (any(matched)) {
+    gc_vals <- g_caps[g_pos[matched]]
+    gc_vals[is.na(gc_vals)] <- 0
+    grass_cap_n[matched] <- gc_vals
   }
 
   grass_alloc <- pmin(leftover_n, grass_cap_n)
   list(
-    cid = cid,
+    cid = seq_len(n_cells),
     grass_alloc = grass_alloc,
     residual = leftover_n - grass_alloc
   )
