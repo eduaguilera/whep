@@ -1150,3 +1150,79 @@ testthat::test_that("mocked benchmark scoring and calibrate_panel_sd clamping/va
   testthat::expect_error(whep::calibrate_panel_sd(synth_bm, level = 0))
   testthat::expect_error(whep::calibrate_panel_sd(synth_bm, min_cells = 0L))
 })
+
+testthat::test_that(".bm_method_options and benchmark_panel_model do not leak sd_scale across methods", {
+  cal_partial <- tibble::tribble(
+    ~method,      ~gap_position, ~scale_factor, ~rel_sd,
+    "ssm_local",  "interior",    2.5,           NA_real_,
+    "interp_log", "interior",    NA_real_,      0.35
+  )
+  cal_with_na <- dplyr::bind_rows(
+    cal_partial,
+    tibble::tibble(
+      method = NA_character_,
+      gap_position = "interior",
+      scale_factor = 3.9,
+      rel_sd = 0.99
+    )
+  )
+
+  opts_kal <- whep:::.bm_method_options(
+    list(sd_scale = cal_partial),
+    method = "kalman_llt",
+    level = 0.90
+  )
+  testthat::expect_identical(nrow(opts_kal$sd_scale), 0L)
+
+  opts_cl <- whep:::.bm_method_options(
+    list(sd_scale = cal_partial),
+    method = "carry_last",
+    level = 0.90
+  )
+  testthat::expect_identical(nrow(opts_cl$sd_scale), 0L)
+
+  opts_ssm <- whep:::.bm_method_options(
+    list(sd_scale = cal_with_na),
+    method = "ssm_local",
+    level = 0.90
+  )
+  testthat::expect_identical(nrow(opts_ssm$sd_scale), 1L)
+  testthat::expect_identical(opts_ssm$sd_scale$scale_factor, 2.5)
+
+  df <- bm_growth_panel(n_series = 4L, yrs = 2001:2020, rate = 0.04)
+  b_uncal <- whep::benchmark_panel_model(
+    df,
+    value,
+    .by = "polity_code",
+    methods = c("ssm_local", "kalman_llt", "carry_last"),
+    options = list(scenarios = "short_interior", short_len = 3L)
+  )
+  b_cal <- whep::benchmark_panel_model(
+    df,
+    value,
+    .by = "polity_code",
+    methods = c("ssm_local", "kalman_llt", "carry_last"),
+    options = list(
+      scenarios = "short_interior",
+      short_len = 3L,
+      model_options = list(sd_scale = cal_partial)
+    )
+  )
+
+  # ssm_local gets its exact 2.5x calibration
+  ssm_raw <- b_uncal$cell_errors[b_uncal$cell_errors$method == "ssm_local", ]
+  ssm_cal <- b_cal$cell_errors[b_cal$cell_errors$method == "ssm_local", ]
+  testthat::expect_equal(
+    ssm_cal$sd_log,
+    ssm_raw$sd_log * 2.5,
+    tolerance = 1e-12
+  )
+
+  # kalman_llt and carry_last are absent from cal_partial and stay uncalibrated
+  kal_raw <- b_uncal$cell_errors[b_uncal$cell_errors$method == "kalman_llt", ]
+  kal_cal <- b_cal$cell_errors[b_cal$cell_errors$method == "kalman_llt", ]
+  testthat::expect_equal(kal_cal$sd_log, kal_raw$sd_log, tolerance = 1e-12)
+
+  cl_cal <- b_cal$cell_errors[b_cal$cell_errors$method == "carry_last", ]
+  testthat::expect_true(all(is.na(cl_cal$sd_log)))
+})

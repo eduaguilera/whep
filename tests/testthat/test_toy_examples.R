@@ -246,7 +246,7 @@ testthat::test_that("create_n_nat_destiny example returns valid tibble", {
   result <- create_n_nat_destiny(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
-  testthat::expect_equal(nrow(result), 12)
+  testthat::expect_equal(nrow(result), 14)
   pointblank::expect_col_exists(
     result,
     columns = c(
@@ -261,6 +261,28 @@ testthat::test_that("create_n_nat_destiny example returns valid tibble", {
     )
   )
   pointblank::expect_col_vals_not_null(result, "mg_n")
+
+  semi_in <- result[result$destiny == "semi_natural_agroecosystems", ]
+  semi_out <- result[result$origin == "semi_natural_agroecosystems", ]
+  testthat::expect_gte(length(unique(semi_in$year)), 2L)
+  testthat::expect_gte(length(unique(semi_out$year)), 2L)
+})
+
+testthat::test_that("plot_input_output semi-natural example builds with zero ggplot2 warnings", {
+  testthat::skip_if_not_installed("ggplot2")
+  p_semi <- whep::plot_input_output(
+    system = "semi_natural_agroecosystems",
+    example = TRUE
+  )
+  built <- testthat::expect_no_warning(ggplot2::ggplot_build(p_semi))
+  testthat::expect_gt(nrow(built$data[[1L]]), 0L)
+  testthat::expect_gte(length(unique(built$data[[1L]]$group)), 2L)
+
+  testthat::skip_if_not_installed("patchwork")
+  p_land <- whep::plot_input_output_land_panel(example = TRUE)
+  testthat::expect_no_warning(patchwork::patchworkGrob(p_land))
+  p_four <- whep::plot_input_output_four_panel(example = TRUE)
+  testthat::expect_no_warning(patchwork::patchworkGrob(p_four))
 })
 
 testthat::test_that("create_n_soil_inputs example returns valid tibble", {
