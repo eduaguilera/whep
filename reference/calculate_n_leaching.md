@@ -80,6 +80,7 @@ calculate_n_leaching(
   none_class = c("retention", "waterlogged"),
   carry_over_by = NULL,
   initial_pool = c("steady_state", "zero"),
+  initial_retained_pool = NULL,
   example = FALSE
 )
 ```
@@ -151,6 +152,16 @@ The transport sources are cited under Details.
   The nitrate a key's first year of `"meisinger_drainage"` starts with:
   `"steady_state"` (default), the pool of that year's fluxes repeated,
   or `"zero"`.
+
+- initial_retained_pool:
+
+  Optional tibble giving the carried-in nitrate pool from a previous
+  year for `"meisinger_drainage"`, keyed by `carry_over_by` with either
+  `retained_profile_n_t` (preferred when both are present) or
+  `retained_carried_in_n_t`. Matching keys start from that pool (stamped
+  `carried_pool`) instead of `initial_pool`, while keys absent from
+  `initial_retained_pool` initialize from `initial_pool`. Defaults to
+  `NULL`.
 
 - example:
 
@@ -262,13 +273,18 @@ in a one-year run under a transport other than `"swat_uniform"` it
 leaches `1 - r` times what the steady state does. A key whose first year
 does not drain has no finite steady state and starts at 0 (field
 `initial_vadose_zero`) under either. Later rows carry the field
-`carried_pool`. A key absent from a year of the run keeps its pool on
-the key: the pool is neither moved to another key nor dropped, and
-re-enters when the key reappears. The row whose pool waits that way, the
-key's last row before a run year it lacks, carries the field
-`pool_held_absent_key`. Over a run, the sum of `n_surplus_t` equals the
-sums of `no3_n_t` and `denitrification_n_t`, plus each key's last
-`retained_profile_n_t`, minus each key's first
+`carried_pool`. When `initial_retained_pool` is supplied, each matching
+`carry_over_by` key starts its first year of this call from that
+carried-in pool (including zero-drainage deep vadose storage, which
+stays stored until a later year drains) and carries the field
+`carried_pool`, while keys absent from `initial_retained_pool`
+initialize from `initial_pool` as usual. A key absent from a year of the
+run keeps its pool on the key: the pool is neither moved to another key
+nor dropped, and re-enters when the key reappears. The row whose pool
+waits that way, the key's last row before a run year it lacks, carries
+the field `pool_held_absent_key`. Over a run, the sum of `n_surplus_t`
+equals the sums of `no3_n_t` and `denitrification_n_t`, plus each key's
+last `retained_profile_n_t`, minus each key's first
 `retained_carried_in_n_t`. Without `carry_over_by` every row is its own
 key's first and only year.
 
@@ -436,6 +452,11 @@ runoff above a non-negative surplus, leaving a budget of 0), joined with
 
 - `whep_leaching_carry_key`: `carry_over_by` names an absent column, `x`
   has no `year`, or a key occurs twice in one year.
+
+- `whep_leaching_initial_pool`: `initial_retained_pool` is not a data
+  frame, is passed without `carry_over_by`, lacks a key or pool column,
+  holds duplicate keys, or carries a non-numeric, non-finite or negative
+  pool value.
 
 For `method = "image_gnm"`:
 

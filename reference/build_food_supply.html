@@ -347,7 +347,8 @@ gaps: 351 is the aggregate whose members carry population separately, and
     <div class="sourceCode"><pre class="sourceCode r"><code><span><span class="fu">build_food_supply</span><span class="op">(</span></span>
 <span>  method <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"whep_native"</span>, <span class="st">"faostat_fbs"</span><span class="op">)</span>,</span>
 <span>  data <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="op">)</span>,</span>
-<span>  protein_basis <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"edible_portion"</span>, <span class="st">"whole_commodity"</span>, <span class="st">"product_nitrogen"</span><span class="op">)</span>,</span>
+<span>  protein_basis <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"edible_portion"</span>, <span class="st">"whole_commodity"</span>, <span class="st">"product_nitrogen"</span>,</span>
+<span>    <span class="st">"fbs_polity"</span><span class="op">)</span>,</span>
 <span>  basket <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"fao_composition"</span>, <span class="st">"representative_species"</span><span class="op">)</span>,</span>
 <span>  non_fbs <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"keep"</span>, <span class="st">"exclude"</span><span class="op">)</span>,</span>
 <span>  example <span class="op">=</span> <span class="cn">FALSE</span></span>
@@ -379,7 +380,12 @@ any <code>(year, polity_code)</code> table such as <code><a href="read_fbs_popul
 <code>build_food_supply(method = "faostat_fbs")</code> works directly). When
 <code>fbs_coverage</code> is supplied, every polity-year is stamped <code>"fbs_anchored"</code>
 or <code>"whep_assembled"</code> in <code>food_balance_source</code>; when absent, it is stamped
-<code>"unknown"</code> (#1563). For <code>"faostat_fbs"</code>:
+<code>"unknown"</code> (#1563). For <code>protein_basis = "fbs_polity"</code>, optional
+<code>fbs_protein_density</code> supplies per-<code>(year, polity_code, item_cbs_code)</code>
+implied densities (<code>protein_g_kg_fm</code>, g protein per kg fresh matter; legacy
+<code>area_code</code> resolves year-aware at Boundary 1); otherwise densities are
+built via <code><a href="build_fbs_protein_density.html">build_fbs_protein_density()</a></code> from <code>fbs_old</code>/<code>fbs_new</code> or the
+FAOSTAT FBS pins. For <code>"faostat_fbs"</code>:
 <code>fbs_supply</code> (<code>year</code>, <code>polity_code</code>, <code>protein_g_cap_day</code>,
 <code>energy_kcal_cap_day</code>, <code>population</code>) is returned on native <code>polity_code</code> if
 supplied; otherwise <code>fbs_old</code> and/or <code>fbs_new</code>, the raw pins in their own
@@ -388,21 +394,30 @@ long FAOSTAT layout (<code>Area Code</code>, <code>Item Code</code>, <code>Eleme
 
 
 <dt id="arg-protein-basis">protein_basis<a class="anchor" aria-label="anchor" href="#arg-protein-basis"></a></dt>
-<dd><p>How the inedible fraction is treated when converting
-nitrogen density to protein, for <code>"whep_native"</code> only:
-<code>"edible_portion"</code> (default) scales the nitrogen density by
+<dd><p>Protein density basis for <code>"whep_native"</code> only:
+<code>"edible_portion"</code> (default) scales the world food-composition nitrogen
+density (<code>biomass_coefs$N_kgN_kgFM</code>, falling back to product nitrogen) by
 <code>Edible_portion</code>, which is correct when <code>food_t</code> is commodity mass while
-the density applies to the edible part, and agrees best with FAOSTAT FBS;
+the density applies to the edible part;
 <code>"whole_commodity"</code> applies no edible scaling, the behaviour before this
 argument existed, kept for continuity and sensitivity analysis;
 <code>"product_nitrogen"</code> uses the agronomic <code>Product_kgN_kgDM</code> for both the
 edible and inedible fractions, scaled by <code>Edible_portion</code>, ignoring
-<code>N_kgN_kgFM</code>. A missing <code>Edible_portion</code> counts as 1.</p></dd>
+<code>N_kgN_kgFM</code>;
+<code>"fbs_polity"</code> (#1593) uses per-<code>(year, polity_code, item_cbs_code)</code>
+implied densities from FAOSTAT Food Balance Sheets (via
+<code>data$fbs_protein_density</code> or <code><a href="build_fbs_protein_density.html">build_fbs_protein_density()</a></code>), falling back
+to the <code>"edible_portion"</code> world density only for polity-item rows absent
+from FBS and recording the FBS-sourced protein share in
+<code>fbs_protein_density_share</code>. Aborts with class <code>whep_absent_input</code> if an
+explicitly supplied <code>data$fbs_protein_density</code> matches zero rows of a
+non-empty <code>data$cbs_food</code>. A missing <code>Edible_portion</code> counts as 1.</p></dd>
 
 
 <dt id="arg-basket">basket<a class="anchor" aria-label="anchor" href="#arg-basket"></a></dt>
 <dd><p>Protein density of multi-species FBS items, for
-<code>"whep_native"</code> with <code>protein_basis = "edible_portion"</code> only:
+<code>"whep_native"</code> with <code>protein_basis = "edible_portion"</code> (and the world
+fallback under <code>"fbs_polity"</code>) only:
 <code>"fao_composition"</code> (default) weights FAO's FBS food-composition factors
 per species by world production (today FBS 2551 <code>Nuts and products</code>);
 <code>"representative_species"</code> uses the one <code>biomass_coefs</code> row that
@@ -433,8 +448,11 @@ Defaults to <code>FALSE</code>.</p></dd>
 distinct matched food items with positive <code>food_t</code> for <code>"whep_native"</code>,
 <code>NA_integer_</code> for <code>"faostat_fbs"</code>), <code>food_balance_source</code>
 (<code>"fbs_anchored"</code>, <code>"whep_assembled"</code>, or <code>"unknown"</code>),
-<code>method_food_supply</code>, <code>method_protein_basis</code> and <code>method_basket</code> (both
-<code>NA</code> for <code>"faostat_fbs"</code>), plus the polity columns below.</p>
+<code>fbs_protein_density_share</code> (numeric share in <code>[0, 1]</code> of polity-year food
+protein sourced from per-polity FBS densities under
+<code>protein_basis = "fbs_polity"</code>, <code>NA_real_</code> otherwise or when total protein
+is zero), <code>method_food_supply</code>, <code>method_protein_basis</code> and <code>method_basket</code>
+(both <code>NA</code> for <code>"faostat_fbs"</code>), plus the polity columns below.</p>
     </div>
     <div class="section level2">
     <h2 id="polity-columns">Polity columns<a class="anchor" aria-label="anchor" href="#polity-columns"></a></h2>
@@ -478,15 +496,16 @@ column.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">build_food_supply</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 3 × 13</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 3 × 14</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>    year polity_code   reporting_polity_code reporting_polity_name</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>010 AUS-1901-2025 AUS-1901-2025         Australia            </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  <span style="text-decoration: underline;">2</span>010 CMR-1961-2025 CMR-1961-2025         Cameroon             </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span>  <span style="text-decoration: underline;">2</span>011 AUS-1901-2025 AUS-1901-2025         Australia            </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 9 more variables: reporting_polity_has_geometry &lt;lgl&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 10 more variables: reporting_polity_has_geometry &lt;lgl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   protein_g_cap_day &lt;dbl&gt;, energy_kcal_cap_day &lt;dbl&gt;, population &lt;dbl&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   food_item_count &lt;int&gt;, food_balance_source &lt;chr&gt;, method_food_supply &lt;chr&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   food_item_count &lt;int&gt;, food_balance_source &lt;chr&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   fbs_protein_density_share &lt;dbl&gt;, method_food_supply &lt;chr&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_protein_basis &lt;chr&gt;, method_basket &lt;chr&gt;</span></span>
 </code></pre></div>
     </div>

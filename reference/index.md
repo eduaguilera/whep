@@ -548,6 +548,8 @@ embodied-nitrogen trade footprint extension.
   : Build the pathway-mode critical-nitrogen boundary exceedance.
 - [`build_food_supply()`](https://eduaguilera.github.io/whep/reference/build_food_supply.md)
   : Build per-capita food supply for the nourishment axis.
+- [`build_fbs_protein_density()`](https://eduaguilera.github.io/whep/reference/build_fbs_protein_density.md)
+  : Build per-polity implied food protein density from FAOSTAT FBS.
 - [`build_protein_requirement()`](https://eduaguilera.github.io/whep/reference/build_protein_requirement.md)
   : Build the population protein requirement.
 - [`read_habitual_cv()`](https://eduaguilera.github.io/whep/reference/read_habitual_cv.md)
@@ -1205,6 +1207,8 @@ diagnostics.
   : Check the commodity balance sheet supply-use identity.
 - [`diagnose_fbs_trade_mechanisms()`](https://eduaguilera.github.io/whep/reference/diagnose_fbs_trade_mechanisms.md)
   : Diagnose mechanisms behind FBS global trade imbalances
+- [`diagnose_tobacco_manufacturing()`](https://eduaguilera.github.io/whep/reference/diagnose_tobacco_manufacturing.md)
+  : Diagnose tobacco leaf-to-product double-counting
 - [`check_series_jumps()`](https://eduaguilera.github.io/whep/reference/check_series_jumps.md)
   : Flag implausible year-on-year jumps in a time series.
 - [`check_keys_complete()`](https://eduaguilera.github.io/whep/reference/check_keys_complete.md)

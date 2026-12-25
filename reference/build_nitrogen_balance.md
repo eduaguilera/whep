@@ -243,6 +243,16 @@ build_nitrogen_balance(
     aligned vector only fits with `methods$regime = "none"`; otherwise
     supply drainage as a column of `n_balance_leaching_drivers`.
 
+  - `initial_retained_pool`: optional tibble carrying the
+    end-of-previous-year retained nitrate pool into
+    `"meisinger_drainage"`, keyed by the balance key without `year` plus
+    `fert_type` (the shape attached as `attr(balance, "retained_pool")`
+    by a prior `"meisinger_drainage"` call) and `retained_profile_n_t`
+    (or `retained_carried_in_n_t`). Forwarded to
+    [`calculate_n_leaching()`](https://eduaguilera.github.io/whep/reference/calculate_n_leaching.md)
+    so a sequence of single-year calls matches a single multi-year call.
+    Ignored under other leaching methods.
+
 - gwp:
 
   100-year global warming potential standard for N2O, `"ar6"` (default),
@@ -313,7 +323,12 @@ columns below. When the supplied `n_inputs` carry them, the
 [`build_n_inputs()`](https://eduaguilera.github.io/whep/reference/build_n_inputs.md)
 are carried through as well, so a balance names the input conventions
 that produced it. Gains `reporting_polity_out_of_span` when
-`polity_validity = "flag"`.
+`polity_validity = "flag"`. Under
+`methods$leaching = "meisinger_drainage"`, the returned tibble carries a
+`retained_pool` attribute holding the end-of-run per-part
+`retained_profile_n_t` state keyed by the balance key without `year` and
+`fert_type`, ready to pass as `data$initial_retained_pool` into the next
+year.
 
 ## Details
 

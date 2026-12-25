@@ -331,14 +331,15 @@ build_sjos_nitrogen(example = TRUE)
 #> #   within_water_kgn_ha <dbl>, exceedance_water_n_t <dbl>, …
 #> 
 #> $nourishment
-#> # A tibble: 2 × 16
+#> # A tibble: 2 × 17
 #>    year polity_code   reporting_polity_code reporting_polity_name
 #>   <int> <chr>         <chr>                 <chr>                
 #> 1  2010 ARM-1991-2025 ARM-1991-2025         Armenia              
 #> 2  2010 AFG-1919-2025 AFG-1919-2025         Afghanistan          
-#> # ℹ 12 more variables: reporting_polity_has_geometry <lgl>,
+#> # ℹ 13 more variables: reporting_polity_has_geometry <lgl>,
 #> #   protein_g_cap_day <dbl>, energy_kcal_cap_day <dbl>, population <dbl>,
-#> #   food_item_count <int>, food_balance_source <chr>, method_food_supply <chr>,
+#> #   food_item_count <int>, food_balance_source <chr>,
+#> #   fbs_protein_density_share <dbl>, method_food_supply <chr>,
 #> #   method_protein_basis <chr>, method_basket <chr>, value_norm <dbl>,
 #> #   nourish <chr>, method_population <chr>
 #> 

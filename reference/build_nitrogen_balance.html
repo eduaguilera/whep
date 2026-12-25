@@ -248,6 +248,13 @@ as a <code>drainage_mm</code> column via <code>n_balance_leaching_drivers</code>
 resolution the rainfed/irrigated split doubles the rows, so an aligned
 vector only fits with <code>methods$regime = "none"</code>; otherwise supply
 drainage as a column of <code>n_balance_leaching_drivers</code>.</p></li>
+<li><p><code>initial_retained_pool</code>: optional tibble carrying the end-of-previous-year
+retained nitrate pool into <code>"meisinger_drainage"</code>, keyed by the balance
+key without <code>year</code> plus <code>fert_type</code> (the shape attached as
+<code>attr(balance, "retained_pool")</code> by a prior <code>"meisinger_drainage"</code>
+call) and <code>retained_profile_n_t</code> (or <code>retained_carried_in_n_t</code>).
+Forwarded to <code><a href="calculate_n_leaching.html">calculate_n_leaching()</a></code> so a sequence of single-year calls
+matches a single multi-year call. Ignored under other leaching methods.</p></li>
 </ul></dd>
 
 
@@ -321,7 +328,12 @@ supplied <code>n_inputs</code> carry them, the
 <code>method_unattributed</code> stamps from
 <code><a href="build_n_inputs.html">build_n_inputs()</a></code> are carried through as well, so a balance names the
 input conventions that produced it. Gains
-<code>reporting_polity_out_of_span</code> when <code>polity_validity = "flag"</code>.</p>
+<code>reporting_polity_out_of_span</code> when <code>polity_validity = "flag"</code>. Under
+<code>methods$leaching = "meisinger_drainage"</code>, the returned tibble carries a
+<code>retained_pool</code> attribute holding the end-of-run per-part
+<code>retained_profile_n_t</code> state keyed by the balance key without <code>year</code> and
+<code>fert_type</code>, ready to pass as <code>data$initial_retained_pool</code> into the next
+year.</p>
     </div>
     <div class="section level2">
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>

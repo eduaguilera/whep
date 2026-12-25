@@ -120,7 +120,8 @@ carry population separately, and 151 `Netherlands Antilles` is \#787.
 build_food_supply(
   method = c("whep_native", "faostat_fbs"),
   data = list(),
-  protein_basis = c("edible_portion", "whole_commodity", "product_nitrogen"),
+  protein_basis = c("edible_portion", "whole_commodity", "product_nitrogen",
+    "fbs_polity"),
   basket = c("fao_composition", "representative_species"),
   non_fbs = c("keep", "exclude"),
   example = FALSE
@@ -156,7 +157,13 @@ build_food_supply(
   or `build_food_supply(method = "faostat_fbs")` works directly). When
   `fbs_coverage` is supplied, every polity-year is stamped
   `"fbs_anchored"` or `"whep_assembled"` in `food_balance_source`; when
-  absent, it is stamped `"unknown"` (#1563). For `"faostat_fbs"`:
+  absent, it is stamped `"unknown"` (#1563). For
+  `protein_basis = "fbs_polity"`, optional `fbs_protein_density`
+  supplies per-`(year, polity_code, item_cbs_code)` implied densities
+  (`protein_g_kg_fm`, g protein per kg fresh matter; legacy `area_code`
+  resolves year-aware at Boundary 1); otherwise densities are built via
+  [`build_fbs_protein_density()`](https://eduaguilera.github.io/whep/reference/build_fbs_protein_density.md)
+  from `fbs_old`/`fbs_new` or the FAOSTAT FBS pins. For `"faostat_fbs"`:
   `fbs_supply` (`year`, `polity_code`, `protein_g_cap_day`,
   `energy_kcal_cap_day`, `population`) is returned on native
   `polity_code` if supplied; otherwise `fbs_old` and/or `fbs_new`, the
@@ -167,24 +174,34 @@ build_food_supply(
 
 - protein_basis:
 
-  How the inedible fraction is treated when converting nitrogen density
-  to protein, for `"whep_native"` only: `"edible_portion"` (default)
-  scales the nitrogen density by `Edible_portion`, which is correct when
-  `food_t` is commodity mass while the density applies to the edible
-  part, and agrees best with FAOSTAT FBS; `"whole_commodity"` applies no
-  edible scaling, the behaviour before this argument existed, kept for
-  continuity and sensitivity analysis; `"product_nitrogen"` uses the
-  agronomic `Product_kgN_kgDM` for both the edible and inedible
-  fractions, scaled by `Edible_portion`, ignoring `N_kgN_kgFM`. A
-  missing `Edible_portion` counts as 1.
+  Protein density basis for `"whep_native"` only: `"edible_portion"`
+  (default) scales the world food-composition nitrogen density
+  (`biomass_coefs$N_kgN_kgFM`, falling back to product nitrogen) by
+  `Edible_portion`, which is correct when `food_t` is commodity mass
+  while the density applies to the edible part; `"whole_commodity"`
+  applies no edible scaling, the behaviour before this argument existed,
+  kept for continuity and sensitivity analysis; `"product_nitrogen"`
+  uses the agronomic `Product_kgN_kgDM` for both the edible and inedible
+  fractions, scaled by `Edible_portion`, ignoring `N_kgN_kgFM`;
+  `"fbs_polity"` (#1593) uses per-`(year, polity_code, item_cbs_code)`
+  implied densities from FAOSTAT Food Balance Sheets (via
+  `data$fbs_protein_density` or
+  [`build_fbs_protein_density()`](https://eduaguilera.github.io/whep/reference/build_fbs_protein_density.md)),
+  falling back to the `"edible_portion"` world density only for
+  polity-item rows absent from FBS and recording the FBS-sourced protein
+  share in `fbs_protein_density_share`. Aborts with class
+  `whep_absent_input` if an explicitly supplied
+  `data$fbs_protein_density` matches zero rows of a non-empty
+  `data$cbs_food`. A missing `Edible_portion` counts as 1.
 
 - basket:
 
   Protein density of multi-species FBS items, for `"whep_native"` with
-  `protein_basis = "edible_portion"` only: `"fao_composition"` (default)
-  weights FAO's FBS food-composition factors per species by world
-  production (today FBS 2551 `Nuts and products`);
-  `"representative_species"` uses the one `biomass_coefs` row that
+  `protein_basis = "edible_portion"` (and the world fallback under
+  `"fbs_polity"`) only: `"fao_composition"` (default) weights FAO's FBS
+  food-composition factors per species by world production (today FBS
+  2551 `Nuts and products`); `"representative_species"` uses the one
+  `biomass_coefs` row that
   [items_full](https://eduaguilera.github.io/whep/reference/items_full.md)
   bridges the item to.
 
@@ -212,8 +229,12 @@ A tibble keyed by `year`, `polity_code` with `protein_g_cap_day`,
 distinct matched food items with positive `food_t` for `"whep_native"`,
 `NA_integer_` for `"faostat_fbs"`), `food_balance_source`
 (`"fbs_anchored"`, `"whep_assembled"`, or `"unknown"`),
-`method_food_supply`, `method_protein_basis` and `method_basket` (both
-`NA` for `"faostat_fbs"`), plus the polity columns below.
+`fbs_protein_density_share` (numeric share in `[0, 1]` of polity-year
+food protein sourced from per-polity FBS densities under
+`protein_basis = "fbs_polity"`, `NA_real_` otherwise or when total
+protein is zero), `method_food_supply`, `method_protein_basis` and
+`method_basket` (both `NA` for `"faostat_fbs"`), plus the polity columns
+below.
 
 ## Polity columns
 
@@ -270,14 +291,15 @@ extra column.
 
 ``` r
 build_food_supply(example = TRUE)
-#> # A tibble: 3 × 13
+#> # A tibble: 3 × 14
 #>    year polity_code   reporting_polity_code reporting_polity_name
 #>   <int> <chr>         <chr>                 <chr>                
 #> 1  2010 AUS-1901-2025 AUS-1901-2025         Australia            
 #> 2  2010 CMR-1961-2025 CMR-1961-2025         Cameroon             
 #> 3  2011 AUS-1901-2025 AUS-1901-2025         Australia            
-#> # ℹ 9 more variables: reporting_polity_has_geometry <lgl>,
+#> # ℹ 10 more variables: reporting_polity_has_geometry <lgl>,
 #> #   protein_g_cap_day <dbl>, energy_kcal_cap_day <dbl>, population <dbl>,
-#> #   food_item_count <int>, food_balance_source <chr>, method_food_supply <chr>,
+#> #   food_item_count <int>, food_balance_source <chr>,
+#> #   fbs_protein_density_share <dbl>, method_food_supply <chr>,
 #> #   method_protein_basis <chr>, method_basket <chr>
 ```

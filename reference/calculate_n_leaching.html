@@ -229,6 +229,7 @@ and every row without it <code>retained_profile_n_t = max(n_surplus_t, 0)</code>
 <span>  none_class <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"retention"</span>, <span class="st">"waterlogged"</span><span class="op">)</span>,</span>
 <span>  carry_over_by <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  initial_pool <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"steady_state"</span>, <span class="st">"zero"</span><span class="op">)</span>,</span>
+<span>  initial_retained_pool <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  example <span class="op">=</span> <span class="cn">FALSE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
@@ -303,6 +304,16 @@ each row as a single year.</p></dd>
 <dd><p>The nitrate a key's first year of <code>"meisinger_drainage"</code>
 starts with: <code>"steady_state"</code> (default), the pool of that year's fluxes
 repeated, or <code>"zero"</code>.</p></dd>
+
+
+<dt id="arg-initial-retained-pool">initial_retained_pool<a class="anchor" aria-label="anchor" href="#arg-initial-retained-pool"></a></dt>
+<dd><p>Optional tibble giving the carried-in nitrate
+pool from a previous year for <code>"meisinger_drainage"</code>, keyed by
+<code>carry_over_by</code> with either <code>retained_profile_n_t</code> (preferred when both
+are present) or <code>retained_carried_in_n_t</code>. Matching keys start from that
+pool (stamped <code>carried_pool</code>) instead of <code>initial_pool</code>, while keys
+absent from <code>initial_retained_pool</code> initialize from <code>initial_pool</code>.
+Defaults to <code>NULL</code>.</p></dd>
 
 
 <dt id="arg-example">example<a class="anchor" aria-label="anchor" href="#arg-example"></a></dt>
@@ -415,7 +426,12 @@ transport other than <code>"swat_uniform"</code> it leaches <code>1 - r</code> t
 steady state does. A key whose first year does not
 drain has no finite steady state and starts at 0 (field
 <code>initial_vadose_zero</code>) under either. Later rows carry the field
-<code>carried_pool</code>. A key absent from a year of the run keeps its pool on the
+<code>carried_pool</code>. When <code>initial_retained_pool</code> is supplied, each matching
+<code>carry_over_by</code> key starts its first year of this call from that carried-in
+pool (including zero-drainage deep vadose storage, which stays stored until
+a later year drains) and carries the field <code>carried_pool</code>, while keys absent
+from <code>initial_retained_pool</code> initialize from <code>initial_pool</code> as usual. A key
+absent from a year of the run keeps its pool on the
 key: the pool is neither moved to another key nor dropped, and re-enters
 when the key reappears. The row whose pool waits that way, the key's last
 row before a run year it lacks, carries the field <code>pool_held_absent_key</code>.
@@ -566,6 +582,10 @@ column the transport reads is absent or holds a missing value, or
 or field capacity outside (0, 1], or a drainage at or below -0.1 mm.</p></li>
 <li><p><code>whep_leaching_carry_key</code>: <code>carry_over_by</code> names an absent column, <code>x</code>
 has no <code>year</code>, or a key occurs twice in one year.</p></li>
+<li><p><code>whep_leaching_initial_pool</code>: <code>initial_retained_pool</code> is not a data frame,
+is passed without <code>carry_over_by</code>, lacks a key or pool column, holds
+duplicate keys, or carries a non-numeric, non-finite or negative pool
+value.</p></li>
 </ul><p>For <code>method = "image_gnm"</code>:</p><ul><li><p><code>whep_missing_leaching_driver</code> (also <code>whep_absent_input</code>): a column it
 reads, <code>runoff_mm</code> among them, is absent or holds a missing value.</p></li>
 <li><p><code>whep_leaching_driver_value</code>: a field capacity outside (0, 1], a
