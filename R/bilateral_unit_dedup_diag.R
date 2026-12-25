@@ -124,10 +124,14 @@ diagnose_bilateral_unit_dedup <- function(
   cbs_prep <- if (is.null(cbs)) NULL else .bud_prepare_cbs(cbs)
 
   if (nrow(clean_by_unit) == 0L) {
-    return(.bud_empty_result(
-      n_rows_input = nrow(btd),
-      has_cbs = !is.null(cbs_prep),
-      seed_method = seed_method
+    return(.bud_carry_all(
+      .bud_empty_result(
+        n_rows_input = nrow(btd),
+        has_cbs = !is.null(cbs_prep),
+        seed_method = seed_method
+      ),
+      btd,
+      cbs
     ))
   }
 
@@ -156,11 +160,15 @@ diagnose_bilateral_unit_dedup <- function(
     seed_method = seed_method
   )
 
-  list(
-    by_year_item_unit = by_yiu,
-    by_unit = by_unit,
-    ipf_shifts = ipf_shifts,
-    summary = summary_tbl
+  .bud_carry_all(
+    list(
+      by_year_item_unit = by_yiu,
+      by_unit = by_unit,
+      ipf_shifts = ipf_shifts,
+      summary = summary_tbl
+    ),
+    btd,
+    cbs
   )
 }
 
@@ -485,9 +493,19 @@ diagnose_bilateral_unit_dedup <- function(
 
   max_diff <- max(diff_mat)
   l1_diff <- sum(diff_mat)
-  rel_l1 <- if (tot_uni > 0) l1_diff / tot_uni else 0
-  tvd <- .bud_partner_tvd(m_leg, m_uni)
-  shifted <- (!has_leg && has_uni) || (!is.na(tvd) && tvd > 1e-12)
+  rel_l1 <- if (tot_uni > 0) {
+    l1_diff / tot_uni
+  } else if (tot_leg > 0) {
+    l1_diff / tot_leg
+  } else {
+    0
+  }
+  tvd <- if (has_leg && !has_uni) {
+    .bud_partner_tvd(NULL, m_leg)
+  } else {
+    .bud_partner_tvd(m_leg, m_uni)
+  }
+  shifted <- xor(has_leg, has_uni) || (!is.na(tvd) && tvd > 1e-12)
 
   tibble::tibble(
     year = as.integer(yr),
@@ -669,5 +687,12 @@ diagnose_bilateral_unit_dedup <- function(
     by_unit = by_unit,
     ipf_shifts = ipf_shifts,
     summary = summary_tbl
+  )
+}
+
+.bud_carry_all <- function(result, btd, cbs) {
+  purrr::map(
+    result,
+    \(tbl) whep_carry_access(tbl, btd, cbs)
   )
 }

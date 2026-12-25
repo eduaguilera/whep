@@ -859,3 +859,172 @@ testthat::test_that("diagnose_bilateral_unit_dedup preserves caller data.tables 
     class = "whep_bud_missing_cols"
   )
 })
+
+testthat::test_that("diagnose_bilateral_unit_dedup carries restricted provenance across all tables including empty returns", {
+  raw <- .bud_test_raw_btd()
+  cbs <- .bud_test_cbs_2016()
+
+  # Public inputs stay unmarked across all four returned tables.
+  d_pub <- whep::diagnose_bilateral_unit_dedup(raw, cbs)
+  testthat::expect_equal(whep::whep_data_access(d_pub), "unknown")
+  for (el in d_pub) {
+    testthat::expect_equal(whep::whep_data_access(el), "unknown")
+    testthat::expect_false(inherits(el, "whep_restricted_tbl"))
+  }
+
+  # Restricted btd propagates onto all four tables (including ipf_shifts & summary).
+  r_raw <- whep::whep_carry_access(
+    dplyr::mutate(raw, data_access = "restricted")
+  )
+  d_res_btd <- whep::diagnose_bilateral_unit_dedup(r_raw, cbs)
+  testthat::expect_equal(whep::whep_data_access(d_res_btd), "restricted")
+  for (el in d_res_btd) {
+    testthat::expect_equal(whep::whep_data_access(el), "restricted")
+    testthat::expect_s3_class(el, "whep_restricted_tbl")
+  }
+
+  # Restricted cbs with public btd propagates onto all four tables.
+  r_cbs <- whep::whep_carry_access(
+    dplyr::mutate(cbs, data_access = "restricted")
+  )
+  d_res_cbs <- whep::diagnose_bilateral_unit_dedup(raw, r_cbs)
+  testthat::expect_equal(whep::whep_data_access(d_res_cbs), "restricted")
+  for (el in d_res_cbs) {
+    testthat::expect_equal(whep::whep_data_access(el), "restricted")
+    testthat::expect_s3_class(el, "whep_restricted_tbl")
+  }
+
+  # Restricted empty btd (0 rows) carries provenance onto all four empty tables.
+  r_empty <- whep::whep_carry_access(raw[0L, ], r_raw)
+  d_res_empty <- whep::diagnose_bilateral_unit_dedup(r_empty, cbs)
+  testthat::expect_equal(whep::whep_data_access(d_res_empty), "restricted")
+  for (el in d_res_empty) {
+    testthat::expect_equal(whep::whep_data_access(el), "restricted")
+    testthat::expect_s3_class(el, "whep_restricted_tbl")
+  }
+
+  # Restricted non-empty btd that cleans to 0 rows carries provenance too.
+  raw_na <- whep::whep_carry_access(
+    tibble::tribble(
+      ~year, ~area_code,  ~area_code_partner, ~element, ~item_cbs_code, ~unit,   ~value,
+      2016L, NA_integer_, 79L,                "export", 1053L,          "heads", 100
+    ),
+    r_raw
+  )
+  d_res_clean0 <- suppressWarnings(
+    whep::diagnose_bilateral_unit_dedup(raw_na)
+  )
+  for (el in d_res_clean0) {
+    testthat::expect_equal(whep::whep_data_access(el), "restricted")
+    testthat::expect_s3_class(el, "whep_restricted_tbl")
+  }
+})
+
+testthat::test_that(".bud_eval_one_ipf and diagnose_bilateral_unit_dedup treat disappearing legacy matrices symmetrically", {
+  # Direct unit check: legacy matrix exists with positive flow, by_unit matrix absent.
+  m_pos <- matrix(
+    c(0, 100, 50, 0),
+    nrow = 2L,
+    dimnames = list(c("A", "B"), c("A", "B"))
+  )
+  bt_leg <- tibble::tibble(
+    year = 2016L,
+    item_cbs_code = 1053L,
+    unit = "heads",
+    seed_unit = "heads",
+    bilateral_trade = list(m_pos)
+  )
+  bt_empty <- bt_leg[0L, ]
+
+  row_disappear <- whep:::.bud_eval_one_ipf(
+    2016L,
+    1053L,
+    bt_legacy = bt_leg,
+    bt_by_unit = bt_empty,
+    seed_method = "match_single_unit"
+  )
+  row_recover <- whep:::.bud_eval_one_ipf(
+    2016L,
+    1053L,
+    bt_legacy = bt_empty,
+    bt_by_unit = bt_leg,
+    seed_method = "match_single_unit"
+  )
+
+  testthat::expect_true(row_disappear$has_matrix_legacy)
+  testthat::expect_false(row_disappear$has_matrix_by_unit)
+  testthat::expect_equal(row_disappear$l1_diff, 150)
+  testthat::expect_equal(row_disappear$rel_l1_diff, 1)
+  testthat::expect_equal(row_disappear$export_weighted_tvd, 1)
+  testthat::expect_true(row_disappear$shares_shifted)
+
+  # Exact symmetry with matrix recovery on l1_diff, rel_l1_diff, tvd, shares_shifted.
+  testthat::expect_equal(row_disappear$l1_diff, row_recover$l1_diff)
+  testthat::expect_equal(row_disappear$rel_l1_diff, row_recover$rel_l1_diff)
+  testthat::expect_equal(
+    row_disappear$export_weighted_tvd,
+    row_recover$export_weighted_tvd
+  )
+  testthat::expect_identical(
+    row_disappear$shares_shifted,
+    row_recover$shares_shifted
+  )
+
+  # All-zero disappearing legacy matrix: rel_l1 == 0, tvd == 0, shares_shifted == TRUE.
+  m_zero <- matrix(
+    0,
+    nrow = 2L,
+    ncol = 2L,
+    dimnames = list(c("A", "B"), c("A", "B"))
+  )
+  bt_zero <- tibble::tibble(
+    year = 2016L,
+    item_cbs_code = 1053L,
+    unit = "heads",
+    seed_unit = "heads",
+    bilateral_trade = list(m_zero)
+  )
+  row_zero <- whep:::.bud_eval_one_ipf(
+    2016L,
+    1053L,
+    bt_legacy = bt_zero,
+    bt_by_unit = bt_empty,
+    seed_method = "match_single_unit"
+  )
+  testthat::expect_equal(row_zero$rel_l1_diff, 0)
+  testthat::expect_equal(row_zero$export_weighted_tvd, 0)
+  testthat::expect_true(row_zero$shares_shifted)
+
+  # End-to-end summary rollup when a legacy matrix disappears under by_unit.
+  raw_min <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~element, ~item_cbs_code, ~unit,   ~value,
+    2016L, "FRA-1919-2025", "DEU-1990-2025",      "export", 1053L,          "heads", 10000
+  )
+  cbs_min <- tibble::tribble(
+    ~year, ~item_cbs_code, ~polity_code,    ~unit,   ~export, ~import,
+    2016L, 1053L,          "FRA-1919-2025", "heads", 10000,   0,
+    2016L, 1053L,          "DEU-1990-2025", "heads", 0,       10000
+  )
+  call_n <- 0L
+  testthat::local_mocked_bindings(
+    .bud_balance_trade = function(clean_btd, cbs_prep, codes, seed_method) {
+      call_n <<- call_n + 1L
+      if (call_n == 1L) bt_leg else bt_empty
+    },
+    .package = "whep"
+  )
+  d_disappear <- whep::diagnose_bilateral_unit_dedup(
+    raw_min,
+    cbs_min,
+    method_seed_unit = "match_single_unit"
+  )
+  assert_bud_conserved(d_disappear)
+  testthat::expect_equal(nrow(d_disappear$ipf_shifts), 1L)
+  testthat::expect_true(d_disappear$ipf_shifts$has_matrix_legacy)
+  testthat::expect_false(d_disappear$ipf_shifts$has_matrix_by_unit)
+  testthat::expect_equal(d_disappear$ipf_shifts$rel_l1_diff, 1)
+  testthat::expect_equal(d_disappear$ipf_shifts$export_weighted_tvd, 1)
+  testthat::expect_true(d_disappear$ipf_shifts$shares_shifted)
+  testthat::expect_equal(d_disappear$summary$n_matrices_shifted, 1L)
+  testthat::expect_equal(d_disappear$summary$max_export_weighted_tvd, 1)
+})

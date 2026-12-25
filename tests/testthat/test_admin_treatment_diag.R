@@ -902,3 +902,101 @@ testthat::test_that("by_polity source collapsing, populated invalid stamps, and 
     class = "whep_error_admin_treat_rules"
   )
 })
+
+testthat::test_that(".atd_flag_reconstructed handles character, factor, and numeric JRC flags without crashing", {
+  # Single-row unparseable string previously poisoned `flagged` with NA and
+  # crashed `if (any(flagged))` with "missing value where TRUE/FALSE needed".
+  single_bogus <- tibble::tibble(
+    polity_code = "DEU-1990-2025",
+    year = 2021L,
+    source = "JRC_subnational_crops",
+    calculated_value = "bogus"
+  )
+  res_bogus <- whep::diagnose_admin_treatment(
+    single_bogus,
+    use_value_flags = TRUE
+  )
+  assert_atd_conserved(res_bogus)
+  testthat::expect_equal(res_bogus$overall$n_classified_observed, 1L)
+  testthat::expect_equal(res_bogus$overall$n_classified_reconstructed, 0L)
+
+  # Mixed character tokens across all three JRC calculated_* columns.
+  jrc_chr <- tibble::tribble(
+    ~polity_code,    ~year, ~source,                 ~calculated_value, ~calculated_region, ~calculated_crop,
+    "DEU-1990-2025", 2021L, "JRC_subnational_crops", "Yes",             "No",               "",
+    "DEU-1990-2025", 2021L, "JRC_subnational_crops", "  true  ",        "false",            NA_character_,
+    "DEU-1990-2025", 2021L, "JRC_subnational_crops", "0",               "1",                "no",
+    "DEU-1990-2025", 2021L, "JRC_subnational_crops", "No",              "bogus",            "T",
+    "DEU-1990-2025", 2021L, "JRC_subnational_crops", "No",              "false",            "0",
+    "DEU-1990-2025", 2021L, "JRC_subnational_crops", "bogus",           "",                 NA_character_
+  )
+  res_chr <- testthat::expect_no_warning(
+    whep::diagnose_admin_treatment(jrc_chr, use_value_flags = TRUE)
+  )
+  assert_atd_conserved(res_chr)
+  # Rows 1-4 flagged reconstructed ("Yes", "true", "1", "T"); rows 5-6 observed.
+  testthat::expect_equal(res_chr$overall$n_classified_reconstructed, 4L)
+  testthat::expect_equal(res_chr$overall$n_classified_observed, 2L)
+
+  # Factor and integer/numeric flag columns also work cleanly.
+  jrc_num <- tibble::tibble(
+    polity_code = rep("DEU-1990-2025", 3L),
+    year = 2020L:2022L,
+    source = rep("JRC_subnational_crops", 3L),
+    calculated_value = factor(c("Yes", "No", "maybe")),
+    calculated_region = c(0L, 1L, NA_integer_)
+  )
+  res_num <- testthat::expect_no_warning(
+    whep::diagnose_admin_treatment(jrc_num, use_value_flags = TRUE)
+  )
+  assert_atd_conserved(res_num)
+  testthat::expect_equal(res_num$overall$n_classified_reconstructed, 2L)
+  testthat::expect_equal(res_num$overall$n_classified_observed, 1L)
+})
+
+testthat::test_that(".atd_count_pairs rejects blank and whitespace character keys consistently with .atd_count_non_na", {
+  # Direct helper checks on character-int and character-character pairs.
+  testthat::expect_identical(
+    whep:::.atd_count_pairs(
+      c("", "   ", NA_character_),
+      c(2000L, 2001L, 2002L)
+    ),
+    0L
+  )
+  testthat::expect_identical(
+    whep:::.atd_count_pairs(
+      c("JPN-1952-2025", "JPN-1952-2025", "   "),
+      c("2000", "   ", "2001")
+    ),
+    1L
+  )
+
+  # End-to-end invariant: n_polities == 0 => n_polity_years == 0 (and reconstructed == 0).
+  blank_pol <- tibble::tribble(
+    ~polity_code, ~year, ~source,
+    "",           2000L, "admin-stats-latam",
+    "   ",        2001L, "admin-stats-latam",
+    NA_character_,2002L, "admin-stats-japan"
+  )
+  res_blank <- whep::diagnose_admin_treatment(blank_pol)
+  assert_atd_conserved(res_blank)
+  testthat::expect_identical(res_blank$overall$n_polities, 0L)
+  testthat::expect_identical(res_blank$overall$n_polity_years, 0L)
+  testthat::expect_identical(res_blank$overall$n_polity_years_reconstructed, 0L)
+  testthat::expect_true(all(res_blank$by_source$n_polities == 0L))
+  testthat::expect_true(all(res_blank$by_source$n_polity_years == 0L))
+
+  # Mixed real and blank polity_code counts only the real polity-year pair.
+  mix_pol <- tibble::tribble(
+    ~polity_code,    ~year, ~source,
+    "JPN-1952-2025", 2000L, "admin-stats-japan",
+    "",              2000L, "admin-stats-japan",
+    "   ",           2001L, "admin-stats-japan"
+  )
+  res_mix <- whep::diagnose_admin_treatment(mix_pol)
+  assert_atd_conserved(res_mix)
+  testthat::expect_identical(res_mix$overall$n_polities, 1L)
+  testthat::expect_identical(res_mix$overall$n_polity_years, 1L)
+  testthat::expect_identical(res_mix$by_source$n_polities, 1L)
+  testthat::expect_identical(res_mix$by_source$n_polity_years, 1L)
+})

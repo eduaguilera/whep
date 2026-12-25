@@ -742,3 +742,72 @@ test_that("plot_finn_circularity computes finn_data and typologies via defaults 
   )
   expect_no_error(suppressWarnings(ggplot2::ggplot_build(plots$evolution)))
 })
+
+test_that("create_finn_indicator validates input type and required columns", {
+  expect_error(
+    whep::create_finn_indicator("not_a_df"),
+    class = "whep_finn_invalid_input"
+  )
+  expect_error(
+    whep::create_finn_indicator(list(year = 2000L)),
+    class = "whep_finn_invalid_input"
+  )
+
+  full_df <- tibble::tibble(
+    year = 2000L,
+    province_name = "A",
+    origin = "Synthetic",
+    destiny = "Cropland",
+    mg_n = 100
+  )
+  for (col in c("year", "province_name", "origin", "destiny", "mg_n")) {
+    expect_error(
+      whep::create_finn_indicator(dplyr::select(full_df, -dplyr::all_of(col))),
+      class = "whep_finn_missing_cols"
+    )
+  }
+})
+
+test_that("plot_finn_circularity builds cleanly when zero rows fall in the four reference eras", {
+  testthat::skip_if_not_installed("ggplot2")
+
+  # Rows only outside the four fixed eras (1860-1870, 1925-1935, 1960-1970, 2013-2023).
+  finn_off_era <- tibble::tribble(
+    ~year, ~province_name, ~finn_index,
+    1995,  "A",            0.12,
+    2000,  "A",            0.10,
+    2005,  "B",            0.18
+  )
+  typo_off_era <- tibble::tribble(
+    ~year, ~province_name, ~Typology_base,
+    1995,  "A",            "Specialized cropping systems (intensive)",
+    2000,  "A",            "Specialized cropping systems (intensive)",
+    2005,  "B",            "Semi-natural agroecosystems"
+  )
+
+  plots_off <- whep::plot_finn_circularity(
+    periods = c(1995, 2005),
+    finn_data = finn_off_era,
+    typologies = typo_off_era
+  )
+  expect_no_error(suppressWarnings(ggplot2::ggplot_build(plots_off$evolution)))
+  expect_no_error(suppressWarnings(ggplot2::ggplot_build(plots_off$periods)))
+  expect_no_error(suppressWarnings(ggplot2::ggplot_build(plots_off$change)))
+
+  # Completely disjoint finn_data and typologies (0-row fci_df).
+  typo_disjoint <- tibble::tibble(
+    year = 1995,
+    province_name = "Z",
+    Typology_base = "Semi-natural agroecosystems"
+  )
+  plots_empty <- whep::plot_finn_circularity(
+    periods = c(1995, 2005),
+    finn_data = finn_off_era,
+    typologies = typo_disjoint
+  )
+  expect_no_error(
+    suppressWarnings(ggplot2::ggplot_build(plots_empty$evolution))
+  )
+  expect_no_error(suppressWarnings(ggplot2::ggplot_build(plots_empty$periods)))
+  expect_no_error(suppressWarnings(ggplot2::ggplot_build(plots_empty$change)))
+})
