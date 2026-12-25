@@ -2412,3 +2412,261 @@ testthat::test_that("zero-row filtered surplus, data.table inputs, NA-key aggreg
   testthat::expect_true(is.na(sp[7L]))
   testthat::expect_true(all(sp[1:6] >= 0 & sp[1:6] <= 1))
 })
+
+testthat::test_that("build_n_boundary_exceedance carries restricted provenance from all inputs and resolutions", {
+  mark_only <- function(df) {
+    whep::whep_carry_access(
+      dplyr::mutate(df, data_access = "restricted")
+    ) |>
+      dplyr::select(-"data_access")
+  }
+
+  surp_pub <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    item_cbs_code = 2511L,
+    year = 2015L,
+    area_ha = 100,
+    surplus_n_t = 4
+  )
+  crit_pub <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    value = 50,
+    source_area_ha = 100,
+    image_region = 11L,
+    critical_var = "critical_n_surplus",
+    critical_land_use = "ara",
+    critical_threshold = "mi",
+    critical_year = 2010L
+  )
+  cid <- whep:::.nbx_add_cell_key(crit_pub, "test")$cell_id
+  bind_pub <- tibble::tibble(
+    cell_id = cid,
+    binding_threshold = "surface_water",
+    binding_matches_mi = TRUE,
+    critical_mi_kgn_ha = 50,
+    critical_land_use = "ara"
+  )
+
+  # Restricted surplus, critical, and binding propagate across all 5 resolutions.
+  resolutions <- c("cell", "grid", "polity", "country", "image_region")
+  for (res in resolutions) {
+    out_s <- whep::build_n_boundary_exceedance(
+      mark_only(surp_pub),
+      crit_pub,
+      land_use = "ara",
+      resolution = res,
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    )
+    out_c <- whep::build_n_boundary_exceedance(
+      surp_pub,
+      mark_only(crit_pub),
+      land_use = "ara",
+      resolution = res,
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    )
+    out_b <- whep::build_n_boundary_exceedance(
+      surp_pub,
+      crit_pub,
+      land_use = "ara",
+      resolution = res,
+      actual_year = 2015L,
+      critical_reference_year = 2010L,
+      binding = mark_only(bind_pub)
+    )
+    testthat::expect_identical(whep::whep_data_access(out_s), "restricted")
+    testthat::expect_identical(whep::whep_data_access(out_c), "restricted")
+    testthat::expect_identical(whep::whep_data_access(out_b), "restricted")
+  }
+
+  # Restricted grassland list element propagates under grassland_split = "image_density".
+  gs_r <- .gs_grassland()
+  gs_r$classes <- mark_only(gs_r$classes)
+  out_gs_c <- suppressMessages(whep::build_n_boundary_exceedance(
+    surplus = .gs_surplus(),
+    critical = .gs_critical(),
+    land_use = "all",
+    resolution = "cell",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    grassland = gs_r
+  ))
+  out_gs_g <- suppressMessages(whep::build_n_boundary_exceedance(
+    surplus = .gs_surplus(),
+    critical = .gs_critical(),
+    land_use = "all",
+    resolution = "grid",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    grassland = gs_r
+  ))
+  testthat::expect_identical(whep::whep_data_access(out_gs_c), "restricted")
+  testthat::expect_identical(whep::whep_data_access(out_gs_g), "restricted")
+
+  # 0-row filtered output still preserves restricted provenance.
+  grass_only_r <- mark_only(dplyr::mutate(surp_pub, item_cbs_code = 3000L))
+  out_zero <- whep::build_n_boundary_exceedance(
+    grass_only_r,
+    crit_pub,
+    land_use = "ara",
+    resolution = "polity",
+    actual_year = 2015L,
+    critical_reference_year = 2010L
+  )
+  testthat::expect_identical(nrow(out_zero), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_zero), "restricted")
+
+  # Shared cross-file helpers .nbx_resolve and .n_join_critical_complete preserve access.
+  j_r <- whep:::.n_join_critical_complete(
+    tibble::tibble(lon = 0.25, lat = 0.25, area_ha = 10),
+    mark_only(tibble::tibble(lon = 0.25, lat = 0.25, crit = 50)),
+    "crit",
+    "test_layer"
+  )
+  testthat::expect_identical(whep::whep_data_access(j_r), "restricted")
+})
+
+testthat::test_that("infinite actual pressure is rejected and NaN never leaks into cell_actual_n_t", {
+  crit_pub <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    value = 50,
+    source_area_ha = 100,
+    image_region = 11L,
+    critical_var = "critical_n_surplus",
+    critical_land_use = "ara",
+    critical_threshold = "mi",
+    critical_year = 2010L
+  )
+  # c(Inf, -Inf) previously passed anyNA(act) == FALSE and leaked NaN.
+  surp_inf <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~year, ~area_ha, ~surplus_n_t,
+    0.25, 0.25, "ARM-1991-2025", 2511L,          2015L, 50,       Inf,
+    0.25, 0.25, "ARM-1991-2025", 2513L,          2015L, 50,       -Inf
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      surp_inf,
+      crit_pub,
+      land_use = "ara",
+      resolution = "cell",
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    ),
+    class = "whep_nbx_infinite_actual"
+  )
+
+  # Single Inf or -Inf also aborts cleanly (both surplus and input metrics).
+  surp_pos_inf <- dplyr::mutate(surp_inf[1L, ], surplus_n_t = Inf)
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      surp_pos_inf,
+      crit_pub,
+      land_use = "ara",
+      resolution = "cell",
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    ),
+    class = "whep_nbx_infinite_actual"
+  )
+  inp_inf <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    item_cbs_code = 2511L,
+    year = 2015L,
+    area_ha = 50,
+    n_input_std_t = -Inf
+  )
+  crit_inp <- dplyr::mutate(crit_pub, critical_var = "critical_n_input")
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      inp_inf,
+      crit_inp,
+      land_use = "ara",
+      metric = "input",
+      resolution = "cell",
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    ),
+    class = "whep_nbx_infinite_actual"
+  )
+
+  # Direct internal helper calls on c(Inf, -Inf) also normalize NaN to NA_real_.
+  act_inf <- whep:::.nbx_add_cell_key(
+    dplyr::rename(surp_inf, actual_n_t = "surplus_n_t"),
+    "test"
+  )
+  sup_one <- whep:::.nbx_normalize_critical(crit_pub, "surplus", "ara", NULL) |>
+    whep:::.nbx_prepare_critical()
+  built <- whep:::.nbx_build_cells(act_inf, sup_one, 2015L, "surplus", "ara")
+  testthat::expect_true(is.na(built$cell_actual_n_t))
+  testthat::expect_false(is.nan(built$cell_actual_n_t))
+  testthat::expect_identical(built$coverage_state, "missing_actual")
+
+  act_sp <- dplyr::mutate(act_inf, boundary_component = "managed")
+  key_cols <- c("cell_id", "source_row", "source_col", "lon", "lat")
+  sp_out <- whep:::.nbsp_split_pressure_dt(act_sp, key_cols)
+  testthat::expect_true(is.na(sp_out$managed_actual_n_t))
+  testthat::expect_false(is.nan(sp_out$managed_actual_n_t))
+})
+
+testthat::test_that("0-row critical normalization preserves character type and data.table inputs stay clean", {
+  crit_0 <- tibble::tibble(
+    lon = double(),
+    lat = double(),
+    value = double(),
+    source_area_ha = double(),
+    image_region = integer()
+  )
+  norm_0 <- whep:::.nbx_normalize_critical(crit_0, "surplus", "ara", NULL)
+  testthat::expect_type(norm_0$critical_state, "character")
+
+  # data.table inputs across all 5 resolutions (non-empty and 0-row filtered)
+  # neither crash nor leak .internal.selfref.
+  surp_dt <- data.table::data.table(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    item_cbs_code = 2511L,
+    year = 2015L,
+    area_ha = 100,
+    surplus_n_t = 4
+  )
+  surp_dt0 <- data.table::copy(surp_dt)[, item_cbs_code := 3000L]
+  crit_dt <- data.table::data.table(
+    lon = 0.25,
+    lat = 0.25,
+    value = 50,
+    source_area_ha = 100,
+    image_region = 11L,
+    critical_var = "critical_n_surplus",
+    critical_land_use = "ara",
+    critical_threshold = "mi",
+    critical_year = 2010L
+  )
+  for (res in c("cell", "grid", "polity", "country", "image_region")) {
+    out_ne <- whep::build_n_boundary_exceedance(
+      surp_dt,
+      crit_dt,
+      land_use = "ara",
+      resolution = res,
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    )
+    out_0 <- whep::build_n_boundary_exceedance(
+      surp_dt0,
+      crit_dt,
+      land_use = "ara",
+      resolution = res,
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    )
+    testthat::expect_null(attr(out_ne, ".internal.selfref", exact = TRUE))
+    testthat::expect_null(attr(out_0, ".internal.selfref", exact = TRUE))
+  }
+})

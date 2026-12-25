@@ -8,6 +8,11 @@
   include_uncertainty = FALSE
 ) {
   combine_mode <- rlang::arg_match(combine_mode)
+  access_marker <- if (.has_restricted_access(inputs)) {
+    structure(list(), whep_access = "restricted")
+  } else {
+    NULL
+  }
   inputs <- .cbs_palm_coverage(inputs)
   items <- whep::items_full
   cbs_trade <- whep::cbs_trade_codes
@@ -42,7 +47,11 @@
   # Losses, residuals and tourist use are parked in the source ledger and
   # restored after calibration by .cbs_restore_accounts(); the calibration
   # itself never sees them, so admitting them moves no calibrated quantity.
-  source_accounts <- .cbs_account_observations(cbs_raw_all)
+  source_accounts <- whep_carry_access(
+    .cbs_account_observations(cbs_raw_all),
+    cbs_raw_all,
+    access_marker
+  )
   fbs_rebase <- inputs$fbs_rebase
   palm_support <- attr(inputs, "palm_kernel_support")
   rm(inputs)
@@ -60,6 +69,7 @@
     include_uncertainty = include_uncertainty
   )
   rm(cbs_raw_all)
+  out <- whep_carry_access(out, access_marker, fbs_rebase, source_accounts)
   attr(out, "source_accounts") <- source_accounts
   attr(out, "palm_kernel_support") <- palm_support
   out
@@ -206,11 +216,13 @@
         ),
         nrow = 0L
       ),
-      fao_trade
+      fao_trade,
+      cbs_trade,
+      items
     ))
   }
   out_dt <- .cbs_sum_exact_dt(joined, by_cols)
-  whep_carry_access(.cbs_dt_to_tibble(out_dt), fao_trade)
+  whep_carry_access(.cbs_dt_to_tibble(out_dt), fao_trade, cbs_trade, items)
 }
 
 # Fibre and tobacco rows from the Commodity Balances (non-food) record, which
@@ -251,7 +263,12 @@
     empty_cols[["item_cbs"]] <- cbs_trade[["item_cbs"]][0L]
     empty_cols[["item_cbs_code"]] <- items[["item_cbs_code"]][0L]
     empty_cols[["value"]] <- cbs_new[["value"]][0L]
-    return(tibble::as_tibble(empty_cols))
+    return(whep_carry_access(
+      tibble::as_tibble(empty_cols),
+      cbs_new,
+      cbs_trade,
+      items
+    ))
   }
 
   sub_list <- list(year = yr[keep])
@@ -308,7 +325,7 @@
     joined <- it_dt[joined, on = "item_cbs", allow.cartesian = TRUE]
   }
   out_dt <- .cbs_sum_exact_dt(joined, by_cols)
-  whep_carry_access(.cbs_dt_to_tibble(out_dt), cbs_new)
+  whep_carry_access(.cbs_dt_to_tibble(out_dt), cbs_new, cbs_trade, items)
 }
 
 # Commodity Balances (non-food) item codes that are a downstream link of a
@@ -424,7 +441,14 @@
   non_null <- !vapply(all_parts, is.null, logical(1L))
   all_parts <- all_parts[non_null]
   if (length(all_parts) == 0L) {
-    return(data.table::data.table())
+    return(whep_carry_access(
+      data.table::data.table(),
+      inputs,
+      palm_kernels,
+      traded_res,
+      fiber_tobacco,
+      items
+    ))
   }
   # When a polity-native part (e.g., palm kernels) binds alongside an unmigrated
   # legacy part, resolve the legacy part once at Boundary 1 so every row shares
@@ -443,11 +467,19 @@
       data.table::as.data.table(.ensure_polity_key(p))
     })
   }
-  data.table::rbindlist(
+  out <- data.table::rbindlist(
     all_parts,
     use.names = TRUE,
     fill = TRUE,
     idcol = "source"
+  )
+  whep_carry_access(
+    out,
+    inputs,
+    palm_kernels,
+    traded_res,
+    fiber_tobacco,
+    items
   )
 }
 
@@ -462,6 +494,7 @@
   if (is.null(part) || ncol(part) == 0L) {
     return(NULL)
   }
+  part_in <- part
   # Drop the redundant `area` display label at CBS source entry (whep#731):
   # every downstream key is the territorial code and `.format_cbs_output()`
   # attaches year-aware reporting-polity names at the output stage.
@@ -477,13 +510,13 @@
     part <- data.table::setDT(as.list(part))
   }
   if (nrow(part) == 0L) {
-    return(part)
+    return(whep_carry_access(part, part_in))
   }
   nms <- names(part)
   geo_col <- .cbs_active_geo_col(part)
   has_geo <- geo_col %in% nms
   if (!all(c("year", "element") %in% nms) || !has_geo) {
-    return(part[0L])
+    return(whep_carry_access(part[0L], part_in))
   }
   need_filter <- anyNA(part[["year"]]) ||
     anyNA(part[["element"]]) ||
@@ -492,9 +525,9 @@
     keep <- !is.na(part[["year"]]) &
       !is.na(part[["element"]]) &
       !is.na(part[[geo_col]])
-    return(part[keep])
+    return(whep_carry_access(part[keep], part_in))
   }
-  part
+  whep_carry_access(part, part_in)
 }
 
 .cbs_extract_pp_slice <- function(part, pp_items) {
@@ -543,7 +576,7 @@
 # the polity active in their own reported year.
 .prepare_trade_hist_source <- function(trade_hist) {
   if (is.null(trade_hist) || nrow(trade_hist) == 0L) {
-    return(data.table::data.table())
+    return(whep_carry_access(data.table::data.table(), trade_hist))
   }
   src <- if (data.table::is.data.table(trade_hist)) {
     trade_hist
@@ -553,7 +586,7 @@
   keep <- which(src[["year"]] < 1961L)
   dt <- src[keep]
   data.table::set(dt, j = "source", value = rep("trade_hist", nrow(dt)))
-  dt
+  whep_carry_access(dt, trade_hist)
 }
 
 .select_best_source <- function(
@@ -615,12 +648,16 @@
   keep_idx <- .cbs_keep_territory_idx(dt_raw, geo_col, has_area, excl_idx)
   n_keep <- if (is.null(keep_idx)) nrow(dt_raw) else length(keep_idx)
   if (n_keep == 0L) {
-    return(.cbs_empty_selected(
-      dt_raw,
-      geo_col = geo_col,
-      has_area = has_area,
-      combine_mode = combine_mode,
-      include_uncertainty = include_uncertainty
+    return(whep_carry_access(
+      .cbs_empty_selected(
+        dt_raw,
+        geo_col = geo_col,
+        has_area = has_area,
+        combine_mode = combine_mode,
+        include_uncertainty = include_uncertainty
+      ),
+      cbs_raw_all,
+      rebase
     ))
   }
 
@@ -722,15 +759,19 @@
   # a synthetic input exceeds the dense integer bound.
   if (as.double(n_item) * as.double(n_ic) > 2e9) {
     sub_raw <- if (is.null(keep_idx)) dt_raw else dt_raw[keep_idx]
-    return(.cbs_select_best_fallback(
-      sub_raw,
-      key_cols,
-      primary_sources,
-      rebase,
-      combine_mode = combine_mode,
-      reliability = reliability,
-      conflict_z = conflict_z,
-      include_uncertainty = include_uncertainty
+    return(whep_carry_access(
+      .cbs_select_best_fallback(
+        sub_raw,
+        key_cols,
+        primary_sources,
+        rebase,
+        combine_mode = combine_mode,
+        reliability = reliability,
+        conflict_z = conflict_z,
+        include_uncertainty = include_uncertainty
+      ),
+      cbs_raw_all,
+      rebase
     ))
   }
   pair_raw <- (item_id - 1L) * n_ic + ic_id
@@ -741,15 +782,19 @@
   n_grp_space <- as.double(n_geo) * as.double(n_pair) * as.double(n_el)
   if (n_grp_space > 5e7 || n_grp_space * as.double(n_yr) > 2e9) {
     sub_raw <- if (is.null(keep_idx)) dt_raw else dt_raw[keep_idx]
-    return(.cbs_select_best_fallback(
-      sub_raw,
-      key_cols,
-      primary_sources,
-      rebase,
-      combine_mode = combine_mode,
-      reliability = reliability,
-      conflict_z = conflict_z,
-      include_uncertainty = include_uncertainty
+    return(whep_carry_access(
+      .cbs_select_best_fallback(
+        sub_raw,
+        key_cols,
+        primary_sources,
+        rebase,
+        combine_mode = combine_mode,
+        reliability = reliability,
+        conflict_z = conflict_z,
+        include_uncertainty = include_uncertainty
+      ),
+      cbs_raw_all,
+      rebase
     ))
   }
 
@@ -1004,7 +1049,7 @@
     prec_res = prec_res,
     winner = winner
   )
-  whep_carry_access(out_dt, cbs_raw_all)
+  whep_carry_access(out_dt, cbs_raw_all, rebase)
 }
 
 .cbs_check_combine_args <- function(
@@ -1781,6 +1826,7 @@
   conflict_z = 3,
   include_uncertainty = FALSE
 ) {
+  raw_in <- dt_raw
   is_precision <- identical(combine_mode, "precision")
   geo_col <- key_cols[[1L]]
   has_area <- "area" %in% names(dt_raw)
@@ -1945,7 +1991,7 @@
     "fao_flag"
   )
   wide <- wide[, out_cols, with = FALSE]
-  .cbs_attach_precision_cols(
+  out_dt <- .cbs_attach_precision_cols(
     wide = wide,
     combine_mode = combine_mode,
     include_uncertainty = include_uncertainty,
@@ -1953,6 +1999,7 @@
     prec_res = prec_res,
     winner = winner
   )
+  whep_carry_access(out_dt, raw_in, rebase)
 }
 
 # The FAOSTAT observation-status flag of the source the value was TAKEN from.
@@ -2121,7 +2168,7 @@
   out[, .source_rank := NULL]
   if (has_area) {
     return(whep_carry_access(
-      tibble::as_tibble(.attach_cbs_area_label(out, area_lookup)),
+      .cbs_dt_to_tibble(.attach_cbs_area_label(out, area_lookup)),
       df
     ))
   }
@@ -2142,7 +2189,7 @@
     dt,
     intersect(c("year", "area", geo_col), names(dt))
   )
-  dt[]
+  whep_carry_access(dt[], df, area_lookup)
 }
 
 .cbs_source_rank <- function(source, year) {
@@ -2315,5 +2362,5 @@
   by_cols <- c("year", geo_col, "item_cbs_code", "element")
   cols <- c(by_cols, "source", intersect("fao_flag", names(df)))
   dt <- data.table::setDT(as.list(df)[cols])
-  unique(dt, by = by_cols)
+  whep_carry_access(unique(dt, by = by_cols), df)
 }

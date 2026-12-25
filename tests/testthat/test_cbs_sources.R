@@ -1582,3 +1582,200 @@ testthat::test_that(".collapse_cbs_observations, .cbs_source_rank, .extract_sour
   testthat::expect_true("losses" %in% accts$element)
   testthat::expect_identical(whep::whep_data_access(comb), "restricted")
 })
+
+testthat::test_that("cbs_sources carries restricted provenance across all return paths and strips selfref", {
+  # Helper: class-marked restricted tibble with no data_access column (works on 0-row too).
+  mark_only <- function(df) {
+    whep:::.mark_restricted_derived(df)
+  }
+
+  cbs_trade <- tibble::tribble(
+    ~item_code_trade, ~item_cbs,
+    100L,             "Molasses",
+    826L,             "Tobacco"
+  )
+  items_tbl <- tibble::tribble(
+    ~item_cbs,  ~item_cbs_code, ~comm_group,
+    "Molasses", 2544L,          "Sweeteners",
+    "Tobacco",  2659L,          "Stimulants"
+  )
+
+  # 1. .get_fiber_tobacco empty return (year <= 2013) preserves restricted access.
+  cbs_new_pre <- mark_only(tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 826L,
+    element = "production",
+    unit = "TRUE",
+    value = 10
+  ))
+  ft_empty <- whep:::.get_fiber_tobacco(cbs_new_pre, cbs_trade, items_tbl)
+  testthat::expect_identical(nrow(ft_empty), 0L)
+  testthat::expect_identical(whep::whep_data_access(ft_empty), "restricted")
+
+  # 2. .assemble_cbs_sources preserves class-only restricted provenance on both
+  # non-empty and all-empty returns, and via trade_hist / traded_res / fiber_tobacco.
+  fbs_r <- mark_only(tibble::tibble(
+    year = 2015L,
+    polity_code = "ESP-1800-2025",
+    item_cbs = "Wheat",
+    item_cbs_code = 2511L,
+    element = "food",
+    unit = "tonnes",
+    value = 100,
+    fao_flag = "A"
+  ))
+  empty_pub <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs = character(),
+    item_cbs_code = integer(),
+    element = character(),
+    unit = character(),
+    value = numeric(),
+    fao_flag = character()
+  )
+  asm_r <- whep:::.assemble_cbs_sources(
+    list(
+      fbs_new = fbs_r,
+      fbs_old = empty_pub,
+      cbs_animals = empty_pub,
+      cbs_crops = empty_pub,
+      primary_cbs = empty_pub,
+      crop_residues = empty_pub,
+      trade_hist = empty_pub
+    ),
+    palm_kernels = empty_pub,
+    traded_res = empty_pub,
+    fiber_tobacco = empty_pub,
+    items = whep::items_full
+  )
+  testthat::expect_identical(whep::whep_data_access(asm_r), "restricted")
+
+  asm_empty_r <- whep:::.assemble_cbs_sources(
+    list(
+      fbs_new = NULL,
+      fbs_old = NULL,
+      cbs_animals = NULL,
+      cbs_crops = NULL,
+      primary_cbs = NULL,
+      crop_residues = NULL,
+      trade_hist = mark_only(empty_pub)
+    ),
+    palm_kernels = NULL,
+    traded_res = NULL,
+    fiber_tobacco = NULL,
+    items = whep::items_full
+  )
+  testthat::expect_identical(nrow(asm_empty_r), 0L)
+  testthat::expect_identical(whep::whep_data_access(asm_empty_r), "restricted")
+
+  th_r <- whep:::.prepare_trade_hist_source(mark_only(empty_pub))
+  testthat::expect_identical(whep::whep_data_access(th_r), "restricted")
+
+  # 3. .select_best_source preserves restricted provenance on empty returns,
+  # fallback path, and restricted rebase input.
+  raw_r <- mark_only(tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2015L,
+    item_cbs = "Wheat",
+    item_cbs_code = 2511L,
+    element = "losses",
+    source = "FAOSTAT_FBS_New",
+    unit = "tonnes",
+    value = 10,
+    fao_flag = "A"
+  ))
+  sel_empty <- whep:::.select_best_source(raw_r, exclude_elements = "losses")
+  testthat::expect_identical(nrow(sel_empty), 0L)
+  testthat::expect_identical(whep::whep_data_access(sel_empty), "restricted")
+
+  sel_fb <- whep:::.cbs_select_best_fallback(
+    data.table::as.data.table(raw_r),
+    c("polity_code", "year", "item_cbs", "item_cbs_code", "element"),
+    c("FAOSTAT_prod", "FAOSTAT_FBS_New", "FAOSTAT_FBS_Old"),
+    rebase = NULL
+  )
+  testthat::expect_identical(whep::whep_data_access(sel_fb), "restricted")
+
+  raw_pub <- whep:::.strip_restricted_class(raw_r) |>
+    dplyr::mutate(element = "import")
+  reb_r <- whep:::.mark_restricted_derived(data.table::data.table(
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    element = "import",
+    rebase_old_new = 0.5
+  ))
+  sel_reb <- whep:::.select_best_source(raw_pub, rebase = reb_r)
+  testthat::expect_identical(whep::whep_data_access(sel_reb), "restricted")
+
+  # 4. .cbs_combine_sources propagates restricted provenance from class-marked
+  # inputs (even without data_access col) and from empty/rebase inputs onto
+  # both result and source_accounts attribute.
+  empty_dt <- data.table::as.data.table(empty_pub)
+  base_inputs <- list(
+    fbs_new = data.table::copy(empty_dt),
+    fbs_old = data.table::copy(empty_dt),
+    cbs_animals = data.table::copy(empty_dt),
+    cbs_crops = data.table::copy(empty_dt),
+    cbs_new = data.table::data.table(
+      year = integer(),
+      polity_code = character(),
+      item_cbs = character(),
+      item_cbs_code = integer(),
+      element = character(),
+      unit = character(),
+      value = numeric()
+    ),
+    fao_trade = data.table::data.table(
+      year = integer(),
+      polity_code = character(),
+      item_code_trade = integer(),
+      element = character(),
+      unit = character(),
+      value = numeric()
+    ),
+    primary_cbs = data.table::copy(empty_dt),
+    crop_residues = data.table::copy(empty_dt),
+    trade_hist = data.table::copy(empty_dt),
+    fbs_rebase = NULL
+  )
+
+  in_fbs_r <- base_inputs
+  in_fbs_r$fbs_new <- fbs_r
+  comb_fbs <- whep:::.cbs_combine_sources(in_fbs_r)
+  testthat::expect_identical(whep::whep_data_access(comb_fbs), "restricted")
+  testthat::expect_identical(
+    whep::whep_data_access(attr(comb_fbs, "source_accounts")),
+    "restricted"
+  )
+
+  in_cbsnew_r <- base_inputs
+  in_cbsnew_r$fbs_new <- whep:::.strip_restricted_class(fbs_r)
+  in_cbsnew_r$cbs_new <- cbs_new_pre
+  comb_cn <- whep:::.cbs_combine_sources(in_cbsnew_r)
+  testthat::expect_identical(whep::whep_data_access(comb_cn), "restricted")
+
+  in_reb_r <- base_inputs
+  in_reb_r$fbs_new <- whep:::.strip_restricted_class(fbs_r)
+  in_reb_r$fbs_rebase <- reb_r
+  comb_reb <- whep:::.cbs_combine_sources(in_reb_r)
+  testthat::expect_identical(whep::whep_data_access(comb_reb), "restricted")
+
+  # .extract_source_lookup carries restricted provenance too.
+  sl_r <- whep:::.extract_source_lookup(comb_fbs)
+  testthat::expect_identical(whep::whep_data_access(sl_r), "restricted")
+
+  # .collapse_cbs_observations with area column strips data.table selfref.
+  coll_area <- whep:::.collapse_cbs_observations(tibble::tibble(
+    year = 2015L,
+    polity_code = "ESP-1800-2025",
+    area = "Spain",
+    item_cbs = "Wheat",
+    item_cbs_code = 2511L,
+    element = "food",
+    source = "FAOSTAT_FBS_New",
+    value = 100
+  ))
+  testthat::expect_null(attr(coll_area, ".internal.selfref", exact = TRUE))
+})

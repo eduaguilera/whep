@@ -288,6 +288,10 @@ build_n_boundary_exceedance <- function(
       "Both actual pressure and its boundary surface are required."
     )
   }
+  surplus_in <- surplus
+  critical_in <- critical
+  surplus <- .nbx_as_tibble(surplus)
+  critical <- .nbx_as_tibble(critical)
   critical <- .nbx_normalize_critical(critical, metric, land_use, impact_scope)
   .nbx_validate_years(surplus, critical, actual_year, critical_reference_year)
   actual_year <- as.integer(actual_year %||% unique(surplus$year))
@@ -370,7 +374,13 @@ build_n_boundary_exceedance <- function(
       regime_comparison = .env$regime_comparison
     )
   if (resolution == "cell") {
-    return(.nbx_cell_cols(cells))
+    return(whep_carry_access(
+      .nbx_cell_cols(cells),
+      surplus_in,
+      critical_in,
+      grassland,
+      binding
+    ))
   }
 
   crop <- .nbx_attribute_crops(actual, cells, metric, parts)
@@ -378,7 +388,8 @@ build_n_boundary_exceedance <- function(
   if (resolution != "image_region") {
     out <- .nb_exit_polity(out, entered)
   }
-  .add_polity_columns_if_keyed(out)
+  out <- .add_polity_columns_if_keyed(out)
+  whep_carry_access(out, surplus_in, critical_in, grassland, binding)
 }
 
 .nbx_match_metric <- function(metric) {
@@ -472,7 +483,7 @@ build_n_boundary_exceedance <- function(
     x$image_region <- NA_integer_
   }
   if (!rlang::has_name(x, "critical_state")) {
-    x$critical_state <- ifelse(
+    x$critical_state <- dplyr::if_else(
       is.na(x$value),
       "missing_critical",
       "valid"
@@ -653,6 +664,12 @@ build_n_boundary_exceedance <- function(
 
 .nbx_prepare_actual <- function(x, metric) {
   mass <- .nbx_actual_mass(x, metric)
+  if (any(is.infinite(mass))) {
+    cli::cli_abort(
+      "Actual nitrogen pressure must not contain infinite values.",
+      class = "whep_nbx_infinite_actual"
+    )
+  }
   x <- dplyr::mutate(x, actual_n_t = .env$mass)
   keyed <- .nbx_add_cell_key(x, "actual pressure")
   dplyr::select(
@@ -867,7 +884,6 @@ build_n_boundary_exceedance <- function(
     )
   } else {
     act <- as.numeric(actual$actual_n_t)
-    has_na <- anyNA(act)
     dt <- data.table::setDT(list(
       cell_id = actual$cell_id,
       source_row = actual$source_row,
@@ -883,12 +899,15 @@ build_n_boundary_exceedance <- function(
       by = c("cell_id", "source_row", "source_col", "lon", "lat", "year"),
       .SDcols = c("cell_actual_n_t", "absolute_pressure_n_t")
     ]
-    if (has_na && any(is.nan(agg$cell_actual_n_t))) {
-      nan_i <- is.nan(agg$cell_actual_n_t)
+    bad_i <- is.nan(agg$cell_actual_n_t) |
+      is.infinite(agg$cell_actual_n_t) |
+      is.nan(agg$absolute_pressure_n_t) |
+      is.infinite(agg$absolute_pressure_n_t)
+    if (any(bad_i)) {
       v_act <- agg$cell_actual_n_t
       v_abs <- agg$absolute_pressure_n_t
-      v_act[nan_i] <- NA_real_
-      v_abs[nan_i] <- NA_real_
+      v_act[bad_i] <- NA_real_
+      v_abs[bad_i] <- NA_real_
       data.table::set(agg, j = "cell_actual_n_t", value = v_act)
       data.table::set(agg, j = "absolute_pressure_n_t", value = v_abs)
     }
@@ -2059,7 +2078,8 @@ build_n_boundary_exceedance <- function(
     .nbx_regime_grid_cols()
   drop_cols <- grep("^(unit_|part_)", names(out), value = TRUE)
   if (length(drop_cols) > 0L) {
-    out <- out[setdiff(names(out), drop_cols)]
+    keep_names <- setdiff(names(out), drop_cols)
+    out <- tibble::new_tibble(as.list(out)[keep_names], nrow = nrow(out))
   }
   out
 }
@@ -2408,7 +2428,7 @@ build_n_boundary_exceedance <- function(
     dplyr::all_of(.nbx_regime_output_cols()),
     "regime_comparison"
   ) |>
-    tibble::as_tibble()
+    .nbx_as_tibble()
 }
 
 .nbx_resolve <- function(crop, resolution) {
@@ -2497,7 +2517,8 @@ build_n_boundary_exceedance <- function(
     .nbx_regime_output_cols(),
     "regime_comparison"
   )
-  tibble::as_tibble(x[cols])
+  out <- tibble::new_tibble(as.list(x)[cols], nrow = nrow(x))
+  whep_carry_access(out, x)
 }
 
 .nbx_aggregate <- function(x, key) {
@@ -2544,7 +2565,7 @@ build_n_boundary_exceedance <- function(
   if (nrow(x) == 0L) {
     out <- dplyr::select(x, dplyr::all_of(c(key, mass, stamps)))
     out$method_grassland_split <- character()
-    return(tibble::as_tibble(out))
+    return(whep_carry_access(.nbx_as_tibble(out), x))
   }
   agg_mass <- .nbsp_sum_known_dt(x, key, mass)
   key_dt <- data.table::setDT(as.list(x[key]))
@@ -2557,7 +2578,24 @@ build_n_boundary_exceedance <- function(
     key,
     nrow(agg_mass)
   )
-  agg_mass
+  whep_carry_access(agg_mass, x)
+}
+
+.nbx_as_tibble <- function(x) {
+  if (data.table::is.data.table(x)) {
+    return(tibble::new_tibble(as.list(data.table::copy(x)), nrow = nrow(x)))
+  }
+  if (tibble::is_tibble(x)) {
+    if (!is.null(attr(x, ".internal.selfref", exact = TRUE))) {
+      attr(x, ".internal.selfref") <- NULL
+    }
+    return(x)
+  }
+  out <- tibble::as_tibble(x)
+  if (!is.null(attr(out, ".internal.selfref", exact = TRUE))) {
+    attr(out, ".internal.selfref") <- NULL
+  }
+  out
 }
 
 .nbsp_dt_to_tibble <- function(dt) {
@@ -2647,7 +2685,13 @@ build_n_boundary_exceedance <- function(
   )
   agg <- dt[, lapply(.SD, sum), by = key_cols, .SDcols = sum_cols]
   out <- .nbsp_dt_to_tibble(agg)
-  miss <- out$n_na > 0L
+  bad_nf <- is.nan(out$managed_actual_n_t) |
+    is.infinite(out$managed_actual_n_t) |
+    is.nan(out$extensive_actual_n_t) |
+    is.infinite(out$extensive_actual_n_t) |
+    is.nan(out$excluded_igl_actual_n_t) |
+    is.infinite(out$excluded_igl_actual_n_t)
+  miss <- out$n_na > 0L | bad_nf
   out$any_missing <- miss
   out$n_na <- NULL
   if (any(miss)) {
@@ -2744,7 +2788,7 @@ build_n_boundary_exceedance <- function(
     joined$area_ha > 0 &
     is.na(joined[[value_col]])
   if (!any(uncovered)) {
-    return(joined)
+    return(whep_carry_access(joined, x, critical))
   }
   cells <- joined[uncovered, c("lon", "lat"), drop = FALSE] |>
     dplyr::distinct()
