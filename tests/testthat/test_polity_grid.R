@@ -400,3 +400,63 @@ testthat::test_that("shipped containment catches federations and MAR/ESH while M
     )
   )
 })
+
+testthat::test_that("polity grid preserves caller data.table and restricted access", {
+  sup <- .polity_grid_fixture()
+  ref <- whep:::.polity_grid_year_aware(sup)
+
+  sup_dt <- data.table::as.data.table(sup)
+  snap <- serialize(sup_dt, NULL)
+  out_dt <- whep:::.polity_grid_year_aware(sup_dt)
+  testthat::expect_identical(serialize(sup_dt, NULL), snap)
+  testthat::expect_identical(out_dt, ref)
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+
+  sup_res <- whep::whep_carry_access(
+    dplyr::mutate(sup, data_access = "restricted")
+  )
+  out_res <- whep:::.polity_grid_year_aware(sup_res)
+  testthat::expect_identical(whep::whep_data_access(out_res), "restricted")
+  testthat::expect_s3_class(out_res, "whep_restricted_tbl")
+
+  out_empty <- whep:::.polity_grid_year_aware(sup_res, reference_year = 2000L)
+  testthat::expect_equal(nrow(out_empty), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_empty), "restricted")
+})
+
+testthat::test_that("polity grid validates domain_land_area_ha and zero cells", {
+  sup <- dplyr::mutate(.polity_grid_fixture(), domain_land_area_ha = 200)
+  out <- whep:::.polity_grid_year_aware(sup)
+  testthat::expect_equal(out$cell_area_frac, c(30, 70, 100) / 200)
+
+  # Inconsistent domain_land_area_ha within one cell aborts
+  bad_inconsistent <- sup
+  bad_inconsistent$domain_land_area_ha[1L] <- 150
+  testthat::expect_error(
+    whep:::.polity_grid_year_aware(bad_inconsistent),
+    class = "whep_reporting_denominator"
+  )
+
+  # Claimed land exceeding domain_land_area_ha aborts
+  bad_small <- dplyr::mutate(.polity_grid_fixture(), domain_land_area_ha = 50)
+  testthat::expect_error(
+    whep:::.polity_grid_year_aware(bad_small),
+    class = "whep_reporting_denominator"
+  )
+
+  # Overclaim still fires before invalid domain_land_area_ha
+  bad_both <- dplyr::mutate(
+    .polity_grid_fixture(),
+    land_area_ha = c(60, 70, 100),
+    domain_land_area_ha = "bad"
+  )
+  testthat::expect_error(
+    whep:::.polity_grid_year_aware(bad_both),
+    class = "whep_polity_grid_overclaim"
+  )
+
+  # Cell with zero land_area_ha is filtered out cleanly
+  zero_sup <- dplyr::mutate(.polity_grid_fixture(), land_area_ha = 0)
+  zero_out <- whep:::.polity_grid_year_aware(zero_sup)
+  testthat::expect_equal(nrow(zero_out), 0L)
+})

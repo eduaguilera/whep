@@ -92,12 +92,18 @@ build_cell_climate_zone <- function(
     annual <- .cru_annual(dir, plan$read_years, "tmp")
   } else {
     annual <- .check_supplied_mat(data)
-    covered <- sort(unique(annual$year))
+    covered <- sort(unique(annual[["year"]]))
     plan <- .climate_year_plan(.resolve_climate_years(years, covered), covered)
-    annual <- dplyr::filter(annual, year %in% plan$read_years)
+    keep <- annual[["year"]] %in% plan$read_years
+    if (!all(keep)) {
+      annual <- whep_carry_access(annual[keep, , drop = FALSE], annual)
+    }
   }
-  .assemble_cell_climate(annual, plan) |>
-    .stamp_climate_zone()
+  out <- .clim_assemble_core(annual, plan, stamp_zone = TRUE)
+  if (!is.null(data)) {
+    return(whep_carry_access(out, data))
+  }
+  out
 }
 
 # Private helpers ----
@@ -209,12 +215,65 @@ build_cell_climate_zone <- function(
     idx,
     \(ti) .cru_slice_to_long(nc, var, lon, lat, ti, yr, stamps$month[ti])
   )
+  m1 <- months[[1L]]
+  lon0 <- m1[["lon"]]
+  lat0 <- m1[["lat"]]
+  n0 <- length(lon0)
+  aligned <- length(idx) == 12L && n0 > 0L
+  if (aligned) {
+    for (k in seq.int(2L, 12L)) {
+      mk <- months[[k]]
+      if (!identical(mk[["lon"]], lon0) || !identical(mk[["lat"]], lat0)) {
+        aligned <- FALSE
+        break
+      }
+    }
+  }
+  if (aligned) {
+    if (spec$per_day) {
+      w <- .days_in_month(yr, stamps$month[idx])
+      acc <- m1[["value"]] * w[[1L]]
+      for (k in seq.int(2L, 12L)) {
+        acc <- acc + months[[k]][["value"]] * w[[k]]
+      }
+    } else if (identical(spec$combine, mean)) {
+      acc <- m1[["value"]]
+      for (k in seq.int(2L, 12L)) {
+        acc <- acc + months[[k]][["value"]]
+      }
+      mu <- acc / 12
+      corr <- m1[["value"]] - mu
+      for (k in seq.int(2L, 12L)) {
+        corr <- corr + (months[[k]][["value"]] - mu)
+      }
+      acc <- mu + corr / 12
+    } else {
+      acc <- m1[["value"]]
+      for (k in seq.int(2L, 12L)) {
+        acc <- acc + months[[k]][["value"]]
+      }
+    }
+    return(data.table::data.table(
+      lon = lon0,
+      lat = lat0,
+      year = yr,
+      value = acc
+    ))
+  }
   dt <- data.table::rbindlist(months)
   if (spec$per_day) {
-    dt[, value := value * .days_in_month(yr, month)]
+    m_days <- .days_in_month(yr, seq_len(12L))
+    data.table::set(
+      dt,
+      j = "value",
+      value = dt[["value"]] * m_days[dt[["month"]]]
+    )
   }
-  combine <- spec$combine
-  out <- dt[, list(value = combine(value), n_months = .N), by = list(lon, lat)]
+  out <- if (identical(spec$combine, mean)) {
+    dt[, list(value = mean(value), n_months = .N), by = list(lon, lat)]
+  } else {
+    dt[, list(value = sum(value), n_months = .N), by = list(lon, lat)]
+  }
   .drop_partial_cru_years(out, yr)
 }
 
@@ -234,15 +293,289 @@ build_cell_climate_zone <- function(
 # same way, so the same fill serves temperature, precipitation, PET and frost
 # days. `climate_record` says which rows were measured and which were held.
 .assemble_cell_climate <- function(annual, plan) {
-  parts <- list(
-    annual |>
-      dplyr::filter(year %in% plan$measured) |>
-      dplyr::mutate(climate_record = "cru_ts_annual"),
-    .held_climatology(annual, plan$back_window, plan$back),
-    .held_climatology(annual, plan$forward_window, plan$forward)
+  .clim_assemble_core(annual, plan, stamp_zone = FALSE)
+}
+
+.clim_assemble_core <- function(annual, plan, stamp_zone = FALSE) {
+  val_cols <- setdiff(names(annual), c("lon", "lat", "year"))
+  col_order <- if (stamp_zone) {
+    c(
+      "lon",
+      "lat",
+      "year",
+      "mean_annual_temp_c",
+      "climate_zone",
+      "method_climate_zone"
+    )
+  } else {
+    c(names(annual), "climate_record")
+  }
+  rec_col <- if (stamp_zone) "method_climate_zone" else "climate_record"
+  parts <- list()
+  if (length(plan$back) > 0L) {
+    back_part <- .clim_expand_window(
+      annual,
+      plan$back_window,
+      plan$back,
+      val_cols,
+      stamp_zone = stamp_zone
+    )
+    if (nrow(back_part) > 0L) {
+      parts[[length(parts) + 1L]] <- back_part
+    }
+  }
+  yr_all <- annual[["year"]]
+  keep_m <- yr_all %in% plan$measured
+  if (any(keep_m)) {
+    all_keep <- all(keep_m)
+    meas_names <- if (stamp_zone) {
+      c("lon", "lat", "year", "mean_annual_temp_c")
+    } else {
+      names(annual)
+    }
+    meas_cols <- lapply(
+      stats::setNames(meas_names, meas_names),
+      \(nm) if (all_keep) annual[[nm]] else annual[[nm]][keep_m]
+    )
+    n_m <- length(meas_cols[["year"]])
+    if (
+      !.clim_is_block_sorted(
+        meas_cols[["year"]],
+        meas_cols[["lon"]],
+        meas_cols[["lat"]]
+      )
+    ) {
+      dt_m <- data.table::as.data.table(meas_cols)
+      data.table::setorderv(dt_m, c("year", "lon", "lat"), na.last = TRUE)
+      data.table::setDF(dt_m)
+      attr(dt_m, ".internal.selfref") <- NULL
+      meas_cols <- as.list(dt_m)
+    }
+    if (stamp_zone) {
+      meas_cols[["climate_zone"]] <- .climate_zone_from_mat(
+        meas_cols[["mean_annual_temp_c"]]
+      )
+    }
+    meas_cols[[rec_col]] <- rep("cru_ts_annual", n_m)
+    parts[[length(parts) + 1L]] <- tibble::new_tibble(meas_cols, nrow = n_m)
+  }
+  if (length(plan$forward) > 0L) {
+    fwd_part <- .clim_expand_window(
+      annual,
+      plan$forward_window,
+      plan$forward,
+      val_cols,
+      stamp_zone = stamp_zone
+    )
+    if (nrow(fwd_part) > 0L) {
+      parts[[length(parts) + 1L]] <- fwd_part
+    }
+  }
+  if (length(parts) == 0L) {
+    empty_cols <- lapply(
+      stats::setNames(col_order, col_order),
+      function(nm) {
+        if (
+          nm %in% c("climate_zone", "climate_record", "method_climate_zone")
+        ) {
+          character(0L)
+        } else {
+          annual[[nm]][0L]
+        }
+      }
+    )
+    return(whep_carry_access(tibble::new_tibble(empty_cols, nrow = 0L), annual))
+  }
+  if (length(parts) == 1L) {
+    p1 <- parts[[1L]]
+    out_cols <- lapply(stats::setNames(col_order, col_order), \(nm) p1[[nm]])
+    return(whep_carry_access(
+      tibble::new_tibble(out_cols, nrow = nrow(p1)),
+      annual
+    ))
+  }
+  total_n <- sum(vapply(parts, nrow, integer(1L)))
+  out_cols <- lapply(
+    stats::setNames(col_order, col_order),
+    \(nm) do.call(c, lapply(parts, `[[`, nm))
   )
-  dplyr::bind_rows(parts) |>
-    dplyr::arrange(year, lon, lat)
+  # `.climate_year_plan()` guarantees back < measured < forward; verify order
+  # in case a caller passed custom overlapping plan vectors.
+  need_sort <- FALSE
+  if (length(plan$back) > 0L && length(plan$measured) > 0L) {
+    need_sort <- need_sort || max(plan$back) >= min(plan$measured)
+  }
+  if (length(plan$measured) > 0L && length(plan$forward) > 0L) {
+    need_sort <- need_sort || max(plan$measured) >= min(plan$forward)
+  }
+  if (length(plan$back) > 0L && length(plan$forward) > 0L) {
+    need_sort <- need_sort || max(plan$back) >= min(plan$forward)
+  }
+  if (need_sort) {
+    dt_all <- data.table::as.data.table(out_cols)
+    data.table::setorderv(dt_all, c("year", "lon", "lat"), na.last = TRUE)
+    data.table::setDF(dt_all)
+    attr(dt_all, ".internal.selfref") <- NULL
+    return(whep_carry_access(
+      tibble::new_tibble(dt_all, nrow = total_n),
+      annual
+    ))
+  }
+  whep_carry_access(tibble::new_tibble(out_cols, nrow = total_n), annual)
+}
+
+# Fast O(N) check for regular per-year blocks already sorted by (year, lon, lat).
+.clim_is_block_sorted <- function(yr, lon, lat) {
+  n <- length(yr)
+  if (n <= 1L) {
+    return(TRUE)
+  }
+  if (!isFALSE(is.unsorted(yr))) {
+    return(FALSE)
+  }
+  first_yr <- yr[[1L]]
+  n0 <- match(FALSE, yr == first_yr, nomatch = n + 1L) - 1L
+  if (n0 <= 0L || (n %% n0) != 0L) {
+    return(FALSE)
+  }
+  n_blk <- n %/% n0
+  if (n_blk > 1L) {
+    blk_yrs <- yr[seq.int(1L, n, by = n0)]
+    if (
+      any(diff(blk_yrs) <= 0L) ||
+        !identical(yr, rep(blk_yrs, each = n0)) ||
+        !identical(lon[seq_len(n - n0)], lon[seq.int(n0 + 1L, n)]) ||
+        !identical(lat[seq_len(n - n0)], lat[seq.int(n0 + 1L, n)])
+    ) {
+      return(FALSE)
+    }
+  }
+  if (n0 == 1L) {
+    return(TRUE)
+  }
+  lon0 <- lon[seq_len(n0)]
+  lat0 <- lat[seq_len(n0)]
+  if (anyNA(lon0) || anyNA(lat0) || !isFALSE(is.unsorted(lon0))) {
+    return(FALSE)
+  }
+  same_lon <- lon0[-1L] == lon0[-n0]
+  !any(same_lon & (lat0[-1L] < lat0[-n0]))
+}
+
+# Compute per-(lon, lat) climatology means over `window`, using a fast matrix
+# two-pass mean when years share an aligned grid and falling back to data.table
+# GForce otherwise.
+.clim_window_mean <- function(annual, window, val_cols) {
+  yr_all <- annual[["year"]]
+  keep <- yr_all %in% window
+  n_w <- sum(keep)
+  n_win <- length(window)
+  if (n_w == 0L) {
+    vals <- lapply(
+      stats::setNames(val_cols, val_cols),
+      \(nm) annual[[nm]][0L]
+    )
+    return(list(
+      lon = annual[["lon"]][0L],
+      lat = annual[["lat"]][0L],
+      vals = vals
+    ))
+  }
+  all_keep <- n_w == length(yr_all)
+  lon_w <- if (all_keep) annual[["lon"]] else annual[["lon"]][keep]
+  lat_w <- if (all_keep) annual[["lat"]] else annual[["lat"]][keep]
+  yr_w <- if (all_keep) yr_all else yr_all[keep]
+  if (n_win > 1L && (n_w %% n_win) == 0L) {
+    n0 <- n_w %/% n_win
+    blk_yrs <- yr_w[seq.int(1L, n_w, by = n0)]
+    aligned <- !anyDuplicated(blk_yrs) &&
+      identical(yr_w, rep(blk_yrs, each = n0)) &&
+      identical(lon_w[seq_len(n_w - n0)], lon_w[seq.int(n0 + 1L, n_w)]) &&
+      identical(lat_w[seq_len(n_w - n0)], lat_w[seq.int(n0 + 1L, n_w)])
+    if (aligned) {
+      lon0 <- lon_w[seq_len(n0)]
+      lat0 <- lat_w[seq_len(n0)]
+      if (!anyNA(lon0) && !anyNA(lat0)) {
+        dt0 <- data.table::data.table(lon = lon0, lat = lat0, .i = seq_len(n0))
+        data.table::setorderv(dt0, c("lon", "lat"), na.last = TRUE)
+        no_dup <- n0 == 1L ||
+          !any(
+            dt0[["lon"]][-1L] == dt0[["lon"]][-n0] &
+              dt0[["lat"]][-1L] == dt0[["lat"]][-n0]
+          )
+        if (no_dup) {
+          ord0 <- dt0[[".i"]]
+          same_ord <- identical(ord0, seq_len(n0))
+          vals <- lapply(
+            stats::setNames(val_cols, val_cols),
+            function(vc) {
+              v_w <- if (all_keep) annual[[vc]] else annual[[vc]][keep]
+              mat <- matrix(v_w, nrow = n0, ncol = n_win)
+              mu <- rowMeans(mat)
+              mu <- mu + rowMeans(mat - mu)
+              if (same_ord) mu else mu[ord0]
+            }
+          )
+          return(list(lon = dt0[["lon"]], lat = dt0[["lat"]], vals = vals))
+        }
+      }
+    }
+  }
+  sub_cols <- c("lon", "lat", val_cols)
+  dt <- data.table::as.data.table(
+    lapply(
+      stats::setNames(sub_cols, sub_cols),
+      \(nm) if (all_keep) annual[[nm]] else annual[[nm]][keep]
+    )
+  )
+  clim <- dt[,
+    lapply(.SD, mean),
+    keyby = list(lon, lat),
+    .SDcols = val_cols
+  ]
+  vals <- lapply(stats::setNames(val_cols, val_cols), \(vc) clim[[vc]])
+  list(lon = clim[["lon"]], lat = clim[["lat"]], vals = vals)
+}
+
+.clim_expand_window <- function(
+  annual,
+  window,
+  years,
+  val_cols,
+  stamp_zone = FALSE
+) {
+  label <- paste0("climatology_", min(window), "_", max(window))
+  use_cols <- if (stamp_zone) "mean_annual_temp_c" else val_cols
+  clim <- .clim_window_mean(annual, window, use_cols)
+  n_cells <- length(clim$lon)
+  yrs_sorted <- sort(years)
+  n_yrs <- length(yrs_sorted)
+  n_out <- n_cells * n_yrs
+  if (stamp_zone) {
+    zones_cell <- .climate_zone_from_mat(clim$vals[["mean_annual_temp_c"]])
+    out_cols <- list(
+      lon = rep(clim$lon, times = n_yrs),
+      lat = rep(clim$lat, times = n_yrs),
+      year = rep(yrs_sorted, each = n_cells),
+      mean_annual_temp_c = rep(
+        clim$vals[["mean_annual_temp_c"]],
+        times = n_yrs
+      ),
+      climate_zone = rep(zones_cell, times = n_yrs),
+      method_climate_zone = rep(label, n_out)
+    )
+    return(tibble::new_tibble(out_cols, nrow = n_out))
+  }
+  out_cols <- vector("list", length(use_cols) + 4L)
+  names(out_cols) <- c("lon", "lat", "year", use_cols, "climate_record")
+  out_cols[["lon"]] <- rep(clim$lon, times = n_yrs)
+  out_cols[["lat"]] <- rep(clim$lat, times = n_yrs)
+  out_cols[["year"]] <- rep(yrs_sorted, each = n_cells)
+  for (vc in use_cols) {
+    out_cols[[vc]] <- rep(clim$vals[[vc]], times = n_yrs)
+  }
+  out_cols[["climate_record"]] <- rep(label, n_out)
+  tibble::new_tibble(out_cols, nrow = n_out)
 }
 
 # The per-cell mean over a climatology window, held constant across `years`.
@@ -252,49 +585,58 @@ build_cell_climate_zone <- function(
   if (length(years) == 0L) {
     return(NULL)
   }
-  label <- paste0("climatology_", min(window), "_", max(window))
-  annual |>
-    dplyr::filter(year %in% window) |>
-    dplyr::summarise(
-      dplyr::across(-"year", mean),
-      .by = c(lon, lat)
-    ) |>
-    dplyr::cross_join(tibble::tibble(year = years)) |>
-    dplyr::mutate(climate_record = label)
+  val_cols <- setdiff(names(annual), c("lon", "lat", "year"))
+  out <- .clim_expand_window(
+    annual,
+    window,
+    years,
+    val_cols,
+    stamp_zone = FALSE
+  )
+  whep_carry_access(out, annual)
 }
 
 # Attach the IPCC zone, reusing the verified cuts rather than restating them.
 .stamp_climate_zone <- function(cells) {
-  cells |>
-    dplyr::rename(method_climate_zone = "climate_record") |>
-    dplyr::mutate(climate_zone = .climate_zone_from_mat(mean_annual_temp_c)) |>
-    dplyr::select(
-      lon,
-      lat,
-      year,
-      mean_annual_temp_c,
-      climate_zone,
-      method_climate_zone
-    )
+  n <- nrow(cells)
+  out <- tibble::new_tibble(
+    list(
+      lon = cells[["lon"]],
+      lat = cells[["lat"]],
+      year = cells[["year"]],
+      mean_annual_temp_c = cells[["mean_annual_temp_c"]],
+      climate_zone = .climate_zone_from_mat(cells[["mean_annual_temp_c"]]),
+      method_climate_zone = cells[["climate_record"]]
+    ),
+    nrow = n
+  )
+  whep_carry_access(out, cells)
 }
 
 # Validate a caller-supplied annual-mean table before it stands in for CRU.
 .check_supplied_mat <- function(data) {
-  data <- tibble::as_tibble(data)
+  out <- if (data.table::is.data.table(data)) {
+    tibble::new_tibble(as.list(data.table::copy(data)), nrow = nrow(data))
+  } else {
+    tibble::as_tibble(data)
+  }
   required <- c("lon", "lat", "year", "mean_annual_temp_c")
-  missing <- setdiff(required, names(data))
+  missing <- setdiff(required, names(out))
   if (length(missing) > 0L) {
     cli::cli_abort(
       "{.arg data} is missing required column{?s}: {.field {missing}}."
     )
   }
-  if (anyNA(data$mean_annual_temp_c)) {
+  if (anyNA(out[["mean_annual_temp_c"]])) {
     cli::cli_abort(c(
-      "{.arg data} carries {sum(is.na(data$mean_annual_temp_c))} missing
+      "{.arg data} carries {sum(is.na(out$mean_annual_temp_c))} missing
        {.field mean_annual_temp_c} value{?s}.",
       i = "A missing temperature would become a missing climate zone, which
            the manure CH4 model cannot resolve."
     ))
   }
-  dplyr::mutate(data, year = as.integer(year))
+  if (!is.integer(out[["year"]])) {
+    out[["year"]] <- as.integer(out[["year"]])
+  }
+  whep_carry_access(out, data)
 }

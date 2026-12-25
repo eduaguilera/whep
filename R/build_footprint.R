@@ -73,8 +73,7 @@ build_footprint <- function(
     cli::cli_abort("{.arg project_fabio} must be `TRUE` or `FALSE`.")
   }
   extension <- .ext_enter_polity(extension)
-  .check_extension_table(extension, value_col)
-  extension <- .ensure_polity_key(extension)
+  extension <- .check_extension_table(extension, value_col)
   check_inputs_supplied(
     extension,
     stats::setNames(value_col, "extension magnitude"),
@@ -86,23 +85,54 @@ build_footprint <- function(
   )
   if (is.null(io)) {
     if (is.null(years)) {
-      years <- sort(unique(extension$year))
+      years <- sort(unique(extension[["year"]]))
     }
     io <- build_io_model(years = years, method = method)
   }
   .check_io_model(io)
 
-  aligned <- purrr::map2(
-    io$labels,
-    io$year,
-    \(labels, yr) align_extension(extension, labels, yr, value_col)
-  )
-  .check_extension_reach(aligned, io$year)
+  io_years <- io[["year"]]
+  u_io_yrs <- unique(io_years)
+  yr_pos <- match(extension[["year"]], u_io_yrs)
+  keep_yr <- !is.na(yr_pos) & !is.na(extension[["polity_code"]])
+  ext_pol <- as.character(extension[["polity_code"]])
+  ext_item <- as.integer(extension[["item_cbs_code"]])
+  ext_val <- extension[[value_col]]
+  yr_idx_list <- vector("list", length(u_io_yrs))
+  if (any(keep_yr)) {
+    hit_rows <- which(keep_yr)
+    split_rows <- split(hit_rows, yr_pos[hit_rows])
+    yr_idx_list[as.integer(names(split_rows))] <- split_rows
+  }
+  io_to_u <- match(io_years, u_io_yrs)
+  io_labels <- io[["labels"]]
+  aligned <- vector("list", length(io_years))
+  for (i in seq_along(io_years)) {
+    rows <- yr_idx_list[[io_to_u[[i]]]]
+    if (is.null(rows)) {
+      aligned[[i]] <- .align_extension_core(
+        character(0L),
+        integer(0L),
+        numeric(0L),
+        io_labels[[i]],
+        io_years[[i]]
+      )
+    } else {
+      aligned[[i]] <- .align_extension_core(
+        ext_pol[rows],
+        ext_item[rows],
+        ext_val[rows],
+        io_labels[[i]],
+        io_years[[i]]
+      )
+    }
+  }
+  .check_extension_reach(aligned, io_years)
 
-  out <- purrr::pmap(
-    list(io$year, io$Z, io$X, io$Y, io$labels, io$fd_labels, aligned),
+  out_list <- purrr::pmap(
+    list(io_years, io$Z, io$X, io$Y, io_labels, io$fd_labels, aligned),
     function(yr, z_mat, x_vec, y_mat, labels, fd_labels, ext_vec) {
-      compute_footprint(
+      res <- compute_footprint(
         z_mat = z_mat,
         x_vec = x_vec,
         y_mat = y_mat,
@@ -110,11 +140,12 @@ build_footprint <- function(
         labels = labels,
         fd_labels = fd_labels,
         ...
-      ) |>
-        dplyr::mutate(year = yr)
+      )
+      res[["year"]] <- rep(yr, nrow(res))
+      res
     }
-  ) |>
-    dplyr::bind_rows()
+  )
+  out <- dplyr::bind_rows(out_list)
 
   if (isTRUE(project_fabio)) {
     return(.project_fp_to_fabio(out))
@@ -125,34 +156,40 @@ build_footprint <- function(
 # Boundary-2 projection of a footprint tibble onto FABIO's `polity_area_code`
 # buckets for both origin and target polities, conserving total `value`.
 .project_fp_to_fabio <- function(fp) {
+  orig_fp <- fp
+  if (data.table::is.data.table(fp)) {
+    fp <- tibble::new_tibble(as.list(data.table::copy(fp)), nrow = nrow(fp))
+  }
   year_col <- if (rlang::has_name(fp, "year")) "year" else NULL
-  step1 <- fp |>
-    .project_to_fabio_regions(
-      value_cols = NULL,
-      polity_col = "origin_polity_code",
-      year_col = year_col
-    ) |>
-    dplyr::rename(origin_polity_area_code = "polity_area_code") |>
-    dplyr::select(
-      -dplyr::any_of(c(
-        "origin_area",
-        "origin_polity_code",
-        "origin_polity_name",
-        "origin_polity_has_geometry",
-        "target_area",
-        "target_polity_name",
-        "target_polity_has_geometry"
-      ))
-    )
-
-  step2 <- step1 |>
-    .project_to_fabio_regions(
-      value_cols = "value",
-      polity_col = "target_polity_code",
-      year_col = year_col
-    ) |>
-    dplyr::rename(target_polity_area_code = "polity_area_code")
-
+  active_yr <- .validate_fabio_proj_args(
+    fp,
+    value_cols = NULL,
+    polity_col = "origin_polity_code",
+    year_col = year_col
+  )
+  .validate_fabio_proj_args(
+    fp,
+    value_cols = "value",
+    polity_col = "target_polity_code",
+    year_col = year_col
+  )
+  lookup <- .fabio_region_lookup()
+  drop_step1 <- c(
+    "origin_area",
+    "origin_polity_code",
+    "origin_polity_name",
+    "origin_polity_has_geometry",
+    "target_area",
+    "target_polity_name",
+    "target_polity_has_geometry"
+  )
+  kept_step1 <- setdiff(names(fp), drop_step1)
+  other_cols <- setdiff(
+    c(kept_step1, "origin_polity_area_code"),
+    c("target_polity_code", active_yr, "value")
+  )
+  group_cols <- c("target_polity_area_code", active_yr, other_cols)
+  all_cols <- c(group_cols, "value")
   leading <- c(
     "year",
     "origin_polity_area_code",
@@ -162,11 +199,74 @@ build_footprint <- function(
     "target_fd",
     "value"
   )
-  dplyr::select(
-    step2,
-    dplyr::any_of(leading),
-    dplyr::everything()
+  final_order <- c(
+    intersect(leading, all_cols),
+    setdiff(all_cols, leading)
   )
+  n <- nrow(fp)
+  if (n == 0L) {
+    empty_cols <- vector("list", length(final_order))
+    names(empty_cols) <- final_order
+    for (nm in final_order) {
+      if (nm %in% c("origin_polity_area_code", "target_polity_area_code")) {
+        empty_cols[[nm]] <- integer(0L)
+      } else {
+        empty_cols[[nm]] <- fp[[nm]][0L]
+      }
+    }
+    return(whep_carry_access(
+      tibble::new_tibble(empty_cols, nrow = 0L),
+      orig_fp
+    ))
+  }
+  lk_pol <- lookup[["polity_code"]]
+  lk_area <- lookup[["polity_area_code"]]
+  orig_area <- lk_area[data.table::chmatch(
+    as.character(fp[["origin_polity_code"]]),
+    lk_pol
+  )]
+  targ_area <- lk_area[data.table::chmatch(
+    as.character(fp[["target_polity_code"]]),
+    lk_pol
+  )]
+  val <- fp[["value"]]
+  dt_cols <- vector("list", length(group_cols) + 1L)
+  names(dt_cols) <- c(group_cols, "value")
+  for (nm in group_cols) {
+    if (identical(nm, "origin_polity_area_code")) {
+      dt_cols[[nm]] <- orig_area
+    } else if (identical(nm, "target_polity_area_code")) {
+      dt_cols[[nm]] <- targ_area
+    } else {
+      dt_cols[[nm]] <- fp[[nm]]
+    }
+  }
+  dt_cols[["value"]] <- val
+  has_na <- anyNA(val)
+  if (has_na) {
+    dt_cols[[".nn"]] <- as.integer(!is.na(val))
+  }
+  dt <- data.table::as.data.table(dt_cols)
+  if (has_na) {
+    agg <- dt[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = group_cols,
+      .SDcols = c("value", ".nn")
+    ]
+    all_na <- agg[[".nn"]] == 0L
+    if (any(all_na)) {
+      v_out <- agg[["value"]]
+      v_out[all_na] <- val[NA_integer_]
+      data.table::set(agg, j = "value", value = v_out)
+    }
+    data.table::set(agg, j = ".nn", value = NULL)
+  } else {
+    agg <- dt[, list(value = sum(value)), by = group_cols]
+  }
+  data.table::setcolorder(agg, final_order)
+  data.table::setDF(agg)
+  attr(agg, ".internal.selfref") <- NULL
+  whep_carry_access(tibble::new_tibble(agg, nrow = nrow(agg)), orig_fp)
 }
 
 # Issue whep#1034: `align_extension()` zero-fills every sector that an
@@ -258,31 +358,89 @@ build_footprint <- function(
 #' align_extension(extension, labels, 2000L)
 align_extension <- function(extension, labels, year, value_col = "impact_u") {
   extension <- .ext_enter_polity(extension)
-  .check_extension_table(extension, value_col)
-  extension <- .ensure_polity_key(extension)
+  extension <- .check_extension_table(extension, value_col)
+  keep <- extension[["year"]] == year & !is.na(extension[["polity_code"]])
+  if (!any(keep)) {
+    return(.align_extension_core(
+      character(0L),
+      integer(0L),
+      numeric(0L),
+      labels,
+      year
+    ))
+  }
+  .align_extension_core(
+    as.character(extension[["polity_code"]][keep]),
+    as.integer(extension[["item_cbs_code"]][keep]),
+    extension[[value_col]][keep],
+    labels,
+    year
+  )
+}
+
+.align_extension_core <- function(ext_pol, ext_item, ext_val, labels, year) {
   labels <- .normalize_align_labels(labels, year)
-
-  ext_yr <- extension |>
-    dplyr::filter(.data$year == .env$year, !is.na(.data$polity_code)) |>
-    dplyr::summarise(
-      value = sum(.data[[value_col]], na.rm = TRUE),
-      .by = c("year", "polity_code", "item_cbs_code")
-    )
-
-  ord_labels <- dplyr::arrange(labels, .data$index)
-  ext_key <- paste(
-    as.character(ext_yr$polity_code),
-    as.integer(ext_yr$item_cbs_code),
-    sep = "\r"
-  )
-  lab_pol <- as.character(ord_labels$polity_code)
-  lab_key <- ifelse(
-    is.na(lab_pol),
-    NA_character_,
-    paste(lab_pol, as.integer(ord_labels$item_cbs_code), sep = "\r")
-  )
-  idx <- match(lab_key, ext_key, incomparables = NA_character_)
-  vals <- ext_yr$value[idx]
+  idx_col <- labels[["index"]]
+  lab_pol <- as.character(labels[["polity_code"]])
+  lab_item <- as.integer(labels[["item_cbs_code"]])
+  n_lab <- length(lab_pol)
+  if (n_lab > 1L && !isFALSE(is.unsorted(idx_col))) {
+    ord <- order(idx_col, na.last = TRUE)
+    lab_pol <- lab_pol[ord]
+    lab_item <- lab_item[ord]
+  }
+  out <- numeric(n_lab)
+  if (n_lab == 0L || length(ext_pol) == 0L) {
+    return(out)
+  }
+  u_pol <- unique(lab_pol[!is.na(lab_pol)])
+  u_item <- unique(lab_item[!is.na(lab_item)])
+  n_pol <- length(u_pol)
+  n_item <- length(u_item)
+  if (n_pol == 0L || n_item == 0L) {
+    return(out)
+  }
+  ep <- data.table::chmatch(ext_pol, u_pol)
+  ei <- match(ext_item, u_item)
+  ev <- as.numeric(ext_val)
+  keep <- !is.na(ep) & !is.na(ei) & !is.na(ev)
+  if (!any(keep)) {
+    return(out)
+  }
+  ep <- ep[keep]
+  ei <- ei[keep]
+  ev <- ev[keep]
+  lp <- data.table::chmatch(lab_pol, u_pol)
+  li <- match(lab_item, u_item)
+  if (as.double(n_pol) * as.double(n_item) <= .Machine$integer.max) {
+    lab_k <- (lp - 1L) * n_item + li
+    ext_k <- (ep - 1L) * n_item + ei
+  } else {
+    stride <- as.double(n_item)
+    lab_k <- (as.double(lp) - 1) * stride + as.double(li)
+    ext_k <- (as.double(ep) - 1) * stride + as.double(ei)
+  }
+  if (!anyDuplicated(lab_k, incomparables = NA)) {
+    m <- match(ext_k, lab_k, incomparables = NA)
+    hit <- !is.na(m)
+    if (!any(hit)) {
+      return(out)
+    }
+    m_hit <- m[hit]
+    ev_hit <- ev[hit]
+    if (!anyDuplicated(m_hit)) {
+      out[m_hit] <- ev_hit
+    } else {
+      dt <- data.table::data.table(idx = m_hit, v = ev_hit)
+      agg <- dt[, list(v = sum(v)), by = "idx"]
+      out[agg[["idx"]]] <- agg[["v"]]
+    }
+    return(out)
+  }
+  dt <- data.table::data.table(k_id = ext_k, v = ev)
+  agg <- dt[, list(v = sum(v)), by = "k_id"]
+  idx <- match(lab_k, agg[["k_id"]], incomparables = NA)
+  vals <- agg[["v"]][idx]
   vals[is.na(vals)] <- 0
   as.numeric(vals)
 }
@@ -333,7 +491,6 @@ align_extension <- function(extension, labels, year, value_col = "impact_u") {
     "extension"
   )
   .ensure_polity_key(extension)
-  invisible(NULL)
 }
 
 .check_io_model <- function(io) {

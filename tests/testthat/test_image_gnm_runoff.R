@@ -118,3 +118,43 @@ testthat::test_that("read_image_gnm_runoff example fixture is schema-complete", 
   pointblank::expect_col_vals_between(out, "surface_runoff_fraction", 0, 1)
   pointblank::expect_col_vals_gte(out, "slope_m_per_km", 0)
 })
+
+testthat::test_that("read_image_gnm_runoff handles empty land mask and bad grids", {
+  tmp <- withr::local_tempdir()
+  root <- file.path(tmp, "GMD_beusen_supplement")
+  f_path <- file.path(root, "water_input", "pcrglobwb_100", "fQsro.map")
+  s_path <- file.path(root, "fix_input", "slope.map")
+  dir.create(dirname(f_path), recursive = TRUE)
+  dir.create(dirname(s_path), recursive = TRUE)
+
+  hdr <- c(
+    "ncols 2",
+    "nrows 2",
+    "xllcorner 0",
+    "yllcorner 50",
+    "cellsize 0.5",
+    "NODATA_value -1"
+  )
+  writeLines(c(hdr, "-1 -1", "-1 -1"), f_path)
+  writeLines(c(hdr[seq_len(5L)], "1 2", "3 4"), s_path)
+  empty_out <- whep::read_image_gnm_runoff(dir = tmp, verify = FALSE)
+  testthat::expect_equal(nrow(empty_out), 0L)
+  testthat::expect_null(attr(empty_out, ".internal.selfref"))
+  testthat::expect_named(
+    empty_out,
+    c(
+      "lon",
+      "lat",
+      "surface_runoff_fraction",
+      "slope_m_per_km",
+      "source_image_gnm"
+    )
+  )
+
+  # Truncated layer value count aborts
+  writeLines(c(hdr, "0.2 0.3", "0.4"), f_path)
+  testthat::expect_error(
+    whep::read_image_gnm_runoff(dir = tmp, verify = FALSE),
+    class = "whep_image_gnm_source"
+  )
+})

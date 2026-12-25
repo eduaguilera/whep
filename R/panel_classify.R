@@ -66,10 +66,7 @@ classify_panel_cells <- function(
   }
 
   sort_cols <- c(by_cols, time_name)
-  sorted <- dplyr::arrange(
-    .panel_as_tibble(data),
-    dplyr::across(dplyr::all_of(sort_cols))
-  )
+  sorted <- .cls_sort_panel(.panel_as_tibble(data), sort_cols)
 
   is_na_key <- .cls_match_keys(sorted, opts$not_applicable)
   is_sz_key <- .cls_match_keys(sorted, opts$structural_zeros)
@@ -84,36 +81,39 @@ classify_panel_cells <- function(
   status <- classified$status
 
   n <- nrow(sorted)
-  grp_id <- if (length(by_cols) == 0L) {
-    rep(1L, n)
+  if (length(by_cols) == 0L) {
+    grp_id <- rep(1L, n)
+    is_grp_start <- c(TRUE, rep(FALSE, n - 1L))
   } else {
-    data.table::rleidv(sorted, cols = by_cols)
+    grp_id <- data.table::rleidv(sorted, cols = by_cols)
+    is_grp_start <- if (n == 1L) TRUE else c(TRUE, grp_id[-1L] != grp_id[-n])
   }
 
-  grp_slices <- split(seq_len(n), grp_id)
-  seg_list <- purrr::map(
-    grp_slices,
-    .cls_segment_ids,
-    is_brk_key = is_brk_key
-  )
-  segment_id <- integer(n)
-  segment_id[unlist(grp_slices, use.names = FALSE)] <- unlist(
-    seg_list,
-    use.names = FALSE
-  )
+  has_brk <- any(is_brk_key)
+  if (!has_brk) {
+    segment_id <- rep(1L, n)
+  } else {
+    inc <- is_brk_key & !is_grp_start
+    cs <- cumsum(inc)
+    grp_starts <- which(is_grp_start)
+    segment_id <- 1L + cs - cs[grp_starts][grp_id]
+  }
 
-  cf_list <- purrr::map(
-    grp_slices,
-    .cls_carry_forward,
-    val = val_out,
-    status = status,
-    min_run = opts$carry_forward_min
-  )
-  is_cf <- logical(n)
-  is_cf[unlist(grp_slices, use.names = FALSE)] <- unlist(
-    cf_list,
-    use.names = FALSE
-  )
+  is_pos <- status == "observed" & is.finite(val_out) & val_out > 0
+  if (n < opts$carry_forward_min || !any(is_pos)) {
+    is_cf <- rep(FALSE, n)
+  } else {
+    same_prev <- c(
+      FALSE,
+      !is_grp_start[-1L] &
+        is_pos[-1L] &
+        is_pos[-n] &
+        (val_out[-1L] == val_out[-n])
+    )
+    run_id <- cumsum(!same_prev)
+    run_len <- tabulate(run_id)
+    is_cf <- is_pos & (run_len[run_id] >= opts$carry_forward_min)
+  }
 
   weak_flags <- c("E", "I", "F", "Im", "Fc", "P")
   is_weak_flag <- if (is.null(opts$flag_col)) {
@@ -124,42 +124,65 @@ classify_panel_cells <- function(
   }
   weak_obs <- status == "observed" & (is_weak_flag | is_cf)
 
-  seg_key <- data.table::rleid(grp_id, segment_id)
-  seg_slices <- split(seq_len(n), seg_key)
+  if (!has_brk) {
+    seg_key <- grp_id
+    is_seg_start <- is_grp_start
+  } else {
+    is_seg_start <- is_grp_start | is_brk_key
+    seg_key <- cumsum(is_seg_start)
+  }
+  seg_starts <- which(is_seg_start)
+  seg_ends <- c(seg_starts[-1L] - 1L, n)
   time_vec <- as.numeric(sorted[[time_name]])
 
-  geom_list <- purrr::map(
-    seg_slices,
-    .cls_gap_geometry,
+  geom <- .cls_gap_geometry_vec(
     time_vec = time_vec,
-    status = status
-  )
-  flat_idx <- unlist(seg_slices, use.names = FALSE)
-  gap_position <- character(n)
-  distance <- integer(n)
-  gap_length <- integer(n)
-
-  gap_position[flat_idx] <- unlist(
-    purrr::map(geom_list, "gap_position"),
-    use.names = FALSE
-  )
-  distance[flat_idx] <- unlist(
-    purrr::map(geom_list, "distance"),
-    use.names = FALSE
-  )
-  gap_length[flat_idx] <- unlist(
-    purrr::map(geom_list, "gap_length"),
-    use.names = FALSE
+    status = status,
+    seg_key = seg_key,
+    seg_starts = seg_starts,
+    seg_ends = seg_ends
   )
 
-  sorted[[val_name]] <- val_out
-  sorted[["status"]] <- status
-  sorted[["weak_obs"]] <- weak_obs
-  sorted[["segment_id"]] <- segment_id
-  sorted[["gap_position"]] <- gap_position
-  sorted[["distance"]] <- distance
-  sorted[["gap_length"]] <- gap_length
-  tibble::as_tibble(sorted)
+  out_cols <- as.list(sorted)
+  out_cols[[val_name]] <- val_out
+  out_cols[["status"]] <- status
+  out_cols[["weak_obs"]] <- weak_obs
+  out_cols[["segment_id"]] <- segment_id
+  out_cols[["gap_position"]] <- geom$gap_position
+  out_cols[["distance"]] <- geom$distance
+  out_cols[["gap_length"]] <- geom$gap_length
+  whep_carry_access(tibble::new_tibble(out_cols, nrow = n), data)
+}
+
+.cls_sort_panel <- function(tbl, sort_cols) {
+  can_radix <- all(vapply(
+    sort_cols,
+    function(k) {
+      x <- tbl[[k]]
+      is.atomic(x) && (!is.object(x) || inherits(x, "Date") || is.factor(x))
+    },
+    logical(1L)
+  ))
+  if (!can_radix) {
+    return(dplyr::arrange(tbl, dplyr::across(dplyr::all_of(sort_cols))))
+  }
+  n <- nrow(tbl)
+  dt_ord <- data.table::as.data.table(
+    c(
+      lapply(stats::setNames(sort_cols, sort_cols), \(k) tbl[[k]]),
+      list(.whep_ord = seq_len(n))
+    )
+  )
+  data.table::setorderv(dt_ord, sort_cols, na.last = TRUE)
+  ord <- dt_ord[[".whep_ord"]]
+  if (identical(ord, seq_len(n))) {
+    return(tbl)
+  }
+  out_cols <- lapply(
+    as.list(tbl),
+    \(v) if (is.atomic(v)) v[ord] else vctrs::vec_slice(v, ord)
+  )
+  whep_carry_access(tibble::new_tibble(out_cols, nrow = n), tbl)
 }
 
 .cls_parse_options <- function(options) {
@@ -258,19 +281,106 @@ classify_panel_cells <- function(
 }
 
 .cls_match_keys <- function(data, key_tbl) {
-  if (is.null(key_tbl) || nrow(key_tbl) == 0L || nrow(data) == 0L) {
-    return(rep(FALSE, nrow(data)))
+  n <- nrow(data)
+  if (is.null(key_tbl) || nrow(key_tbl) == 0L || n == 0L) {
+    return(rep(FALSE, n))
   }
   keys <- names(key_tbl)
-  distinct_keys <- dplyr::distinct(.panel_as_tibble(key_tbl))
-  distinct_keys[[".whep_key_hit"]] <- TRUE
-  joined <- dplyr::left_join(
-    dplyr::select(data, dplyr::all_of(keys)),
-    distinct_keys,
-    by = keys,
-    na_matches = "never"
+  simple <- vapply(
+    keys,
+    function(k) {
+      x <- data[[k]]
+      y <- key_tbl[[k]]
+      (is.character(x) && is.character(y)) ||
+        (is.numeric(x) && !is.object(x) && is.numeric(y) && !is.object(y)) ||
+        (is.logical(x) && is.logical(y)) ||
+        (inherits(x, "Date") && inherits(y, "Date"))
+    },
+    logical(1L)
   )
-  !is.na(joined[[".whep_key_hit"]])
+  if (!all(simple)) {
+    distinct_keys <- dplyr::distinct(.panel_as_tibble(key_tbl))
+    distinct_keys[[".whep_key_hit"]] <- TRUE
+    joined <- dplyr::left_join(
+      dplyr::select(data, dplyr::all_of(keys)),
+      distinct_keys,
+      by = keys,
+      na_matches = "never"
+    )
+    return(!is.na(joined[[".whep_key_hit"]]))
+  }
+  m_key <- nrow(key_tbl)
+  valid_k <- rep(TRUE, m_key)
+  for (k in keys) {
+    yk <- key_tbl[[k]]
+    if (anyNA(yk)) {
+      valid_k <- valid_k & !is.na(yk)
+    }
+  }
+  if (!any(valid_k)) {
+    return(rep(FALSE, n))
+  }
+  k_vals <- lapply(
+    stats::setNames(keys, keys),
+    function(k) {
+      yk <- key_tbl[[k]][valid_k]
+      xk <- data[[k]]
+      if (is.numeric(xk) && is.numeric(yk) && typeof(xk) != typeof(yk)) {
+        as.double(yk)
+      } else {
+        yk
+      }
+    }
+  )
+  if (length(keys) == 1L) {
+    k1 <- keys[[1L]]
+    x1 <- data[[k1]]
+    y1 <- k_vals[[k1]]
+    if (is.character(x1)) {
+      return(!is.na(x1) & data.table::chmatch(x1, y1, nomatch = 0L) > 0L)
+    }
+    if (is.numeric(x1) && typeof(x1) != typeof(y1)) {
+      x1 <- as.double(x1)
+    }
+    return(!is.na(x1) & (x1 %in% y1))
+  }
+  cand <- seq_len(n)
+  for (k in keys) {
+    xk <- data[[k]][cand]
+    yk <- k_vals[[k]]
+    if (is.character(xk)) {
+      keep <- !is.na(xk) &
+        data.table::chmatch(xk, unique(yk), nomatch = 0L) > 0L
+    } else {
+      if (is.numeric(xk) && typeof(xk) != typeof(yk)) {
+        xk <- as.double(xk)
+      }
+      keep <- !is.na(xk) & (xk %in% unique(yk))
+    }
+    cand <- cand[keep]
+    if (length(cand) == 0L) {
+      return(rep(FALSE, n))
+    }
+  }
+  cand_df <- lapply(
+    stats::setNames(keys, keys),
+    function(k) {
+      xk <- data[[k]][cand]
+      yk <- k_vals[[k]]
+      if (is.numeric(xk) && is.numeric(yk) && typeof(xk) != typeof(yk)) {
+        as.double(xk)
+      } else {
+        xk
+      }
+    }
+  )
+  hit <- vctrs::vec_in(
+    tibble::new_tibble(cand_df, nrow = length(cand)),
+    tibble::new_tibble(k_vals, nrow = length(k_vals[[1L]]))
+  )
+  out <- rep(FALSE, n)
+  out[cand[hit]] <- TRUE
+  out
 }
 
 .cls_assign_status <- function(val, is_na_key, is_sz_key) {
@@ -315,6 +425,102 @@ classify_panel_cells <- function(
   run_id <- cumsum(!same_prev)
   run_len <- stats::ave(as.integer(is_pos), run_id, FUN = sum)
   is_pos & run_len >= min_run
+}
+
+.cls_gap_geometry_vec <- function(
+  time_vec,
+  status,
+  seg_key,
+  seg_starts,
+  seg_ends
+) {
+  n <- length(time_vec)
+  is_obs <- status == "observed"
+  if (!any(is_obs)) {
+    return(list(
+      gap_position = rep("unanchored", n),
+      distance = rep(NA_integer_, n),
+      gap_length = rep(NA_integer_, n)
+    ))
+  }
+  gap_pos <- rep("observed", n)
+  dist <- rep(0L, n)
+  gap_len <- rep(NA_integer_, n)
+
+  non_obs <- which(!is_obs)
+  if (length(non_obs) == 0L) {
+    return(list(
+      gap_position = gap_pos,
+      distance = dist,
+      gap_length = gap_len
+    ))
+  }
+
+  obs_pos <- which(is_obs)
+  fwd <- integer(n)
+  fwd[obs_pos] <- obs_pos
+  prev_obs <- cummax(fwd)
+
+  bwd <- integer(n)
+  rev_obs_pos <- (n + 1L) - obs_pos
+  bwd[rev_obs_pos] <- rev_obs_pos
+  next_obs <- (n + 1L) - rev(cummax(bwd))
+
+  s_non <- seg_key[non_obs]
+  p_i <- prev_obs[non_obs]
+  n_i <- next_obs[non_obs]
+  has_left <- p_i >= seg_starts[s_non]
+  has_right <- n_i <= seg_ends[s_non]
+
+  is_un <- !has_left & !has_right
+  if (any(is_un)) {
+    j <- non_obs[is_un]
+    gap_pos[j] <- "unanchored"
+    dist[j] <- NA_integer_
+  }
+  is_bwd <- !has_left & has_right
+  if (any(is_bwd)) {
+    j <- non_obs[is_bwd]
+    gap_pos[j] <- "backward"
+    dist[j] <- as.integer(round(time_vec[n_i[is_bwd]] - time_vec[j]))
+  }
+  is_fwd <- has_left & !has_right
+  if (any(is_fwd)) {
+    j <- non_obs[is_fwd]
+    gap_pos[j] <- "forward"
+    dist[j] <- as.integer(round(time_vec[j] - time_vec[p_i[is_fwd]]))
+  }
+  is_int <- has_left & has_right
+  if (any(is_int)) {
+    j <- non_obs[is_int]
+    t_l <- time_vec[p_i[is_int]]
+    t_r <- time_vec[n_i[is_int]]
+    t_j <- time_vec[j]
+    gap_pos[j] <- "interior"
+    dist[j] <- as.integer(round(pmin(t_j - t_l, t_r - t_j)))
+    gap_len[j] <- as.integer(round(t_r - t_l))
+  }
+
+  if (n > 1L) {
+    dup_adj <- which(
+      seg_key[-1L] == seg_key[-n] & time_vec[-1L] == time_vec[-n]
+    )
+    if (length(dup_adj) > 0L) {
+      for (s in unique(seg_key[dup_adj])) {
+        idx <- seq.int(seg_starts[[s]], seg_ends[[s]])
+        g <- .cls_gap_geometry(idx, time_vec, status)
+        gap_pos[idx] <- g$gap_position
+        dist[idx] <- g$distance
+        gap_len[idx] <- g$gap_length
+      }
+    }
+  }
+
+  list(
+    gap_position = gap_pos,
+    distance = dist,
+    gap_length = gap_len
+  )
 }
 
 .cls_gap_geometry <- function(idx, time_vec, status) {

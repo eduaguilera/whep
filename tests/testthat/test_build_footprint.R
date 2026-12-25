@@ -370,3 +370,79 @@ testthat::test_that("align_extension and build_footprint work purely on polity_c
     class = "whep_error_schema_violation"
   )
 })
+
+testthat::test_that("align_extension handles unsorted, duplicate and empty inputs", {
+  labels_unsorted <- tibble::tibble(
+    index = c(3L, 1L, 2L),
+    polity_code = c("ARM-1991-2025", "ARM-1991-2025", "ARM-1991-2025"),
+    item_cbs_code = c(30L, 10L, 20L)
+  )
+  ext <- tibble::tibble(
+    year = 2000L,
+    polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
+    item_cbs_code = c(10L, 30L),
+    impact_u = c(5, 9)
+  )
+  testthat::expect_equal(
+    whep::align_extension(ext, labels_unsorted, 2000L),
+    c(5, 0, 9)
+  )
+
+  # Duplicate sector labels receive the summed value at each matching index
+  dup_lab <- tibble::tibble(
+    index = c(1L, 2L),
+    polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
+    item_cbs_code = c(10L, 10L)
+  )
+  dup_ext <- tibble::tibble(
+    year = c(2000L, 2000L),
+    polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
+    item_cbs_code = c(10L, 10L),
+    impact_u = c(2, 3)
+  )
+  testthat::expect_equal(
+    whep::align_extension(dup_ext, dup_lab, 2000L),
+    c(5, 5)
+  )
+
+  # Empty extension and empty labels
+  testthat::expect_equal(
+    whep::align_extension(ext[0L, ], labels_unsorted, 2000L),
+    c(0, 0, 0)
+  )
+  testthat::expect_equal(
+    whep::align_extension(ext, labels_unsorted[0L, ], 2000L),
+    numeric(0L)
+  )
+})
+
+testthat::test_that(".project_fp_to_fabio preserves data.table, NAs and access", {
+  fp <- tibble::tribble(
+    ~year, ~origin_polity_code, ~origin_item, ~target_polity_code, ~target_item, ~target_fd, ~value,
+    2015L, "SDN-2011-2025",     10L,          "ESP-1800-2025",     20L,          "food",     4,
+    2015L, "SSD-2011-2025",     10L,          "ESP-1800-2025",     20L,          "food",     6,
+    2015L, "SDN-2011-2025",     11L,          "ESP-1800-2025",     20L,          "food",     NA_real_,
+    2015L, "SSD-2011-2025",     11L,          "ESP-1800-2025",     20L,          "food",     NA_real_
+  )
+  fp_dt <- data.table::as.data.table(fp)
+  snap <- serialize(fp_dt, NULL)
+  proj <- whep:::.project_fp_to_fabio(fp_dt)
+  testthat::expect_identical(serialize(fp_dt, NULL), snap)
+  testthat::expect_null(attr(proj, ".internal.selfref"))
+  testthat::expect_equal(nrow(proj), 2L)
+  testthat::expect_equal(proj$value[proj$origin_item == 10L], 10)
+  testthat::expect_true(is.na(proj$value[proj$origin_item == 11L]))
+
+  # Empty input
+  empty_proj <- whep:::.project_fp_to_fabio(fp[0L, ])
+  testthat::expect_equal(nrow(empty_proj), 0L)
+  testthat::expect_identical(names(empty_proj), names(proj))
+
+  # Restricted provenance propagation
+  fp_res <- whep::whep_carry_access(
+    dplyr::mutate(fp, data_access = "restricted")
+  )
+  proj_res <- whep:::.project_fp_to_fabio(fp_res)
+  testthat::expect_identical(whep::whep_data_access(proj_res), "restricted")
+  testthat::expect_s3_class(proj_res, "whep_restricted_tbl")
+})

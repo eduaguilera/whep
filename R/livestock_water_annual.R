@@ -92,8 +92,8 @@ as_annual_livestock_water <- function(
   .annual_water_scope(ledger, keys)
   .annual_water_scope(inventory, keys)
   .annual_water_labels(inventory, c("inventory_source", "inventory_scope"))
-  validated <- .annual_water_polity(inventory)
-  .annual_water_match(ledger, inventory, keys)
+  polity_basis <- .annual_water_polity(inventory, basis_only = TRUE)
+  inv_in_led <- .annual_water_match_idx(ledger, inventory, keys)
   .annual_water_columns(
     ledger,
     c(
@@ -118,14 +118,15 @@ as_annual_livestock_water <- function(
   if (length(intersect(names(ledger), reserved))) {
     .annual_water_abort("Generated annual-water columns already exist.")
   }
-  out <- validated |>
-    dplyr::select(dplyr::all_of(c(keys, "polity_year_basis"))) |>
-    dplyr::left_join(
-      dplyr::mutate(ledger, .record_present = TRUE),
-      by = keys,
-      relationship = "one-to-one"
-    ) |>
-    .annual_water_status(coverage)
+  out <- .annual_water_join_status(
+    inventory = inventory,
+    polity_basis = polity_basis,
+    ledger = ledger,
+    keys = keys,
+    inv_in_led = inv_in_led,
+    coverage = coverage
+  )
+  out <- whep_carry_access(out, ledger, inventory)
   attr(out, "exposure_inventory") <- inventory
   attr(out, "source_water_ledger") <- ledger
   out
@@ -134,7 +135,16 @@ as_annual_livestock_water <- function(
 .annual_water_uncache <- function(data) {
   # This derived CBS cache can hold global tables unrelated to these exposures.
   # Retain the actual ledger and its provenance, not duplicated cache payloads.
-  attr(data, ".cb_extracts") <- NULL
+  if (data.table::is.data.table(data)) {
+    data <- data.table::copy(data)
+    if (!is.null(attr(data, ".cb_extracts"))) {
+      data.table::setattr(data, ".cb_extracts", NULL)
+    }
+    return(data)
+  }
+  if (!is.null(attr(data, ".cb_extracts"))) {
+    attr(data, ".cb_extracts") <- NULL
+  }
   data
 }
 
@@ -149,132 +159,299 @@ as_annual_livestock_water <- function(
       "production_system"
     )
   )
-  dates <- inherits(data$period_start, "Date") &&
-    inherits(data$period_end, "Date")
-  year <- data$year
+  ps <- data[["period_start"]]
+  pe <- data[["period_end"]]
+  dates <- inherits(ps, "Date") && inherits(pe, "Date")
+  year <- data[["year"]]
   valid <- is.numeric(year) && all(is.finite(year) & year == trunc(year))
-  if (!dates || !valid || anyNA(data[keys])) {
+  has_na <- any(vapply(keys, \(k) anyNA(data[[k]]), logical(1L)))
+  if (!dates || !valid || has_na) {
     .annual_water_abort(
       "Declare resolved annual identities and Date intervals.",
       "whep_annual_water_scope"
     )
   }
-  within <- format(data$period_start, "%Y") == as.character(year) &
-    format(data$period_end, "%Y") == as.character(year) &
-    data$period_start <= data$period_end
-  if (!all(within)) {
-    .annual_water_abort(
-      "Exposure intervals must lie in the declared year.",
-      "whep_annual_water_scope"
-    )
+  if (nrow(data) > 0L) {
+    u_yr <- unique(year)
+    if (min(u_yr) >= 1000 && max(u_yr) <= 9999) {
+      u_int <- as.integer(u_yr)
+      yr_lo <- unclass(as.Date(sprintf("%04d-01-01", u_int)))
+      yr_hi <- unclass(as.Date(sprintf("%04d-12-31", u_int)))
+      y_idx <- match(year, u_yr)
+      ps_day <- floor(as.double(unclass(ps)))
+      pe_day <- floor(as.double(unclass(pe)))
+      within <- ps_day >= yr_lo[y_idx] &
+        ps_day <= yr_hi[y_idx] &
+        pe_day >= yr_lo[y_idx] &
+        pe_day <= yr_hi[y_idx] &
+        ps <= pe
+    } else {
+      yr_chr <- as.character(year)
+      within <- format(ps, "%Y") == yr_chr &
+        format(pe, "%Y") == yr_chr &
+        ps <= pe
+    }
+    if (!all(within)) {
+      .annual_water_abort(
+        "Exposure intervals must lie in the declared year.",
+        "whep_annual_water_scope"
+      )
+    }
   }
-  .annual_water_numbers(data$animal_days)
-  .annual_water_numbers(data$item_cbs_code)
+  .annual_water_numbers(data[["animal_days"]])
+  .annual_water_numbers(data[["item_cbs_code"]])
 }
 
 .annual_water_match <- function(ledger, inventory, keys) {
-  invalid <- anyDuplicated(ledger$exposure_id) ||
-    anyDuplicated(inventory$exposure_id) ||
-    nrow(dplyr::anti_join(ledger, inventory, by = keys)) > 0L
-  if (invalid) {
+  .annual_water_match_idx(ledger, inventory, keys)
+  invisible(NULL)
+}
+
+.annual_water_match_idx <- function(ledger, inventory, keys) {
+  led_id <- ledger[["exposure_id"]]
+  inv_id <- inventory[["exposure_id"]]
+  if (anyDuplicated(led_id) > 0L || anyDuplicated(inv_id) > 0L) {
     .annual_water_abort(
       "Exposure IDs must be unique and match inventory identity and exposure.",
       "whep_annual_water_identity"
     )
   }
-}
-
-.annual_water_polity <- function(data) {
-  index <- match(data$reporting_polity_code, polities$polity_code)
-  reported <- .polity_crosswalk(include_unmapped = FALSE) |>
-    tibble::as_tibble() |>
-    dplyr::filter(!is.na(.data$map_year_end)) |>
-    dplyr::summarise(
-      map_year_end = max(.data$map_year_end),
-      .by = "polity_code"
-    )
-  open <- data$reporting_polity_code %in% .open_polity_codes()
-  end <- .polity_join_end_year(polities$end_year[index], NA_integer_, open)
-  reporting_end <- .polity_join_end_year(
-    polities$end_year[index],
-    reported$map_year_end[match(
-      data$reporting_polity_code,
-      reported$polity_code
-    )],
-    open
-  )
-  valid <- !is.na(index) &
-    !polities$wiki_status[index] %in% c("retired", "superseded") &
-    data$year >= polities$start_year[index] &
-    data$year < reporting_end
-  if (anyNA(valid) || !all(valid)) {
+  led_in_inv <- data.table::chmatch(led_id, inv_id)
+  if (anyNA(led_in_inv)) {
     .annual_water_abort(
-      "Annual water requires a current canonical polity.",
-      "whep_annual_water_polity"
+      "Exposure IDs must be unique and match inventory identity and exposure.",
+      "whep_annual_water_identity"
     )
   }
-  dplyr::mutate(
-    data,
-    polity_year_basis = dplyr::if_else(
-      .data$year < end,
-      "territorial_period",
-      "declared_reporting_year"
-    )
+  if (length(led_in_inv) > 0L) {
+    for (col in keys[-1L]) {
+      if (any(ledger[[col]] != inventory[[col]][led_in_inv])) {
+        .annual_water_abort(
+          "Exposure IDs must be unique and match inventory identity and exposure.",
+          "whep_annual_water_identity"
+        )
+      }
+    }
+  }
+  inv_in_led <- rep(NA_integer_, length(inv_id))
+  inv_in_led[led_in_inv] <- seq_along(led_in_inv)
+  inv_in_led
+}
+
+.annual_water_polity_cache <- new.env(parent = emptyenv())
+
+.annual_water_polity <- function(data, basis_only = FALSE) {
+  pol_col <- data[["reporting_polity_code"]]
+  yr_col <- data[["year"]]
+  n <- length(pol_col)
+  if (n == 0L) {
+    basis <- character(0L)
+  } else {
+    cw_body <- body(.polity_crosswalk)
+    open_body <- body(.open_polity_codes)
+    hit <- !is.null(.annual_water_polity_cache$table) &&
+      identical(.annual_water_polity_cache$polities, polities) &&
+      identical(.annual_water_polity_cache$crosswalk, polity_area_crosswalk) &&
+      identical(.annual_water_polity_cache$cw_body, cw_body) &&
+      identical(.annual_water_polity_cache$open_body, open_body)
+    if (hit) {
+      tbl <- .annual_water_polity_cache$table
+    } else {
+      codes <- polities[["polity_code"]]
+      reported <- .polity_crosswalk(include_unmapped = FALSE) |>
+        tibble::as_tibble() |>
+        dplyr::filter(!is.na(.data$map_year_end)) |>
+        dplyr::summarise(
+          map_year_end = max(.data$map_year_end),
+          .by = "polity_code"
+        )
+      rep_max <- reported[["map_year_end"]][data.table::chmatch(
+        codes,
+        reported[["polity_code"]]
+      )]
+      open_codes <- .open_polity_codes()
+      is_open <- data.table::chmatch(codes, open_codes, nomatch = 0L) > 0L
+      tbl <- list(
+        codes = codes,
+        start_year = polities[["start_year"]],
+        end = .polity_join_end_year(
+          polities[["end_year"]],
+          NA_integer_,
+          is_open
+        ),
+        reporting_end = .polity_join_end_year(
+          polities[["end_year"]],
+          rep_max,
+          is_open
+        ),
+        bad_status = polities[["wiki_status"]] %in% c("retired", "superseded")
+      )
+      .annual_water_polity_cache$polities <- polities
+      .annual_water_polity_cache$crosswalk <- polity_area_crosswalk
+      .annual_water_polity_cache$cw_body <- cw_body
+      .annual_water_polity_cache$open_body <- open_body
+      .annual_water_polity_cache$table <- tbl
+    }
+    u_pol <- unique(pol_col)
+    u_idx <- data.table::chmatch(u_pol, tbl$codes)
+    if (anyNA(u_idx) || any(tbl$bad_status[u_idx])) {
+      .annual_water_abort(
+        "Annual water requires a current canonical polity.",
+        "whep_annual_water_polity"
+      )
+    }
+    p_map <- data.table::chmatch(pol_col, u_pol)
+    u_start <- tbl$start_year[u_idx]
+    u_end <- tbl$end[u_idx]
+    u_rep_end <- tbl$reporting_end[u_idx]
+    valid <- yr_col >= u_start[p_map] & yr_col < u_rep_end[p_map]
+    if (anyNA(valid) || !all(valid)) {
+      .annual_water_abort(
+        "Annual water requires a current canonical polity.",
+        "whep_annual_water_polity"
+      )
+    }
+    basis <- rep("declared_reporting_year", n)
+    cmp <- yr_col < u_end[p_map]
+    basis[cmp] <- "territorial_period"
+    basis[is.na(cmp)] <- NA_character_
+  }
+  if (isTRUE(basis_only)) {
+    return(basis)
+  }
+  out <- if (data.table::is.data.table(data)) {
+    as.list(data.table::copy(data))
+  } else {
+    as.list(data)
+  }
+  out[["polity_year_basis"]] <- basis
+  whep_carry_access(tibble::new_tibble(out, nrow = nrow(data)), data)
+}
+
+.annual_water_join_status <- function(
+  inventory,
+  polity_basis,
+  ledger,
+  keys,
+  inv_in_led,
+  coverage
+) {
+  n <- nrow(inventory)
+  extra_cols <- setdiff(names(ledger), keys)
+  out_cols <- vector("list", length(keys) + 1L + length(extra_cols) + 4L)
+  names(out_cols) <- c(
+    keys,
+    "polity_year_basis",
+    extra_cols,
+    "coverage_status",
+    "impact_u",
+    "impact_quantity_basis",
+    "method_livestock_water"
+  )
+  for (col in keys) {
+    a <- inventory[[col]]
+    b <- ledger[[col]]
+    if (identical(class(a), class(b)) && identical(typeof(a), typeof(b))) {
+      out_cols[[col]] <- a
+    } else {
+      ptype <- vctrs::vec_ptype2(a, b)
+      out_cols[[col]] <- vctrs::vec_cast(a, ptype)
+    }
+  }
+  out_cols[["polity_year_basis"]] <- polity_basis
+  exact_ord <- identical(inv_in_led, seq_len(n))
+  for (col in extra_cols) {
+    v <- ledger[[col]]
+    if (exact_ord) {
+      out_cols[[col]] <- v
+    } else if (is.atomic(v)) {
+      out_cols[[col]] <- v[inv_in_led]
+    } else {
+      out_cols[[col]] <- vctrs::vec_slice(v, inv_in_led)
+    }
+  }
+  .annual_water_compute_status(
+    out_cols = out_cols,
+    present = !is.na(inv_in_led),
+    n = n,
+    coverage = coverage
   )
 }
 
 .annual_water_status <- function(data, coverage) {
-  .annual_water_numbers(data$consumption_m3, allow_na = TRUE)
-  withdrawal <- which(
-    data$quantity_basis == "withdrawal" & !is.na(data$consumption_m3)
+  n <- nrow(data)
+  keep_names <- setdiff(names(data), ".record_present")
+  out_cols <- lapply(keep_names, \(k) data[[k]])
+  names(out_cols) <- keep_names
+  out <- .annual_water_compute_status(
+    out_cols = out_cols,
+    present = !is.na(data[[".record_present"]]),
+    n = n,
+    coverage = coverage
   )
-  if (length(withdrawal)) {
-    .annual_water_withdrawal(data[withdrawal, ])
+  whep_carry_access(out, data)
+}
+
+.annual_water_compute_status <- function(out_cols, present, n, coverage) {
+  cons <- out_cols[["consumption_m3"]]
+  .annual_water_numbers(cons, allow_na = TRUE)
+  q_basis <- out_cols[["quantity_basis"]]
+  withdrawal <- which(q_basis == "withdrawal" & !is.na(cons))
+  if (length(withdrawal) > 0L) {
+    .annual_water_withdrawal_idx(out_cols, withdrawal)
   }
-  provenance <- .annual_water_known(data$consumption_source) &
-    .annual_water_known(data$consumption_basis) &
-    .annual_water_known(data$boundary_source)
-  out <- dplyr::mutate(
-    data,
-    coverage_status = dplyr::case_when(
-      is.na(.data$.record_present) ~ "missing_exposure",
-      !.data$quantity_basis %in% c("withdrawal", "net_consumptive_blue_water") ~
-        "incompatible_quantity",
-      is.na(.data$coverage_direct_water) |
-        .data$coverage_direct_water != "complete" ~ "incomplete_components",
-      is.na(.data$water_origin) |
-        .data$water_origin != "surface_or_groundwater" ~ "incompatible_origin",
-      is.na(.data$consumption_boundary) |
-        .data$consumption_boundary != "net_freshwater_consumption" |
-        !provenance ~ "unresolved_boundary",
-      is.na(.data$consumption_m3) ~ "missing_consumption",
-      .default = "matched"
-    ),
-    impact_u = dplyr::if_else(
-      .data$coverage_status == "matched",
-      .data$consumption_m3,
-      NA_real_
-    ),
-    impact_quantity_basis = dplyr::if_else(
-      .data$coverage_status == "matched",
-      "net_consumptive_blue_water",
-      NA_character_
-    ),
-    method_livestock_water = "supplied_annual_consumption"
-  ) |>
-    dplyr::select(-dplyr::all_of(".record_present"))
-  missing <- sum(out$coverage_status != "matched")
-  if (missing > 0) {
+  provenance <- .annual_water_known(out_cols[["consumption_source"]]) &
+    .annual_water_known(out_cols[["consumption_basis"]]) &
+    .annual_water_known(out_cols[["boundary_source"]])
+  cov_dw <- out_cols[["coverage_direct_water"]]
+  w_orig <- out_cols[["water_origin"]]
+  c_bnd <- out_cols[["consumption_boundary"]]
+
+  status <- rep("matched", n)
+  status[is.na(cons)] <- "missing_consumption"
+  bad_bnd <- is.na(c_bnd) |
+    c_bnd != "net_freshwater_consumption" |
+    !provenance
+  status[bad_bnd] <- "unresolved_boundary"
+  bad_orig <- is.na(w_orig) | w_orig != "surface_or_groundwater"
+  status[bad_orig] <- "incompatible_origin"
+  bad_cov <- is.na(cov_dw) | cov_dw != "complete"
+  status[bad_cov] <- "incomplete_components"
+  bad_qb <- is.na(q_basis) |
+    (q_basis != "withdrawal" & q_basis != "net_consumptive_blue_water")
+  status[bad_qb] <- "incompatible_quantity"
+  status[!present] <- "missing_exposure"
+
+  is_matched <- status == "matched"
+  impact_u <- rep(NA_real_, n)
+  impact_u[is_matched] <- as.double(cons[is_matched])
+  impact_qb <- rep(NA_character_, n)
+  impact_qb[is_matched] <- "net_consumptive_blue_water"
+
+  out_cols[["coverage_status"]] <- status
+  out_cols[["impact_u"]] <- impact_u
+  out_cols[["impact_quantity_basis"]] <- impact_qb
+  out_cols[["method_livestock_water"]] <- rep(
+    "supplied_annual_consumption",
+    n
+  )
+
+  missing <- sum(!is_matched)
+  if (missing > 0L) {
     text <- "Annual livestock consumption does not cover {missing} exposure(s)."
     if (coverage == "abort") {
       .annual_water_abort(text, "whep_annual_water_coverage")
     }
     cli::cli_warn(text, class = "whep_annual_water_partial")
   }
-  out
+  tibble::new_tibble(out_cols, nrow = n)
 }
 
 .annual_water_withdrawal <- function(data) {
+  .annual_water_withdrawal_idx(data, seq_len(nrow(data)))
+}
+
+.annual_water_withdrawal_idx <- function(data, idx) {
   columns <- c(
     "drinking_m3",
     "service_m3",
@@ -282,30 +459,92 @@ as_annual_livestock_water <- function(
     "service_fraction"
   )
   .annual_water_columns(data, columns)
-  .annual_water_numbers(unlist(data[columns], use.names = FALSE))
-  calculated <- data$drinking_m3 *
-    data$drinking_fraction +
-    data$service_m3 * data$service_fraction
+  drink_m3 <- data[["drinking_m3"]][idx]
+  serv_m3 <- data[["service_m3"]][idx]
+  drink_f <- data[["drinking_fraction"]][idx]
+  serv_f <- data[["service_fraction"]][idx]
+  cons <- data[["consumption_m3"]][idx]
+  .annual_water_numbers(drink_m3)
+  .annual_water_numbers(serv_m3)
+  .annual_water_numbers(drink_f)
+  .annual_water_numbers(serv_f)
+  calculated <- drink_m3 * drink_f + serv_m3 * serv_f
   if (
-    any(data$drinking_fraction > 1 | data$service_fraction > 1) ||
-      any(!is.na(data$consumption_m3) & data$consumption_m3 != calculated)
+    any(drink_f > 1 | serv_f > 1) ||
+      any(!is.na(cons) & cons != calculated)
   ) {
     .annual_water_abort("Consumption must match explicit withdrawal fractions.")
   }
 }
 
+.annual_water_known_vec <- function(value) {
+  ok <- !is.na(value)
+  if (!any(ok)) {
+    return(ok)
+  }
+  need_trim <- ok & !grepl("^[!-~]", value, perl = TRUE, useBytes = TRUE)
+  if (any(need_trim)) {
+    ok[need_trim] <- nzchar(stringr::str_trim(value[need_trim]))
+  }
+  ok
+}
+
 .annual_water_known <- function(value) {
-  is.character(value) &
-    !is.na(value) &
-    nzchar(stringr::str_trim(as.character(value)))
+  if (!is.character(value)) {
+    return(rep(FALSE, length(value)))
+  }
+  n <- length(value)
+  if (n == 0L) {
+    return(logical(0L))
+  }
+  if (n > 64L) {
+    u <- unique(value)
+    if (length(u) < n %/% 2L) {
+      ok_u <- .annual_water_known_vec(u)
+      if (all(ok_u)) {
+        return(rep(TRUE, n))
+      }
+      if (!any(ok_u)) {
+        return(rep(FALSE, n))
+      }
+      return(ok_u[data.table::chmatch(value, u)])
+    }
+  }
+  .annual_water_known_vec(value)
 }
 
 .annual_water_labels <- function(data, columns) {
   .annual_water_columns(data, columns)
-  if (!all(.annual_water_known(unlist(data[columns], use.names = FALSE)))) {
-    .annual_water_abort(
-      "Annual scope and inventory source labels are required."
-    )
+  if (nrow(data) == 0L) {
+    return(invisible(NULL))
+  }
+  vals <- lapply(columns, \(k) data[[k]])
+  is_chr <- vapply(vals, is.character, logical(1L))
+  if (!all(is_chr)) {
+    if (!all(.annual_water_known(unlist(vals, use.names = FALSE)))) {
+      .annual_water_abort(
+        "Annual scope and inventory source labels are required."
+      )
+    }
+    return(invisible(NULL))
+  }
+  for (v in vals) {
+    if (length(v) > 64L) {
+      u <- unique(v)
+      if (length(u) < length(v) %/% 2L) {
+        if (!all(.annual_water_known_vec(u))) {
+          .annual_water_abort(
+            "Annual scope and inventory source labels are required."
+          )
+        }
+        next
+      }
+    }
+    if (!all(.annual_water_known_vec(v))) {
+      .annual_water_abort(
+        "Annual scope and inventory source labels are required."
+      )
+    }
   }
 }
 
@@ -320,12 +559,18 @@ as_annual_livestock_water <- function(
 }
 
 .annual_water_numbers <- function(value, allow_na = FALSE) {
-  valid <- is.numeric(value) &&
-    all(
-      (is.finite(value) & value >= 0) |
-        (allow_na & is.na(value) & !is.nan(value))
-    )
-  if (!valid) {
+  if (!is.numeric(value)) {
+    .annual_water_abort("Annual quantities must be nonnegative finite numbers.")
+  }
+  if (length(value) == 0L) {
+    return(invisible(NULL))
+  }
+  bad <- if (allow_na) {
+    !is.finite(value) & !(is.na(value) & !is.nan(value))
+  } else {
+    !is.finite(value)
+  }
+  if (any(bad) || any(value < 0, na.rm = allow_na)) {
     .annual_water_abort("Annual quantities must be nonnegative finite numbers.")
   }
 }

@@ -321,3 +321,52 @@ testthat::test_that("classify_panel_cells does not mutate caller inputs", {
     }
   }
 })
+
+testthat::test_that("classify_panel_cells handles NA keys, dup times and access", {
+  panel <- tibble::tribble(
+    ~polity,       ~year, ~value,
+    "ESP",         2000L, NA_real_,
+    "ESP",         2000L, 100,
+    "ESP",         2005L, NA_real_,
+    "ESP",         2005L, 120,
+    NA_character_, 2000L, NA_real_,
+    NA_character_, 2001L, 50
+  )
+  na_keys <- tibble::tibble(
+    polity = c(NA_character_, "ESP"),
+    year = c(2000, 1999)
+  )
+  brk_keys <- tibble::tibble(year = 2005)
+  res <- whep::classify_panel_cells(
+    panel,
+    value,
+    .by = "polity",
+    options = list(not_applicable = na_keys, breaks = brk_keys)
+  )
+  # NA key in na_keys never matches NA polity row (na_matches = "never")
+  na_rows <- res[is.na(res$polity), ]
+  testthat::expect_equal(na_rows$status, c("missing", "observed"))
+  testthat::expect_equal(na_rows$gap_position, c("backward", "observed"))
+  # Duplicate timestamp in ESP 2000: findInterval gives forward dist = 0
+  esp_2000 <- res[!is.na(res$polity) & res$year == 2000L, ]
+  testthat::expect_equal(esp_2000$gap_position, c("forward", "observed"))
+  testthat::expect_equal(esp_2000$distance, c(0L, 0L))
+  testthat::expect_null(attr(res, ".internal.selfref"))
+
+  # Single-row panel with .by = NULL
+  one_row <- tibble::tibble(year = 2000L, value = 42)
+  res_one <- whep::classify_panel_cells(one_row, value)
+  testthat::expect_equal(res_one$status, "observed")
+  testthat::expect_equal(res_one$segment_id, 1L)
+  testthat::expect_false(res_one$weak_obs)
+
+  # Restricted provenance propagation (non-empty and empty)
+  res_in <- whep::whep_carry_access(
+    dplyr::mutate(one_row, data_access = "restricted")
+  )
+  out_res <- whep::classify_panel_cells(res_in, value)
+  testthat::expect_identical(whep::whep_data_access(out_res), "restricted")
+  testthat::expect_s3_class(out_res, "whep_restricted_tbl")
+  out_empty <- whep::classify_panel_cells(res_in[0L, ], value)
+  testthat::expect_identical(whep::whep_data_access(out_empty), "restricted")
+})
