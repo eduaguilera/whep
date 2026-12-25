@@ -777,3 +777,662 @@ testthat::test_that("diagnose_grid_polity_shift handles duplicate cells, wide co
   testthat::expect_true(is.list(attr(d_res, "summary")))
   testthat::expect_true(attr(d_res, "summary")$mass_conserved)
 })
+
+testthat::test_that("diagnose_grid_polity_shift obeys accounting, order, weight-scale, and basis invariants", {
+  area_cell <- tibble::tribble(
+    ~lon,  ~lat,  ~cropland_ha, ~pasture_ha,
+    0.25,  50.25, 1000,         200,
+    0.75,  50.25,  500,         300,
+    1.25,  50.25,  600,         400,
+    1.75,  50.25,  250,         100
+  )
+  cent <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,
+    0.25,  50.25, "AAA-1900-2025",
+    0.75,  50.25, "AAA-1900-2025",
+    1.25,  50.25, "BBB-1900-2025"
+  )
+  frac <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac,
+    0.25,  50.25, "AAA-1900-2025", 1.0,
+    0.75,  50.25, "AAA-1900-2025", 0.6,
+    0.75,  50.25, "BBB-1900-2025", 0.4,
+    1.25,  50.25, "BBB-1900-2025", 0.7,
+    1.25,  50.25, "CCC-1900-2025", 0.3
+  )
+
+  # Cell (1.75, 50.25) is ungridded on both grids; explicit area_col disambiguates.
+  d_c <- whep::diagnose_grid_polity_shift(
+    area_cell,
+    cent,
+    frac,
+    area_col = "cropland_ha",
+    reporting_polities = c("AAA-1900-2025", "DDD-1900-2025")
+  )
+  s_c <- attr(d_c, "summary")
+
+  testthat::expect_equal(d_c$area_delta, d_c$area_fraction - d_c$area_centroid)
+  testthat::expect_equal(
+    d_c$border_area_delta,
+    d_c$border_area_fraction - d_c$border_area_centroid
+  )
+  pos_c <- d_c$area_centroid > 0
+  testthat::expect_equal(
+    d_c$area_rel_delta[pos_c],
+    d_c$area_delta[pos_c] / d_c$area_centroid[pos_c],
+    tolerance = 1e-14
+  )
+  testthat::expect_true(all(is.na(d_c$area_rel_delta[!pos_c])))
+  testthat::expect_equal(sum(d_c$area_centroid), s_c$total_area_centroid)
+  testthat::expect_equal(sum(d_c$area_fraction), s_c$total_area_fraction)
+  testthat::expect_equal(
+    s_c$total_area_centroid + s_c$unallocated_area_centroid,
+    s_c$total_area_input,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    s_c$total_area_fraction + s_c$unallocated_area_fraction,
+    s_c$total_area_input,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    s_c$n_cells_centroid,
+    s_c$n_cells_shared + s_c$n_cells_centroid_only
+  )
+  testthat::expect_identical(
+    s_c$n_cells_fraction,
+    s_c$n_cells_shared + s_c$n_cells_fraction_only
+  )
+  testthat::expect_identical(
+    s_c$n_polities,
+    s_c$n_polities_both +
+      s_c$n_polities_gained +
+      s_c$n_polities_lost +
+      s_c$n_polities_zero_both
+  )
+  testthat::expect_equal(
+    sum(d_c$equiv_cells_fraction),
+    as.double(s_c$n_cells_fraction),
+    tolerance = 1e-12
+  )
+  testthat::expect_lte(s_c$net_polity_shifted_area, s_c$total_shifted_area)
+
+  # Row-order invariance across all inputs
+  d_rev <- whep::diagnose_grid_polity_shift(
+    area_cell[rev(seq_len(nrow(area_cell))), ],
+    cent[rev(seq_len(nrow(cent))), ],
+    frac[rev(seq_len(nrow(frac))), ],
+    area_col = "cropland_ha",
+    reporting_polities = c("DDD-1900-2025", "AAA-1900-2025")
+  )
+  testthat::expect_identical(d_rev, d_c)
+
+  # Polity basis: uniform weights == constant cell_weights; scaling weights is invariant
+  area_pol <- tibble::tribble(
+    ~polity_code,    ~custom_ha,
+    "AAA-1900-2025", 1000,
+    "BBB-1900-2025",  600,
+    "CCC-1900-2025",  300
+  )
+  w_const <- tibble::tribble(
+    ~lon,  ~lat,  ~w,
+    0.25,  50.25, 42,
+    0.75,  50.25, 42,
+    1.25,  50.25, 42
+  )
+  w_vary <- tibble::tribble(
+    ~lon,  ~lat,  ~w,
+    0.25,  50.25, 10,
+    0.75,  50.25, 50,
+    1.25,  50.25, 30
+  )
+  d_unif <- whep::diagnose_grid_polity_shift(
+    area_pol,
+    cent,
+    frac,
+    area_col = "custom_ha"
+  )
+  d_const <- whep::diagnose_grid_polity_shift(
+    area_pol,
+    cent,
+    frac,
+    area_col = "custom_ha",
+    cell_weights = w_const
+  )
+  testthat::expect_equal(d_const, d_unif, tolerance = 1e-12)
+
+  d_w1 <- whep::diagnose_grid_polity_shift(
+    area_pol,
+    cent,
+    frac,
+    area_col = "custom_ha",
+    cell_weights = w_vary
+  )
+  d_w2 <- whep::diagnose_grid_polity_shift(
+    area_pol,
+    cent,
+    frac,
+    area_col = "custom_ha",
+    cell_weights = dplyr::mutate(w_vary, w = .data$w * 11.5)
+  )
+  testthat::expect_equal(d_w2, d_w1, tolerance = 1e-12)
+
+  # Explicit basis = "cell" and basis = "polity" disambiguate dual-key area_tbl
+  both_tbl <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cropland_ha,
+    0.25,  50.25, "AAA-1900-2025", 1000,
+    0.75,  50.25, "AAA-1900-2025",  500,
+    1.25,  50.25, "BBB-1900-2025",  600
+  )
+  d_exp_c <- whep::diagnose_grid_polity_shift(
+    both_tbl,
+    cent,
+    frac,
+    basis = "cell"
+  )
+  d_exp_p <- whep::diagnose_grid_polity_shift(
+    both_tbl,
+    cent,
+    frac,
+    basis = "polity"
+  )
+  testthat::expect_identical(attr(d_exp_c, "summary")$basis, "cell")
+  testthat::expect_identical(attr(d_exp_p, "summary")$basis, "polity")
+  testthat::expect_true(attr(d_exp_c, "summary")$mass_conserved)
+  testthat::expect_true(attr(d_exp_p, "summary")$mass_conserved)
+
+  # All four share aliases + double-valued integer area_code match identically
+  cent_ac <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code,
+    0.25,  50.25, 10.0,
+    0.75,  50.25, 10.0
+  )
+  frac_ac_base <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~polity_frac,
+    0.25,  50.25, 10L,        1.0,
+    0.75,  50.25, 10L,        0.6,
+    0.75,  50.25, 20L,        0.4
+  )
+  area_2 <- area_cell[seq_len(2L), c("lon", "lat", "cropland_ha")]
+  ref_ac <- whep::diagnose_grid_polity_shift(
+    area_2,
+    cent_ac,
+    frac_ac_base,
+    reporting_polities = c(10.0, 99.0)
+  )
+  testthat::expect_identical(typeof(ref_ac$area_code), "integer")
+  for (sc in c("cell_area_frac", "area_frac", "country_frac")) {
+    f_alt <- frac_ac_base
+    names(f_alt)[names(f_alt) == "polity_frac"] <- sc
+    d_alt <- whep::diagnose_grid_polity_shift(
+      area_2,
+      cent_ac,
+      f_alt,
+      reporting_polities = c(10L, 99L)
+    )
+    testthat::expect_identical(d_alt, ref_ac)
+  }
+})
+
+testthat::test_that("diagnose_grid_polity_shift handles 0-row grids, zero shares, 3x dups, tol clamp, and all-zero weights", {
+  cent <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,
+    0.25,  50.25, "AAA-1900-2025",
+    0.75,  50.25, "AAA-1900-2025"
+  )
+  frac <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac,
+    0.25,  50.25, "AAA-1900-2025", 1.0,
+    0.75,  50.25, "AAA-1900-2025", 0.6,
+    0.75,  50.25, "BBB-1900-2025", 0.4
+  )
+  area_c <- tibble::tribble(
+    ~lon,  ~lat,  ~cropland_ha,
+    0.25,  50.25, 1000,
+    0.75,  50.25,  500
+  )
+  area_p <- tibble::tribble(
+    ~polity_code,    ~harvested_area_ha,
+    "AAA-1900-2025", 1000,
+    "BBB-1900-2025",  500
+  )
+
+  # Both grids 0-row (empty and non-empty area_tbl)
+  d_00_e <- whep::diagnose_grid_polity_shift(
+    area_c[0L, ],
+    cent[0L, ],
+    frac[0L, ]
+  )
+  testthat::expect_identical(nrow(d_00_e), 0L)
+  testthat::expect_true(attr(d_00_e, "summary")$mass_conserved)
+
+  d_00_a <- whep::diagnose_grid_polity_shift(area_c, cent[0L, ], frac[0L, ])
+  testthat::expect_identical(nrow(d_00_a), 0L)
+  testthat::expect_equal(
+    attr(d_00_a, "summary")$unallocated_area_centroid,
+    1500
+  )
+  testthat::expect_equal(
+    attr(d_00_a, "summary")$unallocated_area_fraction,
+    1500
+  )
+
+  # One grid 0-row exercises n_c == 0 and n_f == 0 branches in .sgp_pair_diff()
+  d_0f_c <- whep::diagnose_grid_polity_shift(area_c, cent[0L, ], frac)
+  testthat::expect_true(all(d_0f_c$coverage_status == "gained"))
+  testthat::expect_equal(attr(d_0f_c, "summary")$added_grid_cell_area, 1500)
+  testthat::expect_false(attr(d_0f_c, "summary")$mass_conserved)
+
+  d_c0_c <- whep::diagnose_grid_polity_shift(area_c, cent, frac[0L, ])
+  testthat::expect_true(all(d_c0_c$coverage_status == "lost"))
+  testthat::expect_equal(attr(d_c0_c, "summary")$dropped_grid_cell_area, 1500)
+
+  d_0f_p <- whep::diagnose_grid_polity_shift(area_p, cent[0L, ], frac)
+  testthat::expect_identical(d_0f_p$coverage_status, c("gained", "gained"))
+  testthat::expect_true(attr(d_0f_p, "summary")$mass_conserved)
+
+  d_c0_p <- whep::diagnose_grid_polity_shift(area_p, cent, frac[0L, ])
+  testthat::expect_identical(d_c0_p$coverage_status, c("lost", "zero_both"))
+  testthat::expect_true(attr(d_c0_p, "summary")$mass_conserved)
+
+  # Zero-share row on split cell is ignored in coverage; cell with ONLY 0-share fails conservation
+  frac_z <- dplyr::bind_rows(
+    frac,
+    tibble::tibble(
+      lon = 0.75,
+      lat = 50.25,
+      polity_code = "CCC-1900-2025",
+      polity_frac = 0.0
+    )
+  )
+  d_fz <- whep::diagnose_grid_polity_shift(area_c, cent, frac_z)
+  ccc <- dplyr::filter(d_fz, .data$polity_code == "CCC-1900-2025")
+  testthat::expect_identical(ccc$coverage_status, "zero_both")
+  testthat::expect_identical(ccc$n_cells_fraction, 0L)
+  testthat::expect_identical(ccc$n_split_cells, 0L)
+  testthat::expect_true(attr(d_fz, "summary")$mass_conserved)
+
+  frac_only0 <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "AAA-1900-2025",
+    polity_frac = 0.0
+  )
+  d_only0 <- whep::diagnose_grid_polity_shift(
+    area_c[1L, ],
+    cent[1L, ],
+    frac_only0
+  )
+  testthat::expect_identical(d_only0$coverage_status, "lost")
+  testthat::expect_equal(attr(d_only0, "summary")$max_share_sum_residual, 1)
+  testthat::expect_false(attr(d_only0, "summary")$mass_conserved)
+
+  # 3+ duplicate (lon, lat) rows in area_tbl and cell_weights sum cleanly
+  area_dup3 <- tibble::tribble(
+    ~lon,  ~lat,  ~cropland_ha,
+    0.25,  50.25, 200,
+    0.25,  50.25, 300,
+    0.25,  50.25, 500,
+    0.75,  50.25, 500
+  )
+  d_dup3 <- whep::diagnose_grid_polity_shift(area_dup3, cent, frac)
+  testthat::expect_equal(d_dup3$area_centroid, c(1500, 0))
+  testthat::expect_equal(d_dup3$area_fraction, c(1300, 200))
+
+  w_dup3 <- tibble::tribble(
+    ~lon,  ~lat,  ~w,
+    0.25,  50.25, 10,
+    0.25,  50.25, 20,
+    0.25,  50.25, 70,
+    0.75,  50.25, 200
+  )
+  d_wdup3 <- whep::diagnose_grid_polity_shift(
+    area_p,
+    cent,
+    frac,
+    cell_weights = w_dup3
+  )
+  # AAA weight: cell1 = 100*1 = 100, cell2 = 200*0.6 = 120 -> border = 120/220 * 1000
+  testthat::expect_equal(
+    d_wdup3$border_area_fraction[[1L]],
+    1000 * 120 / 220,
+    tolerance = 1e-12
+  )
+
+  # All-zero area_tbl, all-zero cell_weights, and 0-row cell_weights
+  d_zero_a <- whep::diagnose_grid_polity_shift(
+    dplyr::mutate(area_c, cropland_ha = 0),
+    cent,
+    frac
+  )
+  testthat::expect_true(all(is.na(d_zero_a$area_rel_delta)))
+  testthat::expect_equal(attr(d_zero_a, "summary")$shifted_area_share, 0)
+  testthat::expect_true(attr(d_zero_a, "summary")$mass_conserved)
+
+  w_zero <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = c(50.25, 50.25),
+    w = c(0, 0)
+  )
+  for (w_cur in list(w_zero, w_zero[0L, ])) {
+    d_wz <- whep::diagnose_grid_polity_shift(
+      area_p,
+      cent,
+      frac,
+      cell_weights = w_cur
+    )
+    testthat::expect_equal(d_wz$area_centroid, c(0, 0))
+    testthat::expect_equal(d_wz$area_fraction, c(0, 0))
+    testthat::expect_equal(
+      attr(d_wz, "summary")$unallocated_area_centroid,
+      1500
+    )
+    testthat::expect_equal(
+      attr(d_wz, "summary")$unallocated_area_fraction,
+      1500
+    )
+    testthat::expect_true(attr(d_wz, "summary")$mass_conserved)
+  }
+
+  # Within-tol boundary shares clamp cleanly; mixed fast/slow coords + all-NA year work
+  cent_tol <- dplyr::mutate(cent, cell_area_frac = 1 - 1e-9)
+  frac_tol <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac,
+    0.25,  50.25, "AAA-1900-2025", 1 + 1e-9,
+    0.75,  50.25, "AAA-1900-2025", 1.0,
+    0.75,  50.25, "BBB-1900-2025", -1e-9
+  )
+  d_tol <- whep::diagnose_grid_polity_shift(area_c, cent_tol, frac_tol)
+  testthat::expect_equal(d_tol$area_fraction, c(1500, 0), tolerance = 1e-12)
+  testthat::expect_true(attr(d_tol, "summary")$mass_conserved)
+
+  area_mix <- tibble::tribble(
+    ~year,       ~lon,    ~lat,  ~cropland_ha,
+    NA_integer_, 0.25,    50.25, 1000,
+    NA_integer_, 5000.25, 50.25,  500
+  )
+  d_mix <- whep::diagnose_grid_polity_shift(area_mix, cent, frac)
+  testthat::expect_equal(attr(d_mix, "summary")$total_area_centroid, 1000)
+  testthat::expect_equal(attr(d_mix, "summary")$unallocated_area_centroid, 500)
+})
+
+testthat::test_that("diagnose_grid_polity_shift preserves data.table immutability and restricted access on every input", {
+  area_p <- tibble::tribble(
+    ~polity_code,    ~harvested_area_ha,
+    "AAA-1900-2025", 1000,
+    "BBB-1900-2025",  500
+  )
+  cent <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,
+    0.25,  50.25, "AAA-1900-2025",
+    0.75,  50.25, "AAA-1900-2025"
+  )
+  frac <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac,
+    0.25,  50.25, "AAA-1900-2025", 1.0,
+    0.75,  50.25, "AAA-1900-2025", 0.6,
+    0.75,  50.25, "BBB-1900-2025", 0.4
+  )
+  weights <- tibble::tribble(
+    ~lon,  ~lat,  ~w,
+    0.25,  50.25, 10,
+    0.75,  50.25, 30
+  )
+
+  d_tbl <- whep::diagnose_grid_polity_shift(
+    area_p,
+    cent,
+    frac,
+    cell_weights = weights
+  )
+  dt_a <- data.table::as.data.table(area_p)
+  dt_c <- data.table::as.data.table(cent)
+  dt_f <- data.table::as.data.table(frac)
+  dt_w <- data.table::as.data.table(weights)
+  snap <- lapply(list(dt_a, dt_c, dt_f, dt_w), serialize, connection = NULL)
+
+  d_dt <- whep::diagnose_grid_polity_shift(
+    dt_a,
+    dt_c,
+    dt_f,
+    cell_weights = dt_w
+  )
+  testthat::expect_identical(
+    lapply(list(dt_a, dt_c, dt_f, dt_w), serialize, connection = NULL),
+    snap
+  )
+  testthat::expect_identical(d_dt, d_tbl)
+  testthat::expect_null(attr(d_dt, ".internal.selfref"))
+
+  # Restricted provenance on centroid_grid, fraction_grid, or cell_weights
+  # propagates to output alongside summary attribute and blocks publication.
+  mark_r <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  for (src_nm in c("area", "cent", "frac", "weights", "weights_col")) {
+    d_r <- whep::diagnose_grid_polity_shift(
+      if (identical(src_nm, "area")) mark_r(area_p) else area_p,
+      if (identical(src_nm, "cent")) mark_r(cent) else cent,
+      if (identical(src_nm, "frac")) mark_r(frac) else frac,
+      cell_weights = if (identical(src_nm, "weights")) {
+        mark_r(weights)
+      } else if (identical(src_nm, "weights_col")) {
+        dplyr::mutate(weights, data_access = "restricted")
+      } else {
+        weights
+      }
+    )
+    testthat::expect_s3_class(d_r, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(d_r), "restricted")
+    testthat::expect_true(is.list(attr(d_r, "summary")))
+    testthat::expect_error(
+      whep::whep_assert_publishable(d_r),
+      class = "whep_restricted_publish"
+    )
+  }
+})
+
+testthat::test_that("diagnose_grid_polity_shift rejects malformed coords, geo keys, tol, area_col, and weights", {
+  area_c <- tibble::tibble(lon = 0.25, lat = 50.25, cropland_ha = 100)
+  area_p <- tibble::tibble(
+    polity_code = "AAA-1900-2025",
+    harvested_area_ha = 100
+  )
+  cent <- tibble::tibble(lon = 0.25, lat = 50.25, polity_code = "AAA-1900-2025")
+  frac <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "AAA-1900-2025",
+    polity_frac = 1.0
+  )
+
+  # Invalid tol values and non-data-frame grid/weight arguments
+  for (bad_tol in list(0, NA_real_, Inf, "1e-6", c(1e-6, 1e-5))) {
+    testthat::expect_error(
+      whep::diagnose_grid_polity_shift(area_c, cent, frac, tol = bad_tol),
+      class = "whep_grid_diag_schema"
+    )
+  }
+  testthat::expect_error(
+    whep::diagnose_grid_polity_shift(area_c, "bad", frac),
+    class = "whep_grid_diag_schema"
+  )
+  testthat::expect_error(
+    whep::diagnose_grid_polity_shift(area_c, cent, "bad"),
+    class = "whep_grid_diag_schema"
+  )
+  testthat::expect_error(
+    whep::diagnose_grid_polity_shift(area_p, cent, frac, cell_weights = "bad"),
+    class = "whep_grid_diag_schema"
+  )
+
+  # Missing / invalid coords, missing geo/basis columns, and invalid area_col
+  testthat::expect_error(
+    whep::diagnose_grid_polity_shift(
+      tibble::tibble(cropland_ha = 100),
+      cent,
+      frac
+    ),
+    class = "whep_grid_diag_schema"
+  )
+  testthat::expect_error(
+    whep::diagnose_grid_polity_shift(area_p, cent, frac, basis = "cell"),
+    class = "whep_grid_diag_schema"
+  )
+  testthat::expect_error(
+    whep::diagnose_grid_polity_shift(area_c, cent, frac, basis = "polity"),
+    class = "whep_grid_diag_schema"
+  )
+  testthat::expect_error(
+    whep::diagnose_grid_polity_shift(
+      tibble::tibble(lon = 0.25, lat = 50.25, foo = 100),
+      cent,
+      frac
+    ),
+    class = "whep_grid_diag_area_col"
+  )
+  testthat::expect_error(
+    whep::diagnose_grid_polity_shift(area_c, cent, frac, area_col = ""),
+    class = "whep_grid_diag_area_col"
+  )
+  testthat::expect_error(
+    whep::diagnose_grid_polity_shift(area_c, cent, frac, area_col = 123),
+    class = "whep_grid_diag_area_col"
+  )
+
+  # NA / Inf / non-numeric coords and missing lat column
+  testthat::expect_error(
+    whep::diagnose_grid_polity_shift(
+      area_c,
+      dplyr::select(cent, -"lat"),
+      frac
+    ),
+    class = "whep_grid_diag_schema"
+  )
+  for (bad_coord in list(NA_real_, Inf, NaN, "0.25")) {
+    testthat::expect_error(
+      whep::diagnose_grid_polity_shift(
+        tibble::tibble(lon = bad_coord, lat = 50.25, cropland_ha = 100),
+        cent,
+        frac
+      ),
+      class = "whep_grid_diag_schema"
+    )
+    testthat::expect_error(
+      whep::diagnose_grid_polity_shift(
+        tibble::tibble(lon = 0.25, lat = bad_coord, cropland_ha = 100),
+        cent,
+        frac
+      ),
+      class = "whep_grid_diag_schema"
+    )
+  }
+
+  # Invalid polity_code, area_code, reporting_polities, area values, and shares
+  for (bad_pol in list(NA_character_, "   ", 123L)) {
+    testthat::expect_error(
+      whep::diagnose_grid_polity_shift(
+        area_c,
+        tibble::tibble(lon = 0.25, lat = 50.25, polity_code = bad_pol),
+        frac
+      ),
+      class = "whep_grid_diag_schema"
+    )
+  }
+  testthat::expect_error(
+    whep::diagnose_grid_polity_shift(
+      area_c,
+      cent,
+      frac,
+      reporting_polities = c("AAA-1900-2025", "")
+    ),
+    class = "whep_grid_diag_schema"
+  )
+  frac_ac <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    area_code = 1L,
+    polity_frac = 1
+  )
+  for (bad_ac in list(10.5, NA_integer_, Inf, "10")) {
+    testthat::expect_error(
+      whep::diagnose_grid_polity_shift(
+        area_c,
+        tibble::tibble(lon = 0.25, lat = 50.25, area_code = bad_ac),
+        frac_ac
+      ),
+      class = "whep_grid_diag_schema"
+    )
+  }
+  for (bad_a in list(NA_real_, NaN, Inf, "100")) {
+    testthat::expect_error(
+      whep::diagnose_grid_polity_shift(
+        tibble::tibble(lon = 0.25, lat = 50.25, cropland_ha = bad_a),
+        cent,
+        frac
+      ),
+      class = "whep_grid_diag_invalid_area"
+    )
+  }
+  testthat::expect_error(
+    whep::diagnose_grid_polity_shift(
+      area_c,
+      cent,
+      dplyr::select(frac, -"polity_frac")
+    ),
+    class = "whep_grid_diag_missing_share"
+  )
+  for (bad_sh in list(NA_real_, NaN, Inf, -0.05)) {
+    testthat::expect_error(
+      whep::diagnose_grid_polity_shift(
+        area_c,
+        cent,
+        dplyr::mutate(frac, polity_frac = bad_sh)
+      ),
+      class = "whep_grid_diag_invalid_share"
+    )
+  }
+
+  # Invalid cell_weights: 0 numeric cols, 2 numeric cols, multi-year, negative/NA
+  testthat::expect_error(
+    whep::diagnose_grid_polity_shift(
+      area_p,
+      cent,
+      frac,
+      cell_weights = tibble::tibble(lon = 0.25, lat = 50.25, tag = "x")
+    ),
+    class = "whep_grid_diag_schema"
+  )
+  testthat::expect_error(
+    whep::diagnose_grid_polity_shift(
+      area_p,
+      cent,
+      frac,
+      cell_weights = tibble::tibble(lon = 0.25, lat = 50.25, w1 = 1, w2 = 2)
+    ),
+    class = "whep_grid_diag_schema"
+  )
+  testthat::expect_error(
+    whep::diagnose_grid_polity_shift(
+      area_p,
+      cent,
+      frac,
+      cell_weights = tibble::tribble(
+        ~year, ~lon, ~lat,  ~w,
+        2010L, 0.25, 50.25, 1,
+        2011L, 0.25, 50.25, 2
+      )
+    ),
+    class = "whep_grid_diag_multi_year"
+  )
+  testthat::expect_error(
+    whep::diagnose_grid_polity_shift(
+      area_p,
+      cent,
+      frac,
+      cell_weights = tibble::tibble(lon = 0.25, lat = 50.25, w = -1)
+    ),
+    class = "whep_grid_diag_invalid_area"
+  )
+})

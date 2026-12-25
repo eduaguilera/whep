@@ -1084,3 +1084,403 @@ testthat::test_that("diagnose_precision_pooling preserves restricted provenance 
   testthat::expect_identical(cm[[1L, 3L]], 0.5)
   testthat::expect_identical(cm[[2L, 3L]], 0.5)
 })
+
+testthat::test_that("default_source_correlations eigenvalue bounds and 4-/5-source GLS match exact algebra", {
+  # Exact minimum eigenvalue of 5x5 hierarchical FBS block: 1 - 0.8 = 0.20
+  spec_def <- whep:::.cj4_parse_source_corr(whep::default_source_correlations())
+  eigs_def <- eigen(spec_def$corr_mat, symmetric = TRUE, only.values = TRUE)
+  testthat::expect_identical(length(spec_def$nodes), 5L)
+  testthat::expect_equal(min(eigs_def$values), 0.20, tolerance = 1e-12)
+
+  # Integer scalar rho = 0L accepted; uniform rho has min_eig == 1 - rho
+  zero_int <- whep::default_source_correlations(rho = 0L)
+  testthat::expect_true(all(zero_int$rho == 0))
+  for (r in c(0.25, 0.5, 0.8, 0.99)) {
+    sp <- whep:::.cj4_parse_source_corr(
+      whep::default_source_correlations(rho = r)
+    )
+    ev <- eigen(sp$corr_mat, symmetric = TRUE, only.values = TRUE)$values
+    testthat::expect_equal(min(ev), 1 - r, tolerance = 1e-12)
+  }
+
+  # 4-source and 5-source cells exercise k = 4 and k = 5 paths in
+  # .cj4_fast_median() and .cj4_max_pairwise_z_corr() on log and linear scales.
+  fbs_5 <- tibble::tribble(
+    ~polity_code,    ~year, ~source,                   ~sd,  ~value,
+    "ESP-1978-2025", 2010L, "FAOSTAT_FBS_New",         0.04, 100,
+    "ESP-1978-2025", 2010L, "FAOSTAT_FBS_New_rebased", 0.06, 103,
+    "ESP-1978-2025", 2010L, "FAOSTAT_FBS_Old",         0.10, 109,
+    "ESP-1978-2025", 2010L, "FAOSTAT_FBS_Old_scaled",  0.12, 111,
+    "ESP-1978-2025", 2010L, "FAOSTAT_FBS_Old_rebased", 0.14, 115
+  )
+
+  for (k_n in c(4L, 5L)) {
+    sub <- fbs_5[seq_len(k_n), ]
+    res_log <- whep::pool_sources_precision(
+      sub,
+      value,
+      source,
+      .by = "polity_code",
+      options = list(sd_col = "sd", scale = "log"),
+      source_correlation = whep::default_source_correlations()
+    )
+    res_lin <- whep::pool_sources_precision(
+      sub,
+      value,
+      source,
+      .by = "polity_code",
+      options = list(sd_col = "sd", scale = "linear"),
+      source_correlation = whep::default_source_correlations()
+    )
+
+    # Exact closed-form GLS reference via solve(Sigma)
+    r_mat <- whep:::.cj4_build_cell_corr(sub$source, spec_def)
+    sigma <- diag(sub$sd) %*% r_mat %*% diag(sub$sd)
+    ones <- rep(1, k_n)
+    inv_one <- solve(sigma, ones)
+    w_ref <- inv_one / sum(inv_one)
+    sd_ref <- 1 / sqrt(sum(inv_one))
+    testthat::expect_equal(sum(w_ref), 1, tolerance = 1e-14)
+
+    y_log <- log(sub$value)
+    testthat::expect_equal(
+      res_log$value,
+      exp(sum(w_ref * y_log)),
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(res_log$sd_log, sd_ref, tolerance = 1e-12)
+    testthat::expect_equal(
+      res_lin$value,
+      sum(w_ref * sub$value),
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(res_lin$sd, sd_ref, tolerance = 1e-12)
+
+    # Exact pairwise max_z reference across all k*(k-1)/2 pairs
+    ut <- which(upper.tri(r_mat), arr.ind = TRUE)
+    si <- sub$sd[ut[, 1L]]
+    sj <- sub$sd[ut[, 2L]]
+    rij <- r_mat[ut]
+    vd <- si^2 + sj^2 - 2 * rij * si * sj
+    z_log_ref <- max(abs(y_log[ut[, 1L]] - y_log[ut[, 2L]]) / sqrt(vd))
+    z_lin_ref <- max(abs(sub$value[ut[, 1L]] - sub$value[ut[, 2L]]) / sqrt(vd))
+    testthat::expect_equal(res_log$max_z, z_log_ref, tolerance = 1e-12)
+    testthat::expect_equal(res_lin$max_z, z_lin_ref, tolerance = 1e-12)
+  }
+
+  # Scale invariance: multiplying all SDs by c scales sd_log by c, preserves value
+  fbs_5_s <- dplyr::mutate(fbs_5, sd = .data$sd * 3.5)
+  p_base <- whep::pool_sources_precision(
+    fbs_5,
+    value,
+    source,
+    .by = "polity_code",
+    options = list(sd_col = "sd", scale = "log"),
+    source_correlation = whep::default_source_correlations()
+  )
+  p_scaled <- whep::pool_sources_precision(
+    fbs_5_s,
+    value,
+    source,
+    .by = "polity_code",
+    options = list(sd_col = "sd", scale = "log"),
+    source_correlation = whep::default_source_correlations()
+  )
+  testthat::expect_equal(p_scaled$value, p_base$value, tolerance = 1e-12)
+  testthat::expect_equal(
+    p_scaled$sd_log,
+    p_base$sd_log * 3.5,
+    tolerance = 1e-12
+  )
+
+  # Identical values across all 5 correlated sources give exact value & 0 shifts
+  fbs_eq <- dplyr::mutate(fbs_5, value = 250, fao_flag = "A")
+  prio_5 <- stats::setNames(seq_len(5L), fbs_5$source)
+  d_eq <- whep::diagnose_precision_pooling(
+    fbs_eq,
+    value_col = value,
+    source_col = source,
+    priority = prio_5,
+    .by = "polity_code"
+  )
+  testthat::expect_equal(d_eq$cells$value_priority, 250, tolerance = 1e-12)
+  testthat::expect_equal(d_eq$cells$value_indep, 250, tolerance = 1e-12)
+  testthat::expect_equal(d_eq$cells$value_corr, 250, tolerance = 1e-12)
+  testthat::expect_equal(d_eq$cells$rel_shift_corr_vs_prio, 0)
+  testthat::expect_equal(d_eq$cells$rel_shift_corr_vs_indep, 0)
+  testthat::expect_false(d_eq$cells$conflict_corr)
+  testthat::expect_gt(d_eq$cells$sd_inflation_corr_vs_indep, 1)
+})
+
+testthat::test_that("j4 helpers and diagnose_precision_pooling handle zero, NA, NaN, mixed-rho, and fallback paths", {
+  prio <- j4_fbs_priority()
+
+  # All-zero cell (rel_shift == 0, sd_inflation == 1) + mixed-zero cell (ref == 0 -> NA shift)
+  zeros_tbl <- tibble::tribble(
+    ~year, ~polity_code,    ~source,                   ~fao_flag, ~value,
+    2010L, "ESP-1978-2025", "FAOSTAT_FBS_New",         "A",       0,
+    2010L, "ESP-1978-2025", "FAOSTAT_FBS_Old_rebased", "A",       0,
+    2011L, "ESP-1978-2025", "FAOSTAT_FBS_New",         "A",       0,
+    2011L, "ESP-1978-2025", "FAOSTAT_FBS_Old_rebased", "E",       100
+  )
+  testthat::expect_no_warning(
+    d_z <- whep::diagnose_precision_pooling(
+      zeros_tbl,
+      value_col = value,
+      source_col = source,
+      priority = prio,
+      .by = "polity_code"
+    )
+  )
+  c10 <- dplyr::filter(d_z$cells, .data$year == 2010L)
+  c11 <- dplyr::filter(d_z$cells, .data$year == 2011L)
+  testthat::expect_equal(c10$rel_shift_indep_vs_prio, 0)
+  testthat::expect_equal(c10$rel_shift_corr_vs_indep, 0)
+  testthat::expect_equal(c10$sd_inflation_corr_vs_indep, 1)
+  testthat::expect_true(is.na(c11$rel_shift_indep_vs_prio))
+
+  # All-NA overlap cells produce NA summary metrics with zero warnings
+  na_tbl <- tibble::tribble(
+    ~year, ~polity_code,    ~source,                   ~fao_flag, ~value,
+    2010L, "ESP-1978-2025", "FAOSTAT_FBS_New",         "A",       NA_real_,
+    2010L, "ESP-1978-2025", "FAOSTAT_FBS_Old_rebased", "E",       NA_real_
+  )
+  testthat::expect_no_warning(
+    d_na <- whep::diagnose_precision_pooling(
+      na_tbl,
+      value_col = value,
+      source_col = source,
+      priority = prio,
+      .by = "polity_code"
+    )
+  )
+  testthat::expect_true(all(is.na(d_na$summary$median_rel_shift_vs_priority)))
+  testthat::expect_true(all(is.na(d_na$summary$max_sd_inflation)))
+
+  # Correlated source with NA value alongside independent source -> has_correlation FALSE
+  na_corr <- tibble::tribble(
+    ~year, ~polity_code,    ~source,                   ~fao_flag, ~value,
+    2010L, "ESP-1978-2025", "FAOSTAT_FBS_New",         "A",       100,
+    2010L, "ESP-1978-2025", "FAOSTAT_FBS_Old_rebased", "A",       NA_real_,
+    2010L, "ESP-1978-2025", "FAOSTAT_prod",            "A",       105
+  )
+  d_nc <- whep::diagnose_precision_pooling(
+    na_corr,
+    value_col = value,
+    source_col = source,
+    priority = prio,
+    .by = "polity_code"
+  )
+  testthat::expect_false(d_nc$cells$has_correlation)
+  testthat::expect_equal(d_nc$cells$sd_inflation_corr_vs_indep, 1)
+
+  # NaN value is treated as missing; drop_at and multi-column .by forward cleanly
+  multi_by <- tibble::tribble(
+    ~year, ~polity_code,    ~item,   ~source,                   ~fao_flag, ~value,
+    2010L, "ESP-1978-2025", "wheat", "FAOSTAT_FBS_New",         "A",       100,
+    2010L, "ESP-1978-2025", "wheat", "FAOSTAT_FBS_Old_rebased", "A",       106,
+    2010L, "ESP-1978-2025", "maize", "FAOSTAT_FBS_New",         "A",       NaN,
+    2010L, "ESP-1978-2025", "maize", "FAOSTAT_FBS_Old_rebased", "A",       80
+  )
+  d_mb <- whep::diagnose_precision_pooling(
+    multi_by,
+    value_col = value,
+    source_col = source,
+    priority = prio,
+    .by = c("polity_code", "item"),
+    drop_at = list(FAOSTAT_FBS_Old_rebased = 2010L)
+  )
+  testthat::expect_identical(nrow(d_mb$cells), 2L)
+  maize_row <- dplyr::filter(d_mb$cells, .data$item == "maize")
+  testthat::expect_identical(maize_row$n_sources, 1L)
+  testthat::expect_equal(maize_row$value_corr, 80)
+
+  # Mixed rho = 0 and rho > 0 pairs, 0-row data.table, and 0-length col-list specs
+  mix_corr <- tibble::tribble(
+    ~source_a,                 ~source_b,         ~rho,
+    "FAOSTAT_FBS_Old_rebased", "FAOSTAT_FBS_New", 0.5,
+    "FAOSTAT_prod",            "FAOSTAT_FBS_New", 0.0
+  )
+  sp_mix <- whep:::.cj4_parse_source_corr(mix_corr)
+  testthat::expect_identical(
+    sp_mix$nodes,
+    c("FAOSTAT_FBS_New", "FAOSTAT_FBS_Old_rebased")
+  )
+  testthat::expect_null(whep:::.cj4_parse_source_corr(
+    data.table::data.table(
+      source_a = character(0),
+      source_b = character(0),
+      rho = numeric(0)
+    )
+  ))
+  testthat::expect_null(whep:::.cj4_parse_source_corr(list(
+    source_a = character(0),
+    source_b = character(0),
+    rho = numeric(0)
+  )))
+
+  # .cj4_build_cell_corr() fallback path (corr_mat = NULL) matches fast path
+  sp_slow <- list(
+    pair_rho = sp_mix$pair_rho,
+    sources = sp_mix$sources,
+    has_nonzero = TRUE,
+    nodes = NULL,
+    corr_mat = NULL
+  )
+  src_3 <- c("FAOSTAT_FBS_New", "FAOSTAT_FBS_Old_rebased", "FAOSTAT_prod")
+  testthat::expect_equal(
+    whep:::.cj4_build_cell_corr(src_3, sp_slow),
+    whep:::.cj4_build_cell_corr(src_3, sp_mix),
+    tolerance = 1e-14
+  )
+  testthat::expect_null(whep:::.cj4_build_cell_corr("FAOSTAT_FBS_New", sp_slow))
+  testthat::expect_null(whep:::.cj4_build_cell_corr(
+    c("FAOSTAT_FBS_New", NA_character_),
+    sp_slow
+  ))
+  testthat::expect_null(whep:::.cj4_build_cell_corr(
+    c("FAOSTAT_FBS_New", "FAOSTAT_FBS_New"),
+    sp_slow
+  ))
+
+  # .cj4_solve_gls() aborts cleanly on zero / Inf SD; k = 1 max_z returns NA
+  r2 <- matrix(c(1, 0.5, 0.5, 1), nrow = 2L)
+  testthat::expect_error(
+    whep:::.cj4_solve_gls(c(1, 2), c(0, 0.1), r2, c("A", "B")),
+    class = "whep_source_correlation_npd_error"
+  )
+  testthat::expect_error(
+    whep:::.cj4_solve_gls(c(1, 2), c(Inf, 0.1), r2, c("A", "B")),
+    class = "whep_source_correlation_npd_error"
+  )
+  testthat::expect_true(is.na(
+    whep:::.cj4_max_pairwise_z_corr(1, 0.1, matrix(1, 1L, 1L))
+  ))
+})
+
+testthat::test_that("diagnose_precision_pooling supports data.table, restricted data_access, and mocked dispatch", {
+  panel <- j4_fbs_fixture()
+  prio <- j4_fbs_priority()
+
+  d_tbl <- whep::diagnose_precision_pooling(
+    panel,
+    value_col = value,
+    source_col = source,
+    priority = prio,
+    .by = "polity_code"
+  )
+  d_dt <- whep::diagnose_precision_pooling(
+    data.table::as.data.table(panel),
+    value_col = value,
+    source_col = source,
+    priority = prio,
+    .by = "polity_code"
+  )
+  testthat::expect_identical(d_dt$summary, d_tbl$summary)
+  testthat::expect_identical(d_dt$cells, d_tbl$cells)
+  testthat::expect_null(attr(d_dt$summary, ".internal.selfref"))
+  testthat::expect_null(attr(d_dt$cells, ".internal.selfref"))
+
+  # Restricted provenance via data_access column on non-empty and 0-row panels
+  panel_da <- dplyr::mutate(panel, data_access = "restricted")
+  d_da <- whep::diagnose_precision_pooling(
+    panel_da,
+    value_col = value,
+    source_col = source,
+    priority = prio,
+    .by = "polity_code"
+  )
+  testthat::expect_identical(whep::whep_data_access(d_da$summary), "restricted")
+  testthat::expect_identical(whep::whep_data_access(d_da$cells), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(d_da$summary),
+    class = "whep_restricted_publish"
+  )
+
+  panel_r_empty <- whep::whep_carry_access(panel_da)[0L, ]
+  d_da_empty <- whep::diagnose_precision_pooling(
+    panel_r_empty,
+    value_col = value,
+    source_col = source,
+    priority = prio,
+    .by = "polity_code"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(d_da_empty$summary),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(d_da_empty$cells),
+    "restricted"
+  )
+
+  # Mock consolidate_sources() to verify exact 3-regime dispatch and reordered
+  # key alignment via .cj4_diag_match_keys() fallback.
+  calls <- new.env(parent = emptyenv())
+  calls$log <- list()
+  testthat::local_mocked_bindings(
+    consolidate_sources = function(
+      data,
+      value_col,
+      source_col,
+      priority,
+      .by,
+      time_col,
+      verbose,
+      mode,
+      include_uncertainty,
+      source_correlation,
+      ...
+    ) {
+      calls$log[[length(calls$log) + 1L]] <- list(
+        mode = mode,
+        verbose = verbose,
+        inc_unc = include_uncertainty,
+        has_corr = !is.null(source_correlation)
+      )
+      out <- tibble::tribble(
+        ~polity_code,    ~year, ~source,                                  ~n_sources, ~value, ~value_sd_log, ~conflict_flag,
+        "ESP-1978-2025", 2010L, "FAOSTAT_FBS_New,FAOSTAT_FBS_Old_rebased", 2L,        100,    0.05,          FALSE,
+        "FRA-1958-2025", 2010L, "FAOSTAT_FBS_New",                         1L,        200,    0.03,          FALSE
+      )
+      if (identical(mode, "priority")) {
+        out$value <- c(102, 200)
+        out$value_sd_log <- c(0.06, 0.03)
+        out <- out[c(2L, 1L), ]
+      } else if (!is.null(source_correlation)) {
+        out$value <- c(101, 200)
+        out$value_sd_log <- c(0.07, 0.03)
+        out <- out[c(2L, 1L), ]
+      }
+      out
+    },
+    .package = "whep"
+  )
+
+  d_mock <- whep::diagnose_precision_pooling(
+    panel,
+    value_col = value,
+    source_col = source,
+    priority = prio,
+    .by = "polity_code"
+  )
+  testthat::expect_identical(length(calls$log), 3L)
+  testthat::expect_identical(calls$log[[1L]]$mode, "priority")
+  testthat::expect_false(calls$log[[1L]]$has_corr)
+  testthat::expect_identical(calls$log[[2L]]$mode, "precision")
+  testthat::expect_false(calls$log[[2L]]$has_corr)
+  testthat::expect_identical(calls$log[[3L]]$mode, "precision")
+  testthat::expect_true(calls$log[[3L]]$has_corr)
+  testthat::expect_true(all(vapply(calls$log, \(x) x$inc_unc, logical(1L))))
+  testthat::expect_true(all(vapply(calls$log, \(x) !x$verbose, logical(1L))))
+
+  # Reordered priority & corr outputs still align on (polity_code, year)
+  esp_m <- dplyr::filter(d_mock$cells, .data$polity_code == "ESP-1978-2025")
+  fra_m <- dplyr::filter(d_mock$cells, .data$polity_code == "FRA-1958-2025")
+  testthat::expect_equal(esp_m$value_priority, 102)
+  testthat::expect_equal(esp_m$value_indep, 100)
+  testthat::expect_equal(esp_m$value_corr, 101)
+  testthat::expect_equal(esp_m$sd_inflation_corr_vs_indep, 0.07 / 0.05)
+  testthat::expect_equal(fra_m$value_priority, 200)
+  testthat::expect_equal(fra_m$value_corr, 200)
+})
