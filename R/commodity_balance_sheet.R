@@ -80,6 +80,7 @@ get_wide_cbs <- function(
   example = FALSE,
   options = NULL
 ) {
+  .validate_cbs_years_example(years, example)
   has_tr <- !missing(trade_recovery)
   trade_recovery <- rlang::arg_match(trade_recovery)
   if (!is.null(options)) {
@@ -168,18 +169,39 @@ get_livestock_cbs <- function(
   method_cull <- rlang::arg_match(method_cull)
   primary_orig <- primary_prod
   primary_prod <- .ensure_polity_key(primary_prod)
+  .cbs_require_cols(
+    primary_prod,
+    c(
+      "year",
+      "polity_code",
+      "item_cbs_code",
+      "live_anim_code",
+      "unit",
+      "value"
+    ),
+    "primary_prod"
+  )
   slaughter_livestock <- .slaughter_livestock_items(primary_prod)
   names(slaughter_livestock)[
     names(slaughter_livestock) == "live_anim_code"
   ] <- "item_cbs_code"
 
+  if (nrow(slaughter_livestock) == 0L) {
+    return(whep_carry_access(
+      .cbs_empty_livestock_tbl(primary_prod),
+      primary_orig
+    ))
+  }
+
   u_pp <- .subset2(primary_prod, "unit")
   sl_idx <- which(!is.na(u_pp) & u_pp == "slaughtered_heads")
+  sl_vals <- .subset2(primary_prod, "value")[sl_idx]
+  .cbs_check_finite_num(sl_vals, "value", "primary_prod")
   sl_sub <- data.table::setDT(list(
     year = .subset2(primary_prod, "year")[sl_idx],
     polity_code = .subset2(primary_prod, "polity_code")[sl_idx],
     item_cbs_code = .subset2(primary_prod, "item_cbs_code")[sl_idx],
-    value = .subset2(primary_prod, "value")[sl_idx]
+    value = sl_vals
   ))
   sl_sub <- .fold_split_slaughter(sl_sub, method_cull)
   bal_codes <- .live_balance_codes(slaughter_livestock, method_cull)[[
@@ -198,6 +220,13 @@ get_livestock_cbs <- function(
     slaughter_livestock[["item_cbs_code"]],
     head_method
   )
+  .cbs_require_cols(
+    live_trade,
+    c("year", "polity_code", "item_cbs_code", "import", "export"),
+    "live_trade"
+  )
+  .cbs_check_finite_num(live_trade[["import"]], "import", "live_trade")
+  .cbs_check_finite_num(live_trade[["export"]], "export", "live_trade")
 
   # A left_join here would drop any (year, polity_code, item_cbs_code) that
   # trades live animals but has no `slaughtered_heads` row of its own (whep#168).
@@ -273,6 +302,8 @@ get_livestock_cbs <- function(
 # cows and spent hens to the non-dairy / broiler sector. The meat of those
 # animals was credited there already, since it is keyed on 961 / 1053.
 .fold_split_slaughter <- function(slaughter, method_cull = "fold") {
+  method_cull <- rlang::arg_match(method_cull, c("fold", "separate"))
+  .cbs_require_cols(slaughter, "item_cbs_code", "slaughter")
   out <- if (data.table::is.data.table(slaughter)) {
     data.table::copy(slaughter)
   } else {
@@ -280,7 +311,7 @@ get_livestock_cbs <- function(
   }
   ic <- out[["item_cbs_code"]]
   if (length(ic) == 0L) {
-    return(out)
+    return(whep_carry_access(out, slaughter))
   }
   from_codes <- if (method_cull == "fold") c(1051, 960, 1052) else 1051
   to_codes <- if (method_cull == "fold") c(1049, 961, 1053) else 1049
@@ -291,7 +322,7 @@ get_livestock_cbs <- function(
     ic_new[ok] <- to_codes[hit[ok]]
   }
   out[["item_cbs_code"]] <- ic_new
-  out
+  whep_carry_access(out, slaughter)
 }
 
 # Stock sub-items that are IO sectors of their own but whose slaughter's meat
@@ -309,14 +340,23 @@ get_livestock_cbs <- function(
 # slaughter product is keyed on, and under `method_cull = "separate"` also the
 # cull sub-items of any of them.
 .live_balance_codes <- function(slaughter_livestock, method_cull) {
+  method_cull <- rlang::arg_match(method_cull, c("fold", "separate"))
+  .cbs_require_cols(
+    slaughter_livestock,
+    "item_cbs_code",
+    "slaughter_livestock"
+  )
   if (method_cull == "fold") {
     return(slaughter_livestock)
   }
   cull_codes <- .cull_sub_items() |>
-    dplyr::filter(meat_code %in% slaughter_livestock$item_cbs_code) |>
-    dplyr::select(item_cbs_code)
+    dplyr::filter(
+      .data$meat_code %in% slaughter_livestock[["item_cbs_code"]]
+    ) |>
+    dplyr::select("item_cbs_code")
   dplyr::bind_rows(slaughter_livestock, cull_codes) |>
-    dplyr::distinct(item_cbs_code)
+    dplyr::distinct(.data$item_cbs_code) |>
+    whep_carry_access(slaughter_livestock)
 }
 
 # Report (year, area_code, item_cbs_code) keys that trade live animals with no
@@ -336,29 +376,65 @@ get_livestock_cbs <- function(
 }
 
 .slaughter_product_codes <- function(items_cbs = whep::items_cbs) {
+  .cbs_require_cols(items_cbs, c("item_type", "item_cbs_code"), "items_cbs")
   it <- .subset2(items_cbs, "item_type")
-  unique(.subset2(items_cbs, "item_cbs_code")[
-    which(!is.na(it) & it == "slaughter_product")
-  ])
+  ic <- .subset2(items_cbs, "item_cbs_code")
+  unique(ic[which(!is.na(it) & it == "slaughter_product" & !is.na(ic))])
 }
 
 .slaughter_livestock_items <- function(
   primary_prod,
   slaughter_product_codes = .slaughter_product_codes()
 ) {
-  if (length(slaughter_product_codes) == 0L) {
-    return(tibble::tibble(live_anim_code = integer()))
+  .cbs_require_cols(
+    primary_prod,
+    c("unit", "live_anim_code", "item_cbs_code"),
+    "primary_prod"
+  )
+  codes <- slaughter_product_codes[!is.na(slaughter_product_codes)]
+  if (length(codes) == 0L) {
+    return(whep_carry_access(
+      tibble::tibble(live_anim_code = integer()),
+      primary_prod
+    ))
   }
   u <- .subset2(primary_prod, "unit")
   la <- .subset2(primary_prod, "live_anim_code")
   ic <- .subset2(primary_prod, "item_cbs_code")
   idx <- which(
-    !is.na(u) & u == "tonnes" & !is.na(la) & ic %in% slaughter_product_codes
+    !is.na(u) & u == "tonnes" & !is.na(la) & !is.na(ic) & ic %in% codes
   )
-  u_la <- unique(as.integer(la[idx]))
-  tibble::new_tibble(
-    list(live_anim_code = u_la),
-    nrow = length(u_la)
+  la_hit <- la[idx]
+  if (length(la_hit) > 0L) {
+    la_num <- if (is.character(la_hit)) {
+      suppressWarnings(as.numeric(la_hit))
+    } else {
+      la_hit
+    }
+    .cbs_check_finite_num(
+      la_num,
+      "live_anim_code",
+      "primary_prod",
+      allow_na = FALSE
+    )
+    max_int <- .Machine$integer.max
+    if (any(abs(la_num) > max_int | la_num != trunc(la_num))) {
+      cli::cli_abort(
+        "Column {.field live_anim_code} in {.arg primary_prod} contains \\
+         non-integer or out-of-range codes.",
+        class = "whep_cbs_invalid_input"
+      )
+    }
+    u_la <- unique(as.integer(la_num))
+  } else {
+    u_la <- integer(0L)
+  }
+  whep_carry_access(
+    tibble::new_tibble(
+      list(live_anim_code = u_la),
+      nrow = length(u_la)
+    ),
+    primary_prod
   )
 }
 
@@ -388,6 +464,17 @@ get_livestock_cbs <- function(
   livestock_items,
   method_head_units = "convert"
 ) {
+  method_head_units <- rlang::arg_match(
+    method_head_units,
+    c("convert", "drop", "abort")
+  )
+  if (length(livestock_items) > 0L) {
+    .cbs_check_finite_num(livestock_items, "livestock_items", "livestock_items")
+  }
+  livestock_items <- unique(livestock_items[!is.na(livestock_items)])
+  if (length(livestock_items) == 0L) {
+    return(.cbs_empty_live_trade_tbl())
+  }
   btd_cols <- c(
     "year",
     "polity_code",
@@ -400,11 +487,7 @@ get_livestock_cbs <- function(
     "unit",
     "value"
   )
-  btd_filter <- if (length(livestock_items) > 0L) {
-    list(list(item_cbs_code = as.numeric(livestock_items)))
-  } else {
-    NULL
-  }
+  btd_filter <- list(list(item_cbs_code = as.numeric(livestock_items)))
   btd <- tryCatch(
     .with_read_pushdown(
       whep_read_file("bilateral_trade"),
@@ -414,8 +497,9 @@ get_livestock_cbs <- function(
       .clean_bilateral_trade() |>
       .normalise_trade_units(method_head_units) |>
       dplyr::filter(
-        unit == "heads",
-        item_cbs_code %in% livestock_items
+        .data$unit == "heads",
+        !is.na(.data$item_cbs_code),
+        .data$item_cbs_code %in% livestock_items
       ) |>
       .map_livestock_trade_polities(),
     error = function(e) {
@@ -432,14 +516,8 @@ get_livestock_cbs <- function(
     }
   )
 
-  if (nrow(btd) == 0) {
-    return(tibble::tibble(
-      year = integer(),
-      polity_code = character(),
-      item_cbs_code = integer(),
-      import = numeric(),
-      export = numeric()
-    ))
+  if (nrow(btd) == 0L) {
+    return(whep_carry_access(.cbs_empty_live_trade_tbl(), btd))
   }
 
   imports <- .cbs_sum_exact_dt(
@@ -473,8 +551,20 @@ get_livestock_cbs <- function(
 }
 
 .full_join_live_keys <- function(lhs, rhs, keys) {
+  .cbs_require_cols(lhs, keys, "lhs")
+  .cbs_require_cols(rhs, keys, "rhs")
   l_extra <- setdiff(names(lhs), keys)
   r_extra <- setdiff(names(rhs), keys)
+  overlap <- intersect(l_extra, r_extra)
+  if (length(overlap) > 0L) {
+    cli::cli_abort(
+      "{.fn .full_join_live_keys} received overlapping non-key column{?s}: \\
+       {.field {overlap}}.",
+      class = "whep_cbs_invalid_input"
+    )
+  }
+  l_dt <- data.table::is.data.table(lhs)
+  r_dt <- data.table::is.data.table(rhs)
   n_l <- nrow(lhs)
   n_r <- nrow(rhs)
   if (n_l == 0L && n_r == 0L) {
@@ -482,26 +572,64 @@ get_livestock_cbs <- function(
     for (col in r_extra) {
       out_l[[col]] <- rhs[[col]][0L]
     }
-    return(tibble::new_tibble(out_l, nrow = 0L))
+    return(whep_carry_access(tibble::new_tibble(out_l, nrow = 0L), lhs, rhs))
   }
   if (n_l == 0L) {
-    out_l <- as.list(rhs)[keys]
+    r_ok <- !.cbs_key_na_mask(rhs, keys)
+    .cbs_check_unique_keys(rhs, keys, r_ok, "rhs")
+    out_l <- lapply(as.list(rhs)[keys], .cbs_copy_dt_col, is_dt = r_dt)
     for (col in l_extra) {
       out_l[[col]] <- lhs[[col]][rep(NA_integer_, n_r)]
     }
     for (col in r_extra) {
-      out_l[[col]] <- rhs[[col]]
+      out_l[[col]] <- .cbs_copy_dt_col(rhs[[col]], r_dt)
     }
-    return(tibble::new_tibble(out_l, nrow = n_r))
+    return(whep_carry_access(tibble::new_tibble(out_l, nrow = n_r), lhs, rhs))
   }
   if (n_r == 0L) {
-    out_l <- as.list(lhs)[c(keys, l_extra)]
+    l_ok <- !.cbs_key_na_mask(lhs, keys)
+    .cbs_check_unique_keys(lhs, keys, l_ok, "lhs")
+    out_l <- lapply(
+      as.list(lhs)[c(keys, l_extra)],
+      .cbs_copy_dt_col,
+      is_dt = l_dt
+    )
     for (col in r_extra) {
       out_l[[col]] <- rhs[[col]][rep(NA_integer_, n_l)]
     }
-    return(tibble::new_tibble(out_l, nrow = n_l))
+    return(whep_carry_access(tibble::new_tibble(out_l, nrow = n_l), lhs, rhs))
   }
-  hit <- .cbs_match_key_rows(lhs, rhs, keys)
+
+  l_ok <- !.cbs_key_na_mask(lhs, keys)
+  r_ok <- !.cbs_key_na_mask(rhs, keys)
+  .cbs_check_unique_keys(lhs, keys, l_ok, "lhs")
+  .cbs_check_unique_keys(rhs, keys, r_ok, "rhs")
+
+  hit <- rep(NA_integer_, n_r)
+  l_idx <- which(l_ok)
+  r_idx <- which(r_ok)
+  if (length(l_idx) > 0L && length(r_idx) > 0L) {
+    if (length(l_idx) == n_l && length(r_idx) == n_r) {
+      hit <- .cbs_match_key_rows(lhs, rhs, keys)
+    } else {
+      sub_l <- structure(
+        lapply(keys, function(col) lhs[[col]][l_idx]),
+        names = keys,
+        class = "data.frame",
+        row.names = c(NA_integer_, -length(l_idx))
+      )
+      sub_r <- structure(
+        lapply(keys, function(col) rhs[[col]][r_idx]),
+        names = keys,
+        class = "data.frame",
+        row.names = c(NA_integer_, -length(r_idx))
+      )
+      sub_hit <- .cbs_match_key_rows(sub_l, sub_r, keys)
+      ok_h <- !is.na(sub_hit)
+      hit[r_idx[ok_h]] <- l_idx[sub_hit[ok_h]]
+    }
+  }
+
   unm <- which(is.na(hit))
   n_u <- length(unm)
   n_tot <- n_l + n_u
@@ -514,11 +642,19 @@ get_livestock_cbs <- function(
       lv <- as.double(lv)
       rv <- as.double(rv)
     }
-    out_l[[col]] <- if (n_u > 0L) c(lv, rv[unm]) else lv
+    out_l[[col]] <- if (n_u > 0L) {
+      c(lv, rv[unm])
+    } else {
+      .cbs_copy_dt_col(lv, l_dt)
+    }
   }
   for (col in l_extra) {
     lv <- lhs[[col]]
-    out_l[[col]] <- if (n_u > 0L) c(lv, lv[rep(NA_integer_, n_u)]) else lv
+    out_l[[col]] <- if (n_u > 0L) {
+      c(lv, lv[rep(NA_integer_, n_u)])
+    } else {
+      .cbs_copy_dt_col(lv, l_dt)
+    }
   }
   mat <- which(!is.na(hit))
   for (col in r_extra) {
@@ -532,7 +668,7 @@ get_livestock_cbs <- function(
     }
     out_l[[col]] <- col_v
   }
-  tibble::new_tibble(out_l, nrow = n_tot)
+  whep_carry_access(tibble::new_tibble(out_l, nrow = n_tot), lhs, rhs)
 }
 
 # Map raw FAOSTAT reporter/partner codes of the bilateral trade data onto
@@ -541,44 +677,42 @@ get_livestock_cbs <- function(
 # not map to a polity are dropped, mirroring the slaughter side, and flows are
 # re-aggregated at polity level.
 .map_livestock_trade_polities <- function(btd) {
+  .cbs_require_cols(
+    btd,
+    c("year", "from_code", "to_code", "item_cbs_code", "unit", "value"),
+    "btd"
+  )
+  .cbs_check_finite_num(btd[["value"]], "value", "btd")
   src <- if (data.table::is.data.table(btd)) {
     btd
   } else {
     data.table::setDT(as.list(btd))
   }
+  by_cols <- c("year", "from_code", "to_code", "item_cbs_code", "unit")
   if (is.character(src[["from_code"]]) && is.character(src[["to_code"]])) {
     keep <- which(!is.na(src[["from_code"]]) & !is.na(src[["to_code"]]))
     dt <- src[keep]
-    agg <- dt[,
-      .(value = sum(value, na.rm = TRUE)),
-      by = c("year", "from_code", "to_code", "item_cbs_code", "unit")
-    ]
-    return(whep_carry_access(.cbs_dt_to_tibble(agg), btd))
+  } else {
+    dt <- data.table::copy(src) |>
+      .cbs_resolve_trade_polity_col("from_code", "from_") |>
+      .cbs_resolve_trade_polity_col("to_code", "to_")
+    keep <- which(!is.na(dt[["from_code"]]) & !is.na(dt[["to_code"]]))
+    dt <- dt[keep]
   }
-
-  dt <- data.table::copy(src) |>
-    .add_polity_columns_dt(
-      code_col = "from_code",
-      year_col = "year",
-      prefix = "from_",
-      include_unmapped = FALSE
-    ) |>
-    .add_polity_columns_dt(
-      code_col = "to_code",
-      year_col = "year",
-      prefix = "to_",
-      include_unmapped = FALSE
-    )
-
-  dt <- dt[!is.na(from_polity_code) & !is.na(to_polity_code)]
-  dt[, from_code := as.character(from_polity_code)]
-  dt[, to_code := as.character(to_polity_code)]
-
+  if (!is.double(dt[["value"]])) {
+    data.table::set(dt, j = "value", value = as.double(dt[["value"]]))
+  }
   agg <- dt[,
     .(value = sum(value, na.rm = TRUE)),
-    by = c("year", "from_code", "to_code", "item_cbs_code", "unit")
+    by = by_cols
   ]
-  whep_carry_access(.cbs_dt_to_tibble(agg), btd)
+  if (!is.double(agg[["value"]])) {
+    data.table::set(agg, j = "value", value = as.double(agg[["value"]]))
+  }
+  whep_carry_access(
+    tibble::new_tibble(.subset(agg, seq_along(agg)), nrow = nrow(agg)),
+    btd
+  )
 }
 
 #' Processed products share factors
@@ -649,6 +783,7 @@ get_processing_coefs <- function(
   trade_recovery = .cbs_trade_recovery_choices(),
   example = FALSE
 ) {
+  .validate_cbs_years_example(years, example)
   trade_recovery <- rlang::arg_match(trade_recovery)
   if (example) {
     return(.example_get_processing_coefs())
@@ -675,6 +810,15 @@ get_processing_coefs <- function(
   cbs_long <- .ensure_polity_key(cbs_long)
   id_cols <- c("year", "polity_code", "item_cbs_code")
   key_cols <- c(id_cols, "element")
+  .cbs_require_cols(cbs_long, c(key_cols, "value"), "cbs_long")
+  vals <- .subset2(cbs_long, "value")
+  is_all_na_lgl <- is.logical(vals) && all(is.na(vals))
+  if (!is.numeric(vals) && !is_all_na_lgl) {
+    cli::cli_abort(
+      "Column {.field value} in {.arg cbs_long} must be numeric.",
+      class = "whep_cbs_invalid_input"
+    )
+  }
   n <- nrow(cbs_long)
 
   if (n == 0L) {
@@ -692,6 +836,15 @@ get_processing_coefs <- function(
 
   el_chr <- as.character(.subset2(cbs_long, "element"))
   el_chr[is.na(el_chr)] <- "NA"
+  reserved_els <- c(id_cols, "stock_addition", "stock_withdrawal", "")
+  bad_els <- unique(el_chr[el_chr %in% reserved_els])
+  if (length(bad_els) > 0L) {
+    cli::cli_abort(
+      "{.fn .pivot_cbs_wide} found reserved or empty {.field element} \\
+       name{?s} in {.arg cbs_long}: {.val {bad_els}}.",
+      class = "whep_cbs_invalid_input"
+    )
+  }
   elem_cols <- unique(el_chr)
   el_id <- data.table::chmatch(el_chr, elem_cols)
   n_el <- length(elem_cols)
@@ -705,7 +858,6 @@ get_processing_coefs <- function(
   )
   n_keys <- max(k_id)
 
-  vals <- .subset2(cbs_long, "value")
   if (!is.double(vals)) {
     vals <- as.numeric(vals)
   }
@@ -739,7 +891,9 @@ get_processing_coefs <- function(
     out_list[[3L + j]] <- col_v
   }
   if (has_dup) {
-    dt <- data.table::setDT(as.list(cbs_long)[c(key_cols, "value")])
+    dup_list <- as.list(cbs_long)[id_cols]
+    dup_list[["element"]] <- el_chr
+    dt <- data.table::setDT(dup_list)
     n_dups <- sum(
       duplicated(dt, by = key_cols) &
         !duplicated(dt, by = key_cols, fromLast = TRUE)
@@ -769,7 +923,8 @@ get_processing_coefs <- function(
 # the two formats of one dataset cannot drift apart.
 .cbs_long_to_wide <- function(cbs_long, primary_all, years) {
   wide <- .cbs_wide_core(cbs_long, primary_all, years) |>
-    .add_reporting_polity_columns()
+    .add_reporting_polity_columns() |>
+    whep_carry_access(cbs_long, primary_all)
 
   .qc_supply_use_balance(wide)
   wide
@@ -781,6 +936,21 @@ get_processing_coefs <- function(
 # columns (see the name-column rule in AGENTS.md) or the supply-use QC pass.
 .cbs_wide_core <- function(cbs_long, primary_all, years) {
   cli::cli_progress_step("Adding livestock CBS rows")
+  cbs_orig <- cbs_long
+  cbs_long <- .filter_years(cbs_long, years)
+  if (rlang::has_name(cbs_long, "element") && nrow(cbs_long) > 0L) {
+    bad_meta <- intersect(
+      as.character(cbs_long[["element"]]),
+      c("unit", "method_cull", "method_balance")
+    )
+    if (length(bad_meta) > 0L) {
+      cli::cli_abort(
+        "{.fn .cbs_wide_core} found reserved metadata column name{?s} in \\
+         {.field element}: {.val {bad_meta}}.",
+        class = "whep_cbs_invalid_input"
+      )
+    }
+  }
   livestock_cbs <- primary_all |>
     .filter_years(years) |>
     get_livestock_cbs() |>
@@ -794,9 +964,7 @@ get_processing_coefs <- function(
     .ensure_wide_cbs_destinies() |>
     dplyr::mutate(unit = "tonnes", .after = "item_cbs_code")
   if ("method_balance" %in% names(cbs_long)) {
-    mb <- unique(as.character(cbs_long[["method_balance"]]))
-    mb <- mb[!is.na(mb)]
-    wide[["method_balance"]] <- if (length(mb) > 0L) mb[[1L]] else NA_character_
+    wide[["method_balance"]] <- .cbs_resolve_method_balance(cbs_long, wide)
   }
   wide <- wide |>
     dplyr::bind_rows(livestock_cbs) |>
@@ -813,20 +981,26 @@ get_processing_coefs <- function(
       wide[[col]] <- v
     }
   }
-  attr(wide, "residue_feed_kgdm") <- attr(cbs_long, "residue_feed_kgdm")
-  attr(wide, "source_accounts") <- attr(cbs_long, "source_accounts")
-  attr(wide, "input_accounts") <- attr(cbs_long, "input_accounts")
-  attr(wide, "palm_kernel_support") <- attr(cbs_long, "palm_kernel_support")
-  if (!is.null(attr(cbs_long, "balance_reconciliation"))) {
+  wide <- whep_carry_access(wide, cbs_orig, primary_all, livestock_cbs)
+  attr(wide, "residue_feed_kgdm") <- attr(cbs_orig, "residue_feed_kgdm")
+  attr(wide, "source_accounts") <- attr(cbs_orig, "source_accounts")
+  attr(wide, "input_accounts") <- attr(cbs_orig, "input_accounts")
+  attr(wide, "palm_kernel_support") <- attr(cbs_orig, "palm_kernel_support")
+  if (!is.null(attr(cbs_orig, "balance_reconciliation"))) {
     attr(wide, "balance_reconciliation") <- attr(
-      cbs_long,
+      cbs_orig,
       "balance_reconciliation"
     )
   }
-  if (!is.null(attr(cbs_long, "trade_mirror_summary"))) {
-    attr(wide, "trade_mirror_summary") <- attr(cbs_long, "trade_mirror_summary")
+  if (!is.null(attr(cbs_orig, "trade_mirror_summary"))) {
+    attr(wide, "trade_mirror_summary") <- attr(
+      cbs_orig,
+      "trade_mirror_summary"
+    )
+  }
+  if (!is.null(attr(cbs_orig, "trade_mirror_residuals"))) {
     attr(wide, "trade_mirror_residuals") <- attr(
-      cbs_long,
+      cbs_orig,
       "trade_mirror_residuals"
     )
   }
@@ -858,8 +1032,13 @@ get_processing_coefs <- function(
     "stock_withdrawal",
     "domestic_supply"
   )
+  wide_tbl <- if (is.data.frame(wide) && !tibble::is_tibble(wide)) {
+    .cbs_as_isolated_tibble(wide)
+  } else {
+    wide
+  }
 
-  wide |>
+  wide_tbl |>
     ensure_columns(
       tibble::as_tibble(rlang::rep_named(cols, list(double()))),
       defaults = rlang::rep_named(cols, list(0))
@@ -868,5 +1047,233 @@ get_processing_coefs <- function(
       "year",
       "polity_code",
       "item_cbs_code"
-    )))
+    ))) |>
+    whep_carry_access(wide)
+}
+
+.validate_cbs_years_example <- function(years, example) {
+  if (!rlang::is_bool(example)) {
+    cli::cli_abort(
+      "{.arg example} must be {.code TRUE} or {.code FALSE}.",
+      class = "whep_cbs_invalid_input"
+    )
+  }
+  if (!is.null(years)) {
+    if (
+      !is.numeric(years) ||
+        length(years) == 0L ||
+        !all(is.finite(years)) ||
+        !all(years == trunc(years))
+    ) {
+      cli::cli_abort(
+        "{.arg years} must be {.code NULL} or a non-empty vector of finite \\
+         whole years.",
+        class = "whep_cbs_invalid_input"
+      )
+    }
+  }
+  invisible(NULL)
+}
+
+.cbs_require_cols <- function(df, cols, arg) {
+  if (!is.data.frame(df)) {
+    cli::cli_abort(
+      "{.arg {arg}} must be a data frame.",
+      class = "whep_cbs_invalid_input"
+    )
+  }
+  missing_cols <- setdiff(cols, names(df))
+  if (length(missing_cols) > 0L) {
+    cli::cli_abort(
+      "{.arg {arg}} is missing required column{?s}: {.field {missing_cols}}.",
+      class = "whep_cbs_invalid_input"
+    )
+  }
+  invisible(NULL)
+}
+
+.cbs_check_finite_num <- function(x, col, arg, allow_na = TRUE) {
+  is_all_na_lgl <- is.logical(x) && all(is.na(x))
+  if (!is.numeric(x) && !is_all_na_lgl) {
+    cli::cli_abort(
+      "Column {.field {col}} in {.arg {arg}} must be numeric.",
+      class = "whep_cbs_invalid_input"
+    )
+  }
+  bad_nf <- if (is.double(x)) is.nan(x) | is.infinite(x) else FALSE
+  if (any(bad_nf)) {
+    cli::cli_abort(
+      "Column {.field {col}} in {.arg {arg}} must not contain non-finite \\
+       ({.val NaN}, {.val Inf}, {.val -Inf}) values.",
+      class = "whep_cbs_invalid_input"
+    )
+  }
+  if (!allow_na && anyNA(x)) {
+    cli::cli_abort(
+      "Column {.field {col}} in {.arg {arg}} must not contain {.val NA}.",
+      class = "whep_cbs_invalid_input"
+    )
+  }
+  invisible(NULL)
+}
+
+.cbs_empty_livestock_tbl <- function(primary_prod) {
+  tibble::new_tibble(
+    list(
+      year = .subset2(primary_prod, "year")[0L],
+      polity_code = character(),
+      item_cbs_code = .subset2(primary_prod, "item_cbs_code")[0L],
+      unit = character(),
+      production = numeric(),
+      import = numeric(),
+      export = numeric(),
+      food = numeric(),
+      feed = numeric(),
+      seed = numeric(),
+      processing = numeric(),
+      processing_primary = numeric(),
+      other_uses = numeric(),
+      stock_withdrawal = numeric(),
+      stock_addition = numeric(),
+      domestic_supply = numeric(),
+      method_cull = character()
+    ),
+    nrow = 0L
+  )
+}
+
+.cbs_empty_live_trade_tbl <- function() {
+  tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    import = numeric(),
+    export = numeric()
+  )
+}
+
+.cbs_copy_dt_col <- function(x, is_dt) {
+  if (is_dt) data.table::copy(x) else x
+}
+
+.cbs_as_isolated_tibble <- function(df, orig = df) {
+  if (data.table::is.data.table(df)) {
+    cols <- lapply(.subset(df, seq_along(df)), data.table::copy)
+    return(whep_carry_access(tibble::new_tibble(cols, nrow = nrow(df)), orig))
+  }
+  if (tibble::is_tibble(df)) {
+    return(whep_carry_access(df, orig))
+  }
+  whep_carry_access(
+    tibble::new_tibble(.subset(df, seq_along(df)), nrow = nrow(df)),
+    orig
+  )
+}
+
+.cbs_key_na_mask <- function(df, keys) {
+  n <- nrow(df)
+  if (n == 0L) {
+    return(logical(0L))
+  }
+  has_na <- logical(n)
+  for (col in keys) {
+    has_na <- has_na | is.na(df[[col]])
+  }
+  has_na
+}
+
+.cbs_check_unique_keys <- function(df, keys, complete_mask, arg) {
+  idx <- which(complete_mask)
+  if (length(idx) <= 1L) {
+    return(invisible(NULL))
+  }
+  k_df <- structure(
+    lapply(keys, function(col) df[[col]][idx]),
+    names = keys,
+    class = "data.frame",
+    row.names = c(NA_integer_, -length(idx))
+  )
+  gid <- vctrs::vec_group_id(k_df)
+  if (attr(gid, "n") < length(idx)) {
+    n_dups <- length(idx) - attr(gid, "n")
+    cli::cli_abort(
+      "{.fn .full_join_live_keys} found {n_dups} duplicate key row{?s} in \\
+       {.arg {arg}} on {.field {keys}}.",
+      class = "whep_cbs_duplicate_keys"
+    )
+  }
+  invisible(NULL)
+}
+
+.cbs_resolve_trade_polity_col <- function(dt, col, prefix) {
+  v <- dt[[col]]
+  if (is.character(v)) {
+    return(dt)
+  }
+  if (!is.numeric(v) && !(is.logical(v) && all(is.na(v)))) {
+    cli::cli_abort(
+      "Column {.field {col}} in {.arg btd} must be character polity codes or \\
+       numeric FAOSTAT area codes.",
+      class = "whep_cbs_invalid_input"
+    )
+  }
+  out <- .add_polity_columns_dt(
+    dt,
+    code_col = col,
+    year_col = "year",
+    prefix = prefix,
+    include_unmapped = FALSE
+  )
+  pol_col <- paste0(prefix, "polity_code")
+  data.table::set(out, j = col, value = as.character(out[[pol_col]]))
+  out
+}
+
+.cbs_resolve_method_balance <- function(cbs_long, wide) {
+  n_wide <- nrow(wide)
+  if (n_wide == 0L) {
+    return(character(0L))
+  }
+  mb_raw <- as.character(cbs_long[["method_balance"]])
+  mb_u <- unique(mb_raw)
+  if (length(mb_u) == 1L) {
+    return(rep(mb_u[[1L]], n_wide))
+  }
+  src <- .ensure_polity_key(cbs_long)
+  id_cols <- c("year", "polity_code", "item_cbs_code")
+  k_df <- structure(
+    as.list(src)[id_cols],
+    class = "data.frame",
+    row.names = c(NA_integer_, -nrow(src))
+  )
+  gid <- vctrs::vec_group_id(k_df)
+  ng <- attr(gid, "n")
+  attributes(gid) <- NULL
+
+  u_loc <- integer(ng)
+  u_loc[rev(gid)] <- seq.int(nrow(src), 1L, by = -1L)
+  key_tbl <- structure(
+    lapply(as.list(src)[id_cols], function(x) x[u_loc]),
+    class = "data.frame",
+    row.names = c(NA_integer_, -ng)
+  )
+
+  ok <- which(!is.na(mb_raw))
+  mb_per_key <- rep(NA_character_, ng)
+  if (length(ok) > 0L) {
+    g_ok <- gid[ok]
+    v_ok <- mb_raw[ok]
+    first_idx <- !duplicated(g_ok)
+    mb_per_key[g_ok[first_idx]] <- v_ok[first_idx]
+    if (any(v_ok != mb_per_key[g_ok])) {
+      cli::cli_abort(
+        "{.fn .cbs_wide_core} found conflicting {.field method_balance} \\
+         values within the same (year, polity_code, item_cbs_code) key.",
+        class = "whep_cbs_invalid_input"
+      )
+    }
+  }
+
+  hit <- .cbs_match_key_rows(key_tbl, wide, id_cols)
+  mb_per_key[hit]
 }
