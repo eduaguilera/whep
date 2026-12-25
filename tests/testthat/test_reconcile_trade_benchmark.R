@@ -525,4 +525,368 @@ testthat::test_that("benchmark_trade_mirror preserves data.table immutability an
     )
     testthat::expect_identical(nrow(res_empty[[nm]]), 0L)
   }
+
+  # No-eligible-pairs warning path also propagates restricted provenance.
+  single_res <- whep::whep_carry_access(
+    tibble::tribble(
+      ~year, ~item_cbs_code, ~polity_code, ~partner_polity_code,
+      ~element, ~value, ~data_access,
+      2020L, 2511L, "ESP", "FRA", "export", 100, "restricted"
+    )
+  )
+  res_warn <- NULL
+  testthat::expect_warning(
+    res_warn <- benchmark_trade_mirror(single_res),
+    class = "whep_trade_benchmark_no_pairs"
+  )
+  for (nm in c("summary", "by_item", "by_year", "pair_scores")) {
+    testthat::expect_identical(
+      whep::whep_data_access(res_warn[[nm]]),
+      "restricted"
+    )
+    testthat::expect_identical(nrow(res_warn[[nm]]), 0L)
+  }
+})
+
+testthat::test_that("summary, by_item, by_year, and pair_scores satisfy exact metric identities", {
+  df <- .rtb_test_trade_fixture()
+  bench <- whep::benchmark_trade_mirror(
+    df,
+    holdout_frac = 0.5,
+    seed = 42L,
+    closure = "soft"
+  )
+
+  ps <- bench$pair_scores
+  fin_pos <- is.finite(ps$estimate) & ps$estimate > 0
+  testthat::expect_identical(ps$recovered, fin_pos)
+  testthat::expect_equal(ps$error, ps$estimate - ps$truth, tolerance = 1e-12)
+  testthat::expect_equal(ps$abs_error, abs(ps$error), tolerance = 1e-12)
+  testthat::expect_equal(
+    ps$abs_log_err[fin_pos],
+    abs(log(ps$estimate[fin_pos]) - log(ps$truth[fin_pos])),
+    tolerance = 1e-12
+  )
+  zero_idx <- which(is.finite(ps$estimate) & ps$estimate == 0)
+  testthat::expect_true(all(is.infinite(ps$abs_log_err[zero_idx])))
+  na_idx <- which(is.na(ps$estimate))
+  testthat::expect_true(all(is.na(ps$abs_log_err[na_idx])))
+
+  # Recompute summary metrics directly from pair_scores and compare exactly.
+  manual_sm <- ps |>
+    dplyr::summarise(
+      n_pairs = dplyr::n(),
+      n_recovered = sum(.data$recovered),
+      recovery_coverage = sum(.data$recovered) / dplyr::n(),
+      med_ale = stats::median(.data$abs_log_err, na.rm = TRUE),
+      mae = if (any(!is.na(.data$abs_error))) {
+        mean(.data$abs_error, na.rm = TRUE)
+      } else {
+        NA_real_
+      },
+      rmse = if (any(!is.na(.data$error))) {
+        sqrt(mean(.data$error^2, na.rm = TRUE))
+      } else {
+        NA_real_
+      },
+      rel_bias = if (any(is.finite(.data$error))) {
+        sum(.data$error[is.finite(.data$error)]) /
+          sum(.data$truth[is.finite(.data$error)])
+      } else {
+        NA_real_
+      },
+      interval_coverage = if (any(!is.na(.data$covered))) {
+        mean(.data$covered, na.rm = TRUE)
+      } else {
+        NA_real_
+      },
+      conflict_rate = if (any(!is.na(.data$mirror_conflict))) {
+        mean(.data$mirror_conflict, na.rm = TRUE)
+      } else {
+        NA_real_
+      },
+      .by = c("regime", "method")
+    ) |>
+    dplyr::arrange(.data$regime, .data$method)
+
+  sm <- dplyr::arrange(bench$summary, .data$regime, .data$method)
+  for (col in c(
+    "n_pairs",
+    "n_recovered",
+    "recovery_coverage",
+    "med_ale",
+    "mae",
+    "rmse",
+    "rel_bias",
+    "interval_coverage",
+    "conflict_rate"
+  )) {
+    testthat::expect_equal(sm[[col]], manual_sm[[col]], tolerance = 1e-12)
+  }
+
+  # Every block in this fixture has holdout pairs, so max world gap matches.
+  max_by_item <- bench$by_item |>
+    dplyr::summarise(
+      max_gap = max(.data$max_abs_world_gap),
+      .by = c("regime", "method")
+    ) |>
+    dplyr::arrange(.data$regime, .data$method)
+  max_by_year <- bench$by_year |>
+    dplyr::summarise(
+      max_gap = max(.data$max_abs_world_gap),
+      .by = c("regime", "method")
+    ) |>
+    dplyr::arrange(.data$regime, .data$method)
+  testthat::expect_equal(
+    sm$max_abs_world_gap,
+    max_by_item$max_gap,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sm$max_abs_world_gap,
+    max_by_year$max_gap,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("conflict_rate and interval_coverage respond to discrepancy and options", {
+  conflict_df <- tibble::tribble(
+    ~year, ~item_cbs_code, ~polity_code, ~partner_polity_code,
+    ~element, ~value, ~fao_flag,
+    2020L, 2511L, "ESP", "FRA", "export", 100, "A",
+    2020L, 2511L, "FRA", "ESP", "import", 500, "A"
+  )
+
+  b_default <- whep::benchmark_trade_mirror(
+    conflict_df,
+    holdout_frac = 1.0,
+    seed = 1L,
+    options = list(regimes = "noisy_reporter", noise_sd_log = 0.01)
+  )
+  rec_def <- b_default$summary[
+    b_default$summary$method == "mirror_reconciled",
+  ]
+  raw_def <- b_default$summary[b_default$summary$method == "raw_noisy", ]
+  unw_def <- b_default$summary[b_default$summary$method == "unweighted_mean", ]
+
+  testthat::expect_equal(rec_def$conflict_rate, 1.0)
+  testthat::expect_equal(rec_def$interval_coverage, 0.0)
+  testthat::expect_true(is.na(raw_def$conflict_rate))
+  testthat::expect_true(is.na(raw_def$interval_coverage))
+  testthat::expect_true(is.na(unw_def$conflict_rate))
+  testthat::expect_true(is.na(unw_def$interval_coverage))
+
+  # Raising conflict_z clears the mirror_conflict flag without moving estimates.
+  b_relaxed <- whep::benchmark_trade_mirror(
+    conflict_df,
+    holdout_frac = 1.0,
+    seed = 1L,
+    options = list(
+      regimes = "noisy_reporter",
+      noise_sd_log = 0.01,
+      reconcile_options = list(conflict_z = 50)
+    )
+  )
+  rec_rel <- b_relaxed$summary[
+    b_relaxed$summary$method == "mirror_reconciled",
+  ]
+  testthat::expect_equal(rec_rel$conflict_rate, 0.0)
+  testthat::expect_equal(
+    b_default$pair_scores$estimate,
+    b_relaxed$pair_scores$estimate,
+    tolerance = 1e-12
+  )
+
+  # Close agreement pair with wide confidence level achieves full coverage.
+  agree_df <- tibble::tribble(
+    ~year, ~item_cbs_code, ~polity_code, ~partner_polity_code,
+    ~element, ~value, ~fao_flag,
+    2020L, 2511L, "ESP", "FRA", "export", 100, "A",
+    2020L, 2511L, "FRA", "ESP", "import", 101, "A"
+  )
+  b_agree <- whep::benchmark_trade_mirror(
+    agree_df,
+    holdout_frac = 1.0,
+    seed = 1L,
+    options = list(
+      regimes = "single_side_mask",
+      reconcile_options = list(level = 0.99)
+    )
+  )
+  rec_ag <- b_agree$summary[b_agree$summary$method == "mirror_reconciled", ]
+  testthat::expect_equal(rec_ag$interval_coverage, 1.0)
+  testthat::expect_equal(rec_ag$conflict_rate, 0.0)
+})
+
+testthat::test_that("stratified remainder allocation and odd-N balanced masking work", {
+  # Three strata with 2, 2, and 1 pairs (total = 5).
+  df <- tibble::tribble(
+    ~year, ~item_cbs_code, ~polity_code, ~partner_polity_code,
+    ~element, ~value, ~fao_flag,
+    2018L, 2511L, "A", "B", "export", 100, "A",
+    2018L, 2511L, "B", "A", "import", 102, "A",
+    2018L, 2511L, "C", "D", "export", 200, "A",
+    2018L, 2511L, "D", "C", "import", 198, "A",
+    2019L, 2511L, "A", "B", "export", 150, "A",
+    2019L, 2511L, "B", "A", "import", 148, "A",
+    2019L, 2511L, "C", "D", "export", 250, "A",
+    2019L, 2511L, "D", "C", "import", 255, "A",
+    2020L, 2511L, "A", "B", "export", 300, "A",
+    2020L, 2511L, "B", "A", "import", 295, "A"
+  )
+
+  # holdout_frac = 0.4 -> target_n = 2; exact quotas 0.8, 0.8, 0.4 ->
+  # remainder allocation picks 1 from each 2-pair stratum and 0 from 2020.
+  b2 <- whep::benchmark_trade_mirror(
+    df,
+    holdout_frac = 0.4,
+    seed = 7L,
+    options = list(regimes = "single_side_mask", mask_side = "balanced")
+  )
+  bi2 <- b2$by_item[b2$by_item$method == "mirror_reconciled", ]
+  testthat::expect_equal(bi2$year, c(2018L, 2019L))
+  testthat::expect_equal(bi2$n_pairs, c(1L, 1L))
+  ps2 <- b2$pair_scores[b2$pair_scores$method == "mirror_reconciled", ]
+  testthat::expect_equal(sum(ps2$element == "export"), 1L)
+  testthat::expect_equal(sum(ps2$element == "import"), 1L)
+
+  # holdout_frac = 0.6 -> target_n = 3 (odd N); balanced split differs by 1.
+  b3 <- whep::benchmark_trade_mirror(
+    df,
+    holdout_frac = 0.6,
+    seed = 7L,
+    options = list(regimes = "single_side_mask", mask_side = "balanced")
+  )
+  ps3 <- b3$pair_scores[b3$pair_scores$method == "mirror_reconciled", ]
+  testthat::expect_equal(nrow(ps3), 3L)
+  n_exp <- sum(ps3$element == "export")
+  n_imp <- sum(ps3$element == "import")
+  testthat::expect_equal(abs(n_exp - n_imp), 1L)
+})
+
+testthat::test_that("coercion, normalization, custom options, and NA pairs behave cleanly", {
+  # Plain data.frame, double year/item codes, uppercase/trimmed elements,
+  # NA partner (unspecified), NA value on one side, and custom unspecified tag.
+  df <- data.frame(
+    year = c(2020, 2020, 2020, 2020, 2020, 2020, 2020),
+    item_cbs_code = c(2511, 2511, 2511, 2511, 2511, 2511, 2511),
+    polity_code = c("ESP", "FRA", "DEU", "ITA", "ESP", "CUSTOM_X", "FRA"),
+    partner_polity_code = c(
+      "FRA",
+      "ESP",
+      "ITA",
+      "DEU",
+      NA_character_,
+      "CUSTOM_ROW",
+      "CUSTOM_X"
+    ),
+    element = c(
+      " EXPORT ",
+      "Import",
+      "export",
+      "import",
+      "export",
+      "export",
+      "import"
+    ),
+    value = c(100, 110, NA_real_, 200, 25, 40, 40),
+    my_sd = c(0.02, 0.02, 0.05, 0.05, 0.1, 0.05, 0.05),
+    stringsAsFactors = FALSE
+  )
+
+  # Duplicate regime names deduplicate cleanly; log sd_col + cif_fob_ratio > 1
+  # + custom unspecified_partners all forward to reconcile_trade_matrix().
+  b <- whep::benchmark_trade_mirror(
+    df,
+    holdout_frac = 1.0,
+    seed = 5L,
+    cif_fob_ratio = 1.10,
+    options = list(
+      regimes = c("noisy_reporter", "noisy_reporter"),
+      noise_sd_log = 0.50,
+      reconcile_options = list(
+        scale = "log",
+        sd_col = "my_sd",
+        unspecified_partners = c("UNSPECIFIED", "CUSTOM_ROW")
+      )
+    )
+  )
+
+  testthat::expect_s3_class(b$summary, "tbl_df")
+  testthat::expect_identical(unique(b$summary$regime), "noisy_reporter")
+  # Only the ESP->FRA pair is eligible (DEU->ITA has NA value, CUSTOM_ROW is
+  # unspecified, NA partner is unspecified).
+  testthat::expect_equal(unique(b$summary$n_pairs), 1L)
+  rec_row <- b$pair_scores[b$pair_scores$method == "mirror_reconciled", ]
+  testthat::expect_equal(rec_row$truth, 100, tolerance = 1e-12)
+  testthat::expect_lt(rec_row$abs_log_err, 0.05)
+})
+
+testthat::test_that("benchmark_trade_mirror validates additional scalar and data faults", {
+  df <- .rtb_test_trade_fixture()
+
+  testthat::expect_error(
+    whep::benchmark_trade_mirror(df, holdout_frac = -0.1),
+    "holdout_frac"
+  )
+  testthat::expect_error(
+    whep::benchmark_trade_mirror(df, holdout_frac = Inf),
+    "holdout_frac"
+  )
+  testthat::expect_error(
+    whep::benchmark_trade_mirror(df, holdout_frac = c(0.2, 0.5)),
+    "holdout_frac"
+  )
+  testthat::expect_error(
+    whep::benchmark_trade_mirror(df, seed = NA_integer_),
+    "seed"
+  )
+  testthat::expect_error(
+    whep::benchmark_trade_mirror(df, seed = Inf),
+    "seed"
+  )
+  testthat::expect_error(
+    whep::benchmark_trade_mirror(df, seed = c(1L, 2L)),
+    "seed"
+  )
+  testthat::expect_error(
+    whep::benchmark_trade_mirror(
+      df,
+      options = list(regimes = c("single_side_mask", NA_character_))
+    ),
+    "regimes"
+  )
+  testthat::expect_error(
+    whep::benchmark_trade_mirror(df, options = list(noise_sd_log = NA_real_)),
+    "noise_sd_log"
+  )
+  testthat::expect_error(
+    whep::benchmark_trade_mirror(
+      df,
+      options = list(reconcile_options = list(sd_col = "missing_col"))
+    ),
+    "sd_col"
+  )
+
+  # Invalid data contents delegated to .rt_prepare_input().
+  neg_df <- df
+  neg_df$value[[1L]] <- -5
+  testthat::expect_error(whep::benchmark_trade_mirror(neg_df), "negative")
+
+  inf_df <- df
+  inf_df$value[[1L]] <- Inf
+  testthat::expect_error(whep::benchmark_trade_mirror(inf_df), "finite")
+
+  bad_el <- df
+  bad_el$element[[1L]] <- "reexport"
+  testthat::expect_error(whep::benchmark_trade_mirror(bad_el), "reexport")
+
+  bad_pol <- df
+  bad_pol$polity_code[[1L]] <- ""
+  testthat::expect_error(whep::benchmark_trade_mirror(bad_pol), "polity_code")
+
+  bad_yr <- df
+  bad_yr$year <- as.numeric(bad_yr$year)
+  bad_yr$year[[1L]] <- 2019.5
+  testthat::expect_error(whep::benchmark_trade_mirror(bad_yr), "year")
 })

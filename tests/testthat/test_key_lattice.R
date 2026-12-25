@@ -309,10 +309,11 @@ testthat::test_that("narrowing to the asserted keys keeps the fast path", {
   # because the second is the wiring rule the cost claim depends on.
   full <- .lattice_month_fixture(n_cells = 4L)
   narrowed <- dplyr::filter(full, month %in% c(1L, 12L))
-  reached <- FALSE
+  state <- new.env(parent = emptyenv())
+  state$reached <- FALSE
   testthat::local_mocked_bindings(
     .lattice_distinct_keys = function(data, key_cols, by_cols) {
-      reached <<- TRUE
+      state$reached <- TRUE
       dplyr::distinct(data[c(by_cols, key_cols)])
     }
   )
@@ -321,15 +322,15 @@ testthat::test_that("narrowing to the asserted keys keeps the fast path", {
     list(month = c(1L, 12L)),
     .by = c("lon", "lat", "year")
   )
-  testthat::expect_true(reached)
+  testthat::expect_true(state$reached)
 
-  reached <- FALSE
+  state$reached <- FALSE
   whep::key_lattice_gaps(
     narrowed,
     list(month = c(1L, 12L)),
     .by = c("lon", "lat", "year")
   )
-  testthat::expect_false(reached)
+  testthat::expect_false(state$reached)
 })
 
 testthat::test_that("groups with zero in-lattice keys are reported as missing", {
@@ -464,4 +465,369 @@ testthat::test_that("key_lattice_gaps handles multi-column expected, mixed types
   r_none <- whep::key_lattice_gaps(r_full, list(month = 1:12), .by = "year")
   testthat::expect_true(inherits(r_none, "whep_restricted_tbl"))
   testthat::expect_equal(nrow(r_none), 0L)
+
+  # Restricted provenance on `expected` alone also propagates to gaps output.
+  r_exp <- whep::whep_carry_access(tibble::tibble(month = 1:3), tag)
+  pub_full <- tibble::tibble(year = 2000L, month = 1:3)
+  pub_miss <- tibble::tibble(year = 2000L, month = 1:2)
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep::key_lattice_gaps(pub_full, r_exp, .by = "year")
+    ),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep::key_lattice_gaps(pub_miss, r_exp, .by = "year")
+    ),
+    "restricted"
+  )
+})
+
+testthat::test_that("zero-row data behaves consistently for grouped vs ungrouped lattices", {
+  empty_tbl <- tibble::tibble(year = integer(), month = integer())
+
+  # Grouped: no groups present -> zero gaps with exact column schema & types.
+  g_cross <- whep::key_lattice_gaps(
+    empty_tbl,
+    list(month = 1:3),
+    .by = "year"
+  )
+  testthat::expect_equal(nrow(g_cross), 0L)
+  testthat::expect_named(g_cross, c("year", "month"))
+  testthat::expect_type(g_cross$year, "integer")
+  testthat::expect_type(g_cross$month, "integer")
+
+  # Non-cross-product expected on 0-row grouped data hits Stage 3 dt empty arm.
+  empty_multi <- tibble::tibble(
+    year = integer(),
+    season = character(),
+    month = integer()
+  )
+  exp_non_cross <- tibble::tribble(
+    ~season,  ~month,
+    "winter", 1L,
+    "summer", 7L
+  )
+  g_non_cross <- whep::key_lattice_gaps(
+    empty_multi,
+    exp_non_cross,
+    .by = "year"
+  )
+  testthat::expect_equal(nrow(g_non_cross), 0L)
+  testthat::expect_named(g_non_cross, c("year", "season", "month"))
+
+  # Ungrouped: whole table is one group -> all expected keys are missing.
+  g_ungrouped <- whep::key_lattice_gaps(empty_tbl, list(month = 1:3))
+  testthat::expect_identical(g_ungrouped$month, 1:3)
+
+  # Ungrouped max_gaps guard fires on 0-row data.
+  testthat::expect_error(
+    whep::key_lattice_gaps(empty_tbl, list(month = 1:5), max_gaps = 2),
+    "more than"
+  )
+})
+
+testthat::test_that("Date, character, logical, and NA keys follow lattice invariants", {
+  # Date keys on the data.table fast path (complete and incomplete).
+  dates <- as.Date(c("2020-01-01", "2020-02-01", "2020-03-01"))
+  dt_full <- tibble::tibble(g = "a", dt = dates)
+  dt_miss <- tibble::tibble(g = "a", dt = dates[c(1L, 3L)])
+  testthat::expect_equal(
+    nrow(whep::key_lattice_gaps(dt_full, list(dt = dates), .by = "g")),
+    0L
+  )
+  g_dt <- whep::key_lattice_gaps(dt_miss, list(dt = dates), .by = "g")
+  testthat::expect_s3_class(g_dt$dt, "Date")
+  testthat::expect_identical(g_dt$dt, as.Date("2020-02-01"))
+
+  # Single-column character key exercises chmatch in Stage 1 and Stage 3.
+  ch_tbl <- tibble::tribble(
+    ~year, ~polity,
+    2000L, "ESP",
+    2000L, "FRA",
+    2001L, "ESP",
+    2001L, "SURPLUS"
+  )
+  g_ch <- whep::key_lattice_gaps(
+    ch_tbl,
+    list(polity = c("ESP", "FRA")),
+    .by = "year"
+  )
+  testthat::expect_identical(g_ch$year, 2001L)
+  testthat::expect_identical(g_ch$polity, "FRA")
+
+  # Character NA in observed when not in expected defeats Stage 1 fast path.
+  ch_na <- tibble::tibble(g = c("x", "x"), k = c("a", NA_character_))
+  g_ch_na <- whep::key_lattice_gaps(ch_na, list(k = c("a", "b")), .by = "g")
+  testthat::expect_identical(g_ch_na$k, "b")
+
+  # Logical keys.
+  lg_tbl <- tibble::tibble(g = c(1L, 1L, 2L), flag = c(TRUE, FALSE, TRUE))
+  g_lg <- whep::key_lattice_gaps(
+    lg_tbl,
+    list(flag = c(FALSE, TRUE)),
+    .by = "g"
+  )
+  testthat::expect_identical(g_lg$g, 2L)
+  testthat::expect_identical(g_lg$flag, FALSE)
+
+  # NA in .by column behaves as its own group; NA in expected is matched.
+  na_by <- tibble::tibble(
+    year = c(2000L, 2000L, NA_integer_),
+    month = c(1L, 2L, 1L)
+  )
+  g_na_by <- whep::key_lattice_gaps(na_by, list(month = 1:2), .by = "year")
+  testthat::expect_equal(nrow(g_na_by), 1L)
+  testthat::expect_true(is.na(g_na_by$year))
+  testthat::expect_identical(g_na_by$month, 2L)
+
+  na_exp <- tibble::tibble(
+    g = c("x", "x", "y"),
+    k = c("a", NA_character_, "a")
+  )
+  g_na_exp <- whep::key_lattice_gaps(
+    na_exp,
+    list(k = c("a", NA_character_)),
+    .by = "g"
+  )
+  testthat::expect_identical(g_na_exp$g, "y")
+  testthat::expect_true(is.na(g_na_exp$k))
+})
+
+testthat::test_that("non-atomic factor and POSIXct columns match dplyr fallback parity", {
+  # Factor key forces .lattice_can_use_dt() == FALSE across grouped & ungrouped.
+  f_obs <- tibble::tibble(
+    year = factor(c("2000", "2000", "2000", "2001", "2001")),
+    qtr = factor(c("Q1", "Q2", "Q3", "Q1", "Q4"))
+  )
+  # Complete with surplus key (Q3) under grouped dplyr fallback -> 0 gaps.
+  f_full <- tibble::tibble(
+    year = factor(c("2000", "2000", "2000")),
+    qtr = factor(c("Q1", "Q2", "Q3"))
+  )
+  g_f_full <- whep::key_lattice_gaps(
+    f_full,
+    list(qtr = factor(c("Q1", "Q2"))),
+    .by = "year"
+  )
+  testthat::expect_equal(nrow(g_f_full), 0L)
+  testthat::expect_named(g_f_full, c("year", "qtr"))
+
+  # Incomplete grouped factor (year 2001 missing Q2, carries surplus Q4).
+  g_f_inc <- whep::key_lattice_gaps(
+    f_obs,
+    list(qtr = factor(c("Q1", "Q2"))),
+    .by = "year"
+  )
+  testthat::expect_equal(nrow(g_f_inc), 1L)
+  testthat::expect_equal(as.character(g_f_inc$year), "2001")
+  testthat::expect_equal(as.character(g_f_inc$qtr), "Q2")
+
+  # Ungrouped factor incomplete + max_gaps abort on dplyr anti_join path.
+  g_f_ung <- whep::key_lattice_gaps(
+    tibble::tibble(qtr = factor("Q1")),
+    list(qtr = factor(c("Q1", "Q2", "Q3")))
+  )
+  testthat::expect_equal(as.character(g_f_ung$qtr), c("Q2", "Q3"))
+  testthat::expect_error(
+    whep::key_lattice_gaps(
+      tibble::tibble(qtr = factor("Q1")),
+      list(qtr = factor(c("Q1", "Q2", "Q3"))),
+      max_gaps = 1
+    ),
+    "more than"
+  )
+  testthat::expect_error(
+    whep::key_lattice_gaps(
+      f_obs,
+      list(qtr = factor(c("Q1", "Q2", "Q3", "Q4"))),
+      .by = "year",
+      max_gaps = 1
+    ),
+    "more than"
+  )
+
+  # POSIXct timestamp keys.
+  ts <- as.POSIXct(
+    c("2020-01-01 00:00:00", "2020-01-02 00:00:00", "2020-01-03 00:00:00"),
+    tz = "UTC"
+  )
+  g_ts <- whep::key_lattice_gaps(
+    tibble::tibble(g = "a", stamp = ts[c(1L, 3L)]),
+    list(stamp = ts),
+    .by = "g"
+  )
+  testthat::expect_equal(g_ts$stamp, ts[[2L]])
+})
+
+testthat::test_that("multi-key grid union invariant, deduplication, and dynamic frame rules hold", {
+  # Exact partition invariant: (observed in-lattice distinct) U gaps == groups x wanted.
+  wanted_list <- list(quarter = 1:4, metric = c("a", "b"))
+  full_grid <- tidyr::expand_grid(
+    polity = c("ESP", "FRA", "DEU"),
+    quarter = 1:4,
+    metric = c("a", "b")
+  )
+  drop_idx <- c(2L, 7L, 14L, 19L, 24L)
+  partial <- full_grid[-drop_idx, ]
+
+  gaps <- whep::key_lattice_gaps(partial, wanted_list, .by = "polity")
+  expected_gaps <- dplyr::arrange(
+    full_grid[drop_idx, ],
+    .data$polity,
+    .data$quarter,
+    .data$metric
+  )
+  testthat::expect_identical(gaps, expected_gaps)
+
+  rebuilt <- dplyr::bind_rows(partial, gaps) |>
+    dplyr::arrange(.data$polity, .data$quarter, .data$metric)
+  testthat::expect_identical(
+    rebuilt,
+    dplyr::arrange(full_grid, .data$polity, .data$quarter, .data$metric)
+  )
+
+  # Duplicate expected rows/values and duplicate .by names deduplicate cleanly.
+  dup_exp <- tibble::tribble(
+    ~quarter, ~metric,
+    1L,       "a",
+    1L,       "a",
+    2L,       "b"
+  )
+  obs_dup <- tibble::tribble(
+    ~polity, ~quarter, ~metric,
+    "ESP",   1L,       "a"
+  )
+  g_dup <- whep::key_lattice_gaps(
+    obs_dup,
+    dup_exp,
+    .by = c("polity", "polity")
+  )
+  testthat::expect_equal(nrow(g_dup), 1L)
+  testthat::expect_identical(g_dup$quarter, 2L)
+  testthat::expect_identical(g_dup$metric, "b")
+
+  # Function returning a data frame of contiguous year span.
+  span_df <- tibble::tibble(year = c(2000L, 2002L, 2003L))
+  span_rule <- function(d) {
+    tibble::tibble(year = seq.int(min(d$year), max(d$year)))
+  }
+  g_span <- whep::key_lattice_gaps(span_df, span_rule)
+  testthat::expect_identical(g_span$year, 2001L)
+})
+
+testthat::test_that("key_lattice_gaps and check_keys_complete validate boundaries and signal truncation", {
+  short <- .lattice_month_fixture(n_cells = 1L, drop = 4:12)
+
+  # More than 6 missing keys -> message displays first 6 plus "and 3 more",
+  # and cnd$missing holds all 9 missing rows on both abort and warn.
+  caller_src <- "cru_precip"
+  err_cnd <- rlang::catch_cnd(
+    whep::check_keys_complete(
+      short,
+      list(month = 1:12),
+      .by = c("lon", "lat", "year"),
+      action = "abort",
+      details = c(i = "Source: {.field {caller_src}}.")
+    ),
+    classes = "error"
+  )
+  testthat::expect_s3_class(err_cnd, "whep_incomplete_lattice")
+  testthat::expect_s3_class(err_cnd, "whep_absent_input")
+  testthat::expect_equal(nrow(err_cnd$missing), 9L)
+  testthat::expect_match(conditionMessage(err_cnd), "and 3 more")
+  testthat::expect_match(conditionMessage(err_cnd), "cru_precip")
+
+  # Warning path also interpolates caller details, attaches missing, and
+  # returns data invisibly with custom attributes and restricted class intact.
+  attr(short, "custom_meta") <- "preserve_me"
+  r_short <- whep::whep_carry_access(
+    short,
+    tibble::tibble(data_access = "restricted")
+  )
+  warn_env <- new.env(parent = emptyenv())
+  res_vis <- withCallingHandlers(
+    withVisible(
+      whep::check_keys_complete(
+        r_short,
+        list(month = 1:12),
+        .by = c("lon", "lat", "year"),
+        action = "warn",
+        details = c(i = "Source: {.field {caller_src}}.")
+      )
+    ),
+    warning = function(w) {
+      warn_env$cnd <- w
+      invokeRestart("muffleWarning")
+    }
+  )
+  testthat::expect_false(res_vis$visible)
+  testthat::expect_s3_class(warn_env$cnd, "whep_incomplete_lattice")
+  testthat::expect_s3_class(warn_env$cnd, "whep_absent_input")
+  testthat::expect_equal(nrow(warn_env$cnd$missing), 9L)
+  testthat::expect_match(conditionMessage(warn_env$cnd), "and 3 more")
+  testthat::expect_match(conditionMessage(warn_env$cnd), "cru_precip")
+  testthat::expect_identical(attr(res_vis$value, "custom_meta"), "preserve_me")
+  testthat::expect_identical(
+    whep::whep_data_access(res_vis$value),
+    "restricted"
+  )
+
+  # Boundary max_gaps = 0 allows complete lattice and aborts on 1 gap.
+  full <- .lattice_month_fixture(n_cells = 1L)
+  testthat::expect_equal(
+    nrow(whep::key_lattice_gaps(
+      full,
+      list(month = 1:12),
+      .by = "year",
+      max_gaps = 0
+    )),
+    0L
+  )
+  testthat::expect_error(
+    whep::key_lattice_gaps(
+      .lattice_month_fixture(n_cells = 1L, drop = 12L),
+      list(month = 1:12),
+      .by = "year",
+      max_gaps = 0
+    ),
+    "more than"
+  )
+
+  # Additional argument validation branches.
+  testthat::expect_error(
+    whep::key_lattice_gaps(full, list(month = 1:12), .by = "missing_by"),
+    "missing_by"
+  )
+  testthat::expect_error(
+    whep::key_lattice_gaps(full, list(), .by = "year"),
+    "named list"
+  )
+  testthat::expect_error(
+    whep::key_lattice_gaps(full, list(month = 1:12, 1:2), .by = "year"),
+    "named list"
+  )
+  testthat::expect_error(
+    whep::key_lattice_gaps(full, function(d) 42L, .by = "year"),
+    "named list"
+  )
+  testthat::expect_error(
+    whep::key_lattice_gaps(
+      full,
+      list(month = 1:12),
+      .by = "year",
+      max_gaps = -1
+    ),
+    "single non-negative"
+  )
+  testthat::expect_error(
+    whep::key_lattice_gaps(
+      full,
+      list(month = 1:12),
+      .by = "year",
+      max_gaps = "10"
+    ),
+    "single non-negative"
+  )
 })

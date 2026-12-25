@@ -366,3 +366,317 @@ testthat::test_that("code_names helpers preserve empty, NA, dt immutability, and
   testthat::expect_s3_class(r_out, "whep_restricted_tbl")
   testthat::expect_identical(whep::whep_data_access(r_out), "restricted")
 })
+
+testthat::test_that("add_polity_name resolves codes, custom columns, factors, attrs, and aborts", {
+  df <- tibble::tibble(
+    polity_code = c(
+      "ESP-1800-2025",
+      "FRA-1919-2025",
+      "UNKNOWN-1900-2000",
+      NA_character_
+    )
+  )
+  attr(df, "custom_tag") <- "keep_me"
+
+  out <- whep::add_polity_name(df)
+  testthat::expect_identical(
+    out$polity_name,
+    c("Spain", "France", NA_character_, NA_character_)
+  )
+  testthat::expect_identical(attr(out, "custom_tag"), "keep_me")
+
+  # Unquoted and quoted custom polity_col + custom name_col + factor input.
+  df_custom <- tibble::tibble(
+    reporting_polity_code = factor(c("ESP-1800-2025", "BRA-1909-2025", NA))
+  )
+  out_unq <- whep::add_polity_name(
+    df_custom,
+    polity_col = reporting_polity_code,
+    name_col = "rep_name"
+  )
+  out_chr <- whep::add_polity_name(
+    df_custom,
+    polity_col = "reporting_polity_code",
+    name_col = "rep_name"
+  )
+  testthat::expect_identical(out_unq, out_chr)
+  testthat::expect_identical(
+    out_unq$rep_name,
+    c("Spain", "Brazil", NA_character_)
+  )
+
+  # Overwriting an existing name_col preserves row count.
+  df_over <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "FRA-1919-2025"),
+    polity_name = c("stale1", "stale2")
+  )
+  out_over <- whep::add_polity_name(df_over)
+  testthat::expect_equal(nrow(out_over), 2L)
+  testthat::expect_identical(out_over$polity_name, c("Spain", "France"))
+
+  # Restricted provenance preserved.
+  r_df <- whep::whep_carry_access(
+    df,
+    tibble::tibble(data_access = "restricted")
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep::add_polity_name(r_df)),
+    "restricted"
+  )
+
+  # Abort branches.
+  testthat::expect_error(whep::add_polity_name(list(a = 1)), "data frame")
+  testthat::expect_error(
+    whep::add_polity_name(df, polity_col = missing_col),
+    class = "whep_missing_column"
+  )
+  testthat::expect_error(
+    whep::add_polity_name(df, polity_col = 123),
+    "column name"
+  )
+  testthat::expect_error(
+    whep::add_polity_name(df, polity_col = NULL),
+    "column name"
+  )
+  testthat::expect_error(
+    whep::add_polity_name(df, name_col = ""),
+    "name_col"
+  )
+  testthat::expect_error(
+    whep::add_polity_name(df, name_col = NA_character_),
+    "name_col"
+  )
+  testthat::expect_error(
+    whep::add_polity_name(df, name_col = c("a", "b")),
+    "name_col"
+  )
+})
+
+testthat::test_that("add_polity_region attaches default, all 10, empty, custom, and invalid cols", {
+  df <- tibble::tibble(
+    polity_code = c(
+      "ESP-1800-2025",
+      "BRA-1909-2025",
+      "UNKNOWN-1900-2000",
+      NA_character_
+    )
+  )
+  attr(df, "custom_tag") <- "keep_me"
+
+  # Default 5 regional columns match whep::polity_regions.
+  out_def <- whep::add_polity_region(df)
+  def_cols <- c(
+    "region",
+    "region_krausmann",
+    "region_hanpp",
+    "region_un_sub",
+    "eu27"
+  )
+  testthat::expect_named(out_def, c("polity_code", def_cols))
+  testthat::expect_identical(attr(out_def, "custom_tag"), "keep_me")
+  testthat::expect_identical(out_def$eu27, c(TRUE, FALSE, NA, NA))
+  testthat::expect_true(all(is.na(out_def$region[3:4])))
+
+  # All 10 supported grouping columns attach with exact types.
+  all_cols <- whep:::.polity_region_cols()
+  out_all <- whep::add_polity_region(df, cols = all_cols)
+  testthat::expect_named(out_all, c("polity_code", all_cols))
+  testthat::expect_type(out_all$eu27, "logical")
+  testthat::expect_type(out_all$emep_core, "logical")
+  testthat::expect_type(out_all$continent, "character")
+  testthat::expect_identical(
+    out_all$continent,
+    c("Europe", "South America", NA_character_, NA_character_)
+  )
+
+  # Empty cols returns df with no columns added.
+  out_zero <- whep::add_polity_region(df, cols = character(0))
+  testthat::expect_identical(names(out_zero), "polity_code")
+
+  # Custom quoted/unquoted factor polity_col and restricted provenance.
+  r_fac <- whep::whep_carry_access(
+    tibble::tibble(rep_pol = factor(c("ESP-1800-2025", "FRA-1919-2025"))),
+    tibble::tibble(data_access = "restricted")
+  )
+  o_unq <- whep::add_polity_region(
+    r_fac,
+    cols = c("continent", "eu27"),
+    polity_col = rep_pol
+  )
+  o_chr <- whep::add_polity_region(
+    r_fac,
+    cols = c("continent", "eu27"),
+    polity_col = "rep_pol"
+  )
+  testthat::expect_identical(o_unq, o_chr)
+  testthat::expect_identical(whep::whep_data_access(o_unq), "restricted")
+  testthat::expect_identical(o_unq$continent, c("Europe", "Europe"))
+  testthat::expect_identical(o_unq$eu27, c(TRUE, TRUE))
+
+  # Abort branches.
+  testthat::expect_error(
+    whep::add_polity_region(df, cols = "not_a_region"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(whep::add_polity_region(list(a = 1)), "data frame")
+  testthat::expect_error(
+    whep::add_polity_region(df, polity_col = missing_col),
+    class = "whep_missing_column"
+  )
+  testthat::expect_error(
+    whep::add_polity_region(df, polity_col = 123),
+    "column name"
+  )
+})
+
+testthat::test_that("full catalog code-to-name round-trips preserve cardinality without NAs", {
+  # CBS items full round-trip.
+  cbs_codes <- unique(whep::items_cbs$item_cbs_code)
+  cbs_rt <- tibble::tibble(item_cbs_code = cbs_codes) |>
+    whep::add_item_cbs_name() |>
+    whep::add_item_cbs_code(code_column = "code_rt")
+  testthat::expect_equal(nrow(cbs_rt), length(cbs_codes))
+  testthat::expect_false(anyNA(cbs_rt$item_cbs_name))
+  testthat::expect_identical(cbs_rt$code_rt, cbs_rt$item_cbs_code)
+
+  # Production items full round-trip.
+  prod_codes <- unique(whep::items_prod$item_prod_code)
+  prod_rt <- tibble::tibble(item_prod_code = prod_codes) |>
+    whep::add_item_prod_name() |>
+    whep::add_item_prod_code(code_column = "code_rt")
+  testthat::expect_equal(nrow(prod_rt), length(prod_codes))
+  testthat::expect_false(anyNA(prod_rt$item_prod_name))
+  testthat::expect_identical(prod_rt$code_rt, prod_rt$item_prod_code)
+
+  # Full polities name resolution.
+  pol_tbl <- tibble::tibble(polity_code = whep::polities$polity_code) |>
+    whep::add_polity_name()
+  testthat::expect_identical(pol_tbl$polity_name, whep::polities$polity_name)
+
+  # Full polity_regions resolution across all 10 columns.
+  all_cols <- whep:::.polity_region_cols()
+  pr_tbl <- tibble::tibble(polity_code = whep::polity_regions$polity_code) |>
+    whep::add_polity_region(cols = all_cols)
+  for (col in all_cols) {
+    testthat::expect_identical(pr_tbl[[col]], whep::polity_regions[[col]])
+  }
+
+  # Area code -> name -> code never fans out rows and returns valid codes.
+  pol_lkp <- whep:::.get_polities(
+    "area_name",
+    "area_code",
+    join_column = "area_code"
+  )
+  area_rt <- tibble::tibble(area_code = pol_lkp$area_code) |>
+    whep::add_area_name() |>
+    whep::add_area_code(code_column = "code_rt")
+  testthat::expect_equal(nrow(area_rt), nrow(pol_lkp))
+  testthat::expect_false(anyNA(area_rt$area_name))
+  testthat::expect_false(anyNA(area_rt$code_rt))
+})
+
+testthat::test_that("prefix scan, column collisions, reverse lookups, and attrs behave cleanly", {
+  # >64 prefix of NAs or numeric strings followed by ISO3 resolves via area_iso3c.
+  na_prefix <- tibble::tibble(area_code = c(rep(NA_character_, 70L), "ESP"))
+  out_na_p <- whep::add_area_name(na_prefix)
+  testthat::expect_equal(nrow(out_na_p), 71L)
+  testthat::expect_identical(out_na_p$area_name[[71L]], "Spain")
+  testthat::expect_equal(sum(is.na(out_na_p$area_name)), 70L)
+
+  num_prefix <- tibble::tibble(area_code = c(as.character(seq_len(70L)), "ESP"))
+  out_num_p <- whep::add_area_name(num_prefix)
+  testthat::expect_equal(nrow(out_num_p), 71L)
+  testthat::expect_identical(out_num_p$area_name[[71L]], "Spain")
+  testthat::expect_equal(sum(is.na(out_num_p$area_name)), 70L)
+
+  # Pre-existing output column triggers dplyr::left_join fallback (.x / .y)
+  # while preserving row count and restricted provenance.
+  tag <- tibble::tibble(data_access = "restricted")
+  r_coll <- whep::whep_carry_access(
+    tibble::tibble(
+      area_code = c(1L, 2L),
+      area_name = c("old1", "old2"),
+      item_cbs_code = c(2559, 2744),
+      item_cbs_name = c("c1", "c2"),
+      item_prod_code = c(27, 358),
+      item_prod_name = c("p1", "p2")
+    ),
+    tag
+  )
+  c1 <- whep::add_area_name(r_coll)
+  testthat::expect_true(all(c("area_name.x", "area_name.y") %in% names(c1)))
+  testthat::expect_identical(c1$area_name.y, c("Armenia", "Afghanistan"))
+  testthat::expect_identical(whep::whep_data_access(c1), "restricted")
+
+  c2 <- whep::add_item_cbs_name(r_coll)
+  testthat::expect_true(
+    all(c("item_cbs_name.x", "item_cbs_name.y") %in% names(c2))
+  )
+  testthat::expect_identical(c2$item_cbs_name.y, c("Cottonseed", "Eggs"))
+  testthat::expect_identical(whep::whep_data_access(c2), "restricted")
+
+  c3 <- whep::add_item_prod_name(r_coll)
+  testthat::expect_true(
+    all(c("item_prod_name.x", "item_prod_name.y") %in% names(c3))
+  )
+  testthat::expect_identical(c3$item_prod_name.y, c("Rice", "Cabbages"))
+  testthat::expect_identical(whep::whep_data_access(c3), "restricted")
+
+  # Reverse code lookups: empty, NA, unknown, custom attrs, restricted, dt immutability.
+  rev_empty <- tibble::tibble(
+    area_name = character(),
+    item_cbs_name = character(),
+    item_prod_name = character()
+  ) |>
+    whep::add_area_code() |>
+    whep::add_item_cbs_code() |>
+    whep::add_item_prod_code()
+  testthat::expect_equal(nrow(rev_empty), 0L)
+  testthat::expect_named(
+    rev_empty,
+    c(
+      "area_name",
+      "item_cbs_name",
+      "item_prod_name",
+      "area_code",
+      "item_cbs_code",
+      "item_prod_code"
+    )
+  )
+
+  rev_tbl <- tibble::tibble(
+    item_cbs_name = c("Cottonseed", NA_character_, "Missing"),
+    item_prod_name = c("Rice", NA_character_, "Missing")
+  )
+  attr(rev_tbl, "meta_tag") <- "v1"
+  rev_r <- whep::whep_carry_access(rev_tbl, tag) |>
+    whep::add_item_cbs_code() |>
+    whep::add_item_prod_code()
+  testthat::expect_equal(rev_r$item_cbs_code, c(2559, NA_real_, NA_real_))
+  testthat::expect_equal(rev_r$item_prod_code, c(27, NA_real_, NA_real_))
+  testthat::expect_identical(attr(rev_r, "meta_tag"), "v1")
+  testthat::expect_identical(whep::whep_data_access(rev_r), "restricted")
+
+  dt_rev <- data.table::data.table(
+    area_name = c("Armenia", NA_character_),
+    item_cbs_name = c("Eggs", "Missing"),
+    item_prod_name = c("Cabbages", "Missing")
+  )
+  snap_rev <- serialize(dt_rev, NULL)
+  out_dt_rev <- dt_rev |>
+    whep::add_area_code() |>
+    whep::add_item_cbs_code() |>
+    whep::add_item_prod_code()
+  testthat::expect_identical(serialize(dt_rev, NULL), snap_rev)
+  testthat::expect_identical(out_dt_rev$area_code, c(1L, NA_integer_))
+  testthat::expect_equal(out_dt_rev$item_cbs_code, c(2744, NA_real_))
+  testthat::expect_equal(out_dt_rev$item_prod_code, c(358, NA_real_))
+
+  # Missing join key column fails cleanly instead of returning silent NA.
+  testthat::expect_error(
+    whep::add_area_name(tibble::tibble(other = 1L))
+  )
+  testthat::expect_error(
+    whep::add_item_cbs_code(tibble::tibble(other = "x"))
+  )
+})

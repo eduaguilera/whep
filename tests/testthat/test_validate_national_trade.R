@@ -371,3 +371,413 @@ test_that("national trade helpers preserve restricted provenance, domestic zeros
   expect_equal(nrow(empty_fao), 0L)
   expect_identical(whep::whep_data_access(empty_fao), "restricted")
 })
+
+
+# example = TRUE fixtures for exported builders -------------------------------
+
+test_that("exported trade validation builders support example = TRUE offline", {
+  v_nat <- whep::validate_national_trade(example = TRUE)
+  expect_s3_class(v_nat, "tbl_df")
+  expect_named(v_nat, c("year", "item", "net_prov", "net_fao", "diff_net"))
+  expect_gt(nrow(v_nat), 0L)
+  expect_equal(v_nat$diff_net, v_nat$net_prov - v_nat$net_fao, tolerance = 1e-6)
+
+  v_raw <- whep::validate_national_trade_raw(example = TRUE)
+  expect_s3_class(v_raw, "tbl_df")
+  expect_named(v_raw, c("year", "item", "net_fao", "net_prov", "diff_net"))
+  expect_gt(nrow(v_raw), 0L)
+  expect_equal(v_raw$diff_net, v_raw$net_prov - v_raw$net_fao, tolerance = 0.1)
+
+  flows <- whep::compute_trade_flows_raw(example = TRUE)
+  expect_s3_class(flows, "tbl_df")
+  expect_named(
+    flows,
+    c("year", "item", "source", "category", "flow", "value_n")
+  )
+  expect_gt(nrow(flows), 0L)
+  expect_true(all(flows$category %in% c("Crop", "Livestock")))
+  expect_true(all(flows$source %in% c("WHEP model", "FAO (raw)")))
+  expect_true(all(flows$flow %in% c("Export", "Import")))
+  expect_true(all(flows$value_n >= 0))
+
+  testthat::skip_if_not_installed("pointblank")
+  pointblank::expect_col_vals_not_null(v_nat, "diff_net")
+  pointblank::expect_col_vals_not_null(v_raw, "diff_net")
+  pointblank::expect_col_vals_in_set(flows, "flow", c("Export", "Import"))
+})
+
+
+# validate_national_trade() end-to-end mocked ---------------------------------
+
+test_that("validate_national_trade reconciles provincial vs FAO net N and carries access", {
+  items_tbl <- tibble::tribble(
+    ~item,                ~Name_biomass, ~group,
+    "Wheat and products", "Wheat",       "Primary crops",
+    "Bovine Meat",        "Beef meat",   "Livestock products",
+    "Straw",              "Straw",       "Crop residues",
+    "Grassland",          "Grass",       "Grass",
+    "Acorns",             "Wheat",       "Primary crops",
+    "Fodder mix",         "Wheat",       "Primary crops",
+    "Fodder legumes",     "Wheat",       "Primary crops",
+    "Freshwater Fish",    "Fish",        "Fish",
+    "Alcohol, Non-Food",  "Alcohol",     "Additives",
+    "Molasses",           "Wheat",       "Agro-industry"
+  )
+  pie_tbl <- tibble::tribble(
+    ~Year, ~Item,                ~Element,     ~Value_destiny,
+    2000L, "Wheat and products", "Export",     1000,
+    2000L, "Wheat and products", "Import",      400,
+    2000L, "Wheat and products", "Production", 9999,
+    2000L, "Bovine Meat",        "Import",      200,
+    2000L, "Freshwater Fish",    "Export",      500,
+    2000L, "Alcohol, Non-Food",  "Export",      500,
+    2000L, "Molasses",           "Export",      500,
+    2000L, "Acorns",             "Export",      500,
+    2000L, "Straw",              "Export",      500
+  )
+  npd_tbl <- tibble::tribble(
+    ~year, ~item,                 ~box,            ~origin,    ~destiny,          ~mg_n,
+    2000L, "Wheat and products",  "Cropland",      "Cropland", "export",          15,
+    2000L, "Wheat and products",  "Cropland",      "Outside",  "population_food",  5,
+    2000L, "Wheat and products",  "Cropland",      "Cropland", "population_food", 99,
+    2000L, "Barley and products", "Cropland",      "Cropland", "export",           8,
+    2000L, "Freshwater Fish",     "Fish",          "Cropland", "export",          90,
+    2000L, "Molasses",            "Agro-industry", "Cropland", "export",          90,
+    2000L, "Fodder mix",          "Cropland",      "Cropland", "export",          90,
+    2000L, "Fodder legumes",      "Cropland",      "Cropland", "export",          90,
+    2000L, "Grassland",           "Cropland",      "Cropland", "export",          90
+  )
+
+  wheat_row <- whep::biomass_coefs[
+    whep::biomass_coefs$Name_biomass == "Wheat",
+  ]
+  beef_row <- whep::biomass_coefs[
+    whep::biomass_coefs$Name_biomass == "Beef meat",
+  ]
+  exp_wheat_fao <- 600 *
+    wheat_row$Product_kgDM_kgFM *
+    wheat_row$Product_kgN_kgDM
+  exp_beef_fao <- -200 * beef_row$Product_kgDM_kgFM * beef_row$Product_kgN_kgDM
+
+  local_mocked_bindings(
+    whep_read_file = function(alias, ...) {
+      if (identical(alias, "codes_coefs_items_full")) {
+        return(items_tbl)
+      }
+      if (identical(alias, "pie_full_destinies_fm")) {
+        return(pie_tbl)
+      }
+      cli::cli_abort("Unexpected alias: {.val {alias}}")
+    },
+    create_n_prov_destiny = function(...) npd_tbl
+  )
+
+  out <- whep::validate_national_trade(n_prov_destiny = npd_tbl)
+  expect_named(out, c("year", "item", "net_prov", "net_fao", "diff_net"))
+  expect_setequal(
+    out$item,
+    c("Wheat and products", "Bovine Meat", "Barley and products")
+  )
+  expect_equal(out$diff_net, out$net_prov - out$net_fao, tolerance = 1e-12)
+
+  w_row <- out[out$item == "Wheat and products", ]
+  b_row <- out[out$item == "Bovine Meat", ]
+  ba_row <- out[out$item == "Barley and products", ]
+  expect_equal(w_row$net_prov, 10)
+  expect_equal(w_row$net_fao, exp_wheat_fao, tolerance = 1e-12)
+  # Full join coalesces missing provincial item to 0 and missing FAO item to 0.
+  expect_equal(b_row$net_prov, 0)
+  expect_equal(b_row$net_fao, exp_beef_fao, tolerance = 1e-12)
+  expect_equal(ba_row$net_prov, 8)
+  expect_equal(ba_row$net_fao, 0)
+  expect_identical(whep::whep_data_access(out), "unknown")
+  expect_false(inherits(out, "whep_restricted_tbl"))
+
+  # n_prov_destiny = NULL delegates to create_n_prov_destiny().
+  out_null <- whep::validate_national_trade(n_prov_destiny = NULL)
+  expect_identical(out_null, out)
+
+  # Restricted provenance propagates from n_prov_destiny, pie, or items.
+  tag <- tibble::tibble(data_access = "restricted")
+  out_r_npd <- whep::validate_national_trade(
+    n_prov_destiny = whep::whep_carry_access(npd_tbl, tag)
+  )
+  expect_identical(whep::whep_data_access(out_r_npd), "restricted")
+
+  local_mocked_bindings(
+    whep_read_file = function(alias, ...) {
+      if (identical(alias, "codes_coefs_items_full")) {
+        return(items_tbl)
+      }
+      whep::whep_carry_access(pie_tbl, tag)
+    }
+  )
+  out_r_pie <- whep::validate_national_trade(n_prov_destiny = npd_tbl)
+  expect_identical(whep::whep_data_access(out_r_pie), "restricted")
+
+  # Empty inputs return typed 0-row validation tibble.
+  local_mocked_bindings(
+    whep_read_file = function(alias, ...) {
+      if (identical(alias, "codes_coefs_items_full")) {
+        return(items_tbl)
+      }
+      pie_tbl[0L, ]
+    }
+  )
+  out_empty <- whep::validate_national_trade(n_prov_destiny = npd_tbl[0L, ])
+  expect_equal(nrow(out_empty), 0L)
+  expect_named(out_empty, c("year", "item", "net_prov", "net_fao", "diff_net"))
+})
+
+
+# validate_national_trade_raw() & compute_trade_flows_raw() mocked ------------
+
+test_that("validate_national_trade_raw and compute_trade_flows_raw match raw series and conserve net N", {
+  items_tbl <- tibble::tribble(
+    ~item,                ~Name_biomass, ~group,
+    "Wheat and products", "Wheat",       "Primary crops",
+    "Bovine Meat",        "Beef meat",   "Livestock",
+    "Alcohol, Non-Food",  "Alcohol",     "Additives",
+    "Freshwater Fish",    "Fish",        "Fish",
+    "Straw",              "Straw",       "Crop residues"
+  )
+  raw_excel <- tibble::tribble(
+    ~Element, ~Item,              ~Year, ~value_fm,
+    "Export", "Wheat",            1900L, 100,
+    "Export", "Flour, wheat",     1900L,  50,
+    "Import", "Wheat",            1900L,  30,
+    "Export", "Meat, cattle",     1900L,  20,
+    "Import", "Meat, cattle",     1900L,  80,
+    "Export", "Alcohol non food", 1900L, 999,
+    "Export", "Wheat",            1905L,  40
+  )
+  npd_tbl <- tibble::tribble(
+    ~year, ~item,                ~box,       ~origin,    ~destiny,          ~mg_n,
+    1900L, "Wheat and products", "Cropland", "Cropland", "export",          12,
+    1900L, "Wheat and products", "Cropland", "Outside",  "population_food",  4,
+    1900L, "Bovine Meat",        "Livestock", "Outside", "population_food",  3,
+    1910L, "Wheat and products", "Cropland", "Cropland", "export",          50
+  )
+
+  local_mocked_bindings(
+    whep_read_file = function(alias, ...) {
+      expect_identical(alias, "codes_coefs_items_full")
+      items_tbl
+    },
+    .read_raw_trade_data = function() raw_excel,
+    create_n_prov_destiny = function(...) npd_tbl,
+    create_n_nat_destiny = function(...) npd_tbl
+  )
+
+  raw_val <- whep::validate_national_trade_raw(n_prov_destiny = npd_tbl)
+  expect_named(raw_val, c("year", "item", "net_fao", "net_prov", "diff_net"))
+  # Restricted to raw item-years: 1910 dropped, Alcohol (Additives) excluded.
+  expect_false(1910L %in% raw_val$year)
+  expect_false("Alcohol, Non-Food" %in% raw_val$item)
+  expect_equal(nrow(raw_val), 3L)
+  expect_equal(
+    raw_val$diff_net,
+    raw_val$net_prov - raw_val$net_fao,
+    tolerance = 1e-12
+  )
+
+  # 1905 has no provincial row -> net_prov coalesced to 0.
+  y1905 <- raw_val[raw_val$year == 1905L, ]
+  expect_equal(y1905$net_prov, 0)
+  wheat_row <- whep::biomass_coefs[
+    whep::biomass_coefs$Name_biomass == "Wheat",
+  ]
+  wheat_f <- wheat_row$Product_kgDM_kgFM * wheat_row$Product_kgN_kgDM
+  expect_equal(y1905$net_fao, 40 * wheat_f, tolerance = 1e-12)
+
+  # 1900 Wheat sums Wheat + Flour, wheat exports (150) minus import (30) = 120.
+  y1900_w <- raw_val[
+    raw_val$year == 1900L & raw_val$item == "Wheat and products",
+  ]
+  expect_equal(y1900_w$net_prov, 8)
+  expect_equal(y1900_w$net_fao, 120 * wheat_f, tolerance = 1e-12)
+
+  # NULL n_prov_destiny delegates to create_n_prov_destiny().
+  expect_identical(whep::validate_national_trade_raw(NULL), raw_val)
+
+  # compute_trade_flows_raw() returns gross flows and exact Crop/Livestock tags.
+  flows <- whep::compute_trade_flows_raw(n_nat_destiny = npd_tbl)
+  expect_named(
+    flows,
+    c("year", "item", "source", "category", "flow", "value_n")
+  )
+  expect_false(1910L %in% flows$year)
+  expect_false("Alcohol, Non-Food" %in% flows$item)
+  expect_identical(whep::compute_trade_flows_raw(NULL), flows)
+
+  # Conservation: gross Export - gross Import equals net_fao / net_prov.
+  fao_net_from_flows <- flows |>
+    dplyr::filter(.data$source == "FAO (raw)") |>
+    tidyr::pivot_wider(names_from = "flow", values_from = "value_n") |>
+    dplyr::mutate(net = .data$Export - .data$Import) |>
+    dplyr::arrange(.data$year, .data$item)
+  raw_val_ord <- dplyr::arrange(raw_val, .data$year, .data$item)
+  expect_equal(fao_net_from_flows$net, raw_val_ord$net_fao, tolerance = 1e-12)
+
+  cats <- flows |>
+    dplyr::distinct(.data$item, .data$category) |>
+    dplyr::arrange(.data$item)
+  expect_identical(cats$item, c("Bovine Meat", "Wheat and products"))
+  expect_identical(cats$category, c("Livestock", "Crop"))
+
+  # Restricted provenance propagates through both raw builders.
+  tag <- tibble::tibble(data_access = "restricted")
+  r_npd <- whep::whep_carry_access(npd_tbl, tag)
+  expect_identical(
+    whep::whep_data_access(whep::validate_national_trade_raw(r_npd)),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(whep::compute_trade_flows_raw(r_npd)),
+    "restricted"
+  )
+
+  local_mocked_bindings(
+    whep_read_file = function(alias, ...) {
+      whep::whep_carry_access(items_tbl, tag)
+    }
+  )
+  expect_identical(
+    whep::whep_data_access(whep::validate_national_trade_raw(npd_tbl)),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(whep::compute_trade_flows_raw(npd_tbl)),
+    "restricted"
+  )
+})
+
+
+# plotting functions (rendering & aggregation) --------------------------------
+
+test_that("national trade plot functions aggregate cleanly and build ggplot layers", {
+  testthat::skip_if_not_installed("ggplot2")
+
+  val_tbl <- tibble::tribble(
+    ~year, ~item,                 ~net_prov, ~net_fao, ~diff_net,
+    1960L, "Barley and products", 12000,      9500,     2500,
+    1960L, "Bovine Meat",         -3000,     -2800,     -200,
+    1960L, "Wheat and products",  NA_real_,   1000,     NA_real_,
+    2000L, "Barley and products", 56000,      2000,    54000,
+    2000L, "Bovine Meat",          1600,      1500,      100
+  )
+
+  p_val <- whep::plot_national_trade_validation(val_tbl)
+  expect_s3_class(p_val, "ggplot")
+  expect_equal(nrow(p_val$data), 2L)
+  expect_equal(p_val$data$net_prov, c(9000, 57600))
+  expect_equal(p_val$data$net_fao, c(7700, 3500))
+  built_val <- ggplot2::ggplot_build(p_val)
+  expect_equal(length(built_val$data), 4L)
+
+  flows_tbl <- tibble::tribble(
+    ~year, ~item,               ~source,      ~category,   ~flow,    ~value_n,
+    1930L, "Nuts and products", "FAO (raw)",  "Crop",      "Export", 800,
+    1930L, "Wheat",             "FAO (raw)",  "Crop",      "Export", 200,
+    1930L, "Nuts and products", "WHEP model", "Crop",      "Export", 900,
+    1930L, "Bovine Meat",       "FAO (raw)",  "Livestock", "Import", 340,
+    1930L, "Bovine Meat",       "WHEP model", "Livestock", "Import", 295,
+    1935L, "Nuts and products", "FAO (raw)",  "Crop",      "Export", 600,
+    1935L, "Nuts and products", "WHEP model", "Crop",      "Export", 700
+  )
+
+  p_flow <- whep::plot_national_trade_flows_raw(flows_tbl)
+  expect_s3_class(p_flow, "ggplot")
+  crop_1930 <- p_flow$data[
+    p_flow$data$year == 1930L &
+      p_flow$data$source == "FAO (raw)" &
+      p_flow$data$category == "Crop",
+  ]
+  expect_equal(crop_1930$value_n, 1000)
+  built_flow <- ggplot2::ggplot_build(p_flow)
+  expect_equal(length(built_flow$data), 1L)
+
+  # NULL arguments delegate to validate_national_trade / compute_trade_flows_raw.
+  local_mocked_bindings(
+    validate_national_trade = function(...) val_tbl,
+    compute_trade_flows_raw = function(...) flows_tbl
+  )
+  expect_equal(whep::plot_national_trade_validation()$data, p_val$data)
+  expect_equal(whep::plot_national_trade_flows_raw()$data, p_flow$data)
+})
+
+
+# helper edge cases -----------------------------------------------------------
+
+test_that("national trade helpers handle non-char exclusions, Fallow, NAs, and extra elements", {
+  # .not_in_fast covers empty excl, char with NA, and non-char fallback.
+  expect_identical(
+    whep:::.not_in_fast(c("a", "b"), character(0)),
+    c(TRUE, TRUE)
+  )
+  expect_identical(
+    whep:::.not_in_fast(c("a", NA_character_, "b"), "a"),
+    c(FALSE, TRUE, TRUE)
+  )
+  expect_identical(
+    whep:::.not_in_fast(c(1L, 2L, 3L), c(2L)),
+    c(TRUE, FALSE, TRUE)
+  )
+
+  # .convert_trade_fm_to_n handles Fallow (residue coefs) and unmatched item.
+  items_extra <- tibble::tribble(
+    ~item,    ~Name_biomass, ~group,
+    "Fallow", "Fallow",      "Primary crops"
+  )
+  bio_extra <- tibble::tribble(
+    ~Name_biomass, ~Product_kgDM_kgFM, ~Product_kgN_kgDM,
+    ~Residue_kgDM_kgFM, ~Residue_kgN_kgDM,
+    "Fallow", 0.5, 0.01, 0.4, 0.02
+  )
+  trade_extra <- tibble::tribble(
+    ~Year, ~Item,     ~Element, ~value_fm,
+    2000L, "Fallow",  "Export", 1000,
+    2000L, "Unknown", "Export", 1000
+  )
+  conv <- whep:::.convert_trade_fm_to_n(trade_extra, items_extra, bio_extra)
+  expect_equal(conv$value_n[[1L]], 1000 * 0.4 * 0.02)
+  expect_true(is.na(conv$value_n[[2L]]))
+
+  # .compute_fao_net_n ignores non-trade elements, NA elements, and Additives.
+  pie_mix <- tibble::tribble(
+    ~Year, ~Item,                ~Element,      ~Value_destiny,
+    2000L, "Wheat and products", "Export",      100,
+    2000L, "Wheat and products", "Import",      NA_real_,
+    2000L, "Wheat and products", "Food",        999,
+    2000L, "Wheat and products", NA_character_, 999,
+    2000L, "Alcohol, Non-Food",  "Export",      500
+  )
+  fao <- whep:::.compute_fao_net_n(
+    pie_mix,
+    .test_trade_items(),
+    .test_trade_biomass(),
+    character(0)
+  )
+  expect_equal(nrow(fao), 1L)
+  expect_equal(fao$item, "Wheat and products")
+  expect_equal(fao$net_fao, 100 * 0.87 * 0.02)
+
+  # .classify_item_category classifies both Livestock and Livestock products
+  # and deduplicates repeated rows in codes_coefs_items_full.
+  items_dup <- tibble::tribble(
+    ~item,                ~group,
+    "Live Cattle",        "Livestock",
+    "Live Cattle",        "Livestock",
+    "Bovine Meat",        "Livestock products",
+    "Wheat and products", "Primary crops"
+  )
+  cats <- whep:::.classify_item_category(
+    c("Live Cattle", "Bovine Meat", "Wheat and products"),
+    items_dup
+  )
+  expect_equal(nrow(cats), 3L)
+  cat_map <- stats::setNames(cats$category, cats$item)
+  expect_identical(cat_map[["Live Cattle"]], "Livestock")
+  expect_identical(cat_map[["Bovine Meat"]], "Livestock")
+  expect_identical(cat_map[["Wheat and products"]], "Crop")
+})
