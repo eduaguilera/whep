@@ -818,6 +818,35 @@ build_synthetic_n_products <- function(
   stats::median(clean_vals)
 }
 
+.snp_spike_series <- function(series, spike_k) {
+  supply_rep <- !is.na(series$production) | !is.na(series$imports)
+  supply <- dplyr::if_else(
+    supply_rep,
+    dplyr::coalesce(series$production, 0) +
+      dplyr::coalesce(series$imports, 0),
+    NA_real_
+  )
+  other_med <- .snp_leave_one_out_med(series$agricultural_use)
+  flagged <- !is.na(series$agricultural_use) &
+    supply_rep &
+    (series$agricultural_use > spike_k * supply) &
+    !is.na(other_med) &
+    (series$agricultural_use > spike_k * other_med)
+  clean_med <- .snp_clean_median(series$agricultural_use, flagged)
+  series |>
+    dplyr::mutate(
+      .supply = supply,
+      .other_med = other_med,
+      spike_flagged = flagged,
+      original_ag_use = .data$agricultural_use,
+      replacement_use = dplyr::if_else(
+        flagged,
+        clean_med,
+        .data$agricultural_use
+      )
+    )
+}
+
 .snp_filter_spikes <- function(wide, spike_k) {
   if (nrow(wide) == 0L) {
     out <- wide |>
@@ -828,36 +857,10 @@ build_synthetic_n_products <- function(
       )
     return(list(data = out, audit = .snp_empty_audit()))
   }
-  checked <- wide |>
-    dplyr::mutate(
-      .supply_rep = !is.na(.data$production) | !is.na(.data$imports),
-      .supply = dplyr::if_else(
-        .data$.supply_rep,
-        dplyr::coalesce(.data$production, 0) +
-          dplyr::coalesce(.data$imports, 0),
-        NA_real_
-      ),
-      .other_med = .snp_leave_one_out_med(.data$agricultural_use),
-      spike_flagged = !is.na(.data$agricultural_use) &
-        .data$.supply_rep &
-        (.data$agricultural_use > spike_k * .data$.supply) &
-        !is.na(.data$.other_med) &
-        (.data$agricultural_use > spike_k * .data$.other_med),
-      .by = c("polity_code", "product_code")
-    ) |>
-    dplyr::mutate(
-      original_ag_use = .data$agricultural_use,
-      .clean_med = .snp_clean_median(
-        .data$agricultural_use,
-        .data$spike_flagged
-      ),
-      replacement_use = dplyr::if_else(
-        .data$spike_flagged,
-        .data$.clean_med,
-        .data$agricultural_use
-      ),
-      .by = c("polity_code", "product_code")
-    )
+  series_key <- paste(wide$polity_code, wide$product_code, sep = "\r")
+  checked <- split(wide, series_key) |>
+    purrr::map(\(s) .snp_spike_series(s, spike_k)) |>
+    dplyr::bind_rows()
   flagged <- dplyr::filter(checked, .data$spike_flagged)
   audit <- if (nrow(flagged) > 0L) {
     tibble::tibble(
@@ -884,13 +887,7 @@ build_synthetic_n_products <- function(
   } else {
     .snp_empty_audit()
   }
-  out <- dplyr::select(
-    checked,
-    -".supply_rep",
-    -".supply",
-    -".other_med",
-    -".clean_med"
-  )
+  out <- dplyr::select(checked, -".supply", -".other_med")
   list(data = out, audit = audit)
 }
 
