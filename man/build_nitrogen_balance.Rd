@@ -172,6 +172,13 @@ as a \code{drainage_mm} column via \code{n_balance_leaching_drivers}. At grid
 resolution the rainfed/irrigated split doubles the rows, so an aligned
 vector only fits with \code{methods$regime = "none"}; otherwise supply
 drainage as a column of \code{n_balance_leaching_drivers}.
+\item \code{initial_retained_pool}: optional tibble carrying the end-of-previous-year
+retained nitrate pool into \code{"meisinger_drainage"}, keyed by the balance
+key without \code{year} plus \code{fert_type} (the shape attached as
+\code{attr(balance, "retained_pool")} by a prior \code{"meisinger_drainage"}
+call) and \code{retained_profile_n_t} (or \code{retained_carried_in_n_t}).
+Forwarded to \code{\link[=calculate_n_leaching]{calculate_n_leaching()}} so a sequence of single-year calls
+matches a single multi-year call. Ignored under other leaching methods.
 }}
 
 \item{gwp}{100-year global warming potential standard for N2O, \code{"ar6"}
@@ -239,7 +246,12 @@ supplied \code{n_inputs} carry them, the
 \code{method_unattributed} stamps from
 \code{\link[=build_n_inputs]{build_n_inputs()}} are carried through as well, so a balance names the
 input conventions that produced it. Gains
-\code{reporting_polity_out_of_span} when \code{polity_validity = "flag"}.
+\code{reporting_polity_out_of_span} when \code{polity_validity = "flag"}. Under
+\code{methods$leaching = "meisinger_drainage"}, the returned tibble carries a
+\code{retained_pool} attribute holding the end-of-run per-part
+\code{retained_profile_n_t} state keyed by the balance key without \code{year} and
+\code{fert_type}, ready to pass as \code{data$initial_retained_pool} into the next
+year.
 }
 \description{
 Assembles \code{\link[=build_n_inputs]{build_n_inputs()}}'s long-format nitrogen inputs into the

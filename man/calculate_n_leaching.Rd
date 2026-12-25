@@ -23,6 +23,7 @@ calculate_n_leaching(
   none_class = c("retention", "waterlogged"),
   carry_over_by = NULL,
   initial_pool = c("steady_state", "zero"),
+  initial_retained_pool = NULL,
   example = FALSE
 )
 }
@@ -67,6 +68,14 @@ each row as a single year.}
 \item{initial_pool}{The nitrate a key's first year of \code{"meisinger_drainage"}
 starts with: \code{"steady_state"} (default), the pool of that year's fluxes
 repeated, or \code{"zero"}.}
+
+\item{initial_retained_pool}{Optional tibble giving the carried-in nitrate
+pool from a previous year for \code{"meisinger_drainage"}, keyed by
+\code{carry_over_by} with either \code{retained_profile_n_t} (preferred when both
+are present) or \code{retained_carried_in_n_t}. Matching keys start from that
+pool (stamped \code{carried_pool}) instead of \code{initial_pool}, while keys
+absent from \code{initial_retained_pool} initialize from \code{initial_pool}.
+Defaults to \code{NULL}.}
 
 \item{example}{If \code{TRUE}, return a small fixture instead of computing
 from \code{x}. Defaults to \code{FALSE}.}
@@ -235,7 +244,12 @@ transport other than \code{"swat_uniform"} it leaches \code{1 - r} times what th
 steady state does. A key whose first year does not
 drain has no finite steady state and starts at 0 (field
 \code{initial_vadose_zero}) under either. Later rows carry the field
-\code{carried_pool}. A key absent from a year of the run keeps its pool on the
+\code{carried_pool}. When \code{initial_retained_pool} is supplied, each matching
+\code{carry_over_by} key starts its first year of this call from that carried-in
+pool (including zero-drainage deep vadose storage, which stays stored until
+a later year drains) and carries the field \code{carried_pool}, while keys absent
+from \code{initial_retained_pool} initialize from \code{initial_pool} as usual. A key
+absent from a year of the run keeps its pool on the
 key: the pool is neither moved to another key nor dropped, and re-enters
 when the key reappears. The row whose pool waits that way, the key's last
 row before a run year it lacks, carries the field \code{pool_held_absent_key}.
@@ -389,6 +403,10 @@ column the transport reads is absent or holds a missing value, or
 or field capacity outside (0, 1], or a drainage at or below -0.1 mm.
 \item \code{whep_leaching_carry_key}: \code{carry_over_by} names an absent column, \code{x}
 has no \code{year}, or a key occurs twice in one year.
+\item \code{whep_leaching_initial_pool}: \code{initial_retained_pool} is not a data frame,
+is passed without \code{carry_over_by}, lacks a key or pool column, holds
+duplicate keys, or carries a non-numeric, non-finite or negative pool
+value.
 }
 
 For \code{method = "image_gnm"}:

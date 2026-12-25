@@ -3087,3 +3087,278 @@ testthat::test_that("loss cascade runs natively on polity_code without area_code
     tolerance = 1e-12
   )
 })
+
+testthat::test_that("calculate_n_leaching(meisinger_drainage) threads initial_retained_pool identically to a multi-year call (#1532)", {
+  # Four keys covering:
+  # - "a": wet (2001) -> zero drainage vadose storage (2002) -> wet flush (2003)
+  # - "b": zero drainage in year 1 (2001) -> wet flush (2002) -> wet (2003)
+  # - "c": newly appearing wet key in 2002 -> carried in 2003
+  # - "d": newly appearing zero-drainage key in 2002 -> wet flush in 2003
+  x <- .leach_rows(
+    10L,
+    cell = c("a", "b", "a", "b", "c", "d", "a", "b", "c", "d"),
+    year = c(
+      2001L,
+      2001L,
+      2002L,
+      2002L,
+      2002L,
+      2002L,
+      2003L,
+      2003L,
+      2003L,
+      2003L
+    ),
+    n_surplus_t = c(100, 75, 60, 50, 90, 40, 80, 70, 55, 65),
+    drainage_mm = c(600, 0, 0, 450, 600, 0, 300, 400, 400, 450)
+  )
+
+  for (transport in c("swat_mixing", "swat_uniform", "burns", "unlimited")) {
+    for (init_mode in c("steady_state", "zero")) {
+      multi <- whep::calculate_n_leaching(
+        x,
+        drainage_mm = "drainage_mm",
+        method = "meisinger_drainage",
+        transport = transport,
+        carry_over_by = "cell",
+        initial_pool = init_mode
+      )
+
+      y1 <- whep::calculate_n_leaching(
+        dplyr::filter(x, .data$year == 2001L),
+        drainage_mm = "drainage_mm",
+        method = "meisinger_drainage",
+        transport = transport,
+        carry_over_by = "cell",
+        initial_pool = init_mode
+      )
+      pool_1 <- dplyr::select(y1, "cell", "retained_profile_n_t")
+
+      y2 <- whep::calculate_n_leaching(
+        dplyr::filter(x, .data$year == 2002L),
+        drainage_mm = "drainage_mm",
+        method = "meisinger_drainage",
+        transport = transport,
+        carry_over_by = "cell",
+        initial_pool = init_mode,
+        initial_retained_pool = pool_1
+      )
+      pool_2 <- dplyr::select(y2, "cell", "retained_profile_n_t")
+
+      y3 <- whep::calculate_n_leaching(
+        dplyr::filter(x, .data$year == 2003L),
+        drainage_mm = "drainage_mm",
+        method = "meisinger_drainage",
+        transport = transport,
+        carry_over_by = "cell",
+        initial_pool = init_mode,
+        initial_retained_pool = pool_2
+      )
+
+      stepped <- dplyr::bind_rows(y1, y2, y3)
+      .expect_leaching_closes(stepped)
+
+      for (col in c(
+        "no3_n_t",
+        "denitrification_n_t",
+        "retained_profile_n_t",
+        "retained_carried_in_n_t",
+        "n2o_indirect_no3_n_t"
+      )) {
+        testthat::expect_equal(
+          stepped[[col]],
+          multi[[col]],
+          tolerance = 1e-12,
+          info = paste(transport, init_mode, col)
+        )
+      }
+      testthat::expect_identical(
+        stepped$method_leaching,
+        multi$method_leaching
+      )
+    }
+  }
+
+  # Also accepts retained_carried_in_n_t as the pool value column, and
+  # initial_retained_pool = NULL is bit-for-bit identical to the default.
+  y1_base <- whep::calculate_n_leaching(
+    dplyr::filter(x, .data$year == 2001L),
+    drainage_mm = "drainage_mm",
+    carry_over_by = "cell"
+  )
+  y1_null <- whep::calculate_n_leaching(
+    dplyr::filter(x, .data$year == 2001L),
+    drainage_mm = "drainage_mm",
+    carry_over_by = "cell",
+    initial_retained_pool = NULL
+  )
+  testthat::expect_identical(y1_base, y1_null)
+
+  y2_from_profile <- whep::calculate_n_leaching(
+    dplyr::filter(x, .data$year == 2002L),
+    drainage_mm = "drainage_mm",
+    carry_over_by = "cell",
+    initial_retained_pool = dplyr::select(
+      y1_base,
+      "cell",
+      "retained_profile_n_t"
+    )
+  )
+  y2_from_carried <- whep::calculate_n_leaching(
+    dplyr::filter(x, .data$year == 2002L),
+    drainage_mm = "drainage_mm",
+    carry_over_by = "cell",
+    initial_retained_pool = dplyr::transmute(
+      y1_base,
+      cell = .data$cell,
+      retained_carried_in_n_t = .data$retained_profile_n_t
+    )
+  )
+  testthat::expect_identical(y2_from_profile, y2_from_carried)
+
+  # Passing the full year-1 output (which has both retained_profile_n_t and
+  # retained_carried_in_n_t) reads end-of-year retained_profile_n_t.
+  y2_from_full <- whep::calculate_n_leaching(
+    dplyr::filter(x, .data$year == 2002L),
+    drainage_mm = "drainage_mm",
+    carry_over_by = "cell",
+    initial_retained_pool = y1_base
+  )
+  testthat::expect_identical(y2_from_profile, y2_from_full)
+
+  # New keys in year 2 take initial provenance while carried keys stamp carried.
+  testthat::expect_match(
+    y2_from_profile$method_leaching[y2_from_profile$cell == "a"],
+    ";carried_pool;vadose_storage$"
+  )
+  testthat::expect_match(
+    y2_from_profile$method_leaching[y2_from_profile$cell == "b"],
+    ";carried_pool$"
+  )
+  testthat::expect_match(
+    y2_from_profile$method_leaching[y2_from_profile$cell == "c"],
+    ";initial_pool_steady_state$"
+  )
+  testthat::expect_match(
+    y2_from_profile$method_leaching[y2_from_profile$cell == "d"],
+    ";initial_vadose_zero;vadose_storage$"
+  )
+
+  # ipcc_fracleach stays bit-for-bit unchanged.
+  fl_x <- tibble::tibble(
+    n_surplus_t = c(100, 50),
+    n_input_for_n2o_t = c(120, 60),
+    moisture_regime = c("wet", "dry"),
+    water_regime = c("rainfed", "rainfed")
+  )
+  testthat::expect_identical(
+    whep::calculate_n_leaching(fl_x, method = "ipcc_fracleach"),
+    whep::calculate_n_leaching(
+      fl_x,
+      method = "ipcc_fracleach",
+      initial_retained_pool = NULL
+    )
+  )
+})
+
+testthat::test_that("calculate_n_leaching(meisinger_drainage) validates initial_retained_pool at boundary (#1532)", {
+  x <- .leach_rows(2L, cell = c("a", "b"), year = c(2002L, 2002L))
+
+  # Non-data-frame.
+  testthat::expect_error(
+    whep::calculate_n_leaching(
+      x,
+      drainage_mm = 600,
+      carry_over_by = "cell",
+      initial_retained_pool = 10
+    ),
+    class = "whep_leaching_initial_pool"
+  )
+
+  # Missing carry_over_by.
+  testthat::expect_error(
+    whep::calculate_n_leaching(
+      x,
+      drainage_mm = 600,
+      initial_retained_pool = tibble::tibble(
+        cell = "a",
+        retained_profile_n_t = 10
+      )
+    ),
+    class = "whep_leaching_initial_pool"
+  )
+
+  # Missing key column.
+  testthat::expect_error(
+    whep::calculate_n_leaching(
+      x,
+      drainage_mm = 600,
+      carry_over_by = "cell",
+      initial_retained_pool = tibble::tibble(
+        plot = "a",
+        retained_profile_n_t = 10
+      )
+    ),
+    class = "whep_leaching_initial_pool"
+  )
+
+  # Missing pool column.
+  testthat::expect_error(
+    whep::calculate_n_leaching(
+      x,
+      drainage_mm = 600,
+      carry_over_by = "cell",
+      initial_retained_pool = tibble::tibble(cell = "a", pool_n_t = 10)
+    ),
+    class = "whep_leaching_initial_pool"
+  )
+
+  # Duplicate key.
+  testthat::expect_error(
+    whep::calculate_n_leaching(
+      x,
+      drainage_mm = 600,
+      carry_over_by = "cell",
+      initial_retained_pool = tibble::tibble(
+        cell = c("a", "a"),
+        retained_profile_n_t = c(10, 20)
+      )
+    ),
+    class = "whep_leaching_initial_pool"
+  )
+
+  # Negative, NA, Inf, and non-numeric values.
+  for (bad_val in list(-1, NA_real_, Inf, "10")) {
+    testthat::expect_error(
+      whep::calculate_n_leaching(
+        x,
+        drainage_mm = 600,
+        carry_over_by = "cell",
+        initial_retained_pool = tibble::tibble(
+          cell = "a",
+          retained_profile_n_t = bad_val
+        )
+      ),
+      class = "whep_leaching_initial_pool"
+    )
+  }
+
+  # Empty valid initial_retained_pool matches NULL.
+  empty_pool <- tibble::tibble(
+    cell = character(),
+    retained_profile_n_t = numeric()
+  )
+  testthat::expect_identical(
+    whep::calculate_n_leaching(
+      x,
+      drainage_mm = 600,
+      carry_over_by = "cell",
+      initial_retained_pool = empty_pool
+    ),
+    whep::calculate_n_leaching(
+      x,
+      drainage_mm = 600,
+      carry_over_by = "cell"
+    )
+  )
+})
