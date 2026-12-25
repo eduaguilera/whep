@@ -516,3 +516,384 @@ test_that("source account helpers preserve DT immutability and carry access", {
   obs_r <- whep:::.cbs_account_observations(raw_r)
   expect_identical(whep::whep_data_access(obs_r), "restricted")
 })
+
+test_that("CBS restoration reconciles all 13 elements and matches .cbs_account_totals", {
+  model <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~item_cbs_code, ~element,             ~value, ~source, ~unit,
+    2015L, "ESP-1800-2025",        2511L,          "production",         120,    "m",     "t",
+    2015L, "ESP-1800-2025",        2511L,          "import",             30,     "m",     "t",
+    2015L, "ESP-1800-2025",        2511L,          "export",             20,     "m",     "t",
+    2015L, "ESP-1800-2025",        2511L,          "food",               50,     "m",     "t",
+    2015L, "ESP-1800-2025",        2511L,          "feed",               25,     "m",     "t",
+    2015L, "ESP-1800-2025",        2511L,          "seed",               5,      "m",     "t",
+    2015L, "ESP-1800-2025",        2511L,          "processing",         15,     "m",     "t",
+    2015L, "ESP-1800-2025",        2511L,          "processing_primary", 10,     "m",     "t",
+    2015L, "ESP-1800-2025",        2511L,          "other_uses",         4,      "m",     "t",
+    2015L, "ESP-1800-2025",        2511L,          "stock_variation",    999,    "stale", "t",
+    2015L, "ESP-1800-2025",        2511L,          "domestic_supply",    999,    "stale", "t",
+    2015L, "ESP-1800-2025",        2511L,          "balance_discrepancy", 999,   "stale", "t",
+    2016L, "FRA-1919-2025",        2514L,          "production",         80,     "m",     "t",
+    2016L, "FRA-1919-2025",        2514L,          "food",               70,     "m",     "t"
+  )
+  obs <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~item_cbs_code, ~element,              ~value, ~source,           ~fao_flag,
+    2015L, "ESP-1800-2025",        2511L,          "stock_variation",     8,      "FAOSTAT_FBS_New", "A",
+    2015L, "ESP-1800-2025",        2511L,          "losses",              6,      "FAOSTAT_FBS_New", "I",
+    2015L, "ESP-1800-2025",        2511L,          "tourist_consumption", 3,      "FAOSTAT_FBS_New", "I",
+    2015L, "ESP-1800-2025",        2511L,          "residuals",           -2,     "FAOSTAT_FBS_New", "I",
+    2016L, "FRA-1919-2025",        2514L,          "losses",              5,      "FAOSTAT_FBS_New", "I",
+    # Out-of-scope year must neither be restored nor reported as unmatched
+    2010L, "DEU-1990-2025",        2511L,          "losses",              99,     "FAOSTAT_FBS_New", "I"
+  )
+
+  restored <- expect_no_message(whep:::.cbs_restore_accounts(model, obs))
+  expect_null(attr(restored, ".internal.selfref", exact = TRUE))
+  expect_identical(nrow(attr(restored, "unmatched_source_accounts")), 0L)
+  # Extra template column `unit` is carried onto restored & synthesized rows
+  expect_true(all(restored$unit == "t"))
+  # No duplicate (key, element) rows after replacing stale model elements
+  keys <- c("year", "reporting_polity_code", "item_cbs_code")
+  expect_identical(
+    anyDuplicated(restored[, c(keys, "element")]),
+    0L
+  )
+
+  # Spain 2015: physical domestic supply sums all 8 use terms to 118,
+  # leaving a balance discrepancy of 6 after accounting for -2 residuals
+  esp <- dplyr::filter(restored, .data$reporting_polity_code == "ESP-1800-2025")
+  expect_equal(esp$value[esp$element == "domestic_supply"], 118)
+  expect_equal(esp$value[esp$element == "balance_discrepancy"], 6)
+
+  # France 2016: unobserved stock (NA -> 0 in identity), ds = 70+5 = 75, disc = 5
+  fra <- dplyr::filter(restored, .data$reporting_polity_code == "FRA-1919-2025")
+  expect_true(is.na(fra$value[fra$element == "stock_variation"]))
+  expect_equal(fra$value[fra$element == "domestic_supply"], 75)
+  expect_equal(fra$value[fra$element == "balance_discrepancy"], 5)
+
+  # Exact parity between derived rows and .cbs_account_totals()
+  totals <- whep:::.cbs_account_totals(restored, keys) |>
+    dplyr::arrange(.data$year, .data$reporting_polity_code)
+  expect_equal(totals$domestic_supply, c(118, 75))
+  expect_equal(totals$balance_discrepancy, c(6, 5))
+})
+
+test_that("CBS account validation and stock-convention guards abort cleanly", {
+  model <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~item_cbs_code, ~element,     ~value, ~source,
+    2015L, "ESP-1800-2025",        2511L,          "production", 100,    "m",
+    2015L, "ESP-1800-2025",        2511L,          "food",       90,     "m"
+  )
+  obs_ok <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~item_cbs_code, ~element, ~value, ~source,
+    2015L, "ESP-1800-2025",        2511L,          "losses", 4,      "FAOSTAT_FBS_New"
+  )
+
+  expect_error(
+    whep:::.cbs_restore_accounts(model, obs_ok, method = "invalid"),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.cbs_restore_accounts(dplyr::select(model, -"source"), obs_ok),
+    class = "whep_cbs_account_identity"
+  )
+  expect_error(
+    whep:::.cbs_restore_accounts(model, dplyr::select(obs_ok, -"value")),
+    class = "whep_cbs_account_identity"
+  )
+
+  obs_na_pol <- dplyr::mutate(obs_ok, reporting_polity_code = NA_character_)
+  expect_error(
+    whep:::.cbs_restore_accounts(model, obs_na_pol),
+    class = "whep_cbs_account_identity"
+  )
+
+  obs_dup <- dplyr::bind_rows(obs_ok, obs_ok)
+  expect_error(
+    whep:::.cbs_restore_accounts(model, obs_dup),
+    class = "whep_cbs_account_identity"
+  )
+
+  # Non-account elements in observations bypass identity checks and restoration
+  obs_non_acct <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~item_cbs_code, ~element, ~value, ~source,
+    2015L, NA_character_,          2511L,          "food",   10,     "x",
+    2015L, NA_character_,          2511L,          "food",   20,     "y"
+  )
+  out_non_acct <- expect_no_message(
+    whep:::.cbs_restore_accounts(model, obs_non_acct)
+  )
+  expect_identical(nrow(attr(out_non_acct, "unmatched_source_accounts")), 0L)
+
+  # .fao_stock_convention covers every registered alias and unregistered fallback
+  for (al in c(
+    "faostat-fbs-old",
+    "faostat-cbs-old-crops",
+    "faostat-cbs-old-animal"
+  )) {
+    expect_identical(whep:::.fao_stock_convention(al), "withdrawal_positive")
+    dt_old <- data.table::data.table(
+      element = c("stock_variation", "losses"),
+      value = c(-25, 10)
+    )
+    norm_old <- whep:::.normalise_fao_stock_sign(dt_old, al)
+    expect_equal(norm_old$value, c(25, 10))
+  }
+  for (al in c("faostat-fbs-new", "faostat-cbs-new")) {
+    expect_identical(whep:::.fao_stock_convention(al), "addition_positive")
+    dt_new <- data.table::data.table(
+      element = c("stock_variation", "losses"),
+      value = c(-25, 10)
+    )
+    norm_new <- whep:::.normalise_fao_stock_sign(dt_new, al)
+    expect_equal(norm_new$value, c(-25, 10))
+  }
+  expect_identical(whep:::.fao_stock_convention("custom-src"), "unregistered")
+
+  dt_unreg <- data.table::data.table(element = "stock_variation", value = 5)
+  expect_error(
+    whep:::.normalise_fao_stock_sign(dt_unreg, "custom-src"),
+    class = "whep_cbs_stock_convention"
+  )
+  # Unregistered alias without stock_variation rows passes untouched
+  dt_no_sv <- data.table::data.table(element = "losses", value = 5)
+  expect_equal(
+    whep:::.normalise_fao_stock_sign(dt_no_sv, "custom-src")$value,
+    5
+  )
+  dt_empty <- data.table::data.table(element = character(), value = double())
+  expect_identical(
+    nrow(whep:::.normalise_fao_stock_sign(dt_empty, "custom-src")),
+    0L
+  )
+})
+
+test_that(".cbs_input_account_records handles empty, unregistered, and DT inputs", {
+  raw_dt <- data.table::data.table(
+    year = c(2015L, 2015L, 2015L, 2015L, 2015L, 2015L),
+    area_code = rep(203L, 6L),
+    item_cbs_code = rep(2563L, 6L),
+    element = c(
+      "Stock Variation",
+      "Losses",
+      "Residuals",
+      "Tourist consumption",
+      "Domestic supply quantity",
+      "Food"
+    ),
+    unit = rep("1000 t", 6L),
+    value = c(10, 402, -3113, 1, 5543, 34)
+  )
+  snap <- serialize(raw_dt, NULL)
+  rec <- whep:::.cbs_input_account_records(raw_dt, "custom-unregistered")
+  expect_identical(serialize(raw_dt, NULL), snap)
+  expect_null(attr(rec, ".internal.selfref", exact = TRUE))
+  expect_identical(nrow(rec), 5L)
+  expect_false("Food" %in% rec$source_element)
+  expect_true(all(is.na(rec$fao_flag)))
+  expect_true(all(is.na(rec$source_version)))
+  expect_identical(
+    rec$source_stock_convention[rec$source_element == "Stock Variation"],
+    "unregistered"
+  )
+  expect_true(all(is.na(
+    rec$source_stock_convention[rec$source_element != "Stock Variation"]
+  )))
+
+  # Empty / non-account input preserves schema and restricted provenance
+  raw_res <- whep::whep_carry_access(
+    raw_dt[element == "Food"],
+    tibble::tibble(data_access = "restricted")
+  )
+  rec_empty <- whep:::.cbs_input_account_records(raw_res, "faostat-fbs-new")
+  expect_identical(nrow(rec_empty), 0L)
+  expect_identical(whep::whep_data_access(rec_empty), "restricted")
+  expect_named(
+    rec_empty,
+    c(
+      "year",
+      "source_area_code",
+      "source_item_code",
+      "source_element",
+      "source_unit",
+      "source_value",
+      "fao_flag",
+      "reporting_polity_code",
+      "source_alias",
+      "source_stock_convention",
+      "source_version"
+    )
+  )
+
+  # reporting_polity_code-only input resolves cleanly
+  raw_rep <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~item_cbs_code, ~element, ~unit,    ~value,
+    2015L, "ESP-1800-2025",        2563L,          "Losses", "1000 t", 10
+  )
+  rec_rep <- whep:::.cbs_input_account_records(raw_rep, "faostat-fbs-old")
+  expect_identical(rec_rep$reporting_polity_code, "ESP-1800-2025")
+  expect_true(is.na(rec_rep$source_area_code))
+})
+
+test_that(".cbs_account_observations enforces 4-tier precedence, flag folding, and DT safety", {
+  df_dt <- data.table::data.table(
+    year = rep(2015L, 9L),
+    polity_code = rep("ESP-1800-2025", 9L),
+    item_cbs_code = c(
+      2511L,
+      2511L,
+      2512L,
+      2512L,
+      2513L,
+      2513L,
+      2514L,
+      2514L,
+      2515L
+    ),
+    element = c(
+      "losses",
+      "losses",
+      "losses",
+      "losses",
+      "losses",
+      "losses",
+      "residuals",
+      "residuals",
+      "tourist_consumption"
+    ),
+    value = c(10, 20, 30, 40, 5, 7, NA_real_, 99, 6),
+    source = c(
+      "FAOSTAT_CBS",
+      "FAOSTAT_FBS_Old",
+      "Custom_Z",
+      "Custom_A",
+      "FAOSTAT_FBS_New",
+      "FAOSTAT_FBS_New",
+      "FAOSTAT_FBS_New",
+      "FAOSTAT_FBS_Old",
+      "FAOSTAT_FBS_New"
+    ),
+    fao_flag = c("I", "A", "I", "A", "A", "I", "I", "A", "A")
+  )
+  snap <- serialize(df_dt, NULL)
+  out <- whep:::.cbs_account_observations(df_dt) |>
+    dplyr::arrange(.data$item_cbs_code)
+  expect_identical(serialize(df_dt, NULL), snap)
+  expect_null(attr(out, ".internal.selfref", exact = TRUE))
+
+  # 2511: FAOSTAT_FBS_Old beats FAOSTAT_CBS
+  expect_identical(out$source[out$item_cbs_code == 2511L], "FAOSTAT_FBS_Old")
+  expect_equal(out$value[out$item_cbs_code == 2511L], 20)
+  # 2512: unregistered sources tie-break alphabetically (Custom_A < Custom_Z)
+  expect_identical(out$source[out$item_cbs_code == 2512L], "Custom_A")
+  expect_equal(out$value[out$item_cbs_code == 2512L], 40)
+  # 2513: same-source rows sum; conflicting flags ("A" + "I") fold to NA
+  expect_equal(out$value[out$item_cbs_code == 2513L], 12)
+  expect_true(is.na(out$fao_flag[out$item_cbs_code == 2513L]))
+  # 2514: higher-ranked all-NA stays NA (no silent fallback to FBS_Old)
+  expect_identical(out$source[out$item_cbs_code == 2514L], "FAOSTAT_FBS_New")
+  expect_true(is.na(out$value[out$item_cbs_code == 2514L]))
+  # 2515: single flag preserved
+  expect_identical(out$fao_flag[out$item_cbs_code == 2515L], "A")
+
+  # Agreeing flag + NA folds to that flag; all-NA flags stay NA
+  df_flags <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~source,           ~fao_flag,
+    2015L, "ESP-1800-2025", 2511L,          "losses", 3,      "FAOSTAT_FBS_New", "I",
+    2015L, "ESP-1800-2025", 2511L,          "losses", 7,      "FAOSTAT_FBS_New", NA_character_,
+    2015L, "ESP-1800-2025", 2512L,          "losses", 4,      "FAOSTAT_FBS_New", NA_character_
+  )
+  out_flags <- whep:::.cbs_account_observations(df_flags) |>
+    dplyr::arrange(.data$item_cbs_code)
+  expect_equal(out_flags$value, c(10, 4))
+  expect_identical(out_flags$fao_flag, c("I", NA_character_))
+})
+
+test_that("CBS account helper utilities preserve access, coalesce keys, and handle edge cases", {
+  # .cbs_account_rows: NULL -> NULL, filters account elements, carries access
+  expect_null(whep:::.cbs_account_rows(NULL))
+  mixed <- whep::whep_carry_access(
+    tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~source,
+      2015L, "ESP-1800-2025", 2511L,          "losses", 4,      "FAOSTAT_FBS_New",
+      2015L, "ESP-1800-2025", 2511L,          "food",   90,     "FAOSTAT_FBS_New"
+    ),
+    tibble::tibble(data_access = "restricted")
+  )
+  acct_rows <- whep:::.cbs_account_rows(mixed)
+  expect_identical(acct_rows$element, "losses")
+  expect_identical(whep::whep_data_access(acct_rows), "restricted")
+
+  # .cbs_account_ledger: partial-NA reporting_polity_code coalesces from polity_code
+  partial <- tibble::tribble(
+    ~year, ~polity_code,    ~reporting_polity_code, ~item_cbs_code, ~element, ~value, ~source,
+    2015L, "ESP-1800-2025", NA_character_,          2511L,          "losses", 4,      "FAOSTAT_FBS_New"
+  )
+  expect_identical(
+    whep:::.cbs_account_ledger(partial)$reporting_polity_code,
+    "ESP-1800-2025"
+  )
+  # polity_code-only and area_code-only ledger branches
+  pol_only <- dplyr::select(partial, -"reporting_polity_code")
+  expect_identical(
+    whep:::.cbs_account_ledger(pol_only)$reporting_polity_code,
+    "ESP-1800-2025"
+  )
+  area_only <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~element, ~value, ~source,
+    2015L, 203L,       2511L,          "losses", 4,      "FAOSTAT_FBS_New"
+  )
+  expect_identical(
+    whep:::.cbs_account_ledger(area_only)$reporting_polity_code,
+    "ESP-1800-2025"
+  )
+
+  # Restricted observations propagate provenance even when polity column differs
+  model_pub <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~item_cbs_code, ~element,     ~value, ~source,
+    2015L, "ESP-1800-2025",        2511L,          "production", 100,    "m",
+    2015L, "ESP-1800-2025",        2511L,          "food",       90,     "m"
+  )
+  obs_res_pol <- whep::whep_carry_access(
+    tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code, ~element,          ~value,   ~source,
+      2015L, "ESP-1800-2025", 2511L,          "stock_variation", NaN,      "obs",
+      2015L, "ESP-1800-2025", 2511L,          "losses",          NA_real_, "obs"
+    ),
+    tibble::tibble(data_access = "restricted")
+  )
+  out_res <- whep:::.cbs_restore_accounts(model_pub, obs_res_pol)
+  expect_identical(whep::whep_data_access(out_res), "restricted")
+  expect_true(is.na(out_res$value[out_res$element == "domestic_supply"]))
+  expect_true(is.na(out_res$value[out_res$element == "balance_discrepancy"]))
+
+  # .cbs_account_totals on unrecognized / 0-row table preserves restricted access
+  unrec <- whep::whep_carry_access(
+    tibble::tribble(
+      ~year, ~reporting_polity_code, ~item_cbs_code, ~element, ~value,
+      2015L, "ESP-1800-2025",        2511L,          "other",  5
+    ),
+    tibble::tibble(data_access = "restricted")
+  )
+  t_empty <- whep:::.cbs_account_totals(
+    unrec,
+    c("year", "reporting_polity_code", "item_cbs_code")
+  )
+  expect_identical(nrow(t_empty), 0L)
+  expect_identical(whep::whep_data_access(t_empty), "restricted")
+
+  # .cbs_match_key_rows empty query, empty template, mixed int/double keys
+  tk <- tibble::tibble(year = 2015L, item = 2511L)
+  qk <- tibble::tibble(year = 2015, item = 2511)
+  expect_identical(
+    whep:::.cbs_match_key_rows(tk, qk[0L, ], c("year", "item")),
+    integer(0L)
+  )
+  expect_identical(
+    whep:::.cbs_match_key_rows(tk[0L, ], qk, c("year", "item")),
+    NA_integer_
+  )
+  expect_identical(
+    whep:::.cbs_match_key_rows(tk, qk, c("year", "item")),
+    1L
+  )
+})
