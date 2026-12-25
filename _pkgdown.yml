@@ -793,6 +793,7 @@ reference:
   - check_supply_use_balance
   - diagnose_fbs_trade_mechanisms
   - diagnose_pre1961_fish_production
+  - diagnose_fishstat_weight_basis
   - diagnose_meat_nes_backcast
   - diagnose_zero_stock_effect
   - diagnose_stock_vintage_footprint
