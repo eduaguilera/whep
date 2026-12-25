@@ -23,6 +23,114 @@
 # share is booked wholly rainfed and stamped `no_regime_share`, never dropped
 # and never split on a guess.
 
+# nolint start: object_length_linter.
+#' Diagnose divergence between carbon and nitrogen regime yield ratios
+#'
+#' @description
+#' Compares two cell-crop-year irrigated:rainfed yield-ratio tables -- typically
+#' one built on the soil-carbon chain's crop-cell support and one built on the
+#' nitrogen-balance chain's NPP support -- to quantify coverage mismatches and
+#' ratio disagreements on shared keys (`eduaguilera/whep#1537`).
+#'
+#' Both tables must be keyed on `(lon, lat, polity_code, year)` plus a shared
+#' item column: `item_prod_code` when both tables carry it (the native grain of
+#' [build_regime_yield_ratio()] and [split_regime_yield()]), or `item_cbs_code`
+#' when comparing CBS-level ratio tables. Coordinates are rounded to two
+#' decimal places to match [build_regime_yield_ratio()]. Duplicate keys in
+#' either table abort rather than fanning out the join.
+#'
+#' Relative divergence on finite shared pairs is computed as
+#' `abs(ratio_carbon - ratio_nitrogen) / abs(ratio_carbon)` (`0` when both
+#' values are `0`, `NA_real_` when `ratio_carbon == 0` and
+#' `ratio_nitrogen != 0`). A shared key counts as divergent when
+#' `abs_diff > tol` or when exactly one chain carries a finite ratio and the
+#' other carries `NA` or a non-finite value.
+#'
+#' @param carbon_ratio Data frame or tibble of regime yield ratios from the
+#'   carbon chain, carrying `lon`, `lat`, `polity_code`, `year`, either
+#'   `item_prod_code` or `item_cbs_code`, and a numeric ratio column.
+#' @param nitrogen_ratio Data frame or tibble of regime yield ratios from the
+#'   nitrogen chain on the same key grain as `carbon_ratio`.
+#' @param ratio_col Optional single character string naming the numeric ratio
+#'   column to compare on both tables. When `NULL` (default), auto-detects the
+#'   shared column in priority order `c("ratio", "ratio_unbounded",
+#'   "regime_ratio")`, or the first available candidate on each table (allowing
+#'   direct comparison of `regime_ratio` against `ratio`).
+#' @param tol Single finite non-negative numeric tolerance above which a finite
+#'   paired `abs_diff` counts as divergent. Defaults to `1e-12`.
+#'
+#' @return A named list of three tibbles:
+#'   - `summary`: one-row tibble with `item_key`, `ratio_col_carbon`,
+#'     `ratio_col_nitrogen`, `n_carbon`, `n_nitrogen`, `n_union`, `n_shared`,
+#'     `n_carbon_only`, `n_nitrogen_only`, `n_compared`, `n_na_mismatch`,
+#'     `n_divergent`, `share_shared`, `share_divergent`, `median_abs_diff`,
+#'     `p95_abs_diff`, `max_abs_diff`, `median_rel_diff`, `p95_rel_diff`, and
+#'     `max_rel_diff`.
+#'   - `by_group`: per-`(polity_code, <item_key>, year)` tibble carrying the
+#'     same coverage counts and divergence quantiles, ordered by descending
+#'     `max_rel_diff` and `n_divergent`.
+#'   - `cells`: cell-level tibble keyed by
+#'     `(lon, lat, polity_code, <item_key>, year)` with `coverage`
+#'     (`"shared"`, `"carbon_only"`, or `"nitrogen_only"`), `ratio_carbon`,
+#'     `ratio_nitrogen`, `signed_diff`, `abs_diff`, `rel_diff`, and
+#'     `divergent`.
+#'
+#' @export
+#' @examples
+#' carbon_ratio <- tibble::tribble(
+#'   ~lon, ~lat,  ~polity_code,    ~item_prod_code, ~year, ~ratio_unbounded,
+#'   0.25, 40.25, "ESP-1800-2025", 15L,             2010L, 1.8,
+#'   0.75, 40.25, "ESP-1800-2025", 15L,             2010L, 1.5
+#' )
+#' nitrogen_ratio <- tibble::tribble(
+#'   ~lon, ~lat,  ~polity_code,    ~item_prod_code, ~year, ~ratio_unbounded,
+#'   0.25, 40.25, "ESP-1800-2025", 15L,             2010L, 1.6,
+#'   0.75, 40.25, "ESP-1800-2025", 15L,             2010L, 1.5
+#' )
+#' diag <- diagnose_regime_ratio_divergence(carbon_ratio, nitrogen_ratio)
+#' diag$summary
+diagnose_regime_ratio_divergence <- function(
+  carbon_ratio,
+  nitrogen_ratio,
+  ratio_col = NULL,
+  tol = 1e-12
+) {
+  # nolint end
+  .diag_rr_validate_inputs(carbon_ratio, nitrogen_ratio, ratio_col, tol)
+  item_key <- .diag_rr_resolve_item_key(carbon_ratio, nitrogen_ratio)
+  ratio_cols <- .diag_rr_resolve_ratio_cols(
+    carbon_ratio,
+    nitrogen_ratio,
+    ratio_col
+  )
+  c_prep <- .diag_rr_prep_table(
+    carbon_ratio,
+    item_key,
+    ratio_cols$carbon,
+    "carbon_ratio"
+  )
+  n_prep <- .diag_rr_prep_table(
+    nitrogen_ratio,
+    item_key,
+    ratio_cols$nitrogen,
+    "nitrogen_ratio"
+  )
+  cells <- .diag_rr_join_cells(c_prep, n_prep, item_key, tol)
+  summary_tbl <- .diag_rr_summarize_rows(cells) |>
+    dplyr::mutate(
+      item_key = item_key,
+      ratio_col_carbon = ratio_cols$carbon,
+      ratio_col_nitrogen = ratio_cols$nitrogen,
+      .before = 1L
+    )
+  by_group <- .diag_rr_by_group(cells, item_key)
+  list(
+    summary = summary_tbl,
+    by_group = by_group,
+    cells = cells
+  )
+}
+
 # Balance columns split by the production share: the synthetic input and
 # the product.
 .nb_regime_yield_cols <- function() {
@@ -63,13 +171,21 @@
 # "yield_split", "area_split" (the production share replaced by the area
 # share, and the residue terms kept at the crop's per-hectare values) or
 # "none" (the unsplit balance).
-.nb_split_balance <- function(n_inputs, data, key, resolution, method) {
+.nb_split_balance <- function(
+  n_inputs,
+  data,
+  key,
+  resolution,
+  method,
+  uncovered_ratio = "area_split"
+) {
   x <- .nb_inputs(n_inputs, key) |>
     .nb_outputs(data, key)
   if (method == "none" || resolution != "grid") {
     return(list(x = x, n_inputs = n_inputs, key = key))
   }
-  layer <- data$.regime_layer %||% .nb_regime_layer(data, key, method)
+  layer <- data$.regime_layer %||%
+    .nb_regime_layer(data, key, method, uncovered_ratio = uncovered_ratio)
   if (is.null(layer$shares)) {
     cli::cli_abort(
       c(
@@ -94,11 +210,25 @@
 # (.nb_bedding_factors()). Shares supplied as `data$regime_shares` carry no
 # production item, so no part can be re-evaluated and the residue terms
 # follow the production share (stamped "yield_share").
-.nb_regime_layer <- function(data, key, method) {
+.nb_regime_layer <- function(
+  data,
+  key,
+  method,
+  uncovered_ratio = "area_split"
+) {
   if (!is.null(data$regime_shares)) {
     return(list(shares = data$regime_shares, residue = NULL, bedding = NULL))
   }
-  items <- .nb_regime_items(data)
+  eff_uncovered <- if (identical(method, "yield_split")) {
+    uncovered_ratio
+  } else {
+    "area_split"
+  }
+  items <- .nb_regime_items(
+    data,
+    uncovered_ratio = eff_uncovered,
+    inform_uncovered = identical(method, "yield_split")
+  )
   shares <- .nb_regime_shares(data, key, items)
   if (method != "yield_split" || is.null(shares)) {
     return(list(shares = shares, residue = NULL, bedding = NULL))
@@ -122,7 +252,13 @@
 # attached when the split does not re-evaluate parts (another method or
 # resolution, or shares supplied as `data$regime_shares`), when the inputs
 # are the caller's (`data$n_inputs`) or when nothing is bedded.
-.nb_attach_regime_layer <- function(data, key, resolution, method) {
+.nb_attach_regime_layer <- function(
+  data,
+  key,
+  resolution,
+  method,
+  uncovered_ratio = "area_split"
+) {
   re_evaluated <- resolution == "grid" &&
     method == "yield_split" &&
     is.null(data$regime_shares)
@@ -134,7 +270,12 @@
   }
   dest_in <- .nb_enter_polity(data$residue_destiny_input)
   pol_key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
-  layer <- .nb_regime_layer(data, pol_key, method)
+  layer <- .nb_regime_layer(
+    data,
+    pol_key,
+    method,
+    uncovered_ratio = uncovered_ratio
+  )
   data$.regime_layer <- layer
   data$.regime_bedding_factors <- .nb_exit_polity(layer$bedding, dest_in)
   data
@@ -250,7 +391,13 @@
 # `rainfed_ha`, `irrigated_ha`), `regime_ratio` (build_regime_yield_ratio()
 # output) and `regime_production` (get_primary_production() output, for the
 # yield bounds). `items` is the production-item split when already built.
-.nb_regime_shares <- function(data, key, items = .nb_regime_items(data)) {
+.nb_regime_shares <- function(
+  data,
+  key,
+  items = NULL,
+  uncovered_ratio = "area_split"
+) {
+  items <- items %||% .nb_regime_items(data, uncovered_ratio = uncovered_ratio)
   if (is.null(items)) {
     return(NULL)
   }
@@ -261,7 +408,16 @@
 # carbon chain shares (`.ryr_item_split()`): one row per cell and production
 # item, with the bounded `ratio` and the regime yields where it applies.
 # NULL when there is no NPP table or the regime layer covers none of it.
-.nb_regime_items <- function(data) {
+.nb_regime_items <- function(
+  data,
+  uncovered_ratio = "area_split",
+  inform_uncovered = TRUE
+) {
+  uncovered_ratio <- rlang::arg_match0(
+    uncovered_ratio,
+    c("area_split", "abort"),
+    arg_nm = "uncovered_ratio"
+  )
   cells <- .nb_regime_cells(data)
   if (is.null(cells)) {
     return(NULL)
@@ -289,8 +445,16 @@
   split <- .ryr_item_split(
     covered[with_production, ],
     data$regime_ratio,
-    .nb_regime_production(data)
+    .nb_regime_production(data),
+    uncovered_ratio = uncovered_ratio
   )
+  n_no_ratio <- sum(split$method_regime_split == "no_ratio", na.rm = TRUE)
+  if (isTRUE(inform_uncovered) && n_no_ratio > 0L) {
+    cli::cli_inform(c(
+      i = "{n_no_ratio} dual-regime cell-crop-year{?s} had no regime yield
+           ratio and fell back to the area share (stamped {.val no_ratio})."
+    ))
+  }
   dplyr::bind_rows(
     dplyr::mutate(split, covered_row = TRUE),
     dplyr::mutate(
@@ -548,17 +712,25 @@
 
 # Sum the production-item split to the balance key and turn it into shares.
 .nb_regime_shares_by_key <- function(split, key) {
+  has_split_col <- rlang::has_name(split, "method_regime_split")
   split |>
     dplyr::mutate(
       irrigated_production_t = dplyr::coalesce(
         .data$irrigated_ha * .data$yield_irrigated,
         0
-      )
+      ),
+      .nb_no_ratio = if (has_split_col) {
+        .data$method_regime_split %in% "no_ratio"
+      } else {
+        FALSE
+      }
     ) |>
     dplyr::summarise(
       area_total = sum(.data$rainfed_ha + .data$irrigated_ha, na.rm = TRUE),
       area_irrigated = sum(.data$irrigated_ha, na.rm = TRUE),
-      production_known = !anyNA(.data$production_t) &
+      has_production = !anyNA(.data$production_t),
+      any_no_ratio = any(.data$.nb_no_ratio),
+      production_known = .data$has_production &
         !anyNA(.data$yield_irrigated[.data$irrigated_ha > 0]),
       production_total = sum(.data$production_t, na.rm = TRUE),
       production_irrigated = sum(.data$irrigated_production_t, na.rm = TRUE),
@@ -578,10 +750,11 @@
         .data$production_irrigated / .data$production_total,
         .data$irrigated_area_share
       ),
-      method_regime_share = dplyr::if_else(
-        .data$by_yield,
-        "yield_ratio",
-        "area_no_production"
+      method_regime_share = dplyr::case_when(
+        .data$by_yield ~ "yield_ratio",
+        .data$has_production & .data$production_total > 0 & .data$any_no_ratio ~
+          "no_ratio",
+        .default = "area_no_production"
       ),
       irrigated_area_share = .nb_snap_share(.data$irrigated_area_share),
       irrigated_yield_share = .nb_snap_share(.data$irrigated_yield_share)
@@ -1048,5 +1221,386 @@
       residue_factor = 1,
       root_factor = 1,
       method_residue_regime = "crop_density"
+    )
+}
+
+# ---- Regime yield-ratio divergence diagnostic helpers (#1537) ---------------
+
+.diag_rr_abort <- function(
+  message,
+  ...,
+  .envir = rlang::caller_env(),
+  call = rlang::caller_env()
+) {
+  cli::cli_abort(
+    message,
+    ...,
+    class = "whep_regime_ratio_divergence_input",
+    .envir = .envir,
+    call = call
+  )
+}
+
+.diag_rr_validate_inputs <- function(
+  carbon_ratio,
+  nitrogen_ratio,
+  ratio_col,
+  tol
+) {
+  if (!is.data.frame(carbon_ratio)) {
+    .diag_rr_abort(
+      "{.arg carbon_ratio} must be a data frame or tibble, not
+       {.obj_type_friendly {carbon_ratio}}."
+    )
+  }
+  if (!is.data.frame(nitrogen_ratio)) {
+    .diag_rr_abort(
+      "{.arg nitrogen_ratio} must be a data frame or tibble, not
+       {.obj_type_friendly {nitrogen_ratio}}."
+    )
+  }
+  ok_tol <- is.numeric(tol) &&
+    length(tol) == 1L &&
+    is.finite(tol) &&
+    tol >= 0
+  if (!ok_tol) {
+    .diag_rr_abort(
+      "{.arg tol} must be a single finite non-negative number, not
+       {.val {tol}}."
+    )
+  }
+  if (!is.null(ratio_col)) {
+    ok_col <- is.character(ratio_col) &&
+      length(ratio_col) == 1L &&
+      !is.na(ratio_col) &&
+      nzchar(ratio_col)
+    if (!ok_col) {
+      .diag_rr_abort(
+        "{.arg ratio_col} must be {.code NULL} or a single non-empty column
+         name."
+      )
+    }
+  }
+  base_cols <- c("lon", "lat", "polity_code", "year")
+  miss_c <- setdiff(base_cols, names(carbon_ratio))
+  if (length(miss_c) > 0L) {
+    .diag_rr_abort(
+      "{.arg carbon_ratio} is missing required column{?s}: {.field {miss_c}}."
+    )
+  }
+  miss_n <- setdiff(base_cols, names(nitrogen_ratio))
+  if (length(miss_n) > 0L) {
+    .diag_rr_abort(
+      "{.arg nitrogen_ratio} is missing required column{?s}:
+       {.field {miss_n}}."
+    )
+  }
+  invisible(TRUE)
+}
+
+.diag_rr_resolve_item_key <- function(carbon_ratio, nitrogen_ratio) {
+  if (
+    rlang::has_name(carbon_ratio, "item_prod_code") &&
+      rlang::has_name(nitrogen_ratio, "item_prod_code")
+  ) {
+    return("item_prod_code")
+  }
+  if (
+    rlang::has_name(carbon_ratio, "item_cbs_code") &&
+      rlang::has_name(nitrogen_ratio, "item_cbs_code")
+  ) {
+    return("item_cbs_code")
+  }
+  .diag_rr_abort(
+    "{.arg carbon_ratio} and {.arg nitrogen_ratio} must share either
+     {.field item_prod_code} or {.field item_cbs_code}."
+  )
+}
+
+.diag_rr_resolve_ratio_cols <- function(
+  carbon_ratio,
+  nitrogen_ratio,
+  ratio_col
+) {
+  if (!is.null(ratio_col)) {
+    if (!rlang::has_name(carbon_ratio, ratio_col)) {
+      .diag_rr_abort(
+        "{.arg carbon_ratio} is missing ratio column {.field {ratio_col}}."
+      )
+    }
+    if (!rlang::has_name(nitrogen_ratio, ratio_col)) {
+      .diag_rr_abort(
+        "{.arg nitrogen_ratio} is missing ratio column {.field {ratio_col}}."
+      )
+    }
+    c_col <- ratio_col
+    n_col <- ratio_col
+  } else {
+    candidates <- c("ratio", "ratio_unbounded", "regime_ratio")
+    shared <- intersect(
+      candidates,
+      intersect(names(carbon_ratio), names(nitrogen_ratio))
+    )
+    if (length(shared) > 0L) {
+      c_col <- shared[[1L]]
+      n_col <- shared[[1L]]
+    } else {
+      c_cand <- intersect(candidates, names(carbon_ratio))
+      n_cand <- intersect(candidates, names(nitrogen_ratio))
+      if (length(c_cand) == 0L) {
+        .diag_rr_abort(
+          "{.arg carbon_ratio} has no recognized ratio column
+           ({.field {candidates}}); pass {.arg ratio_col} explicitly."
+        )
+      }
+      if (length(n_cand) == 0L) {
+        .diag_rr_abort(
+          "{.arg nitrogen_ratio} has no recognized ratio column
+           ({.field {candidates}}); pass {.arg ratio_col} explicitly."
+        )
+      }
+      c_col <- c_cand[[1L]]
+      n_col <- n_cand[[1L]]
+    }
+  }
+  if (!is.numeric(carbon_ratio[[c_col]])) {
+    .diag_rr_abort(
+      "Column {.field {c_col}} in {.arg carbon_ratio} must be numeric."
+    )
+  }
+  if (!is.numeric(nitrogen_ratio[[n_col]])) {
+    .diag_rr_abort(
+      "Column {.field {n_col}} in {.arg nitrogen_ratio} must be numeric."
+    )
+  }
+  list(carbon = c_col, nitrogen = n_col)
+}
+
+.diag_rr_prep_table <- function(df, item_key, ratio_col, arg_name) {
+  out <- tibble::tibble(
+    lon = round(as.numeric(df$lon), 2),
+    lat = round(as.numeric(df$lat), 2),
+    polity_code = as.character(df$polity_code),
+    item_val = as.integer(df[[item_key]]),
+    year = as.integer(df$year),
+    ratio_val = as.numeric(df[[ratio_col]])
+  )
+  names(out)[names(out) == "item_val"] <- item_key
+  key_cols <- c("lon", "lat", "polity_code", item_key, "year")
+  if (anyDuplicated(out[, key_cols, drop = FALSE]) > 0L) {
+    .diag_rr_abort(
+      "{.arg {arg_name}} contains duplicate keys on
+       ({paste(key_cols, collapse = \", \")})."
+    )
+  }
+  out
+}
+
+.diag_rr_join_cells <- function(c_prep, n_prep, item_key, tol) {
+  c_side <- dplyr::select(
+    c_prep,
+    "lon",
+    "lat",
+    "polity_code",
+    dplyr::all_of(item_key),
+    "year",
+    ratio_carbon = "ratio_val"
+  ) |>
+    dplyr::mutate(.in_c = TRUE)
+  n_side <- dplyr::select(
+    n_prep,
+    "lon",
+    "lat",
+    "polity_code",
+    dplyr::all_of(item_key),
+    "year",
+    ratio_nitrogen = "ratio_val"
+  ) |>
+    dplyr::mutate(.in_n = TRUE)
+  joined <- dplyr::full_join(
+    c_side,
+    n_side,
+    by = c("lon", "lat", "polity_code", item_key, "year"),
+    relationship = "one-to-one"
+  )
+  in_c <- dplyr::coalesce(joined$.in_c, FALSE)
+  in_n <- dplyr::coalesce(joined$.in_n, FALSE)
+  r_c <- joined$ratio_carbon
+  r_n <- joined$ratio_nitrogen
+  both_fin <- in_c & in_n & is.finite(r_c) & is.finite(r_n)
+  na_mismatch <- in_c & in_n & xor(is.finite(r_c), is.finite(r_n))
+  signed_diff <- dplyr::if_else(both_fin, r_c - r_n, NA_real_)
+  abs_diff <- dplyr::if_else(both_fin, abs(signed_diff), NA_real_)
+  rel_diff <- dplyr::case_when(
+    !both_fin ~ NA_real_,
+    abs(r_c) > 0 ~ abs_diff / abs(r_c),
+    abs_diff == 0 ~ 0,
+    .default = NA_real_
+  )
+  divergent <- dplyr::case_when(
+    !(in_c & in_n) ~ NA,
+    na_mismatch ~ TRUE,
+    both_fin ~ abs_diff > tol,
+    .default = FALSE
+  )
+  coverage <- dplyr::case_when(
+    in_c & in_n ~ "shared",
+    in_c ~ "carbon_only",
+    .default = "nitrogen_only"
+  )
+  out <- tibble::tibble(
+    lon = joined$lon,
+    lat = joined$lat,
+    polity_code = joined$polity_code,
+    item_val = joined[[item_key]],
+    year = joined$year,
+    coverage = coverage,
+    ratio_carbon = r_c,
+    ratio_nitrogen = r_n,
+    signed_diff = signed_diff,
+    abs_diff = abs_diff,
+    rel_diff = rel_diff,
+    divergent = divergent
+  )
+  names(out)[names(out) == "item_val"] <- item_key
+  dplyr::arrange(
+    out,
+    .data$polity_code,
+    .data[[item_key]],
+    .data$year,
+    .data$lon,
+    .data$lat
+  )
+}
+
+.diag_rr_quantile <- function(x, prob) {
+  vals <- x[is.finite(x)]
+  if (length(vals) == 0L) {
+    return(NA_real_)
+  }
+  unname(as.numeric(stats::quantile(vals, probs = prob, names = FALSE)))
+}
+
+.diag_rr_summarize_rows <- function(cells) {
+  n_union <- as.integer(nrow(cells))
+  is_shared <- cells$coverage == "shared"
+  is_c_only <- cells$coverage == "carbon_only"
+  is_n_only <- cells$coverage == "nitrogen_only"
+  n_shared <- as.integer(sum(is_shared))
+  n_carbon_only <- as.integer(sum(is_c_only))
+  n_nitrogen_only <- as.integer(sum(is_n_only))
+  n_carbon <- as.integer(n_shared + n_carbon_only)
+  n_nitrogen <- as.integer(n_shared + n_nitrogen_only)
+  abs_v <- cells$abs_diff[is_shared]
+  rel_v <- cells$rel_diff[is_shared]
+  fin_abs <- abs_v[is.finite(abs_v)]
+  fin_rel <- rel_v[is.finite(rel_v)]
+  n_compared <- as.integer(length(fin_abs))
+  n_na_mismatch <- as.integer(sum(
+    is_shared &
+      xor(is.finite(cells$ratio_carbon), is.finite(cells$ratio_nitrogen))
+  ))
+  n_divergent <- as.integer(sum(cells$divergent %in% TRUE))
+  tibble::tibble(
+    n_carbon = n_carbon,
+    n_nitrogen = n_nitrogen,
+    n_union = n_union,
+    n_shared = n_shared,
+    n_carbon_only = n_carbon_only,
+    n_nitrogen_only = n_nitrogen_only,
+    n_compared = n_compared,
+    n_na_mismatch = n_na_mismatch,
+    n_divergent = n_divergent,
+    share_shared = if (n_union > 0L) n_shared / n_union else NA_real_,
+    share_divergent = if (n_shared > 0L) n_divergent / n_shared else NA_real_,
+    median_abs_diff = if (length(fin_abs) > 0L) {
+      stats::median(fin_abs)
+    } else {
+      NA_real_
+    },
+    p95_abs_diff = .diag_rr_quantile(fin_abs, 0.95),
+    max_abs_diff = if (length(fin_abs) > 0L) max(fin_abs) else NA_real_,
+    median_rel_diff = if (length(fin_rel) > 0L) {
+      stats::median(fin_rel)
+    } else {
+      NA_real_
+    },
+    p95_rel_diff = .diag_rr_quantile(fin_rel, 0.95),
+    max_rel_diff = if (length(fin_rel) > 0L) max(fin_rel) else NA_real_
+  )
+}
+
+.diag_rr_by_group <- function(cells, item_key) {
+  if (nrow(cells) == 0L) {
+    out <- tibble::tibble(
+      polity_code = character(),
+      item_val = integer(),
+      year = integer()
+    )
+    names(out)[names(out) == "item_val"] <- item_key
+    return(dplyr::bind_cols(out, .diag_rr_summarize_rows(cells)[0L, ]))
+  }
+  cells |>
+    dplyr::summarise(
+      n_shared = as.integer(sum(.data$coverage == "shared")),
+      n_carbon_only = as.integer(sum(.data$coverage == "carbon_only")),
+      n_nitrogen_only = as.integer(sum(.data$coverage == "nitrogen_only")),
+      n_carbon = as.integer(.data$n_shared + .data$n_carbon_only),
+      n_nitrogen = as.integer(.data$n_shared + .data$n_nitrogen_only),
+      n_union = as.integer(dplyr::n()),
+      n_compared = as.integer(sum(
+        .data$coverage == "shared" & is.finite(.data$abs_diff)
+      )),
+      n_na_mismatch = as.integer(sum(
+        .data$coverage == "shared" &
+          xor(is.finite(.data$ratio_carbon), is.finite(.data$ratio_nitrogen))
+      )),
+      n_divergent = as.integer(sum(.data$divergent %in% TRUE)),
+      share_shared = dplyr::if_else(
+        .data$n_union > 0L,
+        .data$n_shared / .data$n_union,
+        NA_real_
+      ),
+      share_divergent = dplyr::if_else(
+        .data$n_shared > 0L,
+        .data$n_divergent / .data$n_shared,
+        NA_real_
+      ),
+      median_abs_diff = .diag_rr_quantile(.data$abs_diff, 0.5),
+      p95_abs_diff = .diag_rr_quantile(.data$abs_diff, 0.95),
+      max_abs_diff = .diag_rr_quantile(.data$abs_diff, 1),
+      median_rel_diff = .diag_rr_quantile(.data$rel_diff, 0.5),
+      p95_rel_diff = .diag_rr_quantile(.data$rel_diff, 0.95),
+      max_rel_diff = .diag_rr_quantile(.data$rel_diff, 1),
+      .by = dplyr::all_of(c("polity_code", item_key, "year"))
+    ) |>
+    dplyr::select(
+      "polity_code",
+      dplyr::all_of(item_key),
+      "year",
+      "n_carbon",
+      "n_nitrogen",
+      "n_union",
+      "n_shared",
+      "n_carbon_only",
+      "n_nitrogen_only",
+      "n_compared",
+      "n_na_mismatch",
+      "n_divergent",
+      "share_shared",
+      "share_divergent",
+      "median_abs_diff",
+      "p95_abs_diff",
+      "max_abs_diff",
+      "median_rel_diff",
+      "p95_rel_diff",
+      "max_rel_diff"
+    ) |>
+    dplyr::arrange(
+      dplyr::desc(.data$max_rel_diff),
+      dplyr::desc(.data$n_divergent),
+      .data$polity_code,
+      .data[[item_key]],
+      .data$year
     )
 }

@@ -912,31 +912,37 @@
     ul <- data.table::as.data.table(unc_lookup)
     ul_geo <- if (key_col %in% names(ul)) {
       key_col
-    } else if ("polity_code" %in% names(ul)) {
+    } else if (
+      key_col == "reporting_polity_code" && "polity_code" %in% names(ul)
+    ) {
       "polity_code"
-    } else if ("reporting_polity_code" %in% names(ul)) {
+    } else if (
+      key_col == "polity_code" && "reporting_polity_code" %in% names(ul)
+    ) {
       "reporting_polity_code"
-    } else if ("area_code" %in% names(ul)) {
-      "area_code"
     } else {
       NULL
     }
-    if (!is.null(ul_geo) && ul_geo %in% names(elem_dt)) {
-      join_k <- c("year", ul_geo, "item_cbs_code", "element")
-      if (all(join_k %in% names(ul)) && all(join_k %in% names(elem_dt))) {
+    if (!is.null(ul_geo) && key_col %in% names(elem_dt)) {
+      join_k_ul <- c("year", ul_geo, "item_cbs_code", "element")
+      join_k_el <- c("year", key_col, "item_cbs_code", "element")
+      if (all(join_k_ul %in% names(ul)) && all(join_k_el %in% names(elem_dt))) {
         ul_sub <- unique(
           ul[
             is.finite(as.double(ul[["value_sd_log"]])) &
               as.double(ul[["value_sd_log"]]) > 0,
-            c(join_k, "value_sd_log"),
+            c(join_k_ul, "value_sd_log"),
             with = FALSE
           ],
-          by = join_k
+          by = join_k_ul
         )
         if (nrow(ul_sub) > 0L) {
+          if (!identical(ul_geo, key_col)) {
+            data.table::setnames(ul_sub, ul_geo, key_col)
+          }
           hit <- ul_sub[
-            elem_dt[, join_k, with = FALSE],
-            on = join_k,
+            elem_dt[, join_k_el, with = FALSE],
+            on = join_k_el,
             which = TRUE
           ]
           ok_u <- !is.na(hit)
@@ -987,7 +993,17 @@
   } else {
     double(n_keys)
   }
-  net_sup <- prod_v + imp_v - exp_v
+  sv_v <- if ("stock_variation" %in% names(wide_list)) {
+    data.table::fcoalesce(wide_list[["stock_variation"]], 0)
+  } else {
+    double(n_keys)
+  }
+  res_v <- if ("residuals" %in% names(wide_list)) {
+    data.table::fcoalesce(wide_list[["residuals"]], 0)
+  } else {
+    double(n_keys)
+  }
+  net_sup <- prod_v + imp_v - exp_v - sv_v - res_v
   need_seed <- which(!has_dom & net_sup > 0)
   if (length(need_seed) == 0L) {
     return(list(
@@ -1026,6 +1042,25 @@
 
   seeded_gid <- need_seed[valid]
   seeded_elem <- target_el[valid]
+  keep_seed <- logical(length(seeded_gid))
+  for (el in unique(seeded_elem)) {
+    sel <- which(seeded_elem == el)
+    gids <- seeded_gid[sel]
+    keep_seed[sel] <- if (!el %in% names(wide_list)) {
+      TRUE
+    } else {
+      is.na(wide_list[[el]][gids])
+    }
+  }
+  seeded_gid <- seeded_gid[keep_seed]
+  seeded_elem <- seeded_elem[keep_seed]
+  if (length(seeded_gid) == 0L) {
+    return(list(
+      wide_list = wide_list,
+      seeded_gid = integer(0),
+      seeded_elem = character(0)
+    ))
+  }
   for (el in unique(seeded_elem)) {
     sel <- seeded_elem == el
     gids <- seeded_gid[sel]
@@ -1137,6 +1172,18 @@
     wide_list[[paste0(el, "_sd")]] <- s_col
   }
 
+  res_dt <- dt_all[dt_all[["element"]] == "residuals", elem_cols, with = FALSE]
+  if (nrow(res_dt) > 0L) {
+    res_gid <- key_tbl[res_dt[, keys, with = FALSE], on = keys, which = TRUE]
+    res_vec <- double(n_keys)
+    res_vals <- as.double(res_dt[["value"]])
+    ok_r <- !is.na(res_gid) & !is.na(res_vals)
+    if (any(ok_r)) {
+      res_vec[res_gid[ok_r]] <- res_vals[ok_r]
+    }
+    wide_list[["residuals"]] <- res_vec
+  }
+
   seeded <- .cbs_seed_default_destiny(wide_list, template, n_keys)
   wide_list <- seeded$wide_list
   present_elems <- intersect(reconcile_elems, names(wide_list))
@@ -1150,18 +1197,6 @@
   if (!any(use_check %in% present_elems)) {
     wide_list[["food"]] <- rep(NA_real_, n_keys)
     wide_list[["food_sd"]] <- rep(NA_real_, n_keys)
-  }
-
-  res_dt <- dt_all[dt_all[["element"]] == "residuals", elem_cols, with = FALSE]
-  if (nrow(res_dt) > 0L) {
-    res_gid <- key_tbl[res_dt[, keys, with = FALSE], on = keys, which = TRUE]
-    res_vec <- double(n_keys)
-    res_vals <- as.double(res_dt[["value"]])
-    ok_r <- !is.na(res_gid) & !is.na(res_vals)
-    if (any(ok_r)) {
-      res_vec[res_gid[ok_r]] <- res_vals[ok_r]
-    }
-    wide_list[["residuals"]] <- res_vec
   }
 
   list(

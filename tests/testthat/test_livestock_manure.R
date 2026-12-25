@@ -1330,7 +1330,7 @@ testthat::test_that("nex_source as_shipped restores the old Nex", {
     whep::calculate_manure_emissions(
       data,
       tier = 1,
-      options = list(nex_source = "ipcc_2006")
+      options = list(nex_source = "bogus")
     ),
     class = "rlang_error"
   )
@@ -2435,4 +2435,164 @@ testthat::test_that("an unknown pasture_n2o value aborts", {
     whep:::.manure_options(list(pasture_n2o = "zero")),
     "pasture_n2o"
   )
+})
+
+# whep#1589: selectable IPCC 2006 Tier 1 N excretion (Table 10.19 x Annex 10A.2)
+
+testthat::test_that("nex_source = 'ipcc_2006' computes exact Eq. 10.30 values", {
+  # Direct printed values from IPCC (2006) Vol. 4 Ch. 10:
+  # Table 10.19 (p. 10.59) x Annex 10A.2 Tables 10A-4 to 10A-9 (pp. 10.77-10.82).
+  # Table 10.19 has 8 region columns; Indian Subcontinent uses the Asia column
+  # paired with the Indian Subcontinent (Tables 10A-4..8) or Developing
+  # (Table 10A-9) TAM row.
+  data <- tibble::tribble(
+    ~species,             ~polity_code,    ~expected_rate, ~expected_tam,
+    "Dairy Cattle",       "USA-1959-2025", 0.44,           604,
+    "Dairy Cattle",       "DEU-1990-2025", 0.48,           600,
+    "Dairy Cattle",       "IND-1949-2025", 0.47,           275,
+    "Dairy Cattle",       "KEN-1963-2025", 0.60,           275,
+    "Cattle, non-dairy",  "USA-1959-2025", 0.31,           389,
+    "Cattle, non-dairy",  "AUS-1901-2025", 0.50,           330,
+    "Cattle, non-dairy",  "IND-1949-2025", 0.34,           110,
+    "Buffalo",            "DEU-1990-2025", 0.32,           380,
+    "Buffalo",            "IND-1949-2025", 0.32,           295,
+    "Buffalo",            "CHN-1950-2025", 0.32,           380,
+    "Pigs",               "USA-1959-2025", 0.42,            46,
+    "Pigs",               "BRA-1909-2025", 1.57,            28,
+    "Pigs",               "CHN-1950-2025", 0.42,            28,
+    "Hogs",               "USA-1959-2025", 0.24,           198,
+    "Hogs",               "DEU-1990-2025", 0.42,           198,
+    "Hogs",               "CHN-1950-2025", 0.24,            28,
+    "Sheep",              "USA-1959-2025", 0.42,            48.5,
+    "Sheep",              "DEU-1990-2025", 0.85,            48.5,
+    "Sheep",              "AUS-1901-2025", 1.13,            48.5,
+    "Sheep",              "IND-1949-2025", 1.17,            28,
+    "Goats",              "USA-1959-2025", 0.45,            38.5,
+    "Goats",              "DEU-1990-2025", 1.28,            38.5,
+    "Goats",              "AUS-1901-2025", 1.42,            38.5,
+    "Goats",              "KEN-1963-2025", 1.37,            30,
+    "Horses",             "DEU-1990-2025", 0.26,           377,
+    "Horses",             "BRA-1909-2025", 0.46,           238,
+    "Asses",              "USA-1959-2025", 0.30,           130,
+    "Mules",              "BRA-1909-2025", 0.46,           130,
+    "Camels",             "AUS-1901-2025", 0.38,           217,
+    "Camels",             "KEN-1963-2025", 0.46,           217,
+    "Chickens, layers",   "USA-1959-2025", 0.83,             1.8,
+    "Chickens, layers",   "DEU-1990-2025", 0.96,             1.8,
+    "Chickens, broilers", "USA-1959-2025", 1.10,             0.9,
+    "Turkeys",            "DEU-1990-2025", 0.74,             6.8,
+    "Ducks",              "AUS-1901-2025", 0.83,             2.7
+  ) |>
+    dplyr::mutate(heads = 1000)
+
+  res_2006 <- whep::calculate_manure_emissions(
+    data,
+    tier = 1,
+    options = list(nex_source = "ipcc_2006")
+  )
+  res_2019 <- whep::calculate_manure_emissions(
+    data,
+    tier = 1,
+    options = list(nex_source = "ipcc_2019")
+  )
+  res_default <- whep::calculate_manure_emissions(data, tier = 1)
+
+  # Policy 18: default remains ipcc_2019 bit-for-bit identical.
+  testthat::expect_identical(res_default, res_2019)
+  testthat::expect_false("area_code" %in% names(res_2006))
+
+  expected_nex <- data$expected_rate * data$expected_tam / 1000 * 365
+  testthat::expect_equal(res_2006$n_excretion, expected_nex, tolerance = 1e-12)
+  testthat::expect_true(all(
+    stringr::str_detect(res_2006$method_manure_n2o, "nex_ipcc_2006")
+  ))
+  testthat::expect_false(any(
+    stringr::str_detect(res_2006$method_manure_n2o, "nex_ipcc_2019")
+  ))
+
+  # Tier 1 manure N2O scales linearly with Nex (same MMS, EF3, indirect EFs).
+  testthat::expect_equal(
+    res_2006$manure_n2o_total / res_2019$manure_n2o_total,
+    res_2006$n_excretion / res_2019$n_excretion,
+    tolerance = 1e-12
+  )
+
+  # Sheep and goats outside North America sit ~2.6-5.0x higher in 2006 than 2019.
+  sg_non_na <- data$species %in%
+    c("Sheep", "Goats") &
+    data$polity_code != "USA-1959-2025"
+  ratios <- res_2006$n_excretion[sg_non_na] / res_2019$n_excretion[sg_non_na]
+  testthat::expect_true(all(ratios > 2.5 & ratios < 5.2))
+})
+
+testthat::test_that("nex_source = 'ipcc_2006' enforces strict missing-cell policy", {
+  # IPCC (2006) omits Geese, prints Buffalo TAM as (not applicable) in North
+  # America, Oceania and Africa (Table 10A-6), prints Developing Poultry TAM as
+  # NR (Table 10A-9), and publishes no aggregate Chickens mass column.
+  unsupported <- tibble::tribble(
+    ~species,             ~species_gen, ~region,               ~heads,
+    "Geese",              "Poultry",    "Asia",                500,
+    "Buffalo",            "Buffalo",    "North America",       10,
+    "Buffalo",            "Buffalo",    "Oceania",             163,
+    "Buffalo",            "Buffalo",    "Africa",              25,
+    "Chickens, layers",   "Poultry",    "Asia",                1000,
+    "Chickens, broilers", "Poultry",    "Indian Subcontinent", 1000,
+    "Turkeys",            "Poultry",    "Latin America",       200,
+    "Ducks",              "Poultry",    "Middle East",         300,
+    "Chickens",           "Poultry",    "Western Europe",      400,
+    "Sheep",              "Sheep",      NA_character_,         100
+  )
+
+  err <- rlang::catch_cnd(
+    whep:::.join_n_excretion_tier1(unsupported, nex_source = "ipcc_2006")
+  )
+  testthat::expect_s3_class(err, "whep_missing_nex")
+  testthat::expect_equal(nrow(err$missing_coefficients), nrow(unsupported))
+  testthat::expect_equal(err$missing_coefficients$species, unsupported$species)
+  testthat::expect_equal(err$missing_coefficients$region, unsupported$region)
+  testthat::expect_equal(err$missing_coefficients$heads, unsupported$heads)
+
+  # Explicit fallback to as_shipped stamps every missing row as fallback.
+  hybrid <- whep:::.join_n_excretion_tier1(
+    unsupported,
+    nex_source = "ipcc_2006",
+    nex_missing = "as_shipped"
+  )
+  testthat::expect_false(anyNA(hybrid$n_excretion))
+  testthat::expect_true(all(
+    grepl("nex_as_shipped_fallback", hybrid$method_manure_n2o)
+  ))
+  testthat::expect_false(any(
+    grepl("nex_ipcc_2006", hybrid$method_manure_n2o)
+  ))
+
+  # Unknown species absent from both IPCC 2006 and as_shipped still aborts.
+  unknown <- tibble::tibble(
+    species = "Unknown animal",
+    species_gen = "Unknown animal",
+    region = "Asia",
+    heads = 1
+  )
+  testthat::expect_error(
+    whep:::.join_n_excretion_tier1(
+      unknown,
+      nex_source = "ipcc_2006",
+      nex_missing = "as_shipped"
+    ),
+    class = "whep_missing_nex"
+  )
+
+  # Invalid nex_source aborts in both public options and direct helper.
+  testthat::expect_error(
+    whep:::.join_n_excretion_tier1(unsupported[0, ], nex_source = "invalid"),
+    class = "rlang_error"
+  )
+
+  # Empty input returns 0 rows cleanly under ipcc_2006.
+  empty <- whep:::.join_n_excretion_tier1(
+    unsupported[0, ],
+    nex_source = "ipcc_2006"
+  )
+  testthat::expect_equal(nrow(empty), 0L)
+  testthat::expect_true("n_excretion" %in% names(empty))
 })

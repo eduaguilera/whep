@@ -1228,3 +1228,354 @@ testthat::test_that("build_nitrogen_balance avoids get_primary_production rebuil
   testthat::expect_identical(seen_years, 1961:2023)
   testthat::expect_equal(out_fallback, out_reg, tolerance = 1e-12)
 })
+
+# -- Opt-in uncovered_ratio guard and divergence diagnostic (#1537) ----------
+
+testthat::test_that("methods$uncovered_ratio defaults to area_split and aborts on uncovered dual-regime cells (#1537)", {
+  testthat::expect_identical(
+    whep:::.nb_methods(list())$uncovered_ratio,
+    "area_split"
+  )
+  testthat::expect_identical(
+    whep:::.nb_methods(list(uncovered_ratio = "abort"))$uncovered_ratio,
+    "abort"
+  )
+  testthat::expect_error(
+    whep:::.nb_methods(list(uncovered_ratio = "guess")),
+    class = "rlang_error"
+  )
+
+  # Drop the ratio for the dual-regime cell at lon = 0.25 (item_prod 15 /
+  # item_cbs 2511) while keeping lon = 0.75 (zero production -> area_no_production).
+  data_gap <- .regime_share_data()
+  data_gap$regime_ratio <- data_gap$regime_ratio[
+    data_gap$regime_ratio$lon != 0.25,
+  ]
+
+  # Default "area_split" preserves area-share fallback and stamps "no_ratio"
+  # (distinct from "area_no_production" at lon = 0.75).
+  shares_default <- suppressMessages(
+    whep:::.nb_regime_shares(data_gap, .regime_key)
+  )
+  shares_explicit <- suppressMessages(
+    whep:::.nb_regime_shares(
+      data_gap,
+      .regime_key,
+      uncovered_ratio = "area_split"
+    )
+  )
+  testthat::expect_identical(shares_explicit, shares_default)
+  uncov_row <- dplyr::filter(shares_default, .data$lon == 0.25)
+  testthat::expect_equal(uncov_row$irrigated_area_share, 0.25)
+  testthat::expect_equal(uncov_row$irrigated_yield_share, 0.25)
+  testthat::expect_identical(uncov_row$method_regime_share, "no_ratio")
+  no_prod_row <- dplyr::filter(shares_default, .data$lon == 0.75)
+  testthat::expect_identical(
+    no_prod_row$method_regime_share,
+    "area_no_production"
+  )
+
+  # Default "area_split" on fully covered data is bit-for-bit identical.
+  data_full <- .regime_share_data()
+  testthat::expect_identical(
+    whep:::.nb_regime_shares(data_full, .regime_key, uncovered_ratio = "abort"),
+    whep:::.nb_regime_shares(data_full, .regime_key)
+  )
+
+  # Single-regime trivial cells absent from regime_ratio do not abort.
+  data_trivial <- .regime_share_data()
+  data_trivial$regime_areas$irrigated_ha[1] <- 0
+  data_trivial$regime_ratio <- data_trivial$regime_ratio[
+    data_trivial$regime_ratio$lon != 0.25,
+  ]
+  shares_trivial <- whep:::.nb_regime_shares(
+    data_trivial,
+    .regime_key,
+    uncovered_ratio = "abort"
+  )
+  testthat::expect_equal(nrow(shares_trivial), 2L)
+
+  # uncovered_ratio = "abort" aborts loudly naming polity, item_cbs, item_prod,
+  # year, and cell coordinates.
+  err <- testthat::expect_error(
+    whep:::.nb_regime_items(data_gap, uncovered_ratio = "abort"),
+    class = "whep_regime_ratio_uncovered"
+  )
+  testthat::expect_match(conditionMessage(err), "ESP-1800-2025")
+  testthat::expect_match(conditionMessage(err), "2511")
+  testthat::expect_match(conditionMessage(err), "15")
+  testthat::expect_match(conditionMessage(err), "2010")
+  testthat::expect_match(conditionMessage(err), "0\\.25")
+
+  # Wired end-to-end through build_nitrogen_balance() and ignored under
+  # regime = "area_split".
+  n_inputs <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~fert_type,  ~n_input_t,
+    0.25, 40.25, "ESP-1800-2025", 2511L,          2010L, "synthetic", 100
+  )
+  npp_bal <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_prod_code, ~item_cbs_code, ~year,
+    ~production_t, ~area_ha, ~product_n_t, ~residue_n_t, ~root_n_t,
+    ~residue_soil_n_t, ~residue_dm_t, ~product_dm_t, ~root_dm_t,
+    ~residue_soil_dm_t,
+    0.25, 40.25, "ESP-1800-2025", 15L, 2511L, 2010L,
+    100, 40, 2, 1, 0.5, 0.8, 50, 80, 20, 40
+  )
+  drivers <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~fert_type,  ~moisture_regime,
+    0.25, 40.25, "ESP-1800-2025", 2511L,          2010L, "Synthetic", "wet"
+  )
+  leach_drivers <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~moisture_regime,
+    0.25, 40.25, "ESP-1800-2025", 2511L,          2010L, "wet"
+  )
+  bal_data <- list(
+    n_inputs = n_inputs,
+    npp_n_input = npp_bal,
+    regime_areas = data_gap$regime_areas[1, ],
+    regime_ratio = data_gap$regime_ratio,
+    regime_production = data_gap$regime_production,
+    n_balance_drivers = drivers,
+    n_balance_leaching_drivers = leach_drivers
+  )
+  base_m <- list(
+    nh3 = "ipcc",
+    n2o = "ipcc2019",
+    n2o_indirect = "ipcc2019",
+    leaching = "ipcc_fracleach",
+    regime = "yield_split"
+  )
+  testthat::expect_error(
+    whep::build_nitrogen_balance(
+      methods = c(base_m, list(uncovered_ratio = "abort")),
+      resolution = "grid",
+      data = bal_data
+    ),
+    class = "whep_regime_ratio_uncovered"
+  )
+  bal_area_fallback <- suppressMessages(whep::build_nitrogen_balance(
+    methods = base_m,
+    resolution = "grid",
+    data = bal_data
+  ))
+  testthat::expect_identical(
+    unique(bal_area_fallback$method_regime_split),
+    "no_ratio"
+  )
+  bal_regime_area <- whep::build_nitrogen_balance(
+    methods = utils::modifyList(
+      base_m,
+      list(regime = "area_split", uncovered_ratio = "abort")
+    ),
+    resolution = "grid",
+    data = bal_data
+  )
+  testthat::expect_identical(
+    bal_regime_area,
+    whep::build_nitrogen_balance(
+      methods = utils::modifyList(base_m, list(regime = "area_split")),
+      resolution = "grid",
+      data = bal_data
+    )
+  )
+})
+
+testthat::test_that("diagnose_regime_ratio_divergence reports exact counts, quantiles, and coverage (#1537)", {
+  # 1. Identical tables: zero divergence, 100% shared.
+  tbl <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_prod_code, ~year, ~ratio_unbounded,
+    0.25, 40.25, "ESP-1800-2025", 15L,             2010L, 1.5,
+    0.75, 40.25, "ESP-1800-2025", 15L,             2010L, 2.0
+  )
+  same <- whep::diagnose_regime_ratio_divergence(tbl, tbl)
+  testthat::expect_identical(names(same), c("summary", "by_group", "cells"))
+  testthat::expect_identical(same$summary$item_key, "item_prod_code")
+  testthat::expect_identical(same$summary$ratio_col_carbon, "ratio_unbounded")
+  testthat::expect_identical(same$summary$ratio_col_nitrogen, "ratio_unbounded")
+  testthat::expect_identical(same$summary$n_shared, 2L)
+  testthat::expect_identical(same$summary$n_carbon_only, 0L)
+  testthat::expect_identical(same$summary$n_nitrogen_only, 0L)
+  testthat::expect_identical(same$summary$n_divergent, 0L)
+  testthat::expect_equal(same$summary$share_shared, 1)
+  testthat::expect_equal(same$summary$share_divergent, 0)
+  testthat::expect_equal(same$summary$max_abs_diff, 0)
+  testthat::expect_equal(same$summary$max_rel_diff, 0)
+
+  # 2. Overlapping, divergent, coverage-mismatched, and NA-mismatched tables
+  #    (also testing cross-column matching: regime_ratio vs ratio).
+  c_tbl <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_prod_code, ~year, ~regime_ratio,
+    0.25, 40.25, "ESP-1800-2025", 15L,             2010L, 2.0,
+    0.75, 40.25, "ESP-1800-2025", 15L,             2010L, 1.5,
+    1.25, 40.25, "ESP-1800-2025", 15L,             2010L, 2.5,
+    1.75, 40.25, "ESP-1800-2025", 27L,             2010L, NA_real_,
+    2.25, 40.25, "ESP-1800-2025", 27L,             2010L, 1.8
+  )
+  n_tbl <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_prod_code, ~year, ~ratio,
+    0.25, 40.25, "ESP-1800-2025", 15L,             2010L, 1.5,
+    0.75, 40.25, "ESP-1800-2025", 15L,             2010L, 1.5,
+    1.25, 40.25, "ESP-1800-2025", 15L,             2010L, 2.0,
+    1.75, 40.25, "ESP-1800-2025", 27L,             2010L, 1.6,
+    2.75, 40.25, "ESP-1800-2025", 27L,             2010L, 1.4
+  )
+  div <- whep::diagnose_regime_ratio_divergence(c_tbl, n_tbl)
+  s <- div$summary
+  testthat::expect_identical(s$ratio_col_carbon, "regime_ratio")
+  testthat::expect_identical(s$ratio_col_nitrogen, "ratio")
+  testthat::expect_identical(s$n_carbon, 5L)
+  testthat::expect_identical(s$n_nitrogen, 5L)
+  testthat::expect_identical(s$n_union, 6L)
+  testthat::expect_identical(s$n_shared, 4L)
+  testthat::expect_identical(s$n_carbon_only, 1L)
+  testthat::expect_identical(s$n_nitrogen_only, 1L)
+  testthat::expect_identical(s$n_compared, 3L)
+  testthat::expect_identical(s$n_na_mismatch, 1L)
+  testthat::expect_identical(s$n_divergent, 3L)
+  testthat::expect_equal(s$share_shared, 4 / 6)
+  testthat::expect_equal(s$share_divergent, 3 / 4)
+
+  # Finite diffs: |2.0-1.5|=0.5 (rel 0.25), |1.5-1.5|=0 (rel 0), |2.5-2.0|=0.5 (rel 0.2)
+  expected_abs <- c(0, 0.5, 0.5)
+  expected_rel <- c(0, 0.2, 0.25)
+  testthat::expect_equal(s$median_abs_diff, stats::median(expected_abs))
+  testthat::expect_equal(
+    s$p95_abs_diff,
+    unname(stats::quantile(expected_abs, 0.95))
+  )
+  testthat::expect_equal(s$max_abs_diff, 0.5)
+  testthat::expect_equal(s$median_rel_diff, stats::median(expected_rel))
+  testthat::expect_equal(
+    s$p95_rel_diff,
+    unname(stats::quantile(expected_rel, 0.95))
+  )
+  testthat::expect_equal(s$max_rel_diff, 0.25)
+  testthat::expect_identical(nrow(div$by_group), 2L)
+  testthat::expect_identical(nrow(div$cells), 6L)
+  testthat::expect_setequal(
+    unique(div$cells$coverage),
+    c("shared", "carbon_only", "nitrogen_only")
+  )
+
+  # 3. CBS-grain tables keyed on item_cbs_code work cleanly.
+  cbs_c <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~ratio,
+    0.25, 40.25, "ESP-1800-2025", 2511L,          2010L, 1.6
+  )
+  cbs_n <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~ratio,
+    0.25, 40.25, "ESP-1800-2025", 2511L,          2010L, 1.2
+  )
+  cbs_div <- whep::diagnose_regime_ratio_divergence(cbs_c, cbs_n)
+  testthat::expect_identical(cbs_div$summary$item_key, "item_cbs_code")
+  testthat::expect_equal(cbs_div$summary$max_abs_diff, 0.4)
+  testthat::expect_equal(cbs_div$summary$max_rel_diff, 0.4 / 1.6)
+
+  # 4. Empty fixtures return typed empty tables and NA quantiles without warning.
+  empty_c <- tbl[0L, ]
+  empty_n <- tbl[0L, ]
+  testthat::expect_no_warning(
+    emp <- whep::diagnose_regime_ratio_divergence(empty_c, empty_n)
+  )
+  testthat::expect_identical(emp$summary$n_union, 0L)
+  testthat::expect_identical(emp$summary$n_shared, 0L)
+  testthat::expect_true(is.na(emp$summary$max_abs_diff))
+  testthat::expect_true(is.na(emp$summary$share_shared))
+  testthat::expect_identical(nrow(emp$by_group), 0L)
+  testthat::expect_identical(nrow(emp$cells), 0L)
+
+  # 5. Invalid arguments abort loudly with whep_regime_ratio_divergence_input.
+  testthat::expect_error(
+    whep::diagnose_regime_ratio_divergence("not_df", tbl),
+    class = "whep_regime_ratio_divergence_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_regime_ratio_divergence(
+      dplyr::select(tbl, -"polity_code"),
+      tbl
+    ),
+    class = "whep_regime_ratio_divergence_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_regime_ratio_divergence(
+      dplyr::select(tbl, -"item_prod_code"),
+      tbl
+    ),
+    class = "whep_regime_ratio_divergence_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_regime_ratio_divergence(
+      dplyr::bind_rows(tbl, tbl[1L, ]),
+      tbl
+    ),
+    class = "whep_regime_ratio_divergence_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_regime_ratio_divergence(tbl, tbl, ratio_col = "missing_col"),
+    class = "whep_regime_ratio_divergence_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_regime_ratio_divergence(tbl, tbl, tol = -1),
+    class = "whep_regime_ratio_divergence_input"
+  )
+})
+
+testthat::test_that("diagnose_regime_ratio_divergence quantifies real country-normaliser divergence on separate pools (#1537)", {
+  # Offline fixture exercising build_regime_yield_ratio() on two different cell
+  # pools for the same polity-crop-year (carbon has 3 cells, nitrogen has 2),
+  # reproducing #1537's exact normaliser shift and showing sharing eliminates it.
+  lpjml_3 <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~lpjml_crop,         ~yield_rainfed, ~yield_irrigated,
+    ~stand_frac_rainfed, ~stand_frac_irrigated, ~method_regime_yield,
+    0.25, 40.25, 2010L, "temperate cereals", 2.0,            3.0, 0.5, 0.5, "lpjml",
+    0.75, 40.25, 2010L, "temperate cereals", 2.0,            4.0, 0.5, 0.5, "lpjml",
+    1.25, 40.25, 2010L, "temperate cereals", 2.0,            8.0, 0.5, 0.5, "lpjml"
+  )
+  ratio_data <- list(
+    spam = tibble::tribble(
+      ~iso3, ~spam_crop, ~technology, ~harvested_area_ha, ~production_t,
+      "ESP", "whea",     "I",         100,                500,
+      "ESP", "whea",     "R",         400,                1000
+    ),
+    fertilizer = tibble::tribble(
+      ~`Area Code`, ~Year, ~Element,           ~Item,                         ~Value,
+      203L,         2010L, "Agricultural Use", "Nutrient nitrogen N (total)", 1000
+    ),
+    cropland = tibble::tribble(
+      ~polity_code,    ~year, ~cropland_ha,
+      "ESP-1800-2025", 2010L, 1000
+    ),
+    lpjml = lpjml_3,
+    lpjml_window = lpjml_3,
+    lpjml_grid = dplyr::distinct(lpjml_3, .data$lon, .data$lat)
+  )
+  carbon_cells <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_prod_code, ~year,
+    0.25, 40.25, "ESP-1800-2025", 15L,             2010L,
+    0.75, 40.25, "ESP-1800-2025", 15L,             2010L,
+    1.25, 40.25, "ESP-1800-2025", 15L,             2010L
+  )
+  nitrogen_cells <- carbon_cells[1:2, ]
+
+  c_ratio <- whep::build_regime_yield_ratio(carbon_cells, data = ratio_data)
+  n_ratio <- whep::build_regime_yield_ratio(nitrogen_cells, data = ratio_data)
+
+  sep_diag <- whep::diagnose_regime_ratio_divergence(c_ratio, n_ratio)
+  testthat::expect_identical(sep_diag$summary$n_shared, 2L)
+  testthat::expect_identical(sep_diag$summary$n_carbon_only, 1L)
+  testthat::expect_identical(sep_diag$summary$n_nitrogen_only, 0L)
+  testthat::expect_identical(sep_diag$summary$n_divergent, 2L)
+  testthat::expect_gt(sep_diag$summary$max_abs_diff, 0)
+  testthat::expect_gt(sep_diag$summary$max_rel_diff, 0)
+
+  # Sharing the carbon ratio onto nitrogen's cells eliminates divergence.
+  shared_n <- dplyr::semi_join(
+    c_ratio,
+    nitrogen_cells,
+    by = c("lon", "lat", "polity_code", "item_prod_code", "year")
+  )
+  sh_diag <- whep::diagnose_regime_ratio_divergence(c_ratio, shared_n)
+  testthat::expect_identical(sh_diag$summary$n_shared, 2L)
+  testthat::expect_identical(sh_diag$summary$n_divergent, 0L)
+  testthat::expect_equal(sh_diag$summary$max_abs_diff, 0)
+})
