@@ -79,7 +79,7 @@
 #   1. rows with no indicator at all (`dropped_indicator_missing`). Head
 #      counts are NOT dropped here: they are recognised by their unit,
 #      given `indicator_used = "head_count"` and a `species_group` from
-#      `livestock_mapping.csv`, and carried (`.shares_species()`). So
+#      `livestock_mapping.csv`, and carried (`whep::assemble_admin_livestock()`). So
 #      `admin-stats-france-livestock` -- 58,740 rows, all head counts --
 #      now contributes 48,060 rows once same-group members are summed.
 #   2. an indicator outside the contract's closed vocabulary.
@@ -124,7 +124,7 @@
 #     production rows against ZERO observational ones in all six
 #     countries. Its only observational rows are 9,807 head counts, which
 #     are shares-only and multi-member, so they are dropped (see
-#     `.shares_sum_species()`). Every surviving `admin-stats-latam` row
+#     `whep::assemble_admin_livestock()`). Every surviving `admin-stats-latam` row
 #     is therefore tagged `"reconstructed"` from the registry baseline
 #     (overridden row-by-row if a future pin carries `lane` or
 #     `treatment_value`).
@@ -217,47 +217,6 @@ ADMIN_SHARES_LEVEL <- 1L
     "yield",
     "head_count"
   )
-}
-
-# A family's live-animal rows carry a FAOSTAT live-animal item code and a
-# head count, and `livestock_mapping.csv` is where the package already maps
-# those codes onto the livestock engine's `species_group`. Read from there,
-# not restated, so a group renamed in the engine's crosswalk cannot leave the
-# pin pointing at a name the engine no longer allocates.
-.shares_species_map <- function() {
-  path <- system.file("extdata", "livestock_mapping.csv", package = "whep")
-  readr::read_csv(
-    path,
-    col_types = readr::cols(.default = readr::col_character()),
-    show_col_types = FALSE
-  ) |>
-    dplyr::distinct(.data$item_code, .data$species_group)
-}
-
-# HEAD COUNTS ARE CARRIED, not dropped. They used to be removed wholesale
-# here, because the contract had no measure for them: 58,740 rows of the
-# France family and 52,806 of the Latin American one. A head row now takes
-# its `species_group` from the item code and measures `head_count`, and its
-# crop key goes empty -- a row names one vocabulary, never both.
-#
-# A head row whose species cannot be named is still dropped, and counted
-# with its codes shown. Nothing is guessed for it: a code the mapping does not
-# carry may be a total over several groups (Australia's 866 "Cattle" is dairy
-# plus non-dairy, so it cannot bind either), a vocabulary the crosswalk does
-# not yet equate (Australia's 1034 "Pigs"), something that is not livestock
-# at all (1181, bees), or a row that ships a name and no code, which only a
-# name join could place.
-.shares_species <- function(rows) {
-  heads <- !is.na(rows$quantity) & rows$quantity == "heads"
-  map <- .shares_species_map()
-  rows$species_group <- NA_character_
-  rows$species_group[heads] <- map$species_group[
-    match(rows$item_code[heads], map$item_code)
-  ]
-  rows$indicator_used[heads] <- "head_count"
-  rows$item_code[heads] <- NA_character_
-  unnamed <- heads & is.na(rows$species_group)
-  list(rows = rows, unnamed = unnamed)
 }
 
 .shares_grains <- function() {
@@ -419,7 +378,18 @@ ADMIN_SHARES_LEVEL <- 1L
 
 # ---- One tier-2/3 family onto the contract ----------------------------
 
-.shares_from_family <- function(rows, alias, tier) {
+.shares_from_family <- function(
+  rows,
+  alias,
+  tier,
+  group_policy = c("sum_group", "keep_item"),
+  multi_member_share_policy = c("drop", "keep_item"),
+  unmapped_code_policy = c(
+    "drop_legacy",
+    "map_pigs_1034",
+    "map_pigs_and_cattle_total"
+  )
+) {
   # WHICH family these rows are is read off their own `source` column and
   # resolved through the registry, on EVERY route. The pin route has just
   # had this proved by `read_admin_family()`; the staged route had not,
@@ -462,6 +432,7 @@ ADMIN_SHARES_LEVEL <- 1L
     source_native_id = as.character(rows$source_native_unit_id),
     source_native_name = as.character(rows$source_native_unit_name),
     item_code = as.character(rows$source_native_item_code),
+    item_name = as.character(.shares_column(rows, "source_native_item_name")),
     quantity = if (rlang::has_name(rows, "quantity")) {
       as.character(rows$quantity)
     } else {
@@ -489,7 +460,10 @@ ADMIN_SHARES_LEVEL <- 1L
       rows_read = lane$rows_read,
       dropped_lane = lane$n,
       lane_examples = lane$lanes
-    )
+    ),
+    group_policy = group_policy,
+    multi_member_share_policy = multi_member_share_policy,
+    unmapped_code_policy = unmapped_code_policy
   )
 }
 
@@ -847,74 +821,34 @@ ADMIN_SHARES_LEVEL <- 1L
   "observed"
 }
 
-# SEVERAL SOURCE SPECIES CAN BE ONE ENGINE GROUP. `sheep_goats` is sheep plus
-# goats, `poultry` is ducks, turkeys and geese, `equines` is horses, asses and
-# mules -- that is how `livestock_mapping.csv` defines the groups the engine
-# allocates, and the engine's national table is aggregated the same way. So a
-# unit-year carrying two members of one group becomes one row of that group.
-#
-# For a VALUE family that is a sum of head counts, and the member rows are
-# counted as merged, not dropped. For a SHARES-ONLY family it is not
-# computable: a unit's share of national ducks plus its share of national
-# turkeys is not its share of national poultry, and the counts that could
-# weight the members are exactly what the consent withholds. Those groups are
-# dropped and counted instead. A group with a single member present is
-# carried as it is, whatever the family ships.
-#
-# Everything but the measures is grouped on, so two members that disagree
-# about anything else (a grain, a version) stay two rows and the pin's
-# duplicate-key check refuses them rather than a sum hiding it.
-.shares_sum_species <- function(rows) {
-  livestock <- !is.na(rows$species_group)
-  if (!any(livestock)) {
-    return(list(rows = rows, merged = 0L, dropped = 0L))
-  }
-  keep <- setdiff(
-    names(rows),
-    c("value", "share", "value_flag", "treatment_value")
-  )
-  lv <- dplyr::mutate(
-    rows[livestock, ],
-    n_members = dplyr::n(),
-    .by = dplyr::all_of(keep)
-  )
-  multi <- lv$n_members > 1L
-  unweighable <- multi & is.na(lv$value)
-  summed <- lv[multi & !unweighable, ] |>
-    dplyr::summarise(
-      value = sum(.data$value),
-      share = NA_real_,
-      value_flag = .shares_join_flags(.data$value_flag),
-      treatment_value = .shares_join_treatment(.data$treatment_value),
-      .by = dplyr::all_of(keep)
-    )
-  single <- lv[!multi, setdiff(names(lv), "n_members")]
-  out <- dplyr::bind_rows(rows[!livestock, ], single, summed)
-  list(
-    rows = out[, names(rows)],
-    merged = sum(multi & !unweighable) - nrow(summed),
-    dropped = sum(unweighable)
-  )
-}
-
 # ---- The filters every source goes through ----------------------------
 
-.shares_common_filters <- function(staged, counts) {
+.shares_common_filters <- function(
+  staged,
+  counts,
+  group_policy = c("sum_group", "keep_item"),
+  multi_member_share_policy = c("drop", "keep_item"),
+  unmapped_code_policy = c(
+    "drop_legacy",
+    "map_pigs_1034",
+    "map_pigs_and_cattle_total"
+  )
+) {
   counts$rows_in <- nrow(staged)
   if (!rlang::has_name(staged, "quantity")) {
     staged$quantity <- NA_character_
   }
-  species <- .shares_species(staged)
-  # The codes were blanked for head rows, so the examples come from the input.
-  counts$species_examples <- .shares_examples(unique(stats::na.omit(
-    staged$item_code[species$unnamed]
-  )))
-  step <- .shares_drop(species$rows, species$unnamed)
-  counts$dropped_headcount <- step$n
-  grouped <- .shares_sum_species(step$rows)
-  step$rows <- grouped$rows
-  counts$merged_species_member <- grouped$merged
-  counts$dropped_species_share <- grouped$dropped
+  livestock <- whep::assemble_admin_livestock(
+    staged,
+    group_policy = group_policy,
+    multi_member_share_policy = multi_member_share_policy,
+    unmapped_code_policy = unmapped_code_policy
+  )
+  counts$species_examples <- .shares_examples(livestock$counts$unmapped_codes)
+  counts$dropped_headcount <- livestock$counts$dropped_unmapped
+  counts$merged_species_member <- livestock$counts$merged_species_member
+  counts$dropped_species_share <- livestock$counts$dropped_species_share
+  step <- list(rows = livestock$rows)
   step <- .shares_drop(step$rows, is.na(step$rows$indicator_used))
   counts$dropped_indicator_missing <- step$n
   step <- .shares_drop(
@@ -957,7 +891,11 @@ ADMIN_SHARES_LEVEL <- 1L
   )
   counts$rows_treatment_na <- sum(is.na(step$rows$treatment_value))
   .shares_check_counts(counts)
-  list(rows = .shares_contract(step$rows), counts = counts)
+  list(
+    rows = .shares_contract(step$rows),
+    counts = counts,
+    livestock_diagnostics = livestock$diagnostics
+  )
 }
 
 # Every row read is either kept or counted in exactly one drop. Asserting
@@ -1033,13 +971,30 @@ ADMIN_SHARES_LEVEL <- 1L
 assemble_admin_shares <- function(
   sources = NULL,
   staging_dir = ADMIN_SHARES_STAGING_DIR,
-  manifest_path = ADMIN_SHARES_MANIFEST_PATH
+  manifest_path = ADMIN_SHARES_MANIFEST_PATH,
+  group_policy = c("sum_group", "keep_item"),
+  multi_member_share_policy = c("drop", "keep_item"),
+  unmapped_code_policy = c(
+    "drop_legacy",
+    "map_pigs_1034",
+    "map_pigs_and_cattle_total"
+  )
 ) {
+  group_policy <- rlang::arg_match(group_policy)
+  multi_member_share_policy <- rlang::arg_match(multi_member_share_policy)
+  unmapped_code_policy <- rlang::arg_match(unmapped_code_policy)
   manifest <- .shares_read_manifest(manifest_path)
   families <- .shares_families() |>
     rlang::set_names() |>
     purrr::map(\(alias) {
-      .shares_one_family(alias, staging_dir, manifest)
+      .shares_one_family(
+        alias,
+        staging_dir,
+        manifest,
+        group_policy = group_policy,
+        multi_member_share_policy = multi_member_share_policy,
+        unmapped_code_policy = unmapped_code_policy
+      )
     })
   tier1 <- .shares_tier1_sources(sources)
   built <- c(families, tier1)
@@ -1047,6 +1002,16 @@ assemble_admin_shares <- function(
     purrr::map(\(one) one$rows) |>
     purrr::compact() |>
     purrr::list_rbind()
+  diags <- built |>
+    purrr::map(\(one) one$livestock_diagnostics) |>
+    purrr::compact()
+  livestock_diagnostics <- if (length(diags) == 0L) {
+    whep::diagnose_admin_livestock_drops(
+      tibble::tibble(item_code = character(), quantity = character())
+    )
+  } else {
+    purrr::list_rbind(diags)
+  }
   list(
     rows = rows,
     report = built |>
@@ -1056,11 +1021,23 @@ assemble_admin_shares <- function(
       purrr::keep(\(one) !is.null(one$excluded)) |>
       purrr::map(\(one) one$excluded) |>
       purrr::list_rbind(),
-    foreign_staged = .shares_foreign_staged(staging_dir)
+    foreign_staged = .shares_foreign_staged(staging_dir),
+    livestock_diagnostics = livestock_diagnostics
   )
 }
 
-.shares_one_family <- function(alias, staging_dir, manifest) {
+.shares_one_family <- function(
+  alias,
+  staging_dir,
+  manifest,
+  group_policy = c("sum_group", "keep_item"),
+  multi_member_share_policy = c("drop", "keep_item"),
+  unmapped_code_policy = c(
+    "drop_legacy",
+    "map_pigs_1034",
+    "map_pigs_and_cattle_total"
+  )
+) {
   granted <- alias %in% manifest$alias
   input <- if (granted) {
     .shares_family_input(alias, staging_dir)
@@ -1079,16 +1056,25 @@ assemble_admin_shares <- function(
         } else {
           "absent from the consent manifest (T23)"
         }
-      )
+      ),
+      livestock_diagnostics = NULL
     ))
   }
   tier <- as.integer(manifest$tier[match(alias, manifest$alias)])
-  built <- .shares_from_family(input$rows, alias, tier)
+  built <- .shares_from_family(
+    input$rows,
+    alias,
+    tier,
+    group_policy = group_policy,
+    multi_member_share_policy = multi_member_share_policy,
+    unmapped_code_policy = unmapped_code_policy
+  )
   built$counts$route <- input$route
   list(
     rows = built$rows,
     counts = built$counts,
-    excluded = .shares_zero_row_note(alias, built$rows, built$counts)
+    excluded = .shares_zero_row_note(alias, built$rows, built$counts),
+    livestock_diagnostics = built$livestock_diagnostics
   )
 }
 
@@ -1303,9 +1289,23 @@ prepare_admin_shares_pin <- function(
   sources = NULL,
   staging_dir = ADMIN_SHARES_STAGING_DIR,
   manifest_path = ADMIN_SHARES_MANIFEST_PATH,
-  stage = TRUE
+  stage = TRUE,
+  group_policy = c("sum_group", "keep_item"),
+  multi_member_share_policy = c("drop", "keep_item"),
+  unmapped_code_policy = c(
+    "drop_legacy",
+    "map_pigs_1034",
+    "map_pigs_and_cattle_total"
+  )
 ) {
-  assembled <- assemble_admin_shares(sources, staging_dir, manifest_path)
+  assembled <- assemble_admin_shares(
+    sources,
+    staging_dir,
+    manifest_path,
+    group_policy = group_policy,
+    multi_member_share_policy = multi_member_share_policy,
+    unmapped_code_policy = unmapped_code_policy
+  )
   rows <- assembled$rows
   if (nrow(rows) == 0) {
     cli::cli_abort(c(
