@@ -280,3 +280,176 @@ test_that("historical trade pins match documented frozen versions (#1329)", {
   )
   expect_identical(hist_pins$access, c("public", "public"))
 })
+
+test_that("integer values work cleanly without crash or truncation", {
+  dt_int <- data.table::data.table(
+    year = c(
+      1900L,
+      1901L,
+      1910L,
+      1911L,
+      1912L,
+      1900L,
+      1901L,
+      1910L,
+      1911L,
+      1912L
+    ),
+    iso3c = c(rep("USA", 5L), rep("GBR", 5L)),
+    item_code_trade = 767L,
+    element = c(rep("export", 5L), rep("import", 5L)),
+    value = c(
+      2000L,
+      20005L,
+      2000L,
+      2200L,
+      21005L,
+      2500L,
+      2500L,
+      2500L,
+      2500L,
+      2500L
+    ),
+    world_max = 9000L
+  )
+
+  cls <- whep:::.classify_hist_trade_scale(dt_int)
+  expect_identical(
+    cls[iso3c == "USA" & year %in% c(1901L, 1912L), hist_trade_class],
+    c("x10", "x10")
+  )
+  cor <- testthat::expect_no_warning(whep:::.correct_hist_trade_scale(cls))
+  expect_equal(
+    cor[iso3c == "USA" & year == 1901L, value],
+    2000.5
+  )
+  lg <- whep:::.hist_trade_scale_log(cls, "correct")
+  expect_equal(lg$value_used, c(2000.5, 2100.5))
+})
+
+test_that(".hist_trade_mirror sums duplicate own rows per reporter", {
+  dt_dup <- data.table::data.table(
+    year = c(1901L, 1901L, 1901L, 1901L),
+    iso3c = c("USA", "USA", "USA", "GBR"),
+    item_code_trade = 767L,
+    element = c("export", "import", "import", "import"),
+    value = c(500, 100, 200, 50),
+    world_max = 9000
+  )
+  expect_equal(whep:::.hist_trade_mirror(dt_dup), c(50, 0, 0, 500))
+})
+
+test_that("NA values stay unflagged and pre-existing flagged column survives", {
+  dt_na <- data.table::data.table(
+    year = c(1900L, 1901L, 1900L, 1901L),
+    iso3c = c("USA", "USA", "GBR", "GBR"),
+    item_code_trade = 767L,
+    element = c("export", "export", "import", "import"),
+    value = c(2000, NA_real_, 2500, 2500),
+    world_max = 9000,
+    flagged = c("keep1", "keep2", "keep3", "keep4")
+  )
+  cls <- whep:::.classify_hist_trade_scale(dt_na)
+  expect_true(all(is.na(cls$hist_trade_class)))
+  expect_identical(cls$flagged, dt_na$flagged)
+  cor <- whep:::.correct_hist_trade_scale(cls)
+  expect_identical(nrow(cor), 4L)
+})
+
+test_that("negative unflagged values emit no NaNs warning", {
+  dt_neg <- data.table::data.table(
+    year = c(1900L, 1901L, 1900L, 1901L),
+    iso3c = c("USA", "USA", "GBR", "GBR"),
+    item_code_trade = 767L,
+    element = c("export", "export", "import", "import"),
+    value = c(2000, -5, 2500, 2500),
+    world_max = 9000
+  )
+  cls <- testthat::expect_no_warning(whep:::.classify_hist_trade_scale(dt_neg))
+  expect_true(all(is.na(cls$hist_trade_class)))
+})
+
+test_that("NA or unknown keys never cross-match in mirror or neighbour", {
+  dt_el <- data.table::data.table(
+    year = c(1901L, 1901L),
+    iso3c = c("USA", "GBR"),
+    item_code_trade = 767L,
+    element = c("other", NA_character_),
+    value = c(100, 500),
+    world_max = 9000
+  )
+  expect_equal(whep:::.hist_trade_mirror(dt_el), c(0, 0))
+
+  dt_na_yr <- data.table::data.table(
+    year = c(NA_integer_, NA_integer_),
+    iso3c = c("USA", "GBR"),
+    item_code_trade = 767L,
+    element = c("export", "import"),
+    value = c(2000, 2500),
+    world_max = 9000
+  )
+  expect_equal(whep:::.hist_trade_mirror(dt_na_yr), c(0, 0))
+
+  dt_na_iso <- data.table::data.table(
+    year = c(1900L, 1901L, 1900L, 1901L),
+    iso3c = c(NA_character_, NA_character_, "GBR", "GBR"),
+    item_code_trade = 767L,
+    element = c("export", "export", "import", "import"),
+    value = c(2000, 20000, 2500, 2500),
+    world_max = 9000
+  )
+  cls_iso <- whep:::.classify_hist_trade_scale(dt_na_iso)
+  expect_true(all(is.na(cls_iso$neighbour[is.na(cls_iso$iso3c)])))
+  expect_false(identical(cls_iso$hist_trade_class[2L], "x10"))
+})
+
+test_that("hist_trade_scale handles tibbles, restricted access, method", {
+  tbl_in <- tibble::tibble(
+    year = c(1900L, 1901L, 1900L, 1901L),
+    iso3c = c("USA", "USA", "GBR", "GBR"),
+    item_code_trade = 767L,
+    element = c("export", "export", "import", "import"),
+    value = c(2000, 20000, 2500, 2500),
+    world_max = 9000
+  ) |>
+    whep::whep_carry_access(tibble::tibble(data_access = "restricted"))
+
+  cls_tbl <- tibble::as_tibble(whep:::.classify_hist_trade_scale(tbl_in)) |>
+    whep::whep_carry_access(tbl_in)
+  cor_from_tbl <- whep:::.correct_hist_trade_scale(cls_tbl)
+  log_from_tbl <- whep:::.hist_trade_scale_log(cls_tbl, "correct")
+
+  expect_identical(whep::whep_data_access(cor_from_tbl), "restricted")
+  expect_identical(whep::whep_data_access(log_from_tbl), "restricted")
+  expect_equal(cor_from_tbl[iso3c == "USA" & year == 1901L, value], 2000)
+
+  expect_error(
+    whep:::.hist_trade_scale_log(cls_tbl, "bogus"),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.hist_trade_scale_action("x10", "bogus"),
+    class = "rlang_error"
+  )
+})
+
+test_that(".inform_hist_trade_correct handles grouped_df and cli glue", {
+  lg_grp <- tibble::tibble(
+    hist_trade_scale_action = "divided_by_10",
+    value_published = 1e6
+  ) |>
+    dplyr::group_by(.data$hist_trade_scale_action)
+  expect_message(
+    whep:::.inform_hist_trade_correct(lg_grp),
+    class = "whep_hist_trade_correct"
+  )
+
+  lg_glue <- tibble::tibble(
+    hist_trade_scale_action = "{stop('boom')}",
+    value_published = 1e6
+  )
+  expect_message(
+    whep:::.inform_hist_trade_correct(lg_glue),
+    class = "whep_hist_trade_correct"
+  )
+})
