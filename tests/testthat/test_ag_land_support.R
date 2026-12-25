@@ -406,6 +406,7 @@ testthat::test_that("build_ag_land_support is silent on an in-span polity", {
 }
 
 testthat::test_that("build_ag_land_support runs pure polity_code with exact parity", {
+  testthat::skip_if_not_installed("pointblank")
   testthat::with_mocked_bindings(
     {
       for (grass_src in c("gridded_pasture", "luh2", "none")) {

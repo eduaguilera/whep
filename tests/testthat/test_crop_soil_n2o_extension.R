@@ -36,6 +36,7 @@
 }
 
 testthat::test_that("crop/soil N2O example has expected structure", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::build_crop_soil_n2o_extension(example = TRUE)
 
   pointblank::expect_col_exists(

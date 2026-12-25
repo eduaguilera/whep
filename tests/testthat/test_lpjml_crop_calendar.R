@@ -46,6 +46,7 @@ testthat::test_that("the example fixture is a usable monthly cover", {
 })
 
 testthat::test_that("a run with no calendar is named, not guessed", {
+  testthat::skip_if_not_installed("ncdf4")
   dir <- withr::local_tempdir()
   testthat::expect_error(
     whep::read_lpjml_crop_cover(run_dir = dir),

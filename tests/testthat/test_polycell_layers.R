@@ -163,6 +163,7 @@ testthat::test_that("sampling at given cells returns those cells", {
 })
 
 testthat::test_that("a directory with no GLWD raster says how to fetch one", {
+  testthat::skip_if_not_installed("terra")
   testthat::expect_error(
     whep::glwd_water_fraction(withr::local_tempdir()),
     "download_hydrology"

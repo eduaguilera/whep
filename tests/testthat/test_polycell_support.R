@@ -241,6 +241,7 @@ pcs_s2_refuses <- function(geometries) {
 
 testthat::test_that("build_polycell_support returns the polycell grain", {
   testthat::skip_if_not_installed("sf")
+  testthat::skip_if_not_installed("pointblank")
 
   result <- whep::build_polycell_support(
     years = 2015L,
@@ -2182,6 +2183,7 @@ testthat::test_that("an unreadable clip piece is measured, never dropped", {
 
 testthat::test_that("inland water never goes negative on a full ice cover", {
   testthat::skip_if_not_installed("sf")
+  testthat::skip_if_not_installed("pointblank")
 
   # T-A3's contract asserts `inland_water_ha >= 0`. Ice and water are two
   # independent intersections, so on a polycell the ice covers completely the

@@ -136,6 +136,7 @@ testthat::test_that("value allocation falls back to mass when a price is missing
 # build_io_model --------------------------------------------------------
 
 testthat::test_that("build_io_model handles 2-country 2-item example", {
+  testthat::skip_if_not_installed("pointblank")
   f <- io_two_country_fixture()
   result <- build_io_model(f$su, f$btd, f$cbs)
 
@@ -187,6 +188,7 @@ testthat::test_that("z has no negative values", {
 })
 
 testthat::test_that("labels have correct dimensions", {
+  testthat::skip_if_not_installed("pointblank")
   f <- io_two_country_fixture()
   result <- build_io_model(f$su, f$btd, f$cbs)
   labels <- result$labels[[1]]
@@ -210,6 +212,7 @@ testthat::test_that("labels have correct dimensions", {
 })
 
 testthat::test_that("build_io_model returns fd_labels with correct shape", {
+  testthat::skip_if_not_installed("pointblank")
   f <- io_two_country_fixture()
   result <- build_io_model(f$su, f$btd, f$cbs)
   fd_labs <- result$fd_labels[[1]]
@@ -708,6 +711,7 @@ io_three_polity_fixture <- function() {
 }
 
 testthat::test_that("build_io_model supports polity_code primary key with no area_code", {
+  testthat::skip_if_not_installed("pointblank")
   f <- io_three_polity_fixture()
   io <- whep::build_io_model(f$su, f$btd_long, f$cbs)
 

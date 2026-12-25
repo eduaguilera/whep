@@ -199,6 +199,7 @@ testthat::test_that("data$fp_flows injects pre-traced flows", {
 })
 
 testthat::test_that("the example fixture returns fp_all and fp_food", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_sjos_n_footprint(example = TRUE)
   testthat::expect_named(out, c("fp_all", "fp_food"))
   testthat::expect_equal(sum(out$fp_all$impact_u), 175)
