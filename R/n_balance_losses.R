@@ -105,13 +105,23 @@ calculate_nh3 <- function(x, method = "manner", example = FALSE) {
 #'   0.016 for synthetic fertiliser and 0.006 for every other N input in wet
 #'   climates, 0.005 for all N inputs in dry climates. Stamped
 #'   `"ipcc2019_wet_dry"`.
-#' * `EF1FR` (same table): 0.004, the aggregated flooded-rice factor, on
-#'   every rice row in both moisture and both water regimes. No drainage
-#'   layer exists for its continuous-flooding (0.003) versus drained (0.005)
-#'   split, and upland rice, which the table prices with `EF1`, has no layer
-#'   of its own either. Rice rows are those whose `item_cbs_code` is the CBS
-#'   item of a production item classed `Crop_irrig == "Rice"` in
-#'   [items_prod_full] (2807, rice and products). Stamped `"ipcc2019_ef1fr"`.
+#' * `EF1FR` (same table): 0.004, the aggregated flooded-rice factor. Under the
+#'   default `rice_ef_regime = "all_flooded"`, every non-excreta rice row takes
+#'   `EF1FR` in both moisture and both water regimes, stamped
+#'   `"ipcc2019_ef1fr"`. No drainage layer exists for its continuous-flooding
+#'   (0.003) versus drained (0.005) split, and no WHEP layer separates flooded
+#'   rainfed lowland rice from non-flooded upland rice (nor does LPJmL's
+#'   rainfed rice stand, which applies paddy water to every rainfed rice cell).
+#'   Footnote 7 of Table 11.1 (Updated), p. 11.13 states: "The EF1 should be
+#'   used for upland rice." Opting into `rice_ef_regime = "irrigated_flooded"`
+#'   keeps `EF1FR` on irrigated rice (`water_regime == "irrigated"`, stamped
+#'   `"ipcc2019_ef1fr"`) and prices rainfed rice (`water_regime == "rainfed"`)
+#'   with `EF1` (0.016 wet synthetic, 0.006 wet other N, 0.005 dry), stamped
+#'   `"ipcc2019_ef1_rainfed_rice"`. Because rainfed lowland rice is flooded
+#'   too, `"irrigated_flooded"` is an upper-bound sensitivity for the upland
+#'   rice rule rather than an exact upland split (whep#1534). Rice rows are
+#'   those whose `item_cbs_code` is the CBS item of a production item classed
+#'   `Crop_irrig == "Rice"` in [items_prod_full] (2807, rice and products).
 #' * `EF3PRP` (same table) on excreta deposited by grazing animals, as the
 #'   N-weighted blend `excreta_cpp_share * EF3PRP,CPP + (1 -
 #'   excreta_cpp_share) * EF3PRP,SO`, with `EF3PRP,CPP` 0.006 wet and 0.002
@@ -146,14 +156,24 @@ calculate_nh3 <- function(x, method = "manner", example = FALSE) {
 #' `"aguilera_fallback_applied_manure"`.
 #' `"ipcc2006"` uses the [n2o_efs_ipcc2006]
 #' table (IPCC 2006 Tier 1 defaults, flat 0.010 except flooded rice 0.003),
-#' keyed like `"aguilera"` on `(irrig_type, climate)` with no `mf`.
+#' keyed like `"aguilera"` on `(irrig_type, climate)` with no `mf`. Under
+#' `rice_ef_regime = "irrigated_flooded"`, rainfed `"Flooded"` rows take
+#' `EF1` (0.010) instead of `EF1FR` (0.003) and are stamped
+#' `"ipcc2006_ef1_rainfed_rice"`.
 #'
 #' @details
 #' `method = "ipcc2019"` aborts when `moisture_regime` is absent
 #' (`whep_missing_moisture_regime`), missing on any row
 #' (`whep_moisture_regime_na`, naming the count) or neither `"wet"` nor
 #' `"dry"` (`whep_moisture_regime_value`): which class a row belongs to is
-#' decided where the drivers are built, not here. An excreta row carrying N
+#' decided where the drivers are built, not here. Under
+#' `rice_ef_regime = "irrigated_flooded"`, non-excreta rice rows (under
+#' `"ipcc2019"`) or `"Flooded"` rows (under `"ipcc2006"`) require
+#' `water_regime` (`"rainfed"` or `"irrigated"`): an absent column aborts
+#' (`whep_missing_water_regime`, also `whep_absent_input`), as does a missing
+#' or unknown value on any such row (`whep_water_regime_value`).
+#' `rice_ef_regime` does not apply to `"ipcc2019_atl_med"` or `"aguilera"`.
+#' An excreta row carrying N
 #' without an `excreta_cpp_share` aborts (`whep_excreta_share_missing`), as
 #' does a share outside 0 to 1 (`whep_excreta_share_invalid`) and a share on
 #' a species-labelled row that contradicts its label
@@ -176,42 +196,56 @@ calculate_nh3 <- function(x, method = "manner", example = FALSE) {
 #'   `fert_type` (`"Synthetic"`, `"Solid"`, `"Liquid"`, `"Human"`,
 #'   `"Recycling"`, `"SOM"` or an excreta label: `"Excreta"`,
 #'   `"Excreta_cattle_monog"`, `"Excreta_other"`), `item_cbs_code` and
-#'   `moisture_regime`, plus `excreta_cpp_share` on `"Excreta"` rows.
+#'   `moisture_regime`, plus `excreta_cpp_share` on `"Excreta"` rows and
+#'   `water_regime` (`"rainfed"` or `"irrigated"`) on rice rows when
+#'   `rice_ef_regime = "irrigated_flooded"`.
 #'   `"ipcc2019_atl_med"` requires `climate`. `"aguilera"` and `"ipcc2006"`
-#'   require `climate` and `irrig_type`, and aguilera `fert_type` (and
-#'   `excreta_cpp_share` on `"Excreta"` rows).
+#'   require `climate` and `irrig_type`, aguilera requires `fert_type` (and
+#'   `excreta_cpp_share` on `"Excreta"` rows), and `"ipcc2006"` requires
+#'   `water_regime` on `"Flooded"` rows when
+#'   `rice_ef_regime = "irrigated_flooded"`.
 #' @param method `"ipcc2019"` (default, IPCC 2019 Tier 1 wet/dry),
 #'   `"ipcc2019_atl_med"` (IPCC 2019 Tier 1 on ATL/MED), `"aguilera"`
 #'   (Mediterranean-calibrated) or `"ipcc2006"` (IPCC 2006 Tier 1).
+#' @param rice_ef_regime Which rice rows take the flooded-rice factor `EF1FR`
+#'   under `"ipcc2019"` and `"ipcc2006"`: `"all_flooded"` (default, every
+#'   non-excreta rice row) or `"irrigated_flooded"` (irrigated rice keeps
+#'   `EF1FR` while rainfed rice takes `EF1`, an upper-bound sensitivity for
+#'   IPCC 2019 Table 11.1 footnote 7; requires `water_regime` on rice rows).
 #' @param example If `TRUE`, return a small fixture instead of computing
 #'   from `x`. Defaults to `FALSE`.
 #' @return `x` with `n2o_direct_n_t` and `method_soil_n2o` appended.
 #'   `method_soil_n2o` names the factor each row took: the method name, or
 #'   for `"ipcc2019"` one of `"ipcc2019_wet_dry"`, `"ipcc2019_ef1fr"`,
-#'   `"ipcc2019_ef3prp_blend"`, `"ipcc2019_fallback_applied_manure"`, and for
-#'   `"aguilera"` `"aguilera_excreta_blend"` on blended excreta rows and
+#'   `"ipcc2019_ef1_rainfed_rice"`, `"ipcc2019_ef3prp_blend"`,
+#'   `"ipcc2019_fallback_applied_manure"`, for `"ipcc2006"` `"ipcc2006"` or
+#'   `"ipcc2006_ef1_rainfed_rice"`, and for `"aguilera"`
+#'   `"aguilera_excreta_blend"` on blended excreta rows and
 #'   `"aguilera_fallback_applied_manure"` on fallback-labelled ones.
 #' @source IPCC (2019) 2019 Refinement to the 2006 IPCC Guidelines for
 #'   National Greenhouse Gas Inventories, Vol 4, Ch 11, Table 11.1
-#'   (Updated), p. 11.13.
+#'   (Updated), p. 11.13 (including footnote 7: "The EF1 should be used for
+#'   upland rice.").
 #' @export
 #' @examples
 #' calculate_soil_n2o(example = TRUE)
 calculate_soil_n2o <- function(
   x,
   method = c("ipcc2019", "ipcc2019_atl_med", "aguilera", "ipcc2006"),
+  rice_ef_regime = c("all_flooded", "irrigated_flooded"),
   example = FALSE
 ) {
   method <- rlang::arg_match(method)
+  rice_ef_regime <- rlang::arg_match(rice_ef_regime)
   if (isTRUE(example)) {
     return(.example_soil_n2o())
   }
   switch(
     method,
-    ipcc2019 = .soil_n2o_ipcc2019(x),
+    ipcc2019 = .soil_n2o_ipcc2019(x, rice_ef_regime),
     ipcc2019_atl_med = .soil_n2o_ipcc2019_atl_med(x),
     aguilera = .soil_n2o_aguilera(x),
-    ipcc2006 = .soil_n2o_ipcc2006(x)
+    ipcc2006 = .soil_n2o_ipcc2006(x, rice_ef_regime)
   )
 }
 
@@ -1101,12 +1135,13 @@ calculate_indirect_n2o_nh3 <- function(
 
 # ipcc2019: the IPCC 2019 Tier 1 wet/dry factors of Table 11.1 (Updated),
 # p. 11.13, read from ipcc_2019_soil_n_ef. Excreta deposited by grazing
-# animals take the EF3PRP blend of their species share, every other input on
-# a rice item takes EF1FR, and the rest take EF1 split by moisture regime
+# animals take the EF3PRP blend of their species share, flooded rice rows
+# take EF1FR (all rice under "all_flooded", irrigated rice only under
+# "irrigated_flooded"), and the rest take EF1 split by moisture regime
 # (and, in wet climates, synthetic versus other N). Excreta labelled so only
 # as the fallback of a manure-type split is collected manure applied to the
 # land, so it is priced as applied manure, an "other" N input.
-.soil_n2o_ipcc2019 <- function(x) {
+.soil_n2o_ipcc2019 <- function(x, rice_ef_regime = "all_flooded") {
   .n_check_moisture_regime(x)
   .soil_n2o_check_ipcc2019_cols(x)
   fert_type <- .human_legacy_fert_type(x$fert_type)
@@ -1114,11 +1149,13 @@ calculate_indirect_n2o_nh3 <- function(
   fallback <- .n_excreta_fallback(x, fert_type)
   excreta <- fert_type %in% .n_excreta_fert_types() & !fallback
   rice <- !excreta & x$item_cbs_code %in% .n_rice_item_cbs_codes()
+  flooded_rice <- .soil_n2o_flooded_rice(x, rice, rice_ef_regime)
+  rainfed_rice <- rice & !flooded_rice
   share <- .n_excreta_share(x, excreta, fert_type)
   wet <- x$moisture_regime == "wet"
   ef <- dplyr::case_when(
     excreta ~ .soil_n2o_ef3prp(share, wet),
-    rice ~ .ipcc2019_soil_ef("EF1FR", "aggregated"),
+    flooded_rice ~ .ipcc2019_soil_ef("EF1FR", "aggregated"),
     wet & fert_type == "Synthetic" ~ .ipcc2019_soil_ef("EF1", "synthetic_wet"),
     wet ~ .ipcc2019_soil_ef("EF1", "other_wet"),
     .default = .ipcc2019_soil_ef("EF1", "all_dry")
@@ -1126,7 +1163,8 @@ calculate_indirect_n2o_nh3 <- function(
   method <- dplyr::case_when(
     fallback ~ "ipcc2019_fallback_applied_manure",
     excreta ~ "ipcc2019_ef3prp_blend",
-    rice ~ "ipcc2019_ef1fr",
+    flooded_rice ~ "ipcc2019_ef1fr",
+    rainfed_rice ~ "ipcc2019_ef1_rainfed_rice",
     .default = "ipcc2019_wet_dry"
   )
   x |>
@@ -1134,6 +1172,42 @@ calculate_indirect_n2o_nh3 <- function(
       n2o_direct_n_t = .data$n_input_t * .env$ef,
       method_soil_n2o = .env$method
     )
+}
+
+# TRUE on rice rows priced with EF1FR. Under "all_flooded" every flagged rice
+# row takes EF1FR. Under "irrigated_flooded" only irrigated rice takes EF1FR
+# and rainfed rice falls back to EF1 (an upper-bound sensitivity for IPCC
+# 2019 Vol 4 Ch 11 Table 11.1 footnote 7, "The EF1 should be used for upland
+# rice", because rainfed lowland rice is flooded too; whep#1534).
+.soil_n2o_flooded_rice <- function(x, rice, rice_ef_regime) {
+  if (rice_ef_regime == "all_flooded" || !any(rice)) {
+    return(rice)
+  }
+  if (!rlang::has_name(x, "water_regime")) {
+    cli::cli_abort(
+      c(
+        "{.arg x} has {sum(rice)} rice row{?s} but no {.field water_regime}.",
+        i = "{.code rice_ef_regime = \"irrigated_flooded\"} keeps EF1FR on
+             irrigated rice and prices rainfed rice with EF1; build the
+             balance at grid resolution with the rainfed/irrigated split, or
+             supply {.field water_regime}."
+      ),
+      class = c("whep_missing_water_regime", "whep_absent_input")
+    )
+  }
+  regime <- x$water_regime
+  bad <- rice & !regime %in% c("rainfed", "irrigated")
+  if (any(bad)) {
+    cli::cli_abort(
+      c(
+        "{sum(bad)} rice row{?s} of {.arg x} {?has/have} no valid
+         {.field water_regime}: {.val {unique(regime[bad])}}.",
+        i = "Expected {.val rainfed} or {.val irrigated}."
+      ),
+      class = "whep_water_regime_value"
+    )
+  }
+  rice & regime == "irrigated"
 }
 
 # The N-weighted EF3PRP of a row whose share `share` of excreta N comes from
@@ -1211,10 +1285,15 @@ calculate_indirect_n2o_nh3 <- function(
 }
 
 # ipcc2006: flat IPCC 2006 Tier 1 defaults, keyed like aguilera but with no
-# mf multiplier.
-.soil_n2o_ipcc2006 <- function(x) {
-  ef <- x |>
-    dplyr::select("irrig_type", "climate") |>
+# mf multiplier. Under rice_ef_regime = "irrigated_flooded", rainfed Flooded
+# rows look up Rainfed (0.010) instead of Flooded (0.003).
+.soil_n2o_ipcc2006 <- function(x, rice_ef_regime = "all_flooded") {
+  keys <- dplyr::select(x, "irrig_type", "climate")
+  flooded <- keys$irrig_type %in% "Flooded"
+  flooded_kept <- .soil_n2o_flooded_rice(x, flooded, rice_ef_regime)
+  reclassified <- flooded & !flooded_kept
+  keys$irrig_type <- dplyr::if_else(reclassified, "Rainfed", keys$irrig_type)
+  ef <- keys |>
     dplyr::left_join(whep::n2o_efs_ipcc2006, by = c("irrig_type", "climate")) |>
     dplyr::pull("ef")
   if (anyNA(ef)) {
@@ -1226,7 +1305,11 @@ calculate_indirect_n2o_nh3 <- function(
   x |>
     dplyr::mutate(
       n2o_direct_n_t = .data$n_input_t * .env$ef,
-      method_soil_n2o = "ipcc2006"
+      method_soil_n2o = dplyr::if_else(
+        .env$reclassified,
+        "ipcc2006_ef1_rainfed_rice",
+        "ipcc2006"
+      )
     )
 }
 
