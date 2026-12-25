@@ -322,3 +322,211 @@ testthat::test_that("landuse_floor = 'hectare' drops a sub-hectare band", {
   testthat::expect_false("cell_area_ha" %in% names(written))
   testthat::expect_equal(sum(written$value), 0.4 + 1e-7 + 1e-45)
 })
+
+# ---- mechanical invariant & edge-case regressions ---------------------------
+
+testthat::test_that("restricted provenance survives flooring on dt and tbl", {
+  lu_dt <- whep::whep_carry_access(
+    data.table::copy(.lu_cells_ha())[, data_access := "restricted"]
+  )[, data_access := NULL]
+  lu_tbl <- whep::whep_carry_access(
+    tibble::as_tibble(.lu_cells_ha()) |>
+      dplyr::mutate(data_access = "restricted")
+  ) |>
+    dplyr::select(-data_access)
+
+  for (inp in list(lu_dt, lu_tbl)) {
+    for (m in c("float32_resolution", "denormal", "hectare", "none")) {
+      out <- whep:::.floor_landuse_fractions(inp, method = m)
+      testthat::expect_s3_class(out, "whep_restricted_dt")
+      testthat::expect_s3_class(out, "data.table")
+      testthat::expect_identical(whep::whep_data_access(out), "restricted")
+      agg <- dplyr::summarise(tibble::as_tibble(out), s = sum(value))
+      testthat::expect_identical(whep::whep_data_access(agg), "restricted")
+    }
+    empty_out <- whep:::.floor_landuse_fractions(inp[0L, ])
+    testthat::expect_s3_class(empty_out, "whep_restricted_dt")
+    testthat::expect_identical(whep::whep_data_access(empty_out), "restricted")
+  }
+
+  # All-denormal input reduced to 0 rows still keeps restricted provenance.
+  denorm_dt <- whep::whep_carry_access(
+    data.table::data.table(
+      year = 2000L,
+      row = 1L,
+      col = 1L,
+      value = c(1e-40, 2e-40),
+      data_access = "restricted"
+    )
+  )[, data_access := NULL]
+  out_den <- whep:::.floor_landuse_fractions(denorm_dt)
+  testthat::expect_identical(nrow(out_den), 0L)
+  testthat::expect_s3_class(out_den, "whep_restricted_dt")
+  testthat::expect_identical(whep::whep_data_access(out_den), "restricted")
+})
+
+testthat::test_that("caller columns named like internal scratch cols survive", {
+  lu <- data.table::copy(.lu_cells())
+  lu[, `:=`(
+    cell_total_ = paste0("ct_", seq_len(.N)),
+    keep_ = seq_len(.N) * 10L,
+    kept_total_ = seq_len(.N) / 2
+  )]
+  orig_names <- names(lu)
+  out <- whep:::.floor_landuse_fractions(lu)
+
+  testthat::expect_identical(names(out), orig_names)
+  testthat::expect_identical(out$cell_total_, c("ct_1", "ct_2", "ct_6", "ct_7"))
+  testthat::expect_identical(out$keep_, c(10L, 20L, 60L, 70L))
+  testthat::expect_identical(out$kept_total_, c(0.5, 1, 3, 3.5))
+
+  # Even when a colliding column is itself in cell_cols.
+  lu_key <- data.table::data.table(
+    keep_ = c(1L, 1L),
+    pft = c(1L, 2L),
+    value = c(0.5, 1e-12)
+  )
+  out_key <- whep:::.floor_landuse_fractions(lu_key, cell_cols = "keep_")
+  testthat::expect_identical(names(out_key), c("keep_", "pft", "value"))
+  testthat::expect_identical(out_key$keep_, 1L)
+  testthat::expect_equal(out_key$value, 0.5 + 1e-12)
+})
+
+testthat::test_that("non-df, non-numeric, and bad cell_cols inputs abort", {
+  testthat::expect_error(
+    whep:::.floor_landuse_fractions(NULL),
+    class = "whep_landuse_floor_columns"
+  )
+  testthat::expect_error(
+    whep:::.floor_landuse_fractions(list(year = 2000L, value = 0.5)),
+    class = "whep_landuse_floor_columns"
+  )
+
+  # Logical and 0-row character value columns must not slip through.
+  lu_lgl <- data.table::data.table(
+    year = 2000L,
+    row = 1L,
+    col = 1L,
+    value = c(TRUE, FALSE)
+  )
+  testthat::expect_error(
+    whep:::.floor_landuse_fractions(lu_lgl),
+    class = "whep_landuse_floor_values"
+  )
+  lu_chr0 <- data.table::data.table(
+    year = integer(),
+    row = integer(),
+    col = integer(),
+    value = character()
+  )
+  testthat::expect_error(
+    whep:::.floor_landuse_fractions(lu_chr0),
+    class = "whep_landuse_floor_values"
+  )
+
+  # Logical and 0-row character cell_area_ha under hectare method.
+  lu_ha_lgl <- data.table::copy(.lu_cells())[, cell_area_ha := TRUE]
+  testthat::expect_error(
+    whep:::.floor_landuse_fractions(lu_ha_lgl, method = "hectare"),
+    class = "whep_landuse_floor_values"
+  )
+  lu_ha_chr0 <- data.table::data.table(
+    year = integer(),
+    row = integer(),
+    col = integer(),
+    value = double(),
+    cell_area_ha = character()
+  )
+  testthat::expect_error(
+    whep:::.floor_landuse_fractions(lu_ha_chr0, method = "hectare"),
+    class = "whep_landuse_floor_values"
+  )
+
+  # Inf / NaN / bad min_ha values.
+  testthat::expect_error(
+    whep:::.floor_landuse_fractions(.lu_cells()[1L, value := Inf]),
+    class = "whep_landuse_floor_values"
+  )
+  testthat::expect_error(
+    whep:::.floor_landuse_fractions(.lu_cells()[1L, value := NaN]),
+    class = "whep_landuse_floor_values"
+  )
+  testthat::expect_error(
+    whep:::.floor_landuse_fractions(
+      .lu_cells_ha(),
+      method = "hectare",
+      min_ha = Inf
+    ),
+    class = "whep_landuse_floor_values"
+  )
+  testthat::expect_error(
+    whep:::.floor_landuse_fractions(
+      .lu_cells_ha(),
+      method = "hectare",
+      min_ha = c(1, 2)
+    ),
+    class = "whep_landuse_floor_values"
+  )
+
+  # Invalid cell_cols specifications.
+  lu <- .lu_cells_ha()
+  for (bad_cols in list(
+    character(0),
+    NULL,
+    NA_character_,
+    123,
+    c("row", "row"),
+    "value"
+  )) {
+    testthat::expect_error(
+      whep:::.floor_landuse_fractions(lu, cell_cols = bad_cols),
+      class = "whep_landuse_floor_columns"
+    )
+  }
+  testthat::expect_error(
+    whep:::.floor_landuse_fractions(
+      lu,
+      method = "hectare",
+      cell_cols = c("year", "cell_area_ha")
+    ),
+    class = "whep_landuse_floor_columns"
+  )
+})
+
+testthat::test_that("tibble inputs return data.table and inputs are unmutated", {
+  tbl0 <- tibble::as_tibble(.lu_cells())[0L, ]
+  testthat::expect_true(data.table::is.data.table(
+    whep:::.floor_landuse_fractions(tbl0)
+  ))
+  tbl1 <- tibble::as_tibble(.lu_cells())
+  testthat::expect_true(data.table::is.data.table(
+    whep:::.floor_landuse_fractions(tbl1, method = "none")
+  ))
+
+  # Mutating the returned data.table from method = "none" must not alias lu.
+  lu <- .lu_cells()
+  orig_val <- lu$value[1L]
+  out_none <- whep:::.floor_landuse_fractions(lu, method = "none")
+  out_none[1L, value := 999]
+  testthat::expect_identical(lu$value[1L], orig_val)
+
+  # Integer value and cell_area_ha promote cleanly without overflow or warning.
+  lu_int <- data.table::data.table(
+    year = 2000L,
+    pft = 1:3,
+    row = 1L,
+    col = 1L,
+    value = c(2L, 2L, 1L),
+    cell_area_ha = c(1000000000L, 1000000000L, 1000000000L)
+  )
+  out_int <- testthat::expect_no_warning(
+    whep:::.floor_landuse_fractions(
+      lu_int,
+      method = "hectare",
+      min_ha = 1.5e9
+    )
+  )
+  testthat::expect_identical(typeof(out_int$value), "double")
+  testthat::expect_equal(out_int$value, c(2.5, 2.5))
+  testthat::expect_equal(sum(out_int$value), 5)
+})

@@ -50,11 +50,24 @@ read_lpjml_natural_cover <- function(
   first_year = NULL,
   example = FALSE
 ) {
-  if (isTRUE(example)) {
+  if (!rlang::is_bool(example)) {
+    cli::cli_abort("{.arg example} must be {.code TRUE} or {.code FALSE}.")
+  }
+  if (example) {
     return(.example_lpjml_natural_cover())
+  }
+  if (!is.null(run_dir) && (!is.character(run_dir) || length(run_dir) != 1L)) {
+    cli::cli_abort(
+      "{.arg run_dir} must be {.code NULL} or a single directory path."
+    )
   }
   rlang::check_installed("ncdf4")
   path <- file.path(.resolve_run_dir(run_dir), "fpc.nc")
+  if (dir.exists(path)) {
+    cli::cli_abort(
+      "LPJmL foliar-cover path is a directory, not a file: {.file {path}}."
+    )
+  }
   if (!file.exists(path)) {
     cli::cli_abort(c(
       "LPJmL foliar-cover file not found: {.file {path}}.",
@@ -62,8 +75,33 @@ read_lpjml_natural_cover <- function(
     ))
   }
   nc <- ncdf4::nc_open(path)
-  on.exit(ncdf4::nc_close(nc))
+  on.exit(ncdf4::nc_close(nc), add = TRUE)
   .fpc_natural_cover(nc, years, first_year)
+}
+
+# Empty 5-column schema returned when no years or cells survive slicing.
+.fpc_empty_tbl <- function() {
+  tibble::tibble(
+    lon = double(),
+    lat = double(),
+    year = integer(),
+    natural_stand_frac = double(),
+    natural_cover = double()
+  )
+}
+
+# Validate a scalar finite integer argument (e.g., first_year or steps).
+.fpc_validate_int_scalar <- function(x, arg, min_val = NULL) {
+  bad <- !is.numeric(x) ||
+    length(x) != 1L ||
+    !is.finite(x) ||
+    x != trunc(x) ||
+    abs(x) > .Machine$integer.max ||
+    (!is.null(min_val) && x < min_val)
+  if (bad) {
+    cli::cli_abort("{.arg {arg}} must be a single finite integer.")
+  }
+  as.integer(x)
 }
 
 # Band 1 is the stand fraction and bands 2..n the PFTs within it. Summing
@@ -71,6 +109,20 @@ read_lpjml_natural_cover <- function(
 # a cover fraction. Coexisting PFTs can push the sum marginally above 1, so it
 # is capped.
 .fpc_natural_cover <- function(nc, years, first_year) {
+  if (!is.null(first_year)) {
+    first_year <- .fpc_validate_int_scalar(first_year, "first_year")
+  }
+  miss_dims <- setdiff(c("lon", "lat", "time"), names(nc$dim))
+  if (length(miss_dims) > 0L) {
+    cli::cli_abort(
+      "LPJmL {.file fpc.nc} is missing dimension{?s} {.field {miss_dims}}."
+    )
+  }
+  if (!"NamePFT" %in% names(nc$var)) {
+    cli::cli_abort(
+      "LPJmL {.file fpc.nc} is missing the {.field NamePFT} band-name variable."
+    )
+  }
   first_year <- .lpjml_resolve_first_year(nc, first_year, "fpc.nc")
   bands <- as.character(ncdf4::ncvar_get(nc, "NamePFT"))
   if (length(bands) < 2L) {
@@ -78,35 +130,53 @@ read_lpjml_natural_cover <- function(
       "{.val fpc} needs a stand-fraction band plus at least one PFT band."
     )
   }
-  lon <- ncdf4::ncvar_get(nc, "lon")
-  lat <- ncdf4::ncvar_get(nc, "lat")
+  lon <- as.numeric(ncdf4::ncvar_get(nc, "lon"))
+  lat <- as.numeric(ncdf4::ncvar_get(nc, "lat"))
   # Captured before the tibble: inside it, `length(lon)` would resolve to the
   # lon COLUMN already defined, not the axis, expanding the grid to 55 million
   # rows.
   nlon <- length(lon)
   nlat <- length(lat)
+  nband <- length(bands)
   var <- setdiff(
     names(nc$var),
     c("lon_bnds", "lat_bnds", "time_bnds", "NamePFT")
   )
+  if (length(var) == 0L) {
+    cli::cli_abort("LPJmL foliar-cover file holds no data variable.")
+  }
   var <- var[which.max(purrr::map_int(var, \(v) length(nc$var[[v]]$size)))]
+  vsize <- nc$var[[var]]$size
+  if (
+    length(vsize) != 4L ||
+      !identical(as.integer(vsize[seq_len(3L)]), c(nlon, nlat, nband))
+  ) {
+    cli::cli_abort(
+      "Variable {.val {var}} in {.file fpc.nc} has unexpected dimensions."
+    )
+  }
   steps <- nc$dim$time$len
   keep <- .fpc_year_index(years, first_year, steps)
+  if (length(keep) == 0L || nlon == 0L || nlat == 0L) {
+    return(.fpc_empty_tbl())
+  }
   purrr::list_rbind(purrr::map(keep, \(i) {
-    a <- ncdf4::ncvar_get(
+    raw <- ncdf4::ncvar_get(
       nc,
       var,
-      start = c(1, 1, 1, i),
-      count = c(nlon, nlat, length(bands), 1)
+      start = c(1L, 1L, 1L, i),
+      count = c(nlon, nlat, nband, 1L),
+      collapse_degen = FALSE
     )
+    a <- array(raw, dim = c(nlon, nlat, nband))
     tibble::tibble(
       lon = rep(lon, times = nlat),
       lat = rep(lat, each = nlon),
       year = first_year + i - 1L,
-      natural_stand_frac = as.vector(a[,, 1L]),
-      natural_cover = as.vector(
-        pmin(apply(a[,, -1L, drop = FALSE], c(1, 2), sum), 1)
-      )
+      natural_stand_frac = as.double(as.vector(a[,, 1L])),
+      natural_cover = as.double(as.vector(
+        pmin(apply(a[,, -1L, drop = FALSE], c(1L, 2L), sum), 1)
+      ))
     ) |>
       dplyr::filter(is.finite(.data$natural_cover))
   }))
@@ -115,11 +185,23 @@ read_lpjml_natural_cover <- function(
 # Time indices for the requested years, refusing a year the file cannot hold
 # rather than reading whatever sits at that offset.
 .fpc_year_index <- function(years, first_year, steps) {
+  first_year <- .fpc_validate_int_scalar(first_year, "first_year")
+  steps <- .fpc_validate_int_scalar(steps, "steps", min_val = 0L)
   if (is.null(years)) {
     return(seq_len(steps))
   }
-  idx <- as.integer(years) - first_year + 1L
-  bad <- years[idx < 1L | idx > steps]
+  bad_y <- !is.numeric(years) ||
+    any(!is.finite(years)) ||
+    any(years != trunc(years)) ||
+    any(abs(years) > .Machine$integer.max)
+  if (bad_y) {
+    cli::cli_abort(
+      "{.arg years} must be {.code NULL} or finite integer calendar years."
+    )
+  }
+  yrs <- unique(as.integer(years))
+  idx <- yrs - first_year + 1L
+  bad <- yrs[idx < 1L | idx > steps]
   if (length(bad) > 0L) {
     cli::cli_abort(c(
       "Year{?s} {.val {bad}} {?is/are} outside the file's coverage.",
