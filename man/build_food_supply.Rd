@@ -9,6 +9,7 @@ build_food_supply(
   data = list(),
   protein_basis = c("edible_portion", "whole_commodity", "product_nitrogen"),
   basket = c("fao_composition", "representative_species"),
+  non_fbs = c("keep", "exclude"),
   example = FALSE
 )
 }
@@ -21,9 +22,17 @@ the FBS pins).}
 \item{data}{Named list of injected inputs. For \code{"whep_native"}:
 \code{cbs_food} (\code{year}, \code{polity_code}, \code{item_cbs_code}, \code{food_t}; legacy
 \code{area_code} is resolved at Boundary 1 via \code{.ensure_polity_key()}) and
-\code{population} (\code{year}, \code{polity_code}, \code{population}) are required, and
+\code{population} (\code{year}, \code{polity_code}, \code{population}) are required,
 \code{biomass_coefs} / \code{items_full} override the packaged
-\code{whep::biomass_coefs} / \code{whep::items_full}. For \code{"faostat_fbs"}:
+\code{whep::biomass_coefs} / \code{whep::items_full}, and optional \code{fbs_coverage}
+supplies the \verb{(year, polity_code)} pairs backed by a FAOSTAT Food Balance
+Sheet (legacy \code{area_code} is resolved year-aware at Boundary 1; an
+optional logical \code{has_fbs} column restricts coverage to \code{TRUE} rows, and
+any \verb{(year, polity_code)} table such as \code{\link[=read_fbs_population]{read_fbs_population()}} or
+\code{build_food_supply(method = "faostat_fbs")} works directly). When
+\code{fbs_coverage} is supplied, every polity-year is stamped \code{"fbs_anchored"}
+or \code{"whep_assembled"} in \code{food_balance_source}; when absent, it is stamped
+\code{"unknown"} (#1563). For \code{"faostat_fbs"}:
 \code{fbs_supply} (\code{year}, \code{polity_code}, \code{protein_g_cap_day},
 \code{energy_kcal_cap_day}, \code{population}) is returned on native \code{polity_code} if
 supplied; otherwise \code{fbs_old} and/or \code{fbs_new}, the raw pins in their own
@@ -48,14 +57,27 @@ per species by world production (today FBS 2551 \verb{Nuts and products});
 \code{"representative_species"} uses the one \code{biomass_coefs} row that
 \link{items_full} bridges the item to.}
 
+\item{non_fbs}{Treatment of \code{"whep_native"} polity-years with no FAOSTAT
+Food Balance Sheet behind their commodity balance (#1563): \code{"keep"}
+(default) retains every polity-year with its \code{food_balance_source} and
+\code{food_item_count} stamps, leaving every numeric output unchanged;
+\code{"exclude"} drops \code{"whep_assembled"} polity-years and keeps only
+\code{"fbs_anchored"} ones, aborting with class
+\code{whep_food_missing_fbs_coverage} if \code{data$fbs_coverage} was not supplied
+so the filter never silently becomes a no-op. Ignored for \code{"faostat_fbs"},
+where every row is \code{"fbs_anchored"}.}
+
 \item{example}{If \code{TRUE}, return a small fixture instead of computing.
 Defaults to \code{FALSE}.}
 }
 \value{
 A tibble keyed by \code{year}, \code{polity_code} with \code{protein_g_cap_day},
-\code{energy_kcal_cap_day}, \code{population}, \code{method_food_supply},
-\code{method_protein_basis} and \code{method_basket} (both \code{NA} for
-\code{"faostat_fbs"}), plus the polity columns below.
+\code{energy_kcal_cap_day}, \code{population}, \code{food_item_count} (integer count of
+distinct matched food items with positive \code{food_t} for \code{"whep_native"},
+\code{NA_integer_} for \code{"faostat_fbs"}), \code{food_balance_source}
+(\code{"fbs_anchored"}, \code{"whep_assembled"}, or \code{"unknown"}),
+\code{method_food_supply}, \code{method_protein_basis} and \code{method_basket} (both
+\code{NA} for \code{"faostat_fbs"}), plus the polity columns below.
 }
 \description{
 Assembles per-capita protein and dietary-energy supply, the state variable

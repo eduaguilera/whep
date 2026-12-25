@@ -84,3 +84,16 @@ testthat::test_that(".sjr_reconcile_band, .sjr_band_table, and .sjr_add_populati
     class = "whep_sjr_unreconciled"
   )
 })
+
+testthat::test_that(".sjr_fbs_coverage filters year-aware polity_code coverage offline (#1563)", {
+  cov <- tibble::tribble(
+    ~year, ~polity_code,
+    2010L, "ARM-1991-2025",
+    2015L, "AFG-1919-2025"
+  )
+  out_2015 <- whep:::.sjr_fbs_coverage(2015L, fbs_coverage = cov)
+  testthat::expect_equal(out_2015$year, 2015L)
+  testthat::expect_equal(out_2015$polity_code, "AFG-1919-2025")
+  out_1950 <- whep:::.sjr_fbs_coverage(1950L, fbs_coverage = cov)
+  testthat::expect_equal(nrow(out_1950), 0L)
+})

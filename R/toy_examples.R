@@ -1566,13 +1566,17 @@
 # energy coalesce from edible to whole product.
 .example_build_food_supply <- function() {
   tibble::tribble(
-    ~year, ~polity_code,    ~protein_g_cap_day, ~energy_kcal_cap_day, ~population,
+    ~year, ~polity_code,    ~protein_g_cap_day, ~energy_kcal_cap_day,
+    ~population, ~food_item_count, ~food_balance_source,
     ~method_food_supply, ~method_protein_basis, ~method_basket,
-    2010L, "AUS-1901-2025", 42.4643835616,      1204.850834228,       10000,
+    2010L, "AUS-1901-2025", 42.4643835616,      1204.850834228,
+    10000,       2L,               "unknown",
     "whep_native",       "edible_portion",      "fao_composition",
-    2010L, "CMR-1961-2025", 26.0273972603,      681.002645433,        5000,
+    2010L, "CMR-1961-2025", 26.0273972603,      681.002645433,
+    5000,        1L,               "unknown",
     "whep_native",       "edible_portion",      "fao_composition",
-    2011L, "AUS-1901-2025", 34.4134434596,      969.375937598,        10200,
+    2011L, "AUS-1901-2025", 34.4134434596,      969.375937598,
+    10200,       2L,               "unknown",
     "whep_native",       "edible_portion",      "fao_composition"
   ) |>
     .add_reporting_polity_columns()
