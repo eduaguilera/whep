@@ -1542,10 +1542,10 @@ testthat::test_that("shipped polities excludes dead rows and ships renames", {
   testthat::skip_if_not_installed("sf")
   p <- sf::st_drop_geometry(whep::polities)
   testthat::expect_false(any(p$wiki_status %in% c("retired", "superseded")))
-  testthat::expect_equal(nrow(p), 1481L)
+  testthat::expect_equal(nrow(p), 1482L)
   testthat::expect_identical(
     attr(whep::polities, "upstream_identity_sha256"),
-    "b6f45fcd64c405eded0b24b8b878048936bf15a0988d3143875de8eeadd218fe"
+    "5145cb464e2dfedd5539758b33a64728081f5bf8fae12797c39ee246920ffd89"
   )
   # Schema v3 geodesic WGS84 polygon area contract (whep-polities #600 / #755).
   has_geom <- p$has_geometry
@@ -1666,7 +1666,6 @@ testthat::test_that("shipped polities carries e106d404 enclaves, topology fixes,
     ) %in%
       edge_keys
   ))
-  testthat::expect_equal(nrow(whep::polity_label_item_corrections), 138L)
 })
 
 testthat::test_that("shipped polities carries 0d8dbab7 batch-4 polities, edges, and aliases", {
@@ -1713,7 +1712,6 @@ testthat::test_that("shipped polities carries 0d8dbab7 batch-4 polities, edges, 
   )
 
   edges <- whep::polity_containment
-  testthat::expect_equal(nrow(edges), 1781L)
   edge_keys <- paste(edges$member_code, edges$container_code, sep = "->")
   testthat::expect_true(all(
     c(
@@ -1745,7 +1743,6 @@ testthat::test_that("shipped polities carries 0d8dbab7 batch-4 polities, edges, 
   ))
 
   aliases <- whep::polity_label_aliases
-  testthat::expect_equal(nrow(aliases), 3505L)
   alias_keys <- paste(
     aliases$source,
     aliases$source_label,
@@ -1765,6 +1762,117 @@ testthat::test_that("shipped polities carries 0d8dbab7 batch-4 polities, edges, 
     ) %in%
       alias_keys
   ))
+})
+
+testthat::test_that("shipped polities carries 91448e13 Saint Helena scope, edges, and corrections", {
+  testthat::skip_if_not_installed("sf")
+  shn_asc <- whep::polities |>
+    sf::st_drop_geometry() |>
+    dplyr::filter(.data$polity_code == "SHN-ASC-1922-2025")
+  testthat::expect_equal(nrow(shn_asc), 1L)
+  testthat::expect_true(shn_asc$has_geometry)
+  testthat::expect_identical(shn_asc$polity_type, "territory")
+  testthat::expect_equal(
+    as.numeric(shn_asc$polygon_area_km2),
+    222.32,
+    tolerance = 1e-6
+  )
+  testthat::expect_equal(
+    shn_asc$computed_polygon_area_km2,
+    222.32,
+    tolerance = 1e-6
+  )
+
+  edges <- whep::polity_containment
+  testthat::expect_equal(nrow(edges), 1782L)
+  edge_keys <- paste(
+    edges$member_code,
+    edges$container_code,
+    edges$start_year,
+    edges$end_year,
+    sep = "|"
+  )
+  testthat::expect_true(all(
+    c(
+      "SHN-1834-2025|SHN-ASC-1922-2025|1922|2025",
+      "ASC-1815-2025|SHN-ASC-1922-2025|1922|2025",
+      "SHN-ASC-1922-2025|SHN-RA-1938-2025|1938|2025"
+    ) %in%
+      edge_keys
+  ))
+  pair_keys <- paste(edges$member_code, edges$container_code, sep = "->")
+  testthat::expect_false(any(
+    c(
+      "SHN-1834-2025->SHN-RA-1938-2025",
+      "ASC-1815-2025->SHN-RA-1938-2025"
+    ) %in%
+      pair_keys
+  ))
+
+  aliases <- whep::polity_label_aliases
+  testthat::expect_equal(nrow(aliases), 3506L)
+  alias_keys <- paste(
+    aliases$source,
+    aliases$source_label,
+    aliases$polity_code,
+    sep = "|"
+  )
+  testthat::expect_true(all(
+    c(
+      "fao1952|St Helena & Dependencies|SHN-ASC-1922-2025",
+      "fao1952|St Helena, Ascension, Tristan da Cunha|SHN-RA-1938-2025",
+      "fao1952|st helena|SHN-1834-2025"
+    ) %in%
+      alias_keys
+  ))
+  testthat::expect_false(
+    "fao1952|St Helena & Dependencies|SHN-1834-2025" %in% alias_keys
+  )
+
+  corr <- whep::polity_label_item_corrections
+  testthat::expect_equal(nrow(corr), 142L)
+  shn_items <- c(
+    "use total",
+    "use land",
+    "use agricultural area arable land orchards",
+    "use builton wasteland"
+  )
+  shn_corr <- corr |>
+    dplyr::filter(
+      .data$source == "fao1952",
+      .data$source_label == "St Helena",
+      .data$year_start == 1946L,
+      .data$year_end == 1946L
+    )
+  testthat::expect_setequal(shn_corr$item, shn_items)
+  testthat::expect_true(all(shn_corr$polity_code == "SHN-RA-1938-2025"))
+
+  testthat::expect_identical(
+    whep::resolve_polity_label(
+      c("St Helena & Dependencies", "St Helena & Dependencies"),
+      source = "fao1952",
+      year = c(1937L, 1951L)
+    ),
+    c("SHN-ASC-1922-2025", "SHN-ASC-1922-2025")
+  )
+  testthat::expect_identical(
+    whep::resolve_polity_label(
+      rep("St Helena", length(shn_items)),
+      source = "fao1952",
+      year = rep(1946L, length(shn_items)),
+      item = shn_items
+    ),
+    rep("SHN-RA-1938-2025", length(shn_items))
+  )
+  testthat::expect_identical(
+    whep::resolve_polity_label(
+      "St Helena",
+      source = "fao1952",
+      year = 1946L,
+      item = "cattle"
+    ),
+    "SHN-1834-2025"
+  )
 })
 
 # Canonical region-attribute lookup parity (whep#1674) -----------------------

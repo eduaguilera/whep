@@ -101,7 +101,13 @@ a dual-regime cell-crop-year has no matching ratio in \code{data$regime_ratio}
 own densities on both parts and stamps \code{method_regime_split = "no_ratio"}.
 \code{"abort"} aborts loudly (\code{whep_regime_ratio_uncovered}) naming the
 uncovered \verb{(polity_code, item_prod_code, year, lon, lat)} keys. Ignored
-when \code{regime = "area_split"} or \code{method = "none"}.
+when \code{regime = "area_split"} or \code{method = "none"}. \code{residue_anchor}: how
+sugar cane (\code{156}) and oil palm fruit (\code{254}) residues are priced in both
+the default \code{\link[=build_soil_carbon_inputs]{build_soil_carbon_inputs()}} build and the regime split's
+per-part residue and root re-evaluation: \code{"ensemble"} (default, keeps the
+existing ensemble unchanged) or \code{"cbs_anchored"} (uses the
+commodity-balance field-measurement anchors of \code{\link[=get_primary_residues]{get_primary_residues()}};
+whep#1653). Recorded on cropland rows in \code{method_residue_anchor}.
 
 \strong{Inputs the default needs.} Unless \code{data$regime_ratio} and
 \code{data$regime_production} are supplied, \code{"yield_split"} builds the ratio
@@ -234,10 +240,10 @@ data. Defaults to \code{FALSE}.}
 A tibble keyed by \verb{(lon, lat, area_code, year, land_use)} at \code{"grid"}
 resolution (or \verb{(area_code, year, land_use)} at \code{"polity"}), with
 \code{c_input_mgc_ha_yr}, \code{humified_fraction}, \code{method_c_input}, and
-\code{method_unspatialized}, \code{method_input_cn}, \code{method_crop_weights} and
-\code{method_manure_placement} (all \code{NA} on the grassland and natural
-classes, which are neither spatialized from polity-crop totals nor
-collapsed from crops), for \code{land_use} in
+\code{method_unspatialized}, \code{method_input_cn}, \code{method_crop_weights},
+\code{method_manure_placement} and \code{method_residue_anchor} (all \code{NA} on the
+grassland and natural classes, which are neither spatialized from
+polity-crop totals nor collapsed from crops), for \code{land_use} in
 \code{"cropland"}, \code{"grassland"} and \code{"natural"}, plus the polity columns
 below. Cropland groups also carry the regime split, \code{NA} on the single
 \code{"cropland"} class and on grassland and natural:
