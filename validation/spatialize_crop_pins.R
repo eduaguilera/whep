@@ -37,15 +37,36 @@
 #
 # Exits non-zero when any check fails, printing every table either way.
 
-devtools::load_all(".", quiet = TRUE)
+if (sys.nframe() == 0L) {
+  devtools::load_all(".", quiet = TRUE)
+}
 
-years <- as.integer(strsplit(Sys.getenv("VAL_SCP_YEARS", "2010,2020"), ",")[[
-  1
-]])
-tolerance <- as.numeric(Sys.getenv("VAL_SCP_TOLERANCE", "1e-6"))
-candidate_dir <- Sys.getenv("VAL_SCP_DIR", "")
+.scp_parse_config <- function(years_raw, tol_raw) {
+  tokens <- trimws(strsplit(years_raw, ",")[[1L]])
+  years <- suppressWarnings(as.integer(tokens))
+  nums <- suppressWarnings(as.numeric(tokens))
+  if (
+    length(years) == 0L ||
+      anyNA(years) ||
+      any(!is.finite(nums)) ||
+      any(nums != years)
+  ) {
+    cli::cli_abort(
+      "{.envvar VAL_SCP_YEARS} must be a non-empty comma-separated list of
+       integers, got {.val {years_raw}}."
+    )
+  }
+  tol <- suppressWarnings(as.numeric(tol_raw))
+  if (length(tol) != 1L || !is.finite(tol) || tol < 0) {
+    cli::cli_abort(
+      "{.envvar VAL_SCP_TOLERANCE} must be a finite non-negative number, got
+       {.val {tol_raw}}."
+    )
+  }
+  list(years = sort(unique(years)), tolerance = tol)
+}
 
-.read_candidate <- function(file_name, alias) {
+.scp_read_candidate <- function(file_name, alias, candidate_dir = "") {
   if (nzchar(candidate_dir)) {
     cli::cli_alert_info("Reading {.path {file.path(candidate_dir, file_name)}}")
     return(nanoparquet::read_parquet(file.path(candidate_dir, file_name)))
@@ -54,137 +75,204 @@ candidate_dir <- Sys.getenv("VAL_SCP_DIR", "")
   whep_read_file(alias)
 }
 
-mapping <- readr::read_csv(
-  system.file("extdata", "cft_mapping.csv", package = "whep"),
-  show_col_types = FALSE
-)
-
-production <- build_primary_production(
-  start_year = min(years),
-  end_year = max(years)
-) |>
-  dplyr::filter(
-    .data$unit == "ha",
-    .data$year %in% years,
-    .data$value > 0,
-    as.integer(.data$item_prod_code) %in% mapping$item_prod_code
-  ) |>
-  dplyr::summarise(
-    production_ha = sum(.data$value),
-    .by = c("year", "item_prod_code")
-  ) |>
-  dplyr::mutate(item_prod_code = as.integer(.data$item_prod_code))
-
-country_areas <- .read_candidate(
-  "country_areas.parquet",
-  "spatialize-country-areas"
-) |>
-  tibble::as_tibble() |>
-  dplyr::mutate(item_prod_code = as.integer(.data$item_prod_code))
-crop_patterns <- .read_candidate(
-  "crop_patterns.parquet",
-  "spatialize-crop-patterns"
-)
-multicropping <- .read_candidate(
-  "multicropping.parquet",
-  "spatialize-multicropping"
-)
-
-# Checks 1 and 2: per-code world area, pin against production.
-pin_items <- country_areas |>
-  dplyr::filter(.data$year %in% years) |>
-  dplyr::summarise(
-    pin_ha = sum(.data$harvested_area_ha),
-    .by = c("year", "item_prod_code")
-  )
-items <- dplyr::full_join(
+.scp_evaluate <- function(
   production,
-  pin_items,
-  by = c("year", "item_prod_code")
-) |>
-  dplyr::mutate(relative_difference = .data$pin_ha / .data$production_ha - 1)
-
-missing_codes <- dplyr::filter(items, is.na(.data$pin_ha))
-extra_codes <- dplyr::filter(items, is.na(.data$production_ha))
-off_codes <- dplyr::filter(
-  items,
-  !is.na(.data$relative_difference),
-  abs(.data$relative_difference) > tolerance
-)
-
-world <- items |>
-  dplyr::summarise(
-    production_mha = sum(.data$production_ha, na.rm = TRUE) / 1e6,
-    pin_mha = sum(.data$pin_ha, na.rm = TRUE) / 1e6,
-    .by = "year"
+  country_areas,
+  crop_patterns,
+  multicropping,
+  rastered,
+  years,
+  tolerance
+) {
+  if (length(tolerance) != 1L || !is.finite(tolerance) || tolerance < 0) {
+    cli::cli_abort("Tolerance must be a finite non-negative number.")
+  }
+  pin_items <- country_areas |>
+    dplyr::filter(.data$year %in% years) |>
+    dplyr::summarise(
+      pin_ha = sum(.data$harvested_area_ha),
+      .by = c("year", "item_prod_code")
+    )
+  items <- dplyr::full_join(
+    production,
+    pin_items,
+    by = c("year", "item_prod_code")
   ) |>
-  dplyr::left_join(
-    country_areas |>
-      dplyr::filter(.data$year %in% years) |>
-      dplyr::summarise(
-        pin_irrigated_mha = sum(.data$irrigated_area_ha) / 1e6,
-        .by = "year"
-      ),
-    by = "year"
-  )
-cli::cli_h2("World harvested area, mapped codes")
-print(as.data.frame(world), digits = 10)
+    dplyr::mutate(
+      relative_difference = dplyr::if_else(
+        !is.na(.data$production_ha) & .data$production_ha > 0,
+        .data$pin_ha / .data$production_ha - 1,
+        NA_real_
+      )
+    )
 
-cli::cli_h2("Mapped codes production carries that the pin lacks")
-print(as.data.frame(missing_codes), digits = 10)
-cli::cli_h2("Codes in the pin that production does not carry")
-print(as.data.frame(extra_codes), digits = 10)
-cli::cli_h2("Codes whose world area differs from production")
-print(as.data.frame(off_codes), digits = 10)
-
-# Check 3: a pattern for every code the areas carry.
-patterned <- crop_patterns |>
-  dplyr::filter(.data$harvest_fraction > 0) |>
-  dplyr::distinct(.data$item_prod_code) |>
-  dplyr::pull() |>
-  as.integer()
-rastered <- readr::read_csv(
-  system.file("extdata", "earthstat_mapping.csv", package = "whep"),
-  show_col_types = FALSE
-) |>
-  dplyr::filter(!is.na(.data$item_prod_code)) |>
-  dplyr::pull("item_prod_code") |>
-  as.integer()
-no_pattern <- pin_items |>
-  dplyr::filter(!.data$item_prod_code %in% patterned)
-unpatterned <- dplyr::filter(no_pattern, .data$item_prod_code %in% rastered)
-cli::cli_h2("Codes with an EarthStat raster but no crop pattern")
-print(as.data.frame(unpatterned), digits = 10)
-cli::cli_h2("Codes with no EarthStat raster at all (not failed)")
-print(
-  as.data.frame(dplyr::filter(no_pattern, !.data$item_prod_code %in% rastered)),
-  digits = 10
-)
-
-# Check 4: irrigation is present and bounded.
-bad_irrigation <- country_areas |>
-  dplyr::filter(
-    is.na(.data$irrigated_area_ha) |
-      .data$irrigated_area_ha > .data$harvested_area_ha * (1 + 1e-9)
+  missing_codes <- dplyr::filter(items, is.na(.data$pin_ha))
+  extra_codes <- dplyr::filter(items, is.na(.data$production_ha))
+  off_codes <- dplyr::filter(
+    items,
+    !is.na(.data$production_ha),
+    !is.na(.data$pin_ha),
+    !is.finite(.data$relative_difference) |
+      abs(.data$relative_difference) > tolerance
   )
 
-# Check 5: multicropping spans the same years.
-mc_gap <- setdiff(unique(country_areas$year), unique(multicropping$year))
+  patterned <- crop_patterns |>
+    dplyr::filter(.data$harvest_fraction > 0) |>
+    dplyr::distinct(.data$item_prod_code) |>
+    dplyr::pull() |>
+    as.integer()
+  no_pattern <- pin_items |>
+    dplyr::filter(!.data$item_prod_code %in% patterned)
+  unpatterned <- dplyr::filter(no_pattern, .data$item_prod_code %in% rastered)
 
-failures <- c(
-  missing = nrow(missing_codes),
-  extra = nrow(extra_codes),
-  off = nrow(off_codes),
-  unpatterned = nrow(unpatterned),
-  bad_irrigation = nrow(bad_irrigation),
-  multicropping_years = length(mc_gap)
-)
-cli::cli_h2("Summary")
-print(failures)
-if (any(failures > 0L)) {
-  cli::cli_abort(
-    "Spatialize crop pins fail {sum(failures > 0L)} of
-     {length(failures)} checks: {.val {names(failures)[failures > 0L]}}."
+  bad_irrigation <- country_areas |>
+    dplyr::filter(
+      !is.finite(.data$irrigated_area_ha) |
+        !is.finite(.data$harvested_area_ha) |
+        .data$irrigated_area_ha < 0 |
+        .data$harvested_area_ha < 0 |
+        .data$irrigated_area_ha > .data$harvested_area_ha * (1 + 1e-9)
+    )
+
+  mc_gap <- setdiff(unique(country_areas$year), unique(multicropping$year))
+
+  failures <- c(
+    empty = as.integer(nrow(items) == 0L || nrow(country_areas) == 0L),
+    missing = nrow(missing_codes),
+    extra = nrow(extra_codes),
+    off = nrow(off_codes),
+    unpatterned = nrow(unpatterned),
+    bad_irrigation = nrow(bad_irrigation),
+    multicropping_years = length(mc_gap)
+  )
+
+  list(
+    items = items,
+    missing_codes = missing_codes,
+    extra_codes = extra_codes,
+    off_codes = off_codes,
+    no_pattern = no_pattern,
+    unpatterned = unpatterned,
+    bad_irrigation = bad_irrigation,
+    mc_gap = mc_gap,
+    failures = failures
   )
 }
-cli::cli_alert_success("All spatialize crop-pin checks pass.")
+
+.scp_main <- function() {
+  cfg <- .scp_parse_config(
+    Sys.getenv("VAL_SCP_YEARS", "2010,2020"),
+    Sys.getenv("VAL_SCP_TOLERANCE", "1e-6")
+  )
+  years <- cfg$years
+  tolerance <- cfg$tolerance
+  candidate_dir <- Sys.getenv("VAL_SCP_DIR", "")
+
+  mapping <- readr::read_csv(
+    system.file("extdata", "cft_mapping.csv", package = "whep"),
+    show_col_types = FALSE
+  )
+
+  production <- build_primary_production(
+    start_year = min(years),
+    end_year = max(years)
+  ) |>
+    dplyr::filter(
+      .data$unit == "ha",
+      .data$year %in% years,
+      .data$value > 0,
+      as.integer(.data$item_prod_code) %in% mapping$item_prod_code
+    ) |>
+    dplyr::summarise(
+      production_ha = sum(.data$value),
+      .by = c("year", "item_prod_code")
+    ) |>
+    dplyr::mutate(item_prod_code = as.integer(.data$item_prod_code))
+
+  country_areas <- .scp_read_candidate(
+    "country_areas.parquet",
+    "spatialize-country-areas",
+    candidate_dir = candidate_dir
+  ) |>
+    tibble::as_tibble() |>
+    dplyr::mutate(item_prod_code = as.integer(.data$item_prod_code))
+  crop_patterns <- .scp_read_candidate(
+    "crop_patterns.parquet",
+    "spatialize-crop-patterns",
+    candidate_dir = candidate_dir
+  )
+  multicropping <- .scp_read_candidate(
+    "multicropping.parquet",
+    "spatialize-multicropping",
+    candidate_dir = candidate_dir
+  )
+  rastered <- readr::read_csv(
+    system.file("extdata", "earthstat_mapping.csv", package = "whep"),
+    show_col_types = FALSE
+  ) |>
+    dplyr::filter(!is.na(.data$item_prod_code)) |>
+    dplyr::pull("item_prod_code") |>
+    as.integer()
+
+  res <- .scp_evaluate(
+    production,
+    country_areas,
+    crop_patterns,
+    multicropping,
+    rastered,
+    years,
+    tolerance
+  )
+
+  world <- res$items |>
+    dplyr::summarise(
+      production_mha = sum(.data$production_ha, na.rm = TRUE) / 1e6,
+      pin_mha = sum(.data$pin_ha, na.rm = TRUE) / 1e6,
+      .by = "year"
+    ) |>
+    dplyr::left_join(
+      country_areas |>
+        dplyr::filter(.data$year %in% years) |>
+        dplyr::summarise(
+          pin_irrigated_mha = sum(.data$irrigated_area_ha) / 1e6,
+          .by = "year"
+        ),
+      by = "year"
+    )
+  cli::cli_h2("World harvested area, mapped codes")
+  print(as.data.frame(world), digits = 10)
+
+  cli::cli_h2("Mapped codes production carries that the pin lacks")
+  print(as.data.frame(res$missing_codes), digits = 10)
+  cli::cli_h2("Codes in the pin that production does not carry")
+  print(as.data.frame(res$extra_codes), digits = 10)
+  cli::cli_h2("Codes whose world area differs from production")
+  print(as.data.frame(res$off_codes), digits = 10)
+
+  cli::cli_h2("Codes with an EarthStat raster but no crop pattern")
+  print(as.data.frame(res$unpatterned), digits = 10)
+  cli::cli_h2("Codes with no EarthStat raster at all (not failed)")
+  print(
+    as.data.frame(dplyr::filter(
+      res$no_pattern,
+      !.data$item_prod_code %in% rastered
+    )),
+    digits = 10
+  )
+
+  failures <- res$failures
+  cli::cli_h2("Summary")
+  print(failures)
+  if (any(failures > 0L)) {
+    cli::cli_abort(
+      "Spatialize crop pins fail {sum(failures > 0L)} of
+       {length(failures)} checks: {.val {names(failures)[failures > 0L]}}."
+    )
+  }
+  cli::cli_alert_success("All spatialize crop-pin checks pass.")
+  invisible(res)
+}
+
+if (sys.nframe() == 0L) {
+  .scp_main()
+}

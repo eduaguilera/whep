@@ -84,12 +84,14 @@
 #
 # Exits non-zero when any judged group fails, so CI can gate on it.
 
-suppressPackageStartupMessages({
-  devtools::load_all(".")
-  library(dplyr)
-})
+if (sys.nframe() == 0L) {
+  suppressPackageStartupMessages({
+    devtools::load_all(".")
+    library(dplyr)
+  })
 
-source("validation/validate.R")
+  source("validation/validate.R")
+}
 
 tg_baseline <- "validation/gt_temp_grassland_6633.json"
 
@@ -196,6 +198,21 @@ tg_summarise <- function(pairs) {
     dplyr::arrange(.data$cls)
 }
 
+.tg_field_drifted <- function(now_val, rec_val) {
+  now_num <- suppressWarnings(as.numeric(now_val))
+  rec_num <- suppressWarnings(as.numeric(rec_val))
+  if (length(now_num) != 1L || length(rec_num) != 1L) {
+    return(TRUE)
+  }
+  if (is.na(now_num) && is.na(rec_num)) {
+    return(FALSE)
+  }
+  if (!is.finite(now_num) || !is.finite(rec_num)) {
+    return(TRUE)
+  }
+  abs(now_num - rec_num) / pmax(abs(rec_num), .tg_floor) > .tg_floor
+}
+
 # Judge the official class of each concept against its recorded state. A concept
 # never recorded fails loudly the first time -- record it deliberately.
 tg_verdict <- function(measured, baseline) {
@@ -208,219 +225,313 @@ tg_verdict <- function(measured, baseline) {
       why = "not recorded"
     ))
   }
-  drift <- function(field) {
-    abs(measured[[field]] - as.numeric(recorded[[field]])) /
-      pmax(abs(as.numeric(recorded[[field]])), .tg_floor)
-  }
+  rec_pairs <- suppressWarnings(as.integer(recorded$n_pairs))
+  rec_sum <- suppressWarnings(as.numeric(recorded$sum_ratio))
+  pairs_off <- length(rec_pairs) != 1L ||
+    is.na(rec_pairs) ||
+    is.na(measured$n_pairs) ||
+    measured$n_pairs != rec_pairs
+  failed <- isTRUE(
+    pairs_off ||
+      .tg_field_drifted(measured$sum_ratio, recorded$sum_ratio) ||
+      .tg_field_drifted(measured$median_ratio, recorded$median_ratio)
+  )
   measured |>
     dplyr::mutate(
-      recorded_sum_ratio = as.numeric(recorded$sum_ratio),
-      fail = .data$n_pairs != as.integer(recorded$n_pairs) |
-        drift("sum_ratio") > .tg_floor |
-        drift("median_ratio") > .tg_floor,
-      why = dplyr::if_else(.data$fail, "moved against baseline", "")
+      recorded_sum_ratio = if (length(rec_sum) == 1L) rec_sum else NA_real_,
+      fail = failed,
+      why = if (failed) "moved against baseline" else ""
     )
+}
+
+.tg_parse_perturb <- function(raw) {
+  val <- suppressWarnings(as.numeric(raw))
+  if (length(val) != 1L || !is.finite(val) || val <= 0) {
+    cli::cli_abort(
+      "{.envvar VAL_TG_PERTURB} must be a finite positive number, got
+       {.val {raw}}."
+    )
+  }
+  val
+}
+
+.tg_coverage <- function(prod_ha) {
+  sub <- dplyr::filter(prod_ha, .data$item_cbs_code == 3002L, .data$value > 0)
+  tibble::tibble(
+    n_polities = dplyr::n_distinct(sub$area_code),
+    first_year = if (nrow(sub) > 0L) min(sub$year) else NA_integer_,
+    last_year = if (nrow(sub) > 0L) max(sub$year) else NA_integer_,
+    n_rows = nrow(sub)
+  )
+}
+
+.tg_judge_all <- function(measured, baseline) {
+  judged <- if (nrow(measured) > 0L) {
+    dplyr::bind_rows(lapply(
+      seq_len(nrow(measured)),
+      function(i) tg_verdict(measured[i, ], baseline)
+    ))
+  } else {
+    tibble::tibble(
+      concept = character(),
+      n_pairs = integer(),
+      model_Mha = numeric(),
+      fao_Mha = numeric(),
+      sum_ratio = numeric(),
+      median_ratio = numeric(),
+      recorded_sum_ratio = numeric(),
+      fail = logical(),
+      why = character()
+    )
+  }
+  meta_keys <- c("recorded_at", "window", "note")
+  rec_concepts <- setdiff(names(baseline), meta_keys)
+  missing <- setdiff(rec_concepts, judged$concept)
+  if (length(missing) > 0L) {
+    dropped <- dplyr::bind_rows(lapply(missing, function(nm) {
+      rec_sum <- suppressWarnings(as.numeric(baseline[[nm]]$sum_ratio))
+      tibble::tibble(
+        concept = nm,
+        n_pairs = 0L,
+        model_Mha = NA_real_,
+        fao_Mha = NA_real_,
+        sum_ratio = NA_real_,
+        median_ratio = NA_real_,
+        recorded_sum_ratio = if (length(rec_sum) == 1L) rec_sum else NA_real_,
+        fail = TRUE,
+        why = "recorded concept no longer measured"
+      )
+    }))
+    judged <- dplyr::bind_rows(judged, dropped)
+  }
+  judged
+}
+
+.tg_fmt_num <- function(x, fmt) {
+  if (length(x) == 1L && is.finite(x)) sprintf(fmt, x) else "NA"
+}
+
+.tg_format_metric <- function(
+  year_min,
+  year_max,
+  coverage,
+  measured,
+  pairs,
+  n_fail,
+  perturb
+) {
+  n_off_3002 <- measured$n_pairs[measured$concept == "cbs_3002"]
+  r_3002 <- measured$sum_ratio[measured$concept == "cbs_3002"]
+  r_green <- measured$sum_ratio[measured$concept == "green_on_3002"]
+  sprintf(
+    paste0(
+      "METRIC years=%d-%d last_modelled_3002=%s n_official_3002=%s ",
+      "sum_ratio_3002=%s sum_ratio_green_on_3002=%s n_imputed_pairs=%d ",
+      "n_fao_imputed_zero=%d n_failed=%d perturb=%s\n"
+    ),
+    year_min,
+    year_max,
+    .tg_fmt_num(coverage$last_year, "%.0f"),
+    .tg_fmt_num(n_off_3002, "%.0f"),
+    .tg_fmt_num(r_3002, "%.6f"),
+    .tg_fmt_num(r_green, "%.6f"),
+    nrow(dplyr::filter(pairs$cbs_3002, .data$cls == "imputed")),
+    nrow(dplyr::filter(
+      pairs$cbs_3002,
+      .data$cls == "imputed",
+      .data$fao_ha == 0
+    )),
+    n_fail,
+    format(perturb)
+  )
 }
 
 # --- Driver -------------------------------------------------------------------
 
-args <- commandArgs(trailingOnly = TRUE)
-record <- "--record" %in% args
-refresh <- "--refresh" %in% args
-year_min <- as.integer(Sys.getenv("VAL_TG_YEAR_MIN", "2001"))
-year_max <- as.integer(Sys.getenv("VAL_TG_YEAR_MAX", "2023"))
-perturb <- as.numeric(Sys.getenv("VAL_TG_PERTURB", "1"))
+tg_main <- function() {
+  args <- commandArgs(trailingOnly = TRUE)
+  record <- "--record" %in% args
+  refresh <- "--refresh" %in% args
+  year_min <- as.integer(Sys.getenv("VAL_TG_YEAR_MIN", "2001"))
+  year_max <- as.integer(Sys.getenv("VAL_TG_YEAR_MAX", "2023"))
+  perturb <- .tg_parse_perturb(Sys.getenv("VAL_TG_PERTURB", "1"))
 
-cli::cli_h1("Temporary grassland vs FAO 6633: {year_min}-{year_max}")
-if (perturb != 1) {
-  cli::cli_alert_warning(
-    "{.envvar VAL_TG_PERTURB}={perturb}: the modelled side is scaled, so every
+  cli::cli_h1("Temporary grassland vs FAO 6633: {year_min}-{year_max}")
+  if (perturb != 1) {
+    cli::cli_alert_warning(
+      "{.envvar VAL_TG_PERTURB}={perturb}: the modelled side is scaled, so every
      judged group is expected to FAIL."
-  )
-}
-
-prod_cache <- sprintf(
-  ".whep_cache/temp_grassland_ha_%d_%d.rds",
-  year_min,
-  year_max
-)
-prod_ha <- harness_build_or_cache(
-  prod_cache,
-  function() {
-    build_primary_production(start_year = year_min, end_year = year_max) |>
-      dplyr::filter(.data$unit == "ha") |>
-      dplyr::select("year", "area_code", "item_cbs_code", "value")
-  },
-  refresh = refresh
-)
-
-fao <- tg_read_fao() |>
-  dplyr::filter(.data$year >= year_min, .data$year <= year_max)
-concepts <- tg_concepts()
-
-pairs <- lapply(
-  names(concepts),
-  function(nm) {
-    tg_pairs(tg_model_area(prod_ha, concepts[[nm]], perturb), fao) |>
-      dplyr::mutate(concept = nm)
+    )
   }
-)
-names(pairs) <- names(concepts)
 
-# The concept comparison, on one coverage. Without this the green group's extra
-# countries would be read as a concept effect.
-pairs$green_on_3002 <- pairs$green_fodder |>
-  dplyr::semi_join(
-    dplyr::distinct(pairs$cbs_3002, .data$year, .data$area_code),
-    by = c("year", "area_code")
-  ) |>
-  dplyr::mutate(concept = "green_on_3002")
-
-cli::cli_h2("Modelled CBS 3002 coverage in this window")
-coverage <- prod_ha |>
-  dplyr::filter(.data$item_cbs_code == 3002L, .data$value > 0) |>
-  dplyr::summarise(
-    n_polities = dplyr::n_distinct(.data$area_code),
-    first_year = min(.data$year),
-    last_year = max(.data$year),
-    n_rows = dplyr::n()
+  prod_cache <- sprintf(
+    ".whep_cache/temp_grassland_ha_%d_%d.rds",
+    year_min,
+    year_max
   )
-print(coverage)
-if (coverage$last_year < year_max) {
-  cli::cli_alert_warning(
-    "Modelled CBS 3002 stops at {coverage$last_year}, so PR #349 nets nothing
+  prod_ha <- harness_build_or_cache(
+    prod_cache,
+    function() {
+      build_primary_production(start_year = year_min, end_year = year_max) |>
+        dplyr::filter(.data$unit == "ha") |>
+        dplyr::select("year", "area_code", "item_cbs_code", "value")
+    },
+    refresh = refresh
+  )
+
+  fao <- tg_read_fao() |>
+    dplyr::filter(.data$year >= year_min, .data$year <= year_max)
+  concepts <- tg_concepts()
+
+  pairs <- lapply(
+    names(concepts),
+    function(nm) {
+      tg_pairs(tg_model_area(prod_ha, concepts[[nm]], perturb), fao) |>
+        dplyr::mutate(concept = nm)
+    }
+  )
+  names(pairs) <- names(concepts)
+
+  # The concept comparison, on one coverage. Without this the green group's extra
+  # countries would be read as a concept effect.
+  pairs$green_on_3002 <- pairs$green_fodder |>
+    dplyr::semi_join(
+      dplyr::distinct(pairs$cbs_3002, .data$year, .data$area_code),
+      by = c("year", "area_code")
+    ) |>
+    dplyr::mutate(concept = "green_on_3002")
+
+  cli::cli_h2("Modelled CBS 3002 coverage in this window")
+  coverage <- .tg_coverage(prod_ha)
+  print(coverage)
+  if (!is.na(coverage$last_year) && coverage$last_year < year_max) {
+    cli::cli_alert_warning(
+      "Modelled CBS 3002 stops at {coverage$last_year}, so PR #349 nets nothing
      out of the arable target from {coverage$last_year + 1} to {year_max}."
-  )
-}
-
-per_class <- dplyr::bind_rows(lapply(
-  names(pairs),
-  function(nm) dplyr::mutate(tg_summarise(pairs[[nm]]), concept = nm)
-))
-
-cli::cli_h2("Per provenance class (only {.val official} is judged)")
-per_class |>
-  dplyr::relocate("concept") |>
-  print(n = Inf, width = Inf)
-
-# The structural half of the check: nothing FAO imputed may reach the judged
-# set. A refactor that let flag "I" back in would otherwise pass while measuring
-# FAO's gap-filling.
-official <- lapply(pairs, function(p) dplyr::filter(p, .data$cls == "official"))
-leaked <- vapply(
-  official,
-  function(p) sum(grepl("I", p$flags, fixed = TRUE)),
-  integer(1)
-)
-if (any(leaked > 0)) {
-  cli::cli_abort(
-    "{sum(leaked)} imputed FAO row{?s} reached the judged set; the provenance
-     filter is broken."
-  )
-}
-
-measured <- dplyr::bind_rows(lapply(
-  names(official),
-  function(nm) dplyr::mutate(tg_summarise(official[[nm]]), concept = nm)
-)) |>
-  dplyr::filter(.data$cls == "official") |>
-  dplyr::select(
-    "concept",
-    "n_pairs",
-    "model_Mha",
-    "fao_Mha",
-    "sum_ratio",
-    "median_ratio"
-  )
-
-if (record) {
-  baseline <- list(
-    recorded_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z"),
-    window = list(year_min = year_min, year_max = year_max),
-    note = paste(
-      "Measured state of modelled temporary grassland against FAOSTAT RL 6633,",
-      "official (flag A) rows only. Not a tolerance: every number is a",
-      "measurement to be re-recorded when the reconstruction changes, and the",
-      "gap between the two concepts is the open decision in issue #354."
-    )
-  )
-  for (i in seq_len(nrow(measured))) {
-    baseline[[measured$concept[[i]]]] <- as.list(
-      dplyr::select(measured[i, ], -"concept")
     )
   }
-  writeLines(
-    jsonlite::toJSON(baseline, auto_unbox = TRUE, pretty = TRUE, digits = 17),
-    tg_baseline
+
+  per_class <- dplyr::bind_rows(lapply(
+    names(pairs),
+    function(nm) dplyr::mutate(tg_summarise(pairs[[nm]]), concept = nm)
+  ))
+
+  cli::cli_h2("Per provenance class (only {.val official} is judged)")
+  per_class |>
+    dplyr::relocate("concept") |>
+    print(n = Inf, width = Inf)
+
+  # The structural half of the check: nothing FAO imputed may reach the judged
+  # set. A refactor that let flag "I" back in would otherwise pass while measuring
+  # FAO's gap-filling.
+  official <- lapply(pairs, function(p) {
+    dplyr::filter(p, .data$cls == "official")
+  })
+  leaked <- vapply(
+    official,
+    function(p) sum(grepl("I", p$flags, fixed = TRUE)),
+    integer(1)
   )
-  cli::cli_alert_success("Recorded into {.path {tg_baseline}}.")
-}
+  if (any(leaked > 0)) {
+    cli::cli_abort(
+      "{sum(leaked)} imputed FAO row{?s} reached the judged set; the provenance
+     filter is broken."
+    )
+  }
 
-baseline <- if (file.exists(tg_baseline)) {
-  jsonlite::fromJSON(tg_baseline, simplifyVector = FALSE)
-} else {
-  list()
-}
-verdict <- dplyr::bind_rows(lapply(
-  seq_len(nrow(measured)),
-  function(i) tg_verdict(measured[i, ], baseline)
-))
+  measured <- dplyr::bind_rows(lapply(
+    names(official),
+    function(nm) dplyr::mutate(tg_summarise(official[[nm]]), concept = nm)
+  )) |>
+    dplyr::filter(.data$cls == "official") |>
+    dplyr::select(
+      "concept",
+      "n_pairs",
+      "model_Mha",
+      "fao_Mha",
+      "sum_ratio",
+      "median_ratio"
+    )
 
-cli::cli_h2("Judged: official rows only")
-verdict |> print(n = Inf, width = Inf)
+  if (record) {
+    baseline <- list(
+      recorded_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z"),
+      window = list(year_min = year_min, year_max = year_max),
+      note = paste(
+        "Measured state of modelled temporary grassland against FAOSTAT RL 6633,",
+        "official (flag A) rows only. Not a tolerance: every number is a",
+        "measurement to be re-recorded when the reconstruction changes, and the",
+        "gap between the two concepts is the open decision in issue #354."
+      )
+    )
+    for (i in seq_len(nrow(measured))) {
+      baseline[[measured$concept[[i]]]] <- as.list(
+        dplyr::select(measured[i, ], -"concept")
+      )
+    }
+    writeLines(
+      jsonlite::toJSON(baseline, auto_unbox = TRUE, pretty = TRUE, digits = 17),
+      tg_baseline
+    )
+    cli::cli_alert_success("Recorded into {.path {tg_baseline}}.")
+  }
 
-# The per-country table is the substance of #354: it says which countries treat
-# 6633 as CBS 3002 and which treat it as the whole green-fodder group.
-by_country <- dplyr::inner_join(
-  official$cbs_3002 |>
-    dplyr::summarise(
-      n = dplyr::n(),
-      fao_Mha = sum(.data$fao_ha) / 1e6,
-      ratio_3002 = sum(.data$model_ha) / sum(.data$fao_ha),
-      .by = "area_code"
-    ),
-  official$green_on_3002 |>
-    dplyr::summarise(
-      ratio_green = sum(.data$model_ha) / sum(.data$fao_ha),
-      .by = "area_code"
-    ),
-  by = "area_code"
-) |>
-  add_area_name(code_column = "area_code") |>
-  dplyr::arrange(.data$ratio_3002)
+  baseline <- if (file.exists(tg_baseline)) {
+    jsonlite::fromJSON(tg_baseline, simplifyVector = FALSE)
+  } else {
+    list()
+  }
+  verdict <- .tg_judge_all(measured, baseline)
 
-cli::cli_h2("Per country, official rows only")
-by_country |> print(n = Inf, width = Inf)
+  cli::cli_h2("Judged: official rows only")
+  verdict |> print(n = Inf, width = Inf)
 
-n_fail <- sum(verdict$fail)
-cat(sprintf(
-  paste0(
-    "METRIC years=%d-%d last_modelled_3002=%d n_official_3002=%d ",
-    "sum_ratio_3002=%.6f sum_ratio_green_on_3002=%.6f n_imputed_pairs=%d ",
-    "n_fao_imputed_zero=%d n_failed=%d perturb=%s\n"
-  ),
-  year_min,
-  year_max,
-  coverage$last_year,
-  measured$n_pairs[measured$concept == "cbs_3002"],
-  measured$sum_ratio[measured$concept == "cbs_3002"],
-  measured$sum_ratio[measured$concept == "green_on_3002"],
-  nrow(dplyr::filter(pairs$cbs_3002, .data$cls == "imputed")),
-  nrow(dplyr::filter(
-    pairs$cbs_3002,
-    .data$cls == "imputed",
-    .data$fao_ha == 0
-  )),
-  n_fail,
-  format(perturb)
-))
+  # The per-country table is the substance of #354: it says which countries treat
+  # 6633 as CBS 3002 and which treat it as the whole green-fodder group.
+  by_country <- dplyr::inner_join(
+    official$cbs_3002 |>
+      dplyr::summarise(
+        n = dplyr::n(),
+        fao_Mha = sum(.data$fao_ha) / 1e6,
+        ratio_3002 = sum(.data$model_ha) / sum(.data$fao_ha),
+        .by = "area_code"
+      ),
+    official$green_on_3002 |>
+      dplyr::summarise(
+        ratio_green = sum(.data$model_ha) / sum(.data$fao_ha),
+        .by = "area_code"
+      ),
+    by = "area_code"
+  ) |>
+    add_area_name(code_column = "area_code") |>
+    dplyr::arrange(.data$ratio_3002)
 
-if (n_fail > 0) {
-  cli::cli_abort(
-    "{n_fail} concept{?s} moved against {.path {tg_baseline}}; re-record with
-     {.code --record} once the change is understood."
+  cli::cli_h2("Per country, official rows only")
+  by_country |> print(n = Inf, width = Inf)
+
+  n_fail <- sum(verdict$fail)
+  cat(.tg_format_metric(
+    year_min,
+    year_max,
+    coverage,
+    measured,
+    pairs,
+    n_fail,
+    perturb
+  ))
+
+  if (n_fail > 0) {
+    cli::cli_abort(
+      "{n_fail} concept{?s} moved against {.path {tg_baseline}}; re-record with
+       {.code --record} once the change is understood."
+    )
+  }
+  cli::cli_alert_success(
+    "All {nrow(verdict)} concepts match their recorded state."
   )
+  invisible(verdict)
 }
-cli::cli_alert_success(
-  "All {nrow(verdict)} concepts match their recorded state."
-)
+
+if (sys.nframe() == 0L) {
+  tg_main()
+}

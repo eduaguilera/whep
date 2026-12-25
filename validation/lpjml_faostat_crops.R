@@ -112,7 +112,12 @@ main <- function() {
     NULL
   }
   years <- if (length(args) >= 3L) {
-    as.integer(strsplit(args[[3L]], ",")[[1L]])
+    tokens <- trimws(strsplit(args[[3L]], ",")[[1L]])
+    yrs <- suppressWarnings(as.integer(tokens))
+    if (length(yrs) == 0L || anyNA(yrs)) {
+      stop("invalid years argument: ", args[[3L]], call. = FALSE)
+    }
+    yrs
   } else {
     c(2000L, 2005L, 2010L)
   }
@@ -301,7 +306,7 @@ read_cell_polity <- function() {
   path <- Sys.getenv("WHEP_POLITY_FRACTION_PATH")
   if (!nzchar(path)) {
     path <- file.path(
-      "/home/usuario/WHEP/LPJmL_inputs/whep/inputs",
+      "LPJmL_inputs/whep/inputs",
       "cell_polity_fraction.parquet"
     )
   }
@@ -372,7 +377,7 @@ read_cft_mapping <- function() {
   candidates <- c(
     Sys.getenv("WHEP_CFT_MAPPING_PATH"),
     "inst/extdata/cft_mapping.csv",
-    "/home/usuario/WHEP/inst/extdata/cft_mapping.csv"
+    system.file("extdata", "cft_mapping.csv", package = "whep")
   )
   path <- candidates[nzchar(candidates) & file.exists(candidates)]
   if (length(path) == 0L) {
@@ -386,12 +391,18 @@ faostat_path <- function() {
   if (nzchar(path) && file.exists(path)) {
     return(path)
   }
-  cached <- Sys.glob(file.path(
-    "/home/usuario/.cache/pins/url/*",
-    "faostat-production.parquet"
+  cache_dirs <- unique(c(
+    file.path(rappdirs::user_cache_dir("pins"), "url", "*"),
+    path.expand("~/.cache/pins/url/*")
   ))
+  cached <- unlist(lapply(cache_dirs, function(d) {
+    Sys.glob(file.path(d, "faostat-production.parquet"))
+  }))
   if (length(cached) == 0L) {
-    stop("no cached faostat-production.parquet", call. = FALSE)
+    stop(
+      "no cached faostat-production.parquet; set WHEP_FAOSTAT_PRODUCTION_PATH",
+      call. = FALSE
+    )
   }
   cached[[1L]]
 }
@@ -446,8 +457,16 @@ report_yield <- function(run, fao) {
     ) |>
     mutate(
       # gC -> g DM -> t DM, over ha of that CFT's stands
-      lpjml_t_dm_ha = (harvest_gc / CARBON_PER_DRY_MATTER) / 1e6 / area_ha,
-      fao_t_fm_ha = fao_t / fao_area_ha
+      lpjml_t_dm_ha = if_else(
+        area_ha > 0,
+        (harvest_gc / CARBON_PER_DRY_MATTER) / 1e6 / area_ha,
+        NA_real_
+      ),
+      fao_t_fm_ha = if_else(
+        fao_area_ha > 0,
+        fao_t / fao_area_ha,
+        NA_real_
+      )
     ) |>
     arrange(desc(lpjml_t_dm_ha))
 
@@ -456,6 +475,7 @@ report_yield <- function(run, fao) {
     digits = 3,
     row.names = FALSE
   )
+  invisible(yields)
 }
 
 # Check 3: turn the unknown carbon-to-fresh-matter conversion into a
@@ -471,8 +491,13 @@ report_implied_carbon <- function(run, fao) {
     ) |>
     # gC / (t * 1e6 g/t) -> gC per g fresh matter
     mutate(
-      gc_per_g_fm = harvest_gc / (fao_t * 1e6),
+      gc_per_g_fm = if_else(
+        fao_t > 0,
+        harvest_gc / (fao_t * 1e6),
+        NA_real_
+      ),
       verdict = case_when(
+        !is.finite(gc_per_g_fm) ~ "INVALID",
         gc_per_g_fm < PLAUSIBLE_GC_PER_G_FM[["low"]] ~ "TOO LOW",
         gc_per_g_fm > PLAUSIBLE_GC_PER_G_FM[["high"]] ~ "TOO HIGH",
         .default = "plausible"
@@ -492,6 +517,7 @@ report_implied_carbon <- function(run, fao) {
     sum(implied$verdict == "plausible"),
     nrow(implied)
   ))
+  invisible(implied)
 }
 
 # Check 3: shares and rank correlation are invariant to any per-CFT constant,
